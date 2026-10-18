@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Draw3.Bridge.h"
+#include "Draw3.MouseInput.h"
 #include "Draw3.SpeedEraser.h"
 #include "Draw3.PenDiagnostics.h"
 #include "Draw3.Performance.h"
@@ -113,7 +114,7 @@ namespace Inkeys::Drawing::Draw3
 		};
 	}
 
-	// 隐藏窗口验收使用的 mailbox 消息；默认不会开启，产品输入仍由唯一 RTS 生产。
+	// 隐藏窗口验收使用的 mailbox 消息；默认不会开启，产品输入仍由唯一选定后端生产。
 	inline constexpr UINT kDraw3HiddenTestContactMessage = WM_APP + 0x3D3u;
 	inline constexpr WPARAM kHiddenTestMouseFlag = 0x100u;
 	inline constexpr WPARAM kHiddenTestRightMouseFlag = 0x1000u;
@@ -162,12 +163,20 @@ namespace Inkeys::Drawing::Draw3
 		SelectionUlw,
 	};
 
+	enum class HostInputMode : std::uint8_t
+	{
+		Disabled,
+		RtsExtended,
+		RtsBasicXY,
+		Win32Mouse,
+	};
+
 	enum class HostStartupStage : std::uint8_t
 	{
 		WindowAttached,
 		GraphicsReady,
 		PresenterReady,
-		RtsReady,
+		InputReady,
 		ControllerReady,
 		FirstFrameCommitted,
 	};
@@ -246,6 +255,7 @@ namespace Inkeys::Drawing::Draw3
 		bool firstFrameReady = false;
 		bool lastPresentSucceeded = false;
 		HostPresentationMode presentationMode = HostPresentationMode::Automatic;
+		HostInputMode inputMode = HostInputMode::Disabled;
 		std::uint64_t presentCount = 0;
 		std::uint64_t successfulPresentCount = 0;
 		std::uint64_t partialPresentCount = 0;

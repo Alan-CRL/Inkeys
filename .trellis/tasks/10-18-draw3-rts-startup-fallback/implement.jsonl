@@ -1,0 +1,7 @@
+{"reason":"窗口、输入producer和构建入口的层边界","file":".trellis/spec/native-desktop/index.md"}
+{"reason":"唯一Host/producer、启动顺序和双表面生命周期","file":".trellis/spec/native-desktop/draw3-integration.md"}
+{"reason":"RTS历史回退、contact代次/admission、光标及兼容鼠标过滤","file":".trellis/spec/native-desktop/input-and-ink.md"}
+{"reason":"FailedCleanupDeadline、Disable/Remove失败和安全排空合同","file":".trellis/spec/native-desktop/errors-logging-and-resources.md"}
+{"reason":"完整ARM64 solution和无窗口验证边界","file":".trellis/spec/native-desktop/build-and-compatibility.md"}
+{"reason":"旧鼠标兜底未迁移证据、owner-thread捕获/停止和测试切口","file":".trellis/tasks/10-18-draw3-rts-startup-fallback/research/mouse-migration.md"}
+{"reason":"独立attempt scope、callback关闭排空与旧Down隔离","file":".trellis/tasks/10-18-draw3-rts-startup-fallback/research/rts-lifecycle.md"}

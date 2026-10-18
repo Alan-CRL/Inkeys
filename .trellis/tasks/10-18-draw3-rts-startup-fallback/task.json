@@ -1,0 +1,30 @@
+{
+  "id": "draw3-rts-startup-fallback",
+  "name": "draw3-rts-startup-fallback",
+  "title": "Draw3 RTS 启动回退与鼠标兼容输入",
+  "description": "修正 RTS 启用失败后的基础 X/Y 回退，并在 RTS 不可用时恢复独立鼠标绘制兜底；先完成方案审阅。",
+  "status": "in_progress",
+  "dev_type": null,
+  "scope": "draw3",
+  "package": null,
+  "priority": "P1",
+  "creator": "codex",
+  "assignee": "codex",
+  "createdAt": "2026-10-18",
+  "completedAt": null,
+  "branch": "diagnostic/performance",
+  "base_branch": "main",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [],
+  "parent": null,
+  "relatedFiles": [],
+  "notes": "代码修正、独立审查、规范同步、ARM64 solution构建和完整无窗口测试完成；现场设备/GUI验收待执行。用户后续明确授权本次commit，不push。详见research/validation.md。",
+  "meta": {
+    "review_status": "approved",
+    "implementation_status": "implemented",
+    "validation_status": "automated_passed_device_pending"
+  }
+}

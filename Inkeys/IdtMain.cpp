@@ -1022,7 +1022,7 @@ namespace
 				observation->trace.graceDeadline = firstGrace;
 			}
 			// NOREDIRECTIONBITMAP 在绑定 DComp 后不可清除；显示前顺序重建唯一 HWND 链再走 legacy fallback。
-			if (!observation) IDTLogger->warn("[主线程][IdtMain] Draw3 DComp 初始化失败，重建隐藏窗口链并回退 ULW");
+			if (!observation) IDTLogger->warn("[主线程][IdtMain] Draw3 Host 启动失败，重建隐藏窗口链并以 ULW 重试");
 			const HWND oldDrawpad = observation ? drawpad_window : nullptr;
 			const HWND oldPresentation = observation ? windowService.Handle(
 				Inkeys::Window::WindowRole::DrawpadPresentation) : nullptr;
@@ -3413,8 +3413,8 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 					Milestone::Draw3GraphicsReady); break;
 				case Stage::PresenterReady: (void)Inkeys::Startup::Report(
 					Milestone::Draw3PresenterReady); break;
-				case Stage::RtsReady: (void)Inkeys::Startup::Report(
-					Milestone::Draw3RtsReady); break;
+				case Stage::InputReady: (void)Inkeys::Startup::Report(
+					Milestone::Draw3InputReady); break;
 				case Stage::ControllerReady: (void)Inkeys::Startup::Report(
 					Milestone::Draw3ControllerReady); break;
 				case Stage::FirstFrameCommitted: (void)Inkeys::Startup::Report(
