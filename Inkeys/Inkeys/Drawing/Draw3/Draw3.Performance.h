@@ -27,6 +27,8 @@ namespace Inkeys::Drawing::Draw3
 		std::uint64_t slowGraphicsCallsSeen = 0, slowGraphicsCallsRetained = 0, slowGraphicsCallsDropped = 0;
 		std::uint64_t resourcesSeen = 0, resourcesRetained = 0, resourcesDropped = 0, graphicsGroupCallsDropped = 0;
 		std::uint64_t graphicsSiteCollisions = 0;
+		std::uint64_t lifecycleSeen = 0, lifecycleRetained = 0, lifecycleDropped = 0;
+		std::uint64_t admissionSeen = 0, admissionRetained = 0, admissionDropped = 0;
 	};
 	PerformanceExportStatus GetDraw3PerformanceExportStatus() noexcept;
 	int RunDraw3PerformanceProbe() noexcept;
@@ -76,6 +78,7 @@ namespace Inkeys::Drawing::Draw3
 	{
 		std::size_t frames = 16384, inputs = 32768, receipts = 65536, gpu = 2048;
 		std::size_t graphicsCalls = 8192, slowCalls = 4096, graphicsGroups = 2048, resources = 512;
+		std::size_t lifecycle = 4096, admission = 1024;
 	};
 	struct PerformanceClock
 	{
@@ -150,6 +153,14 @@ namespace Inkeys::Drawing::Draw3
 		PerformanceInputTrace* BeginInput(std::uint32_t phase, std::uint32_t tablet,
 			std::uint32_t contact, std::uint32_t packets) noexcept;
 		void EndInput(PerformanceInputTrace*, PerformanceCallbackOutcome outcome) noexcept;
+		std::size_t BeginDown(PerformanceInputKey, std::uint32_t tablet, std::uint32_t contact,
+			std::int64_t source, std::uint64_t admission, std::uint64_t currentAdmission,
+			std::uint32_t flags, std::uint32_t workspace) noexcept;
+		void DownAdmission(std::size_t, std::uint64_t checkedRevision) noexcept;
+		void EndDown(std::size_t, const char* disposition, const char* reason,
+			PerformanceInputKey related = {}) noexcept;
+		void Admission(std::uint32_t source, bool requested, std::uint64_t previous,
+			std::uint64_t current, bool base, bool shortcut, bool fatal) noexcept;
 		void Publication(PerformanceInputTrace*, PerformanceInputKey, std::int64_t sourceQpc,
 			std::uint64_t admission, std::uint32_t phase, std::uint32_t device) noexcept;
 		void PublicationResult(PerformanceInputTrace*, bool succeeded) noexcept;
@@ -244,6 +255,36 @@ namespace Inkeys::Drawing::Draw3
 		PerformanceSession* session_;
 		PerformanceInputKey key_;
 	};
+	// Down 出队先留证，所有提前返回都必须有明确去向；仅写固定内存前缀。
+	class PerformanceDownScope
+	{
+	public:
+		PerformanceDownScope(PerformanceSession* session, PerformanceInputKey key,
+			std::uint32_t tablet, std::uint32_t contact, std::int64_t source,
+			std::uint64_t admission, std::uint64_t current, std::uint32_t flags, std::uint32_t workspace) noexcept
+			: session_(session), index_(session ? session->BeginDown(key, tablet, contact, source, admission, current, flags, workspace) : 0) {}
+		~PerformanceDownScope() { if (session_) session_->EndDown(index_, disposition_, reason_, related_); }
+		void Admission(std::uint64_t checkedRevision) noexcept { if (session_) session_->DownAdmission(index_, checkedRevision); }
+		void Result(const char* disposition, const char* reason, PerformanceInputKey related = {}) noexcept
+		{ disposition_ = disposition; reason_ = reason; related_ = related; }
+	private:
+		PerformanceSession* session_;
+		std::size_t index_;
+		const char* disposition_ = "unknown";
+		const char* reason_ = "unresolved";
+		PerformanceInputKey related_{};
+	};
+	// 生产出队入口与无窗口 probe 共用：必须在拒收前记录真实判断版本和隔离去向。
+	template<class Coordinator, class Handle>
+	bool AdmitDequeuedDown(Coordinator& input, Handle handle, PerformanceDownScope* lifecycle) noexcept
+	{
+		std::uint64_t revision = 0;
+		const bool admitted = input.ContactAdmitted(handle, lifecycle ? &revision : nullptr);
+		if (lifecycle) { lifecycle->Admission(revision);
+			if (!admitted) lifecycle->Result("rejected", revision % 2 != 0 ? "admission_blocked" : "admission_changed"); }
+		if (!admitted) input.DiscardUntilTerminal(handle);
+		return admitted;
+	}
 	class PerformanceInputScope
 	{
 	public:

@@ -444,5 +444,5 @@ if (snapshot.hasActive || !requests.empty()) particleSystem.Draw();
 
 - ApplyOperatorLayers 使用专用256B DYNAMIC structured buffer/SRV，stride16，WRITE_DISCARD仅写两个InkPoint共32B，合成时绑定原t0，offset0；不更改shader或混合公式。
 - 合成不得更新inkDataBuffer或重置m_bufferHead。所有成功的动态ink上传（含Laser/Cursor DISCARD）统一维护已用范围末端；DrawStroke/Shape必须先保存起始offset再上传，避免把更新后的head作为VS起始offset或重复推进。
-- DEFAULT UpdateSubresource 是void，诊断记录真实Copy叶区间与有效字节，不伪造HRESULT；设备失效另走既有设备/呈现失败链。不能把Map缺测补成0ms。
+- DEFAULT UpdateSubresource 返回void，更新后通过设备状态检查识别失败；不将其伪装成Map结果，设备失效沿用现有设备/呈现失败链。
 - RunRendererUploadValidation 是明确无HWND/swapchain的产品上传/合成离屏读回验证；三种动态DISCARD/动态追加/DEFAULT结果、非同步update/Draw、工具交错与跨容量批次都应核验。它不能代替实机RTS/Present视觉验证。

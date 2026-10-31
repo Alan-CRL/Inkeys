@@ -1,6 +1,6 @@
-# Draw3 性能诊断包 3
+# Draw3 性能诊断包 4
 
-本包包含独立合成小缓冲区与兆芯可选 DEFAULT 上传修复，并收集 Draw3 的硬件/初始化环境、真实绘制帧、图形调用耗时，以及真实 RTS 输入到软件成功呈现的延迟。能力标记为 `INKEYS_DRAW3_DIAGNOSTICS_V3`，包/probe revision 为 3；原始 capture schema 仍为 2，启动/完成身份 schema 仍为 1。分析器保留 v1/v2 原始结果可读。用户运行 CMD 即会开启性能采集，无须提前打开其他调试输出，也不会自动改动硬件加速、兆芯兼容或性能输出配置。诊断包不自动输入、不更改帧率，结果保存在本机，不自动上传。
+本包包含独立合成小缓冲区与兆芯可选 DEFAULT 上传修复，并收集 Draw3 的硬件/初始化环境、真实绘制帧、图形调用耗时，以及真实 RTS 输入到软件成功呈现的延迟。能力标记为 `INKEYS_DRAW3_DIAGNOSTICS_V4`，包 revision 为 4；独立资源 probe revision/profile 保持 3。原始 capture schema 仍为 2，input-events schema 升为 2，新增两份 schema 1 的输入生命周期和门禁事件文件；启动/完成身份 schema 仍为 1。分析器保留旧版原始结果可读。用户运行 CMD 即会开启性能采集，无须提前打开其他调试输出，也不会自动改动硬件加速、兆芯兼容或性能输出配置。诊断包不自动输入、不更改帧率，结果保存在本机，不自动上传。
 
 先完整解压与软件架构匹配的诊断包，正常退出所有已运行的 Inkeys。双击 `Run-Draw3-Performance.cmd`，硬件查询结束后软件会按原有 SuperTop/UIAccess 流程启动；需要系统权限提示时按正常方式处理。开始书写、复现问题，完成后从软件正常退出。**软件正常退出后，采集器还会顺序运行最多 8 分钟的独立无窗口 HW/WARP 资源对照，请在完成前保留 CMD 窗口。** 对照完成后自动生成中文 `report.md` 和 `summary.json`；CMD 会显示结果目录和退出码。启动器先退出不代表测试完成，采集器等待最终进程的身份与导出握手。
 
@@ -42,6 +42,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Analyze-Draw3-Performa
 | `launch.json` / `completion.json` / `collector-status.json` | 最终进程 PID/创建时间/EXE、真实导出状态和启动器退出码 |
 | `host-NNNN/session.json` / `initialization.json` | 每代 Host 的 QPC 频率、固定预算、seen/retained/dropped、真实设备/presenter/初始化结果 |
 | `host-NNNN/frames.csv` / `input-events.csv` / `gpu.csv` | 原始 CPU 阶段、RTS callback 批次/内容 proof 和按真实图形工作候选采样的 GPU 命令流区间 |
+| `host-NNNN/input-lifecycle.csv` / `admission-events.csv` | 每次 Down 的真实出队、接纳/拒绝/重连等处理结果及版本；各来源输入门禁变化 |
 | `host-NNNN/resources.csv` / `graphics-calls.csv` / `slow-graphics-calls.csv` / `graphics-groups.csv` | 资源描述/设备代次、Map/写入/Unmap/绑定/复制/清理/Draw/Present 细项、独立慢前缀及全程有界分组 |
 | `graphics-call-summary.csv` / `top-long-graphics-calls.csv` / `frame-graphics-summary.csv` | 全程分组总量/最大值、有限明细分布、最慢 100 调用、逐帧 leaf 与明细区间并集/未归因残差 |
 | `resource-probes/matrix.json` / `cNNN/*` / `resource-probe-comparison.csv` | 后测固定 profile、原始 request/start/result/stage、父进程退出/超时/双流账目、逐 case 原始 CSV 与可比 HW/WARP 结果；短 ordinal 目录避免重复长 case 名 |
@@ -52,6 +53,10 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Analyze-Draw3-Performa
 `complete` 表示数据完整性验证完成，不代表性能通过。容量掉样、缺失文件、非法时间、失败握手会给出 `incomplete` 或 `failed`；无有效帧为 `no_data`。分析逐行读 CSV，最多 16 Host、65536 帧、262144 输入/GPU 行、每分布 262144 数值。达到分析界限也标部分证据，不无限缓存 CSV。百分位只对保留的有限有效样本计算；最近秩方法 `ceil(N×p)`，至少 1000 个有效样本才报告 P99。
 
 帧的 geometry、ingress/Modeler、上传和 present/ULW 子段存在嵌套，不能求和。`prior_*` 单列 frame.start 之前的首笔/初始化工作，不加入 frame_work 或 owner CPU；down/consumed 计数已包含携入 prior，不能重复求和。慢帧表按 `max(frame_work, 各有效 prior 阶段, 活动间隔, 成功呈现间隔)` 排序，保留首笔慢和低工作时间的间歇卡顿线索；`diagnostic_peak_ms` 排序值不是总耗时。工作时间、连续活动帧间隔和成功呈现间隔分别统计，空闲后的第一帧不与前一轮连接；deadline/idle wait 记录在工作结束后的前一帧，不能仅凭当前帧的工作时间判定间隔异常原因。GPU v2 优先每代 frame 域前 8 个真实图形工作候选，再每 8 个候选稀疏采样；prior 前置工作独立按前 4 个、再每 16 个候选采样，不占用 frame 首批机会。固定 8 个非阻塞 query 槽；Map/绑定等候选仍可能没有 Draw。报告要求同帧/epoch、实际 Draw 数、完整 marker 和有效频率后才统计绘制阶段；空循环、缺 marker、pending/disjoint/query_failed 保持不可用。惰性开启会标记截取边界，命令流区间含 CPU 提交空隙，不能称为 shader 纯执行时间。分析器仍兼容 v1，每 32 loop 的旧数据按 CPU Draw 事实过滤，并明确缺少细项和逐阶段覆盖。RTS Down/Move/Up 与实际工具分别统计，`effective_tool` 来自实际准入工具，未准入为 unknown；批次包数保留，但生产既有策略只消费其最后包。消费延迟与有真实内容 proof 的成功呈现延迟分开，API 前 Map/Copy 准备失败与无 API 的 noop 分开，失败/noop/过期身份/无贡献不算完成，Laser/橡皮等不支持项保持不可用。
+
+包4专门补全“整笔落笔失败”的证据：`input-lifecycle.csv` 在所有准入检查之前记录真实出队，随后保留明确处理结果；`admission-events.csv` 记录基础/快捷操作/致命状态等门禁来源及接纳版本变化。`input-events.csv` 追加具体失效原因编号。`published_not_consumed` 仍表示没有初始化消费凭据，不能直接当成未出队；请结合生命周期文件区分已出队拒绝、已接纳和无出队证据。采集缺行、容量满或会话未正常导出时只能作为部分证据，不能把缺记录认定为丢笔。复现时记下大致动作和时刻，并回传整个目录。
+
+包4字段解读：`invalidation_reason=0` 表示无失效，`4294967295`（UINT32_MAX）表示时钟区间非法；其余值是 `ContentMetricInvalidationReason` 枚举值加 1，当前依次为 1=Cancelled、2=InitRejected、3=ReconnectSuperseded、4=ContentSuperseded、5=SceneSuperseded、6=Fatal、7=Stopped、8=ProducerOverflow。`gate_flags` 是出队时的状态快照，按位组合：bit0（1）=接纳门禁关闭、bit1（2）=选择模式、bit2（4）=加载/恢复未完成、bit3（8）=触摸平移中、bit4（16）=笔输入抑制到抬起。具体处理结果以同一行的 `disposition` / `reason` 为准。
 
 实际性能优先看 `render_frame_work`（`draw_calls>0`）、`primary_render_frame_work`、`ink_render_frame_work` 和真实 API 呈现帧的分布；全部循环 P50 可能被空循环拉低，不能取倒数声称实际 FPS。输出目标、工具 mask、设备 epoch 分组见 `render_groups`。输入中的已发布未消费属于生产链观测，不能称为诊断丢包；采集容量掉样单列。
 

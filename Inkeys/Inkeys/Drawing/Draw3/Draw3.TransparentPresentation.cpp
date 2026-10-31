@@ -6,6 +6,8 @@
 
 #include "Draw3.Performance.h"
 
+#include "Draw3.DiagnosticOutput.h"
+#include "Draw3.Presentation.h"
 #include <algorithm>
 #include <cstdio>
 #include <cstdint>
@@ -283,7 +285,7 @@ namespace Inkeys::Drawing::Draw3
 				const BOOL rectOk = window && GetWindowRect(window, &windowRect);
 				const BOOL valid = window && IsWindow(window);
 				const BOOL visible = valid && IsWindowVisible(window);
-				std::cout << "[Draw3Diag][ulw] event=" << eventName
+				DiagnosticOutput::Line() << "[Draw3Diag][ulw] event=" << eventName
 					<< " role=" << diagnosticRole
 					<< " hwnd=0x" << std::hex << reinterpret_cast<UINT_PTR>(window)
 					<< " valid=" << std::dec << (valid ? 1 : 0)
@@ -319,7 +321,7 @@ namespace Inkeys::Drawing::Draw3
 				RECT dirty, bool presentFull, BOOL updated, DWORD error,
 				ULONGLONG copyMapMs, ULONGLONG rowsMs, ULONGLONG ulwMs)
 			{
-				std::ostringstream line;
+				DiagnosticOutput::Line line;
 				line << "[Draw3Diag][ulw-pixels] role=" << diagnosticRole
 					<< " hwnd=0x" << std::hex << reinterpret_cast<UINT_PTR>(window) << std::dec
 					<< " tick=" << tick << " dirty=(" << dirty.left << "," << dirty.top << ","
@@ -353,7 +355,7 @@ namespace Inkeys::Drawing::Draw3
 				};
 				writeSample("sampleSourceBgra", pixels.sampleSourceBgra);
 				writeSample("sampleFinalBgra", pixels.sampleFinalBgra);
-				std::cout << line.str() << std::endl; // 只输出提交证据，不等同于桌面实际可见。
+				line << std::endl; // 只输出提交证据，不等同于桌面实际可见。
 			}
 
 			void ReleaseDib()
@@ -414,7 +416,7 @@ namespace Inkeys::Drawing::Draw3
 					PerformanceGraphicsRole::StagingReadback, PerformanceGraphicsSite("ulw_create_staging"), createResult);
 				if (FAILED(createResult))
 				{
-					std::cout << "[Draw3Diag][ulw-init] role=" << diagnosticRole
+					DiagnosticOutput::Line() << "[Draw3Diag][ulw-init] role=" << diagnosticRole
 						<< " hwnd=0x" << std::hex << reinterpret_cast<UINT_PTR>(window)
 						<< std::dec << " stage=CreateTexture2D size=" << width << "x" << height
 						<< " hresult=0x" << std::hex
@@ -476,7 +478,7 @@ namespace Inkeys::Drawing::Draw3
 				forceFullUlwUpdate = GetEnvironmentVariableW(L"INKEYS_DRAW3_ULW_FULL_UPDATE",
 					fullUpdateValue, ARRAYSIZE(fullUpdateValue)) == 1 && fullUpdateValue[0] == L'1';
 				if (forceFullUlwUpdate)
-					std::cout << "[Draw3Diag][ulw-control] role=" << diagnosticRole
+					DiagnosticOutput::Line() << "[Draw3Diag][ulw-control] role=" << diagnosticRole
 						<< " INKEYS_DRAW3_ULW_FULL_UPDATE=1 dirtyParameter=null" << std::endl;
 				return window && device && context && Resize(width, height);
 			}
@@ -497,7 +499,7 @@ namespace Inkeys::Drawing::Draw3
 					if (performance) performance->PresentApiResult(hresult == S_OK ? E_FAIL : hresult, false);
 					if (!presentFailureLogged)
 					{
-						std::cout << "[Draw3Diag][ulw] stage=" << stage
+						DiagnosticOutput::Line() << "[Draw3Diag][ulw] stage=" << stage
 							<< " result=failed hresult=0x" << std::hex
 							<< static_cast<unsigned long>(hresult) << std::dec << std::endl;
 						LogPresentEvent("failure", dirty, presentFull, error, hresult);
@@ -831,6 +833,7 @@ namespace Inkeys::Drawing::Draw3
 		TransparentOutputTarget requestedOutputTarget =
 			TransparentOutputTarget::PrimaryDrawpad;
 		std::uint64_t requestedOutputRevision = 0;
+		DCompHandoffBarrierState dcompHandoffBarrier{};
 		TransparentPresentObservation lastObservation{};
 		UlwDirtyRectPresenter primaryUlwPresenter;
 		UlwDirtyRectPresenter selectionUlwPresenter;
@@ -921,12 +924,12 @@ namespace Inkeys::Drawing::Draw3
 		{
 			DXGI_SWAP_CHAIN_DESC1 waitableDescription = baseDescription;
 			waitableDescription.Flags |= DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
-			std::cout << "Trying waitable swapchain in mode " << TransparentPresentModeName(mode) << "." << std::endl;
+			DiagnosticOutput::Line() << "Trying waitable swapchain in mode " << TransparentPresentModeName(mode) << "." << std::endl;
 			HRESULT result = CreateSwapChainForMode(mode, waitableDescription);
 			if (FAILED(result) || !swapChain)
 			{
 				LogHResult(SwapChainCreationStepName(mode, true), result);
-				std::cout << "Waitable swapchain creation failed; fallback to ordinary swapchain." << std::endl;
+				DiagnosticOutput::Line() << "Waitable swapchain creation failed; fallback to ordinary swapchain." << std::endl;
 				swapChain.Reset();
 				return false;
 			}
@@ -937,7 +940,7 @@ namespace Inkeys::Drawing::Draw3
 			if (FAILED(result) || !swapChain2)
 			{
 				LogHResult("IDXGISwapChain1::QueryInterface(IDXGISwapChain2)", result);
-				std::cout << "Waitable swapchain is not usable; fallback to ordinary swapchain." << std::endl;
+				DiagnosticOutput::Line() << "Waitable swapchain is not usable; fallback to ordinary swapchain." << std::endl;
 				swapChain.Reset();
 				return false;
 			}
@@ -946,12 +949,12 @@ namespace Inkeys::Drawing::Draw3
 			if (FAILED(result))
 			{
 				LogHResult("IDXGISwapChain2::SetMaximumFrameLatency(1)", result);
-				std::cout << "Waitable frame latency setup failed; fallback to ordinary swapchain." << std::endl;
+				DiagnosticOutput::Line() << "Waitable frame latency setup failed; fallback to ordinary swapchain." << std::endl;
 				swapChain.Reset();
 				return false;
 			}
 
-			std::cout << "Waitable swapchain enabled in mode " << TransparentPresentModeName(mode) << "." << std::endl;
+			DiagnosticOutput::Line() << "Waitable swapchain enabled in mode " << TransparentPresentModeName(mode) << "." << std::endl;
 			if (IsDwmGlassMode(mode))
 			{
 				LogSwapChainRuntimeDescription(TransparentPresentModeName(mode), swapChain.Get(), "Waitable created");
@@ -981,7 +984,7 @@ namespace Inkeys::Drawing::Draw3
 				LogHResult(SwapChainCreationStepName(mode, false), result);
 				return false;
 			}
-			std::cout << "Ordinary swapchain enabled in mode " << TransparentPresentModeName(mode) << "." << std::endl;
+			DiagnosticOutput::Line() << "Ordinary swapchain enabled in mode " << TransparentPresentModeName(mode) << "." << std::endl;
 			if (IsDwmGlassMode(mode))
 			{
 				LogSwapChainRuntimeDescription(TransparentPresentModeName(mode), swapChain.Get(), "Created");
@@ -1044,7 +1047,7 @@ namespace Inkeys::Drawing::Draw3
 			if (!IsDirectCompositionMode(mode) && !IsUlwMode(mode))
 			{
 				beginFailure();
-				std::cout << "Transparent present mode " << TransparentPresentModeName(mode)
+				DiagnosticOutput::Line() << "Transparent present mode " << TransparentPresentModeName(mode)
 					<< " is disabled." << std::endl;
 				return false;
 			}
@@ -1055,12 +1058,12 @@ namespace Inkeys::Drawing::Draw3
 				return false;
 			}
 			activeMode = mode;
-			std::cout << "Trying transparent present mode: " << TransparentPresentModeName(mode) << std::endl;
+			DiagnosticOutput::Line() << "Trying transparent present mode: " << TransparentPresentModeName(mode) << std::endl;
 			if (!ConfigureWindow(mode))
 			{
 				const DWORD initializeError = GetLastError();
 				beginFailure();
-				std::cout << "ConfigureWindow failed in mode " << TransparentPresentModeName(mode)
+				DiagnosticOutput::Line() << "ConfigureWindow failed in mode " << TransparentPresentModeName(mode)
 					<< " exStyle=0x" << std::hex
 					<< static_cast<unsigned long>(GetWindowLongPtrW(primaryWindow, GWL_EXSTYLE))
 					<< std::dec << " lastError=" << initializeError << std::endl;
@@ -1070,7 +1073,7 @@ namespace Inkeys::Drawing::Draw3
 			{
 				const DWORD initializeError = GetLastError();
 				beginFailure();
-				std::cout << "CreateSwapChain failed in mode " << TransparentPresentModeName(mode)
+				DiagnosticOutput::Line() << "CreateSwapChain failed in mode " << TransparentPresentModeName(mode)
 					<< " lastError=" << initializeError << std::endl;
 				return false;
 			}
@@ -1084,7 +1087,7 @@ namespace Inkeys::Drawing::Draw3
 			{
 				const DWORD initializeError = GetLastError();
 				beginFailure();
-				std::cout << "Renderer initialization failed in mode " << TransparentPresentModeName(mode)
+				DiagnosticOutput::Line() << "Renderer initialization failed in mode " << TransparentPresentModeName(mode)
 					<< " lastError=" << initializeError << std::endl;
 				return false;
 			}
@@ -1092,11 +1095,11 @@ namespace Inkeys::Drawing::Draw3
 			{
 				const DWORD initializeError = GetLastError();
 				beginFailure();
-				std::cout << "Presenter initialization failed in mode " << TransparentPresentModeName(mode)
+				DiagnosticOutput::Line() << "Presenter initialization failed in mode " << TransparentPresentModeName(mode)
 					<< " lastError=" << initializeError << std::endl;
 				return false;
 			}
-			std::cout << "Active transparent present mode: " << TransparentPresentModeName(mode) << std::endl;
+			DiagnosticOutput::Line() << "Active transparent present mode: " << TransparentPresentModeName(mode) << std::endl;
 			return true;
 		}
 
@@ -1153,6 +1156,7 @@ namespace Inkeys::Drawing::Draw3
 		impl_->options = {};
 		impl_->requestedOutputTarget = TransparentOutputTarget::PrimaryDrawpad;
 		impl_->requestedOutputRevision = 0;
+		impl_->dcompHandoffBarrier = {};
 		impl_->lastObservation = {};
 		impl_->recoveryPending = false;
 		impl_->lastFailure = S_OK;
@@ -1178,6 +1182,7 @@ namespace Inkeys::Drawing::Draw3
 		impl_->lastFailure = S_OK;
 		impl_->requestedOutputTarget = TransparentOutputTarget::PrimaryDrawpad;
 		impl_->requestedOutputRevision = 0;
+		impl_->dcompHandoffBarrier = {};
 		impl_->lastObservation = {};
 		impl_->presentFailureLogged = false;
 		impl_->presentSuccessLogged = false;
@@ -1205,7 +1210,7 @@ namespace Inkeys::Drawing::Draw3
 					if (!terminal)
 					{
 						const size_t nextIndex = TransparentPresentModeIndex(mode) + 1;
-						std::cout << "Transparent present mode " << TransparentPresentModeName(mode)
+						DiagnosticOutput::Line() << "Transparent present mode " << TransparentPresentModeName(mode)
 							<< " failed; fallback to " << TransparentPresentModeName(kTransparentPresentModes[nextIndex]) << "." << std::endl;
 					}
 				}
@@ -1231,7 +1236,7 @@ namespace Inkeys::Drawing::Draw3
 				return true; // 按优先级选第一个可用透明呈现路径。
 		}
 		options.failedCleanup.BeginKnownFailure();
-		std::cout << "All transparent present modes failed." << std::endl;
+		DiagnosticOutput::Line() << "All transparent present modes failed." << std::endl;
 		return false;
 	}
 
@@ -1243,9 +1248,13 @@ namespace Inkeys::Drawing::Draw3
 		impl_->requestedOutputTarget = target;
 		if (++impl_->requestedOutputRevision == 0)
 			++impl_->requestedOutputRevision;
+		if (target == TransparentOutputTarget::PrimaryDrawpad)
+			impl_->dcompHandoffBarrier.Arm(impl_->requestedOutputRevision);
+		else
+			impl_->dcompHandoffBarrier.Cancel();
 		if (StartupEnvironmentDiagnosticsEnabled())
 		{
-			std::cout << "[Draw3Diag][target] requested="
+			DiagnosticOutput::Line() << "[Draw3Diag][target] requested="
 				<< (target == TransparentOutputTarget::SelectionUlw
 					? "DrawpadPresentation" : "Drawpad")
 				<< " revision=" << impl_->requestedOutputRevision << std::endl;
@@ -1368,11 +1377,30 @@ namespace Inkeys::Drawing::Draw3
 			succeeded = impl_->primaryUlwPresenter.Present(
 				impl_->renderer->backBufferTexture.Get(), dirty, presentFull, impl_->performance); // ULW 需要 CPU 读回并调用 UpdateLayeredWindow。
 			impl_->lastObservation = impl_->primaryUlwPresenter.lastObservation;
-			if (!succeeded) impl_->SetFailure(E_FAIL);
+			if (succeeded) impl_->dcompHandoffBarrier.Cancel();
+			else impl_->SetFailure(E_FAIL);
 		}
 		else
 		{
-			const HRESULT result = impl_->PresentSwapChain(dirty, presentFull); // GPU 路径直接 Present1，DWM 读取 alpha。
+			HRESULT result = impl_->PresentSwapChain(dirty, presentFull); // GPU 路径直接 Present1，DWM 读取 alpha。
+			if (impl_->dcompHandoffBarrier.Consume(
+				IsDirectCompositionMode(impl_->activeMode), presentFull,
+				SUCCEEDED(result), impl_->requestedOutputRevision))
+			{
+				// 仅输出交接的全帧等待 DWM 上屏；普通帧和 ULW 不进入此屏障。
+				result = DwmFlush();
+				if (FAILED(result))
+				{
+					// 恢复后的同 revision 全帧仍须建立屏障，不能把失败帧当作已上屏。
+					impl_->dcompHandoffBarrier.Arm(impl_->requestedOutputRevision);
+					DiagnosticOutput::Line() << "[Draw3Diag][handoff] DwmFlush failed"
+						<< " target=Drawpad"
+						<< " revision=" << impl_->requestedOutputRevision
+						<< " contentRevision=" << contentRevision
+						<< " result=0x" << std::hex << static_cast<unsigned long>(result)
+						<< std::dec << std::endl;
+				}
+			}
 			succeeded = SUCCEEDED(result);
 			impl_->lastObservation = {};
 			if (!succeeded || impl_->presentFailureLogged || !impl_->presentSuccessLogged ||
@@ -1380,7 +1408,7 @@ namespace Inkeys::Drawing::Draw3
 			{
 				if (!succeeded || StartupEnvironmentDiagnosticsEnabled())
 				{
-					std::cout << "[Draw3Diag][present] mode="
+					DiagnosticOutput::Line() << "[Draw3Diag][present] mode="
 						<< TransparentPresentModeName(impl_->activeMode)
 						<< " target="
 						<< (target == TransparentOutputTarget::SelectionUlw
@@ -1402,7 +1430,7 @@ namespace Inkeys::Drawing::Draw3
 		impl_->lastObservation.presentedContentRevision = contentRevision;
 		if (!succeeded && !impl_->presentFailureLogged)
 		{
-			std::cout << "Present failed in mode " << TransparentPresentModeName(impl_->activeMode) << std::endl;
+			DiagnosticOutput::Line() << "Present failed in mode " << TransparentPresentModeName(impl_->activeMode) << std::endl;
 			impl_->presentFailureLogged = true;
 		}
 		if (succeeded)

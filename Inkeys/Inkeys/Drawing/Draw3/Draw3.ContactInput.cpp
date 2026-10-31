@@ -16,6 +16,7 @@
 #include <exception>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <vector>
 #include <windows.h>
 #include <concurrentqueue/moodycamel/blockingconcurrentqueue.h>
@@ -687,7 +688,12 @@ namespace Inkeys::Drawing::Draw3
 		HANDLE wakeEvent = nullptr;
 		int64_t qpcFrequency = 0;
 		std::atomic<uint64_t> wakeGeneration = 0;
+		std::atomic<bool> idleMoveWakeArmed = false;
 		std::atomic<uint64_t> admissionRevision = 0;
+		void* admissionDiagnosticContext = nullptr;
+		ContactInputCoordinator::AdmissionDiagnosticSink admissionDiagnosticSink = nullptr;
+		std::mutex admissionGateMutex; // 仅基础门查询和低频 setter 使用；输入 producer 仍只读原子 revision。
+		bool baseAdmissionBlocked = false, shortcutAdmissionBlocked = false, consumerFatal = false;
 		std::atomic<size_t> quarantinedContacts = 0;
 		std::atomic<bool> diagnosticsEnabled = false;
 		std::atomic<uint64_t> downPublished = 0;
@@ -808,7 +814,10 @@ namespace Inkeys::Drawing::Draw3
 			return false;
 		}
 		impl_->Count(impl_->movePublished);
-		return true; // Move 只覆盖最新 snapshot，不触发活动帧唤醒。
+		// 活动帧仍合并 Move；只有即将休眠的唯一消费者订阅一次通知。
+		if (impl_->idleMoveWakeArmed.exchange(false, std::memory_order_acq_rel))
+			impl_->SignalWake();
+		return true;
 	}
 
 	bool ContactInputCoordinator::PublishUp(uint32_t tabletContextId, uint32_t contactId,
@@ -896,18 +905,77 @@ namespace Inkeys::Drawing::Draw3
 		}
 	}
 
+	void ContactInputCoordinator::SetAdmissionDiagnosticSink(void* context, AdmissionDiagnosticSink sink) noexcept
+	{
+		std::scoped_lock lock(impl_->admissionGateMutex);
+		impl_->admissionDiagnosticContext = context;
+		impl_->admissionDiagnosticSink = sink;
+		if (sink) { const auto revision = impl_->admissionRevision.load(std::memory_order_acquire);
+			sink(context, 0, revision % 2 != 0, revision, revision,
+				impl_->baseAdmissionBlocked, impl_->shortcutAdmissionBlocked, impl_->consumerFatal); }
+	}
+
 	void ContactInputCoordinator::SetAdmissionBlocked(bool blocked) noexcept
 	{
-		uint64_t revision = impl_->admissionRevision.load(std::memory_order_acquire);
-		while ((revision % 2 != 0) != blocked)
+		std::scoped_lock lock(impl_->admissionGateMutex);
+		const bool changed = impl_->baseAdmissionBlocked != blocked;
+		impl_->baseAdmissionBlocked = blocked;
+		const uint64_t revision = impl_->admissionRevision.load(std::memory_order_acquire);
+		if ((revision % 2 != 0) != (blocked || impl_->shortcutAdmissionBlocked || impl_->consumerFatal))
 		{
-			if (impl_->admissionRevision.compare_exchange_weak(revision, revision + 1,
-				std::memory_order_acq_rel, std::memory_order_acquire))
-			{
-				(void)PublishControlWake();
-				return;
-			}
+			impl_->admissionRevision.store(revision + 1, std::memory_order_release);
+			(void)PublishControlWake();
 		}
+		if (changed && impl_->admissionDiagnosticSink)
+			impl_->admissionDiagnosticSink(impl_->admissionDiagnosticContext, 1, blocked, revision,
+				impl_->admissionRevision.load(std::memory_order_acquire), impl_->baseAdmissionBlocked,
+				impl_->shortcutAdmissionBlocked, impl_->consumerFatal);
+	}
+
+	void ContactInputCoordinator::SetShortcutAdmissionBlocked(bool blocked) noexcept
+	{
+		std::scoped_lock lock(impl_->admissionGateMutex);
+		const bool changed = impl_->shortcutAdmissionBlocked != blocked;
+		impl_->shortcutAdmissionBlocked = blocked;
+		const uint64_t revision = impl_->admissionRevision.load(std::memory_order_acquire);
+		if ((revision % 2 != 0) != (blocked || impl_->baseAdmissionBlocked || impl_->consumerFatal))
+		{
+			impl_->admissionRevision.store(revision + 1, std::memory_order_release);
+			(void)PublishControlWake();
+		}
+		if (changed && impl_->admissionDiagnosticSink)
+			impl_->admissionDiagnosticSink(impl_->admissionDiagnosticContext, 2, blocked, revision,
+				impl_->admissionRevision.load(std::memory_order_acquire), impl_->baseAdmissionBlocked,
+				impl_->shortcutAdmissionBlocked, impl_->consumerFatal);
+	}
+
+	void ContactInputCoordinator::SetConsumerFatal() noexcept
+	{
+		std::scoped_lock lock(impl_->admissionGateMutex);
+		const bool changed = impl_->consumerFatal != true;
+		impl_->consumerFatal = true;
+		const auto revision = impl_->admissionRevision.load(std::memory_order_acquire);
+		if ((revision & 1U) == 0)
+		{
+			impl_->admissionRevision.store(revision + 1, std::memory_order_release);
+			(void)PublishControlWake();
+		}
+		if (changed && impl_->admissionDiagnosticSink)
+			impl_->admissionDiagnosticSink(impl_->admissionDiagnosticContext, 3, true, revision,
+				impl_->admissionRevision.load(std::memory_order_acquire), impl_->baseAdmissionBlocked,
+				impl_->shortcutAdmissionBlocked, impl_->consumerFatal);
+	}
+
+	bool ContactInputCoordinator::ConsumerFatal() const noexcept
+	{
+		std::scoped_lock lock(impl_->admissionGateMutex);
+		return impl_->consumerFatal;
+	}
+
+	bool ContactInputCoordinator::BaseAdmissionBlocked() const noexcept
+	{
+		std::scoped_lock lock(impl_->admissionGateMutex);
+		return impl_->baseAdmissionBlocked;
 	}
 
 	bool ContactInputCoordinator::AdmissionBlocked() const noexcept
@@ -920,9 +988,10 @@ namespace Inkeys::Drawing::Draw3
 		return impl_->admissionRevision.load(std::memory_order_acquire);
 	}
 
-	bool ContactInputCoordinator::ContactAdmitted(ContactHandle handle) const noexcept
+	bool ContactInputCoordinator::ContactAdmitted(ContactHandle handle, uint64_t* observedRevision) const noexcept
 	{
 		const uint64_t revision = AdmissionRevision();
+		if (observedRevision) *observedRevision = revision;
 		return revision % 2 == 0 && handle.record &&
 			handle.record->Generation() == handle.generation &&
 			handle.record->DownSnapshot().admissionRevision == revision;
@@ -1101,7 +1170,15 @@ namespace Inkeys::Drawing::Draw3
 	void ContactInputCoordinator::ResetForNextRun() noexcept
 	{
 		// 仅由所有 producer 已静止且绘制线程已 join 后的 Host::Start 调用；不与 Closing writer 并发。
+		{
+			std::scoped_lock lock(impl_->admissionGateMutex);
+			impl_->consumerFatal = false;
+			const auto revision = impl_->admissionRevision.load(std::memory_order_acquire);
+			if ((revision & 1U) != 0 && !impl_->baseAdmissionBlocked && !impl_->shortcutAdmissionBlocked)
+				impl_->admissionRevision.store(revision + 1, std::memory_order_release);
+		}
 		impl_->closePauseForTesting.store(nullptr, std::memory_order_relaxed);
+		impl_->idleMoveWakeArmed.store(false, std::memory_order_relaxed);
 #if defined(DRAW3_CONTACT_TESTING)
 		impl_->commandFallbackMissHookForTesting.store(nullptr, std::memory_order_relaxed);
 #endif
@@ -1130,6 +1207,16 @@ namespace Inkeys::Drawing::Draw3
 		impl_->quarantinedContacts.store(0, std::memory_order_relaxed);
 		impl_->lastDequeuedControlWakeKind = ControlWakeKind::General;
 		if (impl_->wakeEvent) ResetEvent(impl_->wakeEvent);
+	}
+
+	void ContactInputCoordinator::ArmIdleMoveWake() noexcept
+	{
+		(void)impl_->idleMoveWakeArmed.exchange(true, std::memory_order_acq_rel);
+	}
+
+	void ContactInputCoordinator::DisarmIdleMoveWake() noexcept
+	{
+		(void)impl_->idleMoveWakeArmed.exchange(false, std::memory_order_acq_rel);
 	}
 
 	uint64_t ContactInputCoordinator::CaptureWakeGeneration() const noexcept

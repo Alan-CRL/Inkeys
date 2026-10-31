@@ -29,6 +29,7 @@ import :Theme;
 import Inkeys.UI.Bar.FramePacing;
 import Inkeys.UI.RenderPipeline;
 import Inkeys.Display;
+import Inkeys.Window;
 
 import <ranges>;
 
@@ -54,7 +55,9 @@ namespace
 	std::mutex pptBusinessFocusMutex;
 	std::function<void()> pptBusinessFocusCallback;
 	Inkeys::UI::Bar::BarA2CallbackDispatcher endShowDispatcher;
+	std::atomic_uint64_t autoCollapseSceneRevision{ 1 };
 	std::atomic_bool whiteboardActive = false;
+	std::atomic<WorkspaceScene> committedChromeScene = WorkspaceScene::Desktop;
 	std::atomic_bool whiteboardBottomDockRequested = false;
 	std::atomic_bool whiteboardDockLockActive = false;
 }
@@ -254,6 +257,7 @@ Inkeys::UI::Bar::Ui3FiniteSignature BarUISetClass::ReadFiniteSignature(
 	signature.validMask |= 8;
 	signature.darkStyle = barStyle.darkStyle ? 1u : 0u;
 	signature.validMask |= 16;
+	double uiBaseScale = 0.0;
 	// 环境只做一次非阻塞读取；锁忙/未知display不填零冒充有效mask。
 	{
 		unique_lock displayLock(pendingDisplayPublishMutex, std::try_to_lock);
@@ -265,11 +269,14 @@ Inkeys::UI::Bar::Ui3FiniteSignature BarUISetClass::ReadFiniteSignature(
 			{
 				signature.displaySerial = serial;
 				signature.dpi = dpi;
+				uiBaseScale = pendingDisplayUiBaseScale.load(std::memory_order_relaxed);
 				signature.validMask |= 32 | 64;
 			}
 		}
 	}
-	const double configZoom = barStyle.configZoom;
+	// wire 保留原字段名，倍率含 UI 基准/DPI 校正；Source 的 DPI×倍率仍还原真实 UI scale。
+	const double configZoom = uiBaseScale * USER_DEFAULT_SCREEN_DPI
+		/ (signature.dpi ? signature.dpi : USER_DEFAULT_SCREEN_DPI) * barStyle.configZoom;
 	signature.configZoomBits = std::bit_cast<std::uint64_t>(configZoom);
 	if (isfinite(configZoom) && configZoom > 0.0) signature.validMask |= 128;
 	if (Inkeys::UI::Bar::WhiteboardActive() || Inkeys::UI::Bar::PptPresentationActive()) signature.validMask = 0;
@@ -284,7 +291,7 @@ void BarUISetClass::UpdateRendering(bool updateState)
 	{
 		lock_guard<mutex> lock(mtx);
 		// 按钮、面板归位和粗细文字使用同一工具代次，再统一发布渲染请求。
-		const auto stateMode = GetStateModeSnapshot();
+		const auto stateMode = Inkeys::UI::Bar::CurrentUi3FiniteMutation() ? GetStateModeSnapshot() : GetCommittedStateModeSnapshot();
 		barButtonSet.StateUpdate(stateMode);
 		// 仅在画笔模式刷新粗细文字，收起过程中保留最后一次有效显示。
 		if (stateMode.StateModeSelect == StateModeSelectEnum::IdtPen)
@@ -386,20 +393,27 @@ namespace Inkeys::UI::Bar
 		return pptPresentationActive.load(std::memory_order_acquire);
 	}
 
+	std::uint64_t AutoCollapseSceneRevision() noexcept
+	{
+		return autoCollapseSceneRevision.load(std::memory_order_acquire);
+	}
+
 	void PublishPptSession(std::uint64_t session, bool active, HWND showWindow) noexcept
 	{
 		bool changed = false;
+		bool windowChanged = false;
 		{
 			std::scoped_lock lock(pptSceneMutex);
 			// 先发布完整载荷，再开放场景边沿；渲染线程不能读到旧窗口或旧 dock 条件。
-			pptPresentationWindow.store(active ? showWindow : nullptr, std::memory_order_release);
+			windowChanged = pptPresentationWindow.exchange(active ? showWindow : nullptr,
+				std::memory_order_acq_rel) != (active ? showWindow : nullptr);
 			changed = pptPresentationActive.exchange(active, std::memory_order_acq_rel) != active;
 			changed = pptSceneState.Publish(session, active) || changed;
 		}
-		if (changed)
+		// COM 这里只发布后台事实，稳定 chrome/桌面基线由协调 Commit 的通知更新。
+		// 同场窗口锚变化只刷新布局，不重放场次进入和位置恢复。
+		if (changed || windowChanged)
 		{
-			// 进出放映都只收起浮窗。回到桌面时若 Redo 仍可用，显示 2×1，不重新弹出。
-			barUISet.SettleRecallChromeForWorkspace();
 			barUISet.UpdateRendering(
 				contentStateUpdatesReady.load(std::memory_order_acquire));
 		}
@@ -420,24 +434,26 @@ namespace Inkeys::UI::Bar
 	{
 		return pptSceneMonitor.load(std::memory_order_acquire);
 	}
+	void UpdateSceneMonitor(HMONITOR monitor) noexcept
+	{
+		pptSceneMonitor.store(monitor, std::memory_order_release);
+		barUISet.PublishDisplaySnapshot(Inkeys::Display::GetSnapshot());
+	}
 	void UpdatePptSceneMonitor(HWND window) noexcept
 	{
-		{
-			std::scoped_lock lock(pptSceneMutex);
-			if (!WhiteboardActive() && window && IsWindow(window))
-				pptSceneMonitor.store(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST),
-					std::memory_order_release);
-		}
-		barUISet.PublishDisplaySnapshot(Inkeys::Display::GetSnapshot());
+		UpdateSceneMonitor(window && IsWindow(window)
+			? MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST) : nullptr);
 	}
 	double SceneBottomDockInsetDip() noexcept
 	{
-		return WhiteboardActive() || pptDockSceneActive.load(std::memory_order_acquire)
-			? 5.0 : 0.0;
+		const auto workspace = GetWorkspaceSceneSnapshot();
+		return ResolveBarWorkspaceBottomInsetDip(barUISet.barState.fold,
+			workspace.committed == WorkspaceScene::Whiteboard, workspace.committed == WorkspaceScene::Presentation,
+			workspace.committedMinimized);
 	}
 	bool PptBusinessFocusAllowed() noexcept
 	{
-		return PptPresentationActive() && !WhiteboardActive()
+		return PptPresentationActive() && !GetWorkspaceSceneSnapshot().pending && !WhiteboardActive()
 			&& !barUISet.barState.drawAttributeBar.colorPickerOpen
 			&& !barUISet.barState.eraserAttribute;
 	}
@@ -483,36 +499,18 @@ namespace Inkeys::UI::Bar
 
 	void SetWhiteboardActive(bool active) noexcept
 	{
-		const bool changed = whiteboardActive.exchange(active,
-			std::memory_order_acq_rel) != active;
+		const auto scene = GetWorkspaceSceneSnapshot().committed;
+		active = scene == WorkspaceScene::Whiteboard;
+		const bool whiteboardChanged = whiteboardActive.exchange(active, std::memory_order_acq_rel) != active;
+		const bool changed = committedChromeScene.exchange(scene, std::memory_order_acq_rel) != scene;
 		if (changed)
 		{
-			// 工作区切换时默认使用拖拽模式，属性浮层保持收起；后续由用户按钮控制展开。
-			barUISet.CollapseAuxiliaryPanels(true);
+			autoCollapseSceneRevision.fetch_add(1, std::memory_order_acq_rel);
+			barUISet.SettleRecallChromeForWorkspace();
 		}
-		if (active)
-		{
-			if (changed)
-			{
-				// 白板仍以主屏为场景；返回时保持原有收起位置，不重放 PPT 入口。
-				{
-					std::scoped_lock lock(pptSceneMutex);
-					pptSceneMonitor.store(nullptr, std::memory_order_release);
-				}
-				barUISet.PublishDisplaySnapshot(Inkeys::Display::GetSnapshot());
-			}
-			RequestWhiteboardBottomDock();
-		}
-		else
-		{
-			// 退出白板后主栏回到 Presentation 的收起态，避免下一次桌面点击
-			// 被残留的 bottom dock 或辅助面板重新唤醒。
-			barUISet.barState.fold = true;
-			whiteboardBottomDockRequested.store(false, std::memory_order_release);
-			whiteboardDockLockActive.store(false, std::memory_order_release);
-		}
-		if (changed || contentStateUpdatesReady.load(std::memory_order_acquire))
-			barUISet.UpdateRendering();
+		// 此缓存仅去重渲染通知；工作区真值始终读统一 Committed。
+		if (whiteboardChanged && !active) whiteboardDockLockActive.store(false, std::memory_order_release);
+		if (changed || contentStateUpdatesReady.load(std::memory_order_acquire)) barUISet.UpdateRendering();
 	}
 
 	void CollapseAuxiliaryPanels(bool cancelCapture) noexcept
@@ -522,7 +520,7 @@ namespace Inkeys::UI::Bar
 
 	bool WhiteboardActive() noexcept
 	{
-		return whiteboardActive.load(std::memory_order_acquire);
+		return GetWorkspaceSceneSnapshot().committed == WorkspaceScene::Whiteboard;
 	}
 
 	void RequestWhiteboardBottomDock() noexcept
@@ -552,7 +550,8 @@ namespace Inkeys::UI::Bar
 
 	bool HideWhiteboardSnapIndicator() noexcept
 	{
-		return WhiteboardActive();
+		// 白板沿用真实拖动的资格门禁；程序入场/恢复不会建立吸附提示资格。
+		return false;
 	}
 
 	void SetContentStateUpdatesReady(bool ready) noexcept

@@ -13,6 +13,7 @@ $toolNames=@('Pen','HardPen','Highlighter','Eraser','Laser','SolidLine','DashedL
 $totals.gpu_non_render_candidates=0L; $totals.gpu_unmatched=0L
 $captureSchema=1; $renderGroups=@{}; $graphicsTop=New-Object Collections.ArrayList
 $graphics=@{coverage='not_collected_by_v1';calls_seen=0L;calls_retained=0L;calls_dropped=0L;slow_calls_seen=0L;slow_calls_retained=0L;slow_calls_dropped=0L;resources_seen=0L;resources_retained=0L;resources_dropped=0L;unique_detail_calls=0L;invalid_detail_calls=0L;group_calls_dropped=0L;site_collisions=0L;groups=(New-Object Collections.ArrayList);hosts=@{}}
+$inputLifecycle=@{coverage='not_collected';hosts=@{};dequeued=0L;published_down_with_lifecycle=0L;published_down_without_lifecycle_evidence=0L;not_dequeued_with_complete_lifecycle=0L;dispositions=@{};reasons=@{};gate_sources=@{};invalidation_reasons=@{};lifecycle_seen=0L;lifecycle_retained=0L;lifecycle_dropped=0L;admission_seen=0L;admission_retained=0L;admission_dropped=0L}
 $gpuCoverage=@{draw_frames=0L;ready_draw_samples=0L;ready_draw_frames=0L;empty_work_samples=0L;missing_marker_samples=0L;clipped_marker_samples=0L;unmatched_samples=0L;longest_covered_frame_work_ms=$null;primary_draw_frames=0L;selection_draw_frames=0L;ink_draw_frames=0L;legacy_inferred_samples=0L;geometry_samples=0L;composite_samples=0L;readback_samples=0L;stage_without_work=0L;prior_samples=0L;ready_prior_draw_segments=0L}
 $graphicsRoles=@('unknown','ink_data','global_constants','highlighter_data','laser_data','composite_vertices','layer_texture','back_buffer','staging_readback','snapshot_texture','other');$graphicsPasses=@('unknown','initialization','geometry','snapshot','composite','present','recovery');$graphicsAttributions=@('frame','prior','split_prior_frame','cross_frame','unassigned')
 $coveredGpuFrames=@{}; $graphicsOperations=@('map','write_copy','write_constant','unmap','bind','copy','clear','draw','present','other')
@@ -67,6 +68,56 @@ function Csv-Rows([string]$Path,[string[]]$Required,[scriptblock]$Action,[int]$B
     } catch { Add-Issue ($Path + ': ' + $_.Exception.Message) }
     finally { $reader.Dispose() }
     return $rows
+}
+function Lifecycle-Key($Row,[string]$AdmissionField) {
+    return ([string]$Row.record_id+':'+$Row.generation+':'+$Row.sequence+':'+$Row.source_qpc+':'+$Row[$AdmissionField])
+}
+function Analyze-InputLifecycle([string]$Directory,[string]$HostName,$Session) {
+    $lc=@{collected=$false;complete=$false;rows=0L;invalid=0L;gates=0L;gate_invalid=0L;by_key=@{};dispositions=@{};reasons=@{};gate_sources=@{};published_matches=0L;published_missing=0L}
+    $inputLifecycle.hosts[$HostName]=$lc
+    $declared=@($Session['capabilities']) -contains 'input_lifecycle'
+    if ($Session['raw_schemas'] -is [Collections.IDictionary]) {$declared=$declared -or $Session['raw_schemas'].ContainsKey('input-lifecycle.csv') -or $Session['raw_schemas']['input-events.csv'] -eq 2}
+    if (-not $declared) { return $lc }
+    $lc.collected=$true;$lc.complete=$true;if ($inputLifecycle.coverage -ne 'partial') {$inputLifecycle.coverage='collected'}
+    try {
+        foreach ($kind in @('lifecycle','admission')) {
+            $seen=Get-PerfJsonInteger $Session ($kind+'_seen');$kept=Get-PerfJsonInteger $Session ($kind+'_retained');$dropped=Get-PerfJsonInteger $Session ($kind+'_dropped');$limit=4096;if ($kind -eq 'admission') {$limit=1024};$capacity=Get-PerfJsonInteger $Session ($kind+'_capacity') 1 $limit
+            if ($seen -ne ($kept+$dropped) -or $kept -gt $capacity) {throw ($kind+' lifecycle accounting不符')}
+            $inputLifecycle[$kind+'_seen']+=$seen;$inputLifecycle[$kind+'_retained']+=$kept;$inputLifecycle[$kind+'_dropped']+=$dropped
+            if ($dropped -gt 0) {$lc.complete=$false;Add-Issue ($HostName+' '+$kind+' 容量掉样，落笔去向为部分证据')}
+        }
+        [void](Get-PerfJsonInteger $Session['raw_schemas'] 'input-lifecycle.csv' 1 1);[void](Get-PerfJsonInteger $Session['raw_schemas'] 'admission-events.csv' 1 1);[void](Get-PerfJsonInteger $Session['raw_schemas'] 'input-events.csv' 2 2)
+    } catch {$lc.complete=$false;Add-Issue ($HostName+' input lifecycle: '+$_.Exception.Message)}
+    $lifecycleNumericColumns=@('record_id','generation','sequence','tablet_context_id','contact_id','source_qpc','down_admission_revision','current_admission_revision','dequeue_qpc','decision_qpc','gate_flags','workspace','disposition','reason','related_record_id','related_generation')
+    $action={param($row)
+        if ($null -eq $row) {$lc.invalid++;return}
+        foreach ($field in $lifecycleNumericColumns) {if ($field -ne 'disposition' -and $field -ne 'reason') {[void](Number $row $field)}}
+        if ((Number $row 'record_id') -eq 0 -or (Number $row 'generation') -eq 0 -or (Number $row 'sequence') -eq 0 -or ((Number $row 'sequence') % 2) -ne 0) {throw 'Down生命周期身份无效'}
+        $source=Number $row 'source_qpc';$dequeue=Number $row 'dequeue_qpc';$decision=Number $row 'decision_qpc'
+        if ($source -eq 0 -or $dequeue -lt $source -or $decision -lt $dequeue) {throw 'Down生命周期时间无效/逆序'}
+        if (@('accepted','rejected','suppressed','reconnected','unknown') -cnotcontains [string]$row.disposition) {throw 'Down disposition非法'}
+        if (@('accepted','admission_blocked','admission_changed','selection','loading','stale_generation','init_pool_failed','model_reset_failed','model_down_failed','gesture_suppressed','gesture_pan','laser_additional','reconnected','unresolved') -cnotcontains [string]$row.reason) {throw 'Down reason非法'}
+        $key=Lifecycle-Key $row 'down_admission_revision';if ($lc.by_key.ContainsKey($key)) {throw '重复Down生命周期身份'}
+        $lc.by_key[$key]=$row;$inputLifecycle.dequeued++
+        Count-Key $lc.dispositions ([string]$row.disposition);Count-Key $inputLifecycle.dispositions ([string]$row.disposition);Count-Key $lc.reasons ([string]$row.reason);Count-Key $inputLifecycle.reasons ([string]$row.reason)
+        if ($row.disposition -eq 'unknown') {Add-Issue ($HostName+' Down处理结果未完成: '+$key);$lc.complete=$false}
+    }
+    $remaining=[Math]::Min(4096,[Math]::Max(0,$rowBudget-[int]$inputLifecycle.dequeued))
+    $lc.rows=Csv-Rows (Join-Path $Directory 'input-lifecycle.csv') $lifecycleNumericColumns $action $remaining
+    if ($lc.rows -ne $Session['lifecycle_retained'] -or $lc.invalid -gt 0) {$lc.complete=$false;Add-Issue ($HostName+' 生命周期CSV缺行/非法或与retained不符')}
+    $gateColumns=@('event_id','qpc','source','requested_blocked','old_revision','new_revision','base_blocked','shortcut_blocked','consumer_fatal');$gateIds=@{}
+    $gateAction={param($row)
+        if ($null -eq $row) {$lc.gate_invalid++;return}
+        foreach ($field in @('event_id','qpc','old_revision','new_revision')) {[void](Number $row $field)}
+        foreach ($field in @('requested_blocked','base_blocked','shortcut_blocked','consumer_fatal')) {[void](Flag $row $field)}
+        if ((Number $row 'event_id') -eq 0 -or (Number $row 'qpc') -eq 0 -or $gateIds.ContainsKey([string]$row.event_id) -or (Number $row 'new_revision') -lt (Number $row 'old_revision')) {throw '门禁事件身份/版本非法'}
+        if (@('initial','base','shortcut','fatal') -cnotcontains [string]$row.source) {throw '门禁来源非法'}
+        $gateIds[[string]$row.event_id]=$true;Count-Key $lc.gate_sources ([string]$row.source);Count-Key $inputLifecycle.gate_sources ([string]$row.source)
+    }
+    $lc.gates=Csv-Rows (Join-Path $Directory 'admission-events.csv') $gateColumns $gateAction 1024
+    if ($lc.gates -ne $Session['admission_retained'] -or $lc.gate_invalid -gt 0) {$lc.complete=$false;Add-Issue ($HostName+' 门禁CSV缺行/非法或与retained不符')}
+    if (-not $lc.complete) {$inputLifecycle.coverage='partial'}
+    return $lc
 }
 function Distribution($Values) {
     if ($null -eq $Values -or $Values.Count -eq 0) { return @{count=0;mean_ms=$null;p50_ms=$null;p90_ms=$null;p95_ms=$null;p99_ms=$null;max_ms=$null;standard_deviation_ms=$null;p99_reason='无有效样本'} }
@@ -463,7 +514,7 @@ foreach ($directory in $hostDirectories) {
         if ($graphics.coverage -eq 'not_collected_by_v1') {$graphics.coverage='collected_v2'}
         try {
             $raw=@{'session.json'=2;'initialization.json'=1;'frames.csv'=2;'input-events.csv'=1;'gpu.csv'=2;'resources.csv'=1;'graphics-calls.csv'=1;'slow-graphics-calls.csv'=1;'graphics-groups.csv'=1}
-            foreach ($name in $raw.Keys) { [void](Get-PerfJsonInteger $session['raw_schemas'] $name $raw[$name] $raw[$name]) }
+            foreach ($name in $raw.Keys) { if ($name -eq 'input-events.csv') {[void](Get-PerfJsonInteger $session['raw_schemas'] $name 1 2)} else {[void](Get-PerfJsonInteger $session['raw_schemas'] $name $raw[$name] $raw[$name])} }
         } catch { Add-Issue ($hostName+' raw_schemas: '+$_.Exception.Message) }
     }
     $state=@{previous=$null;previous_present=$null;first=$null;last=$null}
@@ -575,6 +626,7 @@ foreach ($directory in $hostDirectories) {
     $totals.frames_csv_rows+=$frameRows
     if ($frameRows -ne [long]$session['frames_retained']) { Add-Issue ($hostName + ': frames CSV 行数与 retained 不符') }
     if ($null -ne $state.first) { $hostSummary.coverage_ms=[double]($state.last-$state.first)*1000.0/$frequency; $hostSummary.first_frame_qpc=$state.first; $hostSummary.last_frame_qpc=$state.last }
+    $lifecycleHost=Analyze-InputLifecycle $directory.FullName $hostName $session
     $seenTokens=@{}; $publishedKeys=@{}; $inputState=@{last=$null}
     $inputAction={param($row)
         if ($null -eq $row) { $totals.input_invalid++; $hostSummary.inputs_invalid++; return }
@@ -595,6 +647,12 @@ foreach ($directory in $hostDirectories) {
         $published=Flag $row 'publication_succeeded'; $supported=Flag $row 'proof_supported'; $validProof=Flag $row 'proof_valid'
         $consume=Number $row 'consume_qpc'; $raster=Number $row 'raster_qpc'; $present=Number $row 'present_return_qpc'; $frameSerial=Number $row 'frame_serial'
         $record=Number $row 'record_id'; $generation=Number $row 'generation'; $sequence=Number $row 'sequence'; $source=Number $row 'source_qpc'; [void](Number $row 'admission_revision')
+        if ($row.ContainsKey('invalidation_reason')) {Count-Key $inputLifecycle.invalidation_reasons ([string](Number $row 'invalidation_reason'))}
+        if ($phaseNumber -eq 0 -and $published -and $lifecycleHost.collected) {
+            $downKey=Lifecycle-Key $row 'admission_revision'
+            if ($lifecycleHost.by_key.ContainsKey($downKey)) {$lifecycleHost.published_matches++;$inputLifecycle.published_down_with_lifecycle++}
+            else {$lifecycleHost.published_missing++;$inputLifecycle.published_down_without_lifecycle_evidence++;if ($lifecycleHost.complete -and $captureIdentityVerified -and $completion['capture_complete'] -eq $true) {$inputLifecycle.not_dequeued_with_complete_lifecycle++}}
+        }
         $timeValid=$true
         try {
             [void](Add-Delta $row 'callback_entry_qpc' 'callback_end_qpc' ($prefix+'callback_total') $frequency)
@@ -651,9 +709,12 @@ foreach ($directory in $hostDirectories) {
         else { $totals.input_valid++; $hostSummary.inputs_valid++ }
     }
     $inputRequired=@('callback_token','phase','tablet_context_id','contact_id','device_type','packet_count','callback_entry_qpc','source_qpc','published_qpc','callback_end_qpc','publication_succeeded','callback_outcome','record_id','generation','sequence','admission_revision','consume_qpc','process_end_qpc','adopt_qpc','raster_qpc','stored_qpc','present_return_qpc','frame_serial','workspace_id','page_id','scene_generation','raster_generation','output_generation','output_target','output_revision','content_token','item_token','proof_kind','proof_supported','proof_valid','outcome')
+    if ($lifecycleHost.collected) {$inputRequired+='invalidation_reason'}
     $inputRows=Csv-Rows (Join-Path $directory.FullName 'input-events.csv') $inputRequired $inputAction ([Math]::Max(0,$rowBudget-[int]$totals.input_csv_rows))
     $totals.input_csv_rows+=$inputRows
     if ($inputRows -ne [long]$session['inputs_retained']) { Add-Issue ($hostName + ': input CSV 行数与 retained 不符') }
+    if ($lifecycleHost.collected -and $session['inputs_dropped'] -eq 0) {foreach ($key in $lifecycleHost.by_key.Keys) {if (-not $publishedKeys.ContainsKey($key)) {Add-Issue ($hostName+' 生命周期没有对应已发布Down: '+$key);$lifecycleHost.complete=$false;$inputLifecycle.coverage='partial'}}}
+    [void]$lifecycleHost.Remove('by_key')
     $gpuAction={param($row)
         if ($null -eq $row) { $totals.gpu_invalid++; return }
         foreach ($field in @('frame_serial','device_epoch','frequency','geometry_begin','geometry_end','composite_begin','composite_end','readback_begin','readback_end')) { [void](Number $row $field) }; [void](Signed $row 'hresult')
@@ -725,6 +786,9 @@ if ($completion -and $completion['export_status']) {
     foreach ($field in @('frames_seen','frames_retained','frames_dropped','inputs_seen','inputs_retained','inputs_dropped','receipts_seen','receipts_retained','receipts_dropped','proof_overflow')) {
         try { if ((Get-PerfJsonInteger $completion['export_status'] $field) -ne $totals[$field]) { Add-Issue ('completion 汇总不符: ' + $field) } } catch { Add-Issue $_.Exception.Message }
     }
+    foreach ($field in @('lifecycle_seen','lifecycle_retained','lifecycle_dropped','admission_seen','admission_retained','admission_dropped')) {
+        if ($completion['export_status'].ContainsKey($field) -or $inputLifecycle.coverage -ne 'not_collected') {try {if ((Get-PerfJsonInteger $completion['export_status'] $field) -ne $inputLifecycle[$field]) {Add-Issue ('completion 输入生命周期汇总不符: '+$field)}} catch {Add-Issue $_.Exception.Message}}
+    }
     foreach ($field in @('graphics_calls_seen','graphics_calls_retained','graphics_calls_dropped','slow_graphics_calls_seen','slow_graphics_calls_retained','slow_graphics_calls_dropped','resources_seen','resources_retained','resources_dropped','graphics_group_calls_dropped','graphics_site_collisions')) {
         if ($completion['export_status'].ContainsKey($field)) {
             $mapped=$field.Replace('slow_graphics_calls','slow_calls').Replace('graphics_calls','calls').Replace('graphics_group_calls_dropped','group_calls_dropped').Replace('graphics_site_collisions','site_collisions')
@@ -758,11 +822,13 @@ $renderDistributions=@{}; foreach ($key in $renderGroups.Keys) {$g=$renderGroups
 $matrixSummary=Analyze-ResourceMatrix $CaptureRoot $launch
 $graphicsSummary=@{};foreach ($key in $graphics.Keys) {$graphicsSummary[$key]=$graphics[$key]};$graphicsSummary.groups=@($graphics.groups | Sort-Object -Property @{Expression={$_.total_ms};Descending=$true} | Select-Object -First 256);$graphicsSummary['groups_in_csv']=$graphics.groups.Count;$graphicsSummary['groups_json_limit']=256
 $batchDistribution=Distribution $metrics['frame_consumed_batches'];$inputBatchCounts=@{unit='consumed_callback_batches_per_retained_owner_frame';frames=$batchDistribution.count;mean_batches=$batchDistribution.mean_ms;p50_batches=$batchDistribution.p50_ms;p95_batches=$batchDistribution.p95_ms;p99_batches=$batchDistribution.p99_ms;max_batches=$batchDistribution.max_ms;p99_reason=$batchDistribution.p99_reason}
-$summary=@{schema_version=2;capture_schema=$captureSchema;analyzer_revision=3;input_batch_counts=$inputBatchCounts;graphics=$graphicsSummary;gpu_coverage=$gpuCoverage;render_groups=$renderDistributions;resource_matrix=$matrixSummary;status=$status;session_id=$recordedSession;capture_identity_verified=$captureIdentityVerified;generated_utc=[DateTime]::UtcNow.ToString('o');totals=$totals;distributions=$distributions;input_phases=$phases;input_tool_phases=$toolPhases;gpu_statuses=$gpuStatuses;hardware=$hardware;hosts=$hosts;issues=$issues;analysis_limits=@{hosts=$hostBudget;frames=$frameBudget;input_rows=$rowBudget;gpu_rows=$rowBudget;values_per_distribution=$metricBudget;tool_phase_groups=40;csv_bytes=67108864;csv_line_chars=16384;issue_details=256;top_frames=100};percentile_method='nearest_rank_ceiling_n_times_p';p99_minimum_samples=1000;latency_boundary='RTS_callback_to_real_content_software_Present_return';stage_relationship='inclusive_nested_do_not_sum';normal_mode_evidence='disabled_path_contract 为静态声明；本报告不是正常模式性能实测'}
+# 只有整轮证据完整时才将缺少生命周期称为未出队，其他缺口保持未知。
+if ($totals.validation_issues -gt 0) {$inputLifecycle.not_dequeued_with_complete_lifecycle=0;if ($inputLifecycle.coverage -eq 'collected') {$inputLifecycle.coverage='partial'}}
+$summary=@{schema_version=2;capture_schema=$captureSchema;analyzer_revision=4;input_lifecycle=$inputLifecycle;input_batch_counts=$inputBatchCounts;graphics=$graphicsSummary;gpu_coverage=$gpuCoverage;render_groups=$renderDistributions;resource_matrix=$matrixSummary;status=$status;session_id=$recordedSession;capture_identity_verified=$captureIdentityVerified;generated_utc=[DateTime]::UtcNow.ToString('o');totals=$totals;distributions=$distributions;input_phases=$phases;input_tool_phases=$toolPhases;gpu_statuses=$gpuStatuses;hardware=$hardware;hosts=$hosts;issues=$issues;analysis_limits=@{hosts=$hostBudget;frames=$frameBudget;input_rows=$rowBudget;gpu_rows=$rowBudget;values_per_distribution=$metricBudget;tool_phase_groups=40;csv_bytes=67108864;csv_line_chars=16384;issue_details=256;top_frames=100};percentile_method='nearest_rank_ceiling_n_times_p';p99_minimum_samples=1000;latency_boundary='RTS_callback_to_real_content_software_Present_return';stage_relationship='inclusive_nested_do_not_sum';normal_mode_evidence='disabled_path_contract 为静态声明；本报告不是正常模式性能实测'}
 Write-PerfJson (Join-Path $CaptureRoot 'summary.json') $summary
 
 $report=New-Object Text.StringBuilder
-[void]$report.AppendLine('# Draw3 性能诊断包 3 分析报告（兼容 v1/v2）')
+[void]$report.AppendLine('# Draw3 性能诊断包 4 分析报告（兼容旧版）')
 [void]$report.AppendLine('')
 [void]$report.AppendLine('采集完整性：**' + $status + '**。这是数据完整性状态，不是性能 PASS。')
 [void]$report.AppendLine('帧分母 seen/retained/dropped：' + $totals.frames_seen + '/' + $totals.frames_retained + '/' + $totals.frames_dropped + '；CSV 有效/非法：' + $totals.frames_valid + '/' + $totals.frames_invalid + '。')
@@ -811,6 +877,12 @@ foreach ($g in @($graphics.groups | Sort-Object -Property @{Expression={$_.total
 [void]$report.AppendLine('')
 [void]$report.AppendLine('graphics-call-summary.csv 给出全程固定分组 count/total/max/fail/bytes，明细 P50/P95 仅针对有限前缀+慢前缀的去重样本，带慢样本选择偏向，不能当全会话分位数。frame-graphics-summary.csv 用逐帧固定 leaf 计量和原始区间并集分别解释覆盖；parent/nested、非法与 prior 不重复相加，缺测保持 null。top-long-graphics-calls.csv 保留最慢 100 调用、资源角色/代次/Map flags、原始行和关联帧。')
 if ($graphics.coverage -eq 'not_collected_by_v1') {[void]$report.AppendLine('旧 v1 未采集 per-resource/Unmap/绑定/常量写入细项；可定位到已有阶段，不能从残差指定某个未测 API。')}
+[void]$report.AppendLine('Down生命周期覆盖：'+$inputLifecycle.coverage+'；真实出队 '+$inputLifecycle.dequeued+'；已发布Down匹配生命周期 '+$inputLifecycle.published_down_with_lifecycle+'；未找到出队证据 '+$inputLifecycle.published_down_without_lifecycle_evidence+'（其中生命周期完整且正常导出 '+$inputLifecycle.not_dequeued_with_complete_lifecycle+'）。旧包未采集或容量掉样时，缺少记录不能证明未出队。')
+[void]$report.AppendLine('| Down处理结果 | 数量 |')
+[void]$report.AppendLine('|---|---:|')
+foreach ($reason in @($inputLifecycle.reasons.Keys | Sort-Object)) {[void]$report.AppendLine('| '+$reason+' | '+$inputLifecycle.reasons[$reason]+' |')}
+[void]$report.AppendLine('门禁变化来源：'+([Draw3PerfWire]::Json($inputLifecycle.gate_sources))+'；具体时刻、旧/新版本及基础/快捷操作/致命状态见 admission-events.csv。消费前门禁拒绝已在 input-lifecycle.csv 单列，不再从 published_not_consumed 推断拒绝原因。')
+[void]$report.AppendLine('')
 [void]$report.AppendLine('输入已发布未消费是生产覆盖/准入/合并链的观测，不等于诊断丢包。Down/Move/Up 的 consumed_of_published、published_not_consumed、callback 间隙及帧内实际消费批次数在 summary.json 中；采集掉样另列。')
 [void]$report.AppendLine('保留 owner 帧内实际消费批次数 P50/P95/max='+ (Display-Number $inputBatchCounts.p50_batches)+' / '+(Display-Number $inputBatchCounts.p95_batches)+' / '+(Display-Number $inputBatchCounts.max_batches)+' 批/帧，分母 '+$inputBatchCounts.frames+'（包含已保留空循环）；这是计数，不是毫秒。')
 [void]$report.AppendLine('')

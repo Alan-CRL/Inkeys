@@ -227,10 +227,20 @@ export namespace Inkeys::Drawing::Draw3
 		void Recycle(ContactHandle handle) noexcept;
 		// 被拒收或收尾的 contact 保留物理 route 到终态；Closing 竞态由 producer 延后回收。
 		void DiscardUntilTerminal(ContactHandle handle) noexcept;
+		using AdmissionDiagnosticSink = void (*)(void*, uint32_t, bool, uint64_t, uint64_t, bool, bool, bool) noexcept;
+		// 只借用回调，避免独立 ContactInput 测试链接整个性能采集器。
+		void SetAdmissionDiagnosticSink(void* context, AdmissionDiagnosticSink sink) noexcept;
 		void SetAdmissionBlocked(bool blocked) noexcept;
+		// 快捷键租约独立拥有一位门禁，释放不能打开 PPT/load/fatal 的基础门禁。
+		void SetShortcutAdmissionBlocked(bool blocked) noexcept;
+		// 绘制消费者致命停止后只能在真实停止的下一生命周期重置。
+		void SetConsumerFatal() noexcept;
+		bool ConsumerFatal() const noexcept;
+		// 仅用于检测基础门变化；快捷键租约仍通过合并门阻止新输入。
+		bool BaseAdmissionBlocked() const noexcept;
 		bool AdmissionBlocked() const noexcept;
 		uint64_t AdmissionRevision() const noexcept;
-		bool ContactAdmitted(ContactHandle handle) const noexcept;
+		bool ContactAdmitted(ContactHandle handle, uint64_t* observedRevision = nullptr) const noexcept;
 		bool HasQuarantinedContacts() const noexcept;
 		// RTS 停止回调后取消仍由生产者持有的全部 contact。
 		void CloseAllProducerContacts(int64_t qpc) noexcept;
@@ -262,6 +272,9 @@ export namespace Inkeys::Drawing::Draw3
 		void AcknowledgeControlWake() noexcept;
 		// 仅在上一代生产者和绘制线程均停止后调用，清除旧代际排队事件。
 		void ResetForNextRun() noexcept;
+		// 唯一消费者在休眠前订阅一次成功 Move；arm 后必须复查已消费 sequence。
+		void ArmIdleMoveWake() noexcept;
+		void DisarmIdleMoveWake() noexcept;
 		// 捕获活动等待使用的单调 wake generation。
 		uint64_t CaptureWakeGeneration() const noexcept;
 		// 等待 generation 变化或帧预算到期；返回 true 表示被输入/控制请求打断。

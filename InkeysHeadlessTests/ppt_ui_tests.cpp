@@ -168,6 +168,35 @@ namespace
 
 	void TestPageStatePublication()
 	{
+		PagePresentationState publication{ 2, 8, 42, PageStateMode::BasicControl };
+		Check(!publication.CanAcknowledge(2, 8, 42, publication.pageAckEpoch),
+			"basic control mode cannot forward even a nonzero stale ink target ack");
+		publication.Publish(2, 8, 42, PageStateMode::Pending);
+		Check(!publication.CanAcknowledge(2, 8, 42, publication.pageAckEpoch),
+			"busy display retention cannot forward a prior page-ready ack");
+		publication.Publish(2, 8, 42, PageStateMode::InkReady);
+		const auto firstReadyEpoch = publication.pageAckEpoch;
+		Check(publication.CanAcknowledge(2, 8, 42, firstReadyEpoch)
+			&& !publication.CanAcknowledge(2, 8, 41, firstReadyEpoch)
+			&& !publication.CanAcknowledge(3, 8, 42, firstReadyEpoch)
+			&& !publication.CanAcknowledge(2, 9, 42, firstReadyEpoch),
+			"ink mode requires the currently published target and exact page tuple");
+		publication.Publish(2, 8, 42, PageStateMode::Pending);
+		publication.Publish(2, 8, 42, PageStateMode::InkReady);
+		Check(publication.pageAckEpoch != firstReadyEpoch
+			&& !publication.CanAcknowledge(2, 8, 42, firstReadyEpoch)
+			&& publication.CanAcknowledge(2, 8, 42, publication.pageAckEpoch),
+			"same-page busy recovery rejects a late pre-pause frame by captured epoch");
+		const auto recoveredEpoch = publication.pageAckEpoch;
+		publication.Publish(2, 8, 42, PageStateMode::InkReady);
+		Check(publication.pageAckEpoch == recoveredEpoch,
+			"identical page and mode heartbeats do not create needless ack epochs");
+		publication = { -1, 8, 43, PageStateMode::InkReady };
+		Check(publication.CanAcknowledge(-1, 8, 43, publication.pageAckEpoch),
+			"presented end-screen keeps the same explicit ink acknowledgment contract");
+		publication = { 2, 8, 0, PageStateMode::InkReady };
+		Check(!publication.CanAcknowledge(2, 8, 0, publication.pageAckEpoch),
+			"ink mode alone cannot fabricate an accepted target revision");
 		const auto ready = ResolvePageStateForPublication(7, 12, 7, 12);
 		Check(ready.currentPage == 7 && ready.totalPage == 12,
 			"valid COM page publishes the Draw3-ready state");
@@ -379,6 +408,46 @@ namespace
 			"a new process restores actual disk data and never invents success of a failed prior save");
 	}
 
+	void TestDisabledLoadingPagePersistence()
+	{
+		using namespace Inkeys::PptSettings;
+		for (int oldValue = 0; oldValue < 4; ++oldValue)
+		{
+			Json::Value legacy;
+			if (oldValue == 1) legacy["ShowLoadingScreen"] = true;
+			else if (oldValue == 2) legacy["ShowLoadingScreen"] = false;
+			else if (oldValue == 3) legacy["ShowLoadingScreen"] = "true";
+			legacy["MemoryWidgetPosition"] = true;
+			legacy["ShowBottomBoth"] = false;
+			legacy["Unrelated"] = "keep";
+			SetPositions(legacy, { 1, 2, 3, 4 });
+			WriteJournal journal;
+			journal.Initialize(legacy);
+			const auto verify = [&](const std::string& payload, bool remember)
+			{
+				bool wrote = false;
+				Check(journal.Commit(payload, [&](const std::string& content)
+				{
+					wrote = true;
+					std::istringstream input(content.substr(3));
+					Json::CharReaderBuilder reader;
+					Json::Value actual;
+					std::string error;
+					const bool parsed = Json::parseFromStream(reader, input, &actual, &error);
+					const auto positions = ReadPositions(actual);
+					Check(parsed && actual["ShowLoadingScreen"].isBool() && !actual["ShowLoadingScreen"].asBool()
+						&& actual["MemoryWidgetPosition"].asBool() == remember
+						&& !actual["ShowBottomBoth"].asBool() && actual["Unrelated"].asString() == "keep"
+						&& positions.bottomX == 5 && positions.bottomY == 6 && positions.middleX == 7 && positions.middleY == 8,
+						"legacy loading-page values stay disabled across settings and position writes without losing other data");
+					return true;
+				}) && wrote, "loading-page normalization reaches the actual prepared writer snapshot");
+			};
+			verify(journal.CapturePositions({ 5, 6, 7, 8 }, false), false);
+			verify(journal.CaptureSettings(legacy), true);
+		}
+	}
+
 	void TestAtomicPositionFile()
 	{
 		using namespace Inkeys::PptSettings;
@@ -416,6 +485,7 @@ int RunPptUiTests()
 	TestPositionSessionsAndPersistence();
 	TestRapidReentryBeforeSaveCompletion();
 	TestAtomicPositionFile();
+	TestDisabledLoadingPagePersistence();
 	TestLayoutAndDpi();
 	TestAnimationAndDrag();
 	TestDamageTransactions();

@@ -325,11 +325,11 @@ function Get-PerfExeArchitecture([string]$Path) {
     } finally { $reader.Dispose(); $stream.Dispose() }
 }
 
-function Test-PerfV3Capability([string]$Path) {
+function Test-PerfV4Capability([string]$Path) {
     # sentinel 是已引用的正式能力合同，旧版只有性能参数字面量也必须拒绝。
     $bytes=[IO.File]::ReadAllBytes($Path)
-    $marker='INKEYS_DRAW3_DIAGNOSTICS_V3'
-    if ([Text.Encoding]::ASCII.GetString($bytes).IndexOf($marker,[StringComparison]::Ordinal) -lt 0 -and [Text.Encoding]::Unicode.GetString($bytes).IndexOf($marker,[StringComparison]::Ordinal) -lt 0) { throw 'EXE 缺少诊断包 3 能力标记；拒绝向旧 EXE 发送新参数' }
+    $marker='INKEYS_DRAW3_DIAGNOSTICS_V4'
+    if ([Text.Encoding]::ASCII.GetString($bytes).IndexOf($marker,[StringComparison]::Ordinal) -lt 0 -and [Text.Encoding]::Unicode.GetString($bytes).IndexOf($marker,[StringComparison]::Ordinal) -lt 0) { throw 'EXE 缺少诊断包 4 能力标记；拒绝向旧 EXE 发送新参数' }
 }
 
 function Test-PerfProbeContract($Record) {
@@ -342,19 +342,19 @@ function Test-PerfProbeContract($Record) {
 function Test-PerfPackageManifest($Manifest,[string]$Executable,[string]$ScriptDirectory) {
     [void](Get-PerfJsonInteger $Manifest 'schema_version' 1 1)
     [void](Get-PerfJsonInteger $Manifest 'capture_schema' 2 2)
-    [void](Get-PerfJsonInteger $Manifest 'package_revision' 3 3)
-    [void](Get-PerfJsonInteger $Manifest 'diagnostic_package_version' 3 3)
+    [void](Get-PerfJsonInteger $Manifest 'package_revision' 4 4)
+    [void](Get-PerfJsonInteger $Manifest 'diagnostic_package_version' 4 4)
     [void](Get-PerfJsonInteger $Manifest 'resource_probe_schema' 1 1)
     [void](Get-PerfJsonInteger $Manifest 'probe_revision' 3 3)
-    if ((Get-PerfJsonString $Manifest 'capability_marker') -cne 'INKEYS_DRAW3_DIAGNOSTICS_V3' -or (Get-PerfJsonString $Manifest 'resource_probe_profile') -cne 'draw3-resource-v3-fixed' -or (Get-PerfJsonString $Manifest 'command_line') -cne '--draw3-performance' -or (Get-PerfJsonString $Manifest 'resource_probe_command') -cne '--draw3-resource-probe' -or (Get-PerfJsonString $Manifest 'resource_probe_list_command') -cne '--draw3-resource-probe-list') { throw '包 manifest 的正式能力/入口不支持' }
+    if ((Get-PerfJsonString $Manifest 'capability_marker') -cne 'INKEYS_DRAW3_DIAGNOSTICS_V4' -or (Get-PerfJsonString $Manifest 'resource_probe_profile') -cne 'draw3-resource-v3-fixed' -or (Get-PerfJsonString $Manifest 'command_line') -cne '--draw3-performance' -or (Get-PerfJsonString $Manifest 'resource_probe_command') -cne '--draw3-resource-probe' -or (Get-PerfJsonString $Manifest 'resource_probe_list_command') -cne '--draw3-resource-probe-list') { throw '包 manifest 的正式能力/入口不支持' }
     if ((Get-PerfJsonString $Manifest 'exe_sha256') -cne (Get-PerfSha256 $Executable)) { throw 'EXE SHA256 与包 manifest 不符；请使用配套诊断包' }
     if ((Get-PerfJsonString $Manifest 'exe_architecture') -cne (Get-PerfExeArchitecture $Executable)) { throw 'EXE PE 架构与 manifest 不符' }
-    Test-PerfV3Capability $Executable
+    Test-PerfV4Capability $Executable
     $hashes=$Manifest['script_sha256']; if ($hashes -isnot [Collections.IDictionary] -or $hashes.Count -ne 5) { throw '用户文件 SHA256 清单不完整' }
     foreach ($name in @('Run-Draw3-Performance.cmd','Run-Draw3-Performance.ps1','Analyze-Draw3-Performance.ps1','Performance.Common.ps1','README.md')) {
         if ((Get-PerfJsonString $hashes $name) -cne (Get-PerfSha256 (Join-Path $ScriptDirectory $name))) { throw ('用户文件 SHA256 不符: '+$name) }
     }
-    $expected=@{'session.json'=2;'initialization.json'=1;'frames.csv'=2;'input-events.csv'=1;'gpu.csv'=2;'resources.csv'=1;'graphics-calls.csv'=1;'slow-graphics-calls.csv'=1;'graphics-groups.csv'=1}
+    $expected=@{'session.json'=2;'initialization.json'=1;'frames.csv'=2;'input-events.csv'=2;'input-lifecycle.csv'=1;'admission-events.csv'=1;'gpu.csv'=2;'resources.csv'=1;'graphics-calls.csv'=1;'slow-graphics-calls.csv'=1;'graphics-groups.csv'=1}
     if ($Manifest['raw_schemas'] -isnot [Collections.IDictionary]) { throw '缺少 raw_schemas' }
     foreach ($name in $expected.Keys) { [void](Get-PerfJsonInteger $Manifest['raw_schemas'] $name $expected[$name] $expected[$name]) }
 }

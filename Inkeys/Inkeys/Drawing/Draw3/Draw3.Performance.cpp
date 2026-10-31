@@ -6,6 +6,10 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <sstream>
+#include <vector>
 #include <json/json.h>
 #include <limits>
 #include <mutex>
@@ -14,6 +18,8 @@
 #include <unordered_map>
 #include <thread>
 #include <wrl/client.h>
+
+import Inkeys.Drawing.Draw3.contact_input;
 
 namespace Inkeys::Drawing::Draw3
 {
@@ -166,6 +172,22 @@ namespace Inkeys::Drawing::Draw3
 			PerformanceCallbackOutcome outcome = PerformanceCallbackOutcome::Unknown;
 			bool publicationSucceeded = false;
 		};
+		struct Lifecycle
+		{
+			PerformanceInputKey key, related;
+			std::int64_t source = 0, dequeue = 0, decision = 0;
+			std::uint64_t admission = 0, current = 0;
+			std::uint32_t tablet = 0, contact = 0, flags = 0, workspace = 0;
+			const char* disposition = "unknown";
+			const char* reason = "unresolved";
+		};
+		struct AdmissionEvent
+		{
+			std::int64_t qpc = 0;
+			std::uint64_t previous = 0, current = 0;
+			std::uint32_t source = 0;
+			bool requested = false, base = false, shortcut = false, fatal = false;
+		};
 		struct Receipt
 		{
 			PerformanceInputKey key;
@@ -271,6 +293,10 @@ namespace Inkeys::Drawing::Draw3
 		PerformanceCapacities capacity;
 		PerformanceClock clock;
 		std::unique_ptr<Input[]> inputs;
+		std::unique_ptr<Lifecycle[]> lifecycle;
+		std::unique_ptr<AdmissionEvent[]> admission;
+		std::uint64_t lifecycleSeen = 0;
+		std::atomic_uint64_t admissionSeen = 0;
 		std::unique_ptr<Receipt[]> receipts;
 		std::unique_ptr<Frame[]> frames;
 		std::unique_ptr<Gpu[]> gpu;
@@ -489,12 +515,13 @@ namespace Inkeys::Drawing::Draw3
 		static_assert(sizeof(Impl) + 16384u * sizeof(Impl::Frame) + 32768u * sizeof(Impl::Input) +
 			65536u * sizeof(Impl::Receipt) + 2048u * sizeof(Impl::Gpu) +
 			(8192u + 4096u) * sizeof(PerformanceGraphicsToken) + 2048u * sizeof(Impl::GraphicsGroup) +
-			512u * sizeof(Impl::Resource) <= kPayloadBudget);
+			512u * sizeof(Impl::Resource) + 4096u * sizeof(Impl::Lifecycle) + 1024u * sizeof(Impl::AdmissionEvent) <= kPayloadBudget);
 		auto& p = *impl_;
 		if (!capacities.frames || capacities.frames > 16384 || !capacities.inputs || capacities.inputs > 32768 ||
 			!capacities.receipts || capacities.receipts > 65536 || !capacities.gpu || capacities.gpu > 2048 ||
 			!capacities.graphicsCalls || capacities.graphicsCalls > 8192 || !capacities.slowCalls || capacities.slowCalls > 4096 ||
-			!capacities.graphicsGroups || capacities.graphicsGroups > 2048 || !capacities.resources || capacities.resources > 512) throw std::bad_alloc{};
+			!capacities.graphicsGroups || capacities.graphicsGroups > 2048 || !capacities.resources || capacities.resources > 512 ||
+			!capacities.lifecycle || capacities.lifecycle > 4096 || !capacities.admission || capacities.admission > 1024) throw std::bad_alloc{};
 		p.capacity = capacities; p.clock = clock;
 		if (!p.clock.read)
 		{
@@ -507,7 +534,8 @@ namespace Inkeys::Drawing::Draw3
 		p.allocated = sizeof(Impl) + capacities.frames * sizeof(Impl::Frame) + capacities.inputs * sizeof(Impl::Input) +
 			capacities.receipts * sizeof(Impl::Receipt) + capacities.gpu * sizeof(Impl::Gpu) +
 			(capacities.graphicsCalls + capacities.slowCalls) * sizeof(PerformanceGraphicsToken) +
-			capacities.graphicsGroups * sizeof(Impl::GraphicsGroup) + capacities.resources * sizeof(Impl::Resource);
+			capacities.graphicsGroups * sizeof(Impl::GraphicsGroup) + capacities.resources * sizeof(Impl::Resource) +
+			capacities.lifecycle * sizeof(Impl::Lifecycle) + capacities.admission * sizeof(Impl::AdmissionEvent);
 		if (p.allocated > kPayloadBudget) throw std::bad_alloc{};
 		p.inputs = std::make_unique<Impl::Input[]>(capacities.inputs);
 		p.receipts = std::make_unique<Impl::Receipt[]>(capacities.receipts);
@@ -517,7 +545,9 @@ namespace Inkeys::Drawing::Draw3
 		p.slowCalls = std::make_unique<PerformanceGraphicsToken[]>(capacities.slowCalls);
 		p.graphicsGroups = std::make_unique<Impl::GraphicsGroup[]>(capacities.graphicsGroups);
 		p.resources = std::make_unique<Impl::Resource[]>(capacities.resources);
-		allocationCount.fetch_add(9, std::memory_order_relaxed);
+		p.lifecycle = std::make_unique<Impl::Lifecycle[]>(capacities.lifecycle);
+		p.admission = std::make_unique<Impl::AdmissionEvent[]>(capacities.admission);
+		allocationCount.fetch_add(11, std::memory_order_relaxed);
 	}
 	PerformanceSession::~PerformanceSession() = default;
 	std::int64_t PerformanceSession::Clock() noexcept { return impl_->clock.read(impl_->clock.context); }
@@ -734,6 +764,34 @@ namespace Inkeys::Drawing::Draw3
 		if (!trace || trace->session != this || trace->index >= impl_->capacity.inputs) return false;
 		const auto& value = impl_->inputs[trace->index];
 		return value.key == key && value.source == source && value.admission == admission && value.published > 0;
+	}
+	std::size_t PerformanceSession::BeginDown(PerformanceInputKey key, std::uint32_t tablet, std::uint32_t contact,
+		std::int64_t source, std::uint64_t admission, std::uint64_t current, std::uint32_t flags, std::uint32_t workspace) noexcept
+	{
+		auto& p = *impl_; const auto index = p.lifecycleSeen++;
+		if (index >= p.capacity.lifecycle) return kMissing;
+		auto& row = p.lifecycle[index]; row.key = key; row.tablet = tablet; row.contact = contact;
+		row.source = source; row.admission = admission; row.current = current; row.flags = flags; row.workspace = workspace;
+		row.dequeue = Clock(); return static_cast<std::size_t>(index);
+	}
+	void PerformanceSession::DownAdmission(std::size_t index, std::uint64_t checkedRevision) noexcept
+	{
+		if (index >= impl_->capacity.lifecycle) return;
+		auto& row = impl_->lifecycle[index]; row.current = checkedRevision;
+		row.flags = (row.flags & ~1u) | (checkedRevision % 2 != 0 ? 1u : 0u);
+	}
+	void PerformanceSession::EndDown(std::size_t index, const char* disposition, const char* reason, PerformanceInputKey related) noexcept
+	{
+		if (index >= impl_->capacity.lifecycle) return;
+		auto& row = impl_->lifecycle[index]; row.decision = Clock(); row.disposition = disposition; row.reason = reason; row.related = related;
+	}
+	void PerformanceSession::Admission(std::uint32_t source, bool requested, std::uint64_t previous,
+		std::uint64_t current, bool base, bool shortcut, bool fatal) noexcept
+	{
+		// 各写者只占一个固定槽；停止时由 Host 先撤下回调，避免导出读到半行。
+		auto& p = *impl_; const auto index = p.admissionSeen.fetch_add(1, std::memory_order_relaxed);
+		if (index >= p.capacity.admission) return;
+		p.admission[index] = { Clock(), previous, current, source, requested, base, shortcut, fatal };
 	}
 	void PerformanceSession::Consume(PerformanceInputKey key, std::int64_t source, std::uint64_t admission,
 		std::uint32_t phase, bool supported) noexcept
@@ -1132,30 +1190,51 @@ namespace Inkeys::Drawing::Draw3
 				}
 				filesSucceeded &= f.Finish();
 			}
+			std::unordered_map<std::uintptr_t, std::uint64_t> anonymous;
+			anonymous.reserve(4096);
+			const auto recordIdFor = [&](std::uintptr_t address) -> std::uint64_t
+			{ return address ? anonymous.try_emplace(address, anonymous.size() + 1).first->second : 0; };
 			{
 				// 一次hash join；不做逐callback扫全部receipt，保留原始前缀和完整分母。
 				std::unordered_map<PerformanceInputKey, const Impl::Receipt*, KeyHash> receipts;
 				receipts.reserve(p.receiptCount);
 				for (std::size_t i = 0; i < p.receiptCount; ++i) receipts.try_emplace(p.receipts[i].key, &p.receipts[i]);
-				std::unordered_map<std::uintptr_t, std::uint64_t> anonymous;
-				anonymous.reserve(4096);
 				OutputFile f(path(L"input-events.csv"));
-				f.Text("callback_token,phase,tablet_context_id,contact_id,packet_count,device_type,callback_entry_qpc,source_qpc,published_qpc,callback_end_qpc,publication_succeeded,callback_outcome,record_id,generation,sequence,admission_revision,consume_qpc,process_end_qpc,adopt_qpc,raster_qpc,stored_qpc,present_return_qpc,frame_serial,workspace_id,page_id,scene_generation,raster_generation,output_generation,output_target,output_revision,content_token,item_token,proof_kind,proof_supported,proof_valid,outcome,effective_tool\r\n");
+				f.Text("callback_token,phase,tablet_context_id,contact_id,packet_count,device_type,callback_entry_qpc,source_qpc,published_qpc,callback_end_qpc,publication_succeeded,callback_outcome,record_id,generation,sequence,admission_revision,consume_qpc,process_end_qpc,adopt_qpc,raster_qpc,stored_qpc,present_return_qpc,frame_serial,workspace_id,page_id,scene_generation,raster_generation,output_generation,output_target,output_revision,content_token,item_token,proof_kind,proof_supported,proof_valid,outcome,effective_tool,invalidation_reason\r\n");
 				for (std::size_t i = 0; i < inputCount; ++i)
 				{
 					const auto& v = p.inputs[i]; const auto match = receipts.find(v.key);
 					const Impl::Receipt* r = match != receipts.end() && match->second->source == v.source &&
 						match->second->admission == v.admission ? match->second : nullptr;
 					std::uint64_t recordId = 0;
-					if (v.key.record) recordId = anonymous.try_emplace(v.key.record, anonymous.size() + 1).first->second;
+					if (v.key.record) recordId = recordIdFor(v.key.record);
 					const PerformanceProof proof = r ? r->proof : PerformanceProof{};
 					f.Row(i + 1, v.phase, v.tablet, v.contact, v.packets, v.device, v.entry, v.source, v.published, v.end,
 						v.publicationSucceeded, CallbackName(v.outcome), recordId, v.key.generation, v.key.sequence, v.admission,
 						r ? r->consume : 0, r ? r->processEnd : 0, r ? r->adopt : 0, r ? r->raster : 0, r ? r->stored : 0,
 						r ? r->returned : 0, proof.frame, proof.workspace, proof.page, proof.scene, proof.raster, proof.output,
 						proof.target, proof.rawOutputRevision, proof.content, proof.item, proof.kind,
-						r && r->supported, r && r->confirmed && v.publicationSucceeded, p.Outcome(r, v), r ? r->tool : UINT32_MAX);
+						r && r->supported, r && r->confirmed && v.publicationSucceeded, p.Outcome(r, v), r ? r->tool : UINT32_MAX, r ? r->invalidation : 0);
 				}
+				filesSucceeded &= f.Finish();
+			}
+			{
+				OutputFile f(path(L"input-lifecycle.csv"));
+				f.Text("record_id,generation,sequence,tablet_context_id,contact_id,source_qpc,down_admission_revision,current_admission_revision,dequeue_qpc,decision_qpc,gate_flags,workspace,disposition,reason,related_record_id,related_generation\r\n");
+				const auto count = (std::min)(p.lifecycleSeen, static_cast<std::uint64_t>(p.capacity.lifecycle));
+				for (std::size_t i = 0; i < count; ++i) { const auto& v = p.lifecycle[i];
+					f.Row(recordIdFor(v.key.record), v.key.generation, v.key.sequence, v.tablet, v.contact, v.source,
+						v.admission, v.current, v.dequeue, v.decision, v.flags, v.workspace, v.disposition, v.reason,
+						recordIdFor(v.related.record), v.related.generation); }
+				filesSucceeded &= f.Finish();
+			}
+			{
+				OutputFile f(path(L"admission-events.csv"));
+				f.Text("event_id,qpc,source,requested_blocked,old_revision,new_revision,base_blocked,shortcut_blocked,consumer_fatal\r\n");
+				const char* sources[] = { "initial", "base", "shortcut", "fatal" };
+				const auto count = (std::min)(p.admissionSeen.load(), static_cast<std::uint64_t>(p.capacity.admission));
+				for (std::size_t i = 0; i < count; ++i) { const auto& v = p.admission[i];
+					f.Row(i + 1, v.qpc, v.source < 4 ? sources[v.source] : "unknown", v.requested, v.previous, v.current, v.base, v.shortcut, v.fatal); }
 				filesSucceeded &= f.Finish();
 			}
 			for (bool slow : { false, true })
@@ -1273,13 +1352,15 @@ namespace Inkeys::Drawing::Draw3
 				filesSucceeded &= JsonFile(path(L"initialization.json"), init);
 			}
 			Json::Value session;
-			session["schema_version"] = 2; session["qpc_frequency"] = Json::Int64(Frequency());
-			session["diagnostic_package_version"] = 3;
-			for (const char* file : { "session.json", "frames.csv", "gpu.csv" }) session["raw_schemas"][file] = 2;
-			for (const char* file : { "initialization.json", "input-events.csv", "graphics-calls.csv", "slow-graphics-calls.csv", "graphics-groups.csv", "resources.csv" })
+			session["schema_version"] = 2;
+			session["capability_marker"] = "INKEYS_DRAW3_DIAGNOSTICS_V4";
+			session["package_revision"] = 4; session["qpc_frequency"] = Json::Int64(Frequency());
+			session["diagnostic_package_version"] = 4;
+			for (const char* file : { "session.json", "frames.csv", "gpu.csv", "input-events.csv" }) session["raw_schemas"][file] = 2;
+			for (const char* file : { "initialization.json", "input-lifecycle.csv", "admission-events.csv", "graphics-calls.csv", "slow-graphics-calls.csv", "graphics-groups.csv", "resources.csv" })
 				session["raw_schemas"][file] = 1;
 			session["capabilities"] = Json::Value(Json::arrayValue);
-			for (const char* capability : { "graphics_leaf_calls", "resource_identity", "bounded_slow_calls", "all_call_groups", "graphics_work_gpu_sampling", "startup_upload_policy", "dedicated_composite_vertices" })
+			for (const char* capability : { "graphics_leaf_calls", "resource_identity", "bounded_slow_calls", "all_call_groups", "graphics_work_gpu_sampling", "startup_upload_policy", "dedicated_composite_vertices", "input_lifecycle" })
 				session["capabilities"].append(capability);
 			session["status"] = unavailable || Frequency() <= 0 ? "unavailable" : startupFailed ? "startup_failed" : runFailed ? "run_failed" : "complete";
 			session["unavailable"] = unavailable || Frequency() <= 0;
@@ -1299,6 +1380,13 @@ namespace Inkeys::Drawing::Draw3
 			component("slow_graphics_calls", sizeof(PerformanceGraphicsToken), p.capacity.slowCalls);
 			component("graphics_groups", sizeof(Impl::GraphicsGroup), p.capacity.graphicsGroups);
 			component("resources", sizeof(Impl::Resource), p.capacity.resources);
+			component("lifecycle", sizeof(Impl::Lifecycle), p.capacity.lifecycle); component("admission", sizeof(Impl::AdmissionEvent), p.capacity.admission);
+			const auto lifecycleCount = (std::min)(p.lifecycleSeen, static_cast<std::uint64_t>(p.capacity.lifecycle));
+			const auto admissionCount = (std::min)(p.admissionSeen.load(), static_cast<std::uint64_t>(p.capacity.admission));
+			session["lifecycle_seen"] = U64(p.lifecycleSeen); session["lifecycle_retained"] = U64(lifecycleCount);
+			session["lifecycle_dropped"] = U64(p.lifecycleSeen - lifecycleCount); session["lifecycle_capacity"] = U64(p.capacity.lifecycle);
+			session["admission_seen"] = U64(p.admissionSeen.load()); session["admission_retained"] = U64(admissionCount);
+			session["admission_dropped"] = U64(p.admissionSeen.load() - admissionCount); session["admission_capacity"] = U64(p.capacity.admission);
 			session["payload_boundary"] = "fixed_POD_and_Impl_only_export_JSON_join_buffers_and_driver_query_allocation_excluded_not_RSS";
 			session["frames_seen"] = U64(p.framesSeen); session["frames_retained"] = U64(p.frameCount);
 			session["frames_dropped"] = U64(p.framesSeen - p.frameCount);
@@ -1402,6 +1490,10 @@ namespace Inkeys::Drawing::Draw3
 			exportStatus.slowGraphicsCallsDropped += p.slowSeen - p.slowCount;
 			exportStatus.resourcesSeen += p.resourcesSeen; exportStatus.resourcesRetained += p.resourceCount;
 			exportStatus.resourcesDropped += p.resourcesSeen - p.resourceCount; exportStatus.graphicsGroupCallsDropped += p.groupCallsDropped;
+			exportStatus.lifecycleSeen += p.lifecycleSeen; exportStatus.lifecycleRetained += (std::min)(p.lifecycleSeen, static_cast<std::uint64_t>(p.capacity.lifecycle));
+			exportStatus.lifecycleDropped += p.lifecycleSeen > p.capacity.lifecycle ? p.lifecycleSeen - p.capacity.lifecycle : 0;
+			exportStatus.admissionSeen += p.admissionSeen.load(); exportStatus.admissionRetained += (std::min)(p.admissionSeen.load(), static_cast<std::uint64_t>(p.capacity.admission));
+			exportStatus.admissionDropped += p.admissionSeen.load() > p.capacity.admission ? p.admissionSeen.load() - p.capacity.admission : 0;
 			exportStatus.graphicsSiteCollisions += p.siteCollisions;
 			exportStatus.payloadBudgetBytes = (std::max)(exportStatus.payloadBudgetBytes, static_cast<std::uint64_t>(p.allocated + legacyBytes));
 		}
@@ -1421,7 +1513,8 @@ namespace Inkeys::Drawing::Draw3
 			PerformanceSession session({ 2, 2, 4, 1 }, injected);
 			const auto allocations = allocationCount.load(), queries = queryCreateCount.load();
 			const auto calls = clock.calls;
-			{ PerformanceScope off(nullptr, PerformanceStage::ModelUpdate); PerformanceInputScope input(nullptr, 0, 1, 1, 1); }
+			{ PerformanceScope off(nullptr, PerformanceStage::ModelUpdate); PerformanceInputScope input(nullptr, 0, 1, 1, 1);
+				PerformanceDownScope down(nullptr, {}, 0, 0, 0, 0, 0, 0, 0); down.Result("rejected", "admission_blocked"); }
 			check(!PerformanceSession::CreateHost(L"") && clock.calls == calls && allocationCount.load() == allocations &&
 				queryCreateCount.load() == queries, "disabled no clock/allocation/query");
 			int disabledMetadata = 0, disabledCalls = 0;
@@ -1432,6 +1525,114 @@ namespace Inkeys::Drawing::Draw3
 				"probe_off_void", [&] { ++disabledMetadata; return PerformanceGraphicsArguments{}; }, [&] { ++disabledCalls; });
 			check(disabledResult == E_OUTOFMEMORY && disabledCalls == 2 && disabledMetadata == 0 && clock.calls == calls &&
 				allocationCount.load() == allocations && queryCreateCount.load() == queries, "disabled lazy builders and exactly once original calls");
+			{
+				PerformanceCapacities limits{ 2, 2, 4, 1 }; limits.lifecycle = 2; limits.admission = 8;
+				PerformanceSession evidence(limits, injected);
+				ContactInputCoordinator input;
+				input.SetAdmissionDiagnosticSink(&evidence, +[](void* context, uint32_t source, bool requested,
+					uint64_t previous, uint64_t current, bool base, bool shortcut, bool fatal) noexcept
+				{ static_cast<PerformanceSession*>(context)->Admission(source, requested, previous, current, base, shortcut, fatal); });
+				ContactSnapshot down; down.position = { 10, 20 }; down.qpc = 100;
+				{ PerformanceInputScope callback(&evidence, 0, 1, 2, 1);
+					const bool published = input.PublishDown(1, 2, InputDeviceType::Touch, down, callback.Trace());
+					if (callback.Trace()) evidence.PublicationResult(callback.Trace(), published);
+					check(published, "lifecycle real Down publication"); }
+				input.SetShortcutAdmissionBlocked(true); input.SetShortcutAdmissionBlocked(false);
+				ContactRecord* record = nullptr;
+				check(input.TryDequeue(record) && record, "lifecycle Down dequeued before gate checks");
+				if (record) {
+					const auto& raw = record->DownSnapshot();
+					PerformanceDownScope rejected(&evidence, { reinterpret_cast<uintptr_t>(record), record->Generation(), raw.sequence },
+						1, 2, raw.qpc, raw.admissionRevision, raw.admissionRevision, 1, 0);
+					check(!AdmitDequeuedDown(input, ContactHandle{ record, record->Generation() }, &rejected), "production admission seam rejects and records old Down after reopen");
+				}
+				check(evidence.impl_->receiptCount == 0 && evidence.impl_->lifecycle[0].decision > 0 &&
+					evidence.impl_->lifecycle[0].current == input.AdmissionRevision() && (evidence.impl_->lifecycle[0].flags & 1u) == 0 &&
+					!std::strcmp(evidence.impl_->lifecycle[0].reason, "admission_changed"), "gate rejection retained without fake Consume receipt");
+				ContactInputCoordinator acceptedInput;
+				ContactRecord* previousRecord = nullptr;
+				for (uint64_t generation = 1; generation <= 2; ++generation) {
+					{ PerformanceInputScope callback(&evidence, 0, 1, 3, 1);
+						const bool published = acceptedInput.PublishDown(1, 3, InputDeviceType::Touch, down, callback.Trace());
+						if (callback.Trace()) evidence.PublicationResult(callback.Trace(), published);
+						check(published && acceptedInput.TryDequeue(record) && record,
+							"accepted production Down ready"); }
+					if (!record) break;
+					const ContactHandle handle{ record, record->Generation() }; const auto& raw = record->DownSnapshot();
+					{ PerformanceDownScope accepted(&evidence, { reinterpret_cast<uintptr_t>(record), handle.generation, raw.sequence },
+						1, 3, raw.qpc, raw.admissionRevision, raw.admissionRevision, 0, 0);
+						check(AdmitDequeuedDown(acceptedInput, handle, &accepted), "production seam preserves accepted Down");
+						accepted.Result("accepted", "accepted"); }
+					check(handle.generation == generation && (!previousRecord || previousRecord == record), "real record slot reuse generation");
+					check(acceptedInput.PublishUp(1, 3, down), "accepted Up closes physical route");
+					acceptedInput.Recycle(handle); previousRecord = record;
+				}
+				check(evidence.impl_->lifecycleSeen == 3 && evidence.impl_->lifecycle[1].key.generation == 1 &&
+					!std::strcmp(evidence.impl_->lifecycle[1].disposition, "accepted"), "lifecycle prefix is not overwritten by reused record generation");
+				input.SetAdmissionBlocked(true); input.SetShortcutAdmissionBlocked(true); input.SetAdmissionBlocked(false);
+				input.SetConsumerFatal(); input.SetShortcutAdmissionBlocked(false);
+				input.SetAdmissionDiagnosticSink(nullptr, nullptr);
+				const auto gateCount = evidence.impl_->admissionSeen.load(); input.SetAdmissionBlocked(true);
+				check(evidence.impl_->admissionSeen == gateCount && gateCount == 8 && evidence.impl_->admission[1].source == 2 &&
+					evidence.impl_->admission[5].previous == evidence.impl_->admission[5].current &&
+					evidence.impl_->admission[6].fatal, "gate source changes retained even when merged revision unchanged; detach before export");
+				// 多写者只写各自槽位，采集饱和后不覆盖先前门禁证据。
+				PerformanceSession concurrent(limits);
+				std::thread first([&] { for (int i = 0; i < 8; ++i) concurrent.Admission(1, true, i, i + 1, true, false, false); });
+				std::thread second([&] { for (int i = 0; i < 8; ++i) concurrent.Admission(2, true, i, i + 1, false, true, false); });
+				first.join(); second.join();
+				check(concurrent.impl_->admissionSeen == 16 && concurrent.impl_->admission[0].qpc > 0 && concurrent.impl_->admission[7].qpc > 0,
+					"admission multiwriter bounded prefix and drop accounting");
+				// 真实导出回读，避免仅靠合成脚本 fixture 掩盖表头、匿名身份或账目漂移。
+				const auto exportDirectory = std::filesystem::temp_directory_path() /
+					(L"inkeys-performance-export-probe-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()));
+				if (!std::filesystem::create_directory(exportDirectory)) throw std::bad_alloc{};
+				evidence.impl_->output = exportDirectory.wstring(); evidence.ExportHost(false, false, 0);
+				const auto readText = [&](const wchar_t* filename) {
+					std::ifstream stream(exportDirectory / filename, std::ios::binary);
+					return std::string(std::istreambuf_iterator<char>(stream), std::istreambuf_iterator<char>());
+				};
+				const auto csv = [](const std::string& text) {
+					std::vector<std::vector<std::string>> rows; std::istringstream source(text); std::string line;
+					while (std::getline(source, line)) { if (!line.empty() && line.back() == '\r') line.pop_back();
+						std::vector<std::string> fields; std::istringstream record(line); std::string field;
+						while (std::getline(record, field, ',')) fields.push_back(field); rows.push_back(std::move(fields)); }
+					return rows;
+				};
+				const auto field = [](const std::vector<std::vector<std::string>>& rows, size_t row, const char* name) -> std::string {
+					if (rows.empty() || row >= rows.size()) return {};
+					const auto found = std::find(rows[0].begin(), rows[0].end(), name);
+					const auto index = static_cast<size_t>(found - rows[0].begin());
+					return index < rows[row].size() ? rows[row][index] : std::string{};
+				};
+				const auto lifecycleCsv = readText(L"input-lifecycle.csv"), admissionCsv = readText(L"admission-events.csv"), inputsCsv = readText(L"input-events.csv");
+				const auto lifecycleRows = csv(lifecycleCsv), admissionRows = csv(admissionCsv), inputRows = csv(inputsCsv);
+				check(lifecycleCsv.starts_with("record_id,generation,sequence,tablet_context_id,contact_id,source_qpc,down_admission_revision,current_admission_revision,dequeue_qpc,decision_qpc,gate_flags,workspace,disposition,reason,related_record_id,related_generation\r\n") &&
+					admissionCsv.starts_with("event_id,qpc,source,requested_blocked,old_revision,new_revision,base_blocked,shortcut_blocked,consumer_fatal\r\n") &&
+					lifecycleRows.size() == 3 && admissionRows.size() == 9 && inputRows.size() == 3,
+					"real exporter CSV headers and retained row counts");
+				check(!field(inputRows, 1, "record_id").empty() && field(inputRows, 1, "record_id") == field(lifecycleRows, 1, "record_id") &&
+					field(inputRows, 2, "record_id") == field(lifecycleRows, 2, "record_id") &&
+					field(lifecycleRows, 1, "reason") == "admission_changed" && field(lifecycleRows, 2, "disposition") == "accepted" &&
+					field(inputRows, 1, "invalidation_reason") == "0" && field(inputRows, 1, "publication_succeeded") == "1" &&
+					field(admissionRows, 7, "source") == "fatal",
+					"real exporter shares anonymous identities and preserves rejection and gate facts");
+				Json::Value exported; Json::CharReaderBuilder reader; std::string errors;
+				std::istringstream json(readText(L"session.json"));
+				check(Json::parseFromStream(reader, json, &exported, &errors) && exported["exported"].asBool() &&
+					exported["raw_schemas"]["input-events.csv"].asUInt() == 2 && exported["raw_schemas"]["input-lifecycle.csv"].asUInt() == 1 &&
+					exported["raw_schemas"]["admission-events.csv"].asUInt() == 1 && exported["inputs_seen"].asUInt64() == 3 &&
+					exported["inputs_dropped"].asUInt64() == 1 && exported["lifecycle_seen"].asUInt64() == 3 && exported["lifecycle_retained"].asUInt64() == 2 &&
+					exported["lifecycle_dropped"].asUInt64() == 1 && exported["admission_retained"].asUInt64() == 8 && exported["admission_dropped"].asUInt64() == 0,
+					"real exporter schema and independent prefix drop accounting");
+				const auto concurrentDirectory = exportDirectory / L"concurrent"; std::filesystem::create_directory(concurrentDirectory);
+				concurrent.impl_->output = concurrentDirectory.wstring(); concurrent.ExportHost(false, false, 0);
+				std::ifstream concurrentJson(concurrentDirectory / L"session.json", std::ios::binary); Json::Value gateExport;
+				check(Json::parseFromStream(reader, concurrentJson, &gateExport, &errors) && gateExport["admission_seen"].asUInt64() == 16 &&
+					gateExport["admission_retained"].asUInt64() == 8 && gateExport["admission_dropped"].asUInt64() == 8,
+					"real exporter concurrent admission drop accounting");
+				std::printf("[Draw3.Performance.Test] export_probe=%s\n", Utf8(exportDirectory.c_str()).c_str());
+			}
 			session.BeginFrame(1, 100, 1);
 			session.Stage(PerformanceStage::Control, 100, 120);
 			session.Stage(PerformanceStage::ModelUpdate, 110, 115);

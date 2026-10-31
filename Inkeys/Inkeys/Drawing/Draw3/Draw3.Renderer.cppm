@@ -191,7 +191,7 @@ export namespace Inkeys::Drawing::Draw3
 		RECT rect = {};
 	};
 
-	// 显式诊断入口：仅 WARP 离屏资源与真实绘制/读回，不创建窗口或交换链。
+	// 无窗口生产上传/合成验证：只创建 WARP 离屏资源，不创建 HWND 或交换链。
 	int RunRendererUploadValidation() noexcept;
 
 	// 管理墨迹着色器、绘制图层及其 D3D11 资源。
@@ -350,7 +350,7 @@ export namespace Inkeys::Drawing::Draw3
 		bool Resize(IDXGISwapChain1* swapChain, UINT width, UINT height);
 		// 初始化渲染器及其固定资源。
 		bool Init(ID3D11Device* inDevice, ID3D11DeviceContext* inContext, IDXGISwapChain1* swapChain, UINT width, UINT height, D3D_DRIVER_TYPE driver,
-			bool enableZhaoxinCompatibility = true);
+			bool enableZhaoxinCompatibility);
 
 	private:
 		friend int RunRendererUploadValidation() noexcept;

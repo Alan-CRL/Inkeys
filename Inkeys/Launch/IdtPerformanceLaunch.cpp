@@ -341,7 +341,8 @@ namespace Inkeys::Launch
 				&& capture.exportedHostRuns == capture.hostRuns && capture.failedHostRuns == 0
 				&& capture.unavailableHostRuns == 0;
 			const bool dropped = capture.framesDropped > 0 || capture.inputsDropped > 0
-				|| capture.receiptsDropped > 0 || capture.proofOverflow > 0;
+				|| capture.receiptsDropped > 0 || capture.proofOverflow > 0
+				|| capture.lifecycleDropped > 0 || capture.admissionDropped > 0;
 			const bool failed = failureReason_ || !normalShutdown || exitCode != 0 || capture.runFailedHostRuns > 0;
 			const char* status = failed ? "failed" : (exported && !dropped ? "completed" : "incomplete");
 			const char* reason = failureReason_ ? failureReason_ : (!normalShutdown ? "startup_did_not_complete"
@@ -379,6 +380,12 @@ namespace Inkeys::Launch
 			INKEYS_PERFORMANCE_STATUS("receipts_seen", receiptsSeen);
 			INKEYS_PERFORMANCE_STATUS("receipts_retained", receiptsRetained);
 			INKEYS_PERFORMANCE_STATUS("receipts_dropped", receiptsDropped);
+			INKEYS_PERFORMANCE_STATUS("lifecycle_seen", lifecycleSeen);
+			INKEYS_PERFORMANCE_STATUS("lifecycle_retained", lifecycleRetained);
+			INKEYS_PERFORMANCE_STATUS("lifecycle_dropped", lifecycleDropped);
+			INKEYS_PERFORMANCE_STATUS("admission_seen", admissionSeen);
+			INKEYS_PERFORMANCE_STATUS("admission_retained", admissionRetained);
+			INKEYS_PERFORMANCE_STATUS("admission_dropped", admissionDropped);
 			INKEYS_PERFORMANCE_STATUS("proof_overflow", proofOverflow);
 			INKEYS_PERFORMANCE_STATUS("payload_budget_bytes", payloadBudgetBytes);
 			INKEYS_PERFORMANCE_STATUS("graphics_calls_seen", graphicsCallsSeen);
@@ -463,7 +470,7 @@ namespace Inkeys::Launch
 				PerformanceLaunch invalid;
 				if (parse(invalid, command) != PerformanceArgumentResult::Invalid || invalid.Enabled()) return 1;
 			}
-			for (unsigned test = 0; test < 14; ++test)
+			for (unsigned test = 0; test < 16; ++test)
 			{
 				const std::wstring directory = root + L"\\诊断 空格-" + std::to_wstring(test);
 				if (!CreateDirectoryW(directory.c_str(), nullptr)) return 1;
@@ -527,14 +534,19 @@ namespace Inkeys::Launch
 				if (test == 11) { capture.resourcesSeen = 3; capture.resourcesDropped = 1; }
 				if (test == 12) capture.graphicsGroupCallsDropped = 1;
 				if (test == 13) capture.graphicsSiteCollisions = 1;
+				// 新输入证据掉样必须影响整轮完整性，不能只报告图形明细。
+				if (test == 14) { capture.lifecycleSeen = 2; capture.lifecycleRetained = 1; capture.lifecycleDropped = 1; }
+				if (test == 15) { capture.admissionSeen = 2; capture.admissionRetained = 1; capture.admissionDropped = 1; }
 				if (!launch.Complete(capture, 0, test != 7, false) || launch.Complete(capture, 0, true, false)) return 1;
 				const auto completion = read(directory + L"\\completion.json");
-				const char* expected = test == 0 || test >= 9 ? "completed" : (test == 6 || test == 7 ? "failed" : "incomplete");
+				const char* expected = test == 0 || (test >= 9 && test < 14) ? "completed" : (test == 6 || test == 7 ? "failed" : "incomplete");
 				if (completion["status"].asString() != expected
 					|| completion["process_start_filetime_utc"] != identity["process_start_filetime_utc"]
 					|| completion["exe_path"] != identity["exe_path"]
-					|| completion["capture_complete"].asBool() != (test == 0 || test == 6 || test == 7 || test >= 9)
+					|| completion["capture_complete"].asBool() != (test == 0 || test == 6 || test == 7 || (test >= 9 && test < 14))
 					|| completion["graphics_detail_complete"].asBool() != (test != 2 && test != 9 && test != 11 && test != 12 && test != 13)
+					|| completion["export_status"]["lifecycle_dropped"].asUInt64() != capture.lifecycleDropped
+					|| completion["export_status"]["admission_dropped"].asUInt64() != capture.admissionDropped
 					|| completion["export_status"]["graphics_calls_seen"].asUInt64() != capture.graphicsCallsSeen
 					|| completion["export_status"]["slow_graphics_calls_dropped"].asUInt64() != capture.slowGraphicsCallsDropped
 					|| completion["export_status"]["graphics_site_collisions"].asUInt64() != capture.graphicsSiteCollisions

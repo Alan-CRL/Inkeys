@@ -13,6 +13,7 @@
 module Inkeys.UI.Bar;
 import :Main;
 import :Theme;
+import Inkeys.UI.Setting;
 
 using namespace Inkeys::UI::Bar;
 using namespace Inkeys::Drawing::Draw3::SpeedEraser;
@@ -71,11 +72,7 @@ namespace
 	}
 	COLORREF EraserOutlineColor() noexcept
 	{ const auto c=static_cast<BYTE>(std::lround(ERASER_GRIP_OUTLINE_CHANNEL*255));return RGB(c,c,c); }
-	void PushOpacity(ID2D1DeviceContext* context,double opacity)
-	{
-		context->PushLayer(D2D1::LayerParameters(D2D1::InfiniteRect(),nullptr,D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
-			D2D1::IdentityMatrix(),static_cast<float>((std::clamp)(opacity,0.0,1.0))),nullptr);
-	}
+
 	bool IsSize(int item) noexcept { return item>=1 && item<=3; }
 	bool IsAutomatic(int item) noexcept { return item==4 || item==5; }
 	int ButtonVisual(int item) noexcept { return item==5?4:IsSize(item)?-1:item; }
@@ -267,14 +264,15 @@ bool BarEraserAttributePanel::Advance(BarUISetClass& owner,double dt,double spee
 	}
 	layout_=ResolveEraserAttributeLayout(input);if(menuOpen && menuSide_<0)menuSide_=layout_.menuBelow?1:0;
 	EraserAttributePresentation next;next.zoom=zoom;
-	next.panelPose=FitEraserSurfacePose(ResolveEraserSurfacePose(layout_.panel,input.anchor,panelMotion_.Geometry(),BarDrawAttributeCompactWidth),layout_.panel,input.work);
-	const auto child=ResolveEraserSurfacePose(layout_.menu,layout_.automatic,menuMotion_.Geometry(),BarDrawAttributeCompactWidth);
-	next.menuPose=FitEraserSurfacePose(ComposeEraserPose(next.panelPose,child),layout_.menu,input.work);
-	// pose统一正向解析到当前Bar坐标，再交给原Renderer；不额外乘D2D父缩放或重置光源动画。
+	auto panelFrame=ResolveBarAttributePanelFrame(panelMotion_,layout_.panel,input.anchor,BarDrawAttributeCompactWidth);
+	panelFrame.pose=FitEraserSurfacePose(panelFrame.pose,layout_.panel,input.work);
+	auto menuFrame=ResolveBarAttributePanelFrame(menuMotion_,layout_.menu,layout_.automatic,
+		BarDrawAttributeCompactWidth,&panelFrame);
+	menuFrame.pose=FitEraserSurfacePose(menuFrame.pose,layout_.menu,input.work);
+	next.panelPose=panelFrame.pose;next.menuPose=menuFrame.pose;
 	next.geometry=TransformEraserAttributeLayout(layout_,next.panelPose,next.menuPose);
-	next.panelOpacity=panelMotion_.Opacity();next.menuOpacity=next.panelOpacity*menuMotion_.Opacity();
-	next.panelVisible=panelMotion_.Visible() && next.panelOpacity>0.000001;
-	next.menuVisible=next.panelVisible && menuMotion_.Visible() && next.menuOpacity>0.000001;
+	next.panelOpacity=panelFrame.opacity;next.menuOpacity=menuFrame.opacity;
+	next.panelVisible=panelFrame.visible;next.menuVisible=menuFrame.visible;
 	changed_|=frame_.geometry!=next.geometry || frame_.zoom!=next.zoom || frame_.panelOpacity!=next.panelOpacity ||
 		frame_.menuOpacity!=next.menuOpacity || frame_.panelVisible!=next.panelVisible || frame_.menuVisible!=next.menuVisible ||
 		frame_.panelPose.scale!=next.panelPose.scale || frame_.menuPose.scale!=next.menuPose.scale;
@@ -286,18 +284,23 @@ bool BarEraserAttributePanel::Advance(BarUISetClass& owner,double dt,double spee
 	changed_|=surface_.fill->val!=GetThemeColor(BarThemeColorEnum::Surface);
 	ConfigureSurface(surface_,g.panel,frame_.panelPose.scale);ConfigureSurface(menu_,g.menu,frame_.menuPose.scale);
 	const auto metrics=ResolveBarButtonVisualMetrics(BarButtonVisualLayoutKind::StandardTwoTwo);
+	const int requestedHover=ButtonVisual(hovered_.load());
+	if(appliedHover_!=requestedHover){
+		if(appliedHover_>=0)StopBarButtonHoverVisual(buttons_[appliedHover_],false);
+		if(requestedHover>=0)StartBarButtonHoverVisual(buttons_[requestedHover]);
+		appliedHover_=requestedHover;changed_=true;
+	}
 	for(int i:buttonVisuals)
 	{
 		auto& b=buttons_[i];changed_|=b.name.SetStringImmediate(ButtonLabel(i));
-		const bool enabled=i!=9;
 		const bool selected=(i==4 && automatic_==AutomaticState::On) || (i>=6 && i<=8 && sensitivity_==i-6);
 		const bool presented=i<6?frame_.panelVisible:frame_.menuVisible;
 		const double scale=i<6?frame_.panelPose.scale:frame_.menuPose.scale;
-		b.state->state=!enabled?BarWidgetState::Disable:selected?BarWidgetState::Selected:BarWidgetState::None;
-		SetBarButtonPressedVisual(b,enabled && ButtonVisual(pressed_)==i);
-		UpdateBarButtonHoverVisual(b,presented,enabled && !selected,BarButtonHoverFadeDurationSeconds);
-		RetargetBarButtonInteractionVisual(b,presented,enabled,selected,BarButtonHoverTransitionDuration);
-		b.button.frame->SetTar(GetThemeColor(selected?BarThemeColorEnum::Accent:BarThemeColorEnum::SurfaceFrame));
+		b.state->state=selected?BarWidgetState::Selected:BarWidgetState::None;
+		SetBarButtonPressedVisual(b,ButtonVisual(pressed_)==i);
+
+		RetargetBarButtonInteractionVisual(b,presented,true,selected,BarButtonHoverTransitionDuration,
+			std::nullopt,true,std::nullopt,GetThemeColor(selected?BarThemeColorEnum::Accent:BarThemeColorEnum::SurfaceFrame));
 		Place(b.button,i==4?g.automatic:g.items[i]);
 		b.button.rw->SetDirect(BarButtonCornerRadiusDip*scale);b.button.rh->SetDirect(BarButtonCornerRadiusDip*scale);b.button.ft->SetDirect(BarButtonFrameThicknessDip*scale);
 		const bool large=i==0 || i==4;
@@ -305,8 +308,12 @@ bool BarEraserAttributePanel::Advance(BarUISetClass& owner,double dt,double spee
 		b.icon.x.SetDirect(offset*scale);b.icon.y.SetDirect(large?metrics.iconOffsetYDip*scale:0);b.icon.contentScale=scale;
 		b.name.x.SetDirect(offset*scale);b.name.y.SetDirect(large?metrics.primaryOffsetYDip*scale:0);
 		b.name.w.SetDirect(large?metrics.primarySlotWidthDip*scale:static_cast<double>(b.button.w.val));b.name.h.SetDirect(metrics.primarySlotHeightDip*scale);b.name.size.SetDirect(metrics.primaryFontSizeDip*scale);
-		advance(b.button.pct);advance(*b.button.fill);advance(*b.button.frame);advance(*b.button.frameLightPct);
-		advance(b.icon.pct);advance(b.name.pct);advance(*b.icon.color1);advance(b.name.color);advance(b.pressScale);
+		b.name.fontTargetSize=metrics.primaryFontSizeDip*(i<6?panelFrame.targetPose.scale:menuFrame.targetPose.scale);
+		BarButtonAnimationContext buttonFrame;
+		buttonFrame.dtSeconds=dt;buttonFrame.speedRate=speed;buttonFrame.animationEnabled=BarUiAnimationEnabled;
+		buttonFrame.visible=presented;buttonFrame.hoverAllowed=!selected;
+		const auto advanced=AdvanceBarButtonVisual(b,buttonFrame);
+		changed_|=advanced.changed;active_|=advanced.active;
 	}
 	for(size_t i=0;i<3;++i)
 	{
@@ -357,6 +364,7 @@ bool BarEraserAttributePanel::Advance(BarUISetClass& owner,double dt,double spee
 	const auto& texts=I18nKey.UI.Bar.EraserAttributes;
 	changed_|=title_.SetStringImmediate(I18n::getWOr(texts.SensitivityLabel,L"灵敏度"));
 	title_.w.SetDirect(g.menuTitle.Width());title_.h.SetDirect(g.menuTitle.Height());title_.size.SetDirect(BarButtonTwoTwoLabelFontSizeDip*frame_.menuPose.scale);
+	title_.fontTargetSize=BarButtonTwoTwoLabelFontSizeDip*menuFrame.targetPose.scale;
 	title_.color.SetDirect(GetThemeColor(BarThemeColorEnum::TextPrimary));
 	return changed_ || active_;
 }
@@ -410,7 +418,7 @@ void BarEraserAttributePanel::Draw(BarUIRendering& renderer,ID2D1DeviceContext* 
 		auto rect=PixelRect(i==4?g.automatic:g.items[i],zoom_);rect.left+=2;rect.right-=2;rect.top+=2;rect.bottom-=2;
 		context->DrawRoundedRectangle(D2D1::RoundedRect(rect,4,4),brush_.Get(),1,focusStroke_.Get());
 	};
-	PushOpacity(context,frame_.panelOpacity);renderer.SetFrameDiffuseMaskGeometryScale(1/frame_.panelPose.scale);drawSurface(surface_);
+	renderer.PushPanelOpacity(context,PixelRect(frame_.geometry.panel,zoom_),frame_.panelOpacity);renderer.SetFrameDiffuseMaskGeometryScale(1/frame_.panelPose.scale);drawSurface(surface_);
 	context->PushAxisAlignedClip(PixelRect(g.panel,zoom_),D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
 	drawButton(0);drawButton(4);
 	for(size_t i=0;i<3;++i)DrawPreview(renderer,context,i);
@@ -429,7 +437,7 @@ void BarEraserAttributePanel::Draw(BarUIRendering& renderer,ID2D1DeviceContext* 
 	context->PopAxisAlignedClip();context->PopLayer();renderer.SetFrameDiffuseMaskGeometryScale(1);
 	if(frame_.menuVisible)
 	{
-		PushOpacity(context,frame_.menuOpacity);renderer.SetFrameDiffuseMaskGeometryScale(1/frame_.menuPose.scale);drawSurface(menu_);
+		renderer.PushPanelOpacity(context,PixelRect(frame_.geometry.menu,zoom_),frame_.menuOpacity);renderer.SetFrameDiffuseMaskGeometryScale(1/frame_.menuPose.scale);drawSurface(menu_);
 		context->PushAxisAlignedClip(PixelRect(g.menu,zoom_),D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
 		renderer.Word(context,title_,BarUiInheritClass(g.menuTitle.left,g.menuTitle.top),DWRITE_FONT_WEIGHT_BOLD,DWRITE_TEXT_ALIGNMENT_LEADING);
 		for(int i:{6,7,8,9})drawButton(i);if(focus>=6 && focus<=8)focusButton(focus);
@@ -466,8 +474,9 @@ void BarEraserAttributePanel::Close(BarUISetClass& owner)
 {
 	owner.barState.eraserAttribute=false;owner.barState.eraserSensitivityOpen=false;pressed_=-1;hovered_=-1;focused_=-1;visible_=false;
 }
-void BarEraserAttributePanel::Execute(BarUISetClass& owner,int item)
+bool BarEraserAttributePanel::Execute(BarUISetClass& owner,int item)
 {
+	bool performed=item>=1 && item<=9;
 	if(item==0)
 	{
 		const auto snapshot=Inkeys::Drawing::Draw3::ProductRuntimeSnapshot();
@@ -481,25 +490,28 @@ void BarEraserAttributePanel::Execute(BarUISetClass& owner,int item)
 			else if(returnMode==BarEraserClearReturnMode::Shape)ChangeStateModeToShape();
 			// 最近一次是橡皮时保持当前橡皮模式；只在命令被接受后收起面板。
 			Close(owner);
-			owner.UpdateRendering();return;
+			owner.UpdateRendering();return true;
 		}
 	}
 	else if(IsSize(item))SetGlobalEraserPreference(static_cast<int>(BaseSizePresets[item-1]));
 	else if(item==4)SetGlobalEraserPreference(-1,-1,GetAutomaticState(EraserPreferencesSnapshot())!=AutomaticState::On);
-	else if(item==5){if(owner.TryBeginToggle(BarToggleChannel::EraserSensitivity))owner.barState.eraserSensitivityOpen=!owner.barState.eraserSensitivityOpen;}
+	else if(item==5){performed=owner.TryBeginToggle(BarToggleChannel::EraserSensitivity);if(performed)owner.barState.eraserSensitivityOpen=!owner.barState.eraserSensitivityOpen;}
 	else if(item>=6 && item<=8)SetGlobalEraserPreference(-1,item-6);
+	else if(item==9)Inkeys::UI::Setting::ShowSpeedEraser();
 	owner.UpdateRendering(false);
+	return performed;
 }
 bool BarEraserAttributePanel::ResetPointerFeedback()
 {
-	const int old=ButtonVisual(hovered_);const bool changed=hovered_>=0 || pressed_>=0;
+	const bool changed=hovered_>=0 || pressed_>=0;
 	hovered_=-1;pressed_=-1;
-	if(old>=0)StopBarButtonHoverVisual(buttons_[old],false);
 	return changed;
 }
-bool BarEraserAttributePanel::Pointer(BarUISetClass& owner,const ExMessage& message,bool cancelled,bool contactPointer)
+bool BarEraserAttributePanel::Pointer(BarUISetClass& owner,const ExMessage& message,bool cancelled,bool contactPointer,bool* accepted)
 {
+	if(accepted)*accepted=false;
 	const auto f=PresentationSnapshot();
+	if(cancelled){const bool owned=ResetPointerFeedback();if(owned)owner.UpdateRendering(false);return owned;}
 	if(!f.panelVisible && pressed_<0)return false;
 	const auto& geometry=f.geometry;const double x=message.x/f.zoom,y=message.y/f.zoom;
 	auto contains=[&](EraserAttributeRect rect,double scale)
@@ -528,12 +540,8 @@ bool BarEraserAttributePanel::Pointer(BarUISetClass& owner,const ExMessage& mess
 	{
 		if(hovered_!=hit)
 		{
-			const int old=ButtonVisual(hovered_);hovered_=hit;focused_=-1;const int visual=ButtonVisual(hit);
-			if(old!=visual)
-			{
-				if(old>=0)StopBarButtonHoverVisual(buttons_[old],false);
-				if(visual>=0 && visual!=9)StartBarButtonHoverVisual(buttons_[visual]);
-			}
+			// 输入只发布目标，悬停/按压动画统一由 Advance 在渲染线程消费。
+			hovered_=hit;focused_=-1;
 			owner.UpdateRendering(false);
 		}
 		if(pressed_>=0 && cancelled){pressed_=-1;owner.UpdateRendering(false);}return inside;
@@ -542,9 +550,8 @@ bool BarEraserAttributePanel::Pointer(BarUISetClass& owner,const ExMessage& mess
 	if(down)
 	{
 		if(owner.barState.eraserSensitivityOpen && !overMenu && hit!=5){owner.barState.eraserSensitivityOpen=false;owner.UpdateRendering(false);}
-		const bool enabled=hit!=9;
 		// 必须是面板收到的新Down才能建立动作票据；主栏开栏的那次Up不能落到中央Clear。
-		pressed_=inside && enabled && owner.barState.eraserAttribute && !cancelled?hit:-1;
+		pressed_=inside && owner.barState.eraserAttribute && !cancelled?hit:-1;
 		focused_=-1;owner.UpdateRendering(false);return inside;
 	}
 	if(message.message==WM_LBUTTONUP)
@@ -553,7 +560,7 @@ bool BarEraserAttributePanel::Pointer(BarUISetClass& owner,const ExMessage& mess
 		pressed_=-1;
 		// 同一整体按钮内跨区释放，仍执行Down时的动作，不改成另一命令。
 		const int action=ResolveEraserAttributeRelease(pressed,hit,inside,cancelled);
-		if(action>=0 && owner.barState.eraserAttribute)Execute(owner,action);
+		if(action>=0 && owner.barState.eraserAttribute){const bool performed=Execute(owner,action);if(accepted)*accepted=performed;}
 		if(contactPointer)ResetPointerFeedback();
 		if(pressed>=0 || contactPointer)owner.UpdateRendering(false);return inside || pressed>=0;
 	}
@@ -569,7 +576,7 @@ bool BarEraserAttributePanel::Keyboard(BarUISetClass& owner,BYTE key,bool down)
 	if(key!=VK_TAB && key!=VK_LEFT && key!=VK_RIGHT && key!=VK_RETURN && key!=VK_SPACE)return false;
 	if(!down)return true;
 	if(key==VK_RETURN || key==VK_SPACE){if(focused_>=0)Execute(owner,focused_);return true;}
-	const int first=owner.barState.eraserSensitivityOpen?6:0,last=owner.barState.eraserSensitivityOpen?8:5;
+	const int first=owner.barState.eraserSensitivityOpen?6:0,last=owner.barState.eraserSensitivityOpen?9:5;
 	const int delta=key==VK_LEFT || (key==VK_TAB && (GetKeyState(VK_SHIFT)&0x8000))?-1:1;
 	int focus=focused_;if(focus<first || focus>last)focus=first;else focus=first+(focus-first+delta+last-first+1)%(last-first+1);
 	focused_=focus;hovered_=-1;owner.UpdateRendering(false);return true;

@@ -24,6 +24,7 @@
 #include <vector>
 #include <bit>
 #include <limits>
+#include <cmath>
 #include "Bar.PresentationProbe.h"
 #include "Bar.MainLayoutPolicy.h"
 #include "../StartupPlacement.h"
@@ -55,6 +56,11 @@ namespace Inkeys::UI::Bar
 		const RECT& logicalBounds, LONG presentationOutset) noexcept;
 	namespace
 	{
+		class WhiteboardButtonStyleFixture : public BarButtonSetClass
+		{
+		public:
+			using BarButtonSetClass::UpdateWhiteboardButtonStyle;
+		};
 		class DragCursorLightFixture : public BarUISetClass
 		{
 		public:
@@ -326,6 +332,198 @@ namespace Inkeys::UI::Bar
 		expect(I18n::load(1,L"JSON",L"zh-CN"),"default bundled translation loads");
 		owner.spec.ConfigureLocalizedTypography();
 		owner.barButtonSet.PresetInitialization();owner.barMedia.LoadFormat();
+		// 同一生产 Word 路径对照独立推导的整数字号，不用截图观感代替最终像素尺寸验证。
+		{
+			// 只在离屏测试局部公开受保护的缓存检查入口，生产接口保持不变。
+			struct FontTestRenderer : BarUIRendering
+			{
+				using BarUIRendering::BarUIRendering;
+				using BarUIRendering::GetThicknessFineDialLabelLayout;
+			};
+			FontTestRenderer fonts(&owner), reference(&owner);
+			const bool ready = SUCCEEDED(fonts.EnsureDeviceResources(RenderPipeline::GetDeviceEpoch(), 256, 128))
+				&& SUCCEEDED(reference.EnsureDeviceResources(RenderPipeline::GetDeviceEpoch(), 256, 128));
+			expect(ready, "font pixel policy creates offscreen targets");
+			if (ready)
+			{
+				struct FontCase { FLOAT dpi, scaleX, scaleY; bool pixels; };
+				for (const auto item : {FontCase{96,1,1,false}, FontCase{144,1.03F,0.91F,false},
+					FontCase{192,0.95F,0.83F,false}, FontCase{192,1.03F,0.91F,true}})
+				{
+					constexpr double zoom = 0.6, contentScale = 0.85;
+					const double deviceScale = item.scaleY * (item.pixels ? 1.0 : item.dpi / 96.0);
+					const double expectedPixels = std::floor(13.0 * zoom * deviceScale);
+					const double expectedSize = expectedPixels / deviceScale * contentScale;
+					const auto draw = [&](BarUIRendering& renderer, bool allow, double logicalSize)
+					{
+						renderer.UpdateFontRenderingPolicy(allow); renderer.SetFrameZoom(zoom);
+						auto* dc = renderer.GetDeviceContext(); dc->SetDpi(item.dpi, item.dpi);
+						dc->SetUnitMode(item.pixels ? D2D1_UNIT_MODE_PIXELS : D2D1_UNIT_MODE_DIPS);
+						dc->SetTransform(D2D1::IdentityMatrix());
+						const float units = item.pixels ? 1.0F : 96.0F / item.dpi;
+						renderer.BeginFrameDraw(dc, D2D1::RectF(0,0,256 * units,128 * units));
+						dc->SetTransform(D2D1::Matrix3x2F::Scale(item.scaleX,item.scaleY)
+							* D2D1::Matrix3x2F::Translation(3.25F,2.75F));
+						BarUiWordClass word(0,0,180,70,L"字号 123",logicalSize,RGB(20,20,20));
+						word.enable.Initialization(true); word.pct.SetDirect(1); word.contentScale=contentScale;
+						const bool drew = renderer.Word(dc,word,{10,10},DWRITE_FONT_WEIGHT_NORMAL);
+						renderer.FinishFrameDrawCommands(dc); dc->SetTransform(D2D1::IdentityMatrix());
+						expect(drew && SUCCEEDED(renderer.EndFrameDraw(dc)), "font Word renders through the real D2D path");
+						return ReadSvgProofPixels(dc,renderer.GetTargetBitmap());
+					};
+					const auto actual=draw(fonts,false,13.0);
+					const auto expected=draw(reference,true,expectedSize/(zoom*contentScale));
+					expect(!actual.empty() && actual==expected,
+						"Word pixels retain continuous content scale around the projected stationary target");
+					const auto fractional=draw(fonts,true,13.0);
+					expect(fractional!=actual, "fractional preference preserves a distinct untruncated Word render");
+					expect(draw(fonts,false,13.0)==actual, "font preference switches back without stale cached text");
+				}
+				auto* dc=fonts.GetDeviceContext(); dc->SetDpi(96,96); dc->SetUnitMode(D2D1_UNIT_MODE_DIPS);
+				dc->SetTransform(D2D1::IdentityMatrix()); fonts.UpdateFontRenderingPolicy(false);
+				auto* label=fonts.GetThicknessFineDialLabelLayout(15,0.63F,dc);
+				expect(label && label->layout && static_cast<IDWriteTextFormat*>(label->layout.Get())->GetFontSize()==6.0F,
+					"fine dial uses truncated pixels in its actual DWrite layout");
+				expect(label==fonts.GetThicknessFineDialLabelLayout(15,0.63F,dc),
+					"fine dial reuses the same effective font layout");
+				dc->SetTransform(D2D1::Matrix3x2F::Scale(1.03F,0.91F));
+				auto* scaled=fonts.GetThicknessFineDialLabelLayout(15,0.63F,dc);
+				expect(scaled && scaled->layout
+					&& std::abs(static_cast<IDWriteTextFormat*>(scaled->layout.Get())->GetFontSize()*0.91-5.0)<0.00001,
+					"fine dial cache keys include final font size after external transform");
+				fonts.UpdateFontRenderingPolicy(true);
+				label=fonts.GetThicknessFineDialLabelLayout(15,0.63F,dc);
+				expect(label && std::abs(static_cast<IDWriteTextFormat*>(label->layout.Get())->GetFontSize()-6.3F)<0.00001F,
+					"fine dial refreshes layout when fractional fonts are enabled");
+				fonts.UpdateFontRenderingPolicy(false);
+				expect(fonts.ResolveFontSize(dc,0.5)==0.0F, "subpixel font is skipped rather than enlarged");
+				dc->SetDpi(120,192); dc->SetTransform(D2D1::Matrix3x2F(1,0,0.6F,0.8F,0,0));
+				const double rotatedScale=std::hypot(0.6*1.25,0.8*2.0);
+				expect(std::abs(fonts.ResolveFontSize(dc,7.8)*rotatedScale-std::floor(7.8*rotatedScale))<0.00001,
+					"font height includes both axes of rotated/sheared DPI mapping");
+
+				// 真实公共按钮绘制覆盖按压目标和 FLOAT 当前矩阵抵消曾导致的 13px->12px 边界。
+				{
+					dc->SetDpi(96,96);dc->SetUnitMode(D2D1_UNIT_MODE_DIPS);dc->SetTransform(D2D1::IdentityMatrix());
+					fonts.SetFrameZoom(1);fonts.UpdateFontRenderingPolicy(false);
+					BarButtonClass button;
+					button.button.Initialization(0,0,80,80,4,4,1,RGB(240,240,240),RGB(20,20,20));
+					button.button.enable.Initialization(true);button.button.pct.SetDirect(1);
+					button.name.Initialization(0,0,70,24,L"Press",13,RGB(20,20,20));
+					button.name.enable.Initialization(true);button.name.pct.SetDirect(1);
+					BarButtonDrawOptions options;options.drawIcon=false;
+					auto time=std::chrono::steady_clock::now();
+					const auto drawButton=[&](double dt){
+						time+=std::chrono::nanoseconds(1)+std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::duration<double>(dt));
+						fonts.BeginFontFrame(time,{dt,1,true,false},1);fonts.SetFontTargetScale(1);
+						dc->SetTransform(D2D1::IdentityMatrix());fonts.BeginFrameDraw(dc,D2D1::RectF(0,0,256,128));
+						expect(DrawBarButtonVisual(fonts,dc,button,{10,10},options),"real font press button draws");
+						const double first=button.name.fontCorrection.Current();
+						(void)DrawBarButtonVisual(fonts,dc,button,{10,10},options);
+						expect(button.name.fontCorrection.Current()==first,"duplicate real button draw advances font once");
+						fonts.FinishFrameDrawCommands(dc);expect(SUCCEEDED(fonts.EndFrameDraw(dc)),"font press frame commits D2D commands");
+						return 13.0*static_cast<double>(button.pressScale.val)*first;
+					};
+					for(const double current:{1.0,0.95,0.96,0.99,1.01,0.9,1.0}){
+						button.pressScale.SetDirect(current);button.pressScale.SetTar(1,0.2);(void)drawButton(0);
+						expect(button.name.fontCorrection.Target()==1.0,"release target stays exactly 13px across FLOAT press matrices");
+					}
+					button.pressScale.SetDirect(1);button.pressScale.SetTar(0.95,0.2);
+					double previous=13;int intermediate=0;
+					for(int tick=0;tick<30;++tick){
+						if(!button.pressScale.IsSame())(void)BarUiAdvanceAnimation(button.pressScale,{0.01,1,true,false});
+						const double pixel=drawButton(0.01);intermediate+=std::abs(pixel-std::round(pixel))>0.00001;
+						expect(std::abs(pixel-previous)<0.2,"real pressed font follows a continuous fractional trajectory");previous=pixel;
+					}
+					expect(intermediate>10&&std::abs(previous-12.0)<0.00001&&!fonts.FontAnimationsActive(),
+						"pressed hold settles at floor(13*0.95) and font scheduler becomes idle");
+					const double held=previous;button.pressScale.SetTar(1,0.2);
+					expect(std::abs(drawButton(0)-held)<0.00001,"release retarget at zero dt preserves current visible font");
+					for(int tick=0;tick<30;++tick){
+						if(!button.pressScale.IsSame())(void)BarUiAdvanceAnimation(button.pressScale,{0.01,1,true,false});
+						previous=drawButton(0.01);
+					}
+					expect(std::abs(previous-13.0)<0.00001&&std::abs(drawButton(0)-previous)<0.00001,
+						"real release ends at 13px without an idle-frame floor jump");
+					// 字号目标不变时，内容过渡可连续经过小数及 Back 回弹；末尾只回到同一个 c。
+					button.name.contentScale=0.83;const double c=button.name.fontCorrection.Current();(void)drawButton(0.01);
+					expect(button.name.fontCorrection.Current()==c,"content midpoint does not retarget stationary font correction");
+					button.name.contentScale=1.03;(void)drawButton(0.01);button.name.contentScale=1;(void)drawButton(0.01);
+					expect(button.name.fontCorrection.Current()==c,"content overshoot and final frame keep continuous correction");
+				}
+
+
+				// 更多的派生尺寸逐帧变化，但文字必须从首帧就使用最终字号目标。
+				for (const auto kind : {BarButtonVisualLayoutKind::StandardTwoTwo,
+					BarButtonVisualLayoutKind::StandardTwoOne})
+				for (const double zoom : {1.0, 0.6})
+				for (const bool allowFractional : {false, true})
+				{
+					const double nominal=ResolveBarButtonVisualMetrics(kind).primaryFontSizeDip;
+					const double expected=allowFractional?nominal*zoom:std::floor(nominal*zoom);
+					const double duration=BarUiDefaultOperationDur,dt=duration/32.0;
+					fonts.SetFrameZoom(zoom);fonts.UpdateFontRenderingPolicy(allowFractional);
+					dc->SetDpi(96,96);dc->SetUnitMode(D2D1_UNIT_MODE_DIPS);dc->SetTransform(D2D1::IdentityMatrix());
+					BarButtonClass button;
+					button.button.Initialization(0,0,70,70,4,4,1,RGB(240,240,240),RGB(20,20,20));
+					button.button.enable.Initialization(true);button.button.pct.SetDirect(1);
+					button.name.Initialization(0,0,70,24,kind==BarButtonVisualLayoutKind::StandardTwoTwo?L"设置":L"组件",nominal,RGB(20,20,20));
+					button.name.enable.Initialization(true);button.name.pct.SetDirect(1);
+					BarButtonDrawOptions options;options.drawIcon=false;
+					auto time=std::chrono::steady_clock::now();
+					const auto drawFrame=[&](double elapsed){
+						time+=std::chrono::nanoseconds(1)+std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::duration<double>(elapsed));
+						fonts.BeginFontFrame(time,{elapsed,1,true,false},zoom);fonts.SetFontTargetScale(1);
+						dc->SetTransform(D2D1::IdentityMatrix());fonts.BeginFrameDraw(dc,D2D1::RectF(0,0,256,128));
+						expect(DrawBarButtonVisual(fonts,dc,button,{10,10},options),"More label draws through the production button path");
+						const double size=fonts.ResolveWordFontSize(dc,button.name,button.name.size.val*zoom);
+						fonts.FinishFrameDrawCommands(dc);expect(SUCCEEDED(fonts.EndFrameDraw(dc)),"More font frame commits D2D commands");
+						return size;
+					};
+					BarUiValueClass scale{0.01};
+					const BarUiCurveSpecClass opening{BarUiCurveEnum::EaseOutBack,BarUiCurveEnum::EaseOutBack,0,false};
+					const BarUiCurveSpecClass closing{BarUiCurveEnum::EaseInBack,BarUiCurveEnum::EaseInBack,0,false};
+					const auto moreFrame=[&](double elapsed){
+						ConfigureBarButtonVisualTargets(button,kind,duration,scale.val,true,std::nullopt,scale.tar);
+						return drawFrame(elapsed);
+					};
+					// 隐藏布局不消费字体修正；覆盖首次可见尺寸尚不足 1px 的边界。
+					ConfigureBarButtonVisualTargets(button,kind,duration,0.01,true,std::nullopt,0.01);
+					scale.SetTar(1,duration,std::nullopt,false,opening);
+					expect(std::abs(moreFrame(0)-expected*0.01)<0.00001,"first visible More label projects the final size even below one pixel");
+					bool overshoot=false;
+					double settled=0;
+					for(int tick=0;tick<36;++tick){
+						if(!scale.IsSame())(void)BarUiAdvanceAnimation(scale,{dt,1,true,false});
+						overshoot|=scale.val>1;settled=moreFrame(dt);
+						expect(std::abs(settled-expected*static_cast<double>(scale.val))<0.00001,
+							"More opening retains its raw scale curve without a second font-growth animation");
+					}
+					expect(overshoot&&scale.IsSame()&&!fonts.FontAnimationsActive()
+						&&std::abs(settled-expected)<0.00001&&moreFrame(0)==settled,
+						"More opening and overshoot settle at the final font size with no idle-frame growth");
+					scale.SetTar(0.16,duration,std::nullopt,false,closing);
+					for(int tick=0;tick<8;++tick){(void)BarUiAdvanceAnimation(scale,{dt,1,true,false});(void)moreFrame(dt);}
+					const double interrupted=moreFrame(0);
+					scale.SetTar(1,duration,std::nullopt,false,opening);
+					expect(std::abs(moreFrame(0)-interrupted)<0.00001,"reopening More at zero dt preserves the current label size");
+					for(int tick=0;tick<36;++tick){
+						if(!scale.IsSame())(void)BarUiAdvanceAnimation(scale,{dt,1,true,false});
+						settled=moreFrame(dt);
+					}
+					expect(!fonts.FontAnimationsActive()&&std::abs(settled-expected)<0.00001&&moreFrame(0)==settled,
+						"reversed More opening has no font growth after the panel settles");
+					// 同一溢出按钮回到主栏时，不得沿用紧凑面板的静止字号覆盖。
+					scale.SetDirect(0.16);(void)moreFrame(duration);
+					ConfigureBarButtonVisualTargets(button,kind,duration,1,false);
+					button.name.size.SetDirect(button.name.size.tar);
+					expect(button.name.fontTargetSize<0&&std::abs(drawFrame(duration)-expected)<0.00001,
+						"moving a More button back to the main bar restores its ordinary font target");
+				}
+			}
+			fonts.DiscardDeviceResources(); reference.DiscardDeviceResources();
+		}
+
 		// 早期 CLI 未读取配置；准备已规范化的内存布局，避免 Load 触发迁移写盘。
 		auto a2Fixture=Inkeys::config.UI.Bar.FixedButtonsA2.Snapshot();
 		for(auto& entry:a2Fixture)
@@ -539,13 +737,30 @@ namespace Inkeys::UI::Bar
 				"Combined also retains and positions hidden Pierce for the next mode change");
 			SetPptPresentationActive(true);Freeze::SetPresentationActive(true);owner.UpdateRendering();expectStableButtons();
 			auto* a2Divider=std::distance(stableButtons.begin(),pierceIndex)>=2 ? *(pierceIndex-2) : nullptr;
+			auto* whiteboardAnchor=std::distance(stableButtons.begin(),pierceIndex)>=1 ? *(pierceIndex-1) : nullptr;
 			expect(a2Divider && a2Divider->preset==BarButtonPresetEnum::Divider && a2Divider->IsVisible(),
-				"default A2 boundary is the nearest visible predecessor when Freeze is unavailable");
+				"default A2 boundary remains two positions before Pierce");
+			expect(whiteboardAnchor && whiteboardAnchor->preset==BarButtonPresetEnum::Whiteboard && whiteboardAnchor->IsVisible(),
+				"restored Whiteboard is the nearest visible predecessor when Freeze is unavailable");
 			if(a2Divider){a2Divider->button.x.SetDirect(300.0);a2Divider->button.y.SetDirect(40.0);}
+			if(whiteboardAnchor){whiteboardAnchor->button.x.SetDirect(375.0);whiteboardAnchor->button.y.SetDirect(50.0);}
 			anchorPierce();
 			for(int frame=0;frame<12;++frame){anchorPierce();advancePierce(0.05);}
-			expect(!freezeModeButton->IsVisible() && a2Divider && pierceModeButton->button.x.val==a2Divider->button.x.tar,
-				"hidden Pierce uses the existing nearest-visible-anchor rule when Freeze is unavailable");
+			expect(!freezeModeButton->IsVisible() && !pierceModeButton->IsVisible() && whiteboardAnchor
+				&& pierceModeButton->button.x.val==whiteboardAnchor->button.x.tar
+				&& pierceModeButton->button.y.val==whiteboardAnchor->button.y.tar,
+				"hidden Pierce anchors to restored Whiteboard when Freeze is unavailable");
+			// 保留原来的较远锚点覆盖：白板也不可见时仍应回退到 A2 分隔线。
+			if(whiteboardAnchor)
+			{
+				const bool savedWhiteboardHide=whiteboardAnchor->hide;
+				whiteboardAnchor->hide=true;
+				for(int frame=0;frame<12;++frame){anchorPierce();advancePierce(0.05);}
+				expect(a2Divider && pierceModeButton->button.x.val==a2Divider->button.x.tar
+					&& pierceModeButton->button.y.val==a2Divider->button.y.tar,
+					"hidden Pierce still falls back to A2 boundary when both Freeze and Whiteboard are unavailable");
+				whiteboardAnchor->hide=savedWhiteboardHide;
+			}
 			SetSelectAndClickThroughMode(1);owner.UpdateRendering();expectStableButtons();
 			expect(pierceModeButton->IsVisible() && pierceModeButton->size==BarButtonSizeEnum::twoTwo,
 				"PPT reveals the same Pierce member in the full slot");
@@ -576,11 +791,13 @@ namespace Inkeys::UI::Bar
 			const auto savedA1=Inkeys::config.UI.Bar.FixedButtonsA1.Snapshot();
 			const auto savedA2=Inkeys::config.UI.Bar.FixedButtonsA2.Snapshot();
 			int matrixCases=0;
+			Inkeys::Testing::WorkspaceSceneScope workspaceScope;
 			for(int count:{0,1,2,3,4,2,1,0})
 			for(int mode:{0,1})for(int scene:{0,1,2})for(bool content:{false,true})
 			for(const auto tool:{StateModeSelectEnum::IdtSelection,StateModeSelectEnum::IdtPen,
 				StateModeSelectEnum::IdtShape,StateModeSelectEnum::IdtEraser,StateModeSelectEnum::IdtClickThrough})
 			{
+				(void)workspaceScope.Set(scene==2 ? WorkspaceScene::Whiteboard : scene==1 ? WorkspaceScene::Presentation : WorkspaceScene::Desktop);
 				SetWhiteboardActive(scene==2);Freeze::SetWhiteboardActive(scene==2);
 				SetPptPresentationActive(scene==1);Freeze::SetPresentationActive(scene==1);
 				SetSelectAndClickThroughMode(mode);SetCurrentPageHasContent(content);switchTool(tool);
@@ -609,6 +826,12 @@ namespace Inkeys::UI::Bar
 				++matrixCases;
 			}
 			report<<"[MainPresentation] componentMatrixCases="<<matrixCases<<'\n';
+			expect(WhiteboardActive() && !HideWhiteboardSnapIndicator()
+				&& ResolveBarBottomDockIndicatorTarget(BarBottomDockMode::BottomDocked,true,true,true)
+				&& !ResolveBarBottomDockIndicatorTarget(BarBottomDockMode::BottomDocked,false,true,true)
+				&& !ResolveBarBottomDockIndicatorTarget(BarBottomDockMode::BottomDocked,true,true,false),
+				"active Whiteboard permits eligible drag feedback while entry and unchanged gestures stay hidden");
+			(void)workspaceScope.Set(WorkspaceScene::Desktop);
 			SetWhiteboardActive(false);Freeze::SetWhiteboardActive(false);
 			SetPptPresentationActive(false);Freeze::SetPresentationActive(false);
 			SetSelectAndClickThroughMode(1);ChangeStateModeToPen();SetCurrentPageHasContent(false);reload(0);
@@ -879,7 +1102,7 @@ namespace Inkeys::UI::Bar
 			LocalizedBarCase{L"zh-CN",L"zh-cn",L"HarmonyOS Sans SC",L"zh-cn"},
 			LocalizedBarCase{L"zh-TW",L"zh-tw",L"HarmonyOS Sans TC",L"zh-tw"},
 			LocalizedBarCase{L"en-US",L"en-us",L"HarmonyOS Sans SC",L"en-us"}};
-		const std::array<const char*,20> fixedLabelKeys{
+		const std::array<const char*,21> fixedLabelKeys{
 			I18nKey.UI.Bar.MainButtons.SelectLabel,I18nKey.UI.Bar.MainButtons.MoveLabel,
 			I18nKey.UI.Bar.MainButtons.DrawLabel,I18nKey.UI.Bar.MainButtons.LaserLabel,
 			I18nKey.UI.Bar.MainButtons.HighlighterLabel,I18nKey.UI.Bar.MainButtons.HardPenLabel,
@@ -888,6 +1111,7 @@ namespace Inkeys::UI::Bar
 			I18nKey.UI.Bar.MainButtons.RectangleLabel,I18nKey.UI.Bar.MainButtons.StraightLineLabel,
 			I18nKey.UI.Bar.MainButtons.UndoLabel,I18nKey.UI.Bar.MainButtons.ClearLabel,
 			I18nKey.UI.Bar.MainButtons.WhiteboardLabel,I18nKey.UI.Bar.MainButtons.CloseWhiteboardLabel,
+			I18nKey.UI.Bar.MainButtons.ResumeWhiteboardLabel,
 			I18nKey.UI.Bar.MainButtons.FreezeLabel,I18nKey.UI.Bar.MainButtons.EndPresentationLabel,
 			I18nKey.UI.Bar.MainButtons.SettingsLabel,I18nKey.UI.Bar.MainButtons.MoreLabel};
 		const std::array<const char*,7> penMenuLabelKeys{
@@ -901,6 +1125,36 @@ namespace Inkeys::UI::Bar
 			owner.spec.ConfigureLocalizedTypography();updateLocalizedPresetLabels();
 			expect(owner.spec.GetFontFamily()==language.family && owner.spec.GetTextLocale()==language.locale,
 				"localized font family and DWrite locale match language");
+			{
+				WhiteboardButtonStyleFixture style;
+				auto* button=owner.barButtonSet.preset[(int)BarButtonPresetEnum::Whiteboard];
+				style.preset[(int)BarButtonPresetEnum::Whiteboard]=button;
+				BarUiSVGClass resumeIcon,closeIcon;
+				resumeIcon.InitializationFromResource(L"UI",L"barWhiteboard");
+				closeIcon.InitializationFromResource(L"UI",L"barDismiss");
+				expect(!resumeIcon.svg.GetVal().empty() && !closeIcon.svg.GetVal().empty(),
+					"Whiteboard resume and close SVG resources are available for real content checks");
+				const bool savedFold=owner.barState.fold;
+				const auto geometry=owner.barButtonSet.MainLayoutSnapshot();
+				for(bool folded:{false,true})for(bool minimized:{true,false,true,false})
+				{
+					owner.barState.fold=folded;
+					// 直接消费生产内容更新入口，不投递hover、翻页或任何窗口消息。
+					style.UpdateWhiteboardButtonStyle(true,minimized);
+					button->name.AdvanceContentTransition(1.0,1.0);
+					button->icon.AdvanceContentTransition(1.0,1.0);
+					expect(button->name.content.GetVal()==IW(minimized?I18nKey.UI.Bar.MainButtons.ResumeWhiteboardLabel
+						:I18nKey.UI.Bar.MainButtons.CloseWhiteboardLabel)
+						&& button->icon.svg.GetVal()==(minimized?resumeIcon.svg.GetVal():closeIcon.svg.GetVal())
+						&& owner.barButtonSet.MainLayoutSnapshot()==geometry,
+						"Whiteboard minimize and restore change real label and SVG without depending on folding or layout changes");
+				}
+				owner.barState.fold=savedFold;
+				style.UpdateWhiteboardButtonStyle(false,true);
+				button->name.AdvanceContentTransition(1.0,1.0);
+				expect(button->name.content.GetVal()==IW(I18nKey.UI.Bar.MainButtons.WhiteboardLabel),
+					"inactive whiteboard ignores a stale minimized flag");
+			}
 			for(const auto* key:fixedLabelKeys)
 				expect(owner.spec.MeasureText(IW(key),metrics.primaryFontSizeDip,DWRITE_FONT_WEIGHT_BOLD).width<=metrics.primarySlotWidthDip+0.5f,
 					"localized fixed label fits the existing 70 DIP slot");
@@ -1120,10 +1374,15 @@ namespace Inkeys::UI::Bar
 				{
 					const auto rect=layout.items[id];ExMessage m{};m.x=static_cast<short>((rect.left+rect.right)/2);m.y=static_cast<short>((rect.top+rect.bottom)/2);
 					m.message=WM_LBUTTONDOWN;m.lbutton=true;expect(owner.eraserAttribute.Pointer(owner,m),"control accepts down");
-					m.message=WM_LBUTTONUP;m.lbutton=false;expect(owner.eraserAttribute.Pointer(owner,m,cancel),"control accepts up");
+					bool accepted=false;
+					m.message=WM_LBUTTONUP;m.lbutton=false;expect(owner.eraserAttribute.Pointer(owner,m,cancel,false,&accepted),"control accepts up");
+					return accepted;
 				};
 				click(8);expect(EraserPreferencesSnapshot().sensitivity==Inkeys::Drawing::Draw3::SpeedEraser::Sensitivity::High && owner.barState.eraserSensitivityOpen,"sensitivity updates without closing menu");
-				click(9);expect(owner.barState.eraserSensitivityOpen,"disabled settings does nothing");
+				expect(!click(9,true),"cancelled settings gesture is not accepted");
+				expect(click(9) && owner.barState.eraserSensitivityOpen
+					&& EraserPreferencesSnapshot().sensitivity==Inkeys::Drawing::Draw3::SpeedEraser::Sensitivity::High,
+					"enabled settings accepts the pointer without changing eraser preferences");
 				const auto beforeCorner=EraserPreferencesSnapshot().baseSize;const auto smallHit=layout.items[1];ExMessage corner{};
 				corner.x=static_cast<short>(smallHit.left+0.5);corner.y=static_cast<short>(smallHit.top+0.5);
 				corner.message=WM_LBUTTONDOWN;corner.lbutton=true;owner.eraserAttribute.Pointer(owner,corner);
@@ -2214,6 +2473,156 @@ namespace Inkeys::UI::Bar
 							expect(pixels.good(),"exact mask BGRA saved");readable->Unmap();
 						}
 					}
+					// 真实生产绘制验证共享光源快照，不能只检查 setter 回读值。
+					if(probe.GetDeviceContext())
+					{
+						auto* dc=probe.GetDeviceContext();
+						const auto alphaPixels=[&](const BarUiFrameLightingSnapshot& snapshot)
+						{
+							probe.SetFrameLightingSnapshot(snapshot);
+							dc->SetTransform(D2D1::IdentityMatrix());
+							probe.BeginFrameDraw(dc,D2D1::RectF(0,0,width,height));
+							(void)probe.Shape(dc,shape,BarUiInheritClass(100,80));
+							probe.FinishFrameDrawCommands(dc);
+							HDC source=nullptr;
+							HRESULT hr=probe.GetGdiInteropRenderTarget()->GetDC(D2D1_DC_INITIALIZE_MODE_COPY,&source);
+							if(SUCCEEDED(hr)) {const RECT unchanged{};hr=probe.GetGdiInteropRenderTarget()->ReleaseDC(&unchanged);}
+							const HRESULT end=probe.EndFrameDraw(dc);
+							if(SUCCEEDED(hr))hr=end;
+							ComPtr<ID2D1Bitmap1> readback;
+							const auto properties=D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_CPU_READ|D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+								probe.GetTargetBitmap()->GetPixelFormat());
+							if(SUCCEEDED(hr))hr=dc->CreateBitmap(D2D1::SizeU(width,height),nullptr,0,&properties,&readback);
+							if(SUCCEEDED(hr))hr=readback->CopyFromBitmap(nullptr,probe.GetTargetBitmap(),nullptr);
+							D2D1_MAPPED_RECT mapped{};if(SUCCEEDED(hr))hr=readback->Map(D2D1_MAP_OPTIONS_READ,&mapped);
+							expect(SUCCEEDED(hr),"shared lighting snapshot transaction and alpha readback");
+							std::size_t pixels=0;
+							if(SUCCEEDED(hr))
+							{
+								for(UINT y=0;y<height;++y)for(UINT x=0;x<width;++x)
+									if(mapped.bits[y*mapped.pitch+x*4+3])++pixels;
+								readback->Unmap();
+							}
+							return pixels;
+						};
+						BarUiFrameLightingSnapshot hidden{};hidden.primaryLight={200,125};hidden.primaryRadius=480;
+						hidden.primaryLightVisible=false;hidden.edgeLightingEnabled=true;
+						expect(alphaPixels(hidden)==0,"hidden primary light does not draw merely because its radius is retained");
+						auto cursor=hidden;cursor.primaryRadius=0;cursor.cursorLight={200,125};
+						cursor.cursorRadius=240;cursor.cursorIntensity=1;cursor.cursorLightVisible=true;
+						expect(alphaPixels(cursor)>0,"cursor-only lighting renders without a primary radius");
+						auto disabled=cursor;disabled.edgeLightingEnabled=false;
+						expect(alphaPixels(disabled)==0,"snapshot edge-light disable suppresses all light passes");
+						shape.framePct->SetDirect(0.30);
+						expect(alphaPixels(hidden)>0,"base frame remains visible when both lights are hidden");
+					}
+					// 真正的全帧与保留像素局部重绘比较：确保跳过发生，且不是同一裁剪路径自证。
+					{
+						constexpr UINT targetWidth=1024,targetHeight=512;
+						const auto buttonMetrics=ResolveBarButtonVisualMetrics(BarButtonVisualLayoutKind::StandardTwoTwo);
+						const auto initializeButton=[&](BarButtonClass& button,const wchar_t* label)
+						{
+							button.hide=false;
+							button.button.Initialization(0,0,70,70,4,4,1,RGB(45,85,110),RGB(220,230,240));
+							button.button.enable.Initialization(true);button.button.pct.SetDirect(0.65);
+							button.button.framePct.emplace(0.30);button.button.frameLightPct.emplace(1.0);
+							button.button.frameRendering=BarUiFrameRenderingEnum::PointLight;
+							button.icon.Initialization(0,buttonMetrics.iconOffsetYDip,RGB(255,255,255),std::nullopt);
+							button.icon.InitializationFromString(LR"SVG(<svg xmlns="http://www.w3.org/2000/svg" width="28" height="28"><path fill="#fff" d="M4 4H24V24H4Z"/></svg>)SVG");
+							button.icon.enable.Initialization(true);button.icon.pct.SetDirect(1);
+							button.icon.SetWH(28,28);button.icon.w.SetDirect(button.icon.w.tar);button.icon.h.SetDirect(button.icon.h.tar);
+							button.name.Initialization(0,buttonMetrics.primaryOffsetYDip,buttonMetrics.primarySlotWidthDip,
+								buttonMetrics.primarySlotHeightDip,label,buttonMetrics.primaryFontSizeDip,RGB(255,255,255));
+							button.name.enable.Initialization(true);button.name.pct.SetDirect(1);
+						};
+						for(const double zoom:{1.0,1.5,2.0})for(const UINT dpi:{96u,144u,192u})
+						{
+							BarUIRendering full(&owner),retained(&owner);
+							const auto epoch=RenderPipeline::GetDeviceEpoch();
+							const bool ready=SUCCEEDED(full.EnsureDeviceResources(epoch,targetWidth,targetHeight))
+								&&SUCCEEDED(retained.EnsureDeviceResources(epoch,targetWidth,targetHeight));
+							expect(ready,"shared dirty cull production target setup");if(!ready)continue;
+							std::array<BarButtonClass,2> referenceButtons,partialButtons;
+							for(auto* buttons:{&referenceButtons,&partialButtons}){
+								initializeButton((*buttons)[0],L"Prev");initializeButton((*buttons)[1],L"Next");
+								for(auto& button:*buttons){button.pressScale.SetDirect(dpi==96?1.0:dpi==144?0.94:1.07);
+									button.icon.angle.SetDirect(17);button.icon.contentScale=1.08;button.name.contentScale=1.05;}
+							}
+							BarUiWordClass secondary;secondary.Initialization(0,31,50,13,L"/12",11,RGB(235,235,235));
+							secondary.enable.Initialization(true);secondary.pct.SetDirect(1);
+							BarUiShapeClass sidePanel(0,0,76,76,7,7,1,RGB(25,30,36),RGB(200,210,220));
+							sidePanel.enable.Initialization(true);sidePanel.pct.SetDirect(0.85);sidePanel.frameRendering=BarUiFrameRenderingEnum::PointLight;
+							sidePanel.framePct.emplace(0.25);sidePanel.frameLightPct.emplace(1);
+							const auto popup=dpi==96?D2D1::Matrix3x2F::Identity():dpi==144
+								?D2D1::Matrix3x2F::Translation(24.5F,12.25F)
+								:D2D1::Matrix3x2F::Scale(1.03F,0.91F)*D2D1::Matrix3x2F::Rotation(4,D2D1::Point2F(100,100))
+									*D2D1::Matrix3x2F::Translation(24.5F,12.25F);
+							const auto fullClip=D2D1::RectF(0,0,targetWidth*96.0F/dpi,targetHeight*96.0F/dpi);
+							// 独立推导一个包含左按钮和光晕的宽松 dirty，右侧按钮仍明确在外。
+							D2D1_RECT_F dirty{100000,100000,-100000,-100000};
+							for(const double x:{-15.0*zoom,105.0*zoom})for(const double y:{-15.0*zoom,105.0*zoom}){
+								const FLOAT px=static_cast<FLOAT>(x*popup._11+y*popup._21+popup._31);
+								const FLOAT py=static_cast<FLOAT>(x*popup._12+y*popup._22+popup._32);
+								dirty.left=(std::min)(dirty.left,px);dirty.top=(std::min)(dirty.top,py);
+								dirty.right=(std::max)(dirty.right,px);dirty.bottom=(std::max)(dirty.bottom,py);
+							}
+							const auto draw=[&](BarUIRendering& renderer,std::array<BarButtonClass,2>& buttons,bool changed,const D2D1_RECT_F& clip)
+							{
+								auto* dc=renderer.GetDeviceContext();dc->SetDpi(static_cast<FLOAT>(dpi),static_cast<FLOAT>(dpi));
+								dc->SetUnitMode(D2D1_UNIT_MODE_DIPS);dc->SetTransform(D2D1::IdentityMatrix());
+								renderer.SetFrameZoom(zoom);renderer.SetFrameDiffuseReferenceZoom(zoom*1.1);
+								renderer.SetFrameDiffuseMaskGeometryScale(1.06);
+								BarUiFrameLightingSnapshot lighting{};lighting.primaryLight={180,100};lighting.primaryRadius=480;
+								lighting.primaryLightVisible=true;lighting.edgeLightingEnabled=true;renderer.SetFrameLightingSnapshot(lighting);
+								buttons[0].button.fill->SetDirect(changed?RGB(210,90,25):RGB(45,85,110));
+								buttons[0].name.SetStringImmediate(changed?L"Changed":L"Prev");
+								renderer.BeginFrameDraw(dc,clip);dc->SetTransform(popup);
+								renderer.PushPanelOpacity(dc,D2D1::RectF(0,0,230*static_cast<FLOAT>(zoom),90*static_cast<FLOAT>(zoom)),0.82);
+								(void)DrawBarBackgroundVisual(renderer,dc,sidePanel,BarUiInheritClass(147,7));
+								BarButtonDrawOptions options;options.secondary=&secondary;
+								(void)DrawBarButtonVisual(renderer,dc,buttons[0],BarUiInheritClass(10,10),options);
+								(void)DrawBarButtonVisual(renderer,dc,buttons[1],BarUiInheritClass(150,10),options);
+								dc->PopLayer();dc->SetTransform(D2D1::IdentityMatrix());renderer.FinishFrameDrawCommands(dc);
+								HDC source=nullptr;HRESULT hr=renderer.GetGdiInteropRenderTarget()->GetDC(D2D1_DC_INITIALIZE_MODE_COPY,&source);
+								if(SUCCEEDED(hr)){const RECT unchanged{};hr=renderer.GetGdiInteropRenderTarget()->ReleaseDC(&unchanged);}
+								const HRESULT end=renderer.EndFrameDraw(dc);return SUCCEEDED(hr)&&SUCCEEDED(end);
+							};
+							expect(draw(full,referenceButtons,false,fullClip)&&draw(retained,partialButtons,false,fullClip),"shared dirty cull seed full frames");
+							expect(draw(full,referenceButtons,true,fullClip),"shared dirty cull independent full reference");
+							const auto expected=ReadSvgProofPixels(full.GetDeviceContext(),full.GetTargetBitmap());
+							expect(draw(retained,partialButtons,true,dirty),"shared dirty cull retained partial transaction");
+							const auto actual=ReadSvgProofPixels(retained.GetDeviceContext(),retained.GetTargetBitmap());
+							expect(!expected.empty()&&actual==expected,"shared dirty cull retains exact BGRA with DPI/zoom/press/popup/light/layer and secondary text");
+							expect(retained.GetFrameCulledDrawCount()>=2,"shared dirty cull really rejects standard button and independent panel draws");
+							expect(partialButtons[1].button.inhX==150&&partialButtons[1].button.inhY==10,"culled standard button still publishes current inherited hit geometry");
+							report<<"[Ui3DirtyCull] zoom="<<zoom<<" dpi="<<dpi<<" rejected="<<retained.GetFrameCulledDrawCount()<<" exactPixels="<<(actual==expected)<<'\n';
+							full.DiscardDeviceResources();retained.DiscardDeviceResources();
+						}
+						// 未知自定义内容可能超出按钮，必须实际执行；普通 glyph/shape 仍可各自裁剪。
+						BarUIRendering custom(&owner);const bool customReady=SUCCEEDED(custom.EnsureDeviceResources(RenderPipeline::GetDeviceEpoch(),256,128));
+						expect(customReady,"shared dirty cull custom path target");
+						if(customReady){
+							auto* dc=custom.GetDeviceContext();custom.SetFrameZoom(1);dc->SetTransform(D2D1::IdentityMatrix());
+							BarButtonClass button;initializeButton(button,L"Outside");unsigned calls=0;
+							BarButtonDrawOptions options;options.content=[&](BarUIRendering& renderer,ID2D1DeviceContext* context,BarButtonClass&,const BarButtonVisualInheritance&){
+								++calls;auto* brush=renderer.ContentSolidBrush(RGB(255,0,0));if(!brush)return false;
+								context->FillRectangle(D2D1::RectF(5,5,15,15),brush);return true;
+							};
+							custom.BeginFrameDraw(dc,D2D1::RectF(0,0,40,40));
+							(void)DrawBarButtonVisual(custom,dc,button,BarUiInheritClass(150,10),options);
+							custom.FinishFrameDrawCommands(dc);expect(SUCCEEDED(custom.EndFrameDraw(dc)),"shared dirty cull custom transaction");
+							const auto pixel=ReadEraserTestPixel(dc,custom.GetTargetBitmap(),10,10);
+							expect(calls==1&&pixel[2]>0&&pixel[3]>0,"unbounded custom callback is not rejected with button chrome");
+							expect(custom.ShouldDrawFrameBounds(dc,D2D1::RectF(1000,1000,1010,1010)),"no active dirty clip always preserves original draw path");
+							custom.BeginFrameDraw(dc,D2D1::RectF(0,0,40,40));
+							const auto invalid=D2D1::RectF((std::numeric_limits<FLOAT>::quiet_NaN)(),0,10,10);
+							expect(custom.ShouldDrawFrameBounds(dc,invalid),"invalid bounds conservatively bypass rejection");
+							{auto finiteProbe=std::make_unique<Ui3SvgProbe>(0xB380);SvgObservationScope scope(finiteProbe.get());
+								expect(custom.ShouldDrawFrameBounds(dc,D2D1::RectF(1000,1000,1010,1010)),"finite SVG resource observation keeps original draw calls");}
+							custom.FinishFrameDrawCommands(dc);expect(SUCCEEDED(custom.EndFrameDraw(dc)),"shared dirty cull fallback transaction");
+						}
+						custom.DiscardDeviceResources();
+					}
 					probe.DiscardDeviceResources();finished.store(true,std::memory_order_release);
 					return RenderPipeline::FrameResult::Idle;
 				});
@@ -2228,7 +2637,7 @@ namespace Inkeys::UI::Bar
 			}
 			if(started)scheduler.Stop();
 		}
-		// 生产 Scene 的 Widget 自持图标缓存必须随独立 WARP device epoch 重建。
+		// 生产分页按钮的图标缓存必须随独立 WARP device epoch 重建。
 		{
 			const auto epochA=RenderPipeline::GetDeviceEpoch();
 			RenderPipeline::DeviceEpoch epochB;
@@ -2246,36 +2655,47 @@ namespace Inkeys::UI::Bar
 				: E_POINTER;
 			expect(SUCCEEDED(warpHr),"independent WARP/D2D epoch initializes");
 
-			BarSurfaceScene scene;
-			BarSurfaceBackgroundSpec background;
-			background.bounds={0,0,80,80};
-			background.visible=false;
-			std::array<BarSurfaceWidgetSpec,1> widgets{};
-			widgets[0].id=1;
-			widgets[0].bounds={5,5,75,75};
-			widgets[0].iconResource=L"barSelect";
-			widgets[0].iconSizeDip=32;
-			widgets[0].useThemeColors=false;
-			widgets[0].content=RGB(255,255,255);
-			const bool configured=scene.Configure(background,widgets)
-				&& scene.SetBounds({0,0,80,80},1.0F);
-			expect(configured,"production Scene icon configures");
+			BarPageSurface scene;
+			BarPageSurfaceContent content;
+			content.whiteboard=true;
+			content.currentPage=L"1";
+			content.totalPage=L"/3";
+			const bool configured=scene.ConfigurePagination(content)
+				&& scene.SetBounds({0,0,305,80},1.0F);
+			(void)scene.Advance(std::chrono::steady_clock::now());
+			expect(configured,"production PageSurface icon configures");
+			const bool savedFractional=Inkeys::config.Experimental.Inkeys3.UI3.AllowFractionalFontSize.load();
+			const auto policyTime=std::chrono::steady_clock::now();
+			Inkeys::config.Experimental.Inkeys3.UI3.AllowFractionalFontSize=false;
+			(void)scene.Advance(policyTime);(void)scene.ConsumeDamage();
+			expect(!scene.IsInvalidated(),"font policy fixture starts with consumed damage");
+			Inkeys::config.Experimental.Inkeys3.UI3.AllowFractionalFontSize=true;
+			(void)scene.Advance(policyTime);
+			expect(scene.IsInvalidated(),"same-time idle PageSurface invalidates on font policy change");
+			scene.SetOpacity(0,0);
+			(void)scene.Advance(policyTime+std::chrono::milliseconds(1));(void)scene.ConsumeDamage();
+			expect(!scene.IsInvalidated(),"hidden font policy fixture starts without geometry damage");
+			Inkeys::config.Experimental.Inkeys3.UI3.AllowFractionalFontSize=false;
+			(void)scene.Advance(policyTime+std::chrono::milliseconds(1));
+			expect(scene.IsInvalidated(),"hidden PageSurface applies font policy before restoring visibility");
+			scene.SetOpacity(1,0);
+			Inkeys::config.Experimental.Inkeys3.UI3.AllowFractionalFontSize=savedFractional;
+
 			const RECT presentation=scene.PresentationBounds();
 			const UINT width=static_cast<UINT>(presentation.right-presentation.left);
 			const UINT height=static_cast<UINT>(presentation.bottom-presentation.top);
-			const auto frameTime=std::chrono::steady_clock::now();
-			auto drawScene=[&](const RenderPipeline::DeviceEpoch& epoch,UINT targetWidth,
+			auto frameTime=std::chrono::steady_clock::now();
+			auto drawPageSurface=[&](const RenderPipeline::DeviceEpoch& epoch,UINT targetWidth,
 				UINT targetHeight,std::vector<unsigned char>& pixels)
 			{
 				if(FAILED(scene.EnsureDeviceResources(epoch,targetWidth,targetHeight)))return false;
 				auto* context=scene.DeviceContext();
 				if(!context)return false;
-				context->BeginDraw();
-				context->SetTransform(D2D1::Matrix3x2F::Identity());
-				context->Clear(D2D1::ColorF(0,0,0,0));
+				scene.Renderer().BeginFrameDraw(context,D2D1::RectF(0,0,
+					static_cast<FLOAT>(targetWidth),static_cast<FLOAT>(targetHeight)));
 				const bool rendered=scene.Render(context,frameTime).rendered;
-				const HRESULT endDraw=context->EndDraw();
-				scene.HandleFrameEndDrawResult(endDraw);
+				scene.Renderer().FinishFrameDrawCommands(context);
+				const HRESULT endDraw=scene.Renderer().EndFrameDraw(context);
 				if(!rendered || FAILED(endDraw))return false;
 				ComPtr<ID2D1Image> image;
 				context->GetTarget(&image);
@@ -2301,29 +2721,53 @@ namespace Inkeys::UI::Bar
 			{
 				std::vector<unsigned char> baseline,afterRelease,preserved,
 					afterImplicitRecreate,afterResize;
-				const bool drewBaseline=drawScene(epochA,width,height,baseline);
-				expect(drewBaseline,"Scene icon renders in first epoch");
+				const bool drewBaseline=drawPageSurface(epochA,width,height,baseline);
+				expect(drewBaseline,"PageSurface icon renders in first epoch");
 				if(drewBaseline)
 				{
 					bool visible=false;
 					for(size_t pixel=3;pixel<baseline.size();pixel+=4)
 						visible|=baseline[pixel]!=0;
-					expect(visible,"Scene SVG contributes visible pixels");
+					expect(visible,"PageSurface SVG contributes visible pixels");
+					// 主栏主题切换必须直接作用于分页的真实背景，不能另行固定为深色。
+					const bool originalTheme=owner.barStyle.darkStyle;
+					for(const bool dark:{false,true})
+					{
+						owner.barStyle.darkStyle=dark;
+						for(int frame=0;frame<40;++frame){frameTime+=std::chrono::milliseconds(20);(void)scene.Advance(frameTime);}
+						std::vector<unsigned char> themed;
+						const bool rendered=drawPageSurface(epochA,width,height,themed);
+						expect(rendered,"PageSurface redraws after the shared main theme changes");
+						const UINT sampleX=static_cast<UINT>(77-presentation.left),sampleY=static_cast<UINT>(40-presentation.top);
+						if(rendered&&sampleX<width&&sampleY<height)
+						{
+							const auto at=(static_cast<size_t>(sampleY)*width+sampleX)*4;
+							const auto expected=GetThemeColor(BarThemeColorEnum::Surface);
+							const auto premultiplied=[](int channel){return static_cast<int>(std::lround(channel*BarMainBarFillOpacity));};
+							expect(std::abs(int(themed[at+3])-premultiplied(255))<=1
+								&&std::abs(int(themed[at])-premultiplied(GetBValue(expected)))<=2
+								&&std::abs(int(themed[at+1])-premultiplied(GetGValue(expected)))<=2
+								&&std::abs(int(themed[at+2])-premultiplied(GetRValue(expected)))<=2,
+								"PageSurface dark/light pixels follow the same UI3 surface color as the main bar");
+						}
+					}
+					owner.barStyle.darkStyle=originalTheme;
+					for(int frame=0;frame<40;++frame){frameTime+=std::chrono::milliseconds(20);(void)scene.Advance(frameTime);}
 					scene.ReleaseDeviceResources();
-					const bool drewAfterRelease=drawScene(epochB,width,height,afterRelease);
-					expect(drewAfterRelease,"Scene icon renders after explicit release on new epoch");
+					const bool drewAfterRelease=drawPageSurface(epochB,width,height,afterRelease);
+					expect(drewAfterRelease,"PageSurface icon renders after explicit release on new epoch");
 					if(drewAfterRelease)
 					{
 						expect(afterRelease==baseline,"new epoch retains exact BGRA icon pixels");
 						expect(scene.EnsureDeviceResources(epochA,0,height)==E_INVALIDARG,
 						"invalid target does not replace working epoch");
-						expect(drawScene(epochB,width,height,preserved)
-						&& preserved==afterRelease,"failed setup preserves current Scene pixels");
-						expect(drawScene(epochA,width,height,afterImplicitRecreate)
+						expect(drawPageSurface(epochB,width,height,preserved)
+						&& preserved==afterRelease,"failed setup preserves current PageSurface pixels");
+						expect(drawPageSurface(epochA,width,height,afterImplicitRecreate)
 						&& afterImplicitRecreate==baseline,
 						"implicit epoch recreation retains exact BGRA icon pixels");
-						expect(drawScene(epochA,width+8,height+8,afterResize),
-						"target resize recreates Scene resources");
+						expect(drawPageSurface(epochA,width+8,height+8,afterResize),
+						"target resize recreates PageSurface resources");
 					if(afterResize.size()==static_cast<size_t>(width+8)*(height+8)*4)
 					{
 						bool samePixels=true;

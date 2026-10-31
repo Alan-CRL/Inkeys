@@ -8,6 +8,31 @@
 
 namespace Inkeys::UI::Bar
 {
+	enum class BarWhiteboardButtonAction { Open, Close, Restore };
+	[[nodiscard]] constexpr BarWhiteboardButtonAction ResolveBarWhiteboardButtonAction(
+		bool requested, bool minimized) noexcept
+	{
+		return minimized ? BarWhiteboardButtonAction::Restore
+			: requested ? BarWhiteboardButtonAction::Close : BarWhiteboardButtonAction::Open;
+	}
+	template<class Restore, class Request>
+	void DispatchBarWhiteboardButtonAction(bool requested, bool minimized,
+		Restore&& restore, Request&& request)
+	{
+		const auto action = ResolveBarWhiteboardButtonAction(requested, minimized);
+		if (action == BarWhiteboardButtonAction::Restore)
+			// 恢复失败也保持原白板，不回落成退出或重新进入事务。
+			std::forward<Restore>(restore)();
+		else std::forward<Request>(request)(action == BarWhiteboardButtonAction::Open);
+	}
+	template<class Restore, class Request, class CancelFailure>
+	void DispatchBarWhiteboardButtonAction(bool requested, bool minimized, std::uint64_t failureRevision,
+		Restore&& restore, Request&& request, CancelFailure&& cancel)
+	{
+		// 失败恢复仍可能实际最小化；此时按钮优先取消捕获的故障，不再重复无效 Resume。
+		if (requested && failureRevision) { std::forward<CancelFailure>(cancel)(failureRevision); return; }
+		DispatchBarWhiteboardButtonAction(requested, minimized, std::forward<Restore>(restore), std::forward<Request>(request));
+	}
 	struct BarA2Projection
 	{
 		bool whiteboardTwoTwo = false;
@@ -25,6 +50,7 @@ namespace Inkeys::UI::Bar
 	{
 		if (whiteboardActive) return { whiteboardFeatureEnabled, false, false };
 		BarA2Projection result;
+		result.whiteboardTwoTwo = whiteboardFeatureEnabled;
 		result.freezeVisible = freezeAvailable && !presentationActive;
 		result.endShowVisible = presentationActive;
 		// 穿透依附定格的位置；空页选择不需要穿透，PPT 禁用定格时让穿透独占一格。

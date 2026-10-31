@@ -191,3 +191,12 @@ Pen/HardPen/形状/Highlighter 可有真实内容 software Present proof。Laser
 - 采集不修改用户配置。实机产品A/B由用户保持硬件加速开启、对兆芯兼容开关分别开/关、退出并由CMD重启，保持显示/工具/动作近似相同；两轮请求与实际策略均需核对。每轮正常退出后的自动离屏pair不能冒称同一轮产品书写A/B。高通普通动态路径可与另外回传的v2对照。
 - --draw3-resource-probe-upload-test在GUI前接管，执行产品renderer方法的真实WARP离屏资源/像素读回；不创建HWND/swapchain/Host。--draw3-device-policy-test通过argv解析、额外参数返回2，纯CPU设备选择测试不创建D3D。
 - 必测v3成功、缺侧/partial、不同shader/adapter/工作拒绝、GPU不可用、未drain不可complete；v1/v2旧fixture和真实v2只读副本回归。开发机协议/像素正确性验证不能代替目标兆芯/高通完整4K/RTS/呈现体验。
+
+## 包4：整笔缺失的输入生命周期证据（2026-10-31）
+
+- 包版本与能力标记为 `4` / `INKEYS_DRAW3_DIAGNOSTICS_V4`；capture/session/frame schema 仍为 2，独立资源 probe/profile 继续为 v3，不用诊断包版本冒充 probe 协议升级。
+- `input-lifecycle.csv` schema 1 在真实 Down 出队后、所有准入提前返回之前留证，一行关联 record/generation/sequence/source QPC、Down/实际判断时的 admission revision、门禁位、workspace、dequeue/decision QPC、disposition/reason；重连保留接管的旧 record/generation。接纳、隔离、初始化失败、手势与重连必须有明确结果。
+- `consume_qpc` 保持进入 initializeStroke/consumeLatestSnapshot 的既有口径，不能改写旧性能分母；只有完整生命周期证据才能把“已发布未消费”区分为未出队与出队后拒绝。生命周期缺样、丢样或身份不匹配时必须标不完整，不能断言未出队。
+- `admission-events.csv` schema 1 记录初始状态、base/shortcut/fatal 来源及前后 revision、请求值、合成状态；沿用既有 admission mutex 串行记录，同一最终开闭状态下来源变化也要留证。诊断 sink 在新 run reset 后挂接，导出前同步卸载；不得读取已销毁 Session。
+- `input-events.csv` schema 2 追加 `invalidation_reason`，不再只有汇总 `source_invalidated`。新增生命周期与门禁容量分别为 4096/1024，固定前缀、seen/retained/dropped 全链传递到 session/completion/离线报告；计入原 32 MiB 预算。关闭诊断时不新增取时或文件 I/O。
+- 无窗口回归覆盖真实生产门禁拒绝与隔离、关闭后重开的版本拒绝、generation 复用、固定容量饱和、门禁来源切换与卸载；脚本覆盖新旧 schema、拒绝与未出队的区别、缺失/重复/丢样。真实触屏复现仍由用户运行对应架构 Release 包确认。
