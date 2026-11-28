@@ -242,6 +242,7 @@
 	<ClCompile Include="palm_eraser_tests.cpp" />
 	<ClCompile Include="canvas_debug_tests.cpp" />
 	<ClCompile Include="draw3_dirty_region_tests.cpp" />
+	<ClCompile Include="draw3_spatial_index_tests.cpp" />
 	<ClCompile Include="draw3_canvas_pan_tests.cpp" />
 	<ClCompile Include="draw3_frame_latency_gate_tests.cpp" />
 	<ClCompile Include="draw3_ulw_readback_pacing_tests.cpp" />

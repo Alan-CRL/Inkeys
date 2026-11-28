@@ -1015,13 +1015,15 @@ namespace Inkeys::Drawing::Draw3
 		std::vector<StoredStrokePointRange> ranges;
 		if (!stroke.IsValid() || IsStoredShapeType(stroke.Style().inkType) ||
 			target.width <= 0 || target.height <= 0 ||
-			!std::isfinite(target.originX) || !std::isfinite(target.originY)) return ranges;
+			!std::isfinite(target.originX) || !std::isfinite(target.originY) ||
+			!std::isfinite(target.scale) || target.scale <= 0.0f) return ranges;
 		const std::span<const StoredInkPoint> points = stroke.Points();
 		if (points.empty()) return ranges;
+		// 目标像素按 scale 换算回画布范围；scale 为 1 时与原计算完全相同。
 		const double targetLeft = target.originX;
 		const double targetTop = target.originY;
-		const double targetRight = targetLeft + target.width;
-		const double targetBottom = targetTop + target.height;
+		const double targetRight = targetLeft + target.width / static_cast<double>(target.scale);
+		const double targetBottom = targetTop + target.height / static_cast<double>(target.scale);
 		const bool highlighter = stroke.Style().inkType == StoredInkType::Highlighter;
 		const bool rectangularEraser = stroke.Style().inkType == StoredInkType::Eraser &&
 			stroke.Style().eraserShape != EraserShape::Circle;
@@ -1138,10 +1140,20 @@ namespace Inkeys::Drawing::Draw3
 		HighlighterGeometry& highlighterScratch, RECT& extraWriteBounds)
 	{
 		if (!target.operatorLayer || !target.operatorLayer->addRTV ||
-			!target.operatorLayer->retainRTV || target.width <= 0 || target.height <= 0 ||
-			!std::isfinite(target.originX) || !std::isfinite(target.originY)) return {};
+			(!target.singleTarget && !target.operatorLayer->retainRTV) || target.width <= 0 || target.height <= 0 ||
+			!std::isfinite(target.originX) || !std::isfinite(target.originY) ||
+			!std::isfinite(target.scale) || target.scale <= 0.0f) return {};
+		if (target.singleTarget && stroke.Style().inkType == StoredInkType::Shape) return {};
 
 		if (!stroke.IsValid()) return {};
+		// 按比例光栅化（C2a 概览近似路径）：坐标与半径乘 scale；缩小时半径下限 0.5 目标像素，避免细线消失。
+		// scale 为 1 时乘法与原值逐位相同，精绘路径不受影响。
+		const float scale = target.scale;
+		const auto scaledRadius = [scale](float radius) noexcept
+		{
+			const float scaled = radius * scale;
+			return scale < 1.0f ? (std::max)(scaled, 0.5f) : scaled;
+		};
 		const StoredInkStyle& style = stroke.Style();
 		constexpr float kByteToFloat = 1.0f / 255.0f;
 		const DirectX::XMFLOAT4 color = {
@@ -1154,12 +1166,27 @@ namespace Inkeys::Drawing::Draw3
 		// tile 目标只改变坐标原点和 viewport，笔刷颜色/几何仍走正式 renderer。
 		renderer.SetScreenSize(static_cast<float>(target.width),
 			static_cast<float>(target.height));
-		renderer.BindOperatorTarget(*target.operatorLayer); // 记账由 DrawStoredStroke 在绘制后完成。
+		if (target.singleTarget) renderer.SetOMTarget(target.operatorLayer->addRTV.Get());
+		else renderer.BindOperatorTarget(*target.operatorLayer); // 记账由 DrawStoredStroke 在绘制后完成。
 		if (style.inkType == StoredInkType::Shape)
 		{
 			const auto* geometry = stroke.ShapeGeometry();
-			if (!stroke.Shape() || !geometry ||
-				!renderer.DrawShapeObject(*stroke.Shape(), target.originX, target.originY)) return {};
+			if (!stroke.Shape() || !geometry) return {};
+			if (scale != 1.0f)
+			{
+				// 组合均匀缩放变换：几何与线宽（按 sqrt|det|）一起缩放；一次性对象不进入图形渲染缓存。
+				auto scaled = *stroke.Shape();
+				scaled.transform = ::draw3::shapes::ComposeTransforms({ scale, 0, 0, scale, 0, 0 }, scaled.transform);
+				if (!renderer.DrawTransientShapeObject(scaled, target.originX * scale, target.originY * scale)) return {};
+				const auto& b = geometry->bounds;
+				const double s = scale;
+				extraWriteBounds = ClampRectToCanvas({SaturatingFloorToLong((double(b.left)-target.originX)*s-1.0),
+					SaturatingFloorToLong((double(b.top)-target.originY)*s-1.0),
+					SaturatingCeilToLong((double(b.right)-target.originX)*s+1.0),
+					SaturatingCeilToLong((double(b.bottom)-target.originY)*s+1.0)}, target.width, target.height);
+				return { true, extraWriteBounds };
+			}
+			if (!renderer.DrawShapeObject(*stroke.Shape(), target.originX, target.originY)) return {};
 			const auto& b = geometry->bounds;
 			// 图形合成矩形比外框各边多 1 像素：外框恰好贴在画布边外时脏区为空，但那 1 像素列仍可能写入，
 			// 写域按合成矩形登记，避免工作区留下未登记的残余。
@@ -1177,10 +1204,10 @@ namespace Inkeys::Drawing::Draw3
 		{
 			const std::span<const StoredInkPoint> points = stroke.Points();
 			ShapePrimitive primitive;
-			primitive.start = { points[0].x - target.originX,
-				points[0].y - target.originY, points[0].width * 0.5f, 0.0f };
-			primitive.end = { points[1].x - target.originX,
-				points[1].y - target.originY, 0.0f, 0.0f };
+			primitive.start = { (points[0].x - target.originX) * scale,
+				(points[0].y - target.originY) * scale, scaledRadius(points[0].width * 0.5f), 0.0f };
+			primitive.end = { (points[1].x - target.originX) * scale,
+				(points[1].y - target.originY) * scale, 0.0f, 0.0f };
 			if (renderer.DrawShapePrimitives(
 				std::span<const ShapePrimitive>(&primitive, 1), *shapeKind, color) < 0) return {};
 			return { true, RectFromShapePrimitive(
@@ -1199,8 +1226,8 @@ namespace Inkeys::Drawing::Draw3
 			const auto storedPoints = stroke.Points().subspan(range.begin, range.end - range.begin);
 			for (const StoredInkPoint& point : storedPoints)
 			{
-				pointScratch.push_back({ point.x - target.originX,
-					point.y - target.originY, point.width * 0.5f, 0.0f });
+				pointScratch.push_back({ (point.x - target.originX) * scale,
+					(point.y - target.originY) * scale, scaledRadius(point.width * 0.5f), 0.0f });
 			}
 			if (style.inkType == StoredInkType::Highlighter)
 			{

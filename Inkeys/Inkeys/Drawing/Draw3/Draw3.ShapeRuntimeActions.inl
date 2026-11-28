@@ -108,7 +108,8 @@ auto replayShapeEdit = [&](const std::optional<draw3::shapes::ShapeObject>& afte
 	const auto metricsBefore = metricsState_ ? metricsSignature(size.width,size.height) : ContentMetricRasterSignature{};
 	if (metricsState_) metricsState_->BeginLocalWrite(metricsBefore);
 	if (!commit) ShapePreviewMetrics().compositionDiscards.fetch_add(1,std::memory_order_relaxed);
-	historyGpuCache.DiscardHotPreimages(); historyGpuCache.DiscardCompositionCache(); compositionMaintenance.clear();
+	// 区间重建（C2a S8）：预览/提交只失效受影响项的叶到根，不再整体丢弃合成缓存；预览期间热前像仍全部丢弃。
+	historyGpuCache.DiscardHotPreimages(); compositionMaintenance.clear();
 	renderer_.InvalidateTrustedL2Snapshot(); trustedSnapshotSignatureValid = false;
 	const CompositionRestoreRequest request{identity,key,&candidate,&candidateRuntime.history,tiles,
 		candidateRuntime.history.Items().size(),viewport.x,viewport.y,size.width,size.height,true};
@@ -130,6 +131,9 @@ auto replayShapeEdit = [&](const std::optional<draw3::shapes::ShapeObject>& afte
 		viewportVisibleClear = false; viewportRefreshPending = true; viewportRefreshClearsTransient = false;
 		return false;
 	}
+	// 预览与提交都整块写入了这些块：标记就绪，预算恢复不会用正式历史擦掉预览（C2a 审查第 3 条）。
+	// 结束预览时（提交或取消）同一路径会按最终状态再整块写回。
+	markTilesReady(tiles);
 	renderer_.ClearOperatorLayerContent(renderer_.layerL0); renderer_.ClearOperatorLayerContent(renderer_.layerL1);
 	if (commit && after)
 	{
@@ -207,7 +211,11 @@ auto restoreItemTilesAuthoritative = [&](const PendingL2Item& entry,RECT& dirty)
 	const CompositionRestoreRequest request{{page->PageGuid(),kDefaultDeviceKey},currentRasterKey(),canvas,&runtime.history,state->compositionTiles,
 		runtime.history.Items().size(),viewport.x,viewport.y,size.width,size.height,true};
 	const auto restored = historyGpuCache.RestoreComposition(request); UnionRectInPlace(dirty,restored.dirty);
-	if (restored.path != CompositionRestorePath::Failed) return true;
+	if (restored.path != CompositionRestorePath::Failed)
+	{
+		markTilesReady(state->compositionTiles); // 整块重放：按覆盖域提交就绪（C2a S5）
+		return true;
+	}
 	viewportVisibleClear = false; viewportRefreshPending = true; viewportRefreshClearsTransient = false;
 	return false;
 };
@@ -232,10 +240,15 @@ auto materializeFocusLayer = [&](RECT& dirty)
 		const auto viewport = canvas->Viewport();
 		renderer_.ClearOperatorLayerContent(renderer_.layerL1);
 		if (!shapeUi.construction) renderer_.ClearOperatorLayerContent(renderer_.layerL0);
+		// 写前补齐（C2a S5）：落定把焦点项混合进 L2，前像也要复制其下方；先按“截到焦点项之前”的切面补齐缺失块。
+		RECT ensureDirty = {};
+		const bool baseReady = ensureReadyForPreimage(state->undoTiles, viewport,
+			settledRangeEnd(runtime, entry.item.index), ensureDirty);
+		UnionRectInPlace(dirty,ensureDirty);
 		// 未经编辑时补齐抬笔时推迟的热前像，撤销仍可走 hot path；编辑过的项由 journal 路径撤销。
 		HotPreimageCaptureResult capture;
 		const bool unedited = runtime.rasterState == entry.beforeState;
-		if (unedited)
+		if (unedited && baseReady)
 			capture = historyGpuCache.CapturePreimage({{page->PageGuid(),kDefaultDeviceKey},entry.item,currentRasterKey(),
 				entry.beforeState,entry.afterState,state->undoTiles,viewport.x,viewport.y,size.width,size.height});
 		const StoredStrokeRasterTarget target{&renderer_.layerL1,viewport.x,viewport.y,size.width,size.height};
@@ -478,7 +491,8 @@ auto commitShapeConstruction = [&](draw3::shapes::ShapeObject object,RECT& dirty
 	const auto* createdItem = candidateRuntime.history.Find(item); if (!createdItem) return false;
 	const auto& tiles = createdItem->compositionTiles;
 	const auto size = window_.Size(); const HistoryCanvasIdentity identity{page->PageGuid(),kDefaultDeviceKey};
-	historyGpuCache.DiscardCompositionCache(); renderer_.InvalidateTrustedL2Snapshot(); trustedSnapshotSignatureValid = false;
+	// 追加构造图形只失效新项所在叶到根（C2a S8），不整体丢弃合成缓存。
+	renderer_.InvalidateTrustedL2Snapshot(); trustedSnapshotSignatureValid = false;
 	const CompositionRestoreRequest request{identity,currentRasterKey(),&candidate,&candidateRuntime.history,tiles,
 		candidateRuntime.history.Items().size(),viewport.x,viewport.y,size.width,size.height,true};
 	const auto restored = historyGpuCache.RestoreComposition(request); UnionRectInPlace(dirty,restored.dirty);
@@ -490,6 +504,7 @@ auto commitShapeConstruction = [&](draw3::shapes::ShapeObject object,RECT& dirty
 		const auto recovered = historyGpuCache.RestoreComposition(rollback); UnionRectInPlace(dirty,recovered.dirty);
 		viewportVisibleClear = false; viewportRefreshPending = true; viewportRefreshClearsTransient = false; return false;
 	}
+	markTilesReady(tiles); // 构造图形整块写入：按覆盖域标记就绪（tiles 引用候选运行时，须在移动前）
 	*canvas = std::move(candidate); runtime = std::move(candidateRuntime);
 	renderer_.ClearOperatorLayerContent(renderer_.layerL0); renderer_.ClearOperatorLayerContent(renderer_.layerL1);
 	shapeUi.pendingObject = std::move(object); shapeUi.pendingItem = item; shapeUi.pendingPage = page->PageGuid(); shapeUi.pendingPageIndex = currentPageIndex_;

@@ -8,6 +8,7 @@
 #include "Draw3.SpeedEraser.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <compare>
 #include <cstddef>
@@ -805,6 +806,20 @@ namespace Inkeys::Drawing::Draw3
 		return columns * rows;
 	}
 
+	namespace
+	{
+		// 合成树 tile generation 的进程级单调时钟（C2a S0）：任何树、任何候选副本、同 GUID 重建的新树
+		// 发出的 generation 都不重复，合成缓存键因此不会命中旧内容；候选回滚后也不会复用已发出的值。
+		std::atomic<uint64_t> globalTileGenerationClock = 0;
+		// 历史内容戳的进程级单调时钟：任意内容变化都取新值，副本在分叉前共享同一戳。
+		std::atomic<uint64_t> globalContentStampClock = 0;
+
+		uint64_t NextContentStamp() noexcept
+		{
+			return globalContentStampClock.fetch_add(1, std::memory_order_relaxed) + 1;
+		}
+	}
+
 	void CompositionRangeTree::InvalidateTiles(size_t itemIndex,
 		std::span<const SignedTileCoordinate> tiles)
 	{
@@ -818,13 +833,8 @@ namespace Inkeys::Drawing::Draw3
 			{
 				const CompositionNodeId node{
 					block & ~(blockCount - 1), blockCount };
-				if (generationClock_ == (std::numeric_limits<uint64_t>::max)())
-				{
-					generationClock_ = 0;
-					for (auto& entry : tileGenerations_)
-						entry.second = ++generationClock_;
-				}
-				const uint64_t generation = ++generationClock_;
+				const uint64_t generation =
+					globalTileGenerationClock.fetch_add(1, std::memory_order_relaxed) + 1;
 				tileGenerations_.insert_or_assign({ node, tile }, generation);
 				if (blockCount == rootCapacity) break;
 				blockCount *= 2;
@@ -1099,12 +1109,14 @@ namespace Inkeys::Drawing::Draw3
 		}
 		const RenderItemId result = items_.back().id;
 		AddVisibleCompositionTiles(items_.back().compositionTiles);
+		IndexItem(result.index);
 		lastVisibleIndex_ = result.index;
 		redoItems_.clear();
 		if (nextItemGeneration_ == (std::numeric_limits<uint32_t>::max)())
 			nextItemGeneration_ = 0;
 		else ++nextItemGeneration_;
 		if (revision_ != (std::numeric_limits<uint64_t>::max)()) ++revision_;
+		contentStamp_ = NextContentStamp();
 		return result;
 	}
 
@@ -1133,6 +1145,7 @@ namespace Inkeys::Drawing::Draw3
 		if (item->contentGeneration != (std::numeric_limits<uint64_t>::max)())
 			++item->contentGeneration;
 		if (revision_ != (std::numeric_limits<uint64_t>::max)()) ++revision_;
+		contentStamp_ = NextContentStamp();
 		return true;
 	}
 
@@ -1159,6 +1172,7 @@ namespace Inkeys::Drawing::Draw3
 		if (item->contentGeneration != (std::numeric_limits<uint64_t>::max)())
 			++item->contentGeneration;
 		if (revision_ != (std::numeric_limits<uint64_t>::max)()) ++revision_;
+		contentStamp_ = NextContentStamp();
 		return true;
 	}
 
@@ -1207,6 +1221,7 @@ namespace Inkeys::Drawing::Draw3
 		}
 		for (auto index : redo) redoItems_.push_back(items_[index].id);
 		++revision_;
+		contentStamp_ = NextContentStamp();
 		return true;
 	}
 
@@ -1230,13 +1245,16 @@ namespace Inkeys::Drawing::Draw3
 			RemoveVisibleCompositionTiles(previousTiles);
 			AddVisibleCompositionTiles(footprint.compositionTiles);
 		}
+		UnindexItem(id.index);
 		item->boundsLimitedToViewport = footprint.boundsLimitedToViewport;
 		item->pixelBounds = footprint.pixelBounds;
 		item->undoTiles = std::move(footprint.undoTiles);
 		item->compositionTiles = std::move(footprint.compositionTiles);
+		IndexItem(id.index);
 		if (item->contentGeneration != (std::numeric_limits<uint64_t>::max)())
 			++item->contentGeneration;
 		if (revision_ != (std::numeric_limits<uint64_t>::max)()) ++revision_;
+		contentStamp_ = NextContentStamp();
 		return true;
 	}
 
@@ -1249,6 +1267,7 @@ namespace Inkeys::Drawing::Draw3
 		if (item->contentGeneration != (std::numeric_limits<uint64_t>::max)())
 			++item->contentGeneration;
 		if (revision_ != (std::numeric_limits<uint64_t>::max)()) ++revision_;
+		contentStamp_ = NextContentStamp();
 		return true;
 	}
 
@@ -1339,6 +1358,78 @@ namespace Inkeys::Drawing::Draw3
 	uint64_t CanvasRuntimeHistory::Revision() const noexcept
 	{
 		return revision_;
+	}
+
+	uint64_t CanvasRuntimeHistory::ContentStamp() const noexcept
+	{
+		return contentStamp_;
+	}
+
+	void CanvasRuntimeHistory::IndexItem(uint32_t index)
+	{
+		const RenderItemState& item = items_[index];
+		// 极端坐标的足迹只覆盖当时视口，不能代表真实范围，改为总是候选。
+		if (item.boundsLimitedToViewport)
+		{
+			unboundedItems_.insert(std::lower_bound(
+				unboundedItems_.begin(), unboundedItems_.end(), index), index);
+			return;
+		}
+		for (SignedTileCoordinate tile : item.compositionTiles)
+		{
+			std::vector<uint32_t>& entries = spatialIndex_[tile];
+			// 追加时索引最大，直接放末尾；改几何时按层序插入。
+			if (entries.empty() || entries.back() < index) entries.push_back(index);
+			else entries.insert(std::lower_bound(entries.begin(), entries.end(), index), index);
+		}
+	}
+
+	void CanvasRuntimeHistory::UnindexItem(uint32_t index)
+	{
+		const RenderItemState& item = items_[index];
+		if (item.boundsLimitedToViewport)
+		{
+			const auto found = std::lower_bound(unboundedItems_.begin(), unboundedItems_.end(), index);
+			if (found != unboundedItems_.end() && *found == index) unboundedItems_.erase(found);
+			return;
+		}
+		for (SignedTileCoordinate tile : item.compositionTiles)
+		{
+			const auto entry = spatialIndex_.find(tile);
+			if (entry == spatialIndex_.end()) continue;
+			const auto found = std::lower_bound(entry->second.begin(), entry->second.end(), index);
+			if (found != entry->second.end() && *found == index) entry->second.erase(found);
+			if (entry->second.empty()) spatialIndex_.erase(entry);
+		}
+	}
+
+	std::vector<RenderItemId> CanvasRuntimeHistory::QueryItems(InkPixelBounds region,
+		SpatialQueryVisibility visibility) const
+	{
+		std::vector<RenderItemId> result;
+		TileRange range;
+		if (!TryMakeTileRange(region, kCompositionTileSize, range)) return result;
+		std::vector<uint32_t> candidates(unboundedItems_.begin(), unboundedItems_.end());
+		const auto begin = spatialIndex_.lower_bound({
+			range.firstX, (std::numeric_limits<int32_t>::min)() });
+		for (auto iterator = begin; iterator != spatialIndex_.end() &&
+			iterator->first.x <= range.lastX; ++iterator)
+		{
+			if (iterator->first.y < range.firstY || iterator->first.y > range.lastY) continue;
+			candidates.insert(candidates.end(), iterator->second.begin(), iterator->second.end());
+		}
+		std::sort(candidates.begin(), candidates.end());
+		candidates.erase(std::unique(candidates.begin(), candidates.end()), candidates.end());
+		result.reserve(candidates.size());
+		for (uint32_t index : candidates)
+		{
+			const RenderItemState& item = items_[index];
+			if (visibility == SpatialQueryVisibility::VisibleOnly && !item.visible) continue;
+			// All 只附带待重做项；被新追加丢弃的 redo 分支不再出现（C2a 审查第 8 条）。
+			if (!item.visible && std::find(redoItems_.begin(), redoItems_.end(), item.id) == redoItems_.end()) continue;
+			result.push_back(item.id);
+		}
+		return result;
 	}
 
 	const CompositionRangeTree& CanvasRuntimeHistory::CompositionTree() const noexcept

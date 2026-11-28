@@ -144,7 +144,8 @@ namespace Inkeys::Drawing::Draw3
 			context->VSSetConstantBuffers(0, 1, constantBuffers);
 			context->PSSetShader(pixelShader.Get(), nullptr, 0);
 			context->PSSetConstantBuffers(0, 1, constantBuffers); // operatorKind 由像素着色器读取，必须单独绑定到 PS。
-			context->OMSetBlendState(strokeOperatorBlendState.Get(), nullptr, 0xFFFFFFFF); // Add 取 MAX、Retain 取 MIN，整笔覆盖率只累计一次。
+			context->OMSetBlendState(operatorBlendOverride_ ? operatorBlendOverride_ : strokeOperatorBlendState.Get(),
+				nullptr, 0xFFFFFFFF); // Add 取 MAX、Retain 取 MIN，整笔覆盖率只累计一次。
 			context->RSSetState(rasterState.Get());
 			const UINT verticesPerSegment = rectHoleMode ? 24 : stripCount == 1 ? 6 : 12 * stripCount;
 			context->Draw((static_cast<UINT>(batchCount) - 1) * verticesPerSegment, 0);
@@ -190,7 +191,8 @@ namespace Inkeys::Drawing::Draw3
 			context->VSSetConstantBuffers(0, 1, constantBuffers);
 			context->PSSetShader(pixelShader.Get(), nullptr, 0);
 			context->PSSetConstantBuffers(0, 1, constantBuffers);
-			context->OMSetBlendState(strokeOperatorBlendState.Get(), nullptr, 0xFFFFFFFF);
+			context->OMSetBlendState(operatorBlendOverride_ ? operatorBlendOverride_ : strokeOperatorBlendState.Get(),
+				nullptr, 0xFFFFFFFF);
 			context->RSSetState(rasterState.Get());
 			context->Draw(static_cast<UINT>(batchCount) * 6, 0);
 
@@ -262,7 +264,7 @@ namespace Inkeys::Drawing::Draw3
 			context->PSSetShader(pixelShader.Get(), nullptr, 0);
 			context->PSSetConstantBuffers(0, 1, constantBuffers);
 			context->OMSetBlendState(blendStateOverride ? blendStateOverride
-				: strokeOperatorBlendState.Get(), nullptr, 0xFFFFFFFF);
+				: operatorBlendOverride_ ? operatorBlendOverride_ : strokeOperatorBlendState.Get(), nullptr, 0xFFFFFFFF);
 			// 仅白板纹理 under pass 传入 scissor 光栅状态；其余调用保持原固定状态。
 			context->RSSetState(rasterStateOverride ? rasterStateOverride : rasterState.Get());
 			context->Draw(static_cast<UINT>(batchCount) * 6, 0);

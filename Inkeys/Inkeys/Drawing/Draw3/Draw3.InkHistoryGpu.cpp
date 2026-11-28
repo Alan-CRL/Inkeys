@@ -219,6 +219,9 @@ namespace Inkeys::Drawing::Draw3
 			std::vector<ComPtr<ID3D11ShaderResourceView>> retainSRVs;
 			std::vector<ComPtr<ID3D11RenderTargetView>> retainRTVs;
 			uint32_t sliceCount = 0;
+			// 覆盖全部 slice 的 RTV（仅叶构建暂存池使用）：一次清除整组，代替逐项清除。
+			ComPtr<ID3D11RenderTargetView> addRTVAll;
+			ComPtr<ID3D11RenderTargetView> retainRTVAll;
 		};
 
 		struct OperatorSlot
@@ -279,6 +282,10 @@ namespace Inkeys::Drawing::Draw3
 		std::vector<OperatorSlot> freeCompositionSlots;
 		std::vector<ResidentNode> residentNodes;
 		std::array<OperatorPage, 3> scratchPages;
+		// 叶构建暂存池（C2a S9）：每项光栅到一片预先清成单位算子的 slice，一叶只整体清除一次。
+		// 实测逐项清除 256 暂存（两次 ClearRenderTargetView）约占冷恢复 CPU 的一半。
+		OperatorPage itemPool;
+		bool itemPoolUnavailable = false;
 		ComPtr<ID3D11Buffer> cacheConstantBuffer;
 		std::vector<InkPoint> pointScratch;
 		HighlighterGeometry highlighterScratch;
@@ -286,7 +293,39 @@ namespace Inkeys::Drawing::Draw3
 		uint64_t nextCompositionKeyId = 1;
 		bool scratchReady = false;
 		bool compositionPassAvailable = false;
+		// 测试专用：走提速前的叶构建与单子节点复制路径，作为逐字节 A/B 参考；不随 Reset 清除。
+		bool legacyRasterReference = false;
 		uint64_t restoreCalls = 0;
+
+		// 低分辨率概览（C2a S4）：每个画布一项，当前页之外按最近使用保留到 kPageOverviewRetainedBytes。
+		struct OverviewEntry
+		{
+			HistoryCanvasIdentity canvas = {};
+			uint64_t stamp = 0;
+			bool stale = true;
+			bool empty = false;
+			bool clipped = false;
+			float scale = 0.0f;
+			int64_t pixelLeft = 0; // 概览像素网格（画布坐标 × scale）中的纹理左上角
+			int64_t pixelTop = 0;
+			int width = 0;
+			int height = 0;
+			size_t drawnItems = 0;
+			uint64_t lastUse = 0;
+			ComPtr<ID3D11Texture2D> texture;
+			ComPtr<ID3D11RenderTargetView> rtv;
+			ComPtr<ID3D11ShaderResourceView> srv;
+		};
+		std::vector<OverviewEntry> overviews;
+		OperatorLayerResources overviewScratch;
+		// 概览直接应用（C2a S9）：双源混合 Result = Add + Retain × 目标，逐图元作用于概览纹理，
+		// 省去逐项暂存、单层合成与局部清除（实测局部清除约占概览构建的七成）。同一笔的重叠处会多作用一次，
+		// 半透明笔与橡皮边缘略深，属设计允许的概览近似；参数图形仍走暂存精确路径。
+		ComPtr<ID3D11BlendState> overviewDirectBlend;
+		bool overviewDirectUnavailable = false;
+		int overviewScratchWidth = 0;
+		int overviewScratchHeight = 0;
+		uint64_t overviewUseClock = 0;
 
 		Impl() : undoPlanner(undoPolicy), compositionPlanner(compositionPolicy) {}
 
@@ -301,6 +340,8 @@ namespace Inkeys::Drawing::Draw3
 			freeCompositionSlots.clear();
 			residentNodes.clear();
 			for (OperatorPage& page : scratchPages) page = {};
+			itemPool = {};
+			itemPoolUnavailable = false;
 			cacheConstantBuffer.Reset();
 			pointScratch.clear();
 			highlighterScratch.primitives.clear();
@@ -311,6 +352,11 @@ namespace Inkeys::Drawing::Draw3
 			nextCompositionKeyId = 1;
 			scratchReady = false;
 			compositionPassAvailable = false;
+			overviews.clear();
+			overviewScratch = {};
+			overviewScratchWidth = overviewScratchHeight = 0;
+			overviewDirectBlend.Reset();
+			overviewDirectUnavailable = false;
 		}
 
 		bool CreateUndoPage(uint32_t sliceCount)
@@ -521,6 +567,47 @@ namespace Inkeys::Drawing::Draw3
 			}
 			scratchReady = true;
 			return true;
+		}
+
+		bool EnsureItemPool()
+		{
+			if (itemPool.sliceCount) return true;
+			if (itemPoolUnavailable) return false;
+			OperatorPage created;
+			if (!CreateOperatorPage(kCompositionLeafItemCount, created))
+			{
+				itemPoolUnavailable = true;
+				return false;
+			}
+			const auto createAll = [&](ID3D11Texture2D* texture, DXGI_FORMAT format, ComPtr<ID3D11RenderTargetView>& rtv)
+			{
+				D3D11_RENDER_TARGET_VIEW_DESC description = {};
+				description.Format = format;
+				description.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2DARRAY;
+				description.Texture2DArray.MipSlice = 0;
+				description.Texture2DArray.FirstArraySlice = 0;
+				description.Texture2DArray.ArraySize = kCompositionLeafItemCount;
+				return SUCCEEDED(renderer->device->CreateRenderTargetView(texture, &description, rtv.GetAddressOf()));
+			};
+			if (!createAll(created.addTexture.Get(), DXGI_FORMAT_B8G8R8A8_UNORM, created.addRTVAll) ||
+				!createAll(created.retainTexture.Get(), DXGI_FORMAT_R16_FLOAT, created.retainRTVAll))
+			{
+				itemPoolUnavailable = true;
+				return false;
+			}
+			itemPool = std::move(created);
+			return true;
+		}
+
+		// 整组清成单位算子（Add=0, Retain=1），与逐项 ClearOperator 写入的值完全相同。
+		void ClearItemPool()
+		{
+			UnbindAllShaderResources();
+			renderer->context->OMSetRenderTargets(0, nullptr, nullptr);
+			const float addClear[4] = {};
+			const float retainClear[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
+			renderer->context->ClearRenderTargetView(itemPool.addRTVAll.Get(), addClear);
+			renderer->context->ClearRenderTargetView(itemPool.retainRTVAll.Get(), retainClear);
 		}
 
 		bool EnsureCompositionSlot()
@@ -743,10 +830,10 @@ namespace Inkeys::Drawing::Draw3
 		}
 
 		bool RasterItem(const InkCanvas& canvas, const RenderItemState& item,
-			SignedTileCoordinate tile, OperatorPage& destination, uint32_t slice)
+			SignedTileCoordinate tile, OperatorPage& destination, uint32_t slice, bool clearFirst = true)
 		{
 			if (item.strokeIndex >= canvas.Strokes().size()) return false;
-			ClearOperator(destination, slice);
+			if (clearFirst) ClearOperator(destination, slice);
 			OperatorLayerResources targetLayer;
 			targetLayer.addRTV = destination.addRTVs[slice];
 			targetLayer.retainRTV = destination.retainRTVs[slice];
@@ -786,20 +873,30 @@ namespace Inkeys::Drawing::Draw3
 					target, pointScratch, highlighterScratch);
 				if (!rasterized.succeeded || !renderer->ApplyOperatorLayers(
 					renderer->layerL2RTV.Get(), renderer->layerL1,
-					renderer->layerL0, mapping->dirty)) return false;
+					renderer->layerL0, mapping->dirty))
+				{
+					renderer->ClearOperatorLayer(renderer->layerL1);
+					return false;
+				}
 			}
+			// 借用的 L1 留着最后一项：必须退休，否则帧合成会把它再叠一次（C2a 审查第 1 条）。
+			renderer->ClearOperatorLayer(renderer->layerL1);
 			return true;
 		}
 
 		ReplayRangeResult ReplayRange(const InkCanvas& canvas,
 			const CanvasRuntimeHistory& history,
 			SignedTileCoordinate tile, size_t begin, size_t end,
-			float viewportX, float viewportY, int width, int height)
+			float viewportX, float viewportY, int width, int height, bool allowDirectReplay)
 		{
 			if (!compositionPassAvailable || !EnsureScratch())
+			{
+				// 直接回放借用 L0/L1；调用方禁止时按失败返回。
+				if (!allowDirectReplay) return {};
 				return { ReplayRangeDirect(
 					canvas, history, tile, begin, end,
 					viewportX, viewportY, width, height), true };
+			}
 			const std::span<const RenderItemState> items = history.Items();
 			end = std::min(end, items.size());
 			for (size_t index = std::min(begin, end); index < end; ++index)
@@ -813,7 +910,123 @@ namespace Inkeys::Drawing::Draw3
 			return { true, false };
 		}
 
+		static bool ItemContributesToTile(const RenderItemState& item,
+			SignedTileCoordinate tile) noexcept
+		{
+			return item.visible && ContainsTile(item.compositionTiles, tile);
+		}
+
+		// 叶内没有任何可见项覆盖该瓦片时，叶算子就是恒等算子（Add=0, Retain=1）。
+		static bool LeafIsIdentityForTile(const CanvasRuntimeHistory& history,
+			CompositionNodeId node, SignedTileCoordinate tile) noexcept
+		{
+			const RenderItemRange range = history.CompositionTree().NodeItemRange(node);
+			const std::span<const RenderItemState> items = history.Items();
+			const size_t end = std::min(range.end, items.size());
+			for (size_t index = std::min(range.begin, end); index < end; ++index)
+				if (ItemContributesToTile(items[index], tile)) return false;
+			return true;
+		}
+
+		// 池化有序重放（C2a S9）：区间内贡献项依次光栅到预清的暂存片（每 32 项整组清除一次）并立即应用到 L2，
+		// 省掉逐项清除与父节点合成；不借用 L0/L1。暂存池不可用时退回逐项清除的 ReplayRange。
+		ReplayRangeResult ReplayRangePooled(const InkCanvas& canvas,
+			const CanvasRuntimeHistory& history, SignedTileCoordinate tile, size_t begin, size_t end,
+			float viewportX, float viewportY, int width, int height, bool allowDirectReplay)
+		{
+			if (!compositionPassAvailable || !EnsureScratch() || !EnsureItemPool())
+				return ReplayRange(canvas, history, tile, begin, end, viewportX, viewportY,
+					width, height, allowDirectReplay);
+			const std::span<const RenderItemState> items = history.Items();
+			end = std::min(end, items.size());
+			uint32_t poolSlice = 0;
+			for (size_t index = std::min(begin, end); index < end; ++index)
+			{
+				const RenderItemState& item = items[index];
+				if (!ItemContributesToTile(item, tile)) continue;
+				if (poolSlice == 0) ClearItemPool();
+				if (!RasterItem(canvas, item, tile, itemPool, poolSlice, false)) return {};
+				if (!ApplyOperator(itemPool, poolSlice, tile, viewportX, viewportY, width, height)) return {};
+				poolSlice = poolSlice + 1 == kCompositionLeafItemCount ? 0 : poolSlice + 1;
+			}
+			return { true, false };
+		}
+
+		// 提速后的叶构建，与旧路径逐字节一致：
+		// - 首项直接光栅化为累积值：旧路径 Compose(恒等, X) 中 Add = X.add + X.retain*0、Retain = X.retain*1，取值不变；
+		// - 末项合成直接写目标槽：同一着色器、同一输入、同一格式，省去叶末 Add/Retain 两次 Copy。
+		// 每一级仍按原顺序落 BGRA8 / R16F，不改变分组与量化位置。
 		bool BuildNodeByOrderedItems(const InkCanvas& canvas,
+			const CanvasRuntimeHistory& history, CompositionNodeId node,
+			SignedTileCoordinate tile, OperatorPage& destination, uint32_t slice)
+		{
+			if (legacyRasterReference)
+				return BuildNodeByOrderedItemsLegacy(canvas, history, node, tile, destination, slice);
+			if (!EnsureScratch()) return false;
+			const RenderItemRange range = history.CompositionTree().NodeItemRange(node);
+			const std::span<const RenderItemState> items = history.Items();
+			const size_t end = std::min(range.end, items.size());
+			size_t first = end, last = end, contributing = 0;
+			for (size_t index = std::min(range.begin, end); index < end; ++index)
+			{
+				if (!ItemContributesToTile(items[index], tile)) continue;
+				if (contributing++ == 0) first = index;
+				last = index;
+			}
+			if (contributing == 0)
+			{
+				ClearOperator(destination, slice);
+				return true;
+			}
+			if (contributing == 1)
+				return RasterItem(canvas, items[first], tile, destination, slice);
+			if (EnsureItemPool())
+			{
+				// 暂存池路径（C2a S9）：第 j 个贡献项光栅到预清的 slice j，再按原顺序逐级合成，
+				// 每级仍落同格式中间值；与下方逐项清除的路径逐字节一致，只省掉逐项清除。
+				ClearItemPool();
+				uint32_t poolSlice = 0;
+				if (!RasterItem(canvas, items[first], tile, itemPool, poolSlice, false)) return false;
+				OperatorPage* accumulatorPage = &itemPool;
+				uint32_t accumulatorSlice = poolSlice;
+				uint32_t scratchAccumulator = 0;
+				for (size_t index = first + 1; index <= last; ++index)
+				{
+					const RenderItemState& item = items[index];
+					if (!ItemContributesToTile(item, tile)) continue;
+					++poolSlice;
+					if (!RasterItem(canvas, item, tile, itemPool, poolSlice, false)) return false;
+					if (index == last)
+						return ComposeOperator(*accumulatorPage, accumulatorSlice,
+							itemPool, poolSlice, destination, slice);
+					if (!ComposeOperator(*accumulatorPage, accumulatorSlice,
+						itemPool, poolSlice, scratchPages[scratchAccumulator], 0)) return false;
+					accumulatorPage = &scratchPages[scratchAccumulator];
+					accumulatorSlice = 0;
+					scratchAccumulator = scratchAccumulator == 0 ? 1 : 0;
+				}
+				return false;
+			}
+			if (!RasterItem(canvas, items[first], tile, scratchPages[0], 0)) return false;
+			uint32_t accumulator = 0;
+			for (size_t index = first + 1; index <= last; ++index)
+			{
+				const RenderItemState& item = items[index];
+				if (!ItemContributesToTile(item, tile)) continue;
+				if (!RasterItem(canvas, item, tile, scratchPages[2], 0)) return false;
+				if (index == last)
+					return ComposeOperator(scratchPages[accumulator], 0,
+						scratchPages[2], 0, destination, slice);
+				const uint32_t nextAccumulator = accumulator == 0 ? 1 : 0;
+				if (!ComposeOperator(scratchPages[accumulator], 0,
+					scratchPages[2], 0, scratchPages[nextAccumulator], 0)) return false;
+				accumulator = nextAccumulator;
+			}
+			return false;
+		}
+
+		// 提速前的叶构建（测试参考，勿改）：清累积值 → 逐项合成 → 叶末复制到目标槽。
+		bool BuildNodeByOrderedItemsLegacy(const InkCanvas& canvas,
 			const CanvasRuntimeHistory& history, CompositionNodeId node,
 			SignedTileCoordinate tile, OperatorPage& destination, uint32_t slice)
 		{
@@ -936,6 +1149,10 @@ namespace Inkeys::Drawing::Draw3
 		{
 			if (!history.CompositionTree().NodeTouchesTile(node, tile))
 				return { true, false, {}, {}, true };
+			// 叶内项全部隐藏（如已撤回）时直接视为恒等，不占槽也不清除/复制。
+			if (!legacyRasterReference && node.blockCount == 1 &&
+				LeafIsIdentityForTile(history, node, tile))
+				return { true, false, {}, {}, true };
 			const FullCompositionKey fullKey = {
 				canvasIdentity, rasterKey, tile, node,
 				history.CompositionTree().TileGeneration(node, tile)
@@ -971,6 +1188,14 @@ namespace Inkeys::Drawing::Draw3
 				{
 					unpinChild(earlierChild);
 					return {};
+				}
+				// 单子节点借用：另一侧为恒等时父算子与该子节点逐字节相同，直接返回子节点结果。
+				// 子节点仍由本次调用持有 pin，调用方按返回的子键解除；父键不入缓存，
+				// 父键失效必然伴随子键失效（同一项的 generation 沿叶到根一起递增）。
+				if (!legacyRasterReference)
+				{
+					if (earlierChild.identity) return laterChild;
+					if (laterChild.identity) return earlierChild;
 				}
 			}
 
@@ -1052,12 +1277,334 @@ namespace Inkeys::Drawing::Draw3
 			const InkHistoryRasterKey& rasterKey, CompositionNodeId node,
 			SignedTileCoordinate tile)
 		{
+			if (!legacyRasterReference)
+			{
+				if (!history.CompositionTree().NodeTouchesTile(node, tile)) return true;
+				if (node.blockCount == 1 && LeafIsIdentityForTile(history, node, tile)) return true;
+			}
 			const FullCompositionKey fullKey = {
 				canvasIdentity, rasterKey, tile, node,
 				history.CompositionTree().TileGeneration(node, tile)
 			};
 			ResidentNode* resident = FindResident(fullKey);
-			return resident && compositionPlanner.Contains(resident->plannerKey);
+			if (resident && compositionPlanner.Contains(resident->plannerKey)) return true;
+			if (legacyRasterReference) return false;
+			// 借用节点不入缓存：两侧子节点都能直接取得时按命中统计。
+			const auto children = history.CompositionTree().NodeChildren(node);
+			return children &&
+				IsNodeResident(history, canvasIdentity, rasterKey, children->first, tile) &&
+				IsNodeResident(history, canvasIdentity, rasterKey, children->second, tile);
+		}
+
+		// —— 低分辨率概览（C2a S4）——
+
+		// 极端坐标项的足迹只代表当时视口，不画进概览（该处保持透明，由精绘补齐）。
+		static bool OverviewItemDrawable(const RenderItemState& item) noexcept
+		{
+			return item.visible && !item.boundsLimitedToViewport;
+		}
+
+		static uint64_t OverviewTextureBytes(int width, int height) noexcept
+		{
+			return static_cast<uint64_t>(width) * static_cast<uint64_t>(height) * 4u;
+		}
+
+		bool CreateOverviewTexture(int width, int height, OverviewEntry& entry)
+		{
+			D3D11_TEXTURE2D_DESC description = {};
+			description.Width = static_cast<UINT>(width);
+			description.Height = static_cast<UINT>(height);
+			description.MipLevels = 1;
+			description.ArraySize = 1;
+			description.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+			description.SampleDesc.Count = 1;
+			description.Usage = D3D11_USAGE_DEFAULT;
+			description.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+			ComPtr<ID3D11Texture2D> texture;
+			ComPtr<ID3D11RenderTargetView> rtv;
+			ComPtr<ID3D11ShaderResourceView> srv;
+			if (FAILED(renderer->device->CreateTexture2D(&description, nullptr, texture.GetAddressOf())) ||
+				FAILED(renderer->device->CreateRenderTargetView(texture.Get(), nullptr, rtv.GetAddressOf())) ||
+				FAILED(renderer->device->CreateShaderResourceView(texture.Get(), nullptr, srv.GetAddressOf())))
+				return false;
+			entry.texture = std::move(texture);
+			entry.rtv = std::move(rtv);
+			entry.srv = std::move(srv);
+			entry.width = width;
+			entry.height = height;
+			return true;
+		}
+
+		// 暂存算子层与概览同尺寸：单层合成着色器按 uv 采样，尺寸必须一致。
+		bool EnsureOverviewScratch(int width, int height)
+		{
+			if (overviewScratch.addTexture && overviewScratchWidth == width &&
+				overviewScratchHeight == height) return true;
+			overviewScratch = {};
+			overviewScratchWidth = overviewScratchHeight = 0;
+			D3D11_TEXTURE2D_DESC description = {};
+			description.Width = static_cast<UINT>(width);
+			description.Height = static_cast<UINT>(height);
+			description.MipLevels = 1;
+			description.ArraySize = 1;
+			description.SampleDesc.Count = 1;
+			description.Usage = D3D11_USAGE_DEFAULT;
+			description.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+			OperatorLayerResources created;
+			description.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+			if (FAILED(renderer->device->CreateTexture2D(&description, nullptr, created.addTexture.GetAddressOf())) ||
+				FAILED(renderer->device->CreateRenderTargetView(created.addTexture.Get(), nullptr, created.addRTV.GetAddressOf())) ||
+				FAILED(renderer->device->CreateShaderResourceView(created.addTexture.Get(), nullptr, created.addSRV.GetAddressOf())))
+				return false;
+			description.Format = DXGI_FORMAT_R16_FLOAT;
+			if (FAILED(renderer->device->CreateTexture2D(&description, nullptr, created.retainTexture.GetAddressOf())) ||
+				FAILED(renderer->device->CreateRenderTargetView(created.retainTexture.Get(), nullptr, created.retainRTV.GetAddressOf())) ||
+				FAILED(renderer->device->CreateShaderResourceView(created.retainTexture.Get(), nullptr, created.retainSRV.GetAddressOf())))
+				return false;
+			overviewScratch = std::move(created);
+			overviewScratchWidth = width;
+			overviewScratchHeight = height;
+			return true;
+		}
+
+		// 把暂存层恢复为单位算子（Add=0，Retain=1）；rect 为空时整层清除。局部清除依赖 ClearView。
+		void ClearOverviewScratch(const RECT* rect)
+		{
+			const float addClear[4] = {};
+			const float retainClear[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
+			UnbindAllShaderResources();
+			renderer->context->OMSetRenderTargets(0, nullptr, nullptr);
+			if (rect && context1)
+			{
+				const D3D11_RECT clearRect = { rect->left, rect->top, rect->right, rect->bottom };
+				context1->ClearView(overviewScratch.addRTV.Get(), addClear, &clearRect, 1);
+				context1->ClearView(overviewScratch.retainRTV.Get(), retainClear, &clearRect, 1);
+				return;
+			}
+			renderer->context->ClearRenderTargetView(overviewScratch.addRTV.Get(), addClear);
+			renderer->context->ClearRenderTargetView(overviewScratch.retainRTV.Get(), retainClear);
+		}
+
+		OverviewEntry& OverviewFor(const HistoryCanvasIdentity& canvas)
+		{
+			const auto found = std::find_if(overviews.begin(), overviews.end(),
+				[&](const OverviewEntry& entry) { return entry.canvas == canvas; });
+			if (found != overviews.end()) return *found;
+			OverviewEntry created;
+			created.canvas = canvas;
+			overviews.push_back(std::move(created));
+			return overviews.back();
+		}
+
+		// 当前画布之外按最近使用保留，超出额度即释放最久未用的概览。
+		void TrimOverviews(const HistoryCanvasIdentity& keep)
+		{
+			while (true)
+			{
+				uint64_t bytes = 0;
+				auto oldest = overviews.end();
+				for (auto iterator = overviews.begin(); iterator != overviews.end(); ++iterator)
+				{
+					if (iterator->canvas == keep || !iterator->texture) continue;
+					bytes += OverviewTextureBytes(iterator->width, iterator->height);
+					if (oldest == overviews.end() || iterator->lastUse < oldest->lastUse) oldest = iterator;
+				}
+				if (bytes <= kPageOverviewRetainedBytes || oldest == overviews.end()) return;
+				overviews.erase(oldest);
+			}
+		}
+
+		static PageOverviewView OverviewView(const OverviewEntry& entry, bool rebuilt) noexcept
+		{
+			PageOverviewView view;
+			view.built = !entry.stale;
+			view.available = view.built && !entry.empty && entry.srv;
+			view.rebuilt = rebuilt;
+			view.clipped = entry.clipped;
+			view.scale = entry.scale;
+			if (entry.scale > 0.0f)
+			{
+				view.originX = static_cast<double>(entry.pixelLeft) / entry.scale;
+				view.originY = static_cast<double>(entry.pixelTop) / entry.scale;
+			}
+			view.width = entry.width;
+			view.height = entry.height;
+			view.drawnItems = entry.drawnItems;
+			view.srv = view.available ? entry.srv.Get() : nullptr;
+			return view;
+		}
+
+		// 项在概览像素中的写域：足迹外扩 2 像素（缩小后的抗锯齿与 0.5 像素半径下限），裁到纹理范围。
+		static RECT OverviewItemRect(const RenderItemState& item, const OverviewEntry& entry) noexcept
+		{
+			const double scale = entry.scale;
+			const auto edge = [](double value, int64_t origin, int limit)
+			{
+				return static_cast<LONG>(std::clamp(value - static_cast<double>(origin), 0.0, static_cast<double>(limit)));
+			};
+			return {
+				edge(std::floor(item.pixelBounds.left * scale) - 2.0, entry.pixelLeft, entry.width),
+				edge(std::floor(item.pixelBounds.top * scale) - 2.0, entry.pixelTop, entry.height),
+				edge(std::ceil(item.pixelBounds.right * scale) + 2.0, entry.pixelLeft, entry.width),
+				edge(std::ceil(item.pixelBounds.bottom * scale) + 2.0, entry.pixelTop, entry.height) };
+		}
+
+		// 逐项：按比例画进同尺寸暂存算子层 → 单层合成到概览（Result = Add + Retain × 概览）→ 写域恢复为单位算子。
+		// 与精绘使用同一套笔画/橡皮/荧光笔/图形着色器，橡皮的笔内 MIN 合并也由原有混合状态保证。
+		bool EnsureOverviewDirectBlend()
+		{
+			if (overviewDirectBlend) return true;
+			if (overviewDirectUnavailable) return false;
+			D3D11_BLEND_DESC description = {};
+			description.RenderTarget[0].BlendEnable = TRUE;
+			description.RenderTarget[0].SrcBlend = D3D11_BLEND_ONE;
+			description.RenderTarget[0].DestBlend = D3D11_BLEND_SRC1_COLOR;
+			description.RenderTarget[0].BlendOp = D3D11_BLEND_OP_ADD;
+			description.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ONE;
+			description.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_SRC1_ALPHA;
+			description.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
+			description.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+			if (FAILED(renderer->device->CreateBlendState(&description, overviewDirectBlend.GetAddressOf())))
+			{
+				overviewDirectUnavailable = true;
+				return false;
+			}
+			return true;
+		}
+
+		// 精确路径需要与概览同尺寸的暂存层；新建时整层清成单位算子（之后每项用完都恢复为单位）。
+		bool PrepareOverviewScratch(const OverviewEntry& entry)
+		{
+			const bool fresh = !overviewScratch.addTexture || overviewScratchWidth != entry.width ||
+				overviewScratchHeight != entry.height;
+			if (!EnsureOverviewScratch(entry.width, entry.height)) return false;
+			if (fresh) ClearOverviewScratch(nullptr);
+			return true;
+		}
+
+		bool DrawOverviewItem(const InkCanvas& canvas, const RenderItemState& item, OverviewEntry& entry)
+		{
+			if (item.strokeIndex >= canvas.Strokes().size()) return false;
+			RECT rect = OverviewItemRect(item, entry);
+			if (IsEmptyRectLocal(rect)) return true;
+			const InkStroke& stroke = canvas.Strokes()[item.strokeIndex];
+			if (stroke.Style().inkType != StoredInkType::Shape && EnsureOverviewDirectBlend())
+			{
+				OperatorLayerResources direct;
+				direct.addRTV = entry.rtv;
+				const StoredStrokeRasterTarget directTarget = {
+					&direct,
+					static_cast<float>(static_cast<double>(entry.pixelLeft) / entry.scale),
+					static_cast<float>(static_cast<double>(entry.pixelTop) / entry.scale),
+					entry.width, entry.height, entry.scale, true };
+				UnbindAllShaderResources();
+				renderer->SetOperatorBlendOverride(overviewDirectBlend.Get());
+				const StoredStrokeRasterResult drawn = DrawStoredStroke(
+					stroke, *renderer, directTarget, pointScratch, highlighterScratch);
+				renderer->SetOperatorBlendOverride(nullptr);
+				if (!drawn.succeeded) return false;
+				++entry.drawnItems;
+				return true;
+			}
+			if (!PrepareOverviewScratch(entry)) return false;
+			const StoredStrokeRasterTarget target = {
+				&overviewScratch,
+				static_cast<float>(static_cast<double>(entry.pixelLeft) / entry.scale),
+				static_cast<float>(static_cast<double>(entry.pixelTop) / entry.scale),
+				entry.width, entry.height, entry.scale };
+			const StoredStrokeRasterResult drawn = DrawStoredStroke(
+				canvas.Strokes()[item.strokeIndex], *renderer, target, pointScratch, highlighterScratch);
+			if (!drawn.succeeded) return false;
+			UnionRectLocal(rect, drawn.dirty);
+			if (!renderer->ApplyOperatorLayer(entry.rtv.Get(), overviewScratch, rect)) return false;
+			ClearOverviewScratch(&rect);
+			++entry.drawnItems;
+			return true;
+		}
+
+		bool BuildOverview(const PageOverviewRequest& request, OverviewEntry& entry)
+		{
+			entry.stale = true;
+			entry.drawnItems = 0;
+			entry.clipped = false;
+			const std::span<const RenderItemState> items = request.history->Items();
+			double left = 0.0, top = 0.0, right = 0.0, bottom = 0.0;
+			bool any = false;
+			for (const RenderItemState& item : items)
+			{
+				if (!OverviewItemDrawable(item)) continue;
+				const InkPixelBounds& bounds = item.pixelBounds;
+				if (!any)
+				{
+					left = bounds.left; top = bounds.top; right = bounds.right; bottom = bounds.bottom;
+					any = true;
+					continue;
+				}
+				left = std::min<double>(left, bounds.left);
+				top = std::min<double>(top, bounds.top);
+				right = std::max<double>(right, bounds.right);
+				bottom = std::max<double>(bottom, bounds.bottom);
+			}
+			entry.stamp = request.history->ContentStamp();
+			if (!any)
+			{
+				// 空页：结果可信但没有可显示的纹理。
+				entry.empty = true;
+				entry.texture.Reset(); entry.rtv.Reset(); entry.srv.Reset();
+				entry.width = entry.height = 0;
+				entry.stale = false;
+				return true;
+			}
+			entry.empty = false;
+			// 比例从 1/8 起逐档减半，直到最长边与面积都在上限内，最小 1/256。
+			float scale = kPageOverviewInitialScale;
+			const auto fits = [&](float candidate)
+			{
+				const double width = (right - left) * candidate, height = (bottom - top) * candidate;
+				return width <= kPageOverviewMaxEdge && height <= kPageOverviewMaxEdge &&
+					width * height <= static_cast<double>(kPageOverviewMaxArea);
+			};
+			while (!fits(scale) && scale > kPageOverviewMinimumScale) scale *= 0.5f;
+			int64_t pixelLeft = static_cast<int64_t>(std::floor(left * scale));
+			int64_t pixelTop = static_cast<int64_t>(std::floor(top * scale));
+			int64_t pixelRight = static_cast<int64_t>(std::ceil(right * scale));
+			int64_t pixelBottom = static_cast<int64_t>(std::ceil(bottom * scale));
+			int64_t width = (std::max<int64_t>)(1, pixelRight - pixelLeft);
+			int64_t height = (std::max<int64_t>)(1, pixelBottom - pixelTop);
+			if (width > kPageOverviewMaxEdge || height > kPageOverviewMaxEdge ||
+				width * height > kPageOverviewMaxArea)
+			{
+				// 最小比例仍放不下：以焦点为中心截取能放下的范围，其余区域不显示占位。
+				entry.clipped = true;
+				width = (std::min<int64_t>)(width, kPageOverviewMaxEdge);
+				height = (std::min<int64_t>)(height, (std::min<int64_t>)(kPageOverviewMaxEdge, kPageOverviewMaxArea / width));
+				const auto centered = [](int64_t focus, int64_t size, int64_t first, int64_t last)
+				{
+					return std::clamp(focus - size / 2, first, (std::max)(first, last - size));
+				};
+				pixelLeft = centered(static_cast<int64_t>(std::floor(request.focusX * scale)), width, pixelLeft, pixelRight);
+				pixelTop = centered(static_cast<int64_t>(std::floor(request.focusY * scale)), height, pixelTop, pixelBottom);
+			}
+			entry.scale = scale;
+			entry.pixelLeft = pixelLeft;
+			entry.pixelTop = pixelTop;
+			// 直接应用路径不依赖 ClearView；只有参数图形的精确路径在没有 ClearView 时退回整层复位。
+			if ((entry.width != width || entry.height != height || !entry.texture) &&
+				!CreateOverviewTexture(static_cast<int>(width), static_cast<int>(height), entry)) return false;
+			const float transparent[4] = {};
+			UnbindAllShaderResources();
+			renderer->context->OMSetRenderTargets(0, nullptr, nullptr);
+			renderer->context->ClearRenderTargetView(entry.rtv.Get(), transparent);
+			// 暂存层只在出现参数图形时按需创建；已存在时整层复位，防止上次失败留下残值。
+			if (overviewScratch.addTexture && overviewScratchWidth == entry.width && overviewScratchHeight == entry.height)
+				ClearOverviewScratch(nullptr);
+			for (const RenderItemState& item : items)
+			{
+				if (!OverviewItemDrawable(item)) continue;
+				if (!DrawOverviewItem(*request.documentCanvas, item, entry)) return false;
+			}
+			entry.stale = false;
+			return true;
 		}
 	};
 
@@ -1424,8 +1971,15 @@ namespace Inkeys::Drawing::Draw3
 					request.canvasWidth, request.canvasHeight);
 		};
 		bool usedRebuild = false;
+		bool usedOrderedReplay = false;
 		bool usedReplay = !impl_->compositionPassAvailable ||
 			impl_->compositionPlanner.SlotCapacity() == 0;
+		if (usedReplay && !request.allowDirectReplay)
+		{
+			// 只剩借用 L0/L1 的直接回放可用，而调用方禁止：不写任何像素。
+			impl_->FinishHistoryOperation(request.canvasWidth, request.canvasHeight);
+			return result;
+		}
 		for (SignedTileCoordinate tile : tiles)
 		{
 			const RECT tileDirty = MapTileToScreen(tile, kCompositionTileSize,
@@ -1434,7 +1988,23 @@ namespace Inkeys::Drawing::Draw3
 			bool tileSucceeded = !request.clearTargetTiles ||
 				impl_->ClearL2Tile(tile, request.viewportX, request.viewportY,
 					request.canvasWidth, request.canvasHeight);
-			if (tileSucceeded && !usedReplay)
+			if (tileSucceeded && !usedReplay && request.preferOrderedReplay)
+			{
+				// 渐进冷恢复：按层序（跳过排除项）池化重放，不建缓存节点。
+				const auto replay = [&](size_t begin, size_t end)
+				{
+					return impl_->ReplayRangePooled(*request.documentCanvas, *request.history, tile, begin, end,
+						request.viewportX, request.viewportY, request.canvasWidth, request.canvasHeight,
+						request.allowDirectReplay);
+				};
+				const Impl::ReplayRangeResult first = excludedIndex ? replay(0, *excludedIndex) : replay(0, rangeEnd);
+				Impl::ReplayRangeResult second{ true, false };
+				if (first.succeeded && excludedIndex) second = replay(*excludedIndex + 1, rangeEnd);
+				tileSucceeded = first.succeeded && second.succeeded;
+				usedReplay = usedReplay || first.usedDirect || second.usedDirect;
+				usedOrderedReplay = true;
+			}
+			else if (tileSucceeded && !usedReplay)
 			{
 				std::optional<std::vector<CompositionRangePiece>> pieces =
 					std::vector<CompositionRangePiece>{};
@@ -1491,7 +2061,7 @@ namespace Inkeys::Drawing::Draw3
 								*request.documentCanvas, *request.history,
 								tile, piece.range.begin, piece.range.end,
 								request.viewportX, request.viewportY,
-								request.canvasWidth, request.canvasHeight);
+								request.canvasWidth, request.canvasHeight, request.allowDirectReplay);
 							usedReplay = usedReplay || replay.usedDirect;
 							if (!replay.succeeded)
 							{
@@ -1503,6 +2073,15 @@ namespace Inkeys::Drawing::Draw3
 				}
 			}
 
+			if ((usedReplay || !tileSucceeded) && !request.allowDirectReplay)
+			{
+				// 缓存路径失败且禁止借用 L0/L1：该块可能已写入部分像素，按失败上报，由调用方保持缺失并稍后清除重试。
+				UnionRectLocal(result.dirty, tileDirty);
+				result.region.Add(tileDirty);
+				result.path = CompositionRestorePath::Failed;
+				impl_->FinishHistoryOperation(request.canvasWidth, request.canvasHeight);
+				return result;
+			}
 			if (usedReplay || !tileSucceeded)
 			{
 				usedReplay = true;
@@ -1525,7 +2104,7 @@ namespace Inkeys::Drawing::Draw3
 		}
 
 		impl_->FinishHistoryOperation(request.canvasWidth, request.canvasHeight);
-		result.path = usedReplay ? CompositionRestorePath::OrderedTileReplay
+		result.path = usedReplay || usedOrderedReplay ? CompositionRestorePath::OrderedTileReplay
 			: usedRebuild ? CompositionRestorePath::CompositionRebuild
 			: CompositionRestorePath::CompositionCache;
 		return result;
@@ -1585,5 +2164,109 @@ namespace Inkeys::Drawing::Draw3
 	uint64_t InkHistoryGpuCache::CompositionRestoreCount() const noexcept
 	{
 		return impl_ ? impl_->restoreCalls : 0;
+	}
+
+	void InkHistoryGpuCache::SetLegacyRasterReferenceForTesting(bool enabled) noexcept
+	{
+		if (impl_) impl_->legacyRasterReference = enabled;
+	}
+
+	void InkHistoryGpuCache::DisableClearViewForTesting() noexcept
+	{
+		if (impl_) impl_->context1.Reset();
+	}
+
+	namespace
+	{
+		bool ValidOverviewRequest(const PageOverviewRequest& request) noexcept
+		{
+			return request.documentCanvas && request.history && !request.canvas.pageGuid.IsZero() &&
+				request.screenWidth > 0 && request.screenHeight > 0 &&
+				std::isfinite(request.focusX) && std::isfinite(request.focusY);
+		}
+	}
+
+	PageOverviewView InkHistoryGpuCache::EnsurePageOverview(const PageOverviewRequest& request)
+	{
+		if (!impl_ || !impl_->renderer || !ValidOverviewRequest(request)) return {};
+		Impl::OverviewEntry& entry = impl_->OverviewFor(request.canvas);
+		entry.lastUse = ++impl_->overviewUseClock;
+		bool rebuilt = false;
+		if (entry.stale || entry.stamp != request.history->ContentStamp())
+		{
+			rebuilt = true;
+			try { (void)impl_->BuildOverview(request, entry); }
+			catch (...) { entry.stale = true; }
+			impl_->FinishHistoryOperation(request.screenWidth, request.screenHeight);
+		}
+		const PageOverviewView view = Impl::OverviewView(entry, rebuilt);
+		impl_->TrimOverviews(request.canvas);
+		return view;
+	}
+
+	bool InkHistoryGpuCache::AppendPageOverviewItem(const PageOverviewRequest& request,
+		RenderItemId item, uint64_t previousStamp)
+	{
+		if (!impl_ || !impl_->renderer || !ValidOverviewRequest(request)) return false;
+		const auto found = std::find_if(impl_->overviews.begin(), impl_->overviews.end(),
+			[&](const Impl::OverviewEntry& entry) { return entry.canvas == request.canvas; });
+		if (found == impl_->overviews.end()) return false;
+		Impl::OverviewEntry& entry = *found;
+		const std::span<const RenderItemState> items = request.history->Items();
+		const RenderItemState* state = request.history->Find(item);
+		// 只接受“恰好在已绘内容之上追加最新一项”；其余情况交给下一次整页重建。
+		const bool consecutive = !entry.stale && !entry.empty && entry.stamp == previousStamp &&
+			state && Impl::OverviewItemDrawable(*state) && item.index + 1 == items.size();
+		const auto inside = [&]
+		{
+			// 新项必须完全落在纹理覆盖范围内，否则范围要扩大，只能重建。
+			const double scale = entry.scale;
+			return std::floor(state->pixelBounds.left * scale) - 2.0 >= static_cast<double>(entry.pixelLeft) &&
+				std::floor(state->pixelBounds.top * scale) - 2.0 >= static_cast<double>(entry.pixelTop) &&
+				std::ceil(state->pixelBounds.right * scale) + 2.0 <= static_cast<double>(entry.pixelLeft + entry.width) &&
+				std::ceil(state->pixelBounds.bottom * scale) + 2.0 <= static_cast<double>(entry.pixelTop + entry.height);
+		};
+		if (!consecutive || !inside())
+		{
+			entry.stale = true;
+			return false;
+		}
+		bool drawn = false;
+		try { drawn = impl_->DrawOverviewItem(*request.documentCanvas, *state, entry); }
+		catch (...) {}
+		impl_->FinishHistoryOperation(request.screenWidth, request.screenHeight);
+		if (!drawn)
+		{
+			entry.stale = true;
+			return false;
+		}
+		entry.stamp = request.history->ContentStamp();
+		entry.lastUse = ++impl_->overviewUseClock;
+		return true;
+	}
+
+	void InkHistoryGpuCache::MarkPageOverviewStale(HistoryCanvasIdentity canvas) noexcept
+	{
+		if (!impl_) return;
+		for (Impl::OverviewEntry& entry : impl_->overviews)
+			if (entry.canvas == canvas) entry.stale = true;
+	}
+
+	void InkHistoryGpuCache::DiscardPageOverviews() noexcept
+	{
+		if (!impl_) return;
+		impl_->overviews.clear();
+		impl_->overviewScratch = {};
+		impl_->overviewScratchWidth = impl_->overviewScratchHeight = 0;
+	}
+
+	uint64_t InkHistoryGpuCache::PageOverviewBytes() const noexcept
+	{
+		if (!impl_) return 0;
+		uint64_t bytes = static_cast<uint64_t>(impl_->overviewScratchWidth) *
+			static_cast<uint64_t>(impl_->overviewScratchHeight) * 6u;
+		for (const Impl::OverviewEntry& entry : impl_->overviews)
+			if (entry.texture) bytes += Impl::OverviewTextureBytes(entry.width, entry.height);
+		return bytes;
 	}
 }

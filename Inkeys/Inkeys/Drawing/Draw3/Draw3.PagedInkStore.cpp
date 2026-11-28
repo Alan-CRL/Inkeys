@@ -709,6 +709,13 @@ namespace Inkeys::Drawing::Draw3
 			result.readDegraded |= imported.counts.footprintBudget != 0;
 			result.degraded = expectedBoundary ? record->prefixDegraded :
 				imported.counts.invalidShapeSkipped > 0 || record->degraded;
+			// 准备失败只返回空载荷，绘制线程退回原物化路径，不影响读取结果。
+			if (options.preparePage)
+			{
+				const auto prepareStarted = Clock::now();
+				result.prepared = options.preparePage(options.prepareContext, *result.snapshot);
+				result.prepareMs = ElapsedMs(prepareStarted);
+			}
 			result.result = PagedInkResult::Succeeded;
 		}
 

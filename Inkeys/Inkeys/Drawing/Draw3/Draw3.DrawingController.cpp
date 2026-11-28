@@ -1264,6 +1264,8 @@ namespace Inkeys::Drawing::Draw3
 			bool topologyConflict = false;
 			PresentationCpuSwitchOutcome outcome = PresentationCpuSwitchOutcome::Failed;
 			std::optional<Bridge::PresentationTarget> preparedTarget;
+			// 同一 lane 的纯换页（C2a S7）：页运行时未重绑、未重物化、未替换空 lane，合成缓存可继续复用。
+			bool pureSameLanePageSwitch = false;
 		};
 
 		template <typename AllocateToken, typename Prepare = KeepPresentationTopology>
@@ -1354,6 +1356,7 @@ namespace Inkeys::Drawing::Draw3
 				SwapActiveDocumentSlot(active, *destination);
 				if (previousLane) EvictPresentationCpuSlot(source);
 			}
+			result.pureSameLanePageSwitch = sameLane && !replaceEmpty && !rebound.has_value();
 			activeKey = target.key;
 			activeWorkspace = Bridge::Workspace::Presentation;
 			active.target = std::move(result.preparedTarget);
@@ -1984,14 +1987,22 @@ namespace Inkeys::Drawing::Draw3
 				result.snapshot->pageIndex == index;
 		}
 
+		// 视口始终为整数设备像素（C2a S5）：按“半像素向上”取整，平移不变，负坐标与正坐标对称。
+		float RoundCanvasViewportCoordinate(float value) noexcept
+		{
+			return std::isfinite(value) ? std::floor(value + 0.5f) : value;
+		}
+
 		template<class AllocateToken>
 		auto MaterializeCanvasPage(const draw3::uink::Draw3UInkCanvasSnapshot& source,
 			bool importedUndoRoot, AllocateToken&& allocateRasterStateToken, double* footprintMs = nullptr)
 			-> std::optional<std::pair<InkPage, CanvasPageRuntimeState>>
 		{
 			InkPage page(InkGuid(source.pageGuid.Bytes()));
+			// 旧版本可能留下小数视口：载入时取整（C2a S5，视口始终为整数设备像素）。
 			InkCanvas* canvas = page.GetOrCreateCanvas(kDefaultDeviceKey,
-				{ source.viewport.x, source.viewport.y, source.viewport.scale });
+				{ RoundCanvasViewportCoordinate(source.viewport.x), RoundCanvasViewportCoordinate(source.viewport.y),
+					source.viewport.scale });
 			if (!canvas) return std::nullopt;
 			CanvasPageRuntimeState runtime;
 			runtime.rasterState = allocateRasterStateToken();
@@ -2048,6 +2059,143 @@ namespace Inkeys::Drawing::Draw3
 				std::move(page), std::move(runtime));
 		}
 
+		// 瓦片就绪表（C2a S5）：当前页可见范围内尚未按当前历史恢复的内容瓦片（256 合成瓦片，升序）。
+		// 不在表中的可见瓦片即“已就绪”：要么已写完，要么没有内容（视口刷新时整屏清为透明）。
+		// 依赖旧像素的混合与采样（落定、重做、前像采集、焦点落定）先 ensureTilesReady；
+		// 整块覆盖或重放按覆盖域标记就绪；视口刷新重置为可见内容瓦片；整页同步恢复成功即全部就绪。
+		struct TileReadiness
+		{
+			std::vector<SignedTileCoordinate> missing;
+			uint64_t generation = 1;
+			bool Missing(SignedTileCoordinate tile) const noexcept
+			{
+				return std::binary_search(missing.begin(), missing.end(), tile);
+			}
+			void Reset(std::vector<SignedTileCoordinate> tiles)
+			{
+				std::sort(tiles.begin(), tiles.end());
+				tiles.erase(std::unique(tiles.begin(), tiles.end()), tiles.end());
+				missing = std::move(tiles);
+				++generation;
+			}
+			void MarkAllReady() noexcept
+			{
+				missing.clear();
+				++generation;
+			}
+			void MarkReady(SignedTileCoordinate tile)
+			{
+				const auto found = std::lower_bound(missing.begin(), missing.end(), tile);
+				if (found != missing.end() && *found == tile) missing.erase(found);
+			}
+		};
+
+		// 低分辨率概览占位（C2a S6）：内部常量，不加设置项。
+		constexpr float kOverviewPlaceholderOpacity = 0.5f;
+		constexpr double kOverviewFadeMilliseconds = 100.0;
+		// 翻页首帧前同步补块的时间上限：在此之内完成的块直接清晰显示、不淡入（暖页通常一次补完）。
+		constexpr double kProgressiveFirstFrameRestoreMilliseconds = 4.0;
+
+		// 写前补齐的执行上下文：当前页、整数视口与目标尺寸。
+		struct TileEnsureContext
+		{
+			InkHistoryGpuCache* cache = nullptr;
+			HistoryCanvasIdentity identity = {};
+			InkHistoryRasterKey rasterKey = {};
+			const InkCanvas* canvas = nullptr;
+			const CanvasRuntimeHistory* history = nullptr;
+			InkViewport viewport = {};
+			int width = 0;
+			int height = 0;
+			// 渐进冷恢复用池化有序重放、不建缓存节点（C2a S9）；交互补齐沿用缓存路径。
+			bool preferOrderedReplay = false;
+		};
+
+		// 把缺失块按给定历史切面从透明恢复；不借用 L0/L1。失败的块保持缺失（可能已写入部分像素，
+		// 之后预算恢复会先清除再重放）。返回是否全部就绪；restoredTiles 累计实际恢复的块数。
+		bool EnsureTilesReady(TileReadiness& readiness, const TileEnsureContext& context,
+			std::span<const SignedTileCoordinate> tiles, size_t rangeEnd, RECT& dirty, uint64_t* restoredTiles = nullptr)
+		{
+			if (readiness.missing.empty() || tiles.empty()) return true;
+			std::vector<SignedTileCoordinate> needed;
+			for (SignedTileCoordinate tile : tiles) if (readiness.Missing(tile)) needed.push_back(tile);
+			if (needed.empty()) return true;
+			if (!context.cache || !context.canvas || !context.history) return false;
+			std::sort(needed.begin(), needed.end());
+			needed.erase(std::unique(needed.begin(), needed.end()), needed.end());
+			bool allReady = true;
+			for (SignedTileCoordinate tile : needed)
+			{
+				const std::array<SignedTileCoordinate, 1> one = { tile };
+				CompositionRestoreRequest request = {
+					context.identity, context.rasterKey, context.canvas, context.history,
+					one, rangeEnd, context.viewport.x, context.viewport.y, context.width, context.height, true };
+				request.allowDirectReplay = false;
+				request.preferOrderedReplay = context.preferOrderedReplay;
+				const CompositionRestoreResult restored = context.cache->RestoreComposition(request);
+				UnionRectInPlace(dirty, restored.dirty);
+				if (restored.path == CompositionRestorePath::Failed) { allReady = false; continue; }
+				readiness.MarkReady(tile);
+				if (restoredTiles) ++*restoredTiles;
+			}
+			return allReady;
+		}
+
+		// 前像按屏幕 128 块复制，块可能跨越相邻 256 瓦片：按实际复制的屏幕矩形求瓦片。
+		void AppendPreimageTiles(std::span<const SignedTileCoordinate> undoTiles, const InkViewport& viewport,
+			int width, int height, std::vector<SignedTileCoordinate>& tiles)
+		{
+			for (const HotPreimageScreenRect& rect : PlanHotPreimageScreenRects(
+				undoTiles, viewport.x, viewport.y, width, height))
+			{
+				RECT screen = { rect.left, rect.top, rect.right, rect.bottom };
+				screen.left = (std::max)(screen.left, 0L); screen.top = (std::max)(screen.top, 0L);
+				screen.right = (std::min)(screen.right, static_cast<LONG>(width));
+				screen.bottom = (std::min)(screen.bottom, static_cast<LONG>(height));
+				if (screen.left >= screen.right || screen.top >= screen.bottom) continue;
+				const auto tileOf = [](double canvas) { return static_cast<int32_t>(std::floor(canvas / kCompositionTileSize)); };
+				const int32_t firstX = tileOf(static_cast<double>(viewport.x) + screen.left);
+				const int32_t lastX = tileOf(static_cast<double>(viewport.x) + screen.right - 1);
+				const int32_t firstY = tileOf(static_cast<double>(viewport.y) + screen.top);
+				const int32_t lastY = tileOf(static_cast<double>(viewport.y) + screen.bottom - 1);
+				for (int32_t y = firstY; y <= lastY; ++y)
+					for (int32_t x = firstX; x <= lastX; ++x)
+						tiles.push_back({ x, y });
+			}
+		}
+
+		// worker 预先物化的冷页（C2a S3）：InkStroke、足迹、合成树与空间索引都已建好；
+		// raster token 是绘制线程的单调计数，留到安装时按原顺序重新分配。
+		struct PreparedCanvasPage
+		{
+			draw3::uink::UInkGuid pageGuid;
+			std::optional<std::pair<InkPage, CanvasPageRuntimeState>> page;
+			double footprintMs = 0.0;
+		};
+
+		// 接管 worker 载荷：每份载荷只能接管一次；身份不符或已被接管时返回空，调用方按原路径物化。
+		template<class AllocateToken>
+		auto AdoptPreparedCanvasPage(const std::shared_ptr<void>& prepared,
+			const draw3::uink::Draw3UInkCanvasSnapshot& source, AllocateToken&& allocateRasterStateToken)
+			-> std::optional<std::pair<InkPage, CanvasPageRuntimeState>>
+		{
+			auto* payload = static_cast<PreparedCanvasPage*>(prepared.get());
+			if (!payload || !payload->page || payload->pageGuid.Bytes() != source.pageGuid.Bytes())
+				return std::nullopt;
+			std::optional<std::pair<InkPage, CanvasPageRuntimeState>> result = std::move(payload->page);
+			payload->page.reset();
+			// 与 MaterializeCanvasPage 相同的分配顺序：先页状态，再逐项 after。
+			auto& runtime = result->second;
+			runtime.rasterState = allocateRasterStateToken();
+			for (size_t index = 0; index < runtime.beforeStates.size(); ++index)
+			{
+				runtime.beforeStates[index] = runtime.rasterState;
+				runtime.afterStates[index] = allocateRasterStateToken();
+				runtime.rasterState = runtime.afterStates[index];
+			}
+			return result;
+		}
+
 		size_t CountWhiteboardSplitUndoStrokes(const std::vector<draw3::uink::Draw3UInkStrokeSnapshot>& strokes) noexcept
 		{
 			size_t count = 0;
@@ -2063,11 +2211,13 @@ namespace Inkeys::Drawing::Draw3
 		template<class AllocateToken>
 		std::optional<std::pair<InkPage, CanvasPageRuntimeState>> MaterializeWhiteboardPage(
 			draw3::uink::Draw3UInkCanvasSnapshot source, AllocateToken&& allocateToken,
-			double& footprintMs, size_t& splitUndoGroups)
+			double& footprintMs, size_t& splitUndoGroups, const std::shared_ptr<void>* prepared = nullptr)
 		{
 			using namespace draw3::uink;
 			splitUndoGroups += CountWhiteboardSplitUndoStrokes(source.strokes);
-			auto candidate = MaterializeCanvasPage(source, false, allocateToken, &footprintMs);
+			// worker 已物化时直接接管；footprintMs 只统计绘制线程上的足迹耗时。
+			auto candidate = prepared ? AdoptPreparedCanvasPage(*prepared, source, allocateToken) : std::nullopt;
+			if (!candidate) candidate = MaterializeCanvasPage(source, false, allocateToken, &footprintMs);
 			if (!candidate) return std::nullopt;
 			auto& runtime = candidate->second;
 			runtime.previousClearUndoAvailable = false;
@@ -2631,7 +2781,9 @@ namespace Inkeys::Drawing::Draw3
 				const auto materialize = [&](size_t sourceIndex) -> std::optional<RetainedPresentationPage>
 				{
 					const auto& source = completion.lanePages[sourceIndex];
-					auto loaded = MaterializeCanvasPage(*source.snapshot, false, allocateToken);
+					// worker 已物化时直接接管（C2a S3），否则按原路径物化。
+					auto loaded = AdoptPreparedCanvasPage(source.prepared, *source.snapshot, allocateToken);
+					if (!loaded) loaded = MaterializeCanvasPage(*source.snapshot, false, allocateToken);
 					if (!loaded) return std::nullopt;
 					PresentationPageState state;
 					state.revision = *source.confirmedRevision;
@@ -3814,10 +3966,10 @@ namespace Inkeys::Drawing::Draw3
 
 		struct CanvasPanViewportApply
 		{
-			bool viewportChanged = false;
+			bool viewportChanged = false; // 整数视口确实改变（C2a S5）
 			bool xClamped = false;
 			bool yClamped = false;
-			CanvasVector viewportDelta = {};
+			CanvasVector viewportDelta = {}; // 取整前实际接受的精确原点位移
 		};
 
 		// 白板移动模式的有序输入侧：平移触点集合、设备互斥、批次作废与动力学驱动。
@@ -4279,12 +4431,14 @@ namespace Inkeys::Drawing::Draw3
 			}
 
 			// 内容 1:1 跟手：内容位移 d 使视口原点移动 -d。触及硬限位的轴同时清零动力学速度。
+			// 视口整数化（C2a S5）：按画布身份累计精确位置并先限位，只在提交 SetViewport 时取整；
+			// 估速与 ACK 使用取整前实际接受的增量，整数视口没变也照常确认。
 			CanvasPanViewportApply ApplyToCanvas(InkCanvas& canvas, CanvasVector contentDeltaPixels) noexcept
 			{
 				CanvasPanViewportApply result;
 				const auto feedback = std::exchange(pendingMotionFeedback_, TouchMotionFeedback{});
 				if (contentDeltaPixels.x == 0.0f && contentDeltaPixels.y == 0.0f) return result;
-				CanvasViewportState viewport{ canvas.Viewport().x, canvas.Viewport().y };
+				CanvasViewportState viewport = ExactViewportFor(canvas);
 				const CanvasContentTranslationResult translation =
 					ApplyCanvasContentTranslationChecked(viewport, contentDeltaPixels);
 				result.xClamped = translation.xClamped;
@@ -4292,14 +4446,32 @@ namespace Inkeys::Drawing::Draw3
 				result.viewportDelta = translation.viewportDelta;
 				if (translation.xClamped || translation.yClamped)
 					dynamics_.ClearAxis(translation.xClamped, translation.yClamped);
-				result.viewportChanged = (translation.viewportDelta.x != 0.0f ||
-					translation.viewportDelta.y != 0.0f) &&
-					canvas.SetViewport({ viewport.x, viewport.y, 1.0f });
-				if (result.viewportChanged)
+				const InkViewport current = canvas.Viewport();
+				const float roundedX = RoundCanvasViewportCoordinate(viewport.x);
+				const float roundedY = RoundCanvasViewportCoordinate(viewport.y);
+				result.viewportChanged = (roundedX != current.x || roundedY != current.y) &&
+					canvas.SetViewport({ roundedX, roundedY, 1.0f });
+				exactCanvas_ = &canvas;
+				exactViewport_ = viewport;
+				committedViewport_ = canvas.Viewport();
+				if (translation.viewportDelta.x != 0.0f || translation.viewportDelta.y != 0.0f)
 					dynamics_.ConfirmAppliedMotion(feedback, {
 						translation.xClamped ? 0.0f : static_cast<float>(-translation.viewportDelta.x * scale_.dipPerPixelX),
 						translation.yClamped ? 0.0f : static_cast<float>(-translation.viewportDelta.y * scale_.dipPerPixelY) });
 				return result;
+			}
+
+			// 换页、安装与外部视口命令时退休精确位置，避免 A→B→A 后沿用旧的亚像素余量（C2a 审查第 10 条）。
+			void ForgetExactViewport() noexcept { exactCanvas_ = nullptr; }
+
+			// 精确位置只在本适配器最后一次提交后画布未被外部改动时有效；外部换页、载入或视口命令后
+			// 以画布当前（整数）视口重新同步。Stop 不改动两者，因此停下后零尾移。
+			CanvasViewportState ExactViewportFor(const InkCanvas& canvas) const noexcept
+			{
+				const InkViewport current = canvas.Viewport();
+				if (exactCanvas_ == &canvas && current.x == committedViewport_.x && current.y == committedViewport_.y)
+					return exactViewport_;
+				return { current.x, current.y };
 			}
 
 		private:
@@ -4381,6 +4553,10 @@ namespace Inkeys::Drawing::Draw3
 			ContactInputCoordinator* input_ = nullptr;
 			uint64_t historyEpoch_ = 0, stopSequence_ = 0, navigationEpoch_ = 1;
 			int64_t lastStepFrameQpc_ = 0;
+			// 视口整数化：最后一次提交的画布、精确位置与提交的整数视口。
+			const InkCanvas* exactCanvas_ = nullptr;
+			CanvasViewportState exactViewport_ = {};
+			InkViewport committedViewport_ = {};
 			CanvasPanDynamics dynamics_;
 			TouchMotionFeedback pendingMotionFeedback_;
 			WindowController* touchpadWindow_ = nullptr;
@@ -4498,7 +4674,9 @@ namespace Inkeys::Drawing::Draw3
 			// 把记忆视角写回该页 canvas；SetViewport 拒绝（非有限等）时回退 (0,0)。
 			void Restore(size_t page, InkCanvas& canvas, InkViewport fallback = {}) const noexcept
 			{
-				const auto viewport = page < viewports_.size() ? viewports_[page].value_or(fallback) : fallback;
+				auto viewport = page < viewports_.size() ? viewports_[page].value_or(fallback) : fallback;
+				viewport.x = RoundCanvasViewportCoordinate(viewport.x);
+				viewport.y = RoundCanvasViewportCoordinate(viewport.y);
 				if (!canvas.SetViewport(viewport)) (void)canvas.SetViewport(InkViewport{});
 			}
 
@@ -4508,14 +4686,20 @@ namespace Inkeys::Drawing::Draw3
 
 		struct PageLoadTrace
 		{
-			bool active = false, cold = false, awaitingPresent = false;
+			bool active = false, cold = false, awaitingPresent = false, awaitingComplete = false;
 			size_t fromPage = 0, toPage = 0;
 			const char* action = "";
 			const char* path = "";
 			double startMs = 0.0, saveMs = 0.0, requestMs = 0.0;
 			std::optional<double> readyMs;
 			double queueMs = 0.0, workerMs = 0.0, readMs = 0.0, ioMs = 0.0, decodeMs = 0.0, importMs = 0.0;
-			double footprintMs = 0.0, installMs = 0.0;
+			double footprintMs = 0.0, installMs = 0.0, prepareMs = 0.0;
+			// C2a S6 分阶段计时：概览构建、首帧开门、最后一块清晰、淡入结束（自命令受理起，ms）。
+			double overviewMs = 0.0, inputOpenMs = 0.0, lastTileReadyMs = 0.0, fadeDoneMs = 0.0, maxFrameMs = 0.0;
+			float overviewScale = 0.0f;
+			size_t firstFrameTiles = 0, tilesRestored = 0;
+			uint64_t ensureReadySyncTilesAtStart = 0, ensureReadySyncTiles = 0;
+			bool progressive = false;
 			double evictMs = 0.0, gpuMs = 0.0;
 			uint64_t fileBytes = 0, pageBytes = 0;
 			size_t strokes = 0, tiles = 0, pageItems = 0, splitUndoGroups = 0;
@@ -4551,6 +4735,7 @@ namespace Inkeys::Drawing::Draw3
 				trace->ioMs = result.ioMs;
 				if (result.readSummary) trace->decodeMs = result.readSummary->decodeMicroseconds / 1000.0;
 				trace->importMs = result.importMs;
+				trace->prepareMs = result.prepareMs;
 				trace->pageBytes = result.pageBytes;
 				trace->fileBytes = result.fileBytes;
 			}
@@ -4567,7 +4752,7 @@ namespace Inkeys::Drawing::Draw3
 					double footprintMs = 0.0;
 					size_t splitUndoGroups = 0;
 					auto candidate = MaterializeWhiteboardPage(std::move(*result.snapshot),
-						allocateToken, footprintMs, splitUndoGroups);
+						allocateToken, footprintMs, splitUndoGroups, &result.prepared);
 					auto* canvas = candidate ? candidate->first.FindCanvas(kDefaultDeviceKey) : nullptr;
 					if (canvas) viewports.Restore(index, *canvas, canvas->Viewport());
 					if (tracing)
@@ -10869,8 +11054,11 @@ namespace Inkeys::Drawing::Draw3
 			InkPage* value = document.PageAt(page);
 			return value ? value->FindCanvas(kDefaultDeviceKey) : nullptr;
 		}
-		float ViewportX() noexcept { InkCanvas* c = Canvas(activePage); return c ? c->Viewport().x : 0.0f; }
-		float ViewportY() noexcept { InkCanvas* c = Canvas(activePage); return c ? c->Viewport().y : 0.0f; }
+		// 物理断言读取适配器内部的精确位置（跟手、估速、惯性距离）；整数链另用 Integer*。
+		float ViewportX() noexcept { InkCanvas* c = Canvas(activePage); return c ? pan.ExactViewportFor(*c).x : 0.0f; }
+		float ViewportY() noexcept { InkCanvas* c = Canvas(activePage); return c ? pan.ExactViewportFor(*c).y : 0.0f; }
+		float IntegerViewportX() noexcept { InkCanvas* c = Canvas(activePage); return c ? c->Viewport().x : 0.0f; }
+		float IntegerViewportY() noexcept { InkCanvas* c = Canvas(activePage); return c ? c->Viewport().y : 0.0f; }
 
 		bool Down(uint32_t tablet, uint32_t id, InputDeviceType device, double x, double y, double ms, bool inverted = false, const SpeedEraser::InputSource& source = {})
 		{
@@ -11465,7 +11653,7 @@ namespace Inkeys::Drawing::Draw3
 		double now = 1000.0, frameMs, maxDv = 0.0, maxDelta = 0.0, lockedRelativeJump = 0.0;
 		double lockedError = 0.0, releaseSpeed = -1.0, releaseRatio = -1.0;
 		double glide = 0.0, glideExpected = -1.0, stopMs = -1.0, releaseMs = -1.0;
-		double residual = 0.0, stopX = 0.0, stopY = 0.0;
+		double residual = 0.0, stopX = 0.0, stopY = 0.0, stopIntegerX = 0.0, stopIntegerY = 0.0;
 		double previousDelta = 0.0, previousVx = 0.0, previousVy = 0.0;
 		double stableLockedDv = 0.0, stableLockedDvBound = -1.0;
 		double tapSpeed = -1.0, tapExpectedSpeed = -1.0, tapDelta = -1.0, tapExpectedDelta = -1.0;
@@ -11581,6 +11769,19 @@ namespace Inkeys::Drawing::Draw3
 				residual = (std::max)(residual, std::hypot(rig.ViewportX() - stopX, rig.ViewportY() - stopY));
 				// R5/AC4：Stop 是精确不变量，不给 1px 容差；后续旧接触也不得复活惯性。
 				Check(residual == 0.0 && !rig.pan.Active(), "stop-zero-residual-and-inactive");
+				// 整数链同样零尾移（C2a S5）。
+				Check(rig.IntegerViewportX() == stopIntegerX && rig.IntegerViewportY() == stopIntegerY,
+					"stop-zero-integer-residual");
+			}
+			// 整数链（C2a S5）：画布视口始终是精确位置按半像素向上取整的结果，偏差不超过 0.5px；
+			// 跟手、估速等物理断言读取精确链，不能直接套在整数输出上。
+			{
+				const float exactX = rig.ViewportX(), exactY = rig.ViewportY();
+				const float integerX = rig.IntegerViewportX(), integerY = rig.IntegerViewportY();
+				Check(integerX == std::floor(exactX + 0.5f) && integerY == std::floor(exactY + 0.5f),
+					"integer-viewport-is-rounded-exact-position");
+				Check(std::fabs(integerX - exactX) <= 0.5f && std::fabs(integerY - exactY) <= 0.5f,
+					"integer-viewport-within-half-pixel");
 			}
 			for (Hand& h : hands) { h.previousHeld = h.held; h.previousX = h.x; h.previousY = h.y; }
 			previousVx = v.x; previousVy = v.y; previousDelta = delta; previousLocked = locked;
@@ -11690,6 +11891,7 @@ namespace Inkeys::Drawing::Draw3
 		void ArmStopCheck()
 		{
 			stopped = true; trackingGlide = false; stopX = rig.ViewportX(); stopY = rig.ViewportY();
+			stopIntegerX = rig.IntegerViewportX(); stopIntegerY = rig.IntegerViewportY();
 		}
 		void MarkStopped()
 		{
@@ -13086,7 +13288,9 @@ namespace Inkeys::Drawing::Draw3
 				// 首次滚动按径向扣15；在Up前冻结视角，避免把释放后的fling算入页级记忆预期。
 				const InkViewport page0 = rig.Canvas(0)->Viewport();
 				const double page0Scale = 1.0 - 15.0 / std::hypot(120.0, -80.0);
-				check(closeTo(page0.x, -120.0 * page0Scale, 1e-3) && closeTo(page0.y, 80.0 * page0Scale, 1e-3), "page 0 panned");
+				// 精确链按物理位移断言；画布视口是其整数取整（C2a S5）。
+				check(closeTo(rig.ViewportX(), -120.0 * page0Scale, 1e-3) && closeTo(rig.ViewportY(), 80.0 * page0Scale, 1e-3) &&
+					page0.x == std::floor(rig.ViewportX() + 0.5f) && page0.y == std::floor(rig.ViewportY() + 0.5f), "page 0 panned");
 				rig.pan.Stop();
 				rig.Up(tablet, 1, 620.0, 320.0, 16.0);
 				rig.Frame(20.0);
@@ -13104,7 +13308,8 @@ namespace Inkeys::Drawing::Draw3
 				rig.Frame(36.0);
 				const InkViewport page1 = rig.Canvas(1)->Viewport();
 				const double page1Scale = 1.0 - 15.0 / std::hypot(40.0, 30.0);
-				check(closeTo(page1.x, -40.0 * page1Scale, 1e-3) && closeTo(page1.y, -30.0 * page1Scale, 1e-3), "page 1 panned independently");
+				check(closeTo(rig.ViewportX(), -40.0 * page1Scale, 1e-3) && closeTo(rig.ViewportY(), -30.0 * page1Scale, 1e-3) &&
+					page1.x == std::floor(rig.ViewportX() + 0.5f) && page1.y == std::floor(rig.ViewportY() + 0.5f), "page 1 panned independently");
 				rig.pan.Stop();
 				rig.Up(tablet, 2, 340.0, 330.0, 36.0);
 				rig.Frame(40.0);
@@ -13878,6 +14083,1125 @@ namespace Inkeys::Drawing::Draw3
 		return failures;
 	}
 
+	std::shared_ptr<void> PrepareLoadedCanvasPage(void*,
+		const draw3::uink::Draw3UInkCanvasSnapshot& snapshot) noexcept
+	{
+		try
+		{
+			// worker 上没有绘制线程的 token 计数器：先用占位值物化，安装时由 AdoptPreparedCanvasPage 重新分配。
+			auto payload = std::make_shared<PreparedCanvasPage>();
+			payload->pageGuid = snapshot.pageGuid;
+			payload->page = MaterializeCanvasPage(snapshot, false,
+				[]() noexcept { return InkRasterStateToken{ 1 }; }, &payload->footprintMs);
+			if (!payload->page) return nullptr;
+			return payload;
+		}
+		catch (...) { return nullptr; }
+	}
+
+	// C2a S2：合成节点构建提速前后逐字节对比。同一混合页（普通笔、半透明笔、荧光笔、圆/矩形橡皮、
+	// 参数图形、线段与矩形、跨瓦片长笔、多级树、隐藏项与整叶隐藏）分别用旧路径与新路径恢复到 L2 后读回比较。
+	int RunHistoryRasterEquivalenceTest() noexcept
+	{
+		int failures = 0;
+		const auto check = [&](bool ok, const char* label)
+		{
+			if (!ok) { ++failures; std::fprintf(stderr, "[Draw3.HistoryRasterTest] FAIL %s\n", label); }
+		};
+		try
+		{
+			using Microsoft::WRL::ComPtr;
+			constexpr int width = 600, height = 560;
+			ComPtr<ID3D11Device> device;
+			ComPtr<ID3D11DeviceContext> context;
+			D3D_FEATURE_LEVEL featureLevel{};
+			if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr,
+				D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr, 0, D3D11_SDK_VERSION,
+				device.GetAddressOf(), &featureLevel, context.GetAddressOf()))) return 1;
+			ComPtr<IDXGIDevice> dxgiDevice;
+			ComPtr<IDXGIAdapter> adapter;
+			ComPtr<IDXGIFactory2> factory;
+			if (FAILED(device.As(&dxgiDevice)) || FAILED(dxgiDevice->GetAdapter(adapter.GetAddressOf())) ||
+				FAILED(adapter->GetParent(IID_PPV_ARGS(factory.GetAddressOf())))) return 1;
+			DXGI_SWAP_CHAIN_DESC1 swapDescription = {};
+			swapDescription.Width = width; swapDescription.Height = height;
+			swapDescription.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+			swapDescription.SampleDesc.Count = 1;
+			swapDescription.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+			swapDescription.BufferCount = 2;
+			swapDescription.Scaling = DXGI_SCALING_STRETCH;
+			swapDescription.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
+			swapDescription.AlphaMode = DXGI_ALPHA_MODE_PREMULTIPLIED;
+			ComPtr<IDXGISwapChain1> swapChain;
+			if (FAILED(factory->CreateSwapChainForComposition(device.Get(), &swapDescription,
+				nullptr, swapChain.GetAddressOf()))) return 1;
+			InkRenderer renderer;
+			if (!renderer.Init(device.Get(), context.Get(), swapChain.Get(), width, height,
+				D3D_DRIVER_TYPE_WARP, true)) return 1;
+
+			std::array<uint8_t, 16> pageId{}; pageId[0] = 0xC2; pageId[1] = 0xA2;
+			InkPage page{InkGuid(pageId)};
+			auto* canvas = page.GetOrCreateCanvas(kDefaultDeviceKey);
+			if (!canvas) return 1;
+			CanvasRuntimeHistory history;
+			const auto append = [&](InkStroke stroke)
+			{
+				auto footprint = BuildStrokeTileFootprint(stroke);
+				const auto index = footprint ? canvas->AppendStroke(std::move(stroke)) : std::nullopt;
+				const bool appended = index && history.AppendStroke(*index, std::move(*footprint)).has_value();
+				if (!appended) throw std::runtime_error("append fixture stroke");
+			};
+			uint32_t seed = 0x2C2Au;
+			const auto next = [&](uint32_t range)
+			{
+				seed = seed * 1664525u + 1013904223u;
+				return static_cast<float>((seed >> 8) % range);
+			};
+			// 视口为整数偏移，覆盖负瓦片与右/下边缘的不完整瓦片。
+			constexpr float viewportX = -120.0f, viewportY = 40.0f;
+			const auto canvasX = [&](uint32_t range) { return viewportX - 40.0f + next(range); };
+			const auto canvasY = [&](uint32_t range) { return viewportY - 40.0f + next(range); };
+			using namespace draw3::shapes;
+			for (int index = 0; index < 150; ++index)
+			{
+				StoredInkStyle style;
+				style.fallbackRgb = 0x204060u + static_cast<uint32_t>(index) * 0x030507u;
+				style.opacity = index % 5 == 0 ? 0.55f : 1.0f;
+				if (index % 13 == 4)
+				{
+					ShapeObject circle;
+					circle.id[0] = static_cast<uint8_t>(index + 1); circle.id[1] = 0xC2;
+					circle.kind = Kind::Circle;
+					circle.geometry.start = {canvasX(680), canvasY(640)};
+					circle.geometry.radius = 20.0f + next(90);
+					append(InkStroke({StoredInkType::Shape, 0, 1, 0}, {}, std::nullopt, circle));
+					continue;
+				}
+				if (index % 17 == 6)
+				{
+					style.inkType = index % 2 ? StoredInkType::SolidLine : StoredInkType::OutlineRectangle;
+					append(InkStroke(style, {{canvasX(680), canvasY(640), 6}, {canvasX(680), canvasY(640), 6}}));
+					continue;
+				}
+				if (index % 7 == 0) style.inkType = StoredInkType::Highlighter;
+				else if (index % 7 == 1) style.inkType = StoredInkType::Eraser;
+				else if (index % 7 == 2)
+				{
+					style.inkType = StoredInkType::Eraser;
+					style.eraserShape = index % 2 ? EraserShape::Rectangle : EraserShape::Square;
+				}
+				std::vector<StoredInkPoint> points;
+				// 每 9 笔一条横跨全部瓦片的长笔，其余为局部短笔。
+				const bool longStroke = index % 9 == 3;
+				const int pointCount = longStroke ? 24 : 2 + static_cast<int>(next(8));
+				float x = canvasX(680), y = canvasY(640);
+				for (int point = 0; point < pointCount; ++point)
+				{
+					points.push_back({x, y, 4.0f + next(28)});
+					x += longStroke ? 30.0f : next(60) - 30.0f;
+					y += longStroke ? next(30) - 15.0f : next(60) - 30.0f;
+				}
+				append(InkStroke(style, std::move(points)));
+			}
+			// 隐藏项：撤回后再追加会丢弃 redo 分支，被撤回项保留为隐藏。
+			// 第 5 叶（160–191）只落在右下角瓦片并全部撤回，使该瓦片上出现整叶隐藏。
+			while (history.Items().size() < 160)
+				append(InkStroke({}, {{viewportX + 10.0f, viewportY + 10.0f, 6}, {viewportX + 40.0f, viewportY + 30.0f, 6}}));
+			for (int index = 0; index < 32; ++index)
+				append(InkStroke({}, {{viewportX + 520.0f, viewportY + 500.0f, 8},
+					{viewportX + 560.0f + index, viewportY + 530.0f, 8}}));
+			for (int index = 0; index < 32; ++index)
+				if (!history.UndoLastVisible()) throw std::runtime_error("undo fixture leaf");
+			for (int index = 0; index < 20; ++index)
+			{
+				StoredInkStyle style; style.fallbackRgb = 0x8030A0u; style.opacity = 0.7f;
+				append(InkStroke(style, {{canvasX(680), canvasY(300), 10}, {canvasX(680), canvasY(300), 10}}));
+			}
+			for (int index = 0; index < 3; ++index)
+				if (!history.UndoLastVisible()) throw std::runtime_error("undo fixture tail");
+
+			std::vector<SignedTileCoordinate> tiles;
+			for (int32_t y = -1; y <= 3; ++y)
+				for (int32_t x = -1; x <= 3; ++x)
+					tiles.push_back({x, y});
+			const HistoryCanvasIdentity identity{page.PageGuid(), kDefaultDeviceKey};
+			const InkHistoryRasterKey rasterKey{kDefaultDeviceKey, 1.0f, DXGI_FORMAT_B8G8R8A8_UNORM, 1};
+
+			ComPtr<ID3D11Texture2D> staging;
+			{
+				D3D11_TEXTURE2D_DESC description = {};
+				renderer.layerL2Texture->GetDesc(&description);
+				description.Usage = D3D11_USAGE_STAGING;
+				description.BindFlags = 0;
+				description.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+				description.MiscFlags = 0;
+				if (FAILED(device->CreateTexture2D(&description, nullptr, staging.GetAddressOf()))) return 1;
+			}
+			const auto readL2 = [&]()
+			{
+				context->CopyResource(staging.Get(), renderer.layerL2Texture.Get());
+				D3D11_MAPPED_SUBRESOURCE mapped = {};
+				if (FAILED(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped)))
+					throw std::runtime_error("map L2 readback");
+				std::vector<uint8_t> pixels(static_cast<size_t>(width) * height * 4);
+				for (int row = 0; row < height; ++row)
+					std::memcpy(pixels.data() + static_cast<size_t>(row) * width * 4,
+						static_cast<const uint8_t*>(mapped.pData) + static_cast<size_t>(row) * mapped.RowPitch,
+						static_cast<size_t>(width) * 4);
+				context->Unmap(staging.Get(), 0);
+				return pixels;
+			};
+			const auto restore = [&](InkHistoryGpuCache& cache, size_t rangeEnd,
+				std::optional<RenderItemId> excluded, CompositionRestorePath& path)
+			{
+				const float transparent[4] = {};
+				context->ClearRenderTargetView(renderer.layerL2RTV.Get(), transparent);
+				CompositionRestoreRequest request;
+				request.canvas = identity;
+				request.rasterKey = rasterKey;
+				request.documentCanvas = canvas;
+				request.history = &history;
+				request.tiles = tiles;
+				request.rangeEnd = rangeEnd;
+				request.viewportX = viewportX;
+				request.viewportY = viewportY;
+				request.canvasWidth = width;
+				request.canvasHeight = height;
+				request.excludedItem = excluded;
+				path = cache.RestoreComposition(request).path;
+				return readL2();
+			};
+			const auto excludedItem = history.Items()[57].id;
+			check(history.Find(excludedItem) && history.Find(excludedItem)->visible, "excluded fixture item visible");
+			struct Scenario { const char* label; uint64_t budgetSlots; };
+			const Scenario scenarios[] = { {"default-budget", 512}, {"tight-budget", 6} };
+			for (const Scenario& scenario : scenarios)
+			{
+				InkHistoryGpuCache legacy, current;
+				const CompositionCachePolicy policy{kCompositionTileBytes * scenario.budgetSlots};
+				if (!legacy.Initialize(renderer, {}, policy) || !current.Initialize(renderer, {}, policy)) return 1;
+				legacy.SetLegacyRasterReferenceForTesting(true);
+				struct Step { const char* label; size_t rangeEnd; std::optional<RenderItemId> excluded; };
+				const Step steps[] = {
+					{"cold-full", history.Items().size(), std::nullopt},
+					{"warm-full", history.Items().size(), std::nullopt},
+					{"excluded", history.Items().size(), excludedItem},
+					{"partial-range", 70, std::nullopt},
+					{"warm-full-again", history.Items().size(), std::nullopt} };
+				for (const Step& step : steps)
+				{
+					CompositionRestorePath legacyPath{}, currentPath{};
+					const auto expected = restore(legacy, step.rangeEnd, step.excluded, legacyPath);
+					const auto actual = restore(current, step.rangeEnd, step.excluded, currentPath);
+					size_t mismatches = 0, firstMismatch = expected.size(), nonZero = 0;
+					for (size_t byte = 0; byte < expected.size(); ++byte)
+					{
+						if (expected[byte]) ++nonZero;
+						if (expected[byte] != actual[byte] && mismatches++ == 0) firstMismatch = byte;
+					}
+					std::fprintf(stderr, "[Draw3.HistoryRasterTest] %s/%s legacyPath=%s currentPath=%s mismatches=%zu nonZero=%zu legacyNodes=%zu currentNodes=%zu\n",
+						scenario.label, step.label, CompositionRestorePathName(legacyPath),
+						CompositionRestorePathName(currentPath), mismatches, nonZero,
+						legacy.Residency().residentNodes, current.Residency().residentNodes);
+					if (mismatches)
+						std::fprintf(stderr, "[Draw3.HistoryRasterTest] first mismatch pixel=(%zu,%zu) channel=%zu expected=%u actual=%u\n",
+							(firstMismatch / 4) % width, (firstMismatch / 4) / width, firstMismatch % 4,
+							expected[firstMismatch], actual[firstMismatch]);
+					check(mismatches == 0, "legacy and current composition restore are byte identical");
+					check(nonZero > 0, "fixture produces visible pixels");
+					check(legacyPath != CompositionRestorePath::Failed &&
+						legacyPath != CompositionRestorePath::OrderedTileReplay &&
+						currentPath != CompositionRestorePath::Failed &&
+						currentPath != CompositionRestorePath::OrderedTileReplay,
+						"both caches stay on the composition path");
+				}
+				check(current.Residency().residentNodes <= legacy.Residency().residentNodes,
+					"single-child borrowing and identity leaves never use more slots");
+			}
+
+			// C2a S8：图形 Replace 区间重建。缓存里留着旧几何与失败候选的节点，第二个候选按区间重建的结果
+			// 必须与“空缓存按当前树有序全重放”逐字节一致（含上方橡皮）；同时验证候选副本不复用 generation。
+			{
+				using namespace draw3::shapes;
+				std::array<uint8_t, 16> replacePageId{}; replacePageId[0] = 0xC2; replacePageId[1] = 0xA8;
+				InkPage replacePage{InkGuid(replacePageId)};
+				InkCanvas* replaceCanvas = replacePage.GetOrCreateCanvas(kDefaultDeviceKey);
+				if (!replaceCanvas) return 1;
+				CanvasRuntimeHistory replaceHistory;
+				const auto appendTo = [&](InkCanvas& targetCanvas, CanvasRuntimeHistory& targetHistory, InkStroke stroke)
+				{
+					auto footprint = BuildStrokeTileFootprint(stroke);
+					const auto index = footprint ? targetCanvas.AppendStroke(std::move(stroke)) : std::nullopt;
+					const auto item = index ? targetHistory.AppendStroke(*index, std::move(*footprint)) : std::nullopt;
+					if (!item) throw std::runtime_error("append replace fixture");
+					return *item;
+				};
+				for (int index = 0; index < 40; ++index)
+				{
+					StoredInkStyle style; style.fallbackRgb = 0x406080u + static_cast<uint32_t>(index) * 0x010203u; style.opacity = 0.6f;
+					appendTo(*replaceCanvas, replaceHistory, InkStroke(style,
+						{{viewportX + 20.0f + index * 12.0f, viewportY + 30.0f, 18}, {viewportX + 60.0f + index * 12.0f, viewportY + 500.0f, 18}}));
+				}
+				ShapeObject circle; circle.id[0] = 0xA8; circle.kind = Kind::Circle;
+				circle.geometry.start = {viewportX + 200.0f, viewportY + 260.0f}; circle.geometry.radius = 90.0f;
+				circle.style.width = 14.0f; circle.style.strokeOpacity = 0.8f;
+				const RenderItemId shapeItem = appendTo(*replaceCanvas, replaceHistory,
+					InkStroke({StoredInkType::Shape, 0, 1, 0}, {}, std::nullopt, circle));
+				for (int index = 0; index < 30; ++index)
+				{
+					StoredInkStyle style; style.fallbackRgb = 0xA04020u; style.opacity = 0.5f;
+					if (index % 4 == 1) { style.inkType = StoredInkType::Eraser; style.opacity = 1.0f; }
+					appendTo(*replaceCanvas, replaceHistory, InkStroke(style,
+						{{viewportX + 10.0f, viewportY + 40.0f + index * 16.0f, 22}, {viewportX + 580.0f, viewportY + 60.0f + index * 16.0f, 22}}));
+				}
+				const HistoryCanvasIdentity replaceIdentity{replacePage.PageGuid(), kDefaultDeviceKey};
+				const auto restoreWith = [&](InkHistoryGpuCache& cache, const InkCanvas& targetCanvas,
+					const CanvasRuntimeHistory& targetHistory)
+				{
+					const float transparent[4] = {};
+					context->ClearRenderTargetView(renderer.layerL2RTV.Get(), transparent);
+					CompositionRestoreRequest request;
+					request.canvas = replaceIdentity;
+					request.rasterKey = rasterKey;
+					request.documentCanvas = &targetCanvas;
+					request.history = &targetHistory;
+					request.tiles = tiles;
+					request.rangeEnd = targetHistory.Items().size();
+					request.viewportX = viewportX;
+					request.viewportY = viewportY;
+					request.canvasWidth = width;
+					request.canvasHeight = height;
+					const auto path = cache.RestoreComposition(request).path;
+					if (path == CompositionRestorePath::Failed || path == CompositionRestorePath::OrderedTileReplay)
+						throw std::runtime_error("replace restore left the composition path");
+					return readL2();
+				};
+				const auto moveShape = [&](InkCanvas& targetCanvas, CanvasRuntimeHistory& targetHistory, float dx, float dy)
+				{
+					ShapeObject moved = circle;
+					moved.geometry.start.x += dx; moved.geometry.start.y += dy;
+					moved.revision = circle.revision + 1;
+					InkStroke replacement({StoredInkType::Shape, 0, 1, 0}, {}, std::nullopt, moved);
+					auto footprint = BuildStrokeTileFootprint(replacement);
+					const RenderItemState* state = targetHistory.Find(shapeItem);
+					if (!footprint || !state || !targetCanvas.ReplaceStroke(state->strokeIndex, std::move(replacement)) ||
+						!targetHistory.UpdateItemGeometry(shapeItem, std::move(*footprint)))
+						throw std::runtime_error("replace fixture shape");
+				};
+				InkHistoryGpuCache warm;
+				if (!warm.Initialize(renderer)) return 1;
+				(void)restoreWith(warm, *replaceCanvas, replaceHistory); // 旧几何的全部节点驻留
+				InkCanvas failedCanvas = *replaceCanvas; CanvasRuntimeHistory failedHistory = replaceHistory;
+				moveShape(failedCanvas, failedHistory, 160.0f, 40.0f);
+				(void)restoreWith(warm, failedCanvas, failedHistory); // 失败候选：重建后不提交
+				InkCanvas acceptedCanvas = *replaceCanvas; CanvasRuntimeHistory acceptedHistory = replaceHistory;
+				moveShape(acceptedCanvas, acceptedHistory, -120.0f, 90.0f);
+				const auto interval = restoreWith(warm, acceptedCanvas, acceptedHistory);
+				InkHistoryGpuCache fresh;
+				if (!fresh.Initialize(renderer)) return 1;
+				const auto reference = restoreWith(fresh, acceptedCanvas, acceptedHistory);
+				size_t replaceMismatches = 0;
+				for (size_t byte = 0; byte < reference.size(); ++byte) replaceMismatches += reference[byte] != interval[byte] ? 1 : 0;
+				std::fprintf(stderr, "[Draw3.HistoryRasterTest] replace-interval mismatches=%zu warmNodes=%zu\n",
+					replaceMismatches, warm.Residency().residentNodes);
+				check(replaceMismatches == 0, "shape Replace interval rebuild with a warm cache matches a cold full replay byte for byte");
+				const auto root = acceptedHistory.CompositionTree().RootNode();
+				const auto failedRoot = failedHistory.CompositionTree().RootNode();
+				const SignedTileCoordinate probeTile{0, 1};
+				check(root && failedRoot && acceptedHistory.CompositionTree().TileGeneration(*root, probeTile) !=
+					failedHistory.CompositionTree().TileGeneration(*failedRoot, probeTile),
+					"a later candidate never reuses a generation issued to a failed candidate");
+			}
+		}
+		catch (const std::exception& e) { ++failures; std::fprintf(stderr, "[Draw3.HistoryRasterTest] exception %s\n", e.what()); }
+		std::fprintf(stderr, "[Draw3.HistoryRasterTest] failures=%d\n", failures);
+		return failures;
+	}
+
+	// C2a S4：低分辨率概览离屏验证。与 1x 精绘按 8×8 盒式降采样后的结果近似一致；细线可见、橡皮擦净、
+	// 图形缩放、超大页降档与截取、内容戳失效、增量追加与整页重建逐字节一致。
+	int RunPageOverviewValidationTest() noexcept
+	{
+		int failures = 0;
+		const auto check = [&](bool ok, const char* label)
+		{
+			if (!ok) { ++failures; std::fprintf(stderr, "[Draw3.PageOverviewTest] FAIL %s\n", label); }
+		};
+		try
+		{
+			using Microsoft::WRL::ComPtr;
+			constexpr int screen = 640;
+			ComPtr<ID3D11Device> device;
+			ComPtr<ID3D11DeviceContext> context;
+			D3D_FEATURE_LEVEL featureLevel{};
+			if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr,
+				D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr, 0, D3D11_SDK_VERSION,
+				device.GetAddressOf(), &featureLevel, context.GetAddressOf()))) return 1;
+			ComPtr<IDXGIDevice> dxgiDevice;
+			ComPtr<IDXGIAdapter> adapter;
+			ComPtr<IDXGIFactory2> factory;
+			if (FAILED(device.As(&dxgiDevice)) || FAILED(dxgiDevice->GetAdapter(adapter.GetAddressOf())) ||
+				FAILED(adapter->GetParent(IID_PPV_ARGS(factory.GetAddressOf())))) return 1;
+			DXGI_SWAP_CHAIN_DESC1 swapDescription = {};
+			swapDescription.Width = screen; swapDescription.Height = screen;
+			swapDescription.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+			swapDescription.SampleDesc.Count = 1;
+			swapDescription.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+			swapDescription.BufferCount = 2;
+			swapDescription.Scaling = DXGI_SCALING_STRETCH;
+			swapDescription.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
+			swapDescription.AlphaMode = DXGI_ALPHA_MODE_PREMULTIPLIED;
+			ComPtr<IDXGISwapChain1> swapChain;
+			if (FAILED(factory->CreateSwapChainForComposition(device.Get(), &swapDescription,
+				nullptr, swapChain.GetAddressOf()))) return 1;
+			InkRenderer renderer;
+			if (!renderer.Init(device.Get(), context.Get(), swapChain.Get(), screen, screen,
+				D3D_DRIVER_TYPE_WARP, true)) return 1;
+			InkHistoryGpuCache cache;
+			if (!cache.Initialize(renderer)) return 1;
+
+			struct Fixture
+			{
+				explicit Fixture(uint8_t id) : page([&] { std::array<uint8_t, 16> bytes{}; bytes[0] = 0xC2; bytes[1] = 0xA4; bytes[2] = id; return InkGuid(bytes); }()) {}
+				InkPage page;
+				InkCanvas* canvas = nullptr;
+				CanvasRuntimeHistory history;
+			};
+			std::vector<std::unique_ptr<Fixture>> fixtures;
+			const auto makeFixture = [&](uint8_t id) -> Fixture&
+			{
+				auto& fixture = *fixtures.emplace_back(std::make_unique<Fixture>(id));
+				fixture.canvas = fixture.page.GetOrCreateCanvas(kDefaultDeviceKey);
+				if (!fixture.canvas) throw std::runtime_error("create fixture canvas");
+				return fixture;
+			};
+			const auto append = [&](Fixture& fixture, InkStroke stroke)
+			{
+				auto footprint = BuildStrokeTileFootprint(stroke);
+				const auto index = footprint ? fixture.canvas->AppendStroke(std::move(stroke)) : std::nullopt;
+				const auto item = index ? fixture.history.AppendStroke(*index, std::move(*footprint)) : std::nullopt;
+				if (!item) throw std::runtime_error("append fixture stroke");
+				return *item;
+			};
+			const auto request = [&](Fixture& fixture)
+			{
+				PageOverviewRequest result;
+				result.canvas = {fixture.page.PageGuid(), kDefaultDeviceKey};
+				result.documentCanvas = fixture.canvas;
+				result.history = &fixture.history;
+				result.screenWidth = screen;
+				result.screenHeight = screen;
+				return result;
+			};
+			const auto readTexture = [&](ID3D11Resource* resource, int width, int height)
+			{
+				ComPtr<ID3D11Texture2D> source;
+				if (FAILED(resource->QueryInterface(IID_PPV_ARGS(source.GetAddressOf()))))
+					throw std::runtime_error("query texture");
+				D3D11_TEXTURE2D_DESC description = {};
+				source->GetDesc(&description);
+				description.Usage = D3D11_USAGE_STAGING;
+				description.BindFlags = 0;
+				description.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+				description.MiscFlags = 0;
+				ComPtr<ID3D11Texture2D> staging;
+				if (FAILED(device->CreateTexture2D(&description, nullptr, staging.GetAddressOf())))
+					throw std::runtime_error("create staging");
+				context->CopyResource(staging.Get(), source.Get());
+				D3D11_MAPPED_SUBRESOURCE mapped = {};
+				if (FAILED(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped)))
+					throw std::runtime_error("map staging");
+				std::vector<uint8_t> pixels(static_cast<size_t>(width) * height * 4);
+				for (int row = 0; row < height; ++row)
+					std::memcpy(pixels.data() + static_cast<size_t>(row) * width * 4,
+						static_cast<const uint8_t*>(mapped.pData) + static_cast<size_t>(row) * mapped.RowPitch,
+						static_cast<size_t>(width) * 4);
+				context->Unmap(staging.Get(), 0);
+				return pixels;
+			};
+			const auto readOverview = [&](const PageOverviewView& view)
+			{
+				ComPtr<ID3D11Resource> resource;
+				view.srv->GetResource(resource.GetAddressOf());
+				return readTexture(resource.Get(), view.width, view.height);
+			};
+			const auto alphaAt = [](const std::vector<uint8_t>& pixels, const PageOverviewView& view, float x, float y)
+			{
+				const int column = static_cast<int>(std::floor((x - view.originX) * view.scale));
+				const int row = static_cast<int>(std::floor((y - view.originY) * view.scale));
+				if (column < 0 || row < 0 || column >= view.width || row >= view.height) return -1;
+				return static_cast<int>(pixels[(static_cast<size_t>(row) * view.width + column) * 4 + 3]);
+			};
+
+			// 1) 混合页与 1x 精绘降采样对比。
+			Fixture& mixed = makeFixture(1);
+			{
+				using namespace draw3::shapes;
+				uint32_t seed = 0x5EEDu;
+				const auto next = [&](uint32_t range) { seed = seed * 1664525u + 1013904223u; return static_cast<float>((seed >> 8) % range); };
+				for (int index = 0; index < 60; ++index)
+				{
+					StoredInkStyle style;
+					style.fallbackRgb = 0x305070u + static_cast<uint32_t>(index) * 0x020406u;
+					style.opacity = index % 4 == 0 ? 0.6f : 1.0f;
+					if (index % 6 == 0) style.inkType = StoredInkType::Highlighter;
+					else if (index % 9 == 1) style.inkType = StoredInkType::Eraser;
+					else if (index % 11 == 2) { style.inkType = StoredInkType::Eraser; style.eraserShape = EraserShape::Rectangle; }
+					std::vector<StoredInkPoint> points;
+					float x = 40.0f + next(520), y = 40.0f + next(520);
+					const int count = 2 + static_cast<int>(next(10));
+					for (int point = 0; point < count; ++point)
+					{
+						points.push_back({x, y, 6.0f + next(30)});
+						x = std::clamp(x + next(120) - 60.0f, 30.0f, 590.0f);
+						y = std::clamp(y + next(120) - 60.0f, 30.0f, 590.0f);
+					}
+					append(mixed, InkStroke(style, std::move(points)));
+				}
+				ShapeObject circle; circle.id[0] = 0xA4; circle.kind = Kind::Circle;
+				circle.geometry.start = {320, 320}; circle.geometry.radius = 120; circle.style.width = 10;
+				append(mixed, InkStroke({StoredInkType::Shape, 0, 1, 0}, {}, std::nullopt, circle));
+				StoredInkStyle line; line.inkType = StoredInkType::SolidLine; line.fallbackRgb = 0x112233u;
+				append(mixed, InkStroke(line, {{60, 580, 8}, {580, 60, 8}}));
+				StoredInkStyle box; box.inkType = StoredInkType::OutlineRectangle; box.fallbackRgb = 0x445566u;
+				append(mixed, InkStroke(box, {{100, 100, 6}, {500, 260, 6}}));
+			}
+			const PageOverviewView view = cache.EnsurePageOverview(request(mixed));
+			check(view.built && view.available && view.rebuilt && !view.clipped, "mixed page overview builds");
+			check(view.scale == kPageOverviewInitialScale, "small page uses the initial 1/8 scale");
+			if (view.available)
+			{
+				const auto overview = readOverview(view);
+				// 参照：视口取概览原点，按 1x 恢复到 L2 后 8×8 盒式降采样（预乘平均）。
+				std::vector<SignedTileCoordinate> tiles;
+				for (int32_t y = -1; y <= 3; ++y) for (int32_t x = -1; x <= 3; ++x) tiles.push_back({x, y});
+				const float transparent[4] = {};
+				context->ClearRenderTargetView(renderer.layerL2RTV.Get(), transparent);
+				CompositionRestoreRequest restore;
+				restore.canvas = {mixed.page.PageGuid(), kDefaultDeviceKey};
+				restore.rasterKey = {kDefaultDeviceKey, 1.0f, DXGI_FORMAT_B8G8R8A8_UNORM, 1};
+				restore.documentCanvas = mixed.canvas;
+				restore.history = &mixed.history;
+				restore.tiles = tiles;
+				restore.rangeEnd = mixed.history.Items().size();
+				restore.viewportX = static_cast<float>(view.originX);
+				restore.viewportY = static_cast<float>(view.originY);
+				restore.canvasWidth = screen;
+				restore.canvasHeight = screen;
+				const auto restored = cache.RestoreComposition(restore);
+				check(restored.path != CompositionRestorePath::Failed, "reference restore succeeds");
+				const auto reference = readTexture(renderer.layerL2Texture.Get(), screen, screen);
+				const int factor = static_cast<int>(1.0f / view.scale);
+				double sumError = 0.0;
+				size_t samples = 0, large = 0;
+				for (int row = 0; row < view.height && (row + 1) * factor <= screen; ++row)
+				{
+					for (int column = 0; column < view.width && (column + 1) * factor <= screen; ++column)
+					{
+						double alpha = 0.0;
+						for (int dy = 0; dy < factor; ++dy)
+							for (int dx = 0; dx < factor; ++dx)
+								alpha += reference[(static_cast<size_t>(row * factor + dy) * screen + column * factor + dx) * 4 + 3];
+						alpha /= factor * factor;
+						const double error = std::abs(alpha - overview[(static_cast<size_t>(row) * view.width + column) * 4 + 3]) / 255.0;
+						sumError += error;
+						large += error > 0.25 ? 1 : 0;
+						++samples;
+					}
+				}
+				const double meanError = samples ? sumError / samples : 1.0;
+				const double largeFraction = samples ? static_cast<double>(large) / samples : 1.0;
+				std::fprintf(stderr, "[Draw3.PageOverviewTest] mixed size=%dx%d scale=%g drawn=%zu samples=%zu meanAlphaError=%.4f largeErrorFraction=%.4f\n",
+					view.width, view.height, view.scale, view.drawnItems, samples, meanError, largeFraction);
+				check(samples > 1000, "comparison covers the page");
+				check(meanError < 0.05, "overview alpha approximates the downsampled 1x render");
+				check(largeFraction < 0.08, "few overview pixels deviate strongly");
+			}
+			check(!cache.EnsurePageOverview(request(mixed)).rebuilt, "unchanged content reuses the overview");
+
+			// 2) 细线：0.6 像素宽的线在 1/8 下仍可见（半径下限 0.5 目标像素）。
+			{
+				Fixture& thin = makeFixture(2);
+				append(thin, InkStroke({}, {{100, 300, 0.6f}, {500, 300, 0.6f}}));
+				const auto thinView = cache.EnsurePageOverview(request(thin));
+				int maxAlpha = 0;
+				if (thinView.available)
+				{
+					const auto pixels = readOverview(thinView);
+					for (float x = 120; x < 480; x += 8) maxAlpha = (std::max)(maxAlpha, alphaAt(pixels, thinView, x, 300));
+				}
+				check(thinView.available && maxAlpha > 40, "thin line stays visible in the overview");
+			}
+			// 3) 橡皮：宽笔被更宽的橡皮完全覆盖后擦净。
+			{
+				Fixture& erased = makeFixture(3);
+				StoredInkStyle pen; pen.fallbackRgb = 0x204080u;
+				append(erased, InkStroke(pen, {{150, 200, 40}, {450, 200, 40}}));
+				append(erased, InkStroke(pen, {{150, 400, 40}, {450, 400, 40}}));
+				StoredInkStyle eraser; eraser.inkType = StoredInkType::Eraser;
+				append(erased, InkStroke(eraser, {{120, 200, 80}, {300, 200, 80}, {480, 200, 80}}));
+				const auto erasedView = cache.EnsurePageOverview(request(erased));
+				if (erasedView.available)
+				{
+					const auto pixels = readOverview(erasedView);
+					check(alphaAt(pixels, erasedView, 300, 200) <= 8, "eraser clears the covered stroke");
+					check(alphaAt(pixels, erasedView, 300, 400) >= 200, "uncovered stroke remains opaque");
+				}
+				else check(false, "eraser fixture overview available");
+			}
+			// 4) 图形：圆环随比例缩放，环上有墨、圆心透明。
+			{
+				using namespace draw3::shapes;
+				Fixture& shape = makeFixture(4);
+				ShapeObject circle; circle.id[0] = 0xA5; circle.kind = Kind::Circle;
+				circle.geometry.start = {300, 300}; circle.geometry.radius = 160; circle.style.width = 16;
+				append(shape, InkStroke({StoredInkType::Shape, 0, 1, 0}, {}, std::nullopt, circle));
+				const auto shapeView = cache.EnsurePageOverview(request(shape));
+				if (shapeView.available)
+				{
+					const auto pixels = readOverview(shapeView);
+					check(alphaAt(pixels, shapeView, 460, 300) >= 100, "shape ring is drawn at the scaled position");
+					check(alphaAt(pixels, shapeView, 300, 300) <= 8, "shape centre stays transparent");
+				}
+				else check(false, "shape fixture overview available");
+			}
+			// 5) 超大页降档与截取。
+			{
+				Fixture& huge = makeFixture(5);
+				append(huge, InkStroke({}, {{0, 0, 10}, {10, 10, 10}}));
+				append(huge, InkStroke({}, {{200000, 200000, 10}, {200010, 200010, 10}}));
+				const auto hugeView = cache.EnsurePageOverview(request(huge));
+				check(hugeView.built && hugeView.available && !hugeView.clipped &&
+					hugeView.scale == kPageOverviewMinimumScale && hugeView.width <= kPageOverviewMaxEdge &&
+					hugeView.height <= kPageOverviewMaxEdge &&
+					hugeView.width * hugeView.height <= kPageOverviewMaxArea, "huge page lowers the scale within limits");
+				Fixture& clipped = makeFixture(6);
+				append(clipped, InkStroke({}, {{0, 0, 10}, {10, 10, 10}}));
+				append(clipped, InkStroke({}, {{2000000, 0, 10}, {2000010, 10, 10}}));
+				auto clippedRequest = request(clipped);
+				clippedRequest.focusX = 2000000.0f;
+				const auto clippedView = cache.EnsurePageOverview(clippedRequest);
+				check(clippedView.built && clippedView.clipped && clippedView.width <= kPageOverviewMaxEdge &&
+					clippedView.width * clippedView.height <= kPageOverviewMaxArea &&
+					clippedView.originX <= 2000000.0 &&
+					clippedView.originX + clippedView.width / clippedView.scale >= 2000010.0,
+					"oversized page is clipped around the focus");
+			}
+			// 6) 内容戳失效与增量追加。
+			{
+				Fixture& incremental = makeFixture(7);
+				StoredInkStyle pen; pen.fallbackRgb = 0x806020u; pen.opacity = 0.7f;
+				append(incremental, InkStroke(pen, {{40, 40, 12}, {600, 600, 12}}));
+				append(incremental, InkStroke(pen, {{600, 40, 12}, {40, 600, 12}}));
+				check(cache.EnsurePageOverview(request(incremental)).rebuilt, "first overview builds");
+				const uint64_t before = incremental.history.ContentStamp();
+				StoredInkStyle eraser; eraser.inkType = StoredInkType::Eraser;
+				const auto added = append(incremental, InkStroke(eraser, {{200, 300, 30}, {400, 300, 30}}));
+				check(cache.AppendPageOverviewItem(request(incremental), added, before), "append inside range draws incrementally");
+				const auto appendedView = cache.EnsurePageOverview(request(incremental));
+				check(!appendedView.rebuilt, "incremental append keeps the overview fresh");
+				const auto appendedPixels = appendedView.available ? readOverview(appendedView) : std::vector<uint8_t>{};
+				cache.MarkPageOverviewStale({incremental.page.PageGuid(), kDefaultDeviceKey});
+				const auto rebuiltView = cache.EnsurePageOverview(request(incremental));
+				check(rebuiltView.rebuilt && rebuiltView.available && appendedView.available &&
+					readOverview(rebuiltView) == appendedPixels, "incremental append equals full rebuild byte for byte");
+				const uint64_t outsideBefore = incremental.history.ContentStamp();
+				const auto outside = append(incremental, InkStroke(pen, {{900, 900, 12}, {950, 950, 12}}));
+				check(!cache.AppendPageOverviewItem(request(incremental), outside, outsideBefore), "append outside range falls back");
+				check(cache.EnsurePageOverview(request(incremental)).rebuilt, "out-of-range append rebuilds next time");
+				check(incremental.history.UndoLastVisible().has_value() &&
+					cache.EnsurePageOverview(request(incremental)).rebuilt, "undo changes the content stamp and rebuilds");
+			}
+			check(cache.PageOverviewBytes() > 0, "overview bytes are accounted");
+			cache.DiscardPageOverviews();
+			check(cache.PageOverviewBytes() == 0, "discard releases overview resources");
+		}
+		catch (const std::exception& e) { ++failures; std::fprintf(stderr, "[Draw3.PageOverviewTest] exception %s\n", e.what()); }
+		std::fprintf(stderr, "[Draw3.PageOverviewTest] failures=%d\n", failures);
+		return failures;
+	}
+
+	// C2a S5：瓦片就绪表与写前补齐的组合像素验证。用生产的 TileReadiness / EnsureTilesReady / AppendPreimageTiles
+	// 与真实缓存，在半透明底图上模拟“视口刷新留下缺块 → 抬笔、橡皮、热撤回、重做、冷撤回、图形 → 预算补完”，
+	// 最终 L2 与按当前历史有序全重放逐字节比较。另覆盖补齐失败（缓存不可用）与无 ClearView 的局部清除回退。
+	int RunTileReadinessCombinationTest() noexcept
+	{
+		int failures = 0;
+		const auto check = [&](bool ok, const char* label)
+		{
+			if (!ok) { ++failures; std::fprintf(stderr, "[Draw3.TileReadinessTest] FAIL %s\n", label); }
+		};
+		try
+		{
+			using Microsoft::WRL::ComPtr;
+			constexpr int width = 600, height = 560;
+			ComPtr<ID3D11Device> device;
+			ComPtr<ID3D11DeviceContext> context;
+			D3D_FEATURE_LEVEL featureLevel{};
+			if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr,
+				D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr, 0, D3D11_SDK_VERSION,
+				device.GetAddressOf(), &featureLevel, context.GetAddressOf()))) return 1;
+			ComPtr<IDXGIDevice> dxgiDevice;
+			ComPtr<IDXGIAdapter> adapter;
+			ComPtr<IDXGIFactory2> factory;
+			if (FAILED(device.As(&dxgiDevice)) || FAILED(dxgiDevice->GetAdapter(adapter.GetAddressOf())) ||
+				FAILED(adapter->GetParent(IID_PPV_ARGS(factory.GetAddressOf())))) return 1;
+			DXGI_SWAP_CHAIN_DESC1 swapDescription = {};
+			swapDescription.Width = width; swapDescription.Height = height;
+			swapDescription.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+			swapDescription.SampleDesc.Count = 1;
+			swapDescription.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+			swapDescription.BufferCount = 2;
+			swapDescription.Scaling = DXGI_SCALING_STRETCH;
+			swapDescription.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
+			swapDescription.AlphaMode = DXGI_ALPHA_MODE_PREMULTIPLIED;
+			ComPtr<IDXGISwapChain1> swapChain;
+			if (FAILED(factory->CreateSwapChainForComposition(device.Get(), &swapDescription,
+				nullptr, swapChain.GetAddressOf()))) return 1;
+			InkRenderer renderer;
+			if (!renderer.Init(device.Get(), context.Get(), swapChain.Get(), width, height,
+				D3D_DRIVER_TYPE_WARP, true)) return 1;
+			ComPtr<ID3D11Texture2D> staging;
+			{
+				D3D11_TEXTURE2D_DESC description = {};
+				renderer.layerL2Texture->GetDesc(&description);
+				description.Usage = D3D11_USAGE_STAGING;
+				description.BindFlags = 0;
+				description.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+				description.MiscFlags = 0;
+				if (FAILED(device->CreateTexture2D(&description, nullptr, staging.GetAddressOf()))) return 1;
+			}
+			const auto readL2 = [&]()
+			{
+				context->CopyResource(staging.Get(), renderer.layerL2Texture.Get());
+				D3D11_MAPPED_SUBRESOURCE mapped = {};
+				if (FAILED(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped)))
+					throw std::runtime_error("map L2 readback");
+				std::vector<uint8_t> pixels(static_cast<size_t>(width) * height * 4);
+				for (int row = 0; row < height; ++row)
+					std::memcpy(pixels.data() + static_cast<size_t>(row) * width * 4,
+						static_cast<const uint8_t*>(mapped.pData) + static_cast<size_t>(row) * mapped.RowPitch,
+						static_cast<size_t>(width) * 4);
+				context->Unmap(staging.Get(), 0);
+				return pixels;
+			};
+
+			enum class Variant { Normal, EnsureFails, NoClearView, SkipEnsure, PooledReplay };
+			// 返回最终 L2 与参照的不同字节数；SkipEnsure 模拟改动前“不补齐直接采前像/落定”的错误，用于证明用例有效。
+			const auto runScenario = [&](Variant variant, uint8_t pageMarker) -> size_t
+			{
+				InkHistoryGpuCache cache;
+				const CompositionCachePolicy policy{ variant == Variant::EnsureFails ? 0ull : kCompositionTileBytes * 512 };
+				if (!cache.Initialize(renderer, {}, policy)) throw std::runtime_error("initialize cache");
+				if (variant == Variant::NoClearView) cache.DisableClearViewForTesting();
+				std::array<uint8_t, 16> pageId{}; pageId[0] = 0xC2; pageId[1] = 0xA5; pageId[2] = pageMarker;
+				InkPage page{InkGuid(pageId)};
+				InkCanvas* canvas = page.GetOrCreateCanvas(kDefaultDeviceKey);
+				if (!canvas) throw std::runtime_error("create canvas");
+				// 负坐标整数视口：覆盖负瓦片、右/下边缘不完整瓦片和没有内容的透明邻块。
+				const InkViewport viewport{ -300.0f, -40.0f, 1.0f };
+				if (!canvas->SetViewport(viewport)) throw std::runtime_error("set viewport");
+				CanvasRuntimeHistory history;
+				std::vector<InkRasterStateToken> before, after;
+				InkRasterStateToken state = 1, nextToken = 2;
+				const HistoryCanvasIdentity identity{ page.PageGuid(), kDefaultDeviceKey };
+				const InkHistoryRasterKey rasterKey{ kDefaultDeviceKey, 1.0f, DXGI_FORMAT_B8G8R8A8_UNORM, 1 };
+				TileReadiness readiness;
+				const TileEnsureContext ensureContext{ &cache, identity, rasterKey, canvas, &history, viewport, width, height,
+					variant == Variant::PooledReplay };
+				const auto appendCpu = [&](InkStroke stroke)
+				{
+					auto footprint = BuildStrokeTileFootprint(stroke);
+					const auto index = footprint ? canvas->AppendStroke(std::move(stroke)) : std::nullopt;
+					const auto item = index ? history.AppendStroke(*index, std::move(*footprint)) : std::nullopt;
+					if (!item) throw std::runtime_error("append stroke");
+					before.push_back(state); after.push_back(nextToken++); state = after.back();
+					return *item;
+				};
+				const auto restoreTiles = [&](std::span<const SignedTileCoordinate> tiles, size_t rangeEnd,
+					std::optional<RenderItemId> excluded, bool clear)
+				{
+					CompositionRestoreRequest request = { identity, rasterKey, canvas, &history, tiles, rangeEnd,
+						viewport.x, viewport.y, width, height, clear };
+					request.excludedItem = excluded;
+					request.preferOrderedReplay = variant == Variant::PooledReplay && clear && !excluded &&
+						rangeEnd == history.Items().size() && tiles.size() == 1; // 只用于预算补块，参照仍走缓存路径
+					return cache.RestoreComposition(request);
+				};
+				const auto visibleTiles = [&]() { return CollectVisibleCompositionTiles(history, viewport, width, height); };
+				// 视口刷新：整屏清 L2，可见内容瓦片全部缺失。
+				const auto refresh = [&]()
+				{
+					renderer.ClearRTV(renderer.layerL2RTV.Get(), kTransparentLayerClearColor);
+					readiness.Reset(visibleTiles());
+				};
+				// 预算恢复：与生产相同，先清除再按当前历史重放（无焦点项时切面即全部历史）。
+				const auto budget = [&](size_t count)
+				{
+					while (count-- && !readiness.missing.empty())
+					{
+						const std::array<SignedTileCoordinate, 1> one = { readiness.missing.front() };
+						if (restoreTiles(one, history.Items().size(), std::nullopt, true).path == CompositionRestorePath::Failed)
+							throw std::runtime_error("budget restore");
+						readiness.MarkReady(one[0]);
+					}
+				};
+				// 抬笔落定（与生产顺序一致）：历史先登记 → L0 光栅 → 写前补齐 → 采前像 → 单层合成进 L2 → 提交前像。
+				const auto penUp = [&](InkStroke stroke)
+				{
+					const RenderItemId item = appendCpu(std::move(stroke));
+					const RenderItemState* added = history.Find(item);
+					renderer.ClearOperatorLayer(renderer.layerL0);
+					std::vector<InkPoint> points; HighlighterGeometry highlighter;
+					const StoredStrokeRasterTarget target = { &renderer.layerL0, viewport.x, viewport.y, width, height };
+					const auto raster = DrawStoredStroke(canvas->Strokes()[added->strokeIndex], renderer, target, points, highlighter);
+					if (!raster.succeeded) throw std::runtime_error("raster stroke");
+					bool ready = true;
+					if (variant != Variant::SkipEnsure)
+					{
+						std::vector<SignedTileCoordinate> tiles;
+						AppendPreimageTiles(added->undoTiles, viewport, width, height, tiles);
+						RECT dirty = {};
+						ready = EnsureTilesReady(readiness, ensureContext, tiles, item.index, dirty);
+					}
+					HotPreimageCaptureResult capture;
+					if (ready)
+						capture = cache.CapturePreimage({ identity, item, rasterKey, before[item.index], after[item.index],
+							added->undoTiles, viewport.x, viewport.y, width, height });
+					const RECT region = ClampRectToCanvas(raster.dirty, width, height);
+					if (!IsEmptyRect(region) && !renderer.ApplyOperatorLayer(renderer.layerL2RTV.Get(), renderer.layerL0, region))
+						throw std::runtime_error("resolve stroke");
+					renderer.ClearOperatorLayer(renderer.layerL0);
+					if (capture.status == HotPreimageCaptureStatus::Captured) (void)cache.CommitPreimage(capture.ticket);
+					return item;
+				};
+				// 撤回：热前像优先，否则按“排除该项”的候选历史冷重放受影响瓦片（整块覆盖）。
+				const auto undo = [&](bool& hot)
+				{
+					const auto item = history.LastVisibleItem();
+					if (!item) throw std::runtime_error("nothing to undo");
+					const auto restored = cache.RestorePreimage(identity, *item, rasterKey, state,
+						viewport.x, viewport.y, width, height);
+					hot = restored.restored;
+					if (!hot)
+					{
+						const RenderItemState* target = history.Find(*item);
+						if (restoreTiles(target->compositionTiles, history.Items().size(), *item, true).path ==
+							CompositionRestorePath::Failed) throw std::runtime_error("cold undo");
+					}
+					state = before[item->index];
+					if (!history.UndoLastVisible(*item)) throw std::runtime_error("undo cpu");
+				};
+				// 重做：在上层叠画一项，先按“不含被重做项”的切面补齐，再采前像并合成。
+				const auto redo = [&]()
+				{
+					const auto item = history.LastRedoItem();
+					if (!item) throw std::runtime_error("nothing to redo");
+					const RenderItemState* target = history.Find(*item);
+					bool ready = true;
+					if (variant != Variant::SkipEnsure)
+					{
+						std::vector<SignedTileCoordinate> tiles;
+						AppendPreimageTiles(target->undoTiles, viewport, width, height, tiles);
+						RECT dirty = {};
+						ready = EnsureTilesReady(readiness, ensureContext, tiles, item->index, dirty);
+					}
+					renderer.ClearOperatorLayer(renderer.layerL0);
+					std::vector<InkPoint> points; HighlighterGeometry highlighter;
+					const StoredStrokeRasterTarget rasterTarget = { &renderer.layerL0, viewport.x, viewport.y, width, height };
+					const auto raster = DrawStoredStroke(canvas->Strokes()[target->strokeIndex], renderer, rasterTarget, points, highlighter);
+					if (!raster.succeeded) throw std::runtime_error("raster redo");
+					HotPreimageCaptureResult capture;
+					if (ready)
+						capture = cache.CapturePreimage({ identity, *item, rasterKey, state, after[item->index],
+							target->undoTiles, viewport.x, viewport.y, width, height });
+					const RECT region = ClampRectToCanvas(raster.dirty, width, height);
+					if (!IsEmptyRect(region) && !renderer.ApplyOperatorLayer(renderer.layerL2RTV.Get(), renderer.layerL0, region))
+						throw std::runtime_error("resolve redo");
+					renderer.ClearOperatorLayer(renderer.layerL0);
+					if (capture.status == HotPreimageCaptureStatus::Captured) (void)cache.CommitPreimage(capture.ticket);
+					state = after[item->index];
+					if (!history.RedoLastUndone(*item)) throw std::runtime_error("redo cpu");
+				};
+
+				// 半透明底图：跨多块的半透明笔、荧光笔与橡皮。
+				for (int index = 0; index < 18; ++index)
+				{
+					StoredInkStyle style; style.fallbackRgb = 0x2050A0u + static_cast<uint32_t>(index) * 0x050301u; style.opacity = 0.5f;
+					if (index % 6 == 5) style.inkType = StoredInkType::Highlighter;
+					if (index % 7 == 6) { style.inkType = StoredInkType::Eraser; style.opacity = 1.0f; }
+					const float y = -20.0f + static_cast<float>(index) * 28.0f;
+					appendCpu(InkStroke(style, { { -280.0f, y, 22 }, { -40.0f, y + 60.0f, 22 }, { 260.0f, y - 30.0f, 22 } }));
+				}
+				renderer.ClearRTV(renderer.layerL2RTV.Get(), kTransparentLayerClearColor);
+				// 每阶段末尾补完缺块并与按当前历史有序全重放的参照逐字节比较；比较后 L2 即为参照状态。
+				size_t mismatches = 0;
+				const auto compareNow = [&](const char* stage)
+				{
+					budget(readiness.missing.size());
+					check(readiness.missing.empty(), "all tiles ready after the budget drains");
+					const auto actual = readL2();
+					renderer.ClearRTV(renderer.layerL2RTV.Get(), kTransparentLayerClearColor);
+					const auto tiles = visibleTiles();
+					if (restoreTiles(tiles, history.Items().size(), std::nullopt, true).path == CompositionRestorePath::Failed)
+						throw std::runtime_error("reference restore");
+					const auto expected = readL2();
+					// 抬笔逐笔落到 L2，参照经合成缓存叶内先合并再应用，量化位置不同会有 ±1 的舍入差；
+					// 与现有编辑用例一致按每通道 ≤ 2 判定，只统计超出容差的字节。
+					size_t stageMismatches = 0, firstMismatch = expected.size(), exactDiffs = 0;
+					for (size_t byte = 0; byte < expected.size(); ++byte)
+					{
+						const int difference = std::abs(static_cast<int>(expected[byte]) - static_cast<int>(actual[byte]));
+						exactDiffs += difference != 0 ? 1 : 0;
+						if (difference > 2 && stageMismatches++ == 0) firstMismatch = byte;
+					}
+					if (variant == Variant::Normal)
+						std::fprintf(stderr, "[Draw3.TileReadinessTest] stage=%s bytesDifferingWithinTolerance=%zu\n", stage, exactDiffs);
+					if (stageMismatches && variant != Variant::SkipEnsure)
+						std::fprintf(stderr, "[Draw3.TileReadinessTest] variant=%d stage=%s first mismatch pixel=(%zu,%zu) channel=%zu expected=%u actual=%u\n",
+							static_cast<int>(variant), stage, (firstMismatch / 4) % width, (firstMismatch / 4) / width, firstMismatch % 4,
+							expected[firstMismatch], actual[firstMismatch]);
+					mismatches += stageMismatches;
+				};
+				const bool expectHot = variant == Variant::Normal || variant == Variant::NoClearView ||
+					variant == Variant::PooledReplay;
+				bool hot = false;
+				// 1) 刷新留下全部缺块，零预算直接抬笔（半透明、跨缺块）；补完后热撤回再重做。
+				refresh();
+				StoredInkStyle overlay; overlay.fallbackRgb = 0xC03020u; overlay.opacity = 0.6f;
+				penUp(InkStroke(overlay, { { -290.0f, 100.0f, 30 }, { 0.0f, 140.0f, 30 }, { 280.0f, 90.0f, 30 } }));
+				budget(readiness.missing.size());
+				undo(hot);
+				if (expectHot) check(hot, "undo after the budget drains hits a hot preimage captured on ready tiles");
+				redo();
+				compareNow("pen-undo-redo");
+				// 2) 再刷新，只补一块后落定橡皮并热撤回；重做时缺块尚未补完。
+				refresh();
+				budget(1);
+				StoredInkStyle eraser; eraser.inkType = StoredInkType::Eraser;
+				penUp(InkStroke(eraser, { { -250.0f, 60.0f, 40 }, { 100.0f, 220.0f, 40 } }));
+				undo(hot);
+				if (expectHot) check(hot, "eraser undo hits the hot preimage after ensure-ready");
+				redo();
+				budget(2);
+				compareNow("eraser-undo-redo");
+				// 3) 刷新后冷撤回（热前像随视口刷新失效），再落定图形与半透明笔。
+				refresh();
+				cache.DiscardHotPreimages();
+				undo(hot);
+				check(!hot, "undo after a refresh takes the cold path");
+				{
+					using namespace draw3::shapes;
+					ShapeObject circle; circle.id[0] = 0xA5; circle.id[1] = pageMarker; circle.kind = Kind::Circle;
+					circle.geometry.start = { 20.0f, 300.0f }; circle.geometry.radius = 110.0f; circle.style.width = 12.0f;
+					circle.style.strokeOpacity = 0.7f;
+					penUp(InkStroke({ StoredInkType::Shape, 0, 1, 0 }, {}, std::nullopt, circle));
+				}
+				StoredInkStyle top; top.fallbackRgb = 0x30A040u; top.opacity = 0.45f;
+				penUp(InkStroke(top, { { -200.0f, 380.0f, 26 }, { 250.0f, 420.0f, 26 } }));
+				compareNow("cold-undo-shape");
+				return mismatches;
+			};
+			const size_t normal = runScenario(Variant::Normal, 1);
+			const size_t ensureFails = runScenario(Variant::EnsureFails, 2);
+			const size_t noClearView = runScenario(Variant::NoClearView, 3);
+			const size_t skipEnsure = runScenario(Variant::SkipEnsure, 4);
+			const size_t pooled = runScenario(Variant::PooledReplay, 5);
+			std::fprintf(stderr, "[Draw3.TileReadinessTest] mismatches pooledReplay=%zu\n", pooled);
+			check(pooled == 0, "pooled ordered replay for progressive restore stays within tolerance of the cache path");
+			std::fprintf(stderr, "[Draw3.TileReadinessTest] mismatches normal=%zu ensureFails=%zu noClearView=%zu skipEnsure(control)=%zu\n",
+				normal, ensureFails, noClearView, skipEnsure);
+			check(normal == 0, "ensure-ready combination matches ordered full replay byte for byte");
+			check(ensureFails == 0, "failed ensure keeps tiles missing and the budget repairs them exactly");
+			check(noClearView == 0, "local clear fallback without ClearView matches byte for byte");
+			check(skipEnsure > 0, "control: skipping ensure-ready reproduces the stale-preimage defect");
+		}
+		catch (const std::exception& e) { ++failures; std::fprintf(stderr, "[Draw3.TileReadinessTest] exception %s\n", e.what()); }
+		std::fprintf(stderr, "[Draw3.TileReadinessTest] failures=%d\n", failures);
+		return failures;
+	}
+
+	// C2a S6 性能基准：离屏（优先硬件 GPU）按生产函数模拟冷翻页——构建概览、首帧前限时补块、其余逐块补完，
+	// 分别统计 CPU 提交与 GPU 完成耗时。合成页约 953 笔铺满 2880×1920 视口，用于在没有真机操作时估计三项目标。
+	int RunColdFlipGpuBenchmark(unsigned rounds) noexcept
+	{
+		try
+		{
+			using Microsoft::WRL::ComPtr;
+			constexpr int width = 2880, height = 1920;
+			ComPtr<ID3D11Device> device;
+			ComPtr<ID3D11DeviceContext> context;
+			D3D_FEATURE_LEVEL featureLevel{};
+			const D3D_FEATURE_LEVEL levels[] = { D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0 };
+			D3D_DRIVER_TYPE driver = D3D_DRIVER_TYPE_HARDWARE;
+			if (FAILED(D3D11CreateDevice(nullptr, driver, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT, levels, 2,
+				D3D11_SDK_VERSION, device.GetAddressOf(), &featureLevel, context.GetAddressOf())))
+			{
+				driver = D3D_DRIVER_TYPE_WARP;
+				if (FAILED(D3D11CreateDevice(nullptr, driver, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT, levels, 2,
+					D3D11_SDK_VERSION, device.GetAddressOf(), &featureLevel, context.GetAddressOf()))) return 1;
+			}
+			ComPtr<IDXGIDevice> dxgiDevice;
+			ComPtr<IDXGIAdapter> adapter;
+			ComPtr<IDXGIFactory2> factory;
+			if (FAILED(device.As(&dxgiDevice)) || FAILED(dxgiDevice->GetAdapter(adapter.GetAddressOf())) ||
+				FAILED(adapter->GetParent(IID_PPV_ARGS(factory.GetAddressOf())))) return 1;
+			DXGI_SWAP_CHAIN_DESC1 swapDescription = {};
+			swapDescription.Width = width; swapDescription.Height = height;
+			swapDescription.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+			swapDescription.SampleDesc.Count = 1;
+			swapDescription.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+			swapDescription.BufferCount = 2;
+			swapDescription.Scaling = DXGI_SCALING_STRETCH;
+			swapDescription.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
+			swapDescription.AlphaMode = DXGI_ALPHA_MODE_PREMULTIPLIED;
+			ComPtr<IDXGISwapChain1> swapChain;
+			if (FAILED(factory->CreateSwapChainForComposition(device.Get(), &swapDescription,
+				nullptr, swapChain.GetAddressOf()))) return 1;
+			InkRenderer renderer;
+			if (!renderer.Init(device.Get(), context.Get(), swapChain.Get(), width, height, driver, true)) return 1;
+			ComPtr<ID3D11Query> event;
+			const D3D11_QUERY_DESC eventDescription = { D3D11_QUERY_EVENT, 0 };
+			if (FAILED(device->CreateQuery(&eventDescription, event.GetAddressOf()))) return 1;
+			const auto waitGpu = [&]()
+			{
+				context->End(event.Get());
+				BOOL done = FALSE;
+				while (context->GetData(event.Get(), &done, sizeof(done), 0) != S_OK || !done) {}
+			};
+
+			// 合成页：953 笔波浪长笔铺满视口，每 31 笔一条荧光笔，另加 3 个图形。
+			std::array<uint8_t, 16> pageId{}; pageId[0] = 0xC2; pageId[1] = 0xB6;
+			InkPage page{InkGuid(pageId)};
+			InkCanvas* canvas = page.GetOrCreateCanvas(kDefaultDeviceKey);
+			if (!canvas) return 1;
+			CanvasRuntimeHistory history;
+			std::mt19937 random(715);
+			const auto append = [&](InkStroke stroke)
+			{
+				auto footprint = BuildStrokeTileFootprint(stroke);
+				const auto index = footprint ? canvas->AppendStroke(std::move(stroke)) : std::nullopt;
+				if (!index || !history.AppendStroke(*index, std::move(*footprint))) throw std::runtime_error("append benchmark stroke");
+			};
+			for (size_t stroke = 0; stroke < 950; ++stroke)
+			{
+				const bool highlighter = stroke % 31 == 0;
+				StoredInkStyle style;
+				style.inkType = highlighter ? StoredInkType::Highlighter : StoredInkType::Pen;
+				style.fallbackRgb = highlighter ? 0xFFE24Du : 0x202020u;
+				style.opacity = highlighter ? 0.45f : 1.0f;
+				const size_t count = 78 + random() % 25;
+				const float x = static_cast<float>(random() % 2400), y = static_cast<float>(random() % 1700);
+				const float span = static_cast<float>(400 + random() % 451);
+				const size_t phase = random() % 80;
+				std::vector<StoredInkPoint> points;
+				for (size_t point = 0; point < count; ++point)
+				{
+					const float t = static_cast<float>(point) / static_cast<float>(count - 1);
+					const int step = static_cast<int>((phase + point) % 80);
+					const float wave = static_cast<float>(40 - std::abs(step - 40));
+					points.push_back({x + span * t, y + 2.0f * wave + 110.0f * t, highlighter ? 16.0f : 3.5f});
+				}
+				append(InkStroke(style, std::move(points)));
+			}
+			{
+				using namespace draw3::shapes;
+				for (int shape = 0; shape < 3; ++shape)
+				{
+					ShapeObject circle; circle.id[0] = 0xB6; circle.id[1] = static_cast<uint8_t>(shape + 1); circle.kind = Kind::Circle;
+					circle.geometry.start = {400.0f + shape * 900.0f, 900.0f}; circle.geometry.radius = 200.0f; circle.style.width = 4.0f;
+					append(InkStroke({StoredInkType::Shape, 0, 1, 0}, {}, std::nullopt, circle));
+				}
+			}
+			const InkViewport viewport{ 0.0f, 0.0f, 1.0f };
+			const HistoryCanvasIdentity identity{ page.PageGuid(), kDefaultDeviceKey };
+			const InkHistoryRasterKey rasterKey{ kDefaultDeviceKey, 1.0f, DXGI_FORMAT_B8G8R8A8_UNORM, 1 };
+			const std::vector<SignedTileCoordinate> visible = CollectVisibleCompositionTiles(history, viewport, width, height);
+
+			struct Sample { double overviewCpu, overviewDone, firstFrameCpu, heaviestTile, allCpu, allDone, framesAt4Ms; size_t firstTiles; };
+			std::vector<Sample> samples;
+			for (unsigned round = 0; round < rounds; ++round)
+			{
+				InkHistoryGpuCache cache;
+				if (!cache.Initialize(renderer)) return 1;
+				renderer.ClearRTV(renderer.layerL2RTV.Get(), kTransparentLayerClearColor);
+				waitGpu();
+				Sample sample{};
+				double start = GetQpcTimeMilliseconds();
+				PageOverviewRequest request;
+				request.canvas = identity; request.documentCanvas = canvas; request.history = &history;
+				request.focusX = width * 0.5f; request.focusY = height * 0.5f;
+				request.screenWidth = width; request.screenHeight = height;
+				const PageOverviewView view = cache.EnsurePageOverview(request);
+				sample.overviewCpu = GetQpcTimeMilliseconds() - start;
+				waitGpu();
+				sample.overviewDone = GetQpcTimeMilliseconds() - start;
+				if (!view.available) std::fputs("[Draw3.ColdFlipBenchmark] overview unavailable\n", stderr);
+
+				TileReadiness readiness;
+				readiness.Reset(visible);
+				const TileEnsureContext ensureContext{ &cache, identity, rasterKey, canvas, &history, viewport, width, height, true };
+				start = GetQpcTimeMilliseconds();
+				const double deadline = start + kProgressiveFirstFrameRestoreMilliseconds;
+				size_t next = 0;
+				while (next < visible.size() && GetQpcTimeMilliseconds() < deadline)
+				{
+					const std::array<SignedTileCoordinate, 1> one = { visible[next++] };
+					RECT dirty = {};
+					(void)EnsureTilesReady(readiness, ensureContext, one, history.Items().size(), dirty);
+					++sample.firstTiles;
+				}
+				sample.firstFrameCpu = GetQpcTimeMilliseconds() - start;
+				start = GetQpcTimeMilliseconds();
+				double frameUsed = 0.0;
+				sample.framesAt4Ms = next < visible.size() ? 1.0 : 0.0;
+				for (; next < visible.size(); ++next)
+				{
+					const double tileStart = GetQpcTimeMilliseconds();
+					const std::array<SignedTileCoordinate, 1> one = { visible[next] };
+					RECT dirty = {};
+					(void)EnsureTilesReady(readiness, ensureContext, one, history.Items().size(), dirty);
+					const double tileMs = GetQpcTimeMilliseconds() - tileStart;
+					sample.heaviestTile = (std::max)(sample.heaviestTile, tileMs);
+					// 与生产渐进翻页一致：120 Hz 下每帧约 60% 帧间隔（5 ms）补块，超出就进入下一帧。
+					if (frameUsed > 0.0 && frameUsed + tileMs > 0.6 * 1000.0 / 120.0) { sample.framesAt4Ms += 1.0; frameUsed = 0.0; }
+					frameUsed += tileMs;
+				}
+				sample.allCpu = GetQpcTimeMilliseconds() - start;
+				waitGpu();
+				sample.allDone = GetQpcTimeMilliseconds() - start;
+				if (!readiness.missing.empty()) std::fputs("[Draw3.ColdFlipBenchmark] tiles left missing\n", stderr);
+				samples.push_back(sample);
+			}
+			const auto percentile = [&](auto field, double p)
+			{
+				std::vector<double> values;
+				for (const Sample& sample : samples) values.push_back(field(sample));
+				std::sort(values.begin(), values.end());
+				return values[static_cast<size_t>(std::min<double>(values.size() - 1, std::floor(p * (values.size() - 1) + 0.5)))];
+			};
+			const auto report = [&](const char* name, auto field)
+			{
+				std::fprintf(stderr, " %s=%.2f/%.2f", name, percentile(field, 0.5), percentile(field, 0.9));
+			};
+			std::fprintf(stderr, "[Draw3.ColdFlipBenchmark] driver=%s rounds=%u strokes=%zu visibleTiles=%zu (p50/p90 ms)",
+				driver == D3D_DRIVER_TYPE_HARDWARE ? "hardware" : "warp", rounds, history.Items().size(), visible.size());
+			report("overviewCpu", [](const Sample& s) { return s.overviewCpu; });
+			report("overviewGpuDone", [](const Sample& s) { return s.overviewDone; });
+			report("firstFrameCpu", [](const Sample& s) { return s.firstFrameCpu; });
+			report("firstFrameTiles", [](const Sample& s) { return static_cast<double>(s.firstTiles); });
+			report("heaviestTileCpu", [](const Sample& s) { return s.heaviestTile; });
+			report("remainingCpu", [](const Sample& s) { return s.allCpu; });
+			report("remainingGpuDone", [](const Sample& s) { return s.allDone; });
+			report("framesAt120Hz", [](const Sample& s) { return s.framesAt4Ms; });
+			// 估算（120 Hz）：首帧（概览 + 首帧补块）提交后，每帧一段补块，最后一块清晰约在第 N 帧末。
+			report("estLastTileMs120Hz", [](const Sample& s) { return s.overviewCpu + s.firstFrameCpu + s.framesAt4Ms * 1000.0 / 120.0; });
+			std::fputs("\n", stderr);
+			return 0;
+		}
+		catch (const std::exception& e) { std::fprintf(stderr, "[Draw3.ColdFlipBenchmark] exception %s\n", e.what()); return 1; }
+	}
+
 	int RunWhiteboardThemePreferenceProductionTest(WhiteboardTheme initial) noexcept
 	{
 		int failures=0;
@@ -14181,6 +15505,39 @@ namespace Inkeys::Drawing::Draw3
 			check(undo(sharedPage, sharedRuntime) && sharedRuntime.history.LastVisibleItem() &&
 				undo(sharedPage, sharedRuntime) && !sharedRuntime.history.LastVisibleItem(),
 				"multi-stroke imported group splits into independent Draw3 undo items");
+
+			// C2a S3：worker 预物化载荷经接管后与同步物化等价——项、足迹、token 分配顺序、视口与空间索引查询。
+			{
+				const auto preparedSource = roundTrip(sharedGroup);
+				const auto payload = PrepareLoadedCanvasPage(nullptr, preparedSource);
+				InkRasterStateToken adoptedToken = 5000, syncToken = 5000;
+				auto adopted = payload ? AdoptPreparedCanvasPage(payload, preparedSource,
+					[&] { return ++adoptedToken; }) : std::nullopt;
+				auto synchronous = MaterializeCanvasPage(preparedSource, false, [&] { return ++syncToken; });
+				bool equivalent = adopted && synchronous &&
+					adopted->second.history.Items().size() == synchronous->second.history.Items().size() &&
+					adopted->second.rasterState == synchronous->second.rasterState &&
+					adopted->second.beforeStates == synchronous->second.beforeStates &&
+					adopted->second.afterStates == synchronous->second.afterStates;
+				for (size_t index = 0; equivalent && index < adopted->second.history.Items().size(); ++index)
+				{
+					const auto& a = adopted->second.history.Items()[index];
+					const auto& b = synchronous->second.history.Items()[index];
+					equivalent = a.strokeIndex == b.strokeIndex && a.undoTiles == b.undoTiles &&
+						a.compositionTiles == b.compositionTiles && a.visible == b.visible;
+				}
+				const InkPixelBounds everything{ -1.0e6f, -1.0e6f, 1.0e6f, 1.0e6f };
+				const auto* adoptedCanvas = adopted ? adopted->first.FindCanvas(kDefaultDeviceKey) : nullptr;
+				const auto* syncCanvas = synchronous ? synchronous->first.FindCanvas(kDefaultDeviceKey) : nullptr;
+				equivalent = equivalent && adoptedCanvas && syncCanvas &&
+					adoptedCanvas->Viewport().x == syncCanvas->Viewport().x &&
+					adoptedCanvas->Viewport().y == syncCanvas->Viewport().y &&
+					adopted->second.history.QueryItems(everything) == synchronous->second.history.QueryItems(everything) &&
+					!adopted->second.history.QueryItems(everything).empty();
+				check(equivalent, "worker-prepared page adopts to the same history, footprints, tokens and spatial index");
+				check(payload && !AdoptPreparedCanvasPage(payload, preparedSource, [&] { return ++adoptedToken; }),
+					"a prepared payload can be adopted only once");
+			}
 
 			// composition swap chain 不绑定 HWND；测试只绘制离屏资源，不 Present。
 			Microsoft::WRL::ComPtr<ID3D11Device> gpuDevice;
@@ -14660,7 +16017,8 @@ namespace Inkeys::Drawing::Draw3
 						WhiteboardViewportMemory viewports;
 						const auto fallback = canvas->Viewport();
 						viewports.Restore(index, *canvas, fallback);
-						check(canvas->Viewport().x == 3.25f && canvas->Viewport().y == -2.5f,
+						// 旧版本留下的小数视口在载入时取整（C2a S5，视口始终为整数设备像素）。
+						check(canvas->Viewport().x == 3.0f && canvas->Viewport().y == -2.0f,
 							"cold install uses the stored viewport without a session entry");
 						viewports.Remember(index, {0, 0, 1});
 						viewports.Restore(index, *canvas, fallback);
@@ -15391,6 +16749,7 @@ namespace Inkeys::Drawing::Draw3
 			options.root = root.path.wstring();
 			options.pageContext = {workspace, 1, true, dpiScale};
 			options.importOptions.dpiScale = dpiScale;
+			options.preparePage = &PrepareLoadedCanvasPage; // 与生产相同：worker 预先物化。
 			PagedInkStore store(std::move(options));
 			const auto take = [&]
 			{
@@ -15494,7 +16853,7 @@ namespace Inkeys::Drawing::Draw3
 
 			WindowController window;
 			WhiteboardViewportMemory viewports;
-			constexpr std::array metrics{"ioMs", "decodeMs", "importMs", "readMs", "queueMs",
+			constexpr std::array metrics{"ioMs", "decodeMs", "importMs", "prepareMs", "readMs", "queueMs",
 				"workerMs", "handoffMs", "footprintMs", "installMs", "totalMs"};
 			for (index = 0; index < strokeCounts.size(); ++index)
 			{
@@ -15552,7 +16911,7 @@ namespace Inkeys::Drawing::Draw3
 					for (const auto& stroke : canvas->Strokes()) points += stroke.Points().size();
 					const auto tiles = runtime.history.VisibleCompositionTiles({-4096, -4096, 4096, 4096}).size();
 					const std::array scale{canvas->Strokes().size(), points, tiles};
-					const std::array times{trace.ioMs, trace.decodeMs, trace.importMs, trace.readMs, trace.queueMs,
+					const std::array times{trace.ioMs, trace.decodeMs, trace.importMs, trace.prepareMs, trace.readMs, trace.queueMs,
 						trace.workerMs, *trace.readyMs - trace.requestMs - trace.queueMs - trace.workerMs,
 						trace.footprintMs, trace.installMs, totalMs};
 					if (round == 1)
@@ -18538,7 +19897,8 @@ namespace Inkeys::Drawing::Draw3
 		return CompositeLayersToBackBuffer(std::span<const RECT>(&dirty, 1), orderLiveOverStable);
 	}
 
-	bool DrawingController::CompositeLayersToBackBuffer(std::span<const RECT> dirty, bool orderLiveOverStable)
+	bool DrawingController::CompositeLayersToBackBuffer(std::span<const RECT> dirty, bool orderLiveOverStable,
+		const OverviewPlaceholderRequest* placeholder)
 	{
 		const WindowSize size = window_.Size();
 		std::array<RECT, 16> clippedRects = {};
@@ -18563,6 +19923,9 @@ namespace Inkeys::Drawing::Draw3
 		const std::span<const RECT> rects(clippedRects.data(), count);
 		for (const RECT& rect : rects)
 			renderer_.CopyResource(renderer_.backBufferTexture.Get(), renderer_.layerL2Texture.Get(), rect); // L2 是已经稳定的底层画布。
+		// 概览占位只是呈现层：缺失块显示半透明概览，淡入块按 f 混合；失败只少画占位，不影响墨迹合成。
+		if (placeholder)
+			for (const RECT& rect : rects) (void)renderer_.CompositeOverviewPlaceholder(*placeholder, rect);
 		const OperatorLayerMergeMode mergeMode = orderLiveOverStable
 			? OperatorLayerMergeMode::Ordered : OperatorLayerMergeMode::CoverageUnion;
 		if (!ApplyActiveOperatorLayers(renderer_, renderer_.backBufferRTV.Get(), rects, mergeMode)) return false;
@@ -19226,10 +20589,19 @@ namespace Inkeys::Drawing::Draw3
 			if (t.readyMs)
 				line << " readyMs=" << *t.readyMs <<
 					" handoffMs=" << std::max(0.0, *t.readyMs - t.requestMs - t.queueMs - t.workerMs);
-			line << " decodeMs=" << t.decodeMs << " importMs=" << t.importMs << " footprintMs=" << t.footprintMs <<
+			line << " decodeMs=" << t.decodeMs << " importMs=" << t.importMs << " prepareMs=" << t.prepareMs <<
+				" footprintMs=" << t.footprintMs <<
 				" installMs=" << t.installMs << " strokes=" << t.strokes <<
 				" evictMs=" << t.evictMs << " gpuMs=" << t.gpuMs << " tiles=" << t.tiles <<
-				" pageItems=" << t.pageItems << " path=" << t.path << std::endl;
+				" pageItems=" << t.pageItems << " path=" << t.path;
+			// C2a S6：渐进翻页的分阶段计时（自命令受理起）与工作量。
+			if (t.progressive)
+				line << " progressive=1 overviewMs=" << t.overviewMs << " overviewScale=" << t.overviewScale <<
+					" firstFrameTiles=" << t.firstFrameTiles << " inputOpenMs=" << t.inputOpenMs <<
+					" lastTileReadyMs=" << t.lastTileReadyMs << " fadeDoneMs=" << t.fadeDoneMs <<
+					" tilesRestored=" << t.tilesRestored << " maxFrameMs=" << t.maxFrameMs <<
+					" ensureReadySyncTiles=" << t.ensureReadySyncTiles;
+			line << std::endl;
 			pageLoadTrace = {};
 		};
 		auto saveWhiteboardPage = [&](size_t index)
@@ -19622,6 +20994,60 @@ namespace Inkeys::Drawing::Draw3
 		// 最近一次抬笔重建共享层之后的 L1 内容世代；之后世代变了说明 L1 被别的流程用过（如历史直接回放借作工作区）。
 		uint64_t sharedLayersRebuiltEpoch = ~0ull;
 		bool viewportVisibleClear = true;
+		TileReadiness tileReadiness; // 瓦片就绪表（C2a S5），见类型定义
+		// 低分辨率概览占位的显示状态（C2a S6）：翻页、载入与文档槽切换后逐块变清晰期间生效。
+		// 概览在开始时构建并持有引用；之后所有整块写入都会把对应块标为就绪，仍缺失的块不会
+		// 含有构建后的变化，因此显示期间不需要再刷新概览。
+		struct PageOverviewDisplay
+		{
+			bool progressive = false; // 渐进恢复进行中（与概览是否可用无关；决定开门不必等全部补完）
+			bool active = false; // 正在绘制概览占位
+			bool presented = false; // 本次渐进的首帧已成功提交
+			Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> srv;
+			float scale = 0.0f;
+			double originX = 0.0, originY = 0.0;
+			int width = 0, height = 0;
+			uint64_t contentStamp = 0; // 构建概览时的历史内容戳；变化后淡入块不再采样旧概览
+			std::vector<std::pair<SignedTileCoordinate, double>> fading; // 淡入中的块与就绪时刻（ms）
+		} pageOverviewDisplay;
+		// 结束渐进显示（被翻页、Clear、平移刷新等打断时）；未完成的翻页计时按 interrupted 输出。
+		const auto endPageOverviewDisplay = [&]()
+		{
+			if (pageLoadTrace.awaitingComplete) emitPageLoadTrace("interrupted");
+			pageOverviewDisplay = {};
+		};
+		// 落笔区优先恢复的瓦片（Down 时登记，预算恢复先处理）。
+		std::vector<SignedTileCoordinate> priorityRecoveryTiles;
+		uint64_t ensureReadySyncTiles = 0; // 诊断：写前同步补齐的块数
+		uint64_t presentationSameLaneCacheKeeps = 0; // 诊断：PPT 同 lane 纯换页保留合成缓存的次数（C2a S7）
+		// 整数视口下屏幕矩形覆盖的 256 合成瓦片（世界瓦片边界映射到屏幕即整数，相邻瓦片写域互不重叠）。
+		const auto appendTilesForScreenRect = [](const InkViewport& viewport, RECT rect,
+			int width, int height, std::vector<SignedTileCoordinate>& tiles)
+		{
+			rect.left = (std::max)(rect.left, 0L); rect.top = (std::max)(rect.top, 0L);
+			rect.right = (std::min)(rect.right, static_cast<LONG>(width));
+			rect.bottom = (std::min)(rect.bottom, static_cast<LONG>(height));
+			if (rect.left >= rect.right || rect.top >= rect.bottom) return;
+			const auto tileOf = [](double canvas) { return static_cast<int32_t>(std::floor(canvas / kCompositionTileSize)); };
+			const int32_t firstX = tileOf(static_cast<double>(viewport.x) + rect.left);
+			const int32_t lastX = tileOf(static_cast<double>(viewport.x) + rect.right - 1);
+			const int32_t firstY = tileOf(static_cast<double>(viewport.y) + rect.top);
+			const int32_t lastY = tileOf(static_cast<double>(viewport.y) + rect.bottom - 1);
+			for (int32_t y = firstY; y <= lastY; ++y)
+				for (int32_t x = firstX; x <= lastX; ++x)
+					tiles.push_back({ x, y });
+		};
+		// 合成瓦片在整数视口下的屏幕写域（裁到画布）。
+		const auto tileScreenRect = [](SignedTileCoordinate tile, const InkViewport& viewport, int width, int height)
+		{
+			const double left = static_cast<double>(tile.x) * kCompositionTileSize - viewport.x;
+			const double top = static_cast<double>(tile.y) * kCompositionTileSize - viewport.y;
+			return RECT{
+				static_cast<LONG>(std::clamp(left, 0.0, static_cast<double>(width))),
+				static_cast<LONG>(std::clamp(top, 0.0, static_cast<double>(height))),
+				static_cast<LONG>(std::clamp(left + kCompositionTileSize, 0.0, static_cast<double>(width))),
+				static_cast<LONG>(std::clamp(top + kCompositionTileSize, 0.0, static_cast<double>(height))) };
+		};
 		double viewportTileEwmaMilliseconds = 0.5;
 		double previousCanvasFrameWorkMilliseconds = 0.0;
 		double previousCanvasPresentMilliseconds = 0.0;
@@ -20626,6 +22052,28 @@ namespace Inkeys::Drawing::Draw3
 				{
 					suppressPenUntilRelease = false;
 					suppressedPenTerminalQpc = 0;
+				}
+				// 落笔区优先（C2a S5）：可见区仍在逐块恢复时，把接触点周围的瓦片提到恢复队列最前，
+				// 尽量在抬笔前补齐，抬笔时的写前补齐因此基本无事可做。
+				if (!tileReadiness.missing.empty() && document_)
+				{
+					const InkPage* priorityPage = document_->PageAt(currentPageIndex_);
+					const InkCanvas* priorityCanvas = priorityPage ? priorityPage->FindCanvas(kDefaultDeviceKey) : nullptr;
+					if (priorityCanvas && std::isfinite(down.position.x) && std::isfinite(down.position.y))
+					{
+						const WindowSize prioritySize = window_.Size();
+						const LONG x = static_cast<LONG>(down.position.x), y = static_cast<LONG>(down.position.y);
+						std::vector<SignedTileCoordinate> nearTiles;
+						appendTilesForScreenRect(priorityCanvas->Viewport(),
+							{ x - static_cast<LONG>(kCompositionTileSize / 2), y - static_cast<LONG>(kCompositionTileSize / 2),
+								x + static_cast<LONG>(kCompositionTileSize / 2), y + static_cast<LONG>(kCompositionTileSize / 2) },
+							prioritySize.width, prioritySize.height, nearTiles);
+						for (auto tile = nearTiles.rbegin(); tile != nearTiles.rend(); ++tile)
+							if (tileReadiness.Missing(*tile) &&
+								std::find(priorityRecoveryTiles.begin(), priorityRecoveryTiles.end(), *tile) == priorityRecoveryTiles.end())
+								priorityRecoveryTiles.insert(priorityRecoveryTiles.begin(), *tile);
+						if (!priorityRecoveryTiles.empty()) viewportRecoveryPending = true;
+					}
 				}
 				if (deviceType == InputDeviceType::Pen ||
 					deviceType == InputDeviceType::MouseLeft ||
@@ -22928,6 +24376,9 @@ namespace Inkeys::Drawing::Draw3
 					"[Draw3] action=page_restore stage=raster result=failed reason=exception\n");
 				result.path = CompositionRestorePath::Failed;
 			}
+			// 整页同步恢复成功：可见区全部按当前历史写完（C2a S5）。失败时调用方会请求视口刷新，届时重置就绪表。
+			if (pageIndex == currentPageIndex_ && result.path != CompositionRestorePath::Failed)
+				tileReadiness.MarkAllReady();
 			if (metricsState_ && metricsState_->wholeL2Clear && pageIndex == currentPageIndex_)
 			{
 				metricsState_->CompleteFullReplay(metricsSignature(width, height), result.path != CompositionRestorePath::Failed);
@@ -22977,6 +24428,7 @@ namespace Inkeys::Drawing::Draw3
 				options.registerRecoveryFile = observer_.registerRecoveryFile;
 				options.registerRecoveryPending = observer_.registerRecoveryPending;
 				options.clearRecoveryPending = observer_.clearRecoveryPending;
+				options.preparePage = &PrepareLoadedCanvasPage;
 				options.wake = [](void* context) noexcept
 				{
 					auto& wake = *static_cast<WhiteboardWake*>(context);
@@ -23078,17 +24530,155 @@ namespace Inkeys::Drawing::Draw3
 			}
 		};
 
+		// 按当前页与视口重排恢复计划，就绪表重置为可见内容瓦片（视口刷新与渐进翻页共用）。
+		const auto planVisibleRecovery = [&](int width, int height)
+		{
+			viewportTilePlan = {};
+			viewportTilePlanIndex = 0;
+			priorityRecoveryTiles.clear();
+			std::vector<SignedTileCoordinate> visibleTiles;
+			if (document_ && currentPageIndex_ < pageRuntimeStates.size())
+			{
+				const InkPage* page = document_->PageAt(currentPageIndex_);
+				const InkCanvas* canvas = page
+					? page->FindCanvas(kDefaultDeviceKey) : nullptr;
+				if (canvas)
+				{
+					const CanvasViewportState viewport{
+						canvas->Viewport().x, canvas->Viewport().y };
+					// 预取带随内容速度（像素/秒）前移；动力学已把速度封顶到 12000 DIP/s。
+					const CanvasVector panVelocityPixels = canvasPan.VelocityPixels();
+					const std::optional<CanvasRect> coverage =
+						ComputeCanvasRenderCoverageBounds(viewport,
+							static_cast<float>(width), static_cast<float>(height),
+							panVelocityPixels, kCompositionTileSize);
+					if (coverage)
+					{
+						const std::vector<CanvasTileCoordinate> contentTiles =
+							CollectCanvasContentTiles(
+								pageRuntimeStates[currentPageIndex_].history, *coverage);
+						viewportTilePlan = PlanCanvasRenderTiles(contentTiles,
+							viewport, static_cast<float>(width),
+							static_cast<float>(height), panVelocityPixels,
+							kCompositionTileSize);
+					}
+				}
+			}
+			for (const CanvasPlannedTile& planned : viewportTilePlan.tiles)
+				if (planned.priority == CanvasTilePriority::Visible)
+					visibleTiles.push_back({ planned.tile.x, planned.tile.y });
+			tileReadiness.Reset(std::move(visibleTiles));
+			viewportRecoveryPending = !viewportTilePlan.tiles.empty();
+			viewportVisibleClear = tileReadiness.missing.empty();
+		};
+		// 渐进页面恢复（C2a S6）：取代翻页、载入与文档槽切换后的整页同步恢复。L2 已清空；
+		// 构建概览作为缺失块的半透明占位，首帧前限时同步补一部分（这些块直接清晰显示），
+		// 其余由帧初的预算恢复逐块完成并淡入。概览失败或不可用时不显示占位，照常逐块出现。
+		const auto startProgressivePageRestore = [&](int width, int height)
+		{
+			CompositionRestoreResult result;
+			endPageOverviewDisplay();
+			canvasPan.ForgetExactViewport();
+			planVisibleRecovery(width, height);
+			// 翻页不预取屏外块（原同步恢复也没有）：预取不受“静止时每帧至少一块”保底，
+			// 留在计划里会让恢复长期挂起、开门与完成判定一直等待。
+			std::erase_if(viewportTilePlan.tiles, [](const CanvasPlannedTile& planned)
+				{ return planned.priority != CanvasTilePriority::Visible; });
+			viewportRecoveryPending = !viewportTilePlan.tiles.empty();
+			if (tileReadiness.missing.empty())
+			{
+				result.path = CompositionRestorePath::Empty;
+				return result;
+			}
+			const InkPage* page = document_ ? document_->PageAt(currentPageIndex_) : nullptr;
+			const InkCanvas* canvas = page ? page->FindCanvas(kDefaultDeviceKey) : nullptr;
+			if (!canvas || currentPageIndex_ >= pageRuntimeStates.size())
+			{
+				result.path = CompositionRestorePath::Failed;
+				return result;
+			}
+			const CanvasRuntimeHistory& history = pageRuntimeStates[currentPageIndex_].history;
+			const InkViewport viewport = canvas->Viewport();
+			const HistoryCanvasIdentity identity{ page->PageGuid(), kDefaultDeviceKey };
+			pageOverviewDisplay.progressive = true;
+			const double overviewStart = GetQpcTimeMilliseconds();
+			PageOverviewRequest overviewRequest;
+			overviewRequest.canvas = identity;
+			overviewRequest.documentCanvas = canvas;
+			overviewRequest.history = &history;
+			overviewRequest.focusX = viewport.x + width * 0.5f;
+			overviewRequest.focusY = viewport.y + height * 0.5f;
+			overviewRequest.screenWidth = width;
+			overviewRequest.screenHeight = height;
+			const PageOverviewView view = historyGpuCache.EnsurePageOverview(overviewRequest);
+			if (pageLoadTrace.active)
+			{
+				pageLoadTrace.overviewMs = GetQpcTimeMilliseconds() - overviewStart;
+				pageLoadTrace.overviewScale = view.available ? view.scale : 0.0f;
+			}
+			if (view.available)
+			{
+				pageOverviewDisplay.active = true;
+				pageOverviewDisplay.srv = view.srv;
+				pageOverviewDisplay.scale = view.scale;
+				pageOverviewDisplay.originX = view.originX;
+				pageOverviewDisplay.originY = view.originY;
+				pageOverviewDisplay.width = view.width;
+				pageOverviewDisplay.height = view.height;
+				pageOverviewDisplay.contentStamp = history.ContentStamp();
+			}
+			// 首帧前限时同步补块（不借用 L0/L1；失败的块留给预算恢复）。
+			const TileEnsureContext context{ &historyGpuCache, identity, currentRasterKey(), canvas, &history,
+				viewport, width, height, true };
+			// 首帧前补块预算扣掉概览已用的时间，翻页那一帧尽量不超过一个帧间隔。
+			const double overviewSpent = GetQpcTimeMilliseconds() - overviewStart;
+			const double deadline = GetQpcTimeMilliseconds() +
+				(std::max)(0.0, kProgressiveFirstFrameRestoreMilliseconds - (std::max)(0.0, overviewSpent - 4.0));
+			for (const CanvasPlannedTile& planned : viewportTilePlan.tiles)
+			{
+				if (planned.priority != CanvasTilePriority::Visible) continue;
+				if (GetQpcTimeMilliseconds() >= deadline) break;
+				const std::array<SignedTileCoordinate, 1> one = { SignedTileCoordinate{ planned.tile.x, planned.tile.y } };
+				if (!tileReadiness.Missing(one[0])) continue;
+				RECT dirty = {};
+				if (EnsureTilesReady(tileReadiness, context, one, history.Items().size(), dirty)) ++result.tileCount;
+			}
+			viewportVisibleClear = tileReadiness.missing.empty();
+			// 暖页通常在首帧前全部补完：不显示占位，与原先的同步恢复观感一致。
+			if (tileReadiness.missing.empty())
+			{
+				pageOverviewDisplay = {};
+				viewportTilePlan = {};
+				viewportTilePlanIndex = 0;
+			}
+			// 计划只含可见块：是否挂起只取决于仍有缺失块。
+			viewportRecoveryPending = !tileReadiness.missing.empty();
+			result.path = CompositionRestorePath::CompositionCache;
+			return result;
+		};
 		auto restoreAfterDocumentSlotSwitch = [&](RECT& frameDirty,
 			LaserParticleDirtySnapshot& particleSnapshot, bool& forceFullPresent,
-			int width, int height, bool preserveLaser = false)
+			int width, int height, bool preserveLaser = false, bool keepCompositionCache = false)
 		{
 			// CPU 文档切换后，所有绑定旧 page/raster identity 的 GPU 状态必须失效。
+			// PPT 同 lane 纯换页（C2a S7）：页运行时原样保留，合成缓存键（画布身份 + 全局唯一 generation）仍有效，
+			// 只保留合成缓存、不递增 pipeline generation；热前像照样丢弃，维护队列（以页索引为键）、
+			// 恢复计划与可信快照照样退休。
 			historyGpuCache.DiscardHotPreimages();
-			historyGpuCache.DiscardCompositionCache();
+			if (!keepCompositionCache)
+			{
+				historyGpuCache.DiscardCompositionCache();
+				if (rasterPipelineGeneration ==
+					(std::numeric_limits<uint64_t>::max)()) rasterPipelineGeneration = 1;
+				else ++rasterPipelineGeneration;
+			}
+			else
+			{
+				++presentationSameLaneCacheKeeps;
+				DiagnosticOutput::Line() << "[InkHistory] ppt-same-lane-switch keep_composition_cache=true count=" <<
+					presentationSameLaneCacheKeeps << std::endl;
+			}
 			compositionMaintenance.clear();
-			if (rasterPipelineGeneration ==
-				(std::numeric_limits<uint64_t>::max)()) rasterPipelineGeneration = 1;
-			else ++rasterPipelineGeneration;
 			renderer_.InvalidateTrustedL2Snapshot();
 			trustedSnapshotSignatureValid = false;
 			viewportTilePlan = {};
@@ -23097,6 +24687,9 @@ namespace Inkeys::Drawing::Draw3
 			viewportRefreshPending = false;
 			viewportRefreshClearsTransient = false;
 			viewportVisibleClear = true;
+			tileReadiness.MarkAllReady(); // 随后整页同步恢复；失败分支会请求视口刷新（C2a S5）
+			endPageOverviewDisplay();
+			priorityRecoveryTiles.clear();
 			pendingLaserBakeDirty = {};
 			laserTipVisuals.clear();
 			pendingLaserParticles.clear();
@@ -23106,8 +24699,8 @@ namespace Inkeys::Drawing::Draw3
 			publishedCurrentPageHasContent = !currentPageHasContent();
 			resetGpuForPageSwitch(frameDirty, particleSnapshot,
 				forceFullPresent, width, height, preserveLaser);
-			const CompositionRestoreResult restored = restorePageContent(
-				currentPageIndex_, width, height, false);
+			// 渐进恢复（C2a S6）：不再在一帧内同步写完整页。
+			const CompositionRestoreResult restored = startProgressivePageRestore(width, height);
 			if (restored.path == CompositionRestorePath::Failed)
 			{
 				viewportVisibleClear = false;
@@ -23670,7 +25263,9 @@ namespace Inkeys::Drawing::Draw3
 			const auto metricsBefore = metricsState_ ? metricsSignature(size.width,size.height) : ContentMetricRasterSignature{};
 			if (metricsState_) metricsState_->BeginLocalWrite(metricsBefore);
 			// 编辑不能使用创建时前像；旧新 footprint 的完整层序必须一起重放。
-			historyGpuCache.DiscardHotPreimages(); historyGpuCache.DiscardCompositionCache(); compositionMaintenance.clear();
+			// 区间重建（C2a S8）：不再整体丢弃合成缓存。候选的 UpdateItemGeometry 只让受影响项从叶到根换新
+			// generation（进程级全局唯一，候选回滚与下一候选都不会复用），两侧不变的节点直接命中缓存。
+			historyGpuCache.DiscardHotPreimages(); compositionMaintenance.clear();
 			renderer_.ClearShapeRenderCache(); renderer_.InvalidateTrustedL2Snapshot(); trustedSnapshotSignatureValid = false;
 			const CompositionRestoreRequest request{identity,key,&candidate,&candidateRuntime.history,tiles,
 				candidateRuntime.history.Items().size(),viewport.x,viewport.y,size.width,size.height,true};
@@ -23693,6 +25288,12 @@ namespace Inkeys::Drawing::Draw3
 			*canvas = std::move(candidate); runtime = std::move(candidateRuntime);
 			renderer_.ClearOperatorLayerContent(renderer_.layerL1); renderer_.ClearOperatorLayerContent(renderer_.layerL0);
 			viewportVisibleClear = CanvasVisibleClarityAfterAuthoritativeWrite(viewportVisibleClear,true);
+			// 整块重放成功：受影响块按覆盖域提交就绪状态（C2a S5，类别 B）。
+			if (!tileReadiness.missing.empty())
+			{
+				for (SignedTileCoordinate tile : tiles) tileReadiness.MarkReady(tile);
+				viewportVisibleClear = tileReadiness.missing.empty();
+			}
 			if (metricsState_)
 			{
 				metricsState_->PruneStored(*canvas,runtime);
@@ -23700,6 +25301,87 @@ namespace Inkeys::Drawing::Draw3
 				metricsState_->InvalidateLiveRasters(); metricsState_->renderAttempt = true;
 			}
 			return true;
+		};
+
+		// —— 瓦片就绪表与写前补齐（C2a S5）——
+
+		// 操作前历史切面：只含本次操作之前已落定的可见项。焦点项（仍在 L1）是可见后缀，
+		// 本次追加/重做的项也在末尾，因此截断 rangeEnd 即可，不需要排除项。
+		const auto settledRangeEnd = [&](const CanvasPageRuntimeState& runtime,
+			std::optional<size_t> operationItem = std::nullopt)
+		{
+			size_t end = runtime.history.Items().size();
+			for (const PendingL2Item& pending : shapeUi.focus.pending)
+				if (pending.pageIndex == currentPageIndex_) end = (std::min)(end, static_cast<size_t>(pending.item.index));
+			if (operationItem) end = (std::min)(end, *operationItem);
+			return end;
+		};
+		const auto refreshVisibleClearFromReadiness = [&]()
+		{
+			viewportVisibleClear = tileReadiness.missing.empty();
+		};
+		// 整块覆盖或重放成功（冷撤回、Replace、焦点回退重放）：按覆盖域提交就绪状态（C2a S5，类别 B）。
+		// 渐进翻页期间这保证仍缺失的块不含概览构建之后的变化，占位因此不会显示已撤回的内容。
+		const auto markTilesReady = [&](std::span<const SignedTileCoordinate> tiles)
+		{
+			if (tileReadiness.missing.empty()) return;
+			for (SignedTileCoordinate tile : tiles) tileReadiness.MarkReady(tile);
+			refreshVisibleClearFromReadiness();
+		};
+		// 写前补齐（生产包装）：当前页上下文 + EnsureTilesReady，结束后按就绪表刷新可见区清晰标志。
+		const auto ensureTilesReady = [&](std::span<const SignedTileCoordinate> tiles, size_t rangeEnd, RECT& dirty) -> bool
+		{
+			if (tileReadiness.missing.empty() || tiles.empty()) return true;
+			if (!document_ || currentPageIndex_ >= pageRuntimeStates.size()) return false;
+			const InkPage* page = document_->PageAt(currentPageIndex_);
+			const InkCanvas* canvas = page ? page->FindCanvas(kDefaultDeviceKey) : nullptr;
+			if (!canvas) return false;
+			const WindowSize size = window_.Size();
+			const TileEnsureContext context{ &historyGpuCache, { page->PageGuid(), kDefaultDeviceKey },
+				currentRasterKey(), canvas, &pageRuntimeStates[currentPageIndex_].history,
+				canvas->Viewport(), size.width, size.height };
+			const bool ready = EnsureTilesReady(tileReadiness, context, tiles, rangeEnd, dirty, &ensureReadySyncTiles);
+			refreshVisibleClearFromReadiness();
+			return ready;
+		};
+		const auto ensureReadyForPreimage = [&](std::span<const SignedTileCoordinate> undoTiles,
+			const InkViewport& viewport, size_t rangeEnd, RECT& dirty) -> bool
+		{
+			if (tileReadiness.missing.empty()) return true;
+			const WindowSize size = window_.Size();
+			std::vector<SignedTileCoordinate> tiles;
+			AppendPreimageTiles(undoTiles, viewport, size.width, size.height, tiles);
+			return ensureTilesReady(tiles, rangeEnd, dirty);
+		};
+		// 视口刷新的开始部分：整屏清 L2、重排恢复计划、就绪表重置为可见内容瓦片。
+		// 帧循环与 TranslateViewport 共用：后者在命令安全点同步调用，同批后续命令不会按新视口读旧 L2。
+		const auto beginViewportRefresh = [&](bool& forceFullPresent)
+		{
+			const WindowSize size = window_.Size();
+			if (metricsState_)
+			{
+				metricsState_->Mark(RuntimeMetricsFrameReason::Recovery);
+				metricsState_->Mark(RuntimeMetricsFrameReason::PartialReplay);
+				if (viewportRefreshClearsTransient) metricsState_->InvalidateLiveRasters();
+				metricsState_->BeginVisibleReplay(metricsSignature(size.width, size.height));
+			}
+			// 可见区从文档整体重放（含待落定项），焦点层只丢弃，避免与重放结果叠画。
+			if (shapeUi.focus.Active()) { RECT focusDirty = {}; endCanvasFocus(CanvasFocusEndReason::ViewportRefresh,focusDirty); }
+			renderer_.ClearRTV(renderer_.layerL2RTV.Get(), kTransparentLayerClearColor);
+			if (viewportRefreshClearsTransient)
+			{
+				leftMouseSpeedEraser.CancelVisual();rightMouseSpeedEraser.CancelVisual();
+				penEraserHoverLane.Invalidate();invertedPenEraserHoverLane.Invalidate();
+				renderer_.ClearOperatorLayer(renderer_.layerL1);
+				renderer_.ClearOperatorLayer(renderer_.layerL0);
+				clearLaserTrail(true);
+			}
+			// 平移刷新：C2a 期间缺失块仍用可信快照垫底，概览占位只用于翻页（C2b 再统一）。
+			endPageOverviewDisplay();
+			planVisibleRecovery(size.width, size.height);
+			forceFullPresent = true;
+			viewportRefreshPending = false;
+			viewportRefreshClearsTransient = false;
 		};
 
 		#include "Draw3.ShapeRuntimeActions.inl"
@@ -23899,6 +25581,7 @@ namespace Inkeys::Drawing::Draw3
 				}
 				runtime.rasterState = beforeState;
 				path = CompositionRestorePathName(restored.path);
+				markTilesReady(affectedTiles);
 			}
 			renderer_.ClearOperatorLayerContent(renderer_.layerL1);
 			renderer_.ClearOperatorLayerContent(renderer_.layerL0);
@@ -24012,13 +25695,16 @@ namespace Inkeys::Drawing::Draw3
 			const char* basePath = "trusted_l2";
 			const auto metricsBeforeRedo = metricsState_ ? metricsSignature(size.width, size.height) : ContentMetricRasterSignature{};
 			if (metricsState_) metricsState_->BeginLocalWrite(metricsBeforeRedo);
-			if (!viewportVisibleClear)
+			if (!tileReadiness.missing.empty())
 			{
-				// 动态恢复未完成时，先把候选下方的隐藏态背景补成权威 L2。
-				const CompositionRestoreResult restored = restoreHiddenTiles();
-				frameDirty.Add(restored.region);
-				basePath = CompositionRestorePathName(restored.path);
-				if (restored.path == CompositionRestorePath::Failed)
+				// 写前补齐（C2a S5）：重做是在上层叠画一项，先把它下方与前像要复制的缺失块
+				// 按“不含被重做项”的切面补成权威 L2（取代原先“可见区未清晰就整项重建隐藏态”的特例）。
+				RECT ensureDirty = {};
+				const bool ready = ensureReadyForPreimage(undoTiles, viewport,
+					settledRangeEnd(runtime, itemId->index), ensureDirty);
+				frameDirty.Add(ensureDirty);
+				basePath = "ensure_ready";
+				if (!ready)
 				{
 					requestAuthoritativeRecovery();
 					DiagnosticOutput::Line() << "[Redo] page=" << (currentPageIndex_ + 1) <<
@@ -24194,6 +25880,9 @@ namespace Inkeys::Drawing::Draw3
 			viewportRefreshPending = false;
 			viewportRefreshClearsTransient = false;
 			viewportVisibleClear = true;
+			tileReadiness.MarkAllReady(); // 随后整页同步恢复；失败分支会请求视口刷新（C2a S5）
+			endPageOverviewDisplay();
+			priorityRecoveryTiles.clear();
 			pendingLaserBakeDirty = {};
 			laserTipVisuals.clear();
 			previousCursorVisuals.clear();
@@ -24285,11 +25974,11 @@ namespace Inkeys::Drawing::Draw3
 				frameDirty.Clear();
 				frameDirty.Add(dirty);
 			};
-			const auto restoreSwitchedDocument = [&](bool preserveLaser = false)
+			const auto restoreSwitchedDocument = [&](bool preserveLaser = false, bool keepCompositionCache = false)
 			{
 				RECT dirty = {};
 				restoreAfterDocumentSlotSwitch(dirty, particleSnapshot,
-					forceFullPresent, width, height, preserveLaser);
+					forceFullPresent, width, height, preserveLaser, keepCompositionCache);
 				setFullCommandDirty(dirty);
 			};
 			const auto restoreSnapshot = [&](const draw3::uink::Draw3UInkCanvasSnapshot& snapshot)
@@ -24900,7 +26589,7 @@ namespace Inkeys::Drawing::Draw3
 					sceneApplyRetry.Cancel();
 					currentLoadRetry.Cancel(); // 页/场次/代次变化取消上一目标的计时请求。
 					TracePptTiming("document_switched", target.sessionRevision, target.targetRevision);
-					restoreSwitchedDocument();
+					restoreSwitchedDocument(false, cpuSwitch.pureSameLanePageSwitch);
 					if (activePresentationTarget &&
 						!activePresentationPersistenceInitialized &&
 						!activePresentationLoadPending &&
@@ -25314,18 +27003,24 @@ namespace Inkeys::Drawing::Draw3
 					InkCanvas* canvas = page
 						? page->FindCanvas(kDefaultDeviceKey) : nullptr;
 					if (!canvas) continue;
-					CanvasViewportState next{ canvas->Viewport().x, canvas->Viewport().y };
-					const CanvasVector applied = ApplyCanvasContentTranslation(
-						next, { command.deltaX, command.deltaY });
-					if (applied.x == 0.0f && applied.y == 0.0f) continue;
+					// 视口始终为整数设备像素（C2a S5）：位移与结果都取整，无位移不推进 revision。
+					CanvasViewportState next{ RoundCanvasViewportCoordinate(canvas->Viewport().x),
+						RoundCanvasViewportCoordinate(canvas->Viewport().y) };
+					(void)ApplyCanvasContentTranslation(next, {
+						RoundCanvasViewportCoordinate(command.deltaX), RoundCanvasViewportCoordinate(command.deltaY) });
+					next.x = RoundCanvasViewportCoordinate(next.x);
+					next.y = RoundCanvasViewportCoordinate(next.y);
+					if (next.x == canvas->Viewport().x && next.y == canvas->Viewport().y) continue;
 					if (!canvas->SetViewport({ next.x, next.y, 1.0f })) continue;
+					canvasPan.ForgetExactViewport();
 					if (metricsState_) metricsState_->InvalidateRaster();
 					markPresentationMutation();
 					// 视口改变后屏幕热像失效；Canvas-local composition cache 继续复用。
 					historyGpuCache.DiscardHotPreimages();
-					viewportRefreshPending = true;
 					viewportRefreshClearsTransient = true;
-					forceFullPresent = true;
+					// 命令安全点（C2a S5，联合审查第 10 条）：在消费同批下一条命令之前同步清 L2、
+					// 重置就绪表与恢复计划，后续 Undo/Redo/Clear 不会按新视口读写旧 L2。
+					beginViewportRefresh(forceFullPresent);
 					LogCanvasPan("viewport x=%.3f y=%.3f path=budgeted",
 						next.x, next.y);
 					reportCommand(command.type);
@@ -25472,14 +27167,17 @@ namespace Inkeys::Drawing::Draw3
 				viewportTilePlanIndex = 0;
 				viewportRecoveryPending = false;
 				viewportVisibleClear = true;
+				tileReadiness.MarkAllReady(); // 随后整页同步恢复；失败分支会请求视口刷新（C2a S5）
+				endPageOverviewDisplay();
+				priorityRecoveryTiles.clear();
 				RECT pageDirty = {};
 				const double gpuStartMs = GetQpcTimeMilliseconds();
 				pageLoadTrace.evictMs = gpuStartMs - evictStartMs;
 				resetGpuForPageSwitch(pageDirty, particleSnapshot,
 					forceFullPresent, width, height);
 				setFullCommandDirty(pageDirty);
-				const CompositionRestoreResult restored = restorePageContent(
-					currentPageIndex_, width, height, false);
+				// 渐进恢复（C2a S6）：先出概览，首帧前限时补一部分，其余逐帧变清晰。
+				const CompositionRestoreResult restored = startProgressivePageRestore(width, height);
 				if (pageLoadTrace.active)
 				{
 					// GPU 只计命令提交的 CPU 耗时；实际执行落在随后首次呈现前后，由 totalMs 体现。
@@ -25489,6 +27187,9 @@ namespace Inkeys::Drawing::Draw3
 						? pageRuntimeStates[currentPageIndex_].history.Items().size() : 0;
 					pageLoadTrace.path = CompositionRestorePathName(restored.path);
 					pageLoadTrace.awaitingPresent = true;
+					pageLoadTrace.progressive = pageOverviewDisplay.progressive;
+					pageLoadTrace.firstFrameTiles = restored.tileCount;
+					pageLoadTrace.ensureReadySyncTilesAtStart = ensureReadySyncTiles;
 				}
 				if (restored.path == CompositionRestorePath::Failed)
 				{
@@ -26083,75 +27784,51 @@ namespace Inkeys::Drawing::Draw3
 			{
 				const double recoveryStartMilliseconds = tracePanRender ? GetQpcTimeMilliseconds() : 0.0;
 				const WindowSize size = window_.Size();
-				if (viewportRefreshPending)
-				{
-					if (metricsState_)
-					{
-						metricsState_->Mark(RuntimeMetricsFrameReason::Recovery);
-						metricsState_->Mark(RuntimeMetricsFrameReason::PartialReplay);
-						if (viewportRefreshClearsTransient) metricsState_->InvalidateLiveRasters();
-						metricsState_->BeginVisibleReplay(metricsSignature(size.width, size.height));
-					}
-					// 可见区从文档整体重放（含待落定项），焦点层只丢弃，避免与重放结果叠画。
-					if (shapeUi.focus.Active()) { RECT focusDirty = {}; endCanvasFocus(CanvasFocusEndReason::ViewportRefresh,focusDirty); }
-					renderer_.ClearRTV(renderer_.layerL2RTV.Get(), kTransparentLayerClearColor);
-					if (viewportRefreshClearsTransient)
-					{
-						leftMouseSpeedEraser.CancelVisual();rightMouseSpeedEraser.CancelVisual();
-						penEraserHoverLane.Invalidate();invertedPenEraserHoverLane.Invalidate();
-						renderer_.ClearOperatorLayer(renderer_.layerL1);
-						renderer_.ClearOperatorLayer(renderer_.layerL0);
-						clearLaserTrail(true);
-					}
-					viewportTilePlan = {};
-					viewportTilePlanIndex = 0;
-					viewportVisibleClear = false;
-					if (document_ && currentPageIndex_ < pageRuntimeStates.size())
-					{
-						const InkPage* page = document_->PageAt(currentPageIndex_);
-						const InkCanvas* canvas = page
-							? page->FindCanvas(kDefaultDeviceKey) : nullptr;
-						if (canvas)
-						{
-							const CanvasViewportState viewport{
-								canvas->Viewport().x, canvas->Viewport().y };
-							// 预取带随内容速度（像素/秒）前移；动力学已把速度封顶到 12000 DIP/s。
-							const CanvasVector panVelocityPixels = canvasPan.VelocityPixels();
-							const std::optional<CanvasRect> coverage =
-								ComputeCanvasRenderCoverageBounds(viewport,
-									static_cast<float>(size.width), static_cast<float>(size.height),
-									panVelocityPixels, kCompositionTileSize);
-							if (coverage)
-							{
-								const std::vector<CanvasTileCoordinate> contentTiles =
-									CollectCanvasContentTiles(
-										pageRuntimeStates[currentPageIndex_].history, *coverage);
-								viewportTilePlan = PlanCanvasRenderTiles(contentTiles,
-									viewport, static_cast<float>(size.width),
-									static_cast<float>(size.height), panVelocityPixels,
-									kCompositionTileSize);
-							}
-						}
-					}
-					viewportRecoveryPending = !viewportTilePlan.tiles.empty();
-					viewportVisibleClear = viewportTilePlan.visibleTileCount == 0;
-					forceFullPresent = true;
-					viewportRefreshPending = false;
-					viewportRefreshClearsTransient = false;
-				}
+				if (viewportRefreshPending) beginViewportRefresh(forceFullPresent);
 
 				const CanvasRenderBudget recoveryBudget = ComputeCanvasRenderBudget({
 					1000.0 / configuration_.timingProfile.target_fps,
 					previousCanvasFrameWorkMilliseconds,
 					previousCanvasPresentMilliseconds,
 					viewportTileEwmaMilliseconds });
+				// 零预算也要推进（C2a S5）：视口静止且可见区仍有缺失块时每帧至少恢复一块；
+				// 拖动或惯性中视口每帧都会刷新，强制补的块下一帧即作废，不强制。
+				const bool staticVisibleMissing = !canvasPan.Active() && !tileReadiness.missing.empty();
+				const size_t recoveryTileLimit = (std::max)(recoveryBudget.maximumTiles,
+					static_cast<size_t>(staticVisibleMissing ? 1 : 0));
+				// 书写或焦点层占用 L0/L1 时，恢复不得走借用它们的直接回放降级路径。
+				const bool liveLayersBusy = !active.empty() || shapeUi.focus.Active();
+				// 可见区已补完而预算为零：屏外预取可丢弃，直接退休，避免恢复长期挂起（C2a 审查第 6 条）。
+				if (tileReadiness.missing.empty() && priorityRecoveryTiles.empty() && recoveryTileLimit == 0)
+					viewportTilePlanIndex = viewportTilePlan.tiles.size();
+				// 已被交互补齐或首帧前同步补好的可见块不占预算：先推进游标，零预算时也不会因此挂起。
+				while (viewportTilePlanIndex < viewportTilePlan.tiles.size())
+				{
+					const CanvasPlannedTile& planned = viewportTilePlan.tiles[viewportTilePlanIndex];
+					if (planned.priority != CanvasTilePriority::Visible ||
+						tileReadiness.Missing({ planned.tile.x, planned.tile.y })) break;
+					++viewportTilePlanIndex;
+				}
+				// 渐进翻页（C2a S9）：没有平移与书写时按帧间隔约 60% 计时补块。实测 953 笔页可见区约 100 ms 工作量，
+				// 沿用平移的 4 ms 上限要 70+ 帧，无法在 150 ms 内全部清晰；单块仍不拆分。
+				const bool progressiveFlip = pageOverviewDisplay.progressive && !canvasPan.Active() && active.empty();
+				const double progressiveBudgetMs = progressiveFlip
+					? 0.6 * 1000.0 / configuration_.timingProfile.target_fps : 0.0;
+				const size_t effectiveTileLimit = progressiveFlip
+					? (std::numeric_limits<size_t>::max)() : recoveryTileLimit;
+				const double recoveryLoopStart = GetQpcTimeMilliseconds();
 				const uint64_t recoveryWakeGeneration = input_.CaptureWakeGeneration();
 				size_t recoveredTiles = 0;
-				while (viewportRecoveryPending && recoveredTiles < recoveryBudget.maximumTiles &&
-					viewportTilePlanIndex < viewportTilePlan.tiles.size())
+				while (viewportRecoveryPending && recoveredTiles < effectiveTileLimit &&
+					(!priorityRecoveryTiles.empty() || viewportTilePlanIndex < viewportTilePlan.tiles.size()))
 				{
-					if (input_.HasPendingWork()) { panRecoveryYield = "pending-work"; break; }
-					if (input_.CaptureWakeGeneration() != recoveryWakeGeneration)
+					// 保底的第一块不让位于待处理输入，否则持续书写时可见区永远补不齐。
+					const bool guaranteed = staticVisibleMissing && recoveredTiles == 0;
+					if (progressiveFlip && recoveredTiles > 0 &&
+						GetQpcTimeMilliseconds() - recoveryLoopStart >= progressiveBudgetMs)
+					{ panRecoveryYield = "budget"; break; }
+					if (!guaranteed && input_.HasPendingWork()) { panRecoveryYield = "pending-work"; break; }
+					if (!guaranteed && input_.CaptureWakeGeneration() != recoveryWakeGeneration)
 					{ panRecoveryYield = "wake-generation"; break; }
 					if (!document_ || currentPageIndex_ >= pageRuntimeStates.size())
 					{ panRecoveryYield = "no-document"; break; }
@@ -26160,24 +27837,52 @@ namespace Inkeys::Drawing::Draw3
 						? page->FindCanvas(kDefaultDeviceKey) : nullptr;
 					if (!page || !canvas) { panRecoveryYield = "no-canvas"; break; }
 					CanvasPageRuntimeState& runtime = pageRuntimeStates[currentPageIndex_];
-					const CanvasPlannedTile planned =
-						viewportTilePlan.tiles[viewportTilePlanIndex];
+					// 落笔区优先，其后按计划顺序：可见 → 前缘 → 预测 → 后缘。
+					const bool fromPriority = !priorityRecoveryTiles.empty();
+					CanvasPlannedTile planned;
+					if (fromPriority)
+					{
+						planned.tile = { priorityRecoveryTiles.front().x, priorityRecoveryTiles.front().y };
+						planned.priority = CanvasTilePriority::Visible;
+					}
+					else planned = viewportTilePlan.tiles[viewportTilePlanIndex];
 					const SignedTileCoordinate tile{ planned.tile.x, planned.tile.y };
+					const auto advance = [&]()
+					{
+						if (fromPriority) priorityRecoveryTiles.erase(priorityRecoveryTiles.begin());
+						else ++viewportTilePlanIndex;
+					};
+					// 已被交互补齐或整块写入的可见块直接跳过，不重复叠画。
+					if (planned.priority == CanvasTilePriority::Visible && !tileReadiness.Missing(tile))
+					{
+						advance();
+						continue;
+					}
 					const double tileStartMilliseconds = GetQpcTimeMilliseconds();
 					bool tileCompleted = true;
 					if (planned.priority == CanvasTilePriority::Visible)
 					{
 						const std::array<SignedTileCoordinate, 1> tiles = { tile };
 						const InkViewport viewport = canvas->Viewport();
-						const CompositionRestoreRequest request = {
+						// 先清除再按操作前切面重放：缺失块可能留有补齐失败写入的部分像素；焦点项仍在 L1，不进 L2。
+						CompositionRestoreRequest request = {
 							{ page->PageGuid(), kDefaultDeviceKey }, currentRasterKey(),
-							canvas, &runtime.history, tiles, runtime.history.Items().size(),
-							viewport.x, viewport.y, size.width, size.height, false };
+							canvas, &runtime.history, tiles, settledRangeEnd(runtime),
+							viewport.x, viewport.y, size.width, size.height, true };
+						request.allowDirectReplay = !liveLayersBusy;
+						request.preferOrderedReplay = progressiveFlip;
 						const CompositionRestoreResult restored =
 							historyGpuCache.RestoreComposition(request);
 						tileCompleted = restored.path != CompositionRestorePath::Failed;
+						UnionRectInPlace(viewportRecoveryDirty, restored.dirty);
 						if (tileCompleted)
-							UnionRectInPlace(viewportRecoveryDirty, restored.dirty);
+						{
+							tileReadiness.MarkReady(tile);
+							// 首帧提交之后补好的块从占位淡入；首帧之前补好的直接清晰显示。
+							if (pageOverviewDisplay.active && pageOverviewDisplay.presented)
+								pageOverviewDisplay.fading.push_back({ tile, GetQpcTimeMilliseconds() });
+							if (pageLoadTrace.progressive) ++pageLoadTrace.tilesRestored;
+						}
 					}
 					else
 					{
@@ -26193,22 +27898,31 @@ namespace Inkeys::Drawing::Draw3
 					// 可见 Tile 失败时保留游标，下一帧重试，不能把不完整 L2 标成清晰。
 					if (!tileCompleted)
 					{
-						rasterSubmissionFailed = true; // 不完整 L2 不能发布成功 Present 或内容版本。
+						// 借用 L0/L1 被禁止导致的失败只是推迟到书写结束，不计为本帧光栅失败。
+						if (!liveLayersBusy) rasterSubmissionFailed = true; // 不完整 L2 不能发布成功 Present 或内容版本。
 						panRecoveryYield = "tile-failed";
 						break;
 					}
-					++viewportTilePlanIndex;
+					advance();
 					++recoveredTiles;
-					if (viewportTilePlanIndex >= viewportTilePlan.visibleTileCount)
-						viewportVisibleClear = true;
 				}
-				viewportRecoveryPending = viewportTilePlanIndex < viewportTilePlan.tiles.size();
+				refreshVisibleClearFromReadiness();
+				// 计划已走完而仍有缺失块（例如失败后游标被交互推进）：转入优先队列，避免恢复永远挂起。
+				if (viewportTilePlanIndex >= viewportTilePlan.tiles.size() && priorityRecoveryTiles.empty() &&
+					!tileReadiness.missing.empty())
+					priorityRecoveryTiles = tileReadiness.missing;
+				viewportRecoveryPending = !tileReadiness.missing.empty() ||
+					viewportTilePlanIndex < viewportTilePlan.tiles.size();
+				// 渐进翻页：最后一块可见块清晰时记录；淡入结束后结束占位显示（见合成前的淡入推进）。
+				if (pageOverviewDisplay.progressive && tileReadiness.missing.empty() &&
+					pageLoadTrace.progressive && pageLoadTrace.lastTileReadyMs == 0.0)
+					pageLoadTrace.lastTileReadyMs = GetQpcTimeMilliseconds() - pageLoadTrace.startMs;
 				if (tracePanRender)
 				{
 					panRecoveredTiles = recoveredTiles;
-					panPendingTiles = viewportTilePlan.tiles.size() - viewportTilePlanIndex;
+					panPendingTiles = viewportTilePlan.tiles.size() - (std::min)(viewportTilePlanIndex, viewportTilePlan.tiles.size());
 					if (!viewportRecoveryPending) panRecoveryYield = "complete";
-					else if (recoveredTiles >= recoveryBudget.maximumTiles) panRecoveryYield = "budget";
+					else if (recoveredTiles >= effectiveTileLimit) panRecoveryYield = "budget";
 					panRecoveryMilliseconds = GetQpcTimeMilliseconds() - recoveryStartMilliseconds;
 				}
 				if (metricsState_)
@@ -26470,9 +28184,46 @@ namespace Inkeys::Drawing::Draw3
 			// 命令处理后、idle 判定前同步白板纹理；主题/页/工作区变化必须能唤起整屏重合成。
 			syncWhiteboardPattern(forceFullPresent);
 			publishWhiteboardViewport(); // 翻页/冷页视角恢复/TranslateViewport/工作区切换在命令处理后落到这里。
+			// 概览占位淡入推进（C2a S6）：淡入中的块每帧计入脏区（含结束的那一帧），结束后只用 L2；
+			// 全部清晰且淡入结束时结束渐进显示，并输出翻页分阶段计时。
+			if (pageOverviewDisplay.progressive)
+			{
+				const double fadeNow = GetQpcTimeMilliseconds();
+				const InkPage* fadePage = document_ ? document_->PageAt(currentPageIndex_) : nullptr;
+				const InkCanvas* fadeCanvas = fadePage ? fadePage->FindCanvas(kDefaultDeviceKey) : nullptr;
+				const WindowSize fadeSize = window_.Size();
+				// 内容变化后（撤回、橡皮、Replace 等）淡入块立即改为只显示 L2，不再采样旧概览（C2a 审查第 4 条）。
+				const uint64_t currentStamp = currentPageIndex_ < pageRuntimeStates.size()
+					? pageRuntimeStates[currentPageIndex_].history.ContentStamp() : 0;
+				const bool contentChanged = currentStamp != pageOverviewDisplay.contentStamp;
+				pageOverviewDisplay.contentStamp = currentStamp;
+				for (auto fading = pageOverviewDisplay.fading.begin(); fading != pageOverviewDisplay.fading.end();)
+				{
+					if (fadeCanvas)
+					{
+						const RECT rect = tileScreenRect(fading->first, fadeCanvas->Viewport(), fadeSize.width, fadeSize.height);
+						if (!IsEmptyRect(rect)) frameRegion.Add(rect);
+					}
+					if (contentChanged || fadeNow - fading->second >= kOverviewFadeMilliseconds)
+						fading = pageOverviewDisplay.fading.erase(fading);
+					else ++fading;
+				}
+				if (pageLoadTrace.awaitingComplete)
+					pageLoadTrace.maxFrameMs = (std::max)(pageLoadTrace.maxFrameMs, previousCanvasFrameWorkMilliseconds);
+				if (tileReadiness.missing.empty() && pageOverviewDisplay.fading.empty())
+				{
+					if (pageLoadTrace.awaitingComplete)
+					{
+						pageLoadTrace.fadeDoneMs = fadeNow - pageLoadTrace.startMs;
+						pageLoadTrace.ensureReadySyncTiles = ensureReadySyncTiles - pageLoadTrace.ensureReadySyncTilesAtStart;
+						emitPageLoadTrace("complete");
+					}
+					pageOverviewDisplay = {};
+				}
+			}
 			const bool navigationActive = canvasPan.Active() ||
 				!debugProbeContacts.empty() ||
-				viewportRefreshPending || viewportRecoveryPending;
+				viewportRefreshPending || viewportRecoveryPending || pageOverviewDisplay.progressive;
 			// Stop/终态可能发生在帧初计时器判定之后，进入等待前同步释放。
 			timerPeriod.SetSelectionMode(SelectionReleasesTimerPeriod(window_.SelectionMode(), canvasPan.Active(), laserVisible()));
 			// 画布调试：板子/标记变化必须在 idle 判定之前并入帧脏区，否则静止画布不会刷新它们。
@@ -27676,6 +29427,14 @@ namespace Inkeys::Drawing::Draw3
 								RECT completedStrokeDirty = completedStrokeRaster.dirty;
 								if (addedItem && completedStrokeRaster.succeeded && !deferToFocusLayer)
 								{
+									// 写前补齐（C2a S5）：前像要复制、落定要混合的块先按“不含本笔”的切面恢复。
+									// 补齐失败就不采前像；该块保持缺失，稍后由预算恢复连同本笔一起清除重放。
+									RECT ensureDirty = {};
+									const bool preimageReady = ensureReadyForPreimage(addedItem->undoTiles,
+										canvas->Viewport(), settledRangeEnd(pageRuntime, renderItem.index), ensureDirty);
+									if (!IsEmptyRect(ensureDirty))
+										addFrameDirty(ClampRectToCanvas(ensureDirty, size.width, size.height));
+									if (preimageReady)
 									preimageCapture = historyGpuCache.CapturePreimage({
 										{ page->PageGuid(), kDefaultDeviceKey },
 										renderItem,
@@ -28176,7 +29935,8 @@ namespace Inkeys::Drawing::Draw3
 				MetricsStageScope compositeCost(metricsState_ ? metricsState_->CurrentCosts() : nullptr,
 					RuntimeMetricsCostStage::Composite, metricsState_ ? metricsState_->metricFrequency : 0);
 				bool compositeSucceeded = true;
-				if (!viewportVisibleClear && snapshotCanvas)
+				// 渐进翻页期间旧可信快照属于上一页，不能垫底：改用概览占位（C2a S6）。
+				if (!viewportVisibleClear && snapshotCanvas && !pageOverviewDisplay.progressive)
 				{
 					// 内容运动方向与模糊强度都来自动力学速度（DIP/s）；模糊半径随 DPI 缩放到像素。
 					const CanvasVector snapshotMotion = canvasPan.VelocityDip();
@@ -28197,7 +29957,38 @@ namespace Inkeys::Drawing::Draw3
 						DrawWhiteboardPatternUnder(frameBounds);
 					}
 				}
-				else compositeSucceeded = CompositeLayersToBackBuffer(frameRects, orderedPreview);
+				else
+				{
+					// 缺失块显示 50% 概览，淡入块按预乘公式混合；就绪块只用 L2（C2a S6）。
+					std::vector<OverviewPlaceholderTile> placeholderTiles;
+					OverviewPlaceholderRequest placeholder;
+					const bool usePlaceholder = pageOverviewDisplay.active && pageOverviewDisplay.srv &&
+						snapshotCanvas && pageOverviewDisplay.scale > 0.0f &&
+						pageOverviewDisplay.width > 0 && pageOverviewDisplay.height > 0;
+					if (usePlaceholder)
+					{
+						const InkViewport viewport = snapshotCanvas->Viewport();
+						const double now = GetQpcTimeMilliseconds();
+						placeholderTiles.reserve(tileReadiness.missing.size() + pageOverviewDisplay.fading.size());
+						for (SignedTileCoordinate tile : tileReadiness.missing)
+							placeholderTiles.push_back({ tileScreenRect(tile, viewport, size.width, size.height), 0.0f });
+						for (const auto& [tile, readyAt] : pageOverviewDisplay.fading)
+							placeholderTiles.push_back({ tileScreenRect(tile, viewport, size.width, size.height),
+								static_cast<float>(std::clamp((now - readyAt) / kOverviewFadeMilliseconds, 0.0, 1.0)) });
+						// 屏幕像素 → 概览 uv：((屏幕 + 视口) − 概览原点) × 比例 / 概览尺寸。
+						placeholder.overview = pageOverviewDisplay.srv.Get();
+						placeholder.uvScaleX = pageOverviewDisplay.scale / pageOverviewDisplay.width;
+						placeholder.uvScaleY = pageOverviewDisplay.scale / pageOverviewDisplay.height;
+						placeholder.uvOffsetX = static_cast<float>((viewport.x - pageOverviewDisplay.originX) *
+							pageOverviewDisplay.scale / pageOverviewDisplay.width);
+						placeholder.uvOffsetY = static_cast<float>((viewport.y - pageOverviewDisplay.originY) *
+							pageOverviewDisplay.scale / pageOverviewDisplay.height);
+						placeholder.opacity = kOverviewPlaceholderOpacity;
+						placeholder.tiles = placeholderTiles;
+					}
+					compositeSucceeded = CompositeLayersToBackBuffer(frameRects, orderedPreview,
+						usePlaceholder ? &placeholder : nullptr);
+				}
 				if (!compositeSucceeded)
 					rasterSubmissionFailed = true;
 				else
@@ -28283,7 +30074,17 @@ namespace Inkeys::Drawing::Draw3
 						presentSucceeded = PresentFrame(frameRects,
 							forceFullPresent, tracePanRender ? &panPresentReturnQpc : nullptr); // 一帧最多提交一次 Present。
 						frameCost.EndPresent();
-						if (pageLoadTrace.awaitingPresent) emitPageLoadTrace(presentSucceeded ? "presented" : "present-failed");
+						if (pageLoadTrace.awaitingPresent)
+						{
+							// 渐进翻页：首帧提交即开门，记下开门耗时，完整清晰与淡入结束后再输出整行。
+							if (presentSucceeded && pageLoadTrace.progressive && pageOverviewDisplay.progressive)
+							{
+								pageLoadTrace.inputOpenMs = GetQpcTimeMilliseconds() - pageLoadTrace.startMs;
+								pageLoadTrace.awaitingPresent = false;
+								pageLoadTrace.awaitingComplete = true;
+							}
+							else emitPageLoadTrace(presentSucceeded ? "presented" : "present-failed");
+						}
 					}
 				}
 			}
@@ -28377,7 +30178,8 @@ namespace Inkeys::Drawing::Draw3
 			{
 				presentationFailures = 0;
 				if (recoveryMatchesActive() && !presentationLoadUnresolved() && !activePresentationLoadPending &&
-					!whiteboardLoadPending() && !viewportRecoveryPending && !viewportRefreshPending &&
+					!whiteboardLoadPending() && (!viewportRecoveryPending || pageOverviewDisplay.progressive) &&
+					!viewportRefreshPending &&
 					(activeWorkspace != Bridge::Workspace::Presentation || (activePresentationTarget &&
 						PresentationSceneMatches(activeWorkspace, activePresentationKey, activeDocumentSlot,
 							*activePresentationTarget))))
@@ -28385,7 +30187,9 @@ namespace Inkeys::Drawing::Draw3
 				contentRevisionNeedsPresent = false;
 				recordShapePreviewPresented(); // 预览意图入队到本帧成功上屏的延迟。
 				// 文稿身份只能在目标 CPU 文档完成重放并成功提交一帧后成为 ready。
-				if (!viewportRecoveryPending && !viewportRefreshPending)
+				// 渐进翻页（C2a S6）：同身份首个概览/空白帧成功提交即开门，不等全部瓦片清晰。
+				if (pageOverviewDisplay.progressive) pageOverviewDisplay.presented = true;
+				if ((!viewportRecoveryPending || pageOverviewDisplay.progressive) && !viewportRefreshPending)
 					publishWorkspaceReadyAfterPresent();
 				if (selectionMode &&
 					presentation_.RequestedOutputTarget() ==

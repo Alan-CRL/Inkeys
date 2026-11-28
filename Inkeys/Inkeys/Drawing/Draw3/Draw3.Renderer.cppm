@@ -224,6 +224,25 @@ export namespace Inkeys::Drawing::Draw3
 		bool contentUnknown = true;
 	};
 
+	// 低分辨率概览占位（C2a S6）：f = 0 只显示占位，f = 1 只显示 L2；结果 = f·L2 + (1 − f)·opacity·overview。
+	struct OverviewPlaceholderTile
+	{
+		RECT rect = {};
+		float fade = 0.0f;
+	};
+
+	struct OverviewPlaceholderRequest
+	{
+		ID3D11ShaderResourceView* overview = nullptr;
+		// 屏幕像素 → 概览 uv：uv = screen × uvScale + uvOffset（按像素左上角）。
+		float uvScaleX = 0.0f;
+		float uvScaleY = 0.0f;
+		float uvOffsetX = 0.0f;
+		float uvOffsetY = 0.0f;
+		float opacity = 0.5f;
+		std::span<const OverviewPlaceholderTile> tiles;
+	};
+
 	struct TrustedL2SnapshotCompositeRequest
 	{
 		float currentViewportX = 0.0f;
@@ -326,6 +345,9 @@ export namespace Inkeys::Drawing::Draw3
 		void InvalidateShapeCache(const ::draw3::shapes::ObjectId& id) noexcept;
 		// 按 DPI 配置固定 4 DIP 圆角。
 		void ConfigureShapePrimitives(float dpiScale) noexcept;
+		// 低分辨率概览（C2a S9）：临时替换笔画/图元的算子混合状态（如双源“Add + Retain × 目标”直接应用），
+		// 传 nullptr 恢复默认；只影响 DrawStroke、荧光笔图元与形状图元。
+		void SetOperatorBlendOverride(ID3D11BlendState* blendState) noexcept { operatorBlendOverride_ = blendState; }
 		// 以零像素视口预热 shape 16..19，避免首次选用时驱动延迟编译。
 		void WarmUpShapeShaders() noexcept;
 		// 在当前 backbuffer 最上层绘制一枚瞬态应用光标，不修改 L0/L1/L2。
@@ -468,6 +490,8 @@ export namespace Inkeys::Drawing::Draw3
 		// 调用方仅在当前 L2 已完整清晰时显式刷新，并同时记录其 Canvas viewport。
 		bool RefreshTrustedL2Snapshot(float snapshotViewportX, float snapshotViewportY) noexcept;
 		// 先恢复当前 L2，再仅在真实世界交集内把可信快照补到透明像素下方。
+		// 在 backbuffer（已放入 L2）上按瓦片叠加概览占位，只写 clip 与各瓦片矩形的交集；复用快照采样管线。
+		bool CompositeOverviewPlaceholder(const OverviewPlaceholderRequest& request, RECT clip) noexcept;
 		bool CompositeTrustedL2SnapshotToBackBuffer(
 			const TrustedL2SnapshotCompositeRequest& request) noexcept;
 		void InvalidateTrustedL2Snapshot() noexcept;
@@ -655,6 +679,10 @@ export namespace Inkeys::Drawing::Draw3
 		Microsoft::WRL::ComPtr<ID3D11Buffer> trustedL2SnapshotCB_;
 		Microsoft::WRL::ComPtr<ID3D11SamplerState> trustedL2SnapshotSampler_;
 		Microsoft::WRL::ComPtr<ID3D11BlendState> trustedL2SnapshotUnderBlendState_;
+		// 概览占位两遍混合：dest × factor；src × factor + dest。
+		Microsoft::WRL::ComPtr<ID3D11BlendState> overviewScaleDestBlendState_;
+		ID3D11BlendState* operatorBlendOverride_ = nullptr; // 不持有引用，由调用方保证存活
+		Microsoft::WRL::ComPtr<ID3D11BlendState> overviewAddSourceBlendState_;
 		float trustedL2SnapshotViewportX_ = 0.0f;
 		float trustedL2SnapshotViewportY_ = 0.0f;
 		bool trustedL2SnapshotValid_ = false;

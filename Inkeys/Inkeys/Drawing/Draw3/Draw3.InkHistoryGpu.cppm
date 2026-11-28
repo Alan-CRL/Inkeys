@@ -12,6 +12,7 @@
 #include <span>
 #include <vector>
 #include <windows.h>
+#include <d3d11.h>
 
 export module Inkeys.Drawing.Draw3.ink_history_gpu;
 
@@ -132,6 +133,12 @@ export namespace Inkeys::Drawing::Draw3
 		bool clearTargetTiles = true;
 		// 冷撤回先按候选可见性重建，成功后再提交 CPU history。
 		std::optional<RenderItemId> excludedItem;
+		// 直接回放的降级路径会借用并清除 L0/L1；书写或焦点层正在使用它们时必须为 false（C2a S5），
+		// 此时缓存路径失败就直接返回 Failed，由调用方保持该块为“缺失”稍后重试。
+		bool allowDirectReplay = true;
+		// 渐进冷恢复（C2a S9）：不建合成缓存节点，按层序逐项光栅到预清暂存片并立即应用到 L2。
+		// 冷翻页时一页所需节点远超缓存容量，建树大多白做；结果与树路径同为有序重放语义，量化位置不同可有 ±1 差。
+		bool preferOrderedReplay = false;
 	};
 
 	struct CompositionRestoreResult
@@ -153,6 +160,42 @@ export namespace Inkeys::Drawing::Draw3
 
 	// 诊断：进程内所有 cache 的 RestoreComposition 调用总数（隐藏窗口测试断言焦点期间不重放 tile）。
 	uint64_t CompositionRestoreCallsTotal() noexcept;
+
+	// 低分辨率全页概览（C2a S4）：近似光栅，只作呈现层占位；从不写入 L2，也不参与热前像、粒子取样等读取 L2 的操作。
+	inline constexpr float kPageOverviewInitialScale = 1.0f / 8.0f;
+	inline constexpr float kPageOverviewMinimumScale = 1.0f / 256.0f;
+	inline constexpr int kPageOverviewMaxEdge = 2048;
+	inline constexpr int kPageOverviewMaxArea = 1024 * 1024;
+	inline constexpr uint64_t kPageOverviewRetainedBytes = 16ull * 1024ull * 1024ull;
+
+	struct PageOverviewRequest
+	{
+		HistoryCanvasIdentity canvas = {};
+		const InkCanvas* documentCanvas = nullptr;
+		const CanvasRuntimeHistory* history = nullptr;
+		// 页面在最小比例下仍放不下时，以该画布点为中心截取能放下的范围。
+		float focusX = 0.0f;
+		float focusY = 0.0f;
+		// 构建结束后恢复渲染器的屏幕尺寸。
+		int screenWidth = 0;
+		int screenHeight = 0;
+	};
+
+	struct PageOverviewView
+	{
+		bool built = false;      // 本次结果可信（含空页）；false 表示不可用，调用方不显示占位
+		bool available = false;  // 有可显示的纹理；空页为 false
+		bool rebuilt = false;    // 本次调用实际重建了纹理
+		bool clipped = false;    // 页面超出最小比例能放下的范围，只覆盖焦点附近
+		float scale = 0.0f;      // 纹理像素/画布像素
+		double originX = 0.0;    // 纹理 (0,0) 像素左上角对应的画布坐标
+		double originY = 0.0;
+		int width = 0;
+		int height = 0;
+		size_t drawnItems = 0;
+		// 只在下一次概览或缓存操作之前有效；预乘 BGRA8。
+		ID3D11ShaderResourceView* srv = nullptr;
+	};
 
 	class InkHistoryGpuCache
 	{
@@ -195,6 +238,22 @@ export namespace Inkeys::Drawing::Draw3
 
 		// 诊断：累计 RestoreComposition 调用次数，用于断言编辑焦点期间不重放 tile。
 		uint64_t CompositionRestoreCount() const noexcept;
+		// 测试专用：切换为提速前的合成节点构建路径，供逐字节 A/B 对比。
+		void SetLegacyRasterReferenceForTesting(bool enabled) noexcept;
+		// 测试专用：模拟没有 D3D11.1 ClearView 能力的设备，走局部清除的复制回退路径。
+		void DisableClearViewForTesting() noexcept;
+
+		// 取得当前历史内容的概览；内容戳未变时直接复用，否则整页重建。
+		PageOverviewView EnsurePageOverview(const PageOverviewRequest& request);
+		// 新追加一项后增量画进概览：要求概览恰好对应追加前的内容（previousStamp）且新项落在覆盖范围内；
+		// 否则把该画布的概览标为过期并返回 false，下次 Ensure 时整页重建。
+		bool AppendPageOverviewItem(const PageOverviewRequest& request,
+			RenderItemId item, uint64_t previousStamp);
+		// 该画布的概览不再代表当前内容（Undo、Redo、Replace、Clear 等）。
+		void MarkPageOverviewStale(HistoryCanvasIdentity canvas) noexcept;
+		void DiscardPageOverviews() noexcept;
+		// 诊断：概览纹理与暂存层占用的字节数。
+		uint64_t PageOverviewBytes() const noexcept;
 
 	private:
 		struct Impl;

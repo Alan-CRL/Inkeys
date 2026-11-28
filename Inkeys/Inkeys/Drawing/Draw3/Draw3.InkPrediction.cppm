@@ -641,6 +641,7 @@ export namespace Inkeys::Drawing::Draw3
 	}
 
 	// 描述 Stored Stroke 栅格化目标；origin 是目标左上角对应的 Canvas 坐标。
+	// scale 为目标像素/画布像素（C2a 缩放就绪约束 4）：精绘恒为 1，低分辨率概览使用 1/8 等比例的近似路径。
 	struct StoredStrokeRasterTarget
 	{
 		const OperatorLayerResources* operatorLayer = nullptr;
@@ -648,6 +649,10 @@ export namespace Inkeys::Drawing::Draw3
 		float originY = 0.0f;
 		int width = 0;
 		int height = 0;
+		float scale = 1.0f;
+		// 只绑定 Add 目标（概览直接应用路径，C2a S9）：此时 operatorLayer 可以没有 Retain 目标，
+		// 由调用方设置的双源混合把每个图元的 Retain 乘到目标上；参数图形不支持此模式。
+		bool singleTarget = false;
 	};
 
 	struct StoredStrokeRasterResult

@@ -177,9 +177,11 @@ export namespace Inkeys::Drawing::Draw3
 		std::vector<TreeItem> items_;
 		std::map<NodeTileKey, uint64_t> tileGenerations_;
 		std::map<SignedTileCoordinate, std::vector<uint32_t>> tileBlocks_;
-		uint64_t generationClock_ = 0;
 		size_t visibleBarrierCount_ = 0;
 	};
+
+	// 页面级空间索引的可见性过滤（C2a）。All 额外包含已撤回待重做的项；被丢弃的 redo 分支始终不返回。
+	enum class SpatialQueryVisibility : uint8_t { VisibleOnly, All };
 
 	// 操作顺序与绘制层序分离；追加不复制笔迹，编辑才保存语义前后快照。
 	enum class CanvasOperationKind : uint8_t { Append, Replace };
@@ -218,7 +220,14 @@ export namespace Inkeys::Drawing::Draw3
 		// 由可见项引用计数维护稀疏索引，只枚举与查询范围相交的 Canvas Tile。
 		std::vector<SignedTileCoordinate> VisibleCompositionTiles(
 			InkPixelBounds bounds) const;
+		// 页面级空间索引粗筛（C2a）：返回足迹与世界区域相交的项，按层序（历史索引）升序。
+		// 世界 256 网格与倍率无关；足迹被限制在当时视口的极端项总是作为候选。几何精筛留给调用方。
+		std::vector<RenderItemId> QueryItems(InkPixelBounds region,
+			SpatialQueryVisibility visibility = SpatialQueryVisibility::VisibleOnly) const;
 		uint64_t Revision() const noexcept;
+		// 进程内全局唯一的内容戳（C2a）：任意可见性、几何或追加变化都换新值；不同历史对象不会撞值，
+		// 用作低分辨率概览等派生缓存的新鲜度键。空历史为 0。
+		uint64_t ContentStamp() const noexcept;
 		const CompositionRangeTree& CompositionTree() const noexcept;
 
 	private:
@@ -227,11 +236,17 @@ export namespace Inkeys::Drawing::Draw3
 			std::span<const SignedTileCoordinate> tiles);
 		void RemoveVisibleCompositionTiles(
 			std::span<const SignedTileCoordinate> tiles);
+		void IndexItem(uint32_t index);
+		void UnindexItem(uint32_t index);
 
 		std::vector<RenderItemState> items_;
 		CompositionRangeTree compositionTree_;
 		std::map<SignedTileCoordinate, uint32_t> visibleCompositionTileReferences_;
+		// 空间索引随历史区间一起复制、交换与销毁；含隐藏项，查询时按可见性过滤。
+		std::map<SignedTileCoordinate, std::vector<uint32_t>> spatialIndex_;
+		std::vector<uint32_t> unboundedItems_;
 		uint64_t revision_ = 0;
+		uint64_t contentStamp_ = 0;
 		uint32_t nextItemGeneration_ = 1;
 		std::optional<uint32_t> lastVisibleIndex_;
 		std::vector<RenderItemId> redoItems_;

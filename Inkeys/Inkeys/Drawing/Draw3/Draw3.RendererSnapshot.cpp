@@ -115,6 +115,24 @@ namespace Inkeys::Drawing::Draw3
 			ReportTrustedSnapshotUnavailableOnce();
 			return false;
 		}
+		// 概览占位（C2a S6）：第一遍 dest × f，第二遍 src × (1 − f)·opacity + dest；失败只让占位不可用。
+		D3D11_BLEND_DESC overviewBlend = {};
+		overviewBlend.RenderTarget[0].BlendEnable = TRUE;
+		overviewBlend.RenderTarget[0].BlendOp = D3D11_BLEND_OP_ADD;
+		overviewBlend.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
+		overviewBlend.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+		overviewBlend.RenderTarget[0].SrcBlend = D3D11_BLEND_ZERO;
+		overviewBlend.RenderTarget[0].DestBlend = D3D11_BLEND_BLEND_FACTOR;
+		overviewBlend.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ZERO;
+		overviewBlend.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_BLEND_FACTOR;
+		if (FAILED(device->CreateBlendState(&overviewBlend, overviewScaleDestBlendState_.ReleaseAndGetAddressOf())))
+			overviewScaleDestBlendState_.Reset();
+		overviewBlend.RenderTarget[0].SrcBlend = D3D11_BLEND_BLEND_FACTOR;
+		overviewBlend.RenderTarget[0].DestBlend = D3D11_BLEND_ONE;
+		overviewBlend.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_BLEND_FACTOR;
+		overviewBlend.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_ONE;
+		if (FAILED(device->CreateBlendState(&overviewBlend, overviewAddSourceBlendState_.ReleaseAndGetAddressOf())))
+			overviewAddSourceBlendState_.Reset();
 		return true;
 	}
 
@@ -132,6 +150,8 @@ namespace Inkeys::Drawing::Draw3
 
 	void InkRenderer::ReleaseTrustedL2SnapshotPipeline() noexcept
 	{
+		overviewScaleDestBlendState_.Reset();
+		overviewAddSourceBlendState_.Reset();
 		trustedL2SnapshotUnderBlendState_.Reset();
 		trustedL2SnapshotSampler_.Reset();
 		trustedL2SnapshotCB_.Reset();
@@ -296,5 +316,87 @@ namespace Inkeys::Drawing::Draw3
 		context->PSSetConstantBuffers(3, 1, nullBuffers);
 		context->PSSetSamplers(0, 1, nullSamplers);
 		return true;
+	}
+	bool InkRenderer::CompositeOverviewPlaceholder(const OverviewPlaceholderRequest& request, RECT clip) noexcept
+	{
+		if (!context || !backBufferRTV || !globalCB || !vertexShader || !pixelShader || !rasterState ||
+			!request.overview || !trustedL2SnapshotCB_ || !trustedL2SnapshotSampler_ ||
+			!overviewScaleDestBlendState_ || !overviewAddSourceBlendState_ ||
+			viewportWidth <= 0.0f || viewportHeight <= 0.0f ||
+			!IsFinite(request.uvScaleX) || !IsFinite(request.uvScaleY) ||
+			!IsFinite(request.uvOffsetX) || !IsFinite(request.uvOffsetY) || !IsFinite(request.opacity)) return false;
+		clip.left = std::max(0L, clip.left);
+		clip.top = std::max(0L, clip.top);
+		clip.right = std::min(static_cast<LONG>(viewportWidth), clip.right);
+		clip.bottom = std::min(static_cast<LONG>(viewportHeight), clip.bottom);
+		if (clip.left >= clip.right || clip.top >= clip.bottom) return true;
+
+		D3D11_MAPPED_SUBRESOURCE mapped = {};
+		if (FAILED(context->Map(globalCB.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) return false;
+		auto* global = static_cast<GlobalShaderConstants*>(mapped.pData);
+		*global = {};
+		global->width = viewportWidth;
+		global->height = viewportHeight;
+		global->shapeType = 20.0f; // 复用快照采样分支：零模糊单次线性采样，越界由透明边界提供。
+		context->Unmap(globalCB.Get(), 0);
+
+		SetOMTarget(backBufferRTV.Get());
+		context->IASetInputLayout(nullptr);
+		context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+		context->VSSetShader(vertexShader.Get(), nullptr, 0);
+		ID3D11Buffer* globalBuffers[] = { globalCB.Get() };
+		ID3D11Buffer* snapshotBuffers[] = { trustedL2SnapshotCB_.Get() };
+		context->VSSetConstantBuffers(0, 1, globalBuffers);
+		context->VSSetConstantBuffers(3, 1, snapshotBuffers);
+		context->PSSetShader(pixelShader.Get(), nullptr, 0);
+		context->PSSetConstantBuffers(0, 1, globalBuffers);
+		context->PSSetConstantBuffers(3, 1, snapshotBuffers);
+		ID3D11ShaderResourceView* overviewResources[] = { request.overview };
+		context->PSSetShaderResources(14, 1, overviewResources);
+		ID3D11SamplerState* samplers[] = { trustedL2SnapshotSampler_.Get() };
+		context->PSSetSamplers(0, 1, samplers);
+		context->RSSetState(rasterState.Get());
+		bool succeeded = true;
+		for (const OverviewPlaceholderTile& tile : request.tiles)
+		{
+			RECT rect = {};
+			if (!IntersectRect(&rect, &tile.rect, &clip)) continue;
+			const float fade = std::clamp(tile.fade, 0.0f, 1.0f);
+			if (fade >= 1.0f) continue;
+			if (FAILED(context->Map(trustedL2SnapshotCB_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)))
+			{
+				succeeded = false;
+				break;
+			}
+			auto* constants = static_cast<TrustedL2SnapshotShaderConstants*>(mapped.pData);
+			constants->targetRect = { static_cast<float>(rect.left), static_cast<float>(rect.top),
+				static_cast<float>(rect.right), static_cast<float>(rect.bottom) };
+			constants->sourceUvRect = {
+				rect.left * request.uvScaleX + request.uvOffsetX, rect.top * request.uvScaleY + request.uvOffsetY,
+				rect.right * request.uvScaleX + request.uvOffsetX, rect.bottom * request.uvScaleY + request.uvOffsetY };
+			constants->blurUv = { 0.0f, 0.0f, 0.0f, 0.0f };
+			context->Unmap(trustedL2SnapshotCB_.Get(), 0);
+			{
+				// 先把已放入的 L2 乘以 f：淡入中按比例保留；缺失块（f = 0）清零，
+				// 补齐失败留下的半成品像素不会叠在占位下显示（C2a 审查第 2 条）。
+				const float scale[4] = { fade, fade, fade, fade };
+				context->OMSetBlendState(overviewScaleDestBlendState_.Get(), scale, 0xFFFFFFFF);
+				context->Draw(6, 0);
+			}
+			const float weight = (1.0f - fade) * std::clamp(request.opacity, 0.0f, 1.0f);
+			const float add[4] = { weight, weight, weight, weight };
+			context->OMSetBlendState(overviewAddSourceBlendState_.Get(), add, 0xFFFFFFFF);
+			context->Draw(6, 0);
+		}
+
+		ID3D11ShaderResourceView* nullResources[] = { nullptr };
+		ID3D11Buffer* nullBuffers[] = { nullptr };
+		ID3D11SamplerState* nullSamplers[] = { nullptr };
+		context->PSSetShaderResources(14, 1, nullResources);
+		context->VSSetConstantBuffers(3, 1, nullBuffers);
+		context->PSSetConstantBuffers(3, 1, nullBuffers);
+		context->PSSetSamplers(0, 1, nullSamplers);
+		context->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
+		return succeeded;
 	}
 }

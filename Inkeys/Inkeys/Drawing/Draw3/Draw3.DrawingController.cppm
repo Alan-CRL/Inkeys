@@ -34,6 +34,7 @@ import Inkeys.Drawing.Draw3.ink_document;
 import Inkeys.Drawing.Draw3.ink_history;
 import Inkeys.Drawing.Draw3.ink_history_gpu;
 import Inkeys.Drawing.Draw3.ink_prediction;
+import Inkeys.Drawing.Draw3.paged_ink_store;
 import Inkeys.Drawing.Draw3.renderer;
 import Inkeys.Drawing.Draw3.runtime_metrics;
 import Inkeys.Drawing.Draw3.transparent_presentation;
@@ -76,6 +77,18 @@ export namespace Inkeys::Drawing::Draw3
 	int RunWhiteboardLoadBenchmark(unsigned rounds) noexcept;
 	// 无窗口：参数图形、复合历史、旧图形身份及白板冷恢复。
 	int RunShapeDocumentProductionTest() noexcept;
+	// 无窗口 WARP：合成节点构建提速前后逐字节 A/B（C2a S2）。
+	int RunHistoryRasterEquivalenceTest() noexcept;
+	// 无窗口 WARP：低分辨率概览近似与失效规则（C2a S4）。
+	int RunPageOverviewValidationTest() noexcept;
+	// 无窗口 WARP：瓦片就绪表与写前补齐的组合像素验证（C2a S5）。
+	int RunTileReadinessCombinationTest() noexcept;
+	// 离屏冷翻页性能基准（C2a S6）：概览构建、首帧限时补块与逐块补完的 CPU/GPU 耗时。
+	int RunColdFlipGpuBenchmark(unsigned rounds) noexcept;
+	// C2a S3：PagedInkStore 载入后准备回调（worker 线程调用）。预先物化冷页的笔画、足迹、合成树与空间索引，
+	// 绘制线程安装时直接接管；白板与 PPT 服务共用。
+	std::shared_ptr<void> PrepareLoadedCanvasPage(void* context,
+		const draw3::uink::Draw3UInkCanvasSnapshot& snapshot) noexcept;
 	int RunWhiteboardThemePreferenceProductionTest(WhiteboardTheme) noexcept;
 
 	enum class DesktopSnapshotTrigger : std::uint8_t { Clear, Exit };
@@ -227,7 +240,9 @@ export namespace Inkeys::Drawing::Draw3
 		void Run();
 	private:
 		bool CompositeLayersToBackBuffer(RECT dirty, bool orderLiveOverStable = false);
-		bool CompositeLayersToBackBuffer(std::span<const RECT> dirty, bool orderLiveOverStable = false);
+		// placeholder 非空时在放入 L2 之后、叠加 L1/L0 之前绘制低分辨率概览占位（C2a S6）。
+		bool CompositeLayersToBackBuffer(std::span<const RECT> dirty, bool orderLiveOverStable = false,
+			const OverviewPlaceholderRequest* placeholder = nullptr);
 		// 在 backbuffer 已合成内容之下补画白板点阵/网格；仅白板工作区且主题非 Blank 时生效。
 		// dirty 必须是刚由 L2 重新拷贝的矩形（under 混合不幂等）。
 		void DrawWhiteboardPatternUnder(RECT dirty);

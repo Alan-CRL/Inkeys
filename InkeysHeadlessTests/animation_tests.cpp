@@ -75,6 +75,7 @@ int RunSpeedEraserTests();
 int RunPalmEraserTests();
 int RunCanvasDebugTests();
 int RunDraw3DirtyRegionTests();
+int RunDraw3SpatialIndexTests();
 int RunDraw3CanvasPanTests();
 int RunDraw3FrameLatencyGateTests();
 int RunDraw3UlwReadbackPacingTests();
@@ -1746,6 +1747,7 @@ int main(int argc, char** argv)
 	bool palmEraserOnly = false;
 	bool canvasDebugOnly = false;
 	bool draw3DirtyRegionOnly = false;
+	bool draw3SpatialIndexOnly = false;
 	bool canvasPanOnly = false;
 	bool frameLatencyGateOnly = false;
 	bool ulwReadbackPacingOnly = false;
@@ -1775,6 +1777,7 @@ int main(int argc, char** argv)
 		palmEraserOnly |= argument == "--palm-eraser-only";
 		canvasDebugOnly |= argument == "--canvas-debug-only";
 		draw3DirtyRegionOnly |= argument == "--draw3-dirty-region-only";
+		draw3SpatialIndexOnly |= argument == "--draw3-spatial-index-only";
 		canvasPanOnly |= argument == "--canvas-pan-only";
 		frameLatencyGateOnly |= argument == "--frame-latency-gate-only";
 		ulwReadbackPacingOnly |= argument == "--ulw-readback-pacing-only";
@@ -1832,6 +1835,7 @@ int main(int argc, char** argv)
 	if (palmEraserOnly) return RunPalmEraserTests() == 0 ? 0 : 1;
 	if (canvasDebugOnly) return RunCanvasDebugTests() == 0 ? 0 : 1;
 	if (draw3DirtyRegionOnly) return RunDraw3DirtyRegionTests() == 0 ? 0 : 1;
+	if (draw3SpatialIndexOnly) return RunDraw3SpatialIndexTests() == 0 ? 0 : 1;
 	if (canvasPanOnly) return RunDraw3CanvasPanTests() == 0 ? 0 : 1;
 	if (frameLatencyGateOnly) return RunDraw3FrameLatencyGateTests() == 0 ? 0 : 1;
 	if (ulwReadbackPacingOnly) return RunDraw3UlwReadbackPacingTests() == 0 ? 0 : 1;
@@ -1911,6 +1915,7 @@ int main(int argc, char** argv)
 	failureCount += RunPalmEraserTests();
 	failureCount += RunCanvasDebugTests();
 	failureCount += RunDraw3DirtyRegionTests();
+	failureCount += RunDraw3SpatialIndexTests();
 	failureCount += RunDraw3CanvasPanTests();
 	failureCount += RunDraw3FrameLatencyGateTests();
 	failureCount += RunDraw3UlwReadbackPacingTests();

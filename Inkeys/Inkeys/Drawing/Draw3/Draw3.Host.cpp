@@ -142,6 +142,8 @@ namespace Inkeys::Drawing::Draw3
 				options.importOptions.dpiScale = dpiScale;
 				options.wake = wake;
 				options.wakeContext = wakeContext;
+				// C2a S3：worker 预先物化 lane 页，绘制线程安装时直接接管。
+				options.preparePage = &PrepareLoadedCanvasPage;
 				// C1.6b：按文稿键接上崩溃恢复会话的写前登记钩子。
 				if (decorate) decorate(decorateContext, options);
 				auto store = std::make_unique<PagedInkStore>(std::move(options), testHook);

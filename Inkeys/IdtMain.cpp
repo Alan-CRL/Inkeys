@@ -2019,6 +2019,34 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 			if (count != 2) return 2;
 			return RunShapeCoreTests() + Inkeys::Drawing::Draw3::RunShapeDocumentProductionTest();
 		}
+		// 合成节点构建提速的逐字节 A/B；仅离屏 WARP，无 HWND。
+		if (count > 1 && wcscmp(arguments[1], L"--draw3-history-raster-test") == 0)
+		{
+			LocalFree(arguments);
+			if (count != 2) return 2;
+			return runDraw3SelfTest([] { return Inkeys::Drawing::Draw3::RunHistoryRasterEquivalenceTest(); });
+		}
+		// 低分辨率概览近似与失效规则；仅离屏 WARP，无 HWND。
+		if (count > 1 && wcscmp(arguments[1], L"--draw3-page-overview-test") == 0)
+		{
+			LocalFree(arguments);
+			if (count != 2) return 2;
+			return runDraw3SelfTest([] { return Inkeys::Drawing::Draw3::RunPageOverviewValidationTest(); });
+		}
+		// 瓦片就绪表与写前补齐的组合像素验证；仅离屏 WARP，无 HWND。
+		if (count > 1 && wcscmp(arguments[1], L"--draw3-tile-readiness-test") == 0)
+		{
+			LocalFree(arguments);
+			if (count != 2) return 2;
+			return runDraw3SelfTest([] { return Inkeys::Drawing::Draw3::RunTileReadinessCombinationTest(); });
+		}
+		// 冷翻页性能基准：优先硬件 GPU 的离屏设备，无 HWND。
+		if (count > 1 && wcscmp(arguments[1], L"--draw3-cold-flip-benchmark") == 0)
+		{
+			LocalFree(arguments);
+			if (count != 2) return 2;
+			return runDraw3SelfTest([] { return Inkeys::Drawing::Draw3::RunColdFlipGpuBenchmark(10); });
+		}
 		if (count > 1 && CompareStringOrdinal(arguments[1], -1,
 			L"--draw3-renderer-pixel-test", -1, TRUE) == CSTR_EQUAL)
 		{

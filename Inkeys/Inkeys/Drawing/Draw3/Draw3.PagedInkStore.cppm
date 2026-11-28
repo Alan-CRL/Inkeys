@@ -120,6 +120,9 @@ export namespace Inkeys::Drawing::Draw3
 		draw3::uink::Draw3UInkV11FallbackCounts fallbackCounts;
 		std::vector<draw3::uink::UInkDiagnostic> readDiagnostics;
 		std::vector<draw3::uink::UInkDiagnostic> diagnostics;
+		// 载入后准备的不透明载荷（C2a S3）：由 PagedInkStoreOptions::preparePage 在 worker 上生成，调用方自行解释。
+		std::shared_ptr<void> prepared;
+		double prepareMs = 0;
 		double readMs = 0; // L2 整次调用包含 ioMs、解码及校验收尾。
 		double ioMs = 0;
 		double importMs = 0;
@@ -203,6 +206,12 @@ export namespace Inkeys::Drawing::Draw3
 		// 并按“已确认、修订 1”初始化目录；之后首次 LoadLane 等同本进程之前放映过这份文稿。pageContext.workspaceGuid
 		// 须设为旧文件的 Workspace GUID。
 		std::vector<draw3::uink::UInkCanvas> adoptPages;
+		// 载入后准备（C2a S3，可空）：worker 在页快照导入成功后同步调用，把快照预先物化为调用方的不透明载荷
+		// （最终几何、瓦片足迹与空间索引），随回执交给绘制线程直接接管，绘制线程不再逐笔计算。
+		// 回调须线程安全、不得访问绘制线程状态、不得抛出；返回空表示不准备，调用方按原路径物化。
+		std::shared_ptr<void> (*preparePage)(void* context,
+			const draw3::uink::Draw3UInkCanvasSnapshot& snapshot) noexcept = nullptr;
+		void* prepareContext = nullptr;
 	};
 
 	// 仅供无窗口测试。
