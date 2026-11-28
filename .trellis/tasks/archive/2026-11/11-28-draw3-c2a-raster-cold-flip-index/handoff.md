@@ -4,7 +4,7 @@
 
 ## 1. 当前状态（一句话）
 
-**2026-11-28 用户批准 C2 整体规划并开工；C2a 已 `task.py start`（in_progress）。代码由 Claude 实现与自审，Codex 只在 C2a/C2b/C2c 结束与最终做独立审查。** 进度见下方 1.1。全部改动未提交。
+**C2a 已完成：用户 2026-11-28 实机检查通过并授权提交；代码 `bef75d77`、文档 `aacbc1e1`，随后归档（未 push）。C2b 接手说明见 `.trellis/tasks/11-28-draw3-c2b-pan-incremental-display/handoff.md`。** 下文保留 C2a 实施过程备查。
 
 ### 1.1 C2a 实施进度（随做随更新）
 

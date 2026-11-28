@@ -6,4 +6,4 @@
 {"file": ".trellis/spec/shaders/cpu-gpu-contracts.md", "reason": "合成着色器常量契约（小数采样、概览遮罩）"}
 {"file": ".trellis/tasks/11-24-draw3-phase-c2-canvas-tile-cache/research/baseline-pan-display-20261128.md", "reason": "平移显示基线"}
 {"file": ".trellis/tasks/11-28-draw3-c2b-pan-incremental-display/research/r3-pan-incremental.md", "reason": "C2b 技术调研"}
-{"file": ".trellis/tasks/11-28-draw3-c2a-raster-cold-flip-index/design.md", "reason": "C2a 就绪表、概览、索引（C2b 前置）"}
+{"file": ".trellis/tasks/archive/2026-11/11-28-draw3-c2a-raster-cold-flip-index/design.md", "reason": "C2a 就绪表、概览、索引（C2b 前置）"}

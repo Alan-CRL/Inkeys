@@ -1,6 +1,6 @@
 # C2b 实施计划
 
-**前置**：C2a 已完成并归档。其中 C2b S2 依赖 C2a 的 S5/S6（视口整数化、就绪表、写前补齐、概览显示），C2b S6 依赖 C2a 的 S8（`Replace` 区间重建）。分工、Codex 模型与 `service_tier`、简报固定约束、构建配置、每步门禁全部沿用 C2a `implement.md` 开头的约定。
+**前置**：C2a 已完成并归档。**分工以 `handoff.md` §2 为准（2026-11-28 用户改定：Codex 写代码与修复，Claude 规划与监督），下文与 C2a 约定中的分工说明已失效。**其中 C2b S2 依赖 C2a 的 S5/S6（视口整数化、就绪表、写前补齐、概览显示），C2b S6 依赖 C2a 的 S8（`Replace` 区间重建）。分工、Codex 模型与 `service_tier`、简报固定约束、构建配置、每步门禁全部沿用 C2a `implement.md` 开头的约定。
 
 **通用门禁补充**（审查第 9 条）：每个新增像素 pass 合入时，都要验证生产字节码与 Win7 WARP 保护版字节码，并覆盖 FL11_0、无 `ClearView` 时的清块回退、DComp/Win7Dwm/ULW 的最后一帧，以及分配失败、Resize、设备恢复。
 
