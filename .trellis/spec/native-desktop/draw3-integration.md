@@ -768,3 +768,33 @@ Good：关闭产品准入后，合法 Stop 仍到 owner并确认。Base：普通
 
 - `InkeysHeadlessTests.exe --draw3-dirty-region-only`（`draw3_dirty_region_tests.cpp`，区域规整与代价）；`--draw3-renderer-commit-failure-test`（足迹、L2 多区域、圆形橡皮印记后的尾段路径、按矩形清除与归属世代、两笔交错按区域尾段与整笔重放逐字节相同）；`--draw3-renderer-upload-test`（矩形、正方形橡皮挖洞的各类几何与退回条件）、`--draw3-renderer-pixel-test`；`--draw3-laser-raster-failure-test`、`--draw3-ulw-pipeline-test`。
 - 帧循环里真正的多指抬笔（区域尾段、跳过重建、交叉时退回）没有自动化覆盖，改动后必须实机验证，并打开画布调试看 `frame-cost` 的 `regionalTail` / `skippedRebuilds` 与 `[lift-path]`。
+
+## Scenario: 瓦片就绪表、渐进翻页、低分辨率概览与合成缓存提速（2026-11-28 阶段 C2a）
+
+### 触发条件
+
+改动 L2 的读写入口（抬笔落定、重做、热前像采集、焦点落定、整块重放）、视口刷新与预算恢复、翻页与文档槽切换、合成缓存节点构建、`CanvasRuntimeHistory`，或冷页载入链路时。
+
+### 合同
+
+- **视口始终为整数设备像素**：`CanvasPanInput::ApplyToCanvas` 内部累计精确位置并先限位，提交 `SetViewport` 时按 `RoundCanvasViewportCoordinate`（`floor(x+0.5)`）取整；估速与 ACK 用取整前实际接受的增量，整数没变也确认。冷载入、视口记忆恢复、`TranslateViewport` 都取整；换页、安装与视口命令调用 `ForgetExactViewport`。
+- **瓦片就绪表**（`TileReadiness`）：只记“可见范围内尚未按当前历史写完的内容瓦片”。视口刷新时重置为可见内容瓦片；整页同步恢复成功即全部就绪；整块覆盖或重放（冷撤回、`Replace`、焦点回退重放、图形预览/提交/构造）按覆盖域 `markTilesReady`。
+- **写前补齐**：依赖旧像素的混合与采样（抬笔、重做、焦点落定的前像采集与落定）先 `EnsureTilesReady`，历史切面取 `settledRangeEnd`（截到本次追加/重做项与焦点项之前）。补齐不借用 L0/L1（`CompositionRestoreRequest::allowDirectReplay = false`）；失败时不采前像，该块保持缺失，之后预算恢复先清除再重放。
+- **预算恢复**：跳过已就绪块；按操作前切面；先清除再重放；书写或焦点期间禁止直接回放；视口静止时每帧至少一块；落笔区优先；可见区补完且预算为零时退休屏外预取；`TranslateViewport` 在命令安全点同步调用 `beginViewportRefresh`。
+- **渐进翻页**：白板翻页与 `restoreAfterDocumentSlotSwitch` 走 `startProgressivePageRestore`——计划只含可见块，构建概览，首帧前限时补块（这些块不淡入），其余由预算恢复逐块完成（翻页期间每帧约 60% 帧间隔，池化有序重放、不建缓存节点）并淡入约 100 ms。渐进期间开门不等全部补完（首帧成功提交即发布 ready），合成不走旧可信快照垫底。
+- **概览占位**：`InkHistoryGpuCache::EnsurePageOverview` 以 `ContentStamp()` 为新鲜度键；笔画/橡皮/荧光笔用双源混合（`Add + Retain × 目标`）直接作用于概览纹理（`StoredStrokeRasterTarget::singleTarget` + `InkRenderer::SetOperatorBlendOverride`），参数图形走暂存精确路径；呈现由 `CompositeOverviewPlaceholder` 复用类型 20 两遍混合实现 `f·L2 + (1−f)·0.5·overview`，不新增着色器。概览从不写入 L2。
+- **合成缓存**：tile generation 与 `ContentStamp` 都取进程级全局单调时钟，候选副本与同 GUID 新树不会撞值；叶构建首项直写累积值、末项直写目标槽、单子节点借用、无贡献叶为恒等，多项叶用 32 片暂存池整组清除；以上与旧实现逐字节一致。PPT 同 lane 纯换页（`pureSameLanePageSwitch`）保留合成缓存、不递增 pipeline generation；图形编辑区间重建不整体丢弃合成缓存。
+- **冷页后台物化**：`PagedInkStoreOptions::preparePage` 在 worker 上调用 `PrepareLoadedCanvasPage`（笔画、足迹、合成树、空间索引），绘制线程 `AdoptPreparedCanvasPage` 按原顺序重分配 raster token；载荷只能接管一次。
+- **空间索引**：`CanvasRuntimeHistory::QueryItems` 返回足迹与世界区域相交的项（层序升序）；`All` 只附带待重做项，不返回已丢弃的 redo 分支；随历史对象复制/移动自动迁移。
+
+### 已知边界
+
+- 渐进冷恢复的有序重放与树路径量化位置不同，可有 ±1 差（与原有有序重放降级路径相同）。
+- 冷翻页补完全部可见块的总工作量受每项 D3D 调用开销限制（离屏基准约 2 ms/块）；再提速需要渲染器层面的批处理。
+- 开门以 `PresentFrame` 成功为准，未按场景/输出身份结算真实提交；翻页首帧强制整帧，ULW 同步完成。
+- 补齐失败（仅缓存不可用）时 Clear 碎裂取样可能读到缺失块的半成品像素。
+
+### 验证
+
+- `--draw3-history-raster-test`（叶构建 A/B 逐字节、`Replace` 区间重建与 generation 不复用）、`--draw3-page-overview-test`、`--draw3-tile-readiness-test`（缺块组合与有序全重放比较，含补齐失败、无 ClearView、池化重放与跳过补齐的对照组）、`--draw3-cold-flip-benchmark`（离屏冷翻页 CPU/GPU 计时）、`InkeysHeadlessTests.exe --draw3-spatial-index-only`、`--canvas-pan-only`、`--draw3-canvas-pan-feel-test`（精确链与整数链）、`--draw3-whiteboard-storage-test`（worker 载荷等价）、`--draw3-hidden-test`。
+- 帧循环里的同批安全点、零预算推进、落笔优先、惯性边界与渐进翻页的观感没有自动化覆盖，改动后须实机验证并看 `[Draw3Diag][page-load] ... progressive=1` 的分阶段计时。

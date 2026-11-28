@@ -1,0 +1,7 @@
+{"file": ".trellis/spec/native-desktop/memory-resource-lifecycle.md", "reason": "GPU 缓存预算、驻留与释放"}
+{"file": ".trellis/spec/native-desktop/draw3-integration.md", "reason": "Draw3 历史缓存、撤回重做与自检约束"}
+{"file": ".trellis/spec/native/runtime-and-rendering.md", "reason": "渲染运行时与资源约束"}
+{"file": ".trellis/tasks/11-24-draw3-phase-c2-canvas-tile-cache/research/baseline-caches-20261128.md", "reason": "缓存与历史基线"}
+{"file": ".trellis/tasks/11-28-draw3-c2c-hot-preimage-world/research/r4-hot-preimage-residency.md", "reason": "C2c 技术调研"}
+{"file": ".trellis/tasks/11-28-draw3-c2a-raster-cold-flip-index/design.md", "reason": "C2a 就绪表与写入规则（前置）"}
+{"file": ".trellis/tasks/11-28-draw3-c2b-pan-incremental-display/design.md", "reason": "C2b 静止判定、预绘与运动中撤回（前置）"}

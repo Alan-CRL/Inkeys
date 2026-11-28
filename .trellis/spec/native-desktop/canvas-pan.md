@@ -176,3 +176,8 @@ Correct：RTS实际后端时在任何DM COM/Activate之前拒绝DM，保留RTS�
 
 Wrong：按Register/publication先选整帧单位，或重复frame走admissionFailed清零；Pointer继承lastKnownSource就当同一次RTS Down。
 Correct：有序Down唯一准入、逐段canonical DIP；重复帧在Drain前no-op；真实token精确身份确认，无法桥接的Pointer保守独立。
+
+## 视口整数化（2026-11-28 阶段 C2a）
+
+- 应用到画布的视口始终为整数：`ApplyToCanvas` 累计精确位置，提交时 `floor(x+0.5)` 取整；`ConfirmAppliedMotion` 用取整前接受的增量，整数视口没变也确认；`Stop` 同时冻结精确与整数位置（零尾移）。
+- 探针口径：跟手、估速、惯性距离读精确链（`CanvasPanProbeRig::ViewportX`），整数链另断言“整数 = 精确位置取整、偏差 ≤ 0.5px、Stop 零尾移”。逐帧位移的 `< 0.5px` 门槛不能直接套在整数输出上。

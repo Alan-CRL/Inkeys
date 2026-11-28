@@ -91,3 +91,9 @@ ReleaseLaserResources(); // 内部解除绑定，再释放views/textures。
 ```
 
 像素载荷、Private Bytes、Working Set和GPU/映射分类不可直接相加；功能退出后的稳定值与短时重建峰值分开记录。
+
+## C2a 新增 GPU 资源（2026-11-28）
+
+- 低分辨率概览：当前页一张（≤ 2048 边长、≤ 1,048,576 像素，BGRA8 ≤ 4 MiB），其余页按最近使用保留到 16 MiB；参数图形的精确路径另有与概览同尺寸的暂存算子层（按需创建）。`DiscardPageOverviews` 与缓存 `Release` 一并释放。
+- 叶构建暂存池：32 片 256² 算子（Add BGRA8 + Retain R16F，约 12 MiB），首次多项叶构建或池化重放时创建，随缓存 `Release` 释放。
+- 渐进显示持有概览 SRV 的引用，结束（完成、翻页、Clear、平移刷新）时释放。
