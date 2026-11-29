@@ -98,6 +98,7 @@ public:
 	void BeginFontFrame(std::chrono::steady_clock::time_point time,
 		const UiAnimationAdvanceContextClass& context, double targetZoom);
 	void SetFontTargetZoom(double zoom) noexcept { fontTargetZoom = zoom; }
+	[[nodiscard]] double GetFontTargetZoom() const noexcept { return fontTargetZoom; }
 	void SetFontTargetScale(double scale) noexcept { fontTargetY = {0.0,scale}; fontTargetTransformReady = true; }
 	[[nodiscard]] bool FontAnimationsActive() const noexcept { return fontAnimationsActive; }
 	// 进行中的字号修正里是否有未被 UI3 自动脏区登记表采样的（宿主只对这部分整幅兜底）。

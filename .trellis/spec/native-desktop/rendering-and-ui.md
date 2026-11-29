@@ -1308,6 +1308,7 @@ RebaseBottomDockPresentedWindow(presentedAfterAbsorb, {}, absorbedLayoutPixels);
 - **渲染线程**：文字依次取橡皮面板、形状面板、主栏按钮的 `HoverHintText()` / `name.content`，多行标签合并为单行。
   - 计时：500 ms 后显示，到点前经 `PublishBarHoverHintDeadline` 由交互 worker 唤醒一帧；已显示时在按钮间切换直接换字。
   - 定位：坐标按当帧原点（`monitorOrigin + bottomDockFrameTransitionTranslation`）换算。`ResolveBarHoverHintRect` 默认放在光标右上，放不下时翻到左侧或下方；可用区小于提示时先限尺寸，再夹进“工作区 ∩ 视口”。
+  - 缩放：提示画在主栏自身的分层窗口内（不是独立窗口），尺寸、内边距、指针偏移与圆角（`BarHoverHintCornerRadiusDip` = 4 DIP）只按目标显示器有效 DPI 缩放（`ResolveBarHoverHintScale(activeDisplayDpi)` = dpi/96），不随主栏缩放、大/小尺寸档位或任务栏缩放基准变化；定位、阴影脏区外扩、绘制与下文小尺寸容量预留使用同一倍率。
   - 绘制与脏区：固定脏区键 `HoverHint`；包络并入窗口内容（不进入可见内容缓存）；小尺寸以加入提示前的包络为基准常驻预留容量。
 - 以下期间不显示：折叠、拖动、主栏布局动画、形状面板时间线、More 开合、橡皮或形状面板开合动画、主栏隐藏。
 - 翻页控件、构造提示栏、绘制属性的笔型扩展与 More 关闭键不提示。

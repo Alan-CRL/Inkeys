@@ -7558,9 +7558,10 @@ double closeButtonSize =
 		{
 			const POINT origin{ state.monitorOrigin.x + state.bottomDockFrameTransitionTranslation.x,
 				state.monitorOrigin.y + state.bottomDockFrameTransitionTranslation.y };
+			const double hintScale = Inkeys::UI::Bar::ResolveBarHoverHintScale(state.activeDisplayDpi);
 			state.hoverHintRect = Inkeys::UI::Bar::PositionMainBarHoverHint(state.spec, state.hoverHint.text,
-				frameZoom, source.screen, origin, state.activeWorkArea, state.barWindow.w, state.barWindow.h);
-			const LONG outset = static_cast<LONG>(ceil(ThemeMaterial::SurfaceShadowOutsetDip * frameZoom))
+				hintScale, source.screen, origin, state.activeWorkArea, state.barWindow.w, state.barWindow.h);
+			const LONG outset = static_cast<LONG>(ceil(ThemeMaterial::SurfaceShadowOutsetDip * hintScale))
 				+ RenderingAttribute::dirtyAntialiasPadding;
 			hintBounds = RECT{ static_cast<LONG>(floor(state.hoverHintRect.left)) - outset,
 				static_cast<LONG>(floor(state.hoverHintRect.top)) - outset,
@@ -9818,7 +9819,8 @@ bool presetButton = button.presetIndex >= 0;
 		{
 			SetBaseTransform();
 			Inkeys::UI::Bar::DrawContentHint(contentRenderer, barDeviceContext, state.hoverHintRect,
-				state.hoverHint.text, frameZoom, state.barLightMaterial.val, state.hoverHintShape,
+				state.hoverHint.text, Inkeys::UI::Bar::ResolveBarHoverHintScale(state.activeDisplayDpi),
+				state.barLightMaterial.val, state.hoverHintShape,
 				*state.barMedia.formatCache, content.fontCollection);
 		}
 	}
@@ -11149,11 +11151,13 @@ BarRenderLoopStageResult BarRenderLoopCoordinator::CalculateDirtyAndDrawPresent(
 		if (state.sizeMode == BarSizeMode::Compact && !IsBarWindowRectEmpty(visibleContentBounds))
 		{
 			// 小尺寸常驻预留悬停提示可能伸出内容外的范围，首次显示提示不触发容量扩张。
+			// 提示按显示器 DPI 缩放（与绘制同一倍率），不随主栏缩放。
+			const double hintScale = Inkeys::UI::Bar::ResolveBarHoverHintScale(state.activeDisplayDpi);
 			const LONG reserveX = static_cast<LONG>(ceil((Inkeys::UI::Bar::BarHoverHintCursorOffsetDip
 				+ Inkeys::UI::Bar::BarHoverHintMaxTextWidthDip + 2.0 * Inkeys::UI::Bar::BarHoverHintPaddingXDip
-				+ ThemeMaterial::SurfaceShadowOutsetDip) * frameZoom));
+				+ ThemeMaterial::SurfaceShadowOutsetDip) * hintScale));
 			const LONG reserveY = static_cast<LONG>(ceil((2.0 * Inkeys::UI::Bar::BarHoverHintCursorOffsetDip
-				+ Inkeys::UI::Bar::BarHoverHintMaxHeightDip + ThemeMaterial::SurfaceShadowOutsetDip) * frameZoom));
+				+ Inkeys::UI::Bar::BarHoverHintMaxHeightDip + ThemeMaterial::SurfaceShadowOutsetDip) * hintScale));
 			// 以加入提示之前的可见内容为基准，提示本身不再被二次外扩。
 			RECT reserve = visibleContentBounds;
 			InflateRect(&reserve, reserveX, reserveY);

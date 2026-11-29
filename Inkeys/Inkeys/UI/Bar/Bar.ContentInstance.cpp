@@ -350,7 +350,12 @@ namespace Inkeys::UI::Bar
 		const std::wstring& text, double frameZoom, double light, std::optional<UiShapeClass>& shape,
 		FormatCache& cache, IDWriteFontCollection* fonts)
 	{
-		const double radius = BarCompactSizeMetrics.barCornerRadius;
+		// 提示按传入的系统 DIP 倍率绘制，与宿主帧缩放（主栏/预览缩放）无关：
+		// 临时切换渲染器的形状缩放与字号取整目标，绘制后恢复，避免污染宿主后续内容。
+		const double hostZoom = renderer.GetFrameZoom(), hostFontTargetZoom = renderer.GetFontTargetZoom();
+		renderer.SetFrameZoom(frameZoom);
+		renderer.SetFontTargetZoom(frameZoom);
+		const double radius = BarHoverHintCornerRadiusDip;
 		auto& surface = shape.emplace(0.0, 0.0, (r.right - r.left) / frameZoom, (r.bottom - r.top) / frameZoom,
 			radius, radius, ButtonFrameThicknessDip,
 			GetThemeColor(ThemeColorEnum::Surface), GetThemeColor(ThemeColorEnum::SurfaceFrame));
@@ -373,6 +378,8 @@ namespace Inkeys::UI::Bar
 				D2D1::RectF(static_cast<FLOAT>(r.left), static_cast<FLOAT>(r.top),
 					static_cast<FLOAT>(r.right), static_cast<FLOAT>(r.bottom)),
 				hintBrush, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+		renderer.SetFrameZoom(hostZoom);
+		renderer.SetFontTargetZoom(hostFontTargetZoom);
 	}
 
 	namespace
@@ -1372,8 +1379,10 @@ namespace Inkeys::UI::Bar
 		frame.hintDeadline = hint.deadline;
 		if (s.hint.shown)
 		{
-			const LONG inset = static_cast<LONG>(std::ceil(shadow * zoom));
-			s.hintRect = PositionMainBarHoverHint(s.renderer, s.hint.text, zoom, s.hintSource.screen, POINT{},
+			// 提示按宿主系统 DIP 缩放（未提供时沿用预览缩放），留边同样按提示自身阴影换算。
+			const double hintScale = inputs.hintScale > 0 ? inputs.hintScale : zoom;
+			const LONG inset = static_cast<LONG>(std::ceil(shadow * hintScale));
+			s.hintRect = PositionMainBarHoverHint(s.renderer, s.hint.text, hintScale, s.hintSource.screen, POINT{},
 				RECT{inset, inset, static_cast<LONG>(inputs.width) - inset, static_cast<LONG>(extentPixels) - inset},
 				inputs.width, extentPixels);
 		}
@@ -1438,7 +1447,8 @@ namespace Inkeys::UI::Bar
 			DrawContentMore(s.renderer,dc,s.morePanel,s.Chrome(),s.body,s.panelButtons,nullptr);
 		DrawContentBody(s.renderer,dc,s.mainPanel,s.body,s.main,s.visible,nullptr,0);
 		if (s.hint.shown)
-			DrawContentHint(s.renderer,dc,s.hintRect,s.hint.text,s.frame.scale,s.body.lightMaterial,
+			DrawContentHint(s.renderer,dc,s.hintRect,s.hint.text,
+				s.inputs.hintScale > 0 ? s.inputs.hintScale : s.frame.scale,s.body.lightMaterial,
 				s.hintShape,*s.formats,s.inputs.fonts);
 
 		s.drawn = frame.frameId;
@@ -1506,7 +1516,8 @@ namespace Inkeys::UI::Bar
 		s.renderer.SetFrameZoom(ghostZoom);
 		button.button.lightMaterial = background.lightMaterial;
 		button.button.themeSurface = button.preset != BarButtonPresetEnum::Divider;
-		button.button.pct.SetDirect(1);
+		// 选中态底色是半透明 SelectedFill，强制不透明会在深色下盖住同为强调色的图标与文字。
+		if (button.state->state != WidgetState::Selected) button.button.pct.SetDirect(1);
 		if (dangerOutline)
 		{
 			// 底板、阴影和按钮先合成，再整体降低透明度；描边和跟随浮窗保持清晰。
@@ -1527,15 +1538,16 @@ namespace Inkeys::UI::Bar
 				dc->DrawRoundedRectangle(D2D1::RoundedRect(rect, rx, ry), brush, static_cast<float>(ghostZoom));
 		}
 		s.renderer.SetFrameZoom(zoom);
-		return DrawFollowingHint(target, point, hint,
-			(button.button.h.val / 2 + ButtonGapDip) * 1.05 + BarHoverHintCursorOffsetDip);
+		// 提示与悬停提示同距同方位地贴近指针，与跟手按钮叠加（提示后绘制，位于上层）。
+		return DrawFollowingHint(target, point, hint, BarHoverHintCursorOffsetDip);
 	}
 	HRESULT BarContentInstance::DrawFollowingHint(FrameTarget& target, D2D1_POINT_2F point, const std::wstring& hint, double offsetDip)
 	{
 		auto& s = *state_;
 		auto* dc = target.DeviceContext();
 		if (!dc || dc != s.renderer.GetDeviceContext() || !s.initialized) return E_INVALIDARG;
-		const double zoom = s.frame.scale;
+		// 尺寸、偏移与圆角按宿主系统 DIP 缩放，不随预览（主栏）缩放。
+		const double zoom = s.inputs.hintScale > 0 ? s.inputs.hintScale : s.frame.scale;
 		if (!hint.empty())
 		{
 			const auto size = s.renderer.MeasureText(hint,BarHoverHintFontSizeDip);

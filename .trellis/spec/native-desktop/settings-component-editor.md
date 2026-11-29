@@ -46,18 +46,19 @@
 | 预览可删除项 | 垃圾桶或预览区外 | 会被删除 | `Delete` |
 | 预览可删除项 | 预览区内非法位置 | 不能放在这里 | `Invalid`，回位 |
 | 预览固定项（A1/A2 默认项、Setting） | A1/A2 各自区内，或 Setting 的 B1/More 合法落点 | 插入 / 收纳 | `Insert` / `Store`，移动 |
-| 预览固定项 | 其他位置（含垃圾桶和预览区外） | 只能在原区域内调整位置 | `NotAllowed`，回位 |
+| 预览固定项 | 其他位置（含垃圾桶和预览区外） | 预览内：此处不可放置；垃圾桶/预览区外：只能在原区域内调整位置 | `NotAllowed`，回位 |
 | 组件库项（含分割线） | 合法缝隙 / 可收纳的 More 入口 | 插入 / 收纳 | `Insert` / `Store`，添加 |
-| 组件库项 | 其他位置（含垃圾桶和预览区外） | 松手取消添加 | `CancelAdd`，放弃 |
+| 组件库项 | 其他位置（含垃圾桶和预览区外） | 预览内：此处不可放置；垃圾桶/预览区外：松手取消添加 | `CancelAdd`，放弃 |
 
 - `Move` / `Insert` / `Remove` 生成模型后，由 `ApplyBarLayout(expected, next)` 发布。仅 `Applied` 入队 `QueueConfigWrite`，插入或移动时还调用 `Place`；松手后 `Cancel(true)` 再读取已发布布局并 `SetLayout`。拒绝或过期时回位且不入队。拖动中不做边缘自动滚动：预览固定在页面上方（§3.3），拖动目标始终可见，下方滚动视口在拖动期间保持不动。
 - 垃圾桶胶囊由 `TrashBounds` 放在主栏下方预留区的中央。默认高 36 DIP、左右各 16 DIP 内边距、16 DIP 图标与 8 DIP 图文间距；可用宽高不足时收进预览块。开始拖动时淡入，正常松手后保留最后配色淡出；只在拖动中命中。危险态沿用设置标题栏危险按钮的 `SystemFillCritical` 底色与 `TextOnAccentPrimary` 前景；固定项呈禁用前景，放下仍回位。
-- 幽灵使用当前的大/小尺寸按钮，先绘制主栏同材质圆角底板（含边框、阴影，四周各加 `ButtonGapDip`），再绘按钮；已选中的预览按钮保留选中态。可删除项在删除落点，或库项命中启用的垃圾桶时，用 `LayerParameters1` 合成底板和按钮后将整体降至 0.45 不透明度，危险描边与跟随提示保持清晰。跟随提示按落点显示，大、小尺寸拖动均可用。
+- 幽灵使用当前的大/小尺寸按钮，先绘制主栏同材质圆角底板（含边框、阴影，四周各加 `ButtonGapDip`），再绘按钮；已选中的预览按钮保留选中态，底色沿用选中目标的半透明 `SelectedFill`（只对未选中按钮把底色不透明度强制为 1，否则深色下强调色底会盖住强调色图标与文字）。可删除项在删除落点，或库项命中启用的垃圾桶时，用 `LayerParameters1` 合成底板和按钮后将整体降至 0.45 不透明度，危险描边与跟随提示保持清晰。跟随提示按落点显示，大、小尺寸拖动均可用；文案在预览内、非垃圾桶时把 `CancelAdd`/`NotAllowed` 映射为 `DragNotHere`（`ResolveDrop` 动作语义不变）。
+- 提示浮窗（悬停提示与拖动/固定线跟随提示）按宿主的系统 DIP 缩放：`PreviewInputs::hintScale` 由设置宿主传 `Design::Pixels(1)`（0 表示沿用预览缩放），尺寸、指针偏移（右上 `BarHoverHintCursorOffsetDip`）与圆角（`BarHoverHintCornerRadiusDip` 4 DIP）都乘它，不随预览相机缩放或大/小尺寸变化。跟随提示与幽灵叠加，在幽灵之后绘制、位于上层，不为避让幽灵外推。`DrawContentHint` 绘制时临时把渲染器 frame zoom 与字号取整目标切到传入倍率，结束后恢复。
 
 ### 3.3 组件页（C4、C5）
 
 - 结构：固定区（`PageHeader` → 预览块）→ 内层滚动视口 `##component-library`（快捷方式行（`NavigationRow`，跳 `PageId::Window / Section::WindowLayout`）→ 恢复默认布局（两段式：首次点击变“确认重置”，3 秒内再点执行 `Reset()` 并清旧开关，离开页面或超时复位）→ “添加组件”分区 → `TabStrip`（全部 / 内置组件 / 桌面操控 / IslandCaller / SecRandom / NamePicker / ClassIsland））。
-- 固定区：标题与预览块直接提交在 `##setting-page-content` 中，其后的内层滚动 child 高度 = 外层 `InnerRect.Max.y` − 外层底部 `WindowPadding.y` − 当前光标 y − 外层 `Scroll.y` − 1，向下取整。按未滚动位置计算，外层内容恰好不超过正文视口，`ScrollMax.y` 为 0，即使测高滞后一帧留下旧滚动值，下一帧也回到 0。拖动滚动与滚轮由 `DragEligible` 自然落到内层；固定区内拖动或滚轮不滚动。预览高度上限 `in.height = max(80 DIP, 0.5 × 外层 InnerClipRect 高度)`，More 多行时固定区随相机过渡增高、内层同帧变矮。内层 child 的块仍由 `PageBlockScope` 参与入场，退场淡出由 `ApplyContentAlpha` 覆盖整棵子窗口；内层滚动条透明度与外层相同（`PageScrollbarAlpha × pageTransition`）。
+- 固定区：标题与预览块直接提交在 `##setting-page-content` 中；其后先画一条分割线（与侧栏分割线同为 `DividerStrokeDefault`、高 `Pixels(1)`，宽度等于页面内容宽、与卡片左右对齐，顶边取整到像素），光标下移一条线高，再开内层滚动 child。内层 child 宽 = 页面内容宽 + `Pixels(ScrollbarTrackSize)`，滚动条伸进右侧 gutter；开 child 前在父级 `PushClipRect` 放宽同样宽度（子窗口裁剪取父级 ClipRect），`EndChild` 后 `PopClipRect` 并把父级 `DC.CursorMaxPos.x` 夹回 `WorkRect.Max.x`，避免页面出现可被水平滚轮移动的横向范围；child 开启后把 `WorkRect`/`ParentWorkRect`/`ContentRegionRect` 右边夹到页面内容宽，卡片宽度与其他页面一致，与滚动条有无无关。内层 child 高度 = 外层 `InnerRect.Max.y` − 外层底部 `WindowPadding.y` − 当前光标 y − 外层 `Scroll.y` − 1，向下取整。按未滚动位置计算，外层内容恰好不超过正文视口，`ScrollMax.y` 为 0，即使测高滞后一帧留下旧滚动值，下一帧也回到 0。拖动滚动与滚轮由 `DragEligible` 自然落到内层；固定区内拖动或滚轮不滚动。预览高度上限 `in.height = max(80 DIP, 0.5 × 外层 InnerClipRect 高度)`，More 多行时固定区随相机过渡增高、内层同帧变矮。内层 child 的块仍由 `PageBlockScope` 参与入场，退场淡出由 `ApplyContentAlpha` 覆盖整棵子窗口；内层滚动条透明度与外层相同（`PageScrollbarAlpha × pageTransition`）。
 - “全部”：不分小节，所有条目按 Tab 顺序（内置组件 → 桌面操控 → … → ClassIsland）连续排成一个矩形卡片网格（`ComponentCardMinimumWidth` 260 DIP、`ComponentCardHeight` 96 DIP、`ComponentCardGap` 8 DIP）；标题最多两行，精简说明按剩余高度显示一到两行，越界部分裁剪在卡片内（多语言测试直接断言“标题 ≤ 两行且至少留一行说明”，不依赖墨迹检查）；分割线卡片位于网格首位且没有“+”。目录 `group` 与 Tab 下标一致（1 内置组件 … 6 ClassIsland），“内置组件”Tab 名复用 `BuiltinSection` 文案。专属 Tab（含“内置组件”）：整行条目，完整说明 + 前置条件；ClassIsland Tab 顶部保留 URL 协议提示框。
 - 操作键：主栏（含 More）无该组件 → “+”执行 `AutoAdd`（B1 已有 ≥2 个组件进 More）；有 → 垃圾桶执行 `RemoveAllOf`（分割线为 `RemoveUserDividers`，不影响固定交界线）。`Applied` 后 `QueueConfigWrite()`。
 - 拖动源：卡片/条目非操作键区域由 `DragSourceOverlay(holdForTouch = true)` 覆盖；操作键悬停时不提交覆盖层；开始拖动即 `BeginLibraryDrag`，之后由宿主接管。

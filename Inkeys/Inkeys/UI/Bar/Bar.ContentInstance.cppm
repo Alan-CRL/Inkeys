@@ -23,6 +23,8 @@ export namespace Inkeys::UI::Bar
 	{
 		std::chrono::steady_clock::time_point time;
 		double width = 0, height = 0, targetHeight = 64;
+		// 悬停/跟随提示的 DIP→目标像素倍率（宿主的系统 DPI 缩放）；0 表示沿用预览缩放。
+		double hintScale = 0;
 		BarSizeMode sizeMode = BarSizeMode::Large;
 		int iconOrder = 2;
 		bool presentation = false, whiteboardEnabled = true, freezeAvailable = true;

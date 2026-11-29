@@ -270,6 +270,8 @@ namespace Inkeys::UI::Setting::ComponentEditor
 		// 预览固定在页面上方，下方组件库独立滚动；预览（含 More 多行扩展）最多占正文视口一半。
 		in.height = (std::max)(Design::Pixels(80), scroll->InnerClipRect.GetHeight() * 0.5f);
 		in.targetHeight = Design::Pixels(64);
+		// 提示浮窗按设置窗口的系统 DIP 缩放，不随预览（主栏）缩放与尺寸档位变化。
+		in.hintScale = Design::Pixels(1.0F);
 		in.sizeMode = NormalizeBarSizeMode(cfg.SizeMode.load());
 		in.iconOrder = config.UI.Bar.IconOrder.load();
 		in.edgeLighting = cfg.EdgeLighting.Enable.load();
@@ -501,7 +503,12 @@ namespace Inkeys::UI::Setting::ComponentEditor
 				e.cursorStart.reset();
 				e.cursorEnd.reset();
 			}
-			const char* hint = drop.action == DropAction::Insert     ? keys.DragInsert
+			// 预览内放不下（库卡片无合法插入缝、区域锁定按钮离开本区）统一提示“此处不可放置”；
+			// 预览外或垃圾桶上仍说明取消添加/不可删除。
+			const bool notHereInPreview = !outsidePreview && !trash
+				&& (drop.action == DropAction::CancelAdd || drop.action == DropAction::NotAllowed);
+			const char* hint = notHereInPreview ? keys.DragNotHere
+				: drop.action == DropAction::Insert     ? keys.DragInsert
 				: drop.action == DropAction::Store     ? keys.DragStore
 				: drop.action == DropAction::Delete    ? keys.DragDelete
 				: drop.action == DropAction::CancelAdd ? keys.DragCancelAdd

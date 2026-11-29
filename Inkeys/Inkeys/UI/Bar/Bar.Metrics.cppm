@@ -256,6 +256,13 @@ export namespace Inkeys::UI::Bar
 	inline constexpr double BarHoverHintPaddingXDip = 8.0;
 	inline constexpr double BarHoverHintPaddingYDip = 4.0;
 	inline constexpr double BarHoverHintCursorOffsetDip = 12.0;
+	// 提示浮窗圆角取系统控件圆角（WinUI ControlCornerRadius），与距离、尺寸一样按系统 DIP 缩放。
+	inline constexpr double BarHoverHintCornerRadiusDip = 4.0;
+	// 真实主栏提示的 DIP→布局像素倍率只取目标显示器有效 DPI，不随主栏缩放、尺寸档位或任务栏缩放基准变化。
+	[[nodiscard]] constexpr double ResolveBarHoverHintScale(unsigned int dpi) noexcept
+	{
+		return dpi > 0 ? static_cast<double>(dpi) / 96.0 : 1.0;
+	}
 	inline constexpr double BarHoverHintMaxTextWidthDip = 240.0;
 	// 容量预留用的最大提示高度（单行文字 + 上下内边距，含余量）。
 	inline constexpr double BarHoverHintMaxHeightDip = 32.0;
