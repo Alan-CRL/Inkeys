@@ -62,6 +62,7 @@ struct PendingL2Item
 	InkGuid page;
 	std::size_t pageIndex = 0;
 	InkRasterStateToken beforeState = 0, afterState = 0;
+	std::optional<uint64_t> overviewPreviousStamp;
 };
 // 画布焦点会话：待落定项集合必须是所属页 Z 序的可见后缀（当前架构最多一项），
 // 因而直接叠在 L2 之上上屏即层序正确，不需要任何读取方合成 L1。

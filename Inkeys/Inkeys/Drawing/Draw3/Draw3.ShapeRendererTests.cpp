@@ -56,6 +56,7 @@ namespace Inkeys::Drawing::Draw3
 				ID3D11Texture2D* stagingTexture = nullptr, size_t bytesPerPixel = 4)
 			{
 				context->OMSetRenderTargets(0, nullptr, nullptr);
+				if (source == renderer.layerL2Texture.Get() && !renderer.NormalizeL2()) return false;
 				auto* destination = stagingTexture ? stagingTexture : staging.Get();
 				context->CopyResource(destination, source ? source : renderer.layerL0.addTexture.Get());
 				D3D11_MAPPED_SUBRESOURCE mapped = {};

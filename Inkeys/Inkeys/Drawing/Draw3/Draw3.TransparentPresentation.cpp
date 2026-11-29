@@ -34,6 +34,7 @@
 #include <optional>
 #include <span>
 #include <sstream>
+#include <utility>
 #include <vector>
 #include <windows.h>
 #include <wrl/client.h>
@@ -215,6 +216,16 @@ namespace Inkeys::Drawing::Draw3
 				if (milliseconds >= 1.0 && milliseconds <= 100.0) return milliseconds;
 			}
 			return kFrameLatencyDefaultRefreshMs;
+		}
+
+		double MonitorModeRefreshHz(const wchar_t* deviceName) noexcept
+		{
+			DEVMODEW mode = {};
+			mode.dmSize = sizeof(mode);
+			if (EnumDisplaySettingsW(deviceName, ENUM_CURRENT_SETTINGS, &mode) &&
+				mode.dmDisplayFrequency > 1 && mode.dmDisplayFrequency < 1000)
+				return static_cast<double>(mode.dmDisplayFrequency);
+			return 0.0;
 		}
 
 		HRESULT CheckDirectCompositionApi(const char*& stage)
@@ -566,6 +577,19 @@ namespace Inkeys::Drawing::Draw3
 			UlwCommitPlanner planner;
 			PipelineSummary pipelineSummary;
 			// 成功提交批次数与最近一次的完成时刻（单调递增，Reset 不清零），供设备性能统计按刷新周期计数。
+			// 诊断占比跟随拷贝入队的像素，下一帧完成旧批次时使用旧值。
+			double composedPlaceholderPct = -1.0, committedPlaceholderPct = 0.0;
+			std::array<double, 2> slotPlaceholderPct{};
+
+			void SetPanDiagnostics(const DCompPresentDiagnostics* diagnostics) noexcept
+			{
+				if (diagnostics)
+				{
+					if (composedPlaceholderPct < 0.0) slotPlaceholderPct = {};
+					composedPlaceholderPct = diagnostics->placeholderPct;
+				}
+				else if (composedPlaceholderPct >= 0.0) composedPlaceholderPct = -1.0;
+			}
 			std::uint64_t completedUpdates = 0;
 			double lastUpdateMs = 0.0;
 
@@ -933,6 +957,7 @@ namespace Inkeys::Drawing::Draw3
 
 			void IssueCopy(ID3D11Texture2D* finalTexture, const Commit& commit) noexcept
 			{
+				if (composedPlaceholderPct >= 0.0) slotPlaceholderPct[commit.slot] = composedPlaceholderPct;
 				ID3D11Texture2D* staging = SlotTexture(commit.slot);
 				for (const RECT& dirty : commit.region.Rects())
 				{
@@ -1113,6 +1138,7 @@ namespace Inkeys::Drawing::Draw3
 						error != ERROR_SUCCESS ? HRESULT_FROM_WIN32(error) : E_FAIL, batch);
 					return completion;
 				}
+				if (composedPlaceholderPct >= 0.0) committedPlaceholderPct = slotPlaceholderPct[commit.slot];
 				++completedUpdates;
 				lastCommittedRectCount = batch.calls;
 				lastUpdateMs = ulwFinishedMs;
@@ -1394,6 +1420,45 @@ namespace Inkeys::Drawing::Draw3
 			}
 		};
 
+		DXGI_PRESENT_PARAMETERS MakeSwapChainPresentParameters(std::span<const RECT> dirty, bool full, DCompScrollRect* scroll) noexcept
+		{
+			DXGI_PRESENT_PARAMETERS parameters{};
+			if (!full)
+			{
+				parameters.DirtyRectsCount = static_cast<UINT>(dirty.size());
+				// DXGI 的输入字段为旧式非常量指针；运行时仅在 Present1 调用期间读取。
+				parameters.pDirtyRects = const_cast<RECT*>(dirty.data());
+				if (scroll)
+				{
+					parameters.pScrollRect = &scroll->destination;
+					parameters.pScrollOffset = &scroll->offset;
+				}
+			}
+			return parameters;
+		}
+
+		HRESULT CompletedSwapChainSubmit(HRESULT present, HRESULT completed) noexcept
+		{
+			return present == S_OK ? completed : present;
+		}
+
+		void RecordDCompScrollReceipt(DCompScrollReceipt& receipt, TransparentPresentMode mode,
+			TransparentOutputTarget target, UINT submittedRegions, HRESULT present, HRESULT completed) noexcept
+		{
+			if (mode != TransparentPresentMode::DirectCompositionVisualTree ||
+				target != TransparentOutputTarget::PrimaryDrawpad || submittedRegions == 0) return;
+			// 原始 Present 与交接屏障都通过后，才允许把画布快照绑定到这次提交。
+			receipt.Presented(CompletedSwapChainSubmit(present, completed));
+		}
+
+		bool RejectScrollParameters(DCompScrollRect& scroll, bool& disabled, HRESULT error, HRESULT deviceStatus) noexcept
+		{
+			if (disabled || deviceStatus != S_OK || (error != E_INVALIDARG && error != DXGI_ERROR_INVALID_CALL)) return false;
+			disabled = true;
+			scroll.retryFull = true;
+			return true;
+		}
+
 		struct DirectCompositionPresenter
 		{
 			HWND window = nullptr;
@@ -1545,6 +1610,12 @@ namespace Inkeys::Drawing::Draw3
 			TransparentOutputTarget::PrimaryDrawpad;
 		std::uint64_t requestedOutputRevision = 0;
 		HRESULT lastSwapChainPresent = E_FAIL;
+		DCompScrollReceipt scrollReceipt{};
+		// 进程启动前设置 INKEYS_DRAW3_DISABLE_SCROLL_PRESENT=1，可恢复 S3 的运动全帧路径。
+		bool scrollDisabled = [] {
+			wchar_t value[2]{};
+			return GetEnvironmentVariableW(L"INKEYS_DRAW3_DISABLE_SCROLL_PRESENT", value, 2) == 1 && value[0] == L'1';
+		}();
 		DCompHandoffBarrierState dcompHandoffBarrier{};
 		TransparentPresentObservation lastObservation{};
 		std::string deviceInformation;
@@ -1570,6 +1641,9 @@ namespace Inkeys::Drawing::Draw3
 		bool gpuIdleQueryIssued = false;
 		double displayTimingSampleMs = 0.0;
 		CompositionTimingSample displayTiming;
+		HWND diagnosticRefreshWindow = nullptr;
+		double diagnosticRefreshSampleMs = 0.0;
+		double diagnosticRefreshHz = 0.0;
 		struct FrameLatencySummary
 		{
 			double startMs = 0.0, waitSumMs = 0.0, waitMaxMs = 0.0;
@@ -1641,15 +1715,15 @@ namespace Inkeys::Drawing::Draw3
 				// DWM 未合成（Win7 Basic/经典主题/DWM 未运行）时 GDI 直接画屏，用窗口所在显示器的刷新率节流。
 				MONITORINFOEXW monitor = {};
 				monitor.cbSize = sizeof(monitor);
-				DEVMODEW mode = {};
-				mode.dmSize = sizeof(mode);
 				const HMONITOR handle = MonitorFromWindow(primaryWindow, MONITOR_DEFAULTTONEAREST);
-				if (handle && GetMonitorInfoW(handle, &monitor) &&
-					EnumDisplaySettingsW(monitor.szDevice, ENUM_CURRENT_SETTINGS, &mode) &&
-					mode.dmDisplayFrequency > 1 && mode.dmDisplayFrequency < 1000)
+				if (handle && GetMonitorInfoW(handle, &monitor))
 				{
-					ulwRefreshMs = 1000.0 / static_cast<double>(mode.dmDisplayFrequency);
-					ulwRefreshSource = "display";
+					const double refreshHz = MonitorModeRefreshHz(monitor.szDevice);
+					if (refreshHz > 0.0)
+					{
+						ulwRefreshMs = 1000.0 / refreshHz;
+						ulwRefreshSource = "display";
+					}
 				}
 			}
 			if (ulwRefreshMs <= 0.0) ulwRefreshMs = kFrameLatencyDefaultRefreshMs;
@@ -1944,6 +2018,7 @@ namespace Inkeys::Drawing::Draw3
 
 		void SetFailure(HRESULT result) noexcept
 		{
+			scrollReceipt.valid = false;
 			const bool firstFailure = !recoveryPending;
 			lastFailure = DeviceFailureOr(result);
 			recoveryPending = true;
@@ -1961,6 +2036,7 @@ namespace Inkeys::Drawing::Draw3
 
 		bool ReleaseAttempt()
 		{
+			scrollReceipt.RecreateSurface();
 			gpuIdleQuery.Reset(); // 查询属于旧设备，换设备后重新创建
 			gpuIdleQueryIssued = false;
 			const bool retired = ResetPresenters();
@@ -2238,16 +2314,12 @@ namespace Inkeys::Drawing::Draw3
 			return true;
 		}
 
-		HRESULT PresentSwapChain(std::span<RECT> dirtyRects, bool presentFull, UINT& dirtyRectCount)
+		HRESULT PresentSwapChain(std::span<const RECT> dirtyRects, bool presentFull, UINT& dirtyRectCount,
+			DCompScrollRect* scroll, DCompPresentDiagnostics* diagnostics)
 		{
 			if (!swapChain) return E_FAIL;
-			DXGI_PRESENT_PARAMETERS parameters = {};
-			if (!presentFull)
-			{
-				if (dirtyRects.empty()) return S_OK;
-				parameters.DirtyRectsCount = static_cast<UINT>(dirtyRects.size());
-				parameters.pDirtyRects = dirtyRects.data();
-			}
+			if (!presentFull && dirtyRects.empty()) return S_OK;
+			const auto parameters = MakeSwapChainPresentParameters(dirtyRects, presentFull, scroll);
 			// 帧循环外的呈现（清屏、整帧等）没有令牌时先补等一次，不绕过排队上限；超时照常 Present。
 			if (frameLatencyWaitHandle && frameLatencyGate.NeedsWaitBeforePresent())
 			{
@@ -2264,15 +2336,19 @@ namespace Inkeys::Drawing::Draw3
 				}
 			}
 			dirtyRectCount = presentFull ? 1u : parameters.DirtyRectsCount;
+			if (diagnostics)
+			{
+				diagnostics->scrolled = parameters.pScrollRect != nullptr;
+				diagnostics->dirtyCount = parameters.DirtyRectsCount;
+				diagnostics->dirtyArea = 0;
+				for (const RECT& rect : dirtyRects)
+					diagnostics->dirtyArea += static_cast<std::uint64_t>(rect.right - rect.left) * (rect.bottom - rect.top);
+				if (presentFull) diagnostics->dirtyArea = static_cast<std::uint64_t>(width) * height;
+			}
 			const HRESULT result = swapChain->Present1(0, 0, &parameters);
 			// 只有实际调用且成功的 Present1 才消耗令牌；上面的空矩形早退不算。
-			frameLatencyGate.OnPresentCalled(SUCCEEDED(result));
-			if (SUCCEEDED(result))
-			{
-				++dcompPresents;
-				lastDcompPresentMs = QpcMilliseconds();
-				if (IsDirectCompositionMode(activeMode)) IssueGpuIdleQuery();
-			}
+			frameLatencyGate.OnPresentCalled(result == S_OK);
+			if (result == S_OK && IsDirectCompositionMode(activeMode)) IssueGpuIdleQuery();
 			return result;
 		}
 
@@ -2588,6 +2664,7 @@ namespace Inkeys::Drawing::Draw3
 
 	bool TransparentPresentationController::Resize(UINT width, UINT height)
 	{
+		impl_->scrollReceipt.RecreateSurface(); // ResizeBuffers 可保留交换链指针。
 		const bool sizeChanged = impl_->width != width || impl_->height != height;
 		impl_->width = width;
 		impl_->height = height;
@@ -2624,32 +2701,47 @@ namespace Inkeys::Drawing::Draw3
 	}
 
 	bool TransparentPresentationController::Present(
-		std::span<const RECT> dirtyRects, bool presentFull, std::uint64_t contentRevision)
+		std::span<const RECT> dirtyRects, bool presentFull, std::uint64_t contentRevision,
+		DCompScrollRect* scroll, DCompPresentDiagnostics* diagnostics)
 	{
+		if (diagnostics)
+		{
+			diagnostics->scrolled = false;
+			diagnostics->dirtyCount = 0;
+			diagnostics->dirtyArea = 0;
+		}
+		if (scroll && (presentFull || !CanPresentScroll() || dirtyRects.size() > DirtyRegion::kCapacity))
+		{
+			scroll->retryFull = true;
+			return false;
+		}
 		const RECT surfaceBounds{ 0, 0, static_cast<LONG>(impl_->width), static_cast<LONG>(impl_->height) };
 		std::array<RECT, 16> clippedRects;
 		size_t clippedCount = 0;
 		RECT dirtyBounds = {};
 		for (const RECT& rect : dirtyRects)
 		{
-			const RECT clipped = ClipUlwRect(rect, surfaceBounds);
+			const RECT clipped = scroll ? rect : ClipUlwRect(rect, surfaceBounds);
 			if (IsEmptyUlwRect(clipped)) continue;
 			dirtyBounds = UnionUlwRect(dirtyBounds, clipped);
-			if (clippedCount < clippedRects.size()) clippedRects[clippedCount] = clipped;
+			if (!scroll && clippedCount < clippedRects.size()) clippedRects[clippedCount] = clipped;
 			++clippedCount;
 		}
 		bool succeeded = false;
 		const TransparentOutputTarget target = impl_->requestedOutputTarget;
 		if (target == TransparentOutputTarget::SelectionUlw)
 		{
+			impl_->selectionUlwPresenter.SetPanDiagnostics(diagnostics);
 			succeeded = impl_->selectionUlwPresenter.Present(
 				impl_->renderer->backBufferTexture.Get(), dirtyBounds, presentFull);
 			impl_->lastObservation = impl_->selectionUlwPresenter.lastObservation;
+			if (diagnostics) diagnostics->placeholderPct = impl_->selectionUlwPresenter.committedPlaceholderPct;
 			if (!succeeded) impl_->SetFailure(E_FAIL);
 		}
 		else if (IsUlwMode(impl_->activeMode))
 		{
 			UlwDirtyRectPresenter& presenter = impl_->primaryUlwPresenter;
+			presenter.SetPanDiagnostics(diagnostics);
 			DirtyRegion region;
 			if (clippedCount > clippedRects.size())
 			{
@@ -2675,6 +2767,7 @@ namespace Inkeys::Drawing::Draw3
 			else succeeded = presenter.PresentSync(
 				impl_->renderer->backBufferTexture.Get(), region, presentFull); // ULW 需要 CPU 读回并调用 UpdateLayeredWindow。
 			impl_->lastObservation = presenter.lastObservation;
+			if (diagnostics) diagnostics->placeholderPct = presenter.committedPlaceholderPct;
 			if (succeeded) impl_->dcompHandoffBarrier.Cancel();
 			else impl_->SetFailure(E_FAIL);
 		}
@@ -2688,9 +2781,20 @@ namespace Inkeys::Drawing::Draw3
 				clippedCount = 1;
 			}
 			UINT dirtyRectCount = 0;
-			HRESULT result = impl_->PresentSwapChain(std::span<RECT>(clippedRects.data(), clippedCount),
-				presentFull, dirtyRectCount); // GPU 路径直接 Present1，DWM 读取 alpha。
+			const auto regions = scroll ? dirtyRects : std::span<const RECT>(clippedRects.data(), clippedCount);
+			HRESULT result = impl_->PresentSwapChain(regions,
+				presentFull, dirtyRectCount, scroll, diagnostics); // GPU 路径直接 Present1，DWM 读取 alpha。
 			impl_->lastSwapChainPresent = result; // 隐藏准备仍接受 OCCLUDED，显示后须核对原始结果。
+			if (scroll && !presentFull && FAILED(result) && RejectScrollParameters(*scroll, impl_->scrollDisabled, result,
+				impl_->graphics->device->GetDeviceRemovedReason()))
+			{
+				// 失败未推进交换链，调用方先重画全帧再重提。
+				impl_->scrollReceipt.valid = false;
+				DiagnosticOutput::Line(DiagnosticOutput::OutWarn)
+					<< "[Draw3Diag][pan] scroll Present1 rejected; retrying full frame hr=0x"
+					<< std::hex << static_cast<unsigned long>(result) << std::dec << std::endl;
+				return false;
+			}
 			if (impl_->dcompHandoffBarrier.Consume(
 				IsGpuMode(impl_->activeMode), presentFull,
 				SUCCEEDED(result), impl_->requestedOutputRevision))
@@ -2709,6 +2813,13 @@ namespace Inkeys::Drawing::Draw3
 						<< " result=0x" << std::hex << static_cast<unsigned long>(result)
 						<< std::dec << std::endl;
 				}
+			}
+			RecordDCompScrollReceipt(impl_->scrollReceipt, impl_->activeMode, target, dirtyRectCount, impl_->lastSwapChainPresent, result);
+			// 隐藏准备接受 OCCLUDED，但只有真实 Present1 和交接都返回 S_OK 才推进提交计数。
+			if (dirtyRectCount && CompletedSwapChainSubmit(impl_->lastSwapChainPresent, result) == S_OK)
+			{
+				++impl_->dcompPresents;
+				impl_->lastDcompPresentMs = QpcMilliseconds();
 			}
 			succeeded = SUCCEEDED(result);
 			impl_->lastObservation = {};
@@ -2761,6 +2872,25 @@ namespace Inkeys::Drawing::Draw3
 		return succeeded;
 	}
 
+	bool TransparentPresentationController::CanPresentScroll() const noexcept
+	{
+		return !impl_->scrollDisabled && !impl_->recoveryPending && impl_->swapChain &&
+			IsDirectCompositionMode(impl_->activeMode) &&
+			impl_->requestedOutputTarget == TransparentOutputTarget::PrimaryDrawpad;
+	}
+
+	DCompScrollReceipt TransparentPresentationController::ScrollReceipt() const noexcept
+	{
+		return impl_->scrollReceipt;
+	}
+
+	bool TransparentPresentationController::LastPresentWasSwapChainSuccess() const noexcept
+	{
+		// 空脏区早退和 OCCLUDED 都可能被视为功能成功，但不计入平移提交间隔。
+		return impl_ && !impl_->lastObservation.ulw && impl_->lastObservation.dirtyRectCount != 0 &&
+			impl_->lastSwapChainPresent == S_OK && !impl_->presentFailureLogged;
+	}
+
 	bool TransparentPresentationController::ConfirmShownFrame(TransparentOutputTarget target,
 		std::uint64_t outputRevision, std::uint64_t contentRevision) noexcept
 	{
@@ -2773,7 +2903,9 @@ namespace Inkeys::Drawing::Draw3
 			frame.presentedContentRevision != contentRevision || !IsWindowVisible(hwnd)) return false;
 		if (primary && impl_->lastSwapChainPresent != S_OK) return false;
 		// DComp 的交换链已绑定到提交过的静态 visual；像素复呈不改变 visual tree。
-		return SUCCEEDED(DwmFlush()) && IsWindowVisible(hwnd);
+		const HRESULT flushed = DwmFlush();
+		if (FAILED(flushed)) impl_->scrollReceipt.valid = false;
+		return SUCCEEDED(flushed) && IsWindowVisible(hwnd);
 	}
 
 	std::uint64_t TransparentPresentationController::AuxiliaryReadbackPayloadBytes() const noexcept
@@ -2872,6 +3004,7 @@ namespace Inkeys::Drawing::Draw3
 			(!presenter.pending.active && !presenter.hasAccumulated)) return report;
 		const UlwFrameTiming timing = impl_->MakeUlwTiming(QpcMilliseconds());
 		report.failed = !presenter.ServiceFrameStart(impl_->renderer->backBufferTexture.Get(), timing, report.waitedMs);
+		report.committedPlaceholderPct = presenter.committedPlaceholderPct;
 		impl_->SyncUlwFuse();
 		if (report.failed) impl_->SetFailure(E_FAIL);
 		presenter.MaybeLogPipelineSummary(timing.nowMs, timing.refreshMs, timing.aligned);
@@ -2897,6 +3030,7 @@ namespace Inkeys::Drawing::Draw3
 			impl_->requestedOutputTarget != TransparentOutputTarget::PrimaryDrawpad || !presenter.hasAccumulated) return report;
 		const UlwFrameTiming timing = impl_->MakeUlwTiming(QpcMilliseconds());
 		report.failed = !presenter.ServiceFrameEnd(impl_->renderer->backBufferTexture.Get(), timing, report.waitedMs);
+		report.committedPlaceholderPct = presenter.committedPlaceholderPct;
 		impl_->SyncUlwFuse();
 		if (report.failed) impl_->SetFailure(E_FAIL);
 		return report;
@@ -2912,6 +3046,7 @@ namespace Inkeys::Drawing::Draw3
 			(!presenter.pending.active && !presenter.hasAccumulated)) return report;
 		report.failed = !presenter.CompleteBeforeIdle(impl_->renderer->backBufferTexture.Get(),
 			QpcMilliseconds(), report.waitedMs, textureValid);
+		report.committedPlaceholderPct = presenter.committedPlaceholderPct;
 		impl_->SyncUlwFuse();
 		if (report.failed) impl_->SetFailure(E_FAIL);
 		return report;
@@ -2947,6 +3082,36 @@ namespace Inkeys::Drawing::Draw3
 			sample.periodMs <= kCompositionClockMaxPeriodMs)
 			impl.displayTiming = sample;
 		return impl.displayTiming;
+	}
+
+	double TransparentPresentationController::DiagnosticDisplayRefreshHz(double nowMs) noexcept
+	{
+		if (!impl_) return 0.0;
+		Impl& impl = *impl_;
+		const HWND window = impl.requestedOutputTarget == TransparentOutputTarget::SelectionUlw
+			? impl.selectionWindow : impl.primaryWindow;
+		if (!window) return 0.0;
+		if (window == impl.diagnosticRefreshWindow && impl.diagnosticRefreshSampleMs > 0.0 &&
+			nowMs >= impl.diagnosticRefreshSampleMs &&
+			nowMs - impl.diagnosticRefreshSampleMs < kCompositionClockRereadMs)
+			return impl.diagnosticRefreshHz;
+
+		const DWORD previousError = GetLastError();
+		MONITORINFOEXW monitor = {};
+		monitor.cbSize = sizeof(monitor);
+		const HMONITOR handle = MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST);
+		const bool hasMonitor = handle && GetMonitorInfoW(handle, &monitor);
+		// 桌面 DWM 时序保留小数；副屏采用其当前模式，避免混用主屏节拍。
+		const CompositionTimingSample timing = !hasMonitor || (monitor.dwFlags & MONITORINFOF_PRIMARY)
+			? Impl::SampleCompositionTiming() : CompositionTimingSample{};
+		const bool validTiming = timing.valid && timing.periodMs >= kCompositionClockMinPeriodMs &&
+			timing.periodMs <= kCompositionClockMaxPeriodMs;
+		impl.diagnosticRefreshHz = validTiming ? 1000.0 / timing.periodMs
+			: hasMonitor ? MonitorModeRefreshHz(monitor.szDevice) : 0.0;
+		impl.diagnosticRefreshWindow = window;
+		impl.diagnosticRefreshSampleMs = nowMs;
+		SetLastError(previousError);
+		return impl.diagnosticRefreshHz;
 	}
 
 	double TransparentPresentationController::FramePhaseAdjustMs(double frameStartMs, double intervalMs, double workMs)
@@ -3456,6 +3621,305 @@ namespace Inkeys::Drawing::Draw3
 		}
 	}
 
+	bool CheckDCompScrollReceiptRules(IDXGISwapChain1* chain) noexcept
+	{
+		constexpr auto primary = TransparentOutputTarget::PrimaryDrawpad;
+		constexpr auto dcomp = TransparentPresentMode::DirectCompositionVisualTree;
+		// 用内核事件走生产等待入口。真实链用例还会经过实际的空脏区早退。
+		try
+		{
+			TransparentPresentationController presenter;
+			auto& state = *presenter.impl_;
+			state.scrollReceipt.Presented(S_OK);
+			state.frameLatencyWaitHandle = CreateEventW(nullptr, FALSE, TRUE, nullptr);
+			if (!state.frameLatencyWaitHandle) return false;
+			state.frameLatencyGate.Enable();
+			const auto signaled = presenter.PrepareFrameLatency(8.0, false).state;
+			const auto held = presenter.PrepareFrameLatency(8.0, false).state;
+			state.CloseFrameLatencyHandle();
+			if (signaled != FrameLatencyWaitState::Signaled || held != FrameLatencyWaitState::AlreadyHeld) return false;
+			if (chain)
+			{
+				state.swapChain = chain;
+				if (!presenter.Present(std::span<const RECT>{}, false)) return false;
+			}
+			if (!state.scrollReceipt.valid || state.scrollReceipt.sequence != 1) return false;
+			const auto originalSurface = state.scrollReceipt.surfaceGeneration;
+			if (!presenter.Resize(state.width, state.height) || state.scrollReceipt.valid ||
+				state.scrollReceipt.surfaceGeneration == originalSurface || presenter.SwapChain() != chain) return false;
+			state.scrollReceipt.Presented(S_OK);
+			presenter.MarkRuntimeFailure(DXGI_ERROR_DEVICE_REMOVED);
+			if (state.scrollReceipt.valid || !presenter.RecoveryPending()) return false;
+		}
+		catch (...) { return false; }
+		DCompScrollReceipt receipt{};
+		RecordDCompScrollReceipt(receipt, dcomp, primary, 1, S_OK, S_OK);
+		if (!receipt.valid || receipt.sequence != 1) return false;
+		RecordDCompScrollReceipt(receipt, dcomp, primary, 0, S_OK, S_OK); // 空 dirty / 尚未提交的令牌。
+		RecordDCompScrollReceipt(receipt, dcomp, TransparentOutputTarget::SelectionUlw, 1, S_OK, S_OK);
+		RecordDCompScrollReceipt(receipt, TransparentPresentMode::UlwDirtyRect, primary, 1, S_OK, S_OK);
+		RecordDCompScrollReceipt(receipt, TransparentPresentMode::DwmBlurBehind, primary, 1, S_OK, S_OK);
+		if (!receipt.valid || receipt.sequence != 1) return false;
+		for (HRESULT status : { E_FAIL, DXGI_STATUS_OCCLUDED, S_FALSE })
+		{
+			const auto before = receipt.sequence;
+			RecordDCompScrollReceipt(receipt, dcomp, primary, 1, status, S_OK);
+			if (receipt.valid || receipt.sequence != before) return false;
+			RecordDCompScrollReceipt(receipt, dcomp, primary, 1, S_OK, status);
+			if (receipt.valid || receipt.sequence != before) return false;
+			RecordDCompScrollReceipt(receipt, dcomp, primary, 1, S_OK, S_OK);
+		}
+		const auto before = receipt.sequence;
+		RecordDCompScrollReceipt(receipt, dcomp, primary, 1, S_OK, E_FAIL);
+		if (receipt.valid || receipt.sequence != before) return false;
+		RecordDCompScrollReceipt(receipt, dcomp, primary, 1, S_OK, S_OK);
+		const auto generation = receipt.surfaceGeneration;
+		receipt.RecreateSurface();
+		if (receipt.valid || receipt.surfaceGeneration == generation) return false;
+		for (HRESULT error : { E_INVALIDARG, DXGI_ERROR_INVALID_CALL })
+		{
+			DCompScrollRect scroll{};
+			bool disabled = false, recomposed = false;
+			if (RejectScrollParameters(scroll, disabled, error, DXGI_ERROR_DEVICE_REMOVED) || disabled || scroll.retryFull) return false;
+			int calls = 0;
+			const bool presented = SubmitWithScrollRetry(&scroll, [&](DCompScrollRect* parameters) {
+				++calls;
+				if (!parameters) return recomposed && calls == 2;
+				RejectScrollParameters(*parameters, disabled, error, S_OK);
+				return false;
+			}, [&] { recomposed = true; return true; });
+			if (!presented || !disabled || !scroll.retryFull || calls != 2) return false;
+			scroll.retryFull = false;
+			if (RejectScrollParameters(scroll, disabled, error, S_OK) || scroll.retryFull) return false;
+		}
+		return true;
+	}
+
+	bool RunDCompScrollComparison(ID3D11Device* device, ID3D11DeviceContext* context,
+		UINT width, UINT height, std::span<const ScrollComparisonFrame> frames)
+	{
+		using Microsoft::WRL::ComPtr;
+		if (!device || !context || width == 0 || height == 0 || frames.empty() ||
+			!frames.front().full || frames.size() >= 0xff00) return false;
+		const auto check = [](HRESULT hr, const char* stage)
+		{
+			if (hr == S_OK) return true;
+			std::fprintf(stderr, "[PanScroll] hidden DComp %s hr=0x%08lx\n", stage, static_cast<unsigned long>(hr));
+			return false;
+		};
+		ComPtr<IDXGIDevice> dxgi;
+		ComPtr<IDXGIAdapter> adapter;
+		ComPtr<IDXGIFactory2> factory;
+		if (!check(device->QueryInterface(IID_PPV_ARGS(dxgi.GetAddressOf())), "IDXGIDevice") ||
+			!check(dxgi->GetAdapter(adapter.GetAddressOf()), "GetAdapter") ||
+			!check(adapter->GetParent(IID_PPV_ARGS(factory.GetAddressOf())), "IDXGIFactory2")) return false;
+
+		DXGI_SWAP_CHAIN_DESC1 description{};
+		description.Width = width + 1; // 末列记录帧号，不参与画布滚动，以免人为引入标记残影。
+		description.Height = height;
+		description.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+		description.SampleDesc.Count = 1;
+		description.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+		description.BufferCount = 2;
+		description.Scaling = DXGI_SCALING_STRETCH;
+		description.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
+		description.AlphaMode = DXGI_ALPHA_MODE_PREMULTIPLIED;
+		struct HiddenWindow
+		{
+			HWND handle = nullptr;
+			~HiddenWindow() { if (handle) DestroyWindow(handle); }
+		};
+		struct ComparisonChain
+		{
+			HiddenWindow window;
+			ComPtr<IDXGISwapChain1> chain;
+			ComPtr<ID3D11Texture2D> back;
+			DirectCompositionPresenter visual;
+			std::vector<ComPtr<ID3D11Texture2D>> captures;
+			HANDLE waitable = nullptr;
+			~ComparisonChain() { if (waitable) CloseHandle(waitable); }
+		};
+		std::array<ComparisonChain, 2> chains;
+		for (auto& item : chains)
+		{
+			item.window.handle = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP,
+				L"STATIC", L"", WS_POPUP, 0, 0, static_cast<int>(description.Width), static_cast<int>(height),
+				nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+			if (!item.window.handle)
+			{
+				const DWORD error = GetLastError();
+				return check(error ? HRESULT_FROM_WIN32(error) : E_FAIL, "CreateWindowExW");
+			}
+			// 候选链优先尝试帧延迟句柄；旧运行时不支持时仍验证普通 FLIP 链的像素。
+			if (&item == &chains.front())
+			{
+				auto waitableDescription = description;
+				waitableDescription.Flags |= DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
+				HRESULT hr = factory->CreateSwapChainForComposition(device, &waitableDescription, nullptr, item.chain.GetAddressOf());
+				ComPtr<IDXGISwapChain2> latency;
+				if (SUCCEEDED(hr)) hr = item.chain.As(&latency);
+				if (SUCCEEDED(hr)) hr = latency->SetMaximumFrameLatency(1);
+				if (SUCCEEDED(hr))
+				{
+					item.waitable = latency->GetFrameLatencyWaitableObject();
+					if (!item.waitable) hr = E_FAIL;
+				}
+				if (FAILED(hr))
+				{
+					std::fprintf(stderr, "[PanScroll] waitable probe unavailable hr=0x%08lx; using ordinary chain\n",
+						static_cast<unsigned long>(hr));
+					item.chain.Reset();
+				}
+			}
+			if (!item.chain && !check(factory->CreateSwapChainForComposition(device, &description, nullptr, item.chain.GetAddressOf()),
+				"CreateSwapChainForComposition")) return false;
+			if (!check(item.chain->GetBuffer(0, IID_PPV_ARGS(item.back.GetAddressOf())), "GetBuffer")) return false;
+			const char* stage = nullptr;
+			const HRESULT attached = item.visual.Initialize(item.window.handle, dxgi.Get(), item.chain.Get(), stage);
+			if (!check(attached, stage)) return false;
+		}
+
+		if (!CheckDCompScrollReceiptRules(chains.front().chain.Get())) return false;
+		D3D11_TEXTURE2D_DESC staging{};
+		chains.front().back->GetDesc(&staging);
+		staging.Usage = D3D11_USAGE_STAGING;
+		staging.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+		staging.BindFlags = 0;
+		staging.MiscFlags = 0;
+		const RECT canvas{ 0, 0, static_cast<LONG>(width), static_cast<LONG>(height) };
+		const RECT tagArea{ canvas.right, 0, canvas.right + 1, canvas.bottom };
+		const auto upload = [&](ID3D11Texture2D* target, RECT r, const std::uint32_t* source, UINT pitch)
+		{
+			const D3D11_BOX box{ static_cast<UINT>(r.left), static_cast<UINT>(r.top), 0,
+				static_cast<UINT>(r.right), static_cast<UINT>(r.bottom), 1 };
+			context->UpdateSubresource(target, 0, &box, source, pitch, 0);
+		};
+		constexpr std::uint32_t tagPrefix = 0xffbd0000u;
+		std::vector<std::uint32_t> tags(height, tagPrefix | 0xffffu);
+		const std::vector<std::uint32_t> blank(static_cast<size_t>(width) * height);
+		const UINT rowPitch = width * sizeof(std::uint32_t);
+		DXGI_PRESENT_PARAMETERS whole{};
+		context->OMSetRenderTargets(0, nullptr, nullptr);
+		// 先填充轮换槽，读回时不使用首轮的未定义内容。
+		for (UINT seed = 0; seed <= description.BufferCount; ++seed)
+		{
+			for (auto& item : chains)
+			{
+				upload(item.back.Get(), canvas, blank.data(), rowPitch);
+				upload(item.back.Get(), tagArea, tags.data(), sizeof(tags[0]));
+				if (!check(item.chain->Present1(0, 0, &whole), "seed Present1")) return false;
+			}
+		}
+
+		bool fullRequired = true;
+		bool waitableTimedOut = false;
+		bool previousRejected = false;
+		// 尾部探针只推进链，使最后一张真实提交的表面也轮回到可读的逻辑 buffer 0。
+		for (size_t index = 0; index < frames.size() + description.BufferCount + 1; ++index)
+		{
+			const auto* frame = index < frames.size() ? &frames[index] : nullptr;
+			if (frame && (frame->pixels.size() != blank.size() || (fullRequired && !frame->full))) return false;
+			fullRequired = false;
+			std::fill(tags.begin(), tags.end(), tagPrefix | static_cast<std::uint32_t>(index));
+			for (auto& item : chains)
+			{
+				if (item.waitable)
+				{
+					const DWORD waited = WaitForSingleObject(item.waitable, 0);
+					if (waited == WAIT_TIMEOUT) waitableTimedOut = true;
+					else if (waited != WAIT_OBJECT_0)
+					{
+						const DWORD error = GetLastError();
+						return check(error ? HRESULT_FROM_WIN32(error) : E_FAIL, "waitable poll");
+					}
+				}
+				// 失败的提交没有轮换，当前可写表面此时还保留着失败帧的部分绘制。
+				if (!previousRejected)
+				{
+					ComPtr<ID3D11Texture2D> capture;
+					if (!check(device->CreateTexture2D(&staging, nullptr, capture.GetAddressOf()), "create readback")) return false;
+					// D3D11 的 buffer 0 会轮换。在覆写前排队拷贝，全组 (0, 0) 提交完成后才 Map。
+					context->CopyResource(capture.Get(), item.back.Get());
+					item.captures.push_back(std::move(capture));
+				}
+				const bool reference = &item == &chains.back();
+				DXGI_PRESENT_PARAMETERS parameters{};
+				std::vector<RECT> dirty;
+				DCompScrollRect scroll{};
+				const auto& pixels = frame ? frame->pixels : blank;
+				if (!frame || frame->full || reference)
+					upload(item.back.Get(), canvas, pixels.data(), rowPitch);
+				else
+				{
+					dirty = frame->dirty;
+					for (const auto& r : dirty)
+					{
+						if (r.left < 0 || r.top < 0 || r.right > canvas.right || r.bottom > canvas.bottom ||
+							r.left >= r.right || r.top >= r.bottom) return false;
+						upload(item.back.Get(), r, pixels.data() + static_cast<size_t>(r.top) * width + r.left, rowPitch);
+					}
+					dirty.push_back(tagArea);
+					scroll.destination = frame->scrollRect;
+					scroll.offset = frame->offset;
+					parameters = MakeSwapChainPresentParameters(dirty, false,
+						IsRectEmpty(&scroll.destination) ? nullptr : &scroll);
+				}
+				upload(item.back.Get(), tagArea, tags.data(), sizeof(tags[0]));
+				// 在已写入脏区后传递非法同步间隔，验证失败表面也由下一次全帧完整覆盖。
+				const HRESULT result = item.chain->Present1(frame && frame->fail ? 5u : 0u, 0, &parameters);
+				if (frame && frame->fail)
+				{
+					if ((result != E_INVALIDARG && result != DXGI_ERROR_INVALID_CALL) ||
+						!check(device->GetDeviceRemovedReason(), "device after rejected Present1")) return false;
+				}
+				else if (!check(result, reference ? "reference Present1" : "candidate Present1")) return false;
+			}
+			previousRejected = frame && frame->fail;
+			fullRequired = previousRejected;
+		}
+
+		if (chains.front().waitable)
+			std::fprintf(stdout, "[PanScroll] real waitable zero-timeout observed=%u\n", waitableTimedOut ? 1u : 0u);
+		for (auto& item : chains)
+		{
+			std::vector<bool> seen(frames.size());
+			for (const auto& capture : item.captures)
+			{
+				D3D11_MAPPED_SUBRESOURCE mapped{};
+				if (!check(context->Map(capture.Get(), 0, D3D11_MAP_READ, 0, &mapped), "map returned buffer")) return false;
+				const auto* row = static_cast<const BYTE*>(mapped.pData);
+				std::uint32_t tag{};
+				std::memcpy(&tag, row + rowPitch, sizeof(tag));
+				const size_t index = tag & 0xffffu;
+				bool same = (tag & 0xffff0000u) == tagPrefix;
+				if (same && index < frames.size())
+				{
+					same = !frames[index].fail;
+					for (UINT y = 0; same && y < height; ++y)
+					{
+						same = std::memcmp(row, frames[index].pixels.data() + static_cast<size_t>(y) * width, rowPitch) == 0;
+						row += mapped.RowPitch;
+					}
+					seen[index] = same;
+				}
+				context->Unmap(capture.Get(), 0);
+				if (!same)
+				{
+					std::fprintf(stderr, "[PanScroll] %s returned buffer mismatch tag=0x%08x\n",
+						&item == &chains.back() ? "reference" : "candidate", static_cast<unsigned>(tag));
+					return false;
+				}
+			}
+			for (size_t index = 0; index < frames.size(); ++index)
+				if (!frames[index].fail && !seen[index])
+				{
+					std::fprintf(stderr, "[PanScroll] hidden DComp did not return frame %zu for readback\n", index);
+					return false;
+				}
+		}
+		return true;
+	}
+
 	int RunUlwPipelineSelfTest() noexcept
 	{
 		// 双槽异步读回的 DIB 逐字节对照：同一张最终纹理，异步 presenter 与同步 presenter 各自读回，
@@ -3706,18 +4170,20 @@ namespace Inkeys::Drawing::Draw3
 							region.Add(dirtyRects[1]);
 							writeSentinel(sentinelPixel);
 							timing.nowMs = 1000.0 + 2.0 * timing.refreshMs;
+							presenter.composedPlaceholderPct = 25.0;
 							if (!check(submit(region, presentFull), name)) return;
 							if (async && !presentFull)
 							{
 								check(presenter.pending.active && presenter.pipelineSummary.ulwCalls == callsBefore,
 									"multi-region batch deferred before changing flag");
+								presenter.composedPlaceholderPct = 0.0;
 								presenter.multiStepCommitEnabled.store(!multiStep, std::memory_order_relaxed);
 								if (!check(presenter.CompleteBeforeIdle(finalTexture.Get(), timing.nowMs, waitedMs), name)) return;
 							}
 
 							check(presenter.pipelineSummary.ulwCalls - callsBefore == expectedCommits.size() &&
 								presenter.lastCommittedRectCount == expectedCommits.size() &&
-								presenter.completedUpdates - batchesBefore == 1, name);
+								presenter.completedUpdates - batchesBefore == 1 && presenter.committedPlaceholderPct == 25.0, name);
 							check(actualCommits.Rects().size() == expectedCommits.size() &&
 								std::equal(actualCommits.Rects().begin(), actualCommits.Rects().end(), expectedCommits.begin(),
 									[](const RECT& actual, const RECT& expected) { return EqualRect(&actual, &expected) != FALSE; }),

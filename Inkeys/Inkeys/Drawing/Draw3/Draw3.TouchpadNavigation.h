@@ -54,6 +54,59 @@ namespace Inkeys::Drawing::Draw3
 			}
 		};
 
+		// 消费端只提交通过准入的累计像素，不以绘制帧到达时间代替样本时钟。
+		class TouchpadNavigationVelocity
+		{
+		public:
+			void Reset() noexcept { *this = {}; }
+			void ResetForAdmission(std::uint64_t revision) noexcept
+			{
+				if (previous_.admissionRevision != revision) Reset();
+			}
+			// 超过 1/16 秒（62.5 ms）没有准入样本就退休预测，保留手势身份以接续系统惯性。
+			bool ExpireIfStale(std::int64_t nowQpc, std::int64_t frequency) noexcept
+			{
+				if (previous_.qpc > 0 && nowQpc > previous_.qpc && nowQpc - previous_.qpc > frequency / 16)
+				{
+					pixelsPerSecond_ = {};
+					predictionExpired_ = true;
+				}
+				return predictionExpired_;
+			}
+			void Observe(const TouchpadNavigationSample& sample, std::int64_t frequency) noexcept
+			{
+				if (sample.phase == TouchpadNavigationPhase::Ready || sample.phase == TouchpadNavigationPhase::Cancelled ||
+					sample.qpc <= 0 || frequency <= 0)
+				{ Reset(); return; }
+				if (sample.epoch != previous_.epoch || sample.admissionRevision != previous_.admissionRevision ||
+					(sample.phase == TouchpadNavigationPhase::Running && previous_.phase == TouchpadNavigationPhase::Inertia))
+					Reset();
+				if (!previous_.qpc && sample.phase != TouchpadNavigationPhase::Running) return;
+				if (previous_.qpc && sample.qpc < previous_.qpc) return;
+				if (previous_.qpc && sample.qpc > previous_.qpc)
+				{
+					predictionExpired_ = false;
+					if (!ExpireIfStale(sample.qpc, frequency))
+					{
+						const double perSecond = static_cast<double>(frequency) / (sample.qpc - previous_.qpc);
+						pixelsPerSecond_ = { (sample.cumulativeX - previous_.cumulativeX) * perSecond,
+							(sample.cumulativeY - previous_.cumulativeY) * perSecond };
+					}
+				}
+				// 同 QPC 不产生速度，用最新累计值作为下一次正间隔的起点。
+				previous_ = sample;
+			}
+			std::array<float, 2> VelocityDip(double dipPerPixelX, double dipPerPixelY) const noexcept
+			{
+				return { static_cast<float>(pixelsPerSecond_[0] * dipPerPixelX),
+					static_cast<float>(pixelsPerSecond_[1] * dipPerPixelY) };
+			}
+		private:
+			TouchpadNavigationSample previous_;
+			std::array<double, 2> pixelsPerSecond_ = {};
+			bool predictionExpired_ = false;
+		};
+
 		// 仅数值跨线程；同阶段累计值可合并，阶段边沿和终态不能被 Move 覆盖。
 		class TouchpadNavigationBridge
 		{

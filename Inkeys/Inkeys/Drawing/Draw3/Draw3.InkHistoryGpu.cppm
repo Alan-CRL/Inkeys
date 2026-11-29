@@ -118,6 +118,28 @@ export namespace Inkeys::Drawing::Draw3
 		Failed
 	};
 
+	// 预测最多占全池的四分之一（默认 128 槽），每帧至多提交四个新节点，含递归子节点。
+	inline constexpr size_t kCompositionPrebuildSlotDivisor = 4;
+	inline constexpr size_t kCompositionPrebuildNodesPerFrame = 4;
+
+	struct CompositionPrebuildFrame
+	{
+		size_t nodes = 0; // 诊断开启时统计成功建立的节点。
+		std::span<const SignedTileCoordinate> protectedTiles = {}; // 本帧即将露出的前缘瓦片。
+		size_t attempts = 0; // GPU 失败的尝试也占本帧工作额度。
+	};
+
+	struct CompositionRestoreTileStats
+	{
+		size_t cacheHitTiles = 0;
+		size_t cacheRebuildTiles = 0;
+		size_t directTiles = 0;
+		size_t emptyTiles = 0;
+		uint64_t firstBuildKey = 0;
+		size_t prebuildHits = 0;
+		size_t prebuildEvictRebuilds = 0;
+	};
+
 	struct CompositionRestoreRequest
 	{
 		HistoryCanvasIdentity canvas = {};
@@ -133,12 +155,21 @@ export namespace Inkeys::Drawing::Draw3
 		bool clearTargetTiles = true;
 		// 冷撤回先按候选可见性重建，成功后再提交 CPU history。
 		std::optional<RenderItemId> excludedItem;
-		// 直接回放的降级路径会借用并清除 L0/L1；书写或焦点层正在使用它们时必须为 false（C2a S5），
+		// 常规历史恢复的直接回放会借用并清除 L0/L1；就绪恢复降级时只用专用暂存层。
+		// 书写或焦点层正在使用时沿用禁止降级的门控（C2a S5），
 		// 此时缓存路径失败就直接返回 Failed，由调用方保持该块为“缺失”稍后重试。
 		bool allowDirectReplay = true;
 		// 渐进冷恢复（C2a S9）：不建合成缓存节点，按层序逐项光栅到预清暂存片并立即应用到 L2。
 		// 冷翻页时一页所需节点远超缓存容量，建树大多白做；结果与树路径同为有序重放语义，量化位置不同可有 ±1 差。
 		bool preferOrderedReplay = false;
+		// 可选诊断，累加成功写回 L2 的瓦片，不改变兼容用的汇总 path。
+		CompositionRestoreTileStats* tileStats = nullptr;
+		// 就绪恢复按单块提交；writeRects 是该块互不相交的屏幕缺失域，留空表示整块。
+		std::span<const RECT> writeRects = {};
+		bool readinessRestore = false;
+		bool panStripRestore = false;
+
+		InkViewport RasterViewport() const noexcept { return { viewportX, viewportY, rasterKey.scale }; }
 	};
 
 	struct CompositionRestoreResult
@@ -156,6 +187,7 @@ export namespace Inkeys::Drawing::Draw3
 		size_t undoPages = 0, undoSlices = 0;
 		size_t compositionPages = 0, compositionSlices = 0;
 		size_t hotEntries = 0, residentNodes = 0;
+		size_t prebuildNodes = 0;
 	};
 
 	// 诊断：进程内所有 cache 的 RestoreComposition 调用总数（隐藏窗口测试断言焦点期间不重放 tile）。
@@ -227,13 +259,22 @@ export namespace Inkeys::Drawing::Draw3
 			InkHistoryRasterKey rasterKey, InkRasterStateToken currentState) const noexcept;
 		void DiscardHotPreimages() noexcept;
 
+		// 用重叠区的屏幕位差更新环形原点并清空露出条带；失败时调用方整清重建。
+		bool TryShiftL2(const RECT& source, const RECT& destination, std::span<const RECT> exposed);
 		CompositionRestoreResult RestoreComposition(
 			const CompositionRestoreRequest& request);
 		bool PrimeCompositionNode(HistoryCanvasIdentity canvas,
 			InkHistoryRasterKey rasterKey, const InkCanvas& documentCanvas,
 			const CanvasRuntimeHistory& history, CompositionNodeId node,
 			SignedTileCoordinate tile, int canvasWidth, int canvasHeight);
+		// 按实际恢复区间预建可缓存段；空 frame 表示静止补建，可替换未受保护的离屏节点，均不写 L2。
+		bool PrebuildCompositionTile(const CompositionRestoreRequest& request,
+			SignedTileCoordinate tile, CompositionPrebuildFrame* prediction = nullptr,
+			std::span<const SignedTileCoordinate> postStopLeading = {});
 		void DiscardCompositionCache() noexcept;
+		// 让普通历史恢复和空闲维护造成的重建也归入当前诊断帧。
+		void SetPrebuildDiagnosticStats(CompositionRestoreTileStats* stats) noexcept;
+		uint64_t NextCompositionBuildKey() const noexcept; // 诊断用的帧首缓存节点分界。
 		InkHistoryGpuResidency Residency() const noexcept;
 
 		// 诊断：累计 RestoreComposition 调用次数，用于断言编辑焦点期间不重放 tile。
@@ -245,6 +286,8 @@ export namespace Inkeys::Drawing::Draw3
 
 		// 取得当前历史内容的概览；内容戳未变时直接复用，否则整页重建。
 		PageOverviewView EnsurePageOverview(const PageOverviewRequest& request);
+		// 合成只查新鲜概览，不能触发整页构建。
+		PageOverviewView FindPageOverview(HistoryCanvasIdentity canvas, uint64_t contentStamp) const noexcept;
 		// 新追加一项后增量画进概览：要求概览恰好对应追加前的内容（previousStamp）且新项落在覆盖范围内；
 		// 否则把该画布的概览标为过期并返回 false，下次 Ensure 时整页重建。
 		bool AppendPageOverviewItem(const PageOverviewRequest& request,

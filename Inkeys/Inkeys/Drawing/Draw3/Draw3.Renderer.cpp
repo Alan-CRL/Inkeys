@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <array>
 #include <cassert>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdint>
@@ -139,16 +140,130 @@ namespace Inkeys::Drawing::Draw3
 				"画布粒子着色器不可用，已仅保留激光主体与点击光波。");
 		}
 	}
+	namespace
+	{
+		constexpr LONG kL2BandSize = 64;
+
+		LONG WrapL2Coordinate(int64_t value, LONG extent) noexcept
+		{
+			const LONG remainder = static_cast<LONG>(value % extent);
+			return remainder < 0 ? remainder + extent : remainder;
+		}
+
+		L2RectMapping SplitL2Rect(RECT screen, SIZE size, POINT origin) noexcept
+		{
+			L2RectMapping result;
+			screen.left = (std::max)(0L, screen.left);
+			screen.top = (std::max)(0L, screen.top);
+			screen.right = (std::min)(size.cx, screen.right);
+			screen.bottom = (std::min)(size.cy, screen.bottom);
+			if (screen.left >= screen.right || screen.top >= screen.bottom) return result;
+			if (!origin.x && !origin.y)
+			{
+				result.pieces[result.count++] = { screen, screen };
+				return result;
+			}
+			// 每轴至多跨一次接缝；两套坐标在同一块内只相差整数平移。
+			for (LONG y = screen.top; y < screen.bottom;)
+			{
+				const LONG ty = (y + origin.y) % size.cy;
+				const LONG height = (std::min)(screen.bottom - y, size.cy - ty);
+				for (LONG x = screen.left; x < screen.right;)
+				{
+					const LONG tx = (x + origin.x) % size.cx;
+					const LONG width = (std::min)(screen.right - x, size.cx - tx);
+					result.pieces[result.count++] = {
+						{ x, y, x + width, y + height }, { tx, ty, tx + width, ty + height } };
+					x += width;
+				}
+				y += height;
+			}
+			return result;
+		}
+
+		void CopyTextureRect(ID3D11DeviceContext* context, ID3D11Texture2D* dst, LONG x, LONG y,
+			ID3D11Texture2D* src, RECT rect)
+		{
+			const D3D11_BOX box = { static_cast<UINT>(rect.left), static_cast<UINT>(rect.top), 0,
+				static_cast<UINT>(rect.right), static_cast<UINT>(rect.bottom), 1 };
+			context->CopySubresourceRegion(dst, 0, x, y, 0, src, 0, &box);
+		}
+	}
+
+	void InkRenderer::AdvanceL2Origin(LONG dx, LONG dy) noexcept
+	{
+		if (!l2Size_.cx || !l2Size_.cy) return;
+		// 转回后视口仍可能非零，原点只能从上次布局按视口增量推进。
+		l2Origin_.x = WrapL2Coordinate(static_cast<int64_t>(l2Origin_.x) + dx, l2Size_.cx);
+		l2Origin_.y = WrapL2Coordinate(static_cast<int64_t>(l2Origin_.y) + dy, l2Size_.cy);
+	}
+
+	L2RectMapping InkRenderer::MapL2Rect(RECT screen) const noexcept
+	{
+		return SplitL2Rect(screen, l2Size_, l2Origin_);
+	}
+
+	bool InkRenderer::NormalizeL2()
+	{
+		const unsigned axes = static_cast<unsigned>(l2Origin_.x != 0) + static_cast<unsigned>(l2Origin_.y != 0);
+		if (!axes) return true;
+		using Clock = std::chrono::steady_clock;
+		const auto started = measureL2Normalize ? Clock::now() : Clock::time_point{};
+		const bool preserved = !forceL2ScratchAllocationFailure_ &&
+			(!l2Origin_.x || l2HorizontalBand_) && (!l2Origin_.y || l2VerticalBand_);
+		context->OMSetRenderTargets(0, nullptr, nullptr);
+		if (preserved)
+		{
+			const auto rotateBand = [&](ID3D11Texture2D* scratch, RECT band, POINT axisOrigin) {
+				// D3D11 不允许同一子资源间复制。整条带先读到暂存，两段回写时源像素始终完整。
+				CopyTextureRect(context.Get(), scratch, 0, 0, layerL2Texture.Get(), band);
+				const auto mapping = SplitL2Rect(band, l2Size_, axisOrigin);
+				for (size_t i = 0; i < mapping.count; ++i)
+				{
+					const auto& piece = mapping.pieces[i];
+					const RECT local = { piece.texture.left - band.left, piece.texture.top - band.top,
+						piece.texture.right - band.left, piece.texture.bottom - band.top };
+					CopyTextureRect(context.Get(), layerL2Texture.Get(), piece.screen.left, piece.screen.top,
+						scratch, local);
+				}
+			};
+			if (l2Origin_.x)
+				for (LONG y = 0; y < l2Size_.cy; y += kL2BandSize)
+					rotateBand(l2HorizontalBand_.Get(), { 0, y, l2Size_.cx, (std::min)(y + kL2BandSize, l2Size_.cy) },
+						{ l2Origin_.x, 0 });
+			if (l2Origin_.y)
+				for (LONG x = 0; x < l2Size_.cx; x += kL2BandSize)
+					rotateBand(l2VerticalBand_.Get(), { x, 0, (std::min)(x + kL2BandSize, l2Size_.cx), l2Size_.cy },
+						{ 0, l2Origin_.y });
+		}
+		else
+		{
+			ClearRTV(layerL2RTV.Get(), kTransparentLayerClearColor);
+			static const bool reported = Inkeys::Log::TryWrite(Inkeys::Log::Level::Warn,
+				Inkeys::Log::Module::Draw3, std::nullopt, "L2 转回暂存分配失败，已清空并重建可见瓦片。");
+			(void)reported;
+		}
+		l2Origin_ = {};
+		if (onL2Normalized && (!preserved || measureL2Normalize))
+		{
+			const double ms = measureL2Normalize ? std::chrono::duration<double, std::milli>(Clock::now() - started).count() : 0;
+			onL2Normalized(preserved, axes, ms);
+		}
+		return preserved;
+	}
+
 	void InkRenderer::CopyResource(ID3D11Texture2D* dst, ID3D11Texture2D* src, RECT rect)
 	{
-		D3D11_BOX sourceRegion = {};
-		sourceRegion.left = rect.left;
-		sourceRegion.top = rect.top;
-		sourceRegion.front = 0;
-		sourceRegion.right = rect.right;
-		sourceRegion.bottom = rect.bottom;
-		sourceRegion.back = 1;
-		context->CopySubresourceRegion(dst, 0, rect.left, rect.top, 0, src, 0, &sourceRegion); // 只复制脏矩形，减少 backbuffer 更新量。
+		if (src == layerL2Texture.Get() && (l2Origin_.x || l2Origin_.y))
+		{
+			const auto mapping = MapL2Rect(rect);
+			for (size_t i = 0; i < mapping.count; ++i)
+			{
+				const auto& piece = mapping.pieces[i];
+				CopyTextureRect(context.Get(), dst, piece.screen.left, piece.screen.top, src, piece.texture);
+			}
+		}
+		else CopyTextureRect(context.Get(), dst, rect.left, rect.top, src, rect);
 	}
 
 	bool InkRenderer::ApplyOperatorLayers(ID3D11RenderTargetView* dstRTV,
@@ -162,6 +277,7 @@ namespace Inkeys::Drawing::Draw3
 		const OperatorLayerResources& stableLayer, const OperatorLayerResources& liveLayer,
 		std::span<const RECT> rects, OperatorLayerMergeMode mergeMode)
 	{
+		if (dstRTV == layerL2RTV.Get()) NormalizeL2();
 		return ResolveOperatorLayers(dstRTV, &stableLayer, liveLayer, rects,
 			mergeMode == OperatorLayerMergeMode::Ordered ? 2.0f : 1.0f);
 	}
@@ -174,7 +290,14 @@ namespace Inkeys::Drawing::Draw3
 	bool InkRenderer::ApplyOperatorLayer(ID3D11RenderTargetView* dstRTV, const OperatorLayerResources& layer,
 		std::span<const RECT> rects)
 	{
+		if (dstRTV == layerL2RTV.Get()) NormalizeL2();
 		return ResolveOperatorLayers(dstRTV, nullptr, layer, rects, 25.0f); // PS 类型 25 只读 t4/t5。
+	}
+
+	bool InkRenderer::ApplyOperatorLayerToPhysicalL2(const OperatorLayerResources& layer, RECT tileLocalRect)
+	{
+		// 瓦片回放已按接缝拆开并设置输出视口，采样坐标仍是瓦片局部坐标。
+		return ResolveOperatorLayers(layerL2RTV.Get(), nullptr, layer, tileLocalRect, 25.0f);
 	}
 
 	bool InkRenderer::ResolveOperatorLayers(ID3D11RenderTargetView* dstRTV, const OperatorLayerResources* stableLayer,
@@ -473,6 +596,7 @@ namespace Inkeys::Drawing::Draw3
 	{
 		const float clearColor[4] = { color.x, color.y, color.z, color.w };
 		context->ClearRenderTargetView(renderTargetView, clearColor);
+		if (renderTargetView == layerL2RTV.Get()) l2Origin_ = {};
 	}
 
 	void InkRenderer::ClearOperatorLayer(const OperatorLayerResources& layer)
@@ -508,6 +632,20 @@ namespace Inkeys::Drawing::Draw3
 		const float retainIdentity[4] = { 1.0f, 1.0f, 1.0f, 1.0f }; // Retain=1 表示不改变下层。
 		context1_->ClearView(layer.addRTV.Get(), transparent, rects.data(), static_cast<UINT>(rects.size()));
 		context1_->ClearView(layer.retainRTV.Get(), retainIdentity, rects.data(), static_cast<UINT>(rects.size()));
+	}
+
+	RECT InkRenderer::OperatorContentBounds(const OperatorLayerResources& layer) const noexcept
+	{
+		const auto* tracking = ContentTrackingFor(layer);
+		const LONG width = static_cast<LONG>(viewportWidth), height = static_cast<LONG>(viewportHeight);
+		if (!tracking || tracking->untracked) return { 0, 0, width, height };
+		RECT bounds{};
+		for (uint32_t i = 0; i < tracking->count; ++i)
+		{
+			const RECT rect = ExpandOperatorClearRect(tracking->rects[i], width, height);
+			UnionRect(&bounds, &bounds, &rect);
+		}
+		return bounds;
 	}
 
 	bool InkRenderer::CanClearOperatorLayerRegion(const OperatorLayerResources& layer) const noexcept
@@ -872,9 +1010,22 @@ namespace Inkeys::Drawing::Draw3
 		renderTargetDescription.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
 		if (FAILED(device->CreateRenderTargetView(layerL2Texture.Get(), &renderTargetDescription, layerL2RTV.ReleaseAndGetAddressOf()))) return false;
 		// 快照是可选视觉兜底；分配失败时权威 L2 与逐 tile 恢复仍可继续。
-		CreateTrustedL2SnapshotResources(width, height);
 		if (!CreateOperatorLayerResources(width, height, layerL1)) return false; // L1 保存当前笔画已确认前缀操作。
 		if (!CreateOperatorLayerResources(width, height, layerL0)) return false; // L0 保存每帧变化的笔锋和预测操作。
+		l2Size_ = { static_cast<LONG>(width), static_cast<LONG>(height) };
+		l2Origin_ = {};
+		// 现有激光暂存是 RGBA8，不能复制 BGRA8 的 L2。窄带只用于拷贝，无需 RTV/SRV。
+		textureDescription.BindFlags = 0;
+		textureDescription.Height = (std::min)(height, static_cast<UINT>(kL2BandSize));
+		l2HorizontalBand_.Reset();
+		l2VerticalBand_.Reset();
+		if (!forceL2ScratchAllocationFailure_)
+		{
+			device->CreateTexture2D(&textureDescription, nullptr, l2HorizontalBand_.GetAddressOf());
+			textureDescription.Width = (std::min)(width, static_cast<UINT>(kL2BandSize));
+			textureDescription.Height = height;
+			device->CreateTexture2D(&textureDescription, nullptr, l2VerticalBand_.GetAddressOf());
+		}
 		// 可选 Laser 主体由工具选择控制；普通画布不预留整屏激光纹理。
 
 		SetScreenSize(static_cast<float>(width), static_cast<float>(height));
@@ -894,9 +1045,12 @@ namespace Inkeys::Drawing::Draw3
 		}
 		backBufferRTV.Reset();
 		backBufferTexture.Reset();
-		ReleaseTrustedL2SnapshotResources();
 		shapeMaterialLayer_ = {};
 		shapeCompositeLayer_ = {};
+		l2Origin_ = {};
+		l2Size_ = {};
+		l2HorizontalBand_.Reset();
+		l2VerticalBand_.Reset();
 		layerL2RTV.Reset();
 		layerL2Texture.Reset();
 		layerL1.addRTV.Reset();
@@ -938,7 +1092,7 @@ namespace Inkeys::Drawing::Draw3
 		operatorSampler.Reset();
 		InvalidateEraserCursorCache();
 		eraserCursorSampler_.Reset();
-		ReleaseTrustedL2SnapshotPipeline();
+		ReleaseOverviewPlaceholderPipeline();
 		ReleaseDebugOverlayResources();
 		whiteboardPatternUnderBlendState_.Reset();
 		whiteboardPatternPrimitives_.clear();
@@ -974,6 +1128,7 @@ namespace Inkeys::Drawing::Draw3
 
 		const UINT oldWidth = static_cast<UINT>(viewportWidth);
 		const UINT oldHeight = static_cast<UINT>(viewportHeight);
+		NormalizeL2(); // 保留下来的交集按屏幕坐标复制。
 		Microsoft::WRL::ComPtr<ID3D11Texture2D> oldL2Texture = layerL2Texture; // 临时保留旧稳定层用于拷贝。
 		Microsoft::WRL::ComPtr<ID3D11Texture2D> oldL1AddTexture = layerL1.addTexture;
 		Microsoft::WRL::ComPtr<ID3D11Texture2D> oldL1RetainTexture = layerL1.retainTexture; // L1 的完整仿射操作都要保留。
@@ -1185,7 +1340,7 @@ namespace Inkeys::Drawing::Draw3
 		samplerDescription.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
 		if (FAILED(device->CreateSamplerState(&samplerDescription,
 			eraserCursorSampler_.ReleaseAndGetAddressOf()))) return false;
-		CreateTrustedL2SnapshotPipeline(); // 可选 pass 失败时仅禁用动态快照兜底。
+		CreateOverviewPlaceholderPipeline();
 		return LoadShaders(driver) && EnsureShapePipeline();
 	}
 
@@ -2265,6 +2420,7 @@ namespace Inkeys::Drawing::Draw3
 					for (uint32_t x = 8; x < 56; ++x)
 						canvas[y * side + x] = colors[(x / 2 + 3 * (y / 2)) % ARRAYSIZE(colors)];
 				testContext->OMSetRenderTargets(0, nullptr, nullptr);
+				renderer.NormalizeL2();
 				testContext->UpdateSubresource(renderer.layerL2Texture.Get(), 0, nullptr, canvas.data(), side * 4u, 0);
 				if (!check(renderer.GpuClearSpawnAvailable() && renderer.CaptureCanvasClearSnapshot(),
 					"GPU clear is available with a production canvas snapshot")) return 1;
@@ -2638,7 +2794,7 @@ namespace Inkeys::Drawing::Draw3
 					const auto readRows = [&](ID3D11Texture2D* texture, size_t bytesPerPixel)
 					{
 						std::vector<unsigned char> result;
-						if (!texture) return result;
+						if (!texture || (texture == offscreen.layerL2Texture.Get() && !offscreen.NormalizeL2())) return result;
 						D3D11_TEXTURE2D_DESC readDescription = {};
 						texture->GetDesc(&readDescription);
 						readDescription.Usage = D3D11_USAGE_STAGING;

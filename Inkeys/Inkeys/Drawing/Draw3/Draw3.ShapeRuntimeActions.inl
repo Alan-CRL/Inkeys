@@ -77,7 +77,8 @@ auto logShapeGestureSummary = [&](const char* result)
 	shapeGestureStats = {};
 };
 // 旧路径（回退开关或不在焦点层的编辑）：Preview 也在原 RenderItem 层位重放，复制候选并清缓存。
-auto replayShapeEdit = [&](const std::optional<draw3::shapes::ShapeObject>& after,RECT& dirty,bool commit) -> bool
+auto replayShapeEdit = [&](const std::optional<draw3::shapes::ShapeObject>& after,RECT& dirty,bool commit,
+	bool useHotPreimages = true) -> bool
 {
 	if (!shapeUi.editor.item || !shapeUi.editor.object || !document_ || currentPageIndex_ >= pageRuntimeStates.size()) return false;
 	auto* page = document_->PageAt(currentPageIndex_); auto* canvas = page ? page->FindCanvas(kDefaultDeviceKey) : nullptr;
@@ -109,8 +110,8 @@ auto replayShapeEdit = [&](const std::optional<draw3::shapes::ShapeObject>& afte
 	if (metricsState_) metricsState_->BeginLocalWrite(metricsBefore);
 	if (!commit) ShapePreviewMetrics().compositionDiscards.fetch_add(1,std::memory_order_relaxed);
 	// 区间重建（C2a S8）：预览/提交只失效受影响项的叶到根，不再整体丢弃合成缓存；预览期间热前像仍全部丢弃。
-	historyGpuCache.DiscardHotPreimages(); compositionMaintenance.clear();
-	renderer_.InvalidateTrustedL2Snapshot(); trustedSnapshotSignatureValid = false;
+	if (useHotPreimages) historyGpuCache.DiscardHotPreimages();
+	compositionMaintenance.clear();
 	const CompositionRestoreRequest request{identity,key,&candidate,&candidateRuntime.history,tiles,
 		candidateRuntime.history.Items().size(),viewport.x,viewport.y,size.width,size.height,true};
 	const bool attempt = metricsState_ ? metricsState_->BeginRasterAttempt() : false;
@@ -128,7 +129,7 @@ auto replayShapeEdit = [&](const std::optional<draw3::shapes::ShapeObject>& afte
 		const auto recovered = historyGpuCache.RestoreComposition(rollback);
 		if (metricsState_) metricsState_->RasterReturned(retry,recovered.path != CompositionRestorePath::Failed,!IsEmptyRect(recovered.dirty));
 		UnionRectInPlace(dirty,recovered.dirty); shapeUi.editor.preview.reset();
-		viewportVisibleClear = false; viewportRefreshPending = true; viewportRefreshClearsTransient = false;
+		viewportVisibleClear = false; viewportRefreshPending = true;
 		return false;
 	}
 	// 预览与提交都整块写入了这些块：标记就绪，预算恢复不会用正式历史擦掉预览（C2a 审查第 3 条）。
@@ -190,16 +191,6 @@ auto dropFocusLayer = [&](RECT& dirty)
 	renderer_.ClearOperatorLayerContent(renderer_.layerL1);
 	ShapePreviewMetrics().focusDrops.fetch_add(1,std::memory_order_relaxed);
 };
-// 可信快照是唯一读取完整 L2 的路径：L2 变化后立即按新内容刷新，平移回退不会缺少刚落定的图形。
-auto refreshTrustedSnapshotAfterL2Write = [&]()
-{
-	renderer_.InvalidateTrustedL2Snapshot(); trustedSnapshotSignatureValid = false;
-	if (!viewportVisibleClear || !document_ || currentPageIndex_ >= pageRuntimeStates.size()) return;
-	const auto* page = document_->PageAt(currentPageIndex_); const auto* canvas = page ? page->FindCanvas(kDefaultDeviceKey) : nullptr;
-	if (!canvas || !renderer_.RefreshTrustedL2Snapshot(canvas->Viewport().x,canvas->Viewport().y)) return;
-	trustedSnapshotSignatureValid = true; trustedSnapshotPageIndex = currentPageIndex_;
-	trustedSnapshotRevision = pageRuntimeStates[currentPageIndex_].history.Revision(); trustedSnapshotViewport = canvas->Viewport();
-};
 // 回退开关：焦点层绘制或落定失败时，按权威文档对该项 tile 重放（缓存与文档一致，无需复制/清缓存）。
 auto restoreItemTilesAuthoritative = [&](const PendingL2Item& entry,RECT& dirty) -> bool
 {
@@ -216,13 +207,14 @@ auto restoreItemTilesAuthoritative = [&](const PendingL2Item& entry,RECT& dirty)
 		markTilesReady(state->compositionTiles); // 整块重放：按覆盖域提交就绪（C2a S5）
 		return true;
 	}
-	viewportVisibleClear = false; viewportRefreshPending = true; viewportRefreshClearsTransient = false;
+	viewportVisibleClear = false; viewportRefreshPending = true;
 	return false;
 };
 // 落定：把最终对象一次光栅化进 L2（与完成笔画首次提交相同的 L1→L2 算子），随后释放 L1。
-auto materializeFocusLayer = [&](RECT& dirty)
+auto materializeFocusLayer = [&](RECT& dirty,bool useHotPreimages)
 {
 	auto& focus = shapeUi.focus; if (!focus.Active()) return;
+	renderer_.NormalizeL2();
 	auto pending = std::move(focus.pending); focus.pending.clear(); focus.redraw = false;
 	UnionRectInPlace(dirty,focus.l1Bounds); focus.l1Bounds = {};
 	std::sort(pending.begin(),pending.end(),[](const PendingL2Item& a,const PendingL2Item& b) { return a.item.index < b.item.index; });
@@ -248,7 +240,7 @@ auto materializeFocusLayer = [&](RECT& dirty)
 		// 未经编辑时补齐抬笔时推迟的热前像，撤销仍可走 hot path；编辑过的项由 journal 路径撤销。
 		HotPreimageCaptureResult capture;
 		const bool unedited = runtime.rasterState == entry.beforeState;
-		if (unedited && baseReady)
+		if (useHotPreimages && unedited && baseReady)
 			capture = historyGpuCache.CapturePreimage({{page->PageGuid(),kDefaultDeviceKey},entry.item,currentRasterKey(),
 				entry.beforeState,entry.afterState,state->undoTiles,viewport.x,viewport.y,size.width,size.height});
 		const StoredStrokeRasterTarget target{&renderer_.layerL1,viewport.x,viewport.y,size.width,size.height};
@@ -269,9 +261,10 @@ auto materializeFocusLayer = [&](RECT& dirty)
 			DiagnosticOutput::Text(DiagnosticOutput::Stream::Error,"[Draw3.ShapeEdit] action=materialize result=fallback path=authoritative_replay\n");
 			if (restoreItemTilesAuthoritative(entry,dirty) && unedited) runtime.rasterState = entry.afterState;
 		}
+		if (entry.overviewPreviousStamp)
+			appendCurrentOverviewItem(*page, *canvas, runtime.history, entry.item, *entry.overviewPreviousStamp);
 	}
 	viewportVisibleClear = CanvasVisibleClarityAfterAuthoritativeWrite(viewportVisibleClear,true);
-	refreshTrustedSnapshotAfterL2Write();
 	ShapePreviewMetrics().materializations.fetch_add(1,std::memory_order_relaxed);
 	if (metricsState_) { metricsState_->InvalidateLiveRasters(); metricsState_->renderAttempt = true; metricsState_->InvalidateL2(); }
 };
@@ -281,14 +274,21 @@ auto abandonFocusLayer = [&](RECT& dirty)
 	auto& focus = shapeUi.focus; if (!focus.Active()) return;
 	ShapePreviewMetrics().focusFallbacks.fetch_add(1,std::memory_order_relaxed);
 	DiagnosticOutput::Text(DiagnosticOutput::Stream::Error,"[Draw3.ShapeEdit] action=focus_layer result=fallback path=authoritative_replay\n");
+	renderer_.NormalizeL2();
 	auto pending = std::move(focus.pending); focus.pending.clear(); focus.redraw = false;
 	UnionRectInPlace(dirty,focus.l1Bounds); focus.l1Bounds = {};
 	renderer_.ClearOperatorLayerContent(renderer_.layerL1);
 	shapeUi.editor.preview.reset(); shapeUi.editor.legacyPreview = true;
 	for (const auto& entry : pending)
-		if (restoreItemTilesAuthoritative(entry,dirty) && entry.pageIndex < pageRuntimeStates.size() &&
-			pageRuntimeStates[entry.pageIndex].rasterState == entry.beforeState) pageRuntimeStates[entry.pageIndex].rasterState = entry.afterState;
-	refreshTrustedSnapshotAfterL2Write();
+	{
+		if (!restoreItemTilesAuthoritative(entry,dirty) || entry.pageIndex >= pageRuntimeStates.size()) continue;
+		auto& runtime = pageRuntimeStates[entry.pageIndex];
+		if (runtime.rasterState == entry.beforeState) runtime.rasterState = entry.afterState;
+		const auto* page = document_ && entry.pageIndex == currentPageIndex_ ? document_->PageAt(entry.pageIndex) : nullptr;
+		const auto* canvas = page && page->PageGuid() == entry.page ? page->FindCanvas(kDefaultDeviceKey) : nullptr;
+		if (canvas && entry.overviewPreviousStamp)
+			appendCurrentOverviewItem(*page, *canvas, runtime.history, entry.item, *entry.overviewPreviousStamp);
+	}
 };
 auto editorInFocusLayer = [&]() noexcept
 {
@@ -307,12 +307,12 @@ auto focusIsUndoTarget = [&]() -> bool
 		entry->pageIndex == currentPageIndex_ && last->index >= runtime.undoFloor;
 };
 // 编辑框失焦的内部动作；focusAction 为空表示保留焦点层交给后续操作（编辑中撤销该项）。
-auto closeShapeEditor = [&](RECT& dirty,std::optional<CanvasFocusEndAction> focusAction,bool closeConstruction)
+auto closeShapeEditor = [&](RECT& dirty,std::optional<CanvasFocusEndAction> focusAction,bool closeConstruction,bool useHotPreimages = true)
 {
 	if (shapeUi.editor.gestureActive) logShapeGestureSummary("closed");
 	// 不在焦点层的旧路径编辑已把预览写入 L2；落定类失焦需按权威文档恢复，重建类失焦由重建覆盖。
 	if (focusAction == CanvasFocusEndAction::Materialize && shapeUi.editor.preview && !editorInFocusLayer())
-		(void)replayShapeEdit(std::nullopt,dirty,false);
+		(void)replayShapeEdit(std::nullopt,dirty,false,useHotPreimages);
 	shapeUi.editor = {};
 	if (closeConstruction)
 	{
@@ -325,7 +325,7 @@ auto closeShapeEditor = [&](RECT& dirty,std::optional<CanvasFocusEndAction> focu
 		UnionRectInPlace(dirty,betweenShapeBounds); betweenShapeBounds = {};
 		renderer_.ClearOperatorLayerContent(renderer_.layerL0);
 	}
-	if (focusAction == CanvasFocusEndAction::Materialize) materializeFocusLayer(dirty);
+	if (focusAction == CanvasFocusEndAction::Materialize) materializeFocusLayer(dirty,useHotPreimages);
 	else if (focusAction == CanvasFocusEndAction::Drop)
 	{
 		// 重建类失焦：L2 将从文档重建并包含该项，状态令牌同步到 after，避免与 before 令牌混用热前像。
@@ -356,7 +356,8 @@ endCanvasFocus = [&](CanvasFocusEndReason reason,RECT& dirty)
 		if (index < shapeUi.focusEndCounts.size()) ++shapeUi.focusEndCounts[index];
 	}
 	// 新接触只结束编辑框；进行中的多笔构造由接触本身继续。
-	closeShapeEditor(dirty,ResolveCanvasFocusEnd(reason),reason != CanvasFocusEndReason::NewContact);
+	const bool movingHistory = (reason == CanvasFocusEndReason::Undo || reason == CanvasFocusEndReason::Redo) && canvasPan.Active();
+	closeShapeEditor(dirty,ResolveCanvasFocusEnd(reason),reason != CanvasFocusEndReason::NewContact,!movingHistory);
 	if (reason != CanvasFocusEndReason::NewContact) shapeUi.completedConstruction = {};
 };
 closeShapeSessions = [&](RECT& dirty,bool restore)
@@ -464,6 +465,7 @@ auto commitShapeConstruction = [&](draw3::shapes::ShapeObject object,RECT& dirty
 	auto* page = document_->PageAt(currentPageIndex_); auto* canvas = page ? page->FindCanvas(kDefaultDeviceKey) : nullptr;
 	if (!canvas) return false;
 	auto& runtime = pageRuntimeStates[currentPageIndex_]; const auto viewport = canvas->Viewport();
+	const uint64_t overviewPreviousStamp = runtime.history.ContentStamp();
 	object.revision = nextShapeRevision(object.id,object.revision); if (!object.revision) return false;
 	object.transform.dx += viewport.x; object.transform.dy += viewport.y;
 	if (ShapeFocusLayerEnabled().load(std::memory_order_relaxed) && !shapeUi.focus.Active())
@@ -471,9 +473,10 @@ auto commitShapeConstruction = [&](draw3::shapes::ShapeObject object,RECT& dirty
 		// 焦点层：CPU 文档/journal 照常追加，L2 暂不含该对象，覆盖率只画进 L1。
 		const auto created = AppendRuntimeConstructedShapeCpu(*canvas,runtime,object,allocateRasterStateToken);
 		if (!created) return false;
+		renderer_.NormalizeL2();
 		runtime.rasterState = created->beforeState;
 		renderer_.ClearOperatorLayerContent(renderer_.layerL0);
-		shapeUi.focus.pending = {{created->renderItem,object.id,page->PageGuid(),currentPageIndex_,created->beforeState,created->afterState}};
+		shapeUi.focus.pending = {{created->renderItem,object.id,page->PageGuid(),currentPageIndex_,created->beforeState,created->afterState,overviewPreviousStamp}};
 		if (!drawFocusLayer(dirty)) abandonFocusLayer(dirty);
 		shapeUi.pendingObject = std::move(object); shapeUi.pendingItem = created->renderItem; shapeUi.pendingPage = page->PageGuid(); shapeUi.pendingPageIndex = currentPageIndex_;
 		// C1.6b：构造完成的图形（全部部件同一撤回组）一次续接。
@@ -492,7 +495,6 @@ auto commitShapeConstruction = [&](draw3::shapes::ShapeObject object,RECT& dirty
 	const auto& tiles = createdItem->compositionTiles;
 	const auto size = window_.Size(); const HistoryCanvasIdentity identity{page->PageGuid(),kDefaultDeviceKey};
 	// 追加构造图形只失效新项所在叶到根（C2a S8），不整体丢弃合成缓存。
-	renderer_.InvalidateTrustedL2Snapshot(); trustedSnapshotSignatureValid = false;
 	const CompositionRestoreRequest request{identity,currentRasterKey(),&candidate,&candidateRuntime.history,tiles,
 		candidateRuntime.history.Items().size(),viewport.x,viewport.y,size.width,size.height,true};
 	const auto restored = historyGpuCache.RestoreComposition(request); UnionRectInPlace(dirty,restored.dirty);
@@ -502,10 +504,11 @@ auto commitShapeConstruction = [&](draw3::shapes::ShapeObject object,RECT& dirty
 		const CompositionRestoreRequest rollback{identity,currentRasterKey(),canvas,&runtime.history,tiles,
 			runtime.history.Items().size(),viewport.x,viewport.y,size.width,size.height,true};
 		const auto recovered = historyGpuCache.RestoreComposition(rollback); UnionRectInPlace(dirty,recovered.dirty);
-		viewportVisibleClear = false; viewportRefreshPending = true; viewportRefreshClearsTransient = false; return false;
+		viewportVisibleClear = false; viewportRefreshPending = true; return false;
 	}
 	markTilesReady(tiles); // 构造图形整块写入：按覆盖域标记就绪（tiles 引用候选运行时，须在移动前）
 	*canvas = std::move(candidate); runtime = std::move(candidateRuntime);
+	appendCurrentOverviewItem(*page, *canvas, runtime.history, item, overviewPreviousStamp);
 	renderer_.ClearOperatorLayerContent(renderer_.layerL0); renderer_.ClearOperatorLayerContent(renderer_.layerL1);
 	shapeUi.pendingObject = std::move(object); shapeUi.pendingItem = item; shapeUi.pendingPage = page->PageGuid(); shapeUi.pendingPageIndex = currentPageIndex_;
 	const auto shapeBase = currentPageRevision(); markPresentationMutation();

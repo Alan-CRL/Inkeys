@@ -4841,6 +4841,42 @@ namespace Inkeys::Drawing::Draw3
 			check(!state.whiteboardStylePending && state.input.AdmissionBlocked(), "style ACK preserves independent cold-load gate");
 			Host::Impl::ObserveWhiteboard(&state, {0, WhiteboardPattern::Blank}, 41, false, false, 0, 1, false, 0);
 			check(!state.whiteboardStylePending && !state.input.AdmissionBlocked(), "same-theme repeat is idempotent after matching application");
+			// 真实命令 marker 经过 Host 场景前缀和偏好重发后，普通及快捷键历史都不能封口白板手势。
+			whiteboard.selectionMode = true;
+			host.PublishState(whiteboard);
+			state.PumpBridgeState();
+			inkShortcut.scope.workspace = Bridge::Workspace::Whiteboard;
+			Host::Impl::ObserveShortcutContext(&state, inkShortcut);
+			const auto historyScope = host.ShortcutContext().scope;
+			const auto admissionBeforeHistory = state.input.AdmissionRevision();
+			const auto undo = Bridge::CommandType::Undo, redo = Bridge::CommandType::Redo;
+			check(host.PublishCommand(undo) == Bridge::CommandResult::Accepted &&
+				host.PublishCommand(redo) == Bridge::CommandResult::Accepted, "ordinary history batch accepted");
+			const auto shortcutUndo = host.PublishShortcutCommand(undo, historyScope, 0);
+			const auto shortcutRedo = host.PublishShortcutCommand(redo, historyScope, 0);
+			check(shortcutUndo && shortcutRedo, "shortcut history batch accepted without a lease");
+			ContactRecord* historyRecord = nullptr;
+			while (state.input.TryDequeue(historyRecord))
+			{
+				if (historyRecord) { check(false, "history wake unexpectedly contains a contact"); break; }
+				state.input.AcknowledgeControlWake();
+				Host::Impl::ConsumeBridge(&state, state.input.LastDequeuedControlWakeKind());
+			}
+			CanvasCommand historyCommand;
+			size_t receivedHistory = 0;
+			while (state.window.TryDequeueCanvasCommand(historyCommand))
+			{
+				if (historyCommand.type != CanvasCommandType::Undo && historyCommand.type != CanvasCommandType::Redo) continue;
+				const auto expected = receivedHistory % 2 == 0 ? CanvasCommandType::Undo : CanvasCommandType::Redo;
+				const auto request = receivedHistory == 2 ? shortcutUndo : receivedHistory == 3 ? shortcutRedo : 0;
+				check(historyCommand.type == expected && (historyCommand.shortcut ? historyCommand.shortcut->requestId : 0) == request,
+					"Host preserves ordinary and shortcut history FIFO");
+				++receivedHistory;
+			}
+			check(receivedHistory == 4 && !state.commandScenePending && state.input.AdmissionRevision() == admissionBeforeHistory,
+				"same-scene history leaves the whiteboard admission revision intact");
+			host.RetireShortcutRequest(shortcutUndo);
+			host.RetireShortcutRequest(shortcutRedo);
 			host.PublishState(desktop); state.PumpBridgeState();
 			Host::Impl::ObserveWorkspace(&state, Bridge::Workspace::Desktop, 0, 1, nullptr);
 			inkShortcut.scope.workspace = Bridge::Workspace::Desktop;

@@ -13,7 +13,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <d2d1_1.h>
-#include <d3d11.h>
+#include <d3d11_1.h>
 #include <DirectXMath.h>
 #include <dxgi.h>
 #include <span>
@@ -326,6 +326,7 @@ namespace Inkeys::Drawing::Draw3
 			};
 			const auto alphaOf = [](std::uint32_t value) { return static_cast<int>(value >> 24); };
 			const auto uploadL2 = [&](const std::vector<std::uint32_t>& pixels) {
+				renderer.NormalizeL2();
 				context->UpdateSubresource(renderer.layerL2Texture.Get(), 0, nullptr, pixels.data(), W * 4, 0);
 			};
 			const auto readBackBuffer = [&]() {
@@ -357,11 +358,6 @@ namespace Inkeys::Drawing::Draw3
 				{ 2.0f, 0x123B32u, WhiteboardPattern::Dots, "200% dark dots" },
 				{ 2.0f, 0xF5F1E6u, WhiteboardPattern::Grid, "200% light grid" },
 				{ 2.0f, 0x123B32u, WhiteboardPattern::Grid, "200% dark grid" } } };
-
-			// 可信快照资源：同时验证快照不含纹理，并走与产品平移分支相同的合成序列。
-			const bool snapshotReady = renderer.CreateTrustedL2SnapshotResources(W, H) &&
-				renderer.CreateTrustedL2SnapshotPipeline();
-			check(snapshotReady, "trusted L2 snapshot resources for the pan-branch check");
 
 			for (std::size_t configIndex = 0; configIndex < configs.size(); ++configIndex)
 			{
@@ -416,7 +412,7 @@ namespace Inkeys::Drawing::Draw3
 						: "wide grid matches the legacy Freeze pattern within the AA-tail tolerance")
 					: "dots match the legacy Freeze pattern within the AA-tail tolerance"));
 
-				// (e)(f) 墨迹/橡皮/L0 在纹理之上，擦除露出纹理；L2 与快照不含纹理。
+				// (e)(f) 墨迹/橡皮/L0 在纹理之上，擦除露出纹理；L2 不含纹理。
 				uploadL2(l2);
 				renderer.SetOperatorTarget(renderer.layerL1);
 				const std::array<InkPoint, 2> erase = { InkPoint{ 50.0f, 70.0f, 14.0f, 0.0f }, InkPoint{ 52.0f, 70.0f, 14.0f, 1.0f } };
@@ -453,15 +449,8 @@ namespace Inkeys::Drawing::Draw3
 					named("erasing L2 ink reveals the pattern (under semantics)"));
 				check(alphaOf(at(base, 245, 160)) == 255 && at(withPattern, 245, 160) == at(base, 245, 160),
 					named("L0 ink stays on top of the pattern"));
-				check(readTexture(renderer.layerL2Texture.Get(), staging.Get(), W, H) == l2,
+				check(renderer.NormalizeL2() && readTexture(renderer.layerL2Texture.Get(), staging.Get(), W, H) == l2,
 					named("L2 contains no pattern pixels"));
-				if (snapshotReady)
-				{
-					check(renderer.RefreshTrustedL2Snapshot(0.0f, 0.0f), named("snapshot refresh"));
-					check(readTexture(renderer.trustedL2SnapshotTexture_.Get(), staging.Get(), W, H) == l2,
-						named("trusted L2 snapshot contains no pattern pixels"));
-				}
-
 				// (b) alpha 不累积：重复整帧、分块、重叠矩形都与单次整帧逐字节相同。
 				bool repeatedSame = true;
 				for (int repeat = 0; repeat < 4; ++repeat)
@@ -533,44 +522,51 @@ namespace Inkeys::Drawing::Draw3
 				}
 			}
 
-			// 平移分支序列（快照 under -> L1/L0 -> 纹理 under）与恒等式：纹理在快照之下。
-			if (snapshotReady)
+			// L2 → 概览替换 → L1/L0 → 白板纹理，使用同一视口的纯纹理作参照。
 			{
 				const Config& config = configs[0];
 				const WhiteboardTheme theme{ config.rgb, config.pattern };
 				renderer.ClearOperatorLayer(renderer.layerL1);
 				renderer.ClearOperatorLayer(renderer.layerL0);
 				uploadL2(l2);
-				renderer.RefreshTrustedL2Snapshot(0.0f, 0.0f);
-				// 当前 L2 只保留一小块，其余区域由快照（移动 10/6 像素）补洞。
-				std::vector<std::uint32_t> partial(static_cast<std::size_t>(W) * H, 0u);
-				for (int y = 40; y < 100; ++y)
-					for (int x = 20; x < 80; ++x) partial[static_cast<std::size_t>(y) * W + x] = 0xFF00C800u;
-				uploadL2(partial);
+				D3D11_TEXTURE2D_DESC description = {};
+				description.Width = description.Height = description.MipLevels = description.ArraySize = description.SampleDesc.Count = 1;
+				description.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+				description.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+				const std::uint32_t texel = 0xFF204080u;
+				const D3D11_SUBRESOURCE_DATA data{ &texel, sizeof(texel), 0 };
+				ComPtr<ID3D11Texture2D> overviewTexture;
+				ComPtr<ID3D11ShaderResourceView> overview;
+				if (!check(SUCCEEDED(device->CreateTexture2D(&description, &data, overviewTexture.GetAddressOf())) &&
+					SUCCEEDED(device->CreateShaderResourceView(overviewTexture.Get(), nullptr, overview.GetAddressOf())),
+					"overview fixture texture")) return 1;
+				const std::array<RECT, 2> invalid = { RECT{120, 40, 180, 100}, RECT{300, 20, 360, 80} };
+				OverviewPlaceholderRequest placeholder;
+				placeholder.overview = overview.Get();
+				placeholder.coverage = invalid.front();
+				placeholder.uvOffsetX = placeholder.uvOffsetY = 0.5f;
+				placeholder.invalidRects = invalid;
 				const auto panCompose = [&](const WhiteboardPatternParams& params) {
 					context->OMSetRenderTargets(0, nullptr, nullptr);
-					const bool snapshotOk = renderer.CompositeTrustedL2SnapshotToBackBuffer(
-						{ 10.0f, 6.0f, 0.0f, 0.0f, 0.0f, 1.0f, full });
-					const bool applied = renderer.ApplyOperatorLayers(renderer.backBufferRTV.Get(),
-						renderer.layerL1, renderer.layerL0, full);
-					const bool drawn = applied && renderer.DrawWhiteboardPatternUnder(params, full);
-					return snapshotOk && applied && drawn;
+					renderer.CopyResource(renderer.backBufferTexture.Get(), renderer.layerL2Texture.Get(), full);
+					return renderer.CompositeOverviewPlaceholder(placeholder, full) &&
+						renderer.ApplyOperatorLayers(renderer.backBufferRTV.Get(), renderer.layerL1, renderer.layerL0, full) &&
+						renderer.DrawWhiteboardPatternUnder(params, full);
 				};
 				const WhiteboardPatternParams enabled = ResolveWhiteboardPatternForFrame(
 					true, theme, 10.0, 6.0, static_cast<int>(W), static_cast<int>(H), 1.0f);
-				check(panCompose({}), "pan branch composite without the pattern");
+				check(panCompose({}), "pan overview composite without the pattern");
 				const std::vector<std::uint32_t> panBase = readBackBuffer();
-				check(panCompose(enabled), "pan branch composite with the pattern");
+				check(panCompose(enabled), "pan overview composite with the pattern");
 				const std::vector<std::uint32_t> panWith = readBackBuffer();
-				// 纹理参考：同视口、空层下的纯纹理。
+				check(renderer.NormalizeL2() && readTexture(renderer.layerL2Texture.Get(), staging.Get(), W, H) == l2,
+					"pan composition leaves the L2 texture intact");
 				uploadL2(zeros);
-				renderer.InvalidateTrustedL2Snapshot();
 				check(composite(renderer, enabled, full), "pan reference pattern");
 				const std::vector<std::uint32_t> panPattern = readBackBuffer();
-				std::size_t bad = 0, snapshotPixels = 0;
+				std::size_t bad = 0;
 				for (std::size_t index = 0; index < panBase.size(); ++index)
 				{
-					snapshotPixels += alphaOf(panBase[index]) != 0;
 					for (int shift = 0; shift < 32; shift += 8)
 					{
 						const double expected = ((panBase[index] >> shift) & 0xFF) +
@@ -578,8 +574,30 @@ namespace Inkeys::Drawing::Draw3
 						if (std::fabs(((panWith[index] >> shift) & 0xFF) - (std::min)(expected, 255.0)) > 2.0) { ++bad; break; }
 					}
 				}
-				check(snapshotPixels > 3600, "pan branch: the snapshot fills the transparent gaps");
-				check(bad == 0, "pan branch: the pattern sits under both the L2 and the trusted snapshot");
+				check(at(panBase, 50, 70) == at(l2, 50, 70), "valid L2 stays on top");
+				const auto placeholderPixel = at(panBase, 150, 70);
+				check((placeholderPixel & 0x00FFFFFFu) == 0x00102040u && std::abs(alphaOf(placeholderPixel) - 128) <= 1,
+					"overview replaces invalid L2 at half opacity");
+				check(at(panBase, 320, 50) == 0 && at(panWith, 320, 50) == at(panPattern, 320, 50),
+					"uncovered invalid L2 reveals the pattern");
+				check(bad == 0, "the pattern sits under both valid L2 and the overview");
+
+				// 直接拆除可选管线，保留新鲜概览和缺块内的脏墨迹，分别覆盖两种清零后端。
+				renderer.ReleaseOverviewPlaceholderPipeline();
+				const std::vector<std::uint32_t> solid(W * H, 0xFF224466u);
+				uploadL2(solid);
+				auto expected = solid;
+				for (const RECT& rect : invalid)
+					for (LONG y = rect.top; y < rect.bottom; ++y)
+						std::fill_n(expected.begin() + y * W + rect.left, rect.right - rect.left, 0u);
+				D3D11_FEATURE_DATA_D3D11_OPTIONS options = {};
+				if (SUCCEEDED(device->CheckFeatureSupport(D3D11_FEATURE_D3D11_OPTIONS, &options, sizeof(options))) &&
+					options.ClearView && SUCCEEDED(context.As(&renderer.context1_)))
+				{
+					check(panCompose({}) && readBackBuffer() == expected, "missing pipeline clears only invalid pixels");
+					renderer.context1_.Reset();
+				}
+				check(panCompose({}) && readBackBuffer() == expected, "missing pipeline clears without ClearView");
 			}
 
 			// 4K 成本：只记录，不做断言（WARP 非真实 GPU）。

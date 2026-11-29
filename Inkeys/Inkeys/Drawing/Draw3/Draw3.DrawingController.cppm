@@ -83,6 +83,9 @@ export namespace Inkeys::Drawing::Draw3
 	int RunPageOverviewValidationTest() noexcept;
 	// 无窗口 WARP：瓦片就绪表与写前补齐的组合像素验证（C2a S5）。
 	int RunTileReadinessCombinationTest() noexcept;
+	// 无窗口 WARP：整数平移后的 L2、透明条带与部分瓦片写保护。
+	int RunPanShiftTest() noexcept;
+	int RunPanScrollTest(bool withSwapChain) noexcept;
 	// 离屏冷翻页性能基准（C2a S6）：概览构建、首帧限时补块与逐块补完的 CPU/GPU 耗时。
 	int RunColdFlipGpuBenchmark(unsigned rounds) noexcept;
 	// C2a S3：PagedInkStore 载入后准备回调（worker 线程调用）。预先物化冷页的笔画、足迹、合成树与空间索引，
@@ -243,10 +246,13 @@ export namespace Inkeys::Drawing::Draw3
 		// placeholder 非空时在放入 L2 之后、叠加 L1/L0 之前绘制低分辨率概览占位（C2a S6）。
 		bool CompositeLayersToBackBuffer(std::span<const RECT> dirty, bool orderLiveOverStable = false,
 			const OverviewPlaceholderRequest* placeholder = nullptr);
+		bool CompositeFinalRegions(std::span<const RECT> rects, bool orderLiveOverStable,
+			const OverviewPlaceholderRequest* placeholder);
 		// 在 backbuffer 已合成内容之下补画白板点阵/网格；仅白板工作区且主题非 Blank 时生效。
 		// dirty 必须是刚由 L2 重新拷贝的矩形（under 混合不幂等）。
 		void DrawWhiteboardPatternUnder(RECT dirty);
-		bool PresentFrame(std::span<const RECT> dirtyRects, bool presentFull, int64_t* presentReturnQpc = nullptr);
+		bool PresentFrame(std::span<const RECT> dirtyRects, bool presentFull, int64_t* presentReturnQpc = nullptr,
+			DCompScrollRect* scroll = nullptr, DCompPresentDiagnostics* diagnostics = nullptr);
 
 		ContactInputCoordinator& input_;
 		WindowController& window_;

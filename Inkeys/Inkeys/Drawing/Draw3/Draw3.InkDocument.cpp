@@ -12,16 +12,16 @@ module Inkeys.Drawing.Draw3.ink_document;
 
 namespace Inkeys::Drawing::Draw3
 {
+	bool IsValidViewport(const InkViewport& viewport) noexcept
+	{
+		return std::isfinite(viewport.x) && std::isfinite(viewport.y) &&
+			std::abs(viewport.x) <= kInkCanvasViewportLimitDip &&
+			std::abs(viewport.y) <= kInkCanvasViewportLimitDip &&
+			viewport.scale == 1.0f;
+	}
+
 	namespace
 	{
-		bool IsValidViewport(const InkViewport& viewport) noexcept
-		{
-			return std::isfinite(viewport.x) && std::isfinite(viewport.y) &&
-				std::abs(viewport.x) <= kInkCanvasViewportLimitDip &&
-				std::abs(viewport.y) <= kInkCanvasViewportLimitDip &&
-				viewport.scale == 1.0f;
-		}
-
 		bool IsValidStyle(const StoredInkStyle& style) noexcept
 		{
 			const bool knownType = style.inkType == StoredInkType::Pen ||

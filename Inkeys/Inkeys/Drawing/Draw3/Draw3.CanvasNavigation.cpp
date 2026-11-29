@@ -99,15 +99,6 @@ namespace Inkeys::Drawing::Draw3
 		return navigationInProgress && (penInContact || mouseInContact);
 	}
 
-	float CanvasPanFallbackBlurDip(float speedDipPerSecond) noexcept
-	{
-		if (!std::isfinite(speedDipPerSecond) ||
-			speedDipPerSecond <= kCanvasPanSharpSpeedThresholdDipPerSecond) return 0.0f;
-		const float ratio = std::clamp((speedDipPerSecond -
-			kCanvasPanSharpSpeedThresholdDipPerSecond) / 6000.0f, 0.0f, 1.0f);
-		return ratio * kCanvasPanMaximumFallbackBlurDip;
-	}
-
 	namespace
 	{
 		double PanSecondsBetween(int64_t later, int64_t earlier, int64_t frequency) noexcept
@@ -1317,6 +1308,8 @@ namespace Inkeys::Drawing::Draw3
 				releaseTracker_.AddSample(sample.key, { sample.qpc, sample.x, sample.y }, input.qpcFrequency);
 				if (touch_.tag.group) touch_.lastRawQpc = (std::max)(touch_.lastRawQpc, sample.qpc);
 				decide(sourceSample, CanvasPanAdmissionReason::Accepted); ++events.sampleCount;
+				if (first && input.diagnosticStart)
+					*input.diagnosticStart = { sample.qpc, sample.sourceKey };
 				if (terminalBeforeDown(sample.key))
 				{
 					const bool last = HeldContactCount() == 1;
@@ -1569,7 +1562,7 @@ namespace Inkeys::Drawing::Draw3
 			velocity.x * static_cast<float>(kCanvasPanPredictionSeconds),
 			velocity.y * static_cast<float>(kCanvasPanPredictionSeconds)
 		};
-		const float maximum = 1.5f * std::hypot(viewportWidth, viewportHeight);
+		const float maximum = kCanvasPanPredictionMaxDiagonals * std::hypot(viewportWidth, viewportHeight);
 		const float length = std::hypot(offset.x, offset.y);
 		if (length > maximum && length > 0.0f)
 		{
@@ -1687,23 +1680,4 @@ namespace Inkeys::Drawing::Draw3
 		return result;
 	}
 
-	std::optional<CanvasRect> ComputeCanvasSnapshotScreenIntersection(
-		CanvasViewportState snapshotViewport, CanvasViewportState currentViewport,
-		float viewportWidth, float viewportHeight) noexcept
-	{
-		if (!std::isfinite(snapshotViewport.x) || !std::isfinite(snapshotViewport.y) ||
-			!std::isfinite(currentViewport.x) || !std::isfinite(currentViewport.y) ||
-			!std::isfinite(viewportWidth) || !std::isfinite(viewportHeight) ||
-			viewportWidth <= 0.0f || viewportHeight <= 0.0f) return std::nullopt;
-		const float canvasLeft = (std::max)(snapshotViewport.x, currentViewport.x);
-		const float canvasTop = (std::max)(snapshotViewport.y, currentViewport.y);
-		const float canvasRight = (std::min)(snapshotViewport.x + viewportWidth,
-			currentViewport.x + viewportWidth);
-		const float canvasBottom = (std::min)(snapshotViewport.y + viewportHeight,
-			currentViewport.y + viewportHeight);
-		if (!(canvasLeft < canvasRight && canvasTop < canvasBottom)) return std::nullopt;
-		return CanvasRect{ canvasLeft - currentViewport.x,
-			canvasTop - currentViewport.y, canvasRight - currentViewport.x,
-			canvasBottom - currentViewport.y };
-	}
 }

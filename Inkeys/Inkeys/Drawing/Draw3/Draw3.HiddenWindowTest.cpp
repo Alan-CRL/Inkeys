@@ -4671,11 +4671,13 @@ namespace Inkeys::Drawing::Draw3
 		const auto fillL2 = [&]
 		{
 			context->OMSetRenderTargets(0, nullptr, nullptr);
+			renderer.NormalizeL2();
 			context->UpdateSubresource(renderer.layerL2Texture.Get(), 0, nullptr, background.data(), rowBytes, 0);
 		};
 		const auto readL2 = [&]
 		{
 			context->OMSetRenderTargets(0, nullptr, nullptr);
+			if (!renderer.NormalizeL2()) return std::vector<unsigned char>{};
 			context->CopyResource(l2Readback.Get(), renderer.layerL2Texture.Get());
 			std::vector<unsigned char> pixels(background.size());
 			D3D11_MAPPED_SUBRESOURCE mapped = {};

@@ -15,6 +15,7 @@
 #include <DirectXMath.h>
 #include <dxgi1_2.h>
 #include <dxgi1_4.h>
+#include <functional>
 #include <optional>
 #include <span>
 #include <vector>
@@ -240,18 +241,10 @@ export namespace Inkeys::Drawing::Draw3
 		float uvOffsetX = 0.0f;
 		float uvOffsetY = 0.0f;
 		float opacity = 0.5f;
-		std::span<const OverviewPlaceholderTile> tiles;
-	};
-
-	struct TrustedL2SnapshotCompositeRequest
-	{
-		float currentViewportX = 0.0f;
-		float currentViewportY = 0.0f;
-		float contentMotionX = 0.0f;
-		float contentMotionY = 0.0f;
-		float blurDip = 0.0f;
-		float dpiScale = 1.0f;
-		RECT rect = {};
+		RECT coverage = {};
+		std::span<const RECT> invalidRects;
+		std::span<const OverviewPlaceholderTile> fading;
+		uint64_t* drawnInvalidArea = nullptr;
 	};
 
 	// 无窗口生产上传/合成验证：只创建 WARP 离屏资源，不创建 HWND 或交换链。
@@ -261,6 +254,14 @@ export namespace Inkeys::Drawing::Draw3
 	// 无窗口生产验证：白板背景纹理 under pass 与旧 Freeze D2D 参考、alpha 不累积、相位和门控的真实像素读回。
 	int RunWhiteboardPatternValidation() noexcept;
 	int RunLaserResourceLifecycleValidation() noexcept;
+
+	// 每段的屏幕矩形与物理纹理矩形等大。
+	struct L2RectMapping
+	{
+		struct Piece { RECT screen, texture; };
+		std::array<Piece, 4> pieces = {};
+		size_t count = 0;
+	};
 
 	// 管理墨迹着色器、绘制图层及其 D3D11 资源。
 	class InkRenderer
@@ -281,6 +282,15 @@ export namespace Inkeys::Drawing::Draw3
 
 		Microsoft::WRL::ComPtr<ID3D11RenderTargetView> backBufferRTV;
 		Microsoft::WRL::ComPtr<ID3D11RenderTargetView> layerL2RTV;
+		POINT L2Origin() const noexcept { return l2Origin_; }
+		void AdvanceL2Origin(LONG dx, LONG dy) noexcept;
+		L2RectMapping MapL2Rect(RECT screen) const noexcept;
+		bool NormalizeL2();
+		bool ApplyOperatorLayerToPhysicalL2(const OperatorLayerResources& layer, RECT tileLocalRect);
+		// 丢失像素时同步更新就绪表；启用计时后也通知成功转回。
+		std::function<void(bool preserved, unsigned axes, double ms)> onL2Normalized;
+		bool measureL2Normalize = false;
+		void SetL2ScratchAllocationFailureForTesting(bool fail) noexcept { forceL2ScratchAllocationFailure_ = fail; }
 
 		Microsoft::WRL::ComPtr<ID3D11VertexShader> vertexShader;
 		Microsoft::WRL::ComPtr<ID3D11PixelShader> pixelShader;
@@ -409,17 +419,18 @@ export namespace Inkeys::Drawing::Draw3
 		void ReleaseIdleLaserParticles() noexcept;
 		void ReleaseIdleLaserDriftPool() noexcept;
 		// 清空飘散的过渡：清空前把画布层（L2）留一份，之后每帧用激光飘散同一张碎裂遮罩（类型 11）
-		// 把它画在粒子下面，直到碎完后释放。只在过渡的约半秒里占一张整屏纹理。
-		bool CaptureCanvasClearSnapshot();
+		// 把它画在粒子下面，直到碎完后释放。CPU 退路传入已清除无效域的取样副本。
+		bool CaptureCanvasClearSnapshot(std::span<const RECT> invalidRects = {}, ID3D11Texture2D* sampledCopy = nullptr);
 		// 快照已不在（例如窗口尺寸变化后被释放）时返回 false。
 		bool ResolveCanvasClearSnapshot(ID3D11RenderTargetView* dstRTV, RECT rect, const LaserDissolveFront& front);
 		void ReleaseCanvasClearSnapshot() noexcept;
 		bool HasCanvasClearSnapshot() const noexcept { return canvasClearSnapshotSRV_ != nullptr; }
 		// 把已落定的画布层（L2，预乘 BGRA）映射给 visitor 只读访问，供清空时生成飘散粒子。
-		// 不另存一份像素；临时读回纹理用完即释放。
+		// 无效域清透明；需要碎裂底图时，交出粒子实际读取的 staging 供快照复用。
 		using CanvasPixelVisitor = void (*)(void* context, const uint32_t* pixels, size_t rowPitchBytes,
 			uint32_t width, uint32_t height);
-		bool VisitCanvasPixels(CanvasPixelVisitor visitor, void* context);
+		bool VisitCanvasPixels(CanvasPixelVisitor visitor, void* context, std::span<const RECT> invalidRects = {},
+			Microsoft::WRL::ComPtr<ID3D11Texture2D>* sampledCopy = nullptr);
 		// 推进粒子时钟并写入本帧出生的粒子；只有 GPU 清空请求会派发生成着色器。
 		bool HasActiveLaserParticles() const noexcept;
 		// 返回生效档位是否变化（降档上限可能使请求无效）。
@@ -487,14 +498,8 @@ export namespace Inkeys::Drawing::Draw3
 		bool ApplyOperatorLayers(ID3D11RenderTargetView* dstRTV,
 			const OperatorLayerResources& stableLayer, const OperatorLayerResources& liveLayer,
 			std::span<const RECT> rects, OperatorLayerMergeMode mergeMode = OperatorLayerMergeMode::CoverageUnion);
-		// 调用方仅在当前 L2 已完整清晰时显式刷新，并同时记录其 Canvas viewport。
-		bool RefreshTrustedL2Snapshot(float snapshotViewportX, float snapshotViewportY) noexcept;
-		// 先恢复当前 L2，再仅在真实世界交集内把可信快照补到透明像素下方。
-		// 在 backbuffer（已放入 L2）上按瓦片叠加概览占位，只写 clip 与各瓦片矩形的交集；复用快照采样管线。
+		// 替换无效域并淡入已补齐的矩形，只写与 clip 的交集。
 		bool CompositeOverviewPlaceholder(const OverviewPlaceholderRequest& request, RECT clip) noexcept;
-		bool CompositeTrustedL2SnapshotToBackBuffer(
-			const TrustedL2SnapshotCompositeRequest& request) noexcept;
-		void InvalidateTrustedL2Snapshot() noexcept;
 		// 更新视口和屏幕尺寸。
 		void SetScreenSize(float width, float height);
 		// 设置当前输出合并目标。
@@ -514,16 +519,19 @@ export namespace Inkeys::Drawing::Draw3
 		void SetLaserLiveCoverageTarget(RECT writeBounds);
 		// 使用指定颜色清空渲染目标。
 		void ClearRTV(ID3D11RenderTargetView* renderTargetView, DirectX::XMFLOAT4 color);
+		bool CreateOperatorLayerResources(UINT width, UINT height, OperatorLayerResources& layer);
 		// 将操作层恢复为不改变下层的单位操作。
 		void ClearOperatorLayer(const OperatorLayerResources& layer);
 		// L0/L1：只把自上次清除以来声明过的写入范围恢复为单位操作；没有写入时不清除；存在未声明写入、
 		// 没有 ClearView 能力或各矩形面积之和超过画布 1/16 时退回整屏清除。其他层等同 ClearOperatorLayer。
 		void ClearOperatorLayerContent(const OperatorLayerResources& layer);
 		// 仅清除指定范围，保留写域登记与 L1 世代。
+		bool SupportsClearView() const noexcept { return context1_ != nullptr; }
 		bool CanClearOperatorLayerRegion(const OperatorLayerResources& layer) const noexcept;
 		bool ClearOperatorLayerRegion(const OperatorLayerResources& layer, std::span<const RECT> rects) noexcept;
 		// L0/L1 自上次清除以来确知没有任何写入（处处为单位操作）。其他层恒为 false。
 		bool OperatorLayerEmpty(const OperatorLayerResources& layer) const noexcept;
+		RECT OperatorContentBounds(const OperatorLayerResources& layer) const noexcept;
 		// 绕过 SetOperatorTarget 直接改写层内容（拷贝、外部绑定）后调用，使下一次清除退回整屏。
 		void MarkOperatorLayerUntracked(const OperatorLayerResources& layer) noexcept;
 		// 只把一个操作层应用到目标 RGBA（另一层确知为空时使用，结果与双层合成逐像素相同）。
@@ -634,12 +642,15 @@ export namespace Inkeys::Drawing::Draw3
 		HRESULT UploadStructuredBuffer(ID3D11Buffer* buffer, const void* data, UINT bytes,
 			UINT offset, D3D11_MAP mapType);
 		// 创建 BGRA8 Add 与 R16F Retain 两张尺寸相关纹理。
-		bool CreateOperatorLayerResources(UINT width, UINT height, OperatorLayerResources& layer);
+		SIZE l2Size_ = {};
+		POINT l2Origin_ = {};
+		Microsoft::WRL::ComPtr<ID3D11Texture2D> l2HorizontalBand_;
+		Microsoft::WRL::ComPtr<ID3D11Texture2D> l2VerticalBand_;
+		bool forceL2ScratchAllocationFailure_ = false;
 		bool CreateLaserCoverageResources(UINT width, UINT height, LaserCoverageResources& layer);
-		bool CreateTrustedL2SnapshotResources(UINT width, UINT height) noexcept;
-		bool CreateTrustedL2SnapshotPipeline() noexcept;
-		void ReleaseTrustedL2SnapshotResources() noexcept;
-		void ReleaseTrustedL2SnapshotPipeline() noexcept;
+		bool ClearInvalidRects(ID3D11RenderTargetView* target, std::span<const RECT> invalidRects, RECT clip) noexcept;
+		bool CreateOverviewPlaceholderPipeline() noexcept;
+		void ReleaseOverviewPlaceholderPipeline() noexcept;
 		void UnbindLaserCoverageShaderResources();
 		void BindLaserCoverageTarget(const LaserCoverageResources& layer);
 		void NoteLaserCoverageWrite(LaserCoverageResources& layer, RECT bounds) noexcept;
@@ -674,18 +685,12 @@ export namespace Inkeys::Drawing::Draw3
 		LaserCoverageResources laserUndoSavedCoverage_;
 		bool laserIncrementalCoverageEnabled_ = false;
 		bool laserIncrementalCoverageUnavailable_ = false;
-		Microsoft::WRL::ComPtr<ID3D11Texture2D> trustedL2SnapshotTexture_;
-		Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> trustedL2SnapshotSRV_;
-		Microsoft::WRL::ComPtr<ID3D11Buffer> trustedL2SnapshotCB_;
-		Microsoft::WRL::ComPtr<ID3D11SamplerState> trustedL2SnapshotSampler_;
-		Microsoft::WRL::ComPtr<ID3D11BlendState> trustedL2SnapshotUnderBlendState_;
+		Microsoft::WRL::ComPtr<ID3D11Buffer> overviewPlaceholderCB_;
+		Microsoft::WRL::ComPtr<ID3D11SamplerState> overviewPlaceholderSampler_;
 		// 概览占位两遍混合：dest × factor；src × factor + dest。
 		Microsoft::WRL::ComPtr<ID3D11BlendState> overviewScaleDestBlendState_;
 		ID3D11BlendState* operatorBlendOverride_ = nullptr; // 不持有引用，由调用方保证存活
 		Microsoft::WRL::ComPtr<ID3D11BlendState> overviewAddSourceBlendState_;
-		float trustedL2SnapshotViewportX_ = 0.0f;
-		float trustedL2SnapshotViewportY_ = 0.0f;
-		bool trustedL2SnapshotValid_ = false;
 		// 画布调试覆盖层资源：复用 shape 20 的矩形采样 pass，不增加着色器。
 		Microsoft::WRL::ComPtr<ID3D11Texture2D> debugPlateTexture_;
 		Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> debugPlateSRV_;
@@ -727,13 +732,13 @@ namespace Inkeys::Drawing::Draw3::renderer_detail
 	static_assert(sizeof(GlobalShaderConstants) == 48);
 	static_assert(sizeof(GlobalShaderConstants) % 16 == 0);
 
-	struct TrustedL2SnapshotShaderConstants
+	struct TextureRectShaderConstants
 	{
 		DirectX::XMFLOAT4 targetRect;
 		DirectX::XMFLOAT4 sourceUvRect;
-		DirectX::XMFLOAT4 blurUv;
+		DirectX::XMFLOAT4 padding; // 兼容仍读取 b3 第三组常量的旧着色器字节码。
 	};
 
-	static_assert(sizeof(TrustedL2SnapshotShaderConstants) == 48);
-	static_assert(sizeof(TrustedL2SnapshotShaderConstants) % 16 == 0);
+	static_assert(sizeof(TextureRectShaderConstants) == 48);
+	static_assert(sizeof(TextureRectShaderConstants) % 16 == 0);
 }

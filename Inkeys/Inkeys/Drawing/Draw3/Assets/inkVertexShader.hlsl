@@ -276,14 +276,14 @@ PS_INPUT main(uint id : SV_VertexID, uint instanceId : SV_InstanceID)
     if (type == 20)
     {
         float2 worldPos = lerp(
-            trustedSnapshotTargetRect.xy, trustedSnapshotTargetRect.zw, templatePos);
+            textureTargetRect.xy, textureTargetRect.zw, templatePos);
         output.pos = float4((worldPos.x / screenWidth) * 2.0 - 1.0,
             -((worldPos.y / screenHeight) * 2.0 - 1.0), 0.0, 1.0);
         output.pixPos = worldPos;
         output.uv = lerp(
-            trustedSnapshotSourceUvRect.xy, trustedSnapshotSourceUvRect.zw, templatePos);
-        output.p1 = trustedSnapshotTargetRect.xy;
-        output.p2 = trustedSnapshotTargetRect.zw;
+            textureSourceUvRect.xy, textureSourceUvRect.zw, templatePos);
+        output.p1 = textureTargetRect.xy;
+        output.p2 = textureTargetRect.zw;
         return output;
     }
 

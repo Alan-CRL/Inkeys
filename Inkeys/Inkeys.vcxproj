@@ -583,6 +583,7 @@
     <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.Recovery.h" />
     <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.ShaderCompatibility.h" />
     <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.ShapeInteraction.h" />
+    <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.CanvasPanDiagnostics.h" />
     <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.TouchpadInput.h" />
     <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.TouchpadNavigation.h" />
     <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.Win7GuardedShader.h" />

@@ -4,12 +4,14 @@
 #define NOMINMAX
 #endif
 
+#include <d3d11.h>
 #include <dxgi1_2.h>
 #include <cstdint>
 #include <memory>
 #include <optional>
 #include <span>
 #include <string>
+#include <vector>
 #include <windows.h>
 
 #include "../../Helper/FailedCleanupDeadline.h"
@@ -105,6 +107,7 @@ export namespace Inkeys::Drawing::Draw3
 		double waitedMs = 0.0;
 		// 完成失败已安排恢复：调用方请求整帧并在下一帧走恢复流程。
 		bool failed = false;
+		double committedPlaceholderPct = 0.0;
 	};
 
 	enum class FrameLatencyWaitState : std::uint8_t
@@ -125,6 +128,45 @@ export namespace Inkeys::Drawing::Draw3
 		// waitedMs 中的纯显示节拍等待：开始等待时上一帧 GPU 工作已完成，等的只是 DWM 消费/垂直同步。
 		// 设备性能统计无限制渲染帧率时扣除；上一帧 GPU 仍在执行时整段等待都算等 GPU，不计入。
 		double pacingWaitMs = 0.0;
+	};
+
+	// DXGI 使用当前帧的目标矩形；脏区与目标相交时，脏区优先。
+	struct DCompScrollRect
+	{
+		RECT destination{};
+		POINT offset{};
+		bool retryFull = false;
+	};
+
+	// 参数失败后的第二次提交只能发生在完整底图与叠加物都重画成功之后。
+	template<class Submit, class Recompose>
+	bool SubmitWithScrollRetry(DCompScrollRect* scroll, Submit submit, Recompose recompose)
+	{
+		if (submit(scroll)) return true;
+		return scroll && scroll->retryFull && recompose() && submit(nullptr);
+	}
+
+	struct DCompPresentDiagnostics
+	{
+		bool scrolled;
+		UINT dirtyCount;
+		std::uint64_t dirtyArea;
+		// 输入为当前合成帧的占比；ULW 返回实际完成的读回批次的占比。
+		double placeholderPct = 0.0;
+	};
+
+	struct DCompScrollReceipt
+	{
+		std::uint64_t surfaceGeneration = 0;
+		std::uint64_t sequence = 0;
+		bool valid = false;
+
+		void RecreateSurface() noexcept { ++surfaceGeneration; valid = false; }
+		void Presented(HRESULT result) noexcept
+		{
+			valid = result == S_OK;
+			if (valid) ++sequence;
+		}
 	};
 
 	struct TransparentPresentObservation
@@ -153,6 +195,20 @@ export namespace Inkeys::Drawing::Draw3
 	// 双槽异步读回自测：WARP 设备 + 从不显示的分层窗，对照异步与同步 presenter 的 DIB（流水、节流、Resize 丢弃）。
 	int RunUlwPipelineSelfTest() noexcept;
 
+	struct ScrollComparisonFrame
+	{
+		std::vector<std::uint32_t> pixels;
+		std::vector<RECT> dirty;
+		RECT scrollRect{};
+		POINT offset{};
+		bool full = false;
+		bool fail = false;
+	};
+	bool CheckDCompScrollReceiptRules(IDXGISwapChain1* chain = nullptr) noexcept;
+	// 隐藏 DComp 双链自检，输入与离屏对照共用逐帧 BGRA8 参照图和实际提交区域。
+	bool RunDCompScrollComparison(ID3D11Device* device, ID3D11DeviceContext* context,
+		UINT width, UINT height, std::span<const ScrollComparisonFrame> frames);
+
 	// 统一管理交换链、透明模式初始化、回退、缩放和呈现。
 	class TransparentPresentationController
 	{
@@ -180,7 +236,10 @@ export namespace Inkeys::Drawing::Draw3
 			std::uint64_t contentRevision = 0);
 		// 交换链脏矩形必须覆盖本帧已合成的像素；超过 16 个时调用方须已合成外接矩形。
 		bool Present(std::span<const RECT> dirtyRects, bool presentFull,
-			std::uint64_t contentRevision = 0);
+			std::uint64_t contentRevision = 0, DCompScrollRect* scroll = nullptr,
+			DCompPresentDiagnostics* diagnostics = nullptr);
+		bool CanPresentScroll() const noexcept;
+		DCompScrollReceipt ScrollReceipt() const noexcept;
 		// 帧开头、消费输入之前调用：DComp waitable 交换链未持有令牌时做一次有界等待。
 		// 超时不是错误，本帧照常呈现；返回 Tripped 时已安排恢复（重建为不带 waitable 标志的交换链）。
 		FrameLatencyWaitReport PrepareFrameLatency(double targetFrameMs, bool countsTowardTrip);
@@ -217,6 +276,8 @@ export namespace Inkeys::Drawing::Draw3
 		TransparentPresentationEffectiveState EffectiveState() const noexcept;
 		// 返回绘制线程上一次呈现的区域数和 ULW alpha 观测。
 		TransparentPresentObservation LastPresentObservation() const;
+		// 仅诊断；上一次呈现确实调用 Present1 且返回 S_OK，输出交接也未失败。
+		bool LastPresentWasSwapChainSuccess() const noexcept;
 		bool ConfirmShownFrame(TransparentOutputTarget target, std::uint64_t outputRevision,
 			std::uint64_t contentRevision) noexcept;
 		// 绘制 owner 的名义像素载荷，仅用于生命周期观测，不等同进程/驱动驻留字节。
@@ -238,8 +299,11 @@ export namespace Inkeys::Drawing::Draw3
 		// 当前 DWM 合成时序（垂直同步时刻与刷新周期，周期保留小数），约每 250 ms 重读一次，动态刷新率下随实际周期变化；
 		// DWM 未合成或读取失败时 valid=false。
 		CompositionTimingSample SampleDisplayTiming(double nowMs) noexcept;
+		// 仅诊断；当前输出窗口的刷新率，无法读取时返回 0。
+		double DiagnosticDisplayRefreshHz(double nowMs) noexcept;
 
 	private:
+		friend bool CheckDCompScrollReceiptRules(IDXGISwapChain1* chain) noexcept;
 		struct Impl;
 		std::unique_ptr<Impl> impl_;
 	};

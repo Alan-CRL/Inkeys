@@ -801,6 +801,9 @@
     <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.ShapeInteraction.h">
       <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
     </ClInclude>
+    <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.CanvasPanDiagnostics.h">
+      <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
+    </ClInclude>
     <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.TouchpadInput.h">
       <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
     </ClInclude>

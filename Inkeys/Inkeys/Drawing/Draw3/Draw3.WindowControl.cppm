@@ -109,8 +109,7 @@ export namespace Inkeys::Drawing::Draw3
 		Undo,
 		NextPage,
 		PreviousPage,
-		TranslateViewport,
-		Redo,
+		Redo = 5, // 场景诊断沿用原编号。
 		SetPage,
 		SetWorkspace,
 		SetPresentationTarget,
@@ -133,8 +132,6 @@ export namespace Inkeys::Drawing::Draw3
 	{
 		CanvasCommandType type = CanvasCommandType::Undo;
 		std::shared_ptr<const ShapeUiAction> shapeAction;
-		float deltaX = 0.0f;
-		float deltaY = 0.0f;
 		std::size_t pageIndex = 0;
 		std::uint8_t workspace = 0;
 		WhiteboardTheme whiteboardTheme;

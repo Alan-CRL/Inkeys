@@ -57,6 +57,8 @@ export namespace Inkeys::Drawing::Draw3
 		float scale = 1.0f;
 	};
 
+	bool IsValidViewport(const InkViewport& viewport) noexcept;
+
 	enum class StoredInkType : uint8_t
 	{
 		Pen = 0,

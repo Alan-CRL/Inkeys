@@ -20,6 +20,7 @@
 #include <vector>
 
 #include "../Inkeys/Inkeys/Drawing/Draw3/Draw3.TouchpadInput.h"
+#include "../Inkeys/Inkeys/Drawing/Draw3/Draw3.CanvasPanDiagnostics.h"
 #include "../Inkeys/Inkeys/Drawing/Draw3/Draw3.WhiteboardPattern.h"
 #include "../Inkeys/Inkeys/UI/Whiteboard/Whiteboard.PatternFollow.h"
 
@@ -53,6 +54,118 @@ namespace
 			Within(value, expected - tolerance, expected + tolerance, name);
 		}
 	};
+
+	void TestCanvasTileRecoveryBudget(Checks& check)
+	{
+		// 用热缓存的低均时计算数量上限，待恢复的冷瓦片每块耗时 2 ms。
+		const CanvasRenderBudget budget = ComputeCanvasRenderBudget({ 8.0, 1.0, 1.0, 0.125 });
+		constexpr double tileCostsMs[] = { 2.0, 2.0, 2.0 };
+		double elapsedMs = 0.0;
+		size_t recoveredTiles = 0;
+		for (double tileCostMs : tileCostsMs)
+		{
+			if (ShouldStopCanvasTileRecovery(elapsedMs, budget.milliseconds, recoveredTiles,
+				budget.maximumTiles, false, false, 0.0)) break;
+			elapsedMs += tileCostMs;
+			++recoveredTiles;
+		}
+		check(recoveredTiles == 2 && recoveredTiles < budget.maximumTiles,
+			"expensive recovery tiles stop at the time budget before the count limit");
+		check(ShouldStopCanvasTileRecovery(0.5, budget.milliseconds, 1, 1, false, false, 0.0),
+			"recovery still stops at the count limit with time remaining");
+		check(!ShouldStopCanvasTileRecovery(0.0, 0.0, 0, 0, true, false, 0.0) &&
+			ShouldStopCanvasTileRecovery(2.0, 0.0, 1, 0, false, false, 0.0),
+			"stationary recovery allows exactly one guaranteed tile at zero budget");
+		check(ShouldStopCanvasTileRecovery(0.0, 0.0, 0, 0, false, false, 0.0),
+			"moving recovery allows no tiles at zero budget");
+		check(!ShouldStopCanvasTileRecovery(4.0, 4.0, 1, 32, false, true, 5.0) &&
+			ShouldStopCanvasTileRecovery(5.0, 4.0, 1, 32, false, true, 5.0),
+			"progressive recovery uses its own time budget");
+	}
+
+	void TestPanDiagnosticSamples(Checks& check)
+	{
+		check(PanFrameWorkMilliseconds(12.0, 3.0, 5.0) == 4.0 && PanFrameWorkMilliseconds(2.0, 1.0, 2.0) == 0.0,
+			"pan frame work excludes both present and wait time");
+		CanvasPanDiagnosticSamples samples;
+		check(samples.SortedPercentile(50) == -1.0, "empty pan sample percentile");
+		for (std::size_t i = CanvasPanDiagnosticSamples::Capacity; i > 0; --i)
+			samples.Add(static_cast<double>(i));
+		samples.Add(9999.0);
+		samples.Sort();
+		check(samples.Count() == CanvasPanDiagnosticSamples::Capacity && samples.Dropped() == 1,
+			"pan samples retain a bounded population");
+		check(samples.SortedPercentile(50) == 2048.0 && samples.SortedPercentile(90) == 3687.0 &&
+			samples.SortedPercentile(95) == 3892.0 && samples.SortedPercentile(99) == 4056.0,
+			"pan sample percentiles use nearest rank");
+	}
+
+	void TestTouchpadPredictionVelocity(Checks& check)
+	{
+		using Phase = TouchpadNavigationPhase;
+		Detail::TouchpadNavigationVelocity velocity;
+		Detail::TouchpadNavigationBridge bridge;
+		std::vector<TouchpadNavigationSample> samples;
+		const auto consume = [&]
+		{
+			bridge.Drain(samples);
+			for (const auto& sample : samples) velocity.Observe(sample, 1000);
+		};
+		const auto hasDipVelocity = [&](float x, float y)
+		{
+			// X 与 Y 的设备像素分别对应 0.5、0.75 DIP。
+			return velocity.VelocityDip(0.5, 0.75) == std::array<float, 2>{ x, y };
+		};
+		const auto epoch = bridge.Epoch();
+		bridge.Publish(epoch, Phase::Running, 4, -12, 100, 3); consume();
+		check(hasDipVelocity(0, 0), "first accepted cumulative sample only seeds prediction");
+		bridge.Publish(epoch, Phase::Inertia, 8, -14, 110, 3);
+		bridge.Publish(epoch, Phase::Inertia, 16, -20, 120, 3); consume();
+		check(samples.size() == 1 && hasDipVelocity(300, -300), "coalesced native displacement uses elapsed sample time and each axis scale");
+		bridge.Publish(epoch, Phase::Inertia, 20, -22, 120, 3); consume();
+		check(hasDipVelocity(300, -300), "equal QPC cannot produce a new speed");
+		bridge.Publish(epoch, Phase::Inertia, 22, -26, 130, 3); consume();
+		check(hasDipVelocity(100, -300), "next interval starts at the newest cumulative value at the shared QPC");
+		bridge.Publish(epoch, Phase::Ready, 24, -27, 130, 3); consume();
+		check(hasDipVelocity(0, 0), "terminal sample at the same QPC clears native prediction");
+
+		const auto observe = [&](Phase phase, int64_t qpc, double x, uint64_t revision, uint64_t sourceEpoch)
+		{ velocity.Observe({ sourceEpoch, 1, qpc, x, -x, phase, revision }, 1000); };
+		observe(Phase::Running, 140, 50, 3, epoch);
+		observe(Phase::Running, 150, 52, 3, epoch);
+		check(hasDipVelocity(100, -150), "new gesture estimates only its own accepted motion");
+		observe(Phase::Running, 160, 100, 4, epoch);
+		check(hasDipVelocity(0, 0), "changed admission cannot inherit the preceding displacement");
+		observe(Phase::Inertia, 170, 102, 4, epoch);
+		check(hasDipVelocity(100, -150), "accepted new admission establishes its own velocity");
+		velocity.ResetForAdmission(5);
+		check(hasDipVelocity(0, 0), "closing admission clears velocity even without a new sample");
+		observe(Phase::Inertia, 180, 104, 5, epoch);
+		check(hasDipVelocity(0, 0), "inertia without an accepted running gesture cannot start prediction");
+		observe(Phase::Running, 190, 0, 5, epoch);
+		observe(Phase::Inertia, 200, 4, 5, epoch);
+		observe(Phase::Running, 210, 40, 5, epoch);
+		check(hasDipVelocity(0, 0), "new running edge after inertia starts a new gesture in the same epoch");
+		observe(Phase::Running, 220, 44, 5, epoch);
+		observe(Phase::Running, 230, 200, 5, epoch + 1);
+		check(hasDipVelocity(0, 0), "source epoch change clears native prediction");
+		observe(Phase::Running, 240, 204, 5, epoch + 1);
+		check(hasDipVelocity(200, -300), "new source establishes a fresh baseline");
+		check(!velocity.ExpireIfStale(302, 1000) && hasDipVelocity(200, -300), "native prediction remains fresh through 62 ms");
+		const std::array<CanvasTileCoordinate, 3> content = {{{ 0, 0 }, { 1, 0 }, { 2, 0 }}};
+		auto plan = PlanCanvasRenderTiles(content, {}, 64, 64, { -1000, 0 }, 64);
+		check(plan.visibleTileCount == 1 && plan.tiles.size() > 1, "native prediction fixture has offscreen work");
+		size_t next = plan.tiles.size() - 1;
+		if (velocity.ExpireIfStale(303, 1000)) plan.DiscardOffscreen(next);
+		check(hasDipVelocity(0, 0) && plan.tiles.size() == 1 && plan.tiles.front().priority == CanvasTilePriority::Visible &&
+			next == 1, "a silent native gesture drops pending offscreen work and keeps its visible tile");
+		observe(Phase::Inertia, 310, 220, 5, epoch + 1);
+		check(hasDipVelocity(0, 0), "first cumulative sample after silence cannot reuse the old baseline");
+		observe(Phase::Inertia, 320, 224, 5, epoch + 1);
+		check(hasDipVelocity(200, -300), "fresh native inertia samples can predict again without another Running edge");
+		observe(Phase::Cancelled, 320, 224, 5, epoch + 1);
+		check(hasDipVelocity(0, 0), "cancel clears native prediction at identical QPC");
+	}
 
 	void TestTouchpadInteractionOutput(Checks& check)
 	{
@@ -1505,7 +1618,7 @@ namespace
 				check(repeated.contentVelocity.x == 0 && repeated.contentVelocity.y == 0 && repeated.contentDelta.x == 0,
 					"explicit repeated touch observation presents zero speed while preserving release evidence");
 				check(pan.Step(56).contentVelocity.x == 0,
-					"empty frames after an explicit touch repeat cannot revive the old speed used by fallback blur");
+					"empty frames after an explicit touch repeat cannot revive the old prediction speed");
 				const auto released = pan.Step(57, { point(1, 57, 32, CanvasPanContactPhase::Up) });
 				check.Near(released.releaseMotionVelocity.x, 1000 * scale, .1,
 					"presentation stationary observation does not overwrite the independent touch release candidate");
@@ -3132,6 +3245,9 @@ int RunDraw3CanvasPanTests()
 {
 	Checks check;
 	TestTouchpadInteractionOutput(check);
+	TestTouchpadPredictionVelocity(check);
+	TestPanDiagnosticSamples(check);
+	TestCanvasTileRecoveryBudget(check);
 	TestFlingBooster(check);
 	TestFlingController(check);
 	TestGestureDispatchAndSlop(check);

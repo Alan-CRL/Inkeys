@@ -43,6 +43,7 @@
 #include <thread>
 #include <type_traits>
 #include <utility>
+#include <tuple>
 #include <vector>
 #include <dxgiformat.h>
 #include <windows.h>
@@ -52,6 +53,7 @@
 #include "Draw3.Host.h"
 #include "Draw3.PresentationState.h"
 #include "Draw3.CanvasPanSettings.h"
+#include "Draw3.CanvasPanDiagnostics.h"
 #include "Draw3.TouchpadNavigation.h"
 #include "Draw3.Recovery.h"
 #include "Draw3.HapticRequest.h"
@@ -2059,42 +2061,587 @@ namespace Inkeys::Drawing::Draw3
 				std::move(page), std::move(runtime));
 		}
 
-		// 瓦片就绪表（C2a S5）：当前页可见范围内尚未按当前历史恢复的内容瓦片（256 合成瓦片，升序）。
-		// 不在表中的可见瓦片即“已就绪”：要么已写完，要么没有内容（视口刷新时整屏清为透明）。
-		// 依赖旧像素的混合与采样（落定、重做、前像采集、焦点落定）先 ensureTilesReady；
-		// 整块覆盖或重放按覆盖域标记就绪；视口刷新重置为可见内容瓦片；整页同步恢复成功即全部就绪。
+		// 半开矩形之差，上下条带占满宽度，左右条带只占中段，交角只归一块。
+		struct L2RectList
+		{
+			std::array<RECT, 4> rects = {};
+			size_t count = 0;
+			std::span<const RECT> Rects() const noexcept { return { rects.data(), count }; }
+		};
+
+		L2RectList SubtractL2Rect(const RECT& bounds, const RECT& valid) noexcept
+		{
+			L2RectList result;
+			RECT overlap = {};
+			if (IsEmptyRect(bounds)) return result;
+			if (!IntersectRect(&overlap, &bounds, &valid))
+			{
+				result.rects[result.count++] = bounds;
+				return result;
+			}
+			const auto append = [&](RECT rect)
+			{
+				if (!IsEmptyRect(rect)) result.rects[result.count++] = rect;
+			};
+			append({ bounds.left, bounds.top, bounds.right, overlap.top });
+			append({ bounds.left, overlap.bottom, bounds.right, bounds.bottom });
+			append({ bounds.left, overlap.top, overlap.left, overlap.bottom });
+			append({ overlap.right, overlap.top, bounds.right, overlap.bottom });
+			return result;
+		}
+
+		RECT L2WorldViewport(const InkViewport& viewport, int width, int height) noexcept
+		{
+			RECT rect = GetFullCanvasRect(width, height);
+			OffsetRect(&rect, static_cast<LONG>(viewport.x), static_cast<LONG>(viewport.y));
+			return rect;
+		}
+
+		RECT L2ScreenRect(RECT world, const RECT& viewport) noexcept
+		{
+			if (IsEmptyRect(world)) return {};
+			OffsetRect(&world, -viewport.left, -viewport.top);
+			return world;
+		}
+
+		// 只对整数、同倍率的视口复用像素。环形原点、露出条带和瓦片继承同一世界交集。
+		struct L2ViewportShift
+		{
+			RECT oldWorld = {}, newWorld = {};
+			RECT source = {}, destination = {};
+			L2RectList exposed;
+		};
+
+		L2ViewportShift MapL2ViewportShift(const InkViewport& oldViewport, const InkViewport& newViewport,
+			const InkHistoryRasterKey& oldKey, const InkHistoryRasterKey& newKey, int width, int height) noexcept
+		{
+			L2ViewportShift shift;
+			// 倍率、栅格身份或坐标无效时整面重画，先校验再把原点转成整数。
+			if (!IsValidViewport(oldViewport) || !IsValidViewport(newViewport) ||
+				oldKey != newKey || oldKey.scale != oldViewport.scale || newKey.scale != newViewport.scale)
+			{
+				shift.exposed = SubtractL2Rect(GetFullCanvasRect(width, height), {});
+				return shift;
+			}
+			shift.oldWorld = L2WorldViewport(oldViewport, width, height);
+			shift.newWorld = L2WorldViewport(newViewport, width, height);
+			RECT overlap = {};
+			if (oldViewport.x == shift.oldWorld.left && oldViewport.y == shift.oldWorld.top &&
+				newViewport.x == shift.newWorld.left && newViewport.y == shift.newWorld.top)
+				IntersectRect(&overlap, &shift.oldWorld, &shift.newWorld);
+			shift.source = L2ScreenRect(overlap, shift.oldWorld);
+			shift.destination = L2ScreenRect(overlap, shift.newWorld);
+			shift.exposed = SubtractL2Rect(GetFullCanvasRect(width, height), shift.destination);
+			return shift;
+		}
+
+		struct PanPresentIdentity
+		{
+			IDXGISwapChain1* chain = nullptr;
+			uint64_t surface = 0, outputRevision = 0;
+			TransparentOutputTarget output = TransparentOutputTarget::PrimaryDrawpad;
+			InkGuid workspace, page;
+			InkHistoryRasterKey raster = {};
+			uint64_t scene = 0, displayGeneration = 0, displayRevision = 0;
+			float dpiScale = 0.0f;
+			bool operator==(const PanPresentIdentity&) const noexcept = default;
+		};
+
+		struct PanPresentedFrame
+		{
+			PanPresentIdentity identity;
+			InkViewport viewport{};
+			DirtyRegion overlays, fading;
+			bool whiteboardPatternActive = false;
+			std::vector<RECT> invalid;
+			uint64_t sequence = 0;
+		};
+
+		enum class PanPresentPlan { Full, Dirty, Scroll };
+
+		PanPresentPlan PlanPanPresentation(const PanPresentedFrame& anchor, const PanPresentedFrame& frame,
+			DCompScrollReceipt receipt, bool canShift, int width, int height, DCompScrollRect& scroll,
+			DirtyRegion& dirty)
+		{
+			if (!receipt.valid || anchor.sequence != receipt.sequence || anchor.identity != frame.identity ||
+				anchor.viewport.scale != frame.viewport.scale) return PanPresentPlan::Full;
+			if (anchor.viewport.x == frame.viewport.x && anchor.viewport.y == frame.viewport.y) return PanPresentPlan::Dirty;
+			// 图案用屏幕 2×2 像素组的距离导数抗锯齿，整数平移也可能改变边缘覆盖率。
+			if (!canShift || anchor.whiteboardPatternActive || frame.whiteboardPatternActive) return PanPresentPlan::Full;
+			const auto shift = MapL2ViewportShift(anchor.viewport, frame.viewport,
+				anchor.identity.raster, frame.identity.raster, width, height);
+			if (IsEmptyRect(shift.destination)) return PanPresentPlan::Full;
+			scroll.destination = shift.destination;
+			scroll.offset = { shift.destination.left - shift.source.left, shift.destination.top - shift.source.top };
+			for (const RECT& strip : shift.exposed.Rects()) dirty.Add(strip);
+			const auto translated = [&](RECT rect)
+			{
+				OffsetRect(&rect, scroll.offset.x, scroll.offset.y);
+				RECT clipped{};
+				IntersectRect(&clipped, &scroll.destination, &rect);
+				return clipped;
+			};
+			for (const RECT& rect : anchor.overlays.Rects()) dirty.Add(translated(rect));
+			dirty.Add(frame.overlays);
+			for (const RECT& rect : anchor.fading.Rects()) dirty.Add(translated(rect));
+			dirty.Add(frame.fading);
+			// 概览按新视口线性采样；即使缺块形状相同也重画，已恢复处同时擦除旧占位。
+			for (const RECT& rect : anchor.invalid) dirty.Add(translated(rect));
+			for (const RECT& rect : frame.invalid) dirty.Add(rect);
+			return PanPresentPlan::Scroll;
+		}
+
+		RECT VisibleL2Tile(SignedTileCoordinate tile, const RECT& viewport) noexcept
+		{
+			const double left = static_cast<double>(tile.x) * kCompositionTileSize;
+			const double top = static_cast<double>(tile.y) * kCompositionTileSize;
+			const RECT bounds = { SaturatingFloorToLong(left), SaturatingFloorToLong(top),
+				SaturatingCeilToLong(left + kCompositionTileSize), SaturatingCeilToLong(top + kCompositionTileSize) };
+			RECT visible = {};
+			IntersectRect(&visible, &bounds, &viewport);
+			return visible;
+		}
+
+		// 不在表中的可见瓦片已就绪。表内有效域是随上次搬移保留的世界像素，补画不得覆盖。
 		struct TileReadiness
 		{
-			std::vector<SignedTileCoordinate> missing;
+			struct Entry
+			{
+				SignedTileCoordinate tile;
+				RECT validWorld = {};
+			};
+			InkHistoryRasterKey rasterKey = {};
+			std::vector<Entry> missing; // 按 tile 升序
 			uint64_t generation = 1;
+
+			auto Find(SignedTileCoordinate tile) const noexcept
+			{
+				return std::lower_bound(missing.begin(), missing.end(), tile,
+					[](const Entry& entry, SignedTileCoordinate value) { return entry.tile < value; });
+			}
 			bool Missing(SignedTileCoordinate tile) const noexcept
 			{
-				return std::binary_search(missing.begin(), missing.end(), tile);
+				const auto found = Find(tile);
+				return found != missing.end() && found->tile == tile;
 			}
-			void Reset(std::vector<SignedTileCoordinate> tiles)
+			bool AllReadyFor(const InkHistoryRasterKey& key) const noexcept
 			{
+				return rasterKey == key && missing.empty();
+			}
+			void Reset(InkHistoryRasterKey key, std::vector<SignedTileCoordinate> tiles)
+			{
+				rasterKey = key;
 				std::sort(tiles.begin(), tiles.end());
 				tiles.erase(std::unique(tiles.begin(), tiles.end()), tiles.end());
-				missing = std::move(tiles);
+				missing.clear();
+				missing.reserve(tiles.size());
+				for (SignedTileCoordinate tile : tiles) missing.push_back({ tile, {} });
 				++generation;
 			}
-			void MarkAllReady() noexcept
+			void MarkAllReady(InkHistoryRasterKey key) noexcept
 			{
+				rasterKey = key;
 				missing.clear();
 				++generation;
 			}
 			void MarkReady(SignedTileCoordinate tile)
 			{
-				const auto found = std::lower_bound(missing.begin(), missing.end(), tile);
-				if (found != missing.end() && *found == tile) missing.erase(found);
+				const auto found = Find(tile);
+				if (found != missing.end() && found->tile == tile) missing.erase(found);
+			}
+			TileReadiness Shifted(const L2ViewportShift& shift, const CanvasRuntimeHistory& history) const
+			{
+				TileReadiness next{ rasterKey };
+				next.generation = generation + 1;
+				const RECT& view = shift.newWorld;
+				if (!IsEmptyRect(view))
+				{
+					const auto tileOf = [](LONG coord) { return static_cast<int32_t>(
+						std::floor(static_cast<double>(coord) / kCompositionTileSize)); };
+					const int32_t lastX = tileOf(view.right - 1), lastY = tileOf(view.bottom - 1);
+					const int32_t firstY = tileOf(view.top);
+					// SignedTileCoordinate 按 x、y 排序，顺序生成可直接替换旧表。
+					for (int32_t x = tileOf(view.left); x <= lastX; ++x)
+					{
+						for (int32_t y = firstY; y <= lastY; ++y)
+						{
+							const SignedTileCoordinate tile{ x, y };
+							const RECT visible = VisibleL2Tile(tile, view);
+							RECT valid = {};
+							if (!IsEmptyRect(shift.source))
+							{
+								const auto old = Find(tile);
+								const RECT& oldValid = old != missing.end() && old->tile == tile
+									? old->validWorld : shift.oldWorld;
+								IntersectRect(&valid, &visible, &oldValid);
+							}
+							if (EqualRect(&valid, &visible)) continue;
+							// 空格的露出像素已随条带清零。QueryItems 同时包含可见橡皮。
+							if (!history.QueryItems({ static_cast<float>(visible.left), static_cast<float>(visible.top),
+								static_cast<float>(visible.right), static_cast<float>(visible.bottom) }).empty())
+								next.missing.push_back({ tile, valid });
+						}
+					}
+				}
+				return next;
+			}
+			L2RectList InvalidRects(SignedTileCoordinate tile, const InkViewport& viewport,
+				int width, int height) const noexcept
+			{
+				const auto found = Find(tile);
+				if (found == missing.end() || found->tile != tile) return {};
+				const RECT view = L2WorldViewport(viewport, width, height);
+				return SubtractL2Rect(L2ScreenRect(VisibleL2Tile(tile, view), view),
+					L2ScreenRect(found->validWorld, view));
+			}
+			std::vector<RECT> InvalidScreenRects(const InkViewport& viewport, int width, int height) const
+			{
+				std::vector<RECT> result;
+				for (const Entry& entry : missing)
+				{
+					const auto invalid = InvalidRects(entry.tile, viewport, width, height);
+					result.insert(result.end(), invalid.Rects().begin(), invalid.Rects().end());
+				}
+				return result;
 			}
 		};
+
+		// 在绘制线程的命令安全点准备候选；L2 的全部可见写域成功后才发布新历史和就绪代次。
+		template<class AllocateToken>
+		bool ApplyMovingHistoryOperation(InkRenderer& renderer, InkHistoryGpuCache& cache, TileReadiness& readiness,
+			HistoryCanvasIdentity identity, InkHistoryRasterKey key, InkCanvas& canvas, CanvasPageRuntimeState& runtime,
+			bool redo, int width, int height, DirtyRegion& dirty, AllocateToken&& allocateToken, size_t* redrawTiles = nullptr)
+		{
+			if (readiness.rasterKey != key) return false;
+			EnsureOperationJournal(runtime);
+			if (redo ? runtime.operationCursor >= runtime.operations.size() : runtime.operationCursor <= runtime.operationFloor)
+				return false;
+			const auto& operation = runtime.operations[redo ? runtime.operationCursor : runtime.operationCursor - 1];
+			const auto id = operation.item;
+			const auto* item = runtime.history.Find(id);
+			if (!item || item->strokeIndex >= canvas.Strokes().size()) return false;
+
+			const bool replace = operation.kind == CanvasOperationKind::Replace;
+			CanvasPageRuntimeState candidate;
+			std::optional<InkCanvas> replacementCanvas;
+			std::vector<SignedTileCoordinate> tiles = item->compositionTiles;
+			if (replace)
+			{
+				candidate = runtime;
+				replacementCanvas.emplace(canvas);
+				if (!ApplyRuntimeJournalCpu(*replacementCanvas, candidate, redo, allocateToken)) return false;
+				// 即使 GPU 拒绝候选，下一次几何上传也不能复用它的修订号。
+				runtime.shapeRevisionAllocator = candidate.shapeRevisionAllocator;
+				const auto& nextTiles = candidate.history.Find(id)->compositionTiles;
+				tiles.insert(tiles.end(), nextTiles.begin(), nextTiles.end());
+				std::sort(tiles.begin(), tiles.end());
+				tiles.erase(std::unique(tiles.begin(), tiles.end()), tiles.end());
+				renderer.ClearShapeRenderCache();
+			}
+			else
+			{
+				if (id.index >= runtime.beforeStates.size() || (!redo && id.index < runtime.undoFloor) ||
+					(redo && id.index >= runtime.afterStates.size())) return false;
+				const bool edited = redo && HasShapeEditOperations(runtime);
+				if (redo && !edited && !CanRedoFromRasterState(runtime, id)) return false;
+				candidate.history = runtime.history;
+				if (redo ? !candidate.history.RedoLastUndone(id) : !candidate.history.UndoLastVisible(id)) return false;
+				candidate.rasterState = !redo ? runtime.beforeStates[id.index] :
+					(edited ? allocateToken() : runtime.afterStates[id.index]);
+			}
+
+			const auto viewport = canvas.Viewport();
+			const RECT world = L2WorldViewport(viewport, width, height);
+			std::erase_if(tiles, [&](SignedTileCoordinate tile) { return IsEmptyRect(VisibleL2Tile(tile, world)); });
+			if (!tiles.empty())
+			{
+				CompositionRestoreRequest request{ identity, key, replacementCanvas ? &*replacementCanvas : &canvas,
+					&candidate.history, tiles, candidate.history.Items().size(), viewport.x, viewport.y, width, height };
+				// 整个可见块从透明开始重建。降级也用瓦片暂存，不破坏仍在 L1 的焦点项。
+				request.readinessRestore = true;
+				// 先给局部回滚留出条目。后续瓦片分配失败时，前面写过的块也要清回透明。
+				readiness.missing.reserve(readiness.missing.size() + tiles.size());
+				const auto restoreTiles = [&]() -> CompositionRestoreResult
+				{
+					try { return cache.RestoreComposition(request); }
+					catch (const std::exception&) { return {}; }
+				};
+				const auto result = restoreTiles();
+				if (redrawTiles) *redrawTiles += result.tileCount;
+				dirty.Add(result.region);
+				if (result.path == CompositionRestorePath::Failed)
+				{
+					if (replace) renderer.ClearShapeRenderCache();
+					// 回滚到透明的 Missing 状态，空区间只清除；下一次补块按原历史回放。
+					request.documentCanvas = &canvas;
+					request.history = &runtime.history;
+					request.rangeEnd = 0;
+					const auto cleared = restoreTiles();
+					dirty.Add(cleared.region);
+					if (cleared.path == CompositionRestorePath::Failed)
+					{
+						// 无法局部清除时走整面清零，不能把半成品留在任何就绪块中。
+						renderer.ClearRTV(renderer.layerL2RTV.Get(), kTransparentLayerClearColor);
+						readiness.Reset(key, CollectVisibleCompositionTiles(runtime.history, viewport, width, height));
+						dirty.Add(GetFullCanvasRect(width, height));
+					}
+					for (const auto tile : tiles)
+					{
+						readiness.MarkReady(tile);
+						readiness.missing.insert(readiness.Find(tile), TileReadiness::Entry{ tile, {} });
+					}
+					++readiness.generation;
+					return false;
+				}
+			}
+
+			if (replace)
+			{
+				canvas = std::move(*replacementCanvas);
+				runtime = std::move(candidate);
+			}
+			else
+			{
+				if (redo)
+				{
+					runtime.beforeStates[id.index] = runtime.rasterState;
+					runtime.afterStates[id.index] = candidate.rasterState;
+					++runtime.operationCursor;
+				}
+				else --runtime.operationCursor;
+				runtime.rasterState = candidate.rasterState;
+				runtime.history = std::move(candidate.history);
+			}
+			for (const auto tile : tiles) readiness.MarkReady(tile);
+			if (!tiles.empty()) ++readiness.generation;
+			return true;
+		}
+
+		// 整数视口下屏幕矩形覆盖的 256 合成瓦片（世界瓦片边界映射到屏幕即整数，相邻瓦片写域互不重叠）。
+		void AppendTilesForScreenRect(const InkViewport& viewport, RECT rect,
+			int width, int height, std::vector<SignedTileCoordinate>& tiles)
+		{
+			rect.left = (std::max)(rect.left, 0L); rect.top = (std::max)(rect.top, 0L);
+			rect.right = (std::min)(rect.right, static_cast<LONG>(width));
+			rect.bottom = (std::min)(rect.bottom, static_cast<LONG>(height));
+			if (rect.left >= rect.right || rect.top >= rect.bottom) return;
+			const auto tileOf = [](double canvas) { return static_cast<int32_t>(std::floor(canvas / kCompositionTileSize)); };
+			const int32_t firstX = tileOf(static_cast<double>(viewport.x) + rect.left);
+			const int32_t lastX = tileOf(static_cast<double>(viewport.x) + rect.right - 1);
+			const int32_t firstY = tileOf(static_cast<double>(viewport.y) + rect.top);
+			const int32_t lastY = tileOf(static_cast<double>(viewport.y) + rect.bottom - 1);
+			for (int32_t y = firstY; y <= lastY; ++y)
+				for (int32_t x = firstX; x <= lastX; ++x)
+					tiles.push_back({ x, y });
+		}
+
+		void MarkL2NormalizeFallbackMissing(TileReadiness& readiness, InkHistoryRasterKey key, const InkCanvas* canvas, int width, int height)
+		{
+			std::vector<SignedTileCoordinate> tiles;
+			if (canvas) AppendTilesForScreenRect(canvas->Viewport(), GetFullCanvasRect(width, height), width, height, tiles);
+			readiness.Reset(key, std::move(tiles));
+		}
+
+		enum class PanCachePhase { Idle, Moving, AtRest };
+
+		bool EnterPanRest(InkRenderer& renderer, bool moving, PanCachePhase& phase)
+		{
+			if (moving) return false;
+			// 静止帧先转回；缓存阶段即使已被其他命令取消，也要恢复普通布局。
+			renderer.NormalizeL2();
+			if (phase != PanCachePhase::Moving) return false;
+			phase = PanCachePhase::AtRest;
+			return true;
+		}
+
+		enum class ViewportRefreshMode { FullClear, PanShift };
+		enum class L2ViewportUpdate { Unchanged, Shifted, Cleared };
+
+		L2ViewportUpdate RefreshViewportL2(InkRenderer& renderer, InkHistoryGpuCache& cache,
+			TileReadiness& readiness, InkHistoryRasterKey key, InkCanvas* canvas, const CanvasRuntimeHistory* history,
+			const InkViewport& viewport, int width, int height, ViewportRefreshMode mode,
+			double* shiftMs = nullptr, double* clearMs = nullptr)
+		{
+			const InkViewport previous = canvas ? canvas->Viewport() : InkViewport{};
+			if (canvas)
+			{
+				if (previous.x == viewport.x && previous.y == viewport.y && previous.scale == viewport.scale)
+				{
+					if (mode == ViewportRefreshMode::PanShift && readiness.rasterKey == key) return L2ViewportUpdate::Unchanged;
+				}
+				else if (!canvas->SetViewport(viewport)) return L2ViewportUpdate::Unchanged;
+			}
+
+			// 绘制线程在同一安全点提交画布视口、环形原点与就绪代次，随后才对外发布视口。
+			if (mode == ViewportRefreshMode::PanShift && canvas && history)
+			{
+				const auto shift = MapL2ViewportShift(previous, viewport, readiness.rasterKey, key, width, height);
+				if (!IsEmptyRect(shift.source))
+				{
+					auto next = readiness.Shifted(shift, *history);
+					const double start = shiftMs ? GetQpcTimeMilliseconds() : 0.0;
+					const bool shifted = cache.TryShiftL2(shift.source, shift.destination, shift.exposed.Rects());
+					if (shiftMs) *shiftMs += GetQpcTimeMilliseconds() - start;
+					if (shifted)
+					{
+						readiness = std::move(next);
+						return L2ViewportUpdate::Shifted;
+					}
+				}
+			}
+
+			const double start = clearMs ? GetQpcTimeMilliseconds() : 0.0;
+			renderer.ClearRTV(renderer.layerL2RTV.Get(), kTransparentLayerClearColor);
+			if (clearMs) *clearMs += GetQpcTimeMilliseconds() - start;
+			readiness.Reset(key, canvas && history ? CollectVisibleCompositionTiles(*history, viewport, width, height)
+				: std::vector<SignedTileCoordinate>{});
+			return L2ViewportUpdate::Cleared;
+		}
 
 		// 低分辨率概览占位（C2a S6）：内部常量，不加设置项。
 		constexpr float kOverviewPlaceholderOpacity = 0.5f;
 		constexpr double kOverviewFadeMilliseconds = 100.0;
 		// 翻页首帧前同步补块的时间上限：在此之内完成的块直接清晰显示、不淡入（暖页通常一次补完）。
 		constexpr double kProgressiveFirstFrameRestoreMilliseconds = 4.0;
+
+		struct PageOverviewDisplay
+		{
+			struct FadingTile
+			{
+				SignedTileCoordinate tile;
+				L2RectList worldRects;
+				double readyAt;
+				uint64_t contentStamp;
+			};
+			bool progressive = false;
+			bool presented = false;
+			std::vector<FadingTile> fading;
+
+			void NoteReady(SignedTileCoordinate tile, L2RectList invalid, const InkViewport& viewport,
+				uint64_t stamp, double readyAt)
+			{
+				if (invalid.Rects().empty()) return;
+				for (size_t i = 0; i < invalid.count; ++i)
+					OffsetRect(&invalid.rects[i], static_cast<LONG>(viewport.x), static_cast<LONG>(viewport.y));
+				fading.push_back({ tile, invalid, readyAt, stamp });
+			}
+
+			void RetainFades(const RECT& worldViewport)
+			{
+				for (auto& tile : fading)
+				{
+					L2RectList retained;
+					for (const RECT& rect : tile.worldRects.Rects())
+					{
+						RECT overlap = {};
+						if (IntersectRect(&overlap, &rect, &worldViewport))
+							retained.rects[retained.count++] = overlap;
+					}
+					tile.worldRects = retained;
+				}
+				std::erase_if(fading, [](const FadingTile& tile) { return tile.worldRects.Rects().empty(); });
+			}
+		};
+
+		PageOverviewRequest MakePageOverviewRequest(HistoryCanvasIdentity identity, const InkCanvas& canvas,
+			const CanvasRuntimeHistory& history, int width, int height)
+		{
+			const InkViewport viewport = canvas.Viewport();
+			return { identity, &canvas, &history, viewport.x + width * 0.5f,
+				viewport.y + height * 0.5f, width, height };
+		}
+
+		OverviewPlaceholderRequest MakeOverviewPlaceholderRequest(const PageOverviewView& view,
+			const InkViewport& viewport)
+		{
+			OverviewPlaceholderRequest request;
+			if (!view.available) return request;
+			const double left = view.originX - viewport.x;
+			const double top = view.originY - viewport.y;
+			request.overview = view.srv;
+			request.uvScaleX = view.scale / view.width;
+			request.uvScaleY = view.scale / view.height;
+			request.uvOffsetX = static_cast<float>(-left * request.uvScaleX);
+			request.uvOffsetY = static_cast<float>(-top * request.uvScaleY);
+			request.opacity = kOverviewPlaceholderOpacity;
+			// 按像素中心判断覆盖，避免线性采样把占位扩散到概览范围之外。
+			request.coverage = { SaturatingCeilToLong(left - 0.5), SaturatingCeilToLong(top - 0.5),
+				SaturatingCeilToLong(left + view.width / static_cast<double>(view.scale) - 0.5),
+				SaturatingCeilToLong(top + view.height / static_cast<double>(view.scale) - 0.5) };
+			return request;
+		}
+
+		void AppendOverviewFades(const PageOverviewDisplay& display, const RECT& worldViewport,
+			uint64_t stamp, double now, std::vector<OverviewPlaceholderTile>& regions)
+		{
+			for (const auto& tile : display.fading)
+			{
+				if (tile.contentStamp != stamp) continue;
+				const float fade = static_cast<float>(std::clamp((now - tile.readyAt) / kOverviewFadeMilliseconds, 0.0, 1.0));
+				for (const RECT& rect : tile.worldRects.Rects())
+					regions.push_back({ L2ScreenRect(rect, worldViewport), fade });
+			}
+		}
+
+		uint64_t VisibleInvalidArea(std::span<const RECT> invalidRects) noexcept
+		{
+			// 就绪表已将无效矩形裁到屏幕且互不重叠；透明占位和脏区外的缺块也计入。
+			uint64_t area = 0;
+			for (const RECT& rect : invalidRects)
+				area += static_cast<uint64_t>(rect.right - rect.left) * (rect.bottom - rect.top);
+			return area;
+		}
+
+		OverviewPlaceholderRequest PrepareOverviewPlaceholder(const InkHistoryGpuCache& cache, HistoryCanvasIdentity identity,
+			const CanvasRuntimeHistory& history, const TileReadiness& readiness, const InkViewport& viewport,
+			int width, int height, const PageOverviewDisplay& cold, const PageOverviewDisplay& pan, double now,
+			std::vector<RECT>& invalidRects, std::vector<OverviewPlaceholderTile>& fadingRects)
+		{
+			const auto stamp = history.ContentStamp();
+			auto request = MakeOverviewPlaceholderRequest(cache.FindPageOverview(identity, stamp), viewport);
+			invalidRects = readiness.InvalidScreenRects(viewport, width, height);
+			request.invalidRects = invalidRects;
+			if (request.overview)
+			{
+				const RECT world = L2WorldViewport(viewport, width, height);
+				AppendOverviewFades(cold, world, stamp, now, fadingRects);
+				AppendOverviewFades(pan, world, stamp, now, fadingRects);
+				request.fading = fadingRects;
+			}
+			return request;
+		}
+
+		enum class IdleCacheWork { None, Maintenance, PostStop };
+
+		template<class BuildPostStop>
+		IdleCacheWork ServiceIdleCacheFrame(PanCachePhase phase, bool maintenancePending, BuildPostStop&& buildPostStop)
+		{
+			// 无待呈现像素时，先把可见恢复剩余的预算给当前视口，旧队列留待后续帧。
+			if (phase == PanCachePhase::AtRest)
+			{
+				buildPostStop();
+				return IdleCacheWork::PostStop;
+			}
+			return maintenancePending ? IdleCacheWork::Maintenance : IdleCacheWork::None;
+		}
+
+		enum class PostStopBuildResult { Complete, Budget, Yielded };
+
+		template<class HasBudget, class ShouldYield, class BuildTile>
+		PostStopBuildResult BuildPostStopTiles(std::span<const SignedTileCoordinate> tiles, size_t& next,
+			HasBudget&& hasBudget, ShouldYield&& shouldYield, BuildTile&& buildTile)
+		{
+			if (shouldYield()) return PostStopBuildResult::Yielded;
+			while (next < tiles.size())
+			{
+				if (!hasBudget()) return PostStopBuildResult::Budget;
+				// 某块的树无法装入当前池时，后续较小的树仍可能建成。
+				buildTile(tiles[next++]);
+				// 最后一块也检查，让调度方在进入下一块前处理输入。
+				if (shouldYield()) return PostStopBuildResult::Yielded;
+			}
+			return PostStopBuildResult::Complete;
+		}
 
 		// 写前补齐的执行上下文：当前页、整数视口与目标尺寸。
 		struct TileEnsureContext
@@ -2109,13 +2656,47 @@ namespace Inkeys::Drawing::Draw3
 			int height = 0;
 			// 渐进冷恢复用池化有序重放、不建缓存节点（C2a S9）；交互补齐沿用缓存路径。
 			bool preferOrderedReplay = false;
+			CompositionRestoreTileStats* tileStats = nullptr;
+			PageOverviewDisplay* overviewDisplay = nullptr;
+			bool panStripRestore = false;
+			std::optional<uint64_t> expectedGeneration;
 		};
 
-		// 把缺失块按给定历史切面从透明恢复；不借用 L0/L1。失败的块保持缺失（可能已写入部分像素，
-		// 之后预算恢复会先清除再重放）。返回是否全部就绪；restoredTiles 累计实际恢复的块数。
+		// 同步补齐和帧预算补块共用写域。只有这一代的所有缺失像素都写完，才能删除条目。
+		bool RestoreMissingTile(TileReadiness& readiness, const TileEnsureContext& context,
+			SignedTileCoordinate tile, size_t rangeEnd, RECT& dirty, bool allowDirectReplay, DirtyRegion* recovered = nullptr)
+		{
+			const uint64_t generation = readiness.generation;
+			if (readiness.rasterKey != context.rasterKey ||
+				(context.expectedGeneration && *context.expectedGeneration != generation)) return false;
+			const auto invalid = readiness.InvalidRects(tile, context.viewport, context.width, context.height);
+			if (invalid.Rects().empty()) return !readiness.Missing(tile);
+			const std::array<SignedTileCoordinate, 1> one = { tile };
+			CompositionRestoreRequest request = {
+				context.identity, context.rasterKey, context.canvas, context.history,
+				one, rangeEnd, context.viewport.x, context.viewport.y, context.width, context.height, true };
+			request.allowDirectReplay = allowDirectReplay;
+			request.preferOrderedReplay = context.preferOrderedReplay;
+			request.tileStats = context.tileStats;
+			request.readinessRestore = true;
+			request.panStripRestore = context.panStripRestore;
+			request.writeRects = invalid.Rects();
+			const CompositionRestoreResult restored = context.cache->RestoreComposition(request);
+			UnionRectInPlace(dirty, restored.dirty);
+			if (restored.path == CompositionRestorePath::Failed || readiness.generation != generation) return false;
+			readiness.MarkReady(tile);
+			if (recovered)
+				for (const RECT& rect : invalid.Rects()) recovered->Add(rect);
+			if (context.overviewDisplay)
+				context.overviewDisplay->NoteReady(tile, invalid, context.viewport,
+					context.history->ContentStamp(), GetQpcTimeMilliseconds());
+			return true;
+		}
+
 		bool EnsureTilesReady(TileReadiness& readiness, const TileEnsureContext& context,
 			std::span<const SignedTileCoordinate> tiles, size_t rangeEnd, RECT& dirty, uint64_t* restoredTiles = nullptr)
 		{
+			if (readiness.rasterKey != context.rasterKey) return false;
 			if (readiness.missing.empty() || tiles.empty()) return true;
 			std::vector<SignedTileCoordinate> needed;
 			for (SignedTileCoordinate tile : tiles) if (readiness.Missing(tile)) needed.push_back(tile);
@@ -2126,16 +2707,11 @@ namespace Inkeys::Drawing::Draw3
 			bool allReady = true;
 			for (SignedTileCoordinate tile : needed)
 			{
-				const std::array<SignedTileCoordinate, 1> one = { tile };
-				CompositionRestoreRequest request = {
-					context.identity, context.rasterKey, context.canvas, context.history,
-					one, rangeEnd, context.viewport.x, context.viewport.y, context.width, context.height, true };
-				request.allowDirectReplay = false;
-				request.preferOrderedReplay = context.preferOrderedReplay;
-				const CompositionRestoreResult restored = context.cache->RestoreComposition(request);
-				UnionRectInPlace(dirty, restored.dirty);
-				if (restored.path == CompositionRestorePath::Failed) { allReady = false; continue; }
-				readiness.MarkReady(tile);
+				if (!RestoreMissingTile(readiness, context, tile, rangeEnd, dirty, false))
+				{
+					allReady = false;
+					continue;
+				}
 				if (restoredTiles) ++*restoredTiles;
 			}
 			return allReady;
@@ -3989,6 +4565,10 @@ namespace Inkeys::Drawing::Draw3
 				int64_t touchPanEndQpc = 0;
 				int64_t penTerminalQpc = 0;
 				int64_t diagnosticSampleQpc = 0;
+				CanvasPanDiagnosticStart diagnosticStart;
+				int64_t diagnosticNativeStartQpc = 0;
+				bool diagnosticNativeSample = false;
+				bool nativePredictionExpired = false;
 				CanvasPanFrameOutput dynamics = {};
 			};
 
@@ -4043,6 +4623,7 @@ namespace Inkeys::Drawing::Draw3
 				}
 				nativeX_ = nativeY_ = 0.0; nativeInertia_ = false; nativeGesture_ = false;
 				nativeSequence_ = 0;
+				nativeVelocity_.Reset();
 			}
 			void SetInertiaOptions(CanvasPanInertiaOptions options) noexcept
 			{
@@ -4117,6 +4698,7 @@ namespace Inkeys::Drawing::Draw3
 				{ return c.panManaged && c.disposition == CanvasTouchDisposition::Suppressed; });
 			}
 			bool DynamicsActive() const noexcept { return dynamics_.Active(); }
+			bool DiagnosticMotionActive() const noexcept { return dynamics_.Active() || nativeGesture_; }
 			// 绘制线程应保持活动帧与高精度计时器。
 			bool Active() const noexcept
 			{
@@ -4131,10 +4713,15 @@ namespace Inkeys::Drawing::Draw3
 			// 触摸持有且仍有手按住：窗口层据此隐藏光标并吞掉同时落下的笔。
 			bool TouchPanHeld() const noexcept { return touchPanHeld_; }
 			bool BatchDead() const noexcept { return deadBatch_; }
-			CanvasVector VelocityDip() const noexcept { return dynamics_.ContentVelocity(); }
+			CanvasVector VelocityDip() const noexcept
+			{
+				if (!nativeGesture_) return dynamics_.ContentVelocity();
+				const auto velocity = nativeVelocity_.VelocityDip(scale_.dipPerPixelX, scale_.dipPerPixelY);
+				return { velocity[0], velocity[1] };
+			}
 			CanvasVector VelocityPixels() const noexcept
 			{
-				const CanvasVector velocity = dynamics_.ContentVelocity();
+				const CanvasVector velocity = VelocityDip();
 				return { static_cast<float>(velocity.x / scale_.dipPerPixelX),
 					static_cast<float>(velocity.y / scale_.dipPerPixelY) };
 			}
@@ -4274,9 +4861,8 @@ namespace Inkeys::Drawing::Draw3
 					samples_.clear();
 					CanvasPanFrameInput snapshot; snapshot.frameQpc = nowQpc; snapshot.qpcFrequency = qpcFrequency;
 					frame.dynamics = dynamics_.Step(snapshot);
-					frame.velocityDip = frame.dynamics.contentVelocity;
-					frame.velocityPixels = { static_cast<float>(frame.velocityDip.x / scale_.dipPerPixelX),
-						static_cast<float>(frame.velocityDip.y / scale_.dipPerPixelY) };
+					frame.velocityDip = VelocityDip();
+					frame.velocityPixels = VelocityPixels();
 					frame.touchPanHeld = touchPanHeld_;
 					return frame;
 				}
@@ -4353,7 +4939,8 @@ namespace Inkeys::Drawing::Draw3
 						return static_cast<unsigned>(a.phase) < static_cast<unsigned>(b.phase);
 					});
 				Frame nativeFrame;
-				ConsumeTouchpad(nativeFrame); // 系统首个 Running（即使零位移）先取消旧 fling，再推进本帧。
+				ConsumeTouchpad(nativeFrame, qpcFrequency, traceInput); // 系统首个 Running（即使零位移）先取消旧 fling，再推进本帧。
+				frame.nativePredictionExpired = nativeGesture_ && nativeVelocity_.ExpireIfStale(nowQpc, qpcFrequency);
 				if (dynamics_.Active() || !samples_.empty())
 				{
 					CanvasPanFrameInput in;
@@ -4363,6 +4950,7 @@ namespace Inkeys::Drawing::Draw3
 					in.contacts = std::span<const CanvasPanContactSample>(samples_);
 					in.motionContexts = motionContexts_;
 					in.admissionDecisions = admissionDecisions_;
+					if (traceInput) in.diagnosticStart = &frame.diagnosticStart;
 					in.penHover = false; // 拖动模式下靠近不刹停，真实 Down 仍由有序事件取消旧惯性。
 					// 曲线距离上限使用当前客户区尺寸，入口统一从物理像素换算为 DIP。
 					in.viewportSizeDip = { static_cast<float>(viewportSizePixels.x * scale_.dipPerPixelX),
@@ -4416,6 +5004,11 @@ namespace Inkeys::Drawing::Draw3
 				frame.contentDeltaPixels.y += handoffDelta_.y + nativeFrame.contentDeltaPixels.y;
 				handoffDelta_ = {};
 				frame.diagnosticSampleQpc = nativeFrame.diagnosticSampleQpc;
+				if (traceInput)
+				{
+					frame.diagnosticNativeStartQpc = nativeFrame.diagnosticNativeStartQpc;
+					frame.diagnosticNativeSample = nativeFrame.diagnosticNativeSample || nativeGesture_;
+				}
 				if (touchpadWindow_) touchpadWindow_->SetTouchpadNavigationEnabled(
 					moveModeApplied_ && nativeAdmission_ && !HasContacts(), inertiaOptions_.Allows(CanvasPanInputKind::Touchpad));
 				frame.phaseChanged = previousPhase != dynamics_.Phase();
@@ -4423,17 +5016,17 @@ namespace Inkeys::Drawing::Draw3
 					LogCanvasPan("navigation-stop reason=%s epoch=%llu", "fling-complete-or-cancel",
 						static_cast<unsigned long long>(navigationEpoch_));
 				if (traceInput) frame.diagnosticSampleQpc = (std::max)(frame.diagnosticSampleQpc, newestSampleQpc);
-				frame.velocityDip = frame.dynamics.contentVelocity;
-				frame.velocityPixels = {
-					static_cast<float>(frame.dynamics.contentVelocity.x / scale_.dipPerPixelX),
-					static_cast<float>(frame.dynamics.contentVelocity.y / scale_.dipPerPixelY) };
+				frame.velocityDip = VelocityDip();
+				frame.velocityPixels = VelocityPixels();
 				return frame;
 			}
 
 			// 内容 1:1 跟手：内容位移 d 使视口原点移动 -d。触及硬限位的轴同时清零动力学速度。
 			// 视口整数化（C2a S5）：按画布身份累计精确位置并先限位，只在提交 SetViewport 时取整；
 			// 估速与 ACK 使用取整前实际接受的增量，整数视口没变也照常确认。
-			CanvasPanViewportApply ApplyToCanvas(InkCanvas& canvas, CanvasVector contentDeltaPixels) noexcept
+			template<class CommitViewport>
+			CanvasPanViewportApply ApplyToCanvas(InkCanvas& canvas, CanvasVector contentDeltaPixels,
+				CommitViewport&& commitViewport)
 			{
 				CanvasPanViewportApply result;
 				const auto feedback = std::exchange(pendingMotionFeedback_, TouchMotionFeedback{});
@@ -4450,7 +5043,7 @@ namespace Inkeys::Drawing::Draw3
 				const float roundedX = RoundCanvasViewportCoordinate(viewport.x);
 				const float roundedY = RoundCanvasViewportCoordinate(viewport.y);
 				result.viewportChanged = (roundedX != current.x || roundedY != current.y) &&
-					canvas.SetViewport({ roundedX, roundedY, 1.0f });
+					commitViewport(InkViewport{ roundedX, roundedY, 1.0f });
 				exactCanvas_ = &canvas;
 				exactViewport_ = viewport;
 				committedViewport_ = canvas.Viewport();
@@ -4475,7 +5068,7 @@ namespace Inkeys::Drawing::Draw3
 			}
 
 		private:
-			void ConsumeTouchpad(Frame& frame)
+			void ConsumeTouchpad(Frame& frame, int64_t qpcFrequency, bool traceInput)
 			{
 				if (!touchpadWindow_) return;
 				auto& window = *touchpadWindow_;
@@ -4484,9 +5077,16 @@ namespace Inkeys::Drawing::Draw3
 				// 真实 interaction BEGIN 可抓停旧自由滑行，但待识别不等于 Running，不占用其它设备。
 				if (moveModeApplied_ && nativeAdmission_ && !HasContacts() &&
 					window.TouchpadNavigationNeedsUpdate() && !window.TouchpadNavigationActive()) dynamics_.StopFling();
+				if (nativeGesture_)
+				{
+					if (!nativeAdmission_ || HasContacts() || (nativeInertia_ && !inertiaOptions_.Allows(CanvasPanInputKind::Touchpad)))
+						nativeVelocity_.Reset();
+					else if (input_) nativeVelocity_.ResetForAdmission(input_->AdmissionRevision());
+				}
 				const uint64_t epoch = window.DrainTouchpadNavigation(touchpadSamples_);
 				if (epoch != nativeEpoch_)
 				{
+					nativeVelocity_.Reset();
 					nativeEpoch_ = epoch; nativeSequence_ = 0; nativeX_ = nativeY_ = 0.0; nativeInertia_ = false; nativeGesture_ = false;
 				}
 				for (const auto& sample : touchpadSamples_)
@@ -4495,24 +5095,33 @@ namespace Inkeys::Drawing::Draw3
 					nativeSequence_ = sample.sequence;
 					// 已排队的 READY 也必须服从手势开始时的准入代，不能用当前重新开放状态套用旧净位移。
 					if (input_ && (sample.admissionRevision != input_->AdmissionRevision() || input_->AdmissionBlocked()))
-					{ nativeX_ = nativeY_ = 0.0; nativeGesture_ = false; nativeInertia_ = false; continue; }
+					{ nativeVelocity_.Reset(); nativeX_ = nativeY_ = 0.0; nativeGesture_ = false; nativeInertia_ = false; continue; }
 					if (!moveModeApplied_ || !nativeAdmission_ || HasContacts() || sample.phase == TouchpadNavigationPhase::Cancelled)
 					{
-						nativeX_ = nativeY_ = 0.0; nativeGesture_ = false;
+						nativeVelocity_.Reset(); nativeX_ = nativeY_ = 0.0; nativeGesture_ = false;
 						continue;
 					}
 					// READY 的最后累计值仍可能含惯性尾段；关闭时不能在终态补回已拒绝的尾滑。
-					if (sample.phase == TouchpadNavigationPhase::Running) { nativeInertia_ = false; nativeGesture_ = true; }
+					if (sample.phase == TouchpadNavigationPhase::Running)
+					{
+						if (traceInput && (!nativeGesture_ || nativeInertia_))
+							frame.diagnosticNativeStartQpc = sample.qpc;
+						nativeInertia_ = false;
+						nativeGesture_ = true;
+					}
 					else if (!nativeGesture_) continue; // 取消/identity重置后的重复 READY 不属于新手势。
 					else if (sample.phase == TouchpadNavigationPhase::Inertia) nativeInertia_ = true;
 					// 原生变换已经包含系统惯性；只消费累计差，不再次生成自有 fling。
 					if (!nativeInertia_ || inertiaOptions_.Allows(CanvasPanInputKind::Touchpad))
 					{
 						dynamics_.StopFling();
+						nativeVelocity_.Observe(sample, qpcFrequency);
 						frame.contentDeltaPixels.x += static_cast<float>(sample.cumulativeX - nativeX_);
 						frame.contentDeltaPixels.y += static_cast<float>(sample.cumulativeY - nativeY_);
 						frame.diagnosticSampleQpc = (std::max)(frame.diagnosticSampleQpc, sample.qpc);
+						if (traceInput) frame.diagnosticNativeSample = true;
 					}
+					else nativeVelocity_.Reset();
 					nativeX_ = sample.cumulativeX; nativeY_ = sample.cumulativeY;
 					if (CanvasPanDiagnosticsEnabled())
 						LogCanvasPan("touchpad phase=%u epoch=%llu sequence=%llu cumulative-px=(%.3f,%.3f) sample-qpc=%lld",
@@ -4561,6 +5170,7 @@ namespace Inkeys::Drawing::Draw3
 			TouchMotionFeedback pendingMotionFeedback_;
 			WindowController* touchpadWindow_ = nullptr;
 			std::vector<TouchpadNavigationSample> touchpadSamples_;
+			Detail::TouchpadNavigationVelocity nativeVelocity_;
 			uint64_t nativeEpoch_ = 0, nativeSequence_ = 0;
 			double nativeX_ = 0.0, nativeY_ = 0.0;
 			CanvasVector handoffDelta_ = {};
@@ -7181,7 +7791,8 @@ namespace Inkeys::Drawing::Draw3
 		};
 
 		PreparedCanvasClearParticles PrepareCanvasClearParticles(InkRenderer& renderer,
-			std::vector<LaserDriftParticle>& particles, bool& crumbleActive, LaserClearSpawnRequest request)
+			std::vector<LaserDriftParticle>& particles, bool& crumbleActive, LaserClearSpawnRequest request,
+			std::span<const RECT> invalidRects = {})
 		{
 			PreparedCanvasClearParticles result;
 			result.firstParticle = particles.size();
@@ -7191,15 +7802,15 @@ namespace Inkeys::Drawing::Draw3
 			if (maximumSeeds == 0) return result;
 
 			const bool gpuAvailable = renderer.GpuClearSpawnAvailable();
-			const auto captureSnapshot = [&]
+			const auto captureSnapshot = [&](ID3D11Texture2D* sampledCopy)
 			{
 				// 旧过渡停止，但同尺寸的快照纹理由捕获直接复用。
 				crumbleActive = false;
-				result.snapshotCaptured = renderer.CaptureCanvasClearSnapshot();
+				result.snapshotCaptured = renderer.CaptureCanvasClearSnapshot(invalidRects, sampledCopy);
 			};
 			if (gpuAvailable)
 			{
-				captureSnapshot();
+				captureSnapshot(nullptr);
 				if (result.snapshotCaptured)
 				{
 					const double area = static_cast<double>(request.pixelRect.right - request.pixelRect.left) *
@@ -7225,6 +7836,7 @@ namespace Inkeys::Drawing::Draw3
 			} cpu = { particles, result, MakeDriftParticleContext(request.dpiScale, request.windAngleDegrees),
 				request.seedBase, request.front, maximumSeeds };
 			result.dipPerPixel = cpu.drift.dipPerPixel;
+			Microsoft::WRL::ComPtr<ID3D11Texture2D> sampledCopy;
 			try
 			{
 				// 直接追加到待上传数组；读回失败或分配失败时保留此前的清空批。
@@ -7234,7 +7846,7 @@ namespace Inkeys::Drawing::Draw3
 						const auto& cpu = *static_cast<CpuRequest*>(context);
 						AppendCanvasClearParticleSeeds(cpu.particles, cpu.result.envelope, pixels, pitch,
 							width, height, cpu.drift, cpu.seedBase, cpu.front, cpu.maximumSeeds);
-					}, &cpu);
+					}, &cpu, invalidRects, &sampledCopy);
 			}
 			catch (const std::bad_alloc&)
 			{
@@ -7245,7 +7857,8 @@ namespace Inkeys::Drawing::Draw3
 			if (particles.size() == result.firstParticle) return result;
 			// 2× 等缩放下读回抽样可能跳过细线，碎裂遮罩仍须覆盖历史范围。
 			result.crumbleBounds = request.pixelRect;
-			if (!gpuAvailable) captureSnapshot();
+			// CPU 已对读回副本清过无效域，碎裂底图必须复用粒子实际采样的像素。
+			if (!gpuAvailable) captureSnapshot(sampledCopy.Get());
 			if (!result.snapshotCaptured)
 			{
 				// 快照捕获失败时全部立即释放；只重新取无延迟的最长寿命。
@@ -7385,6 +7998,34 @@ namespace Inkeys::Drawing::Draw3
 				? std::max(front.r, 0.0f) : 0.0f;
 			result.valid = true;
 			return result;
+		}
+
+		struct FrameOverlayItem
+		{
+			RECT bounds = {};
+			bool redraw = false;
+		};
+		void CollectPanOverlayBounds(DirtyRegion& overlays, std::span<const LaserStrokeLayer> layers, RECT stable,
+			RECT particles, std::span<const LaserClickWaveVisual> waves, RECT tips, std::span<const FrameOverlayItem> cursors,
+			RECT markers, RECT plate, RECT crumble, RECT l0, RECT l1)
+		{
+			overlays.Add(stable);
+			for (const auto& layer : layers) overlays.Add(layer.bounds);
+			overlays.Add(particles);
+			// 本帧光波顶点已生成，随后的命令可能已从生命周期列表移走它。
+			for (const auto& wave : waves)
+			{
+				const double extent = wave.radius + wave.halfWidth + 2.0;
+				overlays.Add({ SaturatingFloorToLong(wave.x - extent), SaturatingFloorToLong(wave.y - extent),
+					SaturatingCeilToLong(wave.x + extent), SaturatingCeilToLong(wave.y + extent) });
+			}
+			overlays.Add(tips);
+			for (const auto& cursor : cursors) overlays.Add(cursor.bounds);
+			overlays.Add(markers);
+			overlays.Add(plate);
+			overlays.Add(crumble);
+			overlays.Add(l0);
+			overlays.Add(l1);
 		}
 
 		RECT RectFromLaserDots(const std::vector<LaserTipVisual>& visuals,
@@ -7619,7 +8260,7 @@ namespace Inkeys::Drawing::Draw3
 			struct Slot
 			{
 				Microsoft::WRL::ComPtr<ID3D11Query> disjoint, start, raster, composite;
-				bool pending = false;
+				bool pending = false, ownsDisjoint = true, shared = false;
 			};
 			Slot slots[kSlots];
 			ID3D11Device* device = nullptr; // 仅用于识别设备是否重建，不持有引用。
@@ -7664,7 +8305,7 @@ namespace Inkeys::Drawing::Draw3
 			{
 				if (open >= 0 && context)
 				{
-					context->End(slots[open].disjoint.Get());
+					if (slots[open].ownsDisjoint) context->End(slots[open].disjoint.Get());
 					slots[open].pending = false;
 				}
 				open = -1;
@@ -7695,8 +8336,16 @@ namespace Inkeys::Drawing::Draw3
 				}
 			}
 
+			ID3D11Query* ShareDisjoint() noexcept
+			{
+				if (open < 0) return nullptr;
+				slots[open].shared = true;
+				return slots[open].disjoint.Get();
+			}
+
 			// 几何阶段开始。
-			void Begin(bool enable, ID3D11Device* currentDevice, ID3D11DeviceContext* context) noexcept
+			void Begin(bool enable, ID3D11Device* currentDevice, ID3D11DeviceContext* context,
+				ID3D11Query* sharedDisjoint) noexcept
 			{
 				if (currentDevice != device)
 				{
@@ -7722,22 +8371,24 @@ namespace Inkeys::Drawing::Draw3
 				{
 					Slot& slot = slots[index];
 					if (slot.pending) continue;
-					if (!slot.disjoint)
+					// 两个探针读完的次序可能不同，借出的查询不再重用。
+					if (!slot.ownsDisjoint || slot.shared) slot.disjoint.Reset();
+					slot.ownsDisjoint = !sharedDisjoint;
+					slot.shared = false;
+					if (sharedDisjoint) slot.disjoint = sharedDisjoint;
+					const D3D11_QUERY_DESC disjointDescription = { D3D11_QUERY_TIMESTAMP_DISJOINT, 0 };
+					const D3D11_QUERY_DESC stampDescription = { D3D11_QUERY_TIMESTAMP, 0 };
+					if ((!slot.disjoint && FAILED(currentDevice->CreateQuery(&disjointDescription, slot.disjoint.GetAddressOf()))) ||
+						(!slot.start && FAILED(currentDevice->CreateQuery(&stampDescription, slot.start.GetAddressOf()))) ||
+						(!slot.raster && FAILED(currentDevice->CreateQuery(&stampDescription, slot.raster.GetAddressOf()))) ||
+						(!slot.composite && FAILED(currentDevice->CreateQuery(&stampDescription, slot.composite.GetAddressOf()))))
 					{
-						const D3D11_QUERY_DESC disjointDescription = { D3D11_QUERY_TIMESTAMP_DISJOINT, 0 };
-						const D3D11_QUERY_DESC stampDescription = { D3D11_QUERY_TIMESTAMP, 0 };
-						if (FAILED(currentDevice->CreateQuery(&disjointDescription, slot.disjoint.ReleaseAndGetAddressOf())) ||
-							FAILED(currentDevice->CreateQuery(&stampDescription, slot.start.ReleaseAndGetAddressOf())) ||
-							FAILED(currentDevice->CreateQuery(&stampDescription, slot.raster.ReleaseAndGetAddressOf())) ||
-							FAILED(currentDevice->CreateQuery(&stampDescription, slot.composite.ReleaseAndGetAddressOf())))
-						{
-							slot = {};
-							gpuUnavailable = true;
-							return;
-						}
+						slot = {};
+						gpuUnavailable = true;
+						return;
 					}
 					open = static_cast<int>(index);
-					context->Begin(slot.disjoint.Get());
+					if (slot.ownsDisjoint) context->Begin(slot.disjoint.Get());
 					context->End(slot.start.Get());
 					return;
 				}
@@ -7759,7 +8410,7 @@ namespace Inkeys::Drawing::Draw3
 				if (open >= 0)
 				{
 					context->End(slots[open].composite.Get());
-					context->End(slots[open].disjoint.Get());
+					if (slots[open].ownsDisjoint) context->End(slots[open].disjoint.Get());
 					slots[open].pending = true;
 					open = -1;
 				}
@@ -7812,6 +8463,179 @@ namespace Inkeys::Drawing::Draw3
 				baseline = counters;
 				windowStartMs = nowMs;
 			}
+		};
+
+		// 两个诊断同时启用时共用一份 disjoint，时间戳和读回仍各自独立。
+		class PanGpuProbe
+		{
+		public:
+			enum class Phase : size_t { Refresh, Recovery, Composite, Count };
+
+			void Begin(ID3D11Device* device, ID3D11DeviceContext* context, uint64_t frame,
+				ID3D11Query* sharedDisjoint) noexcept
+			{
+				if (!device || !context) return;
+				if (device != device_)
+				{
+					Reset();
+					device_ = device;
+				}
+				if (frame == frame_) return;
+				Finish();
+				frame_ = frame;
+				frameQueued_ = false;
+				if (unavailable_) return;
+				Slot& slot = slots_[nextSlot_];
+				nextSlot_ = (nextSlot_ + 1) % slots_.size();
+				// 轮到的槽仍有未完成查询时跳过本帧，避免重用未就绪的查询。
+				if (slot.frame != 0) return;
+				if (!slot.ownsDisjoint || slot.shared) slot.disjoint.Reset();
+				slot.ownsDisjoint = !sharedDisjoint;
+				slot.shared = false;
+				if (sharedDisjoint) slot.disjoint = sharedDisjoint;
+				const D3D11_QUERY_DESC desc{ D3D11_QUERY_TIMESTAMP_DISJOINT, 0 };
+				if (!slot.disjoint && FAILED(device->CreateQuery(&desc, slot.disjoint.GetAddressOf())))
+				{
+					Disable();
+					return;
+				}
+				slot.frame = frame;
+				slot.issuedAt = loop_;
+				slot.count = 0;
+				slot.truncated = false;
+				open_ = &slot;
+				context_ = context;
+				if (slot.ownsDisjoint) context_->Begin(slot.disjoint.Get());
+			}
+
+			ID3D11Query* ShareDisjoint() noexcept
+			{
+				if (!open_) return nullptr;
+				open_->shared = true;
+				return open_->disjoint.Get();
+			}
+
+			bool MarkBegin(Phase phase) noexcept
+			{
+				if (!open_ || intervalOpen_ || unavailable_) return false;
+				if (open_->count == open_->intervals.size())
+				{
+					open_->truncated = true;
+					return false;
+				}
+				Interval& interval = open_->intervals[open_->count];
+				const D3D11_QUERY_DESC desc{ D3D11_QUERY_TIMESTAMP, 0 };
+				if ((!interval.begin && FAILED(device_->CreateQuery(&desc, interval.begin.GetAddressOf()))) ||
+					(!interval.end && FAILED(device_->CreateQuery(&desc, interval.end.GetAddressOf()))))
+				{
+					// 画布探针可能正借用 disjoint；留到帧的共同结束点再关闭。
+					unavailable_ = true;
+					return false;
+				}
+				interval.phase = phase;
+				context_->End(interval.begin.Get());
+				intervalOpen_ = true;
+				return true;
+			}
+
+			void MarkEnd() noexcept
+			{
+				if (!intervalOpen_) return;
+				context_->End(open_->intervals[open_->count].end.Get());
+				++open_->count;
+				intervalOpen_ = false;
+			}
+
+			void Finish() noexcept
+			{
+				if (!open_) return;
+				MarkEnd();
+				if (open_->ownsDisjoint) context_->End(open_->disjoint.Get());
+				frameQueued_ = !unavailable_ && !open_->truncated && open_->count != 0;
+				++pending_;
+				open_ = nullptr;
+				context_ = nullptr;
+				if (unavailable_) { slots_ = {}; pending_ = 0; }
+			}
+
+			void Reset() noexcept { *this = {}; }
+			bool FrameQueued(uint64_t frame) const noexcept { return frame_ == frame && frameQueued_; }
+
+			void Poll(ID3D11DeviceContext* context) noexcept
+			{
+				++loop_;
+				if (!context || pending_ == 0 || unavailable_) return;
+				constexpr uint64_t kReadDelay = 3;
+				constexpr UINT kFlags = D3D11_ASYNC_GETDATA_DONOTFLUSH;
+				for (Slot& slot : slots_)
+				{
+					if (slot.frame == 0 || &slot == open_ || loop_ - slot.issuedAt < kReadDelay) continue;
+					D3D11_QUERY_DATA_TIMESTAMP_DISJOINT data{};
+					const HRESULT status = context->GetData(slot.disjoint.Get(), &data, sizeof(data), kFlags);
+					if (status == S_FALSE) continue;
+					if (status != S_OK || data.Disjoint || data.Frequency == 0 || slot.truncated || slot.count == 0)
+					{
+						slot.frame = 0;
+						--pending_;
+						continue;
+					}
+					std::array<double, static_cast<size_t>(Phase::Count)> times{ -1.0, -1.0, -1.0 };
+					const double toMs = 1000.0 / static_cast<double>(data.Frequency);
+					HRESULT result = S_OK;
+					for (size_t index = 0; index < slot.count; ++index)
+					{
+						const Interval& interval = slot.intervals[index];
+						UINT64 begin = 0, end = 0;
+						result = context->GetData(interval.begin.Get(), &begin, sizeof(begin), kFlags);
+						if (result != S_OK) break;
+						result = context->GetData(interval.end.Get(), &end, sizeof(end), kFlags);
+						if (result != S_OK) break;
+						if (end < begin) { result = E_FAIL; break; }
+						auto& time = times[static_cast<size_t>(interval.phase)];
+						if (time < 0.0) time = 0.0;
+						time += static_cast<double>(end - begin) * toMs;
+					}
+					if (result == S_FALSE) continue;
+					if (result == S_OK)
+						LogCanvasPan("render-gpu frame=%llu gpu-refresh-ms=%.3f gpu-recover-ms=%.3f gpu-composite-ms=%.3f",
+							static_cast<unsigned long long>(slot.frame), times[0], times[1], times[2]);
+					slot.frame = 0;
+					--pending_;
+				}
+			}
+
+		private:
+			struct Interval
+			{
+				Microsoft::WRL::ComPtr<ID3D11Query> begin, end;
+				Phase phase = Phase::Refresh;
+			};
+
+			struct Slot
+			{
+				Microsoft::WRL::ComPtr<ID3D11Query> disjoint;
+				std::array<Interval, 6> intervals;
+				uint64_t frame = 0, issuedAt = 0;
+				size_t count = 0;
+				bool truncated = false, ownsDisjoint = true, shared = false;
+			};
+
+			void Disable() noexcept
+			{
+				Finish();
+				slots_ = {};
+				pending_ = 0;
+				unavailable_ = true;
+			}
+
+			std::array<Slot, 5> slots_{};
+			size_t nextSlot_ = 0, pending_ = 0;
+			uint64_t frame_ = 0, loop_ = 0;
+			ID3D11Device* device_ = nullptr;
+			ID3D11DeviceContext* context_ = nullptr;
+			Slot* open_ = nullptr;
+			bool intervalOpen_ = false, frameQueued_ = false;
+			bool unavailable_ = false;
 		};
 
 		LiveRasterSubmission RebuildActiveLayers(const std::vector<RuntimeStroke*>& active,
@@ -9657,6 +10481,7 @@ namespace Inkeys::Drawing::Draw3
 					sparseCanvas[y * 64 + 51] = 0xFF3377BBu;
 				}
 				renderer.context->OMSetRenderTargets(0, nullptr, nullptr);
+				renderer.NormalizeL2();
 				renderer.context->UpdateSubresource(renderer.layerL2Texture.Get(), 0, nullptr, sparseCanvas.data(), 64 * 4, 0);
 				pending.clear();
 				auto scaledRequest = request;
@@ -9666,6 +10491,20 @@ namespace Inkeys::Drawing::Draw3
 				check(!pending.clearSpawn && !pending.clearDrift.empty() && scaledCpu.snapshotCaptured &&
 					scaledRequest.pixelRect.right > 51 && EqualRect(&scaledCpu.crumbleBounds, &scaledRequest.pixelRect),
 					"2x CPU fallback uses history bounds for crumble even when sampling misses an edge");
+				// 左半块是无效域，CPU 粒子与碎裂底图都应只保留右半块及未采到的细线。
+				const std::array<RECT, 1> invalid = { RECT{ 16, 16, 24, 32 } };
+				pending.clear();
+				const auto masked = PrepareCanvasClearParticles(renderer, pending.clearDrift, crumble, scaledRequest, invalid);
+				check(masked.snapshotCaptured && !pending.clearDrift.empty() &&
+					std::all_of(pending.clearDrift.begin(), pending.clearDrift.end(), [](const LaserDriftParticle& drift)
+					{
+						return drift.particle.position[0] >= 24.0f;
+					}), "CPU shatter seeds exclude missing ink");
+				renderer.ClearRTV(dst, kTransparentLayerClearColor);
+				check(renderer.ResolveCanvasClearSnapshot(dst, fullRect, MakeLaserDissolveFront()) &&
+					readBackBufferBGRA(activePixels) && activePixels[(20 * 64 + 20) * 4 + 3] == 0 &&
+					activePixels[(20 * 64 + 28) * 4 + 3] == 255 && activePixels[(20 * 64 + 51) * 4 + 3] == 255,
+					"CPU shatter base uses the same cleaned copy while retaining unsampled pixels");
 				renderer.SetClearSpawnCreationFailureForTest(false);
 #endif
 				renderer.ResetLaserParticles();
@@ -11112,7 +11951,8 @@ namespace Inkeys::Drawing::Draw3
 			window.SetTouchPanActive(last.touchPanHeld);
 			lastApply = {};
 			if (InkCanvas* canvas = Canvas(activePage))
-				lastApply = pan.ApplyToCanvas(*canvas, last.contentDeltaPixels);
+				lastApply = pan.ApplyToCanvas(*canvas, last.contentDeltaPixels,
+					[canvas](InkViewport next) { return canvas->SetViewport(next); });
 			return last;
 		}
 	};
@@ -12725,9 +13565,15 @@ namespace Inkeys::Drawing::Draw3
 				rig.window.PublishHiddenTestTouchpadNavigation(TouchpadNavigationPhase::Inertia, 24, 0, Rig::Qpc(28)); rig.Frame(32);
 				check(closeTo(rig.ViewportX(), -24, 1e-4) && rig.window.TouchpadNavigationActive() && !rig.pan.DynamicsActive(),
 					"held false-to-true reaches the real Window policy and permits this native release's inertia");
-				rig.window.PublishHiddenTestTouchpadNavigation(TouchpadNavigationPhase::Ready, 30, 0, Rig::Qpc(34)); rig.Frame(40);
+				check(closeTo(rig.pan.VelocityPixels().x, 1000.0, 1e-3) && rig.pan.VelocityPixels().y == 0.0f,
+					"accepted native inertia reaches the pixel velocity used by tile prediction");
+				rig.Frame(100);
+				check(rig.pan.VelocityPixels().x == 0.0f && rig.ViewportX() == -24,
+					"silent native inertia expires prediction without moving the viewport");
+				rig.window.PublishHiddenTestTouchpadNavigation(TouchpadNavigationPhase::Ready, 30, 0, Rig::Qpc(104)); rig.Frame(112);
 				check(closeTo(rig.ViewportX(), -30, 1e-4) && !rig.pan.Active(),
 					"enabled native release completes once after an in-gesture policy change");
+				check(rig.pan.VelocityPixels().x == 0.0f, "Ready clears tile prediction velocity");
 			}
 
 			{
@@ -14239,6 +15085,7 @@ namespace Inkeys::Drawing::Draw3
 			}
 			const auto readL2 = [&]()
 			{
+				if (!renderer.NormalizeL2()) throw std::runtime_error("normalize L2 readback");
 				context->CopyResource(staging.Get(), renderer.layerL2Texture.Get());
 				D3D11_MAPPED_SUBRESOURCE mapped = {};
 				if (FAILED(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped)))
@@ -14254,8 +15101,7 @@ namespace Inkeys::Drawing::Draw3
 			const auto restore = [&](InkHistoryGpuCache& cache, size_t rangeEnd,
 				std::optional<RenderItemId> excluded, CompositionRestorePath& path)
 			{
-				const float transparent[4] = {};
-				context->ClearRenderTargetView(renderer.layerL2RTV.Get(), transparent);
+				renderer.ClearRTV(renderer.layerL2RTV.Get(), kTransparentLayerClearColor);
 				CompositionRestoreRequest request;
 				request.canvas = identity;
 				request.rasterKey = rasterKey;
@@ -14358,8 +15204,7 @@ namespace Inkeys::Drawing::Draw3
 				const auto restoreWith = [&](InkHistoryGpuCache& cache, const InkCanvas& targetCanvas,
 					const CanvasRuntimeHistory& targetHistory)
 				{
-					const float transparent[4] = {};
-					context->ClearRenderTargetView(renderer.layerL2RTV.Get(), transparent);
+					renderer.ClearRTV(renderer.layerL2RTV.Get(), kTransparentLayerClearColor);
 					CompositionRestoreRequest request;
 					request.canvas = replaceIdentity;
 					request.rasterKey = rasterKey;
@@ -14575,8 +15420,7 @@ namespace Inkeys::Drawing::Draw3
 				// 参照：视口取概览原点，按 1x 恢复到 L2 后 8×8 盒式降采样（预乘平均）。
 				std::vector<SignedTileCoordinate> tiles;
 				for (int32_t y = -1; y <= 3; ++y) for (int32_t x = -1; x <= 3; ++x) tiles.push_back({x, y});
-				const float transparent[4] = {};
-				context->ClearRenderTargetView(renderer.layerL2RTV.Get(), transparent);
+				renderer.ClearRTV(renderer.layerL2RTV.Get(), kTransparentLayerClearColor);
 				CompositionRestoreRequest restore;
 				restore.canvas = {mixed.page.PageGuid(), kDefaultDeviceKey};
 				restore.rasterKey = {kDefaultDeviceKey, 1.0f, DXGI_FORMAT_B8G8R8A8_UNORM, 1};
@@ -14590,6 +15434,7 @@ namespace Inkeys::Drawing::Draw3
 				restore.canvasHeight = screen;
 				const auto restored = cache.RestoreComposition(restore);
 				check(restored.path != CompositionRestorePath::Failed, "reference restore succeeds");
+				if (!renderer.NormalizeL2()) throw std::runtime_error("normalize L2 readback");
 				const auto reference = readTexture(renderer.layerL2Texture.Get(), screen, screen);
 				const int factor = static_cast<int>(1.0f / view.scale);
 				double sumError = 0.0;
@@ -14771,9 +15616,11 @@ namespace Inkeys::Drawing::Draw3
 				description.MiscFlags = 0;
 				if (FAILED(device->CreateTexture2D(&description, nullptr, staging.GetAddressOf()))) return 1;
 			}
-			const auto readL2 = [&]()
+			const auto readPixels = [&](ID3D11Texture2D* texture)
 			{
-				context->CopyResource(staging.Get(), renderer.layerL2Texture.Get());
+				if (texture == renderer.layerL2Texture.Get() && !renderer.NormalizeL2()) throw std::runtime_error("normalize L2 readback");
+				context->OMSetRenderTargets(0, nullptr, nullptr);
+				context->CopyResource(staging.Get(), texture);
 				D3D11_MAPPED_SUBRESOURCE mapped = {};
 				if (FAILED(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped)))
 					throw std::runtime_error("map L2 readback");
@@ -14806,7 +15653,7 @@ namespace Inkeys::Drawing::Draw3
 				InkRasterStateToken state = 1, nextToken = 2;
 				const HistoryCanvasIdentity identity{ page.PageGuid(), kDefaultDeviceKey };
 				const InkHistoryRasterKey rasterKey{ kDefaultDeviceKey, 1.0f, DXGI_FORMAT_B8G8R8A8_UNORM, 1 };
-				TileReadiness readiness;
+				TileReadiness readiness{ rasterKey };
 				const TileEnsureContext ensureContext{ &cache, identity, rasterKey, canvas, &history, viewport, width, height,
 					variant == Variant::PooledReplay };
 				const auto appendCpu = [&](InkStroke stroke)
@@ -14833,14 +15680,14 @@ namespace Inkeys::Drawing::Draw3
 				const auto refresh = [&]()
 				{
 					renderer.ClearRTV(renderer.layerL2RTV.Get(), kTransparentLayerClearColor);
-					readiness.Reset(visibleTiles());
+					readiness.Reset(rasterKey, visibleTiles());
 				};
 				// 预算恢复：与生产相同，先清除再按当前历史重放（无焦点项时切面即全部历史）。
 				const auto budget = [&](size_t count)
 				{
 					while (count-- && !readiness.missing.empty())
 					{
-						const std::array<SignedTileCoordinate, 1> one = { readiness.missing.front() };
+						const std::array<SignedTileCoordinate, 1> one = { readiness.missing.front().tile };
 						if (restoreTiles(one, history.Items().size(), std::nullopt, true).path == CompositionRestorePath::Failed)
 							throw std::runtime_error("budget restore");
 						readiness.MarkReady(one[0]);
@@ -14940,12 +15787,12 @@ namespace Inkeys::Drawing::Draw3
 				{
 					budget(readiness.missing.size());
 					check(readiness.missing.empty(), "all tiles ready after the budget drains");
-					const auto actual = readL2();
+					const auto actual = readPixels(renderer.layerL2Texture.Get());
 					renderer.ClearRTV(renderer.layerL2RTV.Get(), kTransparentLayerClearColor);
 					const auto tiles = visibleTiles();
 					if (restoreTiles(tiles, history.Items().size(), std::nullopt, true).path == CompositionRestorePath::Failed)
 						throw std::runtime_error("reference restore");
-					const auto expected = readL2();
+					const auto expected = readPixels(renderer.layerL2Texture.Get());
 					// 抬笔逐笔落到 L2，参照经合成缓存叶内先合并再应用，量化位置不同会有 ±1 的舍入差；
 					// 与现有编辑用例一致按每通道 ≤ 2 判定，只统计超出容差的字节。
 					size_t stageMismatches = 0, firstMismatch = expected.size(), exactDiffs = 0;
@@ -14970,6 +15817,28 @@ namespace Inkeys::Drawing::Draw3
 				refresh();
 				StoredInkStyle overlay; overlay.fallbackRgb = 0xC03020u; overlay.opacity = 0.6f;
 				penUp(InkStroke(overlay, { { -290.0f, 100.0f, 30 }, { 0.0f, 140.0f, 30 }, { 280.0f, 90.0f, 30 } }));
+				if (variant == Variant::EnsureFails)
+				{
+					// 零缓存槽使写前补齐失败；同帧落定后立即截取 Clear，尚未运行预算恢复。
+					const auto invalid = readiness.InvalidScreenRects(viewport, width, height);
+					const auto settled = readPixels(renderer.layerL2Texture.Get());
+					auto expected = settled;
+					for (const RECT& rect : invalid)
+						for (LONG y = rect.top; y < rect.bottom; ++y)
+							std::fill_n(expected.begin() + (static_cast<size_t>(y) * width + rect.left) * 4,
+								(rect.right - rect.left) * 4, 0);
+					check(expected != settled, "failed ensure leaves settled ink inside the missing domain");
+					PendingLaserParticles pending;
+					bool crumble = false;
+					const RECT output = GetFullCanvasRect(width, height);
+					const auto clear = PrepareCanvasClearParticles(renderer, pending.clearDrift, crumble,
+						{ output, MakeLaserDissolveFront() }, invalid);
+					renderer.ClearRTV(renderer.backBufferRTV.Get(), kTransparentLayerClearColor);
+					check(clear.spawn && clear.snapshotCaptured && renderer.ResolveCanvasClearSnapshot(
+						renderer.backBufferRTV.Get(), output, MakeLaserDissolveFront()) &&
+						readPixels(renderer.backBufferTexture.Get()) == expected, "same-frame shatter excludes invalid pixels");
+					CompleteCanvasClearParticles(renderer, pending, clear, false);
+				}
 				budget(readiness.missing.size());
 				undo(hot);
 				if (expectHot) check(hot, "undo after the budget drains hits a hot preimage captured on ready tiles");
@@ -15019,6 +15888,781 @@ namespace Inkeys::Drawing::Draw3
 		catch (const std::exception& e) { ++failures; std::fprintf(stderr, "[Draw3.TileReadinessTest] exception %s\n", e.what()); }
 		std::fprintf(stderr, "[Draw3.TileReadinessTest] failures=%d\n", failures);
 		return failures;
+	}
+
+	#include "Draw3.PanScrollTests.inl"
+	#include "Draw3.PanHistoryTests.inl"
+
+	// 离屏 WARP：逐像素检验搬移、部分就绪写保护，以及恢复后的完整 L2。
+	int RunPanShiftTest() noexcept
+	{
+		try
+		{
+			using Microsoft::WRL::ComPtr;
+			const auto require = [](bool ok, const char* reason)
+			{
+				if (!ok) throw std::runtime_error(reason);
+			};
+			int width = 575, height = 435;
+			const auto makeRenderer = [&]()
+			{
+				ComPtr<ID3D11Device> device;
+				ComPtr<ID3D11DeviceContext> context;
+				D3D_FEATURE_LEVEL level{};
+				require(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr,
+					D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr, 0, D3D11_SDK_VERSION,
+					device.GetAddressOf(), &level, context.GetAddressOf())), "create WARP device");
+				auto renderer = std::make_unique<InkRenderer>();
+				require(renderer->Init(device.Get(), context.Get(), nullptr, width, height,
+					D3D_DRIVER_TYPE_WARP, true), "initialize offscreen renderer");
+				return renderer;
+			};
+			const auto readColor = [&](InkRenderer& renderer, ID3D11Texture2D* texture = nullptr)
+			{
+				D3D11_TEXTURE2D_DESC desc{};
+				const bool readingL2 = texture == nullptr;
+				if (readingL2) texture = renderer.layerL2Texture.Get();
+				texture->GetDesc(&desc);
+				require(!readingL2 || (desc.Width == static_cast<UINT>(width) && desc.Height == static_cast<UINT>(height)),
+					"L2 extent after resize or reset");
+				desc.Usage = D3D11_USAGE_STAGING;
+				desc.BindFlags = 0;
+				desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+				desc.MiscFlags = 0;
+				ComPtr<ID3D11Texture2D> staging;
+				require(SUCCEEDED(renderer.device->CreateTexture2D(&desc, nullptr, staging.GetAddressOf())), "create staging");
+				std::vector<uint32_t> pixels(static_cast<size_t>(desc.Width) * desc.Height);
+				renderer.context->OMSetRenderTargets(0, nullptr, nullptr);
+				// 默认读取屏幕顺序，显式传 L2 则读物理布局，用于独立检查转回。
+				if (readingL2) renderer.CopyResource(staging.Get(), texture, GetFullCanvasRect(width, height));
+				else renderer.context->CopyResource(staging.Get(), texture);
+				D3D11_MAPPED_SUBRESOURCE mapped{};
+				require(SUCCEEDED(renderer.context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped)), "read L2");
+				for (UINT y = 0; y < desc.Height; ++y)
+					std::memcpy(pixels.data() + static_cast<size_t>(y) * desc.Width,
+						static_cast<const uint8_t*>(mapped.pData) + static_cast<size_t>(y) * mapped.RowPitch,
+						static_cast<size_t>(desc.Width) * sizeof(uint32_t));
+				renderer.context->Unmap(staging.Get(), 0);
+				return pixels;
+			};
+			std::array<uint8_t, 16> id{}; id[0] = 0xC2; id[1] = 0xB2;
+			InkPage page{ InkGuid(id) };
+			InkCanvas* canvas = page.GetOrCreateCanvas(kDefaultDeviceKey);
+			require(canvas != nullptr, "create fixture canvas");
+			CanvasRuntimeHistory history;
+			const auto append = [&](InkStroke stroke)
+			{
+				auto footprint = BuildStrokeTileFootprint(stroke);
+				const auto index = footprint ? canvas->AppendStroke(std::move(stroke)) : std::nullopt;
+				require(index && history.AppendStroke(*index, std::move(*footprint)).has_value(), "append fixture stroke");
+			};
+			// 超过一个合成叶，负坐标长笔跨多块；y >= 256 的瓦片只有橡皮，顶部一圈则无内容。
+			for (int i = 0; i < 40; ++i)
+			{
+				const float y = -190.0f + 10.0f * i;
+				StoredInkStyle style; style.opacity = 0.55f; style.fallbackRgb = 0x3050A0u + i * 0x020101u;
+				if (i % 6 == 1) style.inkType = StoredInkType::Eraser;
+				append(InkStroke(style, {{-1300, y, 16}, {-93, y + 22, 16}, {1170, y - 11, 16}}));
+			}
+			StoredInkStyle eraser; eraser.inkType = StoredInkType::Eraser;
+			append(InkStroke(eraser, {{-1200, 280, 18}, {1150, 280, 18}}));
+			draw3::shapes::ShapeObject circle;
+			circle.id[0] = 0xB2; circle.kind = draw3::shapes::Kind::Circle;
+			circle.geometry.start = { 130, 10 }; circle.geometry.radius = 75; circle.style.width = 9;
+			append(InkStroke({StoredInkType::Shape, 0, 1, 0}, {}, std::nullopt, circle));
+			CheckOffscreenPanHistoryCommands(*makeRenderer(), *makeRenderer(), width, height,
+				[&](InkRenderer& target) { return readColor(target); });
+			auto renderer = makeRenderer();
+			auto reference = makeRenderer();
+			InkHistoryGpuCache cache, referenceCache;
+			require(cache.Initialize(*renderer) && referenceCache.Initialize(*reference), "initialize caches");
+			const InkHistoryRasterKey rasterKey{ kDefaultDeviceKey, 1.0f, DXGI_FORMAT_B8G8R8A8_UNORM, 1 };
+			TileReadiness readiness{ rasterKey };
+			unsigned normalizeCalls = 0, normalizeAxes = 0;
+			renderer->measureL2Normalize = true;
+			renderer->onL2Normalized = [&](bool preserved, unsigned axes, double)
+			{
+				++normalizeCalls;
+				normalizeAxes = axes;
+				if (!preserved) MarkL2NormalizeFallbackMissing(readiness, rasterKey, canvas, width, height);
+			};
+			bool ordered = false, direct = false;
+			const auto ensure = [&](TileReadiness& state, InkHistoryGpuCache& gpu, std::span<const SignedTileCoordinate> tiles)
+			{
+				const TileEnsureContext context{ &gpu, { page.PageGuid(), kDefaultDeviceKey },
+					{ kDefaultDeviceKey, 1.0f, DXGI_FORMAT_B8G8R8A8_UNORM, 1 }, canvas, &history,
+					canvas->Viewport(), width, height, ordered };
+				RECT dirty{};
+				if (direct)
+				{
+					for (SignedTileCoordinate tile : tiles)
+						if (!RestoreMissingTile(state, context, tile, history.Items().size(), dirty, true)) return false;
+					return true;
+				}
+				return EnsureTilesReady(state, context, tiles, history.Items().size(), dirty);
+			};
+			const auto visible = [&]() { return CollectVisibleCompositionTiles(history, canvas->Viewport(), width, height); };
+			const auto full = [&](InkRenderer& target, InkHistoryGpuCache& gpu, TileReadiness& state, InkViewport viewport)
+			{
+				require(RefreshViewportL2(target, gpu, state, rasterKey, canvas, &history, viewport, width, height,
+					ViewportRefreshMode::FullClear) == L2ViewportUpdate::Cleared, "full refresh");
+				require(ensure(state, gpu, visible()) && state.missing.empty(), "full rebuild");
+			};
+			const auto compareReady = [&]()
+			{
+				// 独立设备与空缓存，当前场景始终固定同一棵树、同一回放配置，整屏零容差。
+				referenceCache.DiscardCompositionCache();
+				TileReadiness referenceState;
+				full(*reference, referenceCache, referenceState, canvas->Viewport());
+				const auto expected = readColor(*reference);
+				require(std::any_of(expected.begin(), expected.end(), [](uint32_t p) { return p != 0; }),
+					"nontransparent full reference");
+				require(readColor(*renderer) == expected, "full reference differs");
+			};
+			const auto invalidMask = [&]()
+			{
+				std::vector<uint8_t> mask(static_cast<size_t>(width) * height);
+				for (const RECT& rect : readiness.InvalidScreenRects(canvas->Viewport(), width, height))
+				{
+					require(rect.left >= 0 && rect.top >= 0 && rect.left < rect.right && rect.top < rect.bottom &&
+						rect.right <= width && rect.bottom <= height, "invalid rectangle outside viewport");
+					for (LONG y = rect.top; y < rect.bottom; ++y)
+						for (LONG x = rect.left; x < rect.right; ++x)
+							require(++mask[static_cast<size_t>(y) * width + x] == 1, "double-counted invalid pixel");
+				}
+				return mask;
+			};
+			const auto writePixel = [&](size_t i, uint32_t bgra)
+			{
+				const POINT origin = renderer->L2Origin();
+				const UINT x = (static_cast<UINT>(i % width) + origin.x) % width;
+				const UINT y = (static_cast<UINT>(i / width) + origin.y) % height;
+				const D3D11_BOX box{ x, y, 0, x + 1, y + 1, 1 };
+				renderer->context->OMSetRenderTargets(0, nullptr, nullptr);
+				renderer->context->UpdateSubresource(renderer->layerL2Texture.Get(), 0, &box, &bgra, sizeof(bgra), 0);
+			};
+			// 用世界瓦片直接计算参照写域，独立于搬移和裁剪实现。
+			const auto screenTile = [&](SignedTileCoordinate tile)
+			{
+				const int side = static_cast<int>(kCompositionTileSize);
+				const int left = tile.x * side - static_cast<int>(canvas->Viewport().x);
+				const int top = tile.y * side - static_cast<int>(canvas->Viewport().y);
+				return ClampRectToCanvas({ left, top, left + side, top + side }, width, height);
+			};
+			int partialProbes = 0;
+			const auto repair = [&]()
+			{
+				while (!readiness.missing.empty())
+				{
+					const auto tile = readiness.missing.front().tile;
+					const auto invalid = invalidMask();
+					auto before = readColor(*renderer);
+					const RECT tileRect = screenTile(tile);
+					size_t probe = before.size();
+					for (LONG y = tileRect.top; y < tileRect.bottom && probe == before.size(); ++y)
+						for (LONG x = tileRect.left; x < tileRect.right; ++x)
+							if (!invalid[static_cast<size_t>(y) * width + x]) { probe = static_cast<size_t>(y) * width + x; break; }
+					uint32_t original = 0;
+					if (probe != before.size())
+					{
+						// 整块重画即使重现完全相同的历史也会破坏此哨兵，从而区分“未写”和“写回相同值”。
+						original = before[probe];
+						before[probe] ^= 0x00ffffffu;
+						writePixel(probe, before[probe]);
+						++partialProbes;
+					}
+					const std::array<SignedTileCoordinate, 1> one{tile};
+					require(ensure(readiness, cache, one) && !readiness.Missing(tile), "recover missing tile");
+					const auto after = readColor(*renderer);
+					for (size_t i = 0; i < after.size(); ++i)
+						if (!invalid[i]) require(after[i] == before[i], "restore modified valid pixels");
+					if (probe != before.size()) writePixel(probe, original);
+				}
+				compareReady();
+			};
+			const auto shift = [&](int dx, int dy, L2ViewportUpdate expected)
+			{
+				const InkViewport old = canvas->Viewport();
+				const InkViewport next{ old.x + dx, old.y + dy, old.scale };
+				const POINT previousOrigin = renderer->L2Origin();
+				const auto before = readColor(*renderer);
+				const auto oldMissing = invalidMask();
+				const uint64_t generation = readiness.generation;
+				require(RefreshViewportL2(*renderer, cache, readiness, rasterKey, canvas, &history, next, width, height,
+					ViewportRefreshMode::PanShift) == expected, "unexpected refresh path");
+				require(canvas->Viewport().x == next.x && canvas->Viewport().y == next.y, "viewport not committed");
+				const POINT origin = renderer->L2Origin();
+				const bool cleared = expected == L2ViewportUpdate::Cleared;
+				require(origin.x == (cleared ? 0 : (previousOrigin.x + dx % width + width) % width) &&
+					origin.y == (cleared ? 0 : (previousOrigin.y + dy % height + height) % height),
+					"ring origin must accumulate from the last normal layout");
+				require(readiness.generation == generation + (expected == L2ViewportUpdate::Unchanged ? 0 : 1),
+					"readiness generation mismatch");
+				const auto after = readColor(*renderer);
+				const auto missing = invalidMask();
+				std::vector<uint8_t> content(after.size());
+				for (const SignedTileCoordinate tile : visible())
+				{
+					const RECT rect = screenTile(tile);
+					for (LONG y = rect.top; y < rect.bottom; ++y)
+						std::fill_n(content.begin() + static_cast<size_t>(y) * width + rect.left, rect.right - rect.left, 1);
+				}
+				for (int y = 0; y < height; ++y)
+					for (int x = 0; x < width; ++x)
+					{
+						const size_t i = static_cast<size_t>(y) * width + x;
+						const int sx = x + dx, sy = y + dy;
+						const bool copied = expected != L2ViewportUpdate::Cleared &&
+							sx >= 0 && sx < width && sy >= 0 && sy < height;
+						const size_t source = copied ? static_cast<size_t>(sy) * width + sx : 0;
+						require(after[i] == (copied ? before[source] : 0), "overlap or exposed strip differs");
+						const bool shouldMiss = content[i] && (!copied || oldMissing[source]);
+						require((missing[i] != 0) == shouldMiss, "partial validity after shift differs");
+						if (shouldMiss) require(after[i] == 0, "invalid pixel is not transparent");
+					}
+			};
+			{
+				const int side = static_cast<int>(kCompositionTileSize);
+				const InkViewport initial{ static_cast<float>(side - width), 0, 1 };
+				const SignedTileCoordinate incoming{1, 0};
+				const std::array<SignedTileCoordinate, 1> leading{incoming};
+				const HistoryCanvasIdentity identity{page.PageGuid(), kDefaultDeviceKey};
+				const size_t end = history.Items().size();
+				full(*renderer, cache, readiness, initial);
+				cache.DiscardCompositionCache();
+				cache.SetCompositionPolicy({32 * kCompositionTileBytes});
+				CompositionRestoreRequest request{identity, rasterKey, canvas, &history, {}, end,
+					initial.x, initial.y, width, height};
+				const auto before = readColor(*renderer);
+				CompositionRestoreTileStats buildStats;
+				request.tileStats = &buildStats;
+				CompositionPrebuildFrame frame;
+				frame.protectedTiles = leading;
+				auto scaledRequest = request;
+				scaledRequest.rasterKey.scale = 2.0f;
+				require(!cache.PrebuildCompositionTile(scaledRequest, incoming, &frame) && !frame.attempts &&
+					cache.Residency().residentNodes == 0, "unsupported raster scale cannot allocate prebuild nodes");
+				require(cache.PrebuildCompositionTile(request, incoming, &frame) && frame.nodes == 3,
+					"prediction builds two leaves and their parent");
+				// 同一帧只剩一个节点额度；第二个三节点根不能绕过额度递归完成。
+				require(!cache.PrebuildCompositionTile(request, {2, 0}, &frame) &&
+					frame.nodes == kCompositionPrebuildNodesPerFrame &&
+					cache.Residency().residentNodes == frame.nodes, "recursive per-frame prediction limit");
+				for (int x = 2; x <= 4; ++x)
+				{
+					CompositionPrebuildFrame nextFrame;
+					nextFrame.protectedTiles = leading;
+					(void)cache.PrebuildCompositionTile(request, {x, 0}, &nextFrame);
+					require(nextFrame.nodes <= kCompositionPrebuildNodesPerFrame &&
+						cache.Residency().residentNodes <= 8, "quarter of slots across prediction frames");
+				}
+				require(readColor(*renderer) == before, "offscreen prebuild changed L2");
+				const auto restoreStrip = [&](SignedTileCoordinate tile)
+				{
+					CompositionRestoreTileStats stats;
+					stats.firstBuildKey = cache.NextCompositionBuildKey();
+					TileEnsureContext context{ &cache, identity, rasterKey, canvas, &history,
+						canvas->Viewport(), width, height, false, &stats };
+					context.panStripRestore = true;
+					RECT dirty{};
+					require(readiness.Missing(tile) &&
+						RestoreMissingTile(readiness, context, tile, end, dirty, false), "restore entering strip");
+					return stats;
+				};
+				shift(13, 0, L2ViewportUpdate::Shifted);
+				const auto predicted = restoreStrip(incoming);
+				require(predicted.prebuildHits == 1 && predicted.cacheHitTiles == 1 &&
+					cache.NextCompositionBuildKey() == predicted.firstBuildKey, "entering strip used predicted root");
+				require(ensure(readiness, cache, visible()) && readiness.missing.empty(), "finish predicted strip");
+				compareReady();
+
+				// 两个最老的预测叶后来分别进入可见区和前缘；全局和预测槽都已满。
+				cache.DiscardCompositionCache();
+				cache.SetCompositionPolicy({8 * kCompositionTileBytes});
+				request.viewportX = -8.0f * side;
+				request.rangeEnd = kCompositionLeafItemCount;
+				const std::array<SignedTileCoordinate, 2> protectedPair{{{0, 0}, incoming}};
+				CompositionPrebuildFrame seed;
+				for (const auto tile : protectedPair)
+					require(cache.PrebuildCompositionTile(request, tile, &seed), "seed protected prediction leaf");
+				for (int x = -4; x < 2; ++x)
+					require(cache.PrebuildCompositionTile(request, {x, -1}), "fill remaining global slots");
+				require(cache.Residency().residentNodes == 8 && cache.Residency().prebuildNodes == 2,
+					"exercise a full cache with both speculative slots occupied");
+				request.viewportX = initial.x;
+				const std::array<SignedTileCoordinate, 7> protectAll{{incoming, {-4, -1}, {-3, -1},
+					{-2, -1}, {-1, -1}, {0, -1}, {1, -1}}};
+				const std::array<SignedTileCoordinate, 2> blockedThenResident{{{-1, 0}, incoming}};
+				size_t blockedCursor = 0;
+				std::vector<bool> built;
+				BuildPostStopTiles(blockedThenResident, blockedCursor, [] { return true; }, [] { return false; },
+					[&](SignedTileCoordinate tile) { built.push_back(cache.PrebuildCompositionTile(request, tile, nullptr, protectAll)); });
+				require(built == std::vector<bool>{false, true}, "blocked tile does not retire the remaining post-stop work");
+
+				// 模拟静止首帧仍有旧维护项，用两个真正可见的新叶替换离屏冷节点。
+				std::deque<CompositionMaintenanceItem> maintenance(1);
+				const std::array<SignedTileCoordinate, 2> currentTiles{{{-1, 0}, {-2, 0}}};
+				size_t restCursor = 0;
+				const auto firstRestKey = cache.NextCompositionBuildKey();
+				const auto idleWork = ServiceIdleCacheFrame(PanCachePhase::AtRest, !maintenance.empty(), [&]
+				{
+					BuildPostStopTiles(currentTiles, restCursor, [] { return true; }, [] { return false; },
+						[&](SignedTileCoordinate tile) { require(cache.PrebuildCompositionTile(request, tile, nullptr, leading),
+							"post-stop replaces a cold offscreen leaf"); });
+				});
+				require(idleWork == IdleCacheWork::PostStop && restCursor == currentTiles.size() &&
+					cache.NextCompositionBuildKey() == firstRestKey + currentTiles.size() && cache.Residency().residentNodes == 8,
+					"first rest frame builds visible leaves before pending maintenance");
+				CompositionPrebuildFrame pressure;
+				pressure.protectedTiles = leading;
+				CompositionRestoreTileStats evictionStats;
+				request.tileStats = &evictionStats;
+				const auto fullKey = cache.NextCompositionBuildKey();
+				(void)cache.PrebuildCompositionTile(request, {2, 0}, &pressure);
+				for (const auto tile : protectedPair)
+					require(cache.PrebuildCompositionTile(request, tile, &pressure), "protected leaf lost under pressure");
+				require(pressure.nodes == 0 && cache.NextCompositionBuildKey() == fullKey,
+					"prebuild evicted visible or leading leaf");
+				// 两个叶都已离开保护区，允许替换其中一个；只计随后实际需要的重建。
+				request.viewportX = -8.0f * side;
+				pressure.protectedTiles = {};
+				require(cache.PrebuildCompositionTile(request, {2, 0}, &pressure) &&
+					cache.Residency().prebuildNodes == 2, "replace unprotected speculative slot");
+				request.viewportX = 0;
+				request.tiles = protectedPair;
+				require(cache.RestoreComposition(request).path != CompositionRestorePath::Failed &&
+					evictionStats.prebuildEvictRebuilds == 1, "count rebuild of the evicted prediction leaf");
+
+				// 有序恢复先将视口补清；第一块补建完成时注入输入，下一块必须留待恢复调度。
+				cache.DiscardCompositionCache();
+				cache.SetCompositionPolicy({});
+				ordered = true;
+				full(*renderer, cache, readiness, {initial.x + 13, 0, 1});
+				ordered = false;
+				require(cache.Residency().residentNodes == 0, "ordered restore left a cache build to do");
+				request.rangeEnd = end;
+				request.viewportX = canvas->Viewport().x;
+				request.tiles = {};
+				request.tileStats = nullptr;
+				const auto settled = readColor(*renderer);
+				const std::array<SignedTileCoordinate, 2> restTiles{{{1, 0}, {0, 0}}};
+				size_t cursor = 0;
+				bool pendingInput = false;
+				const auto build = [&](SignedTileCoordinate tile)
+				{
+					require(cache.PrebuildCompositionTile(request, tile), "post-stop tree build");
+					pendingInput = true;
+					return true;
+				};
+				require(BuildPostStopTiles(restTiles, cursor, [] { return false; }, [&] { return pendingInput; }, build) ==
+					PostStopBuildResult::Budget && cursor == 0, "zero remaining cache budget defers the first tile");
+				require(BuildPostStopTiles(restTiles, cursor, [] { return true; }, [&] { return pendingInput; }, build) ==
+					PostStopBuildResult::Yielded && cursor == 1 && cache.Residency().residentNodes == 3, "yield after exactly one completed tile");
+				require(BuildPostStopTiles(restTiles, cursor, [] { return true; }, [&] { return pendingInput; }, build) ==
+					PostStopBuildResult::Yielded &&
+					cursor == 1, "pending input prevents starting the next tile");
+				pendingInput = false;
+				require(BuildPostStopTiles(restTiles, cursor, [] { return true; }, [&] { return pendingInput; },
+					[&](SignedTileCoordinate tile) { return cache.PrebuildCompositionTile(request, tile); }) ==
+					PostStopBuildResult::Complete && cursor == restTiles.size(), "resume remaining visible tile");
+				require(readColor(*renderer) == settled, "post-stop cache build touched visible L2");
+				shift(13, 0, L2ViewportUpdate::Shifted);
+				const auto warmed = restoreStrip(incoming);
+				require(warmed.cacheHitTiles == 1 && warmed.prebuildHits == 0 &&
+					cache.NextCompositionBuildKey() == warmed.firstBuildKey, "next strip hits post-stop parent");
+				cache.DiscardCompositionCache();
+			}
+			for (const bool useOrdered : {false, true})
+			{
+				ordered = useOrdered;
+				if (ordered) cache.DisableClearViewForTesting();
+				full(*renderer, cache, readiness, {-319, -199, 1});
+				compareReady();
+				shift(0, 0, L2ViewportUpdate::Unchanged);
+				shift(13, 0, L2ViewportUpdate::Shifted);
+				repair();
+				shift(0, 27, L2ViewportUpdate::Shifted);
+				repair();
+				// 右上交角落在半透明长笔上；重复应用一次也会与全量参照不同。
+				shift(29, -17, L2ViewportUpdate::Shifted);
+				repair();
+				shift(29, 17, L2ViewportUpdate::Shifted);
+				require(!readiness.missing.empty(), "diagonal produced no missing tiles");
+				if (!ordered)
+				{
+					// 在右侧条带先画一笔，再让下一项引用失效；失败必须撤掉已提交的这笔。
+					const SignedTileCoordinate tile{ 1, 0 };
+					constexpr size_t crossingStroke = 22;
+					const auto footprint = BuildStrokeTileFootprint(canvas->Strokes()[crossingStroke]);
+					CanvasRuntimeHistory brokenHistory;
+					require(footprint && brokenHistory.AppendStroke(crossingStroke, *footprint) &&
+						brokenHistory.AppendStroke(canvas->Strokes().size(), *footprint), "create failing replay");
+					const TileEnsureContext failing{ &cache, { page.PageGuid(), kDefaultDeviceKey },
+						{ kDefaultDeviceKey, 1.0f, DXGI_FORMAT_B8G8R8A8_UNORM, 1 }, canvas, &brokenHistory,
+						canvas->Viewport(), width, height, true };
+					const auto before = readColor(*renderer);
+					TileReadiness prefix = readiness;
+					RECT dirty{};
+					require(RestoreMissingTile(prefix, failing, tile, 1, dirty, false) && readColor(*renderer) != before,
+						"failure fixture must write ink before the invalid item");
+					require(!RestoreMissingTile(readiness, failing, tile, 2, dirty, false) && readiness.Missing(tile),
+						"failed restore marked ready");
+					require(readColor(*renderer) == before, "failed restore left pixels in its write domain");
+				}
+				// 不补齐就反向，只继承仍在视口内的有效矩形；旧视口曾经覆盖的缺口仍是缺口。
+				shift(-7, -4, L2ViewportUpdate::Shifted);
+				repair();
+				shift(-62, -133, L2ViewportUpdate::Shifted);
+				repair();
+				shift(-703, 0, L2ViewportUpdate::Cleared);
+				repair();
+			}
+			require(partialProbes > 0, "no partial tile write protection was exercised");
+			ordered = false;
+			const auto verifyNormalize = [&](unsigned axes)
+			{
+				const unsigned before = normalizeCalls;
+				PanCachePhase phase = PanCachePhase::Moving;
+				require(!EnterPanRest(*renderer, true, phase) && phase == PanCachePhase::Moving && normalizeCalls == before,
+					"motion keeps the ring until the first at-rest frame");
+				require(EnterPanRest(*renderer, false, phase) && phase == PanCachePhase::AtRest &&
+					normalizeCalls == before + 1 && normalizeAxes == axes &&
+					renderer->L2Origin().x == 0 && renderer->L2Origin().y == 0, "normalize only displaced axes");
+				require(readColor(*renderer, renderer->layerL2Texture.Get()) == readColor(*reference),
+					"raw normalized L2 differs from independent full replay");
+				require(!EnterPanRest(*renderer, false, phase) && normalizeCalls == before + 1, "next rest frame needs no GPU pass");
+			};
+			// 初始视口的右、下边在世界块 (0,0) 内；移动后该块可跨一条或两条接缝。
+			for (const POINT delta : { POINT{330, 0}, POINT{0, 220}, POINT{330, 220} })
+			{
+				full(*renderer, cache, readiness, {-432, -375, 1});
+				shift(delta.x, delta.y, L2ViewportUpdate::Shifted);
+				repair();
+				const SignedTileCoordinate tile{0, 0};
+				const RECT rect = screenTile(tile);
+				const unsigned axes = (delta.x != 0) + (delta.y != 0);
+				require(renderer->MapL2Rect(rect).count == (1u << axes), "test tile straddles the specified seams");
+				const TileEnsureContext context{ &cache, {page.PageGuid(), kDefaultDeviceKey},
+					{kDefaultDeviceKey, 1.0f, DXGI_FORMAT_B8G8R8A8_UNORM, 1}, canvas, &history, canvas->Viewport(), width, height };
+				RECT dirty{};
+				readiness.Reset(context.rasterKey, {tile});
+				require(RestoreMissingTile(readiness, context, tile, 0, dirty, false), "clear whole seam tile");
+				const auto blankTile = readColor(*renderer);
+				const auto expected = readColor(*reference);
+				bool removedInk = false;
+				for (LONG y = 0; y < height; ++y)
+					for (LONG x = 0; x < width; ++x)
+					{
+						const auto i = static_cast<size_t>(y) * width + x;
+						const bool inside = PtInRect(&rect, {x, y}) != FALSE;
+						removedInk |= inside && expected[i] != 0;
+						require(blankTile[i] == (inside ? 0 : expected[i]), "seam tile clear escaped or missed its screen domain");
+					}
+				require(removedInk, "seam tile contained ink");
+				readiness.Reset(context.rasterKey, {tile});
+				repair();
+				verifyNormalize(axes);
+				shift(1, 0, L2ViewportUpdate::Shifted);
+				repair();
+			}
+			full(*renderer, cache, readiness, {-1080, -210, 1});
+			shift(-1, -1, L2ViewportUpdate::Shifted);
+			repair();
+			require(renderer->L2Origin().x == width - 1 && renderer->L2Origin().y == height - 1, "negative one-pixel origin");
+			verifyNormalize(2);
+			// 从非零视口转回后多次绕过纹理宽度，中间仍有墨迹可以区分相位。
+			for (int step = 0; step < 9; ++step)
+			{
+				shift(150, step % 2 ? -3 : 3, L2ViewportUpdate::Shifted);
+				repair();
+			}
+			verifyNormalize(2);
+			shift(width + 3, 1, L2ViewportUpdate::Cleared);
+			repair();
+			shift(-13, -7, L2ViewportUpdate::Shifted);
+			repair();
+			// 两个正常布局消费者分别在非零原点启动，像素参照独立于转回。
+			const auto snapshotImage = [&](InkRenderer& target)
+			{
+				require(target.CaptureCanvasClearSnapshot(), "capture Clear snapshot");
+				target.ClearRTV(target.backBufferRTV.Get(), kTransparentLayerClearColor);
+				require(target.ResolveCanvasClearSnapshot(target.backBufferRTV.Get(), GetFullCanvasRect(width, height),
+					MakeLaserDissolveFront()), "resolve Clear snapshot");
+				return readColor(target, target.backBufferTexture.Get());
+			};
+			const unsigned beforeSnapshot = normalizeCalls;
+			const auto expectedSnapshot = snapshotImage(*reference);
+			require(std::any_of(expectedSnapshot.begin(), expectedSnapshot.end(), [](uint32_t p) { return p != 0; }),
+				"clear snapshot comparison contains visible ink");
+			require(snapshotImage(*renderer) == expectedSnapshot && normalizeCalls == beforeSnapshot + 1 &&
+				renderer->L2Origin().x == 0 && renderer->L2Origin().y == 0, "snapshot normalizes before copying");
+			shift(-33, 16, L2ViewportUpdate::Shifted);
+			repair();
+			const unsigned beforeVisit = normalizeCalls;
+			std::vector<uint32_t> sampled;
+			require(renderer->VisitCanvasPixels([](void* user, const uint32_t* pixels, size_t pitch, uint32_t w, uint32_t h)
+			{
+				auto& copy = *static_cast<std::vector<uint32_t>*>(user);
+				copy.resize(static_cast<size_t>(w) * h);
+				for (uint32_t y = 0; y < h; ++y)
+					std::memcpy(copy.data() + static_cast<size_t>(y) * w, reinterpret_cast<const uint8_t*>(pixels) + y * pitch,
+						static_cast<size_t>(w) * sizeof(uint32_t));
+			}, &sampled) && normalizeCalls == beforeVisit + 1 && sampled == readColor(*reference), "CPU sampling normalizes before mapping");
+			// 零合成槽强制走直接回放；用独立设备的同路径全量回放作为精确参照。
+			ordered = false; direct = true;
+			cache.SetCompositionPolicy({0});
+			referenceCache.SetCompositionPolicy({0});
+			renderer->ClearRTV(renderer->layerL0.addRTV.Get(), {0.2f, 0.4f, 0.1f, 1.0f});
+			renderer->ClearRTV(renderer->layerL1.addRTV.Get(), {0.5f, 0.1f, 0.3f, 1.0f});
+			const auto l0 = readColor(*renderer, renderer->layerL0.addTexture.Get());
+			const auto l1 = readColor(*renderer, renderer->layerL1.addTexture.Get());
+			full(*renderer, cache, readiness, {-319, -199, 1});
+			shift(31, 27, L2ViewportUpdate::Shifted);
+			repair();
+			require(l0 == readColor(*renderer, renderer->layerL0.addTexture.Get()) &&
+				l1 == readColor(*renderer, renderer->layerL1.addTexture.Get()), "direct replay modified L0 or L1");
+			direct = false;
+			cache.SetCompositionPolicy({});
+			referenceCache.SetCompositionPolicy({});
+
+			// Resize 保留复制必须先转回；扩展区透明，旧尺寸范围逐像素保持。
+			const int oldWidth = width, oldHeight = height;
+			const auto beforeResize = readColor(*renderer);
+			width += 29; height += 35;
+			require(renderer->Resize(nullptr, width, height) && reference->Resize(nullptr, width, height), "resize");
+			require(renderer->L2Origin().x == 0 && renderer->L2Origin().y == 0, "resize resets origin");
+			const auto resized = readColor(*renderer, renderer->layerL2Texture.Get());
+			for (int y = 0; y < oldHeight; ++y)
+				require(std::equal(beforeResize.begin() + y * oldWidth, beforeResize.begin() + (y + 1) * oldWidth,
+					resized.begin() + y * width), "resize preserved copy uses screen coordinates");
+			full(*renderer, cache, readiness, canvas->Viewport());
+			compareReady();
+			shift(23, 13, L2ViewportUpdate::Shifted);
+			repair();
+
+			require(renderer->NormalizeL2(), "start scratch allocation test from a normal preserved image");
+			renderer->SetL2ScratchAllocationFailureForTesting(true);
+			require(renderer->Resize(nullptr, width, height), "renderer survived band allocation failure");
+			full(*renderer, cache, readiness, canvas->Viewport());
+			shift(17, -15, L2ViewportUpdate::Shifted);
+			repair();
+			const auto generation = readiness.generation;
+			require(!renderer->NormalizeL2() && renderer->L2Origin().x == 0 && renderer->L2Origin().y == 0 &&
+				readiness.generation != generation, "band failure invalidates the visible viewport");
+			const auto blank = readColor(*renderer, renderer->layerL2Texture.Get());
+			const auto mask = invalidMask();
+			require(std::all_of(blank.begin(), blank.end(), [](uint32_t p) { return p == 0; }) &&
+				std::all_of(mask.begin(), mask.end(), [](uint8_t v) { return v == 1; }),
+				"fallback cleared and marked every visible pixel Missing");
+			repair();
+
+			// 只换栅格键也必须清面换代，旧键任务即便持有当前代号也不能认领缺块。
+			auto replacementKey = rasterKey;
+			++replacementKey.pipelineGeneration;
+			require(RefreshViewportL2(*renderer, cache, readiness, replacementKey, canvas, &history,
+				canvas->Viewport(), width, height, ViewportRefreshMode::PanShift) == L2ViewportUpdate::Cleared &&
+				readiness.rasterKey == replacementKey && !readiness.missing.empty(), "same viewport invalidates on raster key change");
+			const auto missingTile = readiness.missing.front().tile;
+			TileEnsureContext staleContext{ &cache, { page.PageGuid(), kDefaultDeviceKey }, rasterKey,
+				canvas, &history, canvas->Viewport(), width, height };
+			staleContext.expectedGeneration = readiness.generation;
+			RECT staleDirty{};
+			require(!RestoreMissingTile(readiness, staleContext, missingTile, history.Items().size(), staleDirty, true) &&
+				readiness.Missing(missingTile) && IsEmptyRect(staleDirty), "stale raster cannot restore a current tile");
+
+			// 模拟设备恢复：丢弃旧设备及其缓存，保留 CPU 页历史，换设备后全量重建。
+			cache.Release();
+			renderer = makeRenderer();
+			require(cache.Initialize(*renderer), "reinitialize cache on replacement device");
+			full(*renderer, cache, readiness, canvas->Viewport());
+			compareReady();
+			shift(-9, 6, L2ViewportUpdate::Shifted);
+			repair();
+
+			// 整个右侧条带和已搬移区域逐像素对照：参考只对概览做一次线性采样。
+			const InkViewport beforePan{0, 0, 1}, afterPan{20, 0, 1};
+			const auto geometry = MapL2ViewportShift(beforePan, afterPan, rasterKey, rasterKey, width, height);
+			require(IsEmptyRect(MapL2ViewportShift(beforePan, afterPan, rasterKey, replacementKey, width, height).source),
+				"different raster keys cannot shift");
+			auto scaledKey = rasterKey;
+			scaledKey.scale = 2.0f;
+			require(IsEmptyRect(MapL2ViewportShift({0, 0, 2}, {20, 0, 2}, scaledKey, scaledKey, width, height).source),
+				"matching unsupported viewport scales cannot shift");
+			const RECT expectedSource{20, 0, width, height}, expectedDestination{0, 0, width - 20, height};
+			const RECT expectedStrip{width - 20, 0, width, height};
+			require(EqualRect(&geometry.source, &expectedSource) && EqualRect(&geometry.destination, &expectedDestination) &&
+				geometry.exposed.count == 1 && EqualRect(&geometry.exposed.rects[0], &expectedStrip), "pan source, destination and strip");
+			require(IsEmptyRect(MapL2ViewportShift(beforePan, {-1000, 0, 1}, rasterKey, rasterKey, width, height).source), "disjoint pan has no copy source");
+
+			std::array<uint8_t, 16> overviewId{}; overviewId[0] = 0xC3;
+			InkPage overviewPage{ InkGuid(overviewId) };
+			InkCanvas* overviewCanvas = overviewPage.GetOrCreateCanvas(kDefaultDeviceKey);
+			require(overviewCanvas != nullptr, "create placeholder fixture canvas");
+			CanvasRuntimeHistory overviewHistory;
+			const auto appendOverviewStroke = [&](InkStroke stroke)
+			{
+				auto footprint = BuildStrokeTileFootprint(stroke);
+				const auto index = footprint ? overviewCanvas->AppendStroke(std::move(stroke)) : std::nullopt;
+				require(index && overviewHistory.AppendStroke(*index, std::move(*footprint)), "append placeholder fixture stroke");
+			};
+			StoredInkStyle ink; ink.fallbackRgb = 0x2070C0u; ink.opacity = 0.8f;
+			appendOverviewStroke(InkStroke(ink, {{width - 90.0f, 74, 48}, {width + 60.0f, 74, 48}}));
+			StoredInkStyle stripEraser; stripEraser.inkType = StoredInkType::Eraser;
+			appendOverviewStroke(InkStroke(stripEraser, {{width - 35.0f, 74, 5}, {width + 40.0f, 74, 5}}));
+			// 宽度可能因前面的 Resize 落在瓦片边界附近，半就绪用例要求露出列仍在同一块内。
+			const int tileSize = static_cast<int>(kCompositionTileSize);
+			const SignedTileCoordinate stripTile{width / tileSize, 0};
+			require((width - 1) / tileSize == (width + 19) / tileSize, "strip stays in one tile");
+			const HistoryCanvasIdentity overviewIdentity{ overviewPage.PageGuid(), kDefaultDeviceKey };
+			const InkHistoryRasterKey overviewKey{ kDefaultDeviceKey, 1.0f, DXGI_FORMAT_B8G8R8A8_UNORM, 1 };
+			TileReadiness overviewReadiness;
+			require(RefreshViewportL2(*renderer, cache, overviewReadiness, overviewKey, overviewCanvas, &overviewHistory, beforePan,
+				width, height, ViewportRefreshMode::FullClear) == L2ViewportUpdate::Cleared, "reset placeholder fixture");
+			RECT overviewDirty{};
+			const TileEnsureContext beforePanContext{ &cache, overviewIdentity, overviewKey, overviewCanvas, &overviewHistory,
+				beforePan, width, height, true };
+			const auto initialTiles = CollectVisibleCompositionTiles(overviewHistory, beforePan, width, height);
+			require(EnsureTilesReady(overviewReadiness, beforePanContext, initialTiles, overviewHistory.Items().size(), overviewDirty),
+				"render initial placeholder fixture L2");
+			const auto view = cache.EnsurePageOverview(MakePageOverviewRequest(overviewIdentity, *overviewCanvas, overviewHistory, width, height));
+			require(view.available, "build real placeholder texture");
+			ComPtr<ID3D11Resource> overviewResource;
+			ComPtr<ID3D11Texture2D> overviewTexture;
+			view.srv->GetResource(overviewResource.GetAddressOf());
+			require(SUCCEEDED(overviewResource.As(&overviewTexture)), "get overview texture");
+			const auto overviewPixels = readColor(*renderer, overviewTexture.Get());
+
+			require(RefreshViewportL2(*renderer, cache, overviewReadiness, overviewKey, overviewCanvas, &overviewHistory, afterPan,
+				width, height, ViewportRefreshMode::PanShift) == L2ViewportUpdate::Shifted, "shift placeholder fixture");
+			const auto invalidReadiness = overviewReadiness;
+			const auto entry = overviewReadiness.Find(stripTile);
+			require(entry != overviewReadiness.missing.end() && entry->tile == stripTile && !IsEmptyRect(entry->validWorld),
+				"fixture tile is partially ready");
+			const auto shiftedL2 = readColor(*renderer);
+			const size_t invalidProbe = 90ull * width + width - 1;
+			writePixel(invalidProbe, 0xFFFF00FFu); // 模拟补齐失败后落定在无效域留下的像素。
+			const RECT output = GetFullCanvasRect(width, height);
+			const auto invalidRects = overviewReadiness.InvalidScreenRects(afterPan, width, height);
+			require(invalidRects.size() == 1 &&
+				invalidRects.front().left == expectedStrip.left && invalidRects.front().right == expectedStrip.right &&
+				invalidRects.front().top == 0 && invalidRects.front().bottom == tileSize,
+				"only the exposed part of the content tile is invalid");
+			const RECT invalid = invalidRects.front();
+			const auto isInvalid = [&](int x, int y)
+			{
+				return x >= invalid.left && x < invalid.right && y >= invalid.top && y < invalid.bottom;
+			};
+			PageOverviewDisplay coldDisplay, panDisplay;
+			uint64_t drawnArea = 0;
+			const auto composeOverview = [&](const TileReadiness& state, double now)
+			{
+				std::vector<RECT> missing;
+				std::vector<OverviewPlaceholderTile> fading;
+				auto request = PrepareOverviewPlaceholder(cache, overviewIdentity, overviewHistory, state, afterPan,
+					width, height, coldDisplay, panDisplay, now, missing, fading);
+				drawnArea = 0;
+				request.drawnInvalidArea = &drawnArea;
+				renderer->context->OMSetRenderTargets(0, nullptr, nullptr);
+				renderer->CopyResource(renderer->backBufferTexture.Get(), renderer->layerL2Texture.Get(), output);
+				require(renderer->CompositeOverviewPlaceholder(request, output), "composite pan overview");
+				return readColor(*renderer, renderer->backBufferTexture.Get());
+			};
+			const auto channel = [](uint32_t pixel, int offset) { return static_cast<int>((pixel >> offset) & 0xFF); };
+			const auto overviewContains = [&](int x, int y)
+			{
+				const double u = (x + 0.5 + afterPan.x - view.originX) * view.scale;
+				const double v = (y + 0.5 + afterPan.y - view.originY) * view.scale;
+				return u >= 0 && v >= 0 && u < view.width && v < view.height;
+			};
+			const auto sampleOverview = [&](int x, int y, int offset)
+			{
+				const double u = (x + 0.5 + afterPan.x - view.originX) * view.scale;
+				const double v = (y + 0.5 + afterPan.y - view.originY) * view.scale;
+				if (!overviewContains(x, y)) return 0.0;
+				const int tx = static_cast<int>(std::floor(u - 0.5)), ty = static_cast<int>(std::floor(v - 0.5));
+				const auto texel = [&](int sx, int sy) -> double
+				{
+					if (sx < 0 || sy < 0 || sx >= view.width || sy >= view.height) return 0.0;
+					return channel(overviewPixels[static_cast<size_t>(sy) * view.width + sx], offset);
+				};
+				const double wx = u - 0.5 - tx, wy = v - 0.5 - ty;
+				return std::lerp(std::lerp(texel(tx, ty), texel(tx + 1, ty), wx),
+					std::lerp(texel(tx, ty + 1), texel(tx + 1, ty + 1), wx), wy);
+			};
+			const auto placeholderOnly = composeOverview(overviewReadiness, 0.0);
+			{
+				std::vector<RECT> missing;
+				std::vector<OverviewPlaceholderTile> fading;
+				auto request = PrepareOverviewPlaceholder(cache, overviewIdentity, overviewHistory, overviewReadiness,
+					afterPan, width, height, coldDisplay, panDisplay, 0.0, missing, fading);
+				uint64_t localDrawn = 0;
+				request.drawnInvalidArea = &localDrawn;
+				require(renderer->CompositeOverviewPlaceholder(request, RECT{ 0, 0, 1, 1 }) && localDrawn == 0 &&
+					VisibleInvalidArea(request.invalidRects) == static_cast<uint64_t>(invalid.right - invalid.left) * (invalid.bottom - invalid.top),
+					"a partial frame outside the strip retains the full visible missing area");
+			}
+			require(drawnArea > 0 && drawnArea < static_cast<uint64_t>((invalid.right - invalid.left) * (invalid.bottom - invalid.top)),
+				"placeholder area only counts the overview-covered part of the invalid strip");
+			const TileEnsureContext afterPanContext{ &cache, overviewIdentity, overviewKey, overviewCanvas, &overviewHistory,
+				afterPan, width, height, true, nullptr, &panDisplay };
+			require(RestoreMissingTile(overviewReadiness, afterPanContext, stripTile, overviewHistory.Items().size(), overviewDirty, false) &&
+				overviewReadiness.missing.empty() && panDisplay.fading.size() == 1, "recover and fade only the strip");
+			const auto readyL2 = readColor(*renderer);
+			const double readyAt = panDisplay.fading.front().readyAt;
+			const auto midpoint = composeOverview(overviewReadiness, readyAt + kOverviewFadeMilliseconds / 2);
+			const auto finished = composeOverview(overviewReadiness, readyAt + kOverviewFadeMilliseconds);
+			require(finished == readyL2, "finished fade is byte-identical to settled L2");
+			bool testedErasedPixel = false;
+			for (int y = 0; y < height; ++y)
+				for (int x = 0; x < width; ++x)
+				{
+					const size_t index = static_cast<size_t>(y) * width + x;
+					if (!isInvalid(x, y))
+					{
+						require(placeholderOnly[index] == shiftedL2[index] && midpoint[index] == shiftedL2[index],
+							"valid shifted pixels must be exact throughout the fade");
+						continue;
+					}
+					for (int offset = 0; offset < 32; offset += 8)
+					{
+						const double src = sampleOverview(x, y, offset);
+						require(std::abs(channel(placeholderOnly[index], offset) - 0.5 * src) <= 2.0,
+							"invalid L2 must show only the unblurred half-opacity overview");
+						const double dst = channel(readyL2[index], offset);
+						const double expected = overviewContains(x, y) ? 0.5 * dst + 0.25 * src : dst;
+						require(std::abs(channel(midpoint[index], offset) - expected) <= 2.0,
+							"fade midpoint must match the premultiplied formula");
+					}
+					if (y == 74 && readyL2[index] == 0 && channel(placeholderOnly[index], 24) > 4)
+						testedErasedPixel = true;
+				}
+			require(testedErasedPixel, "an erased pixel replaces visible placeholder with transparency");
+			const InkViewport fadeMoved{13, 0, 1};
+			std::vector<OverviewPlaceholderTile> movedFade;
+			AppendOverviewFades(panDisplay, L2WorldViewport(fadeMoved, width, height),
+				overviewHistory.ContentStamp(), readyAt, movedFade);
+			require(movedFade.size() == 1 && movedFade.front().rect.left == invalid.left + 7,
+				"fading rect moves with canvas coordinates");
+			require(overviewHistory.UndoLastVisible().has_value(), "make the cached overview stale by changing history");
+			const auto stale = composeOverview(invalidReadiness, readyAt);
+			require(drawnArea == 0, "stale overview submits zero placeholder area");
+			for (int y = 0; y < height; ++y)
+				for (int x = 0; x < width; ++x)
+				{
+					const size_t index = static_cast<size_t>(y) * width + x;
+					require(stale[index] == (isInvalid(x, y) ? 0 : readyL2[index]), "stale overview must clear only invalid L2");
+				}
+			cache.DiscardPageOverviews();
+			require(composeOverview(invalidReadiness, readyAt) == stale && drawnArea == 0,
+				"missing overview uses the same invalid-domain zeroing");
+		}
+		catch (const std::exception& e)
+		{
+			std::fprintf(stderr, "[Draw3.PanShiftTest] FAIL %s\n", e.what());
+			return 1;
+		}
+		std::fprintf(stderr, "[Draw3.PanShiftTest] failures=0\n");
+		return 0;
 	}
 
 	// C2a S6 性能基准：离屏（优先硬件 GPU）按生产函数模拟冷翻页——构建概览、首帧前限时补块、其余逐块补完，
@@ -15139,7 +16783,7 @@ namespace Inkeys::Drawing::Draw3
 				if (!view.available) std::fputs("[Draw3.ColdFlipBenchmark] overview unavailable\n", stderr);
 
 				TileReadiness readiness;
-				readiness.Reset(visible);
+				readiness.Reset(rasterKey, visible);
 				const TileEnsureContext ensureContext{ &cache, identity, rasterKey, canvas, &history, viewport, width, height, true };
 				start = GetQpcTimeMilliseconds();
 				const double deadline = start + kProgressiveFirstFrameRestoreMilliseconds;
@@ -19920,12 +21564,18 @@ namespace Inkeys::Drawing::Draw3
 			}
 		}
 		if (count == 0) return true;
-		const std::span<const RECT> rects(clippedRects.data(), count);
+		return CompositeFinalRegions(std::span<const RECT>(clippedRects.data(), count), orderLiveOverStable, placeholder);
+	}
+
+	bool DrawingController::CompositeFinalRegions(std::span<const RECT> rects, bool orderLiveOverStable,
+		const OverviewPlaceholderRequest* placeholder)
+	{
 		for (const RECT& rect : rects)
 			renderer_.CopyResource(renderer_.backBufferTexture.Get(), renderer_.layerL2Texture.Get(), rect); // L2 是已经稳定的底层画布。
-		// 概览占位只是呈现层：缺失块显示半透明概览，淡入块按 f 混合；失败只少画占位，不影响墨迹合成。
+		// 无效 L2 不可上屏；遮罩提交失败时也不能呈现这一帧。
 		if (placeholder)
-			for (const RECT& rect : rects) (void)renderer_.CompositeOverviewPlaceholder(*placeholder, rect);
+			for (const RECT& rect : rects)
+				if (!renderer_.CompositeOverviewPlaceholder(*placeholder, rect)) return false;
 		const OperatorLayerMergeMode mergeMode = orderLiveOverStable
 			? OperatorLayerMergeMode::Ordered : OperatorLayerMergeMode::CoverageUnion;
 		if (!ApplyActiveOperatorLayers(renderer_, renderer_.backBufferRTV.Get(), rects, mergeMode)) return false;
@@ -19940,7 +21590,7 @@ namespace Inkeys::Drawing::Draw3
 	{
 		if (!whiteboardPatternWorkspace_ || whiteboardPatternKind_ == 0) return;
 		const WindowSize size = window_.Size();
-		// 视口与同帧 L2/快照使用同一份当前页 Canvas 状态；平移时已整屏合成，纹理不新增脏区。
+		// 纹理相位来自当前页视口，与 L2 同向移动。
 		InkViewport viewport = {};
 		if (document_)
 		{
@@ -19966,7 +21616,8 @@ namespace Inkeys::Drawing::Draw3
 		}
 	}
 
-	bool DrawingController::PresentFrame(std::span<const RECT> dirtyRects, bool presentFull, int64_t* presentReturnQpc)
+	bool DrawingController::PresentFrame(std::span<const RECT> dirtyRects, bool presentFull, int64_t* presentReturnQpc,
+		DCompScrollRect* scroll, DCompPresentDiagnostics* diagnostics)
 	{
 		const double presentStartMs = GetQpcTimeMilliseconds();
 		const bool externalFrame = metricsState_ && !metricsState_->runFrameActive;
@@ -19978,10 +21629,11 @@ namespace Inkeys::Drawing::Draw3
 		}
 		const std::uint64_t committedBeforePresent = presentation_.CommittedPresentCount();
 		const bool succeeded = presentation_.Present(
-			dirtyRects, presentFull, currentContentRevision_);
+			dirtyRects, presentFull, currentContentRevision_, scroll, diagnostics);
 		LARGE_INTEGER returnQpc = {};
 		if (metricsState_ || presentReturnQpc) QueryPerformanceCounter(&returnQpc); // 真返回点，先于观察回调/ready/诊断。
-		if (presentReturnQpc) *presentReturnQpc = returnQpc.QuadPart;
+		const bool submitted = succeeded && presentation_.CommittedPresentCount() != committedBeforePresent;
+		if (presentReturnQpc) *presentReturnQpc = submitted ? returnQpc.QuadPart : 0;
 		// 帧循环外的 Present 可能先在帧延迟句柄上补等；这段时间单独记录，不混入 Present 耗时。
 		const FrameLatencyWaitReport presentLatencyWait = presentation_.ConsumePresentLatencyWait();
 		const double presentLatencyWaitMs = presentLatencyWait.waitedMs;
@@ -19990,23 +21642,26 @@ namespace Inkeys::Drawing::Draw3
 		if (metrics_ && presentLatencyWait.timedOut) metrics_->RecordLatencyWait(true, false);
 		lastPresentDurationMs_ = (std::max)(0.0,
 			GetQpcTimeMilliseconds() - presentStartMs - presentLatencyWaitMs);
-		lastPresentSucceeded_ = succeeded;
+		if (scroll && scroll->retryFull) return false; // 同帧全量重试后才发布最终回执。
+		lastPresentSucceeded_ = submitted;
 		// 教学安全模式持续失败：Present 返回 false 均为真实提交失败；持续 10 秒交给兜底。
 		// ULW 节流时 Present 可能只累计脏区并返回 true，只有提交计数实际推进才算成功。
 		if (!succeeded) Inkeys::Fatal::RecordFailure(Inkeys::Fatal::FailureSlot::Draw3Present);
-		else if (presentation_.CommittedPresentCount() != committedBeforePresent)
+		else if (submitted)
 			Inkeys::Fatal::RecordSuccess(Inkeys::Fatal::FailureSlot::Draw3Present);
 		if (metricsState_)
 		{
 			const auto observation = presentation_.LastPresentObservation();
 			const auto current = metricsState_->ObserveOutput(true,
 				presentation_.RequestedOutputTarget(), presentation_.RequestedOutputRevision());
-			const ContentMetricOutputIdentity observed{ succeeded, observation.outputTarget,
+			const ContentMetricOutputIdentity observed{ submitted, observation.outputTarget,
 				observation.outputRevision, current.generation };
 			const auto beforeMismatch = metricsState_->counters.outputMismatch;
-			metricsState_->PresentReturned(true, succeeded, returnQpc.QuadPart, lastPresentDurationMs_, observed);
-			metricsState_->frame.presentAttempted = true;
-			metricsState_->frame.presentSucceeded = succeeded;
+			// 节流入队或空脏区尚无提交；OCCLUDED 是一次尝试，但没有成功回执。
+			const bool attempted = submitted || !succeeded || (!observation.ulw && observation.dirtyRectCount != 0);
+			metricsState_->PresentReturned(attempted, submitted, returnQpc.QuadPart, lastPresentDurationMs_, observed);
+			metricsState_->frame.presentAttempted = attempted;
+			metricsState_->frame.presentSucceeded = submitted;
 			metricsState_->frame.presentWallMs += lastPresentDurationMs_;
 			metricsState_->frame.latencyWaitMs += presentLatencyWaitMs;
 			if (presentLatencyWait.state != FrameLatencyWaitState::NotApplicable)
@@ -20540,7 +22195,7 @@ namespace Inkeys::Drawing::Draw3
 		};
 		// 白板背景纹理：把工作区与当前页主题同步给合成路径；外观键（样式/明暗/间距）变化即整屏重合成。
 		// 纹理只写 backbuffer，不进入 L2/历史/快照，所以变化后唯一要做的是整屏重新合成与呈现。
-		// 视口平移已自带整屏合成，相位不入键。
+		// 整数平移时纹理相位随画布移动。
 		// 归属门控：只有 kWhiteboardPatternOwner==Draw3 才产生纹理；默认由 Freeze 绘制，此处恒为未启用，
 		// 渲染器 under pass、appliedWhiteboardPatternKey 与 forceFullPresent 全部惰性（代码仍编译）。
 		WhiteboardPatternKey appliedWhiteboardPatternKey;
@@ -20730,6 +22385,16 @@ namespace Inkeys::Drawing::Draw3
 		publishCurrentPageContent();
 		pageRuntimeStates.front().rasterState = allocateRasterStateToken();
 		uint64_t rasterPipelineGeneration = 1;
+		auto currentRasterKey = [&]() noexcept
+		{
+			return InkHistoryRasterKey{
+				kDefaultDeviceKey,
+				1.0f,
+				static_cast<uint32_t>(DXGI_FORMAT_B8G8R8A8_UNORM),
+				rasterPipelineGeneration
+			};
+		};
+
 		auto metricsSignature = [&](int width, int height) noexcept -> ContentMetricRasterSignature
 		{
 			if (!metricsState_ || !document_ || currentPageIndex_ >= pageRuntimeStates.size()) return {};
@@ -20987,76 +22652,270 @@ namespace Inkeys::Drawing::Draw3
 		int64_t lastLaserParticleFrameQpc = 0;
 		uint32_t latchedLaserParticleOptions = GetLaserParticleOptions();
 		bool viewportRefreshPending = false;
-		bool viewportRefreshClearsTransient = false;
+		std::optional<uint64_t> failedSettleGeneration;
 		CanvasRenderTilePlan viewportTilePlan;
+		InkHistoryRasterKey viewportPlanRasterKey = currentRasterKey();
 		size_t viewportTilePlanIndex = 0;
 		bool viewportRecoveryPending = false;
 		// 最近一次抬笔重建共享层之后的 L1 内容世代；之后世代变了说明 L1 被别的流程用过（如历史直接回放借作工作区）。
 		uint64_t sharedLayersRebuiltEpoch = ~0ull;
 		bool viewportVisibleClear = true;
-		TileReadiness tileReadiness; // 瓦片就绪表（C2a S5），见类型定义
-		// 低分辨率概览占位的显示状态（C2a S6）：翻页、载入与文档槽切换后逐块变清晰期间生效。
-		// 概览在开始时构建并持有引用；之后所有整块写入都会把对应块标为就绪，仍缺失的块不会
-		// 含有构建后的变化，因此显示期间不需要再刷新概览。
-		struct PageOverviewDisplay
+		TileReadiness tileReadiness{ currentRasterKey() }; // 瓦片就绪表（C2a S5），见类型定义
+		PageOverviewDisplay pageOverviewDisplay;
+		PageOverviewDisplay panOverviewDisplay;
+		bool gesturePanRestore = false;
+		PanCachePhase panCachePhase = PanCachePhase::Idle;
+		std::vector<SignedTileCoordinate> postStopTiles;
+		size_t postStopNext = 0;
+		InkHistoryRasterKey postStopRasterKey = currentRasterKey();
+		std::vector<SignedTileCoordinate> leadingCacheTiles;
+		uint64_t displayedOverviewStamp = 0;
+		std::optional<std::pair<HistoryCanvasIdentity, uint64_t>> idleOverviewAttempt;
+		const auto appendCurrentOverviewItem = [&](const InkPage& page, const InkCanvas& canvas,
+			const CanvasRuntimeHistory& history, RenderItemId item, uint64_t previousStamp)
 		{
-			bool progressive = false; // 渐进恢复进行中（与概览是否可用无关；决定开门不必等全部补完）
-			bool active = false; // 正在绘制概览占位
-			bool presented = false; // 本次渐进的首帧已成功提交
-			Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> srv;
-			float scale = 0.0f;
-			double originX = 0.0, originY = 0.0;
-			int width = 0, height = 0;
-			uint64_t contentStamp = 0; // 构建概览时的历史内容戳；变化后淡入块不再采样旧概览
-			std::vector<std::pair<SignedTileCoordinate, double>> fading; // 淡入中的块与就绪时刻（ms）
-		} pageOverviewDisplay;
-		// 结束渐进显示（被翻页、Clear、平移刷新等打断时）；未完成的翻页计时按 interrupted 输出。
-		const auto endPageOverviewDisplay = [&]()
+			const WindowSize size = window_.Size();
+			historyGpuCache.AppendPageOverviewItem(MakePageOverviewRequest(
+				{ page.PageGuid(), kDefaultDeviceKey }, canvas, history, size.width, size.height), item, previousStamp);
+		};
+		const auto overviewForTileFade = [&](HistoryCanvasIdentity identity, const CanvasRuntimeHistory& history)
+			-> PageOverviewDisplay*
 		{
-			if (pageLoadTrace.awaitingComplete) emitPageLoadTrace("interrupted");
-			pageOverviewDisplay = {};
+			if ((!panOverviewDisplay.progressive && !pageOverviewDisplay.presented) ||
+				!historyGpuCache.FindPageOverview(identity, history.ContentStamp()).available) return nullptr;
+			return panOverviewDisplay.progressive ? &panOverviewDisplay : &pageOverviewDisplay;
+		};
+		const auto markOverviewChanges = [&](DirtyRegion& dirty, uint64_t& scheduledStamp)
+		{
+			if (tileReadiness.missing.empty() || !document_ || currentPageIndex_ >= pageRuntimeStates.size()) return;
+			const InkPage* page = document_->PageAt(currentPageIndex_);
+			const InkCanvas* canvas = page ? page->FindCanvas(kDefaultDeviceKey) : nullptr;
+			if (!canvas) return;
+			const auto stamp = pageRuntimeStates[currentPageIndex_].history.ContentStamp();
+			const auto view = historyGpuCache.FindPageOverview({ page->PageGuid(), kDefaultDeviceKey }, stamp);
+			const uint64_t nextStamp = view.available ? stamp : 0;
+			if (scheduledStamp == nextStamp) return;
+			scheduledStamp = nextStamp;
+			const WindowSize size = window_.Size();
+			for (const RECT& rect : tileReadiness.InvalidScreenRects(canvas->Viewport(), size.width, size.height))
+				dirty.Add(rect);
 		};
 		// 落笔区优先恢复的瓦片（Down 时登记，预算恢复先处理）。
 		std::vector<SignedTileCoordinate> priorityRecoveryTiles;
 		uint64_t ensureReadySyncTiles = 0; // 诊断：写前同步补齐的块数
 		uint64_t presentationSameLaneCacheKeeps = 0; // 诊断：PPT 同 lane 纯换页保留合成缓存的次数（C2a S7）
-		// 整数视口下屏幕矩形覆盖的 256 合成瓦片（世界瓦片边界映射到屏幕即整数，相邻瓦片写域互不重叠）。
-		const auto appendTilesForScreenRect = [](const InkViewport& viewport, RECT rect,
-			int width, int height, std::vector<SignedTileCoordinate>& tiles)
-		{
-			rect.left = (std::max)(rect.left, 0L); rect.top = (std::max)(rect.top, 0L);
-			rect.right = (std::min)(rect.right, static_cast<LONG>(width));
-			rect.bottom = (std::min)(rect.bottom, static_cast<LONG>(height));
-			if (rect.left >= rect.right || rect.top >= rect.bottom) return;
-			const auto tileOf = [](double canvas) { return static_cast<int32_t>(std::floor(canvas / kCompositionTileSize)); };
-			const int32_t firstX = tileOf(static_cast<double>(viewport.x) + rect.left);
-			const int32_t lastX = tileOf(static_cast<double>(viewport.x) + rect.right - 1);
-			const int32_t firstY = tileOf(static_cast<double>(viewport.y) + rect.top);
-			const int32_t lastY = tileOf(static_cast<double>(viewport.y) + rect.bottom - 1);
-			for (int32_t y = firstY; y <= lastY; ++y)
-				for (int32_t x = firstX; x <= lastX; ++x)
-					tiles.push_back({ x, y });
-		};
-		// 合成瓦片在整数视口下的屏幕写域（裁到画布）。
-		const auto tileScreenRect = [](SignedTileCoordinate tile, const InkViewport& viewport, int width, int height)
-		{
-			const double left = static_cast<double>(tile.x) * kCompositionTileSize - viewport.x;
-			const double top = static_cast<double>(tile.y) * kCompositionTileSize - viewport.y;
-			return RECT{
-				static_cast<LONG>(std::clamp(left, 0.0, static_cast<double>(width))),
-				static_cast<LONG>(std::clamp(top, 0.0, static_cast<double>(height))),
-				static_cast<LONG>(std::clamp(left + kCompositionTileSize, 0.0, static_cast<double>(width))),
-				static_cast<LONG>(std::clamp(top + kCompositionTileSize, 0.0, static_cast<double>(height))) };
-		};
 		double viewportTileEwmaMilliseconds = 0.5;
 		double previousCanvasFrameWorkMilliseconds = 0.0;
 		double previousCanvasPresentMilliseconds = 0.0;
-		int64_t panDiagnosticSampleQpc = 0, previousPanPresentQpc = 0;
+		int64_t panDiagnosticSampleQpc = 0;
+		double previousPanCommitMs = 0.0;
 		uint64_t panDiagnosticFrame = 0;
-		bool trustedSnapshotSignatureValid = false;
-		size_t trustedSnapshotPageIndex = 0;
-		uint64_t trustedSnapshotRevision = 0;
-		InkViewport trustedSnapshotViewport = {};
+		FrameCostProbe frameCost;
+		PanGpuProbe panGpu;
+		struct PanGestureTrace
+		{
+			const char* source = nullptr;
+			size_t page = 0, frames = 0, motionFrames = 0, slowFrames = 0;
+			size_t undoFrames = 0, redoFrames = 0, reverseFrames = 0, missingFrames = 0;
+			double startMs = 0.0, motionEndMs = 0.0, lastViewportMs = 0.0, clearMs = 0.0, fadeDoneMs = 0.0;
+			double lastCommitMs = 0.0, maxFrameMs = 0.0, placeholderMaxPct = 0.0, placeholderMs = 0.0;
+			double placeholderSinceMs = 0.0;
+			double postStopStartMs = 0.0, postStopEndMs = 0.0;
+			size_t normalizeCount = 0;
+			double normalizeMsTotal = 0.0;
+			size_t prebuildHits = 0, prebuildEvictRebuilds = 0, prebuildNodes = 0, postStopYields = 0;
+			double distancePx = 0.0, exactDistancePx = 0.0, dx = 0.0, dy = 0.0, exactDx = 0.0, exactDy = 0.0;
+			double previousExactDx = 0.0, previousExactDy = 0.0;
+			bool receivedMotion = false;
+			CanvasPanDiagnosticSamples intervals, work;
+		};
+		std::unique_ptr<PanGestureTrace> panGesture;
+		struct PanFrameTrace
+		{
+			CompositionRestoreTileStats tileStats;
+			size_t prebuildNodes = 0, historyRedrawTiles = 0;
+			double historyRedrawMs = 0.0;
+			UINT outWidth = 0, outHeight = 0;
+			std::optional<InkViewport> previousViewport;
+			InkViewport nextViewport = {};
+			double shiftMs = 0.0, clearMs = 0.0, refreshHz = 0.0, normalizeMs = 0.0;
+			unsigned normalizeAxes = 0;
+			uint64_t placeholderArea = 0;
+			double submitIntervalMs = -1.0;
+			bool motion = false, undo = false, redo = false, reverse = false;
+		} panFrame;
+		bool panDiagnostics = false, tracePanRender = false;
+		double panDisplayedPlaceholderPct = 0.0;
+		const auto beginPanRenderTrace = [&]()
+		{
+			if (tracePanRender) return;
+			tracePanRender = true;
+			D3D11_TEXTURE2D_DESC output = {};
+			if (renderer_.backBufferTexture) renderer_.backBufferTexture->GetDesc(&output);
+			panFrame.outWidth = output.Width;
+			panFrame.outHeight = output.Height;
+			panFrame.refreshHz = presentation_.DiagnosticDisplayRefreshHz(GetQpcTimeMilliseconds());
+			++panDiagnosticFrame;
+			panGpu.Begin(renderer_.device.Get(), renderer_.context.Get(), panDiagnosticFrame, frameCost.ShareDisjoint());
+		};
+		const auto finishPostStopCache = [&](bool yielded)
+		{
+			if (panCachePhase != PanCachePhase::AtRest) return;
+			if (panDiagnostics && panGesture && panGesture->postStopStartMs > 0.0)
+			{
+				panGesture->postStopEndMs = GetQpcTimeMilliseconds();
+				panGesture->postStopYields += yielded;
+			}
+			panCachePhase = PanCachePhase::Idle;
+			postStopTiles.clear();
+		};
+		const auto endPageOverviewDisplay = [&]()
+		{
+			if (pageLoadTrace.awaitingComplete) emitPageLoadTrace("interrupted");
+			pageOverviewDisplay = {};
+			panOverviewDisplay = {};
+			gesturePanRestore = false;
+			finishPostStopCache(false);
+			panCachePhase = PanCachePhase::Idle;
+			displayedOverviewStamp = 0;
+			idleOverviewAttempt.reset();
+		};
+		const auto emitPanSummary = [&](const char* reason, double nowMs)
+		{
+			if (!panGesture) return;
+			PanGestureTrace& t = *panGesture;
+			if (t.receivedMotion)
+			{
+				t.intervals.Sort();
+				t.work.Sort();
+				const double duration = (std::max)(0.0, (t.motionEndMs > 0.0 ? t.motionEndMs : nowMs) - t.startMs);
+				const double settleClear = t.clearMs > 0.0 ? t.clearMs - t.lastViewportMs : -1.0;
+				const double settleFade = t.fadeDoneMs > 0.0 ? t.fadeDoneMs - t.lastViewportMs : -1.0;
+				LogCanvasPan("pan-summary source=%s reason=%s page=%zu duration-ms=%.3f frames=%zu motion-frames=%zu interval-samples=%zu "
+					"interval-p50-ms=%.3f interval-p90-ms=%.3f interval-p99-ms=%.3f over-1.5-refresh-frames=%zu "
+					"work-samples=%zu work-p50-ms=%.3f work-p95-ms=%.3f interval-dropped=%zu work-dropped=%zu max-frame-ms=%.3f "
+					"placeholder-max-pct=%.3f placeholder-time-ms=%.3f settle-to-clear-ms=%.3f settle-to-fade-done-ms=%.3f "
+					"distance-px=%.3f exact-distance-px=%.3f viewport-delta-px=(%.3f,%.3f) exact-delta-px=(%.3f,%.3f) "
+					"undo-frames=%zu redo-frames=%zu reverse-frames=%zu missing-frames=%zu "
+					"prebuild-hits=%zu prebuild-evict-rebuilds=%zu prebuild-nodes=%zu post-stop-cache-ms=%.3f post-stop-yields=%zu normalize-count=%zu normalize-ms-total=%.3f",
+					t.source, reason, t.page, duration, t.frames, t.motionFrames, t.intervals.Count(),
+					t.intervals.SortedPercentile(50), t.intervals.SortedPercentile(90), t.intervals.SortedPercentile(99),
+					t.slowFrames, t.work.Count(), t.work.SortedPercentile(50), t.work.SortedPercentile(95),
+					t.intervals.Dropped(), t.work.Dropped(), t.maxFrameMs, t.placeholderMaxPct,
+					t.placeholderMs + (t.placeholderSinceMs > 0.0 ? nowMs - t.placeholderSinceMs : 0.0),
+					settleClear, settleFade, t.distancePx, t.exactDistancePx, t.dx, t.dy, t.exactDx, t.exactDy,
+					t.undoFrames, t.redoFrames, t.reverseFrames, t.missingFrames,
+					t.prebuildHits, t.prebuildEvictRebuilds, t.prebuildNodes,
+					t.postStopStartMs > 0.0 ? (t.postStopEndMs > 0.0 ? t.postStopEndMs : nowMs) - t.postStopStartMs : -1.0,
+					t.postStopYields, t.normalizeCount, t.normalizeMsTotal);
+			}
+			panGesture.reset();
+		};
+		const auto startPanGesture = [&](const char* source, double startMs)
+		{
+			if (panGesture)
+			{
+				if (panGesture->postStopStartMs > 0.0 && panGesture->postStopEndMs == 0.0) ++panGesture->postStopYields;
+				emitPanSummary("superseded", GetQpcTimeMilliseconds());
+			}
+			panGesture.reset(new (std::nothrow) PanGestureTrace);
+			if (panGesture)
+			{
+				panGesture->source = source;
+				panGesture->page = currentPageIndex_;
+				panGesture->startMs = startMs;
+				panGesture->placeholderMaxPct = panDisplayedPlaceholderPct;
+				if (panDisplayedPlaceholderPct > 0.0) panGesture->placeholderSinceMs = startMs;
+				panFrame.undo = panFrame.redo = panFrame.reverse = false;
+				panFrame.motion = true;
+			}
+		};
+		const auto recordPanViewport = [&](const InkViewport& before, const InkViewport& after,
+			double exactDx, double exactDy)
+		{
+			const double dx = static_cast<double>(after.x) - before.x, dy = static_cast<double>(after.y) - before.y;
+			if (dx != 0.0 || dy != 0.0)
+			{
+				if (!panFrame.previousViewport) panFrame.previousViewport = before;
+				panFrame.nextViewport = after;
+				if (panGesture)
+				{
+					panGesture->lastViewportMs = GetQpcTimeMilliseconds();
+					panGesture->clearMs = panGesture->fadeDoneMs = 0.0;
+				}
+			}
+			if (!panGesture) return;
+			PanGestureTrace& t = *panGesture;
+			t.dx += dx;
+			t.receivedMotion = true;
+			t.dy += dy;
+			t.distancePx += std::hypot(dx, dy);
+			t.exactDx += exactDx;
+			t.exactDy += exactDy;
+			t.exactDistancePx += std::hypot(exactDx, exactDy);
+			if (exactDx != 0.0 || exactDy != 0.0)
+			{
+				panFrame.reverse |= t.previousExactDx * exactDx + t.previousExactDy * exactDy < 0.0;
+				t.previousExactDx = exactDx;
+				t.previousExactDy = exactDy;
+			}
+		};
+		const auto recordPanCommit = [&](double commitMs, double placeholderPct)
+		{
+			// 只有真实提交回执推进间隔与占位时长，ULW 延迟完成沿用入队像素的占比。
+			panFrame.submitIntervalMs = previousPanCommitMs > 0.0 ? commitMs - previousPanCommitMs : -1.0;
+			previousPanCommitMs = commitMs;
+			panDisplayedPlaceholderPct = placeholderPct;
+			if (!panGesture) return;
+			PanGestureTrace& t = *panGesture;
+			t.placeholderMaxPct = (std::max)(t.placeholderMaxPct, placeholderPct);
+			if (t.placeholderSinceMs == 0.0 && placeholderPct > 0.0) t.placeholderSinceMs = commitMs;
+			else if (t.placeholderSinceMs > 0.0 && placeholderPct == 0.0)
+			{
+				t.placeholderMs += commitMs - t.placeholderSinceMs;
+				t.placeholderSinceMs = 0.0;
+			}
+			if (!panFrame.motion || t.motionEndMs > 0.0) return;
+			if (panFrame.refreshHz == 0.0) panFrame.refreshHz = presentation_.DiagnosticDisplayRefreshHz(commitMs);
+			if (t.lastCommitMs > 0.0 && commitMs > t.lastCommitMs)
+			{
+				const double interval = commitMs - t.lastCommitMs;
+				t.intervals.Add(interval);
+				if (panFrame.refreshHz > 0.0 && interval > 1500.0 / panFrame.refreshHz) ++t.slowFrames;
+			}
+			t.lastCommitMs = commitMs;
+		};
+		const auto notePanClear = [&]()
+		{
+			if (!panDiagnostics || !panGesture || panGesture->lastViewportMs <= 0.0 ||
+				viewportRefreshPending || !viewportVisibleClear || !tileReadiness.missing.empty()) return;
+			if (panGesture->clearMs == 0.0) panGesture->clearMs = GetQpcTimeMilliseconds();
+			if (panGesture->fadeDoneMs == 0.0 && panOverviewDisplay.fading.empty())
+				panGesture->fadeDoneMs = GetQpcTimeMilliseconds();
+		};
+		const auto finishPanGestureFrame = [&](double nowMs, double elapsedMs, const char* interruption = nullptr)
+		{
+			if (!panDiagnostics || !panGesture) return;
+			notePanClear();
+			PanGestureTrace& t = *panGesture;
+			++t.frames;
+			t.prebuildHits += panFrame.tileStats.prebuildHits;
+			t.prebuildEvictRebuilds += panFrame.tileStats.prebuildEvictRebuilds;
+			t.prebuildNodes += panFrame.prebuildNodes;
+			t.motionFrames += panFrame.motion;
+			t.undoFrames += panFrame.undo;
+			t.redoFrames += panFrame.redo;
+			t.reverseFrames += panFrame.reverse;
+			t.missingFrames += !tileReadiness.missing.empty();
+			t.work.Add(PanFrameWorkMilliseconds(elapsedMs, lastPresentDurationMs_, frameLatencyWaitMs_));
+			t.maxFrameMs = (std::max)(t.maxFrameMs, elapsedMs);
+			const bool moving = canvasPan.DiagnosticMotionActive();
+			if (!moving && t.motionEndMs == 0.0) t.motionEndMs = nowMs;
+			if (interruption) emitPanSummary(interruption, nowMs);
+			else if (t.motionEndMs > 0.0 && panCachePhase == PanCachePhase::Idle && !graphicsRecoveryPending_ && !viewportRefreshPending && viewportVisibleClear &&
+				tileReadiness.missing.empty() && panOverviewDisplay.fading.empty())
+				emitPanSummary("complete", nowMs);
+		};
 		// 有效状态：只在激光生命周期为 Inactive 时才同步开关，
 		// 避免开关在绘制中/Hold/Fade 期间立即生效打断当前笔画或粒子动画。
 		uint32_t effectiveLaserParticleEffects =
@@ -21349,7 +23208,6 @@ namespace Inkeys::Drawing::Draw3
 		std::uint64_t finalDirtyFrames = 0;
 		std::uint64_t finalDirtyRegions = 0;
 		double finalDirtyPercent = 0.0;
-		FrameCostProbe frameCost;
 		bool canvasDebugGpuUnavailable = false;
 		struct CanvasDebugThresholdCache
 		{
@@ -22064,7 +23922,7 @@ namespace Inkeys::Drawing::Draw3
 						const WindowSize prioritySize = window_.Size();
 						const LONG x = static_cast<LONG>(down.position.x), y = static_cast<LONG>(down.position.y);
 						std::vector<SignedTileCoordinate> nearTiles;
-						appendTilesForScreenRect(priorityCanvas->Viewport(),
+						AppendTilesForScreenRect(priorityCanvas->Viewport(),
 							{ x - static_cast<LONG>(kCompositionTileSize / 2), y - static_cast<LONG>(kCompositionTileSize / 2),
 								x + static_cast<LONG>(kCompositionTileSize / 2), y + static_cast<LONG>(kCompositionTileSize / 2) },
 							prioritySize.width, prioritySize.height, nearTiles);
@@ -22080,6 +23938,7 @@ namespace Inkeys::Drawing::Draw3
 					deviceType == InputDeviceType::MouseRight)
 				{
 					stopCanvasNavigation("drawing-contact");
+					renderer_.NormalizeL2();
 				}
 				else if (deviceType == InputDeviceType::Touch)
 				{
@@ -22303,8 +24162,15 @@ namespace Inkeys::Drawing::Draw3
 					if (metricsState_) metricsState_->Invalidate(registeredMetricKey, ContentMetricInvalidationReason::InitRejected);
 					return false;
 				}
+				const auto stopDrawingTouch = [&]
+				{
+					if (deviceType != InputDeviceType::Touch) return;
+					if (canvasPan.Active() || canvasPan.DiagnosticMotionActive()) stopCanvasNavigation("drawing-contact");
+					renderer_.NormalizeL2();
+				};
 				if (reconnectRuntime)
 				{
+					stopDrawingTouch();
 					const float reconnectPreviousRawSpeed = reconnectRuntime->filteredInputSpeed;
 					const uint32_t reconnectPreviousTabletContextId =
 						reconnectRuntime->handle.record->TabletContextId();
@@ -22536,6 +24402,7 @@ namespace Inkeys::Drawing::Draw3
 					input_.DiscardUntilTerminal(handle);
 					return false;
 				}
+				stopDrawingTouch();
 				RuntimeStroke* runtime = acquireStroke();
 				if (!runtime)
 				{
@@ -23508,7 +25375,7 @@ namespace Inkeys::Drawing::Draw3
 
 		// 把“当前显示的白板页”的视口发布给 Freeze（归属 Freeze 时它自己画点阵/网格并随相位重画）。
 		// 只在绘制线程调用，按 (active, moving, page, generation, x, y) 去重；覆盖平移帧、翻页、冷页重载后的
-		// 视角恢复、TranslateViewport 与进入/离开白板。冷页加载期间 currentPageIndex_ 未切换，发布的仍是正显示的旧页。
+		// 视角恢复与进入/离开白板。冷页加载期间 currentPageIndex_ 未切换，发布的仍是正显示的旧页。
 		// 回调只做无锁写入与原子唤醒，不等待 UI3；Draw3 归属时不装配也不发布。
 		WhiteboardViewportSample publishedWhiteboardViewport;
 		auto publishWhiteboardViewport = [&]()
@@ -23539,7 +25406,7 @@ namespace Inkeys::Drawing::Draw3
 			}
 		};
 
-		auto updateCanvasNavigation = [&](int64_t nowQpc)
+		auto updateCanvasNavigation = [&](int64_t nowQpc, const auto& commitViewport)
 		{
 			// 命令可能在本帧早些时候切换了工作区或选择模式：先发布移动模式并处理“刚离开”。
 			refreshCanvasPanMode();
@@ -23562,6 +25429,35 @@ namespace Inkeys::Drawing::Draw3
 				penInRange && !suppressPenUntilRelease,
 				{ static_cast<float>(panSize.width), static_cast<float>(panSize.height) });
 			if (frame.diagnosticSampleQpc > 0) panDiagnosticSampleQpc = frame.diagnosticSampleQpc;
+			if (panDiagnostics)
+			{
+				const bool native = frame.diagnosticNativeSample && frame.diagnosticStart.qpc == 0;
+				const int64_t startQpc = native ? frame.diagnosticNativeStartQpc : frame.diagnosticStart.qpc;
+				const uint64_t sourceKey = frame.dynamics.sourceKey ? frame.dynamics.sourceKey : frame.dynamics.releaseSourceKey;
+				const bool inMotion = frame.dynamics.heldContacts || frame.dynamics.phase == CanvasPanPhase::Coasting ||
+					frame.dynamics.released || frame.contentDeltaPixels.x != 0.0f || frame.contentDeltaPixels.y != 0.0f || native;
+				if (startQpc > 0 || (inMotion && !panGesture))
+				{
+					const char* source = native ? "touchpad-system" : nullptr;
+					if (!native)
+					{
+						const auto device = static_cast<CanvasPanDeviceClass>(
+							(frame.diagnosticStart.qpc > 0 ? frame.diagnosticStart.sourceKey : sourceKey) >> 32);
+						switch (device)
+						{
+						case CanvasPanDeviceClass::Mouse: source = "mouse"; break;
+						case CanvasPanDeviceClass::Touch: source = "touch"; break;
+						case CanvasPanDeviceClass::Pen:
+						case CanvasPanDeviceClass::PenTail: source = "pen"; break;
+						default: break;
+						}
+					}
+					if (source)
+						startPanGesture(source, static_cast<double>(startQpc > 0 ? startQpc : nowQpc) *
+							1000.0 / static_cast<double>(qpcFrequency));
+				}
+				panFrame.motion |= inMotion && panGesture && panGesture->motionEndMs == 0.0;
+			}
 			if (frame.penTerminalQpc > 0)
 				suppressedPenTerminalQpc = (std::max)(suppressedPenTerminalQpc, frame.penTerminalQpc);
 			if (frame.touchPanEndQpc > 0)
@@ -23638,12 +25534,20 @@ namespace Inkeys::Drawing::Draw3
 				{
 					if (endCanvasFocus && (shapeUi.focus.Active() || shapeUi.editor.object))
 					{
-						// 平移前先失焦落定，可信快照随即包含该图形，平移回退画面不缺内容。
+						// 先将焦点图形落定，再平移 L2 并按新视口重排缺块。
 						RECT focusDirty = {}; endCanvasFocus(CanvasFocusEndReason::ViewportChange,focusDirty);
 						window_.RequestFullPresent();
 					}
+					const InkViewport panBefore = panDiagnostics ? canvas->Viewport() : InkViewport{};
+					const CanvasViewportState exactBefore = panDiagnostics ? canvasPan.ExactViewportFor(*canvas) : CanvasViewportState{};
 					const CanvasPanViewportApply applied =
-						canvasPan.ApplyToCanvas(*canvas, frame.contentDeltaPixels);
+						canvasPan.ApplyToCanvas(*canvas, frame.contentDeltaPixels, commitViewport);
+					if (panDiagnostics)
+					{
+						const CanvasViewportState exactAfter = canvasPan.ExactViewportFor(*canvas);
+						recordPanViewport(panBefore, canvas->Viewport(), static_cast<double>(exactAfter.x) - exactBefore.x,
+							static_cast<double>(exactAfter.y) - exactBefore.y);
+					}
 					if (applied.xClamped || applied.yClamped)
 						LogCanvasPan("viewport-clamp x=%u y=%u requested=(%.3f,%.3f) applied-viewport=(%.3f,%.3f)",
 							applied.xClamped ? 1u : 0u, applied.yClamped ? 1u : 0u,
@@ -23651,14 +25555,17 @@ namespace Inkeys::Drawing::Draw3
 							applied.viewportDelta.x, applied.viewportDelta.y);
 					if (applied.viewportChanged)
 					{
-						if (metricsState_) metricsState_->InvalidateRaster();
 						// 白板视角只在会话内记忆：不推进页 revision、不触发保存，
 						// 因此不同于 PPT 视口修改，这里不调用 markPresentationMutation。
 						rememberWhiteboardViewport();
-						viewportRefreshPending = true;
 						historyGpuCache.DiscardHotPreimages();
 					}
 				}
+			}
+			if (frame.nativePredictionExpired)
+			{
+				viewportTilePlan.DiscardOffscreen(viewportTilePlanIndex);
+				leadingCacheTiles.clear();
 			}
 		};
 
@@ -23748,7 +25655,10 @@ namespace Inkeys::Drawing::Draw3
 			if (!report.failed)
 			{
 				if (presentation_.CommittedPresentCount() != committedBefore)
+				{
+					if (panDiagnostics) recordPanCommit(presentation_.LastCommittedPresentMs(), report.committedPlaceholderPct);
 					Inkeys::Fatal::RecordSuccess(Inkeys::Fatal::FailureSlot::Draw3Present);
+				}
 				return true;
 			}
 			Inkeys::Fatal::RecordFailure(Inkeys::Fatal::FailureSlot::Draw3Present);
@@ -23766,7 +25676,10 @@ namespace Inkeys::Drawing::Draw3
 			if (!report.failed)
 			{
 				if (presentation_.CommittedPresentCount() != committedBefore)
+				{
+					if (panDiagnostics) recordPanCommit(presentation_.LastCommittedPresentMs(), report.committedPlaceholderPct);
 					Inkeys::Fatal::RecordSuccess(Inkeys::Fatal::FailureSlot::Draw3Present);
+				}
 				return;
 			}
 			Inkeys::Fatal::RecordFailure(Inkeys::Fatal::FailureSlot::Draw3Present);
@@ -24325,16 +26238,6 @@ namespace Inkeys::Drawing::Draw3
 #endif
 		};
 
-		auto currentRasterKey = [&]() noexcept
-		{
-			return InkHistoryRasterKey{
-				kDefaultDeviceKey,
-				1.0f,
-				static_cast<uint32_t>(DXGI_FORMAT_B8G8R8A8_UNORM),
-				rasterPipelineGeneration
-			};
-		};
-
 		auto restorePageContent = [&](size_t pageIndex, int width, int height,
 			bool clearTargetTiles)
 		{
@@ -24378,7 +26281,7 @@ namespace Inkeys::Drawing::Draw3
 			}
 			// 整页同步恢复成功：可见区全部按当前历史写完（C2a S5）。失败时调用方会请求视口刷新，届时重置就绪表。
 			if (pageIndex == currentPageIndex_ && result.path != CompositionRestorePath::Failed)
-				tileReadiness.MarkAllReady();
+				tileReadiness.MarkAllReady(currentRasterKey());
 			if (metricsState_ && metricsState_->wholeL2Clear && pageIndex == currentPageIndex_)
 			{
 				metricsState_->CompleteFullReplay(metricsSignature(width, height), result.path != CompositionRestorePath::Failed);
@@ -24530,13 +26433,13 @@ namespace Inkeys::Drawing::Draw3
 			}
 		};
 
-		// 按当前页与视口重排恢复计划，就绪表重置为可见内容瓦片（视口刷新与渐进翻页共用）。
-		const auto planVisibleRecovery = [&](int width, int height)
+		// 渐进翻页从零开始；平移后的可见计划只取新就绪表的缺块，屏外预取仍按原优先级。
+		const auto planVisibleRecovery = [&](int width, int height, bool resetReadiness)
 		{
+			viewportPlanRasterKey = currentRasterKey();
 			viewportTilePlan = {};
 			viewportTilePlanIndex = 0;
 			priorityRecoveryTiles.clear();
-			std::vector<SignedTileCoordinate> visibleTiles;
 			if (document_ && currentPageIndex_ < pageRuntimeStates.size())
 			{
 				const InkPage* page = document_->PageAt(currentPageIndex_);
@@ -24554,9 +26457,17 @@ namespace Inkeys::Drawing::Draw3
 							panVelocityPixels, kCompositionTileSize);
 					if (coverage)
 					{
-						const std::vector<CanvasTileCoordinate> contentTiles =
+						std::vector<CanvasTileCoordinate> contentTiles =
 							CollectCanvasContentTiles(
 								pageRuntimeStates[currentPageIndex_].history, *coverage);
+						if (!resetReadiness)
+						{
+							const RECT view = L2WorldViewport(canvas->Viewport(), width, height);
+							std::erase_if(contentTiles, [&](CanvasTileCoordinate tile)
+								{ return !IsEmptyRect(VisibleL2Tile({ tile.x, tile.y }, view)); });
+							for (const auto& entry : tileReadiness.missing)
+								contentTiles.push_back({ entry.tile.x, entry.tile.y });
+						}
 						viewportTilePlan = PlanCanvasRenderTiles(contentTiles,
 							viewport, static_cast<float>(width),
 							static_cast<float>(height), panVelocityPixels,
@@ -24564,22 +26475,68 @@ namespace Inkeys::Drawing::Draw3
 					}
 				}
 			}
-			for (const CanvasPlannedTile& planned : viewportTilePlan.tiles)
-				if (planned.priority == CanvasTilePriority::Visible)
-					visibleTiles.push_back({ planned.tile.x, planned.tile.y });
-			tileReadiness.Reset(std::move(visibleTiles));
+			leadingCacheTiles.clear();
+			for (const auto& planned : viewportTilePlan.tiles)
+				if (planned.priority == CanvasTilePriority::LeadingEdge)
+					leadingCacheTiles.push_back({ planned.tile.x, planned.tile.y });
+			if (resetReadiness)
+			{
+				std::vector<SignedTileCoordinate> visibleTiles;
+				for (const CanvasPlannedTile& planned : viewportTilePlan.tiles)
+					if (planned.priority == CanvasTilePriority::Visible)
+						visibleTiles.push_back({ planned.tile.x, planned.tile.y });
+				tileReadiness.Reset(viewportPlanRasterKey, std::move(visibleTiles));
+			}
 			viewportRecoveryPending = !viewportTilePlan.tiles.empty();
 			viewportVisibleClear = tileReadiness.missing.empty();
 		};
+		// 暂存失败时 L2 已整清；立即换代，使同帧的写前补齐和呈现看到同一份缺失域。
+		bool l2NormalizeNeedsFullPresent = false;
+		renderer_.onL2Normalized = [&](bool preserved, unsigned axes, double ms)
+		{
+			if (panDiagnostics)
+			{
+				panFrame.normalizeAxes += axes;
+				panFrame.normalizeMs += ms;
+				if (panGesture)
+				{
+					++panGesture->normalizeCount;
+					panGesture->normalizeMsTotal += ms;
+				}
+			}
+			if (preserved) return;
+			const InkPage* page = document_ ? document_->PageAt(currentPageIndex_) : nullptr;
+			const auto size = window_.Size();
+			MarkL2NormalizeFallbackMissing(tileReadiness, currentRasterKey(), page ? page->FindCanvas(kDefaultDeviceKey) : nullptr,
+				size.width, size.height);
+			pageOverviewDisplay.fading.clear();
+			panOverviewDisplay.fading.clear();
+			planVisibleRecovery(size.width, size.height, false);
+			l2NormalizeNeedsFullPresent = true;
+		};
+		struct L2NormalizeObserverScope
+		{
+			InkRenderer& renderer;
+			~L2NormalizeObserverScope()
+			{
+				renderer.onL2Normalized = {};
+				renderer.measureL2Normalize = false;
+			}
+		} l2NormalizeObserverScope{ renderer_ };
 		// 渐进页面恢复（C2a S6）：取代翻页、载入与文档槽切换后的整页同步恢复。L2 已清空；
 		// 构建概览作为缺失块的半透明占位，首帧前限时同步补一部分（这些块直接清晰显示），
 		// 其余由帧初的预算恢复逐块完成并淡入。概览失败或不可用时不显示占位，照常逐块出现。
 		const auto startProgressivePageRestore = [&](int width, int height)
 		{
+			if (panDiagnostics)
+			{
+				if (panGesture) emitPanSummary("page-change", GetQpcTimeMilliseconds());
+				panDisplayedPlaceholderPct = 0.0;
+			}
 			CompositionRestoreResult result;
 			endPageOverviewDisplay();
 			canvasPan.ForgetExactViewport();
-			planVisibleRecovery(width, height);
+			planVisibleRecovery(width, height, true);
 			// 翻页不预取屏外块（原同步恢复也没有）：预取不受“静止时每帧至少一块”保底，
 			// 留在计划里会让恢复长期挂起、开门与完成判定一直等待。
 			std::erase_if(viewportTilePlan.tiles, [](const CanvasPlannedTile& planned)
@@ -24602,34 +26559,16 @@ namespace Inkeys::Drawing::Draw3
 			const HistoryCanvasIdentity identity{ page->PageGuid(), kDefaultDeviceKey };
 			pageOverviewDisplay.progressive = true;
 			const double overviewStart = GetQpcTimeMilliseconds();
-			PageOverviewRequest overviewRequest;
-			overviewRequest.canvas = identity;
-			overviewRequest.documentCanvas = canvas;
-			overviewRequest.history = &history;
-			overviewRequest.focusX = viewport.x + width * 0.5f;
-			overviewRequest.focusY = viewport.y + height * 0.5f;
-			overviewRequest.screenWidth = width;
-			overviewRequest.screenHeight = height;
-			const PageOverviewView view = historyGpuCache.EnsurePageOverview(overviewRequest);
+			const PageOverviewView view = historyGpuCache.EnsurePageOverview(
+				MakePageOverviewRequest(identity, *canvas, history, width, height));
 			if (pageLoadTrace.active)
 			{
 				pageLoadTrace.overviewMs = GetQpcTimeMilliseconds() - overviewStart;
 				pageLoadTrace.overviewScale = view.available ? view.scale : 0.0f;
 			}
-			if (view.available)
-			{
-				pageOverviewDisplay.active = true;
-				pageOverviewDisplay.srv = view.srv;
-				pageOverviewDisplay.scale = view.scale;
-				pageOverviewDisplay.originX = view.originX;
-				pageOverviewDisplay.originY = view.originY;
-				pageOverviewDisplay.width = view.width;
-				pageOverviewDisplay.height = view.height;
-				pageOverviewDisplay.contentStamp = history.ContentStamp();
-			}
 			// 首帧前限时同步补块（不借用 L0/L1；失败的块留给预算恢复）。
 			const TileEnsureContext context{ &historyGpuCache, identity, currentRasterKey(), canvas, &history,
-				viewport, width, height, true };
+				viewport, width, height, true, tracePanRender ? &panFrame.tileStats : nullptr };
 			// 首帧前补块预算扣掉概览已用的时间，翻页那一帧尽量不超过一个帧间隔。
 			const double overviewSpent = GetQpcTimeMilliseconds() - overviewStart;
 			const double deadline = GetQpcTimeMilliseconds() +
@@ -24663,7 +26602,7 @@ namespace Inkeys::Drawing::Draw3
 			// CPU 文档切换后，所有绑定旧 page/raster identity 的 GPU 状态必须失效。
 			// PPT 同 lane 纯换页（C2a S7）：页运行时原样保留，合成缓存键（画布身份 + 全局唯一 generation）仍有效，
 			// 只保留合成缓存、不递增 pipeline generation；热前像照样丢弃，维护队列（以页索引为键）、
-			// 恢复计划与可信快照照样退休。
+			// 恢复计划与概览显示状态照样退休。
 			historyGpuCache.DiscardHotPreimages();
 			if (!keepCompositionCache)
 			{
@@ -24679,15 +26618,12 @@ namespace Inkeys::Drawing::Draw3
 					presentationSameLaneCacheKeeps << std::endl;
 			}
 			compositionMaintenance.clear();
-			renderer_.InvalidateTrustedL2Snapshot();
-			trustedSnapshotSignatureValid = false;
 			viewportTilePlan = {};
 			viewportTilePlanIndex = 0;
 			viewportRecoveryPending = false;
 			viewportRefreshPending = false;
-			viewportRefreshClearsTransient = false;
 			viewportVisibleClear = true;
-			tileReadiness.MarkAllReady(); // 随后整页同步恢复；失败分支会请求视口刷新（C2a S5）
+			tileReadiness.MarkAllReady(currentRasterKey()); // 随后整页同步恢复；失败分支会请求视口刷新（C2a S5）
 			endPageOverviewDisplay();
 			priorityRecoveryTiles.clear();
 			pendingLaserBakeDirty = {};
@@ -25266,7 +27202,7 @@ namespace Inkeys::Drawing::Draw3
 			// 区间重建（C2a S8）：不再整体丢弃合成缓存。候选的 UpdateItemGeometry 只让受影响项从叶到根换新
 			// generation（进程级全局唯一，候选回滚与下一候选都不会复用），两侧不变的节点直接命中缓存。
 			historyGpuCache.DiscardHotPreimages(); compositionMaintenance.clear();
-			renderer_.ClearShapeRenderCache(); renderer_.InvalidateTrustedL2Snapshot(); trustedSnapshotSignatureValid = false;
+			renderer_.ClearShapeRenderCache();
 			const CompositionRestoreRequest request{identity,key,&candidate,&candidateRuntime.history,tiles,
 				candidateRuntime.history.Items().size(),viewport.x,viewport.y,size.width,size.height,true};
 			const bool attempt = metricsState_ ? metricsState_->BeginRasterAttempt() : false;
@@ -25282,14 +27218,14 @@ namespace Inkeys::Drawing::Draw3
 				const auto recovered = historyGpuCache.RestoreComposition(rollback);
 				if (metricsState_) metricsState_->RasterReturned(retry,recovered.path != CompositionRestorePath::Failed,!IsEmptyRect(recovered.dirty));
 				UnionRectInPlace(frameDirty,recovered.dirty);
-				viewportVisibleClear = false; viewportRefreshPending = true; viewportRefreshClearsTransient = false;
+				viewportVisibleClear = false; viewportRefreshPending = true;
 				return false;
 			}
 			*canvas = std::move(candidate); runtime = std::move(candidateRuntime);
 			renderer_.ClearOperatorLayerContent(renderer_.layerL1); renderer_.ClearOperatorLayerContent(renderer_.layerL0);
 			viewportVisibleClear = CanvasVisibleClarityAfterAuthoritativeWrite(viewportVisibleClear,true);
 			// 整块重放成功：受影响块按覆盖域提交就绪状态（C2a S5，类别 B）。
-			if (!tileReadiness.missing.empty())
+			if (tileReadiness.rasterKey == key && !tileReadiness.missing.empty())
 			{
 				for (SignedTileCoordinate tile : tiles) tileReadiness.MarkReady(tile);
 				viewportVisibleClear = tileReadiness.missing.empty();
@@ -25318,70 +27254,175 @@ namespace Inkeys::Drawing::Draw3
 		};
 		const auto refreshVisibleClearFromReadiness = [&]()
 		{
-			viewportVisibleClear = tileReadiness.missing.empty();
+			viewportVisibleClear = tileReadiness.AllReadyFor(currentRasterKey());
 		};
 		// 整块覆盖或重放成功（冷撤回、Replace、焦点回退重放）：按覆盖域提交就绪状态（C2a S5，类别 B）。
 		// 渐进翻页期间这保证仍缺失的块不含概览构建之后的变化，占位因此不会显示已撤回的内容。
 		const auto markTilesReady = [&](std::span<const SignedTileCoordinate> tiles)
 		{
-			if (tileReadiness.missing.empty()) return;
-			for (SignedTileCoordinate tile : tiles) tileReadiness.MarkReady(tile);
+			if (tileReadiness.rasterKey != currentRasterKey() || tileReadiness.missing.empty()) return;
+			const InkPage* page = panOverviewDisplay.progressive && document_ ? document_->PageAt(currentPageIndex_) : nullptr;
+			const InkCanvas* canvas = page ? page->FindCanvas(kDefaultDeviceKey) : nullptr;
+			const auto* history = currentPageIndex_ < pageRuntimeStates.size()
+				? &pageRuntimeStates[currentPageIndex_].history : nullptr;
+			auto* display = canvas && history ? overviewForTileFade({ page->PageGuid(), kDefaultDeviceKey }, *history) : nullptr;
+			const WindowSize size = window_.Size();
+			for (SignedTileCoordinate tile : tiles)
+			{
+				if (display)
+					display->NoteReady(tile, tileReadiness.InvalidRects(tile, canvas->Viewport(), size.width, size.height),
+						canvas->Viewport(), history->ContentStamp(), GetQpcTimeMilliseconds());
+				tileReadiness.MarkReady(tile);
+			}
 			refreshVisibleClearFromReadiness();
 		};
 		// 写前补齐（生产包装）：当前页上下文 + EnsureTilesReady，结束后按就绪表刷新可见区清晰标志。
 		const auto ensureTilesReady = [&](std::span<const SignedTileCoordinate> tiles, size_t rangeEnd, RECT& dirty) -> bool
 		{
+			const auto key = currentRasterKey();
+			if (tileReadiness.rasterKey != key) return false;
 			if (tileReadiness.missing.empty() || tiles.empty()) return true;
 			if (!document_ || currentPageIndex_ >= pageRuntimeStates.size()) return false;
 			const InkPage* page = document_->PageAt(currentPageIndex_);
 			const InkCanvas* canvas = page ? page->FindCanvas(kDefaultDeviceKey) : nullptr;
 			if (!canvas) return false;
 			const WindowSize size = window_.Size();
-			const TileEnsureContext context{ &historyGpuCache, { page->PageGuid(), kDefaultDeviceKey },
-				currentRasterKey(), canvas, &pageRuntimeStates[currentPageIndex_].history,
-				canvas->Viewport(), size.width, size.height };
+			if (panDiagnostics && (panGesture || canvasPan.Active() || viewportRecoveryPending))
+				beginPanRenderTrace();
+			const bool startedPanRecovery = tracePanRender && panGpu.MarkBegin(PanGpuProbe::Phase::Recovery);
+			const HistoryCanvasIdentity identity{ page->PageGuid(), kDefaultDeviceKey };
+			const auto& history = pageRuntimeStates[currentPageIndex_].history;
+			// 冷翻页的交互补齐沿用立即显示 L2；平移补齐只淡入原缺失的部分。
+			const TileEnsureContext context{ &historyGpuCache, identity, key, canvas, &history,
+				canvas->Viewport(), size.width, size.height, false, tracePanRender ? &panFrame.tileStats : nullptr,
+				panOverviewDisplay.progressive ? overviewForTileFade(identity, history) : nullptr, gesturePanRestore };
 			const bool ready = EnsureTilesReady(tileReadiness, context, tiles, rangeEnd, dirty, &ensureReadySyncTiles);
+			if (startedPanRecovery) panGpu.MarkEnd();
 			refreshVisibleClearFromReadiness();
+			if (tracePanRender) notePanClear();
 			return ready;
 		};
 		const auto ensureReadyForPreimage = [&](std::span<const SignedTileCoordinate> undoTiles,
 			const InkViewport& viewport, size_t rangeEnd, RECT& dirty) -> bool
 		{
-			if (tileReadiness.missing.empty()) return true;
+			// 转回失败会把原先已就绪的块也标为 Missing，必须在检查就绪表之前处理。
+			renderer_.NormalizeL2();
+			if (tileReadiness.AllReadyFor(currentRasterKey())) return true;
 			const WindowSize size = window_.Size();
 			std::vector<SignedTileCoordinate> tiles;
 			AppendPreimageTiles(undoTiles, viewport, size.width, size.height, tiles);
-			return ensureTilesReady(tiles, rangeEnd, dirty);
+			const bool ready = ensureTilesReady(tiles, rangeEnd, dirty);
+			// 落定在补齐失败后仍可混入缺块；下次平移不可继承这些像素。
+			if (!ready) failedSettleGeneration = tileReadiness.generation;
+			return ready;
 		};
-		// 视口刷新的开始部分：整屏清 L2、重排恢复计划、就绪表重置为可见内容瓦片。
-		// 帧循环与 TranslateViewport 共用：后者在命令安全点同步调用，同批后续命令不会按新视口读旧 L2。
-		const auto beginViewportRefresh = [&](bool& forceFullPresent)
+		const auto servicePostStopCache = [&](double budgetMs, bool rasterFailed)
 		{
+			const uint64_t wake = input_.CaptureWakeGeneration();
+			bool newInteraction = false;
+			const auto shouldYield = [&]
+			{
+				DrawingCursorSample pen, mouse;
+				newInteraction = canvasPan.DiagnosticMotionActive() || window_.TouchpadNavigationActive() || !active.empty() ||
+					touchContacts.Count() || canvasPan.HasContacts() || input_.HasQuarantinedContacts() ||
+					(window_.ReadPenCursorSample(pen) && pen.valid && pen.inContact) ||
+					(window_.ReadMouseCursorSample(mouse) && mouse.valid && mouse.inContact);
+				return newInteraction || input_.HasPendingWork() || input_.CaptureWakeGeneration() != wake ||
+					window_.HasPendingCanvasCommand();
+			};
+			const auto yieldToInput = [&]
+			{
+				// 新手势结束旧视口任务；普通唤醒只让出本帧，排空输入后从游标继续。
+				if (newInteraction) finishPostStopCache(true);
+				else if (panDiagnostics && panGesture) ++panGesture->postStopYields;
+			};
+			if (shouldYield()) return yieldToInput();
+			if (graphicsRecoveryPending_ || rasterFailed || viewportRefreshPending || shapeUi.focus.Active() ||
+				!document_ || currentPageIndex_ >= pageRuntimeStates.size()) return finishPostStopCache(false);
+			if (!tileReadiness.AllReadyFor(currentRasterKey()) || budgetMs <= 0.0) return;
+
+			const InkPage* page = document_->PageAt(currentPageIndex_);
+			const InkCanvas* canvas = page ? page->FindCanvas(kDefaultDeviceKey) : nullptr;
+			if (!canvas) return finishPostStopCache(false);
+			const double deadline = GetQpcTimeMilliseconds() + budgetMs;
+			const auto viewport = canvas->Viewport();
+			const auto size = window_.Size();
+			const auto& runtime = pageRuntimeStates[currentPageIndex_];
+			if (postStopTiles.empty() || postStopRasterKey != currentRasterKey())
+			{
+				postStopRasterKey = currentRasterKey();
+				postStopNext = 0;
+				postStopTiles = CollectVisibleCompositionTiles(runtime.history, viewport, size.width, size.height);
+			}
+			CompositionRestoreRequest request{ { page->PageGuid(), kDefaultDeviceKey }, postStopRasterKey,
+				canvas, &runtime.history, {}, settledRangeEnd(runtime), viewport.x, viewport.y, size.width, size.height };
+			request.tileStats = tracePanRender ? &panFrame.tileStats : nullptr;
+			// 以实际耗时限制补建，避免用热命中瓦片的均时高估本帧能建的冷树数量。
+			const auto result = BuildPostStopTiles(postStopTiles, postStopNext,
+				[&] { return GetQpcTimeMilliseconds() < deadline; }, shouldYield,
+				[&](SignedTileCoordinate tile) { historyGpuCache.PrebuildCompositionTile(request, tile, nullptr, leadingCacheTiles); });
+			if (result == PostStopBuildResult::Yielded) yieldToInput();
+			else if (result == PostStopBuildResult::Complete) finishPostStopCache(false);
+		};
+		PanPresentedFrame scrollAnchor;
+		bool panShiftMayScroll = false;
+		const auto beginViewportRefresh = [&](bool& forceFullPresent, ViewportRefreshMode mode,
+			const InkViewport* panViewport = nullptr)
+		{
+			if (tracePanRender) panGpu.MarkBegin(PanGpuProbe::Phase::Refresh);
 			const WindowSize size = window_.Size();
+			InkPage* page = document_ ? document_->PageAt(currentPageIndex_) : nullptr;
+			InkCanvas* canvas = page ? page->FindCanvas(kDefaultDeviceKey) : nullptr;
+			const auto* history = currentPageIndex_ < pageRuntimeStates.size()
+				? &pageRuntimeStates[currentPageIndex_].history : nullptr;
+			if (shapeUi.focus.Active())
+			{
+				RECT focusDirty = {};
+				endCanvasFocus(CanvasFocusEndReason::ViewportRefresh, focusDirty);
+				mode = ViewportRefreshMode::FullClear;
+			}
+			if (viewportRefreshPending || (failedSettleGeneration == tileReadiness.generation && !tileReadiness.missing.empty()))
+				mode = ViewportRefreshMode::FullClear;
+			const InkViewport target = panViewport ? *panViewport : (canvas ? canvas->Viewport() : InkViewport{});
+			const auto update = RefreshViewportL2(renderer_, historyGpuCache, tileReadiness, currentRasterKey(), canvas, history,
+				target, size.width, size.height, mode, tracePanRender ? &panFrame.shiftMs : nullptr,
+				tracePanRender ? &panFrame.clearMs : nullptr);
+			if (update == L2ViewportUpdate::Unchanged)
+			{
+				if (tracePanRender) panGpu.MarkEnd();
+				return false;
+			}
+			failedSettleGeneration.reset();
 			if (metricsState_)
 			{
+				if (panViewport) metricsState_->InvalidateRaster();
 				metricsState_->Mark(RuntimeMetricsFrameReason::Recovery);
 				metricsState_->Mark(RuntimeMetricsFrameReason::PartialReplay);
-				if (viewportRefreshClearsTransient) metricsState_->InvalidateLiveRasters();
 				metricsState_->BeginVisibleReplay(metricsSignature(size.width, size.height));
 			}
-			// 可见区从文档整体重放（含待落定项），焦点层只丢弃，避免与重放结果叠画。
-			if (shapeUi.focus.Active()) { RECT focusDirty = {}; endCanvasFocus(CanvasFocusEndReason::ViewportRefresh,focusDirty); }
-			renderer_.ClearRTV(renderer_.layerL2RTV.Get(), kTransparentLayerClearColor);
-			if (viewportRefreshClearsTransient)
+			if (panViewport)
 			{
-				leftMouseSpeedEraser.CancelVisual();rightMouseSpeedEraser.CancelVisual();
-				penEraserHoverLane.Invalidate();invertedPenEraserHoverLane.Invalidate();
-				renderer_.ClearOperatorLayer(renderer_.layerL1);
-				renderer_.ClearOperatorLayer(renderer_.layerL0);
-				clearLaserTrail(true);
+				finishPostStopCache(true);
+				panCachePhase = PanCachePhase::Moving;
+				gesturePanRestore = true;
+				panOverviewDisplay.progressive = true;
+				// 只继承确实随 L2 搬移的淡入像素，回滑时新露出的像素重新走缺失域。
+				const RECT retained = update == L2ViewportUpdate::Shifted
+					? L2WorldViewport(target, size.width, size.height) : RECT{};
+				pageOverviewDisplay.RetainFades(retained);
+				panOverviewDisplay.RetainFades(retained);
 			}
-			// 平移刷新：C2a 期间缺失块仍用可信快照垫底，概览占位只用于翻页（C2b 再统一）。
-			endPageOverviewDisplay();
-			planVisibleRecovery(size.width, size.height);
-			forceFullPresent = true;
+			else endPageOverviewDisplay();
+			planVisibleRecovery(size.width, size.height, false);
+			panShiftMayScroll = panViewport && update == L2ViewportUpdate::Shifted && presentation_.CanPresentScroll();
+			if (!panShiftMayScroll) forceFullPresent = true;
 			viewportRefreshPending = false;
-			viewportRefreshClearsTransient = false;
+			if (tracePanRender)
+			{
+				panGpu.MarkEnd();
+				notePanClear();
+			}
+			return true;
 		};
 
 		#include "Draw3.ShapeRuntimeActions.inl"
@@ -25410,13 +27451,55 @@ namespace Inkeys::Drawing::Draw3
 			return region;
 		};
 
+		const auto applyMovingPageHistory = [&](InkPage& page, InkCanvas& canvas, CanvasPageRuntimeState& runtime,
+			bool redo, DirtyRegion& frameDirty)
+		{
+			const WindowSize size = window_.Size();
+			const auto before = metricsState_ ? metricsSignature(size.width, size.height) : ContentMetricRasterSignature{};
+			if (metricsState_) metricsState_->BeginLocalWrite(before);
+			const bool attempt = metricsState_ ? metricsState_->BeginRasterAttempt() : false;
+			if (panDiagnostics) beginPanRenderTrace();
+			const double start = tracePanRender ? GetQpcTimeMilliseconds() : 0.0;
+			const bool hadFailedSettle = failedSettleGeneration == tileReadiness.generation;
+			const bool dropUndoFocus = !redo && focusIsUndoTarget();
+			DirtyRegion redrawn;
+			const bool changed = ApplyMovingHistoryOperation(renderer_, historyGpuCache, tileReadiness,
+				{ page.PageGuid(), kDefaultDeviceKey }, currentRasterKey(), canvas, runtime, redo, size.width, size.height,
+				redrawn, allocateRasterStateToken, tracePanRender ? &panFrame.historyRedrawTiles : nullptr);
+			if (tracePanRender) panFrame.historyRedrawMs += GetQpcTimeMilliseconds() - start;
+			frameDirty.Add(redrawn);
+			if (metricsState_) metricsState_->RasterReturned(attempt, changed, !redrawn.Empty());
+			if (hadFailedSettle && !tileReadiness.missing.empty()) failedSettleGeneration = tileReadiness.generation;
+			if (changed)
+			{
+				if (dropUndoFocus)
+				{
+					RECT focusDirty{};
+					dropFocusLayer(focusDirty);
+					frameDirty.Add(focusDirty);
+					ShapePreviewMetrics().focusUndoDrops.fetch_add(1, std::memory_order_relaxed);
+				}
+				renderer_.ClearOperatorLayerContent(renderer_.layerL1);
+				renderer_.ClearOperatorLayerContent(renderer_.layerL0);
+				if (metricsState_)
+				{
+					metricsState_->PruneStored(canvas, runtime);
+					metricsState_->CompleteLocalWrite(before, metricsSignature(size.width, size.height), true);
+					metricsState_->InvalidateLiveRasters();
+					metricsState_->renderAttempt = true;
+				}
+			}
+			else if (!redrawn.Empty()) viewportRecoveryPending = true;
+			refreshVisibleClearFromReadiness();
+			return changed;
+		};
+
 		auto undoCurrentPage = [&](DirtyRegion& frameDirty) -> bool
 		{
 			const auto requestAuthoritativeRecovery = [&]()
 			{
 				viewportVisibleClear = false;
 				viewportRefreshPending = true;
-				viewportRefreshClearsTransient = false;
 			};
 			if (!document_ || currentPageIndex_ >= pageRuntimeStates.size())
 			{
@@ -25436,6 +27519,7 @@ namespace Inkeys::Drawing::Draw3
 				frameDirty.Add(focusDirty);
 			}
 			if (runtime.operationCursor <= runtime.operationFloor) return false;
+			if (canvas && canvasPan.Active()) return applyMovingPageHistory(*page, *canvas, runtime, false, frameDirty);
 			if (runtime.operations[runtime.operationCursor - 1].kind == CanvasOperationKind::Replace)
 			{
 				RECT replacementDirty = {};
@@ -25611,7 +27695,6 @@ namespace Inkeys::Drawing::Draw3
 			{
 				viewportVisibleClear = false;
 				viewportRefreshPending = true;
-				viewportRefreshClearsTransient = false;
 			};
 			if (!document_ || currentPageIndex_ >= pageRuntimeStates.size())
 			{
@@ -25624,6 +27707,7 @@ namespace Inkeys::Drawing::Draw3
 			CanvasPageRuntimeState& runtime = pageRuntimeStates[currentPageIndex_];
 			EnsureOperationJournal(runtime);
 			if (runtime.operationCursor >= runtime.operations.size()) return false;
+			if (canvas && canvasPan.Active()) return applyMovingPageHistory(*page, *canvas, runtime, true, frameDirty);
 			if (runtime.operations[runtime.operationCursor].kind == CanvasOperationKind::Replace)
 			{
 				RECT replacementDirty = {};
@@ -25695,7 +27779,7 @@ namespace Inkeys::Drawing::Draw3
 			const char* basePath = "trusted_l2";
 			const auto metricsBeforeRedo = metricsState_ ? metricsSignature(size.width, size.height) : ContentMetricRasterSignature{};
 			if (metricsState_) metricsState_->BeginLocalWrite(metricsBeforeRedo);
-			if (!tileReadiness.missing.empty())
+			if (!tileReadiness.AllReadyFor(rasterKey))
 			{
 				// 写前补齐（C2a S5）：重做是在上层叠画一项，先把它下方与前像要复制的缺失块
 				// 按“不含被重做项”的切面补成权威 L2（取代原先“可见区未清晰就整项重建隐藏态”的特例）。
@@ -25841,6 +27925,8 @@ namespace Inkeys::Drawing::Draw3
 				return false;
 			if (!ApplyCanvasClearDocument(*document_, currentPageIndex_, pageRuntimeStates[currentPageIndex_],
 				activeWorkspace, allocateRasterStateToken, std::move(continuation))) return false;
+			// CPU 清屏已提交；空页、快照失败等分支保留原手势。
+			stopCanvasNavigation("clear");
 			if (activeWorkspace == Bridge::Workspace::Desktop)
 			{
 				// CPU Clear 已成功。GPU 重建失败也不能撤销已接收的保存，新的代次退休旧恢复点。
@@ -25872,15 +27958,12 @@ namespace Inkeys::Drawing::Draw3
 				rasterPipelineGeneration = 1;
 			else ++rasterPipelineGeneration;
 
-			renderer_.InvalidateTrustedL2Snapshot();
-			trustedSnapshotSignatureValid = false;
 			viewportTilePlan = {};
 			viewportTilePlanIndex = 0;
 			viewportRecoveryPending = false;
 			viewportRefreshPending = false;
-			viewportRefreshClearsTransient = false;
 			viewportVisibleClear = true;
-			tileReadiness.MarkAllReady(); // 随后整页同步恢复；失败分支会请求视口刷新（C2a S5）
+			tileReadiness.MarkAllReady(currentRasterKey()); // 随后整页同步恢复；失败分支会请求视口刷新（C2a S5）
 			endPageOverviewDisplay();
 			priorityRecoveryTiles.clear();
 			pendingLaserBakeDirty = {};
@@ -25915,6 +27998,7 @@ namespace Inkeys::Drawing::Draw3
 				snapshot, allocateRasterStateToken);
 			if (!candidate || !document_->ReplacePage(currentPageIndex_, std::move(candidate->first))) return false;
 			pageRuntimeStates[currentPageIndex_] = std::move(candidate->second);
+			stopCanvasNavigation("undo-clear");
 			// CPU 恢复已提交，即使随后重建栅格失败也要退休桌面登记。
 			if (activeWorkspace == Bridge::Workspace::Desktop) desktopClearRecovery.reset();
 			restoreAfterDocumentSlotSwitch(frameDirty, particleSnapshot,
@@ -25941,6 +28025,7 @@ namespace Inkeys::Drawing::Draw3
 			replacementRuntime.clearRedoAvailable = true; replacementRuntime.clearRedoContinuation = std::move(continuation);
 			if (!document_->ReplacePage(currentPageIndex_,std::move(replacement))) return false;
 			pageRuntimeStates[currentPageIndex_] = std::move(replacementRuntime);
+			stopCanvasNavigation("undo-clear");
 			if (activeWorkspace == Bridge::Workspace::Desktop) desktopClearRecovery.reset();
 			renderer_.ClearShapeRenderCache();
 			restoreAfterDocumentSlotSwitch(frameDirty,particleSnapshot,forceFullPresent,width,height,true);
@@ -25957,7 +28042,7 @@ namespace Inkeys::Drawing::Draw3
 			return ShouldUndoLaser(last->operationSequence, documentSequence);
 		};
 		// 设备性能看板：本帧做过一次性重活（设备恢复、合成变化、Resize、共享层重建、画布命令），不计入统计。
-		// 不能用 forceFullPresent 代替：平移帧每帧都强制全帧，会让漫游维度永远没有数据。
+		// 兼容呈现后端的普通平移也会请求全帧，不能据此判断场景切换。
 		bool performanceHeavyFrame = false;
 		auto processCanvasCommands = [&](DirtyRegion& frameDirty,
 			LaserParticleDirtySnapshot& particleSnapshot,
@@ -25976,6 +28061,8 @@ namespace Inkeys::Drawing::Draw3
 			};
 			const auto restoreSwitchedDocument = [&](bool preserveLaser = false, bool keepCompositionCache = false)
 			{
+				// 异步装入也可能在读盘等待期间接到新手势，替换当前场景时再核对。
+				if (canvasPan.Active()) stopCanvasNavigation("document-switch");
 				RECT dirty = {};
 				restoreAfterDocumentSlotSwitch(dirty, particleSnapshot,
 					forceFullPresent, width, height, preserveLaser, keepCompositionCache);
@@ -26333,12 +28420,12 @@ namespace Inkeys::Drawing::Draw3
 				}
 				const bool undoLaser = command.type == CanvasCommandType::Undo && undoTargetsLaser();
 				if (command.type == CanvasCommandType::Clear || (command.type == CanvasCommandType::Undo && !undoLaser) || command.type == CanvasCommandType::Redo ||
-					ShapeCommandChangesScene(command,activeWorkspace,currentPageIndex_,activePresentationTarget) || command.type == CanvasCommandType::TranslateViewport)
+					ShapeCommandChangesScene(command,activeWorkspace,currentPageIndex_,activePresentationTarget))
 				{
 					const auto focusReason = command.type == CanvasCommandType::Clear ? CanvasFocusEndReason::Clear :
 						command.type == CanvasCommandType::Undo ? CanvasFocusEndReason::Undo :
 						command.type == CanvasCommandType::Redo ? CanvasFocusEndReason::Redo :
-						command.type == CanvasCommandType::TranslateViewport ? CanvasFocusEndReason::ViewportChange : CanvasFocusEndReason::SceneChange;
+						CanvasFocusEndReason::SceneChange;
 					// 编辑中撤销焦点层项本身：只关闭编辑框，L1 交给撤销丢弃，L2 不动；其余一律先失焦落定。
 					RECT focusDirty = {};
 					if (command.type == CanvasCommandType::Undo && focusIsUndoTarget()) closeShapeEditor(focusDirty,std::nullopt,true);
@@ -26532,7 +28619,6 @@ namespace Inkeys::Drawing::Draw3
 					}
 					const Bridge::PresentationTarget& target = requestedTarget;
 					if (target.key.IsZero() || !Bridge::ValidPresentationPage(target)) continue;
-					if (canvasPan.Active()) stopCanvasNavigation("presentation-target");
 					rememberWhiteboardViewport();
 					const bool sameLane = activeWorkspace == Bridge::Workspace::Presentation &&
 						activePresentationTarget && LaneFor(*activePresentationTarget) == LaneFor(target);
@@ -26580,6 +28666,7 @@ namespace Inkeys::Drawing::Draw3
 						retryScenePreparation(std::move(command));
 						continue;
 					}
+					if (canvasPan.Active()) stopCanvasNavigation("presentation-target");
 					if (leavingDesktop && desktopClearRecovery) desktopClearRecovery->loadRequestId.reset();
 					if (leavingWhiteboard)
 					{
@@ -26641,8 +28728,6 @@ namespace Inkeys::Drawing::Draw3
 						sceneApplyRetry.Cancel();
 						continue;
 					}
-					// 工作区切换终止手势与惯性；离开白板前记下当前页视角。
-					stopCanvasNavigation("workspace");
 					rememberWhiteboardViewport();
 					(void)saveActivePresentation();
 					const auto keepStagedScene = pendingWorkspaceReady;
@@ -26671,6 +28756,7 @@ namespace Inkeys::Drawing::Draw3
 						retryScenePreparation(std::move(command));
 						continue;
 					}
+					stopCanvasNavigation("workspace");
 					cancelWhiteboardReads();
 					if (activeWorkspace == Bridge::Workspace::Desktop && desktopClearRecovery)
 						desktopClearRecovery->loadRequestId.reset();
@@ -26729,8 +28815,11 @@ namespace Inkeys::Drawing::Draw3
 						? Shortcuts::ResolveFence(*command.shortcut, shortcutContext) : Shortcuts::Result::Stale;
 					continue;
 				}
-				// 页面、撤回/重做和键盘平移都以命令时刻的固定视口为起点。
-				stopCanvasNavigation("canvas-command");
+				if (panDiagnostics && canvasPan.Active())
+				{
+					panFrame.undo |= command.type == CanvasCommandType::Undo;
+					panFrame.redo |= command.type == CanvasCommandType::Redo;
+				}
 				const bool redoClear = currentPageIndex_ < pageRuntimeStates.size() &&
 					IsRedoClearCommand(command, pageRuntimeStates[currentPageIndex_]);
 				// 重做直接复用唯一Clear事务，包括快照、当前页边界与保存请求。
@@ -26767,12 +28856,14 @@ namespace Inkeys::Drawing::Draw3
 						reportCommand(command.type);
 						continue;
 					}
+					if (currentPageHasContent()) renderer_.NormalizeL2();
 					const LaserDissolveFront clearCrumbleFront = MakeLaserDissolveFront();
 					// 重做清空不播放；先查当前视口，再由准备阶段按需建池。
 					const bool playClearParticles = command.type == CanvasCommandType::Clear &&
 						(effectiveLaserParticleEffects & LaserParticleOptions::ClearDissolve);
 					const double clearStart = playClearParticles ? GetQpcTimeMilliseconds() : 0.0;
 					RECT clearInkBounds = {};
+					std::vector<RECT> clearInvalidRects;
 					bool l2MayBeOutOfSync = false;
 					if (playClearParticles && document_ && currentPageHasContent())
 					{
@@ -26783,6 +28874,7 @@ namespace Inkeys::Drawing::Draw3
 							// 漫游、待恢复的栅格或焦点编辑都可能尚未把历史范围完整写入 L2。
 							l2MayBeOutOfSync = rasterNeedsRecovery || !viewportVisibleClear ||
 								viewportRefreshPending || viewportRecoveryPending || shapeUi.focus.Active();
+							clearInvalidRects = tileReadiness.InvalidScreenRects(canvas->Viewport(), width, height);
 							clearInkBounds = VisibleContentScreenBounds(pageRuntimeStates[currentPageIndex_].history,
 								canvas->Viewport(), width, height, l2MayBeOutOfSync);
 						}
@@ -26792,7 +28884,7 @@ namespace Inkeys::Drawing::Draw3
 					const auto prepared = PrepareCanvasClearParticles(renderer_, pendingLaserParticles.clearDrift,
 						canvasClearCrumbleActive, { clearInkBounds, clearCrumbleFront, configuration_.dpiScale,
 							LaserDissolveWindAngleDegrees(latchedLaserParticleOptions),
-							MixLaserSeed(static_cast<uint32_t>(rasterPipelineGeneration)) });
+							MixLaserSeed(static_cast<uint32_t>(rasterPipelineGeneration)) }, clearInvalidRects);
 					const bool preparedCpuDrift = pendingLaserParticles.clearDrift.size() != prepared.firstParticle;
 					if (prepared.spawn || preparedCpuDrift)
 					{
@@ -26884,8 +28976,6 @@ namespace Inkeys::Drawing::Draw3
 						reportCommand(command.type);
 						continue;
 					}
-					renderer_.InvalidateTrustedL2Snapshot();
-					trustedSnapshotSignatureValid = false;
 					bool changed = undoCurrentPage(frameDirty);
 					bool restoredBoundary = false;
 					if (!changed && document_ && currentPageIndex_ < pageRuntimeStates.size())
@@ -26893,7 +28983,9 @@ namespace Inkeys::Drawing::Draw3
 						InkPage* page = document_->PageAt(currentPageIndex_);
 						CanvasPageRuntimeState& runtime = pageRuntimeStates[currentPageIndex_];
 						const auto visible = runtime.history.LastVisibleItem();
-						const bool atFloor = !visible || visible->index < runtime.undoFloor;
+						// 运动中替换旧根项也可能重画失败；该操作仍在 journal 中，不能误入跨清屏恢复。
+						const bool atFloor = (!visible || visible->index < runtime.undoFloor) &&
+							(!canvasPan.Active() || runtime.operationCursor <= runtime.operationFloor);
 						if (atFloor && runtime.clearUndoHistory)
 						{
 							RECT restoredDirty = {};
@@ -26910,7 +29002,8 @@ namespace Inkeys::Drawing::Draw3
 							{
 								restoredBoundary = restoreSnapshot(*desktopClearRecovery->canvas);
 							}
-							else (void)RequestDesktopClearLoad(*desktopClearRecovery, runtime, observer_);
+							else if (RequestDesktopClearLoad(*desktopClearRecovery, runtime, observer_))
+								stopCanvasNavigation("undo-clear-load");
 						}
 						else if (atFloor && runtime.previousClearUndoAvailable &&
 							(activeWorkspace == Bridge::Workspace::Presentation ||
@@ -26930,6 +29023,7 @@ namespace Inkeys::Drawing::Draw3
 									whiteboardPages[currentPageIndex_].revision, ++nextWhiteboardLoadGeneration,
 									std::exchange(shortcutResult.id, 0), std::nullopt};
 								whiteboardReadFailed = false;
+								stopCanvasNavigation("undo-clear-load");
 								publishWhiteboard();
 								continue;
 							}
@@ -26939,6 +29033,7 @@ namespace Inkeys::Drawing::Draw3
 								auto& state = activePresentationPages[currentPageIndex_];
 								runtime.intervalLoadPending = true;
 								RequestPresentationPreviousInterval(activeDocumentSlot, {page, &runtime, &state, currentPageIndex_});
+								if (runtime.intervalLoadPending) stopCanvasNavigation("undo-clear-load");
 							}
 						}
 					}
@@ -26973,8 +29068,6 @@ namespace Inkeys::Drawing::Draw3
 				}
 				if (command.type == CanvasCommandType::Redo)
 				{
-					renderer_.InvalidateTrustedL2Snapshot();
-					trustedSnapshotSignatureValid = false;
 					const bool redone = redoCurrentPage(frameDirty);
 					if (redone)
 					{
@@ -26991,49 +29084,12 @@ namespace Inkeys::Drawing::Draw3
 					reportCommand(command.type);
 					continue;
 				}
-				if (command.type == CanvasCommandType::TranslateViewport)
-				{
-					// 白板拖动态暂不启用画布平移。
-					if (activeWorkspace == Bridge::Workspace::Whiteboard)
-					{
-						reportCommand(command.type);
-						continue;
-					}
-					InkPage* page = document_->PageAt(currentPageIndex_);
-					InkCanvas* canvas = page
-						? page->FindCanvas(kDefaultDeviceKey) : nullptr;
-					if (!canvas) continue;
-					// 视口始终为整数设备像素（C2a S5）：位移与结果都取整，无位移不推进 revision。
-					CanvasViewportState next{ RoundCanvasViewportCoordinate(canvas->Viewport().x),
-						RoundCanvasViewportCoordinate(canvas->Viewport().y) };
-					(void)ApplyCanvasContentTranslation(next, {
-						RoundCanvasViewportCoordinate(command.deltaX), RoundCanvasViewportCoordinate(command.deltaY) });
-					next.x = RoundCanvasViewportCoordinate(next.x);
-					next.y = RoundCanvasViewportCoordinate(next.y);
-					if (next.x == canvas->Viewport().x && next.y == canvas->Viewport().y) continue;
-					if (!canvas->SetViewport({ next.x, next.y, 1.0f })) continue;
-					canvasPan.ForgetExactViewport();
-					if (metricsState_) metricsState_->InvalidateRaster();
-					markPresentationMutation();
-					// 视口改变后屏幕热像失效；Canvas-local composition cache 继续复用。
-					historyGpuCache.DiscardHotPreimages();
-					viewportRefreshClearsTransient = true;
-					// 命令安全点（C2a S5，联合审查第 10 条）：在消费同批下一条命令之前同步清 L2、
-					// 重置就绪表与恢复计划，后续 Undo/Redo/Clear 不会按新视口读写旧 L2。
-					beginViewportRefresh(forceFullPresent);
-					LogCanvasPan("viewport x=%.3f y=%.3f path=budgeted",
-						next.x, next.y);
-					reportCommand(command.type);
-					continue;
-				}
 				struct PageCommandReadyGuard
 				{
 					const CanvasCommand& command;
 					decltype(acknowledgeUnchangedScene)& acknowledge;
 					~PageCommandReadyGuard() { acknowledge(command); }
 				} pageCommandReady{ command, acknowledgeUnchangedScene };
-				renderer_.InvalidateTrustedL2Snapshot();
-				trustedSnapshotSignatureValid = false;
 				const size_t pageCount = document_->Pages().size();
 				size_t targetPageIndex = currentPageIndex_;
 				const char* action = nullptr;
@@ -27142,6 +29198,7 @@ namespace Inkeys::Drawing::Draw3
 							CompleteFailedWhiteboardPageLoad(window_, observer_, command.type, whiteboardGeneration,
 								currentPageIndex_, document_->Pages().size());
 						}
+						else stopCanvasNavigation("page-load");
 						publishWhiteboard();
 						continue;
 					}
@@ -27150,6 +29207,7 @@ namespace Inkeys::Drawing::Draw3
 				const double evictStartMs = GetQpcTimeMilliseconds();
 				if (activeWorkspace == Bridge::Workspace::Desktop && desktopClearRecovery)
 					desktopClearRecovery->loadRequestId.reset();
+				stopCanvasNavigation("page-change");
 				currentPageIndex_ = targetPageIndex;
 				if (activeWorkspace == Bridge::Workspace::Whiteboard)
 				{
@@ -27167,7 +29225,7 @@ namespace Inkeys::Drawing::Draw3
 				viewportTilePlanIndex = 0;
 				viewportRecoveryPending = false;
 				viewportVisibleClear = true;
-				tileReadiness.MarkAllReady(); // 随后整页同步恢复；失败分支会请求视口刷新（C2a S5）
+				tileReadiness.MarkAllReady(currentRasterKey()); // 随后整页同步恢复；失败分支会请求视口刷新（C2a S5）
 				endPageOverviewDisplay();
 				priorityRecoveryTiles.clear();
 				RECT pageDirty = {};
@@ -27195,7 +29253,6 @@ namespace Inkeys::Drawing::Draw3
 				{
 					viewportVisibleClear = false;
 					viewportRefreshPending = true;
-					viewportRefreshClearsTransient = false;
 				}
 				DiagnosticOutput::Line() << "[Page] key=" << key << " action=" << action <<
 					" current=" << (currentPageIndex_ + 1) << " count=" <<
@@ -27218,6 +29275,23 @@ namespace Inkeys::Drawing::Draw3
 				shapePreviewSlot.coalesced = 0;
 			}
 		};
+		if (panHistoryCommandTest)
+		{
+			panHistoryCommandTest->Exercise(renderer_, window_, input_, canvasPan, document_, currentPageIndex_,
+				pageRuntimeStates, historyGpuCache, tileReadiness, currentRasterKey, ensureTilesReady, shapeUi, bakedLaserStrokes,
+				laserLifecycle, activeWorkspace, allocateRasterStateToken, [&](DirtyRegion& dirty)
+				{
+					LaserParticleDirtySnapshot particles{};
+					bool full = false;
+					const auto size = window_.Size();
+					processCanvasCommands(dirty, particles, full, size.width, size.height, false);
+				}, [&](ContactRecord* record) -> RuntimeStroke*
+				{
+					processCommandAndReconcile(record);
+					return !active.empty() && active.back()->handle.record == record ? active.back() : nullptr;
+				}, [&](RuntimeStroke& stroke) { consumeLatestSnapshot(stroke); });
+			return;
+		}
 		// 预热所有激光着色器路径，消除首笔落下时 Qualcomm/Adreno 等 GPU 驱动的 JIT 编译卡顿。
 		{
 			auto* sample = metricsState_ ? &metricsState_->phase.boundaries.runPrewarm : nullptr;
@@ -27393,11 +29467,6 @@ namespace Inkeys::Drawing::Draw3
 		// 多区域合成出现回归时，可在这里恢复全局外接矩形折叠。
 		constexpr bool kCollapseFrameRegionToBounds = false;
 		constexpr bool kRegionalTailPathEnabled = true;
-		struct FrameOverlayItem
-		{
-			RECT bounds = {};
-			bool redraw = false;
-		};
 		std::vector<FrameOverlayItem> cursorOverlays;
 		cursorOverlays.reserve(kPreheatedStrokeCount + 1);
 		try
@@ -27451,6 +29520,35 @@ namespace Inkeys::Drawing::Draw3
 					configuration_.dpiScale);
 			}
 			const double frameStartMs = GetQpcTimeMilliseconds();
+			tracePanRender = false;
+			const bool panDiagnosticsNow = CanvasPanDiagnosticsEnabled();
+			if (panDiagnosticsNow)
+			{
+				panFrame = {};
+				if (!panDiagnostics) historyGpuCache.SetPrebuildDiagnosticStats(&panFrame.tileStats);
+				panFrame.tileStats.firstBuildKey = historyGpuCache.NextCompositionBuildKey();
+				panFrame.motion = panGesture && panGesture->motionEndMs == 0.0;
+				if (!graphicsRecoveryPending_)
+				{
+					// 失败帧留下的画布计时查询须先闭合，下一帧才能开始新的 disjoint。
+					if (frameCost.open >= 0) frameCost.Abandon(renderer_.context.Get());
+					panGpu.Poll(renderer_.context.Get());
+				}
+			}
+			else if (panDiagnostics)
+			{
+				historyGpuCache.SetPrebuildDiagnosticStats(nullptr);
+				panGpu.Reset();
+				panGesture.reset();
+				panDisplayedPlaceholderPct = 0.0;
+			}
+			if (panDiagnostics != panDiagnosticsNow) renderer_.measureL2Normalize = panDiagnosticsNow;
+			panDiagnostics = panDiagnosticsNow;
+			struct PanGpuFrameExit
+			{
+				PanGpuProbe* probe;
+				~PanGpuFrameExit() { if (probe) probe->Finish(); }
+			} panGpuFrameExit{ panDiagnostics ? &panGpu : nullptr };
 			// 上一轮的设备性能/HUD 测量在本轮开始时结算；提交计数取本轮开始值，本轮的提交与上一轮比较。
 			const std::uint64_t frameCommitsBefore = presentation_.CommittedPresentCount();
 			settlePendingFrame(frameStartMs, frameCommitsBefore);
@@ -27484,8 +29582,21 @@ namespace Inkeys::Drawing::Draw3
 		bool rasterSubmissionFailed = false;
 			bool forceFullPresent = outputTargetChanged || contentRevisionNeedsPresent;
 			RECT viewportRecoveryDirty = {};
+			DirtyRegion recoveredPanRegions;
 			if (graphicsRecoveryPending_)
 			{
+				if (panDiagnostics)
+				{
+					if (panGesture)
+					{
+						const bool lost = !renderer_.device || FAILED(renderer_.device->GetDeviceRemovedReason());
+						emitPanSummary(lost ? "device-loss" : "renderer-reset", frameStartMs);
+					}
+					panGpu.Reset();
+					frameCost.ReleaseQueries();
+					frameCost.device = nullptr;
+					panDisplayedPlaceholderPct = 0.0;
+				}
 				performanceHeavyFrame = true;
 				if (metricsState_)
 				{
@@ -27535,8 +29646,12 @@ namespace Inkeys::Drawing::Draw3
 					window_.RequestExit();
 					break;
 				}
+				if (panDiagnostics)
+				{
+					historyGpuCache.SetPrebuildDiagnosticStats(&panFrame.tileStats);
+					panFrame.tileStats.firstBuildKey = historyGpuCache.NextCompositionBuildKey();
+				}
 
-				trustedSnapshotSignatureValid = false;
 				compositionMaintenance.clear();
 				if (rasterPipelineGeneration == (std::numeric_limits<uint64_t>::max)())
 					rasterPipelineGeneration = 1;
@@ -27546,7 +29661,6 @@ namespace Inkeys::Drawing::Draw3
 				viewportRecoveryPending = false;
 				viewportVisibleClear = false;
 				viewportRefreshPending = true;
-				viewportRefreshClearsTransient = false;
 
 				const WindowSize recoveredSize = window_.Size();
 				const RECT fullCanvas = GetFullCanvasRect(
@@ -27625,6 +29739,12 @@ namespace Inkeys::Drawing::Draw3
 			}
 			if (ProcessPendingResize(false))
 			{
+				if (panDiagnostics)
+				{
+					if (panGesture) emitPanSummary("renderer-reset", GetQpcTimeMilliseconds());
+					panGpu.Reset();
+					panDisplayedPlaceholderPct = 0.0;
+				}
 				performanceHeavyFrame = true;
 				// 窗口尺寸变化后触点坐标系与视口覆盖都已失效：立即终止平移手势与惯性。
 				if (canvasPan.Active()) stopCanvasNavigation("resize");
@@ -27637,7 +29757,6 @@ namespace Inkeys::Drawing::Draw3
 				laserIncrementalEnsureAttempted = false;
 				synchronizeLaserResources();
 				historyGpuCache.DiscardHotPreimages();
-				trustedSnapshotSignatureValid = false;
 				compositionMaintenance.clear();
 				if (rasterPipelineGeneration == (std::numeric_limits<uint64_t>::max)())
 				{
@@ -27657,7 +29776,6 @@ namespace Inkeys::Drawing::Draw3
 				{
 					viewportVisibleClear = false;
 					viewportRefreshPending = true;
-					viewportRefreshClearsTransient = false;
 				}
 				DiagnosticOutput::Line() << "[InkHistory] resize generation=" <<
 					rasterPipelineGeneration << " path=" <<
@@ -27728,7 +29846,10 @@ namespace Inkeys::Drawing::Draw3
 				if (metricsState_) metricsState_->frame.latencyWaitMs += ulwFrame.waitedMs;
 				// 异步读回的上一帧在这里完成提交，提交计数推进即为成功证据。
 				if (!ulwFrame.failed && presentation_.CommittedPresentCount() != ulwCommittedBefore)
+				{
+					if (panDiagnostics) recordPanCommit(presentation_.LastCommittedPresentMs(), ulwFrame.committedPlaceholderPct);
 					Inkeys::Fatal::RecordSuccess(Inkeys::Fatal::FailureSlot::Draw3Present);
+				}
 				if (ulwFrame.failed)
 				{
 					Inkeys::Fatal::RecordFailure(Inkeys::Fatal::FailureSlot::Draw3Present);
@@ -27770,36 +29891,67 @@ namespace Inkeys::Drawing::Draw3
 			if (window_.ConsumeFullPresentRequest()) forceFullPresent = true;
 			LARGE_INTEGER navigationQpc = {};
 			QueryPerformanceCounter(&navigationQpc);
-			updateCanvasNavigation(navigationQpc.QuadPart);
+			panShiftMayScroll = false;
+			const bool panHadFocus = shapeUi.focus.Active() || shapeUi.editor.object;
+			bool navigationRefreshed = false;
+			double panRecoveryMilliseconds = 0.0;
+			if (panCachePhase == PanCachePhase::AtRest &&
+				(canvasPan.DiagnosticMotionActive() || window_.TouchpadNavigationActive())) finishPostStopCache(true);
+			updateCanvasNavigation(navigationQpc.QuadPart, [&](const InkViewport& next)
+			{
+				if (panDiagnostics) beginPanRenderTrace();
+				const double start = tracePanRender ? GetQpcTimeMilliseconds() : 0.0;
+				navigationRefreshed = beginViewportRefresh(forceFullPresent, ViewportRefreshMode::PanShift, &next);
+				if (tracePanRender) panRecoveryMilliseconds += GetQpcTimeMilliseconds() - start;
+				return navigationRefreshed;
+			});
+			if (EnterPanRest(renderer_, canvasPan.DiagnosticMotionActive(), panCachePhase))
+			{
+				postStopTiles.clear();
+				postStopNext = 0;
+				if (panDiagnostics && panGesture) panGesture->postStopStartMs = GetQpcTimeMilliseconds();
+			}
+			const auto activeRasterKey = currentRasterKey();
+			if (tileReadiness.rasterKey != activeRasterKey) viewportRefreshPending = true;
+			if (viewportPlanRasterKey != activeRasterKey)
+			{
+				// Resize 可能已同步重建 L2；丢弃旧键的游标、优先区与屏外计划。
+				viewportTilePlan = {};
+				viewportTilePlanIndex = 0;
+				priorityRecoveryTiles.clear();
+				leadingCacheTiles.clear();
+				viewportPlanRasterKey = activeRasterKey;
+				viewportRecoveryPending = !tileReadiness.missing.empty();
+				viewportVisibleClear = !viewportRefreshPending && !viewportRecoveryPending;
+			}
+			if (navigationRefreshed && panHadFocus) forceFullPresent = true;
 			publishWhiteboardViewport(); // 平移帧最早的发布点，Freeze 相位与本帧视口同帧计算。
 			pumpCanvasDebugProbes();
-			const bool tracePanRender = CanvasPanDiagnosticsEnabled() &&
-				(canvasPan.Active() || viewportRefreshPending || viewportRecoveryPending);
-			if (tracePanRender) ++panDiagnosticFrame;
-			else { previousPanPresentQpc = 0; panDiagnosticSampleQpc = 0; }
+			if (panDiagnostics && (canvasPan.Active() || viewportRefreshPending || viewportRecoveryPending || panGesture))
+				beginPanRenderTrace();
+			else if (!tracePanRender) { previousPanCommitMs = 0.0; panDiagnosticSampleQpc = 0; }
 			size_t panRecoveredTiles = 0, panPendingTiles = 0;
 			const char* panRecoveryYield = "none";
-			double panRecoveryMilliseconds = 0.0;
-			if (viewportRefreshPending || viewportRecoveryPending)
+			CanvasRenderBudget recoveryBudget{};
+			if (navigationRefreshed || viewportRefreshPending || viewportRecoveryPending || panCachePhase == PanCachePhase::AtRest)
+				recoveryBudget = ComputeCanvasRenderBudget({ 1000.0 / configuration_.timingProfile.target_fps,
+					previousCanvasFrameWorkMilliseconds, previousCanvasPresentMilliseconds, viewportTileEwmaMilliseconds });
+			double postStopBudgetMs = recoveryBudget.milliseconds;
+			if (navigationRefreshed || viewportRefreshPending || viewportRecoveryPending)
 			{
 				const double recoveryStartMilliseconds = tracePanRender ? GetQpcTimeMilliseconds() : 0.0;
 				const WindowSize size = window_.Size();
-				if (viewportRefreshPending) beginViewportRefresh(forceFullPresent);
+				if (viewportRefreshPending) beginViewportRefresh(forceFullPresent, ViewportRefreshMode::FullClear);
+				if (tracePanRender) panGpu.MarkBegin(PanGpuProbe::Phase::Recovery);
 
-				const CanvasRenderBudget recoveryBudget = ComputeCanvasRenderBudget({
-					1000.0 / configuration_.timingProfile.target_fps,
-					previousCanvasFrameWorkMilliseconds,
-					previousCanvasPresentMilliseconds,
-					viewportTileEwmaMilliseconds });
 				// 零预算也要推进（C2a S5）：视口静止且可见区仍有缺失块时每帧至少恢复一块；
-				// 拖动或惯性中视口每帧都会刷新，强制补的块下一帧即作废，不强制。
-				const bool staticVisibleMissing = !canvasPan.Active() && !tileReadiness.missing.empty();
-				const size_t recoveryTileLimit = (std::max)(recoveryBudget.maximumTiles,
-					static_cast<size_t>(staticVisibleMissing ? 1 : 0));
-				// 书写或焦点层占用 L0/L1 时，恢复不得走借用它们的直接回放降级路径。
+				// 拖动和惯性期间沿用运动预算，不强制占用本帧。
+				const bool staticVisibleMissing = (panCachePhase == PanCachePhase::AtRest || !canvasPan.Active()) &&
+					!tileReadiness.missing.empty();
+				// 书写或焦点活跃时仍按原预算推迟降级重放。
 				const bool liveLayersBusy = !active.empty() || shapeUi.focus.Active();
 				// 可见区已补完而预算为零：屏外预取可丢弃，直接退休，避免恢复长期挂起（C2a 审查第 6 条）。
-				if (tileReadiness.missing.empty() && priorityRecoveryTiles.empty() && recoveryTileLimit == 0)
+				if (tileReadiness.missing.empty() && priorityRecoveryTiles.empty() && recoveryBudget.maximumTiles == 0)
 					viewportTilePlanIndex = viewportTilePlan.tiles.size();
 				// 已被交互补齐或首帧前同步补好的可见块不占预算：先推进游标，零预算时也不会因此挂起。
 				while (viewportTilePlanIndex < viewportTilePlan.tiles.size())
@@ -27815,17 +29967,21 @@ namespace Inkeys::Drawing::Draw3
 				const double progressiveBudgetMs = progressiveFlip
 					? 0.6 * 1000.0 / configuration_.timingProfile.target_fps : 0.0;
 				const size_t effectiveTileLimit = progressiveFlip
-					? (std::numeric_limits<size_t>::max)() : recoveryTileLimit;
+					? (std::numeric_limits<size_t>::max)() : recoveryBudget.maximumTiles;
+				CompositionPrebuildFrame prebuildFrame;
+				prebuildFrame.protectedTiles = leadingCacheTiles;
 				const double recoveryLoopStart = GetQpcTimeMilliseconds();
 				const uint64_t recoveryWakeGeneration = input_.CaptureWakeGeneration();
 				size_t recoveredTiles = 0;
-				while (viewportRecoveryPending && recoveredTiles < effectiveTileLimit &&
+				while (viewportRecoveryPending &&
 					(!priorityRecoveryTiles.empty() || viewportTilePlanIndex < viewportTilePlan.tiles.size()))
 				{
 					// 保底的第一块不让位于待处理输入，否则持续书写时可见区永远补不齐。
 					const bool guaranteed = staticVisibleMissing && recoveredTiles == 0;
-					if (progressiveFlip && recoveredTiles > 0 &&
-						GetQpcTimeMilliseconds() - recoveryLoopStart >= progressiveBudgetMs)
+					const double recoveryElapsedMs = recoveredTiles > 0 && recoveredTiles < effectiveTileLimit
+						? GetQpcTimeMilliseconds() - recoveryLoopStart : 0.0;
+					if (ShouldStopCanvasTileRecovery(recoveryElapsedMs, recoveryBudget.milliseconds,
+						recoveredTiles, effectiveTileLimit, guaranteed, progressiveFlip, progressiveBudgetMs))
 					{ panRecoveryYield = "budget"; break; }
 					if (!guaranteed && input_.HasPendingWork()) { panRecoveryYield = "pending-work"; break; }
 					if (!guaranteed && input_.CaptureWakeGeneration() != recoveryWakeGeneration)
@@ -27862,34 +30018,33 @@ namespace Inkeys::Drawing::Draw3
 					bool tileCompleted = true;
 					if (planned.priority == CanvasTilePriority::Visible)
 					{
-						const std::array<SignedTileCoordinate, 1> tiles = { tile };
-						const InkViewport viewport = canvas->Viewport();
-						// 先清除再按操作前切面重放：缺失块可能留有补齐失败写入的部分像素；焦点项仍在 L1，不进 L2。
-						CompositionRestoreRequest request = {
-							{ page->PageGuid(), kDefaultDeviceKey }, currentRasterKey(),
-							canvas, &runtime.history, tiles, settledRangeEnd(runtime),
-							viewport.x, viewport.y, size.width, size.height, true };
-						request.allowDirectReplay = !liveLayersBusy;
-						request.preferOrderedReplay = progressiveFlip;
-						const CompositionRestoreResult restored =
-							historyGpuCache.RestoreComposition(request);
-						tileCompleted = restored.path != CompositionRestorePath::Failed;
-						UnionRectInPlace(viewportRecoveryDirty, restored.dirty);
-						if (tileCompleted)
-						{
-							tileReadiness.MarkReady(tile);
-							// 首帧提交之后补好的块从占位淡入；首帧之前补好的直接清晰显示。
-							if (pageOverviewDisplay.active && pageOverviewDisplay.presented)
-								pageOverviewDisplay.fading.push_back({ tile, GetQpcTimeMilliseconds() });
-							if (pageLoadTrace.progressive) ++pageLoadTrace.tilesRestored;
-						}
+						const TileEnsureContext context{ &historyGpuCache, { page->PageGuid(), kDefaultDeviceKey },
+							viewportPlanRasterKey, canvas, &runtime.history, canvas->Viewport(), size.width, size.height,
+							progressiveFlip, tracePanRender ? &panFrame.tileStats : nullptr,
+							overviewForTileFade({ page->PageGuid(), kDefaultDeviceKey }, runtime.history),
+							gesturePanRestore && !progressiveFlip, tileReadiness.generation };
+						tileCompleted = RestoreMissingTile(tileReadiness, context, tile, settledRangeEnd(runtime),
+							viewportRecoveryDirty, !liveLayersBusy, panShiftMayScroll ? &recoveredPanRegions : nullptr);
+						if (tileCompleted && pageLoadTrace.progressive) ++pageLoadTrace.tilesRestored;
 					}
 					else
 					{
-						const auto root = runtime.history.CompositionTree().RootNode();
-						if (root) historyGpuCache.PrimeCompositionNode(
-							{ page->PageGuid(), kDefaultDeviceKey }, currentRasterKey(),
-							*canvas, runtime.history, *root, tile, size.width, size.height);
+						// 可见块已排在最前；停下或落笔后丢弃旧的屏外计划。
+						if (liveLayersBusy || (gesturePanRestore && panCachePhase != PanCachePhase::Moving))
+						{
+							viewportTilePlanIndex = viewportTilePlan.tiles.size();
+							break;
+						}
+						if (prebuildFrame.attempts >= kCompositionPrebuildNodesPerFrame)
+						{ panRecoveryYield = "prebuild-budget"; break; }
+						const auto viewport = canvas->Viewport();
+						CompositionRestoreRequest request{ { page->PageGuid(), kDefaultDeviceKey }, viewportPlanRasterKey,
+							canvas, &runtime.history, {}, settledRangeEnd(runtime), viewport.x, viewport.y, size.width, size.height };
+						request.tileStats = tracePanRender ? &panFrame.tileStats : nullptr;
+						const bool ready = historyGpuCache.PrebuildCompositionTile(request, tile, &prebuildFrame);
+						// 子树可以跨帧续建；槽位不足则跳过，避免堵住后续较小的树。
+						if (!ready && prebuildFrame.attempts >= kCompositionPrebuildNodesPerFrame)
+						{ panRecoveryYield = "prebuild-budget"; break; }
 					}
 					const double tileMilliseconds = (std::max)(0.01,
 						GetQpcTimeMilliseconds() - tileStartMilliseconds);
@@ -27898,7 +30053,7 @@ namespace Inkeys::Drawing::Draw3
 					// 可见 Tile 失败时保留游标，下一帧重试，不能把不完整 L2 标成清晰。
 					if (!tileCompleted)
 					{
-						// 借用 L0/L1 被禁止导致的失败只是推迟到书写结束，不计为本帧光栅失败。
+						// 书写期间未能补齐的瓦片留到下一帧重试。
 						if (!liveLayersBusy) rasterSubmissionFailed = true; // 不完整 L2 不能发布成功 Present 或内容版本。
 						panRecoveryYield = "tile-failed";
 						break;
@@ -27906,11 +30061,19 @@ namespace Inkeys::Drawing::Draw3
 					advance();
 					++recoveredTiles;
 				}
+				// 补建只用实际剩余预算，最后一块超时的部分也要扣除。
+				if (panCachePhase == PanCachePhase::AtRest)
+					postStopBudgetMs -= GetQpcTimeMilliseconds() - recoveryLoopStart;
+				if (tracePanRender)
+				{
+					panFrame.prebuildNodes = prebuildFrame.nodes;
+					panGpu.MarkEnd();
+				}
 				refreshVisibleClearFromReadiness();
 				// 计划已走完而仍有缺失块（例如失败后游标被交互推进）：转入优先队列，避免恢复永远挂起。
 				if (viewportTilePlanIndex >= viewportTilePlan.tiles.size() && priorityRecoveryTiles.empty() &&
 					!tileReadiness.missing.empty())
-					priorityRecoveryTiles = tileReadiness.missing;
+					for (const auto& entry : tileReadiness.missing) priorityRecoveryTiles.push_back(entry.tile);
 				viewportRecoveryPending = !tileReadiness.missing.empty() ||
 					viewportTilePlanIndex < viewportTilePlan.tiles.size();
 				// 渐进翻页：最后一块可见块清晰时记录；淡入结束后结束占位显示（见合成前的淡入推进）。
@@ -27922,8 +30085,10 @@ namespace Inkeys::Drawing::Draw3
 					panRecoveredTiles = recoveredTiles;
 					panPendingTiles = viewportTilePlan.tiles.size() - (std::min)(viewportTilePlanIndex, viewportTilePlan.tiles.size());
 					if (!viewportRecoveryPending) panRecoveryYield = "complete";
-					else if (recoveredTiles >= effectiveTileLimit) panRecoveryYield = "budget";
-					panRecoveryMilliseconds = GetQpcTimeMilliseconds() - recoveryStartMilliseconds;
+					else if (recoveredTiles >= effectiveTileLimit && (recoveredTiles > 0 || !staticVisibleMissing))
+						panRecoveryYield = "budget";
+					panRecoveryMilliseconds += GetQpcTimeMilliseconds() - recoveryStartMilliseconds;
+					notePanClear();
 				}
 				if (metricsState_)
 				{
@@ -28107,7 +30272,9 @@ namespace Inkeys::Drawing::Draw3
 				validateShapeUiContext(calleeDirty);
 				addFrameDirty(calleeDirty);
 			}
-			addFrameDirty(viewportRecoveryDirty);
+			// 滚动帧逐块登记实际补写区域，避免对角线两侧的补块提前折成整屏。
+			if (panShiftMayScroll) frameRegion.Add(recoveredPanRegions);
+			else addFrameDirty(viewportRecoveryDirty);
 			addFrameDirty(pendingLaserBakeDirty);
 			pendingLaserBakeDirty = {};
 			{
@@ -28183,47 +30350,50 @@ namespace Inkeys::Drawing::Draw3
 			}
 			// 命令处理后、idle 判定前同步白板纹理；主题/页/工作区变化必须能唤起整屏重合成。
 			syncWhiteboardPattern(forceFullPresent);
-			publishWhiteboardViewport(); // 翻页/冷页视角恢复/TranslateViewport/工作区切换在命令处理后落到这里。
-			// 概览占位淡入推进（C2a S6）：淡入中的块每帧计入脏区（含结束的那一帧），结束后只用 L2；
-			// 全部清晰且淡入结束时结束渐进显示，并输出翻页分阶段计时。
-			if (pageOverviewDisplay.progressive)
+			publishWhiteboardViewport(); // 翻页/冷页视角恢复/工作区切换在命令处理后落到这里。
+			uint64_t scheduledOverviewStamp = displayedOverviewStamp;
+			markOverviewChanges(frameRegion, scheduledOverviewStamp);
+			if (pageOverviewDisplay.progressive || !panOverviewDisplay.fading.empty())
 			{
 				const double fadeNow = GetQpcTimeMilliseconds();
-				const InkPage* fadePage = document_ ? document_->PageAt(currentPageIndex_) : nullptr;
-				const InkCanvas* fadeCanvas = fadePage ? fadePage->FindCanvas(kDefaultDeviceKey) : nullptr;
-				const WindowSize fadeSize = window_.Size();
-				// 内容变化后（撤回、橡皮、Replace 等）淡入块立即改为只显示 L2，不再采样旧概览（C2a 审查第 4 条）。
-				const uint64_t currentStamp = currentPageIndex_ < pageRuntimeStates.size()
+				const InkPage* page = document_ ? document_->PageAt(currentPageIndex_) : nullptr;
+				const InkCanvas* canvas = page ? page->FindCanvas(kDefaultDeviceKey) : nullptr;
+				const WindowSize size = window_.Size();
+				const auto stamp = currentPageIndex_ < pageRuntimeStates.size()
 					? pageRuntimeStates[currentPageIndex_].history.ContentStamp() : 0;
-				const bool contentChanged = currentStamp != pageOverviewDisplay.contentStamp;
-				pageOverviewDisplay.contentStamp = currentStamp;
-				for (auto fading = pageOverviewDisplay.fading.begin(); fading != pageOverviewDisplay.fading.end();)
+				const bool fresh = canvas && historyGpuCache.FindPageOverview({ page->PageGuid(), kDefaultDeviceKey }, stamp).available;
+				const RECT world = canvas ? L2WorldViewport(canvas->Viewport(), size.width, size.height) : RECT{};
+				const auto advanceFade = [&](PageOverviewDisplay& display)
 				{
-					if (fadeCanvas)
+					std::erase_if(display.fading, [&](const PageOverviewDisplay::FadingTile& tile)
 					{
-						const RECT rect = tileScreenRect(fading->first, fadeCanvas->Viewport(), fadeSize.width, fadeSize.height);
-						if (!IsEmptyRect(rect)) frameRegion.Add(rect);
-					}
-					if (contentChanged || fadeNow - fading->second >= kOverviewFadeMilliseconds)
-						fading = pageOverviewDisplay.fading.erase(fading);
-					else ++fading;
-				}
+						// 结束帧也重合成，使擦空的就绪像素彻底替换占位。
+						for (const RECT& rect : tile.worldRects.Rects())
+							frameRegion.Add(L2ScreenRect(rect, world));
+						return !fresh || tile.contentStamp != stamp || fadeNow - tile.readyAt >= kOverviewFadeMilliseconds;
+					});
+				};
+				advanceFade(pageOverviewDisplay);
+				advanceFade(panOverviewDisplay);
 				if (pageLoadTrace.awaitingComplete)
 					pageLoadTrace.maxFrameMs = (std::max)(pageLoadTrace.maxFrameMs, previousCanvasFrameWorkMilliseconds);
-				if (tileReadiness.missing.empty() && pageOverviewDisplay.fading.empty())
+				if (pageOverviewDisplay.progressive && pageOverviewDisplay.fading.empty() &&
+					(tileReadiness.missing.empty() || gesturePanRestore))
 				{
 					if (pageLoadTrace.awaitingComplete)
 					{
 						pageLoadTrace.fadeDoneMs = fadeNow - pageLoadTrace.startMs;
 						pageLoadTrace.ensureReadySyncTiles = ensureReadySyncTiles - pageLoadTrace.ensureReadySyncTilesAtStart;
-						emitPageLoadTrace("complete");
+						emitPageLoadTrace(tileReadiness.missing.empty() ? "complete" : "interrupted");
 					}
 					pageOverviewDisplay = {};
 				}
 			}
-			const bool navigationActive = canvasPan.Active() ||
+			const bool navigationActive = canvasPan.Active() || panShiftMayScroll ||
 				!debugProbeContacts.empty() ||
-				viewportRefreshPending || viewportRecoveryPending || pageOverviewDisplay.progressive;
+				viewportRefreshPending || viewportRecoveryPending || pageOverviewDisplay.progressive ||
+				!panOverviewDisplay.fading.empty();
+			const bool postStopFrame = panCachePhase == PanCachePhase::AtRest;
 			// Stop/终态可能发生在帧初计时器判定之后，进入等待前同步释放。
 			timerPeriod.SetSelectionMode(SelectionReleasesTimerPeriod(window_.SelectionMode(), canvasPan.Active(), laserVisible()));
 			// 画布调试：板子/标记变化必须在 idle 判定之前并入帧脏区，否则静止画布不会刷新它们。
@@ -28238,12 +30408,29 @@ namespace Inkeys::Drawing::Draw3
 				frameRegion.Add(calleeDirty);
 				dirtyStats.Resync(frameRegion.Bounds());
 			}
-			if (active.empty() && !navigationActive && !forceFullPresent && !drawingCursorRequested &&
-				!speedEraserHoverAnimating &&
-				!laserAnimationActive && !particleAnimationActive && pendingLaserParticles.empty() && frameRegion.Empty() &&
-				!compositionMaintenance.empty())
+			const auto finishPanBeforeIdle = [&]()
+			{
+				if (!tracePanRender) return;
+				panGpu.Finish();
+				if (panGesture)
+				{
+					const double nowMs = GetQpcTimeMilliseconds();
+					finishPanGestureFrame(nowMs, nowMs - frameStartMs);
+				}
+			};
+			const bool idleForCache = active.empty() && !navigationActive && !forceFullPresent && !drawingCursorRequested &&
+				!speedEraserHoverAnimating && !laserAnimationActive && !particleAnimationActive &&
+				pendingLaserParticles.empty() && frameRegion.Empty();
+			// 静止帧也先提交 ULW 的尾帧，再开始后台 GPU 工作。
+			if (idleForCache && postStopFrame && !completeUlwBeforeIdle()) continue;
+			const auto idleCacheWork = idleForCache
+				? ServiceIdleCacheFrame(panCachePhase, !compositionMaintenance.empty(),
+					[&] { servicePostStopCache(postStopBudgetMs, rasterSubmissionFailed); })
+				: IdleCacheWork::None;
+			if (idleCacheWork == IdleCacheWork::Maintenance)
 			{
 				// 后台预建前先让 ULW 最后一帧上屏，不让它排在大量 tile 之后。
+				finishPanBeforeIdle();
 				if (!completeUlwBeforeIdle()) continue;
 				// 每个 tile 之间先检查输入，避免后台预建拉长下一笔 Down 的排队时间。
 				if (tryConsumeOneIngress(record))
@@ -28272,11 +30459,35 @@ namespace Inkeys::Drawing::Draw3
 			}
 
 			// 槽内仍有留到下一帧的预览时不能进入 idle，否则其唤醒已被消费，需等下一次输入才执行。
-			if (active.empty() && !navigationActive && !forceFullPresent && !drawingCursorRequested &&
-				!speedEraserHoverAnimating && !shapePreviewSlot.held && !whiteboardWake.ready.load(std::memory_order_acquire) &&
-				!laserAnimationActive && !particleAnimationActive && pendingLaserParticles.empty() && frameRegion.Empty())
+			const bool canIdle = idleForCache && !shapePreviewSlot.held && !whiteboardWake.ready.load(std::memory_order_acquire);
+			if (canIdle && idleCacheWork != IdleCacheWork::PostStop)
 			{
 				if (!completeUlwBeforeIdle()) continue; // idle/Hold 等待前 ULW 最后一帧必须上屏。
+				if (!shapeUi.focus.Active() && document_ && currentPageIndex_ < pageRuntimeStates.size())
+				{
+					const InkPage* page = document_->PageAt(currentPageIndex_);
+					const InkCanvas* canvas = page ? page->FindCanvas(kDefaultDeviceKey) : nullptr;
+					if (canvas)
+					{
+						const auto& history = pageRuntimeStates[currentPageIndex_].history;
+						const HistoryCanvasIdentity identity{ page->PageGuid(), kDefaultDeviceKey };
+						const auto key = std::pair{ identity, history.ContentStamp() };
+						if (idleOverviewAttempt != key && !historyGpuCache.FindPageOverview(identity, key.second).built)
+						{
+							// 现有概览整页构建无法分帧；输入优先，每份内容只在空闲时尝试一次。
+							finishPanBeforeIdle();
+							if (tryConsumeOneIngress(record)) continue;
+							idleOverviewAttempt = key;
+							const WindowSize size = window_.Size();
+							historyGpuCache.EnsurePageOverview(MakePageOverviewRequest(identity, *canvas, history, size.width, size.height));
+							continue;
+						}
+					}
+				}
+			}
+			if (canIdle && !postStopFrame)
+			{
+				finishPanBeforeIdle();
 				// 抬笔进入空闲：把本段设备性能累加移交账本（短锁合并，不做 I/O）。
 				if (!performanceTally.Empty() || !performanceDeferredTally.Empty() || performanceSignaturePending)
 					submitPerformanceTally();
@@ -28366,7 +30577,8 @@ namespace Inkeys::Drawing::Draw3
 				? static_cast<float>(QpcDeltaSeconds(frameQpc.QuadPart,
 					lastLaserParticleFrameQpc, qpcFrequency)) : 0.0f;
 			lastLaserParticleFrameQpc = frameQpc.QuadPart;
-			frameCost.Begin(dirtyStats.Enabled(), renderer_.device.Get(), renderer_.context.Get());
+			frameCost.Begin(dirtyStats.Enabled(), renderer_.device.Get(), renderer_.context.Get(),
+				dirtyStats.Enabled() && tracePanRender ? panGpu.ShareDisjoint() : nullptr);
 			frameCost.MaybeLog(renderer_.OperatorCounters());
 			MetricsStageScope geometryCost(metricsState_ ? metricsState_->CurrentCosts() : nullptr,
 				RuntimeMetricsCostStage::GeometryRasterSubmit, metricsState_ ? metricsState_->metricFrequency : 0);
@@ -29262,6 +31474,8 @@ namespace Inkeys::Drawing::Draw3
 						const double completedTipTaperSeconds = runtime->tool == DrawingTool::Pen
 							? configuration_.liveTipDurationSeconds : 0.0;
 						const auto metricsBeforeWrite = metricsState_ ? metricsSignature(size.width, size.height) : ContentMetricRasterSignature{};
+						const uint64_t overviewPreviousStamp = currentPageIndex_ < pageRuntimeStates.size()
+							? pageRuntimeStates[currentPageIndex_].history.ContentStamp() : 0;
 						const auto committed = document_
 							? CommitRuntimeStoredStrokeCpu(*runtime, *document_, pageRuntimeStates,
 								currentPageIndex_, completedTipTaperSeconds,
@@ -29490,8 +31704,9 @@ namespace Inkeys::Drawing::Draw3
 								bool submitted = completedStrokeRaster.succeeded;
 								if (submitted && deferToFocusLayer)
 								{
+									renderer_.NormalizeL2();
 									shapeUi.focus.pending = {{ renderItem, storedStroke.Shape()->id, page->PageGuid(),
-										currentPageIndex_, committed->beforeState, afterState }};
+										currentPageIndex_, committed->beforeState, afterState, overviewPreviousStamp }};
 									runtime->metricVisible = true;
 								}
 								else if (submitted && !IsEmptyRect(completedStrokeDirty))
@@ -29518,6 +31733,9 @@ namespace Inkeys::Drawing::Draw3
 										runtime->metricVisible = true;
 									}
 								}
+								// 焦点项暂在 L1，等落定再更新概览，避免在缺块上重复显示。
+								if (!(submitted && deferToFocusLayer))
+									appendCurrentOverviewItem(*page, *canvas, pageRuntime.history, renderItem, overviewPreviousStamp);
 								// 工作区用完即清：下一条结束笔或随后的重建拿到的都是空 L0。
 								renderer_.ClearOperatorLayerContent(renderer_.layerL0);
 								if (submitted && storedStroke.Shape() && runtime->lastInputSnapshot.qpc >= shapeUi.pendingCompletedQpc)
@@ -29550,7 +31768,6 @@ namespace Inkeys::Drawing::Draw3
 										CanvasVisibleClarityAfterAuthoritativeWrite(
 											viewportVisibleClear, false);
 									viewportRefreshPending = true;
-									viewportRefreshClearsTransient = false;
 									DiagnosticOutput::Line(DiagnosticOutput::OutError) << "[InkHistory] stored stroke raster failed page=" <<
 										(currentPageIndex_ + 1) << " item=" << strokeIndex <<
 										std::endl;
@@ -29768,6 +31985,7 @@ namespace Inkeys::Drawing::Draw3
 				}
 			}
 			// 活动笔画结束后的命令（主题/翻页）可能在上次同步之后才处理；合成前再同步一次。
+			forceFullPresent |= std::exchange(l2NormalizeNeedsFullPresent, false);
 			syncWhiteboardPattern(forceFullPresent);
 			publishWhiteboardViewport();
 
@@ -29782,10 +32000,65 @@ namespace Inkeys::Drawing::Draw3
 						(incrementalLaserResolve ||
 							ShouldCompositeLaserLayer(layer.cancelled, LaserStrokeLayerPoints(layer).size()));
 				});
-			// 平移快照与清空碎裂使用单矩形，未烘激光层避免逐区重栅格化；
-			// 点击光波可能在粒子脏区快照之后生成，继续沿用外接矩形合成。
-			const bool frameNeedsSingleRect = !viewportVisibleClear || canvasClearCrumbleActive ||
-				hasCompositableLaserLayer || !laserClickWaveVisuals.empty();
+			// 合成前冻结占位和屏幕叠加物的写域；普通帧保留 C1 的单矩形回退。
+			markOverviewChanges(frameRegion, scheduledOverviewStamp);
+			DCompScrollRect scroll;
+			PanPresentedFrame nextAnchor;
+			const InkPage* scrollPage = document_ ? document_->PageAt(currentPageIndex_) : nullptr;
+			const InkCanvas* scrollCanvas = scrollPage ? scrollPage->FindCanvas(kDefaultDeviceKey) : nullptr;
+			auto& invalidRects = nextAnchor.invalid;
+			std::vector<OverviewPlaceholderTile> fadingRects;
+			OverviewPlaceholderRequest placeholder;
+			uint64_t overviewStamp = 0;
+			const InkViewport scrollViewport = scrollCanvas ? scrollCanvas->Viewport() : InkViewport{};
+			const bool trackScroll = scrollCanvas && presentation_.CanPresentScroll() &&
+				std::floor(scrollViewport.x) == scrollViewport.x && std::floor(scrollViewport.y) == scrollViewport.y;
+			const auto preparePlaceholder = [&]()
+			{
+				if (scrollCanvas && currentPageIndex_ < pageRuntimeStates.size() &&
+					(!tileReadiness.missing.empty() || !pageOverviewDisplay.fading.empty() || !panOverviewDisplay.fading.empty()))
+				{
+					const auto& history = pageRuntimeStates[currentPageIndex_].history;
+					placeholder = PrepareOverviewPlaceholder(historyGpuCache, { scrollPage->PageGuid(), kDefaultDeviceKey },
+						history, tileReadiness, scrollCanvas->Viewport(), size.width, size.height, pageOverviewDisplay,
+						panOverviewDisplay, GetQpcTimeMilliseconds(), invalidRects, fadingRects);
+					if (placeholder.overview) overviewStamp = history.ContentStamp();
+					if (tracePanRender) panFrame.placeholderArea = VisibleInvalidArea(placeholder.invalidRects);
+				}
+				if (trackScroll)
+					for (const auto& tile : fadingRects) nextAnchor.fading.Add(tile.rect);
+			};
+			const bool prepareBeforeConvergence = trackScroll && panShiftMayScroll && !forceFullPresent;
+			if (prepareBeforeConvergence) preparePlaceholder();
+			const auto receipt = presentation_.ScrollReceipt();
+			bool scrolling = false;
+			if (trackScroll)
+			{
+				const auto display = window_.CanvasPanDisplayContextSnapshot().display;
+				nextAnchor.identity = { presentation_.SwapChain(), receipt.surfaceGeneration,
+					presentation_.RequestedOutputRevision(), presentation_.RequestedOutputTarget(),
+					document_->WorkspaceGuid(), scrollPage->PageGuid(), currentRasterKey(), acceptedStrokeSceneGeneration,
+					display.generation, display.revision, configuration_.dpiScale };
+				nextAnchor.viewport = scrollViewport;
+				nextAnchor.whiteboardPatternActive = appliedWhiteboardPatternKey.kind != WhiteboardPattern::Blank;
+				CollectPanOverlayBounds(nextAnchor.overlays, drawLaserTrail ? std::span<const LaserStrokeLayer>(laserStrokeLayers) :
+					std::span<const LaserStrokeLayer>{}, drawLaserTrail ? laserStableBounds : RECT{}, currentLaserParticleBounds,
+					laserClickWaveVisuals, currentLaserTipBounds, cursorOverlays, debugMarkerOverlay.bounds,
+					canvasDebugOverlay && canvasDebugOverlay->PlateVisible() ? canvasDebugOverlay->PlateRect() : RECT{},
+					canvasClearCrumbleActive ? canvasClearCrumbleBounds : RECT{}, renderer_.OperatorContentBounds(renderer_.layerL0),
+					renderer_.OperatorContentBounds(renderer_.layerL1));
+				nextAnchor.overlays.ClipTo(size.width, size.height);
+				if (!forceFullPresent && (panShiftMayScroll || !frameRegion.Empty()))
+				{
+					const auto plan = PlanPanPresentation(scrollAnchor, nextAnchor, receipt, panShiftMayScroll,
+						size.width, size.height, scroll, frameRegion);
+					scrolling = plan == PanPresentPlan::Scroll;
+					forceFullPresent = plan == PanPresentPlan::Full;
+				}
+			}
+			if (panShiftMayScroll && !trackScroll) forceFullPresent = true;
+			const bool frameNeedsSingleRect = !scrolling && (!viewportVisibleClear || canvasClearCrumbleActive ||
+				hasCompositableLaserLayer || !laserClickWaveVisuals.empty());
 			// 叠加物的底图重合成后必须补画；在旧底图上再叠半透明光标会变深。
 			const auto includeOverlay = [&](FrameOverlayItem& overlay)
 			{
@@ -29794,7 +32067,7 @@ namespace Inkeys::Drawing::Draw3
 				overlay.redraw = true;
 				return true;
 			};
-			bool redrawAllOverlays = false;
+			bool redrawAllOverlays = scrolling;
 			for (;;)
 			{
 				frameRegion.ClipTo(size.width, size.height);
@@ -29817,6 +32090,7 @@ namespace Inkeys::Drawing::Draw3
 			if (!frameRegion.Empty() && presentation_.AuxiliaryReadbackNeedsFullPresent()) forceFullPresent = true;
 			if (forceFullPresent)
 			{
+				scrolling = false;
 				frameRegion.Clear();
 				frameRegion.Add(GetFullCanvasRect(size.width, size.height));
 				redrawAllOverlays = true;
@@ -29855,8 +32129,8 @@ namespace Inkeys::Drawing::Draw3
 				for (auto& overlay : cursorOverlays)
 					overlay.redraw = true;
 			}
-			const auto frameRects = frameRegion.Rects();
-			const RECT frameBounds = frameRegion.Bounds();
+			auto frameRects = frameRegion.Rects();
+			RECT frameBounds = frameRegion.Bounds();
 			if (metricsState_)
 			{
 				const auto surface = metricsSignature(size.width, size.height);
@@ -29900,99 +32174,32 @@ namespace Inkeys::Drawing::Draw3
 			}
 			geometryCost.Finish();
 			bool presentSucceeded = false;
-			bool panPresentAttempted = false, panFallbackAttempted = false, panFallbackSucceeded = false;
+			bool panPresentAttempted = false;
+			DCompPresentDiagnostics presentDiagnostics;
+			if (tracePanRender) presentDiagnostics = {};
 			double panCompositeStartMilliseconds = 0.0, panCompositeMilliseconds = 0.0;
 			int64_t panPresentReturnQpc = 0;
 			if (!frameRegion.Empty() && !rasterSubmissionFailed)
 			{
 				const bool orderedPreview = frameTool == DrawingTool::Pen &&
 					kActiveDebugLayerColorMode == DebugLayerColorMode::ColorizeLiveLayer;
-				const InkPage* snapshotPage = document_
-					? document_->PageAt(currentPageIndex_) : nullptr;
-				const InkCanvas* snapshotCanvas = snapshotPage
-					? snapshotPage->FindCanvas(kDefaultDeviceKey) : nullptr;
-				const uint64_t snapshotRevision = currentPageIndex_ < pageRuntimeStates.size()
-					? pageRuntimeStates[currentPageIndex_].history.Revision() : 0;
-				// 焦点期间 L2 不含待落定项；快照改由落定时刷新，避免可信快照与可见画面不一致。
-				if (viewportVisibleClear && snapshotCanvas && !shapeUi.focus.Active() &&
-					(!trustedSnapshotSignatureValid ||
-						trustedSnapshotPageIndex != currentPageIndex_ ||
-						trustedSnapshotRevision != snapshotRevision ||
-						trustedSnapshotViewport.x != snapshotCanvas->Viewport().x ||
-						trustedSnapshotViewport.y != snapshotCanvas->Viewport().y))
+				if (tracePanRender)
 				{
-					if (renderer_.RefreshTrustedL2Snapshot(
-						snapshotCanvas->Viewport().x, snapshotCanvas->Viewport().y))
-					{
-						trustedSnapshotSignatureValid = true;
-						trustedSnapshotPageIndex = currentPageIndex_;
-						trustedSnapshotRevision = snapshotRevision;
-						trustedSnapshotViewport = snapshotCanvas->Viewport();
-					}
+					panCompositeStartMilliseconds = GetQpcTimeMilliseconds();
+					panGpu.MarkBegin(PanGpuProbe::Phase::Composite);
 				}
-				if (tracePanRender) panCompositeStartMilliseconds = GetQpcTimeMilliseconds();
 				frameCost.MarkComposite(renderer_.context.Get());
 				MetricsStageScope compositeCost(metricsState_ ? metricsState_->CurrentCosts() : nullptr,
 					RuntimeMetricsCostStage::Composite, metricsState_ ? metricsState_->metricFrequency : 0);
-				bool compositeSucceeded = true;
-				// 渐进翻页期间旧可信快照属于上一页，不能垫底：改用概览占位（C2a S6）。
-				if (!viewportVisibleClear && snapshotCanvas && !pageOverviewDisplay.progressive)
+				if (!prepareBeforeConvergence) preparePlaceholder();
+				const auto composeFrame = [&]()
 				{
-					// 内容运动方向与模糊强度都来自动力学速度（DIP/s）；模糊半径随 DPI 缩放到像素。
-					const CanvasVector snapshotMotion = canvasPan.VelocityDip();
-					const bool fallbackSucceeded = renderer_.CompositeTrustedL2SnapshotToBackBuffer({
-						snapshotCanvas->Viewport().x, snapshotCanvas->Viewport().y,
-						snapshotMotion.x, snapshotMotion.y,
-						CanvasPanFallbackBlurDip(std::hypot(snapshotMotion.x, snapshotMotion.y)),
-						configuration_.dpiScale, frameBounds });
-					if (tracePanRender) { panFallbackAttempted = true; panFallbackSucceeded = fallbackSucceeded; }
-					const OperatorLayerMergeMode mergeMode = orderedPreview
-						? OperatorLayerMergeMode::Ordered
-						: OperatorLayerMergeMode::CoverageUnion;
-					compositeSucceeded = ApplyActiveOperatorLayers(renderer_, renderer_.backBufferRTV.Get(), frameBounds, mergeMode);
-					if (compositeSucceeded)
+					const auto* mask = invalidRects.empty() && fadingRects.empty() ? nullptr : &placeholder;
+					if (scrolling)
 					{
-						(void)renderer_.DrawDebugPlateUnder(frameBounds);
-						// 平移帧与 CompositeLayersToBackBuffer 同序：纹理 under 位于快照/墨迹/调试板之下。
-						DrawWhiteboardPatternUnder(frameBounds);
+						if (!CompositeFinalRegions(frameRects, orderedPreview, mask)) return false;
 					}
-				}
-				else
-				{
-					// 缺失块显示 50% 概览，淡入块按预乘公式混合；就绪块只用 L2（C2a S6）。
-					std::vector<OverviewPlaceholderTile> placeholderTiles;
-					OverviewPlaceholderRequest placeholder;
-					const bool usePlaceholder = pageOverviewDisplay.active && pageOverviewDisplay.srv &&
-						snapshotCanvas && pageOverviewDisplay.scale > 0.0f &&
-						pageOverviewDisplay.width > 0 && pageOverviewDisplay.height > 0;
-					if (usePlaceholder)
-					{
-						const InkViewport viewport = snapshotCanvas->Viewport();
-						const double now = GetQpcTimeMilliseconds();
-						placeholderTiles.reserve(tileReadiness.missing.size() + pageOverviewDisplay.fading.size());
-						for (SignedTileCoordinate tile : tileReadiness.missing)
-							placeholderTiles.push_back({ tileScreenRect(tile, viewport, size.width, size.height), 0.0f });
-						for (const auto& [tile, readyAt] : pageOverviewDisplay.fading)
-							placeholderTiles.push_back({ tileScreenRect(tile, viewport, size.width, size.height),
-								static_cast<float>(std::clamp((now - readyAt) / kOverviewFadeMilliseconds, 0.0, 1.0)) });
-						// 屏幕像素 → 概览 uv：((屏幕 + 视口) − 概览原点) × 比例 / 概览尺寸。
-						placeholder.overview = pageOverviewDisplay.srv.Get();
-						placeholder.uvScaleX = pageOverviewDisplay.scale / pageOverviewDisplay.width;
-						placeholder.uvScaleY = pageOverviewDisplay.scale / pageOverviewDisplay.height;
-						placeholder.uvOffsetX = static_cast<float>((viewport.x - pageOverviewDisplay.originX) *
-							pageOverviewDisplay.scale / pageOverviewDisplay.width);
-						placeholder.uvOffsetY = static_cast<float>((viewport.y - pageOverviewDisplay.originY) *
-							pageOverviewDisplay.scale / pageOverviewDisplay.height);
-						placeholder.opacity = kOverviewPlaceholderOpacity;
-						placeholder.tiles = placeholderTiles;
-					}
-					compositeSucceeded = CompositeLayersToBackBuffer(frameRects, orderedPreview,
-						usePlaceholder ? &placeholder : nullptr);
-				}
-				if (!compositeSucceeded)
-					rasterSubmissionFailed = true;
-				else
-				{
+					else if (!CompositeLayersToBackBuffer(frameRects, orderedPreview, mask)) return false;
 					// 清空前的画布快照按碎裂遮罩画在最下面：墨迹不是当帧消失，而是在约半秒里逐像素碎成粒子。
 					RECT crumbleDirty = {};
 					if (canvasClearCrumbleActive &&
@@ -30018,73 +32225,96 @@ namespace Inkeys::Drawing::Draw3
 									renderer_.backBufferRTV.Get(), bakedDirty,
 									laserGatherFallback.phase == LaserTrailPhase::Inactive ? laserOpacity : laserGatherFallbackOpacity,
 									laserDissolveFront))
-							{
-								rasterSubmissionFailed = true;
-								break;
-							}
+								return false;
 						}
-						if (!rasterSubmissionFailed &&
-							!DrawLaserStrokeLayers(laserStrokeLayers, renderer_,
+						if (!DrawLaserStrokeLayers(laserStrokeLayers, renderer_,
 								renderer_.backBufferRTV.Get(), frameBounds,
-								configuration_.dpiScale, laserCoverageMode))
-							rasterSubmissionFailed = true;
+								configuration_.dpiScale, laserCoverageMode)) return false;
 					}
 					// 行进粒子压在主体光晕之上、笔尖圆点之下。它们出生在内芯散射带之外并向外走，
 					// 所以不需要额外的遮罩或纹理来避开内芯。
-					if (!rasterSubmissionFailed && shouldDrawLaserParticles)
+					if (shouldDrawLaserParticles)
 						renderer_.DrawLaserParticles(LaserParticlePass::OverBody);
-					if (!rasterSubmissionFailed)
+					if (laserTipOverlay.redraw)
 					{
-						if (laserTipOverlay.redraw)
+						for (const LaserTipVisual& visual : laserTipVisuals)
 						{
-							for (const LaserTipVisual& visual : laserTipVisuals)
-							{
-								ConfigureLaserRendererStyle(renderer_, visual.visualStyle,
-									configuration_.dpiScale);
-								renderer_.DrawLaserDots(
-									std::span<const LaserDot>(&visual.dot, 1));
-							}
+							ConfigureLaserRendererStyle(renderer_, visual.visualStyle,
+								configuration_.dpiScale);
+							renderer_.DrawLaserDots(
+								std::span<const LaserDot>(&visual.dot, 1));
 						}
-						for (size_t index = 0; index < currentCursorVisuals.size(); ++index)
-							if (cursorOverlays[index].redraw)
-								renderer_.DrawTransientDrawingCursor(currentCursorVisuals[index]);
-						if (debugMarkerOverlay.redraw && canvasDebugOverlay && !canvasDebugGpuUnavailable &&
-							canvasDebugOptions_.load(std::memory_order_acquire) == 3u)
-							drawCanvasDebugMarkers();
-						if (metricsState_ && snapshotCanvas && currentPageIndex_ < pageRuntimeStates.size())
+					}
+					for (size_t index = 0; index < currentCursorVisuals.size(); ++index)
+						if (cursorOverlays[index].redraw)
+							renderer_.DrawTransientDrawingCursor(currentCursorVisuals[index]);
+					if (debugMarkerOverlay.redraw && canvasDebugOverlay && !canvasDebugGpuUnavailable &&
+						canvasDebugOptions_.load(std::memory_order_acquire) == 3u)
+						drawCanvasDebugMarkers();
+					return true;
+				};
+				if (!composeFrame()) rasterSubmissionFailed = true;
+				else
+				{
+					if (const InkCanvas* metricsCanvas = scrollCanvas;
+						metricsState_ && metricsCanvas && currentPageIndex_ < pageRuntimeStates.size())
+					{
+						if (!viewportVisibleClear || viewportRefreshPending || viewportRecoveryPending)
+							metricsState_->InvalidateL2();
+						metricsState_->ObserveOutput(true, presentation_.RequestedOutputTarget(), presentation_.RequestedOutputRevision());
+						const uint64_t withheldBefore = metricsState_->counters.authoritativeWithheld;
+						metricsState_->FreezeCandidates(metricsSignature(size.width, size.height), *metricsCanvas,
+							pageRuntimeStates[currentPageIndex_], frameRects, true, frameRects.size() == 1 &&
+							frameBounds.left == 0 && frameBounds.top == 0 && frameBounds.right == size.width && frameBounds.bottom == size.height);
+						// 只把本次实际拒绝的新增计数接到帧原因，不能从整个L2状态猜测。
+						if (metricsState_->counters.authoritativeWithheld != withheldBefore)
+							metricsState_->Mark(RuntimeMetricsFrameReason::AuthoritativeWithheld);
+					}
+					compositeCost.Finish();
+					if (tracePanRender)
+					{
+						panCompositeMilliseconds = GetQpcTimeMilliseconds() - panCompositeStartMilliseconds;
+						panPresentAttempted = true;
+						const double outArea = static_cast<double>(panFrame.outWidth) * panFrame.outHeight;
+						presentDiagnostics.placeholderPct = outArea > 0.0 ? 100.0 * panFrame.placeholderArea / outArea : 0.0;
+						panGpu.MarkEnd();
+					}
+					frameCost.MarkPresent(renderer_.context.Get());
+					if (tracePanRender) panGpu.Finish();
+					presentSucceeded = SubmitWithScrollRetry(scrolling ? &scroll : nullptr,
+						[&](DCompScrollRect* parameters) {
+							return PresentFrame(frameRects, forceFullPresent, tracePanRender ? &panPresentReturnQpc : nullptr,
+								parameters, tracePanRender ? &presentDiagnostics : nullptr);
+						}, [&] {
+							// 粒子时钟、淡入权重和光标快照仍属于同一帧。
+							forceFullPresent = true;
+							frameBounds = GetFullCanvasRect(size.width, size.height);
+							frameRegion.Clear();
+							frameRegion.Add(frameBounds);
+							frameRects = frameRegion.Rects();
+							rasterSubmissionFailed = !composeFrame();
+							return !rasterSubmissionFailed;
+						});
+					const auto submitted = presentation_.ScrollReceipt();
+					if (trackScroll && submitted.valid && submitted.sequence != receipt.sequence)
+					{
+						nextAnchor.sequence = submitted.sequence;
+						scrollAnchor = std::move(nextAnchor);
+					}
+					if (presentSucceeded) displayedOverviewStamp = overviewStamp;
+					if (tracePanRender && panPresentReturnQpc > 0)
+						recordPanCommit(presentation_.LastCommittedPresentMs(), presentDiagnostics.placeholderPct);
+					frameCost.EndPresent();
+					if (pageLoadTrace.awaitingPresent)
+					{
+						// 渐进翻页：首帧提交即开门，记下开门耗时，完整清晰与淡入结束后再输出整行。
+						if (presentSucceeded && pageLoadTrace.progressive && pageOverviewDisplay.progressive)
 						{
-							if (!viewportVisibleClear || viewportRefreshPending || viewportRecoveryPending)
-								metricsState_->InvalidateL2();
-							metricsState_->ObserveOutput(true, presentation_.RequestedOutputTarget(), presentation_.RequestedOutputRevision());
-							const uint64_t withheldBefore = metricsState_->counters.authoritativeWithheld;
-							metricsState_->FreezeCandidates(metricsSignature(size.width, size.height), *snapshotCanvas,
-								pageRuntimeStates[currentPageIndex_], frameRects, true, frameRects.size() == 1 &&
-								frameBounds.left == 0 && frameBounds.top == 0 && frameBounds.right == size.width && frameBounds.bottom == size.height);
-							// 只把本次实际拒绝的新增计数接到帧原因，不能从整个L2状态猜测。
-							if (metricsState_->counters.authoritativeWithheld != withheldBefore)
-								metricsState_->Mark(RuntimeMetricsFrameReason::AuthoritativeWithheld);
+							pageLoadTrace.inputOpenMs = GetQpcTimeMilliseconds() - pageLoadTrace.startMs;
+							pageLoadTrace.awaitingPresent = false;
+							pageLoadTrace.awaitingComplete = true;
 						}
-						compositeCost.Finish();
-						if (tracePanRender)
-						{
-							panCompositeMilliseconds = GetQpcTimeMilliseconds() - panCompositeStartMilliseconds;
-							panPresentAttempted = true;
-						}
-						frameCost.MarkPresent(renderer_.context.Get());
-						presentSucceeded = PresentFrame(frameRects,
-							forceFullPresent, tracePanRender ? &panPresentReturnQpc : nullptr); // 一帧最多提交一次 Present。
-						frameCost.EndPresent();
-						if (pageLoadTrace.awaitingPresent)
-						{
-							// 渐进翻页：首帧提交即开门，记下开门耗时，完整清晰与淡入结束后再输出整行。
-							if (presentSucceeded && pageLoadTrace.progressive && pageOverviewDisplay.progressive)
-							{
-								pageLoadTrace.inputOpenMs = GetQpcTimeMilliseconds() - pageLoadTrace.startMs;
-								pageLoadTrace.awaitingPresent = false;
-								pageLoadTrace.awaitingComplete = true;
-							}
-							else emitPageLoadTrace(presentSucceeded ? "presented" : "present-failed");
-						}
+						else emitPageLoadTrace(presentSucceeded ? "presented" : "present-failed");
 					}
 				}
 			}
@@ -30124,7 +32354,12 @@ namespace Inkeys::Drawing::Draw3
 				}
 			}
 			if (tracePanRender && panCompositeStartMilliseconds > 0.0 && !panPresentAttempted)
+			{
 				panCompositeMilliseconds = GetQpcTimeMilliseconds() - panCompositeStartMilliseconds;
+				panGpu.MarkEnd();
+			}
+			bool panDeviceLost = false;
+			if (tracePanRender) panGpu.Finish();
 			if (rasterSubmissionFailed)
 			{
 				if (metricsState_)
@@ -30153,6 +32388,11 @@ namespace Inkeys::Drawing::Draw3
 				{
 					presentation_.MarkRuntimeFailure(E_FAIL);
 					graphicsRecoveryPending_ = true;
+					if (panDiagnostics)
+					{
+						panDeviceLost = true;
+						panGpu.Reset();
+					}
 				}
 				// activeLayerRebuildPending 会在下一轮强制全脏重放；不要给自己排 control wake 跳过 idle 退避。
 			}
@@ -30185,7 +32425,7 @@ namespace Inkeys::Drawing::Draw3
 							*activePresentationTarget))))
 					publishRecoveryProgress(CanvasRecoveryStatus::None, CanvasRecoveryReason::None);
 				contentRevisionNeedsPresent = false;
-				recordShapePreviewPresented(); // 预览意图入队到本帧成功上屏的延迟。
+				if (lastPresentSucceeded_) recordShapePreviewPresented(); // 预览意图入队到本帧成功上屏的延迟。
 				// 文稿身份只能在目标 CPU 文档完成重放并成功提交一帧后成为 ready。
 				// 渐进翻页（C2a S6）：同身份首个概览/空白帧成功提交即开门，不等全部瓦片清晰。
 				if (pageOverviewDisplay.progressive) pageOverviewDisplay.presented = true;
@@ -30220,6 +32460,9 @@ namespace Inkeys::Drawing::Draw3
 				previousLaserParticleBounds = currentLaserParticleBounds;
 				previousLaserTipBounds = currentLaserTipBounds;
 			}
+			// 呈现后再花可见恢复剩下的预算，补建本身不触碰 L2。
+			if (panCachePhase == PanCachePhase::AtRest && idleCacheWork != IdleCacheWork::PostStop)
+				servicePostStopCache(postStopBudgetMs, rasterSubmissionFailed);
 			const double canvasFrameElapsedMilliseconds =
 				GetQpcTimeMilliseconds() - frameStartMs;
 			if (tracePanRender)
@@ -30229,21 +32472,61 @@ namespace Inkeys::Drawing::Draw3
 				const InkViewport viewport = canvas ? canvas->Viewport() : InkViewport{};
 				const double ticksToMilliseconds = qpcFrequency > 0 ? 1000.0 / static_cast<double>(qpcFrequency) : 0.0;
 				// 仅真实成功 Present 返回推进间隔；提交年龄不包含 observer/ready，也不代表 DWM 光学上屏。
-				const double submitInterval = presentSucceeded && previousPanPresentQpc > 0
-					? (panPresentReturnQpc - previousPanPresentQpc) * ticksToMilliseconds : -1.0;
-				const double submitAge = panPresentAttempted && panDiagnosticSampleQpc > 0
+				const double submitAge = panPresentReturnQpc > 0 && panDiagnosticSampleQpc > 0
 					? (panPresentReturnQpc - panDiagnosticSampleQpc) * ticksToMilliseconds : -1.0;
-				LogCanvasPan("render frame=%llu frame-qpc=%lld sample-qpc=%lld page=%zu viewport=(%.3f,%.3f) tiles-recovered=%zu tiles-pending=%zu yield=%s visible-clear=%u recovery-ms=%.3f before-composite-ms=%.3f composite-ms=%.3f work-ms=%.3f frame-ms=%.3f fallback-signature=%u fallback-attempt=%u fallback-ok=%u present-attempt=%u present-ok=%u present-ms=%.3f submit-qpc=%lld submit-interval-ms=%.3f sample-to-submit-ms=%.3f raster-failed=%u",
+				const double outArea = static_cast<double>(panFrame.outWidth) * panFrame.outHeight;
+				const double dirtyPct = panPresentAttempted && outArea > 0.0
+					? 100.0 * static_cast<double>(presentDiagnostics.dirtyArea) / outArea : 0.0;
+				int64_t stripTiles = 0;
+				if (panFrame.previousViewport && outArea > 0.0)
+				{
+					// 用世界瓦片坐标的半开矩形比较两个视口，空白瓦片也属于新露出的集合。
+					const auto tileBounds = [&](const InkViewport& v)
+					{
+						return std::array<int64_t, 4>{
+							static_cast<int64_t>(std::floor(static_cast<double>(v.x) / kCompositionTileSize)),
+							static_cast<int64_t>(std::floor(static_cast<double>(v.y) / kCompositionTileSize)),
+							static_cast<int64_t>(std::ceil((static_cast<double>(v.x) + panFrame.outWidth) / kCompositionTileSize)),
+							static_cast<int64_t>(std::ceil((static_cast<double>(v.y) + panFrame.outHeight) / kCompositionTileSize)) };
+					};
+					const auto before = tileBounds(*panFrame.previousViewport);
+					const auto after = tileBounds(panFrame.nextViewport);
+					const int64_t overlapWidth = (std::max)(int64_t{ 0 },
+						(std::min)(before[2], after[2]) - (std::max)(before[0], after[0]));
+					const int64_t overlapHeight = (std::max)(int64_t{ 0 },
+						(std::min)(before[3], after[3]) - (std::max)(before[1], after[1]));
+					stripTiles = (after[2] - after[0]) * (after[3] - after[1]) - overlapWidth * overlapHeight;
+				}
+				const double waitMs = presentation_.IsGpuTransparentComposition() ? frameLatencyWaitMs_ : 0.0;
+				char historyRedraw[96] = {};
+				if (panFrame.undo || panFrame.redo)
+					std::snprintf(historyRedraw, sizeof(historyRedraw), " history-redraw-tiles=%zu history-redraw-ms=%.3f",
+						panFrame.historyRedrawTiles, panFrame.historyRedrawMs);
+				LogCanvasPan("render frame=%llu frame-qpc=%lld sample-qpc=%lld page=%zu viewport=(%.3f,%.3f) tiles-recovered=%zu tiles-pending=%zu yield=%s visible-clear=%u recovery-ms=%.3f before-composite-ms=%.3f composite-ms=%.3f work-ms=%.3f frame-ms=%.3f present-attempt=%u present-ok=%u present-ms=%.3f submit-qpc=%lld submit-interval-ms=%.3f sample-to-submit-ms=%.3f raster-failed=%u"
+					" shift-ms=%.3f l2-clear-ms=%.3f scroll-used=%u dirty-rects=%zu dirty-area-pct=%.3f strip-tiles=%lld"
+					" cache-hit-tiles=%zu cache-rebuild-tiles=%zu direct-tiles=%zu empty-tiles=%zu placeholder-area-pct=%.3f"
+					" wait-ms=%.3f refresh-hz=%.3f out-w=%u out-h=%u prebuild-hits=%zu prebuild-evict-rebuilds=%zu prebuild-nodes=%zu%s"
+					" ring-origin-x=%ld ring-origin-y=%ld normalize-ms=%.3f normalize-axes=%u",
 					static_cast<unsigned long long>(panDiagnosticFrame), static_cast<long long>(navigationQpc.QuadPart),
 					static_cast<long long>(panDiagnosticSampleQpc), currentPageIndex_, viewport.x, viewport.y,
 					panRecoveredTiles, panPendingTiles, panRecoveryYield, viewportVisibleClear ? 1u : 0u,
 					panRecoveryMilliseconds, panCompositeStartMilliseconds > 0.0 ? panCompositeStartMilliseconds - frameStartMs : -1.0,
-					panCompositeMilliseconds, (std::max)(0.0, canvasFrameElapsedMilliseconds - lastPresentDurationMs_),
-					canvasFrameElapsedMilliseconds, trustedSnapshotSignatureValid ? 1u : 0u,
-					panFallbackAttempted ? 1u : 0u, panFallbackSucceeded ? 1u : 0u,
-					panPresentAttempted ? 1u : 0u, presentSucceeded ? 1u : 0u, lastPresentDurationMs_,
-					static_cast<long long>(panPresentReturnQpc), submitInterval, submitAge, rasterSubmissionFailed ? 1u : 0u);
-				if (presentSucceeded) previousPanPresentQpc = panPresentReturnQpc;
+					panCompositeMilliseconds, PanFrameWorkMilliseconds(canvasFrameElapsedMilliseconds, lastPresentDurationMs_, frameLatencyWaitMs_),
+					canvasFrameElapsedMilliseconds,
+					panPresentAttempted ? 1u : 0u, panPresentReturnQpc > 0 ? 1u : 0u, lastPresentDurationMs_,
+					static_cast<long long>(panPresentReturnQpc), panFrame.submitIntervalMs, submitAge, rasterSubmissionFailed ? 1u : 0u,
+					panFrame.shiftMs, panFrame.clearMs, presentDiagnostics.scrolled ? 1u : 0u,
+					static_cast<size_t>(presentDiagnostics.dirtyCount), dirtyPct,
+					static_cast<long long>(stripTiles), panFrame.tileStats.cacheHitTiles, panFrame.tileStats.cacheRebuildTiles,
+					panFrame.tileStats.directTiles, panFrame.tileStats.emptyTiles, panDisplayedPlaceholderPct, waitMs,
+					panFrame.refreshHz, panFrame.outWidth, panFrame.outHeight, panFrame.tileStats.prebuildHits,
+					panFrame.tileStats.prebuildEvictRebuilds, panFrame.prebuildNodes, historyRedraw,
+					renderer_.L2Origin().x, renderer_.L2Origin().y, panFrame.normalizeMs, panFrame.normalizeAxes);
+				if (!panGpu.FrameQueued(panDiagnosticFrame))
+					LogCanvasPan("render-gpu frame=%llu gpu-refresh-ms=-1 gpu-recover-ms=-1 gpu-composite-ms=-1",
+						static_cast<unsigned long long>(panDiagnosticFrame));
+				finishPanGestureFrame(frameStartMs + canvasFrameElapsedMilliseconds, canvasFrameElapsedMilliseconds,
+					panDeviceLost ? "device-loss" : nullptr);
 			}
 			// 脏区完全落在调试注入范围内且没有强制全帧时，是调试板自己的刷新帧，不计入帧率。
 			// 可视化标记存在时每个呈现帧都在重绘标记，那是真实的画布帧，必须计入。
@@ -30253,7 +32536,7 @@ namespace Inkeys::Drawing::Draw3
 				frameBounds.top >= canvasDebugInjectedBounds.top &&
 				frameBounds.right <= canvasDebugInjectedBounds.right &&
 				frameBounds.bottom <= canvasDebugInjectedBounds.bottom;
-			if (canvasDebugOverlay && presentSucceeded && !canvasDebugOnlyFrame)
+			if (canvasDebugOverlay && presentSucceeded && lastPresentSucceeded_ && !canvasDebugOnlyFrame)
 			{
 				// 输入到上屏：快照时间戳到承载它的 Present 返回；DWM 扫描输出还会再多至多一个刷新周期。
 				LARGE_INTEGER presentedQpc = {};
@@ -30364,7 +32647,7 @@ namespace Inkeys::Drawing::Draw3
 					l0PointCount, workMs, previousFrameMs, allIdleFrozen); // Debug 输出全部活动 contact 的聚合帧率。
 				lastActiveFrameStartMs = frameStartMs;
 			}
-			else if (navigationActive || speedEraserHoverAnimating ||
+			else if (navigationActive || panCachePhase == PanCachePhase::AtRest || speedEraserHoverAnimating ||
 				mouseSpeedEraser().NeedsAnimation(mouseVisualSeconds) ||
 				laserTrailAnimating() ||
 				hasLiveLaserParticles)
@@ -30463,6 +32746,7 @@ namespace Inkeys::Drawing::Draw3
 
 		clearLaserTrail();
 		if (metrics_) metrics_->EndIdle(GetQpcTimeMilliseconds());
+		if (panGesture) emitPanSummary(graphicsRecoveryPending_ ? "device-loss" : "exit", GetQpcTimeMilliseconds());
 		// 退出前结算最后一轮：它之后没有下一轮，帧间隔无效，只计耗时与是否提交。
 		pendingFrame.paced = false;
 		settlePendingFrame(GetQpcTimeMilliseconds(), presentation_.CommittedPresentCount());

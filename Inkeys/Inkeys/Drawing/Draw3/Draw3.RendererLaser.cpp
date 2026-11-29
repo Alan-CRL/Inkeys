@@ -81,21 +81,35 @@ namespace Inkeys::Drawing::Draw3
 		laserParticleSystem_.Configure(configuration);
 	}
 
-	bool InkRenderer::VisitCanvasPixels(CanvasPixelVisitor visitor, void* visitorContext)
+	bool InkRenderer::VisitCanvasPixels(CanvasPixelVisitor visitor, void* visitorContext, std::span<const RECT> invalidRects,
+		Microsoft::WRL::ComPtr<ID3D11Texture2D>* sampledCopy)
 	{
 		if (!visitor || !device || !context || !layerL2Texture) return false;
+		NormalizeL2();
 		D3D11_TEXTURE2D_DESC description = {};
 		layerL2Texture->GetDesc(&description);
 		description.Usage = D3D11_USAGE_STAGING;
 		description.BindFlags = 0;
-		description.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+		description.CPUAccessFlags = D3D11_CPU_ACCESS_READ | (invalidRects.empty() ? 0 : D3D11_CPU_ACCESS_WRITE);
 		description.MiscFlags = 0;
-		// 只在清空那一帧用一次，不常驻：读回纹理随函数返回释放。
+		// 读回纹理只在本次清空事务使用。
 		Microsoft::WRL::ComPtr<ID3D11Texture2D> staging;
 		if (FAILED(device->CreateTexture2D(&description, nullptr, staging.GetAddressOf()))) return false;
 		context->CopyResource(staging.Get(), layerL2Texture.Get());
 		D3D11_MAPPED_SUBRESOURCE mapped = {};
-		if (FAILED(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) return false;
+		const auto access = invalidRects.empty() ? D3D11_MAP_READ : D3D11_MAP_READ_WRITE;
+		if (FAILED(context->Map(staging.Get(), 0, access, 0, &mapped))) return false;
+		const RECT canvas = { 0, 0, static_cast<LONG>(description.Width), static_cast<LONG>(description.Height) };
+		for (const RECT& invalid : invalidRects)
+		{
+			RECT rect = {};
+			if (!IntersectRect(&rect, &invalid, &canvas)) continue;
+			for (LONG y = rect.top; y < rect.bottom; ++y)
+			{
+				auto* row = static_cast<uint8_t*>(mapped.pData) + static_cast<size_t>(y) * mapped.RowPitch;
+				std::memset(row + rect.left * sizeof(uint32_t), 0, (rect.right - rect.left) * sizeof(uint32_t));
+			}
+		}
 		try
 		{
 			visitor(visitorContext, static_cast<const uint32_t*>(mapped.pData), mapped.RowPitch,
@@ -107,6 +121,7 @@ namespace Inkeys::Drawing::Draw3
 			throw;
 		}
 		context->Unmap(staging.Get(), 0);
+		if (sampledCopy) *sampledCopy = std::move(staging);
 		return true;
 	}
 
@@ -120,13 +135,15 @@ namespace Inkeys::Drawing::Draw3
 		laserParticleSystem_.ReleaseIdleDriftPool();
 	}
 
-	bool InkRenderer::CaptureCanvasClearSnapshot()
+	bool InkRenderer::CaptureCanvasClearSnapshot(std::span<const RECT> invalidRects, ID3D11Texture2D* sampledCopy)
 	{
 		if (!device || !context || !layerL2Texture) return false;
+		if (!sampledCopy) NormalizeL2();
+		ID3D11Texture2D* source = sampledCopy ? sampledCopy : layerL2Texture.Get();
 		D3D11_TEXTURE2D_DESC description = {};
-		layerL2Texture->GetDesc(&description);
+		source->GetDesc(&description);
 		description.Usage = D3D11_USAGE_DEFAULT;
-		description.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+		description.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
 		description.CPUAccessFlags = 0;
 		description.MiscFlags = 0;
 		D3D11_TEXTURE2D_DESC existing = {};
@@ -143,7 +160,19 @@ namespace Inkeys::Drawing::Draw3
 				return false;
 			}
 		}
-		context->CopyResource(canvasClearSnapshot_.Get(), layerL2Texture.Get());
+		context->CopyResource(canvasClearSnapshot_.Get(), source);
+		if (!sampledCopy && !invalidRects.empty())
+		{
+			Microsoft::WRL::ComPtr<ID3D11RenderTargetView> target;
+			const RECT canvas = { 0, 0, static_cast<LONG>(description.Width), static_cast<LONG>(description.Height) };
+			if (FAILED(device->CreateRenderTargetView(canvasClearSnapshot_.Get(), nullptr, target.GetAddressOf())) ||
+				!ClearInvalidRects(target.Get(), invalidRects, canvas))
+			{
+				ReleaseCanvasClearSnapshot();
+				return false;
+			}
+			context->OMSetRenderTargets(0, nullptr, nullptr);
+		}
 		return true;
 	}
 

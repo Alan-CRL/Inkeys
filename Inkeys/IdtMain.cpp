@@ -2040,6 +2040,26 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 			if (count != 2) return 2;
 			return runDraw3SelfTest([] { return Inkeys::Drawing::Draw3::RunTileReadinessCombinationTest(); });
 		}
+		// 双纹理搬移、部分瓦片补画与全量恢复逐像素对比。
+		if (count > 1 && wcscmp(arguments[1], L"--draw3-pan-shift-test") == 0)
+		{
+			LocalFree(arguments);
+			if (count != 2) return 2;
+			return runDraw3SelfTest([] { return Inkeys::Drawing::Draw3::RunPanShiftTest(); });
+		}
+		// 离屏和隐藏交换链共用一组平移帧，分别核对合成写域和运行时滚动。
+		if (count > 1 && wcscmp(arguments[1], L"--draw3-pan-scroll-test") == 0)
+		{
+			LocalFree(arguments);
+			if (count != 2) return 2;
+			return runDraw3SelfTest([] { return Inkeys::Drawing::Draw3::RunPanScrollTest(false); });
+		}
+		if (count > 1 && wcscmp(arguments[1], L"--draw3-pan-scroll-swapchain-test") == 0)
+		{
+			LocalFree(arguments);
+			if (count != 2) return 2;
+			return runDraw3SelfTest([] { return Inkeys::Drawing::Draw3::RunPanScrollTest(true); });
+		}
 		// 冷翻页性能基准：优先硬件 GPU 的离屏设备，无 HWND。
 		if (count > 1 && wcscmp(arguments[1], L"--draw3-cold-flip-benchmark") == 0)
 		{

@@ -12,10 +12,9 @@ export module Inkeys.Drawing.Draw3.canvas_navigation;
 export namespace Inkeys::Drawing::Draw3
 {
 	inline constexpr double kCanvasPanPredictionSeconds = 0.150;
+	inline constexpr float kCanvasPanPredictionMaxDiagonals = 1.5f;
 	inline constexpr float kCanvasPanKeyboardStepDip = 64.0f;
 	inline constexpr float kCanvasViewportLimitDip = 1048576.0f;
-	inline constexpr float kCanvasPanSharpSpeedThresholdDipPerSecond = 300.0f;
-	inline constexpr float kCanvasPanMaximumFallbackBlurDip = 12.0f;
 
 	// 默认/间接输入兼容门限；直接输入由 MotionContext 选择空间单位与参数。
 	inline constexpr double kCanvasPanMinimumFlingVelocity = 30.0;
@@ -141,7 +140,6 @@ export namespace Inkeys::Drawing::Draw3
 	// 允许抢占的物理落笔必须先于本帧导航推进消费。
 	bool ShouldPrioritizeDrawingContact(bool navigationInProgress,
 		bool penInContact, bool mouseInContact) noexcept;
-	float CanvasPanFallbackBlurDip(float speedDipPerSecond) noexcept;
 
 	struct CanvasPanVelocityEstimate
 	{
@@ -393,6 +391,13 @@ export namespace Inkeys::Drawing::Draw3
 		bool clearY_ = false;
 	};
 
+	// 只供诊断识别有序准入流中从零触点开始的手势。
+	struct CanvasPanDiagnosticStart
+	{
+		int64_t qpc = 0;
+		uint64_t sourceKey = 0;
+	};
+
 	struct CanvasPanFrameInput
 	{
 		int64_t frameQpc = 0;
@@ -403,6 +408,7 @@ export namespace Inkeys::Drawing::Draw3
 		CanvasVector viewportSizeDip = {}; // 由调用方传入客户区 DIP 尺寸；空视口不启动 fling。
 		std::span<const CanvasPanMotionContext> motionContexts = {};
 		std::span<CanvasPanAdmissionDecision> admissionDecisions = {};
+		CanvasPanDiagnosticStart* diagnosticStart = nullptr;
 	};
 
 	struct CanvasPanPointerDiagnostic
@@ -537,6 +543,16 @@ export namespace Inkeys::Drawing::Draw3
 
 	CanvasRenderBudget ComputeCanvasRenderBudget(
 		const CanvasRenderBudgetInput& input) noexcept;
+
+	inline constexpr bool ShouldStopCanvasTileRecovery(double elapsedMs, double budgetMs,
+		size_t recoveredTiles, size_t tileLimit, bool guaranteed, bool progressiveFlip, double progressiveBudgetMs) noexcept
+	{
+		// 静止时即使数量预算为零也保底一块。瓦片不拆分，单块可能超过恢复预算。
+		if (recoveredTiles == 0 && guaranteed) return false;
+		return recoveredTiles >= tileLimit || (recoveredTiles > 0 &&
+			elapsedMs >= (progressiveFlip ? progressiveBudgetMs : budgetMs));
+	}
+
 	// 权威 L2 写入失败后必须等待 tile 恢复，不能沿用旧的“可见区清晰”状态。
 	bool CanvasVisibleClarityAfterAuthoritativeWrite(
 		bool wasClear, bool writeSucceeded) noexcept;
@@ -582,6 +598,13 @@ export namespace Inkeys::Drawing::Draw3
 	{
 		std::vector<CanvasPlannedTile> tiles;
 		size_t visibleTileCount = 0;
+
+		void DiscardOffscreen(size_t& next) noexcept
+		{
+			// 可见块排在计划最前；游标可能已经走到了预测带。
+			tiles.resize(visibleTileCount);
+			if (next > visibleTileCount) next = visibleTileCount;
+		}
 	};
 
 	// 只规划已有内容 Tile；一圈余量内按可见、前缘、预测、后缘排序。
@@ -589,8 +612,5 @@ export namespace Inkeys::Drawing::Draw3
 		std::span<const CanvasTileCoordinate> contentTiles,
 		CanvasViewportState viewport, float viewportWidth, float viewportHeight,
 		CanvasVector contentVelocity, uint32_t tileSize);
-	// 快照只允许覆盖两个真实世界视口的交集，未知像素保持透明。
-	std::optional<CanvasRect> ComputeCanvasSnapshotScreenIntersection(
-		CanvasViewportState snapshotViewport, CanvasViewportState currentViewport,
-		float viewportWidth, float viewportHeight) noexcept;
+
 }
