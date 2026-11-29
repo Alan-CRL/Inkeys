@@ -4,6 +4,6 @@
 {"file": ".trellis/tasks/11-24-draw3-phase-c2-canvas-tile-cache/research/baseline-caches-20261128.md", "reason": "缓存与历史基线"}
 {"file": ".trellis/tasks/11-28-draw3-c2c-hot-preimage-world/research/r4-hot-preimage-residency.md", "reason": "C2c 技术调研"}
 {"file": ".trellis/tasks/archive/2026-11/11-28-draw3-c2a-raster-cold-flip-index/design.md", "reason": "C2a 就绪表与写入规则（前置）"}
-{"file": ".trellis/tasks/11-28-draw3-c2b-pan-incremental-display/design.md", "reason": "C2b 静止判定、预绘与运动中撤回（前置）"}
+{"file": ".trellis/tasks/archive/2026-11/11-28-draw3-c2b-pan-incremental-display/design.md", "reason": "C2b 静止判定、预绘与运动中撤回（前置）"}
 {"file": ".trellis/spec/native-desktop/cpp-conventions.md", "reason": "C++ 风格、编码 BOM/CRLF"}
 {"file": ".trellis/spec/native-desktop/build-and-compatibility.md", "reason": "Win7 SP1、FL11、构建配置"}

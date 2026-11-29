@@ -1,11 +1,11 @@
 # C2c 接手说明（handoff）
 
-> 写于 2026-11-29（C2b 收尾时）。**用户要求：C2b 完成后写本文件，等用户批准再开始 C2c。** 接手先读本文件，再读本任务 `prd.md`、`design.md`、`implement.md`、`research/r4-hot-preimage-residency.md`，以及 C2b 的 `handoff.md` 第 0 节、`design.md` §12–§13 与 spec `draw3-integration.md` 的 C2b 场景。
+> 写于 2026-11-29（C2b 收尾时）。**用户要求：C2b 完成后写本文件，等用户批准再开始 C2c。** 接手先读本文件，再读本任务 `prd.md`、`design.md`、`implement.md`、`research/r4-hot-preimage-residency.md`，以及 C2b（已归档：`.trellis/tasks/archive/2026-11/11-28-draw3-c2b-pan-incremental-display/`）的 `handoff.md` 第 0 节、`design.md` §12–§13 与 spec `draw3-integration.md` 的 C2b 场景。
 
 ## 1. 当前状态
 
 - C2a 已提交归档（`bef75d77`/`aacbc1e1`/`120b754e`）。
-- C2b 代码全部完成并通过两次实机检查点（`research/checkpoint1-20261129.md`、`checkpoint2-20261129.md`，用户：“基本没有问题”）、Astra 独立审查与修复；spec 已更新。**C2b 是否已提交、归档，以 `git log` 与 `.trellis/tasks/archive/` 为准**（提交需用户授权）。
+- C2b 代码全部完成并通过两次实机检查点（`research/checkpoint1-20261129.md`、`checkpoint2-20261129.md`，用户：“基本没有问题”）、Astra 独立审查与修复；spec 已更新。2026-11-29 用户授权后已提交：代码 `4a0d4b80`、文档 `9b1dc11a`、归档 `db2e51e6`（以及修正本文件与 jsonl 路径的提交），均未 push。
 - C2c 仍为 `planning`；`prd.md`、`design.md`、`implement.md` 已于 2026-11-29 去掉 `TranslateViewport` 提法。C2 整体规划已于 2026-11-28 获批；**开工前须得到用户对 C2c 的批准**，之后 `python ./.trellis/scripts/task.py start .trellis/tasks/11-28-draw3-c2c-hot-preimage-world`，从 S0 开始。
 
 ## 2. 分工（用户 2026-11-28 / 11-29 指定）
