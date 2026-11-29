@@ -233,8 +233,9 @@ auto materializeFocusLayer = [&](RECT& dirty,bool useHotPreimages)
 		renderer_.ClearOperatorLayerContent(renderer_.layerL1);
 		if (!shapeUi.construction) renderer_.ClearOperatorLayerContent(renderer_.layerL0);
 		// 写前补齐（C2a S5）：落定把焦点项混合进 L2，前像也要复制其下方；先按“截到焦点项之前”的切面补齐缺失块。
+		const auto preimagePlan = PlanHotPreimageCapture(state->undoTiles, viewport, size.width, size.height);
 		RECT ensureDirty = {};
-		const bool baseReady = ensureReadyForPreimage(state->undoTiles, viewport,
+		const bool baseReady = ensureReadyForPreimage(preimagePlan,
 			settledRangeEnd(runtime, entry.item.index), ensureDirty);
 		UnionRectInPlace(dirty,ensureDirty);
 		// 未经编辑时补齐抬笔时推迟的热前像，撤销仍可走 hot path；编辑过的项由 journal 路径撤销。
@@ -242,7 +243,7 @@ auto materializeFocusLayer = [&](RECT& dirty,bool useHotPreimages)
 		const bool unedited = runtime.rasterState == entry.beforeState;
 		if (useHotPreimages && unedited && baseReady)
 			capture = historyGpuCache.CapturePreimage({{page->PageGuid(),kDefaultDeviceKey},entry.item,currentRasterKey(),
-				entry.beforeState,entry.afterState,state->undoTiles,viewport.x,viewport.y,size.width,size.height});
+				entry.beforeState,entry.afterState,preimagePlan});
 		const StoredStrokeRasterTarget target{&renderer_.layerL1,viewport.x,viewport.y,size.width,size.height};
 		const auto drawn = DrawFocusLayerItem(canvas->Strokes()[state->strokeIndex],nullptr,renderer_,target,
 			focusPointScratch,focusHighlighterScratch);

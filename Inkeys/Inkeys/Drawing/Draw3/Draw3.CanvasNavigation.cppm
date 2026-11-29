@@ -544,10 +544,24 @@ export namespace Inkeys::Drawing::Draw3
 	CanvasRenderBudget ComputeCanvasRenderBudget(
 		const CanvasRenderBudgetInput& input) noexcept;
 
+	enum class VisibleRecoveryGuarantee { None, Rest, Still, Starved };
+
+	inline constexpr VisibleRecoveryGuarantee SelectVisibleRecoveryGuarantee(bool atRest, bool panActive,
+		bool viewportChanged, bool visibleMissing, double sinceVisibleRecoveryMs) noexcept
+	{
+		// 缺块持续未补时允许一次超预算恢复，避免平移中的高 EWMA 令块数长期为零。
+		constexpr double kVisibleRecoveryStarvationMs = 100.0;
+		if (!visibleMissing) return VisibleRecoveryGuarantee::None;
+		if (atRest || !panActive) return VisibleRecoveryGuarantee::Rest;
+		if (!viewportChanged) return VisibleRecoveryGuarantee::Still;
+		return sinceVisibleRecoveryMs >= kVisibleRecoveryStarvationMs
+			? VisibleRecoveryGuarantee::Starved : VisibleRecoveryGuarantee::None;
+	}
+
 	inline constexpr bool ShouldStopCanvasTileRecovery(double elapsedMs, double budgetMs,
 		size_t recoveredTiles, size_t tileLimit, bool guaranteed, bool progressiveFlip, double progressiveBudgetMs) noexcept
 	{
-		// 静止时即使数量预算为零也保底一块。瓦片不拆分，单块可能超过恢复预算。
+		// 保底的第一块可越过零预算。瓦片不拆分，单块可能超过恢复预算。
 		if (recoveredTiles == 0 && guaranteed) return false;
 		return recoveredTiles >= tileLimit || (recoveredTiles > 0 &&
 			elapsedMs >= (progressiveFlip ? progressiveBudgetMs : budgetMs));

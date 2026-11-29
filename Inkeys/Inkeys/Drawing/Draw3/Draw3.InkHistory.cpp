@@ -23,6 +23,7 @@
 
 module Inkeys.Drawing.Draw3.ink_history;
 
+import Inkeys.Drawing.Draw3.ink_document;
 import Inkeys.Drawing.Draw3.dirty_region;
 
 namespace Inkeys::Drawing::Draw3
@@ -871,13 +872,14 @@ namespace Inkeys::Drawing::Draw3
 		if (id.index >= items_.size() || items_[id.index].id != id) return false;
 		TreeItem& item = items_[id.index];
 		if (item.visible == visible) return true;
+		// generation 写入可能分配内存，先完成它再发布可见性。
+		InvalidateTiles(id.index, item.tiles);
 		if (item.barrier)
 		{
 			if (visible) ++visibleBarrierCount_;
 			else --visibleBarrierCount_;
 		}
 		item.visible = visible;
-		InvalidateTiles(id.index, item.tiles);
 		return true;
 	}
 
@@ -1137,11 +1139,24 @@ namespace Inkeys::Drawing::Draw3
 	{
 		if (LastVisibleItem() != expected) return false;
 		RenderItemState* item = FindMutable(expected);
-		if (!item || !compositionTree_.SetItemVisibility(expected, false)) return false;
+		if (!item) return false;
+		// 先为 redo 入栈；分配失败时，撤回事务仍能按原可见性回滚 L2。
+		redoItems_.push_back(expected);
+		bool updated;
+		try { updated = compositionTree_.SetItemVisibility(expected, false); }
+		catch (...)
+		{
+			redoItems_.pop_back();
+			throw;
+		}
+		if (!updated)
+		{
+			redoItems_.pop_back();
+			return false;
+		}
 		RemoveVisibleCompositionTiles(item->compositionTiles);
 		item->visible = false;
 		lastVisibleIndex_ = item->previousVisibleIndex;
-		redoItems_.push_back(expected);
 		if (item->contentGeneration != (std::numeric_limits<uint64_t>::max)())
 			++item->contentGeneration;
 		if (revision_ != (std::numeric_limits<uint64_t>::max)()) ++revision_;
@@ -1437,6 +1452,57 @@ namespace Inkeys::Drawing::Draw3
 		return compositionTree_;
 	}
 
+	std::optional<RECT> IntegerRasterViewport(
+		const InkViewport& viewport, int width, int height) noexcept
+	{
+		if (!IsValidViewport(viewport) || width <= 0 || height <= 0 ||
+			std::trunc(viewport.x) != viewport.x || std::trunc(viewport.y) != viewport.y)
+			return std::nullopt;
+		const LONG left = static_cast<LONG>(viewport.x);
+		const LONG top = static_cast<LONG>(viewport.y);
+		const int64_t right = static_cast<int64_t>(left) + width;
+		const int64_t bottom = static_cast<int64_t>(top) + height;
+		if (right > (std::numeric_limits<LONG>::max)() || bottom > (std::numeric_limits<LONG>::max)())
+			return std::nullopt;
+		return RECT{ left, top, static_cast<LONG>(right), static_cast<LONG>(bottom) };
+	}
+
+	std::optional<RasterCacheBounds> ComputeRasterCacheBounds(const InkViewport& viewport, int width, int height,
+		std::optional<RasterResidencyMargins> margins) noexcept
+	{
+		const auto rect = IntegerRasterViewport(viewport, width, height);
+		if (!rect) return std::nullopt;
+		const auto margin = margins.value_or(RasterResidencyMargins{ width / 4, width / 4, height / 4, height / 4 });
+		const auto expand = [](LONG edge, int pixels, int direction)
+		{
+			return static_cast<LONG>(std::clamp(static_cast<int64_t>(edge) +
+				static_cast<int64_t>((std::max)(pixels, 0)) * direction,
+				static_cast<int64_t>((std::numeric_limits<LONG>::min)()),
+				static_cast<int64_t>((std::numeric_limits<LONG>::max)())));
+		};
+		// 当前直接比较设备栅格瓦片。未来的世界索引查询在这里得到设备范围后再反投影。
+		return RasterCacheBounds{ *rect, { expand(rect->left, margin.marginLeft, -1),
+			expand(rect->top, margin.marginTop, -1), expand(rect->right, margin.marginRight, 1),
+			expand(rect->bottom, margin.marginBottom, 1) } };
+	}
+
+	bool RasterTileIntersects(SignedTileCoordinate tile, uint32_t tileSize, const RECT& rect) noexcept
+	{
+		const int64_t left = static_cast<int64_t>(tile.x) * tileSize;
+		const int64_t top = static_cast<int64_t>(tile.y) * tileSize;
+		return left < rect.right && left + tileSize > rect.left &&
+			top < rect.bottom && top + tileSize > rect.top;
+	}
+
+	double RasterTileDistanceSquared(SignedTileCoordinate tile, uint32_t tileSize, const RECT& rect) noexcept
+	{
+		const double left = static_cast<double>(tile.x) * tileSize;
+		const double top = static_cast<double>(tile.y) * tileSize;
+		const double dx = (std::max)({ rect.left - (left + tileSize), left - rect.right, 0.0 });
+		const double dy = (std::max)({ rect.top - (top + tileSize), top - rect.bottom, 0.0 });
+		return dx * dx + dy * dy;
+	}
+
 	UndoCachePlanner::UndoCachePlanner(UndoCachePolicy policy) : policy_(policy)
 	{
 		TrimToPolicy();
@@ -1491,13 +1557,22 @@ namespace Inkeys::Drawing::Draw3
 			result.status = UndoCacheReservationStatus::ReservationPending;
 			return result;
 		}
-		while (!entries_.empty() &&
-			(entries_.size() + 1 > policy_.maxEntries ||
-				tileCount > capacity - usedSlotCount_))
+		// 先收集 FIFO 淘汰名单，分配失败时 CPU 账本和 GPU 热条目仍一致。
+		size_t remainingSlots = usedSlotCount_;
+		size_t evictedCount = 0;
+		while (evictedCount < entries_.size() &&
+			(entries_.size() - evictedCount >= policy_.maxEntries ||
+				tileCount > capacity - remainingSlots))
 		{
-			result.evictedEntries.push_back(entries_.front().id);
-			usedSlotCount_ -= entries_.front().tileCount;
-			entries_.erase(entries_.begin());
+			const auto& evicted = entries_[evictedCount++];
+			result.evictedEntries.push_back(evicted.id);
+			remainingSlots -= evicted.tileCount;
+		}
+		if (evictedCount != 0)
+		{
+			// 淘汰后已有容量可插入新票据。
+			entries_.erase(entries_.begin(), entries_.begin() + evictedCount);
+			usedSlotCount_ = remainingSlots;
 		}
 		entries_.push_back({ id, tileCount, false });
 		usedSlotCount_ += tileCount;
@@ -1531,6 +1606,17 @@ namespace Inkeys::Drawing::Draw3
 		if (found == entries_.end() || !found->committed) return false;
 		usedSlotCount_ -= found->tileCount;
 		entries_.erase(found);
+		return true;
+	}
+
+	bool UndoCachePlanner::ReleaseTiles(UndoCacheEntryId id, size_t tileCount) noexcept
+	{
+		const auto found = std::find_if(entries_.begin(), entries_.end(),
+			[&](const UndoCacheEntryState& entry) { return entry.id == id; });
+		if (found == entries_.end() || !found->committed || tileCount > found->tileCount) return false;
+		// 即使槽数归零也保留条目，FIFO 顺序和撤回票据仍然有效。
+		found->tileCount -= tileCount;
+		usedSlotCount_ -= tileCount;
 		return true;
 	}
 
@@ -1681,6 +1767,19 @@ namespace Inkeys::Drawing::Draw3
 		return { CompositionCacheAcquireStatus::Allocated, { freeSlot }, evicted };
 	}
 
+	CompositionCacheAcquireResult CompositionCachePlanner::AcquireReplacing(
+		CompositionCacheKeyId key, CompositionCacheKeyId victim) noexcept
+	{
+		const auto found = std::find_if(entries_.begin(), entries_.end(),
+			[&](const ResidentEntry& entry) { return entry.key == victim; });
+		if (found == entries_.end() || found->pinCount != 0 || found->slot.value >= SlotCapacity())
+			return { CompositionCacheAcquireStatus::AllUsableSlotsPinned, {}, std::nullopt };
+		// 直接复用牺牲项的逻辑槽，满池时不需要再遍历全部槽查找空位。
+		found->key = key;
+		Touch(*found);
+		return { CompositionCacheAcquireStatus::Allocated, found->slot, victim };
+	}
+
 	bool CompositionCachePlanner::Pin(CompositionCacheKeyId key) noexcept
 	{
 		const auto found = std::find_if(entries_.begin(), entries_.end(),
@@ -1699,6 +1798,14 @@ namespace Inkeys::Drawing::Draw3
 		if (found == entries_.end() || found->pinCount == 0) return {};
 		--found->pinCount;
 		return TrimToPolicy();
+	}
+
+	std::optional<uint64_t> CompositionCachePlanner::UnpinnedLastUse(CompositionCacheKeyId key) const noexcept
+	{
+		const auto found = std::find_if(entries_.begin(), entries_.end(),
+			[&](const ResidentEntry& entry) { return entry.key == key; });
+		if (found == entries_.end() || found->pinCount != 0) return std::nullopt;
+		return found->lastUse;
 	}
 
 	bool CompositionCachePlanner::Release(CompositionCacheKeyId key) noexcept

@@ -146,6 +146,12 @@
 			const HistoryCanvasIdentity historyIdentity{ historyPage.PageGuid(), kDefaultDeviceKey };
 			const InkHistoryRasterKey historyRaster{ kDefaultDeviceKey, 1.0f, DXGI_FORMAT_B8G8R8A8_UNORM, 1 };
 			TileReadiness historyReadiness{ historyRaster };
+			// 在 A 的真实隐藏底图上采集，后续滚动帧才绘制待撤回项。
+			renderer.ClearRTV(renderer.layerL2RTV.Get(), kTransparentLayerClearColor);
+			const auto ticket = historyCache.CapturePreimage({ historyIdentity, *item, historyRaster, 1, 2,
+				PlanHotPreimageCapture(runtime.history.Find(*item)->undoTiles, {}, width, height) });
+			require(ticket.status == HotPreimageCaptureStatus::Captured && historyCache.CommitPreimage(ticket.ticket),
+				"seed hidden-state scroll ticket at viewport A");
 			constexpr size_t undoStep = 4;
 			std::vector<ScrollComparisonFrame> frames;
 			std::vector<std::uint32_t> previous(width * height), l2(width * height);
@@ -187,9 +193,12 @@
 						const RECT world = L2WorldViewport(frame.viewport, width, height);
 						const RECT tile = L2ScreenRect(VisibleL2Tile(historyTiles.front(), world), world);
 						require(renderer.MapL2Rect(tile).count == 4, "scroll undo tile crosses both seams");
+						HistoryOperationDomains domains;
 						require(ApplyMovingHistoryOperation(renderer, historyCache, historyReadiness, historyIdentity, historyRaster,
-							*historyCanvas, runtime, false, width, height, dirty, [] { return InkRasterStateToken{ 3 }; }),
+							*historyCanvas, runtime, false, width, height, dirty, [] { return InkRasterStateToken{ 3 }; }, nullptr, &domains),
 							"undo on scrolling frame");
+						require(domains.hot > 0 && !domains.cold && !domains.offscreen && !dirty.Empty() &&
+							historyCache.Residency().hotEntries == 0, "scrolling undo pastes and settles its hot ticket");
 						require(renderer.L2Origin().x == origin.x && renderer.L2Origin().y == origin.y, "scroll undo preserves ring");
 					}
 				}

@@ -9,6 +9,11 @@
 #include <utility>
 #include <vector>
 
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+
 export module Inkeys.Drawing.Draw3.ink_history;
 
 import Inkeys.Drawing.Draw3.dirty_region;
@@ -55,6 +60,24 @@ export namespace Inkeys::Drawing::Draw3
 		float right = 0.0f;
 		float bottom = 0.0f;
 	};
+
+	// 中期第 3 步后按白板虚拟边界调整四向余量，单位为设备像素。
+	struct RasterResidencyMargins
+	{
+		int marginLeft = 0, marginRight = 0, marginTop = 0, marginBottom = 0;
+	};
+
+	struct RasterCacheBounds
+	{
+		RECT viewport = {};
+		RECT residency = {};
+	};
+
+	std::optional<RECT> IntegerRasterViewport(const InkViewport& viewport, int width, int height) noexcept;
+	std::optional<RasterCacheBounds> ComputeRasterCacheBounds(const InkViewport& viewport, int width, int height,
+		std::optional<RasterResidencyMargins> margins = std::nullopt) noexcept;
+	bool RasterTileIntersects(SignedTileCoordinate tile, uint32_t tileSize, const RECT& rect) noexcept;
+	double RasterTileDistanceSquared(SignedTileCoordinate tile, uint32_t tileSize, const RECT& rect) noexcept;
 
 	struct StrokeTileFootprint
 	{
@@ -294,6 +317,7 @@ export namespace Inkeys::Drawing::Draw3
 		bool Commit(UndoCacheEntryId id) noexcept;
 		bool Cancel(UndoCacheEntryId id) noexcept;
 		bool Consume(UndoCacheEntryId id) noexcept;
+		bool ReleaseTiles(UndoCacheEntryId id, size_t tileCount) noexcept;
 		bool Contains(UndoCacheEntryId id) const noexcept;
 
 		const UndoCachePolicy& Policy() const noexcept;
@@ -347,8 +371,10 @@ export namespace Inkeys::Drawing::Draw3
 
 		std::vector<CompositionCacheKeyId> SetPolicy(CompositionCachePolicy policy);
 		CompositionCacheAcquireResult Acquire(CompositionCacheKeyId key);
+		CompositionCacheAcquireResult AcquireReplacing(CompositionCacheKeyId key, CompositionCacheKeyId victim) noexcept;
 		bool Pin(CompositionCacheKeyId key) noexcept;
 		std::vector<CompositionCacheKeyId> Unpin(CompositionCacheKeyId key);
+		std::optional<uint64_t> UnpinnedLastUse(CompositionCacheKeyId key) const noexcept;
 		bool Release(CompositionCacheKeyId key) noexcept;
 		bool Contains(CompositionCacheKeyId key) const noexcept;
 		std::optional<CompositionCacheSlotId> SlotFor(

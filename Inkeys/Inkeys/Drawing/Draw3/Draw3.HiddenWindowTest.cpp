@@ -539,16 +539,23 @@ namespace Inkeys::Drawing::Draw3
 				return viewport.publications.load(std::memory_order_acquire) != 0 &&
 					viewport.coordinates.load(std::memory_order_acquire) != beforePosition;
 			}, 5s), "real controller mouse drag changes the page viewport callback", failures);
-			Check(post(WM_LBUTTONUP, 0, 104, 86), "post real WM_LBUTTONUP to hidden controller", failures);
-			Check(WaitUntil([beforeDown]
-			{
-				return ProductHost().RuntimeSnapshot().inputTerminalPublished > beforeDown.inputTerminalPublished;
-			}, 5s), "controller mouse smoke reaches a real terminal", failures);
+			// 保持按键切换模式，窗口仍应把旧触点的 Move/Up 送给平移。
 			PublishProductState(drawing);
-			const bool exited = Check(WaitUntil([&] { return !ProductHost().RuntimeSnapshot().selectionMode &&
-				!viewport.moving.load(std::memory_order_acquire); }, 5s),
-				"real controller exits Move mode", failures);
-			if (exited)
+			Check(WaitUntil([] { return !ProductHost().RuntimeSnapshot().selectionMode; }, 5s),
+				"real controller applies drawing mode during a mouse pan", failures);
+			const auto beforeHeldMove = viewport.coordinates.load(std::memory_order_acquire);
+			Check(post(WM_MOUSEMOVE, MK_LBUTTON, 140, 100) && WaitUntil([&]
+			{
+				return viewport.moving.load(std::memory_order_acquire) &&
+					viewport.coordinates.load(std::memory_order_acquire) != beforeHeldMove;
+			}, 5s), "held mouse keeps moving the whiteboard after the mode switch", failures);
+			Check(post(WM_LBUTTONUP, 0, 140, 100), "post real WM_LBUTTONUP to hidden controller", failures);
+			const bool settled = Check(WaitUntil([&]
+			{
+				return ProductHost().RuntimeSnapshot().inputTerminalPublished > beforeDown.inputTerminalPublished &&
+					!viewport.moving.load(std::memory_order_acquire);
+			}, 5s), "controller mouse pan settles after its real terminal", failures);
+			if (settled)
 			{
 				const auto stopped = viewport.coordinates.load(std::memory_order_acquire);
 				post(WM_MOUSEMOVE, MK_LBUTTON, 170, 120);
@@ -559,7 +566,7 @@ namespace Inkeys::Drawing::Draw3
 					stable &= viewport.coordinates.load(std::memory_order_acquire) == stopped;
 					std::this_thread::sleep_for(5ms);
 				} while (std::chrono::steady_clock::now() < deadline);
-				Check(stable, "orphan Move after mode exit produces no further viewport movement", failures);
+				Check(stable, "orphan Move after the real terminal produces no further viewport movement", failures);
 			}
 			post(WM_LBUTTONUP, 0, 170, 120);
 			Check(!IsWindowVisible(drawpad), "controller mouse smoke finishes without visible UI", failures);

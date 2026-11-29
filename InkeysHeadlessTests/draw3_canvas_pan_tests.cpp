@@ -24,6 +24,8 @@
 #include "../Inkeys/Inkeys/Drawing/Draw3/Draw3.WhiteboardPattern.h"
 #include "../Inkeys/Inkeys/UI/Whiteboard/Whiteboard.PatternFollow.h"
 
+import Inkeys.Drawing.Draw3.ink_document;
+import Inkeys.Drawing.Draw3.ink_history;
 import Inkeys.Drawing.Draw3.canvas_navigation;
 
 // 白板产品手感与有序输入回归；背景/Freeze 回归保留在本文件末尾。
@@ -83,6 +85,87 @@ namespace
 			"progressive recovery uses its own time budget");
 	}
 
+	void TestRasterCacheResidency(Checks& check)
+	{
+		const InkViewport view{ -256, -128, 1 };
+		const auto defaults = ComputeRasterCacheBounds(view, 512, 384);
+		const auto asymmetric = ComputeRasterCacheBounds(view, 512, 384, RasterResidencyMargins{ 17, 51, 73, 98 });
+		const auto shiftedLeft = ComputeRasterCacheBounds(view, 512, 384, RasterResidencyMargins{ 18, 51, 73, 98 });
+		check(defaults && defaults->residency.left == -384 && defaults->residency.top == -224 &&
+			defaults->residency.right == 384 && defaults->residency.bottom == 352, "default margins are quarters in device pixels");
+		check(asymmetric && shiftedLeft && asymmetric->residency.left == -273 &&
+			shiftedLeft->residency.left == asymmetric->residency.left - 1 &&
+			shiftedLeft->residency.right == asymmetric->residency.right && asymmetric->residency.right == 307 &&
+			shiftedLeft->residency.top == asymmetric->residency.top && asymmetric->residency.top == -201 &&
+			shiftedLeft->residency.bottom == asymmetric->residency.bottom && asymmetric->residency.bottom == 354,
+			"changing a margin moves only its corresponding edge");
+		if (!defaults) return;
+		check(RasterTileIntersects({ -3, 0 }, kUndoTileSize, defaults->residency) &&
+			!RasterTileIntersects({ -4, 0 }, kUndoTileSize, defaults->residency),
+			"a negative tile touching the half-open residency edge is outside");
+
+		const auto wide = ComputeRasterCacheBounds(view, 500, 384, RasterResidencyMargins{ 768, 768, 768, 768 });
+		check(wide.has_value(), "wide residency fixture");
+		if (!wide) return;
+		std::array<SignedTileCoordinate, 4> tiles{{{ 2, 2 }, { -3, 0 }, { 1, 0 }, { 0, 0 }}};
+		std::sort(tiles.begin(), tiles.end(), [&](SignedTileCoordinate lhs, SignedTileCoordinate rhs)
+		{
+			return RasterTileDistanceSquared(lhs, kCompositionTileSize, wide->viewport) <
+				RasterTileDistanceSquared(rhs, kCompositionTileSize, wide->viewport);
+		});
+		check(tiles == std::array<SignedTileCoordinate, 4>{{{ 0, 0 }, { 1, 0 }, { -3, 0 }, { 2, 2 }}},
+			"visible and margin tiles order by distance from the viewport");
+	}
+
+	void TestUndoCachePartialRelease(Checks& check)
+	{
+		UndoCachePlanner planner({ 4 * kUndoTileBytes, 20 });
+		const UndoCacheEntryId first{ 1 };
+		check(planner.Reserve(first, 4).status == UndoCacheReservationStatus::Reserved &&
+			!planner.ReleaseTiles(first, 1) && planner.Commit(first), "pending slot counts cannot be released");
+		check(!planner.ReleaseTiles(first, 5) && planner.ReleaseTiles(first, 2) &&
+			planner.UsedSlotCount() == 2 && planner.Entries().front().tileCount == 2,
+			"partial release decrements both slot counts");
+		const UndoCacheEntryId second{ 2 };
+		const auto reservation = planner.Reserve(second, 2);
+		check(reservation.status == UndoCacheReservationStatus::Reserved && reservation.evictedEntries.empty() &&
+			planner.Commit(second) && planner.UsedSlotCount() == 4, "released slots can be reserved without evicting a useful ticket");
+		check(planner.ReleaseTiles(first, 2) && planner.ReleaseTiles(second, 2) &&
+			planner.Contains(first) && planner.Entries().front().tileCount == 0 && planner.UsedSlotCount() == 0,
+			"drained entries keep their FIFO metadata");
+		for (uint64_t value = 3; value <= 20; ++value)
+		{
+			const UndoCacheEntryId id{ value };
+			const auto next = planner.Reserve(id, 1);
+			check(next.status == UndoCacheReservationStatus::Reserved && next.evictedEntries.empty() &&
+				planner.Commit(id) && planner.ReleaseTiles(id, 1), "empty entries occupy FIFO positions");
+		}
+		check(planner.Entries().size() == 20 && planner.UsedSlotCount() == 0, "twenty empty entries fill the FIFO without consuming slots");
+		const auto overflow = planner.Reserve({ 21 }, 1);
+		check(overflow.status == UndoCacheReservationStatus::Reserved && overflow.evictedEntries == std::vector<UndoCacheEntryId>{ first } &&
+			planner.Entries().size() == 20 && planner.Entries().front().id == second && planner.UsedSlotCount() == 1,
+			"the twenty-first entry evicts the oldest empty ticket");
+	}
+
+	void TestVisibleRecoveryGuarantee(Checks& check)
+	{
+		using Guarantee = VisibleRecoveryGuarantee;
+		check(SelectVisibleRecoveryGuarantee(true, true, true, true, 0.0) == Guarantee::Rest &&
+			SelectVisibleRecoveryGuarantee(false, false, true, true, 0.0) == Guarantee::Rest,
+			"at-rest phase and inactive pan both preserve the visible recovery guarantee");
+		check(SelectVisibleRecoveryGuarantee(false, true, false, true, 0.0) == Guarantee::Still,
+			"held pan with no integer viewport change guarantees immediate visible recovery");
+		check(SelectVisibleRecoveryGuarantee(false, true, true, true, 99.9) == Guarantee::None,
+			"moving viewport uses the normal budget before the starvation threshold");
+		check(SelectVisibleRecoveryGuarantee(false, true, true, true, 100.0) == Guarantee::Starved &&
+			SelectVisibleRecoveryGuarantee(false, true, true, true, 101.0) == Guarantee::Starved,
+			"moving viewport guarantees visible recovery at and after the starvation threshold");
+		check(SelectVisibleRecoveryGuarantee(true, false, false, false, 100.0) == Guarantee::None &&
+			SelectVisibleRecoveryGuarantee(false, true, false, false, 100.0) == Guarantee::None &&
+			SelectVisibleRecoveryGuarantee(false, true, true, false, 100.0) == Guarantee::None,
+			"fully ready viewport never guarantees recovery");
+	}
+
 	void TestPanDiagnosticSamples(Checks& check)
 	{
 		check(PanFrameWorkMilliseconds(12.0, 3.0, 5.0) == 4.0 && PanFrameWorkMilliseconds(2.0, 1.0, 2.0) == 0.0,
@@ -98,6 +181,18 @@ namespace
 		check(samples.SortedPercentile(50) == 2048.0 && samples.SortedPercentile(90) == 3687.0 &&
 			samples.SortedPercentile(95) == 3892.0 && samples.SortedPercentile(99) == 4056.0,
 			"pan sample percentiles use nearest rank");
+	}
+
+	void TestHistoryOperationClassification(Checks& check)
+	{
+		using Class = HistoryOperationClass;
+		check(ClassifyHistoryOperation(2, 0, 0) == Class::Hot, "all affected domains are hot and visible");
+		check(ClassifyHistoryOperation(1, 1, 0) == Class::Mixed, "hot copy and cold redraw are mixed");
+		check(ClassifyHistoryOperation(1, 0, 1) == Class::Mixed, "hot copy with an offscreen footprint is mixed");
+		check(ClassifyHistoryOperation(0, 2, 0) == Class::Cold, "fully visible redraw is cold");
+		check(ClassifyHistoryOperation(0, 2, 1) == Class::Cold, "offscreen footprint alone does not make redraw mixed");
+		check(ClassifyHistoryOperation(0, 0, 2) == Class::Offscreen, "no visible writes are offscreen");
+		check(ClassifyHistoryOperation(0, 0, 0, true) == Class::FocusLayer, "L1-only undo has its own class");
 	}
 
 	void TestTouchpadPredictionVelocity(Checks& check)
@@ -3247,7 +3342,11 @@ int RunDraw3CanvasPanTests()
 	TestTouchpadInteractionOutput(check);
 	TestTouchpadPredictionVelocity(check);
 	TestPanDiagnosticSamples(check);
+	TestHistoryOperationClassification(check);
 	TestCanvasTileRecoveryBudget(check);
+	TestRasterCacheResidency(check);
+	TestUndoCachePartialRelease(check);
+	TestVisibleRecoveryGuarantee(check);
 	TestFlingBooster(check);
 	TestFlingController(check);
 	TestGestureDispatchAndSlop(check);

@@ -1647,7 +1647,8 @@ namespace Inkeys::Drawing::Draw3
 			size_t pageIndex = 0;
 			CompositionNodeId node = {};
 			SignedTileCoordinate tile = {};
-			uint64_t rasterGeneration = 0;
+			HistoryCanvasIdentity canvas = {};
+			InkHistoryRasterKey rasterKey = {};
 		};
 
 		InkPixelBounds VisibleInkBounds(InkViewport viewport,
@@ -2092,11 +2093,13 @@ namespace Inkeys::Drawing::Draw3
 
 		RECT L2WorldViewport(const InkViewport& viewport, int width, int height) noexcept
 		{
+			if (viewport.scale != 1.0f) return {};
 			RECT rect = GetFullCanvasRect(width, height);
 			OffsetRect(&rect, static_cast<LONG>(viewport.x), static_cast<LONG>(viewport.y));
 			return rect;
 		}
 
+		// viewport 必须来自 L2WorldViewport，偏移只适用于 1x 设备栅格。
 		RECT L2ScreenRect(RECT world, const RECT& viewport) noexcept
 		{
 			if (IsEmptyRect(world)) return {};
@@ -2191,15 +2194,180 @@ namespace Inkeys::Drawing::Draw3
 			return PanPresentPlan::Scroll;
 		}
 
-		RECT VisibleL2Tile(SignedTileCoordinate tile, const RECT& viewport) noexcept
+		RECT VisibleL2Tile(SignedTileCoordinate tile, const RECT& viewport,
+			uint32_t tileSize = kCompositionTileSize) noexcept
 		{
-			const double left = static_cast<double>(tile.x) * kCompositionTileSize;
-			const double top = static_cast<double>(tile.y) * kCompositionTileSize;
+			const double left = static_cast<double>(tile.x) * tileSize;
+			const double top = static_cast<double>(tile.y) * tileSize;
 			const RECT bounds = { SaturatingFloorToLong(left), SaturatingFloorToLong(top),
-				SaturatingCeilToLong(left + kCompositionTileSize), SaturatingCeilToLong(top + kCompositionTileSize) };
+				SaturatingCeilToLong(left + tileSize), SaturatingCeilToLong(top + tileSize) };
 			RECT visible = {};
 			IntersectRect(&visible, &bounds, &viewport);
 			return visible;
+		}
+
+		RECT HistoryItemPixelBounds(const RenderItemState& item) noexcept
+		{
+			const auto& bounds = item.pixelBounds;
+			return { SaturatingFloorToLong(bounds.left), SaturatingFloorToLong(bounds.top),
+				SaturatingCeilToLong(bounds.right), SaturatingCeilToLong(bounds.bottom) };
+		}
+
+		L2RectList HistoryTargetRects(const RenderItemState& item, SignedTileCoordinate domain,
+			const RECT& pixelBounds) noexcept
+		{
+			constexpr int32_t tilesPerAxis = kCompositionTileSize / kUndoTileSize;
+			static_assert(tilesPerAxis * tilesPerAxis <= std::tuple_size_v<decltype(L2RectList::rects)>);
+			L2RectList result;
+			const RECT clipped = VisibleL2Tile(domain, pixelBounds);
+			if (IsEmptyRect(clipped)) return result;
+
+			// 仅取有几何足迹的 128 子瓦片。先裁到 LONG 像素域，避免极端瓦片坐标溢出。
+			const int32_t firstX = domain.x * tilesPerAxis, firstY = domain.y * tilesPerAxis;
+			for (int32_t x = firstX; x < firstX + tilesPerAxis; ++x)
+			{
+				for (int32_t y = firstY; y < firstY + tilesPerAxis; ++y)
+				{
+					const SignedTileCoordinate tile{ x, y };
+					if (!std::binary_search(item.undoTiles.begin(), item.undoTiles.end(), tile)) continue;
+					const RECT affected = VisibleL2Tile(tile, clipped, kUndoTileSize);
+					if (!IsEmptyRect(affected)) result.rects[result.count++] = affected;
+				}
+			}
+			return result;
+		}
+
+		bool HistoryFootprintExtendsOutside(std::span<const RECT> footprint, const RECT& view) noexcept
+		{
+			return std::any_of(footprint.begin(), footprint.end(), [&](const RECT& rect)
+			{
+				return rect.left < view.left || rect.top < view.top ||
+					rect.right > view.right || rect.bottom > view.bottom;
+			});
+		}
+
+		constexpr std::array kHistoryOperationClassNames{ "hot", "mixed", "cold", "offscreen", "focus_layer" };
+
+		struct HistoryOperationDomains
+		{
+			size_t hot = 0, cold = 0, offscreen = 0;
+			bool focusLayer = false;
+		};
+
+		struct HistoryOperationFootprintCounts
+		{
+			size_t written = 0, offscreen = 0;
+		};
+
+		HistoryOperationFootprintCounts MeasureHistoryOperationFootprint(const RenderItemState& item,
+			const InkViewport& viewport, int width, int height, std::span<const RECT> writes = {}) noexcept
+		{
+			const RECT view = L2WorldViewport(viewport, width, height);
+			const RECT pixelBounds = HistoryItemPixelBounds(item);
+			HistoryOperationFootprintCounts counts;
+			for (const auto tile : item.compositionTiles)
+			{
+				const auto footprint = HistoryTargetRects(item, tile, pixelBounds);
+				if (HistoryFootprintExtendsOutside(footprint.Rects(), view)) ++counts.offscreen;
+
+				// 热拷回和静止重做写矩形，同一可见 256 域内的多次写入只计一次。
+				if (writes.empty()) continue;
+				const RECT screen = L2ScreenRect(VisibleL2Tile(tile, view), view);
+				if (std::any_of(writes.begin(), writes.end(), [&](const RECT& written)
+					{ RECT overlap = {}; return IntersectRect(&overlap, &screen, &written) != FALSE; }))
+					++counts.written;
+			}
+			return counts;
+		}
+
+		struct HistoryCacheCompactionStats
+		{
+			size_t evictedEntries = 0, evictedSlots = 0, movedSlots = 0, releasedPages = 0;
+			uint64_t bytesBefore = 0, bytesAfter = 0;
+			double totalMs = 0.0, maxStepMs = 0.0;
+		};
+
+		void LogHistoryCacheCompaction(const HistoryCacheCompactionStats& stats) noexcept
+		{
+			LogCanvasPan("cache-compaction evicted-entries=%zu evicted-slots=%zu moved-slots=%zu released-pages=%zu "
+				"bytes-before=%llu bytes-after=%llu total-ms=%.3f max-step-ms=%.3f",
+				stats.evictedEntries, stats.evictedSlots, stats.movedSlots, stats.releasedPages,
+				static_cast<unsigned long long>(stats.bytesBefore), static_cast<unsigned long long>(stats.bytesAfter),
+				stats.totalMs, stats.maxStepMs);
+		}
+
+		struct PendingResidencyEviction
+		{
+			HistoryCanvasIdentity canvas;
+			InkHistoryRasterKey rasterKey;
+			RasterCacheBounds bounds;
+			HistoryCacheCompactionStats stats;
+			bool evictionComplete = false;
+		};
+
+		enum class HistoryCacheMaintenanceStep { Continue, Complete, DeviceLost };
+
+		HistoryCacheMaintenanceStep AdvanceHistoryCacheMaintenance(InkHistoryGpuCache& cache,
+			PendingResidencyEviction& work, std::span<const SignedTileCoordinate> protectedTiles, bool diagnostics)
+		{
+			const double start = diagnostics ? GetQpcTimeMilliseconds() : 0.0;
+			const bool compacting = work.evictionComplete;
+			size_t evicted = 0;
+			bool released = false;
+			auto moved = HistoryCacheCompactionStep::NoMove;
+			if (compacting)
+			{
+				// 已空页先释放，避免把存活槽搬进正待退役的页。
+				released = cache.ReleaseEmptyPageAtRest();
+				if (!released) moved = cache.CompactOneSlotAtRest(work.rasterKey);
+			}
+			else
+			{
+				evicted = cache.EvictOutsideResidency(work.canvas, work.rasterKey, work.bounds,
+					protectedTiles, diagnostics ? &work.stats.evictedEntries : nullptr);
+				// 淘汰结束后先回到顶层空闲点，再按同一让出规则迁移或释放。
+				work.evictionComplete = evicted == 0;
+			}
+			if (diagnostics)
+			{
+				const double ms = GetQpcTimeMilliseconds() - start;
+				work.stats.totalMs += ms;
+				work.stats.maxStepMs = (std::max)(work.stats.maxStepMs, ms);
+				work.stats.evictedSlots += evicted;
+				work.stats.movedSlots += moved == HistoryCacheCompactionStep::Moved;
+				work.stats.releasedPages += released;
+			}
+			if (moved == HistoryCacheCompactionStep::DeviceLost) return HistoryCacheMaintenanceStep::DeviceLost;
+			return compacting && !released && moved == HistoryCacheCompactionStep::NoMove
+				? HistoryCacheMaintenanceStep::Complete : HistoryCacheMaintenanceStep::Continue;
+		}
+
+		enum class ResidencyEvictionGate { Ready, Yield, Motion };
+
+		template<class CheckGate, class Advance, class Finish>
+		bool ServiceResidencyEvictionBatch(std::optional<PendingResidencyEviction>& pending,
+			CheckGate&& checkGate, Advance&& advance, Finish&& finish)
+		{
+			if (!pending) return false;
+			const auto before = checkGate();
+			if (before == ResidencyEvictionGate::Motion) pending.reset();
+			if (before != ResidencyEvictionGate::Ready) return false;
+
+			const auto result = advance(*pending);
+			if (result == HistoryCacheMaintenanceStep::DeviceLost)
+			{
+				pending.reset();
+				return true;
+			}
+			// 一批提交后重查输入。新运动只取消后续维护，已完成的批次仍然有效。
+			const auto after = checkGate();
+			if (after == ResidencyEvictionGate::Motion) pending.reset();
+			else if (after == ResidencyEvictionGate::Ready && result == HistoryCacheMaintenanceStep::Complete)
+			{
+				finish(*pending);
+				pending.reset();
+			}
+			return true;
 		}
 
 		// 不在表中的可见瓦片已就绪。表内有效域是随上次搬移保留的世界像素，补画不得覆盖。
@@ -2213,6 +2381,7 @@ namespace Inkeys::Drawing::Draw3
 			InkHistoryRasterKey rasterKey = {};
 			std::vector<Entry> missing; // 按 tile 升序
 			uint64_t generation = 1;
+			double visibleRecoverySinceMs = 0.0; // QPC 毫秒，最近一次补块或开始等待的时刻
 
 			auto Find(SignedTileCoordinate tile) const noexcept
 			{
@@ -2230,6 +2399,7 @@ namespace Inkeys::Drawing::Draw3
 			}
 			void Reset(InkHistoryRasterKey key, std::vector<SignedTileCoordinate> tiles)
 			{
+				if (rasterKey != key || missing.empty() || tiles.empty()) visibleRecoverySinceMs = 0.0;
 				rasterKey = key;
 				std::sort(tiles.begin(), tiles.end());
 				tiles.erase(std::unique(tiles.begin(), tiles.end()), tiles.end());
@@ -2242,12 +2412,28 @@ namespace Inkeys::Drawing::Draw3
 			{
 				rasterKey = key;
 				missing.clear();
+				visibleRecoverySinceMs = 0.0;
 				++generation;
 			}
 			void MarkReady(SignedTileCoordinate tile)
 			{
 				const auto found = Find(tile);
-				if (found != missing.end() && found->tile == tile) missing.erase(found);
+				if (found == missing.end() || found->tile != tile) return;
+				missing.erase(found);
+				visibleRecoverySinceMs = missing.empty() ? 0.0 : GetQpcTimeMilliseconds();
+			}
+			void MarkMissing(SignedTileCoordinate tile)
+			{
+				const auto found = Find(tile);
+				if (found == missing.end() || found->tile != tile) missing.insert(found, Entry{ tile, {} });
+				else missing[found - missing.cbegin()].validWorld = {};
+			}
+			VisibleRecoveryGuarantee BeginVisibleRecoveryFrame(double nowMs, bool atRest, bool panActive,
+				bool viewportChanged) noexcept
+			{
+				if (!missing.empty() && visibleRecoverySinceMs == 0.0) visibleRecoverySinceMs = nowMs;
+				return SelectVisibleRecoveryGuarantee(atRest, panActive, viewportChanged, !missing.empty(),
+					nowMs - visibleRecoverySinceMs);
 			}
 			TileReadiness Shifted(const L2ViewportShift& shift, const CanvasRuntimeHistory& history) const
 			{
@@ -2283,6 +2469,8 @@ namespace Inkeys::Drawing::Draw3
 						}
 					}
 				}
+				// 只要可见区持续缺块，整数平移重排缺块时就沿用等待时间。
+				if (!next.missing.empty()) next.visibleRecoverySinceMs = visibleRecoverySinceMs;
 				return next;
 			}
 			L2RectList InvalidRects(SignedTileCoordinate tile, const InkViewport& viewport,
@@ -2306,11 +2494,251 @@ namespace Inkeys::Drawing::Draw3
 			}
 		};
 
+		// 空区间只清除；下一次补块仍按原历史回放。
+		void ClearFailedHistoryTiles(InkRenderer& renderer, InkHistoryGpuCache& cache, TileReadiness& readiness,
+			CompositionRestoreRequest request, DirtyRegion& dirty, bool preserveRingOrigin = false)
+		{
+			request.rangeEnd = 0;
+			CompositionRestoreResult cleared;
+			try { cleared = cache.RestoreComposition(request); }
+			catch (const std::exception&) {}
+			dirty.Add(cleared.region);
+			if (cleared.path == CompositionRestorePath::Failed)
+			{
+				// 整面透明与布局无关，运动 Redo 即使走整清回退也保留环形原点。
+				const POINT origin = preserveRingOrigin ? renderer.L2Origin() : POINT{};
+				renderer.ClearRTV(renderer.layerL2RTV.Get(), kTransparentLayerClearColor);
+				if (origin.x || origin.y) renderer.AdvanceL2Origin(origin.x, origin.y);
+				readiness.Reset(request.rasterKey, CollectVisibleCompositionTiles(*request.history,
+					request.RasterViewport(), request.canvasWidth, request.canvasHeight));
+				dirty.Add(GetFullCanvasRect(request.canvasWidth, request.canvasHeight));
+			}
+			for (const auto tile : request.tiles) readiness.MarkMissing(tile);
+			++readiness.generation;
+		}
+
+		bool HistoryRectCovered(const RECT& bounds, std::span<const RECT> coverage) noexcept
+		{
+			if (IsEmptyRect(bounds)) return true;
+			while (!coverage.empty())
+			{
+				const RECT& covering = coverage.front();
+				coverage = coverage.subspan(1);
+				RECT intersection{};
+				if (!IntersectRect(&intersection, &bounds, &covering)) continue;
+				const auto uncovered = SubtractL2Rect(bounds, intersection);
+				return std::all_of(uncovered.Rects().begin(), uncovered.Rects().end(),
+					[&](const RECT& part) { return HistoryRectCovered(part, coverage); });
+			}
+			return false;
+		}
+
+		void AppendHistoryRetainedRects(const RECT& bounds, std::span<const RECT> target,
+			std::vector<RECT>& coverage)
+		{
+			if (IsEmptyRect(bounds)) return;
+			while (!target.empty())
+			{
+				const RECT& affected = target.front();
+				target = target.subspan(1);
+				RECT intersection{};
+				if (!IntersectRect(&intersection, &bounds, &affected)) continue;
+				const auto retained = SubtractL2Rect(bounds, intersection);
+				for (const RECT& part : retained.Rects()) AppendHistoryRetainedRects(part, target, coverage);
+				return;
+			}
+			coverage.push_back(bounds);
+		}
+
+		struct AppendUndoPlan
+		{
+			struct HotDomain
+			{
+				SignedTileCoordinate tile;
+				RECT raster;
+			};
+			std::vector<HotDomain> hot;
+			std::vector<SignedTileCoordinate> cold;
+		};
+
+		AppendUndoPlan PlanAppendUndo(const RenderItemState& item, const TileReadiness& readiness,
+			const HotPreimageRestorePlan* preimage, const InkViewport& viewport, int width, int height,
+			HistoryOperationDomains* counts)
+		{
+			const RECT view = L2WorldViewport(viewport, width, height);
+			const RECT pixelBounds = preimage || counts ? HistoryItemPixelBounds(item) : RECT{};
+			AppendUndoPlan plan;
+			std::vector<RECT> coverage;
+			for (const auto tile : item.compositionTiles)
+			{
+				const RECT domain = VisibleL2Tile(tile, view);
+				const bool visible = !IsEmptyRect(domain);
+				L2RectList footprint;
+				if (counts || (preimage && visible))
+				{
+					footprint = HistoryTargetRects(item, tile, pixelBounds);
+					// 足迹跨过窗边即计入屏外，即使同一瓦片仍有可见写域。
+					if (counts && HistoryFootprintExtendsOutside(footprint.Rects(), view)) ++counts->offscreen;
+				}
+				if (!visible) continue;
+				if (preimage)
+				{
+					L2RectList target;
+					for (const RECT& affected : footprint.Rects())
+					{
+						RECT clipped{};
+						if (IntersectRect(&clipped, &affected, &domain)) target.rects[target.count++] = clipped;
+					}
+					coverage.clear();
+					for (const auto& captured : preimage->tiles)
+					{
+						RECT overlap{};
+						if (IntersectRect(&overlap, &captured.validCaptureRect, &domain)) coverage.push_back(overlap);
+					}
+					if (std::all_of(target.Rects().begin(), target.Rects().end(),
+						[&](const RECT& rect) { return HistoryRectCovered(rect, coverage); }))
+					{
+						const auto old = readiness.Find(tile);
+						const RECT& valid = old != readiness.missing.end() && old->tile == tile ? old->validWorld : domain;
+						RECT validInDomain{};
+						IntersectRect(&validInDomain, &valid, &domain);
+						// 逐个扣除 T 的矩形，保留子瓦片之间仍有效的旧像素。
+						const bool hasCapture = !coverage.empty();
+						AppendHistoryRetainedRects(validInDomain, target.Rects(), coverage);
+						if (HistoryRectCovered(domain, coverage))
+						{
+							if (hasCapture) plan.hot.push_back({ tile, domain });
+							continue;
+						}
+					}
+				}
+				plan.cold.push_back(tile);
+			}
+			if (counts)
+			{
+				counts->hot = plan.hot.size();
+				counts->cold = plan.cold.size();
+			}
+			return plan;
+		}
+
+		// 静止与运动的追加撤回共用写域计划。全部写入成功前，原历史和热票据仍是权威状态。
+		const char* ApplyAppendUndo(InkRenderer& renderer, InkHistoryGpuCache& cache, TileReadiness& readiness,
+			HistoryCanvasIdentity identity, InkHistoryRasterKey key, const InkCanvas& canvas, CanvasPageRuntimeState& runtime,
+			const RenderItemState& item, int width, int height, DirtyRegion& dirty, HistoryOperationDomains* counts = nullptr,
+			size_t* redrawTiles = nullptr, bool focusPending = false, bool failAfterHot = false)
+		{
+			const auto id = item.id;
+			const auto viewport = canvas.Viewport();
+			if (readiness.rasterKey != key || runtime.history.LastVisibleItem() != id || !IsValidViewport(viewport))
+				return nullptr;
+			std::optional<HotPreimageRestorePlan> preimage;
+			AppendUndoPlan plan;
+			std::optional<CanvasRuntimeHistory> candidate;
+			std::vector<SignedTileCoordinate> written;
+			try
+			{
+				if (!focusPending) preimage = cache.FindHotPreimage(identity, id, key, runtime.rasterState);
+				plan = PlanAppendUndo(item, readiness, preimage ? &*preimage : nullptr, viewport, width, height, counts);
+				if (!plan.cold.empty())
+				{
+					candidate.emplace(runtime.history);
+					if (!candidate->UndoLastVisible(id)) return nullptr;
+				}
+				const size_t visibleDomains = plan.hot.size() + plan.cold.size();
+				written.reserve(visibleDomains);
+				readiness.missing.reserve(readiness.missing.size() + visibleDomains);
+			}
+			catch (const std::exception&) { return nullptr; }
+
+			const size_t originalEnd = static_cast<size_t>(id.index) + (focusPending ? 0 : 1);
+			CompositionRestoreRequest request{ identity, key, &canvas, &runtime.history, {}, originalEnd,
+				viewport.x, viewport.y, width, height };
+			request.readinessRestore = true;
+			const RECT view = L2WorldViewport(viewport, width, height);
+			const auto rollback = [&]() -> const char*
+			{
+				if (written.empty()) return nullptr;
+				request.tiles = written;
+				// 即使回放抛出异常，已尝试写过的屏幕域也要送入呈现脏区。
+				for (const auto tile : written) dirty.Add(L2ScreenRect(VisibleL2Tile(tile, view), view));
+				CompositionRestoreResult restored;
+				try { restored = cache.RestoreComposition(request); }
+				catch (const std::exception&) {}
+				dirty.Add(restored.region);
+				if (restored.path == CompositionRestorePath::Failed)
+					ClearFailedHistoryTiles(renderer, cache, readiness, request, dirty);
+				else
+				{
+					for (const auto tile : written) readiness.MarkReady(tile);
+					++readiness.generation;
+				}
+				return nullptr;
+			};
+
+			for (const auto& domain : plan.hot)
+			{
+				written.push_back(domain.tile);
+				HotPreimagePasteResult pasted;
+				try { pasted = cache.PasteHotPreimage(*preimage, viewport, width, height, domain.raster); }
+				catch (const std::exception&) { return rollback(); }
+				dirty.Add(pasted.region);
+				if (pasted.region.Empty() || failAfterHot) return rollback();
+			}
+
+			CompositionRestoreResult restored;
+			restored.path = CompositionRestorePath::Empty;
+			if (candidate)
+			{
+				auto replay = request;
+				replay.history = &*candidate;
+				replay.tiles = plan.cold;
+				replay.rangeEnd = candidate->Items().size();
+				try { restored = cache.RestoreComposition(replay); }
+				catch (const std::exception&)
+				{
+					written.insert(written.end(), plan.cold.begin(), plan.cold.end());
+					return rollback();
+				}
+				if (redrawTiles) *redrawTiles += restored.tileCount;
+				dirty.Add(restored.region);
+				// 恢复按有序瓦片写入；失败块本身也可能已被清除或部分写入。
+				const size_t attempted = (std::min)(plan.cold.size(), restored.tileCount + 1);
+				written.insert(written.end(), plan.cold.begin(), plan.cold.begin() + attempted);
+				if (restored.path == CompositionRestorePath::Failed || restored.tileCount != plan.cold.size()) return rollback();
+			}
+
+			if (candidate) runtime.history = std::move(*candidate);
+			else
+			{
+				bool committed = false;
+				try { committed = runtime.history.UndoLastVisible(id); }
+				catch (const std::exception&) {}
+				if (!committed) return rollback();
+			}
+			runtime.rasterState = runtime.beforeStates[id.index];
+			--runtime.operationCursor;
+			for (const auto tile : written) readiness.MarkReady(tile);
+			if (!written.empty()) ++readiness.generation;
+			if (preimage) cache.SettleHotPreimage(preimage->entryId, true);
+
+			if (!plan.hot.empty()) return plan.cold.empty() ? "hot_preimage" : "mixed";
+			return CompositionRestorePathName(restored.path);
+		}
+
+		enum class MovingRedoTestFailure { None, Readiness, Transaction };
+
+		uint64_t CaptureMovingRedoPreimage(InkHistoryGpuCache& cache, TileReadiness& readiness, HistoryCanvasIdentity identity,
+			InkHistoryRasterKey key, const InkCanvas& canvas, const CanvasPageRuntimeState& runtime, const RenderItemState& item,
+			InkRasterStateToken afterState, int width, int height, DirtyRegion& dirty, bool failReadiness);
+
 		// 在绘制线程的命令安全点准备候选；L2 的全部可见写域成功后才发布新历史和就绪代次。
 		template<class AllocateToken>
 		bool ApplyMovingHistoryOperation(InkRenderer& renderer, InkHistoryGpuCache& cache, TileReadiness& readiness,
 			HistoryCanvasIdentity identity, InkHistoryRasterKey key, InkCanvas& canvas, CanvasPageRuntimeState& runtime,
-			bool redo, int width, int height, DirtyRegion& dirty, AllocateToken&& allocateToken, size_t* redrawTiles = nullptr)
+			bool redo, int width, int height, DirtyRegion& dirty, AllocateToken&& allocateToken, size_t* redrawTiles = nullptr,
+			HistoryOperationDomains* undoDomains = nullptr, bool undoFocusPending = false, bool failUndoAfterHot = false,
+			bool* redoRearmed = nullptr, MovingRedoTestFailure redoTestFailure = MovingRedoTestFailure::None)
 		{
 			if (readiness.rasterKey != key) return false;
 			EnsureOperationJournal(runtime);
@@ -2322,6 +2750,12 @@ namespace Inkeys::Drawing::Draw3
 			if (!item || item->strokeIndex >= canvas.Strokes().size()) return false;
 
 			const bool replace = operation.kind == CanvasOperationKind::Replace;
+			if (!redo && !replace)
+			{
+				if (id.index >= runtime.beforeStates.size() || id.index < runtime.undoFloor) return false;
+				return ApplyAppendUndo(renderer, cache, readiness, identity, key, canvas, runtime, *item,
+					width, height, dirty, undoDomains, redrawTiles, undoFocusPending, failUndoAfterHot) != nullptr;
+			}
 			CanvasPageRuntimeState candidate;
 			std::optional<InkCanvas> replacementCanvas;
 			std::vector<SignedTileCoordinate> tiles = item->compositionTiles;
@@ -2340,19 +2774,18 @@ namespace Inkeys::Drawing::Draw3
 			}
 			else
 			{
-				if (id.index >= runtime.beforeStates.size() || (!redo && id.index < runtime.undoFloor) ||
-					(redo && id.index >= runtime.afterStates.size())) return false;
-				const bool edited = redo && HasShapeEditOperations(runtime);
-				if (redo && !edited && !CanRedoFromRasterState(runtime, id)) return false;
+				if (id.index >= runtime.beforeStates.size() || id.index >= runtime.afterStates.size()) return false;
+				const bool edited = HasShapeEditOperations(runtime);
+				if (!edited && !CanRedoFromRasterState(runtime, id)) return false;
 				candidate.history = runtime.history;
-				if (redo ? !candidate.history.RedoLastUndone(id) : !candidate.history.UndoLastVisible(id)) return false;
-				candidate.rasterState = !redo ? runtime.beforeStates[id.index] :
-					(edited ? allocateToken() : runtime.afterStates[id.index]);
+				if (!candidate.history.RedoLastUndone(id)) return false;
+				candidate.rasterState = edited ? allocateToken() : runtime.afterStates[id.index];
 			}
 
 			const auto viewport = canvas.Viewport();
 			const RECT world = L2WorldViewport(viewport, width, height);
 			std::erase_if(tiles, [&](SignedTileCoordinate tile) { return IsEmptyRect(VisibleL2Tile(tile, world)); });
+			uint64_t redoTicket = 0;
 			if (!tiles.empty())
 			{
 				CompositionRestoreRequest request{ identity, key, replacementCanvas ? &*replacementCanvas : &canvas,
@@ -2361,6 +2794,9 @@ namespace Inkeys::Drawing::Draw3
 				request.readinessRestore = true;
 				// 先给局部回滚留出条目。后续瓦片分配失败时，前面写过的块也要清回透明。
 				readiness.missing.reserve(readiness.missing.size() + tiles.size());
+				if (!replace)
+					redoTicket = CaptureMovingRedoPreimage(cache, readiness, identity, key, canvas, runtime, *item,
+						candidate.rasterState, width, height, dirty, redoTestFailure == MovingRedoTestFailure::Readiness);
 				const auto restoreTiles = [&]() -> CompositionRestoreResult
 				{
 					try { return cache.RestoreComposition(request); }
@@ -2369,28 +2805,13 @@ namespace Inkeys::Drawing::Draw3
 				const auto result = restoreTiles();
 				if (redrawTiles) *redrawTiles += result.tileCount;
 				dirty.Add(result.region);
-				if (result.path == CompositionRestorePath::Failed)
+				if (result.path == CompositionRestorePath::Failed || (!replace && redoTestFailure == MovingRedoTestFailure::Transaction))
 				{
+					if (redoTicket) cache.CancelPreimage(redoTicket);
 					if (replace) renderer.ClearShapeRenderCache();
-					// 回滚到透明的 Missing 状态，空区间只清除；下一次补块按原历史回放。
 					request.documentCanvas = &canvas;
 					request.history = &runtime.history;
-					request.rangeEnd = 0;
-					const auto cleared = restoreTiles();
-					dirty.Add(cleared.region);
-					if (cleared.path == CompositionRestorePath::Failed)
-					{
-						// 无法局部清除时走整面清零，不能把半成品留在任何就绪块中。
-						renderer.ClearRTV(renderer.layerL2RTV.Get(), kTransparentLayerClearColor);
-						readiness.Reset(key, CollectVisibleCompositionTiles(runtime.history, viewport, width, height));
-						dirty.Add(GetFullCanvasRect(width, height));
-					}
-					for (const auto tile : tiles)
-					{
-						readiness.MarkReady(tile);
-						readiness.missing.insert(readiness.Find(tile), TileReadiness::Entry{ tile, {} });
-					}
-					++readiness.generation;
+					ClearFailedHistoryTiles(renderer, cache, readiness, request, dirty, !replace);
 					return false;
 				}
 			}
@@ -2402,18 +2823,21 @@ namespace Inkeys::Drawing::Draw3
 			}
 			else
 			{
-				if (redo)
-				{
-					runtime.beforeStates[id.index] = runtime.rasterState;
-					runtime.afterStates[id.index] = candidate.rasterState;
-					++runtime.operationCursor;
-				}
-				else --runtime.operationCursor;
+				runtime.beforeStates[id.index] = runtime.rasterState;
+				runtime.afterStates[id.index] = candidate.rasterState;
+				++runtime.operationCursor;
 				runtime.rasterState = candidate.rasterState;
 				runtime.history = std::move(candidate.history);
 			}
 			for (const auto tile : tiles) readiness.MarkReady(tile);
 			if (!tiles.empty()) ++readiness.generation;
+			if (replace) cache.DiscardHotPreimages();
+			if (redoTicket)
+			{
+				const bool committed = cache.CommitPreimage(redoTicket);
+				if (!committed) cache.CancelPreimage(redoTicket);
+				if (redoRearmed) *redoRearmed = committed;
+			}
 			return true;
 		}
 
@@ -2717,26 +3141,45 @@ namespace Inkeys::Drawing::Draw3
 			return allReady;
 		}
 
-		// 前像按屏幕 128 块复制，块可能跨越相邻 256 瓦片：按实际复制的屏幕矩形求瓦片。
-		void AppendPreimageTiles(std::span<const SignedTileCoordinate> undoTiles, const InkViewport& viewport,
-			int width, int height, std::vector<SignedTileCoordinate>& tiles)
+		// 128 与 256 使用同一栅格原点；每个非空采集矩形只落在一个 256 读域内。
+		void AppendPreimageTiles(const HotPreimageCapturePlan& plan, std::vector<SignedTileCoordinate>& tiles)
 		{
-			for (const HotPreimageScreenRect& rect : PlanHotPreimageScreenRects(
-				undoTiles, viewport.x, viewport.y, width, height))
+			const auto tileOf = [](LONG edge)
 			{
-				RECT screen = { rect.left, rect.top, rect.right, rect.bottom };
-				screen.left = (std::max)(screen.left, 0L); screen.top = (std::max)(screen.top, 0L);
-				screen.right = (std::min)(screen.right, static_cast<LONG>(width));
-				screen.bottom = (std::min)(screen.bottom, static_cast<LONG>(height));
-				if (screen.left >= screen.right || screen.top >= screen.bottom) continue;
-				const auto tileOf = [](double canvas) { return static_cast<int32_t>(std::floor(canvas / kCompositionTileSize)); };
-				const int32_t firstX = tileOf(static_cast<double>(viewport.x) + screen.left);
-				const int32_t lastX = tileOf(static_cast<double>(viewport.x) + screen.right - 1);
-				const int32_t firstY = tileOf(static_cast<double>(viewport.y) + screen.top);
-				const int32_t lastY = tileOf(static_cast<double>(viewport.y) + screen.bottom - 1);
-				for (int32_t y = firstY; y <= lastY; ++y)
-					for (int32_t x = firstX; x <= lastX; ++x)
-						tiles.push_back({ x, y });
+				return static_cast<int32_t>(std::floor(static_cast<double>(edge) / kCompositionTileSize));
+			};
+			for (const auto& tile : plan.tiles)
+				tiles.push_back({ tileOf(tile.validCaptureRect.left), tileOf(tile.validCaptureRect.top) });
+		}
+
+		uint64_t CaptureMovingRedoPreimage(InkHistoryGpuCache& cache, TileReadiness& readiness, HistoryCanvasIdentity identity,
+			InkHistoryRasterKey key, const InkCanvas& canvas, const CanvasPageRuntimeState& runtime, const RenderItemState& item,
+			InkRasterStateToken afterState, int width, int height, DirtyRegion& dirty, bool failReadiness)
+		{
+			const auto viewport = canvas.Viewport();
+			const auto plan = PlanHotPreimageCapture(item.undoTiles, viewport, width, height);
+			if (plan.tiles.empty()) return 0;
+			if (!readiness.missing.empty())
+			{
+				std::vector<SignedTileCoordinate> readTiles;
+				AppendPreimageTiles(plan, readTiles);
+				TileEnsureContext context{ &cache, identity, key, &canvas, &runtime.history, viewport, width, height };
+				if (failReadiness) context.expectedGeneration = readiness.generation + 1;
+				// 以原历史的已落定前缀补齐隐藏态，且将补画区域纳入本帧脏区。
+				RECT restored{};
+				const bool ready = EnsureTilesReady(readiness, context, readTiles, item.id.index, restored);
+				dirty.Add(restored);
+				if (!ready) return 0;
+			}
+			try
+			{
+				const auto capture = cache.CapturePreimage({ identity, item.id, key, runtime.rasterState, afterState, plan, true });
+				return capture.status == HotPreimageCaptureStatus::Captured ? capture.ticket : 0;
+			}
+			catch (const std::exception&)
+			{
+				// 热前像采集失败，仍按原事务完成 Redo。
+				return 0;
 			}
 		}
 
@@ -4806,7 +5249,7 @@ namespace Inkeys::Drawing::Draw3
 				(void)input;
 			}
 
-			// 离开移动模式、翻页、工作区/加载/最小化/Resize、笔落下：清零手势与惯性，
+			// 翻页、工作区/加载/最小化/Resize、合法绘制 Down：清零手势与惯性，
 			// 已登记的触点只跟踪到终态，直到全部抬起前不再重新进入平移。
 			void Stop(const char* trigger = "controller-stop") noexcept
 			{
@@ -4840,13 +5283,21 @@ namespace Inkeys::Drawing::Draw3
 				deadBatch_ = false;
 			}
 
-			// 每帧观察“是否仍处于白板移动模式”；刚离开时立即终止，返回 true。
-			bool ObserveMoveMode(bool pansNow) noexcept
+			// 已登记触点沿用 Down 时的归属；选择模式只影响新 Down 和原生触控板准入。
+			bool ObserveMoveMode(bool pansNow, Bridge::Workspace workspace) noexcept
 			{
-				const bool left = moveModeApplied_ && !pansNow;
+				if (moveModeApplied_ == pansNow) return false;
 				moveModeApplied_ = pansNow;
-				if (left) Stop("left-move-mode");
-				return left;
+				if (workspace != Bridge::Workspace::Whiteboard)
+				{
+					Stop("leave-workspace");
+					return true;
+				}
+				if (CanvasPanDiagnosticsEnabled() && DiagnosticMotionActive())
+					LogCanvasPan("navigation-mode-change keep=%u move-mode=%u",
+						dynamics_.Active() ? 1u : 0u, pansNow ? 1u : 0u);
+				if (!pansNow) CancelNative(); // 原生增量在绘制模式下不再准入。
+				return false;
 			}
 
 			Frame Step(ContactInputCoordinator& input, int64_t nowQpc,
@@ -5251,13 +5702,12 @@ namespace Inkeys::Drawing::Draw3
 			return state;
 		}
 
-		// 观察绘制侧“白板移动模式”；窗口鼠标门禁由选择位和已确认工作区同步派生。返回 true 表示刚离开，
-		// 此时平移手势与惯性已被终止（触点只跟踪到终态）。
+		// 窗口鼠标门禁由选择位和已确认工作区同步派生。返回 true 表示离开白板时已终止手势。
 		bool PublishCanvasPanMode(WindowController& window, CanvasPanInput& pan,
 			Bridge::Workspace workspace) noexcept
 		{
 			const bool pansNow = Bridge::MoveModePansCanvas(window.SelectionMode(), workspace);
-			return pan.ObserveMoveMode(pansNow);
+			return pan.ObserveMoveMode(pansNow, workspace);
 		}
 
 		// 选择态空闲时释放 1 ms 计时器；激光仍可见或白板正在平移时必须保持，
@@ -13011,14 +13461,26 @@ namespace Inkeys::Drawing::Draw3
 						r.Check(!std::signbit(r.rig.pan.VelocityDip().x), "limit-no-negative-zero"); r.Coast();
 					});
 				}
-				for (const char* reason : { "pen-contact", "leave-move", "page-turn", "workspace-switch", "whiteboard-loading", "minimize", "resize" })
+				run("leave-move-while-coasting", [&](CanvasPanFeelRun& r)
+				{
+					r.Seed(6000.0);
+					const double x = r.rig.ViewportX();
+					r.rig.window.SetSelectionMode(false);
+					r.Advance(1);
+					r.Check(r.rig.pan.Phase() == CanvasPanPhase::Coasting && r.rig.ViewportX() < x &&
+						!r.rig.window.CanvasPanMode(), "switching to drawing keeps the fling and changes the input gate");
+					r.Coast();
+					r.Check(r.glideExpected > 0.0 &&
+						std::abs(r.glide - r.glideExpected) <= (std::max)(0.1, r.glideExpected * 0.003),
+						"mode change preserves the full friction distance");
+				});
+				for (const char* reason : { "pen-contact", "page-turn", "workspace-switch", "whiteboard-loading", "minimize", "resize" })
 				{
 					run(reason, [&](CanvasPanFeelRun& r)
 					{
 						r.Seed(6000.0); r.random = r.random * 1664525u + 1013904223u;
 						r.Advance(1 + static_cast<int>((r.random >> 16) % static_cast<uint32_t>((std::max)(1, fps / 5))));
 						if (std::strcmp(reason, "pen-contact") == 0) r.rig.PenMailbox(r.now + 0.1, true);
-						else if (std::strcmp(reason, "leave-move") == 0) r.rig.window.SetSelectionMode(false);
 						else if (std::strcmp(reason, "workspace-switch") == 0) r.rig.workspace = Bridge::Workspace::Desktop;
 						else r.rig.pan.Stop();
 						// 无窗口时直接调用上述生产钩子的公共 Stop；真实命令/Resize 触发由隐藏窗口测试负责。
@@ -14042,8 +14504,7 @@ namespace Inkeys::Drawing::Draw3
 				rig.Up(finger.tablet, 1, 300.0, 300.0, 112.0);
 				for (const ContactHandle handle : rig.strokeDowns) rig.input.Recycle(handle);
 			}
-			// ---- 终止：离开移动模式 / 工作区切换 / 显式 Stop 都零残余位移，触点只跟踪到终态 ----
-			for (int reason = 0; reason < 4; ++reason)
+			// 已按下的触摸继续跟手，抬手后沿用正常的释放和惯性。
 			{
 				auto rigStorage = std::make_unique<Rig>();
 				Rig& rig = *rigStorage;
@@ -14051,20 +14512,42 @@ namespace Inkeys::Drawing::Draw3
 				rig.Down(finger.tablet, 1, InputDeviceType::Touch, finger.x0, finger.y0, 4.0);
 				rig.Frame(8.0);
 				drag(rig, std::span<const Finger>(&finger, 1), 8.0, 208.0, 12.0, 0.0);
-				const bool holding = reason >= 2; // 0/1：释放后惯性；2/3：手仍按住
+				const float before = rig.ViewportX();
+				rig.window.SetSelectionMode(false);
+				const Finger tail{ finger.tablet, finger.id, finger.x0 + 600.0, finger.y0 };
+				drag(rig, std::span<const Finger>(&tail, 1), 208.0, 240.0, 12.0, 0.0);
+				check(rig.pan.Phase() == CanvasPanPhase::Locked && rig.pan.TouchPanHeld() &&
+					rig.strokeDowns.empty() && !rig.window.CanvasPanMode() &&
+					closeTo(rig.ViewportX(), before - 96.0, 1e-3), "held Touch follows the finger after switching to drawing");
+				rig.Up(tail.tablet, tail.id, tail.x0 + 96.0, tail.y0, 240.0);
+				rig.Frame(248.0);
+				const float released = rig.ViewportX();
+				rig.Frame(256.0);
+				check(rig.pan.Phase() == CanvasPanPhase::Coasting && !rig.pan.HasContacts() &&
+					rig.ViewportX() < released, "Touch released in drawing mode starts normal inertia");
+			}
+			// ---- 工作区切换 / 显式 Stop 都零残余位移，触点只跟踪到终态 ----
+			for (const bool workspaceSwitch : { false, true })
+			for (const bool holding : { false, true })
+			{
+				auto rigStorage = std::make_unique<Rig>();
+				Rig& rig = *rigStorage;
+				const Finger finger{ Rig::kTouchTablet, 1, 200.0, 300.0 };
+				rig.Down(finger.tablet, 1, InputDeviceType::Touch, finger.x0, finger.y0, 4.0);
+				rig.Frame(8.0);
+				drag(rig, std::span<const Finger>(&finger, 1), 8.0, 208.0, 12.0, 0.0);
 				if (!holding)
 				{
 					rig.Up(finger.tablet, 1, finger.x0 + 600.0, finger.y0, 208.0);
 					rig.Frame(216.0);
 					check(rig.pan.Phase() == CanvasPanPhase::Coasting, "stop fixture is coasting");
 				}
-				if (reason == 1) rig.workspace = Bridge::Workspace::Desktop;   // 工作区切换
-				else if (reason == 2) rig.pan.Stop();                           // 翻页/加载/最小化/Resize/落笔
-				else rig.window.SetSelectionMode(false);                        // 离开移动模式
+				if (workspaceSwitch) rig.workspace = Bridge::Workspace::Desktop;
+				else rig.pan.Stop(); // 翻页/加载/最小化/Resize/落笔
 				rig.Frame(224.0);
 				const float stopped = rig.ViewportX();
 				check(rig.pan.Phase() == CanvasPanPhase::Idle && !rig.pan.Active() &&
-					!rig.window.CanvasPanMode() == (reason != 2),
+					rig.window.CanvasPanMode() == !workspaceSwitch,
 					"stop clears the dynamics (a held contact only awaits its terminal)");
 				double t = 224.0;
 				for (int frame = 0; frame < 30; ++frame)
@@ -15703,18 +16186,19 @@ namespace Inkeys::Drawing::Draw3
 					const StoredStrokeRasterTarget target = { &renderer.layerL0, viewport.x, viewport.y, width, height };
 					const auto raster = DrawStoredStroke(canvas->Strokes()[added->strokeIndex], renderer, target, points, highlighter);
 					if (!raster.succeeded) throw std::runtime_error("raster stroke");
+					const auto preimagePlan = PlanHotPreimageCapture(added->undoTiles, viewport, width, height);
 					bool ready = true;
 					if (variant != Variant::SkipEnsure)
 					{
 						std::vector<SignedTileCoordinate> tiles;
-						AppendPreimageTiles(added->undoTiles, viewport, width, height, tiles);
+						AppendPreimageTiles(preimagePlan, tiles);
 						RECT dirty = {};
 						ready = EnsureTilesReady(readiness, ensureContext, tiles, item.index, dirty);
 					}
 					HotPreimageCaptureResult capture;
 					if (ready)
 						capture = cache.CapturePreimage({ identity, item, rasterKey, before[item.index], after[item.index],
-							added->undoTiles, viewport.x, viewport.y, width, height });
+							preimagePlan });
 					const RECT region = ClampRectToCanvas(raster.dirty, width, height);
 					if (!IsEmptyRect(region) && !renderer.ApplyOperatorLayer(renderer.layerL2RTV.Get(), renderer.layerL0, region))
 						throw std::runtime_error("resolve stroke");
@@ -15727,9 +16211,8 @@ namespace Inkeys::Drawing::Draw3
 				{
 					const auto item = history.LastVisibleItem();
 					if (!item) throw std::runtime_error("nothing to undo");
-					const auto restored = cache.RestorePreimage(identity, *item, rasterKey, state,
-						viewport.x, viewport.y, width, height);
-					hot = restored.restored;
+					const auto hotPlan = cache.FindHotPreimage(identity, *item, rasterKey, state);
+					hot = hotPlan && !cache.PasteHotPreimage(*hotPlan, viewport, width, height).region.Empty();
 					if (!hot)
 					{
 						const RenderItemState* target = history.Find(*item);
@@ -15738,6 +16221,7 @@ namespace Inkeys::Drawing::Draw3
 					}
 					state = before[item->index];
 					if (!history.UndoLastVisible(*item)) throw std::runtime_error("undo cpu");
+					if (hotPlan) cache.SettleHotPreimage(hotPlan->entryId, true);
 				};
 				// 重做：在上层叠画一项，先按“不含被重做项”的切面补齐，再采前像并合成。
 				const auto redo = [&]()
@@ -15745,11 +16229,12 @@ namespace Inkeys::Drawing::Draw3
 					const auto item = history.LastRedoItem();
 					if (!item) throw std::runtime_error("nothing to redo");
 					const RenderItemState* target = history.Find(*item);
+					const auto preimagePlan = PlanHotPreimageCapture(target->undoTiles, viewport, width, height);
 					bool ready = true;
 					if (variant != Variant::SkipEnsure)
 					{
 						std::vector<SignedTileCoordinate> tiles;
-						AppendPreimageTiles(target->undoTiles, viewport, width, height, tiles);
+						AppendPreimageTiles(preimagePlan, tiles);
 						RECT dirty = {};
 						ready = EnsureTilesReady(readiness, ensureContext, tiles, item->index, dirty);
 					}
@@ -15761,7 +16246,7 @@ namespace Inkeys::Drawing::Draw3
 					HotPreimageCaptureResult capture;
 					if (ready)
 						capture = cache.CapturePreimage({ identity, *item, rasterKey, state, after[item->index],
-							target->undoTiles, viewport.x, viewport.y, width, height });
+							preimagePlan });
 					const RECT region = ClampRectToCanvas(raster.dirty, width, height);
 					if (!IsEmptyRect(region) && !renderer.ApplyOperatorLayer(renderer.layerL2RTV.Get(), renderer.layerL0, region))
 						throw std::runtime_error("resolve redo");
@@ -15978,6 +16463,45 @@ namespace Inkeys::Drawing::Draw3
 			require(cache.Initialize(*renderer) && referenceCache.Initialize(*reference), "initialize caches");
 			const InkHistoryRasterKey rasterKey{ kDefaultDeviceKey, 1.0f, DXGI_FORMAT_B8G8R8A8_UNORM, 1 };
 			TileReadiness readiness{ rasterKey };
+			{
+				// 先越过触摸阈值，再每帧平移 1 像素，复现按住缓拖时块数预算为零。
+				auto rig = std::make_unique<CanvasPanProbeRig>();
+				require(rig->Down(CanvasPanProbeRig::kTouchTablet, 1, InputDeviceType::Touch, 300, 300, 1.0),
+					"publish slow drag down");
+				rig->Frame(2.0);
+				require(RefreshViewportL2(*renderer, cache, readiness, rasterKey, canvas, &history, {0, 0, 1},
+					width, height, ViewportRefreshMode::FullClear) == L2ViewportUpdate::Cleared, "seed visible missing tiles");
+				const auto budget = ComputeCanvasRenderBudget({8.0, 1.0, 1.0, 8.0});
+				require(budget.milliseconds > 0.0 && budget.maximumTiles == 0, "high EWMA yields a zero tile budget");
+				for (int frame = 0; frame <= 10; ++frame)
+				{
+					const double nowMs = 10.0 + frame * 10.0;
+					require(rig->Move(CanvasPanProbeRig::kTouchTablet, 1, 268 - frame, 300, nowMs - 1.0),
+						"publish slow drag move");
+					rig->Frame(nowMs);
+					const float viewportX = rig->IntegerViewportX();
+					require(rig->pan.Active() && rig->pan.Phase() == CanvasPanPhase::Locked &&
+						rig->pan.TouchPanHeld() && rig->lastApply.viewportChanged &&
+						(frame == 0 || viewportX - canvas->Viewport().x == 1.0f), "slow drag stays held and changes integer viewport");
+					const InkViewport viewport{viewportX, 0, 1};
+					require(RefreshViewportL2(*renderer, cache, readiness, rasterKey, canvas, &history, viewport, width, height,
+						ViewportRefreshMode::PanShift) == L2ViewportUpdate::Shifted && !readiness.missing.empty(),
+						"slow drag replans with missing visible tiles");
+					const auto guarantee = readiness.BeginVisibleRecoveryFrame(nowMs, false, rig->pan.Active(),
+						rig->lastApply.viewportChanged);
+					const bool stopped = ShouldStopCanvasTileRecovery(0.0, budget.milliseconds, 0, budget.maximumTiles,
+						guarantee != VisibleRecoveryGuarantee::None, false, 0.0);
+					require(stopped == (frame < 10), "slow drag must get a visible tile at 100 ms of zero tile budgets");
+					if (stopped) continue;
+					const SignedTileCoordinate tile = readiness.missing.front().tile;
+					const TileEnsureContext context{ &cache, { page.PageGuid(), kDefaultDeviceKey }, rasterKey,
+						canvas, &history, viewport, width, height, false, nullptr, nullptr, true, readiness.generation };
+					RECT dirty{};
+					require(RestoreMissingTile(readiness, context, tile, history.Items().size(), dirty, true) &&
+						!readiness.Missing(tile) && !IsEmptyRect(dirty), "slow drag guarantee restores a visible tile to L2");
+				}
+				cache.DiscardCompositionCache();
+			}
 			unsigned normalizeCalls = 0, normalizeAxes = 0;
 			renderer->measureL2Normalize = true;
 			renderer->onL2Normalized = [&](bool preserved, unsigned axes, double)
@@ -16145,13 +16669,16 @@ namespace Inkeys::Drawing::Draw3
 				require(cache.PrebuildCompositionTile(request, incoming, &frame) && frame.nodes == 3,
 					"prediction builds two leaves and their parent");
 				// 同一帧只剩一个节点额度；第二个三节点根不能绕过额度递归完成。
-				require(!cache.PrebuildCompositionTile(request, {2, 0}, &frame) &&
+				require(!cache.PrebuildCompositionTile(request, {2, 0}, &frame) && frame.attempts == 3,
+					"motion prebuild rejects a tile outside residency before allocating");
+				require(!cache.PrebuildCompositionTile(request, {0, 0}, &frame) &&
 					frame.nodes == kCompositionPrebuildNodesPerFrame &&
 					cache.Residency().residentNodes == frame.nodes, "recursive per-frame prediction limit");
 				for (int x = 2; x <= 4; ++x)
 				{
 					CompositionPrebuildFrame nextFrame;
 					nextFrame.protectedTiles = leading;
+					request.viewportX = static_cast<float>(x * side);
 					(void)cache.PrebuildCompositionTile(request, {x, 0}, &nextFrame);
 					require(nextFrame.nodes <= kCompositionPrebuildNodesPerFrame &&
 						cache.Residency().residentNodes <= 8, "quarter of slots across prediction frames");
@@ -16179,14 +16706,17 @@ namespace Inkeys::Drawing::Draw3
 				// 两个最老的预测叶后来分别进入可见区和前缘；全局和预测槽都已满。
 				cache.DiscardCompositionCache();
 				cache.SetCompositionPolicy({8 * kCompositionTileBytes});
-				request.viewportX = -8.0f * side;
+				request.viewportX = initial.x;
 				request.rangeEnd = kCompositionLeafItemCount;
 				const std::array<SignedTileCoordinate, 2> protectedPair{{{0, 0}, incoming}};
 				CompositionPrebuildFrame seed;
 				for (const auto tile : protectedPair)
 					require(cache.PrebuildCompositionTile(request, tile, &seed), "seed protected prediction leaf");
 				for (int x = -4; x < 2; ++x)
-					require(cache.PrebuildCompositionTile(request, {x, -1}), "fill remaining global slots");
+				{
+					request.viewportX = static_cast<float>(x * side);
+					require(cache.PrebuildCompositionTile(request, {x, -1}), "fill remaining global slots before panning");
+				}
 				require(cache.Residency().residentNodes == 8 && cache.Residency().prebuildNodes == 2,
 					"exercise a full cache with both speculative slots occupied");
 				request.viewportX = initial.x;
@@ -16200,6 +16730,9 @@ namespace Inkeys::Drawing::Draw3
 				require(built == std::vector<bool>{false, true}, "blocked tile does not retire the remaining post-stop work");
 
 				// 模拟静止首帧仍有旧维护项，用两个真正可见的新叶替换离屏冷节点。
+				const auto restBounds = ComputeRasterCacheBounds(initial, width, height);
+				require(restBounds && cache.Residency(identity, rasterKey, *restBounds).outsideNodes == 2,
+					"full pool contains both residency margin and outside nodes");
 				std::deque<CompositionMaintenanceItem> maintenance(1);
 				const std::array<SignedTileCoordinate, 2> currentTiles{{{-1, 0}, {-2, 0}}};
 				size_t restCursor = 0;
@@ -16213,6 +16746,8 @@ namespace Inkeys::Drawing::Draw3
 				require(idleWork == IdleCacheWork::PostStop && restCursor == currentTiles.size() &&
 					cache.NextCompositionBuildKey() == firstRestKey + currentTiles.size() && cache.Residency().residentNodes == 8,
 					"first rest frame builds visible leaves before pending maintenance");
+				require(cache.Residency(identity, rasterKey, *restBounds).outsideNodes == 0,
+					"post-stop builds reuse outside slots before evicting nearer margin nodes");
 				CompositionPrebuildFrame pressure;
 				pressure.protectedTiles = leading;
 				CompositionRestoreTileStats evictionStats;
@@ -16224,7 +16759,7 @@ namespace Inkeys::Drawing::Draw3
 				require(pressure.nodes == 0 && cache.NextCompositionBuildKey() == fullKey,
 					"prebuild evicted visible or leading leaf");
 				// 两个叶都已离开保护区，允许替换其中一个；只计随后实际需要的重建。
-				request.viewportX = -8.0f * side;
+				request.viewportX = 2.0f * side;
 				pressure.protectedTiles = {};
 				require(cache.PrebuildCompositionTile(request, {2, 0}, &pressure) &&
 					cache.Residency().prebuildNodes == 2, "replace unprotected speculative slot");
@@ -16271,6 +16806,520 @@ namespace Inkeys::Drawing::Draw3
 				require(warmed.cacheHitTiles == 1 && warmed.prebuildHits == 0 &&
 					cache.NextCompositionBuildKey() == warmed.firstBuildKey, "next strip hits post-stop parent");
 				cache.DiscardCompositionCache();
+			}
+			{
+				const HistoryCanvasIdentity identity{ page.PageGuid(), kDefaultDeviceKey };
+				const int side = static_cast<int>(kCompositionTileSize);
+				CompositionRestoreRequest request{ identity, rasterKey, canvas, &history, {}, history.Items().size(),
+					0, 0, width, height };
+				for (int x = -5; x < 0; ++x)
+				{
+					request.viewportX = static_cast<float>(x * side);
+					for (int y : { -1, 0 })
+						require(cache.PrebuildCompositionTile(request, { x, y }), "seed composition tiles before pan");
+				}
+				const InkViewport moved{ 2.0f * side, 0, 1 };
+				require(RefreshViewportL2(*renderer, cache, readiness, rasterKey, canvas, &history, moved,
+					width, height, ViewportRefreshMode::PanShift) != L2ViewportUpdate::Unchanged &&
+					ensure(readiness, cache, visible()) && readiness.missing.empty(), "complete L2 after pan");
+				PanCachePhase phase = PanCachePhase::Moving;
+				require(EnterPanRest(*renderer, false, phase), "enter rest before residency eviction");
+				const auto bounds = ComputeRasterCacheBounds(moved, width, height);
+				require(bounds.has_value(), "compute residency at rest");
+				const auto before = cache.Residency(identity, rasterKey, *bounds);
+				const auto root = history.CompositionTree().RootNode();
+				const auto firstBuildKey = cache.NextCompositionBuildKey();
+				require(root && !cache.PrimeCompositionNode(identity, rasterKey, *canvas, history, *root, {-5, 0}, width, height)
+					&& cache.NextCompositionBuildKey() == firstBuildKey, "legacy prime rejects a tile outside current residency");
+
+				const SignedTileCoordinate pinnedTile{ -5, -1 };
+				const size_t pinned = cache.SetCompositionTilePinnedForTesting(identity, rasterKey, pinnedTile, true);
+				const std::array<SignedTileCoordinate, 1> protectedTiles{{{ -4, -1 }}};
+				require(pinned && before.outsideNodes > 16 + pinned + protectedTiles.size(), "seed multiple eviction batches");
+				std::optional<PendingResidencyEviction> pending{ PendingResidencyEviction{ identity, rasterKey, *bounds, {} } };
+				auto gate = ResidencyEvictionGate::Ready;
+				bool injectInput = true;
+				unsigned batches = 0, completions = 0;
+				const auto service = [&]
+				{
+					return ServiceResidencyEvictionBatch(pending, [&] { return gate; }, [&](PendingResidencyEviction& work)
+					{
+						++batches;
+						const auto evicted = cache.EvictOutsideResidency(work.canvas, work.rasterKey, work.bounds, protectedTiles);
+						if (injectInput) gate = ResidencyEvictionGate::Yield;
+						return evicted == 0 ? HistoryCacheMaintenanceStep::Complete : HistoryCacheMaintenanceStep::Continue;
+					}, [&](const PendingResidencyEviction&) { ++completions; });
+				};
+				require(service() && pending && batches == 1 && !service() && batches == 1,
+					"pending input yields between residency batches");
+				const auto partial = cache.Residency(identity, rasterKey, *bounds);
+				require(partial.outsideNodes < before.outsideNodes && partial.outsideNodes > pinned + protectedTiles.size(),
+					"first batch returns slots and leaves more outside work");
+				gate = ResidencyEvictionGate::Motion;
+				require(!service() && !pending && !completions &&
+					cache.Residency(identity, rasterKey, *bounds).outsideNodes == partial.outsideNodes,
+					"new motion aborts remaining batches without changing completed eviction");
+
+				pending.emplace(PendingResidencyEviction{ identity, rasterKey, *bounds, {} });
+				gate = ResidencyEvictionGate::Ready;
+				injectInput = false;
+				for (int step = 0; pending && step < 4; ++step) require(service(), "resume eviction at next rest");
+				const auto after = cache.Residency(identity, rasterKey, *bounds);
+				require(!pending && completions == 1 && after.outsideNodes == pinned + protectedTiles.size() &&
+					after.residentNodes - after.outsideNodes == before.residentNodes - before.outsideNodes &&
+					after.compositionPages == before.compositionPages && after.compositionBytes == before.compositionBytes,
+					"at rest only pinned and protected nodes survive outside; in-range nodes and pages stay");
+				require(cache.SetCompositionTilePinnedForTesting(identity, rasterKey, pinnedTile, false) == pinned &&
+					cache.EvictOutsideResidency(identity, rasterKey, *bounds, {}) == pinned + protectedTiles.size() &&
+					cache.Residency(identity, rasterKey, *bounds).outsideNodes == 0, "unprotected nodes can be evicted at rest");
+				compareReady();
+				cache.DiscardCompositionCache();
+			}
+			{
+				auto target = makeRenderer();
+				InkHistoryGpuCache pool;
+				InkPage fixturePage{InkGuid(id)};
+				auto* fixtureCanvas = fixturePage.GetOrCreateCanvas(kDefaultDeviceKey);
+				require(fixtureCanvas != nullptr, "create review fixture canvas");
+				CanvasRuntimeHistory fixtureHistory;
+				InkStroke stroke({StoredInkType::Pen, 0x3050a0, 0.7f, 0}, {{-1100, 60, 8}, {540, 60, 8}});
+				auto footprint = BuildStrokeTileFootprint(stroke);
+				const auto strokeIndex = fixtureCanvas->AppendStroke(std::move(stroke));
+				require(footprint && strokeIndex && fixtureHistory.AppendStroke(*strokeIndex, std::move(*footprint)),
+					"append review fixture stroke");
+				const HistoryCanvasIdentity identity{fixturePage.PageGuid(), kDefaultDeviceKey};
+				CompositionRestoreRequest request{identity, rasterKey, fixtureCanvas, &fixtureHistory, {}, 1, 0, 0, width, height};
+				constexpr SignedTileCoordinate visibleTile{0, 0}, outsideTile{-4, 0}, incoming{2, 0};
+				const auto seedNode = [&](SignedTileCoordinate tile)
+				{
+					request.viewportX = static_cast<float>(tile.x * static_cast<int>(kCompositionTileSize));
+					require(pool.PrebuildCompositionTile(request, tile), "seed review composition node");
+				};
+				const auto replacementVictim = [&](CompositionRestoreTileStats* stats)
+				{
+					pool.DiscardCompositionCache();
+					seedNode(visibleTile); // 普通 LRU 会选最早访问的可见节点。
+					seedNode(outsideTile);
+					request.viewportX = 0;
+					request.tiles = std::span{&incoming, 1};
+					request.tileStats = stats;
+					const auto restored = pool.RestoreComposition(request);
+					require(restored.path == CompositionRestorePath::CompositionRebuild &&
+						pool.CompositionPageForTesting(identity, rasterKey, incoming), "build entering strip in a full pool");
+					return std::pair{pool.CompositionPageForTesting(identity, rasterKey, visibleTile).has_value(),
+						pool.CompositionPageForTesting(identity, rasterKey, outsideTile).has_value()};
+				};
+				require(pool.Initialize(*target, {}, {2 * kCompositionTileBytes}), "initialize two-slot review pool");
+				request.readinessRestore = true;
+				request.panStripRestore = true;
+				request.allowDirectReplay = false;
+				CompositionRestoreTileStats stats;
+				const auto withoutDiagnostics = replacementVictim(nullptr);
+				const auto withDiagnostics = replacementVictim(&stats);
+				require(withoutDiagnostics == withDiagnostics && withDiagnostics.first && !withDiagnostics.second &&
+					stats.cacheRebuildTiles == 1, "entering strip evicts the same outside node with and without diagnostics");
+				request.tileStats = nullptr;
+
+				auto otherId = id;
+				++otherId[1];
+				const HistoryCanvasIdentity other{InkGuid(otherId), kDefaultDeviceKey};
+				constexpr SignedTileCoordinate marginTile{1, 0};
+				const InkViewport beforePan{512, 0, 1}, afterPan{516, 0, 1};
+				pool.DiscardCompositionCache();
+				// 第一页只存即将失效的节点。腾空第二页，让整理有足够的迁移目标槽。
+				seedNode(marginTile);
+				request.canvas = other;
+				seedNode(outsideTile);
+				request.canvas = identity;
+				pool.SetCompositionPolicy({5 * kCompositionTileBytes});
+				for (int x = -3; x < 0; ++x) seedNode({x, 0});
+				require(pool.Residency().compositionPages == 2 && pool.Residency().residentNodes == 5,
+					"fill both composition pages before resize");
+				const auto bounds = ComputeRasterCacheBounds(beforePan, width, height);
+				require(bounds && pool.EvictOutsideResidency(identity, rasterKey, *bounds, {}) == 3,
+					"free all destination slots before checking stale-node compaction");
+				require(target->Resize(nullptr, width + 1, height) && target->Resize(nullptr, width, height),
+					"resize review renderer");
+				auto resizedKey = rasterKey;
+				++resizedKey.pipelineGeneration;
+				require(pool.CompositionPageForTesting(identity, rasterKey, marginTile) == 0 &&
+					pool.CompositionPageForTesting(other, rasterKey, outsideTile) == 0,
+					"resize leaves both stale nodes on the same page");
+				require(pool.CompactOneSlotAtRest(resizedKey) == HistoryCacheCompactionStep::NoMove,
+					"compaction never migrates stale raster nodes into a page with free slots");
+
+				// 同 lane 的另一画布仍受全局预算管理，当前栅格的节点可在驻留区外保留。
+				request.rasterKey = resizedKey;
+				request.canvas = other;
+				seedNode(outsideTile);
+				request.canvas = identity;
+				seedNode(marginTile);
+
+				TileReadiness ready{resizedKey};
+				const TileEnsureContext context{&pool, identity, resizedKey, fixtureCanvas, &fixtureHistory, beforePan, width, height};
+				const std::array visibleAfterResize{incoming};
+				RECT restoredDirty{};
+				require(RefreshViewportL2(*target, pool, ready, resizedKey, fixtureCanvas, &fixtureHistory, beforePan,
+					width, height, ViewportRefreshMode::FullClear) == L2ViewportUpdate::Cleared &&
+					EnsureTilesReady(ready, context, visibleAfterResize, 1, restoredDirty) && ready.AllReadyFor(resizedKey),
+					"restore current raster after resize");
+				require(RefreshViewportL2(*target, pool, ready, resizedKey, fixtureCanvas, &fixtureHistory, afterPan,
+					width, height, ViewportRefreshMode::PanShift) == L2ViewportUpdate::Shifted && ready.AllReadyFor(resizedKey),
+					"short pan keeps the visible tile ready");
+				PanCachePhase phase = PanCachePhase::Moving;
+				const auto restBounds = ComputeRasterCacheBounds(afterPan, width, height);
+				require(EnterPanRest(*target, false, phase) && restBounds.has_value(), "enter rest after resize and short pan");
+				require(RasterTileIntersects(marginTile, kCompositionTileSize, restBounds->residency) &&
+					RasterTileIntersects(incoming, kCompositionTileSize, restBounds->residency) &&
+					!RasterTileIntersects(outsideTile, kCompositionTileSize, restBounds->residency),
+					"check the in-range and out-of-range fixture tiles at rest");
+				require(pool.CompositionPageForTesting(identity, rasterKey, marginTile) == 0 &&
+					pool.CompositionPageForTesting(other, rasterKey, outsideTile) == 0 &&
+					pool.CompositionPageForTesting(identity, resizedKey, marginTile) == 1 &&
+					pool.CompositionPageForTesting(identity, resizedKey, incoming) == 1 &&
+					pool.CompositionPageForTesting(other, resizedKey, outsideTile) == 1,
+					"both stale nodes remain on their own page before rest maintenance");
+				const auto pixelsAtRest = readColor(*target);
+				const auto allocations = pool.PageTextureAllocationsForTesting();
+				PendingResidencyEviction work{identity, resizedKey, *restBounds, {}};
+				auto maintenance = HistoryCacheMaintenanceStep::Continue;
+				for (int step = 0; maintenance == HistoryCacheMaintenanceStep::Continue && step < 8; ++step)
+					maintenance = AdvanceHistoryCacheMaintenance(pool, work, {}, true);
+				require(!pool.CompositionPageForTesting(identity, rasterKey, marginTile),
+					"rest evicts the stale raster node inside residency");
+				require(!pool.CompositionPageForTesting(other, rasterKey, outsideTile),
+					"rest evicts the stale raster node of another canvas");
+				require(maintenance == HistoryCacheMaintenanceStep::Complete && work.stats.evictedSlots == 2 &&
+					work.stats.movedSlots == 0 && work.stats.releasedPages == 1 && pool.Residency().compositionPages == 1 &&
+					pool.Residency().residentNodes == 3 && pool.PageTextureAllocationsForTesting() == allocations,
+					"rest releases the stale-only page without moving slots or allocating textures");
+				require(pool.CompositionPageForTesting(other, resizedKey, outsideTile) == 1,
+					"rest preserves another canvas with the current raster key");
+				require(pool.CompositionPageForTesting(identity, resizedKey, marginTile) == 1 &&
+					pool.CompositionPageForTesting(identity, resizedKey, incoming) == 1,
+					"rest preserves the current raster nodes inside residency");
+				request.viewportX = afterPan.x;
+				require(pool.RestoreComposition(request).path == CompositionRestorePath::CompositionCache &&
+					readColor(*target) == pixelsAtRest, "current node remains a pixel-exact hit after compaction");
+			}
+			require(IsEmptyRect(L2WorldViewport({0, 0, 2}, width, height)),
+				"L2 world viewport rejects scales other than 1x");
+			{
+				auto target = makeRenderer();
+				InkHistoryGpuCache pool, referencePool;
+				// 逐次上调预算，以每页两槽填满三个真实纹理页；中间页可独立腾空。
+				constexpr size_t slotsPerPage = 2;
+				require(pool.Initialize(*target, {slotsPerPage * kUndoTileBytes}, {slotsPerPage * kCompositionTileBytes}) &&
+					referencePool.Initialize(*target, {}, {slotsPerPage * kCompositionTileBytes}), "initialize empty-page probe");
+				InkPage fixturePage{InkGuid(id)};
+				auto* fixtureCanvas = fixturePage.GetOrCreateCanvas(kDefaultDeviceKey);
+				require(fixtureCanvas != nullptr, "create empty-page fixture canvas");
+				const HistoryCanvasIdentity identity{fixturePage.PageGuid(), kDefaultDeviceKey};
+				CanvasPageRuntimeState runtime;
+				runtime.rasterState = 1;
+				runtime.operationsInitialized = true;
+				const auto appendFixture = [&](InkStroke stroke)
+				{
+					auto footprint = BuildStrokeTileFootprint(stroke);
+					const auto index = fixtureCanvas->AppendStroke(std::move(stroke));
+					const auto item = footprint && index ? runtime.history.AppendStroke(*index, std::move(*footprint)) : std::nullopt;
+					require(item.has_value(), "append empty-page fixture stroke");
+					runtime.beforeStates.push_back(runtime.rasterState);
+					runtime.afterStates.push_back(++runtime.rasterState);
+					RecordRuntimeAppend(runtime, *item);
+					return *item;
+				};
+				constexpr std::array<int, 3> columns{0, 8, 16};
+				const auto viewFor = [](int column) {
+					return InkViewport{static_cast<float>(column * static_cast<int>(kCompositionTileSize)), 0, 1};
+				};
+				for (const int column : columns)
+				{
+					const float x = viewFor(column).x;
+					appendFixture(InkStroke({StoredInkType::Pen, 0x3050A0u + column, 0.55f, 0},
+						{{x + 20, 40, 14}, {x + 85, 40, 14}}));
+					appendFixture(InkStroke({StoredInkType::Pen, 0xB04030u + column, 0.65f, 0},
+						{{x + 25, 300, 12}, {x + 90, 300, 12}}));
+				}
+				const auto backdrop = [&] {
+					// 带底色恢复，使 Add 和 Retain 都影响读回结果。
+					target->ClearRTV(target->layerL2RTV.Get(), {0.125f, 0.25f, 0.5f, 1.0f});
+				};
+				const auto restore = [&](InkHistoryGpuCache& gpu, int column, std::span<const SignedTileCoordinate> tiles)
+				{
+					backdrop();
+					CompositionRestoreRequest request{identity, rasterKey, fixtureCanvas, &runtime.history, tiles,
+						runtime.history.Items().size(), viewFor(column).x, 0, width, height};
+					request.clearTargetTiles = false;
+					request.allowDirectReplay = false;
+					return gpu.RestoreComposition(request).path;
+				};
+				const std::array<SignedTileCoordinate, 2> visibleTiles{{{0, 0}, {0, 1}}};
+				require(restore(referencePool, 0, visibleTiles) == CompositionRestorePath::CompositionRebuild,
+					"build hidden-state pixel reference");
+				const auto beforeUndo = readColor(*target);
+				const auto hiddenHistory = runtime.history;
+				const auto undoItem = appendFixture(InkStroke({StoredInkType::Pen, 0x40B030u, 0.7f, 0},
+					{{28, 40, 18}, {76, 40, 18}}));
+				const auto capture = [&](int column, std::span<const SignedTileCoordinate> tiles, InkRasterStateToken after, bool commit)
+				{
+					const auto plan = PlanHotPreimageCapture(tiles, viewFor(column), width, height);
+					const auto snapshot = pool.CapturePreimage({identity, undoItem, rasterKey, after - 1, after, plan});
+					require(snapshot.status == HotPreimageCaptureStatus::Captured && snapshot.tileCount == tiles.size() &&
+						(!commit || pool.CommitPreimage(snapshot.ticket)), "capture empty-page fixture preimage");
+					return snapshot.ticket;
+				};
+				const auto hotTilesFor = [](int column) {
+					return std::array<SignedTileCoordinate, 2>{{{2 * column, 0}, {2 * column + 1, 0}}};
+				};
+				capture(0, hotTilesFor(0), runtime.rasterState, true);
+				uint64_t pendingTicket = 0;
+				std::array<std::vector<uint32_t>, columns.size()> rendered;
+				for (size_t index = 0; index < columns.size(); ++index)
+				{
+					const auto slots = (index + 1) * slotsPerPage;
+					pool.SetUndoPolicy({slots * kUndoTileBytes});
+					pool.SetCompositionPolicy({slots * kCompositionTileBytes});
+					const int column = columns[index];
+					const std::array<SignedTileCoordinate, 2> tiles{{{column, 0}, {column, 1}}};
+					require(restore(pool, column, tiles) == CompositionRestorePath::CompositionRebuild,
+						"build both slices in each composition page");
+					rendered[index] = readColor(*target);
+					const auto hotTiles = hotTilesFor(column);
+					if (index == 1) capture(column, hotTiles, 100, true);
+					if (index == 2)
+					{
+						// 页尾同时有可淘汰槽和 pending 槽，腾出一槽后也不能释放该页。
+						capture(column, std::span{hotTiles}.last(1), 101, true);
+						pendingTicket = capture(column, std::span{hotTiles}.first(1), 102, false);
+					}
+				}
+				const auto occupied = pool.Residency();
+				const auto allocations = pool.PageTextureAllocationsForTesting();
+				const std::array<SignedTileCoordinate, 1> pinnedTiles{{{columns.back(), 0}}};
+				require(occupied.undoPages == 3 && occupied.undoSlices == 6 && occupied.hotTiles == 6 &&
+					occupied.compositionPages == 3 && occupied.compositionSlices == 6 && occupied.residentNodes == 6 &&
+					pool.SetCompositionTilePinnedForTesting(identity, rasterKey, pinnedTiles.front(), true) == 1,
+					"both pools have three full pages before eviction");
+				TileReadiness ready{rasterKey};
+				require(fixtureCanvas->SetViewport(viewFor(columns.back())) &&
+					RefreshViewportL2(*target, pool, ready, rasterKey, fixtureCanvas, &runtime.history, viewFor(0),
+						width, height, ViewportRefreshMode::PanShift) == L2ViewportUpdate::Cleared &&
+					restore(pool, 0, visibleTiles) == CompositionRestorePath::CompositionCache, "pan to the first page's tiles");
+				for (const auto tile : visibleTiles) ready.MarkReady(tile);
+				PanCachePhase phase = PanCachePhase::Moving;
+				require(EnterPanRest(*target, false, phase) && ready.missing.empty(), "enter rest with visible tiles ready");
+				const auto bounds = ComputeRasterCacheBounds(fixtureCanvas->Viewport(), width, height);
+				require(bounds.has_value(), "compute empty-page fixture residency");
+				std::optional<PendingResidencyEviction> pending{PendingResidencyEviction{identity, rasterKey, *bounds, {}}};
+				auto gate = ResidencyEvictionGate::Ready;
+				HistoryCacheCompactionStats completed;
+				auto gateAfterStep = ResidencyEvictionGate::Ready;
+				bool deviceLost = false;
+				const auto service = [&] {
+					return ServiceResidencyEvictionBatch(pending, [&] { return gate; }, [&](PendingResidencyEviction& work)
+					{
+						const auto step = AdvanceHistoryCacheMaintenance(pool, work, {}, true);
+						deviceLost = step == HistoryCacheMaintenanceStep::DeviceLost;
+						gate = std::exchange(gateAfterStep, ResidencyEvictionGate::Ready);
+						return step;
+					}, [&](const PendingResidencyEviction& work) { completed = work.stats; });
+				};
+				for (int step = 0; pending && !pending->evictionComplete && step < 4; ++step)
+					require(service(), "drain residency eviction before releasing pages");
+				require(pending && pending->evictionComplete && pool.Residency().compositionPages == 3 &&
+					pool.Residency().undoPages == 3, "eviction returns slots before releasing pages");
+				gate = ResidencyEvictionGate::Yield;
+				require(!service() && pending && pending->stats.releasedPages == 0, "input defers empty-page release");
+				gate = ResidencyEvictionGate::Ready;
+				require(service() && pending && pending->stats.releasedPages == 1, "release one page per idle batch");
+				require(service() && pending && pending->stats.releasedPages == 2, "release the other pool's empty page");
+				require(service() && !pending && completed.releasedPages == 2, "finish after both pools have no empty pages");
+				const auto released = pool.Residency(identity, rasterKey, *bounds);
+				require(released.undoPages == 2 && released.compositionPages == 2 &&
+					occupied.undoBytes - released.undoBytes == slotsPerPage * kUndoTileBytes &&
+					occupied.compositionBytes - released.compositionBytes == slotsPerPage * kCompositionTileBytes &&
+					released.outsideHotTiles == 1 && released.outsideNodes == 1 &&
+					pool.PageTextureAllocationsForTesting() == allocations, "release only empty pages without allocating textures");
+
+				// 预算等于存活页容量时，策略收缩无需重排空洞。
+				pool.SetUndoPolicy({released.undoBytes});
+				pool.SetCompositionPolicy({released.compositionBytes});
+				require(pool.PageTextureAllocationsForTesting() == allocations, "policy counts live slices across holes");
+				pool.SetUndoPolicy({occupied.undoBytes});
+				pool.SetCompositionPolicy({occupied.compositionBytes});
+
+				const auto checkRegion = [&](const std::vector<uint32_t>& expected, size_t columnsToCompare, size_t rows)
+				{
+					const auto actual = readColor(*target);
+					for (size_t row = 0; row < rows; ++row)
+					{
+						const auto offset = row * width;
+						require(std::equal(actual.data() + offset, actual.data() + offset + columnsToCompare,
+							expected.data() + offset), "surviving or regrown page pixels differ");
+					}
+				};
+				require(restore(pool, columns.back(), pinnedTiles) == CompositionRestorePath::CompositionCache,
+					"pinned node beyond the released page remains a cache hit");
+				checkRegion(rendered.back(), kCompositionTileSize, kCompositionTileSize);
+				require(pool.SetCompositionTilePinnedForTesting(identity, rasterKey, pinnedTiles.front(), false) == 1 &&
+					pool.CommitPreimage(pendingTicket), "pin and pending ticket survive the release");
+				const auto paste = [&](int column, InkRasterStateToken state, const std::vector<uint32_t>& expected, size_t tileCount)
+				{
+					target->ClearRTV(target->layerL2RTV.Get(), kTransparentLayerClearColor);
+					const auto plan = pool.FindHotPreimage(identity, undoItem, rasterKey, state);
+					require(plan && plan->tiles.size() == tileCount &&
+						!pool.PasteHotPreimage(*plan, viewFor(column), width, height).region.Empty(), "paste from a live hot page");
+					checkRegion(expected, tileCount * kUndoTileSize, kUndoTileSize);
+				};
+				paste(columns.back(), 102, rendered.back(), 1);
+
+				const int middle = columns[1];
+				const std::array<SignedTileCoordinate, 2> middleTiles{{{middle, 0}, {middle, 1}}};
+				require(restore(pool, middle, middleTiles) == CompositionRestorePath::CompositionRebuild &&
+					readColor(*target) == rendered[1], "regrown composition page restores byte-exact pixels");
+				capture(middle, hotTilesFor(middle), 103, true);
+				paste(middle, 103, rendered[1], slotsPerPage);
+				require(pool.Residency().compositionPages == 3 && pool.Residency().undoPages == 3 &&
+					pool.PageTextureAllocationsForTesting() == allocations + 3,
+					"regrowth requires one hot texture and one Add/Retain pair");
+
+				require(restore(pool, 0, visibleTiles) == CompositionRestorePath::CompositionCache &&
+					readColor(*target) == rendered.front() && rendered.front() != beforeUndo,
+					"surviving visible composition page preserves the drawn stroke");
+				DirtyRegion dirty;
+				const auto* item = runtime.history.Find(undoItem);
+				require(item != nullptr, "find real undo target");
+				const auto runtimeBeforeUndo = runtime;
+				const char* undoPath = ApplyAppendUndo(*target, pool, ready, identity, rasterKey, *fixtureCanvas,
+					runtime, *item, width, height, dirty);
+				require(undoPath && std::strcmp(undoPath, "hot_preimage") == 0 && readColor(*target) == beforeUndo,
+					"hot undo after release and regrowth is byte-exact");
+
+				// 收缩仍走原有重排路径，验证新页号能解析已复制的合成槽和热槽。
+				pool.SetUndoPolicy({5 * kUndoTileBytes});
+				pool.SetCompositionPolicy({5 * kCompositionTileBytes});
+				const auto shrunk = pool.Residency();
+				require(shrunk.undoPages == 1 && shrunk.undoSlices == 5 &&
+					shrunk.compositionPages == 1 && shrunk.compositionSlices == 5 &&
+					restore(pool, middle, middleTiles) == CompositionRestorePath::CompositionCache &&
+					readColor(*target) == rendered[1], "policy repack preserves rebuilt composition pixels");
+				paste(middle, 103, rendered[1], slotsPerPage);
+				pool.Release();
+				const auto reset = pool.Residency();
+				require(reset.undoPages == 0 && reset.compositionPages == 0 && reset.undoBytes == 0 && reset.compositionBytes == 0,
+					"reset releases both pools");
+
+				runtime = runtimeBeforeUndo;
+				constexpr SignedTileCoordinate undoTile{0, 0};
+				const auto pendingTile = hotTilesFor(columns.back()).back();
+				uint64_t migratedTicket = 0;
+				const auto seedSparsePages = [&]
+				{
+					require(pool.Initialize(*target, {slotsPerPage * kUndoTileBytes}, {slotsPerPage * kCompositionTileBytes}),
+						"initialize live-slot fixture");
+					// 每页交错放一槽保留数据和一槽待淘汰数据，两个池的首张页均不可作为源页。
+					const std::array<SignedTileCoordinate, 3> survivors{pinnedTiles.front(), visibleTiles.front(), visibleTiles.back()};
+					const std::array<SignedTileCoordinate, 3> victims{{{middle, 0}, {middle, 1}, {columns.back(), 1}}};
+					const auto outside = hotTilesFor(middle);
+					const auto inside = hotTilesFor(0);
+					uint64_t reusedTicket = 0;
+					for (size_t index = 0; index < survivors.size(); ++index)
+					{
+						const auto slots = (index + 1) * slotsPerPage;
+						pool.SetUndoPolicy({slots * kUndoTileBytes});
+						pool.SetCompositionPolicy({slots * kCompositionTileBytes});
+						for (const auto tile : {survivors[index], victims[index]})
+							require(restore(pool, tile.x, std::span{&tile, 1}) == CompositionRestorePath::CompositionRebuild &&
+								pool.CompositionPageForTesting(identity, rasterKey, tile) == index, "seed exact composition layout");
+
+						if (index == 1)
+						{
+							backdrop();
+							CompositionRestoreRequest hidden{identity, rasterKey, fixtureCanvas, &hiddenHistory, visibleTiles,
+								hiddenHistory.Items().size(), 0, 0, width, height};
+							hidden.clearTargetTiles = false;
+							hidden.allowDirectReplay = false;
+							require(referencePool.RestoreComposition(hidden).path != CompositionRestorePath::Failed &&
+								readColor(*target) == beforeUndo, "recreate preimage from the same hidden history");
+							migratedTicket = capture(0, std::span{&undoTile, 1}, runtime.rasterState, true);
+						}
+						// 目的槽的旧颜色用透明填充，与真实前像明确不同。
+						target->ClearRTV(target->layerL2RTV.Get(), kTransparentLayerClearColor);
+						if (index == 0) reusedTicket = capture(middle, std::span{outside}.first(1), 110, true);
+						if (index == 2) capture(0, std::span{inside}.last(1), 111, true);
+						capture(middle, std::span{outside}.last(1), 112 + index, true);
+					}
+					pool.SettleHotPreimage({reusedTicket}, true);
+					pendingTicket = capture(columns.back(), std::span{&pendingTile, 1}, 115, false);
+					require(pool.SetCompositionTilePinnedForTesting(identity, rasterKey, pinnedTiles.front(), true) == 1 &&
+						pool.HotPageForTesting(migratedTicket, undoTile) == 1 &&
+						pool.HotPageForTesting(pendingTicket, pendingTile) == 0, "seed pin and pending on the first pages");
+				};
+				const auto drainEvictions = [&]
+				{
+					pending.emplace(PendingResidencyEviction{identity, rasterKey, *bounds, {}});
+					gate = ResidencyEvictionGate::Ready;
+					for (int step = 0; pending && !pending->evictionComplete && step < 4; ++step)
+						require(service(), "drain eviction before live-slot migration");
+					require(pending && pending->evictionComplete, "reach live-slot migration");
+				};
+				const auto requireSparse = [&]
+				{
+					const auto sparse = pool.Residency();
+					require(sparse.compositionPages == 3 && sparse.undoPages == 3 && sparse.residentNodes == 3 &&
+						sparse.hotTiles == 3 && !pool.ReleaseEmptyPageAtRest(), "neither pool can release a page before migration");
+					return sparse;
+				};
+				seedSparsePages();
+				drainEvictions();
+				requireSparse();
+				gateAfterStep = ResidencyEvictionGate::Yield;
+				require(service() && pending && pending->stats.movedSlots == 1 && !service() &&
+					pending->stats.movedSlots == 1 && pool.Residency().compositionPages == 3 &&
+					pool.HotPageForTesting(migratedTicket, undoTile) == 1, "pending input yields after one migration");
+				gate = ResidencyEvictionGate::Ready;
+				gateAfterStep = ResidencyEvictionGate::Motion;
+				require(service() && !pending && !service() && pool.Residency().compositionPages == 2 &&
+					pool.CompositionPageForTesting(identity, rasterKey, visibleTiles.front()) == 0 &&
+					pool.HotPageForTesting(migratedTicket, undoTile) == 1, "new motion aborts the rest of the run");
+				drainEvictions();
+				pool.FailCompactionCopyForTesting();
+				require(service() && deviceLost && !pending && !service() &&
+					pool.HotPageForTesting(migratedTicket, undoTile) == 1, "device loss aborts before publishing the copied slot");
+				pool.Release(); // 设备恢复的整池重置，与绘制线程相同。
+				const auto lostResidency = pool.Residency();
+				require(lostResidency.compositionPages == 0 && lostResidency.undoPages == 0 &&
+					lostResidency.residentNodes == 0 && lostResidency.hotTiles == 0 &&
+					!pool.CompositionPageForTesting(identity, rasterKey, visibleTiles.front()) &&
+					!pool.HotPageForTesting(migratedTicket, undoTile), "device recovery drops all physical references");
+
+				seedSparsePages();
+				drainEvictions();
+				const auto sparse = requireSparse();
+				const auto beforeCompactionAllocations = pool.PageTextureAllocationsForTesting();
+				for (int step = 0; pending && step < 8; ++step) require(service(), "drain live-slot maintenance");
+				const auto compacted = pool.Residency();
+				require(!pending && !deviceLost && completed.movedSlots == 2 && completed.releasedPages == 2 &&
+					compacted.compositionPages == 2 && compacted.undoPages == 2 &&
+					compacted.residentNodes == sparse.residentNodes && compacted.hotTiles == sparse.hotTiles &&
+					sparse.compositionBytes - compacted.compositionBytes == slotsPerPage * kCompositionTileBytes &&
+					sparse.undoBytes - compacted.undoBytes == slotsPerPage * kUndoTileBytes &&
+					pool.PageTextureAllocationsForTesting() == beforeCompactionAllocations, "compact both pools without allocating textures");
+				require(pool.CompositionPageForTesting(identity, rasterKey, pinnedTiles.front()) == 0 &&
+					pool.HotPageForTesting(pendingTicket, pendingTile) == 0 &&
+					pool.CompositionPageForTesting(identity, rasterKey, visibleTiles.front()) == 0 &&
+					pool.HotPageForTesting(migratedTicket, undoTile) == 0,
+					"pin and pending stay in place, live references follow the copied slots");
+				// 目标槽原有另一列的半透明笔，Retain 与源槽相交叠笔处不同。有底色时漏拷 Retain 会改变像素。
+				require(restore(pool, 0, visibleTiles) == CompositionRestorePath::CompositionCache &&
+					readColor(*target) == rendered.front(), "migrated Add and Retain restore byte-exact pixels");
+				const auto* migratedItem = runtime.history.Find(undoItem);
+				require(migratedItem != nullptr, "find migrated undo target");
+				const char* migratedUndoPath = ApplyAppendUndo(*target, pool, ready, identity, rasterKey, *fixtureCanvas,
+					runtime, *migratedItem, width, height, dirty);
+				require(migratedUndoPath && std::strcmp(migratedUndoPath, "hot_preimage") == 0 &&
+					readColor(*target) == beforeUndo, "migrated hot undo matches undo without migration byte for byte");
 			}
 			for (const bool useOrdered : {false, true})
 			{
@@ -17529,7 +18578,8 @@ namespace Inkeys::Drawing::Draw3
 					const InkHistoryRasterKey gpuKey{kDefaultDeviceKey, 1.0f, DXGI_FORMAT_B8G8R8A8_UNORM, 1};
 					const std::array<SignedTileCoordinate, 1> gpuTiles{{{0, 0}}};
 					const auto captured = gpuCache.CapturePreimage({gpuIdentity, runtime.history.Items().front().id,
-						gpuKey, runtime.beforeStates.front(), runtime.afterStates.front(), gpuTiles, 0, 0, 128, 128});
+						gpuKey, runtime.beforeStates.front(), runtime.afterStates.front(),
+						PlanHotPreimageCapture(gpuTiles, {}, 128, 128)});
 					check(captured.status == HotPreimageCaptureStatus::Captured && gpuCache.CommitPreimage(captured.ticket), "GPU hot preimage allocated");
 					const auto gpuRoot = runtime.history.CompositionTree().RootNode();
 					check(gpuRoot && gpuCache.PrimeCompositionNode(gpuIdentity, gpuKey, *canvas,
@@ -22655,6 +23705,7 @@ namespace Inkeys::Drawing::Draw3
 		std::optional<uint64_t> failedSettleGeneration;
 		CanvasRenderTilePlan viewportTilePlan;
 		InkHistoryRasterKey viewportPlanRasterKey = currentRasterKey();
+		HistoryCanvasIdentity viewportPlanCanvas;
 		size_t viewportTilePlanIndex = 0;
 		bool viewportRecoveryPending = false;
 		// 最近一次抬笔重建共享层之后的 L1 内容世代；之后世代变了说明 L1 被别的流程用过（如历史直接回放借作工作区）。
@@ -22668,6 +23719,8 @@ namespace Inkeys::Drawing::Draw3
 		std::vector<SignedTileCoordinate> postStopTiles;
 		size_t postStopNext = 0;
 		InkHistoryRasterKey postStopRasterKey = currentRasterKey();
+		HistoryCanvasIdentity postStopCanvas;
+		std::optional<PendingResidencyEviction> pendingResidencyEviction;
 		std::vector<SignedTileCoordinate> leadingCacheTiles;
 		uint64_t displayedOverviewStamp = 0;
 		std::optional<std::pair<HistoryCanvasIdentity, uint64_t>> idleOverviewAttempt;
@@ -22728,6 +23781,8 @@ namespace Inkeys::Drawing::Draw3
 			double previousExactDx = 0.0, previousExactDy = 0.0;
 			bool receivedMotion = false;
 			CanvasPanDiagnosticSamples intervals, work;
+			std::array<size_t, kHistoryOperationClassNames.size()> historyOperations = {};
+			size_t historyFailed = 0, historyRearmed = 0;
 		};
 		std::unique_ptr<PanGestureTrace> panGesture;
 		struct PanFrameTrace
@@ -22776,6 +23831,7 @@ namespace Inkeys::Drawing::Draw3
 			panOverviewDisplay = {};
 			gesturePanRestore = false;
 			finishPostStopCache(false);
+			pendingResidencyEviction.reset();
 			panCachePhase = PanCachePhase::Idle;
 			displayedOverviewStamp = 0;
 			idleOverviewAttempt.reset();
@@ -22797,7 +23853,8 @@ namespace Inkeys::Drawing::Draw3
 					"placeholder-max-pct=%.3f placeholder-time-ms=%.3f settle-to-clear-ms=%.3f settle-to-fade-done-ms=%.3f "
 					"distance-px=%.3f exact-distance-px=%.3f viewport-delta-px=(%.3f,%.3f) exact-delta-px=(%.3f,%.3f) "
 					"undo-frames=%zu redo-frames=%zu reverse-frames=%zu missing-frames=%zu "
-					"prebuild-hits=%zu prebuild-evict-rebuilds=%zu prebuild-nodes=%zu post-stop-cache-ms=%.3f post-stop-yields=%zu normalize-count=%zu normalize-ms-total=%.3f",
+					"prebuild-hits=%zu prebuild-evict-rebuilds=%zu prebuild-nodes=%zu post-stop-cache-ms=%.3f post-stop-yields=%zu normalize-count=%zu normalize-ms-total=%.3f "
+					"history-hot=%zu history-mixed=%zu history-cold=%zu history-offscreen=%zu history-focus-layer=%zu history-failed=%zu history-rearmed=%zu",
 					t.source, reason, t.page, duration, t.frames, t.motionFrames, t.intervals.Count(),
 					t.intervals.SortedPercentile(50), t.intervals.SortedPercentile(90), t.intervals.SortedPercentile(99),
 					t.slowFrames, t.work.Count(), t.work.SortedPercentile(50), t.work.SortedPercentile(95),
@@ -22807,7 +23864,13 @@ namespace Inkeys::Drawing::Draw3
 					t.undoFrames, t.redoFrames, t.reverseFrames, t.missingFrames,
 					t.prebuildHits, t.prebuildEvictRebuilds, t.prebuildNodes,
 					t.postStopStartMs > 0.0 ? (t.postStopEndMs > 0.0 ? t.postStopEndMs : nowMs) - t.postStopStartMs : -1.0,
-					t.postStopYields, t.normalizeCount, t.normalizeMsTotal);
+					t.postStopYields, t.normalizeCount, t.normalizeMsTotal,
+					t.historyOperations[static_cast<size_t>(HistoryOperationClass::Hot)],
+					t.historyOperations[static_cast<size_t>(HistoryOperationClass::Mixed)],
+					t.historyOperations[static_cast<size_t>(HistoryOperationClass::Cold)],
+					t.historyOperations[static_cast<size_t>(HistoryOperationClass::Offscreen)],
+					t.historyOperations[static_cast<size_t>(HistoryOperationClass::FocusLayer)],
+					t.historyFailed, t.historyRearmed);
 			}
 			panGesture.reset();
 		};
@@ -23654,8 +24717,8 @@ namespace Inkeys::Drawing::Draw3
 					contact.disposition = CanvasTouchDisposition::Suppressed;
 			};
 
-		// 统一的画布导航终止：离开移动模式、工作区切换、翻页/画布命令、白板加载、最小化（准入封口）、
-		// Resize、笔落下。立即清零手势与惯性，已登记的触点只跟踪到终态。
+		// 统一的画布导航终止：工作区切换、翻页/画布命令、白板加载、最小化（准入封口）、
+		// Resize、合法绘制 Down。立即清零手势与惯性，已登记的触点只跟踪到终态。
 		auto stopCanvasNavigation = [&](const char* reason)
 		{
 			if (canvasPan.Active())
@@ -23666,12 +24729,12 @@ namespace Inkeys::Drawing::Draw3
 			interruptNavigationForPenOrMouse();
 		};
 
-		// 把“白板移动模式”发布给窗口层（Win32 鼠标兜底据此放行左键），并在刚离开时终止导航。
+		// 刷新绘制侧的移动模式，离开白板时同步撤销窗口层的 Touch 平移态。
 		auto refreshCanvasPanMode = [&]()
 		{
 			if (PublishCanvasPanMode(window_, canvasPan, activeWorkspace))
 			{
-				LogCanvasPan("navigation-stop reason=leave-move-mode");
+				LogCanvasPan("navigation-stop reason=leave-workspace");
 				interruptNavigationForPenOrMouse();
 			}
 		};
@@ -25408,7 +26471,7 @@ namespace Inkeys::Drawing::Draw3
 
 		auto updateCanvasNavigation = [&](int64_t nowQpc, const auto& commitViewport)
 		{
-			// 命令可能在本帧早些时候切换了工作区或选择模式：先发布移动模式并处理“刚离开”。
+			// 命令可能在本帧早些时候切换了工作区或选择模式：推进导航前先更新准入。
 			refreshCanvasPanMode();
 			canvasPan.ObserveDisplay(CanvasPanScaleFromSnapshot(window_.CanvasPanDisplayContextSnapshot()));
 			const CanvasPanPenMailbox pen = ObserveCanvasPanPenMailbox(window_, input_, canvasPan,
@@ -25558,7 +26621,6 @@ namespace Inkeys::Drawing::Draw3
 						// 白板视角只在会话内记忆：不推进页 revision、不触发保存，
 						// 因此不同于 PPT 视口修改，这里不调用 markPresentationMutation。
 						rememberWhiteboardViewport();
-						historyGpuCache.DiscardHotPreimages();
 					}
 				}
 			}
@@ -26433,10 +27495,11 @@ namespace Inkeys::Drawing::Draw3
 			}
 		};
 
-		// 渐进翻页从零开始；平移后的可见计划只取新就绪表的缺块，屏外预取仍按原优先级。
+		// 平移后的可见计划只取缺块，屏外候选按驻留范围裁剪。
 		const auto planVisibleRecovery = [&](int width, int height, bool resetReadiness)
 		{
 			viewportPlanRasterKey = currentRasterKey();
+			viewportPlanCanvas = {};
 			viewportTilePlan = {};
 			viewportTilePlanIndex = 0;
 			priorityRecoveryTiles.clear();
@@ -26447,6 +27510,8 @@ namespace Inkeys::Drawing::Draw3
 					? page->FindCanvas(kDefaultDeviceKey) : nullptr;
 				if (canvas)
 				{
+					viewportPlanCanvas = { page->PageGuid(), kDefaultDeviceKey };
+					const auto bounds = ComputeRasterCacheBounds(canvas->Viewport(), width, height);
 					const CanvasViewportState viewport{
 						canvas->Viewport().x, canvas->Viewport().y };
 					// 预取带随内容速度（像素/秒）前移；动力学已把速度封顶到 12000 DIP/s。
@@ -26472,6 +27537,22 @@ namespace Inkeys::Drawing::Draw3
 							viewport, static_cast<float>(width),
 							static_cast<float>(height), panVelocityPixels,
 							kCompositionTileSize);
+						// 只裁屏外候选，避免范围外瓦片进入前缘保护。
+						std::erase_if(viewportTilePlan.tiles, [&](const CanvasPlannedTile& planned)
+						{
+							return planned.priority != CanvasTilePriority::Visible &&
+								(!bounds || !RasterTileIntersects({ planned.tile.x, planned.tile.y }, kCompositionTileSize, bounds->residency));
+						});
+						if (bounds)
+						{
+							auto& tiles = viewportTilePlan.tiles;
+							const auto distance = [&](const CanvasPlannedTile& entry)
+							{
+								return RasterTileDistanceSquared({ entry.tile.x, entry.tile.y }, kCompositionTileSize, bounds->viewport);
+							};
+							std::stable_sort(tiles.begin() + viewportTilePlan.visibleTileCount, tiles.end(),
+								[&](const CanvasPlannedTile& lhs, const CanvasPlannedTile& rhs) { return distance(lhs) < distance(rhs); });
+						}
 					}
 				}
 			}
@@ -27302,19 +28383,49 @@ namespace Inkeys::Drawing::Draw3
 			if (tracePanRender) notePanClear();
 			return ready;
 		};
-		const auto ensureReadyForPreimage = [&](std::span<const SignedTileCoordinate> undoTiles,
-			const InkViewport& viewport, size_t rangeEnd, RECT& dirty) -> bool
+		const auto ensureReadyForPreimage = [&](const HotPreimageCapturePlan& plan, size_t rangeEnd, RECT& dirty) -> bool
 		{
 			// 转回失败会把原先已就绪的块也标为 Missing，必须在检查就绪表之前处理。
 			renderer_.NormalizeL2();
 			if (tileReadiness.AllReadyFor(currentRasterKey())) return true;
-			const WindowSize size = window_.Size();
 			std::vector<SignedTileCoordinate> tiles;
-			AppendPreimageTiles(undoTiles, viewport, size.width, size.height, tiles);
+			AppendPreimageTiles(plan, tiles);
 			const bool ready = ensureTilesReady(tiles, rangeEnd, dirty);
 			// 落定在补齐失败后仍可混入缺块；下次平移不可继承这些像素。
 			if (!ready) failedSettleGeneration = tileReadiness.generation;
 			return ready;
+		};
+		const auto cacheMotionActive = [&]
+		{
+			return canvasPan.DiagnosticMotionActive() || window_.TouchpadNavigationActive();
+		};
+		const auto cacheWritingActive = [&]
+		{
+			DrawingCursorSample pen, mouse;
+			return !active.empty() || touchContacts.Count() || canvasPan.HasContacts() || input_.HasQuarantinedContacts() ||
+				(window_.ReadPenCursorSample(pen) && pen.valid && pen.inContact) ||
+				(window_.ReadMouseCursorSample(mouse) && mouse.valid && mouse.inContact);
+		};
+		const auto cacheInputPending = [&](uint64_t wake)
+		{
+			return input_.HasPendingWork() || input_.CaptureWakeGeneration() != wake || window_.HasPendingCanvasCommand();
+		};
+		const auto cancelOutsidePrebuilds = [&](HistoryCanvasIdentity identity,
+			const InkHistoryRasterKey& key, const RasterCacheBounds& bounds)
+		{
+			std::erase_if(compositionMaintenance, [&](const CompositionMaintenanceItem& item)
+			{
+				return item.canvas == identity && item.rasterKey == key &&
+					!RasterTileIntersects(item.tile, kCompositionTileSize, bounds.residency);
+			});
+			if (viewportPlanCanvas != identity || viewportPlanRasterKey != key) return;
+			auto& tiles = viewportTilePlan.tiles;
+			const auto first = (std::max)(viewportTilePlan.visibleTileCount, viewportTilePlanIndex);
+			tiles.erase(std::remove_if(tiles.begin() + first, tiles.end(), [&](const CanvasPlannedTile& planned)
+			{
+				return !RasterTileIntersects({ planned.tile.x, planned.tile.y }, kCompositionTileSize, bounds.residency);
+			}), tiles.end());
+			viewportRecoveryPending = !priorityRecoveryTiles.empty() || viewportTilePlanIndex < tiles.size();
 		};
 		const auto servicePostStopCache = [&](double budgetMs, bool rasterFailed)
 		{
@@ -27322,13 +28433,8 @@ namespace Inkeys::Drawing::Draw3
 			bool newInteraction = false;
 			const auto shouldYield = [&]
 			{
-				DrawingCursorSample pen, mouse;
-				newInteraction = canvasPan.DiagnosticMotionActive() || window_.TouchpadNavigationActive() || !active.empty() ||
-					touchContacts.Count() || canvasPan.HasContacts() || input_.HasQuarantinedContacts() ||
-					(window_.ReadPenCursorSample(pen) && pen.valid && pen.inContact) ||
-					(window_.ReadMouseCursorSample(mouse) && mouse.valid && mouse.inContact);
-				return newInteraction || input_.HasPendingWork() || input_.CaptureWakeGeneration() != wake ||
-					window_.HasPendingCanvasCommand();
+				newInteraction = cacheMotionActive() || cacheWritingActive();
+				return newInteraction || cacheInputPending(wake);
 			};
 			const auto yieldToInput = [&]
 			{
@@ -27348,21 +28454,87 @@ namespace Inkeys::Drawing::Draw3
 			const auto viewport = canvas->Viewport();
 			const auto size = window_.Size();
 			const auto& runtime = pageRuntimeStates[currentPageIndex_];
-			if (postStopTiles.empty() || postStopRasterKey != currentRasterKey())
+			const HistoryCanvasIdentity identity{ page->PageGuid(), kDefaultDeviceKey };
+			const auto rasterKey = currentRasterKey();
+			const auto bounds = ComputeRasterCacheBounds(viewport, size.width, size.height);
+			if (!bounds) return finishPostStopCache(false);
+			if (postStopTiles.empty() || postStopRasterKey != rasterKey || postStopCanvas != identity)
 			{
-				postStopRasterKey = currentRasterKey();
+				postStopRasterKey = rasterKey;
+				postStopCanvas = identity;
 				postStopNext = 0;
 				postStopTiles = CollectVisibleCompositionTiles(runtime.history, viewport, size.width, size.height);
 			}
-			CompositionRestoreRequest request{ { page->PageGuid(), kDefaultDeviceKey }, postStopRasterKey,
+			CompositionRestoreRequest request{ identity, rasterKey,
 				canvas, &runtime.history, {}, settledRangeEnd(runtime), viewport.x, viewport.y, size.width, size.height };
 			request.tileStats = tracePanRender ? &panFrame.tileStats : nullptr;
 			// 以实际耗时限制补建，避免用热命中瓦片的均时高估本帧能建的冷树数量。
 			const auto result = BuildPostStopTiles(postStopTiles, postStopNext,
 				[&] { return GetQpcTimeMilliseconds() < deadline; }, shouldYield,
-				[&](SignedTileCoordinate tile) { historyGpuCache.PrebuildCompositionTile(request, tile, nullptr, leadingCacheTiles); });
+				[&](SignedTileCoordinate tile)
+				{
+					if (postStopCanvas == identity && postStopRasterKey == currentRasterKey())
+						historyGpuCache.PrebuildCompositionTile(request, tile, nullptr, leadingCacheTiles);
+				});
 			if (result == PostStopBuildResult::Yielded) yieldToInput();
-			else if (result == PostStopBuildResult::Complete) finishPostStopCache(false);
+			else if (result == PostStopBuildResult::Complete)
+			{
+				finishPostStopCache(false);
+				cancelOutsidePrebuilds(identity, rasterKey, *bounds);
+				auto& eviction = pendingResidencyEviction.emplace(PendingResidencyEviction{ identity, rasterKey, *bounds, {} });
+				if (panDiagnostics)
+				{
+					const auto residency = historyGpuCache.Residency();
+					eviction.stats.bytesBefore = residency.compositionBytes + residency.undoBytes;
+				}
+			}
+		};
+		const auto serviceResidencyEviction = [&](bool rasterFailed)
+		{
+			if (!pendingResidencyEviction) return false;
+			const InkPage* page = document_ ? document_->PageAt(currentPageIndex_) : nullptr;
+			const InkCanvas* canvas = page ? page->FindCanvas(kDefaultDeviceKey) : nullptr;
+			const auto size = window_.Size();
+			const auto& work = *pendingResidencyEviction;
+			const auto rasterKey = currentRasterKey();
+			const auto bounds = canvas ? ComputeRasterCacheBounds(canvas->Viewport(), size.width, size.height) : std::nullopt;
+			if (!bounds || work.canvas != HistoryCanvasIdentity{ page->PageGuid(), kDefaultDeviceKey } ||
+				work.rasterKey != rasterKey || !EqualRect(&bounds->viewport, &work.bounds.viewport))
+			{
+				pendingResidencyEviction.reset();
+				return false;
+			}
+			if (graphicsRecoveryPending_ || rasterFailed || viewportRefreshPending || !tileReadiness.AllReadyFor(rasterKey))
+				return false;
+
+			const auto wake = input_.CaptureWakeGeneration();
+			return ServiceResidencyEvictionBatch(pendingResidencyEviction, [&]
+			{
+				if (cacheMotionActive()) return ResidencyEvictionGate::Motion;
+				if (cacheWritingActive() || cacheInputPending(wake) || shapeUi.focus.Active()) return ResidencyEvictionGate::Yield;
+				return ResidencyEvictionGate::Ready;
+			}, [&](PendingResidencyEviction& eviction)
+			{
+				const auto result = AdvanceHistoryCacheMaintenance(historyGpuCache, eviction, leadingCacheTiles, panDiagnostics);
+				if (result == HistoryCacheMaintenanceStep::DeviceLost)
+				{
+					// 下一轮先整体释放旧池，再沿用 presenter 的设备恢复。
+					presentation_.MarkRuntimeFailure(DXGI_ERROR_DEVICE_REMOVED);
+					graphicsRecoveryPending_ = true;
+				}
+				return result;
+			}, [&](PendingResidencyEviction& eviction)
+			{
+				if (!panDiagnostics) return;
+				const auto residency = historyGpuCache.Residency(eviction.canvas, eviction.rasterKey, eviction.bounds);
+				LogCanvasPan("cache-residency comp-pages=%zu comp-bytes=%llu hot-pages=%zu hot-bytes=%llu "
+					"comp-nodes=%zu hot-entries=%zu hot-tiles=%zu comp-outside=%zu hot-outside=%zu",
+					residency.compositionPages, static_cast<unsigned long long>(residency.compositionBytes),
+					residency.undoPages, static_cast<unsigned long long>(residency.undoBytes),
+					residency.residentNodes, residency.hotEntries, residency.hotTiles, residency.outsideNodes, residency.outsideHotTiles);
+				eviction.stats.bytesAfter = residency.compositionBytes + residency.undoBytes;
+				LogHistoryCacheCompaction(eviction.stats);
+			});
 		};
 		PanPresentedFrame scrollAnchor;
 		bool panShiftMayScroll = false;
@@ -27402,6 +28574,7 @@ namespace Inkeys::Drawing::Draw3
 			}
 			if (panViewport)
 			{
+				pendingResidencyEviction.reset();
 				finishPostStopCache(true);
 				panCachePhase = PanCachePhase::Moving;
 				gesturePanRestore = true;
@@ -27451,9 +28624,51 @@ namespace Inkeys::Drawing::Draw3
 			return region;
 		};
 
-		const auto applyMovingPageHistory = [&](InkPage& page, InkCanvas& canvas, CanvasPageRuntimeState& runtime,
-			bool redo, DirtyRegion& frameDirty)
+		struct HistoryCommandTrace
 		{
+			bool log = false;
+			double dispatchMs = 0.0;
+
+			bool Collect() const noexcept { return log || panHistoryCommandTest; }
+			double Elapsed() const noexcept { return log ? GetQpcTimeMilliseconds() - dispatchMs : 0.0; }
+		};
+		const auto recordHistoryCommit = [&](const HistoryCommandTrace& trace, bool redo, bool moving,
+			const HistoryOperationDomains& domains, double elapsedMs, size_t hotRemaining, bool rearmed)
+		{
+			const auto classification = ClassifyHistoryOperation(domains.hot, domains.cold, domains.offscreen, domains.focusLayer);
+			if (panHistoryCommandTest)
+			{
+				panHistoryCommandTest->lastHistoryClass = classification;
+				panHistoryCommandTest->lastHistoryRearmed = rearmed;
+			}
+			if (!trace.log) return;
+			const size_t index = static_cast<size_t>(classification);
+			if (panGesture)
+			{
+				++panGesture->historyOperations[index];
+				if (rearmed) ++panGesture->historyRearmed;
+			}
+			LogCanvasPan("history-op op=%s class=%s moving=%u visible-domains=%zu hot-domains=%zu cold-domains=%zu "
+				"offscreen-domains=%zu cpu-ms=%.3f hot-remaining=%zu rearmed=%u",
+				redo ? "redo" : "undo", kHistoryOperationClassNames[index], moving ? 1u : 0u,
+				domains.hot + domains.cold, domains.hot, domains.cold, domains.offscreen, elapsedMs,
+				hotRemaining, rearmed ? 1u : 0u);
+		};
+		const auto recordHistoryFailure = [&](const HistoryCommandTrace& trace, bool redo, bool moving)
+		{
+			if (!trace.log) return;
+			if (panGesture) ++panGesture->historyFailed;
+			LogCanvasPan("history-op-failed op=%s moving=%u", redo ? "redo" : "undo", moving ? 1u : 0u);
+		};
+
+		const auto applyMovingPageHistory = [&](InkPage& page, InkCanvas& canvas, CanvasPageRuntimeState& runtime,
+			bool redo, DirtyRegion& frameDirty, const HistoryCommandTrace& trace)
+		{
+			// 调用方已校验游标；Replace 使用独立的区间路径。
+			const auto* historyOperation = trace.Collect() ? &runtime.operations[redo ?
+				runtime.operationCursor : runtime.operationCursor - 1] : nullptr;
+			const bool observeHistory = historyOperation && historyOperation->kind != CanvasOperationKind::Replace;
+			const RenderItemId historyItem = observeHistory ? historyOperation->item : RenderItemId{};
 			const WindowSize size = window_.Size();
 			const auto before = metricsState_ ? metricsSignature(size.width, size.height) : ContentMetricRasterSignature{};
 			if (metricsState_) metricsState_->BeginLocalWrite(before);
@@ -27463,10 +28678,20 @@ namespace Inkeys::Drawing::Draw3
 			const bool hadFailedSettle = failedSettleGeneration == tileReadiness.generation;
 			const bool dropUndoFocus = !redo && focusIsUndoTarget();
 			DirtyRegion redrawn;
+			size_t redrawCount = 0;
+			HistoryOperationDomains undoDomains;
+			bool hotRearmed = false;
 			const bool changed = ApplyMovingHistoryOperation(renderer_, historyGpuCache, tileReadiness,
 				{ page.PageGuid(), kDefaultDeviceKey }, currentRasterKey(), canvas, runtime, redo, size.width, size.height,
-				redrawn, allocateRasterStateToken, tracePanRender ? &panFrame.historyRedrawTiles : nullptr);
-			if (tracePanRender) panFrame.historyRedrawMs += GetQpcTimeMilliseconds() - start;
+				redrawn, allocateRasterStateToken, tracePanRender || (redo && observeHistory) ? &redrawCount : nullptr,
+				observeHistory && !redo ? &undoDomains : nullptr, dropUndoFocus,
+				panHistoryCommandTest && panHistoryCommandTest->failUndoAfterHot, redo && observeHistory ? &hotRearmed : nullptr,
+				panHistoryCommandTest ? panHistoryCommandTest->redoTestFailure : MovingRedoTestFailure::None);
+			if (tracePanRender)
+			{
+				panFrame.historyRedrawMs += GetQpcTimeMilliseconds() - start;
+				panFrame.historyRedrawTiles += redrawCount;
+			}
 			frameDirty.Add(redrawn);
 			if (metricsState_) metricsState_->RasterReturned(attempt, changed, !redrawn.Empty());
 			if (hadFailedSettle && !tileReadiness.missing.empty()) failedSettleGeneration = tileReadiness.generation;
@@ -27481,6 +28706,24 @@ namespace Inkeys::Drawing::Draw3
 				}
 				renderer_.ClearOperatorLayerContent(renderer_.layerL1);
 				renderer_.ClearOperatorLayerContent(renderer_.layerL0);
+				if (observeHistory)
+				{
+					const size_t hotRemaining = trace.log ? historyGpuCache.ConsecutiveHotDepth(
+						{ page.PageGuid(), kDefaultDeviceKey }, currentRasterKey(), runtime.rasterState) : 0;
+					if (redo)
+					{
+						const auto* item = runtime.history.Find(historyItem);
+						const auto footprint = MeasureHistoryOperationFootprint(*item, canvas.Viewport(), size.width, size.height);
+						recordHistoryCommit(trace, true, true, { 0, redrawCount, footprint.offscreen },
+							trace.Elapsed(), hotRemaining, hotRearmed);
+						if (trace.log)
+							DiagnosticOutput::Line({ DiagnosticOutput::Stream::Output, Inkeys::Log::Channel::CanvasPan,
+								Inkeys::Log::Module::Input }, true) << "[Redo] page=" << (currentPageIndex_ + 1) <<
+								" item=" << historyItem.index << " path=candidate_redraw hot_rearmed=" <<
+								(hotRearmed ? "true" : "false") << std::endl;
+					}
+					else recordHistoryCommit(trace, false, true, undoDomains, trace.Elapsed(), hotRemaining, false);
+				}
 				if (metricsState_)
 				{
 					metricsState_->PruneStored(canvas, runtime);
@@ -27489,12 +28732,16 @@ namespace Inkeys::Drawing::Draw3
 					metricsState_->renderAttempt = true;
 				}
 			}
-			else if (!redrawn.Empty()) viewportRecoveryPending = true;
+			else
+			{
+				if (!redrawn.Empty()) viewportRecoveryPending = true;
+				if (observeHistory) recordHistoryFailure(trace, redo, true);
+			}
 			refreshVisibleClearFromReadiness();
 			return changed;
 		};
 
-		auto undoCurrentPage = [&](DirtyRegion& frameDirty) -> bool
+		auto undoCurrentPage = [&](DirtyRegion& frameDirty, const HistoryCommandTrace& trace) -> bool
 		{
 			const auto requestAuthoritativeRecovery = [&]()
 			{
@@ -27519,7 +28766,7 @@ namespace Inkeys::Drawing::Draw3
 				frameDirty.Add(focusDirty);
 			}
 			if (runtime.operationCursor <= runtime.operationFloor) return false;
-			if (canvas && canvasPan.Active()) return applyMovingPageHistory(*page, *canvas, runtime, false, frameDirty);
+			if (canvas && canvasPan.Active()) return applyMovingPageHistory(*page, *canvas, runtime, false, frameDirty, trace);
 			if (runtime.operations[runtime.operationCursor - 1].kind == CanvasOperationKind::Replace)
 			{
 				RECT replacementDirty = {};
@@ -27532,6 +28779,7 @@ namespace Inkeys::Drawing::Draw3
 			{
 				DiagnosticOutput::Line() << "[Undo] page=" << (currentPageIndex_ + 1) <<
 					" result=noop reason=empty" << std::endl;
+				recordHistoryFailure(trace, false, false);
 				return false;
 			}
 			const RenderItemState* item = runtime.history.Find(*itemId);
@@ -27539,32 +28787,25 @@ namespace Inkeys::Drawing::Draw3
 			{
 				DiagnosticOutput::Line() << "[Undo] page=" << (currentPageIndex_ + 1) <<
 					" result=noop reason=history_mismatch" << std::endl;
+				recordHistoryFailure(trace, false, false);
 				return false;
 			}
-			if (runtime.operations[runtime.operationCursor - 1].item != *itemId) return false;
-			const std::vector<SignedTileCoordinate> affectedTiles = item->compositionTiles;
-			const size_t restoreRangeEnd = static_cast<size_t>(itemId->index) + 1;
+			if (runtime.operations[runtime.operationCursor - 1].item != *itemId)
+			{
+				recordHistoryFailure(trace, false, false);
+				return false;
+			}
 			const HistoryCanvasIdentity canvasIdentity = {
 				page->PageGuid(), kDefaultDeviceKey };
 			const InkHistoryRasterKey rasterKey = currentRasterKey();
 			const WindowSize size = window_.Size();
-			const InkViewport viewport = canvas->Viewport();
 			const auto metricsBeforeUndo = metricsState_ ? metricsSignature(size.width, size.height) : ContentMetricRasterSignature{};
 			if (metricsState_) metricsState_->BeginLocalWrite(metricsBeforeUndo);
 			// 焦点层中的项：L2 本就不含它，撤销只丢弃 L1，不触碰 L2/tile。
 			const PendingL2Item* focusEntry = shapeUi.focus.Find(*itemId);
 			const bool focusPending = focusEntry && focusEntry->pageIndex == currentPageIndex_;
-			HotPreimageRestoreResult hotRestore;
-			if (!focusPending)
-			{
-				const bool metricsHotAttempt = metricsState_ ? metricsState_->BeginRasterAttempt() : false;
-				hotRestore = historyGpuCache.RestorePreimage(
-					canvasIdentity, *itemId, rasterKey, runtime.rasterState,
-					viewport.x, viewport.y, size.width, size.height);
-				if (metricsState_) metricsState_->RasterReturned(metricsHotAttempt, true,
-					hotRestore.restored && !IsEmptyRect(hotRestore.dirty));
-			} // 当前实现false仅前置/未命中返回，未到Copy；void Copy无失败回执。
-			const char* path = "failed";
+			const char* path = "focus_layer";
+			HistoryOperationDomains domains{ 0, 0, 0, focusPending };
 			if (focusPending)
 			{
 				if (!runtime.history.UndoLastVisible(*itemId))
@@ -27573,6 +28814,7 @@ namespace Inkeys::Drawing::Draw3
 					endCanvasFocus(CanvasFocusEndReason::Undo, focusDirty);
 					frameDirty.Add(focusDirty);
 					requestAuthoritativeRecovery();
+					recordHistoryFailure(trace, false, false);
 					return false;
 				}
 				runtime.rasterState = runtime.beforeStates[itemId->index];
@@ -27580,99 +28822,34 @@ namespace Inkeys::Drawing::Draw3
 				dropFocusLayer(focusDirty);
 				frameDirty.Add(focusDirty);
 				ShapePreviewMetrics().focusUndoDrops.fetch_add(1,std::memory_order_relaxed);
-				path = "focus_layer";
-			}
-			else if (hotRestore.restored)
-			{
-				if (!runtime.history.UndoLastVisible(*itemId))
-				{
-					requestAuthoritativeRecovery();
-					DiagnosticOutput::Line() << "[Undo] page=" << (currentPageIndex_ + 1) <<
-						" result=failed reason=visibility" << std::endl;
-					return false;
-				}
-				runtime.rasterState = hotRestore.restoredState;
-				frameDirty.Add(hotRestore.region);
-				path = "hot_preimage";
 			}
 			else
 			{
-				const InkRasterStateToken beforeState =
-					runtime.beforeStates[itemId->index];
-				const auto restoreOriginalTiles = [&]()
+				const bool attempt = metricsState_ ? metricsState_->BeginRasterAttempt() : false;
+				DirtyRegion written;
+				path = ApplyAppendUndo(renderer_, historyGpuCache, tileReadiness, canvasIdentity, rasterKey,
+					*canvas, runtime, *item, size.width, size.height, written, trace.Collect() ? &domains : nullptr,
+					nullptr, false, panHistoryCommandTest && panHistoryCommandTest->failUndoAfterHot);
+				frameDirty.Add(written);
+				if (metricsState_) metricsState_->RasterReturned(attempt, path != nullptr, !written.Empty());
+				refreshVisibleClearFromReadiness();
+				if (!path)
 				{
-					const CompositionRestoreRequest rollbackRequest = {
-						canvasIdentity,
-						rasterKey,
-						canvas,
-						&runtime.history,
-						affectedTiles,
-						restoreRangeEnd,
-						viewport.x,
-						viewport.y,
-						size.width,
-						size.height,
-						true
-					};
-					const bool metricsAttempt = metricsState_ ? metricsState_->BeginRasterAttempt() : false;
-					const auto rollback = historyGpuCache.RestoreComposition(rollbackRequest);
-					if (metricsState_) metricsState_->RasterReturned(metricsAttempt,
-						rollback.path != CompositionRestorePath::Failed, !IsEmptyRect(rollback.dirty));
-					return rollback;
-				};
-				const CompositionRestoreRequest request = {
-					canvasIdentity,
-					rasterKey,
-					canvas,
-					&runtime.history,
-					affectedTiles,
-					restoreRangeEnd,
-					viewport.x,
-					viewport.y,
-					size.width,
-					size.height,
-					true,
-					*itemId
-				};
-				const bool metricsColdAttempt = metricsState_ ? metricsState_->BeginRasterAttempt() : false;
-				const CompositionRestoreResult restored =
-					historyGpuCache.RestoreComposition(request);
-				// 当前恢复实现只在映射tile真正尝试后回报dirty；Empty/前置拒绝不冒充栅格失败。
-				if (metricsState_) metricsState_->RasterReturned(metricsColdAttempt,
-					restored.path != CompositionRestorePath::Failed, !IsEmptyRect(restored.dirty));
-				frameDirty.Add(restored.region);
-				if (restored.path == CompositionRestorePath::Failed)
-				{
-					const CompositionRestoreResult rollback = restoreOriginalTiles();
-					requestAuthoritativeRecovery();
-					frameDirty.Add(rollback.region);
+					if (!written.Empty() && !tileReadiness.missing.empty()) viewportRecoveryPending = true;
 					DiagnosticOutput::Line() << "[Undo] page=" << (currentPageIndex_ + 1) <<
-						" item=" << itemId->index <<
-						" result=failed reason=restore rollback=" <<
-						CompositionRestorePathName(rollback.path) << std::endl;
+						" item=" << itemId->index << " result=failed reason=restore" << std::endl;
+					recordHistoryFailure(trace, false, false);
 					return false;
 				}
-				// 候选画面成功后才提交 visibility，避免失败时丢失历史状态。
-				if (!runtime.history.UndoLastVisible(*itemId))
-				{
-					const CompositionRestoreResult rollback = restoreOriginalTiles();
-					requestAuthoritativeRecovery();
-					frameDirty.Add(rollback.region);
-					DiagnosticOutput::Line() << "[Undo] page=" << (currentPageIndex_ + 1) <<
-						" result=failed reason=visibility rollback=" <<
-						CompositionRestorePathName(rollback.path) << std::endl;
-					return false;
-				}
-				runtime.rasterState = beforeState;
-				path = CompositionRestorePathName(restored.path);
-				markTilesReady(affectedTiles);
 			}
 			renderer_.ClearOperatorLayerContent(renderer_.layerL1);
 			renderer_.ClearOperatorLayerContent(renderer_.layerL0);
-			--runtime.operationCursor;
-			const size_t hotRemaining = historyGpuCache.ConsecutiveHotDepth(
-				canvasIdentity, rasterKey, runtime.rasterState);
-			const bool historyEnd = !runtime.history.LastVisibleItem().has_value();
+			if (focusPending) --runtime.operationCursor;
+			const double cpuMs = trace.Elapsed();
+			const bool logUndo = DiagnosticOutput::Available();
+			const size_t hotRemaining = trace.log || logUndo ? historyGpuCache.ConsecutiveHotDepth(
+				canvasIdentity, rasterKey, runtime.rasterState) : 0;
+			if (trace.Collect()) recordHistoryCommit(trace, false, false, domains, cpuMs, hotRemaining, false);
 			if (metricsState_)
 			{
 				metricsState_->PruneStored(*canvas, runtime);
@@ -27680,16 +28857,19 @@ namespace Inkeys::Drawing::Draw3
 				metricsState_->InvalidateLiveRasters();
 				metricsState_->renderAttempt = true;
 			}
-			DiagnosticOutput::Line undoDiagnostic;
-			undoDiagnostic << "[Undo] page=" << (currentPageIndex_ + 1) <<
-				" item=" << itemId->index << " path=" << path <<
-				" hot_remaining=" << hotRemaining;
-			if (historyEnd) undoDiagnostic << " history_end=true";
-			undoDiagnostic << std::endl;
+			if (logUndo)
+			{
+				DiagnosticOutput::Line undoDiagnostic;
+				undoDiagnostic << "[Undo] page=" << (currentPageIndex_ + 1) <<
+					" item=" << itemId->index << " path=" << path <<
+					" hot_remaining=" << hotRemaining;
+				if (!runtime.history.LastVisibleItem()) undoDiagnostic << " history_end=true";
+				undoDiagnostic << std::endl;
+			}
 			return true;
 		};
 
-		auto redoCurrentPage = [&](DirtyRegion& frameDirty) -> bool
+		auto redoCurrentPage = [&](DirtyRegion& frameDirty, const HistoryCommandTrace& trace) -> bool
 		{
 			const auto requestAuthoritativeRecovery = [&]()
 			{
@@ -27707,7 +28887,7 @@ namespace Inkeys::Drawing::Draw3
 			CanvasPageRuntimeState& runtime = pageRuntimeStates[currentPageIndex_];
 			EnsureOperationJournal(runtime);
 			if (runtime.operationCursor >= runtime.operations.size()) return false;
-			if (canvas && canvasPan.Active()) return applyMovingPageHistory(*page, *canvas, runtime, true, frameDirty);
+			if (canvas && canvasPan.Active()) return applyMovingPageHistory(*page, *canvas, runtime, true, frameDirty, trace);
 			if (runtime.operations[runtime.operationCursor].kind == CanvasOperationKind::Replace)
 			{
 				RECT replacementDirty = {};
@@ -27720,6 +28900,7 @@ namespace Inkeys::Drawing::Draw3
 			{
 				DiagnosticOutput::Line() << "[Redo] page=" << (currentPageIndex_ + 1) <<
 					" result=noop reason=empty" << std::endl;
+				recordHistoryFailure(trace, true, false);
 				return false;
 			}
 
@@ -27731,9 +28912,14 @@ namespace Inkeys::Drawing::Draw3
 			{
 				DiagnosticOutput::Line() << "[Redo] page=" << (currentPageIndex_ + 1) <<
 					" result=noop reason=history_mismatch" << std::endl;
+				recordHistoryFailure(trace, true, false);
 				return false;
 			}
-			if (runtime.operations[runtime.operationCursor].item != *itemId) return false;
+			if (runtime.operations[runtime.operationCursor].item != *itemId)
+			{
+				recordHistoryFailure(trace, true, false);
+				return false;
+			}
 			// 编辑历史按语义重建并使用新 token；纯追加历史仍校验冷页重建的栅格前驱。
 			const bool hasShapeEdits = HasShapeEditOperations(runtime);
 			if (!hasShapeEdits && !CanRedoFromRasterState(runtime, *itemId))
@@ -27742,6 +28928,7 @@ namespace Inkeys::Drawing::Draw3
 				DiagnosticOutput::Line() << "[Redo] page=" << (currentPageIndex_ + 1) <<
 					" item=" << itemId->index <<
 					" result=failed reason=raster_state" << std::endl;
+				recordHistoryFailure(trace, true, false);
 				return false;
 			}
 			const InkRasterStateToken beforeState = runtime.rasterState;
@@ -27776,6 +28963,7 @@ namespace Inkeys::Drawing::Draw3
 				return restored;
 			};
 
+			const auto preimagePlan = PlanHotPreimageCapture(undoTiles, viewport, size.width, size.height);
 			const char* basePath = "trusted_l2";
 			const auto metricsBeforeRedo = metricsState_ ? metricsSignature(size.width, size.height) : ContentMetricRasterSignature{};
 			if (metricsState_) metricsState_->BeginLocalWrite(metricsBeforeRedo);
@@ -27784,7 +28972,7 @@ namespace Inkeys::Drawing::Draw3
 				// 写前补齐（C2a S5）：重做是在上层叠画一项，先把它下方与前像要复制的缺失块
 				// 按“不含被重做项”的切面补成权威 L2（取代原先“可见区未清晰就整项重建隐藏态”的特例）。
 				RECT ensureDirty = {};
-				const bool ready = ensureReadyForPreimage(undoTiles, viewport,
+				const bool ready = ensureReadyForPreimage(preimagePlan,
 					settledRangeEnd(runtime, itemId->index), ensureDirty);
 				frameDirty.Add(ensureDirty);
 				basePath = "ensure_ready";
@@ -27794,6 +28982,7 @@ namespace Inkeys::Drawing::Draw3
 					DiagnosticOutput::Line() << "[Redo] page=" << (currentPageIndex_ + 1) <<
 						" item=" << itemId->index <<
 						" result=failed reason=base_restore" << std::endl;
+					recordHistoryFailure(trace, true, false);
 					return false;
 				}
 			}
@@ -27818,6 +29007,7 @@ namespace Inkeys::Drawing::Draw3
 				DiagnosticOutput::Line() << "[Redo] page=" << (currentPageIndex_ + 1) <<
 					" item=" << itemId->index << " base=" << basePath <<
 					" result=failed reason=raster" << std::endl;
+				recordHistoryFailure(trace, true, false);
 				return false;
 			}
 
@@ -27828,11 +29018,7 @@ namespace Inkeys::Drawing::Draw3
 					rasterKey,
 					beforeState,
 					afterState,
-					undoTiles,
-					viewport.x,
-					viewport.y,
-					size.width,
-					size.height
+					preimagePlan
 				});
 			const DirtyRegion strokeRegion = buildStrokeResolveRegion(storedStroke, undoTiles,
 				viewport, size, redoDirty);
@@ -27866,6 +29052,7 @@ namespace Inkeys::Drawing::Draw3
 					" item=" << itemId->index << " base=" << basePath <<
 					" result=failed reason=resolve rollback=" <<
 					CompositionRestorePathName(rollbackPath) << std::endl;
+				recordHistoryFailure(trace, true, false);
 				return false;
 			}
 
@@ -27881,6 +29068,7 @@ namespace Inkeys::Drawing::Draw3
 					" item=" << itemId->index << " base=" << basePath <<
 					" result=failed reason=visibility rollback=" <<
 					CompositionRestorePathName(rollbackPath) << std::endl;
+				recordHistoryFailure(trace, true, false);
 				return false;
 			}
 
@@ -27894,6 +29082,15 @@ namespace Inkeys::Drawing::Draw3
 				hotRearmed = historyGpuCache.CommitPreimage(preimageCapture.ticket);
 				if (!hotRearmed)
 					historyGpuCache.CancelPreimage(preimageCapture.ticket);
+			}
+			if (trace.Collect())
+			{
+				const double cpuMs = trace.Elapsed();
+				const auto footprint = MeasureHistoryOperationFootprint(*item, viewport, size.width, size.height, strokeRegion.Rects());
+				const HistoryOperationDomains domains{ 0, footprint.written, footprint.offscreen };
+				const size_t hotRemaining = trace.log ?
+					historyGpuCache.ConsecutiveHotDepth(canvasIdentity, rasterKey, runtime.rasterState) : 0;
+				recordHistoryCommit(trace, true, false, domains, cpuMs, hotRemaining, hotRearmed);
 			}
 			renderer_.ClearOperatorLayerContent(renderer_.layerL1);
 			renderer_.ClearOperatorLayerContent(renderer_.layerL0);
@@ -28367,6 +29564,14 @@ namespace Inkeys::Drawing::Draw3
 						processWhiteboardPreviousLoad();
 						break;
 					}
+				}
+				const bool historyCommand = command.type == CanvasCommandType::Undo || command.type == CanvasCommandType::Redo;
+				const bool logHistory = historyCommand && CanvasPanDiagnosticsEnabled();
+				const HistoryCommandTrace historyTrace{ logHistory, logHistory ? GetQpcTimeMilliseconds() : 0.0 };
+				if (historyCommand && panHistoryCommandTest)
+				{
+					panHistoryCommandTest->lastHistoryClass.reset();
+					panHistoryCommandTest->lastHistoryRearmed = false;
 				}
 				if (command.explicitRecoveryRetry && (!observer_.recoveryRetryAllowed ||
 					!observer_.recoveryRetryAllowed(observer_.context, command.recoveryRevision))) continue;
@@ -28976,7 +30181,7 @@ namespace Inkeys::Drawing::Draw3
 						reportCommand(command.type);
 						continue;
 					}
-					bool changed = undoCurrentPage(frameDirty);
+					bool changed = undoCurrentPage(frameDirty, historyTrace);
 					bool restoredBoundary = false;
 					if (!changed && document_ && currentPageIndex_ < pageRuntimeStates.size())
 					{
@@ -29068,7 +30273,7 @@ namespace Inkeys::Drawing::Draw3
 				}
 				if (command.type == CanvasCommandType::Redo)
 				{
-					const bool redone = redoCurrentPage(frameDirty);
+					const bool redone = redoCurrentPage(frameDirty, historyTrace);
 					if (redone)
 					{
 						RestampRedoneDocumentOperation(pageRuntimeStates[currentPageIndex_], allocateRasterStateToken());
@@ -29289,7 +30494,9 @@ namespace Inkeys::Drawing::Draw3
 				{
 					processCommandAndReconcile(record);
 					return !active.empty() && active.back()->handle.record == record ? active.back() : nullptr;
-				}, [&](RuntimeStroke& stroke) { consumeLatestSnapshot(stroke); });
+				}, [&](RuntimeStroke& stroke) { consumeLatestSnapshot(stroke); }, active, qpcFrequency,
+				[&](int64_t now, const std::function<bool(const InkViewport&)>& apply) { updateCanvasNavigation(now, apply); },
+				rasterPipelineGeneration);
 			return;
 		}
 		// 预热所有激光着色器路径，消除首笔落下时 Qualcomm/Adreno 等 GPU 驱动的 JIT 编译卡顿。
@@ -29895,8 +31102,11 @@ namespace Inkeys::Drawing::Draw3
 			const bool panHadFocus = shapeUi.focus.Active() || shapeUi.editor.object;
 			bool navigationRefreshed = false;
 			double panRecoveryMilliseconds = 0.0;
-			if (panCachePhase == PanCachePhase::AtRest &&
-				(canvasPan.DiagnosticMotionActive() || window_.TouchpadNavigationActive())) finishPostStopCache(true);
+			if ((pendingResidencyEviction || panCachePhase == PanCachePhase::AtRest) && cacheMotionActive())
+			{
+				pendingResidencyEviction.reset();
+				finishPostStopCache(true);
+			}
 			updateCanvasNavigation(navigationQpc.QuadPart, [&](const InkViewport& next)
 			{
 				if (panDiagnostics) beginPanRenderTrace();
@@ -29932,6 +31142,7 @@ namespace Inkeys::Drawing::Draw3
 			else if (!tracePanRender) { previousPanCommitMs = 0.0; panDiagnosticSampleQpc = 0; }
 			size_t panRecoveredTiles = 0, panPendingTiles = 0;
 			const char* panRecoveryYield = "none";
+			VisibleRecoveryGuarantee recoveryGuarantee = VisibleRecoveryGuarantee::None;
 			CanvasRenderBudget recoveryBudget{};
 			if (navigationRefreshed || viewportRefreshPending || viewportRecoveryPending || panCachePhase == PanCachePhase::AtRest)
 				recoveryBudget = ComputeCanvasRenderBudget({ 1000.0 / configuration_.timingProfile.target_fps,
@@ -29944,10 +31155,6 @@ namespace Inkeys::Drawing::Draw3
 				if (viewportRefreshPending) beginViewportRefresh(forceFullPresent, ViewportRefreshMode::FullClear);
 				if (tracePanRender) panGpu.MarkBegin(PanGpuProbe::Phase::Recovery);
 
-				// 零预算也要推进（C2a S5）：视口静止且可见区仍有缺失块时每帧至少恢复一块；
-				// 拖动和惯性期间沿用运动预算，不强制占用本帧。
-				const bool staticVisibleMissing = (panCachePhase == PanCachePhase::AtRest || !canvasPan.Active()) &&
-					!tileReadiness.missing.empty();
 				// 书写或焦点活跃时仍按原预算推迟降级重放。
 				const bool liveLayersBusy = !active.empty() || shapeUi.focus.Active();
 				// 可见区已补完而预算为零：屏外预取可丢弃，直接退休，避免恢复长期挂起（C2a 审查第 6 条）。
@@ -29971,13 +31178,20 @@ namespace Inkeys::Drawing::Draw3
 				CompositionPrebuildFrame prebuildFrame;
 				prebuildFrame.protectedTiles = leadingCacheTiles;
 				const double recoveryLoopStart = GetQpcTimeMilliseconds();
+				recoveryGuarantee = tileReadiness.BeginVisibleRecoveryFrame(recoveryLoopStart,
+					panCachePhase == PanCachePhase::AtRest, canvasPan.Active(), navigationRefreshed);
 				const uint64_t recoveryWakeGeneration = input_.CaptureWakeGeneration();
 				size_t recoveredTiles = 0;
-				while (viewportRecoveryPending &&
-					(!priorityRecoveryTiles.empty() || viewportTilePlanIndex < viewportTilePlan.tiles.size()))
+				while (viewportRecoveryPending)
 				{
-					// 保底的第一块不让位于待处理输入，否则持续书写时可见区永远补不齐。
-					const bool guaranteed = staticVisibleMissing && recoveredTiles == 0;
+					const bool hasPlannedTile = viewportTilePlanIndex < viewportTilePlan.tiles.size();
+					// 保底的第一块不让位于待处理输入，否则持续输入时可能始终补不齐。
+					const bool guaranteed = recoveryGuarantee != VisibleRecoveryGuarantee::None && recoveredTiles == 0;
+					// 运动保底只补可见缺块。若计划中只剩屏外预建，直接从就绪表取一块。
+					if (guaranteed && recoveryGuarantee != VisibleRecoveryGuarantee::Rest && priorityRecoveryTiles.empty() &&
+						(!hasPlannedTile || viewportTilePlan.tiles[viewportTilePlanIndex].priority != CanvasTilePriority::Visible))
+						priorityRecoveryTiles.push_back(tileReadiness.missing.front().tile);
+					if (priorityRecoveryTiles.empty() && !hasPlannedTile) break;
 					const double recoveryElapsedMs = recoveredTiles > 0 && recoveredTiles < effectiveTileLimit
 						? GetQpcTimeMilliseconds() - recoveryLoopStart : 0.0;
 					if (ShouldStopCanvasTileRecovery(recoveryElapsedMs, recoveryBudget.milliseconds,
@@ -30041,6 +31255,11 @@ namespace Inkeys::Drawing::Draw3
 						CompositionRestoreRequest request{ { page->PageGuid(), kDefaultDeviceKey }, viewportPlanRasterKey,
 							canvas, &runtime.history, {}, settledRangeEnd(runtime), viewport.x, viewport.y, size.width, size.height };
 						request.tileStats = tracePanRender ? &panFrame.tileStats : nullptr;
+						if (viewportPlanCanvas != request.canvas || viewportPlanRasterKey != currentRasterKey())
+						{
+							advance();
+							continue;
+						}
 						const bool ready = historyGpuCache.PrebuildCompositionTile(request, tile, &prebuildFrame);
 						// 子树可以跨帧续建；槽位不足则跳过，避免堵住后续较小的树。
 						if (!ready && prebuildFrame.attempts >= kCompositionPrebuildNodesPerFrame)
@@ -30085,7 +31304,8 @@ namespace Inkeys::Drawing::Draw3
 					panRecoveredTiles = recoveredTiles;
 					panPendingTiles = viewportTilePlan.tiles.size() - (std::min)(viewportTilePlanIndex, viewportTilePlan.tiles.size());
 					if (!viewportRecoveryPending) panRecoveryYield = "complete";
-					else if (recoveredTiles >= effectiveTileLimit && (recoveredTiles > 0 || !staticVisibleMissing))
+					else if (recoveredTiles >= effectiveTileLimit &&
+						(recoveredTiles > 0 || recoveryGuarantee == VisibleRecoveryGuarantee::None))
 						panRecoveryYield = "budget";
 					panRecoveryMilliseconds += GetQpcTimeMilliseconds() - recoveryStartMilliseconds;
 					notePanClear();
@@ -30440,17 +31660,17 @@ namespace Inkeys::Drawing::Draw3
 				const CompositionMaintenanceItem maintenance =
 					compositionMaintenance.front();
 				compositionMaintenance.pop_front();
-				if (maintenance.rasterGeneration == rasterPipelineGeneration &&
-					document_ && maintenance.pageIndex < pageRuntimeStates.size())
+				if (maintenance.rasterKey == currentRasterKey() && document_ &&
+					maintenance.pageIndex == currentPageIndex_ && maintenance.pageIndex < pageRuntimeStates.size())
 				{
 					const InkPage* page = document_->PageAt(maintenance.pageIndex);
 					const InkCanvas* canvas = page
 						? page->FindCanvas(kDefaultDeviceKey) : nullptr;
-					if (page && canvas)
+					if (canvas && maintenance.canvas == HistoryCanvasIdentity{ page->PageGuid(), kDefaultDeviceKey })
 					{
 						const WindowSize size = window_.Size();
 						historyGpuCache.PrimeCompositionNode(
-							{ page->PageGuid(), kDefaultDeviceKey }, currentRasterKey(),
+							maintenance.canvas, maintenance.rasterKey,
 							*canvas, pageRuntimeStates[maintenance.pageIndex].history,
 							maintenance.node, maintenance.tile, size.width, size.height);
 					}
@@ -30483,6 +31703,19 @@ namespace Inkeys::Drawing::Draw3
 							continue;
 						}
 					}
+				}
+			}
+			if (canIdle && !postStopFrame && pendingResidencyEviction)
+			{
+				if (!completeUlwBeforeIdle() || tryConsumeOneIngress(record))
+				{
+					finishPanBeforeIdle();
+					continue;
+				}
+				if (serviceResidencyEviction(rasterSubmissionFailed))
+				{
+					finishPanBeforeIdle();
+					continue;
 				}
 			}
 			if (canIdle && !postStopFrame)
@@ -31643,24 +32876,22 @@ namespace Inkeys::Drawing::Draw3
 								{
 									// 写前补齐（C2a S5）：前像要复制、落定要混合的块先按“不含本笔”的切面恢复。
 									// 补齐失败就不采前像；该块保持缺失，稍后由预算恢复连同本笔一起清除重放。
+									const auto preimagePlan = PlanHotPreimageCapture(addedItem->undoTiles,
+										canvas->Viewport(), size.width, size.height);
 									RECT ensureDirty = {};
-									const bool preimageReady = ensureReadyForPreimage(addedItem->undoTiles,
-										canvas->Viewport(), settledRangeEnd(pageRuntime, renderItem.index), ensureDirty);
+									const bool preimageReady = ensureReadyForPreimage(preimagePlan,
+										settledRangeEnd(pageRuntime, renderItem.index), ensureDirty);
 									if (!IsEmptyRect(ensureDirty))
 										addFrameDirty(ClampRectToCanvas(ensureDirty, size.width, size.height));
 									if (preimageReady)
-									preimageCapture = historyGpuCache.CapturePreimage({
-										{ page->PageGuid(), kDefaultDeviceKey },
-										renderItem,
-										currentRasterKey(),
-										beforeState,
-										afterState,
-										addedItem->undoTiles,
-										canvas->Viewport().x,
-										canvas->Viewport().y,
-										size.width,
-										size.height
-									});
+										preimageCapture = historyGpuCache.CapturePreimage({
+											{ page->PageGuid(), kDefaultDeviceKey },
+											renderItem,
+											currentRasterKey(),
+											beforeState,
+											afterState,
+											preimagePlan
+										});
 									if ((renderItem.index + 1) % kCompositionLeafItemCount == 0)
 									{
 										const std::optional<CompositionNodeId> leaf =
@@ -31690,7 +32921,7 @@ namespace Inkeys::Drawing::Draw3
 													compositionMaintenance.pop_front();
 												compositionMaintenance.push_back({
 													currentPageIndex_, *leaf, tile,
-													rasterPipelineGeneration });
+													{ page->PageGuid(), kDefaultDeviceKey }, currentRasterKey() });
 											}
 										}
 									}
@@ -32502,7 +33733,15 @@ namespace Inkeys::Drawing::Draw3
 				if (panFrame.undo || panFrame.redo)
 					std::snprintf(historyRedraw, sizeof(historyRedraw), " history-redraw-tiles=%zu history-redraw-ms=%.3f",
 						panFrame.historyRedrawTiles, panFrame.historyRedrawMs);
-				LogCanvasPan("render frame=%llu frame-qpc=%lld sample-qpc=%lld page=%zu viewport=(%.3f,%.3f) tiles-recovered=%zu tiles-pending=%zu yield=%s visible-clear=%u recovery-ms=%.3f before-composite-ms=%.3f composite-ms=%.3f work-ms=%.3f frame-ms=%.3f present-attempt=%u present-ok=%u present-ms=%.3f submit-qpc=%lld submit-interval-ms=%.3f sample-to-submit-ms=%.3f raster-failed=%u"
+				const char* recoveryGuaranteeName = "none";
+				switch (recoveryGuarantee)
+				{
+				case VisibleRecoveryGuarantee::Rest: recoveryGuaranteeName = "rest"; break;
+				case VisibleRecoveryGuarantee::Still: recoveryGuaranteeName = "still"; break;
+				case VisibleRecoveryGuarantee::Starved: recoveryGuaranteeName = "starved"; break;
+				case VisibleRecoveryGuarantee::None: break;
+				}
+				LogCanvasPan("render frame=%llu frame-qpc=%lld sample-qpc=%lld page=%zu viewport=(%.3f,%.3f) tiles-recovered=%zu tiles-pending=%zu yield=%s visible-clear=%u recovery-guarantee=%s recovery-ms=%.3f before-composite-ms=%.3f composite-ms=%.3f work-ms=%.3f frame-ms=%.3f present-attempt=%u present-ok=%u present-ms=%.3f submit-qpc=%lld submit-interval-ms=%.3f sample-to-submit-ms=%.3f raster-failed=%u"
 					" shift-ms=%.3f l2-clear-ms=%.3f scroll-used=%u dirty-rects=%zu dirty-area-pct=%.3f strip-tiles=%lld"
 					" cache-hit-tiles=%zu cache-rebuild-tiles=%zu direct-tiles=%zu empty-tiles=%zu placeholder-area-pct=%.3f"
 					" wait-ms=%.3f refresh-hz=%.3f out-w=%u out-h=%u prebuild-hits=%zu prebuild-evict-rebuilds=%zu prebuild-nodes=%zu%s"
@@ -32510,7 +33749,7 @@ namespace Inkeys::Drawing::Draw3
 					static_cast<unsigned long long>(panDiagnosticFrame), static_cast<long long>(navigationQpc.QuadPart),
 					static_cast<long long>(panDiagnosticSampleQpc), currentPageIndex_, viewport.x, viewport.y,
 					panRecoveredTiles, panPendingTiles, panRecoveryYield, viewportVisibleClear ? 1u : 0u,
-					panRecoveryMilliseconds, panCompositeStartMilliseconds > 0.0 ? panCompositeStartMilliseconds - frameStartMs : -1.0,
+					recoveryGuaranteeName, panRecoveryMilliseconds, panCompositeStartMilliseconds > 0.0 ? panCompositeStartMilliseconds - frameStartMs : -1.0,
 					panCompositeMilliseconds, PanFrameWorkMilliseconds(canvasFrameElapsedMilliseconds, lastPresentDurationMs_, frameLatencyWaitMs_),
 					canvasFrameElapsedMilliseconds,
 					panPresentAttempted ? 1u : 0u, panPresentReturnQpc > 0 ? 1u : 0u, lastPresentDurationMs_,

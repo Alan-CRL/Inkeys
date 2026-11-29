@@ -64,6 +64,24 @@ export namespace Inkeys::Drawing::Draw3
 		InvalidRequest
 	};
 
+	struct HotPreimageCaptureTile
+	{
+		SignedTileCoordinate rasterTile = {};
+		RECT validCaptureRect = {};
+	};
+
+	struct HotPreimageCapturePlan
+	{
+		InkViewport viewport = {};
+		int canvasWidth = 0;
+		int canvasHeight = 0;
+		std::vector<HotPreimageCaptureTile> tiles;
+	};
+
+	HotPreimageCapturePlan PlanHotPreimageCapture(
+		std::span<const SignedTileCoordinate> worldTiles,
+		const InkViewport& viewport, int canvasWidth, int canvasHeight);
+
 	struct HotPreimageCaptureRequest
 	{
 		HistoryCanvasIdentity canvas = {};
@@ -71,11 +89,8 @@ export namespace Inkeys::Drawing::Draw3
 		InkHistoryRasterKey rasterKey = {};
 		InkRasterStateToken beforeState = 0;
 		InkRasterStateToken afterState = 0;
-		std::span<const SignedTileCoordinate> tiles;
-		float viewportX = 0.0f;
-		float viewportY = 0.0f;
-		int canvasWidth = 0;
-		int canvasHeight = 0;
+		const HotPreimageCapturePlan& plan;
+		bool preserveRingLayout = false;
 	};
 
 	struct HotPreimageCaptureResult
@@ -85,29 +100,20 @@ export namespace Inkeys::Drawing::Draw3
 		size_t tileCount = 0;
 	};
 
-	struct HotPreimageRestoreResult
+	struct HotPreimageRestorePlan
 	{
-		bool restored = false;
+		UndoCacheEntryId entryId = {};
 		InkRasterStateToken restoredState = 0;
+		std::vector<HotPreimageCaptureTile> tiles;
+	};
+
+	struct HotPreimagePasteResult
+	{
 		RECT dirty = {};
 		DirtyRegion region;
 	};
 
-	struct HotPreimageScreenRect
-	{
-		int32_t left = 0;
-		int32_t top = 0;
-		int32_t right = 0;
-		int32_t bottom = 0;
-
-		friend bool operator==(const HotPreimageScreenRect&,
-			const HotPreimageScreenRect&) noexcept = default;
-	};
-
-	// 小数 viewport 下 Canvas Tile 可能覆盖 129 个屏幕像素，热前像改按屏幕局部块规划。
-	std::vector<HotPreimageScreenRect> PlanHotPreimageScreenRects(
-		std::span<const SignedTileCoordinate> canvasTiles,
-		float viewportX, float viewportY, int canvasWidth, int canvasHeight);
+	enum class HistoryCacheCompactionStep { NoMove, Moved, DeviceLost };
 
 	enum class CompositionRestorePath : uint8_t
 	{
@@ -188,6 +194,9 @@ export namespace Inkeys::Drawing::Draw3
 		size_t compositionPages = 0, compositionSlices = 0;
 		size_t hotEntries = 0, residentNodes = 0;
 		size_t prebuildNodes = 0;
+		uint64_t undoBytes = 0, compositionBytes = 0;
+		size_t hotTiles = 0;
+		size_t outsideNodes = 0, outsideHotTiles = 0;
 	};
 
 	// 诊断：进程内所有 cache 的 RestoreComposition 调用总数（隐藏窗口测试断言焦点期间不重放 tile）。
@@ -250,11 +259,15 @@ export namespace Inkeys::Drawing::Draw3
 			const HotPreimageCaptureRequest& request);
 		bool CommitPreimage(uint64_t ticket) noexcept;
 		void CancelPreimage(uint64_t ticket) noexcept;
-		HotPreimageRestoreResult RestorePreimage(
+		// 计划只在绘制线程当前撤回事务内使用，槽位仍由缓存持有。
+		std::optional<HotPreimageRestorePlan> FindHotPreimage(
 			HistoryCanvasIdentity canvas, RenderItemId item,
-			InkHistoryRasterKey rasterKey, InkRasterStateToken currentState,
-			float viewportX, float viewportY,
-			int canvasWidth, int canvasHeight);
+			InkHistoryRasterKey rasterKey, InkRasterStateToken currentState) const;
+		// clipRect 使用设备栅格坐标；返回屏幕脏区。
+		HotPreimagePasteResult PasteHotPreimage(const HotPreimageRestorePlan& plan,
+			const InkViewport& viewport, int canvasWidth, int canvasHeight,
+			std::optional<RECT> clipRect = std::nullopt);
+		void SettleHotPreimage(UndoCacheEntryId entryId, bool consume) noexcept;
 		size_t ConsecutiveHotDepth(HistoryCanvasIdentity canvas,
 			InkHistoryRasterKey rasterKey, InkRasterStateToken currentState) const noexcept;
 		void DiscardHotPreimages() noexcept;
@@ -271,6 +284,16 @@ export namespace Inkeys::Drawing::Draw3
 		bool PrebuildCompositionTile(const CompositionRestoreRequest& request,
 			SignedTileCoordinate tile, CompositionPrebuildFrame* prediction = nullptr,
 			std::span<const SignedTileCoordinate> postStopLeading = {});
+		// 回收旧栅格和当前画布驻留范围外的槽。evictedEntries 累加移除的节点与失去最后一个槽的热条目。
+		size_t EvictOutsideResidency(HistoryCanvasIdentity canvas,
+			InkHistoryRasterKey rasterKey, const RasterCacheBounds& bounds,
+			std::span<const SignedTileCoordinate> protectedTiles, size_t* evictedEntries = nullptr);
+		// 仅在绘制线程顶层静止空闲点调用。每次最多释放一张全空页。
+		bool ReleaseEmptyPageAtRest() noexcept;
+		// 同一空闲点内最多迁移一个存活槽，物理槽引用不能跨调用借用。
+		HistoryCacheCompactionStep CompactOneSlotAtRest(InkHistoryRasterKey rasterKey) noexcept;
+		InkHistoryGpuResidency Residency(HistoryCanvasIdentity canvas,
+			InkHistoryRasterKey rasterKey, const RasterCacheBounds& bounds) const noexcept;
 		void DiscardCompositionCache() noexcept;
 		// 让普通历史恢复和空闲维护造成的重建也归入当前诊断帧。
 		void SetPrebuildDiagnosticStats(CompositionRestoreTileStats* stats) noexcept;
@@ -283,6 +306,21 @@ export namespace Inkeys::Drawing::Draw3
 		void SetLegacyRasterReferenceForTesting(bool enabled) noexcept;
 		// 测试专用：模拟没有 D3D11.1 ClearView 能力的设备，走局部清除的复制回退路径。
 		void DisableClearViewForTesting() noexcept;
+		// 测试专用：让指定瓦片的节点跨越空闲淘汰安全点保持 pin。
+		size_t SetCompositionTilePinnedForTesting(HistoryCanvasIdentity canvas, InkHistoryRasterKey rasterKey,
+			SignedTileCoordinate tile, bool pinned);
+		void SetUndoPageAllocationFailureForTesting(bool enabled) noexcept;
+		// 测试专用：从 1 开始计数，在指定节点保留槽后、光栅化前抛出一次异常。
+		void ThrowOnCompositionRegistrationForTesting(size_t registration) noexcept;
+		// 测试专用：在下一次采集取用物理槽后、交出热票据前抛出一次异常。
+		void ThrowBeforeUndoCapturePublishForTesting() noexcept;
+		// 累计成功创建的页纹理（含算子暂存页）；合成页的 Add / Retain 各计一次。
+		uint64_t PageTextureAllocationsForTesting() const noexcept;
+		std::optional<uint32_t> CompositionPageForTesting(HistoryCanvasIdentity canvas,
+			InkHistoryRasterKey rasterKey, SignedTileCoordinate tile) const noexcept;
+		std::optional<uint32_t> HotPageForTesting(uint64_t ticket, SignedTileCoordinate tile) const noexcept;
+		// 测试专用：在下一次迁移拷贝之后、物理引用提交之前模拟设备丢失。
+		void FailCompactionCopyForTesting() noexcept;
 
 		// 取得当前历史内容的概览；内容戳未变时直接复用，否则整页重建。
 		PageOverviewView EnsurePageOverview(const PageOverviewRequest& request);

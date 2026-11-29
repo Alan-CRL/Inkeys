@@ -6,6 +6,18 @@
 
 namespace Inkeys::Drawing::Draw3
 {
+	enum class HistoryOperationClass { Hot, Mixed, Cold, Offscreen, FocusLayer };
+
+	constexpr HistoryOperationClass ClassifyHistoryOperation(std::size_t hotDomains, std::size_t coldDomains,
+		std::size_t offscreenDomains, bool focusLayer = false) noexcept
+	{
+		if (focusLayer) return HistoryOperationClass::FocusLayer;
+		// 同一个写域内也可能有一部分保守足迹在视口外。
+		if (hotDomains != 0) return coldDomains != 0 || offscreenDomains != 0
+			? HistoryOperationClass::Mixed : HistoryOperationClass::Hot;
+		return coldDomains != 0 ? HistoryOperationClass::Cold : HistoryOperationClass::Offscreen;
+	}
+
 	// render 和 pan-summary 使用同一工作耗时：帧总时长扣除 Present 与独立记录的等待。
 	inline double PanFrameWorkMilliseconds(double elapsedMs, double presentMs, double waitMs) noexcept
 	{

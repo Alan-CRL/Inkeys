@@ -1158,7 +1158,9 @@
     <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.Diagnostics.cppm">
       <CompileAs>CompileAsCppModule</CompileAs>
     </ClCompile>
-    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.DrawingController.cpp" />
+    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.DrawingController.cpp">
+      <AdditionalOptions>/bigobj %(AdditionalOptions)</AdditionalOptions>
+    </ClCompile>
     <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.DrawingController.cppm">
       <CompileAs>CompileAsCppModule</CompileAs>
     </ClCompile>

@@ -254,18 +254,23 @@ namespace
 		Expect(pan.record->DeviceType() == InputDeviceType::MouseLeft, "pan contact is MouseLeft", failures);
 		mouse.Move(input, Mouse::Left, 14, 26, 2, Detail::MouseSelectionIsolates(true, true));
 		ExpectPhase(input, pan, ContactPhase::Move, "Move mode keeps publishing Move", failures);
+		mode.SetSelection(false);
+		mouse.Move(input, Mouse::Left, 15, 27, 3, mode.Isolates());
+		ExpectPhase(input, pan, ContactPhase::Move, "switching to drawing keeps the existing whiteboard mouse stream", failures);
 		// 工作区离开白板（Selection 不变、平移模式关闭）：活动流收为 Cancelled，并隔离该键。
-		mouse.Move(input, Mouse::Left, 15, 27, 3, Detail::MouseSelectionIsolates(true, false));
-		ExpectPhase(input, pan, ContactPhase::Cancelled, "leaving Move mode cancels the stream", failures);
+		mode.SetSelection(true);
+		mode.SetWhiteboard(false);
+		mouse.Move(input, Mouse::Left, 16, 28, 4, mode.Isolates());
+		ExpectPhase(input, pan, ContactPhase::Cancelled, "switching to desktop Selection cancels the stream", failures);
 		input.Recycle(pan);
-		Expect(!mouse.Down(input, Mouse::Left, 1, 2, 4, Detail::MouseSelectionIsolates(true, false)),
+		Expect(!mouse.Down(input, Mouse::Left, 1, 2, 5, mode.Isolates()),
 			"desktop Selection refuses the same held key", failures);
-		mouse.Up(input, Mouse::Left, 1, 2, 5);
+		mouse.Up(input, Mouse::Left, 1, 2, 6);
 		// 右键在移动模式也只是普通兜底接触（控制器负责丢弃），隔离只取决于模式位。
-		Expect(mouse.Down(input, Mouse::Right, 3, 4, 6, Detail::MouseSelectionIsolates(true, true)),
+		Expect(mouse.Down(input, Mouse::Right, 3, 4, 7, Detail::MouseSelectionIsolates(true, true)),
 			"Move mode still forwards right button for controller-side discard", failures);
 		const auto right = Take(input, failures);
-		if (right) { mouse.Up(input, Mouse::Right, 3, 4, 7); input.Recycle(right); }
+		if (right) { mouse.Up(input, Mouse::Right, 3, 4, 8); input.Recycle(right); }
 		Expect(input.DiagnosticsSnapshot().occupiedSlots == 0, "pan mode streams fully recycled", failures);
 	}
 
