@@ -479,13 +479,23 @@ namespace Inkeys::UI::Setting::ComponentEditor
 			std::vector<Position> positions;
 			for (const auto &gap : gaps)
 				positions.push_back(gap.position);
+			// 指针压在条目上：预览项可与之交换，库项就近插入到该条目所在段的合法缝。
+			const bool overItem = clipped && !outsidePreview && hit.position
+				&& (hit.kind == PreviewHitKind::Item || hit.kind == PreviewHitKind::UserDivider);
+			auto nearGaps = overItem ? e.instance.NearestGaps(local, hit.position->segment) : std::vector<PreviewGap>{};
+			std::vector<Position> nearPositions;
+			for (const auto &gap : nearGaps)
+				nearPositions.push_back(gap.position);
 			const auto drop = ResolveDragFrameDrop(e.input, e.instance, hit, clipped, now, e.dirty,
-				*published, source, catalog, trash, outsidePreview, positions);
+				*published, source, catalog, trash, outsidePreview, positions,
+				overItem ? hit.position : std::nullopt, nearPositions);
 			if (drop.action == DropAction::Insert)
 			{
-				auto gap = std::find_if(gaps.begin(), gaps.end(), [&](const auto &g) {
+				const auto same = [&](const auto &g) {
 					return g.position.index == drop.gap->index && g.position.segment == drop.gap->segment;
-				});
+				};
+				auto gap = std::find_if(gaps.begin(), gaps.end(), same);
+				if (gap == gaps.end()) gap = std::find_if(nearGaps.begin(), nearGaps.end(), same);
 				auto follow = [&](std::optional<ImVec2> &old, D2D1_POINT_2F dest) {
 					if (!old) old = ImVec2(dest.x, dest.y);
 					old->x += (dest.x - old->x) * step;
@@ -508,6 +518,7 @@ namespace Inkeys::UI::Setting::ComponentEditor
 			const bool notHereInPreview = !outsidePreview && !trash
 				&& (drop.action == DropAction::CancelAdd || drop.action == DropAction::NotAllowed);
 			const char* hint = notHereInPreview ? keys.DragNotHere
+				: drop.action == DropAction::Swap      ? keys.DragSwap
 				: drop.action == DropAction::Insert     ? keys.DragInsert
 				: drop.action == DropAction::Store     ? keys.DragStore
 				: drop.action == DropAction::Delete    ? keys.DragDelete
@@ -537,7 +548,10 @@ namespace Inkeys::UI::Setting::ComponentEditor
 				const auto sourceRevision = e.input.drag.Payload().token;
 				e.input.drag.Release(pointer, Pt(mouse));
 				std::optional<BarLayoutModel> next;
-				if (drop.gap)
+				const bool swap = drop.action == DropAction::Swap && from && drop.gap;
+				if (swap)
+					next = Swap(*published, *from, *drop.gap, catalog);
+				else if (drop.gap)
 					next = from ? Move(*published, *from, *drop.gap, catalog)
 								: Insert(*published, std::get<std::string>(e.source), *drop.gap, catalog);
 				else if (drop.action == DropAction::Delete)
@@ -548,7 +562,9 @@ namespace Inkeys::UI::Setting::ComponentEditor
 					if (result == decltype(result)::Applied)
 					{
 						queueWrite();
-						if (drop.gap) e.instance.Place(*next, *drop.gap, sourceRevision);
+						// 交换直接改列表位置，按钮靠布局动画移动。
+						if (swap) e.instance.PlaceSwap(*next, *drop.gap, sourceRevision);
+						else if (drop.gap) e.instance.Place(*next, *drop.gap, sourceRevision);
 					}
 				}
 				e.Cancel(true);

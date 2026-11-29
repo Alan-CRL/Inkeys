@@ -1348,7 +1348,8 @@
       "TrashLabel": "Seret ke sini untuk menghapus",
       "DragNotAllowed": "Tombol ini hanya bisa dipindah di areanya sendiri",
       "DragFixed": "Pemisah tetap tidak dapat dipindah",
-      "DragNotHere": "Tidak dapat diletakkan di sini"
+      "DragNotHere": "Tidak dapat diletakkan di sini",
+      "DragSwap": "Tukar di sini"
     },
     "StatusIndicator":
     {

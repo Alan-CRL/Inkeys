@@ -1348,7 +1348,8 @@
       "TrashLabel": "Glisser ici pour supprimer",
       "DragNotAllowed": "Ce bouton ne peut être déplacé que dans sa zone",
       "DragFixed": "Les séparateurs fixes ne peuvent pas être déplacés",
-      "DragNotHere": "Impossible de déposer ici"
+      "DragNotHere": "Impossible de déposer ici",
+      "DragSwap": "Échanger ici"
     },
     "StatusIndicator":
     {

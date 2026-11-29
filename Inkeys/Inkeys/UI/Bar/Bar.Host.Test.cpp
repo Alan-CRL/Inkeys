@@ -580,6 +580,77 @@ namespace Inkeys::UI::Bar
 			}
 		}
 
+		// 组件页预览颜色回归：首帧起选中按钮外观不变（不做图标淡出淡入）；按下沿用当前底色续接，不跳到主栏底色。
+		void CheckPreviewColorTransitions(PreviewInputs input, Report& report)
+		{
+			auto model = Reset();
+			BarContentInstance instance;
+			instance.SetLayout(model,1);
+			Frame pixels;
+			auto paint = [&]
+			{
+				input.time += std::chrono::milliseconds(16);
+				auto frame = instance.Advance(input);
+				return PaintPreview(instance,frame,FrameTargetKind::PlainBitmap,1200,360,pixels);
+			};
+			auto find = [&](const char* id) -> PreviewHit
+			{
+				for (const auto& hit : instance.Geometry().items)
+					if (hit.kind == PreviewHitKind::Item && hit.position && model[hit.position->segment][hit.position->index].Id == id) return hit;
+				return {};
+			};
+			auto crop = [&](const PreviewHit& hit)
+			{
+				// PaintPreview 平移 (3,7)：局部像素 → 位图像素。
+				Frame out;
+				(void)Crop(pixels, {static_cast<LONG>(std::floor(hit.rect.left)) + 3, static_cast<LONG>(std::floor(hit.rect.top)) + 7},
+					{static_cast<LONG>(hit.rect.right - hit.rect.left), static_cast<LONG>(hit.rect.bottom - hit.rect.top)}, out);
+				return out;
+			};
+			auto meanShift = [](const Frame& a, const Frame& b)
+			{
+				if (!a.Valid() || a.bytes.size() != b.bytes.size()) return 255.0;
+				double sum[4]{}, count = static_cast<double>(a.bytes.size() / 4);
+				for (size_t k = 0; k < a.bytes.size(); ++k) sum[k % 4] += double(a.bytes[k]) - double(b.bytes[k]);
+				double result = 0;
+				for (double s : sum) result = (std::max)(result, std::abs(s) / count);
+				return result;
+			};
+			auto worst = [](const Frame& a, const Frame& b)
+			{
+				if (!a.Valid() || a.bytes.size() != b.bytes.size()) return 255;
+				int result = 0;
+				for (size_t k = 0; k < a.bytes.size(); ++k) result = (std::max)(result, std::abs(int(a.bytes[k]) - int(b.bytes[k])));
+				return result;
+			};
+			const std::string theme = GetThemeLightWeight() < 0.5 ? "dark" : "light";
+			std::vector<Frame> first;
+			bool painted = true;
+			for (int i = 0; i < 24 && painted; ++i)
+			{
+				painted = paint();
+				first.push_back(crop(find(BarButtonId::Draw)));
+			}
+			int firstWorst = 0;
+			for (const auto& frame : first) firstWorst = (std::max)(firstWorst, worst(frame, first.back()));
+			report.Check(painted && firstWorst <= 2, "preview.color.first-frames-stable." + theme,
+				"max channel difference " + std::to_string(firstWorst));
+			for (int i = 0; i < 20; ++i) (void)paint();
+			// 按下首帧相对空闲只能是按压动画的一小步（旧实现清零底色，选中按钮一帧跳回主栏底色）。
+			for (const char* id : {BarButtonId::Select, BarButtonId::Draw})
+			{
+				const auto hit = find(id);
+				const auto idle = crop(hit);
+				const bool pressed = instance.Press(hit);
+				const bool next = paint();
+				const double step = meanShift(idle, crop(hit));
+				report.Check(pressed && next && step <= 8.0, "preview.color.press-continuous." + theme + "." + id,
+					"max channel difference " + std::to_string(step));
+				instance.ReleasePress();
+				for (int i = 0; i < 30; ++i) (void)paint();
+			}
+		}
+
 		void CheckPreviewProjection(PreviewInputs input, Report& report)
 		{
 			struct RestoreAnimation
@@ -1269,13 +1340,14 @@ namespace Inkeys::UI::Bar
 					instance.CancelLift();
 					check(shownBeforeCancel && liftedForCancel && shownOnCancel && !hintVisible(),
 						"cancel-lift-clears-visible-hint");
-					ok = paint() && ok;
+					// 放回的条目换新实例并播放加入动画，布局动画期间按规则不显示提示，先让动画结束。
+					for (int i = 0; i < 40; ++i) ok = paint() && ok;
 					const bool shownBeforePlace = showMoreHint();
 					const bool liftedForPlace = instance.Lift(b1, revision);
 					const bool shownOnPlace = hintVisible();
 					const bool placed = liftedForPlace && instance.Place(model, b1, revision);
 					check(shownBeforePlace && shownOnPlace && placed && !hintVisible(), "place-clears-visible-hint");
-					ok = paint() && ok;
+					for (int i = 0; i < 40; ++i) ok = paint() && ok;
 
 					// 保留另一项，让 More 一直展开，避免面板收起的门禁掩盖旧提示。
 					const auto hovered = findHit(PreviewHitKind::Item, BarComponentId::Explorer);
@@ -1373,6 +1445,7 @@ namespace Inkeys::UI::Bar
 			input.time = std::chrono::steady_clock::time_point{} + std::chrono::seconds(1);
 			input.width = 1200; input.height = 360;
 			input.writeFactory = assets.dwriteFactory.Get(); input.fonts = assets.fontCollection.Get();
+			CheckPreviewColorTransitions(input,report);
 			CheckPreviewProjection(input,report);
 			CheckPreviewReplica(input,report);
 			auto model = Reset();

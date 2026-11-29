@@ -1348,7 +1348,8 @@
       "TrashLabel": "Przeciągnij tutaj, aby usunąć",
       "DragNotAllowed": "Ten przycisk można przesuwać tylko w jego obszarze",
       "DragFixed": "Stałych separatorów nie można przesuwać",
-      "DragNotHere": "Nie można tu upuścić"
+      "DragNotHere": "Nie można tu upuścić",
+      "DragSwap": "Zamień tutaj"
     },
     "StatusIndicator":
     {

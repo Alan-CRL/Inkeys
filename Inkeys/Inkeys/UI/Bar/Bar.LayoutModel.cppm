@@ -202,6 +202,25 @@ export namespace Inkeys::UI::Bar
 		return result;
 	}
 
+	// 交换两个已有条目：两者都能放到对方位置才允许（单例冲突检查已排除来源位置）。
+	inline std::optional<BarLayoutModel> Swap(const BarLayoutModel& model, Position a, Position b,
+		const BarLayoutCatalog& catalog)
+	{
+		if (a.segment == b.segment && a.index == b.index) return {};
+		if (static_cast<std::size_t>(a.segment) >= model.segments.size() || a.index >= model[a.segment].size()
+			|| static_cast<std::size_t>(b.segment) >= model.segments.size() || b.index >= model[b.segment].size()) return {};
+		if (CanPlace(model, a, b, catalog) != PlaceDecision::Allowed
+			|| CanPlace(model, b, a, catalog) != PlaceDecision::Allowed) return {};
+		auto result = model;
+		auto first = model[a.segment][a.index], second = model[b.segment][b.index];
+		// 与 Move 一致：进入非组件段的条目强制可见。
+		if (!IsComponentSegment(b.segment)) first.Visible = true;
+		if (!IsComponentSegment(a.segment)) second.Visible = true;
+		result[b.segment][b.index] = std::move(first);
+		result[a.segment][a.index] = std::move(second);
+		return result;
+	}
+
 	inline std::optional<BarLayoutModel> Insert(const BarLayoutModel& model, std::string_view id, Position gap,
 		const BarLayoutCatalog& catalog)
 	{

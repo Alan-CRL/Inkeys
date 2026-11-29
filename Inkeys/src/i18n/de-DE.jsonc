@@ -1348,7 +1348,8 @@
       "TrashLabel": "Zum Löschen hierher ziehen",
       "DragNotAllowed": "Diese Schaltfläche lässt sich nur in ihrem Bereich verschieben",
       "DragFixed": "Feste Trennlinien können nicht verschoben werden",
-      "DragNotHere": "Hier nicht ablegbar"
+      "DragNotHere": "Hier nicht ablegbar",
+      "DragSwap": "Hier tauschen"
     },
     "StatusIndicator":
     {

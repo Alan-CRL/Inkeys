@@ -119,11 +119,14 @@ namespace Inkeys::UI::Setting::ComponentEditor
 		}
 	};
 
-	enum class DropAction { Invalid, Insert, Store, Delete, CancelAdd, NotAllowed };
+	enum class DropAction { Invalid, Insert, Store, Delete, CancelAdd, NotAllowed, Swap };
+	// Swap 时 gap 为交换对象的位置。
 	struct DropTarget { DropAction action = DropAction::Invalid; std::optional<Bar::Position> gap; };
+	// over：指针下的预览条目（已呈现命中）；nearGaps：该条目所在段、按距离排序的全部插入缝。
 	inline DropTarget ResolveDrop(const Bar::BarLayoutModel& model, const Bar::ItemSource& source,
 		const Bar::BarLayoutCatalog& catalog, bool trash, bool outsidePreview, bool more,
-		const std::vector<Bar::Position>& gaps)
+		const std::vector<Bar::Position>& gaps, std::optional<Bar::Position> over = std::nullopt,
+		const std::vector<Bar::Position>& nearGaps = {})
 	{
 		const auto* from = std::get_if<Bar::Position>(&source);
 		if (!trash && !outsidePreview)
@@ -145,6 +148,18 @@ namespace Inkeys::UI::Setting::ComponentEditor
 				if ((!more || (divider && gap.segment == Bar::Segment::B1))
 					&& Bar::CanPlace(model, source, gap, catalog) == Bar::PlaceDecision::Allowed)
 					return {DropAction::Insert, gap};
+			// 指针压在另一个条目上（不在插入缝内）：预览项与之交换；库项就近插入到该条目两侧的合法缝。
+			if (!more && over)
+			{
+				if (from)
+				{
+					if (Bar::Swap(model, *from, *over, catalog)) return {DropAction::Swap, *over};
+				}
+				else
+					for (auto gap : nearGaps)
+						if (Bar::CanPlace(model, source, gap, catalog) == Bar::PlaceDecision::Allowed)
+							return {DropAction::Insert, gap};
+			}
 		}
 
 		if (!from) return {DropAction::CancelAdd, {}};
@@ -157,10 +172,11 @@ namespace Inkeys::UI::Setting::ComponentEditor
 	DropTarget ResolveDragFrameDrop(PreviewPressInput<Instance, Hit>& input, Instance& instance,
 		const Hit& hit, bool clipped, double now, bool& dirty, const Bar::BarLayoutModel& model,
 		const Bar::ItemSource& source, const Bar::BarLayoutCatalog& catalog, bool trash, bool outsidePreview,
-		const std::vector<Bar::Position>& gaps)
+		const std::vector<Bar::Position>& gaps, std::optional<Bar::Position> over = std::nullopt,
+		const std::vector<Bar::Position>& nearGaps = {})
 	{
 		const bool more = clipped && hit.kind == decltype(hit.kind)::More;
-		const auto drop = ResolveDrop(model, source, catalog, trash, outsidePreview, more, gaps);
+		const auto drop = ResolveDrop(model, source, catalog, trash, outsidePreview, more, gaps, over, nearGaps);
 		dirty |= input.UpdateMoreHover(instance, hit, clipped, now);
 		return drop;
 	}

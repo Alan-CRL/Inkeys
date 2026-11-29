@@ -110,6 +110,23 @@ int RunDragSessionTests()
 			"library main gap");
 		check(resolve(std::string_view(component), false, true, true, {{Segment::B1, 1}}).action == DropAction::CancelAdd,
 			"library outside preview");
+		// 指针压在条目上：预览项合法则交换，否则沿用原判定；库项就近插入到合法缝。
+		auto over = [&](const ItemSource& source, Position target, const std::vector<Position>& nearGaps = {})
+		{ return ResolveDrop(*loaded, source, catalog, false, false, false, {}, target, nearGaps); };
+		const auto swapped = over(item, storedItem);
+		const auto swapModel = swapped.gap ? Swap(*loaded, item, *swapped.gap, catalog) : std::nullopt;
+		check(swapped.action == DropAction::Swap && swapModel
+			&& (*swapModel)[Segment::B1][0].Id == (*loaded)[Segment::More][1].Id
+			&& (*swapModel)[Segment::More][1].Id == (*loaded)[Segment::B1][0].Id, "swap B1 with More item");
+		check(over(fixed, {Segment::A1, 1}).action == DropAction::Swap, "swap fixed items within A1");
+		check(over(fixed, item).action == DropAction::NotAllowed, "fixed cannot swap into B1");
+		check(over(setting, item).action == DropAction::Swap, "settings swaps with a component");
+		check(!Swap(*loaded, item, item, catalog), "swap needs two items");
+		const auto nearInsert = over(std::string_view(component), item, {{Segment::A2, 0}, {Segment::B1, 1}});
+		check(nearInsert.action == DropAction::Insert && nearInsert.gap && nearInsert.gap->segment == Segment::B1
+			&& nearInsert.gap->index == 1, "library over item inserts at nearest legal gap");
+		check(over(std::string_view(component), fixed, {{Segment::A1, 0}}).action == DropAction::CancelAdd,
+			"library over item without legal gap");
 	}
 	else check(false, "drop fixture has a component in each region");
 

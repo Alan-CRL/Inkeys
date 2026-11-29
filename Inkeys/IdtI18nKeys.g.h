@@ -1352,6 +1352,7 @@ inline constexpr struct I18nKeyRoot
             const char* DragNotAllowed = "SettingsUI/Component/DragNotAllowed";
             const char* DragFixed = "SettingsUI/Component/DragFixed";
             const char* DragNotHere = "SettingsUI/Component/DragNotHere";
+            const char* DragSwap = "SettingsUI/Component/DragSwap";
         } Component{};
         struct Node__SettingsUI__StatusIndicator
         {

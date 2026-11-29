@@ -1348,7 +1348,8 @@
       "TrashLabel": "ここにドラッグして削除",
       "DragNotAllowed": "このボタンは元のエリア内でのみ移動できます",
       "DragFixed": "固定の区切り線は移動できません",
-      "DragNotHere": "ここには配置できません"
+      "DragNotHere": "ここには配置できません",
+      "DragSwap": "ここで入れ替え"
     },
     "StatusIndicator":
     {

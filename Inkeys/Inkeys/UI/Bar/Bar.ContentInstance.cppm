@@ -76,6 +76,8 @@ export namespace Inkeys::UI::Bar
 		bool Lift(Position source, std::uint64_t revision);
 		// originalGap 使用删除前的下标，revision 是宿主开始编辑时取得的版本。
 		bool Place(const BarLayoutModel& accepted, Position originalGap, std::uint64_t revision);
+		// 抓起项与 target 交换：accepted 须等于 Swap(当前模型, 抓起位置, target)。
+		bool PlaceSwap(const BarLayoutModel& accepted, Position target, std::uint64_t revision);
 		void CancelLift();
 		void SetMoreExpanded(bool expanded);
 		// 沙盒工具模式（默认绘制）：只影响预览自身的投影与按钮样式，与真实主栏状态独立。
@@ -104,6 +106,8 @@ export namespace Inkeys::UI::Bar
 		PreviewHit HitTest(D2D1_POINT_2F point) const;
 		bool ShouldDismissMoreOnPress(bool overPreview, D2D1_POINT_2F point) const;
 		std::vector<PreviewGap> InsertionGaps(D2D1_POINT_2F point) const;
+		// segment 内全部插入缝（不限命中区域），按到 point 的距离排序。
+		std::vector<PreviewGap> NearestGaps(D2D1_POINT_2F point, Segment segment) const;
 	private:
 		friend struct PreviewTestAccess;
 		struct State;

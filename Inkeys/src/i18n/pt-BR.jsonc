@@ -1348,7 +1348,8 @@
       "TrashLabel": "Arraste aqui para excluir",
       "DragNotAllowed": "Este botão só pode ser movido dentro da área original",
       "DragFixed": "Divisores fixos não podem ser movidos",
-      "DragNotHere": "Não é possível soltar aqui"
+      "DragNotHere": "Não é possível soltar aqui",
+      "DragSwap": "Trocar aqui"
     },
     "StatusIndicator":
     {

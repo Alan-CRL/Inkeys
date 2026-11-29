@@ -556,6 +556,10 @@ namespace Inkeys::UI::Bar
 			default: break;
 			}
 			if (style) b.TransitionContent(style->icon, style->LocalizedLabel(I18n::getW, ShapeToolLabel), immediate);
+			// TransitionContent 的 immediate 只管文字，图标总会淡出淡入；克隆自原型的新按钮与首帧须直接换图标，
+			// 否则首次进入组件页时选中按钮（如绘制）的图标会闪一下。
+			if (style && immediate && b.iconKind == ButtonIconKindEnum::Svg && !style->icon.empty())
+				b.icon.InitializationFromResource(L"UI", style->icon);
 		}
 		long long StyleKey(const StateModeClass& snapshot, bool separate) const
 		{
@@ -583,6 +587,24 @@ namespace Inkeys::UI::Bar
 			if (!forLayout || registration.allowMultiple) return Create(*registration.button);
 			auto& button = singletons[id];
 			if (!button) button = Create(*registration.button);
+			return button;
+		}
+		// 抓起项移出列表后再放回：换成新克隆，与从组件库添加一样在目标位置出现并播放加入动画，
+		// 不从旧位置飞来；单例同步替换，保证后续 Rebuild 复用的是同一个新实例。
+		ButtonPtr Fresh(const std::string& id)
+		{
+			BarButtonRegistrationClass registration;
+			if (!prototypes->TryGetRegistration(id, registration) || !registration.button) return {};
+			auto button = Create(*registration.button);
+			if (!registration.allowMultiple) singletons[id] = button;
+			// 伴随项（撤回的重做、定格的穿透）随主项一起移出列表，放回时一并换新。
+			const auto companion = [&](ButtonPtr& slot, BarButtonPresetEnum preset)
+			{
+				if (const auto* prototype = prototypes->preset[static_cast<int>(preset)]) slot = Clone(*prototype);
+			};
+			if (button->preset == BarButtonPresetEnum::Recall) companion(redo, BarButtonPresetEnum::Redo);
+			if (button->preset == BarButtonPresetEnum::Freeze) companion(pierce, BarButtonPresetEnum::Pierce);
+			styleDirty = true;
 			return button;
 		}
 		bool HasVisibleMoreItems(const BarLayoutModel& layout) const
@@ -682,19 +704,18 @@ namespace Inkeys::UI::Bar
 				styleKey = key;
 				styleDirty = false;
 			}
-			auto apply = [&](const ButtonPtr& b, bool hidden)
+			auto apply = [&](const ButtonPtr& b)
 			{
 				const auto [size, hide, state] = ResolveMainBarPresentation(b->preset.load(), b->baseSize.load(), presentation);
 				b->size = size;
 				b->userVisible = true;
-				// 抓起项保留在列表中隐藏，沿用真实主栏的锚定收拢与退场淡出。
-				b->hide = hide || hidden;
+				b->hide = hide;
 				b->state->state = state;
 			};
-			auto append = [&](const ButtonPtr& b, PreviewHitKind kind, std::optional<Position> pos, bool hidden = false)
+			auto append = [&](const ButtonPtr& b, PreviewHitKind kind, std::optional<Position> pos)
 			{
 				if (!b) return;
-				apply(b, hidden);
+				apply(b);
 				identities.emplace(b.get(), PreviewHit{kind,pos});
 				if (pos && pos->segment == Segment::More) panelButtons.explicitMore.push_back(b);
 				else { main.push_back(b); visible.push_back({b.get(),b->size.load(),b->IsVisible()}); }
@@ -709,11 +730,12 @@ namespace Inkeys::UI::Bar
 					// 与真实主栏一致：用户隐藏的条目不进入运行时列表。
 					if (!b || !model[zone][i].Visible) continue;
 					b->baseSize = PreviewPrototypes::ToRuntimeSize(model[zone][i].Size);
-					const bool hidden = lifted && SamePosition(*lifted,pos);
+					// 抓起项（及其伴随项）直接移出运行时列表，其余按钮靠布局动画补位，不做隐藏收拢。
+					if (lifted && SamePosition(*lifted,pos)) continue;
 					const auto key = b->preset.load();
-					if (key == BarButtonPresetEnum::Recall) append(redo, PreviewHitKind::Companion, pos, hidden);
-					if (key == BarButtonPresetEnum::Freeze) append(pierce, PreviewHitKind::Companion, pos, hidden);
-					append(b, key == BarButtonPresetEnum::Divider ? PreviewHitKind::UserDivider : PreviewHitKind::Item, pos, hidden);
+					if (key == BarButtonPresetEnum::Recall) append(redo, PreviewHitKind::Companion, pos);
+					if (key == BarButtonPresetEnum::Freeze) append(pierce, PreviewHitKind::Companion, pos);
+					append(b, key == BarButtonPresetEnum::Divider ? PreviewHitKind::UserDivider : PreviewHitKind::Item, pos);
 				}
 			};
 			appendZone(Segment::A1);
@@ -855,10 +877,14 @@ namespace Inkeys::UI::Bar
 	}
 	void BarContentInstance::CancelLift()
 	{
-		if (!state_->lifted) return;
-		state_->lifted.reset();
-		state_->ClearHint();
-		state_->Invalidate();
+		auto& s = *state_;
+		if (!s.lifted) return;
+		// 回位同样换新克隆，在原位置播放加入动画（抓起期间它不在列表中）。
+		if (auto& slot = s.entries[static_cast<size_t>(s.lifted->segment)][s.lifted->index])
+			if (auto fresh = s.Fresh(s.model[s.lifted->segment][s.lifted->index].Id)) slot = std::move(fresh);
+		s.lifted.reset();
+		s.ClearHint();
+		s.Invalidate();
 	}
 	bool BarContentInstance::Place(const BarLayoutModel& accepted, Position gap, std::uint64_t revision)
 	{
@@ -874,7 +900,8 @@ namespace Inkeys::UI::Bar
 			const auto expected = Move(s.model,from,gap,catalog);
 			if (!expected || !(*expected == accepted)) return false;
 			auto& source = s.entries[static_cast<size_t>(from.segment)];
-			placed = source[from.index];
+			placed = s.Fresh(s.model[from.segment][from.index].Id);
+			if (!placed) placed = source[from.index];
 			source.erase(source.begin() + from.index);
 			// C1 返回删除前的缝；向右移动要抵消源项一次。
 			if (gap.segment == from.segment && gap.index > from.index) --gap.index;
@@ -889,6 +916,26 @@ namespace Inkeys::UI::Bar
 			s.styleDirty = true;
 		}
 		target.insert(target.begin() + gap.index,placed);
+		s.model = accepted;
+		s.lifted.reset();
+		if (!s.HasVisibleMoreItems(s.model)) s.expanded = false;
+		s.ClearHint();
+		s.Invalidate();
+		return true;
+	}
+	bool BarContentInstance::PlaceSwap(const BarLayoutModel& accepted, Position target, std::uint64_t revision)
+	{
+		auto& s = *state_;
+		if (!s.prototypes || !s.lifted || revision != s.revision) return false;
+		const Position from = *s.lifted;
+		const auto expected = Swap(s.model,from,target,s.prototypes->GetLayoutCatalog());
+		if (!expected || !(*expected == accepted)) return false;
+		auto& source = s.entries[static_cast<size_t>(from.segment)][from.index];
+		auto& other = s.entries[static_cast<size_t>(target.segment)][target.index];
+		// 直接交换列表位置：对方沿用原实例靠布局动画移过去，抓起项换新克隆在新位置出现。
+		auto fresh = s.Fresh(s.model[from.segment][from.index].Id);
+		std::swap(source, other);
+		if (fresh) other = std::move(fresh);
 		s.model = accepted;
 		s.lifted.reset();
 		if (!s.HasVisibleMoreItems(s.model)) s.expanded = false;
@@ -918,7 +965,8 @@ namespace Inkeys::UI::Bar
 			SetClosePressed(true);
 		else if (auto b = s.ButtonAt(hit))
 		{
-			UI3::StopButtonHoverVisual(*b,true);
+			// 与真实主栏按下一致：保留当前底色交给按压态续接，不清零（否则选中底/悬停底瞬间消失，表现为闪黑）。
+			UI3::StopButtonHoverVisual(*b,true,true);
 			UI3::SetButtonPressedVisual(*b,true);
 			RetargetPressScale(b->pressScale, true);
 			s.pressed = std::move(b);
@@ -1156,6 +1204,19 @@ namespace Inkeys::UI::Bar
 		});
 		return result;
 	}
+	std::vector<PreviewGap> BarContentInstance::NearestGaps(D2D1_POINT_2F p, Segment segment) const
+	{
+		std::vector<PreviewGap> result;
+		for (const auto& gap : Geometry().gaps)
+			if (gap.position.segment == segment) result.push_back(gap);
+		auto distance = [&](const PreviewGap& gap)
+		{
+			return std::hypot(p.x - std::clamp(p.x,gap.start.x,gap.end.x),
+				p.y - std::clamp(p.y,gap.start.y,gap.end.y));
+		};
+		std::stable_sort(result.begin(),result.end(),[&](const auto& a,const auto& b) { return distance(a) < distance(b); });
+		return result;
+	}
 
 	PreviewFrame BarContentInstance::Advance(const PreviewInputs& inputs)
 	{
@@ -1268,26 +1329,6 @@ namespace Inkeys::UI::Bar
 		ApplyMainBarButtonTargets(s.main, [&](BarButtonPresetEnum id) { return s.Preset(id); }, packed, batch,
 			{false, true, s.mode == StateModeSelectEnum::IdtShape, !s.initialized, dark, metrics.barHeight / 2,
 				UiDefaultOperationDur, order, s.recall, ButtonPressCurve(), ButtonReleaseCurve(), themeColor}, s.renderer);
-		BarButtonClass* lifted = s.lifted ? s.entries[static_cast<size_t>(s.lifted->segment)][s.lifted->index].get() : nullptr;
-		const auto retargetLiftPosition = [&](UiValueClass& value, double target)
-		{
-			UiSetLayoutPositionTarget(value, target, batch.duration, batch.forceRestart || batch.layoutChanged, batch.valueCurve);
-		};
-		if (lifted && s.lifted->segment != Segment::More)
-		{
-			// 共享层只为投影隐藏的固定工具选锚点，其他被抓起的主栏项就近收拢。
-			switch (lifted->preset.load())
-			{
-			case BarButtonPresetEnum::Eraser: case BarButtonPresetEnum::Geometry:
-			case BarButtonPresetEnum::Recall: case BarButtonPresetEnum::Redo:
-			case BarButtonPresetEnum::Freeze: case BarButtonPresetEnum::Pierce:
-			case BarButtonPresetEnum::CanvasDebug: case BarButtonPresetEnum::EndShow:
-				break;
-			default:
-				AnchorHiddenBarButton(s.main, lifted, nullptr, retargetLiftPosition);
-				break;
-			}
-		}
 		ApplyMainBarBodyTargets(s.body, batch, {packed.width, metrics.barHeight, std::nullopt, metrics,
 			false, true, animate, UiDefaultOperationDur, themeColor});
 		frame.active |= AdvanceShapeVisual(s.body,motion).active;
@@ -1319,22 +1360,6 @@ namespace Inkeys::UI::Bar
 		PositionContentMore(s.Chrome(),s.more.get(),s.body,s.panelButtons,inputs.sizeMode,s.progress,s.opacity,
 			open,false,inputs.width,extentPixels,zoom,{},dark,s.closePressed,s.closeHover,s.renderer,shadow);
 		if (animate) advanceMore();
-		if (lifted && s.lifted->segment == Segment::More)
-		{
-			// 网格不会定位隐藏项；预览保留这个实例，向相邻项（或空面板的入口）收拢并淡出。
-			if (std::any_of(s.panelButtons.explicitMore.begin(), s.panelButtons.explicitMore.end(),
-				[](const auto& button) { return button && button->IsVisible(); }))
-				AnchorHiddenBarButton(s.panelButtons.explicitMore, lifted, nullptr, retargetLiftPosition);
-			else
-			{
-				retargetLiftPosition(lifted->button.x, s.more->button.x.tar);
-				retargetLiftPosition(lifted->button.y, s.more->button.y.tar);
-				lifted->lastDrawX = s.more->button.x.tar;
-				lifted->lastDrawY = s.more->button.y.tar;
-			}
-			UI3::RetargetButtonInteractionVisual(dark, *lifted, false, true,
-				lifted->state->state == WidgetState::Selected, UiDefaultOperationDur);
-		}
 		frame.active |= UiAdvanceAnimation(s.press,tick).active;
 		for (auto& b : s.panelButtons.explicitMore) advanceButton(*b,true);
 		frame.active |= AdvanceShapeVisual(s.close,motion).active;
@@ -1498,6 +1523,9 @@ namespace Inkeys::UI::Bar
 		}
 		else
 		{
+			// 幽灵按主栏上未悬停、未按下的样子绘制：清掉悬停/按压态，底色不透明度沿用状态目标（未选中 0，选中半透明）。
+			button.hoverStage = ButtonHoverStageEnum::None;
+			button.state->emph = WidgetEmphasize::None;
 			UI3::ConfigureButtonVisualTargets(button,kind,0,1,true,nullopt,nullopt,
 				button.LabelFontSize(ResolveButtonVisualMetrics(kind).primaryFontSizeDip),&s.renderer);
 			UI3::RetargetButtonInteractionVisual(GetThemeLightWeight()<0.5,button,true,true,button.state->state==WidgetState::Selected,0);
@@ -1516,8 +1544,6 @@ namespace Inkeys::UI::Bar
 		s.renderer.SetFrameZoom(ghostZoom);
 		button.button.lightMaterial = background.lightMaterial;
 		button.button.themeSurface = button.preset != BarButtonPresetEnum::Divider;
-		// 选中态底色是半透明 SelectedFill，强制不透明会在深色下盖住同为强调色的图标与文字。
-		if (button.state->state != WidgetState::Selected) button.button.pct.SetDirect(1);
 		if (dangerOutline)
 		{
 			// 底板、阴影和按钮先合成，再整体降低透明度；描边和跟随浮窗保持清晰。

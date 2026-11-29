@@ -1348,7 +1348,8 @@
       "TrashLabel": "Silmek için buraya sürükleyin",
       "DragNotAllowed": "Bu düğme yalnızca kendi alanında taşınabilir",
       "DragFixed": "Sabit ayırıcılar taşınamaz",
-      "DragNotHere": "Buraya bırakılamaz"
+      "DragNotHere": "Buraya bırakılamaz",
+      "DragSwap": "Burada yer değiştir"
     },
     "StatusIndicator":
     {

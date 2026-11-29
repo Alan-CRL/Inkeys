@@ -4542,6 +4542,7 @@ SettingSessionCoroutine RunSettingSession()
 						pageTransition.Opacity(), blockContentInput || holdingPage);
 					// 标题与主栏预览固定在页面上方，其余内容放进内层滚动视口：外层内容恰好填满正文视口而不再滚动，
 					// 拖动滚动与滚轮自然落到内层。预览随 More 多行变高时内层同帧变矮。
+					float componentPageBottom = 0.0F;
 					{
 						const float libraryWidth = ImGui::GetContentRegionAvail().x;
 						// 分割线与侧栏分割线同色、同为 1 DIP（按缩放换算成像素），宽度与下方卡片左右对齐。
@@ -4550,15 +4551,18 @@ SettingSessionCoroutine RunSettingSession()
 						ImGui::GetWindowDrawList()->AddRectFilled({ dividerOrigin.x, dividerTop },
 							{ dividerOrigin.x + libraryWidth, dividerTop + dividerHeight }, Widgets::Color(ImFluentCol_DividerStrokeDefault));
 						ImGui::SetCursorScreenPos({ dividerOrigin.x, dividerTop + dividerHeight });
-						// 其他页面的滚动条位于右侧 gutter，不占正文宽度；组件库同样向右多给一条滚动条宽，
-						// 父级裁剪随之放宽（子窗口裁剪取父级 ClipRect），在 EndChild 后恢复。
-						const float scrollbarReserve = Design::Pixels(Design::ScrollbarTrackSize);
+						// 与其他页面一致：滚动区伸到正文窗口右缘与底边（滚动条贴窗口右缘），底部留白放进滚动内容。
+						// 子窗口裁剪取父级 ClipRect，先放宽到正文窗口外框，在 EndChild 后恢复。
 						const ImRect parentClip = ImGui::GetCurrentWindow()->ClipRect;
-						ImGui::PushClipRect(parentClip.Min, { parentClip.Max.x + scrollbarReserve, parentClip.Max.y }, false);
+						const ImRect outer = contentWindow->OuterRectClipped;
+						ImGui::PushClipRect(parentClip.Min, outer.Max, false);
 						// 按外层未滚动时的位置计算：旧滚动值（如外层测高滞后的一帧）不会让高度多算，外层下一帧即回到 0。
-						const float libraryHeight = std::floor(contentWindow->InnerRect.Max.y - contentWindow->WindowPadding.y
-							- ImGui::GetCursorScreenPos().y - contentWindow->Scroll.y) - 1.0F;
-						Design::BeginScrollChild("##component-library", { libraryWidth + scrollbarReserve,
+						const float libraryTop = ImGui::GetCursorScreenPos().y + contentWindow->Scroll.y;
+						componentPageBottom = std::floor(contentWindow->InnerRect.Max.y - contentWindow->WindowPadding.y) - 1.0F
+							- contentWindow->Scroll.y;
+						const float libraryHeight = std::floor(contentWindow->Pos.y + contentWindow->Size.y - libraryTop);
+						const float libraryRight = contentWindow->Pos.x + contentWindow->Size.x;
+						Design::BeginScrollChild("##component-library", { (std::max)(libraryWidth, libraryRight - dividerOrigin.x),
 							(std::max)(Design::Pixels(1.0F), libraryHeight) }, ImGuiChildFlags_None, ImGuiWindowFlags_None, false, false, false,
 							Design::PageScrollbarAlpha(pageMotion) * pageTransition.Opacity());
 						// 内容宽度固定为页面宽度：无论滚动条是否出现，卡片都与其他页面同宽。
@@ -4567,6 +4571,8 @@ SettingSessionCoroutine RunSettingSession()
 						library->WorkRect.Max.x = (std::min)(library->WorkRect.Max.x, bodyRight);
 						library->ParentWorkRect.Max.x = (std::min)(library->ParentWorkRect.Max.x, bodyRight);
 						library->ContentRegionRect.Max.x = (std::min)(library->ContentRegionRect.Max.x, bodyRight);
+						// 首块前的间隙属于滚动内容，与卡片之间的行距相同：零高度占位只留下一个 ItemSpacing.y。
+						ImGui::Dummy({ 0.0F, 0.0F });
 					}
 					using namespace Inkeys::UI::Bar;
 					auto& buttons = barUISet.barButtonSet;
@@ -4758,12 +4764,15 @@ SettingSessionCoroutine RunSettingSession()
 					}
 					// 触摸/笔按住卡片等待抓起时手指静止不产生输入，逐帧请求渲染以推进按住计时。
 					if (libraryHolding) Inkeys::UI::RenderPipeline::Request(Inkeys::UI::RenderPipeline::Client::Settings);
+					// 底部留白放进滚动内容（与外层正文底部内边距相同），滚动区本身伸到窗口底边。
+					ImGui::Dummy({ 0.0F, contentWindow->WindowPadding.y });
 					ImGui::EndChild();
 					ImGui::PopClipRect();
-					// 伸进 gutter 的滚动条宽不计入页面内容宽，避免页面出现可被水平滚轮移动的横向范围。
+					// 伸进 gutter/底部内边距的部分不计入页面内容范围，外层不产生横向或纵向滚动。
 					{
 						auto* page = ImGui::GetCurrentWindow();
 						page->DC.CursorMaxPos.x = (std::min)(page->DC.CursorMaxPos.x, page->WorkRect.Max.x);
+						page->DC.CursorMaxPos.y = (std::min)(page->DC.CursorMaxPos.y, componentPageBottom);
 					}
 					break;
 				}
