@@ -52,3 +52,11 @@
 - Codex 遇到设计矛盾会零改动停下（C2b 共 6 次，均为真实问题或口径问题），看报告裁定后在简报末尾追加“SUPERVISOR DECISION”段重派即可。
 - Codex 额度耗尽时三个模型同时不可用（2026-11-29 曾等到 11-30 23:50）；中断后核对工作区与回滚快照一致再重派。
 - 回滚快照目录 `%TEMP%\inkeys-c2\c2b-patches\`（C2b 最终为 `c2b-final.diff`）。
+
+## 8. C2c 完成状态（2026-11-29 晚）
+
+- 用户 2026-11-29 批准 C2c 与 C2d。Astra 不可用，Sol/Terra 无 fast：全部步骤由 Sol High（`service_tier=default`）实现与修复，Claude 规划、裁定、构建、自检、变异验证。
+- 完成：S0–S5（S2 拆为 S2a–S2f，S4 拆为 S4a–S4d），定案与追加修复见 `design.md` §8（第 1–11 条）。实测四次（`research/baseline-s1-20261129.md`、`checkpoint-s2-20261129.md`、`checkpoint-s4-20261129.md`），用户均“基本没有问题”。终审与裁定见 `research/review-c2c-20261129.md`。spec 已更新（`draw3-integration.md` C2c 场景、`canvas-pan.md`、`whiteboard.md`、`memory-resource-lifecycle.md`）。
+- 工作区未提交；回滚快照 `%TEMP%\inkeys-c2\c2b-patches\c2c-*.diff`（最终 `c2c-final.diff`）。工程改动：`Inkeys.vcxproj` 仅为 `Draw3.DrawingController.cpp` 加 `/bigobj`。
+- 后续：C2c 提交与归档（需用户授权）→ C2 最终 Codex 只读审查（C2a–C2c 整体，含 C2d 缩放就绪约束 1–9）→ C2d 与 C2 父任务归档。最终集成时提醒用户实机验证 Win7、WARP、兆芯、ULW、Win32/x64 构建。
+- 新坑：用 perl 做变异时，`s/...$/.../` 里的 `$/` 会被当成 perl 变量；多行正则须写 `\r?\n`；每次变异后先用 `diff` 对比备份确认文件确实改动，不能只 grep `git diff`（会匹配到既有的 `+` 行，造成“变异未被抓到”的假象）。Git Bash 的 `grep -c $'\r'` 不可靠，检查 CRLF 用 Python 统计字节。

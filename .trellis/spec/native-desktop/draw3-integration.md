@@ -808,10 +808,10 @@ Good：关闭产品准入后，合法 Stop 仍到 owner并确认。Base：普通
 ### 合同
 
 - **环形 L2**：运动中只用一张 L2，以原点偏移寻址。`origin` 相对最近一次正常布局累计（每轴 `origin = nonneg_mod(origin + Δviewport, size)`），转回、整清、Resize、设备恢复、冷翻页时置 0。屏幕矩形 → L2 矩形一律经 `InkRenderer::MapL2Rect`（跨缝拆成至多 4 块）；`origin == (0,0)` 与正常 L2 完全相同。视口移动只改 `origin` 并在绕回位置清透明新露出的条带，**不拷贝 L2**；无重叠的大步走整清。
-- **转回**：静止首帧（先于停下后补建）、合法绘制 Down、以及任何不支持环形的读写方使用前（Clear/重做 Clear 取样、图形焦点、热前像采集与贴回、抬笔与焦点落定、Resize 保留复制、调试读回）调用 `NormalizeL2`。方法是横带 `W×64` 与竖带 `64×H` 两张暂存，各轴一遍“L2 → 暂存 → L2”（D3D11 `CopySubresourceRegion` 要求不同子资源，同一纹理内即使不重叠也不能互拷）；偏移为 0 的轴跳过。暂存不可用时整清并经 `onL2Normalized` 把可见块标为 Missing、要求整帧。惯性中的撤回、重做保持环形，不转回。
+- **转回**：静止首帧（先于停下后补建）、合法绘制 Down、以及任何不支持环形的读写方使用前（Clear/重做 Clear 取样、图形焦点、热前像的静止采集（C2c 起贴回与运动中重做的采集支持环形，不转回）、抬笔与焦点落定、Resize 保留复制、调试读回）调用 `NormalizeL2`。方法是横带 `W×64` 与竖带 `64×H` 两张暂存，各轴一遍“L2 → 暂存 → L2”（D3D11 `CopySubresourceRegion` 要求不同子资源，同一纹理内即使不重叠也不能互拷）；偏移为 0 的轴跳过。暂存不可用时整清并经 `onL2Normalized` 把可见块标为 Missing、要求整帧。惯性中的撤回、重做保持环形，不转回。
 - **无效域**：L2 中不属于有效写域的像素恒为透明（条带清透明；恢复失败把本次写域清回透明）。就绪表条目带世界坐标有效矩形；补画只写“瓦片 ∩ 视口 − 有效矩形”，整块写完才标就绪。合成时无效域矩形内**一律替换**：概览新鲜（按 `ContentStamp()` 在最终合成时核对）显示约 50% 占位，否则透明；占位管线不可用时直接清透明并照常呈现。
 - **滚动呈现（DComp `FLIP_SEQUENTIAL`）**：滚动基准只在 `Present1` 返回 `S_OK` 且交接成功时推进，记交换链、表面代次、输出、画布身份、整数视口与屏幕叠加物范围；失败、`DXGI_STATUS_OCCLUDED`、交接失败、Resize、设备恢复使基准失效（下一帧整帧）；空脏区早退、waitable、ULW 回执既不推进也不失效。纯平移、有重叠时给出 `pScrollRect = B ∩ (B + o)`、`pScrollOffset = o`；脏矩形含新露出条带、本帧补写区、无效域与淡入区（每个滚动帧都重画）、屏幕叠加物的本帧范围与上次提交范围平移后的位置。合成与 `Present1` 共用同一份 C1 收敛后的脏矩形；直接写 backbuffer 的顶层 pass 要么裁到脏矩形，要么把完整写域并入脏矩形。Draw3 自绘白板纹理时（点阵用 `fwidth` 抗锯齿，整数平移也不逐字节等价）退回整帧。参数被拒（设备正常）时关闭本会话滚动并整帧重提。环境变量 `INKEYS_DRAW3_DISABLE_SCROLL_PRESENT=1` 恢复整帧路径。Win7Dwm、ULW 不滚动。
-- **运动中的命令**：只有合法落笔立即停止惯性。普通撤回、重做（含图形 `Replace`）按候选历史当帧重画受影响的可见瓦片（整块视口裁剪域），成功后一起提交历史、就绪状态与内容戳，失败保留原历史并把这些块清透明、置 Missing；运动中不读写热前像。Clear/重做 Clear 在事务提交后、撤回 Clear 在热恢复成功或冷读获接收后、翻页与工作区切换在实际执行时停止惯性；白板翻页在 Host 入口关闭准入时即停止（即使随后判为无操作）。
+- **运动中的命令**：只有合法落笔立即停止惯性。普通撤回、重做（含图形 `Replace`）按候选历史当帧重画受影响的可见瓦片（整块视口裁剪域），成功后一起提交历史、就绪状态与内容戳，失败保留原历史并把这些块清透明、置 Missing；C2c 起撤回优先热拷回、重做在运动中按环形重新采集（见 C2c 场景）。Clear/重做 Clear 在事务提交后、撤回 Clear 在热恢复成功或冷读获接收后、翻页与工作区切换在实际执行时停止惯性；白板翻页在 Host 入口关闭准入时即停止（即使随后判为无操作）。
 - **预建与停下后补建**：预测带（速度 × 150 ms，上限视口对角线 1.5 倍）只预建世界坐标合成缓存，不写 L2；预建槽上限为全局容量的 1/4，每帧至多 4 个节点，递归子节点计入额度，不淘汰可见、前缘与固定节点。系统惯性估速只用同手势、同准入代、正 QPC 差的样本，末样本超过 1/16 s 未更新即清零。静止首帧转回后先给停下后补建剩余预算，满池可替换未受保护的屏外冷节点。预算恢复除块数外还按时间截止（`ShouldStopCanvasTileRecovery`），单块不拆分。
 - **键盘**：画布与白板不接受原有快捷键体系以外的键盘操作；`TranslateViewport` 已删除（无产品发送方）。
 
@@ -829,3 +829,35 @@ Good：关闭产品准入后，合法 Stop 仍到 owner并确认。Base：普通
 ### 验证
 
 `--draw3-pan-shift-test`（环形写读、接缝、转回、有效矩形、失败回滚、预建与补建、运动中撤回、Clear 无效域、栅格身份）、`--draw3-pan-scroll-test` 与 `--draw3-pan-scroll-swapchain-test`（滚动 + 脏矩形与整帧逐字节一致，含真实 DComp 交换链）、`--draw3-whiteboard-pattern-test`（占位与纹理层序、占位管线不可用）、`--draw3-laser-raster-failure-test`（CPU 碎裂取样排除无效域）、`InkeysHeadlessTests.exe --canvas-pan-only`（百分位、触控板估速、恢复截止）。实测数据见 C2b `research/baseline-s1-20261129.md`、`checkpoint1-20261129.md`、`checkpoint2-20261129.md`。
+
+## Scenario: 热前像跟随画布、混合撤回、视口驻留与纹理整理（2026-11-29 阶段 C2c）
+
+### 触发条件
+
+改动热前像的采集、匹配、贴回、结算或丢弃，撤回、重做的写域分流与回滚，合成缓存与热前像的驻留、淘汰、纹理页释放与活槽迁移，平移中的可见块恢复保底，或移动模式切换对平移的影响时。
+
+### 合同
+
+- **热前像坐标**：`HotTile` 保存当前 `rasterKey` 设备栅格下的 128 瓦片坐标与有效采集矩形（= 该瓦片 ∩ 采集视口，裁到窗口），像素紧贴槽 `(0,0)`。采集计划 `PlanHotPreimageCapture` 只接受整数 1x 视口；读前补齐按同一计划的实际读域。匹配键为画布身份、`RenderItemId`、`rasterKey`、`afterState`，不含视口与窗口尺寸；平移不再丢弃热前像。翻页（含 PPT 同 lane）、文档槽切换、Clear、Resize（`pipelineGeneration` 递增）、设备恢复、旧图形路径仍丢弃；静止 `Replace` 在重放前丢弃，运动 `Replace` 在提交成功后丢弃；单纯 DPI 通知不丢弃（不改 L2 栅格）。
+- **三段式贴回**：`FindHotPreimage`（不消费）→ `PasteHotPreimage`（按 `MapL2Rect` 拆块写环形 L2，不调用 `NormalizeL2`；源盒相对采集矩形原点）→ `SettleHotPreimage`（成功提交后才消费）。抬笔与静止重做的采集先转回；运动中重做以 `preserveRingLayout` 按环形采集，先对读域补齐隐藏态，候选提交成功后才提交票据，采集失败或抛异常降级为“重做成功、未重新采集”。
+- **混合撤回**：静止与运动共用 `PlanAppendUndo`/`ApplyAppendUndo`，按 256 写域分流。对写域 D：T = 目标 `undoTiles`（128）∩ 外接矩形 ∩ D（矩形集合），V = D 内现有效像素（不在就绪表即 D），H = 匹配票据的采集矩形 ∩ D。`H ∪ (V − T) ⊇ D` 时热拷回并 `MarkReady`，否则整块按候选历史重画；视口外只提交历史与合成树代次。只有出现冷写域才复制候选历史。任一写入失败或抛异常：保留票据，用原历史切面重画已写或可能写过的域，再失败则清透明、置 Missing。写入与回滚的屏幕矩形都进入滚动呈现的脏区。
+- **视口驻留**：驻留范围 = 整数视口按四向独立余量扩展（默认左右各 1/4 视口宽、上下各 1/4 视口高，`RasterResidencyMargins`，设备像素）。计划与执行两端都过滤：预测预建、停下后补建、旧维护队列不在范围外建节点；满池替换先取范围外非 pin 节点，再由远到近（与诊断开关无关）。静止后在可见 L2 恢复与可见合成树补建完成之后分批淘汰：范围外合成节点、旧栅格代次节点、范围外热前像小块（同步扣减 `UndoCachePlanner` 条目槽数与 `usedSlotCount_`，空条目保留元数据、仍占 FIFO）。每批后有输入就让出，新运动中止。
+- **纹理页释放与活槽迁移**：两池页号稳定，释放后留空洞，增长优先复用空洞，所有遍历跳过空洞。静止维护先释放全空页，再逐槽迁移：选活槽最少且其他页空位足够的源页（跳过含 pin、未提交票据或旧栅格节点的页），解绑后在同一 immediate context 复制（合成池 Add 与 Retain，热前像池 BGRA8），以 `std::swap` 一步更新唯一持久引用并归还源槽。全程不新分配纹理、不等待 GPU；设备丢失走整池重置。合成节点构建失败或抛异常时，作用域守卫归还槽位与子节点 pin，成功后才可命中。
+- **可见块恢复保底**：`SelectVisibleRecoveryGuarantee` 在可见区有缺块时返回 `Rest`（静止或未平移）、`Still`（本帧整数视口未变）或 `Starved`（运动中约 100 ms 未补可见块），保底的第一块越过零块预算与待处理输入；EWMA 公式与预算不变。
+- **移动模式切换**：同一白板内切换选择模式不停止平移（惯性滑完；按住的平移触点保持到松手）；新模式下合法绘制 Down（笔或触摸书写）仍立即停止并压制旧平移触点到终态；离开白板工作区、翻页、Clear 仍立即停止。触控板原生惯性离开移动模式时仍取消。
+- **缩放就绪**：`L2WorldViewport` 与热前像换算对非 1 比例拒绝；驻留与余量按设备像素；热前像按 `rasterKey`（含比例）隔离。
+
+### 诊断
+
+`CanvasPan` 通道：`history-op`（`op`、`class=hot|mixed|cold|offscreen|focus_layer`、`moving`、各类写域数、`cpu-ms`、`hot-remaining`、`rearmed`）、`history-op-failed`、`pan-summary` 中的 `history-*` 计数、`cache-residency`（两池持有页数与字节、节点、热条目与小块、范围外数量）、`cache-compaction`（淘汰条目与槽、迁移槽、释放页、前后字节、总耗时与单步最大耗时）、`render` 的 `recovery-guarantee`、`navigation-mode-change keep=1`、`navigation-stop reason=leave-workspace`。关闭时零附加计时、扫描与格式化。
+
+### 已知边界
+
+- 墨迹着色器以 `fwidth(d)` 求抗锯齿宽度，整数平移不逐字节等价（视口原点奇偶不同，笔帽处可差 20 级以上）；跨视口像素对照每通道允许差 1。
+- 重页上“视口 + 1/4 余量”的合成节点需求可超过 512 槽，此时池保持满，只按预算尽力保留；默认大小与用户自定义留到中期重构第 3 步之后。
+- 运动中重做或 `Replace` 失败仍按 C2b 清透明、置 Missing；首个平移增量前撤回焦点项走冷重画（仅性能）。
+- `Draw3.DrawingController.cpp` 因包含测试 `.inl` 超过目标文件节数上限，工程只为该文件加 `/bigobj`。
+
+### 验证
+
+`--draw3-pan-shift-test`（四类撤回、双缝贴回与采集、覆盖证明、回滚保票据、FIFO、驻留淘汰、空页释放、活槽迁移、恢复保底、模式切换）、`--draw3-pan-scroll-test`、`--draw3-pan-scroll-swapchain-test`、`--draw3-canvas-pan-feel-test`、`--draw3-control-fence-test`、`--draw3-whiteboard-storage-test`、`InkeysHeadlessTests.exe --no-window`。实测见 C2c `research/baseline-s1-20261129.md`、`checkpoint-s2-20261129.md`、`checkpoint-s4-20261129.md`，审查见 `research/review-c2c-20261129.md`。
