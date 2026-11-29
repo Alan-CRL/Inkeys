@@ -5,7 +5,7 @@
 ## 1. 现状要点（R4 已核实）
 
 - `HotEntry` 保存票据、提交标志、`pageGuid + device`、`RenderItemId`、`rasterKey`、前后 `rasterState`、视口与窗口尺寸；每个 `HotTile` 保存 `page/slice + screenRect`。世界 128 足迹先与视口相交、投影后向外取整，再枚举 128px 屏幕块并去重（`Draw3.InkHistoryGpu.cpp:1064`）。撤回要求视口与尺寸全等（`:1291`）。
-- 整批丢弃入口包括白板拖动与惯性、非白板 `TranslateViewport`、Resize、文档槽切换、白板翻页、PPT 同 lane 翻页、Clear、旧图形路径、`Replace` 撤回重做、设备恢复（R4 锚点清单）。
+- 整批丢弃入口包括白板拖动与惯性、Resize、文档槽切换、白板翻页、PPT 同 lane 翻页、Clear、旧图形路径、`Replace` 撤回重做、设备恢复（R4 锚点清单）。
 - GPU 池按需按页增长：热前像 64 KiB/槽、每页最多 256 槽；合成 384 KiB/槽、每页最多 64 槽。逐条淘汰只归还槽位，整页纹理只在整批丢弃、重置或满足条件的策略收缩时释放（`Draw3.InkHistoryGpu.cpp:354`、`:847`）。
 - 合成节点的键已经是世界瓦片；父节点构建时 pin 子节点，LRU 跳过 pin。
 
@@ -16,7 +16,7 @@
 - `HotTile` 改为保存**当前 `rasterKey` 设备栅格下的 128 瓦片坐标 + 有效采集矩形**，不再保存屏幕矩形（1x 时设备栅格与世界坐标数值相同；概念上与世界索引分开，联合审查第 9 条）。采集时只取与当时视口相交的部分；视口外的部分不存。拷回时，源偏移相对槽内采集矩形的原点计算（现在的拷贝以槽 `(0,0)` 为原点，`Draw3.InkHistoryGpu.cpp:1257`）。
 - 匹配键去掉视口 `x/y` 与窗口宽高，保留 `pageGuid + device`、`RenderItemId`、`rasterKey`、`afterState`。`rasterKey` 中的 `pipelineGeneration` 在 Resize 时递增，所以 Resize 后自然失配（保持“Resize、DPI 变化丢弃”的现状）。
 - 采集前按 C2a 类别 A 对实际读取域调用 `EnsureReady`（现有采集点：抬笔含橡皮、普通 Redo 为下一次撤回重新采集、焦点失焦且 `rasterState == beforeState`）。
-- **删除平移相关的丢弃**：白板拖动与惯性（`Draw3.DrawingController.cpp:22211`、`:25325`）、`TranslateViewport`。其余丢弃入口保持不变（翻页按用户决定仍丢弃）。
+- **删除平移相关的丢弃**：白板拖动与惯性（`Draw3.DrawingController.cpp:22211`、`:25325`）。（`TranslateViewport` 已于 2026-11-29 删除。）其余丢弃入口保持不变（翻页按用户决定仍丢弃）。
 
 ## 3. 撤回时的恢复（混合）
 

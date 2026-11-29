@@ -2,6 +2,18 @@
 
 > 写于 2026-11-28（C2a 收尾时，会话压缩前）。接手先读本文件，再读本任务 `prd.md`、`design.md`、`implement.md`，以及已归档的 C2a `handoff.md`（`.trellis/tasks/archive/2026-11/11-28-draw3-c2a-raster-cold-flip-index/`）。
 
+## 0. 进度（2026-11-29 更新，接手先读这里）
+
+- C2b 已 `task.py start`（in_progress）。分工：Codex 写代码（Astra default；Sol/Terra fast），Claude 规划监督；简报与报告在 `%TEMP%\inkeys-codex\c2-plan\`（`constraints-c2b-rw.txt`、`constraints-c2b-ro.txt`、`task-c2b-s*.txt`、`report-c2b-s*.md`）。
+- S0 完成：`research/s0-kickoff-check.md`，设计补 `design.md` §12（S3 时又补“无效域一律替换”）。
+- S1 完成（诊断字段 `render`/`render-gpu`/`pan-summary`）；用户实测基线已完成（`research/baseline-s1-20261129.md`，触控板轨迹用户决定不测；`Release\Inkeys\Config\main.json` 的 `CanvasPan` 已被 Claude 改为 true）：用的是 S1 时构建的 `Build\ARM64\Release\Inkeys.exe`（之后未重建 Release）。
+- S2 完成（双纹理平移、条带补画、有效矩形；`--draw3-pan-shift-test`）。
+- S3 完成（去模糊与快照、无效域占位与淡入、概览增量追加；Win7 保护版着色器已重新生成，`Draw3.Win7GuardedShader.h` 保持 LF）。
+- 回滚点：`%TEMP%\inkeys-c2\c2b-patches\`（`s1.diff`、`s1-s2.diff`、`s1-s3.diff`、`Draw3.CanvasPanDiagnostics.h`）。全部未提交。
+- S4 完成（滚动呈现，Astra；修复一轮：Draw3 自绘白板纹理时整帧）；**实机检查点 1 通过**（`research/checkpoint1-20261129.md`）。回滚点 `s1-s4.diff`。
+- S5 完成（含按时间截止的修复），回滚点 `s1-s5.diff`。S6 完成，回滚点 `s1-s6.diff`。S8 环形 L2 完成，回滚点 `s1-s8.diff`。S7 完成，回滚点 `s1-s7.diff`（含全部 S1–S8）。S9：审查与修复完成，实机检查点 2 通过，`TranslateViewport` 已删除，spec 已更新；回滚点 `c2b-final.diff`。**C2b 只剩用户授权提交与归档。** C2c 接手说明已写（C2c `handoff.md`），等用户批准再开始。2026-11-29 用户决定做环形 L2（design §13）：顺序 S6 → S8 环形 L2 → S7 → S9。
+- 验收工具：`%TEMP%\inkeys-c2\build.ps1`、`selftest.ps1`、`build-modeler.ps1`（`inkStrokeModelerTest.sln`）；保护版着色器生成与强制方法见 `implement.md` S3 条目（环境变量 `INKEYS_DRAW3_WIN7_DIAGNOSTICS=1` + `INKEYS_DRAW3_WIN7_GUARDED_SHADER=1`）。
+
 ## 1. 当前状态
 
 - C2a 已完成：用户实机检查通过并授权提交，代码 `bef75d77`、文档 `aacbc1e1`，已归档（归档提交见 `git log`）。全部未 push。
@@ -24,6 +36,10 @@
 - 预算恢复：优先块、跳过已就绪块、翻页期每帧约 60% 帧间隔；渐进冷恢复走池化有序重放（`preferOrderedReplay`，与树路径有 ±1 量化差）。
 - 区间重建（C2b S6 依赖）：图形 `Replace` 与预览不再整体丢弃合成缓存。
 - 补块顺序：`PlanCanvasRenderTiles`（`Draw3.CanvasNavigation.cpp`）先按优先级（可见 → 前缘 → 预测 → 后缘），再按离视口中心距离排序，所以冷翻页是从中间向四周变清晰。用户建议的“手动指定顺序”已记入 C2d `prd.md`，C2 不实现。
+
+## 3.5 C2b 审查登记未修（2026-11-29）
+
+- 审查第 1 条（基线既有）：快捷键撤回/重做在构造激活时，先执行构造 Back/Forward 并 `continue`，绕过消费时的快捷键/场景校验与完成回执；普通撤回/重做也可能在判为过期前关闭编辑器或落定焦点。S6 按“准入顺序保持现状”未改；需单独任务调整命令消费顺序（先装回执与校验，再做构造与焦点副作用）。
 
 ## 4. C2a 留下的、与 C2b 相关的未完成项
 

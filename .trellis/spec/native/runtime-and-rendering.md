@@ -851,12 +851,12 @@ Correct：`Error 只清 active contact state；decoder/binding 通过 rare-write
 
 ### 1. Scope / Trigger
 
-修改 Canvas 坐标变换、`CanvasCommand::TranslateViewport`、白板移动模式的 Selection Down 分流、平移触点与设备互斥、`CanvasPanDynamics` 产品手势/fling 与速度估计、Win32 鼠标兜底的移动模式隔离、Pen 接管、每页视角、composition tile 恢复或可信 L2 快照时，必须同步应用本节与 [CPU/GPU Contracts](../shaders/cpu-gpu-contracts.md)。当前 `scale` 固定为 `1`；本契约接入可信EDID物理距离及设备profile；不包含缩放、旋转、边界阻力/拉伸/回弹、桌面/PPT 平移，以及绘制模式下的任何手势。2026-11-06 起平移只属于"白板工作区 + 移动（Selection）模式"，整体替代此前"普通 Touch 双指 180 ms 窗口 + 不叠加惯性"的契约；任务依据见 `.trellis/tasks/archive/2026-11/11-06-whiteboard-canvas-pan-inertia/`。
+修改 Canvas 坐标变换、白板移动模式的 Selection Down 分流、平移触点与设备互斥、`CanvasPanDynamics` 产品手势/fling 与速度估计、Win32 鼠标兜底的移动模式隔离、Pen 接管、每页视角、composition tile 恢复或可信 L2 快照时，必须同步应用本节与 [CPU/GPU Contracts](../shaders/cpu-gpu-contracts.md)。当前 `scale` 固定为 `1`；本契约接入可信EDID物理距离及设备profile；不包含缩放、旋转、边界阻力/拉伸/回弹、桌面/PPT 平移，以及绘制模式下的任何手势。2026-11-06 起平移只属于"白板工作区 + 移动（Selection）模式"，整体替代此前"普通 Touch 双指 180 ms 窗口 + 不叠加惯性"的契约；任务依据见 `.trellis/tasks/archive/2026-11/11-06-whiteboard-canvas-pan-inertia/`。
 
 ### 2. Signatures
 
 - `InkViewport { float x, y, scale }`，`InkCanvas::SetViewport(InkViewport) -> bool`
-- `CanvasCommand { CanvasCommandType type; float deltaX; float deltaY; }`，其中 `TranslateViewport` 的 delta 是可见内容屏幕位移 DIP
+- `CanvasCommand` 不再携带平移位移：原 `TranslateViewport` 及 `deltaX/deltaY` 已删除（2026-11-29 删除：该命令在产品中无发送方，用户决定画布与白板不接受原有快捷键以外的任何键盘操作，命令与其处理分支、测试一并移除。）
 - `ScreenToCanvas(screen, viewport)` / `CanvasToScreen(canvas, viewport)` / `ApplyCanvasContentTranslation(viewport, contentDelta)` / `ApplyCanvasContentTranslationChecked`
 - 门禁与路由：`Bridge::MoveModePansCanvas(selectionMode, workspace)`；`RouteSelectionDown(selectionMode, workspace, device, latchedClass) -> SelectionDownRoute{Stroke, Pan, Discard}` 与 `HandleSelectionDown`；`CanvasPanDeviceClass{None, Touch, Mouse, Pen, PenTail}` / `CanvasPanClassOf`；`WindowController::{CanvasPanMode, SetCanvasPanWorkspace}`、`Detail::MouseSelectionIsolates(selectionMode, canvasPanMode)`、`PublishCanvasPanMode`
 - 输入侧：`CanvasPanInput::{Register, Step, Stop, Reset, ObserveMoveMode, ApplyToCanvas, OwnerClass, HasContacts, Active, TouchPanHeld, VelocityDip, VelocityPixels}`；`Run()` 内统一终止入口 `stopCanvasNavigation(reason)`；`SelectionReleasesTimerPeriod(selectionMode, canvasPanActive)`；`CanvasPanScaleFromSnapshot`/`ObserveDisplay`
@@ -872,7 +872,7 @@ Correct：`Error 只清 active contact state；decoder/binding 通过 rare-write
 #### 3.1 坐标、视口与门禁
 
 - `InkViewport.x/y` 是屏幕左上角对应的 Canvas 世界坐标，固定映射为 `screen = canvas - viewportOrigin`。Pen、Highlighter、Eraser、Shape 和 Laser 在进入模型/文档前都反变换为 Canvas-local；瞬态 L0/L1/Laser/粒子/cursor 在当前视口下重建。Viewport 必须 finite、`scale == 1` 且 `x/y` 在既有画布世界坐标的 `[-1048576, 1048576]` 保护范围；不随物理标尺缩放，触限轴速度立即归零。
-- `CanvasCommand::TranslateViewport` 是内部一次性位移入口，产品树内当前没有任何生产者（不存在方向键平移）：白板工作区收到时直接丢弃；其它工作区被调用时一次性应用 delta、推进 Presentation mutation 且不启动惯性。Viewport 不进入 Undo，也不进入 `InkHistoryRasterKey`；视口变化丢弃依赖屏幕坐标的热前像，但保留 Canvas-local composition cache。不得借该命令绕过下面的移动模式门禁。
+- 画布与白板不接受原有快捷键体系（`Ctrl+Z`、`Ctrl+Y`、`Ctrl+Shift+Z`、`Ctrl+Delete`、`Ctrl+Q`、`Ctrl+Alt+X`）以外的任何键盘操作；视口只由白板移动模式的手势改变（2026-11-29 删除无发送方的 `TranslateViewport`）。Viewport 不进入 Undo，也不进入 `InkHistoryRasterKey`；视口变化丢弃依赖屏幕坐标的热前像，但保留 Canvas-local composition cache。
 - **门禁**：平移只在 `Bridge::MoveModePansCanvas(selectionMode, workspace)`（`selectionMode && workspace == Whiteboard`）为真时存在。桌面/PPT 的 Selection 仍是穿透的电脑操作，所有 Down 丢弃到终态；任何绘制工具（含白板内的 Pen/Highlighter/Eraser/Laser/Shape）都不识别平移，也没有绘制模式下的双指/长按/手势触发——绘制模式的 Touch 只按工具绘制，或被多指书写开关拒绝。白板"选择"按钮已显示为"移动"，不新增 UI；白板 Selection 的输出仍是 `PrimaryDrawpad`（`SelectionUsesAuxiliaryOutput` 对白板恒为 false），所以 RTS 的触摸/鼠标 Down 照常到达绘制线程。
 - **已移除机制（不得恢复）**：临时门禁 `kCanvasNavigationProductIntegrationEnabled`；180 ms 双指窗口及"只有零 Touch 批次可识别平移、超时后整批不可再平移"的批次资格；`CanvasTouchGestureState` 双指 FSM、惯性中的首指候选期（`PanCandidate`）与候选超时加速制动（`InertiaBrakeRequested`）；"绝不叠加旧速度"以及 `releaseVelocityCandidate`/`selectedReleaseVelocity`/拓扑候选等一次性残余速度机制；绘制中 Touch 因第二指到达被取消并转为平移的 handoff（`cancelTouchDrawingForPan`）与旧单指批次退休（`retireEndedTouchBeforeDown`）；`CanvasPanMotionState` 的 24 样本/100 ms 线性拟合、梯形积分、`6000/12000 DIP/s²` 常减速与 `24000 DIP/s` 上限。
 - **Selection Down分流**：非Selection继续建笔，非白板/非法设备仍按静态RouteSelectionDown丢弃，白板移动的Touch/MouseLeft/Pen/PenTail登记Pending。native Running历史门禁保留，动态类别/metric只在Dynamics已有有序Down裁决，不能按publication或Pending退休其它候选。Pan不受多指书写/Laser限制。
@@ -1071,7 +1071,7 @@ Correct：`只用确认真实点生成最终 Stroke；先 Append，再从该对�
 - `CompositionCachePolicy { byteBudget=192 MiB }`
 - `InkHistoryGpuCache::CapturePreimage / RestorePreimage / RestoreComposition`
 - `CompositionRestoreRequest { canvas, rasterKey, documentCanvas, history, tiles, rangeEnd, canvasWidth, canvasHeight, clearTargetTiles, excludedItem }`
-- `CanvasCommandType { Undo, NextPage, PreviousPage, TranslateViewport, Redo }`
+- `CanvasCommandType` 不含平移命令（`TranslateViewport` 已于 2026-11-29 删除）
 
 ### 3. Contracts
 

@@ -17,7 +17,7 @@
 - [ ] **S2 画布坐标热前像 + 混合恢复**（Astra）
   design §2–§3：`HotTile` 改为世界 128 瓦片坐标 + 有效采集矩形；匹配键去掉视口与尺寸；采集前 `EnsureReady`；删除平移相关丢弃；按 256 写域分流的混合恢复；运动中撤回优先拷回（计入脏矩形）；事务与回滚。门禁：
   - 像素对照：混合恢复、负坐标、往返平移、完全在屏外、缺块时连续撤回与重做、焦点项、`Replace`，含半透明墨迹与橡皮的交界。
-  - 拖动、惯性、`TranslateViewport` 后撤回命中（计数）；Resize、翻页（含 PPT 同 lane）、Clear 后不命中。
+  - 拖动、惯性后撤回命中（计数）；Resize、翻页（含 PPT 同 lane）、Clear 后不命中。
   - 票据在提交时才消费；失败时已写写域全部回滚，回滚失败置 `Missing`；计数只统计已提交的结果。
   - 更新 `TestVisibleTileIndexAndHotScreenRects`（`inkStrokeModelerTestTests/ink_history_tests.cpp:421`）的投影断言；`RunShapeRendererTests` 的 WARP 像素对照通过。
 - [ ] **S3 驻留范围 + 静止淘汰**（Sol）

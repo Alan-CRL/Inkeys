@@ -777,10 +777,10 @@ Good：关闭产品准入后，合法 Stop 仍到 owner并确认。Base：普通
 
 ### 合同
 
-- **视口始终为整数设备像素**：`CanvasPanInput::ApplyToCanvas` 内部累计精确位置并先限位，提交 `SetViewport` 时按 `RoundCanvasViewportCoordinate`（`floor(x+0.5)`）取整；估速与 ACK 用取整前实际接受的增量，整数没变也确认。冷载入、视口记忆恢复、`TranslateViewport` 都取整；换页、安装与视口命令调用 `ForgetExactViewport`。
+- **视口始终为整数设备像素**：`CanvasPanInput::ApplyToCanvas` 内部累计精确位置并先限位，提交 `SetViewport` 时按 `RoundCanvasViewportCoordinate`（`floor(x+0.5)`）取整；估速与 ACK 用取整前实际接受的增量，整数没变也确认。冷载入、视口记忆恢复都取整；换页与安装调用 `ForgetExactViewport`。
 - **瓦片就绪表**（`TileReadiness`）：只记“可见范围内尚未按当前历史写完的内容瓦片”。视口刷新时重置为可见内容瓦片；整页同步恢复成功即全部就绪；整块覆盖或重放（冷撤回、`Replace`、焦点回退重放、图形预览/提交/构造）按覆盖域 `markTilesReady`。
 - **写前补齐**：依赖旧像素的混合与采样（抬笔、重做、焦点落定的前像采集与落定）先 `EnsureTilesReady`，历史切面取 `settledRangeEnd`（截到本次追加/重做项与焦点项之前）。补齐不借用 L0/L1（`CompositionRestoreRequest::allowDirectReplay = false`）；失败时不采前像，该块保持缺失，之后预算恢复先清除再重放。
-- **预算恢复**：跳过已就绪块；按操作前切面；先清除再重放；书写或焦点期间禁止直接回放；视口静止时每帧至少一块；落笔区优先；可见区补完且预算为零时退休屏外预取；`TranslateViewport` 在命令安全点同步调用 `beginViewportRefresh`。
+- **预算恢复**：跳过已就绪块；按操作前切面；先清除再重放；书写或焦点期间禁止直接回放；视口静止时每帧至少一块；落笔区优先；可见区补完且预算为零时退休屏外预取。
 - **渐进翻页**：白板翻页与 `restoreAfterDocumentSlotSwitch` 走 `startProgressivePageRestore`——计划只含可见块，构建概览，首帧前限时补块（这些块不淡入），其余由预算恢复逐块完成（翻页期间每帧约 60% 帧间隔，池化有序重放、不建缓存节点）并淡入约 100 ms。渐进期间开门不等全部补完（首帧成功提交即发布 ready），合成不走旧可信快照垫底。
 - **概览占位**：`InkHistoryGpuCache::EnsurePageOverview` 以 `ContentStamp()` 为新鲜度键；笔画/橡皮/荧光笔用双源混合（`Add + Retain × 目标`）直接作用于概览纹理（`StoredStrokeRasterTarget::singleTarget` + `InkRenderer::SetOperatorBlendOverride`），参数图形走暂存精确路径；呈现由 `CompositeOverviewPlaceholder` 复用类型 20 两遍混合实现 `f·L2 + (1−f)·0.5·overview`，不新增着色器。概览从不写入 L2。
 - **合成缓存**：tile generation 与 `ContentStamp` 都取进程级全局单调时钟，候选副本与同 GUID 新树不会撞值；叶构建首项直写累积值、末项直写目标槽、单子节点借用、无贡献叶为恒等，多项叶用 32 片暂存池整组清除；以上与旧实现逐字节一致。PPT 同 lane 纯换页（`pureSameLanePageSwitch`）保留合成缓存、不递增 pipeline generation；图形编辑区间重建不整体丢弃合成缓存。
@@ -792,9 +792,40 @@ Good：关闭产品准入后，合法 Stop 仍到 owner并确认。Base：普通
 - 渐进冷恢复的有序重放与树路径量化位置不同，可有 ±1 差（与原有有序重放降级路径相同）。
 - 冷翻页补完全部可见块的总工作量受每项 D3D 调用开销限制（离屏基准约 2 ms/块）；再提速需要渲染器层面的批处理。
 - 开门以 `PresentFrame` 成功为准，未按场景/输出身份结算真实提交；翻页首帧强制整帧，ULW 同步完成。
-- 补齐失败（仅缓存不可用）时 Clear 碎裂取样可能读到缺失块的半成品像素。
+- ~~补齐失败（仅缓存不可用）时 Clear 碎裂取样可能读到缺失块的半成品像素。~~ C2b 已修：恢复失败清回透明，Clear 冻结无效域并从取样副本中清除。
 
 ### 验证
 
 - `--draw3-history-raster-test`（叶构建 A/B 逐字节、`Replace` 区间重建与 generation 不复用）、`--draw3-page-overview-test`、`--draw3-tile-readiness-test`（缺块组合与有序全重放比较，含补齐失败、无 ClearView、池化重放与跳过补齐的对照组）、`--draw3-cold-flip-benchmark`（离屏冷翻页 CPU/GPU 计时）、`InkeysHeadlessTests.exe --draw3-spatial-index-only`、`--canvas-pan-only`、`--draw3-canvas-pan-feel-test`（精确链与整数链）、`--draw3-whiteboard-storage-test`（worker 载荷等价）、`--draw3-hidden-test`。
 - 帧循环里的同批安全点、零预算推进、落笔优先、惯性边界与渐进翻页的观感没有自动化覆盖，改动后须实机验证并看 `[Draw3Diag][page-load] ... progressive=1` 的分阶段计时。
+
+## Scenario: 平移增量显示、环形 L2、滚动呈现与运动中撤回（2026-11-29 阶段 C2b）
+
+### 触发条件
+
+改动白板平移的视口刷新、L2 的寻址与读写入口、平移帧的合成与 `Present1` 参数、概览占位与淡入、平移时的恢复与预建、拖动或惯性中的命令（撤回、重做、Clear、翻页），或平移诊断时。
+
+### 合同
+
+- **环形 L2**：运动中只用一张 L2，以原点偏移寻址。`origin` 相对最近一次正常布局累计（每轴 `origin = nonneg_mod(origin + Δviewport, size)`），转回、整清、Resize、设备恢复、冷翻页时置 0。屏幕矩形 → L2 矩形一律经 `InkRenderer::MapL2Rect`（跨缝拆成至多 4 块）；`origin == (0,0)` 与正常 L2 完全相同。视口移动只改 `origin` 并在绕回位置清透明新露出的条带，**不拷贝 L2**；无重叠的大步走整清。
+- **转回**：静止首帧（先于停下后补建）、合法绘制 Down、以及任何不支持环形的读写方使用前（Clear/重做 Clear 取样、图形焦点、热前像采集与贴回、抬笔与焦点落定、Resize 保留复制、调试读回）调用 `NormalizeL2`。方法是横带 `W×64` 与竖带 `64×H` 两张暂存，各轴一遍“L2 → 暂存 → L2”（D3D11 `CopySubresourceRegion` 要求不同子资源，同一纹理内即使不重叠也不能互拷）；偏移为 0 的轴跳过。暂存不可用时整清并经 `onL2Normalized` 把可见块标为 Missing、要求整帧。惯性中的撤回、重做保持环形，不转回。
+- **无效域**：L2 中不属于有效写域的像素恒为透明（条带清透明；恢复失败把本次写域清回透明）。就绪表条目带世界坐标有效矩形；补画只写“瓦片 ∩ 视口 − 有效矩形”，整块写完才标就绪。合成时无效域矩形内**一律替换**：概览新鲜（按 `ContentStamp()` 在最终合成时核对）显示约 50% 占位，否则透明；占位管线不可用时直接清透明并照常呈现。
+- **滚动呈现（DComp `FLIP_SEQUENTIAL`）**：滚动基准只在 `Present1` 返回 `S_OK` 且交接成功时推进，记交换链、表面代次、输出、画布身份、整数视口与屏幕叠加物范围；失败、`DXGI_STATUS_OCCLUDED`、交接失败、Resize、设备恢复使基准失效（下一帧整帧）；空脏区早退、waitable、ULW 回执既不推进也不失效。纯平移、有重叠时给出 `pScrollRect = B ∩ (B + o)`、`pScrollOffset = o`；脏矩形含新露出条带、本帧补写区、无效域与淡入区（每个滚动帧都重画）、屏幕叠加物的本帧范围与上次提交范围平移后的位置。合成与 `Present1` 共用同一份 C1 收敛后的脏矩形；直接写 backbuffer 的顶层 pass 要么裁到脏矩形，要么把完整写域并入脏矩形。Draw3 自绘白板纹理时（点阵用 `fwidth` 抗锯齿，整数平移也不逐字节等价）退回整帧。参数被拒（设备正常）时关闭本会话滚动并整帧重提。环境变量 `INKEYS_DRAW3_DISABLE_SCROLL_PRESENT=1` 恢复整帧路径。Win7Dwm、ULW 不滚动。
+- **运动中的命令**：只有合法落笔立即停止惯性。普通撤回、重做（含图形 `Replace`）按候选历史当帧重画受影响的可见瓦片（整块视口裁剪域），成功后一起提交历史、就绪状态与内容戳，失败保留原历史并把这些块清透明、置 Missing；运动中不读写热前像。Clear/重做 Clear 在事务提交后、撤回 Clear 在热恢复成功或冷读获接收后、翻页与工作区切换在实际执行时停止惯性；白板翻页在 Host 入口关闭准入时即停止（即使随后判为无操作）。
+- **预建与停下后补建**：预测带（速度 × 150 ms，上限视口对角线 1.5 倍）只预建世界坐标合成缓存，不写 L2；预建槽上限为全局容量的 1/4，每帧至多 4 个节点，递归子节点计入额度，不淘汰可见、前缘与固定节点。系统惯性估速只用同手势、同准入代、正 QPC 差的样本，末样本超过 1/16 s 未更新即清零。静止首帧转回后先给停下后补建剩余预算，满池可替换未受保护的屏外冷节点。预算恢复除块数外还按时间截止（`ShouldStopCanvasTileRecovery`），单块不拆分。
+- **键盘**：画布与白板不接受原有快捷键体系以外的键盘操作；`TranslateViewport` 已删除（无产品发送方）。
+
+### 诊断
+
+`CanvasPan` 通道（设置 → 调试软件 → 诊断日志输出 → 白板平移与惯性诊断，配置 `Experimental.Inkeys3.ConsoleOutput.CanvasPan`）：逐帧 `render`（原字段 + `shift-ms`、`scroll-used`、`dirty-rects`、`dirty-area-pct`、四类补块、预建计数、占位面积、`ring-origin-*`、`normalize-*`、`history-redraw-*`、刷新率与输出尺寸）、`render-gpu`（非阻塞时间戳）、每手势 `pan-summary`（帧间隔百分位、超过 1.5 个刷新周期的帧、CPU 百分位、停下到清晰与淡入结束、取整与精确位移、例外帧计数）。关闭时零开销。手势汇总会把画面不动时的空闲间隔计入帧间隔，个别手势 p99 可能偏高。
+
+### 已知边界
+
+- 白板背景窗口（Freeze，WARP）与画布不在同一窗口，平移中滞后属已知现象，由中期重构第 3 步合并视觉树解决。
+- 概览无法分帧，只在空闲时整页重建；运动中概览过期则占位为透明。
+- 单个昂贵瓦片可超过恢复预算；转回在一帧内完成（2880×1920 双轴约相当于拷贝 L2 四遍）。
+- 构造激活时快捷键撤回/重做绕过消费时校验与回执（基线既有，登记于 C2b `handoff.md` §3.5）。
+
+### 验证
+
+`--draw3-pan-shift-test`（环形写读、接缝、转回、有效矩形、失败回滚、预建与补建、运动中撤回、Clear 无效域、栅格身份）、`--draw3-pan-scroll-test` 与 `--draw3-pan-scroll-swapchain-test`（滚动 + 脏矩形与整帧逐字节一致，含真实 DComp 交换链）、`--draw3-whiteboard-pattern-test`（占位与纹理层序、占位管线不可用）、`--draw3-laser-raster-failure-test`（CPU 碎裂取样排除无效域）、`InkeysHeadlessTests.exe --canvas-pan-only`（百分位、触控板估速、恢复截止）。实测数据见 C2b `research/baseline-s1-20261129.md`、`checkpoint1-20261129.md`、`checkpoint2-20261129.md`。

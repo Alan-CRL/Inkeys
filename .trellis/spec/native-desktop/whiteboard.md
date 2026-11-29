@@ -231,7 +231,7 @@ D3 修订：用户原需求没有要求用 HLSL。纹理默认由 Freeze 窗口�
 
 #### 3.3 视口通道、每页视角与过期规则
 
-- 写端是 Draw3 绘制线程内的 `publishWhiteboardViewport`，发布“当前显示页”的视口，三处：`updateCanvasNavigation` 之后（平移帧最早点）、命令处理后与 `syncWhiteboardPattern` 同位（翻页、冷页视角 `Restore`、`TranslateViewport`、工作区切换）、合成前再同步一次。按 `(active, moving, page, generation, x, y)` 去重；`active` = 当前工作区为白板且当前页有 canvas，`moving = canvasPan.Active()`，`generation = whiteboardGeneration`（进入白板/翻页递增）。离开白板与 `Run()` 退出（`EndDrawingActivity`）各发布一次 `active=false` 的空样本。冷页加载期间 `currentPageIndex_` 未切换，发布的仍是正显示的旧页。
+- 写端是 Draw3 绘制线程内的 `publishWhiteboardViewport`，发布“当前显示页”的视口，三处：`updateCanvasNavigation` 之后（平移帧最早点）、命令处理后与 `syncWhiteboardPattern` 同位（翻页、冷页视角 `Restore`、工作区切换）、合成前再同步一次。按 `(active, moving, page, generation, x, y)` 去重；`active` = 当前工作区为白板且当前页有 canvas，`moving = canvasPan.Active()`，`generation = whiteboardGeneration`（进入白板/翻页递增）。离开白板与 `Run()` 退出（`EndDrawingActivity`）各发布一次 `active=false` 的空样本。冷页加载期间 `currentPageIndex_` 未切换，发布的仍是正显示的旧页。
 - 通道是 seqlock：单写者（绘制线程）、单读者（UI3）；`ViewportChannel::Write` 只做原子存储加栅栏，无分配、无系统调用。`PublishCanvasViewport` 另做序号递增、按需诊断计时与合并唤醒，不能把通道写入的成本边界套到整个发布入口；读端自旋至多 256 次，超限返回 `Contended`，回调返回 Retry 稍后重读，不能丢落定帧。`serial` 由接收通道单调填写。回调直接到 UI3 只跳一次，不经 Host 快照、条件变量或 state 线程。
 - 通道总是写入（含空白主题，保证开启纹理后立刻有最新样本）；唤醒受门控：`ShouldWakeFreeze(patternKind != 0, 白板 active, sample.active)` 为真且 `followRequestPending` 为 false 才 `RenderPipeline::Request(WhiteboardFreeze)`。Freeze 回调**开头**先清 `followRequestPending` 再读通道，使新样本不丢，且 120 Hz 写端不逐帧 `SetEvent`。
 - 通道只带当前页视口，不存每页副本；每页视角仍由 `WhiteboardViewportMemory`/`InkCanvas::Viewport()` 持有（见上一节），各页保持自己的视角，新页 `(0,0)`，冷页被驱逐后重载同样恢复。翻页在同一控制器迭代内发布新页视口，Freeze 下一次更新单次跳到新相位，不是滑动。
@@ -301,7 +301,7 @@ Correct：`视口样本 → 最新者通道（Blank 不唤醒）→ 无在途提
 - 不要对视口用 float `fmod`；不要让格点位置依赖累加。
 - 不要在写端逐样本 `SetEvent`；不要让 Blank 主题、桌面或 PPT 唤醒 Freeze。
 - 不要为新增 shader 路径复用 `0..22` 的 shape 码，见 cpu-gpu-contracts.md。
-- 不要把纹理写进 L2、历史、可信快照、热前像或 composition cache；纹理不得出现在桌面/PPT 的画布像素中。
+- 不要把纹理写进 L2、历史、热前像或 composition cache（可信快照已于 C2b 删除）；纹理不得出现在桌面/PPT 的画布像素中。
 
 ### 9. 已知限制、推断与未验证项（S8 补录于 2026-11-08）
 
@@ -324,3 +324,10 @@ Correct：`视口样本 → 最新者通道（Blank 不唤醒）→ 无在途提
 - 冷页的笔画、足迹、合成树与空间索引在 `PagedInkStore` worker 上预先物化，绘制线程只接管与分配 token。
 - 视口始终为整数设备像素；旧版本留下的小数视口在载入时取整。
 - 细节与验证见 `draw3-integration.md` 的 C2a 场景。
+
+## 平移增量显示（2026-11-29 阶段 C2b）
+
+- 拖动与惯性中复用上一帧：L2 以环形寻址只补画新露出的条带，DComp 交换链用滚动矩形；没有运动模糊，未就绪区域显示约 50% 概览占位，就绪后淡入约 100 ms。
+- 撤回、重做不打断拖动或惯性；落笔、翻页、Clear、切换工作区仍停止惯性。
+- Draw3 自绘白板纹理（后备路径）时滚动帧退回整帧；白板背景窗口滞后于画布属已知现象（第 3 步解决）。
+- 细节与验证见 `draw3-integration.md` 的 C2b 场景。
