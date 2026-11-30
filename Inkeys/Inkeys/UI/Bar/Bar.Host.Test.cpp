@@ -525,7 +525,7 @@ namespace Inkeys::UI::Bar
 			BarContentInstance preview;
 			auto model = barUISet.barButtonSet.ReadBarLayout();
 			// 离屏夹具直接调用 Load，走与生产 Load 相同的未提交模型回退。
-			if (!model) model = FromConfig(config.GetBarLayout(),barUISet.barButtonSet.GetLayoutCatalog());
+			if (!model) model = FromConfig(config.GetBarLayout(),barUISet.barButtonSet.GetLayoutCatalog(),AppliedSizeMode());
 			report.Check(model && !(*model)[Segment::A1].empty(),"preview.match.model");
 			if (!model) return;
 			preview.SetLayout(*model,1);
@@ -533,7 +533,8 @@ namespace Inkeys::UI::Bar
 			// 给 1.5 倍场景留足上下两侧的 More 峰值预留，不让预览高度成为缩放上限。
 			constexpr UINT previewWidth = 1600, previewHeight = 720;
 			input.width = previewWidth; input.height = previewHeight;
-			input.targetHeight = BarLargeSizeMetrics.barHeight * scene.scale;
+			input.sizeMode = model->sizeMode;
+			input.targetHeight = ResolveBarSizeMetrics(input.sizeMode).barHeight * scene.scale;
 			input.dynamicLighting = false;
 			input.time = std::chrono::steady_clock::time_point{} + std::chrono::seconds(2);
 			input.typography = MakeBarLocalizedTypographyServices().localizedTypography();
@@ -660,7 +661,7 @@ namespace Inkeys::UI::Bar
 				~RestoreAnimation() { UiAnimationEnabled = enabled; UiAnimationSpeedRate = rate; }
 			} restore;
 			UiAnimationEnabled = false;
-			auto model = Reset();
+			auto model = Reset(BarSizeMode::Compact);
 			model[Segment::B1] = {{BarButtonId::UserDivider,BarButtonSizeKind::OneTwo},{BarButtonId::UserDivider,BarButtonSizeKind::OneTwo},
 				{BarComponentId::Explorer,BarButtonSizeKind::TwoTwo,false},{BarComponentId::Explorer},{BarButtonId::Setting}};
 			model[Segment::More].clear();
@@ -703,7 +704,7 @@ namespace Inkeys::UI::Bar
 			}
 			report.Check(paint(),"preview.restore-after-failure");
 			bool presentation = false, freeze = false, hidden = false;
-			std::optional<Position> recall;
+			std::optional<Position> recall, redo;
 			for (const auto& h : instance.Geometry().items)
 			{
 				if (!h.position) continue;
@@ -711,13 +712,33 @@ namespace Inkeys::UI::Bar
 				presentation |= model[p.segment][p.index].Id == BarButtonId::EndShow;
 				freeze |= model[p.segment][p.index].Id == BarButtonId::Freeze;
 				hidden |= p.segment == Segment::B1 && p.index==2;
-				if (h.kind==PreviewHitKind::Companion) recall=p;
+				if (h.kind==PreviewHitKind::Item && model[p.segment][p.index].Id == BarButtonId::Recall) recall = p;
+				if (h.kind==PreviewHitKind::Item && model[p.segment][p.index].Id == BarButtonId::Redo) redo = p;
 			}
 			report.Check(presentation && !freeze && !hidden,"preview.hidden-projection");
-			report.Check(recall && instance.Lift(*recall,10) && paint()
-				&& count(PreviewHitKind::Companion)==0,"preview.lift-recall-redo");
+			auto hasItem = [&](Position position)
+			{
+				const auto& items = instance.Geometry().items;
+				return std::any_of(items.begin(), items.end(), [&](const auto& hit)
+				{
+					return hit.kind == PreviewHitKind::Item && hit.position
+						&& hit.position->segment == position.segment && hit.position->index == position.index;
+				});
+			};
+			report.Check(recall && redo && recall->index + 1 == redo->index
+				&& instance.Lift(*recall,10) && paint() && !hasItem(*recall) && hasItem(*redo),
+				"preview.lift-recall-leaves-redo");
 			instance.CancelLift();
-			report.Check(paint() && count(PreviewHitKind::Companion)==1,"preview.restore-recall-redo");
+			report.Check(paint() && recall && redo && hasItem(*recall) && hasItem(*redo),
+				"preview.restore-recall-and-redo");
+			const Position firstGap{Segment::A1, 0};
+			const auto redoFirst = redo ? Move(model, *redo, firstGap, barUISet.barButtonSet.GetLayoutCatalog()) : std::nullopt;
+			const bool placedRedo = redoFirst && recall && instance.Lift(*redo, 10) && paint()
+				&& hasItem(*recall) && !hasItem(*redo) && instance.Place(*redoFirst, firstGap, 10);
+			if (placedRedo) model = *redoFirst;
+			else instance.CancelLift();
+			report.Check(placedRedo && paint() && hasItem(firstGap)
+				&& model[Segment::A1].front().Id == BarButtonId::Redo, "preview.drag-redo-to-first-slot");
 			const auto& emptyGeometry = instance.Geometry();
 			const auto more = std::find_if(emptyGeometry.items.begin(), emptyGeometry.items.end(),
 				[](const auto& hit) { return hit.kind == PreviewHitKind::More; });
@@ -890,7 +911,10 @@ namespace Inkeys::UI::Bar
 				auto check = [&](bool ok, const char* label, const std::string& why = {})
 				{ report.Check(ok, "preview.replica." + tag + "." + label, why); };
 				input.sizeMode = mode;
-				auto model = Reset();
+				auto model = Reset(mode);
+				const auto& a1 = model[Segment::A1];
+				check(std::any_of(a1.begin(), a1.end(), [](const auto& entry) { return entry.Id == BarButtonId::Redo; })
+					== (mode == BarSizeMode::Compact), "redo-only-in-compact-model");
 				model[Segment::More] = {{BarComponentId::Explorer}, {BarComponentId::Control}};
 				BarContentInstance instance;
 				instance.SetLayout(model, ++revision);
@@ -1203,6 +1227,7 @@ namespace Inkeys::UI::Bar
 				const auto selectBody = instance.Geometry().body;
 				check(has(penIds, BarButtonId::Eraser) && has(penIds, BarButtonId::Geometry) && has(penIds, BarButtonId::Recall)
 					&& !has(selectIds, BarButtonId::Eraser) && !has(selectIds, BarButtonId::Geometry) && !has(selectIds, BarButtonId::Recall)
+					&& !has(selectIds, BarButtonId::Redo)
 					&& selectBody.right - selectBody.left < penBody.right - penBody.left, "select-collapses");
 				check(PreviewTestAccess::IsCollapsedTo(instance, Preset::Eraser, Preset::Draw)
 					&& PreviewTestAccess::IsCollapsedTo(instance, Preset::Geometry, Preset::Draw)
@@ -1213,7 +1238,7 @@ namespace Inkeys::UI::Bar
 						const auto position = gap.position;
 						if (position.segment != Segment::A1 || position.index >= model[Segment::A1].size()) return false;
 						const auto& id = model[Segment::A1][position.index].Id;
-						return id == BarButtonId::Eraser || id == BarButtonId::Geometry || id == BarButtonId::Recall;
+						return id == BarButtonId::Eraser || id == BarButtonId::Geometry || id == BarButtonId::Recall || id == BarButtonId::Redo;
 					}), "select-gaps-exclude-hidden");
 				check(instance.Activate(findHit(PreviewHitKind::Item, BarButtonId::Draw))
 					&& instance.ToolMode() == StateModeSelectEnum::IdtPen, "activate-draw");
@@ -1448,17 +1473,17 @@ namespace Inkeys::UI::Bar
 			CheckPreviewColorTransitions(input,report);
 			CheckPreviewProjection(input,report);
 			CheckPreviewReplica(input,report);
-			auto model = Reset();
-			model[Segment::B1].push_back({BarComponentId::Explorer});
-			model[Segment::B1].push_back({BarComponentId::Explorer});
 			const auto catalog = barUISet.barButtonSet.GetLayoutCatalog();
 			const auto point = [](D2D1_RECT_F r){ return D2D1::Point2F((r.left+r.right)/2,(r.top+r.bottom)/2); };
 			auto check = [&](bool ok,const char* label){report.Check(ok,std::string(scene.name)+".preview."+label);};
 			for (const auto mode : {BarSizeMode::Large,BarSizeMode::Compact})
 			{
+				auto model = Reset(mode);
+				model[Segment::B1].push_back({BarComponentId::Explorer});
+				model[Segment::B1].push_back({BarComponentId::Explorer});
 				BarContentInstance a,b,control;
-				control.SetLayout(Reset(),9);
-				a.SetLayout(model,7); b.SetLayout(Reset(),9);
+				control.SetLayout(Reset(mode),9);
+				a.SetLayout(model,7); b.SetLayout(Reset(mode),9);
 				input.sizeMode = mode;
 				const auto af = a.Advance(input);
 				Frame plain, external, gdi;

@@ -22,7 +22,9 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <mutex>
 #include <vector>
+#include <string>
 
 #include <cstdint>
 #include <d2d1_1.h>
@@ -33,6 +35,7 @@ module Inkeys.UI.Bar;
 import :Main;
 import :Layout;
 import :Theme;
+import Inkeys.UI.Bar.PanelLayoutModel;
 import Inkeys.UI.RenderPipeline;
 import Inkeys.Text.Font;
 import Inkeys.UI.UI3.Material;
@@ -69,7 +72,10 @@ public:
 	static const UiShapeClass& PromptSurface(const BarConstructionPrompt& p) { return p.surface_; }
 	static const BarButtonClass& PromptButton(const BarConstructionPrompt& p,int i) { return *p.buttons_[i]; }
 	static bool DockIndicatorVisible(const BarUISetClass& p) { return p.BottomDockPresentedSnapshot().indicatorVisible; }
-	static void Execute(BarGeometryAttributePanel& p, BarUISetClass& owner, int item, std::uint64_t revision) { p.Execute(owner, item, revision); }
+	static void Execute(BarGeometryAttributePanel& p, BarUISetClass& owner, int item, std::uint64_t revision)
+	{
+		if (p.Execute(owner, item, revision, p.PresentationSnapshot().category)) owner.UpdateRendering();
+	}
 	static double ScrollRequest(const BarGeometryAttributePanel& p) { return p.scrollRequest_; }
 	static BarButtonClass& MutableButton(BarGeometryAttributePanel& p, int item) { return *p.buttons_[item]; }
 	// 长按期限用真实 steady_clock；测试把起点前移代替真实等待。
@@ -359,6 +365,105 @@ namespace Inkeys::UI::Bar
 		owner.barState.geometryAttribute = true; tick(90); f = owner.geometryAttribute.PresentationSnapshot();
 		expect(f.category == ShapeToolbarCategory::Solid && BarGeometryAttributeTestAccess::Button(owner.geometryAttribute,21).state->state == WidgetState::Selected,
 			"opening with solid tool selects solid category and its actual tool");
+		{
+			owner.barButtonSet.RegisterBuiltInComponents();
+			owner.barButtonSet.InitializeBarLayout();
+			const auto defaults = owner.barButtonSet.ReadPanelLayout();
+			expect(defaults.has_value(), "committed geometry layout is available");
+			if (defaults)
+			{
+				auto ordered = *defaults;
+				ordered[PanelListId::GeometryPages] = {"Solid", "CoordinateFunction", "Regular"};
+				ordered[PanelListId::GeometrySolid] = {"cube", "cuboid", "cylinder", "cone", "prism", "pyramid"};
+				const auto* cube = &BarGeometryAttributeTestAccess::Button(owner.geometryAttribute, 18);
+				const auto previous = f;
+				const auto beforeHold = GetStateModeVersionedSnapshot();
+				expect(pointer(WM_LBUTTONDOWN, 17, true), "press cuboid before reordering its grid");
+				expect(BarGeometryAttributeTestAccess::HoldItem(owner.geometryAttribute) == 17, "cuboid arms the hold ticket");
+				BarGeometryAttributeTestAccess::ShiftHold(owner.geometryAttribute, std::chrono::milliseconds(300));
+				expect(owner.barButtonSet.ApplyPanelLayout(*defaults, ordered) == BarButtonSetClass::ApplyResult::Applied,
+					"apply reordered geometry lists while open");
+				// 保持同一指针坐标，模拟提交后、渲染消费新布局前长按到期。
+				BarGeometryAttributeTestAccess::ShiftHold(owner.geometryAttribute, std::chrono::milliseconds(750));
+				(void)owner.geometryAttribute.ConsumeHoldWake(owner, std::chrono::steady_clock::now());
+				(void)pointer(WM_LBUTTONUP, 17, false);
+				expect(SameBusinessSnapshot(beforeHold, GetStateModeVersionedSnapshot())
+					&& !IsShapeToolPinned(GetStateModeSnapshot()) && !pointerAccepted,
+					"reorder cancels the stationary hold and release without changing or pinning the tool");
+				expect(pointer(WM_LBUTTONDOWN, 17, true), "old-frame down after the reorder is consumed");
+				expect(pointer(WM_LBUTTONUP, 17, false) && !pointerAccepted
+					&& SameBusinessSnapshot(beforeHold, GetStateModeVersionedSnapshot()),
+					"a tap on the old frame between commit and presentation cannot select a shape");
+				expect(pointer(WM_LBUTTONDOWN, GeometrySegmentBegin, true), "old-frame tab down is consumed");
+				expect(pointer(WM_LBUTTONUP, GeometrySegmentBegin, false) && !pointerAccepted,
+					"a tap on the old frame between commit and presentation cannot change pages");
+				expect(pointer(WM_LBUTTONDOWN, 17, true)
+					&& BarGeometryAttributeTestAccess::HoldItem(owner.geometryAttribute) == 17, "old-frame down can start a hold");
+				BarGeometryAttributeTestAccess::ShiftHold(owner.geometryAttribute, std::chrono::milliseconds(1100));
+				(void)owner.geometryAttribute.ConsumeHoldWake(owner, std::chrono::steady_clock::now());
+				(void)pointer(WM_LBUTTONUP, 17, false);
+				expect(!pointerAccepted && SameBusinessSnapshot(beforeHold, GetStateModeVersionedSnapshot())
+					&& !IsShapeToolPinned(GetStateModeSnapshot()), "an old-frame hold due before presentation cannot select or pin");
+				tick(1, 0);
+				f = owner.geometryAttribute.PresentationSnapshot();
+				expect(f.items[17] == previous.items[17] && f.items[GeometrySegmentBegin] == previous.items[GeometrySegmentBegin],
+					"reordered grid and tabs start moving from their presented positions");
+				tick(90);
+				f = owner.geometryAttribute.PresentationSnapshot();
+				expect(f.items[GeometrySegmentBegin + 1].left < f.items[GeometrySegmentBegin + 2].left
+					&& f.items[GeometrySegmentBegin + 2].left < f.items[GeometrySegmentBegin].left,
+					"geometry tabs follow configured page order");
+				expect(f.items[18].left < f.items[17].left && f.items[18].top == f.items[17].top
+					&& &BarGeometryAttributeTestAccess::Button(owner.geometryAttribute, 18) == cube,
+					"geometry grid reorders the existing cube and cuboid buttons");
+				click(GeometrySegmentBegin);
+				expect(owner.geometryAttribute.PresentationSnapshot().category == ShapeToolbarCategory::Regular,
+					"last tab requests its Regular page by identity");
+				owner.geometryAttribute.Close(owner); tick(90);
+				owner.barState.geometryAttribute = true; tick(90);
+				expect(owner.geometryAttribute.PresentationSnapshot().category == ShapeToolbarCategory::Solid
+					&& GetShapeToolSpec(GetStateModeSnapshot()).preset == PresetKind::Prism,
+					"opening a reordered panel jumps to the current tool's Solid page");
+				expect(owner.barButtonSet.ApplyPanelLayout(ordered, *defaults) == BarButtonSetClass::ApplyResult::Applied,
+					"restore default geometry order");
+				tick(90);
+				auto gridOnly = *defaults;
+				gridOnly[PanelListId::GeometrySolid] = ordered[PanelListId::GeometrySolid];
+				expect(pointer(WM_LBUTTONDOWN, GeometryCloseButton, true), "press Close before a grid-only reorder");
+				expect(owner.barButtonSet.ApplyPanelLayout(*defaults, gridOnly) == BarButtonSetClass::ApplyResult::Applied,
+					"commit a grid-only reorder with Close held");
+				tick(1, 0);
+				expect(pointer(WM_LBUTTONUP, GeometryCloseButton, false) && pointerAccepted && !owner.barState.geometryAttribute,
+					"Close still acts after a grid-only reorder is presented");
+				tick(90); owner.barState.geometryAttribute = true; tick(90);
+				expect(pointer(WM_LBUTTONDOWN, GeometrySegmentBegin, true), "press Regular before a grid-only reorder");
+				expect(owner.barButtonSet.ApplyPanelLayout(gridOnly, *defaults) == BarButtonSetClass::ApplyResult::Applied,
+					"commit a grid-only reorder with the Regular tab held");
+				tick(1, 0);
+				expect(pointer(WM_LBUTTONUP, GeometrySegmentBegin, false) && pointerAccepted,
+					"a stationary tab still acts when the grid reorders");
+				tick(90);
+				expect(owner.geometryAttribute.PresentationSnapshot().category == ShapeToolbarCategory::Regular,
+					"the accepted tab still changes pages");
+
+				preset(PresetKind::Prism);
+				auto pagesOnly = *defaults;
+				pagesOnly[PanelListId::GeometryPages] = ordered[PanelListId::GeometryPages];
+				expect(pointer(WM_LBUTTONDOWN, 17, true), "press Cuboid before a page-only reorder");
+				expect(owner.barButtonSet.ApplyPanelLayout(*defaults, pagesOnly) == BarButtonSetClass::ApplyResult::Applied,
+					"commit a page-only reorder while a grid item is held");
+				expect(owner.barButtonSet.ApplyPanelLayout(pagesOnly, pagesOnly) == BarButtonSetClass::ApplyResult::Unchanged,
+					"reapplying the same layout is a no-op");
+				tick(1, 0);
+				expect(pointer(WM_LBUTTONUP, 17, false) && pointerAccepted
+					&& GetShapeToolSpec(GetStateModeSnapshot()).preset == PresetKind::Cuboid,
+					"page order and no-op commits preserve a press on the unchanged grid");
+				expect(owner.barButtonSet.ApplyPanelLayout(pagesOnly, *defaults) == BarButtonSetClass::ApplyResult::Applied,
+					"restore default page order after the scoped cancellation checks");
+				preset(PresetKind::Prism);
+				f = owner.geometryAttribute.PresentationSnapshot();
+			}
+		}
 		const auto beforeCategory = GetStateModeVersionedSnapshot();
 		const auto oldCategory = f;
 		BarGeometryAttributeTestAccess::Execute(owner.geometryAttribute,owner,GeometrySegmentBegin,StateModeTransitionRevision()); tick(1,0);

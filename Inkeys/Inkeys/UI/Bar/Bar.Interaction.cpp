@@ -3779,6 +3779,55 @@ public:
 		return press.Done();
 	}
 
+	// 离屏夹具复用真实 Down/Up 协程与命中快照，不启动窗口或交互线程。
+	static bool ReplayDrawAttributeClick(BarUISetClass& owner, short x, short y, BarInteractionMemberAccess access)
+	{
+		if (mainInteractionAwaitContext || !pendingMainInput.empty() || InteractionWorkerRunning()) return false;
+		Inkeys::UI::Bar::MainInteractionHandlerScope mainInput;
+		std::atomic<unsigned long long> pulse{0};
+		BarInteractionSession session(owner, pulse, access);
+		MainInteractionAwaitContext context;
+		struct Restore
+		{
+			std::uint64_t revision = barPointerModeRevision;
+			~Restore()
+			{
+				mainInteractionAwaitContext = nullptr;
+				pendingMainInput.clear();
+				barPointerModeRevision = revision;
+				DrainInteractionBusiness(); // 保存结束后夹具才可恢复原路径。
+			}
+		} restore;
+		mainInteractionAwaitContext = &context;
+		const auto state = GetStateModeVersionedSnapshot();
+		barPointerModeRevision = state.revision;
+		session.stateMode = state.state;
+		session.msg.category = EM_MOUSE;
+		session.msg.message = WM_LBUTTONDOWN;
+		session.msg.lbutton = true;
+		session.msg.x = x; session.msg.y = y;
+		for (const auto stage : {&BarInteractionSession::HandleColorPickerPointerStage,
+			&BarInteractionSession::HandleDrawAttributePointerStage})
+		{
+			auto press = (session.*stage)();
+			press.Start();
+			if (press.Done())
+			{
+				if (press.operator co_await().await_resume() == BarInteractionStageResult::PassThrough) continue;
+				return false;
+			}
+			if (!context.continuation) return false;
+			SharedInputEnvelope up;
+			up.main = session.msg;
+			up.main.message = WM_LBUTTONUP;
+			up.main.lbutton = false;
+			pendingMainInput.push_back(std::move(up));
+			(void)PumpSharedInteraction(context, InteractionClock::now());
+			return press.Done() && press.operator co_await().await_resume() == BarInteractionStageResult::Consumed;
+		}
+		return false;
+	}
+
 	static int RunThicknessFineDialProductionTest() noexcept
 	{
 		const char* stage = "fine-dial-startup-isolation";
@@ -8610,6 +8659,18 @@ namespace Inkeys::UI::Bar
 	{
 		return BarInteractionSession::RunThicknessFineDialProductionTest();
 	}
+}
+
+bool BarUISetClass::ReplayDrawAttributeClickForTest(short x, short y)
+{
+	return BarInteractionSession::ReplayDrawAttributeClick(*this, x, y, {
+		&BarUISetClass::Seek,
+		&BarUISetClass::CloseThicknessOverflowTooltip,
+		&BarUISetClass::CloseDrawAttributeTooltips,
+		&BarUISetClass::ClosePenTypeMenu,
+		&BarUISetClass::CloseThicknessSlider,
+		&BarUISetClass::CloseColorPicker,
+	});
 }
 
 // 鼠标交互

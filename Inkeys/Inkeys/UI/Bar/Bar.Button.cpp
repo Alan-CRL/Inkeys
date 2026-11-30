@@ -42,6 +42,7 @@ import Inkeys.Other.Inputs;
 import Inkeys.Conv.Text;
 import Inkeys.Other.Config;
 import Inkeys.UI.Bar.LayoutModel;
+import Inkeys.UI.Bar.PanelLayoutModel;
 import Inkeys.Business.ComponentActions;
 import Inkeys.UI.Freeze;
 import Inkeys.UI.Setting;
@@ -512,9 +513,8 @@ void BarButtonSetClass::PresetInitialization()
 	}
 	// 主栏 Redo：默认隐藏。浮窗收起且 Redo 仍可用时变成 Undo 上方的 2×1。
 	{
-		mainRedoButton = std::make_shared<BarButtonClass>();
-		BarButtonClass* obj = mainRedoButton.get();
-		obj->size = ButtonSizeEnum::twoOne;
+		auto* obj = new BarButtonClass;
+		obj->size = ButtonSizeEnum::twoTwo;
 		obj->preset = BarButtonPresetEnum::Redo;
 		obj->hide = true;
 		obj->userVisible = true;
@@ -761,6 +761,7 @@ void BarButtonSetClass::PresetInitialization()
 	RegisterButton(Inkeys::BarButtonId::Eraser, preset[(int)BarButtonPresetEnum::Eraser], false, BarButtonLayoutZoneEnum::FixedA1);
 	RegisterButton(Inkeys::BarButtonId::Geometry, preset[(int)BarButtonPresetEnum::Geometry], false, BarButtonLayoutZoneEnum::FixedA1);
 	RegisterButton(Inkeys::BarButtonId::Recall, preset[(int)BarButtonPresetEnum::Recall], false, BarButtonLayoutZoneEnum::FixedA1);
+	RegisterButton(Inkeys::BarButtonId::Redo, preset[(int)BarButtonPresetEnum::Redo], false, BarButtonLayoutZoneEnum::FixedA1);
 	RegisterButton(Inkeys::BarButtonId::Clean, preset[(int)BarButtonPresetEnum::Clean], false, BarButtonLayoutZoneEnum::FixedA1);
 	// Divider 不进 A1 配置 required 集；仅作运行时交界注入模板（可多实例拷贝）。
 	RegisterButton(Inkeys::BarButtonId::Divider, preset[(int)BarButtonPresetEnum::Divider], true, BarButtonLayoutZoneEnum::FixedA1);
@@ -1010,7 +1011,7 @@ void BarButtonSetClass::ApplyMainPresentationLocked(const StateModeClass& stateM
 		for (const auto& [id, group] : segment)
 			for (const auto& instance : group) apply(instance.button.get());
 	for (const auto& divider : boundaryDividers) apply(divider.get());
-	apply(moreButton.get()); apply(mainRedoButton.get()); apply(mainPierceButton.get());
+	apply(moreButton.get()); apply(mainPierceButton.get());
 	apply(mainCanvasDebugButton.get());
 	barUISet.barState.recallAttribute = recall.popupOpen;
 	// 内容仍从当前动画值过渡；同目标不会重启文字或图标动画。
@@ -1033,7 +1034,7 @@ void BarButtonSetClass::RefreshLocalizedText()
 	if (auto* button = preset[(int)BarButtonPresetEnum::EndShow]) button->name.SetStringImmediate(IW(I18nKey.UI.Bar.MainButtons.EndPresentationLabel));
 	if (auto* button = preset[(int)BarButtonPresetEnum::Setting]) button->name.SetStringImmediate(IW(I18nKey.UI.Bar.MainButtons.SettingsLabel));
 	if (moreButton) moreButton->name.SetStringImmediate(IW(I18nKey.UI.Bar.MainButtons.MoreLabel));
-	if (mainRedoButton) mainRedoButton->name.SetStringImmediate(IW(I18nKey.UI.Bar.MainButtons.RedoLabel));
+	if (auto* button = preset[(int)BarButtonPresetEnum::Redo]) button->name.SetStringImmediate(IW(I18nKey.UI.Bar.MainButtons.RedoLabel));
 	if (mainCanvasDebugButton) mainCanvasDebugButton->name.SetStringImmediate(IW(I18nKey.UI.Bar.MainButtons.CanvasDebugLabel));
 	drawButtonStyleKey = -1; eraserButtonStyleKey = -1; geometryButtonStyleKey = -1;
 	unique_lock registrationsLock(registrationMutex);
@@ -1245,9 +1246,23 @@ Inkeys::UI::Bar::BarLayoutCatalog BarButtonSetClass::GetLayoutCatalog() const
 		auto zone = entry.zone == BarButtonLayoutZoneEnum::FixedA1 ? Segment::A1 :
 			entry.zone == BarButtonLayoutZoneEnum::FixedA2 ? Segment::A2 : Segment::B1;
 		catalog.emplace(id, BarLayoutDescriptor{ zone, ToConfigSize(entry.defaultSize),
-			entry.kind == BarButtonRegistrationKindEnum::EntityButton, entry.allowMultiple });
+			entry.kind == BarButtonRegistrationKindEnum::EntityButton, entry.allowMultiple, id == Inkeys::BarButtonId::Redo });
 	}
 	return catalog;
+}
+
+namespace
+{
+	Inkeys::UI::Bar::PanelLayoutValues NormalizePanelLayout(Inkeys::UI::Bar::PanelLayoutValues values)
+	{
+		using namespace Inkeys::UI::Bar;
+		for (size_t i = 0; i < values.lists.size(); ++i)
+		{
+			const auto id = static_cast<PanelListId>(i);
+			values[id] = Normalize(id, std::move(values[id])).list;
+		}
+		return values;
+	}
 }
 
 void BarButtonSetClass::InitializeBarLayout()
@@ -1257,58 +1272,116 @@ void BarButtonSetClass::InitializeBarLayout()
 	if (ReadBarLayout()) return;
 	const auto enabled = Inkeys::config.GetLegacyBarComponents();
 	const auto values = Inkeys::config.GetBarLayout();
-	auto model = ImportLegacy(FromConfig(values, GetLayoutCatalog()), enabled);
-	auto normalized = ToConfig(model);
-	const bool needsSave = !enabled.empty() || values != normalized;
-	if (needsSave) Inkeys::config.ReplaceBarLayout(std::move(normalized), true);
+	const auto panels = Inkeys::config.GetPanelLayout();
+	const auto catalog = GetLayoutCatalog();
+	const bool deriveCompact = values.compactA1.empty() && values.compactA2.empty()
+		&& !Inkeys::config.ReadAllHasValue("UI.Bar.CompactFixedButtonsA1")
+		&& !Inkeys::config.ReadAllHasValue("UI.Bar.CompactFixedButtonsA2");
+	auto normalized = NormalizeBarLayoutForStartup(values, catalog, enabled, deriveCompact);
+	auto normalizedPanels = NormalizePanelLayout(panels);
+	std::array sizeLayouts{ FromConfig(normalized, catalog, BarSizeMode::Large),
+		FromConfig(normalized, catalog, BarSizeMode::Compact) };
+	const bool needsSave = !enabled.empty() || values != normalized || panels != normalizedPanels;
+	PanelLayoutRevisions panelRevisions{};
+	for (size_t i = 0; i < normalizedPanels.lists.size(); ++i)
+		if (normalizedPanels.lists[i] != DefaultList(static_cast<PanelListId>(i))) ++panelRevisions[i];
+	Inkeys::config.ReplaceBarLayout(normalized, true, normalizedPanels);
 	{
 		lock_guard lock(layoutCommitMutex);
-		committedLayout = std::move(model);
+		committedLayout = std::move(normalized);
+		committedSizeLayouts = std::move(sizeLayouts);
+		committedPanelLayout = std::move(normalizedPanels);
+		panelLayoutRevisions = panelRevisions;
 	}
-	// 启动初始化不在渲染回调中，沿用旧 Load 的启动期同步保存；失败时内存结果完整，
-	// 磁盘仍保留旧开关，下次启动会按同一规则重新导入，之后任意配置写入也会带上新布局。
+	// 启动初始化在渲染回调之外；主栏与面板共用一次同步保存。
+	// 保存失败不丢弃内存结果，下次完整保存仍会包含此次规范化。
 	if (needsSave) (void)Inkeys::config.Write();
 }
 
 std::optional<Inkeys::UI::Bar::BarLayoutModel> BarButtonSetClass::ReadBarLayout() const
 {
+	return ReadBarLayout(Inkeys::UI::Bar::AppliedSizeMode());
+}
+
+std::optional<Inkeys::UI::Bar::BarLayoutModel> BarButtonSetClass::ReadBarLayout(BarSizeMode size) const
+{
 	lock_guard lock(layoutCommitMutex);
-	return committedLayout;
+	if (!committedLayout) return std::nullopt;
+	return committedSizeLayouts[static_cast<size_t>(size)];
 }
 
 BarButtonSetClass::ApplyResult BarButtonSetClass::ApplyBarLayout(
 	const Inkeys::UI::Bar::BarLayoutModel& expected, const Inkeys::UI::Bar::BarLayoutModel& next, bool resetLegacy)
 {
 	using namespace Inkeys::UI::Bar;
-	// 提交者串行校验与替换；渲染只取已发布的内存快照。这里不写盘：设置页运行在共享渲染线程上，
-	// 调用方在 Applied 后经设置业务队列写出最新完整配置。
+	// ApplyBarLayout / ApplyPanelLayout 的调用与 ConsumeLayoutReload(nextSize) 换档必须在同一串行渲染调度器执行。
+	// 写回使用校验时捕获的尺寸；调用方负责排队保存。
 	lock_guard applyLock(layoutApplyMutex);
-	if (ReadBarLayout() != expected) return ApplyResult::Stale;
-	auto model = FromConfig(ToConfig(next), GetLayoutCatalog());
-	auto normalized = ToConfig(model);
-	const bool changed = Inkeys::config.GetBarLayout() != normalized;
-	const bool cleared = (changed || resetLegacy) && Inkeys::config.ReplaceBarLayout(std::move(normalized), resetLegacy);
-	if (!changed && !cleared) return ApplyResult::Unchanged;
-	// 只清旧开关时布局不变，不必重载主栏（重载会让命中暂停一帧）。
-	if (changed)
+	const auto size = AppliedSizeMode();
+	Inkeys::BarLayoutConfigValues base;
 	{
-		{
-			lock_guard lock(layoutCommitMutex);
-			committedLayout = std::move(model);
-			reloadPending.store(true);
-		}
-		barUISet.UpdateRendering(false);
+		lock_guard lock(layoutCommitMutex);
+		if (!committedLayout || committedSizeLayouts[static_cast<size_t>(size)] != expected)
+			return ApplyResult::Stale;
+		base = *committedLayout;
 	}
+	const auto catalog = GetLayoutCatalog();
+	const auto model = FromConfig(ToConfig(next, size, base), catalog, size);
+	auto normalized = ToConfig(model, size, base);
+	const bool changed = base != normalized;
+	if (!changed)
+	{
+		const bool cleared = resetLegacy && Inkeys::config.ReplaceBarLayout(std::move(normalized), true);
+		return cleared ? ApplyResult::Applied : ApplyResult::Unchanged;
+	}
+	std::array sizeLayouts{ FromConfig(normalized, catalog, BarSizeMode::Large),
+		FromConfig(normalized, catalog, BarSizeMode::Compact) };
+	Inkeys::config.ReplaceBarLayout(normalized, resetLegacy);
+	{
+		lock_guard lock(layoutCommitMutex);
+		committedLayout = std::move(normalized);
+		committedSizeLayouts = std::move(sizeLayouts);
+		reloadPending.store(true);
+	}
+	barUISet.UpdateRendering(false);
 	return ApplyResult::Applied;
 }
 
-bool BarButtonSetClass::ConsumeLayoutReload()
+std::optional<Inkeys::UI::Bar::PanelLayoutValues> BarButtonSetClass::ReadPanelLayout() const
 {
-	if (!reloadPending.exchange(false)) return false;
+	lock_guard lock(layoutCommitMutex);
+	return committedPanelLayout;
+}
+
+BarButtonSetClass::ApplyResult BarButtonSetClass::ApplyPanelLayout(
+	const Inkeys::UI::Bar::PanelLayoutValues& expected, const Inkeys::UI::Bar::PanelLayoutValues& next)
+{
+	lock_guard applyLock(layoutApplyMutex);
+	if (ReadPanelLayout() != expected) return ApplyResult::Stale;
+	auto normalized = NormalizePanelLayout(next);
+	if (normalized == expected) return ApplyResult::Unchanged;
+	Inkeys::config.ReplacePanelLayout(normalized);
+	{
+		lock_guard lock(layoutCommitMutex);
+		// 仅实际变更的列表递增，命中帧可以独立校验网格与页签。
+		for (size_t i = 0; i < normalized.lists.size(); ++i)
+			if (normalized.lists[i] != expected.lists[i]) ++panelLayoutRevisions[i];
+		committedPanelLayout = std::move(normalized);
+	}
+	// 请求一帧供属性面板读取新快照；保存由提交者排队。
+	barUISet.UpdateRendering(false);
+	return ApplyResult::Applied;
+}
+
+bool BarButtonSetClass::ConsumeLayoutReload(std::optional<BarSizeMode> nextSize)
+{
+	if (!reloadPending.exchange(false) && !nextSize) return false;
 	// 先暂停命中、递增代次，再替换列表：交互线程此后冻结的命中一律作废，
 	// 之前已按下的手势在抬起时因代次不符而不执行动作（实例被复用时同样有效）。
 	layoutHitSuspended.store(true, std::memory_order_release);
 	layoutGeneration.fetch_add(1, std::memory_order_acq_rel);
+	if (nextSize)
+		barUISet.barStyle.appliedSizeMode.store(static_cast<int>(*nextSize), std::memory_order_release);
 	Load();
 	return true;
 }
@@ -1337,8 +1410,9 @@ void BarButtonSetClass::AppendBoundaryDivider(
 void BarButtonSetClass::Load()
 {
 	using namespace Inkeys::UI::Bar;
-	auto committed = ReadBarLayout();
-	const auto model = committed ? std::move(*committed) : FromConfig(Inkeys::config.GetBarLayout(), GetLayoutCatalog());
+	const auto size = AppliedSizeMode();
+	auto committed = ReadBarLayout(size);
+	const auto model = committed ? std::move(*committed) : FromConfig(Inkeys::config.GetBarLayout(), GetLayoutCatalog(), size);
 	unique_lock lock(presentationMutex);
 	auto append = [&](Segment zone, vector<shared_ptr<BarButtonClass>>& output)
 	{
@@ -1389,16 +1463,17 @@ void BarButtonSetClass::Load()
 
 	vector<shared_ptr<BarButtonClass>> activeButtons;
 	append(Segment::A1, activeButtons);
-	if (mainRedoButton)
+	BarButtonRegistrationClass redo;
+	if (size == BarSizeMode::Large && TryGetRegistration(Inkeys::BarButtonId::Redo, redo))
 	{
-		// 插在撤回前面，两个 2×1 才会叠进原来的 2×2 格子，且 Redo 在上。
+		// 大尺寸仍在撤回前插入伴随项，两个 2×1 叠进原来的 2×2 格子。
 		const auto recall = std::find_if(activeButtons.begin(), activeButtons.end(),
 			[](const shared_ptr<BarButtonClass>& button)
 			{
 				return button && button->preset == BarButtonPresetEnum::Recall;
 			});
 		// 用户移除固定区撤回时，不额外插入依附于它的重做。
-		if (recall != activeButtons.end()) activeButtons.insert(recall, mainRedoButton);
+		if (recall != activeButtons.end()) activeButtons.insert(recall, redo.button);
 	}
 	BarMoreButtonSnapshotClass more;
 	append(Segment::More, more.explicitMore);
@@ -1883,18 +1958,6 @@ namespace Inkeys::UI::Bar
 			}
 		};
 		Append(buttons);
-		if (compact && kind == BarButtonListLayoutKind::Main)
-		{
-			for (std::size_t index = 0; index + 1 < identities.size(); ++index)
-				if (identities[index] && identities[index + 1]
-					&& identities[index]->preset == BarButtonPresetEnum::Redo
-					&& identities[index + 1]->preset == BarButtonPresetEnum::Recall)
-				{
-					std::swap(items[index], items[index + 1]);
-					std::swap(identities[index], identities[index + 1]);
-					++index;
-				}
-		}
 		const auto firstEnd = items.size();
 		if (kind == BarButtonListLayoutKind::GeometryGrid)
 		{

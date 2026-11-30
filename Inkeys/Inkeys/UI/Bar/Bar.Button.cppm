@@ -5,6 +5,8 @@
 
 #include <array>
 #include <atomic>
+#include <cstddef>
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <unordered_map>
@@ -16,6 +18,8 @@ export import Inkeys.UI.UI3;
 import :State;
 import Inkeys.Other.Config;
 import Inkeys.UI.Bar.LayoutModel;
+import Inkeys.UI.Bar.Metrics;
+import Inkeys.UI.Bar.PanelLayoutModel;
 
 using namespace Inkeys::UI::UI3;
 
@@ -141,8 +145,14 @@ struct BarMainButtonLayoutEntry
 	bool operator==(const BarMainButtonLayoutEntry&) const = default;
 };
 
+namespace Inkeys::UI::Bar
+{
+	using PanelLayoutRevisions = std::array<std::uint64_t, static_cast<std::size_t>(PanelListId::Count)>;
+}
+
 class BarButtonSetClass
 {
+	friend class BarGeometryAttributePanel;
 public:
 	// 只保护基准、列表和有效投影/目标扫描；不跨窗口等待、面板Close或呈现。
 	mutable recursive_mutex presentationMutex;
@@ -187,8 +197,11 @@ bool RegisterButton(
 		std::optional<Inkeys::UI::Bar::BarLayoutModel> ReadBarLayout() const;
 		ApplyResult ApplyBarLayout(const Inkeys::UI::Bar::BarLayoutModel& expected,
 			const Inkeys::UI::Bar::BarLayoutModel& next, bool resetLegacy = false);
+		std::optional<Inkeys::UI::Bar::PanelLayoutValues> ReadPanelLayout() const;
+		ApplyResult ApplyPanelLayout(const Inkeys::UI::Bar::PanelLayoutValues& expected,
+			const Inkeys::UI::Bar::PanelLayoutValues& next);
 		void InitializeBarLayout();
-		bool ConsumeLayoutReload();
+		bool ConsumeLayoutReload(std::optional<BarSizeMode> nextSize = std::nullopt);
 		void ReleaseRetiredLayoutInstances();
 		bool IsActiveLayoutButton(const shared_ptr<BarButtonClass>& button, bool inMore) const;
 		// 每次实际重载布局递增；按下时记录命中冻结时刻的值，抬起时不一致则不执行动作。
@@ -219,8 +232,6 @@ bool RegisterButton(
 		vector<std::string> registrationOrder;
 		shared_ptr<BarButtonClass> boundaryDividers[2];
 		shared_ptr<BarButtonClass> moreButton;
-		// 运行时插在 Recall 前，不进入 FixedButtonsA1。
-		shared_ptr<BarButtonClass> mainRedoButton;
 		// 运行时依附定格，不注册旧 Pierce 持久化 ID。
 		shared_ptr<BarButtonClass> mainPierceButton;
 		// 画布调试可视化入口：运行时插在 A1 工具之后，仅画布调试开启时可见，不进入 FixedButtonsA1。
@@ -228,7 +239,12 @@ bool RegisterButton(
 		mutable mutex moreSnapshotMutex;
 		BarMoreButtonSnapshotClass moreSnapshot;
 		mutable mutex layoutCommitMutex;
-		std::optional<Inkeys::UI::Bar::BarLayoutModel> committedLayout;
+		// 同时发布完整配置与按尺寸解析的模型，渲染和设置预览只复制当前模型。
+		std::optional<Inkeys::BarLayoutConfigValues> committedLayout;
+		std::array<Inkeys::UI::Bar::BarLayoutModel, 2> committedSizeLayouts;
+		std::optional<Inkeys::UI::Bar::PanelLayoutValues> committedPanelLayout;
+	Inkeys::UI::Bar::PanelLayoutRevisions panelLayoutRevisions{};
+		std::optional<Inkeys::UI::Bar::BarLayoutModel> ReadBarLayout(BarSizeMode size) const;
 		// 串行化启动导入与编辑提交（校验 expected → 替换 → 发布）；不覆盖磁盘写入。
 		mutex layoutApplyMutex;
 		std::atomic<bool> reloadPending{ false };

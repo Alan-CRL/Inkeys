@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <memory>
 #include <vector>
+#include <string>
 #include <mutex>
 #include <optional>
 #ifndef NOMINMAX
@@ -38,6 +39,7 @@ export module Inkeys.UI.Bar:Main;
 export import Inkeys.UI.UI3;
 import :State;
 import Inkeys.UI.Bar.EraserAttributeMotion;
+import Inkeys.UI.Bar.PanelLayoutModel;
 import Inkeys.UI.Bar.RecallAttributeMotion;
 export import Inkeys.UI.Bar.RecallChrome;
 export import :Button;
@@ -182,6 +184,7 @@ struct BarPanelVisualContext
 
 class BarEraserAttributePanel
 {
+	friend class BarEraserAttributeTestAccess;
 	friend class BarUISetClass; // 仅 render owner 在候选命中事务中读取当前 frame_。
 public:
 	bool Advance(BarUISetClass& owner, double dt, double speed, double zoom, UINT dpi,
@@ -216,7 +219,9 @@ private:
 	Panel panel_{"EraserAttribute"}, menuPanel_{"EraserSensitivity"};
 	void ConfigureSurface(UiShapeClass& surface, Inkeys::UI::Bar::EraserAttributeRect rect, double scale = 1.0);
 	mutable std::mutex presentationMutex_;
-	Inkeys::UI::Bar::EraserAttributeLayout layout_;
+	bool reorderBlocksItems_ = false; // 与成功呈现的命中范围共享 presentationMutex_。
+	Inkeys::UI::Bar::EraserAttributeLayout layout_, reorderStart_;
+	UiValueClass reorderProgress_{1.0};
 	Inkeys::UI::Bar::EraserAttributePresentation frame_, presented_;
 	Inkeys::UI::Bar::EraserAttributeLayoutInput stableLayoutInput_, dragLayoutInput_;
 	double zoom_ = 1;
@@ -229,6 +234,7 @@ private:
 	int appliedHover_ = -1; // 仅渲染线程消费输入反馈并操作按钮动画。
 	IdtAtomic<int> hovered_ = -1, pressed_ = -1;
 	bool returnToSelectionOnClear_ = false;
+	Inkeys::Drawing::Draw3::Bridge::CommandResult (*clearCommandForTest_)(Inkeys::Drawing::Draw3::Bridge::CommandType) = nullptr;
 	Inkeys::UI::Bar::EraserSurfaceMotion panelMotion_, menuMotion_;
 	std::array<BarButtonClass,11> buttons_;
 	std::array<UiShapeClass,2> dividers_;
@@ -368,6 +374,7 @@ namespace Inkeys::UI::Bar
 		double scrollOffset = 0, scrollMaximum = 0, categoryViewportHeight = 0, categoryContentHeight = 0;
 		draw3::shapes::ToolSpec tool{};
 		ShapeToolbarCategory category = ShapeToolbarCategory::Regular;
+		PanelLayoutRevisions orderRevisions{};
 		std::array<wstring,GeometryControlCount> accessibleNames{};
 	};
 }
@@ -462,7 +469,8 @@ private:
 	friend class BarUISetClass;
 	friend class BarGeometryAttributeTestAccess;
 	void Initialize();
-	void Execute(BarUISetClass& owner, int item, std::uint64_t revision, bool* accepted = nullptr);
+	bool Execute(BarUISetClass& owner, int item, std::uint64_t revision, Inkeys::UI::Bar::ShapeToolbarCategory category, bool* accepted = nullptr);
+	bool PressOrderIsCurrent(const BarButtonSetClass& buttons, int item) const;
 	void UpdateCarousel(bool enabled, std::chrono::steady_clock::time_point now);
 	void UpdatePanelFrame(bool open);
 	Panel panel_{"GeometryAttribute"};
@@ -473,6 +481,9 @@ private:
 	Inkeys::UI::Bar::BarAttributePanelMotion motion_;
 	std::array<std::shared_ptr<BarButtonClass>,Inkeys::UI::Bar::GeometryControlCount> buttons_;
 	BarButtonListClass categoryList_, attributeList_;
+	std::optional<Inkeys::UI::Bar::PanelLayoutValues> categoryOrderSnapshot_;
+	std::array<int,Inkeys::UI::Bar::GeometrySegmentCount> categoryPageOrder_{0, 1, 2};
+	std::array<UiValueClass,Inkeys::UI::Bar::GeometrySegmentCount> categoryTabSlots_;
 	Inkeys::UI::Bar::BarButtonListLayout categoryLayout_, attributeLayout_;
 	// 类别网格所按的界面尺寸；档位变化时重新排布（小尺寸为 1×1、最多 12 列）。
 	BarSizeMode categoryLayoutSizeMode_ = BarSizeMode::Large;
@@ -520,6 +531,8 @@ private:
 	double parameterOpacity_ = 0;
 	IdtAtomic<int> hovered_ = -1, pressed_ = -1;
 	std::uint64_t pressRevision_ = 0;
+	// 按下锁存命中帧对应列表的代次；由 presentationMutex_ 保护。
+	std::uint64_t pressOrderRevision_ = 0;
 	IdtAtomic<bool> pressCancelled_ = false;
 	std::chrono::steady_clock::time_point carouselDeadline_{};
 	bool carouselEnabled_ = false, carouselArmed_ = false, carouselWakeRequested_ = false;
@@ -874,6 +887,7 @@ public:
 		if (!spec.UpdateFontRenderingPolicy(allowFractional)) return false;
 		penPreviewRendering.ResetTypographyCaches(); return true;
 	}
+	bool ReplayDrawAttributeClickForTest(short x, short y);
 	bool HitTestPresentedButton(const BarButtonClass& button,
 		double layoutXDip, double layoutYDip) const;
 	bool HitTestPresentedShape(const UiShapeClass& shape,

@@ -8,11 +8,13 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <cmath>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <functional>
 #include <iostream>
+#include <initializer_list>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -25,6 +27,9 @@
 
 module Inkeys.UI.Bar;
 import :Main;
+import :Layout;
+import :State;
+import Inkeys.UI.Bar.PanelLayoutModel;
 import :Theme;
 import Inkeys.UI.RenderPipeline;
 import Inkeys.Text.Font;
@@ -686,6 +691,110 @@ namespace Inkeys::UI::Bar
 					nat = nat && natural(base + ".leave", [&] { (void)owner.geometryAttribute.ResetPointerFeedback(); }, 120);
 				}
 				nat = nat && natural("n.anim.geometry.close", [&] { owner.barState.geometryAttribute = false; }, 240);
+				auto reorderedDraw = [&]() -> bool
+				{
+					using Shape = BarUISetShapeEnum;
+					auto check = [&](bool ok, const char* what)
+					{
+						if (!ok) report << "DRAW-LAYOUT-FAIL " << what << '\n';
+						return ok;
+					};
+					auto advance = [&](int count)
+					{
+						for (int i = 0; i < count; ++i) if (!renderFrame()) return false;
+						return true;
+					};
+					owner.barButtonSet.InitializeBarLayout();
+					const auto defaults = owner.barButtonSet.ReadPanelLayout();
+					if (!check(defaults.has_value(), "committed snapshot")) return false;
+					auto ordered = *defaults;
+					std::reverse(ordered[PanelListId::DrawColors].begin(), ordered[PanelListId::DrawColors].end());
+					ordered[PanelListId::DrawPenTypes] = {"Highlighter", "SoftPen", "HardPen", "Brush", "Laser"};
+					ordered[PanelListId::DrawThicknessBrush] = {"Adjust", "Coarse", "Fine", "Medium"};
+					ordered[PanelListId::DrawThicknessHighlighter] = {"Medium", "Adjust", "Coarse", "Fine"};
+					ordered[PanelListId::DrawThicknessLaser] = {"Coarse", "Fine", "Medium"};
+
+					(void)ChangeStateModeToPenTool(PenToolSelectionEnum::HardPen);
+					owner.barState.drawAttribute = true;
+					owner.barButtonSet.StateUpdate();
+					if (!advance(60)) return false;
+					const auto first = owner.shapeMap[Shape::DrawAttributeBar_ColorSelect1];
+					if (!check(owner.barButtonSet.ApplyPanelLayout(*defaults, ordered) == BarButtonSetClass::ApplyResult::Applied,
+						"apply while open")) return false;
+					bool result = advance(1) && check(first->x.val < 180.0 && first->x.tar == 180.0,
+						"existing swatch animates toward the new slot") && advance(60);
+					UiAnimationEnabled = false;
+					const bool below = owner.barState.widgetPosition.primaryBar;
+					auto slot = [&](Shape key, double x, double y, double width = 30.0, bool hit = true)
+					{
+						const auto& shape = owner.shapeMap[key];
+						return shape && std::abs(shape->x.val - x) < .001 && std::abs(shape->y.val - y) < .001
+							&& std::abs(shape->w.val - width) < .001 && std::abs(shape->h.val - 30.0) < .001
+							&& (!hit || owner.HitTestPresentedShape(*shape,
+								shape->inhX + width / 2.0, shape->inhY + 15.0));
+					};
+					auto click = [&](Shape key)
+					{
+						const auto& shape = owner.shapeMap[key];
+						const double zoom = owner.BottomDockPresentedSnapshot().zoom;
+						return owner.ReplayDrawAttributeClickForTest(
+							static_cast<short>(std::lround((shape->inhX + shape->w.val / 2.0) * zoom)),
+							static_cast<short>(std::lround((shape->inhY + shape->h.val / 2.0) * zoom)));
+					};
+					for (int k = 0; k < 12; ++k)
+					{
+						const auto key = static_cast<Shape>(static_cast<int>(Shape::DrawAttributeBar_ColorSelect1) + 11 - k);
+						result &= check(slot(key, 5.0 + 35.0 * (k / 2), (below ? 5.0 : 115.0) + 35.0 * (k % 2)),
+							"color slot and presented ID");
+					}
+					const Shape penTypes[] = {Shape::DrawAttributeBar_Highlight1, Shape::DrawAttributeBar_SoftPen,
+						Shape::DrawAttributeBar_Brush1, Shape::DrawAttributeBar_Brush2, Shape::DrawAttributeBar_Laser};
+					for (int k = 0; k < 5; ++k)
+						result &= check(slot(penTypes[k], 250.0, 5.0 + 35.0 * k, 115.0, k != 3), "pen type slot");
+					const auto& extension = owner.shapeMap[Shape::DrawAttributeBar_PenTypeExtensionHit];
+					result &= check(std::abs(extension->inhY - owner.shapeMap[penTypes[2]]->inhY) < .001,
+						"extension follows the selected hard pen");
+					const double thicknessY = below ? 81.0 : 74.0;
+					auto thickness = [&](double start, std::initializer_list<Shape> keys)
+					{
+						bool ok = true;
+						for (const auto key : keys) { ok &= slot(key, start, thicknessY); start += 35.0; }
+						return ok;
+					};
+					const auto adjust = Shape::DrawAttributeBar_ThicknessAdjust;
+					const auto fine = Shape::DrawAttributeBar_ThicknessFine;
+					const auto medium = Shape::DrawAttributeBar_ThicknessMedium;
+					const auto coarse = Shape::DrawAttributeBar_ThicknessCoarse;
+					auto triangle = owner.svgMap[BarUISetSvgEnum::DrawAttributeBar_ThicknessAdjust];
+					const auto& adjustShape = owner.shapeMap[adjust];
+					result &= check(thickness(110, {adjust, coarse, fine, medium}), "brush thickness slots");
+					result &= check(triangle->pct.val > .99
+						&& std::abs(triangle->inhX + triangle->w.val / 2.0 - adjustShape->inhX - 15.0) < .001
+						&& std::abs(triangle->inhY + triangle->h.val / 2.0 - adjustShape->inhY - 15.0) < .001,
+						"triangle is centered in the reordered Adjust button");
+					result &= check(click(Shape::DrawAttributeBar_ColorSelect1)
+						&& (GetPenColor() & 0x00FFFFFF) == (static_cast<COLORREF>(first->fill->tar) & 0x00FFFFFF),
+						"reordered swatch click applies its own color");
+					result &= check(click(Shape::DrawAttributeBar_ColorSelect12)
+						&& owner.barState.drawAttributeBar.colorPickerOpen, "reordered custom swatch opens the picker");
+					owner.barState.drawAttributeBar.colorPickerOpen = false;
+					result &= check(advance(4) && click(adjust)
+						&& owner.barState.drawAttributeBar.thicknessSliderPinned
+						&& owner.barState.drawAttributeBar.thicknessViewMode == ThicknessViewMode::Slider,
+						"reordered Adjust click pins and opens the slider");
+					result &= check(click(penTypes[0]) && GetStateModeSnapshot().Pen.ModeSelect == PenModeSelectEnum::IdtPenHighlighter1
+						&& advance(8) && thickness(110, {medium, adjust, coarse, fine}), "reordered highlighter click selects its thickness list");
+					result &= check(click(penTypes[4]) && GetStateModeSnapshot().laserActive && advance(8)
+						&& thickness(145, {coarse, fine, medium}) && triangle->pct.val <= .000001,
+						"reordered laser click uses three right-shifted slots");
+					result &= check(click(medium) && IsBarThicknessPresetSelected(
+						GetStateModeSnapshot().Pen.ModeSelect, 1, owner.barStyle.dpiZoom),
+						"laser click at the former Adjust slot selects Medium");
+					result &= check(owner.barButtonSet.ApplyPanelLayout(ordered, *defaults) == BarButtonSetClass::ApplyResult::Applied,
+						"restore default draw order");
+					return result;
+				};
+				nat = nat && reorderedDraw();
 				UiAnimationEnabled = savedAnimation;
 				return nat;
 			};

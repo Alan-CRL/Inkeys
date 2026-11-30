@@ -10,10 +10,16 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <mutex>
+#include <string>
+#include <string_view>
+#include <vector>
 
 module Inkeys.UI.Bar;
 import :Main;
 import :Theme;
+import Inkeys.UI.Bar.EraserAttributeLayout;
+import Inkeys.UI.Bar.PanelLayoutModel;
 import Inkeys.UI.Setting;
 
 using namespace Inkeys::UI::UI3;
@@ -62,6 +68,59 @@ namespace
 		if(r.Width()<=0 || r.Height()<=0)return {};
 		return {static_cast<LONG>(floor(r.left*zoom))-outset,static_cast<LONG>(floor(r.top*zoom))-outset,
 			static_cast<LONG>(ceil(r.right*zoom))+outset,static_cast<LONG>(ceil(r.bottom*zoom))+outset};
+	}
+	// 按语义插值，按钮、预览裁剪及菜单的绘制和命中共享同一帧几何。
+	void InterpolateEraserOrder(const EraserAttributeLayout& from,EraserAttributeLayout& to,double t)
+	{
+		if(t==0){to=from;return;}
+		const auto blend=[](EraserAttributeRect a,EraserAttributeRect b,double progress){
+			return EraserAttributeRect{std::lerp(a.left,b.left,progress),std::lerp(a.top,b.top,progress),
+				std::lerp(a.right,b.right,progress),std::lerp(a.bottom,b.bottom,progress)};
+		};
+		const auto move=[&](EraserAttributeRect a,EraserAttributeRect& b){b=blend(a,b,t);};
+		move(from.panel,to.panel);to.panel=IntersectEraserRect(to.panel,to.work);
+		move(from.automatic,to.automatic);move(from.automaticDivider,to.automaticDivider);move(from.palm,to.palm);
+		move(from.previewRegion,to.previewRegion);
+		move(from.menu,to.menu);move(from.menuTitle,to.menuTitle);
+		for(size_t i=0;i<to.items.size();++i)
+			if(i!=0 || !to.compact)move(from.items[i],to.items[i]);
+		// 锚定到当前自动粗细中心，到工作区边缘时保持菜单原有夹取。
+		const double menuLeft=(std::clamp)(EraserRectCenterX(to.automatic)-to.menu.Width()/2,to.work.left,
+			(std::max)(to.work.left,to.work.right-to.menu.Width()));
+		const double menuShift=menuLeft-to.menu.left;
+		to.menu=OffsetEraserRect(to.menu,menuShift,0);
+		to.menuTitle=OffsetEraserRect(to.menuTitle,menuShift,0);
+		for(size_t i=6;i<=9;++i)to.items[i]=OffsetEraserRect(to.items[i],menuShift,0);
+		for(size_t i=0;i<to.previews.size();++i)
+		{
+			move(from.previews[i],to.previews[i]);move(from.previewClips[i],to.previewClips[i]);
+		}
+		for(size_t i=0;i<to.dividers.size();++i)
+		{
+			const auto sourceIndex=i==to.fixedDividerIndex?from.fixedDividerIndex:1-from.fixedDividerIndex;
+			auto a=from.dividers[sourceIndex],b=to.dividers[i];
+			if(a.Width()>0 && b.Width()>0)move(a,b);
+			else
+			{
+				// 灵活分割线出现或省略时，在其所在位置渐显或渐隐。
+				if(a.Width()<=0)a={EraserRectCenterX(b),b.top,EraserRectCenterX(b),b.bottom};
+				if(b.Width()<=0)b={EraserRectCenterX(a),a.top,EraserRectCenterX(a),a.bottom};
+				b=blend(a,b,(std::clamp)(t,0.0,1.0));
+			}
+			to.dividers[i]=b;
+		}
+	}
+	void OffsetEraserOrderLayout(EraserAttributeLayout& layout,double x,double y)
+	{
+		const auto move=[&](EraserAttributeRect& rect){
+			if(rect!=EraserAttributeRect{})rect=OffsetEraserRect(rect,x,y);
+		};
+		move(layout.panel);move(layout.menu);move(layout.previewRegion);move(layout.automatic);
+		move(layout.automaticDivider);move(layout.palm);move(layout.menuTitle);move(layout.anchor);move(layout.work);
+		for(auto& rect:layout.items)move(rect);
+		for(auto& rect:layout.dividers)move(rect);
+		for(auto& rect:layout.previews)move(rect);
+		for(auto& rect:layout.previewClips)move(rect);
 	}
 	void Place(UiShapeClass& shape,EraserAttributeRect r)
 	{
@@ -195,12 +254,35 @@ bool BarEraserAttributePanel::Advance(BarUISetClass& owner,double dt,double spee
 	auto anchor=owner.barButtonSet.preset[static_cast<int>(BarButtonPresetEnum::Eraser)];anchor->button.Inherit(UiInheritEnum::CenterFromTopLeft,*main);
 	const auto preferences=EraserPreferencesSnapshot();
 	EraserAttributeLayoutInput currentInput;currentInput.shape=preferences.shape;
+	// 收起时保留上一帧顺序；展开时仅使用已规范化的提交快照。
+	if(open)
+	{
+		if(const auto snapshot=owner.barButtonSet.ReadPanelLayout())
+		{
+			static constexpr std::array<std::string_view,3> sizeKeys{"Small","Medium","Large"};
+			static constexpr std::array<std::string_view,4> actionKeys{"Clear","Divider","Automatic","Palm"};
+			const auto& sizes=(*snapshot)[PanelListId::EraserSizes];
+			const auto& actions=(*snapshot)[PanelListId::EraserActions];
+			for(size_t i=0;i<sizes.size();++i)
+				currentInput.sizes[i]=static_cast<std::size_t>(
+					std::find(sizeKeys.begin(),sizeKeys.end(),std::string_view{sizes[i]})-sizeKeys.begin());
+			for(size_t i=0;i<actions.size();++i)
+				currentInput.actions[i]=DefaultEraserAttributeActions[
+					static_cast<std::size_t>(
+						std::find(actionKeys.begin(),actionKeys.end(),std::string_view{actions[i]})-actionKeys.begin())];
+		}
+	}
+	else
+	{
+		currentInput.sizes=stableLayoutInput_.sizes;
+		currentInput.actions=stableLayoutInput_.actions;
+	}
 	currentInput.main={main->inhX,main->inhY,main->inhX+main->w.val,main->inhY+main->h.val};
 	currentInput.anchor={anchor->button.inhX,anchor->button.inhY,anchor->button.inhX+anchor->button.w.val,anchor->button.inhY+anchor->button.h.val};
 	currentInput.zoom=zoom;currentInput.dpiScale=dpi/96.0;
 	currentInput.sizeMode=NormalizeBarSizeMode(owner.barStyle.appliedSizeMode.load(std::memory_order_acquire));
 	{
-		// 非居中底栏：面板不越过主按钮外侧边；按静止边长取主按钮矩形，避免按压脉冲带动面板。
+		// 小尺寸非居中底栏按主按钮静止外侧边限位，避免按压脉冲带动面板。
 		const double mainHalf=ResolveBarSizeMetrics(currentInput.sizeMode).mainButtonSide/2;
 		currentInput.mainButton={root->x.val-mainHalf,root->y.val-mainHalf,root->x.val+mainHalf,root->y.val+mainHalf};
 		currentInput.limitToMainButton=!owner.IsCenteredBottomDock();
@@ -208,6 +290,17 @@ bool BarEraserAttributePanel::Advance(BarUISetClass& owner,double dt,double spee
 	currentInput.work={(workArea.left-origin.x)/zoom-rigidX,(workArea.top-origin.y)/zoom-rigidY,(workArea.right-origin.x)/zoom-rigidX,(workArea.bottom-origin.y)/zoom-rigidY};
 	const bool holdDragPlacement=dragPlacementLocked && open;
 	const bool releasedDragPlacement=!holdDragPlacement && dragPlacementLocked_;
+	const bool orderChanged=open && frame_.panelVisible &&
+		(currentInput.sizes!=stableLayoutInput_.sizes || currentInput.actions!=stableLayoutInput_.actions);
+	const auto rebaseDragPlacement=[&]{
+		const auto oldAnchor=dragLayoutInput_.anchor;
+		dragLayoutInput_=RebaseEraserAttributeLayoutInput(dragLayoutInput_,currentInput.anchor);
+		const double x=EraserRectCenterX(dragLayoutInput_.anchor)-EraserRectCenterX(oldAnchor);
+		const double y=EraserRectCenterY(dragLayoutInput_.anchor)-EraserRectCenterY(oldAnchor);
+		// 目标由吸收位移后的输入重算，动画起点和当前插值也必须移到同一坐标系。
+		if(!reorderProgress_.IsSame())OffsetEraserOrderLayout(reorderStart_,x,y);
+		if(!reorderProgress_.IsSame() || orderChanged)OffsetEraserOrderLayout(layout_,x,y);
+	};
 	if(holdDragPlacement && !dragPlacementLocked_)
 	{
 		// HWND 直移期间沿用上一帧的局部几何；松手吸收后再由现有换边动画接管。
@@ -219,13 +312,28 @@ bool BarEraserAttributePanel::Advance(BarUISetClass& owner,double dt,double spee
 	else if(releasedDragPlacement)
 	{
 		// 松手吸收HWND位移时同步平移旧工作区，避免真实工作区夹取先把面板闪回屏内。
-		dragLayoutInput_=RebaseEraserAttributeLayoutInput(dragLayoutInput_,currentInput.anchor);
+		rebaseDragPlacement();
 		dragLayoutInput_.lockedMenuSide=menuSide_;dragLayoutInput_.lockPanelSide=true;
 		dragPlacementLocked_=false;
 	}
 	const bool targetBelow=holdDragPlacement?previousBelow_:static_cast<bool>(owner.barState.widgetPosition.primaryBar);
 	const bool targetReversed=holdDragPlacement?previousReversed_:!static_cast<bool>(owner.barState.widgetPosition.mainBar);
 	bool switching=targetBelow!=previousBelow_ || targetReversed!=previousReversed_;
+	if(!open && !panelMotion_.Visible())reorderProgress_.SetDirect(1);
+	else if(!switching && orderChanged)
+	{
+		{
+			// 新一轮排序开始时作废旧按压；成功呈现静止几何后才重新接受命中。
+			std::scoped_lock lock(presentationMutex_);
+			reorderBlocksItems_=true;
+			changed_|=ResetPointerFeedback();
+		}
+		// 再次排序从当前动画位置接续；面板和灵敏度菜单维持展开。
+		reorderStart_=layout_;
+		reorderProgress_.SetDirect(0);
+		const auto curve=UiCurveEnum::EaseOutBack;
+		reorderProgress_.SetTar(1,UiDefaultOperationDur,std::nullopt,false,{curve,curve,0,false});
+	}
 	if(releasedDragPlacement)releaseSwitchLayoutLocked_=switching;
 	else if(!switching)releaseSwitchLayoutLocked_=false;
 	const bool beginSideSwitch=switching && !sideSwitchActive_;
@@ -250,6 +358,7 @@ bool BarEraserAttributePanel::Advance(BarUISetClass& owner,double dt,double spee
 	// 与绘制属性一致，在一个默认时长的前后半段完成收拢与展开。
 	if(switching && !panelMotion_.Visible())
 	{
+		reorderProgress_.SetDirect(1);
 		previousBelow_=targetBelow;previousReversed_=targetReversed;menuSide_=-1;
 		releaseSwitchLayoutLocked_=false;sideSwitchActive_=false;
 		changed_|=panelMotion_.Retarget(open,sideSwitchExpandDuration_);
@@ -265,18 +374,43 @@ bool BarEraserAttributePanel::Advance(BarUISetClass& owner,double dt,double spee
 	}
 	active_|=panelMotion_.Active() || menuMotion_.Active();if(!menuOpen && !menuMotion_.Visible())menuSide_=-1;
 	const bool holdReleaseSwitchPlacement=switching && releaseSwitchLayoutLocked_;
-	if(holdReleaseSwitchPlacement)
-		dragLayoutInput_=RebaseEraserAttributeLayoutInput(dragLayoutInput_,currentInput.anchor);
-	EraserAttributeLayoutInput input=(holdDragPlacement || holdReleaseSwitchPlacement)?dragLayoutInput_:currentInput;
+	// 同侧释放帧也从已平移的拖动输入重算排序终点，保留该帧的工作区夹取。
+	const bool holdReleaseOrderPlacement=releasedDragPlacement && !switching && !reorderProgress_.IsSame();
+	if(holdReleaseSwitchPlacement && !releasedDragPlacement)rebaseDragPlacement();
+	EraserAttributeLayoutInput input=(holdDragPlacement || holdReleaseSwitchPlacement || holdReleaseOrderPlacement)
+		?dragLayoutInput_:currentInput;
 	input.shape=preferences.shape; // 直拖只锁定摆放，形状仍使用本帧完整偏好。
+	input.sizes=switching?stableLayoutInput_.sizes:currentInput.sizes;
+	input.actions=switching?stableLayoutInput_.actions:currentInput.actions;
+	stableLayoutInput_.sizes=input.sizes;
+	stableLayoutInput_.actions=input.actions;
 	if(!holdDragPlacement && !holdReleaseSwitchPlacement)
 	{
-		input.below=previousBelow_;input.reversed=previousReversed_;input.lockedMenuSide=menuSide_;
-		// 收拢到紧凑态之前继续显示原侧，避免 release 首帧被工作区避让直接闪到另一边。
-		input.lockPanelSide=switching;
+		if(!holdReleaseOrderPlacement)
+		{
+			input.below=previousBelow_;input.reversed=previousReversed_;input.lockedMenuSide=menuSide_;
+			// 收拢到紧凑态之前继续显示原侧，避免 release 首帧被工作区避让直接闪到另一边。
+			input.lockPanelSide=switching;
+		}
 		stableLayoutInput_=input;hasStableLayoutInput_=true;
 	}
-	layout_=ResolveEraserAttributeLayout(input);if(menuOpen && menuSide_<0)menuSide_=layout_.menuBelow?1:0;
+	if(switching && !reorderProgress_.IsSame())
+	{
+		// 换边前保留已插值的几何和姿态中心，透明中点过后再按最终顺序布局。
+		input.anchor=layout_.anchor;input.work=layout_.work;
+	}
+	else
+	{
+		layout_=ResolveEraserAttributeLayout(input);
+		if(!reorderProgress_.IsSame())
+		{
+			// 零时间采样保留当前位置，禁用动画时直接应用新布局。
+			if(!context.animationEnabled || dt>0)advance(reorderProgress_);
+			active_|=!reorderProgress_.IsSame();
+			if(!reorderProgress_.IsSame())InterpolateEraserOrder(reorderStart_,layout_,reorderProgress_.val);
+		}
+	}
+	if(menuOpen && menuSide_<0)menuSide_=layout_.menuBelow?1:0;
 	EraserAttributePresentation next;next.zoom=zoom;
 	auto panelFrame=ResolveBarAttributePanelFrame(panelMotion_,layout_.panel,input.anchor,BarDrawAttributeCompactWidth);
 	panelFrame.pose=FitEraserSurfacePose(panelFrame.pose,layout_.panel,input.work);
@@ -382,8 +516,9 @@ bool BarEraserAttributePanel::Advance(BarUISetClass& owner,double dt,double spee
 	for(size_t i=0;i<dividers_.size();++i)
 	{
 		auto& d=dividers_[i];Place(d,g.dividers[i]);d.ft->SetDirect(ButtonFrameThicknessDip*frame_.panelPose.scale);
-		// 小尺寸只保留预览组与开关组之间的一条分割线。
-		d.pct.SetDirect(g.compact && i==1?0.0:0.30);d.frameLightPct->SetDirect(g.compact && i==1?0.0:1.0);
+		const double opacity=reorderProgress_.IsSame()?(g.dividers[i].Width()>0?1.0:0.0)
+			:(std::clamp)(g.dividers[i].Width()/(ButtonFrameThicknessDip*frame_.panelPose.scale),0.0,1.0);
+		d.pct.SetDirect(0.30*opacity);d.frameLightPct->SetDirect(opacity);
 		d.rw->SetDirect(BarUiDividerRadius*frame_.panelPose.scale);d.rh->SetDirect(BarUiDividerRadius*frame_.panelPose.scale);
 		d.fill->SetDirect(GetThemeColor(ThemeColorEnum::SurfaceFrame));d.frame->SetDirect(GetThemeColor(ThemeColorEnum::SurfaceFrame));
 	}
@@ -583,6 +718,7 @@ RECT BarEraserAttributePanel::Bounds() const
 void BarEraserAttributePanel::CommitPresented()
 {
 	std::scoped_lock lock(presentationMutex_);presented_=frame_;panel_.CommitPresented();menuPanel_.CommitPresented();
+	reorderBlocksItems_=!reorderProgress_.IsSame();
 }
 EraserAttributePresentation BarEraserAttributePanel::PresentationSnapshot() const
 {
@@ -604,7 +740,8 @@ bool BarEraserAttributePanel::Execute(BarUISetClass& owner,int item)
 	{
 		const auto snapshot=Inkeys::Drawing::Draw3::ProductRuntimeSnapshot();
 		const auto returnMode=ResolveEraserClearReturnMode(snapshot.completedStrokeKind,returnToSelectionOnClear_);
-		const auto accepted=Inkeys::Drawing::Draw3::PublishProductCommand(Inkeys::Drawing::Draw3::Bridge::CommandType::Clear);
+		const auto publish=clearCommandForTest_?clearCommandForTest_:Inkeys::Drawing::Draw3::PublishProductCommand;
+		const auto accepted=publish(Inkeys::Drawing::Draw3::Bridge::CommandType::Clear);
 		if(accepted==Inkeys::Drawing::Draw3::Bridge::CommandResult::Accepted)
 		{
 			// 从有内容的选择进入橡皮时，清空后优先恢复选择，不受期间橡皮笔迹影响。
@@ -639,9 +776,16 @@ bool BarEraserAttributePanel::ResetPointerFeedback()
 bool BarEraserAttributePanel::Pointer(BarUISetClass& owner,const ExMessage& message,bool cancelled,bool contactPointer,bool* accepted)
 {
 	if(accepted)*accepted=false;
-	EraserAttributePresentation f;PanelFrame panelFrame,menuFrame;
-	{std::scoped_lock lock(presentationMutex_);f=presented_;panelFrame=panel_.Presented();menuFrame=menuPanel_.Presented();}
-	if(cancelled){const bool owned=ResetPointerFeedback();if(owned)owner.UpdateRendering(false);return owned;}
+	std::unique_lock lock(presentationMutex_);
+	const auto& f=presented_;
+	const auto panelFrame=panel_.Presented(),menuFrame=menuPanel_.Presented();
+	if(cancelled)
+	{
+		const bool owned=ResetPointerFeedback();
+		lock.unlock();
+		if(owned)owner.UpdateRendering(false);
+		return owned;
+	}
 	if(!f.panelVisible && pressed_<0)return false;
 	const auto& geometry=f.geometry;const double x=message.x/f.zoom,y=message.y/f.zoom;
 	const auto front=owner.panelStack.FrontPanelIf([&](const PanelStackEntry& entry){
@@ -651,7 +795,7 @@ bool BarEraserAttributePanel::Pointer(BarUISetClass& owner,const ExMessage& mess
 	const bool overMenu=front==static_cast<PanelId>(BarPanelId::EraserMenu);
 	const bool inside=front.has_value();
 	int hit=-1;
-	if(inside)
+	if(inside && !reorderBlocksItems_)
 	{
 		const auto clip=overMenu?geometry.menu:geometry.panel;
 		for(int step=0;step<(overMenu?4:7);++step)
@@ -668,20 +812,21 @@ bool BarEraserAttributePanel::Pointer(BarUISetClass& owner,const ExMessage& mess
 	}
 	if(message.message==WM_MOUSEMOVE)
 	{
-		if(hovered_!=hit)
-		{
-			// 输入只发布目标，悬停/按压动画统一由 Advance 在渲染线程消费。
-			hovered_=hit;
-			owner.UpdateRendering(false);
-		}
-		if(pressed_>=0 && cancelled){pressed_=-1;owner.UpdateRendering(false);}return inside;
+		// 输入只发布目标，悬停/按压动画统一由 Advance 在渲染线程消费。
+		const bool hoverChanged=hovered_!=hit;
+		hovered_=hit;
+		lock.unlock();
+		if(hoverChanged)owner.UpdateRendering(false);
+		return inside;
 	}
 	const bool down=message.message==WM_LBUTTONDOWN || message.message==WM_LBUTTONDBLCLK;
 	if(down)
 	{
-		if(owner.barState.eraserSensitivityOpen && !overMenu && hit!=5){owner.barState.eraserSensitivityOpen=false;owner.UpdateRendering(false);}
+		if(owner.barState.eraserSensitivityOpen && !overMenu && hit!=5 && (!reorderBlocksItems_ || !inside))
+			owner.barState.eraserSensitivityOpen=false;
 		// 必须是面板收到的新Down才能建立动作票据；主栏开栏的那次Up不能落到中央Clear。
 		pressed_=inside && owner.barState.eraserAttribute && !cancelled?hit:-1;
+		lock.unlock();
 		owner.UpdateRendering(false);return inside;
 	}
 	if(message.message==WM_LBUTTONUP)
@@ -690,6 +835,7 @@ bool BarEraserAttributePanel::Pointer(BarUISetClass& owner,const ExMessage& mess
 		pressed_=-1;
 		// 同一整体按钮内跨区释放，仍执行Down时的动作，不改成另一命令。
 		const int action=ResolveEraserAttributeRelease(pressed,hit,inside,cancelled);
+		lock.unlock();
 		if(action>=0 && owner.barState.eraserAttribute){const bool performed=Execute(owner,action);if(accepted)*accepted=performed;}
 		if(contactPointer)ResetPointerFeedback();
 		if(pressed>=0 || contactPointer)owner.UpdateRendering(false);return inside || pressed>=0;

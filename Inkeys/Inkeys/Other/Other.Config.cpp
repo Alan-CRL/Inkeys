@@ -18,6 +18,7 @@
 module Inkeys.Other.Config;
 
 import Inkeys.Conv.Text;
+import Inkeys.UI.Bar.PanelLayoutModel;
 
 namespace
 {
@@ -593,6 +594,27 @@ bool TryReadBarButtonSizeKind(const Json::Value& jsonValue, Inkeys::BarButtonSiz
 			if (!IsSelectedValuePath(JoinPath(groupPath, name), selectedPaths)) return;
 
 			const Json::Value* jsonValue = TryGetValueAtPath(root, groupPath, name);
+			if (selectedPaths.empty())
+			{
+				// 新布局字段用空列表标记缺失或解码失败，交给启动期统一修复并写回。
+				if constexpr (std::is_same_v<T, Inkeys::ConfigSequence<std::string>>)
+				{
+					if (groupPath.size() == 4 && groupPath[0] == "UI" && groupPath[1] == "Bar" && groupPath[2] == "Panels")
+					{
+						if (!jsonValue || !JsonValueCodec<T>::TryRead(*jsonValue, value)) value.Replace({});
+						return;
+					}
+				}
+				if constexpr (std::is_same_v<T, Inkeys::ConfigSequence<Inkeys::BarFixedButtonLayoutEntry>>)
+				{
+					const std::string_view field(name);
+					if (field == "CompactFixedButtonsA1" || field == "CompactFixedButtonsA2")
+					{
+						if (!jsonValue || !JsonValueCodec<T>::TryRead(*jsonValue, value)) value.Replace({});
+						return;
+					}
+				}
+			}
 			if (!jsonValue) return;
 
 			if constexpr (std::is_same_v<T, IdtAtomic<int>>)
@@ -1015,6 +1037,7 @@ namespace Inkeys
 	{
 		unique_lock<shared_mutex> lock(rwMutex);
 		const bool readOk = ReadImpl(std::vector<std::string>{});
+		compactLayoutPending = panelLayoutPending = readOk && hasLoadedDocument;
 		if (readOk && hasLoadedDocument)
 		{
 			readAllDocument = loadedDocument;
@@ -1104,6 +1127,23 @@ namespace Inkeys
 
 		Json::Value outputRoot = autoCleanEnabled ? Json::Value(Json::objectValue) : baseRoot;
 		OverlayDocument(outputRoot);
+		if (compactLayoutPending || panelLayoutPending)
+		{
+			// Bar 注册前也会写配置，保留新字段的原始缺失/错误状态供布局初始化处理。
+			auto& bar = outputRoot["UI"]["Bar"];
+			const auto preserve = [&](const char* key)
+			{
+				if (const auto* original = TryGetValueAtPath(readAllDocument, {"UI", "Bar"}, key))
+					bar[key] = *original;
+				else bar.removeMember(key);
+			};
+			if (compactLayoutPending)
+			{
+				preserve("CompactFixedButtonsA1");
+				preserve("CompactFixedButtonsA2");
+			}
+			if (panelLayoutPending) preserve("Panels");
+		}
 		// 边缘已改为输入设备固定策略；即使保留未知键，也不再写回已退役的三个开关。
 		auto& cursorNode = outputRoot["Drawing"]["Cursor"];
 		cursorNode.removeMember("MouseHighlightEdge");
@@ -1143,7 +1183,9 @@ namespace Inkeys
 
 	void Config::ResetToDefaults()
 	{
+		std::unique_lock lock(rwMutex);
 		ApplyDefaults(std::vector<std::string>{});
+		compactLayoutPending = panelLayoutPending = false;
 	}
 
 	bool Config::ReadImpl(const std::vector<std::string>& paths, bool readOnly)
@@ -1172,7 +1214,9 @@ namespace Inkeys
 	BarLayoutConfigValues Config::GetBarLayout() const
 	{
 		std::shared_lock lock(rwMutex);
-		return { UI.Bar.FixedButtonsA1.Snapshot(), UI.Bar.ExtensionButtons.Snapshot(), UI.Bar.FixedButtonsA2.Snapshot() };
+		return { UI.Bar.FixedButtonsA1.Snapshot(), UI.Bar.FixedButtonsA2.Snapshot(),
+			UI.Bar.CompactFixedButtonsA1.Snapshot(), UI.Bar.CompactFixedButtonsA2.Snapshot(),
+			UI.Bar.ExtensionButtons.Snapshot() };
 	}
 
 	template<class Flags, class Visitor>
@@ -1207,17 +1251,66 @@ namespace Inkeys
 		return enabled;
 	}
 
-	bool Config::ReplaceBarLayout(BarLayoutConfigValues values, bool clearLegacy)
+	bool Config::ReplaceBarLayout(BarLayoutConfigValues values, bool clearLegacy,
+		std::optional<Inkeys::UI::Bar::PanelLayoutValues> startupPanels)
 	{
 		// 与整份配置复制和保存互斥，避免读到部分导入的布局。
 		std::unique_lock lock(rwMutex);
 		UI.Bar.FixedButtonsA1.Replace(std::move(values.a1));
 		UI.Bar.ExtensionButtons.Replace(std::move(values.extension));
 		UI.Bar.FixedButtonsA2.Replace(std::move(values.a2));
+		UI.Bar.CompactFixedButtonsA1.Replace(std::move(values.compactA1));
+		UI.Bar.CompactFixedButtonsA2.Replace(std::move(values.compactA2));
+		compactLayoutPending = false;
+		if (startupPanels) ReplacePanelLayoutLocked(std::move(*startupPanels));
 		bool cleared = false;
 		if (clearLegacy)
 			VisitLegacyBarComponents(UI.Bar.ShortcutButton, [&](const char*, auto& flag) { cleared |= flag.exchange(false); });
 		return cleared;
+	}
+
+	Inkeys::UI::Bar::PanelLayoutValues Config::GetPanelLayout() const
+	{
+		using Inkeys::UI::Bar::PanelListId;
+		std::shared_lock lock(rwMutex);
+		Inkeys::UI::Bar::PanelLayoutValues values;
+		const auto& panels = UI.Bar.Panels;
+		values[PanelListId::DrawColors] = panels.Draw.Colors.Snapshot();
+		values[PanelListId::DrawPenTypes] = panels.Draw.PenTypes.Snapshot();
+		values[PanelListId::DrawThicknessBrush] = panels.Draw.ThicknessBrush.Snapshot();
+		values[PanelListId::DrawThicknessHighlighter] = panels.Draw.ThicknessHighlighter.Snapshot();
+		values[PanelListId::DrawThicknessLaser] = panels.Draw.ThicknessLaser.Snapshot();
+		values[PanelListId::GeometryPages] = panels.Geometry.Pages.Snapshot();
+		values[PanelListId::GeometryRegular] = panels.Geometry.Regular.Snapshot();
+		values[PanelListId::GeometrySolid] = panels.Geometry.Solid.Snapshot();
+		values[PanelListId::GeometryCoordinateFunction] = panels.Geometry.CoordinateFunction.Snapshot();
+		values[PanelListId::EraserSizes] = panels.Eraser.Sizes.Snapshot();
+		values[PanelListId::EraserActions] = panels.Eraser.Actions.Snapshot();
+		return values;
+	}
+
+	void Config::ReplacePanelLayout(Inkeys::UI::Bar::PanelLayoutValues values)
+	{
+		std::unique_lock lock(rwMutex);
+		ReplacePanelLayoutLocked(std::move(values));
+	}
+
+	void Config::ReplacePanelLayoutLocked(Inkeys::UI::Bar::PanelLayoutValues values)
+	{
+		using Inkeys::UI::Bar::PanelListId;
+		auto& panels = UI.Bar.Panels;
+		panels.Draw.Colors.Replace(std::move(values[PanelListId::DrawColors]));
+		panels.Draw.PenTypes.Replace(std::move(values[PanelListId::DrawPenTypes]));
+		panels.Draw.ThicknessBrush.Replace(std::move(values[PanelListId::DrawThicknessBrush]));
+		panels.Draw.ThicknessHighlighter.Replace(std::move(values[PanelListId::DrawThicknessHighlighter]));
+		panels.Draw.ThicknessLaser.Replace(std::move(values[PanelListId::DrawThicknessLaser]));
+		panels.Geometry.Pages.Replace(std::move(values[PanelListId::GeometryPages]));
+		panels.Geometry.Regular.Replace(std::move(values[PanelListId::GeometryRegular]));
+		panels.Geometry.Solid.Replace(std::move(values[PanelListId::GeometrySolid]));
+		panels.Geometry.CoordinateFunction.Replace(std::move(values[PanelListId::GeometryCoordinateFunction]));
+		panels.Eraser.Sizes.Replace(std::move(values[PanelListId::EraserSizes]));
+		panels.Eraser.Actions.Replace(std::move(values[PanelListId::EraserActions]));
+		panelLayoutPending = false;
 	}
 
 	bool Config::TryMigrateLegacyBarButtonLayout(Json::Value& root)

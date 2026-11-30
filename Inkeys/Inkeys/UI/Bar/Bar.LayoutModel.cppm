@@ -14,6 +14,7 @@
 export module Inkeys.UI.Bar.LayoutModel;
 
 import Inkeys.Other.Config;
+import Inkeys.UI.Bar.Metrics;
 
 export namespace Inkeys::UI::Bar
 {
@@ -26,16 +27,19 @@ export namespace Inkeys::UI::Bar
 		Segment zone;
 		BarButtonSizeKind size;
 		bool entity, allowMultiple;
+		bool compactOnly = false;
 	};
 	using BarLayoutCatalog = std::unordered_map<std::string, BarLayoutDescriptor>;
 	using BarLayoutEntries = std::vector<BarExtensionButtonLayoutEntry>;
 	struct BarLayoutModel
 	{
 		std::array<BarLayoutEntries, 4> segments;
+		BarSizeMode sizeMode = BarSizeMode::Large;
 		auto& operator[](Segment segment) { return segments.at(static_cast<std::size_t>(segment)); }
 		const auto& operator[](Segment segment) const { return segments.at(static_cast<std::size_t>(segment)); }
 		bool operator==(const BarLayoutModel& other) const
 		{
+			if (sizeMode != other.sizeMode) return false;
 			// 显式比较各段中的有序条目，避免 MSVC 在模块导入方删除默认比较运算符。
 			for (std::size_t segment = 0; segment < segments.size(); ++segment)
 			{
@@ -57,21 +61,25 @@ export namespace Inkeys::UI::Bar
 		return segment == Segment::B1 || segment == Segment::More;
 	}
 
-	inline BarLayoutModel Reset()
+	inline BarLayoutModel Reset(BarSizeMode size = BarSizeMode::Large)
 	{
 		BarLayoutModel model;
-		for (const auto& entry : MakeDefaultFixedButtonsA1().Snapshot())
+		model.sizeMode = size;
+		const bool compact = size == BarSizeMode::Compact;
+		for (const auto& entry : compact ? MakeDefaultCompactFixedButtonsA1().Snapshot() : MakeDefaultFixedButtonsA1().Snapshot())
 			model[Segment::A1].push_back({ entry.Id, entry.Size });
-		for (const auto& entry : MakeDefaultFixedButtonsA2().Snapshot())
+		for (const auto& entry : compact ? MakeDefaultCompactFixedButtonsA2().Snapshot() : MakeDefaultFixedButtonsA2().Snapshot())
 			model[Segment::A2].push_back({ entry.Id, entry.Size });
 		for (const auto& entry : MakeDefaultExtensionButtons().Snapshot())
 			if (entry.Id != BarButtonId::MoreBoundary) model[Segment::More].push_back(entry);
 		return model;
 	}
 
-	inline BarLayoutModel FromConfig(const BarLayoutConfigValues& configValues, const BarLayoutCatalog& catalog)
+	inline BarLayoutModel FromConfig(const BarLayoutConfigValues& configValues, const BarLayoutCatalog& catalog,
+		BarSizeMode size = BarSizeMode::Large)
 	{
-		auto model = Reset();
+		auto model = Reset(size);
+		const bool compact = size == BarSizeMode::Compact;
 		auto normalizeFixed = [&](Segment zone, const auto& configured)
 		{
 			BarLayoutEntries candidate;
@@ -81,13 +89,14 @@ export namespace Inkeys::UI::Bar
 			{
 				if (entry.Id == BarButtonId::Divider) continue;
 				auto descriptor = catalog.find(entry.Id);
-				if (descriptor == catalog.end() || !descriptor->second.entity) return;
+				if (descriptor == catalog.end() || !descriptor->second.entity ||
+					(descriptor->second.compactOnly && !compact)) return;
 				// 可重复项保留原位置，仅必需项参与排列校验。
 				if (entry.Id != BarButtonId::UserDivider &&
 					(descriptor->second.zone != zone || !missing.erase(entry.Id))) return;
 				candidate.push_back({ entry.Id, descriptor->second.size });
 			}
-			if (zone == Segment::A2 && candidate.size() == 2 && missing.size() == 1 &&
+			if (!compact && zone == Segment::A2 && candidate.size() == 2 && missing.size() == 1 &&
 				missing.contains(BarButtonId::EndShow))
 			{
 				auto end = catalog.find(BarButtonId::EndShow);
@@ -97,8 +106,8 @@ export namespace Inkeys::UI::Bar
 			}
 			if (missing.empty()) model[zone] = std::move(candidate);
 		};
-		normalizeFixed(Segment::A1, configValues.a1);
-		normalizeFixed(Segment::A2, configValues.a2);
+		normalizeFixed(Segment::A1, compact ? configValues.compactA1 : configValues.a1);
+		normalizeFixed(Segment::A2, compact ? configValues.compactA2 : configValues.a2);
 		model[Segment::More].clear();
 		auto segment = Segment::B1;
 		std::unordered_set<std::string> singletons;
@@ -133,11 +142,16 @@ export namespace Inkeys::UI::Bar
 		return model;
 	}
 
-	inline BarLayoutConfigValues ToConfig(const BarLayoutModel& model)
+	inline BarLayoutConfigValues ToConfig(const BarLayoutModel& model, BarSizeMode size = BarSizeMode::Large,
+		BarLayoutConfigValues result = {})
 	{
-		BarLayoutConfigValues result;
-		for (const auto& entry : model[Segment::A1]) result.a1.push_back({ entry.Id, entry.Size });
-		for (const auto& entry : model[Segment::A2]) result.a2.push_back({ entry.Id, entry.Size });
+		const bool compact = size == BarSizeMode::Compact;
+		auto& a1 = compact ? result.compactA1 : result.a1;
+		auto& a2 = compact ? result.compactA2 : result.a2;
+		a1.clear();
+		a2.clear();
+		for (const auto& entry : model[Segment::A1]) a1.push_back({ entry.Id, entry.Size });
+		for (const auto& entry : model[Segment::A2]) a2.push_back({ entry.Id, entry.Size });
 		result.extension = model[Segment::B1];
 		result.extension.push_back({ BarButtonId::MoreBoundary });
 		const auto& more = model[Segment::More];
@@ -167,6 +181,11 @@ export namespace Inkeys::UI::Bar
 		{
 			if (!from && it == catalog.end()) return PlaceDecision::CannotInsert;
 			allowed = gap.segment != Segment::More;
+		}
+		else if (id == BarButtonId::Redo)
+		{
+			if (!from) return PlaceDecision::CannotInsert;
+			allowed = model.sizeMode == BarSizeMode::Compact && gap.segment == Segment::A1;
 		}
 		else if (IsOfficialFixedBarButtonId(id) || id == BarButtonId::Setting)
 		{
@@ -286,5 +305,18 @@ export namespace Inkeys::UI::Bar
 			else if (!visible) first->Visible = true;
 		}
 		return model;
+	}
+	inline BarLayoutConfigValues NormalizeBarLayoutForStartup(BarLayoutConfigValues values, const BarLayoutCatalog& catalog,
+		const std::vector<std::string>& legacyComponents, bool deriveCompact)
+	{
+		auto large = ImportLegacy(FromConfig(values, catalog, BarSizeMode::Large), legacyComponents);
+		values = ToConfig(large, BarSizeMode::Large, std::move(values));
+		if (deriveCompact)
+		{
+			values.compactA1 = DeriveCompactFixedButtonsA1(values.a1);
+			values.compactA2 = values.a2;
+		}
+		const auto compact = FromConfig(values, catalog, BarSizeMode::Compact);
+		return ToConfig(compact, BarSizeMode::Compact, std::move(values));
 	}
 }

@@ -7,6 +7,11 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <iterator>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
 
 #include <cstdint>
 #include <d2d1_1.h>
@@ -17,6 +22,7 @@ module Inkeys.UI.Bar;
 import :Main;
 import :Layout;
 import :Theme;
+import Inkeys.UI.Bar.PanelLayoutModel;
 import Inkeys.UI.UI3.Material;
 import Inkeys.UI.UI3.FrameRing;
 import Inkeys.UI.UI3.LoadingIndicator;
@@ -35,6 +41,29 @@ namespace
 	constexpr int CategoryCount = GeometryCategoryCount, CircleCenter = GeometryCircleCenter, CircleBox = GeometryCircleBox;
 	constexpr int SidesBegin = GeometrySidesBegin, AuxBegin = GeometryAuxBegin, StyleBegin = GeometryStyleBegin, PatternBegin = GeometryPatternBegin;
 	constexpr int SegmentBegin = GeometrySegmentBegin;
+	struct GeometryPage
+	{
+		std::string_view key;
+		ShapeToolbarCategory category;
+		PanelListId list;
+	};
+	constexpr GeometryPage GeometryPages[] = {
+		{"Regular", ShapeToolbarCategory::Regular, PanelListId::GeometryRegular},
+		{"Solid", ShapeToolbarCategory::Solid, PanelListId::GeometrySolid},
+		{"CoordinateFunction", ShapeToolbarCategory::CoordinateFunction, PanelListId::GeometryCoordinateFunction},
+	};
+	PanelListId GeometryPressList(int item)
+	{
+		if (item >= 0 && item < CategoryCount)
+			return GeometryPages[static_cast<int>(ShapeCategoryCatalog()[item].category)].list;
+		return item >= SegmentBegin ? PanelListId::GeometryPages : PanelListId::Count;
+	}
+	// 配置与目录使用同一份 ASCII key，按钮下标继续保留目录身份。
+	constexpr std::string_view GeometryCategoryKeys[] = {
+#define INKEYS_SHAPE_CATEGORY(page, key, resource, label, fallback, preset) key,
+#include "Bar.ShapeCategoryCatalog.inc"
+#undef INKEYS_SHAPE_CATEGORY
+	};
 	constexpr std::array<Auxiliary,3> AuxiliaryBits{Auxiliary::Center,Auxiliary::Foci,Auxiliary::Diagonals};
 	constexpr int ThicknessBegin = GeometryThicknessBegin, ThicknessCount = GeometryThicknessCount, CloseButton = GeometryCloseButton;
 	// 长按固定：0.2s 后出现进度环，再 0.8s 走满（合计 1s，比颜色面板“保持”更短）；移动阈值沿用粗细预览的触摸阈值。
@@ -131,41 +160,9 @@ namespace Inkeys::UI::Bar
 	{
 		const auto& t = I18nKey.UI.Bar.GeometryAttributes;
 		static const std::array<ShapeCategoryDescriptor, GeometryCategoryCount> catalog{{
-			{L"line",L"barShapeStraightLine",t.StraightLineLabel,L"直线",PresetKind::Line},
-			{L"arrow",L"barShapeArrow",t.ArrowLabel,L"箭头",PresetKind::Arrow},
-			{L"rectangle",L"barShapeRectangle",t.RectangleLabel,L"矩形",PresetKind::Rectangle},
-			{L"circle",L"barShapeCircleCenter",t.CircleLabel,L"圆",PresetKind::Circle},
-			{L"ellipse",L"barShapeEllipse",t.EllipseLabel,L"椭圆",PresetKind::Ellipse},
-			{L"triangle",L"barShapeTriangle",t.TriangleLabel,L"三角形",PresetKind::Triangle},
-			{L"parallelogram",L"barShapeParallelogram",t.ParallelogramLabel,L"平行四边形",PresetKind::Parallelogram},
-			{L"rhombus",L"barShapeRhombus",t.RhombusLabel,L"菱形",PresetKind::Rhombus},
-			{L"trapezoid",L"barShapeTrapezoid",t.TrapezoidLabel,L"梯形",PresetKind::Trapezoid},
-			{L"regularPolygon",L"barShapePolygon3",t.RegularPolygonLabel,L"正多边形",PresetKind::RegularPolygon},
-			{L"polygon",L"barShapePolygon",t.PolygonLabel,L"多边形",PresetKind::Polygon},
-			{L"polyline",L"barShapePolyline",t.PolylineLabel,L"折线",PresetKind::Polyline},
-			{L"arc",L"barShapeArc",t.ArcLabel,L"圆弧",PresetKind::Arc},
-			{L"sector",L"barShapeSector",t.SectorLabel,L"扇形",PresetKind::Sector},
-			{L"angle",L"barShapeAngle",t.AngleLabel,L"角度",std::nullopt},
-			{L"parallel",L"barShapeParallel",t.ParallelLabel,L"平行线",std::nullopt},
-			{L"perpendicular",L"barShapePerpendicular",t.PerpendicularLabel,L"垂直线",std::nullopt},
-			{L"cuboid",L"barShapeCuboid",t.CuboidLabel,L"长方体",PresetKind::Cuboid,ShapeToolbarCategory::Solid},
-			{L"cube",L"barShapeCube",t.CubeLabel,L"正方体",PresetKind::Cube,ShapeToolbarCategory::Solid},
-			{L"cylinder",L"barShapeCylinder",t.CylinderLabel,L"圆柱",PresetKind::Cylinder,ShapeToolbarCategory::Solid},
-			{L"cone",L"barShapeCone",t.ConeLabel,L"圆锥",PresetKind::Cone,ShapeToolbarCategory::Solid},
-			{L"prism",L"barShapePrism",t.PrismLabel,L"棱柱",PresetKind::Prism,ShapeToolbarCategory::Solid},
-			{L"pyramid",L"barShapePyramid",t.PyramidLabel,L"棱锥",PresetKind::Pyramid,ShapeToolbarCategory::Solid},
-			{L"numberLine",L"barShapeNumberLine",t.NumberLineLabel,L"数轴",std::nullopt,ShapeToolbarCategory::CoordinateFunction},
-			{L"cartesian",L"barShapeCartesian",t.CartesianLabel,L"直角坐标系",std::nullopt,ShapeToolbarCategory::CoordinateFunction},
-			{L"grid",L"barShapeGrid",t.GridLabel,L"网格",std::nullopt,ShapeToolbarCategory::CoordinateFunction},
-			{L"coordinatePoint",L"barShapeCoordinatePoint",t.CoordinatePointLabel,L"坐标点",std::nullopt,ShapeToolbarCategory::CoordinateFunction},
-			{L"parabola",L"barShapeParabola",t.ParabolaLabel,L"抛物线",std::nullopt,ShapeToolbarCategory::CoordinateFunction},
-			{L"reciprocal",L"barShapeReciprocal",t.ReciprocalLabel,L"反比例",std::nullopt,ShapeToolbarCategory::CoordinateFunction},
-			{L"hyperbola",L"barShapeHyperbola",t.HyperbolaLabel,L"双曲线",std::nullopt,ShapeToolbarCategory::CoordinateFunction},
-			{L"sine",L"barShapeSine",t.SineLabel,L"正弦",std::nullopt,ShapeToolbarCategory::CoordinateFunction},
-			{L"cosine",L"barShapeCosine",t.CosineLabel,L"余弦",std::nullopt,ShapeToolbarCategory::CoordinateFunction},
-			{L"tangent",L"barShapeTangent",t.TangentLabel,L"正切",std::nullopt,ShapeToolbarCategory::CoordinateFunction},
-			{L"exponential",L"barShapeExponential",t.ExponentialLabel,L"指数",std::nullopt,ShapeToolbarCategory::CoordinateFunction},
-			{L"logarithmic",L"barShapeLogarithmic",t.LogarithmicLabel,L"对数",std::nullopt,ShapeToolbarCategory::CoordinateFunction}
+#define INKEYS_SHAPE_CATEGORY(page, key, resource, label, fallback, preset) {L##key, resource, label, fallback, preset, ShapeToolbarCategory::page},
+#include "Bar.ShapeCategoryCatalog.inc"
+#undef INKEYS_SHAPE_CATEGORY
 		}};
 		return catalog;
 	}
@@ -348,23 +345,23 @@ std::chrono::steady_clock::time_point BarGeometryAttributePanel::ConsumeHoldWake
 		else { holdCommitted_ = true; item = holdItem_; }
 	}
 	if (item < 0) { if (requestRing) owner.UpdateRendering(false); return next; }
-	// 满 1000ms：选中并固定（已手动固定则取消）；旧分类或已关闭面板不进入工具状态。
-	const auto f = PresentationSnapshot();
 	const auto preset = ShapeCategoryCatalog()[item].preset;
-	bool accepted = false;
-	if (preset && owner.barState.geometryAttribute && ShapeCategoryCatalog()[item].category == f.category
-		&& categoryRequest_ == static_cast<int>(f.category))
 	{
-		// 保留按下时 revision 守卫，不用新 revision 重试；返回值只表示有无变化（直线重复长按为 false），
-		// 故调用前 revision 必须仍等于按下值，调用后恰好推进一次才算接受。
-		const bool current = StateModeTransitionRevision() == pressRevision_;
-		const bool changed = ToggleShapeToolPinIfRevision(*preset, pressRevision_);
-		accepted = changed || (current && StateModeTransitionRevision() == pressRevision_ + 1);
-	}
-	{
-		// 结果交给 render owner：仅被接受时进度环定格满格；被拒则从当前进度按退出时序淡出。
-		std::lock_guard lock(holdMutex_);
-		if (holdCommitted_ && holdItem_ == item) holdAccepted_ = accepted;
+		// 与成功帧发布、列表提交互斥，校验后到固定动作之间不能换序。
+		std::scoped_lock lock(presentationMutex_, owner.barButtonSet.layoutCommitMutex);
+		std::lock_guard holdLock(holdMutex_);
+		if (holdItem_ != item || !holdCommitted_) return {};
+		if (!PressOrderIsCurrent(owner.barButtonSet, item)) pressCancelled_ = true;
+		if (!pressCancelled_ && preset && owner.barState.geometryAttribute
+			&& ShapeCategoryCatalog()[item].category == presented_.category
+			&& categoryRequest_ == static_cast<int>(presented_.category))
+		{
+			// 保留按下时 revision 守卫；直线重复长按无状态差异，但仍推进一次 revision。
+			const bool current = StateModeTransitionRevision() == pressRevision_;
+			const bool changed = ToggleShapeToolPinIfRevision(*preset, pressRevision_);
+			// 仅被接受时进度环定格满格；被拒则按退出时序淡出。
+			holdAccepted_ = changed || (current && StateModeTransitionRevision() == pressRevision_ + 1);
+		}
 	}
 	owner.UpdateRendering();
 	return {};
@@ -415,9 +412,58 @@ bool BarGeometryAttributePanel::Advance(BarUISetClass& owner, const StateModeCla
 	const auto sizeMode = NormalizeBarSizeMode(owner.barStyle.appliedSizeMode.load(std::memory_order_acquire));
 	const bool compactSize = sizeMode == BarSizeMode::Compact;
 	const bool categoryChanged = !hadOpen_ || category_ != requestedCategory || categoryLayoutSizeMode_ != sizeMode;
+	// 已提交列表均为完整排列，复用目录按钮和按身份索引的动画值。
+	std::optional<PanelLayoutValues> snapshot;
+	PanelLayoutRevisions orderRevisions{};
+	{
+		std::lock_guard lock(owner.barButtonSet.layoutCommitMutex);
+		snapshot = owner.barButtonSet.committedPanelLayout;
+		orderRevisions = owner.barButtonSet.panelLayoutRevisions;
+	}
+	if (orderRevisions != frame_.orderRevisions)
+	{
+		// 页签按身份切页；仅其顺序变化时，当前页的网格顺序不变。
+		std::lock_guard lock(presentationMutex_);
+		const auto list = GeometryPressList(pressed_);
+		if (list != PanelListId::Count && pressOrderRevision_ != orderRevisions[static_cast<size_t>(list)])
+		{
+			pressCancelled_ = true;
+			std::lock_guard holdLock(holdMutex_);
+			ResetHoldLocked();
+		}
+	}
+	bool categoryOrderChanged = false;
+	if (snapshot && snapshot != categoryOrderSnapshot_)
+	{
+		std::vector<std::shared_ptr<BarButtonClass>> ordered;
+		ordered.reserve(CategoryCount);
+		size_t slot = 0;
+		for (const auto& pageKey : (*snapshot)[PanelListId::GeometryPages])
+		{
+			const auto page = std::find_if(std::begin(GeometryPages), std::end(GeometryPages),
+				[&](const GeometryPage& entry) { return entry.key == std::string_view(pageKey); });
+			const int tab = static_cast<int>(page - std::begin(GeometryPages));
+			categoryOrderChanged |= categoryPageOrder_[slot] != tab;
+			categoryPageOrder_[slot++] = tab;
+			for (const auto& key : (*snapshot)[page->list])
+			{
+				const auto shape = std::find(std::begin(GeometryCategoryKeys), std::end(GeometryCategoryKeys), std::string_view(key));
+				ordered.push_back(buttons_[shape - std::begin(GeometryCategoryKeys)]);
+			}
+		}
+		if (ordered != categoryList_.Snapshot())
+		{
+			categoryList_.Replace(std::move(ordered));
+			categoryOrderChanged = true;
+		}
+		categoryOrderSnapshot_ = std::move(snapshot);
+	}
 	if (categoryChanged)
 	{
 		category_ = requestedCategory; scrollRequest_ = 0; scroll_.SetDirect(0); ResetPointerFeedback();
+	}
+	if (categoryChanged || categoryOrderChanged)
+	{
 		for (int i = 0; i < CategoryCount; ++i) buttons_[i]->hide = ShapeCategoryCatalog()[i].category != category_;
 		categoryLayout_ = ResolveBarButtonListLayout(categoryList_.Snapshot(), BarButtonListLayoutKind::GeometryGrid, {}, sizeMode);
 		categoryLayoutSizeMode_ = sizeMode;
@@ -479,7 +525,7 @@ bool BarGeometryAttributePanel::Advance(BarUISetClass& owner, const StateModeCla
 	const bool initializeLayout = !hadOpen_;
 	const UiAnimationAdvanceContextClass context{dt, speed, static_cast<bool>(UiAnimationEnabled), false};
 	if (initializeLayout) { width_.SetDirect(targetWidth); height_.SetDirect(targetHeight); viewportHeight_.SetDirect(targetViewport); }
-	const bool layoutChanged = categoryChanged || width_.tar != targetWidth || height_.tar != targetHeight || viewportHeight_.tar != targetViewport;
+	const bool layoutChanged = categoryChanged || categoryOrderChanged || width_.tar != targetWidth || height_.tar != targetHeight || viewportHeight_.tar != targetViewport;
 	if (layoutChanged && !initializeLayout)
 	{
 		if (parentTimeline && parentTimeline->CanJoin()) layoutTimeline_ = *parentTimeline;
@@ -551,6 +597,7 @@ bool BarGeometryAttributePanel::Advance(BarUISetClass& owner, const StateModeCla
 	const double offset = (std::clamp)(static_cast<double>(scroll_.val),0.0,scrollMaximum);
 	GeometryAttributePresentation next; next.zoom = zoom; next.pose = pf.pose; next.workArea = work;
 	next.opacity = pf.opacity; next.visible = pf.visible; next.tool = tool; next.below = previousBelow_; next.category = category_;
+	next.orderRevisions = orderRevisions;
 	next.acceptsInput = open && !sideSwitch_ && !motion_.Active() && width_.IsSame() && height_.IsSame() && viewportHeight_.IsSame();
 	next.categoriesAcceptInput = next.acceptsInput && scroll_.IsSame() && !scrollDragging_;
 	next.scrollOffset = offset; next.scrollMaximum = scrollMaximum; next.categoryViewportHeight = viewport; next.categoryContentHeight = categoryLayout_.height;
@@ -591,8 +638,21 @@ bool BarGeometryAttributePanel::Advance(BarUISetClass& owner, const StateModeCla
 	const double headerRight = left + width - g;
 	slots[CloseButton] = {headerRight - buttonSide, top + g, headerRight, top + g + buttonSide};
 	const double segmentWidth = (width - g * 2 - buttonSide - g * 4) / GeometrySegmentCount;
-	for (int i = 0; i < GeometrySegmentCount; ++i) slots[SegmentBegin+i] =
-		{left+g+i*(segmentWidth+g),top+g,left+g+i*(segmentWidth+g)+segmentWidth,top+g+buttonSide};
+	for (int i = 0; i < GeometrySegmentCount; ++i)
+	{
+		const int tab = categoryPageOrder_[i];
+		auto& position = categoryTabSlots_[tab];
+		if (initializeLayout) position.SetDirect(i);
+		else position.SetTar(i, layoutDuration);
+		if (context.animationEnabled && dt <= 0 && !position.IsSame()) active_ = true;
+		else
+		{
+			const auto result = UiAdvanceAnimation(position, context);
+			changed_ |= result.changed; active_ |= result.active;
+		}
+		const double x = left + g + position.val * (segmentWidth + g);
+		slots[SegmentBegin + tab] = {x, top + g, x + segmentWidth, top + g + buttonSide};
+	}
 	double y = gridTop + viewport + g;
 	lines[0] = {left + g, y, left + width - g, y + 1}; y += 1 + g;
 	const double parameterTop = y;
@@ -710,7 +770,7 @@ bool BarGeometryAttributePanel::Advance(BarUISetClass& owner, const StateModeCla
 			: i >= SidesBegin && i < AuxBegin ? tool.sides == static_cast<unsigned>(i - SidesBegin + 3)
 			: auxiliaryOption ? (auxiliary & AuxiliaryBits[i-AuxBegin]) != Auxiliary::None
 			: constraintOption && rightSolid ? tool.rightSolid : constraintOption ? tool.constraint == (i == GeometryTrapezoidMode ? PlanarConstraint::Isosceles : static_cast<PlanarConstraint>(i-GeometryTriangleModeBegin))
-			: segment ? i-SegmentBegin == static_cast<int>(category_)
+			: segment ? GeometryPages[i-SegmentBegin].category == category_
 			: i >= StyleBegin && i < PatternBegin ? static_cast<int>(shapeFillMode) == i - StyleBegin
 				|| (shapeFillMode == draw3::shapes::FillMode::OutlineAndFill && i < StyleBegin+2)
 			: i >= PatternBegin && i < ThicknessBegin ? static_cast<int>(style.linePattern) == i - PatternBegin
@@ -843,7 +903,8 @@ bool BarGeometryAttributePanel::Advance(BarUISetClass& owner, const StateModeCla
 	next.categoriesAcceptInput &= categoriesAcceptInput;
 	for (int item = 0; item < CategoryCount; ++item) next.hits[item].enabled &= next.categoriesAcceptInput;
 	for (int item = SegmentBegin; item < GeometryControlCount; ++item)
-		next.hits[item].enabled &= buttons_[item]->icon.pct.IsSame() && buttons_[item]->name.pct.IsSame();
+		next.hits[item].enabled &= buttons_[item]->icon.pct.IsSame() && buttons_[item]->name.pct.IsSame()
+			&& categoryTabSlots_[item - SegmentBegin].IsSame();
 	for (size_t index = 0; index < attributeDividers_.size(); ++index)
 	{
 		auto& divider = *attributeDividers_[index]; const bool wanted = index == 0 ? showStyle && showStroke : showStroke;
@@ -887,7 +948,10 @@ bool BarGeometryAttributePanel::Advance(BarUISetClass& owner, const StateModeCla
 	}
 	// 工作区事实也随成功呈现换代；上侧轨道即使未移动，旧滚动捕获仍须失效。
 	changed_ |= frame_.workArea != next.workArea || frame_.scrollThumb != next.scrollThumb || frame_.categoryClip != next.categoryClip || frame_.categoriesAcceptInput != next.categoriesAcceptInput;
-	changed_ |= frame_.category != next.category;
+	const auto gridList = static_cast<size_t>(GeometryPages[static_cast<int>(category_)].list);
+	const auto pagesList = static_cast<size_t>(PanelListId::GeometryPages);
+	changed_ |= frame_.category != next.category || frame_.orderRevisions[gridList] != next.orderRevisions[gridList]
+		|| frame_.orderRevisions[pagesList] != next.orderRevisions[pagesList];
 	changed_ |= frame_.panel != next.panel || frame_.items != next.items || frame_.opacity != next.opacity || frame_.visible != next.visible || frame_.zoom != next.zoom;
 	frame_ = next;
 	UpdatePanelFrame(open);
@@ -1137,14 +1201,22 @@ bool BarGeometryAttributePanel::ResetPointerFeedback()
 	const bool changed = hovered_ >= 0 || pressed_ >= 0 || scrollDragging_ || holding;
 	hovered_ = -1; pressed_ = -1; scrollDragging_ = false; pressCancelled_ = true; return changed;
 }
-void BarGeometryAttributePanel::Execute(BarUISetClass& owner, int item, std::uint64_t revision, bool* accepted)
+// 调用方持有面板呈现锁和布局提交锁，确保两份代次在动作期间都不会改变。
+bool BarGeometryAttributePanel::PressOrderIsCurrent(const BarButtonSetClass& buttons, int item) const
 {
-	if (item < 0 || item >= GeometryControlCount || StateModeTransitionRevision() != revision) return;
+	const auto list = GeometryPressList(item);
+	if (list == PanelListId::Count) return true;
+	const auto index = static_cast<size_t>(list);
+	return pressOrderRevision_ == presented_.orderRevisions[index]
+		&& pressOrderRevision_ == buttons.panelLayoutRevisions[index];
+}
+bool BarGeometryAttributePanel::Execute(BarUISetClass& owner, int item, std::uint64_t revision, ShapeToolbarCategory category, bool* accepted)
+{
+	if (item < 0 || item >= GeometryControlCount || StateModeTransitionRevision() != revision) return false;
 	if (item < CategoryCount)
 	{
 		const auto preset = ShapeCategoryCatalog()[item].preset;
-		const auto f = PresentationSnapshot();
-		if (!preset || ShapeCategoryCatalog()[item].category != f.category || categoryRequest_ != static_cast<int>(f.category)) return; // 旧分类及禁用项都不可进入工具状态。
+		if (!preset || ShapeCategoryCatalog()[item].category != category || categoryRequest_ != static_cast<int>(category)) return false;
 		SetShapeToolPresetIfRevision(*preset, revision);
 	}
 	else if (item == CircleCenter || item == CircleBox) SetShapeCircleModeIfRevision(item == CircleCenter ? CreationMode::CenterRadius : CreationMode::Drag, revision);
@@ -1152,20 +1224,20 @@ void BarGeometryAttributePanel::Execute(BarUISetClass& owner, int item, std::uin
 	else if (item >= AuxBegin && item < GeometryTriangleModeBegin)
 	{
 		const auto current = GetStateModeVersionedSnapshot();
-		if (current.revision != revision) return;
+		if (current.revision != revision) return false;
 		const auto bit = AuxiliaryBits[item-AuxBegin];
 		SetShapeAuxiliaryIfRevision(bit,(GetShapeAuxiliary(current.state) & bit) == Auxiliary::None,revision);
 	}
 	else if (item >= GeometryTriangleModeBegin && item <= GeometryTrapezoidMode)
 	{
-		const auto current = GetStateModeVersionedSnapshot(); if (current.revision != revision) return;
+		const auto current = GetStateModeVersionedSnapshot(); if (current.revision != revision) return false;
 		const auto tool = GetShapeToolSpec(current.state);
 		if (item == GeometryTrapezoidMode && (tool.preset == PresetKind::Prism || tool.preset == PresetKind::Pyramid)) SetShapeRightSolidIfRevision(!tool.rightSolid,revision);
 		else SetShapePlanarConstraintIfRevision(item == GeometryTrapezoidMode ? (tool.constraint == PlanarConstraint::Isosceles ? PlanarConstraint::Free : PlanarConstraint::Isosceles) : static_cast<PlanarConstraint>(item-GeometryTriangleModeBegin),revision);
 	}
 	else if (item >= SegmentBegin)
 	{
-		categoryRequest_ = item-SegmentBegin; scrollRequest_ = 0; ResetPointerFeedback(); StopCarousel();
+		categoryRequest_ = static_cast<int>(GeometryPages[item-SegmentBegin].category); scrollRequest_ = 0; ResetPointerFeedback(); StopCarousel();
 	}
 	else if (item >= StyleBegin && item < PatternBegin) SetShapeFillModeIfRevision(static_cast<draw3::shapes::FillMode>(item - StyleBegin), revision);
 	else if (item >= PatternBegin && item < ThicknessBegin) SetShapeLinePatternIfRevision(static_cast<LinePattern>(item - PatternBegin), revision);
@@ -1173,7 +1245,7 @@ void BarGeometryAttributePanel::Execute(BarUISetClass& owner, int item, std::uin
 	else if (item == CloseButton) Close(owner);
 	// 仅有效动作报告接受；重复选择也推进 revision，不能把面板消费消息当作按钮成功。
 	if (accepted) *accepted = item == CloseButton || item >= SegmentBegin || StateModeTransitionRevision() == revision + 1;
-	owner.UpdateRendering();
+	return true;
 }
 bool BarGeometryAttributePanel::Pointer(BarUISetClass& owner, const ExMessage& message, bool cancelled, bool contactPointer, bool* accepted)
 {
@@ -1259,12 +1331,15 @@ bool BarGeometryAttributePanel::Pointer(BarUISetClass& owner, const ExMessage& m
 	if (message.message == WM_LBUTTONDOWN || message.message == WM_LBUTTONDBLCLK)
 	{
 		const auto state = GetStateModeVersionedSnapshot();
-		pressed_ = owner.barState.geometryAttribute && state.state.StateModeSelect == StateModeSelectEnum::IdtShape ? hit : -1;
-		pressRevision_ = state.revision; pressCancelled_ = false; hovered_ = -1;
 		{
+			std::lock_guard lock(presentationMutex_);
+			const int item = owner.barState.geometryAttribute && state.state.StateModeSelect == StateModeSelectEnum::IdtShape ? hit : -1;
+			pressed_ = item;
+			pressRevision_ = state.revision; pressCancelled_ = false; hovered_ = -1;
+			const auto list = GeometryPressList(item);
+			if (list != PanelListId::Count) pressOrderRevision_ = f.orderRevisions[static_cast<size_t>(list)];
 			// 只有可选择的图形类别参与长按固定，期限由交互 owner 的 ConsumeHoldWake 推进。
-			std::lock_guard lock(holdMutex_);
-			const int item = pressed_;
+			std::lock_guard holdLock(holdMutex_);
 			ResetHoldLocked();
 			holdItem_ = item >= 0 && item < CategoryCount && ShapeCategoryCatalog()[item].preset ? item : -1;
 			HoldProgressConfig config;
@@ -1278,20 +1353,27 @@ bool BarGeometryAttributePanel::Pointer(BarUISetClass& owner, const ExMessage& m
 	}
 	if (message.message == WM_LBUTTONUP)
 	{
-		const int pressed = pressed_; pressed_ = -1;
-		bool holdConsumed = false;
-		// Up 可能先于到期唤醒被处理：已到提交期限则先按长按提交，避免环满却无效果。
+		// Up 可能先于到期唤醒被处理：已到提交期限则先按长按提交。
 		(void)ConsumeHoldWake(owner, std::chrono::steady_clock::now());
+		int pressed;
+		bool executed = false;
 		{
-			// 完成后的抬起不再触发短按；进度环出现后未满即抬起视为中止，不选中也不固定。
-			std::lock_guard lock(holdMutex_);
-			holdConsumed = holdCommitted_ || (holdItem_ >= 0 && holdProgress_.Sample(std::chrono::steady_clock::now()).visible);
-			ResetHoldLocked();
+			std::scoped_lock lock(presentationMutex_, owner.barButtonSet.layoutCommitMutex);
+			pressed = pressed_; pressed_ = -1;
+			bool holdConsumed;
+			{
+				// 完成后的抬起不再触发短按；进度环出现后未满即抬起视为中止。
+				std::lock_guard holdLock(holdMutex_);
+				holdConsumed = holdCommitted_ || (holdItem_ >= 0 && holdProgress_.Sample(std::chrono::steady_clock::now()).visible);
+				ResetHoldLocked();
+			}
+			if (!holdConsumed && pressed >= 0 && hit == pressed && !pressCancelled_ && owner.barState.geometryAttribute
+				&& PressOrderIsCurrent(owner.barButtonSet, pressed))
+				executed = Execute(owner, pressed, pressRevision_, presented_.category, accepted);
 		}
-		if (!holdConsumed && pressed >= 0 && hit == pressed && !pressCancelled_ && owner.barState.geometryAttribute) Execute(owner, pressed, pressRevision_, accepted);
 		// 接触输入和鼠标都等待新的 Move 恢复悬停，释放回弹不被 hover 抢占。
 		hovered_ = -1;
-		if (pressed >= 0) owner.UpdateRendering(false);
+		if (pressed >= 0) owner.UpdateRendering(executed);
 		return inside || pressed >= 0;
 	}
 	return inside;

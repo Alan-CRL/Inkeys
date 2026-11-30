@@ -12,6 +12,7 @@
 #include <filesystem>
 #include <iostream>
 #include <fstream>
+#include <memory>
 #include <crtdbg.h>
 #include <wincodec.h>
 #include <algorithm>
@@ -20,6 +21,7 @@
 #include <chrono>
 #include <cstring>
 #include <span>
+#include <string>
 #include <thread>
 #include <vector>
 #include <bit>
@@ -43,6 +45,8 @@ import Inkeys.UI.PageControl;
 import Inkeys.UI.Freeze;
 import Inkeys.Other.Config;
 import Inkeys.UI.Bar.LayoutModel;
+import Inkeys.UI.Bar.PanelLayoutModel;
+import Inkeys.UI.Bar.EraserAttributeLayout;
 import Inkeys.Text.Font;
 import Inkeys.Conv.Text;
 import Inkeys.UI.UI3.Material;
@@ -57,6 +61,14 @@ extern const double BarThicknessTooltipCloseReserve;
 extern const double BarThicknessTooltipTitleFontSize;
 extern const double BarThicknessTooltipBodyFontSize;
 extern const double BarThicknessTooltipLineGap;
+
+class BarEraserAttributeTestAccess
+{
+public:
+	static void ObserveClear(BarEraserAttributePanel& panel,
+		Inkeys::Drawing::Draw3::Bridge::CommandResult (*publish)(Inkeys::Drawing::Draw3::Bridge::CommandType))
+	{ panel.clearCommandForTest_ = publish; }
+};
 
 namespace Inkeys::UI::Bar
 {
@@ -234,13 +246,32 @@ namespace Inkeys::UI::Bar
 		buttons.Load();
 		expect(buttons.MainLayoutSnapshot() == original && buttons.GetMoreButtonSnapshot().explicitMore == more.explicitMore,
 			"O2 reload preserves main fingerprint and More identities");
+		const auto large = buttons.ReadBarLayout();
+		std::optional<BarLayoutModel> compactOrder;
 		for (auto size : { BarSizeMode::Compact, BarSizeMode::Large })
 		{
+			const auto generation = buttons.LayoutGeneration();
 			SetSizeMode(static_cast<int>(size));
-			expect(frame() && AppliedSizeMode() == size, "O1 size transition rendered");
+			expect(frame() && AppliedSizeMode() == size && buttons.LayoutGeneration() == generation + 1,
+				"O1 size transition uses the layout reload generation");
+			const auto active = buttons.ReadBarLayout();
+			if (size == BarSizeMode::Compact && large && active)
+			{
+				expect(active->sizeMode == size && (*active)[Segment::B1] == (*large)[Segment::B1]
+					&& (*active)[Segment::More] == (*large)[Segment::More]
+					&& buttons.ApplyBarLayout(*large, *large) == BarButtonSetClass::ApplyResult::Stale,
+					"O1 new size shares B and rejects the old preset snapshot");
+				// 特意让 Redo 紧邻 Recall 之前，防止旧的运行时交换覆盖用户顺序。
+				compactOrder = Move(*active, {Segment::A1, 5}, {Segment::A1, 4}, buttons.GetLayoutCatalog());
+				expect(compactOrder && buttons.ApplyBarLayout(*active, *compactOrder) == BarButtonSetClass::ApplyResult::Applied
+					&& frame(), "O1 compact Redo can move before Recall");
+			}
+			else if (size == BarSizeMode::Large)
+				expect(active == large, "O1 compact edit preserves the large preset");
 			auto layout = ResolveBarButtonListLayout(buttons.buttonList.Snapshot(), BarButtonListLayoutKind::Main, {}, size);
 			std::vector<double> centers, targets;
 			std::vector<std::string> ids;
+			std::vector<BarButtonPresetEnum> history;
 			for (const auto& placement : layout.placements)
 			{
 				if (placement.button->id == BarButtonId::UserDivider)
@@ -251,12 +282,23 @@ namespace Inkeys::UI::Bar
 						"O1 actual divider dimensions");
 				}
 				if (IsExtensionBarButtonId(placement.button->id)) ids.push_back(placement.button->id);
+				const auto preset = placement.button->preset.load();
+				if (preset == BarButtonPresetEnum::Redo || preset == BarButtonPresetEnum::Recall)
+					history.push_back(preset);
 			}
+			if (size == BarSizeMode::Compact)
+				expect(history == std::vector<BarButtonPresetEnum>{BarButtonPresetEnum::Redo, BarButtonPresetEnum::Recall},
+					"O1 compact packing keeps the configured Redo/Recall order and one instance each");
 			expect(ids == std::vector<std::string>{ BarComponentId::Explorer, BarComponentId::Control,
 				BarComponentId::Desktop, BarComponentId::Taskmgr }, "O1 four explicit main components, no hidden or missing plugin slot");
 			expect(centers.size() == 2 && centers[1] - centers[0] == 6 && std::abs(targets[1] - targets[0]) == 6,
 				"O1 real main frame separates consecutive divider centers");
 		}
+		SetSizeMode(static_cast<int>(BarSizeMode::Compact));
+		expect(frame() && compactOrder && buttons.ReadBarLayout() == compactOrder,
+			"O1 switching back restores the edited compact preset");
+		SetSizeMode(static_cast<int>(BarSizeMode::Large));
+		expect(frame() && buttons.ReadBarLayout() == large, "O1 restores the large preset for lifetime checks");
 	}
 
 	static void TestBarLayoutLifetime(const std::function<void(bool, const char*)>& expect,
@@ -315,7 +357,8 @@ namespace Inkeys::UI::Bar
 		// ApplyBarLayout 不写盘；生产由设置业务队列写出最新完整配置，这里直接执行同一写入。
 		expect(config.Write(), "O2 queued full-config write");
 		Config restarted;
-		expect(restarted.ReadAll() && restarted.GetBarLayout() == ToConfig(final) &&
+		expect(restarted.ReadAll() && restarted.GetBarLayout() == config.GetBarLayout() &&
+			restarted.GetBarLayout().extension == ToConfig(final).extension &&
 			buttons.ReadBarLayout() == final && !buttons.GetMoreButtonSnapshot().HasButtons(),
 			"O2 final frame and disk agree with empty More");
 		std::vector<std::string> actual;
@@ -361,10 +404,193 @@ namespace Inkeys::UI::Bar
 		config.UI.Bar.IconOrder = 3;
 		config.Experimental.Inkeys3.UI3.SizeMode = 1;
 		config.UI.Bar.ShortcutButton.Appliance.Control = true;
-		expect(buttons.ApplyBarLayout(final, Reset(), true) == BarButtonSetClass::ApplyResult::Applied && frame()
-			&& config.Write() && restarted.ReadAll() && restarted.GetBarLayout() == Config{}.GetBarLayout()
+		const auto reset = Reset(final.sizeMode);
+		const auto expectedReset = ToConfig(reset, final.sizeMode, config.GetBarLayout());
+		expect(buttons.ApplyBarLayout(final, reset, true) == BarButtonSetClass::ApplyResult::Applied && frame()
+			&& config.Write() && restarted.ReadAll() && restarted.GetBarLayout() == expectedReset
 			&& restarted.GetLegacyBarComponents().empty() && restarted.UI.Bar.IconOrder.load() == 3
 			&& restarted.Experimental.Inkeys3.UI3.SizeMode.load() == 1, "H4 real reset retains preferences and clears flags");
+	}
+
+	static void TestEraserPanelReorder(const std::function<void(bool, const char*)>& expect)
+	{
+		using namespace Inkeys::Drawing::Draw3::SpeedEraser;
+		using Inkeys::Drawing::Draw3::Bridge::CommandType;
+		using Inkeys::Drawing::Draw3::Bridge::CommandResult;
+		auto fixture = std::make_unique<BarUISetClass>();
+		auto& owner = *fixture;
+		owner.barButtonSet.PresetInitialization();
+		owner.barButtonSet.RegisterBuiltInComponents();
+		owner.barButtonSet.InitializeBarLayout();
+		const auto defaults = owner.barButtonSet.ReadPanelLayout();
+		expect(defaults.has_value(), "committed eraser layout is available");
+		if (!defaults) return;
+		owner.barStyle.appliedSizeMode.store(static_cast<int>(BarSizeMode::Large));
+		owner.superellipseMap[BarUISetSuperellipseEnum::MainButton] =
+			std::make_shared<UiSuperellipseClass>(500, 500, 80, 80, 3.0, 1.0, std::nullopt, std::nullopt);
+		owner.shapeMap[BarUISetShapeEnum::MainBar] =
+			std::make_shared<UiShapeClass>(330, 0, 580, 80, 8, 8, 1, std::nullopt, std::nullopt);
+		auto* eraser = owner.barButtonSet.preset[static_cast<int>(BarButtonPresetEnum::Eraser)];
+		eraser->button.x.SetDirect(40); eraser->button.y.SetDirect(40);
+		eraser->button.w.SetDirect(70); eraser->button.h.SetDirect(70);
+		owner.barState.fold = false;
+		owner.barState.widgetPosition.mainBar = true;
+		owner.barState.widgetPosition.primaryBar = false;
+		owner.barState.eraserAttribute = true;
+		const bool savedAnimation = UiAnimationEnabled;
+		UiAnimationEnabled = true;
+		const auto tick = [&](int frames, double dt = 1.0 / 60, bool dragLocked = false, POINT origin = {})
+		{
+			for (int i = 0; i < frames; ++i)
+			{
+				owner.eraserAttribute.Advance(owner, dt, 1, 1, 96, {0,0,1400,900}, origin, 0, 0, nullptr, dragLocked, true);
+				owner.eraserAttribute.CommitPresented();
+			}
+			return owner.eraserAttribute.PresentationSnapshot();
+		};
+		const auto pointer = [&](EraserAttributeRect rect, USHORT message, bool down)
+		{
+			ExMessage m{};
+			m.x = static_cast<short>(std::lround(EraserRectCenterX(rect)));
+			m.y = static_cast<short>(std::lround(EraserRectCenterY(rect)));
+			m.message = message; m.lbutton = down;
+			bool accepted = false;
+			expect(owner.eraserAttribute.Pointer(owner, m, false, false, &accepted), "eraser panel owns pointer in its shell");
+			return accepted;
+		};
+		const auto tap = [&](EraserAttributeRect rect)
+		{
+			pointer(rect, WM_LBUTTONDOWN, true);
+			return pointer(rect, WM_LBUTTONUP, false);
+		};
+		const auto click = [&](const EraserAttributeLayout& geometry, int item) { return tap(geometry.items[item]); };
+		static std::optional<CommandType> clearCommand;
+		// 离屏测试保留真实命中和命令分派，仅替换需要运行中画布的发布端。
+		BarEraserAttributeTestAccess::ObserveClear(owner.eraserAttribute, [](CommandType command)
+		{
+			clearCommand = command;
+			return CommandResult::NotRunning;
+		});
+		auto current = *defaults;
+		for (const bool second : {false, true})
+		{
+			owner.barState.eraserSensitivityOpen = true;
+			const auto before = tick(90);
+			clearCommand.reset();
+			if (second) pointer(before.geometry.items[8], WM_LBUTTONDOWN, true);
+			auto next = current;
+			next[PanelListId::EraserSizes] = second ? PanelList{"Medium","Large","Small"} : PanelList{"Large","Small","Medium"};
+			next[PanelListId::EraserActions] = second ? PanelList{"Clear","Palm","Divider","Automatic"}
+				: PanelList{"Palm","Automatic","Divider","Clear"};
+			expect(owner.barButtonSet.ApplyPanelLayout(current, next) == BarButtonSetClass::ApplyResult::Applied,
+				"commit valid eraser permutations while open");
+			current = next;
+			const auto start = tick(1, 0);
+			expect(start.geometry.items == before.geometry.items, "eraser reorder starts at current item positions");
+			const auto moving = tick(1);
+			if (!second)
+			{
+				bool foundOverlap = false;
+				for (int i = 0; i < 24; ++i)
+				{
+					const auto overlapFrame = tick(1, UiDefaultOperationDur / 48.0);
+					const auto& overlapGeometry = overlapFrame.geometry;
+					const auto overlap = IntersectEraserRect(overlapGeometry.panel,
+						IntersectEraserRect(overlapGeometry.items[0], overlapGeometry.items[10]));
+					if (overlap.Width() < 4 || overlap.Height() < 4) continue;
+					foundOverlap = true;
+					const bool palm = PalmEraserPreferencesSnapshot().enabled;
+					expect(!tap(overlap) && !clearCommand && PalmEraserPreferencesSnapshot().enabled == palm &&
+						owner.barState.eraserSensitivityOpen, "overlapping moving Palm and Clear ignore taps");
+					break;
+				}
+				expect(foundOverlap, "reorder samples Palm crossing Clear");
+			}
+			const auto settled = tick(90);
+			const auto& g = settled.geometry;
+			if (second)
+				expect(!pointer(g.items[8], WM_LBUTTONUP, false),
+					"sensitivity pressed before a reorder cannot dispatch even after it settles");
+			const std::array order = second ? std::array{2,3,1,0,10,4} : std::array{3,1,2,10,4,0};
+			for (size_t i = 1; i < order.size(); ++i)
+				expect(g.items[order[i-1]].right < g.items[order[i]].left, "presented eraser items follow their configured order");
+			expect(g.items[order[2]].right < g.dividers[0].left && g.dividers[0].right < g.items[order[3]].left
+				&& (second ? g.palm.right < g.dividers[1].left && g.dividers[1].right < g.automatic.left
+					: g.automatic.right < g.dividers[1].left && g.dividers[1].right < g.items[0].left),
+				"fixed and flexible dividers occupy their configured boundaries");
+			expect(moving.panelVisible && moving.menuVisible && moving.panelOpacity == 1
+				&& moving.geometry.items[4] != before.geometry.items[4] && moving.geometry.items[4] != g.items[4]
+				&& moving.geometry.dividers[1] != before.geometry.dividers[1] && moving.geometry.dividers[1] != g.dividers[1],
+				"eraser buttons and dividers move while both surfaces remain expanded");
+			expect(std::abs(EraserRectCenterX(g.items[0])-EraserRectCenterX(g.anchor)) < 0.001,
+				"reordered large Clear stays on the eraser center");
+			for (const auto& frame : {moving, settled})
+				expect(frame.menuVisible && std::abs(EraserRectCenterX(frame.geometry.menu)-EraserRectCenterX(frame.geometry.automatic)) < 0.001,
+					"open sensitivity menu follows Automatic during reorder");
+			SetGlobalEraserPreference(-1, static_cast<int>(Sensitivity::Medium));
+			expect(click(g, 8) && EraserPreferencesSnapshot().sensitivity == Sensitivity::High,
+				"relocated menu applies its sensitivity preset");
+			for (int i = 1; i <= 3; ++i)
+			{
+				SetGlobalEraserPreference(static_cast<int>(BaseSizePresets[i % 3]));
+				expect(click(g, i) && EraserPreferencesSnapshot().baseSize == BaseSizePresets[i-1],
+					"each relocated eraser size applies its own preset");
+			}
+			const bool automatic = GetAutomaticState(EraserPreferencesSnapshot()) == AutomaticState::On;
+			expect(click(g, 4) && (GetAutomaticState(EraserPreferencesSnapshot()) == AutomaticState::On) != automatic,
+				"relocated Automatic body toggles the automatic preference");
+			const bool palm = PalmEraserPreferencesSnapshot().enabled;
+			expect(click(g, 10) && PalmEraserPreferencesSnapshot().enabled != palm,
+				"relocated Palm toggles the palm eraser preference");
+			clearCommand.reset();
+			expect(!click(g, 0) && clearCommand == CommandType::Clear && owner.barState.eraserAttribute,
+				"aligned Clear dispatches Clear and a rejected command keeps the panel open");
+			if (second)
+				expect(click(g, 5) && owner.barState.eraserSensitivityOpen, "relocated Automatic arrow opens its menu");
+		}
+		expect(owner.barButtonSet.ApplyPanelLayout(current, *defaults) == BarButtonSetClass::ApplyResult::Applied,
+			"restore default eraser order while open");
+		owner.barState.eraserSensitivityOpen = true;
+		const auto beforeRelease = tick(1, UiDefaultOperationDur / 8.0);
+		tick(1, 0, true);
+		constexpr double absorbedX = 20;
+		owner.superellipseMap[BarUISetSuperellipseEnum::MainButton]->x.SetDirect(500 + absorbedX);
+		// 真实工作区换算后会裁到面板中段，释放帧必须沿用已平移的拖动工作区。
+		const POINT releaseOrigin{-static_cast<LONG>(std::lround(EraserRectCenterX(beforeRelease.geometry.panel))), 0};
+		const auto release = tick(1, 0, false, releaseOrigin);
+		// 与已有橡皮换边用例一致，零时间首帧只允许吸收的坐标位移。
+		const auto nearRect = [](EraserAttributeRect a, EraserAttributeRect b)
+		{
+			constexpr double tolerance = 0.000001;
+			return std::abs(a.left-b.left) < tolerance && std::abs(a.top-b.top) < tolerance &&
+				std::abs(a.right-b.right) < tolerance && std::abs(a.bottom-b.bottom) < tolerance;
+		};
+		const auto expectGeometry = [&](const EraserAttributeLayout& before, const EraserAttributeLayout& after,
+			double offset, const char* description)
+		{
+			const auto same = [&](EraserAttributeRect a, EraserAttributeRect b)
+			{ return nearRect(OffsetEraserRect(a, offset, 0), b); };
+			bool matched = same(before.panel, after.panel) && same(before.menu, after.menu);
+			for (size_t i = 0; i < before.items.size(); ++i) matched &= same(before.items[i], after.items[i]);
+			for (size_t i = 0; i < before.dividers.size(); ++i) matched &= same(before.dividers[i], after.dividers[i]);
+			expect(matched, description);
+		};
+		expectGeometry(beforeRelease.geometry, release.geometry, absorbedX,
+			"same-side drag release offsets current reorder geometry without lag");
+		owner.barState.widgetPosition.primaryBar = true;
+		const auto switchStart = tick(1, 0);
+		expect(switchStart.panelVisible && switchStart.geometry.below == release.geometry.below,
+			"side switch starts by collapsing the old side");
+		expectGeometry(release.geometry, switchStart.geometry, 0,
+			"side switch starts at the current interpolated eraser geometry");
+		const auto reopened = tick(90);
+		expect(reopened.panelVisible && reopened.geometry.below && reopened.panelPose.scale == 1 &&
+			reopened.geometry.items[1].right < reopened.geometry.items[2].left &&
+			reopened.geometry.items[2].right < reopened.geometry.items[3].left &&
+			reopened.geometry.items[0].right < reopened.geometry.automatic.left &&
+			reopened.geometry.automatic.right < reopened.geometry.palm.left,
+			"reopened side uses the final eraser lists");
+		UiAnimationEnabled = savedAnimation;
 	}
 
 	static void TestBarLayoutRestart(const std::function<void(bool, const char*)>& expect)
@@ -397,6 +623,7 @@ namespace Inkeys::UI::Bar
 			startup.InitializeBarLayout();
 			expect(!fs::exists(file), "H5 factory layout startup performs no write");
 		}
+		TestEraserPanelReorder(expect);
 		config.UI.Bar.ShortcutButton.Appliance.Explorer = true;
 		config.UI.Bar.ShortcutButton.Appliance.Control = true;
 		config.UI.Bar.ShortcutButton.System.Desktop = true;
@@ -429,6 +656,41 @@ namespace Inkeys::UI::Bar
 			auto time = fs::last_write_time(file);
 			startup.InitializeBarLayout();
 			expect(config.GetBarLayout() == before && fs::last_write_time(file) == time, "H5 second startup neither appends nor saves");
+			const auto panel = startup.ReadPanelLayout();
+			if (!panel) { expect(false, "H5 committed panel layout"); return; }
+			auto reordered = *panel;
+			const bool moved = Move(reordered[PanelListId::DrawColors], 0, 1);
+			reordered[PanelListId::EraserActions].pop_back();
+			expect(moved && startup.ApplyPanelLayout(*panel, reordered) == BarButtonSetClass::ApplyResult::Applied
+				&& startup.ApplyPanelLayout(*panel, reordered) == BarButtonSetClass::ApplyResult::Stale
+				&& !startup.ConsumeLayoutReload(), "H5 panel commit validates revision without reloading main buttons");
+			reordered[PanelListId::EraserActions] = (*panel)[PanelListId::EraserActions];
+			expect(startup.ReadPanelLayout() == reordered
+				&& startup.ApplyPanelLayout(reordered, reordered) == BarButtonSetClass::ApplyResult::Unchanged,
+				"H5 only the invalid panel list is reset");
+			expect(reopened.ReadAll() && reopened.GetPanelLayout() == *panel,
+				"H5 panel commit leaves the on-disk layout unchanged until the caller saves");
+			expect(config.Write() && reopened.ReadAll() && reopened.GetPanelLayout() == reordered,
+				"H5 caller save persists committed panel order");
+		}
+		{
+			// 旧文件保留用户的大尺寸顺序，启动写回同时派生小尺寸并修复面板。
+			std::ofstream output(file, std::ios::binary | std::ios::trunc);
+			output << R"({"UI":{"Bar":{"FixedButtonsA1":[{"Id":"Inkeys.Bar.Recall"},{"Id":"Inkeys.Bar.Select"},{"Id":"Inkeys.Bar.Draw"},{"Id":"Inkeys.Bar.Geometry"},{"Id":"Inkeys.Bar.Eraser"},{"Id":"Inkeys.Bar.Clean"}],"Panels":{"Draw":{"Colors":[42],"PenTypes":["Laser","Brush","Highlighter","HardPen","SoftPen"]}}}}})";
+			output.close();
+			expect(output.good() && config.ReadAll(), "H5 private old preset reload");
+			const auto before = config.GetBarLayout();
+			BarButtonSetClass startup;
+			startup.PresetInitialization();
+			startup.InitializeBarLayout();
+			const auto saved = config.GetBarLayout();
+			const auto panels = startup.ReadPanelLayout();
+			expect(saved.a1 == before.a1 && saved.compactA1 == DeriveCompactFixedButtonsA1(before.a1)
+				&& reopened.ReadAll() && reopened.GetBarLayout() == saved && panels && reopened.GetPanelLayout() == panels,
+				"H5 startup save persists size derivation and normalized panels");
+			expect(panels && (*panels)[PanelListId::DrawColors] == DefaultList(PanelListId::DrawColors)
+				&& (*panels)[PanelListId::DrawPenTypes] == PanelList{"Laser", "Brush", "Highlighter", "HardPen", "SoftPen"},
+				"H5 startup replaces invalid panel list and preserves valid custom order");
 		}
 		auto model = Reset();
 		model[Segment::B1] = { { BarComponentId::Explorer }, { BarButtonId::UserDivider, BarButtonSizeKind::OneTwo },

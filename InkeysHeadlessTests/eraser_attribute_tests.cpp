@@ -1,8 +1,10 @@
 ﻿#include "../Inkeys/Inkeys/Drawing/Draw3/Draw3.SpeedEraser.h"
 #include "../Inkeys/Inkeys/Drawing/Draw3/Draw3.Bridge.h"
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <iostream>
+#include <utility>
 
 import Inkeys.UI.Bar.EraserAttributeMotion;
 import Inkeys.UI.UI3.Animation;
@@ -69,6 +71,68 @@ int RunEraserAttributeTests()
 		}
 	}
 	{
+		using Item=EraserAttributeItem;
+		EraserAttributeLayoutInput input;
+		input.work={0,0,1400,900};input.main={500,420,800,505};input.anchor={615,425,685,495};
+		input.sizes={2,0,1};input.actions={Item::Palm,Item::Automatic,Item::None,Item::Clear};
+		for(const bool reversed:{false,true})
+		{
+			input.reversed=reversed;
+			input.limitToMainButton=true;input.mainButton=input.anchor;
+			const auto l=ResolveEraserAttributeLayout(input);
+			expect(std::abs(EraserRectCenterX(l.items[0])-EraserRectCenterX(input.anchor))<0.001,
+				"large clear stays centered on the eraser entry when it moves to the end of the action list");
+			expect(reversed
+				?l.items[0].right<l.dividers[0].left && l.dividers[0].right<l.palm.left
+					&& l.automatic.right<l.dividers[1].left && l.dividers[1].right<l.previews[2].left
+				:l.previews[1].right<l.dividers[0].left && l.dividers[0].right<l.palm.left
+					&& l.automatic.right<l.dividers[1].left && l.dividers[1].right<l.items[0].left,
+				"reversal changes segment order with the moved divider");
+			expect(l.palm.right<l.automatic.left && l.items[4].right==l.items[5].left
+				&& l.items[4].left==l.automatic.left && l.items[5].right==l.automatic.right
+				&& std::abs(EraserRectCenterX(l.menu)-EraserRectCenterX(l.automatic))<0.001,
+				"palm keeps its order within the segment and the arrow and menu follow automatic");
+			expect(l.previews[2].right<l.previews[0].left && l.previews[0].right<l.previews[1].left
+				&& l.previewClips[2].right==l.previewClips[0].left && l.previewClips[0].right==l.previewClips[1].left,
+				"reordered previews keep their segment order and neighboring clips");
+			for(size_t i=0;i<input.sizes.size();++i)
+				expect(l.items[i+1].Contains(EraserRectCenterX(l.previews[i]),EraserRectCenterY(l.previews[i])),
+					"reordered preview hit rect stays indexed by size");
+		}
+		input.main.bottom=462.5;input.anchor={630,425,662.5,457.5};
+		input.sizeMode=BarSizeMode::Compact;input.limitToMainButton=false;
+		for(const bool reversed:{false,true})
+		{
+			input.reversed=reversed;
+			for(const auto actions:{
+				std::array{Item::Clear,Item::None,Item::Palm,Item::Automatic},
+				std::array{Item::Palm,Item::Automatic,Item::None,Item::Clear}})
+			{
+				input.actions=actions;
+				const auto l=ResolveEraserAttributeLayout(input);
+				expect(l.items[0]==EraserAttributeRect{} && l.dividers[1]==EraserAttributeRect{}
+					&& l.dividers[0].Width()>0 && l.palm.right<l.automatic.left,
+					"compact omits the flexible divider at either edge after hiding clear");
+			}
+			input.actions={Item::Palm,Item::None,Item::Clear,Item::Automatic};
+			const auto l=ResolveEraserAttributeLayout(input);
+			expect(l.items[0]==EraserAttributeRect{} && std::abs(EraserRectCenterX(l.panel)-EraserRectCenterX(input.anchor))<0.001,
+				"compact stays centered with a visible flexible divider");
+			expect(reversed
+				?l.automatic.right<l.dividers[0].left && l.dividers[0].right<l.palm.left
+					&& l.palm.right<l.dividers[1].left && l.dividers[1].right<l.previews[2].left
+				:l.previews[1].right<l.dividers[0].left && l.dividers[0].right<l.palm.left
+					&& l.palm.right<l.dividers[1].left && l.dividers[1].right<l.automatic.left,
+				"compact retains an interior flexible divider before reversing segments");
+			const auto divider=l.dividers[reversed?0:1];
+			const double left=reversed?l.automatic.right:l.palm.right;
+			const double right=reversed?l.palm.left:l.automatic.left;
+			expect(std::abs(divider.left-left-EraserAttributeDividerGapDip)<0.001
+				&& std::abs(right-divider.right-EraserAttributeDividerGapDip)<0.001,
+				"compact flexible divider keeps the 2 DIP gap on both sides");
+		}
+	}
+	{
 		// 非居中底栏：面板不越过主按钮外侧边（向右展开限左边、向左展开限右边）；未越过时与不限制一致。
 		for(const bool reversed:{false,true})
 		{
@@ -87,6 +151,26 @@ int RunEraserAttributeTests()
 			input.limitToMainButton=false;const auto farFree=ResolveEraserAttributeLayout(input);
 			input.limitToMainButton=true;const auto farLimited=ResolveEraserAttributeLayout(input);
 			expect(farFree.panel==farLimited.panel,"panels that do not cross the main button stay centered");
+		}
+	}
+	{
+		// 默认列表，悬浮主栏中的橡皮移到紧靠主按钮的第一个 A1 槽。
+		for(const bool reversed:{false,true})
+		{
+			EraserAttributeLayoutInput input;input.work={0,0,1400,900};input.main={500,420,880,500};
+			input.reversed=reversed;input.limitToMainButton=true;
+			input.mainButton=reversed?EraserAttributeRect{885,420,965,500}:EraserAttributeRect{415,420,495,500};
+			input.anchor=reversed?EraserAttributeRect{805,425,875,495}:EraserAttributeRect{505,425,575,495};
+			const auto layout=ResolveEraserAttributeLayout(input);
+			expect(std::abs(EraserRectCenterX(layout.items[0])-EraserRectCenterX(input.anchor))<0.001,
+				"large default Clear stays centered when Eraser is first in A1");
+			expect(reversed?layout.panel.right>input.mainButton.right:layout.panel.left<input.mainButton.left,
+				"large Clear alignment takes priority over the floating main-button edge");
+			input.work=reversed?EraserAttributeRect{0,0,850,900}:EraserAttributeRect{530,0,1400,900};
+			const auto clipped=ResolveEraserAttributeLayout(input);
+			expect(std::abs(EraserRectCenterX(clipped.items[0])-EraserRectCenterX(input.anchor))<0.001
+				&& clipped.panel.left>=input.work.left && clipped.panel.right<=input.work.right,
+				"work-area clipping retains the Clear center near the edge");
 		}
 	}
 	{
@@ -234,7 +318,7 @@ int RunEraserAttributeTests()
 		expect(l.items[1].right<=l.items[2].left+0.001 && l.items[2].right<=l.items[3].left+0.001,"circle hit regions remain disjoint after clipping");
 		if(reversed)expect(l.palm.right<l.items[0].left && l.items[4].right<l.palm.left && l.items[0].right<l.previews[0].left,"B reversal exchanges complete side groups");
 		else expect(l.previews[2].right<l.items[0].left && l.items[0].right<l.items[4].left && l.items[5].right<l.palm.left,"B standard circles/clear/automatic/palm order");
-		const double expectedClear=(std::clamp)(EraserRectCenterX(input.anchor),input.work.left+ButtonTwoSideDip/2,input.work.right-ButtonTwoSideDip/2);
+		const double expectedClear=EraserRectCenterX(input.anchor);
 		expect(std::abs(EraserRectCenterX(l.items[0])-expectedClear)<0.001,"clear stays anchored while asymmetric sides extend independently");
 		const double gap1=l.previews[1].left-l.previews[0].right,gap2=l.previews[2].left-l.previews[1].right;
 		expect(std::abs(gap1-16.0)<0.001 && std::abs(gap2-16.0)<0.001,"normal circle edge gaps remain 16 DIP");

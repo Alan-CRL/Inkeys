@@ -132,7 +132,8 @@ int RunRecallAttributeTests()
 		state = ApplyRecallChromeEvent(state, RecallChromeEvent::Availability, { true, false });
 		state = ApplyRecallChromeCommandResult(state, false, state.availability, true);
 		auto view = ResolveRecallChrome(state, false, true);
-		expect(!view.popupOpen && view.mainUndoVisible && view.mainRedoVisible && view.undoEnabled && !view.redoEnabled,
+		expect(!view.popupOpen && view.mainUndoVisible && view.mainRedoVisible && view.undoEnabled && !view.redoEnabled
+			&& !view.undoExpanded && !view.redoExpanded,
 			"compact size keeps undo and redo on the bar without a popup");
 		view = ResolveRecallChrome(state, true, true);
 		expect(!view.popupOpen && !view.mainUndoVisible && !view.mainRedoVisible,

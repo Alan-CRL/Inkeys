@@ -602,7 +602,8 @@ namespace Inkeys::UI::Bar
 			{
 				if (const auto* prototype = prototypes->preset[static_cast<int>(preset)]) slot = Clone(*prototype);
 			};
-			if (button->preset == BarButtonPresetEnum::Recall) companion(redo, BarButtonPresetEnum::Redo);
+			if (inputs.sizeMode == BarSizeMode::Large && button->preset == BarButtonPresetEnum::Recall)
+				companion(redo, BarButtonPresetEnum::Redo);
 			if (button->preset == BarButtonPresetEnum::Freeze) companion(pierce, BarButtonPresetEnum::Pierce);
 			styleDirty = true;
 			return button;
@@ -684,7 +685,7 @@ namespace Inkeys::UI::Bar
 				}
 			return {};
 		}
-		// 与真实主栏 Load 同序：A1（Redo 插在撤回前）、交界线、B1、More、交界线、A2（穿透插在定格前）。
+		// 与真实主栏 Load 同序；仅大尺寸在撤回前插入 Redo 伴随项。
 		void Project()
 		{
 			main.clear(); visible.clear(); panelButtons.explicitMore.clear(); identities.clear();
@@ -733,7 +734,7 @@ namespace Inkeys::UI::Bar
 					// 抓起项（及其伴随项）直接移出运行时列表，其余按钮靠布局动画补位，不做隐藏收拢。
 					if (lifted && SamePosition(*lifted,pos)) continue;
 					const auto key = b->preset.load();
-					if (key == BarButtonPresetEnum::Recall) append(redo, PreviewHitKind::Companion, pos);
+					if (!compact && key == BarButtonPresetEnum::Recall) append(redo, PreviewHitKind::Companion, pos);
 					if (key == BarButtonPresetEnum::Freeze) append(pierce, PreviewHitKind::Companion, pos);
 					append(b, key == BarButtonPresetEnum::Divider ? PreviewHitKind::UserDivider : PreviewHitKind::Item, pos);
 				}
@@ -1070,18 +1071,7 @@ namespace Inkeys::UI::Bar
 			std::vector<PreviewHit> items;
 			for (const auto& h : pending.items)
 				if (h.position && h.position->segment == zone && h.kind != PreviewHitKind::Companion)
-				{
-					auto item = h;
-					// 小尺寸的 Redo 与 Recall 共用一个编辑位置，缝隙越过整个组合。
-					if (redo && redo->IsVisible() && zone == Segment::A1 && inputs.sizeMode == BarSizeMode::Compact
-						&& model[zone][h.position->index].Id == BarButtonId::Recall)
-					{
-						const auto companion = Pixels(redo->button,frame.scale);
-						item.rect.left = (std::min)(item.rect.left,companion.left);
-						item.rect.right = (std::max)(item.rect.right,companion.right);
-					}
-					items.push_back(item);
-				}
+					items.push_back(h);
 			const bool rtl = inputs.iconOrder == 3 && zone != Segment::More;
 			// 两个可见项间可能隔着隐藏项；原位放下应保留整个模型的次序。
 			size_t leftGap = 0;

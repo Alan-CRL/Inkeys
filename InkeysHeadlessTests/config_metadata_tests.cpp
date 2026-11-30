@@ -1,5 +1,6 @@
 ﻿#include "../Inkeys/IdtConfiguration.h"
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <filesystem>
@@ -12,6 +13,8 @@
 
 import Inkeys.Other.Config;
 import Inkeys.UI.Bar.LayoutModel;
+import Inkeys.UI.Bar.Metrics;
+import Inkeys.UI.Bar.PanelLayoutModel;
 import Inkeys.Conv.Text;
 
 namespace
@@ -123,7 +126,7 @@ namespace
 			cfg.GetBarLayout().extension == BarLayoutEntries{ { "missing.sample", BarButtonSizeKind::TwoTwo, false } },
 			"schema flag mapping, codec size fallback and visibility");
 		auto before = cfg.GetBarLayout();
-		auto imported = ToConfig(ImportLegacy(FromConfig(before, {}), expectedIds));
+		auto imported = NormalizeBarLayoutForStartup(before, {}, expectedIds, true);
 		// 另一个保存者只能写出旧组合或新组合。由独立 Config 重新读取每个实际文件。
 		for (int attempt = 0; attempt < 8; ++attempt)
 		{
@@ -147,9 +150,42 @@ namespace
 			"new configuration reopens all imported entries and cleared flags");
 		restarted.UI.Bar.IconOrder = 3;
 		restarted.Experimental.Inkeys3.UI3.SizeMode = 1;
-		restarted.ReplaceBarLayout(ToConfig(Reset()), true);
+		restarted.ReplaceBarLayout(ToConfig(Reset(BarSizeMode::Compact), BarSizeMode::Compact, restarted.GetBarLayout()), true);
 		check(restarted.GetBarLayout() == fresh && restarted.UI.Bar.IconOrder.load() == 3 &&
 			restarted.Experimental.Inkeys3.UI3.SizeMode.load() == 1, "layout reset preserves display preferences");
+
+		auto panelLayout = Config{}.GetPanelLayout();
+		for (std::size_t i = 0; i < panelLayout.lists.size(); ++i)
+		{
+			const auto id = static_cast<PanelListId>(i);
+			check(panelLayout[id] == DefaultList(id), "panel schema uses canonical defaults");
+			auto& list = panelLayout[id];
+			if (list.size() > 1) std::rotate(list.begin(), list.begin() + 1 + i % (list.size() - 1), list.end());
+		}
+		auto distinct = fresh;
+		std::swap(distinct.a1[0], distinct.a1[1]);
+		std::swap(distinct.compactA1[0], distinct.compactA1[5]);
+		std::swap(distinct.compactA2[0], distinct.compactA2[1]);
+		restarted.ReplaceBarLayout(distinct, true);
+		restarted.ReplacePanelLayout(panelLayout);
+		Config reread;
+		check(restarted.Write() && reread.ReadAll() && reread.GetBarLayout() == distinct
+			&& reread.GetPanelLayout() == panelLayout, "distinct size presets and every reordered panel round trip");
+
+		auto partial = ReadJson(file);
+		auto& bar = partial["UI"]["Bar"];
+		bar.removeMember("CompactFixedButtonsA1");
+		bar.removeMember("CompactFixedButtonsA2");
+		bar["Panels"]["Draw"]["Colors"] = 42;
+		write(partial);
+		check(reread.ReadAll() && reread.GetPanelLayout()[PanelListId::DrawColors].empty()
+			&& reread.GetPanelLayout()[PanelListId::DrawPenTypes] == panelLayout[PanelListId::DrawPenTypes],
+			"bad panel element type is isolated for startup repair");
+		reread.Config.AutoClean = true;
+		check(reread.Write() && !reread.ReadAllHasValue("UI.Bar.CompactFixedButtonsA1")
+			&& !reread.ReadAllHasValue("UI.Bar.CompactFixedButtonsA2")
+			&& ReadJson(file)["UI"]["Bar"]["Panels"]["Draw"]["Colors"] == Json::Value(42),
+			"pre-Bar config write preserves missing presets and the bad panel field until normalization");
 	}
 }
 

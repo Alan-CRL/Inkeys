@@ -98,6 +98,7 @@
     <ClCompile Include="..\Inkeys\Inkeys\UI\Bar\Bar.AutoCollapse.cppm" />
     <ClCompile Include="..\Inkeys\Inkeys\UI\Bar\Bar.MainLayoutPolicy.cppm" />
     <ClCompile Include="..\Inkeys\Inkeys\UI\Bar\Bar.LayoutModel.cppm" />
+    <ClCompile Include="..\Inkeys\Inkeys\UI\Bar\Bar.PanelLayoutModel.cppm" />
     <ClCompile Include="..\Inkeys\Inkeys\UI\Bar\Bar.DisplayTransition.cppm" />
     <ClCompile Include="..\Inkeys\Inkeys\UI\Bar\Bar.WindowGeometry.cppm" />
     <ClCompile Include="..\Inkeys\Inkeys\UI\Bar\Bar.PresentDecision.cppm" />
@@ -283,6 +284,7 @@
 	<ClCompile Include="ui3_gesture_tests.cpp" />
 	<ClCompile Include="ui3_progress_tests.cpp" />
 	<ClCompile Include="bar_layout_model_tests.cpp" />
+    <ClCompile Include="panel_layout_model_tests.cpp" />
 	<ClCompile Include="drag_session_tests.cpp" />
 	<ClCompile Include="ui3_list_layout_tests.cpp" />
 	<ClCompile Include="ui3_panel_stack_tests.cpp" />

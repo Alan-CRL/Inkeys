@@ -272,7 +272,7 @@ namespace Inkeys::UI::Setting::ComponentEditor
 		in.targetHeight = Design::Pixels(64);
 		// 提示浮窗按设置窗口的系统 DIP 缩放，不随预览（主栏）缩放与尺寸档位变化。
 		in.hintScale = Design::Pixels(1.0F);
-		in.sizeMode = NormalizeBarSizeMode(cfg.SizeMode.load());
+		in.sizeMode = published->sizeMode;
 		in.iconOrder = config.UI.Bar.IconOrder.load();
 		in.edgeLighting = cfg.EdgeLighting.Enable.load();
 		in.dynamicLighting = cfg.EdgeLighting.Dynamic.load();

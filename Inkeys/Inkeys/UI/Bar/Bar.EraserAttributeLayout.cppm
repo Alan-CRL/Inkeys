@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstddef>
 #include "../../Drawing/Draw3/Draw3.SpeedEraser.h"
 
 export module Inkeys.UI.Bar.EraserAttributeLayout;
@@ -25,24 +26,28 @@ export namespace Inkeys::UI::Bar
 		Clear, Small, Medium, Large, Automatic, Extension, Low, Normal, High, Settings, Palm,
 		Count, None = -1
 	};
+	// None 在动作列表中表示灵活分割线；items 仍按按钮语义索引。
+	inline constexpr std::array<EraserAttributeItem,4> DefaultEraserAttributeActions{
+		EraserAttributeItem::Clear,EraserAttributeItem::None,EraserAttributeItem::Automatic,EraserAttributeItem::Palm};
 	struct EraserAttributeLayout
 	{
 		EraserAttributeRect panel, menu, previewRegion, automatic, automaticDivider, palm, menuTitle, anchor, work;
 		std::array<EraserAttributeRect,3> previews{}, previewClips{};
 		std::array<EraserAttributeRect, 11> items{};
 		std::array<EraserAttributeRect, 2> dividers{};
+		std::size_t fixedDividerIndex = 0;
 		std::array<double, 3> previewDiameters{};
 		Inkeys::Drawing::Draw3::EraserShape shape = Inkeys::Drawing::Draw3::EraserShape::Circle;
 		double previewCornerRadius = 6;
 		bool below = false, reversed = false, menuBelow = false, horizontalOverflow = false;
-		// 小尺寸：不含清空按钮，items[0] 与 dividers[1] 为空矩形。
+		// 小尺寸不含清空；省略的分割线为空矩形。
 		bool compact = false;
 		friend bool operator==(const EraserAttributeLayout&, const EraserAttributeLayout&) = default;
 	};
 	struct EraserAttributeLayoutInput
 	{
 		EraserAttributeRect main, anchor, work;
-		// 非居中底栏时面板不越过主按钮外侧边（ClampBarAttributePanelLeft）；居中底栏不限制。
+		// 非居中底栏的小尺寸面板受主按钮外侧边限制。
 		EraserAttributeRect mainButton;
 		bool limitToMainButton = false;
 		double dpiScale = 1, zoom = 1;
@@ -53,6 +58,9 @@ export namespace Inkeys::UI::Bar
 		bool lockPanelSide = false;
 		// 界面尺寸：小尺寸面板高 42.5，按钮 1×1，去掉清空按钮。
 		BarSizeMode sizeMode = BarSizeMode::Large;
+		// 由已规范化列表提供排列；尺寸值为三档预览的语义索引。
+		std::array<std::size_t,3> sizes{0,1,2};
+		std::array<EraserAttributeItem,4> actions=DefaultEraserAttributeActions;
 		// 测试可以注入大于面板高度的直径，生产始终传三档基础尺寸。
 		std::array<float, 3> diametersDip{
 			static_cast<float>(Inkeys::Drawing::Draw3::SpeedEraser::BaseSizePresets[0]),
@@ -138,25 +146,96 @@ export namespace Inkeys::UI::Bar
 		// 所有工作区均使用正常留白；极窄时只裁剪面板，不进入紧凑布局。
 		const double gap=EraserAttributeStandardGapDip,circleGap=EraserAttributeCircleGapDip;
 		const double circleSide=diameters+circleGap*4;
-		// 手掌橡皮开关紧邻自动粗细组右侧，不加分割线，倒转时整组一起移动。
+		using Item=EraserAttributeItem;
+		// Small 代表整段预览；固定与灵活分割线等宽，输出按从左到右编号。
+		std::array<Item,6> slots{Item::Small,Item::None};
+		std::size_t count=2;
+		auto actions=input.actions;
+		auto actionEnd=actions.end();
+		if(compact)actionEnd=std::remove(actions.begin(),actionEnd,Item::Clear);
+		for(auto it=actions.begin();it!=actionEnd;++it)
+		{
+			// 隐藏清空后，紧邻固定分割线或位于右组末尾的灵活分割线一并省略。
+			if(compact && *it==Item::None && (it==actions.begin() || it+1==actionEnd))continue;
+			slots[count++]=*it;
+		}
+		if(input.reversed)
+		{
+			// 先倒转整列，再恢复每个分割线之间的段内顺序。
+			const auto end=slots.begin()+count;
+			std::reverse(slots.begin(),end);
+			for(auto begin=slots.begin();begin!=end;)
+			{
+				const auto divider=std::find(begin,end,Item::None);
+				std::reverse(begin,divider);
+				begin=divider==end?end:divider+1;
+			}
+		}
 		const double dgap=EraserAttributeDividerGapDip;
+		const bool defaultActions=input.actions==DefaultEraserAttributeActions;
 		const double automaticSide=gap+dgap+autoWidth+gap+button;
 		const double leftSide=input.reversed?automaticSide:circleSide;
 		const double rightSide=input.reversed?circleSide:automaticSide;
-		// 小尺寸：预览组 | 分割线 | 自动粗细 + 手掌橡皮；按钮之间与面板外缘为 5，分割线落在组间间隙正中不占宽。
 		const double compactGap=sizeMetrics.gap,compactGroupSide=autoWidth+compactGap+button;
-		const double naturalWidth=compact
-			?circleSide+compactGap+compactGroupSide+compactGap
-			:leftSide+stroke+dgap+button+dgap+stroke+rightSide;
-		const double halfClear=(std::min)(button/2,available/2);
-		const double clearCenter=(std::clamp)(EraserRectCenterX(input.anchor),input.work.left+halfClear,input.work.right-halfClear);
-		// 大尺寸以清空按钮对准主栏橡皮按钮；小尺寸没有清空按钮，整块面板以橡皮按钮居中。
-		// 不越过主按钮外侧边：reversed 即主栏向左展开。
-		const double centeredX=compact?EraserRectCenterX(input.anchor)-naturalWidth/2
-			:clearCenter-(leftSide+stroke+dgap+button/2);
-		const double idealX=input.limitToMainButton
+		std::array<double,6> positions{};
+		double naturalWidth=0,clearOffset=0;
+		if(defaultActions)
+		{
+			// 保留默认动作顺序的浮点运算顺序，避免贴边时产生像素舍入差异。
+			naturalWidth=compact?circleSide+compactGap+compactGroupSide+compactGap
+				:leftSide+stroke+dgap+button+dgap+stroke+rightSide;
+			clearOffset=leftSide+stroke+dgap+button/2;
+		}
+		else
+		{
+			const auto edgeGap=[&](Item item){return item==Item::Small?0:item==Item::None?dgap:gap;};
+			naturalWidth=edgeGap(slots.front());
+			for(std::size_t i=0;i<count;++i)
+			{
+				const auto item=slots[i];
+				if(i>0)
+				{
+					const auto previous=slots[i-1];
+					// 大尺寸预览已含边缘留白；小尺寸在预览组外仍留完整的 5 DIP 分割线间隙。
+					if(compact || (previous!=Item::Small && item!=Item::Small))
+						naturalWidth+=previous==Item::None || item==Item::None?dgap:gap;
+				}
+				positions[i]=naturalWidth;
+				if(item==Item::Clear)clearOffset=naturalWidth+button/2;
+				naturalWidth+=item==Item::Small?circleSide:item==Item::None?stroke:item==Item::Automatic?autoWidth:button;
+			}
+			naturalWidth+=edgeGap(slots[count-1]);
+		}
+		const double anchorCenter=EraserRectCenterX(input.anchor);
+		const double centeredX=anchorCenter-(compact?naturalWidth/2:clearOffset);
+		// 大尺寸优先对准清空，面板外壳仍在下方按工作区裁剪。
+		const bool limit=input.limitToMainButton && compact;
+		const double idealX=limit
 			?Inkeys::UI::Bar::ClampBarAttributePanelLeft(centeredX,naturalWidth,input.mainButton.left,input.mainButton.right,!input.reversed)
 			:centeredX;
+		if(defaultActions && compact)
+		{
+			const double gapLeft=input.reversed?idealX+compactGap+compactGroupSide:idealX+circleSide;
+			const double dividerLeft=gapLeft+(compactGap-stroke)/2;
+			const double ax=input.reversed?idealX+compactGap:gapLeft+compactGap;
+			const double palmLeft=ax+autoWidth+compactGap;
+			positions=input.reversed?std::array<double,6>{ax,palmLeft,dividerLeft,gapLeft+compactGap}
+				:std::array<double,6>{idealX,dividerLeft,ax,palmLeft};
+		}
+		else if(defaultActions)
+		{
+			const double clearLeft=idealX+leftSide+stroke+dgap;
+			const double firstDivider=idealX+leftSide,secondDivider=clearLeft+button+dgap;
+			const double rightStart=secondDivider+stroke;
+			const double ax=input.reversed?idealX+gap:rightStart+dgap;
+			const double palmLeft=ax+autoWidth+gap;
+			positions=input.reversed?std::array<double,6>{ax,palmLeft,firstDivider,clearLeft,secondDivider,rightStart}
+				:std::array<double,6>{idealX,firstDivider,clearLeft,secondDivider,ax,palmLeft};
+		}
+		else
+		{
+			for(std::size_t i=0;i<count;++i)positions[i]+=idealX;
+		}
 		r.horizontalOverflow=naturalWidth>available || idealX<input.work.left || idealX+naturalWidth>input.work.right;
 		const double panelGap=sizeMetrics.attachedGap;
 		const double down=input.work.bottom-input.main.bottom-panelGap,up=input.main.top-input.work.top-panelGap;
@@ -164,58 +243,61 @@ export namespace Inkeys::UI::Bar
 		if(!input.lockPanelSide && (r.below?down:up)<height && (r.below?up:down)>(r.below?down:up))r.below=!r.below;
 		const double y=(std::clamp)(r.below?input.main.bottom+panelGap:input.main.top-panelGap-height,
 			input.work.top,(std::max)(input.work.top,input.work.bottom-height));
-		r.panel={(std::max)(idealX,input.work.left),y,(std::min)(idealX+naturalWidth,input.work.right),y+height};
+		r.panel={(std::clamp)(idealX,input.work.left,input.work.right),y,
+			(std::clamp)(idealX+naturalWidth,input.work.left,input.work.right),y+height};
 		const double cy=y+height/2,bh=button;
-		double circleStart=0,autoStart=0;
-		if(compact)
+		const double dh=compact?sizeMetrics.dividerHeight:button-ButtonGapDip*4;
+		double circleStart=0;
+		std::size_t dividerIndex=0;
+		for(std::size_t i=0;i<count;++i)
 		{
-			const double dh=sizeMetrics.dividerHeight;
-			// 正向：预览组之后的间隙正中；倒转：自动组之后的间隙正中。
-			const double gapLeft=r.reversed?idealX+compactGap+compactGroupSide:idealX+circleSide;
-			const double dividerLeft=gapLeft+(compactGap-stroke)/2;
-			r.items[0]={};r.dividers[1]={};
-			r.dividers[0]={dividerLeft,cy-dh/2,dividerLeft+stroke,cy+dh/2};
-			circleStart=r.reversed?gapLeft+compactGap:idealX;
-			autoStart=r.reversed?idealX+compactGap:gapLeft+compactGap;
+			const double x=positions[i];
+			switch(slots[i])
+			{
+			case Item::Small:
+				circleStart=x;
+				break;
+			case Item::None:
+				r.dividers[dividerIndex++]={x,cy-dh/2,x+stroke,cy+dh/2};
+				break;
+			case Item::Automatic:
+				r.automatic={x,cy-bh/2,x+autoWidth,cy+bh/2};
+				r.items[4]={x,cy-bh/2,x+button,cy+bh/2};
+				r.items[5]={x+button,cy-bh/2,x+autoWidth,cy+bh/2};
+				r.automaticDivider={x+button-stroke/2,cy-dh/2,x+button+stroke/2,cy+dh/2};
+				break;
+			case Item::Palm:
+				r.palm=r.items[10]={x,cy-bh/2,x+button,cy+bh/2};
+				break;
+			case Item::Clear:
+				r.items[0]={x,cy-bh/2,x+button,cy+bh/2};
+				break;
+			default:
+				break;
+			}
 		}
-		else
-		{
-			const double clearLeft=idealX+leftSide+stroke+dgap;
-			r.items[0]={clearLeft,cy-bh/2,clearLeft+button,cy+bh/2};
-			const double dh=button-ButtonGapDip*4;
-			r.dividers[0]={idealX+leftSide,cy-dh/2,idealX+leftSide+stroke,cy+dh/2};
-			r.dividers[1]={r.items[0].right+dgap,cy-dh/2,r.items[0].right+dgap+stroke,cy+dh/2};
-			const double leftStart=idealX,rightStart=r.dividers[1].right;
-			circleStart=r.reversed?rightStart:leftStart;autoStart=r.reversed?leftStart:rightStart;
-		}
+		// 对外仍按从左到右排列；重排动画按固定/灵活的身份续接。
+		if(input.reversed && dividerIndex==2)r.fixedDividerIndex=1;
 		const double circleEnd=circleStart+circleSide;
 		r.previewRegion=IntersectEraserRect({circleStart,y,circleEnd,y+height},r.panel);
 		double cursor=circleStart+circleGap;
-		for(size_t i=0;i<3;++i)
+		for(const auto i:input.sizes)
 		{
 			const auto half=Inkeys::Drawing::Draw3::ResolveEraserHalfSize(input.shape,static_cast<float>(r.previewDiameters[i]/2));
 			const double center=cursor+half.x;
 			r.previews[i]={center-half.x,cy-half.y,center+half.x,cy+half.y};cursor+=half.x*2+circleGap;
 		}
-		for(size_t i=0;i<3;++i)
+		// 用相邻槽位确定裁剪中线，写回对应的尺寸索引以保留命中语义。
+		for(std::size_t slot=0;slot<input.sizes.size();++slot)
 		{
+			const auto i=input.sizes[slot];
 			const auto circle=r.previews[i];
-			const double lower=i==0?circleStart:(r.previews[i-1].right+circle.left)/2;
-			const double upper=i==2?circleEnd:(circle.right+r.previews[i+1].left)/2;
+			const double lower=slot==0?circleStart:(r.previews[input.sizes[slot-1]].right+circle.left)/2;
+			const double upper=slot+1==input.sizes.size()?circleEnd:(circle.right+r.previews[input.sizes[slot+1]].left)/2;
 			r.previewClips[i]=IntersectEraserRect({lower,y,upper,y+height},r.panel);
 			r.items[i+1]=IntersectEraserRect({circle.left-ButtonGapDip,circle.top-ButtonGapDip,
 				circle.right+ButtonGapDip,circle.bottom+ButtonGapDip},r.previewClips[i]);
 		}
-		// 分割线侧留主栏同款 dgap；面板外缘侧保持标准 gap。
-		const double ax=compact?autoStart:autoStart+(r.reversed?gap:dgap);
-		const double palmGap=compact?compactGap:gap;
-		r.automatic={ax,cy-bh/2,ax+autoWidth,cy+bh/2};
-		// 倒转只移动整个分组，A和右侧箭头不镜像，两个动作区保持原语义。
-		r.items[4]={ax,cy-bh/2,ax+button,cy+bh/2};r.items[5]={ax+button,cy-bh/2,ax+autoWidth,cy+bh/2};
-		r.palm=r.items[10]={r.automatic.right+palmGap,cy-bh/2,r.automatic.right+palmGap+button,cy+bh/2};
-		// 内部分割线与主栏分割线使用同一高度并保持垂直居中。
-		r.automaticDivider={ax+button-stroke/2,r.dividers[0].top,
-			ax+button+stroke/2,r.dividers[0].bottom};
 		// 灵敏度菜单尺寸与面板档位无关，始终按 2×2 基准，保证标题与三档按钮宽度。
 		const double menuWidth=(std::min)(available,ButtonTwoSideDip*2+ButtonOneSideDip+ButtonGapDip*2);
 		const double row=ButtonOneSideDip,padding=ButtonGapDip*2,mg=ButtonGapDip;

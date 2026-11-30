@@ -79,6 +79,9 @@ namespace
 		Check(layout.placements[0].y == 17.5 && layout.placements[1].y == 17.5 && layout.placements[3].y == 17.5
 			&& layout.placements[0].x == 17.5 && layout.placements[1].x == 35.5,
 			"compact row centers buttons and dividers on the 35 DIP bar");
+		// 主栏按调用方给定的独立 Redo/Recall 顺序占槽。
+		Check(layout.placements[2].itemIndex == 2 && layout.placements[3].itemIndex == 3
+			&& layout.placements[2].x < layout.placements[3].x, "compact row preserves source order");
 	}
 	void TestFixedGrid()
 	{

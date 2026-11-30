@@ -2369,6 +2369,9 @@
     <ClCompile Include="Inkeys\UI\Bar\Bar.LayoutModel.cppm">
       <Filter>Modules\Inkeys\UI\Bar</Filter>
     </ClCompile>
+    <ClCompile Include="Inkeys\UI\Bar\Bar.PanelLayoutModel.cppm">
+      <Filter>Modules\Inkeys\UI\Bar</Filter>
+    </ClCompile>
     <ClCompile Include="Inkeys\UI\Bar\Bar.DisplayTransition.cppm">
       <Filter>Modules\Inkeys\UI\Bar</Filter>
     </ClCompile>

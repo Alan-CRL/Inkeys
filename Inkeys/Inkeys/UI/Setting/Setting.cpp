@@ -4601,8 +4601,8 @@ SettingSessionCoroutine RunSettingSession()
 					{
 						if (componentResetArmed)
 						{
-							// 重置同时清空旧组件开关，结果与全新配置初始化一致；不改尺寸、排列等显示偏好。
-							applyLayout(Reset(), true);
+							// 重置当前尺寸固定区及共用扩展区，同时清空旧组件开关。
+							applyLayout(Reset(layout->sizeMode), true);
 							componentResetArmed = false;
 						}
 						else

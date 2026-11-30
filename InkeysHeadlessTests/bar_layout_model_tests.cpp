@@ -5,6 +5,7 @@
 
 import Inkeys.Other.Config;
 import Inkeys.UI.Bar.LayoutModel;
+import Inkeys.UI.Bar.Metrics;
 
 namespace
 {
@@ -24,6 +25,7 @@ namespace
 		const auto defaults = Reset();
 		for (auto zone : { Segment::A1, Segment::A2 })
 			for (const auto& e : defaults[zone]) catalog[e.Id] = { zone, e.Size, true, false };
+		catalog[Id::Redo] = { Segment::A1, large, true, false, true };
 		catalog[Id::UserDivider] = { Segment::A1, narrow, true, true };
 		catalog[Id::MoreBoundary] = { Segment::B1, large, false, false };
 		catalog[Id::Setting] = { Segment::B1, large, true, false };
@@ -204,6 +206,62 @@ namespace
 		Config fresh;
 		Check(ToConfig(Reset()) == fresh.GetBarLayout(), "reset equals fresh schema");
 	}
+	void TestSizePresets()
+	{
+		const auto catalog = Catalog();
+		const auto defaults = Reset(BarSizeMode::Large);
+		const auto compactDefaults = Reset(BarSizeMode::Compact);
+		auto values = ToConfig(defaults);
+		std::rotate(values.a1.begin(), values.a1.begin() + 4, values.a1.end());
+		values.a1.insert(values.a1.begin() + 1, BarFixedButtonLayoutEntry{ Id::UserDivider, narrow });
+		std::swap(values.a2[0], values.a2[1]);
+		values.extension.insert(values.extension.begin(), BarExtensionButtonLayoutEntry{ "plugin.one" });
+		values.compactA1.clear();
+		values.compactA2.clear();
+		const auto upgraded = NormalizeBarLayoutForStartup(values, catalog, {}, true);
+		Check(upgraded.a1 == values.a1 && upgraded.a2 == values.a2 && upgraded.extension == values.extension,
+			"upgrade preserves large zones and shared extension");
+		auto expectedA1 = values.a1;
+		expectedA1.insert(expectedA1.begin() + 1, BarFixedButtonLayoutEntry{ Id::Redo, large });
+		Check(upgraded.compactA1 == expectedA1 && upgraded.compactA2 == values.a2,
+			"upgrade inserts Redo immediately after Recall and copies A2");
+
+		auto partial = upgraded;
+		partial.compactA2.clear();
+		const auto repaired = NormalizeBarLayoutForStartup(partial, catalog, {}, false);
+		Check(repaired.compactA1 == upgraded.compactA1 && repaired.compactA2 == MakeDefaultCompactFixedButtonsA2().Snapshot(),
+			"one missing compact zone uses its own defaults");
+		auto invalidLarge = upgraded;
+		invalidLarge.a1.push_back({ Id::Redo });
+		const auto recovered = NormalizeBarLayoutForStartup(invalidLarge, catalog, {}, false);
+		Check(recovered.a1 == MakeDefaultFixedButtonsA1().Snapshot() && recovered.compactA1 == upgraded.compactA1
+			&& recovered.a2 == upgraded.a2 && recovered.compactA2 == upgraded.compactA2,
+			"Redo in large A1 only resets large A1");
+		auto invalidCompact = upgraded;
+		std::erase_if(invalidCompact.compactA1, [](const auto& entry) { return entry.Id == Id::Redo; });
+		invalidCompact.compactA2.pop_back();
+		const auto recoveredCompact = NormalizeBarLayoutForStartup(invalidCompact, catalog, {}, false);
+		Check(recoveredCompact.compactA1 == MakeDefaultCompactFixedButtonsA1().Snapshot()
+			&& recoveredCompact.compactA2 == MakeDefaultCompactFixedButtonsA2().Snapshot()
+			&& recoveredCompact.a1 == upgraded.a1 && recoveredCompact.a2 == upgraded.a2,
+			"compact A1 requires Redo and compact A2 requires EndShow");
+
+		const Position redo{ Segment::A1, 1 };
+		const auto compact = FromConfig(upgraded, catalog, BarSizeMode::Compact);
+		const auto moved = Move(compact, redo, { Segment::A1, 0 }, catalog);
+		Check(moved && (*moved)[Segment::A1].front().Id == Id::Redo
+			&& !Move(compact, redo, {Segment::B1, 0}, catalog) && !Remove(compact, redo, catalog)
+			&& !Insert(defaults, Id::Redo, {Segment::A1, 0}, catalog), "Redo can only be moved inside compact A1");
+		Check(CanPlace(compact, std::string_view("line"), {Segment::B1, 0}, catalog) == PlaceDecision::InvalidSource,
+			"shape keys are not main-bar components");
+		const auto compactReset = ToConfig(compactDefaults, BarSizeMode::Compact, upgraded);
+		const auto largeReset = ToConfig(defaults, BarSizeMode::Large, upgraded);
+		Check(compactReset.a1 == upgraded.a1 && compactReset.a2 == upgraded.a2
+			&& compactReset.compactA1 == MakeDefaultCompactFixedButtonsA1().Snapshot()
+			&& compactReset.extension == MakeDefaultExtensionButtons().Snapshot(), "compact reset preserves large A zones");
+		Check(largeReset.compactA1 == upgraded.compactA1 && largeReset.compactA2 == upgraded.compactA2
+			&& largeReset.extension == MakeDefaultExtensionButtons().Snapshot(), "large reset preserves compact A zones");
+	}
 	void TestLegacyImport()
 	{
 		const std::vector<std::string> ids = { BarComponentId::Explorer, BarComponentId::Taskmgr, BarComponentId::Control,
@@ -237,5 +295,6 @@ int RunBarLayoutModelTests()
 	TestExtensionCodecModel();
 	TestEditingAndReset();
 	TestLegacyImport();
+	TestSizePresets();
 	return failures;
 }

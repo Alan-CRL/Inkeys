@@ -1,0 +1,85 @@
+﻿module;
+
+#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <string>
+#include <utility>
+#include <vector>
+
+export module Inkeys.UI.Bar.PanelLayoutModel;
+
+export namespace Inkeys::UI::Bar
+{
+	enum class PanelListId
+	{
+		DrawColors, DrawPenTypes, DrawThicknessBrush, DrawThicknessHighlighter, DrawThicknessLaser,
+		GeometryPages, GeometryRegular, GeometrySolid, GeometryCoordinateFunction,
+		EraserSizes, EraserActions, Count
+	};
+
+	using PanelList = std::vector<std::string>;
+	struct PanelLayoutValues
+	{
+		std::array<PanelList, static_cast<std::size_t>(PanelListId::Count)> lists;
+		PanelList& operator[](PanelListId id) { return lists.at(static_cast<std::size_t>(id)); }
+		const PanelList& operator[](PanelListId id) const { return lists.at(static_cast<std::size_t>(id)); }
+		bool operator==(const PanelLayoutValues& other) const
+		{
+			for (std::size_t i = 0; i < lists.size(); ++i)
+				if (lists[i] != other.lists[i]) return false;
+			return true;
+		}
+	};
+
+	inline PanelList DefaultList(PanelListId id)
+	{
+		switch (id)
+		{
+		case PanelListId::DrawColors:
+			return {"Color1", "Color2", "Color3", "Color4", "Color5", "Color6",
+				"Color7", "Color8", "Color9", "Color10", "Color11", "Custom"};
+		case PanelListId::DrawPenTypes: return {"Brush", "Laser", "Highlighter", "HardPen", "SoftPen"};
+		case PanelListId::DrawThicknessBrush:
+		case PanelListId::DrawThicknessHighlighter: return {"Fine", "Medium", "Coarse", "Adjust"};
+		case PanelListId::DrawThicknessLaser: return {"Fine", "Medium", "Coarse"};
+		case PanelListId::GeometryPages: return {"Regular", "Solid", "CoordinateFunction"};
+		case PanelListId::GeometryRegular:
+		case PanelListId::GeometrySolid:
+		case PanelListId::GeometryCoordinateFunction:
+		{
+			PanelList keys;
+#define INKEYS_SHAPE_CATEGORY(page, key, resource, label, fallback, preset) if (id == PanelListId::Geometry##page) keys.emplace_back(key);
+#include "Bar.ShapeCategoryCatalog.inc"
+#undef INKEYS_SHAPE_CATEGORY
+			return keys;
+		}
+		case PanelListId::EraserSizes: return {"Small", "Medium", "Large"};
+		case PanelListId::EraserActions: return {"Clear", "Divider", "Automatic", "Palm"};
+		case PanelListId::Count: break;
+		}
+		return {};
+	}
+
+	struct PanelListNormalization { PanelList list; bool changed; };
+
+	inline PanelListNormalization Normalize(PanelListId id, PanelList values)
+	{
+		auto defaults = DefaultList(id);
+		// 逐表验证完整排列；跨页 key 与任何未知项一样使本表恢复默认。
+		if (std::is_permutation(values.begin(), values.end(), defaults.begin(), defaults.end()))
+			return { std::move(values), false };
+		return { std::move(defaults), true };
+	}
+
+	// to 为移动完成后的下标；越界时保留原顺序。
+	inline bool Move(PanelList& list, std::size_t from, std::size_t to)
+	{
+		if (from >= list.size() || to >= list.size() || from == to) return false;
+		if (from < to) std::rotate(list.begin() + from, list.begin() + from + 1, list.begin() + to + 1);
+		else std::rotate(list.begin() + to, list.begin() + from, list.begin() + from + 1);
+		return true;
+	}
+
+	inline constexpr bool CanPlaceOnMainBar(PanelListId) { return false; }
+}

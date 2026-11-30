@@ -28,6 +28,7 @@
 #include <cstdint>
 #include <limits>
 #include <vector>
+#include <string>
 
 #pragma comment(lib, "dxguid.lib")
 
@@ -65,6 +66,7 @@ import Inkeys.Conv.Color;
 import Inkeys.Other.Inputs;
 import Inkeys.Conv.Text;
 import Inkeys.UI.Bar.PenPreviewMotion;
+import Inkeys.UI.Bar.PanelLayoutModel;
 import Inkeys.UI.UI3.Material;
 import Inkeys.UI.UI3.DirtyRegion;
 import Inkeys.UI.UI3.PresentationProbe;
@@ -3727,6 +3729,19 @@ if (stateMode.StateModeSelect == StateModeSelectEnum::IdtPen)
 
 			// 绘制属性
 			{
+				using Inkeys::UI::Bar::DefaultList;
+				using Inkeys::UI::Bar::PanelListId;
+				const auto panelLayout = state.barButtonSet.ReadPanelLayout();
+				static const auto colorIds = DefaultList(PanelListId::DrawColors);
+				static const auto penTypeIds = DefaultList(PanelListId::DrawPenTypes);
+				static const auto thicknessIds = DefaultList(PanelListId::DrawThicknessBrush);
+				// 按按钮身份找槽位，颜色、选中态和按压状态继续跟随原控件。
+				auto SlotOf = [&](PanelListId list, const auto& ids, size_t id) -> size_t
+				{
+					if (!panelLayout) return id;
+					const auto& order = (*panelLayout)[list];
+					return static_cast<size_t>(std::find(order.begin(), order.end(), ids[id]) - order.begin());
+				};
 				bool drawAttributeBatchChange = drawAttributeVisibilityChange || drawAttributeSideSwitch;
 				operationDur = UiDefaultOperationDur;
 				double drawAttributePhase = 0.0;
@@ -3839,303 +3854,24 @@ if (stateMode.StateModeSelect == StateModeSelectEnum::IdtPen)
 					// 上下布局直接提交最终坐标，避免同一帧多次 SetTar 重启动画。
 					double colorTopY = state.barState.widgetPosition.primaryBar ? 5.0 : 115.0;
 					double colorBottomY = state.barState.widgetPosition.primaryBar ? 40.0 : 150.0;
-					// Color 1
+					auto PositionSwatch = [&](UiShapeClass& swatch, size_t id)
 					{
-						if (!state.barState.drawAttribute)
-						{
-							state.shapeMap[BarUISetShapeEnum::DrawAttributeBar_ColorSelect1]->x.SetTar(CompactDrawAttributeX(5.0));
-							state.shapeMap[BarUISetShapeEnum::DrawAttributeBar_ColorSelect1]->y.SetTar(
-								CompactDrawAttributeY(colorTopY));
-
-							state.shapeMap[BarUISetShapeEnum::DrawAttributeBar_ColorSelect1]->pct.SetTar(0.0);
-						}
-						else
-						{
-							state.shapeMap[BarUISetShapeEnum::DrawAttributeBar_ColorSelect1]->x.SetTar(5.0);
-							state.shapeMap[BarUISetShapeEnum::DrawAttributeBar_ColorSelect1]->y.SetTar(colorTopY);
-
-							state.shapeMap[BarUISetShapeEnum::DrawAttributeBar_ColorSelect1]->pct.SetTar(1.0);
-						}
-
-						if (state.barState.drawAttribute && Inkeys::Color::CompereColorRef(GetPenColor(stateMode), state.shapeMap[BarUISetShapeEnum::DrawAttributeBar_ColorSelect1]->fill.value().tar))
-						{
-							// 说明当前选中的是当前的颜色
-							state.svgMap[BarUISetSvgEnum::DrawAttributeBar_ColorSelect1]->pct.SetTar(1.0);
-						}
-						else
-						{
-							state.svgMap[BarUISetSvgEnum::DrawAttributeBar_ColorSelect1]->pct.SetTar(0.0);
-						}
-					}
-					// Color 2
+						const auto slot = SlotOf(PanelListId::DrawColors, colorIds, id);
+						swatch.x.SetTar((5.0 + 35.0 * (slot / 2)) * drawAttributeLayoutScale);
+						swatch.y.SetTar((slot % 2 == 0 ? colorTopY : colorBottomY) * drawAttributeLayoutScale);
+					};
+					for (size_t i = 0; i < colorIds.size() - 1; ++i)
 					{
-						if (!state.barState.drawAttribute)
-						{
-							state.shapeMap[BarUISetShapeEnum::DrawAttributeBar_ColorSelect2]->x.SetTar(CompactDrawAttributeX(5.0));
-							state.shapeMap[BarUISetShapeEnum::DrawAttributeBar_ColorSelect2]->y.SetTar(
-								CompactDrawAttributeY(colorBottomY));
-
-							state.shapeMap[BarUISetShapeEnum::DrawAttributeBar_ColorSelect2]->pct.SetTar(0.0);
-						}
-						else
-						{
-							state.shapeMap[BarUISetShapeEnum::DrawAttributeBar_ColorSelect2]->x.SetTar(5.0);
-							state.shapeMap[BarUISetShapeEnum::DrawAttributeBar_ColorSelect2]->y.SetTar(colorBottomY);
-
-							state.shapeMap[BarUISetShapeEnum::DrawAttributeBar_ColorSelect2]->pct.SetTar(1.0);
-						}
-
-						if (state.barState.drawAttribute && Inkeys::Color::CompereColorRef(GetPenColor(stateMode), state.shapeMap[BarUISetShapeEnum::DrawAttributeBar_ColorSelect2]->fill.value().tar))
-						{
-							state.svgMap[BarUISetSvgEnum::DrawAttributeBar_ColorSelect2]->pct.SetTar(1.0);
-						}
-						else
-						{
-							state.svgMap[BarUISetSvgEnum::DrawAttributeBar_ColorSelect2]->pct.SetTar(0.0);
-						}
-					}
-					// Color 3
-					{
-						if (!state.barState.drawAttribute)
-						{
-							state.shapeMap[BarUISetShapeEnum::DrawAttributeBar_ColorSelect3]->x.SetTar(CompactDrawAttributeX(40.0));
-							state.shapeMap[BarUISetShapeEnum::DrawAttributeBar_ColorSelect3]->y.SetTar(
-								CompactDrawAttributeY(colorTopY));
-
-							state.shapeMap[BarUISetShapeEnum::DrawAttributeBar_ColorSelect3]->pct.SetTar(0.0);
-						}
-						else
-						{
-							state.shapeMap[BarUISetShapeEnum::DrawAttributeBar_ColorSelect3]->x.SetTar(40.0);
-							state.shapeMap[BarUISetShapeEnum::DrawAttributeBar_ColorSelect3]->y.SetTar(colorTopY);
-
-							state.shapeMap[BarUISetShapeEnum::DrawAttributeBar_ColorSelect3]->pct.SetTar(1.0);
-						}
-
-						if (state.barState.drawAttribute && Inkeys::Color::CompereColorRef(GetPenColor(stateMode), state.shapeMap[BarUISetShapeEnum::DrawAttributeBar_ColorSelect3]->fill.value().tar))
-						{
-							state.svgMap[BarUISetSvgEnum::DrawAttributeBar_ColorSelect3]->pct.SetTar(1.0);
-						}
-						else
-						{
-							state.svgMap[BarUISetSvgEnum::DrawAttributeBar_ColorSelect3]->pct.SetTar(0.0);
-						}
-					}
-					// Color 4
-					{
-						if (!state.barState.drawAttribute)
-						{
-							state.shapeMap[BarUISetShapeEnum::DrawAttributeBar_ColorSelect4]->x.SetTar(CompactDrawAttributeX(40.0));
-							state.shapeMap[BarUISetShapeEnum::DrawAttributeBar_ColorSelect4]->y.SetTar(
-								CompactDrawAttributeY(colorBottomY));
-
-							state.shapeMap[BarUISetShapeEnum::DrawAttributeBar_ColorSelect4]->pct.SetTar(0.0);
-						}
-						else
-						{
-							state.shapeMap[BarUISetShapeEnum::DrawAttributeBar_ColorSelect4]->x.SetTar(40.0);
-							state.shapeMap[BarUISetShapeEnum::DrawAttributeBar_ColorSelect4]->y.SetTar(colorBottomY);
-
-							state.shapeMap[BarUISetShapeEnum::DrawAttributeBar_ColorSelect4]->pct.SetTar(1.0);
-						}
-
-						if (state.barState.drawAttribute && Inkeys::Color::CompereColorRef(GetPenColor(stateMode), state.shapeMap[BarUISetShapeEnum::DrawAttributeBar_ColorSelect4]->fill.value().tar))
-						{
-							state.svgMap[BarUISetSvgEnum::DrawAttributeBar_ColorSelect4]->pct.SetTar(1.0);
-						}
-						else
-						{
-							state.svgMap[BarUISetSvgEnum::DrawAttributeBar_ColorSelect4]->pct.SetTar(0.0);
-						}
-					}
-					// Color 5
-					{
-						if (!state.barState.drawAttribute)
-						{
-							state.shapeMap[BarUISetShapeEnum::DrawAttributeBar_ColorSelect5]->x.SetTar(CompactDrawAttributeX(75.0));
-							state.shapeMap[BarUISetShapeEnum::DrawAttributeBar_ColorSelect5]->y.SetTar(
-								CompactDrawAttributeY(colorTopY));
-
-							state.shapeMap[BarUISetShapeEnum::DrawAttributeBar_ColorSelect5]->pct.SetTar(0.0);
-						}
-						else
-						{
-							state.shapeMap[BarUISetShapeEnum::DrawAttributeBar_ColorSelect5]->x.SetTar(75.0);
-							state.shapeMap[BarUISetShapeEnum::DrawAttributeBar_ColorSelect5]->y.SetTar(colorTopY);
-
-							state.shapeMap[BarUISetShapeEnum::DrawAttributeBar_ColorSelect5]->pct.SetTar(1.0);
-						}
-
-						if (state.barState.drawAttribute && Inkeys::Color::CompereColorRef(GetPenColor(stateMode), state.shapeMap[BarUISetShapeEnum::DrawAttributeBar_ColorSelect5]->fill.value().tar))
-						{
-							state.svgMap[BarUISetSvgEnum::DrawAttributeBar_ColorSelect5]->pct.SetTar(1.0);
-						}
-						else
-						{
-							state.svgMap[BarUISetSvgEnum::DrawAttributeBar_ColorSelect5]->pct.SetTar(0.0);
-						}
-					}
-					// Color 6
-					{
-						if (!state.barState.drawAttribute)
-						{
-							state.shapeMap[BarUISetShapeEnum::DrawAttributeBar_ColorSelect6]->x.SetTar(CompactDrawAttributeX(75.0));
-							state.shapeMap[BarUISetShapeEnum::DrawAttributeBar_ColorSelect6]->y.SetTar(
-								CompactDrawAttributeY(colorBottomY));
-
-							state.shapeMap[BarUISetShapeEnum::DrawAttributeBar_ColorSelect6]->pct.SetTar(0.0);
-						}
-						else
-						{
-							state.shapeMap[BarUISetShapeEnum::DrawAttributeBar_ColorSelect6]->x.SetTar(75.0);
-							state.shapeMap[BarUISetShapeEnum::DrawAttributeBar_ColorSelect6]->y.SetTar(colorBottomY);
-
-							state.shapeMap[BarUISetShapeEnum::DrawAttributeBar_ColorSelect6]->pct.SetTar(1.0);
-						}
-
-						if (state.barState.drawAttribute && Inkeys::Color::CompereColorRef(GetPenColor(stateMode), state.shapeMap[BarUISetShapeEnum::DrawAttributeBar_ColorSelect6]->fill.value().tar))
-						{
-							state.svgMap[BarUISetSvgEnum::DrawAttributeBar_ColorSelect6]->pct.SetTar(1.0);
-						}
-						else
-						{
-							state.svgMap[BarUISetSvgEnum::DrawAttributeBar_ColorSelect6]->pct.SetTar(0.0);
-						}
-					}
-					// Color 7
-					{
-						if (!state.barState.drawAttribute)
-						{
-							state.shapeMap[BarUISetShapeEnum::DrawAttributeBar_ColorSelect7]->x.SetTar(CompactDrawAttributeX(110.0));
-							state.shapeMap[BarUISetShapeEnum::DrawAttributeBar_ColorSelect7]->y.SetTar(
-								CompactDrawAttributeY(colorTopY));
-
-							state.shapeMap[BarUISetShapeEnum::DrawAttributeBar_ColorSelect7]->pct.SetTar(0.0);
-						}
-						else
-						{
-							state.shapeMap[BarUISetShapeEnum::DrawAttributeBar_ColorSelect7]->x.SetTar(110.0);
-							state.shapeMap[BarUISetShapeEnum::DrawAttributeBar_ColorSelect7]->y.SetTar(colorTopY);
-
-							state.shapeMap[BarUISetShapeEnum::DrawAttributeBar_ColorSelect7]->pct.SetTar(1.0);
-						}
-
-						if (state.barState.drawAttribute && Inkeys::Color::CompereColorRef(GetPenColor(stateMode), state.shapeMap[BarUISetShapeEnum::DrawAttributeBar_ColorSelect7]->fill.value().tar))
-						{
-							state.svgMap[BarUISetSvgEnum::DrawAttributeBar_ColorSelect7]->pct.SetTar(1.0);
-						}
-						else
-						{
-							state.svgMap[BarUISetSvgEnum::DrawAttributeBar_ColorSelect7]->pct.SetTar(0.0);
-						}
-					}
-					// Color 8
-					{
-						if (!state.barState.drawAttribute)
-						{
-							state.shapeMap[BarUISetShapeEnum::DrawAttributeBar_ColorSelect8]->x.SetTar(CompactDrawAttributeX(110.0));
-							state.shapeMap[BarUISetShapeEnum::DrawAttributeBar_ColorSelect8]->y.SetTar(
-								CompactDrawAttributeY(colorBottomY));
-
-							state.shapeMap[BarUISetShapeEnum::DrawAttributeBar_ColorSelect8]->pct.SetTar(0.0);
-						}
-						else
-						{
-							state.shapeMap[BarUISetShapeEnum::DrawAttributeBar_ColorSelect8]->x.SetTar(110.0);
-							state.shapeMap[BarUISetShapeEnum::DrawAttributeBar_ColorSelect8]->y.SetTar(colorBottomY);
-
-							state.shapeMap[BarUISetShapeEnum::DrawAttributeBar_ColorSelect8]->pct.SetTar(1.0);
-						}
-
-						if (state.barState.drawAttribute && Inkeys::Color::CompereColorRef(GetPenColor(stateMode), state.shapeMap[BarUISetShapeEnum::DrawAttributeBar_ColorSelect8]->fill.value().tar))
-						{
-							state.svgMap[BarUISetSvgEnum::DrawAttributeBar_ColorSelect8]->pct.SetTar(1.0);
-						}
-						else
-						{
-							state.svgMap[BarUISetSvgEnum::DrawAttributeBar_ColorSelect8]->pct.SetTar(0.0);
-						}
-					}
-					// Color 9
-					{
-						if (!state.barState.drawAttribute)
-						{
-							state.shapeMap[BarUISetShapeEnum::DrawAttributeBar_ColorSelect9]->x.SetTar(CompactDrawAttributeX(145.0));
-							state.shapeMap[BarUISetShapeEnum::DrawAttributeBar_ColorSelect9]->y.SetTar(
-								CompactDrawAttributeY(colorTopY));
-
-							state.shapeMap[BarUISetShapeEnum::DrawAttributeBar_ColorSelect9]->pct.SetTar(0.0);
-						}
-						else
-						{
-							state.shapeMap[BarUISetShapeEnum::DrawAttributeBar_ColorSelect9]->x.SetTar(145.0);
-							state.shapeMap[BarUISetShapeEnum::DrawAttributeBar_ColorSelect9]->y.SetTar(colorTopY);
-
-							state.shapeMap[BarUISetShapeEnum::DrawAttributeBar_ColorSelect9]->pct.SetTar(1.0);
-						}
-
-						if (state.barState.drawAttribute && Inkeys::Color::CompereColorRef(GetPenColor(stateMode), state.shapeMap[BarUISetShapeEnum::DrawAttributeBar_ColorSelect9]->fill.value().tar))
-						{
-							state.svgMap[BarUISetSvgEnum::DrawAttributeBar_ColorSelect9]->pct.SetTar(1.0);
-						}
-						else
-						{
-							state.svgMap[BarUISetSvgEnum::DrawAttributeBar_ColorSelect9]->pct.SetTar(0.0);
-						}
-					}
-					// Color 10
-					{
-						if (!state.barState.drawAttribute)
-						{
-							state.shapeMap[BarUISetShapeEnum::DrawAttributeBar_ColorSelect10]->x.SetTar(CompactDrawAttributeX(145.0));
-							state.shapeMap[BarUISetShapeEnum::DrawAttributeBar_ColorSelect10]->y.SetTar(
-								CompactDrawAttributeY(colorBottomY));
-
-							state.shapeMap[BarUISetShapeEnum::DrawAttributeBar_ColorSelect10]->pct.SetTar(0.0);
-						}
-						else
-						{
-							state.shapeMap[BarUISetShapeEnum::DrawAttributeBar_ColorSelect10]->x.SetTar(145.0);
-							state.shapeMap[BarUISetShapeEnum::DrawAttributeBar_ColorSelect10]->y.SetTar(colorBottomY);
-
-							state.shapeMap[BarUISetShapeEnum::DrawAttributeBar_ColorSelect10]->pct.SetTar(1.0);
-						}
-
-						if (state.barState.drawAttribute && Inkeys::Color::CompereColorRef(GetPenColor(stateMode), state.shapeMap[BarUISetShapeEnum::DrawAttributeBar_ColorSelect10]->fill.value().tar))
-						{
-							state.svgMap[BarUISetSvgEnum::DrawAttributeBar_ColorSelect10]->pct.SetTar(1.0);
-						}
-						else
-						{
-							state.svgMap[BarUISetSvgEnum::DrawAttributeBar_ColorSelect10]->pct.SetTar(0.0);
-						}
-					}
-					// Color 11
-					{
-						if (!state.barState.drawAttribute)
-						{
-							state.shapeMap[BarUISetShapeEnum::DrawAttributeBar_ColorSelect11]->x.SetTar(CompactDrawAttributeX(180.0));
-							state.shapeMap[BarUISetShapeEnum::DrawAttributeBar_ColorSelect11]->y.SetTar(
-								CompactDrawAttributeY(colorTopY));
-
-							state.shapeMap[BarUISetShapeEnum::DrawAttributeBar_ColorSelect11]->pct.SetTar(0.0);
-						}
-						else
-						{
-							state.shapeMap[BarUISetShapeEnum::DrawAttributeBar_ColorSelect11]->x.SetTar(180.0);
-							state.shapeMap[BarUISetShapeEnum::DrawAttributeBar_ColorSelect11]->y.SetTar(colorTopY);
-
-							state.shapeMap[BarUISetShapeEnum::DrawAttributeBar_ColorSelect11]->pct.SetTar(1.0);
-						}
-
-						if (state.barState.drawAttribute && Inkeys::Color::CompereColorRef(GetPenColor(stateMode), state.shapeMap[BarUISetShapeEnum::DrawAttributeBar_ColorSelect11]->fill.value().tar))
-						{
-							state.svgMap[BarUISetSvgEnum::DrawAttributeBar_ColorSelect11]->pct.SetTar(1.0);
-						}
-						else
-						{
-							state.svgMap[BarUISetSvgEnum::DrawAttributeBar_ColorSelect11]->pct.SetTar(0.0);
-						}
+						const auto swatchKey = static_cast<BarUISetShapeEnum>(
+							static_cast<int>(BarUISetShapeEnum::DrawAttributeBar_ColorSelect1) + i);
+						const auto checkKey = static_cast<BarUISetSvgEnum>(
+							static_cast<int>(BarUISetSvgEnum::DrawAttributeBar_ColorSelect1) + i);
+						const auto& swatch = state.shapeMap[swatchKey];
+						PositionSwatch(*swatch, i);
+						swatch->pct.SetTar(state.barState.drawAttribute ? 1.0 : 0.0);
+						const bool selected = state.barState.drawAttribute && Inkeys::Color::CompereColorRef(
+							GetPenColor(stateMode), swatch->fill.value().tar);
+						state.svgMap[checkKey]->pct.SetTar(selected ? 1.0 : 0.0);
 					}
 					// Color 12：圆盘始终存在，色芯和右下角绿勾只在自定义色模式中淡入。
 					{
@@ -4152,11 +3888,9 @@ if (stateMode.StateModeSelect == StateModeSelectEnum::IdtPen)
 						bool customPressed = ReadColorPickerEntryPressed()
 							&& state.barState.drawAttribute;
 
+						PositionSwatch(*customSwatch, colorIds.size() - 1);
 						if (!state.barState.drawAttribute)
 						{
-							customSwatch->x.SetTar(CompactDrawAttributeX(180.0));
-							customSwatch->y.SetTar(
-								CompactDrawAttributeY(colorBottomY));
 							customSwatch->pct.SetTar(0.0);
 							customWheel->pct.SetTar(0.0);
 							customInner->pct.SetTar(0.0);
@@ -4164,8 +3898,6 @@ if (stateMode.StateModeSelect == StateModeSelectEnum::IdtPen)
 						}
 						else
 						{
-							customSwatch->x.SetTar(180.0);
-							customSwatch->y.SetTar(colorBottomY);
 							customSwatch->pct.SetTar(1.0);
 							customWheel->pct.SetTar(1.0);
 							customInner->pct.SetTar(customSelected ? 1.0 : 0.0,
@@ -4217,7 +3949,6 @@ if (stateMode.StateModeSelect == StateModeSelectEnum::IdtPen)
 						BarUISetShapeEnum shape;
 						BarUISetSvgEnum svg;
 						BarUISetWordEnum word;
-						double y;
 						bool enabled;
 						bool selected;
 						bool pressed;
@@ -4229,38 +3960,40 @@ if (stateMode.StateModeSelect == StateModeSelectEnum::IdtPen)
 						{ BarUISetShapeEnum::DrawAttributeBar_Brush2,
 							BarUISetSvgEnum::DrawAttributeBar_Brush2,
 							BarUISetWordEnum::DrawAttributeBar_Brush2,
-							5.0, false, false, false, nullptr, nullptr },
+							false, false, false, nullptr, nullptr },
 						{ BarUISetShapeEnum::DrawAttributeBar_Laser,
 							BarUISetSvgEnum::DrawAttributeBar_Laser,
 							BarUISetWordEnum::DrawAttributeBar_Laser,
-							40.0, true, stateMode.laserActive,
+							true, stateMode.laserActive,
 							state.barState.drawAttributeBar.laserPress,
 							&state.drawAttributeLaserHoverStage,
 							&state.drawAttributeLaserPressScale },
 						{ BarUISetShapeEnum::DrawAttributeBar_Highlight1,
 							BarUISetSvgEnum::DrawAttributeBar_Highlight1,
 							BarUISetWordEnum::DrawAttributeBar_Highlight1,
-							75.0, true,
+							true,
 							!stateMode.laserActive && stateMode.Pen.ModeSelect == PenModeSelectEnum::IdtPenHighlighter1,
 							state.barState.drawAttributeBar.highlight1Press,
 							&state.drawAttributeHighlightHoverStage, &state.drawAttributeHighlightPressScale },
 						{ BarUISetShapeEnum::DrawAttributeBar_Brush1,
 							BarUISetSvgEnum::DrawAttributeBar_Brush1,
 							BarUISetWordEnum::DrawAttributeBar_Brush1,
-							110.0, true,
+							true,
 							!stateMode.laserActive && stateMode.Pen.ModeSelect == PenModeSelectEnum::IdtPenHardPen,
 							state.barState.drawAttributeBar.brush1Press,
 							&state.drawAttributeBrushHoverStage, &state.drawAttributeBrushPressScale },
 						{ BarUISetShapeEnum::DrawAttributeBar_SoftPen,
 							BarUISetSvgEnum::DrawAttributeBar_SoftPen,
 							BarUISetWordEnum::DrawAttributeBar_SoftPen,
-							145.0, true,
+							true,
 							!stateMode.laserActive && stateMode.Pen.ModeSelect == PenModeSelectEnum::IdtPenSoftPen,
 							state.barState.drawAttributeBar.softPenPress,
 							&state.drawAttributeSoftPenHoverStage, &state.drawAttributeSoftPenPressScale },
 					};
-					for (const auto& button : penTypeButtons)
+					for (size_t i = 0; i < penTypeIds.size(); ++i)
 					{
+						const auto& button = penTypeButtons[i];
+						const auto slot = SlotOf(PanelListId::DrawPenTypes, penTypeIds, i);
 						auto shape = state.shapeMap[button.shape];
 						auto svg = state.svgMap[button.svg];
 						auto word = state.wordMap[button.word];
@@ -4271,7 +4004,7 @@ if (stateMode.StateModeSelect == StateModeSelectEnum::IdtPen)
 							&& PenModeSupportsAnnotationLine(
 								stateMode.Pen.ModeSelect);
 						shape->x.SetTar(BarDrawAttributePenTypeLeft * layoutScale);
-						shape->y.SetTar(button.y * layoutScale);
+						shape->y.SetTar((5.0 + 35.0 * slot) * layoutScale);
 						shape->w.SetTar(BarDrawAttributePenTypeButtonWidth * layoutScale);
 						shape->h.SetTar(BarDrawAttributePenTypeButtonHeight * layoutScale);
 						shape->rw.value().SetTar(4.0 * layoutScale);
@@ -4507,7 +4240,17 @@ if (stateMode.StateModeSelect == StateModeSelectEnum::IdtPen)
 						&state.drawAttributeThicknessMediumPressScale,
 						&state.drawAttributeThicknessCoarsePressScale,
 					};
-for (size_t i = 0; i < 3; ++i)
+					const auto thicknessList = stateMode.laserActive ? PanelListId::DrawThicknessLaser
+						: stateMode.Pen.ModeSelect == PenModeSelectEnum::IdtPenHighlighter1
+							? PanelListId::DrawThicknessHighlighter : PanelListId::DrawThicknessBrush;
+					const double thicknessStep = BarDrawAttributeThicknessControlHeight + BarDrawAttributeGap;
+					auto ThicknessSlotX = [&](size_t id)
+					{
+						return BarDrawAttributeThicknessPresetStartX
+							+ (stateMode.laserActive ? thicknessStep : 0.0)
+							+ SlotOf(thicknessList, thicknessIds, id) * thicknessStep;
+					};
+					for (size_t i = 0; i < 3; ++i)
 						{
 							double presetPx = stateMode.laserActive
 								? GetBarLaserThicknessPresetPx(i, state.barStyle.dpiZoom, stateMode)
@@ -4520,13 +4263,7 @@ for (size_t i = 0; i < 3; ++i)
 								stateMode).resolvedWidthDip);
 							numberWord->content.SetTar(numberText);
 							ConfigureThicknessButton(presetShapes[i], numberWord,
-								BarDrawAttributeThicknessPresetStartX
-									+ (stateMode.laserActive
-										? BarDrawAttributeThicknessControlHeight
-											+ BarDrawAttributeGap : 0.0)
-									+ static_cast<double>(i)
-										* (BarDrawAttributeThicknessControlHeight
-											+ BarDrawAttributeGap),
+								ThicknessSlotX(i),
 								state.barState.drawAttribute && thicknessPresetMode,
 								IsBarThicknessPresetSelected(stateMode.Pen.ModeSelect,
 									i, state.barStyle.dpiZoom, stateMode), *presetPresses[i],
@@ -4536,7 +4273,8 @@ for (size_t i = 0; i < 3; ++i)
 							&& thicknessPresetMode && !stateMode.laserActive;
 					ConfigureThicknessButton(
 						BarUISetShapeEnum::DrawAttributeBar_ThicknessAdjust, nullptr,
-						BarDrawAttributeThicknessAdjustX, adjustVisible,
+						stateMode.laserActive ? BarDrawAttributeThicknessAdjustX : ThicknessSlotX(3),
+						adjustVisible,
 						state.barState.drawAttributeBar.thicknessViewMode
 							!= ThicknessViewMode::Preview,
 						state.barState.drawAttributeBar.thicknessAdjustPress,
@@ -13379,8 +13117,6 @@ BarRenderLoopCoordinator::RenderFrame(
 			if (UiAnimationEnabled)
 				state.mainBodyHeight.SetTar(state.mainButtonBaseSize, UiDefaultOperationDur);
 			else state.mainBodyHeight.SetDirect(state.mainButtonBaseSize);
-			// 按钮投影与输入线程从本帧起读取新档位。
-			state.barStyle.appliedSizeMode.store(static_cast<int>(requestedSizeMode), memory_order_release);
 			// 附属面板的几何锁存来自旧尺寸：切换时统一收起，重新打开即按新尺寸布局。
 			state.barState.drawAttribute = false;
 			state.barState.eraserSensitivityOpen = false;
@@ -13390,6 +13126,10 @@ BarRenderLoopCoordinator::RenderFrame(
 			ClosePenTypeMenu();
 			// 撤回弹窗由历史状态投影，需在源状态上收起，否则下一次投影会重新打开。
 			owner_.SettleRecallChromeForWorkspace();
+			// 换档与 ApplyBarLayout / ApplyPanelLayout 的调用必须在同一串行渲染调度器执行。
+			// 布局提交以校验时捕获的尺寸写回；换档与提交共用命中暂停、布局代次和 Load 路径。
+			state.barButtonSet.ConsumeLayoutReload(requestedSizeMode);
+			owner_.hoverHintSource.main.reset();
 			state.sizeScaleTransitionPending = true;
 			state.unclassifiedDamagePending = true;
 			state.dirtyRegionTracker.ForceFullDamage();
