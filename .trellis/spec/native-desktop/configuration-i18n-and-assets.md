@@ -224,7 +224,7 @@ SetDebugOptions(config.Debug.Enable, config.Debug.ShowFrameRate);
 
 ### 1. Scope / Trigger
 
-修改 `UI.Bar.FixedButtonsA1` / `ExtensionButtons` / `FixedButtonsA2`、布局序列 codec、UI3 Bar 按钮注册、默认尺寸/显隐、四段模型、启动导入或布局提交时适用。
+修改 `UI.Bar.FixedButtonsA1/A2`、`CompactFixedButtonsA1/A2`、`ExtensionButtons`、`UI.Bar.Panels.*`、布局序列 codec、UI3 Bar 按钮注册、默认尺寸/显隐、四段模型、启动导入或布局提交时适用。
 
 ### 2. Signatures
 
@@ -238,7 +238,10 @@ SetDebugOptions(config.Debug.Enable, config.Debug.ShowFrameRate);
 - `BarButtonSetClass::GetMoreButtonSnapshot() -> BarMoreButtonSnapshotClass`
 - `BarButtonSetClass::GetMoreButton() -> BarButtonClass*`
 - `BarButtonSetClass::RegisterBuiltInComponents() -> void`
-- `Config::GetBarLayout()` 和 `ReplaceBarLayout(values, clearLegacy)` 整组读写三段。启动通过 `GetLegacyBarComponents()` 取得有序导入项。
+- `Config::GetBarLayout()` 和 `ReplaceBarLayout(values, clearLegacy[, startupPanels])` 整组读写 `a1, a2, compactA1, compactA2, extension` 五个字段。启动通过 `GetLegacyBarComponents()` 取得有序导入项。
+- `Config::GetPanelLayout()` / `ReplacePanelLayout(values)` 整组读写 11 个面板列表；初始化时可由 `ReplaceBarLayout` 一并替换。
+- `Inkeys.UI.Bar.PanelLayoutModel` 提供 `PanelLayoutValues`、`PanelListId`、`DefaultList`、`Normalize`、`Move`、`CanPlaceOnMainBar`。
+- `BarButtonSetClass::ReadPanelLayout()` 返回已提交快照；`ApplyPanelLayout(expected, next)` 返回 `Applied / Unchanged / Stale`。
 - `Inkeys.UI.Bar.LayoutModel` 提供 FromConfig、ToConfig、CanPlace、Move、Insert、Remove、RemoveAllOf、RemoveUserDividers、AutoAdd、Reset 和 ImportLegacy。
 - `BarButtonSetClass::InitializeBarLayout / ReadBarLayout / ApplyBarLayout / ConsumeLayoutReload` 连接配置、设置页和主栏帧。
 - `BarButtonSetClass::Load() -> void`
@@ -246,13 +249,15 @@ SetDebugOptions(config.Debug.Enable, config.Debug.ShowFrameRate);
 ### 3. Contracts
 
 - JSON 路径：
-  - `UI.Bar.FixedButtonsA1`：`{ "Id": string, "Size": "twoTwo"|"twoOne"|"oneTwo"|"oneOne" }[]`
-  - `UI.Bar.ExtensionButtons`：`{ "Id": string, "Size": ..., "Visible": bool }[]`，`Visible` 缺省 `true`
-  - `UI.Bar.FixedButtonsA2`：同 A1 元素形态
+  - `UI.Bar.FixedButtonsA1`（大尺寸 A1）：`{ "Id": string, "Size": "twoTwo"|"twoOne"|"oneTwo"|"oneOne" }[]`
+  - `UI.Bar.ExtensionButtons`（大、小尺寸共享 B1 / More）：`{ "Id": string, "Size": ..., "Visible": bool }[]`，`Visible` 缺省 `true`
+  - `UI.Bar.FixedButtonsA2`（大尺寸 A2）：同 A1 元素形态
+  - `UI.Bar.CompactFixedButtonsA1` / `UI.Bar.CompactFixedButtonsA2`（小尺寸 A1/A2）：同 A1 元素形态
 - 注册后、首次 Load 前初始化布局。16 个旧开关仅供启动导入，按定义顺序前二追加 B1、其余追加 More。已有同 ID 可见副本保留，全部隐藏时原位启用首份。已有项占用导入序号。资源缺失不影响导入。
 - 导入与规范化共用一次整组替换和一次启动期保存（启动初始化不在渲染回调中，沿用旧 Load 的启动保存）。初始化完成前拒绝设置提交。默认布局无修正且全关时跳过保存。启动写失败保留完整内存布局、不设待写状态：磁盘仍有旧开关，下次启动按同一规则重新导入，其后任意完整配置写入也会带上新布局。启动与编辑由 `layoutApplyMutex` 串行化；渲染读取独立的已提交布局快照，不取该锁、不等待写盘。
 - 设置页按 B1/More 中的存在性显示组件开关（含隐藏）。打开时 AutoAdd 统计 B1 普通组件，包括重复、隐藏、缺席插件；少于两项追加 B1，否则追加 More。关闭时删除两段里全部同 ID 项。
-- ApplyBarLayout 核对 expected 后整组替换内存配置并发布已提交布局，**不写盘**：设置页运行在共享渲染线程，调用方在 `Applied` 后调用 `QueueConfigWrite()`，由设置业务 worker 写出最新完整配置（见 rendering-and-ui.md 的渲染线程写盘禁令）。返回 `Applied / Unchanged / Stale`；同值提交为 `Unchanged`；只清旧开关、布局不变时为 `Applied` 但不请求重载。布局实际变化时由 RenderFrame 在空闲检查前消费原子请求：先置命中暂停、递增布局代次，再 `Load()`。重置恢复 schema 三段并清空旧开关，保留显示偏好。
+- `ReadBarLayout()` 返回已应用 `SizeMode` 的模型。ApplyBarLayout 按该尺寸核对 expected，只更新该尺寸的 A1/A2 和共享 B 区，然后整组替换内存配置并发布已提交布局，**不写盘**：设置页运行在共享渲染线程，调用方在 `Applied` 后调用 `QueueConfigWrite()`，由设置业务 worker 写出最新完整配置（见 rendering-and-ui.md 的渲染线程写盘禁令）。返回 `Applied / Unchanged / Stale`；同值提交为 `Unchanged`；只清旧开关、布局不变时为 `Applied` 但不请求重载。布局实际变化时由 RenderFrame 在空闲检查前消费原子请求：先置命中暂停、递增布局代次，再 `Load()`。换档调用 `ConsumeLayoutReload(nextSize)`，沿同一命中暂停、代次和 `Load()` 路径应用新尺寸。`ApplyBarLayout` / `ApplyPanelLayout` 的调用与换档必须在同一串行渲染调度器执行，写回使用校验时捕获的尺寸。`Reset(size)` 恢复该尺寸的 A1/A2 与共享 B 区并清空旧开关，保留另一尺寸的 A 区和显示偏好。
+- ApplyPanelLayout 核对已提交的 expected，逐表规范化后替换内存配置并发布快照；仅请求面板重排帧。**不写盘**；调用方在 `Applied` 后排队保存。启动时面板和主栏共用一次替换与保存。
 - **重载期间的交互安全**：被替换的重复项实例进入退休列表，在下一次帧成功呈现、新命中表发布后才释放（避免地址复用让新克隆继承旧矩形），同时解除命中暂停。命中冻结时记录布局代次；暂停期间或代次在冻结中途变化时不给按钮命中。按下手势保存冻结时的代次，抬起时实例不在当前活动组或代次已变则不执行动作——即使两次提交合并后实例被复用也成立。不得用合成 `WM_CANCELMODE` 取消整个交互会话（会关闭颜色选择器等无关面板）。
 - 固定按钮和 Setting 使用注册单例。16 个内置组件和用户线按条目从注册原型克隆，绑定自身 localState。同段同 ID 的重复组在位置、数量和显隐均稳定时复用原实例。按下和悬停持有强引用，抬起核对源组，双击用弱引用核对原对象。
 - 内置组件注册 ID 使用非 `Inkeys.` 的稳定点分形式，例如 `Component.ShortcutButton.Appliance.Explorer`。注册项同时保存设置页分类/名称、`UI` 类型 SVG 资源名（`comp*`，见 [bar-icons.md](bar-icons.md)）、栏内短文字和点击动作；注册顺序单独保存，不依赖 `unordered_map` 遍历顺序。
@@ -263,8 +268,9 @@ SetDebugOptions(config.Debug.Enable, config.Debug.ShowFrameRate);
   - 官方按钮必须以 `Inkeys.` 开头，当前形如 `Inkeys.Bar.Select`。
   - 扩展/插件/组件按钮**不得**使用 `Inkeys.` 前缀，且必须为点分 ID：至少两段，形如 `xxx.xxx` 或 `xxx.xxx.xxx`（不允许首尾 `.` 或空段）。
   - `RegisterButton` 按分区强制上述规则；Extension 仅额外允许已注册官方实体 `Inkeys.Bar.Setting`，布局标识必须走 `RegisterLayoutMarker`；B 区规范化时丢弃未注册官方前缀 ID 与非法点分格式。
-- A1 默认 required 与顺序：Select, Draw, Geometry, Eraser, Recall, Clean（**不含 Divider**）。
-- A2 默认 required 与顺序：`Whiteboard/twoOne`、`Freeze/twoTwo`、`EndShow/twoTwo`；Setting 默认位于 More。旧 A2 若恰好是 Whiteboard/Freeze 的任一相对顺序，则保留该顺序并在末尾追加 EndShow；其他缺项、多余项或错区 ID 仍按严校验整区回默认。旧持久化 `Pierce` ID 仍退休，新 A2 配置不接受该 ID；分离式的独立穿透只作为运行时伴随按钮。
+- 大尺寸 A1 默认 required 与顺序：Select, Draw, Geometry, Eraser, Recall, Clean（**不含 Divider**）。小尺寸默认在 Recall 后插入 `BarButtonId::Redo`（`Inkeys.Bar.Redo`），它是小尺寸 A1 专属必需实体。大尺寸 Recall 的 Redo 伴随项只在运行时出现。
+- 首次升级时，若两个 Compact 字段均缺失，先规范化大尺寸 A 区，再在 A1 的 Recall 后插入 Redo，A2 原样复制，随启动保存写出。只缺一个字段时，该区采用小尺寸默认。
+- A2 默认 required 与顺序：`Whiteboard/twoOne`、`Freeze/twoTwo`、`EndShow/twoTwo`；Setting 默认位于 More。旧大尺寸 A2 若恰好是 Whiteboard/Freeze 的任一相对顺序，则保留该顺序并在末尾追加 EndShow；其他缺项、多余项或错区 ID 仍按严校验整区回默认。旧持久化 `Pierce` ID 仍退休，新 A2 配置不接受该 ID；分离式的独立穿透只作为运行时伴随按钮。
 - A2 的 Freeze/Pierce 按“选择与穿透”合同运行时投影：合并式只显示可用 Freeze `twoTwo`；分离式在同一列显示上 Pierce `twoOne`、下 Freeze `twoOne`。空页 Selection 隐藏 Pierce 并放大可用 Freeze；Freeze 不可用时隐藏并把可用 Pierce 放大。Whiteboard 不提供 Pierce；Whiteboard/EndShow 沿现有工作区投影，隐藏的白板功能入口不因此开放。以上 `hide/size` 不改写 A2 持久化順序。
 - **交界分割线**：运行时注入 `Inkeys.Bar.Divider` 且**不写入**三区配置。主栏按 `A1 | Divider | B1 全部可见实体 | More | Divider | A2` 排列。Divider 保留 `oneTwo` 的两行布局占用，但只绘制 `1x50` DIP、圆角 `0.5` 的 Shape 细线并垂直居中；SurfaceFrame 填充透明度为 `0.30`，不得加载或绘制 SVG；PointLight 关闭主光并复用几何分隔线 `0.30` 的第三鼠标光强度。它不增加主栏横向宽度，而是居中复用上一组尾端已有的 `5` DIP 间隙；前组小按钮留下未填满列时必须先封列，再从新列排下一组，统一横坐标镜像继续保证左右布局对称。
 - **交界分割线交互**：Divider 必须从主栏悬停动画推进、指针扫描及点击/按压命中入口显式排除。遗留 hover、pressed、pressScale 状态应恢复为 `None/None/1.0`；不得通过禁用 Shape 或把可见态 `frameLightPct` 清零来实现不可交互，否则会错误关闭第三鼠标光。
@@ -275,7 +281,7 @@ SetDebugOptions(config.Debug.Enable, config.Debug.ShowFrameRate);
 - **More 交互**：点击外部先关闭并继续处理同一鼠标消息；面板正文消费点击；X 复用独立按钮悬停填充、按下缩小、拖出取消与抬起关闭；浮层完全隐藏时直接同步内部按钮的填充、边框、图标和文字颜色，Selected 青色必须在下次展开前落稳。浮层按钮复用普通 `clickFunc`，默认按 `closeMoreAfterAction=true` 在回调前关闭，设为 false 时保持打开。打开绘制属性、几何、颜色/粗细子面板、主栏折叠或互斥面板时关闭 More。
 - **More 入口视觉**：三角图标比原尺寸略小并保持固定朝向，不随开关或上下换边旋转；浮层打开时 More 入口使用普通按钮的 `Selected` 状态，使背景、图标和文字切换为青色 Accent 高亮。浮层几何继续使用不截断的 Back 进度形成弹性展开，并与主栏锚点保留独立间隙。SVG 设备缓存与注册按钮一起在 device epoch 重建时清理。
 - UserDivider 注册为 FixedA1 官方实体，oneTwo、可重复，在 A1/B1/A2 保序，允许连续；More 内丢弃。每条可见用户线独占 1 DIP 加 5 DIP 间距，隐藏项不推进游标。
-- A 区先移除历史 Divider。忽略允许重复项后的成员必须恰为 required 集合的排列，缺项、重复、错区、多余、未知或缺少必需注册描述时仅该区回完整默认。成功时按含用户线的原序写回注册尺寸。
+- A 区先移除历史 Divider。忽略允许重复项后的成员必须恰为该尺寸 required 集合的排列，缺项、重复、错区、多余、未知或缺少必需注册描述时仅该尺寸的该区回完整默认。成功时按含用户线的原序写回注册尺寸。
 - A 区不持久化用户 Visible；A 元素若误带 `Visible` 则忽略并剥离写回。A 的默认 `userVisible` 仅来自注册写死值；Geometry 注册默认可见，但选择模式通过运行时 `hide` 隐藏。
 - 已注册条目的持久化 `Size` 恒为注册默认，schema 默认必须与注册默认一致；缺省/非法/非默认均纠正为注册默认并写回，**不**因 Size 触发 A 区整区重置。后续设置 UI 可开放用户改 Size。
 - B 区：顺序 + Visible；符合扩展 ID 规则的未知/已卸载插件 ID **永久保留**且不渲染；未注册的 `Inkeys.*` 与非法 ID 格式误入 B 时剔除；已注册官方 Setting、MoreBoundary 和扩展单例只取第一条。
@@ -285,11 +291,31 @@ SetDebugOptions(config.Debug.Enable, config.Debug.ShowFrameRate);
 - `ConfigSequence<T>` 快照在共享锁下生成；JSON 先完整解析到临时集合，成功后才在独占锁下整体替换。
 - `BarButtonClass::IsVisible()` 是唯一可见性消费入口。主栏注册/配置的基础尺寸与用户可见性独立于运行时有效 `size/hide`；`Load()` 只更新基准和成员，不能把配置默认写回已显示的动态尺寸。所有主栏有效尺寸、显隐及业务高亮/禁用统一由 `StateUpdate` 的最终计算/应用入口派生，A2几何不受文字/内容styleKey短路。组件、历史、计时器与外部工具刷新先更改数据状态并走统一刷新，不直接覆盖有效属性。构造默认、独立分页/属性按钮、指针反馈和渲染SetTar不属于该主栏业务写入口。
 
+- `UI.Bar.Panels` 下的列表为字符串数组，两种尺寸共享。每张表必须恰为其必需集合的一个排列。缺项、重复、未知项（含放错页的形状 key）或新增必需项均使该表回默认。
+
+| `UI.Bar.Panels` 下的路径 | 必需集合和默认顺序 |
+| --- | --- |
+| `Draw.Colors` | Color1…Color11, Custom |
+| `Draw.PenTypes` | Brush, Laser, Highlighter, HardPen, SoftPen |
+| `Draw.ThicknessBrush` / `Draw.ThicknessHighlighter` | Fine, Medium, Coarse, Adjust（各一张表） |
+| `Draw.ThicknessLaser` | Fine, Medium, Coarse |
+| `Geometry.Pages` | Regular, Solid, CoordinateFunction |
+| `Geometry.Regular` / `Geometry.Solid` / `Geometry.CoordinateFunction` | 各页按 `Bar.ShapeCategoryCatalog.inc` 中所属页的 key 和目录顺序（各一张表） |
+| `Eraser.Sizes` | Small, Medium, Large |
+| `Eraser.Actions` | Clear, Divider, Automatic, Palm |
+
 ### 4. Validation & Error Matrix
 
 | 输入/状态 | 行为 |
 | --- | --- |
-| A1/A2 字段缺失 | schema 默认该区 |
+| 大尺寸 A1/A2 字段缺失 | schema 默认该区 |
+| 两个 Compact 字段首次升级均缺失 | 从规范化的大尺寸 A 区派生，小尺寸 A1 在 Recall 后加入 Redo，启动期写回 |
+| 一个 Compact 字段缺失或解码失败 | 该小尺寸 A 区回默认，另一 A 区按自身值校验 |
+| 大尺寸 A1 含 Redo，或小尺寸 A1 缺少/重复 Redo | 该尺寸 A1 回完整默认 |
+| 面板列表缺失、类型错误或元素无效 | 启动规范化仅恢复该表默认并写回 |
+| 面板列表缺项、重复、未知项或形状 key 跨页 | 仅恢复该表默认 |
+| 面板提交 expected 过期 | 返回 Stale，保留已提交的快照 |
+| 换档前捕获的主栏模型用于换档后提交 | 返回 Stale，保留已应用尺寸的布局 |
 | A1/A2 不是数组 / 元素无合法 Id | 配置读失败则保留默认；Load 再严校验 |
 | A1/A2 Id 集合不是 required 恰好排列 | 该区重置默认顺序并写回 |
 | A 元素带 `Visible` | 忽略剥离，不整区重置 |
@@ -299,7 +325,7 @@ SetDebugOptions(config.Debug.Enable, config.Debug.ShowFrameRate);
 | B 含未注册的 `Inkeys.*` 或非点分/空段 Id | 剔除；已注册 Setting/MoreBoundary 保留 |
 | B 未知插件 Id（合法扩展点分格式） | 保留不渲染 |
 | 旧 `ButtonLayout` 且无新字段 | 拆到 A1/B/A2；Divider 不迁入，交界运行时注入 |
-| 旧 A2 恰好为 Whiteboard/Freeze（任一顺序） | 保留相对顺序，在末尾追加 EndShow 并规范化默认尺寸 |
+| 旧大尺寸 A2 恰好为 Whiteboard/Freeze（任一顺序） | 保留相对顺序，在末尾追加 EndShow 并规范化默认尺寸 |
 | 旧 `ButtonLayout` 或 A2 含 `Inkeys.Bar.Pierce` | 迁移时丢弃；A2 最终按 Whiteboard/Freeze/EndShow required 集合严校验，不将 Pierce 注册为持久化布局实体 |
 | 已有任一新字段 | 不再读旧 `ButtonLayout` |
 | 默认配置，旧开关全关 | B1 空，More 仅含 Setting，初始化无需保存 |

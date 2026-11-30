@@ -1285,7 +1285,7 @@ RebaseBottomDockPresentedWindow(presentedAfterAbsorb, {}, absorbedLayoutPixels);
 - **橡皮属性**：高 42.5，没有清空按钮；左侧是尺寸，右侧是“自动粗细”与“手掌橡皮”开关；尺寸预览超出面板时被裁剪；菜单宽度保持标准。
 - **形状/More**：1×1 网格。形状类别固定一整行列数（大尺寸 6 个 2×2、小尺寸 12 个 1×1，宽均为 445），图形不足一行时靠左，面板至少一整行宽，顶栏（类别分段 + 关闭）铺满面板内宽；类别绘制裁剪在命中裁剪外放宽一个间距以容纳角标。More 列数为 `min(10, ceil(sqrt(n)×1.5))`，且不超过单行实际项数（两组分行时取较多的一组）。
 - **1×1 角标**：1×1 按钮的角标中心落在按钮右上（倒转时右下）角点，可略微越出按钮；2×1 及以上保持内收 4 DIP，中间尺寸按最大边长线性过渡（`ResolveButtonBadgeGeometry`）。
-- **属性窗水平限位（两档通用）**：非居中底栏时，绘制属性、形状属性、橡皮属性与 More 面板不越过主按钮外侧边——主栏向右展开时面板左边不小于主按钮左边，向左展开时面板右边不大于主按钮右边；未越过时保持以入口居中，工作区夹取在限位之后执行。统一入口 `ClampBarAttributePanelLeft`，居中底栏判定 `IsCenteredBottomDock()`；主按钮矩形按静止边长计算，绘制属性按目标布局计算偏移，避免随按压或展开动画抖动。撤回弹窗以撤回按钮为中心且窄于主栏间距，天然不越界，未接入。
+- **属性窗水平限位**：非居中底栏时，两档的绘制属性、形状属性和 More 面板，以及小尺寸橡皮属性不越过主按钮外侧边——主栏向右展开时面板左边不小于主按钮左边，向左展开时面板右边不大于主按钮右边；未越过时保持以入口居中，工作区夹取在限位之后执行。统一入口 `ClampBarAttributePanelLeft`，居中底栏判定 `IsCenteredBottomDock()`；主按钮矩形按静止边长计算，绘制属性按目标布局计算偏移，避免随按压或展开动画抖动。大尺寸橡皮属性以 Clear 对齐橡皮入口为优先，仍按工作区裁剪。撤回弹窗以撤回按钮为中心且窄于主栏间距，天然不越界，未接入。
 - **状态指示器**：没有胶囊。
   - 主按钮在绘制时向远离主栏一侧加宽并显示文字，节点几何不变；主图标位于加宽主按钮的外侧端（相对原中心偏移完整变宽量），文字位于图标与主栏之间。
   - 方向在开始加宽时锁定，折叠态或主栏方向变化后重新判定；居中吸底时保持居中。
@@ -1675,6 +1675,9 @@ BarLaserPreviewLayerGeometry ResolveBarLaserPreviewLayerGeometry(
 ~~~
 
 #### 3. Contracts
+
+- 绘制属性使用已提交的 `UI.Bar.Panels.Draw` 顺序。`Colors[k]` 占颜色网格第 k 槽（列 `k/2`、行 `k%2`，x = 5 + 35 × 列，`primaryBar` 为 true 时 y 取 5/40，否则取 115/150）；`PenTypes[i]` 占 y = 5 + 35 × i 的笔型槽，扩展箭头跟随选中笔型。
+- 粗细按笔族取 `ThicknessBrush`（硬笔和软笔共用）、`ThicknessHighlighter` 或 `ThicknessLaser`。前两者的四槽 x = 110/145/180/215，Adjust 小三角随其槽位移动；Laser 的三槽 x = 145/180/215。档位数值、选中与点击按 Fine/Medium/Coarse 的语义，命中采用对应按钮的布局矩形。坐标在应用面板倍率前取值。
 
 - Laser 预览固定使用 `NonLaserStable -> EnteringCore -> EnteringShell -> LaserStable -> LeavingShell -> LeavingCore`。进入时芯宽、颜色、曲率/圆角和荧光渐变先在 `0.4s` 内连续到达白色芯端点，随后彩色外壳再用 `0.4s` 从芯宽展开；退出时先收外壳，再改变 semantic core。
 - `EnteringShell` 与 `LeavingShell` 对 core thickness、outer thickness、morph 和 white mix 使用 `Hold` 目标策略，不得用已经切换的逻辑笔宽重新提交 target。只有彩色外壳完全隐藏并进入 `LeavingCore` 后，才允许芯层转向非 Laser 目标；反向切换继续使用锁存的 Laser target。

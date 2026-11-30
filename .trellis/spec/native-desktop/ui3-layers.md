@@ -30,7 +30,7 @@
 
 ## 3. 模块组成
 
-命名空间统一为 `Inkeys::UI::UI3`。文件名 `UI3.<Name>.cppm`（+ `UI3.<Name>.cpp`）。工程 filter 为 `Modules\Inkeys\UI\UI3`。
+UI3 基础模块的命名空间统一为 `Inkeys::UI::UI3`。文件名 `UI3.<Name>.cppm`（+ `UI3.<Name>.cpp`）。工程 filter 为 `Modules\Inkeys\UI\UI3`。
 
 独立模块（不依赖 D2D 设备运行时状态，可被 `InkeysHeadlessTests` 单独导入）：
 
@@ -50,6 +50,7 @@
 | `Inkeys.UI.UI3.WakeSignal`、`Inkeys.UI.UI3.FramePacing` | 唤醒信号；帧节拍与动画时钟 |
 | `Inkeys.UI.UI3.DragSession` | 通用拖放状态机（阈值、接触 ID、点击/放下/取消），不依赖主栏与 ImGui（合同见 `settings-component-editor.md`） |
 | `Inkeys.UI.UI3.PresentationProbe` | 有限场景观察协议（`Ui3Finite*`、`Ui3Svg*`） |
+| `Inkeys.UI.Bar.PanelLayoutModel` | Bar 产品层独立模块，定义属性面板列表、默认顺序、排列校验与页内移动 |
 
 分区（`Inkeys.UI.UI3:<Name>`，只作为整体使用的重型运行时）：
 

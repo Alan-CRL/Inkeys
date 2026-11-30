@@ -37,7 +37,12 @@ BaseDiameterDip旧16→24、64→40，32/24/40幂等；缺失/非法新键分别
 ### UI与资源
 使用同一Bar HWND、D2D context、共享RenderPipeline线程。标准大按钮/主题/边缘光/分割线复用Bar现有实现。`Assets/EraserGripVisual.h`是C++预览/HLSL的无副作用比例来源，FXC临时ASCII副本必须同步。
 
-方案B排列为圆组 | 清空 | 自动整体。预览逻辑直径=`DiameterToCanvasPx(B,display)/frameZoom`，稳定pose=1，自定义UI缩放不改变实际预览直径。圆组从面板边缘到分割线的四段留白均为16逻辑单位。自动侧为5+90+5，清空与两侧分割线也各留5；清空中心锚定主栏橡皮入口，默认总宽342逻辑单位，倒转只交换完整侧组。所有工作区均保持5/16 DIP正常留白和自然宽度；窄区仅裁剪溢出，不压缩留白、圆或按钮。命中由相邻中界和可见区域限制。
+`UI.Bar.Panels.Eraser.Sizes` 决定圆组中 Small/Medium/Large 的顺序；固定分割线隔开圆组与动作组。`Actions` 的默认顺序为 Clear、Divider、Automatic、Palm，其中 Divider 是可排序的灵活分割线，Automatic 的本体和箭头作为整体。倒转按分割线划开的段反序，段内顺序保持原样。预览逻辑直径=`DiameterToCanvasPx(B,display)/frameZoom`，稳定pose=1，自定义UI缩放不改变实际预览直径。命中由相邻中界和可见区域限制。
+
+- 自然宽度按实际顺序累加槽宽、槽间距和两端留白。预览组宽度 C = 三个预览实际横宽之和 + 4 × 16 DIP。普通动作按钮宽 B（当前档位按钮边长），Automatic 宽 B + 20 DIP，每条分割线宽 S（当前描边为 1 DIP）。
+- 大尺寸默认动作顺序的自然宽度为 C + 3B + 20 DIP + 2S + 3 × (5 DIP − S)/2 + 2 × 5 DIP。**408 DIP** 是 96 DPI、UI 缩放 1、默认列表和预览尺寸的参考值。
+- 小尺寸隐藏 Clear。隐藏后若灵活分割线在动作组首尾则省略。默认动作顺序的自然宽度为 C + 2B + 20 DIP + 3 × 小尺寸按钮间距。
+- 非默认动作顺序按保留的槽累加。相邻槽有分割线时留 (5 DIP − S)/2，否则留 5 DIP。大尺寸预览组已含外侧留白，与相邻槽之间不额外加间距。面板两端的槽是预览组、分割线、普通动作时，分别额外留 0、(5 DIP − S)/2、5 DIP。
 
 预览使用Contact白色实体alpha=1，灰色来自EraserGripVisual；共享ERASER_GRIP_OPACITY仍为0.5，画布Hover不变。尺寸选项没有矩形背景/胶囊或悬停内容提示框；选中态是在橡皮外缘外留3 DIP间隙的1 DIP Theme Accent圆环，以独立可逆进度渐显/渐隐并绘制PointLight。Pressed复用普通按钮的缩放值与Press/Release曲线，围绕圆心缩放整个圆形视觉；稳定态不缩放。命中必须先裁当前可见区域，再以点到圆心距离判断真实圆形（当前允许圆外扩5 DIP），外接矩形四角不得响应。键盘操作已移除（2026-11-15 第十一轮，仅保留全局快捷键与 PPT 转发）。
 
@@ -45,9 +50,11 @@ BaseDiameterDip旧16→24、64→40，32/24/40幂等；缺失/非法新键分别
 
 菜单182.5×90逻辑单位，两行结构：标题/设置齿轮、三段等宽选项。齿轮支持鼠标/笔/触摸点击（键盘操作已移除（2026-11-15 第十一轮，仅保留全局快捷键与 PPT 转发）），调用 Setting::ShowSpeedEraser，经同一 Show 业务 FIFO 在 HWND owner 线程恢复并激活设置窗口。目标及 Show/Hide 身份在状态锁内同批发布，只由设置渲染线程消费；已显示时直接进入绘制/笔速橡皮，不用 Toggle。隐藏打开时，渲染 owner 在首帧排布前就选中笔速橡皮详情，首帧预热和开屏截图也必须来自该页。原开屏策略允许时复用书写覆盖层：艺术字写完后原地渐隐，字形与遮罩一起淡出，不播放主页横幅归位或先到主页再跳转；总动画关闭或开屏机会已消耗则直接进入。Hide、较新普通 Show 或主动离开详情立即收束，不增加配置或补播机会。标题保持既有左对齐X，其30 DIP标题行在浮窗顶部至三个灵敏度按钮上沿之间垂直居中。文本来自UI/Bar/EraserAttributes生成键，三种语言用i18n.ps1 sync/check维护。
 
-正常空间clear.centerX=主栏擦除centerX，panel按非对称侧组分别延伸，menu.centerX=整个automatic.centerX。定位使用MainBar实际高度、上下状态和工作区；直拖扣除同帧直接位移。直拖锁存期间使用上一份已稳定局部布局输入、panel/menu方向和工作区，不能因临时越界重新避让或翻边；松手吸收HWND位移时，必须按当前锚点把锁存的`main / anchor / work`整体重基准，旧侧收拢到透明中点前继续使用该工作区，不能先被新工作区的Resolve/Fit夹取。之后才消费当前目标方向，并沿收拢→紧凑态→换边→展开动画交接。倒转仅交换完整侧组，在透明紧凑态交接。菜单方向锁定，父方向切换才重选。橡皮主面板和菜单均在Main Bar之前绘制，重叠像素由主栏覆盖。
+大尺寸面板仅在布局解析完成且完全展开时以主栏橡皮按钮中心对齐 Clear 的水平中心，优先于浮动主按钮外侧限位。开合期间 Clear 随当前姿态绕面板外壳中心缩放。面板外壳和命中沿用工作区裁剪。面板按非对称侧组分别延伸，菜单以整个 Automatic 的中心为锚点并受工作区夹取。定位使用MainBar实际高度、上下状态和工作区；直拖扣除同帧直接位移。直拖锁存期间使用上一份已稳定局部布局输入、panel/menu方向和工作区，不能因临时越界重新避让或翻边；松手吸收HWND位移时，必须按当前锚点把锁存的`main / anchor / work`整体重基准，旧侧收拢到透明中点前继续使用该工作区，不能先被新工作区的Resolve/Fit夹取。之后才消费当前目标方向，并沿收拢→紧凑态→换边→展开动画交接。倒转在透明紧凑态交接。菜单方向锁定，父方向切换才重选。橡皮主面板和菜单均在Main Bar之前绘制，重叠像素由主栏覆盖。
 
-EraserSurfaceMotion复用UiValueClass/UiPctClass/UiTimelineClass及DrawAttribute的EaseOutBack/EaseInBack、EaseOutSine/EaseInSine；紧凑宽度取BarDrawAttributeCompactWidth。状态变更才Retarget。上下倒转与绘制属性共用一个默认操作时长和同一`speedRate`：父时间线进度不超过50%时，收拢只补到父批次中点，展开占父完整后半段并与其同时截止；父时间线超过50%时创建一个完整独立批次。RenderLoop先推进父时间线的一帧，加入计算必须补偿这一帧；单帧跨过透明中点时还必须把剩余`dt`交给展开段，不能令橡皮抢跑或落后一帧。geometry允许overshoot，alpha独立有界；零时间采样保留当前姿态（动画禁用或force replace除外）。子pose复合父pose，锚点跟随当前完整自动按钮。开合期间允许整组缩放，稳定精确为1；日常Hover/Selected不缩放圆。
+EraserSurfaceMotion复用UiValueClass/UiPctClass/UiTimelineClass及DrawAttribute的EaseOutBack/EaseInBack、EaseOutSine/EaseInSine；紧凑宽度取BarDrawAttributeCompactWidth。状态变更才Retarget。上下倒转与绘制属性共用一个默认操作时长和同一`speedRate`：父时间线进度不超过50%时，收拢只补到父批次中点，展开占父完整后半段并与其同时截止；父时间线超过50%时创建一个完整独立批次。RenderLoop先推进父时间线的一帧，加入计算必须补偿这一帧；单帧跨过透明中点时还必须把剩余`dt`交给展开段，不能令橡皮抢跑或落后一帧。geometry允许overshoot，alpha独立有界；零时间采样保留当前姿态（动画禁用或force replace除外）。子pose复合父pose，锚点跟随当前完整自动按钮。开合期间允许整组缩放，稳定精确为1；日常Hover/Selected不缩放圆。打开时提交新顺序，现有按钮、预览与分割线从当前动画位置按默认操作时长和 EaseOutBack 移向新槽位，面板保持展开。已打开的灵敏度菜单跟随 Automatic，绘制和命中共用逐帧几何。重排动画开始时取消已有项目按压。重排运动期间无项目命中、悬停或动作，落定帧成功呈现后恢复原命中顺序。
+
+未完成重排时换侧或倒转，旧侧从当前插值几何收拢，透明中点后新侧按最终顺序展开。同侧直拖松手吸收 HWND 位移时，重排的起点与目标一起换算到新坐标系，运动中的控件随已吸收的位移连续移动。
 
 Bounds使用实际已变换shell及阴影外扩，不能只拿最终layout矩形。内容在当前shell内裁剪，窗口容量容纳shell与光影。PresentationSnapshot/CommitPresented只在成功呈现后发布，Pointer消费同一实际几何。ResolveEraserAttributeRelease以新Down票据为依据，body/arrow跨区Up仍返回Down所属动作；无Down的旧Up不得清空。沿用Message::IsPointerGeneratedMouseMessage过滤兼容事件；leave/cancel清理反馈，Pen/Touch Up不保留鼠标式Hover。
 
@@ -63,7 +70,7 @@ Bounds使用实际已变换shell及阴影外扩，不能只拿最终layout矩形
 |总开关关闭且五入口混合|按钮显示Off；解析全Fixed，入口保存值不变|
 |只选B/灵敏度|kind、设备身份和面积开关不变|
 |预览高于面板|仅裁可见区域，不改圆直径或增加透明命中|
-|窄工作区|四段16 DIP圆组留白及四段5 DIP中央/自动留白不变；342 DIP自然布局溢出仅裁剪|
+|窄工作区|按实际列表、预览横宽和正常留白计算自然宽度，裁剪横向溢出|
 |指针位于尺寸入口外接矩形角|圆距判断失败，不产生Hover、Pressed或选择|
 |选中尺寸切换|旧圆环渐隐、新圆环渐显；本体直径与灰色轮廓不变|
 |自动菜单展开/收起或反向|箭头沿笔类型同款0/180度动画连续收敛，70/20动作区不变|
@@ -79,12 +86,12 @@ Bounds使用实际已变换shell及阴影外扩，不能只拿最终layout矩形
 
 ## 5. Good / Base / Bad
 Good：32/中逐字段等价现有解析器，默认控制器回归仍通过。
-Base：40 DIP在35% UI缩放下高于面板，保持实际像素直径并裁上下；300 DIP工作区保持5/16 DIP正常留白，仅裁横向溢出；216组几何覆盖常规DPI/UI缩放。直拖跨界时锁存已呈现布局，松手首帧重基准且不夹取；父批次25%时加入共同截止，75%时使用完整独立批次。
+Base：40 DIP在35% UI缩放下高于面板，保持实际像素直径并裁上下；300 DIP工作区按自然宽度公式沿用正常槽间距及16 DIP预览留白，裁剪横向溢出；216组几何覆盖常规DPI/UI缩放。直拖跨界时锁存已呈现布局，松手首帧重基准且不夹取；父批次25%时加入共同截止，75%时使用完整独立批次。
 Bad：把160做成第三个基础档、独立global bool遮盖五入口、用hover缩放真实圆、开合重置尺寸会话。
 
 ## 6. Tests Required
 `InkeysHeadlessTests.exe --no-window`包含模型/面积/会话基准、三档/三灵敏度、DPI×UI缩放几何、真实配置读写，以及橡皮属性Clear的最近笔类恢复映射。
-`Inkeys.exe --bar-eraser-offscreen-test`生成生产组件的离屏PNG并验证圆形命中角、外侧选中环渐变/按压、无悬停提示框、箭头展开/收起中间帧、菜单/关闭/idle；直拖覆盖松手零时间首帧坐标连续、父批次25%加入后在中点提交方向并共同截止、父批次75%后创建完整独立批次；另验证300×620窄区保持正常5/16 DIP留白后仅裁剪溢出并输出`visuals/narrow-eraser-attribute.png`。这些不等同真实HWND窗口或硬件交互验收。
+`Inkeys.exe --bar-eraser-offscreen-test`生成生产组件的离屏PNG并验证圆形命中角、外侧选中环渐变/按压、无悬停提示框、箭头展开/收起中间帧、菜单/关闭/idle；直拖覆盖松手零时间首帧坐标连续、父批次25%加入后在中点提交方向并共同截止、父批次75%后创建完整独立批次；另验证300×620窄区保持自然宽度公式中的槽间距和预览留白，裁剪溢出并输出`visuals/narrow-eraser-attribute.png`。这些不等同真实HWND窗口或硬件交互验收。
 `Inkeys.exe --draw3-eraser-hidden-test`检查实际Host五入口/首点/活动锁存/Up和间隔。
 `Inkeys.exe --draw3-hidden-test`检查Clear、Up边界、Undo/Redo、跨页、白板和场景事务。
 当前方案B结果以任务scheme-b-validation.md为准；旧validation.md仅代表上一轮设计，不能据此推断本轮通过。offscreen还保存真实帧PNG/CSV及A图标三态；组合GIF只重放这些帧。
@@ -98,8 +105,8 @@ Wrong：用圆的外接矩形直接命中，或把选中Accent画进橡皮本体
 Correct：矩形只作为dirty/裁剪包络；业务命中使用圆距，选中由圆外独立可逆Accent环表达。
 Wrong：直拖每帧按临时工作区重新解析橡皮面板，越界时立即翻边或闪现。
 Correct：直拖沿用已呈现布局；松手将锁存的`main / anchor / work`整体重基准，透明中点前不使用新工作区夹取，再按绘制属性同一批次时长吸收新方向。
-Wrong：窄工作区为塞入面板压缩5 DIP或16 DIP留白。
-Correct：保持342 DIP自然布局、正常5/16 DIP留白和真实控件尺寸，仅裁剪横向溢出。
+Wrong：窄工作区为塞入面板压缩槽间距或16 DIP预览留白。
+Correct：按自然宽度公式保留正常槽间距、预览留白和实际控件尺寸，裁剪横向溢出。
 
 ## 8. 笔速橡皮设置详情页
 
@@ -130,4 +137,4 @@ Correct：保持342 DIP自然布局、正常5/16 DIP留白和真实控件尺寸�
 
 ## 界面尺寸模式（小尺寸）
 
-- 小尺寸（`SizeMode=1`）：橡皮属性高 42.5，没有清空按钮；左侧是尺寸，右侧是“自动粗细”与“手掌橡皮”开关，间距 5，分割线落在组间间隙正中；尺寸预览超出面板时被裁剪；菜单宽度保持标准。详见 rendering-and-ui.md「UI3 界面尺寸模式」。
+- 小尺寸（`SizeMode=1`）：橡皮属性高 42.5，省略 Clear；移除 Clear 后若灵活分割线位于动作组首尾（组首紧邻固定分割线），一并省略。默认排布仅保留组间固定分割线。普通按钮间距 5，分割线落在间隙正中；尺寸预览超出面板时被裁剪；菜单宽度保持标准。详见 rendering-and-ui.md「UI3 界面尺寸模式」。
