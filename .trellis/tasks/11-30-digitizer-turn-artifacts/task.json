@@ -1,9 +1,9 @@
 {
   "id": "digitizer-turn-artifacts",
   "name": "digitizer-turn-artifacts",
-  "title": "C2.3 数字化仪跳点：折返与转弯处的折线与 V 形",
-  "description": "调查并处理触摸转弯处由数字化仪上报造成的笔迹变形：小半径高速转弯的折线状，与正常大曲率转弯时朝向心方向的 V 形。",
-  "status": "planning",
+  "title": "C2.3 停笔收敛误触发修正（S1）",
+  "description": "普通笔停笔收敛改为自适应保持门槛并在收敛期保留预测，消除报点抖动造成的笔尖回缩、向心 V 形与折线，不复发 09-19 问题。",
+  "status": "in_progress",
   "dev_type": null,
   "scope": null,
   "package": null,
