@@ -19,7 +19,8 @@
   "pr_url": null,
   "subtasks": [],
   "children": [
-    "11-29-component-page-style-spec"
+    "11-29-component-page-style-spec",
+    "11-29-component-library-size-presets-lists"
   ],
   "parent": "11-20-settings-bar-component-editor",
   "relatedFiles": [],
