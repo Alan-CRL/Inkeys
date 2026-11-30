@@ -253,6 +253,11 @@ namespace Inkeys::Drawing::Draw3
 		constexpr float kEndpointDirectionEpsilonPx = 0.000001f;
 		constexpr float kVisualStableRadiusEpsilonPx = 0.02f;
 		constexpr int kVisualStableRequiredFrames = 3;
+		// 停笔判定：空帧超过“近期真实移动间隔中位数 × 系数”才算停笔，并限制在 [目标帧, 40ms]。
+		constexpr double kSettlingHoldIntervalFactor = 2.5;
+		constexpr double kSettlingMaximumHoldSeconds = 0.040;
+		constexpr double kSettlingIntervalSampleLimitSeconds = 0.050;
+		constexpr size_t kSettlingMinimumIntervalSamples = 4;
 		constexpr float kMaxDiameterChangePerBaseDiameterPerSecond = 3.0f;
 		constexpr float kMaxRadiusChangePerPixel = 0.35f;
 		constexpr float kHardwarePressureTaperStrength = 0.50f;
@@ -420,13 +425,19 @@ namespace Inkeys::Drawing::Draw3
 
 			const double displayTime = ResolvePenDisplayTime(stroke);
 			// 运动预测保留原未来参考；追赶和 Up 的合成点不能重置真实运动年龄。
-			const double referenceTime = includePrediction && !stroke.predictedPoints.empty()
+			// 停住阶段（门禁开启且尚未恢复）固定使用进入时锁存的参考，收敛期预测是否为空都不影响年龄。
+			const bool stoppedSettling = includePrediction && stroke.endpointAdmission.active &&
+				!stroke.endpointAdmission.recovering && !stroke.terminalDisplayTime;
+			const double referenceTime = stoppedSettling
+				? std::max(stroke.lastMovementInputTime, stroke.settlingTaperReferenceTime)
+				: includePrediction && !stroke.predictedPoints.empty()
 				? std::max(stroke.lastMovementInputTime, static_cast<double>(stroke.predictedPoints.back().time))
 				: stroke.lastMovementInputTime;
 			const double age = std::max(0.0, displayTime - referenceTime);
 			double effectiveLength = sourceLength * (1.0 - SmoothStep01(
 				static_cast<float>(age / liveTipDurationSeconds)));
-			if (age > 0.0 && stroke.liveTipLength &&
+			// 停住阶段参考时间可能仍在未来（年龄为 0），收敛期预测长度变化也不能让笔锋变长。
+			if ((age > 0.0 || stoppedSettling) && stroke.liveTipLength &&
 				stroke.liveTipMovementTime == stroke.lastMovementInputTime &&
 				stroke.liveTipDisplayTime <= displayTime)
 				effectiveLength = std::min(effectiveLength, *stroke.liveTipLength);
@@ -1955,6 +1966,7 @@ namespace Inkeys::Drawing::Draw3
 							{
 								modelTime = i / 120.0;
 								endpoint.x = 100 + speed * static_cast<float>(modelTime);
+								RecordPenMovementInterval(stroke, modelTime - stroke.lastMovementInputTime); // 与生产真实移动分支一致。
 								stroke.logicalInputTime = stroke.lastMovementInputTime = modelTime;
 								update(ink::stroke_model::Input::EventType::kMove, modelTime, stroke.modeledResults);
 								AppendNewModeledPoints(stroke, speed);
@@ -1971,7 +1983,8 @@ namespace Inkeys::Drawing::Draw3
 							for (int i = 1; i <= static_cast<int>(10 * profile.target_fps); ++i)
 							{
 								stroke.logicalInputTime = stopTime + i * frame;
-								if (!stroke.idleFrozen && ShouldStartEndpointSettling(stroke.logicalInputTime - stopTime, frame))
+								if (!stroke.idleFrozen && ShouldStartEndpointSettling(stroke.logicalInputTime - stopTime, frame,
+									ResolveEndpointSettlingHoldSeconds(stroke, frame)))
 								{
 									BeginEndpointAdmission(stroke, endpoint);
 									bool settled = IsModeledTipSettled(LatestModeledTip(stroke), endpoint, frame);
@@ -1989,12 +2002,20 @@ namespace Inkeys::Drawing::Draw3
 									previousDistance = distance;
 								}
 								stroke.predictedResults.clear();
-								if (!stroke.endpointAdmission.active && prediction != InkPredictionMode::Disabled) check(stroke.modeler.Predict(stroke.predictedResults).ok(), "tracking keeps prediction before settling gate");
+								// 与生产一致：保持期与收敛期都保留预测，钉住后才不预测；收敛期预测经门禁过滤。
+								if (prediction != InkPredictionMode::Disabled &&
+									(!stroke.endpointAdmission.active || !stroke.endpointAdmission.visualPinned))
+								{
+									check(stroke.modeler.Predict(stroke.predictedResults).ok(), "tracking and settling keep prediction until the endpoint is pinned");
+									if (stroke.endpointAdmission.active) FilterSettlingPredictedResults(stroke, endpoint);
+								}
 								RebuildPredictedPoints(stroke);
 								const auto raw = stroke.realPoints;
 								rebuild(stroke);
 								if (stroke.endpointAdmission.active)
 								{
+									check(stroke.l0DrawPoints.back().x <= endpoint.x + 0.05f,
+										"settling prediction keeps the visible tail behind the raw stop plane");
 									check(*stroke.liveTipLength <= previousLength + 0.0001, "frame-driven dwell length never rebounds");
 									const float scale = stroke.l0DrawPoints.back().r / stroke.realPoints.back().r;
 									check(scale + 0.0001f >= previousScale, "frame-driven tip thickens continuously to body");
@@ -2018,6 +2039,10 @@ namespace Inkeys::Drawing::Draw3
 								const size_t beforeResume = stroke.realPoints.size();
 								const DirectX::XMFLOAT2 origin = endpoint;
 								const double resumeTime = stroke.logicalInputTime;
+								const DirectX::XMFLOAT2 resumeDirection = prediction == InkPredictionMode::Disabled
+									? DirectX::XMFLOAT2{-1, 0} : prediction == InkPredictionMode::StrokeEnd
+									? DirectX::XMFLOAT2{0, 1} : DirectX::XMFLOAT2{1, 0};
+								float previousResumeAlong = 0.0f;
 								for (int i = 1; i <= 24; ++i)
 								{
 									const float distance = speed * static_cast<float>(i * frame);
@@ -2041,8 +2066,24 @@ namespace Inkeys::Drawing::Draw3
 										AppendNewModeledPoints(stroke, speed);
 									}
 									stroke.predictedResults.clear();
-									if (!stroke.endpointAdmission.active && prediction != InkPredictionMode::Disabled) check(stroke.modeler.Predict(stroke.predictedResults).ok(), "real resumed prediction after admission unlock");
+									const bool recovering = stroke.endpointAdmission.active;
+									if (prediction != InkPredictionMode::Disabled &&
+										(!stroke.endpointAdmission.active || stroke.endpointAdmission.recovering))
+									{
+										check(stroke.modeler.Predict(stroke.predictedResults).ok(), "real resumed prediction during recovery and after unlock");
+										if (stroke.endpointAdmission.active) FilterSettlingPredictedResults(stroke, endpoint);
+									}
 									RebuildPredictedPoints(stroke); rebuild(stroke);
+									if (recovering)
+									{
+										// 恢复期可见尾端只沿新方向前进；直角/反向时不越过旧停点甩向旧方向。
+										const auto& tail = stroke.l0DrawPoints.back();
+										const float along = (tail.x - origin.x) * resumeDirection.x + (tail.y - origin.y) * resumeDirection.y;
+										check(along + 0.05f >= previousResumeAlong, "recovery visible tail never moves backward along the new direction");
+										if (resumeDirection.x <= 0.0f)
+											check(tail.x <= origin.x + 0.05f, "recovery visible tail never flings past the old stop");
+										previousResumeAlong = std::max(previousResumeAlong, along);
+									}
 									UpdateIdleFreezeState(stroke, true, false, 0.055);
 								}
 								check(!stroke.endpointAdmission.active && stroke.realPoints.size() > beforeResume && *stroke.liveTipLength > 0,
@@ -2068,6 +2109,98 @@ namespace Inkeys::Drawing::Draw3
 							check(storedMatches, "actual-model Up completed and Stored stay identical after processing delay");
 						}
 			std::fprintf(stderr, "[Draw3PenTaper] modelCases=%d resumeCases=%d maxSettleMs=%.3f maxOutputs=%zu\n", modelCases, resumeCases, maximumSettleAge * 1000, maximumOutputs);
+			{
+				// C2.3：停笔保持门槛跟随本笔近期报点节奏，限制在 [目标帧, 40ms]。
+				ActiveStroke holdStroke(6.0f, 500.0f);
+				const double frame120 = 1.0 / 120.0;
+				check(close(ResolveEndpointSettlingHoldSeconds(holdStroke, frame120), 2.5 * frame120, 1e-9),
+					"settling hold falls back to 2.5 frames before enough samples");
+				check(close(ResolveEndpointSettlingHoldSeconds(holdStroke, 1.0 / 30.0), 0.040, 1e-9),
+					"settling hold fallback is capped at 40ms");
+				for (const double interval : { 0.008, 0.009, 0.0085, 0.0082, 0.2, 0.05, 0.0, -0.001 })
+					RecordPenMovementInterval(holdStroke, interval);
+				check(holdStroke.movementIntervalCount == 4, "pauses, freezes and non-positive intervals are not sampled");
+				check(close(ResolveEndpointSettlingHoldSeconds(holdStroke, frame120), 2.5 * 0.00835, 1e-9),
+					"settling hold follows 2.5x the median movement interval");
+				for (int i = 0; i < 16; ++i) RecordPenMovementInterval(holdStroke, 0.030);
+				check(holdStroke.movementIntervalCount == 16 && close(ResolveEndpointSettlingHoldSeconds(holdStroke, frame120), 0.040, 1e-9),
+					"settling hold is capped at 40ms and the sample ring stays bounded");
+				for (int i = 0; i < 16; ++i) RecordPenMovementInterval(holdStroke, 0.001);
+				check(close(ResolveEndpointSettlingHoldSeconds(holdStroke, frame120), frame120, 1e-9),
+					"settling hold never drops below one frame");
+				holdStroke.Reset(6.0f, 500.0f);
+				check(holdStroke.movementIntervalCount == 0 && !holdStroke.settleEpisode.active, "Reset clears settling samples and diagnostics");
+			}
+			{
+				// C2.3：120Hz 报点在急弯中途缺一包（重复一包在生产中同样不产生移动），
+				// 旧的一帧门槛会误判停笔；新门槛必须保持 Tracking、不钉点、预测不中断。
+				auto config = CreateStrokeModelConfiguration(96, StrokeTimingProfileId::Fps120);
+				const double frame = 1.0 / config.timingProfile.target_fps;
+				ApplyPredictionMode(config.modelParams, config.kalmanPredictorParams, InkPredictionMode::Kalman);
+				for (const int missingIndex : { 12, 20, 31 })
+				{
+					ActiveStroke stroke(6.0f, config.expectedSpeed, StrokeWidthMode::SimulatedPressure);
+					stroke.useDisplayTime = true;
+					check(stroke.modeler.Reset(config.modelParams).ok(), "jitter model Reset");
+					// 半径 60px、约 1200px/s 的急弯；报点比帧早 4ms 到达，与实测相位相近。
+					const auto at = [](double time)
+					{
+						return DirectX::XMFLOAT2{ static_cast<float>(300.0 + 60.0 * std::cos(20.0 * time)),
+							static_cast<float>(300.0 + 60.0 * std::sin(20.0 * time)) };
+					};
+					const auto modelInput = [](ink::stroke_model::Input::EventType event, DirectX::XMFLOAT2 position, double time)
+					{
+						return ink::stroke_model::Input{ .event_type = event, .position = ink::stroke_model::Vec2(position.x, position.y),
+							.time = ink::stroke_model::Time(time), .pressure = 1, .tilt = 1.57079632679f, .orientation = 0 };
+					};
+					DirectX::XMFLOAT2 last = at(0.0);
+					check(stroke.modeler.Update(modelInput(ink::stroke_model::Input::EventType::kDown, last, 0.0), stroke.modeledResults).ok(), "jitter Down");
+					AppendNewModeledPoints(stroke);
+					double modelTime = 0.0;
+					bool settlingStarted = false, oldGateWouldSettle = false;
+					size_t predictionGaps = 0;
+					for (int i = 1; i <= 40; ++i)
+					{
+						const double frameTime = i * frame;
+						const double packetTime = frameTime - 0.004;
+						stroke.logicalInputTime = frameTime;
+						if (i != missingIndex)
+						{
+							const DirectX::XMFLOAT2 position = at(packetTime);
+							RecordPenMovementInterval(stroke, packetTime - stroke.lastMovementInputTime);
+							stroke.lastMovementInputTime = packetTime;
+							stroke.liveTipLength.reset();
+							modelTime = ResolvePenModelInputTime(stroke, packetTime, modelTime, frame);
+							check(stroke.modeler.Update(modelInput(ink::stroke_model::Input::EventType::kMove, position, modelTime),
+								stroke.modeledResults).ok(), "jitter Move");
+							AppendNewModeledPoints(stroke, 1200.0f);
+							last = position;
+						}
+						else
+						{
+							const double age = frameTime - stroke.lastMovementInputTime;
+							oldGateWouldSettle = ShouldStartEndpointSettling(age, frame);
+							if (ShouldStartEndpointSettling(age, frame, ResolveEndpointSettlingHoldSeconds(stroke, frame)))
+							{
+								settlingStarted = true;
+								BeginEndpointAdmission(stroke, last);
+							}
+						}
+						stroke.predictedResults.clear();
+						if (!stroke.endpointAdmission.active || !stroke.endpointAdmission.visualPinned)
+						{
+							check(stroke.modeler.Predict(stroke.predictedResults).ok(), "jitter prediction");
+							if (stroke.endpointAdmission.active) FilterSettlingPredictedResults(stroke, last);
+						}
+						if (i > 6 && stroke.predictedResults.empty()) ++predictionGaps;
+						RebuildPredictedPoints(stroke);
+					}
+					check(oldGateWouldSettle, "the old one-frame gate would treat the missing packet as a stop");
+					check(!settlingStarted && !stroke.endpointAdmission.active,
+						"a single missing or repeated 120Hz packet in a tight curve stays Tracking without pinning");
+					check(predictionGaps == 0, "prediction stays continuous across a single missing packet");
+				}
+			}
 		}
 		catch (...)
 		{
@@ -2133,6 +2266,10 @@ namespace Inkeys::Drawing::Draw3
 		latestModeledResult = {};
 		endpointAdmission = {};
 		hasLatestModeledResult = false;
+		movementIntervalCount = 0;
+		movementIntervalNext = 0;
+		settlingTaperReferenceTime = 0.0;
+		settleEpisode = {};
 	}
 
 	void UnionRectInPlace(RECT& target, const RECT& addition)
@@ -2354,11 +2491,90 @@ namespace Inkeys::Drawing::Draw3
 	}
 
 	bool ShouldStartEndpointSettling(
-		double sampleAgeSeconds, double frameIntervalSeconds) noexcept
+		double sampleAgeSeconds, double frameIntervalSeconds, double holdSeconds) noexcept
 	{
 		return std::isfinite(sampleAgeSeconds) &&
 			std::isfinite(frameIntervalSeconds) && frameIntervalSeconds > 0.0 &&
-			sampleAgeSeconds > frameIntervalSeconds;
+			sampleAgeSeconds > (std::isfinite(holdSeconds)
+				? std::max(frameIntervalSeconds, holdSeconds) : frameIntervalSeconds);
+	}
+
+	void RecordPenMovementInterval(ActiveStroke& stroke, double intervalSeconds) noexcept
+	{
+		// 停顿、数字化仪冻结和断档不代表设备的正常报点节奏，不能抬高门槛。
+		if (!std::isfinite(intervalSeconds) || intervalSeconds <= 0.0 ||
+			intervalSeconds >= kSettlingIntervalSampleLimitSeconds) return;
+		stroke.movementIntervals[stroke.movementIntervalNext] = intervalSeconds;
+		stroke.movementIntervalNext = (stroke.movementIntervalNext + 1) % stroke.movementIntervals.size();
+		stroke.movementIntervalCount = std::min(stroke.movementIntervalCount + 1, stroke.movementIntervals.size());
+	}
+
+	double ResolveEndpointSettlingHoldSeconds(
+		const ActiveStroke& stroke, double frameIntervalSeconds) noexcept
+	{
+		if (!std::isfinite(frameIntervalSeconds) || frameIntervalSeconds <= 0.0) return 0.0;
+		if (stroke.movementIntervalCount < kSettlingMinimumIntervalSamples)
+			return std::min(kSettlingHoldIntervalFactor * frameIntervalSeconds, kSettlingMaximumHoldSeconds);
+		decltype(stroke.movementIntervals) samples = {};
+		std::copy_n(stroke.movementIntervals.begin(), stroke.movementIntervalCount, samples.begin());
+		const auto middle = samples.begin() + stroke.movementIntervalCount / 2;
+		std::nth_element(samples.begin(), middle, samples.begin() + stroke.movementIntervalCount);
+		double median = *middle;
+		if (stroke.movementIntervalCount % 2 == 0)
+			median = 0.5 * (median + *std::max_element(samples.begin(), middle));
+		// 120 Hz 触摸约 21ms，可覆盖正常的报点间隔抖动；上限保证慢速鼠标/60Hz 设备的真停笔不会拖太久。
+		return std::clamp(kSettlingHoldIntervalFactor * median, frameIntervalSeconds,
+			std::max(frameIntervalSeconds, kSettlingMaximumHoldSeconds));
+	}
+
+	void FilterSettlingPredictedResults(ActiveStroke& stroke, DirectX::XMFLOAT2 rawEndpoint) noexcept
+	{
+		const EndpointAdmissionState& admission = stroke.endpointAdmission;
+		auto& predicted = stroke.predictedResults;
+		if (!admission.active || predicted.empty()) return;
+		size_t keep = 0;
+		if (admission.recovering)
+		{
+			// 恢复期：只保留沿“旧停点 -> 新原始点”方向逐点前进的预测，不向旧方向甩出、不回跳。
+			const float dx = rawEndpoint.x - admission.recoveryOrigin.x;
+			const float dy = rawEndpoint.y - admission.recoveryOrigin.y;
+			const float length = std::hypot(dx, dy);
+			if (std::isfinite(length) && length > kEndpointDirectionEpsilonPx && !stroke.realPoints.empty())
+			{
+				const float ux = dx / length, uy = dy / length;
+				float previousX = stroke.realPoints.back().x, previousY = stroke.realPoints.back().y;
+				for (const auto& result : predicted)
+				{
+					const float x = result.position.x, y = result.position.y;
+					if (!std::isfinite(x) || !std::isfinite(y)) break;
+					const float along = (x - admission.recoveryOrigin.x) * ux + (y - admission.recoveryOrigin.y) * uy;
+					const float step = (x - previousX) * ux + (y - previousY) * uy;
+					if (along <= 0.0f || step <= kEndpointDirectionEpsilonPx) break;
+					previousX = x; previousY = y;
+					++keep;
+				}
+			}
+		}
+		else if (!admission.visualPinned)
+		{
+			// 收敛中：与终点门禁同一判据（只读副本），预测只能单调接近停点且不越过停止平面。
+			float previousDistance = admission.previousDistance;
+			for (const auto& result : predicted)
+			{
+				const float deltaX = result.position.x - admission.endpoint.x;
+				const float deltaY = result.position.y - admission.endpoint.y;
+				const float distance = std::hypot(deltaX, deltaY);
+				const float forward = admission.hasApproachDirection
+					? deltaX * admission.approachDirection.x + deltaY * admission.approachDirection.y : 0.0f;
+				if (!std::isfinite(distance) || distance <= kVisualStablePositionEpsilonPx ||
+					(admission.hasApproachDirection && forward > kVisualStablePositionEpsilonPx) ||
+					distance + kEndpointDirectionEpsilonPx >= previousDistance) break;
+				previousDistance = distance;
+				++keep;
+			}
+		}
+		// 已钉住且未恢复：尾端就是精确停点，不再显示预测。
+		predicted.resize(keep);
 	}
 
 	void CaptureLatestModeledResult(ActiveStroke& stroke,
@@ -2477,6 +2693,11 @@ namespace Inkeys::Drawing::Draw3
 				stroke.realPoints.back() = endpointPoint;
 			else if (tailDistance > kEndpointDirectionEpsilonPx)
 				stroke.realPoints.push_back(endpointPoint);
+			if (stroke.settleEpisode.active && std::isfinite(tailDistance))
+			{
+				stroke.settleEpisode.pinned = true;
+				stroke.settleEpisode.pinJumpPx = std::max(stroke.settleEpisode.pinJumpPx, tailDistance);
+			}
 			// 已提交尾点若已精确命中 raw endpoint，不再追加第二个同位中心点。
 			stroke.widthEstimator.currentDiameter = radius * 2.0f;
 			stroke.widthEstimator.lastTime = stroke.hasLatestModeledResult
@@ -2497,6 +2718,11 @@ namespace Inkeys::Drawing::Draw3
 	void BeginEndpointAdmission(ActiveStroke& stroke,
 		DirectX::XMFLOAT2 endpoint) noexcept
 	{
+		// 新片段在清空 Tracking prediction 前锁存笔锋参考时间；同一片段内重建门禁不前移它。
+		if (!stroke.endpointAdmission.active)
+			stroke.settlingTaperReferenceTime = std::max(stroke.lastMovementInputTime,
+				stroke.predictedPoints.empty() ? stroke.lastMovementInputTime
+					: static_cast<double>(stroke.predictedPoints.back().time));
 		stroke.predictedResults.clear();
 		stroke.predictedPoints.clear();
 		if (!std::isfinite(endpoint.x) || !std::isfinite(endpoint.y))
@@ -2656,7 +2882,11 @@ namespace Inkeys::Drawing::Draw3
 				distance <= length + kVisualStablePositionEpsilonPx &&
 				step > kEndpointDirectionEpsilonPx &&
 				result.velocity.x * ux + result.velocity.y * uy >= 0.0f;
-			if (!safeTail) continue; // 旧惯性前缀可以丢弃；安全后缀仍能解除门禁。
+			if (!safeTail)
+			{
+				if (stroke.settleEpisode.active) ++stroke.settleEpisode.recoveryDropped;
+				continue; // 旧惯性前缀可以丢弃；安全后缀仍能解除门禁。
+			}
 			InkPoint point = ConvertModeledResultToInkPoint(stroke, result, inputSpeed, nullptr);
 			if (stroke.useDisplayTime)
 				point.time = static_cast<float>(std::min(result.time.Value() +
@@ -2704,11 +2934,17 @@ namespace Inkeys::Drawing::Draw3
 		stroke.predictedPoints.clear();
 		const float predictedRadius = !stroke.realPoints.empty()
 			? stroke.realPoints.back().r : stroke.widthEstimator.baseDiameter * 0.5f;
+		// 停住阶段的预测只提供位置：时间夹到锁存的参考时间，笔锋回看窗口与年龄不随它前移。
+		// 恢复期已有真实移动，按正常 Tracking 时间处理。
+		const bool settlingPrediction = stroke.endpointAdmission.active &&
+			!stroke.endpointAdmission.recovering && !stroke.terminalDisplayTime;
 		// 预测器只预测几何位置，笔宽继承最后真实输入，避免预测速度变化造成尾部回粗。
 		for (const auto& result : stroke.predictedResults)
 		{
+			const double predictedTime = result.time.Value() + stroke.modelTimeOffset;
 			InkPoint point{ result.position.x, result.position.y, predictedRadius,
-				static_cast<float>(result.time.Value() + stroke.modelTimeOffset) };
+				static_cast<float>(settlingPrediction
+					? std::min(predictedTime, stroke.settlingTaperReferenceTime) : predictedTime) };
 			if (stroke.highlighter)
 			{
 				const InkPoint* previous = !stroke.predictedPoints.empty() ? &stroke.predictedPoints.back()

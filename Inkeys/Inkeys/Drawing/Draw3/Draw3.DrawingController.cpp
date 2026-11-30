@@ -25037,6 +25037,20 @@ namespace Inkeys::Drawing::Draw3
 				return strokePool.back().get();
 			};
 
+		// 停笔片段结束时输出一行诊断（InputTrace 通道），只在片段真正开始过时输出。
+		auto flushSettleEpisode = [&](RuntimeStroke& runtime, const char* reason)
+		{
+			auto& episode = runtime.stroke.settleEpisode;
+			if (!episode.active) return;
+			if (runtime.handle.record && Inkeys::Log::ChannelEnabled(Inkeys::Log::Channel::InputTrace))
+				DiagnosticOutput::Printf({ DiagnosticOutput::Stream::Output, Inkeys::Log::Channel::InputTrace,
+					Inkeys::Log::Module::Input }, "[StopSettle] tcid=%u cid=%u reason=%s age_ms=%.2f hold_ms=%.2f samples=%zu settled=%u pinned=%u pin_jump_px=%.2f recovery_dropped=%u frames=%u\n",
+					runtime.handle.record->TabletContextId(), runtime.handle.record->ContactId(), reason,
+					episode.ageSeconds * 1000.0, episode.holdSeconds * 1000.0, episode.samples,
+					episode.settled ? 1u : 0u, episode.pinned ? 1u : 0u, episode.pinJumpPx,
+					episode.recoveryDropped, episode.frames);
+			episode = {};
+		};
 		auto updateContactModel = [&](RuntimeStroke& runtime, const Input& next,
 			double inputTime, std::vector<ink::stroke_model::Result>& modelOutput)
 		{
@@ -25641,6 +25655,8 @@ namespace Inkeys::Drawing::Draw3
 							AppendRecoveryModeledPoints(reconnectRuntime->stroke,
 								reconnectRuntime->stroke.modelScratch,
 								{ down.position.x, down.position.y }, reconnectRuntime->filteredInputSpeed);
+							if (!reconnectRuntime->stroke.endpointAdmission.active)
+								flushSettleEpisode(*reconnectRuntime, "resumed");
 						}
 						else
 						{
@@ -26203,6 +26219,7 @@ namespace Inkeys::Drawing::Draw3
 					if (runtime.shape.active) ExtractShapeModeledEndpoint(runtime);
 					else if (sanitizeEndpoint)
 					{
+						flushSettleEpisode(runtime, "terminal");
 						BeginEndpointAdmission(runtime.stroke,
 							{ snapshot.position.x, snapshot.position.y });
 						const auto accepted = AppendEndpointBoundedModeledPoints(runtime.stroke,
@@ -26408,6 +26425,9 @@ namespace Inkeys::Drawing::Draw3
 					runtime.stroke.logicalInputTime = std::max(runtime.stroke.logicalInputTime, inputTime);
 					if (positionMoved)
 					{
+						// 真实移动间隔决定停笔保持门槛；终态 Up 不代表报点节奏。
+						if (!terminal) RecordPenMovementInterval(runtime.stroke,
+							inputTime - runtime.stroke.lastMovementInputTime);
 						runtime.stroke.lastMovementInputTime = inputTime;
 						runtime.stroke.liveTipLength.reset(); // 真实位置已变，即使 QPC 相同也不能继承停笔封顶。
 					}
@@ -26455,10 +26475,14 @@ namespace Inkeys::Drawing::Draw3
 					else if (boundedEndpointUpdate)
 					{
 						if (!terminal && (positionMoved || runtime.stroke.endpointAdmission.recovering))
+						{
 							AppendRecoveryModeledPoints(runtime.stroke, runtime.stroke.modelScratch,
 								{ snapshot.position.x, snapshot.position.y }, inputSpeed);
+							if (!runtime.stroke.endpointAdmission.active) flushSettleEpisode(runtime, "resumed");
+						}
 						else
 						{
+							if (terminal) flushSettleEpisode(runtime, "terminal");
 							BeginEndpointAdmission(runtime.stroke,
 								{ snapshot.position.x, snapshot.position.y });
 							const auto accepted = AppendEndpointBoundedModeledPoints(runtime.stroke,
@@ -32401,17 +32425,30 @@ namespace Inkeys::Drawing::Draw3
 				const double frameRealTime = QpcDeltaSeconds(
 					frameQpc.QuadPart, runtime->qpcOrigin, qpcFrequency);
 				const double frameInputTime = frameRealTime - runtime->stroke.modelTimeOffset;
+				// 保持门槛跟随本笔近期报点节奏：报点间隔的正常抖动仍属于 Tracking，不能误判为停笔。
+				const double settlingAge = frameRealTime - runtime->stroke.lastMovementInputTime;
+				const double settlingHold = ResolveEndpointSettlingHoldSeconds(
+					runtime->stroke, modeledTipFrameIntervalSeconds);
 				if (!runtime->stroke.endpointAdmission.active &&
-					!ShouldStartEndpointSettling(
-						frameRealTime - runtime->stroke.lastMovementInputTime,
-						modeledTipFrameIntervalSeconds))
-					continue; // 单个短暂空帧仍属于 Tracking，不能让 Kalman prediction 常态闪断。
+					!ShouldStartEndpointSettling(settlingAge,
+						modeledTipFrameIntervalSeconds, settlingHold))
+					continue; // 保持期内不补同点输入，Kalman prediction 照常。
 				if (!runtime->stroke.endpointAdmission.active)
+				{
 					BeginEndpointAdmission(runtime->stroke, rawEndpoint);
+					auto& episode = runtime->stroke.settleEpisode;
+					episode = {};
+					episode.active = true;
+					episode.ageSeconds = settlingAge;
+					episode.holdSeconds = settlingHold;
+					episode.samples = runtime->stroke.movementIntervalCount;
+				}
+				if (runtime->stroke.settleEpisode.active) ++runtime->stroke.settleEpisode.frames;
 				if (IsModeledTipSettled(LatestModeledTip(runtime->stroke),
 					rawEndpoint, modeledTipFrameIntervalSeconds))
 				{
 					runtime->stroke.modelClockStopped = true;
+					runtime->stroke.settleEpisode.settled = runtime->stroke.settleEpisode.active;
 					if (runtime->stroke.endpointAdmission.recovering)
 					{
 						ClearEndpointAdmission(runtime->stroke);
@@ -32447,8 +32484,11 @@ namespace Inkeys::Drawing::Draw3
 					runtime->lastModelInputTime = frameInputTime;
 					RecordPenTailModelBoundary(runtime->stroke, frameRealTime);
 					if (runtime->stroke.endpointAdmission.recovering)
+					{
 						AppendRecoveryModeledPoints(runtime->stroke, runtime->stroke.modelScratch,
 							rawEndpoint, -1.0f);
+						if (!runtime->stroke.endpointAdmission.active) flushSettleEpisode(*runtime, "resumed");
+					}
 					else AppendEndpointBoundedModeledPoints(runtime->stroke,
 						runtime->stroke.modelScratch, -1.0f, runtime->stroke.lastMovementInputTime);
 					if (metricsState_ && rawEndpoint.x == runtime->lastInputSnapshot.position.x &&
@@ -32797,12 +32837,18 @@ namespace Inkeys::Drawing::Draw3
 								runtime->reconnectPredictedResults.begin(),
 								runtime->reconnectPredictedResults.end());
 					}
-					else if (!eraser && !stroke.endpointAdmission.active &&
-						stroke.predictionMode != InkPredictionMode::Disabled)
+					else if (!eraser && stroke.predictionMode != InkPredictionMode::Disabled &&
+						(!stroke.endpointAdmission.active ||
+							((runtime->tool == DrawingTool::Pen || hardPen) &&
+								(!stroke.endpointAdmission.visualPinned || stroke.endpointAdmission.recovering))))
 					{
+						// 普通笔停笔收敛/恢复期也保留预测（由同点推进让 Kalman 自然收短），但必须经门禁过滤，不越过停点、不甩出。
 						if (absl::Status status = MetricsModelCall(metricsState_ ? metricsState_->CurrentCosts() : nullptr, 2,
 							metricsState_ ? metricsState_->metricFrequency : 0, [&] { return stroke.modeler.Predict(stroke.predictedResults); }); !status.ok())
 							stroke.predictedResults.clear();
+						else if (stroke.endpointAdmission.active)
+							FilterSettlingPredictedResults(stroke, { runtime->lastModelSnapshot.position.x,
+								runtime->lastModelSnapshot.position.y });
 					}
 					RebuildPredictedPoints(stroke);
 					const LiveRasterSubmission stable = stroke.endpointAdmission.active

@@ -584,6 +584,25 @@ export namespace Inkeys::Drawing::Draw3
 		ink::stroke_model::Result latestModeledResult = {};
 		EndpointAdmissionState endpointAdmission = {};
 		bool hasLatestModeledResult = false;
+		// 本笔近期真实移动间隔（秒）：空帧超过其中位数的若干倍才算停笔，避免报点抖动误触发收敛。
+		std::array<double, 16> movementIntervals = {};
+		size_t movementIntervalCount = 0;
+		size_t movementIntervalNext = 0;
+		// 进入停笔收敛前最后一次 Tracking 预测的笔锋参考时间；收敛期预测只给位置，不能刷新笔锋年龄。
+		double settlingTaperReferenceTime = 0.0;
+		// 停笔片段诊断计数；片段结束时由控制器按 InputTrace 通道输出一行。
+		struct SettleEpisodeDiagnostic
+		{
+			bool active = false;
+			bool settled = false;
+			bool pinned = false;
+			double ageSeconds = 0.0;
+			double holdSeconds = 0.0;
+			size_t samples = 0;
+			float pinJumpPx = 0.0f;
+			uint32_t recoveryDropped = 0;
+			uint32_t frames = 0;
+		} settleEpisode;
 
 		ActiveStroke(float baseDiameter, float expectedSpeed,
 			StrokeWidthMode widthModeValue = StrokeWidthMode::SimulatedPressure,
@@ -717,9 +736,16 @@ export namespace Inkeys::Drawing::Draw3
 	bool IsModeledTipSettled(
 		std::span<const ink::stroke_model::Result> modeledResults,
 		DirectX::XMFLOAT2 rawEndpoint, double frameIntervalSeconds) noexcept;
-	// 首个短暂空帧继续保留运动期 prediction，超过一个目标帧才进入停笔收敛。
+	// 空帧样本年龄不超过 max(目标帧, 保持门槛) 时仍是 Tracking 并保留运动期 prediction，超过才进入停笔收敛。
 	bool ShouldStartEndpointSettling(
-		double sampleAgeSeconds, double frameIntervalSeconds) noexcept;
+		double sampleAgeSeconds, double frameIntervalSeconds, double holdSeconds = 0.0) noexcept;
+	// 记录一次真实位置变化相对上次真实移动的间隔；停顿/冻结/断档（>=50ms）不入样本。
+	void RecordPenMovementInterval(ActiveStroke& stroke, double intervalSeconds) noexcept;
+	// 保持门槛 = clamp(2.5 × 近期移动间隔中位数, 目标帧, 40ms)；样本不足 4 个时取 min(2.5 × 目标帧, 40ms)。
+	double ResolveEndpointSettlingHoldSeconds(
+		const ActiveStroke& stroke, double frameIntervalSeconds) noexcept;
+	// 收敛/恢复期过滤 prediction：收敛中按终点门禁只读副本截断，钉住后不预测，恢复中只留沿新方向前进的部分。
+	void FilterSettlingPredictedResults(ActiveStroke& stroke, DirectX::XMFLOAT2 rawEndpoint) noexcept;
 	// 保存最近一次成功 Update 的末端状态，scratch 清空后仍可判断内部收敛。
 	void CaptureLatestModeledResult(ActiveStroke& stroke,
 		std::span<const ink::stroke_model::Result> modeledResults) noexcept;
