@@ -202,6 +202,8 @@ namespace Inkeys::Drawing::Draw3
 			decltype(&GetPointerDeviceRects) rects;
 			decltype(&RegisterPointerDeviceNotifications) notifications;
 			decltype(&SetWindowFeedbackSetting) feedback; // Win8+；Win7 为空。
+			decltype(&GetPointerDeviceProperties) properties; // Win8+；触摸宽高公式 E 用。
+			decltype(&GetRawPointerDeviceData) rawData;
 		};
 
 		const PointerDrawingApi& DrawingPointerApi() noexcept
@@ -213,7 +215,9 @@ namespace Inkeys::Drawing::Draw3
 					reinterpret_cast<decltype(&GetPointerDevice)>(GetProcAddress(user32, "GetPointerDevice")),
 					reinterpret_cast<decltype(&GetPointerDeviceRects)>(GetProcAddress(user32, "GetPointerDeviceRects")),
 					reinterpret_cast<decltype(&RegisterPointerDeviceNotifications)>(GetProcAddress(user32, "RegisterPointerDeviceNotifications")),
-					reinterpret_cast<decltype(&SetWindowFeedbackSetting)>(GetProcAddress(user32, "SetWindowFeedbackSetting"))
+					reinterpret_cast<decltype(&SetWindowFeedbackSetting)>(GetProcAddress(user32, "SetWindowFeedbackSetting")),
+					reinterpret_cast<decltype(&GetPointerDeviceProperties)>(GetProcAddress(user32, "GetPointerDeviceProperties")),
+					reinterpret_cast<decltype(&GetRawPointerDeviceData)>(GetProcAddress(user32, "GetRawPointerDeviceData"))
 				};
 			}();
 			return api;
@@ -1271,12 +1275,15 @@ namespace Inkeys::Drawing::Draw3
 	WindowController::PointerDevice& WindowController::PointerDeviceFor(HANDLE handle, InputDeviceType type)
 	{
 		for (auto& item : pointerDevices_)
-			if (item.handle == handle) return item;
+			if (item.handle == handle && !item.stale) return item;
 
 		PointerDevice item;
 		item.handle = handle;
 		auto& source = item.source;
-		source.contextId = ++nextPointerContext_;
+		// 显示变化后原位重描述的设备沿用原 contextId，活动接触与新描述的日志能对上。
+		const auto staleDevice = std::find_if(pointerDevices_.begin(), pointerDevices_.end(),
+			[handle](const PointerDevice& device) { return device.handle == handle; });
+		source.contextId = staleDevice != pointerDevices_.end() ? staleDevice->source.contextId : ++nextPointerContext_;
 		source.generation = source.contextId;
 		const auto& api = DrawingPointerApi();
 		POINTER_DEVICE_INFO info{};
@@ -1311,8 +1318,67 @@ namespace Inkeys::Drawing::Draw3
 				source.mappedWidth = item.displayRect.right - item.displayRect.left;
 				source.mappedHeight = item.displayRect.bottom - item.displayRect.top;
 			}
+			if (mapped && type == InputDeviceType::Touch && api.properties && api.rawData)
+				DescribePointerContactArea(item, info);
 		}
+		// 显示变化后标记失效的设备原位重新描述：保留句柄身份，设备变化通知仍能只取消该设备的接触。
+		for (auto& existing : pointerDevices_)
+			if (existing.handle == handle) return existing = item;
 		return pointerDevices_.emplace_back(item);
+	}
+
+	void WindowController::DescribePointerContactArea(PointerDevice& item, const POINTER_DEVICE_INFO& info)
+	{
+		const auto& api = DrawingPointerApi();
+		UINT32 count = 0;
+		if (!api.properties(item.handle, &count, nullptr) || count == 0) return;
+		std::vector<POINTER_DEVICE_PROPERTY> properties(count);
+		if (!api.properties(item.handle, &count, properties.data())) return;
+		bool width = false, height = false;
+		for (UINT32 index = 0; index < count && index < properties.size(); ++index)
+		{
+			const auto& property = properties[index];
+			if (property.usagePageId != 0x0d) continue;
+			if (property.usageId == 0x48) { item.contactUsages[0] = property; width = true; }
+			else if (property.usageId == 0x49) { item.contactUsages[1] = property; height = true; }
+		}
+		if (!width || !height)
+		{
+			// 不报宽高的设备（如 HIDTOUCH）保持 rcContactRaw/缺失分支。
+			if (Inkeys::Log::ChannelEnabled(Inkeys::Log::Channel::ContactArea))
+				DiagnosticOutput::Printf({ DiagnosticOutput::Stream::Output, Inkeys::Log::Channel::ContactArea,
+				Inkeys::Log::Module::Input }, "[ContactArea] pointer-device device=%p tcid=%u size-usage=missing properties=%u\n",
+				item.handle, static_cast<unsigned>(item.source.contextId), static_cast<unsigned>(count));
+			return;
+		}
+		// displayOrientation 为 DISPLAYCONFIG_ROTATION（1 = 0°、2 = 90°、3 = 180°、4 = 270°）；90°/270° 时宽高与屏幕轴对调。
+		const bool portrait = info.displayOrientation == DISPLAYCONFIG_ROTATION_ROTATE90 ||
+			info.displayOrientation == DISPLAYCONFIG_ROTATION_ROTATE270;
+		const auto scale = PointerInput::ResolveContactAreaScale(
+			static_cast<double>(item.contactUsages[0].logicalMax) - item.contactUsages[0].logicalMin,
+			static_cast<double>(item.contactUsages[1].logicalMax) - item.contactUsages[1].logicalMin,
+			static_cast<double>(item.displayRect.right) - item.displayRect.left,
+			static_cast<double>(item.displayRect.bottom) - item.displayRect.top, portrait);
+		item.contactScaleW = scale.w;
+		item.contactScaleH = scale.h;
+		item.contactPortrait = scale.portrait;
+		item.contactAreaE = scale.w > 0 && scale.h > 0;
+		constexpr DiagnosticOutput::Target contactAreaTarget{ DiagnosticOutput::Stream::Output,
+			Inkeys::Log::Channel::ContactArea, Inkeys::Log::Module::Input };
+		if (!Inkeys::Log::ChannelEnabled(Inkeys::Log::Channel::ContactArea)) return;
+		// “触摸面积回报”开关：每台设备描述一次（WM_DISPLAYCHANGE 后重新描述）。
+		const auto& w = item.contactUsages[0];
+		const auto& h = item.contactUsages[1];
+		DiagnosticOutput::Printf(contactAreaTarget,
+			"[ContactArea] pointer-device device=%p tcid=%u rotation=%lu portrait=%d displayRect=(%ld,%ld,%ld,%ld) "
+			"w=[%d,%d] w_physical=[%d,%d] w_unit=%u w_exp=%d h=[%d,%d] h_physical=[%d,%d] h_unit=%u h_exp=%d "
+			"e_per_hid_w=%.12g e_per_hid_h=%.12g\n",
+			item.handle, static_cast<unsigned>(item.source.contextId), static_cast<unsigned long>(info.displayOrientation),
+			scale.portrait ? 1 : 0, item.displayRect.left, item.displayRect.top, item.displayRect.right, item.displayRect.bottom,
+			static_cast<int>(w.logicalMin), static_cast<int>(w.logicalMax), static_cast<int>(w.physicalMin), static_cast<int>(w.physicalMax),
+			static_cast<unsigned>(w.unit), static_cast<int>(w.unitExponent),
+			static_cast<int>(h.logicalMin), static_cast<int>(h.logicalMax), static_cast<int>(h.physicalMin), static_cast<int>(h.physicalMax),
+			static_cast<unsigned>(h.unit), static_cast<int>(h.unitExponent), scale.w, scale.h);
 	}
 
 	namespace
@@ -1439,7 +1505,28 @@ namespace Inkeys::Drawing::Draw3
 		}
 		else
 		{
-			const auto area = PointerInput::ContactArea((mask & TOUCH_MASK_CONTACTAREA) != 0, touch->rcContactRaw);
+			// 公式 E：本帧接触面积有效时取 HID 宽高原值换算；API、设备属性或原值不可用时退回 rcContactRaw（多数设备上两者相同）。
+			const bool areaValid = (mask & TOUCH_MASK_CONTACTAREA) != 0;
+			SpeedEraser::ContactAreaSample area;
+			LONG hid[2]{};
+			const bool hidRead = areaValid && device.contactAreaE &&
+				DrawingPointerApi().rawData(id, 1, 2, const_cast<POINTER_DEVICE_PROPERTY*>(device.contactUsages), hid);
+			if (hidRead)
+				area = PointerInput::ContactAreaE({ device.contactScaleW, device.contactScaleH, device.contactPortrait }, hid[0], hid[1]);
+			const bool usedE = area.units == SpeedEraser::ContactAreaUnits::CanvasPixels;
+			if (!usedE) area = PointerInput::ContactArea(areaValid, touch->rcContactRaw);
+			// “触摸面积回报”：后端逐帧记录实际采用的换算路径与同帧 rcContactRaw，便于核对 E 是否生效。
+			if (Inkeys::Log::ChannelEnabled(Inkeys::Log::Channel::ContactArea))
+				DiagnosticOutput::Printf({ DiagnosticOutput::Stream::Output, Inkeys::Log::Channel::ContactArea,
+					Inkeys::Log::Module::Input },
+					"[ContactArea] pointer-sample tcid=%u cid=%u phase=%s x=%.1f y=%.1f path=%s area_mask=%d hid_w=%ld hid_h=%ld "
+					"rcContactRaw=%ldx%ld w_px=%.3f h_px=%.3f\n",
+					static_cast<unsigned>(snapshot.source.contextId), static_cast<unsigned>(id),
+					down ? "down" : up ? "up" : "move", snapshot.position.x, snapshot.position.y,
+					usedE ? "hid-e" : area.units == SpeedEraser::ContactAreaUnits::CanvasPixels ? "rcContactRaw" : "missing",
+					areaValid ? 1 : 0, hidRead ? static_cast<long>(hid[0]) : -1L, hidRead ? static_cast<long>(hid[1]) : -1L,
+					static_cast<long>(touch->rcContactRaw.right - touch->rcContactRaw.left),
+					static_cast<long>(touch->rcContactRaw.bottom - touch->rcContactRaw.top), area.widthPx, area.heightPx);
 			snapshot.rawContactSize = { area.rawWidth, area.rawHeight };
 			snapshot.contactSize = { area.widthPx, area.heightPx };
 			snapshot.contactAreaUnits = area.units;
@@ -3629,6 +3716,12 @@ namespace Inkeys::Drawing::Draw3
 				}
 				if (gpuTransparent) RequestFullPresent();
 			}
+			break;
+
+		case WM_DISPLAYCHANGE:
+			// 旋转/分辨率变化后显示矩形、方向与公式 E 系数都会变：只标记失效、下一包原位重描述。
+			// 不清空缓存，避免设备变化通知因“未知设备”把取消扩大到所有设备；活动接触各自保存快照与来源。
+			for (auto& device : pointerDevices_) device.stale = true;
 			break;
 
 		case WM_DPICHANGED:

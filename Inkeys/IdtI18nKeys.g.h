@@ -1276,6 +1276,16 @@ inline constexpr struct I18nKeyRoot
                     const char* N = "SettingsUI/Experimental/ConsoleOutput/CanvasPan/N";
                     const char* E = "SettingsUI/Experimental/ConsoleOutput/CanvasPan/E";
                 } CanvasPan{};
+                struct Node__SettingsUI__Experimental__ConsoleOutput__ContactArea
+                {
+                    const char* N = "SettingsUI/Experimental/ConsoleOutput/ContactArea/N";
+                    const char* E = "SettingsUI/Experimental/ConsoleOutput/ContactArea/E";
+                } ContactArea{};
+                struct Node__SettingsUI__Experimental__ConsoleOutput__InputTrace
+                {
+                    const char* N = "SettingsUI/Experimental/ConsoleOutput/InputTrace/N";
+                    const char* E = "SettingsUI/Experimental/ConsoleOutput/InputTrace/E";
+                } InputTrace{};
             } ConsoleOutput{};
         } Experimental{};
         struct Node__SettingsUI__PlugIn

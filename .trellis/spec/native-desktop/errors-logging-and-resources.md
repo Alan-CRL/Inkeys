@@ -35,7 +35,7 @@ enum class Threshold : std::uint8_t { Debug, Info, Warn, Error, Off };
 enum class Module : std::uint8_t { Main, Launch, Config, I18n, Window, UI3, Bar, Setting, Whiteboard,
     PageControl, SelectionOverlay, Freeze, Magnifier, Ppt, PptCOM, Draw3, Input, Haptics, Update,
     Plugin, State, Shutdown, Logging, UInk, Count };   // UInk：2026-11-26 墨迹存储读写（见 uink-storage.md）
-enum class Channel : std::uint8_t { TouchArea, PptCOM, Draw3, Haptics, Cursor, CanvasPan, Count };
+enum class Channel : std::uint8_t { TouchArea, PptCOM, Draw3, Haptics, Cursor, CanvasPan, ContactArea, InputTrace, Count }; // 2026-11-30 C2.1/C2.2 新增触摸面积回报、输入报点与断触接续
 
 template <class... A> void Debug/Info/Warn/Error/Critical(Module, fmt::format_string<A...>, A&&...); // 取锁只等内存拷贝
 template <class... A> void TryFormat(Level, Module, fmt::format_string<A...>, A&&...);              // 热路径非阻塞
@@ -60,7 +60,7 @@ std::wstring Directory();
 - 同步：两块 2 MiB 静态缓冲，SRWLock 只保护容量检查与 memcpy；唯一写线程交换缓冲后在锁外经 `spdlog::sinks::basic_file_sink_st` 写文件。Debug/Info 只用前 75%，Warn+ 可用全部。Warn+ 立即落盘，其余距上次落盘 1 s 内落盘。
 - `Module::UInk`（2026-11-26）：墨迹存储由 L4 worker 在服务锁外输出，每次实际读盘一行 `[UInkRead]`、写入失败/降级 `[UInkWrite]`、读盘前失败 `[UInkQueue]`、整理 `[UInkCompact]`；先查 `Enabled`、只记文件名、计数取 L1 汇总；格式化异常调用 `RecordDropped`。判级与字段见 [uink-storage.md](uink-storage.md)。新增模块须同步 `Log.h` 枚举与 `Log.cpp` 名称表（`static_assert` 校验）；模型器测试工程中引用 `Log.h` 的源文件需单文件 `/utf-8`。
 - 热路径（Draw3 绘制/输入线程、RTS 回调、WndProc、窗口 owner、UI3 渲染回调）只能用 `TryWrite`/`TryFormat`/`Trace`/`DiagnosticOutput`：拿不到锁或空间不足即丢弃计数，下一批开头写 `dropped debug=… info=…` 行。
-- 阈值：Critical 永远写入；`Off` 只关闭普通分级日志，会话头、`session.config`、Critical 与已开启通道仍写入。6 个调试开关（`Experimental.Inkeys3.ConsoleOutput.*`，需重启）与非 Release 的 `INKEYS_DRAW3_WIN7_DIAGNOSTICS` 合成通道掩码，通道记录不受阈值过滤。
+- 阈值：Critical 永远写入；`Off` 只关闭普通分级日志，会话头、`session.config`、Critical 与已开启通道仍写入。8 个调试开关（`Experimental.Inkeys3.ConsoleOutput.*`，需重启）与非 Release 的 `INKEYS_DRAW3_WIN7_DIAGNOSTICS` 合成通道掩码，通道记录不受阈值过滤。
 - 启动顺序：`Start` 早于读配置（之前的日志进入缓冲不丢）；清理必须等 `ApplyConfig` 取得真实 `Application.Logging` 参数后由写线程执行，否则用户的“永不清理”会被默认 7 天误删。
 - 清理：只匹配本规范文件名；排除当前文件；先删超过天数（0=永不）的，再按最旧优先删到目录总量不超过上限（0=无限制）；删除失败只记 Debug。
 - 退出：`FlushAndStop` 在所有业务线程 join、COM 清理之后调用；PptCOM 回调在释放 PptCOM 前撤销。`[ShutdownTrace]`（`ShutdownProgressTrace.h`）与退出时 `[PptWait]` 发生在日志停止之后且受“Arm 之前不做诊断 I/O”约束，保持直写 stderr。

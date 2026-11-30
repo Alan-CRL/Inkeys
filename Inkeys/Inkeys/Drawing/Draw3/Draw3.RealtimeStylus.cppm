@@ -60,6 +60,10 @@ export namespace Inkeys::Drawing::Draw3
 		std::unique_ptr<RealTimeStylusInputImpl> impl_;
 	};
 
+	// 窗口线程收到 WM_DISPLAYCHANGE 时调用：旋转后 RTS 不及时发 UpdateMapping，
+	// 由 RTS 插件在下一次无活动接触的落下时重建 context decoder（S、C、宽高属性与屏幕方向）。
+	void NotifyRtsDisplayChanged() noexcept;
+
 #if defined(DRAW3_TESTING)
 	bool RtsSourceRoutingForTesting() noexcept;
 	enum class RtsAngleUnitForTesting : uint32_t { Unsupported, Degrees, Radians };

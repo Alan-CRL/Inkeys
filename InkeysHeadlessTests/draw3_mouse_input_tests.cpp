@@ -325,6 +325,61 @@ namespace
 		}
 	}
 
+	// 公式 E（11-26 调查定稿）：数值与调查 demo TouchContactProbe v3.4 自检一致，输入取自实机日志的描述符与样本。
+	void TestContactAreaFormulaE(int& failures)
+	{
+		using SpeedEraser::ContactLengthMetrics;
+		using SpeedEraser::ResolveContactLengthTransform;
+		const auto closeTo = [](double value, double expected) { return std::abs(value - expected) < 0.01; };
+		const auto pixels = [](const SpeedEraser::ContactLengthTransform& t, double raw)
+			{ return t.status == SpeedEraser::ContactAreaUnits::CanvasPixels ? raw * t.spanToCanvas : -1.0; };
+		constexpr uint32_t cm = 2;
+		// Surface Pro 11，200%：宽高与位置轴同量程，E 与 WM_POINTER 吻合（包 1693×1674）；HID = raw × Cx，高也乘 Cx。
+		auto w = ResolveContactLengthTransform({ cm, 1000.29218f, 0, 27388, true }, { cm, 1000.f, 0, 27388, true },
+			0.07559055f, 0.7188451f, 0.7188451f);
+		auto h = ResolveContactLengthTransform({ cm, 1000.43835f, 0, 18258, true }, { cm, 999.99994f, 0, 18258, true },
+			0.07559055f, 0.7188451f, 0.7188189f);
+		Expect(closeTo(pixels(w, 1693), 127.975) && closeTo(pixels(h, 1674), 126.543), "formula E on Surface Pro 11", failures);
+		// 红外大屏，300%：宽高上限 18950×10660 对应整屏（包 1270×2059）；旧式会大约 2.25 倍。
+		w = ResolveContactLengthTransform({ cm, 377.1958f, 0, 32767, true }, { cm, 100.f, 0, 18950, true },
+			0.11338583f, 0.9675294f, 0.9675294f);
+		h = ResolveContactLengthTransform({ cm, 657.57574f, 0, 32767, true }, { cm, 100.f, 0, 10660, true },
+			0.11338583f, 0.9675294f, 1.7200525f);
+		Expect(closeTo(pixels(w, 1270), 248.995) && closeTo(pixels(h, 2059), 403.661), "formula E on infrared panel", failures);
+		// 满量程 HID 18950 按最近整数编码为包原值 19586，还原约 18950.03，仍在声明范围内；再多一个原值计数才越界。
+		Expect(SpeedEraser::ConvertContactArea(19586, 100, w, h).units == SpeedEraser::ContactAreaUnits::CanvasPixels &&
+			SpeedEraser::ConvertContactArea(19587, 100, w, h).units == SpeedEraser::ContactAreaUnits::OutsideMetrics,
+			"integer packet endpoint of the declared HID range is accepted", failures);
+		// 设备 9：逻辑上限同位置轴、声明物理范围不同，E 不受声明影响（包宽 3285）。
+		w = ResolveContactLengthTransform({ cm, 377.1958f, 0, 32767, true }, { cm, 657.57574f, 0, 32767, true },
+			0.07559055f, 0.64501965f, 0.64501965f);
+		Expect(closeTo(pixels(w, 3285), 248.315), "formula E ignores declared physical range", failures);
+		// 设备 11：宽高 usage 没有单位与分辨率，E 只用逻辑上限仍有定义。
+		w = ResolveContactLengthTransform({ cm, 1612.5492f, 0, 32767, true }, { 0, 0.f, 0, 32767, true },
+			0.047244094f, 0.8062746f, 0.8062746f);
+		Expect(closeTo(pixels(w, 12), 0.567), "formula E without size units", failures);
+		Expect(ResolveContactLengthTransform({ cm, 1000.f, 0, 25000, true }, {}, 0.25f, 1, 1).status ==
+			SpeedEraser::ContactAreaUnits::Missing &&
+			ResolveContactLengthTransform({ cm, 1000.f, 0, 25000, true }, { cm, 100.f, 0, 0, true }, 0.25f, 1, 1).status ==
+			SpeedEraser::ContactAreaUnits::InvalidSpanRange &&
+			ResolveContactLengthTransform({ cm, 1000.f, 0, 25000, true }, { cm, 100.f, 0, 100, true }, 0.25f, 0, 1).status ==
+			SpeedEraser::ContactAreaUnits::InvalidDigitizerScale, "formula E rejects missing or invalid metadata", failures);
+
+		// WM_POINTER：HID 原值按 E；红外屏 HID 1464×2033（日志 18）与 RTS 同为约 296.7×411.9 px。
+		const auto ir = PointerInput::ContactAreaE(PointerInput::ResolveContactAreaScale(18950, 10660, 3840, 2160, false), 1464, 2033);
+		Expect(ir.units == SpeedEraser::ContactAreaUnits::CanvasPixels && closeTo(ir.widthPx, 296.663) &&
+			closeTo(ir.heightPx, 411.940) && ir.rawWidth == 1464 && ir.rawHeight == 2033, "pointer formula E on infrared panel", failures);
+		// Surface 横屏 E 等于 rcContactRaw（HID 1217×1203 → 约 128×127 px）；竖屏显示 1920×2880，HID 宽落在屏幕竖直方向。
+		const auto landscape = PointerInput::ContactAreaE(PointerInput::ResolveContactAreaScale(27388, 18258, 2880, 1920, false), 1217, 1203);
+		const auto portrait = PointerInput::ContactAreaE(PointerInput::ResolveContactAreaScale(27388, 18258, 1920, 2880, true), 1217, 1203);
+		Expect(closeTo(landscape.widthPx, 127.974) && closeTo(landscape.heightPx, 126.507) &&
+			closeTo(portrait.widthPx, 126.507) && closeTo(portrait.heightPx, 127.974), "pointer formula E portrait pairing", failures);
+		Expect(PointerInput::ContactAreaE(PointerInput::ResolveContactAreaScale(0, 18258, 2880, 1920, false), 1217, 1203).units ==
+			SpeedEraser::ContactAreaUnits::Missing &&
+			PointerInput::ContactAreaE(PointerInput::ResolveContactAreaScale(27388, 18258, 2880, 1920, false), 0, 1203).units ==
+			SpeedEraser::ContactAreaUnits::Missing, "pointer formula E falls back without span or size", failures);
+	}
+
 	void TestCanvasPanCancellationAndWorkspaceReset(int& failures)
 	{
 		for (const bool captureLost : { false, true })
@@ -461,6 +516,7 @@ int RunDraw3MouseInputTests()
 	TestCanvasPanWorkspaceRestart(failures);
 	TestCanvasPanImmediateDownAndRapidRestart(failures);
 	TestCanvasPanCancellationAndWorkspaceReset(failures);
-	if (!failures) std::cout << "PASS Draw3 mouse input lifecycle, stop interleaving and canvas pan mode\n";
+	TestContactAreaFormulaE(failures);
+	if (!failures) std::cout << "PASS Draw3 mouse input lifecycle, stop interleaving, canvas pan mode and contact area formula E\n";
 	return failures;
 }

@@ -1250,17 +1250,17 @@
         },
         "TouchArea":
         {
-          "N": "Diagnóstico de entrada y borrador en consola",
+          "N": "Registro de diagnóstico de entrada y borrador",
           "E": "Escribe en el archivo de registro instantáneas limitadas de EDID, resolución y DPI de la pantalla, área táctil, coordenadas de entrada, tipo de dispositivo y tamaño del borrador."
         },
         "PptCOM":
         {
-          "N": "Salida de PptCOM en consola",
+          "N": "Registro de PptCOM",
           "E": "Escribe los diagnósticos de PptCOM en el archivo de registro."
         },
         "Draw3":
         {
-          "N": "Salida de Draw3 en consola",
+          "N": "Registro de Draw3",
           "E": "Escribe la información del dispositivo y del controlador de Draw3 en el archivo de registro."
         },
         "Cursor":
@@ -1272,6 +1272,16 @@
         {
           "N": "Diagnóstico de desplazamiento e inercia de la pizarra",
           "E": "Escribe la entrada de desplazamiento con ratón y táctil, la velocidad, la inercia y los motivos de parada en el archivo de registro para investigar problemas de movimiento."
+        },
+        "ContactArea":
+        {
+          "N": "Informe del área de contacto táctil",
+          "E": "Escribe en el archivo de registro las propiedades de ancho y alto del dispositivo táctil y los factores de conversión, además del tamaño sin procesar y el tamaño en píxeles convertido de cada toque, para comprobar la precisión del área de contacto."
+        },
+        "InputTrace":
+        {
+          "N": "Puntos de entrada y reconexión de trazos",
+          "E": "Escribe en el archivo de registro los puntos de apoyo, movimiento y levantamiento de cada contacto, además de los candidatos, resultados y motivos de rechazo de la reconexión de trazos interrumpidos, para investigar problemas como trazos con varios dedos unidos por error."
         }
       }
     },
@@ -1580,7 +1590,7 @@
         "ConfirmDraw3Fatal": "Hace que el hilo de dibujo lance un error grave y se detenga; la aplicación se gestiona según la opción actual. ¿Continuar?",
         "ConfirmUiHang": "Bloquea el hilo de la interfaz durante 20 segundos; tras unos 15 segundos se aplica la opción actual de gestión de fallos. ¿Continuar?"
       },
-      "ConsoleSection": "Salida del registro de diagnóstico",
+      "ConsoleSection": "Salida del registro de depuración",
       "CanvasInformation": "Información de inicialización del lienzo",
       "PresentationFallback": "Método de presentación alternativo del lienzo de escritorio",
       "InputFallback": "Método de entrada alternativo",

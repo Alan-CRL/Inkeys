@@ -1250,17 +1250,17 @@
         },
         "TouchArea":
         {
-          "N": "Diagnosticare intrare și radieră în consolă",
+          "N": "Jurnal de diagnosticare intrare și radieră",
           "E": "Scrie în fișierul jurnal instantanee limitate ale EDID, rezoluției și DPI ale ecranului, suprafeței de atingere, coordonatelor de intrare, tipului de dispozitiv și dimensiunii radierei."
         },
         "PptCOM":
         {
-          "N": "Ieșire PptCOM în consolă",
+          "N": "Jurnal PptCOM",
           "E": "Scrie diagnosticarea PptCOM în fișierul jurnal."
         },
         "Draw3":
         {
-          "N": "Ieșire Draw3 în consolă",
+          "N": "Jurnal Draw3",
           "E": "Scrie informațiile despre dispozitivul și driverul Draw3 în fișierul jurnal."
         },
         "Cursor":
@@ -1272,6 +1272,16 @@
         {
           "N": "Diagnosticarea deplasării și inerției tablei",
           "E": "Scrie în fișierul jurnal intrarea de deplasare cu mouse-ul și prin atingere, viteza, inerția și motivele opririi, pentru a investiga problemele de mișcare."
+        },
+        "ContactArea":
+        {
+          "N": "Raport privind suprafața de atingere",
+          "E": "Scrie în fișierul jurnal proprietățile de lățime și înălțime ale dispozitivului tactil și factorii de conversie, precum și dimensiunea brută și dimensiunea în pixeli convertită a fiecărei atingeri, pentru a verifica exactitatea suprafeței de atingere."
+        },
+        "InputTrace":
+        {
+          "N": "Puncte de intrare și reconectarea traseelor",
+          "E": "Scrie în fișierul jurnal punctele de apăsare, mișcare și ridicare ale fiecărui contact, precum și candidații, rezultatele și motivele de respingere ale reconectării traseelor întrerupte, pentru a investiga probleme precum trasee cu mai multe degete unite din greșeală."
         }
       }
     },
@@ -1580,7 +1590,7 @@
         "ConfirmDraw3Fatal": "Face ca firul de desenare să arunce o eroare fatală și să se oprească; aplicația este tratată conform modului actual. Continuați?",
         "ConfirmUiHang": "Blochează firul interfeței timp de 20 de secunde; după circa 15 secunde se aplică modul actual. Continuați?"
       },
-      "ConsoleSection": "Jurnal de diagnosticare",
+      "ConsoleSection": "Jurnal de depanare",
       "CanvasInformation": "Informații despre inițializarea pânzei",
       "PresentationFallback": "Metodă de prezentare de rezervă pentru pânza de pe desktop",
       "InputFallback": "Metodă de intrare de rezervă",

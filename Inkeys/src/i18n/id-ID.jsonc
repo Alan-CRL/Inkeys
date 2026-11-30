@@ -1250,17 +1250,17 @@
         },
         "TouchArea":
         {
-          "N": "Keluaran konsol diagnostik masukan dan penghapus",
+          "N": "Log diagnostik masukan dan penghapus",
           "E": "Menulis cuplikan terbatas EDID, resolusi dan DPI layar, area sentuh, koordinat input, jenis perangkat, dan ukuran penghapus ke file log."
         },
         "PptCOM":
         {
-          "N": "Keluaran konsol PptCOM",
+          "N": "Log PptCOM",
           "E": "Menulis diagnostik PptCOM ke file log."
         },
         "Draw3":
         {
-          "N": "Keluaran konsol Draw3",
+          "N": "Log Draw3",
           "E": "Menulis informasi perangkat dan driver Draw3 ke file log."
         },
         "Cursor":
@@ -1272,6 +1272,16 @@
         {
           "N": "Diagnostik geser dan inersia papan tulis",
           "E": "Menulis input geser mouse dan sentuh, kecepatan, inersia, dan alasan berhenti ke file log untuk menyelidiki masalah gerakan."
+        },
+        "ContactArea":
+        {
+          "N": "Laporan luas sentuhan",
+          "E": "Tulis properti lebar dan tinggi perangkat sentuh beserta faktor konversinya, serta ukuran mentah dan ukuran piksel hasil konversi untuk setiap sentuhan, ke file log untuk memeriksa ketepatan luas sentuhan."
+        },
+        "InputTrace":
+        {
+          "N": "Titik masukan dan penyambungan goresan",
+          "E": "Tulis titik tekan, gerak, dan angkat setiap kontak, serta kandidat, hasil, dan alasan penolakan penyambungan goresan yang terputus, ke file log untuk menyelidiki masalah seperti goresan beberapa jari yang tersambung secara keliru."
         }
       }
     },
@@ -1580,7 +1590,7 @@
         "ConfirmDraw3Fatal": "Membuat utas gambar melempar galat fatal lalu berhenti; aplikasi ditangani sesuai cara penanganan crash saat ini. Lanjutkan?",
         "ConfirmUiHang": "Membuat utas UI macet selama 20 detik; setelah sekitar 15 detik ditangani sesuai cara penanganan crash saat ini. Lanjutkan?"
       },
-      "ConsoleSection": "Keluaran log diagnostik",
+      "ConsoleSection": "Keluaran log debug",
       "CanvasInformation": "Info inisialisasi kanvas",
       "PresentationFallback": "Metode presentasi cadangan untuk kanvas desktop",
       "InputFallback": "Metode input cadangan",

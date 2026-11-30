@@ -1250,17 +1250,17 @@
         },
         "TouchArea":
         {
-          "N": "Diagnostic des entrées et de la gomme dans la console",
+          "N": "Journal de diagnostic des entrées et de la gomme",
           "E": "Écrit dans le fichier journal des instantanés limités de l’EDID, de la résolution et du DPI de l’écran, de la surface tactile, des coordonnées d’entrée, du type de périphérique et de la taille de la gomme."
         },
         "PptCOM":
         {
-          "N": "Sortie console PptCOM",
+          "N": "Journal PptCOM",
           "E": "Écrit les diagnostics PptCOM dans le fichier journal."
         },
         "Draw3":
         {
-          "N": "Sortie console Draw3",
+          "N": "Journal Draw3",
           "E": "Écrit les informations sur le périphérique et le pilote Draw3 dans le fichier journal."
         },
         "Cursor":
@@ -1272,6 +1272,16 @@
         {
           "N": "Diagnostic du déplacement et de l’inertie du tableau",
           "E": "Écrit les entrées de défilement à la souris et au toucher, la vitesse, l’inertie et les causes d’arrêt dans le fichier journal pour analyser les problèmes de mouvement."
+        },
+        "ContactArea":
+        {
+          "N": "Rapport de la surface de contact tactile",
+          "E": "Écrit dans le fichier journal les propriétés de largeur et de hauteur de l’appareil tactile et les facteurs de conversion, ainsi que la taille brute et la taille en pixels convertie de chaque contact, afin de vérifier la précision de la surface de contact."
+        },
+        "InputTrace":
+        {
+          "N": "Points d’entrée et reconnexion des traits",
+          "E": "Écrit dans le fichier journal les points d’appui, de déplacement et de levée de chaque contact, ainsi que les candidats, résultats et motifs de refus de la reconnexion des traits interrompus, afin d’analyser des problèmes comme des traits à plusieurs doigts reliés par erreur."
         }
       }
     },
@@ -1580,7 +1590,7 @@
         "ConfirmDraw3Fatal": "Fait lever une erreur fatale au thread de dessin puis l'arrête ; l'application est ensuite traitée selon le mode actuel. Continuer ?",
         "ConfirmUiHang": "Bloque le thread de l'interface pendant 20 secondes ; après environ 15 secondes, le mode actuel s'applique. Continuer ?"
       },
-      "ConsoleSection": "Sortie du journal de diagnostic",
+      "ConsoleSection": "Sortie du journal de débogage",
       "CanvasInformation": "Informations d’initialisation du canevas",
       "PresentationFallback": "Mode de présentation de secours du canevas du bureau",
       "InputFallback": "Mode de saisie de secours",

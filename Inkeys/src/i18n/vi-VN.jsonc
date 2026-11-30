@@ -1250,17 +1250,17 @@
         },
         "TouchArea":
         {
-          "N": "Đầu ra bảng điều khiển chẩn đoán đầu vào và tẩy",
+          "N": "Nhật ký chẩn đoán đầu vào và tẩy",
           "E": "Ghi vào tệp nhật ký các ảnh chụp giới hạn tần suất về EDID, độ phân giải và DPI của màn hình, diện tích chạm, tọa độ nhập, loại thiết bị và kích thước tẩy."
         },
         "PptCOM":
         {
-          "N": "Đầu ra bảng điều khiển PptCOM",
+          "N": "Nhật ký PptCOM",
           "E": "Ghi chẩn đoán PptCOM vào tệp nhật ký."
         },
         "Draw3":
         {
-          "N": "Đầu ra bảng điều khiển Draw3",
+          "N": "Nhật ký Draw3",
           "E": "Ghi thông tin thiết bị và trình điều khiển Draw3 vào tệp nhật ký."
         },
         "Cursor":
@@ -1272,6 +1272,16 @@
         {
           "N": "Chẩn đoán kéo và quán tính bảng trắng",
           "E": "Ghi dữ liệu kéo bằng chuột và cảm ứng, tốc độ, quán tính và lý do dừng vào tệp nhật ký để điều tra vấn đề chuyển động."
+        },
+        "ContactArea":
+        {
+          "N": "Báo cáo diện tích chạm",
+          "E": "Ghi thuộc tính chiều rộng, chiều cao của thiết bị cảm ứng và hệ số quy đổi, cùng kích thước thô và kích thước điểm ảnh sau quy đổi của mỗi lần chạm vào tệp nhật ký để kiểm tra độ chính xác của diện tích chạm."
+        },
+        "InputTrace":
+        {
+          "N": "Điểm đầu vào và nối nét bị ngắt",
+          "E": "Ghi các điểm chạm xuống, di chuyển, nhấc lên của mỗi tiếp xúc, cùng các ứng viên, kết quả và lý do từ chối khi nối nét bị ngắt vào tệp nhật ký để điều tra các vấn đề như nét vẽ nhiều ngón bị nối nhầm."
         }
       }
     },
@@ -1580,7 +1590,7 @@
         "ConfirmDraw3Fatal": "Sẽ khiến luồng vẽ ném lỗi nghiêm trọng và dừng; ứng dụng được xử lý theo cách hiện tại. Tiếp tục?",
         "ConfirmUiHang": "Sẽ làm luồng giao diện treo 20 giây; sau khoảng 15 giây sẽ xử lý theo cách hiện tại. Tiếp tục?"
       },
-      "ConsoleSection": "Đầu ra nhật ký chẩn đoán",
+      "ConsoleSection": "Đầu ra nhật ký gỡ lỗi",
       "CanvasInformation": "Thông tin khởi tạo trang vẽ",
       "PresentationFallback": "Phương thức hiển thị dự phòng của khung vẽ trên màn hình nền",
       "InputFallback": "Phương thức nhập dự phòng",

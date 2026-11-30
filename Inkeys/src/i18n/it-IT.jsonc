@@ -1250,17 +1250,17 @@
         },
         "TouchArea":
         {
-          "N": "Diagnostica input e gomma nella console",
+          "N": "Registro diagnostico input e gomma",
           "E": "Scrive nel file di registro istantanee limitate di EDID, risoluzione e DPI dello schermo, area di tocco, coordinate di input, tipo di dispositivo e dimensione della gomma."
         },
         "PptCOM":
         {
-          "N": "Output console PptCOM",
+          "N": "Registro PptCOM",
           "E": "Scrive la diagnostica di PptCOM nel file di registro."
         },
         "Draw3":
         {
-          "N": "Output console Draw3",
+          "N": "Registro Draw3",
           "E": "Scrive le informazioni su dispositivo e driver di Draw3 nel file di registro."
         },
         "Cursor":
@@ -1272,6 +1272,16 @@
         {
           "N": "Diagnostica di spostamento e inerzia della lavagna",
           "E": "Scrive input di trascinamento con mouse e tocco, velocità, inerzia e motivi di arresto nel file di registro per analizzare problemi di movimento."
+        },
+        "ContactArea":
+        {
+          "N": "Rapporto sull’area di contatto",
+          "E": "Scrive nel file di registro le proprietà di larghezza e altezza del dispositivo touch e i fattori di conversione, oltre alla dimensione grezza e alla dimensione in pixel convertita di ogni tocco, per verificare la precisione dell’area di contatto."
+        },
+        "InputTrace":
+        {
+          "N": "Punti di input e ricongiunzione dei tratti",
+          "E": "Scrive nel file di registro i punti di pressione, movimento e sollevamento di ogni contatto, oltre ai candidati, ai risultati e ai motivi di rifiuto della ricongiunzione dei tratti interrotti, per analizzare problemi come tratti a più dita uniti per errore."
         }
       }
     },
@@ -1580,7 +1590,7 @@
         "ConfirmDraw3Fatal": "Fa generare al thread di disegno un errore fatale e lo arresta; l'app viene poi gestita secondo l'opzione attuale. Continuare?",
         "ConfirmUiHang": "Blocca il thread dell'interfaccia per 20 secondi; dopo circa 15 secondi si applica l'opzione attuale. Continuare?"
       },
-      "ConsoleSection": "Output del registro diagnostico",
+      "ConsoleSection": "Output del registro di debug",
       "CanvasInformation": "Informazioni di inizializzazione della tela",
       "PresentationFallback": "Metodo di presentazione alternativo della tela del desktop",
       "InputFallback": "Metodo di input alternativo",

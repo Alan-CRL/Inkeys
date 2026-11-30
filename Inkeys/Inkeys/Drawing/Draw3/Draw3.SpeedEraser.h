@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 
 #include <array>
 #include <cstddef>
@@ -207,13 +207,16 @@ namespace Inkeys::Drawing::Draw3::SpeedEraser
 	};
 	struct ContactLengthTransform
 	{
-		double spanToAxis = 0, spanToCanvas = 0;
+		double spanToAxis = 0, spanToCanvas = 0; // spanToAxis：位置轴逻辑跨度 ÷ 宽高逻辑跨度（公式 E）
+		double hidScale = 1; // |raw→HID|，范围检查在 HID 计数域进行
 		int32_t logicalMin = 0, logicalMax = 0;
 		ContactAreaUnits status = ContactAreaUnits::Unverified;
-		bool unitConverted = false, resolutionAdjusted = false;
 	};
+	// 公式 E：宽高逻辑满量程对应整块屏。HID = raw × hidScale（实测为原生 X 轴的 C），
+	// 再按本轴位置换算 |S / C轴| 映射到画布；不依赖声明的物理单位与分辨率。
 	ContactLengthTransform ResolveContactLengthTransform(const ContactLengthMetrics& axis,
-		const ContactLengthMetrics& span, float inkToCanvasScale, float inkToDigitizerScale) noexcept;
+		const ContactLengthMetrics& span, float inkToCanvasScale, float hidScale,
+		float inkToDigitizerScale) noexcept;
 	ContactAreaSample ConvertContactArea(float rawWidth, float rawHeight,
 		const ContactLengthTransform& width, const ContactLengthTransform& height) noexcept;
 	ContactAreaReason ContactAreaMetadataReason(ContactAreaUnits units) noexcept;

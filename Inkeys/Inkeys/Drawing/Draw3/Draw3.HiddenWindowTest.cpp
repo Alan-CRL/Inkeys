@@ -2632,10 +2632,10 @@ namespace Inkeys::Drawing::Draw3
 					"area toggle does not reset mouse fine hover",failures);
 				const SpeedEraser::ContactLengthMetrics syntheticAxis{2,1000,0,30000,true};
 				const SpeedEraser::ContactLengthMetrics syntheticSpan{2,10000,0,30000,true};
-				const auto areaTransform=SpeedEraser::ResolveContactLengthTransform(syntheticAxis,syntheticSpan,1,1);
+				const auto areaTransform=SpeedEraser::ResolveContactLengthTransform(syntheticAxis,syntheticSpan,1,1,1);
 				const auto convertedArea=SpeedEraser::ConvertContactArea(300,200,areaTransform,areaTransform);
 				modeSucceeded &= Check(convertedArea.units==SpeedEraser::ContactAreaUnits::CanvasPixels &&
-					std::abs(convertedArea.widthPx-30)<0.001f && std::abs(convertedArea.heightPx-20)<0.001f,
+					std::abs(convertedArea.widthPx-300)<0.001f && std::abs(convertedArea.heightPx-200)<0.001f,
 					"synthetic metadata uses the product relative-length converter before eraser ingress",failures);
 				modeSucceeded &= Check(WaitUntil([modeDownBaseline,modeRecycledBaseline]{
 					const auto s=ProductHost().RuntimeSnapshot();

@@ -165,7 +165,7 @@ Wrong：依赖旧Facade转发或把RTS false改为true放行。Correct：选择�
 - 解析：`ResolveInputBackend(preference, largeScreen, major, minor, build)`（`Draw3.RtsStartup.h`）只在 Host 启动时调用一次。手动选择优先并直接尝试（2026-11-20 用户纠正：大屏触控模式不再覆盖手选）；手选 Pointer 在 6.2 以下系统解析为 RTS 并记 `PointerUnavailableOnOs`（设置页不置灰，只显示警告 ⓘ）。自动：大屏触控模式→RTS；桌面交互模式在 Win8.1/10（build<22000）选 Pointer，其余（Win7/8.0/11）选 RTS。运行期改偏好或大屏模式只影响下次启动。
 - 启动链：`StartInputAndNavigation` → `StartInputBackend`：先试解析结果，失败（停产已证明）后按固定链 RTS 扩展→基础 XY→WM_POINTER→鼠标兼容回退并跳过已试项；系统不支持 WM_POINTER 时不调用 Pointer。鼠标兼容回调失败只证明停产并记 `MouseFailed`，不在链中途 `BeginKnownFailure`/`RecordHostStartupFailure`（否则后续 RTS 初始化会落入失败截止）；全部失败后统一记录并启动失败截止。停产无法证明走 `[[noreturn]] FailUnprovenProducerStop`。Host 以 `InputRun`（偏好、大屏、解析结果、实际模式、`InputFallback` 位标志、触控板可用性）原子发布快照，启动日志一行记录全部字段（含 `touchpad=` 可用性枚举值）。
 - RTS 姿态：纯公式 `RtsStartup::DecodeStylusAngles`。双轴分支方位 `wrap(atan2(+tan(y), tan(x)))`（RTS 正 Y 远离用户）；直接角分支倾角 `π/2 − |altitude|`（倒置笔负仰角得到正确幅度，倒置标志独立）；两轴均 0 时倾角 0、方位 0（不传 −1，避免 Modeler 整笔方位未知）；`WrapStylusOrientation` 把 float 舍入到 2π 的值归 0。
-- Pointer producer（`WindowController`，`pointerInputSelected_`）：所有 WM_POINTER API 经 `GetProcAddress`，不调用 `EnableMouseInPointer`。PT_PEN/PT_TOUCH 只读当前消息（不回放历史）；`ptPixelLocationRaw` 减客户区原点，笔另用 HIMETRIC + `GetPointerDeviceRects` 浮点映射并以 1 px 偏差校验，失败退回像素。压力 mask 有效 /1024（合法 0 保留），缺失 −1；双轴 mask 都有效才算姿态（Pointer 正 Y 朝向用户，方位 `atan2(−y,x)`），缺任一轴两项 −1；触摸 `rcContactRaw` 同时填 raw 与画布宽高（`ContactAreaUnits::CanvasPixels`）。`PEN_FLAG_INVERTED|ERASER` → `isInvertedCursor`。Up/取消/捕获变化/设备变化/销毁/停止均只发布一次终态。已接管的笔/触摸序列（含 `WM_POINTERCAPTURECHANGED`、类型查询失败但已登记的 `WM_POINTERLEAVE`）一律返回 0，不交默认处理；真实鼠标仍走 Win32 兼容 producer，只按提升签名与 `IMDT_TOUCH/IMDT_PEN` 剔除提升消息，不用触摸时间屏障（否则吞掉同 tick 的真实鼠标 Up）。模型时间仍用到达 QPC；`PerformanceCount`、到达、发布、消费 QPC 只进诊断。
+- Pointer producer（`WindowController`，`pointerInputSelected_`）：所有 WM_POINTER API 经 `GetProcAddress`，不调用 `EnableMouseInPointer`。PT_PEN/PT_TOUCH 只读当前消息（不回放历史）；`ptPixelLocationRaw` 减客户区原点，笔另用 HIMETRIC + `GetPointerDeviceRects` 浮点映射并以 1 px 偏差校验，失败退回像素。压力 mask 有效 /1024（合法 0 保留），缺失 −1；双轴 mask 都有效才算姿态（Pointer 正 Y 朝向用户，方位 `atan2(−y,x)`），缺任一轴两项 −1；触摸宽高按公式 E 取本帧 HID 原值换算（raw 记 HID），不可用时退回 `rcContactRaw`（见下文“Touch contact size — formula E”）。`PEN_FLAG_INVERTED|ERASER` → `isInvertedCursor`。Up/取消/捕获变化/设备变化/销毁/停止均只发布一次终态。已接管的笔/触摸序列（含 `WM_POINTERCAPTURECHANGED`、类型查询失败但已登记的 `WM_POINTERLEAVE`）一律返回 0，不交默认处理；真实鼠标仍走 Win32 兼容 producer，只按提升签名与 `IMDT_TOUCH/IMDT_PEN` 剔除提升消息，不用触摸时间屏障（否则吞掉同 tick 的真实鼠标 Up）。模型时间仍用到达 QPC；`PerformanceCount`、到达、发布、消费 QPC 只进诊断。
 - 诊断时间：RTS 的 `entry-qpc` 是回调入口时刻（Down/Up 的 arrival 行与三类回调的发布结果行都带；高频 Packets 只在抽样的发布结果行记录，不另写 arrival 行），`arrival-qpc` 是快照（模型）时间，`publish-qpc` 是发布调用返回后的时刻、可能晚于消费。入口至消费：RTS 用 `entry-qpc → consume-qpc`，Pointer 用 `pointer-input` 行的 `arrival`（消息到达 QPC）→ `consume-qpc`，`PerformanceCount` 另列。
 - 触控板入口（`SelectTouchpadEntry`）：Win8.1+ 实际 Pointer → 现有 DM owner（`Initialize(window, pointerReady)` 在任何 COM 前拒绝非 Pointer）；Win11 实际 RTS → `TouchpadInteractionOwner`（`RegisterTouchpadCapableWindow`、`GetPointerFrameTouchpadInfoHistory`、ninput 序号 2507 的 `ProcessPointerFramesInteractionContext2`，均手写声明并动态解析）；其余无入口。入口只在生产者就绪、回退结束后初始化。IC 是唯一惯性源；`WM_STOPINERTIA/WM_ENDINERTIA`（0x023B/0x023C）先 `bridge.Cancel()` 作废已排队位移再停止；设备变化只停识别、已接管序列继续消费到终态，新 Down 前清除已不存在的指针 ID。
 - 多指准入（2026-11-20）：已有活动 Touch 时，新独立 Touch 只在 `通用多指总开关 && ToolAllowsMultiTouch(batchTool, multiTouchTools_, multiStageShape)` 时准入。Pen/HardPen、Highlighter、Eraser、形状工具各查自己的子项位；Laser 在此放行，仍由 `IgnoreAdditionalLaserTouch` 按原时机用“总开关 && 激光子项”拒收；本次图形预设或任一活动触摸构造为多步（`GetToolCapabilities().multiStage`）时一律单指，在建笔前拒收，构造会话的“只接受一根物理接触”保留为兜底。
@@ -308,57 +308,53 @@ if (targetIsStable && abs(current - target) < tolerance) current = target;
 if (!snapshot.eraser.needsAnimation) CheckFrameSequenceStops();
 ~~~
 
-## Scenario: RTS Touch contact-area metadata and relative-length conversion
+## Scenario: Touch contact size — formula E for RTS and WM_POINTER (2026-11-30)
 
 ### 1. Scope / Trigger
-Applies when reading RTS WIDTH/HEIGHT, interpreting PROPERTY_METRICS or logging TouchArea diagnostics. In this 2026-09-14 metadata scope, speed response, size curves, DIP defaults, area multiplier/ceiling, input position collection and EDID semantics were frozen. The 2026-09-23 Touch physical-scene curve above supersedes only that historical speed-response freeze. The 2026-11-06 palm phase 1 supersedes only the old relative-length formula below; the packet position source (shared scale from `GetAllTabletContextIds()[0]`, validated on many devices), speed curves, EDID semantics and auxiliary floor policy remain unchanged.
+Applies when reading RTS WIDTH/HEIGHT or WM_POINTER touch contact size, interpreting PROPERTY_METRICS / POINTER_DEVICE_PROPERTY, or logging contact-size diagnostics. The 2026-11-30 C2.1 task (`11-30-rts-pointer-contact-area-e`) replaces the 2026-09-14 physical-unit formula and the 2026-11-06 palm phase-1 `÷C` formula. Evidence: `.trellis/tasks/archive/2026-11/11-26-rts-contact-probe-v3/findings.md` (14 device classes, 23 logs in `probe-logs.zip`). Packet position source (shared scale from `GetAllTabletContextIds()[0]`), speed curves, EDID semantics and auxiliary floor policy are unchanged.
 
 ### 2. Signatures
-- `ResolveContactLengthTransform(axis, span, inkToCanvasScale, inkToDigitizerScale)` returns per-axis status, span-to-axis and span-to-canvas factors. Both scales are explicit; the current context factor has no default.
+- `SpeedEraser::ResolveContactLengthTransform(axis, span, inkToCanvasScale, hidScale, inkToDigitizerScale)` returns per-axis status, `spanToAxis` (= axis logical span / size logical span) and `spanToCanvas`.
 - `ConvertContactArea(rawWidth, rawHeight, widthTransform, heightTransform)` preserves raw values; unknown/invalid metadata leaves pixel values unknown.
-- `RealTimeStylusInput::TraceTouchAreaDiagnostics(source)` reads cached contexts only; an empty source lists Touch contexts, a supplied source requires matching context and generation.
+- `PointerInput::ResolveContactAreaScale(widthSpan, heightSpan, displayWidth, displayHeight, portrait)` and `PointerInput::ContactAreaE(scale, hidWidth, hidHeight)` (`Draw3.MouseInput.h`).
+- `NotifyRtsDisplayChanged()` (exported by `Draw3.RealtimeStylus.cppm`) is called by Host on `WM_DISPLAYCHANGE`.
 
 ### 3. Contracts
-- Actual returned packet properties determine GUID, index, units, resolution and declared range. Requested properties are not proof of returned support.
-- For supported inch/centimeter units: `spanToAxis = axisResolution / spanResolution * spanUnitCm / axisUnitCm`; `spanToCanvas = spanToAxis * abs(inkToCanvasScale / inkToDigitizerScale)`. inkToCanvasScale is the existing shared packet-XY-to-canvas scale; inkToDigitizerScale is the current context's own GetPacketDescriptionData factor (ink to digitizer) and must be inverted after producing native axis units. Both are baked at decoder publication; packets only multiply cached factors.
-- Different resolutions and convertible length units are valid relationships, not failures. DEFAULT is unknown; angular or undocumented extended unit semantics are not guessed.
-- Width/height are lengths, never translated positions. Do not subtract logical minima or apply position translation. Packet X/Y already use ink space and only multiply inkToCanvasScale; do not divide their position by the device factor.
-- CanvasPixels is set only for an explained conversion and in-range finite packet values. DIP conversion occurs once in the existing controller. Bounds/aspect/outlier/startup/idle/history policies remain unchanged.
-- Conversion status crosses the existing contact snapshot with raw/converted values. Unknown units, invalid resolutions, invalid declared ranges, unsupported units and bad transforms have separate diagnostic reasons.
-- Runtime tracing copies the existing bounded RTS cache under its reader gate and a short plugin-lifetime guard, then formats outside both locks. No per-packet hardware query or log. Enabling diagnostics replays cached Touch metadata; source/generation changes refresh it at most once a second.
-- A metadata dump without a known cursor explicitly says mapping is pending. It must not substitute Mouse/Pen metadata or the primary display for the active Touch source.
-
+- **Formula E**: the size property's logical full range corresponds to the whole screen, i.e. to the position axis' logical full range. `spanToCanvas = (axisMax − axisMin)/(sizeMax − sizeMin) × |S × hidScale / C|`. Declared units, resolution and physical ranges are not used (firmware often fills placeholders such as 86871×49831 or 8×6 inch; some devices declare no unit at all).
+- **RTS**: RTS divides the HID value by the native-X context factor on both axes, so `HID = raw × C(nativeX)`. Landscape: width uses (X, Sx, Cx, Cx), height uses (Y, Sy, Cx, Cy). Portrait (display rotated 90°/270° from DMDO_DEFAULT): the context's X/Y, S and C are already screen-oriented but WIDTH/HEIGHT stay native, so width uses (Y, Sy, Cy, Cy), height uses (X, Sx, Cy, Cx), and `DecodeSnapshot` swaps the output to screen horizontal × vertical. Raw values stay native. Verified against log 06 (SP11 portrait).
+- **Display changes**: RTS does not send `UpdateMapping` after rotation. Host bumps a display revision on `WM_DISPLAYCHANGE`; the RTS plugin compares it once per `StylusDown` (atomic load, not per packet) and, only when it changed and no binding is active, rebuilds decoders through the same path as `UpdateMapping`. Every full publication (`RealTimeStylusEnabled`, `UpdateMapping`, tablet add/remove, this Down rebuild) reads the revision before querying and acknowledges it only after success; a failed rebuild retries at the next idle Down. Orientation is queried with `EnumDisplaySettingsExW` only while building a Touch decoder. No window-mapping refresh or per-packet query is added.
+- **WM_POINTER**: `rcContactRaw` is HID scaled by the position axis range and is wrong when the size range differs (infrared panels). Each touch device caches usages page 0x0D 0x48/0x49 and `scale = display extent / size logical span` (portrait when `POINTER_DEVICE_INFO.displayOrientation`, a DISPLAYCONFIG_ROTATION value, is ROTATE90 or ROTATE270; native width maps to screen vertical). Each message with `TOUCH_MASK_CONTACTAREA` reads the latest frame's HID via `GetRawPointerDeviceData` (the producer only processes the latest frame). Missing mask, API missing (Win7), no size usages, call failure or non-positive HID fall back to the existing `rcContactRaw` path. `WM_DISPLAYCHANGE` marks cached devices stale; the next packet re-describes the device in place (same handle), so `WM_POINTERDEVICECHANGE` still cancels per device. Active contacts keep their own snapshot/source.
+- Width/height are lengths: never subtract logical minima or apply translation; reflected axes stay positive. The declared size range is in HID counts, so RTS checks `raw × hidScale` against it (raw packet values are HID ÷ C and may exceed the declared maximum), with half a raw count of slack for the integer encoding of the endpoint.
+- CanvasPixels is set only for an explained conversion and in-range finite packet values. DIP conversion occurs once in the existing controller. Placeholder minima (IR 30/70, 15; fixed-value devices) and landing filters are out of scope until after the midterm refactor.
+- Diagnostics: `[TouchAreaDevice]` (TouchArea channel) prints `formula=E portrait axisSpanPerSizeSpan spanToCanvasPx`. The ContactArea channel ("触摸面积回报") prints `[ContactArea] rts-context` per Touch decoder publication, `pointer-device` once per device description, and backend per-packet `rts-sample` (raw, restored HID, px) / `pointer-sample` (path `hid-e|rcContactRaw|missing`, HID, `rcContactRaw`, px). The InputTrace channel prints `[InputTrace] backend=` once, `[InputTrace] point` per consumed snapshot (`synthetic=1` for tool-switch terminals) and `[StrokeReconnect] awaiting/candidate/linked/rejected/not-awaiting/expired`. All of them are gated by `Log::ChannelEnabled` (not `DiagnosticOutput::Available`), so StdStream test mode stays silent and nothing formats while a channel is off.
 - 20261007-233715 全面现场：WARP87终态完整、matrix69绑定全PASS；CursorWithDefaultInk(mask0/15)全零，而FullWithoutDefaultInk(mask0/15)恢复848像素，末尾原PS仍零/CursorOnly恢复。此双向分界定位DefaultInk源码群触发共享PS执行异常，不等于唯一opcode已证；其未guard的导数/discard尾部、薄线helper和SV_Position声明仍关联。已测“非默认类型提前返回”仍失败，正向包裹输出块须核实际DXBC；去薄线只作诊断，不作降画质修复。Fields读取/校验SV_Position.xyzw成功，不能称Win7没有该语义。修复验收须另测真实type0/3、非零Destination上的Retain/擦除及全工具。
 
 ### 4. Validation / Error Matrix
 | Case | Required result |
 | --- | --- |
-| Same units, different positive resolutions | Apply resolution ratio |
-| Inch/centimeter units | Apply one physical-unit ratio |
-| Missing property/unit | Retain raw values; explicit missing status |
-| Invalid resolution/range or unsupported units | No usable canvas dimensions; exact metadata reason |
-| Packet outside declared range or nonfinite | Reject, not clamp into an acceptable finger |
-| Nonzero logical origin / reflected position axis | Relative length ignores translation and uses absolute linear scale |
-| Current device factor below/equal/above 1 | Apply its inverse once, independently on X and Y |
-| Axis resolution and device factor both multiplied by k | Equivalent contact size remains unchanged |
-| Zero/nonfinite device factor | InvalidDigitizerScale → InvalidTransform, no CanvasPixels |
-| 96/144/192 DPI / anisotropic axes | One per-axis DIP conversion; unchanged auxiliary floor formula |
-| Diagnostic enabled after context creation | Dump cached Touch properties without rebuilding/querying hardware |
-| Source context/generation no longer cached | Report no matching Touch, not another device |
+| Size range equals position range (Surface, IS-222GE) | E equals `rcContactRaw` within rounding |
+| Size range differs (IR panel 18950×10660 vs 32767) | E uses the logical ratio; old formula was ~2.2× off |
+| Declared physical range differs, logical equal (device 9) | Declared range ignored; E unchanged |
+| Size usage without unit (device 11) | E still defined |
+| Missing size property/usage | Retain raw values; explicit missing status / `rcContactRaw` fallback |
+| Invalid range, zero/nonfinite S, C or HID scale | No CanvasPixels; exact status |
+| Packet outside declared range or nonfinite | Reject, not clamp |
+| Portrait | Native width maps to screen vertical on both backends |
+| Rotation without UpdateMapping | Rebuild at the next Down with no active binding |
 
 ### 5. Good / Base / Bad Cases
-- Good: a tenfold re-encoding of native axis resolution and ink-to-digitizer factor cancels out, preserving the same contact size; differing WIDTH/HEIGHT resolutions still use their declared ratio.
-- Base: metadata remains unknown, so area assistance stays off while speed erasing and raw diagnostics still work.
-- Bad: divide by 10/100 because a value looks too large, assume all packet properties share the context scaling factor, or relabel unverified numbers as pixels.
+- Good: SP11 1693×1674 → 128.0×126.5 px; IR 1270×2059 → 249.0×403.7 px; WM_POINTER IR HID 1464×2033 → 296.7×411.9 px.
+- Base: metadata unknown, area assistance stays off while speed erasing and raw diagnostics still work.
+- Bad: convert with declared resolution/units (A'), keep `÷C` on width, use Cy to restore HID on height, or keep `rcContactRaw` on devices whose size range differs.
 
 ### 6. Tests Required
-Use the production converter in headless tests for unit/resolution/range/DPI/device-factor cases and the device re-encoding invariant. The RTS shared-scale compatibility helper must independently assert unchanged packet positions and corrected contact dimensions. Do not add revision checks, window-mapping refreshes or system queries to the RTS hot path for this formula. Existing hidden eraser ingress tests require separate window-test authorization. Preserve no-Move expiry, point erasing, old radii, new geometry, undo/redo and persistence checks. Synthetic success is not Surface packet acceptance.
+Headless: `draw3_mouse_input_tests.cpp` `TestContactAreaFormulaE` (device values from the investigation demo self-test, portrait pairing, fallbacks) and `speed_eraser_tests.cpp` synthetic metadata cases (relative length, reflected axes, HID/digitizer factors, full-range invariance, invalid metadata, overflow). Real-device acceptance of IR panels, portrait, Win7 RTS and Zhaoxin is deferred to final integration.
 
 ### 7. Wrong vs Correct
-- Wrong: `rawWidth * contextScaleX`, or `rawWidth * spanToAxis * inkToCanvasScale` without the digitizer-to-ink inverse.
-- Correct: resolve the width-to-X relationship from returned metrics, divide by the current context ink-to-digitizer factor, then apply the cached ink-to-canvas linear mapping once; precompute at decoder publication, not per packet.
+- Wrong: `raw × spanToAxis(declared resolution) × |S/C|`, or `rcContactRaw` as the canvas size on all devices.
+- Correct: `raw × (axisSpan/sizeSpan) × |S × C(nativeX) / C(axis)|` for RTS, `HID × displayExtent / sizeSpan` for WM_POINTER, with portrait pairing.
 
-References: [PROPERTY_METRICS](https://learn.microsoft.com/en-us/windows/win32/api/tpcshrd/ns-tpcshrd-property_metrics), [PROPERTY_UNITS](https://learn.microsoft.com/en-us/windows/win32/api/tpcshrd/ne-tpcshrd-property_units), [GetPacketDescriptionData](https://learn.microsoft.com/en-us/windows/win32/api/rtscom/nf-rtscom-irealtimestylus-getpacketdescriptiondata).
+References: [PROPERTY_METRICS](https://learn.microsoft.com/en-us/windows/win32/api/tpcshrd/ns-tpcshrd-property_metrics), [GetPacketDescriptionData](https://learn.microsoft.com/en-us/windows/win32/api/rtscom/nf-rtscom-irealtimestylus-getpacketdescriptiondata), [GetRawPointerDeviceData](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getrawpointerdevicedata).
 
 ## Scenario: 精细区平台、迟滞与双向确认（2026-09-15）
 

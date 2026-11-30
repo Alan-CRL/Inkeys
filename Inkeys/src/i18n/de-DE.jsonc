@@ -1250,17 +1250,17 @@
         },
         "TouchArea":
         {
-          "N": "Konsolendiagnose für Eingaben und Radierer",
+          "N": "Diagnoseprotokoll für Eingaben und Radierer",
           "E": "Begrenzte Momentaufnahmen von Bildschirm-EDID, Auflösung und DPI, Berührungsfläche, Eingabekoordinaten, Gerätetyp und Radierergröße in die Protokolldatei schreiben."
         },
         "PptCOM":
         {
-          "N": "PptCOM-Konsolenausgabe",
+          "N": "PptCOM-Protokoll",
           "E": "PptCOM-Diagnosen in die Protokolldatei schreiben."
         },
         "Draw3":
         {
-          "N": "Draw3-Konsolenausgabe",
+          "N": "Draw3-Protokoll",
           "E": "Draw3-Geräte- und Treiberinformationen in die Protokolldatei schreiben."
         },
         "Cursor":
@@ -1272,6 +1272,16 @@
         {
           "N": "Diagnose von Whiteboard-Verschiebung und Trägheit",
           "E": "Schreibt Maus- und Touch-Eingaben, Geschwindigkeit, Trägheit und Stoppgründe in die Protokolldatei, um Bewegungsprobleme zu untersuchen."
+        },
+        "ContactArea":
+        {
+          "N": "Bericht zur Touch-Kontaktfläche",
+          "E": "Schreibt die Breiten- und Höheneigenschaften des Touch-Geräts und die Umrechnungsfaktoren sowie die Rohgröße und die umgerechnete Pixelgröße jeder Berührung in die Protokolldatei, um die Genauigkeit der Kontaktfläche zu prüfen."
+        },
+        "InputTrace":
+        {
+          "N": "Eingabepunkte und Strichverbindung",
+          "E": "Schreibt die Auflege-, Bewegungs- und Abhebepunkte jedes Kontakts sowie Kandidaten, Ergebnisse und Ablehnungsgründe der Verbindung unterbrochener Striche in die Protokolldatei, um Probleme wie fälschlich verbundene Mehrfinger-Striche zu untersuchen."
         }
       }
     },
@@ -1580,7 +1590,7 @@
         "ConfirmDraw3Fatal": "Lässt den Zeichenthread einen schweren Fehler auslösen und anhalten; danach greift die aktuelle Absturzbehandlung. Fortfahren?",
         "ConfirmUiHang": "Blockiert den UI-Thread für 20 Sekunden; nach etwa 15 Sekunden greift die aktuelle Absturzbehandlung. Fortfahren?"
       },
-      "ConsoleSection": "Diagnoseprotokollausgabe",
+      "ConsoleSection": "Debug-Protokollausgabe",
       "CanvasInformation": "Informationen zur Zeichenflächeninitialisierung",
       "PresentationFallback": "Ausweichmethode für die Darstellung der Desktop-Zeichenfläche",
       "InputFallback": "Ausweichmethode für die Eingabe",

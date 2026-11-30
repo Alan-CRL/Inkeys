@@ -49,6 +49,24 @@ namespace Inkeys::Drawing::Draw3
 		constexpr ULONG kMaximumPacketPropertyCount = 256;
 		constexpr float kUnknownStylusValue = -1.0f;
 		constexpr float kPi = 3.14159265358979323846f;
+		// 触摸宽高换算需要屏幕相对原生方向；窗口由 Initialize 记录，修订号由窗口线程的 WM_DISPLAYCHANGE 递增。
+		std::atomic<HWND> rtsAttachedWindow = nullptr;
+		std::atomic<uint64_t> rtsDisplayRevision = 0;
+
+		// 以 DMDO_DEFAULT 为设备原生方向；旋转 90°/270° 时宽高原值与屏幕轴对调。Win7 可用。
+		bool DisplayPortraitRelativeToNative() noexcept
+		{
+			const HMONITOR monitor = MonitorFromWindow(rtsAttachedWindow.load(std::memory_order_acquire),
+				MONITOR_DEFAULTTOPRIMARY);
+			MONITORINFOEXW info = {};
+			info.cbSize = sizeof(info);
+			if (!monitor || !GetMonitorInfoW(monitor, &info)) return false;
+			DEVMODEW mode = {};
+			mode.dmSize = sizeof(mode);
+			if (!EnumDisplaySettingsExW(info.szDevice, ENUM_CURRENT_SETTINGS, &mode, 0) ||
+				!(mode.dmFields & DM_DISPLAYORIENTATION)) return false;
+			return mode.dmDisplayOrientation == DMDO_90 || mode.dmDisplayOrientation == DMDO_270;
+		}
 		const std::array<GUID, 9> kExtendedPacketProperties = {
 			GUID_PACKETPROPERTY_GUID_X,
 			GUID_PACKETPROPERTY_GUID_Y,
@@ -491,6 +509,7 @@ namespace Inkeys::Drawing::Draw3
 			float contactScaleX = 1.0f;
 			float contactScaleY = 1.0f;
 			SpeedEraser::ContactLengthTransform widthTransform, heightTransform;
+			bool portrait = false; // 建 decoder 时显示相对原生方向旋转了 90°/270°
 			InputDeviceType deviceType = InputDeviceType::Pen;
 			uint64_t generation = 0;
 			bool modernSourceApi = false, sourceDeviceKnown = false, capabilitiesKnown = false, integrated = false;
@@ -506,11 +525,44 @@ namespace Inkeys::Drawing::Draw3
 
 		void PrepareAreaTransforms(RtsContextDecoder& decoder) noexcept
 		{
-			// 宽高先还原为当前设备轴计数，再除该 context 的 ink→digitizer 倍率，最后乘同代位置倍率。
-			decoder.widthTransform=SpeedEraser::ResolveContactLengthTransform(
-				LengthMetrics(decoder.xAxis),LengthMetrics(decoder.width),decoder.positionScaleX,decoder.contactScaleX);
-			decoder.heightTransform=SpeedEraser::ResolveContactLengthTransform(
-				LengthMetrics(decoder.yAxis),LengthMetrics(decoder.height),decoder.positionScaleY,decoder.contactScaleY);
+			// 公式 E（11-26 调查定稿）：HID = raw × C原生X，宽高满量程对应整块屏。
+			// 竖屏时 context 的 X/Y、S、C 已随屏幕对调，但宽高原值与属性仍是设备原生方向：
+			// 原生宽对应屏幕竖直、原生高对应屏幕水平，原生 X 的 C 即屏幕 Cy。
+			if(!decoder.portrait)
+			{
+				decoder.widthTransform=SpeedEraser::ResolveContactLengthTransform(LengthMetrics(decoder.xAxis),
+					LengthMetrics(decoder.width),decoder.positionScaleX,decoder.contactScaleX,decoder.contactScaleX);
+				decoder.heightTransform=SpeedEraser::ResolveContactLengthTransform(LengthMetrics(decoder.yAxis),
+					LengthMetrics(decoder.height),decoder.positionScaleY,decoder.contactScaleX,decoder.contactScaleY);
+			}
+			else
+			{
+				decoder.widthTransform=SpeedEraser::ResolveContactLengthTransform(LengthMetrics(decoder.yAxis),
+					LengthMetrics(decoder.width),decoder.positionScaleY,decoder.contactScaleY,decoder.contactScaleY);
+				decoder.heightTransform=SpeedEraser::ResolveContactLengthTransform(LengthMetrics(decoder.xAxis),
+					LengthMetrics(decoder.height),decoder.positionScaleX,decoder.contactScaleY,decoder.contactScaleX);
+			}
+			// “触摸面积回报”开关：每次发布 Touch decoder 记一次 context 描述与 E 系数（低频）。
+			constexpr DiagnosticOutput::Target contactAreaTarget{ DiagnosticOutput::Stream::Output,
+				Inkeys::Log::Channel::ContactArea, Inkeys::Log::Module::Input };
+			if(decoder.deviceType!=InputDeviceType::Touch || !Inkeys::Log::ChannelEnabled(Inkeys::Log::Channel::ContactArea))return;
+			const auto metric=[](const PacketPropertyMetadata& p){return p.present;};
+			DiagnosticOutput::Printf(contactAreaTarget,
+				"[ContactArea] rts-context tcid=%u gen=%llu Sx=%.9g Sy=%.9g Cx=%.9g Cy=%.9g portrait=%d "
+				"x=[%ld,%ld] y=[%ld,%ld] w=%s[%ld,%ld] h=%s[%ld,%ld] x_unit=%u x_res=%.9g y_unit=%u y_res=%.9g "
+				"w_unit=%u w_res=%.9g h_unit=%u h_res=%.9g "
+				"e_per_raw_w=%.12g e_per_raw_h=%.12g hid_per_raw=%.9g w_status=%s h_status=%s\n",
+				static_cast<unsigned>(decoder.tabletContextId),static_cast<unsigned long long>(decoder.generation),
+				decoder.positionScaleX,decoder.positionScaleY,decoder.contactScaleX,decoder.contactScaleY,decoder.portrait?1:0,
+				decoder.xAxis.metrics.nLogicalMin,decoder.xAxis.metrics.nLogicalMax,decoder.yAxis.metrics.nLogicalMin,decoder.yAxis.metrics.nLogicalMax,
+				metric(decoder.width)?"":"missing",decoder.width.metrics.nLogicalMin,decoder.width.metrics.nLogicalMax,
+				metric(decoder.height)?"":"missing",decoder.height.metrics.nLogicalMin,decoder.height.metrics.nLogicalMax,
+				static_cast<unsigned>(decoder.xAxis.metrics.Units),decoder.xAxis.metrics.fResolution,
+				static_cast<unsigned>(decoder.yAxis.metrics.Units),decoder.yAxis.metrics.fResolution,
+				static_cast<unsigned>(decoder.width.metrics.Units),decoder.width.metrics.fResolution,
+				static_cast<unsigned>(decoder.height.metrics.Units),decoder.height.metrics.fResolution,
+				decoder.widthTransform.spanToCanvas,decoder.heightTransform.spanToCanvas,decoder.widthTransform.hidScale,
+				SpeedEraser::ContactAreaUnitsName(decoder.widthTransform.status),SpeedEraser::ContactAreaUnitsName(decoder.heightTransform.status));
 		}
 
 		struct RtsActiveContactBinding
@@ -983,6 +1035,7 @@ namespace Inkeys::Drawing::Draw3
 			decoder.contactScaleX = contactScaleX;
 			decoder.contactScaleY = contactScaleY;
 			decoder.deviceType = deviceType;
+			if (deviceType == InputDeviceType::Touch) decoder.portrait = DisplayPortraitRelativeToNative();
 
 			candidate = decoder;
 			return true;
@@ -1036,8 +1089,20 @@ namespace Inkeys::Drawing::Draw3
 				{
 					const auto area=SpeedEraser::ConvertContactArea(snapshot.rawContactSize.width,
 						snapshot.rawContactSize.height,decoder.widthTransform,decoder.heightTransform);
-					snapshot.contactSize={area.widthPx,area.heightPx};
+					// 竖屏时原生宽落在屏幕竖直方向；输出统一为屏幕水平×竖直，原始值保持原生方向。
+					snapshot.contactSize=decoder.portrait?SizeF{area.heightPx,area.widthPx}:SizeF{area.widthPx,area.heightPx};
 					snapshot.contactAreaUnits=area.units;
+					// “触摸面积回报”：逐包记录原值、还原后的 HID 与公式 E 结果（通道关闭时不格式化）。
+					if(Inkeys::Log::ChannelEnabled(Inkeys::Log::Channel::ContactArea))
+						DiagnosticOutput::Printf({ DiagnosticOutput::Stream::Output, Inkeys::Log::Channel::ContactArea,
+							Inkeys::Log::Module::Input },
+							"[ContactArea] rts-sample tcid=%u phase=%u qpc=%lld x=%.1f y=%.1f raw_w=%.0f raw_h=%.0f hid_w=%.1f hid_h=%.1f "
+							"portrait=%d w_px=%.3f h_px=%.3f units=%s\n",
+							static_cast<unsigned>(decoder.tabletContextId),static_cast<unsigned>(phase),static_cast<long long>(qpc),
+							snapshot.position.x,snapshot.position.y,snapshot.rawContactSize.width,snapshot.rawContactSize.height,
+							snapshot.rawContactSize.width*decoder.widthTransform.hidScale,
+							snapshot.rawContactSize.height*decoder.heightTransform.hidScale,decoder.portrait?1:0,
+							snapshot.contactSize.width,snapshot.contactSize.height,SpeedEraser::ContactAreaUnitsName(area.units));
 				}
 			}
 			snapshot.qpc = qpc;
@@ -1228,6 +1293,15 @@ namespace Inkeys::Drawing::Draw3
 					return E_INVALIDARG;
 				}
 				RtsStateWriterGuard stateWriter(stateWriterMutex_, stateGate_);
+				// 旋转/分辨率变化后系统不及时发 UpdateMapping；没有活动接触时按 UpdateMapping 同一路径重建，
+				// 重新取 S、C、宽高属性与屏幕方向。有活动接触时等全部抬起后的下一次落下；
+				// 修订只在全量发布成功后确认（见 RebuildCurrentContextDecoders），失败时下一次无活动接触的落下重试。
+				if (observedDisplayRevision_ != rtsDisplayRevision.load(std::memory_order_acquire) &&
+					activeBindings_.ActiveBindingCount() == 0)
+				{
+					ResetDecoderLifecycleState(true);
+					RebuildCurrentContextDecoders(source);
+				}
 				size_t decoderSlotIndex = kContextDecoderCapacity;
 				const RtsContextDecoder* decoder = ResolveContextDecoder(
 					source, stylusInfo->tcid, nullptr, decoderSlotIndex);
@@ -1881,6 +1955,8 @@ namespace Inkeys::Drawing::Draw3
 			bool StageAndPublishDecoders(IRealTimeStylus* source, size_t contextCount,
 				const TABLET_CONTEXT_ID* contextIds)
 			{
+				// 启用时的全量发布同样反映当前显示；成功后确认修订，避免首笔再重建一次。
+				const uint64_t displayRevision = rtsDisplayRevision.load(std::memory_order_acquire);
 				float positionScaleX = 1.0f;
 				float positionScaleY = 1.0f;
 				if (!QuerySharedPositionScale(source, positionScaleX, positionScaleY)) return false;
@@ -1888,17 +1964,24 @@ namespace Inkeys::Drawing::Draw3
 				size_t stagedCount = 0;
 				if (!BuildStagedDecoders(source, contextCount, contextIds, staged, stagedCount))
 					return false;
-				return decoderCache_.PublishStaged(
-					staged, stagedCount, positionScaleX, positionScaleY);
+				if (!decoderCache_.PublishStaged(staged, stagedCount, positionScaleX, positionScaleY)) return false;
+				observedDisplayRevision_ = displayRevision;
+				return true;
 			}
 
 			bool RebuildCurrentContextDecoders(IRealTimeStylus* source)
 			{
+				// 所有全量重建入口共用：查询前读取显示修订，发布成功后才确认，避免 Down 再清掉刚发布的有效缓存。
+				const uint64_t displayRevision = rtsDisplayRevision.load(std::memory_order_acquire);
 				decoderCache_.BeginLifecycle();
 				std::array<TABLET_CONTEXT_ID, kContextDecoderCapacity> contextIds = {};
 				size_t contextCount = 0;
 				if (!QueryCurrentContextIds(source, contextIds, contextCount)) return false;
-				if (contextCount == 0) return true;
+				if (contextCount == 0)
+				{
+					observedDisplayRevision_ = displayRevision;
+					return true;
+				}
 				float positionScaleX = 1.0f;
 				float positionScaleY = 1.0f;
 				if (!QueryPositionScaleForContext(
@@ -1907,8 +1990,9 @@ namespace Inkeys::Drawing::Draw3
 				size_t stagedCount = 0;
 				if (!BuildStagedDecoders(
 					source, contextCount, contextIds.data(), staged, stagedCount)) return false;
-				return decoderCache_.PublishStaged(
-					staged, stagedCount, positionScaleX, positionScaleY);
+				if (!decoderCache_.PublishStaged(staged, stagedCount, positionScaleX, positionScaleY)) return false;
+				observedDisplayRevision_ = displayRevision;
+				return true;
 			}
 
 			const RtsContextDecoder* EnsureContextDecoder(IRealTimeStylus* source,
@@ -1959,6 +2043,7 @@ namespace Inkeys::Drawing::Draw3
 			std::atomic<uint64_t> lastPenSourceDiagnosticKey_ = 0;
 			RtsDecoderCache decoderCache_;
 			RtsActiveBindingTable activeBindings_;
+			uint64_t observedDisplayRevision_ = 0; // 状态写锁内读写
 		};
 	}
 
@@ -2511,7 +2596,7 @@ namespace Inkeys::Drawing::Draw3
 		return decoder && DecodeSnapshot(*decoder, 4, packet.data(), ContactPhase::Move, 1, snapshot) &&
 			snapshot.position.x == 10.0f && snapshot.position.y == 10.0f &&
 			snapshot.contactAreaUnits == SpeedEraser::ContactAreaUnits::CanvasPixels &&
-			snapshot.contactSize.width == 0.625f && std::abs(snapshot.contactSize.height - 2.0f / 3.0f) < 0.00001f;
+			snapshot.contactSize.width == 1.25f && std::abs(snapshot.contactSize.height - 4.0f / 3.0f) < 0.00001f; // 公式 E：宽 5×|0.25|，高 4×|0.5×2/3|
 	}
 
 	bool RtsErrorPreservesDecoderLifecycleForTesting() noexcept
@@ -2786,6 +2871,7 @@ namespace Inkeys::Drawing::Draw3
 			return false;
 		}
 
+		rtsAttachedWindow.store(window, std::memory_order_release);
 		result = impl_->stylus->put_HWND(reinterpret_cast<HANDLE_PTR>(window));
 		observe(RtsStartup::FailureStage::Hwnd, result);
 #if defined(DRAW3_RTS_DIAGNOSTICS)
@@ -3060,7 +3146,7 @@ namespace Inkeys::Drawing::Draw3
 				source.mappedLeft,source.mappedTop,source.mappedWidth,source.mappedHeight,
 				requested.contextId?"same-cursor-source":"awaiting-touch-cursor");
 			DiagnosticOutput::Printf(touchAreaTarget,
-				"[TouchAreaDevice] tcid=%u gen=%llu contextScale=%.9gx%.9g contextMeaning=ink-to-digitizer positionScale=%.9gx%.9g positionMeaning=canvasPx=packetXY*sharedPositionScale lengthMeaning=span/resolution->digitizer-axis->divide-context-scale->ink->position-linear-part translationApplied=0 contextInverseApplied=1\n",
+				"[TouchAreaDevice] tcid=%u gen=%llu contextScale=%.9gx%.9g contextMeaning=ink-to-digitizer positionScale=%.9gx%.9g positionMeaning=canvasPx=packetXY*sharedPositionScale lengthMeaning=E:raw*Cx(native)->size-span=axis-span->position-linear-part translationApplied=0\n",
 				static_cast<unsigned>(d.tabletContextId),static_cast<unsigned long long>(d.generation),
 				d.contactScaleX,d.contactScaleY,d.positionScaleX,d.positionScaleY);
 			const std::array<const PacketPropertyMetadata*,4> properties={&d.xAxis,&d.yAxis,&d.width,&d.height};
@@ -3083,14 +3169,19 @@ namespace Inkeys::Drawing::Draw3
 			for(size_t j=0;j<2;++j)
 			{
 				const auto& transform=j==0?d.widthTransform:d.heightTransform;
-				DiagnosticOutput::Printf(touchAreaTarget,"[TouchAreaDevice] tcid=%u gen=%llu %s status=%s unitConverted=%d resolutionAdjusted=%d spanToAxis=%.12g spanToCanvasPx=%.12g\n",
-					static_cast<unsigned>(d.tabletContextId),static_cast<unsigned long long>(d.generation),j==0?"WIDTH/X":"HEIGHT/Y",
-					SpeedEraser::ContactAreaUnitsName(transform.status),transform.unitConverted,transform.resolutionAdjusted,
+				DiagnosticOutput::Printf(touchAreaTarget,"[TouchAreaDevice] tcid=%u gen=%llu %s status=%s formula=E portrait=%d axisSpanPerSizeSpan=%.12g spanToCanvasPx=%.12g\n",
+					static_cast<unsigned>(d.tabletContextId),static_cast<unsigned long long>(d.generation),j==0?"WIDTH":"HEIGHT",
+					SpeedEraser::ContactAreaUnitsName(transform.status),d.portrait?1:0,
 					transform.spanToAxis,transform.spanToCanvas);
 			}
 		}
 		DiagnosticOutput::Wake();
 		return true;
+	}
+
+	void NotifyRtsDisplayChanged() noexcept
+	{
+		rtsDisplayRevision.fetch_add(1, std::memory_order_acq_rel);
 	}
 
 	bool RealTimeStylusInput::IsInitialized() const noexcept

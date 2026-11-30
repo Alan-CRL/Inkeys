@@ -3509,7 +3509,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 			Inkeys::Drawing::Draw3::HapticDiagnostics::SetEnabled(
 				config.Experimental.Inkeys3.ConsoleOutput.Haptics);
 			{
-				// 6 个调试开关不再分配控制台，改为日志调试通道；须在设备初始化前设置，避免遗漏显示/EDID 与 TouchAreaDevice 启动信息。
+				// 8 个调试开关不再分配控制台，改为日志调试通道；须在设备初始化前设置，避免遗漏显示/EDID 与 TouchAreaDevice 启动信息。
 				using Inkeys::Log::Channel;
 				std::uint32_t channelMask = 0;
 				const auto addChannel = [&channelMask](bool enabled, Channel channel)
@@ -3522,6 +3522,8 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 				addChannel(Inkeys::Drawing::Draw3::HapticDiagnostics::Enabled(), Channel::Haptics);
 				addChannel(cursorConsoleOutputEnabled, Channel::Cursor);
 				addChannel(canvasPanConsoleOutputEnabled, Channel::CanvasPan);
+				addChannel(config.Experimental.Inkeys3.ConsoleOutput.ContactArea, Channel::ContactArea);
+				addChannel(config.Experimental.Inkeys3.ConsoleOutput.InputTrace, Channel::InputTrace);
 				// 等级与清理参数来自配置（读取失败时为 schema 默认：信息 / 7 天 / 无限制）；启动清理在此之后才执行。
 				const auto& logging = config.Application.Logging;
 				Inkeys::Log::ApplyConfig(static_cast<Inkeys::Log::Threshold>((std::clamp)(logging.Threshold.load(), 0, 4)),

@@ -198,6 +198,28 @@ namespace Inkeys::Drawing::Draw3::PointerInput
 		return { w, h, w * scaleX, h * scaleY, SpeedEraser::ContactAreaUnits::CanvasPixels };
 	}
 
+	// 公式 E（11-26 调查定稿）：HID 宽高逻辑满量程对应整块显示矩形。rcContactRaw 按位置轴量程折算，
+	// 宽高量程与位置量程不同的设备（红外屏）会失真，所以改用 HID 原值。显示宽高为当前（屏幕方向）像素。
+	struct ContactAreaScale { double w = 0, h = 0; bool portrait = false; };
+	inline ContactAreaScale ResolveContactAreaScale(double widthSpan, double heightSpan,
+		double displayWidth, double displayHeight, bool portrait) noexcept
+	{
+		if (!(widthSpan > 0) || !(heightSpan > 0) || !(displayWidth > 0) || !(displayHeight > 0)) return {};
+		// 竖屏时 HID 宽高保持设备原生方向：原生宽对应屏幕竖直、原生高对应屏幕水平。
+		return { (portrait ? displayHeight : displayWidth) / widthSpan,
+			(portrait ? displayWidth : displayHeight) / heightSpan, portrait };
+	}
+	// 返回屏幕水平×竖直的像素宽高；原始值记 HID 原值（原生方向）。
+	inline SpeedEraser::ContactAreaSample ContactAreaE(const ContactAreaScale& scale, LONG hidWidth, LONG hidHeight) noexcept
+	{
+		if (!(scale.w > 0) || !(scale.h > 0) || hidWidth <= 0 || hidHeight <= 0) return {};
+		const double w = hidWidth * scale.w, h = hidHeight * scale.h;
+		if (!std::isfinite(w) || !std::isfinite(h)) return {};
+		const float screenW = static_cast<float>(scale.portrait ? h : w), screenH = static_cast<float>(scale.portrait ? w : h);
+		return { static_cast<float>(hidWidth), static_cast<float>(hidHeight), screenW, screenH,
+			SpeedEraser::ContactAreaUnits::CanvasPixels };
+	}
+
 	struct Position { float x, y; };
 
 	inline Position MapPosition(POINT rawPixel, POINT rawHimetric, POINT clientOrigin,

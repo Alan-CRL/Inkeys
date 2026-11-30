@@ -1326,6 +1326,12 @@ namespace Inkeys::Drawing::Draw3
 				std::string information = std::string("输入后端：") + name;
 				if (triedRts) information += "\n" + stylus.StartupInformation();
 				UpdateCanvasInformation(nullptr, nullptr, &information);
+				// “输入报点与断触接续”：[InputTrace] point 行只带 tcid，后端在此记一次。
+				if (Inkeys::Log::ChannelEnabled(Inkeys::Log::Channel::InputTrace))
+					DiagnosticOutput::Printf({ DiagnosticOutput::Stream::Output, Inkeys::Log::Channel::InputTrace,
+						Inkeys::Log::Module::Input }, "[InputTrace] backend=%s\n",
+						selected == HostInputMode::RtsExtended ? "rts-extended" : selected == HostInputMode::RtsBasicXY ? "rts-basic-xy" :
+						selected == HostInputMode::Pointer ? "wm-pointer" : selected == HostInputMode::Win32Mouse ? "win32-mouse" : "none");
 			}
 			catch (...) {} // 诊断分配失败不使已就绪的输入后端变成失败。
 		}
@@ -4484,6 +4490,8 @@ namespace Inkeys::Drawing::Draw3
 			(message == WM_WINDOWPOSCHANGED || message == WM_DPICHANGED || message == WM_DISPLAYCHANGE))
 		{
 			impl_->displayScaleDirty.store(true, std::memory_order_release);
+			// 旋转或分辨率变化：RTS 在下一次无活动接触的落下时重取宽高换算参数（公式 E 依赖屏幕方向）。
+			if (message == WM_DISPLAYCHANGE) NotifyRtsDisplayChanged();
 			(void)impl_->input.PublishControlWake();
 		}
 		return impl_->window.HandleExternalMessage(window, message, wParam, lParam);

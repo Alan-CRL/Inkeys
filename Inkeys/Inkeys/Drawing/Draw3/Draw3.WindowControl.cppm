@@ -338,6 +338,11 @@ export namespace Inkeys::Drawing::Draw3
 			HANDLE handle = nullptr;
 			SpeedEraser::InputSource source;
 			RECT deviceRect{}, displayRect{};
+			// 触摸宽高（HID page 0x0D usage 0x48/0x49）按公式 E 换算：满量程 = 整块显示矩形；竖屏时原生宽对应屏幕竖直。
+			POINTER_DEVICE_PROPERTY contactUsages[2]{}; // [0] 宽、[1] 高
+			double contactScaleW = 0, contactScaleH = 0;
+			bool contactAreaE = false, contactPortrait = false;
+			bool stale = false; // WM_DISPLAYCHANGE 后待重新描述
 		};
 		struct PointerContact
 		{
@@ -349,6 +354,7 @@ export namespace Inkeys::Drawing::Draw3
 			int64_t downQpc = 0;
 		};
 		PointerDevice& PointerDeviceFor(HANDLE handle, InputDeviceType type);
+		void DescribePointerContactArea(PointerDevice& item, const POINTER_DEVICE_INFO& info);
 		void FinishPointerContact(std::size_t index, ContactPhase phase, int64_t qpc,
 			uint64_t performance = 0, UINT32 mask = 0) noexcept;
 		void CancelPointerContacts(HANDLE device = nullptr) noexcept;

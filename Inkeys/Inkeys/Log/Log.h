@@ -25,8 +25,9 @@ namespace Inkeys::Log
 		Count
 	};
 
-	// 调试通道：对应设置页 6 个调试开关；开启即写入，不受 Threshold 过滤。
-	enum class Channel : std::uint8_t { TouchArea, PptCOM, Draw3, Haptics, Cursor, CanvasPan, Count };
+	// 调试通道：对应设置页 8 个调试开关；开启即写入，不受 Threshold 过滤。
+	// ContactArea：触摸面积回报（公式 E）；InputTrace：输入报点与断触接续。
+	enum class Channel : std::uint8_t { TouchArea, PptCOM, Draw3, Haptics, Cursor, CanvasPan, ContactArea, InputTrace, Count };
 
 	// 会话头所需信息由调用方传入，日志服务不依赖 IdtMain 的全局变量。
 	struct SessionInfo

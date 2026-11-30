@@ -1250,17 +1250,17 @@
         },
         "TouchArea":
         {
-          "N": "Input and eraser diagnostics console output",
+          "N": "Input and eraser diagnostics log",
           "E": "Write rate-limited snapshots of display EDID, resolution and DPI, touch area, input coordinates, device type, and eraser size to the log file."
         },
         "PptCOM":
         {
-          "N": "PptCOM console output",
+          "N": "PptCOM log",
           "E": "Write PptCOM diagnostics to the log file."
         },
         "Draw3":
         {
-          "N": "Draw3 console output",
+          "N": "Draw3 log",
           "E": "Write Draw3 device and driver information to the log file."
         },
         "Cursor":
@@ -1272,6 +1272,16 @@
         {
           "N": "Whiteboard pan and inertia diagnostics",
           "E": "Write mouse and touch panning input, velocity, inertia, and stop reasons to the log file to investigate motion issues."
+        },
+        "ContactArea":
+        {
+          "N": "Touch contact size report",
+          "E": "Write touch device width/height properties and conversion factors, plus each touch's raw size and converted pixel size, to the log file to verify touch contact size accuracy."
+        },
+        "InputTrace":
+        {
+          "N": "Input points and stroke reconnection",
+          "E": "Write each contact's down, move, and up points, plus stroke reconnection candidates, results, and rejection reasons, to the log file to investigate issues such as multi-finger strokes being joined."
         }
       }
     },
@@ -1580,7 +1590,7 @@
         "ConfirmDraw3Fatal": "This makes the drawing thread throw a fatal error and stop; the app is then handled by the current crash handling option. Continue?",
         "ConfirmUiHang": "This blocks the UI thread for 20 seconds; after about 15 seconds the app is handled by the current crash handling option. Continue?"
       },
-      "ConsoleSection": "Diagnostic log output",
+      "ConsoleSection": "Debug log output",
       "CanvasInformation": "Canvas initialization information",
       "PresentationFallback": "Desktop canvas presentation fallback",
       "InputFallback": "Input method fallback",

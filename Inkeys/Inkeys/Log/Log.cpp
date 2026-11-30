@@ -98,7 +98,7 @@ namespace Inkeys::Log
 			"Draw3", "Input", "Haptics", "Update", "Plugin", "State", "Shutdown", "Log", "UInk",
 		};
 		static_assert(std::size(ModuleNames) == static_cast<std::size_t>(Module::Count));
-		constexpr const char* ChannelNames[] = { "TouchArea", "PptCOM", "Draw3", "Haptics", "Cursor", "CanvasPan" };
+		constexpr const char* ChannelNames[] = { "TouchArea", "PptCOM", "Draw3", "Haptics", "Cursor", "CanvasPan", "ContactArea", "InputTrace" };
 		static_assert(std::size(ChannelNames) == static_cast<std::size_t>(Channel::Count));
 		constexpr const char* LevelNames[] = { "DEBUG", "INFO ", "WARN ", "ERROR", "CRIT " };
 		constexpr const char* ThresholdNames[] = { "Debug", "Info", "Warn", "Error", "Off" };

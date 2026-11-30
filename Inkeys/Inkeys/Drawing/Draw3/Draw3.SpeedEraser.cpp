@@ -1,4 +1,4 @@
-#include "Draw3.SpeedEraser.h"
+﻿#include "Draw3.SpeedEraser.h"
 
 #include <algorithm>
 #include <cmath>
@@ -557,34 +557,30 @@ namespace Inkeys::Drawing::Draw3::SpeedEraser
 	}
 
 	ContactLengthTransform ResolveContactLengthTransform(const ContactLengthMetrics& axis,
-		const ContactLengthMetrics& span, float inkToCanvasScale, float inkToDigitizerScale) noexcept
+		const ContactLengthMetrics& span, float inkToCanvasScale, float hidScale,
+		float inkToDigitizerScale) noexcept
 	{
 		ContactLengthTransform result;
 		result.logicalMin=span.logicalMin;result.logicalMax=span.logicalMax;
 		const auto fail=[&](ContactAreaUnits status){result.status=status;return result;};
 		if(!span.present)return fail(ContactAreaUnits::Missing);
 		if(!axis.present)return fail(ContactAreaUnits::MissingAxis);
-		if(axis.units==0)return fail(ContactAreaUnits::AxisUnitsMissing);
-		if(span.units==0)return fail(ContactAreaUnits::SpanUnitsMissing);
-		// 只接受文档明确的长度单位；SI/English 扩展枚举的额外语义不在此猜测。
-		const auto centimeters=[](uint32_t units){return units==1?2.54:units==2?1.0:0.0;};
-		const double axisCm=centimeters(axis.units),spanCm=centimeters(span.units);
-		if(axisCm==0 || spanCm==0)return fail(ContactAreaUnits::UnsupportedLengthUnits);
-		if(!std::isfinite(axis.resolution) || axis.resolution<=0)return fail(ContactAreaUnits::InvalidAxisResolution);
-		if(!std::isfinite(span.resolution) || span.resolution<=0)return fail(ContactAreaUnits::InvalidSpanResolution);
 		if(axis.logicalMax<=axis.logicalMin)return fail(ContactAreaUnits::InvalidAxisRange);
 		if(span.logicalMin<0 || span.logicalMax<=span.logicalMin)return fail(ContactAreaUnits::InvalidSpanRange);
 		if(!std::isfinite(inkToCanvasScale) || inkToCanvasScale==0)return fail(ContactAreaUnits::InvalidPositionScale);
-		if(!std::isfinite(inkToDigitizerScale) || inkToDigitizerScale==0)return fail(ContactAreaUnits::InvalidDigitizerScale);
-		// spanToAxis 得到设备轴计数，先除当前设备的 ink→digitizer 倍率，再映射到画布。
+		if(!std::isfinite(hidScale) || hidScale==0 ||
+			!std::isfinite(inkToDigitizerScale) || inkToDigitizerScale==0)
+			return fail(ContactAreaUnits::InvalidDigitizerScale);
+		// 公式 E（11-26 调查定稿）：宽高满量程等于位置轴满量程，只用逻辑范围；
+		// 声明的物理范围多为固件占位值，有的设备宽高 usage 甚至没有单位，不参与换算。
 		// 宽高是相对长度，不减逻辑原点、不应用位置平移；反向轴仍取正长度。
-		result.spanToAxis=static_cast<double>(axis.resolution)/span.resolution*(spanCm/axisCm);
-		result.spanToCanvas=result.spanToAxis*std::abs(static_cast<double>(inkToCanvasScale)/inkToDigitizerScale);
+		result.spanToAxis=(static_cast<double>(axis.logicalMax)-axis.logicalMin)/
+			(static_cast<double>(span.logicalMax)-span.logicalMin);
+		result.spanToCanvas=result.spanToAxis*std::abs(static_cast<double>(inkToCanvasScale)*hidScale/inkToDigitizerScale);
+		result.hidScale=std::abs(static_cast<double>(hidScale));
 		if(!std::isfinite(result.spanToCanvas) || result.spanToCanvas<=0 ||
 			result.spanToCanvas>std::numeric_limits<float>::max())
 			return fail(ContactAreaUnits::ConversionNonFinite);
-		result.unitConverted=axis.units!=span.units;
-		result.resolutionAdjusted=axis.resolution!=span.resolution;
 		result.status=ContactAreaUnits::CanvasPixels;
 		return result;
 	}
@@ -599,8 +595,12 @@ namespace Inkeys::Drawing::Draw3::SpeedEraser
 		if(!std::isfinite(rawWidth) || !std::isfinite(rawHeight) || !std::isfinite(w) || !std::isfinite(h) ||
 			w>std::numeric_limits<float>::max() || h>std::numeric_limits<float>::max())
 		{result.units=ContactAreaUnits::ConversionNonFinite;return result;}
-		if(static_cast<double>(rawWidth)<width.logicalMin || static_cast<double>(rawWidth)>width.logicalMax ||
-			static_cast<double>(rawHeight)<height.logicalMin || static_cast<double>(rawHeight)>height.logicalMax)
+		// 声明范围是 HID 计数域；RTS 包原值已除以 C原生X，先还原为 HID 再比较。
+		// 包原值是整数，满量程 HID 取整后还原可能略超上限，允许半个原值计数的余量。
+		const double hidWidth=rawWidth*width.hidScale,hidHeight=rawHeight*height.hidScale;
+		const double slackWidth=0.5*width.hidScale,slackHeight=0.5*height.hidScale;
+		if(hidWidth<width.logicalMin-slackWidth || hidWidth>width.logicalMax+slackWidth ||
+			hidHeight<height.logicalMin-slackHeight || hidHeight>height.logicalMax+slackHeight)
 		{result.units=ContactAreaUnits::OutsideMetrics;return result;}
 		result.widthPx=static_cast<float>(w);result.heightPx=static_cast<float>(h);
 		return result;

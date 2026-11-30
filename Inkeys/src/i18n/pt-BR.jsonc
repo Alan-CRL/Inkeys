@@ -1250,17 +1250,17 @@
         },
         "TouchArea":
         {
-          "N": "Diagnóstico de entrada e borracha no console",
+          "N": "Log de diagnóstico de entrada e borracha",
           "E": "Grava no arquivo de log instantâneos limitados de EDID, resolução e DPI da tela, área de toque, coordenadas de entrada, tipo de dispositivo e tamanho da borracha."
         },
         "PptCOM":
         {
-          "N": "Saída do PptCOM no console",
+          "N": "Log do PptCOM",
           "E": "Grava os diagnósticos do PptCOM no arquivo de log."
         },
         "Draw3":
         {
-          "N": "Saída do Draw3 no console",
+          "N": "Log do Draw3",
           "E": "Grava as informações de dispositivo e driver do Draw3 no arquivo de log."
         },
         "Cursor":
@@ -1272,6 +1272,16 @@
         {
           "N": "Diagnóstico de deslocamento e inércia do quadro",
           "E": "Grava a entrada de deslocamento por mouse e toque, a velocidade, a inércia e os motivos de parada no arquivo de log para investigar problemas de movimento."
+        },
+        "ContactArea":
+        {
+          "N": "Relatório da área de contato por toque",
+          "E": "Grava no arquivo de log as propriedades de largura e altura do dispositivo de toque e os fatores de conversão, além do tamanho bruto e do tamanho em pixels convertido de cada toque, para verificar a precisão da área de contato."
+        },
+        "InputTrace":
+        {
+          "N": "Pontos de entrada e reconexão de traços",
+          "E": "Grava no arquivo de log os pontos de toque, movimento e liberação de cada contato, além dos candidatos, resultados e motivos de rejeição da reconexão de traços interrompidos, para investigar problemas como traços com vários dedos ligados por engano."
         }
       }
     },
@@ -1580,7 +1590,7 @@
         "ConfirmDraw3Fatal": "Faz o thread de desenho lançar um erro fatal e parar; o app é tratado conforme a opção atual. Continuar?",
         "ConfirmUiHang": "Trava o thread da interface por 20 segundos; após cerca de 15 segundos a opção atual é aplicada. Continuar?"
       },
-      "ConsoleSection": "Saída do log de diagnóstico",
+      "ConsoleSection": "Saída do log de depuração",
       "CanvasInformation": "Informações de inicialização do desenho",
       "PresentationFallback": "Método de apresentação alternativo da tela da área de trabalho",
       "InputFallback": "Método de entrada alternativo",

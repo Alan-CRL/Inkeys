@@ -25169,8 +25169,32 @@ namespace Inkeys::Drawing::Draw3
 			return changed;
 		};
 
-		const auto traceInputConsumption = [](ContactHandle handle, const ContactSnapshot& sample)
+		const auto traceInputConsumption = [&active, &runtimeContactPhysicallyLive](ContactHandle handle, const ContactSnapshot& sample, bool synthetic = false)
 		{
+			// “输入报点与断触接续”：绘制线程实际消费到的每个报点（两种后端在此汇合），附当时的触摸接触状态。
+			// 后端由 tcid 区分（会话开头的 [InputTrace] backend= 行给出所选后端）；切工具的合成终态标 synthetic=1。
+			// 逐包触摸面积见后端的 [ContactArea] rts-sample / pointer-sample。
+			if (Inkeys::Log::ChannelEnabled(Inkeys::Log::Channel::InputTrace))
+			{
+				// live_touches：其他物理上仍按住的触摸（Up 已发布但未消费的不算），不含本报点自身。
+				unsigned liveTouches = 0, awaiting = 0;
+				for (const RuntimeStroke* runtime : active)
+				{
+					if (!runtime || runtime->ended || !runtime->handle.record) continue;
+					if (runtime->awaitingReconnect) ++awaiting;
+					else if (runtime->handle.record != handle.record &&
+						runtime->handle.record->DeviceType() == InputDeviceType::Touch &&
+						runtimeContactPhysicallyLive(*runtime)) ++liveTouches;
+				}
+				DiagnosticOutput::Printf({ DiagnosticOutput::Stream::Output, Inkeys::Log::Channel::InputTrace, Inkeys::Log::Module::Input },
+					"[InputTrace] point device=%s tcid=%u cid=%u generation=%llu phase=%u synthetic=%d seq=%llu x=%.2f y=%.2f pressure=%.4f "
+					"size=%.2fx%.2f raw=%.0fx%.0f qpc=%lld live_touches=%u awaiting_reconnect=%u\n",
+					InputDeviceTypeName(handle.record->DeviceType()), handle.record->TabletContextId(), handle.record->ContactId(),
+					static_cast<unsigned long long>(handle.generation), static_cast<unsigned>(sample.phase), synthetic ? 1 : 0,
+					static_cast<unsigned long long>(sample.sequence), sample.position.x, sample.position.y, sample.pressure,
+					sample.contactSize.width, sample.contactSize.height, sample.rawContactSize.width, sample.rawContactSize.height,
+					static_cast<long long>(sample.qpc), liveTouches, awaiting);
+			}
 			if (!CursorDiagnosticsEnabled()) return;
 			LARGE_INTEGER consumed = {};
 			QueryPerformanceCounter(&consumed);
@@ -25413,6 +25437,10 @@ namespace Inkeys::Drawing::Draw3
 				InterruptedStrokeReconnectResult reconnectResult;
 				RuntimeStroke* diagnosticRuntime = nullptr;
 				InterruptedStrokeReconnectResult diagnosticResult;
+				// “输入报点与断触接续”开关：逐候选、拒绝与接续结果都写入 InputTrace 通道（不依赖日志等级）。
+				constexpr DiagnosticOutput::Target reconnectTraceTarget{ DiagnosticOutput::Stream::Output,
+					Inkeys::Log::Channel::InputTrace, Inkeys::Log::Module::Input };
+				const bool reconnectTrace = Inkeys::Log::ChannelEnabled(Inkeys::Log::Channel::InputTrace);
 				if (GetInterruptedStrokeReconnectEnabled() &&
 					IsInterruptedStrokeReconnectIdentitySupported(downIdentity) &&
 					reconnectDeviceAllowed(downIdentity))
@@ -25426,7 +25454,16 @@ namespace Inkeys::Drawing::Draw3
 						if (!candidate->palm.active && candidate->tool == DrawingTool::Eraser && candidate->stroke.eraserShape != downEraserShape) continue;
 						const auto result = EvaluateRuntimeReconnectCandidate(*candidate, downIdentity,
 							down, qpcFrequency, reconnectDpiScale);
-						if (kInterruptedStrokeReconnectManualTestModeEnabled || observer_.penDiagnostics)
+						if (reconnectTrace && candidate->awaitingReconnect && candidate->handle.record)
+							DiagnosticOutput::Printf(reconnectTraceTarget,
+								"[StrokeReconnect] candidate new_tcid=%u new_cid=%u new=(%.2f,%.2f) candidate_tcid=%u candidate_cid=%u "
+								"candidate_end=(%.2f,%.2f) reason=%s gap_ms=%.3f distance_px=%.3f endpoint_error_px=%.3f endpoint_limit_px=%.3f match_score=%.4f\n",
+								handle.record->TabletContextId(), handle.record->ContactId(), down.position.x, down.position.y,
+								candidate->handle.record->TabletContextId(), candidate->handle.record->ContactId(),
+								candidate->deferredUpSnapshot.position.x, candidate->deferredUpSnapshot.position.y,
+								ReconnectRejectReasonName(result.rejectReason), result.gapMilliseconds, result.distance,
+								result.endpointError, result.maximumEndpointError, result.matchScore);
+						if (kInterruptedStrokeReconnectManualTestModeEnabled || observer_.penDiagnostics || reconnectTrace)
 						{
 							if (!diagnosticRuntime || candidate->deferredUpSnapshot.qpc >
 								diagnosticRuntime->deferredUpSnapshot.qpc)
@@ -25444,11 +25481,11 @@ namespace Inkeys::Drawing::Draw3
 						}
 					}
 				}
-				if (kInterruptedStrokeReconnectManualTestModeEnabled || observer_.penDiagnostics)
+				if (kInterruptedStrokeReconnectManualTestModeEnabled || observer_.penDiagnostics || reconnectTrace)
 				{
 					if (!reconnectRuntime && diagnosticRuntime)
 					{
-						DiagnosticOutput::Line() << "[StrokeReconnect] rejected device=" <<
+						DiagnosticOutput::Line(reconnectTrace ? reconnectTraceTarget : DiagnosticOutput::Target{}) << "[StrokeReconnect] rejected device=" <<
 							InputDeviceTypeName(deviceType) << " tool=" << DrawingToolName(tool) <<
 							" new_tcid=" << handle.record->TabletContextId() <<
 							" new_cid=" << handle.record->ContactId() <<
@@ -25522,6 +25559,16 @@ namespace Inkeys::Drawing::Draw3
 					const uint32_t reconnectPreviousContactId =
 						reconnectRuntime->handle.record->ContactId();
 					const uint64_t reconnectPreviousGeneration = reconnectRuntime->handle.generation;
+					const PointF reconnectPreviousEnd = reconnectRuntime->deferredUpSnapshot.position;
+					unsigned reconnectLiveTouches = 0, reconnectAwaiting = 0; // 接续前物理上仍按住的其他触摸与等待重连笔划数（含被接续者）
+					if (reconnectTrace)
+						for (const RuntimeStroke* other : active)
+						{
+							if (!other || other->ended || !other->handle.record) continue;
+							if (other->awaitingReconnect) ++reconnectAwaiting;
+							else if (other->handle.record->DeviceType() == InputDeviceType::Touch &&
+								runtimeContactPhysicallyLive(*other)) ++reconnectLiveTouches;
+						}
 					const SpeedEraserOcController reconnectOcBefore =
 						reconnectRuntime->speedEraserOc;
 					ContactSnapshot modelDown = down;
@@ -25651,7 +25698,10 @@ namespace Inkeys::Drawing::Draw3
 						reconnectRuntime->stroke.visualStableFrameCount = 0;
 						if (!reconnectRuntime->stroke.useDisplayTime)
 							reconnectRuntime->stroke.lastMovementInputTime = inputTime;
-						DiagnosticOutput::Line() << "[StrokeReconnect] linked device=" << InputDeviceTypeName(deviceType) <<
+						if (reconnectTrace) DiagnosticOutput::Line(reconnectTraceTarget) << "[StrokeReconnect] linked device=" << InputDeviceTypeName(deviceType) <<
+							" new=(" << down.position.x << "," << down.position.y << ") candidate_end=(" <<
+							reconnectPreviousEnd.x << "," << reconnectPreviousEnd.y << ") live_touches=" << reconnectLiveTouches <<
+							" awaiting_reconnect=" << reconnectAwaiting <<
 							" tool=" << DrawingToolName(tool) <<
 							" new_tcid=" << handle.record->TabletContextId() <<
 							" new_cid=" << handle.record->ContactId() <<
@@ -26225,7 +26275,7 @@ namespace Inkeys::Drawing::Draw3
 				if (captured) snapshot = *captured;
 				else if (!input_.TryReadSnapshot(runtime.handle, snapshot)) return false;
 				if (!syntheticTerminal && snapshot.sequence == runtime.lastConsumedSequence) return false;
-				traceInputConsumption(runtime.handle, snapshot);
+				traceInputConsumption(runtime.handle, snapshot, syntheticTerminal);
 				NoteTailInputSnapshot(runtime, snapshot); // 必须先保存 Up 之前的已消费位置。
 				runtime.lastConsumedSequence = snapshot.sequence;
 				runtime.lastInputSnapshot = snapshot;
@@ -26496,6 +26546,8 @@ namespace Inkeys::Drawing::Draw3
 				}
 				if (deferUp)
 				{
+					constexpr DiagnosticOutput::Target reconnectTraceTarget{ DiagnosticOutput::Stream::Output,
+						Inkeys::Log::Channel::InputTrace, Inkeys::Log::Module::Input };
 					DirectX::XMFLOAT2 direction = {};
 					if (modelUpdateSucceeded && runtime.hasFilteredInputSpeed &&
 						TryGetInterruptedStrokeTailDirection(
@@ -26523,9 +26575,33 @@ namespace Inkeys::Drawing::Draw3
 						runtime.reconnectDirection = direction;
 						runtime.reconnectDeadlineQpc = snapshot.qpc + static_cast<int64_t>(
 							kInterruptedStrokeReconnectWindowSeconds * static_cast<double>(qpcFrequency));
+						if (Inkeys::Log::ChannelEnabled(Inkeys::Log::Channel::InputTrace))
+						{
+							// 抬起进入等待重连：记终点、方向、速度与当时其他活动触摸，供还原多指场景。
+							unsigned liveTouches = 0, awaiting = 0;
+							for (const RuntimeStroke* other : active)
+							{
+								if (!other || other == &runtime || other->ended || !other->handle.record) continue;
+								if (other->awaitingReconnect) ++awaiting;
+								else if (other->handle.record->DeviceType() == InputDeviceType::Touch &&
+									runtimeContactPhysicallyLive(*other)) ++liveTouches;
+							}
+							DiagnosticOutput::Printf(reconnectTraceTarget,
+								"[StrokeReconnect] awaiting tcid=%u cid=%u end=(%.2f,%.2f) direction=(%.4f,%.4f) filtered_speed=%.3f "
+								"window_ms=%.1f up_qpc=%lld deadline_qpc=%lld other_live_touches=%u other_awaiting=%u\n",
+								runtime.handle.record->TabletContextId(), runtime.handle.record->ContactId(),
+								snapshot.position.x, snapshot.position.y, direction.x, direction.y, runtime.filteredInputSpeed,
+								kInterruptedStrokeReconnectWindowSeconds * 1000.0, static_cast<long long>(snapshot.qpc),
+								static_cast<long long>(runtime.reconnectDeadlineQpc), liveTouches, awaiting);
+						}
 					}
 					else
 					{
+						if (Inkeys::Log::ChannelEnabled(Inkeys::Log::Channel::InputTrace))
+							DiagnosticOutput::Printf(reconnectTraceTarget,
+							"[StrokeReconnect] not-awaiting tcid=%u cid=%u end=(%.2f,%.2f) reason=no-tail-direction\n",
+							runtime.handle.record->TabletContextId(), runtime.handle.record->ContactId(),
+							snapshot.position.x, snapshot.position.y);
 						completeModelUp(runtime, snapshot, false);
 					}
 				}
@@ -32286,6 +32362,12 @@ namespace Inkeys::Drawing::Draw3
 					(interruptedStrokeReconnectEnabled &&
 						!IsInterruptedStrokeReconnectExpired(
 							runtime->reconnectDeadlineQpc, frameQpc.QuadPart))) continue;
+				if (runtime->handle.record && Inkeys::Log::ChannelEnabled(Inkeys::Log::Channel::InputTrace))
+					DiagnosticOutput::Printf({ DiagnosticOutput::Stream::Output, Inkeys::Log::Channel::InputTrace,
+						Inkeys::Log::Module::Input }, "[StrokeReconnect] expired tcid=%u cid=%u end=(%.2f,%.2f) frame_qpc=%lld\n",
+						runtime->handle.record->TabletContextId(), runtime->handle.record->ContactId(),
+						runtime->deferredUpSnapshot.position.x, runtime->deferredUpSnapshot.position.y,
+						static_cast<long long>(frameQpc.QuadPart));
 				completeModelUp(*runtime, runtime->deferredUpSnapshot, false,
 					frameQpc.QuadPart);
 				hasEndedStroke = true;

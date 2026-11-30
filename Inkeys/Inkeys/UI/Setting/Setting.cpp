@@ -2466,6 +2466,8 @@ SettingSessionCoroutine RunSettingSession()
 				bool HapticsConsoleOutput = Inkeys::config.Experimental.Inkeys3.ConsoleOutput.Haptics;
 				bool CursorConsoleOutput = Inkeys::config.Experimental.Inkeys3.ConsoleOutput.Cursor;
 				bool CanvasPanConsoleOutput = Inkeys::config.Experimental.Inkeys3.ConsoleOutput.CanvasPan;
+				bool ContactAreaConsoleOutput = Inkeys::config.Experimental.Inkeys3.ConsoleOutput.ContactArea;
+				bool InputTraceConsoleOutput = Inkeys::config.Experimental.Inkeys3.ConsoleOutput.InputTrace;
 			}Inkeys3;
 		}Experimental;
 
@@ -5201,6 +5203,12 @@ SettingSessionCoroutine RunSettingSession()
 					consoleToggle("##console-canvas-pan", IA(I18nKey.SettingsUI.Experimental.ConsoleOutput.CanvasPan.N).c_str(),
 						IA(I18nKey.SettingsUI.Experimental.ConsoleOutput.CanvasPan.E).c_str(),
 						Experimental.Inkeys3.CanvasPanConsoleOutput, Inkeys::config.Experimental.Inkeys3.ConsoleOutput.CanvasPan);
+					consoleToggle("##console-contact-area", IA(I18nKey.SettingsUI.Experimental.ConsoleOutput.ContactArea.N).c_str(),
+						IA(I18nKey.SettingsUI.Experimental.ConsoleOutput.ContactArea.E).c_str(),
+						Experimental.Inkeys3.ContactAreaConsoleOutput, Inkeys::config.Experimental.Inkeys3.ConsoleOutput.ContactArea);
+					consoleToggle("##console-input-trace", IA(I18nKey.SettingsUI.Experimental.ConsoleOutput.InputTrace.N).c_str(),
+						IA(I18nKey.SettingsUI.Experimental.ConsoleOutput.InputTrace.E).c_str(),
+						Experimental.Inkeys3.InputTraceConsoleOutput, Inkeys::config.Experimental.Inkeys3.ConsoleOutput.InputTrace);
 #if defined(DRAW3_RTS_DIAGNOSTICS)
 					const auto diagnosticText = [](const char* format, auto... values)
 					{

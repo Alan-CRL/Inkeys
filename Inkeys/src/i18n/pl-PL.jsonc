@@ -1250,17 +1250,17 @@
         },
         "TouchArea":
         {
-          "N": "Diagnostyka wejścia i gumki w konsoli",
+          "N": "Dziennik diagnostyki wejścia i gumki",
           "E": "Zapisuje do pliku dziennika ograniczone migawki EDID, rozdzielczości i DPI ekranu, obszaru dotyku, współrzędnych wejścia, typu urządzenia i rozmiaru gumki."
         },
         "PptCOM":
         {
-          "N": "Wyjście konsoli PptCOM",
+          "N": "Dziennik PptCOM",
           "E": "Zapisuje diagnostykę PptCOM do pliku dziennika."
         },
         "Draw3":
         {
-          "N": "Wyjście konsoli Draw3",
+          "N": "Dziennik Draw3",
           "E": "Zapisuje informacje o urządzeniu i sterowniku Draw3 do pliku dziennika."
         },
         "Cursor":
@@ -1272,6 +1272,16 @@
         {
           "N": "Diagnostyka przesuwania i bezwładności tablicy",
           "E": "Zapisuje do pliku dziennika dane przesuwania myszą i dotykiem, prędkość, bezwładność i przyczyny zatrzymania, aby badać problemy z ruchem."
+        },
+        "ContactArea":
+        {
+          "N": "Raport powierzchni dotyku",
+          "E": "Zapisuje w pliku dziennika właściwości szerokości i wysokości urządzenia dotykowego oraz współczynniki przeliczenia, a także surowy rozmiar i przeliczony rozmiar w pikselach każdego dotyku, aby sprawdzić dokładność powierzchni dotyku."
+        },
+        "InputTrace":
+        {
+          "N": "Punkty wejścia i łączenie przerwanych pociągnięć",
+          "E": "Zapisuje w pliku dziennika punkty dotknięcia, ruchu i podniesienia każdego kontaktu oraz kandydatów, wyniki i powody odrzucenia przy łączeniu przerwanych pociągnięć, aby zbadać problemy takie jak błędnie połączone pociągnięcia kilku palców."
         }
       }
     },
@@ -1580,7 +1590,7 @@
         "ConfirmDraw3Fatal": "Powoduje krytyczny błąd w wątku rysowania i jego zatrzymanie; aplikacja jest obsługiwana zgodnie z bieżącym ustawieniem. Kontynuować?",
         "ConfirmUiHang": "Blokuje wątek interfejsu na 20 sekund; po około 15 sekundach działa bieżące ustawienie obsługi awarii. Kontynuować?"
       },
-      "ConsoleSection": "Dziennik diagnostyczny",
+      "ConsoleSection": "Dziennik debugowania",
       "CanvasInformation": "Informacje o inicjalizacji płótna",
       "PresentationFallback": "Zastępcza metoda wyświetlania płótna pulpitu",
       "InputFallback": "Zastępcza metoda wprowadzania",
