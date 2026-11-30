@@ -849,7 +849,7 @@ Good：关闭产品准入后，合法 Stop 仍到 owner并确认。Base：普通
 
 ### 诊断
 
-`CanvasPan` 通道：`history-op`（`op`、`class=hot|mixed|cold|offscreen|focus_layer`、`moving`、各类写域数、`cpu-ms`、`hot-remaining`、`rearmed`）、`history-op-failed`、`pan-summary` 中的 `history-*` 计数、`cache-residency`（两池持有页数与字节、节点、热条目与小块、范围外数量）、`cache-compaction`（淘汰条目与槽、迁移槽、释放页、前后字节、总耗时与单步最大耗时）、`render` 的 `recovery-guarantee`、`navigation-mode-change keep=1`、`navigation-stop reason=leave-workspace`。关闭时零附加计时、扫描与格式化。
+`CanvasPan` 通道：`history-op`（`op`、`class=hot|mixed|cold|offscreen|focus_layer`、`moving`、各类写域数、`cpu-ms`、`hot-remaining`、`rearmed`）、`history-op-failed`、`pan-summary` 中的 `history-*` 计数、`cache-residency`（两池持有页数与字节、节点、热条目与小块、范围外数量）、`cache-compaction`（淘汰条目与槽、迁移槽、释放页、前后字节、总耗时与单步最大耗时）、`render` 的 `recovery-guarantee`、`navigation-mode-change keep=1`、`navigation-stop reason=leave-workspace`。“关闭时零开销”仅指 `CanvasPan` 通道的附加探针（GPU 查询、逐帧计时、扫描与格式化）；翻页计时、同 lane 保留计数等既有诊断与测试钩子的少量检查不在此列。
 
 ### 已知边界
 
