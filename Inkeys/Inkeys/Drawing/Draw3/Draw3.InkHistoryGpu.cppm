@@ -146,6 +146,8 @@ export namespace Inkeys::Drawing::Draw3
 		size_t prebuildEvictRebuilds = 0;
 	};
 
+	enum class CompositionPrebuildResult { Hit, Built, CapacityBlocked, Unavailable };
+
 	struct CompositionRestoreRequest
 	{
 		HistoryCanvasIdentity canvas = {};
@@ -174,6 +176,9 @@ export namespace Inkeys::Drawing::Draw3
 		std::span<const RECT> writeRects = {};
 		bool readinessRestore = false;
 		bool panStripRestore = false;
+		// 渐进回翻可直接消费驻留区间；未命中时仍沿用无建树的逐项回放。
+		bool reuseResidentNodes = false;
+		size_t* residentReplayHits = nullptr;
 
 		InkViewport RasterViewport() const noexcept { return { viewportX, viewportY, rasterKey.scale }; }
 	};
@@ -284,14 +289,19 @@ export namespace Inkeys::Drawing::Draw3
 		bool PrebuildCompositionTile(const CompositionRestoreRequest& request,
 			SignedTileCoordinate tile, CompositionPrebuildFrame* prediction = nullptr,
 			std::span<const SignedTileCoordinate> postStopLeading = {});
+		CompositionPrebuildResult TryPrebuildCompositionTile(const CompositionRestoreRequest& request,
+			SignedTileCoordinate tile, CompositionPrebuildFrame* prediction = nullptr,
+			std::span<const SignedTileCoordinate> postStopLeading = {});
 		// 回收旧栅格和当前画布驻留范围外的槽。evictedEntries 累加移除的节点与失去最后一个槽的热条目。
 		size_t EvictOutsideResidency(HistoryCanvasIdentity canvas,
-			InkHistoryRasterKey rasterKey, const RasterCacheBounds& bounds,
-			std::span<const SignedTileCoordinate> protectedTiles, size_t* evictedEntries = nullptr);
+			InkHistoryRasterKey rasterKey, const CanvasRuntimeHistory& history, const RasterCacheBounds& bounds,
+			std::span<const SignedTileCoordinate> protectedTiles, size_t* evictedEntries = nullptr,
+			bool staleRasterOnly = false);
 		// 仅在绘制线程顶层静止空闲点调用。每次最多释放一张全空页。
 		bool ReleaseEmptyPageAtRest() noexcept;
 		// 同一空闲点内最多迁移一个存活槽，物理槽引用不能跨调用借用。
-		HistoryCacheCompactionStep CompactOneSlotAtRest(InkHistoryRasterKey rasterKey) noexcept;
+		HistoryCacheCompactionStep CompactOneSlotAtRest(HistoryCanvasIdentity canvas, InkHistoryRasterKey rasterKey,
+			const CanvasRuntimeHistory& history) noexcept;
 		InkHistoryGpuResidency Residency(HistoryCanvasIdentity canvas,
 			InkHistoryRasterKey rasterKey, const RasterCacheBounds& bounds) const noexcept;
 		void DiscardCompositionCache() noexcept;
@@ -312,6 +322,7 @@ export namespace Inkeys::Drawing::Draw3
 		void SetUndoPageAllocationFailureForTesting(bool enabled) noexcept;
 		// 测试专用：从 1 开始计数，在指定节点保留槽后、光栅化前抛出一次异常。
 		void ThrowOnCompositionRegistrationForTesting(size_t registration) noexcept;
+		void ThrowOnOverviewDrawForTesting() noexcept;
 		// 测试专用：在下一次采集取用物理槽后、交出热票据前抛出一次异常。
 		void ThrowBeforeUndoCapturePublishForTesting() noexcept;
 		// 累计成功创建的页纹理（含算子暂存页）；合成页的 Add / Retain 各计一次。

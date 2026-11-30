@@ -4741,7 +4741,7 @@ namespace Inkeys::Drawing::Draw3
 		const auto footprintRegion = [&](std::span<const SignedTileCoordinate> undoTiles,
 			float viewportX, float viewportY, const RECT& dirty)
 		{
-			const auto tiles = BuildStrokeScreenRegion(undoTiles, viewportX, viewportY, width, height);
+			const auto tiles = BuildStrokeScreenRegion(undoTiles, {viewportX, viewportY, 1.0f}, width, height);
 			DirtyRegion region;
 			for (const RECT& rect : tiles.Rects())
 			{

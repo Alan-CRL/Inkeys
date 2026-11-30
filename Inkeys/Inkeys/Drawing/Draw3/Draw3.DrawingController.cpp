@@ -2091,12 +2091,24 @@ namespace Inkeys::Drawing::Draw3
 			return result;
 		}
 
-		RECT L2WorldViewport(const InkViewport& viewport, int width, int height) noexcept
+		RECT L2WorldRect(RECT screen, const InkViewport& viewport) noexcept
 		{
 			if (viewport.scale != 1.0f) return {};
-			RECT rect = GetFullCanvasRect(width, height);
-			OffsetRect(&rect, static_cast<LONG>(viewport.x), static_cast<LONG>(viewport.y));
-			return rect;
+			OffsetRect(&screen, static_cast<LONG>(viewport.x), static_cast<LONG>(viewport.y));
+			return screen;
+		}
+
+		RECT L2WorldViewport(const InkViewport& viewport, int width, int height) noexcept
+		{
+			return L2WorldRect(GetFullCanvasRect(width, height), viewport);
+		}
+
+		std::optional<std::pair<double, double>> L2ScreenOrigin(double worldX, double worldY,
+			const InkViewport& viewport) noexcept
+		{
+			if (viewport.scale != 1.0f) return std::nullopt;
+			// 概览原点可以落在亚像素位置，UV 换算保留小数。
+			return std::pair{ worldX - viewport.x, worldY - viewport.y };
 		}
 
 		// viewport 必须来自 L2WorldViewport，偏移只适用于 1x 设备栅格。
@@ -2303,12 +2315,15 @@ namespace Inkeys::Drawing::Draw3
 			RasterCacheBounds bounds;
 			HistoryCacheCompactionStats stats;
 			bool evictionComplete = false;
+			bool staleRasterOnly = false;
+			bool freedSlots = false;
 		};
 
 		enum class HistoryCacheMaintenanceStep { Continue, Complete, DeviceLost };
 
 		HistoryCacheMaintenanceStep AdvanceHistoryCacheMaintenance(InkHistoryGpuCache& cache,
-			PendingResidencyEviction& work, std::span<const SignedTileCoordinate> protectedTiles, bool diagnostics)
+			PendingResidencyEviction& work, const CanvasRuntimeHistory& history,
+			std::span<const SignedTileCoordinate> protectedTiles, bool diagnostics)
 		{
 			const double start = diagnostics ? GetQpcTimeMilliseconds() : 0.0;
 			const bool compacting = work.evictionComplete;
@@ -2319,12 +2334,14 @@ namespace Inkeys::Drawing::Draw3
 			{
 				// 已空页先释放，避免把存活槽搬进正待退役的页。
 				released = cache.ReleaseEmptyPageAtRest();
-				if (!released) moved = cache.CompactOneSlotAtRest(work.rasterKey);
+				if (!released && !work.staleRasterOnly)
+					moved = cache.CompactOneSlotAtRest(work.canvas, work.rasterKey, history);
 			}
 			else
 			{
-				evicted = cache.EvictOutsideResidency(work.canvas, work.rasterKey, work.bounds,
-					protectedTiles, diagnostics ? &work.stats.evictedEntries : nullptr);
+				evicted = cache.EvictOutsideResidency(work.canvas, work.rasterKey, history, work.bounds,
+					protectedTiles, diagnostics ? &work.stats.evictedEntries : nullptr, work.staleRasterOnly);
+				work.freedSlots |= evicted != 0;
 				// 淘汰结束后先回到顶层空闲点，再按同一让出规则迁移或释放。
 				work.evictionComplete = evicted == 0;
 			}
@@ -2936,18 +2953,28 @@ namespace Inkeys::Drawing::Draw3
 				L2RectList worldRects;
 				double readyAt;
 				uint64_t contentStamp;
+				InkHistoryRasterKey rasterKey;
 			};
 			bool progressive = false;
 			bool presented = false;
+			bool reportPptHits = false;
 			std::vector<FadingTile> fading;
 
 			void NoteReady(SignedTileCoordinate tile, L2RectList invalid, const InkViewport& viewport,
-				uint64_t stamp, double readyAt)
+				InkHistoryRasterKey rasterKey, uint64_t stamp, double readyAt)
 			{
 				if (invalid.Rects().empty()) return;
 				for (size_t i = 0; i < invalid.count; ++i)
-					OffsetRect(&invalid.rects[i], static_cast<LONG>(viewport.x), static_cast<LONG>(viewport.y));
-				fading.push_back({ tile, invalid, readyAt, stamp });
+				{
+					invalid.rects[i] = L2WorldRect(invalid.rects[i], viewport);
+					if (IsEmptyRect(invalid.rects[i])) return;
+				}
+				fading.push_back({ tile, invalid, readyAt, stamp, rasterKey });
+			}
+
+			void RetireFadesForRaster(const InkHistoryRasterKey& rasterKey)
+			{
+				std::erase_if(fading, [&](const FadingTile& tile) { return tile.rasterKey != rasterKey; });
 			}
 
 			void RetainFades(const RECT& worldViewport)
@@ -2980,8 +3007,9 @@ namespace Inkeys::Drawing::Draw3
 		{
 			OverviewPlaceholderRequest request;
 			if (!view.available) return request;
-			const double left = view.originX - viewport.x;
-			const double top = view.originY - viewport.y;
+			const auto origin = L2ScreenOrigin(view.originX, view.originY, viewport);
+			if (!origin) return request;
+			const auto [left, top] = *origin;
 			request.overview = view.srv;
 			request.uvScaleX = view.scale / view.width;
 			request.uvScaleY = view.scale / view.height;
@@ -2996,11 +3024,11 @@ namespace Inkeys::Drawing::Draw3
 		}
 
 		void AppendOverviewFades(const PageOverviewDisplay& display, const RECT& worldViewport,
-			uint64_t stamp, double now, std::vector<OverviewPlaceholderTile>& regions)
+			const InkHistoryRasterKey& rasterKey, uint64_t stamp, double now, std::vector<OverviewPlaceholderTile>& regions)
 		{
 			for (const auto& tile : display.fading)
 			{
-				if (tile.contentStamp != stamp) continue;
+				if (tile.rasterKey != rasterKey || tile.contentStamp != stamp) continue;
 				const float fade = static_cast<float>(std::clamp((now - tile.readyAt) / kOverviewFadeMilliseconds, 0.0, 1.0));
 				for (const RECT& rect : tile.worldRects.Rects())
 					regions.push_back({ L2ScreenRect(rect, worldViewport), fade });
@@ -3028,8 +3056,8 @@ namespace Inkeys::Drawing::Draw3
 			if (request.overview)
 			{
 				const RECT world = L2WorldViewport(viewport, width, height);
-				AppendOverviewFades(cold, world, stamp, now, fadingRects);
-				AppendOverviewFades(pan, world, stamp, now, fadingRects);
+				AppendOverviewFades(cold, world, readiness.rasterKey, stamp, now, fadingRects);
+				AppendOverviewFades(pan, world, readiness.rasterKey, stamp, now, fadingRects);
 				request.fading = fadingRects;
 			}
 			return request;
@@ -3049,22 +3077,23 @@ namespace Inkeys::Drawing::Draw3
 			return maintenancePending ? IdleCacheWork::Maintenance : IdleCacheWork::None;
 		}
 
-		enum class PostStopBuildResult { Complete, Budget, Yielded };
+		enum class PostStopBuildResult { Complete, Budget, Yielded, CapacityBlocked };
 
 		template<class HasBudget, class ShouldYield, class BuildTile>
 		PostStopBuildResult BuildPostStopTiles(std::span<const SignedTileCoordinate> tiles, size_t& next,
-			HasBudget&& hasBudget, ShouldYield&& shouldYield, BuildTile&& buildTile)
+			std::vector<SignedTileCoordinate>& deferred, HasBudget&& hasBudget, ShouldYield&& shouldYield, BuildTile&& buildTile)
 		{
 			if (shouldYield()) return PostStopBuildResult::Yielded;
 			while (next < tiles.size())
 			{
 				if (!hasBudget()) return PostStopBuildResult::Budget;
-				// 某块的树无法装入当前池时，后续较小的树仍可能建成。
-				buildTile(tiles[next++]);
-				// 最后一块也检查，让调度方在进入下一块前处理输入。
+				// 槽不足的瓦片保留待重试，同一轮仍可完成后续较小的树。
+				if (buildTile(tiles[next]) == CompositionPrebuildResult::CapacityBlocked)
+					deferred.push_back(tiles[next]);
+				++next;
 				if (shouldYield()) return PostStopBuildResult::Yielded;
 			}
-			return PostStopBuildResult::Complete;
+			return deferred.empty() ? PostStopBuildResult::Complete : PostStopBuildResult::CapacityBlocked;
 		}
 
 		// 写前补齐的执行上下文：当前页、整数视口与目标尺寸。
@@ -3084,6 +3113,8 @@ namespace Inkeys::Drawing::Draw3
 			PageOverviewDisplay* overviewDisplay = nullptr;
 			bool panStripRestore = false;
 			std::optional<uint64_t> expectedGeneration;
+			bool reuseResidentNodes = false;
+			size_t* residentReplayHits = nullptr;
 		};
 
 		// 同步补齐和帧预算补块共用写域。只有这一代的所有缺失像素都写完，才能删除条目。
@@ -3101,6 +3132,8 @@ namespace Inkeys::Drawing::Draw3
 				one, rangeEnd, context.viewport.x, context.viewport.y, context.width, context.height, true };
 			request.allowDirectReplay = allowDirectReplay;
 			request.preferOrderedReplay = context.preferOrderedReplay;
+			request.reuseResidentNodes = context.reuseResidentNodes;
+			request.residentReplayHits = context.residentReplayHits;
 			request.tileStats = context.tileStats;
 			request.readinessRestore = true;
 			request.panStripRestore = context.panStripRestore;
@@ -3113,7 +3146,7 @@ namespace Inkeys::Drawing::Draw3
 				for (const RECT& rect : invalid.Rects()) recovered->Add(rect);
 			if (context.overviewDisplay)
 				context.overviewDisplay->NoteReady(tile, invalid, context.viewport,
-					context.history->ContentStamp(), GetQpcTimeMilliseconds());
+					context.rasterKey, context.history->ContentStamp(), GetQpcTimeMilliseconds());
 			return true;
 		}
 
@@ -5757,7 +5790,7 @@ namespace Inkeys::Drawing::Draw3
 			// C2a S6 分阶段计时：概览构建、首帧开门、最后一块清晰、淡入结束（自命令受理起，ms）。
 			double overviewMs = 0.0, inputOpenMs = 0.0, lastTileReadyMs = 0.0, fadeDoneMs = 0.0, maxFrameMs = 0.0;
 			float overviewScale = 0.0f;
-			size_t firstFrameTiles = 0, tilesRestored = 0;
+			size_t firstFrameTiles = 0, tilesRestored = 0, residentReplayHits = 0;
 			uint64_t ensureReadySyncTilesAtStart = 0, ensureReadySyncTiles = 0;
 			bool progressive = false;
 			double evictMs = 0.0, gpuMs = 0.0;
@@ -16049,6 +16082,8 @@ namespace Inkeys::Drawing::Draw3
 		return failures;
 	}
 
+	constexpr int kCompositionReplayChannelTolerance = 2;
+
 	// C2a S5：瓦片就绪表与写前补齐的组合像素验证。用生产的 TileReadiness / EnsureTilesReady / AppendPreimageTiles
 	// 与真实缓存，在半透明底图上模拟“视口刷新留下缺块 → 抬笔、橡皮、热撤回、重做、冷撤回、图形 → 预算补完”，
 	// 最终 L2 与按当前历史有序全重放逐字节比较。另覆盖补齐失败（缓存不可用）与无 ClearView 的局部清除回退。
@@ -16115,6 +16150,94 @@ namespace Inkeys::Drawing::Draw3
 				context->Unmap(staging.Get(), 0);
 				return pixels;
 			};
+
+			{
+				InkHistoryGpuCache cache;
+				if (!cache.Initialize(renderer)) throw std::runtime_error("initialize overview fault cache");
+				std::array<uint8_t, 16> id{};
+				id[0] = 0xC2;
+				id[1] = 0xAF;
+				InkPage page{InkGuid(id)};
+				auto* canvas = page.GetOrCreateCanvas(kDefaultDeviceKey);
+				if (!canvas) throw std::runtime_error("create overview fault canvas");
+				const HistoryCanvasIdentity identity{page.PageGuid(), kDefaultDeviceKey};
+				const InkHistoryRasterKey key{kDefaultDeviceKey, 1.0f, DXGI_FORMAT_B8G8R8A8_UNORM, 1};
+				CanvasRuntimeHistory history;
+				const InkStroke base({StoredInkType::Pen, 0x32639a, 0.6f, 0}, {{40, 60, 12}, {150, 60, 12}});
+				const InkStroke top({StoredInkType::Pen, 0xbb5522, 0.5f, 0}, {{55, 60, 8}, {165, 60, 8}});
+				const auto append = [&](const InkStroke& stroke)
+				{
+					auto footprint = BuildStrokeTileFootprint(stroke);
+					const auto index = canvas->AppendStroke(stroke);
+					if (!footprint || !index || !history.AppendStroke(*index, std::move(*footprint)))
+						throw std::runtime_error("append overview fault fixture stroke");
+				};
+				append(base);
+				// 拉开历史区间但保持同一瓦片中的两笔重叠，可单独预建较早的叶节点。
+				const InkStroke offscreen(base.Style(), {{1000, 60, 12}, {1030, 60, 12}});
+				for (size_t i = 1; i < kCompositionLeafItemCount; ++i) append(offscreen);
+				append(top);
+				const auto renderStages = [&]
+				{
+					const auto buildKey = cache.NextCompositionBuildKey();
+					const std::array<SignedTileCoordinate, 1> tiles{{{0, 0}}};
+					TileReadiness readiness{key};
+					readiness.Reset(key, {tiles.front()});
+					TileEnsureContext progressive{&cache, identity, key, canvas, &history, {}, width, height, true};
+					progressive.reuseResidentNodes = true;
+					RECT dirty{};
+					if (!EnsureTilesReady(readiness, progressive, tiles, history.Items().size(), dirty) ||
+						cache.NextCompositionBuildKey() != buildKey)
+						throw std::runtime_error("cold visible recovery must not build nodes");
+					auto recovery = readPixels(renderer.layerL2Texture.Get());
+					CompositionRestoreRequest composition{identity, key, canvas, &history, tiles, history.Items().size(),
+						0, 0, width, height};
+					if (cache.RestoreComposition(composition).path != CompositionRestorePath::CompositionRebuild)
+						throw std::runtime_error("build composition node after cold recovery");
+					auto node = readPixels(renderer.layerL2Texture.Get());
+					renderer.ClearOperatorLayer(renderer.layerL0);
+					std::vector<InkPoint> points;
+					HighlighterGeometry highlighter;
+					const auto drawn = DrawStoredStroke(top, renderer, {&renderer.layerL0, 0, 0, width, height}, points, highlighter);
+					if (!drawn.succeeded || IsEmptyRect(drawn.dirty) ||
+						!renderer.ApplyOperatorLayer(renderer.layerL2RTV.Get(), renderer.layerL0, drawn.dirty))
+						throw std::runtime_error("resolve stroke after cold recovery");
+					return std::array{std::move(recovery), std::move(node), readPixels(renderer.layerL2Texture.Get())};
+				};
+				renderer.ClearRTV(renderer.layerL2RTV.Get(), kTransparentLayerClearColor);
+				const auto expected = renderStages();
+				cache.DiscardCompositionCache();
+				renderer.ClearRTV(renderer.layerL2RTV.Get(), kTransparentLayerClearColor);
+				cache.ThrowOnOverviewDrawForTesting();
+				const auto overview = MakePageOverviewRequest(identity, *canvas, history, width, height);
+				check(!cache.EnsurePageOverview(overview).available, "one-shot exception fails the overview build");
+				const auto actual = renderStages();
+				check(actual[0] == expected[0], "overview exception preserves the visible recovery blend");
+				check(actual[1] == expected[1], "overview exception preserves composition node rasterization");
+				check(actual[2] == expected[2] && expected[2] != expected[1],
+					"overview exception preserves the next settled stroke blend");
+				check(cache.EnsurePageOverview(overview).available, "next overview succeeds after consuming the throw hook");
+
+				cache.DiscardCompositionCache();
+				const std::array<SignedTileCoordinate, 1> tiles{{{0, 0}}};
+				CompositionRestoreRequest restore{identity, key, canvas, &history, tiles, kCompositionLeafItemCount,
+					0, 0, width, height};
+				check(cache.PrebuildCompositionTile(restore, tiles.front()), "seed only the earlier history interval");
+				const auto buildKey = cache.NextCompositionBuildKey();
+				restore.rangeEnd = history.Items().size();
+				restore.preferOrderedReplay = true;
+				restore.reuseResidentNodes = true;
+				size_t hits = 0;
+				restore.residentReplayHits = &hits;
+				const auto restored = cache.RestoreComposition(restore);
+				const auto mixed = readPixels(renderer.layerL2Texture.Get());
+				check(restored.path == CompositionRestorePath::OrderedTileReplay && hits == 1 &&
+					cache.NextCompositionBuildKey() == buildKey, "reuse one resident interval and replay the missing interval without building");
+				check(std::equal(mixed.begin(), mixed.end(), expected[0].begin(), expected[0].end(), [](uint8_t lhs, uint8_t rhs)
+				{
+					return std::abs(static_cast<int>(lhs) - static_cast<int>(rhs)) <= kCompositionReplayChannelTolerance;
+				}), "ordered fallback and resident intervals preserve history order");
+			}
 
 			enum class Variant { Normal, EnsureFails, NoClearView, SkipEnsure, PooledReplay };
 			// 返回最终 L2 与参照的不同字节数；SkipEnsure 模拟改动前“不补齐直接采前像/落定”的错误，用于证明用例有效。
@@ -16285,7 +16408,7 @@ namespace Inkeys::Drawing::Draw3
 					{
 						const int difference = std::abs(static_cast<int>(expected[byte]) - static_cast<int>(actual[byte]));
 						exactDiffs += difference != 0 ? 1 : 0;
-						if (difference > 2 && stageMismatches++ == 0) firstMismatch = byte;
+						if (difference > kCompositionReplayChannelTolerance && stageMismatches++ == 0) firstMismatch = byte;
 					}
 					if (variant == Variant::Normal)
 						std::fprintf(stderr, "[Draw3.TileReadinessTest] stage=%s bytesDifferingWithinTolerance=%zu\n", stage, exactDiffs);
@@ -16724,24 +16847,39 @@ namespace Inkeys::Drawing::Draw3
 					{-2, -1}, {-1, -1}, {0, -1}, {1, -1}}};
 				const std::array<SignedTileCoordinate, 2> blockedThenResident{{{-1, 0}, incoming}};
 				size_t blockedCursor = 0;
-				std::vector<bool> built;
-				BuildPostStopTiles(blockedThenResident, blockedCursor, [] { return true; }, [] { return false; },
-					[&](SignedTileCoordinate tile) { built.push_back(cache.PrebuildCompositionTile(request, tile, nullptr, protectAll)); });
-				require(built == std::vector<bool>{false, true}, "blocked tile does not retire the remaining post-stop work");
+				std::vector<SignedTileCoordinate> deferred;
+				std::vector<CompositionPrebuildResult> results;
+				const auto blocked = BuildPostStopTiles(blockedThenResident, blockedCursor, deferred,
+					[] { return true; }, [] { return false; }, [&](SignedTileCoordinate tile)
+					{
+						const auto result = cache.TryPrebuildCompositionTile(request, tile, nullptr, protectAll);
+						results.push_back(result);
+						return result;
+					});
+				require(blocked == PostStopBuildResult::CapacityBlocked &&
+					results == std::vector{CompositionPrebuildResult::CapacityBlocked, CompositionPrebuildResult::Hit} &&
+					deferred == std::vector{blockedThenResident.front()},
+					"blocked tile stays pending and the later hit is still serviced");
 
 				// 模拟静止首帧仍有旧维护项，用两个真正可见的新叶替换离屏冷节点。
 				const auto restBounds = ComputeRasterCacheBounds(initial, width, height);
 				require(restBounds && cache.Residency(identity, rasterKey, *restBounds).outsideNodes == 2,
 					"full pool contains both residency margin and outside nodes");
 				std::deque<CompositionMaintenanceItem> maintenance(1);
-				const std::array<SignedTileCoordinate, 2> currentTiles{{{-1, 0}, {-2, 0}}};
+				auto currentTiles = std::move(deferred);
+				currentTiles.push_back({-2, 0});
+				deferred.clear();
 				size_t restCursor = 0;
 				const auto firstRestKey = cache.NextCompositionBuildKey();
 				const auto idleWork = ServiceIdleCacheFrame(PanCachePhase::AtRest, !maintenance.empty(), [&]
 				{
-					BuildPostStopTiles(currentTiles, restCursor, [] { return true; }, [] { return false; },
-						[&](SignedTileCoordinate tile) { require(cache.PrebuildCompositionTile(request, tile, nullptr, leading),
-							"post-stop replaces a cold offscreen leaf"); });
+					BuildPostStopTiles(currentTiles, restCursor, deferred, [] { return true; }, [] { return false; },
+						[&](SignedTileCoordinate tile)
+						{
+							const auto result = cache.TryPrebuildCompositionTile(request, tile, nullptr, leading);
+							require(result == CompositionPrebuildResult::Built, "retry builds a previously blocked tile");
+							return result;
+						});
 				});
 				require(idleWork == IdleCacheWork::PostStop && restCursor == currentTiles.size() &&
 					cache.NextCompositionBuildKey() == firstRestKey + currentTiles.size() && cache.Residency().residentNodes == 8,
@@ -16785,20 +16923,21 @@ namespace Inkeys::Drawing::Draw3
 				bool pendingInput = false;
 				const auto build = [&](SignedTileCoordinate tile)
 				{
-					require(cache.PrebuildCompositionTile(request, tile), "post-stop tree build");
+					const auto result = cache.TryPrebuildCompositionTile(request, tile);
+					require(result == CompositionPrebuildResult::Built, "post-stop tree build");
 					pendingInput = true;
-					return true;
+					return result;
 				};
-				require(BuildPostStopTiles(restTiles, cursor, [] { return false; }, [&] { return pendingInput; }, build) ==
+				require(BuildPostStopTiles(restTiles, cursor, deferred, [] { return false; }, [&] { return pendingInput; }, build) ==
 					PostStopBuildResult::Budget && cursor == 0, "zero remaining cache budget defers the first tile");
-				require(BuildPostStopTiles(restTiles, cursor, [] { return true; }, [&] { return pendingInput; }, build) ==
+				require(BuildPostStopTiles(restTiles, cursor, deferred, [] { return true; }, [&] { return pendingInput; }, build) ==
 					PostStopBuildResult::Yielded && cursor == 1 && cache.Residency().residentNodes == 3, "yield after exactly one completed tile");
-				require(BuildPostStopTiles(restTiles, cursor, [] { return true; }, [&] { return pendingInput; }, build) ==
+				require(BuildPostStopTiles(restTiles, cursor, deferred, [] { return true; }, [&] { return pendingInput; }, build) ==
 					PostStopBuildResult::Yielded &&
 					cursor == 1, "pending input prevents starting the next tile");
 				pendingInput = false;
-				require(BuildPostStopTiles(restTiles, cursor, [] { return true; }, [&] { return pendingInput; },
-					[&](SignedTileCoordinate tile) { return cache.PrebuildCompositionTile(request, tile); }) ==
+				require(BuildPostStopTiles(restTiles, cursor, deferred, [] { return true; }, [&] { return pendingInput; },
+					[&](SignedTileCoordinate tile) { return cache.TryPrebuildCompositionTile(request, tile); }) ==
 					PostStopBuildResult::Complete && cursor == restTiles.size(), "resume remaining visible tile");
 				require(readColor(*renderer) == settled, "post-stop cache build touched visible L2");
 				shift(13, 0, L2ViewportUpdate::Shifted);
@@ -16845,7 +16984,7 @@ namespace Inkeys::Drawing::Draw3
 					return ServiceResidencyEvictionBatch(pending, [&] { return gate; }, [&](PendingResidencyEviction& work)
 					{
 						++batches;
-						const auto evicted = cache.EvictOutsideResidency(work.canvas, work.rasterKey, work.bounds, protectedTiles);
+						const auto evicted = cache.EvictOutsideResidency(work.canvas, work.rasterKey, history, work.bounds, protectedTiles);
 						if (injectInput) gate = ResidencyEvictionGate::Yield;
 						return evicted == 0 ? HistoryCacheMaintenanceStep::Complete : HistoryCacheMaintenanceStep::Continue;
 					}, [&](const PendingResidencyEviction&) { ++completions; });
@@ -16870,7 +17009,7 @@ namespace Inkeys::Drawing::Draw3
 					after.compositionPages == before.compositionPages && after.compositionBytes == before.compositionBytes,
 					"at rest only pinned and protected nodes survive outside; in-range nodes and pages stay");
 				require(cache.SetCompositionTilePinnedForTesting(identity, rasterKey, pinnedTile, false) == pinned &&
-					cache.EvictOutsideResidency(identity, rasterKey, *bounds, {}) == pinned + protectedTiles.size() &&
+					cache.EvictOutsideResidency(identity, rasterKey, history, *bounds, {}) == pinned + protectedTiles.size() &&
 					cache.Residency(identity, rasterKey, *bounds).outsideNodes == 0, "unprotected nodes can be evicted at rest");
 				compareReady();
 				cache.DiscardCompositionCache();
@@ -16920,6 +17059,27 @@ namespace Inkeys::Drawing::Draw3
 					stats.cacheRebuildTiles == 1, "entering strip evicts the same outside node with and without diagnostics");
 				request.tileStats = nullptr;
 
+				// 编辑只覆盖可见区，满池时应先替换旧内容，即使它在保护范围内。
+				auto editedHistory = fixtureHistory;
+				InkStroke added({StoredInkType::Pen, 0xba4220, 0.5f, 0}, {{20, 60, 8}, {535, 60, 8}});
+				auto addedFootprint = BuildStrokeTileFootprint(added);
+				const auto addedIndex = fixtureCanvas->AppendStroke(std::move(added));
+				require(addedFootprint && addedIndex && editedHistory.AppendStroke(*addedIndex, std::move(*addedFootprint)),
+					"invalidate the visible and margin content generations");
+				pool.DiscardCompositionCache();
+				seedNode(visibleTile);
+				seedNode(outsideTile);
+				request.history = &editedHistory;
+				request.rangeEnd = editedHistory.Items().size();
+				request.viewportX = 0;
+				const std::array protectedVisible{visibleTile};
+				require(pool.TryPrebuildCompositionTile(request, incoming, nullptr, protectedVisible) == CompositionPrebuildResult::Built &&
+					!pool.CompositionPageForTesting(identity, rasterKey, visibleTile) &&
+					pool.CompositionPageForTesting(identity, rasterKey, outsideTile),
+					"post-stop rebuild replaces stale protected content before a valid outside node");
+				request.history = &fixtureHistory;
+				request.rangeEnd = fixtureHistory.Items().size();
+
 				auto otherId = id;
 				++otherId[1];
 				const HistoryCanvasIdentity other{InkGuid(otherId), kDefaultDeviceKey};
@@ -16936,8 +17096,15 @@ namespace Inkeys::Drawing::Draw3
 				require(pool.Residency().compositionPages == 2 && pool.Residency().residentNodes == 5,
 					"fill both composition pages before resize");
 				const auto bounds = ComputeRasterCacheBounds(beforePan, width, height);
-				require(bounds && pool.EvictOutsideResidency(identity, rasterKey, *bounds, {}) == 3,
+				require(bounds && pool.EvictOutsideResidency(identity, rasterKey, fixtureHistory, *bounds, {}) == 3,
 					"free all destination slots before checking stale-node compaction");
+				require(pool.CompactOneSlotAtRest(identity, rasterKey, editedHistory) == HistoryCacheCompactionStep::NoMove,
+					"compaction never migrates an in-range node from an old content generation");
+				const std::array protectedMargin{marginTile};
+				require(pool.EvictOutsideResidency(identity, rasterKey, editedHistory, *bounds, protectedMargin) == 1 &&
+					!pool.CompositionPageForTesting(identity, rasterKey, marginTile),
+					"stale content is evicted even inside the protected residency");
+				seedNode(marginTile); // 恢复旧栅格夹具，只比较下方 Resize 造成的失配。
 				require(target->Resize(nullptr, width + 1, height) && target->Resize(nullptr, width, height),
 					"resize review renderer");
 				auto resizedKey = rasterKey;
@@ -16945,7 +17112,7 @@ namespace Inkeys::Drawing::Draw3
 				require(pool.CompositionPageForTesting(identity, rasterKey, marginTile) == 0 &&
 					pool.CompositionPageForTesting(other, rasterKey, outsideTile) == 0,
 					"resize leaves both stale nodes on the same page");
-				require(pool.CompactOneSlotAtRest(resizedKey) == HistoryCacheCompactionStep::NoMove,
+				require(pool.CompactOneSlotAtRest(identity, resizedKey, fixtureHistory) == HistoryCacheCompactionStep::NoMove,
 					"compaction never migrates stale raster nodes into a page with free slots");
 
 				// 同 lane 的另一画布仍受全局预算管理，当前栅格的节点可在驻留区外保留。
@@ -16984,7 +17151,7 @@ namespace Inkeys::Drawing::Draw3
 				PendingResidencyEviction work{identity, resizedKey, *restBounds, {}};
 				auto maintenance = HistoryCacheMaintenanceStep::Continue;
 				for (int step = 0; maintenance == HistoryCacheMaintenanceStep::Continue && step < 8; ++step)
-					maintenance = AdvanceHistoryCacheMaintenance(pool, work, {}, true);
+					maintenance = AdvanceHistoryCacheMaintenance(pool, work, fixtureHistory, {}, true);
 				require(!pool.CompositionPageForTesting(identity, rasterKey, marginTile),
 					"rest evicts the stale raster node inside residency");
 				require(!pool.CompositionPageForTesting(other, rasterKey, outsideTile),
@@ -17119,7 +17286,7 @@ namespace Inkeys::Drawing::Draw3
 				const auto service = [&] {
 					return ServiceResidencyEvictionBatch(pending, [&] { return gate; }, [&](PendingResidencyEviction& work)
 					{
-						const auto step = AdvanceHistoryCacheMaintenance(pool, work, {}, true);
+						const auto step = AdvanceHistoryCacheMaintenance(pool, work, runtime.history, {}, true);
 						deviceLost = step == HistoryCacheMaintenanceStep::DeviceLost;
 						gate = std::exchange(gateAfterStep, ResidencyEvictionGate::Ready);
 						return step;
@@ -17689,9 +17856,33 @@ namespace Inkeys::Drawing::Draw3
 			const InkViewport fadeMoved{13, 0, 1};
 			std::vector<OverviewPlaceholderTile> movedFade;
 			AppendOverviewFades(panDisplay, L2WorldViewport(fadeMoved, width, height),
-				overviewHistory.ContentStamp(), readyAt, movedFade);
+				overviewKey, overviewHistory.ContentStamp(), readyAt, movedFade);
 			require(movedFade.size() == 1 && movedFade.front().rect.left == invalid.left + 7,
 				"fading rect moves with canvas coordinates");
+			// 真实更换 L2，再回到夹具尺寸，保留旧淡入以检验新栅格的第一次合成。
+			require(renderer->Resize(nullptr, width + 1, height) && renderer->Resize(nullptr, width, height),
+				"resize the renderer during an active fade");
+			auto resizedKey = overviewKey;
+			++resizedKey.pipelineGeneration;
+			TileReadiness resizedReadiness;
+			const TileEnsureContext resizedContext{&cache, overviewIdentity, resizedKey, overviewCanvas, &overviewHistory,
+				afterPan, width, height, true};
+			const auto resizedTiles = CollectVisibleCompositionTiles(overviewHistory, afterPan, width, height);
+			require(RefreshViewportL2(*renderer, cache, resizedReadiness, resizedKey, overviewCanvas, &overviewHistory, afterPan,
+				width, height, ViewportRefreshMode::FullClear) == L2ViewportUpdate::Cleared &&
+				EnsureTilesReady(resizedReadiness, resizedContext, resizedTiles, overviewHistory.Items().size(), overviewDirty),
+				"redraw the resized L2 before compositing");
+			const auto resizedL2 = readColor(*renderer);
+			require(midpoint != readyL2 && composeOverview(resizedReadiness, readyAt + kOverviewFadeMilliseconds / 2) == resizedL2,
+				"the first composite after a raster change never applies an old fade weight");
+			panDisplay.RetireFadesForRaster(resizedKey);
+			require(panDisplay.fading.empty(), "Resize retires old fading rectangles");
+			PageOverviewDisplay unsupportedFade;
+			const InkViewport unsupportedView{afterPan.x, afterPan.y, 2.0f};
+			unsupportedFade.NoteReady(stripTile, invalidReadiness.InvalidRects(stripTile, afterPan, width, height),
+				unsupportedView, overviewKey, overviewHistory.ContentStamp(), readyAt);
+			require(!MakeOverviewPlaceholderRequest(view, unsupportedView).overview && unsupportedFade.fading.empty(),
+				"overview UV and fade inverse mapping reject non-unit scale");
 			require(overviewHistory.UndoLastVisible().has_value(), "make the cached overview stale by changing history");
 			const auto stale = composeOverview(invalidReadiness, readyAt);
 			require(drawnArea == 0, "stale overview submits zero placeholder area");
@@ -17699,7 +17890,7 @@ namespace Inkeys::Drawing::Draw3
 				for (int x = 0; x < width; ++x)
 				{
 					const size_t index = static_cast<size_t>(y) * width + x;
-					require(stale[index] == (isInvalid(x, y) ? 0 : readyL2[index]), "stale overview must clear only invalid L2");
+					require(stale[index] == (isInvalid(x, y) ? 0 : resizedL2[index]), "stale overview must clear only invalid L2");
 				}
 			cache.DiscardPageOverviews();
 			require(composeOverview(invalidReadiness, readyAt) == stale && drawnArea == 0,
@@ -23305,7 +23496,8 @@ namespace Inkeys::Drawing::Draw3
 					" firstFrameTiles=" << t.firstFrameTiles << " inputOpenMs=" << t.inputOpenMs <<
 					" lastTileReadyMs=" << t.lastTileReadyMs << " fadeDoneMs=" << t.fadeDoneMs <<
 					" tilesRestored=" << t.tilesRestored << " maxFrameMs=" << t.maxFrameMs <<
-					" ensureReadySyncTiles=" << t.ensureReadySyncTiles;
+					" ensureReadySyncTiles=" << t.ensureReadySyncTiles <<
+					" resident_hits=" << t.residentReplayHits;
 			line << std::endl;
 			pageLoadTrace = {};
 		};
@@ -23716,8 +23908,9 @@ namespace Inkeys::Drawing::Draw3
 		PageOverviewDisplay panOverviewDisplay;
 		bool gesturePanRestore = false;
 		PanCachePhase panCachePhase = PanCachePhase::Idle;
-		std::vector<SignedTileCoordinate> postStopTiles;
+		std::vector<SignedTileCoordinate> postStopTiles, postStopDeferred;
 		size_t postStopNext = 0;
+		bool postStopAfterWriting = false, postStopIsRetry = false;
 		InkHistoryRasterKey postStopRasterKey = currentRasterKey();
 		HistoryCanvasIdentity postStopCanvas;
 		std::optional<PendingResidencyEviction> pendingResidencyEviction;
@@ -23823,6 +24016,7 @@ namespace Inkeys::Drawing::Draw3
 			}
 			panCachePhase = PanCachePhase::Idle;
 			postStopTiles.clear();
+			postStopDeferred.clear();
 		};
 		const auto endPageOverviewDisplay = [&]()
 		{
@@ -23833,6 +24027,8 @@ namespace Inkeys::Drawing::Draw3
 			finishPostStopCache(false);
 			pendingResidencyEviction.reset();
 			panCachePhase = PanCachePhase::Idle;
+			postStopAfterWriting = false;
+			postStopTiles.clear();
 			displayedOverviewStamp = 0;
 			idleOverviewAttempt.reset();
 		};
@@ -25000,6 +25196,8 @@ namespace Inkeys::Drawing::Draw3
 					deviceType == InputDeviceType::MouseLeft ||
 					deviceType == InputDeviceType::MouseRight)
 				{
+					// 落笔截停惯性时停稳维护可能尚未排入，抬笔后须重新进入。
+					if (canvasPan.Active() || canvasPan.DiagnosticMotionActive()) postStopAfterWriting = true;
 					stopCanvasNavigation("drawing-contact");
 					renderer_.NormalizeL2();
 				}
@@ -25228,7 +25426,11 @@ namespace Inkeys::Drawing::Draw3
 				const auto stopDrawingTouch = [&]
 				{
 					if (deviceType != InputDeviceType::Touch) return;
-					if (canvasPan.Active() || canvasPan.DiagnosticMotionActive()) stopCanvasNavigation("drawing-contact");
+					if (canvasPan.Active() || canvasPan.DiagnosticMotionActive())
+					{
+						postStopAfterWriting = true;
+						stopCanvasNavigation("drawing-contact");
+					}
 					renderer_.NormalizeL2();
 				};
 				if (reconnectRuntime)
@@ -27607,7 +27809,8 @@ namespace Inkeys::Drawing::Draw3
 		// 渐进页面恢复（C2a S6）：取代翻页、载入与文档槽切换后的整页同步恢复。L2 已清空；
 		// 构建概览作为缺失块的半透明占位，首帧前限时同步补一部分（这些块直接清晰显示），
 		// 其余由帧初的预算恢复逐块完成并淡入。概览失败或不可用时不显示占位，照常逐块出现。
-		const auto startProgressivePageRestore = [&](int width, int height)
+		const auto startProgressivePageRestore = [&](int width, int height,
+			size_t* residentHits = nullptr, bool testFirstTile = false)
 		{
 			if (panDiagnostics)
 			{
@@ -27648,8 +27851,12 @@ namespace Inkeys::Drawing::Draw3
 				pageLoadTrace.overviewScale = view.available ? view.scale : 0.0f;
 			}
 			// 首帧前限时同步补块（不借用 L0/L1；失败的块留给预算恢复）。
-			const TileEnsureContext context{ &historyGpuCache, identity, currentRasterKey(), canvas, &history,
+			TileEnsureContext context{ &historyGpuCache, identity, currentRasterKey(), canvas, &history,
 				viewport, width, height, true, tracePanRender ? &panFrame.tileStats : nullptr };
+			context.reuseResidentNodes = true;
+			context.residentReplayHits = residentHits;
+			if (!residentHits && pageLoadTrace.active && DiagnosticOutput::Available())
+				context.residentReplayHits = &pageLoadTrace.residentReplayHits;
 			// 首帧前补块预算扣掉概览已用的时间，翻页那一帧尽量不超过一个帧间隔。
 			const double overviewSpent = GetQpcTimeMilliseconds() - overviewStart;
 			const double deadline = GetQpcTimeMilliseconds() +
@@ -27657,11 +27864,12 @@ namespace Inkeys::Drawing::Draw3
 			for (const CanvasPlannedTile& planned : viewportTilePlan.tiles)
 			{
 				if (planned.priority != CanvasTilePriority::Visible) continue;
-				if (GetQpcTimeMilliseconds() >= deadline) break;
+				if (!testFirstTile && GetQpcTimeMilliseconds() >= deadline) break;
 				const std::array<SignedTileCoordinate, 1> one = { SignedTileCoordinate{ planned.tile.x, planned.tile.y } };
 				if (!tileReadiness.Missing(one[0])) continue;
 				RECT dirty = {};
 				if (EnsureTilesReady(tileReadiness, context, one, history.Items().size(), dirty)) ++result.tileCount;
+				if (testFirstTile) break;
 			}
 			viewportVisibleClear = tileReadiness.missing.empty();
 			// 暖页通常在首帧前全部补完：不显示占位，与原先的同步恢复观感一致。
@@ -27692,12 +27900,7 @@ namespace Inkeys::Drawing::Draw3
 					(std::numeric_limits<uint64_t>::max)()) rasterPipelineGeneration = 1;
 				else ++rasterPipelineGeneration;
 			}
-			else
-			{
-				++presentationSameLaneCacheKeeps;
-				DiagnosticOutput::Line() << "[InkHistory] ppt-same-lane-switch keep_composition_cache=true count=" <<
-					presentationSameLaneCacheKeeps << std::endl;
-			}
+			else ++presentationSameLaneCacheKeeps;
 			compositionMaintenance.clear();
 			viewportTilePlan = {};
 			viewportTilePlanIndex = 0;
@@ -27717,7 +27920,16 @@ namespace Inkeys::Drawing::Draw3
 			resetGpuForPageSwitch(frameDirty, particleSnapshot,
 				forceFullPresent, width, height, preserveLaser);
 			// 渐进恢复（C2a S6）：不再在一帧内同步写完整页。
-			const CompositionRestoreResult restored = startProgressivePageRestore(width, height);
+			size_t firstFrameResidentHits = 0;
+			const bool reportPptHits = keepCompositionCache && DiagnosticOutput::Available();
+			const bool probePptFlip = keepCompositionCache && panHistoryCommandTest;
+			const CompositionRestoreResult restored = startProgressivePageRestore(width, height,
+				reportPptHits || probePptFlip ? &firstFrameResidentHits : nullptr, probePptFlip);
+			pageOverviewDisplay.reportPptHits = reportPptHits && pageOverviewDisplay.progressive;
+			if (probePptFlip) panHistoryCommandTest->firstFrameResidentHits = firstFrameResidentHits;
+			if (reportPptHits)
+				DiagnosticOutput::Line() << "[InkHistory] ppt-same-lane-switch keep_composition_cache=true count=" <<
+					presentationSameLaneCacheKeeps << " first_frame_resident_hits=" << firstFrameResidentHits << std::endl;
 			if (restored.path == CompositionRestorePath::Failed)
 			{
 				viewportVisibleClear = false;
@@ -28352,7 +28564,7 @@ namespace Inkeys::Drawing::Draw3
 			{
 				if (display)
 					display->NoteReady(tile, tileReadiness.InvalidRects(tile, canvas->Viewport(), size.width, size.height),
-						canvas->Viewport(), history->ContentStamp(), GetQpcTimeMilliseconds());
+						canvas->Viewport(), tileReadiness.rasterKey, history->ContentStamp(), GetQpcTimeMilliseconds());
 				tileReadiness.MarkReady(tile);
 			}
 			refreshVisibleClearFromReadiness();
@@ -28406,6 +28618,17 @@ namespace Inkeys::Drawing::Draw3
 				(window_.ReadPenCursorSample(pen) && pen.valid && pen.inContact) ||
 				(window_.ReadMouseCursorSample(mouse) && mouse.valid && mouse.inContact);
 		};
+		const auto resumePostStopAfterWriting = [&]
+		{
+			if (!postStopAfterWriting || cacheMotionActive() || cacheWritingActive()) return;
+			postStopAfterWriting = false;
+			if (panCachePhase != PanCachePhase::Idle) return;
+			// 写入可使已扫描的节点换代，停笔后重新检查当前视口与驻留。
+			panCachePhase = PanCachePhase::AtRest;
+			postStopTiles.clear();
+			postStopDeferred.clear();
+			postStopNext = 0;
+		};
 		const auto cacheInputPending = [&](uint64_t wake)
 		{
 			return input_.HasPendingWork() || input_.CaptureWakeGeneration() != wake || window_.HasPendingCanvasCommand();
@@ -28427,6 +28650,39 @@ namespace Inkeys::Drawing::Draw3
 			}), tiles.end());
 			viewportRecoveryPending = !priorityRecoveryTiles.empty() || viewportTilePlanIndex < tiles.size();
 		};
+		const auto scheduleResidencyEviction = [&](HistoryCanvasIdentity identity, InkHistoryRasterKey rasterKey,
+			const RasterCacheBounds& bounds, bool staleRasterOnly = false)
+		{
+			auto& eviction = pendingResidencyEviction.emplace(PendingResidencyEviction{ identity, rasterKey, bounds, {} });
+			eviction.staleRasterOnly = staleRasterOnly;
+			if (panDiagnostics)
+			{
+				const auto residency = historyGpuCache.Residency();
+				eviction.stats.bytesBefore = residency.compositionBytes + residency.undoBytes;
+			}
+		};
+		const auto retireResizeRaster = [&]
+		{
+			historyGpuCache.DiscardHotPreimages();
+			compositionMaintenance.clear();
+			if (rasterPipelineGeneration == (std::numeric_limits<uint64_t>::max)())
+			{
+				rasterPipelineGeneration = 1;
+				historyGpuCache.DiscardCompositionCache();
+			}
+			else ++rasterPipelineGeneration;
+			finishPostStopCache(false);
+			postStopTiles.clear();
+			pendingResidencyEviction.reset();
+			const auto rasterKey = currentRasterKey();
+			pageOverviewDisplay.RetireFadesForRaster(rasterKey);
+			panOverviewDisplay.RetireFadesForRaster(rasterKey);
+			const InkPage* page = document_ ? document_->PageAt(currentPageIndex_) : nullptr;
+			const InkCanvas* canvas = page ? page->FindCanvas(kDefaultDeviceKey) : nullptr;
+			const auto size = window_.Size();
+			const auto bounds = canvas ? ComputeRasterCacheBounds(canvas->Viewport(), size.width, size.height) : std::nullopt;
+			if (bounds) scheduleResidencyEviction({ page->PageGuid(), kDefaultDeviceKey }, rasterKey, *bounds, true);
+		};
 		const auto servicePostStopCache = [&](double budgetMs, bool rasterFailed)
 		{
 			const uint64_t wake = input_.CaptureWakeGeneration();
@@ -28439,7 +28695,11 @@ namespace Inkeys::Drawing::Draw3
 			const auto yieldToInput = [&]
 			{
 				// 新手势结束旧视口任务；普通唤醒只让出本帧，排空输入后从游标继续。
-				if (newInteraction) finishPostStopCache(true);
+				if (newInteraction)
+				{
+					if (!cacheMotionActive()) postStopAfterWriting = true;
+					finishPostStopCache(true);
+				}
 				else if (panDiagnostics && panGesture) ++panGesture->postStopYields;
 			};
 			if (shouldYield()) return yieldToInput();
@@ -28463,30 +28723,28 @@ namespace Inkeys::Drawing::Draw3
 				postStopRasterKey = rasterKey;
 				postStopCanvas = identity;
 				postStopNext = 0;
+				postStopIsRetry = false;
 				postStopTiles = CollectVisibleCompositionTiles(runtime.history, viewport, size.width, size.height);
 			}
 			CompositionRestoreRequest request{ identity, rasterKey,
 				canvas, &runtime.history, {}, settledRangeEnd(runtime), viewport.x, viewport.y, size.width, size.height };
 			request.tileStats = tracePanRender ? &panFrame.tileStats : nullptr;
 			// 以实际耗时限制补建，避免用热命中瓦片的均时高估本帧能建的冷树数量。
-			const auto result = BuildPostStopTiles(postStopTiles, postStopNext,
+			const auto result = BuildPostStopTiles(postStopTiles, postStopNext, postStopDeferred,
 				[&] { return GetQpcTimeMilliseconds() < deadline; }, shouldYield,
 				[&](SignedTileCoordinate tile)
 				{
-					if (postStopCanvas == identity && postStopRasterKey == currentRasterKey())
-						historyGpuCache.PrebuildCompositionTile(request, tile, nullptr, leadingCacheTiles);
+					return historyGpuCache.TryPrebuildCompositionTile(request, tile, nullptr, leadingCacheTiles);
 				});
 			if (result == PostStopBuildResult::Yielded) yieldToInput();
-			else if (result == PostStopBuildResult::Complete)
+			else if (result == PostStopBuildResult::Complete || result == PostStopBuildResult::CapacityBlocked)
 			{
+				auto retry = std::move(postStopDeferred);
 				finishPostStopCache(false);
+				postStopTiles = std::move(retry);
+				postStopNext = 0;
 				cancelOutsidePrebuilds(identity, rasterKey, *bounds);
-				auto& eviction = pendingResidencyEviction.emplace(PendingResidencyEviction{ identity, rasterKey, *bounds, {} });
-				if (panDiagnostics)
-				{
-					const auto residency = historyGpuCache.Residency();
-					eviction.stats.bytesBefore = residency.compositionBytes + residency.undoBytes;
-				}
+				scheduleResidencyEviction(identity, rasterKey, *bounds);
 			}
 		};
 		const auto serviceResidencyEviction = [&](bool rasterFailed)
@@ -28498,7 +28756,8 @@ namespace Inkeys::Drawing::Draw3
 			const auto& work = *pendingResidencyEviction;
 			const auto rasterKey = currentRasterKey();
 			const auto bounds = canvas ? ComputeRasterCacheBounds(canvas->Viewport(), size.width, size.height) : std::nullopt;
-			if (!bounds || work.canvas != HistoryCanvasIdentity{ page->PageGuid(), kDefaultDeviceKey } ||
+			if (!bounds || currentPageIndex_ >= pageRuntimeStates.size() ||
+				work.canvas != HistoryCanvasIdentity{ page->PageGuid(), kDefaultDeviceKey } ||
 				work.rasterKey != rasterKey || !EqualRect(&bounds->viewport, &work.bounds.viewport))
 			{
 				pendingResidencyEviction.reset();
@@ -28515,7 +28774,8 @@ namespace Inkeys::Drawing::Draw3
 				return ResidencyEvictionGate::Ready;
 			}, [&](PendingResidencyEviction& eviction)
 			{
-				const auto result = AdvanceHistoryCacheMaintenance(historyGpuCache, eviction, leadingCacheTiles, panDiagnostics);
+				const auto result = AdvanceHistoryCacheMaintenance(historyGpuCache, eviction,
+					pageRuntimeStates[currentPageIndex_].history, leadingCacheTiles, panDiagnostics);
 				if (result == HistoryCacheMaintenanceStep::DeviceLost)
 				{
 					// 下一轮先整体释放旧池，再沿用 presenter 的设备恢复。
@@ -28525,6 +28785,12 @@ namespace Inkeys::Drawing::Draw3
 				return result;
 			}, [&](PendingResidencyEviction& eviction)
 			{
+				// 淘汰后至少重试一轮；再次受阻且未腾出槽时，等下一次写入或视口变化。
+				if (!postStopTiles.empty() && (eviction.freedSlots || !postStopIsRetry))
+				{
+					postStopIsRetry = true;
+					panCachePhase = PanCachePhase::AtRest;
+				}
 				if (!panDiagnostics) return;
 				const auto residency = historyGpuCache.Residency(eviction.canvas, eviction.rasterKey, eviction.bounds);
 				LogCanvasPan("cache-residency comp-pages=%zu comp-bytes=%llu hot-pages=%zu hot-bytes=%llu "
@@ -28535,6 +28801,20 @@ namespace Inkeys::Drawing::Draw3
 				eviction.stats.bytesAfter = residency.compositionBytes + residency.undoBytes;
 				LogHistoryCacheCompaction(eviction.stats);
 			});
+		};
+		const auto restoreResizedHistory = [&](const WindowSize& size)
+		{
+			renderer_.ClearRTV(renderer_.layerL2RTV.Get(), kTransparentLayerClearColor);
+			if (metricsState_) metricsState_->wholeL2Clear = true;
+			const CompositionRestoreResult resizedPage = restorePageContent(currentPageIndex_, size.width, size.height, false);
+			if (resizedPage.path == CompositionRestorePath::Failed)
+			{
+				viewportVisibleClear = false;
+				viewportRefreshPending = true;
+			}
+			DiagnosticOutput::Line() << "[InkHistory] resize generation=" <<
+				rasterPipelineGeneration << " path=" <<
+				CompositionRestorePathName(resizedPage.path) << std::endl;
 		};
 		PanPresentedFrame scrollAnchor;
 		bool panShiftMayScroll = false;
@@ -28585,7 +28865,14 @@ namespace Inkeys::Drawing::Draw3
 				pageOverviewDisplay.RetainFades(retained);
 				panOverviewDisplay.RetainFades(retained);
 			}
-			else endPageOverviewDisplay();
+			else
+			{
+				// Resize 后若 L2 需要再补齐，旧栅格的回收仍应在补齐后执行。
+				auto resizeWork = pendingResidencyEviction && pendingResidencyEviction->staleRasterOnly
+					? pendingResidencyEviction : std::nullopt;
+				endPageOverviewDisplay();
+				pendingResidencyEviction = std::move(resizeWork);
+			}
 			planVisibleRecovery(size.width, size.height, false);
 			panShiftMayScroll = panViewport && update == L2ViewportUpdate::Shifted && presentation_.CanPresentScroll();
 			if (!panShiftMayScroll) forceFullPresent = true;
@@ -28605,12 +28892,12 @@ namespace Inkeys::Drawing::Draw3
 			const WindowSize& size, const RECT& rasterDirty)
 		{
 			DirtyRegion region;
-			if (IsEmptyRect(rasterDirty)) return region;
+			if (viewport.scale != 1.0f || IsEmptyRect(rasterDirty)) return region;
 			const auto inkType = stroke.Style().inkType;
 			if (!kInterruptedStrokeReconnectManualTestModeEnabled && !undoTiles.empty() &&
 				!stroke.Shape() && inkType != StoredInkType::Shape && !IsStoredShapeType(inkType))
 			{
-				const auto screenRegion = BuildStrokeScreenRegion(undoTiles, viewport.x, viewport.y,
+				const auto screenRegion = BuildStrokeScreenRegion(undoTiles, viewport,
 					size.width, size.height);
 				for (const RECT& rect : screenRegion.Rects())
 				{
@@ -30496,7 +30783,16 @@ namespace Inkeys::Drawing::Draw3
 					return !active.empty() && active.back()->handle.record == record ? active.back() : nullptr;
 				}, [&](RuntimeStroke& stroke) { consumeLatestSnapshot(stroke); }, active, qpcFrequency,
 				[&](int64_t now, const std::function<bool(const InkViewport&)>& apply) { updateCanvasNavigation(now, apply); },
-				rasterPipelineGeneration);
+				rasterPipelineGeneration, [&]
+				{
+					resumePostStopAfterWriting();
+					if (panCachePhase == PanCachePhase::AtRest) { servicePostStopCache(100.0, false); return true; }
+					return serviceResidencyEviction(false);
+				}, [&]
+				{
+					retireResizeRaster();
+					restoreResizedHistory(window_.Size());
+				});
 			return;
 		}
 		// 预热所有激光着色器路径，消除首笔落下时 Qualcomm/Adreno 等 GPU 驱动的 JIT 编译卡顿。
@@ -30963,30 +31259,11 @@ namespace Inkeys::Drawing::Draw3
 				}
 				laserIncrementalEnsureAttempted = false;
 				synchronizeLaserResources();
-				historyGpuCache.DiscardHotPreimages();
-				compositionMaintenance.clear();
-				if (rasterPipelineGeneration == (std::numeric_limits<uint64_t>::max)())
-				{
-					rasterPipelineGeneration = 1;
-					historyGpuCache.DiscardCompositionCache();
-				}
-				else ++rasterPipelineGeneration;
+				retireResizeRaster();
 				// Resize 后 L2 从文档整体重建（已含待落定项），焦点层只丢弃。
 				if (shapeUi.focus.Active()) { RECT focusDirty = {}; endCanvasFocus(CanvasFocusEndReason::Resize,focusDirty); }
 				// Footprint 是 Canvas-local 真值，窗口 Resize 不需要遍历全页重算。
-				renderer_.ClearRTV(
-					renderer_.layerL2RTV.Get(), kTransparentLayerClearColor);
-				if (metricsState_) metricsState_->wholeL2Clear = true;
-				const CompositionRestoreResult resizedPage = restorePageContent(
-					currentPageIndex_, size.width, size.height, false);
-				if (resizedPage.path == CompositionRestorePath::Failed)
-				{
-					viewportVisibleClear = false;
-					viewportRefreshPending = true;
-				}
-				DiagnosticOutput::Line() << "[InkHistory] resize generation=" <<
-					rasterPipelineGeneration << " path=" <<
-					CompositionRestorePathName(resizedPage.path) << std::endl;
+				restoreResizedHistory(size);
 				const LiveRasterSubmission rebuilt = RebuildActiveLayers(active, renderer_,
 					size.width, size.height, shapePrimitiveScratch);
 				rasterSubmissionFailed |= !rebuilt.succeeded;
@@ -31121,6 +31398,7 @@ namespace Inkeys::Drawing::Draw3
 				postStopNext = 0;
 				if (panDiagnostics && panGesture) panGesture->postStopStartMs = GetQpcTimeMilliseconds();
 			}
+			resumePostStopAfterWriting();
 			const auto activeRasterKey = currentRasterKey();
 			if (tileReadiness.rasterKey != activeRasterKey) viewportRefreshPending = true;
 			if (viewportPlanRasterKey != activeRasterKey)
@@ -31171,6 +31449,9 @@ namespace Inkeys::Drawing::Draw3
 				// 渐进翻页（C2a S9）：没有平移与书写时按帧间隔约 60% 计时补块。实测 953 笔页可见区约 100 ms 工作量，
 				// 沿用平移的 4 ms 上限要 70+ 帧，无法在 150 ms 内全部清晰；单块仍不拆分。
 				const bool progressiveFlip = pageOverviewDisplay.progressive && !canvasPan.Active() && active.empty();
+				size_t progressiveResidentHits = 0;
+				const bool traceProgressiveHits = progressiveFlip && (pageOverviewDisplay.reportPptHits ||
+					(pageLoadTrace.active && DiagnosticOutput::Available()));
 				const double progressiveBudgetMs = progressiveFlip
 					? 0.6 * 1000.0 / configuration_.timingProfile.target_fps : 0.0;
 				const size_t effectiveTileLimit = progressiveFlip
@@ -31232,11 +31513,13 @@ namespace Inkeys::Drawing::Draw3
 					bool tileCompleted = true;
 					if (planned.priority == CanvasTilePriority::Visible)
 					{
-						const TileEnsureContext context{ &historyGpuCache, { page->PageGuid(), kDefaultDeviceKey },
+						TileEnsureContext context{ &historyGpuCache, { page->PageGuid(), kDefaultDeviceKey },
 							viewportPlanRasterKey, canvas, &runtime.history, canvas->Viewport(), size.width, size.height,
 							progressiveFlip, tracePanRender ? &panFrame.tileStats : nullptr,
 							overviewForTileFade({ page->PageGuid(), kDefaultDeviceKey }, runtime.history),
 							gesturePanRestore && !progressiveFlip, tileReadiness.generation };
+						context.reuseResidentNodes = progressiveFlip;
+						if (traceProgressiveHits) context.residentReplayHits = &progressiveResidentHits;
 						tileCompleted = RestoreMissingTile(tileReadiness, context, tile, settledRangeEnd(runtime),
 							viewportRecoveryDirty, !liveLayersBusy, panShiftMayScroll ? &recoveredPanRegions : nullptr);
 						if (tileCompleted && pageLoadTrace.progressive) ++pageLoadTrace.tilesRestored;
@@ -31281,6 +31564,13 @@ namespace Inkeys::Drawing::Draw3
 					++recoveredTiles;
 				}
 				// 补建只用实际剩余预算，最后一块超时的部分也要扣除。
+				if (progressiveResidentHits)
+				{
+					if (pageLoadTrace.active) pageLoadTrace.residentReplayHits += progressiveResidentHits;
+					if (pageOverviewDisplay.reportPptHits)
+						DiagnosticOutput::Line() << "[InkHistory] ppt-progressive-restore resident_hits=" <<
+							progressiveResidentHits << std::endl;
+				}
 				if (panCachePhase == PanCachePhase::AtRest)
 					postStopBudgetMs -= GetQpcTimeMilliseconds() - recoveryLoopStart;
 				if (tracePanRender)
@@ -33115,6 +33405,7 @@ namespace Inkeys::Drawing::Draw3
 					});
 			}
 			else if (!active.empty()) refreshSharedLiveLayer();
+			resumePostStopAfterWriting();
 
 			{
 				RECT calleeDirty = {};

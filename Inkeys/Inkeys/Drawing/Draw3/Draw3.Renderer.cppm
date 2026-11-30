@@ -357,7 +357,12 @@ export namespace Inkeys::Drawing::Draw3
 		void ConfigureShapePrimitives(float dpiScale) noexcept;
 		// 低分辨率概览（C2a S9）：临时替换笔画/图元的算子混合状态（如双源“Add + Retain × 目标”直接应用），
 		// 传 nullptr 恢复默认；只影响 DrawStroke、荧光笔图元与形状图元。
-		void SetOperatorBlendOverride(ID3D11BlendState* blendState) noexcept { operatorBlendOverride_ = blendState; }
+		ID3D11BlendState* SetOperatorBlendOverride(ID3D11BlendState* blendState) noexcept
+		{
+			auto* previous = operatorBlendOverride_;
+			operatorBlendOverride_ = blendState;
+			return previous;
+		}
 		// 以零像素视口预热 shape 16..19，避免首次选用时驱动延迟编译。
 		void WarmUpShapeShaders() noexcept;
 		// 在当前 backbuffer 最上层绘制一枚瞬态应用光标，不修改 L0/L1/L2。

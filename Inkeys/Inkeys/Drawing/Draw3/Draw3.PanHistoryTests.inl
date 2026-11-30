@@ -10,6 +10,7 @@ struct PanHistoryCommandTest
 	bool failUndoAfterHot = false;
 	bool lastHistoryRearmed = false;
 	MovingRedoTestFailure redoTestFailure = MovingRedoTestFailure::None;
+	size_t firstFrameResidentHits = 0;
 
 	void Exercise(InkRenderer& renderer, WindowController& window, ContactInputCoordinator& input,
 		CanvasPanInput& pan, std::optional<InkCanvasCollection>& document, size_t& pageIndex, std::vector<CanvasPageRuntimeState>& pages,
@@ -21,7 +22,8 @@ struct PanHistoryCommandTest
 		const std::function<RuntimeStroke*(ContactRecord*)>& drawingDown, const std::function<void(RuntimeStroke&)>& drawingSample,
 		std::vector<RuntimeStroke*>& active, int64_t qpcFrequency,
 		const std::function<void(int64_t, const std::function<bool(const InkViewport&)>&)>& navigate,
-		uint64_t& rasterGeneration)
+		uint64_t& rasterGeneration, const std::function<bool()>& serviceAtRest,
+		const std::function<void()>& resizeRaster)
 	{
 		const auto require = [](bool ok, const char* what) { if (!ok) throw std::runtime_error(what); };
 		const auto size = window.Size();
@@ -461,6 +463,21 @@ struct PanHistoryCommandTest
 		require(pan.Phase() == CanvasPanPhase::Coasting, "switching to Pen without a Down preserves inertia");
 		compare(); // 在独立设备建立正常布局的同一底图，再沿同一抬笔路径叠画。
 		const auto beforePen = pixels(renderer);
+		const auto restView = canvas().Viewport();
+		const auto restBounds = ComputeRasterCacheBounds(restView, size.width, size.height);
+		require(restBounds.has_value(), "compute pen interruption residency");
+		const auto& baseTiles = runtime().history.Items().front().compositionTiles;
+		const auto outside = std::find_if(baseTiles.begin(), baseTiles.end(), [&](SignedTileCoordinate tile)
+		{
+			return !RasterTileIntersects(tile, kCompositionTileSize, restBounds->residency);
+		});
+		require(outside != baseTiles.end(), "pen interruption fixture has an outside tile");
+		const auto outsideTile = *outside;
+		CompositionRestoreRequest outsideRequest{identity(), key(), &canvas(), &runtime().history, {}, 1,
+			static_cast<float>(outsideTile.x) * kCompositionTileSize,
+			static_cast<float>(outsideTile.y) * kCompositionTileSize, size.width, size.height};
+		require(gpu.PrebuildCompositionTile(outsideRequest, outsideTile) &&
+			gpu.CompositionPageForTesting(identity(), key(), outsideTile), "seed an outside node before drawing Down");
 		window.SetActiveTool(DrawingTool::Pen);
 		require(input.PublishDown(Rig::kPenTablet, ++contact, InputDeviceType::Pen,
 			snap(ContactPhase::Down, 75, 235, ++time)), "publish drawing pen during inertia");
@@ -470,6 +487,8 @@ struct PanHistoryCommandTest
 		require(stroke && stroke->tool == DrawingTool::Pen && !pan.Active() &&
 			renderer.L2Origin().x == 0 && renderer.L2Origin().y == 0 && pixels(renderer) == beforePen,
 			"accepted pen stops motion and preserves normal pixels before writing");
+		require(!serviceAtRest() && gpu.CompositionPageForTesting(identity(), key(), outsideTile),
+			"an active pen yields maintenance and keeps the outside node");
 		require(input.PublishMove(Rig::kPenTablet, contact, snap(ContactPhase::Move, 98, 235, time += 8)), "move drawing pen");
 		drawingSample(*stroke);
 		require(input.PublishUp(Rig::kPenTablet, contact, snap(ContactPhase::Up, 129, 235, time += 8)), "lift drawing pen");
@@ -499,6 +518,17 @@ struct PanHistoryCommandTest
 		input.Recycle(stroke->handle);
 		// 离屏探针手动落定，须同步移出活动列表，后续命令才能出队。
 		require(std::erase(active, stroke) == 1 && active.empty(), "retire settled fixture pen before static history");
+		require(serviceAtRest(), "pen Up after stopping inertia re-arms maintenance");
+		for (int step = 0; step < 32; ++step)
+		{
+			// 分页存储的异步完成唤醒没有主循环确认，先排掉，避免回收按待处理输入让出。
+			record = nullptr;
+			while (input.TryDequeue(record) && !record) input.AcknowledgeControlWake();
+			require(!record, "no contact is pending during post-Up maintenance");
+			if (!serviceAtRest()) break;
+		}
+		require(!gpu.CompositionPageForTesting(identity(), key(), outsideTile),
+			"maintenance after the last Up evicts outside residency without another pan");
 		// 下一段通过真实导航帧驱动白板平移，须恢复笔探针关闭的选择模式。
 		window.SetSelectionMode(true);
 
@@ -729,7 +759,7 @@ struct PanHistoryCommandTest
 			require(bounds.has_value(), "compute residency history fixture bounds");
 			const auto before = gpu.Residency(identity(), key(), *bounds);
 			require(before.outsideHotTiles == coldBefore->tiles.size(), "only the left preimage is outside residency");
-			for (int step = 0; step < 64 && gpu.EvictOutsideResidency(identity(), key(), *bounds, {}); ++step) {}
+			for (int step = 0; step < 64 && gpu.EvictOutsideResidency(identity(), key(), runtime().history, *bounds, {}); ++step) {}
 			const auto after = gpu.Residency(identity(), key(), *bounds);
 			const auto coldAfter = gpu.FindHotPreimage(identity(), coldItem, key(), coldToken);
 			const auto hotAfter = gpu.FindHotPreimage(identity(), hotItem, key(), hotToken);
@@ -1091,7 +1121,7 @@ struct PanHistoryCommandTest
 				"rollback rebuilds the interrupted node and restores original pixels");
 
 			const auto outside = ComputeRasterCacheBounds({1200, 0, 1}, size.width, size.height);
-			require(outside && gpu.EvictOutsideResidency(identity(), key(), *outside, {}) == builtNodes &&
+			require(outside && gpu.EvictOutsideResidency(identity(), key(), runtime().history, *outside, {}) == builtNodes &&
 				!gpu.Residency().residentNodes, "exception releases the earlier child's pin");
 			require(gpu.ReleaseEmptyPageAtRest() && !gpu.Residency().compositionPages,
 				"interrupted build leaves no physical slot behind");
@@ -1221,14 +1251,101 @@ struct PanHistoryCommandTest
 		std::optional<PresentationPagedCompletion> receipt{PresentationPagedCompletion{slides.key, std::move(*laneLoad)}};
 		require(window.TryEnqueuePresentationCompletion(receipt), "enqueue the probe PPT lane receipt");
 		run({});
+		append(InkStroke({StoredInkType::Pen, 0x32639a, 0.7f, 0}, {{12, 100, 6}, {38, 100, 6}}));
 		targetItem = seed(StoredInkType::Pen, 20, 44);
 		const auto pptKey = key();
+		const auto pptView = canvas().Viewport();
+		const auto pptTiles = CollectVisibleCompositionTiles(runtime().history, pptView, size.width, size.height);
+		require(pptTiles.size() == 1, "PPT first-frame probe fits one visible tile");
+		CompositionRestoreRequest pptWarm{identity(), pptKey, &canvas(), &runtime().history, pptTiles,
+			runtime().history.Items().size(), pptView.x, pptView.y, size.width, size.height};
+		require(gpu.PrebuildCompositionTile(pptWarm, pptTiles.front()), "seed a resident node for slide A");
+		const auto orderedPptReference = [&]
+		{
+			const auto view = canvas().Viewport();
+			const auto tiles = CollectVisibleCompositionTiles(runtime().history, view, size.width, size.height);
+			reference.ClearRTV(reference.layerL2RTV.Get(), kTransparentLayerClearColor);
+			CompositionRestoreRequest request{identity(), pptKey, &canvas(), &runtime().history, tiles,
+				runtime().history.Items().size(), view.x, view.y, size.width, size.height};
+			request.preferOrderedReplay = true;
+			require(referenceCache.RestoreComposition(request).path == CompositionRestorePath::OrderedTileReplay,
+				"prepare ordered slide reference");
+			return pixels(reference);
+		};
 		goToSlide(1);
 		require(key() == pptKey && gpu.Residency().hotEntries == 0, "PPT same-lane flip discards only hot tickets");
+		append(InkStroke({StoredInkType::Pen, 0xab4422, 0.6f, 0}, {{50, 100, 6}, {120, 100, 6}}));
+		const auto beforeWarmFlip = gpu.NextCompositionBuildKey();
 		goToSlide(0);
-		require(key() == pptKey, "PPT return keeps raster identity");
-		fill(gpu, readiness);
-		expectUndo(targetItem, HistoryOperationClass::Cold);
+		require(key() == pptKey && firstFrameResidentHits > 0 &&
+			gpu.NextCompositionBuildKey() == beforeWarmFlip && readiness.AllReadyFor(pptKey),
+			"PPT A to B to A consumes a resident node without a first-frame build");
+		const auto withinReadinessTolerance = [](uint32_t actual, uint32_t expected)
+		{
+			for (int channel = 0; channel < 32; channel += 8)
+				if (std::abs(static_cast<int>((actual >> channel) & 0xffu) -
+					static_cast<int>((expected >> channel) & 0xffu)) > kCompositionReplayChannelTolerance) return false;
+			return true;
+		};
+		const auto warmed = pixels(renderer);
+		const auto ordered = orderedPptReference();
+		require(std::equal(warmed.begin(), warmed.end(), ordered.begin(), ordered.end(), withinReadinessTolerance),
+			"PPT warm first-frame pixels match ordered replay within readiness tolerance");
+		{
+			// 视口原点为奇数时，瓦片光栅与整屏逐笔落定的 fwidth 四像素块奇偶不同，笔帽可差到 20 级以上。
+			// 回翻后的 L2 已来自瓦片恢复，冷撤回因此与同奇偶的瓦片有序参照比较，不用 expectUndo 的整屏参照。
+			const auto state = runtime().rasterState;
+			const auto origin = renderer.L2Origin();
+			const auto before = pixels(renderer);
+			run({Command::Undo});
+			require(lastHistoryClass == HistoryOperationClass::Cold && !runtime().history.Find(targetItem)->visible &&
+				!gpu.FindHotPreimage(identity(), targetItem, key(), state) &&
+				renderer.L2Origin().x == origin.x && renderer.L2Origin().y == origin.y,
+				"PPT cold undo after the warm flip commits history and preserves the origin");
+			const auto after = pixels(renderer);
+			const auto written = dirty.Rects();
+			for (size_t i = 0; i < after.size(); ++i)
+			{
+				if (after[i] == before[i]) continue;
+				const POINT point{ static_cast<LONG>(i % size.width), static_cast<LONG>(i / size.width) };
+				require(std::any_of(written.begin(), written.end(), [&](const RECT& rect) { return PtInRect(&rect, point); }),
+					"PPT cold undo dirty covers every changed pixel");
+			}
+			fill(gpu, readiness);
+			const auto undone = pixels(renderer);
+			const auto orderedUndone = orderedPptReference();
+			require(std::equal(undone.begin(), undone.end(), orderedUndone.begin(), orderedUndone.end(), withinReadinessTolerance),
+				"PPT cold undo after the warm flip matches ordered tile replay within readiness tolerance");
+		}
+
+		const auto beforeColdFlip = gpu.NextCompositionBuildKey();
+		goToSlide(1);
+		require(firstFrameResidentHits == 0 && gpu.NextCompositionBuildKey() == beforeColdFlip &&
+			readiness.AllReadyFor(pptKey) && pixels(renderer) == orderedPptReference(),
+			"nonempty cold slide keeps ordered pixels and does not build nodes in the first frame");
+		run({Command::Undo}); // B 已空，A 的旧节点仍驻留，Resize 后可直接检查空页释放。
+		require(!pan.Active() && gpu.Residency().compositionPages > 0, "seed stale pages for a static Resize");
+		require(renderer.Resize(nullptr, size.width + 1, size.height), "resize the offscreen renderer without pan");
+		window.CommitSize(size.width + 1, size.height);
+		resizeRaster();
+		require(key() != pptKey && readiness.AllReadyFor(key()), "static Resize redraws the visible L2 first");
+		// 分页存储异步完成时会向输入队列投递控制唤醒，离屏探针没有主循环替它确认，回收会一直按待处理输入让出。
+		// 每次服务前先确认这些唤醒，不出队任何触点。
+		const auto acknowledgeStorageWakes = [&]
+		{
+			ContactRecord* record = nullptr;
+			while (input.TryDequeue(record) && !record) input.AcknowledgeControlWake();
+			require(!record, "no contact is pending during static Resize maintenance");
+		};
+		acknowledgeStorageWakes();
+		require(serviceAtRest(), "static Resize schedules stale-raster eviction without a pan");
+		for (int step = 0; step < 32; ++step)
+		{
+			acknowledgeStorageWakes();
+			if (!serviceAtRest()) break;
+		}
+		require(gpu.Residency().residentNodes == 0 && gpu.Residency().compositionPages == 0,
+			"static Resize evicts stale nodes and releases their empty pages");
 		finished = true;
 	}
 };

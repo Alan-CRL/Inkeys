@@ -289,6 +289,7 @@ namespace Inkeys::Drawing::Draw3
 			CompositionRestoreTileStats* stats = nullptr;
 			bool background = false;
 			std::span<const SignedTileCoordinate> protectedTiles = {};
+			bool* capacityBlocked = nullptr;
 		};
 
 		struct NodeBuildResult
@@ -339,6 +340,7 @@ namespace Inkeys::Drawing::Draw3
 		bool failUndoPageAllocation = false;
 		size_t nodeRegistrationsUntilThrow = 0;
 		bool throwBeforeUndoCapturePublish = false;
+		bool throwOnOverviewDraw = false;
 		uint64_t restoreCalls = 0;
 		uint64_t pageTextureAllocations = 0;
 		bool failCompactionCopy = false;
@@ -399,6 +401,7 @@ namespace Inkeys::Drawing::Draw3
 			failCompactionCopy = false;
 			nodeRegistrationsUntilThrow = 0;
 			throwBeforeUndoCapturePublish = false;
+			throwOnOverviewDraw = false;
 			nextHotEntryId = 1;
 			nextCompositionKeyId = 1;
 			scratchReady = false;
@@ -1393,8 +1396,15 @@ namespace Inkeys::Drawing::Draw3
 			return key.canvas == canvas && key.rasterKey == rasterKey;
 		}
 
+		static bool StaleContent(const FullCompositionKey& key, HistoryCanvasIdentity canvas,
+			const CanvasRuntimeHistory& history) noexcept
+		{
+			return key.canvas == canvas &&
+				key.tileGeneration != history.CompositionTree().TileGeneration(key.node, key.tile);
+		}
+
 		bool ChooseRankedSlot(const NodeBuildContext& work, const FullCompositionKey& target,
-			std::optional<CompositionCacheKeyId>& replaceKey)
+			const CanvasRuntimeHistory& history, std::optional<CompositionCacheKeyId>& replaceKey)
 		{
 			const size_t capacity = compositionPlanner.SlotCapacity();
 			const size_t quota = capacity / kCompositionPrebuildSlotDivisor;
@@ -1412,14 +1422,16 @@ namespace Inkeys::Drawing::Draw3
 			for (const ResidentNode& entry : residentNodes)
 			{
 				if (atQuota && !entry.predicted) continue;
-				const bool sameRaster = SameRaster(entry.key, target.canvas, target.rasterKey);
+				// 旧内容即使仍在可见区或前缘，也不能保护一个已无法命中的槽。
+				const bool stale = StaleContent(entry.key, target.canvas, history);
+				const bool sameRaster = !stale && SameRaster(entry.key, target.canvas, target.rasterKey);
 				const bool visible = sameRaster && RasterTileIntersects(entry.key.tile, kCompositionTileSize, bounds.viewport);
 				const bool resident = sameRaster && RasterTileIntersects(entry.key.tile, kCompositionTileSize, bounds.residency);
 				if (sameRaster && work.background && (entry.key.tile == target.tile || visible ||
 					std::find(work.protectedTiles.begin(), work.protectedTiles.end(), entry.key.tile) != work.protectedTiles.end()))
 					continue;
 
-				const int priority = visible ? 3 : resident ? (entry.predicted ? 1 : 2) : 0;
+				const int priority = stale ? -1 : visible ? 3 : resident ? (entry.predicted ? 1 : 2) : 0;
 				// 其他画布或栅格的坐标不可比较，同级候选只按最近使用顺序选择。
 				const double distance = sameRaster
 					? RasterTileDistanceSquared(entry.key.tile, kCompositionTileSize, bounds.viewport) : 0.0;
@@ -1502,12 +1514,20 @@ namespace Inkeys::Drawing::Draw3
 
 			// 叶与父节点都在实际申请槽前检查，跨帧重试可复用已完成的子树。
 			std::optional<CompositionCacheKeyId> replaceKey;
-			if (work && work->bounds && !ChooseRankedSlot(*work, fullKey, replaceKey)) return {};
+			if (work && work->bounds && !ChooseRankedSlot(*work, fullKey, history, replaceKey))
+			{
+				if (work->capacityBlocked) *work->capacityBlocked = true;
+				return {};
+			}
 			if (work && work->prediction) ++work->prediction->attempts;
 			const CompositionCacheKeyId plannerKey = { nextCompositionKeyId++ };
 			const CompositionCacheAcquireResult acquire = replaceKey
 				? compositionPlanner.AcquireReplacing(plannerKey, *replaceKey) : compositionPlanner.Acquire(plannerKey);
-			if (acquire.status != CompositionCacheAcquireStatus::Allocated) return {};
+			if (acquire.status != CompositionCacheAcquireStatus::Allocated)
+			{
+				if (work && work->capacityBlocked) *work->capacityBlocked = true;
+				return {};
+			}
 
 			// planner 先保留逻辑槽。光栅化完成后才登记可命中的节点，异常时归还两个槽。
 			bool published = false;
@@ -1577,6 +1597,33 @@ namespace Inkeys::Drawing::Draw3
 				});
 			}
 			return { true, true, plannerKey, slot };
+		}
+
+		// 区间按历史顺序消费，父区间命中时跳过其子区间，留下的连续空档合并回放。
+		std::vector<ResidentNode*> FindReplayNodes(const CompositionRestoreRequest& request,
+			SignedTileCoordinate tile, size_t rangeEnd, std::optional<size_t> excludedIndex)
+		{
+			const auto& tree = request.history->CompositionTree();
+			std::vector<ResidentNode*> hits;
+			for (auto& entry : residentNodes)
+			{
+				const auto& key = entry.key;
+				if (key.tile != tile || !SameRaster(key, request.canvas, request.rasterKey)) continue;
+				const auto range = tree.NodeItemRange(key.node);
+				const auto end = (std::min)(range.end, request.history->Items().size());
+				// 只有完整区间可复用。屏障改变时，受影响瓦片的节点代次也会更新。
+				if (range.begin >= end || end > rangeEnd ||
+					(excludedIndex && range.begin <= *excludedIndex && *excludedIndex < end) ||
+					key.tileGeneration != tree.TileGeneration(key.node, tile)) continue;
+				hits.push_back(&entry);
+			}
+			std::sort(hits.begin(), hits.end(), [](const ResidentNode* lhs, const ResidentNode* rhs)
+			{
+				if (lhs->key.node.firstBlock != rhs->key.node.firstBlock)
+					return lhs->key.node.firstBlock < rhs->key.node.firstBlock;
+				return lhs->key.node.blockCount > rhs->key.node.blockCount;
+			});
+			return hits;
 		}
 
 		bool IsNodeResident(const CanvasRuntimeHistory& history,
@@ -1805,10 +1852,12 @@ namespace Inkeys::Drawing::Draw3
 					static_cast<float>(static_cast<double>(entry.pixelTop) / entry.scale),
 					entry.width, entry.height, entry.scale, true };
 				UnbindAllShaderResources();
-				renderer->SetOperatorBlendOverride(overviewDirectBlend.Get());
+				auto* previousBlend = renderer->SetOperatorBlendOverride(overviewDirectBlend.Get());
+				// 概览光栅抛异常后，精绘仍须使用原来的混合状态。
+				const ScopeExit restoreBlend{ [&] { renderer->SetOperatorBlendOverride(previousBlend); } };
+				if (std::exchange(throwOnOverviewDraw, false)) throw std::bad_alloc{};
 				const StoredStrokeRasterResult drawn = DrawStoredStroke(
 					stroke, *renderer, directTarget, pointScratch, highlighterScratch);
-				renderer->SetOperatorBlendOverride(nullptr);
 				if (!drawn.succeeded) return false;
 				++entry.drawnItems;
 				return true;
@@ -2356,24 +2405,52 @@ namespace Inkeys::Drawing::Draw3
 			};
 			bool appliedNode = false, rebuiltNode = false, replayWroteL2 = false;
 			bool appliedPrediction = false;
+			size_t residentReplayHits = 0;
 			const Impl::NodeBuildContext buildContext{ bounds ? &*bounds : nullptr, nullptr, request.tileStats };
 			bool* const wroteL2 = request.tileStats ? &replayWroteL2 : nullptr;
 			bool tileSucceeded = !request.clearTargetTiles || clearDomain();
 			if (tileSucceeded && !usedReplay && request.preferOrderedReplay)
 			{
-				// 渐进冷恢复：按层序（跳过排除项）池化重放，不建缓存节点。
-				const auto replay = [&](size_t begin, size_t end)
+				const auto replaySpan = [&](size_t begin, size_t end)
 				{
-					return impl_->ReplayRangePooled(*request.documentCanvas, *request.history, tile, begin, end,
+					if (begin == end) return true;
+					usedOrderedReplay = true;
+					const auto replay = impl_->ReplayRangePooled(*request.documentCanvas, *request.history, tile, begin, end,
 						viewport, request.canvasWidth, request.canvasHeight,
 						request.allowDirectReplay && !request.readinessRestore, wroteL2, request.writeRects);
+					usedReplay = usedReplay || replay.usedDirect;
+					return replay.succeeded;
 				};
-				const Impl::ReplayRangeResult first = excludedIndex ? replay(0, *excludedIndex) : replay(0, rangeEnd);
-				Impl::ReplayRangeResult second{ true, false };
-				if (first.succeeded && excludedIndex) second = replay(*excludedIndex + 1, rangeEnd);
-				tileSucceeded = first.succeeded && second.succeeded;
-				usedReplay = usedReplay || first.usedDirect || second.usedDirect;
-				usedOrderedReplay = true;
+				const auto replayGap = [&](size_t begin, size_t end)
+				{
+					if (excludedIndex && begin <= *excludedIndex && *excludedIndex < end)
+						return replaySpan(begin, *excludedIndex) && replaySpan(*excludedIndex + 1, end);
+					return replaySpan(begin, end);
+				};
+				size_t next = 0;
+				if (request.reuseResidentNodes)
+				{
+					const auto hits = impl_->FindReplayNodes(request, tile, rangeEnd, excludedIndex);
+					for (const Impl::ResidentNode* hit : hits)
+					{
+						const auto range = request.history->CompositionTree().NodeItemRange(hit->key.node);
+						if (range.begin < next || !impl_->compositionPlanner.Contains(hit->plannerKey)) continue;
+						if (!replayGap(next, range.begin) || usedReplay)
+						{
+							tileSucceeded = false;
+							break;
+						}
+						(void)impl_->compositionPlanner.Acquire(hit->plannerKey);
+						tileSucceeded = impl_->ApplyOperator(impl_->PageFor(hit->slot), hit->slot.slice,
+							tile, viewport, request.canvasWidth, request.canvasHeight, request.writeRects);
+						if (!tileSucceeded) break;
+						if (request.residentReplayHits) ++residentReplayHits;
+						appliedNode = request.tileStats != nullptr;
+						next = (std::min)(range.end, rangeEnd);
+					}
+				}
+				if (tileSucceeded) tileSucceeded = replayGap(next, rangeEnd);
+				if (next == 0) usedOrderedReplay = true;
 			}
 			else if (tileSucceeded && !usedReplay)
 			{
@@ -2464,6 +2541,7 @@ namespace Inkeys::Drawing::Draw3
 				// 回退先清掉前一次尝试，只统计最后实际留在 L2 的写入路径。
 				replayWroteL2 = false;
 				appliedPrediction = false;
+				residentReplayHits = 0;
 				if (!clearDomain() || !(request.readinessRestore ?
 					impl_->ReplayReadinessTile(request, tile, mapping, rangeEnd, excludedIndex, domain, wroteL2) :
 					replayRequestedRangeDirect(tile, wroteL2)))
@@ -2472,6 +2550,7 @@ namespace Inkeys::Drawing::Draw3
 					return result;
 				}
 			}
+			if (request.residentReplayHits) *request.residentReplayHits += residentReplayHits;
 			if (CompositionRestoreTileStats* stats = request.tileStats)
 			{
 				if (request.panStripRestore && appliedPrediction) ++stats->prebuildHits;
@@ -2523,20 +2602,28 @@ namespace Inkeys::Drawing::Draw3
 	bool InkHistoryGpuCache::PrebuildCompositionTile(const CompositionRestoreRequest& request,
 		SignedTileCoordinate tile, CompositionPrebuildFrame* prediction, std::span<const SignedTileCoordinate> postStopLeading)
 	{
+		const auto result = TryPrebuildCompositionTile(request, tile, prediction, postStopLeading);
+		return result == CompositionPrebuildResult::Hit || result == CompositionPrebuildResult::Built;
+	}
+
+	CompositionPrebuildResult InkHistoryGpuCache::TryPrebuildCompositionTile(const CompositionRestoreRequest& request,
+		SignedTileCoordinate tile, CompositionPrebuildFrame* prediction, std::span<const SignedTileCoordinate> postStopLeading)
+	{
 		if (!impl_ || !impl_->renderer || !impl_->compositionPassAvailable ||
 			!request.documentCanvas || !request.history || request.canvas.pageGuid.IsZero() ||
 			request.canvas.device != request.rasterKey.device || request.canvasWidth <= 0 || request.canvasHeight <= 0 ||
 			!IsValidViewport(request.RasterViewport()) || request.excludedItem)
-			return false;
+			return CompositionPrebuildResult::Unavailable;
 		const auto bounds = ComputeRasterCacheBounds(request.RasterViewport(), request.canvasWidth, request.canvasHeight);
-		if (!bounds || !RasterTileIntersects(tile, kCompositionTileSize, bounds->residency)) return false;
+		if (!bounds || !RasterTileIntersects(tile, kCompositionTileSize, bounds->residency))
+			return CompositionPrebuildResult::Unavailable;
 		const auto plan = request.history->CompositionTree().DecomposeRange(0,
 			(std::min)(request.rangeEnd, request.history->Items().size()), tile);
-		if (!plan) return false;
+		if (!plan) return CompositionPrebuildResult::Unavailable;
 		const auto firstBuild = impl_->nextCompositionKeyId;
+		bool capacityBlocked = false, ready = true;
 		const Impl::NodeBuildContext work{ &*bounds, prediction, request.tileStats, true,
-			prediction ? prediction->protectedTiles : postStopLeading };
-		bool ready = true;
+			prediction ? prediction->protectedTiles : postStopLeading, &capacityBlocked };
 		for (const CompositionRangePiece& piece : *plan)
 		{
 			// 历史屏障仍按序回放，只预建下次写回真正可以复用的区间。
@@ -2551,8 +2638,10 @@ namespace Inkeys::Drawing::Draw3
 			if (!node.identity) impl_->UnpinNode(node.plannerKey);
 		}
 		// 已驻留的区间仅做 CPU 查询，无须重绑渲染目标。
-		if (impl_->nextCompositionKeyId != firstBuild) impl_->FinishHistoryOperation(request.canvasWidth, request.canvasHeight);
-		return ready;
+		const bool built = impl_->nextCompositionKeyId != firstBuild;
+		if (built) impl_->FinishHistoryOperation(request.canvasWidth, request.canvasHeight);
+		if (!ready) return capacityBlocked ? CompositionPrebuildResult::CapacityBlocked : CompositionPrebuildResult::Unavailable;
+		return built ? CompositionPrebuildResult::Built : CompositionPrebuildResult::Hit;
 	}
 
 	void InkHistoryGpuCache::SetPrebuildDiagnosticStats(CompositionRestoreTileStats* stats) noexcept
@@ -2604,31 +2693,42 @@ namespace Inkeys::Drawing::Draw3
 	}
 
 	size_t InkHistoryGpuCache::EvictOutsideResidency(HistoryCanvasIdentity canvas,
-		InkHistoryRasterKey rasterKey, const RasterCacheBounds& bounds,
-		std::span<const SignedTileCoordinate> protectedTiles, size_t* evictedEntries)
+		InkHistoryRasterKey rasterKey, const CanvasRuntimeHistory& history, const RasterCacheBounds& bounds,
+		std::span<const SignedTileCoordinate> protectedTiles, size_t* evictedEntries, bool staleRasterOnly)
 	{
 		if (!impl_) return 0;
 		size_t evictedSlots = 0;
 		constexpr size_t kNodesPerBatch = 16, kHotTilesPerBatch = 32;
 		auto& cache = *impl_;
 		cache.freeCompositionSlots.reserve(cache.freeCompositionSlots.size() + kNodesPerBatch);
-		std::erase_if(cache.residentNodes, [&](const Impl::ResidentNode& entry)
+		const auto evict = [&](const Impl::ResidentNode& entry)
 		{
-			if (evictedSlots == kNodesPerBatch) return false;
-			// Resize 使所有画布的旧栅格失效；同栅格的其他画布仍按全局预算保留。
-			if (entry.key.rasterKey == rasterKey &&
-				(entry.key.canvas != canvas ||
-					RasterTileIntersects(entry.key.tile, kCompositionTileSize, bounds.residency) ||
-					std::find(protectedTiles.begin(), protectedTiles.end(), entry.key.tile) != protectedTiles.end()))
-				return false;
-			if (!cache.compositionPlanner.Release(entry.plannerKey)) return false;
+			if (evictedSlots == kNodesPerBatch || !cache.compositionPlanner.Release(entry.plannerKey)) return false;
 			// 父节点持有独立算子，释放子节点不影响已建成的父节点。
 			cache.freeCompositionSlots.push_back(entry.slot);
 			++evictedSlots;
 			return true;
-		});
+		};
+		if (!staleRasterOnly)
+		{
+			std::erase_if(cache.residentNodes, [&](const Impl::ResidentNode& entry)
+			{
+				return evictedSlots < kNodesPerBatch && Impl::StaleContent(entry.key, canvas, history) && evict(entry);
+			});
+		}
+		if (evictedSlots < kNodesPerBatch)
+		{
+			std::erase_if(cache.residentNodes, [&](const Impl::ResidentNode& entry)
+			{
+				// Resize 使所有画布的旧栅格失效；同栅格的其他画布仍按全局预算保留。
+				return (entry.key.rasterKey != rasterKey || (!staleRasterOnly && entry.key.canvas == canvas &&
+					!RasterTileIntersects(entry.key.tile, kCompositionTileSize, bounds.residency) &&
+					std::find(protectedTiles.begin(), protectedTiles.end(), entry.key.tile) == protectedTiles.end())) && evict(entry);
+			});
+		}
 
 		if (evictedEntries) *evictedEntries += evictedSlots;
+		if (staleRasterOnly) return evictedSlots;
 
 		size_t remaining = kHotTilesPerBatch;
 		const auto outside = [&](const Impl::HotTile& tile)
@@ -2665,7 +2765,8 @@ namespace Inkeys::Drawing::Draw3
 			impl_->ReleaseEmptyPage(impl_->compositionPages, impl_->freeCompositionSlots, true);
 	}
 
-	HistoryCacheCompactionStep InkHistoryGpuCache::CompactOneSlotAtRest(InkHistoryRasterKey rasterKey) noexcept
+	HistoryCacheCompactionStep InkHistoryGpuCache::CompactOneSlotAtRest(HistoryCanvasIdentity canvas,
+		InkHistoryRasterKey rasterKey, const CanvasRuntimeHistory& history) noexcept
 	{
 		if (!impl_ || !impl_->renderer || !impl_->renderer->context || !impl_->renderer->device)
 			return HistoryCacheCompactionStep::NoMove;
@@ -2680,8 +2781,8 @@ namespace Inkeys::Drawing::Draw3
 				for (auto& entry : cache.residentNodes)
 				{
 					if (entry.slot.page != page) continue;
-					// 旧栅格只能淘汰；无法腾空的页无需搬动其中的存活槽。
-					if (entry.key.rasterKey != rasterKey ||
+					// 旧栅格与旧内容只能淘汰。无法腾空的页无需搬动其中的存活槽。
+					if (entry.key.rasterKey != rasterKey || Impl::StaleContent(entry.key, canvas, history) ||
 						!cache.compositionPlanner.UnpinnedLastUse(entry.plannerKey)) return nullptr;
 					if (!first) first = &entry.slot;
 				}
@@ -2810,6 +2911,11 @@ namespace Inkeys::Drawing::Draw3
 	void InkHistoryGpuCache::ThrowOnCompositionRegistrationForTesting(size_t registration) noexcept
 	{
 		if (impl_) impl_->nodeRegistrationsUntilThrow = registration;
+	}
+
+	void InkHistoryGpuCache::ThrowOnOverviewDrawForTesting() noexcept
+	{
+		if (impl_) impl_->throwOnOverviewDraw = true;
 	}
 
 	void InkHistoryGpuCache::ThrowBeforeUndoCapturePublishForTesting() noexcept

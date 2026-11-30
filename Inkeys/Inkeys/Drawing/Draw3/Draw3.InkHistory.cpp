@@ -723,11 +723,11 @@ namespace Inkeys::Drawing::Draw3
 	}
 
 	DirtyRegion BuildStrokeScreenRegion(std::span<const SignedTileCoordinate> undoTiles,
-		float viewportX, float viewportY, int canvasWidth, int canvasHeight)
+		const InkViewport& viewport, int canvasWidth, int canvasHeight)
 	{
 		DirtyRegion region;
-		if (undoTiles.empty() || canvasWidth <= 0 || canvasHeight <= 0 ||
-			!std::isfinite(viewportX) || !std::isfinite(viewportY)) return region;
+		if (undoTiles.empty() || canvasWidth <= 0 || canvasHeight <= 0 || viewport.scale != 1.0f ||
+			!std::isfinite(viewport.x) || !std::isfinite(viewport.y)) return region;
 
 		std::vector<SignedTileCoordinate> tiles(undoTiles.begin(), undoTiles.end());
 		std::sort(tiles.begin(), tiles.end(), [](SignedTileCoordinate a, SignedTileCoordinate b)
@@ -756,10 +756,10 @@ namespace Inkeys::Drawing::Draw3
 		std::sort(runs.begin(), runs.end());
 
 		// 瓦片边界是整数。先取整原点等价于平移后向外取整，且不会在相减时丢失极小的小数偏移。
-		const double leftOrigin = std::ceil(static_cast<double>(viewportX));
-		const double topOrigin = std::ceil(static_cast<double>(viewportY));
-		const double rightOrigin = std::floor(static_cast<double>(viewportX));
-		const double bottomOrigin = std::floor(static_cast<double>(viewportY));
+		const double leftOrigin = std::ceil(static_cast<double>(viewport.x));
+		const double topOrigin = std::ceil(static_cast<double>(viewport.y));
+		const double rightOrigin = std::floor(static_cast<double>(viewport.x));
+		const double bottomOrigin = std::floor(static_cast<double>(viewport.y));
 		const auto screenEdge = [](int64_t edge, double origin, int limit)
 		{
 			const double mapped = static_cast<double>(edge * kUndoTileSize) - origin;

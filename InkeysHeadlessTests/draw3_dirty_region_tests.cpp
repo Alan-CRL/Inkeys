@@ -364,17 +364,18 @@ namespace
 
 	void CheckStrokeScreenRegion(Checks& check)
 	{
-		check(BuildStrokeScreenRegion({}, 0.f, 0.f, 256, 256).Empty(), "empty tiles produce empty screen region");
+		check(BuildStrokeScreenRegion({}, {0.f, 0.f, 1.0f}, 256, 256).Empty(), "empty tiles produce empty screen region");
 		const std::array<SignedTileCoordinate, 1> single{ { { 1, 1 } } };
-		check(IsSingleRect(BuildStrokeScreenRegion(single, 0.f, 0.f, 256, 256),
+		check(IsSingleRect(BuildStrokeScreenRegion(single, {0.f, 0.f, 1.0f}, 256, 256),
 			{ 128, 128, 256, 256 }), "single tile maps to a 128 pixel square");
-		check(BuildStrokeScreenRegion(single, 0.f, 0.f, 128, 128).Empty(), "tile at canvas edge is invisible");
-		check(BuildStrokeScreenRegion(single, 0.f, 0.f, 0, 256).Empty(), "zero width canvas has no screen region");
-		check(BuildStrokeScreenRegion(single, (std::numeric_limits<float>::infinity)(), 0.f, 256, 256).Empty(),
+		check(BuildStrokeScreenRegion(single, {0.f, 0.f, 1.0f}, 128, 128).Empty(), "tile at canvas edge is invisible");
+		check(BuildStrokeScreenRegion(single, {0.f, 0.f, 2.0f}, 256, 256).Empty(), "stroke write domains reject non-unit scale");
+		check(BuildStrokeScreenRegion(single, {0.f, 0.f, 1.0f}, 0, 256).Empty(), "zero width canvas has no screen region");
+		check(BuildStrokeScreenRegion(single, {(std::numeric_limits<float>::infinity)(), 0.f, 1.0f}, 256, 256).Empty(),
 			"non-finite viewport has no screen region");
 
 		const std::array<SignedTileCoordinate, 5> lShape{ { { 0, 1 }, { 0, 2 }, { 1, 0 }, { 0, 0 }, { 0, 2 } } };
-		const DirtyRegion lRegion = BuildStrokeScreenRegion(lShape, 0.f, 0.f, 384, 384);
+		const DirtyRegion lRegion = BuildStrokeScreenRegion(lShape, {0.f, 0.f, 1.0f}, 384, 384);
 		check(lRegion.Rects().size() == 2 && lRegion.Area() == 4LL * 128 * 128,
 			"unsorted L-shape coalesces matching rows and columns without filling the corner");
 		CheckScreenRegionContainsTiles(check, lRegion, lShape, 0.f, 0.f, 384, 384);
@@ -382,18 +383,18 @@ namespace
 		std::array<SignedTileCoordinate, 40> staircase{};
 		for (int i = 0; i < static_cast<int>(staircase.size()); ++i)
 			staircase[i] = { (i + 1) / 2, i / 2 };
-		const DirtyRegion stairRegion = BuildStrokeScreenRegion(staircase, 0.f, 0.f, 2688, 2560);
+		const DirtyRegion stairRegion = BuildStrokeScreenRegion(staircase, {0.f, 0.f, 1.0f}, 2688, 2560);
 		check(stairRegion.Rects().size() == DirtyRegion::kCapacity, "40-tile staircase reaches the region capacity");
 		CheckScreenRegionContainsTiles(check, stairRegion, staircase, 0.f, 0.f, 2688, 2560);
 
 		const std::array<SignedTileCoordinate, 4> fractional{ { { 0, 0 }, { -2, -1 }, { -1, -1 }, { 0, 0 } } };
-		const DirtyRegion clipped = BuildStrokeScreenRegion(fractional, -32.25f, -64.5f, 100, 110);
+		const DirtyRegion clipped = BuildStrokeScreenRegion(fractional, {-32.25f, -64.5f, 1.0f}, 100, 110);
 		check(clipped.Rects().size() == 2 && clipped.Area() == 33LL * 65 + 68LL * 46,
 			"fractional negative viewport rounds outward, clips, and retains separate rectangles");
 		CheckScreenRegionContainsTiles(check, clipped, fractional, -32.25f, -64.5f, 100, 110);
 
 		const float tiny = (std::numeric_limits<float>::min)();
-		check(IsSingleRect(BuildStrokeScreenRegion(single, tiny, -tiny, 300, 300),
+		check(IsSingleRect(BuildStrokeScreenRegion(single, {tiny, -tiny, 1.0f}, 300, 300),
 			{ 127, 128, 256, 257 }), "tiny fractional viewport still rounds outward at integral tile edges");
 
 		constexpr auto maxIndex = (std::numeric_limits<int32_t>::max)();
@@ -403,7 +404,7 @@ namespace
 		const float extremeViewportX = std::nextafter(maxWorldEdge, 0.f);
 		const std::array<SignedTileCoordinate, 3> extremes{ { { maxIndex, minIndex }, { minIndex, maxIndex },
 			{ maxIndex - 1, minIndex } } };
-		const DirtyRegion extreme = BuildStrokeScreenRegion(extremes, extremeViewportX, minWorldEdge, 16300, 256);
+		const DirtyRegion extreme = BuildStrokeScreenRegion(extremes, {extremeViewportX, minWorldEdge, 1.0f}, 16300, 256);
 		check(IsSingleRect(extreme, { 16128, 0, 16300, 128 }), "extreme tile indices merge and clip without wrapping");
 		CheckScreenRegionContainsTiles(check, extreme, extremes, extremeViewportX, minWorldEdge, 16300, 256);
 	}
