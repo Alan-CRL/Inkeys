@@ -3107,7 +3107,7 @@ namespace Inkeys::Drawing::Draw3
 			InkViewport viewport = {};
 			int width = 0;
 			int height = 0;
-			// 渐进冷恢复用池化有序重放、不建缓存节点（C2a S9）；交互补齐沿用缓存路径。
+			// 渐进冷恢复与平移运动中的可见补块用池化有序重放、不建缓存节点；静止补齐沿用缓存路径。
 			bool preferOrderedReplay = false;
 			CompositionRestoreTileStats* tileStats = nullptr;
 			PageOverviewDisplay* overviewDisplay = nullptr;
@@ -3116,6 +3116,22 @@ namespace Inkeys::Drawing::Draw3
 			bool reuseResidentNodes = false;
 			size_t* residentReplayHits = nullptr;
 		};
+
+		// 可见缺块的恢复路径（C2 最终审查发现 2）。渐进翻页与平移运动中只贴仍有效的驻留区间，
+		// 空档按序池化回放，不新建也不淘汰持久节点；持久节点只由受额度限制的预测预建和停稳补建产生。
+		void ConfigureVisibleRecovery(TileEnsureContext& context, bool progressiveFlip, bool moving) noexcept
+		{
+			const bool ordered = progressiveFlip || moving;
+			context.preferOrderedReplay = ordered;
+			context.reuseResidentNodes = ordered;
+		}
+
+		// 最后一段位移与停止发生在同一帧：刷新先置 Moving，同帧静止判定又转 AtRest，这一帧露出的条带仍属运动。
+		// 新手势接管上一轮未补完的缺块、或拖动中整清把阶段重置为 Idle 时，导航仍在进行，同样按运动处理。
+		bool VisibleRecoveryMoving(PanCachePhase phase, bool navigationRefreshed, bool navigationActive) noexcept
+		{
+			return phase == PanCachePhase::Moving || navigationRefreshed || navigationActive;
+		}
 
 		// 同步补齐和帧预算补块共用写域。只有这一代的所有缺失像素都写完，才能删除条目。
 		bool RestoreMissingTile(TileReadiness& readiness, const TileEnsureContext& context,
@@ -16807,13 +16823,16 @@ namespace Inkeys::Drawing::Draw3
 						cache.Residency().residentNodes <= 8, "quarter of slots across prediction frames");
 				}
 				require(readColor(*renderer) == before, "offscreen prebuild changed L2");
-				const auto restoreStrip = [&](SignedTileCoordinate tile)
+				const auto restoreStrip = [&](SignedTileCoordinate tile, size_t* residentHits = nullptr)
 				{
 					CompositionRestoreTileStats stats;
 					stats.firstBuildKey = cache.NextCompositionBuildKey();
 					TileEnsureContext context{ &cache, identity, rasterKey, canvas, &history,
 						canvas->Viewport(), width, height, false, &stats };
+					// 与生产恢复循环相同的运动中配置。
+					ConfigureVisibleRecovery(context, false, true);
 					context.panStripRestore = true;
+					context.residentReplayHits = residentHits;
 					RECT dirty{};
 					require(readiness.Missing(tile) &&
 						RestoreMissingTile(readiness, context, tile, end, dirty, false), "restore entering strip");
@@ -16944,6 +16963,67 @@ namespace Inkeys::Drawing::Draw3
 				const auto warmed = restoreStrip(incoming);
 				require(warmed.cacheHitTiles == 1 && warmed.prebuildHits == 0 &&
 					cache.NextCompositionBuildKey() == warmed.firstBuildKey, "next strip hits post-stop parent");
+
+				// C2 最终审查发现 2：满池后快速平移进入未预建区，可见缺块只贴仍有效的驻留区间、空档有序回放，
+				// 不新建也不淘汰持久节点。
+				require(VisibleRecoveryMoving(PanCachePhase::Moving, false, false) &&
+					VisibleRecoveryMoving(PanCachePhase::AtRest, true, false) &&
+					VisibleRecoveryMoving(PanCachePhase::Idle, false, true) &&
+					!VisibleRecoveryMoving(PanCachePhase::AtRest, false, false) && !VisibleRecoveryMoving(PanCachePhase::Idle, false, false),
+					"the last displacement frame and an active navigation gesture still recover as motion");
+				require(ensure(readiness, cache, visible()) && readiness.missing.empty(), "settle L2 before the full-pool pan");
+				cache.DiscardCompositionCache();
+				cache.SetCompositionPolicy({5 * kCompositionTileBytes});
+				request.tiles = {};
+				request.tileStats = nullptr;
+				request.rangeEnd = end;
+				for (int x = -4; x < 0; ++x)
+				{
+					request.viewportX = static_cast<float>(x * side);
+					require(cache.PrebuildCompositionTile(request, {x, -1}), "fill the pool with offscreen leaves");
+				}
+				// 即将露出的 1 号瓦片只驻留较早的一个叶，另一半历史必须回放。
+				request.viewportX = canvas->Viewport().x;
+				request.rangeEnd = kCompositionLeafItemCount;
+				require(cache.PrebuildCompositionTile(request, incoming) && cache.Residency().residentNodes == 5,
+					"keep one earlier interval of the incoming tile in a full pool");
+				request.rangeEnd = end;
+				shift(side, 0, L2ViewportUpdate::Shifted);
+				std::vector<SignedTileCoordinate> exposed;
+				for (const auto& entry : readiness.missing) exposed.push_back(entry.tile);
+				const SignedTileCoordinate cold{2, 0};
+				require(std::find(exposed.begin(), exposed.end(), incoming) != exposed.end() &&
+					std::find(exposed.begin(), exposed.end(), cold) != exposed.end(),
+					"the pan exposes a partly resident tile and a cold tile");
+				const auto fullPoolKey = cache.NextCompositionBuildKey();
+				for (const SignedTileCoordinate tile : exposed)
+				{
+					size_t hits = 0;
+					(void)restoreStrip(tile, &hits);
+					require(!readiness.Missing(tile) && hits == (tile == incoming ? 1u : 0u),
+						"moving recovery consumes only the resident interval of each exposed tile");
+				}
+				require(readiness.missing.empty() && cache.NextCompositionBuildKey() == fullPoolKey &&
+					cache.Residency().residentNodes == 5, "moving recovery neither builds nor evicts persistent nodes");
+				{
+					referenceCache.DiscardCompositionCache();
+					TileReadiness referenceState;
+					full(*reference, referenceCache, referenceState, canvas->Viewport());
+					const auto expected = readColor(*reference);
+					const auto actual = readColor(*renderer);
+					// 回放区间与合成树的 BGRA8 量化顺序不同，沿用就绪自检的每通道容差。
+					require(std::equal(actual.begin(), actual.end(), expected.begin(), expected.end(),
+						[](uint32_t lhs, uint32_t rhs)
+						{
+							for (int channel = 0; channel < 32; channel += 8)
+								if (std::abs(static_cast<int>((lhs >> channel) & 0xffu) -
+									static_cast<int>((rhs >> channel) & 0xffu)) > kCompositionReplayChannelTolerance) return false;
+							return true;
+						}), "moving recovery pixels match the composition reference within readiness tolerance");
+				}
+				cache.SetCompositionPolicy({});
+				// 回放像素与合成树相差在量化容差内；后续用例做零容差对照，先按缓存路径整屏重建。
+				full(*renderer, cache, readiness, canvas->Viewport());
 				cache.DiscardCompositionCache();
 			}
 			{
@@ -31515,10 +31595,11 @@ namespace Inkeys::Drawing::Draw3
 					{
 						TileEnsureContext context{ &historyGpuCache, { page->PageGuid(), kDefaultDeviceKey },
 							viewportPlanRasterKey, canvas, &runtime.history, canvas->Viewport(), size.width, size.height,
-							progressiveFlip, tracePanRender ? &panFrame.tileStats : nullptr,
+							false, tracePanRender ? &panFrame.tileStats : nullptr,
 							overviewForTileFade({ page->PageGuid(), kDefaultDeviceKey }, runtime.history),
 							gesturePanRestore && !progressiveFlip, tileReadiness.generation };
-						context.reuseResidentNodes = progressiveFlip;
+						ConfigureVisibleRecovery(context, progressiveFlip,
+							VisibleRecoveryMoving(panCachePhase, navigationRefreshed, cacheMotionActive()));
 						if (traceProgressiveHits) context.residentReplayHits = &progressiveResidentHits;
 						tileCompleted = RestoreMissingTile(tileReadiness, context, tile, settledRangeEnd(runtime),
 							viewportRecoveryDirty, !liveLayersBusy, panShiftMayScroll ? &recoveredPanRegions : nullptr);

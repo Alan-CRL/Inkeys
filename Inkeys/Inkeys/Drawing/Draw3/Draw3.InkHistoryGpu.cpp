@@ -2446,6 +2446,8 @@ namespace Inkeys::Drawing::Draw3
 						if (!tileSucceeded) break;
 						if (request.residentReplayHits) ++residentReplayHits;
 						appliedNode = request.tileStats != nullptr;
+						// 运动条带命中预测预建的节点时计入预建命中，与缓存路径的诊断口径一致。
+						appliedPrediction = appliedPrediction || hit->predicted;
 						next = (std::min)(range.end, rangeEnd);
 					}
 				}
