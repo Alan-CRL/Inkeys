@@ -1155,6 +1155,11 @@
     <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.ContactInput.cppm">
       <CompileAs>CompileAsCppModule</CompileAs>
     </ClCompile>
+    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.ContactMeasurement.cpp" />
+    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.ContactMeasurement.cppm">
+      <CompileAs>CompileAsCppModule</CompileAs>
+    </ClCompile>
+    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.ContactMeasurementSession.cpp" />
     <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.DiagnosticOutput.cpp" />
     <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.Diagnostics.cpp" />
     <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.Diagnostics.cppm">

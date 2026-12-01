@@ -75,6 +75,8 @@ export namespace Inkeys::Drawing::Draw3
 		SizeF contactSize = {}; // 仅元数据可解释时为画布像素；失败保留未知值。
 		SizeF rawContactSize = {};
 		SpeedEraser::ContactAreaUnits contactAreaUnits = SpeedEraser::ContactAreaUnits::Missing;
+		// C3d：尺寸的采集路径，决定 rawContactSize 的单位；现有消费者不读取。
+		SpeedEraser::ContactAreaPath contactAreaPath = SpeedEraser::ContactAreaPath::Unknown;
 		int64_t qpc = 0;
 		ContactPhase phase = ContactPhase::Down;
 		uint64_t sequence = 0;
@@ -150,6 +152,7 @@ export namespace Inkeys::Drawing::Draw3
 		IdtAtomic<float> rawContactWidth_;
 		IdtAtomic<float> rawContactHeight_;
 		IdtAtomic<uint32_t> contactAreaUnits_;
+		IdtAtomic<uint32_t> contactAreaPath_;
 		IdtAtomic<float> width_;
 		IdtAtomic<float> height_;
 		IdtAtomic<int64_t> qpc_;

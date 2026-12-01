@@ -98,6 +98,15 @@
 - 诊断只新增事件级 `[Draw3Diag][canvas-view]`（身份变化时一行：修订、工作区、页、设备键、页 GUID 前 4 字节）。叠加物计数保留在呈现端摘要 `LastFrameOverlaySummary()`，不写入逐帧日志，以免增加日常日志量。
 - 身份由 `publishCanvasView()` 在白板视口的三个发布点发布，只在身份变化时递增修订；Host 快照字段为 `activeCanvas`/`canvasViewRevision`，表示“内容已应用”，不代表已上屏。
 
+### 4.3 实施调整（2026-12-01，C3d）
+
+- **不抽出 `PointerDecode`**：WM_POINTER 的设备描述与公式 E 换算与 `WindowController` 的产品状态交织较深，抽出会改动产品输入热路径。改为测量会话持有自己的 `WindowController`、`RealTimeStylusInput` 与 `ContactInputCoordinator`，绑定调用方窗口；采集与换算是同一份代码，与产品 Host 结构隔离。消息只按白名单转发（见 `input-and-ink.md` C3d 场景）。
+- **路径用一个枚举**：`ContactAreaPath` 同时决定原始值单位（`RawContactUnitsOf`），不另加 `rawContactUnits` 字段。
+- **RTS 实例化**：同步插件在创建时记录 `Initialize` 传入的窗口并交给解码器，不再用进程全局窗口，也不调用 `get_HWND`；显示修订号保持进程级。
+- **画布调试样本不扩展**：调试显示不需要路径与原始值，保持原样以减少改动。
+- **会话生命周期**：`attached`/`active` 分离；停产未证明时 `Stop` 返回 `complete=false` 并可重试，`Start` 回退链遇未证明停产即中止；`Cancel` 丢弃未读与活动接触；`WM_DESTROY` 自动 `Stop`。
+- **自检边界**：合成接触直接写入会话协调器，另一窗口并行运行产品式 RTS 实例；真实触摸路由与叠窗命中只能实机验证。
+
 ## 5. 兼容与回滚
 
 - 每个子阶段独立提交；任一阶段回归可单独 `git revert`，不影响前一阶段。

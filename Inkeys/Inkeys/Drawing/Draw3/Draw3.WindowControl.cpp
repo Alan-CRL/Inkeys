@@ -1530,6 +1530,9 @@ namespace Inkeys::Drawing::Draw3
 			snapshot.rawContactSize = { area.rawWidth, area.rawHeight };
 			snapshot.contactSize = { area.widthPx, area.heightPx };
 			snapshot.contactAreaUnits = area.units;
+			snapshot.contactAreaPath = usedE ? SpeedEraser::ContactAreaPath::PointerFormulaE :
+				area.units == SpeedEraser::ContactAreaUnits::CanvasPixels ? SpeedEraser::ContactAreaPath::PointerRawFallback :
+				SpeedEraser::ContactAreaPath::PointerNotReported;
 		}
 
 		const auto performance = PointerInput::PerformanceCount(info->PerformanceCount,

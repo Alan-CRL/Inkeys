@@ -807,3 +807,54 @@ Good：输入 handle 与手势 key 一起迁移。Base：普通笔画和模型/�
 ### 7. Wrong vs Correct
 Wrong：`runtime.handle = next`，保留旧 touchGestureKey。
 Correct：成功接管调用 `AdoptReconnectedContact`，将当前物理接触的输入和手势身份一并更新。
+
+## Scenario: C3d 接触尺寸路径与可脱离绘制会话的测量（2026-12-01）
+
+### 1. Scope / Trigger
+
+新增或修改接触尺寸的采集路径、`ContactSnapshot` 字段、RTS 实例状态，或需要在 Draw3 画布之外（OOBE、手掌橡皮设置等）测量触摸位置与接触尺寸时适用。
+
+### 2. Signatures
+
+- `Draw3.SpeedEraser.h`：`ContactAreaPath{Unknown, PointerFormulaE, PointerRawFallback, PointerNotReported, RtsPacket, RtsNotReported}`、`RawContactUnits{Unknown, HidLogical, Pixels, RtsPacket}`、`RawContactUnitsOf(path)`、`ContactAreaPathName(path)`。
+- `ContactSnapshot::contactAreaPath`（经 `ContactRecord::contactAreaPath_` 发布与读取）。
+- 模块 `Inkeys.Drawing.Draw3.contact_measurement`：`ContactMeasurementSample`、`ContactMeasurementReader`（只依赖协调器，headless 可编译）、`ContactMeasurementOptions{preference, largeScreen, region, includeMouse}`、`ContactMeasurementSession{Start, Stop, Cancel, Drain, SetRegion, HandleMessage}`、`RunContactMeasurementSelfTest`。
+- 产品自检 `Inkeys.exe --draw3-contact-measurement-test`；日志 `[Draw3.Measure] action=start|stop`。
+
+### 3. Contracts
+
+- **路径决定原始值单位，换算结果仍看 `ContactAreaUnits`**：公式 E 的 raw 是 HID 逻辑计数（设备原生方向），`rcContactRaw` 回退的 raw 是像素，RTS 的 raw 是包原值（HID/Cx）。只有 `contactAreaUnits == CanvasPixels` 的 `contactSize` 才是有效像素；其他情况一律视为未知，不能当作零，也不能把像素面积标成物理面积。现有消费者（手掌、速度橡皮、画布调试）不读路径，行为不变。红外等占位小值判无效不在此合同内（沿用 C2.1 决定）。
+- **RTS 方向按实例判定**：同步插件在创建时记录 `Initialize` 传入并已 `put_HWND` 的窗口，竖屏判定按该窗口所在显示器，不再用进程全局窗口；显示修订号仍是进程级，`WM_DISPLAYCHANGE` 时 `NotifyRtsDisplayChanged()`。产品单实例行为不变，测量会话可另建实例。
+- **测量是消费者，不是简化的绘图**：会话自建 `ContactInputCoordinator`、`WindowController`、`RealTimeStylusInput`，绑定调用方窗口；不启动 Draw3 绘制线程、不建墨迹、不写历史、不改产品工具，也不接触产品 Host 的协调器。后端用与产品相同的 `ResolveInputBackend` + `StartInputBackend` 回退链，不启用触控板导航。
+- 样本坐标是绑定窗口的客户区物理像素（进程 PerMonitorHighDPIAware）；笔压为 `std::optional`，未报告为空。每个接触依次给出 Down（取 Down 快照）、序号变化时的最新 Move（中间点可能合并）、Up/Cancelled 后回收。区域外落下或未启用的鼠标接触直接丢弃到终态，不产生样本。
+- **停止顺序**：关准入 → 停鼠标/指针与 RTS 生产者 → 生产者均证明停产后 `CloseAllProducerContacts` → 排空（在途接触得到 Cancelled）→ 丢弃仍未终态者（含尚未读取的落下）→ 解除附着 → 开准入并 `ResetForNextRun`。窗口 owner 未证明停产时 `Stop` 返回 `complete=false`，保持附着与关闭的准入，不重置协调器，可再次 `Stop` 重试；`Start` 回退链在任一后端停产未证明后不再尝试下一个。目标窗口 `WM_DESTROY` 时会话自动 `Stop`。`Cancel()`（宿主在失焦、关闭测量区时调用）把尚未读取的落下与活动接触一并丢弃到终态，后端保留，之后的新接触照常测量。会话的构造、`Start`、`Stop` 与析构都在目标窗口 owner 线程（RTS 的 COM 初始化与反初始化须同线程）。
+- **消息转发**：宿主窗口过程先调 `HandleMessage`。鼠标兼容启停握手消息按控制器身份（`lParam`）核对后交给会话；单个指针的客户区消息（`WM_POINTERUPDATE/DOWN/UP/ENTER/LEAVE/CAPTURECHANGED`）在会话活动时只对非鼠标指针转发，笔与触摸时消费，类型未知时只借给输入层观察；鼠标类型指针、`WM_NCPOINTER*`、`WM_POINTERACTIVATE`、滚轮与路由消息留给宿主。`WM_TABLET_QUERYSYSTEMGESTURESTATUS` 在测量期间由会话回答（关闭按住与轻拂，与产品画布一致）。鼠标消息只有 `includeMouse` 时才转发并消费，否则宿主（如 ImGui）照常收到。`WM_CANCELMODE`/`WM_KILLFOCUS`/`WM_CAPTURECHANGED`/`WM_DISPLAYCHANGE` 与指针设备消息只借给输入层观察，宿主仍自行处理。窗口管理消息（`WM_SETCURSOR`、`WM_SIZE` 等）不转发。
+- **附着的副作用**：附着期间会话在宿主窗口上安装 tablet 输入属性（解除附着时按原值恢复）；WM_POINTER 后端停止时把指针反馈恢复为系统默认，停止或鼠标兼容取消时若该窗口持有鼠标捕获会释放它（不区分是否由宿主取得）。只借给输入层观察的通知消息可能已在会话内做过一次默认处理，这些默认处理是幂等的。宿主宜为测量区使用专用窗口或在测量期间接受这些状态。`includeMouse` 为真时，宿主不得在会话转发的鼠标处理内部同步销毁窗口，否则 owner 无法证明停产，`WM_DESTROY` 触发的 `Stop` 只能返回 `complete=false`。
+- 所有会话调用都在目标窗口的 owner 线程进行；`Drain` 与宿主 UI 帧同频即可。
+
+### 4. Validation / Error Matrix
+
+| 情况 | 期望 |
+| --- | --- |
+| 后端全部启动失败 | `Start` 返回 false；已证明停产时解除附着，写 `[Draw3.Measure] action=start result=failed` |
+| 读快照时生产者正在写 | 本次跳过，下一次 `Drain` 再读，终态不丢 |
+| 首次 `Drain` 前已 Down+Up | 先给 Down（Down 快照），再给 Up |
+| 停止时仍有在途接触 | 排空得到 Cancelled，`drained` 计入；不向任何其它协调器发布 |
+| 关闭准入后到达的 Down | 计入 `admissionRejected`，丢弃到终态 |
+
+### 5. Good / Base / Bad Cases
+
+- Good：设置页在指针进入测量区时把消息交给会话，按帧 `Drain` 并用 ImGui 画接触框，尺寸无效时显示“未报告”。
+- Base：OOBE 只测位置，不读尺寸。
+- Bad：为测量临时启动 Draw3 Host 或画布调试模式；把 `contactSize = -1` 当作 0 参与阈值；从速度橡皮最终直径反推手掌面积。
+
+### 6. Tests Required
+
+- headless：`draw3_contact_tests.cpp` 的 `TestContactMeasurementReader`（Down/Move/Up、首读前已终态、笔压可选、区域与鼠标过滤、准入拒绝、丢弃、路径到原始单位）。
+- 产品自检：`--draw3-contact-measurement-test`（隐藏窗口上真实启动 RTS 与 WM_POINTER 两种后端，自动解析为 RTS 时必须启动 RTS；合成接触验证样本、缺失值、区域、取消未读与已读接触、停止排空与重启；另一窗口上同时运行一个产品式 RTS 实例与协调器，测量停止后它仍在运行且零事件）。真实叠窗下的系统命中路由需实机验证。
+- 回归：`InkeysHeadlessTests --no-window`（含公式 E、接续、手掌）、`--draw3-palm-eraser-test`、`--draw3-control-fence-test`、`--draw3-hidden-test`。
+
+### 7. Wrong vs Correct
+
+- Wrong：在测量会话里复用产品 Host 的协调器，再靠消费者拒收区分。Correct：独立协调器与生产者，结构上不会串到真实画布。
+- Wrong：测量会话把所有窗口消息都交给 `WindowController`。Correct：只转发白名单内的输入消息，其余留给宿主。

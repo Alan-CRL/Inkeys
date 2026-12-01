@@ -164,6 +164,39 @@ namespace Inkeys::Drawing::Draw3::SpeedEraser
 		InvalidAxisResolution, InvalidSpanResolution, InvalidAxisRange, InvalidSpanRange,
 		InvalidPositionScale, ConversionNonFinite, InvalidDigitizerScale
 	};
+	// 接触尺寸取自哪条采集路径（C3d）：决定 rawContactSize 的单位，与换算结果 ContactAreaUnits 分开记录。
+	enum class ContactAreaPath : uint32_t
+	{
+		Unknown,            // 未采集：笔、鼠标或合成快照。
+		PointerFormulaE,    // WM_POINTER：HID 宽高按公式 E 换算；raw 为 HID 逻辑计数（设备原生方向）。
+		PointerRawFallback, // WM_POINTER：设备不报 HID 宽高或读取失败，退回 rcContactRaw；raw 为像素。
+		PointerNotReported, // WM_POINTER：本帧未报告接触面积。
+		RtsPacket,          // RTS：包内宽高齐全；raw 为 RTS 包原值，换算结果或无效原因见 ContactAreaUnits。
+		RtsNotReported,     // RTS：本包缺宽或高。
+	};
+	enum class RawContactUnits : uint8_t { Unknown, HidLogical, Pixels, RtsPacket };
+	constexpr RawContactUnits RawContactUnitsOf(ContactAreaPath path) noexcept
+	{
+		switch (path)
+		{
+		case ContactAreaPath::PointerFormulaE: return RawContactUnits::HidLogical;
+		case ContactAreaPath::PointerRawFallback: return RawContactUnits::Pixels;
+		case ContactAreaPath::RtsPacket: return RawContactUnits::RtsPacket;
+		default: return RawContactUnits::Unknown;
+		}
+	}
+	constexpr const char* ContactAreaPathName(ContactAreaPath path) noexcept
+	{
+		switch (path)
+		{
+		case ContactAreaPath::PointerFormulaE: return "pointer-e";
+		case ContactAreaPath::PointerRawFallback: return "pointer-rcContactRaw";
+		case ContactAreaPath::PointerNotReported: return "pointer-missing";
+		case ContactAreaPath::RtsPacket: return "rts-packet";
+		case ContactAreaPath::RtsNotReported: return "rts-missing";
+		default: return "unknown";
+		}
+	}
 	enum class ContactAreaReason { Disabled, NotScreenTouch, MappingUnknown, Missing, UnitsUnknown,
 		OutsideMetrics, NonFinite, NonPositive, TooSmall, TooLarge, AspectRatio, Outlier, WaitingForMove, Confirming, Ready, Expired,
 		MissingAxis, AxisUnitsMissing, SpanUnitsMissing, UnsupportedLengthUnits, InvalidResolution, InvalidRange, InvalidTransform };

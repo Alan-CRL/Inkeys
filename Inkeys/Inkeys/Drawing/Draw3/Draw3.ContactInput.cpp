@@ -247,6 +247,7 @@ namespace Inkeys::Drawing::Draw3
 			record.rawContactWidth_.Store(snapshot.rawContactSize.width);
 			record.rawContactHeight_.Store(snapshot.rawContactSize.height);
 			record.contactAreaUnits_.Store(static_cast<uint32_t>(snapshot.contactAreaUnits));
+			record.contactAreaPath_.Store(static_cast<uint32_t>(snapshot.contactAreaPath));
 			record.width_.Store(snapshot.contactSize.width);
 			record.height_.Store(snapshot.contactSize.height);
 			record.qpc_.Store(snapshot.qpc);
@@ -316,6 +317,7 @@ namespace Inkeys::Drawing::Draw3
 			record.rawContactWidth_.Store(snapshot.rawContactSize.width);
 			record.rawContactHeight_.Store(snapshot.rawContactSize.height);
 			record.contactAreaUnits_.Store(static_cast<uint32_t>(snapshot.contactAreaUnits));
+			record.contactAreaPath_.Store(static_cast<uint32_t>(snapshot.contactAreaPath));
 			record.width_.Store(snapshot.contactSize.width);
 			record.height_.Store(snapshot.contactSize.height);
 			record.qpc_.Store(snapshot.qpc);
@@ -346,6 +348,7 @@ namespace Inkeys::Drawing::Draw3
 				candidate.isInvertedCursor = record.isInvertedCursor_.Load() != 0;
 				candidate.rawContactSize={record.rawContactWidth_.Load(),record.rawContactHeight_.Load()};
 				candidate.contactAreaUnits=static_cast<SpeedEraser::ContactAreaUnits>(record.contactAreaUnits_.Load());
+				candidate.contactAreaPath = static_cast<SpeedEraser::ContactAreaPath>(record.contactAreaPath_.Load());
 				candidate.contactSize.width = record.width_.Load();
 				candidate.contactSize.height = record.height_.Load();
 				candidate.qpc = record.qpc_.Load();

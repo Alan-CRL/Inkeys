@@ -44,15 +44,15 @@
 
 ## 4. C3d 输入测量会话
 
-- [ ] `ContactSnapshot` 增加 `ContactAreaPath`、`rawContactUnits`；RTS 与 WM_POINTER 生产者填值；画布调试样本补带。
-- [ ] 抽出 `Draw3.PointerDecode.h/.cpp`，`WindowController` 改为调用；产品副作用不动。
-- [ ] RTS 全局状态实例化；`NotifyRtsDisplayChanged` 通知全部实例。
-- [ ] 新增 `Draw3.ContactMeasurement.cppm/.cpp`（会话、样本、Start/Cancel/Stop/Drain、诊断日志）。
-- [ ] headless：解码三态、路径与单位、会话生命周期（合成快照驱动独立协调器）。
-- [ ] 产品自检 `--draw3-contact-measurement-test`（`IdtMain.cpp` 只加注册行）：隐藏窗口会话 + 同时运行产品 Host，产品协调器零 Down，Stop 后无串写。
-- [ ] spec：`input-and-ink.md` 写入测量会话合同、路径/单位字段语义。
-- [ ] 门禁：完整构建；headless 全量；`--draw3-contact-measurement-test`、`--draw3-palm-eraser-test`、`--draw3-control-fence-test`、`--draw3-hidden-test`。
-- [ ] 自审 → Codex 审查 → 修复 → 提交（回滚点 R4）。
+- [x] `ContactSnapshot` 增加 `ContactAreaPath`（原始单位由路径推出）；RTS 与 WM_POINTER 生产者填值；画布调试样本不扩展（design §4.3）。
+- [x] ~~抽出 `Draw3.PointerDecode`~~：改为测量会话持有独立 `WindowController`（design §4.3）。
+- [x] RTS 方向判定按实例窗口（插件记录 `Initialize` 的窗口）；显示修订号保持进程级。
+- [x] 新增 `Draw3.ContactMeasurement.cppm/.cpp`（读取器，产品与 headless 共用）与 `Draw3.ContactMeasurementSession.cpp`（会话与自检，仅产品）。
+- [x] headless：`TestContactMeasurementReader`（读取器生命周期、缺失值、区域/鼠标/准入过滤、丢弃未读与活动接触、路径到单位）。
+- [x] 产品自检 `--draw3-contact-measurement-test`（`IdtMain.cpp` 只加注册与导入）：RTS 与 WM_POINTER 两后端、并行产品式 RTS 实例零事件；真实路由留实机（PRD AC6 调整）。
+- [x] spec：`input-and-ink.md` 新增 “C3d 接触尺寸路径与可脱离绘制会话的测量” 场景。
+- [x] 门禁：完整构建；headless 全量；`--draw3-contact-measurement-test`、`--draw3-palm-eraser-test`、`--draw3-control-fence-test`、`--draw3-hidden-test`。
+- [x] 自审 → Codex 审查 → 修复 → 提交（回滚点 R4，见 C3d 提交）。两轮 Codex Sol 审查后修复：取消丢弃未读接触、停产未证明可重试、WM_DESTROY 自动停止、按指针类型转发、握手身份核对、RTS 实例窗口、并行产品式 RTS 自检。
 
 ## 5. 收尾
 

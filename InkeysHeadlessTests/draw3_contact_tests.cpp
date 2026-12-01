@@ -12,11 +12,13 @@
 #include <cstdint>
 #include <iostream>
 #include <limits>
+#include <optional>
 #include <thread>
 #include <vector>
 #include <windows.h>
 
 import Inkeys.Drawing.Draw3.contact_input;
+import Inkeys.Drawing.Draw3.contact_measurement;
 import Inkeys.Drawing.Draw3.pen_cursor;
 
 namespace
@@ -2481,6 +2483,96 @@ namespace
 			"touchpad discarded history is conservatively unknown while retained gaps stay non-overlapping");
 	}
 
+
+	// C3d：测量读取器只消费独立协调器，给出位置、尺寸、路径与缺失值；区域、鼠标、准入与丢弃都不外泄样本。
+	void TestContactMeasurementReader(int& failures)
+	{
+		using Units = SpeedEraser::ContactAreaUnits;
+		using Path = SpeedEraser::ContactAreaPath;
+		const auto expect = [&](bool condition, const char* name) { if (!Expect(condition, name)) ++failures; };
+		const auto snapshot = [](ContactPhase phase, float x, float y, float size, Units units, Path path, float pressure = -1.0f)
+		{
+			ContactSnapshot value = MakeSnapshot(x, y, phase);
+			value.contactSize = { size, size };
+			value.rawContactSize = { size * 3.0f, size * 3.0f };
+			value.contactAreaUnits = units;
+			value.contactAreaPath = path;
+			value.pressure = pressure;
+			return value;
+		};
+		ContactInputCoordinator input;
+		ContactMeasurementReader reader(input);
+		std::vector<ContactMeasurementSample> samples;
+		constexpr uint32_t kContext = 31;
+
+		expect(input.PublishDown(kContext, 1, InputDeviceType::Touch, snapshot(ContactPhase::Down, 5, 6, 10, Units::CanvasPixels, Path::RtsPacket)),
+			"measurement publishes down");
+		expect(input.PublishMove(kContext, 1, snapshot(ContactPhase::Move, 7, 8, 11, Units::CanvasPixels, Path::RtsPacket)),
+			"measurement publishes move before the first drain");
+		expect(reader.Drain(samples) == 2 && samples[0].phase == ContactPhase::Down && Near(samples[0].position.x, 5) &&
+			samples[1].phase == ContactPhase::Move && Near(samples[1].contactSize.width, 11) &&
+			samples[1].RawUnits() == SpeedEraser::RawContactUnits::RtsPacket && reader.ActiveContacts() == 1,
+			"measurement reports down from its own snapshot and the latest move");
+		samples.clear();
+		expect(reader.Drain(samples) == 0, "measurement does not repeat an unchanged contact");
+		expect(input.PublishUp(kContext, 1, snapshot(ContactPhase::Up, 7, 8, 11, Units::Missing, Path::RtsNotReported)),
+			"measurement publishes up");
+		expect(reader.Drain(samples) == 1 && samples[0].phase == ContactPhase::Up && !samples[0].ContactSizeValid() &&
+			samples[0].contactSize.width < 0 && reader.ActiveContacts() == 0, "measurement up recycles and keeps unknown sizes unknown");
+		samples.clear();
+
+		// 笔压按报告给出；未报告不当作零。
+		expect(input.PublishDown(kContext, 2, InputDeviceType::Pen, snapshot(ContactPhase::Down, 1, 1, -1, Units::Missing, Path::Unknown, 0.75f)),
+			"measurement publishes pen");
+		expect(input.PublishCancelled(kContext, 2, snapshot(ContactPhase::Cancelled, 1, 1, -1, Units::Missing, Path::Unknown)),
+			"measurement cancels pen");
+		expect(reader.Drain(samples) == 2 && samples[0].pressure && Near(*samples[0].pressure, 0.75f) &&
+			!samples[1].pressure && samples[1].phase == ContactPhase::Cancelled, "measurement pressure is optional");
+		samples.clear();
+
+		// 区域与鼠标过滤：区外落下或未启用的鼠标直到终态都没有样本。
+		reader.SetRegion(RECT{ 0, 0, 20, 20 });
+		reader.SetIncludeMouse(false);
+		expect(input.PublishDown(kContext, 3, InputDeviceType::Touch, snapshot(ContactPhase::Down, 30, 5, 4, Units::CanvasPixels, Path::RtsPacket)),
+			"measurement publishes outside contact");
+		expect(input.PublishDown(kContext, 4, InputDeviceType::MouseLeft, snapshot(ContactPhase::Down, 5, 5, -1, Units::Missing, Path::Unknown)),
+			"measurement publishes mouse contact");
+		expect(reader.Drain(samples) == 0 && reader.RejectedOutsideRegion() == 1, "measurement filters region and mouse");
+		expect(input.PublishUp(kContext, 3, snapshot(ContactPhase::Up, 5, 5, 4, Units::CanvasPixels, Path::RtsPacket)) &&
+			input.PublishUp(kContext, 4, snapshot(ContactPhase::Up, 5, 5, -1, Units::Missing, Path::Unknown)),
+			"measurement filtered contacts still terminate");
+		expect(reader.Drain(samples) == 0, "filtered contacts stay silent to the end");
+		reader.SetRegion(std::nullopt);
+
+		// 关闭准入后到达的 Down 被拒；丢弃活动接触后不再输出。
+		input.SetAdmissionBlocked(true);
+		expect(input.PublishDown(kContext, 5, InputDeviceType::Touch, snapshot(ContactPhase::Down, 2, 2, 4, Units::CanvasPixels, Path::RtsPacket)),
+			"measurement publishes during blocked admission");
+		expect(reader.Drain(samples) == 0 && reader.RejectedByAdmission() == 1, "measurement rejects contacts without admission");
+		input.SetAdmissionBlocked(false);
+		expect(input.PublishCancelled(kContext, 5, snapshot(ContactPhase::Cancelled, 2, 2, 4, Units::CanvasPixels, Path::RtsPacket)),
+			"measurement rejected contact terminates");
+		expect(input.PublishDown(kContext, 6, InputDeviceType::Touch, snapshot(ContactPhase::Down, 3, 3, 4, Units::CanvasPixels, Path::RtsPacket)),
+			"measurement publishes contact to discard");
+		expect(reader.Drain(samples) == 1 && reader.DiscardActive() == 1 && reader.ActiveContacts() == 0, "measurement discards active contacts");
+		samples.clear();
+		expect(input.PublishUp(kContext, 6, snapshot(ContactPhase::Up, 3, 3, 4, Units::CanvasPixels, Path::RtsPacket)),
+			"measurement discarded contact terminates");
+		expect(reader.Drain(samples) == 0, "discarded contacts produce nothing more");
+		// 取消时尚未读取的落下也一并丢弃，不在之后的 Drain 中出现。
+		expect(input.PublishDown(kContext, 7, InputDeviceType::Touch, snapshot(ContactPhase::Down, 4, 4, 4, Units::CanvasPixels, Path::RtsPacket)),
+			"measurement publishes unread contact");
+		expect(reader.DiscardAll() == 1 && reader.Drain(samples) == 0, "measurement discards unread contacts");
+		expect(input.PublishUp(kContext, 7, snapshot(ContactPhase::Up, 4, 4, 4, Units::CanvasPixels, Path::RtsPacket)) &&
+			reader.Drain(samples) == 0, "measurement unread discarded contact terminates silently");
+
+		// 路径到原始单位的映射。
+		expect(SpeedEraser::RawContactUnitsOf(Path::PointerFormulaE) == SpeedEraser::RawContactUnits::HidLogical &&
+			SpeedEraser::RawContactUnitsOf(Path::PointerRawFallback) == SpeedEraser::RawContactUnits::Pixels &&
+			SpeedEraser::RawContactUnitsOf(Path::PointerNotReported) == SpeedEraser::RawContactUnits::Unknown &&
+			SpeedEraser::RawContactUnitsOf(Path::RtsNotReported) == SpeedEraser::RawContactUnits::Unknown,
+			"contact area path decides raw units");
+	}
 }
 
 int RunDraw3ContactInputTests()
@@ -2491,6 +2583,7 @@ int RunDraw3ContactInputTests()
 	TestTouchpadNavigationRetirement(failures);
 	TestTouchpadNavigationBridge(failures);
 	TestContactLifecycle(failures);
+	TestContactMeasurementReader(failures);
 	TestLiveTaperDevices(failures);
 	TestNavigationHistory(failures);
 	TestNavigationHistoryOverflow(failures);

@@ -49,15 +49,14 @@ namespace Inkeys::Drawing::Draw3
 		constexpr ULONG kMaximumPacketPropertyCount = 256;
 		constexpr float kUnknownStylusValue = -1.0f;
 		constexpr float kPi = 3.14159265358979323846f;
-		// 触摸宽高换算需要屏幕相对原生方向；窗口由 Initialize 记录，修订号由窗口线程的 WM_DISPLAYCHANGE 递增。
-		std::atomic<HWND> rtsAttachedWindow = nullptr;
+		// 触摸宽高换算需要屏幕相对原生方向。显示修订号是进程级的（显示变化影响所有实例），
+		// 由窗口线程的 WM_DISPLAYCHANGE 递增；方向按各 RTS 实例自己绑定的窗口判定（C3d：允许测量会话另建实例）。
 		std::atomic<uint64_t> rtsDisplayRevision = 0;
 
 		// 以 DMDO_DEFAULT 为设备原生方向；旋转 90°/270° 时宽高原值与屏幕轴对调。Win7 可用。
-		bool DisplayPortraitRelativeToNative() noexcept
+		bool DisplayPortraitRelativeToNative(HWND window) noexcept
 		{
-			const HMONITOR monitor = MonitorFromWindow(rtsAttachedWindow.load(std::memory_order_acquire),
-				MONITOR_DEFAULTTOPRIMARY);
+			const HMONITOR monitor = MonitorFromWindow(window, MONITOR_DEFAULTTOPRIMARY);
 			MONITORINFOEXW info = {};
 			info.cbSize = sizeof(info);
 			if (!monitor || !GetMonitorInfoW(monitor, &info)) return false;
@@ -966,7 +965,7 @@ namespace Inkeys::Drawing::Draw3
 		}
 
 		bool BuildContextDecoder(IRealTimeStylus* source, TABLET_CONTEXT_ID contextId,
-			IInkTablet* suppliedTablet, RtsContextDecoder& candidate)
+			IInkTablet* suppliedTablet, RtsContextDecoder& candidate, HWND attachedWindow)
 		{
 			if (!source) return false;
 			FLOAT contactScaleX = 1.0f;
@@ -1035,7 +1034,8 @@ namespace Inkeys::Drawing::Draw3
 			decoder.contactScaleX = contactScaleX;
 			decoder.contactScaleY = contactScaleY;
 			decoder.deviceType = deviceType;
-			if (deviceType == InputDeviceType::Touch) decoder.portrait = DisplayPortraitRelativeToNative();
+			// 按本实例 put_HWND 绑定的窗口判定方向（插件创建时记录）；产品单实例与原先进程全局窗口一致。
+			if (deviceType == InputDeviceType::Touch) decoder.portrait = DisplayPortraitRelativeToNative(attachedWindow);
 
 			candidate = decoder;
 			return true;
@@ -1078,6 +1078,7 @@ namespace Inkeys::Drawing::Draw3
 			snapshot.contactSize = {};
 			snapshot.rawContactSize = {};
 			snapshot.contactAreaUnits=SpeedEraser::ContactAreaUnits::Missing;
+			snapshot.contactAreaPath = SpeedEraser::ContactAreaPath::Unknown;
 			if(decoder.width.present && decoder.width.index<propertyCount)
 				snapshot.rawContactSize.width=static_cast<float>(packet[decoder.width.index]);
 			if(decoder.height.present && decoder.height.index<propertyCount)
@@ -1087,6 +1088,7 @@ namespace Inkeys::Drawing::Draw3
 			{
 				if(decoder.deviceType==InputDeviceType::Touch)
 				{
+					snapshot.contactAreaPath = SpeedEraser::ContactAreaPath::RtsPacket;
 					const auto area=SpeedEraser::ConvertContactArea(snapshot.rawContactSize.width,
 						snapshot.rawContactSize.height,decoder.widthTransform,decoder.heightTransform);
 					// 竖屏时原生宽落在屏幕竖直方向；输出统一为屏幕水平×竖直，原始值保持原生方向。
@@ -1104,6 +1106,14 @@ namespace Inkeys::Drawing::Draw3
 							snapshot.rawContactSize.height*decoder.heightTransform.hidScale,decoder.portrait?1:0,
 							snapshot.contactSize.width,snapshot.contactSize.height,SpeedEraser::ContactAreaUnitsName(area.units));
 				}
+			}
+			else if (decoder.deviceType == InputDeviceType::Touch)
+			{
+				// 只报了宽或高：已填的原始值仍是 RTS 包原值，换算结果为 Missing。按属性是否存在判断，不看数值正负。
+				const bool partial = (decoder.width.present && decoder.width.index < propertyCount) ||
+					(decoder.height.present && decoder.height.index < propertyCount);
+				snapshot.contactAreaPath = partial ? SpeedEraser::ContactAreaPath::RtsPacket :
+					SpeedEraser::ContactAreaPath::RtsNotReported;
 			}
 			snapshot.qpc = qpc;
 			snapshot.phase = phase;
@@ -1140,9 +1150,9 @@ namespace Inkeys::Drawing::Draw3
 		{
 		public:
 			StylusSyncPlugin(ContactInputCoordinator& coordinator,
-				DrawingCursorEventSink* drawingCursorSink)
+				DrawingCursorEventSink* drawingCursorSink, HWND attachedWindow)
 				: coordinator_(coordinator), interruptionSimulation_(coordinator),
-				drawingCursorSink_(drawingCursorSink),
+				drawingCursorSink_(drawingCursorSink), attachedWindow_(attachedWindow),
 				activeBindings_(ComputeDefaultActiveBindingCapacity())
 			{
 				marshalerResult_ = CoCreateFreeThreadedMarshaler(
@@ -1624,7 +1634,7 @@ namespace Inkeys::Drawing::Draw3
 				if (SUCCEEDED(result))
 				{
 					RtsContextDecoder candidate;
-					published = BuildContextDecoder(source, contextId, tablet, candidate) &&
+					published = BuildContextDecoder(source, contextId, tablet, candidate, attachedWindow_) &&
 						decoderCache_.PublishIncremental(candidate);
 				}
 				if (!published)
@@ -1945,7 +1955,7 @@ namespace Inkeys::Drawing::Draw3
 					}
 					if (duplicate) continue;
 					RtsContextDecoder candidate;
-					if (!BuildContextDecoder(source, contextIds[contextIndex], nullptr, candidate))
+					if (!BuildContextDecoder(source, contextIds[contextIndex], nullptr, candidate, attachedWindow_))
 						return false;
 					staged[stagedCount++] = candidate;
 				}
@@ -2011,7 +2021,7 @@ namespace Inkeys::Drawing::Draw3
 						return nullptr;
 				}
 				RtsContextDecoder candidate;
-				if (!BuildContextDecoder(source, contextId, suppliedTablet, candidate) ||
+				if (!BuildContextDecoder(source, contextId, suppliedTablet, candidate, attachedWindow_) ||
 					!decoderCache_.PublishIncremental(candidate)) return nullptr;
 				const size_t slot = decoderCache_.FindSlot(contextId);
 				return slot == kContextDecoderCapacity ? nullptr : decoderCache_.DecoderAt(slot);
@@ -2034,6 +2044,8 @@ namespace Inkeys::Drawing::Draw3
 			[[no_unique_address]] InterruptedStrokeSimulation<
 				kInterruptedStrokeReconnectSimulationEnabled> interruptionSimulation_;
 			DrawingCursorEventSink* drawingCursorSink_ = nullptr;
+			// 本实例 put_HWND 绑定的窗口：触摸宽高的方向按它所在显示器判定。
+			HWND attachedWindow_ = nullptr;
 			Microsoft::WRL::ComPtr<IUnknown> freeThreadedMarshaler_;
 			HRESULT marshalerResult_ = E_UNEXPECTED;
 			// lifecycle/Down/Up 串行写普通数组；只有 Packets/InAir 做一次无等待只读尝试。
@@ -2871,7 +2883,6 @@ namespace Inkeys::Drawing::Draw3
 			return false;
 		}
 
-		rtsAttachedWindow.store(window, std::memory_order_release);
 		result = impl_->stylus->put_HWND(reinterpret_cast<HANDLE_PTR>(window));
 		observe(RtsStartup::FailureStage::Hwnd, result);
 #if defined(DRAW3_RTS_DIAGNOSTICS)
@@ -2976,7 +2987,7 @@ namespace Inkeys::Drawing::Draw3
 			return false;
 		}
 
-		auto* plugin = new (std::nothrow) StylusSyncPlugin(coordinator, drawingCursorSink);
+		auto* plugin = new (std::nothrow) StylusSyncPlugin(coordinator, drawingCursorSink, window);
 		if (!plugin)
 		{
 			observe(RtsStartup::FailureStage::PluginAllocation, E_OUTOFMEMORY);
