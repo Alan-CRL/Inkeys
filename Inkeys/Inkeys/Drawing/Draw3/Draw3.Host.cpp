@@ -1397,6 +1397,10 @@ namespace Inkeys::Drawing::Draw3
 		std::atomic_bool currentPageHasContent = false;
 		std::atomic_bool laserVisible = false;
 		std::atomic_bool laserHoldsBar = false;
+		// C3c：当前画布内容身份，绘制线程写、快照读。
+		mutable std::mutex canvasViewMutex;
+		CanvasContentIdentity activeCanvas;
+		std::uint64_t canvasViewRevision = 0;
 		mutable std::mutex whiteboardMutex;
 		Bridge::WhiteboardStyleToken whiteboardStyle;
 		bool whiteboardStylePending = false;
@@ -1881,6 +1885,11 @@ namespace Inkeys::Drawing::Draw3
 			currentPageHasContent.store(false, std::memory_order_release);
 			laserVisible.store(false, std::memory_order_release);
 			laserHoldsBar.store(false, std::memory_order_release);
+			{
+				std::scoped_lock lock(canvasViewMutex);
+				activeCanvas = {};
+				canvasViewRevision = 0;
+			}
 			// 新 Host 生命周期不能沿用上次运行的撤回/重做可用性。
 			canUndo.store(false, std::memory_order_release);
 			canRedo.store(false, std::memory_order_release);
@@ -2148,6 +2157,19 @@ namespace Inkeys::Drawing::Draw3
 			const bool visibleChanged = self->laserVisible.exchange(visible, std::memory_order_acq_rel) != visible;
 			const bool holdChanged = self->laserHoldsBar.exchange(holdsBar, std::memory_order_acq_rel) != holdsBar;
 			if (visibleChanged || holdChanged) self->PublishRuntimeRevision();
+		}
+
+		static void ObserveCanvasView(void* context, const CanvasContentIdentity& identity,
+			std::uint64_t revision) noexcept
+		{
+			auto* self = static_cast<Impl*>(context);
+			if (!self) return;
+			{
+				std::scoped_lock lock(self->canvasViewMutex);
+				self->activeCanvas = identity;
+				self->canvasViewRevision = revision;
+			}
+			self->PublishRuntimeRevision();
 		}
 
 		static void ObserveWhiteboardThemeEdited(void* context, WhiteboardTheme theme) noexcept
@@ -3498,6 +3520,7 @@ namespace Inkeys::Drawing::Draw3
 							observer.whiteboardDefaultTheme = startOptions.whiteboardDefaultTheme;
 							observer.whiteboardThemeEdited = &ObserveWhiteboardThemeEdited;
 							observer.whiteboardViewportChanged = &ObserveWhiteboardViewport;
+							observer.canvasViewChanged = &ObserveCanvasView;
 							observer.acceptedStrokeBegan = &ObserveAcceptedStroke;
 							observer.acceptedStrokeSceneChanged = &ObserveAcceptedStrokeScene;
 							observer.shortcutContextChanged = &ObserveShortcutContext;
@@ -4098,6 +4121,11 @@ namespace Inkeys::Drawing::Draw3
 			impl_->currentPageHasContent.load(std::memory_order_acquire);
 		snapshot.laserVisible = impl_->laserVisible.load(std::memory_order_acquire);
 		snapshot.laserHoldsBar = impl_->laserHoldsBar.load(std::memory_order_acquire);
+		{
+			std::scoped_lock lock(impl_->canvasViewMutex);
+			snapshot.activeCanvas = impl_->activeCanvas;
+			snapshot.canvasViewRevision = impl_->canvasViewRevision;
+		}
 		{
 			std::scoped_lock lock(impl_->whiteboardMutex);
 			snapshot.whiteboardStyle = impl_->whiteboardStyle;

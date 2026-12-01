@@ -26923,6 +26923,38 @@ namespace Inkeys::Drawing::Draw3
 				observer_.whiteboardViewportChanged(observer_.context, next);
 			}
 		};
+		// C3c：当前画布的内容身份（不含 HWND）变化时发布给 Host，并写一条事件级诊断。
+		// 与白板视口在同样的时点调用：翻页、冷页恢复、工作区切换都在命令处理后落到这些点。
+		CanvasContentIdentity publishedCanvasIdentity;
+		std::uint64_t canvasViewRevision = 0;
+		auto publishCanvasView = [&]()
+		{
+			const CanvasFrameView view = resolveCanvasFrameView();
+			CanvasContentIdentity identity;
+			identity.workspace = view.workspace;
+			identity.pageIndex = view.pageIndex;
+			identity.canvasAvailable = view.canvas != nullptr;
+			if (view.page)
+			{
+				identity.workspaceGuid = view.workspaceGuid.Bytes();
+				identity.pageGuid = view.page->PageGuid().Bytes();
+				identity.deviceKey = view.deviceKey.Value();
+			}
+			if (canvasViewRevision != 0 && identity == publishedCanvasIdentity) return;
+			publishedCanvasIdentity = identity;
+			if (++canvasViewRevision == 0) ++canvasViewRevision;
+			if (observer_.canvasViewChanged)
+				observer_.canvasViewChanged(observer_.context, identity, canvasViewRevision);
+			DiagnosticOutput::Line line;
+			line << "[Draw3Diag][canvas-view] revision=" << canvasViewRevision <<
+				" workspace=" << static_cast<int>(identity.workspace) << " page=" << identity.pageIndex <<
+				" canvas=" << identity.canvasAvailable << " device=" << identity.deviceKey << " pageGuid=";
+			// 只写前 4 字节作短码，足以在同一份日志里对齐页，不写完整文档标识。
+			constexpr char kHex[] = "0123456789abcdef";
+			for (size_t index = 0; index < 4; ++index)
+				line << kHex[identity.pageGuid[index] >> 4] << kHex[identity.pageGuid[index] & 15];
+			line << std::endl;
+		};
 
 		auto updateCanvasNavigation = [&](int64_t nowQpc, const auto& commitViewport)
 		{
@@ -31666,6 +31698,7 @@ namespace Inkeys::Drawing::Draw3
 			}
 			if (navigationRefreshed && panHadFocus) forceFullPresent = true;
 			publishWhiteboardViewport(); // 平移帧最早的发布点，Freeze 相位与本帧视口同帧计算。
+			publishCanvasView();
 			pumpCanvasDebugProbes();
 			if (panDiagnostics && (canvasPan.Active() || viewportRefreshPending || viewportRecoveryPending || panGesture))
 				beginPanRenderTrace();
@@ -32114,6 +32147,7 @@ namespace Inkeys::Drawing::Draw3
 			// 命令处理后、idle 判定前同步白板纹理；主题/页/工作区变化必须能唤起整屏重合成。
 			syncWhiteboardPattern(forceFullPresent);
 			publishWhiteboardViewport(); // 翻页/冷页视角恢复/工作区切换在命令处理后落到这里。
+			publishCanvasView();
 			uint64_t scheduledOverviewStamp = displayedOverviewStamp;
 			markOverviewChanges(frameRegion, scheduledOverviewStamp);
 			if (pageOverviewDisplay.progressive || !panOverviewDisplay.fading.empty())
@@ -33804,6 +33838,7 @@ namespace Inkeys::Drawing::Draw3
 			forceFullPresent |= std::exchange(l2NormalizeNeedsFullPresent, false);
 			syncWhiteboardPattern(forceFullPresent);
 			publishWhiteboardViewport();
+			publishCanvasView();
 
 			const bool drawLaserTrail = laserLifecycle.phase != LaserTrailPhase::Inactive && laserOpacity > 0.0f;
 			// 单层增量路径直接按层范围解析已有覆盖纹理。

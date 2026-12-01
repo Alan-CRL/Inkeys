@@ -1,6 +1,7 @@
 ﻿#pragma once
 
 #include "Draw3.Bridge.h"
+#include "Draw3.CanvasFrameView.h"
 #include "Draw3.Recovery.h"
 #include "Draw3.HapticRequest.h"
 #include "Draw3.Shortcut.h"
@@ -453,6 +454,10 @@ namespace Inkeys::Drawing::Draw3
 			Bridge::CompletedStrokeKind::None;
 		bool selectionMode = true;
 		Bridge::Workspace workspace = Bridge::Workspace::Desktop;
+		// C3c：控制器此刻正在绘制的画布内容身份（不含 HWND）与其修订；切工作区/翻页时由绘制线程更新，
+		// 可能先于 workspace（已上屏后才发布）变化。0 表示本次运行尚未发布。
+		CanvasContentIdentity activeCanvas;
+		std::uint64_t canvasViewRevision = 0;
 		std::optional<Bridge::PresentationReadyIdentity> presentationReady;
 		std::optional<Bridge::PresentationReadyIdentity> presentationUiReady;
 		std::optional<Bridge::PresentationReadyIdentity> presentationSuspended;

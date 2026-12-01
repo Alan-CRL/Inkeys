@@ -34,13 +34,13 @@
 
 ## 3. C3c 产品边界与身份
 
-- [ ] `HostRuntimeSnapshot` 增加 `activeCanvas` 与 `canvasViewRevision`，绘制线程在视图变化时发布。
-- [ ] 形状 UI 快照附带 `CanvasContentIdentity`（新增字段）。
-- [ ] 现有 `[Draw3Diag]` 事件级日志补视图修订、内容身份短码、后端、叠加物计数；不加逐帧普通日志。
-- [ ] 新断言：切工作区/翻页后快照身份与控制器内部一致（放入现有 hidden test 或 control-fence 探针）。
-- [ ] spec：`draw3-integration.md` 写入四态合同与 `CanvasFrameView`/叠加物合同。
-- [ ] 门禁：完整构建；headless 全量；`--draw3-control-fence-test`、PPT 系列、`--draw3-whiteboard-storage-test`、`--draw3-hidden-test`。
-- [ ] 自审 → Codex 审查 → 修复 → 提交（回滚点 R3）。
+- [x] `HostRuntimeSnapshot` 增加 `activeCanvas` 与 `canvasViewRevision`，绘制线程在视图变化时发布。
+- [x] ~~形状 UI 快照附带 `CanvasContentIdentity`~~：不做，已有 `ShapeUiIdentity` 满足 R3（design §3.4）。
+- [x] 事件级 `[Draw3Diag][canvas-view]`（身份变化时一行）；叠加物计数留在呈现端摘要（design §3.4）。
+- [x] 新断言：hidden test 白板切换与白板翻页后 `activeCanvas` 一致（均在基线中途退出点之前执行）。
+- [x] spec：`draw3-integration.md` 新增 “C3 画布视图、屏幕叠加物与产品边界四态” 场景（按 Codex 审查修正四态表）。
+- [x] 门禁：完整构建；headless 全量；`--draw3-control-fence-test`、PPT 系列、`--draw3-whiteboard-storage-test`、`--draw3-hidden-test`。
+- [x] 自审 → Codex 审查 → 修复 → 提交（回滚点 R3，见 C3c 提交）。Codex 无代码缺陷；规范四态表与身份采样措辞、翻页身份断言已按审查修正。
 
 ## 4. C3d 输入测量会话
 

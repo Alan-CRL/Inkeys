@@ -21,6 +21,7 @@
 #include "Draw3.SpeedEraser.h"
 #include "Draw3.EraserCursor.h"
 #include "Draw3.FrameOverlay.h"
+#include "Draw3.CanvasFrameView.h"
 #include "Draw3.PalmEraser.h"
 #include "Draw3.PenDiagnostics.h"
 #include "Draw3.CanvasPanSettings.h"
@@ -136,6 +137,8 @@ export namespace Inkeys::Drawing::Draw3
 		bool (*recoveryRetryAllowed)(void*, std::uint64_t) noexcept = nullptr;
 		// 绘制线程直接调用：白板当前页视口变化（平移/翻页/冷页恢复/进入或离开白板）。必须无锁、不等待。
 		void (*whiteboardViewportChanged)(void*, const WhiteboardViewportSample&) noexcept = nullptr;
+		// C3c：绘制线程在发布点采样当前画布内容身份，与上次不同才调用；revision 从 1 起递增，回绕时跳过 0。
+		void (*canvasViewChanged)(void*, const CanvasContentIdentity&, std::uint64_t) noexcept = nullptr;
 		// 第二个参数：激光主体是否还在（主栏据此决定是否保持完整）。
 		void (*laserVisibilityChanged)(void*, bool, bool) = nullptr;
 		// C1.6b 崩溃恢复会话（Host 持有，可空）：白板存储的写前登记钩子，语义同 PagedInkStoreOptions 的同名字段。

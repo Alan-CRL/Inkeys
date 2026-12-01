@@ -92,6 +92,12 @@
 - 产品自检（隐藏窗口）：新增 `--draw3-contact-measurement-test`，在隐藏窗口上启动会话并通过测试钩子注入接触，同时运行产品 Host，断言产品协调器收不到任何 Down、Stop 后无串写。
 - 回归：`InkeysHeadlessTests --no-window` 全量（含公式 E、接续、手掌）、`--draw3-palm-eraser-test`、`--draw3-control-fence-test`、`--draw3-hidden-test`。
 
+### 3.4 实施调整（2026-12-01）
+
+- 形状 UI 快照不再追加 `CanvasContentIdentity`：已有的 `ShapeUiIdentity` 就带工作区、页 ID、页序号与文档代次，且不含 HWND，满足 R3。再加一份会重复，还会增加与 `drawpad-ui` 合并时 `ShapeInteraction.h` 的冲突。
+- 诊断只新增事件级 `[Draw3Diag][canvas-view]`（身份变化时一行：修订、工作区、页、设备键、页 GUID 前 4 字节）。叠加物计数保留在呈现端摘要 `LastFrameOverlaySummary()`，不写入逐帧日志，以免增加日常日志量。
+- 身份由 `publishCanvasView()` 在白板视口的三个发布点发布，只在身份变化时递增修订；Host 快照字段为 `activeCanvas`/`canvasViewRevision`，表示“内容已应用”，不代表已上屏。
+
 ## 5. 兼容与回滚
 
 - 每个子阶段独立提交；任一阶段回归可单独 `git revert`，不影响前一阶段。

@@ -1,5 +1,7 @@
 ﻿#pragma once
 
+#include <array>
+#include <cstddef>
 #include <cstdint>
 
 #include "Draw3.Bridge.h"
@@ -37,6 +39,21 @@ namespace Inkeys::Drawing::Draw3
 		traits.selectionKeepsPrimaryOutput = !Bridge::SelectionUsesAuxiliaryOutput(true, workspace, true);
 		return traits;
 	}
+
+	// 当前画布的内容身份（C3c）：工作区 GUID + 页 GUID + DeviceKey，不含 HWND 或显示器。
+	// 对外表示“控制器此刻正在绘制的内容”（内容已应用）；是否已上屏仍以 ShownFrameKey 回执为准。
+	// 白板/PPT/桌面切换或翻页时变化（按发布点采样，同一批命令的中间身份可能合并）；视口平移不改变身份。
+	struct CanvasContentIdentity
+	{
+		Bridge::Workspace workspace = Bridge::Workspace::Desktop;
+		std::array<std::uint8_t, 16> workspaceGuid = {};
+		std::array<std::uint8_t, 16> pageGuid = {};
+		std::uint64_t deviceKey = 0;
+		std::size_t pageIndex = 0;
+		// 当前页存在该设备画布；无文档或当前页没有该设备画布时为 false。
+		bool canvasAvailable = false;
+		friend bool operator==(const CanvasContentIdentity&, const CanvasContentIdentity&) = default;
+	};
 
 	// 与 Bridge::SelectionUsesAuxiliaryOutput 等价，只是从画布性质而不是工作区得出。
 	[[nodiscard]] constexpr bool CanvasSelectionUsesAuxiliaryOutput(const CanvasFrameTraits& traits,

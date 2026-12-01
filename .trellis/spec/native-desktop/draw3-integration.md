@@ -862,3 +862,63 @@ Good：关闭产品准入后，合法 Stop 仍到 owner并确认。Base：普通
 ### 验证
 
 `--draw3-pan-shift-test`（四类撤回、双缝贴回与采集、覆盖证明、回滚保票据、FIFO、驻留淘汰、空页释放、活槽迁移、恢复保底、模式切换）、`--draw3-pan-scroll-test`、`--draw3-pan-scroll-swapchain-test`、`--draw3-canvas-pan-feel-test`、`--draw3-control-fence-test`、`--draw3-whiteboard-storage-test`、`InkeysHeadlessTests.exe --no-window`。实测见 C2c `research/baseline-s1-20261129.md`、`checkpoint-s2-20261129.md`、`checkpoint-s4-20261129.md`，审查见 `research/review-c2c-20261129.md`。
+
+## Scenario: C3 画布视图、屏幕叠加物与产品边界四态
+
+### 1. Scope / Trigger
+
+修改 `DrawingController` 渲染路径中“当前画布”的取法、按工作区的渲染开关、帧尾光标／激光笔尖／调试标记的登记与绘制、`TransparentPresentationController::Present` 参数，或 Host 快照里与当前画布有关的字段时适用。第三步按环境组织呈现（独立全屏白板、桌面／PPT 分开）以这些接口为起点。
+
+### 2. Signatures
+
+- `Draw3.FrameOverlay.h`：`FrameOverlayKind{LaserTip, DrawingCursor, DebugMarker}`、`FrameOverlay{kind, bounds, redraw, payloadIndex, joinsConvergence}`、`FrameOverlaySet`、`FrameOverlaySummary`、`SummarizeFrameOverlays`。
+- `DrawingController.cpp`：`DrawFrameOverlays(renderer, overlays, laserTips, cursors, dpiScale, drawDebugMarkers)`；`CollectPanOverlayBounds(..., const FrameOverlaySet&, ...)`。
+- `TransparentPresentationController::Present(dirtyRects, presentFull, contentRevision, scroll, diagnostics, const FrameOverlaySet* overlays = nullptr)`、`LastFrameOverlaySummary()`。
+- `Draw3.CanvasFrameView.h`：`CanvasBackground{None, Draw3Pattern, ExternalFreeze}`、`CanvasFrameTraits`、`ResolveCanvasFrameTraits(workspace, owner)`、`CanvasSelectionUsesAuxiliaryOutput`、`CanvasSelectionIsPassThrough`、`CanvasContentIdentity`。
+- `Run()` 内 `resolveCanvasFrameView()`、`publishCanvasView()`；观察者 `DrawingControllerRuntimeObserver::canvasViewChanged`；`HostRuntimeSnapshot::activeCanvas`／`canvasViewRevision`；诊断行 `[Draw3Diag][canvas-view]`。
+
+### 3. Contracts
+
+- **叠加物只指三类**：激光笔尖、绘制光标（含橡皮精灵）、画布调试标记。`FrameOverlaySet` 的顺序就是绘制顺序（笔尖 → 各光标 → 调试标记），平移叠加物范围也按此顺序登记。激光主体、粒子、点击光波、清屏碎裂、调试板与墨迹交错，属于画布合成内容，不入列；“笔尖可独立呈现”不改变激光主体的可见性与清除语义。
+- 叠加物只写 backbuffer（第三步可改为独立表面），从不写 L0/L1/L2、热前像、页面历史或概览。收敛循环只处理 `joinsConvergence` 为真的项；常驻调试标记在帧脏区非空时直接并入。
+- 激光笔尖与调试标记总会登记一个占位项（可为空范围）；`FrameOverlaySummary` 只统计范围非空的项。现有 DComp/Win7Dwm/ULW 后端只记录摘要，提交行为与不传 `overlays` 时完全相同。
+- **渲染路径不直接判断工作区**：白板图案门控、平移准入、向 Freeze 发布视口、选择态输出目标、设备性能计帧都读 `CanvasFrameTraits`；当前页、设备画布、视口与内容身份从 `resolveCanvasFrameView()` 取。解析函数每次调用按此刻的活动文档求值、不缓存，所以帧内命令切换页或工作区后各点观察到的状态与原先一致。持久化、恢复、场景命令与输入准入的工作区判断不在此范围，文档槽仍在 `Run()` 内（第三步再搬）。`beginViewportRefresh` 写视口，保留自己的可变取法；raster key 只来自 `currentRasterKey()`。
+- **内容身份不含 HWND／显示器**：`CanvasContentIdentity = {workspace, workspaceGuid, pageGuid, deviceKey, pageIndex, canvasAvailable}`。`publishCanvasView()` 与白板视口在同样三个时点（平移帧、命令处理后 idle 判定前、帧尾合成前）**采样**，采样到的身份与上次发布不同才递增修订并回调观察者：首次发布修订为 1，回绕时跳过 0。工作区切换、普通翻页、白板冷页完成后的内部 SetPage 都会经过这些采样点；同一批命令里被后续命令覆盖的中间身份可能被合并，PPT 重建若保留工作区 GUID、页 GUID 与页序号则修订不变，PPT 占位画布同样带身份。视口平移不改变身份。形状 UI 快照沿用已有的 `ShapeUiIdentity`（工作区、页 ID、页序号），同样不含 HWND；其 `documentGeneration` 是编辑场景代次（Clear/Undo/Redo 也会推进），不能与 `canvasViewRevision` 对齐。
+- **产品边界四态**，调用方不得混用：
+
+  | 状态 | 机制 | 不代表 |
+  | --- | --- | --- |
+  | 状态已发布 | `StateBridge::PublishState`（返回 `void`）更新快照 `revision`；`PublishProductPage` 返回 `true` 表示桥中已是该页或页状态已发布；`HostRuntimeSnapshot::appliedProductRevision` 只表示 owner 已应用偏好 | 工作区命令已执行、已绘制或已上屏 |
+  | 命令已受理 | `Bridge::CommandResult::Accepted`：已入队，形状预览可能与队尾合并 | 命令已执行 |
+  | 命令处理结束 | `commandProcessed` 回调：命令出队后处理完毕，**包括**场景不匹配或被取消 | 内容已改变 |
+  | 内容已应用 | 控制器侧：`contentRevision`（有无内容变化或显式退休旧版本时推进；同页第二笔等编辑走快捷键上下文的独立版本）、`activeCanvas`/`canvasViewRevision`（正在绘制的画布身份） | 目标画面已显示 |
+  | 已提交呈现 | `presentedContentRevision`：成功提交的内容版本；PPT `presentationReady`：目标页成功提交后发布，渐进恢复时首个概览或空白帧即可满足 | 系统已显示到屏幕 |
+  | 已确认上屏 | `ShownFrameKey` → `ConfirmShownFrame`：另行校验场景、输出与窗口可见性，并经 `DwmFlush` | — |
+
+  PPT 页码就绪不等于画布就绪；`activeCanvas` 可能先于 `HostRuntimeSnapshot::workspace`（上屏后才发布）变化；快照的其他字段也可能来自不同发布时点。
+
+### 4. Validation & Error Matrix
+
+| 情况 | 期望 |
+| --- | --- |
+| 无激光、无绘制光标、调试关闭 | 列表仍有笔尖与标记两个空占位项；摘要计数为 0 |
+| 帧脏区越界保护（>16 或重叠） | 外接矩形并入全部叠加物范围，全部重画 |
+| 滚动帧同帧整帧重试 | 复用同一份列表与重画标志 |
+| 无文档／当前页无该设备画布 | 视图 `canvas == nullptr`，滚动跟踪与占位关闭，`canvasAvailable == false` |
+| Freeze 归属、非白板 | 发布非活动视口样本；Draw3 归属时视口发布在编译期关闭 |
+
+### 5. Good / Base / Bad Cases
+
+- Good：新增“画在最上层、每帧可能移动”的内容时加一个 `FrameOverlayKind`，在 `DrawFrameOverlays` 中按顺序绘制，并同步平移登记与摘要。
+- Base：只改光标外观，不碰列表结构。
+- Bad：把激光主体或粒子塞进叠加物列表；在渲染路径重新写 `activeWorkspace == Whiteboard`；用 HWND 或显示器作为内容身份。
+
+### 6. Tests Required
+
+- headless：`draw3_dirty_region_tests.cpp` 的 `CheckFrameOverlaySet`；`draw3_bridge_tests.cpp` 的 `TestCanvasFrameTraits`（全部工作区 × 两种图案归属 × 选择态／辅助输出组合与原表达式逐一等价）。
+- 产品自检：`--draw3-pan-scroll-test`（经 `DrawFrameOverlays` 画光标后 backbuffer 变化、L2 逐像素不变）、`--draw3-pan-scroll-swapchain-test`、`--draw3-hidden-test`（DComp 呈现摘要、白板切换后 `activeCanvas` 一致）及 C2 缓存／平移系列。
+
+### 7. Wrong vs Correct
+
+- Wrong：在 `composeFrame` 末尾再追加一段 `DrawTransientDrawingCursor`。Correct：登记到 `FrameOverlaySet`，由 `DrawFrameOverlays` 绘制。
+- Wrong：在帧开头缓存一份视图供整帧使用。Correct：在每个使用点调用 `resolveCanvasFrameView()`，保持原有求值时机。

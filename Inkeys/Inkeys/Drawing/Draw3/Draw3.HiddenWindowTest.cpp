@@ -2090,6 +2090,7 @@ namespace Inkeys::Drawing::Draw3
 
 				Bridge::ProductState whiteboardState;whiteboardState.workspace=Bridge::Workspace::Whiteboard;whiteboardState.tool=Bridge::Tool::Pen;whiteboardState.selectionMode=false;
 				PublishProductState(whiteboardState);
+				const auto beforeWhiteboardCanvas = ProductHost().RuntimeSnapshot();
 				PublishProductWorkspace(Bridge::Workspace::Whiteboard);
 				const auto adoptWhiteboardStyle = []
 				{
@@ -2114,6 +2115,18 @@ namespace Inkeys::Drawing::Draw3
 					return state.workspace == Bridge::Workspace::Whiteboard && state.presentationInputReady &&
 						!state.whiteboardLoadPending && DrawpadPresentationReady(whiteboardState, state);
 				}), "switch to hidden whiteboard with a matching adopted style", failures);
+				// C3c：控制器发布的当前画布内容身份（不含 HWND）跟随工作区切换，并与就绪页一致。
+				modeSucceeded &= Check(WaitUntil([&]
+				{
+					const auto state = ProductHost().RuntimeSnapshot();
+					const auto& canvas = state.activeCanvas;
+					return state.canvasViewRevision > beforeWhiteboardCanvas.canvasViewRevision &&
+						canvas.workspace == Bridge::Workspace::Whiteboard && canvas.canvasAvailable &&
+						canvas.pageIndex == state.currentPageIndex &&
+						canvas.workspaceGuid != beforeWhiteboardCanvas.activeCanvas.workspaceGuid &&
+						canvas.workspaceGuid != std::array<std::uint8_t, 16>{} &&
+						canvas.pageGuid != std::array<std::uint8_t, 16>{};
+				}), "active canvas identity follows the whiteboard switch", failures);
 				modeSucceeded &= CheckHiddenControllerMousePan(drawpad, viewportObservation, failures);
 				// 真实 Controller/Host 切页：同布尔内容也必须取得新版本，旧页成功帧不能冒充就绪。
 				const auto firstWhiteboardPage = ProductHost().RuntimeSnapshot().currentPageIndex;
@@ -2131,10 +2144,20 @@ namespace Inkeys::Drawing::Draw3
 							state.contentRevision > before.contentRevision &&
 							DrawpadPresentationReady(whiteboardState, state);
 					}), name, failures)) return false;
+					// C3c：同工作区翻页也换内容身份：页序号跟随、页 GUID 改变、修订推进，工作区 GUID 不变。
+					const bool identityFollows = Check(WaitUntil([before, page]
+					{
+						const auto state = ProductHost().RuntimeSnapshot();
+						const auto& canvas = state.activeCanvas;
+						return state.canvasViewRevision != before.canvasViewRevision &&
+							canvas.workspace == Bridge::Workspace::Whiteboard && canvas.canvasAvailable &&
+							canvas.pageIndex == page && canvas.pageGuid != before.activeCanvas.pageGuid &&
+							canvas.workspaceGuid == before.activeCanvas.workspaceGuid;
+					}), "active canvas identity follows the whiteboard page", failures);
 					auto stale = ProductHost().RuntimeSnapshot();
 					stale.presentedContentRevision = before.presentedContentRevision;
 					return Check(!DrawpadPresentationReady(whiteboardState, stale),
-						"whiteboard rejects the previous page presented content proof", failures);
+						"whiteboard rejects the previous page presented content proof", failures) && identityFollows;
 				};
 				modeSucceeded &= switchWhiteboardPage(Bridge::CommandType::NextPage,
 					firstWhiteboardPage + 1, false, "empty whiteboard pages advance content revision");
