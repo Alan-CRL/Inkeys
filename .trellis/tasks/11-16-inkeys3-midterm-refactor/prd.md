@@ -25,8 +25,8 @@
 | 第0步 | `11-16-logging-system-refactor` 日志系统重构 | 已完成（cfe8329d、f8990ad6，已归档） | 本轮核心：重建日志框架、规范现有日志、设置页日志选项、调试输出转日志、PptCOM 共用输出 |
 | 第0步后续 | 白板切换失败诊断闭环 | 未建 | 依赖第0步日志基座；对应调研文档 §4 / P0 清单 |
 | 第1步 | UI3 Bar 分层封装 | 未建 | — |
-| 第2步 | `11-17-win7-ulw-presentation` Draw3 透明画布呈现 | 保持开启（`refactoring/draw`） | 与第1步（`refactoring/drawpad-ui`）并行；原有 A `11-17-dcomp-waitable-latency`、B `11-17-ulw-texture-pipeline` 继续由第二步追踪，待 Win7 实机验证。 |
-| 第4步 | `11-19-draw3-input-backends` 输入后端、白板触控板拖动与实时笔锋 | 规划中（`refactoring/draw`） | 提前至第三步之前实施；详细规则见子任务的 11 月 19 日调查。 |
+| 第2步 | `11-17-win7-ulw-presentation` Draw3 透明画布呈现 | 已归档（2026-12-01，用户实测基本无问题；`refactoring/draw`，未 push） | 与第1步（`refactoring/drawpad-ui`）并行；原有 A `11-17-dcomp-waitable-latency`、B `11-17-ulw-texture-pipeline` 等 6 个子任务均已归档。 |
+| 第4步 | `11-19-draw3-input-backends` 输入后端、白板触控板拖动与实时笔锋 | 已归档（2026-12-01，用户实测基本无问题；`refactoring/draw`，未 push） | 提前至第三步之前实施；详细规则见子任务的 11 月 19 日调查。 |
 | 第4步后续 | `11-20-draw3-canvas-gesture-fullscreen` 画布手势屏蔽与全屏窗口 | 已完成（5a516f31，真机通过，已归档） | WM_POINTER 反馈关闭、鼠标兼容信息条、桌面 Drawpad 全屏与非全屏开关、ULW 单窗口选择态。 |
 | 第3步 | 多画布与窗口架构 | 未建 | 排在第四步之后，架构未定案。 阶段 C1 讨论转入（2026-11-23，用户决定）：① 光标等叠加物放到独立表面，Win8+ 用单独的 DComp visual；② DComp 不可用时用一张“不含叠加物的画面”缓存纹理替代，合入方式与 L0、L1 并入 L2 类似，内存按需分配并考虑缩减；③ “按下的橡皮下面已知为空、直接清除”的快路径，有了②之后收益大半被覆盖，届时再评估。背景见 `11-23-draw3-phase-c1-dirty-regions/prd.md` 后半部分。 C1 实机后转入（2026-11-24，用户决定）：④ 橡皮光标仍导致擦除明显卡顿，C1 第 9 步“光标精灵预烘焙”不在 C1 做，并入①一起处理（C1 日志中无重建的帧出现 13–15ms CPU 光栅尖峰，推测为光标跨档重烘焙，Debug 构建，未验证）；⑤ 激光笔书写有一定抽动，届时排查（可先对比关闭预测时是否改善）。 C2 调研转入（2026-11-28）：⑥ 白板交换链保持 `FLIP_SEQUENTIAL`（`FLIP_DISCARD` 不允许脏矩形，书写帧会变成整帧合成）；⑦ 白板进入独立 DComp 树后，评估用 `IDCompositionVirtualSurface` 承载落定内容，让平移、缩放由合成器完成，见 `11-24-draw3-phase-c2-canvas-tile-cache/research/flip-model-whiteboard-20261128.md`。 ⑧ 第3步最后（2026-11-28 用户决定）：按新的画布与窗口设计重新确定合成缓存与热前像的默认大小（C2 期间保持合成 192 MiB / 512 槽、热前像 64 MiB / 20 条），并允许用户自定义；C2c 的视口驻留余量（四向独立参数，默认各 1/4 视口宽/高）届时一并按白板虚拟边界调整。 |
 | 第3步后续 | 置顶专项 | 未建 | 画布架构重置后再开。范围包括：Wine 下置顶组 Z 序严格复核失败导致 Host 启动失败（2026-11-21），以及此前的 Win7 置顶问题。方向是“窗口出现即可，层级交给周期置顶刷新兜底”。证据见 `research/实机日志问题记录_置顶_Win7卡顿_Optimus_2026-11-21.md` §1 |
