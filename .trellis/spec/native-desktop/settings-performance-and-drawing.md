@@ -7,7 +7,7 @@
 ## 2. Signatures
 
 - `RenderPipeline::Scheduler::SetFrameRate(int)` 与进程级 `RenderPipeline::SetFrameRate(int) noexcept`：共享界面帧率。
-- `Host::SetGeneralDrawingOptions(bool multiTouch, bool tailCorrection, int predictionMode) noexcept`：传统头不前置声明 module 所属枚举；Controller 内部接口使用 `InkPredictionMode`。
+- `Host::SetGeneralDrawingOptions(bool multiTouch, int predictionMode) noexcept`：传统头不前置声明 module 所属枚举；Controller 内部接口使用 `InkPredictionMode`。
 - `Host::SetLaserOptions(bool multiTouch, const CanvasParticleOptions& particles) noexcept`：多指偏好受 Host 的全局多指约束；`CanvasParticleOptions` 含总开关、飘散方向、三个子项、点击光波与数量上限 `limit`（0–3），打包为 `LaserParticleOptions`（数量上限占 bit6–7，`PackLimit` / `LaserParticleLimitFromOptions`）后交给 Controller。
 - `CreateStrokeModelConfiguration(int dpiX, StrokeTimingProfileId profile = Fps120)`：整套画布模型参数。
 - `Host::CanvasInformation() const -> std::string`：复制 owner 已发布的 UTF-8 初始化文本，不在 UI 线程访问 COM。
@@ -22,7 +22,6 @@
 | Drawing.FrameRate | 120；30/60/120/240 | 下次启动，完整 profile，不仅改等待时间 |
 | Drawing.MultiTouchEnabled | true | 多指绘图总开关：新独立 Touch 绘图准入 |
 | Drawing.MultiTouchTools.{Pen,Highlighter,Eraser,Shape} | 全 true | 多指绘图按工具子项（2026-11-20），总开关开启时按批次工具判定新独立 Touch；Pen 含 HardPen，Shape 含旧直线/矩形与一笔画通用图形；需要两步及以上的构造图形一律单指 |
-| Drawing.PenTailCorrectionEnabled | true | 新笔锁存，完成态拟合读取该笔值 |
 | Drawing.InkPredictionMode | 2；0/1/2 | 新笔锁存，0=Disabled、1=StrokeEnd、2=Kalman |
 | Drawing.Laser.MultiTouchEnabled | false | 多指绘图的“激光笔”子项：后续新 Laser Touch，受全局多指约束 |
 | Drawing.Particles.{Enabled,Direction,LaserTrail,LaserDissolve,ClearDissolve} | false/0/true/true/true | 效果位在激光生命周期 Inactive 时锁存；Direction 0 向左上、1 向右上 |
@@ -57,7 +56,7 @@
 - 性能页“底层设置”首行为 `##draw3-input-mode`（输入方式，重启生效）。说明行为固定用户文案 `InputMode.E`（“决定设备消息的输入方式，一些选项可能与触控板手势冲突。”），不再拼接实际后端、大屏指定或重启提示（`NextInputBackendDiffers` 已删除）。实际后端与回退原因只在“软件调试 → 画布初始化输出”展示：`InputFallback` 非空时与呈现/交换链回退同位置显示警告条 `##canvas-input-fallback`（标题 `DebugSoftware.InputFallback`，正文“已从 {首选} 回退到 {实际}。”+ 各失败原因；首选取手选偏好，自动取解析结果）。`ComboRow/ComboBox` 支持单个 `disabledItem`（置灰、点击不提交、方向键/Home/End 跳过）。
 - 设置→绘制→白板：系统低于 Win11 且实际后端为 RTS 扩展/基础 XY 时，在“白板拖动惯性”上方用 `Design::Notice` 显示 RTS 不兼容触控板拖动；Win11 实际 RTS 且窗口注册不可用时改显示“当前系统或设备无法在 RealTimeStylus 模式下使用此手势”。“白板拖动惯性”上方常驻 ⓘ `CanvasPanInertia.TouchpadRequirement`（“触控板手势需要 Windows 8.1 或更高版本及精确式触控板。”）。
 - 绘制页“触摸”分区的 `##draw-multi-touch` 是多指绘图总开关，下方内联 `##draw-multi-touch-tools`：绘制/荧光笔/激光笔/橡皮/图形（一笔画），总开关关闭时原位禁用并保留勾选（同实时笔锋）。激光笔项写 `Laser.MultiTouchEnabled` 并经 `SetLaserOptions` 发布，其余四项经 `Host::SetMultiTouchToolOptions` 整组发布；原独立行 `##draw-laser-multi-touch` 与 `Draw.Laser.MultiTouch` 文案已删除。
-- 绘制效果页“实时笔锋”位于“抬笔笔锋修正”之后，内联鼠标/触摸/笔；总开关关闭时子项原位置灰并保留勾选。启动与改值经 `Host::SetLiveTaperOptions` 整组发布。
+- 绘制效果页“实时笔锋”位于“墨迹预测”之后（“抬笔笔锋修正”设置项已于 2026-12-01 删除，抬笔收尾始终生效），内联鼠标/触摸/笔；总开关关闭时子项原位置灰并保留勾选。启动与改值经 `Host::SetLiveTaperOptions` 整组发布。
 - `Drawing.FrameRate` 只在启动时选定 profile；设置页改档只写配置（带重启提示），当前会话帧循环仍按启动值运行。实机验证帧率相关行为时必须先重启再测。
 - 共享 Scheduler 保留原子请求、固定顺序、唯一 render owner、Idle/Continue/Retry 和设备恢复；帧率变更不制造永久渲染，也不修改动画倍率或输入采样。
 - 画布设备、adapter、交换链和 RTS 信息在实际初始化/恢复/Resize 边界发布。初始化新代次清旧成功详情，停止后明确标为最后记录；Hardware 偏好不等于实际 Hardware，DComp 偏好不等于最终呈现模式。

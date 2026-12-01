@@ -32,7 +32,8 @@
     "11-24-draw3-phase-c2-canvas-tile-cache",
     "11-24-uink-1-1-adaptation",
     "11-24-draw3-phase-c13-particle-density",
-    "11-26-inkeys-crash-recovery"
+    "11-26-inkeys-crash-recovery",
+    "12-01-draw3-pen-up-tail-rebalance"
   ],
   "parent": null,
   "relatedFiles": [],
