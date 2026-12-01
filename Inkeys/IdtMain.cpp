@@ -11,6 +11,17 @@
  * @email		alan-crl@foxmail.com
 */
 
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include "Inkeys/Helper/Ui3PresentationFixtureAuth.h"
+#include <cstddef>
+#include <cstdint>
+
+#ifdef MessageBox
+#undef MessageBox
+#endif
+
 import Inkeys.Helper.CrashHandler;
 import Inkeys.UI.Setting;
 import Inkeys.UI.Bar;
@@ -42,6 +53,9 @@ import Inkeys.Drawing.Draw3.graphics_initialization;
 import Inkeys.Drawing.Draw3.renderer;
 import Inkeys.Drawing.Draw3.ink_prediction;
 import Inkeys.Drawing.Draw3.transparent_presentation;
+import Inkeys.UI.UI3.PresentationProbe;
+
+using namespace Inkeys::UI::UI3;
 
 #include "IdtMain.h"
 #include "Inkeys/Drawing/Draw3/Draw3.DiagnosticOutput.h"
@@ -49,11 +63,11 @@ import Inkeys.Drawing.Draw3.transparent_presentation;
 #include "Inkeys/Helper/FailedCleanupDeadline.h"
 #include "Inkeys/Helper/FailedCleanupRealCases.h"
 #include "Inkeys/Helper/Helper.Fatal.h"
-#include "Inkeys/Helper/Ui3PresentationFixtureAuth.h"
-#include "Inkeys/UI/Bar/Bar.Presentation.Source.h"
-#include "Inkeys/UI/Bar/Bar.InteractionWorker.h"
-#include "Inkeys/UI/StartupPlacement.h"
+#include <algorithm>
+#include <cmath>
+#include <optional>
 #include "Inkeys/UI/StartupPreview.Effect.h"
+#include "Inkeys/UI/Setting/Setting.PointerInput.h"
 #include "PptSettingsPersistence.h"
 #include "ShutdownProgressTrace.h"
 #include "PptWaitingDiagnostics.h"
@@ -100,6 +114,9 @@ int RunShapeCoreTests();
 #include <lm.h>
 #include <shellscalingapi.h>
 #include <shlobj.h>
+
+import Inkeys.UI.StartupPlacement;
+import Inkeys.UI.Bar.PresentationSource;
 #pragma comment(lib, "netapi32.lib")
 
 #ifdef MessageBox
@@ -1243,7 +1260,8 @@ namespace
 			for (const bool largeScreen : { false, true })
 			{
 				Inkeys::ConfigDetail::SetDefaultLargeScreenDevice(largeScreen);
-				const int defaultMode = largeScreen ? 1 : 0;
+				// 小尺寸模式起默认统一为基础量模式 1，不再随大屏设备变化；保留两种设备循环以确认与设备无关。
+				const int defaultMode = 1;
 				Inkeys::Config scaleDefaults;
 				if (scaleDefaults.UI.Bar.UseTaskbarHeightAsScaleBase.load() != defaultMode)
 					return 1;
@@ -2098,6 +2116,34 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 			LocalFree(arguments);
 			if (count != 2) return 2;
 			return Inkeys::UI::Bar::RunGeometryAttributeOffscreenTest();
+		}
+		if (count > 1 && wcscmp(arguments[1], L"--ui3-golden-dump") == 0)
+		{
+			if (count != 3) { LocalFree(arguments); return 2; }
+			const std::wstring outputDirectory = arguments[2];
+			LocalFree(arguments);
+			return Inkeys::UI::Bar::RunUi3GoldenDump(outputDirectory.c_str());
+		}
+		if (count > 1 && wcscmp(arguments[1], L"--ui3-trace-dump") == 0)
+		{
+			if (count != 3) { LocalFree(arguments); return 2; }
+			const std::wstring outputDirectory = arguments[2];
+			LocalFree(arguments);
+			return Inkeys::UI::Bar::RunUi3TraceDump(outputDirectory.c_str());
+		}
+		// 第二宿主验证：主栏内容画进测试自建的帧目标与外部上下文；不创建任何 HWND。
+		if (count > 1 && wcscmp(arguments[1], L"--ui3-host-offscreen-test") == 0)
+		{
+			LocalFree(arguments);
+			if (count != 2) return 2;
+			return Inkeys::UI::Bar::RunUi3HostOffscreenTest();
+		}
+		// UI3 自动脏区离屏验证：完整主栏场景，逐项核对实际变化像素落在登记表脏区内；不创建 HWND。
+		if (count > 1 && wcscmp(arguments[1], L"--ui3-attribute-dirty-test") == 0)
+		{
+			LocalFree(arguments);
+			if (count != 2) return 2;
+			return Inkeys::UI::Bar::RunUi3AttributeDirtyTest();
 		}
 		if (count > 1 && wcscmp(arguments[1], L"--shape-tool-state-test") == 0)
 		{
@@ -3216,6 +3262,8 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 		"Experimental.Inkeys3.UI3.BackgroundOpacity",
 		"Experimental.Inkeys3.UI3.ContentOpacity",
 		"Experimental.Inkeys3.UI3.StartupPreview.CachedStartupBarWidthDip",
+		"Experimental.Inkeys3.UI3.StartupPreview.CachedStartupBarWidthDipCompact",
+		"Experimental.Inkeys3.UI3.SizeMode",
 		"UI.Bar.Zoom2", "UI.Bar.UseTaskbarHeightAsScaleBase", "UI.Bar.StartupPlacement" });
 	// 调试开关只启用慢速成功观察，不授权失败注入。
 	if (startupMiniConfig.Experimental.Inkeys3.UI3.Debug.DelayWaitingOperations)
@@ -3277,8 +3325,14 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 			startupMiniConfig.Experimental.Inkeys3.UI3.BackgroundOpacity.load());
 		previewOptions.contentOpacity = Inkeys::NormalizeResidentContentOpacity(
 			startupMiniConfig.Experimental.Inkeys3.UI3.ContentOpacity.load());
-		previewOptions.cachedWidthDip =
-			Inkeys::UI::StartupPreview::ResolveCachedStartupBarWidthDip(
+		// 启动预览按本次界面尺寸绘制：小尺寸读取独立缓存宽度，高度与折叠外形按 42.5 DIP，任务栏基础量两档统一为 48。
+		const auto startupSizeMode = NormalizeBarSizeMode(startupMiniConfig.Experimental.Inkeys3.UI3.SizeMode.load());
+		const auto& startupSizeMetrics = ResolveBarSizeMetrics(startupSizeMode);
+		previewOptions.compact = startupSizeMode == BarSizeMode::Compact;
+		previewOptions.cachedWidthDip = previewOptions.compact
+			? Inkeys::UI::StartupPreview::ResolveCachedStartupBarWidthDip(
+				startupMiniConfig.Experimental.Inkeys3.UI3.StartupPreview.CachedStartupBarWidthDipCompact.load(), true)
+			: Inkeys::UI::StartupPreview::ResolveCachedStartupBarWidthDip(
 				startupMiniConfig.Experimental.Inkeys3.UI3.StartupPreview.
 				CachedStartupBarWidthDip);
 		previewOptions.barZoom = startupMiniConfig.UI.Bar.Zoom2;
@@ -3291,21 +3345,21 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 			previewOptions.dpi = taskbarMonitor->effectiveDpiX;
 			previewOptions.uiBaseScale = Inkeys::Display::ResolveUiScaleBase(
 				taskbarMonitor->effectiveDpiX, taskbarMonitor->taskbarThicknessPx, 0, 0,
-				scaleBaseMode);
+				scaleBaseMode, startupSizeMetrics.barHeight, startupSizeMetrics.taskbarBasicQuantity);
 			previewOptions.desktopDockLine = Inkeys::Display::ResolveDesktopBottomDockLine(*taskbarMonitor);
 			monitorInfo.rcMonitor = taskbarMonitor->bounds;
 			monitorInfo.rcWork = taskbarMonitor->workArea;
 		}
 		else previewOptions.uiBaseScale = Inkeys::Display::ResolveUiScaleBase(
-			startupDpi, 0, 0, 0, scaleBaseMode);
+			startupDpi, 0, 0, 0, scaleBaseMode, startupSizeMetrics.barHeight, startupSizeMetrics.taskbarBasicQuantity);
 		previewOptions.monitorBounds = monitorInfo.rcMonitor;
 		previewOptions.workArea = monitorInfo.rcWork;
 		previewOptions.contentBounds = Inkeys::UI::StartupPreview::ResolveStartupPreviewBounds(
 			previewOptions.monitorBounds, previewOptions.workArea,
 			previewOptions.cachedWidthDip,
-			Inkeys::UI::StartupPreview::DefaultStartupBarHeightDip,
+			startupSizeMetrics.barHeight,
 			previewOptions.dpi, previewOptions.barZoom, startupPlacement, previewOptions.uiBaseScale,
-			previewOptions.desktopDockLine);
+			previewOptions.desktopDockLine, startupSizeMetrics.mainButtonSide);
 		previewOptions.progress = &startupProgress;
 		previewOptions.requestBarAlpha = [](std::uint8_t alpha)
 			{ Inkeys::UI::Bar::RequestPresentationAlpha(alpha); };
@@ -3560,9 +3614,14 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 				config.Experimental.Inkeys3.UI3.ContentOpacity);
 			config.Experimental.Inkeys3.UI3.BackgroundOpacity = backgroundOpacity;
 			config.Experimental.Inkeys3.UI3.ContentOpacity = contentOpacity;
+			// 界面尺寸只保留 0/1；必须在 Bar 与翻页控件初始化前发布，首帧即按所选尺寸构建。
+			const int sizeMode = static_cast<int>(NormalizeBarSizeMode(
+				config.Experimental.Inkeys3.UI3.SizeMode));
+			config.Experimental.Inkeys3.UI3.SizeMode = sizeMode;
 			if (!config.Write())
 				Inkeys::Log::Warn(Inkeys::Log::Module::Config, "main.json 写回失败，保留现存配置文件");
 			Inkeys::UI::Bar::SetThemeMode(themeMode);
+			Inkeys::UI::Bar::SetSizeMode(sizeMode);
 			Inkeys::UI::Bar::SetResidentOpacity(backgroundOpacity, contentOpacity);
 			Inkeys::UI::Bar::SetAnimationOptions(
 				static_cast<bool>(config.Experimental.Inkeys3.UI3.Animation.Enable),
@@ -4095,7 +4154,16 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 		settingSpec.largeIcon = applicationIcon;
 		settingSpec.smallIcon = applicationIcon;
 		settingSpec.cursor = LoadCursorW(nullptr, IDC_ARROW);
-		settingSpec.bindMessages = false;
+		// 与主栏一样经 HiMsg 子类过滤：触摸/笔派生的兼容鼠标不进入 ImGui（笔悬停除外）。
+		// 设置没有队列消费者，Filter::None 不入队，其余消息 Discard 继续原窗口过程。
+		settingSpec.bindMessages = true;
+		settingSpec.messageOptions.filter = Inkeys::Message::Filter::None;
+		settingSpec.messageCallback = [](HWND, UINT message, WPARAM wParam, LPARAM)
+			{
+				return Inkeys::UI::Setting::PointerInput::FilterChannelMouse(message, wParam)
+					? Inkeys::Message::Reply{ Inkeys::Message::Action::Handled, 0 }
+					: Inkeys::Message::Reply{ Inkeys::Message::Action::Discard, 0 };
+			};
 		windowSpecs.push_back(std::move(settingSpec));
 
 		Inkeys::Window::WindowSpec displayObserver;
@@ -4498,14 +4566,20 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 			(void)ChangeStateModeToPenIfIdle();
 		// Bar 渲染线程只发布有限 DIP；主线程沿既有配置路径去重落盘。
 		double committedStartupWidthDip = 0.0;
+		// 首帧宽度写回首帧所在档位的缓存字段（档位与宽度同批发布），两种尺寸互不覆盖。
+		bool committedStartupCompact = false;
 		if (Inkeys::UI::StartupPreview::TakeCommittedStartupBarWidthDip(
-			committedStartupWidthDip)
+			committedStartupWidthDip, &committedStartupCompact)
 			&& Inkeys::UI::StartupPreview::ShouldWriteCachedStartupBarWidthDip(
-				config.Experimental.Inkeys3.UI3.StartupPreview.CachedStartupBarWidthDip,
+				committedStartupCompact
+					? config.Experimental.Inkeys3.UI3.StartupPreview.CachedStartupBarWidthDipCompact.load()
+					: config.Experimental.Inkeys3.UI3.StartupPreview.CachedStartupBarWidthDip.load(),
 				committedStartupWidthDip))
 		{
-			config.Experimental.Inkeys3.UI3.StartupPreview.CachedStartupBarWidthDip =
-				committedStartupWidthDip;
+			if (committedStartupCompact)
+				config.Experimental.Inkeys3.UI3.StartupPreview.CachedStartupBarWidthDipCompact = committedStartupWidthDip;
+			else
+				config.Experimental.Inkeys3.UI3.StartupPreview.CachedStartupBarWidthDip = committedStartupWidthDip;
 			if (!config.Write())
 				Inkeys::Log::Warn(Inkeys::Log::Module::Config,
 					"启动占位总宽度写回失败，本次启动继续运行");

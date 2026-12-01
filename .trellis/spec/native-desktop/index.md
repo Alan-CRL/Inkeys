@@ -17,6 +17,7 @@
 - [whiteboard.md](whiteboard.md)：白板初版菜单、每页主题、按页存储与冷读撤回语义、底栏恢复合同。
 - [canvas-pan.md](canvas-pan.md)：白板导航事件顺序、可靠释放、向量惯性与独立诊断开关。
 - [canvas-pan-release-quality.md](canvas-pan-release-quality.md)：释放支持、Touch空间进展/停止年龄、boost与呈现速度分工。
+- [ui3-layers.md](ui3-layers.md)：UI3 四层责任、`UI/UI3/` 模块表、依赖方向、帧目标/帧事务/输入接入的宿主合同、产品层引用约定与 UI3 日志规则。
 - [ui3-render-diagnostics.md](ui3-render-diagnostics.md)：UI3 当前回调采样、限频聚合、非阻塞日志与无窗口验证边界。
 - [input-and-ink.md](input-and-ink.md)：RTS、鼠标归一化、多点触控、墨迹合成和历史记录。
 - [ui-pointer-session.md](ui-pointer-session.md)：Bar/PPT 私有 Raw Mouse、WM_TOUCH 来源会话、窗口外拖动与取消合同。
@@ -29,6 +30,7 @@
 - [configuration-i18n-and-assets.md](configuration-i18n-and-assets.md)：配置模式、二十语言映射、菜单排序与热切换、国际化生成链及字体资源归属。
 - [settings-performance-and-drawing.md](settings-performance-and-drawing.md)：性能页、两套帧率、通用绘图每笔锁存和画布初始化信息合同。
 - [settings-attention-notes.md](settings-attention-notes.md)：设置说明下的信息提示、响应式测高、文案分离与无窗口专项。
+- [settings-component-editor.md](settings-component-editor.md)：设置组件页主栏编辑器：与实栏共享的内容编排、沙盒预览、UI3 拖放及落点、预乘合成与页面动效、组件库页面。
 - [settings-navigation.md](settings-navigation.md)：设置页分类树、导航表（唯一数据源）、旧入口重定向、分组状态与空页约定。
 - [pen-haptics.md](pen-haptics.md)：笔触觉 Host 注入、设备绑定、UI3 接触凭据、失败回退与无窗口验证合同。
 - [pen-width.md](pen-width.md)：画笔DIP、设备预设身份、显示上下文、连续输出与配置迁移合同。

@@ -218,6 +218,7 @@ Inkeys::Business::PenWidth::Selection GetPenWidthSelection(const StateModeClass&
 Inkeys::Business::PenWidth::Family GetPenWidthFamily(const StateModeClass& snapshot) noexcept;
 Inkeys::Business::PenWidth::Metrics GetPenWidthMetrics(const StateModeClass& snapshot) noexcept;
 Inkeys::Business::PenWidth::Context GetPenWidthContext();
+Inkeys::Business::PenWidth::Context ReadPenWidthContext();
 bool ApplyPenWidthContext(Inkeys::Business::PenWidth::Context context);
 bool SetPenWidthPresetIfRevision(int index, std::uint64_t expectedRevision, bool setMemory = true);
 void RestorePenWidthSelections(Inkeys::Business::PenWidth::Selection brush,

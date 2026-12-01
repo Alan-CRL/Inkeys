@@ -4,9 +4,11 @@
 #include "../../IdtConfiguration.h"
 #include "../UI/StartupPreview.Effect.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <initializer_list>
 #include <mutex>
+#include <optional>
 #include <shared_mutex>
 #include <string>
 #include <string_view>
@@ -17,6 +19,9 @@
 export module Inkeys.Other.Config;
 
 import Inkeys.UI.Bar.Metrics;
+import Inkeys.UI.Bar.PanelLayoutModel;
+
+using namespace Inkeys::UI::UI3;
 
 export namespace Inkeys
 {
@@ -101,6 +106,7 @@ export namespace Inkeys
 
 	namespace BarButtonId
 	{
+		inline constexpr char UserDivider[] = "Inkeys.Bar.UserDivider";
 		inline constexpr char Divider[] = "Inkeys.Bar.Divider";
 		inline constexpr char MoreBoundary[] = "Inkeys.Bar.MoreBoundary";
 		inline constexpr char Select[] = "Inkeys.Bar.Select";
@@ -108,6 +114,7 @@ export namespace Inkeys
 		inline constexpr char Eraser[] = "Inkeys.Bar.Eraser";
 		inline constexpr char Geometry[] = "Inkeys.Bar.Geometry";
 		inline constexpr char Recall[] = "Inkeys.Bar.Recall";
+		inline constexpr char Redo[] = "Inkeys.Bar.Redo";
 		inline constexpr char Clean[] = "Inkeys.Bar.Clean";
 		inline constexpr char Whiteboard[] = "Inkeys.Bar.Whiteboard";
 		inline constexpr char Freeze[] = "Inkeys.Bar.Freeze";
@@ -115,7 +122,7 @@ export namespace Inkeys
 		inline constexpr char Setting[] = "Inkeys.Bar.Setting";
 	}
 
-// 与 BarButtonSizeEnum 对应的配置侧尺寸枚举，JSON 使用同名字符串。
+// 与 ButtonSizeEnum 对应的配置侧尺寸枚举，JSON 使用同名字符串。
 		enum class BarButtonSizeKind
 		{
 			TwoTwo,
@@ -127,6 +134,7 @@ export namespace Inkeys
 		// A1/A2 固定区：只存 Id 与 Size；Visible 不进配置。
 		struct BarFixedButtonLayoutEntry
 		{
+			bool operator==(const BarFixedButtonLayoutEntry&) const = default;
 			std::string Id;
 			BarButtonSizeKind Size = BarButtonSizeKind::TwoTwo;
 		};
@@ -134,10 +142,31 @@ export namespace Inkeys
 		// B 扩展区：Id + Size + 用户显隐。
 		struct BarExtensionButtonLayoutEntry
 		{
+			bool operator==(const BarExtensionButtonLayoutEntry&) const = default;
 			std::string Id;
 			BarButtonSizeKind Size = BarButtonSizeKind::TwoTwo;
 			bool Visible = true;
 		};
+
+		namespace BarComponentId
+		{
+			inline constexpr char Explorer[] = "Component.ShortcutButton.Appliance.Explorer";
+			inline constexpr char Taskmgr[] = "Component.ShortcutButton.Appliance.Taskmgr";
+			inline constexpr char Control[] = "Component.ShortcutButton.Appliance.Control";
+			inline constexpr char Desktop[] = "Component.ShortcutButton.System.Desktop";
+			inline constexpr char LockWorkStation[] = "Component.ShortcutButton.System.LockWorkStation";
+			inline constexpr char Keyboardesc[] = "Component.ShortcutButton.Keyboard.Keyboardesc";
+			inline constexpr char KeyboardAltF4[] = "Component.ShortcutButton.Keyboard.KeyboardAltF4";
+			inline constexpr char IslandCaller1[] = "Component.ShortcutButton.RollCall.IslandCaller1";
+			inline constexpr char IslandCaller2[] = "Component.ShortcutButton.RollCall.IslandCaller2";
+			inline constexpr char SecRandom1[] = "Component.ShortcutButton.RollCall.SecRandom1";
+			inline constexpr char SecRandom2[] = "Component.ShortcutButton.RollCall.SecRandom2";
+			inline constexpr char SecRandom2Compat[] = "Component.ShortcutButton.RollCall.SecRandom2Compat";
+			inline constexpr char NamePicker[] = "Component.ShortcutButton.RollCall.NamePicker";
+			inline constexpr char ClassislandSettings[] = "Component.ShortcutButton.Linkage.ClassislandSettings";
+			inline constexpr char ClassislandProfile[] = "Component.ShortcutButton.Linkage.ClassislandProfile";
+			inline constexpr char ClassislandClassswap[] = "Component.ShortcutButton.Linkage.ClassislandClassswap";
+		}
 
 		// 兼容旧单数组 ButtonLayout 的读取形态（仅迁移使用）。
 		struct BarLegacyButtonLayoutEntry
@@ -154,6 +183,7 @@ export namespace Inkeys
 
 			ConfigSequence() = default;
 			ConfigSequence(std::initializer_list<ElementT> valuesIn) : values(valuesIn) {}
+			explicit ConfigSequence(std::vector<ElementT> valuesIn) : values(std::move(valuesIn)) {}
 			ConfigSequence(const ConfigSequence& other) : values(other.Snapshot()) {}
 
 			ConfigSequence& operator=(const ConfigSequence& other)
@@ -203,7 +233,7 @@ export namespace Inkeys
 
 		inline BarButtonSizeKind DefaultSizeForBarButtonId(std::string_view id)
 		{
-			if (id == BarButtonId::Divider) return BarButtonSizeKind::OneTwo;
+			if (id == BarButtonId::Divider || id == BarButtonId::UserDivider) return BarButtonSizeKind::OneTwo;
 			if (id == BarButtonId::Whiteboard || id == BarButtonId::Freeze)
 				return BarButtonSizeKind::TwoOne;
 			return BarButtonSizeKind::TwoTwo;
@@ -295,10 +325,43 @@ inline ConfigSequence<BarFixedButtonLayoutEntry> MakeDefaultFixedButtonsA1()
 		{
 			return {
 				{ BarButtonId::Whiteboard, BarButtonSizeKind::TwoOne },
-				{ BarButtonId::Freeze, BarButtonSizeKind::TwoOne },
+				{ BarButtonId::Freeze, BarButtonSizeKind::TwoTwo },
 				{ BarButtonId::EndShow, BarButtonSizeKind::TwoTwo },
 			};
 		}
+
+		inline std::vector<BarFixedButtonLayoutEntry> DeriveCompactFixedButtonsA1(std::vector<BarFixedButtonLayoutEntry> entries)
+		{
+			const auto recall = std::find_if(entries.begin(), entries.end(),
+				[](const auto& entry) { return entry.Id == BarButtonId::Recall; });
+			// 派生使用已规范化的大尺寸 A1，保留分割线与其余按钮的原有顺序。
+			if (recall != entries.end()) entries.insert(recall + 1, BarFixedButtonLayoutEntry{ BarButtonId::Redo });
+			return entries;
+		}
+
+		inline ConfigSequence<BarFixedButtonLayoutEntry> MakeDefaultCompactFixedButtonsA1()
+		{
+			return ConfigSequence<BarFixedButtonLayoutEntry>(DeriveCompactFixedButtonsA1(MakeDefaultFixedButtonsA1().Snapshot()));
+		}
+
+		inline ConfigSequence<BarFixedButtonLayoutEntry> MakeDefaultCompactFixedButtonsA2()
+		{
+			return MakeDefaultFixedButtonsA2();
+		}
+
+		struct BarLayoutConfigValues
+		{
+			std::vector<BarFixedButtonLayoutEntry> a1;
+			std::vector<BarFixedButtonLayoutEntry> a2;
+			std::vector<BarFixedButtonLayoutEntry> compactA1 = MakeDefaultCompactFixedButtonsA1().Snapshot();
+			std::vector<BarFixedButtonLayoutEntry> compactA2 = MakeDefaultCompactFixedButtonsA2().Snapshot();
+			std::vector<BarExtensionButtonLayoutEntry> extension;
+			bool operator==(const BarLayoutConfigValues& other) const
+			{
+				return a1 == other.a1 && a2 == other.a2 && compactA1 == other.compactA1
+					&& compactA2 == other.compactA2 && extension == other.extension;
+			}
+		};
 	}
 
 export namespace Inkeys::ConfigDetail
@@ -425,7 +488,7 @@ GROUP(UI, \
 			GROUP(Bar, \
 				X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, RightClickClose, false) \
 				X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<double>, Zoom2, 1.0) \
-				X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<int>, UseTaskbarHeightAsScaleBase, ConfigDetail::GetDefaultLargeScreenDevice() ? 1 : 0) \
+				X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<int>, UseTaskbarHeightAsScaleBase, 1) \
 				X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<int>, StartupPlacement, 0) \
 				X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<int>, SelectAndClickThroughMode, 0) \
 				X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<int>, IconOrder, 0) \
@@ -449,6 +512,27 @@ GROUP(UI, \
 				X(ConfigUploadMode::NoUpload, "NaN", ConfigSequence<BarFixedButtonLayoutEntry>, FixedButtonsA1, MakeDefaultFixedButtonsA1()) \
 				X(ConfigUploadMode::NoUpload, "NaN", ConfigSequence<BarExtensionButtonLayoutEntry>, ExtensionButtons, MakeDefaultExtensionButtons()) \
 				X(ConfigUploadMode::NoUpload, "NaN", ConfigSequence<BarFixedButtonLayoutEntry>, FixedButtonsA2, MakeDefaultFixedButtonsA2()) \
+				X(ConfigUploadMode::NoUpload, "NaN", ConfigSequence<BarFixedButtonLayoutEntry>, CompactFixedButtonsA1, MakeDefaultCompactFixedButtonsA1()) \
+				X(ConfigUploadMode::NoUpload, "NaN", ConfigSequence<BarFixedButtonLayoutEntry>, CompactFixedButtonsA2, MakeDefaultCompactFixedButtonsA2()) \
+				GROUP(Panels, \
+					GROUP(Draw, \
+						X(ConfigUploadMode::NoUpload, "NaN", ConfigSequence<std::string>, Colors, Inkeys::UI::Bar::DefaultList(Inkeys::UI::Bar::PanelListId::DrawColors)) \
+						X(ConfigUploadMode::NoUpload, "NaN", ConfigSequence<std::string>, PenTypes, Inkeys::UI::Bar::DefaultList(Inkeys::UI::Bar::PanelListId::DrawPenTypes)) \
+						X(ConfigUploadMode::NoUpload, "NaN", ConfigSequence<std::string>, ThicknessBrush, Inkeys::UI::Bar::DefaultList(Inkeys::UI::Bar::PanelListId::DrawThicknessBrush)) \
+						X(ConfigUploadMode::NoUpload, "NaN", ConfigSequence<std::string>, ThicknessHighlighter, Inkeys::UI::Bar::DefaultList(Inkeys::UI::Bar::PanelListId::DrawThicknessHighlighter)) \
+						X(ConfigUploadMode::NoUpload, "NaN", ConfigSequence<std::string>, ThicknessLaser, Inkeys::UI::Bar::DefaultList(Inkeys::UI::Bar::PanelListId::DrawThicknessLaser)) \
+					) \
+					GROUP(Geometry, \
+						X(ConfigUploadMode::NoUpload, "NaN", ConfigSequence<std::string>, Pages, Inkeys::UI::Bar::DefaultList(Inkeys::UI::Bar::PanelListId::GeometryPages)) \
+						X(ConfigUploadMode::NoUpload, "NaN", ConfigSequence<std::string>, Regular, Inkeys::UI::Bar::DefaultList(Inkeys::UI::Bar::PanelListId::GeometryRegular)) \
+						X(ConfigUploadMode::NoUpload, "NaN", ConfigSequence<std::string>, Solid, Inkeys::UI::Bar::DefaultList(Inkeys::UI::Bar::PanelListId::GeometrySolid)) \
+						X(ConfigUploadMode::NoUpload, "NaN", ConfigSequence<std::string>, CoordinateFunction, Inkeys::UI::Bar::DefaultList(Inkeys::UI::Bar::PanelListId::GeometryCoordinateFunction)) \
+					) \
+					GROUP(Eraser, \
+						X(ConfigUploadMode::NoUpload, "NaN", ConfigSequence<std::string>, Sizes, Inkeys::UI::Bar::DefaultList(Inkeys::UI::Bar::PanelListId::EraserSizes)) \
+						X(ConfigUploadMode::NoUpload, "NaN", ConfigSequence<std::string>, Actions, Inkeys::UI::Bar::DefaultList(Inkeys::UI::Bar::PanelListId::EraserActions)) \
+					) \
+				) \
 				GROUP(ShortcutButton, \
 					GROUP(Appliance, \
 						X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, Explorer, false) \
@@ -658,15 +742,17 @@ GROUP(UI, \
 			) \
 			GROUP(UI3, \
 				X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<int>, ThemeMode, ThemeModeDark) 				X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<int>, BackgroundOpacity, ResidentBackgroundOpacityThemeDefault) 				X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<int>, ContentOpacity, ResidentContentOpacityDefault) \
+				X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<int>, SizeMode, 0) \
 				X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, AllowFractionalFontSize, false) \
 				GROUP(StartupPreview, \
 					X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, Enable, ::StartupPreviewEnabledDefault) \
 					X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<int>, Effect, static_cast<int>(::Inkeys::UI::StartupPreviewEffect::Shimmer)) \
 					X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<double>, CachedStartupBarWidthDip, ::StartupPreviewCachedWidthDefaultDip) \
+					X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<double>, CachedStartupBarWidthDipCompact, ::StartupPreviewCachedWidthCompactDefaultDip) \
 				) \
 				GROUP(Debug, \
 					X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, Enable, false) \
-					X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, ShowFrameRate, true) \
+					X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, ShowFrameRate, false) \
 					X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, DelayWaitingOperations, false) \
 				) \
 				GROUP(EdgeLighting, \
@@ -770,6 +856,13 @@ namespace Inkeys
 	public:
 		Inkeys::Config& operator=(const Inkeys::Config& other);
 
+		BarLayoutConfigValues GetBarLayout() const;
+		std::vector<std::string> GetLegacyBarComponents() const;
+		// 返回是否清除了旧开关，布局相同的重置也据此决定是否保存。
+		bool ReplaceBarLayout(BarLayoutConfigValues values, bool clearLegacy,
+			std::optional<Inkeys::UI::Bar::PanelLayoutValues> startupPanels = std::nullopt);
+		Inkeys::UI::Bar::PanelLayoutValues GetPanelLayout() const;
+		void ReplacePanelLayout(Inkeys::UI::Bar::PanelLayoutValues values);
 		bool ReadAll();
 		// 最近一次 ReadAll 读到的原文件是否含该点分路径（区分“键缺失”与“值为默认”，供一次性迁移）。
 		[[nodiscard]] bool ReadAllHasValue(std::string_view dottedPath) const;
@@ -805,6 +898,9 @@ namespace Inkeys
 		bool hasLoadedDocument = false;
 		Json::Value readAllDocument = Json::Value(Json::objectValue);
 		bool hasReadAllDocument = false;
+		bool compactLayoutPending = false;
+		bool panelLayoutPending = false;
+		void ReplacePanelLayoutLocked(Inkeys::UI::Bar::PanelLayoutValues values);
 
 		template <typename HandlerT>
 		void TraverseSchema(HandlerT&& handler)
@@ -851,6 +947,8 @@ bool ReadImpl(const std::vector<std::string>& paths, bool readOnly = false);
 		hasLoadedDocument = other.hasLoadedDocument;
 		readAllDocument = other.readAllDocument;
 		hasReadAllDocument = other.hasReadAllDocument;
+		compactLayoutPending = other.compactLayoutPending;
+		panelLayoutPending = other.panelLayoutPending;
 		return *this;
 	}
 

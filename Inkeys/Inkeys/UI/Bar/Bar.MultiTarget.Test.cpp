@@ -1,4 +1,4 @@
-module;
+﻿module;
 
 #include "../../../IdtMain.h"
 #include "../../../IdtConfiguration.h"
@@ -6,11 +6,10 @@ module;
 #include "../../../IdtI18n.h"
 #include "../../../IdtI18nKeys.g.h"
 #include "../../../resource.h"
-#include "../StartupPlacement.h"
-#include "Bar.BottomDock.h"
-#include "Bar.WindowGeometry.h"
-#include "Bar.InteractionWorker.h"
-#include "Bar.PresentationProbe.h"
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <mutex>
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -28,6 +27,9 @@ module;
 #include <utility>
 #include <vector>
 
+#include <cstddef>
+#include <cstdint>
+
 module Inkeys.UI.Bar;
 import :Main;
 import :Atomic;
@@ -35,6 +37,13 @@ import Inkeys.Display;
 import Inkeys.UI.PageControl;
 import Inkeys.UI.RenderPipeline;
 import Inkeys.Text.Font;
+import Inkeys.UI.UI3.PresentationProbe;
+import Inkeys.UI.StartupPlacement;
+import Inkeys.UI.Bar.BottomDock;
+import Inkeys.UI.Bar.WindowGeometry;
+import Inkeys.UI.UI3.Interaction;
+
+using namespace Inkeys::UI::UI3;
 
 namespace Inkeys::UI::Bar
 {
@@ -231,7 +240,7 @@ namespace Inkeys::UI::Bar
 			owner.barState.fold = false;
 			ChangeStateModeToPen();
 			owner.barMedia.LoadFormat();
-			owner.spec.ConfigureLocalizedTypography();
+			owner.ConfigureLocalizedTypography();
 			SetPptPresentationActive(workload == Workload::Ppt);
 			SetWhiteboardActive(workload == Workload::Whiteboard);
 			owner.UpdateRendering(false);
@@ -265,7 +274,7 @@ namespace Inkeys::UI::Bar
 					if (owner.spec.GetFontFamily() != locale.fontFamily
 						|| owner.barButtonSet.GetMoreButton()!=stableMore
 						|| stableMore->name.content.GetTar()!=IW(I18nKey.UI.Bar.MainButtons.MoreLabel)
-						|| owner.wordMap[BarUISetWordEnum::DrawAttributeBar_ColorPickerHoldLabel]->content.GetTar()
+						|| owner.colorPicker.HoldLabel()
 							!=IW(I18nKey.UI.Bar.ColorPicker.HoldColorLabel))
 					{
 						std::fputs("[UI3MultiTarget] live locale frame did not update font/labels in place\n",stderr);return 1;
@@ -276,6 +285,8 @@ namespace Inkeys::UI::Bar
 				liveLocaleVerified = true;
 			}
 			// 使用与产品相同的 mailbox/dispatcher；这些 HWND 值只是注册身份，从不调用 USER32。
+			// 主栏的时间事件与暂存输入经主内容处理器由同一 worker 执行；登记须早于 worker、晚于它结束。
+			MainInteractionHandlerScope mainInput;
 			auto inputWorker = CreateOffscreenInteractionWorker();
 			if (!inputWorker) return 1;
 			MainInputFeedback mainFeedback;
@@ -331,14 +342,14 @@ namespace Inkeys::UI::Bar
 					{
 						if (auto* button = owner.barButtonSet.preset[static_cast<int>(BarButtonPresetEnum::Draw)])
 						{
-							if (desired & 0xFFFFFFFFULL) (void)StartBarButtonHoverVisual(*button);
-							else (void)StopBarButtonHoverVisual(*button, false);
-							SetBarButtonPressedVisual(*button, (desired >> 32) != 0);
+							if (desired & 0xFFFFFFFFULL) (void)StartButtonHoverVisual(*button);
+							else (void)StopButtonHoverVisual(*button, false);
+							SetButtonPressedVisual(*button, (desired >> 32) != 0);
 						}
 						appliedFeedback = desired;
 					}
 					// 主栏中心由生产显示布局持有；在另一枚真实按钮上持续按压动画，保留 Draw 的输入反馈。
-					SetBarButtonPressedVisual(*activityButton, frame <= TotalFrames && (frame % 2) != 0);
+					SetButtonPressedVisual(*activityButton, frame <= TotalFrames && (frame % 2) != 0);
 					const auto result = mainFrame(context);
 					if(frame>WarmFrames&&frame<=TotalFrames)
 					{
@@ -520,7 +531,7 @@ namespace Inkeys::UI::Bar
 		std::filesystem::create_directories(std::filesystem::path(globalPath)/L"Inkeys/Config");
 		std::ofstream summary(directory / L"summary.csv");
 		summary << "workload,scale,run,batches,main_commits,all_commits,batch_p95_ms,batch_p99_ms,main_p95_ms,compute_p95_ms,draw_p95_ms,getdc_p95_ms,main_commit_interval_p95_ms,main_commit_interval_p99_ms,warm_mask_creates,dropped,idle_extra_callbacks,input_events,main_culled_draws,main_visible_frames,page0_commits,page1_commits,page2_commits,page3_commits,failures\n";
-		BarUiAnimationEnabled = true; BarUiAnimationSpeedRate = 1.0;
+		UiAnimationEnabled = true; UiAnimationSpeedRate = 1.0;
 		BarUiEdgeLightingEnabled = true; BarUiDynamicEdgeLightingEnabled = true;
 		BarUiDebugModeEnabled = false;
 		bool presetsInitialized=false;
@@ -538,7 +549,7 @@ namespace Inkeys::UI::Bar
 				for (const auto workload : { Workload::Main, Workload::Ppt, Workload::Whiteboard })
 					for (unsigned run = 1; run <= 3; ++run)
 						failures += MeasureRun(workload, scale, run, summary, directory, presetsInitialized);
-		barUISet.spec.DiscardDeviceResources();
+		barUISet.specTarget.Discard();
 		Pipeline::Shutdown();
 		globalPath=originalGlobalPath;
 		CoUninitialize();
@@ -624,7 +635,8 @@ namespace Inkeys::UI::Bar
 				if (!RunPhase("PptToWhiteboard", [&] { workspaceScope_->Set(WorkspaceScene::Whiteboard); SetWhiteboardActive(true); }, false)) return failures_;
 				if (!RunPhase("WhiteboardToPpt", [&] { workspaceScope_->Set(WorkspaceScene::Presentation); SetWhiteboardActive(false); }, false)) return failures_;
 				if (!RunPhase("FinalLeavePpt", [&] { workspaceScope_->Set(WorkspaceScene::Desktop); PublishPptSession(1, false, nullptr); }, true)) return failures_;
-				if (!RunRapidReverse() || !RunRestoreAnimationsOff() || !RunEntryPolicyMatrix()) return failures_;
+				if (!RunRapidReverse() || !RunRestoreAnimationsOff() || !RunEntryPolicyMatrix()
+					|| !RunProgrammaticRigidity()) return failures_;
 				std::fprintf(stderr, "[UI3WorkspaceCentering] case=%s complete failures=%d\n",
 					caseName_.c_str(), failures_);
 				return failures_;
@@ -890,7 +902,7 @@ namespace Inkeys::UI::Bar
 				}
 				if (!Initialize()) return failures_;
 				if (!RunRebaseRoundTrip()) return failures_;
-				if (!BarUiAnimationEnabled) caseName_ += "-animations-off";
+				if (!UiAnimationEnabled) caseName_ += "-animations-off";
 				if (workspace)
 				{
 					caseName_ += workspace == 1 ? "-ppt" : "-whiteboard";
@@ -916,7 +928,7 @@ namespace Inkeys::UI::Bar
 				if (!left_ && workspace == 2) grabRatio_ = 1.0;
 				if (left_ && workspace == 2) grabRatio_ = 0.0;
 				if (negativeOrigin_ && workspace == 2) grabRatio_ = 1.0;
-				if (!BarUiAnimationEnabled) grabRatio_ = 38.0 / 81.0;
+				if (!UiAnimationEnabled) grabRatio_ = 38.0 / 81.0;
 				activeGrabRatio_ = grabRatio_;
 				const auto mainButton = owner_->superellipseMap[BarUISetSuperellipseEnum::MainButton];
 				const double initialStroke = mainButton->ft.has_value()
@@ -975,6 +987,9 @@ namespace Inkeys::UI::Bar
 					}
 				};
 				std::array<std::optional<SIZE>, 3> repeatedDownSizes;
+				// 远处浮动 → 居中底栏：本次按下准备的手势表面是整段手势与松手恢复的窗口上限。
+				std::optional<SIZE> farGestureSurface;
+				unsigned farCommits = 0;
 				std::optional<WorkspaceCenteringUlw> repeatedDown, repeatedRelease;
 				SIZE repeatedTarget{}, firstRoundMaximumTarget{};
 				RECT repeatedExpectedWindow{};
@@ -1012,7 +1027,7 @@ namespace Inkeys::UI::Bar
 						Pipeline::GetDeviceEpoch(), Pipeline::GetSharedAssets(), frameTime_ });
 					frameTime_ += std::chrono::milliseconds(16);
 					const auto after = owner_->BottomDockPresentedSnapshot();
-					const auto target = owner_->spec.GetTargetBitmapSize();
+					const auto target = owner_->specTarget.PixelSize();
 					const bool committed = presentedUlw_ && after.serial != before.serial
 						&& lastResult_ == Pipeline::FrameResult::Continue;
 					if (lastResult_ == Pipeline::FrameResult::DeviceLost || rejectedMappingAttempts_)
@@ -1076,6 +1091,32 @@ namespace Inkeys::UI::Bar
 							repeatedTailFrames = repeatedTailCommits = 0;
 							repeatedTailLast.reset();
 							++repeatedReleases;
+						}
+					}
+					if (step.starts_with("Far"))
+					{
+						// 每段手势各自以本段 Down 准备的表面为上限；Down 必须成功提交，松手后核验目标模式。
+						if (step.ends_with("Down"))
+						{
+							if (!committed || !after.dragActive) return Fail("far gesture Down did not prepare its surface");
+							farGestureSurface = ulw.size;
+							++farCommits;
+						}
+						else if (committed && (!farGestureSurface || ulw.size.cx > farGestureSurface->cx || ulw.size.cy > farGestureSurface->cy))
+						{
+							std::fprintf(stderr, "[UI3BottomDock] case=%s phase=%s farWindow=(%ld,%ld) surface=(%ld,%ld)\n",
+								caseName_.c_str(), phase, ulw.size.cx, ulw.size.cy,
+								farGestureSurface ? farGestureSurface->cx : 0L, farGestureSurface ? farGestureSurface->cy : 0L);
+							return Fail("far floating to centered dock grew the window beyond its gesture surface");
+						}
+						if ((step.ends_with("Release") || step.ends_with("Released")) && !after.dragActive)
+						{
+							const bool centered = step.starts_with("FarCenter");
+							if (!committed || (centered ? after.mode != BarBottomDockMode::BottomDocked
+									|| after.centerMode != BarBottomDockCenterMode::Centered
+								: after.mode != BarBottomDockMode::Floating))
+								return Fail("far gesture release did not commit its Floating / Centered target");
+							++farCommits;
 						}
 					}
 					if (step == "RepeatTail")
@@ -1184,7 +1225,7 @@ namespace Inkeys::UI::Bar
 					{
 						if (!after.dragActive) return Fail("held frame lost its active drag identity");
 						const auto& ulw = *presentedUlw_;
-						const auto pixels = owner_->spec.GetTargetBitmapSize();
+						const auto pixels = owner_->specTarget.PixelSize();
 						const SIZE target{ static_cast<LONG>(pixels.width), static_cast<LONG>(pixels.height) };
 						// 原点期望只取独立输入差；屏幕钳制段不套用未经钳制的 pointer 公式。
 						const double rawCenterX = pointer.x - downGrabOffsetX;
@@ -1231,7 +1272,7 @@ namespace Inkeys::UI::Bar
 					if (successful && std::string_view(phase) == "FinalRelease")
 					{
 						if (after.dragActive) return Fail("Up did not commit the released surface identity");
-						const auto releasedPixels = owner_->spec.GetTargetBitmapSize();
+						const auto releasedPixels = owner_->specTarget.PixelSize();
 						if (!lastHeldUlw || !fixedSurface
 							|| releasedPixels.width != static_cast<UINT32>(fixedSurface->target.cx)
 							|| releasedPixels.height != static_cast<UINT32>(fixedSurface->target.cy)
@@ -1264,7 +1305,7 @@ namespace Inkeys::UI::Bar
 						const double effectiveShift = inputShift - displayedShift;
 						transitionTopError = top - (beforeTop + effectiveShift);
 						transitionBottomError = bottom - (screenY(before, before.mapping.visualBottomDip) + effectiveShift);
-						const double expectedError = BarUiAnimationEnabled
+						const double expectedError = UiAnimationEnabled
 							? (std::max)(std::abs(transitionTopError), std::abs(transitionBottomError))
 							: detaching ? std::abs(bottom - top
 								- (after.mapping.baseBottomDip - after.mapping.baseTopDip) * after.zoom) : 0.0;
@@ -1275,7 +1316,7 @@ namespace Inkeys::UI::Bar
 								caseName_.c_str(), phase, transitionTopError, transitionBottomError, heightError);
 						}
 					}
-					if (successful && !BarUiAnimationEnabled
+					if (successful && !UiAnimationEnabled
 						&& std::string_view(phase) == "FinalRelease")
 					{
 						const bool settled = after.phase == BarBottomDockPhase::Stable
@@ -1318,7 +1359,7 @@ namespace Inkeys::UI::Bar
 						lastSuccessfulPointerY = effectiveY;
 						lastSuccessfulTop = top;
 					}
-					const auto target = owner_->spec.GetTargetBitmapSize();
+					const auto target = owner_->specTarget.PixelSize();
 					const auto ulw = attemptedUlw_.value_or(WorkspaceCenteringUlw{});
 					samples_ << caseName_ << ',' << phase << ',' << after.serial << ',' << after.transitionSerial
 						<< ',' << successful << ',' << static_cast<unsigned>(after.mode) << ',' << static_cast<unsigned>(after.centerMode)
@@ -1331,17 +1372,21 @@ namespace Inkeys::UI::Bar
 						<< ',' << static_cast<unsigned>(after.phase) << ',' << static_cast<unsigned>(after.centerPhase)
 						<< ',' << std::chrono::duration<double, std::milli>(frameTime_ - frameOrigin_).count() - 16.0
 						<< ',' << static_cast<double>(owner_->shapeMap[BarUISetShapeEnum::MainBar]->w.val)
-						<< ',' << static_cast<bool>(BarUiAnimationEnabled)
+						<< ',' << static_cast<bool>(UiAnimationEnabled)
 						<< ',' << activeGrabRatio_ << ',' << expectedTop << ',' << topError
 						<< ',' << transitionTopError << ',' << transitionBottomError << '\n';
 					return true;
 				}, grabRatio_, directMove, beforeMove, repeatRelease);
-				if (!tail || initialTailFrames != 125 || initialTailCommits < (BarUiAnimationEnabled ? 2u : 1u)
+				if (!tail || initialTailFrames != 125 || initialTailCommits < (UiAnimationEnabled ? 2u : 1u)
 					|| !windowShrank(lastHeldUlw, initialTailLast))
 					Fail("release tail did not cover successful recovery frames");
 				std::fprintf(stderr, "[UI3ReleaseSurface] case=%s tailFrames=%u commits=%u\n", caseName_.c_str(), initialTailFrames, initialTailCommits);
 				if (!repeats || repeatedReleases != 9 || repeatedFlushCommits != 3 || repeatedTailFrames != 125 || repeatedShrinks != 9)
 					Fail("repeated release sequence did not cover warmup, final-input flush and six measured recoveries");
+				// 远处手势接在九次重复松手之后；前段已失败的用例（既有 PPT/白板基线失败）不重复计数。
+				// 两段各一次成功 Down 与一次核验过目标模式的松手。
+				if (repeats && repeatedReleases == 9 && farCommits != 4)
+					Fail("far floating to centered dock gesture did not commit both Downs and releases");
 				std::fprintf(stderr, "[UI3RepeatedRelease] case=%s warmup=3 ups=%u flush=%u lastTailFrames=%u lastTailCommits=%u\n",
 					caseName_.c_str(), repeatedReleases, repeatedFlushCommits, repeatedTailFrames, repeatedTailCommits);
 				std::fprintf(stderr, "[UI3ReleaseShrink] case=%s initial=%u repeated=%u\n",
@@ -1611,7 +1656,7 @@ namespace Inkeys::UI::Bar
 					: Inkeys::Display::DisplayTopology::Unknown;
 				display->fallback = actualDisplay ? actualDisplay->fallback : true;
 
-				owner_->spec.DiscardDeviceResources();
+				owner_->specTarget.Discard();
 				owner_->barWindow.x = monitor_.bounds.left;
 				owner_->barWindow.y = monitor_.bounds.top;
 				owner_->barWindow.w = static_cast<unsigned>(monitor_.bounds.right - monitor_.bounds.left);
@@ -1634,7 +1679,7 @@ namespace Inkeys::UI::Bar
 				owner_->barButtonSet.Load();
 				owner_->barButtonSet.StateUpdate();
 				owner_->barMedia.LoadFormat();
-				owner_->spec.ConfigureLocalizedTypography();
+				owner_->ConfigureLocalizedTypography();
 				SetContentStateUpdatesReady(true);
 				SetCurrentPageHasContent(false);
 				if (!SetTool(false)) return false;
@@ -1657,7 +1702,7 @@ namespace Inkeys::UI::Bar
 						sample.size = *info.psize;
 						sample.fullReplacement = info.prcDirty == nullptr;
 						if (info.prcDirty) sample.dirty = *info.prcDirty;
-						const auto target = owner_->spec.GetTargetBitmapSize();
+						const auto target = owner_->specTarget.PixelSize();
 						const bool sourceValid = sample.source.x >= 0 && sample.source.y >= 0
 							&& static_cast<unsigned long long>(sample.source.x)
 								+ static_cast<unsigned long long>(sample.size.cx) <= target.width
@@ -1794,7 +1839,7 @@ namespace Inkeys::UI::Bar
 				if (after.serial == before.serial) return true;
 				if (after.serial < before.serial || !presentedUlw_)
 					return Fail("successful serial lacks its ULW tuple");
-				const auto target = owner_->spec.GetTargetBitmapSize();
+				const auto target = owner_->specTarget.PixelSize();
 				const auto& ulw = *presentedUlw_;
 				const bool sourceValid = ulw.source.x >= 0 && ulw.source.y >= 0
 					&& ulw.size.cx > 0 && ulw.size.cy > 0
@@ -2002,16 +2047,19 @@ namespace Inkeys::UI::Bar
 					{ "BottomFolded", true, false, true, BarWorkspaceAutoDockBottomFolded },
 					{ "Floating", false, false, false, BarWorkspaceAutoDockFloating },
 					{ "FloatingFolded", false, false, true, BarWorkspaceAutoDockFloatingFolded } };
-				double traceMaxError = 0.0, traceMaxStep = 0.0;
+				double traceMaxError = 0.0, traceMaxStep = 0.0, traceMaxScaleError = 0.0;
 				unsigned traceReversals = 0;
 				const auto runFrames = [&](const char* phase)
 					{
 						double previousX = std::numeric_limits<double>::quiet_NaN(), previousDelta = 0.0;
-						traceMaxError = traceMaxStep = 0.0; traceReversals = 0;
+						traceMaxError = traceMaxStep = traceMaxScaleError = 0.0; traceReversals = 0;
 						for (unsigned frame = 0; frame < 60; ++frame)
 						{
 							if (!Step(phase, nullptr, frame, false)) return false;
 							const auto snapshot = owner_->BottomDockPresentedSnapshot();
+							// 场景放置是程序性移动，不是吸附手势：主栏只能刚性平移/展开，不得被水平果冻拉伸或压缩。
+							traceMaxScaleError = (std::max)(traceMaxScaleError,
+								std::abs(snapshot.horizontalMapping.scaleX - 1.0));
 							const double x = snapshot.mainCenterScreenX;
 							if (std::isfinite(previousX))
 							{
@@ -2044,6 +2092,7 @@ namespace Inkeys::UI::Bar
 							PublishPptSession(1, true, nullptr);
 							if (!runFrames("EntryPolicyEnter")) return false;
 							const double enterError = traceMaxError, enterStep = traceMaxStep;
+							const double enterScaleError = traceMaxScaleError;
 							const unsigned enterReversals = traceReversals;
 							const auto entered = owner_->BottomDockPresentedSnapshot();
 							const bool takeOver = (mask & pre.bit) != 0;
@@ -2061,17 +2110,20 @@ namespace Inkeys::UI::Bar
 							else
 								entryOk = (entered.mode == BarBottomDockMode::BottomDocked) == pre.docked
 									&& owner_->barState.fold == pre.folded;
+							entryOk = entryOk && enterScaleError <= WorkspaceCenteringTolerance;
 							workspaceScope_->Set(WorkspaceScene::Desktop);
 							PublishPptSession(1, false, nullptr);
 							if (!runFrames("EntryPolicyLeave")) return false;
+							const double leaveScaleError = traceMaxScaleError;
 							const auto left = owner_->BottomDockPresentedSnapshot();
 							const bool restoreOk = (left.mode == BarBottomDockMode::BottomDocked) == pre.docked
 								&& (left.centerMode == BarBottomDockCenterMode::Centered) == pre.centered
 								&& owner_->barState.fold == pre.folded
-								&& owner_->barState.widgetPosition.mainBar == baselineSide;
+								&& owner_->barState.widgetPosition.mainBar == baselineSide
+								&& leaveScaleError <= WorkspaceCenteringTolerance;
 							std::fprintf(stderr,
-								"[UI3WorkspaceCentering] case=%s phase=EntryPolicy pre=%s mask=%d direction=%d enter=%s restore=%s maxErr=%.2f maxStep=%.2f reversals=%u\n",
-								caseName_.c_str(), pre.name, mask, direction, entryOk ? "PASS" : "FAIL", restoreOk ? "PASS" : "FAIL", enterError, enterStep, enterReversals);
+								"[UI3WorkspaceCentering] case=%s phase=EntryPolicy pre=%s mask=%d direction=%d enter=%s restore=%s maxErr=%.2f maxStep=%.2f reversals=%u enterScaleErr=%.6f leaveScaleErr=%.6f\n",
+								caseName_.c_str(), pre.name, mask, direction, entryOk ? "PASS" : "FAIL", restoreOk ? "PASS" : "FAIL", enterError, enterStep, enterReversals, enterScaleError, leaveScaleError);
 							if (!entryOk || !restoreOk) ++failures_;
 						}
 				workspace.Ppt.AutoDockMask = savedMask;
@@ -2082,16 +2134,169 @@ namespace Inkeys::UI::Bar
 				return Settle();
 			}
 
+			// 缩放倍率与 DPI 变化是程序性环境变化，不是吸附手势：主栏只能刚性缩放，
+			// 不得把远端钉在上一成功像素上产生水平果冻（每个成功帧 scaleX 恒为 1）。
+			bool RunProgrammaticRigidity()
+			{
+				struct Access : BarUISetClass
+				{
+					static void SetDockState(BarUISetClass& bar, bool docked, bool centered)
+					{
+						(bar.*&Access::BeginBottomDockTransition)();
+						(bar.*&Access::bottomDockMode).store(docked ? BarBottomDockMode::BottomDocked
+							: BarBottomDockMode::Floating, std::memory_order_relaxed);
+						(bar.*&Access::bottomDockCenterMode).store(centered ? BarBottomDockCenterMode::Centered
+							: BarBottomDockCenterMode::Free, std::memory_order_relaxed);
+						(bar.*&Access::bottomDockPhase).store(BarBottomDockPhase::Stable, std::memory_order_relaxed);
+						(bar.*&Access::bottomDockCenterPhase).store(BarBottomDockPhase::Stable, std::memory_order_relaxed);
+						(bar.*&Access::bottomDockElasticOffsetDip).store(0.0, std::memory_order_relaxed);
+						(bar.*&Access::bottomDockCenterElasticOffsetDip).store(0.0, std::memory_order_relaxed);
+						(bar.*&Access::bottomDockRecoveryActive).store(false, std::memory_order_relaxed);
+						(void)(bar.*&Access::FinishBottomDockTransition)(true);
+						bar.barState.fold = false;
+					}
+				};
+				const double baseConfigZoom = static_cast<double>(owner_->barStyle.configZoom);
+				const auto restoreZoom = [&] { owner_->barStyle.configZoom = baseConfigZoom; };
+				double maxScaleError = 0.0;
+				unsigned viewportMisses = 0;
+				const auto sample = [&]
+					{
+						// 同时检查比例与端点：视觉左右端必须等于布局端点，不能只看 scaleX。
+						const auto snapshot = owner_->BottomDockPresentedSnapshot();
+						const auto& mapping = snapshot.horizontalMapping;
+						maxScaleError = (std::max)({ maxScaleError, std::abs(mapping.scaleX - 1.0),
+							std::abs(mapping.visualLeftDip - mapping.baseLeftDip),
+							std::abs(mapping.visualRightDip - mapping.baseRightDip) });
+						// 刚性缩放后的主栏必须完整落在本次提交的窗口内，不能被旧倍率外框裁掉；
+						// 越出显示器的部分由 barWindow 合法裁剪，先按显示器边界截断。
+						if (presentedUlw_)
+						{
+							const double left = (std::max)(static_cast<double>(snapshot.monitorBounds.left),
+								snapshot.monitorOrigin.x + snapshot.directTranslation.x
+									+ mapping.visualLeftDip * snapshot.zoom);
+							const double right = (std::min)(static_cast<double>(snapshot.monitorBounds.right),
+								snapshot.monitorOrigin.x + snapshot.directTranslation.x
+									+ mapping.visualRightDip * snapshot.zoom);
+							if (left < presentedUlw_->destination.x - 1.0
+								|| right > presentedUlw_->destination.x + presentedUlw_->size.cx + 1.0)
+							{
+								if (viewportMisses++ < 2)
+									std::fprintf(stderr,
+										"[UI3WorkspaceCentering] case=%s phase=ProgrammaticRigidity viewportMiss body=(%.1f,%.1f) window=(%ld,%ld) zoom=%.4f monitor=(%ld,%ld)\n",
+										caseName_.c_str(), left, right, presentedUlw_->destination.x,
+										presentedUlw_->destination.x + presentedUlw_->size.cx, snapshot.zoom,
+										snapshot.monitorBounds.left, snapshot.monitorBounds.right);
+							}
+						}
+					};
+				const auto measure = [&](const char* phase, unsigned frames)
+					{
+						for (unsigned frame = 0; frame < frames; ++frame)
+						{
+							if (!Step(phase, nullptr, frame, false)) return false;
+							sample();
+						}
+						return true;
+					};
+				// 每次环境变化都必须等到新的成功帧，避免未上屏时沿用上一档的恒等快照通过。
+				const auto awaitPresent = [&](const char* phase, auto&& presented)
+					{
+						for (unsigned frame = 0; frame < 12; ++frame)
+						{
+							if (!Step(phase, nullptr, frame, false)) return false;
+							sample();
+							if (presented(owner_->BottomDockPresentedSnapshot())) return true;
+						}
+						return Fail("programmatic rigidity change was never presented");
+					};
+				const auto awaitNextSerial = [&](const char* phase)
+					{
+						const auto serial = owner_->BottomDockPresentedSnapshot().serial;
+						return awaitPresent(phase, [serial](const auto& snapshot) { return snapshot.serial != serial; });
+					};
+				const auto publishDpi = [&](double factor)
+					{
+						auto monitor = monitor_;
+						monitor.effectiveDpiX = monitor.effectiveDpiY = static_cast<UINT>(
+							std::lround(static_cast<double>(monitor_.effectiveDpiX) * factor));
+						auto display = std::make_shared<Inkeys::Display::Snapshot>();
+						display->generation = 1;
+						display->monitors = { monitor };
+						display->primaryIndex = 0;
+						display->virtualBounds = monitor.bounds;
+						display->fallback = true;
+						owner_->PublishDisplaySnapshot(display);
+					};
+				struct Pre { const char* name; bool docked, centered; };
+				for (const Pre pre : { Pre{ "BottomCentered", true, true },
+					Pre{ "BottomFree", true, false }, Pre{ "Floating", false, false } })
+				{
+					maxScaleError = 0.0;
+					if (!SetTool(false) || !Settle()) return false;
+					Access::SetDockState(*owner_, pre.docked, pre.centered);
+					owner_->UpdateRendering(false);
+					if (!Settle()) return false;
+					// 一次性改倍率再还原，然后模拟滑块逐帧连续改倍率。
+					maxScaleError = 0.0; viewportMisses = 0;
+					for (const double factor : { 1.25, 1.0, 0.8, 1.0 })
+					{
+						owner_->barStyle.configZoom = baseConfigZoom * factor;
+						owner_->UpdateRendering(false);
+						if (!awaitNextSerial("RigidityZoomStep") || !measure("RigidityZoomStep", 30))
+						{
+							restoreZoom(); return false;
+						}
+					}
+					for (unsigned step = 1; step <= 12; ++step)
+					{
+						owner_->barStyle.configZoom = baseConfigZoom * (1.0 + 0.04 * step);
+						owner_->UpdateRendering(false);
+						if (!awaitNextSerial("RigidityZoomSlide")) { restoreZoom(); return false; }
+					}
+					restoreZoom();
+					owner_->UpdateRendering(false);
+					if (!awaitNextSerial("RigidityZoomRestore") || !measure("RigidityZoomRestore", 40)
+						|| !Settle()) return false;
+					const double zoomScaleError = maxScaleError;
+					const unsigned zoomViewportMisses = viewportMisses;
+					// 非拖动 DPI 变化：底栏直接重算，悬浮走 0.4 秒位置/比例过渡，两者都不得形变。
+					maxScaleError = 0.0; viewportMisses = 0;
+					for (const double factor : { 1.25, 1.0 })
+					{
+						const auto displaySerial = owner_->BottomDockPresentedSnapshot().displaySerial;
+						publishDpi(factor);
+						if (!awaitPresent("RigidityDpi", [displaySerial](const auto& snapshot)
+							{ return snapshot.displaySerial != displaySerial; })
+							|| !measure("RigidityDpi", 40) || !Settle()) return false;
+					}
+					const double dpiScaleError = maxScaleError;
+					const unsigned dpiViewportMisses = viewportMisses;
+					const bool passed = zoomScaleError <= WorkspaceCenteringTolerance
+						&& dpiScaleError <= WorkspaceCenteringTolerance
+						&& zoomViewportMisses == 0 && dpiViewportMisses == 0;
+					std::fprintf(stderr,
+						"[UI3WorkspaceCentering] case=%s phase=ProgrammaticRigidity pre=%s zoomScaleErr=%.6f dpiScaleErr=%.6f viewportMisses=%u/%u result=%s\n",
+						caseName_.c_str(), pre.name, zoomScaleError, dpiScaleError,
+						zoomViewportMisses, dpiViewportMisses, passed ? "PASS" : "FAIL");
+					if (!passed) ++failures_;
+				}
+				// 回到居中展开基线，供后续用例继续使用。
+				Access::SetDockState(*owner_, true, true);
+				owner_->UpdateRendering(false);
+				return Settle();
+			}
+
 			bool RunRestoreAnimationsOff()
 			{
 				if (!SetTool(false) || !Settle()) return false;
 				const double desktopY = owner_->BottomDockPresentedSnapshot().mainCenterScreenY;
 				struct RestoreAnimation
 				{
-					bool enabled = static_cast<bool>(BarUiAnimationEnabled);
-					~RestoreAnimation() { BarUiAnimationEnabled = enabled; }
+					bool enabled = static_cast<bool>(UiAnimationEnabled);
+					~RestoreAnimation() { UiAnimationEnabled = enabled; }
 				} restoreAnimation;
-				BarUiAnimationEnabled = false;
+				UiAnimationEnabled = false;
 				workspaceScope_->Set(WorkspaceScene::Presentation);
 				PublishPptSession(1, true, nullptr);
 				if (!Settle()) return false;
@@ -2161,8 +2366,8 @@ namespace Inkeys::UI::Bar
 		std::ofstream samples(directory / L"samples.csv");
 		if (bottomDock) samples << "case,phase,serial,transition_serial,successful,mode,center_mode,elastic,top,bottom,height_error,pointer_x,pointer_y,direct_x,direct_y,source_x,source_y,window_w,window_h,target_w,target_h,full_replacement,dest_x,dest_y,dirty_left,dirty_top,dirty_right,dirty_bottom,present_attempted,dock_phase,center_phase,frame_time_ms,main_bar_width,animations_enabled,grab_ratio,expected_top,top_error,transition_top_error,transition_bottom_error\n";
 		else samples << "case,phase,phase_frame,attempt,frame_time_ms,animation_dt_s,presented_serial,transition_serial,display_serial,mode,center_mode,center_phase,center_error_px,visual_center_px,expected_center_px,main_center_x,main_center_y,main_button_x,main_bar_x,main_bar_width,zoom,direct_x,direct_y,dest_x,dest_y,source_x,source_y,window_w,window_h,target_w,target_h,full_replacement,dirty_left,dirty_top,dirty_right,dirty_bottom\n";
-		BarUiAnimationEnabled = true;
-		BarUiAnimationSpeedRate = 1.0;
+		UiAnimationEnabled = true;
+		UiAnimationSpeedRate = 1.0;
 		BarUiEdgeLightingEnabled = true;
 		BarUiDynamicEdgeLightingEnabled = true;
 		BarUiDebugModeEnabled = false;
@@ -2170,10 +2375,10 @@ namespace Inkeys::UI::Bar
 		int failures = FAILED(fontResult) || !I18n::load(1, L"JSON", L"zh-CN") || !samples ? 1 : 0;
 		if (bottomDock && !failures)
 		{
-			BarUiAnimationEnabled = false;
+			UiAnimationEnabled = false;
 			WorkspaceCenteringFixture fixture(1.0, false, presetsInitialized, samples);
 			failures += fixture.RunFoldedClickRelease();
-			BarUiAnimationEnabled = true;
+			UiAnimationEnabled = true;
 		}
 		if (!failures)
 			for (const double scale : { 1.0, 1.5 })
@@ -2206,12 +2411,12 @@ namespace Inkeys::UI::Bar
 			}
 		if (bottomDock && !failures)
 		{
-			BarUiAnimationEnabled = false;
+			UiAnimationEnabled = false;
 			WorkspaceCenteringFixture fixture(1.0, false, presetsInitialized, samples);
 			failures += fixture.RunDockTransitions();
-			BarUiAnimationEnabled = true;
+			UiAnimationEnabled = true;
 		}
-		barUISet.spec.DiscardDeviceResources();
+		barUISet.specTarget.Discard();
 		Pipeline::Shutdown();
 		globalPath = originalGlobalPath;
 		CoUninitialize();
@@ -2250,7 +2455,7 @@ namespace Inkeys::UI::Bar
 		std::filesystem::create_directories(std::filesystem::path(globalPath)/L"Inkeys/Config");
 		std::ofstream samples(directory/L"geometry.csv"), summary(directory/L"summary.csv");
 		summary << "scale,run,direction,cycles,commits,batch_p95_ms,batch_p99_ms,bar_p95_ms,compute_p95_ms,draw_p95_ms,getdc_p95_ms,interval_p95_ms,interval_p99_ms,target_changes,failures\n";
-		BarUiAnimationEnabled=true; BarUiAnimationSpeedRate=1; BarUiEdgeLightingEnabled=true; BarUiDynamicEdgeLightingEnabled=true; BarUiDebugModeEnabled=false;
+		UiAnimationEnabled=true; UiAnimationSpeedRate=1; BarUiEdgeLightingEnabled=true; BarUiDynamicEdgeLightingEnabled=true; BarUiDebugModeEnabled=false;
 		bool initialized=false;
 		for (double scale : {1.0,1.5,2.0})
 		{
@@ -2261,7 +2466,7 @@ namespace Inkeys::UI::Bar
 				failures += fixture.RunPerformance(cycles,run,directory,summary,svgTimingEnabled);
 			}
 		}
-		barUISet.spec.DiscardDeviceResources(); Pipeline::Shutdown(); globalPath=originalPath; CoUninitialize();
+		barUISet.specTarget.Discard(); Pipeline::Shutdown(); globalPath=originalPath; CoUninitialize();
 		return failures?1:0;
 	}
 	int RunUi3BottomDockTransitionTest() { return RunUi3GeometryTests(true); }

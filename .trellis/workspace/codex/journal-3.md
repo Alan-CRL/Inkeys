@@ -731,3 +731,95 @@ Migrated live deploy.json/pptcom_configuration.json fields into Inkeys::Config w
 ### Status
 
 [OK] **Completed**
+
+
+## Session 193: UI3 自动脏区提交与任务归档
+<!-- trellis-session: v=2 fp=40e90cbfc6042ae8 -->
+
+**Date**: 2026-11-19
+**Task**: UI3 自动脏区提交与任务归档
+**Branch**: `refactoring/drawpad-ui`
+
+### Summary
+
+用户确认 11-18 UI3 自动脏区实机检查通过（脏区与居中吸底窗口跳变均已解决）。提交前在 v10n+109c66e2 组合状态复跑：构建 0 错误、Headless 退出码 0、host 38/0、golden 35/0、属性脏区测试 0 越界 0 不一致（动画帧 206 未分类 0）、居中 PASS、底栏吸附全部通过（原 28 条 PPT/白板既有失败已由 109c66e2 消除）。提交代码与规范后归档 11-18 与 11-16-ui3-layered-encapsulation；中期重构总任务保留。后续另开任务：脏区调试中的帧率显示。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `24f7eee7` | feat(ui3): derive dirty regions automatically from a visual registry |
+| `dbd3b850` | docs(spec): record UI3 visual dirty registry contracts |
+
+### Status
+
+[OK] **Completed**
+
+
+## Session 195: 脏区调试帧率显示改造
+<!-- trellis-session: v=2 fp=0735f61107fc7f9a -->
+
+**Date**: 2026-11-19
+**Task**: 脏区调试帧率显示改造
+**Branch**: `refactoring/drawpad-ui`
+
+### Summary
+
+子任务 11-19-debug-frame-rate-display：显示帧率缺省改为关；新增 UI3 InstantFrameRate，帧率改为逐帧实时值（相邻呈现间隔与本帧工作耗时，休眠恢复丢弃上一帧时刻）；文字与 10 个刷新指示点整体居中于主栏底板（含收起与底栏吸附 Body 映射），平时红色、休眠前最终帧随绿框变绿，指示点按成功呈现序号轮转隐藏一个。验证：构建 0 错误、Headless 0、host 38/0、golden 35/0、属性脏区 0/0/0；用户实机确认通过。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `72a430db` | feat(bar): show per-frame FPS and a refresh indicator in the dirty debug overlay |
+| `11c5212d` | docs(spec): record per-frame FPS and refresh indicator contracts |
+
+### Status
+
+[OK] **Completed**
+
+
+## Session 197: 修复主栏宽度意外拉伸/压缩
+<!-- trellis-session: v=2 fp=b749601a594c456b -->
+
+**Date**: 2026-11-19
+**Task**: 修复主栏宽度意外拉伸/压缩
+**Branch**: `refactoring/drawpad-ui`
+
+### Summary
+
+定位并修复主栏在缩放倍率、DPI 与场景切换时被底栏水平果冻映射拉伸/压缩：像素级交接仅限手势、程序性根动画期间远端刚性跟随、居中远端取主栏自身远端；补场景接管防重播种与交接帧外框重收集。新增 scaleX/端点/窗口覆盖回归，UI3 居中与底栏过渡自检全过；Codex Sol High+Fast 只读审查 1 个 P1 与测试漏洞已修，另 1 个 P1 反证未复现作防御保留；用户实机验证通过。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `83e41105` | fix(bar): keep the main bar rigid on programmatic zoom, display and scene moves |
+| `c2470ae3` | docs(spec): record gesture-only horizontal jelly handoff contract |
+
+### Status
+
+[OK] **Completed**
+
+
+## Session 198: UI3 小尺寸界面模式实机反馈修正与收尾
+<!-- trellis-session: v=2 fp=2d0f41c2148b31e3 -->
+
+**Date**: 2026-11-20
+**Task**: UI3 小尺寸界面模式实机反馈修正与收尾
+**Branch**: `refactoring/drawpad-ui`
+
+### Summary
+
+小尺寸改为 42.5 DIP 网格（间距 5、分割线居中不占宽、圆角 8、主按钮超椭圆指数 5.14）；界面尺寸设置移到窗口页缩放分区首项，两档任务栏基础量统一 48；修复主图标与状态文字重叠、停靠方块压边框、形状面板整行宽与顶栏铺满、More 列数、1x1 角标角点、精简选择态隐藏撤回重做；非居中底栏时属性窗不越过主按钮。golden 仅形状面板顶栏一处有意差异，几何/橡皮/headless 全通过，人工验证通过并归档父子任务。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `de0f5e5b` | feat(bar): add a compact UI size mode |
+| `b177ddc8` | docs(spec): record UI3 compact size mode contracts |
+
+### Status
+
+[OK] **Completed**

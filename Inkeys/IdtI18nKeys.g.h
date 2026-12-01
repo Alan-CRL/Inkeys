@@ -698,6 +698,13 @@ inline constexpr struct I18nKeyRoot
                     const char* Dark = "SettingsUI/Regular/Appearance/Theme/Dark";
                     const char* Light = "SettingsUI/Regular/Appearance/Theme/Light";
                 } Theme{};
+                struct Node__SettingsUI__Regular__Appearance__UiSize
+                {
+                    const char* N = "SettingsUI/Regular/Appearance/UiSize/N";
+                    const char* E = "SettingsUI/Regular/Appearance/UiSize/E";
+                    const char* Large = "SettingsUI/Regular/Appearance/UiSize/Large";
+                    const char* Small = "SettingsUI/Regular/Appearance/UiSize/Small";
+                } UiSize{};
                 struct Node__SettingsUI__Regular__Appearance__TaskbarScaleBase
                 {
                     const char* N = "SettingsUI/Regular/Appearance/TaskbarScaleBase/N";
@@ -1457,6 +1464,62 @@ inline constexpr struct I18nKeyRoot
             const char* NamePickerRequirement = "SettingsUI/Component/NamePickerRequirement";
             const char* ClassIslandProtocolNote = "SettingsUI/Component/ClassIslandProtocolNote";
             const char* ClassIslandSwapNote = "SettingsUI/Component/ClassIslandSwapNote";
+            const char* ShortcutTitle = "SettingsUI/Component/ShortcutTitle";
+            const char* ShortcutDescription = "SettingsUI/Component/ShortcutDescription";
+            const char* ResetTitle = "SettingsUI/Component/ResetTitle";
+            const char* ResetDescription = "SettingsUI/Component/ResetDescription";
+            const char* ResetButton = "SettingsUI/Component/ResetButton";
+            const char* ResetConfirm = "SettingsUI/Component/ResetConfirm";
+            const char* AddSection = "SettingsUI/Component/AddSection";
+            const char* TabAll = "SettingsUI/Component/TabAll";
+            const char* TabDesktop = "SettingsUI/Component/TabDesktop";
+            const char* BuiltinSection = "SettingsUI/Component/BuiltinSection";
+            const char* AddTooltip = "SettingsUI/Component/AddTooltip";
+            const char* RemoveTooltip = "SettingsUI/Component/RemoveTooltip";
+            const char* DividerTitle = "SettingsUI/Component/DividerTitle";
+            const char* DividerShort = "SettingsUI/Component/DividerShort";
+            const char* DividerDescription = "SettingsUI/Component/DividerDescription";
+            const char* ExplorerShort = "SettingsUI/Component/ExplorerShort";
+            const char* ExplorerDescription = "SettingsUI/Component/ExplorerDescription";
+            const char* TaskManagerShort = "SettingsUI/Component/TaskManagerShort";
+            const char* TaskManagerDescription = "SettingsUI/Component/TaskManagerDescription";
+            const char* ControlPanelShort = "SettingsUI/Component/ControlPanelShort";
+            const char* ControlPanelDescription = "SettingsUI/Component/ControlPanelDescription";
+            const char* ShowDesktopShort = "SettingsUI/Component/ShowDesktopShort";
+            const char* ShowDesktopDescription = "SettingsUI/Component/ShowDesktopDescription";
+            const char* LockScreenShort = "SettingsUI/Component/LockScreenShort";
+            const char* LockScreenDescription = "SettingsUI/Component/LockScreenDescription";
+            const char* EscapeShort = "SettingsUI/Component/EscapeShort";
+            const char* EscapeDescription = "SettingsUI/Component/EscapeDescription";
+            const char* AltF4Short = "SettingsUI/Component/AltF4Short";
+            const char* AltF4Description = "SettingsUI/Component/AltF4Description";
+            const char* IslandCaller1Short = "SettingsUI/Component/IslandCaller1Short";
+            const char* IslandCaller1Description = "SettingsUI/Component/IslandCaller1Description";
+            const char* IslandCaller2Short = "SettingsUI/Component/IslandCaller2Short";
+            const char* IslandCaller2Description = "SettingsUI/Component/IslandCaller2Description";
+            const char* SecRandom1Short = "SettingsUI/Component/SecRandom1Short";
+            const char* SecRandom1Description = "SettingsUI/Component/SecRandom1Description";
+            const char* SecRandom2Short = "SettingsUI/Component/SecRandom2Short";
+            const char* SecRandom2Description = "SettingsUI/Component/SecRandom2Description";
+            const char* SecRandom2CompatShort = "SettingsUI/Component/SecRandom2CompatShort";
+            const char* SecRandom2CompatDescription = "SettingsUI/Component/SecRandom2CompatDescription";
+            const char* NamePickerShort = "SettingsUI/Component/NamePickerShort";
+            const char* NamePickerDescription = "SettingsUI/Component/NamePickerDescription";
+            const char* ClassIslandSettingsShort = "SettingsUI/Component/ClassIslandSettingsShort";
+            const char* ClassIslandSettingsDescription = "SettingsUI/Component/ClassIslandSettingsDescription";
+            const char* ClassIslandProfileShort = "SettingsUI/Component/ClassIslandProfileShort";
+            const char* ClassIslandProfileDescription = "SettingsUI/Component/ClassIslandProfileDescription";
+            const char* ClassIslandSwapShort = "SettingsUI/Component/ClassIslandSwapShort";
+            const char* ClassIslandSwapDescription = "SettingsUI/Component/ClassIslandSwapDescription";
+            const char* DragInsert = "SettingsUI/Component/DragInsert";
+            const char* DragStore = "SettingsUI/Component/DragStore";
+            const char* DragDelete = "SettingsUI/Component/DragDelete";
+            const char* DragCancelAdd = "SettingsUI/Component/DragCancelAdd";
+            const char* TrashLabel = "SettingsUI/Component/TrashLabel";
+            const char* DragNotAllowed = "SettingsUI/Component/DragNotAllowed";
+            const char* DragFixed = "SettingsUI/Component/DragFixed";
+            const char* DragNotHere = "SettingsUI/Component/DragNotHere";
+            const char* DragSwap = "SettingsUI/Component/DragSwap";
         } Component{};
         struct Node__SettingsUI__StatusIndicator
         {

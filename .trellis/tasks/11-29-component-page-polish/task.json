@@ -1,0 +1,31 @@
+{
+  "id": "component-page-polish",
+  "name": "component-page-polish",
+  "title": "组件页完善",
+  "description": "在组件编辑器父任务下统筹组件页的后续完善工作，按子任务逐项推进",
+  "status": "planning",
+  "dev_type": null,
+  "scope": null,
+  "package": null,
+  "priority": "P2",
+  "creator": "codex",
+  "assignee": "codex",
+  "createdAt": "2026-11-29",
+  "completedAt": null,
+  "branch": "refactoring/drawpad-ui",
+  "base_branch": "main",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [
+    "11-29-component-page-style-spec",
+    "11-29-component-library-size-presets-lists",
+    "11-30-component-page-panel-editor",
+    "12-01-component-page-layout-refine"
+  ],
+  "parent": "11-20-settings-bar-component-editor",
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {}
+}

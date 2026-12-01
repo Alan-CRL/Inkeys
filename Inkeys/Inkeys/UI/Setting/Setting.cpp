@@ -25,7 +25,11 @@
 #include "../../Window/Window.MessageDispatch.h"
 #include "Setting.SessionState.h"
 #include "imgui/misc/freetype/imgui_freetype.h"
-#include "../StartupPlacement.h"
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <cmath>
+#include <cstdint>
 #include "../StartupPreview.Effect.h"
 #include "Setting.Pages.h"
 #include "Setting.PerformanceDashboard.h"
@@ -34,12 +38,16 @@
 #include "Setting.EraserDemoGpu.h"
 #include "../../../resource.h"
 #include "Setting.FrameSubmission.h"
+#include "Setting.PointerInput.h"
+#include "Setting.Scroll.h"
 #include "../../../SuperTop/IdtSuperTop.h"
 #include "../../Helper/Helper.Fatal.h"
 
 #include <shlobj.h>
 #include <shlwapi.h>
 #include <dwmapi.h>
+#include <tpcshrd.h>
+#include <d2dbasetypes.h>
 #include <algorithm>
 #include <array>
 #include <cstdio>
@@ -75,8 +83,13 @@ import Inkeys.Other.Inputs;
 import Inkeys.Conv.Text;
 import Inkeys.Helper.CrashHandler;
 import Inkeys.Other.Config;
+import Inkeys.UI.Bar.LayoutModel;
 import Inkeys.Window;
 import Inkeys.UI.MessageBox;
+import Inkeys.UI.StartupPlacement;
+#include "Setting.ComponentEditor.h"
+
+using namespace Inkeys::UI::UI3;
 
 // 从 imgui_impl_win32.cpp 中前向声明消息处理器
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
@@ -320,6 +333,26 @@ namespace
 #endif
 
 	constexpr UINT SettingFrameThemeMessage = WM_APP + 0x531;
+	// 页面拖动/惯性越界的窗口位移：渲染线程写最新状态并唤醒，设置窗口线程调用 uxtheme panning feedback。
+	constexpr UINT SettingPanningFeedbackMessage = WM_APP + 0x533;
+	struct SettingPanningMailbox
+	{
+		bool active = false;
+		int offsetY = 0;
+		bool bounce = false;
+		int bounceY = 0;
+	};
+	mutex settingPanningMutex;
+	SettingPanningMailbox settingPanningMailbox;
+	// 以下仅设置窗口线程访问：反馈期间与系统回位动画期间，WM_MOVE 一律记录反馈开始前的原位。
+	bool settingPanningFeedbackActive = false;
+	bool settingPanningRestoring = false;
+	// 窗口线程 Begin/UpdatePanningFeedback 失败时通知渲染线程改为只硬停，避免累计没有视觉反馈的越界量。
+	atomic<bool> settingPanningBeginFailed = false;
+	ULONGLONG settingPanningRestoreDeadline = 0;
+	POINT settingPanningOrigin{};
+	// UpdatePanningFeedback 文档规定最大位移 30 像素。
+	constexpr LONG SettingPanningMaxOffset = 30;
 	constexpr wchar_t SettingClientDpiProperty[] = L"Inkeys.Setting.ClientDpi";
 
 	using Inkeys::UI::Setting::SettingAccentState;
@@ -1634,12 +1667,6 @@ namespace
 	SettingSessionCoroutine settingSession;
 }
 
-static void SyncUi3BuiltInComponents()
-{
-	barUISet.barButtonSet.SyncLegacyExtensionButtons();
-	barUISet.UpdateRendering();
-}
-
 // 软件构建信息
 // signal1
 struct
@@ -1660,6 +1687,185 @@ struct
 } settingCICD;
 // signal1
 
+namespace
+{
+	// 关闭系统触摸/笔的点击、长按等视觉反馈；SetWindowFeedbackSetting 为 Win8+ API，动态获取以兼容 Win7。
+	void ConfigureNativeTouchFeedback(HWND hwnd) noexcept
+	{
+		using SetWindowFeedbackSettingFn = BOOL(WINAPI*)(HWND, FEEDBACK_TYPE, DWORD, UINT32, const void*);
+		const HMODULE user32 = GetModuleHandleW(L"user32.dll");
+		const auto setFeedback = user32
+			? reinterpret_cast<SetWindowFeedbackSettingFn>(GetProcAddress(user32, "SetWindowFeedbackSetting"))
+			: nullptr;
+		if (!setFeedback) return;
+		constexpr FEEDBACK_TYPE types[] = {
+			FEEDBACK_TOUCH_CONTACTVISUALIZATION, FEEDBACK_TOUCH_TAP, FEEDBACK_TOUCH_DOUBLETAP,
+			FEEDBACK_TOUCH_PRESSANDHOLD, FEEDBACK_TOUCH_RIGHTTAP, FEEDBACK_PEN_BARRELVISUALIZATION,
+			FEEDBACK_PEN_TAP, FEEDBACK_PEN_DOUBLETAP, FEEDBACK_PEN_PRESSANDHOLD, FEEDBACK_PEN_RIGHTTAP,
+			FEEDBACK_GESTURE_PRESSANDTAP };
+		const BOOL disabled = FALSE;
+		// 单项失败只影响该反馈，不影响窗口创建。
+		for (const auto type : types) (void)setFeedback(hwnd, type, 0, sizeof(disabled), &disabled);
+	}
+
+	ImGuiMouseSource ToImGuiMouseSource(Inkeys::UI::Setting::PointerInput::Source source) noexcept
+	{
+		return source == Inkeys::UI::Setting::PointerInput::Source::Pen ? ImGuiMouseSource_Pen : ImGuiMouseSource_TouchScreen;
+	}
+
+	// 设置本地 Pointer 路由的消费者：在设置窗口线程、ImGui 锁内把触摸/笔接触写入 IO，并标明设备类型。
+	void ApplySettingPointerEvent(const Inkeys::UI::Setting::PointerInput::PointerEvent& event)
+	{
+		using Type = Inkeys::UI::Setting::PointerInput::PointerEvent::Type;
+		if (!Inkeys::UI::Setting::IsVisible()) return;
+		lock_guard lock(settingImguiMutex);
+		if (!ImGui::GetCurrentContext()) return;
+		ImGuiIO& io = ImGui::GetIO();
+		io.AddMouseSourceEvent(ToImGuiMouseSource(event.source));
+		switch (event.type)
+		{
+		case Type::Begin:
+			io.AddMousePosEvent(event.x, event.y);
+			io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+			break;
+		case Type::Update:
+			io.AddMousePosEvent(event.x, event.y);
+			break;
+		case Type::End:
+			io.AddMousePosEvent(event.x, event.y);
+			io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+			// 触摸没有悬停，抬起后移出窗口；笔的悬停由兼容鼠标继续提供。
+			if (event.source == Inkeys::UI::Setting::PointerInput::Source::Touch) io.AddMousePosEvent(-FLT_MAX, -FLT_MAX);
+			break;
+		case Type::Cancel:
+			// 先移出再松开：ImGui 不会把被取消的接触判为点击。
+			io.AddMousePosEvent(-FLT_MAX, -FLT_MAX);
+			io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+			break;
+		}
+	}
+
+	struct SettingPanningApi
+	{
+		BOOL(WINAPI* begin)(HWND) = nullptr;
+		BOOL(WINAPI* update)(HWND, LONG, LONG, BOOL) = nullptr;
+		BOOL(WINAPI* end)(HWND, BOOL) = nullptr;
+	};
+
+	// 文件资源管理器同款越界反馈（Win7 起由 uxtheme 提供）；按系统目录完整路径加载，缺失则只在边界硬停。
+	const SettingPanningApi& QuerySettingPanningApi() noexcept
+	{
+		static const SettingPanningApi api = []() noexcept
+		{
+			SettingPanningApi result;
+			HMODULE module = GetModuleHandleW(L"uxtheme.dll");
+			if (!module)
+			{
+				wchar_t path[MAX_PATH]{};
+				const UINT length = GetSystemDirectoryW(path, MAX_PATH);
+				if (length > 0 && length < MAX_PATH - 13 && wcscat_s(path, L"\\uxtheme.dll") == 0) module = LoadLibraryW(path);
+			}
+			if (!module) return result;
+			result.begin = reinterpret_cast<decltype(result.begin)>(GetProcAddress(module, "BeginPanningFeedback"));
+			result.update = reinterpret_cast<decltype(result.update)>(GetProcAddress(module, "UpdatePanningFeedback"));
+			result.end = reinterpret_cast<decltype(result.end)>(GetProcAddress(module, "EndPanningFeedback"));
+			if (!result.begin || !result.update || !result.end) result = {};
+			return result;
+		}();
+		return api;
+	}
+
+	// 渲染线程：只保留最新拖动越界状态，回弹事件单独保留一次，避免被后续状态合并掉。
+	void PublishSettingPanningFeedback(const Inkeys::UI::Setting::Scroll::PanningFeedback& feedback)
+	{
+		{
+			lock_guard lock(settingPanningMutex);
+			settingPanningMailbox.active = feedback.active;
+			settingPanningMailbox.offsetY = feedback.offsetY;
+			if (feedback.bounce) { settingPanningMailbox.bounce = true; settingPanningMailbox.bounceY = feedback.bounceY; }
+		}
+		if (setting_window) (void)PostMessageW(setting_window, SettingPanningFeedbackMessage, 0, 0);
+	}
+
+	// 进入反馈前记录原位；回位动画尚未结束时再次进入，沿用同一原位。
+	bool BeginSettingPanning(HWND hwnd, const SettingPanningApi& api)
+	{
+		if (settingPanningFeedbackActive) return true;
+		if (!settingPanningRestoring)
+		{
+			RECT rect{};
+			if (!GetWindowRect(hwnd, &rect)) return false;
+			settingPanningOrigin = { rect.left, rect.top };
+		}
+		settingPanningFeedbackActive = api.begin(hwnd) != FALSE;
+		if (!settingPanningFeedbackActive) settingPanningBeginFailed.store(true, memory_order_release);
+		return settingPanningFeedbackActive;
+	}
+
+	void EndSettingPanning(HWND hwnd, const SettingPanningApi& api, bool animateBack)
+	{
+		if (!settingPanningFeedbackActive) return;
+		// 动画回位期间仍记录原位；直接回位或调用失败时同步结束。回位动画最长按 1 秒兜底，
+		// 避免没收到精确回到原位的 WM_MOVE 时，之后的程序化移动仍被记成旧原位。
+		settingPanningRestoring = animateBack;
+		settingPanningRestoreDeadline = GetTickCount64() + 1000;
+		if (!api.end(hwnd, animateBack ? TRUE : FALSE)) settingPanningRestoring = false;
+		settingPanningFeedbackActive = false;
+	}
+
+	// 设置窗口线程：panning feedback 会移动 HWND，只能在所属线程调用。
+	void ApplySettingPanningFeedback(HWND hwnd)
+	{
+		SettingPanningMailbox request;
+		{
+			lock_guard lock(settingPanningMutex);
+			request = settingPanningMailbox;
+			settingPanningMailbox.bounce = false;
+			settingPanningMailbox.bounceY = 0;
+		}
+		const auto& api = QuerySettingPanningApi();
+		if (!api.begin || !Inkeys::UI::Setting::IsVisible() || IsIconic(hwnd)) return;
+		if (request.bounce && BeginSettingPanning(hwnd, api))
+		{
+			// 惯性撞边界：一次位移后由系统动画回位。
+			const bool updated = api.update(hwnd, 0, std::clamp<LONG>(request.bounceY, -SettingPanningMaxOffset, SettingPanningMaxOffset), TRUE) != FALSE;
+			EndSettingPanning(hwnd, api, updated);
+			if (!updated) settingPanningBeginFailed.store(true, memory_order_release);
+		}
+		if (request.active)
+		{
+			if (BeginSettingPanning(hwnd, api)
+				&& !api.update(hwnd, 0, std::clamp<LONG>(request.offsetY, -SettingPanningMaxOffset, SettingPanningMaxOffset), FALSE))
+			{
+				EndSettingPanning(hwnd, api, false);
+				settingPanningBeginFailed.store(true, memory_order_release);
+			}
+		}
+		else EndSettingPanning(hwnd, api, true);
+	}
+
+	// 隐藏、销毁、取消模式、DPI 变化：立即回到原位，不播放回弹。
+	void StopSettingPanningFeedback(HWND hwnd)
+	{
+		{
+			lock_guard lock(settingPanningMutex);
+			settingPanningMailbox = {};
+		}
+		if (const auto& api = QuerySettingPanningApi(); api.end) EndSettingPanning(hwnd, api, false);
+		settingPanningRestoring = false;
+	}
+
+	// 渲染线程、ImGui 锁内，紧跟 ImGui_ImplWin32_NewFrame：覆盖 backend 用系统光标补的位置。
+	void ApplySettingPointerOverride()
+	{
+		Inkeys::UI::Setting::PointerInput::PointerOverride pointer;
+		if (!Inkeys::UI::Setting::PointerInput::ReadPointerOverride(pointer)) return;
+		ImGuiIO& io = ImGui::GetIO();
+		io.AddMouseSourceEvent(ToImGuiMouseSource(pointer.source));
+		io.AddMousePosEvent(pointer.x, pointer.y);
+	}
+}
+
 // Win32 消息处理器
 // 您可以阅读 io.WantCaptureMouse、io.WantCaptureKeyboard 标志，以了解 dear imgui 是否想使用您的输入。
 // - 当 io.WantCaptureMouse 为 true 时，请勿将鼠标输入数据发送到主应用程序，或者清除/覆盖鼠标数据的副本。
@@ -1667,9 +1873,27 @@ struct
 // 通常，您可以始终将所有输入传递给 dear imgui，并根据这两个标志在应用程序中隐藏它们。
 LRESULT WINAPI ImGuiWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
 {
+	// 隐藏、销毁、取消模式与 DPI 变化先结束活动的触摸/笔接触（不产生点击），原有处理照常进行。
+	if (msg == WM_CANCELMODE || msg == WM_DPICHANGED || msg == WM_NCDESTROY || (msg == WM_SHOWWINDOW && !wParam))
+	{
+		Inkeys::UI::Setting::PointerInput::CancelContact(ApplySettingPointerEvent);
+		StopSettingPanningFeedback(hWnd);
+	}
+	// 与主栏同一框架：接触阶段 Pointer（Win7 为 WM_TOUCH）由设置本地路由消费并导入 ImGui；
+	// 返回 0 使系统不再为该接触派生兼容鼠标与长按右键。
+	if (Inkeys::UI::Setting::PointerInput::HandleWindowMessage(hWnd, msg, wParam, lParam, ApplySettingPointerEvent))
+		return 0;
 	// 创建、客户区、最大化及命中使用同一 frame 合同，保留系统 move/size loop。
 	switch (msg)
 	{
+	case WM_CREATE:
+		ConfigureNativeTouchFeedback(hWnd);
+		Inkeys::UI::Setting::PointerInput::ConfigureWindow(hWnd);
+		break;
+	case WM_TABLET_QUERYSYSTEMGESTURESTATUS:
+		// 与主栏观感一致：触摸长按不再转为右键，并关闭笔点击/笔桶键反馈与 flick。
+		return TABLET_DISABLE_PRESSANDHOLD | TABLET_DISABLE_PENTAPFEEDBACK
+			| TABLET_DISABLE_PENBARRELFEEDBACK | TABLET_DISABLE_FLICKS;
 	case Inkeys::Window::MessageDispatch::SettingCancelModalMessage:
 	{
 		if (lParam != 0 || !Inkeys::Window::IsSettingModalWakeCurrent(hWnd, static_cast<std::uintptr_t>(wParam)))
@@ -1682,6 +1906,9 @@ LRESULT WINAPI ImGuiWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
 			return ImGuiWndProc(hWnd, WM_CANCELMODE, 0, 0);
 		return 0;
 	}
+	case SettingPanningFeedbackMessage:
+		ApplySettingPanningFeedback(hWnd);
+		return 0;
 	case SettingFrameThemeMessage:
 		if (!settingSessionShouldStop.load(memory_order_acquire))
 			ApplySettingFrameTheme(hWnd, wParam != FALSE, static_cast<COLORREF>(lParam));
@@ -1901,6 +2128,22 @@ LRESULT WINAPI ImGuiWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
 	{
 		// 原生 move/size/cursor 消息绕过 IO 锁，不等待整帧绘制或 Present。
 		lock_guard lock(settingImguiMutex);
+		// 触摸停放后的第一条真实鼠标/笔悬停消息：backend 仍在跟踪鼠标时不会补位置，先补真实光标位置，
+		// 保证这条消息带来的滚轮或按键命中光标下的控件，而不是窗口外的停放位置。
+		if (ImGui::GetCurrentContext() && msg >= WM_MOUSEFIRST && msg <= WM_MOUSELAST
+			&& Inkeys::UI::Setting::PointerInput::TakeParkRelease())
+		{
+			const DWORD position = GetMessagePos();
+			POINT cursor{ GET_X_LPARAM(position), GET_Y_LPARAM(position) };
+			if (ScreenToClient(hWnd, &cursor))
+			{
+				ImGuiIO& io = ImGui::GetIO();
+				// 与 backend 一致按消息签名区分笔悬停与真实鼠标，避免同坐标去重后来源停留在错误设备上。
+				io.AddMouseSourceEvent(Inkeys::Message::IsPenGeneratedMouseMessage(msg, static_cast<ULONG_PTR>(GetMessageExtraInfo()))
+					? ImGuiMouseSource_Pen : ImGuiMouseSource_Mouse);
+				io.AddMousePosEvent(static_cast<float>(cursor.x), static_cast<float>(cursor.y));
+			}
+		}
 		if (ImGui::GetCurrentContext()
 			&& ImGui_ImplWin32_WndProcHandlerEx(
 				hWnd, msg, wParam, lParam, ImGui::GetIO())
@@ -1931,6 +2174,8 @@ LRESULT WINAPI ImGuiWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
 	}
 
 	case WM_ENTERSIZEMOVE:
+		// 用户开始移动/缩放窗口：之后的位置都是真实位置，不再沿用越界反馈前的原位。
+		settingPanningRestoring = false;
 		// 未知入口默认按 Size 处理，优先保证 live resize 不停帧。
 		if (settingInteractiveOperation.load(memory_order_acquire)
 			== Inkeys::UI::Setting::InteractiveWindowOperation::None)
@@ -2026,6 +2271,17 @@ LRESULT WINAPI ImGuiWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
 	case WM_MOVE:
 		RECT rect;
 		GetWindowRect(hWnd, &rect);
+		// 越界反馈只是临时位移，记录反馈前的原位；回位动画到达原位后恢复正常记录。
+		if (settingPanningRestoring && !settingPanningFeedbackActive && GetTickCount64() > settingPanningRestoreDeadline)
+			settingPanningRestoring = false;
+		if (settingPanningFeedbackActive || settingPanningRestoring)
+		{
+			if (!settingPanningFeedbackActive && rect.left == settingPanningOrigin.x && rect.top == settingPanningOrigin.y)
+				settingPanningRestoring = false;
+			SettingWindowX = settingPanningOrigin.x;
+			SettingWindowY = settingPanningOrigin.y;
+			break;
+		}
 
 		SettingWindowX = rect.left;
 		SettingWindowY = rect.top;
@@ -2389,6 +2645,8 @@ SettingSessionCoroutine RunSettingSession()
 		ImGui::StyleColorsLight();
 
 		const bool win32BackendInitialized = ImGui_ImplWin32_Init(setting_window);
+		// 窗口位移 API 缺失（理论上 Win7 起都有）时滚动只在边界硬停，不累计越界量。
+		Inkeys::UI::Setting::Scroll::SetPanningFeedbackAvailable(QuerySettingPanningApi().begin != nullptr);
 		long backendInitResult = E_FAIL;
 		const bool dx11BackendInitialized = win32BackendInitialized
 			&& ImGui_ImplDX11_Init(g_pd3dDevice, g_pd3dDeviceContext, &backendInitResult);
@@ -2424,6 +2682,8 @@ SettingSessionCoroutine RunSettingSession()
 		bool BarZoomSavePending = false;
 		int ThemeMode = Inkeys::NormalizeThemeMode(
 			Inkeys::config.Experimental.Inkeys3.UI3.ThemeMode);
+		int SizeMode = static_cast<int>(NormalizeBarSizeMode(
+			Inkeys::config.Experimental.Inkeys3.UI3.SizeMode));
 		int BackgroundOpacity = Inkeys::NormalizeResidentBackgroundOpacity(
 			Inkeys::config.Experimental.Inkeys3.UI3.BackgroundOpacity);
 		int ContentOpacity = Inkeys::NormalizeResidentContentOpacity(
@@ -2476,6 +2736,11 @@ SettingSessionCoroutine RunSettingSession()
 		int settingTab = 0;
 		int settingPlugInTab = 0;
 		int settingLinkageTab = 0;
+		// 组件页：组件库 Tab 与“恢复默认布局”两段式确认（3 秒内再次点击才执行，离开页面即复位）。
+		int componentLibraryTab = 0;
+		bool componentResetArmed = false;
+		double componentResetArmedAt = 0.0;
+		int componentPageFrame = -2;
 		Design::DrawingSubpage drawingSubpage = Design::DrawingSubpage::Overview;
 		Inkeys::UI::Setting::Design::NavigationState navigationState;
 		Design::NavigationDestination destination;
@@ -2581,6 +2846,7 @@ SettingSessionCoroutine RunSettingSession()
 			// Start the Dear ImGui frame
 			ImGui_ImplDX11_NewFrame();
 			ImGui_ImplWin32_NewFrame();
+			ApplySettingPointerOverride();
 			ImGui::NewFrame();
 			ImDrawList* entryRootDraw=nullptr; ImDrawList* entryTitleDraw=nullptr;
 			std::pair<int,int> captionMaskVertices{ 0, 0 }; // 半透明 caption 占位在 entryTitleDraw 中的顶点区间。
@@ -2649,6 +2915,9 @@ SettingSessionCoroutine RunSettingSession()
 				navigateTo({ Design::PageId::Version });
 				settingFrameSubmission.Reset();
 			}
+			// 窗口位移调用失败的降级在帧首生效，本帧拖动不再抵扣已没有视觉反馈的越界量。
+			if (settingPanningBeginFailed.exchange(false, memory_order_acq_rel))
+				Inkeys::UI::Setting::Scroll::SetPanningFeedbackAvailable(false);
 			Design::BeginDragScrolling(navigationState);
 			// 所有页面默认使用 ImFluent Body 字体，局部字号只通过 scoped PushFont 切换。
 			ImFluent::PushFluentStyle();
@@ -3433,6 +3702,7 @@ SettingSessionCoroutine RunSettingSession()
 						draft.whiteboardDockDirection = std::clamp(workspace.Whiteboard.Direction.load(), 0, 2);
 					}
 					draft.themeMode = ThemeMode - Inkeys::ThemeModeDark;
+					draft.sizeMode = SizeMode;
 					draft.settingThemeMode = Inkeys::config.UI.Setting.DarkMode ? 0 : 1;
 					// 背景未自定义时显示当前主栏主题的默认值；内容透明度直接显示保存值。
 					draft.backgroundOpacityDefault = static_cast<float>(GetThemeDefaultResidentBackgroundOpacity(
@@ -3659,6 +3929,17 @@ SettingSessionCoroutine RunSettingSession()
 					}
 					if (destination.section == Design::Section::WindowLayout)
 					{
+						if (events.sizeModeChanged)
+						{
+							SizeMode = static_cast<int>(NormalizeBarSizeMode(draft.sizeMode));
+							if (Inkeys::config.Experimental.Inkeys3.UI3.SizeMode != SizeMode)
+							{
+								// 与主题一致：先更新配置与运行时目标，几何由主栏渲染线程热切换，再异步持久化。
+								Inkeys::config.Experimental.Inkeys3.UI3.SizeMode = SizeMode;
+								Inkeys::UI::Bar::SetSizeMode(SizeMode);
+								QueueConfigWrite();
+							}
+						}
 						if (events.taskbarScaleBaseChanged)
 						{
 							Inkeys::config.UI.Bar.UseTaskbarHeightAsScaleBase = draft.taskbarScaleBase;
@@ -4456,88 +4737,254 @@ SettingSessionCoroutine RunSettingSession()
 				{
 					const auto& component = I18nKey.SettingsUI.Component;
 					Design::PageHeader(IA(component.N).c_str());
-					auto renderComponentToggle = [&](const char* id, const char* title,
-						const char* description, const char* glyph, IdtAtomic<bool>& stored)
+					Inkeys::UI::Setting::ComponentEditor::Draw(contentWindow, QueueConfigWrite,
+						pageTransition.Opacity(), blockContentInput || holdingPage);
+					// 标题与主栏预览固定在页面上方，其余内容放进内层滚动视口：外层内容恰好填满正文视口而不再滚动，
+					// 拖动滚动与滚轮自然落到内层。预览随 More 多行变高时内层同帧变矮。
+					float componentPageBottom = 0.0F;
 					{
-						bool value = stored;
-						if (Design::ToggleRow(id, title, description, glyph, value))
+						const float libraryWidth = ImGui::GetContentRegionAvail().x;
+						// 分割线与侧栏分割线同色、同为 1 DIP（按缩放换算成像素），宽度与下方卡片左右对齐。
+						const ImVec2 dividerOrigin = ImGui::GetCursorScreenPos();
+						const float dividerTop = std::floor(dividerOrigin.y), dividerHeight = Design::Pixels(1.0F);
+						ImGui::GetWindowDrawList()->AddRectFilled({ dividerOrigin.x, dividerTop },
+							{ dividerOrigin.x + libraryWidth, dividerTop + dividerHeight }, Widgets::Color(ImFluentCol_DividerStrokeDefault));
+						ImGui::SetCursorScreenPos({ dividerOrigin.x, dividerTop + dividerHeight });
+						// 与其他页面一致：滚动区伸到正文窗口右缘与底边（滚动条贴窗口右缘），底部留白放进滚动内容。
+						// 子窗口裁剪取父级 ClipRect，先放宽到正文窗口外框，在 EndChild 后恢复。
+						const ImRect parentClip = ImGui::GetCurrentWindow()->ClipRect;
+						const ImRect outer = contentWindow->OuterRectClipped;
+						ImGui::PushClipRect(parentClip.Min, outer.Max, false);
+						// 按外层未滚动时的位置计算：旧滚动值（如外层测高滞后的一帧）不会让高度多算，外层下一帧即回到 0。
+						const float libraryTop = ImGui::GetCursorScreenPos().y + contentWindow->Scroll.y;
+						componentPageBottom = std::floor(contentWindow->InnerRect.Max.y - contentWindow->WindowPadding.y) - 1.0F
+							- contentWindow->Scroll.y;
+						const float libraryHeight = std::floor(contentWindow->Pos.y + contentWindow->Size.y - libraryTop);
+						const float libraryRight = contentWindow->Pos.x + contentWindow->Size.x;
+						Design::BeginScrollChild("##component-library", { (std::max)(libraryWidth, libraryRight - dividerOrigin.x),
+							(std::max)(Design::Pixels(1.0F), libraryHeight) }, ImGuiChildFlags_None, ImGuiWindowFlags_None, false, false, false,
+							Design::PageScrollbarAlpha(pageMotion) * pageTransition.Opacity());
+						// 内容宽度固定为页面宽度：无论滚动条是否出现，卡片都与其他页面同宽。
+						auto* library = ImGui::GetCurrentWindow();
+						const float bodyRight = library->Pos.x + libraryWidth;
+						library->WorkRect.Max.x = (std::min)(library->WorkRect.Max.x, bodyRight);
+						library->ParentWorkRect.Max.x = (std::min)(library->ParentWorkRect.Max.x, bodyRight);
+						library->ContentRegionRect.Max.x = (std::min)(library->ContentRegionRect.Max.x, bodyRight);
+						// 首块前的间隙属于滚动内容，与卡片之间的行距相同：零高度占位只留下一个 ItemSpacing.y。
+						ImGui::Dummy({ 0.0F, 0.0F });
+					}
+					using namespace Inkeys::UI::Bar;
+					auto& buttons = barUISet.barButtonSet;
+					auto layout = buttons.ReadBarLayout();
+					const auto catalog = buttons.GetLayoutCatalog();
+					// 提交一次编辑：设置页运行在共享渲染线程，Applied 后交设置业务队列写盘；
+					// 过期快照丢弃本次操作。之后统一重读已发布的规范布局。
+					auto applyLayout = [&](const BarLayoutModel& next, bool resetLegacy = false)
+					{
+						if (!layout) return;
+						const auto result = buttons.ApplyBarLayout(*layout, next, resetLegacy);
+						if (result == decltype(result)::Applied) QueueConfigWrite();
+						layout = buttons.ReadBarLayout();
+					};
+					const int componentFrame = ImGui::GetFrameCount();
+					if (componentPageFrame != componentFrame - 1 || ImGui::GetTime() - componentResetArmedAt > 3.0)
+						componentResetArmed = false;
+					componentPageFrame = componentFrame;
+
+					if (Design::NavigationRow("component-shortcut", IA(component.ShortcutTitle).c_str(),
+						IA(component.ShortcutDescription).c_str(), "\ue737"))
+						navigateTo({ Design::PageId::Window, Design::Section::WindowLayout });
+					const std::string resetLabel = IA(componentResetArmed ? component.ResetConfirm : component.ResetButton);
+					if (Design::ButtonRow("component-reset", IA(component.ResetTitle).c_str(),
+						IA(component.ResetDescription).c_str(), "\ue72c", resetLabel.c_str(), componentResetArmed) && layout)
+					{
+						if (componentResetArmed)
 						{
-							stored = value;
-							QueueConfigWrite();
-							SyncUi3BuiltInComponents();
+							// 重置当前尺寸固定区及共用扩展区，同时清空旧组件开关。
+							applyLayout(Reset(layout->sizeMode), true);
+							// 属性面板列表两种尺寸共用，一并恢复默认；预览的面板监视会取消进行中的面板拖动。
+							if (const auto panels = buttons.ReadPanelLayout())
+							{
+								PanelLayoutValues defaults;
+								for (std::size_t i = 0; i < defaults.lists.size(); ++i)
+									defaults.lists[i] = DefaultList(static_cast<PanelListId>(i));
+								if (!(*panels == defaults))
+								{
+									const auto result = buttons.ApplyPanelLayout(*panels, defaults);
+									if (result == decltype(result)::Applied) QueueConfigWrite();
+								}
+							}
+							componentResetArmed = false;
 						}
-					};
-					auto componentSection = [&](const char* title)
+						else
+						{
+							componentResetArmed = true;
+							componentResetArmedAt = ImGui::GetTime();
+						}
+					}
+
+					// 组件库目录：分类 1–6 与 Tab 1–6（内置组件、桌面操控……ClassIsland）一一对应；“全部”按此顺序连续排列。
+					struct ComponentEntry
 					{
-						Design::SectionHeader(title);
+						const char* id;
+						int group;
+						const char* glyph;
+						const char* title;
+						const char* shortText;
+						const char* description;
+						const char* note;
+					};
+					const ComponentEntry entries[]
+					{
+						{ Inkeys::BarButtonId::UserDivider, 1, "\ue738", component.DividerTitle, component.DividerShort, component.DividerDescription, nullptr },
+						{ Inkeys::BarComponentId::Explorer, 2, "\ue838", component.ExplorerTitle, component.ExplorerShort, component.ExplorerDescription, nullptr },
+						{ Inkeys::BarComponentId::Taskmgr, 2, "\ue9d9", component.TaskManagerTitle, component.TaskManagerShort, component.TaskManagerDescription, nullptr },
+						{ Inkeys::BarComponentId::Control, 2, "\ue713", component.ControlPanelTitle, component.ControlPanelShort, component.ControlPanelDescription, nullptr },
+						{ Inkeys::BarComponentId::Desktop, 2, "\ue7f4", component.ShowDesktopTitle, component.ShowDesktopShort, component.ShowDesktopDescription, nullptr },
+						{ Inkeys::BarComponentId::LockWorkStation, 2, "\ue72e", component.LockScreenTitle, component.LockScreenShort, component.LockScreenDescription, nullptr },
+						{ Inkeys::BarComponentId::Keyboardesc, 2, "\ue765", component.EscapeTitle, component.EscapeShort, component.EscapeDescription, nullptr },
+						{ Inkeys::BarComponentId::KeyboardAltF4, 2, "\ue765", component.AltF4Title, component.AltF4Short, component.AltF4Description, nullptr },
+						{ Inkeys::BarComponentId::IslandCaller1, 3, "\ue716", component.IslandCaller1Title, component.IslandCaller1Short, component.IslandCaller1Description, component.IslandCallerRequirement },
+						{ Inkeys::BarComponentId::IslandCaller2, 3, "\ue716", component.IslandCaller2Title, component.IslandCaller2Short, component.IslandCaller2Description, component.IslandCallerRequirement },
+						{ Inkeys::BarComponentId::SecRandom1, 4, "\ue716", component.SecRandom1Title, component.SecRandom1Short, component.SecRandom1Description, component.SecRandomUrlRequirement },
+						{ Inkeys::BarComponentId::SecRandom2, 4, "\ue716", component.SecRandom2Title, component.SecRandom2Short, component.SecRandom2Description, component.SecRandomIpcRequirement },
+						{ Inkeys::BarComponentId::SecRandom2Compat, 4, "\ue716", component.SecRandom2CompatTitle, component.SecRandom2CompatShort, component.SecRandom2CompatDescription, component.SecRandomUrlRequirement },
+						{ Inkeys::BarComponentId::NamePicker, 5, "\ue716", component.NamePickerTitle, component.NamePickerShort, component.NamePickerDescription, component.NamePickerRequirement },
+						{ Inkeys::BarComponentId::ClassislandSettings, 6, "\ue713", component.ClassIslandSettingsTitle, component.ClassIslandSettingsShort, component.ClassIslandSettingsDescription, nullptr },
+						{ Inkeys::BarComponentId::ClassislandProfile, 6, "\ue70f", component.ClassIslandProfileTitle, component.ClassIslandProfileShort, component.ClassIslandProfileDescription, nullptr },
+						{ Inkeys::BarComponentId::ClassislandClassswap, 6, "\ue70f", component.ClassIslandSwapTitle, component.ClassIslandSwapShort, component.ClassIslandSwapDescription, component.ClassIslandSwapNote },
+					};
+					auto isDivider = [](const char* id) { return std::string_view(id) == Inkeys::BarButtonId::UserDivider; };
+					// 组件看 B1/More（含隐藏）；用户分割线看 A1/B1/A2。
+					auto present = [&](const char* id)
+					{
+						if (!layout) return false;
+						auto any = [&](Segment segment)
+						{
+							return std::ranges::any_of((*layout)[segment], [&](const auto& entry) { return entry.Id == id; });
+						};
+						return isDivider(id) ? any(Segment::A1) || any(Segment::B1) || any(Segment::A2)
+							: any(Segment::B1) || any(Segment::More);
+					};
+					// 无实例：“+”按 AutoAdd 加入（B1 已有 ≥2 个组件时进 More）；有实例：删除全部。分割线没有“+”。
+					auto actionGlyph = [&](const ComponentEntry& entry) -> const char*
+					{
+						if (present(entry.id)) return "\ue74d";
+						return isDivider(entry.id) ? nullptr : "\ue710";
+					};
+					auto runAction = [&](const ComponentEntry& entry)
+					{
+						if (!layout) return;
+						if (present(entry.id))
+							applyLayout(isDivider(entry.id) ? RemoveUserDividers(*layout) : RemoveAllOf(*layout, entry.id, catalog));
+						else if (!isDivider(entry.id))
+							if (auto next = AutoAdd(*layout, entry.id, catalog)) applyLayout(*next);
+					};
+					const std::string addTooltip = IA(component.AddTooltip), removeTooltip = IA(component.RemoveTooltip);
+					auto beginDrag = [&](const ComponentEntry& entry)
+					{
+						Inkeys::UI::Setting::ComponentEditor::BeginLibraryDrag(entry.id, ImGui::GetIO().MousePos,
+							ImGui::GetIO().MouseSource == ImGuiMouseSource_TouchScreen);
 					};
 
-					componentSection(IA(component.SoftwareSection).c_str());
-					renderComponentToggle("component-explorer", IA(component.ExplorerTitle).c_str(), nullptr,
-						"\ue838",
-						Inkeys::config.UI.Bar.ShortcutButton.Appliance.Explorer);
-					renderComponentToggle("component-taskmgr", IA(component.TaskManagerTitle).c_str(), nullptr,
-						"\ue9d9",
-						Inkeys::config.UI.Bar.ShortcutButton.Appliance.Taskmgr);
-					renderComponentToggle("component-control", IA(component.ControlPanelTitle).c_str(), nullptr,
-						"\ue713",
-						Inkeys::config.UI.Bar.ShortcutButton.Appliance.Control);
-
-					componentSection(IA(component.SystemSection).c_str());
-					renderComponentToggle("component-desktop", IA(component.ShowDesktopTitle).c_str(), nullptr,
-						"\ue7f4",
-						Inkeys::config.UI.Bar.ShortcutButton.System.Desktop);
-					renderComponentToggle("component-lock", IA(component.LockScreenTitle).c_str(), nullptr,
-						"\ue72e",
-						Inkeys::config.UI.Bar.ShortcutButton.System.LockWorkStation);
-
-					componentSection(IA(component.KeyboardSection).c_str());
-					renderComponentToggle("component-escape", IA(component.EscapeTitle).c_str(), nullptr,
-						"\ue765",
-						Inkeys::config.UI.Bar.ShortcutButton.Keyboard.Keyboardesc);
-					renderComponentToggle("component-alt-f4", IA(component.AltF4Title).c_str(), nullptr,
-						"\ue765",
-						Inkeys::config.UI.Bar.ShortcutButton.Keyboard.KeyboardAltF4);
-
-					componentSection(IA(component.RollCallSection).c_str());
-					renderComponentToggle("component-island-caller-1",
-						IA(component.IslandCaller1Title).c_str(),
-						IA(component.IslandCallerRequirement).c_str(),
-						"\ue716",
-						Inkeys::config.UI.Bar.ShortcutButton.RollCall.IslandCaller1);
-					renderComponentToggle("component-island-caller-2",
-						IA(component.IslandCaller2Title).c_str(),
-						IA(component.IslandCallerRequirement).c_str(),
-						"\ue716",
-						Inkeys::config.UI.Bar.ShortcutButton.RollCall.IslandCaller2);
-					renderComponentToggle("component-sec-random-1", IA(component.SecRandom1Title).c_str(),
-						IA(component.SecRandomUrlRequirement).c_str(), "\ue716",
-						Inkeys::config.UI.Bar.ShortcutButton.RollCall.SecRandom1);
-					renderComponentToggle("component-sec-random-2", IA(component.SecRandom2Title).c_str(),
-						IA(component.SecRandomIpcRequirement).c_str(), "\ue716",
-						Inkeys::config.UI.Bar.ShortcutButton.RollCall.SecRandom2);
-					renderComponentToggle("component-sec-random-compat",
-						IA(component.SecRandom2CompatTitle).c_str(), IA(component.SecRandomUrlRequirement).c_str(), "\ue716",
-						Inkeys::config.UI.Bar.ShortcutButton.RollCall.SecRandom2Compat);
-					renderComponentToggle("component-name-picker", IA(component.NamePickerTitle).c_str(),
-						IA(component.NamePickerRequirement).c_str(), "\ue716",
-						Inkeys::config.UI.Bar.ShortcutButton.RollCall.NamePicker);
-
-					componentSection(IA(component.ClassIslandSection).c_str());
-					Design::Notice("##classisland-protocol-notice",
-						"ClassIsland",
-						IA(component.ClassIslandProtocolNote).c_str(),
-						ImFluentInfoSeverity_Informational);
-					renderComponentToggle("component-classisland-settings",
-						IA(component.ClassIslandSettingsTitle).c_str(), nullptr, "\ue713",
-						Inkeys::config.UI.Bar.ShortcutButton.Linkage.ClassislandSettings);
-					renderComponentToggle("component-classisland-profile",
-						IA(component.ClassIslandProfileTitle).c_str(), nullptr, "\ue70f",
-						Inkeys::config.UI.Bar.ShortcutButton.Linkage.ClassislandProfile);
-					renderComponentToggle("component-classisland-swap",
-						IA(component.ClassIslandSwapTitle).c_str(),
-						IA(component.ClassIslandSwapNote).c_str(), "\ue70f",
-						Inkeys::config.UI.Bar.ShortcutButton.Linkage.ClassislandClassswap);
+					// 卡片与条目：鼠标越阈值即拖动；触摸/笔需按住静止才抓起，否则交给页面滚动。
+					bool libraryHolding = false;
+					Design::SectionHeader(IA(component.AddSection).c_str());
+					const std::vector<std::string> tabs{ IA(component.TabAll), IA(component.BuiltinSection), IA(component.TabDesktop),
+						"IslandCaller", "SecRandom", "NamePicker", "ClassIsland" };
+					componentLibraryTab = std::clamp(componentLibraryTab, 0, static_cast<int>(tabs.size()) - 1);
+					Design::TabStrip("component-library-tabs", tabs, componentLibraryTab);
+					if (componentLibraryTab == 0)
+					{
+						// “全部”：不分小节，所有卡片按 Tab 顺序连续排成一个矩形卡片网格，说明使用精简文案。
+						const float gap = Design::Pixels(Design::ComponentCardGap), minimumWidth = Design::Pixels(Design::ComponentCardMinimumWidth),
+							cardHeight = Design::Pixels(Design::ComponentCardHeight);
+						{
+							const float available = ImGui::GetContentRegionAvail().x;
+							const int columns = (std::max)(1, static_cast<int>((available + gap) / (minimumWidth + gap)));
+							const float cardWidth = std::floor((available - gap * static_cast<float>(columns - 1)) / static_cast<float>(columns));
+							ImVec2 rowOrigin = ImGui::GetCursorScreenPos();
+							int column = 0;
+							for (const auto& entry : entries)
+							{
+								const std::string title = IA(entry.title), shortText = IA(entry.shortText);
+								const char* glyph = actionGlyph(entry);
+								Design::ComponentCardSpec spec;
+								spec.title = title.c_str();
+								spec.description = shortText.c_str();
+								spec.glyph = entry.glyph;
+								spec.actionGlyph = glyph;
+								spec.actionTooltip = present(entry.id) ? removeTooltip.c_str() : addTooltip.c_str();
+								spec.actionEnabled = layout.has_value();
+								ImGui::SetCursorScreenPos({ rowOrigin.x + static_cast<float>(column) * (cardWidth + gap), rowOrigin.y });
+								bool dragStarted = false, holding = false;
+								if (Design::ComponentCard(entry.id, spec, { cardWidth, cardHeight }, layout ? &dragStarted : nullptr, true, &holding))
+									runAction(entry);
+								libraryHolding |= holding;
+								// 开始拖动后交给预览宿主：浮起的是按当前尺寸样式绘制的按钮图标。
+								if (dragStarted) beginDrag(entry);
+								if (++column == columns)
+								{
+									column = 0;
+									rowOrigin.y += cardHeight + gap;
+								}
+							}
+							if (column > 0) rowOrigin.y += cardHeight + gap;
+							// 卡片逐个 Dummy 已登记内容范围；这里把光标放回网格下方并补一个零尺寸项。
+							ImGui::SetCursorScreenPos({ rowOrigin.x, rowOrigin.y + Design::Pixels(8.0F) });
+							ImGui::Dummy({ 0.0F, 0.0F });
+						}
+					}
+					else
+					{
+						// 专属 Tab：整行条目，说明使用完整段落，前置条件放在补充说明。
+						if (componentLibraryTab == 6)
+							Design::Notice("##classisland-protocol-notice", "ClassIsland",
+								IA(component.ClassIslandProtocolNote).c_str(), ImFluentInfoSeverity_Informational);
+						for (const auto& entry : entries)
+						{
+							if (entry.group != componentLibraryTab) continue;
+							const std::string title = IA(entry.title), description = IA(entry.description);
+							const std::string note = entry.note ? IA(entry.note) : std::string{};
+							const char* glyph = actionGlyph(entry);
+							const std::string& tooltip = present(entry.id) ? removeTooltip : addTooltip;
+							const ImVec2 rowTop = ImGui::GetCursorScreenPos();
+							const float rowWidth = ImGui::GetContentRegionAvail().x;
+							bool actionHovered = false;
+							Design::SettingRow(entry.id, title.c_str(), description.c_str(), entry.glyph, 32.0F, 32.0F,
+								[&](const Inkeys::UI::Setting::LayoutRect& bounds)
+								{
+									if (!glyph) return;
+									ImFluent::BeginDisabled(!layout);
+									const bool clicked = Design::IconButton("##action", glyph, { bounds.Width(), bounds.Height() });
+									ImFluent::EndDisabled();
+									actionHovered = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled);
+									if (actionHovered) ImFluent::SetItemTooltip("%s", tooltip.c_str());
+									if (clicked) runAction(entry);
+								}, Design::Card, Design::Stroke, 0, IM_COL32_WHITE, false, note.empty() ? nullptr : note.c_str());
+							// 整行（操作键之外）作为拖动源；行尾间隙不计入。
+							const float rowBottom = ImGui::GetCursorScreenPos().y - Design::Pixels(Design::RowGap);
+							ImGui::PushID(entry.id);
+							bool holding = false;
+							const bool rowDrag = layout && Design::DragSourceOverlay("##row-drag", rowTop,
+								{ rowTop.x + rowWidth, rowBottom }, actionHovered, true, &holding);
+							libraryHolding |= holding;
+							ImGui::PopID();
+							if (rowDrag) beginDrag(entry);
+						}
+					}
+					// 触摸/笔按住卡片等待抓起时手指静止不产生输入，逐帧请求渲染以推进按住计时。
+					if (libraryHolding) Inkeys::UI::RenderPipeline::Request(Inkeys::UI::RenderPipeline::Client::Settings);
+					// 底部留白放进滚动内容（与外层正文底部内边距相同），滚动区本身伸到窗口底边。
+					ImGui::Dummy({ 0.0F, contentWindow->WindowPadding.y });
+					ImGui::EndChild();
+					ImGui::PopClipRect();
+					// 伸进 gutter/底部内边距的部分不计入页面内容范围，外层不产生横向或纵向滚动。
+					{
+						auto* page = ImGui::GetCurrentWindow();
+						page->DC.CursorMaxPos.x = (std::min)(page->DC.CursorMaxPos.x, page->WorkRect.Max.x);
+						page->DC.CursorMaxPos.y = (std::min)(page->DC.CursorMaxPos.y, componentPageBottom);
+					}
 					break;
 				}
 				// 联动
@@ -5104,6 +5551,8 @@ SettingSessionCoroutine RunSettingSession()
 					{
 						Inkeys::config.Experimental.Inkeys3.UI3.Debug.Enable = Experimental.Inkeys3.DebugMode;
 						Inkeys::UI::Bar::SetDebugOptions(Experimental.Inkeys3.DebugMode, Experimental.Inkeys3.ShowFrameRate);
+						// 翻页控件复用同一脏区调试开关（不显示帧率），运行中切换也必须同步，与启动路径一致。
+						Inkeys::UI::Ppt::SetDebugEnabled(Experimental.Inkeys3.DebugMode);
 						QueueConfigWrite();
 					}
 					if (Design::ConditionalBlock block{"##debug-frame-rate-visibility", Experimental.Inkeys3.DebugMode}; block)
@@ -5519,6 +5968,8 @@ SettingSessionCoroutine RunSettingSession()
 
 			// 复用旧设置拖动算法，正文、导航和弹层的位移每帧只交给一个宿主。
 			Design::ApplyDragScrolling(navigationState);
+			if (Inkeys::UI::Setting::Scroll::PanningFeedback panning; Inkeys::UI::Setting::Scroll::TakePanningFeedback(panning))
+				PublishSettingPanningFeedback(panning);
 
 			// 离开子页也显式暂停；重新进入只消费当前帧增量，不追赶离页时间。
 			if (!eraserDemoVisited)
@@ -5855,6 +6306,8 @@ namespace
 		if (decision.resetInput && !settingSession.Done())
 		{
 			lock_guard imguiLock(settingImguiMutex);
+			// 隐藏后快速重开不能延续旧惯性或越界反馈。
+			Inkeys::UI::Setting::Scroll::Cancel();
 			auto& io = ImGui::GetIO();
 			io.ClearEventsQueue();
 			io.ClearInputKeys();

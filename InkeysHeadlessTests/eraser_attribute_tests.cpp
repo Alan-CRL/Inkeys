@@ -1,11 +1,15 @@
 ﻿#include "../Inkeys/Inkeys/Drawing/Draw3/Draw3.SpeedEraser.h"
 #include "../Inkeys/Inkeys/Drawing/Draw3/Draw3.Bridge.h"
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <iostream>
+#include <utility>
 
 import Inkeys.UI.Bar.EraserAttributeMotion;
-import Inkeys.UI.Bar.Animation;
+import Inkeys.UI.UI3.Animation;
+
+using namespace Inkeys::UI::UI3;
 
 int RunEraserAttributeTests()
 {
@@ -30,6 +34,128 @@ int RunEraserAttributeTests()
 	{
 		const auto migrated=RestoreBaseSize(pair.first);
 		expect(static_cast<int>(migrated)==pair.second && RestoreBaseSize(static_cast<int>(migrated))==migrated,"legacy preset migration is ordinal and idempotent");
+	}
+	{
+		// 小尺寸：面板高 42.5，无清空按钮；预览组 | 分割线 | 自动粗细 + 手掌橡皮，间距 5，分割线落在组间间隙正中，距主栏 5。
+		for(const bool reversed:{false,true})
+		{
+			EraserAttributeLayoutInput input;input.work={0,0,1400,900};input.main={500,420,700,462.5};
+			input.anchor={600,425,632.5,457.5};input.sizeMode=BarSizeMode::Compact;input.reversed=reversed;
+			const auto l=ResolveEraserAttributeLayout(input);
+			expect(l.compact && std::abs(l.panel.Height()-42.5)<0.001,"compact eraser panel follows the 42.5 DIP main bar");
+			expect(l.items[0].Width()==0 && l.dividers[1].Width()==0 && !l.items[0].Contains(l.items[0].left,l.items[0].top),
+				"compact eraser panel has no clear button or second divider");
+			expect(std::abs(l.items[4].Width()-32.5)<0.001 && std::abs(l.items[4].Height()-32.5)<0.001
+				&& std::abs(l.items[5].Width()-20.0)<0.001 && std::abs(l.palm.Width()-32.5)<0.001,
+				"compact automatic is 52.5x32.5 and palm is 1x1");
+			expect(std::abs(l.palm.left-l.automatic.right-5.0)<0.001,"compact palm keeps the 5 DIP gap");
+			expect(std::abs(l.dividers[0].Height()-28.5)<0.001,"compact divider fits the 42.5 DIP panel");
+			expect(reversed ? l.palm.right<l.dividers[0].left && l.dividers[0].right<l.previews[0].left
+				: l.previews[2].right<l.dividers[0].left && l.dividers[0].right<l.automatic.left,
+				"compact order is presets / divider / automatic + palm (mirrored when reversed)");
+			expect(std::abs(l.panel.top-(input.main.top-5.0-42.5))<0.001 || std::abs(l.panel.top-(input.main.bottom+5.0))<0.001,
+				"compact eraser panel keeps the 5 DIP attached gap");
+			for(size_t i=0;i<3;++i)
+				expect(l.previewClips[i].top>=l.panel.top-1e-6 && l.previewClips[i].bottom<=l.panel.bottom+1e-6
+					&& l.items[i+1].top>=l.panel.top-1e-6 && l.items[i+1].bottom<=l.panel.bottom+1e-6,
+					"compact previews stay clipped to the panel without enlarging hit areas");
+			// 40 DIP 档保持原直径，42.5 DIP 面板可完整容纳。
+			expect(std::abs(l.previews[2].Height()-l.previewDiameters[2])<0.001 && l.previewDiameters[2]<=l.panel.Height()
+				&& l.previews[2].top>=l.panel.top-1e-6 && l.previews[2].bottom<=l.panel.bottom+1e-6,
+				"compact largest preview keeps its diameter inside the panel");
+			expect(ResolveEraserAttributeRelease(5,4,true,false)==5 && ResolveEraserAttributeRelease(4,5,true,false)==4,
+				"compact automatic body and arrow keep their release actions");
+			expect(std::abs(l.menu.Width()-182.5)<0.001,"compact sensitivity menu keeps its standard width");
+			expect(std::abs((l.panel.left+l.panel.right)/2-(input.anchor.left+input.anchor.right)/2)<0.001,
+				"compact panel centers on the main eraser entry");
+		}
+	}
+	{
+		using Item=EraserAttributeItem;
+		EraserAttributeLayoutInput input;
+		input.work={0,0,1400,900};input.main={500,420,800,505};input.anchor={615,425,685,495};
+		input.sizes={2,0,1};input.actions={Item::Palm,Item::Automatic,Item::Clear};
+		for(const bool reversed:{false,true})
+		{
+			input.reversed=reversed;
+			input.limitToMainButton=true;input.mainButton=input.anchor;
+			const auto l=ResolveEraserAttributeLayout(input);
+			expect(std::abs(EraserRectCenterX(l.items[0])-EraserRectCenterX(input.anchor))<0.001,
+				"large clear stays centered on the eraser entry when it moves to the end of the action list");
+			expect(l.dividers[1]==EraserAttributeRect{} && (reversed
+				?l.automatic.right<l.items[0].left && l.items[0].right<l.dividers[0].left && l.dividers[0].right<l.previews[2].left
+				:l.previews[1].right<l.dividers[0].left && l.dividers[0].right<l.palm.left && l.automatic.right<l.items[0].left),
+				"reversal mirrors the two groups around the only (fixed) divider and keeps the action order");
+			expect(l.palm.right<l.automatic.left && l.items[4].right==l.items[5].left
+				&& l.items[4].left==l.automatic.left && l.items[5].right==l.automatic.right
+				&& std::abs(EraserRectCenterX(l.menu)-EraserRectCenterX(l.automatic))<0.001,
+				"palm keeps its order within the segment and the arrow and menu follow automatic");
+			expect(l.previews[2].right<l.previews[0].left && l.previews[0].right<l.previews[1].left
+				&& l.previewClips[2].right==l.previewClips[0].left && l.previewClips[0].right==l.previewClips[1].left,
+				"reordered previews keep their segment order and neighboring clips");
+			for(size_t i=0;i<input.sizes.size();++i)
+				expect(l.items[i+1].Contains(EraserRectCenterX(l.previews[i]),EraserRectCenterY(l.previews[i])),
+					"reordered preview hit rect stays indexed by size");
+		}
+		input.main.bottom=462.5;input.anchor={630,425,662.5,457.5};
+		input.sizeMode=BarSizeMode::Compact;input.limitToMainButton=false;
+		for(const bool reversed:{false,true})
+		{
+			input.reversed=reversed;
+			for(const auto actions:{
+				std::array{Item::Clear,Item::Palm,Item::Automatic},
+				std::array{Item::Palm,Item::Automatic,Item::Clear}})
+			{
+				input.actions=actions;
+				const auto l=ResolveEraserAttributeLayout(input);
+				expect(l.items[0]==EraserAttributeRect{} && l.dividers[1]==EraserAttributeRect{}
+					&& l.dividers[0].Width()>0 && l.palm.right<l.automatic.left,
+					"compact hides clear and keeps only the fixed divider");
+				expect(std::abs(EraserRectCenterX(l.panel)-EraserRectCenterX(input.anchor))<0.001,
+					"compact stays centered with a custom action order");
+			}
+		}
+	}
+	{
+		// 非居中底栏：面板不越过主按钮外侧边（向右展开限左边、向左展开限右边）；未越过时与不限制一致。
+		for(const bool reversed:{false,true})
+		{
+			EraserAttributeLayoutInput input;input.work={0,0,1400,900};input.sizeMode=BarSizeMode::Compact;input.reversed=reversed;
+			input.main={500,420,800,462.5};
+			input.mainButton=reversed?EraserAttributeRect{805,420,847.5,462.5}:EraserAttributeRect{452.5,420,495,462.5};
+			input.anchor=reversed?EraserAttributeRect{767.5,425,800,457.5}:EraserAttributeRect{505,425,537.5,457.5};
+			const auto free=ResolveEraserAttributeLayout(input);
+			input.limitToMainButton=true;
+			const auto limited=ResolveEraserAttributeLayout(input);
+			expect(reversed ? free.panel.right>input.mainButton.right && std::abs(limited.panel.right-input.mainButton.right)<0.001
+				: free.panel.left<input.mainButton.left && std::abs(limited.panel.left-input.mainButton.left)<0.001,
+				"eraser panel stops at the main button outer edge outside the centered dock");
+			expect(std::abs(limited.panel.Width()-free.panel.Width())<0.001,"main-button limit shifts without resizing the panel");
+			input.anchor=reversed?EraserAttributeRect{550,425,582.5,457.5}:EraserAttributeRect{720,425,752.5,457.5};
+			input.limitToMainButton=false;const auto farFree=ResolveEraserAttributeLayout(input);
+			input.limitToMainButton=true;const auto farLimited=ResolveEraserAttributeLayout(input);
+			expect(farFree.panel==farLimited.panel,"panels that do not cross the main button stay centered");
+		}
+	}
+	{
+		// 默认列表，悬浮主栏中的橡皮移到紧靠主按钮的第一个 A1 槽。
+		for(const bool reversed:{false,true})
+		{
+			EraserAttributeLayoutInput input;input.work={0,0,1400,900};input.main={500,420,880,500};
+			input.reversed=reversed;input.limitToMainButton=true;
+			input.mainButton=reversed?EraserAttributeRect{885,420,965,500}:EraserAttributeRect{415,420,495,500};
+			input.anchor=reversed?EraserAttributeRect{805,425,875,495}:EraserAttributeRect{505,425,575,495};
+			const auto layout=ResolveEraserAttributeLayout(input);
+			expect(std::abs(EraserRectCenterX(layout.items[0])-EraserRectCenterX(input.anchor))<0.001,
+				"large default Clear stays centered when Eraser is first in A1");
+			expect(reversed?layout.panel.right>input.mainButton.right:layout.panel.left<input.mainButton.left,
+				"large Clear alignment takes priority over the floating main-button edge");
+			input.work=reversed?EraserAttributeRect{0,0,850,900}:EraserAttributeRect{530,0,1400,900};
+			const auto clipped=ResolveEraserAttributeLayout(input);
+			expect(std::abs(EraserRectCenterX(clipped.items[0])-EraserRectCenterX(input.anchor))<0.001
+				&& clipped.panel.left>=input.work.left && clipped.panel.right<=input.work.right,
+				"work-area clipping retains the Clear center near the edge");
+		}
 	}
 	{
 		EraserAttributeLayoutInput input;input.work={0,0,1400,900};input.main={500,420,880,500};input.anchor={650,425,720,495};
@@ -59,18 +185,18 @@ int RunEraserAttributeTests()
 			std::abs(l.dividers[0].left-l.previews[2].right-16.0)<0.001,
 			"circle group has four16 DIP edge gaps");
 		expect(std::abs(l.items[0].left-l.dividers[0].right-2.0)<0.001 &&
-			std::abs(l.dividers[1].left-l.items[0].right-2.0)<0.001 &&
-			std::abs(l.automatic.left-l.dividers[1].right-2.0)<0.001 &&
+			l.dividers[1]==EraserAttributeRect{} &&
+			std::abs(l.automatic.left-l.items[0].right-5.0)<0.001 &&
 			std::abs(l.palm.left-l.automatic.right-5.0)<0.001 &&
 			std::abs(l.panel.right-l.palm.right-5.0)<0.001,
-			"divider sides follow the main bar (2 DIP), adjacent buttons and the panel edge keep5 DIP");
+			"divider side follows the main bar (2 DIP); clear, automatic, palm and the panel edge keep5 DIP");
 		expect(std::abs(l.palm.Width()-70.0)<0.001 && std::abs(l.palm.Height()-70.0)<0.001 && l.palm==l.items[10],
 			"palm eraser toggle is a standard70x70 button directly adjacent to automatic with no divider or expansion arrow");
-		expect(std::abs(l.items[1].Width()-(l.previews[0].Width()+BarButtonGapDip*2))<0.001,
+		expect(std::abs(l.items[1].Width()-(l.previews[0].Width()+ButtonGapDip*2))<0.001,
 			"small circle hit bounds follow the visible circle instead of the old70DIP slot");
-		const auto small=l.previews[0];const double hitRadius=small.Width()/2+BarButtonGapDip;
-		expect(EraserAttributeCircleContains(small,BarButtonGapDip,EraserRectCenterX(small),EraserRectCenterY(small)+hitRadius-0.01) &&
-			!EraserAttributeCircleContains(small,BarButtonGapDip,EraserRectCenterX(small)+hitRadius-0.01,EraserRectCenterY(small)+hitRadius-0.01),
+		const auto small=l.previews[0];const double hitRadius=small.Width()/2+ButtonGapDip;
+		expect(EraserAttributeCircleContains(small,ButtonGapDip,EraserRectCenterX(small),EraserRectCenterY(small)+hitRadius-0.01) &&
+			!EraserAttributeCircleContains(small,ButtonGapDip,EraserRectCenterX(small)+hitRadius-0.01,EraserRectCenterY(small)+hitRadius-0.01),
 			"size preset hit testing is a true circle rather than its bounding rectangle");
 	}
 	for (auto shape : { Inkeys::Drawing::Draw3::EraserShape::Circle, Inkeys::Drawing::Draw3::EraserShape::Rectangle,
@@ -170,13 +296,14 @@ int RunEraserAttributeTests()
 		for(size_t i=0;i<3;++i)
 		{
 			expect(std::abs(l.previewDiameters[i]*input.zoom-input.diametersDip[i]*dpi)<0.001,"preview pixels are independent of custom UI scale");
-			expect(l.items[i+1].Width()>=0 && l.items[i+1].Width()<=(std::max)(BarButtonOneSideDip,l.previewDiameters[i]+BarButtonGapDip*2)+0.001,"circle hit expansion is bounded without70DIP slots");
+			expect(l.items[i+1].Width()>=0 && l.items[i+1].Width()<=(std::max)(ButtonOneSideDip,l.previewDiameters[i]+ButtonGapDip*2)+0.001,"circle hit expansion is bounded without70DIP slots");
 			expect(std::abs((l.items[i+1].top+l.items[i+1].bottom)-(l.panel.top+l.panel.bottom))<0.001,"all circle centers vertically centered");
 		}
 		expect(l.items[1].right<=l.items[2].left+0.001 && l.items[2].right<=l.items[3].left+0.001,"circle hit regions remain disjoint after clipping");
-		if(reversed)expect(l.palm.right<l.items[0].left && l.items[4].right<l.palm.left && l.items[0].right<l.previews[0].left,"B reversal exchanges complete side groups");
+		// 倒转时两组以固定分割线为界互换位置，动作组内保持 Clear/Automatic/Palm 顺序。
+		if(reversed)expect(l.items[0].right<l.items[4].left && l.automatic.right<l.palm.left && l.palm.right<l.previews[0].left,"B reversal exchanges complete side groups");
 		else expect(l.previews[2].right<l.items[0].left && l.items[0].right<l.items[4].left && l.items[5].right<l.palm.left,"B standard circles/clear/automatic/palm order");
-		const double expectedClear=(std::clamp)(EraserRectCenterX(input.anchor),input.work.left+BarButtonTwoSideDip/2,input.work.right-BarButtonTwoSideDip/2);
+		const double expectedClear=EraserRectCenterX(input.anchor);
 		expect(std::abs(EraserRectCenterX(l.items[0])-expectedClear)<0.001,"clear stays anchored while asymmetric sides extend independently");
 		const double gap1=l.previews[1].left-l.previews[0].right,gap2=l.previews[2].left-l.previews[1].right;
 		expect(std::abs(gap1-16.0)<0.001 && std::abs(gap2-16.0)<0.001,"normal circle edge gaps remain 16 DIP");
@@ -184,20 +311,19 @@ int RunEraserAttributeTests()
 		expect(huge.previewDiameters[2]*input.zoom==240*dpi && huge.panel.Height()==input.main.Height(),"oversized test circle remains round at real diameter and does not expand panel");
 		input.work.right=300;const auto narrow=ResolveEraserAttributeLayout(input);
 		const double narrowCircleEndGap=input.reversed
-			?narrow.previews[0].left-narrow.dividers[1].right
+			?narrow.previews[0].left-narrow.dividers[0].right
 			:narrow.dividers[0].left-narrow.previews[2].right;
-		const double narrowAutomaticGap=input.reversed
+		const double narrowDividerGap=input.reversed
 			?narrow.dividers[0].left-narrow.palm.right
-			:narrow.automatic.left-narrow.dividers[1].right;
+			:narrow.items[0].left-narrow.dividers[0].right;
 		expect(narrow.horizontalOverflow && narrow.panel.Width()<=300.001 && narrow.previewDiameters==huge.previewDiameters &&
-			narrow.items[0].Width()==BarButtonTwoSideDip && narrow.automatic.Width()==BarButtonTwoSideDip+EraserAttributeAutomaticArrowWidthDip &&
-			narrow.items[4].Width()==BarButtonTwoSideDip && narrow.items[5].Width()==EraserAttributeAutomaticArrowWidthDip &&
+			narrow.items[0].Width()==ButtonTwoSideDip && narrow.automatic.Width()==ButtonTwoSideDip+EraserAttributeAutomaticArrowWidthDip &&
+			narrow.items[4].Width()==ButtonTwoSideDip && narrow.items[5].Width()==EraserAttributeAutomaticArrowWidthDip &&
 			std::abs((narrow.previews[1].left-narrow.previews[0].right)-EraserAttributeCircleGapDip)<0.001 &&
 			std::abs((narrow.previews[2].left-narrow.previews[1].right)-EraserAttributeCircleGapDip)<0.001 &&
 			std::abs(narrowCircleEndGap-EraserAttributeCircleGapDip)<0.001 &&
-			std::abs(narrow.items[0].left-narrow.dividers[0].right-EraserAttributeDividerGapDip)<0.001 &&
-			std::abs(narrow.dividers[1].left-narrow.items[0].right-EraserAttributeDividerGapDip)<0.001 &&
-			std::abs(narrowAutomaticGap-EraserAttributeDividerGapDip)<0.001,
+			std::abs(narrowDividerGap-EraserAttributeDividerGapDip)<0.001 &&
+			std::abs(narrow.automatic.left-narrow.items[0].right-EraserAttributeStandardGapDip)<0.001,
 			"narrow workspace clips normal-layout overflow without compacting normal gaps or controls");
 		input.lockedMenuSide=1;const auto locked=ResolveEraserAttributeLayout(input);expect(locked.menuBelow,"popup direction lock is independent of pointer");
 	}
@@ -227,7 +353,7 @@ int RunEraserAttributeTests()
 	// 直接推进生产surface motion：Back过冲、关闭可见性、反向连续、父子锚点与禁用动画。
 	{
 		EraserSurfaceMotion motion;
-		BarUiAnimationAdvanceContextClass context{1.0/60,1,true,false};
+		UiAnimationAdvanceContextClass context{1.0/60,1,true,false};
 		motion.Retarget(true,0.4);double openingPeak=0,closingPeak=0;
 		for(int f=0;f<30;++f){motion.Advance(context);openingPeak=(std::max)(openingPeak,motion.Geometry());expect(motion.Opacity()>=0 && motion.Opacity()<=1,"alpha remains bounded during overshoot");}
 		expect(openingPeak>1.01 && motion.Geometry()==1 && !motion.Active(),"opening has real geometric overshoot and returns exactly to1");
@@ -240,7 +366,7 @@ int RunEraserAttributeTests()
 		motion.Retarget(true,0.4);motion.Advance({0,1,false,false});
 		expect(motion.Geometry()==1 && motion.Opacity()==1 && !motion.Active(),"disabled animation settles immediately");
 		motion.Retarget(false,0.4);motion.Advance({0,1,false,false});expect(!motion.Visible(),"disabled close has no hidden hit surface");
-		BarUiTimelineClass parent;parent.Restart(0.4);parent.Advance(0.1,1);
+		UiTimelineClass parent;parent.Restart(0.4);parent.Advance(0.1,1);
 		motion.Retarget(true,0.4,&parent);expect(std::abs(motion.Timeline().GetRemainingDuration()-0.3)<0.001,"child joins parent's existing first-half timeline");
 		for(int f=0;f<10;++f)motion.Advance({1.0/60,2,true,false});expect(!motion.Active(),"global speed changes the same frame clock");
 		const EraserAttributeRect panel{200,300,558,380},anchor{344,390,414,460},automatic{430,305,532.5,375},menu{390,200,572.5,290};
@@ -250,6 +376,26 @@ int RunEraserAttributeTests()
 			const auto c=ComposeEraserPose(p,ResolveEraserSurfacePose(menu,automatic,0,60));
 			expect(std::abs(EraserRectCenterX(c.Apply(menu))-EraserRectCenterX(p.Apply(automatic)))<0.001 && std::abs(EraserRectCenterY(c.Apply(menu))-EraserRectCenterY(p.Apply(automatic)))<0.001,"closed child follows actual moving parent anchor");
 			if(g>1)expect(p.Apply(panel).Width()>panel.Width(),"bounds must include actual overshoot, not final shell");
+		}
+		// 字号取整目标只取展开态：开合任意阶段 expandedPose 都等于几何进度 1 的姿态（父子同样组合），
+		// 收起端紧凑倍率不参与取整，避免修正系数在两端之间追赶造成文字与面板不等比。
+		{
+			EraserSurfaceMotion parentMotion,childMotion;
+			const auto expectedParent=ResolveEraserSurfacePose(panel,anchor,1.0,60);
+			const auto expectedChild=ComposeEraserPose(expectedParent,ResolveEraserSurfacePose(menu,automatic,1.0,60));
+			const auto same=[](EraserSurfacePose a,EraserSurfacePose b){
+				return std::abs(a.scale-b.scale)<1e-12 && std::abs(a.x-b.x)<1e-9 && std::abs(a.y-b.y)<1e-9;};
+			const auto check=[&](const char* message){
+				const auto parentFrame=ResolveBarAttributePanelFrame(parentMotion,panel,anchor,60);
+				const auto childFrame=ResolveBarAttributePanelFrame(childMotion,menu,automatic,60,&parentFrame);
+				expect(same(parentFrame.expandedPose,expectedParent) && same(childFrame.expandedPose,expectedChild) && parentFrame.expandedPose.scale==1,message);
+			};
+			check("never-opened panel already uses the expanded font target pose");
+			parentMotion.Retarget(true,0.4);childMotion.Retarget(true,0.4);
+			for(int f=0;f<30;++f){parentMotion.Advance(context);childMotion.Advance(context);check("opening keeps the expanded font target pose");}
+			parentMotion.Retarget(false,0.4);childMotion.Retarget(false,0.4);
+			for(int f=0;f<30;++f){parentMotion.Advance(context);childMotion.Advance(context);check("closing never retargets fonts to the compact pose");}
+			expect(!parentMotion.Visible() && parentMotion.TargetGeometry()==0,"closed fixture really targets the compact pose");
 		}
 		std::cout<<"[EraserMotion] openingPeak="<<openingPeak<<" closingPeak="<<closingPeak<<'\n';
 	}

@@ -34,7 +34,12 @@
     "11-24-draw3-phase-c13-particle-density",
     "11-26-inkeys-crash-recovery",
     "12-01-draw3-pen-up-tail-rebalance",
-    "12-01-draw3-phase-c3-encapsulation"
+    "12-01-draw3-phase-c3-encapsulation",
+    "11-16-ui3-layered-encapsulation",
+    "11-19-debug-frame-rate-display",
+    "11-19-bar-width-jelly-distortion",
+    "11-20-settings-bar-component-editor",
+    "12-01-merge-drawpad-ui-into-draw"
   ],
   "parent": null,
   "relatedFiles": [],

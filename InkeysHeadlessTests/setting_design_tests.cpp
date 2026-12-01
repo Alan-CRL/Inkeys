@@ -14,6 +14,7 @@
 #include "../Inkeys/Inkeys/UI/Setting/Setting.SessionState.h"
 #include "../Inkeys/Inkeys/UI/Setting/Setting.FrameSubmission.h"
 #include "../Inkeys/Inkeys/UI/Setting/Setting.HomeBrand.h"
+#include "../Inkeys/Inkeys/UI/Setting/Setting.Scroll.h"
 #include "../Inkeys/IdtI18n.h"
 #include "../Inkeys/IdtI18nKeys.g.h"
 #include "setting_home_warp_tests.h"
@@ -4364,7 +4365,7 @@ namespace
 		{
 			Design::GeneralEvents events; LayoutRect lastItem; float height = 0; int vertices = 0, blueVertices = 0;
 			bool operation = false, layout = false, collapse = false, shortcuts = false, startupPreview = false, desktopShortcuts = false, startupEffect = false;
-			bool entryAnimation = false, obsoleteSettingZoom = false, barZoom = false, allowMultipleInstances = false, animationRate = false, paintDevice = false;
+			bool uiSize = false, entryAnimation = false, obsoleteSettingZoom = false, barZoom = false, allowMultipleInstances = false, animationRate = false, paintDevice = false;
 			bool logs = false;
 		};
 		ImGuiWindow* host = nullptr;
@@ -4394,6 +4395,7 @@ namespace
 			// 效果选择是加载动画行的内联区，提交标记位于父行 ID 之下。
 			ImGui::PushID("startup-preview"); frame.startupEffect = rowSeen("startup-effect"); ImGui::PopID();
 			frame.entryAnimation = rowSeen("setting-entry-animation"); frame.animationRate = rowSeen("animation-rate");
+			frame.uiSize = rowSeen("##界面尺寸");
 			frame.allowMultipleInstances = rowSeen("allow-multiple-instances"); frame.paintDevice = rowSeen("##draw-device");
 			frame.obsoleteSettingZoom = rowSeen("setting-zoom"); frame.barZoom = rowSeen("bar-zoom");
 			frame.logs = rowSeen("log-threshold") && rowSeen("log-folder") && rowSeen("log-retention") && rowSeen("log-max-size");
@@ -4418,7 +4420,7 @@ namespace
 				&& !events.edgeLightingChanged && !events.topIntervalChanged && !events.rightClickCloseChanged
 				&& !events.safetyModeChanged && !events.crashRecoverInkChanged && !events.allowMultipleInstancesChanged && !events.startupPreviewChanged && !events.startupEffectChanged && !events.animationChanged
 				&& !events.dynamicEdgeLightingChanged
-				&& !events.startupPlacementChanged && !events.taskbarScaleBaseChanged
+				&& !events.startupPlacementChanged && !events.taskbarScaleBaseChanged && !events.sizeModeChanged
 				&& !events.pptDockMaskChanged && !events.pptDockDirectionChanged && !events.whiteboardDockMaskChanged && !events.whiteboardDockDirectionChanged
 				&& !events.selectModeChanged && !events.iconOrderChanged && !events.expansionDirectionChanged
 				&& std::none_of(events.autoCollapseChanged.begin(), events.autoCollapseChanged.end(), [](bool value) { return value; })
@@ -4445,6 +4447,7 @@ namespace
 				&& frame.desktopShortcuts == (section == Design::Section::DesktopShortcuts)
 				&& frame.startupPreview == (section == Design::Section::AppearanceAnimation) && !frame.startupEffect
 				&& frame.entryAnimation == (section == Design::Section::AppearanceAnimation)
+				&& frame.uiSize == (section == Design::Section::WindowLayout)
 				&& frame.barZoom == (section == Design::Section::WindowLayout) && !frame.obsoleteSettingZoom
 				&& frame.allowMultipleInstances == (section == Design::Section::Basic)
 				&& frame.logs == (section == Design::Section::LogsLog),
@@ -5911,12 +5914,21 @@ namespace
 				io.AddMouseSourceEvent(source); draw(gap, false); draw(gap, true);
 				const float initial = frame.list->Scroll.y;
 				frame = draw({ gap.x, gap.y - 20 * scale }, true); frame = draw({ gap.x, gap.y - 20 * scale }, true);
+				if (source == ImGuiMouseSource_Mouse)
+				{
+					// 鼠标只用滚轮与滚动条：空白处按住拖动不滚动，也不触发导航或业务。
+					checks.Expect(Near(frame.scroll, initial, 1) && navigations == before && businessActions == beforeTrackBusiness && selected == destination,
+						"mouse holding navigation gap no longer drag-scrolls and triggers no route or business action");
+					draw({ gap.x, gap.y - 20 * scale }, false);
+					continue;
+				}
 				checks.Expect(frame.scroll > initial && navigations == before && businessActions == beforeTrackBusiness && selected == destination,
-					"mouse and touch-source holding navigation gap scrolls the real list without route or business actions");
+					"touch-source holding navigation gap scrolls the real list without route or business actions");
 				frame = draw({ gap.x, gap.y - 5 * scale }, true); frame = draw({ gap.x, gap.y - 5 * scale }, false);
 				checks.Expect(Near(frame.fixedOrigins[0].y, origins[0].y) && Near(frame.fixedOrigins[1].y, origins[1].y), "dragging middle content keeps top and footer fixed");
 			}
-			io.AddMouseSourceEvent(ImGuiMouseSource_Mouse); general.expanded = false; size.y = 900; frame = idle(4);
+			// 以下导航拖动场景使用触摸来源（鼠标已不再拖动滚动）。
+			io.AddMouseSourceEvent(ImGuiMouseSource_TouchScreen); general.expanded = false; size.y = 900; frame = idle(4);
 			checks.Expect(!frame.list->ScrollbarY && Near(frame.scroll, 0), "fold and resize remove the actual bar and clamp the old scroll position");
 		}
 		// 子列表固定 child 的 padding 仍由 nav-list 消费，选中蓝条跟随下一 Begin 的真实位置。
@@ -5995,6 +6007,8 @@ namespace
 		auto& io = ImGui::GetIO(); io.ConfigInputTrickleEventQueue = false;
 		Design::BindTextFonts(regular, strong); Design::ApplyPalette(false);
 		Design::NavigationState state;
+		// 滚动模块的惯性/越界状态跨帧保存，每个倍率从干净状态开始。
+		Inkeys::UI::Setting::Scroll::Testing::Reset();
 		struct Frame { ImGuiWindow* page = nullptr; ImGuiWindow* inner = nullptr; ImGuiWindow* popup = nullptr;
 			ImGuiID active = 0; ImRect button, slider, text, combo; float pageScroll = 0, innerScroll = 0; };
 		int mode = 0, frames = 0, buttons = 0, selected = 0, movingFrames = 0; bool closePopup = false, omitPopup = false;
@@ -6081,15 +6095,26 @@ namespace
 			frame = draw({ point.x, point.y - 30 * scale }, true);
 			// 已抓取位移在当前 Begin 生效；零位移续帧不能给父子再次应用。
 			frame = draw({ point.x, point.y - 30 * scale }, true);
+			if (source == ImGuiMouseSource_Mouse)
+			{
+				// 鼠标只用滚轮与滚动条：按住内容拖动既不滚动页面也不抓取滚动覆盖层。
+				checks.Expect(Near(frame.pageScroll, originalPage, 1) && (!frame.inner || Near(frame.innerScroll, originalInner, 1))
+					&& frame.active != frame.page->GetID("##scrolldraggingoverlay"), "mouse drag on content no longer scrolls the page");
+				draw({ point.x, point.y - 30 * scale }, false); frame = idle();
+				continue;
+			}
 			checks.Expect(mode == 2 ? Near(frame.pageScroll, originalPage, 1) && Near(frame.innerScroll - originalInner, 30 * scale, 1)
 				: Near(frame.pageScroll - originalPage, 30 * scale, 1) && (!frame.inner || Near(frame.innerScroll, originalInner, 1)),
-				"mouse and touch source drag once at the nearest real scroll owner, including auto-height and fixed children");
+				"touch drag once at the nearest real scroll owner, including auto-height and fixed children");
 			frame = draw({ point.x, point.y - 10 * scale }, true); frame = draw({ point.x, point.y - 10 * scale }, true);
 			checks.Expect(mode == 2 ? Near(frame.innerScroll - originalInner, 10 * scale, 1) : Near(frame.pageScroll - originalPage, 10 * scale, 1),
 				"reversing a held drag uses physical MouseDelta once without multiplying DPI again");
+			// 停住超过抬起静止时长再松手：不产生惯性，松手即停。
+			for (int index = 0; index < 6; ++index) frame = draw({ point.x, point.y - 10 * scale }, true);
 			frame = draw({ point.x, point.y - 10 * scale }, false); const float released = mode == 2 ? frame.innerScroll : frame.pageScroll;
 			frame = draw({ point.x, point.y - 40 * scale }, false); frame = draw(outside, false);
-			checks.Expect(Near(mode == 2 ? frame.innerScroll : frame.pageScroll, released, 1), "release stops content scrolling immediately");
+			checks.Expect(Near(mode == 2 ? frame.innerScroll : frame.pageScroll, released, 1) && !Inkeys::UI::Setting::Scroll::Animating(),
+				"release after holding still stops content scrolling immediately");
 			if (mode == 0)
 			{
 				reset = 100 * scale; frame = idle(); reset = -1; draw(point, false); frame = draw(point, true);
@@ -6100,7 +6125,8 @@ namespace
 				draw(outside, false); frame = idle();
 			}
 		}
-		io.AddMouseSourceEvent(ImGuiMouseSource_Mouse); mode = 0; reset = 0; frame = idle(); reset = -1;
+		// 以下拖动场景改用触摸来源（鼠标已不再拖动滚动）；越界只累计窗口位移，内容仍在边界硬停。
+		io.AddMouseSourceEvent(ImGuiMouseSource_TouchScreen); mode = 0; reset = 0; frame = idle(); reset = -1;
 		const ImVec2 edgePoint(frame.page->InnerClipRect.Max.x - 30 * scale, frame.page->InnerClipRect.GetCenter().y);
 		draw(edgePoint, false); draw(edgePoint, true); draw({ edgePoint.x, edgePoint.y + 100 * scale }, true);
 		frame = draw({ edgePoint.x, edgePoint.y + 100 * scale }, true);
@@ -6109,8 +6135,9 @@ namespace
 		draw(edgePoint, false); draw(edgePoint, true); draw({ edgePoint.x, edgePoint.y - 2000 * scale }, true);
 		frame = draw({ edgePoint.x, edgePoint.y - 2000 * scale }, true);
 		checks.Expect(Near(frame.pageScroll, frame.page->ScrollMax.y, 1), "captured historical drag clamps at bottom without an internal alternate gesture");
+		// 反向先回收封顶的越界量（MaxOverpanPixels / OverpanResistance），之后才滚动内容。
 		draw({ edgePoint.x, edgePoint.y + 1000 * scale }, true); frame = draw({ edgePoint.x, edgePoint.y + 1000 * scale }, true);
-		checks.Expect(Near(frame.pageScroll, 0), "rapid captured reversal from bottom clamps back to top without accumulated delta");
+		checks.Expect(Near(frame.pageScroll, 0), "rapid captured reversal from bottom clamps back to top after recovering the capped overpan");
 		draw(outside, false); reset = 100 * scale; frame = idle(); reset = -1;
 		const float beforeExternalDown = frame.pageScroll;
 		draw({ edgePoint.x, edgePoint.y + 20 * scale }, false); draw(outside, true);
@@ -6218,7 +6245,177 @@ namespace
 		draw(blank, false); draw(blank, true); draw({ blank.x, blank.y - 30 * scale }, true); frame = draw({ blank.x, blank.y - 30 * scale }, true);
 		checks.Expect(Near(frame.pageScroll, 100 * scale, 1), "ended disabled scopes cannot bypass the navigation release input barrier at frame end");
 		draw(outside, false); state.mouseReleaseBarrier = false; idle();
+
+		// 触摸惯性、点按停住、滚轮停止、越界窗口位移与惯性撞边界回弹。
+		namespace Scroll = Inkeys::UI::Setting::Scroll;
+		Scroll::PanningFeedback panning;
+		(void)Scroll::TakePanningFeedback(panning);
+		const auto fling = [&](float startScroll, float distance) {
+			reset = startScroll; frame = idle(); reset = -1;
+			const ImVec2 start(frame.page->InnerClipRect.Max.x - 30 * scale, frame.page->InnerClipRect.GetCenter().y);
+			draw(start, false); draw(start, true);
+			for (int step = 1; step <= 4; ++step) draw({ start.x, start.y - distance * step / 4 }, true);
+			return draw({ start.x, start.y - distance }, false);
+		};
+		frame = fling(100 * scale, 80 * scale);
+		const float flingRelease = frame.pageScroll;
+		checks.Expect(Scroll::Animating(), "a quick touch fling starts inertia");
+		frame = draw(outside, false); const float firstStep = frame.pageScroll - flingRelease;
+		frame = draw(outside, false); const float secondStep = frame.pageScroll - flingRelease - firstStep;
+		checks.Expect(firstStep > 0 && secondStep > 0 && secondStep <= firstStep, "inertia keeps scrolling in the fling direction and decelerates");
+		for (int index = 0; index < 600 && Scroll::Animating(); ++index) frame = draw(outside, false);
+		checks.Expect(!Scroll::Animating() && frame.pageScroll > flingRelease, "inertia decays to a stop on its own");
+
+		frame = fling(100 * scale, 80 * scale);
+		const int clicksBeforeCatch = buttons;
+		frame = draw(outside, false);
+		// 惯性已把顶部按钮滚出视口，在页面中央点按；按下被滚动覆盖层抓取，下方内容拿不到这次按下。
+		const ImVec2 catchPoint = frame.page->InnerClipRect.GetCenter();
+		const float beforeCatch = frame.pageScroll;
+		frame = draw(catchPoint, true);
+		checks.Expect(!Scroll::Animating() && frame.active == frame.page->GetID("##scrolldraggingoverlay"), "tapping during fast inertia catches the page");
+		frame = draw(catchPoint, false); frame = draw(outside, false); frame = draw(outside, false);
+		checks.Expect(buttons == clicksBeforeCatch && Near(frame.pageScroll, beforeCatch, 2) && !Scroll::Animating(),
+			"the catching tap stops inertia and is consumed by the scroll capture");
+
+		// 鼠标点按同样接住：锁定左键直到松开，直接轮询按键的控件读不到；鼠标拖动不滚动，松开不起惯性。
+		frame = fling(100 * scale, 80 * scale);
+		frame = draw(outside, false);
+		io.AddMouseSourceEvent(ImGuiMouseSource_Mouse);
+		const float beforeMouseCatch = frame.pageScroll;
+		frame = draw(catchPoint, true);
+		checks.Expect(!Scroll::Animating() && frame.active == frame.page->GetID("##scrolldraggingoverlay")
+			&& !ImGui::TestKeyOwner(ImGuiKey_MouseLeft, ImGuiKeyOwner_Any), "a mouse press during fast inertia is caught and locked from other controls");
+		frame = draw({ catchPoint.x, catchPoint.y - 40 * scale }, true);
+		frame = draw({ catchPoint.x, catchPoint.y - 40 * scale }, false); frame = draw(outside, false);
+		checks.Expect(Near(frame.pageScroll, beforeMouseCatch, 2) && !Scroll::Animating(), "a caught mouse press neither drag-scrolls nor starts inertia");
+		io.AddMouseSourceEvent(ImGuiMouseSource_TouchScreen);
+
+		frame = fling(100 * scale, 80 * scale);
+		io.AddMouseWheelEvent(0, -1); frame = draw(outside, false); frame = draw(outside, false);
+		const float afterWheel = frame.pageScroll; frame = draw(outside, false);
+		checks.Expect(!Scroll::Animating() && Near(frame.pageScroll, afterWheel, 1), "a wheel tick stops touch inertia");
+
+		reset = 0; frame = idle(); reset = -1; (void)Scroll::TakePanningFeedback(panning);
+		draw(edgePoint, false); draw(edgePoint, true); draw({ edgePoint.x, edgePoint.y + 40 * scale }, true);
+		checks.Expect(Scroll::TakePanningFeedback(panning) && panning.active && panning.offsetY > 0,
+			"pulling down past the top moves the window down instead of the content");
+		frame = draw({ edgePoint.x, edgePoint.y + 400 * scale }, true);
+		(void)Scroll::TakePanningFeedback(panning);
+		checks.Expect(Near(frame.pageScroll, 0) && panning.active && Near(static_cast<float>(panning.offsetY), Scroll::MaxOverpanPixels, 1),
+			"overpan window displacement is capped at the documented 30 physical pixels while the content stays at the boundary");
+		for (int index = 0; index < 6; ++index) draw({ edgePoint.x, edgePoint.y + 400 * scale }, true);
+		frame = draw({ edgePoint.x, edgePoint.y + 400 * scale }, false);
+		checks.Expect(Scroll::TakePanningFeedback(panning) && !panning.active && !Scroll::Animating(),
+			"releasing an overpan ends the window displacement without starting inertia");
+
+		frame = fling(frame.page->ScrollMax.y - 200 * scale, 80 * scale);
+		for (int index = 0; index < 120 && Scroll::Animating(); ++index) frame = draw(outside, false);
+		checks.Expect(Near(frame.pageScroll, frame.page->ScrollMax.y, 1) && Scroll::TakePanningFeedback(panning) && panning.bounce && panning.bounceY < 0,
+			"inertia hitting the bottom stops at the boundary and bounces the window upward");
+
+		// 窗口位移 API 不可用：边界只硬停，不累计越界量，反向立即滚动内容。
+		Scroll::SetPanningFeedbackAvailable(false);
+		reset = 0; frame = idle(); reset = -1; (void)Scroll::TakePanningFeedback(panning);
+		draw(edgePoint, false); draw(edgePoint, true); draw({ edgePoint.x, edgePoint.y + 40 * scale }, true);
+		frame = draw({ edgePoint.x, edgePoint.y + 40 * scale }, true);
+		checks.Expect(Near(frame.pageScroll, 0) && !Scroll::TakePanningFeedback(panning), "without the panning API the top boundary hard-stops with no window feedback");
+		draw({ edgePoint.x, edgePoint.y + 10 * scale }, true); frame = draw({ edgePoint.x, edgePoint.y + 10 * scale }, true);
+		checks.Expect(Near(frame.pageScroll, 30 * scale, 1), "without the panning API a reversal scrolls immediately instead of recovering hidden overpan");
+		for (int index = 0; index < 6; ++index) draw({ edgePoint.x, edgePoint.y + 10 * scale }, true);
+		draw({ edgePoint.x, edgePoint.y + 10 * scale }, false);
+		Scroll::SetPanningFeedbackAvailable(true);
+		reset = 0; frame = idle(); reset = -1;
 		std::cout << "[DragScrollDrawData] scale=" << scale << " frames=" << frames << " rootMovingFrames=" << movingFrames << '\n';
+	}
+
+	// 组件库拖动源的触摸/笔长按：按住静止满时长才起拖，此前越过原生阈值交给页面拖动滚动；鼠标仍越阈值即起拖。
+	void CheckDragSourceTouchHold(Checks& checks, ImFont* regular, ImFont* strong, float scale)
+	{
+		auto& io = ImGui::GetIO(); io.ConfigInputTrickleEventQueue = false;
+		Design::BindTextFonts(regular, strong); Design::ApplyPalette(false);
+		Design::NavigationState state;
+		bool holdMode = true, resetScroll = false;
+		struct Frame { bool started = false, holding = false; float scroll = 0; ImRect source; };
+		auto draw = [&](ImGuiMouseSource source, ImVec2 mouse, bool down) {
+			io.DisplaySize = { 800 * scale, 560 * scale }; io.DeltaTime = 1.0F / 60;
+			io.AddMouseSourceEvent(source); io.AddMousePosEvent(mouse.x, mouse.y); io.AddMouseButtonEvent(0, down);
+			ImGui::NewFrame(); Design::BeginDragScrolling(state); Design::ConfigureRowAnimations(io.DeltaTime, false, 1);
+			ImGui::SetNextWindowPos({ 0, 0 }); ImGui::SetNextWindowSize(io.DisplaySize);
+			ImGui::Begin("##drag-hold-root", nullptr, ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoResize
+				| ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoTitleBar);
+			ImGui::SetCursorPos({ 40 * scale, 50 * scale });
+			Design::BeginScrollChild("##drag-hold-page", { 430 * scale, 240 * scale });
+			Frame frame; auto* page = ImGui::GetCurrentWindow(); if (resetScroll) ImGui::SetScrollY(0);
+			const ImVec2 origin = ImGui::GetCursorScreenPos();
+			frame.source = { origin, { origin.x + 300 * scale, origin.y + 96 * scale } };
+			frame.started = Design::DragSourceOverlay("##hold-source", frame.source.Min, frame.source.Max, false, holdMode, &frame.holding);
+			ImGui::Dummy({ 0, 1100 * scale });
+			ImGui::EndChild(); ImGui::End();
+			Design::ApplyDragScrolling(state);
+			frame.scroll = page->Scroll.y;
+			ImGui::Render();
+			return frame;
+		};
+		const ImVec2 outside{ 700 * scale, 520 * scale };
+		// 每个场景从页面顶部开始，前一场景的拖动滚动不影响按下位置。
+		auto reset = [&] { resetScroll = true; for (int index = 0; index < 3; ++index) draw(ImGuiMouseSource_Mouse, outside, false); resetScroll = false; };
+		for (const auto source : { ImGuiMouseSource_TouchScreen, ImGuiMouseSource_Pen })
+		{
+			reset();
+			auto frame = draw(source, outside, false);
+			const ImVec2 press = frame.source.GetCenter();
+			// 静止按住：时长未到前只报告等待，达到时长那一帧起拖，页面不滚动。
+			int startedAt = -1; bool waited = false;
+			for (int index = 0; index < 40 && startedAt < 0; ++index)
+			{
+				frame = draw(source, press, true);
+				if (frame.started) startedAt = index;
+				else waited |= frame.holding;
+			}
+			const int expected = static_cast<int>(std::ceil(Design::DragSourceTouchHoldSeconds * 60.0F - 0.001F));
+			checks.Expect(waited && startedAt >= expected - 1 && startedAt <= expected + 1 && Near(frame.scroll, 0),
+				"touch/pen drag source starts only after holding still for the hold duration and does not scroll the page");
+			draw(source, press, false); reset();
+			// 未到时长即松开：不起拖。
+			frame = draw(source, press, true); bool started = frame.started;
+			for (int index = 0; index < 10; ++index) started |= draw(source, press, true).started;
+			started |= draw(source, press, false).started;
+			checks.Expect(!started, "touch/pen release before the hold duration does not start a drag");
+			reset();
+			// 抓起前移出原生阈值：交给页面拖动滚动，后续静止也不再起拖。
+			frame = draw(source, press, true); started = frame.started;
+			float y = press.y;
+			for (int index = 0; index < 6; ++index) { y -= 8 * scale; frame = draw(source, { press.x, y }, true); started |= frame.started; }
+			for (int index = 0; index < 40; ++index) { frame = draw(source, { press.x, y }, true); started |= frame.started; }
+			checks.Expect(!started && frame.scroll > 20 * scale && !frame.holding,
+				"touch/pen movement past the native drag threshold before the hold scrolls the page instead of starting a drag");
+			draw(source, { press.x, y }, false); reset();
+		}
+		// 鼠标不受长按影响：越过 4 DIP 即起拖；同一拖动源此前被触摸按过，残留的内容型登记也不能让页面滚动抢先。
+		{
+			reset();
+			auto frame = draw(ImGuiMouseSource_Mouse, outside, false);
+			const ImVec2 press = frame.source.GetCenter();
+			frame = draw(ImGuiMouseSource_Mouse, press, true);
+			bool started = frame.started;
+			frame = draw(ImGuiMouseSource_Mouse, { press.x, press.y - 6 * scale }, true); started |= frame.started;
+			checks.Expect(started && Near(frame.scroll, 0), "mouse drag source still starts once past 4 DIP without holding");
+			draw(ImGuiMouseSource_Mouse, { press.x, press.y - 6 * scale }, false); reset();
+		}
+		// 未启用长按时触摸沿用 10 DIP 阈值立即起拖。
+		{
+			holdMode = false; reset();
+			auto frame = draw(ImGuiMouseSource_TouchScreen, outside, false);
+			const ImVec2 press = frame.source.GetCenter();
+			frame = draw(ImGuiMouseSource_TouchScreen, press, true);
+			bool started = frame.started;
+			frame = draw(ImGuiMouseSource_TouchScreen, { press.x, press.y - 12 * scale }, true); started |= frame.started;
+			checks.Expect(started, "touch drag source without hold mode keeps the immediate 10 DIP threshold");
+			draw(ImGuiMouseSource_TouchScreen, { press.x, press.y - 12 * scale }, false); reset();
+			holdMode = true;
+		}
+		io.AddMouseSourceEvent(ImGuiMouseSource_Mouse);
 	}
 
 	// b8beea0b 的实际旧部署，仅用于同一真实主页输入/CPU对照，不作为新算法测试替身。
@@ -6813,6 +7010,12 @@ namespace
 			const ImVec2 hero(frame.text.x + 400 * scale, frame.text.y + 140 * scale);
 			draw(hero, false); frame = draw(hero, true); const float before = frame.scroll, textBefore = frame.text.y, glyphBefore = frame.glyphY;
 			frame = draw({ hero.x, hero.y - 20 * scale }, true);
+			if (source == ImGuiMouseSource_Mouse)
+			{
+				checks.Expect(Near(frame.scroll, before, 1), "mouse drag on Home content no longer scrolls it");
+				draw(outside, false);
+				continue;
+			}
 			checks.Expect(Near(frame.scroll - before, 20 * scale, 1) && Near(textBefore - frame.text.y, 20 * scale, 1) && Near(glyphBefore - frame.glyphY, 20 * scale, 1),
 				"Home hero drag updates actual Scroll and production content position in the movement frame without an extra frame");
 			const auto capture = frame.active;
@@ -6848,7 +7051,8 @@ namespace
 			}
 
 		}
-		io.AddMouseSourceEvent(ImGuiMouseSource_Mouse); requested = 0; frame = idle(); requested = -1;
+		// 以下首页拖动与基准场景使用触摸来源（鼠标已不再拖动滚动）。
+		io.AddMouseSourceEvent(ImGuiMouseSource_TouchScreen); requested = 0; frame = idle(); requested = -1;
 		legacyMode = true; requested = 0; frame = idle(); requested = -1;
 		const ImVec2 baselinePoint(frame.outer->InnerRect.Min.x + 2 * scale, frame.outer->InnerRect.GetCenter().y);
 		draw(baselinePoint, false); frame = draw(baselinePoint, true); const float legacyBefore = frame.scroll, legacyGlyph = frame.glyphY;
@@ -7114,11 +7318,14 @@ namespace
 						gitcodeFound |= expected==HomeAction::GitCode; supportFound |= expected==HomeAction::Support;
 						wrappedLicenseRows += expected==HomeAction::License; licenseTaps += expected==HomeAction::License;
 						viewport=shell.content.Height(); requested=(std::max)(0.0F,point.y-frame.outer->InnerRect.Min.y-viewport*.5F); frame=idle(); requested=-1;
+						// 拖动转滚动只对触摸/笔生效，仅在这次拖动期间切换来源。
+						io.AddMouseSourceEvent(ImGuiMouseSource_TouchScreen);
 						const ImVec2 visible(point.x,point.y-frame.outer->Scroll.y); frame=draw(visible,false); frame=draw(visible,true);
 						const float scrollBefore=frame.outer->Scroll.y; const int beforeDrag=actionCount;
 						frame=draw({visible.x,visible.y-25*scale},true);
 						checks.Expect(frame.active!=id && Near(frame.outer->Scroll.y-scrollBefore,25*scale,1),"new text links and open-source buttons transfer capture to real scrolling after the native threshold");
 						frame=draw({visible.x,visible.y-25*scale},false); checks.Expect(actionCount==beforeDrag,"dragging a new home link/button cancels the click action");
+						io.AddMouseSourceEvent(ImGuiMouseSource_Mouse);
 						viewport=2400; requested=0; frame=idle(); requested=-1; frame=idle();
 					}
 					checks.Expect(licenseFound && githubFound && gitcodeFound && supportFound,"actual drawn copyright/repository/star/sponsor controls expose all four business actions");
@@ -8044,6 +8251,44 @@ namespace
 			}
 			const auto licenseTitle=IA(d.LicenseTitle),licenseBody=IA(d.LicenseDescription);
 			drawRow(d.LicenseDescription,[&]{Design::Notice("##localized-license",licenseTitle.c_str(),licenseBody.c_str(),ImFluentInfoSeverity_Warning);});
+			// 组件库：专属 Tab 条目使用完整说明；“全部”卡片按最小宽度 220 DIP、固定高度 76 DIP 排版，
+			// 标题与最多两行精简说明都必须留在卡片内。
+			const struct {const char* title;const char* shortText;const char* description;const char* note=nullptr;} library[]{
+				{c.DividerTitle,c.DividerShort,c.DividerDescription},
+				{c.ExplorerTitle,c.ExplorerShort,c.ExplorerDescription},{c.TaskManagerTitle,c.TaskManagerShort,c.TaskManagerDescription},
+				{c.ControlPanelTitle,c.ControlPanelShort,c.ControlPanelDescription},{c.ShowDesktopTitle,c.ShowDesktopShort,c.ShowDesktopDescription},
+				{c.LockScreenTitle,c.LockScreenShort,c.LockScreenDescription},{c.EscapeTitle,c.EscapeShort,c.EscapeDescription},
+				{c.AltF4Title,c.AltF4Short,c.AltF4Description},
+				{c.IslandCaller1Title,c.IslandCaller1Short,c.IslandCaller1Description,c.IslandCallerRequirement},
+				{c.IslandCaller2Title,c.IslandCaller2Short,c.IslandCaller2Description,c.IslandCallerRequirement},
+				{c.SecRandom1Title,c.SecRandom1Short,c.SecRandom1Description,c.SecRandomUrlRequirement},
+				{c.SecRandom2Title,c.SecRandom2Short,c.SecRandom2Description,c.SecRandomIpcRequirement},
+				{c.SecRandom2CompatTitle,c.SecRandom2CompatShort,c.SecRandom2CompatDescription,c.SecRandomUrlRequirement},
+				{c.NamePickerTitle,c.NamePickerShort,c.NamePickerDescription,c.NamePickerRequirement},
+				{c.ClassIslandSettingsTitle,c.ClassIslandSettingsShort,c.ClassIslandSettingsDescription},
+				{c.ClassIslandProfileTitle,c.ClassIslandProfileShort,c.ClassIslandProfileDescription},
+				{c.ClassIslandSwapTitle,c.ClassIslandSwapShort,c.ClassIslandSwapDescription,c.ClassIslandSwapNote}
+			};
+			for(const auto& item:library)
+			{
+				const auto title=IA(item.title),shortText=IA(item.shortText),description=IA(item.description),note=item.note?IA(item.note):std::string{};
+				drawRow(item.description,[&]{Design::SettingRow("##localized-library-row",title.c_str(),description.c_str(),"\ue710",32.0F,32.0F,
+					[](const LayoutRect&){},Design::Card,Design::Stroke,0,IM_COL32_WHITE,false,item.note?note.c_str():nullptr);});
+				drawRow(item.shortText,[&]{
+					Design::ComponentCardSpec spec;spec.title=title.c_str();spec.description=shortText.c_str();spec.glyph="\ue710";spec.actionGlyph="\ue710";
+					checks.Expect(!Design::ComponentCard("##localized-library-card",spec,
+						{Design::Pixels(Design::ComponentCardMinimumWidth),Design::Pixels(Design::ComponentCardHeight)}),
+						"localized component card audit never triggers its action");});
+				// 卡片会裁剪越界文字，墨迹检查无法发现被截断的标题，因此直接断言排版余量：
+				// 最小卡片宽度下标题不超过两行，且标题之下至少还能完整显示一行精简说明。
+				const float textWidth=Design::ComponentCardTextWidth(Design::Pixels(Design::ComponentCardMinimumWidth));
+				const float titleHeight=Design::TextHeight(title.c_str(),textWidth);
+				const bool titleFits=titleHeight<=Design::Pixels(Design::BodyText.lineHeight)*2.0F+0.5F;
+				const bool descriptionFits=Design::Pixels(Design::ComponentCardHeight)-Design::Pixels(12.0F)*2.0F-titleHeight
+					>=Design::Pixels(Design::CaptionText.lineHeight)-0.5F;
+				if(!titleFits||!descriptionFits)std::cerr<<"[LocaleCard] "<<IA(I18nKey.Language)<<" key="<<item.title<<" width="<<width<<" scale="<<scale<<'\n';
+				checks.Expect(titleFits&&descriptionFits,"localized component card title fits two lines and leaves room for its summary");
+			}
 			const auto classIslandBody=IA(c.ClassIslandProtocolNote);
 			drawRow(c.ClassIslandProtocolNote,[&]{Design::Notice("##localized-classisland","ClassIsland",classIslandBody.c_str(),ImFluentInfoSeverity_Informational);});
 			const auto intervalTitle=IA(d.IntervalTitle),intervalDescription=IA(d.IntervalDescription);
@@ -8622,6 +8867,7 @@ int RunSettingDesignTests(bool copyOnly, bool eraserOnly, bool attentionOnly, bo
 				CheckComboBoxInteraction(checks, fonts[0], scale, backdrop);
 			CheckDisabledComboRowItem(checks, scale);
 			CheckDragScrolling(checks, fonts[0], fonts[1], scale);
+			CheckDragSourceTouchHold(checks, fonts[0], fonts[1], scale);
 			CheckCursorPageControls(checks, fonts[0], fonts[1], fonts.back(), scale);
 			continue;
 		}
@@ -8775,6 +9021,7 @@ int RunSettingDesignTests(bool copyOnly, bool eraserOnly, bool attentionOnly, bo
 			CheckNavigationTree(checks);
 			CheckHierarchicalNavigation(checks, fonts[0], fonts[1], fonts.back(), scale);
 			CheckDragScrolling(checks, fonts[0], fonts[1], scale);
+			CheckDragSourceTouchHold(checks, fonts[0], fonts[1], scale);
 			CheckHomeScrollFollowup(checks, fonts[0], fonts[1], scale);
 		}
 		if (scale == 1.0F || scale == 1.875F) { CheckAnimatedColors(checks, fonts[0], scale); CheckAnimatedColorEndpoints(checks, fonts[0], scale); }

@@ -1,4 +1,5 @@
 ﻿#include "Setting.Controls.h"
+#include "Setting.Scroll.h"
 #include "imfluent/imfluent_internal.h"
 #include "Setting.Theme.h"
 #include "imgui/imgui_internal.h"
@@ -493,32 +494,8 @@ namespace Inkeys::UI::Setting::Design
 
 	namespace
 	{
-		bool DragEligible(ImGuiWindow* window, const NavigationState& state, bool submitted)
-		{
-			if (!window || (submitted ? !window->Active : !window->WasActive) || window->Hidden
-				|| window->ScrollMax.y <= 0.0F
-				|| (window->Flags & (ImGuiWindowFlags_NoMouseInputs | ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_Tooltip))) return false;
-			for (auto* ancestor = window; ancestor; ancestor = ancestor->ParentWindow)
-				if ((ancestor->Flags & ImGuiWindowFlags_Popup)
-					&& !ImGui::IsPopupOpen(ancestor->PopupId, ImGuiPopupFlags_AnyPopupLevel)) return false;
-			if (window->ID == state.flyoutWindowId) return state.flyoutOpen && !state.mouseReleaseBarrier;
-			return !state.BlockContentInput() || (window->ID == state.navigationScrollWindowId && !state.mouseReleaseBarrier);
-		}
-
-		ImGuiID WindowStateId(ImGuiWindow* window, const char* label)
-		{
-			// 未提交页面经 ImGui 内存回收后 IDStack 为空；窗口状态始终以稳定窗口 ID 为种子。
-			return ImHashStr(label, 0, window->ID);
-		}
-
-		void CaptureDrag(ImGuiWindow* owner)
-		{
-			ImGuiContext& g = *GImGui;
-			ImGui::SetActiveID(WindowStateId(owner, "##scrolldraggingoverlay"), owner);
-			g.ActiveIdMouseButton = ImGuiMouseButton_Left;
-			g.MovingWindow = nullptr;
-			owner->StateStorage.SetFloat(WindowStateId(owner, "##drag-scroll-position"), owner->Scroll.y);
-		}
+		// 拖动滚动的键协议与宿主仲裁已移到 Setting.Scroll；滚动条样式仍按同一窗口状态键保存。
+		using Scroll::WindowStateId;
 
 		ImGuiWindow* ChildWindow(const char* id)
 		{
@@ -543,14 +520,7 @@ namespace Inkeys::UI::Setting::Design
 				previousPadding = ImGui::GetStyle().ScrollbarPadding;
 				for (int index = 0; index < 3; ++index) previousColors[index] = ImGui::GetStyle().Colors[ImGuiCol_ScrollbarGrab + index];
 				// 只在本帧真正提交此宿主时消费；未提交/关闭的旧 Popup 不留下 target。
-				if (input && window && GImGui->ActiveIdWindow == window && GImGui->ActiveId == WindowStateId(window, "##scrolldraggingoverlay")
-					&& window->StateStorage.GetInt(WindowStateId(window, "##drag-scroll-frame"), -2) == GImGui->FrameCount)
-				{
-					if (window->ScrollTarget.y == FLT_MAX)
-						ImGui::SetScrollY(window, window->StateStorage.GetFloat(WindowStateId(window, "##drag-scroll-position")));
-					else window->StateStorage.SetInt(WindowStateId(window, "##drag-scroll-rebase"), 1);
-					window->StateStorage.SetInt(WindowStateId(window, "##drag-scroll-frame"), -2);
-				}
+				if (input) Scroll::ConsumePendingScroll(window);
 				if (window)
 				{
 					auto& storage = window->StateStorage;
@@ -661,86 +631,10 @@ namespace Inkeys::UI::Setting::Design
 		};
 	}
 
-	void AllowContentDrag()
-	{
-		// 仅登记内容型点击项；越过原生阈值才转抓，滑块/输入等保持原操作。
-		auto* window = ImGui::GetCurrentWindow();
-		if (GImGui->ActiveId == GImGui->LastItemData.ID)
-			window->StateStorage.SetInt(ImHashStr("##content-drag-button", 0, window->ID), static_cast<int>(GImGui->ActiveId));
-	}
-
-	void BeginDragScrolling(const NavigationState& state)
-	{
-		ImGuiContext& g = *GImGui;
-		auto* owner = g.ActiveIdWindow;
-		if (!g.IO.MouseDown[0] || !g.IO.MouseDownOwned[0]) return;
-		if (owner && g.ActiveId && g.ActiveId == static_cast<ImGuiID>(owner->StateStorage.GetInt(ImHashStr("##content-drag-button", 0, owner->ID)))
-			&& ImGui::IsMouseDragging(ImGuiMouseButton_Left))
-		{
-			while (owner && !DragEligible(owner, state, false))
-			{
-				if (owner->Flags & ImGuiWindowFlags_Popup) { owner = nullptr; break; }
-				owner = owner->ParentWindow;
-			}
-			if (owner) CaptureDrag(owner);
-		}
-		if (!DragEligible(owner, state, false) || g.ActiveId != WindowStateId(owner, "##scrolldraggingoverlay")) return;
-		ImGui::KeepAliveID(g.ActiveId);
-		if (g.IO.MouseDelta.y == 0.0F) return;
-		const ImGuiID sampledId = WindowStateId(owner, "##drag-scroll-sampled-frame");
-		if (owner->StateStorage.GetInt(sampledId, -2) == g.FrameCount) return;
-		owner->StateStorage.SetInt(sampledId, g.FrameCount);
-		// 原生滚轮/键盘已有目标时先让它消费，本帧不覆盖它，下一帧从真实 Scroll 重基准。
-		const ImGuiID rebaseId = WindowStateId(owner, "##drag-scroll-rebase");
-		if (owner->ScrollTarget.y < FLT_MAX) { owner->StateStorage.SetInt(rebaseId, 1); return; }
-		const ImGuiID positionId = WindowStateId(owner, "##drag-scroll-position");
-		float position = owner->StateStorage.GetFloat(positionId, owner->Scroll.y);
-		if (owner->StateStorage.GetInt(rebaseId) || std::abs((std::min)(ImRound64(position), owner->ScrollMax.y) - owner->Scroll.y) > 0.01F) position = owner->Scroll.y;
-		owner->StateStorage.SetInt(rebaseId, 0);
-		position = std::clamp(position - g.IO.MouseDelta.y, 0.0F, owner->ScrollMax.y);
-		owner->StateStorage.SetFloat(positionId, position);
-		// 暂存单宿主意图；实际首次 Begin 前投递原生目标，不后移光标或顶点。
-		owner->StateStorage.SetInt(WindowStateId(owner, "##drag-scroll-frame"), g.FrameCount);
-	}
-
-	void ApplyDragScrolling(const NavigationState& state)
-	{
-		ImGuiContext& g = *GImGui;
-		auto* captured = g.ActiveIdWindow;
-		if (captured && g.ActiveId == WindowStateId(captured, "##scrolldraggingoverlay"))
-		{
-			if (!g.IO.MouseDown[0] || !DragEligible(captured, state, true)) ImGui::ClearActiveID();
-			else ImGui::KeepAliveID(g.ActiveId);
-			return;
-		}
-		if (!g.IO.MouseClicked[0] || !g.IO.MouseDownOwned[0] || !g.HoveredWindow) return;
-		// 弹层外的按下留给 ImGui 原生关闭流程，不能先取得滚动捕获而阻断 EndFrame 的焦点处理。
-		if (!ImGui::IsWindowContentHoverable(g.HoveredWindow, ImGuiHoveredFlags_None)) return;
-		// 真正业务控件的 ActiveId 保留；child/root 的 MoveId 属于可抓取内容空白。
-		if (g.ActiveId && g.ActiveId != g.HoveredWindow->MoveId
-			&& g.ActiveId != g.HoveredWindow->RootWindow->MoveId) return;
-		auto* owner = g.HoveredWindow;
-		while (owner && !DragEligible(owner, state, true))
-		{
-			// 无滚动范围的浮层不向其背景页面传播拖动。
-			if (owner->Flags & ImGuiWindowFlags_Popup) { owner = nullptr; break; }
-			owner = owner->ParentWindow;
-		}
-		if (owner) CaptureDrag(owner);
-	}
-
 	bool BeginScrollChild(const char* id, const ImVec2& size, ImGuiChildFlags childFlags, ImGuiWindowFlags flags, bool resetToTop, bool settleScrollbarLayout, bool stableBodyLayout, float visualAlpha, PageMotionState* motion)
 	{
 		auto* existing=ChildWindow(id);
-		if (resetToTop && existing)
-		{
-			// 必须在 Begin 消费旧惯性目标之前归零，第一帧布局直接使用顶部坐标。
-			existing->Scroll.y=0; existing->ScrollTarget.y=FLT_MAX;
-			existing->StateStorage.SetFloat(WindowStateId(existing, "##drag-scroll-position"),0);
-			existing->StateStorage.SetInt(WindowStateId(existing, "##drag-scroll-frame"),-2);
-			existing->StateStorage.SetInt(WindowStateId(existing, "##drag-scroll-sampled-frame"),-2);
-			existing->StateStorage.SetInt(WindowStateId(existing, "##drag-scroll-rebase"),1);
-		}
+		if (resetToTop && existing) Scroll::ResetWindow(existing);
 		if (resetToTop) ImGui::SetNextWindowScroll({0,0});
 		// 正文宽度是当前布局预算，不继承AutoResize子页上一帧的旧宽度。
 		const float bodyContentWidth = (std::max)(0.0F, ImTrunc(size.x) - ImGui::GetStyle().WindowPadding.x * 2.0F);
@@ -749,7 +643,7 @@ namespace Inkeys::UI::Setting::Design
 		{
 			auto& state = *motion;
 			const bool userScroll = MotionInput(state.bounds, true) || ImGui::IsAnyMouseDown()
-				|| ImGui::GetIO().MouseWheel != 0 || ImGui::GetIO().MouseWheelH != 0;
+				|| ImGui::GetIO().MouseWheel != 0 || ImGui::GetIO().MouseWheelH != 0 || Scroll::Animating();
 			if (userScroll || resetToTop) state.pinnedBottom = false;
 			const bool resized = state.owner == existing->ID && (state.viewport.x != ImTrunc(size.x) || state.viewport.y != ImTrunc(size.y));
 			if (resized)
@@ -969,7 +863,7 @@ namespace Inkeys::UI::Setting::Design
 		state.bounds = { bounds.Min.x, bounds.Min.y, bounds.Max.x, bounds.Max.y };
 		if (!state.navigationFrame && !state.exiting && MotionInput(state.bounds, true)) state.elapsed = PageMotionTiming::Total;
 		pageMotionUserScroll = ImGui::GetIO().MouseWheel != 0.0F || ImGui::IsAnyMouseDown()
-			|| MotionInput(state.bounds, false);
+			|| MotionInput(state.bounds, false) || Scroll::Animating();
 		const bool atBottom = pageMotionOwner->ScrollMax.y > 0.0F
 			&& std::abs(pageMotionOwner->Scroll.y - pageMotionOwner->ScrollMax.y) <= Pixels(1.0F);
 		if (pageMotionUserScroll) state.pinnedBottom = false;
@@ -2531,6 +2425,156 @@ namespace Inkeys::UI::Setting::Design
 		ImGui::PopID();
 		ImFluent::PopStyleColor(6);
 		ImGui::SetCursorScreenPos(next);
+		return clicked;
+	}
+
+	bool TabStrip(const char* id, const std::vector<std::string>& labels, int& selected)
+	{
+		PageBlockScope motion(id);
+		const ImVec2 origin = ImGui::GetCursorScreenPos();
+		const float available = (std::max)(1.0F, ImGui::GetContentRegionAvail().x);
+		const float height = Pixels(36.0F), padding = Pixels(12.0F), gap = Pixels(4.0F);
+		ImDrawList* draw = ImGui::GetWindowDrawList();
+		bool changed = false;
+		float x = 0.0F, y = 0.0F;
+		ImGui::PushID(id);
+		for (int index = 0; index < static_cast<int>(labels.size()); ++index)
+		{
+			const float textWidth = TextWidth(labels[index].c_str());
+			const float width = textWidth + padding * 2.0F;
+			// 标签按顺序排布，放不下时整项换行，不截断文字。
+			if (x > 0.0F && x + width > available) { x = 0.0F; y += height + gap; }
+			const ImVec2 position{ origin.x + x, origin.y + y };
+			const bool active = index == selected;
+			ImGui::SetCursorScreenPos(position);
+			ImGui::PushID(index);
+			// 与标题栏导航按钮同一套无边框 Fluent Button，只换正文字号与选中下划线。
+			ImFluent::PushFont(ImFluentTextStyle_Body, BodyText.size);
+			ImFluent::PushStyleColor(ImFluentCol_ControlFillDefault, IM_COL32(0, 0, 0, 0));
+			ImFluent::PushStyleColor(ImFluentCol_ControlFillSecondary, GetPalette().subtleHover);
+			ImFluent::PushStyleColor(ImFluentCol_ControlFillTertiary, GetPalette().subtlePressed);
+			ImFluent::PushStyleColor(ImFluentCol_ControlStrokeDefault, IM_COL32(0, 0, 0, 0));
+			ImFluent::PushStyleColor(ImFluentCol_ElevationControlTop, IM_COL32(0, 0, 0, 0));
+			ImFluent::PushStyleColor(ImFluentCol_ElevationControlBottom, IM_COL32(0, 0, 0, 0));
+			ImFluent::PushStyleColor(ImFluentCol_TextPrimary, active ? TextPrimary : TextSecondary);
+			const std::string stableLabel = labels[index] + "###tab";
+			if (ImFluent::Button(stableLabel.c_str(), { width, height }) && !active)
+			{
+				selected = index;
+				changed = true;
+			}
+			ImFluent::PopStyleColor(7);
+			ImFluent::PopFont();
+			ImGui::PopID();
+			if (active)
+			{
+				const float lineWidth = (std::max)(Pixels(16.0F), textWidth * 0.6F);
+				const float left = position.x + (width - lineWidth) * 0.5F;
+				draw->AddRectFilled({ left, position.y + height - Pixels(3.0F) }, { left + lineWidth, position.y + height },
+					Accent, Pixels(1.5F));
+			}
+			x += width + gap;
+		}
+		ImGui::PopID();
+		ImGui::SetCursorScreenPos(origin);
+		ImGui::Dummy({ available, y + height + Pixels(RowGap) });
+		return changed;
+	}
+
+	bool DragSourceOverlay(const char* id, const ImVec2& min, const ImVec2& max, bool skip, bool holdForTouch, bool* holding)
+	{
+		const ImVec2 cursor = ImGui::GetCursorScreenPos();
+		bool started = false;
+		if (holding) *holding = false;
+		if (!skip && max.x > min.x && max.y > min.y)
+		{
+			ImGui::SetCursorScreenPos(min);
+			ImGui::InvisibleButton(id, { max.x - min.x, max.y - min.y });
+			const auto& io = ImGui::GetIO();
+			if (holdForTouch && io.MouseSource != ImGuiMouseSource_Mouse)
+			{
+				// 触摸/笔：登记为内容型按钮，抓起前越过原生拖动阈值时由帧首的页面拖动滚动夺取活动项；
+				// 静止容差与该阈值相同，因此不存在“既不抓起也不滚动”的区间。
+				AllowContentDrag();
+				const bool active = ImGui::IsItemActive();
+				const float tolerance = io.MouseDragThreshold;
+				const bool still = io.MouseDragMaxDistanceSqr[ImGuiMouseButton_Left] < tolerance * tolerance;
+				started = active && still && io.MouseDownDuration[ImGuiMouseButton_Left] >= DragSourceTouchHoldSeconds;
+				if (holding) *holding = active && still && !started;
+			}
+			else
+			{
+				// 鼠标或未启用长按：清除同一按钮此前触摸按住时留下的内容型登记，避免页面拖动滚动抢先接管。
+				auto* window = ImGui::GetCurrentWindow();
+				const ImGuiID key = ImHashStr("##content-drag-button", 0, window->ID);
+				if (ImGui::IsItemActive() && static_cast<ImGuiID>(window->StateStorage.GetInt(key)) == ImGui::GetItemID())
+					window->StateStorage.SetInt(key, 0);
+				const float threshold = Pixels(io.MouseSource == ImGuiMouseSource_Mouse ? 4.0F : 10.0F);
+				started = ImGui::IsItemActive() && ImGui::IsMouseDragging(ImGuiMouseButton_Left, threshold);
+			}
+		}
+		ImGui::SetCursorScreenPos(cursor);
+		return started;
+	}
+
+	float ComponentCardTextWidth(float cardWidth)
+	{
+		// 左：内边距 + 32 DIP 图标 + 内边距；右：内边距 + 28 DIP 操作键 + 4 DIP 间隔。
+		return (std::max)(1.0F, cardWidth - Pixels(12.0F) * 3.0F - Pixels(32.0F) - Pixels(28.0F + 4.0F));
+	}
+
+	bool ComponentCard(const char* id, const ComponentCardSpec& spec, const ImVec2& size, bool* dragStarted,
+		bool holdForTouch, bool* holding)
+	{
+		const ImVec2 origin = ImGui::GetCursorScreenPos();
+		const ImVec2 bottom{ origin.x + size.x, origin.y + size.y };
+		ImDrawList* draw = ImGui::GetWindowDrawList();
+		DrawCardSurface(draw, origin, bottom, Card, Stroke, Pixels(4.0F));
+		const float padding = Pixels(12.0F), iconSize = Pixels(32.0F), actionSize = Pixels(28.0F);
+		const bool hasAction = spec.actionGlyph && *spec.actionGlyph;
+		if (spec.glyph && *spec.glyph)
+			ImFluent::DrawIcon(spec.glyph, { origin.x + padding, origin.y + (size.y - iconSize) * 0.5F },
+				{ origin.x + padding + iconSize, origin.y + (size.y + iconSize) * 0.5F }, 24.0F, TextPrimary);
+		const float textLeft = origin.x + padding * 2.0F + iconSize;
+		// 无论有无操作键都按同一文字宽度排版，“+”与垃圾桶切换时文字不跳动。
+		const float textWidth = ComponentCardTextWidth(size.x);
+		const float textRight = textLeft + textWidth;
+		// 标题最多两行；说明按卡片剩余高度显示（最多两行），卡片高度固定，网格不会错位。
+		const float titleHeight = (std::min)(TextHeight(spec.title, textWidth), Pixels(BodyText.lineHeight) * 2.0F);
+		const float lineHeight = Pixels(CaptionText.lineHeight);
+		const float descriptionRoom = (std::max)(0.0F, size.y - padding * 2.0F - titleHeight);
+		const float descriptionLines = (std::min)(2.0F, std::floor(descriptionRoom / lineHeight));
+		const float descriptionHeight = (std::min)(TextHeight(spec.description, textWidth, ImFluentTextStyle_Caption), lineHeight * descriptionLines);
+		const float contentTop = origin.y + (std::max)(padding, (size.y - titleHeight - descriptionHeight) * 0.5F);
+		// 卡片高度固定：标题与说明都裁剪在卡片内，超长文案不会压到下一张卡片。
+		draw->PushClipRect(origin, bottom, true);
+		TextAt(spec.title, { textLeft, contentTop }, textWidth);
+		if (spec.description && *spec.description)
+		{
+			draw->PushClipRect({ textLeft, contentTop + titleHeight }, { textRight, contentTop + titleHeight + descriptionHeight }, true);
+			TextAt(spec.description, { textLeft, contentTop + titleHeight }, textWidth, ImFluentTextStyle_Caption, TextSecondary);
+			draw->PopClipRect();
+		}
+		draw->PopClipRect();
+		bool clicked = false, actionHovered = false;
+		ImGui::PushID(id);
+		if (hasAction)
+		{
+			ImGui::SetCursorScreenPos({ bottom.x - padding * 0.5F - actionSize, origin.y + padding * 0.5F });
+			ImFluent::BeginDisabled(!spec.actionEnabled);
+			clicked = IconButton("##action", spec.actionGlyph, { actionSize, actionSize });
+			ImFluent::EndDisabled();
+			actionHovered = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled);
+			if (spec.actionTooltip && *spec.actionTooltip && actionHovered)
+				ImFluent::SetItemTooltip("%s", spec.actionTooltip);
+		}
+		ImGui::SetCursorScreenPos(origin);
+		if (holding) *holding = false;
+		const bool drag = dragStarted && DragSourceOverlay("##drag", origin, bottom, actionHovered, holdForTouch, holding);
+		if (dragStarted) *dragStarted = drag;
+		ImGui::PopID();
+		ImGui::SetCursorScreenPos(origin);
+		ImGui::Dummy(size);
 		return clicked;
 	}
 

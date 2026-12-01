@@ -52,7 +52,7 @@
 
 - 仅刚完成的Shape自动进入编辑，不搜索/重选旧对象，普通墨迹不进入。多接触全部结束后采用最后真实Up的完成对象；空白下一笔直接沿画布创建。原`selectionMode`仍是电脑交互模式，不得改成对象选择开关。
 - 绘制线程唯一持有`ConstructionSession`/`EditSession`与文档，UI通过`Draw3.ShapeInteraction.h`取不可变快照、发带身份意图。会话、对象/页面、工作区、文档、显示代次均须校验。手势Down身份被冻结；Preview更换revision后仍用同一身份Commit；独立属性/Back/Complete必须匹配当前代次。取消屏障在活动接触期间也须生效，不能等最后Up提交后才处理。
-- SelectionOverlay由Window Service及已有RenderPipeline/Bar worker管理，处于Drawpad之上、Bar之下，与PPT同层；没有独立窗口线程或RTS。按成功呈现的Frame命中，零alpha热区的44DIP触达须有原生输入支撑。控制点为共享 `DrawBarSliderThumb` 的 WinUI3 Thumb（外径20DIP，内芯12/14/10，中心类点8/10/6），旋转钮外径28DIP、距 frameRect 顶边24DIP、1.5DIP连接线；外框为 frameRect 上的2DIP、r6 圆角框；立体外框角缩放点画成沿圆角的L形角标（4/5DIP）；平面图形仅矩形/圆角矩形（四角有真实顶点）补同款装饰角标，椭圆、圆、多边形等不支持四角拖动的只画外框（第八轮）。热区至少44DIP且不可见（alpha≤1）；优先旋转，其次专属点与外框角标取最近者（相等取专属点），最后对象本体。视觉细节以 `11-05-shape-ux-edit-visual/design.md` 为准。
+- SelectionOverlay由Window Service及已有RenderPipeline/Bar worker管理，处于Drawpad之上、Bar之下，与PPT同层；没有独立窗口线程或RTS。按成功呈现的Frame命中，零alpha热区的44DIP触达须有原生输入支撑。控制点为共享 `DrawSliderThumb` 的 WinUI3 Thumb（外径20DIP，内芯12/14/10，中心类点8/10/6），旋转钮外径28DIP、距 frameRect 顶边24DIP、1.5DIP连接线；外框为 frameRect 上的2DIP、r6 圆角框；立体外框角缩放点画成沿圆角的L形角标（4/5DIP）；平面图形仅矩形/圆角矩形（四角有真实顶点）补同款装饰角标，椭圆、圆、多边形等不支持四角拖动的只画外框（第八轮）。热区至少44DIP且不可见（alpha≤1）；优先旋转，其次专属点与外框角标取最近者（相等取专属点），最后对象本体。视觉细节以 `11-05-shape-ux-edit-visual/design.md` 为准。
 - 浮条复用标准按钮/独立SingleRow属性list及既有调色内容，只改当前对象；进入主栏工具配置结束编辑。三档宽度来自已有策略；不引入细调滑块/数字框/复制删除翻转组合。小工作区采用受限可滚动扩展区，保持按钮尺寸。主栏自身图形目录、属性list、底部5DIP留白不变。
 - 多笔创建首笔冻结工具/样式/ID/显示上下文，真实Up确认参数，预测只重建当前未确认步骤。中间态不入InkCanvas/历史/L2持久层。固定两步最后Up自动提交；折线至少2点、多边形至少3个有效简单多边形顶点后Complete闭合，首点不重复保存。Cancel/Fatal未完成步骤不能物化成圆或矩形降级对象。
 - 主栏提示是Bar场景的独立状态，复用原居中提示位置/外观/动画，包含必要Complete/Back/Forward/Cancel；不得覆盖原bottomDockIndicator状态或新增HWND。全局Undo/Redo在构造中执行Back/Forward，结束后恢复文档Undo/Redo。
@@ -76,7 +76,7 @@
 - Host每条scene-stamped动作都会前导/恢复场景；重复SetWorkspace/SetPresentationTarget/SetPage是声明，不能无条件结束会话或增加documentGeneration。绑定PPT→isolated即使workspace相同也是真实切换。活动接触取消屏障与正常命令共用同一真实场景判断。
 - Redo Clear不能仅看`LastRedoItem()`：还有待重做的Replace时必须先重做编辑，operation cursor到尾才允许Clear continuation。冷历史actual strokes的Shape ID必须唯一，RenderItem到strokeIndex必须一一覆盖；operation before/after中重复同一ID则是合法语义快照。
 - Commit/Cancel/Close等终结意图被QueueFull拒绝时不能静默丢失。UI在既有surface tick中只在pending期间续接重试，按场景/session/种类有界合并，跨页面/会话清理旧意图。Close可在同session对象的后续generation执行；Begin/属性/Back/Complete仍严格验证当前状态。
-- 标准按钮应先加载SVG并启用，再Configure公共布局；否则icon槽可保持0宽高。StandardOneOne默认没有文字槽，3–14边数需明确启用正常字体/尺寸的文字槽。控件使用BarButtonPressScale/PressCurve/ReleaseCurve，不能另写局部按压比例。
+- 标准按钮应先加载SVG并启用，再Configure公共布局；否则icon槽可保持0宽高。StandardOneOne默认没有文字槽，3–14边数需明确启用正常字体/尺寸的文字槽。控件使用ButtonPressScale/PressCurve/ReleaseCurve，不能另写局部按压比例。
 - Shape颜色为0xRRGGBB，UI调色组件/ContentSolidBrush使用COLORREF，跨适配层显式转换。ContentSolidBrush返回共享缓存画刷：取下一种颜色前须完成上一种绘制，不能保存两个同源指针后才Fill/Stroke。选中沿用已有colorSelect徽标而非修改共享资源。
 - 离屏fixture必须像生产一样每次呈现前Ensure当前bounds的device resources，并核ULW receipt与target像素尺寸；打开扩展区后沿用旧target会把颜色/文字裁掉。成功alpha/几何命中不证明SVG或文字可见，须检查实际内容像素并有空白/选中底块负例。固定颜色SVG的抗锯齿测试采用资源自身的真实背景，不能拿父按钮底色套混色公式。
 - 构造提示沿原pill水平锚点，按实际panelHeight定位；第八轮起与居中底栏提示同深度嵌入主栏：提示底边压入主栏可见上边 `BarBottomDockIndicatorHeightDip/2`（15DIP），上方空间不足翻到下方时顶边同样向上压入。提示在主栏窗口 `barDeviceContext` 中绘制、指针先于主栏处理，覆盖区由提示独占。小空间动作正常尺寸换行，参数扩展区可滚动。
@@ -398,14 +398,16 @@ Wrong：所有控件等待浮条动画完毕，所有拖动 preserveMoveSamples=
 修改主栏/面板按钮角标、几何面板长按固定、固定状态或编辑结束恢复入口工具时适用。框外拖动起笔（R3 原方案）已撤销，不在本合同内。
 
 ### 2. Signatures
-- `BarButtonBadgeClass`（`BarButtonClass::badge` 可选，发布给渲染线程前挂载）；`InitializeBarButtonBadge`、`ResolveBarButtonBadgeGeometry`、`ResolveBarButtonBadgeBounds`；`BarButtonAnimationPart::Badge`。
+- `ButtonBadgeClass`（`BarButtonClass::badge` 可选，发布给渲染线程前挂载）；`InitializeButtonBadge`、`ResolveButtonBadgeGeometry`、`ResolveButtonBadgeBounds`；`ButtonAnimationPart::Badge`。
 - `StateModeClass::Shape.pinnedPreset`；`IsAlwaysPinnedShapePreset`、`IsShapeToolPinned(snapshot)`、`ToggleShapeToolPinIfRevision(preset, revision)`。
 - `BarGeometryAttributePanel::ConsumeHoldWake(owner, now)`；共享 `ButtonFrameRing::Draw`（`Bar.ButtonFrameRing.h`）。
 
 ### 3. Contracts
-- 角标位于按钮外框右上内收 4DIP、直径 10DIP；`below` 0→1 在右上与右下之间插值（主栏 `primaryBar`，拖动中锁存）。显隐为 `progress`（默认操作时长一半，进场 EaseOutBack、离场 EaseInBack），以角标中心缩放并旋转（进场 -45°→0，离场 0→+45°）；旋转为独立 `angle` 动画值，仅自完全隐藏进场时直接设 -45°，中途反向从当前角度连续过渡；关闭动画直接终态。颜色/透明度跟随按钮图标；包络按旋转外接圆并入按钮 cull 与主栏 dirty。
+- 角标直径 10DIP；2×1 及以上按钮位于外框右上内收 4DIP，1×1 按钮中心落在外框右上角点（可略微越出按钮，2026-11-20 小尺寸实机反馈修正 1），中间尺寸按最大边长线性过渡；`below` 0→1 在右上与右下之间插值（主栏 `primaryBar`，拖动中锁存）。显隐为 `progress`（默认操作时长一半，进场 EaseOutBack、离场 EaseInBack），以角标中心缩放并旋转（进场 -45°→0，离场 0→+45°）；旋转为独立 `angle` 动画值，仅自完全隐藏进场时直接设 -45°，中途反向从当前角度连续过渡；关闭动画直接终态。颜色/透明度跟随按钮图标；包络按旋转外接圆并入按钮 cull 与主栏 dirty。
 - 固定只属于当前选择，仅会话内：直线/箭头恒固定且不记手动位；长按其它类别选中并固定，已手动固定的同一类别再长按取消；换到其他图形即清除，同图形参数与临时切笔保留。主栏几何按钮在已选图形工具且固定时显示角标，固定位并入 styleKey。
 - 长按：可选择类别 Down 记录起点；交互 owner 在 0.2s（第十轮由 0.5s 缩短）请求一次渲染，之后 render 按帧时间推进进度 `(t-.2)/.8`（由 HoldRingDelay/HoldCommitDelay 常量推导）；1.0s 由 owner 以 Down 时 revision 调用 `ToggleShapeToolPinIfRevision`。0.2s 前移出按钮/超过 5DIP 移动只中止长按（未离开按钮仍可短按）；进度环出现后任何中止都作废本次按下；取消/捕获丢失中止；进度环出现后未满抬起不选中不固定；Up 先于到期唤醒且已满 1.0s 时在 Up 内提交一次；完成后的 Up 不触发短按。提交被拒（revision 过期、面板/分类已变）时环不定格满格，按退出时间淡出；仓库无主动拒绝触觉，成功与被拒均不发长按触觉。
+- 列表重排只取消受影响的按压和待提交长按。当前页网格顺序变化影响该网格。页签列表变化影响页签，若同时改变当前网格的页面或顺序，也影响网格。页签按页面身份切换，单独调整页签位置时当前网格保持原顺序。关闭等固定控件、滚动捕获和其他指针状态保留，无变化的提交不取消手势。
+- 成功呈现时，将构建命中表所用的列表代次与几何一起发布。Down 从命中帧锁存对应列表代次。Up 与长按固定仅在锁存代次、当前已呈现代次和已提交代次一致时执行。最终校验与动作均在呈现和布局提交的锁内完成。
 - 进度环与页码加载环共用 `ButtonFrameRing`：边框内侧圆角路径、圆头、无轨道、IconPrimary；进度模式从顶边中点顺时针 0→整圈，不旋转，淡入淡出沿用 `PageLoadingStyle`。页码模式逐像素保持抽取前结果。环绘制失败只在本次长按内停止重试，新长按开始时（render 线程）清除失败标记并重置路径缓存。
 - `RestoreToolAfterShapeEditing`：当前图形已固定时不恢复入口工具且保留 `shapeReturnMode`（epoch/workspace 守卫不变）；取消固定后的下一次结束编辑恢复入口工具，下次进入几何会覆盖该记录。不新增 Draw3 ToolSpec/ProductVisualStyle 字段。
 
@@ -417,6 +419,8 @@ Wrong：所有控件等待浮条动画完毕，所有拖动 preserveMoveSamples=
 | 满 1.0s | 选中+固定/取消固定，Up 不短按 |
 | 直线/箭头长按 | 选中，保持固定，无手动位 |
 | 过期 revision | 拒绝，不改工具；进度环停在当前进度并淡出 |
+| 按住时提交目标所在列表的重排 | 取消该控件的按压和长按，不选中、不固定 |
+| 列表已提交，仍在使用提交前的已呈现命中 | 对受影响控件的 Up 和长按均拒绝，直到新顺序成功呈现后重新按下 |
 
 ### 5. Tests Required
 `--shape-tool-state-test` 覆盖固定语义与编辑结束保持/恢复；`--ui3-geometry-attribute-test` 覆盖面板角标、长按中止/完成/取消/阈值、Up 不短按、进度环实际像素方向、页码环抽取逐像素一致、主栏角标进出场/倒转/包络/动画关闭与 render loop 发布倒转侧。真实触摸长按与主栏视觉须实机验收。
@@ -491,3 +495,19 @@ Wrong：所有控件等待浮条动画完毕，所有拖动 preserveMoveSamples=
 `--ui3-geometry-attribute-test`：提示按钮触摸经主栏路由，启用按钮各一次意图、禁用按钮无意图。`--draw3-control-fence-test`、`--draw3-shape-core-test`、`--ui3-shape-editor-test`、`--ui3-input-worker-test` 等原回归全部保持。真实触摸点击主栏各面板须实机验收。
 `--draw3-shape-core-test` 增补真实 Touch 构造资格、晋升保护和 Up 解锁，以及对象编辑/仅焦点层的 Down 锁存、空闲 Shape 与普通 Pen/Eraser 资格；空闲 Polyline/Cuboid 首触建立构造后分别在 Down/Move 晋升，断言 owner 钩子在模型准备后、shape.Reset 前取消，失败/缺钩子不取消，清会话/占用/预览/完成状态且无图形历史；既有构造/编辑态即使提供可用候选和取消钩子也拒绝，取消旧会话不移除新会话。fixture 共用生产晋升与失焦 CPU 取消 helper，实际 Run 的 L0 清除和 UI 快照发布仅静态核对，需主代理构建/回归与真机确认；`--ui3-shape-editor-test` 增补按钮按下后插入一次呈现（按下本身未必请求新帧，属防御性修复）、旧代次 Up 一次激活、重复 Up 与跨场景取消。ConstructionComplete 会话号目前仅静态核对（现有 runtime fixture 不执行该按钮 dispatcher）；键盘操作已移除（2026-11-15 第十一轮，仅保留全局快捷键与 PPT 转发）。
 - 本轮移除 Bar 本地/形状编辑键盘路由与白板菜单 Esc；键盘操作已移除（2026-11-15 第十一轮，仅保留全局快捷键与 PPT 转发）。
+
+## 图形属性面板排序
+
+- `UI.Bar.Panels.Geometry.Pages` 决定 Regular、Solid、CoordinateFunction 的页签顺序。点击按 `ShapeToolbarCategory` 请求目标页；打开时仍定位到当前工具所属页。
+- 同组的 `Regular`、`Solid`、`CoordinateFunction` 只允许页内排序。配置默认项与运行时图形目录共用 `Bar.ShapeCategoryCatalog.inc` 的行；`CanPlaceOnMainBar(PanelListId)` 返回 false，形状条目不能放进主栏。
+
+## 图形属性面板共享视觉
+
+- `ResolveGeometryRows`、`PositionGeometryPanel` 和 `ResolveGeometryAttributeLayout` 根据 `GeometryAttributeVisualInput` 计算行尺寸、面板位置、网格、页签和参数/样式槽。实栏与设置预览分别持有 `GeometryAttributeVisuals`，共用 `AdvanceVisuals`、`PrepareVisuals`、`DrawVisuals`，各自传入工具、布局、测字和视觉反馈。预览仅缓存目标网格与行尺寸，按页、尺寸、工具、内容和字体代次失效，再用当帧锚点和工作区定位。
+- 实栏适配器负责读取已提交布局与真实工具快照、窗口工作区、关闭、呈现回执、脏区、长按固定、业务派发和交互线程轮播唤醒。设置预览持有自己的沙盒页签、工具、参数及图标。动画开启且 Regular 页落定时，未选中正多边形的轮播使用预览帧时钟每 1.8 s 换图标，不请求实栏交互线程。
+- 设置预览按已确认的圆角底板、按钮命中快照和裁剪判定点击、悬停与拖放。小尺寸用共享 500 ms 悬停提示显示命中的类别标签。未来类别占位项可以排序，普通点击与悬停均无类别命中。排序及快照提交见 [设置组件页](settings-component-editor.md)。
+- `--ui3-host-offscreen-test` 覆盖透明角、占位项、预览轮播隔离和小尺寸标签，像素对比使用两档各自的锚点槽并断言实栏和预览的面板区域有内容。实栏保留形状属性、脏区、golden 与 trace 门禁。
+
+## 界面尺寸模式（小尺寸）
+
+- 小尺寸（`SizeMode=1`）：形状步骤栏与主栏分离，间距同附属面板（5 DIP）；形状类别为 1×1 网格，最多 12 列，类别不显示文字。详见 rendering-and-ui.md「UI3 界面尺寸模式」。

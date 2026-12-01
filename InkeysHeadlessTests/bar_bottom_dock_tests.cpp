@@ -1,4 +1,4 @@
-#ifndef NOMINMAX
+﻿#ifndef NOMINMAX
 #define NOMINMAX
 #endif
 #include <Windows.h>
@@ -11,13 +11,18 @@
 #include <string_view>
 #include <thread>
 
-#include "../Inkeys/Inkeys/UI/Bar/Bar.BottomDock.h"
-#include "../Inkeys/Inkeys/UI/Bar/Bar.FontSize.h"
-#include "../Inkeys/Inkeys/UI/Bar/Bar.A2.h"
-#include "../Inkeys/Inkeys/UI/Bar/Bar.MainLayoutPolicy.h"
-#include "../Inkeys/Inkeys/UI/Bar/Bar.DirtyRegion.h"
-#include "../Inkeys/Inkeys/UI/Bar/Bar.WindowGeometry.h"
-#include "../Inkeys/Inkeys/UI/Bar/Bar.PresentDecision.h"
+#include <algorithm>
+#include <atomic>
+
+import Inkeys.UI.UI3.Animation;
+import Inkeys.UI.UI3.DirtyRegion;
+import Inkeys.UI.Bar.BottomDock;
+import Inkeys.UI.Bar.MainLayoutPolicy;
+import Inkeys.UI.Bar.WindowGeometry;
+import Inkeys.UI.Bar.PresentDecision;
+import Inkeys.UI.Bar.A2;
+
+using namespace Inkeys::UI::UI3;
 
 namespace
 {
@@ -320,12 +325,12 @@ namespace
 			const auto held = ResolveBarBottomDockVerticalMapping(0.0, 80.0, resolvedOffset);
 			const double targetScale = ResolveBarBottomDockFontTargetScale(held, true);
 			const double targetPixels = 13.0 * zoom * targetScale;
-			const double coefficient = Detail::ResolveBarFontCorrectionTarget(targetPixels, false);
+			const double coefficient = Inkeys::UI::UI3::Detail::ResolveFontCorrectionTarget(targetPixels, false);
 			Check(Near(targetScale, held.scaleY)
 				&& Near(13.0 * zoom * held.scaleY * coefficient, std::floor(targetPixels)),
 				"held font target shares the render owner's resolved physical grip");
 			const auto stale = ResolveBarBottomDockVerticalMapping(0.0, 80.0, 5.0);
-			const double staleCoefficient = Detail::ResolveBarFontCorrectionTarget(13.0 * zoom * stale.scaleY, false);
+			const double staleCoefficient = Inkeys::UI::UI3::Detail::ResolveFontCorrectionTarget(13.0 * zoom * stale.scaleY, false);
 			Check(!Near(13.0 * zoom * held.scaleY * staleCoefficient, std::floor(targetPixels)),
 				"stale input offset is a distinct fractional-font regression witness");
 			const auto captureMoving = ResolveBarBottomDockVerticalMapping(0.0, 80.0, resolvedOffset, 9.0, true);
@@ -629,7 +634,7 @@ namespace
 		const RECT window{ 0, 0, 800, 600 };
 		const RECT previous{ 100, 100, 400, 200 };
 		const RECT finalBounds{ 150, 100, 350, 200 };
-		BarDirtyRegionTracker dirty;
+		DirtyRegionTracker dirty;
 		dirty.BeginFrame(window);
 		dirty.Observe(1, previous);
 		dirty.CommitPresented();
@@ -1086,6 +1091,12 @@ int RunBarBottomDockTests()
 		&& Near(dockIndicator.rightDip, 174.0)
 		&& Near(dockIndicator.bottomDip, 623.0),
 		"dock indicator uses equal text padding and centers on main bar top");
+	const auto separatedDockIndicator = ResolveBarBottomDockIndicatorGeometry(
+		dockMainButtonBounds, dockMainBarBounds, 52.0, 14.0, 608.0, 5.0);
+	Check(Near(separatedDockIndicator.leftDip, 106.0)
+		&& Near(separatedDockIndicator.topDip, 573.0)
+		&& Near(separatedDockIndicator.bottomDip, 603.0),
+		"compact dock indicator sits above the main bar with the attached-panel gap");
 	const auto normalizedDockIndicator = ResolveBarBottomDockIndicatorGeometry(
 		BarBottomDockFeedbackGeometry{
 			std::numeric_limits<double>::quiet_NaN(), 30.0, -20.0, 10.0 },
@@ -1163,7 +1174,7 @@ int RunBarBottomDockTests()
 	const RECT stableIndicatorEnvelope =
 		ResolveBarBottomDockIndicatorVisualEnvelope(
 			dockIndicator, 1.0, 1.0, 6.0, 1.0, 3);
-	BarDirtyRegionTracker indicatorDirtyTracker;
+	DirtyRegionTracker indicatorDirtyTracker;
 	constexpr std::uint64_t indicatorDirtyKey = 1;
 	const RECT indicatorWindow{ 0, 0, 1920, 1080 };
 	indicatorDirtyTracker.BeginFrame(indicatorWindow);
@@ -1546,6 +1557,41 @@ int RunBarBottomDockTests()
 		&& centeredStroke.mainCenterDip <= centeredRootRange.maximumDip
 		&& !invalidCenteredRootRange.valid,
 		"centered root range conservatively reserves the full animated parent travel");
+	{
+		// 同相展开（实机：主栏 564→789 DIP，向右展开）：根节点反向移动，主栏中心不动。
+		// 独立区间相加会让主栏中心横跨约 225 DIP，同姿态求值应为单点。
+		const BarBottomDockCenteredPoseTrack button{ 82.0, 82.0 };
+		const BarBottomDockCenteredPoseTrack offset{ 41.0 + 282.0 + 10.0, 41.0 + 394.5 + 10.0 };
+		const BarBottomDockCenteredPoseTrack width{ 564.0, 789.0 };
+		const auto pose = ResolveBarBottomDockCenteredPoseRange(960.0, button, offset, width, width, 0.0, 1.0);
+		const auto independent = ResolveBarBottomDockCenteredRootRange(960.0, 82.0, 82.0,
+			offset.start, offset.target, width.start, width.target);
+		Check(pose.valid && Near(pose.rootMinimumDip, 560.5) && Near(pose.rootMaximumDip, 673.0)
+			&& Near(pose.barCenterMinimumDip, 1006.0) && Near(pose.barCenterMaximumDip, 1006.0)
+			&& Near(pose.barLeftMinimumDip, 611.5) && Near(pose.barLeftMaximumDip, 724.0)
+			&& independent.valid
+			&& (independent.maximumDip + offset.target) - (independent.minimumDip + offset.start) > 200.0,
+			"centered same-phase pose range keeps the bar center fixed instead of adding correlated extrema");
+		// 偏移穿过主按钮两侧（左右缘 min/max 切换）且带过冲：区间极值必须等于逐点采样极值。
+		const BarBottomDockCenteredPoseTrack crossing{ 300.0, -300.0 };
+		const BarBottomDockCenteredPoseTrack fixedWidth{ 400.0, 400.0 };
+		const auto kinked = ResolveBarBottomDockCenteredPoseRange(960.0, button, crossing, fixedWidth, fixedWidth, -0.1, 1.1);
+		double rootMin = 1e9, rootMax = -1e9, centerMin = 1e9, centerMax = -1e9, leftMin = 1e9, leftMax = -1e9;
+		for (int index = 0; index <= 1200; ++index)
+		{
+			const double f = -0.1 + 1.2 * index / 1200.0;
+			const auto at = ResolveBarBottomDockCenteredRootPlacement(960.0, 82.0, crossing.At(f), 400.0);
+			const double center = at.mainCenterDip + crossing.At(f);
+			rootMin = (std::min)(rootMin, at.mainCenterDip); rootMax = (std::max)(rootMax, at.mainCenterDip);
+			centerMin = (std::min)(centerMin, center); centerMax = (std::max)(centerMax, center);
+			leftMin = (std::min)(leftMin, center - 200.0); leftMax = (std::max)(leftMax, center - 200.0);
+		}
+		Check(kinked.valid && Near(kinked.rootMinimumDip, rootMin) && Near(kinked.rootMaximumDip, rootMax)
+			&& Near(kinked.barCenterMinimumDip, centerMin) && Near(kinked.barCenterMaximumDip, centerMax)
+			&& Near(kinked.barLeftMinimumDip, leftMin) && Near(kinked.barLeftMaximumDip, leftMax)
+			&& !ResolveBarBottomDockCenteredPoseRange(960.0, button, crossing, fixedWidth, fixedWidth, 1.0, 0.0).valid,
+			"centered pose range includes min/max switch points and rejects an inverted progress range");
+	}
 	bool continuousWorkspaceGeometry = ShouldDeriveBarBottomDockCenteredRoot(
 		true, BarBottomDockCenterMode::Centered, BarBottomDockPhase::Stable,
 		false, true, false, false, true, true);
@@ -1612,6 +1658,10 @@ int RunBarBottomDockTests()
 		ResolveBarBottomDockHorizontalMapping(10.0, 110.0, true, 20.0),
 		compressed, 1.5), RECT{ 40, 30, 140, 90 }),
 		"main grip keeps its horizontal size while composing vertical jelly");
+	Check(RectEquals(TransformBarBottomDockGripRect(
+		RECT{}, ResolveBarBottomDockHorizontalMapping(10.0, 110.0, true, 0.25),
+		ResolveBarBottomDockVerticalMapping(0.0, 80.0, 0.25), 2.0), RECT{}),
+		"empty grip bounds stay empty under fractional two-axis mapping");
 	Check(Near(UnmapBarBottomDockGripPixelX(
 		90.0, ResolveBarBottomDockHorizontalMapping(
 			10.0, 110.0, true, 20.0), 1.5), 60.0),

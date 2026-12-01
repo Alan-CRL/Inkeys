@@ -1,4 +1,4 @@
-#ifndef NOMINMAX
+﻿#ifndef NOMINMAX
 #define NOMINMAX
 #endif
 #include <Windows.h>
@@ -28,6 +28,7 @@
 #include <fstream>
 #include <utility>
 #include <vector>
+#include "../Inkeys/Inkeys/UI/Setting/Setting.ComponentEditor.h"
 
 #pragma comment(lib, "d3dcompiler.lib")
 #pragma comment(lib, "windowscodecs.lib")
@@ -775,6 +776,94 @@ namespace
 	}
 
 	// 整块透明度：组内重叠控件先按原 alpha 合成，再整体乘透明度；参考值为“无块背景”与“完整块”逐通道插值。
+	void CheckPreviewBlend(Checks& checks, Offscreen& renderer)
+	{
+		// 半透明红色先预乘到 BGRA 纹理，再与直接绘制的同色方块逐通道对照。
+		const uint32_t texel=0x80800000;
+		D3D11_TEXTURE2D_DESC desc{};
+		desc.Width=desc.Height=desc.ArraySize=desc.MipLevels=desc.SampleDesc.Count=1;
+		desc.Format=DXGI_FORMAT_B8G8R8A8_UNORM;
+		desc.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+		D3D11_SUBRESOURCE_DATA data{&texel,4,0};
+		ComPtr<ID3D11Texture2D> texture;
+		ComPtr<ID3D11ShaderResourceView> view;
+		if (!checks.Result(renderer.device->CreateTexture2D(&desc,&data,&texture),"preview premultiplied texture")
+			|| !checks.Result(renderer.device->CreateShaderResourceView(texture.Get(),nullptr,&view),"preview sample view")) return;
+		ImGui_ImplDX11_NewFrame(); ImGui::NewFrame();
+		auto* list=ImGui::GetForegroundDrawList();
+		list->AddRectFilled({0,0},{60,20},IM_COL32(0,128,255,255));
+		list->AddRectFilled({0,0},{20,20},IM_COL32(255,0,0,128));
+		list->AddCallback(ImGui_ImplDX11_PremultipliedBegin,nullptr);
+		list->AddImage((ImTextureID)(uintptr_t)view.Get(),{20,0},{40,20});
+		list->AddCallback(ImGui_ImplDX11_PremultipliedEnd,nullptr);
+		list->AddRectFilled({40,0},{60,20},IM_COL32(255,0,0,128));
+		ImGui::Render();
+		Pixels pixels;
+		if (renderer.Submit(checks,ImGui::GetDrawData(),&pixels))
+			checks.Expect(pixels[10*Width+10]==pixels[10*Width+30] && pixels[10*Width+30]==pixels[10*Width+50]
+				&& (pixels[10*Width+30]&255)==128,"premultiplied image matches direct draw and restores blend");
+
+		// 同一预乘纹理经过真实入场块与旧页透明度；分别验证组与逐顶点退路的像素。
+		auto& io = ImGui::GetIO();
+		const auto oldFlags = io.BackendFlags;
+		Design::PageMotionState motion;
+		auto capture = [&](float elapsed, float exitOpacity, bool fallback, Pixels& result, float& top)
+		{
+			if (fallback) io.BackendFlags &= ~ImGuiBackendFlags_RendererHasVtxOffset;
+			ImGui_ImplDX11_NewFrame();
+			ImGui::NewFrame();
+			Design::ConfigureRowAnimations(0, true, 1);
+			ImGui::SetNextWindowPos({0, 0});
+			ImGui::SetNextWindowSize(io.DisplaySize);
+			ImGui::Begin("##preview-fade-root", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoSavedSettings);
+			ImGui::GetWindowDrawList()->AddRectFilled({75, 75}, {130, 130}, IM_COL32(0, 128, 255, 255));
+			ImGui::BeginChild("##preview-fade-body", {200, 200}, ImGuiChildFlags_None,
+				ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollbar);
+			Design::ConfigurePageMotion(motion, 1, false);
+			motion.elapsed = elapsed;
+			Design::BeginPageMotion(motion);
+			ImGui::SetCursorScreenPos({80, 80});
+			Design::PageBlockScope block("##preview-fade-block");
+			auto* draw = ImGui::GetWindowDrawList();
+			const int first = draw->VtxBuffer.Size;
+			draw->AddCallback(ImGui_ImplDX11_PremultipliedBegin, nullptr);
+			draw->AddImage((ImTextureID)(uintptr_t)view.Get(), {80, 80}, {120, 120});
+			draw->AddCallback(ImGui_ImplDX11_PremultipliedEnd, nullptr);
+			const int last = draw->VtxBuffer.Size;
+			ImGui::Dummy({40, 40});
+			Inkeys::UI::Setting::ComponentEditor::FinishPreviewBlock(block, *draw, first, last, exitOpacity);
+			top = draw->VtxBuffer[first].pos.y;
+			if (exitOpacity < 1) Design::ApplyGroupOpacity(ImGui::GetCurrentWindow(), exitOpacity);
+			Design::EndPageMotion();
+			ImGui::EndChild();
+			ImGui::End();
+			ImGui::Render();
+			const bool ok = renderer.Submit(checks, ImGui::GetDrawData(), &result);
+			io.BackendFlags = oldFlags;
+			return ok;
+		};
+		Pixels full, grouped, fallback;
+		float fullY = 0, groupedY = 0, fallbackY = 0;
+		if (!capture(Design::PageMotionTiming::Total, 1, false, full, fullY)
+			|| !capture(Design::PageMotionTiming::Fade / 2, .5f, false, grouped, groupedY)
+			|| !capture(Design::PageMotionTiming::Fade / 2, .5f, true, fallback, fallbackY)) return;
+		const auto sample = 100 * Width + 100;
+		const auto red = [&](const Pixels& image) { return static_cast<int>(image[sample] & 255); };
+		checks.Expect(red(full) == 128 && std::abs(red(grouped) - 32) <= 2,
+			"preview page block and exit opacity multiply premultiplied pixels");
+		checks.Expect(std::abs(red(fallback) - 32) <= 2 && groupedY > fullY && fallbackY == groupedY,
+			"preview fallback matches block position and premultiplied opacity");
+		// 红通道只反映纹理 RGB，青底 G/B 的衰减量单独验证纹理 alpha。
+		const auto attenuatesCyan = [&](const Pixels& image)
+		{
+			const auto pixel = image[sample];
+			return std::abs(static_cast<int>((pixel >> 8) & 255) - 112) <= 2
+				&& std::abs(static_cast<int>((pixel >> 16) & 255) - 223) <= 2;
+		};
+		checks.Expect(attenuatesCyan(grouped) && attenuatesCyan(fallback),
+			"preview grouped and fallback opacity attenuate cyan background");
+	}
+
 	void CheckOpacityGroups(Checks& checks, Offscreen& renderer)
 	{
 		auto& io = ImGui::GetIO();
@@ -2004,6 +2093,7 @@ int RunSettingHomeWarpProbe(ImFont* regular, ImFont* strong, ImFont* icons)
 	CheckBackendFailures(checks, renderer);
 	CheckAlpha8Uploads(checks, renderer, regular);
 	CheckIndependentPixelShader(checks, renderer);
+	CheckPreviewBlend(checks, renderer);
 	CheckOpacityGroups(checks, renderer);
 	CheckEntryScrollbarContinuity(checks,renderer);
 	for (bool dark : { false, true })
