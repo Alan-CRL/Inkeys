@@ -24,12 +24,13 @@
 
 ## 2. C3b 当前画布视图
 
-- [ ] 新增 `Draw3.CanvasFrameView.h`（`CanvasContentIdentity`、`CanvasFrameView`、`ResolveCanvasFrameTraits`）。
-- [ ] headless：`ResolveCanvasFrameTraits` 全组合与原 5 处判断结果逐一相等。
-- [ ] `Run()` 内 `resolveCanvasFrameView()`，在切工作区、翻页、视口、选择态、主题变化点重算。
-- [ ] 渲染路径逐处替换（白板图案门控、平移准入、视口外发、选择态输出、计帧，以及合成/平移规划中的当前页取法）；持久化、恢复、场景切换、输入准入不动。逐处人工替换，不批量正则。
-- [ ] 门禁：完整构建；headless 全量；`--draw3-history-raster-test`、`--draw3-page-overview-test`、`--draw3-tile-readiness-test`、`--draw3-pan-shift-test`、`--draw3-whiteboard-pattern-test`、`--draw3-hidden-test`。
-- [ ] 自审 → Codex 审查 → 修复 → 提交（回滚点 R2）。
+- [x] 新增 `Draw3.CanvasFrameView.h`（`CanvasContentIdentity`、`CanvasFrameView`、`ResolveCanvasFrameTraits`）。
+- [x] headless：`ResolveCanvasFrameTraits` 全组合与原 5 处判断结果逐一相等。
+- [x] `Run()` 内 `resolveCanvasFrameView()`，在切工作区、翻页、视口、选择态、主题变化点重算。
+- [x] 渲染路径逐处替换（白板图案门控、平移准入、视口外发、选择态输出、计帧，以及合成/平移规划中的当前页取法）；持久化、恢复、场景切换、输入准入不动。逐处人工替换，不批量正则。
+- [x] 门禁：完整构建；headless 全量；`--draw3-history-raster-test`、`--draw3-page-overview-test`、`--draw3-tile-readiness-test`、`--draw3-pan-shift-test`、`--draw3-whiteboard-pattern-test`、`--draw3-hidden-test`。
+- [x] 自审 → Codex 审查 → 修复 → 提交（回滚点 R2，见 C3b 提交）。两轮 Codex Sol 审查无行为差异；首轮指出的 4 处只读取法已补替换。
+- 实施备注：`resolveCanvasFrameView()` 每次按此刻活动文档求值、不缓存，保持各点原有求值时机；`beginViewportRefresh` 写视口（可变指针）不改；raster key 仍只来自 `currentRasterKey()`。
 
 ## 3. C3c 产品边界与身份
 

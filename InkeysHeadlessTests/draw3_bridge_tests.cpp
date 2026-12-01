@@ -5,6 +5,7 @@
 #include "../Inkeys/Inkeys/Drawing/Draw3/Draw3.Presentation.h"
 #include "../Inkeys/Inkeys/Drawing/Draw3/Draw3.Win7DwmPolicy.h"
 #include "../Inkeys/Inkeys/Drawing/Draw3/Draw3.TimerPeriod.h"
+#include "../Inkeys/Inkeys/Drawing/Draw3/Draw3.CanvasFrameView.h"
 
 #include <atomic>
 #include <chrono>
@@ -1101,6 +1102,45 @@ namespace
 		waiter.join();
 	}
 
+	// C3b：画布性质由工作区唯一决定，且与原来散落在渲染路径中的 5 处工作区判断逐一等价。
+	void TestCanvasFrameTraits(int& failures)
+	{
+		using Inkeys::Drawing::Draw3::CanvasBackground;
+		using Inkeys::Drawing::Draw3::WhiteboardPatternOwner;
+		namespace D3 = Inkeys::Drawing::Draw3;
+		for (const Workspace workspace : { Workspace::Desktop, Workspace::Whiteboard, Workspace::Presentation })
+		{
+			const bool whiteboard = workspace == Workspace::Whiteboard;
+			for (const WhiteboardPatternOwner owner : { WhiteboardPatternOwner::Freeze, WhiteboardPatternOwner::Draw3 })
+			{
+				const auto traits = D3::ResolveCanvasFrameTraits(workspace, owner);
+				// syncWhiteboardPattern / 主题命令：WhiteboardPatternDrawnByDraw3(activeWorkspace == Whiteboard)。
+				if (!Expect((traits.background == CanvasBackground::Draw3Pattern) ==
+					D3::WhiteboardPatternDrawnByDraw3(whiteboard, owner), "canvas traits match Draw3 pattern gate")) ++failures;
+				// publishWhiteboardViewport：Freeze 归属时只在白板发布活动视口。
+				if (!Expect((traits.background == CanvasBackground::ExternalFreeze) ==
+					(whiteboard && D3::WhiteboardPatternDrawnByFreeze(owner)), "canvas traits match Freeze viewport gate")) ++failures;
+				if (!Expect(whiteboard || traits.background == CanvasBackground::None,
+					"desktop and presentation canvases have no background")) ++failures;
+				// publishWorkspaceReadyAfterPresent：SetCanvasPanWorkspace(workspace == Whiteboard)。
+				if (!Expect(traits.movePansCanvas == whiteboard, "canvas traits match pan workspace")) ++failures;
+				for (const bool selectionMode : { false, true })
+				{
+					if (!Expect((traits.movePansCanvas && selectionMode) == MoveModePansCanvas(selectionMode, workspace),
+						"canvas traits match move-mode pan")) ++failures;
+					// 帧循环开头的选择态输出目标。
+					for (const bool auxiliary : { false, true })
+						if (!Expect(D3::CanvasSelectionUsesAuxiliaryOutput(traits, selectionMode, auxiliary) ==
+							SelectionUsesAuxiliaryOutput(selectionMode, workspace, auxiliary),
+							"canvas traits match selection output target")) ++failures;
+					// 设备性能看板：selectionMode && activeWorkspace != Whiteboard。
+					if (!Expect(D3::CanvasSelectionIsPassThrough(traits, selectionMode) == (selectionMode && !whiteboard),
+						"canvas traits match pass-through selection")) ++failures;
+				}
+			}
+		}
+	}
+
 	void TestPptWaitObservationBoundary(int& failures)
 	{
 		using Inkeys::Drawing::Draw3::Detail::HostRuntimeRevisionSignal;
@@ -1483,5 +1523,6 @@ int RunDraw3BridgeTests()
 	TestDrawingActivityLifecycle(failures);
 	TestAcceptedStrokeNoticeLifecycle(failures);
 	TestPptWaitObservationBoundary(failures);
+	TestCanvasFrameTraits(failures);
 	return failures;
 }

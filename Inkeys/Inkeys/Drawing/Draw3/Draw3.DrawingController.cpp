@@ -71,6 +71,7 @@
 #include "Draw3.MouseInput.h"
 #include "Draw3.EraserCursor.h"
 #include "Draw3.FrameOverlay.h"
+#include "Draw3.CanvasFrameView.h"
 
 #pragma comment(lib, "winmm.lib")
 
@@ -8494,6 +8495,20 @@ namespace Inkeys::Drawing::Draw3
 			result.valid = true;
 			return result;
 		}
+
+		// 渲染路径的“当前画布视图”（C3b）：活动文档的当前页、设备画布、视口，以及由工作区决定的画布性质。
+		// 内容身份只由工作区 GUID、页 GUID 与 DeviceKey 组成，不含 HWND 或显示器。
+		struct CanvasFrameView
+		{
+			Bridge::Workspace workspace = Bridge::Workspace::Desktop;
+			CanvasFrameTraits traits;
+			InkGuid workspaceGuid;
+			size_t pageIndex = 0;
+			const InkPage* page = nullptr;
+			DeviceKey deviceKey = kDefaultDeviceKey;
+			const InkCanvas* canvas = nullptr;
+			InkViewport viewport;
+		};
 
 		// frameOverlays 按绘制顺序（激光笔尖、光标、调试标记）并入，保持与 C3 之前相同的登记顺序。
 		void CollectPanOverlayBounds(DirtyRegion& overlays, std::span<const LaserStrokeLayer> layers, RECT stable,
@@ -23287,6 +23302,23 @@ namespace Inkeys::Drawing::Draw3
 			activePresentationTarget, activePresentationPages, activePresentationStore,
 			activePresentationPersistenceInitialized, activePresentationEmptyLaneVerified,
 			activePresentationLoadPending, activePresentationSlotGeneration };
+		// C3b：渲染路径从这里取当前画布与工作区相关性质。每次调用都按此刻的活动文档求值、不缓存，
+		// 因此在帧内命令切换页或工作区之后调用，得到的与原先就地判断完全一致。
+		const auto resolveCanvasFrameView = [&]()
+		{
+			CanvasFrameView view;
+			view.workspace = activeWorkspace;
+			view.traits = ResolveCanvasFrameTraits(activeWorkspace);
+			view.pageIndex = currentPageIndex_;
+			if (document_)
+			{
+				view.workspaceGuid = document_->WorkspaceGuid();
+				view.page = document_->PageAt(currentPageIndex_);
+			}
+			view.canvas = view.page ? view.page->FindCanvas(view.deviceKey) : nullptr;
+			if (view.canvas) view.viewport = view.canvas->Viewport();
+			return view;
+		};
 		const auto presentationLoadUnresolved = [&]() noexcept
 		{
 			return PresentationLoadUnresolved(activeWorkspace,
@@ -23398,7 +23430,7 @@ namespace Inkeys::Drawing::Draw3
 			if (recoveryMatchesActive())
 				publishRecoveryProgress(CanvasRecoveryStatus::None, CanvasRecoveryReason::None);
 			// Host 回调可能重开鼠标准入，必须先让首个 Down 看到正确工作区。
-			window_.SetCanvasPanWorkspace(ready.workspace == Bridge::Workspace::Whiteboard);
+			window_.SetCanvasPanWorkspace(ResolveCanvasFrameTraits(ready.workspace).movePansCanvas);
 			observer_.workspaceChanged(observer_.context, ready.workspace,
 				ready.currentPageIndex, ready.pageCount,
 				ready.presentationTarget ? &*ready.presentationTarget : nullptr);
@@ -23541,7 +23573,7 @@ namespace Inkeys::Drawing::Draw3
 		WhiteboardPatternKey appliedWhiteboardPatternKey;
 		auto syncWhiteboardPattern = [&](bool& forceFullPresent)
 		{
-			const bool whiteboard = WhiteboardPatternDrawnByDraw3(activeWorkspace == Bridge::Workspace::Whiteboard);
+			const bool whiteboard = resolveCanvasFrameView().traits.background == CanvasBackground::Draw3Pattern;
 			WhiteboardTheme theme;
 			if (whiteboard && currentPageIndex_ < whiteboardThemes.size())
 				theme = whiteboardThemes[currentPageIndex_];
@@ -24033,16 +24065,15 @@ namespace Inkeys::Drawing::Draw3
 		const auto markOverviewChanges = [&](DirtyRegion& dirty, uint64_t& scheduledStamp)
 		{
 			if (tileReadiness.missing.empty() || !document_ || currentPageIndex_ >= pageRuntimeStates.size()) return;
-			const InkPage* page = document_->PageAt(currentPageIndex_);
-			const InkCanvas* canvas = page ? page->FindCanvas(kDefaultDeviceKey) : nullptr;
-			if (!canvas) return;
+			const CanvasFrameView canvasView = resolveCanvasFrameView();
+			if (!canvasView.canvas) return;
 			const auto stamp = pageRuntimeStates[currentPageIndex_].history.ContentStamp();
-			const auto view = historyGpuCache.FindPageOverview({ page->PageGuid(), kDefaultDeviceKey }, stamp);
+			const auto view = historyGpuCache.FindPageOverview({ canvasView.page->PageGuid(), canvasView.deviceKey }, stamp);
 			const uint64_t nextStamp = view.available ? stamp : 0;
 			if (scheduledStamp == nextStamp) return;
 			scheduledStamp = nextStamp;
 			const WindowSize size = window_.Size();
-			for (const RECT& rect : tileReadiness.InvalidScreenRects(canvas->Viewport(), size.width, size.height))
+			for (const RECT& rect : tileReadiness.InvalidScreenRects(canvasView.canvas->Viewport(), size.width, size.height))
 				dirty.Add(rect);
 		};
 		// 落笔区优先恢复的瓦片（Down 时登记，预算恢复先处理）。
@@ -26877,20 +26908,15 @@ namespace Inkeys::Drawing::Draw3
 			{
 				if (!observer_.whiteboardViewportChanged) return;
 				WhiteboardViewportSample next;
-				if (activeWorkspace == Bridge::Workspace::Whiteboard && document_)
+				const CanvasFrameView view = resolveCanvasFrameView();
+				if (view.traits.background == CanvasBackground::ExternalFreeze && view.canvas)
 				{
-					const InkPage* page = document_->PageAt(currentPageIndex_);
-					const InkCanvas* canvas = page ? page->FindCanvas(kDefaultDeviceKey) : nullptr;
-					if (canvas)
-					{
-						const InkViewport viewport = canvas->Viewport();
-						next.active = true;
-						next.moving = canvasPan.Active();
-						next.page = static_cast<std::uint32_t>(currentPageIndex_);
-						next.generation = whiteboardGeneration;
-						next.x = viewport.x;
-						next.y = viewport.y;
-					}
+					next.active = true;
+					next.moving = canvasPan.Active();
+					next.page = static_cast<std::uint32_t>(view.pageIndex);
+					next.generation = whiteboardGeneration;
+					next.x = view.viewport.x;
+					next.y = view.viewport.y;
 				}
 				if (!WhiteboardViewportSampleChanged(publishedWhiteboardViewport, next)) return;
 				publishedWhiteboardViewport = next;
@@ -27934,12 +27960,11 @@ namespace Inkeys::Drawing::Draw3
 			priorityRecoveryTiles.clear();
 			if (document_ && currentPageIndex_ < pageRuntimeStates.size())
 			{
-				const InkPage* page = document_->PageAt(currentPageIndex_);
-				const InkCanvas* canvas = page
-					? page->FindCanvas(kDefaultDeviceKey) : nullptr;
+				const CanvasFrameView canvasView = resolveCanvasFrameView();
+				const InkCanvas* canvas = canvasView.canvas;
 				if (canvas)
 				{
-					viewportPlanCanvas = { page->PageGuid(), kDefaultDeviceKey };
+					viewportPlanCanvas = { canvasView.page->PageGuid(), canvasView.deviceKey };
 					const auto bounds = ComputeRasterCacheBounds(canvas->Viewport(), width, height);
 					const CanvasViewportState viewport{
 						canvas->Viewport().x, canvas->Viewport().y };
@@ -28015,9 +28040,8 @@ namespace Inkeys::Drawing::Draw3
 				}
 			}
 			if (preserved) return;
-			const InkPage* page = document_ ? document_->PageAt(currentPageIndex_) : nullptr;
 			const auto size = window_.Size();
-			MarkL2NormalizeFallbackMissing(tileReadiness, currentRasterKey(), page ? page->FindCanvas(kDefaultDeviceKey) : nullptr,
+			MarkL2NormalizeFallbackMissing(tileReadiness, currentRasterKey(), resolveCanvasFrameView().canvas,
 				size.width, size.height);
 			pageOverviewDisplay.fading.clear();
 			panOverviewDisplay.fading.clear();
@@ -30428,7 +30452,7 @@ namespace Inkeys::Drawing::Draw3
 					{
 						publishWhiteboard();
 						// 仅 Draw3 后备归属需要整屏重合成；Freeze 主题由独立背景路径刷新。
-						if (WhiteboardPatternDrawnByDraw3(true) &&
+						if (resolveCanvasFrameView().traits.background == CanvasBackground::Draw3Pattern &&
 							whiteboardThemes[currentPageIndex_] != themeBefore) forceFullPresent = true;
 					}
 					continue;
@@ -31216,8 +31240,8 @@ namespace Inkeys::Drawing::Draw3
 			refreshCanvasPanMode();
 			const bool auxiliaryOutputAvailable =
 				PresentModeUsesAuxiliarySelection(presentation_.ActiveMode());
-			const bool selectionUsesAuxiliary = Bridge::SelectionUsesAuxiliaryOutput(
-				selectionMode, activeWorkspace, auxiliaryOutputAvailable);
+			const bool selectionUsesAuxiliary = CanvasSelectionUsesAuxiliaryOutput(
+				resolveCanvasFrameView().traits, selectionMode, auxiliaryOutputAvailable);
 			const TransparentOutputTarget expectedOutputTarget = selectionUsesAuxiliary
 				? TransparentOutputTarget::SelectionUlw
 				: TransparentOutputTarget::PrimaryDrawpad;
@@ -32095,12 +32119,13 @@ namespace Inkeys::Drawing::Draw3
 			if (pageOverviewDisplay.progressive || !panOverviewDisplay.fading.empty())
 			{
 				const double fadeNow = GetQpcTimeMilliseconds();
-				const InkPage* page = document_ ? document_->PageAt(currentPageIndex_) : nullptr;
-				const InkCanvas* canvas = page ? page->FindCanvas(kDefaultDeviceKey) : nullptr;
+				const CanvasFrameView canvasView = resolveCanvasFrameView();
+				const InkPage* page = canvasView.page;
+				const InkCanvas* canvas = canvasView.canvas;
 				const WindowSize size = window_.Size();
 				const auto stamp = currentPageIndex_ < pageRuntimeStates.size()
 					? pageRuntimeStates[currentPageIndex_].history.ContentStamp() : 0;
-				const bool fresh = canvas && historyGpuCache.FindPageOverview({ page->PageGuid(), kDefaultDeviceKey }, stamp).available;
+				const bool fresh = canvas && historyGpuCache.FindPageOverview({ page->PageGuid(), canvasView.deviceKey }, stamp).available;
 				const RECT world = canvas ? L2WorldViewport(canvas->Viewport(), size.width, size.height) : RECT{};
 				const auto advanceFade = [&](PageOverviewDisplay& display)
 				{
@@ -33795,13 +33820,14 @@ namespace Inkeys::Drawing::Draw3
 			markOverviewChanges(frameRegion, scheduledOverviewStamp);
 			DCompScrollRect scroll;
 			PanPresentedFrame nextAnchor;
-			const InkPage* scrollPage = document_ ? document_->PageAt(currentPageIndex_) : nullptr;
-			const InkCanvas* scrollCanvas = scrollPage ? scrollPage->FindCanvas(kDefaultDeviceKey) : nullptr;
+			const CanvasFrameView frameView = resolveCanvasFrameView();
+			const InkPage* scrollPage = frameView.page;
+			const InkCanvas* scrollCanvas = frameView.canvas;
 			auto& invalidRects = nextAnchor.invalid;
 			std::vector<OverviewPlaceholderTile> fadingRects;
 			OverviewPlaceholderRequest placeholder;
 			uint64_t overviewStamp = 0;
-			const InkViewport scrollViewport = scrollCanvas ? scrollCanvas->Viewport() : InkViewport{};
+			const InkViewport scrollViewport = frameView.viewport;
 			const bool trackScroll = scrollCanvas && presentation_.CanPresentScroll() &&
 				std::floor(scrollViewport.x) == scrollViewport.x && std::floor(scrollViewport.y) == scrollViewport.y;
 			const auto preparePlaceholder = [&]()
@@ -33810,7 +33836,7 @@ namespace Inkeys::Drawing::Draw3
 					(!tileReadiness.missing.empty() || !pageOverviewDisplay.fading.empty() || !panOverviewDisplay.fading.empty()))
 				{
 					const auto& history = pageRuntimeStates[currentPageIndex_].history;
-					placeholder = PrepareOverviewPlaceholder(historyGpuCache, { scrollPage->PageGuid(), kDefaultDeviceKey },
+					placeholder = PrepareOverviewPlaceholder(historyGpuCache, { scrollPage->PageGuid(), frameView.deviceKey },
 						history, tileReadiness, scrollCanvas->Viewport(), size.width, size.height, pageOverviewDisplay,
 						panOverviewDisplay, GetQpcTimeMilliseconds(), invalidRects, fadingRects);
 					if (placeholder.overview) overviewStamp = history.ContentStamp();
@@ -33828,7 +33854,7 @@ namespace Inkeys::Drawing::Draw3
 				const auto display = window_.CanvasPanDisplayContextSnapshot().display;
 				nextAnchor.identity = { presentation_.SwapChain(), receipt.surfaceGeneration,
 					presentation_.RequestedOutputRevision(), presentation_.RequestedOutputTarget(),
-					document_->WorkspaceGuid(), scrollPage->PageGuid(), currentRasterKey(), acceptedStrokeSceneGeneration,
+					frameView.workspaceGuid, scrollPage->PageGuid(), currentRasterKey(), acceptedStrokeSceneGeneration,
 					display.generation, display.revision, configuration_.dpiScale };
 				nextAnchor.viewport = scrollViewport;
 				nextAnchor.whiteboardPatternActive = appliedWhiteboardPatternKey.kind != WhiteboardPattern::Blank;
@@ -34332,7 +34358,7 @@ namespace Inkeys::Drawing::Draw3
 				// 漫游就在其中，不能排除）、画布调试可视化（标记自身有光栅开销）。
 				std::uint32_t dimensions = 0;
 				// 桌面/PPT 选择态（含 ULW 单窗口由主窗承担时）同样不计入。
-				const bool computerSelection = selectionMode && activeWorkspace != Bridge::Workspace::Whiteboard;
+				const bool computerSelection = CanvasSelectionIsPassThrough(resolveCanvasFrameView().traits, selectionMode);
 				if (devicePerformance_ && !performanceHeavyFrame && !outputTargetChanged && !computerSelection &&
 					canvasDebugOptions_.load(std::memory_order_acquire) != 3u && devicePerformance_->RecordingEnabled())
 				{
