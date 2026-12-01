@@ -218,18 +218,11 @@ namespace Inkeys::UI::Setting::ComponentEditor
 				if ((!more || (divider && gap.segment == Bar::Segment::B1))
 					&& Bar::CanPlace(model, source, gap, catalog) == Bar::PlaceDecision::Allowed)
 					return {DropAction::Insert, gap};
-			// 指针压在另一个条目上（不在插入缝内）：预览项与之交换；库项就近插入到该条目两侧的合法缝。
+			// 指针压在条目上（不在插入缝内）：预览项与库项都按偏向就近插入到该条目所在段的合法缝，不再互换。
 			if (!more && over)
-			{
-				if (from)
-				{
-					if (Bar::Swap(model, *from, *over, catalog)) return {DropAction::Swap, *over};
-				}
-				else
-					for (auto gap : nearGaps)
-						if (Bar::CanPlace(model, source, gap, catalog) == Bar::PlaceDecision::Allowed)
-							return {DropAction::Insert, gap};
-			}
+				for (auto gap : nearGaps)
+					if (Bar::CanPlace(model, source, gap, catalog) == Bar::PlaceDecision::Allowed)
+						return {DropAction::Insert, gap};
 		}
 
 		if (!from) return {DropAction::CancelAdd, {}};
@@ -243,17 +236,16 @@ namespace Inkeys::UI::Setting::ComponentEditor
 		std::optional<Bar::PanelItemRef> gap;
 	};
 
+	// gaps 已按指针到插入线的距离排序；面板内只有插入，没有互换。
 	inline PanelDropTarget ResolvePanelDrop(const Bar::PanelLayoutValues& values, Bar::PanelItemRef source,
-		bool trash, bool outsidePreview, const std::vector<Bar::PanelItemRef>& gaps,
-		std::optional<Bar::PanelItemRef> over = std::nullopt)
+		bool trash, bool outsidePreview, const std::vector<Bar::PanelItemRef>& gaps)
 	{
 		if (trash || outsidePreview || static_cast<std::size_t>(source.list) >= values.lists.size()) return {};
 		const auto size = values[source.list].size();
-		if (source.index >= size || (over && over->list != source.list)) return {};
-		// 缝隙使用移除前的模型下标，同列表中的合法缝隙优先于交换。
+		if (source.index >= size) return {};
+		// 缝隙使用移除前的模型下标，取同列表中最近的一条。
 		for (auto gap : gaps)
 			if (gap.list == source.list && gap.index <= size) return {DropAction::Insert, gap};
-		if (over && over->index < size && *over != source) return {DropAction::Swap, over};
 		return {};
 	}
 
@@ -263,13 +255,14 @@ namespace Inkeys::UI::Setting::ComponentEditor
 		Bar::PanelItemRef source, const PreviewPointerLocation& pointer, const Hit& hit,
 		std::optional<std::pair<D2D1_POINT_2F, D2D1_POINT_2F>>& insertLine)
 	{
+		// 面板控件（如橡皮自动档的展开箭头）也在列表候选带内，是否可放由插入线决定。
 		if (!pointer.ClippedIn() || !pointer.InsidePreview() || hit.panelOverlay
-			|| (hit.kind != decltype(hit.kind)::PanelItem && hit.kind != decltype(hit.kind)::PanelSurface)) return {};
+			|| (hit.kind != decltype(hit.kind)::PanelItem && hit.kind != decltype(hit.kind)::PanelSurface
+				&& hit.kind != decltype(hit.kind)::PanelControl)) return {};
 		const auto gaps = instance.PanelGaps(pointer.point);
 		std::vector<Bar::PanelItemRef> positions;
 		for (const auto& gap : gaps) positions.push_back(gap.position);
-		const auto drop = ResolvePanelDrop(values, source, false, false, positions,
-			hit.kind == decltype(hit.kind)::PanelItem ? hit.panelItem : std::nullopt);
+		const auto drop = ResolvePanelDrop(values, source, false, false, positions);
 		if (drop.action == DropAction::Insert)
 			for (const auto& gap : gaps)
 				if (drop.gap == gap.position)

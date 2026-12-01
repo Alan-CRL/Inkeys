@@ -4603,6 +4603,18 @@ SettingSessionCoroutine RunSettingSession()
 						{
 							// 重置当前尺寸固定区及共用扩展区，同时清空旧组件开关。
 							applyLayout(Reset(layout->sizeMode), true);
+							// 属性面板列表两种尺寸共用，一并恢复默认；预览的面板监视会取消进行中的面板拖动。
+							if (const auto panels = buttons.ReadPanelLayout())
+							{
+								PanelLayoutValues defaults;
+								for (std::size_t i = 0; i < defaults.lists.size(); ++i)
+									defaults.lists[i] = DefaultList(static_cast<PanelListId>(i));
+								if (!(*panels == defaults))
+								{
+									const auto result = buttons.ApplyPanelLayout(*panels, defaults);
+									if (result == decltype(result)::Applied) QueueConfigWrite();
+								}
+							}
 							componentResetArmed = false;
 						}
 						else

@@ -131,7 +131,6 @@ export namespace Inkeys::UI::Bar
 		const PreviewPanelSandbox& sandbox;
 		D2D1_RECT_F body;
 		std::optional<D2D1_RECT_F> anchor;
-		bool cameraReady = true;
 	};
 	struct PreviewPanelHooks
 	{

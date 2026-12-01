@@ -113,17 +113,17 @@ int RunDragSessionTests()
 			"library main gap");
 		check(resolve(std::string_view(component), false, true, true, {{Segment::B1, 1}}).action == DropAction::CancelAdd,
 			"library outside preview");
-		// 指针压在条目上：预览项合法则交换，否则沿用原判定；库项就近插入到合法缝。
+		// 指针压在条目上：预览项与库项都按偏向就近插入到合法缝，不再互换。
 		auto over = [&](const ItemSource& source, Position target, const std::vector<Position>& nearGaps = {})
 		{ return ResolveDrop(*loaded, source, catalog, false, false, false, {}, target, nearGaps); };
-		const auto swapped = over(item, storedItem);
-		const auto swapModel = swapped.gap ? Swap(*loaded, item, *swapped.gap, catalog) : std::nullopt;
-		check(swapped.action == DropAction::Swap && swapModel
-			&& (*swapModel)[Segment::B1][0].Id == (*loaded)[Segment::More][1].Id
-			&& (*swapModel)[Segment::More][1].Id == (*loaded)[Segment::B1][0].Id, "swap B1 with More item");
-		check(over(fixed, {Segment::A1, 1}).action == DropAction::Swap, "swap fixed items within A1");
-		check(over(fixed, item).action == DropAction::NotAllowed, "fixed cannot swap into B1");
-		check(over(setting, item).action == DropAction::Swap, "settings swaps with a component");
+		const auto noSwap = over(item, storedItem);
+		check(noSwap.action == DropAction::Invalid && !noSwap.gap, "preview item over item without gap does not swap");
+		const auto nearMove = over(item, storedItem, {{Segment::More, 1}});
+		check(nearMove.action == DropAction::Insert && nearMove.gap && nearMove.gap->segment == Segment::More
+			&& nearMove.gap->index == 1, "preview item over item inserts at nearest gap");
+		check(over(fixed, {Segment::A1, 1}, {{Segment::A1, 1}}).action == DropAction::Insert, "fixed item over A1 item inserts");
+		check(over(fixed, item, {{Segment::B1, 0}}).action == DropAction::NotAllowed, "fixed cannot move into B1 over item");
+		check(over(setting, item, {{Segment::B1, 0}}).action == DropAction::Insert, "settings over component inserts");
 		check(!Swap(*loaded, item, item, catalog), "swap needs two items");
 		const auto nearInsert = over(std::string_view(component), item, {{Segment::A2, 0}, {Segment::B1, 1}});
 		check(nearInsert.action == DropAction::Insert && nearInsert.gap && nearInsert.gap->segment == Segment::B1
@@ -139,38 +139,31 @@ int RunDragSessionTests()
 	panelValues[shapes] = DefaultList(shapes);
 	panelValues[otherPage] = DefaultList(otherPage);
 	const auto panelBefore = panelValues;
-	const PanelItemRef panelSource{shapes, 1}, panelItem{shapes, 2}, foreignItem{otherPage, 1};
+	const PanelItemRef panelSource{shapes, 1}, foreignItem{otherPage, 1};
 	const PanelItemRef panelEnd{shapes, panelValues[shapes].size()};
 	const PanelItemRef invalidGap{shapes, panelEnd.index + 1};
-	const auto inserted = ResolvePanelDrop(panelValues, panelSource, false, false, {panelEnd}, panelItem);
+	const auto inserted = ResolvePanelDrop(panelValues, panelSource, false, false, {panelEnd, PanelItemRef{shapes, 0}});
 	check(inserted.action == DropAction::Insert && inserted.gap && *inserted.gap == panelEnd,
-		"panel end gap takes precedence over same-list item");
+		"panel takes the nearest same-list gap first");
 	const auto originalGap = ResolvePanelDrop(panelValues, panelSource, false, false, {panelSource});
 	check(originalGap.action == DropAction::Insert && originalGap.gap && *originalGap.gap == panelSource,
 		"panel origin gap keeps insert feedback");
-	const auto panelSwap = ResolvePanelDrop(panelValues, panelSource, false, false, {}, panelItem);
-	check(panelSwap.action == DropAction::Swap && panelSwap.gap && *panelSwap.gap == panelItem,
-		"panel swaps over another item from the same list");
 	const auto notAllowed = [](const PanelDropTarget& drop)
 	{
 		return drop.action == DropAction::NotAllowed && !drop.gap;
 	};
-	check(notAllowed(ResolvePanelDrop(panelValues, panelSource, true, false, {panelEnd}, panelItem)),
+	check(notAllowed(ResolvePanelDrop(panelValues, panelSource, true, false, {panelEnd})),
 		"panel trash takes precedence");
-	check(notAllowed(ResolvePanelDrop(panelValues, panelSource, false, true, {panelEnd}, panelItem)),
+	check(notAllowed(ResolvePanelDrop(panelValues, panelSource, false, true, {panelEnd})),
 		"panel outside preview takes precedence");
 	check(notAllowed(ResolvePanelDrop(panelValues, panelSource, false, false, {})),
 		"panel surface or main bar has no panel target");
 	check(notAllowed(ResolvePanelDrop(panelValues, panelSource, false, false, {foreignItem})),
 		"panel cannot insert in another shape page");
-	check(notAllowed(ResolvePanelDrop(panelValues, panelSource, false, false, {panelEnd}, foreignItem)),
-		"panel cannot drop over another shape page even when a same-list gap overlaps");
 	check(notAllowed(ResolvePanelDrop(panelValues, panelSource, false, false, {invalidGap})),
 		"panel gap index beyond list end");
-	check(notAllowed(ResolvePanelDrop(panelValues, panelSource, false, false, {}, panelEnd)),
-		"panel end is a gap and cannot be a swap item");
-	check(notAllowed(ResolvePanelDrop(panelValues, panelSource, false, false, {}, panelSource)),
-		"panel cannot swap an item with itself");
+	check(notAllowed(ResolvePanelDrop(panelValues, panelSource, false, false, {foreignItem, PanelItemRef{otherPage, 0}})),
+		"panel over an item without a same-list gap does not swap");
 	check(notAllowed(ResolvePanelDrop(panelValues, panelEnd, false, false, {panelEnd})),
 		"panel source index at list end");
 	check(notAllowed(ResolvePanelDrop(panelValues, {PanelListId::Count, 0}, false, false, {panelEnd})),

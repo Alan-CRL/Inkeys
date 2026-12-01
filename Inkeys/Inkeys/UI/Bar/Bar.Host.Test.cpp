@@ -668,6 +668,11 @@ namespace Inkeys::UI::Bar
 		{
 			return D2D1::Point2F((r.left + r.right) / 2, (r.top + r.bottom) / 2);
 		}
+		// 面板插入线的中点：候选带覆盖整行，线上取点才稳定命中这一条。
+		D2D1_POINT_2F GapPoint(const PreviewPanelGap& gap)
+		{
+			return D2D1::Point2F((gap.start.x + gap.end.x) / 2, (gap.start.y + gap.end.y) / 2);
+		}
 		PreviewHit EraserAnchor(const PreviewGeometry& geometry, const BarLayoutModel& model)
 		{
 			for (const auto& hit : geometry.items)
@@ -1347,6 +1352,63 @@ namespace Inkeys::UI::Bar
 			}
 		}
 
+		// 运行时（组件页提交）改变粗细顺序：实栏打开中的绘制面板经自然帧（生产局部提交）即呈现新顺序，
+		// 自然帧画面必须等于随后强制整幅的参考，且与改变前不同。
+		void CheckRuntimeDrawPanelOrder(Report& report)
+		{
+			struct Restore
+			{
+				PanelLayoutValues layout = config.GetPanelLayout();
+				BarLayoutConfigValues main = config.GetBarLayout();
+				bool animation = UiAnimationEnabled;
+				~Restore()
+				{
+					config.ReplaceBarLayout(main, false, layout);
+					UiAnimationEnabled = animation;
+				}
+			} restore;
+			const auto defaults = DefaultPanelValues();
+			for (const auto list : {PanelListId::DrawThicknessBrush, PanelListId::DrawColors, PanelListId::DrawPenTypes})
+			for (const auto size : {BarSizeMode::Large, BarSizeMode::Compact})
+			{
+				const std::string name = std::string("real.draw-panel.runtime-order.") + std::to_string(static_cast<int>(list))
+					+ (size == BarSizeMode::Compact ? ".compact" : ".large");
+				auto custom = defaults;
+				auto& order = custom[list];
+				std::rotate(order.begin(), order.end() - 1, order.end());
+				auto main = Reset(size);
+				auto& fixed = main[Segment::A1];
+				const auto draw = std::find_if(fixed.begin(), fixed.end(),
+					[](const auto& entry) { return entry.Id == BarButtonId::Draw; });
+				if (draw != fixed.end()) std::rotate(draw, std::next(draw), fixed.end());
+				config.ReplaceBarLayout(ToConfig(main, size, restore.main), false);
+				BarGoldenMainSceneHost host;
+				host.drawMatch = BarDrawPanelMatchFixture{size, PenToolSelectionEnum::SoftPen, true, false,
+					GetPresetColor(BarThemePresetColorEnum::ColorSelect6), defaults};
+				std::vector<BYTE> latest;
+				unsigned captures = 0;
+				host.captured = [&](const UPDATELAYEREDWINDOWINFO&, const std::vector<BYTE>& bytes) { latest = bytes; ++captures; };
+				bool ran = false;
+				host.settledNatural = [&](const std::function<bool()>& renderFrame, const std::function<bool()>& naturalFrame)
+				{
+					if (!renderFrame()) return false;
+					const auto before = latest;
+					const bool applied = barUISet.barButtonSet.ApplyPanelLayout(defaults, custom) == BarButtonSetClass::ApplyResult::Applied;
+					const auto capturesBefore = captures;
+					for (int i = 0; i < 90; ++i) naturalFrame();
+					const auto natural = latest;
+					const bool presented = captures != capturesBefore;
+					const bool forced = renderFrame();
+					report.Check(applied && presented && natural != before, name + ".natural-frame-shows-new-order");
+					report.Check(forced && natural == latest, name + ".natural-equals-full-frame");
+					barUISet.barButtonSet.ApplyPanelLayout(custom, defaults);
+					ran = true;
+					return true;
+				};
+				report.Check(RunGoldenMainSceneForHost(true, false, 1.0, host) == S_OK && ran, name + ".fixture");
+			}
+		}
+
 		void CheckPreviewDrawInput(Report& report)
 		{
 			using namespace Setting::ComponentEditor;
@@ -1590,14 +1652,19 @@ namespace Inkeys::UI::Bar
 				if (list == laser && !choose(pens, "Laser")) { check(false, "activate-laser-list"); return; }
 				const auto label = std::to_string(static_cast<int>(list));
 				const auto initialWrites = writes;
+				// 面板内没有互换：压在条目上按偏向哪侧插入。抓起首项后其余项收拢；
+				// 单行/单列在第 2 项后半插到其后（最终下标 2），双行颜色在第 3 项（上行）后半落到下一列上格（最终下标 4）。
 				auto expected = values;
-				std::swap(expected[list][0], expected[list][2]);
-				if (!lift(list, 0)) { check(false, "lift-for-swap." + label); return; }
-				const auto over = Center(DrawItem(preview, list, 2).rect);
+				const std::size_t probe = list == colors ? 3 : 2, finalIndex = list == colors ? 4 : 2;
+				Move(expected[list], 0, finalIndex);
+				if (!lift(list, 0)) { check(false, "lift-for-side-insert." + label); return; }
+				const auto probeRect = DrawItem(preview, list, probe).rect;
+				const auto over = list == pens ? D2D1::Point2F(Center(probeRect).x, probeRect.bottom - (probeRect.bottom - probeRect.top) / 4)
+					: D2D1::Point2F(probeRect.right - (probeRect.right - probeRect.left) / 4, Center(probeRect).y);
 				const auto other = list == colors ? pens : colors;
 				check(resolve(Center(DrawItem(preview, other, 0).rect)).action == DropAction::NotAllowed, "cross-list." + label);
-				check(ghost() && resolve(over).action == DropAction::Swap && commit(over) && paint()
-					&& values == expected && writes == initialWrites + 1, "swap." + label);
+				check(ghost() && resolve(over).action == DropAction::Insert && commit(over) && paint()
+					&& values == expected && writes == initialWrites + 1, "side-insert." + label);
 				const auto toEnd = expected[list].front();
 				expected[list].erase(expected[list].begin());
 				expected[list].push_back(toEnd);
@@ -1605,7 +1672,7 @@ namespace Inkeys::UI::Bar
 				const auto& gaps = preview.Geometry().panelGaps;
 				const auto tail = std::find_if(gaps.begin(), gaps.end(), [&](const auto& gap)
 					{ return gap.position == PanelItemRef{list, values[list].size()}; });
-				const auto at = tail == gaps.end() ? D2D1_POINT_2F{} : Center(tail->area);
+				const auto at = tail == gaps.end() ? D2D1_POINT_2F{} : GapPoint(*tail);
 				check(tail != gaps.end() && resolve(at).action == DropAction::Insert && commit(at) && paint()
 					&& values == expected && writes == initialWrites + 2, "insert." + label);
 			}
@@ -1619,7 +1686,7 @@ namespace Inkeys::UI::Bar
 				const auto& gaps = preview.Geometry().panelGaps;
 				const auto gap = std::find_if(gaps.begin(), gaps.end(),
 					[&](const auto& entry) { return entry.position == PanelItemRef{colors, insertion}; });
-				const auto at = gap == gaps.end() ? D2D1_POINT_2F{} : Center(gap->area);
+				const auto at = gap == gaps.end() ? D2D1_POINT_2F{} : GapPoint(*gap);
 				check(gap != gaps.end() && resolve(at).gap == PanelItemRef{colors, insertion}
 					&& commit(at) && paint() && values == expected, "color-grid-interior-insert." + std::to_string(insertion));
 			}
@@ -1629,9 +1696,54 @@ namespace Inkeys::UI::Bar
 			const auto& brushGaps = preview.Geometry().panelGaps;
 			const auto start = std::find_if(brushGaps.begin(), brushGaps.end(),
 				[&](const auto& gap) { return gap.position == PanelItemRef{brush, 0}; });
-			const auto adjustDrop = start == brushGaps.end() ? D2D1_POINT_2F{} : Center(start->area);
+			const auto adjustDrop = start == brushGaps.end() ? D2D1_POINT_2F{} : GapPoint(*start);
 			check(start != brushGaps.end() && ghost() && resolve(adjustDrop).action == DropAction::Insert
 				&& commit(adjustDrop) && paint() && values[brush].front() == "Adjust", "move-adjust");
+
+			// 列表语义同主栏预览：抓起即离开列表、其余项收拢；放下项直接在新槽加入，不从旧位置移过去。
+			{
+				const auto sameSlot = [](D2D1_RECT_F a, D2D1_RECT_F b)
+				{
+					return std::abs(a.left - b.left) < 0.5f && std::abs(a.top - b.top) < 0.5f;
+				};
+				const auto slot0 = DrawItem(preview, colors, 0).rect;
+				const bool lifted = lift(colors, 0);
+				check(lifted && sameSlot(DrawItem(preview, colors, 1).rect, slot0), "lift-collapses-list");
+				UiAnimationEnabled = true;
+				const auto& gaps = preview.Geometry().panelGaps;
+				const auto tail = std::find_if(gaps.begin(), gaps.end(),
+					[&](const auto& gap) { return gap.position == PanelItemRef{colors, values[colors].size()}; });
+				const auto moved = values[colors].front();
+				const bool committed = lifted && tail != gaps.end() && commit(GapPoint(*tail)) && paint();
+				const auto last = values[colors].size() - 1;
+				const auto joined = DrawItem(preview, colors, last).rect;
+				for (int i = 0; i < 90 && frame.active; ++i) paint();
+				check(committed && values[colors].back() == moved && sameSlot(joined, DrawItem(preview, colors, last).rect),
+					"drop-joins-at-target");
+				UiAnimationEnabled = false;
+				paint();
+			}
+
+			// 展开与相机缩放同帧开始，不等相机落定。
+			{
+				UiAnimationEnabled = true;
+				// 降低可用高度，让展开必须缩小视图。
+				const auto fullHeight = input.height;
+				input.height = 300;
+				const bool closed = click(anchor()) && preview.OpenPanel() == PreviewPanel::None;
+				for (int i = 0; closed && i < 120 && paint() && frame.active; ++i) {}
+				const double resting = frame.scale;
+				// 展开后的第一帧面板即已开始展开（不等相机落定），最终视图随展开缩小。
+				const bool opened = closed && click(anchor()) && preview.OpenPanel() == PreviewPanel::Draw && paint();
+				const bool startedAtOnce = opened && frame.active && !preview.Geometry().panelItems.empty();
+				for (int i = 0; i < 120 && frame.active; ++i) paint();
+				report.Check(startedAtOnce && frame.scale < resting, "preview.draw.panel-opens-with-camera",
+					"opened=" + std::to_string(opened) + " started=" + std::to_string(startedAtOnce)
+						+ " scale=" + std::to_string(frame.scale) + " resting=" + std::to_string(resting));
+				UiAnimationEnabled = false;
+				input.height = fullHeight;
+				paint();
+			}
 			check(TestPanelLayoutWatcher(model), "external-layout-watcher-cancels-and-releases-capture");
 		}
 
@@ -1854,11 +1966,10 @@ namespace Inkeys::UI::Bar
 				const auto trashPoint = Center(trash);
 				const auto tab = Center(control(GeometrySegmentBegin + 1).rect);
 				check(ghost() && resolve(tab).action == DropAction::NotAllowed
-					&& ResolvePanelDrop(values, {regular, 0}, false, false, {{solid, 1}}, PanelItemRef{solid, 0}).action == DropAction::NotAllowed
+					&& ResolvePanelDrop(values, {regular, 0}, false, false, {{solid, 1}}).action == DropAction::NotAllowed
 					&& resolve({-1, -1}).action == DropAction::NotAllowed
 					&& resolve(Center(preview.Geometry().body)).action == DropAction::NotAllowed
 					&& resolve(Center(DrawItem(preview, regular, 1).rect), false).action == DropAction::NotAllowed
-					&& resolve(corner(DrawItem(preview, regular, 1))).action == DropAction::NotAllowed
 					&& resolve(trashPoint).action == DropAction::NotAllowed && !pointer.HitsTrash({trashPoint, frame.bounds, frame.bounds}, trash)
 					&& !commit(trashPoint) && writes == 0 && paint() && DrawItem(preview, regular, 0).panelItem
 					&& buttons.ReadPanelLayout() == values, "cross-page-tab-outside-and-trash-revert");
@@ -1871,11 +1982,20 @@ namespace Inkeys::UI::Bar
 						const int tab = GeometrySegmentBegin + (list == solid ? 1 : 2);
 						if (!click(control(tab)) || !paint()) { check(false, key + ".page"); break; }
 					}
-					if (!lift(list, 0)) { check(false, key + ".swap-lift"); break; }
-					const auto point = Center(DrawItem(preview, list, 2).rect);
+					if (!lift(list, 0)) { check(false, key + ".side-insert-lift"); break; }
+					// 压在第 2 项后半：插到其后（无互换）。
+					const auto probe = DrawItem(preview, list, 2).rect;
+					const auto point = D2D1::Point2F(probe.right - (probe.right - probe.left) / 4, Center(probe).y);
 					auto expected = values;
-					std::swap(expected[list][0], expected[list][2]);
-					check(ghost() && resolve(point).action == DropAction::Swap && commit(point) && values == expected, key + ".swap");
+					Move(expected[list], 0, 2);
+					const bool ghosted = ghost();
+					const auto drop = resolve(point);
+					const bool committed = drop.action == DropAction::Insert && commit(point);
+					std::string order;
+					for (const auto& entry : values[list]) order += entry + ",";
+					report.Check(ghosted && committed && values == expected, "preview.geometry." + std::string(compact ? "compact." : "large.") + key + ".side-insert",
+						"ghost=" + std::to_string(ghosted) + " action=" + std::to_string(static_cast<int>(drop.action))
+							+ " gap=" + (drop.gap ? std::to_string(drop.gap->index) : std::string("-")) + " order=" + order);
 					const std::size_t columns = compact ? 12 : 6;
 					for (const std::size_t gapIndex : list == regular ? std::vector<std::size_t>{3, columns} : std::vector<std::size_t>{3})
 					{
@@ -1883,15 +2003,25 @@ namespace Inkeys::UI::Bar
 						const auto& gaps = preview.Geometry().panelGaps;
 						const auto gap = std::find_if(gaps.begin(), gaps.end(), [&](const auto& entry)
 						{
-							return entry.position == PanelItemRef{list, gapIndex}
-								&& (gapIndex != columns || entry.start.y == entry.end.y);
+							return entry.position == PanelItemRef{list, gapIndex};
 						});
 						auto moved = values;
 						Move(moved[list], 0, gapIndex - 1);
-						const auto at = gap == gaps.end() ? D2D1_POINT_2F{} : Center(gap->area);
+						const auto at = gap == gaps.end() ? D2D1_POINT_2F{} : GapPoint(*gap);
 						check(gap != gaps.end() && resolve(at).action == DropAction::Insert && commit(at)
 							&& values == moved, key + ".insert." + std::to_string(gapIndex));
 					}
+				}
+				{
+					// 抓起后网格收拢，取消时在原槽加入。
+					const auto list = PanelListId::GeometryCoordinateFunction;
+					const auto slot0 = DrawItem(preview, list, 0).rect;
+					const bool lifted = lift(list, 0);
+					const auto shifted = DrawItem(preview, list, 1).rect;
+					pointer.Cancel(preview);
+					const auto restored = paint() ? DrawItem(preview, list, 0).rect : D2D1_RECT_F{};
+					check(lifted && std::abs(shifted.left - slot0.left) < 0.5f && std::abs(shifted.top - slot0.top) < 0.5f
+						&& std::abs(restored.left - slot0.left) < 0.5f && std::abs(restored.top - slot0.top) < 0.5f, "lift-collapses-and-cancel-returns");
 				}
 				check(writes == 9, "queue-once-per-accepted-drop");
 				check(TestPanelLayoutWatcher(model, true), "external-layout-watcher-cancels");
@@ -1948,7 +2078,9 @@ namespace Inkeys::UI::Bar
 						&& rectWithin(body, preview.Geometry().body, .01f) && rectWithin(bounds, frame.bounds, .01f)
 						&& std::abs(scale - frame.scale) < .0001;
 					const auto sameTime = PreviewTestAccess::GeometryDrawnBounds(preview);
-					continuous &= old.has_value() == sameTime.has_value() && (!old || (sameTime && rectWithin(*old, *sameTime, .01f)));
+					// 展开与相机同帧开始：同一时间点允许面板在锚点处以紧凑态出现，收起时同一时间点不能跳变。
+					if (!opening)
+						continuous &= old.has_value() == sameTime.has_value() && (!old || (sameTime && rectWithin(*old, *sameTime, .01f)));
 					bool fits = true;
 					int visible = 0;
 					auto previous = preview.Geometry().body;
@@ -1962,11 +2094,13 @@ namespace Inkeys::UI::Bar
 							fits &= drawn->left >= -.01f && drawn->top >= -.01f
 								&& drawn->right <= frame.bounds.right + .01f && drawn->bottom <= frame.bounds.bottom + .01f;
 						}
-						continuous &= rectWithin(previous, preview.Geometry().body, 24.f);
+						// 相机与面板同帧开始、半个时长追上面板回弹；首帧位移与面板自身首帧位移同级，只拦截跳变。
+						continuous &= rectWithin(previous, preview.Geometry().body, 48.f);
 						previous = preview.Geometry().body;
 					}
 					report.Check(continuous && fits && visible > 1 && PreviewTestAccess::GeometryDrawnBounds(preview).has_value() == opening,
-						name + suffix);
+						name + suffix, "continuous=" + std::to_string(continuous) + " fits=" + std::to_string(fits)
+							+ " visible=" + std::to_string(visible));
 				}
 			}
 		}
@@ -2159,7 +2293,7 @@ namespace Inkeys::UI::Bar
 				const auto capsule = TrashBounds(frame.bounds, preview.Geometry().body.bottom, 140, 36);
 				const PreviewPointerLocation trashLocation{Center(capsule), frame.bounds, frame.bounds};
 				check(dropAt({-1,-1}).action == DropAction::NotAllowed
-					&& dropAt(large).action == DropAction::Swap
+					&& dropAt(large).action == DropAction::Insert
 					&& dropAt(large, false).action == DropAction::NotAllowed
 					&& dropAt(bodyPoint).action == DropAction::NotAllowed
 					&& dropAt(trashLocation.point).action == DropAction::NotAllowed, "outside-clipped-and-trash");
@@ -2174,10 +2308,12 @@ namespace Inkeys::UI::Bar
 
 				source = lift(1);
 				if (!source) { check(false, "sizes-relift"); continue; }
-				const auto swapPoint = Center(EraserControl(preview, 3).rect);
-				check(dropAt(swapPoint).action == DropAction::Swap && commit(*source, swapPoint) && queuedWrites == 1
-					&& values[PanelListId::EraserSizes] == PanelList{"Large","Medium","Small"}
-					&& EraserControl(preview, 1).panelItem == PanelItemRef{PanelListId::EraserSizes,2}, "applied-swap-queues-once");
+				// 压在大号后半：插到组尾（无互换）。
+				const auto largeRect = EraserControl(preview, 3).rect;
+				const auto sidePoint = D2D1::Point2F(largeRect.right - (largeRect.right - largeRect.left) / 4, Center(largeRect).y);
+				check(dropAt(sidePoint).action == DropAction::Insert && commit(*source, sidePoint) && queuedWrites == 1
+					&& values[PanelListId::EraserSizes] == PanelList{"Medium","Large","Small"}
+					&& EraserControl(preview, 1).panelItem == PanelItemRef{PanelListId::EraserSizes,2}, "applied-side-insert-queues-once");
 
 				const auto fixed = preview.HitTest(Center(PreviewTestAccess::EraserFixedDividerBounds(preview)));
 				check(fixed.kind == PreviewHitKind::PanelSurface && !fixed.panelItem, "fixed-divider-not-liftable");
@@ -2196,7 +2332,7 @@ namespace Inkeys::UI::Bar
 				// 抓起末项后，组首缝隙可能收拢消失；选组内仍可见、下标固定的缝。
 				const auto innerGap = std::find_if(gaps.begin(), gaps.end(), [](const auto& gap)
 					{ return gap.position == PanelItemRef{PanelListId::EraserActions,2}; });
-				const auto insertPoint = innerGap == gaps.end() ? D2D1_POINT_2F{} : Center(innerGap->area);
+				const auto insertPoint = innerGap == gaps.end() ? D2D1_POINT_2F{} : GapPoint(*innerGap);
 				check(dropAt(insertPoint).action == DropAction::Insert && commit(*source, insertPoint)
 					&& queuedWrites == 2, "insert");
 				if (compact)
@@ -2212,7 +2348,7 @@ namespace Inkeys::UI::Bar
 				// 放下前只更新另一列表，让已按下的快照过期，同时保持落点有效。
 				auto concurrent = values;
 				std::swap(concurrent[PanelListId::DrawColors][0], concurrent[PanelListId::DrawColors][1]);
-				check(expectedAtPress && staleDrop.action == DropAction::Swap
+				check(expectedAtPress && staleDrop.action == DropAction::Insert
 					&& buttons.ApplyPanelLayout(*expectedAtPress, concurrent) == BarButtonSetClass::ApplyResult::Applied
 					&& !CommitPanelDrop(pointer, preview, buttons, expectedAtPress, *source, staleDrop, compact, 0, stalePoint, queueWrite)
 					&& queuedWrites == 2 && buttons.ReadPanelLayout() == concurrent
@@ -2227,7 +2363,9 @@ namespace Inkeys::UI::Bar
 				preview.SetPanelLayout(external, ++revision);
 				preview.PlacePanelItem(values, *source, false, revision - 1);
 				pointer.Cancel(preview);
-				check(paint() && EraserControl(preview, 3).panelItem == PanelItemRef{PanelListId::EraserSizes,1},
+				const auto& externalSizes = external[PanelListId::EraserSizes];
+				const auto largeIndex = static_cast<std::size_t>(std::find(externalSizes.begin(), externalSizes.end(), "Large") - externalSizes.begin());
+				check(paint() && EraserControl(preview, 3).panelItem == PanelItemRef{PanelListId::EraserSizes,largeIndex},
 					"external-change-cancels");
 
 				source = lift(3);
@@ -2237,6 +2375,32 @@ namespace Inkeys::UI::Bar
 				preview.SetLayout(model, ++revision);
 				check(paint() && EraserControl(preview, 3).panelItem == source, "main-layout-change-cancels-panel-lift");
 				pointer.Cancel(preview);
+
+				if (!compact)
+				{
+					// 大尺寸清空可在本列表内放下：原位可放，插到组尾后保存。
+					source = lift(0);
+					check(source && source->list == PanelListId::EraserActions, "clear-liftable");
+					if (source)
+					{
+						const auto& gaps = preview.Geometry().panelGaps;
+						const auto at = [&](std::size_t index)
+						{
+							const auto gap = std::find_if(gaps.begin(), gaps.end(),
+								[&](const auto& entry) { return entry.position == PanelItemRef{PanelListId::EraserActions, index}; });
+							return gap == gaps.end() ? std::optional<D2D1_POINT_2F>{} : GapPoint(*gap);
+						};
+						// 原位：清空抓起后本组最左一条插入线（收拢后的原槽）。
+						std::optional<D2D1_POINT_2F> home;
+						for (const auto& gap : gaps)
+							if (gap.position.list == PanelListId::EraserActions && (!home || gap.start.x < home->x)) home = GapPoint(gap);
+						const auto tail = at(values[PanelListId::EraserActions].size());
+						const auto writesBefore = queuedWrites;
+						check(home && dropAt(*home).action == DropAction::Insert, "clear-drop-home-allowed");
+						check(tail && dropAt(*tail).action == DropAction::Insert && commit(*source, *tail)
+							&& queuedWrites == writesBefore + 1 && values[PanelListId::EraserActions].back() == "Clear", "clear-insert-tail");
+					}
+				}
 
 				const auto anchor = EraserAnchor(preview, model).position;
 				check(anchor && preview.Lift(*anchor, revision) && preview.OpenPanel() == PreviewPanel::None,
@@ -2431,7 +2595,8 @@ namespace Inkeys::UI::Bar
 						advance(i == 0 ? 0 : 16);
 						const auto& geometry = PreviewTestAccess::PendingGeometry(preview);
 						const auto anchor = DrawAnchor(geometry, model);
-						const float pixelLimit = i == 0 ? 0.01f : 24.0f;
+						// 相机与面板同帧开始、半个时长追上面板回弹；首帧位移与面板自身首帧位移同级，只拦截跳变。
+						const float pixelLimit = i == 0 ? 0.01f : 48.0f;
 						const auto stepFits = [&](D2D1_RECT_F a, D2D1_RECT_F b)
 						{
 							return std::abs(a.left - b.left) < pixelLimit && std::abs(a.top - b.top) < pixelLimit
@@ -2443,10 +2608,21 @@ namespace Inkeys::UI::Bar
 						lastAnchor = anchor;
 						lastScale = frame.scale;
 						const auto drawn = PreviewTestAccess::DrawPanelDrawnBounds(preview);
+						if (fitted && !fits(drawn))
+						{
+							std::string rects;
+							for (const auto& r : drawn)
+								rects += "[" + std::to_string(r.left) + "," + std::to_string(r.top) + "," + std::to_string(r.right) + "," + std::to_string(r.bottom) + "]";
+							report.Check(false, name + operation + "-first-misfit", "frame=" + std::to_string(i) + " drawn=" + rects
+								+ " bounds=" + std::to_string(frame.bounds.right) + "x" + std::to_string(frame.bounds.bottom)
+								+ " scale=" + std::to_string(frame.scale));
+						}
 						fitted &= fits(drawn);
 						if (drawn.size() == expectedSurfaces) ++visibleFrames;
 					}
 					report.Check(continuous, name + operation + "-position-and-scale-continuous");
+					if (!fitted || visibleFrames <= 1)
+						report.Check(false, name + operation + "-fitted", "fitted=" + std::to_string(fitted) + " visible=" + std::to_string(visibleFrames));
 					return fitted && visibleFrames > 1;
 				};
 
@@ -2774,10 +2950,27 @@ namespace Inkeys::UI::Bar
 			instance.SetMoreExpanded(false);
 			report.Check(paint(),"preview.stacked-pair");
 			auto widthBefore = instance.Geometry().body;
+			// 双行流只画竖线：同列上下叠放时，下格左侧一条一行高的竖线。
+			const auto rowHeight = (widthBefore.bottom - widthBefore.top) * 0.75f;
 			const bool stackedGap = std::any_of(instance.Geometry().gaps.begin(),instance.Geometry().gaps.end(),
-				[](const auto& gap){return gap.position.segment==Segment::B1 && gap.start.y==gap.end.y;});
+				[&](const auto& gap){return gap.position.segment==Segment::B1 && gap.position.index==1 && gap.start.x==gap.end.x
+					&& gap.end.y-gap.start.y < rowHeight && gap.start.y > widthBefore.top+(widthBefore.bottom-widthBefore.top)/4;});
 			report.Check(stackedGap && instance.Lift({Segment::B1,0},12) && paint()
 				&& instance.Geometry().body.left==widthBefore.left,"preview.lift-half-column");
+			instance.CancelLift();
+			// 2×2 后接 1×1：两者之间画满高竖线。
+			model[Segment::B1] = {{BarComponentId::Explorer,BarButtonSizeKind::TwoTwo},
+				{BarComponentId::Control,BarButtonSizeKind::OneOne}};
+			instance.SetLayout(model,12);
+			bool fullHeight = false;
+			if (paint())
+			{
+				const auto body = instance.Geometry().body;
+				fullHeight = std::any_of(instance.Geometry().gaps.begin(),instance.Geometry().gaps.end(),
+					[&](const auto& gap){return gap.position.segment==Segment::B1 && gap.position.index==1 && gap.start.x==gap.end.x
+						&& gap.end.y-gap.start.y > (body.bottom-body.top)*0.75f;});
+			}
+			report.Check(fullHeight,"preview.two-two-gap-full-height");
 			model = Reset();
 			instance.SetLayout(model,12);
 			instance.SetMoreExpanded(false);
@@ -4133,6 +4326,8 @@ namespace Inkeys::UI::Bar
 				{
 					try { CheckMatchingDrawPanel(report); }
 					catch (...) { report.Check(false, "preview.match.panel.draw.exception", "unexpected exception"); }
+					try { CheckRuntimeDrawPanelOrder(report); }
+					catch (...) { report.Check(false, "real.draw-panel.runtime-order.exception", "unexpected exception"); }
 					try { CheckPreviewDrawEnvelope(report); }
 				catch (...) { report.Check(false, "preview.draw.envelope.exception", "unexpected exception"); }
 				try { CheckPreviewDrawInput(report); }

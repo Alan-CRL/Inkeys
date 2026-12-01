@@ -466,6 +466,99 @@ namespace Inkeys::UI::Bar
 		{
 			return D2D1::RectF(float(r.left * scale), float(r.top * scale), float(r.right * scale), float(r.bottom * scale));
 		}
+		// 面板插入线：line 为零宽/零高的线段，area 为该线在本列表中的候选带（所在行或所在列）。
+		// 宿主在指针所在的候选带里沿线的法向取最近一条，即“偏向哪侧插哪侧”，面板内不再有互换。
+		void PushPanelGap(std::vector<PreviewPanelGap>& gaps, PanelListId list, std::size_t index,
+			EraserAttributeRect line, EraserAttributeRect area, EraserAttributeRect clip, double zoom)
+		{
+			area = IntersectEraserRect(area, clip);
+			if (area.Width() <= 0 || area.Height() <= 0) return;
+			gaps.push_back({{list, index}, D2D1::Point2F(float(line.left * zoom), float(line.top * zoom)),
+				D2D1::Point2F(float(line.right * zoom), float(line.bottom * zoom)), Pixels(area, zoom)});
+		}
+		// 收拢后的可见位置 j 换回抓起前的插入下标（j 越过抓起项时补回其占位）。
+		std::size_t PanelGapIndex(std::size_t j, std::optional<std::size_t> lifted)
+		{
+			return lifted && j > *lifted ? j + 1 : j;
+		}
+		// 单行（竖线）或单列（vertical：横线）列表，相邻项中缝为插入线，两端各外扩半格。
+		void BuildPanelLineGaps(std::vector<PreviewPanelGap>& gaps, PanelListId list, const std::vector<EraserAttributeRect>& slots,
+			std::optional<std::size_t> lifted, bool vertical, double gap, EraserAttributeRect clip, double zoom)
+		{
+			if (slots.empty()) return;
+			const auto& first = slots.front();
+			const auto& last = slots.back();
+			double low = vertical ? first.left : first.top, high = vertical ? first.right : first.bottom;
+			for (const auto& slot : slots)
+			{
+				low = (std::min)(low, vertical ? slot.left : slot.top);
+				high = (std::max)(high, vertical ? slot.right : slot.bottom);
+			}
+			const double half = ((vertical ? first.Height() : first.Width()) + gap) / 2;
+			const auto area = vertical ? EraserAttributeRect{low, first.top - half, high, last.bottom + half}
+				: EraserAttributeRect{first.left - half, low, last.right + half, high};
+			for (std::size_t j = 0; j <= slots.size(); ++j)
+			{
+				const double at = vertical
+					? (j == 0 ? first.top - gap / 2 : j == slots.size() ? last.bottom + gap / 2 : (slots[j - 1].bottom + slots[j].top) / 2)
+					: (j == 0 ? first.left - gap / 2 : j == slots.size() ? last.right + gap / 2 : (slots[j - 1].right + slots[j].left) / 2);
+				PushPanelGap(gaps, list, PanelGapIndex(j, lifted), vertical ? EraserAttributeRect{low, at, high, at}
+					: EraserAttributeRect{at, low, at, high}, area, clip, zoom);
+			}
+		}
+		// 两行列优先网格（绘制颜色）：插入线画在新项将落入的格子左侧，只占该格一行高；
+		// 末尾落入的空格按列优先顺延（奇数个时在最后一列下格，偶数个时在新列上格）。
+		void BuildPanelPairGaps(std::vector<PreviewPanelGap>& gaps, PanelListId list, const std::vector<EraserAttributeRect>& slots,
+			std::optional<std::size_t> lifted, double gap, EraserAttributeRect clip, double zoom)
+		{
+			if (slots.empty()) return;
+			const std::size_t count = slots.size();
+			const double stepX = slots.front().Width() + gap, stepY = slots.front().Height() + gap;
+			const auto cell = [&](std::size_t j)
+			{
+				if (j < count) return slots[j];
+				return count % 2 ? OffsetEraserRect(slots[count - 1], 0, stepY) : OffsetEraserRect(slots[count - 1], stepX, -stepY);
+			};
+			const auto top = cell(0), bottom = cell(1);
+			const double middle = (top.bottom + bottom.top) / 2;
+			double right = top.right;
+			for (std::size_t j = 0; j <= count; ++j) right = (std::max)(right, cell(j).right);
+			for (std::size_t j = 0; j <= count; ++j)
+			{
+				const auto target = cell(j);
+				const double x = target.left - gap / 2;
+				const bool upper = j % 2 == 0;
+				PushPanelGap(gaps, list, PanelGapIndex(j, lifted), {x, target.top, x, target.bottom},
+					{top.left - stepX / 2, upper ? top.top - gap : middle, right + stepX / 2, upper ? middle : bottom.bottom + gap},
+					clip, zoom);
+			}
+		}
+		// 行优先多行网格（形状分类）：每条线只占所在行；换行处上一行行尾与下一行行首各有一条同下标的线。
+		void BuildPanelGridGaps(std::vector<PreviewPanelGap>& gaps, PanelListId list, const std::vector<EraserAttributeRect>& slots,
+			std::optional<std::size_t> lifted, std::size_t columns, double gap, EraserAttributeRect clip, double zoom)
+		{
+			if (slots.empty() || columns == 0) return;
+			const std::size_t count = slots.size();
+			const double half = (slots.front().Width() + gap) / 2;
+			double left = slots.front().left, right = slots.front().right;
+			for (const auto& slot : slots)
+			{
+				left = (std::min)(left, slot.left);
+				right = (std::max)(right, slot.right);
+			}
+			const auto push = [&](std::size_t j, std::size_t row, double x)
+			{
+				const auto& r = slots[row];
+				PushPanelGap(gaps, list, PanelGapIndex(j, lifted), {x, r.top, x, r.bottom},
+					{left - half, r.top - gap / 2, right + half, r.bottom + gap / 2}, clip, zoom);
+			};
+			for (std::size_t j = 0; j < count; ++j)
+			{
+				push(j, j, slots[j].left - gap / 2);
+				if (j > 0 && j % columns == 0) push(j, j - 1, slots[j - 1].right + gap / 2);
+			}
+			push(count, count - 1, slots[count - 1].right + gap / 2);
+		}
 		struct PreviewDrawPanel
 		{
 			using Shape = BarUISetShapeEnum;
@@ -523,12 +616,15 @@ namespace Inkeys::UI::Bar
 			D2D1_RECT_F lastBody{}, lastAnchor{};
 			std::optional<PanelLayoutValues> order;
 			std::optional<Shape> lifted, pressed, hovered;
+			// 抓起项的列表身份；放下或回位后由 joining 在新槽直接出现并播放加入动画。
+			std::optional<PanelItemRef> liftedRef;
+			std::optional<Shape> joining;
 			std::vector<PreviewHit> itemHits;
 			PenModeSelectEnum menuPen = PenModeSelectEnum::IdtPenSoftPen;
 			PanelListId thicknessList = PanelListId::DrawThicknessBrush;
 			std::wstring thicknessFormat;
 			bool initialized = false, wasOpen = false, wasBelow = false, menuBelow = false;
-			bool menuWasOpen = false, sliderWasOpen = false, sliderLocked = false, overflowHint = false, changingSide = false;
+			bool menuWasOpen = false, sliderLocked = false, overflowHint = false, changingSide = false, priming = false;
 			std::uint64_t language = 0;
 
 			DrawAttributeParts Parts() { return {shapes, svgs, words, pngs}; }
@@ -893,18 +989,10 @@ namespace Inkeys::UI::Bar
 						hits.push_back({kind, {}, Pixels(rect, zoom), ref, control, {}, overlay});
 				};
 				add(PreviewHitKind::PanelSurface, bounds);
-				const auto addGap = [&](PanelListId list, std::size_t index, EraserAttributeRect r, bool vertical)
-				{
-					r = IntersectEraserRect(r, bounds);
-					if (r.Width() <= 0 || r.Height() <= 0) return;
-					const auto p = Pixels(r, zoom);
-					const auto center = RectCenter(p);
-					gaps.push_back({{list, index}, vertical ? D2D1::Point2F(center.x, p.top) : D2D1::Point2F(p.left, center.y),
-						vertical ? D2D1::Point2F(center.x, p.bottom) : D2D1::Point2F(p.right, center.y), p});
-				};
 				const double reach = BarDrawAttributeGap * panel.w.val / BarDrawAttributeExpandedWidth;
 				for (const auto list : {PanelListId::DrawColors, PanelListId::DrawPenTypes, thicknessList})
 				{
+					// 插入线只用收拢后的可见项（抓起项已移到末尾隐藏）；下标仍报告抓起前的模型下标。
 					std::vector<EraserAttributeRect> slots;
 					const auto count = List(order, list).size();
 					slots.reserve(count);
@@ -912,41 +1000,14 @@ namespace Inkeys::UI::Bar
 					{
 						const PanelItemRef ref{list, i};
 						const auto shape = ItemAt(ref);
-						if (!shape) continue;
+						if (!shape || shape == lifted) continue;
 						const auto rect = ToRect(*shapes.at(*shape));
 						slots.push_back(rect);
-						if (shape != lifted)
-							add(PreviewHitKind::PanelItem, IntersectEraserRect(rect, bounds), static_cast<std::size_t>(*shape), ref);
+						add(PreviewHitKind::PanelItem, IntersectEraserRect(rect, bounds), static_cast<std::size_t>(*shape), ref);
 					}
-					if (slots.empty()) continue;
-					const auto first = slots.front(), last = slots.back();
-					if (list == PanelListId::DrawColors && slots.size() >= 2)
-					{
-						// 列优先。列内是横缝，跨列是覆盖两行的竖缝。
-						addGap(list, 0, {first.left - reach, first.top, first.left, slots[1].bottom}, true);
-						for (std::size_t i = 1; i < slots.size(); ++i)
-						{
-							const auto& a = slots[i - 1];
-							const auto& b = slots[i];
-							if (i % 2) addGap(list, i, {b.left, a.bottom, b.right, b.top}, false);
-							else addGap(list, i, {a.right, b.top, b.left, a.bottom}, true);
-						}
-						addGap(list, slots.size(), {last.right, slots[slots.size() - 2].top, last.right + reach, last.bottom}, true);
-					}
-					else if (list == PanelListId::DrawPenTypes)
-					{
-						addGap(list, 0, {first.left, first.top - reach, first.right, first.top}, false);
-						for (std::size_t i = 1; i < slots.size(); ++i)
-							addGap(list, i, {slots[i].left, slots[i - 1].bottom, slots[i].right, slots[i].top}, false);
-						addGap(list, slots.size(), {last.left, last.bottom, last.right, last.bottom + reach}, false);
-					}
-					else
-					{
-						addGap(list, 0, {first.left - reach, first.top, first.left, first.bottom}, true);
-						for (std::size_t i = 1; i < slots.size(); ++i)
-							addGap(list, i, {slots[i - 1].right, slots[i].top, slots[i].left, slots[i].bottom}, true);
-						addGap(list, slots.size(), {last.right, last.top, last.right + reach, last.bottom}, true);
-					}
+					const auto liftedIndex = liftedRef && liftedRef->list == list ? std::optional(liftedRef->index) : std::nullopt;
+					if (list == PanelListId::DrawColors) BuildPanelPairGaps(gaps, list, slots, liftedIndex, reach, bounds, zoom);
+					else BuildPanelLineGaps(gaps, list, slots, liftedIndex, list == PanelListId::DrawPenTypes, reach, bounds, zoom);
 				}
 				const auto control = [&](Shape shape, Action action, EraserAttributeRect clip, bool overlay = false)
 				{
@@ -1052,8 +1113,18 @@ namespace Inkeys::UI::Bar
 			bool Advance(bool open, const PreviewPanelLayoutContext& context, const PreviewFrame& frame,
 				const UiAnimationAdvanceContextClass& tick, UIRendering& measure, std::vector<PreviewHit>& hits, std::vector<PreviewPanelGap>& gaps)
 			{
-				open = open && context.anchor.has_value() && (wasOpen || context.cameraReady);
-				if (!open && !HasExitVisuals() && !timeline.IsActive()) return false;
+				// 部件首轮推进会直接落到目标（图元默认 forceReplace）。首次展开先在同一帧内以收起态推进一遍，
+				// 让面板从绘制按钮处的紧凑态展开，而不是第一帧就整幅出现。
+				open = open && context.anchor.has_value();
+				if (open && !initialized && !priming)
+				{
+					std::vector<PreviewHit> primeHits;
+					std::vector<PreviewPanelGap> primeGaps;
+					priming = true;
+					Advance(false, context, frame, tick, measure, primeHits, primeGaps);
+					priming = false;
+				}
+				if (!open && !priming && !HasExitVisuals() && !timeline.IsActive()) return false;
 				const bool first = !initialized;
 				paint.lightMaterial = GetThemeLightWeight();
 				style.dark = paint.lightMaterial < 0.5;
@@ -1062,7 +1133,7 @@ namespace Inkeys::UI::Bar
 				UpdateAnchor(context, open);
 				auto& panel = *shapes.at(Shape::DrawAttributeBar);
 				const auto& metrics = ResolveBarSizeMetrics(context.inputs.sizeMode);
-				const bool below = open && context.cameraReady ? context.inputs.panelBelow : wasBelow;
+				const bool below = open ? context.inputs.panelBelow : wasBelow;
 				const bool sideChanged = open && wasOpen && below != wasBelow;
 				const bool visibilityChanged = wasOpen != open;
 				const double defaultDuration = UiDefaultOperationDur.load();
@@ -1082,9 +1153,8 @@ namespace Inkeys::UI::Bar
 				const auto pen = Pen(sandbox.pen);
 				const bool laser = sandbox.pen == PenToolSelectionEnum::Laser;
 				const bool extensionVisible = open && !laser && PenModeSupportsAnnotationLine(pen);
-				const bool menuOpen = extensionVisible && sandbox.drawMenuOpen && (menuWasOpen || context.cameraReady);
-				const bool adjustSelected = open && sandbox.drawSlider && !laser && (sliderWasOpen || context.cameraReady);
-				sliderWasOpen = adjustSelected;
+				const bool menuOpen = extensionVisible && sandbox.drawMenuOpen;
+				const bool adjustSelected = open && sandbox.drawSlider && !laser;
 				if (menuOpen && (!menuWasOpen || pen != menuPen || below != menuBelow))
 				{
 					menuPen = pen;
@@ -1149,7 +1219,15 @@ namespace Inkeys::UI::Bar
 				targets.duration = duration;
 				targets.presetDip = paint.presetDip;
 				targets.presetSelected[sandbox.thickness[FamilyIndex(sandbox.pen)]] = true;
-				const auto geometry = ResolveDrawAttributeLayout(order ? &*order : nullptr, pen, laser, open,
+				// 抓起期间把抓起项移到本列表末尾（隐藏），其余项按新槽收拢，与主栏预览抓起一致。
+				auto layoutOrder = order;
+				if (layoutOrder && liftedRef)
+				{
+					auto& list = (*layoutOrder)[liftedRef->list];
+					if (liftedRef->index < list.size())
+						std::rotate(list.begin() + liftedRef->index, list.begin() + liftedRef->index + 1, list.end());
+				}
+				const auto geometry = ResolveDrawAttributeLayout(layoutOrder ? &*layoutOrder : nullptr, pen, laser, open,
 					below, metrics.barHeight, metrics.attachedGap);
 				thicknessList = geometry.thicknessList;
 				const auto feedback = Feedback();
@@ -1164,6 +1242,23 @@ namespace Inkeys::UI::Bar
 				overflowBadge.fill->SetTar(style.color(ThemeColorEnum::Surface), duration);
 				overflowBadge.frame->SetTar(style.color(ThemeColorEnum::SurfaceFrame), duration);
 				SyncDrawAttributeTargets(Parts(), timing, style);
+				if (joining)
+				{
+					// 放下项不从隐藏槽移过去：位置直接落到新槽，再从零缩放加入（同主栏预览放回的加入动画）。
+					const auto snap = [](auto& part) { for (auto* value : {&part.x, &part.y, &part.w, &part.h}) value->SetDirect(value->tar); };
+					snap(*shapes.at(*joining));
+					const auto width = std::find(widthShapes.begin(), widthShapes.end() - 1, *joining);
+					if (width != widthShapes.end() - 1)
+						snap(*words.at(std::array{Word::DrawAttributeBar_ThicknessFineNumber, Word::DrawAttributeBar_ThicknessMediumNumber,
+							Word::DrawAttributeBar_ThicknessCoarseNumber}[width - widthShapes.begin()]));
+					if (auto* button = ControlFor(*joining))
+					{
+						button->scale.SetDirect(0);
+						RetargetPressScale(button->scale, false);
+					}
+					joining.reset();
+					changed = true;
+				}
 
 				ButtonAnimationContext animation;
 				animation.dtSeconds = tick.dtSeconds;
@@ -1248,7 +1343,7 @@ namespace Inkeys::UI::Bar
 				const auto requestedHelp = sandbox.drawHelp;
 				const bool helpEligible = open && (requestedHelp == Help::Annotation ? menuOpen
 					: requestedHelp == Help::Overflow && overflowHint);
-				shownHelp = helpEligible && (shownHelp == requestedHelp || context.cameraReady) ? requestedHelp : Help::None;
+				shownHelp = helpEligible ? requestedHelp : Help::None;
 				for (auto* help : {&overflowHelp, &annotationHelp})
 				{
 					const bool visible = shownHelp == help->kind;
@@ -1360,13 +1455,10 @@ namespace Inkeys::UI::Bar
 			void RestoreLift()
 			{
 				if (!lifted) return;
-				if (auto* button = ControlFor(*lifted))
-				{
-					// 放下时沿用实栏标准按压回弹；换序位置由部件自己的目标补间接管。
-					button->scale.SetDirect(ButtonPressScale);
-					RetargetPressScale(button->scale, false);
-				}
+				// 放下与取消都在（新/原）槽位加入，下一帧按当时的列表顺序定位。
+				joining = lifted;
 				lifted.reset();
+				liftedRef.reset();
 			}
 			PreviewPanelHooks Hooks()
 			{
@@ -1421,6 +1513,7 @@ namespace Inkeys::UI::Bar
 				hooks.lift = [this](PanelItemRef ref)
 				{
 					lifted = ItemAt(ref);
+					if (lifted) liftedRef = ref;
 					return lifted.has_value();
 				};
 				hooks.place = [this](PanelItemRef source, const PanelLayoutValues&, PanelItemRef, bool)
@@ -1480,8 +1573,11 @@ namespace Inkeys::UI::Bar
 			IdtAtomic<int> pressed = -1, hovered = -1;
 			IdtAtomic<double> scroll = 0;
 			IdtAtomic<bool> pressCancelled = false, scrollDragging = false;
-			int lifted = -1, returning = -1;
+			int lifted = -1, returning = -1, joining = -1;
 			UiPctClass returnOpacity{1};
+			// 抓起时的完整顺序：命中与下标仍按它解析，布局则用把抓起项移到末尾的副本收拢。
+			std::optional<PanelItemRef> liftedRef;
+			std::optional<PanelLayoutValues> liftSource, liftOrder;
 
 			static Category Page(PanelListId list)
 			{
@@ -1617,47 +1713,25 @@ namespace Inkeys::UI::Bar
 					const auto clip = tabs ? f.panel : f.categoryClip;
 					const double reach = ButtonGapDip * f.pose.scale;
 					const std::size_t columns = tabs ? keys.size() : size == BarSizeMode::Compact ? 12 : 6;
-					const auto rectAt = [&](std::size_t index)
-					{
-						const int i = ItemAt({list, index});
-						return i >= 0 ? IntersectEraserRect(f.items[i], clip) : EraserAttributeRect{};
-					};
-					const auto gap = [&](std::size_t index, EraserAttributeRect rect, bool horizontal = false)
-					{
-						rect = IntersectEraserRect(rect, tabs ? f.panel : f.categoryPaintClip);
-						if (rect.Width() <= 0 || rect.Height() <= 0) return;
-						const double x = EraserRectCenterX(rect), y = EraserRectCenterY(rect);
-						gaps.push_back({{list, index},
-							{float((horizontal ? rect.left : x) * f.zoom), float((horizontal ? y : rect.top) * f.zoom)},
-							{float((horizontal ? rect.right : x) * f.zoom), float((horizontal ? y : rect.bottom) * f.zoom)},
-							Pixels(rect, f.zoom)});
-					};
+					// 插入线按收拢后的未裁剪槽位生成（滚出可见区的线由候选带裁掉），下标报告抓起前的模型下标。
+					std::vector<EraserAttributeRect> slots;
 					for (std::size_t index = 0; index < keys.size(); ++index)
 					{
 						const int item = ItemAt({list, index});
-						const auto rect = rectAt(index);
-						if (item < 0 || rect.Width() <= 0) continue;
+						if (item < 0) continue;
+						if (item != lifted) slots.push_back(f.items[item]);
+						const auto rect = IntersectEraserRect(f.items[item], clip);
+						if (rect.Width() <= 0) continue;
 						// 禁用占位项仅提供拖放身份，普通命中仍归面板底板。
 						const bool placeholder = item < GeometryCategoryCount && !ShapeCategoryCatalog()[item].preset
 							&& f.categoriesAcceptInput && f.hits[item].visible;
 						if (item != lifted && (f.hits[item].enabled || placeholder))
 							add(PreviewHitKind::PanelItem, rect, item, PanelItemRef{list, index}, placeholder);
-						if (!f.acceptsInput || (!tabs && !f.categoriesAcceptInput)) continue;
-						if (index % columns == 0)
-							gap(index, {rect.left - reach, rect.top, rect.left, rect.bottom});
-						else
-						{
-							const auto prev = rectAt(index - 1);
-							if (prev.Width() > 0) gap(index, {prev.right, rect.top, rect.left, rect.bottom});
-						}
-						if ((index + 1) % columns != 0 && index + 1 != keys.size()) continue;
-						gap(index + 1, {rect.right, rect.top, rect.right + reach, rect.bottom});
-						if (index + 1 < keys.size())
-						{
-							const auto next = rectAt(index + 1);
-							if (next.Width() > 0) gap(index + 1, {next.left, rect.bottom, rect.right, next.top}, true);
-						}
 					}
+					if (!f.acceptsInput || (!tabs && !f.categoriesAcceptInput)) continue;
+					const auto liftedIndex = liftedRef && liftedRef->list == list ? std::optional(liftedRef->index) : std::nullopt;
+					if (tabs) BuildPanelLineGaps(gaps, list, slots, liftedIndex, false, reach, f.panel, f.zoom);
+					else BuildPanelGridGaps(gaps, list, slots, liftedIndex, columns, reach, f.categoryPaintClip, f.zoom);
 				}
 				if (lifted >= 0) return;
 				for (int i = GeometryCircleCenter; i < GeometrySegmentBegin; ++i)
@@ -1671,7 +1745,7 @@ namespace Inkeys::UI::Bar
 				const UiAnimationAdvanceContextClass& tick, UIRendering& renderer,
 				std::vector<PreviewHit>& hits, std::vector<PreviewPanelGap>& gaps)
 			{
-				open &= context.anchor.has_value() && (context.cameraReady || motion_.Visible());
+				open &= context.anchor.has_value();
 				if (!open) carouselDeadline.reset();
 				if (!open && !motion_.Visible() && !motion_.Active()) { requestedOpen_ = hadOpen_ = false; return false; }
 				Initialize();
@@ -1679,6 +1753,14 @@ namespace Inkeys::UI::Bar
 				auto input = Input(context, open && !requestedOpen_);
 				input.open = open;
 				input.opening = open && !requestedOpen_;
+				if (liftedRef && liftSource)
+				{
+					liftOrder = *liftSource;
+					auto& list = (*liftOrder)[liftedRef->list];
+					if (liftedRef->index < list.size())
+						std::rotate(list.begin() + liftedRef->index, list.begin() + liftedRef->index + 1, list.end());
+					input.order = &*liftOrder;
+				}
 				if (!open)
 				{
 					input.category = category_;
@@ -1712,6 +1794,14 @@ namespace Inkeys::UI::Bar
 						}
 						return carouselSides;
 					}, lifted);
+				if (joining >= 0)
+				{
+					// 放下或回位项直接落在新槽，只播放淡入（不从末尾的隐藏槽移过去）。
+					auto& shape = buttons_[joining]->button;
+					for (auto* value : {&shape.x, &shape.y, &shape.w, &shape.h}) value->SetDirect(value->tar);
+					joining = -1;
+					active_ = true;
+				}
 				panel_.SetExternalState(open, motion_.Geometry(), frame_.opacity);
 				if (open && frame_.acceptsInput && rowsAcceptInput_ && frame_.categoriesAcceptInput
 					&& input.category == Category::Regular && tick.animationEnabled && input.tool.preset != Preset::RegularPolygon
@@ -1728,7 +1818,7 @@ namespace Inkeys::UI::Bar
 				requestedOpen_ = open;
 				lastMain = input.main;
 				lastAnchor = input.anchor;
-				order = categoryOrderSnapshot_ ? &*categoryOrderSnapshot_ : &defaults;
+				order = liftedRef && liftSource ? &*liftSource : categoryOrderSnapshot_ ? &*categoryOrderSnapshot_ : &defaults;
 				PrepareVisuals();
 				if (open) BuildItems(input.sizeMode, hits, gaps);
 				return changed_ || active_ || showReturning.changed;
@@ -1789,7 +1879,8 @@ namespace Inkeys::UI::Bar
 			void RestoreLift()
 			{
 				if (lifted < 0) return;
-				returning = std::exchange(lifted, -1);
+				returning = joining = std::exchange(lifted, -1);
+				liftedRef.reset();
 				returnOpacity.SetDirect(0);
 				returnOpacity.SetTar(1, UiDefaultOperationDur);
 			}
@@ -1821,7 +1912,11 @@ namespace Inkeys::UI::Bar
 				hooks.lift = [this](PanelItemRef ref)
 				{
 					lifted = ItemAt(ref);
-					return lifted >= 0;
+					if (lifted < 0) return false;
+					liftedRef = ref;
+					liftSource = *order;
+					order = &*liftSource;
+					return true;
 				};
 				hooks.place = [this](PanelItemRef source, const PanelLayoutValues&, PanelItemRef, bool)
 				{
@@ -1956,6 +2051,43 @@ namespace Inkeys::UI::Bar
 				if (item == Item::Automatic) return g.automatic;
 				return g.items[static_cast<int>(item)];
 			}
+			// 放下或回位项不从抓起时的旧位置移过去：换序起点里它的几何直接取目标槽，其余项照常补位；
+			// 按钮类项再从零缩放加入（与主栏预览放回的加入动画一致）。
+			void JoinAt(Item item)
+			{
+				const auto target = ResolveEraserAttributeLayout(lastInput);
+				auto& start = motion.reorderStart_;
+				const int index = static_cast<int>(item);
+				if (index >= 1 && index <= 3)
+				{
+					start.items[index] = target.items[index];
+					start.previews[index - 1] = target.previews[index - 1];
+					start.previewClips[index - 1] = target.previewClips[index - 1];
+					return;
+				}
+				if (item == Item::None)
+				{
+					const auto flexible = 1 - target.fixedDividerIndex;
+					start.dividers[flexible] = target.dividers[flexible];
+					return;
+				}
+				if (item == Item::Automatic)
+				{
+					start.automatic = target.automatic;
+					start.automaticDivider = target.automaticDivider;
+					start.menu = target.menu;
+					start.menuTitle = target.menuTitle;
+					for (int i : {4, 5, 6, 7, 8, 9}) start.items[i] = target.items[i];
+				}
+				else
+				{
+					start.items[index] = target.items[index];
+					if (item == Item::Palm) start.palm = target.palm;
+				}
+				auto& scale = parts.buttons_[item == Item::Automatic ? 4 : index].pressScale;
+				scale.SetDirect(0);
+				RetargetPressScale(scale, false);
+			}
 			std::optional<Item> ItemAt(PanelItemRef ref) const
 			{
 				if (ref.list == PanelListId::EraserSizes && ref.index < lastInput.sizes.size())
@@ -2011,19 +2143,32 @@ namespace Inkeys::UI::Bar
 							};
 						}
 					}
-					// 两组的边缘缝均留在自己的区域内；中间缝从相邻项的边缘取中点。
-					const auto gap = [&](std::size_t index, double x, EraserAttributeRect reach)
-					{
-						reach = IntersectEraserRect(reach, g.panel);
-						if (reach.Width() <= 0) return;
-						gaps.push_back({{list, index}, {float(x * f.zoom), float(reach.top * f.zoom)},
-							{float(x * f.zoom), float(reach.bottom * f.zoom)}, Pixels(reach, f.zoom)});
-					};
 					if (row.empty()) continue;
 					const double reach = ButtonGapDip * f.panelPose.scale;
 					const auto& first = row.front();
 					const auto& last = row.back();
 					const double outerLeft = sizes ? g.panel.left : g.dividers[g.fixedDividerIndex].right;
+					// 整组（不越过固定分割线）为所有插入线的共同候选带，宿主按水平距离取最近线；中间缝从相邻项的边缘取中点。
+					EraserAttributeRect band{first.second.left - reach, first.second.top, last.second.right + reach, first.second.bottom};
+					for (const auto& [ref, rect] : row)
+					{
+						band.top = (std::min)(band.top, rect.top);
+						band.bottom = (std::max)(band.bottom, rect.bottom);
+					}
+					const auto& fixedDivider = g.dividers[g.fixedDividerIndex];
+					if (fixedDivider.Width() > 0)
+					{
+						if (fixedDivider.right <= EraserRectCenterX(first.second)) band.left = (std::max)(band.left, fixedDivider.right);
+						if (fixedDivider.left >= EraserRectCenterX(last.second)) band.right = (std::min)(band.right, fixedDivider.left);
+					}
+					band = IntersectEraserRect(band, g.panel);
+					const auto gap = [&](std::size_t index, double x, EraserAttributeRect line)
+					{
+						line = IntersectEraserRect(line, g.panel);
+						if (line.Width() <= 0 || band.Width() <= 0 || band.Height() <= 0) return;
+						gaps.push_back({{list, index}, {float(x * f.zoom), float(line.top * f.zoom)},
+							{float(x * f.zoom), float(line.bottom * f.zoom)}, Pixels(band, f.zoom)});
+					};
 					gap(first.first.index, first.second.left - reach / 2,
 						{(std::max)(outerLeft, first.second.left - reach), first.second.top, first.second.left, first.second.bottom});
 					for (std::size_t i = 1; i < row.size(); ++i)
@@ -2048,7 +2193,7 @@ namespace Inkeys::UI::Bar
 				const UiAnimationAdvanceContextClass& tick,
 				std::vector<PreviewHit>& items, std::vector<PreviewPanelGap>& gaps)
 			{
-				if (open && (!context.anchor || (!context.cameraReady && !motion.panelMotion_.Visible()))) open = false;
+				if (open && !context.anchor) open = false;
 				if (!open && !motion.panelMotion_.Visible() && !motion.menuMotion_.Visible()) return false;
 				const auto work = EraserRect(frame.bounds, frame.scale);
 				auto input = open ? Input(context, frame.scale, work) : lastInput;
@@ -2168,16 +2313,18 @@ namespace Inkeys::UI::Bar
 				auto restore = [this]
 				{
 					if (!lifted) return;
-					lifted.reset();
+					const auto item = *std::exchange(lifted, std::nullopt);
 					BeginEraserReorder(motion);
+					JoinAt(item);
 				};
 				hooks.place = [this](PanelItemRef source, const PanelLayoutValues& accepted, PanelItemRef, bool)
 				{
 					if (!lifted || ItemAt(source) != lifted) return;
-					lifted.reset();
+					const auto item = *std::exchange(lifted, std::nullopt);
 					// 宿主已应用落点和移动方式；记录接受的顺序，下一帧沿用本次起点。
 					SetEraserLayoutOrder(lastInput, accepted);
 					BeginEraserReorder(motion);
+					JoinAt(item);
 				};
 				hooks.cancelLift = restore;
 				hooks.discardDeviceCaches = [this] { ResetEraserVisualDeviceCaches(parts); };
@@ -3156,8 +3303,16 @@ namespace Inkeys::UI::Bar
 				}
 				const auto& next = items[i+1];
 				const auto q = next.rect;
-				if ((std::min)(r.right,q.right) > (std::max)(r.left,q.left)
-					&& (r.bottom <= q.top || q.bottom <= r.top))
+				const bool stacked = (std::min)(r.right,q.right) > (std::max)(r.left,q.left)
+					&& (r.bottom <= q.top || q.bottom <= r.top);
+				// 主栏双行流只画竖线：同列上下叠放时，线在下格（新项将落入的格子）外侧，只占一行高；
+				// 跨列时两侧都只有一行高才画一行高（取后一项所在行），任一侧为两行高则画满高。More 网格保持原规则。
+				if (stacked && zone != Segment::More)
+				{
+					const auto& lower = r.top < q.top ? q : r;
+					vertical(next.position->index,rtl ? lower.right + pending.dividerReach : lower.left - pending.dividerReach,lower);
+				}
+				else if (stacked)
 				{
 					const float y = r.top < q.top ? (r.bottom+q.top)/2 : (q.bottom+r.top)/2;
 					const float l = (std::max)(r.left,q.left), h = (std::min)(r.right,q.right);
@@ -3170,7 +3325,17 @@ namespace Inkeys::UI::Bar
 					vertical(next.position->index,r.right,r);
 					vertical(next.position->index,q.left,q);
 				}
-				else vertical(next.position->index,rtl ? (r.left+q.right)/2 : (r.right+q.left)/2,q);
+				else
+				{
+					const float twoRow = static_cast<float>(frame.scale * (ButtonOneSideDip + ButtonTwoSideDip) / 2);
+					auto row = q;
+					if (r.bottom - r.top > twoRow || q.bottom - q.top > twoRow)
+					{
+						row.top = (std::min)(r.top,q.top);
+						row.bottom = (std::max)(r.bottom,q.bottom);
+					}
+					vertical(next.position->index,rtl ? (r.left+q.right)/2 : (r.right+q.left)/2,row);
+				}
 			}
 		}
 	}
@@ -3228,6 +3393,12 @@ namespace Inkeys::UI::Bar
 		if (HitTest(point).panelOverlay) return result;
 		for (const auto& gap : Geometry().panelGaps)
 			if (Contains(gap.area, point)) result.push_back(gap);
+		// 候选带覆盖整行/整列，按指针到插入线的法向距离取最近：竖线比 x，横线比 y。
+		const auto distance = [point](const PreviewPanelGap& gap)
+		{
+			return gap.start.x == gap.end.x ? std::abs(point.x - gap.start.x) : std::abs(point.y - gap.start.y);
+		};
+		std::stable_sort(result.begin(), result.end(), [&](const auto& a, const auto& b) { return distance(a) < distance(b); });
 		return result;
 	}
 	std::vector<PreviewGap> BarContentInstance::InsertionGaps(D2D1_POINT_2F p) const
@@ -3402,9 +3573,12 @@ namespace Inkeys::UI::Bar
 		if (animate)
 		{
 			const UiCurveSpecClass cameraCurve{UiCurveEnum::EaseOutCubic,UiCurveEnum::EaseOutCubic,0,false};
-			s.cameraZoom.SetTar(zoomTarget,UiDefaultOperationDur,nullopt,false,cameraCurve);
-			s.cameraTop.SetTar(topPixels,UiDefaultOperationDur,nullopt,false,cameraCurve);
-			s.cameraBottom.SetTar(bottomPixels,UiDefaultOperationDur,nullopt,false,cameraCurve);
+			// 面板与相机同帧开始：面板展开期间相机用半个默认时长，EaseOutCubic 全程领先面板的 EaseOutBack
+			// （相对包络所含的回弹峰值），预留始终覆盖正在展开的面板，面板不会被裁框截掉。
+			const double cameraDuration = UiDefaultOperationDur * (s.openPanel != PreviewPanel::None ? 0.5 : 1.0);
+			s.cameraZoom.SetTar(zoomTarget,cameraDuration,nullopt,false,cameraCurve);
+			s.cameraTop.SetTar(topPixels,cameraDuration,nullopt,false,cameraCurve);
+			s.cameraBottom.SetTar(bottomPixels,cameraDuration,nullopt,false,cameraCurve);
 		}
 		else
 		{
@@ -3415,8 +3589,6 @@ namespace Inkeys::UI::Bar
 		frame.active = UiAdvanceAnimation(s.cameraZoom,tick).active;
 		frame.active |= UiAdvanceAnimation(s.cameraTop,tick).active;
 		frame.active |= UiAdvanceAnimation(s.cameraBottom,tick).active;
-		// 包络落定才开始新面板或子浮层，已可见的部件继续使用当前相机。
-		const bool cameraReady = s.cameraZoom.IsSame() && s.cameraTop.IsSame() && s.cameraBottom.IsSame();
 		double zoom = s.cameraZoom.val;
 		// More 的网格立即采用新布局；只对其自身包络保留原有的即时夹取。
 		if (s.panelButtons.HasButtons())
@@ -3505,7 +3677,7 @@ namespace Inkeys::UI::Bar
 			if (button && button->IsVisible()) anchor = Pixels(button->button, 1);
 			std::vector<PreviewHit> items;
 			std::vector<PreviewPanelGap> gaps;
-			frame.active |= hooks.advance(isOpen, {inputs, s.panelLayout, s.panelSandbox, Pixels(s.body, 1), anchor, cameraReady},
+			frame.active |= hooks.advance(isOpen, {inputs, s.panelLayout, s.panelSandbox, Pixels(s.body, 1), anchor},
 				frame, tick, s.renderer, items, gaps);
 			if (isOpen)
 			{
