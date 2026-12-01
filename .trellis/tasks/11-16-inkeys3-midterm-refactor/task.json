@@ -33,7 +33,8 @@
     "11-24-uink-1-1-adaptation",
     "11-24-draw3-phase-c13-particle-density",
     "11-26-inkeys-crash-recovery",
-    "12-01-draw3-pen-up-tail-rebalance"
+    "12-01-draw3-pen-up-tail-rebalance",
+    "12-01-draw3-phase-c3-encapsulation"
   ],
   "parent": null,
   "relatedFiles": [],
