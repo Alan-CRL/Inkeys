@@ -823,3 +823,26 @@ Migrated live deploy.json/pptcom_configuration.json fields into Inkeys::Config w
 ### Status
 
 [OK] **Completed**
+
+
+## Session 200: 合并 refactoring/drawpad-ui 到 refactoring/draw
+<!-- trellis-session: v=2 fp=e9224f8a6d6165c5 -->
+
+**Date**: 2026-12-02
+**Task**: 合并 refactoring/drawpad-ui 到 refactoring/draw
+**Branch**: `refactoring/draw`
+
+### Summary
+
+以 UI3 宿主与组件库结构为基底解决 15 个冲突，移植 Draw 的教学安全记账、激光可见内容与 Freeze 支持位；修正 UI 侧遗留的 UseTaskbarHeightAsScaleBase 过期断言；构建、i18n、41 项隐藏自检通过，3 条窗口合同失败为既有项；归档第三步资料并记录荧光笔多指混合、形状与画笔颜色不同步两条第3步后续待办
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `10db0ee2` | Merge branch 'refactoring/drawpad-ui' into refactoring/draw |
+| `639bf2a5` | docs(trellis): record the merged main bar inputs and two step 3 follow-ups |
+
+### Status
+
+[OK] **Completed**

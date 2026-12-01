@@ -8,8 +8,8 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-3.md`
-- **Total Sessions**: 199
-- **Last Active**: 2026-11-27
+- **Total Sessions**: 200
+- **Last Active**: 2026-12-02
 <!-- @@@/auto:current-status -->
 
 ---
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-3.md` | ~825 | Active |
+| `journal-3.md` | ~848 | Active |
 | `journal-2.md` | ~2054 | Archived |
 | `journal-1.md` | ~2615 | Archived |
 <!-- @@@/auto:active-documents -->
@@ -31,6 +31,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 200 | 2026-12-02 | 合并 refactoring/drawpad-ui 到 refactoring/draw | `10db0ee2`, `639bf2a5` | `refactoring/draw` |
 | 199 | 2026-11-27 | C1.6 教学安全模式与崩溃自动恢复墨迹 | `8def29db`, `de49be90`, `f56a4962`, `1fa8d721` | `refactoring/draw` |
 | 198 | 2026-11-20 | UI3 小尺寸界面模式实机反馈修正与收尾 | `de0f5e5b`, `b177ddc8` | `refactoring/drawpad-ui` |
 | 197 | 2026-11-19 | 修复主栏宽度意外拉伸/压缩 | `83e41105`, `c2470ae3` | `refactoring/drawpad-ui` |
