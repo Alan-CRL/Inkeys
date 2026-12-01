@@ -171,20 +171,20 @@ int RunDragSessionTests()
 	check(panelValues == panelBefore, "panel resolution preserves the layout snapshot");
 
 	const auto actions = PanelListId::EraserActions;
-	panelValues[actions] = {"Automatic", "Clear", "Divider", "Palm"};
+	panelValues[actions] = {"Automatic", "Clear", "Palm"};
 	auto& compactActions = panelValues[actions];
-	const PanelItemRef palm{actions, 3}, firstAction{actions, 0};
+	const PanelItemRef palm{actions, 2}, firstAction{actions, 0};
 	const auto compactInsert = ResolvePanelDrop(panelValues, palm, false, false, {firstAction});
 	check(compactInsert.action == DropAction::Insert && compactInsert.gap
 		&& ApplyPanelDropOrder(compactActions, palm, *compactInsert.gap, compactInsert.action, true)
-		&& compactActions == PanelList{"Palm", "Clear", "Automatic", "Divider"},
+		&& compactActions == PanelList{"Palm", "Clear", "Automatic"},
 		"compact insert preserves Clear between visible slots");
 	const PanelItemRef lastAction{actions, 2}, firstGap{actions, 0};
-	const auto edgeInsert = ResolvePanelDrop(panelValues, lastAction, false, false, {firstGap});
-	check(edgeInsert.action == DropAction::Insert && edgeInsert.gap
-		&& ApplyPanelDropOrder(compactActions, lastAction, *edgeInsert.gap, edgeInsert.action, true)
-		&& compactActions == PanelList{"Automatic", "Clear", "Palm", "Divider"},
-		"compact insert also preserves the omitted edge divider slot");
+	const auto backInsert = ResolvePanelDrop(panelValues, lastAction, false, false, {firstGap});
+	check(backInsert.action == DropAction::Insert && backInsert.gap
+		&& ApplyPanelDropOrder(compactActions, lastAction, *backInsert.gap, backInsert.action, true)
+		&& compactActions == PanelList{"Automatic", "Clear", "Palm"},
+		"compact insert back to the front keeps the hidden Clear in place");
 
 	const auto capsule = TrashBounds({0, 0, 400, 240}, 154, 170, 36);
 	check(capsule.left == 115 && capsule.right == 285 && capsule.top == 179 && capsule.bottom == 215,

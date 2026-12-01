@@ -487,8 +487,8 @@ namespace Inkeys::UI::Bar
 			if (second) pointer(before.geometry.items[8], WM_LBUTTONDOWN, true);
 			auto next = current;
 			next[PanelListId::EraserSizes] = second ? PanelList{"Medium","Large","Small"} : PanelList{"Large","Small","Medium"};
-			next[PanelListId::EraserActions] = second ? PanelList{"Clear","Palm","Divider","Automatic"}
-				: PanelList{"Palm","Automatic","Divider","Clear"};
+			next[PanelListId::EraserActions] = second ? PanelList{"Clear","Palm","Automatic"}
+				: PanelList{"Palm","Automatic","Clear"};
 			expect(owner.barButtonSet.ApplyPanelLayout(current, next) == BarButtonSetClass::ApplyResult::Applied,
 				"commit valid eraser permutations while open");
 			current = next;
@@ -522,13 +522,11 @@ namespace Inkeys::UI::Bar
 			for (size_t i = 1; i < order.size(); ++i)
 				expect(g.items[order[i-1]].right < g.items[order[i]].left, "presented eraser items follow their configured order");
 			expect(g.items[order[2]].right < g.dividers[0].left && g.dividers[0].right < g.items[order[3]].left
-				&& (second ? g.palm.right < g.dividers[1].left && g.dividers[1].right < g.automatic.left
-					: g.automatic.right < g.dividers[1].left && g.dividers[1].right < g.items[0].left),
-				"fixed and flexible dividers occupy their configured boundaries");
+				&& g.dividers[1] == EraserAttributeRect{},
+				"the fixed divider separates the two groups and no movable divider remains");
 			expect(moving.panelVisible && moving.menuVisible && moving.panelOpacity == 1
-				&& moving.geometry.items[4] != before.geometry.items[4] && moving.geometry.items[4] != g.items[4]
-				&& moving.geometry.dividers[1] != before.geometry.dividers[1] && moving.geometry.dividers[1] != g.dividers[1],
-				"eraser buttons and dividers move while both surfaces remain expanded");
+				&& moving.geometry.items[4] != before.geometry.items[4] && moving.geometry.items[4] != g.items[4],
+				"eraser buttons move while both surfaces remain expanded");
 			expect(std::abs(EraserRectCenterX(g.items[0])-EraserRectCenterX(g.anchor)) < 0.001,
 				"reordered large Clear stays on the eraser center");
 			for (const auto& frame : {moving, settled})
@@ -578,7 +576,10 @@ namespace Inkeys::UI::Bar
 			{ return nearRect(OffsetEraserRect(a, offset, 0), b, tolerance); };
 			bool matched = same(before.panel, after.panel) && same(before.menu, after.menu);
 			for (size_t i = 0; i < before.items.size(); ++i) matched &= same(before.items[i], after.items[i]);
-			for (size_t i = 0; i < before.dividers.size(); ++i) matched &= same(before.dividers[i], after.dividers[i]);
+			// 未使用的分割线槽（可移动分割线已移除）两边都是空矩形，平移时保持为空。
+			for (size_t i = 0; i < before.dividers.size(); ++i)
+				if (before.dividers[i] != EraserAttributeRect{} || after.dividers[i] != EraserAttributeRect{})
+					matched &= same(before.dividers[i], after.dividers[i]);
 			expect(matched, description);
 		};
 		expectGeometry(beforeRelease.geometry, release.geometry, absorbedX,
@@ -2285,18 +2286,17 @@ namespace Inkeys::UI::Bar
 			for(int f=0;f<90;++f)owner.eraserAttribute.Advance(owner,1.0/60,1,1,96,{0,0,narrowWidth,narrowHeight},{0,0},0,0);
 			owner.eraserAttribute.CommitPresented();const auto narrow=owner.eraserAttribute.PresentationSnapshot();
 			const double narrowCircleEndGap=narrow.geometry.reversed
-				?narrow.geometry.previews[0].left-narrow.geometry.dividers[1].right
+				?narrow.geometry.previews[0].left-narrow.geometry.dividers[0].right
 				:narrow.geometry.dividers[0].left-narrow.geometry.previews[2].right;
-			const double narrowAutomaticGap=narrow.geometry.reversed
+			const double narrowDividerGap=narrow.geometry.reversed
 				?narrow.geometry.dividers[0].left-narrow.geometry.palm.right
-				:narrow.geometry.automatic.left-narrow.geometry.dividers[1].right;
+				:narrow.geometry.items[0].left-narrow.geometry.dividers[0].right;
 			expect(narrow.panelVisible && narrow.geometry.horizontalOverflow && narrow.geometry.panel.Width()<=narrowWidth &&
 				std::abs((narrow.geometry.previews[1].left-narrow.geometry.previews[0].right)-EraserAttributeCircleGapDip)<0.001 &&
 				std::abs((narrow.geometry.previews[2].left-narrow.geometry.previews[1].right)-EraserAttributeCircleGapDip)<0.001 &&
 				std::abs(narrowCircleEndGap-EraserAttributeCircleGapDip)<0.001 &&
-				std::abs(narrow.geometry.items[0].left-narrow.geometry.dividers[0].right-EraserAttributeDividerGapDip)<0.001 &&
-				std::abs(narrow.geometry.dividers[1].left-narrow.geometry.items[0].right-EraserAttributeDividerGapDip)<0.001 &&
-				std::abs(narrowAutomaticGap-EraserAttributeDividerGapDip)<0.001 &&
+				std::abs(narrowDividerGap-EraserAttributeDividerGapDip)<0.001 &&
+				std::abs(narrow.geometry.automatic.left-narrow.geometry.items[0].right-EraserAttributeStandardGapDip)<0.001 &&
 				std::abs(narrow.geometry.automatic.Width()-ButtonTwoSideDip-EraserAttributeAutomaticArrowWidthDip)<0.001 &&
 				std::abs(narrow.geometry.items[4].Width()-ButtonTwoSideDip)<0.001 &&
 				std::abs(narrow.geometry.items[5].Width()-EraserAttributeAutomaticArrowWidthDip)<0.001,

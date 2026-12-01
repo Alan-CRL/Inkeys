@@ -65,7 +65,7 @@ export namespace Inkeys::UI::Bar
 			return keys;
 		}
 		case PanelListId::EraserSizes: return {"Small", "Medium", "Large"};
-		case PanelListId::EraserActions: return {"Clear", "Divider", "Automatic", "Palm"};
+		case PanelListId::EraserActions: return {"Clear", "Automatic", "Palm"};
 		case PanelListId::Count: break;
 		}
 		return {};
@@ -76,9 +76,17 @@ export namespace Inkeys::UI::Bar
 	inline PanelListNormalization Normalize(PanelListId id, PanelList values)
 	{
 		auto defaults = DefaultList(id);
+		// 橡皮动作列表已移除可移动分割线：旧配置去掉 Divider 后保留其余顺序（视为有改动，随后写回）。
+		bool stripped = false;
+		if (id == PanelListId::EraserActions)
+		{
+			const auto end = std::remove(values.begin(), values.end(), std::string("Divider"));
+			stripped = end != values.end();
+			values.erase(end, values.end());
+		}
 		// 逐表验证完整排列；跨页 key 与任何未知项一样使本表恢复默认。
 		if (std::is_permutation(values.begin(), values.end(), defaults.begin(), defaults.end()))
-			return { std::move(values), false };
+			return { std::move(values), stripped };
 		return { std::move(defaults), true };
 	}
 

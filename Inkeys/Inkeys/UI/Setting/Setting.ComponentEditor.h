@@ -283,14 +283,8 @@ namespace Inkeys::UI::Setting::ComponentEditor
 		if (!compact || source.list != Bar::PanelListId::EraserActions) return Bar::Move(items, source.index, to);
 		if (source.index >= items.size() || target.index > items.size()) return false;
 
-		// 小尺寸的清空以及被省略的边缘分割线保留原下标，只排列可见动作。
-		const auto first = std::find_if(items.begin(), items.end(), [](const auto& item) { return item != "Clear"; });
-		const auto last = std::find_if(items.rbegin(), items.rend(), [](const auto& item) { return item != "Clear"; });
-		const auto visible = [&](std::size_t index)
-		{
-			const auto it = items.begin() + index;
-			return *it != "Clear" && (*it != "Divider" || (it != first && it + 1 != last.base()));
-		};
+		// 小尺寸隐藏的清空保留原下标，只排列可见动作。
+		const auto visible = [&](std::size_t index) { return items[index] != "Clear"; };
 		if (!visible(source.index)) return false;
 
 		Bar::PanelList ordered;

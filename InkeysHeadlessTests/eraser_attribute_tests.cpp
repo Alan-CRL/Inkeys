@@ -74,7 +74,7 @@ int RunEraserAttributeTests()
 		using Item=EraserAttributeItem;
 		EraserAttributeLayoutInput input;
 		input.work={0,0,1400,900};input.main={500,420,800,505};input.anchor={615,425,685,495};
-		input.sizes={2,0,1};input.actions={Item::Palm,Item::Automatic,Item::None,Item::Clear};
+		input.sizes={2,0,1};input.actions={Item::Palm,Item::Automatic,Item::Clear};
 		for(const bool reversed:{false,true})
 		{
 			input.reversed=reversed;
@@ -82,12 +82,10 @@ int RunEraserAttributeTests()
 			const auto l=ResolveEraserAttributeLayout(input);
 			expect(std::abs(EraserRectCenterX(l.items[0])-EraserRectCenterX(input.anchor))<0.001,
 				"large clear stays centered on the eraser entry when it moves to the end of the action list");
-			expect(reversed
-				?l.items[0].right<l.dividers[0].left && l.dividers[0].right<l.palm.left
-					&& l.automatic.right<l.dividers[1].left && l.dividers[1].right<l.previews[2].left
-				:l.previews[1].right<l.dividers[0].left && l.dividers[0].right<l.palm.left
-					&& l.automatic.right<l.dividers[1].left && l.dividers[1].right<l.items[0].left,
-				"reversal changes segment order with the moved divider");
+			expect(l.dividers[1]==EraserAttributeRect{} && (reversed
+				?l.automatic.right<l.items[0].left && l.items[0].right<l.dividers[0].left && l.dividers[0].right<l.previews[2].left
+				:l.previews[1].right<l.dividers[0].left && l.dividers[0].right<l.palm.left && l.automatic.right<l.items[0].left),
+				"reversal mirrors the two groups around the only (fixed) divider and keeps the action order");
 			expect(l.palm.right<l.automatic.left && l.items[4].right==l.items[5].left
 				&& l.items[4].left==l.automatic.left && l.items[5].right==l.automatic.right
 				&& std::abs(EraserRectCenterX(l.menu)-EraserRectCenterX(l.automatic))<0.001,
@@ -105,31 +103,17 @@ int RunEraserAttributeTests()
 		{
 			input.reversed=reversed;
 			for(const auto actions:{
-				std::array{Item::Clear,Item::None,Item::Palm,Item::Automatic},
-				std::array{Item::Palm,Item::Automatic,Item::None,Item::Clear}})
+				std::array{Item::Clear,Item::Palm,Item::Automatic},
+				std::array{Item::Palm,Item::Automatic,Item::Clear}})
 			{
 				input.actions=actions;
 				const auto l=ResolveEraserAttributeLayout(input);
 				expect(l.items[0]==EraserAttributeRect{} && l.dividers[1]==EraserAttributeRect{}
 					&& l.dividers[0].Width()>0 && l.palm.right<l.automatic.left,
-					"compact omits the flexible divider at either edge after hiding clear");
+					"compact hides clear and keeps only the fixed divider");
+				expect(std::abs(EraserRectCenterX(l.panel)-EraserRectCenterX(input.anchor))<0.001,
+					"compact stays centered with a custom action order");
 			}
-			input.actions={Item::Palm,Item::None,Item::Clear,Item::Automatic};
-			const auto l=ResolveEraserAttributeLayout(input);
-			expect(l.items[0]==EraserAttributeRect{} && std::abs(EraserRectCenterX(l.panel)-EraserRectCenterX(input.anchor))<0.001,
-				"compact stays centered with a visible flexible divider");
-			expect(reversed
-				?l.automatic.right<l.dividers[0].left && l.dividers[0].right<l.palm.left
-					&& l.palm.right<l.dividers[1].left && l.dividers[1].right<l.previews[2].left
-				:l.previews[1].right<l.dividers[0].left && l.dividers[0].right<l.palm.left
-					&& l.palm.right<l.dividers[1].left && l.dividers[1].right<l.automatic.left,
-				"compact retains an interior flexible divider before reversing segments");
-			const auto divider=l.dividers[reversed?0:1];
-			const double left=reversed?l.automatic.right:l.palm.right;
-			const double right=reversed?l.palm.left:l.automatic.left;
-			expect(std::abs(divider.left-left-EraserAttributeDividerGapDip)<0.001
-				&& std::abs(right-divider.right-EraserAttributeDividerGapDip)<0.001,
-				"compact flexible divider keeps the 2 DIP gap on both sides");
 		}
 	}
 	{
@@ -201,11 +185,11 @@ int RunEraserAttributeTests()
 			std::abs(l.dividers[0].left-l.previews[2].right-16.0)<0.001,
 			"circle group has four16 DIP edge gaps");
 		expect(std::abs(l.items[0].left-l.dividers[0].right-2.0)<0.001 &&
-			std::abs(l.dividers[1].left-l.items[0].right-2.0)<0.001 &&
-			std::abs(l.automatic.left-l.dividers[1].right-2.0)<0.001 &&
+			l.dividers[1]==EraserAttributeRect{} &&
+			std::abs(l.automatic.left-l.items[0].right-5.0)<0.001 &&
 			std::abs(l.palm.left-l.automatic.right-5.0)<0.001 &&
 			std::abs(l.panel.right-l.palm.right-5.0)<0.001,
-			"divider sides follow the main bar (2 DIP), adjacent buttons and the panel edge keep5 DIP");
+			"divider side follows the main bar (2 DIP); clear, automatic, palm and the panel edge keep5 DIP");
 		expect(std::abs(l.palm.Width()-70.0)<0.001 && std::abs(l.palm.Height()-70.0)<0.001 && l.palm==l.items[10],
 			"palm eraser toggle is a standard70x70 button directly adjacent to automatic with no divider or expansion arrow");
 		expect(std::abs(l.items[1].Width()-(l.previews[0].Width()+ButtonGapDip*2))<0.001,
@@ -316,7 +300,8 @@ int RunEraserAttributeTests()
 			expect(std::abs((l.items[i+1].top+l.items[i+1].bottom)-(l.panel.top+l.panel.bottom))<0.001,"all circle centers vertically centered");
 		}
 		expect(l.items[1].right<=l.items[2].left+0.001 && l.items[2].right<=l.items[3].left+0.001,"circle hit regions remain disjoint after clipping");
-		if(reversed)expect(l.palm.right<l.items[0].left && l.items[4].right<l.palm.left && l.items[0].right<l.previews[0].left,"B reversal exchanges complete side groups");
+		// 倒转时两组以固定分割线为界互换位置，动作组内保持 Clear/Automatic/Palm 顺序。
+		if(reversed)expect(l.items[0].right<l.items[4].left && l.automatic.right<l.palm.left && l.palm.right<l.previews[0].left,"B reversal exchanges complete side groups");
 		else expect(l.previews[2].right<l.items[0].left && l.items[0].right<l.items[4].left && l.items[5].right<l.palm.left,"B standard circles/clear/automatic/palm order");
 		const double expectedClear=EraserRectCenterX(input.anchor);
 		expect(std::abs(EraserRectCenterX(l.items[0])-expectedClear)<0.001,"clear stays anchored while asymmetric sides extend independently");
@@ -326,20 +311,19 @@ int RunEraserAttributeTests()
 		expect(huge.previewDiameters[2]*input.zoom==240*dpi && huge.panel.Height()==input.main.Height(),"oversized test circle remains round at real diameter and does not expand panel");
 		input.work.right=300;const auto narrow=ResolveEraserAttributeLayout(input);
 		const double narrowCircleEndGap=input.reversed
-			?narrow.previews[0].left-narrow.dividers[1].right
+			?narrow.previews[0].left-narrow.dividers[0].right
 			:narrow.dividers[0].left-narrow.previews[2].right;
-		const double narrowAutomaticGap=input.reversed
+		const double narrowDividerGap=input.reversed
 			?narrow.dividers[0].left-narrow.palm.right
-			:narrow.automatic.left-narrow.dividers[1].right;
+			:narrow.items[0].left-narrow.dividers[0].right;
 		expect(narrow.horizontalOverflow && narrow.panel.Width()<=300.001 && narrow.previewDiameters==huge.previewDiameters &&
 			narrow.items[0].Width()==ButtonTwoSideDip && narrow.automatic.Width()==ButtonTwoSideDip+EraserAttributeAutomaticArrowWidthDip &&
 			narrow.items[4].Width()==ButtonTwoSideDip && narrow.items[5].Width()==EraserAttributeAutomaticArrowWidthDip &&
 			std::abs((narrow.previews[1].left-narrow.previews[0].right)-EraserAttributeCircleGapDip)<0.001 &&
 			std::abs((narrow.previews[2].left-narrow.previews[1].right)-EraserAttributeCircleGapDip)<0.001 &&
 			std::abs(narrowCircleEndGap-EraserAttributeCircleGapDip)<0.001 &&
-			std::abs(narrow.items[0].left-narrow.dividers[0].right-EraserAttributeDividerGapDip)<0.001 &&
-			std::abs(narrow.dividers[1].left-narrow.items[0].right-EraserAttributeDividerGapDip)<0.001 &&
-			std::abs(narrowAutomaticGap-EraserAttributeDividerGapDip)<0.001,
+			std::abs(narrowDividerGap-EraserAttributeDividerGapDip)<0.001 &&
+			std::abs(narrow.automatic.left-narrow.items[0].right-EraserAttributeStandardGapDip)<0.001,
 			"narrow workspace clips normal-layout overflow without compacting normal gaps or controls");
 		input.lockedMenuSide=1;const auto locked=ResolveEraserAttributeLayout(input);expect(locked.menuBelow,"popup direction lock is independent of pointer");
 	}

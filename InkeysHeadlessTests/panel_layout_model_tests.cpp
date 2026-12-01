@@ -14,7 +14,7 @@ int RunPanelLayoutModelTests()
 	{
 		if (!ok) { ++failures; std::cerr << "[PanelLayout] " << message << '\n'; }
 	};
-	const std::size_t counts[]{12, 5, 4, 4, 3, 3, 17, 6, 12, 3, 4};
+	const std::size_t counts[]{12, 5, 4, 4, 3, 3, 17, 6, 12, 3, 3};
 	static_assert(sizeof(counts) / sizeof(counts[0]) == static_cast<std::size_t>(PanelListId::Count));
 	for (std::size_t i = 0; i < static_cast<std::size_t>(PanelListId::Count); ++i)
 	{
@@ -46,17 +46,23 @@ int RunPanelLayoutModelTests()
 		"a shape from another page resets the receiving list");
 
 	auto actions = DefaultList(PanelListId::EraserActions);
-	expect(Move(actions, 0, 3) && actions == PanelList{"Divider", "Automatic", "Palm", "Clear"},
+	expect(actions == PanelList{"Clear", "Automatic", "Palm"}, "eraser actions no longer contain the movable divider");
+	// 旧配置中的可移动分割线去掉后保留其余顺序，并标记为有改动。
+	const auto legacy = Normalize(PanelListId::EraserActions, {"Palm", "Divider", "Clear", "Automatic"});
+	expect(legacy.changed && legacy.list == PanelList{"Palm", "Clear", "Automatic"},
+		"legacy divider is stripped while the remaining order is kept");
+	expect(!Normalize(PanelListId::EraserActions, {"Palm", "Clear", "Automatic"}).changed, "current eraser actions stay unchanged");
+	expect(Move(actions, 0, 2) && actions == PanelList{"Automatic", "Palm", "Clear"},
 		"move to the last index");
-	expect(Move(actions, 3, 0) && actions == DefaultList(PanelListId::EraserActions), "move back to the first index");
+	expect(Move(actions, 2, 0) && actions == DefaultList(PanelListId::EraserActions), "move back to the first index");
 	const auto original = actions;
 	expect(!Move(actions, actions.size(), 0) && !Move(actions, 0, actions.size())
 		&& !Move(actions, 1, 1) && actions == original, "invalid and same-index moves preserve order");
 
 	// 交换两个可见动作时，跳过的动作仍留在原下标。
-	expect(Swap(actions, 1, 3) && actions == PanelList{"Clear", "Palm", "Automatic", "Divider"},
-		"swap preserves intervening and leading entries");
-	expect(Swap(actions, 3, 1) && actions == original, "swap restores original order");
+	expect(Swap(actions, 0, 2) && actions == PanelList{"Palm", "Automatic", "Clear"},
+		"swap preserves intervening entries");
+	expect(Swap(actions, 2, 0) && actions == original, "swap restores original order");
 	PanelList empty;
 	expect(!Swap(actions, actions.size(), 0) && !Swap(actions, 0, actions.size())
 		&& !Swap(actions, 1, 1) && actions == original && !Swap(empty, 0, 0),
