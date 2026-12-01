@@ -69,6 +69,14 @@ UI3 基础模块的命名空间统一为 `Inkeys::UI::UI3`。文件名 `UI3.<Nam
 
 根模块 `Inkeys.UI.UI3`（`UI3.cppm`）`export import` 全部分区与全部独立模块，是产品层的唯一常规入口。
 
+Bar 产品分区（`Inkeys.UI.Bar:<Name>`）：
+
+| 分区 | 内容 |
+| --- | --- |
+| `:MainContent` | 实栏和预览共用的主栏内容布局、视觉目标、绘制及悬停提示 |
+| `:ContentInstance` | 设置预览宿主、独立视觉和沙盒状态、确认后的命中 |
+| `:DrawAttribute` | 绘制属性的共享布局、目标写入、面板/笔型菜单/曲线与提示绘制 |
+
 ### 产品层的引用约定
 
 - 产品层翻译单元在全局作用域写一行 `using namespace Inkeys::UI::UI3;`，之后不加限定地使用 UI3 名字。不得在 `namespace Inkeys::UI::Bar` 里再写 using 指令或 using 声明把 UI3 名字引进 Bar（迁移期垫片，已全部删除）。

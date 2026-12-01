@@ -1676,6 +1676,8 @@ BarLaserPreviewLayerGeometry ResolveBarLaserPreviewLayerGeometry(
 
 #### 3. Contracts
 
+- 绘制属性布局由 `Inkeys.UI.Bar:DrawAttribute` 的 `ResolveDrawAttributeLayout` 从显式传入的面板列表、笔族、栏高、间距、展开侧和水平限位解析。实栏引用现有部件，设置预览自持部件，两边共享 `DrawAttributeParts` 视图、`InitializeDrawAttribute`、`SubmitDrawAttributeTargets` / `SyncDrawAttributeTargets` 及主面板、笔型菜单、曲线和提示的绘制函数。绘制通过调用方的 `UIRendering` 和 `BarPenPreviewRenderer` 完成。
+- 实栏的帧阶段、兼容态、指针与取色器派发、脏区及窗口工作区由原 owner 管理。设置预览根据沙盒笔型、颜色、粗细和菜单状态生成视觉输入。切笔型后用对应笔族的粗细列表，选色或选档仅更新本地视觉。宿主只传笔宽换算上下文，不借用实栏的偏好、画布或命中表。设置预览的像素对照和拖放协议见 [设置组件页](settings-component-editor.md)。
 - 绘制属性使用已提交的 `UI.Bar.Panels.Draw` 顺序。`Colors[k]` 占颜色网格第 k 槽（列 `k/2`、行 `k%2`，x = 5 + 35 × 列，`primaryBar` 为 true 时 y 取 5/40，否则取 115/150）；`PenTypes[i]` 占 y = 5 + 35 × i 的笔型槽，扩展箭头跟随选中笔型。
 - 粗细按笔族取 `ThicknessBrush`（硬笔和软笔共用）、`ThicknessHighlighter` 或 `ThicknessLaser`。前两者的四槽 x = 110/145/180/215，Adjust 小三角随其槽位移动；Laser 的三槽 x = 145/180/215。档位数值、选中与点击按 Fine/Medium/Coarse 的语义，命中采用对应按钮的布局矩形。坐标在应用面板倍率前取值。
 

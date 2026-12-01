@@ -494,6 +494,13 @@ Wrong：所有控件等待浮条动画完毕，所有拖动 preserveMoveSamples=
 - `UI.Bar.Panels.Geometry.Pages` 决定 Regular、Solid、CoordinateFunction 的页签顺序。点击按 `ShapeToolbarCategory` 请求目标页；打开时仍定位到当前工具所属页。
 - 同组的 `Regular`、`Solid`、`CoordinateFunction` 只允许页内排序。配置默认项与运行时图形目录共用 `Bar.ShapeCategoryCatalog.inc` 的行；`CanPlaceOnMainBar(PanelListId)` 返回 false，形状条目不能放进主栏。
 
+## 图形属性面板共享视觉
+
+- `ResolveGeometryRows`、`PositionGeometryPanel` 和 `ResolveGeometryAttributeLayout` 根据 `GeometryAttributeVisualInput` 计算行尺寸、面板位置、网格、页签和参数/样式槽。实栏与设置预览分别持有 `GeometryAttributeVisuals`，共用 `AdvanceVisuals`、`PrepareVisuals`、`DrawVisuals`，各自传入工具、布局、测字和视觉反馈。预览仅缓存目标网格与行尺寸，按页、尺寸、工具、内容和字体代次失效，再用当帧锚点和工作区定位。
+- 实栏适配器负责读取已提交布局与真实工具快照、窗口工作区、关闭、呈现回执、脏区、长按固定、业务派发和交互线程轮播唤醒。设置预览持有自己的沙盒页签、工具、参数及图标。动画开启且 Regular 页落定时，未选中正多边形的轮播使用预览帧时钟每 1.8 s 换图标，不请求实栏交互线程。
+- 设置预览按已确认的圆角底板、按钮命中快照和裁剪判定点击、悬停与拖放。小尺寸用共享 500 ms 悬停提示显示命中的类别标签。未来类别占位项可以排序，普通点击与悬停均无类别命中。排序及快照提交见 [设置组件页](settings-component-editor.md)。
+- `--ui3-host-offscreen-test` 覆盖透明角、占位项、预览轮播隔离和小尺寸标签，像素对比使用两档各自的锚点槽并断言实栏和预览的面板区域有内容。实栏保留形状属性、脏区、golden 与 trace 门禁。
+
 ## 界面尺寸模式（小尺寸）
 
 - 小尺寸（`SizeMode=1`）：形状步骤栏与主栏分离，间距同附属面板（5 DIP）；形状类别为 1×1 网格，最多 12 列，类别不显示文字。详见 rendering-and-ui.md「UI3 界面尺寸模式」。

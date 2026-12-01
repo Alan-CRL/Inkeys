@@ -8,8 +8,10 @@
 
 ## 2. Signatures
 
-- `Inkeys::UI::Bar::BarContentInstance`：`SetLayout(model, revision)`、`Lift(Position, revision)`、`Place(accepted, originalGap, revision)`、`PlaceSwap(accepted, target, revision)`、`CancelLift()`、`SetMoreExpanded(bool)`、`Suspend()`、`Advance(PreviewInputs) -> PreviewFrame`、`Draw(FrameTarget&, frame)`、`ConfirmFrame(frameId, succeeded)`、`Geometry()`、`HitTest(point)`、`InsertionGaps(point)`、`NearestGaps(point, segment)`、`DrawGhost(target, source, point, hint, dangerOutline)`、`DrawFollowingHint(...)`。
-- 预览输入接口：`Press(hit)`、`SetClosePressed(bool)`、`ReleasePress()`、`Activate(hit)`、`ShouldDismissMoreOnPress(overPreview, point)`。
+- `Inkeys::UI::Bar::BarContentInstance`：`SetLayout(model, revision)`、`Lift(Position, revision)`、`Place(accepted, originalGap, revision)`、`PlaceSwap(accepted, target, revision)`、`CancelLift()`、`SetMoreExpanded(bool)`、`Suspend()`、`Advance(PreviewInputs) -> PreviewFrame`、`Draw(FrameTarget&, frame)`、`ConfirmFrame(frameId, succeeded)`、`Geometry()`、`HitTest(point, includeDragOnly)`、`InsertionGaps(point)`、`NearestGaps(point, segment)`、`DrawGhost(target, source, point, hint, dangerOutline)`、`DrawFollowingHint(...)`。
+- 预览输入接口：`Press(hit)`、`SetClosePressed(bool)`、`ReleasePress()`、`Activate(hit)`、`ShouldDismissMoreOnPress(overPreview, point)`、`ShouldDismissPanelOnPress(overPreview, point)`。
+- 属性面板接口：`SetPanelLayout(values, revision)`、`OpenPanel()` / `ClosePanel()`、`SetPanelHooks(panel, hooks)`、`LiftPanelItem(ref, revision)`、`PlacePanelItem(accepted, target, swap, revision)`、`PanelGaps(point)`、`DrawGhost(target, PanelItemRef, point, hint)`。
+- `PreviewHitKind::PanelItem` 携带 `PanelItemRef { list, index }`，其中 `index` 是未移除抓起项及隐藏项的模型下标。`PanelSurface` 表示面板底板，吞留白点击。`PanelControl` 表示不可排序的沙盒控件。`HitTest(point, includeDragOnly = false)` 只在起拖候选和面板落点查询中启用占位项的拖放命中。
 - 编排与绘制接口见 §3.1，分别定义于 `Bar.MainContent.cppm`、`Bar.ContentInstance.cppm`，按钮推进使用 `Bar::AdvanceButtonVisual`。
 - `Inkeys::UI::UI3::DragSession`：`Press / BeginDragging / Move / Release / Cancel`，`Phase / Payload / Point / Origin / PointerId / Kind`；`ReleaseResult { None, Click, Drop }`。
 - `Inkeys::UI::Setting::ComponentEditor`：`Draw(ImGuiWindow* scrollWindow, void(*queueWrite)(), float pageOpacity, bool inputBlocked)`、`BeginLibraryDrag(componentId, screenPoint, touch)`、`DragActive()`、`PreviewPressInput<Instance, Hit>`、纯函数 `ResolveDrop(model, source, catalog, trash, outsidePreview, more, gaps) -> DropTarget`；拖动帧入口 `ResolveDragFrameDrop` 同时处理落点与 More 停留，`TrashBounds(preview, bodyBottom, width, height)` 求胶囊几何。
@@ -25,18 +27,23 @@
   1. `Project` 中在样式变化时调用 `ResolveSelectStyle`、`ResolveDrawStyle`、`ResolveEraserStyle`、`ResolveGeometryStyle`、`ResolveWhiteboardStyle`、`ResolvePierceStyle`，再由 `ResolveMainBarPresentation` 投影尺寸、隐藏与状态。共享 `ResolveBarButtonListLayout` 计算布局，宿主用目标包络更新相机。
   2. `ResolveMainBarBatch` → `ApplyMainBarButtonTargets`（含 `AnchorHiddenBarButton`，预览也用它为抓起项补锚点）→ `ApplyMainBarBodyTargets`（`mainButtonWidth = std::nullopt`，居中）→ 推进底板及本体的 `Bar::AdvanceButtonVisual`。底板与按钮沿用同一批次相位。
   3. `ApplyMainBarMoreTargets` → `PositionContentMore` → 推进 More 的进度和透明度、面板按钮、X 形状及 `AdvanceSvgVisual`；关闭动画时先把 More 进度和透明度同步到目标再定位。随后推进批次时间轴，更新几何与 `UpdateMainBarHoverHint`，提示显示时调用 `PositionMainBarHoverHint`。绘制共用 `DrawContentBody`、`DrawContentMore`、`DrawContentHint`。
-- 预览按钮为独立克隆（`state = &localState`、`clickFunc` 为空），自持布局、动画时钟、`UIRendering`、字号与格式缓存、光照及输入。沙盒工具模式默认 `IdtPen`／软笔，无画布内容、白板或放映会话；`whiteboardEnabled`、`freezeAvailable`、`settingsVisible` 是宿主的 `PreviewInputs`，设置宿主当前沿用三个默认 `true`。预览自行持有工具模式、按压和 More 展开状态，既不读取也不修改实栏的运行实例、`BarAtomic`、`floating_window`、光照、脏区或命中。全局已应用主题、透明度、动画开关与速率、选择/穿透模式配置和图形工具样式可以只读共享；`GetStateModeSnapshot` 在这里供图形工具规格与固定状态取样，沙盒的选中工具由本地模式决定。克隆后按沙盒状态应用样式（`ApplyStyle`）时，`immediate`（新建实例与首帧）除文字外还以 `InitializationFromResource` 直接换图标；`TransitionContent` 的图标总会淡出淡入，只用于状态真正变化。
+- 预览按钮为独立克隆（`state = &localState`、`clickFunc` 为空），自持布局、动画时钟、`UIRendering`、字号与格式缓存、光照及输入。沙盒默认 `IdtPen`／软笔，无画布、白板或放映会话。预览独占工具模式、More、属性面板开合及面板部件。笔型、颜色、粗细、形状页签/参数/样式、橡皮尺寸/自动/手掌/灵敏度点击只改变沙盒。笔型切换后按笔族选粗细列表。预览橡皮光标按出厂默认值初始化，清空在沙盒内为空操作。预览不派发真实画布或主栏动作，不固定形状，不读取实时笔宽/颜色/图形/橡皮偏好，不调用 `GetStateModeSnapshot()`。克隆后的 `ApplyStyle` 首帧直接初始化文字和图标。状态真正变化才用 `TransitionContent` 做淡出淡入。
+- 沙盒的外部只读输入限于以下入口。
+  - 设置宿主读取 `ReadBarLayout()`、`ReadPanelLayout()` 与组件目录，跟随已应用的 `sizeMode`，没有预览内换档。读取 `widgetPosition.primaryBar` 的原子发布值写入 `PreviewInputs::panelBelow`，这是唯一直接取样的实栏运行状态。
+  - 设置宿主调用 `ReadPenWidthContext()` 写入 `PreviewInputs::drawPenContext`，供共享粗细解析做设备、DPI 和像素尺寸换算。它不传笔型、来源、档位或当前笔宽。
+  - 显示环境共用主题/透明度、动画开关/速率、图标方向、光影和字号显示设置、选择/穿透模式配置、国际化/字体及渲染设备与资源。设置宿主当前沿用 `whiteboardEnabled`、`freezeAvailable`、`settingsVisible` 的默认 `true`。实栏运行实例、`BarAtomic`、窗口、光照、脏区与命中仍由各自 owner 持有。
+- `PreviewPanelHooks` 接入各面板的包络、视觉推进、绘制、按压/抬起、沙盒激活、抓起/放回/取消和幽灵。回调不可重入，仅捕获预览实例自持的状态，参数引用限当次调用。实例先清按压再调用 `release`，回调触发的关闭要等返回后。关闭后仍推进并绘制退场视觉。暂停、目标丢失或设备换代均通过可重复调用的 `discardDeviceCaches` 退役面板本地设备缓存。
 - 预览主列表与实栏 `buttonList` 同序：A1（大尺寸 Redo 在 Recall 前；小尺寸按独立 Redo 条目的配置位置）→ 交界线 → B1 → More 入口 → 交界线 → A2（Pierce 在 Freeze 前）。大尺寸预览将 Redo 作为 Recall 的伴随项；小尺寸 Redo 是可在 A1 内独立排序的固定项，拥有单独的编辑槽；Redo 与 Recall 的槽位直接按配置顺序排布。More 面板另有同序列表。用户配置中不可见的条目留在模型；已入运行列表后因投影而隐藏的实例留在列表和批次快照，按锚点收拢淡出；抓起项（及大尺寸撤回的 Redo、定格的穿透等伴随项）直接移出运行列表，其余按钮靠布局动画补位；本体退场项先画，命中与缝隙只使用可见项。布局替换时 `Rebuild` 沿实栏 `Load` 的身份规则：单例按 ID 复用，可重复 ID 在同段仅有一份时可换位复用，多份须数量、位置和可见性逐项相同才整组复用。`Place`/`PlaceSwap`/`CancelLift` 放回抓起项时用 `Fresh(id)` 换新克隆（单例同步替换 `singletons[id]`，伴随项一并换新），在目标位置像组件库新增项一样播放加入动画；`PlaceSwap` 直接交换 `entries` 两项，对方沿用原实例靠布局动画移动。
-- 相机按目标栏高和含阴影的目标宽高包络取等比适配，独立于实栏 `configZoom` 与任务栏基准。`IconOrder` 2/3 按固定方向，其余左到右。预览块上沿紧贴标题，主栏上方常驻一行 More 的回弹峰值预留（含锚点间隔与阴影）；More 达到两行及以上时随目标网格向下扩展，下方约留一行。相机目标随布局或可用尺寸改变，经 `EaseOutCubic` 过渡；新网格立即受目标包络限制。`frame.bounds` 是从宿主局部原点起的稳定矩形，供裁框、布局和放下判断；`frame.extent.height <= inputs.height`。单独开合 More 不改变主栏位姿、缩放或裁框。
-- 几何仅在 `ConfirmFrame(frameId, true)` 成功确认后发布；悬停与命中共用层级判定（本体与 More 面板重叠时本体优先）。普通悬停提示仅在小尺寸启用，新的鼠标移动登记来源，沿共享的 500 ms 延时及布局/More 动画门禁。
+- 相机按目标栏高和含阴影的目标宽高包络取等比适配，独立于实栏 `configZoom` 与任务栏基准。`IconOrder` 2/3 按固定方向，其余左到右。预览块上沿紧贴标题，主栏上方常驻一行 More 的回弹峰值预留（含锚点间隔与阴影）；More 达到两行及以上时随目标网格向下扩展，下方约留一行。相机目标随布局或可用尺寸改变，经 `EaseOutCubic` 过渡；新网格立即受目标包络限制。`frame.bounds` 是从宿主局部原点起的稳定矩形，供裁框、布局和放下判断；`frame.extent.height <= inputs.height`。单独开合 More 不改变主栏位姿、缩放或裁框。属性面板的 `extent` 以主栏顶部中心为原点，加入当前与目标的可视包络，含菜单、退场、换边、阴影和回弹。相机稳定后从对应工具锚点展开，开合和换边期间保留当前锚点与退场侧几何，直到视觉退场再释放预留。
+- 几何仅在 `ConfirmFrame(frameId, true)` 成功确认后发布；悬停与命中共用层级判定（本体与 More 面板重叠时本体优先）。属性面板以已确认底板、控件和可排序项做命中，形状采用实栏同款圆角快照和裁剪。外接矩形角落不产生按钮命中，底板透明角按面板外处理。普通悬停提示仅在小尺寸启用，新的鼠标移动登记来源，沿共享的 500 ms 延时及布局/More 动画门禁。形状类别提示从已确认命中的类别取标签，轮播使用预览时钟。提示和轮播期限随 `PreviewFrame` 发布给设置宿主推进后续帧。
 
 ### 3.2 输入与拖放（C3、C5）
 
 - 设置宿主由 `PreviewPressInput` 的单一 `DragSession` 管理按压、捕获、阈值和取消，组件库拖动共用此会话。状态机独立于主栏与 ImGui，只接受当前接触 ID；鼠标阈值 4 DIP，触摸/笔 10 DIP，按宿主像素比换算。资源未就绪禁止起拖。
-- 按下记录已呈现的 kind、position、revision，立即给按压视觉并停止悬停；与实栏一致以 `StopButtonHoverVisual(button, true, preserveVisual=true)` 保留当前底色交给按压态续接（不清零，否则选中底或悬停底一帧消失，表现为闪黑）。跨过阈值时，`Lift` 在标记抓起前先调用 `ReleasePress`；抓起项移出运行列表与装箱序列，仍保留原 `Position`。`InsertionGaps` 返回移除前的模型缝隙编号，原位放下保留夹在中间的隐藏项顺序。普通抬起只有在预览命中范围内、`DragSession` 判为 `Click` 且同 kind、position、revision 时才 `Activate`；拖动抬起只处理放下。固定交界线不能抓起，按下短暂提示。
-- X 按 `ButtonPointerState` 的捕获语义处理：移出松开视觉，移回且仍按住恢复；同一 revision 内在 X 上抬起关闭，以该次输入的 `presentedHit` 为准。工具项点击只切换沙盒的选择/绘制/橡皮/图形，不打开属性面板；其他普通按钮只给按压反馈。
+- 按下记录已呈现的 kind、revision 和 `variant<Position, PanelItemRef>` 身份，立即给按压视觉并停止悬停；与实栏一致以 `StopButtonHoverVisual(button, true, preserveVisual=true)` 保留当前底色交给按压态续接（不清零，否则选中底或悬停底一帧消失，表现为闪黑）。跨过阈值时，`Lift` 在标记抓起前先调用 `ReleasePress`；抓起项移出运行列表与装箱序列，仍保留原 `Position`。`InsertionGaps` 返回移除前的模型缝隙编号，原位放下保留夹在中间的隐藏项顺序。普通抬起只有在预览命中范围内、`DragSession` 判为 `Click` 且同 kind、身份、revision 时才 `Activate`；拖动抬起只处理放下。固定交界线不能抓起，按下短暂提示。
+- X 按 `ButtonPointerState` 的捕获语义处理：移出松开视觉，移回且仍按住恢复；同一 revision 内在 X 上抬起关闭，以该次输入的 `presentedHit` 为准。点击未选中的工具先切换沙盒模式。再点已选中的绘制、图形、橡皮工具切换相应面板开合。同一时刻只展开一个属性面板，与 More 互斥。宿主只在预览与裁剪范围内、已确认几何可用时处理面板外左/右键按下，面板内及工具锚点保留原点击归属。其他普通按钮只给按压反馈。
 - More 入口点击切换，X 点击收起，面板项按 `closeMoreAfterAction` 决定是否收起。组件页提交期间，设置客户区内在 More 入口、面板及其内容之外按下左/右键会收起；几何未确认时跳过外按收起。没有可见 More 项时禁止展开，布局替换或放下使其清空时清除展开状态。任意拖动来源在裁框内命中已呈现的 More 入口满 0.5 秒可自动展开，与落点能否收纳独立；每次进入只消费一次，移出 More、离开裁框或取消时重置计时，空 More 不展开也不标脏。
-- 设置宿主每帧读取 `ReadBarLayout()`，布局替换时取消拖动并调用 `SetLayout`；处理输入后 `Advance`，按需绘制并确认预览纹理（静止时复用），再合成及处理落点。Esc、失焦、页面退场或未再提交、活动项被夺、输入来源变化、鼠标物理主键已松开而 ImGui 仍报告按住连续三帧，以及设备换代、目标或预览/浮层绘制失败，统一走 `Cancel()`，清按压、抓起和捕获。目标失效时下一帧开始前丢弃本地 context 与两张纹理并重建，已排进当帧绘制列表的 SRV 保持有效。
+- 设置宿主每帧通过 `SyncLayout` 比较 `ReadBarLayout()`（含已应用尺寸）与 `ReadPanelLayout()`，任一变化即取消按压和拖动、释放捕获、清除按下快照并更新实例 revision，再调用相应的 `SetLayout` 或 `SetPanelLayout`；处理输入后 `Advance`，按需绘制并确认预览纹理（静止时复用），再合成及处理落点。Esc、失焦、页面退场或未再提交、活动项被夺、输入来源变化、鼠标物理主键已松开而 ImGui 仍报告按住连续三帧，以及设备换代、目标或预览/浮层绘制失败，统一走 `Cancel()`，清按压、抓起和捕获。目标失效时下一帧开始前丢弃本地 context 与两张纹理并重建，已排进当帧绘制列表的 SRV 保持有效。
 - 【2026-11-26】设置 Pointer 路由把系统取消的触摸/笔接触写成“指针移出窗口后松开”；触摸/笔拖动（`DragSession` 非 Idle 且 kind 非 Mouse）期间 ImGui 指针位置无效即 `Cancel()`，不得按预览区外放下处理（否则可删除项被误删）。鼠标不适用该规则：backend 的 `WM_MOUSELEAVE` 同样写无效坐标，鼠标拖出窗口松开仍按原放下语义。
 - 放下时预览区域取整个已呈现 `frame.bounds`（含上下预留），垃圾桶优先，区外不考虑缝隙或 More。区内命中 More 入口优先检查能否追加到 More 末尾，其余缝隙按距离依次用 `CanPlace` 过滤。More 拒收只有一项例外：空 B1 的插入缝锚在 More 边缘，命中范围向按钮内延伸半个 `ButtonGapDip`（按预览缩放换算），因此用户分割线（库来源或已有实例）仍可落合法的 B1 缝隙。More 面板不收分割线，重叠的 A1/A2 缝也不适用此例外。
 
@@ -52,6 +59,15 @@
 | 组件库项 | 压在条目上（不在插入缝内） | 插入到该条目所在段按距离最近的合法缝 | `Insert`，添加 |
 | 组件库项 | 其他位置（含垃圾桶和预览区外） | 预览内：此处不可放置；垃圾桶/预览区外：松手取消添加 | `CancelAdd`，放弃 |
 
+属性面板共用鼠标/触摸/笔阈值、抓起、取消、幽灵和跟随提示。面板抓起期间立即隐藏垃圾桶胶囊并停止其命中。固定分割线没有抓起身份。橡皮小尺寸隐藏的 Clear 及省略的边缘分割线保留原槽，插入只重排可见项。
+
+| 面板落点 | 动作 | 跟随提示 |
+| --- | --- | --- |
+| 同一列表的合法缝隙（含边缘） | `Insert`，按移除前下标换算后插入，显示插入线 | `DragInsert` |
+| 同一列表的另一项，无合法缝隙 | `Swap`，交换两项 | `DragSwap` |
+| 跨列表（含另一形状页）、主栏或 More、非排序控件、面板外、裁剪外、垃圾桶位置 | `NotAllowed`，回位 | `DragNotHere` |
+
+- 面板放下由 `ResolvePanelFrameDrop` 读取确认后的命中与插入缝。`CommitPanelDrop` 以按下时的面板快照为 expected 调用 `ApplyPanelLayout(expected, next)`，仅 `Applied` 调用一次 `QueueConfigWrite()` 并放回到新槽。过期、原位或非法放下均回位，渲染回调不写盘。
 - `Move` / `Insert` / `Remove` 生成模型后，由 `ApplyBarLayout(expected, next)` 发布。仅 `Applied` 入队 `QueueConfigWrite`，插入或移动时还调用 `Place`；松手后 `Cancel(true)` 再读取已发布布局并 `SetLayout`。拒绝或过期时回位且不入队。拖动中不做边缘自动滚动：预览固定在页面上方（§3.3），拖动目标始终可见，下方滚动视口在拖动期间保持不动。
 - 垃圾桶胶囊由 `TrashBounds` 放在主栏下方预留区的中央。默认高 36 DIP、左右各 16 DIP 内边距、16 DIP 图标与 8 DIP 图文间距；可用宽高不足时收进预览块。开始拖动时淡入，正常松手后保留最后配色淡出；只在拖动中命中。危险态沿用设置标题栏危险按钮的 `SystemFillCritical` 底色与 `TextOnAccentPrimary` 前景；固定项呈禁用前景，放下仍回位。
 - 幽灵使用当前的大/小尺寸按钮，先绘制主栏同材质圆角底板（含边框、阴影，四周各加 `ButtonGapDip`），再绘按钮；已选中的预览按钮保留选中态；幽灵清掉悬停与按压态，底色不透明度不覆盖，沿用状态目标（未选中 0，与主栏未悬停一致；选中为半透明 `SelectedFill`）。可删除项在删除落点，或库项命中启用的垃圾桶时，用 `LayerParameters1` 合成底板和按钮后将整体降至 0.45 不透明度，危险描边与跟随提示保持清晰。跟随提示按落点显示，大、小尺寸拖动均可用；文案在预览内、非垃圾桶时把 `CancelAdd`/`NotAllowed` 映射为 `DragNotHere`（`ResolveDrop` 动作语义不变）；`Swap` 显示 `DragSwap`。
@@ -77,6 +93,10 @@
 | 预览或设备资源未就绪 | 禁止起拖；预览或浮层当帧失败时取消，不提交放下；失败帧不发布新几何 |
 | 设备换代 / `D2DERR_RECREATE_TARGET` | 取消手势并清理本地资源；同代目标失效在下一帧重建 |
 | 拖动中外部改布局 / `ApplyBarLayout` 返回 `Stale` | 取消抓起，重读已发布布局，过期编辑不写盘 |
+| 拖动面板项时外部换尺寸或改面板顺序 | 生产 watcher 取消手势并更新快照，旧抬起无提交资格，也不排队写盘 |
+| `ApplyPanelLayout` 返回 `Stale` / `Unchanged`，或落点为 `NotAllowed` | 恢复抓起项，不写配置 |
+| 面板几何未确认 / 形状面板底板透明角 | 未确认时跳过外按，确认后的透明角按面板外关闭 |
+| 形状按钮、页签或控件的透明角 / 禁用占位项 | 圆角外无控件命中。占位仅参与同列表拖放，不选中也不提示 |
 | 抬起身份或 revision 不同 / X 外抬起 | 清按压，不激活 |
 | More 几何未确认 / 无可见 More 项 | 前者跳过外按收起；后者清展开，点击或停留均不打开 |
 | 落点越界或被拒 | 按 §3.2 返回删除、回位或取消添加；More 边缘只准用户分割线落合法 B1 缝 |
@@ -88,10 +108,14 @@
 - 实栏门禁：golden 35 项逐字节一致；`--ui3-trace-dump <dir>` 的 16 个固定步长场景对 `Build/ui3-trace/base` 逐帧逐值一致（大/小尺寸的收起展开、前半程加入、后半程重开、More 正反向、折叠、按压、绘制属性、换边重排）。两道门禁分别覆盖呈现结果与帧间轨迹。`--ui3-host-offscreen-test`、`--ui3-attribute-dirty-test`、`--bar-eraser-offscreen-test`、`--ui3-geometry-attribute-test` 继续覆盖第二宿主、属性脏区及工具渲染。
 - `Bar.Host.Test.cpp` 的 `preview.replica.<large|compact>.*`：`more-{narrow,roomy}-*` 验证回弹峰值、位姿/裁框/缩放稳定、高度上限及确认前后外按；`more-grow-*` / `more-height-*` 验证多行目标包络与高度受限时逐帧入框；`close-glyph-pixels` 验证 X 像素，`batch-edge-sync` 验证底板与末端按钮同相。
 - 同一离屏用例族还覆盖 `press-*`、`lift-releases-press`、`host-close-*`（移出、移回、裁剪、过期与已呈现命中）、`activate-*`、`select-collapse-intermediate`、`select-gaps-exclude-hidden`、`pen-restores`（收拢、隐藏项不占缝、再切绘制恢复）、`place-last-more-closes` / `rebuild-empty-more-clears-expanded`、`trash-in-presented-reserve`、`divider-drop-*` 和 `*-hover-more-half-second`。`preview.color.first-frames-stable.*`（首 24 帧绘制按钮区域逐字节稳定）与 `preview.color.press-continuous.*`（按下首帧整块均值偏移 ≤ 8）守住首帧图标与按下续接。其余预览用例继续验证像素/主题、实例隔离、失败帧不发布几何、原位保序、小尺寸提示的 500 ms 定点与大尺寸禁用、空 More 停留不标脏。
+- `preview.match.panel.*` 独立呈现绘制、形状与橡皮面板，逐像素对照第二宿主。覆盖大/小尺寸、上下侧、深浅主题和默认/自定义顺序，形状和橡皮夹具使用不同档位的锚点槽并检查两边面板内有实际像素。
+- 面板离屏交互覆盖二次点击、开合互斥、圆角边缘点击/悬停/落点、底板透明角外按、占位项只准排序、预览本地轮播及小尺寸类别提示。断言工具动作保持沙盒隔离，并验证各列表插入/互换、隐藏槽保留、非法回位。生产 watcher 用例在拖动中分别外部改面板顺序和已应用尺寸，断言释放捕获且旧抬起不提交。提交用例检查每次接受只排队一次，过期或非法不排队。
 - `drag_session_tests.cpp`：接触 ID、鼠标/触摸/笔阈值、点击/放下与取消；R5 验证垃圾桶优先、区外删除与区内非法回位、固定项区内重排与区外回位、Setting 不可删除、拒绝 A 区落点且可从 More 移入 B1、库项插入/收纳/放弃、空 B1 的 More 边缘例外（库分割线和已有分割线、拒绝 A2 回退）、条目上交换（合法/固定项越区拒绝/Setting 与组件互换/同项拒绝）与库项压在条目上就近插入，及胶囊居中和窄区限幅。
 - `setting_home_warp_tests.cpp::CheckPreviewBlend`：预乘图片与直接绘制像素一致并恢复混合；入场块与旧页退场叠加时，离屏组和逐顶点退路的图片位移一致，分别以红色通道检查 RGB 淡出、以青色底的 G/B 衰减检查 alpha。`setting_design_tests` 继续覆盖卡片/条目多语言排版。
 - `setting_design_tests.cpp::CheckDragSourceTouchHold`（popup-only 与全量 1.0/1.5/1.875 倍）：触摸/笔按住满时长才起拖且不滚动、提前松开不起拖、抓起前越阈值转为页面滚动且不再起拖、触摸按过后鼠标越 4 DIP 仍立即起拖、未启用长按的触摸保持 10 DIP 阈值。
 - 实机：鼠标/触摸拖动、跨 child 捕获、触摸长按时长与容差手感、卡片上直接滑动滚动、固定区在 More 多行时的挤压、卡片起拖至放下及 Win7 SP1 + KB2670838 的预览绘制与页面退场。
+
+有效落点示例为同一笔族另一个粗细槽，显示交换提示。原位落下回到原槽。把形状拖到另一页或面板外时显示不可放置并回位。
 
 ## 6. Wrong vs Correct
 
@@ -102,7 +126,8 @@
 | 用正在动画的底板宽度或 More 进度适配相机，压掉回弹或挪动裁框 | 用目标包络和回弹峰值确定缩放与预留 |
 | 预乘纹理只乘 alpha 导致画面发白，或在图片 tint 和离屏组重复乘退场系数 | `FinishPreviewBlock` 同步入场 RGBA，退场由离屏组或 RGB 补偿加正文 alpha 退路处理 |
 | More 拒收即返回，空 B1 的分割线拖不进；或任意相邻缝都回退 | 只对用户分割线检查合法 B1 缝隙，其他来源维持 More 的命中优先级 |
-| 预览借用真实主栏的按钮，或在设置渲染回调中直接写盘 | 预览使用独立克隆；`ApplyBarLayout` 返回 `Applied` 后由设置业务队列写盘 |
+| 预览借用实栏按钮、偏好或交互 worker | 实例独立拥有部件和沙盒，宿主只提供第 3.1 节列出的发布快照与显示输入 |
+| 在设置渲染回调直接写盘，或用松手时的新快照提交旧拖动 | 用按下快照调用相应的 `ApplyBarLayout` / `ApplyPanelLayout`，只有 `Applied` 交设置业务队列写盘 |
 
 ## 7. 已知后续
 

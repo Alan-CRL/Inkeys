@@ -10,6 +10,7 @@
 - `EraserPreferencesSnapshot()`返回整表；`SetGlobalEraserPreference(baseDiameterDip=-1, sensitivity=-1, automatic=-1)`中-1代表保留该属性。
 - 持久化键：`Drawing.Eraser.Automatic`（缺失默认true）、`Drawing.Eraser.BaseDiameterDip`、`Drawing.Eraser.Sensitivity`。
 - `ResolveEraserAttributeLayout(input)`返回面板、菜单、槽位、预览直径和分割线几何；`BarEraserAttributePanel::CommitPresented()`只在完整呈现成功后更新命中快照。
+- 共享视觉入口为 `ConfigureEraserVisuals`、`AdvanceEraserMotion`、`AdvanceEraserOrder`、`AdvanceEraserVisuals`、`DrawEraserVisuals` 和单项绘制 `DrawEraserItem`，由调用方传入 `EraserVisualParts` / `EraserVisualMotion`、布局、选择、样式与时钟。
 - `RebaseEraserAttributeLayoutInput(input, anchor)`按新旧锚点中心差统一平移锁存的`main / anchor / work`，不改变尺寸或方向字段。
 - `BarEraserAttributePanel::Advance(..., parentTimeline, dragPlacementLocked)`: RenderLoop 以 `bottomDockDragActive` 传入直拖布局锁；锁存只影响面板位置/方向解析，不改变输入命中或配置状态。
 
@@ -35,6 +36,8 @@ BaseDiameterDip旧16→24、64→40，32/24/40幂等；缺失/非法新键分别
 2026-09-25 Touch/ScreenPenHybrid 标准以上增长时间调整不改变 24/32/40、0.5B/B/5B 或 0.85/1/1.15 的含义；灵敏度仍只改变 `SweepActionSpeed` 的清扫动作余量，不能缩放证据时钟或作为场景替代。
 
 ### UI与资源
+实栏和设置预览分别持有视觉部件与动画，通过 `ResolveEraserAttributeLayout` 及共享视觉入口布局、推进和绘制面板与灵敏度菜单。实栏 owner 继续负责实际偏好快照、直拖工作区锁存、换序/输入代次、成功呈现的命中发布、脏区与业务派发。设置预览以出厂光标样式和本地选择状态调用视觉入口。尺寸、自动模式、手掌开关和灵敏度菜单只修改沙盒，清空不派发画布命令。设置拖放入口与提交见 [设置组件页](settings-component-editor.md)。
+
 使用同一Bar HWND、D2D context、共享RenderPipeline线程。标准大按钮/主题/边缘光/分割线复用Bar现有实现。`Assets/EraserGripVisual.h`是C++预览/HLSL的无副作用比例来源，FXC临时ASCII副本必须同步。
 
 `UI.Bar.Panels.Eraser.Sizes` 决定圆组中 Small/Medium/Large 的顺序；固定分割线隔开圆组与动作组。`Actions` 的默认顺序为 Clear、Divider、Automatic、Palm，其中 Divider 是可排序的灵活分割线，Automatic 的本体和箭头作为整体。倒转按分割线划开的段反序，段内顺序保持原样。预览逻辑直径=`DiameterToCanvasPx(B,display)/frameZoom`，稳定pose=1，自定义UI缩放不改变实际预览直径。命中由相邻中界和可见区域限制。
@@ -54,7 +57,9 @@ BaseDiameterDip旧16→24、64→40，32/24/40幂等；缺失/非法新键分别
 
 EraserSurfaceMotion复用UiValueClass/UiPctClass/UiTimelineClass及DrawAttribute的EaseOutBack/EaseInBack、EaseOutSine/EaseInSine；紧凑宽度取BarDrawAttributeCompactWidth。状态变更才Retarget。上下倒转与绘制属性共用一个默认操作时长和同一`speedRate`：父时间线进度不超过50%时，收拢只补到父批次中点，展开占父完整后半段并与其同时截止；父时间线超过50%时创建一个完整独立批次。RenderLoop先推进父时间线的一帧，加入计算必须补偿这一帧；单帧跨过透明中点时还必须把剩余`dt`交给展开段，不能令橡皮抢跑或落后一帧。geometry允许overshoot，alpha独立有界；零时间采样保留当前姿态（动画禁用或force replace除外）。子pose复合父pose，锚点跟随当前完整自动按钮。开合期间允许整组缩放，稳定精确为1；日常Hover/Selected不缩放圆。打开时提交新顺序，现有按钮、预览与分割线从当前动画位置按默认操作时长和 EaseOutBack 移向新槽位，面板保持展开。已打开的灵敏度菜单跟随 Automatic，绘制和命中共用逐帧几何。重排动画开始时取消已有项目按压。重排运动期间无项目命中、悬停或动作，落定帧成功呈现后恢复原命中顺序。
 
-未完成重排时换侧或倒转，旧侧从当前插值几何收拢，透明中点后新侧按最终顺序展开。同侧直拖松手吸收 HWND 位移时，重排的起点与目标一起换算到新坐标系，运动中的控件随已吸收的位移连续移动。
+未完成重排时换侧或倒转，旧侧从当前插值几何收拢，透明中点后新侧按最终顺序展开。同侧直拖松手吸收 HWND 位移时，重排起点与目标同时换算到新坐标系，并保留重定基后的工作区直到换序落定。接回实时工作区时从当前几何重定目标，连续零时间帧的菜单、控件和命中不跳动。
+
+面板 Down 锁存 `pressGeneration_`。换序开始、换侧透明中点安装新顺序、未呈现时直接安装新顺序之前，均在 `presentationMutex_` 下递增代次并作废旧票据。Up 先解析落点，再由 `Execute` 在同一锁下确认面板仍展开、换序没有阻断输入且代次相同，才受理业务。即使 Up 已取走票据，随后开始的换序或中点换序也能拒绝旧 Clear 等动作。
 
 Bounds使用实际已变换shell及阴影外扩，不能只拿最终layout矩形。内容在当前shell内裁剪，窗口容量容纳shell与光影。PresentationSnapshot/CommitPresented只在成功呈现后发布，Pointer消费同一实际几何。ResolveEraserAttributeRelease以新Down票据为依据，body/arrow跨区Up仍返回Down所属动作；无Down的旧Up不得清空。沿用Message::IsPointerGeneratedMouseMessage过滤兼容事件；leave/cancel清理反馈，Pen/Touch Up不保留鼠标式Hover。
 
@@ -75,6 +80,8 @@ Bounds使用实际已变换shell及阴影外扩，不能只拿最终layout矩形
 |选中尺寸切换|旧圆环渐隐、新圆环渐显；本体直径与灰色轮廓不变|
 |自动菜单展开/收起或反向|箭头沿笔类型同款0/180度动画连续收敛，70/20动作区不变|
 |主栏直拖跨越工作区边界|拖动中保持已呈现位置/方向；松手首帧仅随锚点平移、无工作区夹取闪烁，并在绘制属性同一批次截止时间落到新侧|
+|同侧直拖松手且仍在换序|工作区重定基，换序落定后从当前几何接回实时布局，零时间帧菜单和命中连续|
+|Down 后换序或在换侧中点应用新顺序|旧票据在业务入口被拒绝，清空等动作不发布|
 |无内容Clear|按钮可用并发布Clear；Draw3不产生空撤销记录|
 |Clear接受但接触仍活动|等原Up/提交边界执行|
 |橡皮属性单击Clear|Accepted后立即按最近有效笔类回绘制/图形/橡皮并关闭；拒绝时不切模式、不关闭|
@@ -92,6 +99,8 @@ Bad：把160做成第三个基础档、独立global bool遮盖五入口、用hov
 ## 6. Tests Required
 `InkeysHeadlessTests.exe --no-window`包含模型/面积/会话基准、三档/三灵敏度、DPI×UI缩放几何、真实配置读写，以及橡皮属性Clear的最近笔类恢复映射。
 `Inkeys.exe --bar-eraser-offscreen-test`生成生产组件的离屏PNG并验证圆形命中角、外侧选中环渐变/按压、无悬停提示框、箭头展开/收起中间帧、菜单/关闭/idle；直拖覆盖松手零时间首帧坐标连续、父批次25%加入后在中点提交方向并共同截止、父批次75%后创建完整独立批次；另验证300×620窄区保持自然宽度公式中的槽间距和预览留白，裁剪溢出并输出`visuals/narrow-eraser-attribute.png`。这些不等同真实HWND窗口或硬件交互验收。
+橡皮离屏用例还覆盖同侧松手后连续零时间帧、菜单命中及换序落定时的重定目标，并在 Up 与派发之间插入换序（包含换侧中点）验证旧 Clear 不发布。`--ui3-host-offscreen-test` 对照两个宿主的面板与菜单像素，并覆盖预览操作隔离和小尺寸隐藏槽保留。
+
 `Inkeys.exe --draw3-eraser-hidden-test`检查实际Host五入口/首点/活动锁存/Up和间隔。
 `Inkeys.exe --draw3-hidden-test`检查Clear、Up边界、Undo/Redo、跨页、白板和场景事务。
 当前方案B结果以任务scheme-b-validation.md为准；旧validation.md仅代表上一轮设计，不能据此推断本轮通过。offscreen还保存真实帧PNG/CSV及A图标三态；组合GIF只重放这些帧。
