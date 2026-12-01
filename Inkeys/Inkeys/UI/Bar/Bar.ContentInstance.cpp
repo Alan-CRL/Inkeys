@@ -466,6 +466,15 @@ namespace Inkeys::UI::Bar
 		{
 			return D2D1::RectF(float(r.left * scale), float(r.top * scale), float(r.right * scale), float(r.bottom * scale));
 		}
+		// 预览面板横向限位（实栏不使用）：面板不宽于主栏时左右端夹在主栏两端内，否则以主栏中心居中。
+		// 返回把面板从 left 平移到限位位置的偏移。
+		double PreviewPanelShift(double left, double width, double barLeft, double barRight)
+		{
+			if (width >= barRight - barLeft) return (barLeft + barRight - width) / 2 - left;
+			return std::clamp(left, barLeft, barRight - width) - left;
+		}
+		// 预览面板纵向不设限（向上越界由相机预留与宿主越界绘制承担）。
+		constexpr double PreviewPanelUnbounded = 1.0e6;
 		// 面板插入线：line 为零宽/零高的线段，area 为该线在本列表中的候选带（所在行或所在列）。
 		// 宿主在指针所在的候选带里沿线的法向取最近一条，即“偏向哪侧插哪侧”，面板内不再有互换。
 		void PushPanelGap(std::vector<PreviewPanelGap>& gaps, PanelListId list, std::size_t index,
@@ -648,9 +657,14 @@ namespace Inkeys::UI::Bar
 			{
 				return tool == PenToolSelectionEnum::Laser ? 2 : tool == PenToolSelectionEnum::Highlighter ? 1 : 0;
 			}
+			// 槽 11 为调色盘入口：预览不展开颜色选择，选中时以主题强调色作为自定义色显示。
+			static COLORREF SwatchColor(std::size_t index)
+			{
+				return index >= 11 ? GetThemeColor(ThemeColorEnum::Accent) : GetPresetColor(static_cast<BarThemePresetColorEnum>(index));
+			}
 			static COLORREF SandboxColor(const PreviewPanelSandbox& sandbox)
 			{
-				return GetPresetColor(static_cast<BarThemePresetColorEnum>(sandbox.drawColors[FamilyIndex(sandbox.pen)]));
+				return SwatchColor(sandbox.drawColors[FamilyIndex(sandbox.pen)]);
 			}
 			static Shape Swatch(std::size_t i) { return static_cast<Shape>(static_cast<int>(Shape::DrawAttributeBar_ColorSelect1) + i); }
 			static Shape SwatchFeedback(std::size_t i) { return static_cast<Shape>(static_cast<int>(Shape::DrawAttributeBar_ColorSelect1Feedback) + i); }
@@ -776,113 +790,40 @@ namespace Inkeys::UI::Bar
 					|| annotationHelp.progress.val > 0.000001 || overflowHelp.progress.val > 0.000001);
 			}
 
-			std::optional<D2D1_RECT_F> Extent(bool open, const PreviewPanelLayoutContext& context) const
+			// 预览面板的横向偏移（相对锚点居中位置），绘制面板固定宽度，展开目标与包络共用。
+			static double PanelShift(D2D1_RECT_F anchor, D2D1_RECT_F body)
 			{
-				if (!open && !HasExitVisuals()) return {};
+				const double anchorX = (anchor.left + anchor.right) / 2.0;
+				return PreviewPanelShift(anchorX - BarDrawAttributeExpandedWidth / 2.0, BarDrawAttributeExpandedWidth, body.left, body.right);
+			}
+
+			// 相机静态包络：向上、展开目标，含回弹峰值与阴影；与当前是否展开无关。
+			std::optional<D2D1_RECT_F> Extent(const PreviewPanelLayoutContext& context) const
+			{
+				if (!context.anchor) return {};
 				const double shadow = ThemeMaterial::SurfaceShadowOutsetDip + RenderingAttribute::dirtyAntialiasPadding;
 				const double openingPeak = UiGetCurveExtrema(UiCurveEnum::EaseOutBack).maximum;
 				// 在展开回弹的峰值反向时，退场回弹会从该进度继续外扩。
 				const double peak = openingPeak * openingPeak;
-				std::optional<EraserAttributeRect> bounds;
-				const auto include = [&](EraserAttributeRect r)
+				const auto& metrics = ResolveBarSizeMetrics(context.inputs.sizeMode);
+				const auto pen = Pen(context.sandbox.pen);
+				const bool laser = context.sandbox.pen == PenToolSelectionEnum::Laser;
+				const auto g = ResolveDrawAttributeLayout(context.layout ? &*context.layout : nullptr,
+					pen, laser, true, false, metrics.barHeight, metrics.attachedGap);
+				const auto anchor = RectCenter(*context.anchor);
+				const double cx = anchor.x - (context.body.left + context.body.right) / 2.0;
+				const double ay = anchor.y - context.body.top;
+				const double dx = PanelShift(*context.anchor, context.body);
+				const auto panelAt = [&](double p)
 				{
-					if (!bounds) bounds = r;
-					else bounds = EraserAttributeRect{(std::min)(bounds->left, r.left), (std::min)(bounds->top, r.top),
-						(std::max)(bounds->right, r.right), (std::max)(bounds->bottom, r.bottom)};
+					const double width = BarDrawAttributeCompactWidth + (g.panel.w - BarDrawAttributeCompactWidth) * p;
+					const double height = BarDrawAttributeCompactHeight + (g.panel.h - BarDrawAttributeCompactHeight) * p;
+					const double centerX = cx + dx * p, centerY = ay + g.panel.y * p;
+					return EraserAttributeRect{centerX - width / 2, centerY - height / 2, centerX + width / 2, centerY + height / 2};
 				};
-				const auto includeCurrent = [&](Shape shape)
-				{
-					const auto& s = *shapes.at(shape);
-					if (s.pct.val <= 0.000001) return;
-					const double x = (lastBody.left + lastBody.right) / 2.0;
-					include({s.inhX - x, s.inhY - lastBody.top, s.inhX + s.w.val - x, s.inhY + s.h.val - lastBody.top});
-				};
-				if (initialized)
-				{
-					includeCurrent(Shape::DrawAttributeBar);
-					includeCurrent(Shape::DrawAttributeBar_PenTypeMenu);
-					includeCurrent(Shape::DrawAttributeBar_ThicknessPreviewPopupSurface);
-					includeCurrent(Shape::DrawAttributeBar_ThicknessAnnotationPopup);
-					includeCurrent(Shape::DrawAttributeBar_ThicknessOverflowPopup);
-				}
-				if (open && context.anchor)
-				{
-					const auto& metrics = ResolveBarSizeMetrics(context.inputs.sizeMode);
-					const auto pen = Pen(context.sandbox.pen);
-					const bool laser = context.sandbox.pen == PenToolSelectionEnum::Laser;
-					const auto g = ResolveDrawAttributeLayout(context.layout ? &*context.layout : nullptr,
-						pen, laser, true, context.inputs.panelBelow, metrics.barHeight, metrics.attachedGap);
-					const auto anchor = RectCenter(*context.anchor);
-					const double cx = anchor.x - (context.body.left + context.body.right) / 2.0;
-					const double ay = anchor.y - context.body.top;
-					const bool switching = wasOpen && (context.inputs.panelBelow != wasBelow || changingSide);
-					const auto panelAt = [&](double p)
-					{
-						const double width = BarDrawAttributeCompactWidth + (g.panel.w - BarDrawAttributeCompactWidth) * p;
-						const double height = BarDrawAttributeCompactHeight + (g.panel.h - BarDrawAttributeCompactHeight) * p;
-						// 换边从另一侧的展开位置开始，回弹行程比从主栏展开更长。
-						const double centerY = ay + g.panel.y * (switching ? 1.0 + 2.0 * (p - 1.0) : p);
-						return EraserAttributeRect{cx - width / 2, centerY - height / 2,
-							cx + width / 2, centerY + height / 2};
-					};
-					include(panelAt(1));
-					const auto expandedPanel = panelAt(peak);
-					include(expandedPanel);
-					if (switching)
-						include({expandedPanel.left, 2 * ay - expandedPanel.bottom,
-							expandedPanel.right, 2 * ay - expandedPanel.top});
-					if (context.sandbox.drawSlider && !laser)
-					{
-						using namespace Business::PenWidth;
-						const auto family = static_cast<Family>(FamilyIndex(context.sandbox.pen));
-						const auto selection = static_cast<Preset>(context.sandbox.thickness[FamilyIndex(context.sandbox.pen)]);
-						const double px = Resolve({Source::Preset, selection, 3.0}, family, context.inputs.drawPenContext).appliedCanvasWidthPx;
-						// 扩展包络同时覆盖圆点、数字和浮窗回弹；实际绘制仍按共享几何定位。
-						const double reach = (BarThicknessSliderThumbDiameter / 2.0 + BarThicknessPreviewPopupThumbGap
-							+ BarThicknessPreviewPopupPadding * 2.0
-							+ (std::max)(BarThicknessPreviewNumberFontSize * 2.0, px / (std::max)(0.25, paint.zoom))) * peak;
-						auto extended = panelAt(peak);
-						if (context.inputs.panelBelow) extended.bottom += reach;
-						else extended.top -= reach;
-						include(extended);
-					}
-					const auto reserveHelp = [&](EraserAttributeRect anchors, const HelpVisual& help, bool below, double scale)
-					{
-						// 徽标随回弹而移动，按其所在区域的极值预留浮窗和阴影。
-						const auto first = DrawAttributeHelpBounds(ResolveDrawAttributeHelpLayout(anchors.left, anchors.top,
-							help.size, peak, 1.0, below ? 1.0 : -1.0, scale));
-						const auto last = DrawAttributeHelpBounds(ResolveDrawAttributeHelpLayout(anchors.right, anchors.bottom,
-							help.size, peak, 1.0, below ? 1.0 : -1.0, scale));
-						include({first.x, first.y, last.x + last.w, last.y + last.h});
-					};
-					if (context.sandbox.drawHelp == Help::Overflow && overflowHint)
-						reserveHelp(expandedPanel, overflowHelp, context.inputs.panelBelow, expandedPanel.Width() / g.panel.w);
-					if ((context.sandbox.drawMenuOpen && !laser) || menu.val > 0.000001)
-					{
-						const bool openingMenu = context.sandbox.drawMenuOpen && !laser;
-						const auto reservedPen = openingMenu ? pen : menuPen;
-						const bool reservedMenuBelow = openingMenu ? context.inputs.panelBelow : menuBelow;
-						const std::size_t row = reservedPen == PenModeSelectEnum::IdtPenHighlighter1 ? 2
-							: reservedPen == PenModeSelectEnum::IdtPenHardPen ? 3 : 4;
-						// 菜单与底板同时回弹时，包络覆盖两条时间线的峰值组合。
-						for (const auto p : {1.0, peak})
-						{
-							const auto panel = panelAt(p);
-							const double scale = panel.Width() / g.panel.w;
-							const auto box = ResolveDrawAttributeMenuLayout(
-								(BarDrawAttributePenTypeLeft + BarDrawAttributePenTypeExtensionDividerX) * scale,
-								g.penY[row] * scale, scale, reservedMenuBelow, peak);
-							const EraserAttributeRect menuBounds{panel.left + box.x, panel.top + box.y,
-								panel.left + box.x + box.w, panel.top + box.y + box.h};
-							include(menuBounds);
-							if (context.sandbox.drawHelp == Help::Annotation)
-								reserveHelp(menuBounds, annotationHelp, reservedMenuBelow, scale);
-						}
-					}
-				}
-				if (!bounds) return {};
-				return D2D1::RectF(float(bounds->left - shadow), float(bounds->top - shadow),
-					float(bounds->right + shadow), float(bounds->bottom + shadow));
+				const auto target = panelAt(1), expanded = panelAt(peak);
+				return D2D1::RectF(float((std::min)(target.left, expanded.left) - shadow), float((std::min)(target.top, expanded.top) - shadow),
+					float((std::max)(target.right, expanded.right) + shadow), float((std::max)(target.bottom, expanded.bottom) + shadow));
 			}
 
 			void AdvanceTool(const PreviewPanelSandbox& sandbox, const Business::PenWidth::Context& context,
@@ -976,8 +917,7 @@ namespace Inkeys::UI::Bar
 			}
 
 
-			void BuildHits(std::vector<PreviewHit>& hits, std::vector<PreviewPanelGap>& gaps,
-				bool extensionVisible, bool menuOpen)
+			void BuildHits(std::vector<PreviewHit>& hits, std::vector<PreviewPanelGap>& gaps)
 			{
 				const double zoom = paint.zoom;
 				auto& panel = *shapes.at(Shape::DrawAttributeBar);
@@ -1009,39 +949,7 @@ namespace Inkeys::UI::Bar
 					if (list == PanelListId::DrawColors) BuildPanelPairGaps(gaps, list, slots, liftedIndex, reach, bounds, zoom);
 					else BuildPanelLineGaps(gaps, list, slots, liftedIndex, list == PanelListId::DrawPenTypes, reach, bounds, zoom);
 				}
-				const auto control = [&](Shape shape, Action action, EraserAttributeRect clip, bool overlay = false)
-				{
-					add(PreviewHitKind::PanelControl, IntersectEraserRect(ToRect(*shapes.at(shape)), clip),
-						static_cast<std::size_t>(action), {}, overlay);
-				};
-				control(Shape::DrawAttributeBar_ThicknessSliderHit, Action::Curve, bounds);
-				if (overflowHint) control(Shape::DrawAttributeBar_ThicknessOverflowInfoHit, Action::Overflow, bounds);
-				if (extensionVisible && !lifted)
-					control(Shape::DrawAttributeBar_PenTypeExtensionHit, Action::Extension, bounds);
-				if (MenuVisible())
-				{
-					const auto menuBounds = ToRect(*shapes.at(Shape::DrawAttributeBar_PenTypeMenu));
-					// 菜单退场或抓起其他行时，仍遮住下方条目和插入缝。
-					add(PreviewHitKind::PanelSurface, menuBounds, 0, {}, true);
-					if (menuOpen && !lifted)
-					{
-						control(Shape::DrawAttributeBar_PenTypeMenuFreeLine, Action::Menu, menuBounds, true);
-						control(Shape::DrawAttributeBar_ThicknessAnnotationInfoHit, Action::Annotation, menuBounds, true);
-					}
-				}
-				for (auto* help : {&overflowHelp, &annotationHelp})
-				{
-					const auto parts = GetDrawAttributeHelpParts(Parts(), help->kind == Help::Annotation);
-					if (parts.popup->pct.val <= 0.000001) continue;
-					const auto popupBounds = ToRect(*parts.popup);
-					add(PreviewHitKind::PanelSurface, popupBounds, 0, {}, true);
-					if (shownHelp == help->kind && !lifted)
-						add(PreviewHitKind::PanelControl, IntersectEraserRect(ToRect(*parts.closeHit), popupBounds),
-							static_cast<std::size_t>(Action::CloseHelp), {}, true);
-				}
-				if (widthPopupGeometry.valid)
-					add(PreviewHitKind::PanelControl, ToRect(*shapes.at(Shape::DrawAttributeBar_ThicknessPreviewPopupSurface)),
-						static_cast<std::size_t>(Action::Curve), {}, true);
+				// 预览不提供粗细滑条、溢出/批注帮助与笔型展开菜单：这些区域只作面板底板。
 				itemHits = hits;
 			}
 
@@ -1133,7 +1041,8 @@ namespace Inkeys::UI::Bar
 				UpdateAnchor(context, open);
 				auto& panel = *shapes.at(Shape::DrawAttributeBar);
 				const auto& metrics = ResolveBarSizeMetrics(context.inputs.sizeMode);
-				const bool below = open ? context.inputs.panelBelow : wasBelow;
+				// 预览面板固定向上展开。
+				const bool below = false;
 				const bool sideChanged = open && wasOpen && below != wasBelow;
 				const bool visibilityChanged = wasOpen != open;
 				const double defaultDuration = UiDefaultOperationDur.load();
@@ -1200,7 +1109,7 @@ namespace Inkeys::UI::Bar
 				paint.laser = laser;
 				paint.adjustVisible = !laser;
 				paint.sliderLocked = sliderLocked;
-				paint.laserColor = GetPresetColor(static_cast<BarThemePresetColorEnum>(sandbox.drawColors[2]));
+				paint.laserColor = SwatchColor(sandbox.drawColors[2]);
 				paint.slider = slider.val;
 				paint.trackOpacity = track.val;
 				paint.thicknessFormat = thicknessFormat;
@@ -1227,8 +1136,10 @@ namespace Inkeys::UI::Bar
 					if (liftedRef->index < list.size())
 						std::rotate(list.begin() + liftedRef->index, list.begin() + liftedRef->index + 1, list.end());
 				}
-				const auto geometry = ResolveDrawAttributeLayout(layoutOrder ? &*layoutOrder : nullptr, pen, laser, open,
+				auto geometry = ResolveDrawAttributeLayout(layoutOrder ? &*layoutOrder : nullptr, pen, laser, open,
 					below, metrics.barHeight, metrics.attachedGap);
+				// 预览面板左右端不超过主栏两端（宽于主栏时以主栏居中）；收起目标仍回到绘制按钮处。
+				if (open) geometry.panel.x = PanelShift(lastAnchor, context.body);
 				thicknessList = geometry.thicknessList;
 				const auto feedback = Feedback();
 				const auto pickerPressed = [&] { return feedback[Control::ColorPickerEntry].Pressed(); };
@@ -1359,7 +1270,7 @@ namespace Inkeys::UI::Bar
 						help->progress.val, expanded, annotation ? (menuBelow ? 1.0 : -1.0) : preview.previewSide, preview.panelScale);
 					ApplyDrawAttributeHelpLayout(GetDrawAttributeHelpParts(Parts(), annotation), layout, panel, help->closeVisible);
 				}
-				if (open) BuildHits(hits, gaps, extensionVisible, menuOpen);
+				if (open) BuildHits(hits, gaps);
 				else itemHits.clear();
 				wasOpen = open;
 				wasBelow = below;
@@ -1396,58 +1307,32 @@ namespace Inkeys::UI::Bar
 				shape.ft->SetDirect(source.ft->val);
 			}
 
+			// 预览只保留选择类点击：颜色（含调色盘入口）、笔型、粗细三档。小三角、笔型展开菜单、
+			// 粗细滑条与帮助浮窗在预览中无交互（小三角仍可拖动排序）。
 			bool Activate(const PreviewHit& hit, PreviewPanelSandbox& sandbox)
 			{
-				if (hit.kind == PreviewHitKind::PanelControl)
-				{
-					const auto action = static_cast<Action>(hit.panelControl);
-					if (action == Action::CloseHelp)
-						return std::exchange(sandbox.drawHelp, Help::None) != Help::None;
-					if (action == Action::Annotation || action == Action::Overflow)
-					{
-						const auto help = action == Action::Annotation ? Help::Annotation : Help::Overflow;
-						sandbox.drawHelp = sandbox.drawHelp == help ? Help::None : help;
-						return true;
-					}
-				}
 				const auto key = HitShape(hit);
 				if (!key) return false;
 				const auto family = FamilyIndex(sandbox.pen);
-				if (*key >= Swatch(0) && *key < Swatch(11))
+				if (*key >= Swatch(0) && *key <= Swatch(11))
 				{
 					const auto index = static_cast<std::size_t>(static_cast<int>(*key) - static_cast<int>(Swatch(0)));
 					return std::exchange(sandbox.drawColors[family], index) != index;
 				}
-				// 自定义色盘可以排序，点击只完成按压反馈。
-				if (*key == Swatch(11) || *key == penShapes.front()) return false;
+				if (*key == penShapes.front()) return false;
 				const auto pen = std::find(penShapes.begin() + 1, penShapes.end(), *key);
 				if (pen != penShapes.end())
 				{
 					const auto next = toolKeys[pen - penShapes.begin() - 1];
 					if (next == sandbox.pen) return false;
 					sandbox.pen = next;
-					sandbox.drawMenuOpen = sandbox.drawSlider = false;
-					sandbox.drawHelp = Help::None;
 					return true;
 				}
-				const auto width = std::find(widthShapes.begin(), widthShapes.end(), *key);
-				if (width != widthShapes.end())
+				const auto width = std::find(widthShapes.begin(), widthShapes.end() - 1, *key);
+				if (width != widthShapes.end() - 1)
 				{
-					if (*key == widthShapes.back()) { sandbox.drawSlider = !sandbox.drawSlider; return true; }
 					const auto index = static_cast<std::size_t>(width - widthShapes.begin());
 					return std::exchange(sandbox.thickness[family], index) != index;
-				}
-				if (*key == Shape::DrawAttributeBar_PenTypeExtensionHit)
-				{
-					sandbox.drawMenuOpen = !sandbox.drawMenuOpen;
-					if (!sandbox.drawMenuOpen && sandbox.drawHelp == Help::Annotation) sandbox.drawHelp = Help::None;
-					return true;
-				}
-				if (*key == Shape::DrawAttributeBar_PenTypeMenuFreeLine)
-				{
-					sandbox.drawMenuOpen = false;
-					if (sandbox.drawHelp == Help::Annotation) sandbox.drawHelp = Help::None;
-					return true;
 				}
 				return false;
 			}
@@ -1464,8 +1349,7 @@ namespace Inkeys::UI::Bar
 			{
 				PreviewPanelHooks hooks;
 				hooks.drawBeforeBody = true;
-				hooks.extent = [this](bool open, const auto& context) { return Extent(open, context); };
-				hooks.hasExitVisuals = [this] { return HasExitVisuals(); };
+				hooks.extent = [this](bool, const auto& context) { return Extent(context); };
 				hooks.advance = [this](bool open, const auto& context, const auto& frame, const auto& tick,
 					auto& measure, auto& hits, auto& gaps) { return Advance(open, context, frame, tick, measure, hits, gaps); };
 				hooks.draw = [this](UIRendering& render, ID2D1DeviceContext* dc)
@@ -1640,8 +1524,10 @@ namespace Inkeys::UI::Bar
 				if (context.anchor) input.anchor = EraserRect(*context.anchor);
 				input.order = context.layout ? &*context.layout : &defaults;
 				input.sizeMode = context.inputs.sizeMode;
-				input.below = context.inputs.panelBelow;
+				// 预览面板固定向上展开。
+				input.below = false;
 				input.lockSide = true;
+				input.editorPreview = true;
 				input.dark = GetThemeLightWeight() < 0.5;
 				input.tool = Tool(shape);
 				input.category = opening ? Page(shape.preset) : Page(shape.page);
@@ -1654,26 +1540,24 @@ namespace Inkeys::UI::Bar
 				return input;
 			}
 
+			// 横向工作区为主栏两端；面板宽于主栏时以主栏中心对称扩到面板宽度，面板随之居中。纵向不设限。
+			void ApplyWork(GeometryAttributeVisualInput& input, const PreviewPanelLayoutContext& context, UIRendering& renderer)
+			{
+				input.work = {-PreviewPanelUnbounded, -PreviewPanelUnbounded, PreviewPanelUnbounded, PreviewPanelUnbounded};
+				const double width = ExpandedPanel(input, renderer, context.inputs.typography.revision).Width();
+				const double center = (context.body.left + context.body.right) / 2.0;
+				const double half = (std::max)((context.body.right - context.body.left) / 2.0, width / 2.0);
+				input.work = {center - half, -PreviewPanelUnbounded, center + half, PreviewPanelUnbounded};
+			}
+
+			// 相机静态包络：向上、展开目标，含回弹峰值与阴影；与当前是否展开无关。
 			std::optional<D2D1_RECT_F> Extent(const PreviewPanelLayoutContext& context, UIRendering& renderer)
 			{
 				if (!context.anchor) return {};
-				auto input = Input(context, !requestedOpen_);
+				auto input = Input(context, true);
+				ApplyWork(input, context, renderer);
 				const auto target = ExpandedPanel(input, renderer, context.inputs.typography.revision);
-				auto extent = ResolveEraserPopupEnvelope(target, input.anchor, CompactWidth);
-				if (motion_.Visible())
-				{
-					// 换边或尺寸变化期间，保留当前帧和旧侧退场的回弹边界。
-					const auto relative = [&](EraserAttributeRect rect)
-					{
-						return OffsetEraserRect(rect, -EraserRectCenterX(lastMain), -lastMain.top);
-					};
-					if (previousPanel_.Width() > 0)
-					{
-						const auto exiting = ResolveEraserPopupEnvelope(relative(previousPanel_), relative(lastAnchor), CompactWidth);
-						extent = { (std::min)(exiting.left, extent.left), (std::min)(exiting.top, extent.top),
-							(std::max)(exiting.right, extent.right), (std::max)(exiting.bottom, extent.bottom) };
-					}
-				}
+				const auto extent = ResolveEraserPopupEnvelope(target, input.anchor, CompactWidth);
 				const double shadow = ThemeMaterial::SurfaceShadowOutsetDip + RenderingAttribute::dirtyAntialiasPadding;
 				return Pixels({extent.left - shadow, extent.top - shadow, extent.right + shadow, extent.bottom + shadow}, 1);
 			}
@@ -1733,12 +1617,9 @@ namespace Inkeys::UI::Bar
 					if (tabs) BuildPanelLineGaps(gaps, list, slots, liftedIndex, false, reach, f.panel, f.zoom);
 					else BuildPanelGridGaps(gaps, list, slots, liftedIndex, columns, reach, f.categoryPaintClip, f.zoom);
 				}
-				if (lifted >= 0) return;
-				for (int i = GeometryCircleCenter; i < GeometrySegmentBegin; ++i)
-					if (f.hits[i].enabled)
-						add(PreviewHitKind::PanelControl,
-							IntersectEraserRect(f.items[i], i < GeometryStyleBegin ? f.parameterClip : f.panel), i);
-				add(PreviewHitKind::PanelControl, f.scrollTrack, ScrollControl);
+				// 预览不显示参数行与样式行；分类区固定为最大网格，没有滚动条。只保留标题栏的关闭按钮。
+				if (lifted < 0 && f.hits[GeometryCloseButton].enabled)
+					add(PreviewHitKind::PanelControl, IntersectEraserRect(f.items[GeometryCloseButton], f.panel), GeometryCloseButton);
 			}
 
 			bool Advance(bool open, const PreviewPanelLayoutContext& context, const PreviewFrame& frame,
@@ -1770,7 +1651,7 @@ namespace Inkeys::UI::Bar
 						input.main.top - lastMain.top);
 				}
 				// 抓取来源的索引继续使用本次呈现的布局副本。
-				input.work = EraserRect(frame.bounds, frame.scale);
+				ApplyWork(input, context, renderer);
 				input.zoom = frame.scale;
 				StateModeClass thicknessState;
 				thicknessState.penWidthContext = context.inputs.drawPenContext;
@@ -1824,9 +1705,9 @@ namespace Inkeys::UI::Bar
 				return changed_ || active_ || showReturning.changed;
 			}
 
+			// 预览只保留分类选中与页签切换；参数行与样式行不显示。
 			bool Activate(const PreviewHit& hit, PreviewPanelSandbox& sandbox)
 			{
-				using namespace draw3::shapes;
 				auto& shape = sandbox.shape;
 				const int item = static_cast<int>(hit.panelControl);
 				const auto set = [](auto& value, auto next)
@@ -1842,37 +1723,6 @@ namespace Inkeys::UI::Bar
 				}
 				if (item >= GeometrySegmentBegin && item < GeometryControlCount)
 					return set(shape.page, GeometryCategoryList(static_cast<Category>(item - GeometrySegmentBegin)));
-				if (item == GeometryCircleCenter || item == GeometryCircleBox)
-					return set(shape.circleMode, item == GeometryCircleCenter ? CreationMode::CenterRadius : CreationMode::Drag);
-				if (item < GeometryAuxBegin)
-					return set(shape.sides[SidesIndex(shape.preset)], static_cast<unsigned>(item - GeometrySidesBegin + 3));
-				if (item < GeometryTriangleModeBegin)
-				{
-					const auto bit = std::array{draw3::shapes::Auxiliary::Center, draw3::shapes::Auxiliary::Foci,
-						draw3::shapes::Auxiliary::Diagonals}[item - GeometryAuxBegin];
-					const auto mask = static_cast<unsigned>(bit);
-					const auto value = static_cast<unsigned>(shape.auxiliary);
-					shape.auxiliary = static_cast<draw3::shapes::Auxiliary>((Auxiliary(shape) & bit) == draw3::shapes::Auxiliary::None
-						? value | mask : value & ~mask);
-					shape.auxiliaryChoices = shape.auxiliaryChoices | bit;
-					return true;
-				}
-				if (item < GeometryStyleBegin)
-				{
-					const auto sides = SidesIndex(shape.preset);
-					if (item == GeometryTrapezoidMode && sides > 0)
-						return set(shape.rightSolid[sides - 1], !shape.rightSolid[sides - 1]);
-					auto& constraint = shape.constraints[shape.preset == Preset::Trapezoid];
-					return set(constraint, item == GeometryTrapezoidMode
-						? (constraint == PlanarConstraint::Isosceles ? PlanarConstraint::Free : PlanarConstraint::Isosceles)
-						: static_cast<PlanarConstraint>(item - GeometryTriangleModeBegin));
-				}
-				if (item < GeometryPatternBegin)
-					return set(shape.fill, static_cast<draw3::shapes::FillMode>(item - GeometryStyleBegin));
-				if (item < GeometryThicknessBegin)
-					return set(shape.patterns[PatternIndex(shape.preset)], static_cast<LinePattern>(item - GeometryPatternBegin));
-				if (item < GeometryCloseButton)
-					return set(shape.thickness, static_cast<std::size_t>(item - GeometryThicknessBegin));
 				return false;
 			}
 
@@ -1890,7 +1740,6 @@ namespace Inkeys::UI::Bar
 				PreviewPanelHooks hooks;
 				hooks.drawBeforeBody = true;
 				hooks.extent = [this, &renderer](bool, const auto& ctx) { return Extent(ctx, renderer); };
-				hooks.hasExitVisuals = [this] { return motion_.Visible() || motion_.Active(); };
 				hooks.advance = [this](bool open, const auto& ctx, const auto& frame, const auto& tick,
 					auto& measure, auto& hits, auto& gaps) { return Advance(open, ctx, frame, tick, measure, hits, gaps); };
 				hooks.draw = [this](auto& render, auto* dc)
@@ -1967,87 +1816,39 @@ namespace Inkeys::UI::Bar
 			std::optional<Item> lifted;
 			int pressed = -1;
 
-			static EraserAttributeLayoutInput Input(const PreviewPanelLayoutContext& context,
-				double zoom, EraserAttributeRect work)
+			// 预览面板固定向上；横向用 shiftX 把面板限位在主栏两端内（宽于主栏时以主栏居中），工作区不设限。
+			static EraserAttributeLayoutInput Input(const PreviewPanelLayoutContext& context, double zoom)
 			{
 				EraserAttributeLayoutInput input;
 				input.main = EraserRect(context.body);
 				input.anchor = EraserRect(*context.anchor);
-				input.work = work;
+				input.work = {-PreviewPanelUnbounded, -PreviewPanelUnbounded, PreviewPanelUnbounded, PreviewPanelUnbounded};
 				input.zoom = zoom;
 				input.dpiScale = context.inputs.hintScale > 0 ? context.inputs.hintScale : 1;
 				input.shape = context.sandbox.eraserShape;
-				input.below = context.inputs.panelBelow;
+				input.below = false;
+				input.lockPanelSide = true;
 				input.sizeMode = context.inputs.sizeMode;
 				if (context.layout) SetEraserLayoutOrder(input, *context.layout);
+				const auto panel = ResolveEraserAttributeLayout(input).panel;
+				input.shiftX = PreviewPanelShift(panel.left, panel.Width(), input.main.left, input.main.right);
 				return input;
 			}
-			std::optional<D2D1_RECT_F> Extent(bool open, const PreviewPanelLayoutContext& context) const
+			// 相机静态包络：向上、展开目标，含回弹峰值与阴影；与当前是否展开无关。
+			std::optional<D2D1_RECT_F> Extent(const PreviewPanelLayoutContext& context) const
 			{
-				const auto& drawn = parts.frame_;
-				if (!drawn.panelVisible && !context.anchor) return {};
-				const double available = (std::max)(context.inputs.width, context.inputs.height);
-				const EraserAttributeRect work{-available * 8, -available * 8, available * 8, available * 8};
-				std::optional<EraserAttributeRect> extent;
-				const auto include = [&](EraserAttributeRect r)
-				{
-					if (!extent) extent = r;
-					else extent = EraserAttributeRect{(std::min)(extent->left, r.left), (std::min)(extent->top, r.top),
-						(std::max)(extent->right, r.right), (std::max)(extent->bottom, r.bottom)};
-				};
-				const auto includeTarget = [&](const EraserAttributeLayoutInput& input, bool menuVisible)
-				{
-					const auto layout = ResolveEraserAttributeLayout(input);
-					include(ResolveEraserPopupEnvelope(layout.panel, layout.anchor, BarDrawAttributeCompactWidth));
-					if (menuVisible)
-						include(ResolveEraserPopupEnvelope(layout.menu, layout.automatic, BarDrawAttributeCompactWidth,
-							layout.panel, layout.anchor));
-				};
+				if (!context.anchor) return {};
 				const double zoom = context.inputs.targetHeight / ResolveBarSizeMetrics(context.inputs.sizeMode).barHeight;
-				if (context.anchor)
-				{
-					// 选中橡皮时就为两侧的面板及菜单留位，开合、换边不改变主栏位姿。
-					auto target = Input(context, zoom, work);
-					target.lockPanelSide = true;
-					for (bool below : {false, true})
-					{
-						target.below = below;
-						target.lockedMenuSide = below ? 1 : 0;
-						includeTarget(target, true);
-					}
-				}
-
-				if (drawn.panelVisible)
-				{
-					// 相机先于面板推进，用上一帧主栏坐标还原当前视觉，并为退场回弹留位。
-					const double x = -EraserRectCenterX(lastInput.main), y = -lastInput.main.top;
-					const auto relative = [&](EraserAttributeRect r)
-					{
-						return OffsetEraserRect(r, x, y);
-					};
-					include(relative(drawn.geometry.panel));
-					if (drawn.menuVisible) include(relative(drawn.geometry.menu));
-					if (!open || context.inputs.panelBelow != lastInput.below || drawn.menuVisible)
-					{
-						auto previous = lastInput;
-						previous.main = relative(previous.main);
-						previous.anchor = relative(previous.anchor);
-						previous.work = work;
-						previous.zoom = zoom;
-						previous.lockPanelSide = true;
-						includeTarget(previous, drawn.menuVisible);
-					}
-				}
-				if (!extent) return {};
+				const auto layout = ResolveEraserAttributeLayout(Input(context, zoom));
+				const auto extent = ResolveEraserPopupEnvelope(layout.panel, layout.anchor, BarDrawAttributeCompactWidth);
 				const double shadow = ThemeMaterial::SurfaceShadowOutsetDip + RenderingAttribute::dirtyAntialiasPadding;
-				return Pixels(EraserAttributeRect{extent->left - shadow, extent->top - shadow,
-					extent->right + shadow, extent->bottom + shadow}, 1);
+				return Pixels(EraserAttributeRect{extent.left - shadow, extent.top - shadow,
+					extent.right + shadow, extent.bottom + shadow}, 1);
 			}
 
 			EraserAttributeRect ItemRect(Item item) const
 			{
 				const auto& g = parts.frame_.geometry;
-				if (item == Item::None) return g.dividers[1 - g.fixedDividerIndex];
 				if (item == Item::Automatic) return g.automatic;
 				return g.items[static_cast<int>(item)];
 			}
@@ -2063,12 +1864,6 @@ namespace Inkeys::UI::Bar
 					start.items[index] = target.items[index];
 					start.previews[index - 1] = target.previews[index - 1];
 					start.previewClips[index - 1] = target.previewClips[index - 1];
-					return;
-				}
-				if (item == Item::None)
-				{
-					const auto flexible = 1 - target.fixedDividerIndex;
-					start.dividers[flexible] = target.dividers[flexible];
 					return;
 				}
 				if (item == Item::Automatic)
@@ -2121,16 +1916,9 @@ namespace Inkeys::UI::Bar
 						if ((g.compact && item == Item::Clear) || lifted == item) continue;
 						auto rect = IntersectEraserRect(ItemRect(item), g.panel);
 						if (rect.Width() <= 0 || rect.Height() <= 0) continue;
+						// 自动粗细连同小箭头整块作为抓起区（预览中箭头无交互）。
 						row.emplace_back(ref, rect);
-						if (item == Item::Automatic) rect = IntersectEraserRect(g.items[4], g.panel);
-						if (item == Item::None)
-						{
-							// 分割线的实体仅一像素，抓起区用相邻留白的一部分。
-							rect.left -= f.panelPose.scale;
-							rect.right += f.panelPose.scale;
-							rect = IntersectEraserRect(rect, g.panel);
-						}
-						const int control = item == Item::None ? static_cast<int>(Item::Count) : static_cast<int>(item);
+						const int control = static_cast<int>(item);
 						add(PreviewHitKind::PanelItem, rect, ref, control);
 						if (sizes)
 						{
@@ -2181,12 +1969,6 @@ namespace Inkeys::UI::Bar
 					gap(last.first.index + 1, last.second.right + reach / 2,
 						{last.second.right, last.second.top, last.second.right + reach, last.second.bottom});
 				}
-				if (lifted != Item::Automatic)
-					add(PreviewHitKind::PanelControl, IntersectEraserRect(g.items[5], g.panel), {}, 5);
-				if (!f.menuVisible || lifted) return;
-				add(PreviewHitKind::PanelSurface, g.menu);
-				for (int i = 6; i <= 9; ++i)
-					add(PreviewHitKind::PanelControl, IntersectEraserRect(g.items[i], g.menu), {}, i);
 			}
 
 			bool Advance(bool open, const PreviewPanelLayoutContext& context, const PreviewFrame& frame,
@@ -2195,20 +1977,18 @@ namespace Inkeys::UI::Bar
 			{
 				if (open && !context.anchor) open = false;
 				if (!open && !motion.panelMotion_.Visible() && !motion.menuMotion_.Visible()) return false;
-				const auto work = EraserRect(frame.bounds, frame.scale);
-				auto input = open ? Input(context, frame.scale, work) : lastInput;
+				auto input = open ? Input(context, frame.scale) : lastInput;
 				if (!open)
 				{
-					// 退场沿用已呈现侧与锚点；夹取底板时也要给阴影和抗锯齿留位。
+					// 退场沿用已呈现侧、锚点与横向平移。
 					input.main = EraserRect(context.body);
 					input.anchor = OffsetEraserRect(lastInput.anchor,
 						EraserRectCenterX(input.main) - EraserRectCenterX(lastInput.main), input.main.top - lastInput.main.top);
 					input.below = motion.previousBelow_;
 					input.zoom = frame.scale;
-					const double inset = ThemeMaterial::SurfaceShadowOutsetDip + RenderingAttribute::dirtyAntialiasPadding + 0.01;
-					input.work = {work.left + inset, work.top + inset, work.right - inset, work.bottom - inset};
 				}
-				const bool menuOpen = open && context.sandbox.sensitivityMenuOpen;
+				// 预览不提供灵敏度菜单。
+				const bool menuOpen = false;
 				const auto style = ReadEraserVisualStyle(GetThemeLightWeight() < 0.5);
 				ConfigureEraserVisuals(parts, style);
 				bool changed = false, active = false;
@@ -2221,7 +2001,7 @@ namespace Inkeys::UI::Bar
 				}
 				const bool switching = AdvanceEraserMotion(motion, open, menuOpen, input.below, false, tick, nullptr, changed, active);
 				input.below = motion.previousBelow_;
-				input.lockPanelSide = !open || switching;
+				input.lockPanelSide = true;
 				input.lockedMenuSide = motion.menuSide_;
 				if (switching) { input.sizes = lastInput.sizes; input.actions = lastInput.actions; }
 				lastInput = input;
@@ -2241,7 +2021,8 @@ namespace Inkeys::UI::Bar
 							if ((i >= 6 && i <= 9) != menu || !g.items[i].Contains(x, y)) continue;
 							if (i >= 1 && i <= 3 && !EraserAttributePreviewContains(g.previews[i - 1],g.shape,
 								g.previewCornerRadius,ButtonGapDip * old.panelPose.scale,x,y)) continue;
-							hovered = i;
+							// 小箭头在预览中无交互，悬停归自动粗细按钮。
+							hovered = i == 5 ? 4 : i;
 							break;
 						}
 				}
@@ -2257,17 +2038,6 @@ namespace Inkeys::UI::Bar
 			bool Activate(const PreviewHit& hit, PreviewPanelSandbox& sandbox)
 			{
 				const int item = static_cast<int>(hit.panelControl);
-				if (item == 5)
-				{
-					sandbox.sensitivityMenuOpen = !sandbox.sensitivityMenuOpen;
-					return true;
-				}
-				if (item >= 6 && item <= 8)
-				{
-					const bool changed = sandbox.eraserSensitivity != item - 6;
-					sandbox.eraserSensitivity = item - 6;
-					return changed;
-				}
 				if (item >= 1 && item <= 3)
 				{
 					const auto size = static_cast<std::size_t>(item - 1);
@@ -2277,15 +2047,14 @@ namespace Inkeys::UI::Bar
 				}
 				if (item == 4) { sandbox.eraserAutomatic = !sandbox.eraserAutomatic; return true; }
 				if (item == 10) { sandbox.eraserPalm = !sandbox.eraserPalm; return true; }
-				return false; // 清空、分割线和设置入口在沙盒中不执行业务动作。
+				return false; // 清空在沙盒中不执行业务动作；预览不提供灵敏度菜单。
 			}
 			PreviewPanelHooks Hooks()
 			{
 				PreviewPanelHooks hooks;
 				// 实栏在主栏之前绘制橡皮面板，主栏覆盖开合中的重叠部分。
 				hooks.drawBeforeBody = true;
-				hooks.extent = [this](bool open, const auto& context) { return Extent(open, context); };
-				hooks.hasExitVisuals = [this] { return motion.panelMotion_.Visible() || motion.menuMotion_.Visible(); };
+				hooks.extent = [this](bool, const auto& context) { return Extent(context); };
 				hooks.advance = [this](bool open, const auto& context, const auto& frame, const auto& tick,
 					auto&, auto& items, auto& gaps) { return Advance(open, context, frame, tick, items, gaps); };
 				hooks.draw = [this](auto& render, auto* dc)
@@ -2365,7 +2134,6 @@ namespace Inkeys::UI::Bar
 		PreviewDrawPanel drawPanel;
 		PreviewGeometryPanel geometryPanel;
 		std::array<PreviewPanelHooks, 3> panelHooks;
-		std::array<std::optional<D2D1_RECT_F>, 3> panelExitExtents;
 		bool expanded = false, initialized = false, styleDirty = false;
 		// 抓起期间锁住相机适配宽度（抓起前的目标宽），避免窄宿主里底板越缩、按钮越大。
 		double editWidth = 0, targetWidth = 0;
@@ -2388,6 +2156,10 @@ namespace Inkeys::UI::Bar
 		UiValueClass progress{0}, opacity{0}, press{1};
 		// 相机只读目标布局：缩放与主栏上方预留随目标变化平滑过渡，从不读取动画中的宽度或 More 进度。
 		UiValueClass cameraZoom{1}, cameraTop{0}, cameraBottom{0};
+		// 相机“只增不减”的内容宽度与上方预留（DIP）；尺寸档变化或 ResetCamera 时清零，下一帧直接落到新目标。
+		double cameraWidth = 0, cameraTopReserve = 0;
+		std::optional<BarSizeMode> cameraSize;
+		bool cameraSnap = false;
 		MainBarBatchState batch;
 		RecallChromeView recall;
 		IdtAtomic<ButtonHoverStageEnum> closeHover = ButtonHoverStageEnum::None;
@@ -3053,7 +2825,6 @@ namespace Inkeys::UI::Bar
 				ReleasePress();
 				CancelLift();
 			}
-			s.panelExitExtents[static_cast<std::size_t>(panel) - 1].reset();
 			*entry = std::move(hooks);
 			s.Invalidate();
 		}
@@ -3229,6 +3000,13 @@ namespace Inkeys::UI::Bar
 		if (s.hovered) UI3::StopButtonHoverVisual(*s.hovered,true);
 		s.hovered.reset();
 		s.ClearHint();
+		s.Invalidate();
+	}
+	void BarContentInstance::ResetCamera()
+	{
+		auto& s = *state_;
+		s.cameraWidth = s.cameraTopReserve = 0;
+		s.cameraSnap = true;
 		s.Invalidate();
 	}
 	UIRendering& BarContentInstance::Renderer() { return state_->renderer; }
@@ -3447,11 +3225,6 @@ namespace Inkeys::UI::Bar
 	{
 		auto& s = *state_;
 		const bool languageChanged = s.initialized && inputs.typography.revision != s.inputs.typography.revision;
-		if (s.initialized && s.openPanel == PreviewPanel::Draw && s.inputs.panelBelow != inputs.panelBelow)
-		{
-			s.panelSandbox.drawMenuOpen = false;
-			s.panelSandbox.drawHelp = PreviewDrawHelp::None;
-		}
 		if (!s.prototypes) s.Rebuild(s.model);
 		else if (languageChanged)
 		{
@@ -3501,9 +3274,9 @@ namespace Inkeys::UI::Bar
 		if (!s.initialized) s.renderer.ConfigureLocalizedTypography();
 		else s.renderer.RefreshLocalizedTypography();
 
-		// 相机（R3）只由目标包络决定：主栏上方常驻一行 More 面板（含 Back 峰值与阴影）的预留，
-		// More 达到两行及以上时预留随之增高（预览区向下扩展），主栏下方对称预留一行；
-		// 缩放取高度适配、可用宽度与预览区高度三者最小，与 More 开合进度和动画中的宽度无关。
+		// 相机（第二轮实机反馈）：缩放与预览块高度固定，面板、More、子浮层的开合与换序都不参与。
+		// 内容宽度取主栏目标宽、More 包络与三个面板展开目标包络的最大值，上方预留取 More 预留与面板越界补足，
+		// 两者都“只增不减”，直到 ResetCamera（宿主进入组件页）或尺寸档变化才按当前布局重算。
 		const double shadow = ThemeMaterial::SurfaceShadowOutsetDip + RenderingAttribute::dirtyAntialiasPadding;
 		const auto moreGrid = ResolveBarButtonListLayout(s.panelButtons.explicitMore,BarButtonListLayoutKind::GroupedGrid,{},inputs.sizeMode);
 		const auto moreSize = MeasureMoreGrid(moreGrid,compact ? metrics.gap : BarMorePanelGap);
@@ -3518,67 +3291,60 @@ namespace Inkeys::UI::Bar
 			const double height = BarMorePanelCompactHeight + (panelHeight - BarMorePanelCompactHeight) * peak;
 			return (std::max)(0.0, distance + height / 2 - metrics.barHeight / 2) + shadow;
 		};
-		double topTarget = reserveFor((std::max)(oneRow, s.panelButtons.HasButtons() ? moreSize.height : 0.0));
-		const double baseTopReserve = topTarget;
-		const double baseBottomReserve = reserveFor(oneRow);
-		double bottomReserve = baseBottomReserve;
+		if (s.cameraSize != inputs.sizeMode)
+		{
+			s.cameraSize = inputs.sizeMode;
+			s.cameraWidth = s.cameraTopReserve = 0;
+		}
+		const double moreReserve = reserveFor((std::max)(oneRow, s.panelButtons.HasButtons() ? moreSize.height : 0.0));
+		const double bottomReserve = reserveFor(oneRow);
 		if (!s.lifted) s.editWidth = 0;
 		s.targetWidth = packed.width;
 		const double morePeakWidth = BarMorePanelCompactWidth + (moreSize.width - BarMorePanelCompactWidth) * peak;
 		const double moreEnvelope = (std::max)(moreSize.width, morePeakWidth) + 2 * shadow;
 		const double mainEnvelope = (std::max)(packed.width, s.editWidth) + 2 * shadow;
 		double envelope = s.panelButtons.HasButtons() ? (std::max)(mainEnvelope, moreEnvelope) : mainEnvelope;
+		// 三个面板按“向上、展开目标、主栏目标位置”求静态包络，与是否展开无关；工具不在主栏时不计入。
+		double panelTop = 0;
+		const auto targetBody = D2D1::RectF(float(-packed.width / 2), 0, float(packed.width / 2), float(metrics.barHeight));
 		for (std::size_t i = 0; i < s.panelHooks.size(); ++i)
 		{
 			const auto& hooks = s.panelHooks[i];
 			if (!hooks.extent) continue;
-			const auto panel = static_cast<PreviewPanel>(i + 1);
-			const bool isOpen = panel == s.openPanel;
-			const bool reserveEraser = panel == PreviewPanel::Eraser && s.mode == StateModeSelectEnum::IdtEraser;
-			std::optional<D2D1_RECT_F> anchor;
-			if (isOpen || reserveEraser)
+			const auto preset = PanelPreset(static_cast<PreviewPanel>(i + 1));
+			for (const auto& placement : packed.placements)
 			{
-				const auto preset = PanelPreset(panel);
-				for (const auto& placement : packed.placements)
+				if (placement.button->preset.load() != preset || !placement.button->IsVisible()) continue;
+				// 相机先于按钮推进，锚点使用与主栏布局相同的目标位置。
+				const auto x = ResolveBarMainIconX(placement.x, packed.width, order, true) - packed.width / 2;
+				const auto y = placement.y;
+				const auto anchor = D2D1::RectF(float(x - placement.width / 2), float(y - placement.height / 2),
+					float(x + placement.width / 2), float(y + placement.height / 2));
+				if (const auto extent = hooks.extent(true, {inputs, s.panelLayout, s.panelSandbox, targetBody, anchor, true}))
 				{
-					if (placement.button->preset.load() != preset || !placement.button->IsVisible()) continue;
-					// 相机先于按钮推进，锚点使用与主栏布局相同的目标位置。
-					const auto x = ResolveBarMainIconX(placement.x, packed.width, order, true) - packed.width / 2;
-					const auto y = placement.y;
-					anchor = D2D1::RectF(float(x - placement.width / 2), float(y - placement.height / 2),
-						float(x + placement.width / 2), float(y + placement.height / 2));
-					break;
+					envelope = (std::max)(envelope, 2.0 * (std::max)(-extent->left, extent->right));
+					panelTop = (std::max)(panelTop, -double(extent->top));
 				}
-			}
-			auto& exitExtent = s.panelExitExtents[i];
-			const bool exiting = !isOpen && hooks.hasExitVisuals && hooks.hasExitVisuals();
-			// 关闭时锁住上一帧的完整包络，直到面板和子菜单的视觉都退场。
-			auto extent = exiting && exitExtent ? exitExtent : hooks.extent(isOpen, {inputs, s.panelLayout, s.panelSandbox,
-				D2D1::RectF(float(-packed.width / 2), 0, float(packed.width / 2), float(metrics.barHeight)), anchor});
-			if (!exiting) exitExtent = isOpen ? extent : std::nullopt;
-			if (extent)
-			{
-				// 退场和换边也参与包络；主栏横向保持居中，两侧用最远边界预留。
-				envelope = (std::max)(envelope, 2.0 * (std::max)(-extent->left, extent->right));
-				topTarget = (std::max)(topTarget, -double(extent->top));
-				bottomReserve = (std::max)(bottomReserve, double(extent->bottom) - metrics.barHeight);
+				break;
 			}
 		}
+		s.cameraWidth = (std::max)(s.cameraWidth, envelope);
+		const double widthZoom = (std::min)(inputs.targetHeight / metrics.barHeight, inputs.width / s.cameraWidth);
+		// 面板可越出预览块、覆盖上方 overflowTop 像素；仍放不下（会碰到标题栏）时才加高上方预留。
+		const double topNeed = (std::max)(moreReserve, panelTop - (std::max)(0.0, inputs.overflowTop) / widthZoom);
+		s.cameraTopReserve = (std::max)(s.cameraTopReserve, topNeed);
+		const double topTarget = s.cameraTopReserve;
 		const double targetExtent = topTarget + metrics.barHeight + bottomReserve;
-		const double zoomTarget = (std::min)({inputs.targetHeight / metrics.barHeight, inputs.width / envelope,
-			inputs.height / targetExtent});
+		const double zoomTarget = (std::min)(widthZoom, inputs.height / targetExtent);
 		// 在屏幕像素中插值主栏上沿；与缩放同曲线时，已有面板的相对点也沿直线移动。
 		const double topPixels = topTarget * zoomTarget;
 		const double bottomPixels = bottomReserve * zoomTarget;
-		if (animate)
+		if (animate && !s.cameraSnap)
 		{
 			const UiCurveSpecClass cameraCurve{UiCurveEnum::EaseOutCubic,UiCurveEnum::EaseOutCubic,0,false};
-			// 面板与相机同帧开始：面板展开期间相机用半个默认时长，EaseOutCubic 全程领先面板的 EaseOutBack
-			// （相对包络所含的回弹峰值），预留始终覆盖正在展开的面板，面板不会被裁框截掉。
-			const double cameraDuration = UiDefaultOperationDur * (s.openPanel != PreviewPanel::None ? 0.5 : 1.0);
-			s.cameraZoom.SetTar(zoomTarget,cameraDuration,nullopt,false,cameraCurve);
-			s.cameraTop.SetTar(topPixels,cameraDuration,nullopt,false,cameraCurve);
-			s.cameraBottom.SetTar(bottomPixels,cameraDuration,nullopt,false,cameraCurve);
+			s.cameraZoom.SetTar(zoomTarget,UiDefaultOperationDur,nullopt,false,cameraCurve);
+			s.cameraTop.SetTar(topPixels,UiDefaultOperationDur,nullopt,false,cameraCurve);
+			s.cameraBottom.SetTar(bottomPixels,UiDefaultOperationDur,nullopt,false,cameraCurve);
 		}
 		else
 		{
@@ -3586,20 +3352,22 @@ namespace Inkeys::UI::Bar
 			s.cameraTop.SetDirect(topPixels);
 			s.cameraBottom.SetDirect(bottomPixels);
 		}
+		s.cameraSnap = false;
 		frame.active = UiAdvanceAnimation(s.cameraZoom,tick).active;
 		frame.active |= UiAdvanceAnimation(s.cameraTop,tick).active;
 		frame.active |= UiAdvanceAnimation(s.cameraBottom,tick).active;
 		double zoom = s.cameraZoom.val;
-		// More 的网格立即采用新布局；只对其自身包络保留原有的即时夹取。
+		// More 的网格立即采用新布局；其宽度与（含面板预留的）目标高度保留原有的即时夹取。
 		if (s.panelButtons.HasButtons())
-			zoom = (std::min)({zoom, inputs.width / moreEnvelope,
-				inputs.height / (baseTopReserve + metrics.barHeight + baseBottomReserve)});
+			zoom = (std::min)({zoom, inputs.width / moreEnvelope, inputs.height / targetExtent});
 		frame.scale = zoom;
-		const double extentPixelsTarget = (std::max)(baseTopReserve * zoom, static_cast<double>(s.cameraTop.val))
-			+ metrics.barHeight * zoom + (std::max)(baseBottomReserve * zoom, static_cast<double>(s.cameraBottom.val));
+		const double extentPixelsTarget = (std::max)(moreReserve * zoom, static_cast<double>(s.cameraTop.val))
+			+ metrics.barHeight * zoom + (std::max)(bottomReserve * zoom, static_cast<double>(s.cameraBottom.val));
 		const double cappedHeight = (std::min)(std::ceil(extentPixelsTarget), inputs.height);
 		float extentPixels = static_cast<float>(cappedHeight);
 		if (extentPixels > cappedHeight) extentPixels = std::nextafter(extentPixels, 0.0f);
+		// 预览块从纹理的 overflowTop 处开始；其上方只供属性面板越界绘制。
+		const double overflowTop = (std::max)(0.0, inputs.overflowTop);
 		s.renderer.UpdateFontRenderingPolicy(inputs.fractionalFont);
 		s.renderer.SetFrameZoom(zoom);
 		frame.active |= s.renderer.FontAnimationsActive();
@@ -3616,7 +3384,7 @@ namespace Inkeys::UI::Bar
 		ApplyMainBarBodyTargets(s.body, batch, {packed.width, metrics.barHeight, std::nullopt, metrics,
 			false, true, animate, UiDefaultOperationDur, themeColor});
 		frame.active |= AdvanceShapeVisual(s.body,motion).active;
-		s.body.UpInh(UiInheritClass(inputs.width / zoom / 2 + s.body.x.val - s.body.w.val / 2, s.cameraTop.val / zoom));
+		s.body.UpInh(UiInheritClass(inputs.width / zoom / 2 + s.body.x.val - s.body.w.val / 2, (overflowTop + s.cameraTop.val) / zoom));
 		auto advanceButton = [&](BarButtonClass& b, bool moreItem)
 		{
 			b.button.lightMaterial = light;
@@ -3642,7 +3410,7 @@ namespace Inkeys::UI::Bar
 		};
 		if (!animate) advanceMore();
 		PositionContentMore(s.Chrome(),s.more.get(),s.body,s.panelButtons,inputs.sizeMode,s.progress,s.opacity,
-			open,false,inputs.width,extentPixels,zoom,{},dark,s.closePressed,s.closeHover,s.renderer,shadow);
+			open,false,inputs.width,overflowTop + extentPixels,zoom,{},dark,s.closePressed,s.closeHover,s.renderer,shadow);
 		if (animate) advanceMore();
 		frame.active |= UiAdvanceAnimation(s.press,tick).active;
 		for (auto& b : s.panelButtons.explicitMore) advanceButton(*b,true);
@@ -3655,8 +3423,9 @@ namespace Inkeys::UI::Bar
 		s.batch.timeline.Advance(dt,rate);
 		frame.active |= s.batch.timeline.IsActive();
 
-		// 预览区上沿紧贴宿主原点；提示与 More 开合不单独改变裁框。
-		frame.bounds = D2D1::RectF(0, 0, static_cast<float>(inputs.width), extentPixels);
+		// 预览块上沿位于纹理的 overflowTop 处（宿主原点）；提示、More 与面板开合不改变裁框。
+		frame.bounds = D2D1::RectF(0, static_cast<float>(overflowTop), static_cast<float>(inputs.width),
+			static_cast<float>(overflowTop + extentPixels));
 		frame.extent = D2D1::SizeF(frame.bounds.right-frame.bounds.left,frame.bounds.bottom-frame.bounds.top);
 		s.BuildGeometry();
 		if (s.hoverSuppressedSerial && *s.hoverSuppressedSerial != inputs.pointerSerial) s.hoverSuppressedSerial.reset();
@@ -3722,8 +3491,8 @@ namespace Inkeys::UI::Bar
 			const double hintScale = inputs.hintScale > 0 ? inputs.hintScale : zoom;
 			const LONG inset = static_cast<LONG>(std::ceil(shadow * hintScale));
 			s.hintRect = PositionMainBarHoverHint(s.renderer, s.hint.text, hintScale, s.hintSource.screen, POINT{},
-				RECT{inset, inset, static_cast<LONG>(inputs.width) - inset, static_cast<LONG>(extentPixels) - inset},
-				inputs.width, extentPixels);
+				RECT{inset, static_cast<LONG>(overflowTop) + inset, static_cast<LONG>(inputs.width) - inset,
+					static_cast<LONG>(frame.bounds.bottom) - inset}, inputs.width, frame.bounds.bottom);
 		}
 		UiFrameLightingInput lights;
 		for (auto& b : s.main)

@@ -40,8 +40,9 @@ export namespace Inkeys::UI::Bar
 		UI3::LocalizedTypography typography;
 		IDWriteFactory* writeFactory = nullptr;
 		IDWriteFontCollection* fonts = nullptr;
-		// 宿主传入已发布的默认展开侧，面板可按预览空间调整。
-		bool panelBelow = false;
+		// 预览块上沿到宿主可视区上沿（标题栏下沿）的像素：属性面板可越出预览块向上覆盖这段区域。
+		// 纹理高度为 overflowTop + height，预览块从纹理的 overflowTop 处开始（frame.bounds.top）。
+		double overflowTop = 0;
 		// 宿主仅发布笔宽上下文；笔型、颜色和档位由预览独立维护。
 		Business::PenWidth::Context drawPenContext;
 	};
@@ -131,15 +132,15 @@ export namespace Inkeys::UI::Bar
 		const PreviewPanelSandbox& sandbox;
 		D2D1_RECT_F body;
 		std::optional<D2D1_RECT_F> anchor;
+		// 相机静态包络：只按“向上、展开目标”求，忽略当前视觉、退场与子浮层，与是否展开无关。
+		bool target = false;
 	};
 	struct PreviewPanelHooks
 	{
 		// 回调不可重入，只能捕获实例自持的状态；参数引用只在本次调用期间有效。
 		// 实例先清按压状态再调用 release；回调如需 ClosePanel，应推迟到回调返回后。
-		// 以主栏顶部中心为原点，返回覆盖当前及目标视觉（含退场、回弹和阴影）的 DIP 包络。
+		// 以主栏顶部中心为原点，返回展开目标（含回弹和阴影）的 DIP 包络；相机只用它确定固定缩放与上方预留。
 		std::function<std::optional<D2D1_RECT_F>(bool open, const PreviewPanelLayoutContext&)> extent;
-		// 逻辑关闭后仍需为退场视觉保留相机包络。
-		std::function<bool()> hasExitVisuals;
 		// advance 的矩形使用预览局部 DIP；每帧推进开合，两组几何输出均为目标像素。
 		// 命中按逆序扫描，先提交底板再提交控件；缝隙按优先级排列。
 		std::function<bool(bool open, const PreviewPanelLayoutContext&, const PreviewFrame&,
@@ -191,6 +192,8 @@ export namespace Inkeys::UI::Bar
 		void ReleasePress();
 		bool Activate(const PreviewHit& hit);
 		void Suspend();
+		// 清空相机“只增不减”的宽度与上方预留，下一帧按当前布局直接重算（宿主在进入组件页时调用）。
+		void ResetCamera();
 		PreviewFrame Advance(const PreviewInputs& inputs);
 		UI3::UIRendering& Renderer();
 		static UI3::LocalizedTypography CurrentTypography();

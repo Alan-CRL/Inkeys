@@ -449,6 +449,8 @@ namespace Inkeys::UI::Bar
 		bool open = false, opening = false, below = false, lockSide = false;
 		bool freezePosition = false, centered = true, mainSide = false, dark = false, pinned = false;
 		bool toolInCategory = false;
+		// 设置组件页预览：不显示参数行与样式行，分类区取三个页签中最大的网格，切换页签时面板尺寸不变。实栏为 false。
+		bool editorPreview = false;
 	};
 
 	PanelListId GeometryCategoryList(ShapeToolbarCategory category);

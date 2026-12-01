@@ -378,6 +378,26 @@ namespace
 		double fixedConstructionWidth, separationWidth, auxiliaryWidth, constraintWidth;
 	};
 
+	// 设置预览：三个页签中最大的分类网格尺寸（宽、高），使切换页签时面板尺寸不变。
+	std::pair<double, double> GeometryPreviewGridSize(const GeometryAttributeVisualInput& input)
+	{
+		static const auto cell = []
+		{
+			auto transparent = std::make_shared<BarButtonClass>();
+			transparent->hide = false;
+			return transparent;
+		}();
+		double width = 0, height = 0;
+		for (const auto& page : GeometryPages)
+		{
+			const auto count = input.order ? (*input.order)[page.list].size() : DefaultList(page.list).size();
+			const auto grid = ResolveBarButtonListLayout(std::vector(count, cell), BarButtonListLayoutKind::GeometryGrid, {}, input.sizeMode);
+			width = (std::max)(width, grid.width);
+			height = (std::max)(height, grid.height);
+		}
+		return {width, height};
+	}
+
 	std::wstring GeometryConstraintLabel(int item, const ToolSpec& tool, bool rightSolid)
 	{
 		if(item>=AuxBegin && item<GeometryTriangleModeBegin) return ShapeAuxiliaryLabel(AuxiliaryBits[item-AuxBegin],tool.preset);
@@ -389,8 +409,11 @@ namespace
 		const std::array<double, 10>& optionTextWidths, UIRendering& renderer)
 	{
 		const auto& tool = input.tool;
-		const bool toolInCategory = input.toolInCategory;
-		const bool showStyle = !OpenPreset(tool.preset), showStroke = !showStyle || input.fillMode != draw3::shapes::FillMode::Fill;
+		// 设置预览不显示参数行与样式行（两者同时隐藏只出现在预览中）。
+		const bool preview = input.editorPreview;
+		const bool toolInCategory = input.toolInCategory && !preview;
+		const bool showStyle = !preview && !OpenPreset(tool.preset);
+		const bool showStroke = !preview && (!showStyle || input.fillMode != draw3::shapes::FillMode::Fill);
 		const auto supportedAuxiliary = SupportedAuxiliary(tool.preset);
 		const bool circle = toolInCategory && tool.preset == PresetKind::Circle, polygon = toolInCategory && GetToolCapabilities(tool.preset).regularSides;
 		const bool triangle = toolInCategory && tool.preset == PresetKind::Triangle, rightSolid = toolInCategory && (tool.preset == PresetKind::Prism || tool.preset == PresetKind::Pyramid), trapezoid = toolInCategory && (tool.preset == PresetKind::Trapezoid || rightSolid);
@@ -426,10 +449,12 @@ namespace
 		const double circleMinWidth = circle ? 2*(44+(std::max)(renderer.MeasureText(ItemLabel(CircleCenter),12).width,renderer.MeasureText(ItemLabel(CircleBox),12).width))+g : 0;
 		const double fixedConstructionWidth = circle ? circleMinWidth : polygon ? buttonSide * sidesCount + g * (sidesCount-1) + (rightSolid ? constraintWidth + g : 0) : constraintWidth;
 		const double parameterWidth = circle || polygon || hasConstraint || hasAuxiliary ? fixedConstructionWidth + auxiliaryWidth + separationWidth + g * 2 : 0;
-		const double targetWidth = (std::max)({categoryGrid.width + g * 2, attributeMaxWidth, parameterWidth});
+		const double gridWidth = preview ? GeometryPreviewGridSize(input).first : categoryGrid.width;
+		const double targetWidth = (std::max)({gridWidth + g * 2, attributeMaxWidth, parameterWidth});
 		const double parameterHeight = circle || polygon || hasConstraint || hasAuxiliary ? buttonSide + g * 2 + 1 : 0;
 		const double headerHeight = buttonSide + g;
-		const double fixedHeight = headerHeight + g * 4 + 1 + buttonSide;
+		// 预览无样式行：网格下只留一个间隙。
+		const double fixedHeight = preview ? headerHeight + g * 2 : headerHeight + g * 4 + 1 + buttonSide;
 		return {circle, polygon, triangle, rightSolid, trapezoid, hasAuxiliary, parameterDivider, showStyle, showStroke,
 			supportedAuxiliary, sidesCount, gap, headerHeight, fixedHeight, targetWidth, parameterHeight,
 			fixedConstructionWidth, separationWidth, auxiliaryWidth, constraintWidth};
@@ -510,7 +535,9 @@ namespace
 			slots[SegmentBegin + tab] = {x, top + g, x + segmentWidth, top + g + buttonSide};
 		}
 		double y = gridTop + viewport + g;
-		lines[0] = {left + g, y, left + width - g, y + 1}; y += 1 + g;
+		// 参数行与样式行都不显示（仅设置预览）时，网格下方没有分割线。
+		if (showStyle || showStroke) lines[0] = {left + g, y, left + width - g, y + 1};
+		y += 1 + g;
 		const double parameterTop = y;
 		// 参数退出时保留真实矩形，避免构造方式变少后生成负宽或零坐标退场。
 		for (int i = CircleCenter; i < StyleBegin; ++i) slots[i] = parameterAnchors[i-CircleCenter];
@@ -804,7 +831,8 @@ bool GeometryAttributeVisuals::AdvanceVisuals(const GeometryAttributeVisualInput
 	if (!input.lockSide && fullHeight > (below ? belowSpace : aboveSpace) && (below ? aboveSpace : belowSpace) > (below ? belowSpace : aboveSpace)) below = !below;
 	if (input.freezePosition && hadOpen_) below = previousBelow_;
 	// 不足一整行才沿用极小工作区fit；正常分类保留标准文字和属性尺寸。
-	const double targetViewport = categoryLayout_.height; // 屏幕不足只换向，不压缩内容。
+	// 屏幕不足只换向，不压缩内容；设置预览固定为三个页签中最大的网格高度。
+	const double targetViewport = input.editorPreview ? GeometryPreviewGridSize(input).second : categoryLayout_.height;
 	const double targetHeight = targetViewport + fixedHeight + parameterHeight;
 	const bool initializeLayout = !hadOpen_;
 	if (initializeLayout) { width_.SetDirect(targetWidth); height_.SetDirect(targetHeight); viewportHeight_.SetDirect(targetViewport); }
@@ -1175,7 +1203,7 @@ EraserAttributeRect GeometryAttributeVisuals::ExpandedPanel(const GeometryAttrib
 		}
 		const auto rows = ResolveGeometryRows(input, grid, attributeMaxWidth_, widths, renderer);
 		expandedWidth_ = rows.targetWidth;
-		expandedHeight_ = grid.height + rows.fixedHeight + rows.parameterHeight;
+		expandedHeight_ = (input.editorPreview ? GeometryPreviewGridSize(input).second : grid.height) + rows.fixedHeight + rows.parameterHeight;
 		expandedMetrics_ = key;
 	}
 	return PositionGeometryPanel(input, input.below, expandedWidth_, expandedHeight_);

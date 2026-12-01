@@ -110,7 +110,8 @@ namespace Inkeys::UI::Setting::ComponentEditor
 				double width, height, targetHeight;
 				BarSizeMode sizeMode;
 				int order;
-				bool edgeLight, dynamicLight, fractionalFont, panelBelow;
+				double overflowTop;
+				bool edgeLight, dynamicLight, fractionalFont;
 				std::array<double, 4> drawPenContext;
 				uint64_t language;
 				double theme, contentOpacity, backgroundOpacity;
@@ -234,12 +235,6 @@ namespace Inkeys::UI::Setting::ComponentEditor
 			ImGui::AddContextHook(ImGui::GetCurrentContext(), &hook);
 			return *editor;
 		}
-		bool ReadPublishedPanelSide()
-		{
-			// 这是设置预览唯一允许读取的实栏运行状态：原子读取展开侧，使属性面板默认与实栏同侧。
-			// 橡皮光标与选中态由预览实例按出厂默认值初始化，宿主不传入用户的橡皮偏好。
-			return barUISet.barState.widgetPosition.primaryBar.load();
-		}
 		void Wake()
 		{
 			Pipeline::Request(Pipeline::Client::Settings);
@@ -254,8 +249,13 @@ namespace Inkeys::UI::Setting::ComponentEditor
 		}
 		ImVec2 Offset(ImVec2 origin, const PreviewFrame &f)
 		{
-			// 实例本体在整张纹理中居中；浮窗在一侧伸出时保持本体与指针映射稳定。
+			// 预览块位于纹理的 bounds.top 处（其上方为属性面板越界区），与宿主原点对齐。
 			return {origin.x, origin.y - f.bounds.top};
+		}
+		// 有展开面板时，面板可越出预览块覆盖上方页面标题；面板相关的指针判定按越界区一并计入。
+		D2D1_RECT_F PanelArea(const PreviewFrame &f)
+		{
+			return {f.bounds.left, 0, f.bounds.right, f.bounds.bottom};
 		}
 	}
 	bool TestPanelLayoutWatcher(const BarLayoutModel& fixture, bool geometry, bool changeSize)
@@ -388,6 +388,8 @@ namespace Inkeys::UI::Setting::ComponentEditor
 		auto &io = ImGui::GetIO();
 		auto *window = ImGui::GetCurrentWindow();
 		e.capture = window->GetID("##component-preview");
+		// 每次进入组件页按当前布局重算固定相机（缩放与高度在页内只增不减）。
+		if (e.lastFrame != ImGui::GetFrameCount() - 1) e.instance.ResetCamera();
 		e.lastFrame = ImGui::GetFrameCount();
 		e.previewReady = false;
 		auto &buttons = barUISet.barButtonSet;
@@ -419,7 +421,8 @@ namespace Inkeys::UI::Setting::ComponentEditor
 		// 提示浮窗按设置窗口的系统 DIP 缩放，不随预览（主栏）缩放与尺寸档位变化。
 		in.hintScale = Design::Pixels(1.0F);
 		in.sizeMode = published->sizeMode;
-		in.panelBelow = ReadPublishedPanelSide();
+		// 预览块上方到正文可视区上沿（标题栏下沿）的空间，属性面板可以向上越界覆盖页面标题。
+		in.overflowTop = (std::max)(0.f, std::floor(origin.y - window->ClipRect.Min.y));
 		in.drawPenContext = ReadPenWidthContext();
 		in.iconOrder = config.UI.Bar.IconOrder.load();
 		in.edgeLighting = cfg.EdgeLighting.Enable.load();
@@ -462,8 +465,9 @@ namespace Inkeys::UI::Setting::ComponentEditor
 		ImVec2 offset = Offset(origin, e.visible);
 		D2D1_POINT_2F local{mouse.x - offset.x, mouse.y - offset.y};
 		const bool windowHovered = ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem);
+		const bool panelOpen = e.instance.OpenPanel() != PreviewPanel::None;
 		const PreviewPointerLocation pressLocation{local,
-			LocalRect({origin, {origin.x + width, origin.y + e.visible.extent.height}}, offset),
+			panelOpen ? PanelArea(e.visible) : LocalRect({origin, {origin.x + width, origin.y + e.visible.extent.height}}, offset),
 			LocalRect(window->ClipRect, offset)};
 		const bool over = windowHovered && pressLocation.ClippedIn() && pressLocation.InsidePreview();
 		const bool free = ImGui::GetActiveID() == 0 || ImGui::GetActiveID() == e.capture;
@@ -532,10 +536,10 @@ namespace Inkeys::UI::Setting::ComponentEditor
 							in.targetHeight,
 							in.sizeMode,
 							in.iconOrder,
+							in.overflowTop,
 							in.edgeLighting,
 							in.dynamicLighting,
 							in.fractionalFont,
-							in.panelBelow,
 							{static_cast<double>(in.drawPenContext.paintDevice), in.drawPenContext.effectiveDpi,
 							 static_cast<double>(in.drawPenContext.pixelWidth), static_cast<double>(in.drawPenContext.pixelHeight)},
 							in.typography.revision,
@@ -554,7 +558,7 @@ namespace Inkeys::UI::Setting::ComponentEditor
 		if (e.dirty || !e.style || *e.style != style || frame.active || e.visible.active || due || pointerChanged ||
 			frame.panelDeadline != e.visible.panelDeadline || !e.instance.Geometry().frameId)
 		{
-			const bool ok = SUCCEEDED(e.Render(e.preview, epoch, UINT(in.width), UINT(std::ceil(in.height)),
+			const bool ok = SUCCEEDED(e.Render(e.preview, epoch, UINT(in.width), UINT(std::ceil(in.overflowTop + in.height)),
 									 [&] { return e.instance.Draw(e.target, frame); }));
 			e.instance.ConfirmFrame(frame.frameId, ok);
 			e.dirty = !ok;
@@ -578,7 +582,8 @@ namespace Inkeys::UI::Setting::ComponentEditor
 		Design::PageBlockScope previewBlock("##component-preview-block");
 		auto* list = window->DrawList;
 		const int imageBegin = list->VtxBuffer.Size;
-		e.preview.Image(list, offset, e.visible.bounds);
+		// 连同块上方的越界区一起贴出（无面板时该区透明），面板覆盖在页面标题之上。
+		e.preview.Image(list, offset, PanelArea(e.visible));
 		const int imageEnd = list->VtxBuffer.Size;
 		ImGui::Dummy({width, e.visible.extent.height + Design::Pixels(Design::RowGap)});
 		const bool dragging = DragActive();
@@ -647,7 +652,8 @@ namespace Inkeys::UI::Setting::ComponentEditor
 			std::optional<std::pair<D2D1_POINT_2F, D2D1_POINT_2F>> insertLine;
 			if (panelFrom && e.panelAtPress)
 			{
-				panelDrop = ResolvePanelFrameDrop(e.instance, *e.panelAtPress, *panelFrom, dropLocation, hit, insertLine);
+				const PreviewPointerLocation panelLocation{local, PanelArea(e.visible), dropLocation.clip};
+				panelDrop = ResolvePanelFrameDrop(e.instance, *e.panelAtPress, *panelFrom, panelLocation, hit, insertLine);
 				drop.action = panelDrop.action;
 			}
 			else if (!panelFrom)
