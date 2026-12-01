@@ -68,3 +68,39 @@
 12. 全量门禁 + golden 35 + trace 16；交用户实机验收。
 
 回滚点：Q1–Q4 各自可独立回退；Q4 主栏插入线改动与面板判定分开提交。
+
+## 第二轮实机反馈（2026-12-01 晚，design §9）
+
+分工同上一轮（Claude 规划、写码、构建、门禁与自审，不与 Codex 协作）。源文件 UTF-8 BOM + CRLF。
+
+### P1 相机固定（G1/G2/G4/G5）
+1. 预览固定向上；删除面板 extent 参与相机、`panelExitExtents`、`reserveEraser`、半时长；引入 `contentWidth/topReserve` 只增不减与 `ResetCamera()`（宿主进入组件页调用）。
+2. `overflowTop` 输入、纹理加高、越界区绘制与命中；面板越界补足上方预留。
+3. 用例 GA1/GA2/GA3/GA5；改写受影响的旧相机用例。
+
+### P2 水平限位（G3）
+4. 三面板传主栏限位工作区（宽于主栏时居中）；用例 GA4。
+
+### P3 橡皮分割线移除（G6）
+5. 模型默认与 `Normalize` 剥离；布局/命中/组件页去掉 Divider 分支。
+6. 橡皮离屏测试与 headless 更新；golden 橡皮场景逐帧比对，确认差异仅来自分割线后更新基线（其他场景必须逐字节一致）。
+
+### P4 预览交互清理（G7–G9）
+7. 绘制：Activate/命中清理、Custom 选中与主题色外圈。
+8. 形状：`editorPreview` 输入（隐藏参数/样式行、三行固定高、固定宽）。
+9. 橡皮：箭头并入自动粗细、去灵敏度菜单。
+10. 用例 GA7/GA8；`preview.match.panel.*` 按 design §9.5 调整。
+
+### P5 收尾
+11. spec 更新（design §9.5）。
+12. `InkeysRepo.sln` Debug|ARM64 构建；全量离屏 + headless + golden + trace；交用户实机验收。
+
+回滚点：P1–P4 各自可独立回退；P3 改变实栏外观，单独提交。
+
+### 第二轮验证记录（2026-12-01 晚）
+
+- 实施：Claude 写码与自审（未与 Codex 协作）。P1–P4 全部实现，测试同步改写：形状像素对照改为结构断言 `preview.geometry.editor-preview.*`；绘制/橡皮像素对照只保留上方展开、菜单关闭状态，面板被限位（小尺寸绘制、大尺寸自定义橡皮顺序）时改为 `.limited-to-bar` 断言；相机相关用例改为“开合全程缩放、裁框、主栏、锚点逐帧不变”。
+- 门禁：`InkeysRepo.sln` Debug|ARM64 构建通过；`--ui3-host-offscreen-test` 1018 项 0 失败；`--bar-eraser-offscreen-test`、`--ui3-geometry-attribute-test`、`--ui3-attribute-dirty-test`、`--ui3-shape-editor-test` 全过；headless 0 失败。
+- golden（对 `fb-final`）：35/35 场景中只有 `bar-eraser-attr-light-100` 改变，差异 51 像素全部位于 x=405 的一列（被移除的可移动分割线），其余 34 场景逐字节一致；新基线 `Build/ui3-golden/r2-b`。trace 16/16 逐字节一致。
+- 行为附注：实栏橡皮面板在倒转方向（向左展开）时，动作组整体保持 Clear/Automatic/Palm 顺序位于外侧（以前 Clear 被两条分割线单独隔在中间）；默认面板宽度仍为 408 DIP。
+- 未完成：用户实机验收（组件页固定视角、面板越界覆盖标题、三面板限位与交互清理、橡皮分割线移除后的实栏外观）。

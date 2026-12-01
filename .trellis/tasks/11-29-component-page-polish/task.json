@@ -21,7 +21,8 @@
   "children": [
     "11-29-component-page-style-spec",
     "11-29-component-library-size-presets-lists",
-    "11-30-component-page-panel-editor"
+    "11-30-component-page-panel-editor",
+    "12-01-component-page-layout-refine"
   ],
   "parent": "11-20-settings-bar-component-editor",
   "relatedFiles": [],

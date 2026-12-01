@@ -115,3 +115,48 @@
 - 宿主离屏测试：FA1–FA7 对应用例；更新现有依赖 Swap 或横缝的断言（面板 Swap 用例改为插入；主栏双行横缝用例改为半高竖线）。
 - headless：`ResolvePanelDrop` 去掉 Swap 后的用例；插入线最近判定的纯函数（若抽出）。
 - spec：`settings-component-editor.md`（相机同时、面板无互换与最近线判定、双行插入线、列表语义、重置含面板）；如 F5 改实栏，更新绘制面板相关 spec。
+
+## 9. 第二轮实机反馈（2026-12-01 晚，对应 prd G1–G10）
+
+路径相对 `Inkeys/Inkeys/UI/`。
+
+### 9.1 相机：固定缩放与高度（G1、G2、G5）
+- 现状：`Bar/Bar.ContentInstance.cpp` `Advance` 的相机把展开面板的 `hooks.extent`（含退场锁定 `panelExitExtents`、橡皮选中即预留两侧 `reserveEraser`）并入 `envelope/topTarget/bottomReserve`，并在有面板时用半时长过渡（§8.1）。这是“视角来回变”和“橡皮下方空隙”的来源。
+- 改法：
+  - 相机只由“内容宽度上限 `contentWidth`（DIP）”与“上方预留 `topReserve`（DIP）”决定。每帧求当前值：`contentWidth = max(主栏目标宽, More 包络宽, 三个面板静态宽度) + 2×阴影`，`topReserve = max(More 预留, 面板越界补足)`；与实例里保存的上限取最大（只增不减）。`bottomReserve` 固定为一行 More 预留（垃圾桶位置）。
+  - 新增 `BarContentInstance::ResetCamera()`：清零上限；设置宿主在组件页每次进入时调用；实例内尺寸档变化时自动重置。窗口宽度变化不重置（缩放按 `width / contentWidth` 自然跟随）。
+  - 面板静态宽度：每个面板以“向上、展开目标”求一次面板宽度（绘制面板固定 370；形状面板按 §9.4 的预览固定尺寸；橡皮面板按当前列表），与是否展开无关。
+  - 面板越界补足：宿主新增输入 `PreviewInputs::overflowTop`（预览原点到正文窗口 `ClipRect` 上沿的像素，即标题区高度）。三个面板以“向上、展开目标、含 `EaseOutBack` 峰值与阴影”求最高的上沿 `panelTop`（DIP，相对主栏上沿）；若 `panelTop × zoom > topReserve × zoom + overflowTop`，则 `topReserve` 增加差值。注意 zoom 与 topReserve 互相依赖：先按宽度与目标栏高求 zoom，再求补足，最后用 `inputs.height` 上限统一夹取（夹取后若仍放不下，面板被正文裁剪，属极小窗口的退化情况）。
+  - 删除：面板 extent 参与相机、`panelExitExtents`、`reserveEraser`、面板展开时半时长。`editWidth` 拖动保宽逻辑由上限天然覆盖，可删除。
+- 越界绘制：预览纹理高度改为 `overflowTop + in.height`，`frame` 新增 `overflow`（像素）描述块上方可绘区域；主栏与块内内容整体下移 `overflow`；`frame.bounds` 仍描述预览块（供 `Dummy`、垃圾桶、放下判断）。宿主绘制时把纹理从块上沿再向上 `overflow` 一并贴出（`Image` 子矩形扩到 `[bounds.top − overflow, bounds.bottom]`），位于页面标题文字之上；正文窗口 `ClipRect` 天然挡住标题栏。只在有面板视觉越界时才贴出越界部分，其余时间与现状相同。
+- 命中：`HitTest` 与按压位置判定允许块上方的越界区（仅当该处有已确认的面板几何）；面板外按下收起逻辑同样覆盖越界区。标题文字本身无交互，被面板覆盖时由预览接收输入。
+
+### 9.2 面板水平限位与固定向上（G3、G4）
+- 预览统一传 `below = false`，并锁定方向（橡皮 `lockPanelSide`、形状 `lockSide`、绘制按向上求布局），不再读 `ReadPublishedPanelSide()`（`PreviewInputs::panelBelow` 若无其他用途则删除；`preview.match` 下方用例同步删除）。
+- 工作区：横向 = 主栏目标左右端；若面板宽于主栏，则横向工作区以主栏中心对称扩到面板宽度（于是面板以主栏居中）。纵向不限（越界交给 §9.1）。三面板分别经各自的现有参数传入：橡皮 `input.work`；形状 `input.work`（`centered = true`）；绘制 `DrawAttributeLimit`。真实面板调用路径不变。
+
+### 9.3 橡皮可移动分割线移除（G6）
+- `Bar/Bar.PanelLayoutModel.cppm`：`DefaultList(EraserActions) = {Clear, Automatic, Palm}`；`Normalize` 对 `EraserActions` 先去掉所有 `"Divider"` 再做排列校验（保留其余顺序；其他列表规则不变）。
+- `Bar/Bar.EraserAttributeLayout.cppm`：动作组不再含 `Item::None`；`fixedDividerIndex` 与 `dividers[2]` 收敛为只剩固定分割线（第二条宽度恒为 0 或删去，按改动最小者实施）；`ResolveEraserAttributeLayout`、`InterpolateEraserOrder`、`EraserItemForKey` 去掉 `"Divider"` 分支。`Setting/Setting.ComponentEditor.h:292` 的可抓起判定去掉 Divider 分支。预览 `ItemRect/JoinAt/BuildItems` 去掉 `Item::None` 分支。
+- 实栏橡皮面板宽度随之变窄（少一条分割线及其两侧间距）。golden 中橡皮相关场景更新基线，逐帧比对差异只出现在橡皮面板区域；`Bar.EraserAttribute.Test.cpp` 中依赖 Divider 的顺序用例改写，并新增“旧配置含 Divider 读后剥离”用例（headless 也加 `Normalize` 用例）。
+
+### 9.4 预览面板交互清理（G7–G9）
+- 共同原则：只在预览一侧改（沙盒 `Activate`、命中构建、预览输入标志），共享布局/视觉函数需要的开关以显式输入字段传入，实栏传默认值，行为不变。
+- 绘制（`PreviewDrawPanel`）：
+  - `Activate`：删除 `Adjust` 切换 `drawSlider`、`PenTypeExtensionHit`、`PenTypeMenuFreeLine`、`Annotation/Overflow/CloseHelp` 分支；`Custom`（`Swatch(11)`）改为选中（`sandbox.drawColors[family] = 11`）。
+  - 命中：笔型展开箭头、曲线区/滑条（`ThicknessSliderHit`、`Action::Curve`）、帮助入口不再生成 `PanelControl`（按 `PanelSurface` 吞点击）；`Adjust` 仍是可排序 `PanelItem`，保留与其他可排序项相同的按压缩放（作为抓起起手反馈），点击无动作。悬停只作用于有动作的项。
+  - Custom 选中外圈：给 `DrawAttributeFeedback`/`SubmitDrawAttributeSwatchTargets` 的 Custom 外圈颜色加可选覆盖（预览传主题色 `ThemeColorEnum` 强调色，实栏不传）；未选中时外观与实栏一致。
+  - `drawMenuOpen/drawSlider/drawHelp` 沙盒字段恒为默认，相关 extent/推进分支随之不再触发（保留代码路径给实栏共用部分，不另删共享函数）。
+- 形状（`PreviewGeometryPanel` + `GeometryAttributeVisualInput`）：
+  - 新增输入字段 `editorPreview`（默认 false）：为 true 时 `ResolveGeometryRows` 视为无参数行（`parameterHeight = 0`、不显示圆形方式/边数/约束/辅助）且无样式行（`fixedHeight` 去掉样式行高度与其分割线），对应按钮与分割线隐藏、不进命中；分类视口高度固定为三行（`3 × 按钮边长 + 2 × 间隙`，页内不足三行时下方留空，超过三行时沿用现有滚动）。
+  - 宽度：同一目的（切页不跳变），`editorPreview` 下面板宽度取三个页签分类网格中最宽者，切页时宽度也不变（用户未明确要求，随规划一并请用户确认）。
+  - `Activate` 只保留分类选中与页签切换；其余控件已不在命中中。
+- 橡皮（`PreviewEraserPanel`）：自动粗细的小箭头区（`items[5]`）不再作为 `PanelControl`，并入自动粗细按钮的抓起区（从箭头处按下拖动即拖动自动粗细，点击仍切换自动）；灵敏度菜单（`items[6..9]`、`sensitivityMenuOpen`）不再出现；`Extent` 去掉菜单包络。
+
+### 9.5 测试与 spec
+- 宿主离屏（`Bar/Bar.Host.Test.cpp`）：GA1–GA8 新用例；删除或改写 §8.1 相机同帧/半时长、`reserveEraser`、面板向下、`preview.match.panel.*` 中与新预览不再相同的部分：
+  - 绘制与橡皮的 `preview.match.panel.*` 保留“向上、主栏足够宽（限位不生效）、默认未选中 Custom、无滑条”状态下与第二宿主的像素对比；向下用例删除。
+  - 形状 `preview.match.panel.geometry.*` 改为结构断言（无参数/样式行、三行固定高、页签切换尺寸不变）并对页签与分类网格区域做局部像素对比（若两边分类网格位置因面板尺寸不同而不可对齐，则仅保留结构断言）。
+- 橡皮：`Bar/Bar.EraserAttribute.Test.cpp` 分割线相关用例；golden 橡皮场景基线更新。
+- headless：`Normalize` 剥离 Divider；`ResolvePanelDrop` 橡皮列表下标。
+- spec：`settings-component-editor.md`（相机固定规则与越界绘制、预览固定向上与水平限位、预览面板交互清理、形状预览三行）；`eraser-attributes.md`（可移动分割线移除、旧配置剥离）；其他引用 `"Divider"` 的 spec 同步。
