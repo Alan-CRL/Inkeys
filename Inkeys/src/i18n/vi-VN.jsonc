@@ -775,11 +775,6 @@
           "Eraser": "Tẩy",
           "Shape": "Hình (một nét)"
         },
-        "PenTailCorrection":
-        {
-          "N": "Chỉnh nét cuối khi nhấc bút",
-          "E": "Giảm các đoạn gấp đột ngột ở cuối nét khi nhấc bút, giúp nét kết thúc tự nhiên hơn."
-        },
         "LiveTaper":
         {
           "N": "Thon đầu nét trực tiếp",

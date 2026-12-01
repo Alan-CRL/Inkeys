@@ -4018,23 +4018,21 @@ SettingSessionCoroutine RunSettingSession()
 							static_cast<uint32_t>(particles.Limit.load()) });
 					};
 					bool multiTouchEnabled = drawingOptions.MultiTouchEnabled;
-					bool penTailCorrectionEnabled = drawingOptions.PenTailCorrectionEnabled;
 					const int savedPredictionMode = drawingOptions.InkPredictionMode.load();
 					// 下拉框按用户习惯排列，不能直接把索引当成内部预测模式。
 					int predictionIndex = savedPredictionMode == 0 ? 2 : savedPredictionMode == 1 ? 1 : 0;
-					bool multiTouchChanged = false, penTailCorrectionChanged = false, predictionChanged = false;
-					// 多指、笔锋、预测共用同一次下发；每帧都从配置读取三项，只有当前页渲染的控件会改变值，故两个子页提交互不覆盖。
+					bool multiTouchChanged = false, predictionChanged = false;
+					// 多指、预测共用同一次下发；每帧都从配置读取两项，只有当前页渲染的控件会改变值，故两个子页提交互不覆盖。
 					const auto commitGeneralDrawingOptions = [&]()
 					{
-						if (multiTouchChanged || penTailCorrectionChanged || predictionChanged)
+						if (multiTouchChanged || predictionChanged)
 						{
 							const int predictionModes[]{ 2, 1, 0 };
 							const int predictionMode = predictionModes[predictionIndex];
 							drawingOptions.MultiTouchEnabled = multiTouchEnabled;
-							drawingOptions.PenTailCorrectionEnabled = penTailCorrectionEnabled;
 							drawingOptions.InkPredictionMode = predictionMode;
 							auto& host = Inkeys::Drawing::Draw3::ProductHost();
-							host.SetGeneralDrawingOptions(multiTouchEnabled, penTailCorrectionEnabled, predictionMode);
+							host.SetGeneralDrawingOptions(multiTouchEnabled, predictionMode);
 							// 隐藏只停用激光多指，不覆盖保存的子项偏好。
 							publishLaserOptions();
 							QueueConfigWrite();
@@ -4048,9 +4046,6 @@ SettingSessionCoroutine RunSettingSession()
 							{ IA(I18nKey.SettingsUI.Draw.General.InkPrediction.Precise) + IA(I18nKey.SettingsUI.Design.RecommendedSuffix),
 								IA(I18nKey.SettingsUI.Draw.General.InkPrediction.Fast),
 								IA(I18nKey.SettingsUI.Draw.General.InkPrediction.Disabled) });
-						penTailCorrectionChanged = Design::ToggleRow("##draw-pen-tail-correction",
-							IA(I18nKey.SettingsUI.Draw.General.PenTailCorrection.N).c_str(),
-							IA(I18nKey.SettingsUI.Draw.General.PenTailCorrection.E).c_str(), "\uedc6", penTailCorrectionEnabled);
 						commitGeneralDrawingOptions();
 
 						auto& taper = drawingOptions.LiveTaper;

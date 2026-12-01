@@ -775,11 +775,6 @@
           "Eraser": "Gumka",
           "Shape": "Kształty (jedno pociągnięcie)"
         },
-        "PenTailCorrection":
-        {
-          "N": "Korekcja końcówki śladu",
-          "E": "Ogranicz nagłe załamania końcówki śladu przy podnoszeniu pióra, aby zakończenie wyglądało naturalniej."
-        },
         "LiveTaper":
         {
           "N": "Zwężanie końca pociągnięcia na żywo",

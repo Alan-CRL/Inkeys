@@ -363,8 +363,8 @@ int RunConfigMetadataTests()
 		legacy["Drawing"]["PenTailCorrectionEnabled"] = false;
 		writeModeDocument(legacy);
 		taper.Enabled = false; taper.Mouse = false; taper.Touch = false; taper.Pen = false;
-		check(taperConfig.ReadAll() && values(taperConfig) == defaults && !taperConfig.Drawing.PenTailCorrectionEnabled.load(),
-			"missing live taper group defaults on independently of pen tail correction");
+		check(taperConfig.ReadAll() && values(taperConfig) == defaults,
+			"missing live taper group defaults on; the retired pen tail correction key is ignored");
 		legacy["Drawing"]["LiveTaper"]["Touch"] = false;
 		writeModeDocument(legacy);
 		check(taperConfig.ReadAll() && values(taperConfig) == std::array<bool, 4>{ true, true, false, true },

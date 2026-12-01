@@ -5049,7 +5049,6 @@ namespace Inkeys::Drawing::Draw3
 		{
 			resetLayers();
 			ActiveStroke offsetPen(6.0f, 500.0f);
-			offsetPen.penTailCorrectionEnabled = false;
 			auto localPoints = real;
 			for (auto& point : localPoints)
 			{

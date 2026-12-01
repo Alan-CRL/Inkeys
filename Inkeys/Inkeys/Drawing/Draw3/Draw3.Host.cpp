@@ -1349,7 +1349,7 @@ namespace Inkeys::Drawing::Draw3
 		std::atomic_uint32_t interruptedStrokeReconnectDevices = 3; // bit0 触摸，bit1 笔尾
 		uint32_t appliedInterruptedStrokeReconnectDevices = UINT32_MAX;
 		// 一份原子快照保存通用偏好；绘制 owner 应用，不能跨线程借用 Controller。
-		std::atomic_uint32_t generalDrawingOptions = 3u | (2u << 2);
+		std::atomic_uint32_t generalDrawingOptions = 1u | (2u << 2);
 		std::atomic<LiveTaperOptions> liveTaperOptions{ LiveTaperOptions{} };
 		std::optional<LiveTaperOptions> appliedLiveTaperOptions;
 		std::atomic_uint32_t laserOptions = LaserParticleOptions::Defaults << 1;
@@ -2826,7 +2826,7 @@ namespace Inkeys::Drawing::Draw3
 				const uint32_t general = generalDrawingOptions.load(std::memory_order_acquire);
 				if (general != appliedGeneralDrawingOptions)
 				{
-					drawing->SetGeneralDrawingOptions((general & 1u) != 0, (general & 2u) != 0,
+					drawing->SetGeneralDrawingOptions((general & 1u) != 0,
 						static_cast<InkPredictionMode>((general >> 2) & 3u));
 					appliedGeneralDrawingOptions = general;
 				}
@@ -4342,10 +4342,10 @@ namespace Inkeys::Drawing::Draw3
 		(void)impl_->input.PublishControlWake(); // 取消勾选后及时正常提交仍在等待接续的笔画。
 	}
 
-	void Host::SetGeneralDrawingOptions(bool multiTouchEnabled, bool penTailCorrectionEnabled, int predictionMode) noexcept
+	void Host::SetGeneralDrawingOptions(bool multiTouchEnabled, int predictionMode) noexcept
 	{
 		const uint32_t mode = predictionMode >= 0 && predictionMode <= 2 ? static_cast<uint32_t>(predictionMode) : 2u;
-		const uint32_t next = (multiTouchEnabled ? 1u : 0u) | (penTailCorrectionEnabled ? 2u : 0u) | (mode << 2);
+		const uint32_t next = (multiTouchEnabled ? 1u : 0u) | (mode << 2);
 		if (impl_->generalDrawingOptions.exchange(next, std::memory_order_acq_rel) != next)
 			(void)impl_->input.PublishControlWake();
 	}

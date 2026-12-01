@@ -775,11 +775,6 @@
           "Eraser": "Silgi",
           "Shape": "Şekiller (tek darbe)"
         },
-        "PenTailCorrection":
-        {
-          "N": "Kalem kalkışında uç düzeltme",
-          "E": "Daha doğal bir bitiş için kalem kaldırılırken çizginin ucundaki ani kırılmaları azaltın."
-        },
         "LiveTaper":
         {
           "N": "Canlı kalem ucu inceltme",

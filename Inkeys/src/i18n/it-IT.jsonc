@@ -775,11 +775,6 @@
           "Eraser": "Gomma",
           "Shape": "Forme (un solo tratto)"
         },
-        "PenTailCorrection":
-        {
-          "N": "Correzione finale del tratto",
-          "E": "Riduci le pieghe improvvise alla fine del tratto quando sollevi la penna, per una chiusura più naturale."
-        },
         "LiveTaper":
         {
           "N": "Assottigliamento live del tratto",

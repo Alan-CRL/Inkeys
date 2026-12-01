@@ -775,11 +775,6 @@
           "Eraser": "Borracha",
           "Shape": "Formas (um traço)"
         },
-        "PenTailCorrection":
-        {
-          "N": "Correção do fim do traço",
-          "E": "Reduz dobras bruscas no final do traço ao levantar a caneta, deixando o acabamento mais natural."
-        },
         "LiveTaper":
         {
           "N": "Afilamento da ponta em tempo real",

@@ -775,11 +775,6 @@
           "Eraser": "Radieră",
           "Shape": "Forme (o singură trăsătură)"
         },
-        "PenTailCorrection":
-        {
-          "N": "Corectarea capătului la ridicarea creionului",
-          "E": "Reduce frângerile bruște de la sfârșitul trăsăturii când ridicați creionul, pentru o încheiere mai naturală."
-        },
         "LiveTaper":
         {
           "N": "Subțierea în timp real a vârfului",

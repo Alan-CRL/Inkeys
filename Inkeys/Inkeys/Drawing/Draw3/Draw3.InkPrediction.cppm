@@ -468,6 +468,21 @@ export namespace Inkeys::Drawing::Draw3
 		bool geometryChanged = false;
 	};
 
+	// 普通笔抬笔时的收尾方式（C2.4）。抬笔不向 modeler 发 Up：惯性收尾会把笔尖甩到弯道外侧。
+	enum class PenTerminalDecision : uint8_t
+	{
+		None,      // 尚未处理抬笔
+		Continued, // 补上“模型笔尖到抬笔点”的追赶段（有预测用预测，否则用追赶曲线）
+		Settled    // 抬笔前已停在抬笔点：原地收敛后钉到真实抬笔点
+	};
+
+	struct PenTerminalResult
+	{
+		PenTerminalDecision decision = PenTerminalDecision::None;
+		size_t acceptedResultCount = 0;
+		bool endpointPinned = false;
+	};
+
 	// 标记当前几何切片是否包含整笔的真实起点或可见终点。
 	// 保存一个 contact 的模型结果、预测结果和三层提交状态。
 	struct TailRawSample
@@ -512,9 +527,8 @@ export namespace Inkeys::Drawing::Draw3
 	struct ActiveStroke
 	{
 		ink::stroke_model::StrokeModeler modeler;
-		// 落笔时锁存；设置切换与断触续接均不能改写本笔的预测和完成态修正。
+		// 落笔时锁存；设置切换与断触续接均不能改写本笔的预测方式。
 		InkPredictionMode predictionMode = kActivePredictionMode;
-		bool penTailCorrectionEnabled = true;
 		bool liveTaperEnabled = true; // 落笔时按设备锁存，实时显示和最终保存共用。
 		EraserShape eraserShape = EraserShape::Circle;
 		TailInputDiagnostic tailInputDiagnostic;
@@ -572,6 +586,16 @@ export namespace Inkeys::Drawing::Draw3
 		size_t terminalFirstPoint = 0;
 		DirectX::XMFLOAT2 terminalRawMove = {};
 		DirectX::XMFLOAT2 terminalRawUp = {};
+		// 抬笔续写结果先放在这里：断触等待期只作临时尾段显示，确认不被接续后才并入 realPoints。
+		std::vector<ink::stroke_model::Result> terminalContinuation;
+		PenTerminalDecision terminalDecision = PenTerminalDecision::None;
+		// 续写段并入后在 realPoints 中的起点；仅供调试反色和诊断记录使用。
+		std::optional<size_t> terminalContinuationFirstPoint;
+		// 续写诊断：估计速度（px/s）、转弯速率（rad/s）、喂入帧数、续写末点到真实抬笔点的距离。
+		float terminalContinuationSpeed = 0.0f;
+		float terminalContinuationTurnRate = 0.0f;
+		uint32_t terminalContinuationFrames = 0;
+		float terminalContinuationEndGap = 0.0f;
 		bool captureTerminalTrace = false;
 		size_t terminalModelCount = 0;
 		size_t terminalAcceptedCount = 0;
@@ -760,6 +784,14 @@ export namespace Inkeys::Drawing::Draw3
 		ActiveStroke& stroke,
 		std::span<const ink::stroke_model::Result> modeledResults,
 		float inputSpeed, double endpointTime, bool pinEndpointAtEnd = false);
+	// 抬笔点的 Move 已喂给 modeler，results 是它的输出。按抬笔时的运动状态决定收尾方式：
+	// 运动中抬笔把输出照常并入并生成续写缓冲；已停在抬笔点时沿用门禁。调用前后 modeler 状态相同。
+	PenTerminalResult AppendPenTerminalMovePoints(ActiveStroke& stroke,
+		std::span<const ink::stroke_model::Result> results, DirectX::XMFLOAT2 rawUp,
+		const ink::stroke_model::Input& upMoveInput, float inputSpeed,
+		double frameIntervalSeconds, float dpiScale);
+	// 笔画确定结束（不会再被接续）时把续写缓冲并入 realPoints；每次抬笔至多生效一次。
+	void CommitPenTerminalContinuation(ActiveStroke& stroke);
 	// 恢复正常 Tracking 后解除终点门禁，但保留 scratch 容量和最新内部状态。
 	void ClearEndpointAdmission(ActiveStroke& stroke) noexcept;
 	// 固定旧可见停点，过滤恢复运动中的残余回摆前缀，不补新的 raw 直线。

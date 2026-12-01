@@ -95,23 +95,19 @@ namespace Inkeys::Drawing::Draw3
 		struct GeneralDrawingOptionsSnapshot
 		{
 			bool multiTouchEnabled = true;
-			bool penTailCorrectionEnabled = true;
 			InkPredictionMode predictionMode = kActivePredictionMode;
 		};
 
-		uint32_t EncodeGeneralDrawingOptions(bool multiTouch, bool tailCorrection,
-			InkPredictionMode prediction) noexcept
+		uint32_t EncodeGeneralDrawingOptions(bool multiTouch, InkPredictionMode prediction) noexcept
 		{
 			if (prediction != InkPredictionMode::Disabled && prediction != InkPredictionMode::StrokeEnd &&
 				prediction != InkPredictionMode::Kalman) prediction = kActivePredictionMode;
-			return static_cast<uint32_t>(multiTouch) | (static_cast<uint32_t>(tailCorrection) << 1) |
-				(static_cast<uint32_t>(prediction) << 2);
+			return static_cast<uint32_t>(multiTouch) | (static_cast<uint32_t>(prediction) << 2);
 		}
 
 		GeneralDrawingOptionsSnapshot DecodeGeneralDrawingOptions(uint32_t encoded) noexcept
 		{
-			return { (encoded & 1u) != 0, (encoded & 2u) != 0,
-				static_cast<InkPredictionMode>((encoded >> 2) & 3u) };
+			return { (encoded & 1u) != 0, static_cast<InkPredictionMode>((encoded >> 2) & 3u) };
 		}
 
 		ink::stroke_model::StrokeModelParams LatchStrokeDrawingOptions(ActiveStroke& stroke,
@@ -119,7 +115,6 @@ namespace Inkeys::Drawing::Draw3
 			const GeneralDrawingOptionsSnapshot& options, bool liveTaperEnabled)
 		{
 			stroke.liveTaperEnabled = liveTaperEnabled;
-			stroke.penTailCorrectionEnabled = options.penTailCorrectionEnabled;
 			stroke.predictionMode = eraser ? InkPredictionMode::Disabled : options.predictionMode;
 			auto params = configuration.modelParams;
 			ApplyPredictionMode(params, configuration.kalmanPredictorParams, stroke.predictionMode);
@@ -11321,7 +11316,7 @@ namespace Inkeys::Drawing::Draw3
 			candidate.selectedTool = candidate.tool = DrawingTool::Pen;
 			ResetNominalStroke(candidate, 5, config, StrokeWidthMode::Fixed);
 			const auto params = LatchStrokeDrawingOptions(candidate.stroke, config, false,
-				DecodeGeneralDrawingOptions(EncodeGeneralDrawingOptions(true, true, InkPredictionMode::Disabled)), true);
+				DecodeGeneralDrawingOptions(EncodeGeneralDrawingOptions(true, InkPredictionMode::Disabled)), true);
 			check(candidate.stroke.modeler.Reset(params).ok(), "A uses its original predictor model");
 			const auto modelInput = [](ink::stroke_model::Input::EventType event, float x, double time)
 			{
@@ -11355,7 +11350,7 @@ namespace Inkeys::Drawing::Draw3
 			candidate.awaitingReconnect = true; candidate.deferredUpSnapshot = terminal;
 			candidate.reconnectDirection = { 1, 0 }; candidate.filteredInputSpeed = 500;
 			candidate.lastModelInputTime = .12;
-			const auto changed = DecodeGeneralDrawingOptions(EncodeGeneralDrawingOptions(false, false, InkPredictionMode::Kalman));
+			const auto changed = DecodeGeneralDrawingOptions(EncodeGeneralDrawingOptions(false, InkPredictionMode::Kalman));
 			const auto c = down(3, scenario == 2 ? 5000.0f : 70.0f, scenario == 3 ? 1240 : 1140);
 			if (!c.record) continue;
 			const ContactSnapshot cDown = c.record->DownSnapshot();
@@ -11386,7 +11381,7 @@ namespace Inkeys::Drawing::Draw3
 				"rejected identity retires exactly once while B remains registered");
 			ContactSnapshot bSnapshot;
 			check(input.TryReadSnapshot(b, bSnapshot) && bSnapshot.phase == ContactPhase::Down &&
-				candidate.stroke.predictionMode == InkPredictionMode::Disabled && candidate.stroke.penTailCorrectionEnabled,
+				candidate.stroke.predictionMode == InkPredictionMode::Disabled,
 				"B and A original Down options survive changed general preferences");
 			ContactSnapshot cSnapshot;
 			check(input.TryReadSnapshot(c, cSnapshot) == adopted, "only successful reconnect retains its producer route");
@@ -20029,9 +20024,8 @@ namespace Inkeys::Drawing::Draw3
 			"invalid frame profile retains 120 fps default");
 		const auto config = CreateStrokeModelConfiguration(96);
 		for (const auto mode : { InkPredictionMode::Disabled, InkPredictionMode::StrokeEnd, InkPredictionMode::Kalman })
-			for (bool tailCorrection : { false, true })
 			{
-				uint32_t desired = EncodeGeneralDrawingOptions(true, tailCorrection, mode);
+				uint32_t desired = EncodeGeneralDrawingOptions(true, mode);
 				ActiveStroke oldStroke(5, config.expectedSpeed), nextStroke(5, config.expectedSpeed);
 				LiveTaperOptions taperOptions;
 				const auto params = LatchStrokeDrawingOptions(oldStroke, config, false, DecodeGeneralDrawingOptions(desired),
@@ -20045,16 +20039,16 @@ namespace Inkeys::Drawing::Draw3
 				check(oldStroke.modeler.Update(input(ink::stroke_model::Input::EventType::kDown, 0, 0), oldStroke.modeledResults).ok(),
 					"selected predictor accepts Down");
 				const auto nextMode = mode == InkPredictionMode::Disabled ? InkPredictionMode::Kalman : InkPredictionMode::Disabled;
-				desired = EncodeGeneralDrawingOptions(false, !tailCorrection, nextMode);
+				desired = EncodeGeneralDrawingOptions(false, nextMode);
 				taperOptions.pen = false;
 				const auto nextParams = LatchStrokeDrawingOptions(nextStroke, config, false, DecodeGeneralDrawingOptions(desired),
 					taperOptions.Allows(InputDeviceType::Pen));
-				check(nextStroke.modeler.Reset(nextParams).ok() && nextStroke.predictionMode == nextMode &&
-					nextStroke.penTailCorrectionEnabled != tailCorrection, "next independent stroke receives new options");
+				check(nextStroke.modeler.Reset(nextParams).ok() && nextStroke.predictionMode == nextMode,
+					"next independent stroke receives new options");
 				ClearPenTerminalState(oldStroke); // 真实接续只清终态，不得重读全局希望值。
 				check(oldStroke.liveTaperEnabled && !nextStroke.liveTaperEnabled,
 					"changing the pen device option affects only the next independent stroke");
-				check(oldStroke.predictionMode == mode && oldStroke.penTailCorrectionEnabled == tailCorrection,
+				check(oldStroke.predictionMode == mode,
 					"active and reconnected stroke retain Down options");
 				for (int sample = 1; sample <= 12; ++sample)
 					check(oldStroke.modeler.Update(input(ink::stroke_model::Input::EventType::kMove,
@@ -20071,7 +20065,7 @@ namespace Inkeys::Drawing::Draw3
 				check(eraser.predictionMode == InkPredictionMode::Disabled && eraser.modeler.Reset(eraserParams).ok(),
 					"eraser retains disabled prediction independently of user mode");
 			}
-		const auto invalid = DecodeGeneralDrawingOptions(EncodeGeneralDrawingOptions(true, true, static_cast<InkPredictionMode>(99)));
+		const auto invalid = DecodeGeneralDrawingOptions(EncodeGeneralDrawingOptions(true, static_cast<InkPredictionMode>(99)));
 		check(invalid.predictionMode == InkPredictionMode::Kalman, "invalid predictor falls back to precise mode");
 		if (!failures) std::fputs("[Draw3GeneralOptions] PASS: profiles, per-stroke options and real model lifecycle\n", stderr);
 		return failures;
@@ -22726,10 +22720,9 @@ namespace Inkeys::Drawing::Draw3
 		liveTaperOptions_ = options;
 	}
 
-	void DrawingController::SetGeneralDrawingOptions(bool multiTouchEnabled, bool penTailCorrectionEnabled,
-		InkPredictionMode predictionMode) noexcept
+	void DrawingController::SetGeneralDrawingOptions(bool multiTouchEnabled, InkPredictionMode predictionMode) noexcept
 	{
-		const uint32_t next = EncodeGeneralDrawingOptions(multiTouchEnabled, penTailCorrectionEnabled, predictionMode);
+		const uint32_t next = EncodeGeneralDrawingOptions(multiTouchEnabled, predictionMode);
 		if (generalDrawingOptions_.exchange(next, std::memory_order_acq_rel) != next)
 			input_.PublishControlWake(); // 只发布后续落笔偏好，不修改任何活动模型。
 	}
@@ -26190,20 +26183,37 @@ namespace Inkeys::Drawing::Draw3
 				const float orientation = KeepLastValidOrientation(
 					modelSnapshot.orientation, runtime.lastOrientation);
 				const Input upInput{
-					.event_type = Input::EventType::kUp,
+					// 普通笔不发 Up（C2.4）；其余工具保持原有的 Up 收尾。
+					.event_type = (runtime.tool == DrawingTool::Pen || runtime.tool == DrawingTool::HardPen) && !runtime.shape.active
+						? Input::EventType::kMove : Input::EventType::kUp,
 					.position = Vec2(snapshot.position.x, snapshot.position.y),
 					.time = Time(inputTime),
 					.pressure = pressure,
 					.tilt = tilt,
 					.orientation = orientation
 				};
+				const bool sanitizeEndpoint =
+					(runtime.tool == DrawingTool::Pen ||
+						runtime.tool == DrawingTool::HardPen) && !runtime.shape.active;
+				// 延迟抬笔时抬笔点的 Move 已经处理过：这里只需把续写段并入，不再碰 modeler。
+				const bool terminalAlreadyModeled = sanitizeEndpoint &&
+					runtime.stroke.terminalDecision != PenTerminalDecision::None;
+				if (terminalAlreadyModeled)
+				{
+					CommitPenTerminalContinuation(runtime.stroke);
+					CapturePenTerminalTrace(runtime.stroke);
+					runtime.lastModelSnapshot = modelSnapshot;
+					runtime.ended = true;
+					runtime.cancelled = cancelled;
+					runtime.awaitingReconnect = false;
+					runtime.reconnectVisualRefresh = false;
+					runtime.reconnectDeadlineQpc = 0;
+					return;
+				}
 				if (runtime.tool == DrawingTool::Pen || runtime.tool == DrawingTool::HardPen)
 					RecordPenTailRawInput(runtime.stroke, {snapshot.position.x, snapshot.position.y},
 						QpcDeltaSeconds(snapshot.qpc, runtime.qpcOrigin, qpcFrequency));
 				runtime.modelInputThisFrame = true;
-				const bool sanitizeEndpoint =
-					(runtime.tool == DrawingTool::Pen ||
-						runtime.tool == DrawingTool::HardPen) && !runtime.shape.active;
 				if (sanitizeEndpoint) runtime.stroke.modelScratch.clear();
 				auto& modelOutput = sanitizeEndpoint
 					? runtime.stroke.modelScratch : runtime.stroke.modeledResults;
@@ -26220,11 +26230,11 @@ namespace Inkeys::Drawing::Draw3
 					else if (sanitizeEndpoint)
 					{
 						flushSettleEpisode(runtime, "terminal");
-						BeginEndpointAdmission(runtime.stroke,
-							{ snapshot.position.x, snapshot.position.y });
-						const auto accepted = AppendEndpointBoundedModeledPoints(runtime.stroke,
-							runtime.stroke.modelScratch, -1.0f,
-							runtime.stroke.lastMovementInputTime, true);
+						// 没有经过延迟抬笔的直接收尾（切工具、页边界等）：同一套判定，续写段当场并入。
+						const auto accepted = AppendPenTerminalMovePoints(runtime.stroke,
+							runtime.stroke.modelScratch, { snapshot.position.x, snapshot.position.y },
+							upInput, -1.0f, 1.0 / configuration_.timingProfile.target_fps, configuration_.dpiScale);
+						CommitPenTerminalContinuation(runtime.stroke);
 						if (traceUp)
 						{
 							runtime.stroke.tailInputDiagnostic.upAccepted = accepted.acceptedResultCount;
@@ -26443,7 +26453,8 @@ namespace Inkeys::Drawing::Draw3
 				const float orientation = KeepLastValidOrientation(
 					modelSnapshot.orientation, runtime.lastOrientation);
 				const Input input{
-					.event_type = terminal && !deferUp ? Input::EventType::kUp : Input::EventType::kMove,
+					// 普通笔抬笔一律只发 Move（C2.4）：modeler 的 Up 收尾会把带着速度的笔尖甩到弯道外侧。
+					.event_type = terminal && !deferUp && !endpointTool ? Input::EventType::kUp : Input::EventType::kMove,
 					.position = Vec2(snapshot.position.x, snapshot.position.y),
 					.time = Time(inputTime),
 					.pressure = pressure,
@@ -26460,7 +26471,8 @@ namespace Inkeys::Drawing::Draw3
 				if (boundedEndpointUpdate) runtime.stroke.modelScratch.clear();
 				auto& modelOutput = boundedEndpointUpdate
 					? runtime.stroke.modelScratch : runtime.stroke.modeledResults;
-				const bool traceUp = runtime.stroke.tailInputDiagnostic.enabled && input.event_type == Input::EventType::kUp;
+				const bool traceUp = runtime.stroke.tailInputDiagnostic.enabled &&
+					(input.event_type == Input::EventType::kUp || (terminal && endpointTool));
 				const size_t traceOutputBefore = traceUp ? modelOutput.size() : 0;
 				const size_t traceRealBefore = traceUp ? runtime.stroke.realPoints.size() : 0;
 				if (traceUp) BeginTailModelUpDiagnostic(runtime, snapshot, inputTime);
@@ -26474,7 +26486,20 @@ namespace Inkeys::Drawing::Draw3
 					if (runtime.shape.active) ExtractShapeModeledEndpoint(runtime);
 					else if (boundedEndpointUpdate)
 					{
-						if (!terminal && (positionMoved || runtime.stroke.endpointAdmission.recovering))
+						if (terminal)
+						{
+							flushSettleEpisode(runtime, "terminal");
+							// 抬笔收尾：运动中抬笔续写到抬笔点处，停住或慢速抬笔沿用门禁。
+							const auto accepted = AppendPenTerminalMovePoints(runtime.stroke,
+								runtime.stroke.modelScratch, { snapshot.position.x, snapshot.position.y },
+								input, inputSpeed, 1.0 / configuration_.timingProfile.target_fps, configuration_.dpiScale);
+							if (traceUp)
+							{
+								runtime.stroke.tailInputDiagnostic.upAccepted = accepted.acceptedResultCount;
+								runtime.stroke.tailInputDiagnostic.upEndpointPinned = accepted.endpointPinned;
+							}
+						}
+						else if (positionMoved || runtime.stroke.endpointAdmission.recovering)
 						{
 							AppendRecoveryModeledPoints(runtime.stroke, runtime.stroke.modelScratch,
 								{ snapshot.position.x, snapshot.position.y }, inputSpeed);
@@ -26482,17 +26507,11 @@ namespace Inkeys::Drawing::Draw3
 						}
 						else
 						{
-							if (terminal) flushSettleEpisode(runtime, "terminal");
 							BeginEndpointAdmission(runtime.stroke,
 								{ snapshot.position.x, snapshot.position.y });
-							const auto accepted = AppendEndpointBoundedModeledPoints(runtime.stroke,
+							(void)AppendEndpointBoundedModeledPoints(runtime.stroke,
 								runtime.stroke.modelScratch, inputSpeed,
-								runtime.stroke.lastMovementInputTime, terminal);
-							if (traceUp)
-							{
-								runtime.stroke.tailInputDiagnostic.upAccepted = accepted.acceptedResultCount;
-								runtime.stroke.tailInputDiagnostic.upEndpointPinned = accepted.endpointPinned;
-							}
+								runtime.stroke.lastMovementInputTime, false);
 						}
 					}
 					else AppendRuntimeModeledPoints(runtime, inputSpeed, inputTime);
@@ -26631,6 +26650,8 @@ namespace Inkeys::Drawing::Draw3
 				}
 				else if (terminal)
 				{
+					// 不等待接续：续写段当帧并入笔迹。
+					if (endpointTool) CommitPenTerminalContinuation(runtime.stroke);
 					runtime.ended = true;
 					runtime.cancelled = snapshot.phase == ContactPhase::Cancelled;
 				}
@@ -32832,7 +32853,11 @@ namespace Inkeys::Drawing::Draw3
 					stroke.predictedResults.clear();
 					if (runtime->awaitingReconnect)
 					{
-						if (!eraser && !stroke.endpointAdmission.active)
+						// 等待接续期间：运动中抬笔显示续写段（确认结束后它就是笔迹末段）；否则沿用冻结的预测。
+						if (!eraser && !stroke.terminalContinuation.empty())
+							stroke.predictedResults.assign(
+								stroke.terminalContinuation.begin(), stroke.terminalContinuation.end());
+						else if (!eraser && !stroke.endpointAdmission.active)
 							stroke.predictedResults.assign(
 								runtime->reconnectPredictedResults.begin(),
 								runtime->reconnectPredictedResults.end());
@@ -33284,7 +33309,8 @@ namespace Inkeys::Drawing::Draw3
 								DirtyRegion strokeRegion;
 								bool resolveStableAndLive = false;
 								bool disjoint = false;
-								if ((mayUseSoleTail || mayUseRegionalTail) && !deferToFocusLayer && !storedStroke.Shape() &&
+								// 带调试反色标记的笔走整笔重画（尾段路径不画反色）；标记只在 kDebugCompletedTailVisibility 打开时存在，产品行为不变。
+								if ((mayUseSoleTail || mayUseRegionalTail) && !deferToFocusLayer && !storedStroke.Shape() && !storedStroke.DebugTailSegmentStart() &&
 									!runtime->shape.active &&
 									runtime->viewport.x == canvas->Viewport().x && runtime->viewport.y == canvas->Viewport().y)
 								{

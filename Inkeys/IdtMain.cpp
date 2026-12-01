@@ -985,7 +985,7 @@ namespace
 			Inkeys::Config drawingDefaults;
 			if (!writeBytes(mainConfig, "{}") || !drawingDefaults.ReadAll() ||
 				drawingDefaults.UI.FrameRate != 60 || drawingDefaults.Drawing.FrameRate != 120 ||
-				!drawingDefaults.Drawing.MultiTouchEnabled || !drawingDefaults.Drawing.PenTailCorrectionEnabled ||
+				!drawingDefaults.Drawing.MultiTouchEnabled ||
 				drawingDefaults.Drawing.InkPredictionMode != 2 || drawingDefaults.Drawing.Laser.MultiTouchEnabled ||
 				drawingDefaults.Drawing.Particles.Enabled || drawingDefaults.Drawing.Particles.Direction != 0 ||
 				drawingDefaults.Drawing.Particles.Limit != 1 ||
@@ -1001,7 +1001,6 @@ namespace
 					drawingDefaults.Drawing.FrameRate = frameRate;
 					drawingDefaults.Drawing.InkPredictionMode = prediction;
 					drawingDefaults.Drawing.MultiTouchEnabled = false;
-					drawingDefaults.Drawing.PenTailCorrectionEnabled = prediction != 0;
 					drawingDefaults.Drawing.Laser.MultiTouchEnabled = true;
 					drawingDefaults.Drawing.Particles.Enabled = prediction == 1;
 					// 预测只有三档，在 240 FPS 轮次偏移一档以覆盖极致档。
@@ -1017,7 +1016,6 @@ namespace
 						restoredDrawing.UI.FrameRate.load() != drawingDefaults.UI.FrameRate.load() ||
 						restoredDrawing.Drawing.FrameRate != frameRate || restoredDrawing.Drawing.InkPredictionMode != prediction ||
 						restoredDrawing.Drawing.MultiTouchEnabled || !restoredDrawing.Drawing.Laser.MultiTouchEnabled ||
-						restoredDrawing.Drawing.PenTailCorrectionEnabled.load() != (prediction != 0) ||
 						restoredDrawing.Drawing.Particles.Enabled.load() != (prediction == 1) ||
 						restoredDrawing.Drawing.Particles.Direction.load() != (prediction == 2 ? 1 : 0) ||
 						restoredDrawing.Drawing.Particles.Limit.load() != limit ||
@@ -3447,8 +3445,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 			Inkeys::UI::RenderPipeline::SetFrameRate(config.UI.FrameRate);
 			// 偏好在 Host 创建绘制线程前发布；后续每笔锁存，启动预览不改变画布参数。
 			Inkeys::Drawing::Draw3::ProductHost().SetGeneralDrawingOptions(
-				config.Drawing.MultiTouchEnabled, config.Drawing.PenTailCorrectionEnabled,
-				config.Drawing.InkPredictionMode.load());
+				config.Drawing.MultiTouchEnabled, config.Drawing.InkPredictionMode.load());
 			const auto& multiTouchTools = config.Drawing.MultiTouchTools;
 			Inkeys::Drawing::Draw3::ProductHost().SetMultiTouchToolOptions(multiTouchTools.Pen.load(),
 				multiTouchTools.Highlighter.load(), multiTouchTools.Eraser.load(), multiTouchTools.Shape.load());

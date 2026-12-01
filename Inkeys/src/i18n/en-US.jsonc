@@ -775,11 +775,6 @@
           "Eraser": "Eraser",
           "Shape": "Shapes (single stroke)"
         },
-        "PenTailCorrection":
-        {
-          "N": "Pen-up tip correction",
-          "E": "Reduce abrupt bends at the end of a stroke when lifting the pen for a more natural finish."
-        },
         "LiveTaper":
         {
           "N": "Live tip taper",

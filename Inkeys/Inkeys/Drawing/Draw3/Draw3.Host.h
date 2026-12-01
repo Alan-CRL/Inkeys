@@ -531,7 +531,7 @@ namespace Inkeys::Drawing::Draw3
 		void SetInterruptedStrokeReconnectEnabled(bool enabled) noexcept;
 		// 断触接续适用的设备：触摸 / 笔尾（橡皮端）；只在总开关开启时生效，默认两者都开。
 		void SetInterruptedStrokeReconnectDevices(bool touch, bool penTail) noexcept;
-		void SetGeneralDrawingOptions(bool multiTouchEnabled, bool penTailCorrectionEnabled, int predictionMode) noexcept;
+		void SetGeneralDrawingOptions(bool multiTouchEnabled, int predictionMode) noexcept;
 		void SetLiveTaperOptions(bool enabled, bool mouse, bool touch, bool pen) noexcept;
 		// 多指绘图按工具的子项（激光笔由 SetLaserOptions 发布）；只在通用多指总开关开启时生效。
 		void SetMultiTouchToolOptions(bool pen, bool highlighter, bool eraser, bool shape) noexcept;

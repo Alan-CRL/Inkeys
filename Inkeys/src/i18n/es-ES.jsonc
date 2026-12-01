@@ -775,11 +775,6 @@
           "Eraser": "Borrador",
           "Shape": "Formas (un solo trazo)"
         },
-        "PenTailCorrection":
-        {
-          "N": "Corrección al levantar el lápiz",
-          "E": "Reducir los giros bruscos al final del trazo al levantar el lápiz para lograr un acabado más natural."
-        },
         "LiveTaper":
         {
           "N": "Afinado de trazo en tiempo real",

@@ -778,11 +778,6 @@ inline constexpr struct I18nKeyRoot
                     const char* Eraser = "SettingsUI/Draw/General/MultiTouch/Eraser";
                     const char* Shape = "SettingsUI/Draw/General/MultiTouch/Shape";
                 } MultiTouch{};
-                struct Node__SettingsUI__Draw__General__PenTailCorrection
-                {
-                    const char* N = "SettingsUI/Draw/General/PenTailCorrection/N";
-                    const char* E = "SettingsUI/Draw/General/PenTailCorrection/E";
-                } PenTailCorrection{};
                 struct Node__SettingsUI__Draw__General__LiveTaper
                 {
                     const char* N = "SettingsUI/Draw/General/LiveTaper/N";

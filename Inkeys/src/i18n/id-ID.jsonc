@@ -775,11 +775,6 @@
           "Eraser": "Penghapus",
           "Shape": "Bentuk (satu goresan)"
         },
-        "PenTailCorrection":
-        {
-          "N": "Koreksi ujung saat angkat pena",
-          "E": "Kurangi tekukan mendadak pada ujung goresan saat mengangkat pena agar akhir goresan lebih alami."
-        },
         "LiveTaper":
         {
           "N": "Ujung goresan menirus langsung",

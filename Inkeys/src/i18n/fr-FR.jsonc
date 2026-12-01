@@ -775,11 +775,6 @@
           "Eraser": "Gomme",
           "Shape": "Formes (un seul tracé)"
         },
-        "PenTailCorrection":
-        {
-          "N": "Correction de fin de trait",
-          "E": "Réduire les courbures brusques en fin de trait au lever du stylo pour un tracé plus naturel."
-        },
         "LiveTaper":
         {
           "N": "Effilage dynamique du trait",

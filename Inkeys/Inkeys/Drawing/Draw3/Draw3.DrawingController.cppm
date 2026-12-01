@@ -182,8 +182,7 @@ export namespace Inkeys::Drawing::Draw3
 		// 通用偏好成组发布，仅由之后开始的独立笔画锁存。
 		void SetCanvasPanInertiaOptions(CanvasPanInertiaOptions options) noexcept;
 		void SetLiveTaperOptions(LiveTaperOptions options) noexcept;
-		void SetGeneralDrawingOptions(bool multiTouchEnabled, bool penTailCorrectionEnabled,
-			InkPredictionMode predictionMode) noexcept;
+		void SetGeneralDrawingOptions(bool multiTouchEnabled, InkPredictionMode predictionMode) noexcept;
 		// 控制倒转 Pen 是否在画笔/荧光笔下临时作为橡皮；只影响之后开始的笔画。
 		void SetInvertedPenEraserEnabled(bool enabled) noexcept;
 		// 由 Host 绘制 owner 应用；每个新独立触点再锁存。

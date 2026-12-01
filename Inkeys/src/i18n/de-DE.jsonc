@@ -775,11 +775,6 @@
           "Eraser": "Radierer",
           "Shape": "Formen (ein Strich)"
         },
-        "PenTailCorrection":
-        {
-          "N": "Strichkorrektur beim Abheben",
-          "E": "Abrupte Knicke am Strichende beim Abheben des Stifts für einen natürlicheren Abschluss verringern."
-        },
         "LiveTaper":
         {
           "N": "Live-Strichverjüngung",

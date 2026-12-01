@@ -528,7 +528,6 @@ GROUP(UI, \
 		X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<int>, PaintDevice, ConfigDetail::GetDefaultLargeScreenDevice() ? 0 : 1) \
 		X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<int>, FrameRate, 120) \
 		X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, MultiTouchEnabled, true) \
-		X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, PenTailCorrectionEnabled, true) \
 		X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<int>, InkPredictionMode, 2) \
 		/* 多指绘图按工具的子项，只在 MultiTouchEnabled 开启时生效；激光笔子项沿用 Laser.MultiTouchEnabled。 */ \
 		GROUP(MultiTouchTools, \
