@@ -836,8 +836,11 @@ namespace Inkeys::Drawing::Draw3
 				if (device == kHiddenTestTouchFlag && scenario == 0)
 					succeeded &= Check(released.active && released.awaitingReconnect,
 						"fast Touch release observes actual pending candidate before completion", failures);
+				// C2.4：运动中抬笔（scenario 0）不钉到真实抬笔点，断触等待期的追赶段也不进 realPoints，
+				// 只有停住后的抬笔保留精确端点；物理 Up 锁定显示时间对所有场景成立。
 				succeeded &= Check(released.displayTime == released.physicalUpTime &&
-					released.endpointError <= 0.05f, "release time and raw endpoint are authoritative", failures);
+					(scenario == 0 || released.endpointError <= 0.05f),
+					"release time is authoritative and settled release keeps the raw endpoint", failures);
 				succeeded &= Check(WaitUntil([id]
 				{
 					const auto p = ProductHost().RuntimeSnapshot().pen;
@@ -875,11 +878,14 @@ namespace Inkeys::Drawing::Draw3
 				return p.active && p.strokeId != oldId;
 			}, 2s), "reconnect test Down consumed", failures)) return false;
 			const auto id = ProductHost().RuntimeSnapshot().pen.strokeId;
+			// 同位重触的预测落点误差约为“速度 × Up 到重触的间隔”（Kalman 预测还会放大），门禁容限约 4px + 35%；
+			// 轮询等待候选会让间隔达到一两帧，所以按帧节奏每步 2px（约 125px/s），最坏间隔下仍能稳定续接。
 			int x = 40;
 			for (int n = 0; n < 10; ++n)
 			{
 				const auto sequence = ProductHost().RuntimeSnapshot().pen.inputSequence;
-				x += 12;
+				std::this_thread::sleep_for(16ms);
+				x += 2;
 				postTouch(HiddenTestContactPhase::Move, x);
 				succeeded &= Check(WaitUntil([sequence]
 				{ return ProductHost().RuntimeSnapshot().pen.inputSequence > sequence; }, 2s),
@@ -2376,13 +2382,20 @@ namespace Inkeys::Drawing::Draw3
 				modeSucceeded &= Check(PostMessageW(drawpad, WM_MOUSEMOVE, 0,
 					MAKELPARAM(96, 80)) != FALSE,
 					"post hidden cursor message without SendInput", failures);
-				modeSucceeded &= Check(
-					PostMessageW(drawpad, kDraw3HiddenTestContactMessage,
-						static_cast<WPARAM>(HiddenTestContactPhase::Down), MAKELPARAM(96, 80)) != FALSE &&
-					PostMessageW(drawpad, kDraw3HiddenTestContactMessage,
-						static_cast<WPARAM>(HiddenTestContactPhase::Move), MAKELPARAM(120, 96)) != FALSE &&
-					PostMessageW(drawpad, kDraw3HiddenTestContactMessage,
-						static_cast<WPARAM>(HiddenTestContactPhase::Up), MAKELPARAM(144, 112)) != FALSE,
+				// ULW 异步读回会把节流帧的脏区累计到空闲前提交，那一路不计入 dirty-rect present；
+				// 橡皮移动按帧间隔分几次发送，保证有帧在 Present 内真正提交脏矩形。
+				bool ulwContactPosted = PostMessageW(drawpad, kDraw3HiddenTestContactMessage,
+					static_cast<WPARAM>(HiddenTestContactPhase::Down), MAKELPARAM(96, 80)) != FALSE;
+				for (int step = 1; step <= 6; ++step)
+				{
+					std::this_thread::sleep_for(16ms);
+					ulwContactPosted &= PostMessageW(drawpad, kDraw3HiddenTestContactMessage,
+						static_cast<WPARAM>(HiddenTestContactPhase::Move),
+						MAKELPARAM(96 + step * 8, 80 + step * 5)) != FALSE;
+				}
+				ulwContactPosted &= PostMessageW(drawpad, kDraw3HiddenTestContactMessage,
+					static_cast<WPARAM>(HiddenTestContactPhase::Up), MAKELPARAM(144, 112)) != FALSE;
+				modeSucceeded &= Check(ulwContactPosted,
 					"post ULW dirty contact through Drawpad mailbox", failures);
 				modeSucceeded &= Check(WaitUntil([beforeDirtyPresent]
 					{
