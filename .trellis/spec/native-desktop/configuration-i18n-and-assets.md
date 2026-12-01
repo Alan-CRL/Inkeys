@@ -302,7 +302,7 @@ SetDebugOptions(config.Debug.Enable, config.Debug.ShowFrameRate);
 | `Geometry.Pages` | Regular, Solid, CoordinateFunction |
 | `Geometry.Regular` / `Geometry.Solid` / `Geometry.CoordinateFunction` | 各页按 `Bar.ShapeCategoryCatalog.inc` 中所属页的 key 和目录顺序（各一张表） |
 | `Eraser.Sizes` | Small, Medium, Large |
-| `Eraser.Actions` | Clear, Divider, Automatic, Palm |
+| `Eraser.Actions` | Clear, Automatic, Palm（2026-12-01 起；旧配置中的 Divider 读取时剥离，其余顺序保留） |
 
 ### 4. Validation & Error Matrix
 
