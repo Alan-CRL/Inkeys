@@ -9,19 +9,31 @@
 #include <d2d1_1helper.h>
 #include <dwrite_1.h>
 #include <algorithm>
+#include <array>
+#include <cstddef>
 #include <chrono>
 #include <cmath>
 #include <memory>
 #include <optional>
+#include <span>
+#include <string>
 #include <vector>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
+#include <variant>
 
 module Inkeys.UI.Bar;
 import :ContentInstance;
 import :Main;
 import :MainContent;
+import :DrawAttribute;
+import :Theme;
+import :Layout;
+import Inkeys.UI.Bar.PenPreviewMotion;
 import Inkeys.UI.Bar.LayoutModel;
+import Inkeys.UI.Bar.EraserAttributeMotion;
+import Inkeys.UI.Bar.PanelLayoutModel;
 import Inkeys.UI.Bar.MainLayoutPolicy;
 import Inkeys.UI.Bar.A2;
 import Inkeys.UI.UI3.FramePacing;
@@ -30,6 +42,23 @@ import Inkeys.Other.Config;
 
 using namespace Inkeys::UI::UI3;
 extern const double BarDrawAttributeSurfaceOpacity;
+extern const double BarDrawAttributeCompactWidth;
+extern const double BarDrawAttributeCompactScale;
+extern const double BarDrawAttributeCompactHeight;
+extern const double BarDrawAttributePenTypeLeft;
+extern const double BarDrawAttributePenTypeExtensionDividerX;
+extern const double BarButtonHoverFadeDur;
+extern const double BarThicknessSliderThumbAnimationDur;
+extern const double BarThicknessSliderThumbMorphExitOpacity;
+extern const double BarThicknessFineDialTransitionDur;
+extern const double BarThicknessSliderThumbCenterDiameter;
+extern const double BarThicknessTooltipIconSize;
+extern const double BarThicknessTooltipTitleFontSize;
+extern const double BarThicknessTooltipBodyFontSize;
+extern const double BarThicknessPreviewPopupAnimationDur;
+extern const double BarThicknessPreviewPopupThumbGap;
+extern const double BarThicknessPreviewPopupPadding;
+extern const double BarThicknessPreviewNumberFontSize;
 extern const double BarGeometryAttributeDividerCursorLightIntensity;
 extern const double BarMorePanelGap;
 extern const double BarMorePanelAnchorGap;
@@ -393,6 +422,21 @@ namespace Inkeys::UI::Bar
 		{
 			return p.x >= r.left && p.x <= r.right && p.y >= r.top && p.y <= r.bottom;
 		}
+		bool IsPanelHit(PreviewHitKind kind)
+		{
+			return kind == PreviewHitKind::PanelItem || kind == PreviewHitKind::PanelSurface
+				|| kind == PreviewHitKind::PanelControl;
+		}
+		BarButtonPresetEnum PanelPreset(PreviewPanel panel)
+		{
+			switch (panel)
+			{
+			case PreviewPanel::Draw: return BarButtonPresetEnum::Draw;
+			case PreviewPanel::Geometry: return BarButtonPresetEnum::Geometry;
+			case PreviewPanel::Eraser: return BarButtonPresetEnum::Eraser;
+			default: return BarButtonPresetEnum::Select;
+			}
+		}
 		bool SamePosition(Position a, Position b) { return a.segment == b.segment && a.index == b.index; }
 		ButtonPtr Clone(const BarButtonClass& prototype)
 		{
@@ -413,6 +457,1752 @@ namespace Inkeys::UI::Bar
 			return D2D1::RectF(static_cast<float>(shape.inhX * scale), static_cast<float>(shape.inhY * scale),
 				static_cast<float>((shape.inhX + shape.w.val) * scale), static_cast<float>((shape.inhY + shape.h.val) * scale));
 		}
+
+		EraserAttributeRect EraserRect(D2D1_RECT_F r, double scale = 1)
+		{
+			return {r.left / scale, r.top / scale, r.right / scale, r.bottom / scale};
+		}
+		D2D1_RECT_F Pixels(EraserAttributeRect r, double scale)
+		{
+			return D2D1::RectF(float(r.left * scale), float(r.top * scale), float(r.right * scale), float(r.bottom * scale));
+		}
+		struct PreviewDrawPanel
+		{
+			using Shape = BarUISetShapeEnum;
+			using Svg = BarUISetSvgEnum;
+			using Word = BarUISetWordEnum;
+			using Control = DrawAttributeControlId;
+			enum class Action : std::size_t { Curve = 100, Extension, Menu, Annotation, Overflow, CloseHelp };
+			using Help = PreviewDrawHelp;
+			struct Button
+			{
+				UiValueClass scale{1};
+				IdtAtomic<ButtonHoverStageEnum> hover = ButtonHoverStageEnum::None;
+				IdtAtomic<bool> pressed = false;
+				DrawAttributeControl View() { return {&scale, &hover, &pressed}; }
+			};
+			struct ToolMotion
+			{
+				UiValueClass morph{0}, shell{0}, core{0}, outer{0}, whiteMix{0}, width{0};
+				UiValueClass number{0}, normalized{0};
+				std::array<UiValueClass, 3> circle;
+				BarLaserPreviewPhase laserPhase = BarLaserPreviewPhase::NonLaserStable;
+				double targetWidthPx = 0;
+
+			} tool;
+			DrawAttributeParts::Shapes shapes;
+			DrawAttributeParts::Svgs svgs;
+			DrawAttributeParts::Words words;
+			DrawAttributeParts::Pngs pngs;
+			std::array<Button, 11> swatches;
+			std::array<Button, static_cast<std::size_t>(Control::Count)> buttons;
+			std::array<UiValueClass, 3> extension;
+			Panel surface{"PreviewDrawAttribute"};
+			BarPenPreviewRenderer renderer;
+			DrawAttributePaint paint;
+			DrawAttributeTargetStyle style{true, {}, [](ThemeColorEnum role) { return GetThemeColor(role); }};
+			UiValueClass menu{0}, slider{0}, track{0}, thumbOpacity{0}, thumbScale{0.75};
+			UiValueClass widthPopup{0}, numberInside{0}, overflow{0};
+			struct HelpVisual
+			{
+				Help kind;
+				Panel panel;
+				UiValueClass progress{0}, closeScale{1};
+				DrawAttributeHelpSize size;
+				std::wstring title;
+				bool closeVisible = false;
+			};
+			HelpVisual annotationHelp{Help::Annotation, Panel{"PreviewDrawAnnotationHelp"}};
+			HelpVisual overflowHelp{Help::Overflow, Panel{"PreviewDrawOverflowHelp"}};
+			Help shownHelp = Help::None;
+			DrawAttributeWidthPopupGeometry widthPopupGeometry;
+			D2D1_SIZE_F measuredWidthSize{};
+			std::wstring measuredWidth;
+			UiTimelineClass timeline;
+			UiInheritClass origin{0.0, 0.0};
+			D2D1_RECT_F lastBody{}, lastAnchor{};
+			std::optional<PanelLayoutValues> order;
+			std::optional<Shape> lifted, pressed, hovered;
+			std::vector<PreviewHit> itemHits;
+			PenModeSelectEnum menuPen = PenModeSelectEnum::IdtPenSoftPen;
+			PanelListId thicknessList = PanelListId::DrawThicknessBrush;
+			std::wstring thicknessFormat;
+			bool initialized = false, wasOpen = false, wasBelow = false, menuBelow = false;
+			bool menuWasOpen = false, sliderWasOpen = false, sliderLocked = false, overflowHint = false, changingSide = false;
+			std::uint64_t language = 0;
+
+			DrawAttributeParts Parts() { return {shapes, svgs, words, pngs}; }
+			DrawAttributeFeedback Feedback()
+			{
+				DrawAttributeFeedback view;
+				for (std::size_t i = 0; i < swatches.size(); ++i) view.swatches[i] = swatches[i].View();
+				for (std::size_t i = 0; i < buttons.size(); ++i) view.controls[i] = buttons[i].View();
+				return view;
+			}
+			static PenModeSelectEnum Pen(PenToolSelectionEnum tool)
+			{
+				switch (tool)
+				{
+				case PenToolSelectionEnum::HardPen: return PenModeSelectEnum::IdtPenHardPen;
+				case PenToolSelectionEnum::Highlighter: return PenModeSelectEnum::IdtPenHighlighter1;
+				default: return PenModeSelectEnum::IdtPenSoftPen;
+				}
+			}
+			static std::size_t FamilyIndex(PenToolSelectionEnum tool)
+			{
+				return tool == PenToolSelectionEnum::Laser ? 2 : tool == PenToolSelectionEnum::Highlighter ? 1 : 0;
+			}
+			static COLORREF SandboxColor(const PreviewPanelSandbox& sandbox)
+			{
+				return GetPresetColor(static_cast<BarThemePresetColorEnum>(sandbox.drawColors[FamilyIndex(sandbox.pen)]));
+			}
+			static Shape Swatch(std::size_t i) { return static_cast<Shape>(static_cast<int>(Shape::DrawAttributeBar_ColorSelect1) + i); }
+			static Shape SwatchFeedback(std::size_t i) { return static_cast<Shape>(static_cast<int>(Shape::DrawAttributeBar_ColorSelect1Feedback) + i); }
+			static constexpr std::array penShapes{Shape::DrawAttributeBar_Brush2, Shape::DrawAttributeBar_Laser,
+				Shape::DrawAttributeBar_Highlight1, Shape::DrawAttributeBar_Brush1, Shape::DrawAttributeBar_SoftPen};
+			static constexpr std::array widthShapes{Shape::DrawAttributeBar_ThicknessFine, Shape::DrawAttributeBar_ThicknessMedium,
+				Shape::DrawAttributeBar_ThicknessCoarse, Shape::DrawAttributeBar_ThicknessAdjust};
+			static constexpr std::array toolKeys{PenToolSelectionEnum::Laser, PenToolSelectionEnum::Highlighter,
+				PenToolSelectionEnum::HardPen, PenToolSelectionEnum::SoftPen};
+			static constexpr std::array buttonShapes{Shape::DrawAttributeBar_ColorSelect12, Shape::DrawAttributeBar_Laser,
+				Shape::DrawAttributeBar_Highlight1, Shape::DrawAttributeBar_Brush1, Shape::DrawAttributeBar_SoftPen,
+				Shape::DrawAttributeBar_PenTypeExtensionHit, Shape::DrawAttributeBar_ThicknessFine,
+				Shape::DrawAttributeBar_ThicknessMedium, Shape::DrawAttributeBar_ThicknessCoarse, Shape::DrawAttributeBar_ThicknessAdjust,
+				Shape::DrawAttributeBar_PenTypeMenuFreeLine};
+
+			static std::span<const std::string> List(const std::optional<PanelLayoutValues>& values, PanelListId id)
+			{
+				static const auto defaults = []
+				{
+					PanelLayoutValues v;
+					for (std::size_t i = 0; i < v.lists.size(); ++i) v.lists[i] = DefaultList(static_cast<PanelListId>(i));
+					return v;
+				}();
+				return values ? (*values)[id] : defaults[id];
+			}
+
+			std::optional<Shape> ItemAt(PanelItemRef ref) const
+			{
+				if (ref.list != PanelListId::DrawColors && ref.list != PanelListId::DrawPenTypes && ref.list != thicknessList) return {};
+				const auto items = List(order, ref.list);
+				if (ref.index >= items.size()) return {};
+				const auto& key = items[ref.index];
+				if (ref.list == PanelListId::DrawColors)
+				{
+					const auto ids = List({}, PanelListId::DrawColors);
+					const auto it = std::find(ids.begin(), ids.end(), key);
+					if (it != ids.end()) return Swatch(it - ids.begin());
+				}
+				if (ref.list == PanelListId::DrawPenTypes)
+				{
+					const auto ids = List({}, PanelListId::DrawPenTypes);
+					const auto it = std::find(ids.begin(), ids.end(), key);
+					if (it != ids.end()) return penShapes[it - ids.begin()];
+				}
+				if (ref.list == thicknessList)
+				{
+					const auto ids = List({}, PanelListId::DrawThicknessBrush);
+					const auto it = std::find(ids.begin(), ids.end(), key);
+					if (it != ids.end()) return widthShapes[it - ids.begin()];
+				}
+				return {};
+			}
+
+			static std::optional<Shape> HitShape(const PreviewHit& hit)
+			{
+				if (hit.kind == PreviewHitKind::PanelItem) return static_cast<Shape>(hit.panelControl);
+				if (hit.kind != PreviewHitKind::PanelControl) return {};
+				switch (static_cast<Action>(hit.panelControl))
+				{
+				case Action::Extension: return Shape::DrawAttributeBar_PenTypeExtensionHit;
+				case Action::Menu: return Shape::DrawAttributeBar_PenTypeMenuFreeLine;
+				default: return {};
+				}
+			}
+
+			Button* ControlFor(Shape shape)
+			{
+				if (shape >= Swatch(0) && shape < Swatch(11))
+					return &swatches[static_cast<int>(shape) - static_cast<int>(Swatch(0))];
+				const auto i = std::find(buttonShapes.begin(), buttonShapes.end(), shape);
+				return i == buttonShapes.end() ? nullptr : &buttons[i - buttonShapes.begin()];
+			}
+			UiShapeClass& FeedbackShape(Shape shape)
+			{
+				if (shape >= Swatch(0) && shape <= Swatch(11))
+					shape = SwatchFeedback(static_cast<int>(shape) - static_cast<int>(Swatch(0)));
+				return *shapes.at(shape);
+			}
+
+			void Init(const PreviewInputs& input)
+			{
+				if (initialized)
+				{
+					if (language == input.typography.revision) return;
+					// 语言变化只更换文字内容，保留当前面板与移项动画。
+					UpdateDrawAttributeLabels(Parts());
+					measuredWidth.clear();
+					annotationHelp.title.clear();
+					overflowHelp.title.clear();
+				}
+				else
+				{
+					InitializeDrawAttribute(Parts(), style, GetPresetColor(BarThemePresetColorEnum::ColorSelect6));
+					auto& panel = *shapes.at(Shape::DrawAttributeBar);
+					panel.pct.SetDirect(0);
+					panel.framePct->SetDirect(0);
+					panel.themeSurface = true;
+					shapes.at(Shape::DrawAttributeBar_PenTypeMenu)->themeSurface = true;
+					shapes.at(Shape::DrawAttributeBar_ThicknessPreviewPopupSurface)->themeSurface = true;
+					for (const auto key : {Shape::DrawAttributeBar_ThicknessAnnotationPopup,
+						Shape::DrawAttributeBar_ThicknessOverflowPopup})
+						shapes.at(key)->themeSurface = true;
+					initialized = true;
+				}
+				language = input.typography.revision;
+				thicknessFormat = IW(I18nKey.UI.Bar.DrawAttributes.ThicknessFormat);
+			}
+
+			static D2D1_POINT_2F RectCenter(D2D1_RECT_F rect)
+			{
+				return D2D1::Point2F((rect.left + rect.right) / 2.0F, (rect.top + rect.bottom) / 2.0F);
+			}
+
+			bool MenuVisible() const
+			{
+				return shapes.at(Shape::DrawAttributeBar_PenTypeMenu)->pct.val > 0.000001;
+			}
+
+			bool HasExitVisuals() const
+			{
+				return initialized && (wasOpen || shapes.at(Shape::DrawAttributeBar)->pct.val > 0.000001
+					|| menu.val > 0.000001 || widthPopupGeometry.valid
+					|| annotationHelp.progress.val > 0.000001 || overflowHelp.progress.val > 0.000001);
+			}
+
+			std::optional<D2D1_RECT_F> Extent(bool open, const PreviewPanelLayoutContext& context) const
+			{
+				if (!open && !HasExitVisuals()) return {};
+				const double shadow = ThemeMaterial::SurfaceShadowOutsetDip + RenderingAttribute::dirtyAntialiasPadding;
+				const double openingPeak = UiGetCurveExtrema(UiCurveEnum::EaseOutBack).maximum;
+				// 在展开回弹的峰值反向时，退场回弹会从该进度继续外扩。
+				const double peak = openingPeak * openingPeak;
+				std::optional<EraserAttributeRect> bounds;
+				const auto include = [&](EraserAttributeRect r)
+				{
+					if (!bounds) bounds = r;
+					else bounds = EraserAttributeRect{(std::min)(bounds->left, r.left), (std::min)(bounds->top, r.top),
+						(std::max)(bounds->right, r.right), (std::max)(bounds->bottom, r.bottom)};
+				};
+				const auto includeCurrent = [&](Shape shape)
+				{
+					const auto& s = *shapes.at(shape);
+					if (s.pct.val <= 0.000001) return;
+					const double x = (lastBody.left + lastBody.right) / 2.0;
+					include({s.inhX - x, s.inhY - lastBody.top, s.inhX + s.w.val - x, s.inhY + s.h.val - lastBody.top});
+				};
+				if (initialized)
+				{
+					includeCurrent(Shape::DrawAttributeBar);
+					includeCurrent(Shape::DrawAttributeBar_PenTypeMenu);
+					includeCurrent(Shape::DrawAttributeBar_ThicknessPreviewPopupSurface);
+					includeCurrent(Shape::DrawAttributeBar_ThicknessAnnotationPopup);
+					includeCurrent(Shape::DrawAttributeBar_ThicknessOverflowPopup);
+				}
+				if (open && context.anchor)
+				{
+					const auto& metrics = ResolveBarSizeMetrics(context.inputs.sizeMode);
+					const auto pen = Pen(context.sandbox.pen);
+					const bool laser = context.sandbox.pen == PenToolSelectionEnum::Laser;
+					const auto g = ResolveDrawAttributeLayout(context.layout ? &*context.layout : nullptr,
+						pen, laser, true, context.inputs.panelBelow, metrics.barHeight, metrics.attachedGap);
+					const auto anchor = RectCenter(*context.anchor);
+					const double cx = anchor.x - (context.body.left + context.body.right) / 2.0;
+					const double ay = anchor.y - context.body.top;
+					const bool switching = wasOpen && (context.inputs.panelBelow != wasBelow || changingSide);
+					const auto panelAt = [&](double p)
+					{
+						const double width = BarDrawAttributeCompactWidth + (g.panel.w - BarDrawAttributeCompactWidth) * p;
+						const double height = BarDrawAttributeCompactHeight + (g.panel.h - BarDrawAttributeCompactHeight) * p;
+						// 换边从另一侧的展开位置开始，回弹行程比从主栏展开更长。
+						const double centerY = ay + g.panel.y * (switching ? 1.0 + 2.0 * (p - 1.0) : p);
+						return EraserAttributeRect{cx - width / 2, centerY - height / 2,
+							cx + width / 2, centerY + height / 2};
+					};
+					include(panelAt(1));
+					const auto expandedPanel = panelAt(peak);
+					include(expandedPanel);
+					if (switching)
+						include({expandedPanel.left, 2 * ay - expandedPanel.bottom,
+							expandedPanel.right, 2 * ay - expandedPanel.top});
+					if (context.sandbox.drawSlider && !laser)
+					{
+						using namespace Business::PenWidth;
+						const auto family = static_cast<Family>(FamilyIndex(context.sandbox.pen));
+						const auto selection = static_cast<Preset>(context.sandbox.thickness[FamilyIndex(context.sandbox.pen)]);
+						const double px = Resolve({Source::Preset, selection, 3.0}, family, context.inputs.drawPenContext).appliedCanvasWidthPx;
+						// 扩展包络同时覆盖圆点、数字和浮窗回弹；实际绘制仍按共享几何定位。
+						const double reach = (BarThicknessSliderThumbDiameter / 2.0 + BarThicknessPreviewPopupThumbGap
+							+ BarThicknessPreviewPopupPadding * 2.0
+							+ (std::max)(BarThicknessPreviewNumberFontSize * 2.0, px / (std::max)(0.25, paint.zoom))) * peak;
+						auto extended = panelAt(peak);
+						if (context.inputs.panelBelow) extended.bottom += reach;
+						else extended.top -= reach;
+						include(extended);
+					}
+					const auto reserveHelp = [&](EraserAttributeRect anchors, const HelpVisual& help, bool below, double scale)
+					{
+						// 徽标随回弹而移动，按其所在区域的极值预留浮窗和阴影。
+						const auto first = DrawAttributeHelpBounds(ResolveDrawAttributeHelpLayout(anchors.left, anchors.top,
+							help.size, peak, 1.0, below ? 1.0 : -1.0, scale));
+						const auto last = DrawAttributeHelpBounds(ResolveDrawAttributeHelpLayout(anchors.right, anchors.bottom,
+							help.size, peak, 1.0, below ? 1.0 : -1.0, scale));
+						include({first.x, first.y, last.x + last.w, last.y + last.h});
+					};
+					if (context.sandbox.drawHelp == Help::Overflow && overflowHint)
+						reserveHelp(expandedPanel, overflowHelp, context.inputs.panelBelow, expandedPanel.Width() / g.panel.w);
+					if ((context.sandbox.drawMenuOpen && !laser) || menu.val > 0.000001)
+					{
+						const bool openingMenu = context.sandbox.drawMenuOpen && !laser;
+						const auto reservedPen = openingMenu ? pen : menuPen;
+						const bool reservedMenuBelow = openingMenu ? context.inputs.panelBelow : menuBelow;
+						const std::size_t row = reservedPen == PenModeSelectEnum::IdtPenHighlighter1 ? 2
+							: reservedPen == PenModeSelectEnum::IdtPenHardPen ? 3 : 4;
+						// 菜单与底板同时回弹时，包络覆盖两条时间线的峰值组合。
+						for (const auto p : {1.0, peak})
+						{
+							const auto panel = panelAt(p);
+							const double scale = panel.Width() / g.panel.w;
+							const auto box = ResolveDrawAttributeMenuLayout(
+								(BarDrawAttributePenTypeLeft + BarDrawAttributePenTypeExtensionDividerX) * scale,
+								g.penY[row] * scale, scale, reservedMenuBelow, peak);
+							const EraserAttributeRect menuBounds{panel.left + box.x, panel.top + box.y,
+								panel.left + box.x + box.w, panel.top + box.y + box.h};
+							include(menuBounds);
+							if (context.sandbox.drawHelp == Help::Annotation)
+								reserveHelp(menuBounds, annotationHelp, reservedMenuBelow, scale);
+						}
+					}
+				}
+				if (!bounds) return {};
+				return D2D1::RectF(float(bounds->left - shadow), float(bounds->top - shadow),
+					float(bounds->right + shadow), float(bounds->bottom + shadow));
+			}
+
+			void AdvanceTool(const PreviewPanelSandbox& sandbox, const Business::PenWidth::Context& context,
+				double duration, bool initialize, bool& changed, const UiAnimationAdvanceContextClass& tick)
+			{
+				using namespace Business::PenWidth;
+				const auto slot = FamilyIndex(sandbox.pen);
+				const auto family = static_cast<Family>(slot);
+				const auto resolve = [&](std::size_t i)
+				{
+					return Resolve({Source::Preset, static_cast<Preset>(i), 3.0}, family, context);
+				};
+				const auto metrics = resolve(sandbox.thickness[slot]);
+				const double targetWidth = metrics.appliedCanvasWidthPx;
+				tool.targetWidthPx = targetWidth;
+				const double normalMorph = family == Family::Highlighter ? 1.0 : 0.0;
+				const bool laser = family == Family::Laser;
+				const auto advance = [&](UiValueClass& value)
+				{
+					const auto result = UiAdvanceAnimation(value, tick);
+					changed |= result.changed || result.active;
+				};
+				const auto target = [&](UiValueClass& value, double scalar)
+				{
+					if (initialize) value.SetDirect(scalar);
+					else value.SetTar(scalar, duration);
+				};
+				if (initialize)
+				{
+					target(tool.morph, normalMorph);
+					target(tool.whiteMix, laser ? 1.0 : 0.0);
+					target(tool.core, laser ? targetWidth / 3.0 : targetWidth);
+					target(tool.outer, targetWidth);
+					target(tool.shell, laser ? 1.0 : 0.0);
+					tool.laserPhase = laser ? BarLaserPreviewPhase::LaserStable : BarLaserPreviewPhase::NonLaserStable;
+				}
+				else
+				{
+					const auto at = [](UiValueClass& value, double scalar)
+					{
+						return value.IsSame() && std::abs(value.val - scalar) <= 0.000001;
+					};
+					tool.laserPhase = ResolveBarLaserPreviewPhase(tool.laserPhase, laser,
+						at(tool.core, targetWidth / 3.0) && at(tool.outer, targetWidth)
+							&& at(tool.morph, 0.0) && at(tool.whiteMix, 1.0),
+						at(tool.core, targetWidth) && at(tool.morph, normalMorph) && at(tool.whiteMix, 0.0),
+						at(tool.shell, 0.0), at(tool.shell, 1.0));
+					const auto policy = ResolveBarLaserPreviewTargetPolicy(tool.laserPhase);
+					if (policy.core != BarLaserPreviewSemanticTarget::Hold)
+					{
+						const bool laserCore = policy.core == BarLaserPreviewSemanticTarget::Laser;
+						target(tool.core, laserCore ? targetWidth / 3.0 : targetWidth);
+						target(tool.morph, laserCore ? 0.0 : normalMorph);
+						target(tool.whiteMix, laserCore ? 1.0 : 0.0);
+					}
+					if (policy.outer != BarLaserPreviewSemanticTarget::Hold) target(tool.outer, targetWidth);
+					target(tool.shell, policy.shellExpanded ? 1.0 : 0.0);
+				}
+				target(tool.width, metrics.resolvedWidthDip);
+				const auto kind = ResolveBarThicknessPresetVisualKind(ResolveBarThicknessPreviewVisualKind(Pen(sandbox.pen), laser));
+				for (std::size_t i = 0; i < paint.presetDip.size(); ++i)
+				{
+					const auto preset = resolve(i);
+					paint.presetDip[i] = laser ? static_cast<float>(preset.resolvedWidthDip) : preset.resolvedWidthDip;
+					if (kind == BarThicknessPresetVisualKind::Number) paint.numberDip[i] = preset.resolvedWidthDip;
+					else target(tool.circle[i], preset.appliedCanvasWidthPx);
+					advance(tool.circle[i]);
+					paint.circlePx[i] = tool.circle[i].val;
+				}
+				target(tool.number, kind == BarThicknessPresetVisualKind::Number ? 1.0 : 0.0);
+				StateModeClass sandboxMode;
+				sandboxMode.Pen.ModeSelect = Pen(sandbox.pen);
+				sandboxMode.penWidthContext = context;
+				sandboxMode.StateModeSelect = StateModeSelectEnum::IdtPen;
+				sandboxMode.Pen.Brush1.widthSelection.preset = static_cast<Preset>(sandbox.thickness[0]);
+				sandboxMode.Pen.Highlighter1.widthSelection.preset = static_cast<Preset>(sandbox.thickness[1]);
+				const auto range = GetBarThicknessSliderRange(Pen(sandbox.pen), 1.0, sandboxMode);
+				if (range.supported && range.max > range.min)
+					target(tool.normalized, std::clamp((metrics.resolvedWidthDip - range.min) / (range.max - range.min), 0.0, 1.0));
+				for (auto* value : {&tool.morph, &tool.whiteMix, &tool.core, &tool.outer, &tool.shell,
+					&tool.width, &tool.number, &tool.normalized}) advance(*value);
+				paint.morph = tool.morph.val;
+				paint.whiteMix = tool.whiteMix.val;
+				paint.core = tool.core.val;
+				paint.outer = tool.outer.val;
+				paint.shell = tool.shell.val;
+				paint.shellTarget = tool.shell.tar;
+				paint.thicknessDip = tool.width.val;
+				paint.numberProgress = tool.number.val;
+				paint.numberStable = tool.number.IsSame();
+			}
+
+
+			void BuildHits(std::vector<PreviewHit>& hits, std::vector<PreviewPanelGap>& gaps,
+				bool extensionVisible, bool menuOpen)
+			{
+				const double zoom = paint.zoom;
+				auto& panel = *shapes.at(Shape::DrawAttributeBar);
+				const auto bounds = ToRect(panel);
+				const auto add = [&](PreviewHitKind kind, EraserAttributeRect rect, std::size_t control = 0,
+					std::optional<PanelItemRef> ref = {}, bool overlay = false)
+				{
+					if (rect.Width() > 0 && rect.Height() > 0)
+						hits.push_back({kind, {}, Pixels(rect, zoom), ref, control, {}, overlay});
+				};
+				add(PreviewHitKind::PanelSurface, bounds);
+				const auto addGap = [&](PanelListId list, std::size_t index, EraserAttributeRect r, bool vertical)
+				{
+					r = IntersectEraserRect(r, bounds);
+					if (r.Width() <= 0 || r.Height() <= 0) return;
+					const auto p = Pixels(r, zoom);
+					const auto center = RectCenter(p);
+					gaps.push_back({{list, index}, vertical ? D2D1::Point2F(center.x, p.top) : D2D1::Point2F(p.left, center.y),
+						vertical ? D2D1::Point2F(center.x, p.bottom) : D2D1::Point2F(p.right, center.y), p});
+				};
+				const double reach = BarDrawAttributeGap * panel.w.val / BarDrawAttributeExpandedWidth;
+				for (const auto list : {PanelListId::DrawColors, PanelListId::DrawPenTypes, thicknessList})
+				{
+					std::vector<EraserAttributeRect> slots;
+					const auto count = List(order, list).size();
+					slots.reserve(count);
+					for (std::size_t i = 0; i < count; ++i)
+					{
+						const PanelItemRef ref{list, i};
+						const auto shape = ItemAt(ref);
+						if (!shape) continue;
+						const auto rect = ToRect(*shapes.at(*shape));
+						slots.push_back(rect);
+						if (shape != lifted)
+							add(PreviewHitKind::PanelItem, IntersectEraserRect(rect, bounds), static_cast<std::size_t>(*shape), ref);
+					}
+					if (slots.empty()) continue;
+					const auto first = slots.front(), last = slots.back();
+					if (list == PanelListId::DrawColors && slots.size() >= 2)
+					{
+						// 列优先。列内是横缝，跨列是覆盖两行的竖缝。
+						addGap(list, 0, {first.left - reach, first.top, first.left, slots[1].bottom}, true);
+						for (std::size_t i = 1; i < slots.size(); ++i)
+						{
+							const auto& a = slots[i - 1];
+							const auto& b = slots[i];
+							if (i % 2) addGap(list, i, {b.left, a.bottom, b.right, b.top}, false);
+							else addGap(list, i, {a.right, b.top, b.left, a.bottom}, true);
+						}
+						addGap(list, slots.size(), {last.right, slots[slots.size() - 2].top, last.right + reach, last.bottom}, true);
+					}
+					else if (list == PanelListId::DrawPenTypes)
+					{
+						addGap(list, 0, {first.left, first.top - reach, first.right, first.top}, false);
+						for (std::size_t i = 1; i < slots.size(); ++i)
+							addGap(list, i, {slots[i].left, slots[i - 1].bottom, slots[i].right, slots[i].top}, false);
+						addGap(list, slots.size(), {last.left, last.bottom, last.right, last.bottom + reach}, false);
+					}
+					else
+					{
+						addGap(list, 0, {first.left - reach, first.top, first.left, first.bottom}, true);
+						for (std::size_t i = 1; i < slots.size(); ++i)
+							addGap(list, i, {slots[i - 1].right, slots[i].top, slots[i].left, slots[i].bottom}, true);
+						addGap(list, slots.size(), {last.right, last.top, last.right + reach, last.bottom}, true);
+					}
+				}
+				const auto control = [&](Shape shape, Action action, EraserAttributeRect clip, bool overlay = false)
+				{
+					add(PreviewHitKind::PanelControl, IntersectEraserRect(ToRect(*shapes.at(shape)), clip),
+						static_cast<std::size_t>(action), {}, overlay);
+				};
+				control(Shape::DrawAttributeBar_ThicknessSliderHit, Action::Curve, bounds);
+				if (overflowHint) control(Shape::DrawAttributeBar_ThicknessOverflowInfoHit, Action::Overflow, bounds);
+				if (extensionVisible && !lifted)
+					control(Shape::DrawAttributeBar_PenTypeExtensionHit, Action::Extension, bounds);
+				if (MenuVisible())
+				{
+					const auto menuBounds = ToRect(*shapes.at(Shape::DrawAttributeBar_PenTypeMenu));
+					// 菜单退场或抓起其他行时，仍遮住下方条目和插入缝。
+					add(PreviewHitKind::PanelSurface, menuBounds, 0, {}, true);
+					if (menuOpen && !lifted)
+					{
+						control(Shape::DrawAttributeBar_PenTypeMenuFreeLine, Action::Menu, menuBounds, true);
+						control(Shape::DrawAttributeBar_ThicknessAnnotationInfoHit, Action::Annotation, menuBounds, true);
+					}
+				}
+				for (auto* help : {&overflowHelp, &annotationHelp})
+				{
+					const auto parts = GetDrawAttributeHelpParts(Parts(), help->kind == Help::Annotation);
+					if (parts.popup->pct.val <= 0.000001) continue;
+					const auto popupBounds = ToRect(*parts.popup);
+					add(PreviewHitKind::PanelSurface, popupBounds, 0, {}, true);
+					if (shownHelp == help->kind && !lifted)
+						add(PreviewHitKind::PanelControl, IntersectEraserRect(ToRect(*parts.closeHit), popupBounds),
+							static_cast<std::size_t>(Action::CloseHelp), {}, true);
+				}
+				if (widthPopupGeometry.valid)
+					add(PreviewHitKind::PanelControl, ToRect(*shapes.at(Shape::DrawAttributeBar_ThicknessPreviewPopupSurface)),
+						static_cast<std::size_t>(Action::Curve), {}, true);
+				itemHits = hits;
+			}
+
+			static EraserAttributeRect ToRect(const UiShapeClass& shape)
+			{
+				return {shape.inhX, shape.inhY, shape.inhX + shape.w.val, shape.inhY + shape.h.val};
+			}
+
+			void PrepareHelp(HelpVisual& help, PenModeSelectEnum pen, UIRendering& measure, double duration)
+			{
+				const bool annotation = help.kind == Help::Annotation;
+				const auto titleKind = ResolveBarAnnotationPopupTitle(ResolveBarThicknessPreviewVisualKind(pen, false));
+				const std::wstring title = annotation
+					? IW(titleKind == BarAnnotationPopupTitleKind::FixedThicknessUnsupported
+						? I18nKey.UI.Bar.DrawAttributes.AnnotationFixedUnsupportedTitle
+						: I18nKey.UI.Bar.DrawAttributes.AnnotationUnavailableTitle)
+					: IW(I18nKey.UI.Bar.DrawAttributes.ThicknessOverflowTitle);
+				const auto parts = GetDrawAttributeHelpParts(Parts(), annotation);
+				if (title != help.title || help.size.width == 0)
+				{
+					const std::wstring body = annotation ? IW(I18nKey.UI.Bar.DrawAttributes.AnnotationDescription)
+						: IW(I18nKey.UI.Bar.DrawAttributes.ThicknessOverflowBody);
+					help.title = title;
+					const auto titleSize = measure.MeasureText(title, BarThicknessTooltipTitleFontSize, DWRITE_FONT_WEIGHT_SEMI_BOLD);
+					const auto bodySize = measure.MeasureText(body, BarThicknessTooltipBodyFontSize, DWRITE_FONT_WEIGHT_NORMAL);
+					help.size = ResolveDrawAttributeHelpSize(titleSize, bodySize);
+					parts.title->content.SetVal(title);
+					parts.title->content.SetTar(title);
+					parts.body->content.SetVal(body);
+					parts.body->content.SetTar(body);
+				}
+				parts.title->color.SetTar(style.color(ThemeColorEnum::TextPrimary), duration);
+				parts.body->color.SetTar(MixUiColor(style.color(ThemeColorEnum::TextPrimary),
+					style.color(ThemeColorEnum::Surface), 0.45), duration);
+				parts.closeSvg->color1.value().SetTar(style.color(ThemeColorEnum::IconPrimary), duration);
+				parts.popup->fill.value().SetTar(style.color(ThemeColorEnum::Surface), duration);
+				parts.popup->frame.value().SetTar(style.color(ThemeColorEnum::SurfaceFrame), duration);
+			}
+
+			void UpdateHover(const PreviewInputs& input, bool open)
+			{
+				std::optional<Shape> next;
+				if (open && input.pointer && input.mouse && !input.editing && !pressed && !lifted)
+				{
+					for (auto i = itemHits.rbegin(); i != itemHits.rend(); ++i)
+					{
+						if (!Contains(i->rect, *input.pointer)) continue;
+						next = HitShape(*i);
+						break;
+					}
+				}
+				const auto change = [&](Shape key, bool enter)
+				{
+					if (auto* button = ControlFor(key))
+					{
+						auto& shape = FeedbackShape(key);
+						if (enter) StartButtonHoverVisual(&shape.pct, &shape.fill.value(), &button->hover);
+						else StopButtonHoverVisual(&shape.pct, &shape.fill.value(), &button->hover, false);
+					}
+				};
+				if (next != hovered)
+				{
+					if (hovered) change(*hovered, false);
+					if (next) change(*next, true);
+					hovered = next;
+				}
+			}
+
+			bool Advance(bool open, const PreviewPanelLayoutContext& context, const PreviewFrame& frame,
+				const UiAnimationAdvanceContextClass& tick, UIRendering& measure, std::vector<PreviewHit>& hits, std::vector<PreviewPanelGap>& gaps)
+			{
+				open = open && context.anchor.has_value() && (wasOpen || context.cameraReady);
+				if (!open && !HasExitVisuals() && !timeline.IsActive()) return false;
+				const bool first = !initialized;
+				paint.lightMaterial = GetThemeLightWeight();
+				style.dark = paint.lightMaterial < 0.5;
+				Init(context.inputs);
+				const auto& sandbox = context.sandbox;
+				UpdateAnchor(context, open);
+				auto& panel = *shapes.at(Shape::DrawAttributeBar);
+				const auto& metrics = ResolveBarSizeMetrics(context.inputs.sizeMode);
+				const bool below = open && context.cameraReady ? context.inputs.panelBelow : wasBelow;
+				const bool sideChanged = open && wasOpen && below != wasBelow;
+				const bool visibilityChanged = wasOpen != open;
+				const double defaultDuration = UiDefaultOperationDur.load();
+				if (sideChanged || visibilityChanged) timeline.Restart(defaultDuration);
+				if (sideChanged) changingSide = true;
+				const bool inBatch = timeline.IsActive();
+				const double duration = inBatch ? timeline.GetRemainingDuration() : defaultDuration;
+				const double phase = timeline.GetProgress();
+				const auto valueCurve = inBatch ? (open ? UiCurveEnum::EaseOutBack : UiCurveEnum::EaseInBack)
+					: UiCurveEnum::EaseInOutCubic;
+				const auto pctCurve = inBatch && !open ? UiCurveEnum::EaseInSine : UiCurveEnum::EaseOutSine;
+				const DrawAttributeTiming timing{duration, phase, inBatch && phase > 0, inBatch,
+					visibilityChanged, sideChanged, {valueCurve, valueCurve, phase, inBatch && phase > 0},
+					{pctCurve, pctCurve, phase, inBatch && phase > 0}};
+				bool changed = visibilityChanged || sideChanged || first || order != context.layout;
+				order = context.layout;
+				const auto pen = Pen(sandbox.pen);
+				const bool laser = sandbox.pen == PenToolSelectionEnum::Laser;
+				const bool extensionVisible = open && !laser && PenModeSupportsAnnotationLine(pen);
+				const bool menuOpen = extensionVisible && sandbox.drawMenuOpen && (menuWasOpen || context.cameraReady);
+				const bool adjustSelected = open && sandbox.drawSlider && !laser && (sliderWasOpen || context.cameraReady);
+				sliderWasOpen = adjustSelected;
+				if (menuOpen && (!menuWasOpen || pen != menuPen || below != menuBelow))
+				{
+					menuPen = pen;
+					menuBelow = below;
+				}
+				menuWasOpen = menuOpen;
+				auto popupCurve = menuOpen ? UiCurveEnum::EaseOutBack : UiCurveEnum::EaseInBack;
+				menu.SetTar(menuOpen ? 1.0 : 0.0, defaultDuration, std::nullopt, false,
+					{popupCurve, popupCurve, 0.0, false});
+				const bool thumbVisible = adjustSelected && (slider.val >= 0.999999 || !tick.animationEnabled);
+				auto thumbCurve = thumbVisible ? UiCurveEnum::EaseOutCubic : UiCurveEnum::EaseInCubic;
+				auto thumbSizeCurve = thumbVisible ? UiCurveEnum::EaseOutBack : UiCurveEnum::EaseInBack;
+				thumbOpacity.SetTar(thumbVisible ? 1.0 : 0.0, BarThicknessSliderThumbAnimationDur, std::nullopt, false,
+					{thumbCurve, thumbCurve, 0.0, false});
+				thumbScale.SetTar(thumbVisible ? 1.0 : 0.75, BarThicknessSliderThumbAnimationDur, std::nullopt, false,
+					{thumbSizeCurve, thumbSizeCurve, 0.0, false});
+				widthPopup.SetTar(thumbVisible ? 1.0 : 0.0, BarThicknessPreviewPopupAnimationDur, std::nullopt, false,
+					{thumbSizeCurve, thumbSizeCurve, 0.0, false});
+				const bool holdSlider = !adjustSelected && thumbOpacity.val > BarThicknessSliderThumbMorphExitOpacity
+					&& slider.val > 0.000001;
+				const UiCurveSpecClass sliderCurve{UiCurveEnum::EaseInOutCubic, UiCurveEnum::EaseInOutCubic, 0.0, false};
+				slider.SetTar(adjustSelected || holdSlider ? 1.0 : 0.0, defaultDuration, std::nullopt, false, sliderCurve);
+				track.SetTar(adjustSelected || holdSlider ? 1.0 : 0.0, BarThicknessFineDialTransitionDur, std::nullopt, false, sliderCurve);
+				if (adjustSelected) sliderLocked = true;
+				else if (slider.IsSame() && slider.val <= 0.000001 && thumbOpacity.IsSame()) sliderLocked = false;
+
+				const auto advance = [&](auto& value)
+				{
+					const auto result = UiAdvanceAnimation(value, tick);
+					changed |= result.changed || result.active;
+				};
+				for (auto* value : {&menu, &slider, &track, &thumbOpacity, &thumbScale, &widthPopup}) advance(*value);
+				AdvanceTool(sandbox, context.inputs.drawPenContext, defaultDuration, first || (!wasOpen && open), changed, tick);
+				overflowHint = open && tool.targetWidthPx > DrawAttributePreviewCapacity(frame.scale) + 0.001
+					&& (!adjustSelected || overflowHint);
+				const auto badgeCurve = overflowHint ? UiCurveEnum::EaseOutBack : UiCurveEnum::EaseInCubic;
+				overflow.SetTar(overflowHint ? 1.0 : 0.0, duration, std::nullopt, false, {badgeCurve, badgeCurve, 0, false});
+				advance(overflow);
+				svgs.at(Svg::DrawAttributeBar_ThicknessOverflowInfo)->color1.value().SetTar(style.color(ThemeColorEnum::IconPrimary), duration);
+				PrepareHelp(annotationHelp, menuPen, measure, duration);
+				PrepareHelp(overflowHelp, menuPen, measure, duration);
+				paint.pen = pen;
+				paint.laser = laser;
+				paint.adjustVisible = !laser;
+				paint.sliderLocked = sliderLocked;
+				paint.laserColor = GetPresetColor(static_cast<BarThemePresetColorEnum>(sandbox.drawColors[2]));
+				paint.slider = slider.val;
+				paint.trackOpacity = track.val;
+				paint.thicknessFormat = thicknessFormat;
+				paint.zoom = frame.scale;
+
+				DrawAttributeTargets targets;
+				targets.open = open;
+				targets.below = below;
+				targets.first = first;
+				targets.menuBelow = menuOpen || menu.val > 0.000001 ? menuBelow : below;
+				targets.menuOpen = menuOpen;
+				targets.adjustSelected = adjustSelected;
+				targets.laser = laser;
+				targets.pen = pen;
+				targets.penColor = SandboxColor(sandbox);
+				targets.duration = duration;
+				targets.presetDip = paint.presetDip;
+				targets.presetSelected[sandbox.thickness[FamilyIndex(sandbox.pen)]] = true;
+				const auto geometry = ResolveDrawAttributeLayout(order ? &*order : nullptr, pen, laser, open,
+					below, metrics.barHeight, metrics.attachedGap);
+				thicknessList = geometry.thicknessList;
+				const auto feedback = Feedback();
+				const auto pickerPressed = [&] { return feedback[Control::ColorPickerEntry].Pressed(); };
+				UpdateHover(context.inputs, open);
+				SubmitDrawAttributeTargets(Parts(), feedback, style, geometry, targets, extension, pickerPressed);
+				SubmitDrawAttributeMenuColors(Parts(), style, duration);
+				SubmitDrawAttributeMenuRow(Parts(), feedback, style.dark, menuOpen);
+				SubmitDrawAttributeSwatchTargets(Parts(), feedback, style, open, duration, pickerPressed);
+				// 实栏的溢出徽标是普通色块，跟随主题设色，不使用面板材质。
+				auto& overflowBadge = *shapes.at(Shape::DrawAttributeBar_ThicknessOverflowBadge);
+				overflowBadge.fill->SetTar(style.color(ThemeColorEnum::Surface), duration);
+				overflowBadge.frame->SetTar(style.color(ThemeColorEnum::SurfaceFrame), duration);
+				SyncDrawAttributeTargets(Parts(), timing, style);
+
+				ButtonAnimationContext animation;
+				animation.dtSeconds = tick.dtSeconds;
+				animation.speedRate = tick.speedRate;
+				animation.animationEnabled = tick.animationEnabled;
+				animation.forceReplace = tick.forceReplace;
+				const auto mark = [&](ButtonAnimationResult result) { changed |= result.changed || result.active; };
+				for (const auto& [key, shape] : shapes)
+				{
+					shape->lightMaterial = paint.lightMaterial;
+					// 与实栏一致，材质从深色基底解析，主题亮度由 lightMaterial 提供。
+					if (shape->themeSurface)
+					{
+						shape->fill->SetDirect(GetThemeColor(ThemeModeEnum::Dark, ThemeColorEnum::Surface));
+						shape->frame->SetDirect(GetThemeColor(ThemeModeEnum::Dark, ThemeColorEnum::SurfaceFrame));
+					}
+					mark(AdvanceShapeVisual(*shape, animation));
+				}
+				for (const auto& [key, svg] : svgs) mark(AdvanceSvgVisual(*svg, animation));
+				for (const auto& [key, word] : words) mark(AdvanceWordVisual(*word, animation));
+				for (const auto& [key, png] : pngs)
+				{
+					for (auto* value : {&png->x, &png->y, &png->w, &png->h, &png->angle}) advance(*value);
+					advance(png->pct);
+					advance(png->enable);
+				}
+				for (auto& value : extension) advance(value);
+				for (auto& button : swatches) advance(button.scale);
+				for (auto& button : buttons) advance(button.scale);
+				const auto update = [&](Shape key, bool visible, bool allowed)
+				{
+					auto& shape = FeedbackShape(key);
+					changed |= UpdateButtonHoverVisual(shape.pct, &shape.fill.value(), ControlFor(key)->hover,
+						visible, allowed, BarButtonHoverFadeDur);
+				};
+				for (std::size_t i = 0; i <= 11; ++i) update(Swatch(i), open, !ControlFor(Swatch(i))->pressed);
+				for (std::size_t i = 1; i < buttonShapes.size(); ++i)
+				{
+					const auto key = buttonShapes[i];
+					const bool visible = key == Shape::DrawAttributeBar_PenTypeExtensionHit ? extensionVisible
+						: key == Shape::DrawAttributeBar_PenTypeMenuFreeLine ? menuOpen
+						: open && (key != Shape::DrawAttributeBar_ThicknessAdjust || !laser);
+					update(key, visible, !ControlFor(key)->pressed);
+				}
+				timeline.Advance(tick.dtSeconds, tick.speedRate);
+				if (!tick.animationEnabled) timeline.Advance(defaultDuration + 1, 1);
+				if (!timeline.IsActive()) changingSide = false;
+
+				// 面板以克隆绘制按钮为中心；在呈现前更新全套继承坐标供命中和拖拽读取。
+				origin = UiInheritClass(UiInheritEnum::Center, panel.x.val, panel.y.val, panel.w.val, panel.h.val,
+					lastAnchor.left, lastAnchor.top, lastAnchor.right - lastAnchor.left, lastAnchor.bottom - lastAnchor.top);
+				panel.UpInh(origin);
+				for (const auto& [key, shape] : shapes)
+					if (key != Shape::DrawAttributeBar) shape->Inherit(UiInheritEnum::TopLeft, panel);
+				for (std::size_t i = 0; i <= 11; ++i) CopyFeedback(SwatchFeedback(i), *shapes.at(Swatch(i)));
+				auto& region = *shapes.at(Shape::DrawAttributeBar_ThicknessSelect);
+				auto& adjust = *shapes.at(Shape::DrawAttributeBar_ThicknessAdjust);
+				const auto preview = CalculateBarThicknessPreviewGeometry(panel, region,
+					region.Inherit(UiInheritEnum::TopLeft, panel), adjust, adjust.Inherit(UiInheritEnum::TopLeft, panel));
+				SubmitDrawAttributeAdjustAngle(Parts(), preview.previewSide, below, adjustSelected, first || !open);
+				advance(svgs.at(Svg::DrawAttributeBar_ThicknessAdjust)->angle);
+				const double opacity = std::clamp(static_cast<double>(words.at(Word::DrawAttributeBar_ThicknessDisplay)->pct.val), 0.0, 1.0);
+				PositionDrawAttributeThumb(Parts(), preview, sliderLocked, tool.normalized.val, thumbScale.val, thumbOpacity.val, opacity);
+				widthPopupGeometry = DeriveDrawAttributeWidthPopup(Parts(), preview,
+					{paint.zoom, frame.bounds.right, frame.bounds.bottom, widthPopup.val, 0.0, paint.thicknessDip,
+					 Business::PenWidth::SystemScale(context.inputs.drawPenContext), paint.lightMaterial, false, thumbVisible, {}, 0},
+					measure, measuredWidth, measuredWidthSize, numberInside, advance);
+				DeriveDrawAttributeOverflowBadge(Parts(), preview, opacity, overflow.val, overflowHint);
+				CopyFeedback(Shape::DrawAttributeBar_ThicknessOverflowInfoFeedback,
+					*shapes.at(Shape::DrawAttributeBar_ThicknessOverflowBadge));
+				const auto [x, y] = DeriveDrawAttributeExtension(Parts(), style, pen, preview.panelScale, extensionVisible,
+					extension, opacity, paint.lightMaterial);
+				const double expanded = std::clamp((preview.panelScale - BarDrawAttributeCompactScale)
+					/ (1.0 - BarDrawAttributeCompactScale), 0.0, 1.0);
+				const auto menuAnchor = DrawAttributePenShape(Parts(), menuPen);
+				DeriveDrawAttributeMenu(Parts(), style, menuAnchor.get(), x, y, preview.panelScale, menuBelow,
+					(std::max)(0.0, static_cast<double>(menu.val)) * expanded, opacity, menuOpen, 1.0);
+				auto& info = *svgs.at(Svg::DrawAttributeBar_ThicknessAnnotationInfo);
+				CopyFeedback(Shape::DrawAttributeBar_ThicknessAnnotationInfoFeedback, info,
+					4.0 * info.w.val / BarThicknessTooltipIconSize);
+				// 帮助浮窗只使用预览的触发器、动画值和文本实例。
+				const auto requestedHelp = sandbox.drawHelp;
+				const bool helpEligible = open && (requestedHelp == Help::Annotation ? menuOpen
+					: requestedHelp == Help::Overflow && overflowHint);
+				shownHelp = helpEligible && (shownHelp == requestedHelp || context.cameraReady) ? requestedHelp : Help::None;
+				for (auto* help : {&overflowHelp, &annotationHelp})
+				{
+					const bool visible = shownHelp == help->kind;
+					const auto curve = visible ? UiCurveEnum::EaseOutBack : UiCurveEnum::EaseInCubic;
+					help->progress.SetTar(visible ? 1.0 : 0.0, defaultDuration, std::nullopt, false, {curve, curve, 0, false});
+					advance(help->progress);
+					if (visible) help->closeVisible = true;
+					else if (help->progress.val <= 0.000001) help->closeVisible = false;
+					const bool annotation = help->kind == Help::Annotation;
+					const auto anchor = annotation ? D2D1::Point2F(float(info.inhX + info.w.val / 2), float(info.inhY + info.h.val / 2))
+						: RectCenter(Pixels(*shapes.at(Shape::DrawAttributeBar_ThicknessOverflowBadge), 1));
+					const auto layout = ResolveDrawAttributeHelpLayout(anchor.x, anchor.y, help->size,
+						help->progress.val, expanded, annotation ? (menuBelow ? 1.0 : -1.0) : preview.previewSide, preview.panelScale);
+					ApplyDrawAttributeHelpLayout(GetDrawAttributeHelpParts(Parts(), annotation), layout, panel, help->closeVisible);
+				}
+				if (open) BuildHits(hits, gaps, extensionVisible, menuOpen);
+				else itemHits.clear();
+				wasOpen = open;
+				wasBelow = below;
+				return changed || timeline.IsActive();
+			}
+
+			void UpdateAnchor(const PreviewPanelLayoutContext& context, bool open)
+			{
+				if (open && context.anchor) lastAnchor = *context.anchor;
+				else
+				{
+					const double dx = RectCenter(context.body).x - RectCenter(lastBody).x;
+					const double dy = context.body.top - lastBody.top;
+					lastAnchor.left += float(dx); lastAnchor.right += float(dx);
+					lastAnchor.top += float(dy); lastAnchor.bottom += float(dy);
+				}
+				lastBody = context.body;
+			}
+
+			void CopyFeedback(Shape key, const auto& source, double radius)
+			{
+				auto& shape = *shapes.at(key);
+				shape.x.SetDirect(source.x.val); shape.y.SetDirect(source.y.val);
+				shape.w.SetDirect(source.w.val); shape.h.SetDirect(source.h.val);
+				shape.rw->SetDirect(radius); shape.rh->SetDirect(radius);
+				shape.ft->SetDirect(source.w.val / 30.0);
+			}
+
+			void CopyFeedback(Shape key, const UiShapeClass& source)
+			{
+				CopyFeedback(key, source, source.rw->val);
+				auto& shape = *shapes.at(key);
+				shape.rh->SetDirect(source.rh->val);
+				shape.ft->SetDirect(source.ft->val);
+			}
+
+			bool Activate(const PreviewHit& hit, PreviewPanelSandbox& sandbox)
+			{
+				if (hit.kind == PreviewHitKind::PanelControl)
+				{
+					const auto action = static_cast<Action>(hit.panelControl);
+					if (action == Action::CloseHelp)
+						return std::exchange(sandbox.drawHelp, Help::None) != Help::None;
+					if (action == Action::Annotation || action == Action::Overflow)
+					{
+						const auto help = action == Action::Annotation ? Help::Annotation : Help::Overflow;
+						sandbox.drawHelp = sandbox.drawHelp == help ? Help::None : help;
+						return true;
+					}
+				}
+				const auto key = HitShape(hit);
+				if (!key) return false;
+				const auto family = FamilyIndex(sandbox.pen);
+				if (*key >= Swatch(0) && *key < Swatch(11))
+				{
+					const auto index = static_cast<std::size_t>(static_cast<int>(*key) - static_cast<int>(Swatch(0)));
+					return std::exchange(sandbox.drawColors[family], index) != index;
+				}
+				// 自定义色盘可以排序，点击只完成按压反馈。
+				if (*key == Swatch(11) || *key == penShapes.front()) return false;
+				const auto pen = std::find(penShapes.begin() + 1, penShapes.end(), *key);
+				if (pen != penShapes.end())
+				{
+					const auto next = toolKeys[pen - penShapes.begin() - 1];
+					if (next == sandbox.pen) return false;
+					sandbox.pen = next;
+					sandbox.drawMenuOpen = sandbox.drawSlider = false;
+					sandbox.drawHelp = Help::None;
+					return true;
+				}
+				const auto width = std::find(widthShapes.begin(), widthShapes.end(), *key);
+				if (width != widthShapes.end())
+				{
+					if (*key == widthShapes.back()) { sandbox.drawSlider = !sandbox.drawSlider; return true; }
+					const auto index = static_cast<std::size_t>(width - widthShapes.begin());
+					return std::exchange(sandbox.thickness[family], index) != index;
+				}
+				if (*key == Shape::DrawAttributeBar_PenTypeExtensionHit)
+				{
+					sandbox.drawMenuOpen = !sandbox.drawMenuOpen;
+					if (!sandbox.drawMenuOpen && sandbox.drawHelp == Help::Annotation) sandbox.drawHelp = Help::None;
+					return true;
+				}
+				if (*key == Shape::DrawAttributeBar_PenTypeMenuFreeLine)
+				{
+					sandbox.drawMenuOpen = false;
+					if (sandbox.drawHelp == Help::Annotation) sandbox.drawHelp = Help::None;
+					return true;
+				}
+				return false;
+			}
+
+			void RestoreLift()
+			{
+				if (!lifted) return;
+				if (auto* button = ControlFor(*lifted))
+				{
+					// 放下时沿用实栏标准按压回弹；换序位置由部件自己的目标补间接管。
+					button->scale.SetDirect(ButtonPressScale);
+					RetargetPressScale(button->scale, false);
+				}
+				lifted.reset();
+			}
+			PreviewPanelHooks Hooks()
+			{
+				PreviewPanelHooks hooks;
+				hooks.drawBeforeBody = true;
+				hooks.extent = [this](bool open, const auto& context) { return Extent(open, context); };
+				hooks.hasExitVisuals = [this] { return HasExitVisuals(); };
+				hooks.advance = [this](bool open, const auto& context, const auto& frame, const auto& tick,
+					auto& measure, auto& hits, auto& gaps) { return Advance(open, context, frame, tick, measure, hits, gaps); };
+				hooks.draw = [this](UIRendering& render, ID2D1DeviceContext* dc)
+				{
+					if (initialized && shapes.at(Shape::DrawAttributeBar)->pct.val > 0.000001)
+						DrawAttributeVisuals(Parts(), Feedback(), style, paint, extension, surface, renderer,
+							render, dc, origin, nullptr, lifted);
+					return S_OK;
+				};
+				hooks.drawOverlay = [this](UIRendering& render, ID2D1DeviceContext* dc)
+				{
+					if (!initialized) return S_OK;
+					if (overflow.val > 0.000001) DrawAttributeOverflowBadge(Parts(), render, dc);
+					if (MenuVisible()) DrawAttributeMenu(Parts(), Feedback(), render, dc, nullptr);
+					for (auto* help : {&overflowHelp, &annotationHelp})
+					{
+						const bool annotation = help->kind == Help::Annotation;
+						const auto parts = GetDrawAttributeHelpParts(Parts(), annotation);
+						if (parts.popup->pct.val <= 0.000001) continue;
+						DrawAttributeHelp(parts, help->panel, *shapes.at(Shape::DrawAttributeBar),
+							*shapes.at(annotation ? Shape::DrawAttributeBar_ThicknessAnnotationInfoHit : Shape::DrawAttributeBar_ThicknessOverflowBadge),
+							help->closeScale, help->progress, paint.zoom, render, dc, nullptr);
+					}
+					DrawAttributeWidthPopup(Parts(), widthPopupGeometry, widthPopup.tar, widthPopup.dur, paint.zoom,
+						render, dc, nullptr);
+					if (thumbOpacity.val > 0.000001)
+						DrawAttributeSliderThumb(Parts(), style, render, dc, paint.zoom, paint.lightMaterial,
+							paint.trackAccent, BarThicknessSliderThumbCenterDiameter, thumbScale.val);
+					return S_OK;
+				};
+				hooks.press = [this](const PreviewHit& hit)
+				{
+					pressed = HitShape(hit);
+					if (pressed)
+						if (auto* button = ControlFor(*pressed)) button->pressed = true;
+					return hit.kind == PreviewHitKind::PanelItem || hit.kind == PreviewHitKind::PanelControl;
+				};
+				hooks.release = [this]
+				{
+					if (pressed)
+						if (auto* button = ControlFor(*pressed)) button->pressed = false;
+					pressed.reset();
+				};
+				hooks.activate = [this](const auto& hit, auto& sandbox) { return Activate(hit, sandbox); };
+				hooks.lift = [this](PanelItemRef ref)
+				{
+					lifted = ItemAt(ref);
+					return lifted.has_value();
+				};
+				hooks.place = [this](PanelItemRef source, const PanelLayoutValues&, PanelItemRef, bool)
+				{
+					if (lifted && lifted == ItemAt(source)) RestoreLift();
+				};
+				hooks.cancelLift = [this] { RestoreLift(); };
+				hooks.discardDeviceCaches = [this]
+				{
+					for (const auto& [key, svg] : svgs) svg->ResetCache();
+					for (const auto& [key, png] : pngs) png->ResetCache();
+					renderer.ResetDeviceCaches();
+					renderer.ResetTypographyCaches();
+				};
+				hooks.drawGhost = [this](FrameTarget& target, PanelItemRef ref, D2D1_POINT_2F point)
+				{
+					auto* render = target.BoundRenderer();
+					auto* dc = target.DeviceContext();
+					if (!render || !dc || !lifted || lifted != ItemAt(ref)) return E_INVALIDARG;
+					const auto rect = Pixels(*shapes.at(*lifted), paint.zoom);
+					const auto center = RectCenter(rect);
+					D2D1_MATRIX_3X2_F original{};
+					dc->GetTransform(&original);
+					dc->SetTransform(D2D1::Matrix3x2F::Translation(point.x - center.x, point.y - center.y) * original);
+					const auto shape = shapes.at(*lifted);
+					auto backing = *shapes.at(Shape::DrawAttributeBar);
+					backing.w.SetDirect(shape->w.val + 2 * ButtonGapDip);
+					backing.h.SetDirect(shape->h.val + 2 * ButtonGapDip);
+					render->Shape(dc, backing, UiInheritClass(shape->inhX - ButtonGapDip, shape->inhY - ButtonGapDip));
+					DrawAttributeVisuals(Parts(), Feedback(), style, paint, extension, surface, renderer,
+						*render, dc, origin, nullptr, {}, lifted);
+					dc->SetTransform(original);
+					return S_OK;
+				};
+				return hooks;
+			}
+		};
+
+		struct PreviewGeometryPanel : GeometryAttributeVisuals
+		{
+			using Preset = draw3::shapes::PresetKind;
+			using Category = ShapeToolbarCategory;
+			static constexpr int ScrollControl = GeometryControlCount;
+			static constexpr double CompactWidth = 60;
+			std::optional<std::chrono::steady_clock::time_point> carouselDeadline;
+			unsigned carouselSides = draw3::shapes::kMinRegularSides;
+			EraserAttributeRect lastMain, lastAnchor;
+			const PanelLayoutValues defaults = []
+			{
+				PanelLayoutValues values;
+				for (const auto list : {PanelListId::GeometryPages, PanelListId::GeometryRegular,
+					PanelListId::GeometrySolid, PanelListId::GeometryCoordinateFunction})
+					values[list] = DefaultList(list);
+				return values;
+			}();
+			const PanelLayoutValues* order = &defaults;
+			IdtAtomic<int> pressed = -1, hovered = -1;
+			IdtAtomic<double> scroll = 0;
+			IdtAtomic<bool> pressCancelled = false, scrollDragging = false;
+			int lifted = -1, returning = -1;
+			UiPctClass returnOpacity{1};
+
+			static Category Page(PanelListId list)
+			{
+				switch (list)
+				{
+				case PanelListId::GeometrySolid: return Category::Solid;
+				case PanelListId::GeometryCoordinateFunction: return Category::CoordinateFunction;
+				default: return Category::Regular;
+				}
+			}
+
+			static Category Page(Preset preset)
+			{
+				for (const auto& entry : ShapeCategoryCatalog())
+					if (entry.preset == preset) return entry.category;
+				return Category::Regular;
+			}
+
+			static std::size_t SidesIndex(Preset preset)
+			{
+				return preset == Preset::Prism ? 1 : preset == Preset::Pyramid ? 2 : 0;
+			}
+
+			static std::size_t PatternIndex(Preset preset)
+			{
+				return preset != Preset::Line && preset != Preset::Arrow && preset != Preset::Polyline && preset != Preset::Arc;
+			}
+
+			static draw3::shapes::ToolSpec Tool(const PreviewShapeSandbox& shape)
+			{
+				using namespace draw3::shapes;
+				ToolSpec tool;
+				tool.preset = shape.preset;
+				const auto sides = SidesIndex(tool.preset);
+				tool.sides = shape.sides[sides];
+				tool.rightSolid = sides != 0 && shape.rightSolid[sides - 1];
+				if (tool.preset == Preset::Triangle || tool.preset == Preset::Trapezoid)
+					tool.constraint = shape.constraints[tool.preset == Preset::Trapezoid];
+				tool.creationMode = tool.preset == Preset::Circle ? shape.circleMode
+					: tool.preset == Preset::Triangle && tool.constraint == PlanarConstraint::Equilateral
+						? CreationMode::CenterRadius : DefaultCreationMode(tool.preset);
+				return tool;
+			}
+
+			static draw3::shapes::Auxiliary Auxiliary(const PreviewShapeSandbox& shape)
+			{
+				using namespace draw3::shapes;
+				const auto choices = static_cast<unsigned>(shape.auxiliaryChoices);
+				const auto bits = (static_cast<unsigned>(DefaultAuxiliary(shape.preset)) & ~choices)
+					| (static_cast<unsigned>(shape.auxiliary) & choices);
+				return static_cast<draw3::shapes::Auxiliary>(bits) & SupportedAuxiliary(shape.preset);
+			}
+
+			GeometryAttributeVisualInput Input(const PreviewPanelLayoutContext& context, bool opening) const
+			{
+				using namespace draw3::shapes;
+				const auto& shape = context.sandbox.shape;
+				GeometryAttributeVisualInput input;
+				input.main = EraserRect(context.body);
+				if (context.anchor) input.anchor = EraserRect(*context.anchor);
+				input.order = context.layout ? &*context.layout : &defaults;
+				input.sizeMode = context.inputs.sizeMode;
+				input.below = context.inputs.panelBelow;
+				input.lockSide = true;
+				input.dark = GetThemeLightWeight() < 0.5;
+				input.tool = Tool(shape);
+				input.category = opening ? Page(shape.preset) : Page(shape.page);
+				input.toolInCategory = Page(shape.preset) == input.category;
+				input.circleMode = shape.circleMode;
+				input.fillMode = GetToolCapabilities(shape.preset).fill ? shape.fill : draw3::shapes::FillMode::Outline;
+				input.pattern = shape.patterns[PatternIndex(shape.preset)];
+				input.auxiliary = Auxiliary(shape);
+				input.pinned = IsAlwaysPinnedShapePreset(shape.preset);
+				return input;
+			}
+
+			std::optional<D2D1_RECT_F> Extent(const PreviewPanelLayoutContext& context, UIRendering& renderer)
+			{
+				if (!context.anchor) return {};
+				auto input = Input(context, !requestedOpen_);
+				const auto target = ExpandedPanel(input, renderer, context.inputs.typography.revision);
+				auto extent = ResolveEraserPopupEnvelope(target, input.anchor, CompactWidth);
+				if (motion_.Visible())
+				{
+					// 换边或尺寸变化期间，保留当前帧和旧侧退场的回弹边界。
+					const auto relative = [&](EraserAttributeRect rect)
+					{
+						return OffsetEraserRect(rect, -EraserRectCenterX(lastMain), -lastMain.top);
+					};
+					if (previousPanel_.Width() > 0)
+					{
+						const auto exiting = ResolveEraserPopupEnvelope(relative(previousPanel_), relative(lastAnchor), CompactWidth);
+						extent = { (std::min)(exiting.left, extent.left), (std::min)(exiting.top, extent.top),
+							(std::max)(exiting.right, extent.right), (std::max)(exiting.bottom, extent.bottom) };
+					}
+				}
+				const double shadow = ThemeMaterial::SurfaceShadowOutsetDip + RenderingAttribute::dirtyAntialiasPadding;
+				return Pixels({extent.left - shadow, extent.top - shadow, extent.right + shadow, extent.bottom + shadow}, 1);
+			}
+
+			int ItemAt(PanelItemRef ref) const
+			{
+				if (ref.list != PanelListId::GeometryPages && ref.list != GeometryCategoryList(frame_.category)) return -1;
+				const auto& keys = (*order)[ref.list];
+				return ref.index < keys.size() ? GeometryItemForKey(ref.list, keys[ref.index]) : -1;
+			}
+
+			void BuildItems(BarSizeMode size, std::vector<PreviewHit>& items, std::vector<PreviewPanelGap>& gaps)
+			{
+				const auto& f = frame_;
+				if (!f.visible) return;
+				const auto surface = f.HitRegion();
+				const auto onSurface = [surface](D2D1_POINT_2F point) { return surface.Contains(point.x, point.y); };
+				// 谓词随帧复制，输入只读取最近确认的形状与裁剪。
+				items.push_back({PreviewHitKind::PanelSurface, {}, Pixels(f.panel, f.zoom), {}, 0, onSurface});
+				const auto add = [&](PreviewHitKind kind, EraserAttributeRect r, int item,
+					std::optional<PanelItemRef> ref = {}, bool dragOnly = false)
+				{
+					if (r.Width() <= 0 || r.Height() <= 0) return;
+					auto hit = item < GeometryControlCount ? f.hits[item] : ButtonHitSnapshot{};
+					if (dragOnly) hit.enabled = true;
+					items.push_back({kind, {}, Pixels(r, f.zoom), ref, static_cast<std::size_t>(item),
+						[onSurface, hit, zoom = f.zoom, item](D2D1_POINT_2F point)
+						{
+							return onSurface(point) && (item == ScrollControl || HitTestButton(hit, point.x / zoom, point.y / zoom));
+						}, false, dragOnly});
+				};
+				const auto grid = GeometryCategoryList(f.category);
+				for (const auto list : {PanelListId::GeometryPages, grid})
+				{
+					const auto& keys = (*order)[list];
+					const bool tabs = list == PanelListId::GeometryPages;
+					const auto clip = tabs ? f.panel : f.categoryClip;
+					const double reach = ButtonGapDip * f.pose.scale;
+					const std::size_t columns = tabs ? keys.size() : size == BarSizeMode::Compact ? 12 : 6;
+					const auto rectAt = [&](std::size_t index)
+					{
+						const int i = ItemAt({list, index});
+						return i >= 0 ? IntersectEraserRect(f.items[i], clip) : EraserAttributeRect{};
+					};
+					const auto gap = [&](std::size_t index, EraserAttributeRect rect, bool horizontal = false)
+					{
+						rect = IntersectEraserRect(rect, tabs ? f.panel : f.categoryPaintClip);
+						if (rect.Width() <= 0 || rect.Height() <= 0) return;
+						const double x = EraserRectCenterX(rect), y = EraserRectCenterY(rect);
+						gaps.push_back({{list, index},
+							{float((horizontal ? rect.left : x) * f.zoom), float((horizontal ? y : rect.top) * f.zoom)},
+							{float((horizontal ? rect.right : x) * f.zoom), float((horizontal ? y : rect.bottom) * f.zoom)},
+							Pixels(rect, f.zoom)});
+					};
+					for (std::size_t index = 0; index < keys.size(); ++index)
+					{
+						const int item = ItemAt({list, index});
+						const auto rect = rectAt(index);
+						if (item < 0 || rect.Width() <= 0) continue;
+						// 禁用占位项仅提供拖放身份，普通命中仍归面板底板。
+						const bool placeholder = item < GeometryCategoryCount && !ShapeCategoryCatalog()[item].preset
+							&& f.categoriesAcceptInput && f.hits[item].visible;
+						if (item != lifted && (f.hits[item].enabled || placeholder))
+							add(PreviewHitKind::PanelItem, rect, item, PanelItemRef{list, index}, placeholder);
+						if (!f.acceptsInput || (!tabs && !f.categoriesAcceptInput)) continue;
+						if (index % columns == 0)
+							gap(index, {rect.left - reach, rect.top, rect.left, rect.bottom});
+						else
+						{
+							const auto prev = rectAt(index - 1);
+							if (prev.Width() > 0) gap(index, {prev.right, rect.top, rect.left, rect.bottom});
+						}
+						if ((index + 1) % columns != 0 && index + 1 != keys.size()) continue;
+						gap(index + 1, {rect.right, rect.top, rect.right + reach, rect.bottom});
+						if (index + 1 < keys.size())
+						{
+							const auto next = rectAt(index + 1);
+							if (next.Width() > 0) gap(index + 1, {next.left, rect.bottom, rect.right, next.top}, true);
+						}
+					}
+				}
+				if (lifted >= 0) return;
+				for (int i = GeometryCircleCenter; i < GeometrySegmentBegin; ++i)
+					if (f.hits[i].enabled)
+						add(PreviewHitKind::PanelControl,
+							IntersectEraserRect(f.items[i], i < GeometryStyleBegin ? f.parameterClip : f.panel), i);
+				add(PreviewHitKind::PanelControl, f.scrollTrack, ScrollControl);
+			}
+
+			bool Advance(bool open, const PreviewPanelLayoutContext& context, const PreviewFrame& frame,
+				const UiAnimationAdvanceContextClass& tick, UIRendering& renderer,
+				std::vector<PreviewHit>& hits, std::vector<PreviewPanelGap>& gaps)
+			{
+				open &= context.anchor.has_value() && (context.cameraReady || motion_.Visible());
+				if (!open) carouselDeadline.reset();
+				if (!open && !motion_.Visible() && !motion_.Active()) { requestedOpen_ = hadOpen_ = false; return false; }
+				Initialize();
+				changed_ = active_ = false;
+				auto input = Input(context, open && !requestedOpen_);
+				input.open = open;
+				input.opening = open && !requestedOpen_;
+				if (!open)
+				{
+					input.category = category_;
+					input.toolInCategory = Page(input.tool.preset) == category_;
+					input.below = previousBelow_;
+					input.anchor = OffsetEraserRect(lastAnchor, EraserRectCenterX(input.main) - EraserRectCenterX(lastMain),
+						input.main.top - lastMain.top);
+				}
+				// 抓取来源的索引继续使用本次呈现的布局副本。
+				input.work = EraserRect(frame.bounds, frame.scale);
+				input.zoom = frame.scale;
+				StateModeClass thicknessState;
+				thicknessState.penWidthContext = context.inputs.drawPenContext;
+				for (int i = 0; i < GeometryThicknessCount; ++i)
+				{
+					input.thicknessWidths[i] = GetBarThicknessPresetMetrics(PenModeSelectEnum::IdtPenSoftPen, i, thicknessState).appliedCanvasWidthPx;
+					input.thicknessSelected[i] = static_cast<std::size_t>(i) == context.sandbox.shape.thickness;
+				}
+				if (!tick.animationEnabled || pressed >= 0 || lifted >= 0 || input.category != Category::Regular
+					|| input.tool.preset == Preset::RegularPolygon) carouselDeadline.reset();
+				AdvanceVisuals(input, renderer, tick, nullptr, scroll, hovered, pressed, pressCancelled, scrollDragging,
+					[this] { scroll = 0; pressed = -1; hovered = -1; },
+					[&]
+					{
+						// 预览按自己的帧时间推进，复用同一图标切换，不唤醒实栏交互线程。
+						if (carouselDeadline && context.inputs.time >= *carouselDeadline)
+						{
+							carouselSides = carouselSides == draw3::shapes::kMaxRegularSides
+								? draw3::shapes::kMinRegularSides : carouselSides + 1;
+							carouselDeadline.reset();
+						}
+						return carouselSides;
+					}, lifted);
+				panel_.SetExternalState(open, motion_.Geometry(), frame_.opacity);
+				if (open && frame_.acceptsInput && rowsAcceptInput_ && frame_.categoriesAcceptInput
+					&& input.category == Category::Regular && tick.animationEnabled && input.tool.preset != Preset::RegularPolygon
+					&& pressed < 0 && lifted < 0)
+				{
+					if (!carouselDeadline) carouselDeadline = context.inputs.time + GeometryCarouselInterval;
+				}
+				else carouselDeadline.reset();
+				if (!tick.animationEnabled) layoutTimeline_.Restart(0);
+				else layoutTimeline_.Advance(tick.dtSeconds, tick.speedRate);
+				const auto showReturning = UiAdvanceAnimation(returnOpacity, tick);
+				active_ |= showReturning.active;
+				if (returnOpacity.IsSame()) returning = -1;
+				requestedOpen_ = open;
+				lastMain = input.main;
+				lastAnchor = input.anchor;
+				order = categoryOrderSnapshot_ ? &*categoryOrderSnapshot_ : &defaults;
+				PrepareVisuals();
+				if (open) BuildItems(input.sizeMode, hits, gaps);
+				return changed_ || active_ || showReturning.changed;
+			}
+
+			bool Activate(const PreviewHit& hit, PreviewPanelSandbox& sandbox)
+			{
+				using namespace draw3::shapes;
+				auto& shape = sandbox.shape;
+				const int item = static_cast<int>(hit.panelControl);
+				const auto set = [](auto& value, auto next)
+				{
+					if (value == next) return false;
+					value = next;
+					return true;
+				};
+				if (item < GeometryCategoryCount)
+				{
+					const auto preset = ShapeCategoryCatalog()[item].preset;
+					return preset && set(shape.preset, *preset);
+				}
+				if (item >= GeometrySegmentBegin && item < GeometryControlCount)
+					return set(shape.page, GeometryCategoryList(static_cast<Category>(item - GeometrySegmentBegin)));
+				if (item == GeometryCircleCenter || item == GeometryCircleBox)
+					return set(shape.circleMode, item == GeometryCircleCenter ? CreationMode::CenterRadius : CreationMode::Drag);
+				if (item < GeometryAuxBegin)
+					return set(shape.sides[SidesIndex(shape.preset)], static_cast<unsigned>(item - GeometrySidesBegin + 3));
+				if (item < GeometryTriangleModeBegin)
+				{
+					const auto bit = std::array{draw3::shapes::Auxiliary::Center, draw3::shapes::Auxiliary::Foci,
+						draw3::shapes::Auxiliary::Diagonals}[item - GeometryAuxBegin];
+					const auto mask = static_cast<unsigned>(bit);
+					const auto value = static_cast<unsigned>(shape.auxiliary);
+					shape.auxiliary = static_cast<draw3::shapes::Auxiliary>((Auxiliary(shape) & bit) == draw3::shapes::Auxiliary::None
+						? value | mask : value & ~mask);
+					shape.auxiliaryChoices = shape.auxiliaryChoices | bit;
+					return true;
+				}
+				if (item < GeometryStyleBegin)
+				{
+					const auto sides = SidesIndex(shape.preset);
+					if (item == GeometryTrapezoidMode && sides > 0)
+						return set(shape.rightSolid[sides - 1], !shape.rightSolid[sides - 1]);
+					auto& constraint = shape.constraints[shape.preset == Preset::Trapezoid];
+					return set(constraint, item == GeometryTrapezoidMode
+						? (constraint == PlanarConstraint::Isosceles ? PlanarConstraint::Free : PlanarConstraint::Isosceles)
+						: static_cast<PlanarConstraint>(item - GeometryTriangleModeBegin));
+				}
+				if (item < GeometryPatternBegin)
+					return set(shape.fill, static_cast<draw3::shapes::FillMode>(item - GeometryStyleBegin));
+				if (item < GeometryThicknessBegin)
+					return set(shape.patterns[PatternIndex(shape.preset)], static_cast<LinePattern>(item - GeometryPatternBegin));
+				if (item < GeometryCloseButton)
+					return set(shape.thickness, static_cast<std::size_t>(item - GeometryThicknessBegin));
+				return false;
+			}
+
+			void RestoreLift()
+			{
+				if (lifted < 0) return;
+				returning = std::exchange(lifted, -1);
+				returnOpacity.SetDirect(0);
+				returnOpacity.SetTar(1, UiDefaultOperationDur);
+			}
+
+			PreviewPanelHooks Hooks(UIRendering& renderer)
+			{
+				PreviewPanelHooks hooks;
+				hooks.drawBeforeBody = true;
+				hooks.extent = [this, &renderer](bool, const auto& ctx) { return Extent(ctx, renderer); };
+				hooks.hasExitVisuals = [this] { return motion_.Visible() || motion_.Active(); };
+				hooks.advance = [this](bool open, const auto& ctx, const auto& frame, const auto& tick,
+					auto& measure, auto& hits, auto& gaps) { return Advance(open, ctx, frame, tick, measure, hits, gaps); };
+				hooks.draw = [this](auto& render, auto* dc)
+				{
+					DrawVisuals(render, dc, pressed, lifted, returning, returnOpacity.val);
+					return S_OK;
+				};
+				hooks.press = [this](const PreviewHit& hit)
+				{
+					if (hit.kind == PreviewHitKind::PanelSurface || hit.panelControl >= GeometryControlCount) return false;
+					const auto item = static_cast<int>(hit.panelControl);
+					if (item < GeometryCategoryCount && !ShapeCategoryCatalog()[item].preset) return false;
+					carouselDeadline.reset();
+					pressed = item;
+					return true;
+				};
+				hooks.release = [this] { pressed = -1; };
+				hooks.activate = [this](const auto& hit, auto& sandbox) { return Activate(hit, sandbox); };
+				hooks.lift = [this](PanelItemRef ref)
+				{
+					lifted = ItemAt(ref);
+					return lifted >= 0;
+				};
+				hooks.place = [this](PanelItemRef source, const PanelLayoutValues&, PanelItemRef, bool)
+				{
+					if (ItemAt(source) == lifted) RestoreLift();
+				};
+				hooks.cancelLift = [this] { RestoreLift(); };
+				hooks.discardDeviceCaches = [this] { ResetVisualDeviceCaches(); };
+				hooks.drawGhost = [this](FrameTarget& target, PanelItemRef ref, D2D1_POINT_2F point)
+				{
+					auto* render = target.BoundRenderer();
+					auto* dc = target.DeviceContext();
+					if (!render || !dc || lifted < 0 || ItemAt(ref) != lifted) return E_INVALIDARG;
+					const auto rect = frame_.items[lifted];
+					const auto center = Pixels(rect, frame_.zoom);
+					D2D1_MATRIX_3X2_F original{};
+					dc->GetTransform(&original);
+					dc->SetTransform(D2D1::Matrix3x2F::Translation(point.x - (center.left + center.right) / 2,
+						point.y - (center.top + center.bottom) / 2) * original);
+					auto backing = surface_;
+					backing.w.SetDirect(rect.Width() + 2 * ButtonGapDip);
+					backing.h.SetDirect(rect.Height() + 2 * ButtonGapDip);
+					render->Shape(dc, backing, UiInheritClass(rect.left - ButtonGapDip, rect.top - ButtonGapDip));
+					DrawVisualItem(*render, dc, lifted);
+					dc->SetTransform(original);
+					return S_OK;
+				};
+				return hooks;
+			}
+
+			std::optional<D2D1_RECT_F> DrawnBounds() const
+			{
+				if (!frame_.visible) return {};
+				const auto r = frame_.panel;
+				const double shadow = ThemeMaterial::SurfaceShadowOutsetDip + RenderingAttribute::dirtyAntialiasPadding;
+				return Pixels({r.left - shadow, r.top - shadow, r.right + shadow, r.bottom + shadow}, frame_.zoom);
+			}
+
+			std::wstring Icon(int item) const { return resourceTargets_[item]; }
+		};
+
+		struct PreviewEraserPanel
+		{
+			using Item = EraserAttributeItem;
+			EraserVisualParts parts;
+			EraserVisualMotion motion;
+			EraserAttributePresentation presented;
+			EraserAttributeLayoutInput lastInput;
+			std::optional<Item> lifted;
+			int pressed = -1;
+
+			static EraserAttributeLayoutInput Input(const PreviewPanelLayoutContext& context,
+				double zoom, EraserAttributeRect work)
+			{
+				EraserAttributeLayoutInput input;
+				input.main = EraserRect(context.body);
+				input.anchor = EraserRect(*context.anchor);
+				input.work = work;
+				input.zoom = zoom;
+				input.dpiScale = context.inputs.hintScale > 0 ? context.inputs.hintScale : 1;
+				input.shape = context.sandbox.eraserShape;
+				input.below = context.inputs.panelBelow;
+				input.sizeMode = context.inputs.sizeMode;
+				if (context.layout) SetEraserLayoutOrder(input, *context.layout);
+				return input;
+			}
+			std::optional<D2D1_RECT_F> Extent(bool open, const PreviewPanelLayoutContext& context) const
+			{
+				const auto& drawn = parts.frame_;
+				if (!drawn.panelVisible && !context.anchor) return {};
+				const double available = (std::max)(context.inputs.width, context.inputs.height);
+				const EraserAttributeRect work{-available * 8, -available * 8, available * 8, available * 8};
+				std::optional<EraserAttributeRect> extent;
+				const auto include = [&](EraserAttributeRect r)
+				{
+					if (!extent) extent = r;
+					else extent = EraserAttributeRect{(std::min)(extent->left, r.left), (std::min)(extent->top, r.top),
+						(std::max)(extent->right, r.right), (std::max)(extent->bottom, r.bottom)};
+				};
+				const auto includeTarget = [&](const EraserAttributeLayoutInput& input, bool menuVisible)
+				{
+					const auto layout = ResolveEraserAttributeLayout(input);
+					include(ResolveEraserPopupEnvelope(layout.panel, layout.anchor, BarDrawAttributeCompactWidth));
+					if (menuVisible)
+						include(ResolveEraserPopupEnvelope(layout.menu, layout.automatic, BarDrawAttributeCompactWidth,
+							layout.panel, layout.anchor));
+				};
+				const double zoom = context.inputs.targetHeight / ResolveBarSizeMetrics(context.inputs.sizeMode).barHeight;
+				if (context.anchor)
+				{
+					// 选中橡皮时就为两侧的面板及菜单留位，开合、换边不改变主栏位姿。
+					auto target = Input(context, zoom, work);
+					target.lockPanelSide = true;
+					for (bool below : {false, true})
+					{
+						target.below = below;
+						target.lockedMenuSide = below ? 1 : 0;
+						includeTarget(target, true);
+					}
+				}
+
+				if (drawn.panelVisible)
+				{
+					// 相机先于面板推进，用上一帧主栏坐标还原当前视觉，并为退场回弹留位。
+					const double x = -EraserRectCenterX(lastInput.main), y = -lastInput.main.top;
+					const auto relative = [&](EraserAttributeRect r)
+					{
+						return OffsetEraserRect(r, x, y);
+					};
+					include(relative(drawn.geometry.panel));
+					if (drawn.menuVisible) include(relative(drawn.geometry.menu));
+					if (!open || context.inputs.panelBelow != lastInput.below || drawn.menuVisible)
+					{
+						auto previous = lastInput;
+						previous.main = relative(previous.main);
+						previous.anchor = relative(previous.anchor);
+						previous.work = work;
+						previous.zoom = zoom;
+						previous.lockPanelSide = true;
+						includeTarget(previous, drawn.menuVisible);
+					}
+				}
+				if (!extent) return {};
+				const double shadow = ThemeMaterial::SurfaceShadowOutsetDip + RenderingAttribute::dirtyAntialiasPadding;
+				return Pixels(EraserAttributeRect{extent->left - shadow, extent->top - shadow,
+					extent->right + shadow, extent->bottom + shadow}, 1);
+			}
+
+			EraserAttributeRect ItemRect(Item item) const
+			{
+				const auto& g = parts.frame_.geometry;
+				if (item == Item::None) return g.dividers[1 - g.fixedDividerIndex];
+				if (item == Item::Automatic) return g.automatic;
+				return g.items[static_cast<int>(item)];
+			}
+			std::optional<Item> ItemAt(PanelItemRef ref) const
+			{
+				if (ref.list == PanelListId::EraserSizes && ref.index < lastInput.sizes.size())
+					return static_cast<Item>(lastInput.sizes[ref.index] + 1);
+				if (ref.list == PanelListId::EraserActions && ref.index < lastInput.actions.size())
+					return lastInput.actions[ref.index];
+				return {};
+			}
+			void BuildItems(std::vector<PreviewHit>& items, std::vector<PreviewPanelGap>& gaps)
+			{
+				const auto& f = parts.frame_;
+				if (!f.panelVisible) return;
+				const auto& g = f.geometry;
+				const auto add = [&](PreviewHitKind kind, EraserAttributeRect r, std::optional<PanelItemRef> ref = {}, int control = 0)
+				{
+					if (r.Width() > 0 && r.Height() > 0)
+						items.push_back({kind, {}, Pixels(r, f.zoom), ref, static_cast<std::size_t>(control)});
+				};
+				add(PreviewHitKind::PanelSurface, g.panel);
+				// 排序超过一帧时保留拖放几何，普通点击等到新顺序落定。
+				if (!motion.reorderProgress_.IsSame() && !lifted) return;
+				for (auto list : {PanelListId::EraserSizes, PanelListId::EraserActions})
+				{
+					std::vector<std::pair<PanelItemRef, EraserAttributeRect>> row;
+					const bool sizes = list == PanelListId::EraserSizes;
+					const std::size_t count = sizes ? lastInput.sizes.size() : lastInput.actions.size();
+					for (std::size_t i = 0; i < count; ++i)
+					{
+						const PanelItemRef ref{list, i};
+						const auto item = *ItemAt(ref);
+						if ((g.compact && item == Item::Clear) || lifted == item) continue;
+						auto rect = IntersectEraserRect(ItemRect(item), g.panel);
+						if (rect.Width() <= 0 || rect.Height() <= 0) continue;
+						row.emplace_back(ref, rect);
+						if (item == Item::Automatic) rect = IntersectEraserRect(g.items[4], g.panel);
+						if (item == Item::None)
+						{
+							// 分割线的实体仅一像素，抓起区用相邻留白的一部分。
+							rect.left -= f.panelPose.scale;
+							rect.right += f.panelPose.scale;
+							rect = IntersectEraserRect(rect, g.panel);
+						}
+						const int control = item == Item::None ? static_cast<int>(Item::Count) : static_cast<int>(item);
+						add(PreviewHitKind::PanelItem, rect, ref, control);
+						if (sizes)
+						{
+							const auto shape = g.shape;
+							const auto circle = g.previews[control - 1];
+							items.back().contains = [circle, shape, corner = g.previewCornerRadius,
+								reach = ButtonGapDip * f.panelPose.scale, zoom = f.zoom](D2D1_POINT_2F point)
+							{
+								return EraserAttributePreviewContains(circle, shape, corner, reach, point.x / zoom, point.y / zoom);
+							};
+						}
+					}
+					// 两组的边缘缝均留在自己的区域内；中间缝从相邻项的边缘取中点。
+					const auto gap = [&](std::size_t index, double x, EraserAttributeRect reach)
+					{
+						reach = IntersectEraserRect(reach, g.panel);
+						if (reach.Width() <= 0) return;
+						gaps.push_back({{list, index}, {float(x * f.zoom), float(reach.top * f.zoom)},
+							{float(x * f.zoom), float(reach.bottom * f.zoom)}, Pixels(reach, f.zoom)});
+					};
+					if (row.empty()) continue;
+					const double reach = ButtonGapDip * f.panelPose.scale;
+					const auto& first = row.front();
+					const auto& last = row.back();
+					const double outerLeft = sizes ? g.panel.left : g.dividers[g.fixedDividerIndex].right;
+					gap(first.first.index, first.second.left - reach / 2,
+						{(std::max)(outerLeft, first.second.left - reach), first.second.top, first.second.left, first.second.bottom});
+					for (std::size_t i = 1; i < row.size(); ++i)
+					{
+						const auto& [ref, next] = row[i];
+						const auto previous = row[i - 1].second;
+						gap(ref.index, (previous.right + next.left) / 2,
+							{previous.right, (std::min)(previous.top, next.top), next.left, (std::max)(previous.bottom, next.bottom)});
+					}
+					gap(last.first.index + 1, last.second.right + reach / 2,
+						{last.second.right, last.second.top, last.second.right + reach, last.second.bottom});
+				}
+				if (lifted != Item::Automatic)
+					add(PreviewHitKind::PanelControl, IntersectEraserRect(g.items[5], g.panel), {}, 5);
+				if (!f.menuVisible || lifted) return;
+				add(PreviewHitKind::PanelSurface, g.menu);
+				for (int i = 6; i <= 9; ++i)
+					add(PreviewHitKind::PanelControl, IntersectEraserRect(g.items[i], g.menu), {}, i);
+			}
+
+			bool Advance(bool open, const PreviewPanelLayoutContext& context, const PreviewFrame& frame,
+				const UiAnimationAdvanceContextClass& tick,
+				std::vector<PreviewHit>& items, std::vector<PreviewPanelGap>& gaps)
+			{
+				if (open && (!context.anchor || (!context.cameraReady && !motion.panelMotion_.Visible()))) open = false;
+				if (!open && !motion.panelMotion_.Visible() && !motion.menuMotion_.Visible()) return false;
+				const auto work = EraserRect(frame.bounds, frame.scale);
+				auto input = open ? Input(context, frame.scale, work) : lastInput;
+				if (!open)
+				{
+					// 退场沿用已呈现侧与锚点；夹取底板时也要给阴影和抗锯齿留位。
+					input.main = EraserRect(context.body);
+					input.anchor = OffsetEraserRect(lastInput.anchor,
+						EraserRectCenterX(input.main) - EraserRectCenterX(lastInput.main), input.main.top - lastInput.main.top);
+					input.below = motion.previousBelow_;
+					input.zoom = frame.scale;
+					const double inset = ThemeMaterial::SurfaceShadowOutsetDip + RenderingAttribute::dirtyAntialiasPadding + 0.01;
+					input.work = {work.left + inset, work.top + inset, work.right - inset, work.bottom - inset};
+				}
+				const bool menuOpen = open && context.sandbox.sensitivityMenuOpen;
+				const auto style = ReadEraserVisualStyle(GetThemeLightWeight() < 0.5);
+				ConfigureEraserVisuals(parts, style);
+				bool changed = false, active = false;
+				const bool changingSide = input.below != motion.previousBelow_;
+				if (!changingSide && open && parts.frame_.panelVisible &&
+					(input.actions != lastInput.actions || input.sizes != lastInput.sizes))
+				{
+					pressed = -1;
+					BeginEraserReorder(motion);
+				}
+				const bool switching = AdvanceEraserMotion(motion, open, menuOpen, input.below, false, tick, nullptr, changed, active);
+				input.below = motion.previousBelow_;
+				input.lockPanelSide = !open || switching;
+				input.lockedMenuSide = motion.menuSide_;
+				if (switching) { input.sizes = lastInput.sizes; input.actions = lastInput.actions; }
+				lastInput = input;
+				AdvanceEraserOrder(motion, input, switching, tick, changed, active, lifted);
+				if (menuOpen && motion.menuSide_ < 0) motion.menuSide_ = motion.layout_.menuBelow ? 1 : 0;
+				int hovered = -1;
+				if (open && !lifted && pressed < 0 && context.inputs.mouse && context.inputs.pointer && motion.reorderProgress_.IsSame())
+				{
+					const auto p = *context.inputs.pointer;
+					const auto& old = presented;
+					const auto& g = old.geometry;
+					const double x = p.x / old.zoom, y = p.y / old.zoom;
+					const bool menu = old.menuVisible && g.menu.Contains(x, y);
+					if (menu || g.panel.Contains(x, y))
+						for (int i = 0; i < 11; ++i)
+						{
+							if ((i >= 6 && i <= 9) != menu || !g.items[i].Contains(x, y)) continue;
+							if (i >= 1 && i <= 3 && !EraserAttributePreviewContains(g.previews[i - 1],g.shape,
+								g.previewCornerRadius,ButtonGapDip * old.panelPose.scale,x,y)) continue;
+							hovered = i;
+							break;
+						}
+				}
+				using Inkeys::Drawing::Draw3::SpeedEraser::BaseSizePresets;
+				const EraserVisualSelection selection{context.sandbox.eraserPattern, context.sandbox.eraserTheme,
+					context.sandbox.eraserAutomatic, context.sandbox.eraserPalm,
+					static_cast<int>(BaseSizePresets[context.sandbox.eraserSize]), context.sandbox.eraserSensitivity, hovered, pressed};
+				AdvanceEraserVisuals(parts, motion, input, frame.scale, open, menuOpen, selection, style, tick, changed, active);
+				PrepareEraserVisuals(parts);
+				if (open) BuildItems(items, gaps);
+				return changed || active;
+			}
+			bool Activate(const PreviewHit& hit, PreviewPanelSandbox& sandbox)
+			{
+				const int item = static_cast<int>(hit.panelControl);
+				if (item == 5)
+				{
+					sandbox.sensitivityMenuOpen = !sandbox.sensitivityMenuOpen;
+					return true;
+				}
+				if (item >= 6 && item <= 8)
+				{
+					const bool changed = sandbox.eraserSensitivity != item - 6;
+					sandbox.eraserSensitivity = item - 6;
+					return changed;
+				}
+				if (item >= 1 && item <= 3)
+				{
+					const auto size = static_cast<std::size_t>(item - 1);
+					const bool changed = sandbox.eraserSize != size;
+					sandbox.eraserSize = size;
+					return changed;
+				}
+				if (item == 4) { sandbox.eraserAutomatic = !sandbox.eraserAutomatic; return true; }
+				if (item == 10) { sandbox.eraserPalm = !sandbox.eraserPalm; return true; }
+				return false; // 清空、分割线和设置入口在沙盒中不执行业务动作。
+			}
+			PreviewPanelHooks Hooks()
+			{
+				PreviewPanelHooks hooks;
+				// 实栏在主栏之前绘制橡皮面板，主栏覆盖开合中的重叠部分。
+				hooks.drawBeforeBody = true;
+				hooks.extent = [this](bool open, const auto& context) { return Extent(open, context); };
+				hooks.hasExitVisuals = [this] { return motion.panelMotion_.Visible() || motion.menuMotion_.Visible(); };
+				hooks.advance = [this](bool open, const auto& context, const auto& frame, const auto& tick,
+					auto&, auto& items, auto& gaps) { return Advance(open, context, frame, tick, items, gaps); };
+				hooks.draw = [this](auto& render, auto* dc)
+				{
+					DrawEraserVisuals(parts, render, dc, lifted);
+					return S_OK;
+				};
+				hooks.press = [this](const PreviewHit& hit)
+				{
+					if (hit.kind == PreviewHitKind::PanelSurface) return false;
+					pressed = static_cast<int>(hit.panelControl);
+					return true;
+				};
+				hooks.release = [this] { pressed = -1; };
+				hooks.activate = [this](const auto& hit, auto& sandbox) { return Activate(hit, sandbox); };
+				hooks.lift = [this](PanelItemRef ref)
+				{
+					const auto item = ItemAt(ref);
+					if (!item || (parts.frame_.geometry.compact && *item == Item::Clear) || ItemRect(*item).Width() <= 0)
+						return false;
+					lifted = item;
+					BeginEraserReorder(motion);
+					return true;
+				};
+				auto restore = [this]
+				{
+					if (!lifted) return;
+					lifted.reset();
+					BeginEraserReorder(motion);
+				};
+				hooks.place = [this](PanelItemRef source, const PanelLayoutValues& accepted, PanelItemRef, bool)
+				{
+					if (!lifted || ItemAt(source) != lifted) return;
+					lifted.reset();
+					// 宿主已应用落点和移动方式；记录接受的顺序，下一帧沿用本次起点。
+					SetEraserLayoutOrder(lastInput, accepted);
+					BeginEraserReorder(motion);
+				};
+				hooks.cancelLift = restore;
+				hooks.discardDeviceCaches = [this] { ResetEraserVisualDeviceCaches(parts); };
+				hooks.drawGhost = [this](FrameTarget& target, PanelItemRef source, D2D1_POINT_2F point)
+				{
+					auto* dc = target.DeviceContext();
+					auto* renderer = target.BoundRenderer();
+					if (!renderer || !lifted || lifted != ItemAt(source)) return E_INVALIDARG;
+					const auto rect = ItemRect(*lifted);
+					const auto zoom = parts.frame_.zoom;
+					const auto x = float(EraserRectCenterX(rect) * zoom), y = float(EraserRectCenterY(rect) * zoom);
+					D2D1_MATRIX_3X2_F original{};
+					dc->GetTransform(&original);
+					dc->SetTransform(D2D1::Matrix3x2F::Translation(point.x - x, point.y - y) * original);
+					auto background = parts.surface_;
+					background.w.SetDirect(rect.Width() + 2 * ButtonGapDip);
+					background.h.SetDirect(rect.Height() + 2 * ButtonGapDip);
+					renderer->Shape(dc, background, UiInheritClass(rect.left - ButtonGapDip, rect.top - ButtonGapDip));
+					DrawEraserItem(parts, *renderer, dc, *lifted);
+					dc->SetTransform(original);
+					return S_OK;
+				};
+				return hooks;
+			}
+		};
 	}
 
 	struct BarContentInstance::State
@@ -420,6 +2210,15 @@ namespace Inkeys::UI::Bar
 		BarLayoutModel model;
 		std::uint64_t revision = 0, serial = 0, drawn = 0;
 		std::optional<Position> lifted;
+		std::optional<PanelItemRef> liftedPanelItem;
+		PreviewPanel openPanel = PreviewPanel::None, pressedPanel = PreviewPanel::None;
+		PreviewPanelSandbox panelSandbox;
+		std::optional<PanelLayoutValues> panelLayout;
+		PreviewEraserPanel eraserPanel;
+		PreviewDrawPanel drawPanel;
+		PreviewGeometryPanel geometryPanel;
+		std::array<PreviewPanelHooks, 3> panelHooks;
+		std::array<std::optional<D2D1_RECT_F>, 3> panelExitExtents;
 		bool expanded = false, initialized = false, styleDirty = false;
 		// 抓起期间锁住相机适配宽度（抓起前的目标宽），避免窄宿主里底板越缩、按钮越大。
 		double editWidth = 0, targetWidth = 0;
@@ -441,7 +2240,7 @@ namespace Inkeys::UI::Bar
 		UiSVGClass closeSvg;
 		UiValueClass progress{0}, opacity{0}, press{1};
 		// 相机只读目标布局：缩放与主栏上方预留随目标变化平滑过渡，从不读取动画中的宽度或 More 进度。
-		UiValueClass cameraZoom{1}, cameraTop{0};
+		UiValueClass cameraZoom{1}, cameraTop{0}, cameraBottom{0};
 		MainBarBatchState batch;
 		RecallChromeView recall;
 		IdtAtomic<ButtonHoverStageEnum> closeHover = ButtonHoverStageEnum::None;
@@ -492,8 +2291,14 @@ namespace Inkeys::UI::Bar
 		}
 
 		MoreChrome Chrome() { return {&panel,&divider,&close,&closeSvg,press}; }
+		void ResetPanelCaches()
+		{
+			for (auto& hooks : panelHooks)
+				if (hooks.discardDeviceCaches) hooks.discardDeviceCaches();
+		}
 		void ResetCaches()
 		{
+			ResetPanelCaches();
 			drawingState.Reset();
 			if (formats) formats->CleanAll();
 			auto reset = [](const ButtonPtr& b)
@@ -530,7 +2335,7 @@ namespace Inkeys::UI::Bar
 			styleKey.reset();
 		}
 		// 与真实主栏 Update*ButtonStyle 共用解析；沙盒没有画布内容、白板与放映，绘制为软笔。
-		void ApplyStyle(BarButtonClass& b, bool immediate, const StateModeClass& snapshot, bool separate)
+		void ApplyStyle(BarButtonClass& b, bool immediate, bool separate)
 		{
 			std::optional<MainBarContentStyle> style;
 			switch (b.preset.load())
@@ -547,7 +2352,8 @@ namespace Inkeys::UI::Bar
 			case BarButtonPresetEnum::Geometry:
 			{
 				const bool selected = mode == StateModeSelectEnum::IdtShape;
-				style = ResolveGeometryStyle(selected, selected && IsShapeToolPinned(snapshot), GetShapeToolSpec(snapshot));
+				style = ResolveGeometryStyle(selected, selected && IsAlwaysPinnedShapePreset(panelSandbox.shape.preset),
+					PreviewGeometryPanel::Tool(panelSandbox.shape));
 				if (b.badge) b.badge->shown = style->badge;
 				break;
 			}
@@ -561,12 +2367,12 @@ namespace Inkeys::UI::Bar
 			if (style && immediate && b.iconKind == ButtonIconKindEnum::Svg && !style->icon.empty())
 				b.icon.InitializationFromResource(L"UI", style->icon);
 		}
-		long long StyleKey(const StateModeClass& snapshot, bool separate) const
+		long long StyleKey(bool separate) const
 		{
-			const auto tool = GetShapeToolSpec(snapshot);
+			const auto tool = PreviewGeometryPanel::Tool(panelSandbox.shape);
 			return static_cast<long long>(mode) + 16LL * static_cast<int>(tool.preset)
 				+ 4096LL * static_cast<int>(tool.creationMode) + 65536LL * static_cast<int>(tool.sides)
-				+ (separate ? 1LL << 40 : 0) + (IsShapeToolPinned(snapshot) ? 1LL << 41 : 0);
+				+ (separate ? 1LL << 40 : 0) + (IsAlwaysPinnedShapePreset(tool.preset) ? 1LL << 41 : 0);
 		}
 		void RefreshLabel(const std::string& id, BarButtonClass& button) const
 		{
@@ -577,7 +2383,7 @@ namespace Inkeys::UI::Bar
 		ButtonPtr Create(const BarButtonClass& prototype)
 		{
 			auto button = Clone(prototype);
-			ApplyStyle(*button, true, GetStateModeSnapshot(), GetSelectAndClickThroughMode() == 1);
+			ApplyStyle(*button, true, GetSelectAndClickThroughMode() == 1);
 			return button;
 		}
 		ButtonPtr Make(const std::string& id, bool forLayout = false)
@@ -696,12 +2502,11 @@ namespace Inkeys::UI::Bar
 			recall = ResolveRecallChrome({}, selection, compact);
 			const MainBarPresentationInput presentation{ mode, false, false, inputs.whiteboardEnabled,
 				inputs.freezeAvailable, false, false, false, inputs.settingsVisible, expanded, compact, a2, recall };
-			const auto snapshot = GetStateModeSnapshot();
-			if (const auto key = StyleKey(snapshot, separate); styleDirty || styleKey != key)
+			if (const auto key = StyleKey(separate); styleDirty || styleKey != key)
 			{
 				const bool immediate = !initialized || !styleKey;
-				for (auto& zone : entries) for (auto& b : zone) if (b) ApplyStyle(*b, immediate, snapshot, separate);
-				if (pierce) ApplyStyle(*pierce, immediate, snapshot, separate);
+				for (auto& zone : entries) for (auto& b : zone) if (b) ApplyStyle(*b, immediate, separate);
+				if (pierce) ApplyStyle(*pierce, immediate, separate);
 				styleKey = key;
 				styleDirty = false;
 			}
@@ -747,6 +2552,11 @@ namespace Inkeys::UI::Bar
 			appendZone(Segment::A2);
 			appendZone(Segment::More);
 		}
+		PreviewPanelHooks* Hooks(PreviewPanel panel)
+		{
+			const auto index = static_cast<std::size_t>(panel);
+			return index > 0 && index <= panelHooks.size() ? &panelHooks[index - 1] : nullptr;
+		}
 		void BuildGeometry();
 	};
 
@@ -755,6 +2565,48 @@ namespace Inkeys::UI::Bar
 		if (!instance.state_->hint.shown) return {};
 		const auto& r = instance.state_->hintRect;
 		return D2D1::RectF(float(r.left),float(r.top),float(r.right),float(r.bottom));
+	}
+	const PreviewGeometry& PreviewTestAccess::PendingGeometry(const BarContentInstance& instance)
+	{
+		return instance.state_->pending;
+	}
+	D2D1_RECT_F PreviewTestAccess::EraserFixedDividerBounds(const BarContentInstance& instance)
+	{
+		const auto& frame = instance.state_->eraserPanel.presented;
+		return Pixels(frame.geometry.dividers[frame.geometry.fixedDividerIndex], frame.zoom);
+	}
+	std::vector<D2D1_RECT_F> PreviewTestAccess::EraserDrawnBounds(const BarContentInstance& instance)
+	{
+		const auto& frame = instance.state_->eraserPanel.parts.frame_;
+		std::vector<D2D1_RECT_F> bounds;
+		const double shadow = ThemeMaterial::SurfaceShadowOutsetDip + RenderingAttribute::dirtyAntialiasPadding;
+		const auto add = [&](EraserAttributeRect r)
+		{
+			bounds.push_back(Pixels(EraserAttributeRect{r.left - shadow, r.top - shadow, r.right + shadow, r.bottom + shadow},
+				frame.zoom));
+		};
+		if (frame.panelVisible) add(frame.geometry.panel);
+		if (frame.panelVisible && frame.menuVisible) add(frame.geometry.menu);
+		return bounds;
+	}
+	std::vector<D2D1_RECT_F> PreviewTestAccess::DrawPanelDrawnBounds(const BarContentInstance& instance)
+	{
+		const auto& panel = instance.state_->drawPanel;
+		std::vector<D2D1_RECT_F> bounds;
+		if (!panel.initialized) return bounds;
+		using Shape = PreviewDrawPanel::Shape;
+		const double shadow = ThemeMaterial::SurfaceShadowOutsetDip + RenderingAttribute::dirtyAntialiasPadding;
+		for (const auto key : {Shape::DrawAttributeBar, Shape::DrawAttributeBar_PenTypeMenu,
+			Shape::DrawAttributeBar_ThicknessPreviewPopupSurface, Shape::DrawAttributeBar_ThicknessAnnotationPopup,
+			Shape::DrawAttributeBar_ThicknessOverflowPopup})
+		{
+			const auto& surface = *panel.shapes.at(key);
+			if (surface.pct.val <= 0.000001) continue;
+			const auto rect = PreviewDrawPanel::ToRect(surface);
+			bounds.push_back(Pixels(EraserAttributeRect{rect.left - shadow, rect.top - shadow, rect.right + shadow, rect.bottom + shadow},
+				panel.paint.zoom));
+		}
+		return bounds;
 	}
 	void PreviewTestAccess::ShowGeometryBadge(BarContentInstance& instance)
 	{
@@ -773,6 +2625,42 @@ namespace Inkeys::UI::Bar
 		state.body.UpInh(UiInheritClass(state.body.inhX + deltaX, state.body.inhY + deltaY));
 		state.BuildGeometry();
 	}
+	void PreviewTestAccess::AlignDrawPanelPixelPhase(BarContentInstance& instance, D2D1_POINT_2F reference)
+	{
+		AlignMainButtonPixelPhase(instance, BarButtonPresetEnum::Draw, reference);
+		auto& state = *instance.state_;
+		auto* draw = state.Preset(BarButtonPresetEnum::Draw);
+		if (!draw || state.openPanel != PreviewPanel::Draw) return;
+		state.pending.panelItems.clear();
+		state.pending.panelGaps.clear();
+		state.drawPanel.Advance(true, {state.inputs, state.panelLayout, state.panelSandbox, Pixels(state.body, 1),
+			Pixels(draw->button, 1)}, state.frame, {0, 1, false, true}, state.renderer, state.pending.panelItems, state.pending.panelGaps);
+		state.pending.panelBehindBody = true;
+	}
+
+	std::array<COLORREF, 3> PreviewTestAccess::DrawMenuColors(const BarContentInstance& instance)
+	{
+		const auto& draw = instance.state_->drawPanel;
+		return {draw.words.at(PreviewDrawPanel::Word::DrawAttributeBar_PenTypeMenuFreeLine)->color.val,
+			draw.svgs.at(PreviewDrawPanel::Svg::DrawAttributeBar_PenTypeMenuCheck)->color1.value().val,
+			draw.svgs.at(PreviewDrawPanel::Svg::DrawAttributeBar_ThicknessAnnotationInfo)->color1.value().val};
+	}
+	PreviewHit PreviewTestAccess::DrawHelpControl(const BarContentInstance& instance, bool annotation, bool close)
+	{
+		using Shape = PreviewDrawPanel::Shape;
+		const auto& draw = instance.state_->drawPanel;
+		const auto key = close
+			? (annotation ? Shape::DrawAttributeBar_ThicknessAnnotationPopupCloseHit : Shape::DrawAttributeBar_ThicknessOverflowPopupCloseHit)
+			: (annotation ? Shape::DrawAttributeBar_ThicknessAnnotationInfoHit : Shape::DrawAttributeBar_ThicknessOverflowInfoHit);
+		const auto rect = Pixels(*draw.shapes.at(key), draw.paint.zoom);
+		const auto hit = instance.HitTest(PreviewDrawPanel::RectCenter(rect));
+		return hit.kind == PreviewHitKind::PanelControl ? hit : PreviewHit{};
+	}
+	bool PreviewTestAccess::DrawSliderOpen(const BarContentInstance& instance)
+	{
+		return instance.state_->panelSandbox.drawSlider;
+	}
+
 	double PreviewTestAccess::PressTarget(const BarContentInstance& instance, const PreviewHit& hit)
 	{
 		const auto& state = *instance.state_;
@@ -802,6 +2690,23 @@ namespace Inkeys::UI::Bar
 			&& std::abs(button->button.x.val - target->button.x.val) < 0.001
 			&& std::abs(button->button.y.val - target->button.y.val) < 0.001
 			&& button->icon.pct.val == 0.0 && button->name.pct.val == 0.0;
+	}
+	std::optional<D2D1_RECT_F> PreviewTestAccess::GeometryDrawnBounds(const BarContentInstance& instance)
+	{
+		return instance.state_->geometryPanel.DrawnBounds();
+	}
+	PreviewShapeSandbox PreviewTestAccess::GeometrySandbox(const BarContentInstance& instance)
+	{
+		return instance.state_->panelSandbox.shape;
+	}
+	std::wstring PreviewTestAccess::GeometryIcon(const BarContentInstance& instance, int item)
+	{
+		return instance.state_->geometryPanel.Icon(item);
+	}
+	std::wstring PreviewTestAccess::ShownHint(const BarContentInstance& instance)
+	{
+		const auto& hint = instance.state_->hint;
+		return hint.shown ? hint.text : std::wstring{};
 	}
 	bool PreviewTestAccess::KeepMoreOpenAfterAction(BarContentInstance& instance, const PreviewHit& hit)
 	{
@@ -842,7 +2747,13 @@ namespace Inkeys::UI::Bar
 		return button ? button->name.content.GetTar() : std::wstring{};
 	}
 
-	BarContentInstance::BarContentInstance() : state_(std::make_unique<State>()) {}
+	BarContentInstance::BarContentInstance() : state_(std::make_unique<State>())
+	{
+		state_->panelSandbox.eraserPalm = Inkeys::ConfigDetail::GetDefaultLargeScreenDevice();
+		SetPanelHooks(PreviewPanel::Eraser, state_->eraserPanel.Hooks());
+		SetPanelHooks(PreviewPanel::Draw, state_->drawPanel.Hooks());
+		SetPanelHooks(PreviewPanel::Geometry, state_->geometryPanel.Hooks(state_->renderer));
+	}
 	BarContentInstance::~BarContentInstance() = default;
 	void BarContentInstance::SetLayout(const BarLayoutModel& model, std::uint64_t revision)
 	{
@@ -850,10 +2761,24 @@ namespace Inkeys::UI::Bar
 		const bool changed = !s.prototypes || !(s.model == model);
 		if (!changed && revision == s.revision) return;
 		ReleasePress();
+		if (s.liftedPanelItem) CancelLift();
 		if (changed)
 		{
 			s.Rebuild(model);
 			s.model = model;
+			// 移至 More、隐藏或删除锚点，都会结束主栏属性面板。
+			if (s.openPanel != PreviewPanel::None)
+			{
+				bool found = false;
+				const auto preset = PanelPreset(s.openPanel);
+				for (auto zone : {Segment::A1, Segment::B1, Segment::A2})
+				{
+					const auto& buttons = s.entries[static_cast<std::size_t>(zone)];
+					for (std::size_t i = 0; i < buttons.size(); ++i)
+						if (s.model[zone][i].Visible && buttons[i] && buttons[i]->preset == preset) found = true;
+				}
+				if (!found) ClosePanel();
+			}
 			s.editWidth = 0;
 			s.lifted.reset();
 		}
@@ -865,12 +2790,15 @@ namespace Inkeys::UI::Bar
 	bool BarContentInstance::Lift(Position pos, std::uint64_t revision)
 	{
 		auto& s = *state_;
-		if (s.lifted || revision != s.revision || static_cast<size_t>(pos.segment) >= s.entries.size()
+		if (s.lifted || s.liftedPanelItem || revision != s.revision || static_cast<size_t>(pos.segment) >= s.entries.size()
 			|| pos.index >= s.model[pos.segment].size()) return false;
 		if (std::none_of(s.presented.items.begin(),s.presented.items.end(),[&](const PreviewHit& item)
 			{ return item.position && SamePosition(*item.position,pos); })) return false;
 		// 越过拖动阈值：先让按压回弹，再抓起（隐藏并收拢）。
 		ReleasePress();
+		const auto& button = s.entries[static_cast<std::size_t>(pos.segment)][pos.index];
+		if (s.openPanel != PreviewPanel::None && button && button->preset == PanelPreset(s.openPanel))
+			ClosePanel();
 		s.editWidth = s.targetWidth;
 		s.lifted = pos;
 		s.Invalidate();
@@ -879,6 +2807,12 @@ namespace Inkeys::UI::Bar
 	void BarContentInstance::CancelLift()
 	{
 		auto& s = *state_;
+		if (s.liftedPanelItem)
+		{
+			s.liftedPanelItem.reset();
+			if (auto* hooks = s.Hooks(s.openPanel); hooks && hooks->cancelLift) hooks->cancelLift();
+			s.Invalidate();
+		}
 		if (!s.lifted) return;
 		// 回位同样换新克隆，在原位置播放加入动画（抓起期间它不在列表中）。
 		if (auto& slot = s.entries[static_cast<size_t>(s.lifted->segment)][s.lifted->index])
@@ -947,12 +2881,82 @@ namespace Inkeys::UI::Bar
 	void BarContentInstance::SetMoreExpanded(bool value)
 	{
 		if (state_->expanded == value || (value && !state_->HasVisibleMoreItems(state_->model))) return;
+		if (value) ClosePanel();
 		state_->expanded = value;
 		state_->Invalidate();
+	}
+	void BarContentInstance::SetPanelLayout(const std::optional<PanelLayoutValues>& layout, std::uint64_t revision)
+	{
+		auto& s = *state_;
+		if (s.panelLayout == layout && s.revision == revision) return;
+		ReleasePress();
+		CancelLift();
+		s.panelLayout = layout;
+		s.revision = revision;
+		s.ClearHint();
+		s.Invalidate();
+	}
+	void BarContentInstance::SetPanelHooks(PreviewPanel panel, PreviewPanelHooks hooks)
+	{
+		auto& s = *state_;
+		if (auto* entry = s.Hooks(panel))
+		{
+			if (panel == s.openPanel)
+			{
+				ReleasePress();
+				CancelLift();
+			}
+			s.panelExitExtents[static_cast<std::size_t>(panel) - 1].reset();
+			*entry = std::move(hooks);
+			s.Invalidate();
+		}
+	}
+	PreviewPanel BarContentInstance::OpenPanel() const { return state_->openPanel; }
+	void BarContentInstance::ClosePanel()
+	{
+		auto& s = *state_;
+		if (s.openPanel == PreviewPanel::None) return;
+		if (s.pressedPanel != PreviewPanel::None) ReleasePress();
+		if (s.liftedPanelItem) CancelLift();
+		if (s.openPanel == PreviewPanel::Geometry) s.geometryPanel.carouselDeadline.reset();
+		if (s.openPanel == PreviewPanel::Eraser) s.panelSandbox.sensitivityMenuOpen = false;
+		if (s.openPanel == PreviewPanel::Draw)
+		{
+			s.panelSandbox.drawMenuOpen = s.panelSandbox.drawSlider = false;
+			s.panelSandbox.drawHelp = PreviewDrawHelp::None;
+		}
+		s.openPanel = PreviewPanel::None;
+		s.Invalidate();
+	}
+	bool BarContentInstance::LiftPanelItem(PanelItemRef source, std::uint64_t revision)
+	{
+		auto& s = *state_;
+		auto* hooks = s.Hooks(s.openPanel);
+		if (s.lifted || s.liftedPanelItem || s.revision != revision || !s.panelLayout || !hooks || !hooks->lift
+			|| std::none_of(s.presented.panelItems.begin(), s.presented.panelItems.end(), [&](const PreviewHit& hit) {
+				return hit.kind == PreviewHitKind::PanelItem && hit.panelItem == source;
+			})) return false;
+		ReleasePress();
+		if (!hooks->lift(source)) return false;
+		s.liftedPanelItem = source;
+		s.Invalidate();
+		return true;
+	}
+	void BarContentInstance::PlacePanelItem(const PanelLayoutValues& accepted, PanelItemRef target,
+		bool swap, std::uint64_t revision)
+	{
+		auto& s = *state_;
+		if (!s.liftedPanelItem || revision != s.revision) return;
+		if (auto* hooks = s.Hooks(s.openPanel); hooks && hooks->place)
+			hooks->place(*s.liftedPanelItem, accepted, target, swap);
+		s.panelLayout = accepted;
+		s.liftedPanelItem.reset();
+		s.Invalidate();
 	}
 	void BarContentInstance::SetToolMode(StateModeSelectEnum mode)
 	{
 		if (state_->mode == mode) return;
+		ClosePanel();
 		state_->mode = mode;
 		state_->Invalidate();
 	}
@@ -972,6 +2976,12 @@ namespace Inkeys::UI::Bar
 			RetargetPressScale(b->pressScale, true);
 			s.pressed = std::move(b);
 		}
+		else if (IsPanelHit(hit.kind))
+		{
+			auto* hooks = s.Hooks(s.openPanel);
+			if (!hooks || !hooks->press || !hooks->press(hit)) return false;
+			s.pressedPanel = s.openPanel;
+		}
 		else return false;
 		if (s.hovered && s.hovered != s.pressed) UI3::StopButtonHoverVisual(*s.hovered,true);
 		s.hovered.reset();
@@ -990,7 +3000,8 @@ namespace Inkeys::UI::Bar
 	void BarContentInstance::ReleasePress()
 	{
 		auto& s = *state_;
-		if (!s.pressed && !s.closePressed) return;
+		if (!s.pressed && !s.closePressed && s.pressedPanel == PreviewPanel::None) return;
+		auto* hooks = s.Hooks(std::exchange(s.pressedPanel, PreviewPanel::None));
 		if (s.pressed)
 		{
 			UI3::SetButtonPressedVisual(*s.pressed,false);
@@ -999,17 +3010,31 @@ namespace Inkeys::UI::Bar
 		}
 		SetClosePressed(false);
 		s.hoverSuppressedSerial = s.inputs.pointerSerial;
+		if (hooks && hooks->release) hooks->release();
 	}
 	bool BarContentInstance::Activate(const PreviewHit& hit)
 	{
+		if (hit.dragOnly) return false;
 		auto& s = *state_;
 		const bool wasExpanded = s.expanded;
 		const auto wasMode = s.mode;
+		const auto wasPanel = s.openPanel;
+		bool panelChanged = false;
 		if (hit.kind == PreviewHitKind::Close) s.expanded = false;
 		else if (hit.kind == PreviewHitKind::More)
 		{
 			if (!s.HasVisibleMoreItems(s.model)) return false;
-			s.expanded = !s.expanded;
+			SetMoreExpanded(!s.expanded);
+			return true;
+		}
+		else if (IsPanelHit(hit.kind))
+		{
+			if (auto* hooks = s.Hooks(s.openPanel); hooks && hooks->activate && hit.kind != PreviewHitKind::PanelSurface)
+				{
+				if (s.openPanel == PreviewPanel::Geometry && hit.kind == PreviewHitKind::PanelControl
+					&& hit.panelControl == GeometryCloseButton) ClosePanel();
+				else panelChanged = hooks->activate(hit, s.panelSandbox);
+			}
 		}
 		else if (auto b = s.ButtonAt(hit))
 		{
@@ -1018,16 +3043,30 @@ namespace Inkeys::UI::Bar
 				// 与真实主栏一致：面板项默认先收起 More 再执行动作（预览不执行功能）。
 				if (b->closeMoreAfterAction) s.expanded = false;
 			}
-			else switch (b->preset.load())
+			else
 			{
-			case BarButtonPresetEnum::Select: s.mode = StateModeSelectEnum::IdtSelection; break;
-			case BarButtonPresetEnum::Draw: s.mode = StateModeSelectEnum::IdtPen; break;
-			case BarButtonPresetEnum::Eraser: s.mode = StateModeSelectEnum::IdtEraser; break;
-			case BarButtonPresetEnum::Geometry: s.mode = StateModeSelectEnum::IdtShape; break;
-			default: break;
+				auto panel = PreviewPanel::None;
+				switch (b->preset.load())
+				{
+				case BarButtonPresetEnum::Select: s.mode = StateModeSelectEnum::IdtSelection; break;
+				case BarButtonPresetEnum::Draw: s.mode = StateModeSelectEnum::IdtPen; panel = PreviewPanel::Draw; break;
+				case BarButtonPresetEnum::Eraser: s.mode = StateModeSelectEnum::IdtEraser; panel = PreviewPanel::Eraser; break;
+				case BarButtonPresetEnum::Geometry: s.mode = StateModeSelectEnum::IdtShape; panel = PreviewPanel::Geometry; break;
+				default: break;
+				}
+				// 首次点击只选工具；再次点击同一工具才切换属性面板。
+				if (wasMode != s.mode || (panel != PreviewPanel::None && panel == wasPanel))
+					ClosePanel();
+				else if (panel != PreviewPanel::None)
+				{
+					s.openPanel = panel;
+					if (panel == PreviewPanel::Geometry)
+						s.panelSandbox.shape.page = GeometryCategoryList(PreviewGeometryPanel::Page(s.panelSandbox.shape.preset));
+					s.expanded = false;
+				}
 			}
 		}
-		const bool changed = wasExpanded != s.expanded || wasMode != s.mode;
+		const bool changed = panelChanged || wasExpanded != s.expanded || wasMode != s.mode || wasPanel != s.openPanel;
 		if (changed) s.Invalidate();
 		return changed;
 	}
@@ -1035,8 +3074,11 @@ namespace Inkeys::UI::Bar
 	{
 		auto& s = *state_;
 		s.clock.SuspendForIdle(s.inputs.time);
+		s.geometryPanel.carouselDeadline.reset();
 		ReleasePress();
+		s.ResetPanelCaches();
 		s.lifted.reset();
+		if (s.liftedPanelItem) CancelLift();
 		if (s.hovered) UI3::StopButtonHoverVisual(*s.hovered,true);
 		s.hovered.reset();
 		s.ClearHint();
@@ -1133,8 +3175,12 @@ namespace Inkeys::UI::Bar
 		}
 	}
 
-	static PreviewHit HitGeometry(const PreviewGeometry& g, D2D1_POINT_2F p)
+	static PreviewHit HitGeometry(const PreviewGeometry& g, D2D1_POINT_2F p, bool includeDragOnly = false)
 	{
+		const bool panelInFront = !g.panelBehindBody || !Contains(g.body, p);
+		for (auto it = g.panelItems.rbegin(); it != g.panelItems.rend(); ++it)
+			if ((panelInFront || it->panelOverlay) && (includeDragOnly || !it->dragOnly)
+				&& Contains(it->rect,p) && (!it->contains || it->contains(p))) return *it;
 		for (auto it = g.items.rbegin(); it != g.items.rend(); ++it)
 		{
 			const bool inPanel = it->kind == PreviewHitKind::Panel || it->kind == PreviewHitKind::Close
@@ -1154,9 +3200,9 @@ namespace Inkeys::UI::Bar
 		}
 		return {};
 	}
-	PreviewHit BarContentInstance::HitTest(D2D1_POINT_2F point) const
+	PreviewHit BarContentInstance::HitTest(D2D1_POINT_2F point, bool includeDragOnly) const
 	{
-		return HitGeometry(Geometry(),point);
+		return HitGeometry(Geometry(), point, includeDragOnly);
 	}
 	bool BarContentInstance::ShouldDismissMoreOnPress(bool overPreview, D2D1_POINT_2F point) const
 	{
@@ -1167,10 +3213,28 @@ namespace Inkeys::UI::Bar
 		return hit.kind != PreviewHitKind::More && hit.kind != PreviewHitKind::Panel
 			&& hit.kind != PreviewHitKind::Close && (!hit.position || hit.position->segment != Segment::More);
 	}
+	bool BarContentInstance::ShouldDismissPanelOnPress(bool overPreview, D2D1_POINT_2F point) const
+	{
+		const auto& s = *state_;
+		if (!overPreview || s.openPanel == PreviewPanel::None || !Geometry().frameId) return false;
+		const auto hit = HitTest(point);
+		if (IsPanelHit(hit.kind)) return false;
+		const auto button = s.ButtonAt(hit);
+		return !button || button->preset.load() != PanelPreset(s.openPanel);
+	}
+	std::vector<PreviewPanelGap> BarContentInstance::PanelGaps(D2D1_POINT_2F point) const
+	{
+		std::vector<PreviewPanelGap> result;
+		if (HitTest(point).panelOverlay) return result;
+		for (const auto& gap : Geometry().panelGaps)
+			if (Contains(gap.area, point)) result.push_back(gap);
+		return result;
+	}
 	std::vector<PreviewGap> BarContentInstance::InsertionGaps(D2D1_POINT_2F p) const
 	{
 		std::vector<PreviewGap> result;
 		const auto hit = HitTest(p);
+		if (IsPanelHit(hit.kind)) return result;
 		for (const auto& gap : Geometry().gaps)
 		{
 			if (!Contains(gap.area,p)) continue;
@@ -1212,6 +3276,11 @@ namespace Inkeys::UI::Bar
 	{
 		auto& s = *state_;
 		const bool languageChanged = s.initialized && inputs.typography.revision != s.inputs.typography.revision;
+		if (s.initialized && s.openPanel == PreviewPanel::Draw && s.inputs.panelBelow != inputs.panelBelow)
+		{
+			s.panelSandbox.drawMenuOpen = false;
+			s.panelSandbox.drawHelp = PreviewDrawHelp::None;
+		}
 		if (!s.prototypes) s.Rebuild(s.model);
 		else if (languageChanged)
 		{
@@ -1235,6 +3304,11 @@ namespace Inkeys::UI::Bar
 			return s.frame;
 		}
 		s.Project();
+		if (s.openPanel != PreviewPanel::None)
+		{
+			const auto* anchor = s.Preset(PanelPreset(s.openPanel));
+			if (!anchor || !anchor->IsVisible()) ClosePanel();
+		}
 		auto& frame = s.frame;
 		frame.frameId = ++s.serial;
 		frame.revision = s.revision;
@@ -1253,6 +3327,8 @@ namespace Inkeys::UI::Bar
 		const bool dark = light < 0.5;
 		s.body.lightMaterial = s.panel.lightMaterial = light;
 		const bool open = s.expanded && s.panelButtons.HasButtons();
+		if (!s.initialized) s.renderer.ConfigureLocalizedTypography();
+		else s.renderer.RefreshLocalizedTypography();
 
 		// 相机（R3）只由目标包络决定：主栏上方常驻一行 More 面板（含 Back 峰值与阴影）的预留，
 		// More 达到两行及以上时预留随之增高（预览区向下扩展），主栏下方对称预留一行；
@@ -1271,41 +3347,87 @@ namespace Inkeys::UI::Bar
 			const double height = BarMorePanelCompactHeight + (panelHeight - BarMorePanelCompactHeight) * peak;
 			return (std::max)(0.0, distance + height / 2 - metrics.barHeight / 2) + shadow;
 		};
-		const double topTarget = reserveFor((std::max)(oneRow, s.panelButtons.HasButtons() ? moreSize.height : 0.0));
-		const double bottomReserve = reserveFor(oneRow);
+		double topTarget = reserveFor((std::max)(oneRow, s.panelButtons.HasButtons() ? moreSize.height : 0.0));
+		const double baseTopReserve = topTarget;
+		const double baseBottomReserve = reserveFor(oneRow);
+		double bottomReserve = baseBottomReserve;
 		if (!s.lifted) s.editWidth = 0;
 		s.targetWidth = packed.width;
 		const double morePeakWidth = BarMorePanelCompactWidth + (moreSize.width - BarMorePanelCompactWidth) * peak;
 		const double moreEnvelope = (std::max)(moreSize.width, morePeakWidth) + 2 * shadow;
 		const double mainEnvelope = (std::max)(packed.width, s.editWidth) + 2 * shadow;
-		const double envelope = s.panelButtons.HasButtons() ? (std::max)(mainEnvelope, moreEnvelope) : mainEnvelope;
+		double envelope = s.panelButtons.HasButtons() ? (std::max)(mainEnvelope, moreEnvelope) : mainEnvelope;
+		for (std::size_t i = 0; i < s.panelHooks.size(); ++i)
+		{
+			const auto& hooks = s.panelHooks[i];
+			if (!hooks.extent) continue;
+			const auto panel = static_cast<PreviewPanel>(i + 1);
+			const bool isOpen = panel == s.openPanel;
+			const bool reserveEraser = panel == PreviewPanel::Eraser && s.mode == StateModeSelectEnum::IdtEraser;
+			std::optional<D2D1_RECT_F> anchor;
+			if (isOpen || reserveEraser)
+			{
+				const auto preset = PanelPreset(panel);
+				for (const auto& placement : packed.placements)
+				{
+					if (placement.button->preset.load() != preset || !placement.button->IsVisible()) continue;
+					// 相机先于按钮推进，锚点使用与主栏布局相同的目标位置。
+					const auto x = ResolveBarMainIconX(placement.x, packed.width, order, true) - packed.width / 2;
+					const auto y = placement.y;
+					anchor = D2D1::RectF(float(x - placement.width / 2), float(y - placement.height / 2),
+						float(x + placement.width / 2), float(y + placement.height / 2));
+					break;
+				}
+			}
+			auto& exitExtent = s.panelExitExtents[i];
+			const bool exiting = !isOpen && hooks.hasExitVisuals && hooks.hasExitVisuals();
+			// 关闭时锁住上一帧的完整包络，直到面板和子菜单的视觉都退场。
+			auto extent = exiting && exitExtent ? exitExtent : hooks.extent(isOpen, {inputs, s.panelLayout, s.panelSandbox,
+				D2D1::RectF(float(-packed.width / 2), 0, float(packed.width / 2), float(metrics.barHeight)), anchor});
+			if (!exiting) exitExtent = isOpen ? extent : std::nullopt;
+			if (extent)
+			{
+				// 退场和换边也参与包络；主栏横向保持居中，两侧用最远边界预留。
+				envelope = (std::max)(envelope, 2.0 * (std::max)(-extent->left, extent->right));
+				topTarget = (std::max)(topTarget, -double(extent->top));
+				bottomReserve = (std::max)(bottomReserve, double(extent->bottom) - metrics.barHeight);
+			}
+		}
 		const double targetExtent = topTarget + metrics.barHeight + bottomReserve;
 		const double zoomTarget = (std::min)({inputs.targetHeight / metrics.barHeight, inputs.width / envelope,
 			inputs.height / targetExtent});
+		// 在屏幕像素中插值主栏上沿；与缩放同曲线时，已有面板的相对点也沿直线移动。
+		const double topPixels = topTarget * zoomTarget;
+		const double bottomPixels = bottomReserve * zoomTarget;
 		if (animate)
 		{
 			const UiCurveSpecClass cameraCurve{UiCurveEnum::EaseOutCubic,UiCurveEnum::EaseOutCubic,0,false};
 			s.cameraZoom.SetTar(zoomTarget,UiDefaultOperationDur,nullopt,false,cameraCurve);
-			s.cameraTop.SetTar(topTarget,UiDefaultOperationDur,nullopt,false,cameraCurve);
+			s.cameraTop.SetTar(topPixels,UiDefaultOperationDur,nullopt,false,cameraCurve);
+			s.cameraBottom.SetTar(bottomPixels,UiDefaultOperationDur,nullopt,false,cameraCurve);
 		}
 		else
 		{
 			s.cameraZoom.SetDirect(zoomTarget);
-			s.cameraTop.SetDirect(topTarget);
+			s.cameraTop.SetDirect(topPixels);
+			s.cameraBottom.SetDirect(bottomPixels);
 		}
 		frame.active = UiAdvanceAnimation(s.cameraZoom,tick).active;
 		frame.active |= UiAdvanceAnimation(s.cameraTop,tick).active;
+		frame.active |= UiAdvanceAnimation(s.cameraBottom,tick).active;
+		// 包络落定才开始新面板或子浮层，已可见的部件继续使用当前相机。
+		const bool cameraReady = s.cameraZoom.IsSame() && s.cameraTop.IsSame() && s.cameraBottom.IsSame();
 		double zoom = s.cameraZoom.val;
-		// 网格尺寸立即采用新布局，相机仍在过渡。先给当前网格预留峰值包络，避免面板在缩放落定前越界。
+		// More 的网格立即采用新布局；只对其自身包络保留原有的即时夹取。
 		if (s.panelButtons.HasButtons())
-			zoom = (std::min)({zoom, inputs.width / moreEnvelope, inputs.height / targetExtent});
+			zoom = (std::min)({zoom, inputs.width / moreEnvelope,
+				inputs.height / (baseTopReserve + metrics.barHeight + baseBottomReserve)});
 		frame.scale = zoom;
-		const double extentDip = (std::max)(static_cast<double>(s.cameraTop.val), topTarget) + metrics.barHeight + bottomReserve;
-		const double cappedHeight = (std::min)(std::ceil(extentDip * zoom), inputs.height);
+		const double extentPixelsTarget = (std::max)(baseTopReserve * zoom, static_cast<double>(s.cameraTop.val))
+			+ metrics.barHeight * zoom + (std::max)(baseBottomReserve * zoom, static_cast<double>(s.cameraBottom.val));
+		const double cappedHeight = (std::min)(std::ceil(extentPixelsTarget), inputs.height);
 		float extentPixels = static_cast<float>(cappedHeight);
 		if (extentPixels > cappedHeight) extentPixels = std::nextafter(extentPixels, 0.0f);
-		if (!s.initialized) s.renderer.ConfigureLocalizedTypography();
-		else s.renderer.RefreshLocalizedTypography();
 		s.renderer.UpdateFontRenderingPolicy(inputs.fractionalFont);
 		s.renderer.SetFrameZoom(zoom);
 		frame.active |= s.renderer.FontAnimationsActive();
@@ -1322,7 +3444,7 @@ namespace Inkeys::UI::Bar
 		ApplyMainBarBodyTargets(s.body, batch, {packed.width, metrics.barHeight, std::nullopt, metrics,
 			false, true, animate, UiDefaultOperationDur, themeColor});
 		frame.active |= AdvanceShapeVisual(s.body,motion).active;
-		s.body.UpInh(UiInheritClass(inputs.width / zoom / 2 + s.body.x.val - s.body.w.val / 2, s.cameraTop.val));
+		s.body.UpInh(UiInheritClass(inputs.width / zoom / 2 + s.body.x.val - s.body.w.val / 2, s.cameraTop.val / zoom));
 		auto advanceButton = [&](BarButtonClass& b, bool moreItem)
 		{
 			b.button.lightMaterial = light;
@@ -1361,11 +3483,39 @@ namespace Inkeys::UI::Bar
 		s.batch.timeline.Advance(dt,rate);
 		frame.active |= s.batch.timeline.IsActive();
 
+		// 预览区上沿紧贴宿主原点；提示与 More 开合不单独改变裁框。
+		frame.bounds = D2D1::RectF(0, 0, static_cast<float>(inputs.width), extentPixels);
+		frame.extent = D2D1::SizeF(frame.bounds.right-frame.bounds.left,frame.bounds.bottom-frame.bounds.top);
 		s.BuildGeometry();
-		ButtonPtr hovered;
 		if (s.hoverSuppressedSerial && *s.hoverSuppressedSerial != inputs.pointerSerial) s.hoverSuppressedSerial.reset();
-		const bool canHover = inputs.pointer && inputs.mouse && !inputs.editing && !s.lifted
-			&& !s.pressed && !s.closePressed && !s.hoverSuppressedSerial;
+		const bool canHover = inputs.pointer && inputs.mouse && !inputs.editing && !s.lifted && !s.liftedPanelItem
+			&& !s.pressed && !s.closePressed && s.pressedPanel == PreviewPanel::None && !s.hoverSuppressedSerial;
+		const auto panelHover = canHover && s.openPanel == PreviewPanel::Geometry ? HitTest(*inputs.pointer) : PreviewHit{};
+		const int geometryHover = (panelHover.kind == PreviewHitKind::PanelItem || panelHover.kind == PreviewHitKind::PanelControl)
+			&& panelHover.panelControl < GeometryControlCount ? static_cast<int>(panelHover.panelControl) : -1;
+		s.geometryPanel.hovered = geometryHover;
+		for (std::size_t i = 0; i < s.panelHooks.size(); ++i)
+		{
+			auto& hooks = s.panelHooks[i];
+			if (!hooks.advance) continue;
+			const auto panel = static_cast<PreviewPanel>(i + 1);
+			const bool isOpen = panel == s.openPanel;
+			const auto* button = s.Preset(PanelPreset(panel));
+			std::optional<D2D1_RECT_F> anchor;
+			if (button && button->IsVisible()) anchor = Pixels(button->button, 1);
+			std::vector<PreviewHit> items;
+			std::vector<PreviewPanelGap> gaps;
+			frame.active |= hooks.advance(isOpen, {inputs, s.panelLayout, s.panelSandbox, Pixels(s.body, 1), anchor, cameraReady},
+				frame, tick, s.renderer, items, gaps);
+			if (isOpen)
+			{
+				s.pending.panelItems = std::move(items);
+				s.pending.panelGaps = std::move(gaps);
+				s.pending.panelBehindBody = hooks.drawBeforeBody;
+			}
+		}
+		frame.panelDeadline = s.geometryPanel.carouselDeadline;
+		ButtonPtr hovered;
 		if (canHover)
 			hovered = s.ButtonAt(HitGeometry(s.pending,*inputs.pointer));
 		if (s.hovered != hovered)
@@ -1389,7 +3539,9 @@ namespace Inkeys::UI::Bar
 		if (!canHover) s.hintSource = {};
 		const auto hint = UpdateMainBarHoverHint(s.hint, s.hintSource, {inputs.sizeMode, false,
 			!canHover, s.batch.timeline.IsActive(), false, !s.progress.IsSame() || !s.opacity.IsSame(),
-			[] { return true; }, [] { return std::wstring{}; }, [open] { return open; }, inputs.time});
+			[] { return true; }, [geometryHover] {
+				return geometryHover >= 0 && geometryHover < GeometryCategoryCount ? ShapeCategoryLabel(geometryHover) : std::wstring{};
+			}, [open] { return open; }, inputs.time});
 		frame.active |= hint.changed;
 		frame.hintDeadline = hint.deadline;
 		if (s.hint.shown)
@@ -1417,12 +3569,19 @@ namespace Inkeys::UI::Bar
 		lights.cursorScreenPoint = inputs.pointer.value_or(D2D1_POINT_2F{});
 		lights.cursorSerial = inputs.pointerSerial;
 		lights.initialAccentColor = lights.accentColor = GetThemeColor(ThemeColorEnum::Accent);
+		if (s.openPanel == PreviewPanel::Draw)
+		{
+			// 绘制属性的描边沿用笔色光，颜色来源仍为沙盒笔族。
+			lights.initialAccentColor = lights.accentColor = PreviewDrawPanel::SandboxColor(s.panelSandbox) & 0x00FFFFFF;
+			lights.usesAccentColor = true;
+			lights.modeId = static_cast<int>(StateModeSelectEnum::IdtPen);
+			lights.colorSourceId = static_cast<int>(PreviewDrawPanel::Pen(s.panelSandbox.pen));
+			lights.colorSourceCarriesHistory = s.panelSandbox.pen == PenToolSelectionEnum::Highlighter;
+			lights.historyResetSourceId = static_cast<int>(PenModeSelectEnum::IdtPenSoftPen);
+		}
 		s.lighting.SetFrameZoom(zoom);
 		frame.active |= s.lighting.PrepareFrameLighting(dt,{},lights);
 		s.renderer.SetFrameLightingSnapshot(s.lighting.SnapshotFrameLighting(),inputs.edgeLighting);
-		// 预览区是稳定矩形（上沿紧贴宿主原点），宿主裁框不随 More 开合、提示或动画中间值变化。
-		frame.bounds = D2D1::RectF(0, 0, static_cast<float>(inputs.width), extentPixels);
-		frame.extent = D2D1::SizeF(frame.bounds.right-frame.bounds.left,frame.bounds.bottom-frame.bounds.top);
 		s.initialized = true;
 		if (!frame.active) s.clock.SuspendForIdle(inputs.time);
 		return frame;
@@ -1458,9 +3617,21 @@ namespace Inkeys::UI::Bar
 		dc->SetUnitMode(D2D1_UNIT_MODE_DIPS);
 		dc->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
 		dc->SetTransform(D2D1::Matrix3x2F::Identity());
+		for (auto& hooks : s.panelHooks)
+			if (hooks.drawBeforeBody && hooks.draw)
+				if (const auto hr = hooks.draw(s.renderer, dc); FAILED(hr)) return hr;
 		if (s.panel.pct.val > 0.000001)
 			DrawContentMore(s.renderer,dc,s.morePanel,s.Chrome(),s.body,s.panelButtons,nullptr);
 		DrawContentBody(s.renderer,dc,s.mainPanel,s.body,s.main,s.visible,nullptr,0);
+		auto* openHooks = s.Hooks(s.openPanel);
+		for (auto& hooks : s.panelHooks)
+			if (&hooks != openHooks && !hooks.drawBeforeBody && hooks.draw)
+				if (const auto hr = hooks.draw(s.renderer, dc); FAILED(hr)) return hr;
+		if (openHooks && !openHooks->drawBeforeBody && openHooks->draw)
+			if (const auto hr = openHooks->draw(s.renderer, dc); FAILED(hr)) return hr;
+		for (auto& hooks : s.panelHooks)
+			if (hooks.drawOverlay)
+				if (const auto hr = hooks.drawOverlay(s.renderer, dc); FAILED(hr)) return hr;
 		if (s.hint.shown)
 			DrawContentHint(s.renderer,dc,s.hintRect,s.hint.text,
 				s.inputs.hintScale > 0 ? s.inputs.hintScale : s.frame.scale,s.body.lightMaterial,
@@ -1557,6 +3728,18 @@ namespace Inkeys::UI::Bar
 		// 提示与悬停提示同距同方位地贴近指针，与跟手按钮叠加（提示后绘制，位于上层）。
 		return DrawFollowingHint(target, point, hint, BarHoverHintCursorOffsetDip);
 	}
+	HRESULT BarContentInstance::DrawGhost(FrameTarget& target, PanelItemRef source,
+		D2D1_POINT_2F point, const std::wstring& hint)
+	{
+		auto& s = *state_;
+		auto* hooks = s.Hooks(s.openPanel);
+		auto* dc = target.DeviceContext();
+		if (!dc || dc != s.renderer.GetDeviceContext() || !s.initialized
+			|| s.liftedPanelItem != source || !hooks || !hooks->drawGhost) return E_INVALIDARG;
+		const auto hr = hooks->drawGhost(target, source, point);
+		if (FAILED(hr)) return hr;
+		return DrawFollowingHint(target, point, hint, BarHoverHintCursorOffsetDip);
+	}
 	HRESULT BarContentInstance::DrawFollowingHint(FrameTarget& target, D2D1_POINT_2F point, const std::wstring& hint, double offsetDip)
 	{
 		auto& s = *state_;
@@ -1578,7 +3761,11 @@ namespace Inkeys::UI::Bar
 	void BarContentInstance::ConfirmFrame(std::uint64_t id, bool succeeded)
 	{
 		auto& s = *state_;
-		if (succeeded && id && id == s.drawn && id == s.frame.frameId) s.presented = s.pending;
+		if (succeeded && id && id == s.drawn && id == s.frame.frameId)
+		{
+			s.presented = s.pending;
+			s.eraserPanel.presented = s.eraserPanel.parts.frame_;
+		}
 		if (id == s.drawn) s.drawn = 0;
 	}
 

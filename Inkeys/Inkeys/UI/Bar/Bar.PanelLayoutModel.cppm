@@ -18,6 +18,16 @@ export namespace Inkeys::UI::Bar
 		EraserSizes, EraserActions, Count
 	};
 
+	struct PanelItemRef
+	{
+		PanelListId list;
+		std::size_t index;
+		constexpr bool operator==(const PanelItemRef& other) const
+		{
+			return list == other.list && index == other.index;
+		}
+	};
+
 	using PanelList = std::vector<std::string>;
 	struct PanelLayoutValues
 	{
@@ -78,6 +88,14 @@ export namespace Inkeys::UI::Bar
 		if (from >= list.size() || to >= list.size() || from == to) return false;
 		if (from < to) std::rotate(list.begin() + from, list.begin() + from + 1, list.begin() + to + 1);
 		else std::rotate(list.begin() + to, list.begin() + from, list.begin() + from + 1);
+		return true;
+	}
+
+	// 仅交换同一列表内的两个有效位置，保留其他成员的原位置。
+	inline bool Swap(PanelList& list, std::size_t a, std::size_t b)
+	{
+		if (a >= list.size() || b >= list.size() || a == b) return false;
+		std::swap(list[a], list[b]);
 		return true;
 	}
 

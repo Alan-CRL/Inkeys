@@ -3,6 +3,7 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <string_view>
 #include "../../Drawing/Draw3/Draw3.SpeedEraser.h"
 
 export module Inkeys.UI.Bar.EraserAttributeLayout;
@@ -321,5 +322,72 @@ export namespace Inkeys::UI::Bar
 		for(size_t i=0;i<3;++i)r.items[6+i]={mx+padding+i*(segment+mg),sensitivityButtonTop,
 			mx+padding+i*(segment+mg)+segment,my+padding+row*2+mg};
 		return r;
+	}
+	inline EraserAttributeItem EraserSizeItem(std::string_view key) noexcept
+	{
+		if(key=="Small")return EraserAttributeItem::Small;
+		if(key=="Medium")return EraserAttributeItem::Medium;
+		if(key=="Large")return EraserAttributeItem::Large;
+		return EraserAttributeItem::None;
+	}
+	inline EraserAttributeItem EraserActionItem(std::string_view key) noexcept
+	{
+		if(key=="Clear")return EraserAttributeItem::Clear;
+		if(key=="Automatic")return EraserAttributeItem::Automatic;
+		if(key=="Palm")return EraserAttributeItem::Palm;
+		return EraserAttributeItem::None; // 灵活分割线
+	}
+	// 按语义插值，按钮、预览裁剪及菜单的绘制和命中共享同一帧几何。
+	inline void InterpolateEraserOrder(const EraserAttributeLayout& from,EraserAttributeLayout& to,double t)
+	{
+		if(t==0){to=from;return;}
+		const auto blend=[](EraserAttributeRect a,EraserAttributeRect b,double progress){
+			return EraserAttributeRect{std::lerp(a.left,b.left,progress),std::lerp(a.top,b.top,progress),
+				std::lerp(a.right,b.right,progress),std::lerp(a.bottom,b.bottom,progress)};
+		};
+		const auto move=[&](EraserAttributeRect a,EraserAttributeRect& b){b=blend(a,b,t);};
+		move(from.panel,to.panel);to.panel=IntersectEraserRect(to.panel,to.work);
+		move(from.automatic,to.automatic);move(from.automaticDivider,to.automaticDivider);move(from.palm,to.palm);
+		move(from.previewRegion,to.previewRegion);
+		move(from.menu,to.menu);move(from.menuTitle,to.menuTitle);
+		for(size_t i=0;i<to.items.size();++i)
+			if(i!=0 || !to.compact)move(from.items[i],to.items[i]);
+		// 锚定到当前自动粗细中心，到工作区边缘时保持菜单原有夹取。
+		const double menuLeft=(std::clamp)(EraserRectCenterX(to.automatic)-to.menu.Width()/2,to.work.left,
+			(std::max)(to.work.left,to.work.right-to.menu.Width()));
+		const double menuShift=menuLeft-to.menu.left;
+		to.menu=OffsetEraserRect(to.menu,menuShift,0);
+		to.menuTitle=OffsetEraserRect(to.menuTitle,menuShift,0);
+		for(size_t i=6;i<=9;++i)to.items[i]=OffsetEraserRect(to.items[i],menuShift,0);
+		for(size_t i=0;i<to.previews.size();++i)
+		{
+			move(from.previews[i],to.previews[i]);move(from.previewClips[i],to.previewClips[i]);
+		}
+		for(size_t i=0;i<to.dividers.size();++i)
+		{
+			const auto sourceIndex=i==to.fixedDividerIndex?from.fixedDividerIndex:1-from.fixedDividerIndex;
+			auto a=from.dividers[sourceIndex],b=to.dividers[i];
+			if(a.Width()>0 && b.Width()>0)move(a,b);
+			else
+			{
+				// 灵活分割线出现或省略时，在其所在位置渐显或渐隐。
+				if(a.Width()<=0)a={EraserRectCenterX(b),b.top,EraserRectCenterX(b),b.bottom};
+				if(b.Width()<=0)b={EraserRectCenterX(a),a.top,EraserRectCenterX(a),a.bottom};
+				b=blend(a,b,(std::clamp)(t,0.0,1.0));
+			}
+			to.dividers[i]=b;
+		}
+	}
+	inline void OffsetEraserOrderLayout(EraserAttributeLayout& layout,double x,double y)
+	{
+		const auto move=[&](EraserAttributeRect& rect){
+			if(rect!=EraserAttributeRect{})rect=OffsetEraserRect(rect,x,y);
+		};
+		move(layout.panel);move(layout.menu);move(layout.previewRegion);move(layout.automatic);
+		move(layout.automaticDivider);move(layout.palm);move(layout.menuTitle);move(layout.anchor);move(layout.work);
+		for(auto& rect:layout.items)move(rect);
+		for(auto& rect:layout.dividers)move(rect);
+		for(auto& rect:layout.previews)move(rect);
+		for(auto& rect:layout.previewClips)move(rect);
 	}
 }

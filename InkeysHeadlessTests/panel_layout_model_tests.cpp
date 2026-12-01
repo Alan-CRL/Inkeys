@@ -52,5 +52,14 @@ int RunPanelLayoutModelTests()
 	const auto original = actions;
 	expect(!Move(actions, actions.size(), 0) && !Move(actions, 0, actions.size())
 		&& !Move(actions, 1, 1) && actions == original, "invalid and same-index moves preserve order");
+
+	// 交换两个可见动作时，跳过的动作仍留在原下标。
+	expect(Swap(actions, 1, 3) && actions == PanelList{"Clear", "Palm", "Automatic", "Divider"},
+		"swap preserves intervening and leading entries");
+	expect(Swap(actions, 3, 1) && actions == original, "swap restores original order");
+	PanelList empty;
+	expect(!Swap(actions, actions.size(), 0) && !Swap(actions, 0, actions.size())
+		&& !Swap(actions, 1, 1) && actions == original && !Swap(empty, 0, 0),
+		"invalid and same-index swaps preserve order");
 	return failures;
 }

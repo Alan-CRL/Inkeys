@@ -215,7 +215,7 @@ namespace Inkeys::UI::Bar
 	}
 }
 
-void BarGeometryAttributePanel::Initialize()
+void GeometryAttributeVisuals::Initialize()
 {
 	if (initialized_) return;
 	panel_.BindFrame(surface_);
@@ -303,7 +303,7 @@ void BarGeometryAttributePanel::UpdateCarousel(bool enabled, std::chrono::steady
 		}
 		else if (!carouselArmed_)
 		{
-			carouselDeadline_ = now + std::chrono::milliseconds(1800);
+			carouselDeadline_ = now + GeometryCarouselInterval;
 			carouselArmed_ = true; carouselWakeRequested_ = false; wake = true;
 		}
 	}
@@ -367,6 +367,212 @@ std::chrono::steady_clock::time_point BarGeometryAttributePanel::ConsumeHoldWake
 	return {};
 }
 
+namespace
+{
+	struct GeometryRowMetrics
+	{
+		bool circle, polygon, triangle, rightSolid, trapezoid, hasAuxiliary, parameterDivider, showStyle, showStroke;
+		Auxiliary supportedAuxiliary;
+		int sidesCount;
+		double gap, headerHeight, fixedHeight, targetWidth, parameterHeight;
+		double fixedConstructionWidth, separationWidth, auxiliaryWidth, constraintWidth;
+	};
+
+	std::wstring GeometryConstraintLabel(int item, const ToolSpec& tool, bool rightSolid)
+	{
+		if(item>=AuxBegin && item<GeometryTriangleModeBegin) return ShapeAuxiliaryLabel(AuxiliaryBits[item-AuxBegin],tool.preset);
+		return item == GeometryTrapezoidMode && rightSolid ? I18n::getWOr(tool.preset == PresetKind::Prism ? "UI/Bar/GeometryAttributes/RightPrismLabel" : "UI/Bar/GeometryAttributes/RightPyramidLabel", tool.preset == PresetKind::Prism ? L"正棱柱" : L"正棱锥") : ItemLabel(item);
+	}
+
+	GeometryRowMetrics ResolveGeometryRows(const GeometryAttributeVisualInput& input,
+		const BarButtonListLayout& categoryGrid, double attributeMaxWidth,
+		const std::array<double, 10>& optionTextWidths, UIRendering& renderer)
+	{
+		const auto& tool = input.tool;
+		const bool toolInCategory = input.toolInCategory;
+		const bool showStyle = !OpenPreset(tool.preset), showStroke = !showStyle || input.fillMode != draw3::shapes::FillMode::Fill;
+		const auto supportedAuxiliary = SupportedAuxiliary(tool.preset);
+		const bool circle = toolInCategory && tool.preset == PresetKind::Circle, polygon = toolInCategory && GetToolCapabilities(tool.preset).regularSides;
+		const bool triangle = toolInCategory && tool.preset == PresetKind::Triangle, rightSolid = toolInCategory && (tool.preset == PresetKind::Prism || tool.preset == PresetKind::Pyramid), trapezoid = toolInCategory && (tool.preset == PresetKind::Trapezoid || rightSolid);
+		const bool hasAuxiliary = toolInCategory && showStroke && supportedAuxiliary != Auxiliary::None;
+		double auxiliaryWidth = 0;
+		unsigned auxiliaryCount = 0;
+		for (int i = 0; i < 3; ++i) if ((supportedAuxiliary & AuxiliaryBits[i]) != Auxiliary::None)
+		{
+			if (hasAuxiliary)
+			{
+				auxiliaryWidth += optionTextWidths[i] + 44 + (auxiliaryCount ? ButtonGapDip : 0);
+				++auxiliaryCount;
+			}
+		}
+		const double g = ButtonGapDip;
+		double constraintWidth = 0;
+		auto measureConstraint = [&](int item)
+		{
+			// 0–2辅助，3–5分类分段，6–9约束，测字缓存不能交叉覆盖。
+			const int index = item-GeometryTriangleModeBegin+6;
+			return optionTextWidths[index]+44;
+		};
+		if (triangle) for (int item = GeometryTriangleModeBegin; item < GeometryTrapezoidMode; ++item)
+			constraintWidth += measureConstraint(item)+(item == GeometryTriangleModeBegin ? 0 : g);
+		else if (trapezoid) constraintWidth = measureConstraint(GeometryTrapezoidMode);
+		// 固定属性/参数保持原尺寸；有限空间只收缩类别视口，先比较主栏两侧真实可用高度。
+		// 与主栏的间隙随界面尺寸（大 10 / 小 5），与其他属性窗一致。
+		const double buttonSide = ButtonOneSideDip, gap = ResolveBarSizeMetrics(input.sizeMode).attachedGap;
+		const bool hasConstraint = triangle || trapezoid;
+		const bool parameterDivider = hasAuxiliary && (circle || polygon || hasConstraint);
+		const double separationWidth = parameterDivider ? 1 + g * 2 : 0;
+		const int sidesCount = rightSolid ? 6 : GeometrySidesCount;
+		const double circleMinWidth = circle ? 2*(44+(std::max)(renderer.MeasureText(ItemLabel(CircleCenter),12).width,renderer.MeasureText(ItemLabel(CircleBox),12).width))+g : 0;
+		const double fixedConstructionWidth = circle ? circleMinWidth : polygon ? buttonSide * sidesCount + g * (sidesCount-1) + (rightSolid ? constraintWidth + g : 0) : constraintWidth;
+		const double parameterWidth = circle || polygon || hasConstraint || hasAuxiliary ? fixedConstructionWidth + auxiliaryWidth + separationWidth + g * 2 : 0;
+		const double targetWidth = (std::max)({categoryGrid.width + g * 2, attributeMaxWidth, parameterWidth});
+		const double parameterHeight = circle || polygon || hasConstraint || hasAuxiliary ? buttonSide + g * 2 + 1 : 0;
+		const double headerHeight = buttonSide + g;
+		const double fixedHeight = headerHeight + g * 4 + 1 + buttonSide;
+		return {circle, polygon, triangle, rightSolid, trapezoid, hasAuxiliary, parameterDivider, showStyle, showStroke,
+			supportedAuxiliary, sidesCount, gap, headerHeight, fixedHeight, targetWidth, parameterHeight,
+			fixedConstructionWidth, separationWidth, auxiliaryWidth, constraintWidth};
+	}
+
+	EraserAttributeRect PositionGeometryPanel(const GeometryAttributeVisualInput& input, bool below, double width, double height)
+	{
+		const double gap = ResolveBarSizeMetrics(input.sizeMode).attachedGap;
+		double left = EraserRectCenterX(input.anchor) - width / 2;
+		if (!input.centered)
+		{
+			const double mainHalf = ResolveBarSizeMetrics(input.sizeMode).mainButtonSide / 2;
+			left = ClampBarAttributePanelLeft(left, width, input.rootX - mainHalf, input.rootX + mainHalf, input.mainSide);
+		}
+		const double top = below ? input.main.bottom + gap : input.main.top - height - gap;
+		if (width <= input.work.Width()) left = (std::clamp)(left, input.work.left, input.work.right - width);
+		return {left, top, left + width, top + height};
+	}
+
+	struct GeometryGridCell
+	{
+		double x = 0, y = 0, width = 0, height = 0;
+	};
+
+	struct GeometryAttributeLayout
+	{
+		std::array<EraserAttributeRect, GeometryControlCount> slots{};
+		std::array<EraserAttributeRect, 3> lines{};
+		EraserAttributeRect panel, categoryClip, categoryPaintClip, parameterClip, scrollTrack, scrollThumb;
+		double attributeTop = 0, parameterOpacity = 0;
+	};
+
+	// 中间帧和静态目标使用同一套排列公式；输入为已采样的动画位置和测字结果。
+	GeometryAttributeLayout ResolveGeometryAttributeLayout(EraserAttributeRect panel, const GeometryRowMetrics& rows,
+		double width, double viewport, double scrollMaximum, double offset, double contentHeight, const EraserSurfacePose& pose,
+		const std::array<GeometryGridCell, GeometryCategoryCount>& grid,
+		const std::array<EraserAttributeRect, GeometryCategoryCount>& categoryAnchors,
+		const std::array<EraserAttributeRect, GeometryStyleBegin - GeometryCircleCenter>& parameterAnchors,
+		const std::array<UiValueClass, GeometrySegmentCount>& tabSlots, const std::array<UiValueClass, 11>& attributeSlots,
+		const std::array<double, 10>& optionTextWidths)
+	{
+		GeometryAttributeLayout result;
+		auto& [slots, lines, posedPanel, categoryClip, categoryPaintClip, parameterClip, scrollTrack, scrollThumb, attributeTop, parameterOpacity] = result;
+		const auto& [circle, polygon, triangle, rightSolid, trapezoid, hasAuxiliary, parameterDivider, showStyle, showStroke,
+			supportedAuxiliary, sidesCount, gap, headerHeight, fixedHeight, targetWidth, parameterHeight,
+			fixedConstructionWidth, separationWidth, auxiliaryWidth, constraintWidth] = rows;
+		const double g = ButtonGapDip, buttonSide = ButtonOneSideDip;
+		const double left = panel.left, top = panel.top;
+		const double baseHeight = viewport + fixedHeight;
+		posedPanel = pose.Apply(panel);
+		const double gridTop = top + g + headerHeight;
+		categoryClip = pose.Apply({left+g,gridTop,left+width-g,gridTop+viewport});
+		categoryPaintClip = pose.Apply({left,gridTop-g,left+width,gridTop+viewport+g});
+		if (scrollMaximum > 0.000001)
+		{
+			const EraserAttributeRect track{left+width-g-buttonSide,gridTop,left+width-g,gridTop+viewport};
+			const double thumbHeight = (std::min)(track.Height(),(std::max)(24.0,track.Height()*viewport/contentHeight));
+			const double thumbTop = track.top + (track.Height()-thumbHeight)*offset/scrollMaximum;
+			scrollTrack = pose.Apply(track);
+			scrollThumb = pose.Apply({EraserRectCenterX(track)-3,thumbTop,EraserRectCenterX(track)+3,thumbTop+thumbHeight});
+		}
+		// 网格按目录身份取样，退场项保留上次真实锚点。
+		const double gridLeft = left + g;
+		for (std::size_t i = 0; i < grid.size(); ++i)
+		{
+			const auto& cell = grid[i];
+			if (cell.width <= 0) { slots[i] = categoryAnchors[i]; continue; }
+			const double x = gridLeft + cell.x - cell.width / 2, y = gridTop + cell.y - cell.height / 2 - offset;
+			slots[i] = {x, y, x + cell.width, y + cell.height};
+		}
+		// 顶栏（类别分段 + 关闭）始终铺满面板内宽，不随本类图形数量收窄。
+		const double headerRight = left + width - g;
+		slots[CloseButton] = {headerRight - buttonSide, top + g, headerRight, top + g + buttonSide};
+		const double segmentWidth = (width - g * 2 - buttonSide - g * 4) / GeometrySegmentCount;
+		for (int tab = 0; tab < GeometrySegmentCount; ++tab)
+		{
+			const double x = left + g + tabSlots[tab].val * (segmentWidth + g);
+			slots[SegmentBegin + tab] = {x, top + g, x + segmentWidth, top + g + buttonSide};
+		}
+		double y = gridTop + viewport + g;
+		lines[0] = {left + g, y, left + width - g, y + 1}; y += 1 + g;
+		const double parameterTop = y;
+		// 参数退出时保留真实矩形，避免构造方式变少后生成负宽或零坐标退场。
+		for (int i = CircleCenter; i < StyleBegin; ++i) slots[i] = parameterAnchors[i-CircleCenter];
+		const double constructionWidth = circle ? width - g * 2 - auxiliaryWidth - separationWidth : fixedConstructionWidth;
+		const double parameterLeft = left + (width - constructionWidth - auxiliaryWidth - separationWidth) / 2;
+		const double circleWidth = (constructionWidth-g) / 2;
+		if (circle) for (int i = 0; i < 2; ++i) slots[CircleCenter+i] = {parameterLeft+i*(circleWidth+g),y,
+			parameterLeft+i*(circleWidth+g)+circleWidth,y+buttonSide};
+		if (polygon) for (int i = 0; i < sidesCount; ++i) { const double x = parameterLeft + (rightSolid ? constraintWidth + g : 0) + i*(buttonSide+g); slots[SidesBegin+i] = {x,y,x+buttonSide,y+buttonSide}; }
+		double constraintLeft = parameterLeft;
+		for (int item = GeometryTriangleModeBegin; item <= GeometryTrapezoidMode; ++item) if ((triangle && item < GeometryTrapezoidMode) || (trapezoid && item == GeometryTrapezoidMode))
+		{
+			const double itemWidth = optionTextWidths[item-GeometryTriangleModeBegin+6]+44;
+			slots[item] = {constraintLeft,y,constraintLeft+itemWidth,y+buttonSide}; constraintLeft += itemWidth+g;
+		}
+		if (parameterDivider) lines[2] = {parameterLeft+constructionWidth+g,y+2,parameterLeft+constructionWidth+g+1,y+buttonSide-2};
+		double auxiliaryLeft = parameterLeft + constructionWidth + separationWidth;
+		for (int i = 0; i < 3; ++i) if (hasAuxiliary && (supportedAuxiliary & AuxiliaryBits[i]) != Auxiliary::None)
+		{
+			const double itemWidth = optionTextWidths[i]+44;
+			slots[AuxBegin+i] = {auxiliaryLeft,y,auxiliaryLeft+itemWidth,y+buttonSide};
+			auxiliaryLeft += itemWidth+g;
+		}
+		attributeTop = panel.bottom - g - buttonSide;
+		const double parameterSpace = (std::clamp)(panel.Height() - baseHeight, 0.0, ButtonOneSideDip + g * 2 + 1);
+		parameterOpacity = parameterSpace / (ButtonOneSideDip + g * 2 + 1);
+		if (parameterSpace > 0.000001)
+		{
+			lines[1] = {left + g, attributeTop - g - 1, left + width - g, attributeTop - g};
+			if (lines[1].bottom > parameterTop) parameterClip = pose.Apply({left + g, parameterTop, left + width - g, lines[1].bottom});
+		}
+		for (size_t index = 0; index < AttributeItems.size(); ++index)
+		{
+			if (const int item = AttributeItems[index]; item >= 0)
+			{
+				const double x = left + attributeSlots[index].val - buttonSide / 2;
+				slots[item] = {x, attributeTop, x + buttonSide, attributeTop + buttonSide};
+			}
+		}
+		return result;
+	}
+}
+
+PanelListId Inkeys::UI::Bar::GeometryCategoryList(ShapeToolbarCategory category)
+{
+	return GeometryPages[static_cast<int>(category)].list;
+}
+
+int Inkeys::UI::Bar::GeometryItemForKey(PanelListId list, std::string_view key)
+{
+	if (list == PanelListId::GeometryPages)
+	{
+		const auto page = std::find_if(std::begin(GeometryPages), std::end(GeometryPages),
+			[&](const GeometryPage& entry) { return entry.key == key; });
+		return page == std::end(GeometryPages) ? -1 : SegmentBegin + static_cast<int>(page - std::begin(GeometryPages));
+	}
+	const auto shape = std::find(std::begin(GeometryCategoryKeys), std::end(GeometryCategoryKeys), key);
+	if (shape == std::end(GeometryCategoryKeys)) return -1;
+	const int i = static_cast<int>(shape - std::begin(GeometryCategoryKeys));
+	return GeometryPressList(i) == list ? i : -1;
+}
+
 bool BarGeometryAttributePanel::Advance(BarUISetClass& owner, const StateModeClass& state,
 	double dt, double speed, double zoom, RECT workArea, POINT origin, double rigidX, double rigidY,
 	const UiTimelineClass* parentTimeline, bool dragPlacementLocked, std::chrono::steady_clock::time_point frameTime)
@@ -395,23 +601,15 @@ bool BarGeometryAttributePanel::Advance(BarUISetClass& owner, const StateModeCla
 		anchor->button.inhX + anchor->button.w.val, anchor->button.inhY + anchor->button.h.val};
 	const EraserAttributeRect work{(workArea.left - origin.x) / zoom - rigidX, (workArea.top - origin.y) / zoom - rigidY,
 		(workArea.right - origin.x) / zoom - rigidX, (workArea.bottom - origin.y) / zoom - rigidY};
-	const auto tool = GetShapeToolSpec(state); const auto style = GetShapeStyle(state);
-	const bool showStyle = !OpenPreset(tool.preset), showStroke = !showStyle || style.stroke;
+	const auto tool = GetShapeToolSpec(state);
+	// 先按旧请求判断参数归属，开场仍跟随当前工具所属页。
 	const bool toolInCategory = std::any_of(ShapeCategoryCatalog().begin(),ShapeCategoryCatalog().end(),[&](const auto& entry) { return entry.preset == tool.preset && (opening || static_cast<int>(entry.category) == categoryRequest_.load()); });
-	const bool circle = toolInCategory && tool.preset == PresetKind::Circle, polygon = toolInCategory && GetToolCapabilities(tool.preset).regularSides;
-	const bool triangle = toolInCategory && tool.preset == PresetKind::Triangle, rightSolid = toolInCategory && (tool.preset == PresetKind::Prism || tool.preset == PresetKind::Pyramid), trapezoid = toolInCategory && (tool.preset == PresetKind::Trapezoid || rightSolid);
-	const auto constraintLabel = [&](int item) { if(item>=AuxBegin && item<GeometryTriangleModeBegin) return ShapeAuxiliaryLabel(AuxiliaryBits[item-AuxBegin],tool.preset); return item == GeometryTrapezoidMode && rightSolid ? I18n::getWOr(tool.preset == PresetKind::Prism ? "UI/Bar/GeometryAttributes/RightPrismLabel" : "UI/Bar/GeometryAttributes/RightPyramidLabel", tool.preset == PresetKind::Prism ? L"正棱柱" : L"正棱锥") : ItemLabel(item); };
-	const auto supportedAuxiliary = SupportedAuxiliary(tool.preset), auxiliary = GetShapeAuxiliary(state);
-	const double disabledOpacity = ThemeMaterial::DisabledContentOpacity(owner.barStyle.darkStyle ? 0.0 : 1.0);
 	if (opening)
 	{
 		categoryRequest_ = static_cast<int>(ShapeToolbarCategory::Regular);
 		for (const auto& entry : ShapeCategoryCatalog()) if (entry.preset == tool.preset) categoryRequest_ = static_cast<int>(entry.category);
 	}
 	const auto requestedCategory = static_cast<ShapeToolbarCategory>(categoryRequest_.load());
-	const auto sizeMode = NormalizeBarSizeMode(owner.barStyle.appliedSizeMode.load(std::memory_order_acquire));
-	const bool compactSize = sizeMode == BarSizeMode::Compact;
-	const bool categoryChanged = !hadOpen_ || category_ != requestedCategory || categoryLayoutSizeMode_ != sizeMode;
 	// 已提交列表均为完整排列，复用目录按钮和按身份索引的动画值。
 	std::optional<PanelLayoutValues> snapshot;
 	PanelLayoutRevisions orderRevisions{};
@@ -432,20 +630,124 @@ bool BarGeometryAttributePanel::Advance(BarUISetClass& owner, const StateModeCla
 			ResetHoldLocked();
 		}
 	}
+
+	GeometryAttributeVisualInput input;
+	input.anchor = trigger;
+	input.main = {main->inhX, main->inhY, main->inhX + main->w.val, main->inhY + main->h.val};
+	input.work = work;
+	input.order = snapshot ? &*snapshot : nullptr;
+	input.orderRevisions = orderRevisions;
+	input.tool = tool;
+	input.circleMode = state.Shape.circleMode;
+	input.fillMode = GetShapeFillMode(state);
+	input.pattern = GetShapeStyle(state).linePattern;
+	input.auxiliary = GetShapeAuxiliary(state);
+	input.category = requestedCategory;
+	input.sizeMode = NormalizeBarSizeMode(owner.barStyle.appliedSizeMode.load(std::memory_order_acquire));
+	input.zoom = zoom;
+	input.rootX = root->x.val;
+	input.open = open;
+	input.opening = opening;
+	input.below = owner.barState.widgetPosition.primaryBar;
+	input.freezePosition = dragPlacementLocked;
+	input.centered = owner.IsCenteredBottomDock();
+	input.mainSide = owner.barState.widgetPosition.mainBar;
+	input.dark = owner.barStyle.darkStyle;
+	input.pinned = IsShapeToolPinned(state);
+	input.toolInCategory = toolInCategory;
+	for (int i = 0; i < GeometryThicknessCount; ++i)
+	{
+		input.thicknessSelected[i] = IsBarThicknessPresetSelected(PenModeSelectEnum::IdtPenSoftPen, i, owner.barStyle.dpiZoom, state);
+		input.thicknessWidths[i] = GetBarThicknessPresetMetrics(PenModeSelectEnum::IdtPenSoftPen, i, state).appliedCanvasWidthPx;
+	}
+	const UiAnimationAdvanceContextClass context{dt, speed, static_cast<bool>(UiAnimationEnabled), false};
+	const auto sampleFeedback = [&]
+	{
+		unsigned carouselSides;
+		{
+			std::lock_guard lock(carouselMutex_);
+			if (carouselEnabled_ && carouselArmed_ && frameTime >= carouselDeadline_)
+			{
+				carouselSides_ = carouselSides_ == kMaxRegularSides ? kMinRegularSides : carouselSides_ + 1;
+				carouselArmed_ = carouselWakeRequested_ = false;
+			}
+			carouselSides = carouselSides_;
+		}
+		bool ringVisible = false;
+		{
+			std::lock_guard lock(holdMutex_);
+			const bool holding = holdItem_ >= 0 && !holdCommitted_;
+			const auto sample = holdProgress_.Sample(frameTime);
+			if (holding && (sample.visible || holdRingWake_))
+			{
+				ringItem_ = holdItem_; ringProgress_ = sample.progress; ringVisible = true;
+			}
+			else if (holdCommitted_ && holdAccepted_ && holdItem_ >= 0 && ringItem_ == holdItem_) ringProgress_ = 1.0;
+			// 业务期限只由 worker 消费；render 仅按原有帧 dt 推进三次曲线透明度。
+			const auto feedback = holdProgress_.AdvanceFeedback(frameTime, ringVisible, ringVisible, false,
+				{dt, context.speedRate, context.animationEnabled});
+			ringOpacity_ = feedback.visibility; changed_ |= feedback.changed; active_ |= feedback.active;
+		}
+		if (ringVisible && !ringShown_)
+		{
+			// 新一次长按的进度环：清除上次绘制失败并重建路径缓存，同一次长按内不反复重试。
+			ringFailed_ = false; ring_.Reset();
+		}
+		ringShown_ = ringVisible;
+		// 进度环沿用页码加载环的淡入淡出；中止或完成后淡出，不旋转。
+		if (ringVisible) { active_ = true; changed_ = true; }
+		else if (ringOpacity_ <= 0.000001) ringItem_ = -1;
+		return carouselSides;
+	};
+	AdvanceVisuals(input, owner.spec, context, parentTimeline, scrollRequest_, hovered_, pressed_, pressCancelled_, scrollDragging_,
+		[&] { scrollRequest_ = 0; ResetPointerFeedback(); }, sampleFeedback);
+	UpdatePanelFrame(open);
+	UpdateCarousel(open && frame_.acceptsInput && rowsAcceptInput_
+		&& frame_.categoriesAcceptInput && category_ == ShapeToolbarCategory::Regular && static_cast<bool>(UiAnimationEnabled)
+		&& tool.preset != PresetKind::RegularPolygon && pressed_ < 0, frameTime);
+	if (!context.animationEnabled) layoutTimeline_.Restart(0); else layoutTimeline_.Advance(dt,speed);
+	return changed_ || active_;
+}
+
+bool GeometryAttributeVisuals::AdvanceVisuals(const GeometryAttributeVisualInput& input, UIRendering& renderer,
+	const UiAnimationAdvanceContextClass& context, const UiTimelineClass* parentTimeline,
+	const IdtAtomic<double>& scrollRequest, const IdtAtomic<int>& hovered, const IdtAtomic<int>& pressed,
+	const IdtAtomic<bool>& pressCancelled, const IdtAtomic<bool>& scrollDragging, const std::function<void()>& resetCategory,
+	const std::function<unsigned()>& sampleFeedback, int lifted)
+{
+	const auto& trigger = input.anchor;
+	const auto& main = input.main;
+	const auto& work = input.work;
+	const auto& tool = input.tool;
+	const auto requestedCategory = input.category;
+	const auto sizeMode = input.sizeMode;
+	const auto open = input.open, opening = input.opening;
+	const auto dt = context.dtSeconds, speed = context.speedRate;
+	const auto zoom = input.zoom;
+	const bool compactSize = sizeMode == BarSizeMode::Compact;
+	const bool categoryChanged = !hadOpen_ || category_ != requestedCategory || categoryLayoutSizeMode_ != sizeMode;
+	const bool toolInCategory = input.toolInCategory;
+	const auto supportedAuxiliary = SupportedAuxiliary(tool.preset);
+	const auto auxiliary = input.auxiliary;
+	const bool triangle = toolInCategory && tool.preset == PresetKind::Triangle;
+	const bool rightSolid = toolInCategory && (tool.preset == PresetKind::Prism || tool.preset == PresetKind::Pyramid);
+	const bool trapezoid = toolInCategory && (tool.preset == PresetKind::Trapezoid || rightSolid);
+	const auto constraintLabel = [&](int item) { return GeometryConstraintLabel(item, tool, rightSolid); };
+	const double disabledOpacity = ThemeMaterial::DisabledContentOpacity(input.dark ? 0.0 : 1.0);
 	bool categoryOrderChanged = false;
-	if (snapshot && snapshot != categoryOrderSnapshot_)
+	if (input.order && (!categoryOrderSnapshot_ || *input.order != *categoryOrderSnapshot_))
 	{
 		std::vector<std::shared_ptr<BarButtonClass>> ordered;
 		ordered.reserve(CategoryCount);
 		size_t slot = 0;
-		for (const auto& pageKey : (*snapshot)[PanelListId::GeometryPages])
+		for (const auto& pageKey : (*input.order)[PanelListId::GeometryPages])
 		{
 			const auto page = std::find_if(std::begin(GeometryPages), std::end(GeometryPages),
 				[&](const GeometryPage& entry) { return entry.key == std::string_view(pageKey); });
 			const int tab = static_cast<int>(page - std::begin(GeometryPages));
 			categoryOrderChanged |= categoryPageOrder_[slot] != tab;
 			categoryPageOrder_[slot++] = tab;
-			for (const auto& key : (*snapshot)[page->list])
+			for (const auto& key : (*input.order)[page->list])
 			{
 				const auto shape = std::find(std::begin(GeometryCategoryKeys), std::end(GeometryCategoryKeys), std::string_view(key));
 				ordered.push_back(buttons_[shape - std::begin(GeometryCategoryKeys)]);
@@ -456,11 +758,11 @@ bool BarGeometryAttributePanel::Advance(BarUISetClass& owner, const StateModeCla
 			categoryList_.Replace(std::move(ordered));
 			categoryOrderChanged = true;
 		}
-		categoryOrderSnapshot_ = std::move(snapshot);
+		categoryOrderSnapshot_ = *input.order;
 	}
 	if (categoryChanged)
 	{
-		category_ = requestedCategory; scrollRequest_ = 0; scroll_.SetDirect(0); ResetPointerFeedback();
+		category_ = requestedCategory; scroll_.SetDirect(0); if (resetCategory) resetCategory();
 	}
 	if (categoryChanged || categoryOrderChanged)
 	{
@@ -470,60 +772,41 @@ bool BarGeometryAttributePanel::Advance(BarUISetClass& owner, const StateModeCla
 	}
 
 	const auto standard = ResolveButtonVisualMetrics(ButtonVisualLayoutKind::StandardTwoTwo);
-	const bool typographyChanged = measuredFontFamily_ != owner.spec.GetFontFamily() || measuredLocale_ != owner.spec.GetTextLocale()
-		|| measuredDeviceGeneration_ != owner.spec.GetDeviceGeneration();
-	const bool hasAuxiliary = toolInCategory && showStroke && supportedAuxiliary != Auxiliary::None;
-	double auxiliaryWidth = 0;
-	unsigned auxiliaryCount = 0;
+	const bool typographyChanged = measuredFontFamily_ != renderer.GetFontFamily() || measuredLocale_ != renderer.GetTextLocale()
+		|| measuredDeviceGeneration_ != renderer.GetDeviceGeneration();
 	for (int i = 0; i < 3; ++i) if ((supportedAuxiliary & AuxiliaryBits[i]) != Auxiliary::None)
 	{
 		if (typographyChanged || optionTextWidths_[i] == 0 || labelTargets_[AuxBegin+i] != constraintLabel(AuxBegin+i))
-			optionTextWidths_[i] = ceil(owner.spec.MeasureText(constraintLabel(AuxBegin+i),12).width);
-		if (hasAuxiliary)
-		{
-			auxiliaryWidth += optionTextWidths_[i] + 44 + (auxiliaryCount ? ButtonGapDip : 0);
-			++auxiliaryCount;
-		}
+			optionTextWidths_[i] = ceil(renderer.MeasureText(constraintLabel(AuxBegin+i),12).width);
+
 	}
-	const double g = ButtonGapDip;
-	double constraintWidth = 0;
 	auto measureConstraint = [&](int item)
 	{
 		// 0–2辅助，3–5分类分段，6–9约束，测字缓存不能交叉覆盖。
 		const int index = item-GeometryTriangleModeBegin+6;
-		if (typographyChanged || optionTextWidths_[index] == 0 || labelTargets_[item] != constraintLabel(item)) optionTextWidths_[index] = ceil(owner.spec.MeasureText(constraintLabel(item),12).width);
-		return optionTextWidths_[index]+44;
+		if (typographyChanged || optionTextWidths_[index] == 0 || labelTargets_[item] != constraintLabel(item)) optionTextWidths_[index] = ceil(renderer.MeasureText(constraintLabel(item),12).width);
 	};
 	if (triangle) for (int item = GeometryTriangleModeBegin; item < GeometryTrapezoidMode; ++item)
-		constraintWidth += measureConstraint(item)+(item == GeometryTriangleModeBegin ? 0 : g);
-	else if (trapezoid) constraintWidth = measureConstraint(GeometryTrapezoidMode);
-	// 固定属性/参数保持原尺寸；有限空间只收缩类别视口，先比较主栏两侧真实可用高度。
-	// 与主栏的间隙随界面尺寸（大 10 / 小 5），与其他属性窗一致。
-	const double buttonSide = ButtonOneSideDip, gap = ResolveBarSizeMetrics(sizeMode).attachedGap;
-	const bool hasConstraint = triangle || trapezoid;
-	const bool parameterDivider = hasAuxiliary && (circle || polygon || hasConstraint);
-	const double separationWidth = parameterDivider ? 1 + g * 2 : 0;
-	const int sidesCount = rightSolid ? 6 : GeometrySidesCount;
-	const double circleMinWidth = circle ? 2*(44+(std::max)(owner.spec.MeasureText(ItemLabel(CircleCenter),12).width,owner.spec.MeasureText(ItemLabel(CircleBox),12).width))+g : 0;
-	const double fixedConstructionWidth = circle ? circleMinWidth : polygon ? buttonSide * sidesCount + g * (sidesCount-1) + (rightSolid ? constraintWidth + g : 0) : constraintWidth;
-	const double parameterWidth = circle || polygon || hasConstraint || hasAuxiliary ? fixedConstructionWidth + auxiliaryWidth + separationWidth + g * 2 : 0;
-	const double targetWidth = (std::max)({categoryLayout_.width + g * 2, attributeMaxWidth_, parameterWidth});
-	const double parameterHeight = circle || polygon || hasConstraint || hasAuxiliary ? buttonSide + g * 2 + 1 : 0;
-	const double headerHeight = buttonSide + g;
-	const double fixedHeight = headerHeight + g * 4 + 1 + buttonSide;
-	const double widthFit = 1.0;
-	const double aboveSpace = (std::max)(0.0, (std::min)(main->inhY - gap, work.bottom) - work.top);
-	const double belowSpace = (std::max)(0.0, work.bottom - (std::max)(main->inhY + main->h.val + gap, work.top));
-	bool below = owner.barState.widgetPosition.primaryBar;
-	const double fullHeight = (categoryLayout_.height + fixedHeight + parameterHeight) * widthFit;
-	if (fullHeight > (below ? belowSpace : aboveSpace) && (below ? aboveSpace : belowSpace) > (below ? belowSpace : aboveSpace)) below = !below;
-	if (dragPlacementLocked && hadOpen_) below = previousBelow_;
-	const double availableHeight = below ? belowSpace : aboveSpace;
+		measureConstraint(item);
+	else if (trapezoid) measureConstraint(GeometryTrapezoidMode);
+
+	const auto rows = ResolveGeometryRows(input, categoryLayout_, attributeMaxWidth_, optionTextWidths_, renderer);
+	const bool circle = rows.circle, polygon = rows.polygon, hasAuxiliary = rows.hasAuxiliary;
+	const bool showStyle = rows.showStyle, showStroke = rows.showStroke;
+	const double gap = rows.gap, fixedHeight = rows.fixedHeight;
+	const double targetWidth = rows.targetWidth, parameterHeight = rows.parameterHeight;
+	const int sidesCount = rows.sidesCount;
+	const double buttonSide = ButtonOneSideDip;
+	const double aboveSpace = (std::max)(0.0, (std::min)(main.top - gap, work.bottom) - work.top);
+	const double belowSpace = (std::max)(0.0, work.bottom - (std::max)(main.bottom + gap, work.top));
+	bool below = input.below;
+	const double fullHeight = (categoryLayout_.height + fixedHeight + parameterHeight);
+	if (!input.lockSide && fullHeight > (below ? belowSpace : aboveSpace) && (below ? aboveSpace : belowSpace) > (below ? belowSpace : aboveSpace)) below = !below;
+	if (input.freezePosition && hadOpen_) below = previousBelow_;
 	// 不足一整行才沿用极小工作区fit；正常分类保留标准文字和属性尺寸。
 	const double targetViewport = categoryLayout_.height; // 屏幕不足只换向，不压缩内容。
 	const double targetHeight = targetViewport + fixedHeight + parameterHeight;
 	const bool initializeLayout = !hadOpen_;
-	const UiAnimationAdvanceContextClass context{dt, speed, static_cast<bool>(UiAnimationEnabled), false};
 	if (initializeLayout) { width_.SetDirect(targetWidth); height_.SetDirect(targetHeight); viewportHeight_.SetDirect(targetViewport); }
 	const bool layoutChanged = categoryChanged || categoryOrderChanged || width_.tar != targetWidth || height_.tar != targetHeight || viewportHeight_.tar != targetViewport;
 	if (layoutChanged && !initializeLayout)
@@ -545,7 +828,7 @@ bool BarGeometryAttributePanel::Advance(BarUISetClass& owner, const StateModeCla
 		if (context.animationEnabled && dt <= 0 && !value->IsSame()) { active_ = true; continue; }
 		const auto result = UiAdvanceAnimation(*value, context); changed_ |= result.changed; active_ |= result.active;
 	}
-	if (open && hadOpen_ && below != previousBelow_ && !dragPlacementLocked) sideSwitch_ = true;
+	if (open && hadOpen_ && below != previousBelow_ && !input.freezePosition) sideSwitch_ = true;
 	if (!hadOpen_ || !open) previousBelow_ = below;
 	changed_ |= motion_.Retarget(open && !sideSwitch_, sideSwitch_ ? static_cast<double>(UiDefaultOperationDur) / 2 : static_cast<double>(UiDefaultOperationDur),
 		sideSwitch_ ? nullptr : parentTimeline);
@@ -559,36 +842,20 @@ bool BarGeometryAttributePanel::Advance(BarUISetClass& owner, const StateModeCla
 	active_ |= motion_.Active(); hadOpen_ = open || motion_.Visible();
 	const double width = (std::max)(1.0, static_cast<double>(width_.val));
 	const double height = (std::max)(1.0, static_cast<double>(height_.val));
-	double left = EraserRectCenterX(trigger) - width / 2;
-	if (!owner.IsCenteredBottomDock())
-	{
-		// 非居中底栏：面板不越过主按钮外侧边，未越过时仍以入口居中。
-		const double mainHalf = ResolveBarSizeMetrics(sizeMode).mainButtonSide / 2;
-		left = ClampBarAttributePanelLeft(left, width, root->x.val - mainHalf, root->x.val + mainHalf,
-			static_cast<bool>(owner.barState.widgetPosition.mainBar));
-	}
-	double top = previousBelow_ ? main->inhY + main->h.val + gap : main->inhY - height - gap;
-	if (width <= work.Width()) left = (std::clamp)(left, work.left, work.right - width);
-	EraserAttributeRect panel{left, top, left + width, top + height};
-	if (dragPlacementLocked && open && previousPanel_.Width() > 0)
+	auto panel = PositionGeometryPanel(input, previousBelow_, width, height);
+	if (input.freezePosition && open && previousPanel_.Width() > 0)
 	{
 		const auto moved = OffsetEraserRect(previousPanel_, EraserRectCenterX(trigger) - EraserRectCenterX(previousAnchor_),
 			EraserRectCenterY(trigger) - EraserRectCenterY(previousAnchor_));
 		// 拖栏只冻结跟随位置/展开侧，视口的同帧尺寸仍须一致，避免工作区变更后复用旧高。
 		panel = {moved.left,moved.top,moved.left+width,moved.top+height};
 	}
-	left = panel.left; top = panel.top;
 	previousPanel_ = panel; previousAnchor_ = trigger;
 	auto pf = ResolveBarAttributePanelFrame(motion_, panel, trigger, 60);
-	EraserAttributeRect sideWork = work;
-	if (previousBelow_) sideWork.top = (std::clamp)(main->inhY + main->h.val + gap, work.top, work.bottom);
-	else sideWork.bottom = (std::clamp)(main->inhY - gap, work.top, work.bottom);
-	if (sideWork.Height() <= 0) sideWork = work;
 	const double fontTargetScale = pf.expandedPose.scale;
 	const double viewport = (std::clamp)(static_cast<double>(viewportHeight_.val), 1.0, (std::max)(1.0,height - fixedHeight));
-	const double baseHeight = viewport + fixedHeight;
 	const double scrollMaximum = (std::max)(0.0, categoryLayout_.height - viewport);
-	const double requestedScroll = (std::clamp)(scrollRequest_.load(), 0.0, scrollMaximum);
+	const double requestedScroll = (std::clamp)(scrollRequest.load(), 0.0, scrollMaximum);
 	if (initializeLayout) scroll_.SetDirect(requestedScroll);
 	else scroll_.SetTar(requestedScroll, UiDefaultOperationDur, std::nullopt, false,
 		{UiCurveEnum::EaseOutCubic,UiCurveEnum::EaseOutCubic,0,false});
@@ -597,26 +864,12 @@ bool BarGeometryAttributePanel::Advance(BarUISetClass& owner, const StateModeCla
 	const double offset = (std::clamp)(static_cast<double>(scroll_.val),0.0,scrollMaximum);
 	GeometryAttributePresentation next; next.zoom = zoom; next.pose = pf.pose; next.workArea = work;
 	next.opacity = pf.opacity; next.visible = pf.visible; next.tool = tool; next.below = previousBelow_; next.category = category_;
-	next.orderRevisions = orderRevisions;
+	next.orderRevisions = input.orderRevisions;
 	next.acceptsInput = open && !sideSwitch_ && !motion_.Active() && width_.IsSame() && height_.IsSame() && viewportHeight_.IsSame();
-	next.categoriesAcceptInput = next.acceptsInput && scroll_.IsSame() && !scrollDragging_;
+	next.categoriesAcceptInput = next.acceptsInput && scroll_.IsSame() && !scrollDragging;
 	next.scrollOffset = offset; next.scrollMaximum = scrollMaximum; next.categoryViewportHeight = viewport; next.categoryContentHeight = categoryLayout_.height;
-	next.panel = pf.pose.Apply(panel);
-	const double gridTop = top + g + headerHeight;
-	next.categoryClip = pf.pose.Apply({left+g,gridTop,left+width-g,gridTop+viewport});
-	next.categoryPaintClip = pf.pose.Apply({left,gridTop-g,left+width,gridTop+viewport+g});
-	if (scrollMaximum > 0.000001)
-	{
-		const EraserAttributeRect track{left+width-g-buttonSide,gridTop,left+width-g,gridTop+viewport};
-		const double thumbHeight = (std::min)(track.Height(),(std::max)(24.0,track.Height()*viewport/categoryLayout_.height));
-		const double thumbTop = track.top + (track.Height()-thumbHeight)*offset/scrollMaximum;
-		next.scrollTrack = pf.pose.Apply(track);
-		next.scrollThumb = pf.pose.Apply({EraserRectCenterX(track)-3,thumbTop,EraserRectCenterX(track)+3,thumbTop+thumbHeight});
-	}
-	std::array<EraserAttributeRect,GeometryControlCount> slots{}; std::array<EraserAttributeRect,3> lines{};
-	const double gridLeft = left + g;
-	// placements 是可见子集，必须按按钮身份回写目录槽；退场项保留上一帧锚点。
-	for (int i = 0; i < CategoryCount; ++i) slots[i] = categoryAnchors_[i];
+	const double left = panel.left;
+	std::array<GeometryGridCell, GeometryCategoryCount> grid{};
 	for (const auto& item : categoryLayout_.placements)
 	{
 		const auto found = std::find(buttons_.begin(),buttons_.begin()+CategoryCount,item.button);
@@ -631,13 +884,8 @@ bool BarGeometryAttributePanel::Advance(BarUISetClass& owner, const StateModeCla
 			if (context.animationEnabled && dt <= 0 && !value->IsSame()) active_ = true;
 			else { const auto result = UiAdvanceAnimation(*value,context); changed_ |= result.changed; active_ |= result.active; }
 		}
-		const double itemLeft = gridLeft + x.val - item.width / 2, itemTop = gridTop + y.val - item.height / 2 - offset;
-		slots[index] = {itemLeft,itemTop,itemLeft+item.width,itemTop+item.height}; categoryAnchors_[index] = slots[index];
+		grid[index] = {x.val, y.val, item.width, item.height};
 	}
-	// 顶栏（类别分段 + 关闭）始终铺满面板内宽，不随本类图形数量收窄。
-	const double headerRight = left + width - g;
-	slots[CloseButton] = {headerRight - buttonSide, top + g, headerRight, top + g + buttonSide};
-	const double segmentWidth = (width - g * 2 - buttonSide - g * 4) / GeometrySegmentCount;
 	for (int i = 0; i < GeometrySegmentCount; ++i)
 	{
 		const int tab = categoryPageOrder_[i];
@@ -650,42 +898,6 @@ bool BarGeometryAttributePanel::Advance(BarUISetClass& owner, const StateModeCla
 			const auto result = UiAdvanceAnimation(position, context);
 			changed_ |= result.changed; active_ |= result.active;
 		}
-		const double x = left + g + position.val * (segmentWidth + g);
-		slots[SegmentBegin + tab] = {x, top + g, x + segmentWidth, top + g + buttonSide};
-	}
-	double y = gridTop + viewport + g;
-	lines[0] = {left + g, y, left + width - g, y + 1}; y += 1 + g;
-	const double parameterTop = y;
-	// 参数退出时保留真实矩形，避免构造方式变少后生成负宽或零坐标退场。
-	for (int i = CircleCenter; i < StyleBegin; ++i) slots[i] = parameterAnchors_[i-CircleCenter];
-	const double constructionWidth = circle ? width - g * 2 - auxiliaryWidth - separationWidth : fixedConstructionWidth;
-	const double parameterLeft = left + (width - constructionWidth - auxiliaryWidth - separationWidth) / 2;
-	const double circleWidth = (constructionWidth-g) / 2;
-	if (circle) for (int i = 0; i < 2; ++i) slots[CircleCenter+i] = {parameterLeft+i*(circleWidth+g),y,
-		parameterLeft+i*(circleWidth+g)+circleWidth,y+buttonSide};
-	if (polygon) for (int i = 0; i < sidesCount; ++i) { const double x = parameterLeft + (rightSolid ? constraintWidth + g : 0) + i*(buttonSide+g); slots[SidesBegin+i] = {x,y,x+buttonSide,y+buttonSide}; }
-	double constraintLeft = parameterLeft;
-	for (int item = GeometryTriangleModeBegin; item <= GeometryTrapezoidMode; ++item) if ((triangle && item < GeometryTrapezoidMode) || (trapezoid && item == GeometryTrapezoidMode))
-	{
-		const double itemWidth = optionTextWidths_[item-GeometryTriangleModeBegin+6]+44;
-		slots[item] = {constraintLeft,y,constraintLeft+itemWidth,y+buttonSide}; constraintLeft += itemWidth+g;
-	}
-	if (parameterDivider) lines[2] = {parameterLeft+constructionWidth+g,y+2,parameterLeft+constructionWidth+g+1,y+buttonSide-2};
-	double auxiliaryLeft = parameterLeft + constructionWidth + separationWidth;
-	for (int i = 0; i < 3; ++i) if (hasAuxiliary && (supportedAuxiliary & AuxiliaryBits[i]) != Auxiliary::None)
-	{
-		const double itemWidth = optionTextWidths_[i]+44;
-		slots[AuxBegin+i] = {auxiliaryLeft,y,auxiliaryLeft+itemWidth,y+buttonSide};
-		auxiliaryLeft += itemWidth+g;
-	}
-	for (int i = CircleCenter; i < StyleBegin; ++i) parameterAnchors_[i-CircleCenter] = slots[i];
-	const double attributeTop = panel.bottom - g - buttonSide;
-	const double parameterSpace = (std::clamp)(panel.Height() - baseHeight, 0.0, ButtonOneSideDip + g * 2 + 1);
-	parameterOpacity_ = parameterSpace / (ButtonOneSideDip + g * 2 + 1);
-	if (parameterSpace > 0.000001)
-	{
-		lines[1] = {left + g, attributeTop - g - 1, left + width - g, attributeTop - g};
-		if (lines[1].bottom > parameterTop) next.parameterClip = pf.pose.Apply({left + g, parameterTop, left + width - g, lines[1].bottom});
 	}
 	const std::uint32_t visibility = (showStyle ? 1u : 0u) | (showStroke ? 2u : 0u);
 	if (initializeLayout || visibility != attributeVisibility_)
@@ -704,54 +916,26 @@ bool BarGeometryAttributePanel::Advance(BarUISetClass& owner, const StateModeCla
 		if (context.animationEnabled && dt <= 0 && !position.IsSame()) active_ = true;
 		else { const auto advanced = UiAdvanceAnimation(position, context); changed_ |= advanced.changed; active_ |= advanced.active; }
 		attributesAcceptInput &= position.IsSame();
-		if (const int item = AttributeItems[index]; item >= 0)
-		{
-			const double x = left + position.val - buttonSide / 2;
-			slots[item] = {x, attributeTop, x + buttonSide, attributeTop + buttonSide};
-		}
 	}
-	const int requestedHover = !next.categoriesAcceptInput && hovered_ < CategoryCount ? -1 : hovered_.load();
+
+	const auto layout = ResolveGeometryAttributeLayout(panel, rows, width, viewport, scrollMaximum, offset, categoryLayout_.height,
+		pf.pose, grid, categoryAnchors_, parameterAnchors_, categoryTabSlots_, attributeX_, optionTextWidths_);
+	const auto& [slots, lines, posedPanel, categoryClip, categoryPaintClip, parameterClip, scrollTrack, scrollThumb, attributeTop, parameterOpacity] = layout;
+	std::copy_n(slots.begin(), CategoryCount, categoryAnchors_.begin());
+	next.panel = posedPanel;
+	next.categoryClip = categoryClip; next.categoryPaintClip = categoryPaintClip; next.parameterClip = parameterClip;
+	next.scrollTrack = scrollTrack; next.scrollThumb = scrollThumb; parameterOpacity_ = parameterOpacity;
+	for (int i = CircleCenter; i < StyleBegin; ++i) parameterAnchors_[i-CircleCenter] = slots[i];
+	const int requestedHover = !next.categoriesAcceptInput && hovered < CategoryCount ? -1 : hovered.load();
 	if (requestedHover != appliedHover_)
 	{
 		if (appliedHover_ >= 0) StopButtonHoverVisual(*buttons_[appliedHover_], false);
 		if (requestedHover >= 0) StartButtonHoverVisual(*buttons_[requestedHover]);
 		appliedHover_ = requestedHover; changed_ = true;
 	}
-	unsigned carouselSides;
-	{
-		std::lock_guard lock(carouselMutex_);
-		if (carouselEnabled_ && carouselArmed_ && frameTime >= carouselDeadline_)
-		{
-			carouselSides_ = carouselSides_ == kMaxRegularSides ? kMinRegularSides : carouselSides_ + 1;
-			carouselArmed_ = carouselWakeRequested_ = false;
-		}
-		carouselSides = carouselSides_;
-	}
-	bool ringVisible = false;
-	{
-		std::lock_guard lock(holdMutex_);
-		const bool holding = holdItem_ >= 0 && !holdCommitted_;
-		const auto sample = holdProgress_.Sample(frameTime);
-		if (holding && (sample.visible || holdRingWake_))
-		{
-			ringItem_ = holdItem_; ringProgress_ = sample.progress; ringVisible = true;
-		}
-		else if (holdCommitted_ && holdAccepted_ && holdItem_ >= 0 && ringItem_ == holdItem_) ringProgress_ = 1.0;
-		// 业务期限只由 worker 消费；render 仅按原有帧 dt 推进三次曲线透明度。
-		const auto feedback = holdProgress_.AdvanceFeedback(frameTime, ringVisible, ringVisible, false,
-			{dt, context.speedRate, context.animationEnabled});
-		ringOpacity_ = feedback.visibility; changed_ |= feedback.changed; active_ |= feedback.active;
-	}
-	if (ringVisible && !ringShown_)
-	{
-		// 新一次长按的进度环：清除上次绘制失败并重建路径缓存，同一次长按内不反复重试。
-		ringFailed_ = false; ring_.Reset();
-	}
-	ringShown_ = ringVisible;
-	// 进度环沿用页码加载环的淡入淡出；中止或完成后淡出，不旋转。
-	if (ringVisible) { active_ = true; changed_ = true; }
-	else if (ringOpacity_ <= 0.000001) ringItem_ = -1;
-	const bool shapePinned = IsShapeToolPinned(state);
+
+	const unsigned carouselSides = sampleFeedback ? sampleFeedback() : 3;
+	const bool shapePinned = input.pinned;
 	for (int i = 0; i < static_cast<int>(buttons_.size()); ++i)
 	{
 		auto& b = *buttons_[i];
@@ -763,7 +947,7 @@ bool BarGeometryAttributePanel::Advance(BarUISetClass& owner, const StateModeCla
 			|| (constraintOption && ((triangle && i < GeometryTrapezoidMode) || (trapezoid && i == GeometryTrapezoidMode)))
 			|| (i >= StyleBegin && i < StyleBegin+2 && showStyle) || (i >= PatternBegin && i < CloseButton && showStroke);
 		const bool available = i >= CategoryCount || ShapeCategoryCatalog()[i].preset.has_value();
-		const auto shapeFillMode = GetShapeFillMode(state);
+		const auto shapeFillMode = input.fillMode;
 		const bool selected = i < CategoryCount ? available && tool.preset == *ShapeCategoryCatalog()[i].preset
 			: i == CircleCenter ? tool.creationMode == CreationMode::CenterRadius
 			: i == CircleBox ? tool.creationMode == CreationMode::Drag
@@ -773,21 +957,20 @@ bool BarGeometryAttributePanel::Advance(BarUISetClass& owner, const StateModeCla
 			: segment ? GeometryPages[i-SegmentBegin].category == category_
 			: i >= StyleBegin && i < PatternBegin ? static_cast<int>(shapeFillMode) == i - StyleBegin
 				|| (shapeFillMode == draw3::shapes::FillMode::OutlineAndFill && i < StyleBegin+2)
-			: i >= PatternBegin && i < ThicknessBegin ? static_cast<int>(style.linePattern) == i - PatternBegin
-			: i >= ThicknessBegin && i < ThicknessBegin + ThicknessCount ? IsBarThicknessPresetSelected(PenModeSelectEnum::IdtPenSoftPen, i - ThicknessBegin, owner.barStyle.dpiZoom, state) : false;
+			: i >= PatternBegin && i < ThicknessBegin ? static_cast<int>(input.pattern) == i - PatternBegin
+			: i >= ThicknessBegin && i < ThicknessBegin + ThicknessCount ? input.thicknessSelected[i - ThicknessBegin] : false;
 		wstring resource = ItemResource(i), label = constraintLabel(i);
 		if (i == GeometryTrapezoidMode && rightSolid) resource = tool.preset == PresetKind::Prism ? L"barShapePrism" : L"barShapePyramid";
 		next.accessibleNames[i] = label;
 		if (i < CategoryCount && available)
 		{
 			auto itemTool = tool; itemTool.preset = *ShapeCategoryCatalog()[i].preset;
-			if (itemTool.preset == PresetKind::Circle) itemTool.creationMode = state.Shape.circleMode;
+			if (itemTool.preset == PresetKind::Circle) itemTool.creationMode = input.circleMode;
 			resource = ShapeToolIconResource(itemTool, itemTool.preset == PresetKind::RegularPolygon && tool.preset != PresetKind::RegularPolygon ? std::optional<unsigned>(carouselSides) : std::nullopt);
 		}
 		if (i >= ThicknessBegin && i < ThicknessBegin + ThicknessCount)
 		{
-			const auto metrics = GetBarThicknessPresetMetrics(PenModeSelectEnum::IdtPenSoftPen, i - ThicknessBegin, state);
-			thicknessPreviewWidths_[i - ThicknessBegin] = metrics.appliedCanvasWidthPx;
+			thicknessPreviewWidths_[i - ThicknessBegin] = input.thicknessWidths[i - ThicknessBegin];
 		}
 		if (typographyChanged || labelTargets_[i] != label || (i < CategoryCount && categoryFontSizes_[i] == 0)
 			|| (i >= CircleCenter && i <= CircleBox && circleTextWidths_[i - CircleCenter] == 0)
@@ -797,13 +980,13 @@ bool BarGeometryAttributePanel::Advance(BarUISetClass& owner, const StateModeCla
 			// 测字会创建DWrite layout，只在文本、字体或设备代次变化时执行。
 			if (i < CategoryCount)
 			{
-				const double measured = owner.spec.MeasureText(label, standard.primaryFontSizeDip, DWRITE_FONT_WEIGHT_BOLD).width;
+				const double measured = renderer.MeasureText(label, standard.primaryFontSizeDip, DWRITE_FONT_WEIGHT_BOLD).width;
 				categoryFontSizes_[i] = measured > standard.primarySlotWidthDip - 4
 					? standard.primaryFontSizeDip * (standard.primarySlotWidthDip - 4) / measured : standard.primaryFontSizeDip;
 			}
 			else if (i == CircleCenter || i == CircleBox)
-				circleTextWidths_[i - CircleCenter] = ceil(owner.spec.MeasureText(label, 12).width) + 4;
-			else if (auxiliaryOption || constraintOption || segment) optionTextWidths_[auxiliaryOption ? i-AuxBegin : constraintOption ? i-GeometryTriangleModeBegin+6 : i-SegmentBegin+3] = ceil(owner.spec.MeasureText(label,12).width);
+				circleTextWidths_[i - CircleCenter] = ceil(renderer.MeasureText(label, 12).width) + 4;
+			else if (auxiliaryOption || constraintOption || segment) optionTextWidths_[auxiliaryOption ? i-AuxBegin : constraintOption ? i-GeometryTriangleModeBegin+6 : i-SegmentBegin+3] = ceil(renderer.MeasureText(label,12).width);
 		}
 		if (resourceTargets_[i] != resource || labelTargets_[i] != label)
 		{
@@ -812,14 +995,14 @@ bool BarGeometryAttributePanel::Advance(BarUISetClass& owner, const StateModeCla
 			resourceTargets_[i] = resource; labelTargets_[i] = label;
 		}
 		b.state->state = !available ? WidgetState::Disable : selected ? WidgetState::Selected : WidgetState::None;
-		SetButtonPressedVisual(b, available && wanted && pressed_ == i && !pressCancelled_);
+		SetButtonPressedVisual(b, available && wanted && pressed == i && !pressCancelled);
 		if (segment && layoutChanged)
 		{
 			// 先提交同批目标，公共交互配置的幂等SetTar不会改写持续时间和相位。
 			b.name.color.SetTar(GetThemeColor(selected ? ThemeColorEnum::Accent : ThemeColorEnum::TextPrimary),layoutDuration,layoutCurve);
 			b.button.frame->SetTar(GetThemeColor(selected ? ThemeColorEnum::Accent : ThemeColorEnum::SurfaceFrame),layoutDuration,layoutCurve);
 			b.button.fill->SetTar(GetThemeColor(selected ? ThemeColorEnum::SelectedFill : ThemeColorEnum::PressedFill),layoutDuration,layoutCurve);
-			b.button.pct.SetTar(selected ? ThemeMaterial::SelectedFillOpacity(owner.barStyle.darkStyle ? 0.0 : 1.0) : 0.0,layoutDuration,std::nullopt,true,layoutCurve);
+			b.button.pct.SetTar(selected ? ThemeMaterial::SelectedFillOpacity(input.dark ? 0.0 : 1.0) : 0.0,layoutDuration,std::nullopt,true,layoutCurve);
 			b.button.frameLightPct->SetTar(selected ? 1.0 : 0.0,layoutDuration,std::nullopt,true,layoutCurve);
 		}
 		RetargetButtonInteractionVisual(b, wanted && pf.visible, available, selected, segment ? layoutDuration : ButtonHoverTransitionDuration,
@@ -887,7 +1070,7 @@ bool BarGeometryAttributePanel::Advance(BarUISetClass& owner, const StateModeCla
 		Place(b.button, next.items[i]);
 		next.hits[i] = ResolveButtonHitSnapshot(b, UiInheritClass(b.button.inhX, b.button.inhY));
 		next.hits[i].visible = next.visible && drawn;
-		next.hits[i].enabled = next.hits[i].enabled && next.acceptsInput && available && wanted && (b.icon.pct.val > 0.01 || b.name.pct.val > 0.01);
+		next.hits[i].enabled = i != lifted && next.hits[i].enabled && next.acceptsInput && available && wanted && (b.icon.pct.val > 0.01 || b.name.pct.val > 0.01);
 		if (i < CategoryCount)
 		{
 			const auto clipped = Intersection(next.items[i],next.categoryClip);
@@ -897,8 +1080,8 @@ bool BarGeometryAttributePanel::Advance(BarUISetClass& owner, const StateModeCla
 		}
 	}
 	// 辅助开关让不同工具共用同高参数行；面板尺寸不变也须等待两行内容一起落定。
-	const bool rowsAcceptInput = attributesAcceptInput && parametersAcceptInput;
-	for (int item = CircleCenter; item < CloseButton; ++item) next.hits[item].enabled &= rowsAcceptInput;
+	rowsAcceptInput_ = attributesAcceptInput && parametersAcceptInput;
+	for (int item = CircleCenter; item < CloseButton; ++item) next.hits[item].enabled &= rowsAcceptInput_;
 	// 稳定类别仍可重定向行动画，但分类自身移动或淡入退场时不能提交工具。
 	next.categoriesAcceptInput &= categoriesAcceptInput;
 	for (int item = 0; item < CategoryCount; ++item) next.hits[item].enabled &= next.categoriesAcceptInput;
@@ -923,8 +1106,8 @@ bool BarGeometryAttributePanel::Advance(BarUISetClass& owner, const StateModeCla
 		divider.button.ft->SetDirect(ButtonFrameThicknessDip * pf.pose.scale);
 	}
 	auxiliaryHintVisible_ = false; // 常驻说明不再重复弹出提示。
-	measuredFontFamily_ = owner.spec.GetFontFamily(); measuredLocale_ = owner.spec.GetTextLocale();
-	measuredDeviceGeneration_ = owner.spec.GetDeviceGeneration();
+	measuredFontFamily_ = renderer.GetFontFamily(); measuredLocale_ = renderer.GetTextLocale();
+	measuredDeviceGeneration_ = renderer.GetDeviceGeneration();
 	Place(surface_, next.panel); const double scale = pf.pose.scale;
 	surface_.rw->SetDirect(BarMainBarCornerRadiusDip * scale); surface_.rh->SetDirect(BarMainBarCornerRadiusDip * scale);
 	surface_.ft->SetDirect(ButtonFrameThicknessDip * scale);
@@ -954,20 +1137,72 @@ bool BarGeometryAttributePanel::Advance(BarUISetClass& owner, const StateModeCla
 		|| frame_.orderRevisions[pagesList] != next.orderRevisions[pagesList];
 	changed_ |= frame_.panel != next.panel || frame_.items != next.items || frame_.opacity != next.opacity || frame_.visible != next.visible || frame_.zoom != next.zoom;
 	frame_ = next;
-	UpdatePanelFrame(open);
-	UpdateCarousel(open && next.acceptsInput && attributesAcceptInput && parametersAcceptInput
-		&& next.categoriesAcceptInput && category_ == ShapeToolbarCategory::Regular && static_cast<bool>(UiAnimationEnabled) && tool.preset != PresetKind::RegularPolygon && pressed_ < 0, frameTime);
-	if (!context.animationEnabled) layoutTimeline_.Restart(0); else layoutTimeline_.Advance(dt,speed);
 	return changed_ || active_;
 }
 
-void BarGeometryAttributePanel::Draw(UIRendering& renderer, ID2D1DeviceContext* context)
+EraserAttributeRect GeometryAttributeVisuals::ExpandedPanel(const GeometryAttributeVisualInput& input, UIRendering& renderer,
+	std::uint64_t typographyRevision)
+{
+	Initialize();
+	const auto page = GeometryCategoryList(input.category);
+	const auto count = input.order ? (*input.order)[page].size() : DefaultList(page).size();
+	const ExpandedMetrics key{input.category, input.sizeMode, input.tool.preset, input.fillMode,
+		input.toolInCategory, count, typographyRevision, renderer.GetDeviceGeneration()};
+	// 相机每帧重新定位，但只在目标布局或测字环境变化时重算尺寸。
+	if (expandedMetrics_ != key)
+	{
+		// 这里只测量完整网格。动画中的按钮显隐和当前页的身份映射由视觉推进维护。
+		static const auto cell = []
+		{
+			auto transparent = std::make_shared<BarButtonClass>();
+			transparent->hide = false;
+			return transparent;
+		}();
+		const auto grid = ResolveBarButtonListLayout(std::vector(count, cell), BarButtonListLayoutKind::GeometryGrid, {}, input.sizeMode);
+		std::array<double, 10> widths{};
+		const bool rightSolid = input.tool.preset == PresetKind::Prism || input.tool.preset == PresetKind::Pyramid;
+		if (input.toolInCategory)
+		{
+			const auto supported = SupportedAuxiliary(input.tool.preset);
+			for (int i = 0; i < 3; ++i)
+				if ((supported & AuxiliaryBits[i]) != Auxiliary::None)
+					widths[i] = ceil(renderer.MeasureText(GeometryConstraintLabel(AuxBegin + i, input.tool, rightSolid), 12).width);
+			const int first = input.tool.preset == PresetKind::Triangle ? GeometryTriangleModeBegin : GeometryTrapezoidMode;
+			const int last = first == GeometryTriangleModeBegin ? GeometryTrapezoidMode
+				: rightSolid || input.tool.preset == PresetKind::Trapezoid ? GeometryTrapezoidMode + 1 : first;
+			for (int item = first; item < last; ++item)
+				widths[item - GeometryTriangleModeBegin + 6] = ceil(renderer.MeasureText(GeometryConstraintLabel(item, input.tool, rightSolid), 12).width);
+		}
+		const auto rows = ResolveGeometryRows(input, grid, attributeMaxWidth_, widths, renderer);
+		expandedWidth_ = rows.targetWidth;
+		expandedHeight_ = grid.height + rows.fixedHeight + rows.parameterHeight;
+		expandedMetrics_ = key;
+	}
+	return PositionGeometryPanel(input, input.below, expandedWidth_, expandedHeight_);
+}
+
+void GeometryAttributeVisuals::ResetVisualDeviceCaches()
+{
+	for (auto& b : buttons_) if (b) { b->icon.ResetCache(); if (b->badge) b->badge->svg.ResetCache(); }
+	ring_.Reset(); ringFailed_ = false;
+	expandedMetrics_.reset();
+}
+
+void GeometryAttributeVisuals::DrawVisualItem(UIRendering& renderer, ID2D1DeviceContext* context, int item)
+{
+	auto& button = *buttons_[item];
+	ButtonDrawOptions options;
+	options.primaryWeight = item < CategoryCount ? DWRITE_FONT_WEIGHT_BOLD : DWRITE_FONT_WEIGHT_NORMAL;
+	DrawButtonVisual(renderer, context, button, UiInheritClass(button.button.inhX, button.button.inhY), options);
+}
+
+void GeometryAttributeVisuals::DrawVisuals(UIRendering& renderer, ID2D1DeviceContext* context, const IdtAtomic<int>& pressed, int lifted,
+	int returning, double returnOpacity)
 {
 	if (!initialized_ || !frame_.visible) return;
 	if (deviceGeneration_ != renderer.GetDeviceGeneration())
 	{
-		for (auto& b : buttons_) { b->icon.ResetCache(); if (b->badge) b->badge->svg.ResetCache(); }
-		ring_.Reset(); ringFailed_ = false; deviceGeneration_ = renderer.GetDeviceGeneration();
+		ResetVisualDeviceCaches(); deviceGeneration_ = renderer.GetDeviceGeneration();
 	}
 	renderer.PushPanelOpacity(context, PixelRect(frame_.panel, frame_.zoom), panel_.Opacity());
 	renderer.SetFrameDiffuseMaskGeometryScale(1 / frame_.pose.scale);
@@ -976,7 +1211,7 @@ void BarGeometryAttributePanel::Draw(UIRendering& renderer, ID2D1DeviceContext* 
 		if (i == 0 && dividers_[i].enable.val) renderer.Shape(context, dividers_[i], UiInheritClass(dividers_[i].inhX, dividers_[i].inhY));
 	auto drawButton = [&](size_t i)
 	{
-		auto& b = *buttons_[i]; if (!b.IsVisible()) return;
+		auto& b = *buttons_[i]; if (static_cast<int>(i) == lifted || !b.IsVisible()) return;
 		ButtonDrawOptions options; options.primaryWeight = i < CategoryCount ? DWRITE_FONT_WEIGHT_BOLD : DWRITE_FONT_WEIGHT_NORMAL;
 		if (i >= ThicknessBegin && i < ThicknessBegin + ThicknessCount)
 		{
@@ -984,7 +1219,7 @@ void BarGeometryAttributePanel::Draw(UIRendering& renderer, ID2D1DeviceContext* 
 			options.content = [&](UIRendering& r, ID2D1DeviceContext* dc, ButtonClass& button, const ButtonVisualInheritance& inh)
 			{
 				auto* brush = r.ContentSolidBrush(static_cast<COLORREF>(button.name.color.val),
-					static_cast<float>(button.name.pct.val * (pressed_ == static_cast<int>(i) ? 0.70 : 1.0)));
+					static_cast<float>(button.name.pct.val * (pressed == static_cast<int>(i) ? 0.70 : 1.0)));
 				if (!brush) return false;
 				const float z = static_cast<float>(frame_.zoom), scale = static_cast<float>(frame_.pose.scale);
 				const float cx = static_cast<float>((inh.button.x + button.button.w.val / 2) * z);
@@ -1013,7 +1248,10 @@ void BarGeometryAttributePanel::Draw(UIRendering& renderer, ID2D1DeviceContext* 
 				return true;
 			};
 		}
+		const bool fading = static_cast<int>(i) == returning && returnOpacity < 1;
+		if (fading) renderer.PushPanelOpacity(context, PixelRect(frame_.items[i], frame_.zoom), returnOpacity);
 		DrawButtonVisual(renderer, context, b, UiInheritClass(b.button.inhX, b.button.inhY), options);
+		if (fading) context->PopLayer();
 	};
 	context->PushAxisAlignedClip(PixelRect(frame_.categoryPaintClip, frame_.zoom), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
 	for (size_t i = 0; i < CircleCenter; ++i)
@@ -1052,7 +1290,12 @@ void BarGeometryAttributePanel::Draw(UIRendering& renderer, ID2D1DeviceContext* 
 	context->PopAxisAlignedClip(); context->PopLayer(); renderer.SetFrameDiffuseMaskGeometryScale(1);
 }
 
-void BarGeometryAttributePanel::PrepareVisuals()
+void BarGeometryAttributePanel::Draw(UIRendering& renderer, ID2D1DeviceContext* context)
+{
+	DrawVisuals(renderer, context, pressed_);
+}
+
+void GeometryAttributeVisuals::PrepareVisuals()
 {
 	if (!initialized_ || !frame_.visible) return;
 	for (auto& button : buttons_)
@@ -1171,13 +1414,18 @@ bool BarGeometryAttributePanel::RegisterVisuals(VisualDirtyRegistry& registry, c
 	return true;
 }
 
+PanelRegion GeometryAttributePresentation::HitRegion() const
+{
+	const double radius = BarMainBarCornerRadiusDip * pose.scale;
+	return {{panel.left, panel.top, panel.right, panel.bottom}, radius, radius,
+		PanelHitGeometry::RoundedWithPixelTolerance, zoom};
+}
+
 void BarGeometryAttributePanel::UpdatePanelFrame(bool open)
 {
 	panel_.SetExternalState(open, motion_.Geometry(), frame_.opacity);
 	const int padding = static_cast<int>(ceil((ButtonFrameThicknessDip * frame_.pose.scale + RenderingAttribute::pointLightDiffuseExtraWidth) * frame_.zoom)) + RenderingAttribute::dirtyAntialiasPadding;
-	const auto& r = frame_.panel; const double radius = BarMainBarCornerRadiusDip * frame_.pose.scale;
-	panel_.SetCandidate(IntegerRect(r, frame_.zoom, padding), {{r.left, r.top, r.right, r.bottom}, radius, radius,
-		PanelHitGeometry::RoundedWithPixelTolerance, frame_.zoom}, frame_.visible);
+	panel_.SetCandidate(IntegerRect(frame_.panel, frame_.zoom, padding), frame_.HitRegion(), frame_.visible);
 }
 RECT BarGeometryAttributePanel::Bounds() const { return panel_.CandidateBounds(); }
 void BarGeometryAttributePanel::CommitPresented() { std::lock_guard lock(presentationMutex_); presented_ = frame_; panel_.CommitPresented(); }

@@ -1,11 +1,14 @@
 ﻿#include <d2d1.h>
 #include <iostream>
 #include <optional>
+#include <string>
+#include <string_view>
 #include <variant>
 #include <vector>
 
 import Inkeys.UI.UI3.DragSession;
 import Inkeys.Other.Config;
+import Inkeys.UI.Bar.PanelLayoutModel;
 #include "../Inkeys/Inkeys/UI/Setting/Setting.ComponentEditor.h"
 
 int RunDragSessionTests()
@@ -129,6 +132,66 @@ int RunDragSessionTests()
 			"library over item without legal gap");
 	}
 	else check(false, "drop fixture has a component in each region");
+
+	PanelLayoutValues panelValues;
+	const auto shapes = PanelListId::GeometryRegular;
+	const auto otherPage = PanelListId::GeometrySolid;
+	panelValues[shapes] = DefaultList(shapes);
+	panelValues[otherPage] = DefaultList(otherPage);
+	const auto panelBefore = panelValues;
+	const PanelItemRef panelSource{shapes, 1}, panelItem{shapes, 2}, foreignItem{otherPage, 1};
+	const PanelItemRef panelEnd{shapes, panelValues[shapes].size()};
+	const PanelItemRef invalidGap{shapes, panelEnd.index + 1};
+	const auto inserted = ResolvePanelDrop(panelValues, panelSource, false, false, {panelEnd}, panelItem);
+	check(inserted.action == DropAction::Insert && inserted.gap && *inserted.gap == panelEnd,
+		"panel end gap takes precedence over same-list item");
+	const auto originalGap = ResolvePanelDrop(panelValues, panelSource, false, false, {panelSource});
+	check(originalGap.action == DropAction::Insert && originalGap.gap && *originalGap.gap == panelSource,
+		"panel origin gap keeps insert feedback");
+	const auto panelSwap = ResolvePanelDrop(panelValues, panelSource, false, false, {}, panelItem);
+	check(panelSwap.action == DropAction::Swap && panelSwap.gap && *panelSwap.gap == panelItem,
+		"panel swaps over another item from the same list");
+	const auto notAllowed = [](const PanelDropTarget& drop)
+	{
+		return drop.action == DropAction::NotAllowed && !drop.gap;
+	};
+	check(notAllowed(ResolvePanelDrop(panelValues, panelSource, true, false, {panelEnd}, panelItem)),
+		"panel trash takes precedence");
+	check(notAllowed(ResolvePanelDrop(panelValues, panelSource, false, true, {panelEnd}, panelItem)),
+		"panel outside preview takes precedence");
+	check(notAllowed(ResolvePanelDrop(panelValues, panelSource, false, false, {})),
+		"panel surface or main bar has no panel target");
+	check(notAllowed(ResolvePanelDrop(panelValues, panelSource, false, false, {foreignItem})),
+		"panel cannot insert in another shape page");
+	check(notAllowed(ResolvePanelDrop(panelValues, panelSource, false, false, {panelEnd}, foreignItem)),
+		"panel cannot drop over another shape page even when a same-list gap overlaps");
+	check(notAllowed(ResolvePanelDrop(panelValues, panelSource, false, false, {invalidGap})),
+		"panel gap index beyond list end");
+	check(notAllowed(ResolvePanelDrop(panelValues, panelSource, false, false, {}, panelEnd)),
+		"panel end is a gap and cannot be a swap item");
+	check(notAllowed(ResolvePanelDrop(panelValues, panelSource, false, false, {}, panelSource)),
+		"panel cannot swap an item with itself");
+	check(notAllowed(ResolvePanelDrop(panelValues, panelEnd, false, false, {panelEnd})),
+		"panel source index at list end");
+	check(notAllowed(ResolvePanelDrop(panelValues, {PanelListId::Count, 0}, false, false, {panelEnd})),
+		"panel invalid source list");
+	check(panelValues == panelBefore, "panel resolution preserves the layout snapshot");
+
+	const auto actions = PanelListId::EraserActions;
+	panelValues[actions] = {"Automatic", "Clear", "Divider", "Palm"};
+	auto& compactActions = panelValues[actions];
+	const PanelItemRef palm{actions, 3}, firstAction{actions, 0};
+	const auto compactInsert = ResolvePanelDrop(panelValues, palm, false, false, {firstAction});
+	check(compactInsert.action == DropAction::Insert && compactInsert.gap
+		&& ApplyPanelDropOrder(compactActions, palm, *compactInsert.gap, compactInsert.action, true)
+		&& compactActions == PanelList{"Palm", "Clear", "Automatic", "Divider"},
+		"compact insert preserves Clear between visible slots");
+	const PanelItemRef lastAction{actions, 2}, firstGap{actions, 0};
+	const auto edgeInsert = ResolvePanelDrop(panelValues, lastAction, false, false, {firstGap});
+	check(edgeInsert.action == DropAction::Insert && edgeInsert.gap
+		&& ApplyPanelDropOrder(compactActions, lastAction, *edgeInsert.gap, edgeInsert.action, true)
+		&& compactActions == PanelList{"Automatic", "Clear", "Palm", "Divider"},
+		"compact insert also preserves the omitted edge divider slot");
 
 	const auto capsule = TrashBounds({0, 0, 400, 240}, 154, 170, 36);
 	check(capsule.left == 115 && capsule.right == 285 && capsule.top == 179 && capsule.bottom == 215,

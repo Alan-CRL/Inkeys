@@ -4,6 +4,7 @@
 #include "Setting.Controls.h"
 #include "../../../IdtI18n.h"
 #include "../../../IdtI18nKeys.g.h"
+#include "../../../IdtState.h"
 #include "imgui/imgui_internal.h"
 #include "imgui/imgui_impl_dx11.h"
 #include <d2d1_1helper.h>
@@ -11,17 +12,20 @@
 #include <dwrite_1.h>
 #include <wrl/client.h>
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <memory>
 #include <optional>
 #include <string_view>
+#include <utility>
 #include <variant>
 #include <vector>
 
 import Inkeys.Other.Config;
 import Inkeys.UI.Bar;
 import Inkeys.UI.Bar.Metrics;
+import Inkeys.UI.Bar.PanelLayoutModel;
 import Inkeys.UI.RenderPipeline;
 import Inkeys.UI.UI3;
 #include "Setting.ComponentEditor.h"
@@ -34,6 +38,9 @@ namespace Inkeys::UI::Setting::ComponentEditor
 	namespace Pipeline = Inkeys::UI::RenderPipeline;
 	namespace
 	{
+		// 主栏已公开按钮集合成员，沿用该成员的类型。
+		using BarButtons = decltype(barUISet.barButtonSet);
+
 		struct Texture
 		{
 			ComPtr<ID2D1Bitmap1> bitmap;
@@ -83,6 +90,7 @@ namespace Inkeys::UI::Setting::ComponentEditor
 			ComPtr<ID2D1DeviceContext> dc;
 			uint64_t generation = 0, revision = 0, pointerSerial = 0;
 			std::optional<BarLayoutModel> model;
+			std::optional<PanelLayoutValues> panelLayout, panelAtPress;
 			PreviewFrame visible;
 			std::optional<D2D1_POINT_2F> drawnPointer;
 			PreviewPressInput<BarContentInstance, PreviewHit> input;
@@ -102,7 +110,8 @@ namespace Inkeys::UI::Setting::ComponentEditor
 				double width, height, targetHeight;
 				BarSizeMode sizeMode;
 				int order;
-				bool edgeLight, dynamicLight, fractionalFont;
+				bool edgeLight, dynamicLight, fractionalFont, panelBelow;
+				std::array<double, 4> drawPenContext;
 				uint64_t language;
 				double theme, contentOpacity, backgroundOpacity;
 				bool animation;
@@ -118,6 +127,7 @@ namespace Inkeys::UI::Setting::ComponentEditor
 			void Cancel(bool fadeTrash = false)
 			{
 				input.Cancel(instance);
+				panelAtPress.reset();
 				ClearCapture();
 				if (!fadeTrash) trashAmount = 0;
 			}
@@ -128,6 +138,36 @@ namespace Inkeys::UI::Setting::ComponentEditor
 				cursorEnd.reset();
 				releasedFrames = 0;
 				dirty = true;
+			}
+			std::optional<BarLayoutModel> SyncLayout(BarButtons& buttons)
+			{
+				auto published = buttons.ReadBarLayout();
+				if (!published)
+				{
+					Cancel();
+					model.reset();
+					return {};
+				}
+				const auto publishedPanels = buttons.ReadPanelLayout();
+				const bool barChanged = !model || !(*model == *published);
+				const bool panelsChanged = panelLayout != publishedPanels;
+				if (barChanged || panelsChanged)
+				{
+					// 主栏快照包含尺寸档，面板虽共用列表，换档时原命中也失效。
+					Cancel();
+					++revision;
+					if (barChanged)
+					{
+						model = published;
+						instance.SetLayout(*published, revision);
+					}
+					if (panelsChanged)
+					{
+						panelLayout = publishedPanels;
+						instance.SetPanelLayout(panelLayout, revision);
+					}
+				}
+				return published;
 			}
 			bool Device(const Pipeline::DeviceEpoch &epoch)
 			{
@@ -194,6 +234,12 @@ namespace Inkeys::UI::Setting::ComponentEditor
 			ImGui::AddContextHook(ImGui::GetCurrentContext(), &hook);
 			return *editor;
 		}
+		bool ReadPublishedPanelSide()
+		{
+			// 这是设置预览唯一允许读取的实栏运行状态：原子读取展开侧，使属性面板默认与实栏同侧。
+			// 橡皮光标与选中态由预览实例按出厂默认值初始化，宿主不传入用户的橡皮偏好。
+			return barUISet.barState.widgetPosition.primaryBar.load();
+		}
 		void Wake()
 		{
 			Pipeline::Request(Pipeline::Client::Settings);
@@ -202,12 +248,123 @@ namespace Inkeys::UI::Setting::ComponentEditor
 		{
 			return {p.x, p.y};
 		}
+		D2D1_RECT_F LocalRect(const ImRect& rect, ImVec2 offset)
+		{
+			return {rect.Min.x - offset.x, rect.Min.y - offset.y, rect.Max.x - offset.x, rect.Max.y - offset.y};
+		}
 		ImVec2 Offset(ImVec2 origin, const PreviewFrame &f)
 		{
 			// 实例本体在整张纹理中居中；浮窗在一侧伸出时保持本体与指针映射稳定。
 			return {origin.x, origin.y - f.bounds.top};
 		}
 	}
+	bool TestPanelLayoutWatcher(const BarLayoutModel& fixture, bool geometry, bool changeSize)
+	{
+		struct Restore
+		{
+			BarLayoutConfigValues barLayout = config.GetBarLayout();
+			PanelLayoutValues layout = config.GetPanelLayout();
+			bool animation = UiAnimationEnabled;
+			int sizeMode = barUISet.barStyle.appliedSizeMode.load();
+			ImGuiContext* previous = ImGui::GetCurrentContext();
+			ImGuiContext* context = ImGui::CreateContext();
+			~Restore()
+			{
+				ImGui::DestroyContext(context);
+				ImGui::SetCurrentContext(previous);
+				UiAnimationEnabled = animation;
+				barUISet.barStyle.appliedSizeMode.store(sizeMode);
+				config.ReplaceBarLayout(barLayout, false);
+				config.ReplacePanelLayout(layout);
+			}
+		} restore;
+		ImGui::SetCurrentContext(restore.context);
+		UiAnimationEnabled = false;
+		barUISet.barStyle.appliedSizeMode.store(static_cast<int>(fixture.sizeMode));
+		config.ReplaceBarLayout(ToConfig(fixture, fixture.sizeMode, restore.barLayout), false);
+		BarButtons buttons;
+		buttons.PresetInitialization();
+		buttons.RegisterBuiltInComponents();
+		buttons.InitializeBarLayout();
+		Editor e;
+		const auto model = e.SyncLayout(buttons);
+		const auto epoch = Pipeline::GetDeviceEpoch();
+		if (!model || model->sizeMode != fixture.sizeMode || !e.panelLayout || !e.Device(epoch)) return false;
+		PreviewInputs in;
+		in.width = 1000; in.height = 620;
+		in.sizeMode = model->sizeMode;
+		in.targetHeight = ResolveBarSizeMetrics(in.sizeMode).barHeight;
+		in.edgeLighting = in.dynamicLighting = false;
+		in.typography = BarContentInstance::CurrentTypography();
+		const auto assets = Pipeline::GetSharedAssets();
+		in.writeFactory = assets.dwriteFactory.Get();
+		in.fonts = assets.fontCollection.Get();
+		const auto paint = [&]
+		{
+			in.time += std::chrono::milliseconds(16);
+			const auto frame = e.instance.Advance(in);
+			const bool painted = SUCCEEDED(e.Render(e.preview, epoch, 1000, 620, [&] { return e.instance.Draw(e.target, frame); }));
+			e.instance.ConfirmFrame(frame.frameId, painted);
+			return painted;
+		};
+		const auto panel = geometry ? PreviewPanel::Geometry : PreviewPanel::Draw;
+		e.instance.SetToolMode(geometry ? StateModeSelectEnum::IdtShape : StateModeSelectEnum::IdtPen);
+		const auto* anchor = geometry ? BarButtonId::Geometry : BarButtonId::Draw;
+		if (!paint()) return false;
+		for (const auto& hit : e.instance.Geometry().items)
+		{
+			if (hit.position && (*model)[hit.position->segment][hit.position->index].Id == anchor)
+			{
+				e.instance.Activate(hit);
+				break;
+			}
+		}
+		if (!paint() || e.instance.OpenPanel() != panel) return false;
+		const PanelItemRef source{geometry ? PanelListId::GeometryRegular : PanelListId::DrawColors, 0};
+		const auto& hits = e.instance.Geometry().panelItems;
+		const auto item = std::find_if(hits.begin(), hits.end(), [source](const auto& hit) { return hit.panelItem == source; });
+		if (item == hits.end()) return false;
+		const auto hit = *item;
+		const auto point = D2D1::Point2F((hit.rect.left + hit.rect.right) / 2, (hit.rect.top + hit.rect.bottom) / 2);
+		e.panelAtPress = e.panelLayout;
+		e.capture = 1;
+		ImGui::SetActiveID(e.capture, nullptr);
+		if (!e.input.Begin(e.instance, hit, 0, DragPointerKind::Mouse, point, e.revision, 1)
+			|| !e.input.Update(e.instance, 0, {point.x + 12, point.y}, hit, true, true, e.dirty)
+			|| !e.input.PanelDragging() || ImGui::GetActiveID() != e.capture || !paint()) return false;
+		if (changeSize)
+		{
+			const auto snapshot = e.panelAtPress;
+			const auto oldRevision = e.revision;
+			const auto nextSize = in.sizeMode == BarSizeMode::Large ? BarSizeMode::Compact : BarSizeMode::Large;
+			// 尺寸档经实栏的换档入口发布，设置页仍走生产快照检查。
+			if (!buttons.ConsumeLayoutReload(nextSize)) return false;
+			const auto next = e.SyncLayout(buttons);
+			if (!next || next->sizeMode != nextSize || e.revision != oldRevision + 1 || e.panelLayout != snapshot
+				|| e.input.drag.Phase() != DragPhase::Idle || e.input.PanelSource() || e.panelAtPress
+				|| ImGui::GetActiveID() != 0) return false;
+			in.sizeMode = nextSize;
+			in.targetHeight = ResolveBarSizeMetrics(nextSize).barHeight;
+			int writes = 0;
+			const PanelDropTarget drop{DropAction::Swap, PanelItemRef{source.list, 1}};
+			return !CommitPanelDrop(e.input, e.instance, buttons, snapshot, source, drop,
+				nextSize == BarSizeMode::Compact, 0, point, [&] { ++writes; })
+				&& writes == 0 && buttons.ReadPanelLayout() == snapshot && config.GetPanelLayout() == *snapshot && paint()
+				&& std::any_of(e.instance.Geometry().panelItems.begin(), e.instance.Geometry().panelItems.end(),
+					[&](const auto& restored) { return restored.panelItem == source && restored.panelControl == hit.panelControl; });
+		}
+		auto external = *e.panelLayout;
+		if (!Swap(external[source.list], 0, 1)
+			|| buttons.ApplyPanelLayout(*e.panelAtPress, external) != BarButtons::ApplyResult::Applied) return false;
+		// 由页面每帧使用的检查读取新发布值，并通过同一 Cancel 路径释放捕获。
+		const auto oldRevision = e.revision;
+		return e.SyncLayout(buttons) && e.revision == oldRevision + 1 && e.panelLayout == external
+			&& e.input.drag.Phase() == DragPhase::Idle && !e.panelAtPress && ImGui::GetActiveID() == 0 && paint()
+			&& std::any_of(e.instance.Geometry().panelItems.begin(), e.instance.Geometry().panelItems.end(),
+				[&](const auto& restored) { return restored.panelItem == source && restored.panelControl != hit.panelControl; })
+			&& buttons.ReadPanelLayout() == external;
+	}
+
 	bool DragActive()
 	{
 		return editor && editor->input.drag.Phase() == DragPhase::Dragging;
@@ -234,19 +391,8 @@ namespace Inkeys::UI::Setting::ComponentEditor
 		e.lastFrame = ImGui::GetFrameCount();
 		e.previewReady = false;
 		auto &buttons = barUISet.barButtonSet;
-		auto published = buttons.ReadBarLayout();
-		if (!published)
-		{
-			e.Cancel();
-			e.model.reset();
-			return;
-		}
-		if (!e.model || !(*e.model == *published))
-		{
-			e.Cancel();
-			e.model = published;
-			e.instance.SetLayout(*published, ++e.revision);
-		}
+		const auto published = e.SyncLayout(buttons);
+		if (!published) return;
 		auto epoch = Pipeline::GetDeviceEpoch();
 		if (!e.Device(epoch))
 		{
@@ -273,6 +419,8 @@ namespace Inkeys::UI::Setting::ComponentEditor
 		// 提示浮窗按设置窗口的系统 DIP 缩放，不随预览（主栏）缩放与尺寸档位变化。
 		in.hintScale = Design::Pixels(1.0F);
 		in.sizeMode = published->sizeMode;
+		in.panelBelow = ReadPublishedPanelSide();
+		in.drawPenContext = ReadPenWidthContext();
 		in.iconOrder = config.UI.Bar.IconOrder.load();
 		in.edgeLighting = cfg.EdgeLighting.Enable.load();
 		in.dynamicLighting = cfg.EdgeLighting.Dynamic.load();
@@ -313,10 +461,11 @@ namespace Inkeys::UI::Setting::ComponentEditor
 		in.mouse = kind == DragPointerKind::Mouse;
 		ImVec2 offset = Offset(origin, e.visible);
 		D2D1_POINT_2F local{mouse.x - offset.x, mouse.y - offset.y};
-		const bool over = ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) &&
-						  window->ClipRect.Contains(mouse) && mouse.y >= origin.y &&
-						  mouse.y < origin.y + e.visible.extent.height && mouse.x >= origin.x &&
-						  mouse.x < origin.x + width;
+		const bool windowHovered = ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem);
+		const PreviewPointerLocation pressLocation{local,
+			LocalRect({origin, {origin.x + width, origin.y + e.visible.extent.height}}, offset),
+			LocalRect(window->ClipRect, offset)};
+		const bool over = windowHovered && pressLocation.ClippedIn() && pressLocation.InsidePreview();
 		const bool free = ImGui::GetActiveID() == 0 || ImGui::GetActiveID() == e.capture;
 		if (over && free) in.pointer = local;
 		if (e.lastMouse.x != mouse.x || e.lastMouse.y != mouse.y) ++e.pointerSerial;
@@ -334,7 +483,7 @@ namespace Inkeys::UI::Setting::ComponentEditor
 			e.Cancel();
 			e.fixedUntil = 0;
 		}
-		const auto presentedHit = e.instance.HitTest(local);
+		const auto presentedHit = e.instance.HitTest(local, true);
 		const double now = ImGui::GetTime();
 		const bool leftPress = ImGui::IsMouseClicked(0);
 		// 整个设置窗口都可收起 More（含组件库、其他控件和空白）；这段逻辑只随组件页提交。
@@ -347,13 +496,26 @@ namespace Inkeys::UI::Setting::ComponentEditor
 			e.instance.SetMoreExpanded(false);
 			e.dirty = true;
 		}
+		const bool hadPress = e.input.drag.Phase() != DragPhase::Idle;
+		if (e.input.DismissPanelOnPress(e.instance, inputBlocked, io.MouseClicked[0], io.MouseClicked[1],
+			windowHovered, pressLocation))
+		{
+			if (hadPress && e.input.drag.Phase() == DragPhase::Idle)
+			{
+				e.panelAtPress.reset();
+				e.ClearCapture();
+			}
+			e.dirty = true;
+		}
 		if (e.input.drag.Phase() == DragPhase::Idle && !cancelled && over && free && !ImGui::IsAnyItemHovered() && leftPress)
 		{
 			if (presentedHit.kind == PreviewHitKind::Boundary)
 				e.fixedUntil = now + 0.8;
-			else if (presentedHit.position || presentedHit.kind == PreviewHitKind::More || presentedHit.kind == PreviewHitKind::Close)
+			else if (presentedHit.position || presentedHit.kind == PreviewHitKind::More || presentedHit.kind == PreviewHitKind::Close
+				|| presentedHit.kind == PreviewHitKind::PanelItem || presentedHit.kind == PreviewHitKind::PanelControl)
 			{
 				if (presentedHit.position) e.source = *presentedHit.position;
+				if (presentedHit.panelItem) e.panelAtPress = e.panelLayout;
 				e.dirty |= e.input.Begin(e.instance, presentedHit, pointer, kind, Pt(mouse), e.revision, Design::Pixels(1));
 				ImGui::SetActiveID(e.capture, window);
 			}
@@ -373,20 +535,24 @@ namespace Inkeys::UI::Setting::ComponentEditor
 							in.edgeLighting,
 							in.dynamicLighting,
 							in.fractionalFont,
+							in.panelBelow,
+							{static_cast<double>(in.drawPenContext.paintDevice), in.drawPenContext.effectiveDpi,
+							 static_cast<double>(in.drawPenContext.pixelWidth), static_cast<double>(in.drawPenContext.pixelHeight)},
 							in.typography.revision,
 							GetThemeLightWeight(),
 							GetThemeResidentContentOpacity(),
 							GetThemeResidentBackgroundOpacityOverride(),
 							UiAnimationEnabled,
 							UiAnimationSpeedRate};
-		const bool due = e.visible.hintDeadline && in.time >= *e.visible.hintDeadline;
+		const bool due = (e.visible.hintDeadline && in.time >= *e.visible.hintDeadline)
+			|| (e.visible.panelDeadline && in.time >= *e.visible.panelDeadline);
 		const bool pointerChanged =
 			in.pointer.has_value() != e.drawnPointer.has_value() ||
 			(in.pointer && (in.pointer->x != e.drawnPointer->x || in.pointer->y != e.drawnPointer->y));
 		auto frame = e.instance.Advance(in);
 		// 静止时复用已确认的像素；动画结束的最后一帧也必须提交。
 		if (e.dirty || !e.style || *e.style != style || frame.active || e.visible.active || due || pointerChanged ||
-			!e.instance.Geometry().frameId)
+			frame.panelDeadline != e.visible.panelDeadline || !e.instance.Geometry().frameId)
 		{
 			const bool ok = SUCCEEDED(e.Render(e.preview, epoch, UINT(in.width), UINT(std::ceil(in.height)),
 									 [&] { return e.instance.Draw(e.target, frame); }));
@@ -408,7 +574,7 @@ namespace Inkeys::UI::Setting::ComponentEditor
 		e.previewReady = !inputBlocked;
 		offset = Offset(origin, e.visible);
 		local = {mouse.x - offset.x, mouse.y - offset.y};
-		const auto hit = e.instance.HitTest(local);
+		const auto hit = e.instance.HitTest(local, e.input.PanelDragging());
 		Design::PageBlockScope previewBlock("##component-preview-block");
 		auto* list = window->DrawList;
 		const int imageBegin = list->VtxBuffer.Size;
@@ -419,16 +585,21 @@ namespace Inkeys::UI::Setting::ComponentEditor
 		const bool release = pointer == e.input.drag.PointerId() && ImGui::IsMouseReleased(0);
 		const auto &palette = Design::GetPalette();
 		const auto &keys = I18nKey.SettingsUI.Component;
-		const bool clipped = window->ClipRect.Contains(mouse);
+		const PreviewPointerLocation dropLocation{local, e.visible.bounds, LocalRect(window->ClipRect, offset)};
+		const bool clipped = dropLocation.ClippedIn();
 		const auto *from = std::get_if<Position>(&e.source);
+		const auto* panelFrom = e.input.PanelSource();
 		const float step =
 			UiAnimationEnabled ? 1.f - std::exp(-io.DeltaTime * 16.f * float(UiAnimationSpeedRate)) : 1.f;
-		e.trashAmount += ((dragging ? 1.f : 0.f) - e.trashAmount) * step;
+		// 面板抓起时立即隐藏胶囊（含前次拖动的淡出），也跳过命中检测。
+		const bool panelDragging = e.input.PanelDragging();
+		if (panelDragging) e.trashAmount = 0;
+		else e.trashAmount += ((dragging ? 1.f : 0.f) - e.trashAmount) * step;
 		if (!dragging && e.trashAmount < 1.f / 255) e.trashAmount = 0;
 
 		const auto& bounds = e.visible.bounds;
 		bool trash = false;
-		if (dragging || e.trashAmount > 0)
+		if (!panelDragging && (dragging || e.trashAmount > 0))
 		{
 			const std::string trashLabel = IA(keys.TrashLabel);
 			const float padding = Design::Pixels(16), glyph = Design::Pixels(16), gap = Design::Pixels(8);
@@ -439,7 +610,7 @@ namespace Inkeys::UI::Setting::ComponentEditor
 			// 松手后冻结最后的配色，淡出期间只绘制，命中仍由当前拖动决定。
 			if (dragging)
 			{
-				trash = clipped && capsule.Contains(mouse);
+				trash = e.input.HitsTrash(dropLocation, r);
 				e.trashEnabled = !from || Remove(*published, *from, catalog).has_value();
 				e.trashHot = trash && e.trashEnabled;
 			}
@@ -470,39 +641,52 @@ namespace Inkeys::UI::Setting::ComponentEditor
 		}
 		if (dragging)
 		{
-			const ItemSource source =
-				from ? ItemSource(*from) : ItemSource(std::string_view(std::get<std::string>(e.source)));
-			const ImRect previewRect({offset.x + bounds.left, offset.y + bounds.top},
-				{offset.x + bounds.right, offset.y + bounds.bottom});
-			const bool outsidePreview = !previewRect.Contains(mouse);
-			auto gaps = clipped && !outsidePreview ? e.instance.InsertionGaps(local) : std::vector<PreviewGap>{};
-			std::vector<Position> positions;
-			for (const auto &gap : gaps)
-				positions.push_back(gap.position);
-			// 指针压在条目上：预览项可与之交换，库项就近插入到该条目所在段的合法缝。
-			const bool overItem = clipped && !outsidePreview && hit.position
-				&& (hit.kind == PreviewHitKind::Item || hit.kind == PreviewHitKind::UserDivider);
-			auto nearGaps = overItem ? e.instance.NearestGaps(local, hit.position->segment) : std::vector<PreviewGap>{};
-			std::vector<Position> nearPositions;
-			for (const auto &gap : nearGaps)
-				nearPositions.push_back(gap.position);
-			const auto drop = ResolveDragFrameDrop(e.input, e.instance, hit, clipped, now, e.dirty,
-				*published, source, catalog, trash, outsidePreview, positions,
-				overItem ? hit.position : std::nullopt, nearPositions);
-			if (drop.action == DropAction::Insert)
+			const bool outsidePreview = !dropLocation.InsidePreview();
+			DropTarget drop{panelFrom ? DropAction::NotAllowed : DropAction::Invalid, {}};
+			PanelDropTarget panelDrop;
+			std::optional<std::pair<D2D1_POINT_2F, D2D1_POINT_2F>> insertLine;
+			if (panelFrom && e.panelAtPress)
 			{
-				const auto same = [&](const auto &g) {
-					return g.position.index == drop.gap->index && g.position.segment == drop.gap->segment;
-				};
-				auto gap = std::find_if(gaps.begin(), gaps.end(), same);
-				if (gap == gaps.end()) gap = std::find_if(nearGaps.begin(), nearGaps.end(), same);
+				panelDrop = ResolvePanelFrameDrop(e.instance, *e.panelAtPress, *panelFrom, dropLocation, hit, insertLine);
+				drop.action = panelDrop.action;
+			}
+			else if (!panelFrom)
+			{
+				const ItemSource source =
+					from ? ItemSource(*from) : ItemSource(std::string_view(std::get<std::string>(e.source)));
+				auto gaps = clipped && !outsidePreview ? e.instance.InsertionGaps(local) : std::vector<PreviewGap>{};
+				std::vector<Position> positions;
+				for (const auto &gap : gaps)
+					positions.push_back(gap.position);
+				// 指针压在条目上：预览项可与之交换，库项就近插入到该条目所在段的合法缝。
+				const bool overItem = clipped && !outsidePreview && hit.position
+					&& (hit.kind == PreviewHitKind::Item || hit.kind == PreviewHitKind::UserDivider);
+				auto nearGaps = overItem ? e.instance.NearestGaps(local, hit.position->segment) : std::vector<PreviewGap>{};
+				std::vector<Position> nearPositions;
+				for (const auto &gap : nearGaps)
+					nearPositions.push_back(gap.position);
+				drop = ResolveDragFrameDrop(e.input, e.instance, hit, clipped, now, e.dirty,
+					*published, source, catalog, trash, outsidePreview, positions,
+					overItem ? hit.position : std::nullopt, nearPositions);
+				if (drop.action == DropAction::Insert)
+				{
+					const auto same = [&](const auto &g) {
+						return g.position.index == drop.gap->index && g.position.segment == drop.gap->segment;
+					};
+					auto gap = std::find_if(gaps.begin(), gaps.end(), same);
+					if (gap == gaps.end()) gap = std::find_if(nearGaps.begin(), nearGaps.end(), same);
+					insertLine.emplace(gap->start, gap->end);
+				}
+			}
+			if (insertLine)
+			{
 				auto follow = [&](std::optional<ImVec2> &old, D2D1_POINT_2F dest) {
 					if (!old) old = ImVec2(dest.x, dest.y);
 					old->x += (dest.x - old->x) * step;
 					old->y += (dest.y - old->y) * step;
 					return ImVec2(offset.x + old->x, offset.y + old->y);
 				};
-				const auto a = follow(e.cursorStart, gap->start), b = follow(e.cursorEnd, gap->end);
+				const auto a = follow(e.cursorStart, insertLine->first), b = follow(e.cursorEnd, insertLine->second);
 				const float thickness = Design::Pixels(3);
 				window->DrawList->AddLine(a, b, palette.accent, thickness);
 				for (auto point : {a, b})
@@ -517,14 +701,14 @@ namespace Inkeys::UI::Setting::ComponentEditor
 			// 预览外或垃圾桶上仍说明取消添加/不可删除。
 			const bool notHereInPreview = !outsidePreview && !trash
 				&& (drop.action == DropAction::CancelAdd || drop.action == DropAction::NotAllowed);
-			const char* hint = notHereInPreview ? keys.DragNotHere
+			const char* hint = notHereInPreview || (panelFrom && drop.action == DropAction::NotAllowed) ? keys.DragNotHere
 				: drop.action == DropAction::Swap      ? keys.DragSwap
 				: drop.action == DropAction::Insert     ? keys.DragInsert
 				: drop.action == DropAction::Store     ? keys.DragStore
 				: drop.action == DropAction::Delete    ? keys.DragDelete
 				: drop.action == DropAction::CancelAdd ? keys.DragCancelAdd
 				: drop.action == DropAction::NotAllowed ? keys.DragNotAllowed : keys.DragNotHere;
-			const bool danger = drop.action == DropAction::Delete || e.trashHot;
+			const bool danger = drop.action == DropAction::Delete || (!panelDragging && e.trashHot);
 			const std::optional<COLORREF> outline = danger ? std::optional<COLORREF>(RGB(
 				(palette.criticalText >> IM_COL32_R_SHIFT) & 255, (palette.criticalText >> IM_COL32_G_SHIFT) & 255,
 				(palette.criticalText >> IM_COL32_B_SHIFT) & 255)) : std::nullopt;
@@ -532,8 +716,9 @@ namespace Inkeys::UI::Setting::ComponentEditor
 			const ImVec2 ghostOrigin{std::clamp(mouse.x - w / 2, 0.f, (std::max)(0.f, io.DisplaySize.x - w)),
 									 std::clamp(mouse.y - h / 2, 0.f, (std::max)(0.f, io.DisplaySize.y - h))};
 			if (SUCCEEDED(e.Render(e.overlay, epoch, w, h, [&] {
-					return e.instance.DrawGhost(e.target, e.source, {mouse.x - ghostOrigin.x, mouse.y - ghostOrigin.y},
-												IW(hint), outline);
+					const D2D1_POINT_2F point{mouse.x - ghostOrigin.x, mouse.y - ghostOrigin.y};
+					return panelFrom ? e.instance.DrawGhost(e.target, *panelFrom, point, IW(hint))
+						: e.instance.DrawGhost(e.target, e.source, point, IW(hint), outline);
 				})))
 				e.overlay.Image(ImGui::GetForegroundDrawList(), ghostOrigin, {0, 0, float(w), float(h)});
 			else
@@ -543,7 +728,19 @@ namespace Inkeys::UI::Setting::ComponentEditor
 				e.Cancel();
 				Wake();
 			}
-			if (release && DragActive())
+			if (release && DragActive() && panelFrom)
+			{
+				CommitPanelDrop(e.input, e.instance, buttons, e.panelAtPress, *panelFrom, panelDrop,
+					published->sizeMode == BarSizeMode::Compact, pointer, Pt(mouse), queueWrite);
+				e.panelAtPress.reset();
+				e.ClearCapture();
+				if (const auto layout = buttons.ReadPanelLayout(); e.panelLayout != layout)
+				{
+					e.panelLayout = layout;
+					e.instance.SetPanelLayout(e.panelLayout, ++e.revision);
+				}
+			}
+			else if (release && DragActive())
 			{
 				const auto sourceRevision = e.input.drag.Payload().token;
 				e.input.drag.Release(pointer, Pt(mouse));
@@ -596,6 +793,6 @@ namespace Inkeys::UI::Setting::ComponentEditor
 			Wake();
 		}
 		FinishPreviewBlock(previewBlock, *list, imageBegin, imageEnd, pageOpacity);
-		if (e.dirty || dragging || e.trashAmount > 0 || frame.active || frame.hintDeadline) Wake();
+		if (e.dirty || dragging || e.trashAmount > 0 || frame.active || frame.hintDeadline || frame.panelDeadline) Wake();
 	}
 }

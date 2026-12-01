@@ -1083,6 +1083,8 @@
     <ClCompile Include="Inkeys\UI\Bar\Bar.Presentation.Test.cpp" />
     <ClCompile Include="Inkeys\UI\Bar\Bar.Main.cppm" />
     <ClCompile Include="Inkeys\UI\Bar\Bar.RenderLoop.cpp" />
+    <ClCompile Include="Inkeys\UI\Bar\Bar.DrawAttribute.cpp" />
+    <ClCompile Include="Inkeys\UI\Bar\Bar.DrawAttribute.cppm" />
     <ClCompile Include="Inkeys\UI\Bar\Bar.PenPreviewRendering.cpp" />
     <ClCompile Include="Inkeys\UI\Bar\Bar.PenPreviewRendering.cppm" />
     <ClCompile Include="Inkeys\UI\UI3\UI3.Lighting.cppm" />

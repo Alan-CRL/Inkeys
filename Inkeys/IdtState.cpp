@@ -1988,6 +1988,12 @@ Inkeys::Business::PenWidth::Context GetPenWidthContext()
 {
     return GetStateModeSnapshot().penWidthContext;
 }
+Inkeys::Business::PenWidth::Context ReadPenWidthContext()
+{
+	// 预览只借用显示与设备上下文，不读取工作区画笔偏好。
+	std::scoped_lock lock(stateModeTransitionMutex);
+	return stateMode.penWidthContext;
+}
 bool ApplyPenWidthContext(Inkeys::Business::PenWidth::Context context)
 {
     {

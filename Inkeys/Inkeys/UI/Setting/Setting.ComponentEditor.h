@@ -8,14 +8,17 @@
 #endif
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <string_view>
+#include <utility>
 #include <variant>
 #include <vector>
 
 import Inkeys.Other.Config;
 import Inkeys.UI.Bar.LayoutModel;
+import Inkeys.UI.Bar.PanelLayoutModel;
 import Inkeys.UI.UI3.DragSession;
 
 extern "C++" {
@@ -27,6 +30,23 @@ namespace Inkeys::UI::Setting::ComponentEditor
 	void Draw(ImGuiWindow* scrollWindow, void (*queueWrite)(), float pageOpacity, bool inputBlocked);
 	void BeginLibraryDrag(const char* componentId, ImVec2 screenPoint, bool touch);
 	bool DragActive();
+	bool TestPanelLayoutWatcher(const Bar::BarLayoutModel& fixture, bool geometry = false, bool changeSize = false);
+
+	using PreviewPressIdentity = std::variant<Bar::Position, Bar::PanelItemRef>;
+
+	// 裁剪区和已呈现预览均换算到纹理坐标，与命中测试共用同一个指针位置。
+	struct PreviewPointerLocation
+	{
+		D2D1_POINT_2F point;
+		D2D1_RECT_F preview, clip;
+
+		bool Inside(D2D1_RECT_F rect) const
+		{
+			return point.x >= rect.left && point.x < rect.right && point.y >= rect.top && point.y < rect.bottom;
+		}
+		bool ClippedIn() const { return Inside(clip); }
+		bool InsidePreview() const { return Inside(preview); }
+	};
 
 	// 设置宿主的预览按压与拖动交接，使用同一个 DragSession 持有指针。
 	template<class Instance, class Hit>
@@ -34,8 +54,30 @@ namespace Inkeys::UI::Setting::ComponentEditor
 	{
 		UI3::DragSession drag;
 		Hit pressed;
+		std::optional<PreviewPressIdentity> pressedIdentity;
 		double moreSince = -1;
 		bool moreHoverConsumed = false;
+
+		static std::optional<PreviewPressIdentity> Identity(const Hit& hit)
+		{
+			if (hit.panelItem) return PreviewPressIdentity{*hit.panelItem};
+			if (hit.position) return PreviewPressIdentity{*hit.position};
+			return std::nullopt;
+		}
+
+		bool SameIdentity(const Hit& hit) const
+		{
+			const auto identity = Identity(hit);
+			if (!identity || !pressedIdentity)
+				return !identity && !pressedIdentity && hit.panelControl == pressed.panelControl;
+			if (const auto* pos = std::get_if<Bar::Position>(&*identity))
+			{
+				const auto* prior = std::get_if<Bar::Position>(&*pressedIdentity);
+				return prior && pos->segment == prior->segment && pos->index == prior->index;
+			}
+			const auto* prior = std::get_if<Bar::PanelItemRef>(&*pressedIdentity);
+			return prior && std::get<Bar::PanelItemRef>(*identity) == *prior;
+		}
 
 		bool CloseHeld() const
 		{
@@ -46,6 +88,7 @@ namespace Inkeys::UI::Setting::ComponentEditor
 			D2D1_POINT_2F point, std::uint64_t revision, float pixelsPerDip)
 		{
 			pressed = hit;
+			pressedIdentity = Identity(hit);
 			drag.Press(pointer, kind, point, {revision}, pixelsPerDip);
 			return instance.Press(hit);
 		}
@@ -59,8 +102,11 @@ namespace Inkeys::UI::Setting::ComponentEditor
 				dirty |= instance.SetClosePressed(over && hit.kind == decltype(hit.kind)::Close && down);
 				return true;
 			}
-			return !drag.Move(pointer, point)
-				|| (pressed.position && instance.Lift(*pressed.position, drag.Payload().token));
+			if (!drag.Move(pointer, point)) return true;
+			if (!pressedIdentity) return false;
+			if (const auto* pos = std::get_if<Bar::Position>(&*pressedIdentity))
+				return instance.Lift(*pos, drag.Payload().token);
+			return instance.LiftPanelItem(std::get<Bar::PanelItemRef>(*pressedIdentity), drag.Payload().token);
 		}
 
 		bool Release(Instance& instance, std::uint32_t pointer, D2D1_POINT_2F point, const Hit& hit,
@@ -78,13 +124,12 @@ namespace Inkeys::UI::Setting::ComponentEditor
 			{
 				if (drag.Release(pointer, point) != UI3::DragSession::ReleaseResult::Click) return false;
 				// 普通点击只激活按下时同版本的同一项，拖放由宿主单独提交。
-				const bool samePosition = hit.position.has_value() == pressed.position.has_value()
-					&& (!hit.position || (hit.position->segment == pressed.position->segment
-						&& hit.position->index == pressed.position->index));
-				if (over && hit.kind == pressed.kind && samePosition && pressRevision == revision)
+				if (over && hit.kind == pressed.kind && SameIdentity(hit) && pressRevision == revision)
 					dirty |= instance.Activate(hit);
 			}
 			Cancel(instance);
+			// 清空等沙盒空操作也要重画松手后的视觉。
+			dirty = true;
 			return true;
 		}
 
@@ -109,9 +154,34 @@ namespace Inkeys::UI::Setting::ComponentEditor
 			return false;
 		}
 
+		bool DismissPanelOnPress(Instance& instance, bool inputBlocked, bool leftPressed, bool rightPressed,
+			bool windowHovered, const PreviewPointerLocation& pointer)
+		{
+			if (inputBlocked || (!leftPressed && !rightPressed) || !windowHovered
+				|| !pointer.ClippedIn() || !pointer.InsidePreview()
+				|| !instance.ShouldDismissPanelOnPress(true, pointer.point)) return false;
+			instance.ClosePanel();
+			if (drag.Phase() != UI3::DragPhase::Idle
+				&& (pressed.kind == decltype(pressed.kind)::PanelItem || pressed.kind == decltype(pressed.kind)::PanelControl))
+				Cancel(instance);
+			return true;
+		}
+
+		const Bar::PanelItemRef* PanelSource() const
+		{
+			return pressedIdentity ? std::get_if<Bar::PanelItemRef>(&*pressedIdentity) : nullptr;
+		}
+		bool PanelDragging() const { return drag.Phase() == UI3::DragPhase::Dragging && PanelSource(); }
+		bool HitsTrash(const PreviewPointerLocation& pointer, D2D1_RECT_F capsule) const
+		{
+			return drag.Phase() == UI3::DragPhase::Dragging && !PanelDragging()
+				&& pointer.ClippedIn() && pointer.Inside(capsule);
+		}
+
 		void Cancel(Instance& instance)
 		{
 			drag.Cancel();
+			pressedIdentity.reset();
 			moreSince = -1;
 			moreHoverConsumed = false;
 			instance.ReleasePress();
@@ -165,6 +235,112 @@ namespace Inkeys::UI::Setting::ComponentEditor
 		if (!from) return {DropAction::CancelAdd, {}};
 		if (!Bar::Remove(model, *from, catalog)) return {DropAction::NotAllowed, {}};
 		return {trash || outsidePreview ? DropAction::Delete : DropAction::Invalid, {}};
+	}
+
+	struct PanelDropTarget
+	{
+		DropAction action = DropAction::NotAllowed;
+		std::optional<Bar::PanelItemRef> gap;
+	};
+
+	inline PanelDropTarget ResolvePanelDrop(const Bar::PanelLayoutValues& values, Bar::PanelItemRef source,
+		bool trash, bool outsidePreview, const std::vector<Bar::PanelItemRef>& gaps,
+		std::optional<Bar::PanelItemRef> over = std::nullopt)
+	{
+		if (trash || outsidePreview || static_cast<std::size_t>(source.list) >= values.lists.size()) return {};
+		const auto size = values[source.list].size();
+		if (source.index >= size || (over && over->list != source.list)) return {};
+		// 缝隙使用移除前的模型下标，同列表中的合法缝隙优先于交换。
+		for (auto gap : gaps)
+			if (gap.list == source.list && gap.index <= size) return {DropAction::Insert, gap};
+		if (over && over->index < size && *over != source) return {DropAction::Swap, over};
+		return {};
+	}
+
+	// 面板拖动的几何门禁和插入线都由设置宿主统一解析。
+	template<class Instance, class Hit>
+	PanelDropTarget ResolvePanelFrameDrop(const Instance& instance, const Bar::PanelLayoutValues& values,
+		Bar::PanelItemRef source, const PreviewPointerLocation& pointer, const Hit& hit,
+		std::optional<std::pair<D2D1_POINT_2F, D2D1_POINT_2F>>& insertLine)
+	{
+		if (!pointer.ClippedIn() || !pointer.InsidePreview() || hit.panelOverlay
+			|| (hit.kind != decltype(hit.kind)::PanelItem && hit.kind != decltype(hit.kind)::PanelSurface)) return {};
+		const auto gaps = instance.PanelGaps(pointer.point);
+		std::vector<Bar::PanelItemRef> positions;
+		for (const auto& gap : gaps) positions.push_back(gap.position);
+		const auto drop = ResolvePanelDrop(values, source, false, false, positions,
+			hit.kind == decltype(hit.kind)::PanelItem ? hit.panelItem : std::nullopt);
+		if (drop.action == DropAction::Insert)
+			for (const auto& gap : gaps)
+				if (drop.gap == gap.position)
+				{
+					insertLine.emplace(gap.start, gap.end);
+					break;
+				}
+		return drop;
+	}
+
+	inline bool ApplyPanelDropOrder(Bar::PanelList& items, Bar::PanelItemRef source, Bar::PanelItemRef target,
+		DropAction action, bool compact)
+	{
+		if (source.list != target.list) return false;
+		if (action == DropAction::Swap) return Bar::Swap(items, source.index, target.index);
+		if (action != DropAction::Insert) return false;
+		const auto to = target.index > source.index ? target.index - 1 : target.index;
+		if (!compact || source.list != Bar::PanelListId::EraserActions) return Bar::Move(items, source.index, to);
+		if (source.index >= items.size() || target.index > items.size()) return false;
+
+		// 小尺寸的清空以及被省略的边缘分割线保留原下标，只排列可见动作。
+		const auto first = std::find_if(items.begin(), items.end(), [](const auto& item) { return item != "Clear"; });
+		const auto last = std::find_if(items.rbegin(), items.rend(), [](const auto& item) { return item != "Clear"; });
+		const auto visible = [&](std::size_t index)
+		{
+			const auto it = items.begin() + index;
+			return *it != "Clear" && (*it != "Divider" || (it != first && it + 1 != last.base()));
+		};
+		if (!visible(source.index)) return false;
+
+		Bar::PanelList ordered;
+		std::vector<std::size_t> slots;
+		std::size_t fromVisible = 0, toVisible = 0;
+		for (std::size_t i = 0; i < items.size(); ++i)
+		{
+			if (!visible(i)) continue;
+			if (i < source.index) ++fromVisible;
+			if (i < target.index && i != source.index) ++toVisible;
+			ordered.push_back(items[i]);
+			slots.push_back(i);
+		}
+		if (!Bar::Move(ordered, fromVisible, toVisible)) return false;
+		for (std::size_t i = 0; i < slots.size(); ++i) items[slots[i]] = ordered[i];
+		return true;
+	}
+
+	// 按下时的快照仍生效才提交；过期、原位或非法放下都回位。
+	template<class Instance, class Hit, class Buttons, class QueueWrite>
+	bool CommitPanelDrop(PreviewPressInput<Instance, Hit>& input, Instance& instance, Buttons& buttons,
+		const std::optional<Bar::PanelLayoutValues>& expected, Bar::PanelItemRef source,
+		const PanelDropTarget& drop, bool compact, std::uint32_t pointer, D2D1_POINT_2F point, QueueWrite queueWrite)
+	{
+		const auto revision = input.drag.Payload().token;
+		if (input.drag.Release(pointer, point) != UI3::DragSession::ReleaseResult::Drop) return false;
+		bool applied = false;
+		if (expected && drop.gap && static_cast<std::size_t>(source.list) < expected->lists.size())
+		{
+			auto next = *expected;
+			if (ApplyPanelDropOrder(next[source.list], source, *drop.gap, drop.action, compact))
+			{
+				const auto result = buttons.ApplyPanelLayout(*expected, next);
+				if (result == decltype(result)::Applied)
+				{
+					queueWrite();
+					instance.PlacePanelItem(next, *drop.gap, drop.action == DropAction::Swap, revision);
+					applied = true;
+				}
+			}
+		}
+		input.Cancel(instance);
+		return applied;
 	}
 
 	// 设置宿主在拖动帧中用同一个已呈现命中决定落点和 More 停留。

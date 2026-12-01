@@ -56,7 +56,11 @@ class BarGeometryAttributeTestAccess
 public:
 	static const BarButtonClass& Button(const BarGeometryAttributePanel& p, int item) { return *p.buttons_[item]; }
 	static bool CarouselArmed(const BarGeometryAttributePanel& p) { return p.carouselArmed_; }
-	static unsigned CarouselSides(const BarGeometryAttributePanel& p) { return p.carouselSides_; }
+	static unsigned CarouselSides(const BarGeometryAttributePanel& p)
+	{
+		std::lock_guard lock(p.carouselMutex_);
+		return p.carouselSides_;
+	}
 	static auto Categories(const BarGeometryAttributePanel& p) { return p.categoryList_.Snapshot(); }
 	static void CategoryVisible(BarGeometryAttributePanel& p,int item,bool visible) { p.buttons_[item]->userVisible = visible; }
 	static auto CarouselDeadline(const BarGeometryAttributePanel& p) { return p.carouselDeadline_; }
@@ -209,6 +213,11 @@ namespace
 
 namespace Inkeys::UI::Bar
 {
+	unsigned GeometryCarouselSidesForTest(const BarGeometryAttributePanel& panel)
+	{
+		return BarGeometryAttributeTestAccess::CarouselSides(panel);
+	}
+
 	int RunGeometryAttributeOffscreenTest()
 	{
 		// 只初始化 UI 共享设备与纹理，不创建 HWND、不启动主窗口或后台交互线程。

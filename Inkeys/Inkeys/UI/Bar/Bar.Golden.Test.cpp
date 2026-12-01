@@ -18,6 +18,7 @@
 #include <array>
 #include <charconv>
 #include <chrono>
+#include <cstddef>
 #include <cstdio>
 #include <cstdint>
 #include <crtdbg.h>
@@ -33,6 +34,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 module Inkeys.UI.Bar;
@@ -285,7 +287,20 @@ namespace Inkeys::UI::Bar
 		HRESULT RenderMain(const Scene& scene, Pixels& pixels, const BarGoldenMainSceneHost* host = nullptr)
 		{
 			auto& owner = barUISet;
-			(void)owner.InitializeStartupPlacement(Inkeys::UI::StartupPlacement::CenteredBottomBar);
+			const auto* drawMatch = host && host->drawMatch ? &*host->drawMatch : nullptr;
+			if (drawMatch)
+			{
+				owner.barStyle.requestedSizeMode.store(static_cast<int>(drawMatch->size));
+				BarUiEdgeLightingEnabled = false;
+				// 已选中时也会推进修订号，粗细提交必须取切换后的修订。
+				if (!ChangeStateModeToPenTool(drawMatch->pen)
+					&& PenToolSelectionWouldChange(drawMatch->pen)) return E_FAIL;
+				if (!SetPenWidthPresetIfRevision(static_cast<int>(Business::PenWidth::Preset::Medium),
+					StateModeTransitionRevision(), false) || !SetPenColor(drawMatch->color, false)) return E_FAIL;
+			}
+			// 向下的面板由顶栏的位置派生，底部吸附会强制向上。
+			(void)owner.InitializeStartupPlacement(drawMatch && drawMatch->below
+				? Inkeys::UI::StartupPlacement::CenteredTopBarRight : Inkeys::UI::StartupPlacement::CenteredBottomBar);
 			InitializeUI(owner);
 			// InitializeUI 的 Zoom 启动采样只用于初始布局；首帧之前覆盖所有显示派生值。
 			owner.barStyle.dpiZoom = owner.barStyle.uiBaseZoom = 1;
@@ -294,6 +309,14 @@ namespace Inkeys::UI::Bar
 			owner.superellipseMap[BarUISetSuperellipseEnum::MainButton]->x.SetDirect(300);
 			owner.superellipseMap[BarUISetSuperellipseEnum::MainButton]->y.SetDirect(900);
 			owner.barButtonSet.PresetInitialization(); owner.barButtonSet.RegisterBuiltInComponents();
+			if (drawMatch)
+			{
+				// 绘制读取已提交列表。先初始化快照，再走与产品相同的面板排序提交。
+				owner.barButtonSet.InitializeBarLayout();
+				const auto current = owner.barButtonSet.ReadPanelLayout();
+				if (!current || owner.barButtonSet.ApplyPanelLayout(*current, drawMatch->layout)
+					== BarButtonSetClass::ApplyResult::Stale) return E_FAIL;
+			}
 			owner.barButtonSet.Load(); owner.barButtonSet.StateUpdate();
 			bool capture = false;
 			auto callback = CreateBarOffscreenRenderCallback(owner, [&](const auto& info)->BOOL
@@ -389,6 +412,16 @@ namespace Inkeys::UI::Bar
 			{
 				if (!pressedButton) return E_FAIL;
 				SetButtonPressedVisual(*pressedButton, true);
+			}
+			if (drawMatch && drawMatch->menu)
+			{
+				if (!advance(90)) return E_FAIL;
+				auto& draw = owner.barState.drawAttributeBar;
+				draw.penTypeMenuAnchorMode = static_cast<int>(GetCommittedStateModeSnapshot().Pen.ModeSelect);
+				draw.penTypeMenuOpenBelow = owner.barState.widgetPosition.primaryBar.load();
+				draw.penTypeMenuDirectionLocked = true;
+				draw.penTypeMenuOpen = true;
+				owner.UpdateRendering(false);
 			}
 			if (!advance(360)) return E_FAIL;
 			capture = true; BarAtomic::renderOnceFlag = true;

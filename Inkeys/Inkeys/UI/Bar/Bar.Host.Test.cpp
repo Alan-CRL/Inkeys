@@ -8,6 +8,7 @@
 #include "../../../IdtI18n.h"
 #include "../../../resource.h"
 #include "../../Drawing/Draw3/Draw3.ShapeInteraction.h"
+#include "../../Drawing/Draw3/Draw3.Product.h"
 #include "../../Log/Log.h"
 #include "../../Window/Window.Legacy.hpp"
 #ifndef NOMINMAX
@@ -18,8 +19,10 @@
 #include <wrl/client.h>
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <climits>
 #include <cmath>
+#include <cstddef>
 #include <cstdio>
 #include <cstdint>
 #include <crtdbg.h>
@@ -29,11 +32,13 @@
 #include <functional>
 #include <iterator>
 #include <locale>
+#include <memory>
 #include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <variant>
 #include <utility>
 #include <vector>
 #include "../Setting/Setting.Motion.h"
@@ -43,10 +48,14 @@ module Inkeys.UI.Bar;
 import :Main;
 import :ContentInstance;
 import :MainContent;
+import Inkeys.UI.Bar.A2;
 import Inkeys.UI.Bar.LayoutModel;
+import Inkeys.UI.Bar.EraserAttributeMotion;
+import Inkeys.UI.Bar.PanelLayoutModel;
 import Inkeys.Other.Config;
 import :Theme;
 import Inkeys.UI.RenderPipeline;
+import Inkeys.UI.UI3.Material;
 import Inkeys.Text.Font;
 #include "../Setting/Setting.ComponentEditor.h"
 
@@ -210,6 +219,79 @@ namespace Inkeys::UI::Bar
 		}
 
 		// 测试自建的第二宿主：自己的内容绘制器 + 自己的帧目标，不借用主栏的任何目标资源。
+
+		// 只统计原比较区域，失败图保留差异边界附近的像素以便定位控件。
+		void CheckPanelPixels(Report& report, const std::string& name, const Frame& preview, const Frame& reference,
+			const auto& includes, std::size_t minimumPainted = 0, std::optional<D2D1_RECT_F> panelRegion = {})
+		{
+			const auto check = name + ".pixels";
+			if (!preview.Valid() || !reference.Valid() || preview.width != reference.width || preview.height != reference.height)
+			{
+				report.Check(false, check, Difference(reference, preview));
+				return;
+			}
+			const LONG width = static_cast<LONG>(reference.width), height = static_cast<LONG>(reference.height);
+			RECT bounds{width, height, 0, 0};
+			POINT first{};
+			std::size_t differing = 0, previewPainted = 0, referencePainted = 0;
+			for (LONG y = 0; y < height; ++y)
+				for (LONG x = 0; x < width; ++x)
+				{
+					if (!includes(x, y)) continue;
+					const auto i = (static_cast<std::size_t>(y) * width + x) * 4;
+					if (!panelRegion || (x >= panelRegion->left && x < panelRegion->right
+						&& y >= panelRegion->top && y < panelRegion->bottom))
+					{
+						previewPainted += preview.bytes[i + 3] != 0;
+						referencePainted += reference.bytes[i + 3] != 0;
+					}
+					if (std::memcmp(preview.bytes.data() + i, reference.bytes.data() + i, 4) == 0) continue;
+					if (differing++ == 0) first = {x, y};
+					bounds.left = (std::min)(bounds.left, x);
+					bounds.top = (std::min)(bounds.top, y);
+					bounds.right = (std::max)(bounds.right, x + 1);
+					bounds.bottom = y + 1;
+				}
+			if (differing == 0)
+			{
+				report.Check(previewPainted >= minimumPainted && referencePainted >= minimumPainted, check,
+					"differing=0, preview painted=" + std::to_string(previewPainted) + ", real painted=" + std::to_string(referencePainted));
+				return;
+			}
+
+			std::ostringstream detail;
+			detail << "first=(" << first.x << ',' << first.y << ") differing=" << differing
+				<< " bounds=[" << bounds.left << ',' << bounds.top << ")-[" << bounds.right << ',' << bounds.bottom
+				<< ") [left,top to right,bottom exclusive]";
+			constexpr LONG context = 12;
+			const POINT origin{(std::max)(0L, bounds.left - context), (std::max)(0L, bounds.top - context)};
+			const SIZE size{(std::min)(width, bounds.right + context) - origin.x,
+				(std::min)(height, bounds.bottom + context) - origin.y};
+			const auto directory = std::filesystem::path(L"Build/ui3-host/match-fail") / name;
+			Frame sample, real;
+			std::error_code error;
+			std::filesystem::create_directories(directory, error);
+			if (!error && Crop(preview, origin, size, sample) && Crop(reference, origin, size, real))
+			{
+				Dump(directory, "preview", sample);
+				Dump(directory, "reference", real);
+				// 差值按 BGRA 四通道分别保存，原检查范围之外置零。
+				for (LONG y = 0; y < size.cy; ++y)
+					for (LONG x = 0; x < size.cx; ++x)
+					{
+						const auto i = (static_cast<std::size_t>(y) * size.cx + x) * 4;
+						const bool compared = includes(x + origin.x, y + origin.y);
+						for (std::size_t channel = i; channel < i + 4; ++channel)
+							sample.bytes[channel] = compared ? static_cast<BYTE>(std::abs(
+								static_cast<int>(sample.bytes[channel]) - real.bytes[channel])) : 0;
+					}
+				Dump(directory, "abs-diff", sample);
+				detail << " crop-origin=(" << origin.x << ',' << origin.y << ") " << directory.generic_string();
+			}
+			else detail << " could not dump crops" << (error ? ": " + error.message() : "");
+			report.Check(false, check, detail.str());
+		}
+
 		class SecondHost
 		{
 		public:
@@ -578,6 +660,1863 @@ namespace Inkeys::UI::Bar
 					return;
 				}
 				report.Check(false,"preview.match.select-missing");
+			}
+		}
+
+
+		D2D1_POINT_2F Center(D2D1_RECT_F r)
+		{
+			return D2D1::Point2F((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+		}
+		PreviewHit EraserAnchor(const PreviewGeometry& geometry, const BarLayoutModel& model)
+		{
+			for (const auto& hit : geometry.items)
+				if (hit.position && model[hit.position->segment][hit.position->index].Id == BarButtonId::Eraser) return hit;
+			return {};
+		}
+		PreviewHit EraserAnchor(const BarContentInstance& preview, const BarLayoutModel& model)
+		{
+			return EraserAnchor(preview.Geometry(), model);
+		}
+		PreviewHit EraserControl(const BarContentInstance& preview, int item)
+		{
+			for (const auto& hit : preview.Geometry().panelItems)
+				if ((hit.kind == PreviewHitKind::PanelItem || hit.kind == PreviewHitKind::PanelControl)
+					&& hit.panelControl == static_cast<std::size_t>(item)) return hit;
+			return {};
+		}
+		PreviewInputs EraserPreviewInputs(BarSizeMode size)
+		{
+			PreviewInputs input;
+			input.width = 1000; input.height = 620;
+			input.sizeMode = size;
+			input.targetHeight = ResolveBarSizeMetrics(size).barHeight;
+			input.edgeLighting = input.dynamicLighting = false;
+			input.time = std::chrono::steady_clock::time_point{} + std::chrono::seconds(2);
+			input.typography = BarContentInstance::CurrentTypography();
+			const auto assets = Pipeline::GetSharedAssets();
+			input.writeFactory = assets.dwriteFactory.Get();
+			input.fonts = assets.fontCollection.Get();
+			return input;
+		}
+		PanelLayoutValues DefaultPanelValues()
+		{
+			PanelLayoutValues values;
+			for (std::size_t i = 0; i < values.lists.size(); ++i)
+				values.lists[i] = DefaultList(static_cast<PanelListId>(i));
+			return values;
+		}
+
+		struct PanelMatchMainLayouts
+		{
+			BarLayoutConfigValues original = config.GetBarLayout();
+			int originalSize = barUISet.barStyle.appliedSizeMode.load();
+			BarLayoutModel large = Reset(BarSizeMode::Large), compact = Reset(BarSizeMode::Compact);
+
+			explicit PanelMatchMainLayouts(std::string_view anchor)
+			{
+				// 两档使用不同的锚点槽位，避免预览和实栏同时采用错误次序。
+				auto& a1 = compact[Segment::A1];
+				const auto item = std::find_if(a1.begin(), a1.end(), [anchor](const auto& entry) { return entry.Id == anchor; });
+				if (item != a1.end()) std::rotate(item, std::next(item), a1.end());
+				config.ReplaceBarLayout(ToConfig(compact, compact.sizeMode, ToConfig(large, large.sizeMode, original)), false);
+			}
+			~PanelMatchMainLayouts()
+			{
+				barUISet.barStyle.appliedSizeMode.store(originalSize);
+				config.ReplaceBarLayout(original, false);
+			}
+			bool Matches(const BarLayoutModel& model, BarSizeMode size, std::string_view anchor) const
+			{
+				const auto& a1 = (size == BarSizeMode::Compact ? compact : large)[Segment::A1];
+				const auto item = std::find_if(a1.begin(), a1.end(), [anchor](const auto& entry) { return entry.Id == anchor; });
+				const auto index = static_cast<std::size_t>(item - a1.begin());
+				const auto& loaded = model[Segment::A1];
+				return model.sizeMode == size && item != a1.end() && index < loaded.size() && loaded[index].Id == anchor;
+			}
+		};
+
+		void CheckMatchingEraserPanel(Report& report)
+		{
+			using namespace Inkeys::Drawing::Draw3::SpeedEraser;
+			const PanelMatchMainLayouts layouts(BarButtonId::Eraser);
+			auto owner = std::make_unique<BarUISetClass>();
+			owner->barButtonSet.PresetInitialization();
+			owner->barButtonSet.RegisterBuiltInComponents();
+			owner->barButtonSet.InitializeBarLayout();
+			const auto original = owner->barButtonSet.ReadPanelLayout();
+			if (!original) { report.Check(false, "preview.match.panel.eraser.snapshot"); return; }
+			struct Restore
+			{
+				BarUISetClass& owner;
+				const PanelLayoutValues& original;
+				bool animation = UiAnimationEnabled;
+				bool dark = barUISet.barStyle.darkStyle;
+				int shape = config.Drawing.Eraser.Shape.load();
+				int pattern = config.Drawing.Eraser.CursorPattern.load();
+				int theme = config.Drawing.Eraser.CursorTheme.load();
+				int diameter = config.Drawing.Eraser.BaseDiameterDip.load();
+				int sensitivity = config.Drawing.Eraser.Sensitivity.load();
+				bool automatic = config.Drawing.Eraser.Automatic.load();
+				bool palm = config.Drawing.PalmEraser.Enabled.load();
+				~Restore()
+				{
+					if (const auto current = owner.barButtonSet.ReadPanelLayout(); current && *current != original)
+						owner.barButtonSet.ApplyPanelLayout(*current, original);
+					UiAnimationEnabled = animation;
+					barUISet.barStyle.darkStyle = dark;
+					config.Drawing.Eraser.Shape = shape;
+					config.Drawing.Eraser.CursorPattern = pattern;
+					config.Drawing.Eraser.CursorTheme = theme;
+					config.Drawing.Eraser.BaseDiameterDip = diameter;
+					config.Drawing.Eraser.Sensitivity = sensitivity;
+					config.Drawing.Eraser.Automatic = automatic;
+					config.Drawing.PalmEraser.Enabled = palm;
+					SetThemeStyleSource(nullptr);
+				}
+			} restore{*owner, *original};
+			UiAnimationEnabled = false;
+			// 离屏测试无后台线程，直接给实栏设置沙盒默认偏好，避免触发业务发布或写盘。
+			const InputSettings preferences;
+			config.Drawing.Eraser.Shape = static_cast<int>(preferences.shape);
+			config.Drawing.Eraser.CursorPattern = static_cast<int>(preferences.cursorPattern);
+			config.Drawing.Eraser.CursorTheme = static_cast<int>(preferences.cursorTheme);
+			config.Drawing.Eraser.BaseDiameterDip = static_cast<int>(preferences.baseSize);
+			config.Drawing.Eraser.Sensitivity = static_cast<int>(preferences.sensitivity);
+			config.Drawing.Eraser.Automatic = preferences.automaticEnabled;
+			config.Drawing.PalmEraser.Enabled = ConfigDetail::GetDefaultLargeScreenDevice();
+			SetThemeStyleSource(&owner->barStyle);
+			const auto assets = Pipeline::GetSharedAssets();
+			owner->barMedia.formatCache = std::make_unique<FormatCache>(assets.dwriteFactory.Get());
+			owner->superellipseMap[BarUISetSuperellipseEnum::MainButton] =
+				std::make_shared<UiSuperellipseClass>(0,0,80,80,3.0,1.0,std::nullopt,std::nullopt);
+			owner->shapeMap[BarUISetShapeEnum::MainBar] =
+				std::make_shared<UiShapeClass>(0,0,1,1,8,8,1,std::nullopt,std::nullopt);
+			const auto defaults = DefaultPanelValues();
+			auto custom = defaults;
+			custom[PanelListId::EraserSizes] = {"Large","Small","Medium"};
+			custom[PanelListId::EraserActions] = {"Palm","Divider","Clear","Automatic"};
+			for (const auto* values : {&defaults, static_cast<const PanelLayoutValues*>(&custom)})
+			{
+				const auto current = owner->barButtonSet.ReadPanelLayout();
+				if (current && *current != *values)
+					owner->barButtonSet.ApplyPanelLayout(*current, *values);
+				for (const auto size : {BarSizeMode::Large, BarSizeMode::Compact})
+				for (const bool below : {false, true})
+				for (const bool dark : {false, true})
+				{
+					const std::string name = std::string("preview.match.panel.eraser.")
+						+ (size == BarSizeMode::Large ? "large." : "compact.")
+						+ (below ? "below." : "above.") + (dark ? "dark." : "light.")
+						+ (values == &defaults ? "default" : "custom");
+					owner->barStyle.darkStyle = dark;
+					barUISet.barStyle.darkStyle = dark;
+					owner->barStyle.appliedSizeMode.store(static_cast<int>(size));
+					barUISet.barStyle.appliedSizeMode.store(static_cast<int>(size));
+					owner->barState.fold = false;
+					owner->barState.widgetPosition.mainBar = true;
+					owner->barState.widgetPosition.primaryBar = below;
+					owner->barState.eraserAttribute = true;
+					owner->barState.eraserSensitivityOpen = true;
+
+					BarContentInstance preview;
+					const auto model = owner->barButtonSet.ReadBarLayout();
+					if (!model || !layouts.Matches(*model, size, BarButtonId::Eraser))
+					{ report.Check(false, name, "load size-specific second host Eraser slot"); continue; }
+					preview.SetLayout(*model, 1);
+					preview.SetPanelLayout(*values, 1);
+					preview.SetToolMode(StateModeSelectEnum::IdtEraser);
+					auto input = EraserPreviewInputs(size);
+					input.panelBelow = below;
+					Frame pixels;
+					PreviewFrame frame;
+					const auto paint = [&]
+					{
+						input.time += std::chrono::milliseconds(16);
+						frame = preview.Advance(input);
+						return PaintPreview(preview, frame, FrameTargetKind::PlainBitmap, 1000, 620, pixels);
+					};
+					if (!paint() || !preview.Activate(EraserAnchor(preview, *model)) || !paint())
+					{
+						report.Check(false, name, "open preview");
+						continue;
+					}
+					if (!preview.Activate(EraserControl(preview, 5)) || !paint())
+					{
+						report.Check(false, name, "open preview menu");
+						continue;
+					}
+
+					// 第二宿主从自身的按钮列表独立求锚点。两幅画共用相机缩放和主栏顶边，便于直接逐像素比较。
+					owner->barButtonSet.Load();
+					const auto ownButtons = owner->barButtonSet.buttonList.Snapshot();
+					const bool compact = size == BarSizeMode::Compact;
+					const auto a2 = ResolveBarA2Projection(input.presentation, false, input.whiteboardEnabled,
+						GetSelectAndClickThroughMode() == 1, false, input.freezeAvailable);
+					const MainBarPresentationInput projection{StateModeSelectEnum::IdtEraser, false, false, input.whiteboardEnabled,
+						input.freezeAvailable, false, false, false, input.settingsVisible, false, compact, a2, ResolveRecallChrome({}, false, compact)};
+					for (const auto& button : ownButtons)
+					{
+						const auto visual = ResolveMainBarPresentation(button->preset.load(), button->baseSize.load(), projection);
+						button->size = visual.size;
+						button->hide = visual.hide;
+					}
+					const auto packed = ResolveBarButtonListLayout(ownButtons, BarButtonListLayoutKind::Main, {}, size);
+					const auto ownEraser = owner->barButtonSet.preset[static_cast<int>(BarButtonPresetEnum::Eraser)];
+					const auto placement = std::find_if(packed.placements.begin(), packed.placements.end(),
+						[&](const auto& p) { return p.button.get() == ownEraser; });
+					if (placement == packed.placements.end()) { report.Check(false, name, "pack second host Eraser"); continue; }
+					const auto body = preview.Geometry().body;
+					auto& root = *owner->superellipseMap[BarUISetSuperellipseEnum::MainButton];
+					auto& main = *owner->shapeMap[BarUISetShapeEnum::MainBar];
+					main.w.SetDirect(packed.width);
+					main.h.SetDirect(ResolveBarSizeMetrics(size).barHeight);
+					root.x.SetDirect(input.width / (2 * frame.scale));
+					root.y.SetDirect(body.top / frame.scale + main.h.val / 2);
+					auto& eraser = ownEraser->button;
+					eraser.x.SetDirect(placement->x); eraser.y.SetDirect(placement->y);
+					eraser.w.SetDirect(placement->width); eraser.h.SetDirect(placement->height);
+					const RECT work{0, 0, static_cast<LONG>(frame.bounds.right), static_cast<LONG>(frame.bounds.bottom)};
+					owner->eraserAttribute.Advance(*owner, 1.0 / 60, 1, frame.scale, 96, work, {}, 0, 0, nullptr, false, true);
+					owner->eraserAttribute.PrepareVisuals();
+					owner->eraserAttribute.CommitPresented();
+					const auto presentation = owner->eraserAttribute.PresentationSnapshot();
+
+					SecondHost second(*owner, FrameTargetKind::PlainBitmap, true);
+					auto& renderer = second.Renderer();
+					auto& target = second.Target();
+					if (FAILED(target.Ensure(Pipeline::GetDeviceEpoch(), 1000, 620)))
+					{
+						report.Check(false, name, "prepare second host");
+						continue;
+					}
+					renderer.SetFrameZoom(frame.scale);
+					renderer.BeginFontFrame(input.time, {0, 1, false, true}, frame.scale);
+					renderer.SetFontTargetScale(1);
+					renderer.SetFrameLightingSnapshot({}, false);
+					auto* dc = target.DeviceContext();
+					target.BeginFrame(dc, D2D1::RectF(0,0,1000,620));
+					dc->SetTransform(D2D1::Matrix3x2F::Identity());
+					owner->eraserAttribute.Draw(renderer, dc);
+					target.FinishDrawCommands(dc);
+					Frame real;
+					const bool rendered = SUCCEEDED(target.EndFrame(dc)) && ReadBitmap(dc, target.TargetBitmap(), real);
+					report.Check(rendered && presentation.panelVisible && presentation.menuVisible
+						&& presentation.geometry.below == below, name + ".render");
+					const auto toPixels = [&](EraserAttributeRect r)
+					{
+						return D2D1::RectF(float(r.left * frame.scale), float(r.top * frame.scale),
+							float(r.right * frame.scale), float(r.bottom * frame.scale));
+					};
+					const auto same = [](D2D1_RECT_F a, D2D1_RECT_F b)
+					{
+						return std::abs(a.left - b.left) < 0.01f && std::abs(a.top - b.top) < 0.01f
+							&& std::abs(a.right - b.right) < 0.01f && std::abs(a.bottom - b.bottom) < 0.01f;
+					};
+					const auto referenceBody = toPixels({main.inhX, main.inhY, main.inhX + main.w.val, main.inhY + main.h.val});
+					const auto referenceAnchor = toPixels({eraser.inhX, eraser.inhY, eraser.inhX + eraser.w.val, eraser.inhY + eraser.h.val});
+					std::vector<D2D1_RECT_F> surfaces;
+					for (const auto& hit : preview.Geometry().panelItems)
+						if (hit.kind == PreviewHitKind::PanelSurface) surfaces.push_back(hit.rect);
+					report.Check(same(body, referenceBody) && same(EraserAnchor(preview, *model).rect, referenceAnchor)
+						&& surfaces.size() == 2 && same(surfaces[0], toPixels(presentation.geometry.panel))
+						&& same(surfaces[1], toPixels(presentation.geometry.menu)), name + ".composed-bounds");
+
+					// 橡皮面板画在主栏底板下方。跳过与底板及阴影重叠的像素，其余整幅画都须相同。
+					const double shadow = ThemeMaterial::SurfaceShadowOutsetDip * frame.scale + RenderingAttribute::dirtyAntialiasPadding;
+					const auto left = static_cast<LONG>(std::floor(referenceBody.left - shadow));
+					const auto top = static_cast<LONG>(std::floor(referenceBody.top - shadow));
+					const auto right = static_cast<LONG>(std::ceil(referenceBody.right + shadow));
+					const auto bottom = static_cast<LONG>(std::ceil(referenceBody.bottom + shadow));
+					CheckPanelPixels(report, name, pixels, real, [&](LONG x, LONG y)
+					{
+						return x < left || x >= right || y < top || y >= bottom;
+					}, 1, toPixels(presentation.geometry.panel));
+					if (!compact && !below && !dark && values == &defaults)
+					{
+						// 活动面板跨帧保持沙盒快照，同时覆盖相机布局与预览光标的绘制。
+						const auto sandboxPixels = pixels.bytes;
+						config.Drawing.Eraser.Shape = static_cast<int>(Drawing::Draw3::EraserShape::Rectangle);
+						config.Drawing.Eraser.CursorPattern = static_cast<int>(Drawing::Draw3::EraserCursorPattern::Sparkle);
+						config.Drawing.Eraser.CursorTheme = static_cast<int>(Drawing::Draw3::EraserCursorTheme::Dark);
+						const bool isolated = paint() && pixels.bytes == sandboxPixels;
+						config.Drawing.Eraser.Shape = static_cast<int>(preferences.shape);
+						config.Drawing.Eraser.CursorPattern = static_cast<int>(preferences.cursorPattern);
+						config.Drawing.Eraser.CursorTheme = static_cast<int>(preferences.cursorTheme);
+						report.Check(isolated, "preview.eraser.preferences-isolated");
+					}
+				}
+			}
+		}
+
+
+		PreviewHit DrawAnchor(const PreviewGeometry& geometry, const BarLayoutModel& model)
+		{
+			for (const auto& hit : geometry.items)
+				if (hit.position && model[hit.position->segment][hit.position->index].Id == BarButtonId::Draw) return hit;
+			return {};
+		}
+		PreviewHit DrawAnchor(const BarContentInstance& preview, const BarLayoutModel& model)
+		{
+			return DrawAnchor(preview.Geometry(), model);
+		}
+
+		PreviewHit DrawItem(const BarContentInstance& preview, PanelListId list, std::size_t index)
+		{
+			for (const auto& hit : preview.Geometry().panelItems)
+				if (hit.panelItem == PanelItemRef{list, index}) return hit;
+			return {};
+		}
+
+		PreviewHit DrawItem(const BarContentInstance& preview, const PanelLayoutValues& values,
+			PanelListId list, std::string_view key)
+		{
+			const auto& items = values[list];
+			const auto i = std::find(items.begin(), items.end(), key);
+			return i == items.end() ? PreviewHit{} : DrawItem(preview, list, i - items.begin());
+		}
+
+		PreviewHit DrawExtension(const BarContentInstance& preview, const PreviewHit& pen)
+		{
+			for (const auto& hit : preview.Geometry().panelItems)
+				if (hit.kind == PreviewHitKind::PanelControl && hit.rect.left >= pen.rect.left
+					&& hit.rect.right <= pen.rect.right && hit.rect.top == pen.rect.top
+					&& hit.rect.bottom == pen.rect.bottom) return hit;
+			return {};
+		}
+
+		PreviewHit GeometryAnchor(const BarContentInstance& preview, const BarLayoutModel& model)
+		{
+			for (const auto& hit : preview.Geometry().items)
+				if (hit.position && model[hit.position->segment][hit.position->index].Id == BarButtonId::Geometry) return hit;
+			return {};
+		}
+
+		PreviewHit GeometryControl(const BarContentInstance& preview, int item)
+		{
+			for (const auto& hit : preview.Geometry().panelItems)
+				if (hit.kind != PreviewHitKind::PanelSurface && hit.panelControl == static_cast<std::size_t>(item)) return hit;
+			return {};
+		}
+
+		void CheckMatchingGeometryPanel(Report& report)
+		{
+			using draw3::shapes::PresetKind;
+			const PanelMatchMainLayouts layouts(BarButtonId::Geometry);
+			auto owner = std::make_unique<BarUISetClass>();
+			owner->barButtonSet.PresetInitialization();
+			owner->barButtonSet.RegisterBuiltInComponents();
+			owner->barButtonSet.InitializeBarLayout();
+			const auto original = owner->barButtonSet.ReadPanelLayout();
+			if (!original) { report.Check(false, "preview.match.panel.geometry.snapshot"); return; }
+			struct Restore
+			{
+				BarUISetClass& owner;
+				const PanelLayoutValues& original;
+				bool animation = UiAnimationEnabled, dark = barUISet.barStyle.darkStyle;
+				~Restore()
+				{
+					if (const auto current = owner.barButtonSet.ReadPanelLayout(); current && *current != original)
+						owner.barButtonSet.ApplyPanelLayout(*current, original);
+					UiAnimationEnabled = animation;
+					barUISet.barStyle.darkStyle = dark;
+					SetThemeStyleSource(nullptr);
+				}
+			} restore{*owner, *original};
+			UiAnimationEnabled = false;
+			SetThemeStyleSource(&owner->barStyle);
+			const auto assets = Pipeline::GetSharedAssets();
+			owner->barMedia.formatCache = std::make_unique<FormatCache>(assets.dwriteFactory.Get());
+			owner->spec.ConfigureLocalizedTypography();
+			owner->superellipseMap[BarUISetSuperellipseEnum::MainButton] =
+				std::make_shared<UiSuperellipseClass>(0,0,80,80,3.0,1.0,std::nullopt,std::nullopt);
+			owner->shapeMap[BarUISetShapeEnum::MainBar] =
+				std::make_shared<UiShapeClass>(0,0,1,1,8,8,1,std::nullopt,std::nullopt);
+			const auto defaults = DefaultPanelValues();
+			auto custom = defaults;
+			for (const auto list : {PanelListId::GeometryPages, PanelListId::GeometryRegular, PanelListId::GeometrySolid})
+				std::rotate(custom[list].begin(), std::next(custom[list].begin()), custom[list].end());
+			for (const auto* values : {&defaults, static_cast<const PanelLayoutValues*>(&custom)})
+			{
+				const auto current = owner->barButtonSet.ReadPanelLayout();
+				if (current && *current != *values)
+					owner->barButtonSet.ApplyPanelLayout(*current, *values);
+				for (const auto size : {BarSizeMode::Large, BarSizeMode::Compact})
+				for (const bool below : {false, true})
+				for (const bool dark : {false, true})
+				for (const bool solid : {false, true})
+				{
+					const std::string name = std::string("preview.match.panel.geometry.")
+						+ (solid ? "solid." : "regular.") + (size == BarSizeMode::Compact ? "compact." : "large.")
+						+ (below ? "below." : "above.") + (dark ? "dark." : "light.")
+						+ (values == &defaults ? "default" : "custom");
+					const bool compact = size == BarSizeMode::Compact;
+					owner->barStyle.darkStyle = barUISet.barStyle.darkStyle = dark;
+					owner->barStyle.appliedSizeMode.store(static_cast<int>(size));
+					barUISet.barStyle.appliedSizeMode.store(static_cast<int>(size));
+					owner->barState.fold = false;
+					owner->barState.widgetPosition.mainBar = true;
+					owner->barState.widgetPosition.primaryBar = below;
+					const auto model = owner->barButtonSet.ReadBarLayout();
+					if (!model || !layouts.Matches(*model, size, BarButtonId::Geometry))
+					{ report.Check(false, name, "load size-specific second host Geometry slot"); continue; }
+					BarContentInstance preview;
+					preview.SetLayout(*model, 1);
+					preview.SetPanelLayout(*values, 1);
+					preview.SetToolMode(StateModeSelectEnum::IdtShape);
+					auto input = EraserPreviewInputs(size);
+					input.panelBelow = below;
+					StateModeClass state;
+					state.StateModeSelect = StateModeSelectEnum::IdtShape;
+					state.Shape.ModeSelect = solid ? ShapeModeSelectEnum::IdtShapePrism1 : ShapeModeSelectEnum::IdtShapeCircle1;
+					input.drawPenContext = state.penWidthContext;
+					Frame pixels;
+					PreviewFrame frame;
+					const auto paint = [&]
+					{
+						input.time += std::chrono::milliseconds(16);
+						frame = preview.Advance(input);
+						return PaintPreview(preview, frame, FrameTargetKind::PlainBitmap, 1000, 620, pixels);
+					};
+					const auto list = solid ? PanelListId::GeometrySolid : PanelListId::GeometryRegular;
+					if (!paint() || !preview.Activate(GeometryAnchor(preview, *model)) || !paint()
+						|| (solid && (!preview.Activate(GeometryControl(preview, GeometrySegmentBegin + 1)) || !paint()))
+						|| !preview.Activate(DrawItem(preview, *values, list, solid ? "prism" : "circle")) || !paint() || !paint())
+					{
+						report.Check(false, name, "open geometry and select matching sandbox tool");
+						continue;
+					}
+
+					// 独立排列第二宿主自己的 Geometry 按钮；只复用预览相机的主栏上沿与缩放。
+					owner->barButtonSet.Load();
+					const auto ownButtons = owner->barButtonSet.buttonList.Snapshot();
+					const auto a2 = ResolveBarA2Projection(input.presentation, false, input.whiteboardEnabled,
+						GetSelectAndClickThroughMode() == 1, false, input.freezeAvailable);
+					const MainBarPresentationInput projection{StateModeSelectEnum::IdtShape, false, false, input.whiteboardEnabled,
+						input.freezeAvailable, false, false, false, input.settingsVisible, false, compact, a2, ResolveRecallChrome({}, false, compact)};
+					for (const auto& button : ownButtons)
+					{
+						const auto visual = ResolveMainBarPresentation(button->preset.load(), button->baseSize.load(), projection);
+						button->size = visual.size;
+						button->hide = visual.hide;
+					}
+					const auto packed = ResolveBarButtonListLayout(ownButtons, BarButtonListLayoutKind::Main, {}, size);
+					const auto ownGeometry = owner->barButtonSet.preset[static_cast<int>(BarButtonPresetEnum::Geometry)];
+					const auto placement = std::find_if(packed.placements.begin(), packed.placements.end(),
+						[&](const auto& entry) { return entry.button.get() == ownGeometry; });
+					if (placement == packed.placements.end()) { report.Check(false, name, "pack second host Geometry"); continue; }
+					const auto body = preview.Geometry().body;
+					auto& root = *owner->superellipseMap[BarUISetSuperellipseEnum::MainButton];
+					auto& main = *owner->shapeMap[BarUISetShapeEnum::MainBar];
+					main.w.SetDirect(packed.width);
+					main.h.SetDirect(ResolveBarSizeMetrics(size).barHeight);
+					root.x.SetDirect(input.width / (2 * frame.scale));
+					root.y.SetDirect(body.top / frame.scale + main.h.val / 2);
+					auto& anchor = ownGeometry->button;
+					anchor.x.SetDirect(placement->x); anchor.y.SetDirect(placement->y);
+					anchor.w.SetDirect(placement->width); anchor.h.SetDirect(placement->height);
+
+					SecondHost second(*owner, FrameTargetKind::PlainBitmap, true);
+					auto& renderer = second.Renderer();
+					auto& target = second.Target();
+					if (FAILED(target.Ensure(Pipeline::GetDeviceEpoch(), 1000, 620)))
+					{
+						report.Check(false, name, "prepare second host");
+						continue;
+					}
+					renderer.SetFrameZoom(frame.scale);
+					renderer.BeginFontFrame(input.time, {0, 1, false, true}, frame.scale);
+					renderer.SetFontTargetScale(1);
+					renderer.SetFrameLightingSnapshot({}, false);
+					const RECT work{0, 0, static_cast<LONG>(frame.bounds.right), static_cast<LONG>(frame.bounds.bottom)};
+					owner->geometryAttribute.Close(*owner);
+					for (int i = 0; i < 2; ++i)
+						owner->geometryAttribute.Advance(*owner, state, 1.0 / 60, 1, frame.scale, work, {}, 0, 0);
+					owner->barState.geometryAttribute = true;
+					for (int i = 0; i < 2; ++i)
+						owner->geometryAttribute.Advance(*owner, state, 1.0 / 60, 1, frame.scale, work, {}, 0, 0);
+					owner->geometryAttribute.PrepareVisuals();
+					owner->geometryAttribute.CommitPresented();
+					const auto presentation = owner->geometryAttribute.PresentationSnapshot();
+					auto* dc = target.DeviceContext();
+					target.BeginFrame(dc, D2D1::RectF(0,0,1000,620));
+					dc->SetTransform(D2D1::Matrix3x2F::Identity());
+					owner->geometryAttribute.Draw(renderer, dc);
+					target.FinishDrawCommands(dc);
+					Frame real;
+					const bool rendered = SUCCEEDED(target.EndFrame(dc)) && ReadBitmap(dc, target.TargetBitmap(), real);
+					report.Check(rendered && presentation.visible && presentation.below == below
+						&& presentation.tool.preset == (solid ? PresetKind::Prism : PresetKind::Circle), name + ".render");
+					const auto toPixels = [&](EraserAttributeRect r)
+					{
+						return D2D1::RectF(float(r.left * frame.scale), float(r.top * frame.scale),
+							float(r.right * frame.scale), float(r.bottom * frame.scale));
+					};
+					const auto same = [](D2D1_RECT_F a, D2D1_RECT_F b)
+					{
+						return std::abs(a.left - b.left) < 0.01f && std::abs(a.top - b.top) < 0.01f
+							&& std::abs(a.right - b.right) < 0.01f && std::abs(a.bottom - b.bottom) < 0.01f;
+					};
+					const auto referenceBody = toPixels({main.inhX, main.inhY, main.inhX + main.w.val, main.inhY + main.h.val});
+					const auto referenceAnchor = toPixels({anchor.inhX, anchor.inhY, anchor.inhX + anchor.w.val, anchor.inhY + anchor.h.val});
+					const auto& hits = preview.Geometry().panelItems;
+					const auto surface = std::find_if(hits.begin(), hits.end(),
+						[](const auto& hit) { return hit.kind == PreviewHitKind::PanelSurface; });
+					bool bounds = surface != hits.end() && same(surface->rect, toPixels(presentation.panel));
+					for (const auto& hit : hits)
+						if (hit.kind == PreviewHitKind::PanelItem)
+							bounds &= same(hit.rect, toPixels(presentation.items[hit.panelControl]));
+					report.Check(bounds && same(body, referenceBody) && same(GeometryAnchor(preview, *model).rect, referenceAnchor),
+						name + ".composed-bounds");
+					const double shadow = ThemeMaterial::SurfaceShadowOutsetDip * frame.scale + RenderingAttribute::dirtyAntialiasPadding;
+					CheckPanelPixels(report, name, pixels, real, [&](LONG x, LONG y)
+					{
+						return x < std::floor(referenceBody.left - shadow) || x >= std::ceil(referenceBody.right + shadow)
+							|| y < std::floor(referenceBody.top - shadow) || y >= std::ceil(referenceBody.bottom + shadow);
+					}, 1, toPixels(presentation.panel));
+				}
+			}
+		}
+
+		void CheckMatchingDrawPanel(Report& report)
+		{
+			struct Restore
+			{
+				PanelLayoutValues layout = config.GetPanelLayout();
+				BarLayoutConfigValues main = config.GetBarLayout();
+				bool animation = UiAnimationEnabled, edgeLighting = BarUiEdgeLightingEnabled;
+				~Restore()
+				{
+					config.ReplaceBarLayout(main, false, layout);
+					UiAnimationEnabled = animation;
+					BarUiEdgeLightingEnabled = edgeLighting;
+					SetThemeStyleSource(nullptr);
+				}
+			} restore;
+			const auto defaults = DefaultPanelValues();
+			auto custom = defaults;
+			for (const auto list : {PanelListId::DrawColors, PanelListId::DrawPenTypes,
+				PanelListId::DrawThicknessBrush, PanelListId::DrawThicknessHighlighter, PanelListId::DrawThicknessLaser})
+				std::rotate(custom[list].begin(), custom[list].begin() + 2, custom[list].end());
+			for (const auto size : {BarSizeMode::Large, BarSizeMode::Compact})
+			for (const bool below : {false, true})
+			for (const bool dark : {false, true})
+			for (const auto* values : {&defaults, static_cast<const PanelLayoutValues*>(&custom)})
+			for (const auto family : {PanelListId::DrawThicknessBrush, PanelListId::DrawThicknessHighlighter, PanelListId::DrawThicknessLaser})
+			{
+				const bool laser = family == PanelListId::DrawThicknessLaser;
+				const bool highlighter = family == PanelListId::DrawThicknessHighlighter;
+				const bool soft = values == &defaults;
+				const auto tool = laser ? PenToolSelectionEnum::Laser : highlighter ? PenToolSelectionEnum::Highlighter
+					: soft ? PenToolSelectionEnum::SoftPen : PenToolSelectionEnum::HardPen;
+				const std::string_view penKey = laser ? "Laser" : highlighter ? "Highlighter" : soft ? "SoftPen" : "HardPen";
+				const std::string name = std::string("preview.match.panel.draw.") + std::string(penKey)
+					+ (size == BarSizeMode::Compact ? ".compact" : ".large") + (below ? ".below" : ".above")
+					+ (dark ? ".dark" : ".light") + (values == &defaults ? ".default" : ".custom");
+				auto main = Reset(size);
+				// 使用两侧通用的布局，让绘制面板远离实栏独有的主按钮，避免阴影重叠和贴边夹取。
+				auto& fixed = main[Segment::A1];
+				const auto draw = std::find_if(fixed.begin(), fixed.end(),
+					[](const auto& entry) { return entry.Id == BarButtonId::Draw; });
+				if (draw != fixed.end()) std::rotate(draw, std::next(draw), fixed.end());
+				config.ReplaceBarLayout(ToConfig(main, size, restore.main), false);
+				const bool menu = values != &defaults && !laser;
+				const auto color = GetPresetColor(highlighter ? BarThemePresetColorEnum::ColorSelect11 : BarThemePresetColorEnum::ColorSelect6);
+				BarGoldenMainSceneHost host;
+				host.drawMatch = BarDrawPanelMatchFixture{size, tool, below, menu, color, *values};
+				BarContentInstance preview;
+				PreviewFrame frame;
+				std::optional<BarLayoutModel> model;
+				bool ready = false, compared = false;
+				Frame sample;
+				host.settled = [&](const std::function<bool()>& renderFrame)
+				{
+					model = barUISet.barButtonSet.ReadBarLayout();
+					if (!model) return false;
+					preview.SetLayout(*model, 1);
+					preview.SetPanelLayout(*values, 1);
+					preview.SetToolMode(StateModeSelectEnum::IdtPen);
+					using namespace Business::PenWidth;
+					const auto real = GetCommittedStateModeSnapshot();
+					const auto selection = GetPenWidthSelection(real);
+					const auto expectedMode = highlighter ? PenModeSelectEnum::IdtPenHighlighter1
+						: soft ? PenModeSelectEnum::IdtPenSoftPen : PenModeSelectEnum::IdtPenHardPen;
+					const auto& draw = barUISet.barState.drawAttributeBar;
+					const bool effective = real.StateModeSelect == StateModeSelectEnum::IdtPen && IsLaserToolActive(real) == laser
+						&& (laser || real.Pen.ModeSelect == expectedMode)
+						&& GetPenWidthFamily(real) == (laser ? Family::Laser : highlighter ? Family::Highlighter : Family::Brush)
+						&& selection.source == Source::Preset && selection.preset == Preset::Medium && GetPenColor(real) == color
+						&& AppliedSizeMode() == size && barUISet.barButtonSet.ReadPanelLayout() == *values
+						&& (GetThemeLightWeight() < 0.5) == dark && barUISet.barState.widgetPosition.primaryBar.load() == below
+						&& draw.penTypeMenuOpen.load() == menu
+						&& (!menu || (draw.penTypeMenuDirectionLocked.load() && draw.penTypeMenuOpenBelow.load() == below
+							&& draw.penTypeMenuAnchorMode.load() == static_cast<int>(expectedMode)
+							&& barUISet.shapeMap.at(BarUISetShapeEnum::DrawAttributeBar_PenTypeMenu)->pct.val > .01));
+					report.Check(effective, name + ".effective-state");
+					if (!effective) return false;
+					auto input = EraserPreviewInputs(size);
+					input.panelBelow = below;
+					input.drawPenContext = real.penWidthContext;
+					const auto renderPreview = [&]
+					{
+						input.time += std::chrono::milliseconds(16);
+						frame = preview.Advance(input);
+						return PaintPreview(preview, frame, FrameTargetKind::PlainBitmap, 1000, 620, sample);
+					};
+					{
+						const bool animation = UiAnimationEnabled;
+						struct RestoreAnimation { bool value; ~RestoreAnimation() { UiAnimationEnabled = value; } } restore{animation};
+						UiAnimationEnabled = false;
+						if (!renderPreview() || !preview.Activate(DrawAnchor(preview, *model)) || !renderPreview()) return false;
+						if (tool != PenToolSelectionEnum::SoftPen
+							&& (!preview.Activate(DrawItem(preview, *values, PanelListId::DrawPenTypes, penKey))
+								|| !renderPreview() || !renderPreview())) return false;
+						if (menu && (!preview.Activate(DrawExtension(preview, DrawItem(preview, *values, PanelListId::DrawPenTypes, penKey)))
+							|| !renderPreview())) return false;
+					}
+					ready = true;
+					return renderFrame() && compared;
+				};
+				host.replay = [&](const BarMainBarContentReplay& source)
+				{
+					if (!ready) return;
+					// 独立读取实栏成功帧中 Draw 按钮的布局及实栏面板继承坐标。
+					const auto* draw = barUISet.barButtonSet.preset[static_cast<int>(BarButtonPresetEnum::Draw)];
+					const auto& referenceAnchor = draw->button;
+					const auto& referencePanel = *barUISet.shapeMap.at(BarUISetShapeEnum::DrawAttributeBar);
+					const double zoom = source.mapping.layoutScale;
+					report.Check(std::abs(frame.scale - zoom) < 0.000001
+						&& barUISet.barState.widgetPosition.primaryBar.load() == below, name + ".frame");
+					PreviewTestAccess::AlignDrawPanelPixelPhase(preview,
+						{float(referenceAnchor.inhX * zoom), float(referenceAnchor.inhY * zoom)});
+					if (!PaintPreview(preview, frame, FrameTargetKind::PlainBitmap, 1000, 620, sample)) return;
+					const auto anchor = DrawAnchor(preview, *model);
+					const auto drawPosition = D2D1::Point2F(
+						float(referenceAnchor.inhX * zoom), float(referenceAnchor.inhY * zoom));
+					auto replay = source;
+					replay.mapping.targetOrigin = {
+						static_cast<LONG>(std::lround(drawPosition.x - anchor.rect.left)),
+						static_cast<LONG>(std::lround(drawPosition.y - anchor.rect.top))};
+					// 帧事务在布局像素中裁剪；基础平移后必须覆盖整张第二宿主位图。
+					const auto targetOrigin = replay.mapping.targetOrigin;
+					replay.viewport = {targetOrigin.x, targetOrigin.y, targetOrigin.x + 1000, targetOrigin.y + 620};
+					replay.targetSize = D2D1::SizeU(1000, 620);
+					SecondHost second(barUISet, FrameTargetKind::PlainBitmap, true);
+					if (!second.Render(replay, Pipeline::GetDeviceEpoch()))
+					{
+						report.Check(false, name + ".second-host", second.Failure());
+						return;
+					}
+					const auto pixelRect = [&](const UiShapeClass& shape)
+					{
+						const auto p = LayoutToTarget(replay.mapping, {float(shape.inhX), float(shape.inhY)});
+						return D2D1::RectF(p.x, p.y, p.x + float(shape.w.val * zoom), p.y + float(shape.h.val * zoom));
+					};
+					std::vector<D2D1_RECT_F> expected{pixelRect(referencePanel)};
+					if (menu) expected.push_back(pixelRect(*barUISet.shapeMap.at(BarUISetShapeEnum::DrawAttributeBar_PenTypeMenu)));
+					std::vector<D2D1_RECT_F> actual;
+					for (const auto& hit : preview.Geometry().panelItems)
+						if (hit.kind == PreviewHitKind::PanelSurface) actual.push_back(hit.rect);
+					const auto same = [](D2D1_RECT_F a, D2D1_RECT_F b)
+					{
+						return std::abs(a.left - b.left) < .01f && std::abs(a.top - b.top) < .01f
+							&& std::abs(a.right - b.right) < .01f && std::abs(a.bottom - b.bottom) < .01f;
+					};
+					const bool boundsMatch = actual.size() == expected.size()
+						&& std::equal(expected.begin(), expected.end(), actual.begin(), same)
+						&& same(pixelRect(referenceAnchor), anchor.rect);
+					report.Check(boundsMatch, name + ".composed-bounds");
+					const auto& pixels = second.Pixels();
+					const double pad = ThemeMaterial::SurfaceShadowOutsetDip * zoom + RenderingAttribute::dirtyAntialiasPadding;
+					const auto insideOutset = [](D2D1_RECT_F rect, LONG x, LONG y, double outset)
+					{
+						return x >= rect.left - outset && x < rect.right + outset
+							&& y >= rect.top - outset && y < rect.bottom + outset;
+					};
+					const auto body = preview.Geometry().body;
+					const auto realBody = pixelRect(*barUISet.shapeMap.at(BarUISetShapeEnum::MainBar));
+					CheckPanelPixels(report, name, sample, pixels, [&](LONG x, LONG y)
+					{
+						return !insideOutset(body, x, y, pad) && !insideOutset(realBody, x, y, pad)
+							&& std::any_of(expected.begin(), expected.end(), [&](auto r) { return insideOutset(r, x, y, pad); });
+					}, 101);
+					// 夹具验证实栏能否到达并重放目标状态；几何与像素各自报告。
+					compared = true;
+				};
+				report.Check(RunGoldenMainSceneForHost(true, dark, 1.0, host) == S_OK, name + ".fixture");
+			}
+		}
+
+		void CheckPreviewDrawInput(Report& report)
+		{
+			using namespace Setting::ComponentEditor;
+			ThemeStyleState theme;
+			struct Restore
+			{
+				PanelLayoutValues layout = config.GetPanelLayout();
+				bool animation = UiAnimationEnabled;
+				~Restore() { config.ReplacePanelLayout(layout); UiAnimationEnabled = animation; SetThemeStyleSource(nullptr); }
+			} restore;
+			UiAnimationEnabled = false;
+			SetThemeStyleSource(&theme);
+			const auto check = [&](bool pass, const std::string& name) { report.Check(pass, "preview.draw." + name); };
+			const auto size = BarSizeMode::Large;
+			const auto model = Reset(size);
+			auto values = DefaultPanelValues();
+			config.ReplacePanelLayout(values);
+			BarButtonSetClass buttons;
+			buttons.PresetInitialization();
+			buttons.RegisterBuiltInComponents();
+			buttons.InitializeBarLayout();
+			BarContentInstance preview;
+			std::uint64_t revision = 1;
+			preview.SetLayout(model, revision);
+			preview.SetPanelLayout(values, revision);
+			preview.SetToolMode(StateModeSelectEnum::IdtSelection);
+			auto input = EraserPreviewInputs(size);
+			input.panelBelow = true;
+			input.drawPenContext = ReadPenWidthContext();
+			Frame pixels;
+			PreviewFrame frame;
+			const auto paint = [&]
+			{
+				input.time += std::chrono::milliseconds(16);
+				frame = preview.Advance(input);
+				return PaintPreview(preview, frame, FrameTargetKind::PlainBitmap, 1000, 620, pixels);
+			};
+			PreviewPressInput<BarContentInstance, PreviewHit> pointer;
+			const auto click = [&](const PreviewHit& hit)
+			{
+				if (hit.kind == PreviewHitKind::Empty) return false;
+				const auto point = Center(hit.rect);
+				const auto at = preview.HitTest(point);
+				bool dirty = false;
+				return pointer.Begin(preview, at, 0, DragPointerKind::Mouse, point, revision, 1)
+					&& pointer.Release(preview, 0, point, at, at, true, revision, dirty);
+			};
+			const auto anchor = [&] { return DrawAnchor(preview, model); };
+			const auto realBefore = GetStateModeSnapshot();
+			const auto& realDraw = barUISet.barState.drawAttributeBar;
+			const auto pickerBefore = realDraw.colorPickerOpen.load();
+			const auto realHelp = [&]
+			{
+				return std::array{realDraw.thicknessAnnotationPinned.load(), realDraw.thicknessAnnotationHover.load(),
+					realDraw.thicknessOverflowPinned.load(), realDraw.thicknessOverflowHover.load()};
+			};
+			const auto helpBefore = realHelp();
+			const auto configBefore = config.GetPanelLayout();
+			if (!paint() || !click(anchor()) || preview.ToolMode() != StateModeSelectEnum::IdtPen
+				|| preview.OpenPanel() != PreviewPanel::None || !paint()
+				|| !click(anchor()) || preview.OpenPanel() != PreviewPanel::Draw || !paint())
+			{
+				check(false, "select-then-open");
+				return;
+			}
+			check(click(anchor()) && preview.OpenPanel() == PreviewPanel::None && paint()
+				&& click(anchor()) && preview.OpenPanel() == PreviewPanel::Draw && paint(), "toggle");
+			const auto choose = [&](PanelListId list, std::string_view key)
+			{
+				return click(DrawItem(preview, values, list, key)) && paint();
+			};
+			check(choose(PanelListId::DrawThicknessBrush, "Adjust") && PreviewTestAccess::DrawSliderOpen(preview)
+				&& choose(PanelListId::DrawThicknessBrush, "Adjust") && !PreviewTestAccess::DrawSliderOpen(preview), "adjust-toggle");
+			const auto paintedChange = [&](PanelListId list, std::string_view key)
+			{
+				const auto before = pixels.bytes;
+				return choose(list, key) && before != pixels.bytes;
+			};
+			check(paintedChange(PanelListId::DrawColors, "Color1")
+				&& paintedChange(PanelListId::DrawThicknessBrush, "Coarse"), "sandbox-color-and-width");
+			const auto wheelBefore = pixels.bytes;
+			choose(PanelListId::DrawColors, "Custom");
+			check(!pickerBefore && paint() && wheelBefore == pixels.bytes && !barUISet.barState.drawAttributeBar.colorPickerOpen.load(),
+				"color-wheel-no-picker");
+			check(choose(PanelListId::DrawPenTypes, "Highlighter")
+				&& DrawItem(preview, PanelListId::DrawThicknessHighlighter, 3).kind == PreviewHitKind::PanelItem
+				&& DrawItem(preview, PanelListId::DrawThicknessBrush, 0).kind == PreviewHitKind::Empty
+				&& paintedChange(PanelListId::DrawThicknessHighlighter, "Fine"), "switch-to-highlighter");
+			check(choose(PanelListId::DrawPenTypes, "Laser")
+				&& DrawItem(preview, PanelListId::DrawThicknessLaser, 2).kind == PreviewHitKind::PanelItem
+				&& DrawItem(preview, PanelListId::DrawThicknessLaser, 3).kind == PreviewHitKind::Empty
+				&& DrawItem(preview, PanelListId::DrawThicknessHighlighter, 0).kind == PreviewHitKind::Empty
+				&& paintedChange(PanelListId::DrawThicknessLaser, "Coarse"), "switch-to-laser");
+			check(choose(PanelListId::DrawPenTypes, "HardPen")
+				&& DrawItem(preview, PanelListId::DrawThicknessBrush, 3).kind == PreviewHitKind::PanelItem, "switch-to-hard-pen");
+			const auto extension = DrawExtension(preview, DrawItem(preview, values, PanelListId::DrawPenTypes, "HardPen"));
+			const auto surfaceCount = [&]
+			{
+				return std::count_if(preview.Geometry().panelItems.begin(), preview.Geometry().panelItems.end(),
+					[](const PreviewHit& hit) { return hit.kind == PreviewHitKind::PanelSurface; });
+			};
+			const auto darkColors = PreviewTestAccess::DrawMenuColors(preview);
+			theme.darkStyle = false;
+			const std::array lightColors{
+				GetThemeColor(ThemeModeEnum::Light, ThemeColorEnum::TextPrimary),
+				GetThemeColor(ThemeModeEnum::Light, ThemeColorEnum::Accent),
+				GetThemeColor(ThemeModeEnum::Light, ThemeColorEnum::IconPrimary)};
+			check(paint() && click(extension) && paint() && surfaceCount() == 2
+				&& PreviewTestAccess::DrawMenuColors(preview) == lightColors
+				&& darkColors[0] != lightColors[0] && darkColors[1] != lightColors[1] && darkColors[2] != lightColors[2],
+				"pen-type-menu-retargets-after-theme-switch");
+			check(click(extension) && paint() && surfaceCount() == 1, "pen-type-menu-close");
+			// 加宽预览沙盒的设备上下文，稳定显示溢出徽标。
+			input.drawPenContext.paintDevice = 1;
+			input.drawPenContext.effectiveDpi = 1536;
+			const auto helpFits = [&](std::size_t surfaces)
+			{
+				const auto bounds = PreviewTestAccess::DrawPanelDrawnBounds(preview);
+				return bounds.size() == surfaces && std::all_of(bounds.begin(), bounds.end(), [&](auto r)
+				{
+					return r.left >= frame.bounds.left && r.top >= frame.bounds.top
+						&& r.right <= frame.bounds.right && r.bottom <= frame.bounds.bottom;
+				});
+			};
+			check(paint() && click(PreviewTestAccess::DrawHelpControl(preview, false)) && paint()
+				&& helpFits(2) && click(PreviewTestAccess::DrawHelpControl(preview, false, true))
+				&& paint() && helpFits(1), "overflow-help-open-close-and-fit");
+			input.drawPenContext = ReadPenWidthContext();
+			check(paint() && click(DrawExtension(preview, DrawItem(preview, values, PanelListId::DrawPenTypes, "HardPen")))
+				&& paint() && click(PreviewTestAccess::DrawHelpControl(preview, true)) && paint() && helpFits(3)
+				&& click(PreviewTestAccess::DrawHelpControl(preview, true, true)) && paint() && helpFits(2)
+				&& click(DrawExtension(preview, DrawItem(preview, values, PanelListId::DrawPenTypes, "HardPen"))) && paint(),
+				"annotation-help-open-close-and-fit");
+			check(realHelp() == helpBefore, "help-keeps-real-tooltip-state");
+			const auto realAfter = GetStateModeSnapshot();
+			const auto selectionSame = [](const auto& a, const auto& b)
+			{
+				return a.source == b.source && a.preset == b.preset && a.explicitDip == b.explicitDip;
+			};
+			const auto familySame = [&](const auto& a, const auto& b)
+			{
+				return a.width == b.width && a.color == b.color && selectionSame(a.widthSelection, b.widthSelection);
+			};
+			check(realBefore.StateModeSelect == realAfter.StateModeSelect && realBefore.Pen.ModeSelect == realAfter.Pen.ModeSelect
+				&& realBefore.laserActive == realAfter.laserActive && familySame(realBefore.Pen.Brush1, realAfter.Pen.Brush1)
+				&& familySame(realBefore.Pen.Highlighter1, realAfter.Pen.Highlighter1)
+				&& familySame(realBefore.Pen.Laser, realAfter.Pen.Laser) && config.GetPanelLayout() == configBefore,
+				"sandbox-keeps-real-preferences");
+
+			std::optional<PanelLayoutValues> atPress;
+			int writes = 0;
+			const auto lift = [&](PanelListId list, std::size_t index)
+			{
+				atPress = buttons.ReadPanelLayout();
+				const auto hit = DrawItem(preview, list, index);
+				if (!atPress || !hit.panelItem) return false;
+				const auto point = Center(hit.rect);
+				bool dirty = false;
+				return pointer.Begin(preview, hit, 0, DragPointerKind::Mouse, point, revision, 1)
+					&& pointer.Update(preview, 0, {point.x + 12, point.y}, hit, true, true, dirty)
+					&& pointer.PanelDragging() && paint();
+			};
+			const auto resolve = [&](D2D1_POINT_2F point, bool clipped = true)
+			{
+				std::optional<std::pair<D2D1_POINT_2F, D2D1_POINT_2F>> line;
+				if (!pointer.PanelSource() || !atPress) return PanelDropTarget{};
+				const auto drop = ResolvePanelFrameDrop(preview, *atPress, *pointer.PanelSource(),
+					{point, frame.bounds, clipped ? frame.bounds : D2D1_RECT_F{}}, preview.HitTest(point), line);
+				check(line.has_value() == (drop.action == DropAction::Insert), "insertion-marker");
+				return drop;
+			};
+			const auto commit = [&](D2D1_POINT_2F point)
+			{
+				const auto* ref = pointer.PanelSource();
+				if (!ref) return false;
+				const auto result = CommitPanelDrop(pointer, preview, buttons, atPress, *ref, resolve(point), false,
+					0, point, [&] { ++writes; });
+				if (const auto accepted = buttons.ReadPanelLayout()) values = *accepted;
+				return result;
+			};
+			const auto ghost = [&]
+			{
+				if (!pointer.PanelSource()) return false;
+				FrameTarget target(preview.Renderer(), FrameTargetKind::PlainBitmap);
+				if (FAILED(target.Ensure(Pipeline::GetDeviceEpoch(), 180, 140))) return false;
+				auto* dc = target.DeviceContext();
+				target.BeginFrame(dc, D2D1::RectF(0, 0, 180, 140));
+				dc->SetTransform(D2D1::Matrix3x2F::Identity());
+				const auto result = preview.DrawGhost(target, *pointer.PanelSource(), {90, 70}, {});
+				target.FinishDrawCommands(dc);
+				Frame ghostPixels;
+				return SUCCEEDED(target.EndFrame(dc)) && SUCCEEDED(result)
+					&& ReadBitmap(dc, target.TargetBitmap(), ghostPixels)
+					&& ghostPixels.bytes[(70 * ghostPixels.width + 90) * 4 + 3] != 0;
+			};
+
+			const auto brush = PanelListId::DrawThicknessBrush;
+			const auto colors = PanelListId::DrawColors;
+			const auto pens = PanelListId::DrawPenTypes;
+			const auto highlighter = PanelListId::DrawThicknessHighlighter;
+			const auto laser = PanelListId::DrawThicknessLaser;
+			const auto hardPenExtension = [&] { return DrawExtension(preview, DrawItem(preview, values, pens, "HardPen")); };
+			const auto blockedMenuDrop = [&]
+			{
+				const auto highlighterRow = DrawItem(preview, values, pens, "Highlighter");
+				if (!highlighterRow.panelItem || !lift(pens, highlighterRow.panelItem->index)) return false;
+				const auto soft = DrawItem(preview, values, pens, "SoftPen").rect;
+				const auto& hits = preview.Geometry().panelItems;
+				const auto menu = std::find_if(hits.begin(), hits.end(),
+					[](const auto& hit) { return hit.kind == PreviewHitKind::PanelSurface && hit.panelOverlay; });
+				if (menu == hits.end()) return false;
+				const auto overlap = D2D1::RectF((std::max)(soft.left, menu->rect.left), (std::max)(soft.top, menu->rect.top),
+					(std::min)(soft.right, menu->rect.right), (std::min)(soft.bottom, menu->rect.bottom));
+				const auto over = Center(overlap);
+				return overlap.left < overlap.right && overlap.top < overlap.bottom
+					&& preview.HitTest(over).panelOverlay && preview.PanelGaps(over).empty()
+					&& resolve(over).action == DropAction::NotAllowed && !commit(over) && writes == 0 && paint()
+					&& buttons.ReadPanelLayout() == values && DrawItem(preview, values, pens, "Highlighter").panelItem.has_value();
+			};
+			check(click(hardPenExtension()) && paint() && blockedMenuDrop(), "open-menu-blocks-soft-pen-drop");
+			UiAnimationEnabled = true;
+			check(click(hardPenExtension()) && paint() && blockedMenuDrop(), "exiting-menu-blocks-soft-pen-drop");
+			UiAnimationEnabled = false;
+			if (!paint()) { check(false, "menu-drop-reset"); return; }
+			if (!lift(brush, 0)) { check(false, "thickness-lift"); return; }
+			const auto trash = TrashBounds(frame.bounds, preview.Geometry().body.bottom, 140, 36);
+			const auto trashPoint = Center(trash);
+			const auto colorPoint = Center(DrawItem(preview, colors, 0).rect);
+			check(ghost() && resolve(colorPoint).action == DropAction::NotAllowed
+				&& resolve({-1, -1}).action == DropAction::NotAllowed
+				&& resolve(Center(preview.Geometry().body)).action == DropAction::NotAllowed
+				&& resolve(Center(DrawItem(preview, brush, 1).rect), false).action == DropAction::NotAllowed
+				&& resolve(trashPoint).action == DropAction::NotAllowed
+				&& !pointer.HitsTrash({trashPoint, frame.bounds, frame.bounds}, trash)
+				&& !commit(trashPoint) && writes == 0 && paint() && DrawItem(preview, brush, 0).panelItem,
+				"cross-list-outside-trash-revert");
+
+			for (const auto list : {colors, pens, brush, highlighter, laser})
+			{
+				if (list == highlighter && !choose(pens, "Highlighter")) { check(false, "activate-highlighter-list"); return; }
+				if (list == laser && !choose(pens, "Laser")) { check(false, "activate-laser-list"); return; }
+				const auto label = std::to_string(static_cast<int>(list));
+				const auto initialWrites = writes;
+				auto expected = values;
+				std::swap(expected[list][0], expected[list][2]);
+				if (!lift(list, 0)) { check(false, "lift-for-swap." + label); return; }
+				const auto over = Center(DrawItem(preview, list, 2).rect);
+				const auto other = list == colors ? pens : colors;
+				check(resolve(Center(DrawItem(preview, other, 0).rect)).action == DropAction::NotAllowed, "cross-list." + label);
+				check(ghost() && resolve(over).action == DropAction::Swap && commit(over) && paint()
+					&& values == expected && writes == initialWrites + 1, "swap." + label);
+				const auto toEnd = expected[list].front();
+				expected[list].erase(expected[list].begin());
+				expected[list].push_back(toEnd);
+				if (!lift(list, 0)) { check(false, "lift-for-insert." + label); return; }
+				const auto& gaps = preview.Geometry().panelGaps;
+				const auto tail = std::find_if(gaps.begin(), gaps.end(), [&](const auto& gap)
+					{ return gap.position == PanelItemRef{list, values[list].size()}; });
+				const auto at = tail == gaps.end() ? D2D1_POINT_2F{} : Center(tail->area);
+				check(tail != gaps.end() && resolve(at).action == DropAction::Insert && commit(at) && paint()
+					&& values == expected && writes == initialWrites + 2, "insert." + label);
+			}
+			for (const std::size_t insertion : {3u, 4u})
+			{
+				auto expected = values;
+				const auto first = expected[colors].front();
+				expected[colors].erase(expected[colors].begin());
+				expected[colors].insert(expected[colors].begin() + insertion - 1, first);
+				if (!lift(colors, 0)) { check(false, "lift-for-color-grid-insert"); return; }
+				const auto& gaps = preview.Geometry().panelGaps;
+				const auto gap = std::find_if(gaps.begin(), gaps.end(),
+					[&](const auto& entry) { return entry.position == PanelItemRef{colors, insertion}; });
+				const auto at = gap == gaps.end() ? D2D1_POINT_2F{} : Center(gap->area);
+				check(gap != gaps.end() && resolve(at).gap == PanelItemRef{colors, insertion}
+					&& commit(at) && paint() && values == expected, "color-grid-interior-insert." + std::to_string(insertion));
+			}
+			if (!choose(pens, "SoftPen")) { check(false, "return-to-brush-list"); return; }
+			const auto adjust = DrawItem(preview, values, brush, "Adjust");
+			if (!adjust.panelItem || !lift(brush, adjust.panelItem->index)) { check(false, "lift-adjust"); return; }
+			const auto& brushGaps = preview.Geometry().panelGaps;
+			const auto start = std::find_if(brushGaps.begin(), brushGaps.end(),
+				[&](const auto& gap) { return gap.position == PanelItemRef{brush, 0}; });
+			const auto adjustDrop = start == brushGaps.end() ? D2D1_POINT_2F{} : Center(start->area);
+			check(start != brushGaps.end() && ghost() && resolve(adjustDrop).action == DropAction::Insert
+				&& commit(adjustDrop) && paint() && values[brush].front() == "Adjust", "move-adjust");
+			check(TestPanelLayoutWatcher(model), "external-layout-watcher-cancels-and-releases-capture");
+		}
+
+		void CheckPreviewGeometryInput(Report& report)
+		{
+			using namespace Setting::ComponentEditor;
+			using draw3::shapes::PresetKind;
+			struct Restore
+			{
+				PanelLayoutValues layout = config.GetPanelLayout();
+				bool animation = UiAnimationEnabled;
+				~Restore() { config.ReplacePanelLayout(layout); UiAnimationEnabled = animation; }
+			} restore;
+			UiAnimationEnabled = false;
+			BarButtonSetClass buttons;
+			buttons.PresetInitialization();
+			buttons.RegisterBuiltInComponents();
+			buttons.InitializeBarLayout();
+			constexpr auto tabs = PanelListId::GeometryPages, regular = PanelListId::GeometryRegular, solid = PanelListId::GeometrySolid;
+			for (const auto size : {BarSizeMode::Large, BarSizeMode::Compact})
+			{
+				const bool compact = size == BarSizeMode::Compact;
+				const std::string name = compact ? "preview.geometry.compact." : "preview.geometry.large.";
+				const auto check = [&](bool ok, std::string suffix) { report.Check(ok, name + suffix); };
+				auto values = DefaultPanelValues();
+				const auto current = buttons.ReadPanelLayout();
+				if (!current || (*current != values
+					&& buttons.ApplyPanelLayout(*current, values) != BarButtonSetClass::ApplyResult::Applied))
+				{
+					check(false, "initialize-panel-layout");
+					continue;
+				}
+				auto model = Reset(size);
+				BarContentInstance preview;
+				constexpr std::uint64_t revision = 1;
+				preview.SetLayout(model, revision);
+				preview.SetPanelLayout(values, revision);
+				PreviewPressInput<BarContentInstance, PreviewHit> pointer;
+				auto input = EraserPreviewInputs(size);
+				PreviewFrame frame;
+				Frame pixels;
+				const auto paint = [&]
+				{
+					input.time += std::chrono::milliseconds(16);
+					frame = preview.Advance(input);
+					return PaintPreview(preview, frame, FrameTargetKind::PlainBitmap, 1000, 620, pixels);
+				};
+				const auto click = [&](const PreviewHit& hit)
+				{
+					if (hit.kind == PreviewHitKind::Empty) return false;
+					const auto point = Center(hit.rect);
+					bool dirty = pointer.Begin(preview, hit, 0, DragPointerKind::Mouse, point, revision, 1);
+					return pointer.Release(preview, 0, point, hit, hit, true, revision, dirty) && dirty;
+				};
+				const auto anchor = [&] { return GeometryAnchor(preview, model); };
+				const auto control = [&](int item) { return GeometryControl(preview, item); };
+				if (!paint() || !click(anchor()) || preview.OpenPanel() != PreviewPanel::None || !paint()
+					|| preview.ToolMode() != StateModeSelectEnum::IdtShape || !click(anchor()) || !paint()
+					|| preview.OpenPanel() != PreviewPanel::Geometry)
+				{
+					check(false, "select-and-open");
+					continue;
+				}
+				check(click(anchor()) && preview.OpenPanel() == PreviewPanel::None && paint()
+					&& click(anchor()) && paint(), "toggle");
+				check(click(control(GeometryCloseButton)) && preview.OpenPanel() == PreviewPanel::None && paint()
+					&& click(anchor()) && paint(), "close-control");
+				const auto corner = [](const PreviewHit& hit)
+				{
+					return D2D1::Point2F(hit.rect.left + 0.25f, hit.rect.top + 0.25f);
+				};
+				const auto circle = DrawItem(preview, values, regular, "circle");
+				const auto solidTab = control(GeometrySegmentBegin + 1);
+				const auto close = control(GeometryCloseButton);
+				const auto rounded = [&](const PreviewHit& hit)
+				{
+					const auto center = preview.HitTest(Center(hit.rect));
+					return hit.kind != PreviewHitKind::Empty && center.kind == hit.kind
+						&& center.panelControl == hit.panelControl
+						&& preview.HitTest(corner(hit)).kind == PreviewHitKind::PanelSurface;
+				};
+				check(rounded(circle) && rounded(solidTab) && rounded(close), "rounded-button-tab-and-control-corners");
+				const auto& hits = preview.Geometry().panelItems;
+				const auto surface = std::find_if(hits.begin(), hits.end(),
+					[](const auto& hit) { return hit.kind == PreviewHitKind::PanelSurface; });
+				const auto outside = surface == hits.end() ? D2D1_POINT_2F{} : corner(*surface);
+				check(surface != hits.end() && preview.HitTest(outside).kind == PreviewHitKind::Empty
+					&& !preview.ShouldDismissPanelOnPress(true, corner(circle))
+					&& pointer.DismissPanelOnPress(preview, false, true, false, true, {outside, frame.bounds, frame.bounds})
+					&& preview.OpenPanel() == PreviewPanel::None && paint() && click(anchor()) && paint(), "rounded-surface-corner-dismisses");
+
+				const auto before = GetStateModeVersionedSnapshot();
+				const bool realPanelOpen = barUISet.barState.geometryAttribute;
+				const auto realSides = GeometryCarouselSidesForTest(barUISet.geometryAttribute);
+				const int polygonItem = GeometryItemForKey(regular, "regularPolygon");
+				UiAnimationEnabled = true;
+				bool armed = polygonItem >= 0;
+				for (int i = 0; armed && !frame.panelDeadline && i < 64; ++i) armed = paint();
+				bool advanced = false;
+				if (armed && frame.panelDeadline)
+				{
+					const auto deadline = *frame.panelDeadline;
+					input.time = deadline - std::chrono::milliseconds(32);
+					advanced = paint() && frame.panelDeadline == deadline
+						&& PreviewTestAccess::GeometryIcon(preview, polygonItem) == L"barShapePolygon3"
+						&& paint() && frame.panelDeadline == deadline + GeometryCarouselInterval
+						&& PreviewTestAccess::GeometryIcon(preview, polygonItem) == L"barShapePolygon4";
+				}
+				UiAnimationEnabled = false;
+				const bool settled = paint() && !frame.panelDeadline;
+				check(advanced && GeometryCarouselSidesForTest(barUISet.geometryAttribute) == realSides
+					&& GetStateModeVersionedSnapshot().revision == before.revision
+					&& barUISet.barState.geometryAttribute == realPanelOpen && settled,
+					"preview-clock-advances-polygon-only");
+				if (compact)
+				{
+					const auto item = DrawItem(preview, values, regular, "circle");
+					input.pointer = corner(item);
+					++input.pointerSerial;
+					const bool cornerIgnored = paint() && !frame.hintDeadline && PreviewTestAccess::ShownHint(preview).empty();
+					input.pointer = Center(item.rect);
+					++input.pointerSerial;
+					bool labelShown = false;
+					if (paint() && frame.hintDeadline)
+					{
+						input.time = *frame.hintDeadline - std::chrono::milliseconds(16);
+						labelShown = paint() && PreviewTestAccess::ShownHint(preview) == ShapeCategoryLabel(item.panelControl);
+					}
+					check(cornerIgnored && labelShown, "confirmed-rounded-hover-shows-category-label");
+					input.pointer.reset();
+					++input.pointerSerial;
+					paint();
+				}
+				check(click(control(GeometrySegmentBegin + 1)) && paint()
+					&& !DrawItem(preview, regular, 0).panelItem && DrawItem(preview, solid, 0).panelItem
+					&& click(DrawItem(preview, values, solid, "prism")) && paint()
+					&& click(control(GeometrySidesBegin + 1)) && paint(), "solid-tab-and-parameter");
+				const bool changedPage = click(control(GeometrySegmentBegin + 2)) && paint() && !DrawItem(preview, solid, 0).panelItem;
+				const auto placeholder = DrawItem(preview, PanelListId::GeometryCoordinateFunction, 0);
+				// 同一点只在拖放命中中返回占位项，普通点击落在底板。
+				const auto placeholderPoint = Center(placeholder.rect);
+				const auto placeholderDrop = preview.HitTest(placeholderPoint, true);
+				const auto placeholderClick = preview.HitTest(placeholderPoint);
+				bool dirty = false;
+				check(changedPage && placeholder.panelItem && placeholderDrop.panelItem == placeholder.panelItem
+					&& placeholderClick.kind == PreviewHitKind::PanelSurface
+					&& !pointer.Begin(preview, placeholderDrop, 0, DragPointerKind::Mouse, placeholderPoint, revision, 1)
+					&& pointer.Release(preview, 0, placeholderPoint, placeholderClick, placeholderDrop, true, revision, dirty)
+					&& paint() && PreviewTestAccess::GeometrySandbox(preview).preset == PresetKind::Prism, "placeholder-disabled");
+				check(click(control(GeometrySegmentBegin)) && paint()
+					&& click(DrawItem(preview, values, regular, "circle")) && paint()
+					&& click(control(GeometryCircleBox)) && paint()
+					&& click(control(GeometryStyleBegin + 1)) && paint() && !control(GeometryPatternBegin).panelItem
+					&& control(GeometryPatternBegin).kind == PreviewHitKind::Empty
+					&& click(control(GeometryStyleBegin)) && paint()
+					&& click(control(GeometryPatternBegin + 1)) && paint()
+					&& click(control(GeometryThicknessBegin + 2)) && paint(), "circle-style-stroke-and-thickness");
+				const auto sandbox = PreviewTestAccess::GeometrySandbox(preview);
+				const auto after = GetStateModeVersionedSnapshot();
+				check(sandbox.preset == PresetKind::Circle && sandbox.circleMode == draw3::shapes::CreationMode::Drag
+					&& sandbox.sides[1] == 4 && sandbox.patterns[1] == draw3::shapes::LinePattern::Dashed && sandbox.thickness == 2
+					&& after.revision == before.revision && after.state.StateModeSelect == before.state.StateModeSelect
+					&& GetShapeToolSpec(after.state) == GetShapeToolSpec(before.state)
+					&& GetShapeStyle(after.state) == GetShapeStyle(before.state)
+					&& barUISet.barState.geometryAttribute == realPanelOpen
+					&& after.state.Shape.pinnedPreset == before.state.Shape.pinnedPreset
+					&& IsShapeToolPinned(after.state) == IsShapeToolPinned(before.state), "sandbox-does-not-change-real-state");
+
+				std::optional<PanelLayoutValues> expectedAtPress;
+				int writes = 0;
+				const auto lift = [&](PanelListId list, std::size_t index)
+				{
+					const auto hit = DrawItem(preview, list, index);
+					expectedAtPress = buttons.ReadPanelLayout();
+					if (!hit.panelItem || !expectedAtPress) return false;
+					const auto point = Center(hit.rect);
+					bool dirty = pointer.Begin(preview, hit, 0, DragPointerKind::Mouse, point, revision, 1);
+					return pointer.Update(preview, 0, {point.x + 12, point.y}, hit, true, true, dirty)
+						&& pointer.PanelDragging() && paint();
+				};
+				const auto resolve = [&](D2D1_POINT_2F point, bool clipped = true)
+				{
+					std::optional<std::pair<D2D1_POINT_2F, D2D1_POINT_2F>> marker;
+					if (!pointer.PanelSource() || !expectedAtPress) return PanelDropTarget{};
+					const auto drop = ResolvePanelFrameDrop(preview, *expectedAtPress, *pointer.PanelSource(),
+						{point, frame.bounds, clipped ? frame.bounds : D2D1_RECT_F{}}, preview.HitTest(point, true), marker);
+					check(marker.has_value() == (drop.action == DropAction::Insert), "insertion-marker");
+					return drop;
+				};
+				const auto commit = [&](D2D1_POINT_2F point)
+				{
+					if (!pointer.PanelSource()) return false;
+					const auto source = *pointer.PanelSource();
+					const auto drop = resolve(point);
+					if (!CommitPanelDrop(pointer, preview, buttons, expectedAtPress, source, drop, compact, 0, point, [&] { ++writes; }))
+						return false;
+					const auto accepted = buttons.ReadPanelLayout();
+					if (!accepted) return false;
+					values = *accepted;
+					return pointer.drag.Phase() == DragPhase::Idle && paint();
+				};
+				const auto ghost = [&]
+				{
+					const auto* source = pointer.PanelSource();
+					if (!source) return false;
+					FrameTarget target(preview.Renderer(), FrameTargetKind::PlainBitmap);
+					if (FAILED(target.Ensure(Pipeline::GetDeviceEpoch(), 260, 150))) return false;
+					auto* dc = target.DeviceContext();
+					target.BeginFrame(dc, D2D1::RectF(0,0,260,150));
+					dc->SetTransform(D2D1::Matrix3x2F::Identity());
+					const auto hr = preview.DrawGhost(target, *source, {130,75}, {});
+					target.FinishDrawCommands(dc);
+					Frame readback;
+					return SUCCEEDED(target.EndFrame(dc)) && SUCCEEDED(hr) && ReadBitmap(dc, target.TargetBitmap(), readback)
+						&& readback.bytes[(75 * readback.width + 130) * 4 + 3] != 0;
+				};
+
+				if (!lift(regular, 0)) { check(false, "shape-lift"); continue; }
+				const auto trash = TrashBounds(frame.bounds, preview.Geometry().body.bottom, 140, 36);
+				const auto trashPoint = Center(trash);
+				const auto tab = Center(control(GeometrySegmentBegin + 1).rect);
+				check(ghost() && resolve(tab).action == DropAction::NotAllowed
+					&& ResolvePanelDrop(values, {regular, 0}, false, false, {{solid, 1}}, PanelItemRef{solid, 0}).action == DropAction::NotAllowed
+					&& resolve({-1, -1}).action == DropAction::NotAllowed
+					&& resolve(Center(preview.Geometry().body)).action == DropAction::NotAllowed
+					&& resolve(Center(DrawItem(preview, regular, 1).rect), false).action == DropAction::NotAllowed
+					&& resolve(corner(DrawItem(preview, regular, 1))).action == DropAction::NotAllowed
+					&& resolve(trashPoint).action == DropAction::NotAllowed && !pointer.HitsTrash({trashPoint, frame.bounds, frame.bounds}, trash)
+					&& !commit(trashPoint) && writes == 0 && paint() && DrawItem(preview, regular, 0).panelItem
+					&& buttons.ReadPanelLayout() == values, "cross-page-tab-outside-and-trash-revert");
+
+				for (const auto list : {tabs, regular, solid, PanelListId::GeometryCoordinateFunction})
+				{
+					const std::string key = list == tabs ? "tabs" : list == regular ? "regular" : list == solid ? "solid" : "coordinates";
+					if (list == solid || list == PanelListId::GeometryCoordinateFunction)
+					{
+						const int tab = GeometrySegmentBegin + (list == solid ? 1 : 2);
+						if (!click(control(tab)) || !paint()) { check(false, key + ".page"); break; }
+					}
+					if (!lift(list, 0)) { check(false, key + ".swap-lift"); break; }
+					const auto point = Center(DrawItem(preview, list, 2).rect);
+					auto expected = values;
+					std::swap(expected[list][0], expected[list][2]);
+					check(ghost() && resolve(point).action == DropAction::Swap && commit(point) && values == expected, key + ".swap");
+					const std::size_t columns = compact ? 12 : 6;
+					for (const std::size_t gapIndex : list == regular ? std::vector<std::size_t>{3, columns} : std::vector<std::size_t>{3})
+					{
+						if (!lift(list, 0)) { check(false, key + ".insert-lift"); break; }
+						const auto& gaps = preview.Geometry().panelGaps;
+						const auto gap = std::find_if(gaps.begin(), gaps.end(), [&](const auto& entry)
+						{
+							return entry.position == PanelItemRef{list, gapIndex}
+								&& (gapIndex != columns || entry.start.y == entry.end.y);
+						});
+						auto moved = values;
+						Move(moved[list], 0, gapIndex - 1);
+						const auto at = gap == gaps.end() ? D2D1_POINT_2F{} : Center(gap->area);
+						check(gap != gaps.end() && resolve(at).action == DropAction::Insert && commit(at)
+							&& values == moved, key + ".insert." + std::to_string(gapIndex));
+					}
+				}
+				check(writes == 9, "queue-once-per-accepted-drop");
+				check(TestPanelLayoutWatcher(model, true), "external-layout-watcher-cancels");
+				check(TestPanelLayoutWatcher(model, true, true), "external-size-watcher-cancels-without-commit");
+			}
+		}
+
+		void CheckPreviewGeometryEnvelope(Report& report)
+		{
+			struct Restore
+			{
+				bool animation = UiAnimationEnabled;
+				double rate = UiAnimationSpeedRate;
+				~Restore() { UiAnimationEnabled = animation; UiAnimationSpeedRate = rate; }
+			} restore;
+			UiAnimationEnabled = true;
+			UiAnimationSpeedRate = 1;
+			const auto values = DefaultPanelValues();
+			for (const auto size : {BarSizeMode::Large, BarSizeMode::Compact})
+			for (const bool below : {false, true})
+			{
+				const std::string name = std::string("preview.geometry.envelope.")
+					+ (size == BarSizeMode::Compact ? "compact." : "large.") + (below ? "below." : "above.");
+				auto input = EraserPreviewInputs(size);
+				input.panelBelow = below;
+				input.height = 360;
+				const auto model = Reset(size);
+				BarContentInstance preview;
+				preview.SetLayout(model, 1);
+				preview.SetPanelLayout(values, 1);
+				preview.SetToolMode(StateModeSelectEnum::IdtShape);
+				PreviewFrame frame;
+				Frame pixels;
+				const auto paint = [&](int millis = 16)
+				{
+					input.time += std::chrono::milliseconds(millis);
+					frame = preview.Advance(input);
+					return PaintPreview(preview, frame, FrameTargetKind::PlainBitmap, 1000, 360, pixels);
+				};
+				if (!paint()) { report.Check(false, name + "ready"); continue; }
+				const auto rectWithin = [](D2D1_RECT_F a, D2D1_RECT_F b, float tolerance)
+				{
+					return std::abs(a.left - b.left) <= tolerance && std::abs(a.top - b.top) <= tolerance
+						&& std::abs(a.right - b.right) <= tolerance && std::abs(a.bottom - b.bottom) <= tolerance;
+				};
+				for (bool opening : {true, false})
+				{
+					const auto suffix = opening ? "open" : "close";
+					const auto old = PreviewTestAccess::GeometryDrawnBounds(preview);
+					const auto body = preview.Geometry().body;
+					const auto bounds = frame.bounds;
+					const auto scale = frame.scale;
+					bool continuous = preview.Activate(GeometryAnchor(preview, model)) && paint(0)
+						&& rectWithin(body, preview.Geometry().body, .01f) && rectWithin(bounds, frame.bounds, .01f)
+						&& std::abs(scale - frame.scale) < .0001;
+					const auto sameTime = PreviewTestAccess::GeometryDrawnBounds(preview);
+					continuous &= old.has_value() == sameTime.has_value() && (!old || (sameTime && rectWithin(*old, *sameTime, .01f)));
+					bool fits = true;
+					int visible = 0;
+					auto previous = preview.Geometry().body;
+					for (int i = 0; i < 64 && fits; ++i)
+					{
+						fits = paint();
+						const auto drawn = PreviewTestAccess::GeometryDrawnBounds(preview);
+						if (drawn)
+						{
+							++visible;
+							fits &= drawn->left >= -.01f && drawn->top >= -.01f
+								&& drawn->right <= frame.bounds.right + .01f && drawn->bottom <= frame.bounds.bottom + .01f;
+						}
+						continuous &= rectWithin(previous, preview.Geometry().body, 24.f);
+						previous = preview.Geometry().body;
+					}
+					report.Check(continuous && fits && visible > 1 && PreviewTestAccess::GeometryDrawnBounds(preview).has_value() == opening,
+						name + suffix);
+				}
+			}
+		}
+
+		void CheckPreviewEraserInput(Report& report)
+		{
+			using namespace Setting::ComponentEditor;
+			using namespace Inkeys::Drawing::Draw3::SpeedEraser;
+			const bool animate = UiAnimationEnabled;
+			struct RestoreAnimation { bool animate; ~RestoreAnimation() { UiAnimationEnabled = animate; } } restore{animate};
+			UiAnimationEnabled = false;
+			struct RestorePanelLayout
+			{
+				PanelLayoutValues original = config.GetPanelLayout();
+				~RestorePanelLayout() { config.ReplacePanelLayout(original); }
+			} restoreLayout;
+			BarButtonSetClass buttons;
+			buttons.PresetInitialization();
+			buttons.RegisterBuiltInComponents();
+			buttons.InitializeBarLayout();
+			for (const auto size : {BarSizeMode::Large, BarSizeMode::Compact})
+			{
+				const bool compact = size == BarSizeMode::Compact;
+				const std::string name = compact ? "preview.eraser.compact." : "preview.eraser.large.";
+				const auto check = [&](bool ok, const char* scenario) { report.Check(ok, name + scenario); };
+				auto values = DefaultPanelValues();
+				if (compact) values[PanelListId::EraserActions] = {"Automatic","Clear","Divider","Palm"};
+				const auto current = buttons.ReadPanelLayout();
+				if (!current || (*current != values
+					&& buttons.ApplyPanelLayout(*current, values) != BarButtonSetClass::ApplyResult::Applied))
+				{
+					check(false, "initialize-panel-layout");
+					continue;
+				}
+				auto model = Reset(size);
+				BarContentInstance preview;
+				std::uint64_t revision = 1;
+				preview.SetLayout(model, revision);
+				preview.SetPanelLayout(values, revision);
+				auto input = EraserPreviewInputs(size);
+				Frame pixels;
+				PreviewFrame frame;
+				const auto paint = [&](bool failEndDraw = false)
+				{
+					input.time += std::chrono::milliseconds(16);
+					frame = preview.Advance(input);
+					return PaintPreview(preview, frame, FrameTargetKind::ExternalContext, 1000, 620, pixels, 0, failEndDraw);
+				};
+				PreviewPressInput<BarContentInstance, PreviewHit> pointer;
+				const auto click = [&](const PreviewHit& hit, DragPointerKind kind = DragPointerKind::Mouse)
+				{
+					if (hit.kind == PreviewHitKind::Empty) return false;
+					const auto point = Center(hit.rect);
+					const auto at = preview.HitTest(point);
+					bool dirty = false;
+					pointer.Begin(preview, at, 0, kind, point, revision, 1);
+					pointer.Release(preview, 0, point, at, at, true, revision, dirty);
+					return dirty;
+				};
+				if (!paint()) { check(false, "ready"); continue; }
+				check(click(EraserAnchor(preview, model)) && preview.OpenPanel() == PreviewPanel::None && paint()
+					&& preview.ToolMode() == StateModeSelectEnum::IdtEraser, "select-first");
+				check(click(EraserAnchor(preview, model)) && preview.OpenPanel() == PreviewPanel::Eraser && paint(), "open-second");
+				check(click(EraserAnchor(preview, model)) && preview.OpenPanel() == PreviewPanel::None && paint(), "toggle-close");
+				const D2D1_POINT_2F blank{1,1};
+				const auto dismiss = [&](D2D1_POINT_2F point, bool left, bool right, bool blocked = false, bool clipped = true)
+				{
+					return pointer.DismissPanelOnPress(preview, blocked, left, right, true,
+						{point, frame.bounds, clipped ? frame.bounds : D2D1_RECT_F{}});
+				};
+				for (const auto kind : {DragPointerKind::Touch, DragPointerKind::Pen})
+				{
+					input.mouse = false;
+					const bool opened = click(EraserAnchor(preview, model), kind);
+					// 触摸和笔按下与鼠标共用宿主收起入口，失败呈现时不使用旧命中。
+					check(opened && paint(true) && !preview.Geometry().frameId
+						&& !dismiss(blank, true, false)
+						&& preview.OpenPanel() == PreviewPanel::Eraser, "failed-presentation-keeps-open");
+					check(paint() && EraserControl(preview, 1).kind == PreviewHitKind::PanelItem
+						&& !dismiss(Center(EraserControl(preview, 1).rect), true, false)
+						&& !dismiss(Center(EraserAnchor(preview, model).rect), true, false)
+						&& !dismiss(blank, true, false, false, false)
+						&& !dismiss(blank, true, false, true)
+						&& !dismiss(blank, false, false), "non-dismissal-hits");
+					check(dismiss(blank, kind == DragPointerKind::Touch, kind == DragPointerKind::Pen)
+						&& preview.OpenPanel() == PreviewPanel::None && paint(),
+						kind == DragPointerKind::Touch ? "touch-outside-dismiss" : "pen-outside-dismiss");
+				}
+				input.mouse = true;
+				check(click(EraserAnchor(preview, model)) && paint(), "reopen");
+
+				const auto preferences = EraserPreferencesSnapshot();
+				const bool palm = PalmEraserPreferencesSnapshot().enabled;
+				const auto mode = GetStateModeSnapshot().StateModeSelect;
+				const auto clearCount = Inkeys::Drawing::Draw3::ProductRuntimeSnapshot().clearCommandCount;
+				const auto differentSize = EraserControl(preview, 1);
+				check(click(differentSize) && paint() && click(EraserControl(preview, 4)) && paint()
+					&& click(EraserControl(preview, 10)) && paint(), "sandbox-selection");
+				const auto clearHit = EraserControl(preview, 0);
+				if (compact)
+					check(clearHit.kind == PreviewHitKind::Empty
+						&& !preview.LiftPanelItem({PanelListId::EraserActions,1}, revision), "clear-hidden");
+				else
+				{
+					const auto point = Center(clearHit.rect);
+					const auto resting = pixels;
+					const bool pressed = clearHit.kind == PreviewHitKind::PanelItem
+						&& pointer.Begin(preview, clearHit, 0, DragPointerKind::Mouse, point, revision, 1);
+					bool paintedPressed = paint();
+					for (int i = 0; i < 40 && paintedPressed && frame.active; ++i)
+						paintedPressed = paint();
+					paintedPressed = paintedPressed && !frame.active && pixels.bytes != resting.bytes;
+					bool dirty = false; // 已提交按压帧，固定指针松手时只靠释放路径唤醒重绘。
+					const auto hit = preview.HitTest(point);
+					const bool released = pointer.Release(preview, 0, point, hit, hit, true, revision, dirty);
+					check(pressed && paintedPressed && released && dirty && paint() && pixels.bytes == resting.bytes
+						&& preview.OpenPanel() == PreviewPanel::Eraser, "clear-release-repaints-without-action");
+				}
+				check(click(EraserControl(preview, 5)) && paint() && EraserControl(preview, 8).kind == PreviewHitKind::PanelControl,
+					"automatic-arrow-opens-menu");
+				check(click(EraserControl(preview, 8)) && paint(), "sandbox-sensitivity");
+				const auto after = EraserPreferencesSnapshot();
+				check(after.baseSize == preferences.baseSize && after.sensitivity == preferences.sensitivity
+					&& GetAutomaticState(after) == GetAutomaticState(preferences)
+					&& PalmEraserPreferencesSnapshot().enabled == palm && GetStateModeSnapshot().StateModeSelect == mode
+					&& Inkeys::Drawing::Draw3::ProductRuntimeSnapshot().clearCommandCount == clearCount, "product-state-isolated");
+				check(click(EraserControl(preview, 5)) && paint(), "automatic-arrow-closes-menu");
+
+				std::optional<PanelLayoutValues> expectedAtPress;
+				const auto dropAt = [&](D2D1_POINT_2F point, bool clipped = true)
+				{
+					const auto* source = pointer.PanelSource();
+					if (!source || !expectedAtPress) return PanelDropTarget{};
+					std::optional<std::pair<D2D1_POINT_2F, D2D1_POINT_2F>> line;
+					const auto drop = ResolvePanelFrameDrop(preview, *expectedAtPress, *source,
+						{point, frame.bounds, clipped ? frame.bounds : D2D1_RECT_F{}}, preview.HitTest(point), line);
+					check(line.has_value() == (drop.action == DropAction::Insert), "drop-insertion-marker");
+					return drop;
+				};
+				const auto lift = [&](int item)
+				{
+					const auto hit = EraserControl(preview, item);
+					if (!hit.panelItem) return std::optional<PanelItemRef>{};
+					const auto point = Center(hit.rect);
+					bool dirty = false;
+					expectedAtPress = buttons.ReadPanelLayout();
+					pointer.Begin(preview, hit, 0, DragPointerKind::Mouse, point, revision, 1);
+					if (!pointer.Update(preview, 0, {point.x + 12, point.y}, hit, true, true, dirty)
+						|| pointer.drag.Phase() != DragPhase::Dragging || !paint())
+					{
+						pointer.Cancel(preview);
+						preview.CancelLift();
+						return std::optional<PanelItemRef>{};
+					}
+					return hit.panelItem;
+				};
+				const auto paintGhost = [&](PanelItemRef source)
+				{
+					FrameTarget target(preview.Renderer(), FrameTargetKind::PlainBitmap);
+					if (FAILED(target.Ensure(Pipeline::GetDeviceEpoch(), 180, 140))) return false;
+					auto* dc = target.DeviceContext();
+					target.BeginFrame(dc, D2D1::RectF(0,0,180,140));
+					dc->SetTransform(D2D1::Matrix3x2F::Identity());
+					const auto drawn = preview.DrawGhost(target, source, {90,70}, {});
+					target.FinishDrawCommands(dc);
+					const auto ended = target.EndFrame(dc);
+					Frame ghost;
+					return SUCCEEDED(drawn) && SUCCEEDED(ended) && ReadBitmap(dc, target.TargetBitmap(), ghost)
+						&& ghost.bytes[(70 * ghost.width + 90) * 4 + 3] != 0;
+				};
+				int queuedWrites = 0;
+				const auto queueWrite = [&] { ++queuedWrites; };
+				const auto commit = [&](PanelItemRef source, D2D1_POINT_2F point)
+				{
+					const auto drop = dropAt(point);
+					if (!CommitPanelDrop(pointer, preview, buttons, expectedAtPress, source, drop, compact, 0, point, queueWrite))
+						return false;
+					const auto accepted = buttons.ReadPanelLayout();
+					if (!accepted) return false;
+					values = *accepted;
+					return pointer.drag.Phase() == DragPhase::Idle && paint();
+				};
+				auto source = lift(1);
+				if (!source) { check(false, "sizes-lift"); continue; }
+				check(paintGhost(*source), "size-ghost");
+				const auto large = Center(EraserControl(preview, 3).rect);
+				const auto palmPoint = Center(EraserControl(preview, 10).rect);
+				check(dropAt(palmPoint).action == DropAction::NotAllowed, "cross-list");
+				const auto bodyPoint = Center(preview.Geometry().body);
+				const auto capsule = TrashBounds(frame.bounds, preview.Geometry().body.bottom, 140, 36);
+				const PreviewPointerLocation trashLocation{Center(capsule), frame.bounds, frame.bounds};
+				check(dropAt({-1,-1}).action == DropAction::NotAllowed
+					&& dropAt(large).action == DropAction::Swap
+					&& dropAt(large, false).action == DropAction::NotAllowed
+					&& dropAt(bodyPoint).action == DropAction::NotAllowed
+					&& dropAt(trashLocation.point).action == DropAction::NotAllowed, "outside-clipped-and-trash");
+				check(pointer.PanelDragging() && !pointer.HitsTrash(trashLocation, capsule), "panel-drag-suppresses-trash");
+				check(!commit(*source, trashLocation.point) && queuedWrites == 0
+					&& pointer.drag.Phase() == DragPhase::Idle && paint()
+					&& EraserControl(preview, 1).panelItem == source, "invalid-drop-reverts");
+				pointer.drag.BeginDragging(0, DragPointerKind::Mouse, trashLocation.point, {revision});
+				check(pointer.HitsTrash(trashLocation, capsule)
+					&& !pointer.HitsTrash({trashLocation.point, frame.bounds, {}}, capsule), "library-trash-respects-clip");
+				pointer.Cancel(preview);
+
+				source = lift(1);
+				if (!source) { check(false, "sizes-relift"); continue; }
+				const auto swapPoint = Center(EraserControl(preview, 3).rect);
+				check(dropAt(swapPoint).action == DropAction::Swap && commit(*source, swapPoint) && queuedWrites == 1
+					&& values[PanelListId::EraserSizes] == PanelList{"Large","Medium","Small"}
+					&& EraserControl(preview, 1).panelItem == PanelItemRef{PanelListId::EraserSizes,2}, "applied-swap-queues-once");
+
+				const auto fixed = preview.HitTest(Center(PreviewTestAccess::EraserFixedDividerBounds(preview)));
+				check(fixed.kind == PreviewHitKind::PanelSurface && !fixed.panelItem, "fixed-divider-not-liftable");
+
+				const auto divider = lift(static_cast<int>(EraserAttributeItem::Count));
+				check(divider && divider->list == PanelListId::EraserActions
+					&& values[divider->list][divider->index] == "Divider", "flexible-divider-liftable");
+				check(divider && paintGhost(*divider), "divider-ghost");
+				pointer.Cancel(preview);
+				preview.CancelLift();
+				check(paint(), "flexible-divider-returns");
+
+				source = lift(10);
+				if (!source) { check(false, "actions-lift"); continue; }
+				const auto& gaps = preview.Geometry().panelGaps;
+				// 抓起末项后，组首缝隙可能收拢消失；选组内仍可见、下标固定的缝。
+				const auto innerGap = std::find_if(gaps.begin(), gaps.end(), [](const auto& gap)
+					{ return gap.position == PanelItemRef{PanelListId::EraserActions,2}; });
+				const auto insertPoint = innerGap == gaps.end() ? D2D1_POINT_2F{} : Center(innerGap->area);
+				check(dropAt(insertPoint).action == DropAction::Insert && commit(*source, insertPoint)
+					&& queuedWrites == 2, "insert");
+				if (compact)
+					check(values[PanelListId::EraserActions] == PanelList{"Automatic","Clear","Palm","Divider"}
+						&& EraserControl(preview, 0).kind == PreviewHitKind::Empty, "preserve-hidden-clear-slot");
+				else
+					check(values[PanelListId::EraserActions] == PanelList{"Clear","Divider","Palm","Automatic"}, "persist-action-order");
+
+				source = lift(3);
+				if (!source) { check(false, "stale-drop-lift"); continue; }
+				const auto stalePoint = Center(EraserControl(preview, 1).rect);
+				const auto staleDrop = dropAt(stalePoint);
+				// 放下前只更新另一列表，让已按下的快照过期，同时保持落点有效。
+				auto concurrent = values;
+				std::swap(concurrent[PanelListId::DrawColors][0], concurrent[PanelListId::DrawColors][1]);
+				check(expectedAtPress && staleDrop.action == DropAction::Swap
+					&& buttons.ApplyPanelLayout(*expectedAtPress, concurrent) == BarButtonSetClass::ApplyResult::Applied
+					&& !CommitPanelDrop(pointer, preview, buttons, expectedAtPress, *source, staleDrop, compact, 0, stalePoint, queueWrite)
+					&& queuedWrites == 2 && buttons.ReadPanelLayout() == concurrent
+					&& pointer.drag.Phase() == DragPhase::Idle && paint()
+					&& EraserControl(preview, 3).panelItem == source, "stale-drop-reverts-without-write");
+				values = concurrent;
+
+				source = lift(3);
+				if (!source) { check(false, "external-change-lift"); continue; }
+				auto external = values;
+				std::swap(external[PanelListId::EraserSizes][0], external[PanelListId::EraserSizes][1]);
+				preview.SetPanelLayout(external, ++revision);
+				preview.PlacePanelItem(values, *source, false, revision - 1);
+				pointer.Cancel(preview);
+				check(paint() && EraserControl(preview, 3).panelItem == PanelItemRef{PanelListId::EraserSizes,1},
+					"external-change-cancels");
+
+				source = lift(3);
+				if (!source) { check(false, "main-layout-change-lift"); continue; }
+				// 布局重建时只调用实例入口，验证实例自行放回正在抓起的面板项。
+				model[Segment::B1].push_back({BarComponentId::Explorer});
+				preview.SetLayout(model, ++revision);
+				check(paint() && EraserControl(preview, 3).panelItem == source, "main-layout-change-cancels-panel-lift");
+				pointer.Cancel(preview);
+
+				const auto anchor = EraserAnchor(preview, model).position;
+				check(anchor && preview.Lift(*anchor, revision) && preview.OpenPanel() == PreviewPanel::None,
+					"lift-anchor-closes-panel");
+				preview.CancelLift();
+				check(paint() && click(EraserAnchor(preview, model)) && paint(), "reopen-after-anchor-lift");
+				const auto removed = EraserAnchor(preview, model).position;
+				if (removed)
+				{
+					auto next = model;
+					auto& entries = next[removed->segment];
+					entries.erase(entries.begin() + removed->index);
+					preview.SetLayout(next, ++revision);
+				}
+				check(removed && paint() && preview.OpenPanel() == PreviewPanel::None, "remove-anchor-closes-panel");
+			}
+		}
+
+		void CheckPreviewEraserEnvelope(Report& report)
+		{
+			using namespace Setting::ComponentEditor;
+			struct RestoreAnimation
+			{
+				bool enabled = UiAnimationEnabled;
+				double rate = UiAnimationSpeedRate;
+				~RestoreAnimation() { UiAnimationEnabled = enabled; UiAnimationSpeedRate = rate; }
+			} restore;
+			UiAnimationEnabled = true;
+			UiAnimationSpeedRate = 1;
+			const auto model = Reset(BarSizeMode::Large);
+			for (bool below : {false, true})
+			{
+				const std::string name = below ? "preview.eraser.envelope.below." : "preview.eraser.envelope.above.";
+				auto input = EraserPreviewInputs(BarSizeMode::Large);
+				input.panelBelow = below;
+				input.height = 360;
+				BarContentInstance preview;
+				constexpr std::uint64_t revision = 1;
+				preview.SetLayout(model, revision);
+				preview.SetPanelLayout(DefaultPanelValues(), revision);
+				PreviewPressInput<BarContentInstance, PreviewHit> pointer;
+				Frame pixels;
+				PreviewFrame frame;
+				const auto advance = [&]
+				{
+					input.time += std::chrono::milliseconds(16);
+					frame = preview.Advance(input);
+				};
+				const auto paint = [&]
+				{
+					return PaintPreview(preview, frame, FrameTargetKind::PlainBitmap, 1000, 360, pixels);
+				};
+				const auto click = [&](const PreviewHit& hit)
+				{
+					if (hit.kind == PreviewHitKind::Empty) return false;
+					const auto point = Center(hit.rect);
+					bool dirty = pointer.Begin(preview, hit, 0, DragPointerKind::Mouse, point, revision, 1);
+					return pointer.Release(preview, 0, point, hit, hit, true, revision, dirty) && dirty;
+				};
+				const auto sameRect = [](D2D1_RECT_F a, D2D1_RECT_F b)
+				{
+					constexpr float epsilon = 0.01f;
+					return std::abs(a.left - b.left) < epsilon && std::abs(a.top - b.top) < epsilon
+						&& std::abs(a.right - b.right) < epsilon && std::abs(a.bottom - b.bottom) < epsilon;
+				};
+				const auto sample = [&](std::size_t expectedSurfaces, const std::string& operation)
+				{
+					// 点击会作废已呈现命中，仍用点击之前完成的几何做第一组比较。
+					const auto& previous = PreviewTestAccess::PendingGeometry(preview);
+					const auto anchor = EraserAnchor(previous, model);
+					auto lastBar = previous.body;
+					auto lastAnchor = anchor.rect;
+					double lastScale = frame.scale;
+					std::size_t visibleFrames = 0;
+					bool fits = true, continuous = anchor.position.has_value();
+					for (int i = 0; i < 40; ++i)
+					{
+						advance();
+						const auto& next = PreviewTestAccess::PendingGeometry(preview);
+						const auto button = EraserAnchor(next, model);
+						continuous &= sameRect(lastBar, next.body) && button.position.has_value()
+							&& sameRect(lastAnchor, button.rect) && std::abs(frame.scale - lastScale) < 0.000001;
+						lastScale = frame.scale;
+						lastBar = next.body;
+						lastAnchor = button.rect;
+						const auto drawn = PreviewTestAccess::EraserDrawnBounds(preview);
+						if (drawn.size() >= expectedSurfaces) ++visibleFrames;
+						// 退场时命中已移除，检查绘制所用的几何。
+						for (const auto& r : drawn)
+							fits &= r.left >= frame.bounds.left && r.top >= frame.bounds.top
+								&& r.right <= frame.bounds.right && r.bottom <= frame.bounds.bottom;
+					}
+					report.Check(continuous, name + operation + "-position-and-scale-continuous");
+					return fits && visibleFrames > 1;
+				};
+
+				preview.SetToolMode(StateModeSelectEnum::IdtEraser);
+				advance();
+				if (!paint() || !click(EraserAnchor(preview, model)))
+				{
+					report.Check(false, name + "open");
+					continue;
+				}
+				const bool openFits = sample(1, "open");
+				const auto opened = PreviewTestAccess::EraserDrawnBounds(preview);
+				const bool shown = paint();
+				const auto body = preview.Geometry().body;
+				report.Check(openFits && shown && opened.size() == 1
+					&& (below ? Center(opened.front()).y > body.bottom : Center(opened.front()).y < body.top), name + "open-fits");
+
+				const bool menuClicked = click(EraserControl(preview, 5));
+				const bool menuFits = sample(2, "menu-open");
+				report.Check(paint() && menuClicked && menuFits, name + "menu-open-fits");
+				input.panelBelow = !below;
+				const bool sideFits = sample(2, "side-change");
+				const auto switched = PreviewTestAccess::EraserDrawnBounds(preview);
+				const bool sidePainted = paint();
+				const auto switchedBody = preview.Geometry().body;
+				report.Check(sideFits && sidePainted && switched.size() == 2
+					&& (below ? Center(switched.front()).y < switchedBody.top : Center(switched.front()).y > switchedBody.bottom),
+					name + "side-change-fits");
+				const bool dismissed = pointer.DismissPanelOnPress(preview, false, true, false, true,
+					{{1,1}, frame.bounds, frame.bounds});
+				const bool closeFits = sample(2, "close");
+				report.Check(dismissed && closeFits && PreviewTestAccess::EraserDrawnBounds(preview).empty(),
+					name + "close-fits");
+			}
+		}
+
+		void CheckPreviewDrawEnvelope(Report& report)
+		{
+			using namespace Setting::ComponentEditor;
+			struct RestoreAnimation
+			{
+				bool enabled = UiAnimationEnabled;
+				double rate = UiAnimationSpeedRate;
+				~RestoreAnimation() { UiAnimationEnabled = enabled; UiAnimationSpeedRate = rate; }
+			} restore;
+			UiAnimationEnabled = true;
+			UiAnimationSpeedRate = 1;
+			const auto model = Reset(BarSizeMode::Large);
+			const auto values = DefaultPanelValues();
+			for (bool below : {false, true})
+			{
+				const std::string name = below ? "preview.draw.envelope.below." : "preview.draw.envelope.above.";
+				auto input = EraserPreviewInputs(BarSizeMode::Large);
+				input.panelBelow = below;
+				input.height = 360;
+				input.drawPenContext = ReadPenWidthContext();
+				BarContentInstance preview;
+				constexpr std::uint64_t revision = 1;
+				preview.SetLayout(model, revision);
+				preview.SetPanelLayout(values, revision);
+				PreviewPressInput<BarContentInstance, PreviewHit> pointer;
+				Frame pixels;
+				PreviewFrame frame;
+				const auto advance = [&](int millis = 16)
+				{
+					input.time += std::chrono::milliseconds(millis);
+					frame = preview.Advance(input);
+				};
+				const auto paint = [&]
+				{
+					return PaintPreview(preview, frame, FrameTargetKind::PlainBitmap, 1000, 360, pixels);
+				};
+				const auto click = [&](const PreviewHit& hit)
+				{
+					if (hit.kind == PreviewHitKind::Empty) return false;
+					const auto point = Center(hit.rect);
+					bool dirty = pointer.Begin(preview, hit, 0, DragPointerKind::Mouse, point, revision, 1);
+					return pointer.Release(preview, 0, point, hit, hit, true, revision, dirty) && dirty;
+				};
+				const auto fits = [&](const auto& drawn)
+				{
+					return std::all_of(drawn.begin(), drawn.end(), [&](const auto& r)
+					{
+						return r.left >= frame.bounds.left && r.top >= frame.bounds.top
+							&& r.right <= frame.bounds.right && r.bottom <= frame.bounds.bottom;
+					});
+				};
+				const auto sample = [&](std::size_t expectedSurfaces, const std::string& operation)
+				{
+					const auto& previous = PreviewTestAccess::PendingGeometry(preview);
+					auto lastBody = previous.body;
+					auto lastAnchor = DrawAnchor(previous, model);
+					double lastScale = frame.scale;
+					bool fitted = true, continuous = lastAnchor.position.has_value();
+					std::size_t visibleFrames = 0;
+					for (int i = 0; i < 64; ++i)
+					{
+						// 同一时间点的首帧不能跳变，后续帧也必须逐步推进位置和倍率。
+						advance(i == 0 ? 0 : 16);
+						const auto& geometry = PreviewTestAccess::PendingGeometry(preview);
+						const auto anchor = DrawAnchor(geometry, model);
+						const float pixelLimit = i == 0 ? 0.01f : 24.0f;
+						const auto stepFits = [&](D2D1_RECT_F a, D2D1_RECT_F b)
+						{
+							return std::abs(a.left - b.left) < pixelLimit && std::abs(a.top - b.top) < pixelLimit
+								&& std::abs(a.right - b.right) < pixelLimit && std::abs(a.bottom - b.bottom) < pixelLimit;
+						};
+						continuous &= anchor.position.has_value() && stepFits(lastBody, geometry.body)
+							&& stepFits(lastAnchor.rect, anchor.rect) && std::abs(lastScale - frame.scale) < (i == 0 ? 0.000001 : 0.12);
+						lastBody = geometry.body;
+						lastAnchor = anchor;
+						lastScale = frame.scale;
+						const auto drawn = PreviewTestAccess::DrawPanelDrawnBounds(preview);
+						fitted &= fits(drawn);
+						if (drawn.size() == expectedSurfaces) ++visibleFrames;
+					}
+					report.Check(continuous, name + operation + "-position-and-scale-continuous");
+					return fitted && visibleFrames > 1;
+				};
+
+				advance();
+				if (!paint() || !click(DrawAnchor(preview, model)))
+				{
+					report.Check(false, name + "open");
+					continue;
+				}
+				const bool openFits = sample(1, "open");
+				const auto opened = PreviewTestAccess::DrawPanelDrawnBounds(preview);
+				const auto body = PreviewTestAccess::PendingGeometry(preview).body;
+				const bool shown = paint();
+				report.Check(openFits && shown && opened.size() == 1
+					&& (below ? Center(opened.front()).y > body.bottom : Center(opened.front()).y < body.top),
+					name + "open-fits");
+
+				const bool menuClicked = click(DrawExtension(preview, DrawItem(preview, values, PanelListId::DrawPenTypes, "SoftPen")));
+				const bool menuFits = sample(2, "menu-open");
+				report.Check(paint() && menuClicked && menuFits, name + "menu-open-fits");
+
+				input.panelBelow = !below;
+				const bool sideFits = sample(1, "side-change");
+				const auto switched = PreviewTestAccess::DrawPanelDrawnBounds(preview);
+				const bool sidePainted = paint();
+				const auto switchedBody = preview.Geometry().body;
+				report.Check(sideFits && sidePainted && switched.size() == 1
+					&& (below ? Center(switched.front()).y < switchedBody.top : Center(switched.front()).y > switchedBody.bottom),
+					name + "side-change-fits");
+				const bool reopened = click(DrawExtension(preview, DrawItem(preview, values, PanelListId::DrawPenTypes, "SoftPen")));
+				const bool reopenedFits = sample(2, "menu-reopen");
+				report.Check(reopened && reopenedFits && paint(), name + "menu-reopen-fits");
+
+				const auto& beforeClose = PreviewTestAccess::PendingGeometry(preview);
+				const auto heldBody = beforeClose.body;
+				const auto heldAnchor = DrawAnchor(beforeClose, model);
+				const float heldBottom = frame.bounds.bottom;
+				const auto heldScale = frame.scale;
+				const bool dismissed = pointer.DismissPanelOnPress(preview, false, true, false, true,
+					{{1,1}, frame.bounds, frame.bounds});
+				const auto sameRect = [](D2D1_RECT_F a, D2D1_RECT_F b)
+				{
+					constexpr float epsilon = 0.01f;
+					return std::abs(a.left - b.left) < epsilon && std::abs(a.top - b.top) < epsilon
+						&& std::abs(a.right - b.right) < epsilon && std::abs(a.bottom - b.bottom) < epsilon;
+				};
+				bool continuous = heldAnchor.position.has_value(), closeFits = true, wasVisible = true;
+				std::size_t menuFrames = 0;
+				std::optional<float> intermediateBottom;
+				for (int i = 0; i < 64; ++i)
+				{
+					advance();
+					const auto drawn = PreviewTestAccess::DrawPanelDrawnBounds(preview);
+					closeFits &= fits(drawn);
+					if (drawn.size() == 2) ++menuFrames;
+					if (wasVisible || !drawn.empty())
+					{
+						// 命中已撤销，使用绘制仍在退场时的主栏与锚点位置。
+						const auto& geometry = PreviewTestAccess::PendingGeometry(preview);
+						const auto anchor = DrawAnchor(geometry, model);
+						continuous &= anchor.position.has_value() && sameRect(heldBody, geometry.body)
+							&& sameRect(heldAnchor.rect, anchor.rect) && frame.bounds.bottom == heldBottom && frame.scale == heldScale;
+					}
+					else if (!intermediateBottom && frame.bounds.bottom < heldBottom)
+						intermediateBottom = frame.bounds.bottom;
+					wasVisible = !drawn.empty();
+				}
+				report.Check(continuous, name + "close-bar-and-anchor-continuous");
+				report.Check(dismissed && closeFits && menuFrames > 1 && !wasVisible, name + "close-fits");
+				report.Check(intermediateBottom && *intermediateBottom > frame.bounds.bottom, name + "close-camera-eases");
 			}
 		}
 
@@ -1463,6 +3402,87 @@ namespace Inkeys::UI::Bar
 			}
 		}
 
+		void CheckPreviewPanelInput(PreviewInputs input, Report& report)
+		{
+			struct RestoreAnimation
+			{
+				bool enabled = UiAnimationEnabled;
+				~RestoreAnimation() { UiAnimationEnabled = enabled; }
+			} restore;
+			UiAnimationEnabled = false;
+			input.edgeLighting = input.dynamicLighting = false;
+			auto model = Reset();
+			model[Segment::More].push_back({BarComponentId::Explorer});
+			BarContentInstance instance;
+			constexpr std::uint64_t revision = 1;
+			instance.SetLayout(model, revision);
+			Setting::ComponentEditor::PreviewPressInput<BarContentInstance, PreviewHit> hostInput;
+			Frame pixels;
+			PreviewFrame frame;
+			auto paint = [&]
+			{
+				input.time += std::chrono::milliseconds(20);
+				frame = instance.Advance(input);
+				return PaintPreview(instance, frame, FrameTargetKind::ExternalContext, 1200, 360, pixels);
+			};
+			auto findHit = [&](PreviewHitKind kind, const char* id) -> PreviewHit
+			{
+				for (const auto& hit : instance.Geometry().items)
+					if (hit.kind == kind && (!id || (hit.position && model[hit.position->segment][hit.position->index].Id == id)))
+						return hit;
+				return {};
+			};
+			auto center = [](D2D1_RECT_F r) { return D2D1::Point2F((r.left + r.right) / 2, (r.top + r.bottom) / 2); };
+			auto click = [&](PreviewHitKind kind, const char* id = nullptr)
+			{
+				if (!paint()) return false;
+				const auto target = findHit(kind, id);
+				if (target.kind != kind) return false;
+				const auto point = center(target.rect);
+				const auto hit = instance.HitTest(point);
+				if (hit.kind != kind) return false;
+				bool dirty = hostInput.Begin(instance, hit, 0, DragPointerKind::Mouse, point, revision, 1);
+				return hostInput.Release(instance, 0, point, hit, hit, true, revision, dirty) && dirty;
+			};
+
+			const struct { const char* id; StateModeSelectEnum mode; PreviewPanel panel; } tools[]{
+				{BarButtonId::Geometry, StateModeSelectEnum::IdtShape, PreviewPanel::Geometry},
+				{BarButtonId::Eraser, StateModeSelectEnum::IdtEraser, PreviewPanel::Eraser},
+				{BarButtonId::Draw, StateModeSelectEnum::IdtPen, PreviewPanel::Draw},
+			};
+			for (const auto& tool : tools)
+			{
+				const auto name = std::string("preview.host-panel.") + tool.id;
+				report.Check(click(PreviewHitKind::Item, tool.id) && instance.ToolMode() == tool.mode
+					&& instance.OpenPanel() == PreviewPanel::None, name + ".select");
+				report.Check(click(PreviewHitKind::Item, tool.id) && instance.OpenPanel() == tool.panel, name + ".open");
+				report.Check(click(PreviewHitKind::Item, tool.id) && instance.OpenPanel() == PreviewPanel::None, name + ".close");
+			}
+
+			// 显式使用无钩子的面板；先结束上一轮 Draw 的退场，再记录静止相机。
+			instance.SetPanelHooks(PreviewPanel::Geometry, {});
+			instance.SetToolMode(StateModeSelectEnum::IdtShape);
+			report.Check(paint() && paint(), "preview.host-panel.stub-baseline");
+			const auto closedPixels = pixels.bytes;
+			const auto closedFrame = frame;
+			report.Check(click(PreviewHitKind::Item, BarButtonId::Geometry) && instance.OpenPanel() == PreviewPanel::Geometry
+				&& paint() && frame.scale == closedFrame.scale && frame.extent.width == closedFrame.extent.width
+				&& frame.extent.height == closedFrame.extent.height && pixels.bytes == closedPixels
+				&& instance.Geometry().panelItems.empty() && instance.Geometry().panelGaps.empty(),
+				"preview.host-panel.stub-preserves-preview");
+			report.Check(click(PreviewHitKind::Item, BarButtonId::Geometry) && instance.OpenPanel() == PreviewPanel::None,
+				"preview.host-panel.stub-close");
+
+			instance.SetToolMode(StateModeSelectEnum::IdtPen);
+			report.Check(click(PreviewHitKind::More) && instance.MoreExpanded(), "preview.host-panel.open-more");
+			report.Check(click(PreviewHitKind::Item, BarButtonId::Draw) && instance.OpenPanel() == PreviewPanel::Draw
+				&& !instance.MoreExpanded(), "preview.host-panel.closes-more");
+			report.Check(click(PreviewHitKind::More) && instance.MoreExpanded()
+				&& instance.OpenPanel() == PreviewPanel::None, "preview.host-more.closes-panel");
+			report.Check(click(PreviewHitKind::Item, BarButtonId::Draw) && instance.OpenPanel() == PreviewPanel::Draw,
+				"preview.host-panel.reopen");
+		}
+
 		void CheckPreview(const HostScene& scene, Report& report, std::array<Frame,2>& lightSamples)
 		{
 			const auto assets = Pipeline::GetSharedAssets();
@@ -1472,6 +3492,7 @@ namespace Inkeys::UI::Bar
 			input.writeFactory = assets.dwriteFactory.Get(); input.fonts = assets.fontCollection.Get();
 			CheckPreviewColorTransitions(input,report);
 			CheckPreviewProjection(input,report);
+			CheckPreviewPanelInput(input,report);
 			CheckPreviewReplica(input,report);
 			const auto catalog = barUISet.barButtonSet.GetLayoutCatalog();
 			const auto point = [](D2D1_RECT_F r){ return D2D1::Point2F((r.left+r.right)/2,(r.top+r.bottom)/2); };
@@ -2110,6 +4131,24 @@ namespace Inkeys::UI::Bar
 					}
 				if (assets)
 				{
+					try { CheckMatchingDrawPanel(report); }
+					catch (...) { report.Check(false, "preview.match.panel.draw.exception", "unexpected exception"); }
+					try { CheckPreviewDrawEnvelope(report); }
+				catch (...) { report.Check(false, "preview.draw.envelope.exception", "unexpected exception"); }
+				try { CheckPreviewDrawInput(report); }
+					catch (...) { report.Check(false, "preview.draw.input.exception", "unexpected exception"); }
+					try { CheckMatchingEraserPanel(report); }
+					catch (...) { report.Check(false, "preview.match.panel.eraser.exception", "unexpected exception"); }
+					try { CheckPreviewEraserInput(report); }
+					catch (...) { report.Check(false, "preview.eraser.input.exception", "unexpected exception"); }
+					try { CheckPreviewEraserEnvelope(report); }
+					catch (...) { report.Check(false, "preview.eraser.envelope.exception", "unexpected exception"); }
+					try { CheckMatchingGeometryPanel(report); }
+					catch (...) { report.Check(false, "preview.match.panel.geometry.exception", "unexpected exception"); }
+					try { CheckPreviewGeometryInput(report); }
+					catch (...) { report.Check(false, "preview.geometry.input.exception", "unexpected exception"); }
+					try { CheckPreviewGeometryEnvelope(report); }
+					catch (...) { report.Check(false, "preview.geometry.envelope.exception", "unexpected exception"); }
 					try { CheckTransactionUnwind(report); }
 					catch (...) { report.Check(false, "transaction-unwind.exception", "unexpected exception"); }
 					try { CheckLifecycleLog(report, logDirectory, logStarted); }

@@ -12,6 +12,7 @@
 #include <memory>
 #include <vector>
 #include <string>
+#include <string_view>
 #include <mutex>
 #include <optional>
 #ifndef NOMINMAX
@@ -182,10 +183,85 @@ struct BarPanelVisualContext
 	std::function<void(Inkeys::UI::UI3::VisualStateWriter&)> mappingState;
 };
 
+
+namespace Inkeys::UI::Bar
+{
+	struct EraserVisualStyle
+	{
+		COLORREF surface, frame, accent, pressedFill, text;
+		double frameOpacity;
+		bool dark;
+		std::array<std::wstring, 11> labels;
+		std::wstring title;
+	};
+	struct EraserVisualSelection
+	{
+		Drawing::Draw3::EraserCursorPattern pattern;
+		Drawing::Draw3::EraserCursorTheme theme;
+		bool automatic, palm;
+		int size, sensitivity, hovered = -1, pressed = -1;
+	};
+	struct EraserVisualParts
+	{
+		Panel panel_{"EraserAttribute"}, menuPanel_{"EraserSensitivity"};
+		EraserAttributePresentation frame_;
+		double zoom_ = 1;
+		bool initialized_ = false;
+		int appliedHover_ = -1;
+		std::array<BarButtonClass,11> buttons_;
+		std::array<UiShapeClass,2> dividers_;
+		UiShapeClass automaticDivider_;
+		UiSVGClass automaticArrow_;
+		std::array<UiShapeClass,3> circles_, circleSelectionRings_;
+		std::array<UiValueClass,3> circleSelection_, circleHover_, circlePress_;
+		UiShapeClass surface_, menu_;
+		UiWordClass title_;
+		std::array<Microsoft::WRL::ComPtr<ID2D1Bitmap1>,3> previewBitmaps_;
+		std::array<bool,3> previewBitmapAttempted_{};
+		std::array<float,3> previewDiametersPx_{}, previewRasterHalfWidths_{};
+		float previewDpiScale_ = 1;
+		Inkeys::Drawing::Draw3::EraserShape previewShape_ = Inkeys::Drawing::Draw3::EraserShape::Circle;
+		Inkeys::Drawing::Draw3::EraserCursorPattern previewPattern_ = Inkeys::Drawing::Draw3::EraserCursorPattern::Grips;
+		Inkeys::Drawing::Draw3::EraserCursorTheme previewTheme_ = Inkeys::Drawing::Draw3::EraserCursorTheme::Light;
+		unsigned long long deviceGeneration_ = 0;
+		int selectedSize_ = 32, sensitivity_ = 1;
+		bool palmEnabled_ = false;
+		bool automatic_ = true;
+	};
+	struct EraserVisualMotion
+	{
+		EraserAttributeLayout layout_, reorderStart_;
+		UiValueClass reorderProgress_{1.0};
+		EraserSurfaceMotion panelMotion_, menuMotion_;
+		bool sideSwitchActive_ = false;
+		double sideSwitchExpandDuration_ = 0;
+		bool previousBelow_ = false, previousReversed_ = false;
+		int menuSide_ = -1;
+		bool interpolateReorderWork_ = false;
+	};
+
+	EraserVisualStyle ReadEraserVisualStyle(bool dark);
+	void SetEraserLayoutOrder(EraserAttributeLayoutInput&, const PanelLayoutValues&);
+	void ConfigureEraserVisuals(EraserVisualParts&, const EraserVisualStyle&);
+	void BeginEraserReorder(EraserVisualMotion&);
+	bool AdvanceEraserMotion(EraserVisualMotion&, bool open, bool menuOpen, bool below, bool reversed,
+		const UiAnimationAdvanceContextClass&, const UiTimelineClass* parent, bool& changed, bool& active);
+	void AdvanceEraserOrder(EraserVisualMotion&, EraserAttributeLayoutInput&, bool switching,
+		const UiAnimationAdvanceContextClass&, bool& changed, bool& active, std::optional<EraserAttributeItem> lifted = {});
+	void AdvanceEraserVisuals(EraserVisualParts&, const EraserVisualMotion&, const EraserAttributeLayoutInput&,
+		double frameZoom, bool open, bool menuOpen, const EraserVisualSelection&, const EraserVisualStyle&,
+		const UiAnimationAdvanceContextClass&, bool& changed, bool& active);
+	void PrepareEraserVisuals(EraserVisualParts&);
+	void ResetEraserVisualDeviceCaches(EraserVisualParts&);
+	void DrawEraserVisuals(EraserVisualParts&, UIRendering&, ID2D1DeviceContext*,
+		std::optional<EraserAttributeItem> lifted = {});
+	void DrawEraserItem(EraserVisualParts&, UIRendering&, ID2D1DeviceContext*, EraserAttributeItem);
+}
+
 class BarEraserAttributePanel
 {
 	friend class BarEraserAttributeTestAccess;
-	friend class BarUISetClass; // 仅 render owner 在候选命中事务中读取当前 frame_。
+	friend class BarUISetClass; // 仅 render owner 在候选命中事务中读取当前呈现。
 public:
 	bool Advance(BarUISetClass& owner, double dt, double speed, double zoom, UINT dpi,
 		RECT workArea, POINT origin, double rigidX, double rigidY,
@@ -205,57 +281,29 @@ public:
 	Inkeys::UI::Bar::EraserAttributePresentation PresentationSnapshot() const;
 	bool Changed() const noexcept { return changed_; }
 	bool Active() const noexcept { return active_; }
-	bool IdleFadeProtected() const noexcept { return panelMotion_.Visible() || menuMotion_.Visible(); }
+	bool IdleFadeProtected() const noexcept { return motion_.panelMotion_.Visible() || motion_.menuMotion_.Visible(); }
 	void RememberEntryFromSelection(bool value) noexcept { returnToSelectionOnClear_ = value; }
 	// 小尺寸悬停提示：当前悬停按钮的名称（无则空串）；仅渲染线程调用。
 	std::wstring HoverHintText() const;
 	// 面板/菜单开合动画进行中：期间记录的悬停命中基于中间几何，提示来源须作废。
-	bool HoverHintMotionActive() const noexcept { return panelMotion_.Active() || menuMotion_.Active(); }
+	bool HoverHintMotionActive() const noexcept { return motion_.panelMotion_.Active() || motion_.menuMotion_.Active(); }
 private:
-	void Initialize();
-	bool Execute(BarUISetClass& owner, int item);
-	void DrawPreview(UIRendering& renderer, ID2D1DeviceContext* context, size_t index);
-	void UpdatePanelFrame(bool open, bool menuOpen);
-	Panel panel_{"EraserAttribute"}, menuPanel_{"EraserSensitivity"};
-	void ConfigureSurface(UiShapeClass& surface, Inkeys::UI::Bar::EraserAttributeRect rect, double scale = 1.0);
+	bool Execute(BarUISetClass& owner, int item, std::uint64_t generation);
+	void UpdatePanelFrame();
+	Inkeys::UI::Bar::EraserVisualParts parts_;
+	Inkeys::UI::Bar::EraserVisualMotion motion_;
 	mutable std::mutex presentationMutex_;
 	bool reorderBlocksItems_ = false; // 与成功呈现的命中范围共享 presentationMutex_。
-	Inkeys::UI::Bar::EraserAttributeLayout layout_, reorderStart_;
-	UiValueClass reorderProgress_{1.0};
-	Inkeys::UI::Bar::EraserAttributePresentation frame_, presented_;
+	std::uint64_t reorderGeneration_ = 0, pressGeneration_ = 0;
+	Inkeys::UI::Bar::EraserAttributePresentation presented_;
 	Inkeys::UI::Bar::EraserAttributeLayoutInput stableLayoutInput_, dragLayoutInput_;
-	double zoom_ = 1;
-	bool initialized_ = false, changed_ = false, active_ = false;
+	bool changed_ = false, active_ = false;
 	bool hasStableLayoutInput_ = false, dragPlacementLocked_ = false;
-	bool releaseSwitchLayoutLocked_ = false, sideSwitchActive_ = false;
-	double sideSwitchExpandDuration_ = 0;
-	bool previousBelow_ = false, previousReversed_ = false;
-	int menuSide_ = -1;
-	int appliedHover_ = -1; // 仅渲染线程消费输入反馈并操作按钮动画。
+	bool releaseSwitchLayoutLocked_ = false, releaseOrderLayoutLocked_ = false;
 	IdtAtomic<int> hovered_ = -1, pressed_ = -1;
 	bool returnToSelectionOnClear_ = false;
 	Inkeys::Drawing::Draw3::Bridge::CommandResult (*clearCommandForTest_)(Inkeys::Drawing::Draw3::Bridge::CommandType) = nullptr;
-	Inkeys::UI::Bar::EraserSurfaceMotion panelMotion_, menuMotion_;
-	std::array<BarButtonClass,11> buttons_;
-	std::array<UiShapeClass,2> dividers_;
-	UiShapeClass automaticDivider_;
-	UiSVGClass automaticArrow_;
-	std::array<UiShapeClass,3> circles_, circleSelectionRings_;
-	std::array<UiValueClass,3> circleSelection_, circleHover_, circlePress_;
-	UiShapeClass surface_, menu_;
-	UiWordClass title_;
-	std::array<Microsoft::WRL::ComPtr<ID2D1Bitmap1>,3> previewBitmaps_;
-	std::array<bool,3> previewBitmapAttempted_{};
-	std::array<float,3> previewDiametersPx_{}, previewRasterHalfWidths_{};
-	float previewDpiScale_ = 1;
-	Inkeys::Drawing::Draw3::EraserShape previewShape_ = Inkeys::Drawing::Draw3::EraserShape::Circle;
-	Inkeys::Drawing::Draw3::EraserCursorPattern previewPattern_ = Inkeys::Drawing::Draw3::EraserCursorPattern::Grips;
-	Inkeys::Drawing::Draw3::EraserCursorTheme previewTheme_ = Inkeys::Drawing::Draw3::EraserCursorTheme::Light;
-	unsigned long long deviceGeneration_ = 0;
-	int selectedSize_ = 32, sensitivity_ = 1;
-	bool palmEnabled_ = false;
-	Inkeys::Drawing::Draw3::SpeedEraser::AutomaticState automatic_ =
-		Inkeys::Drawing::Draw3::SpeedEraser::AutomaticState::On;
+	std::function<void()> beforeDispatchForTest_;
 };
 
 // 撤回属性：单 70x70 Redo 按钮，开合/换边/命中语义与橡皮属性一致，无子菜单。
@@ -329,6 +377,8 @@ namespace Inkeys::UI::Bar
 	export void PublishBorderCursorSurfaceBounds(
 		unsigned int index, const RECT& bounds, bool visible) noexcept;
 }
+class BarGeometryAttributeTestAccess;
+
 namespace Inkeys::UI::Bar
 {
 	wstring ShapeToolIconResource(const draw3::shapes::ToolSpec& tool,
@@ -361,6 +411,8 @@ namespace Inkeys::UI::Bar
 	const std::array<ShapeCategoryDescriptor, GeometryCategoryCount>& ShapeCategoryCatalog();
 	wstring ShapeCategoryLabel(size_t index);
 
+	inline constexpr auto GeometryCarouselInterval = std::chrono::milliseconds(1800);
+
 	struct GeometryAttributePresentation
 	{
 		EraserAttributeRect panel, parameterClip, categoryClip, scrollTrack, scrollThumb, workArea;
@@ -376,6 +428,110 @@ namespace Inkeys::UI::Bar
 		ShapeToolbarCategory category = ShapeToolbarCategory::Regular;
 		PanelLayoutRevisions orderRevisions{};
 		std::array<wstring,GeometryControlCount> accessibleNames{};
+		PanelRegion HitRegion() const;
+	};
+
+	struct GeometryAttributeVisualInput
+	{
+		EraserAttributeRect anchor, main, work;
+		const PanelLayoutValues* order = nullptr;
+		PanelLayoutRevisions orderRevisions{};
+		draw3::shapes::ToolSpec tool;
+		draw3::shapes::CreationMode circleMode = draw3::shapes::CreationMode::CenterRadius;
+		draw3::shapes::FillMode fillMode = draw3::shapes::FillMode::Outline;
+		draw3::shapes::LinePattern pattern = draw3::shapes::LinePattern::Solid;
+		draw3::shapes::Auxiliary auxiliary = draw3::shapes::Auxiliary::None;
+		ShapeToolbarCategory category = ShapeToolbarCategory::Regular;
+		BarSizeMode sizeMode = BarSizeMode::Large;
+		double zoom = 1, rootX = 0;
+		std::array<double, GeometryThicknessCount> thicknessWidths{};
+		std::array<bool, GeometryThicknessCount> thicknessSelected{};
+		bool open = false, opening = false, below = false, lockSide = false;
+		bool freezePosition = false, centered = true, mainSide = false, dark = false, pinned = false;
+		bool toolInCategory = false;
+	};
+
+	PanelListId GeometryCategoryList(ShapeToolbarCategory category);
+	int GeometryItemForKey(PanelListId list, std::string_view key);
+
+	// 实栏和设置预览各自持有视觉部件与动画；业务和呈现回执由实栏持有。
+	class GeometryAttributeVisuals
+	{
+	protected:
+		friend class ::BarUISetClass;
+		friend class ::BarGeometryAttributeTestAccess;
+		void Initialize();
+		bool AdvanceVisuals(const GeometryAttributeVisualInput& input, UIRendering& renderer,
+			const UiAnimationAdvanceContextClass& context, const UiTimelineClass* parentTimeline,
+			const IdtAtomic<double>& scrollRequest, const IdtAtomic<int>& hovered, const IdtAtomic<int>& pressed,
+			const IdtAtomic<bool>& pressCancelled, const IdtAtomic<bool>& scrollDragging, const std::function<void()>& resetCategory,
+			const std::function<unsigned()>& sampleFeedback, int lifted = -1);
+		void DrawVisuals(UIRendering& renderer, ID2D1DeviceContext* context, const IdtAtomic<int>& pressed,
+			int lifted = -1, int returning = -1, double returnOpacity = 1);
+		void DrawVisualItem(UIRendering& renderer, ID2D1DeviceContext* context, int item);
+		void PrepareVisuals();
+		void ResetVisualDeviceCaches();
+		EraserAttributeRect ExpandedPanel(const GeometryAttributeVisualInput& input, UIRendering& renderer,
+			std::uint64_t typographyRevision);
+		struct ExpandedMetrics
+		{
+			ShapeToolbarCategory category;
+			BarSizeMode sizeMode;
+			draw3::shapes::PresetKind preset;
+			draw3::shapes::FillMode fill;
+			bool toolInCategory;
+			std::size_t count;
+			std::uint64_t typographyRevision, deviceGeneration;
+			bool operator==(const ExpandedMetrics&) const = default;
+		};
+		std::optional<ExpandedMetrics> expandedMetrics_;
+		double expandedWidth_ = 0, expandedHeight_ = 0;
+		GeometryAttributePresentation frame_;
+		Panel panel_{"GeometryAttribute"};
+		Inkeys::UI::Bar::EraserAttributeRect previousPanel_, previousAnchor_;
+		Inkeys::UI::Bar::BarAttributePanelMotion motion_;
+		std::array<std::shared_ptr<BarButtonClass>,Inkeys::UI::Bar::GeometryControlCount> buttons_;
+		BarButtonListClass categoryList_, attributeList_;
+		std::optional<Inkeys::UI::Bar::PanelLayoutValues> categoryOrderSnapshot_;
+		std::array<int,Inkeys::UI::Bar::GeometrySegmentCount> categoryPageOrder_{0, 1, 2};
+		std::array<UiValueClass,Inkeys::UI::Bar::GeometrySegmentCount> categoryTabSlots_;
+		Inkeys::UI::Bar::BarButtonListLayout categoryLayout_, attributeLayout_;
+		// 类别网格所按的界面尺寸；档位变化时重新排布（小尺寸为 1×1、最多 12 列）。
+		BarSizeMode categoryLayoutSizeMode_ = BarSizeMode::Large;
+		Inkeys::UI::Bar::ShapeToolbarCategory category_ = Inkeys::UI::Bar::ShapeToolbarCategory::Regular;
+		std::array<UiValueClass,Inkeys::UI::Bar::GeometryCategoryCount> categoryX_, categoryY_;
+		std::array<Inkeys::UI::Bar::EraserAttributeRect,Inkeys::UI::Bar::GeometryCategoryCount> categoryAnchors_{};
+		std::array<Inkeys::UI::Bar::EraserAttributeRect,Inkeys::UI::Bar::GeometryStyleBegin-Inkeys::UI::Bar::GeometryCircleCenter> parameterAnchors_{};
+		UiTimelineClass layoutTimeline_;
+		std::array<std::shared_ptr<BarButtonClass>,2> attributeDividers_;
+		std::array<UiValueClass,11> attributeX_;
+		std::uint32_t attributeVisibility_ = ~0u;
+		double attributeMaxWidth_ = 0;
+		std::array<wstring,Inkeys::UI::Bar::GeometryControlCount> resourceTargets_, labelTargets_;
+		std::array<UiShapeClass,3> dividers_;
+		UiShapeClass auxiliaryHintSurface_;
+		UiWordClass auxiliaryHint_;
+		bool auxiliaryHintVisible_ = false;
+		// 进度环由 render owner 推进与绘制；绘制失败后本次长按内不再尝试，下一次长按开始时重试。
+		int ringItem_ = -1;
+		double ringProgress_ = 0;
+		double ringOpacity_ = 0;
+		Inkeys::UI::UI3::ButtonFrameRing ring_;
+		bool ringFailed_ = false, ringShown_ = false;
+		UiShapeClass surface_, scrollRail_, scrollThumb_;
+		UiValueClass width_{0}, height_{0}, viewportHeight_{0}, scroll_{0};
+		bool initialized_ = false, changed_ = false, active_ = false, previousBelow_ = false;
+		bool sideSwitch_ = false, hadOpen_ = false, requestedOpen_ = false;
+		int appliedHover_ = -1;
+		double parameterOpacity_ = 0;
+		bool rowsAcceptInput_ = false;
+		std::array<double,3> thicknessPreviewWidths_{};
+		wstring measuredFontFamily_, measuredLocale_;
+		unsigned long long measuredDeviceGeneration_ = 0;
+		std::array<double,Inkeys::UI::Bar::GeometryCategoryCount> categoryFontSizes_{};
+		std::array<double,2> circleTextWidths_{};
+		std::array<double,10> optionTextWidths_{};
+		unsigned long long deviceGeneration_ = 0;
 	};
 }
 
@@ -435,7 +591,7 @@ private:
 };
 
 // 图形面板仅保存拓扑和资源，按钮行为与动画交给共享 BarButton 运行时。
-class BarGeometryAttributePanel
+class BarGeometryAttributePanel : private Inkeys::UI::Bar::GeometryAttributeVisuals
 {
 public:
 	bool Advance(BarUISetClass& owner, const StateModeClass& state, double dt, double speed,
@@ -444,7 +600,7 @@ public:
 		std::chrono::steady_clock::time_point frameTime = std::chrono::steady_clock::now());
 	void Draw(UIRendering& renderer, ID2D1DeviceContext* context);
 	// UI3 自动脏区：准备阶段按绘制同一算法写好成员继承位置（幂等）；登记成员到面板登记表。
-	void PrepareVisuals();
+	using GeometryAttributeVisuals::PrepareVisuals;
 	bool RegisterVisuals(Inkeys::UI::UI3::VisualDirtyRegistry& registry, const BarPanelVisualContext& context);
 	void CommitPresented();
 	bool Pointer(BarUISetClass& owner, const ExMessage& message, bool cancelled = false, bool contactPointer = false, bool* accepted = nullptr);
@@ -468,40 +624,14 @@ public:
 private:
 	friend class BarUISetClass;
 	friend class BarGeometryAttributeTestAccess;
-	void Initialize();
 	bool Execute(BarUISetClass& owner, int item, std::uint64_t revision, Inkeys::UI::Bar::ShapeToolbarCategory category, bool* accepted = nullptr);
 	bool PressOrderIsCurrent(const BarButtonSetClass& buttons, int item) const;
 	void UpdateCarousel(bool enabled, std::chrono::steady_clock::time_point now);
 	void UpdatePanelFrame(bool open);
-	Panel panel_{"GeometryAttribute"};
 	bool CancelHold();
 	mutable std::mutex presentationMutex_, carouselMutex_, holdMutex_;
-	Inkeys::UI::Bar::GeometryAttributePresentation frame_, presented_;
-	Inkeys::UI::Bar::EraserAttributeRect previousPanel_, previousAnchor_;
-	Inkeys::UI::Bar::BarAttributePanelMotion motion_;
-	std::array<std::shared_ptr<BarButtonClass>,Inkeys::UI::Bar::GeometryControlCount> buttons_;
-	BarButtonListClass categoryList_, attributeList_;
-	std::optional<Inkeys::UI::Bar::PanelLayoutValues> categoryOrderSnapshot_;
-	std::array<int,Inkeys::UI::Bar::GeometrySegmentCount> categoryPageOrder_{0, 1, 2};
-	std::array<UiValueClass,Inkeys::UI::Bar::GeometrySegmentCount> categoryTabSlots_;
-	Inkeys::UI::Bar::BarButtonListLayout categoryLayout_, attributeLayout_;
-	// 类别网格所按的界面尺寸；档位变化时重新排布（小尺寸为 1×1、最多 12 列）。
-	BarSizeMode categoryLayoutSizeMode_ = BarSizeMode::Large;
+	Inkeys::UI::Bar::GeometryAttributePresentation presented_;
 	IdtAtomic<int> categoryRequest_ = 0;
-	Inkeys::UI::Bar::ShapeToolbarCategory category_ = Inkeys::UI::Bar::ShapeToolbarCategory::Regular;
-	std::array<UiValueClass,Inkeys::UI::Bar::GeometryCategoryCount> categoryX_, categoryY_;
-	std::array<Inkeys::UI::Bar::EraserAttributeRect,Inkeys::UI::Bar::GeometryCategoryCount> categoryAnchors_{};
-	std::array<Inkeys::UI::Bar::EraserAttributeRect,Inkeys::UI::Bar::GeometryStyleBegin-Inkeys::UI::Bar::GeometryCircleCenter> parameterAnchors_{};
-	UiTimelineClass layoutTimeline_;
-	std::array<std::shared_ptr<BarButtonClass>,2> attributeDividers_;
-	std::array<UiValueClass,11> attributeX_;
-	std::uint32_t attributeVisibility_ = ~0u;
-	double attributeMaxWidth_ = 0;
-	std::array<wstring,Inkeys::UI::Bar::GeometryControlCount> resourceTargets_, labelTargets_;
-	std::array<UiShapeClass,3> dividers_;
-	UiShapeClass auxiliaryHintSurface_;
-	UiWordClass auxiliaryHint_;
-	bool auxiliaryHintVisible_ = false;
 	// 长按：输入 worker 写入，render 只读取进度；holdMutex_ 保护。
 	int holdItem_ = -1;
 	HoldProgressState holdProgress_;
@@ -511,24 +641,12 @@ private:
 	bool holdAccepted_ = false;
 	// 调用方持有 holdMutex_：结束本次长按的全部状态。
 	void ResetHoldLocked() noexcept { holdItem_ = -1; holdRingWake_ = holdCommitted_ = holdAccepted_ = false; }
-	// 进度环由 render owner 推进与绘制；绘制失败后本次长按内不再尝试，下一次长按开始时重试。
-	int ringItem_ = -1;
-	double ringProgress_ = 0;
-	double ringOpacity_ = 0;
-	Inkeys::UI::UI3::ButtonFrameRing ring_;
-	bool ringFailed_ = false, ringShown_ = false;
-	UiShapeClass surface_, scrollRail_, scrollThumb_;
-	UiValueClass width_{0}, height_{0}, viewportHeight_{0}, scroll_{0};
 	// worker只发布滚动意图；共享动画值由唯一render owner推进。
 	IdtAtomic<double> scrollRequest_ = 0;
 	IdtAtomic<bool> scrollDragging_ = false;
 	Inkeys::UI::Bar::GeometryAttributePresentation scrollGesture_;
 	double scrollDragY_ = 0, scrollDragOffset_ = 0;
 	std::uint64_t scrollRevision_ = 0;
-	bool initialized_ = false, changed_ = false, active_ = false, previousBelow_ = false;
-	bool sideSwitch_ = false, hadOpen_ = false, requestedOpen_ = false;
-	int appliedHover_ = -1;
-	double parameterOpacity_ = 0;
 	IdtAtomic<int> hovered_ = -1, pressed_ = -1;
 	std::uint64_t pressRevision_ = 0;
 	// 按下锁存命中帧对应列表的代次；由 presentationMutex_ 保护。
@@ -537,13 +655,6 @@ private:
 	std::chrono::steady_clock::time_point carouselDeadline_{};
 	bool carouselEnabled_ = false, carouselArmed_ = false, carouselWakeRequested_ = false;
 	unsigned carouselSides_ = 3;
-	std::array<double,3> thicknessPreviewWidths_{};
-	wstring measuredFontFamily_, measuredLocale_;
-	unsigned long long measuredDeviceGeneration_ = 0;
-	std::array<double,Inkeys::UI::Bar::GeometryCategoryCount> categoryFontSizes_{};
-	std::array<double,2> circleTextWidths_{};
-	std::array<double,10> optionTextWidths_{};
-	unsigned long long deviceGeneration_ = 0;
 };
 
 // 控件枚举
@@ -916,8 +1027,8 @@ public:
 	PanelStack panelStack{
 		{static_cast<PanelId>(BarPanelId::DrawAttribute), &drawAttributePanel, 0, 0},
 		{static_cast<PanelId>(BarPanelId::GeometryAttribute), &geometryAttribute.panel_, 1, 80},
-		{static_cast<PanelId>(BarPanelId::EraserAttribute), &eraserAttribute.panel_, 2, 70},
-		{static_cast<PanelId>(BarPanelId::EraserMenu), &eraserAttribute.menuPanel_, 3, 71},
+		{static_cast<PanelId>(BarPanelId::EraserAttribute), &eraserAttribute.parts_.panel_, 2, 70},
+		{static_cast<PanelId>(BarPanelId::EraserMenu), &eraserAttribute.parts_.menuPanel_, 3, 71},
 		{static_cast<PanelId>(BarPanelId::RecallAttribute), &recallAttribute.panel_, 4, 60},
 		{static_cast<PanelId>(BarPanelId::More), &morePanel, 5, 20},
 		{static_cast<PanelId>(BarPanelId::Main), &mainPanel, 6, 10},
@@ -1663,10 +1774,19 @@ namespace Inkeys::UI::Bar
 		BarMainBarContentReplayCallback contentReplay = {});
 	export int RunUi3MultiTargetOffscreenBenchmark();
 	export int RunGeometryAttributeOffscreenTest();
+	unsigned GeometryCarouselSidesForTest(const BarGeometryAttributePanel& panel);
 	export int RunUi3GoldenDump(const wchar_t* outputDirectory);
 	// 动画轨迹基线（Bar.Golden.Test.cpp）：固定帧时钟逐帧记录主栏内容的动画值。
 	export int RunUi3TraceDump(const wchar_t* outputDirectory);
 	// 像素基线入口（Bar.Golden.Test.cpp）的主栏场景夹具，供第二宿主测试复用同一份搭建与确定性处理。
+	struct BarDrawPanelMatchFixture
+	{
+		BarSizeMode size;
+		PenToolSelectionEnum pen;
+		bool below, menu;
+		COLORREF color;
+		PanelLayoutValues layout;
+	};
 	struct BarGoldenMainSceneHost
 	{
 		// 交给协调器的内容重放回调；为空时不重放。
@@ -1677,6 +1797,7 @@ namespace Inkeys::UI::Bar
 		std::function<bool(const std::function<bool()>& renderFrame)> settled;
 		// 可选：同时拿到自然帧入口（不强制整幅，生产按自己的脏区提交；返回是否有新的有效提交）。设置后代替 settled。
 		std::function<bool(const std::function<bool()>& renderFrame, const std::function<bool()>& naturalFrame)> settledNatural;
+		std::optional<BarDrawPanelMatchFixture> drawMatch;
 	};
 	// 主栏展开（drawAttribute 为 true 时再打开绘制属性面板）；返回值口径同基线：S_OK 成功、S_FALSE 未静止。
 	HRESULT RunGoldenMainSceneForHost(bool drawAttribute, bool dark, double scale,

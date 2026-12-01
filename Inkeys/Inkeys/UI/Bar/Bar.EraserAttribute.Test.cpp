@@ -12,7 +12,10 @@
 #include <filesystem>
 #include <iostream>
 #include <fstream>
+#include <functional>
+#include <iterator>
 #include <memory>
+#include <mutex>
 #include <crtdbg.h>
 #include <wincodec.h>
 #include <algorithm>
@@ -22,7 +25,9 @@
 #include <cstring>
 #include <span>
 #include <string>
+#include <string_view>
 #include <thread>
+#include <utility>
 #include <vector>
 #include <bit>
 #include <limits>
@@ -68,6 +73,8 @@ public:
 	static void ObserveClear(BarEraserAttributePanel& panel,
 		Inkeys::Drawing::Draw3::Bridge::CommandResult (*publish)(Inkeys::Drawing::Draw3::Bridge::CommandType))
 	{ panel.clearCommandForTest_ = publish; }
+	static void BeforeDispatch(BarEraserAttributePanel& panel, const std::function<void()>& callback)
+	{ panel.beforeDispatchForTest_ = callback; }
 };
 
 namespace Inkeys::UI::Bar
@@ -559,17 +566,16 @@ namespace Inkeys::UI::Bar
 		const POINT releaseOrigin{-static_cast<LONG>(std::lround(EraserRectCenterX(beforeRelease.geometry.panel))), 0};
 		const auto release = tick(1, 0, false, releaseOrigin);
 		// 与已有橡皮换边用例一致，零时间首帧只允许吸收的坐标位移。
-		const auto nearRect = [](EraserAttributeRect a, EraserAttributeRect b)
+		const auto nearRect = [](EraserAttributeRect a, EraserAttributeRect b, double tolerance)
 		{
-			constexpr double tolerance = 0.000001;
 			return std::abs(a.left-b.left) < tolerance && std::abs(a.top-b.top) < tolerance &&
 				std::abs(a.right-b.right) < tolerance && std::abs(a.bottom-b.bottom) < tolerance;
 		};
 		const auto expectGeometry = [&](const EraserAttributeLayout& before, const EraserAttributeLayout& after,
-			double offset, const char* description)
+			double offset, const char* description, double tolerance = 0.000001)
 		{
 			const auto same = [&](EraserAttributeRect a, EraserAttributeRect b)
-			{ return nearRect(OffsetEraserRect(a, offset, 0), b); };
+			{ return nearRect(OffsetEraserRect(a, offset, 0), b, tolerance); };
 			bool matched = same(before.panel, after.panel) && same(before.menu, after.menu);
 			for (size_t i = 0; i < before.items.size(); ++i) matched &= same(before.items[i], after.items[i]);
 			for (size_t i = 0; i < before.dividers.size(); ++i) matched &= same(before.dividers[i], after.dividers[i]);
@@ -577,11 +583,23 @@ namespace Inkeys::UI::Bar
 		};
 		expectGeometry(beforeRelease.geometry, release.geometry, absorbedX,
 			"same-side drag release offsets current reorder geometry without lag");
+		const auto nextRelease = tick(1, 0, false, releaseOrigin);
+		expectGeometry(release.geometry, nextRelease.geometry, 0,
+			"second zero-time release frame preserves the rebased menu and hit rectangles");
+		const auto settledRelease = tick(1, UiDefaultOperationDur, false, releaseOrigin);
+		const auto liveStart = tick(1, 0, false, releaseOrigin);
+		expectGeometry(settledRelease.geometry, liveStart.geometry, 0,
+			"first frame after the release reorder settles preserves panel, menu and hit rectangles");
+		const auto liveStep = tick(1, UiDefaultOperationDur / 1024.0, false, releaseOrigin);
+		expectGeometry(liveStart.geometry, liveStep.geometry, 0,
+			"live placement begins continuously even with a nonzero frame step", 10.0);
+		expect(liveStep.geometry.panel.left > liveStart.geometry.panel.left,
+			"live placement moves the clipped panel edge toward the current work area");
 		owner.barState.widgetPosition.primaryBar = true;
 		const auto switchStart = tick(1, 0);
-		expect(switchStart.panelVisible && switchStart.geometry.below == release.geometry.below,
+		expect(switchStart.panelVisible && switchStart.geometry.below == liveStep.geometry.below,
 			"side switch starts by collapsing the old side");
-		expectGeometry(release.geometry, switchStart.geometry, 0,
+		expectGeometry(liveStep.geometry, switchStart.geometry, 0,
 			"side switch starts at the current interpolated eraser geometry");
 		const auto reopened = tick(90);
 		expect(reopened.panelVisible && reopened.geometry.below && reopened.panelPose.scale == 1 &&
@@ -590,6 +608,46 @@ namespace Inkeys::UI::Bar
 			reopened.geometry.items[0].right < reopened.geometry.automatic.left &&
 			reopened.geometry.automatic.right < reopened.geometry.palm.left,
 			"reopened side uses the final eraser lists");
+		// Up 已解析出 Clear、尚未派发时切入一次真实换序；同时检查运动中和落定后的旧代次。
+		auto dispatchLayout = *defaults;
+		for (const bool settleBeforeDispatch : {false, true})
+		{
+			const auto clearHit = tick(90).geometry.items[0];
+			clearCommand.reset();
+			bool interleaved = false;
+			BarEraserAttributeTestAccess::BeforeDispatch(owner.eraserAttribute, [&]
+			{
+				auto next = dispatchLayout;
+				std::swap(next[PanelListId::EraserSizes][0],next[PanelListId::EraserSizes][1]);
+				interleaved = owner.barButtonSet.ApplyPanelLayout(dispatchLayout,next)==BarButtonSetClass::ApplyResult::Applied;
+				if(interleaved)dispatchLayout=next;
+				tick(settleBeforeDispatch?90:1);
+			});
+			expect(!tap(clearHit) && interleaved && !clearCommand,
+				settleBeforeDispatch?"resolved Up cannot dispatch after reorder generation changes"
+					:"resolved Up cannot dispatch Clear during reorder");
+			BarEraserAttributeTestAccess::BeforeDispatch(owner.eraserAttribute, {});
+		}
+		const auto beforeSwitch = tick(90);
+		clearCommand.reset();
+		bool installedAtMidpoint = false;
+		BarEraserAttributeTestAccess::BeforeDispatch(owner.eraserAttribute, [&]
+		{
+			owner.barState.widgetPosition.primaryBar = false;
+			const auto collapsing = tick(1, UiDefaultOperationDur / 4.0);
+			auto next = dispatchLayout;
+			std::swap(next[PanelListId::EraserSizes][0],next[PanelListId::EraserSizes][1]);
+			const bool applied = owner.barButtonSet.ApplyPanelLayout(dispatchLayout,next)==BarButtonSetClass::ApplyResult::Applied;
+			const auto midpoint = tick(1, UiDefaultOperationDur / 4.0);
+			installedAtMidpoint = collapsing.panelVisible && collapsing.geometry.below == beforeSwitch.geometry.below &&
+				applied && midpoint.geometry.below != collapsing.geometry.below &&
+				midpoint.geometry.items[2].left < midpoint.geometry.items[1].left;
+		});
+		expect(!click(beforeSwitch.geometry, 0) && installedAtMidpoint && !clearCommand,
+			"resolved Clear cannot dispatch across a side switch that installs a new order at the midpoint");
+		BarEraserAttributeTestAccess::BeforeDispatch(owner.eraserAttribute, {});
+		expect(!click(tick(90).geometry,0) && clearCommand==CommandType::Clear,
+			"fresh Clear is dispatched after the reorder settles");
 		UiAnimationEnabled = savedAnimation;
 	}
 
