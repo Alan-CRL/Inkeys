@@ -69,3 +69,49 @@
 ## 7. 回滚
 
 按 implement.md 阶段提交；每阶段独立可回退。抽取阶段若 golden/trace 有任何差异，先定位差异再继续，不以更新基线代替。
+
+## 8. 实机反馈修正（2026-12-01，对应 prd F1–F8）
+
+路径相对 `Inkeys/Inkeys/UI/`。
+
+### 8.1 F1 相机与面板同时
+- 现状：`Bar/Bar.ContentInstance.cpp` 中 `cameraReady`（相机三值落定）作为三个面板 `Advance` 的开合门禁（绘制 `open && (wasOpen || cameraReady)`、菜单/滑条/帮助同类条件、形状 `motion_.Visible()`、橡皮 `panelMotion_.Visible()`）。
+- 改法：相机目标仍由目标包络（含展开面板）决定、照旧 `EaseOutCubic` 过渡；去掉面板与子浮层对 `cameraReady` 的开合门禁（`PreviewPanelLayoutContext::cameraReady` 字段若无其他用途一并删除）。面板几何为主栏世界坐标、经 `frame.scale` 统一缩放，锚点每帧取主栏按钮当前位置，因此相机变化只体现为整体缩放与平移，不改变面板自身的插值曲线。
+- 验证点：换边（`panelBelow` 变化）同样即时开始；关闭期间的退场包络锁定（`panelExitExtents`）保持不变。
+- 实施结论（2026-12-01）：仅去掉门禁会让面板的 `EaseOutBack` 领先相机的 `EaseOutCubic`，展开初期被裁框截掉；有展开面板时相机过渡时长改为默认时长的一半，`EaseOutCubic` 全程覆盖面板（包络已含回弹峰值）。同时发现预览绘制面板首次展开整幅弹出：图元首轮推进默认 `forceReplace` 直接落到目标，原实现首帧即为展开目标；改为首次展开在同一帧内先以收起态推进一遍（`priming`），再从紧凑态展开。包络测试的逐帧位移上限由 24 px 放宽到 48 px（面板自身首帧位移已超过 24 px，只拦截跳变）。
+
+### 8.2 F2 重置
+- `Setting/Setting.cpp` 组件页重置分支：在 `applyLayout(Reset(...), true)` 之外，读取 `ReadPanelLayout()`，构造 11 个 `DefaultList` 的 `PanelLayoutValues`，不同才 `ApplyPanelLayout(current, defaults)`；两次提交任一 `Applied` 只调用一次 `QueueConfigWrite()`。设置宿主的面板监视（`SyncLayout`）会自然取消进行中的面板拖动并刷新预览。
+
+### 8.3 F3/F4 插入判定与插入线
+- 统一的“插入线”描述：每条线带列表下标（抓起前下标）、所在行范围（`rowTop/rowBottom`）与沿排列轴的坐标。判定：
+  1. 先确认指针在该列表的“列表区域”（列表各项外接矩形向外扩半个 1×1 按钮，并与面板底板相交）内，否则不可放置；
+  2. 两行网格按 y 取所在行（上半/下半），只考虑覆盖该行的线；单行/单列直接取全部线；
+  3. 沿排列轴取最近的一条线（横排比 x，竖列比 y），即“偏向哪侧插哪侧”。
+- 面板不再产生 `DropAction::Swap`：`ResolvePanelFrameDrop` 不传 `over`；`ResolvePanelDrop` 的 Swap 分支删除（`PanelLayoutModel::Swap` 保留给既有测试与模型，不再被面板拖动使用）。
+- 颜色网格（列优先，两行）：对插入下标 i，线画在“新项将落入的格子”左侧：目标格 = 收拢后列表中第 i 格（i == 数量时为下一个空格）；x 取左邻列与该列的中缝（首列取左缘外半缝），y 范围为该格所在行；若左右两侧相邻项（列表中 i−1 与 i）任一为两行高则画满高。颜色项都是 1×1，故颜色网格只有半高线。
+- 大尺寸主栏双行流（`State::BuildGeometry`）：同列上下叠放时不再产生横缝，改为上述竖线规则；2×2 与相邻项之间满高；跨列时线高取两侧最大高度（两侧都为一行高才半高）。命中区同样先按行再按 x 最近；主栏预览的 Swap 一并取消（用户批准时补充）：同段内压在条目上按最近插入线插入，`PlaceSwap` 不再被组件页调用。小尺寸单行、More 网格与空 B1 锚点不变。
+- 其余面板列表：笔型（竖列，比 y）、粗细（横排）、形状页签（横排）、形状网格（行优先多行：按 y 定行后比 x，线高一行）、橡皮两组（横排，边缘缝仍不越过固定分割线）。
+
+### 8.4 F5 粗细换序
+- 先在宿主测试中复现：对真实第二宿主 `ApplyPanelLayout` 改变 `DrawThicknessBrush`/`Highlighter` 顺序（含移动 `Adjust`），比较打开中与重开后的 `DrawAttributeBar_Thickness*` 形状目标与像素。
+- 已核对 `ResolveDrawAttributeLayout` 与 `SubmitDrawAttributeTargets` 按列表求 `thicknessX`，怀疑点：曲线预览区/分割线/滑条与 `Adjust` 位置的耦合（`CalculateBarThicknessPreviewGeometry`）、实栏布局刷新条件或命中路径仍用固定位置。按复现结果修复真实主栏，再确认预览与实栏一致（`preview.match.panel.draw.*` 加非默认粗细顺序）。
+- 实施结论（2026-12-01）：新增 `real.draw-panel.runtime-order.*`（打开的实栏绘制面板上运行时 `ApplyPanelLayout` 改变粗细/颜色/笔型顺序，大小尺寸），自然帧（生产局部提交）呈现新顺序且等于强制整幅，全部通过；实栏没有复现缺陷，未改实栏。粗细列表按笔族分开（软/硬笔、荧光笔、激光笔），预览沙盒默认软笔，只排软/硬笔的列表；实栏若停在荧光笔或激光笔，看到的是另一张列表，最可能是用户所见“没有变化”的原因，交实机确认。
+
+### 8.5 F6 清空拖放
+- 先写失败用例：大尺寸抓起 `Clear`，在原位与各缝放下。按结果定位（候选：`Clear` 抓起后橡皮布局/列表区域变化导致命中不再落在 `PanelItem/PanelSurface`、缝隙下标映射、`ApplyPanelDropOrder` 对 `Clear` 的处理）。新的“列表区域 + 最近线”判定落地后一并验证。
+- 实施结论（2026-12-01）：未在旧实现上单独复现到“处处不可放”。推断：抓起清空后同组其余项向其中心收拢，原位留出约半个按钮宽的空白，而旧插入区只有组首外侧一个间距宽，原位附近基本落不到插入缝。改为整组候选带 + 最近线后，组内任意位置都能插入（含原位）；`ResolvePanelFrameDrop` 同时接受 `PanelControl` 命中（自动档展开箭头位于组内）。用例 `clear-drop-home-allowed`、`clear-insert-tail` 通过。
+
+### 8.6 F7 列表语义同主栏
+- 主栏预览语义：`Lift` 后该项离开列表、其余收拢；`Place` 时其余项按布局动画让位，放下项换新实例在新位置播放加入动画；`CancelLift` 在原位加入。
+- 面板改法（三面板共用约定）：
+  - 抓起：布局输入使用“去掉抓起项”的列表（其余项按新槽收拢；`ResolveDrawAttributeLayout` 对缺失 key 的槽号落在末尾且隐藏，形状网格与橡皮同理用去掉后的列表求布局），插入线仍报告抓起前下标（同主栏 `originalGap` 的映射）。
+  - 放下：以 `accepted` 顺序求布局，其余项从收拢位置动画让位；放下项的位置目标直接设到新槽（`SetDirect`），透明度/缩放从 0 播放与主栏按钮加入相同的曲线与时长。
+  - 取消：同放下，落到原槽。
+- 橡皮已在抓起时走 `BeginEraserReorder`；按上述约定核对其放下项是否仍从原位移动，若是则同样改为新槽直接出现 + 加入动画。
+- 真实主栏面板的“打开中换序动画”（外部改变布局时）不变。
+
+### 8.7 测试与 spec
+- 宿主离屏测试：FA1–FA7 对应用例；更新现有依赖 Swap 或横缝的断言（面板 Swap 用例改为插入；主栏双行横缝用例改为半高竖线）。
+- headless：`ResolvePanelDrop` 去掉 Swap 后的用例；插入线最近判定的纯函数（若抽出）。
+- spec：`settings-component-editor.md`（相机同时、面板无互换与最近线判定、双行插入线、列表语义、重置含面板）；如 F5 改实栏，更新绘制面板相关 spec。
