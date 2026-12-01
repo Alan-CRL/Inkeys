@@ -816,7 +816,7 @@ Correct：成功接管调用 `AdoptReconnectedContact`，将当前物理接触�
 
 ### 2. Signatures
 
-- `Draw3.SpeedEraser.h`：`ContactAreaPath{Unknown, PointerFormulaE, PointerRawFallback, PointerNotReported, RtsPacket, RtsNotReported}`、`RawContactUnits{Unknown, HidLogical, Pixels, RtsPacket}`、`RawContactUnitsOf(path)`、`ContactAreaPathName(path)`。
+- `Draw3.SpeedEraser.h`：`ContactAreaPath{Unknown, PointerFormulaE, PointerRawFallback, PointerNotReported, RtsPacket, RtsNotReported}`、`RawContactUnits{Unknown, HidLogical, Pixels, RtsPacket}`、`RawContactUnitsOf(path)`。RTS 报告了宽或高（任何设备）即为 `RtsPacket`，只有触摸会换算为画布像素。
 - `ContactSnapshot::contactAreaPath`（经 `ContactRecord::contactAreaPath_` 发布与读取）。
 - 模块 `Inkeys.Drawing.Draw3.contact_measurement`：`ContactMeasurementSample`、`ContactMeasurementReader`（只依赖协调器，headless 可编译）、`ContactMeasurementOptions{preference, largeScreen, region, includeMouse}`、`ContactMeasurementSession{Start, Stop, Cancel, Drain, SetRegion, HandleMessage}`、`RunContactMeasurementSelfTest`。
 - 产品自检 `Inkeys.exe --draw3-contact-measurement-test`；日志 `[Draw3.Measure] action=start|stop`。
@@ -825,7 +825,7 @@ Correct：成功接管调用 `AdoptReconnectedContact`，将当前物理接触�
 
 - **路径决定原始值单位，换算结果仍看 `ContactAreaUnits`**：公式 E 的 raw 是 HID 逻辑计数（设备原生方向），`rcContactRaw` 回退的 raw 是像素，RTS 的 raw 是包原值（HID/Cx）。只有 `contactAreaUnits == CanvasPixels` 的 `contactSize` 才是有效像素；其他情况一律视为未知，不能当作零，也不能把像素面积标成物理面积。现有消费者（手掌、速度橡皮、画布调试）不读路径，行为不变。红外等占位小值判无效不在此合同内（沿用 C2.1 决定）。
 - **RTS 方向按实例判定**：同步插件在创建时记录 `Initialize` 传入并已 `put_HWND` 的窗口，竖屏判定按该窗口所在显示器，不再用进程全局窗口；显示修订号仍是进程级，`WM_DISPLAYCHANGE` 时 `NotifyRtsDisplayChanged()`。产品单实例行为不变，测量会话可另建实例。
-- **测量是消费者，不是简化的绘图**：会话自建 `ContactInputCoordinator`、`WindowController`、`RealTimeStylusInput`，绑定调用方窗口；不启动 Draw3 绘制线程、不建墨迹、不写历史、不改产品工具，也不接触产品 Host 的协调器。后端用与产品相同的 `ResolveInputBackend` + `StartInputBackend` 回退链，不启用触控板导航。
+- **测量是消费者，不是简化的绘图**：会话自建 `ContactInputCoordinator`、`WindowController`、`RealTimeStylusInput`，绑定调用方窗口；不启动 Draw3 绘制线程、不建墨迹、不写历史、不改产品工具，也不接触产品 Host 的协调器。后端用与产品相同的 `ResolveInputBackend` + `StartInputBackend` 回退链，不启用触控板导航；要与产品当前实际后端一致，调用方须传入产品配置的输入偏好与大屏模式（默认 `Automatic`、非大屏）。
 - 样本坐标是绑定窗口的客户区物理像素（进程 PerMonitorHighDPIAware）；笔压为 `std::optional`，未报告为空。每个接触依次给出 Down（取 Down 快照）、序号变化时的最新 Move（中间点可能合并）、Up/Cancelled 后回收。区域外落下或未启用的鼠标接触直接丢弃到终态，不产生样本。
 - **停止顺序**：关准入 → 停鼠标/指针与 RTS 生产者 → 生产者均证明停产后 `CloseAllProducerContacts` → 排空（在途接触得到 Cancelled）→ 丢弃仍未终态者（含尚未读取的落下）→ 解除附着 → 开准入并 `ResetForNextRun`。窗口 owner 未证明停产时 `Stop` 返回 `complete=false`，保持附着与关闭的准入，不重置协调器，可再次 `Stop` 重试；`Start` 回退链在任一后端停产未证明后不再尝试下一个。目标窗口 `WM_DESTROY` 时会话自动 `Stop`。`Cancel()`（宿主在失焦、关闭测量区时调用）把尚未读取的落下与活动接触一并丢弃到终态，后端保留，之后的新接触照常测量。会话的构造、`Start`、`Stop` 与析构都在目标窗口 owner 线程（RTS 的 COM 初始化与反初始化须同线程）。
 - **消息转发**：宿主窗口过程先调 `HandleMessage`。鼠标兼容启停握手消息按控制器身份（`lParam`）核对后交给会话；单个指针的客户区消息（`WM_POINTERUPDATE/DOWN/UP/ENTER/LEAVE/CAPTURECHANGED`）在会话活动时只对非鼠标指针转发，笔与触摸时消费，类型未知时只借给输入层观察；鼠标类型指针、`WM_NCPOINTER*`、`WM_POINTERACTIVATE`、滚轮与路由消息留给宿主。`WM_TABLET_QUERYSYSTEMGESTURESTATUS` 在测量期间由会话回答（关闭按住与轻拂，与产品画布一致）。鼠标消息只有 `includeMouse` 时才转发并消费，否则宿主（如 ImGui）照常收到。`WM_CANCELMODE`/`WM_KILLFOCUS`/`WM_CAPTURECHANGED`/`WM_DISPLAYCHANGE` 与指针设备消息只借给输入层观察，宿主仍自行处理。窗口管理消息（`WM_SETCURSOR`、`WM_SIZE` 等）不转发。
@@ -839,7 +839,9 @@ Correct：成功接管调用 `AdoptReconnectedContact`，将当前物理接触�
 | 后端全部启动失败 | `Start` 返回 false；已证明停产时解除附着，写 `[Draw3.Measure] action=start result=failed` |
 | 读快照时生产者正在写 | 本次跳过，下一次 `Drain` 再读，终态不丢 |
 | 首次 `Drain` 前已 Down+Up | 先给 Down（Down 快照），再给 Up |
-| 停止时仍有在途接触 | 排空得到 Cancelled，`drained` 计入；不向任何其它协调器发布 |
+| 停止时仍有已读取的在途接触 | 生产者关闭为 Cancelled，`drained` 与 `cancelled` 计入；不向任何其它协调器发布 |
+| 停止时有尚未读取的在途落下 | 准入已关，丢弃到终态，计入 `discarded`，不产生样本 |
+| `Cancel` 之后 | 旧接触（已读与未读）不再产生样本，由会话协调器保留到终态；新接触照常测量 |
 | 关闭准入后到达的 Down | 计入 `admissionRejected`，丢弃到终态 |
 
 ### 5. Good / Base / Bad Cases

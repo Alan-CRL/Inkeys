@@ -1086,9 +1086,10 @@ namespace Inkeys::Drawing::Draw3
 			if (decoder.width.present && decoder.height.present &&
 				decoder.width.index < propertyCount && decoder.height.index < propertyCount)
 			{
+				// 原始值来自 RTS 包（任何设备）；只有触摸才换算为画布像素。
+				snapshot.contactAreaPath = SpeedEraser::ContactAreaPath::RtsPacket;
 				if(decoder.deviceType==InputDeviceType::Touch)
 				{
-					snapshot.contactAreaPath = SpeedEraser::ContactAreaPath::RtsPacket;
 					const auto area=SpeedEraser::ConvertContactArea(snapshot.rawContactSize.width,
 						snapshot.rawContactSize.height,decoder.widthTransform,decoder.heightTransform);
 					// 竖屏时原生宽落在屏幕竖直方向；输出统一为屏幕水平×竖直，原始值保持原生方向。
@@ -1107,13 +1108,14 @@ namespace Inkeys::Drawing::Draw3
 							snapshot.contactSize.width,snapshot.contactSize.height,SpeedEraser::ContactAreaUnitsName(area.units));
 				}
 			}
-			else if (decoder.deviceType == InputDeviceType::Touch)
+			else
 			{
 				// 只报了宽或高：已填的原始值仍是 RTS 包原值，换算结果为 Missing。按属性是否存在判断，不看数值正负。
 				const bool partial = (decoder.width.present && decoder.width.index < propertyCount) ||
 					(decoder.height.present && decoder.height.index < propertyCount);
-				snapshot.contactAreaPath = partial ? SpeedEraser::ContactAreaPath::RtsPacket :
-					SpeedEraser::ContactAreaPath::RtsNotReported;
+				if (partial) snapshot.contactAreaPath = SpeedEraser::ContactAreaPath::RtsPacket;
+				else if (decoder.deviceType == InputDeviceType::Touch)
+					snapshot.contactAreaPath = SpeedEraser::ContactAreaPath::RtsNotReported;
 			}
 			snapshot.qpc = qpc;
 			snapshot.phase = phase;

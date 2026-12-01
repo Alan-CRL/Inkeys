@@ -28859,8 +28859,9 @@ namespace Inkeys::Drawing::Draw3
 			if (tileReadiness.rasterKey != key) return false;
 			if (tileReadiness.missing.empty() || tiles.empty()) return true;
 			if (!document_ || currentPageIndex_ >= pageRuntimeStates.size()) return false;
-			const InkPage* page = document_->PageAt(currentPageIndex_);
-			const InkCanvas* canvas = page ? page->FindCanvas(kDefaultDeviceKey) : nullptr;
+			const CanvasFrameView canvasView = resolveCanvasFrameView();
+			const InkPage* page = canvasView.page;
+			const InkCanvas* canvas = canvasView.canvas;
 			if (!canvas) return false;
 			const WindowSize size = window_.Size();
 			if (panDiagnostics && (panGesture || canvasPan.Active() || viewportRecoveryPending))
@@ -28990,8 +28991,9 @@ namespace Inkeys::Drawing::Draw3
 				!document_ || currentPageIndex_ >= pageRuntimeStates.size()) return finishPostStopCache(false);
 			if (!tileReadiness.AllReadyFor(currentRasterKey()) || budgetMs <= 0.0) return;
 
-			const InkPage* page = document_->PageAt(currentPageIndex_);
-			const InkCanvas* canvas = page ? page->FindCanvas(kDefaultDeviceKey) : nullptr;
+			const CanvasFrameView canvasView = resolveCanvasFrameView();
+			const InkPage* page = canvasView.page;
+			const InkCanvas* canvas = canvasView.canvas;
 			if (!canvas) return finishPostStopCache(false);
 			const double deadline = GetQpcTimeMilliseconds() + budgetMs;
 			const auto viewport = canvas->Viewport();
@@ -31768,9 +31770,9 @@ namespace Inkeys::Drawing::Draw3
 					{ panRecoveryYield = "wake-generation"; break; }
 					if (!document_ || currentPageIndex_ >= pageRuntimeStates.size())
 					{ panRecoveryYield = "no-document"; break; }
-					const InkPage* page = document_->PageAt(currentPageIndex_);
-					const InkCanvas* canvas = page
-						? page->FindCanvas(kDefaultDeviceKey) : nullptr;
+					const CanvasFrameView canvasView = resolveCanvasFrameView();
+					const InkPage* page = canvasView.page;
+					const InkCanvas* canvas = canvasView.canvas;
 					if (!page || !canvas) { panRecoveryYield = "no-canvas"; break; }
 					CanvasPageRuntimeState& runtime = pageRuntimeStates[currentPageIndex_];
 					// 落笔区优先，其后按计划顺序：可见 → 前缘 → 预测 → 后缘。
@@ -32263,8 +32265,9 @@ namespace Inkeys::Drawing::Draw3
 				if (!completeUlwBeforeIdle()) continue; // idle/Hold 等待前 ULW 最后一帧必须上屏。
 				if (!shapeUi.focus.Active() && document_ && currentPageIndex_ < pageRuntimeStates.size())
 				{
-					const InkPage* page = document_->PageAt(currentPageIndex_);
-					const InkCanvas* canvas = page ? page->FindCanvas(kDefaultDeviceKey) : nullptr;
+					const CanvasFrameView canvasView = resolveCanvasFrameView();
+					const InkPage* page = canvasView.page;
+					const InkCanvas* canvas = canvasView.canvas;
 					if (canvas)
 					{
 						const auto& history = pageRuntimeStates[currentPageIndex_].history;

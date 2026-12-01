@@ -171,8 +171,8 @@ namespace Inkeys::Drawing::Draw3::SpeedEraser
 		PointerFormulaE,    // WM_POINTER：HID 宽高按公式 E 换算；raw 为 HID 逻辑计数（设备原生方向）。
 		PointerRawFallback, // WM_POINTER：设备不报 HID 宽高或读取失败，退回 rcContactRaw；raw 为像素。
 		PointerNotReported, // WM_POINTER：本帧未报告接触面积。
-		RtsPacket,          // RTS：包内宽高齐全；raw 为 RTS 包原值，换算结果或无效原因见 ContactAreaUnits。
-		RtsNotReported,     // RTS：本包缺宽或高。
+		RtsPacket,          // RTS：包内报告了宽和/或高；raw 为 RTS 包原值，换算结果或无效原因见 ContactAreaUnits（只报一轴时为 Missing）。
+		RtsNotReported,     // RTS 触摸：本包宽高都未报告。
 	};
 	enum class RawContactUnits : uint8_t { Unknown, HidLogical, Pixels, RtsPacket };
 	constexpr RawContactUnits RawContactUnitsOf(ContactAreaPath path) noexcept
@@ -183,18 +183,6 @@ namespace Inkeys::Drawing::Draw3::SpeedEraser
 		case ContactAreaPath::PointerRawFallback: return RawContactUnits::Pixels;
 		case ContactAreaPath::RtsPacket: return RawContactUnits::RtsPacket;
 		default: return RawContactUnits::Unknown;
-		}
-	}
-	constexpr const char* ContactAreaPathName(ContactAreaPath path) noexcept
-	{
-		switch (path)
-		{
-		case ContactAreaPath::PointerFormulaE: return "pointer-e";
-		case ContactAreaPath::PointerRawFallback: return "pointer-rcContactRaw";
-		case ContactAreaPath::PointerNotReported: return "pointer-missing";
-		case ContactAreaPath::RtsPacket: return "rts-packet";
-		case ContactAreaPath::RtsNotReported: return "rts-missing";
-		default: return "unknown";
 		}
 	}
 	enum class ContactAreaReason { Disabled, NotScreenTouch, MappingUnknown, Missing, UnitsUnknown,

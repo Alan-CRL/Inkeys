@@ -56,7 +56,7 @@
 
 ## 5. 收尾
 
-- [ ] 全量门禁复跑与基线对比；`git diff --check`。
-- [ ] Codex 对 C3 整体做最终只读审查；Claude 独立终审。
-- [ ] 父任务 `11-16-inkeys3-midterm-refactor/prd.md` 任务地图更新 C3 行，登记最终集成待验项：Win7 RTS（实例化后）、WM_POINTER 真实消息路径、RTS 全屏 drawpad 与上层窗口并存时的输入命中、红外屏测量值、现代 DComp/Win7Dwm/ULW 三后端像素不变。
+- [x] 全量门禁复跑与基线对比；`git diff --check`（见 `research/final-review-20261201.md`）。
+- [x] Codex 对 C3 整体做最终只读审查；Claude 独立终审；发现已处理或写入文档。
+- [x] 父任务 `11-16-inkeys3-midterm-refactor/prd.md` 任务地图更新 C3 行，登记最终集成待验项：Win7 RTS（实例化后）、WM_POINTER 真实消息路径、RTS 全屏 drawpad 与上层窗口并存时的输入命中、红外屏测量值、现代 DComp/Win7Dwm/ULW 三后端像素不变。
 - [ ] 归档前由用户确认；不 push。

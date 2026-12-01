@@ -882,7 +882,7 @@ Good：关闭产品准入后，合法 Stop 仍到 owner并确认。Base：普通
 - **叠加物只指三类**：激光笔尖、绘制光标（含橡皮精灵）、画布调试标记。`FrameOverlaySet` 的顺序就是绘制顺序（笔尖 → 各光标 → 调试标记），平移叠加物范围也按此顺序登记。激光主体、粒子、点击光波、清屏碎裂、调试板与墨迹交错，属于画布合成内容，不入列；“笔尖可独立呈现”不改变激光主体的可见性与清除语义。
 - 叠加物只写 backbuffer（第三步可改为独立表面），从不写 L0/L1/L2、热前像、页面历史或概览。收敛循环只处理 `joinsConvergence` 为真的项；常驻调试标记在帧脏区非空时直接并入。
 - 激光笔尖与调试标记总会登记一个占位项（可为空范围）；`FrameOverlaySummary` 只统计范围非空的项。现有 DComp/Win7Dwm/ULW 后端只记录摘要，提交行为与不传 `overlays` 时完全相同。
-- **渲染路径不直接判断工作区**：白板图案门控、平移准入、向 Freeze 发布视口、选择态输出目标、设备性能计帧都读 `CanvasFrameTraits`；当前页、设备画布、视口与内容身份从 `resolveCanvasFrameView()` 取。解析函数每次调用按此刻的活动文档求值、不缓存，所以帧内命令切换页或工作区后各点观察到的状态与原先一致。持久化、恢复、场景命令与输入准入的工作区判断不在此范围，文档槽仍在 `Run()` 内（第三步再搬）。`beginViewportRefresh` 写视口，保留自己的可变取法；raster key 只来自 `currentRasterKey()`。
+- **渲染路径不直接判断工作区**：白板图案门控、平移准入、向 Freeze 发布视口、选择态输出目标、设备性能计帧都读 `CanvasFrameTraits`；当前页、设备画布、视口与内容身份从 `resolveCanvasFrameView()` 取。解析函数每次调用按此刻的活动文档求值、不缓存，所以帧内命令切换页或工作区后各点观察到的状态与原先一致。持久化、恢复、场景命令与输入准入的工作区判断不在此范围，文档槽仍在 `Run()` 内（第三步再搬）。覆盖范围：帧合成、呈现、平移规划与锚点、概览占位与淡出、可见区恢复、写前补齐、后停缓存与空闲概览。已知保留的独立取法：历史与命令路径、缓存驱逐等维护路径；`beginViewportRefresh` 写视口，用自己的可变取法；`Run()` 之外的成员函数（如 `DrawWhiteboardPatternUnder` 读纹理相位视口）无法调用 `Run()` 内的解析函数，仍直接读成员；raster key 只来自 `currentRasterKey()`。这些与原先等价，第三步把文档槽移出 `Run()` 时一并收口。
 - **内容身份不含 HWND／显示器**：`CanvasContentIdentity = {workspace, workspaceGuid, pageGuid, deviceKey, pageIndex, canvasAvailable}`。`publishCanvasView()` 与白板视口在同样三个时点（平移帧、命令处理后 idle 判定前、帧尾合成前）**采样**，采样到的身份与上次发布不同才递增修订并回调观察者：首次发布修订为 1，回绕时跳过 0。工作区切换、普通翻页、白板冷页完成后的内部 SetPage 都会经过这些采样点；同一批命令里被后续命令覆盖的中间身份可能被合并，PPT 重建若保留工作区 GUID、页 GUID 与页序号则修订不变，PPT 占位画布同样带身份。视口平移不改变身份。形状 UI 快照沿用已有的 `ShapeUiIdentity`（工作区、页 ID、页序号），同样不含 HWND；其 `documentGeneration` 是编辑场景代次（Clear/Undo/Redo 也会推进），不能与 `canvasViewRevision` 对齐。
 - **产品边界四态**，调用方不得混用：
 
@@ -892,7 +892,7 @@ Good：关闭产品准入后，合法 Stop 仍到 owner并确认。Base：普通
   | 命令已受理 | `Bridge::CommandResult::Accepted`：已入队，形状预览可能与队尾合并 | 命令已执行 |
   | 命令处理结束 | `commandProcessed` 回调：命令出队后处理完毕，**包括**场景不匹配或被取消 | 内容已改变 |
   | 内容已应用 | 控制器侧：`contentRevision`（有无内容变化或显式退休旧版本时推进；同页第二笔等编辑走快捷键上下文的独立版本）、`activeCanvas`/`canvasViewRevision`（正在绘制的画布身份） | 目标画面已显示 |
-  | 已提交呈现 | `presentedContentRevision`：成功提交的内容版本；PPT `presentationReady`：目标页成功提交后发布，渐进恢复时首个概览或空白帧即可满足 | 系统已显示到屏幕 |
+  | Present 返回成功 | `presentedContentRevision`：`Present` 返回成功时的内容版本——异步 ULW 可能只累计了脏区，DComp 隐藏准备也接受 `DXGI_STATUS_OCCLUDED`；工作区就绪同样在此后发布。PPT `presentationReady`：目标页 `Present` 成功后发布，渐进恢复时首个概览或空白帧即可满足 | 系统已显示到屏幕 |
   | 已确认上屏 | `ShownFrameKey` → `ConfirmShownFrame`：另行校验场景、输出与窗口可见性，并经 `DwmFlush` | — |
 
   PPT 页码就绪不等于画布就绪；`activeCanvas` 可能先于 `HostRuntimeSnapshot::workspace`（上屏后才发布）变化；快照的其他字段也可能来自不同发布时点。
@@ -922,3 +922,4 @@ Good：关闭产品准入后，合法 Stop 仍到 owner并确认。Base：普通
 
 - Wrong：在 `composeFrame` 末尾再追加一段 `DrawTransientDrawingCursor`。Correct：登记到 `FrameOverlaySet`，由 `DrawFrameOverlays` 绘制。
 - Wrong：在帧开头缓存一份视图供整帧使用。Correct：在每个使用点调用 `resolveCanvasFrameView()`，保持原有求值时机。
+- 诊断对齐：`[Draw3Diag][present]` 事件行带 `canvasView=<修订>`，与 `[Draw3Diag][canvas-view] revision=` 对应；事件分类沿用 success/recovery/failure，设备丢失与上屏确认见各自的既有日志。

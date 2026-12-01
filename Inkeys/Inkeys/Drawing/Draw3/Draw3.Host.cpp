@@ -1984,6 +1984,11 @@ namespace Inkeys::Drawing::Draw3
 				self->lastDiagnosticPresentSucceeded != succeeded;
 			if (diagnosticTargetChanged || diagnosticRecovery)
 			{
+				std::uint64_t canvasViewRevision = 0;
+				{
+					std::scoped_lock lock(self->canvasViewMutex);
+					canvasViewRevision = self->canvasViewRevision;
+				}
 				DiagnosticOutput::Line() << "[Draw3Diag][present] event="
 					<< (succeeded ? (diagnosticRecovery ? "recovery" : "success") : "failure")
 					<< " mode=" << TransparentPresentModeName(self->presentation.ActiveMode())
@@ -1994,6 +1999,7 @@ namespace Inkeys::Drawing::Draw3
 					<< dirty.right << "," << dirty.bottom << ")"
 					<< " dirtyRectCount=" << observation.dirtyRectCount
 					<< " full=" << (presentFull ? 1 : 0)
+					<< " canvasView=" << canvasViewRevision
 					<< " hwnd=0x" << std::hex
 					<< reinterpret_cast<UINT_PTR>(outputTarget == HostOutputTarget::SelectionUlw
 						? self->attachedPresentationWindow.load(std::memory_order_acquire)

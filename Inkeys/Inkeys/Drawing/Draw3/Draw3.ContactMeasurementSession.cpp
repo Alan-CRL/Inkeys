@@ -198,6 +198,8 @@ namespace Inkeys::Drawing::Draw3
 		std::vector<ContactMeasurementSample> drained;
 		try { report.drainedSamples = self.reader.Drain(drained); }
 		catch (...) {}
+		for (const ContactMeasurementSample& sample : drained)
+			if (sample.phase == ContactPhase::Cancelled) ++report.cancelledSamples;
 		report.discardedContacts = self.reader.DiscardAll() +
 			static_cast<std::size_t>(self.reader.RejectedByAdmission() - admissionRejectedBefore);
 		self.Detach();
@@ -453,8 +455,15 @@ namespace Inkeys::Drawing::Draw3
 				session.Drain(samples);
 				samples.clear();
 				const auto report = session.Stop();
-				check(!session.Active() && report.complete && report.drainedSamples == 1 && report.discardedContacts == 0,
-					"stop cancels and drains the in-flight contact");
+				check(!session.Active() && report.complete && report.drainedSamples == 1 && report.cancelledSamples == 1 &&
+					report.discardedContacts == 0, "stop cancels and drains the in-flight contact");
+				// 停止时尚未读取的在途落下：不输出样本，计入丢弃数，同样被关闭到终态。
+				check(session.Start(window), "session restarts for the unread stop case");
+				check(input.PublishDown(kContext, 9, InputDeviceType::Touch,
+					SyntheticSnapshot(ContactPhase::Down, 25, 25, 8, 8, Units::CanvasPixels, Path::RtsPacket)), "publish unread in-flight down");
+				const auto unreadReport = session.Stop();
+				check(unreadReport.complete && unreadReport.drainedSamples == 0 && unreadReport.discardedContacts == 1,
+					"stop discards an unread in-flight contact");
 				session.Drain(samples);
 				check(samples.empty(), "a stopped session yields nothing");
 
@@ -485,8 +494,8 @@ namespace Inkeys::Drawing::Draw3
 							SpeedEraser::ContactAreaPath::PointerFormulaE)), "publish pointer in-flight down");
 					session.Drain(samples);
 					const auto report = session.Stop();
-					check(samples.size() == 1 && report.drainedSamples == 1 && report.discardedContacts == 0,
-						"pointer backend stop cancels and drains the in-flight contact");
+					check(samples.size() == 1 && report.drainedSamples == 1 && report.cancelledSamples == 1 &&
+						report.discardedContacts == 0, "pointer backend stop cancels and drains the in-flight contact");
 				}
 				selfTestSession = nullptr;
 			}

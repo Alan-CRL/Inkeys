@@ -97,7 +97,7 @@ export namespace Inkeys::Drawing::Draw3
 
 	struct ContactMeasurementOptions
 	{
-		// 默认与产品画布相同的后端选择，测到的就是产品会看到的值。
+		// 与产品画布同一套解析规则。要与产品当前实际后端一致，调用方应传入产品配置的输入偏好与大屏模式。
 		InputPreference preference = InputPreference::Automatic;
 		bool largeScreen = false;
 		std::optional<RECT> region;
@@ -108,6 +108,7 @@ export namespace Inkeys::Drawing::Draw3
 	struct ContactMeasurementStopReport
 	{
 		std::size_t drainedSamples = 0;   // 停止时排空的样本（含生产者补发的 Cancelled）
+		std::size_t cancelledSamples = 0; // 其中以 Cancelled 结束的接触数
 		std::size_t discardedContacts = 0; // 仍未到终态、交给协调器丢弃的接触
 		// 生产者已证明停产并完成解除附着与重置。为 false 时保持附着与关闭的准入，可再次调用 Stop 重试。
 		bool complete = true;
