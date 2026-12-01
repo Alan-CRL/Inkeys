@@ -23,6 +23,7 @@
 ### 3.1 真实主栏与预览的边界（C2、C5）
 
 - `Inkeys.UI.Bar:MainContent` 共享按钮投影、内容样式、批次、目标写入及悬停提示。真实主栏在原帧阶段调用共享函数，仍负责窗口、主按钮、停靠、换边、属性面板、有限观察器、脏区与命中发布。共享层的输入由宿主提供，主题读取边界与实栏回归门禁见 [rendering-and-ui.md](rendering-and-ui.md#主栏按钮统一状态派生合同)。
+- 【2026-12-01 合并】`MainBarPresentationInput` 末尾有两个带默认值的输入：`laserVisible = false` 与 `freezeSupported = true`。真实主栏传 `Bar::LaserVisible()` 与 `Freeze::IsSupported()`：只有激光轨迹也算有可见内容（选择态不折叠、Clean 不禁用，但清空命令仍只看墨迹）；放大 API 不受支持时 Freeze 只置 `Disable`，可见性与 A2 布局仍由 `freezeAvailable` 决定。规则在共享函数内按 `hasContent || laserVisible` 计算，与 Draw3 的 `DrawpadHasVisibleContent` 同口径，但组件模块不引用 Draw3 头文件。预览与离屏测试省略这两项，取默认值。
 - 预览每帧使用 `ReadBarLayout()` 发布模型的 `sizeMode`。推进顺序如下。
   1. `Project` 中在样式变化时调用 `ResolveSelectStyle`、`ResolveDrawStyle`、`ResolveEraserStyle`、`ResolveGeometryStyle`、`ResolveWhiteboardStyle`、`ResolvePierceStyle`，再由 `ResolveMainBarPresentation` 投影尺寸、隐藏与状态。共享 `ResolveBarButtonListLayout` 计算布局，宿主用目标包络更新相机。
   2. `ResolveMainBarBatch` → `ApplyMainBarButtonTargets`（含 `AnchorHiddenBarButton`，预览也用它为抓起项补锚点）→ `ApplyMainBarBodyTargets`（`mainButtonWidth = std::nullopt`，居中）→ 推进底板及本体的 `Bar::AdvanceButtonVisual`。底板与按钮沿用同一批次相位。
