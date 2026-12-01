@@ -20,6 +20,7 @@
 #include "Draw3.Shortcut.h"
 #include "Draw3.SpeedEraser.h"
 #include "Draw3.EraserCursor.h"
+#include "Draw3.FrameOverlay.h"
 #include "Draw3.PalmEraser.h"
 #include "Draw3.PenDiagnostics.h"
 #include "Draw3.CanvasPanSettings.h"
@@ -251,7 +252,8 @@ export namespace Inkeys::Drawing::Draw3
 		// dirty 必须是刚由 L2 重新拷贝的矩形（under 混合不幂等）。
 		void DrawWhiteboardPatternUnder(RECT dirty);
 		bool PresentFrame(std::span<const RECT> dirtyRects, bool presentFull, int64_t* presentReturnQpc = nullptr,
-			DCompScrollRect* scroll = nullptr, DCompPresentDiagnostics* diagnostics = nullptr);
+			DCompScrollRect* scroll = nullptr, DCompPresentDiagnostics* diagnostics = nullptr,
+			const FrameOverlaySet* overlays = nullptr);
 
 		ContactInputCoordinator& input_;
 		WindowController& window_;

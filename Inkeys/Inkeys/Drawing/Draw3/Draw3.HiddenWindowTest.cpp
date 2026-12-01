@@ -5,6 +5,7 @@
 #include "Draw3.PresentationState.h"
 #include "Draw3.PixelDiagnosticShaders.h"
 #include "Draw3.SpeedEraser.h"
+#include "Draw3.FrameOverlay.h"
 #include "Draw3.Win7GuardedShader.h"
 #include "Draw3.ShaderCompatibility.h"
 
@@ -5697,7 +5698,19 @@ namespace Inkeys::Drawing::Draw3
 						renderer.ClearRTV(renderer.layerL2RTV.Get(), { 1, 0, 0, 1 });
 						for (const RECT& rect : dirtyRects)
 							renderer.CopyResource(renderer.backBufferTexture.Get(), renderer.layerL2Texture.Get(), rect);
-						Check(presentation.Present(dirtyRects, false), "DComp presents two disjoint dirty rects", failures);
+						Check(presentation.LastFrameOverlaySummary().count == 0,
+							"present without overlays reports an empty overlay summary", failures);
+						// C3a：呈现端能看到本帧叠加物；现有后端只记录摘要，提交结果不变。
+						FrameOverlaySet overlays;
+						overlays.Add({ FrameOverlayKind::LaserTip, RECT{}, false });
+						overlays.Add({ FrameOverlayKind::DrawingCursor, dirtyRects[0], true });
+						Check(presentation.Present(dirtyRects, false, 0, nullptr, nullptr, &overlays),
+							"DComp presents two disjoint dirty rects", failures);
+						const auto overlaySummary = presentation.LastFrameOverlaySummary();
+						Check(overlaySummary.count == 1 && overlaySummary.redrawCount == 1 &&
+							overlaySummary.kindCounts[static_cast<size_t>(FrameOverlayKind::DrawingCursor)] == 1 &&
+							overlaySummary.bounds.right == dirtyRects[0].right,
+							"presentation records the frame overlay summary", failures);
 						const auto observation = presentation.LastPresentObservation();
 						Check(observation.usedDirtyRect && observation.dirtyRectCount == dirtyRects.size(),
 							"DComp reports both submitted dirty rects", failures);

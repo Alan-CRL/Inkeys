@@ -70,6 +70,7 @@
 #include "Draw3.WhiteboardPattern.h"
 #include "Draw3.MouseInput.h"
 #include "Draw3.EraserCursor.h"
+#include "Draw3.FrameOverlay.h"
 
 #pragma comment(lib, "winmm.lib")
 
@@ -8494,14 +8495,10 @@ namespace Inkeys::Drawing::Draw3
 			return result;
 		}
 
-		struct FrameOverlayItem
-		{
-			RECT bounds = {};
-			bool redraw = false;
-		};
+		// frameOverlays 按绘制顺序（激光笔尖、光标、调试标记）并入，保持与 C3 之前相同的登记顺序。
 		void CollectPanOverlayBounds(DirtyRegion& overlays, std::span<const LaserStrokeLayer> layers, RECT stable,
-			RECT particles, std::span<const LaserClickWaveVisual> waves, RECT tips, std::span<const FrameOverlayItem> cursors,
-			RECT markers, RECT plate, RECT crumble, RECT l0, RECT l1)
+			RECT particles, std::span<const LaserClickWaveVisual> waves, const FrameOverlaySet& frameOverlays,
+			RECT plate, RECT crumble, RECT l0, RECT l1)
 		{
 			overlays.Add(stable);
 			for (const auto& layer : layers) overlays.Add(layer.bounds);
@@ -8513,9 +8510,7 @@ namespace Inkeys::Drawing::Draw3
 				overlays.Add({ SaturatingFloorToLong(wave.x - extent), SaturatingFloorToLong(wave.y - extent),
 					SaturatingCeilToLong(wave.x + extent), SaturatingCeilToLong(wave.y + extent) });
 			}
-			overlays.Add(tips);
-			for (const auto& cursor : cursors) overlays.Add(cursor.bounds);
-			overlays.Add(markers);
+			for (const FrameOverlay& overlay : frameOverlays.Items()) overlays.Add(overlay.bounds);
 			overlays.Add(plate);
 			overlays.Add(crumble);
 			overlays.Add(l0);
@@ -8540,6 +8535,37 @@ namespace Inkeys::Drawing::Draw3
 					SaturatingCeilToLong(static_cast<double>(dot.y) + radius + 2.0) });
 			}
 			return ClampRectToCanvas(bounds, width, height);
+		}
+
+		// 叠加物统一绘制入口：按 FrameOverlaySet 的顺序画进当前绑定的 backbuffer，只画标记为重画的项。
+		// 调用方须在画布合成（墨迹、清屏碎裂、粒子、激光主体）之后调用，叠加物始终在最上层。
+		template <class DrawDebugMarkers>
+		void DrawFrameOverlays(InkRenderer& renderer, const FrameOverlaySet& overlays,
+			std::span<const LaserTipVisual> laserTips, std::span<const DrawingCursorVisual> cursors,
+			float dpiScale, DrawDebugMarkers&& drawDebugMarkers)
+		{
+			for (const FrameOverlay& overlay : overlays.Items())
+			{
+				if (!overlay.redraw) continue;
+				switch (overlay.kind)
+				{
+				case FrameOverlayKind::LaserTip:
+					// 一个列表项覆盖全部激光笔尖（主指针与各触摸激光），范围是它们的并集。
+					for (const LaserTipVisual& visual : laserTips)
+					{
+						ConfigureLaserRendererStyle(renderer, visual.visualStyle, dpiScale);
+						renderer.DrawLaserDots(std::span<const LaserDot>(&visual.dot, 1));
+					}
+					break;
+				case FrameOverlayKind::DrawingCursor:
+					if (overlay.payloadIndex < cursors.size())
+						renderer.DrawTransientDrawingCursor(cursors[overlay.payloadIndex]);
+					break;
+				case FrameOverlayKind::DebugMarker:
+					drawDebugMarkers();
+					break;
+				}
+			}
 		}
 
 		// layer：书写中与重建时画进 L1；抬笔定稿时画进本笔所在的工作区，随本笔一起合成进 L2。
@@ -22931,7 +22957,7 @@ namespace Inkeys::Drawing::Draw3
 	}
 
 	bool DrawingController::PresentFrame(std::span<const RECT> dirtyRects, bool presentFull, int64_t* presentReturnQpc,
-		DCompScrollRect* scroll, DCompPresentDiagnostics* diagnostics)
+		DCompScrollRect* scroll, DCompPresentDiagnostics* diagnostics, const FrameOverlaySet* overlays)
 	{
 		const double presentStartMs = GetQpcTimeMilliseconds();
 		const bool externalFrame = metricsState_ && !metricsState_->runFrameActive;
@@ -22943,7 +22969,7 @@ namespace Inkeys::Drawing::Draw3
 		}
 		const std::uint64_t committedBeforePresent = presentation_.CommittedPresentCount();
 		const bool succeeded = presentation_.Present(
-			dirtyRects, presentFull, currentContentRevision_, scroll, diagnostics);
+			dirtyRects, presentFull, currentContentRevision_, scroll, diagnostics, overlays);
 		LARGE_INTEGER returnQpc = {};
 		if (metricsState_ || presentReturnQpc) QueryPerformanceCounter(&returnQpc); // 真返回点，先于观察回调/ready/诊断。
 		const bool submitted = succeeded && presentation_.CommittedPresentCount() != committedBeforePresent;
@@ -31171,8 +31197,9 @@ namespace Inkeys::Drawing::Draw3
 		// 多区域合成出现回归时，可在这里恢复全局外接矩形折叠。
 		constexpr bool kCollapseFrameRegionToBounds = false;
 		constexpr bool kRegionalTailPathEnabled = true;
-		std::vector<FrameOverlayItem> cursorOverlays;
-		cursorOverlays.reserve(kPreheatedStrokeCount + 1);
+		// 本帧叠加物（激光笔尖、各光标、调试标记），按绘制顺序；每帧重建，容量跨帧复用。
+		FrameOverlaySet frameOverlays;
+		frameOverlays.Reserve(kPreheatedStrokeCount + 3);
 		try
 		{
 		while (true)
@@ -33688,7 +33715,8 @@ namespace Inkeys::Drawing::Draw3
 				previousLaserTipBounds.top != currentLaserTipBounds.top ||
 				previousLaserTipBounds.right != currentLaserTipBounds.right ||
 				previousLaserTipBounds.bottom != currentLaserTipBounds.bottom;
-			FrameOverlayItem laserTipOverlay{ currentLaserTipBounds, drawingCursorRequested || laserTipBoundsChanged };
+			const FrameOverlay laserTipOverlay{ FrameOverlayKind::LaserTip, currentLaserTipBounds,
+				drawingCursorRequested || laserTipBoundsChanged };
 			if (laserOpacityChanged || laserTrailAnimating())
 			{
 				addBakedLaserAnimationDirty(size);
@@ -33699,6 +33727,9 @@ namespace Inkeys::Drawing::Draw3
 				addFrameDirty(previousLaserTipBounds);
 				addFrameDirty(laserTipOverlay.bounds);
 			}
+			// 叠加物按绘制顺序登记：激光笔尖 → 各光标 → 调试标记。
+			frameOverlays.Clear();
+			frameOverlays.Add(laserTipOverlay);
 
 			const bool cursorCountChanged = previousCursorVisuals.size() != currentCursorVisuals.size();
 			if (cursorCountChanged)
@@ -33706,11 +33737,12 @@ namespace Inkeys::Drawing::Draw3
 				for (const auto& visual : previousCursorVisuals)
 					addFrameDirty(DrawingCursorVisualBounds(visual, size.width, size.height));
 			}
-			cursorOverlays.clear();
 			for (size_t index = 0; index < currentCursorVisuals.size(); ++index)
 			{
 				const auto& visual = currentCursorVisuals[index];
-				FrameOverlayItem overlay{ DrawingCursorVisualBounds(visual, size.width, size.height) };
+				FrameOverlay overlay{ FrameOverlayKind::DrawingCursor,
+					DrawingCursorVisualBounds(visual, size.width, size.height) };
+				overlay.payloadIndex = static_cast<std::uint32_t>(index);
 				overlay.redraw = cursorCountChanged ||
 					!AreDrawingCursorVisualsEquivalent(previousCursorVisuals[index], visual);
 				if (overlay.redraw)
@@ -33726,10 +33758,11 @@ namespace Inkeys::Drawing::Draw3
 					UnionRectInPlace(overlay.bounds,
 						DrawingCursorVisualBounds(previousCursorVisuals[index], size.width, size.height));
 				}
-				cursorOverlays.push_back(overlay);
+				frameOverlays.Add(overlay);
 			}
 
-			FrameOverlayItem debugMarkerOverlay;
+			FrameOverlay debugMarkerOverlay{ FrameOverlayKind::DebugMarker };
+			debugMarkerOverlay.joinsConvergence = false;
 			if (canvasDebugOverlay)
 			{
 				debugMarkerOverlay.bounds = canvasDebugOverlay->MarkerBounds();
@@ -33741,6 +33774,7 @@ namespace Inkeys::Drawing::Draw3
 					dirtyStats.Resync(frameRegion.Bounds());
 				}
 			}
+			frameOverlays.Add(debugMarkerOverlay);
 			// 活动笔画结束后的命令（主题/翻页）可能在上次同步之后才处理；合成前再同步一次。
 			forceFullPresent |= std::exchange(l2NormalizeNeedsFullPresent, false);
 			syncWhiteboardPattern(forceFullPresent);
@@ -33800,7 +33834,7 @@ namespace Inkeys::Drawing::Draw3
 				nextAnchor.whiteboardPatternActive = appliedWhiteboardPatternKey.kind != WhiteboardPattern::Blank;
 				CollectPanOverlayBounds(nextAnchor.overlays, drawLaserTrail ? std::span<const LaserStrokeLayer>(laserStrokeLayers) :
 					std::span<const LaserStrokeLayer>{}, drawLaserTrail ? laserStableBounds : RECT{}, currentLaserParticleBounds,
-					laserClickWaveVisuals, currentLaserTipBounds, cursorOverlays, debugMarkerOverlay.bounds,
+					laserClickWaveVisuals, frameOverlays,
 					canvasDebugOverlay && canvasDebugOverlay->PlateVisible() ? canvasDebugOverlay->PlateRect() : RECT{},
 					canvasClearCrumbleActive ? canvasClearCrumbleBounds : RECT{}, renderer_.OperatorContentBounds(renderer_.layerL0),
 					renderer_.OperatorContentBounds(renderer_.layerL1));
@@ -33817,7 +33851,7 @@ namespace Inkeys::Drawing::Draw3
 			const bool frameNeedsSingleRect = !scrolling && (!viewportVisibleClear || canvasClearCrumbleActive ||
 				hasCompositableLaserLayer || !laserClickWaveVisuals.empty());
 			// 叠加物的底图重合成后必须补画；在旧底图上再叠半透明光标会变深。
-			const auto includeOverlay = [&](FrameOverlayItem& overlay)
+			const auto includeOverlay = [&](FrameOverlay& overlay)
 			{
 				if (overlay.redraw || !frameRegion.Intersects(overlay.bounds)) return false;
 				addFrameDirty(overlay.bounds);
@@ -33838,9 +33872,9 @@ namespace Inkeys::Drawing::Draw3
 				if (frameRegion.Empty()) break;
 				// 裁剪和折叠只调整统计镜像；随后登记的是新加入的叠加物。
 				if (dirtyStats.Enabled()) dirtyStats.Resync(frameRegion.Bounds());
-				bool addedOverlay = includeOverlay(laserTipOverlay);
-				for (auto& overlay : cursorOverlays)
-					addedOverlay |= includeOverlay(overlay);
+				bool addedOverlay = false;
+				for (FrameOverlay& overlay : frameOverlays.Items())
+					if (overlay.joinsConvergence) addedOverlay |= includeOverlay(overlay);
 				if (!addedOverlay) break;
 			}
 			// 读回缓冲重建前先完整合成；空闲回收本身不能制造新帧。
@@ -33867,9 +33901,7 @@ namespace Inkeys::Drawing::Draw3
 			{
 				// 全部叠加物都要重画，连同原脏区一起重合成底图，避免在旧像素上重复混合。
 				RECT bounds = frameRegion.Bounds();
-				UnionRectInPlace(bounds, laserTipOverlay.bounds);
-				UnionRectInPlace(bounds, debugMarkerOverlay.bounds);
-				for (const auto& overlay : cursorOverlays) UnionRectInPlace(bounds, overlay.bounds);
+				for (const FrameOverlay& overlay : frameOverlays.Items()) UnionRectInPlace(bounds, overlay.bounds);
 				frameRegion.Clear();
 				frameRegion.Add(ClampRectToCanvas(bounds, size.width, size.height));
 				redrawAllOverlays = true;
@@ -33879,13 +33911,7 @@ namespace Inkeys::Drawing::Draw3
 						<< "[Draw3Diag][dirty-region-guard] overlapping rectangles or more than 16; recompositing bounds"
 						<< std::endl;
 			}
-			if (redrawAllOverlays)
-			{
-				laserTipOverlay.redraw = true;
-				debugMarkerOverlay.redraw = true;
-				for (auto& overlay : cursorOverlays)
-					overlay.redraw = true;
-			}
+			if (redrawAllOverlays) frameOverlays.MarkAllRedraw();
 			auto frameRects = frameRegion.Rects();
 			RECT frameBounds = frameRegion.Bounds();
 			if (metricsState_)
@@ -33992,22 +34018,13 @@ namespace Inkeys::Drawing::Draw3
 					// 所以不需要额外的遮罩或纹理来避开内芯。
 					if (shouldDrawLaserParticles)
 						renderer_.DrawLaserParticles(LaserParticlePass::OverBody);
-					if (laserTipOverlay.redraw)
-					{
-						for (const LaserTipVisual& visual : laserTipVisuals)
+					DrawFrameOverlays(renderer_, frameOverlays, laserTipVisuals, currentCursorVisuals,
+						configuration_.dpiScale, [&]
 						{
-							ConfigureLaserRendererStyle(renderer_, visual.visualStyle,
-								configuration_.dpiScale);
-							renderer_.DrawLaserDots(
-								std::span<const LaserDot>(&visual.dot, 1));
-						}
-					}
-					for (size_t index = 0; index < currentCursorVisuals.size(); ++index)
-						if (cursorOverlays[index].redraw)
-							renderer_.DrawTransientDrawingCursor(currentCursorVisuals[index]);
-					if (debugMarkerOverlay.redraw && canvasDebugOverlay && !canvasDebugGpuUnavailable &&
-						canvasDebugOptions_.load(std::memory_order_acquire) == 3u)
-						drawCanvasDebugMarkers();
+							if (canvasDebugOverlay && !canvasDebugGpuUnavailable &&
+								canvasDebugOptions_.load(std::memory_order_acquire) == 3u)
+								drawCanvasDebugMarkers();
+						});
 					return true;
 				};
 				if (!composeFrame()) rasterSubmissionFailed = true;
@@ -34041,7 +34058,7 @@ namespace Inkeys::Drawing::Draw3
 					presentSucceeded = SubmitWithScrollRetry(scrolling ? &scroll : nullptr,
 						[&](DCompScrollRect* parameters) {
 							return PresentFrame(frameRects, forceFullPresent, tracePanRender ? &panPresentReturnQpc : nullptr,
-								parameters, tracePanRender ? &presentDiagnostics : nullptr);
+								parameters, tracePanRender ? &presentDiagnostics : nullptr, &frameOverlays);
 						}, [&] {
 							// 粒子时钟、淡入权重和光标快照仍属于同一帧。
 							forceFullPresent = true;
@@ -34205,14 +34222,15 @@ namespace Inkeys::Drawing::Draw3
 				// previous 记录的是 back buffer 上实际画着的光标。没重画的保留原值，
 				// 否则容差以内的微小移动逐帧累积后，擦除旧位置时用的范围会偏离实际画的位置。
 				if (previousCursorVisuals.size() != currentCursorVisuals.size() ||
-					cursorOverlays.size() != currentCursorVisuals.size())
+					frameOverlays.Count(FrameOverlayKind::DrawingCursor) != currentCursorVisuals.size())
 				{
 					previousCursorVisuals = currentCursorVisuals;
 				}
 				else
 				{
-					for (size_t index = 0; index < currentCursorVisuals.size(); ++index)
-						if (cursorOverlays[index].redraw) previousCursorVisuals[index] = currentCursorVisuals[index];
+					for (const FrameOverlay& overlay : frameOverlays.Items())
+						if (overlay.kind == FrameOverlayKind::DrawingCursor && overlay.redraw)
+							previousCursorVisuals[overlay.payloadIndex] = currentCursorVisuals[overlay.payloadIndex];
 				}
 				previousLaserParticleBounds = currentLaserParticleBounds;
 				previousLaserTipBounds = currentLaserTipBounds;

@@ -533,6 +533,7 @@
     <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.HighlighterNib.h" />
     <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.SpeedEraser.h" />
     <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.EraserCursor.h" />
+    <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.FrameOverlay.h" />
     <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.PalmEraser.h" />
     <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.FrameLatencyGate.h" />
     <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.Win7DwmPolicy.h" />

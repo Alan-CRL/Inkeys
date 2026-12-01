@@ -270,8 +270,11 @@
 				cursor.y = 160;
 				cursor.appearance.width = cursor.appearance.height = 18;
 				cursor.appearance.green = cursor.appearance.fillAlpha = cursor.appearance.opacity = 1;
-				const std::array<FrameOverlayItem, 1> cursors{ FrameOverlayItem{ DrawingCursorVisualBounds(cursor, width, height), true } };
 				const RECT markers{ left + 3, 185, left + 42, 209 }, plate{ left + 25, 228, left + 33, 236 };
+				FrameOverlaySet frameOverlays;
+				frameOverlays.Add({ FrameOverlayKind::LaserTip, RectFromLaserDots(tips, 1.0f, width, height), true });
+				frameOverlays.Add({ FrameOverlayKind::DrawingCursor, DrawingCursorVisualBounds(cursor, width, height), true });
+				frameOverlays.Add({ FrameOverlayKind::DebugMarker, markers, true, 0, false });
 				renderer.SetDebugPlate(plate, true);
 				const std::array<ShapePrimitive, 1> marker{ ShapePrimitive{ { fx + 6, 190, 1.5f, 0 }, { fx + 24, 200, 0, 0 } } };
 				const auto writeWet = [&](const OperatorLayerResources& layer, LONG y)
@@ -290,8 +293,7 @@
 					crumble = { left + 50, 235, left + 69, 253 };
 					require(renderer.CaptureCanvasClearSnapshot(), "capture shatter frame");
 				}
-				CollectPanOverlayBounds(frame.overlays, layers, stable, particles, waves, RectFromLaserDots(tips, 1.0f, width, height),
-					cursors, markers, plate, crumble, renderer.OperatorContentBounds(renderer.layerL0), renderer.OperatorContentBounds(renderer.layerL1));
+				CollectPanOverlayBounds(frame.overlays, layers, stable, particles, waves, frameOverlays, plate, crumble, renderer.OperatorContentBounds(renderer.layerL0), renderer.OperatorContentBounds(renderer.layerL1));
 				DCompScrollRect scroll{};
 				const auto plan = PlanPanPresentation(anchor, frame, receipt, true, width, height, scroll, dirty);
 				const auto expected = drawPattern && sample.plan == PanPresentPlan::Scroll ? PanPresentPlan::Full : sample.plan;
@@ -407,6 +409,53 @@
 			require(partialScrolls >= 2, "expected partial composites across multiple motion frames");
 			if (withSwapChain) require(RunDCompScrollComparison(device.Get(), context.Get(), width, height, frames),
 				"real hidden composition swap chains");
+
+			// C3a：叠加物经生产入口 DrawFrameOverlays 只写 backbuffer。L2 是热前像的来源，概览与页面历史
+			// 由 CPU 文档重建；画光标前后 L2 逐像素不变、backbuffer 确有变化，即可证明叠加物不进这三者。
+			{
+				D3D11_TEXTURE2D_DESC l2Desc{};
+				renderer.layerL2Texture->GetDesc(&l2Desc);
+				l2Desc.Usage = D3D11_USAGE_STAGING;
+				l2Desc.BindFlags = l2Desc.MiscFlags = 0;
+				l2Desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+				ComPtr<ID3D11Texture2D> l2Staging;
+				require(SUCCEEDED(device->CreateTexture2D(&l2Desc, nullptr, l2Staging.GetAddressOf())), "overlay isolation L2 staging");
+				const auto readL2 = [&]()
+				{
+					std::vector<std::uint32_t> pixels(static_cast<size_t>(l2Desc.Width) * l2Desc.Height);
+					context->OMSetRenderTargets(0, nullptr, nullptr);
+					context->CopyResource(l2Staging.Get(), renderer.layerL2Texture.Get());
+					D3D11_MAPPED_SUBRESOURCE mapped{};
+					require(SUCCEEDED(context->Map(l2Staging.Get(), 0, D3D11_MAP_READ, 0, &mapped)), "map L2");
+					for (UINT y = 0; y < l2Desc.Height; ++y)
+						std::memcpy(pixels.data() + static_cast<size_t>(y) * l2Desc.Width,
+							static_cast<const BYTE*>(mapped.pData) + y * mapped.RowPitch, l2Desc.Width * sizeof(pixels[0]));
+					context->Unmap(l2Staging.Get(), 0);
+					return pixels;
+				};
+				renderer.ClearRTV(renderer.layerL2RTV.Get(), { 0.2f, 0.4f, 0.6f, 1.0f });
+				renderer.CopyResource(renderer.backBufferTexture.Get(), renderer.layerL2Texture.Get(), bounds);
+				const auto l2Before = readL2();
+				const auto backBefore = read();
+				DrawingCursorVisual isolationCursor;
+				isolationCursor.visible = true;
+				isolationCursor.x = 120;
+				isolationCursor.y = 140;
+				isolationCursor.appearance.width = isolationCursor.appearance.height = 24;
+				isolationCursor.appearance.red = isolationCursor.appearance.fillAlpha = isolationCursor.appearance.opacity = 1;
+				const std::array<DrawingCursorVisual, 1> isolationCursors{ isolationCursor };
+				FrameOverlaySet isolationOverlays;
+				isolationOverlays.Add({ FrameOverlayKind::LaserTip, RECT{}, true });
+				isolationOverlays.Add({ FrameOverlayKind::DrawingCursor,
+					DrawingCursorVisualBounds(isolationCursor, width, height), true });
+				isolationOverlays.Add({ FrameOverlayKind::DebugMarker, RECT{}, true, 0, false });
+				int markerCalls = 0;
+				DrawFrameOverlays(renderer, isolationOverlays, std::span<const LaserTipVisual>{}, isolationCursors, 1.0f,
+					[&] { ++markerCalls; });
+				require(markerCalls == 1, "overlay entry draws debug markers once");
+				require(readL2() == l2Before, "frame overlays never write L2");
+				require(read() != backBefore, "frame overlays draw into the back buffer");
+			}
 			return 0;
 		}
 		catch (const std::exception& error)

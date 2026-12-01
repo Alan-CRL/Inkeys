@@ -13,6 +13,7 @@
 #include <span>
 #include <type_traits>
 #include <windows.h>
+#include "../Inkeys/Inkeys/Drawing/Draw3/Draw3.FrameOverlay.h"
 
 import Inkeys.Drawing.Draw3.dirty_region;
 import Inkeys.Drawing.Draw3.ink_document;
@@ -464,6 +465,56 @@ namespace
 					SignedTileCoordinate{ 1, 0 }), "round dot capsule reaches the tile to its right");
 		}
 	}
+
+	// C3a：叠加物列表保持登记顺序（即绘制顺序），范围、种类计数与全部重画语义正确。
+	void CheckFrameOverlaySet(Checks& check)
+	{
+		FrameOverlaySet overlays;
+		const RECT emptyBounds = overlays.Bounds();
+		check(overlays.Size() == 0 && IsRectEmpty(&emptyBounds) == TRUE,
+			"empty overlay set has empty bounds");
+		overlays.Add({ FrameOverlayKind::LaserTip, RECT{}, true });
+		FrameOverlay cursorA{ FrameOverlayKind::DrawingCursor, RECT{ 10, 20, 30, 40 } };
+		cursorA.payloadIndex = 0;
+		overlays.Add(cursorA);
+		FrameOverlay cursorB{ FrameOverlayKind::DrawingCursor, RECT{ 100, 5, 120, 25 }, true };
+		cursorB.payloadIndex = 1;
+		overlays.Add(cursorB);
+		FrameOverlay marker{ FrameOverlayKind::DebugMarker, RECT{ -4, 50, 2, 60 } };
+		marker.joinsConvergence = false;
+		overlays.Add(marker);
+
+		const auto items = overlays.Items();
+		check(items.size() == 4 && items[0].kind == FrameOverlayKind::LaserTip &&
+			items[1].kind == FrameOverlayKind::DrawingCursor && items[1].payloadIndex == 0 &&
+			items[2].kind == FrameOverlayKind::DrawingCursor && items[2].payloadIndex == 1 &&
+			items[3].kind == FrameOverlayKind::DebugMarker, "overlay items keep insertion (draw) order");
+		check(overlays.Count(FrameOverlayKind::DrawingCursor) == 2 &&
+			overlays.Count(FrameOverlayKind::LaserTip) == 1 &&
+			overlays.Count(FrameOverlayKind::DebugMarker) == 1, "overlay kind counts");
+		check(overlays.RedrawCount() == 2, "overlay redraw count");
+		check(items[0].joinsConvergence && items[1].joinsConvergence && !items[3].joinsConvergence,
+			"debug marker does not join convergence by default flag");
+
+		// 空范围（无激光笔尖）不参与外接矩形。
+		const RECT bounds = overlays.Bounds();
+		check(bounds.left == -4 && bounds.top == 5 && bounds.right == 120 && bounds.bottom == 60,
+			"overlay bounds union skips empty items");
+
+		const FrameOverlaySummary summary = SummarizeFrameOverlays(overlays);
+		// 空范围的激光笔尖占位项不计入摘要。
+		check(summary.count == 3 && summary.redrawCount == 1 &&
+			summary.kindCounts[static_cast<size_t>(FrameOverlayKind::LaserTip)] == 0 &&
+			summary.kindCounts[static_cast<size_t>(FrameOverlayKind::DrawingCursor)] == 2 &&
+			summary.kindCounts[static_cast<size_t>(FrameOverlayKind::DebugMarker)] == 1 &&
+			summary.bounds.left == bounds.left && summary.bounds.bottom == bounds.bottom,
+			"overlay summary mirrors the set");
+
+		overlays.MarkAllRedraw();
+		check(overlays.RedrawCount() == 4, "mark all overlays for redraw");
+		overlays.Clear();
+		check(overlays.Size() == 0 && SummarizeFrameOverlays(overlays).count == 0, "overlay set clears");
+	}
 }
 
 int RunDraw3DirtyRegionTests()
@@ -478,6 +529,7 @@ int RunDraw3DirtyRegionTests()
 	CheckLargeCoordinates(check);
 	CheckRandomizedProperties(check);
 	CheckStrokeScreenRegion(check);
+	CheckFrameOverlaySet(check);
 	CheckStrokeTileFootprints(check);
 	return check.failures;
 }

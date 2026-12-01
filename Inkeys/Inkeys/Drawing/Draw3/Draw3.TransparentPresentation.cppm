@@ -16,6 +16,7 @@
 
 #include "../../Helper/FailedCleanupDeadline.h"
 #include "Draw3.CompositionClock.h"
+#include "Draw3.FrameOverlay.h"
 #include "Draw3.PresentationFallbackReport.h"
 
 export module Inkeys.Drawing.Draw3.transparent_presentation;
@@ -237,7 +238,8 @@ export namespace Inkeys::Drawing::Draw3
 		// 交换链脏矩形必须覆盖本帧已合成的像素；超过 16 个时调用方须已合成外接矩形。
 		bool Present(std::span<const RECT> dirtyRects, bool presentFull,
 			std::uint64_t contentRevision = 0, DCompScrollRect* scroll = nullptr,
-			DCompPresentDiagnostics* diagnostics = nullptr);
+			DCompPresentDiagnostics* diagnostics = nullptr,
+			const FrameOverlaySet* overlays = nullptr);
 		bool CanPresentScroll() const noexcept;
 		DCompScrollReceipt ScrollReceipt() const noexcept;
 		// 帧开头、消费输入之前调用：DComp waitable 交换链未持有令牌时做一次有界等待。
@@ -276,6 +278,9 @@ export namespace Inkeys::Drawing::Draw3
 		TransparentPresentationEffectiveState EffectiveState() const noexcept;
 		// 返回绘制线程上一次呈现的区域数和 ULW alpha 观测。
 		TransparentPresentObservation LastPresentObservation() const;
+		// 上一次 Present 收到的本帧叠加物摘要（只读诊断）。现有后端照旧提交已画好叠加物的 backbuffer；
+		// 第三步的独立表面后端从 overlays 参数取范围与种类。
+		FrameOverlaySummary LastFrameOverlaySummary() const noexcept;
 		// 仅诊断；上一次呈现确实调用 Present1 且返回 S_OK，输出交接也未失败。
 		bool LastPresentWasSwapChainSuccess() const noexcept;
 		bool ConfirmShownFrame(TransparentOutputTarget target, std::uint64_t outputRevision,

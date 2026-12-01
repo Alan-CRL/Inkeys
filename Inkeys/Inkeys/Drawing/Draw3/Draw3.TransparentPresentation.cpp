@@ -7,6 +7,7 @@
 #include "Draw3.DiagnosticOutput.h"
 #include "../../../IdtStart.h"
 #include "Draw3.CompositionClock.h"
+#include "Draw3.FrameOverlay.h"
 #include "Draw3.Win7DwmPolicy.h"
 #include "Draw3.FrameLatencyGate.h"
 #include "Draw3.Presentation.h"
@@ -1618,6 +1619,8 @@ namespace Inkeys::Drawing::Draw3
 		}();
 		DCompHandoffBarrierState dcompHandoffBarrier{};
 		TransparentPresentObservation lastObservation{};
+		// 只读诊断：上一次 Present 收到的本帧叠加物摘要。
+		FrameOverlaySummary lastFrameOverlays{};
 		std::string deviceInformation;
 		const char* fallbackStage = nullptr;
 		HRESULT fallbackResult = S_OK;
@@ -2702,8 +2705,11 @@ namespace Inkeys::Drawing::Draw3
 
 	bool TransparentPresentationController::Present(
 		std::span<const RECT> dirtyRects, bool presentFull, std::uint64_t contentRevision,
-		DCompScrollRect* scroll, DCompPresentDiagnostics* diagnostics)
+		DCompScrollRect* scroll, DCompPresentDiagnostics* diagnostics,
+		const FrameOverlaySet* overlays)
 	{
+		// 叠加物已由调用方画进 backbuffer；现有三个后端只记录摘要，提交行为不变。
+		impl_->lastFrameOverlays = overlays ? SummarizeFrameOverlays(*overlays) : FrameOverlaySummary{};
 		if (diagnostics)
 		{
 			diagnostics->scrolled = false;
@@ -3197,6 +3203,11 @@ namespace Inkeys::Drawing::Draw3
 		state.dcompCompositionAlign = IsDirectCompositionMode(impl.activeMode) && impl.options.enableDcompCompositionAlign;
 		state.win7DwmCompositionAlign = IsDwmBlurBehindMode(impl.activeMode) && impl.options.enableWin7DwmCompositionAlign;
 		return state;
+	}
+
+	FrameOverlaySummary TransparentPresentationController::LastFrameOverlaySummary() const noexcept
+	{
+		return impl_->lastFrameOverlays;
 	}
 
 	TransparentPresentObservation TransparentPresentationController::LastPresentObservation() const
