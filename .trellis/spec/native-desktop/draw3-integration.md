@@ -741,7 +741,8 @@ Good：关闭产品准入后，合法 Stop 仍到 owner并确认。Base：普通
 ### 验证
 
 - `--draw3-renderer-upload-test`（写域、清除规则、类型 25）、`--draw3-renderer-commit-failure-test`（路径 A/B 等价与拒绝条件）、`--draw3-laser-raster-failure-test`（合成选择）、`--draw3-shape-renderer-test`（图形临时层）、`InkeysHeadlessTests.exe --no-window` 的 `TestInkWindowHandoff`。
-- 抬笔帧主流程与真实上屏没有无窗口自检，改动后需实机验证。`--draw3-hidden-test`、`--draw3-eraser-hidden-test`、`--draw3-auxiliary-resource-lifecycle-test` 在 ARM64 开发机上以 0xE143001D 提前结束（基线同样如此），不能作为通过或失败的依据。
+- 抬笔帧主流程与真实上屏没有无窗口自检，改动后需实机验证。
+- 隐藏自检的 Drawpad 必须经 `DrawpadMsgCallback`（`HiddenDrawpadWindowProc`）转发，测试私有消息不得与产品消息同号（`WM_APP+0x3D3`～`+0x3D6` 已被测试接触注入、鼠标 owner 握手、触控板导航启停、触控板启动占用）。Win11 + RTS 会启用触控板 owner：若 Stop 被测试 WndProc 吞掉或落到 `DefWindowProcW`，Host 等待 5 秒超时后以 `0xE143001D`（停产未证明）自终止。2026-12-01 修正后三个隐藏自检都能跑完；`--draw3-hidden-test` 仍有 3 条既有的抬笔/Touch 续接 FAIL，`--draw3-eraser-hidden-test` 的 8 条面积辅助 FAIL 已修（合成面积元数据未随公式 E 更新，300×200 px 超过 96 DIP 上限被拒），现全部通过。改面积换算时须同步核对隐藏自检注入的合成元数据。
 
 ## Scenario: 多区域脏区、L2 足迹与按区域的抬笔尾段（2026-11-24 阶段 C1）
 

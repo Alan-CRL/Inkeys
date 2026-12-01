@@ -89,8 +89,12 @@ namespace Inkeys::Drawing::Draw3
 			return false;
 		}
 
-		// +0x3D4 由生产鼠标 owner 启停握手占用，测试探针不能吞掉它。
-		constexpr UINT kHiddenCaptureProbeMessage = WM_APP + 0x3D5u;
+		// +0x3D3/+0x3D4/+0x3D5/+0x3D6 分别由测试接触注入、鼠标 owner 握手、触控板导航启停、触控板启动占用，
+		// 测试探针不能吞掉它们（吞掉触控板 Stop 会让 Host 停止等待超时并以 0xE143001D 自终止）。
+		constexpr UINT kHiddenCaptureProbeMessage = WM_APP + 0x3D7u;
+		static_assert(kHiddenCaptureProbeMessage != kDraw3HiddenTestContactMessage &&
+			kHiddenCaptureProbeMessage != Detail::kMouseInputOwnerMessage &&
+			kHiddenCaptureProbeMessage != Detail::kTouchpadNavigationMessage);
 		LRESULT CALLBACK HiddenDrawpadWindowProc(HWND window, UINT message,
 			WPARAM wParam, LPARAM lParam)
 		{
@@ -2655,11 +2659,12 @@ namespace Inkeys::Drawing::Draw3
 				modeSucceeded &= Check(std::abs(ProductHost().RuntimeSnapshot().eraser.effectiveDiameterDip-beforeToggle.effectiveDiameterDip)<0.001f,
 					"area toggle does not reset mouse fine hover",failures);
 				const SpeedEraser::ContactLengthMetrics syntheticAxis{2,1000,0,30000,true};
-				const SpeedEraser::ContactLengthMetrics syntheticSpan{2,10000,0,30000,true};
+				// 公式 E 按逻辑范围比换算：宽高范围取位置轴的 10 倍，原值 300×200 得 30×20 px，与下面 {400,280,40,28} 同为 10:1。
+				const SpeedEraser::ContactLengthMetrics syntheticSpan{2,10000,0,300000,true};
 				const auto areaTransform=SpeedEraser::ResolveContactLengthTransform(syntheticAxis,syntheticSpan,1,1,1);
 				const auto convertedArea=SpeedEraser::ConvertContactArea(300,200,areaTransform,areaTransform);
 				modeSucceeded &= Check(convertedArea.units==SpeedEraser::ContactAreaUnits::CanvasPixels &&
-					std::abs(convertedArea.widthPx-300)<0.001f && std::abs(convertedArea.heightPx-200)<0.001f,
+					std::abs(convertedArea.widthPx-30)<0.001f && std::abs(convertedArea.heightPx-20)<0.001f,
 					"synthetic metadata uses the product relative-length converter before eraser ingress",failures);
 				modeSucceeded &= Check(WaitUntil([modeDownBaseline,modeRecycledBaseline]{
 					const auto s=ProductHost().RuntimeSnapshot();
@@ -3085,8 +3090,11 @@ namespace Inkeys::Drawing::Draw3
 				Inkeys::Window::WindowRole::Freeze,
 				Inkeys::Window::WindowRole::DrawpadPresentation,
 				Inkeys::Window::WindowRole::Drawpad })
+				// Drawpad 须与产品一样经 DrawpadMsgCallback 转发：Host 的触控板/鼠标 owner 启停握手靠它确认，
+				// 用 DefWindowProcW 会让启动时的触控板 Stop 等待超时并以 0xE143001D 自终止。
 				specs.push_back(MakeHiddenSpec(role, L"Inkeys.AuxReadback." + suffix + L"." +
-					std::to_wstring(static_cast<unsigned>(role)), DefWindowProcW, size, size));
+					std::to_wstring(static_cast<unsigned>(role)),
+					role == Inkeys::Window::WindowRole::Drawpad ? HiddenDrawpadWindowProc : DefWindowProcW, size, size));
 			if (!Check(service.Start(specs), "auxiliary lifecycle starts hidden owner HWNDs", failures)) return 1;
 			const HWND drawpad = service.Handle(Inkeys::Window::WindowRole::Drawpad);
 			const HWND auxiliary = service.Handle(Inkeys::Window::WindowRole::DrawpadPresentation);
