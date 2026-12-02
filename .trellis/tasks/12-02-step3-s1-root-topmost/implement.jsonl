@@ -1,0 +1,6 @@
+{"file": ".trellis/spec/native-desktop/canvas-freeze-boundaries.md", "reason": "现行严格全树连续合同（260-304），S1 改写为只抬根"}
+{"file": ".trellis/spec/native-desktop/rendering-and-ui.md", "reason": "owner 链、置顶刷新、Setting 层级准备与白板锚点条文（1966-1967、2072-2074、2120-2148）"}
+{"file": ".trellis/spec/native-desktop/errors-logging-and-resources.md", "reason": "统一日志接口与边沿日志约定，[WindowTopmost]/[WindowSnapshot]"}
+{"file": ".trellis/spec/native-desktop/cpp-conventions.md", "reason": "C++ 模块与代码风格"}
+{"file": ".trellis/spec/native-desktop/configuration-i18n-and-assets.md", "reason": "设置调试页按钮的 i18n 键与 20 份语言文件"}
+{"file": ".trellis/tasks/12-02-midterm-step3-whiteboard-window/research/step3-window-topmost-taskbar-current-state.md", "reason": "窗口、置顶、门槛、测试与日志现状（基线 8bb70ad2）"}

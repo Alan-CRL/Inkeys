@@ -39,7 +39,8 @@
     "11-19-debug-frame-rate-display",
     "11-19-bar-width-jelly-distortion",
     "11-20-settings-bar-component-editor",
-    "12-01-merge-drawpad-ui-into-draw"
+    "12-01-merge-drawpad-ui-into-draw",
+    "12-02-midterm-step3-whiteboard-window"
   ],
   "parent": null,
   "relatedFiles": [],
