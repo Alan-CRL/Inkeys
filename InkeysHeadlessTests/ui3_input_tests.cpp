@@ -1,7 +1,11 @@
 ﻿#define NOMINMAX
 #include <Windows.h>
+#include <atomic>
 #include <chrono>
 #include <coroutine>
+#include <cstdint>
+#include <optional>
+#include "../Inkeys/Inkeys/UI/Bar/Bar.RoutedInput.h"
 #include <utility>
 
 #include <algorithm>
@@ -15,6 +19,7 @@
 #include <thread>
 
 import Inkeys.UI.UI3.Interaction;
+import Inkeys.UI.Bar.Atomic;
 
 using namespace Inkeys::UI::UI3;
 
@@ -63,6 +68,66 @@ namespace
 		desired.presentationTarget = std::make_shared<const Bridge::PresentationTarget>(target);
 		Check(PptRecovery::Project(fault, desired, 7, false, false).kind == PptRecovery::Kind::None,
 			"new target retires old recovery UI");
+	}
+
+	void TestBarRuntimeIsolation()
+	{
+		BarPointerCancellation firstPointer, secondPointer;
+		BarFrameSignals firstFrame, secondFrame;
+		std::atomic<unsigned long long> serial{ 2 }, session{ 7 };
+		std::atomic<bool> dragging{ true };
+		firstPointer.activeOrdinal.store(11);
+		secondPointer.activeOrdinal.store(11);
+		Check(firstPointer.RequestForDrag(7, serial, session, dragging)
+			&& firstPointer.requestedOrdinal.load() == 11 && secondPointer.requestedOrdinal.load() == 0,
+			"bar drag cancellation stays with the instance even for equal pointer ordinals");
+		firstFrame.sustainFlag = true;
+		firstFrame.renderOnceFlag = true;
+		firstFrame.wait.Notify();
+		Check(firstFrame.wait.CurrentGeneration() == 1 && secondFrame.wait.CurrentGeneration() == 0
+			&& !secondFrame.sustainFlag && !secondFrame.renderOnceFlag.exchange(false)
+			&& firstFrame.renderOnceFlag.exchange(false) && firstFrame.sustainFlag,
+			"bar wake generation and frame requests are consumed by their own instance");
+	}
+
+	void TestRoutedBarMailbox()
+	{
+		namespace Route = Inkeys::UI::Bar::Input;
+		using Route::Pointer::Kind;
+		using Mailbox = Route::RoutedInputMailbox<unsigned, 4>;
+		Mailbox first, second;
+		Route::BarPointerInput input{};
+		input.sample = {Kind::Down, Route::Pointer::Source::Pen};
+		input.sample.generation = 42; input.sample.contact = 7; input.sample.device = 91;
+		input.captureToken = 123;
+		Check(first.Push(input, 10) && second.Push(input, 20), "two bars admit the same contact independently");
+		auto move = input;
+		move.sample.kind = Kind::Move;
+		for (int x = 0; x <= 100; ++x)
+		{
+			move.layoutPoint.x = x;
+			Check(first.Push(move, {}), "moves coalesce within one claim");
+		}
+		auto wrong = move;
+		++wrong.sample.generation;
+		Check(!first.Push(wrong, {}), "old contact identity cannot borrow a capture token");
+		auto up = input;
+		up.sample.kind = Kind::Up;
+		Check(first.Push(up, {}), "terminal uses the reserved slot");
+		++input.sample.generation;
+		++input.captureToken;
+		Check(!first.Push(input, 30), "one free slot cannot admit Down");
+		Mailbox::Entry item;
+		Check(first.Pop(item) && item.input.sample.kind == Kind::Down && item.action == 10, "queued tap retains Down");
+		Check(first.Push(input, 30), "two free slots admit a new contact");
+		Check(first.CancelContacts(true) && !first.Push(up, {}), "freeze closes admission");
+		Check(first.Pop(item) && item.input.sample.kind == Kind::Move && item.input.layoutPoint.x == 100, "only latest Move survives");
+		Check(first.Pop(item) && item.input.sample.kind == Kind::Up && item.action == 10, "original terminal remains ordered");
+		Check(first.Pop(item) && item.input.sample.kind == Kind::Down && item.action == 30, "second Down remains ordered");
+		Check(first.Pop(item) && item.input.sample.kind == Kind::Cancel && item.action == 30
+			&& item.input.captureToken == input.captureToken && first.FrozenAndEmpty(), "freeze delivers Cancel under congestion");
+		Check(second.Push(up, {}) && second.Pop(item) && item.action == 20 && item.input.sample.kind == Kind::Down
+			&& second.Pop(item) && item.input.sample.kind == Kind::Up && !second.Pop(item), "retiring one bar leaves peer untouched");
 	}
 
 	void TestMailboxBoundaries()
@@ -267,7 +332,9 @@ namespace
 
 int RunUi3InputTests()
 {
+	TestBarRuntimeIsolation();
 	TestCanvasRecoveryProjection();
+	TestRoutedBarMailbox();
 	TestMailboxBoundaries(); TestPointerState(); TestContinuations(); TestPipeCancellation();
 	return failures;
 }

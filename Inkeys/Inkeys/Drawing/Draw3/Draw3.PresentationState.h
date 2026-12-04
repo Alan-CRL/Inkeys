@@ -38,7 +38,8 @@ namespace Inkeys::Drawing::Draw3
 		return { runtime.hostGeneration, runtime.appliedProductRevision, modeRevision, workspaceRevision,
 			runtime.workspace, runtime.presentationReady, runtime.currentPageIndex, runtime.presentationMode,
 			runtime.readyOutputTarget, runtime.readyOutputRevision, runtime.contentRevision, runtime.resizeCount, runtime.recovery.revision,
-			runtime.committedWidth, runtime.committedHeight, primaryGeneration, auxiliaryGeneration };
+			runtime.committedWidth, runtime.committedHeight, primaryGeneration, auxiliaryGeneration,
+			runtime.readyOutputTarget == HostOutputTarget::SelectionUlw ? runtime.environmentTarget.auxiliary : runtime.environmentTarget.primary };
 	}
 
 	enum class InkHandoffAction { ShowAndRequest, Wait, RetireSource, Exhausted };

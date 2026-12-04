@@ -8,6 +8,7 @@
 #include "../../../IdtState.h"
 #include "../../../IdtI18n.h"
 #include "../../../IdtI18nKeys.g.h"
+#include "../../Drawing/Draw3/Draw3.Bridge.h"
 #include "../../Drawing/Draw3/Draw3.ShapeInteraction.h"
 #include <d2d1_1helper.h>
 #include <algorithm>
@@ -65,7 +66,7 @@ namespace
 	RECT PromptPixels(EraserAttributeRect r,double z,int pad=0)
 	{return {static_cast<LONG>(std::floor(r.left*z))-pad,static_cast<LONG>(std::floor(r.top*z))-pad,static_cast<LONG>(std::ceil(r.right*z))+pad,static_cast<LONG>(std::ceil(r.bottom*z))+pad};}
 }
-void BarConstructionPrompt::Initialize()
+void BarConstructionPrompt::Initialize(UIRendering& renderer)
 {
 	if(initialized_)return;
 	panel_.BindFrame(surface_);
@@ -91,21 +92,21 @@ void BarConstructionPrompt::Initialize()
 		p->icon.Initialization(0,0,GetThemeColor(ThemeColorEnum::TextPrimary),GetThemeColor(ThemeColorEnum::TextPrimary));p->icon.enable.Initialization(true);p->icon.InitializationFromResource(L"UI",resources[i]);
 		p->name.Initialization(0,0,0,0,L"",13,GetThemeColor(ThemeColorEnum::TextPrimary));p->name.enable.Initialization(false);
 		// SVG载荷准备后再解析OneOne槽，避免首次图标宽高为零。
-		ConfigureButtonVisualTargets(*p,ButtonVisualLayoutKind::StandardOneOne,0,1,true);
+		ConfigureButtonVisualTargets(renderer, *p,ButtonVisualLayoutKind::StandardOneOne,0,1,true);
 	}
 	for(const auto i:PromptOrder)list.push_back(buttons_[i]);
 	list_.Replace(std::move(list));initialized_=true;
 }
-bool BarConstructionPrompt::Advance(BarUISetClass& owner,std::shared_ptr<const ShapeUiSnapshot> snapshot,double dt,double speed,double zoom,RECT workArea,POINT origin,double rigidX,double rigidY,const UiTimelineClass* parentTimeline)
+bool BarConstructionPrompt::Advance(BarUISetClass& owner,std::shared_ptr<const ShapeUiSnapshot> snapshot,double dt,double speed,double zoom,RECT workArea,POINT origin,double rigidX,double rigidY,const UiTimelineClass* parentTimeline,bool settleAnimations)
 {
-	Initialize();changed_=false;
+	Initialize(owner.spec);changed_=false;
 	const bool open=snapshot&&snapshot->construction.active&&snapshot->construction.totalSteps!=1;
 	panel_.SetExternalState(open,opacity_.val,(std::clamp)(static_cast<double>(opacity_.val),0.,1.));
 	const bool hidden=opacity_.val<=.000001;const bool opening=open&&opacity_.tar==0;
 	const auto curve=open?UiCurveEnum::EaseOutBack:UiCurveEnum::EaseInBack;
 	const UiCurveSpecClass visibilityCurve{curve,curve,0,false};
 	opacity_.SetTar(open?1:0,.4,std::nullopt,false,visibilityCurve);
-	const UiAnimationAdvanceContextClass anim{dt,speed,static_cast<bool>(UiAnimationEnabled),false};
+	const UiAnimationAdvanceContextClass anim{dt,speed,!settleAnimations && UiAnimationEnabled,false};
 	bool active=false;const auto advance=[&](auto& v){const auto r=UiAdvanceAnimation(v,anim);changed_|=r.changed;active|=r.active;};
 	if(!open&&hidden&&opacity_.IsSame())
 	{
@@ -141,7 +142,7 @@ bool BarConstructionPrompt::Advance(BarUISetClass& owner,std::shared_ptr<const S
 	const double desiredTextWidth=(std::min)(measured,(std::max)(0.,available-textLeft-(stacked?5.:5+layout.width)));
 	const double targetChrome=stacked?available-desiredTextWidth:textLeft+5+layout.width;
 	const double targetHeight=stacked?42.5+std::ceil((points?4.:3.)/columns)*37.5:42.5;
-	if(hidden)
+	if(hidden || settleAnimations)
 	{
 		label_.SetStringImmediate(desiredLabel_);ringLabel_.SetStringImmediate(desiredRingLabel_);textWidth_.SetDirect(desiredTextWidth);
 		textTransition_=false;contentPhase_=BarBottomDockIndicatorContentPhase::Stable;
@@ -153,7 +154,7 @@ bool BarConstructionPrompt::Advance(BarUISetClass& owner,std::shared_ptr<const S
 		const auto swap=[&]()
 		{
 			if(label_.content.GetVal()==desiredLabel_&&!textTransition_)return;
-			if(!UiAnimationEnabled){label_.SetStringImmediate(desiredLabel_);ringLabel_.SetStringImmediate(desiredRingLabel_);textWidth_.SetDirect(desiredTextWidth);textTransition_=false;contentPhase_=BarBottomDockIndicatorContentPhase::Stable;return;}
+			if(!anim.animationEnabled){label_.SetStringImmediate(desiredLabel_);ringLabel_.SetStringImmediate(desiredRingLabel_);textWidth_.SetDirect(desiredTextWidth);textTransition_=false;contentPhase_=BarBottomDockIndicatorContentPhase::Stable;return;}
 			textTransition_=label_.TransitionToString(desiredLabel_,.4,.5,.8)||textTransition_;
 			ringLabel_.TransitionToString(desiredRingLabel_,.4,.5,.8);contentPhase_=BarBottomDockIndicatorContentPhase::SwappingText;
 		};
@@ -202,10 +203,10 @@ bool BarConstructionPrompt::Advance(BarUISetClass& owner,std::shared_ptr<const S
 	next.input=open&&opacity_.IsSame()&&left_.IsSame()&&top_.IsSame()&&width_.IsSame()&&height_.IsSame()&&textWidth_.IsSame();
 	surface_.x.SetDirect(left_.val);surface_.y.SetDirect(top_.val);surface_.w.SetDirect(panelWidth);surface_.h.SetDirect(panelHeight);surface_.UpInh({left_.val,top_.val});surface_.lightMaterial=main->lightMaterial;
 	const auto join=[&](const auto& r){changed_|=r.changed;active|=r.active;};
-	join(AdvanceShapeVisual(surface_,{dt,speed,static_cast<bool>(UiAnimationEnabled)}));
+	join(AdvanceShapeVisual(surface_,{dt,speed,anim.animationEnabled}));
 	label_.x.SetDirect(textLeft+textWidth_.val/2);label_.y.SetDirect(21.25);label_.w.SetDirect(textWidth_.val);label_.color.SetTar(GetThemeColor(ThemeColorEnum::TextPrimary));
 	ringLabel_.x.SetDirect(21);ringLabel_.y.SetDirect(21.25);ringLabel_.color.SetTar(GetThemeColor(ThemeColorEnum::TextPrimary));
-	join(AdvanceWordVisual(label_,{dt,speed,static_cast<bool>(UiAnimationEnabled)}));join(AdvanceWordVisual(ringLabel_,{dt,speed,static_cast<bool>(UiAnimationEnabled)}));
+	join(AdvanceWordVisual(label_,{dt,speed,anim.animationEnabled}));join(AdvanceWordVisual(ringLabel_,{dt,speed,anim.animationEnabled}));
 	const double progress=status.totalSteps?static_cast<double>(status.step?status.step-1:0)/status.totalSteps:0.;
 	const double ringTarget=!open&&status.finished?1.:progress;
 	if(open||ringTarget!=ringProgress_.tar)
@@ -230,7 +231,7 @@ bool BarConstructionPrompt::Advance(BarUISetClass& owner,std::shared_ptr<const S
 		else{x_[i].SetTar(targetX,duration);y_[i].SetTar(targetY,duration);}advance(x_[i]);advance(y_[i]);
 		const COLORREF contentColor=GetThemeColor(ThemeColorEnum::TextPrimary);
 		const bool retarget=layoutChanged||!b.icon.color1||b.icon.color1->tar!=contentColor;
-		if(retarget)RetargetButtonInteractionVisual(b,wanted[i],enabled[i],false,duration,contentColor);
+		if(retarget)Inkeys::UI::UI3::RetargetButtonInteractionVisual(owner.barStyle.darkStyle, b,wanted[i],enabled[i],false,duration,contentColor);
 		// 本提示的设计合同固定禁用内容为0.30；用同一批次推进，不继承浅色端的0.45。
 		const double targetOpacity=wanted[i]?(enabled[i]?1.:.30):0.;
 		if(retarget)
@@ -244,7 +245,7 @@ bool BarConstructionPrompt::Advance(BarUISetClass& owner,std::shared_ptr<const S
 		if(hover&&appliedHover_!=i)StartButtonHoverVisual(b);
 		if(appliedHover_==i&&!hover)StopButtonHoverVisual(b,!enabled[i]);
 		SetButtonPressedVisual(b,enabled[i]&&pressed_==i);
-		join(AdvanceButtonVisual(b,{dt,speed,static_cast<bool>(UiAnimationEnabled),false,wanted[i]||b.icon.pct.val>.000001,enabled[i]}));
+		join(AdvanceButtonVisual(b,{dt,speed,anim.animationEnabled,false,wanted[i]||b.icon.pct.val>.000001,enabled[i]}));
 		b.hide=!wanted[i]&&b.icon.pct.val<=.000001;b.button.x.SetDirect(left_.val+x_[i].val+(stacked?0.:textLeft+textWidth_.val+5));b.button.y.SetDirect(top_.val+y_[i].val);
 		b.button.UpInh({b.button.x.val-ButtonOneSideDip/2,b.button.y.val-ButtonOneSideDip/2});
 		next.buttons[i]=ResolveButtonHitSnapshot(b,{b.button.inhX,b.button.inhY});
@@ -252,7 +253,7 @@ bool BarConstructionPrompt::Advance(BarUISetClass& owner,std::shared_ptr<const S
 	}
 	divider_->hide=stacked;divider_->button.fill->SetTar(GetThemeColor(ThemeColorEnum::Divider));divider_->button.frame->SetTar(GetThemeColor(ThemeColorEnum::Divider));divider_->button.lightMaterial=surface_.lightMaterial;
 	divider_->button.UpInh({left_.val+textLeft+textWidth_.val+10,top_.val+(42.5-(ButtonOneSideDip-4))/2});
-	join(AdvanceButtonVisual(*divider_,{dt,speed,static_cast<bool>(UiAnimationEnabled),false,!stacked,false}));
+	join(AdvanceButtonVisual(*divider_,{dt,speed,anim.animationEnabled,false,!stacked,false}));
 	appliedHover_=hoverTarget>=0&&enabled[hoverTarget]?hoverTarget:-1;
 	buttonState_=state;if(!anim.animationEnabled)layoutTimeline_.Restart(0);else layoutTimeline_.Advance(dt,speed);
 	changed_|=frame_.panel!=next.panel||frame_.scale!=next.scale||frame_.identity!=next.identity;frame_=next;visible_=next.visible;UpdatePanelFrame(open);return changed_||active||textTransition_;
@@ -266,20 +267,20 @@ void BarConstructionPrompt::Draw(UIRendering& renderer,ID2D1DeviceContext* dc)
 	const auto center=D2D1::Point2F(static_cast<float>((frame_.panel.left+frame_.panel.right)*frame_.zoom/2),static_cast<float>((frame_.panel.top+frame_.panel.bottom)*frame_.zoom/2));
 	dc->SetTransform(D2D1::Matrix3x2F::Scale(static_cast<float>(frame_.scale),static_cast<float>(frame_.scale),center)*original);
 	panel_.DrawFrame(renderer,dc,{surface_.inhX,surface_.inhY},nullptr,false,D2D1::RectF(static_cast<float>(frame_.panel.left*frame_.zoom),static_cast<float>(frame_.panel.top*frame_.zoom),static_cast<float>(frame_.panel.right*frame_.zoom),static_cast<float>(frame_.panel.bottom*frame_.zoom)));
-	renderer.SetResidentContentOpacity(GetThemeResidentContentOpacity());
+	renderer.SetResidentContentOpacity(renderer.ResidentContentOpacity());
 	renderer.Word(dc,label_,label_.Inherit(UiInheritEnum::CenterFromTopLeft,surface_),DWRITE_FONT_WEIGHT_BOLD,DWRITE_TEXT_ALIGNMENT_LEADING);
 	if(frame_.ring)
 	{
 		const auto ringCenter=D2D1::Point2F(static_cast<float>((frame_.panel.left+21)*frame_.zoom),static_cast<float>((frame_.panel.top+21.25)*frame_.zoom));
-		const float contentOpacity=static_cast<float>(GetThemeResidentContentOpacity());
-		renderer.DrawProgressRing(dc,ringCenter,static_cast<float>(10.75*frame_.zoom),static_cast<float>(2.5*frame_.zoom),static_cast<float>(ringProgress_.val),GetThemeColor(ThemeColorEnum::SubtleFill),GetThemeColor(ThemeColorEnum::Accent),contentOpacity,contentOpacity,true);
+		const float contentOpacity=static_cast<float>(renderer.ResidentContentOpacity());
+		renderer.DrawProgressRing(dc,ringCenter,static_cast<float>(10.75*frame_.zoom),static_cast<float>(2.5*frame_.zoom),static_cast<float>(ringProgress_.val),renderer.FrameThemeColor(ThemeColorEnum::SubtleFill),renderer.FrameThemeColor(ThemeColorEnum::Accent),contentOpacity,contentOpacity,true);
 		renderer.Word(dc,ringLabel_,ringLabel_.Inherit(UiInheritEnum::CenterFromTopLeft,surface_),DWRITE_FONT_WEIGHT_BOLD);
 	}
 	for(auto& b:buttons_)if(!b->hide)DrawButtonVisual(renderer,dc,*b,{b->button.inhX,b->button.inhY});
 	if(!divider_->hide)
 	{
 		const double opacity=divider_->button.pct.val,light=divider_->button.frameLightPct->val;
-		divider_->button.pct.SetDirect(opacity*GetThemeResidentContentOpacity());divider_->button.frameLightPct->SetDirect(light*GetThemeResidentContentOpacity());
+		divider_->button.pct.SetDirect(opacity*renderer.ResidentContentOpacity());divider_->button.frameLightPct->SetDirect(light*renderer.ResidentContentOpacity());
 		DrawButtonVisual(renderer,dc,*divider_,{divider_->button.inhX,divider_->button.inhY});
 		divider_->button.pct.SetDirect(opacity);divider_->button.frameLightPct->SetDirect(light);
 	}
@@ -313,7 +314,7 @@ bool BarConstructionPrompt::Pointer(BarUISetClass& owner,const ExMessage& messag
 		if(pressed>=0&&pressed==hit&&pressedIdentity_==f.identity)
 		{
 			ShapeUiAction action;action.identity=pressedIdentity_;action.kind=PromptActions[hit];
-			const bool submitted=Submit(action);
+			const bool submitted=owner.CanExecuteInputAction("construction-prompt", Inkeys::Drawing::Draw3::Bridge::SceneActionScope::Revision) && Submit(action);
 			// 消费留白、禁用或取消与真正接受动作分开，只有接受成功才触发公共反馈。
 			if(accepted)*accepted=submitted;
 		}

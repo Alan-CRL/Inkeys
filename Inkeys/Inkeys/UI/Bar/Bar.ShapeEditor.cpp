@@ -7,6 +7,7 @@
 #include "../../../IdtI18n.h"
 #include "../../../IdtI18nKeys.g.h"
 #include "../../Drawing/Draw3/Draw3.ShapeInteraction.h"
+#include "../../Drawing/Draw3/Draw3.PresentationLayers.h"
 #include "../../Drawing/Draw3/Draw3.Bridge.h"
 #include <ink_stroke_modeler/stroke_modeler.h>
 #include <d2d1_1helper.h>
@@ -36,6 +37,7 @@ import Inkeys.UI.UI3.FramePacing;
 import Inkeys.UI.Bar.EraserAttributeMotion;
 import Inkeys.Drawing.Draw3.drawing_controller;
 import Inkeys.Drawing.Draw3.ink_prediction;
+import Inkeys.Drawing.Draw3.graphics_initialization;
 import Inkeys.UI.UI3.Material;
 import Inkeys.UI.Bar.ShapeGesture;
 import Inkeys.UI.UI3.Interaction;
@@ -59,8 +61,7 @@ namespace Inkeys::UI::Bar
 			LightingSubscriberToken token=AddSharedLightingSubscriber([]{
 				LightingSubscriptionTarget target;target.enabled=true;target.allChanges=true;
 				target.notify=[]{
-					const auto shape = Inkeys::Drawing::Draw3::ProductShapeUiSnapshot();
-					if (shape && shape->object) Inkeys::UI::RenderPipeline::Request(Inkeys::UI::RenderPipeline::Client::SelectionOverlay);
+					Inkeys::Drawing::Draw3::RequestShapeEditorRefresh();
 				};
 				return target;
 			});
@@ -263,7 +264,8 @@ namespace Inkeys::UI::Bar
 			return SUCCEEDED(hr);
 		}
 
-		std::vector<BYTE> ReadEditorPixels(FrameTarget& frameTarget, SIZE extent)
+		template<class Target>
+		std::vector<BYTE> ReadEditorPixels(Target& frameTarget, SIZE extent)
 		{
 			auto* dc = frameTarget.DeviceContext();
 			auto* target = frameTarget.TargetBitmap();
@@ -422,7 +424,7 @@ namespace Inkeys::UI::Bar
 
 	namespace
 	{
-		// 只保留队列拥塞的终结意图；重试由既有输入worker的surface tick驱动。
+		// 只保留 Host 队列拥塞的终结意图，绘制线程在同一会话内重试。
 		class ShapeIntentSender
 		{
 			public : using Publisher = std::function<Bridge::CommandResult(const ShapeUiAction&)>;
@@ -439,6 +441,7 @@ namespace Inkeys::UI::Bar
 					return !Current(current, old);
 				});
 				const bool terminal = Terminal(action.kind);
+				pendingRetry_.store(!pending_.empty(),std::memory_order_release);
 				if (!pending_.empty())
 				{
 					if (!terminal) return false;
@@ -461,12 +464,14 @@ namespace Inkeys::UI::Bar
 				if (terminal && result == Bridge::CommandResult::QueueFull)
 				{
 					pending_.push_back(action);
+					pendingRetry_.store(true,std::memory_order_release);
 					return true;
 				}
 				return false;
 			}
 			std::chrono::steady_clock::time_point Tick(std::chrono::steady_clock::time_point now)
 			{
+				if (!pendingRetry_.load(std::memory_order_acquire)) return std::chrono::steady_clock::time_point::max();
 				std::scoped_lock lock(mutex_);
 				while (!pending_.empty())
 				{
@@ -480,12 +485,14 @@ namespace Inkeys::UI::Bar
 					if (publish_(action) == Bridge::CommandResult::QueueFull) return now+std::chrono::milliseconds(16);
 					pending_.pop_front();
 				}
+				pendingRetry_.store(false,std::memory_order_release);
 				return std::chrono::steady_clock::time_point::max();
 			}
 			void Clear()
 			{
 				std::scoped_lock lock(mutex_);
 				pending_.clear();
+				pendingRetry_.store(false,std::memory_order_release);
 			}
 			private : static bool Terminal(ShapeUiActionKind kind)
 			{
@@ -509,6 +516,7 @@ namespace Inkeys::UI::Bar
 			}
 			std::mutex mutex_;
 			std::deque<ShapeUiAction> pending_;
+			std::atomic_bool pendingRetry_ = false;
 			Publisher publish_;
 			Snapshot snapshot_;
 		};
@@ -530,7 +538,7 @@ namespace Inkeys::UI::Bar
 		try
 		{
 			const bool accepted = IntentSender().Send(action);
-			WakeInteractionWorker();
+			RequestShapeEditorRefresh();
 			return accepted;
 		}
 		catch (...)
@@ -605,6 +613,8 @@ namespace Inkeys::UI::Bar
 		UIRendering renderer{MakeBarLocalizedTypographyServices()};
 		// 宿主持有的帧目标（不拥有）；renderer 经 BindFrameTarget 绑定上去，宿主驱动帧生命周期。
 		FrameTarget* boundTarget = nullptr;
+		FrameTarget layerTarget{FrameTargetKind::ExternalContext};
+		bool canvasLayer = false, presentedEnabled = false;
 		BarButtonListClass attributes;
 		std::array<std::shared_ptr<BarButtonClass>, Count> buttons;
 		std::array<std::shared_ptr<BarButtonClass>, GroupStarts.size()> dividers;
@@ -657,7 +667,7 @@ namespace Inkeys::UI::Bar
 			std::array<double, 4> fontTargetScales{1, 1, 1, 1};
 			std::array<double, 4> panelOpacity{};
 			std::array<PanelFrame,4> panelFrames{};
-			bool paletteLayer = false, sidesLayer = false, pickerLayer = false, pickerBelow = true;
+			bool paletteLayer = false, sidesLayer = false, pickerLayer = false, pickerBelow = true, pickerInteractive = false;
 			ColorPickerSnapshot pickerFrame;
 			COLORREF pickerColor = 0;
 			double markerX = 0, markerY = 0;
@@ -668,7 +678,7 @@ namespace Inkeys::UI::Bar
 		};
 		Frame candidate, presented;
 		mutable std::mutex inputMutex;
-		// 输入worker与渲染线程共用期限；锚点存屏幕像素，DPI变化时才重新换算。
+		// 期限与锚点随编辑场景保存；锚点存屏幕像素，DPI 变化时才重新换算。
 		std::chrono::steady_clock::time_point toolbarHoldUntil{};
 		std::function<std::chrono::steady_clock::time_point()> toolbarNow = [] { return std::chrono::steady_clock::now(); };
 		double toolbarHoldX = 0, toolbarHoldY = 0;
@@ -708,7 +718,7 @@ namespace Inkeys::UI::Bar
 		};
 		std::vector<std::unique_ptr<HandleVisual>> handles;
 		std::atomic_uint32_t hoveredHandle = UINT32_MAX, pressedHandle = UINT32_MAX;
-		// 拖动跟手：交互worker用共享核心EditSession先行计算候选，绘制线程快照只用于校正与收尾。
+		// 拖动由场景自己的 EditSession 先行计算候选，权威快照用于校正与收尾。
 		ShapeContactGesture contacts;
 		std::vector<std::unique_ptr<ShapeDragPredictor>> predictors;
 		std::optional<ShapeContactGesture::Key> contactOwner;
@@ -729,6 +739,7 @@ namespace Inkeys::UI::Bar
 		bool tracking = false, holdingLocal = false, presentPending = true, lightingValid = false;
 		SurfaceSharedLighting presentedLighting{};
 		double appliedSurfaceOpacity = -1, appliedContentOpacity = -1, appliedLightWeight = -1;
+		Microsoft::WRL::ComPtr<ID2D1Factory> geometryFactory;
 		Microsoft::WRL::ComPtr<ID2D1StrokeStyle> connectorStyle;
 		Microsoft::WRL::ComPtr<ID2D1PathGeometry> bracketGeometry;
 		FLOAT bracketRadius = 0;
@@ -777,7 +788,7 @@ namespace Inkeys::UI::Bar
 				p->icon.enable.Initialization(!resource.empty());
 				if (!resource.empty()) p->icon.InitializationFromResource(L"UI", resource);
 				// 公共oneOne布局必须在载荷就绪后解析SVG比例；它默认没有文字槽。
-				ConfigureButtonVisualTargets(*p, ButtonVisualLayoutKind::StandardOneOne, 0, 1, true, id >= Swatch
+				ConfigureButtonVisualTargets(renderer, *p, ButtonVisualLayoutKind::StandardOneOne, 0, 1, true, id >= Swatch
 					&& id<Tone || id == Custom ? std::optional<double>(15) : std::nullopt);
 				p->name.enable.Initialization(true);
 				if ((id >= Sides && id<Swatch) || id == SidesEntry)
@@ -875,7 +886,7 @@ namespace Inkeys::UI::Bar
 			return SubmitShapeUiIntent(action);
 		}
 
-		Vec2 CanvasPoint(const Frame& frame, POINT p) const
+		static Vec2 CanvasPoint(const Frame& frame, POINT p)
 		{
 			return {static_cast<float>(p.x-frame.snapshot->canvasOriginX), static_cast<float>(p.y-frame.snapshot->canvasOriginY)};
 		}
@@ -927,11 +938,18 @@ namespace Inkeys::UI::Bar
 
 		ShapeEditorHit Hit(const Frame& frame, POINT p) const
 		{
+			const double x = (p.x-frame.bounds.left)/frame.scale, y = (p.y-frame.bounds.top)/frame.scale;
+			const auto front = panelStack.FrontPanel(x,y,[&](const PanelStackEntry& entry)->const PanelFrame&{return frame.panelFrames[entry.id];});
+			return HitFrame(frame,p,front);
+		}
+
+		static ShapeEditorHit HitFrame(const Frame& frame, POINT p, std::optional<PanelId> front)
+		{
 			ShapeEditorHit hit;
 			if (!frame.visible || !frame.snapshot || !frame.snapshot->object || frame.snapshot->drawingPreview) return hit;
 			hit.identity = frame.snapshot->identity;
 			const double lx = (p.x-frame.bounds.left)/frame.scale, ly = (p.y-frame.bounds.top)/frame.scale;
-			const auto front=panelStack.FrontPanel(lx,ly,[&](const PanelStackEntry& entry)->const PanelFrame&{return frame.panelFrames[entry.id];});
+			if ((frame.pickerLayer || frame.paletteLayer || frame.sidesLayer) && !PtInRect(&frame.work,p) && !PtInRect(&frame.bounds,p)) return hit;
 			// 弹层同时充当输入屏障；外部按下只关闭最上层，不继续命中浮条或对象。
 			const auto layerHit = [&](PanelId panel, unsigned first, unsigned last)
 			{
@@ -951,7 +969,7 @@ namespace Inkeys::UI::Bar
 				const auto part = ColorPicker::Hit(frame.pickerFrame, lx, ly);
 				if (part == ColorPickerPart::Close) hit.button = PickerClose;
 				else if (part == ColorPickerPart::Tone) hit.button = Tone;
-				else if (part == ColorPickerPart::Palette && frame.input && frame.buttons[Tone].enabled && pickerOpen.load()) hit.button = PaletteHit;
+				else if (part == ColorPickerPart::Palette && frame.input && frame.buttons[Tone].enabled && frame.pickerInteractive) hit.button = PaletteHit;
 				return hit;
 			}
 			if (frame.paletteLayer)
@@ -1058,7 +1076,7 @@ namespace Inkeys::UI::Bar
 			sourceLocal = local;
 			if (local && next && next->object && local->object)
 			{
-				// 身份与场景沿用最新权威快照，对象/控制点/外框取本地候选；世界几何已由worker构建一次。
+				// 身份与场景沿用最新权威快照，对象/控制点/外框取本地候选；世界几何已在处理输入时构建。
 				auto merged = std::make_shared<ShapeUiSnapshot>(*next);
 				merged->object = local->object;
 				merged->handles = local->handles;
@@ -1517,7 +1535,7 @@ namespace Inkeys::UI::Bar
 			if (paletteMotion.Visible()) panelVisualBounds[2]=include(paletteRect);
 			if (colorPicker.Visible()) panelVisualBounds[3]=include(poses[3].Apply({0, 0, 300, 209}));
 			// 同窗弹层的窗外点击也必须被消费；仅在弹层期间为工作区铺1alpha输入屏障。
-			if (paletteMotion.Visible() || sidesMotion.Visible() || colorPicker.Visible()) UnionRect(&nextBounds, &nextBounds, &work);
+			if (!canvasLayer && (paletteMotion.Visible() || sidesMotion.Visible() || colorPicker.Visible())) UnionRect(&nextBounds, &nextBounds, &work);
 			for (const auto& h : snapshot->handles)
 			{
 				nextBounds.left = (std::min)(nextBounds.left, static_cast<LONG>(std::floor(snapshot->canvasOriginX+h.position.x-56*scale)));
@@ -1545,7 +1563,7 @@ namespace Inkeys::UI::Bar
 					nextBounds.bottom = (std::max)(nextBounds.bottom, static_cast<LONG>(std::ceil(snapshot->canvasOriginY+point.y+(2.5*scale+1))));
 				}
 			}
-			if (tracking && initialized && !EmptyRect(bounds))
+			if (!canvasLayer && tracking && initialized && !EmptyRect(bounds))
 			{
 				// 拖动期间窗口只按块外扩、不收缩，避免逐帧重建D2D target；手势结束后再按内容收回。
 				RECT grown{};
@@ -1570,6 +1588,7 @@ namespace Inkeys::UI::Bar
 			next.input = requestedVisible && editOpacity.val>.000001;
 			const bool toolbarInput = !toolbarMotion.Active() && toolbarMotion.Opacity()>.99 && editOpacity.IsSame();
 			next.darkTone = colorPicker.colorPickerDarkTone; next.pickerBelow = pickerBelow;
+			next.pickerInteractive = pickerOpen.load();
 			next.paletteLayer = paletteMotion.Visible(); next.sidesLayer = sidesMotion.Visible(); next.pickerLayer = colorPicker.Visible();
 			next.panelOpacity = {toolbarMotion.Opacity(), sidesMotion.Opacity(), paletteMotion.Opacity(), colorPicker.Opacity()};
 			for (auto& pose : poses) { pose.x -= bounds.left/scale; pose.y -= bounds.top/scale; }
@@ -1600,7 +1619,7 @@ namespace Inkeys::UI::Bar
 					: id >= Sides && id<Swatch ? object.construction && object.construction->tool.sides == id-Sides+3 : false;
 				p.state->state = selected ? WidgetState::Selected : WidgetState::None;
 				const bool badge = (id >= Swatch && id<Tone) || id == Custom;
-				RetargetButtonInteractionVisual(p, wanted[id], true, selected, panel ? .12 : batchDuration,
+				Inkeys::UI::UI3::RetargetButtonInteractionVisual(DesktopBarInstance().barStyle.darkStyle, p, wanted[id], true, selected, panel ? .12 : batchDuration,
 					badge ? std::optional<COLORREF>(GetThemeColor(ThemeColorEnum::TextPrimary)) : std::nullopt, badge ? selected : !Resource(id).empty());
 				if (!panel && layoutChanged) { p.icon.pct.SetTar(p.icon.pct.tar, batchDuration, std::nullopt, true, batchCurve); p.name.pct.SetTar(p.name.pct.tar, batchDuration, std::nullopt, true, batchCurve); }
 				if (id == hoverId && id != appliedHover) StartButtonHoverVisual(p);
@@ -1885,14 +1904,12 @@ namespace Inkeys::UI::Bar
 			DrawButtonVisual(renderer, context, p, {p.button.inhX, p.button.inhY}, options);
 		}
 
-		ID2D1PathGeometry* BracketGeometry(ID2D1DeviceContext* dc, FLOAT radius)
+		ID2D1PathGeometry* BracketGeometry(ID2D1Factory* factory, FLOAT radius)
 		{
 			if (bracketGeometry && bracketRadius == radius && bracketScale == scale) return bracketGeometry.Get();
 			bracketGeometry.Reset();
-			Microsoft::WRL::ComPtr<ID2D1Factory> factory;
 			Microsoft::WRL::ComPtr<ID2D1PathGeometry> path;
 			Microsoft::WRL::ComPtr<ID2D1GeometrySink> sink;
-			dc->GetFactory(&factory);
 			if (FAILED(factory->CreatePathGeometry(&path))) return nullptr;
 			++bracketGeometryCreations;
 			if (FAILED(path->Open(&sink))) return nullptr;
@@ -1913,12 +1930,19 @@ namespace Inkeys::UI::Bar
 		{
 			if (!candidate.visible) return;
 			if (!dc) return;
+			auto* factory = renderer.ContextFactory(dc);
+			if (geometryFactory.Get() != factory)
+			{
+				bracketGeometry.Reset();
+				connectorStyle.Reset();
+				geometryFactory = factory;
+			}
 			renderer.SetFrameEdgeLightingAllowed(BarUiEdgeLightingEnabled);
 			renderer.SetFrameZoom(scale);
 			// 每帧重置字号目标变换；仍用立即落定上下文（不引入修正动画与续帧），各层绘制前再设展开态目标。
 			renderer.BeginFontFrame(std::chrono::steady_clock::now(), {0.0, 1.0, false, true}, scale);
-			if (candidate.input && !snapshot->drawingPreview) { auto coverage = *snapshot; coverage.handles = candidate.visualHandles; DrawEditorInputCoverage(renderer, dc, coverage, bounds, scale); }
-			if (candidate.paletteLayer || candidate.sidesLayer || candidate.pickerLayer)
+			if (!canvasLayer && candidate.input && !snapshot->drawingPreview) { auto coverage = *snapshot; coverage.handles = candidate.visualHandles; DrawEditorInputCoverage(renderer, dc, coverage, bounds, scale); }
+			if (!canvasLayer && (candidate.paletteLayer || candidate.sidesLayer || candidate.pickerLayer))
 			{
 				// 弹层空白屏障同样用COPY，叠加后的热区alpha仍为1。
 				const auto blend = dc->GetPrimitiveBlend(); dc->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_COPY);
@@ -1949,13 +1973,11 @@ namespace Inkeys::UI::Bar
 			const double frameOpacity = .90 * appliedContentOpacity * editOpacity.val;
 			if (!connectorStyle)
 			{
-				Microsoft::WRL::ComPtr<ID2D1Factory> factory;
-				dc->GetFactory(&factory);
 				D2D1_STROKE_STYLE_PROPERTIES properties{};
 				properties.startCap = properties.endCap = D2D1_CAP_STYLE_ROUND;
 				properties.lineJoin = D2D1_LINE_JOIN_ROUND;
 				properties.miterLimit = 10;
-				(void) factory->CreateStrokeStyle(properties, nullptr, 0, &connectorStyle);
+				(void) geometryFactory->CreateStrokeStyle(properties, nullptr, 0, &connectorStyle);
 			}
 			// 外框、连接线与角标统一合成，重叠描边不重复增加内容alpha。
 			renderer.PushPanelOpacity(dc, {0, 0, static_cast<FLOAT>(bounds.right-bounds.left), static_cast<FLOAT>(bounds.bottom-bounds.top)}, frameOpacity);
@@ -1972,7 +1994,7 @@ namespace Inkeys::UI::Bar
 					const auto framePreset=EditorPreset(object);
 					if((framePreset==PresetKind::Rectangle||framePreset==PresetKind::RoundedRectangle)&&!std::any_of(snapshot->handles.begin(),snapshot->handles.end(),[](const auto& h){return h.kind==EditHandleKind::Scale;})) {
 						const auto& r=visual.rounded.rect; const FLOAT radius=(std::min)({visual.rounded.radiusX,(r.right-r.left)/2,(r.bottom-r.top)/2});
-						if(auto* path=BracketGeometry(dc,radius)) for(unsigned i=0;i<4;++i) {
+						if(auto* path=BracketGeometry(factory,radius)) for(unsigned i=0;i<4;++i) {
 							const bool left=i==0||i==3,top=i<2; dc->SetTransform(D2D1::Matrix3x2F(left?1.f:-1.f,0,0,top?1.f:-1.f,left?r.left:r.right,top?r.top:r.bottom)*visual.transform*original);
 							if(auto* brush=renderer.ContentSolidBrush(accent,1))dc->DrawGeometry(path,brush,static_cast<FLOAT>(4*scale),connectorStyle.Get());
 						}
@@ -2035,7 +2057,7 @@ namespace Inkeys::UI::Bar
 						const FLOAT cornerX = left ? rect.left : rect.right, cornerY = top ? rect.top : rect.bottom;
 						const FLOAT sx = left ? 1.0F : -1.0F, sy = top ? 1.0F : -1.0F;
 						const FLOAT radius = (std::min)({visual.rounded.radiusX, (rect.right-rect.left)/2, (rect.bottom-rect.top)/2});
-						auto* path = BracketGeometry(dc, radius);
+						auto* path = BracketGeometry(factory, radius);
 						if (!path) continue;
 						D2D1_MATRIX_3X2_F original;
 						dc->GetTransform(&original);
@@ -2186,8 +2208,10 @@ namespace Inkeys::UI::Bar
 			Emit(a);
 		}
 	};
-	ShapeEditorSurface::ShapeEditorSurface() : impl_(std::make_unique<Impl>())
+	ShapeEditorSurface::ShapeEditorSurface(bool canvasLayer) : impl_(std::make_unique<Impl>())
 	{
+		impl_->canvasLayer = canvasLayer;
+		if (canvasLayer) BindFrameTarget(&impl_->layerTarget);
 	}
 
 	ShapeEditorSurface::~ShapeEditorSurface() = default;
@@ -2236,7 +2260,7 @@ namespace Inkeys::UI::Bar
 		{
 			for (auto& b : p.buttons) if (b) b->icon.ResetCache();
 			p.colorWheel.ResetCache(); p.colorPicker.ResetDeviceCaches();
-			p.bracketGeometry.Reset(); p.connectorStyle.Reset();
+			p.bracketGeometry.Reset(); p.connectorStyle.Reset(); p.geometryFactory.Reset();
 			p.deviceGeneration = generation;
 		}
 	}
@@ -2246,10 +2270,57 @@ namespace Inkeys::UI::Bar
 		impl_->Draw(dc);
 	}
 
+	HRESULT ShapeEditorSurface::DrawLayerTile(ID2D1DeviceContext* dc, unsigned long long generation, RECT tileScreen)
+	{
+		auto& target = impl_->layerTarget;
+		const LONG width = tileScreen.right - tileScreen.left, height = tileScreen.bottom - tileScreen.top;
+		PrepareDeviceGeneration(generation);
+		const HRESULT attached = target.AttachExternalContext(dc,generation,width,height);
+		if (FAILED(attached)) return attached;
+		// 保留 DComp 图集的偏移；场景局部坐标在各块使用同一个屏幕原点。
+		D2D1_MATRIX_3X2_F original;
+		dc->GetTransform(&original);
+		const RECT bounds = Bounds();
+		const FLOAT x = static_cast<FLOAT>(tileScreen.left-bounds.left), y = static_cast<FLOAT>(tileScreen.top-bounds.top);
+		dc->SetTransform(D2D1::Matrix3x2F::Translation(-x,-y)*original);
+		target.BeginFrame(dc,{x,y,x+width,y+height});
+		struct TileExit
+		{
+			FrameTarget& target;
+			ID2D1DeviceContext* dc;
+			D2D1_MATRIX_3X2_F transform;
+			~TileExit() { target.FinishDrawCommands(dc); dc->SetTransform(transform); }
+		} tileExit{target,dc,original};
+		Draw(dc);
+		return S_OK;
+	}
+
+	void ShapeEditorSurface::NotifyLayerDrawEnded(HRESULT result)
+	{
+		impl_->layerTarget.NotifyExternalEndDraw(result);
+	}
+
+	std::function<bool(POINT)> ShapeEditorSurface::CommittedHitTest(POINT origin) const
+	{
+		std::scoped_lock lock(impl_->inputMutex);
+		if (!impl_->presentedEnabled || !impl_->presented.visible) return {};
+		// 窗口线程只保留已提交帧。导航查询不借用场景、D2D 资源或绘制线程的面板对象。
+		return [frame = impl_->presented, origin](POINT point)
+		{
+			point.x += origin.x;
+			point.y += origin.y;
+			const double x = (point.x-frame.bounds.left)/frame.scale, y = (point.y-frame.bounds.top)/frame.scale;
+			// 弹层整体拦截工作区；其余面板中只有浮条可命中。按钮细分沿用同一几何判定。
+			const auto front = frame.panelFrames[0].OwnsPoint(x,y) ? std::optional<PanelId>{0} : std::nullopt;
+			return Impl::HitFrame(frame,point,front).occupied;
+		};
+	}
+
 	void ShapeEditorSurface::CommitPresented(bool enabled)
 	{
 		std::scoped_lock lock(impl_->inputMutex);
 		const auto generation = impl_->presented.presentationGeneration+1;
+		impl_->presentedEnabled = enabled;
 		impl_->presented = impl_->candidate;
 		impl_->presented.presentationGeneration = generation;
 		impl_->presented.input&=enabled;
@@ -2261,7 +2332,7 @@ namespace Inkeys::UI::Bar
 	ShapeEditorHit ShapeEditorSurface::Hit(POINT screen) const
 	{
 		std::scoped_lock lock(impl_->inputMutex);
-		return impl_->Hit(impl_->presented, screen);
+		return impl_->presentedEnabled ? impl_->Hit(impl_->presented, screen) : ShapeEditorHit{};
 	}
 
 	bool ShapeEditorSurface::PreservePointerTrajectory(POINT down) const
@@ -2288,7 +2359,7 @@ namespace Inkeys::UI::Bar
 		if (impl_->boundTarget) impl_->boundTarget->Discard();
 		for (auto& b : impl_->buttons) if (b) b->icon.ResetCache();
 		impl_->colorWheel.ResetCache(); impl_->colorPicker.ResetDeviceCaches();
-		impl_->bracketGeometry.Reset(); impl_->connectorStyle.Reset();
+		impl_->bracketGeometry.Reset(); impl_->connectorStyle.Reset(); impl_->geometryFactory.Reset();
 	}
 
 	std::uint64_t ShapeEditorSurface::PresentedGeneration() const
@@ -2349,7 +2420,7 @@ namespace Inkeys::UI::Bar
 				std::uint64_t upGeneration = 0;
 				if (up)
 				{
-					const auto current = ProductShapeUiSnapshot();
+					const auto current = p.canvasLayer ? p.sourceSnapshot : ProductShapeUiSnapshot();
 					upGeneration = current ? current->identity.generation : frame.snapshot->identity.generation;
 				}
 				ShapeUiAction a;
@@ -2523,7 +2594,7 @@ namespace Inkeys::UI::Bar
 			ShapeUiAction action; action.identity=p.gestureIdentity; action.handleId=p.handle; action.down=p.down;
 			action.point=rawPoint; action.kind=final?ShapeUiActionKind::CommitEdit:ShapeUiActionKind::PreviewEdit;
 			action.gestureTransform=transform; action.predictedGestureTransform=predicted;
-			const auto current=ProductShapeUiSnapshot();
+			const auto current=p.canvasLayer ? p.sourceSnapshot : ProductShapeUiSnapshot();
 			p.TrackLocal(frame,rawPoint,final,current?current->identity.generation:frame.snapshot->identity.generation,
 				{},&transform,predicted?&*predicted:nullptr);
 			p.Emit(action);
@@ -2597,7 +2668,7 @@ namespace Inkeys::UI::Bar
 		return impl_->presentPending;
 	}
 
-	// 原 ShapeEditorSurface::Present 的时序改由帧事务驱动；宿主（SelectionOverlay）与离屏测试共用，先后与返回口径不变。
+	// 原 ShapeEditorSurface::Present 的时序改由帧事务驱动；离屏像素基线使用，先后与返回口径不变。
 	HRESULT PresentShapeEditorFrame(ShapeEditorSurface& content, FrameTarget& target,
 		const std::function<BOOL(const UPDATELAYEREDWINDOWINFO&)>& sink,
 		FrameTransactionLogState* log, const char* role)
@@ -2646,7 +2717,7 @@ namespace Inkeys::UI::Bar
 			HostedShapeEditor() { BindFrameTarget(&target); }
 			HRESULT EnsureDeviceResources(const RenderPipeline::DeviceEpoch& epoch)
 			{
-				// 与 SelectionOverlay 宿主同序：先清场景自有设备资源，再按本帧外框确保帧目标。
+				// 与 GDI 基线宿主同序：先清场景自有设备资源，再按本帧外框确保帧目标。
 				PrepareDeviceGeneration(epoch.generation);
 				const RECT bounds = Bounds();
 				return target.Ensure(epoch, (std::max)(1L, bounds.right-bounds.left), (std::max)(1L, bounds.bottom-bounds.top));
@@ -2741,6 +2812,55 @@ namespace Inkeys::UI::Bar
 		return submitted;
 	}
 
+	namespace
+	{
+		// 离屏宿主使用 Draw3 的设备和绘制入口。提交端确认后，测试才调用 CommitPresented。
+		struct LayerTestShapeEditor : ShapeEditorSurface
+		{
+			explicit LayerTestShapeEditor(GraphicsDeviceResources& graphics)
+				: ShapeEditorSurface(true), graphics(graphics) {}
+			GraphicsDeviceResources& graphics;
+			Microsoft::WRL::ComPtr<ID2D1Bitmap1> bitmap;
+			unsigned allocations = 0;
+
+			ID2D1DeviceContext* DeviceContext() const noexcept { return graphics.d2dContext.Get(); }
+			ID2D1Bitmap1* TargetBitmap() const noexcept { return bitmap.Get(); }
+			HRESULT EnsureDeviceResources()
+			{
+				PrepareDeviceGeneration(graphics.d2dGeneration);
+				const RECT bounds = Bounds();
+				const auto prior = bitmap ? bitmap->GetPixelSize() : D2D1_SIZE_U{};
+				const auto capacity = Layers::ResolveLayerCapacity({static_cast<LONG>(prior.width),static_cast<LONG>(prior.height)},
+					{(std::max)(1L,bounds.right-bounds.left),(std::max)(1L,bounds.bottom-bounds.top)}, false);
+				const D2D1_SIZE_U size{static_cast<UINT32>(capacity.cx),static_cast<UINT32>(capacity.cy)};
+				if (prior.width == size.width && prior.height == size.height) return S_OK;
+				const auto properties = D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_TARGET,
+					D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
+				const HRESULT hr = DeviceContext()->CreateBitmap(size, nullptr, 0, &properties, bitmap.ReleaseAndGetAddressOf());
+				if (SUCCEEDED(hr)) ++allocations;
+				return hr;
+			}
+			HRESULT Present(const std::function<BOOL(SIZE)>& sink)
+			{
+				if (!bitmap) return E_UNEXPECTED;
+				const RECT tile = Bounds();
+				auto* dc = DeviceContext();
+				dc->SetTarget(bitmap.Get());
+				dc->SetDpi(96, 96);
+				dc->SetTransform(D2D1::Matrix3x2F::Identity());
+				dc->BeginDraw();
+				dc->Clear(D2D1::ColorF(0, 0.f));
+				const HRESULT draw = DrawLayerTile(dc, graphics.d2dGeneration, tile);
+				const HRESULT end = dc->EndDraw();
+				NotifyLayerDrawEnded(end);
+				dc->SetTarget(nullptr);
+				if (FAILED(draw)) return draw;
+				if (FAILED(end)) return end;
+				return sink({tile.right-tile.left,tile.bottom-tile.top}) ? S_OK : E_FAIL;
+			}
+		};
+	}
+
 	int RunShapeEditorOffscreenTest()
 	{
 		_CrtSetReportMode(_CRT_ASSERT, _CRTDBG_MODE_FILE);
@@ -2753,6 +2873,17 @@ namespace Inkeys::UI::Bar
 			return 3;
 		}
 
+		GraphicsDeviceResources graphics;
+		if (!InitializeGraphicsDevice(graphics, false, false) || !graphics.d2dContext)
+		{
+			RenderPipeline::Shutdown();
+			CoUninitialize();
+			return 3;
+		}
+
+		RenderPipeline::DeviceEpoch referenceEpoch;
+		referenceEpoch.generation = graphics.d2dGeneration;
+		referenceEpoch.d2dDevice = graphics.d2dDevice;
 		std::filesystem::create_directories(L"Build/shape-p34-ui");
 		std::ofstream report("Build/shape-p34-ui/results.log");
 		int checks = 0, failures = 0, scenes = 0, commits = 0;
@@ -2912,7 +3043,7 @@ namespace Inkeys::UI::Bar
 		for (double weight : {0.0, .5, 1.0}) for (int state = 0; state < 3; ++state) for (bool moving : {false, true})
 		{
 			UIRendering thumbRenderer; FrameTarget thumbTarget{thumbRenderer};
-			expect(SUCCEEDED(thumbTarget.Ensure(RenderPipeline::GetDeviceEpoch(), 256, 128)), "Thumb regression target initializes");
+			expect(SUCCEEDED(thumbTarget.Ensure(referenceEpoch, 256, 128)), "Thumb regression target initializes");
 			auto* dc = thumbTarget.DeviceContext();
 			if (!dc) continue;
 			const FLOAT zoom = static_cast<FLOAT>(1 + weight);
@@ -2972,7 +3103,7 @@ namespace Inkeys::UI::Bar
 			style.backgroundOpacity = background;
 			style.contentOpacity = static_cast<int>(content * 100);
 			UIRendering hitRenderer; FrameTarget hitTarget{hitRenderer};
-			expect(SUCCEEDED(hitTarget.Ensure(RenderPipeline::GetDeviceEpoch(), 128, 128)), "invisible input regression target initializes");
+			expect(SUCCEEDED(hitTarget.Ensure(referenceEpoch, 128, 128)), "invisible input regression target initializes");
 			auto* dc = hitTarget.DeviceContext();
 			if (!dc) continue;
 			hitRenderer.SetFrameZoom(zoom);
@@ -3065,7 +3196,7 @@ namespace Inkeys::UI::Bar
 			{
 				return h.kind == EditHandleKind::Scale;
 			}) == (preset >= PresetKind::Cuboid ? 4 : 0), "only solids expose four frame corners; planar frames have no scale handles");
-			HostedShapeEditor scene;
+			LayerTestShapeEditor scene{graphics};
 			std::vector<ShapeUiAction> actions;
 			scene.SetActionSink([&](const auto& action)
 			{
@@ -3125,27 +3256,30 @@ namespace Inkeys::UI::Bar
 					&& material.primaryLightRadiusScale == ThemeMaterial::LightPrimaryRadiusScale
 					&& material.cursorLightRadiusScale == ThemeMaterial::LightCursorRadiusScale, "light editor button resolves light-theme point-light color, diffuse and radii");
 			}
-			expect(SUCCEEDED(scene.EnsureDeviceResources(RenderPipeline::GetDeviceEpoch())), "shared epoch creates private editor target");
+			expect(SUCCEEDED(scene.EnsureDeviceResources()), "Draw3 epoch creates private editor target");
 			unsigned nontransparent = 0;
 			SIZE receipt{};
-			auto sink = [&](const UPDATELAYEREDWINDOWINFO& info)->BOOL
+			auto sink = [&](SIZE size)->BOOL
 			{
-				expect(info.hdcSrc && info.psize && info.psize->cx>0 && info.psize->cy>0, "production ULW sink receives actual DC and extent");
-				receipt = *info.psize;
+				expect(scene.TargetBitmap() && size.cx>0 && size.cy>0, "layer sink receives a rasterized Draw3 bitmap and extent");
+				receipt = size;
 				++commits;
 				return TRUE;
 			};
 			auto present = [&]()
 			{
-				// 与生产Render同序：布局改变ULW尺寸后，先重建当前target，不能读取旧目标外的零像素。
-				const HRESULT resource = scene.EnsureDeviceResources(RenderPipeline::GetDeviceEpoch());
+				// 与生产层同序：布局改变块尺寸后，先重建当前target，不能读取旧目标外的零像素。
+				const HRESULT resource = scene.EnsureDeviceResources();
 				if (FAILED(resource)) return resource;
 				const HRESULT hr = scene.Present(sink);
 				if (FAILED(hr)) return hr;
-				const auto targetSize = scene.Target().TargetBitmap()->GetPixelSize();
-				expect(targetSize.width == receipt.cx && targetSize.height == receipt.cy, "actual ULW extent matches this frame target before content readback");
-				const auto pixels = ReadEditorPixels(scene.Target(), receipt);
-				expect(pixels.size() == static_cast<size_t>(receipt.cx)*receipt.cy*4, "actual committed ULW source crop can be read after EndDraw");
+				const auto targetSize = scene.TargetBitmap()->GetPixelSize();
+				const RECT bounds = scene.Bounds();
+				expect(receipt.cx == bounds.right-bounds.left && receipt.cy == bounds.bottom-bounds.top &&
+					targetSize.width >= static_cast<UINT>(receipt.cx) && targetSize.height >= static_cast<UINT>(receipt.cy),
+					"logical layer extent equals this frame crop and fits the allocated tile");
+				const auto pixels = ReadEditorPixels(scene, receipt);
+				expect(pixels.size() == static_cast<size_t>(receipt.cx)*receipt.cy*4, "actual committed layer bitmap can be read after EndDraw");
 				nontransparent = 0;
 				for (size_t pixel = 3; pixel<pixels.size(); pixel += 4) if (pixels[pixel])++nontransparent;
 				if (scene.impl_->appliedContentOpacity<.99) return hr;
@@ -3223,7 +3357,7 @@ namespace Inkeys::UI::Bar
 				{
 					const auto& button = *scene.impl_->buttons[Aux+bit];
 					expect(button.name.enable.val && button.name.content.GetVal() == ShapeAuxiliaryLabel(AuxiliaryBits[bit],preset)
-						&& scene.Renderer().MeasureText(button.name.content.GetVal(),button.name.size.val).width <= button.name.w.val+.5
+						&& scene.impl_->renderer.MeasureText(button.name.content.GetVal(),button.name.size.val).width <= button.name.w.val+.5
 						&& button.button.w.val > ButtonOneSideDip,"floating auxiliary entry reserves a real measured label slot beside its icon");
 					glyph(Aux+bit,false,button.icon.color1->val); glyph(Aux+bit,true,button.name.color.val);
 				}
@@ -3305,10 +3439,10 @@ namespace Inkeys::UI::Bar
 				scene.Configure(points,work,{});for(int i=0;i<30;++i){now+=std::chrono::milliseconds(17);scene.Advance(now);}expect(SUCCEEDED(present()),"outlying confirmed point enters full window");scene.CommitPresented();
 				auto removed=std::make_shared<ShapeUiSnapshot>(*points);removed->handles.pop_back();++removed->identity.generation;
 				scene.Configure(removed,work,{});now+=std::chrono::milliseconds(17);scene.Advance(now);expect(SUCCEEDED(present()),"removed point exit frame renders");scene.CommitPresented();
-				const auto pixels=ReadEditorPixels(scene.Target(),receipt);const int x=static_cast<int>(snapshot->canvasOriginX+departingPoint.x-scene.Bounds().left),y=static_cast<int>(snapshot->canvasOriginY+departingPoint.y-scene.Bounds().top);
+				const auto pixels=ReadEditorPixels(scene,receipt);const int x=static_cast<int>(snapshot->canvasOriginX+departingPoint.x-scene.Bounds().left),y=static_cast<int>(snapshot->canvasOriginY+departingPoint.y-scene.Bounds().top);
 				bool complete=x>=12&&y>=12&&x+12<receipt.cx&&y+12<receipt.cy;
 				if(complete)for(const POINT d:std::array<POINT,4>{{{-5,0},{5,0},{0,-5},{0,5}}})complete&=pixels[(static_cast<size_t>(y+d.y)*receipt.cx+x+d.x)*4+3]>1;
-				expect(complete,"undo point exit retains all four sides of its circle inside actual ULW bitmap");
+				expect(complete,"undo point exit retains all four sides of its circle inside actual layer bitmap");
 				scene.Configure(snapshot,work,{});for(int i=0;i<30;++i){now+=std::chrono::milliseconds(17);scene.Advance(now);}expect(SUCCEEDED(present()),"removed point fully retires");scene.CommitPresented();
 			}
 			if (preset==PresetKind::Rectangle && scale==1 && dark && std::wstring(language)==L"zh-CN") {
@@ -3348,7 +3482,7 @@ namespace Inkeys::UI::Bar
 				const auto h=scene.impl_->presented.visualHandles.back(); const POINT point{snapshot->canvasOriginX+static_cast<LONG>(h.position.x),snapshot->canvasOriginY+static_cast<LONG>(h.position.y)};
 				const RECT main{point.x-30,point.y-30,point.x+30,point.y+30};
 				scene.Configure(snapshot,work,main); for(int i=0;i<30;++i){now+=std::chrono::milliseconds(17);scene.Advance(now);} expect(SUCCEEDED(present()),"main bar overlap renders");scene.CommitPresented();
-				const auto pixels=ReadEditorPixels(scene.Target(),receipt);const int x=point.x-scene.Bounds().left,y=point.y-scene.Bounds().top;
+				const auto pixels=ReadEditorPixels(scene,receipt);const int x=point.x-scene.Bounds().left,y=point.y-scene.Bounds().top;
 				expect(scene.Hit(point).occupied&&x>=0&&y>=0&&x<receipt.cx&&y<receipt.cy&&!pixels.empty()&&pixels[(static_cast<size_t>(y)*receipt.cx+x)*4+3]>0,"transparent main window bounds do not cut editor pixels or hit testing");
 				scene.Configure(snapshot,work,{});for(int i=0;i<30;++i){now+=std::chrono::milliseconds(17);scene.Advance(now);}expect(SUCCEEDED(present()),"restore editor after main bar exclusion");scene.CommitPresented();
 			}
@@ -3358,7 +3492,7 @@ namespace Inkeys::UI::Bar
 				expect(nontransparent>0&&scene.impl_->handles.empty()&&!scene.impl_->toolbarMotion.Visible()&&!scene.Hit({snapshot->canvasOriginX+130,snapshot->canvasOriginY+150}).occupied,"first-stroke isosceles preview renders marks without editing handles toolbar or input coverage");
 				scene.Configure(snapshot,work,{});for(int i=0;i<30;++i){now+=std::chrono::milliseconds(17);scene.Advance(now);}expect(SUCCEEDED(present()),"restore editor after drawing preview");scene.CommitPresented();
 			}
-			const auto normalPixels = ReadEditorPixels(scene.Target(),receipt);
+			const auto normalPixels = ReadEditorPixels(scene,receipt);
 			const auto normalFrame = ResolveEditorFrame(*snapshot,scene.Bounds(),scale);
 			const int frameX = static_cast<int>(std::floor(normalFrame.rounded.rect.left+(normalFrame.rounded.rect.right-normalFrame.rounded.rect.left)*.25+normalFrame.transform._31));
 			const int frameY = static_cast<int>(std::floor(normalFrame.rounded.rect.top+normalFrame.transform._32));
@@ -3429,7 +3563,7 @@ namespace Inkeys::UI::Bar
 			{
 				auto save = [&](const wchar_t* state)
 				{
-					const auto pixels = ReadEditorPixels(scene.Target(), receipt);
+					const auto pixels = ReadEditorPixels(scene, receipt);
 					const auto path = std::filesystem::path(L"Build/shape-p34-ui")/(L"visual-"+std::to_wstring(presetIndex)+(dark ? L"-dark-" : L"-light-")+std::to_wstring(static_cast<int>(scale*100))+L"-"+state+L".png");
 					expect(!pixels.empty() && SaveEditorPng(path, pixels.data(), receipt.cx, receipt.cy, receipt.cx*4),
 						"visual matrix writes the actual production source bitmap");
@@ -3439,7 +3573,7 @@ namespace Inkeys::UI::Bar
 				save(L"normal");
 				if (preset == PresetKind::Cuboid)
 				{
-					const auto pixels = ReadEditorPixels(scene.Target(), receipt);
+					const auto pixels = ReadEditorPixels(scene, receipt);
 					for (const auto& h : snapshot->handles) if (h.kind == EditHandleKind::Scale)
 					{
 						const double px = snapshot->canvasOriginX + h.position.x - scene.Bounds().left,
@@ -3514,7 +3648,7 @@ namespace Inkeys::UI::Bar
 				expect(SUCCEEDED(present()), "resident content opacity presents");
 				scene.CommitPresented();
 				save(L"opacity-50-60");
-				const auto faded = ReadEditorPixels(scene.Target(), receipt);
+				const auto faded = ReadEditorPixels(scene, receipt);
 				// floor选中线穿过的像素中心；lround在1x时可能跳到只有75%覆盖的AA边缘。
 				const int fx = static_cast<int>(std::floor(frameVisual.rounded.rect.left+(frameVisual.rounded.rect.right-frameVisual.rounded.rect.left)*.25+frameVisual.transform._31));
 				const int fy = static_cast<int>(std::floor(frameVisual.rounded.rect.top+frameVisual.transform._32));
@@ -3554,7 +3688,7 @@ namespace Inkeys::UI::Bar
 				}
 				// 用真实浮条shape与主栏初始化参数分别绘制，避免仅断言相同的策略公式。
 				UIRendering materialRenderer; FrameTarget materialTarget{materialRenderer};
-				expect(SUCCEEDED(materialTarget.Ensure(RenderPipeline::GetDeviceEpoch(), receipt.cx, receipt.cy)), "resident material comparison target initializes");
+				expect(SUCCEEDED(materialTarget.Ensure(referenceEpoch, receipt.cx, receipt.cy)), "resident material comparison target initializes");
 				if (auto* dc = materialTarget.DeviceContext())
 				{
 					materialRenderer.SetFrameZoom(scale);
@@ -3723,7 +3857,7 @@ namespace Inkeys::UI::Bar
 			expect(FAILED(scene.Present([](const auto&)->BOOL
 			{
 				return FALSE;
-			})), "failed ULW remains a failure");
+			})), "failed layer submission remains a failure");
 			const auto& old = scene.impl_->presented;
 			expect(EqualRect(&old.bounds, &oldBounds), "failed presentation preserves old hit snapshot");
 			for (int frame = 0; frame<70; ++frame)
@@ -3731,7 +3865,7 @@ namespace Inkeys::UI::Bar
 				now += std::chrono::milliseconds(17);
 				scene.Advance(now);
 			}
-			expect(SUCCEEDED(present()), "new state can recover after failed ULW");
+			expect(SUCCEEDED(present()), "new state can recover after failed layer submission");
 			scene.CommitPresented();
 			const auto& row = scene.impl_->presented;
 			const auto color = row.buttons[Color].boundsDip;
@@ -3768,7 +3902,7 @@ namespace Inkeys::UI::Bar
 			const auto saveLayer = [&](const wchar_t* layer)
 			{
 				if (!matrix) return;
-				const auto pixels = ReadEditorPixels(scene.Target(), receipt);
+				const auto pixels = ReadEditorPixels(scene, receipt);
 				const auto path = std::filesystem::path(L"Build/shape-p34-ui")/(L"v2-"+std::to_wstring(presetIndex)+(dark ? L"-dark-" : L"-light-")+std::to_wstring(static_cast<int>(scale*100))+L"-"+layer+L".png");
 				expect(!pixels.empty() && SaveEditorPng(path, pixels.data(), receipt.cx, receipt.cy, receipt.cx*4), "bar and layer matrix writes actual production bitmap");
 				report<<"SCREENSHOT "<<path.string()<<'\n'; std::fprintf(stderr, "Shape editor screenshot: %s\n", path.string().c_str());
@@ -3859,7 +3993,7 @@ namespace Inkeys::UI::Bar
 			expect(ToolbarItems.back()==Finish && (preset==PresetKind::Circle || preset>=PresetKind::Cuboid || scene.impl_->x[Rotate45].tar<scene.impl_->x[Rotate90].tar),"45 then 90 then Finish preserves explicit toolbar order");
 			expect(scene.impl_->twoRows && scene.impl_->y[Finish].tar>scene.impl_->y[Color].tar && (preset==PresetKind::Circle || scene.impl_->x[Finish].tar>scene.impl_->x[FlipVertical].tar),"two-row toolbar places finish after both flips on the bottom row");
 			scene.ReleaseDeviceResources();
-			expect(SUCCEEDED(scene.EnsureDeviceResources(RenderPipeline::GetDeviceEpoch())), "editor device resources rebuild");
+			expect(SUCCEEDED(scene.EnsureDeviceResources()), "editor device resources rebuild");
 			expect(SUCCEEDED(present()), "rebuilt resources still present actual SVG controls");
 			scene.Configure({}, work, {});
 			for (int frame = 0; frame<70; ++frame)
@@ -3928,7 +4062,7 @@ namespace Inkeys::UI::Bar
 			snapshot->identity.session = 17; snapshot->identity.objectId = id; snapshot->displayScale = scale;
 			snapshot->handles = BuildEditHandles(*shape, {scale}, &snapshot->frameRect);
 			GeometryResult geometry; BuildGeometry(*shape, geometry, {scale}); snapshot->bounds = geometry.bounds;
-			HostedShapeEditor scene; std::vector<ShapeUiAction> actions;
+			LayerTestShapeEditor scene{graphics}; std::vector<ShapeUiAction> actions;
 			scene.SetActionSink([&](const auto& action) { actions.push_back(action); });
 			const auto click = [&](unsigned id)
 			{
@@ -3989,9 +4123,9 @@ namespace Inkeys::UI::Bar
 						if (workSize == 1 && corner == 0)
 			{
 				SIZE receipt{};
-				expect(SUCCEEDED(scene.EnsureDeviceResources(RenderPipeline::GetDeviceEpoch())), "small-work sides target initializes");
-				expect(SUCCEEDED(scene.Present([&](const UPDATELAYEREDWINDOWINFO& info)->BOOL { receipt = *info.psize; return TRUE; })), "small-work sides emits real ULW source");
-				const auto pixels = ReadEditorPixels(scene.Target(), receipt); unsigned visibleNumbers = 0;
+				expect(SUCCEEDED(scene.EnsureDeviceResources()), "small-work sides target initializes");
+				expect(SUCCEEDED(scene.Present([&](SIZE size)->BOOL { receipt = size; return TRUE; })), "small-work sides emits real Draw3 layer bitmap");
+				const auto pixels = ReadEditorPixels(scene, receipt); unsigned visibleNumbers = 0;
 				for (unsigned id = Sides; id<Swatch; ++id)
 				{
 					const auto& b = *scene.impl_->buttons[id]; const auto pose = scene.impl_->candidate.poses[1];
@@ -4077,8 +4211,8 @@ namespace Inkeys::UI::Bar
 				snapshot->identity.session = 19; snapshot->identity.objectId = id; snapshot->displayScale = scale;
 				snapshot->handles = BuildEditHandles(*shape, {scale}, &snapshot->frameRect);
 				GeometryResult geometry; BuildGeometry(*shape, geometry, {scale}); snapshot->bounds = geometry.bounds;
-				HostedShapeEditor scene;
-				auto sink = [](const UPDATELAYEREDWINDOWINFO&)->BOOL { return TRUE; };
+				LayerTestShapeEditor scene{graphics};
+				auto sink = [](SIZE)->BOOL { return TRUE; };
 				std::vector<std::pair<unsigned, double>> targets;
 				std::array<unsigned, 2> movingSamples{}, sidesSamples{};
 				const auto frame = [&](const char* phase, size_t direction)
@@ -4087,7 +4221,7 @@ namespace Inkeys::UI::Bar
 					if (!scene.impl_->candidate.visible) return;
 					const double poseScale = scene.impl_->candidate.poses[0].scale;
 					const bool moving = std::abs(poseScale-scene.impl_->candidate.fontTargetScales[0])>.001;
-					expect(SUCCEEDED(scene.EnsureDeviceResources(RenderPipeline::GetDeviceEpoch())) && SUCCEEDED(scene.Present(sink)), "font target frame presents");
+					expect(SUCCEEDED(scene.EnsureDeviceResources()) && SUCCEEDED(scene.Present(sink)), "font target frame presents");
 					scene.CommitPresented();
 					bool sampled = false;
 					for (unsigned item : ToolbarItems)
@@ -4134,7 +4268,7 @@ namespace Inkeys::UI::Bar
 				snapshot->identity.session = 21; snapshot->identity.objectId = id; snapshot->displayScale = 1;
 				snapshot->handles = BuildEditHandles(*shape, {1}, &snapshot->frameRect);
 				GeometryResult geometry; BuildGeometry(*shape, geometry, {1}); snapshot->bounds = geometry.bounds;
-				HostedShapeEditor scene;
+				LayerTestShapeEditor scene{graphics};
 				const auto advance = [&](int frames) { for (int f = 0; f<frames; ++f) { now += std::chrono::milliseconds(17); scene.Advance(now); } };
 				scene.Configure(snapshot, work, {}); advance(35);
 				scene.impl_->colorOpen = true; scene.impl_->pickerOpen = true; scene.Configure(snapshot, work, {}); advance(40);
@@ -4237,7 +4371,7 @@ namespace Inkeys::UI::Bar
 				GeometryResult geometry;
 				BuildGeometry(*shape, geometry, {1.f, .25f});
 				snapshot->bounds = geometry.bounds;
-				HostedShapeEditor scene;
+				LayerTestShapeEditor scene{graphics};
 				std::vector<ShapeUiAction> actions;
 				scene.SetActionSink([&](const auto& action)
 				{
@@ -4250,14 +4384,14 @@ namespace Inkeys::UI::Bar
 					now += std::chrono::milliseconds(17);
 					scene.Advance(now);
 					const bool needed = scene.NeedsPresent();
-					if (needed && SUCCEEDED(scene.EnsureDeviceResources(RenderPipeline::GetDeviceEpoch())) && SUCCEEDED(scene.Present([](const auto&)->BOOL
+					if (needed && SUCCEEDED(scene.EnsureDeviceResources()) && SUCCEEDED(scene.Present([](const auto&)->BOOL
 					{
 						return TRUE;
 					}))) scene.CommitPresented();
 					return needed;
 				};
 				for (int f = 0; f<70; ++f) frame();
-				expect(!frame(), "settled editor with unchanged snapshot skips readback and ULW");
+				expect(!frame(), "settled editor with unchanged snapshot skips rasterization and submission");
 				const EditHandle* scaleHandle = nullptr;
 				for (const auto& h : snapshot->handles) if (h.kind == EditHandleKind::Vertex && h.id == 1001)
 				{
@@ -4292,23 +4426,18 @@ namespace Inkeys::UI::Bar
 						for (const auto& corner : corners) { left=(std::min)(left,corner.x); right=(std::max)(right,corner.x); top=(std::min)(top,corner.y); bottom=(std::max)(bottom,corner.y); }
 						return Vec2{(left+right)*.5f,below ? bottom : top};
 					};
-					unsigned recreated = 0, tracked = 0;
-					auto* target = scene.Target().TargetBitmap();
-					RECT previousBounds = scene.Bounds();
+					unsigned tracked = 0;
+					const auto allocations = scene.allocations;
+					auto previousCapacity = scene.TargetBitmap()->GetPixelSize();
 					bool monotonic = true;
 					for (int step = 1; step <= 40; ++step)
 					{
 						const POINT move{down.x+step*5, down.y+step*3};
 						scene.Pointer(WM_MOUSEMOVE, move, true, scene.PresentedGeneration());
 						frame();
-						if (scene.Target().TargetBitmap() != target)
-						{
-							++recreated;
-							target = scene.Target().TargetBitmap();
-						}
-						const RECT b = scene.Bounds();
-						monotonic&=b.left <= previousBounds.left && b.top <= previousBounds.top && b.right >= previousBounds.right && b.bottom >= previousBounds.bottom;
-						previousBounds = b;
+						const auto capacity = scene.TargetBitmap()->GetPixelSize();
+						monotonic &= capacity.width >= previousCapacity.width && capacity.height >= previousCapacity.height;
+						previousCapacity = capacity;
 						if (reference.Preview({static_cast<float>(move.x), static_cast<float>(move.y)}, 100+step) && reference.Candidate())
 						{
 							const auto& shown = scene.impl_->presented.snapshot;
@@ -4326,7 +4455,7 @@ namespace Inkeys::UI::Bar
 							"every Move retargets the horizontal dock while its position animation remains active");
 					}
 					expect(tracked == 40, "every move shows the shared-core candidate handles before any Draw3 snapshot arrives");
-					expect(monotonic && recreated <= 4, "drag window grows in blocks and avoids per-frame target recreation");
+					expect(monotonic && scene.allocations-allocations <= 4, "drag tile grows in buckets and avoids per-frame texture recreation");
 					expect(actions.size() == 41, "each move still emits one preview intent for Bridge coalescing");
 					const POINT up{down.x+200, down.y+120};
 					scene.Pointer(WM_LBUTTONUP, up, true, scene.PresentedGeneration());
@@ -4361,7 +4490,7 @@ namespace Inkeys::UI::Bar
 				}
 			}
 		}
-		// 真实构造快照经Present回读alpha，覆盖ULW原生触摸与逻辑命中的一致性。
+		// 同一构造快照在真实层块的可见像素、已提交导航命中与编辑手柄命中上应一致。
 		for (auto preset : {PresetKind::Polyline,PresetKind::Polygon}) for (float displayScale : {1.f,1.5f})
 		{
 			++scenes; ObjectId id{}; id[0]=31;
@@ -4375,20 +4504,23 @@ namespace Inkeys::UI::Bar
 			for (size_t i=0;i<construction.Points().size();++i) state->handles.push_back({static_cast<uint32_t>(1000+i),EditHandleKind::Vertex,construction.Points()[i]});
 			if (!state->object) { expect(false,"coverage fixture has live preview"); continue; }
 			GeometryResult geometry; expect(BuildGeometry(*state->object,geometry,{displayScale}),"coverage preview builds"); state->bounds=geometry.bounds;
-			HostedShapeEditor scene; scene.Configure(state,{-200,-100,1400,1000},{});
+			LayerTestShapeEditor scene{graphics}; scene.Configure(state,{-200,-100,1400,1000},{});
 			for (int i=0;i<40;++i) { now+=std::chrono::milliseconds(17); scene.Advance(now); }
 			SIZE extent{};
-			expect(SUCCEEDED(scene.EnsureDeviceResources(RenderPipeline::GetDeviceEpoch())),"construction coverage target initializes");
-			expect(SUCCEEDED(scene.Present([&](const UPDATELAYEREDWINDOWINFO& info)->BOOL { extent=*info.psize; return TRUE; })),"construction coverage uses real Present");
+			expect(SUCCEEDED(scene.EnsureDeviceResources()),"construction coverage target initializes");
+			expect(SUCCEEDED(scene.Present([&](SIZE size)->BOOL { extent=size; return TRUE; })),"construction coverage uses real Present");
 			scene.CommitPresented();
-			const auto pixels=ReadEditorPixels(scene.Target(),extent); const auto bounds=scene.Bounds();
+			const auto pixels=ReadEditorPixels(scene,extent); const auto bounds=scene.Bounds();
 			const auto alpha=[&](POINT canvas)->int {
 				const int x=canvas.x+state->canvasOriginX-bounds.left,y=canvas.y+state->canvasOriginY-bounds.top;
 				if (x<0 || y<0 || x>=extent.cx || y>=extent.cy || pixels.size()!=static_cast<size_t>(extent.cx)*extent.cy*4) return -1;
 				return pixels[(static_cast<size_t>(y)*extent.cx+x)*4+3];
 			};
-			expect(alpha({800,450})==0,"construction bounds blank pixel stays alpha zero for native canvas touch");
-			expect(alpha({600,300})>0,"construction vertex retains nonzero native input alpha");
+			const auto hit = scene.CommittedHitTest({state->canvasOriginX,state->canvasOriginY});
+			expect(hit && !hit({800,450}) && alpha({800,450})==0,"blank canvas pixel is transparent and outside the committed layer hit");
+			expect(hit && hit({600,300}) && alpha({600,300})>0,"visible construction vertex claims input in the committed layer");
+			const POINT halo{600+static_cast<LONG>(16*displayScale),300};
+			expect(hit && hit(halo) && alpha(halo)==0,"invisible handle margin claims the contact without painting an alpha floor");
 			expect(!scene.Hit({800+state->canvasOriginX,450+state->canvasOriginY}).occupied && scene.Hit({600+state->canvasOriginX,300+state->canvasOriginY}).handle==1000,"real construction frame accepts vertices and leaves bounds blank unoccupied");
 		}
 		// 注入墙钟，确认三秒期限不会被帧dt或同一停靠分支的目标变化绕过。
@@ -4399,7 +4531,7 @@ namespace Inkeys::UI::Bar
 			if (object)
 			{
 				auto state=std::make_shared<ShapeUiSnapshot>(); state->object=*object; state->identity.session=132; state->identity.objectId=id;
-				HostedShapeEditor scene; scene.impl_->toolbarNow=[&] { return now; };
+				LayerTestShapeEditor scene{graphics}; scene.impl_->toolbarNow=[&] { return now; };
 				scene.SetActionSink([](const ShapeUiAction&){});
 				const auto geometry=[&] {
 					state->handles=BuildEditHandles(*state->object,{1,.25f},&state->frameRect);
@@ -4408,8 +4540,8 @@ namespace Inkeys::UI::Bar
 				geometry();
 				const auto frame=[&] {
 					scene.Configure(state,{0,0,1600,1000},{}); scene.Advance(now);
-					expect(SUCCEEDED(scene.EnsureDeviceResources(RenderPipeline::GetDeviceEpoch())),"hold frame target initializes");
-					expect(SUCCEEDED(scene.Present([](const UPDATELAYEREDWINDOWINFO&)->BOOL { return TRUE; })),"hold frame presents"); scene.CommitPresented();
+					expect(SUCCEEDED(scene.EnsureDeviceResources()),"hold frame target initializes");
+					expect(SUCCEEDED(scene.Present([](SIZE)->BOOL { return TRUE; })),"hold frame presents"); scene.CommitPresented();
 				};
 				const auto settle=[&] { for(int i=0;i<40;++i) { now+=std::chrono::milliseconds(17); frame(); } };
 				const auto anchor=[&] { const auto& f=scene.impl_->presented; return std::array<double,2>{f.bounds.left+f.toolbar.left*f.scale,f.bounds.top+f.toolbar.top*f.scale}; };
@@ -4460,7 +4592,7 @@ namespace Inkeys::UI::Bar
 			{
 				auto snapshot=std::make_shared<ShapeUiSnapshot>(); snapshot->object=*object;
 				snapshot->identity.session=45; snapshot->identity.objectId=id; snapshot->displayScale=1;
-				HostedShapeEditor scene; RECT work{0,0,1600,1000},bar{};
+				LayerTestShapeEditor scene{graphics}; RECT work{0,0,1600,1000},bar{};
 				const auto place=[&](float dy)
 				{
 					snapshot=std::make_shared<ShapeUiSnapshot>(*snapshot); snapshot->object->transform.dy=dy;
@@ -4509,7 +4641,7 @@ namespace Inkeys::UI::Bar
 				GeometryResult geometry;
 				BuildGeometry(*shape, geometry);
 				state->bounds = geometry.bounds;
-				HostedShapeEditor scene;
+				LayerTestShapeEditor scene{graphics};
 				std::vector<ShapeUiAction> actions;
 				scene.SetActionSink([&](const auto& a)
 				{
@@ -4521,7 +4653,7 @@ namespace Inkeys::UI::Bar
 					scene.Configure(state, work, {});
 					now += std::chrono::milliseconds(17);
 					scene.Advance(now);
-					if (scene.NeedsPresent() && SUCCEEDED(scene.EnsureDeviceResources(RenderPipeline::GetDeviceEpoch())) && SUCCEEDED(scene.Present([](const auto&)->BOOL
+					if (scene.NeedsPresent() && SUCCEEDED(scene.EnsureDeviceResources()) && SUCCEEDED(scene.Present([](const auto&)->BOOL
 					{
 						return TRUE;
 					}))) scene.CommitPresented();
@@ -4540,7 +4672,7 @@ namespace Inkeys::UI::Bar
 					// 暂停真实worker，整批原始Move入生产邮箱后再一次性消费，禁止用Pointer直调用掩盖合并丢轨迹。
 					struct Batch
 					{
-						ShapeEditorSurface* scene = nullptr;
+						std::vector<SurfaceInputEvent> delivered;
 						std::mutex mutex;
 						std::condition_variable changed;
 						bool waiting = false, released = false, done = false;
@@ -4556,7 +4688,7 @@ namespace Inkeys::UI::Bar
 								(void)self.changed.wait_for(lock, std::chrono::seconds(5), [&] { return self.released; });
 								return;
 							}
-							self.scene->Pointer(e.message, e.screenPoint, e.captureOwned, e.presentedRevision);
+							self.delivered.push_back(e);
 							if (e.message == WM_MOUSEMOVE)
 							{
 								if (e.preserveMoveSamples) ++self.moves;
@@ -4567,11 +4699,14 @@ namespace Inkeys::UI::Bar
 								std::scoped_lock lock(self.mutex); self.done = true; self.changed.notify_all();
 							}
 						}
-						static void Cancel(const SurfaceInputEvent&, void* context) { static_cast<Batch*>(context)->scene->CancelPointer(); }
+						static void Cancel(const SurfaceInputEvent& event, void* context)
+						{
+							auto cancel = event; cancel.message = WM_CANCELMODE;
+							static_cast<Batch*>(context)->delivered.push_back(cancel);
+						}
 					} batch;
-					batch.scene = &scene;
 					// 离屏 worker 的主栏部分（时间事件、暂存输入）经主内容处理器执行；登记须早于 worker、晚于它结束。
-					MainInteractionHandlerScope mainInput;
+					MainInteractionHandlerScope mainInput(DesktopBarInstance());
 					auto worker = CreateOffscreenInteractionWorker();
 					expect(static_cast<bool>(worker), "arc mailbox fixture acquires the real offscreen worker");
 					const HWND identity = reinterpret_cast<HWND>(static_cast<std::uintptr_t>(0x5348));
@@ -4614,6 +4749,12 @@ namespace Inkeys::UI::Bar
 						expect(batch.hoverMoves == 1 && batch.hoverPoint.x == 19, "ordinary hover still coalesces to the latest sample in the real mailbox");
 					}
 					worker.reset();
+					// worker 仍实际执行原始邮箱的合并合同；确认排空后，由绘制 owner 消费它交付的有序事件。
+					for (const auto& event : batch.delivered)
+					{
+						if (event.message == WM_CANCELMODE) scene.CancelPointer();
+						else scene.Pointer(event.message, event.screenPoint, event.captureOwned, event.presentedRevision);
+					}
 					expect(!actions.empty() && actions.back().kind == ShapeUiActionKind::CommitEdit && actions.back().angleDelta.has_value(),
 						"final UI intent carries the cumulative angle");
 					Bridge::StateBridge bridge(6);
@@ -4648,13 +4789,13 @@ namespace Inkeys::UI::Bar
 				state->identity.objectId=id; state->identity.objectRevision=1; state->predictionMode=0;
 				GeometryResult geometry; BuildGeometry(*object,geometry); state->bounds=geometry.bounds;
 				state->handles=BuildEditHandles(*object,{},&state->frameRect);
-				HostedShapeEditor scene; std::vector<ShapeUiAction> actions;
+				LayerTestShapeEditor scene{graphics}; std::vector<ShapeUiAction> actions;
 				scene.SetActionSink([&](const ShapeUiAction& action){actions.push_back(action);});
 				auto now=std::chrono::steady_clock::now();
 				for(int i=0;i<75;++i)
 				{
 					scene.Configure(state,{0,0,1400,1000},{}); now+=std::chrono::milliseconds(17); scene.Advance(now);
-					if(SUCCEEDED(scene.EnsureDeviceResources(RenderPipeline::GetDeviceEpoch())) && SUCCEEDED(scene.Present([](const auto&)->BOOL{return TRUE;}))) scene.CommitPresented();
+					if(SUCCEEDED(scene.EnsureDeviceResources()) && SUCCEEDED(scene.Present([](const auto&)->BOOL{return TRUE;}))) scene.CommitPresented();
 					if(i==3) {
 						// 首帧入场尚未结束时走真实 Contact，而非只验证稳定后的 Pointer。
 						expect(scene.impl_->toolbarMotion.Active(),"first corner regression runs while toolbar is entering");

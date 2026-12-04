@@ -58,6 +58,55 @@ export namespace Inkeys
 		return percent > ResidentOpacityMaximumPercent ? ResidentOpacityMaximumPercent : percent;
 	}
 
+	enum class CanvasCacheTier { Auto = 0, Low = 1, Medium = 2, High = 3, Custom = 4 };
+
+	struct CanvasCacheCustomLimits
+	{
+		static constexpr int UndoMinMB = 8;
+		static constexpr int UndoMaxMB = 512;
+		static constexpr int CompositionMinMB = 24;
+		static constexpr int CompositionMaxMB = 1024;
+	};
+
+	struct CanvasCacheCustomValues { int undoMB, compositionMB; };
+	struct CanvasCacheDeviceInfo
+	{
+		std::optional<std::uint64_t> physicalBytes, adapterBytes, primaryPixels;
+		bool warp = false, win7 = false;
+	};
+	struct CanvasCacheBudget
+	{
+		std::uint64_t undoBytes;
+		std::uint32_t undoMaxEntries;
+		std::uint64_t compositionBytes;
+	};
+
+	constexpr CanvasCacheBudget ResolveCanvasCacheBudget(CanvasCacheTier tier, CanvasCacheCustomValues custom,
+		const CanvasCacheDeviceInfo& info) noexcept
+	{
+		constexpr std::uint64_t mib = 1024 * 1024, gib = 1024 * mib;
+		if (tier == CanvasCacheTier::Auto && !info.win7 && !info.warp &&
+			info.physicalBytes && info.adapterBytes && info.primaryPixels)
+		{
+			if (*info.physicalBytes <= 4 * gib || *info.adapterBytes < gib) tier = CanvasCacheTier::Low;
+			else if (*info.physicalBytes >= 16 * gib && *info.adapterBytes >= 4 * gib &&
+				*info.primaryPixels >= 3840ull * 2160 * 9 / 10) tier = CanvasCacheTier::High;
+		}
+		switch (tier)
+		{
+		case CanvasCacheTier::Low: return {32 * mib, 10, 96 * mib};
+		case CanvasCacheTier::High: return {128 * mib, 40, 384 * mib};
+		case CanvasCacheTier::Custom:
+		{
+			using Limits = CanvasCacheCustomLimits;
+			const int undo = std::clamp(custom.undoMB, Limits::UndoMinMB, Limits::UndoMaxMB);
+			const int composition = std::clamp(custom.compositionMB, Limits::CompositionMinMB, Limits::CompositionMaxMB);
+			return {undo * mib, static_cast<std::uint32_t>(std::clamp((undo * 20 + 32) / 64, 4, 128)), composition * mib};
+		}
+		default: return {64 * mib, 20, 192 * mib};
+		}
+	}
+
 	enum class Draw3PresentationPreference { Automatic, DirectComposition, Win7Dwm, Ulw };
 	enum class Draw3InputPreference { Automatic, RealTimeStylus, Pointer, MouseCompatibility };
 	// 自动：硬件优先、失败回退 WARP；硬件加速：只用硬件、失败不回退；软件加速：直接使用 WARP。
@@ -498,10 +547,6 @@ GROUP(UI, \
 						X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<int>, AutoDockMask, 1) \
 						X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<int>, Direction, 0) \
 					) \
-					GROUP(Whiteboard, \
-						X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<int>, AutoDockMask, 1) \
-						X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<int>, Direction, 0) \
-					) \
 				) \
 				GROUP(AutoCollapse, \
 					X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<int>, Drawing, 1) \
@@ -706,6 +751,13 @@ GROUP(UI, \
 				X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, Shape, true) \
 				X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, Brush, true) \
 			) \
+		) \
+	) \
+	GROUP(Storage, \
+		GROUP(CanvasCache, \
+			X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<int>, Tier, static_cast<int>(CanvasCacheTier::Auto)) \
+			X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<int>, CustomUndoMB, 64) \
+			X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<int>, CustomCompositionMB, 192) \
 		) \
 	) \
 	GROUP(Experimental, \

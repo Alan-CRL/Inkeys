@@ -683,7 +683,8 @@ namespace Inkeys::Drawing::Draw3
 			if (impl_->closing) return DesktopInkAdmission::Closed;
 			const auto record = impl_->saved.find(request.saveRequestId.Bytes());
 			if (record == impl_->saved.end() || !record->second.path) return DesktopInkAdmission::MissingSave;
-			if (record->second.pageGuid.Bytes() != identity.pageGuid.Bytes() ||
+			if ((!request.archivePath.empty() && request.archivePath != *record->second.path) ||
+				record->second.pageGuid.Bytes() != identity.pageGuid.Bytes() ||
 				record->second.clearGeneration != identity.clearGeneration)
 				return DesktopInkAdmission::InvalidRequest;
 			try

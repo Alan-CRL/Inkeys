@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 
 #include <array>
 #include <atomic>
@@ -24,6 +24,14 @@ namespace Inkeys::Drawing::Draw3
 	namespace Detail
 	{
 		inline constexpr unsigned kTouchpadNavigationMessage = 0x8000u + 0x3D5u;
+		template<class Point, class Hit, class Locate>
+		bool ControlAllowsTouchpad(const Hit& hit, Locate locate)
+		{
+			if (!hit) return true;
+			Point client{};
+			return locate(client) && !(*hit)(client);
+		}
+
 		// 仅 Stop 位允许穿过产品停止闸门；owner 仍核验 this 和 attach identity。
 		constexpr bool IsTouchpadNavigationStopMessage(unsigned message, std::uintptr_t operation) noexcept
 		{ return message == kTouchpadNavigationMessage && (operation & 1u) != 0; }

@@ -5,6 +5,7 @@
 #endif
 
 #include "Draw3.DiagnosticOutput.h"
+#include "Draw3.EnvironmentTarget.h"
 #include "../../../resource.h"
 #include "../../../IdtStart.h"
 #include "Draw3.ShaderCompatibility.h"
@@ -18,17 +19,23 @@
 #include <array>
 #include <cassert>
 #include <chrono>
+#include <condition_variable>
 #include <cmath>
 #include <cstdio>
 #include <cstdint>
 #include <cstring>
 #include <d3d11.h>
+#include <d2d1_1.h>
 #include <d3d11_1.h>
 #include <DirectXMath.h>
 #include <DirectXPackedVector.h>
 #include <dxgi1_2.h>
 #include <limits>
+#include <memory>
+#include <mutex>
+#include <functional>
 #include <span>
+#include <thread>
 #include <utility>
 #include <vector>
 #include <windows.h>
@@ -37,6 +44,8 @@
 #include <wrl/client.h>
 
 module Inkeys.Drawing.Draw3.renderer;
+
+import Inkeys.Drawing.Draw3.graphics_initialization;
 
 namespace Inkeys::Drawing::Draw3
 {
@@ -266,6 +275,35 @@ namespace Inkeys::Drawing::Draw3
 		else CopyTextureRect(context.Get(), dst, rect.left, rect.top, src, rect);
 	}
 
+	// 上屏合成按两层是否有内容选择：都空不跑合成；只有一层有内容时只读那一层（PS 类型 25）；否则双层合成。
+	// 调试用的有序合成保持双层。三种做法的像素结果相同，空层在双层合成里本来就是单位操作。
+	bool InkRenderer::ApplyActiveOperatorLayers(ID3D11RenderTargetView* target, std::span<const RECT> rects,
+		OperatorLayerMergeMode mergeMode)
+	{
+		if (mergeMode == OperatorLayerMergeMode::Ordered)
+			return ApplyOperatorLayers(target, layerL1, layerL0, rects, mergeMode);
+		const bool stableEmpty = OperatorLayerEmpty(layerL1);
+		const bool liveEmpty = OperatorLayerEmpty(layerL0);
+		if (stableEmpty && liveEmpty) return true;
+		if (stableEmpty) return ApplyOperatorLayer(target, layerL0, rects);
+		if (liveEmpty) return ApplyOperatorLayer(target, layerL1, rects);
+		return ApplyOperatorLayers(target, layerL1, layerL0, rects, mergeMode);
+	}
+
+	bool InkRenderer::ResolveInkRegions(std::span<const RECT> rects, bool orderLiveOverStable,
+		const OverviewPlaceholderRequest* placeholder)
+	{
+		for (const RECT& rect : rects)
+			CopyResource(backBufferTexture.Get(), layerL2Texture.Get(), rect); // L2 是已经稳定的底层画布。
+		// 无效 L2 不可上屏；遮罩提交失败时也不能呈现这一帧。
+		if (placeholder)
+			for (const RECT& rect : rects)
+				if (!CompositeOverviewPlaceholder(*placeholder, rect)) return false;
+		const OperatorLayerMergeMode mergeMode = orderLiveOverStable
+			? OperatorLayerMergeMode::Ordered : OperatorLayerMergeMode::CoverageUnion;
+		return ApplyActiveOperatorLayers(backBufferRTV.Get(), rects, mergeMode);
+	}
+
 	bool InkRenderer::ApplyOperatorLayers(ID3D11RenderTargetView* dstRTV,
 		const OperatorLayerResources& stableLayer, const OperatorLayerResources& liveLayer,
 		RECT rect, OperatorLayerMergeMode mergeMode)
@@ -415,6 +453,79 @@ namespace Inkeys::Drawing::Draw3
 		return succeeded;
 	}
 
+	void InkRenderer::InvalidateD3DState(ID3D11RenderTargetView* const* targets,
+		std::span<const D3D11_VIEWPORT> viewports, std::span<const D3D11_RECT> scissors)
+	{
+		// 各 pass 自行绑定着色器、布局、混合、光栅和输入；目标、视口、剪裁由外层选择。
+		// 历史回放可使用偏移视口，不能一律恢复成整张画布。
+		context->ClearState();
+		context->OMSetRenderTargets(2, targets, nullptr);
+		context->OMSetDepthStencilState(dsState.Get(), 0);
+		context->RSSetViewports(static_cast<UINT>(viewports.size()), viewports.data());
+		context->RSSetScissorRects(static_cast<UINT>(scissors.size()), scissors.data());
+	}
+
+	HRESULT InkRenderer::DrawD2DToTexture(GraphicsDeviceResources& graphics, ID3D11Texture2D* target,
+		const std::function<HRESULT(ID2D1DeviceContext*, std::uint64_t)>& draw)
+	{
+		Microsoft::WRL::ComPtr<IDXGISurface> surface;
+		if (!graphics.d2dContext) return E_NOINTERFACE;
+		if (!target) return E_INVALIDARG;
+		const HRESULT hr = target->QueryInterface(IID_PPV_ARGS(surface.GetAddressOf()));
+		return FAILED(hr) ? hr : DrawD2DToSurface(graphics, surface.Get(), draw);
+	}
+
+	HRESULT InkRenderer::DrawD2DToSurface(GraphicsDeviceResources& graphics, IDXGISurface* target,
+		const std::function<HRESULT(ID2D1DeviceContext*, std::uint64_t)>& draw)
+	{
+		using Microsoft::WRL::ComPtr;
+		auto dc = graphics.d2dContext;
+		if (!dc) return E_NOINTERFACE;
+		if (!target || !draw || !context || context.Get() != graphics.context.Get()) return E_INVALIDARG;
+		ID3D11RenderTargetView* targets[2]{};
+		ComPtr<ID3D11RenderTargetView> savedTargets[2];
+		D3D11_VIEWPORT viewports[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE]{};
+		D3D11_RECT scissors[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE]{};
+		UINT viewportCount = ARRAYSIZE(viewports), scissorCount = ARRAYSIZE(scissors);
+		context->OMGetRenderTargets(2, targets, nullptr);
+		savedTargets[0].Attach(targets[0]);
+		savedTargets[1].Attach(targets[1]);
+		context->RSGetViewports(&viewportCount, viewports);
+		context->RSGetScissorRects(&scissorCount, scissors);
+		context->ClearState(); // 先解绑各阶段的 SRV/UAV 和输出目标，再交给 D2D。
+
+		ComPtr<ID2D1Bitmap1> bitmap;
+		HRESULT hr = dc->CreateBitmapFromDxgiSurface(target,
+			D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+				D2D1::PixelFormat(DXGI_FORMAT_UNKNOWN, D2D1_ALPHA_MODE_PREMULTIPLIED)), &bitmap);
+		const bool began = SUCCEEDED(hr);
+		if (began)
+		{
+			dc->SetTarget(bitmap.Get());
+			dc->BeginDraw();
+			try { hr = draw(dc.Get(), graphics.d2dGeneration); }
+			catch (...) { hr = E_FAIL; }
+			const HRESULT ended = dc->EndDraw();
+			// 自检只替换一次成功结算的返回值，真实 EndDraw 和错误处理始终执行。
+			const HRESULT injected = std::exchange(injectedD2DEndDrawResult_, S_OK);
+			if (FAILED(ended)) hr = ended;
+			else if (SUCCEEDED(hr) && FAILED(injected)) hr = injected;
+		}
+		if (FAILED(hr))
+		{
+			const HRESULT removed = graphics.device->GetDeviceRemovedReason();
+			if (IsGraphicsDeviceLostError(removed)) hr = removed;
+			else if (hr == D2DERR_RECREATE_TARGET)
+			{
+				const HRESULT rebuilt = RecreateD2DResources(graphics);
+				if (FAILED(rebuilt)) hr = rebuilt;
+			}
+		}
+		if (began) dc->SetTarget(nullptr); // 重建后仍须解绑旧上下文。
+		InvalidateD3DState(targets, {viewports, viewportCount}, {scissors, scissorCount});
+		return hr;
+	}
+
 	void InkRenderer::SetScreenSize(float width, float height)
 	{
 		viewportWidth = width;
@@ -423,19 +534,18 @@ namespace Inkeys::Drawing::Draw3
 		context->RSSetViewports(1, &viewport);
 	}
 
-	double InkRenderer::QueryVideoMemoryUsageMiB() const noexcept
+	std::optional<double> InkRenderer::QueryVideoMemoryUsageMiB() const noexcept
 	{
-		if (!videoMemoryAdapter_) return -1.0;
-		DXGI_QUERY_VIDEO_MEMORY_INFO local = {};
-		DXGI_QUERY_VIDEO_MEMORY_INFO nonLocal = {};
-		const bool localAvailable = SUCCEEDED(videoMemoryAdapter_->QueryVideoMemoryInfo(
-			0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &local));
-		const bool nonLocalAvailable = SUCCEEDED(videoMemoryAdapter_->QueryVideoMemoryInfo(
-			0, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL, &nonLocal));
-		if (!localAvailable && !nonLocalAvailable) return -1.0;
-		const UINT64 usageBytes = (localAvailable ? local.CurrentUsage : 0) +
-			(nonLocalAvailable ? nonLocal.CurrentUsage : 0);
-		return static_cast<double>(usageBytes) / (1024.0 * 1024.0);
+		if (!videoMemoryAdapter_) return std::nullopt;
+		const auto query = [&](DXGI_MEMORY_SEGMENT_GROUP segment) -> std::optional<uint64_t>
+		{
+			DXGI_QUERY_VIDEO_MEMORY_INFO info{};
+			if (FAILED(videoMemoryAdapter_->QueryVideoMemoryInfo(0, segment, &info))) return std::nullopt;
+			return info.CurrentUsage;
+		};
+		// 这是当前适配器上的进程用量，不能归因给某个窗口或某一组纹理。
+		return VideoMemoryUsageMiB(query(DXGI_MEMORY_SEGMENT_GROUP_LOCAL),
+			query(DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL));
 	}
 
 	void InkRenderer::SetOMTarget(ID3D11RenderTargetView* renderTargetView)
@@ -919,15 +1029,20 @@ namespace Inkeys::Drawing::Draw3
 
 	uint64_t InkRenderer::LaserResourceBytes() const noexcept
 	{
-		uint64_t bytes = 0;
-		for (ID3D11Texture2D* texture : { laserCompositedColor.texture.Get(),
-			laserStrokeCoverage.texture.Get(), laserLiveCoverage.texture.Get(), laserBakeScratchColor_.Get() })
-		{
-			if (!texture) continue;
-			D3D11_TEXTURE2D_DESC description = {};
-			texture->GetDesc(&description);
-			bytes += static_cast<uint64_t>(description.Width) * description.Height * 4;
-		}
+		return TexturePayloadBytes(laserCompositedColor.texture.Get()) +
+			TexturePayloadBytes(laserStrokeCoverage.texture.Get()) +
+			TexturePayloadBytes(laserLiveCoverage.texture.Get()) +
+			TexturePayloadBytes(laserBakeScratchColor_.Get());
+	}
+
+	uint64_t InkRenderer::SizeDependentBytes() const noexcept
+	{
+		uint64_t bytes = LaserResourceBytes() + TexturePayloadBytes(laserUndoSavedCoverage_.texture.Get());
+		if (!backBufferFromSwapChain_) bytes += TexturePayloadBytes(backBufferTexture.Get());
+		for (auto* texture : { layerL2Texture.Get(), l2HorizontalBand_.Get(), l2VerticalBand_.Get(),
+			canvasClearSnapshot_.Get() }) bytes += TexturePayloadBytes(texture);
+		for (const auto* layer : { &layerL0, &layerL1, &shapeMaterialLayer_, &shapeCompositeLayer_ })
+			bytes += TexturePayloadBytes(layer->addTexture.Get()) + TexturePayloadBytes(layer->retainTexture.Get());
 		return bytes;
 	}
 
@@ -973,6 +1088,7 @@ namespace Inkeys::Drawing::Draw3
 	bool InkRenderer::CreateSizeDependentResources(IDXGISwapChain1* swapChain, UINT width, UINT height)
 	{
 		if (!device || !context || width == 0 || height == 0) return false;
+		backBufferFromSwapChain_ = swapChain != nullptr;
 		if (swapChain)
 		{
 			if (FAILED(swapChain->GetBuffer(0, __uuidof(ID3D11Texture2D),
@@ -1045,6 +1161,7 @@ namespace Inkeys::Drawing::Draw3
 		}
 		backBufferRTV.Reset();
 		backBufferTexture.Reset();
+		backBufferFromSwapChain_ = false;
 		shapeMaterialLayer_ = {};
 		shapeCompositeLayer_ = {};
 		l2Origin_ = {};
@@ -1197,9 +1314,13 @@ namespace Inkeys::Drawing::Draw3
 		if (deviceOptionsAvailable && deviceOptions.ClearView != FALSE) context.As(&context1_);
 		Microsoft::WRL::ComPtr<IDXGIDevice> dxgiDevice;
 		Microsoft::WRL::ComPtr<IDXGIAdapter> adapter;
+		videoMemoryAdapter_.Reset();
 		if (SUCCEEDED(device.As(&dxgiDevice)) && dxgiDevice &&
 			SUCCEEDED(dxgiDevice->GetAdapter(adapter.ReleaseAndGetAddressOf())) && adapter)
-			adapter.As(&videoMemoryAdapter_); // Win7/旧 DXGI 查询失败时仅禁用显存指标。
+		{
+			// WARP 没有可归因的硬件显存用量；Win7/旧 DXGI 的 QI 失败也只禁用本指标。
+			if (driver != D3D_DRIVER_TYPE_WARP) adapter.As(&videoMemoryAdapter_);
+		}
 		DXGI_ADAPTER_DESC adapterDescription = {};
 		const HRESULT adapterResult = adapter ? adapter->GetDesc(&adapterDescription) : E_NOINTERFACE;
 		const bool adapterIdentityAvailable = SUCCEEDED(adapterResult);
@@ -3164,6 +3285,105 @@ namespace Inkeys::Drawing::Draw3
 		return failures;
 	}
 
+	bool ValidateEraserCursorPreparation(InkRenderer& fixture) noexcept
+	{
+		const auto fail = [](const char* stage)
+		{
+			std::fprintf(stderr, "[Draw3EraserPreparation] FAIL %s\n", stage);
+			return false;
+		};
+		try
+		{
+			auto renderer = std::make_unique<InkRenderer>();
+			renderer->device = fixture.device;
+			renderer->eraserCursorSampler_ = fixture.eraserCursorSampler_;
+			DrawingCursorAppearance appearance;
+			appearance.shape = DrawingCursorShape::EraserSprite;
+			appearance.eraserCursor.shape = EraserShape::Rectangle;
+			appearance.eraserBaseShortSide = 64;
+			appearance.eraserDpiScale = 1;
+			const auto ensure = [&](float side)
+			{
+				appearance.width = side;
+				appearance.height = side * 1.5f;
+				return renderer->EnsureEraserCursorSprite(appearance);
+			};
+			const auto waitReady = [&]
+			{
+				auto* job = renderer->eraserPreparation_.get();
+				if (!job) return false;
+				std::unique_lock lock(job->mutex);
+				return job->changed.wait_for(lock, std::chrono::seconds(10), [&] { return job->finished; }) &&
+					!job->raster.levels.empty();
+			};
+			const auto matchesSync = [&](const InkRenderer::EraserCursorSprite* sprite, uint32_t side)
+			{
+				if (!sprite || !sprite->texture || sprite->recipe.shortSidePx != side) return false;
+				const auto reference = RasterizeEraserCursor(appearance.eraserCursor, side,
+					ResolveEraserCursorCornerRadius(appearance.eraserBaseShortSide, appearance.eraserDpiScale, side));
+				D3D11_TEXTURE2D_DESC desc{};
+				sprite->texture->GetDesc(&desc);
+				if (reference.levels.empty() || desc.Width != reference.levels.front().width ||
+					desc.Height != reference.levels.front().height || desc.MipLevels != reference.levels.size()) return false;
+				desc.BindFlags = 0;
+				desc.Usage = D3D11_USAGE_STAGING;
+				desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+				Microsoft::WRL::ComPtr<ID3D11Texture2D> staging;
+				if (FAILED(fixture.device->CreateTexture2D(&desc, nullptr, staging.GetAddressOf()))) return false;
+				fixture.context->CopyResource(staging.Get(), sprite->texture.Get());
+				for (UINT level = 0; level < desc.MipLevels; ++level)
+				{
+					D3D11_MAPPED_SUBRESOURCE data{};
+					if (FAILED(fixture.context->Map(staging.Get(), level, D3D11_MAP_READ, 0, &data))) return false;
+					const auto& mip = reference.levels[level];
+					const size_t pitch = size_t(mip.width) * 4;
+					bool same = true;
+					for (UINT y = 0; y < mip.height && same; ++y)
+						same = std::memcmp(static_cast<const uint8_t*>(data.pData) + y * data.RowPitch,
+							mip.bgra.data() + y * pitch, pitch) == 0;
+					fixture.context->Unmap(staging.Get(), level);
+					if (!same) return false;
+				}
+				return true;
+			};
+
+			if (!ensure(65) || renderer->eraserPreparation_) return fail("small upgrade keeps synchronous baking");
+			appearance.eraserBaseShortSide = 128;
+			if (!ensure(128) || renderer->eraserPreparation_ || !ensure(129) || !waitReady())
+				return fail("preparation starts above 1.0 scale");
+			const auto syncBefore = renderer->eraserSyncRasterizations_;
+			if (!ensure(160) || !ensure(120) || renderer->eraserPreparationHits_ != 0 ||
+				!matchesSync(ensure(160.01f), 256) || renderer->eraserPreparationHits_ != 1 ||
+				renderer->eraserSyncRasterizations_ != syncBefore)
+				return fail("prepared upgrade submits identical mips with no synchronous rasterization");
+
+			// 由 256 直接跳到 1024，中间没有绘制触发区间，跨档当帧必须得到最终档。
+			if (!matchesSync(ensure(641), 1024) ||
+				renderer->eraserPreparationMisses_ != 1 || renderer->eraserSyncRasterizations_ != syncBefore + 1)
+				return fail("unprepared multi-bucket upgrade falls back synchronously");
+
+			renderer->InvalidateEraserCursorCache();
+			if (!ensure(129) || !waitReady()) return fail("prepare old appearance");
+			appearance.eraserCursor.theme = EraserCursorTheme::Dark;
+			const auto beforeTheme = renderer->eraserSyncRasterizations_;
+			if (!matchesSync(ensure(161), 256) || renderer->eraserPreparation_ ||
+				renderer->eraserPreparationHits_ != 1 || renderer->eraserSyncRasterizations_ != beforeTheme + 1)
+				return fail("new appearance discards the ready old recipe");
+
+			if (!ensure(257) || !renderer->eraserPreparation_) return fail("start preparation before destruction");
+			HANDLE thread = nullptr;
+			if (!DuplicateHandle(GetCurrentProcess(), renderer->eraserPreparation_->worker.native_handle(),
+				GetCurrentProcess(), &thread, SYNCHRONIZE, FALSE, 0)) return fail("duplicate live worker handle");
+			const bool started = WaitForSingleObject(thread, 0) == WAIT_TIMEOUT;
+			renderer.reset();
+			const bool joined = WaitForSingleObject(thread, 0) == WAIT_OBJECT_0;
+			CloseHandle(thread);
+			if (!started || !joined) return fail("renderer destruction joins its worker");
+			return true;
+		}
+		catch (...) { return fail("exception"); }
+	}
+
 	int RunRendererUploadValidation() noexcept
 	{
 		try
@@ -3789,6 +4009,7 @@ namespace Inkeys::Drawing::Draw3
 				readBytes(renderer.highlighterPrimitiveBuffer.Get(), 0, &highlights.back(), sizeof(HighlighterPrimitive), "final highlighter batch");
 				if (mode == 0)
 				{
+					if (!ValidateEraserCursorPreparation(renderer)) return 1;
 					// 走真实绘制入口检查 D3D 纹理身份；持有旧 ComPtr，避免地址复用造成假阳性。
 					DrawingCursorVisual eraser;
 					eraser.visible = true; eraser.x = eraser.y = 32;

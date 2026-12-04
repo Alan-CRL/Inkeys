@@ -9,6 +9,8 @@
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
+#include <d2d1_1.h>
+#include <memory>
 #include <mutex>
 #include <algorithm>
 #include <array>
@@ -32,7 +34,6 @@
 
 module Inkeys.UI.Bar;
 import :Main;
-import :Atomic;
 import Inkeys.Display;
 import Inkeys.UI.PageControl;
 import Inkeys.UI.RenderPipeline;
@@ -47,6 +48,8 @@ using namespace Inkeys::UI::UI3;
 
 namespace Inkeys::UI::Bar
 {
+	const BarUISetClass* ExternalBarGraphForBenchmark(const BarUISetClass&) noexcept;
+
 	namespace
 	{
 		using Clock = std::chrono::steady_clock;
@@ -175,7 +178,20 @@ namespace Inkeys::UI::Bar
 			whiteboard.pattern = static_cast<int>(frame / 15 % 3);
 			return snapshot;
 		}
-		void WriteRaw(const std::filesystem::path& prefix, const Pipeline::RawCaptureReport& report)
+		struct ExternalCommit
+		{
+			std::int64_t frameTicks, commitTicks;
+			std::uint64_t epoch;
+		};
+		const ExternalCommit* FindExternalCommit(const std::vector<ExternalCommit>& receipts, const Pipeline::RawCallbackSample& row)
+		{
+			if (row.client != Pipeline::Client::Bar) return nullptr;
+			const auto it = std::lower_bound(receipts.begin(),receipts.end(),row.frameTimeTicks,
+				[](const ExternalCommit& receipt, auto ticks) { return receipt.frameTicks < ticks; });
+			return it != receipts.end() && it->frameTicks == row.frameTimeTicks ? &*it : nullptr;
+		}
+		void WriteRaw(const std::filesystem::path& prefix, const Pipeline::RawCaptureReport& report,
+			const std::vector<ExternalCommit>& receipts)
 		{
 			std::ofstream metadata(prefix.string() + "-metadata.json");
 			metadata << "{\"schemaVersion\":" << report.schemaVersion
@@ -194,7 +210,7 @@ namespace Inkeys::UI::Bar
 					<< ',' << row.endTicks << ',' << row.work << ',' << row.executed << ','
 					<< row.requested << ',' << row.continued << ',' << row.retried << ',' << row.validTime << '\n';
 			std::ofstream callbacks(prefix.string() + "-callbacks.csv");
-			callbacks << "batch,client,frame_ticks,start_ticks,end_ticks,epoch,result,committed,bar_commit_ticks,compute_ms,draw_ms,getdc_ms,ulw_ms,release_ms,end_ms,target_w,target_h,capacity_w,capacity_h,mask_create,mask_hit,mask_slices,zoom\n";
+			callbacks << "batch,client,frame_ticks,start_ticks,end_ticks,epoch,result,committed,bar_commit_ticks,compute_ms,draw_ms,getdc_ms,ulw_ms,release_ms,end_ms,target_w,target_h,capacity_w,capacity_h,mask_create,mask_hit,mask_slices,zoom,whiteboard_commit_ticks\n";
 			for (const auto& row : report.callbacks)
 			{
 				const auto& frame = row.frame;
@@ -208,17 +224,68 @@ namespace Inkeys::UI::Bar
 				callbacks << ',' << frame.targetSize.cx << ',' << frame.targetSize.cy << ','
 					<< frame.capacitySize.cx << ',' << frame.capacitySize.cy << ','
 					<< frame.light.roundedParentCreate << ',' << frame.light.roundedParentHit
-					<< ',' << frame.light.slices << ',' << frame.zoom << '\n';
+					<< ',' << frame.light.slices << ',' << frame.zoom << ',';
+				const auto* external = FindExternalCommit(receipts,row);
+				callbacks << (external ? external->commitTicks : 0) << '\n';
 			}
 		}
+		Pipeline::FrameResult PaintWhiteboardBenchmarkFrame(BarUISetClass& owner, FrameTarget& externalStorage,
+			const Pipeline::FrameContext& context, SIZE size, double scale, std::vector<ExternalCommit>& receipts)
+		{
+			HostedBarFrame hosted;
+			hosted.uiScale = scale;
+			const RECT client{0,0,size.cx,size.cy};
+			const auto issued = owner.RenderExternalFrame(context, nullptr, client, std::chrono::milliseconds(16), &hosted);
+			if (issued != Pipeline::FrameResult::Continue) return issued;
+			IntersectRect(&hosted.bounds, &hosted.bounds, &client);
+			const LONG width = hosted.bounds.right - hosted.bounds.left, height = hosted.bounds.bottom - hosted.bounds.top;
+			const auto capacity = externalStorage.PixelSize();
+			HRESULT hr = width > 0 && height > 0 && hosted.paint
+				? externalStorage.Ensure(context.epoch,(std::max)(static_cast<UINT>(width),capacity.width),
+					(std::max)(static_cast<UINT>(height),capacity.height)) : E_FAIL;
+			if (SUCCEEDED(hr))
+			{
+				auto* dc = externalStorage.DeviceContext();
+				dc->SetTransform(D2D1::IdentityMatrix());
+				dc->BeginDraw();
+				dc->Clear(D2D1::ColorF(0,0.f));
+				{
+					Pipeline::FrameStageTimer timer(Pipeline::CurrentFrameDiagnostics(),Pipeline::FrameStage::Draw);
+					hr = hosted.paint(dc, context.epoch.generation);
+				}
+				const HRESULT ended = dc->EndDraw();
+				if (SUCCEEDED(hr)) hr = ended;
+			}
+			auto hits = owner.PendingExternalFrameHits();
+			const auto result = owner.CompleteExternalFrame(hr, false);
+			if (SUCCEEDED(hr))
+			{
+				owner.AcceptExternalHits(std::move(hits));
+				// 离屏 D2D 受理没有 ULW 事务，独立记录真实完成时刻；原生戳仍由原生路径采集。
+				receipts.push_back({context.frameTime.time_since_epoch().count(), Clock::now().time_since_epoch().count(),
+					context.epoch.generation});
+			}
+			if (auto* diag = Pipeline::CurrentFrameDiagnostics())
+			{
+				diag->zoom = hosted.uiScale;
+				diag->epoch = context.epoch.generation;
+				const auto target = externalStorage.PixelSize();
+				diag->targetSize = {static_cast<LONG>(target.width),static_cast<LONG>(target.height)};
+				diag->presentFailed = FAILED(hr);
+			}
+			return result;
+		}
+
 		int MeasureRun(Workload workload, double scale, unsigned run,
 			std::ofstream& summary, const std::filesystem::path& directory, bool& presetsInitialized)
 		{
-			auto& owner = barUISet;
+			auto board = workload == Workload::Whiteboard
+				? std::make_unique<BarUISetClass>(BarInstancePolicy::Whiteboard()) : nullptr;
+			auto& owner = board ? *board : DesktopBarInstance();
 			Inkeys::Testing::WorkspaceSceneScope workspaceScope(workload == Workload::Whiteboard ? WorkspaceScene::Whiteboard :
 				workload == Workload::Ppt ? WorkspaceScene::Presentation : WorkspaceScene::Desktop);
 			if (!workspaceScope) return 1;
-			// 使用生产全局 owner，兼容仍由 BarState 消费的主栏业务状态；不调用窗口初始化。
+			// 三个负载保留原工具/面板变化，白板那组由独立实例生成外部绘制批次。
 			owner.barState.fold = false;
 			owner.barState.drawAttribute = owner.barState.moreExpanded = false;
 			owner.barWindow.x = owner.barWindow.y = 0;
@@ -229,11 +296,11 @@ namespace Inkeys::UI::Bar
 			owner.barStyle.dpiZoom = 1;
 			owner.barStyle.configZoom = scale;
 			owner.barStyle.zoom = scale;
-			if(!presetsInitialized)
+			if(board || !presetsInitialized)
 			{
 				owner.barButtonSet.PresetInitialization();
 				owner.barButtonSet.RegisterBuiltInComponents();
-				presetsInitialized=true;
+				if (!board) presetsInitialized=true;
 			}
 			owner.barButtonSet.Load();
 			owner.barButtonSet.StateUpdate();
@@ -255,7 +322,30 @@ namespace Inkeys::UI::Bar
 			}
 			auto main = owner.superellipseMap[BarUISetSuperellipseEnum::MainButton];
 			main->x.SetDirect(160); main->y.SetDirect(800);
-			const auto mainFrame = CreateBarOffscreenRenderCallback(owner, ReceivePresentation);
+			unsigned parkedAttempts = 0;
+			const auto nativeFrame = CreateBarOffscreenRenderCallback(DesktopBarInstance(),
+				[&](const UPDATELAYEREDWINDOWINFO& info)
+				{
+					if (board) ++parkedAttempts;
+					return ReceivePresentation(info);
+				});
+			const auto parkedSerial = DesktopBarInstance().BottomDockPresentedSnapshot().serial;
+			FrameTarget externalStorage(FrameTargetKind::PlainBitmap);
+			unsigned externalAttempt = 0;
+			std::vector<ExternalCommit> receipts;
+			if (board) receipts.reserve(TotalFrames + 120);
+			const auto mainFrame = [&](const Pipeline::FrameContext& context)
+			{
+				const auto native = nativeFrame(context);
+				if (!board) return native;
+				if (native != Pipeline::FrameResult::Idle || parkedAttempts
+					|| DesktopBarInstance().BottomDockPresentedSnapshot().serial != parkedSerial)
+					return Pipeline::FrameResult::DeviceLost;
+				if (++externalAttempt <= TotalFrames + 1) owner.PublishExternalRenderSnapshot({});
+				else if (!owner.ExternalNextDue()) return Pipeline::FrameResult::Idle;
+				return PaintWhiteboardBenchmarkFrame(owner, externalStorage, context,
+					{static_cast<LONG>(owner.barWindow.w),static_cast<LONG>(owner.barWindow.h)},scale,receipts);
+			};
 			// 首个负载验证真实帧入口消费语言版本；不在性能采样区更换语言。
 			static bool liveLocaleVerified = false;
 			if (!liveLocaleVerified && GetEnvironmentVariableW(L"INKEYS_UI3_SKIP_LOCALE_PROBE", nullptr, 0) == 0)
@@ -286,7 +376,7 @@ namespace Inkeys::UI::Bar
 			}
 			// 使用与产品相同的 mailbox/dispatcher；这些 HWND 值只是注册身份，从不调用 USER32。
 			// 主栏的时间事件与暂存输入经主内容处理器由同一 worker 执行；登记须早于 worker、晚于它结束。
-			MainInteractionHandlerScope mainInput;
+			MainInteractionHandlerScope mainInput(owner);
 			auto inputWorker = CreateOffscreenInteractionWorker();
 			if (!inputWorker) return 1;
 			MainInputFeedback mainFeedback;
@@ -294,7 +384,7 @@ namespace Inkeys::UI::Bar
 			if (!RegisterInteractionSurface(mainIdentity, 1, MainInputFeedback::Handle, nullptr, MainInputFeedback::Cancel, &mainFeedback, false)) return 1;
 			InputRegistration mainRegistration{ mainIdentity };
 			Pipeline::Scheduler scheduler;
-			if (!mainFrame || !scheduler.ConfigureRawCapture(32768)) return 1;
+			if (!nativeFrame || !scheduler.ConfigureRawCapture(32768)) return 1;
 			std::atomic<unsigned> frameOrdinal = 0;
 			std::atomic_bool complete = false;
 			std::atomic<unsigned> callbackCount = 0;
@@ -353,16 +443,19 @@ namespace Inkeys::UI::Bar
 					const auto result = mainFrame(context);
 					if(frame>WarmFrames&&frame<=TotalFrames)
 					{
-						mainCulledDraws+=owner.spec.GetFrameCulledDrawCount();
+						const auto* graph = board ? ExternalBarGraphForBenchmark(owner) : &owner;
+						if (!graph) return Pipeline::FrameResult::DeviceLost;
+						mainCulledDraws+=graph->spec.GetFrameCulledDrawCount();
 						const auto visibleButton=[](const BarButtonClass* button)
 						{
 							return button&&button->button.enable.val&&button->button.w.val>0&&button->button.h.val>0
 								&&button->icon.enable.val&&button->icon.w.val>0&&button->icon.h.val>0&&button->icon.pct.val>0.001
 								&&button->name.enable.val&&button->name.size.val>0&&button->name.pct.val>0.001;
 						};
-						const auto body=owner.shapeMap[BarUISetShapeEnum::MainBar];
-						if(!owner.barState.fold&&body&&body->enable.val&&body->pct.val>0.001
-							&&visibleButton(drawPreset)&&visibleButton(activityButton))++visibleMainFrames;
+						const auto body=graph->shapeMap.at(BarUISetShapeEnum::MainBar);
+						if(!graph->barState.fold&&body&&body->enable.val&&body->pct.val>0.001
+							&&visibleButton(graph->barButtonSet.preset[static_cast<int>(BarButtonPresetEnum::Draw)])
+							&&visibleButton(graph->barButtonSet.preset[static_cast<int>(BarButtonPresetEnum::Geometry)]))++visibleMainFrames;
 					}
 					if (frame > TotalFrames) complete.store(true, std::memory_order_release);
 					return frame <= TotalFrames && result != Pipeline::FrameResult::DeviceLost
@@ -443,7 +536,7 @@ namespace Inkeys::UI::Bar
 			if (!started || !complete.load() || !report) return 1;
 			const auto prefix = directory / (std::string(Name(workload)) + "-"
 				+ std::to_string(static_cast<unsigned>(scale * 100)) + "-" + std::to_string(run));
-			WriteRaw(prefix, *report);
+			WriteRaw(prefix, *report, receipts);
 			int failures = !report->sealed || report->callbackDropped || report->batchDropped
 				|| report->invalidCallbacks || report->invalidBatches ? 1 : 0;
 			std::vector<double> batchMs, mainMs, computeMs, drawMs, getDcMs, mainIntervals;
@@ -474,11 +567,16 @@ namespace Inkeys::UI::Bar
 				{
 					mainMs.push_back(Milliseconds(*report, row.endTicks - row.startTicks));
 					if (std::abs(frame.zoom - scale) > 0.001) ++failures;
-					if (frame.hasBarCommitStamp)
+					const auto* external = FindExternalCommit(receipts,row);
+					if (external && (external->epoch != row.contextEpoch || external->commitTicks <= row.startTicks
+						|| external->commitTicks > row.endTicks || frame.hasBarCommitStamp)) ++failures;
+					if (external || frame.hasBarCommitStamp)
 					{
+						const auto ticks = external ? external->commitTicks : frame.barCommitTicks;
+						allCommits += external != nullptr;
 						++mainCommits;
-						if (previousMainCommit) mainIntervals.push_back(Milliseconds(*report, frame.barCommitTicks - previousMainCommit));
-						previousMainCommit = frame.barCommitTicks;
+						if (previousMainCommit) mainIntervals.push_back(Milliseconds(*report, ticks - previousMainCommit));
+						previousMainCommit = ticks;
 					}
 				}
 			}
@@ -549,7 +647,7 @@ namespace Inkeys::UI::Bar
 				for (const auto workload : { Workload::Main, Workload::Ppt, Workload::Whiteboard })
 					for (unsigned run = 1; run <= 3; ++run)
 						failures += MeasureRun(workload, scale, run, summary, directory, presetsInitialized);
-		barUISet.specTarget.Discard();
+		DesktopBarInstance().specTarget.Discard();
 		Pipeline::Shutdown();
 		globalPath=originalGlobalPath;
 		CoUninitialize();
@@ -629,11 +727,15 @@ namespace Inkeys::UI::Bar
 				if (!RunFreezeHideTransition()) return failures_;
 				if (!RunPhase("DesktopToPpt", [&] { workspaceScope_->Set(WorkspaceScene::Presentation); PublishPptSession(1, true, nullptr); }, true, true)) return failures_;
 				if (!RunPhase("LeavePpt", [&] { workspaceScope_->Set(WorkspaceScene::Desktop); PublishPptSession(1, false, nullptr); }, true)) return failures_;
-				if (!RunPhase("DesktopToWhiteboard", [&] { workspaceScope_->Set(WorkspaceScene::Whiteboard); SetWhiteboardActive(true); }, true)) return failures_;
-				if (!RunPhase("LeaveWhiteboard", [&] { workspaceScope_->Set(WorkspaceScene::Desktop); SetWhiteboardActive(false); }, true)) return failures_;
+				if (!Settle()) return failures_;
+				if (!CheckParkedPhase("DesktopToWhiteboard", WorkspaceScene::Whiteboard, 52)) return failures_;
+				if (!CheckParkedPhase("LeaveWhiteboard", WorkspaceScene::Desktop, 52)) return failures_;
 				if (!RunPhase("DesktopToPptBeforeSwitch", [&] { workspaceScope_->Set(WorkspaceScene::Presentation); PublishPptSession(1, true, nullptr); }, true)) return failures_;
-				if (!RunPhase("PptToWhiteboard", [&] { workspaceScope_->Set(WorkspaceScene::Whiteboard); SetWhiteboardActive(true); }, false)) return failures_;
-				if (!RunPhase("WhiteboardToPpt", [&] { workspaceScope_->Set(WorkspaceScene::Presentation); SetWhiteboardActive(false); }, false)) return failures_;
+				if (!Settle()) return failures_;
+				if (!CheckParkedPhase("PptToWhiteboard", WorkspaceScene::Whiteboard, 52)) return failures_;
+				if (!CheckParkedPhase("WhiteboardToPpt", WorkspaceScene::Presentation, 52)) return failures_;
+				if (!CheckParkedPhase("RapidSettledPptToWhiteboard", WorkspaceScene::Whiteboard, 6)
+					|| !CheckParkedPhase("RapidSettledWhiteboardToPpt", WorkspaceScene::Presentation, 6)) return failures_;
 				if (!RunPhase("FinalLeavePpt", [&] { workspaceScope_->Set(WorkspaceScene::Desktop); PublishPptSession(1, false, nullptr); }, true)) return failures_;
 				if (!RunRapidReverse() || !RunRestoreAnimationsOff() || !RunEntryPolicyMatrix()
 					|| !RunProgrammaticRigidity()) return failures_;
@@ -669,7 +771,44 @@ namespace Inkeys::UI::Bar
 				unsigned ordinal = 0, phase = 0;
 				Workload workload = Workload::Main;
 				auto phaseStart = Clock::now();
-				bool begin = true;
+				bool begin = true, returning = false;
+				auto board = std::make_unique<BarUISetClass>(BarInstancePolicy::Whiteboard());
+				InitializeUI(*board);
+				board->barButtonSet.PresetInitialization();
+				board->barButtonSet.RegisterBuiltInComponents();
+				board->barButtonSet.Load();
+				board->barState.fold = false;
+				board->barState.widgetPosition.mainBar = true;
+				const SIZE client{monitor_.bounds.right-monitor_.bounds.left,monitor_.bounds.bottom-monitor_.bounds.top};
+				FrameTarget boardStorage(FrameTargetKind::PlainBitmap);
+				std::vector<ExternalCommit> receipts;
+				receipts.reserve(32768);
+				// 与 Initialize 中已结算的桌面容量一致，先经真实展开/收起绘制建立白板块的高水位。
+				const bool animation = UiAnimationEnabled;
+				UiAnimationEnabled = false;
+				for (bool open : {true,false})
+				{
+					board->barState.drawAttribute = open;
+					board->PublishExternalRenderSnapshot({});
+					auto result = PaintWhiteboardBenchmarkFrame(*board,boardStorage,
+						{Pipeline::GetDeviceEpoch(),Pipeline::GetSharedAssets(),Clock::now()},client,scale_,receipts);
+					if (result != Pipeline::FrameResult::Continue && result != Pipeline::FrameResult::Idle)
+					{
+						UiAnimationEnabled = animation;
+						return Fail("whiteboard benchmark warmup failed"), failures_;
+					}
+				}
+				UiAnimationEnabled = animation;
+				receipts.clear();
+				const auto setWorkspace = [&](Workload next, bool pptSession)
+				{
+					workload = next;
+					workspaceScope_->Set(next == Workload::Ppt ? WorkspaceScene::Presentation
+						: next == Workload::Whiteboard ? WorkspaceScene::Whiteboard : WorkspaceScene::Desktop);
+					PublishPptSession(1,pptSession,nullptr);
+					SetWhiteboardActive(next == Workload::Whiteboard);
+					owner_->UpdateRendering(false);
+				};
 				// 业务意图、动画对象与分页快照都只在同一串行render owner上访问。
 				bool registered = scheduler.Register(Pipeline::Client::Bar, [&](const Pipeline::FrameContext& frame)
 				{
@@ -683,18 +822,33 @@ namespace Inkeys::UI::Bar
 					if (begin)
 					{
 						phaseStart = frame.frameTime;
-						workload = phase % 6 == 0 || phase % 6 == 3 ? Workload::Ppt
-							: phase % 6 == 2 || phase % 6 == 4 ? Workload::Whiteboard : Workload::Main;
-						workspaceScope_->Set(workload == Workload::Ppt ? WorkspaceScene::Presentation
-							: workload == Workload::Whiteboard ? WorkspaceScene::Whiteboard : WorkspaceScene::Desktop);
-						PublishPptSession(1, workload == Workload::Ppt || phase % 6 == 4, nullptr);
-						SetWhiteboardActive(workload == Workload::Whiteboard);
-						owner_->UpdateRendering(false);
+						const unsigned direction = phase % 6;
+						returning = direction == 3 || direction == 5;
+						if (!returning)
+							setWorkspace(direction == 0 ? Workload::Ppt : direction == 1 ? Workload::Main : Workload::Whiteboard,
+								direction == 0 || direction == 4);
+						if (workload == Workload::Whiteboard)
+						{
+							// 入场后展开、退场前收起，测量全部落在仍可见的白板实例上。
+							board->barState.drawAttribute = !returning;
+							board->PublishExternalRenderSnapshot({});
+						}
 						transitions.push_back({ phase % 6, ordinal, ordinal });
 						scheduler.Request(Pipeline::PptPageMask());
 						begin = false;
 					}
-					const auto result = mainFrame_(frame);
+					const auto previousDesktopSerial = owner_->BottomDockPresentedSnapshot().serial;
+					attemptedUlw_.reset();
+					auto result = mainFrame_(frame);
+					if (workload == Workload::Whiteboard)
+					{
+						if (attemptedUlw_ || previousDesktopSerial != owner_->BottomDockPresentedSnapshot().serial
+							|| result != Pipeline::FrameResult::Idle)
+							result = Pipeline::FrameResult::DeviceLost;
+						else if (const auto due = board->ExternalNextDue(); due && *due <= frame.frameTime)
+							result = PaintWhiteboardBenchmarkFrame(*board,boardStorage,frame,client,scale_,receipts);
+						else if (due) result = Pipeline::FrameResult::Continue;
+					}
 					if (svgFrame) svgFrame->observationUnchanged = CurrentUi3SvgScope() == originalObservation;
 					transitions.back().end = ordinal;
 					if (result == Pipeline::FrameResult::DeviceLost || rejectedMappingAttempts_)
@@ -704,6 +858,13 @@ namespace Inkeys::UI::Bar
 					// 等真实动画落定；700ms只是场景间隔下限，不能以空Continue计有效提交。
 					if (result == Pipeline::FrameResult::Idle && frame.frameTime - phaseStart >= std::chrono::milliseconds(700))
 					{
+						if (returning)
+						{
+							returning = false;
+							setWorkspace(phase % 6 == 3 ? Workload::Ppt : Workload::Main, phase % 6 == 3);
+							scheduler.Request(Pipeline::PptPageMask());
+							return Pipeline::FrameResult::Continue;
+						}
 						if (++phase == cycles * names.size())
 						{
 							complete.store(true, std::memory_order_release); return Pipeline::FrameResult::Idle;
@@ -738,13 +899,13 @@ namespace Inkeys::UI::Bar
 				if (!started || !complete.load() || !raw || !raw->sealed || raw->callbackDropped || raw->batchDropped || raw->invalidCallbacks || raw->invalidBatches)
 					return Fail("transition run incomplete or capture dropped"), failures_;
 				const std::string stem = "transition-" + std::to_string(static_cast<unsigned>(scale_ * 100)) + "-" + std::to_string(run);
-				WriteRaw(directory / stem, *raw);
+				WriteRaw(directory / stem, *raw, receipts);
 				// 覆盖稳态基准的metadata标签，不能把固定120/600帧冒充本次转场负载。
 				std::ofstream metadata(directory / (stem + "-metadata.json"));
 				metadata << "{\"schemaVersion\":" << raw->schemaVersion << ",\"sealed\":" << raw->sealed
 					<< ",\"clockPeriodNum\":" << raw->clockPeriodNum << ",\"clockPeriodDen\":" << raw->clockPeriodDen
 					<< ",\"callbackDropped\":" << raw->callbackDropped << ",\"batchDropped\":" << raw->batchDropped
-					<< ",\"activity\":\"six-directed-workspace-transitions\",\"backend\":\"WARP\",\"nativeUlw\":false,\"freezeCovered\":false,\"nativeCoordinatorCovered\":false,\"freshCapacityCovered\":false,\"cycles\":" << cycles
+					<< ",\"activity\":\"six-directed-workspace-transitions\",\"whiteboardActivity\":\"open-panel-after-enter-close-before-return\",\"backend\":\"WARP\",\"nativeUlw\":false,\"freezeCovered\":false,\"nativeCoordinatorCovered\":false,\"freshCapacityCovered\":false,\"cycles\":" << cycles
 					<< ",\"numericSvgTiming\":" << svgTimingEnabled << ",\"svgStageCount\":" << Ui3SvgStageCount << ",\"svgTimingDropped\":" << svgTimingDropped << "}\n";
 				if (svgTimingEnabled)
 				{
@@ -758,7 +919,7 @@ namespace Inkeys::UI::Bar
 						const auto& svg = svgFrames[matched++];
 						if (svg.frameTicks != row.frameTimeTicks || !svg.observationUnchanged) ++failures_;
 						svgCsv << row.batchSerial << ',' << matched << ',' << names[svg.phase] << ',' << svg.frameTicks
-							<< ',' << row.frame.presentCommitted << ',' << svg.timing.clockReads;
+							<< ',' << (row.frame.presentCommitted || FindExternalCommit(receipts,row) != nullptr) << ',' << svg.timing.clockReads;
 						for (unsigned stage = 0; stage < Ui3SvgStageCount; ++stage)
 							svgCsv << ',' << svg.timing.calls[stage] << ',' << svg.timing.elapsedMs[stage];
 						svgCsv << ',' << svg.observationUnchanged << '\n';
@@ -776,24 +937,36 @@ namespace Inkeys::UI::Bar
 					for (const auto& transition : transitions)
 					{
 						if (transition.phase != direction) continue;
+						const ExternalCommit* previousBoard = nullptr;
+						unsigned boardCommits = 0;
 						std::int64_t previousCommit = 0;
 						std::uint64_t previousSuccess = 0, previousEpoch = 0, previousGeneration = 0;
-						SIZE previousSize{};
+						SIZE previousSize[2]{};
 						unsigned transitionResizes = 0;
 						for (const auto& row : raw->callbacks)
 						{
 							if (row.client != Pipeline::Client::Bar || row.batchSerial < transition.begin || row.batchSerial > transition.end) continue;
 							if (row.frame.presentFailed || row.frame.callbackException) ++failures_;
-							if (!row.frame.presentCommitted) { previousCommit = 0; continue; }
-							if (row.barCommitStatus != Pipeline::BarCommitStampStatus::Valid || !row.validTime
-								|| row.contextEpoch != row.frame.epoch || row.frame.barCommitTicks <= row.startTicks || row.frame.barCommitTicks > row.endTicks)
+							const auto* external = FindExternalCommit(receipts,row);
+							if (!external && !row.frame.presentCommitted) { previousCommit = 0; continue; }
+							const auto ticks = external ? external->commitTicks : row.frame.barCommitTicks;
+							if ((!external && row.barCommitStatus != Pipeline::BarCommitStampStatus::Valid) || !row.validTime
+								|| (external && (row.frame.hasBarCommitStamp || external->epoch != row.contextEpoch))
+								|| row.contextEpoch != row.frame.epoch || ticks <= row.startTicks || ticks > row.endTicks)
 								{ ++failures_; previousCommit = 0; continue; }
 							++commits;
-							if (previousCommit && row.hasPreviousTrueBarCommit && row.previousTrueBarCommitTicks == previousCommit
+							if (external)
+							{
+								++boardCommits;
+								if (previousBoard && external == previousBoard + 1 && previousBoard->epoch == external->epoch)
+									intervals.push_back(Milliseconds(*raw, ticks - previousBoard->commitTicks));
+								previousBoard = external;
+							}
+							else if (previousCommit && row.hasPreviousTrueBarCommit && row.previousTrueBarCommitTicks == previousCommit
 								&& row.barSuccessSerial == previousSuccess + 1 && row.contextEpoch == previousEpoch
 								&& row.callbackGeneration == previousGeneration)
-								intervals.push_back(Milliseconds(*raw, row.frame.barCommitTicks - previousCommit));
-							previousCommit = row.frame.barCommitTicks;
+								intervals.push_back(Milliseconds(*raw, ticks - previousCommit));
+							previousCommit = external ? 0 : ticks;
 							previousSuccess = row.barSuccessSerial; previousEpoch = row.contextEpoch; previousGeneration = row.callbackGeneration;
 							callbacks.push_back(Milliseconds(*raw, row.endTicks - row.startTicks));
 							const auto& batch = raw->batches[row.batchSerial - 1];
@@ -802,9 +975,11 @@ namespace Inkeys::UI::Bar
 							compute.push_back(ComputeMilliseconds(row.frame));
 							draws.push_back(row.frame.stageMs[static_cast<unsigned>(Pipeline::FrameStage::Draw)]);
 							getdc.push_back(row.frame.stageMs[static_cast<unsigned>(Pipeline::FrameStage::GetDC)]);
-							if (previousSize.cx && (previousSize.cx != row.frame.targetSize.cx || previousSize.cy != row.frame.targetSize.cy)) { ++resizing; ++transitionResizes; }
-							previousSize = row.frame.targetSize;
+							auto& size = previousSize[external ? 1 : 0];
+							if (size.cx && (size.cx != row.frame.targetSize.cx || size.cy != row.frame.targetSize.cy)) { ++resizing; ++transitionResizes; }
+							size = row.frame.targetSize;
 						}
+						if (direction >= 2 && boardCommits < 2) ++failures_;
 						// 首次pending placement在第二帧才建立真实显示目标，允许该次明确重定向增长一次。
 						const unsigned allowed = transition.begin == 1 ? 1u : 0u;
 						if (transitionResizes > allowed)
@@ -915,8 +1090,8 @@ namespace Inkeys::UI::Bar
 					}
 					else
 					{
-						workspaceScope_->Set(WorkspaceScene::Whiteboard);
-						SetWhiteboardActive(true);
+						if (!CheckParkedPhase("CombinedEnterWhiteboard", WorkspaceScene::Whiteboard, 5)
+							|| !CheckParkedPhase("CombinedReturnDesktop", WorkspaceScene::Desktop, 5)) return failures_;
 					}
 					SetCurrentPageHasContent(false);
 					if (!SetTool(true)) return failures_;
@@ -1624,7 +1799,7 @@ namespace Inkeys::UI::Bar
 
 			bool Initialize()
 			{
-				owner_ = &barUISet;
+				owner_ = &DesktopBarInstance();
 				workspaceScope_.reset();
 				workspaceScope_.emplace(WorkspaceScene::Desktop);
 				if (!*workspaceScope_) return Fail("workspace scene fixture initialization failed");
@@ -1958,6 +2133,31 @@ namespace Inkeys::UI::Bar
 					stats.worstFrame, stats.mappingFailures, passed ? "PASS" : "FAIL");
 			}
 
+			bool CheckParkedPhase(const char* phase, WorkspaceScene next, unsigned frames)
+			{
+				const auto before = owner_->BottomDockPresentedSnapshot();
+				const auto body = owner_->shapeMap[BarUISetShapeEnum::MainBar];
+				const auto root = owner_->superellipseMap[BarUISetSuperellipseEnum::MainButton];
+				if (!body || !root || !before.serial) return Fail("missing parked bar geometry");
+				const double width = body->w.val, x = root->x.val, y = root->y.val;
+				const auto dock = owner_->IsBottomDockLayoutLocked();
+				const auto center = owner_->IsCenteredBottomDock();
+				if (!workspaceScope_->Set(next)) return Fail("workspace commit rejected");
+				SetWhiteboardActive(next == WorkspaceScene::Whiteboard);
+				for (unsigned frame = 0; frame < frames; ++frame)
+				{
+					if (!Step(phase, nullptr, frame, false)) return false;
+					const auto after = owner_->BottomDockPresentedSnapshot();
+					if (attemptedUlw_ || after.serial != before.serial || root->x.val != x || root->y.val != y
+						|| body->w.val != width || owner_->IsBottomDockLayoutLocked() != dock
+						|| owner_->IsCenteredBottomDock() != center)
+						return Fail("whiteboard workspace changed or presented the parked desktop bar");
+				}
+				std::fprintf(stderr, "[UI3WorkspaceCentering] case=%s phase=%s frames=%u presents=0 result=PASS\n",
+					caseName_.c_str(), phase, frames);
+				return true;
+			}
+
 			bool RunPhase(const char* phase, const std::function<void()>& activate,
 				bool expectVerticalMovement, bool injectPresentFailure = false)
 			{
@@ -1998,8 +2198,21 @@ namespace Inkeys::UI::Bar
 						return true;
 					};
 				if (!runShort("RapidEnterPpt", [&] { workspaceScope_->Set(WorkspaceScene::Presentation); PublishPptSession(1, true, nullptr); }, 6)) return false;
-				if (!runShort("RapidPptToWhiteboard", [&] { workspaceScope_->Set(WorkspaceScene::Whiteboard); SetWhiteboardActive(true); }, 6)) return false;
-				if (!runShort("RapidWhiteboardToPpt", [&] { workspaceScope_->Set(WorkspaceScene::Presentation); SetWhiteboardActive(false); }, 6)) return false;
+				if (!CheckParkedPhase("RapidPptToWhiteboard", WorkspaceScene::Whiteboard, 6)) return false;
+				// 首帧只解除停放，动画时钟的零步长保证回到离开时的位置。
+				// 此前 PPT 入场仍在途，从下一拍续播，不要求原有 PPT 动画静止。
+				const auto parked = owner_->BottomDockPresentedSnapshot();
+				const double parkedWidth = owner_->shapeMap[BarUISetShapeEnum::MainBar]->w.val;
+				if (!workspaceScope_->Set(WorkspaceScene::Presentation)) return Fail("PPT resume rejected");
+				SetWhiteboardActive(false);
+				if (!Step("RapidWhiteboardToPpt", nullptr, 0, false)) return false;
+				const auto resumed = owner_->BottomDockPresentedSnapshot();
+				if (resumed.mainCenterScreenX != parked.mainCenterScreenX || resumed.mainCenterScreenY != parked.mainCenterScreenY
+					|| owner_->shapeMap[BarUISetShapeEnum::MainBar]->w.val != parkedWidth
+					|| resumed.mode != parked.mode || resumed.centerMode != parked.centerMode)
+					return Fail("resumed PPT animation jumped across the parked interval");
+				for (unsigned frame = 1; frame < 6; ++frame)
+					if (!Step("RapidWhiteboardToPpt", nullptr, frame, true)) return false;
 				if (!runShort("RapidFinalLeave", [&] { workspaceScope_->Set(WorkspaceScene::Desktop); PublishPptSession(1, false, nullptr); }, 52)) return false;
 				if (!runShort("RapidReenterPpt", [&] { workspaceScope_->Set(WorkspaceScene::Presentation); PublishPptSession(1, true, nullptr); }, 6)) return false;
 				if (!runShort("RapidLeaveBeforeReenter", [&] { workspaceScope_->Set(WorkspaceScene::Desktop); PublishPptSession(1, false, nullptr); }, 6)) return false;
@@ -2416,7 +2629,7 @@ namespace Inkeys::UI::Bar
 			failures += fixture.RunDockTransitions();
 			UiAnimationEnabled = true;
 		}
-		barUISet.specTarget.Discard();
+		DesktopBarInstance().specTarget.Discard();
 		Pipeline::Shutdown();
 		globalPath = originalGlobalPath;
 		CoUninitialize();
@@ -2466,7 +2679,7 @@ namespace Inkeys::UI::Bar
 				failures += fixture.RunPerformance(cycles,run,directory,summary,svgTimingEnabled);
 			}
 		}
-		barUISet.specTarget.Discard(); Pipeline::Shutdown(); globalPath=originalPath; CoUninitialize();
+		DesktopBarInstance().specTarget.Discard(); Pipeline::Shutdown(); globalPath=originalPath; CoUninitialize();
 		return failures?1:0;
 	}
 	int RunUi3BottomDockTransitionTest() { return RunUi3GeometryTests(true); }

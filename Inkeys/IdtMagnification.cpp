@@ -88,9 +88,8 @@ namespace
 
 	[[nodiscard]] std::vector<HWND> BuildCurrentFilterList()
 	{
-		static constexpr std::array<WindowRole, 10> filterRoles = {
+		static constexpr std::array filterRoles = {
 			WindowRole::MagnifierHost,
-			WindowRole::Freeze,
 			WindowRole::DrawpadPresentation,
 			WindowRole::Drawpad,
 			WindowRole::PptBottomLeft,
@@ -100,6 +99,7 @@ namespace
 			WindowRole::Bar,
 			WindowRole::Setting,
 		};
+		static_assert(filterRoles.size() == 9);
 
 		const auto& service = Inkeys::Window::GetService();
 		std::array<HWND, filterRoles.size()> candidates{};

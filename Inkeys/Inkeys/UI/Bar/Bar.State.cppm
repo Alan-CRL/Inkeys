@@ -13,9 +13,11 @@ enum class ThicknessViewMode : int
 	FineDial,
 };
 
-class BarStateClass
+export class BarUISetClass;
+
+// 交互线程可以按值发布这些 CPU 字段，快照不携带 owner 或设备对象。
+struct BarContentState
 {
-public:
 	IdtAtomic<bool> fold = false;
 	IdtAtomic<bool> drawAttribute = false;
 	IdtAtomic<bool> geometryAttribute = false;
@@ -106,6 +108,13 @@ public:
 		// 特别的，左侧和右侧上时，绘制属性上的控件块会上下反向
 	}widgetPosition;
 
+};
+
+class BarStateClass : public BarContentState
+{
+	BarUISetClass& owner_;
+public:
+	explicit BarStateClass(BarUISetClass& owner) : owner_(owner) {}
 	void PositionUpdate(double tarZoom);
 	void ThicknessDisplayUpdate();
 	void ThicknessDisplayUpdate(double penWidth);

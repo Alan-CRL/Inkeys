@@ -20,8 +20,7 @@ namespace Inkeys::Fatal
 		Draw3PresentFailures,
 		UiDeviceRecovery,
 		UiClientFailures,
-		FreezeFailures,
-		ThreadHang,
+		ThreadHang = 6, // 保持已有崩溃报告中的原因编号。
 		CrtAbort,
 		CrtInvalidParameter,
 		CrtPureCall,
@@ -52,7 +51,7 @@ namespace Inkeys::Fatal
 	{
 		UiDeviceRecovery, UiBar, UiSetting, UiPageControl, UiPageControl2, UiPageControl3, UiPageControl4,
 		UiWhiteboard, UiSelection,
-		UiStartupPreview, Draw3Present, Freeze, Count
+		UiStartupPreview, Draw3Present, Count
 	};
 	void RecordFailure(FailureSlot slot) noexcept;  // 真实故障：首次失败开始计时
 	void RecordSuccess(FailureSlot slot) noexcept;  // 一次成功提交：清除计时
@@ -120,7 +119,6 @@ namespace Inkeys::Fatal
 			{
 			case FailureSlot::UiDeviceRecovery: return Reason::UiDeviceRecovery;
 			case FailureSlot::Draw3Present: return Reason::Draw3PresentFailures;
-			case FailureSlot::Freeze: return Reason::FreezeFailures;
 			default: return Reason::UiClientFailures;
 			}
 		}

@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <limits>
 #include <mutex>
 #include <utility>
 #include <windows.h>
@@ -93,6 +94,16 @@ namespace Inkeys::UI::Bar
 
 
 
+	struct PageSurfaceHitLayout
+	{
+		std::array<ButtonHitSnapshot,17> buttons{};
+		std::array<PanelFrame,3> panels{};
+		RECT logical{},presentation{};
+		float scale=1;
+		bool enabled=false;
+		std::uint64_t version=0, generation=0;
+	};
+
 	struct BarPageSurface::Impl
 	{
 		// 白板菜单与主题面板的当前位置：内容尺寸不变，只随 More 按钮水平平移（遮蔽同名大尺寸基准）。
@@ -119,7 +130,25 @@ namespace Inkeys::UI::Bar
 		UIRendering renderer{MakeBarLocalizedTypographyServices()};
 		// 宿主持有的帧目标（不拥有）；renderer 经 BindFrameTarget 绑定上去，宿主驱动帧生命周期。
 		FrameTarget* boundTarget=nullptr;
-		UiFrameLightingSnapshot drawingLighting;
+		struct DrawingStyle
+		{
+			UiFrameLightingSnapshot lighting;
+			bool edgeLighting;
+			double residentContentOpacity, residentBackgroundOpacity;
+			PageLoadingArc ringArc;
+			float ringOpacity;
+			COLORREF ringColor;
+			D2D1_MATRIX_3X2_F targetTransform = D2D1::Matrix3x2F::Identity();
+		};
+		DrawingStyle CaptureDrawingStyle()
+		{
+			// 光源、常驻透明度和加载环共用本帧取样，面板之间不再重读主题。
+			const auto ringOpacity=ringFailed?0.0F:static_cast<float>(indicator.Ring());
+			return {renderer.SnapshotFrameLighting(),static_cast<bool>(BarUiEdgeLightingEnabled),
+				GetThemeResidentContentOpacity(),GetThemeResidentBackgroundOpacityOverride(),
+				PageLoadingArcAt(indicator.phase,indicatorAnimations),ringOpacity,
+				ringOpacity>0?GetThemeColor(ThemeColorEnum::IconPrimary):COLORREF{}};
+		}
 		COLORREF appliedSurfaceColor=CLR_INVALID;
 		double appliedResidentFillOpacity=-1,appliedResidentContentOpacity=-1;
 		float pagePrimaryWidth=0,pageSecondaryWidth=0;
@@ -146,29 +175,24 @@ namespace Inkeys::UI::Bar
 		RECT appliedLightingPresentation{};
 		SurfaceSharedLighting appliedLighting;
 		RECT previousCursorDamage{};
-		struct FrameHit
+		int FrontPanel(const PageSurfaceHitLayout& frame,double x,double y) const noexcept
 		{
-			std::array<ButtonHitSnapshot,17> buttons{};
-			RECT logical{},presentation{};
-			float scale=1;
-			bool enabled=false;
-			std::uint64_t generation=0;
-		};
-		int FrontPanel(double x,double y) const noexcept
-		{
-			const auto front=panelStack.FrontPanel(x,y);
+			const auto front=panelStack.FrontPanel(x,y,[&frame](const PanelStackEntry& entry) -> const PanelFrame& {
+				return frame.panels[entry.id];
+			});
 			return front?static_cast<int>(*front):-1;
 		}
-		BarSurfaceButtonId HitButton(const FrameHit& frame,POINT point) const noexcept
+		BarSurfaceButtonId HitButton(const PageSurfaceHitLayout& frame,POINT point) const noexcept
 		{
 			if(!frame.enabled)return 0;
 			const double x=point.x/frame.scale,y=point.y/frame.scale;
-			const int panel=FrontPanel(x,y);if(panel<0)return 0;
+			const int panel=FrontPanel(frame,x,y);if(panel<0)return 0;
 			const BarSurfaceButtonId first=panel==0?1:panel==1?6:9,last=panel==0?5:panel==1?8:17;
 			for(auto id=first;id<=last;++id)if(HitTestButton(frame.buttons[id-1],x,y))return id;
 			return 0;
 		}
-		FrameHit candidate,committed,capturedCandidate;
+		PageSurfaceHitLayout candidate,committed,capturedCandidate;
+		std::uint64_t nextHitVersion=0,acceptedHitVersion=0;
 		std::uint64_t damageRevision=0,capturedDamageRevision=0,capturedSerial=0,committedSerial=0;
 		mutable std::mutex inputMutex;
 		ButtonPointerState pointer;
@@ -389,8 +413,8 @@ namespace Inkeys::UI::Bar
 			LightingSubscriptionTarget target;target.enabled=frame.enabled;
 			target.damageOutsetPixels=DamageOutsetDip*frame.scale;
 			const LONG outset=static_cast<LONG>(std::ceil(DamageOutsetDip*frame.scale));
-			for(const auto& panel:panels)if(panel.Presented().visible){
-				const auto& r=panel.Presented().interaction.bounds;
+			for(const auto& panel:frame.panels)if(panel.visible){
+				const auto& r=panel.interaction.bounds;
 				RECT inner=Pixels({r.left,r.top,r.right,r.bottom},frame.scale);OffsetRect(&inner,frame.logical.left,frame.logical.top);
 				RECT outer=inner;InflateRect(&outer,outset,outset);target.borders.push_back({outer,inner});
 			}
@@ -439,7 +463,7 @@ namespace Inkeys::UI::Bar
 			const std::wstring& icon,const std::wstring& label,double angle,double duration,bool direct)
 		{
 			ConfigureButtonContent(button,icon,label,angle,duration,direct);
-			ConfigureButtonVisualTargets(button,kind,duration,1,direct);
+			ConfigureButtonVisualTargets(renderer, button,kind,duration,1,direct);
 			SetShapeBounds(button.button,rect,duration,direct);
 		}
 		void UpdateHorizontalPageWidths(const BarPageSurfaceContent& next,bool currentChanged,bool totalChanged,bool direct,double duration)
@@ -546,14 +570,6 @@ namespace Inkeys::UI::Bar
 				const auto rgb=next.backgroundRgb;
 				for(std::size_t i=6;i<previewBackgrounds.size();++i)
 					previewBackgrounds[i].fill->SetDirect(RGB((rgb>>16)&255,(rgb>>8)&255,rgb&255));
-			}
-			// 标题、未保存提示、预览底色、启用态、切换/加载、放映态的像素变化都由登记表按条目得出。
-			if(content.pptActive!=next.pptActive){
-				// 放映恢复时同步撤销 Minimize 的旧反馈，禁用态不能残留按压底色或释放点击。
-				if(next.pptActive){
-					std::scoped_lock lock(inputMutex);
-					if(hover==7||pressed==7){pointer.Reset();hover=pressed=0;feedbackDirty=true;}
-				}
 			}
 			content=next;(void)RefreshDisplayedText();
 			const bool menuChanged=menuMotion.Retarget(wb&&next.surface==0&&next.menu!=0,UiDefaultOperationDur);
@@ -681,7 +697,9 @@ namespace Inkeys::UI::Bar
 		void RefreshGeometry()
 		{
 			const auto old=presentation;
-			menuFrame=ResolveBarAttributePanelFrame(menuMotion,MenuBounds,Bounds(pageButtons[4]->button),60);
+			const auto moreButton = Bounds(pageButtons[4]->button);
+			// 弹层在大小尺寸下都用标准尺寸（1×4、2×2 按钮），小尺寸只随“更多”按钮水平平移，不缩放。
+			menuFrame=ResolveBarAttributePanelFrame(menuMotion,MenuBounds,moreButton,60);
 			themeFrame=ResolveBarAttributePanelFrame(themeMotion,ThemeBounds,ThemeAnchor,60,&menuFrame);
 			menuPose=menuFrame.pose;themePose=themeFrame.pose;
 			RECT extent=Pixels(Bounds(root),scale);
@@ -708,6 +726,7 @@ namespace Inkeys::UI::Bar
 				const auto& r=panelRects[i];const double radius=panelRadii[i];
 				RECT visual=Pixels(r,scale);InflateRect(&visual,Outset(),Outset());
 				panels[i].SetCandidate(visual,{{r.left,r.top,r.right,r.bottom},radius,radius,PanelHitGeometry::Rounded},panelVisible[i]);
+				candidate.panels[i]=panels[i].Candidate();
 			}
 			if(!backgroundOnly)for(BarSurfaceButtonId id=1;id<=17;++id){
 				auto& button=Button(id);auto hit=ResolveButtonHitSnapshot(button,Inherit(button.button));
@@ -722,7 +741,6 @@ namespace Inkeys::UI::Bar
 				// 重试按钮在“重试”文字出现之前保持不可点，避免点到仍显示页码的按钮。
 				if(id==3&&content.loadState==BarPageLoadState::RetryableFailed&&!indicator.reached)hit.enabled=false;
 				if(id==1)hit.enabled=!content.whiteboard;
-				if(id==7)hit.enabled=hit.enabled&&!content.pptActive;
 				if(id==5)hit.enabled=hit.enabled&&content.whiteboard&&content.surface==0;
 				candidate.buttons[id-1]=hit;
 			}
@@ -774,15 +792,16 @@ namespace Inkeys::UI::Bar
 			appliedHover=newHover;appliedPressed=newPressed;
 		}
 		// prepareVisuals=false 仅供 Render：裁剪已按此前的准备确定，绘制期间不得再产生新的候选。
-		bool Advance(std::chrono::steady_clock::time_point now,bool prepareVisuals=true)
+		bool Advance(std::chrono::steady_clock::time_point now,bool prepareVisuals=true,bool settleAnimations=false)
 		{
 			// 相同 frameTime 或隐藏后恢复也先处理字号策略，不能被 idle 早退吞掉。
 			if(renderer.UpdateFontRenderingPolicy(Inkeys::config.Experimental.Inkeys3.UI3.AllowFractionalFontSize.load()))FullDamage();
-			if(frameSeen&&now==previousFrame&&!indicatorInputDirty&&indicatorAnimations==static_cast<bool>(UiAnimationEnabled)){
+			const bool animationEnabled = !settleAnimations && UiAnimationEnabled;
+			if(frameSeen&&now==previousFrame&&!indicatorInputDirty&&indicatorAnimations==animationEnabled){
 				// 同一 frameTime 之间仍可能有内容/布局更新：登记表照常准备，不能被时间短路吞掉。
 				if(prepareVisuals)PrepareVisuals();return active||renderer.FontAnimationsActive();
 			}
-			const bool fontPending=renderer.FontAnimationsActive();
+			const bool fontPending=!settleAnimations && renderer.FontAnimationsActive();
 			// 字号修正系数在绘制时才推进（被裁剪拒绘的按钮不推进），准备阶段的采样无法代表本帧结果：
 			// 修正动画进行中保持整幅，待字号解析前移到裁剪之前再交给登记表。
 			if(fontPending)FullDamage();
@@ -794,10 +813,11 @@ namespace Inkeys::UI::Bar
 				diagnostics->rawDtSeconds=animationClock.LastRawElapsedSeconds();diagnostics->animationDtSeconds=dt;
 			}
 			const double speed=(std::max)(0.01,static_cast<double>(UiAnimationSpeedRate));
-			const UiAnimationAdvanceContextClass frame{dt,speed,static_cast<bool>(UiAnimationEnabled),false};
+			const UiAnimationAdvanceContextClass frame{dt,speed,animationEnabled,false};
 			renderer.BeginFontFrame(now,frame,fontTargetScale>0?fontTargetScale:scale);
             indicatorInputDirty=false;indicatorAnimations=frame.animationEnabled;
             const auto episode=indicator.episode,indicatorSession=indicator.session;
+            if(settleAnimations)indicator.phase=0;
             const bool indicatorChanged=indicator.Advance(now,content.loadingSession,
                 indicatorAllowed&&!backgroundOnly,static_cast<PageLoadState>(content.loadState),dt,speed,frame.animationEnabled,
                 [](bool entering,double t){return UiApplyCurve(entering?UiCurveEnum::EaseOutCubic:UiCurveEnum::EaseInCubic,t);});
@@ -854,7 +874,9 @@ namespace Inkeys::UI::Bar
 				if(frame.animationEnabled&&dt<=0&&!value.IsSame()){active=true;return;}
 				auto r=UiAdvanceAnimation(value,frame);active|=r.active;changed|=r.changed;};
 			advance(opacity);advance(idleFade);
-			const ButtonAnimationContext common{dt,speed,static_cast<bool>(UiAnimationEnabled)};
+			// 文字与 SVG 的关键帧沿用时间推进接口，恢复时在本轮跨到终点。
+			const double contentDt = settleAnimations ? (std::numeric_limits<float>::max)() : dt;
+			const ButtonAnimationContext common{contentDt,speed,animationEnabled};
 			const auto join=[&](const auto& result){active|=result.active;changed|=result.changed;};
 			join(AdvanceShapeVisual(root,common));
 			if(!backgroundOnly){
@@ -867,17 +889,17 @@ namespace Inkeys::UI::Bar
 				for(BarSurfaceButtonId id=1;id<=17;++id){
 					auto& button=Button(id);const bool visible=(id<=5&&button.IsVisible())
 						|| (id>=6&&id<=8&&menuMotion.Visible()) || (id>=9&&themeMotion.Visible());
-					bool enabled=!LoadingDimmed(id)&&PropertyButtonEnabled(id);if(id>=2&&id<=4)enabled&=content.enabled[id-2];if(id==7)enabled&=!content.pptActive;
+					bool enabled=!LoadingDimmed(id)&&PropertyButtonEnabled(id);if(id>=2&&id<=4)enabled&=content.enabled[id-2];
 					// 与主栏一致：图标用 IconPrimary、文字用 TextPrimary；只有压在白板底色上的样式预览按背景亮度覆盖。
 					std::optional<COLORREF> text;
 					if(id>=15){const auto rgb=content.backgroundRgb;const unsigned lum=((rgb>>16)&255)*299+((rgb>>8)&255)*587+(rgb&255)*114;
 						text=GetThemeColor(lum>128000?ThemeModeEnum::Light:ThemeModeEnum::Dark,ThemeColorEnum::TextPrimary);}
 					const bool selected=id>=9&&(id<15?ThemeColors[id-9]==content.backgroundRgb:static_cast<int>(id-15)==content.pattern);
-					RetargetButtonInteractionVisual(button,visible,enabled,false,ButtonHoverTransitionDuration,text,
+					Inkeys::UI::UI3::RetargetButtonInteractionVisual(GetThemeLightWeight() == 0.0, button,visible,enabled,false,ButtonHoverTransitionDuration,text,
 						id>=9?selected:(id!=1&&id!=3),
 						GetThemeColor(ThemeColorEnum::PressedFill),GetThemeColor(ThemeColorEnum::TextPrimary));
 					if(id>=9)button.icon.color1.reset();
-					ButtonAnimationContext animation{dt,speed,static_cast<bool>(UiAnimationEnabled)};
+					ButtonAnimationContext animation{contentDt,speed,animationEnabled};
 					animation.visible=visible;animation.hoverAllowed=enabled&&id!=1;
 					// 通用禁用变浅只覆盖图标与主文字；总页码槽由 Scene 独立持有，需同口径补上。
 					if(id==3)pageTotal.pct.SetTar(visible?(enabled?1.0:GetThemeDisabledContentOpacity()):0.0,ButtonHoverTransitionDuration);
@@ -891,6 +913,7 @@ namespace Inkeys::UI::Bar
 			if(backgroundOnly&&(changed || panelsChanged || oldMenu!=menuPose || oldTheme!=themePose))FullDamage();
 			if(prepareVisuals)PrepareVisuals();
 			RefreshLighting();
+			if(settleAnimations)active=false; // 关键帧落定也会报告变化，恢复批次已包含终值。
 			return active||fontPending;
 		}
 		BarSurfacePointerResult Pointer(ButtonPointerEvent event,POINT logicalPoint)
@@ -905,15 +928,15 @@ namespace Inkeys::UI::Bar
 		}
 		void DrawShape(ID2D1DeviceContext* dc,UiShapeClass& shape)
 		{DrawBackgroundVisual(renderer,dc,shape,Inherit(shape));}
-		PanelPose DrawingPose(EraserSurfacePose pose,EraserSurfacePose targetPose={}) const
+		PanelPose DrawingPose(const DrawingStyle& style,EraserSurfacePose pose,EraserSurfacePose targetPose={}) const
 		{
 			PanelPose result;result.zoom=scale*pose.scale;result.fontTargetZoom=(fontTargetScale>0?fontTargetScale:scale)*targetPose.scale;
 			result.diffuseReferenceZoom=scale;result.diffuseGeometryScale=1.0/(std::max)(0.001,pose.scale);
 			const auto x=static_cast<FLOAT>(logical.left-presentation.left+pose.x*scale),y=static_cast<FLOAT>(logical.top-presentation.top+pose.y*scale);
-			auto light=drawingLighting;light.primaryLight.x-=x;light.primaryLight.y-=y;light.cursorLight.x-=x;light.cursorLight.y-=y;
-			result.lighting=light;result.edgeLighting=BarUiEdgeLightingEnabled;result.transform=D2D1::Matrix3x2F::Translation(x,y);return result;
+			auto light=style.lighting;light.primaryLight.x-=x;light.primaryLight.y-=y;light.cursorLight.x-=x;light.cursorLight.y-=y;
+			result.lighting=light;result.edgeLighting=style.edgeLighting;result.transform=D2D1::Matrix3x2F::Translation(x,y)*style.targetTransform;return result;
 		}
-		void DrawButton(ID2D1DeviceContext* dc,BarSurfaceButtonId id)
+		void DrawButton(ID2D1DeviceContext* dc,BarSurfaceButtonId id,const DrawingStyle& style)
 		{
 			auto& button=Button(id);ButtonDrawOptions options;
 			if(id==3)options.secondary=&pageTotal;
@@ -932,25 +955,25 @@ namespace Inkeys::UI::Bar
 					return true;
 				};
 			}
-            if(id==3&&indicator.Ring()>0&&!ringFailed)options.content=[&](auto& target,auto* context,auto& item,const auto&){
+            if(id==3&&style.ringOpacity>0)options.content=[&](auto& target,auto* context,auto& item,const auto&){
                 // 沿页码按钮边框内侧的圆角矩形画一段弧：无轨道、圆角端帽，弧长与起点由相位推导。
                 const auto r=Bounds(item.button);
                 const float corner=item.button.rw?static_cast<float>(item.button.rw->val):static_cast<float>(ButtonCornerRadiusDip);
-                const auto arc=PageLoadingArcAt(indicator.phase,indicatorAnimations);
+                const auto arc=style.ringArc;
                 // 装饰失败不改变数字提交或业务恢复状态。
                 if(!ring.Draw(context,r.left,r.top,r.Width(),r.Height(),corner,static_cast<float>(ButtonFrameThicknessDip),1.0F,
-                    static_cast<float>(target.GetFrameZoom()),{arc.start,arc.length,false},GetThemeColor(ThemeColorEnum::IconPrimary),
-                    static_cast<FLOAT>(indicator.Ring())))ringFailed=true;
+                    static_cast<float>(target.GetFrameZoom()),{arc.start,arc.length,false},style.ringColor,
+                    style.ringOpacity))ringFailed=true;
                 return true;
             };
 			DrawButtonVisual(renderer,dc,button,Inherit(button.button),options);
 		}
-		void DrawGroup(ID2D1DeviceContext* dc,bool child)
+		void DrawGroup(ID2D1DeviceContext* dc,bool child,const DrawingStyle& style)
 		{
 			const auto pose=child?themePose:menuPose;
 			const double alpha=panels[child?2:1].Opacity();
 			if(alpha<=0.0001)return;
-			PanelPoseScope poseScope(renderer,dc,DrawingPose(pose,child?themeFrame.expandedPose:menuFrame.expandedPose));
+			PanelPoseScope poseScope(renderer,dc,DrawingPose(style,pose,child?themeFrame.expandedPose:menuFrame.expandedPose));
 			const auto bounds=child?ThemeBounds:MenuBounds;
 			const auto pixels=Pixels(bounds,scale*pose.scale);
 			const bool layer=alpha<0.9999;
@@ -961,9 +984,9 @@ namespace Inkeys::UI::Bar
 				DrawShape(dc,divider);
 				for(std::size_t i=0;i<headings.size();++i)
 					renderer.Word(dc,headings[i],{ThemeBounds.left+5,ThemeBounds.top+(i?191.0:5.0)},DWRITE_FONT_WEIGHT_BOLD,DWRITE_TEXT_ALIGNMENT_LEADING);
-				for(BarSurfaceButtonId id=9;id<=17;++id)DrawButton(dc,id);
+				for(BarSurfaceButtonId id=9;id<=17;++id)DrawButton(dc,id,style);
 			}else{
-				for(BarSurfaceButtonId id=6;id<=8;++id)DrawButton(dc,id);
+				for(BarSurfaceButtonId id=6;id<=8;++id)DrawButton(dc,id,style);
 			}
 			if(layer)dc->PopLayer();
 		}
@@ -1046,7 +1069,12 @@ namespace Inkeys::UI::Bar
 		// 整体重建 Impl 后重新绑定，帧目标不会指向已销毁的绘制器。
 		FrameTarget* const target=impl_->boundTarget;
 		if(target){target->Discard();target->BindRenderer(nullptr);}
+		// 重建分页场景时清空命中几何，保留版号水位，避免迟到回执恢复已退休的区域。
+		const auto nextVersion=impl_->nextHitVersion;
+		const auto acceptedVersion=impl_->acceptedHitVersion;
 		impl_=std::make_unique<Impl>();
+		impl_->nextHitVersion=nextVersion;
+		impl_->acceptedHitVersion=acceptedVersion;
 		if(target)BindFrameTarget(target);
 	}
 	void BarPageSurface::BindFrameTarget(FrameTarget* target)
@@ -1086,6 +1114,38 @@ namespace Inkeys::UI::Bar
 				(std::max)(impl_->Button(id).icon.pct.val,impl_->Button(id).name.pct.val)});}
 		return result;
 	}
+	void BarPageSurface::VisitLabelsForTest(const std::function<void(const std::wstring&, RECT)>& visit) const
+	{
+		const auto& s = *impl_;
+		// 读取本帧文字槽，不以字符串是否为空筛选；翻译缺失也必须留下可检查的槽。
+		const auto label = [&](const UiWordClass& word, double x, double y, EraserSurfacePose pose) {
+			RECT bounds = Pixels(pose.Apply(Impl::WordLocal(word, x, y)), s.scale);
+			OffsetRect(&bounds, s.logical.left, s.logical.top);
+			visit(word.content.GetVal(), bounds);
+		};
+		const auto button = [&](unsigned id, EraserSurfacePose pose) {
+			const auto& word = impl_->Button(id).name;
+			label(word, word.inhX, word.inhY, pose);
+		};
+		button(3, {});
+		label(s.pageTotal, s.pageTotal.inhX, s.pageTotal.inhY, {});
+		if (!s.content.compact)
+		{
+			button(2, {});
+			button(4, {});
+			if (!s.content.surface) button(5, {});
+		}
+		if (!s.content.surface && s.content.unsaved) label(s.unsaved, 5, -32, {});
+		if (s.menuFrame.visible)
+			for (unsigned id = 6; id <= 8; ++id) button(id, s.menuPose);
+		if (s.themeFrame.visible)
+		{
+			for (unsigned id = 15; id <= 17; ++id) button(id, s.themePose);
+			for (size_t i = 0; i < s.headings.size(); ++i)
+				label(s.headings[i], s.ThemeBounds.left + 5, s.ThemeBounds.top + (i ? 191.0 : 5.0), s.themePose);
+		}
+	}
+
 	BarPageSurfaceGeometry BarPageSurface::Geometry() const noexcept
 	{
 		auto& p=*impl_;const auto body=Bounds(p.root);
@@ -1095,6 +1155,62 @@ namespace Inkeys::UI::Bar
 	RECT BarPageSurface::LogicalBounds() const noexcept{return impl_->logical;}
 	RECT BarPageSurface::PresentationBounds() const noexcept{return impl_->presentation;}
 	LONG BarPageSurface::PresentationOutsetPixels() const noexcept{return impl_->Outset();}
+	std::shared_ptr<const PageSurfaceHitLayout> BarPageSurface::FreezeHitLayout()
+	{
+		auto layout=std::make_shared<PageSurfaceHitLayout>(impl_->candidate);
+		layout->version=++impl_->nextHitVersion;
+		return layout;
+	}
+	std::function<bool(POINT)> BarPageSurface::CommittedScreenHit() const
+	{
+		std::scoped_lock lock(impl_->inputMutex);
+		const auto& frame = impl_->committed;
+		if (!frame.enabled) return {};
+		return [panels = frame.panels, bounds = frame.logical, scale = frame.scale](POINT screen) {
+			const double x = (screen.x - bounds.left) / scale, y = (screen.y - bounds.top) / scale;
+			return std::any_of(panels.begin(), panels.end(), [&](const auto& panel) { return panel.OwnsPoint(x, y); });
+		};
+	}
+	POINT BarPageSurface::CommittedLogicalOrigin() const noexcept
+	{
+		std::scoped_lock lock(impl_->inputMutex);
+		return {impl_->committed.logical.left, impl_->committed.logical.top};
+	}
+	bool BarPageSurface::CommittedButtonPoint(BarSurfaceButtonId id, POINT& screen) const noexcept
+	{
+		std::scoped_lock lock(impl_->inputMutex);
+		const auto& frame = impl_->committed;
+		if (!id || id > frame.buttons.size()) return false;
+		const auto& b = frame.buttons[id-1].boundsDip;
+		POINT point{static_cast<LONG>((b.left+b.right)*0.5*frame.scale),static_cast<LONG>((b.top+b.bottom)*0.5*frame.scale)};
+		if (impl_->HitButton(frame, point) != id) return false;
+		screen = {point.x+frame.logical.left, point.y+frame.logical.top};
+		return true;
+	}
+	void BarPageSurface::WithdrawHitLayout() noexcept
+	{
+		// 隐藏帧同样占用一个版本；迟到的旧可见候选不能重新生效。
+		PageSurfaceHitLayout hidden{};
+		hidden.enabled = false;
+		hidden.version = ++impl_->nextHitVersion;
+		AcceptHitLayout(hidden);
+	}
+
+	void BarPageSurface::AcceptHitLayout(const PageSurfaceHitLayout& layout, bool acceptRenderedFrame) noexcept
+	{
+		std::scoped_lock lock(impl_->inputMutex);
+		if(layout.version<=impl_->acceptedHitVersion)return;
+		impl_->committed=layout;
+		impl_->committed.generation=layout.version;
+		impl_->acceptedHitVersion=layout.version;
+		if (acceptRenderedFrame)
+		{
+			// WholeBatch 的渲染实例在受理前没有再次推进；面板与实际脏区同时落到同一版。
+			for (auto& panel : impl_->panels) panel.CommitPresented();
+			if (impl_->preparedVisualSerial) (void)impl_->visuals.Commit(impl_->preparedVisualSerial);
+			(void)ConsumeDamage();
+		}
+	}
 	void BarPageSurface::CommitPresented(bool inputEnabled) noexcept
 	{
 		std::scoped_lock lock(impl_->inputMutex);const auto generation=impl_->committed.generation+1;
@@ -1146,7 +1262,7 @@ namespace Inkeys::UI::Bar
 	bool BarPageSurface::HitTestBackground(POINT point) const noexcept
 	{
 		std::scoped_lock lock(impl_->inputMutex);const auto& c=impl_->committed;if(!c.enabled)return false;
-		return impl_->FrontPanel(point.x/c.scale,point.y/c.scale)>=0;
+		return impl_->FrontPanel(c,point.x/c.scale,point.y/c.scale)>=0;
 	}
 	BarSurfaceButtonId BarPageSurface::HitTest(POINT point) const noexcept
 	{
@@ -1154,7 +1270,11 @@ namespace Inkeys::UI::Bar
 		return impl_->HitButton(c,point);
 	}
 	BarSurfaceButtonId BarPageSurface::HitTestPresentation(POINT point) const noexcept
-	{const auto logical=PresentationToLogical(point);return logical?HitTest(*logical):0;}
+	{
+		std::scoped_lock lock(impl_->inputMutex);const auto& c=impl_->committed;
+		if(!c.enabled||point.x<0||point.y<0||point.x>=c.presentation.right-c.presentation.left||point.y>=c.presentation.bottom-c.presentation.top)return 0;
+		return impl_->HitButton(c,{point.x+c.presentation.left-c.logical.left,point.y+c.presentation.top-c.logical.top});
+	}
 	BarSurfaceInputSample BarPageSurface::SamplePointer(POINT point) const noexcept
 	{
 		std::scoped_lock lock(impl_->inputMutex);const auto& c=impl_->committed;
@@ -1162,7 +1282,7 @@ namespace Inkeys::UI::Bar
 		if(!c.enabled)return result;
 		result.logical={point.x+c.presentation.left-c.logical.left,point.y+c.presentation.top-c.logical.top};
 		result.valid=true;
-		const int panel=impl_->FrontPanel(result.logical.x/c.scale,result.logical.y/c.scale);
+		const int panel=impl_->FrontPanel(c,result.logical.x/c.scale,result.logical.y/c.scale);
 		result.background=panel>=0;result.primaryBackground=panel==0;result.popupBackground=panel>0;
 		result.hit=impl_->HitButton(c,result.logical);
 		return result;
@@ -1184,7 +1304,8 @@ namespace Inkeys::UI::Bar
 	BarSurfacePointerResult BarPageSurface::PointerDown(POINT p) noexcept{auto r=impl_->Pointer(ButtonPointerEvent::Down,p);impl_->Wake();return r;}
 	BarSurfacePointerResult BarPageSurface::PointerUp(POINT p,bool) noexcept{auto r=impl_->Pointer(ButtonPointerEvent::Up,p);impl_->Wake();return r;}
 	BarSurfacePointerResult BarPageSurface::CancelPointer() noexcept{auto r=impl_->Pointer(ButtonPointerEvent::Cancel,{});impl_->Wake();return r;}
-	bool BarPageSurface::Advance(std::chrono::steady_clock::time_point now) noexcept{return impl_->Advance(now);}
+	bool BarPageSurface::Advance(std::chrono::steady_clock::time_point now, bool settleAnimations) noexcept
+	{return impl_->Advance(now,true,settleAnimations);}
 	void BarPageSurface::SuspendForIdle(std::chrono::steady_clock::time_point now) noexcept{impl_->animationClock.SuspendForIdle(now);}
 	bool BarPageSurface::AnimationActive() const noexcept{return impl_->active||impl_->renderer.FontAnimationsActive();}
 	bool BarPageSurface::FontAnimationsActive() const noexcept{return impl_->renderer.FontAnimationsActive();}
@@ -1194,46 +1315,50 @@ namespace Inkeys::UI::Bar
         impl_->indicatorAllowed=visible;
         if(!visible){if(impl_->indicator.Ring()>0)impl_->Include(impl_->ringDamage);impl_->ringDamage={};impl_->indicator.Reset();(void)impl_->RefreshDisplayedText();}
     }
-    bool BarPageSurface::LoadingIndicatorAnimationActive() const noexcept
-    {return impl_->indicatorAllowed&&!impl_->ringFailed&&impl_->indicator.NeedsFrames(static_cast<bool>(UiAnimationEnabled));}
+    bool BarPageSurface::LoadingIndicatorAnimationActive(bool settleAnimations) const noexcept
+    {return impl_->indicatorAllowed&&!impl_->ringFailed&&impl_->indicator.NeedsFrames(!settleAnimations && UiAnimationEnabled);}
     std::chrono::steady_clock::time_point BarPageSurface::LoadingIndicatorDeadline() const noexcept
     {return impl_->indicatorAllowed?impl_->indicator.WakeDeadline():std::chrono::steady_clock::time_point::max();}
 	bool BarPageSurface::PopupAnimationActive() const noexcept{return impl_->menuMotion.Active()||impl_->themeMotion.Active();}
-	BarSurfaceRenderResult BarPageSurface::Render(ID2D1DeviceContext* dc,std::chrono::steady_clock::time_point now)
+	BarSurfaceRenderResult BarPageSurface::Render(ID2D1DeviceContext* dc,std::chrono::steady_clock::time_point now,bool settleAnimations)
 	{
-		if(!dc)return {};auto& p=*impl_;p.Advance(now,false);
+		if(!dc)return {};auto& p=*impl_;p.Advance(now,false,settleAnimations);
+		auto style=p.CaptureDrawingStyle();
+		// 外部块可能位于 DComp 图集中；每个面板姿态都须继承这一帧的图集偏移。
+		if (p.boundTarget && p.boundTarget->Kind()==FrameTargetKind::ExternalContext)
+			dc->GetTransform(&style.targetTransform);
 		if(auto* diagnostics=Inkeys::UI::RenderPipeline::CurrentFrameDiagnostics()){
-			const auto light=p.renderer.SnapshotFrameLighting();
+			const auto& light=style.lighting;
 			diagnostics->lightFlags=(light.edgeLightingEnabled?1U:0U)|(light.primaryLightVisible?2U:0U)
 				|(light.cursorLightVisible?4U:0U)|(light.cursorIntensity>0.0001F?8U:0U);
 		}
-		p.drawingLighting=p.renderer.SnapshotFrameLighting();
+		p.renderer.SetExternalResidentBackgroundOpacity(style.residentBackgroundOpacity);
 		D2D1_MATRIX_3X2_F original;dc->GetTransform(&original);
 		{
-		PanelPoseScope rootPose(p.renderer,dc,p.DrawingPose({}));
+		PanelPoseScope rootPose(p.renderer,dc,p.DrawingPose(style,{}));
 		const float alpha=static_cast<FLOAT>(p.opacity.val);const bool layer=alpha<0.9999F;
 		if(layer)p.renderer.PushPanelOpacity(dc,D2D1::RectF(static_cast<FLOAT>(p.presentation.left-p.logical.left),static_cast<FLOAT>(p.presentation.top-p.logical.top),
 			static_cast<FLOAT>(p.presentation.right-p.logical.left),static_cast<FLOAT>(p.presentation.bottom-p.logical.top)),alpha);
 		// 后层先画：主题位于菜单下，菜单位于分页栏下；沿用共享面板的当前姿态。
 		if(!p.backgroundOnly){
 			for(const auto& entry:p.panelStack.DrawOrder()){
-				if(entry.id==2&&p.themeFrame.visible)p.DrawGroup(dc,true);
-				if(entry.id==1&&p.menuFrame.visible)p.DrawGroup(dc,false);
+				if(entry.id==2&&p.themeFrame.visible)p.DrawGroup(dc,true,style);
+				if(entry.id==1&&p.menuFrame.visible)p.DrawGroup(dc,false,style);
 			}
 		}
 		p.renderer.SetResidentIdleFade(p.backgroundOnly?0.0:static_cast<double>(p.idleFade.val));
 		p.panels[0].DrawFrame(p.renderer,dc,Inherit(p.root));
 		if(p.backgroundOnly&&p.background.drawContent){
-			dc->SetTransform(D2D1::Matrix3x2F::Scale(p.scale,p.scale)*D2D1::Matrix3x2F::Translation(static_cast<FLOAT>(p.logical.left-p.presentation.left),static_cast<FLOAT>(p.logical.top-p.presentation.top)));
-			p.background.drawContent(dc,D2D1::RectF(static_cast<FLOAT>(p.background.bounds.left),static_cast<FLOAT>(p.background.bounds.top),static_cast<FLOAT>(p.background.bounds.right),static_cast<FLOAT>(p.background.bounds.bottom)));dc->SetTransform(p.DrawingPose({}).transform);
+			dc->SetTransform(D2D1::Matrix3x2F::Scale(p.scale,p.scale)*D2D1::Matrix3x2F::Translation(static_cast<FLOAT>(p.logical.left-p.presentation.left),static_cast<FLOAT>(p.logical.top-p.presentation.top))*style.targetTransform);
+			p.background.drawContent(dc,D2D1::RectF(static_cast<FLOAT>(p.background.bounds.left),static_cast<FLOAT>(p.background.bounds.top),static_cast<FLOAT>(p.background.bounds.right),static_cast<FLOAT>(p.background.bounds.bottom)));dc->SetTransform(p.DrawingPose(style,{}).transform);
 		}
 		if(!p.backgroundOnly){
 			if(!p.content.whiteboard){
 				SetShapeBounds(p.dragHandle,p.DragHandleRect(),0,true);p.DrawShape(dc,p.dragHandle);
 			}
 			// 分页按钮图标/文字属于常驻内容；菜单与主题浮层不受影响。
-			p.renderer.SetResidentContentOpacity(GetThemeResidentContentOpacity());
-			for(const auto id:p.paginationDrawOrder)p.DrawButton(dc,id);
+			p.renderer.SetResidentContentOpacity(style.residentContentOpacity);
+			for(const auto id:p.paginationDrawOrder)p.DrawButton(dc,id,style);
 			if(p.content.whiteboard&&p.content.surface==0&&p.content.unsaved)p.renderer.Word(dc,p.unsaved,{5,-32},DWRITE_FONT_WEIGHT_NORMAL,DWRITE_TEXT_ALIGNMENT_LEADING);
 			p.renderer.SetResidentContentOpacity(1.0);
 		}
@@ -1243,7 +1368,7 @@ namespace Inkeys::UI::Bar
 		// 退出作用域后仍保持原 Render 对外留下的根字号/倍率，供下一次布局测量使用。
 		dc->SetTransform(original);p.renderer.SetFrameZoom(p.scale);p.renderer.SetFrameDiffuseMaskGeometryScale(1);
 		p.renderer.SetFontTargetScale(1.0);p.renderer.SetFontTargetZoom(p.fontTargetScale>0?p.fontTargetScale:p.scale);p.renderer.SetFrameDiffuseReferenceZoom(p.scale);
-		p.renderer.SetFrameLightingSnapshot(p.drawingLighting, BarUiEdgeLightingEnabled);
+		p.renderer.SetFrameLightingSnapshot(style.lighting,style.edgeLighting);
 		return {true,p.active||p.renderer.FontAnimationsActive(),p.invalidated,p.damage};
 	}
 }

@@ -19,6 +19,21 @@ float DashDistance(float path, float width)
 ShapeOutput main(ShapePixelInput input)
 {
     ShapeOutput output;
+    if (shapePass == 2)
+    {
+        // 格心拆成整数与小数。同一世界像素平移前后进入浮点运算的输入逐位相同。
+        float opacity = shapeColor.a;
+        if (input.b.w != 3)
+        {
+            float2 deltaPx = float2(int2(input.position.xy) - int2(input.a.xy)) + (0.5 - float2(input.a.w, input.b.z));
+            float radiusPx = input.b.w == 0 ? length(deltaPx) : abs(input.b.w == 1 ? deltaPx.x : deltaPx.y);
+            opacity *= saturate(input.a.z + 0.5 - radiusPx);
+        }
+        output.add = float4(shapeColor.rgb * opacity, opacity);
+        output.retain = (1 - opacity).xxxx;
+        return output;
+    }
+
     if (shapePass != 0)
     {
         int3 location = int3(input.position.xy, 0);

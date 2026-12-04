@@ -36,6 +36,8 @@
 #include <vector>
 #include <unordered_set>
 
+import Inkeys.Other.Config;
+
 // 导航测试只读取语言源的标签，不初始化产品配置、资源或异步服务。
 std::string I18n::getA(std::string key)
 {
@@ -199,7 +201,7 @@ namespace
 					checks.Expect(Near(regions.middleContentHeight, 36.0F * Design::NavigationMiddleItemCount + 4.0F * (Design::NavigationMiddleItemCount - 1))
 						&& Near(regions.top.Height() + regions.middle.Height() + regions.footer.Height(), pane.Height())
 						&& (size.y != 520 || regions.middleContentHeight > regions.middle.Height()),
-						"remaining height alone budgets the eleven-root middle with overflow at minimum size");
+						"remaining height alone budgets the thirteen-root middle with overflow at minimum size");
 				}
 		const auto shortPane = Design::ResolveNavigationPaneGeometry(248, 240);
 		checks.Expect(!shortPane.fits && Near(shortPane.middle.Height(), 0)
@@ -4366,7 +4368,7 @@ namespace
 			Design::GeneralEvents events; LayoutRect lastItem; float height = 0; int vertices = 0, blueVertices = 0;
 			bool operation = false, layout = false, collapse = false, shortcuts = false, startupPreview = false, desktopShortcuts = false, startupEffect = false;
 			bool uiSize = false, entryAnimation = false, obsoleteSettingZoom = false, barZoom = false, allowMultipleInstances = false, animationRate = false, paintDevice = false;
-			bool logs = false;
+			bool logs = false, pptAutoDock = false, whiteboardAutoDock = false;
 		};
 		ImGuiWindow* host = nullptr;
 		int modeChanges = 0, entryAnimationChanges = 0, multipleInstanceChanges = 0, startupEffectChanges = 0; std::array<int, 6> shortcutChanges{};
@@ -4398,6 +4400,7 @@ namespace
 			frame.uiSize = rowSeen("##界面尺寸");
 			frame.allowMultipleInstances = rowSeen("allow-multiple-instances"); frame.paintDevice = rowSeen("##draw-device");
 			frame.obsoleteSettingZoom = rowSeen("setting-zoom"); frame.barZoom = rowSeen("bar-zoom");
+			frame.pptAutoDock = rowSeen("##ppt-auto-dock"); frame.whiteboardAutoDock = rowSeen("##whiteboard-auto-dock");
 			frame.logs = rowSeen("log-threshold") && rowSeen("log-folder") && rowSeen("log-retention") && rowSeen("log-max-size");
 			ImGui::PushID(5); frame.shortcuts = rowSeen("##启用固定快捷键"); ImGui::PopID();
 			for (const auto& vertex : host->DrawList->VtxBuffer)
@@ -4421,7 +4424,7 @@ namespace
 				&& !events.safetyModeChanged && !events.crashRecoverInkChanged && !events.allowMultipleInstancesChanged && !events.startupPreviewChanged && !events.startupEffectChanged && !events.animationChanged
 				&& !events.dynamicEdgeLightingChanged
 				&& !events.startupPlacementChanged && !events.taskbarScaleBaseChanged && !events.sizeModeChanged
-				&& !events.pptDockMaskChanged && !events.pptDockDirectionChanged && !events.whiteboardDockMaskChanged && !events.whiteboardDockDirectionChanged
+				&& !events.pptDockMaskChanged && !events.pptDockDirectionChanged
 				&& !events.selectModeChanged && !events.iconOrderChanged && !events.expansionDirectionChanged
 				&& std::none_of(events.autoCollapseChanged.begin(), events.autoCollapseChanged.end(), [](bool value) { return value; })
 				&& std::none_of(events.shortcutsChanged.begin(), events.shortcutsChanged.end(), [](bool value) { return value; })
@@ -4452,6 +4455,8 @@ namespace
 				&& frame.allowMultipleInstances == (section == Design::Section::Basic)
 				&& frame.logs == (section == Design::Section::LogsLog),
 				"settings rows stay in their pages with the new entry-animation mode and no separate Settings zoom");
+			checks.Expect(frame.pptAutoDock == (section == Design::Section::WindowScene) && !frame.whiteboardAutoDock,
+				"workspace position page retains PPT auto-dock and removes whiteboard auto-dock");
 			if (section == Design::Section::Basic)
 				checks.Expect(frame.blueVertices > 0, "actual operation-mode explanation draws the themed blue informational card");
 			checks.Expect(draft.startup && Near(draft.barZoom, 1.37F) && draft.settingEntryAnimation == 1
@@ -4874,6 +4879,119 @@ namespace
 	}
 
 	// 导航表是侧栏、旧入口重定向与页面路由的唯一数据源；这里只做纯数据断言，不创建窗口。
+	void CheckStoragePage(Checks& checks, ImFont* regular, ImFont* strong, ImFont* icons, float scale)
+	{
+		using Inkeys::CanvasCacheTier;
+		using Limits = Inkeys::CanvasCacheCustomLimits;
+		constexpr const char* tierRow = "canvas-cache-tier";
+		constexpr const char* undoRow = "canvas-cache-undo";
+		constexpr const char* compositionRow = "canvas-cache-composition";
+		Design::BindTextFonts(regular, strong); ImFluent::SetIconFont(icons); Design::ApplyPalette(false);
+		Design::ConfigureRowAnimations(0, false, 1);
+		auto& io = ImGui::GetIO();
+		const auto oldSize = io.DisplaySize;
+		const auto oldFlags = io.ConfigFlags;
+		const auto oldTrickle = io.ConfigInputTrickleEventQueue;
+		io.DisplaySize = { 900 * scale, 700 * scale };
+		io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+		io.ConfigInputTrickleEventQueue = false;
+		Design::CanvasCacheDraft draft{ static_cast<int>(CanvasCacheTier::Auto), Limits::UndoMinMB + 1, Limits::CompositionMaxMB - 1 };
+		Design::GeneralDraft general{};
+		ImGuiWindow* host = nullptr;
+		int saves = 0;
+		bool allCacheRows = false, anyCacheRow = false, logRow = false;
+		int sectionCount = 0;
+		std::size_t blockCount = 0;
+		float height = 0;
+		bool storage = true;
+		auto draw = [&](ImVec2 mouse = { -100, -100 }, bool down = false)
+		{
+			io.AddMousePosEvent(mouse.x, mouse.y); io.AddMouseButtonEvent(0, down);
+			ImGui::NewFrame();
+			ImGui::SetNextWindowPos({ 0, 0 }); ImGui::SetNextWindowSize(io.DisplaySize);
+			ImGui::Begin("##storage-page-cpu", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoSavedSettings);
+			host = ImGui::GetCurrentWindow();
+			ImFluent::PushFont(ImFluentTextStyle_Body);
+			Design::PageMotionState motion;
+			motion.elapsed = 0;
+			motion.navigationFrame = true;
+			Design::BeginPageMotion(motion);
+			if (storage) saves += Design::RenderStorage(draft) ? 1 : 0;
+			else Design::RenderGeneral(general, Design::Section::LogsLog);
+			Design::EndPageMotion();
+			blockCount = motion.blockOccurrences.size();
+			sectionCount = motion.blockOccurrences[host->GetID("##section-header")];
+			auto sawRow = [&](const char* id) {
+				return ImGui::GetStateStorage()->GetInt(ImHashStr("##description-frame", 0, host->GetID(id)), -1)
+					== ImGui::GetFrameCount();
+			};
+			allCacheRows = sawRow(tierRow) && sawRow(undoRow) && sawRow(compositionRow);
+			anyCacheRow = sawRow(tierRow) || sawRow(undoRow) || sawRow(compositionRow);
+			logRow = sawRow("log-threshold") || sawRow("log-folder") || sawRow("log-retention") || sawRow("log-max-size");
+			height = ImGui::GetCursorPosY();
+			ImFluent::PopFont(); ImGui::End(); ImGui::Render();
+		};
+		auto key = [&](ImGuiKey pressed) {
+			io.AddKeyEvent(pressed, true); draw(); io.AddKeyEvent(pressed, false); draw(); draw();
+		};
+		auto focus = [&](const char* row, const char* control) {
+			const auto id = ImHashStr(control, 0, host->GetID(row));
+			ImGui::FocusWindow(host); ImGui::SetNavID(id, ImGuiNavLayer_Main, host->NavRootFocusScopeId, ImRect{});
+			GImGui->NavCursorVisible = true;
+			draw();
+			return id;
+		};
+		auto click = [&](ImVec2 point) { draw(point); draw(point, true); draw(point); };
+		auto chooseTier = [&](ImGuiKey endpoint) {
+			focus(tierRow, "##select");
+			key(ImGuiKey_F4); key(endpoint); key(ImGuiKey_Enter);
+		};
+		auto edit = [&](ImVec2 point, int value) {
+			click(point);
+			io.AddKeyEvent(ImGuiMod_Ctrl, true); io.AddKeyEvent(ImGuiKey_A, true); draw(point);
+			io.AddKeyEvent(ImGuiKey_A, false); io.AddKeyEvent(ImGuiMod_Ctrl, false);
+			io.AddInputCharactersUTF8(std::to_string(value).c_str()); draw(point);
+		};
+
+		draw(); draw();
+		const float automaticHeight = height;
+		checks.Expect(allCacheRows && sectionCount == 1 && blockCount == 5 && !logRow && saves == 0,
+			"storage renders exactly one section and all canvas cache rows in Auto without edits or log rows");
+		chooseTier(ImGuiKey_End);
+		checks.Expect(draft.tier == static_cast<int>(CanvasCacheTier::Custom) && saves == 1 && Near(height, automaticHeight),
+			"real tier selection emits one save and enables custom inputs without moving the layout");
+
+		const auto undoId = focus(undoRow, "##value");
+		const auto undoPoint = ImGui::WindowRectRelToAbs(host, host->NavRectRel[ImGuiNavLayer_Main]).GetCenter();
+		edit(undoPoint, Limits::UndoMinMB - 1);
+		checks.Expect(GImGui->ActiveId == undoId && saves == 1, "custom undo box accepts typing without committing before Enter");
+		key(ImGuiKey_Enter);
+		checks.Expect(draft.customUndoMB == Limits::UndoMinMB && saves == 2, "Enter commits one clamped undo capacity save");
+
+		const auto compositionId = focus(compositionRow, "##value");
+		const auto compositionPoint = ImGui::WindowRectRelToAbs(host, host->NavRectRel[ImGuiNavLayer_Main]).GetCenter();
+		edit(compositionPoint, Limits::CompositionMaxMB + 1);
+		checks.Expect(GImGui->ActiveId == compositionId && saves == 2, "custom composition box accepts typing without committing before blur");
+		click({ 30 * scale, 20 * scale });
+		checks.Expect(draft.customCompositionMB == Limits::CompositionMaxMB && saves == 3,
+			"blur commits one clamped composition capacity save");
+
+		chooseTier(ImGuiKey_Home);
+		click(undoPoint);
+		const bool undoDisabled = GImGui->ActiveId != undoId;
+		click(compositionPoint);
+		checks.Expect(draft.tier == static_cast<int>(CanvasCacheTier::Auto) && saves == 4
+			&& allCacheRows && Near(height, automaticHeight) && undoDisabled && GImGui->ActiveId != compositionId,
+			"both visible capacity inputs reject clicks outside the custom tier");
+		chooseTier(ImGuiKey_End);
+		checks.Expect(saves == 5 && draft.customUndoMB == Limits::UndoMinMB
+			&& draft.customCompositionMB == Limits::CompositionMaxMB, "switching tiers preserves the saved custom capacities");
+		storage = false; draw();
+		checks.Expect(logRow && !anyCacheRow && saves == 5, "the adjacent logs page never renders canvas cache rows");
+
+		io.DisplaySize = oldSize; io.ConfigFlags = oldFlags; io.ConfigInputTrickleEventQueue = oldTrickle;
+	}
+
 	void CheckNavigationTree(Checks& checks)
 	{
 		using namespace Design;
@@ -4890,19 +5008,23 @@ namespace
 			}
 		}
 		checks.Expect(unique && labels && glyphs, "navigation table has unique pages, children owned by one page, and a label plus glyph for every item");
-		checks.Expect(NavigationMiddleItemCount == 12 && NavigationGroupCount == 5,
-			"navigation exposes twelve middle roots of which general, appearance, drawing, window and logs own child pages");
+		checks.Expect(NavigationMiddleItemCount == 13 && NavigationGroupCount == 5,
+			"navigation exposes thirteen middle roots of which general, appearance, drawing, window and logs own child pages");
 		checks.Expect(NavigationEntryIndex(PageId::General) == 0 && NavigationEntryIndex(PageId::Appearance) == 1
 			&& NavigationEntryIndex(PageId::Draw) == 2 && NavigationEntryIndex(PageId::Window) == 3
 			&& NavigationEntryIndex(PageId::Keys) == 4 && NavigationEntryIndex(PageId::LogsConfig) == 5
-			&& NavigationEntryIndex(PageId::Performance) == 6
+			&& NavigationEntryIndex(PageId::Storage) == 6 && NavigationEntryIndex(PageId::Performance) == 7
 			&& NavigationEntryIndex(PageId::Components) + 1 == NavigationEntryIndex(PageId::Plugins),
-			"navigation order puts appearance between general and drawing, logs between keys and performance, and components before plugins");
+			"navigation order puts appearance between general and drawing, storage immediately after logs and before performance, and components before plugins");
 		checks.Expect(NavigationChildren(PageId::General).size() == 3 && NavigationChildren(PageId::Appearance).size() == 2
 			&& NavigationChildren(PageId::Draw).size() == 3
 			&& NavigationChildren(PageId::Window).size() == 4 && NavigationChildren(PageId::LogsConfig).size() == 2
 			&& NavigationChildren(PageId::Keys).empty() && NavigationGroupIndex(PageId::Keys) < 0,
 			"each group exposes its designed child pages and the keys page stays a plain root");
+		checks.Expect(NavigationChildren(PageId::Storage).empty() && NavigationGroupIndex(PageId::Storage) < 0
+			&& DestinationForPage(static_cast<int>(PageId::Storage)) == NavigationDestination{ PageId::Storage, Section::None }
+			&& NormalizeDestination({ PageId::Storage, Section::LogsLog }) == NavigationDestination{ PageId::Storage, Section::None },
+			"storage has an independent route without child pages");
 		checks.Expect(NormalizeDestination({ PageId::Configuration }) == NavigationDestination{ PageId::LogsConfig, Section::LogsConfiguration }
 			&& NormalizeDestination({ PageId::HotKeys }) == NavigationDestination{ PageId::Keys, Section::None }
 			&& DestinationForPage(static_cast<int>(PageId::Appearance)) == NavigationDestination{ PageId::Appearance, Section::AppearanceTheme }
@@ -5166,6 +5288,11 @@ namespace
 		checks.Expect(general.parentBounds.Width() > 0 && general.chevronBounds.Width() > 0
 			&& Disjoint(general.parentBounds, general.chevronBounds),
 			"actual parent label and chevron have separate hit rectangles");
+		const int beforeStorage = navigations;
+		click(state.middleBounds[Design::NavigationEntryIndex(PageId::Storage)]); frame = idle();
+		checks.Expect(selected == Design::NavigationDestination{ PageId::Storage, Section::None }
+			&& navigations == beforeStorage + 1 && !state.IsFlyoutOpen(),
+			"storage root is reachable through the real sidebar without opening a child menu");
 		// 新性能根项追加独立路由，不能借用已退役的页面编号。
 		const int beforePerformance = navigations;
 		click(state.middleBounds[Design::NavigationEntryIndex(PageId::Performance)]); frame = idle();
@@ -5646,8 +5773,8 @@ namespace
 				&& bottomRight - bottomLeft < actual.indicator.Width() * 0.25F,
 				"actual blue-bar geometry narrows at both ends into full capsule caps rather than flat edges");
 		};
-		// 原684帧合同保持，追加真实滚轮与蓝条顶点回归；中段共十二个根入口，取 640 高度保证按键/性能等普通根入口可见且仍可滚动。
-		size = ImVec2(960, 640); state.Resize(size.x); state.desktopCompact = false;
+		// 存储增加 40 DIP 中段内容，高度同步加 40 DIP，保留原滚动余量并让后移的性能入口可见。
+		size = ImVec2(960, 680); state.Resize(size.x); state.desktopCompact = false;
 		general.expanded = false; animated = false; dark = false; rate = 1; requestedScroll = 0;
 		frame = idle(); requestedScroll = -1; click(state.middleBounds[Design::NavigationEntryIndex(PageId::Performance)]); frame = idle();
 		animated = true; frame = idle(12); expectAttached(frame, state.middleBounds[Design::NavigationEntryIndex(PageId::Performance)]);
@@ -5745,7 +5872,8 @@ namespace
 		for (bool debugAnimated : { false, true })
 		{
 			dark = debugDark; animated = debugAnimated; requestedScroll = -1;
-			size = ImVec2(mode == 2 ? 720.0F : 960.0F, 700.0F); state.Resize(size.x);
+			// 存储页让中段多出 40 DIP：高度同步加 40 DIP，后移的组件入口才仍在可见区内可点击。
+			size = ImVec2(mode == 2 ? 720.0F : 960.0F, 740.0F); state.Resize(size.x);
 			state.desktopCompact = mode == 1; state.overlayOpen = mode == 2;
 			selected = { PageId::Home }; Design::NotifyNavigationDestination(state, selected); frame = idle(20);
 			selected = { PageId::Draw }; Design::NotifyNavigationDestination(state, selected); frame = idle(1);
@@ -7992,8 +8120,8 @@ namespace
 
 	void CheckSidebarIconSet(Checks& checks, ImFont* icons, float scale)
 	{
-		constexpr std::array<ImWchar, 15> codes{ 0xE80F, 0xF2B7, 0xE7B8, 0xEE56,
-			0xE74C, 0xE70B, 0xE765, 0xE9D9, 0xEC4A, 0xE81E, 0xE946, 0xE716, 0xE789, 0xE72C, 0xE711 };
+		constexpr std::array<ImWchar, 16> codes{ 0xE80F, 0xF2B7, 0xE7B8, 0xEE56,
+			0xE74C, 0xE70B, 0xE765, 0xE9D9, 0xEC4A, 0xE81E, 0xE946, 0xE716, 0xE789, 0xE72C, 0xE711, 0xEDA2 };
 		ImFluent::SetIconFont(icons);
 		for (std::size_t index = 0; index < codes.size(); ++index)
 		{
@@ -8097,7 +8225,7 @@ namespace
 				addedLocale |= I18n::isIdentifying(Inkeys::Localization::Locales[index].code);
 			// 扣除child左右留白、图标/间距及尾部内边距，保持生产字号。
 			if (addedLocale) for (const auto* key : { I18nKey.SettingsUI.Home.N, I18nKey.SettingsUI.Language.N,
-				I18nKey.SettingsUI.Regular.N, I18nKey.SettingsUI.Draw.N, I18nKey.SettingsUI.Performance.N,
+				I18nKey.SettingsUI.Regular.N, I18nKey.SettingsUI.Draw.N, I18nKey.SettingsUI.Storage.N, I18nKey.SettingsUI.Performance.N,
 				I18nKey.SettingsUI.PlugIn.N, I18nKey.SettingsUI.Component.N, I18nKey.SettingsUI.Design.Experimental,
 				I18nKey.SettingsUI.Version.N })
 			{
@@ -8902,6 +9030,8 @@ int RunSettingDesignTests(bool copyOnly, bool eraserOnly, bool attentionOnly, bo
 				CheckCanvasPanInertia(checks, localeFonts[fontIndex], localeFonts[fontIndex + 1], fonts.back(), scale, scale == 1.0F);
 				CheckPptIdleFadeScopes(checks, localeFonts[fontIndex], localeFonts[fontIndex + 1], fonts.back(), scale);
 			}
+			checks.Expect(LoadNavigationLabels(fontDirectory), "storage page loads the default language fixture");
+			CheckStoragePage(checks, fonts[0], fonts[1], fonts.back(), scale);
 			CheckBelowComboPopup(checks,fonts[0],fonts[1],fonts.back(),scale);
 			continue;
 		}
@@ -9018,6 +9148,7 @@ int RunSettingDesignTests(bool copyOnly, bool eraserOnly, bool attentionOnly, bo
 			CheckBelowComboPopup(checks, fonts[0], fonts[1], fonts.back(), scale);
 			CheckCompactedSettingPages(checks, fonts[0], fonts[1], fonts.back(), scale);
 			CheckDrawingSubpageScroll(checks, fonts[0], fonts[1], fonts.back(), scale);
+			CheckStoragePage(checks, fonts[0], fonts[1], fonts.back(), scale);
 			CheckNavigationTree(checks);
 			CheckHierarchicalNavigation(checks, fonts[0], fonts[1], fonts.back(), scale);
 			CheckDragScrolling(checks, fonts[0], fonts[1], scale);

@@ -80,11 +80,6 @@ namespace
 		present.firstFailureMs[static_cast<std::size_t>(FailureSlot::Draw3Present)] = kBase;
 		present.lastFailureMs[static_cast<std::size_t>(FailureSlot::Draw3Present)] = kBase + 10'000;
 		Check(EvaluateWatchdog(present).reason == Reason::Draw3PresentFailures, "draw3 present maps to its own reason");
-		WatchdogInput freeze;
-		freeze.nowMs = kBase + 10'000;
-		freeze.firstFailureMs[static_cast<std::size_t>(FailureSlot::Freeze)] = kBase;
-		freeze.lastFailureMs[static_cast<std::size_t>(FailureSlot::Freeze)] = kBase + 10'000;
-		Check(EvaluateWatchdog(freeze).reason == Reason::FreezeFailures, "freeze maps to its own reason");
 	}
 
 	void TestSuppression()
@@ -123,9 +118,9 @@ namespace
 		RecordSuccess(FailureSlot::UiSetting);
 		Check(Detail::Sample(Detail::NowMs()).firstFailureMs[static_cast<std::size_t>(FailureSlot::UiSetting)] == 0,
 			"RecordSuccess clears timing");
-		RecordFailure(FailureSlot::Freeze);
-		ClearFailure(FailureSlot::Freeze);
-		Check(Detail::Sample(Detail::NowMs()).firstFailureMs[static_cast<std::size_t>(FailureSlot::Freeze)] == 0,
+		RecordFailure(FailureSlot::UiSetting);
+		ClearFailure(FailureSlot::UiSetting);
+		Check(Detail::Sample(Detail::NowMs()).firstFailureMs[static_cast<std::size_t>(FailureSlot::UiSetting)] == 0,
 			"ClearFailure clears timing");
 
 		Report(Reason::DebugInjected, 7);

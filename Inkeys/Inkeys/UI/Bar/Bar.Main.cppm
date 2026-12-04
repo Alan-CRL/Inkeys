@@ -29,6 +29,7 @@
 #include <functional>
 #include <utility>
 #include "../../Input/UiTouchRouting.h"
+#include "Bar.RoutedInput.h"
 #include "../../Drawing/Draw3/Draw3.Bridge.h"
 #include "../../Drawing/Draw3/Draw3.SpeedEraser.h"
 
@@ -39,14 +40,17 @@ export module Inkeys.UI.Bar:Main;
 
 export import Inkeys.UI.UI3;
 import :State;
+export import Inkeys.UI.Bar.Atomic;
 import Inkeys.UI.Bar.EraserAttributeMotion;
 import Inkeys.UI.Bar.PanelLayoutModel;
 import Inkeys.UI.Bar.RecallAttributeMotion;
 export import Inkeys.UI.Bar.RecallChrome;
 export import :Button;
 export import :MainContent;
+import :Layout;
 export import :PenPreviewRendering;
 export import Inkeys.UI.Bar.Metrics;
+export import Inkeys.UI.Bar.MainLayoutPolicy;
 
 import Inkeys.UI.UI3.Animation;
 export import Inkeys.UI.Bar.ToggleClickCoalescer;
@@ -108,7 +112,7 @@ protected:
 // 界面
 
 // 前向声明
-class BarUISetClass;
+export class BarUISetClass;
 class BarRenderLoopCoordinator;
 
 // 渲染线程唯一持有模型；交互线程只读已呈现几何并发布命令。
@@ -122,13 +126,17 @@ public:
 	void CommitPresented();
 	bool Pointer(BarUISetClass&, const ExMessage&, bool cancelled, bool contactPointer, bool* accepted);
 	bool ResetPointerFeedback();
-	std::chrono::steady_clock::time_point PollDeadline(std::chrono::steady_clock::time_point);
+	std::chrono::steady_clock::time_point PollDeadline(BarUISetClass& owner, std::chrono::steady_clock::time_point);
 	RECT Bounds() const;
 	RECT OverflowBounds() const;
 	// 小尺寸：最近一次布局要求主按钮变宽的量（DIP），渲染线程在下一帧按此绘制加宽主按钮。
 	double CompactExtraWidth() const noexcept { return layout_.compactExtraWidth; }
 	// 主按钮手势判定为点击时调用：小尺寸状态文字展示中则排队收起并返回 true。
-	bool ConsumeCompactMainClick();
+	bool ConsumeCompactMainClick(BarUISetClass& owner);
+	bool HitTestPresented(POINT gripPoint) const;
+	static bool HitTestEntries(const std::vector<Inkeys::UI::Bar::StatusIndicatorEntryLayout>&,
+		POINT gripPoint, double zoom);
+	friend class BarUISetClass;
 	bool Active() const noexcept { return model_.NeedsFrames() || feedbackActive_; }
 	bool Changed() const noexcept { return changed_; }
 	int RunOffscreenTest(BarUISetClass&);
@@ -158,6 +166,7 @@ private:
 	std::array<UiSVGClass,7> icons_;
 	std::map<std::uint64_t,UiWordClass> words_;
 	std::vector<std::pair<std::uint64_t,double>> simulated_;
+	Microsoft::WRL::ComPtr<ID2D1Factory> ringFactory_;
 	Microsoft::WRL::ComPtr<ID2D1PathGeometry> ringGeometry_;
 	Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> brush_;
 	std::array<double,3> ringKey_{};
@@ -267,7 +276,9 @@ public:
 		RECT workArea, POINT origin, double rigidX, double rigidY,
 		const UiTimelineClass* parentTimeline = nullptr,
 		bool dragPlacementLocked = false,
-		std::optional<bool> eraserSelected = std::nullopt);
+		std::optional<bool> eraserSelected = std::nullopt,
+		const Inkeys::Drawing::Draw3::SpeedEraser::InputSettings* framePreferences = nullptr,
+		std::optional<bool> framePalm = std::nullopt, bool settleAnimations = false);
 	void Draw(UIRendering& renderer, ID2D1DeviceContext* context);
 	// UI3 自动脏区：准备阶段按绘制同一算法写好成员继承位置（幂等）；登记成员到面板登记表。
 	void PrepareVisuals();
@@ -315,7 +326,7 @@ public:
 		bool anchorVisible, double dt, double speed, double zoom, UINT dpi,
 		RECT workArea, POINT origin, double rigidX, double rigidY,
 		const UiTimelineClass* parentTimeline = nullptr,
-		bool dragPlacementLocked = false);
+		bool dragPlacementLocked = false, bool settleAnimations = false);
 	void Draw(UIRendering& renderer, ID2D1DeviceContext* context);
 	// UI3 自动脏区：准备阶段按绘制同一算法写好成员继承位置（幂等）；登记成员到面板登记表。
 	void PrepareVisuals();
@@ -386,7 +397,7 @@ namespace Inkeys::UI::Bar
 	wstring ShapeToolLabel(draw3::shapes::PresetKind preset);
 	wstring ShapeAuxiliaryLabel(draw3::shapes::Auxiliary auxiliary, draw3::shapes::PresetKind preset = draw3::shapes::PresetKind::Rectangle);
 	wstring ShapePlanarConstraintLabel(draw3::shapes::PlanarConstraint constraint);
-	bool ApplyBarThicknessPresetIfRevision(int preset, std::uint64_t revision, bool save = true);
+	bool ApplyBarThicknessPresetIfRevision(BarUISetClass&, int preset, std::uint64_t revision, bool save = true);
 	// 目录属于UI层；没有真实preset的未来工具只占位，不能进入业务状态或文档。
 	inline constexpr int GeometryCategoryCount = 35, GeometryImplementedCategoryCount = 20;
 	inline constexpr int GeometryCircleCenter = GeometryCategoryCount, GeometryCircleBox = GeometryCircleCenter + 1;
@@ -463,7 +474,7 @@ namespace Inkeys::UI::Bar
 		friend class ::BarUISetClass;
 		friend class ::BarGeometryAttributeTestAccess;
 		void Initialize();
-		bool AdvanceVisuals(const GeometryAttributeVisualInput& input, UIRendering& renderer,
+		bool AdvanceVisuals(const GeometryAttributeVisualInput& input, UIRendering& renderer, bool buttonDark,
 			const UiAnimationAdvanceContextClass& context, const UiTimelineClass* parentTimeline,
 			const IdtAtomic<double>& scrollRequest, const IdtAtomic<int>& hovered, const IdtAtomic<int>& pressed,
 			const IdtAtomic<bool>& pressCancelled, const IdtAtomic<bool>& scrollDragging, const std::function<void()>& resetCategory,
@@ -544,16 +555,18 @@ class BarConstructionPrompt
 	friend class BarUISetClass;
 public:
 	bool Advance(BarUISetClass&, std::shared_ptr<const Inkeys::Drawing::Draw3::ShapeUiSnapshot>, double dt, double speed,
-		double zoom, RECT workArea, POINT origin, double rigidX, double rigidY, const UiTimelineClass* parentTimeline = nullptr);
+		double zoom, RECT workArea, POINT origin, double rigidX, double rigidY, const UiTimelineClass* parentTimeline = nullptr,
+		bool settleAnimations = false);
 	void Draw(UIRendering&, ID2D1DeviceContext*);
 	void CommitPresented();
 	bool Pointer(BarUISetClass&, const ExMessage&, bool cancelled = false, bool* accepted = nullptr);
+	void ResetPointerFeedback() noexcept { hovered_ = pressed_ = -1; }
 	bool Visible() const noexcept { return visible_.load(); }
 	bool Changed() const noexcept { return changed_; }
 	RECT Bounds() const;
 	std::array<RECT,1> PresentedRegions() const;
 private:
-	void Initialize();
+	void Initialize(UIRendering& renderer);
 	struct Frame
 	{
 		Inkeys::Drawing::Draw3::ShapeUiIdentity identity;
@@ -599,7 +612,7 @@ public:
 	bool Advance(BarUISetClass& owner, const StateModeClass& state, double dt, double speed,
 		double zoom, RECT workArea, POINT origin, double rigidX, double rigidY,
 		const UiTimelineClass* parentTimeline = nullptr, bool dragPlacementLocked = false,
-		std::chrono::steady_clock::time_point frameTime = std::chrono::steady_clock::now());
+		std::chrono::steady_clock::time_point frameTime = std::chrono::steady_clock::now(), bool settleAnimations = false);
 	void Draw(UIRendering& renderer, ID2D1DeviceContext* context);
 	// UI3 自动脏区：准备阶段按绘制同一算法写好成员继承位置（幂等）；登记成员到面板登记表。
 	using GeometryAttributeVisuals::PrepareVisuals;
@@ -881,7 +894,7 @@ struct BarBottomDockPresentedSnapshot
 		unsigned long long displaySerial = 0;
 	double desktopDockLine = 1.0;
 	bool protectBottomEdge = false;
-	POINT directTranslation{};
+	POINT directTranslation{}, hostedLayoutOffset{};
 	double mainCenterScreenX = 0.0;
 	double mainCenterScreenY = 0.0;
 	double rawMainCenterScreenX = 0.0;
@@ -914,7 +927,6 @@ export struct BarUiMainLightingInput
 	unsigned long long cursorSerial = 0;
 	bool cursorAvailable = false;
 };
-export class BarUISetClass;
 UIRenderingServices MakeBarLocalizedTypographyServices();
 UIRenderingServices MakeMainBarRenderingServices(BarUISetClass* owner);
 BarUiMainLightingInput ReadMainBarLightingInput(BarUISetClass* owner);
@@ -936,23 +948,208 @@ namespace Inkeys::UI::Bar
 	export int RunSharedInteractionWorkerTests() noexcept;
 }
 
+export namespace Inkeys::UI::Bar
+{
+	struct BarVisualShadowFrame;
+
+	// Submit 结束内容帧事务。外部目标的 EndDraw 回执仍由拥有该批次的宿主交回。
+	class IBarPresentSink
+	{
+	public:
+		virtual ~IBarPresentSink() = default;
+		virtual FrameTransactionResult Submit(FrameTransaction& transaction) = 0;
+	};
+	class ExternalContextSink : public IBarPresentSink
+	{
+	public:
+		explicit ExternalContextSink(FrameTarget& target) : target_(target) {}
+		HRESULT Attach(ID2D1DeviceContext* dc, std::uint64_t generation, const RECT& block)
+		{
+			if (IsRectEmpty(&block)) return E_INVALIDARG;
+			return target_.AttachExternalContext(dc, generation, block.right - block.left, block.bottom - block.top);
+		}
+		FrameTransactionResult Submit(FrameTransaction& transaction) override
+		{ return transaction.Commit({}); }
+		void Ended(HRESULT result) { target_.NotifyExternalEndDraw(result); }
+	protected:
+		FrameTarget& target_;
+	};
+	class PreviewSink final : public ExternalContextSink
+	{
+	public:
+		using ExternalContextSink::ExternalContextSink;
+		HRESULT Paint(ID2D1DeviceContext* dc, ID2D1Bitmap1* bitmap, std::uint64_t generation,
+			const RECT& block, const std::function<HRESULT()>& paint, bool& discardPending);
+	};
+
+}
+
+struct BarExternalSnapshot;
+struct BarInteractionState;
+// 共享工具和配置变化由已注册的白板交互 worker 消费。
+extern std::atomic_uint64_t hostedBarInputsRevision;
+
+export namespace Inkeys::UI::Bar
+{
+	enum class BarHit { None, Button, Panel, Body };
+	struct HostedBarFrame
+	{
+		double dpiScale = 1, uiScale = 1;
+		double (*resolveUiScale)(double, BarSizeMode) = nullptr;
+		BarSizeMode sizeMode{};
+		ThemeStyleState style;
+		RECT body{}, bounds{};
+		POINT translation{};
+		std::optional<POINT> cursorLayout;
+		std::uint64_t cursorSerial = 0;
+		bool finalFrame = false, settleAnimations = false;
+		std::uint32_t panelMask = 0;
+		std::function<void(const std::wstring&, RECT)> observeLabel;
+		bool paintedHoverHint = false, hoverTimerStarted = false, hoverDeadlineReached = false;
+		int hoverTarget = 0;
+		bool hoverButtonFading = false;
+		StateModeSelectEnum tool{};
+		std::function<HRESULT(ID2D1DeviceContext*, std::uint64_t)> paint;
+	};
+	struct BarExternalHitSnapshot
+	{
+		std::uint64_t version{}, layoutGeneration{};
+		RECT clip{};
+		double zoom = 1;
+		BarBottomDockHorizontalMapping horizontal{};
+		BarBottomDockVerticalMapping vertical{};
+		std::vector<ButtonHitSnapshot> buttons, moreButtons, visiblePanels;
+		std::multimap<std::string, ButtonHitSnapshot> buttonById;
+		ButtonHitSnapshot grip{};
+		// 面板成员只保存 CPU 命中值，键取布局中的稳定身份，不保存渲染图的节点地址。
+		std::map<BarUISetShapeEnum, ButtonHitSnapshot> shapeMembers;
+		std::optional<ColorPickerSnapshot> picker;
+		std::shared_ptr<const GeometryAttributePresentation> geometry;
+		std::optional<EraserAttributePresentation> eraser;
+		std::optional<RecallAttributePresentation> recall;
+		std::array<ButtonHitSnapshot, 4> promptButtons{};
+		Inkeys::Drawing::Draw3::ShapeUiIdentity promptIdentity{};
+		bool promptInput = false;
+		BarThicknessPreviewGeometry slider;
+		BarThicknessFineDialGeometry dial;
+		bool thumbReady = false, popupVisible = false, overflowHintPresent = false;
+		bool eraserReordering = false;
+		std::vector<StatusIndicatorEntryLayout> indicators;
+		double indicatorZoom = 1;
+		std::array<PanelFrame, static_cast<std::size_t>(BarPanelId::ConstructionPrompt) + 1> panels{};
+		std::array<int, static_cast<std::size_t>(BarPanelId::ConstructionPrompt) + 1> inputPriority{};
+	};
+	struct BarExternalInputFrame
+	{
+		std::shared_ptr<const BarExternalHitSnapshot> hits;
+		POINT translation{}, origin{};
+		double dpi = 1;
+	};
+	using BarPointerInput = Input::BarPointerInput;
+	using IBarCapture = Input::IBarCapture;
+	class BarInputRegistration
+	{
+	public:
+		virtual ~BarInputRegistration() = default;
+		virtual bool Deliver(const BarPointerInput&) = 0;
+		virtual void Freeze() = 0;
+		virtual void RequestDrawPanel(bool open) = 0;
+		virtual bool InitialSnapshotPublished() const = 0;
+		virtual bool AwaitCancels(std::chrono::milliseconds timeout) = 0;
+		// T5 可以逐轮查询。只有 worker 确认 Cancel 且旧业务排空才完成注销。
+		virtual bool Unregister() = 0;
+		virtual void WaitForUnregister() = 0;
+	};
+}
+
 // UI 总集
 export class BarUISetClass
 {
+	friend struct BarSceneFactsTestAccess;
 	friend int Inkeys::UI::Bar::RunSharedInteractionWorkerTests() noexcept;
+	struct DesktopInputHost;
+	// 仅离屏夹具替换事实来源，正常实例按宿主策略选择 Product 槽。
+	const Inkeys::Drawing::Draw3::Bridge::EnvironmentSceneChannel* testSceneFactsSource = nullptr;
+	std::atomic_uint sceneControlFlags{0};
+	std::atomic_uint testContentFlags{0};
+	std::mutex updateRenderingMutex;
+	mutable std::mutex externalSnapshotMutex;
+	std::shared_ptr<const BarExternalSnapshot> externalSnapshot;
+	void ApplyExternalFeedback(const BarExternalSnapshot& inputs);
+	using ExternalHits = Inkeys::UI::Bar::BarExternalHitSnapshot;
+	std::shared_ptr<const ExternalHits> CaptureExternalHits(std::uint64_t version, std::uint64_t layoutGeneration, const RECT& clip, double zoom,
+		const Inkeys::UI::Bar::BarBottomDockHorizontalMapping&, const Inkeys::UI::Bar::BarBottomDockVerticalMapping&);
+	static Inkeys::UI::Bar::BarHit HitTestExternal(const ExternalHits&, POINT);
+	std::shared_ptr<const ExternalHits> pendingExternalHits_, presentedExternalHits_;
+	POINT presentedExternalTranslation_{}, presentedExternalOrigin_{};
+	double presentedExternalDpi_ = 1;
+	Inkeys::UI::Bar::BarExternalInputFrame workerInputFrame_;
+	std::uint64_t externalFrameVersion_{};
 public:
-	BarUISetClass() : spec(MakeMainBarRenderingServices(this))
-	{
-		colorPicker.SetCloseRequest([this] { CloseColorPicker(false); });
-	};
+	explicit BarUISetClass(Inkeys::UI::Bar::BarInstancePolicy policy = Inkeys::UI::Bar::BarInstancePolicy::Desktop());
+	BarUISetClass(Inkeys::UI::Bar::BarInstancePolicy policy, FrameTargetKind kind);
+	BarUISetClass(Inkeys::UI::Bar::BarInstancePolicy policy, UIRenderingServices services,
+		FrameTargetKind kind = FrameTargetKind::ExternalContext);
+	const Inkeys::UI::Bar::BarInstancePolicy policy;
+	// 协调器的定义留在渲染单元；启动透明度可在协调器注册之前发布。
+	std::shared_ptr<BarRenderLoopCoordinator> renderCoordinator;
+	std::atomic<std::uint8_t> requestedPresentationAlpha{255}, committedPresentationAlpha{255};
+	std::atomic<std::uint64_t> presentationAlphaRevision{1};
+	std::atomic<std::uint32_t> presentationAlphaCommitMask{0};
+	std::function<void(const Inkeys::UI::Bar::BarVisualShadowFrame&)> visualShadowObserver;
+	bool DispatchButtonAction(const BarButtonClass& button);
+	bool CanExecuteInputAction(std::string_view actionKind,
+		Inkeys::Drawing::Draw3::Bridge::SceneActionScope scope = Inkeys::Drawing::Draw3::Bridge::SceneActionScope::Environment);
+	std::function<bool(BarUISetClass&)> CaptureInputActionCheck(std::string_view actionKind);
+	Inkeys::Drawing::Draw3::Bridge::EnvironmentSceneSnapshot ReadSceneFacts() const noexcept;
+	Inkeys::UI::Bar::BarLogPrefix LogPrefix() const noexcept;
+	void RefreshSceneFacts(bool updateState);
+	void SetTestSceneContent(bool hasContent, bool laserHoldsBar) noexcept;
+	bool QueueComponentAction(std::function<void()> action);
+	void CancelRoutedInput(Inkeys::Input::UiPointer::CancelReason reason);
+	~BarUISetClass();
+	std::unique_ptr<BarInteractionState> interaction;
+	BarFrameSignals frameSignals;
+	BarPointerCancellation pointerCancellation;
 
 	// 渲染
 	[[nodiscard]] bool Rendering();
 	void StopRendering();
+	// 交互 worker 发布 CPU 状态；以下帧入口和 EndDraw 回执由外部渲染线程串行调用。
+	void PublishExternalRenderSnapshot(POINT layoutAnchor);
+	void DiscardHostedDevice();
+	void VisitPanelLabelsForTest(const Inkeys::UI::Bar::HostedBarFrame&) const;
+	void WithdrawExternalHits();
+	std::uint32_t ExternalPanelMask() const;
+	bool ExternalStyleChanged(const Inkeys::UI::Bar::HostedBarFrame& frame) const;
+	Inkeys::UI::RenderPipeline::FrameResult RenderExternalFrame(
+		const Inkeys::UI::RenderPipeline::FrameContext& frame, ID2D1DeviceContext* dc,
+		const RECT& block, std::chrono::steady_clock::duration interval,
+		Inkeys::UI::Bar::HostedBarFrame* hosted = nullptr);
+	Inkeys::UI::RenderPipeline::FrameResult CompleteExternalFrame(HRESULT endDraw, bool acceptHits = true);
+	std::optional<std::chrono::steady_clock::time_point> ExternalNextDue() const;
+	// 渲染线程取当前候选；持有者可跨轮保留 CPU 数据，丢弃引用不会改变已呈现命中。
+	std::shared_ptr<const Inkeys::UI::Bar::BarExternalHitSnapshot> PendingExternalFrameHits() const
+	{ return pendingExternalHits_; }
+	// 呈现回执线程交付给交互实例。只在命中锁内比较版号和替换引用。
+	void AcceptExternalHits(std::shared_ptr<const Inkeys::UI::Bar::BarExternalHitSnapshot> hits, POINT translation = {}, POINT clientOrigin = {}, double dpi = 1);
 	// 鼠标交互
 	void Interact();
-	// 仅交互 owner 调用，顶层与嵌套等待共享有限批量的 Hook/策略消费。
-	void PollGlobalMouseInput();
+	// owner 的控件已初始化；注册期间由 worker 推进交互，调用方持有返回的路由入口。
+	static std::shared_ptr<Inkeys::UI::Bar::BarInputRegistration> RegisterRoutedInput(
+		std::shared_ptr<BarUISetClass> owner, MainContentKey key, std::function<void()> wakeHost, bool publishFrames = false);
+	unsigned TestExternalSliderState() const;
+	bool TestExternalButtonPoint(unsigned id, POINT& client) const;
+	Inkeys::UI::Bar::BarHit HitTestInstance(POINT layoutPoint) const;
+	std::function<bool(POINT)> ExternalNavigationHit() const;
+	Inkeys::UI::Bar::BarExternalInputFrame CaptureInputFrame() const;
+	void BindInputFrame(const Inkeys::UI::Bar::BarExternalInputFrame&);
+	std::shared_ptr<const Inkeys::UI::Bar::BarExternalHitSnapshot> PresentedExternalHits() const
+	{
+		std::lock_guard lock(presentedButtonHitsMutex_);
+		return workerInputFrame_.hits ? workerInputFrame_.hits : presentedExternalHits_;
+	}
+
 	// 仅合并已经判定为展开/收起的动作，不拦截状态切换和原始输入。
 	bool TryBeginToggle(Inkeys::UI::Bar::BarToggleChannel channel)
 	{
@@ -976,9 +1173,14 @@ public:
 	}
 
 public:
+	void SyncHostedStyle() noexcept;
+	BarSizeMode AppliedSizeMode() const noexcept
+	{
+		return NormalizeBarSizeMode(barStyle.appliedSizeMode.load(std::memory_order_acquire));
+	}
 	BarWindowPosClass barWindow;
 	BarMediaClass barMedia;
-	BarButtonSetClass barButtonSet;
+	BarButtonSetClass barButtonSet{*this};
 	UIRendering spec;
 	// 主栏帧目标：拥有设备上下文、GDI 兼容目标位图与帧生命周期，绑定 spec。
 	FrameTarget specTarget{spec};
@@ -986,7 +1188,8 @@ public:
 	bool PrepareFrameLighting(double animationDtSeconds, POINT layoutScreenOrigin,
 		const UiFrameLightingInput& input);
 	BarPenPreviewRenderer penPreviewRendering;
-	std::function<BarUiMainLightingInput()> mainLightingInput = [this] { return ReadMainBarLightingInput(this); };
+	// 在类外构造函数里赋值：模块导出类的默认成员初始化器若是 lambda，构造函数定义在另一个翻译单元时 MSVC 报 C2440。
+	std::function<BarUiMainLightingInput()> mainLightingInput;
 	// 字体派生缓存仍在原策略/语言清理点同步失效。
 	void ConfigureLocalizedTypography()
 	{ spec.ConfigureLocalizedTypography(); penPreviewRendering.ResetTypographyCaches(); }
@@ -1013,7 +1216,7 @@ public:
 	// 启动前写入后只读，渲染线程仅在首次完整布局时应用一次。
 	Inkeys::UI::StartupPlacement startupPlacement =
 		Inkeys::UI::StartupPlacement::CenteredBottomBar;
-	BarStateClass barState;
+	BarStateClass barState{*this};
 	BarStyleClass barStyle;
 	BarGeometryAttributePanel geometryAttribute;
 	BarConstructionPrompt constructionPrompt;
@@ -1133,6 +1336,7 @@ public:
 	bool AdvanceRecallChromeIdle(double dtSeconds);
 	Inkeys::UI::Bar::RecallChromeView RecallChromeView();
 	Inkeys::UI::Bar::RecallChromeView RecallChromeView(bool compactSelection);
+	Inkeys::UI::Bar::RecallChromeView RecallChromeView(bool compactSelection, Inkeys::UI::Bar::RecallHistoryAvailability availability);
 	void NoteRecallHistoryAvailability(bool canUndo, bool canRedo);
 	void ArmRecallChromeIdleTimer() noexcept;
 	void DisarmRecallChromeIdleTimer() noexcept;
@@ -1292,6 +1496,19 @@ public:
 				bottomDockPresentedRawBodyCenterScreenX.load(memory_order_relaxed);
 			{
 				std::lock_guard lock(presentedButtonHitsMutex_);
+				const auto& current = workerInputFrame_.hits ? workerInputFrame_.hits : presentedExternalHits_;
+				if (current)
+				{
+					const auto& hits = *current;
+					snapshot.serial = hits.version;
+					snapshot.zoom = hits.zoom;
+					snapshot.horizontalMapping = hits.horizontal;
+					snapshot.mapping = hits.vertical;
+					snapshot.rigidTranslationDip = hits.vertical.rigidOverlayTranslationYDip;
+					snapshot.monitorOrigin = workerInputFrame_.hits ? workerInputFrame_.origin : presentedExternalOrigin_;
+					snapshot.hostedLayoutOffset = workerInputFrame_.hits ? workerInputFrame_.translation : presentedExternalTranslation_;
+					return snapshot;
+				}
 				const auto& indicator = bottomDockIndicatorPanel.Presented();
 				snapshot.indicatorVisible = indicator.visible;
 				snapshot.indicatorOccluding = indicator.visible && indicator.blocksInput;
@@ -1467,6 +1684,15 @@ public:
 protected:
 	void PreparePresentedButtonHits(const StateModeClass& stateMode, double frameZoom = 0);
 	void PublishPresentedButtonHits();
+	struct InstanceHitGeometry
+	{
+		std::vector<ButtonHitSnapshot> buttons, moreButtons;
+		ButtonHitSnapshot grip;
+		std::vector<ButtonHitSnapshot> visiblePanels;
+		std::uint32_t visiblePanelMask = ~std::uint32_t{};
+		std::optional<RECT> clip;
+	};
+	InstanceHitGeometry candidateInstanceHits_, presentedInstanceHits_;
 	mutable std::mutex presentedButtonHitsMutex_;
 	std::unordered_map<const BarButtonClass*, Inkeys::UI::UI3::ButtonHitSnapshot> presentedButtonHits_, candidateButtonHits_;
 	std::unordered_map<const void*, Inkeys::UI::UI3::ButtonHitSnapshot> presentedVisualHits_, candidateVisualHits_;
@@ -1734,10 +1960,11 @@ protected:
 	friend BarUiMainLightingInput ReadMainBarLightingInput(BarUISetClass* owner);
 	friend class BarGoldenTestAccess;
 	friend class BarRenderLoopCoordinator;
+	friend class UlwWindowSink;
 	friend LRESULT CALLBACK barWindowMsgCallback(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
 };
 // 全局 Bar UI 集合
-export extern BarUISetClass barUISet;
+export BarUISetClass& DesktopBarInstance() noexcept;
 
 // 初始化
 
@@ -1800,6 +2027,7 @@ namespace Inkeys::UI::Bar
 		// 可选：同时拿到自然帧入口（不强制整幅，生产按自己的脏区提交；返回是否有新的有效提交）。设置后代替 settled。
 		std::function<bool(const std::function<bool()>& renderFrame, const std::function<bool()>& naturalFrame)> settledNatural;
 		std::optional<BarDrawPanelMatchFixture> drawMatch;
+		std::function<void(const BarVisualShadowFrame&)> visualShadowObserver;
 	};
 	// 主栏展开（drawAttribute 为 true 时再打开绘制属性面板）；返回值口径同基线：S_OK 成功、S_FALSE 未静止。
 	HRESULT RunGoldenMainSceneForHost(bool drawAttribute, bool dark, double scale,
@@ -1825,7 +2053,7 @@ namespace Inkeys::UI::Bar
 		// 本帧开始时只有已登记的字号修正动画在进行（按压标签修正等，交给登记表而不整幅）。
 		bool fontRegistryOnly = false;
 	};
-	export void SetBarVisualShadowTestHook(std::function<void(const BarVisualShadowFrame&)> observe);
+	export void SetBarVisualShadowTestHook(BarUISetClass& owner, std::function<void(const BarVisualShadowFrame&)> observe);
 	export int RunUi3AttributeDirtyTest();
 	bool RunConstructionPromptTouchRouteTest(POINT screen);
 	export int RunIdleBackingResourceLifecycleTest() noexcept;
@@ -1851,8 +2079,9 @@ namespace Inkeys::UI::Bar
 	// 以及直接驱动泵或建立离屏 worker 的无窗口回归，都在此之前持有。可嵌套，最后一个结束时注销。
 	class MainInteractionHandlerScope final
 	{
+		BarInteractionState* state_;
 	public:
-		MainInteractionHandlerScope();
+		explicit MainInteractionHandlerScope(BarUISetClass& owner);
 		~MainInteractionHandlerScope();
 		MainInteractionHandlerScope(const MainInteractionHandlerScope&) = delete;
 		MainInteractionHandlerScope& operator=(const MainInteractionHandlerScope&) = delete;
@@ -1865,10 +2094,12 @@ namespace Inkeys::UI::Bar
 	export PresentationAlphaDiagnostics SnapshotPresentationAlphaDiagnostics() noexcept;
 	export void SetAnimationOptions(bool enable, double speedRate);
 	export bool GetBarEdgeLightingEnabled() noexcept;
+	export bool GetBarCursorLightingEnabled() noexcept;
 	export void SetEdgeLightingOptions(bool enable, bool dynamic);
 	export void SetThemeMode(int themeMode) noexcept;
 	// 0=大尺寸，1=小尺寸；非法值按大尺寸处理。
 	export void SetSizeMode(int sizeMode) noexcept;
+	export void NotifyHostedBarInputsChanged() noexcept;
 	// 已在主栏落地的尺寸档位，翻页控件等外部表面据此解析几何。
 	export BarSizeMode AppliedSizeMode() noexcept;
 	// 背景百分比 0 表示跟随主题默认；调用方负责先按配置规则归一。
@@ -1894,21 +2125,20 @@ namespace Inkeys::UI::Bar
 	export void SetDebugOptions(bool enable, bool showFrameRate);
 	export bool DebugModeEnabled() noexcept;
 	// laserVisible 传“激光主体是否还在”：只剩飘散粒子时为假，主栏不必等粒子飘完。
-	export void SetCurrentPageHasContent(bool hasContent, bool laserVisible = false) noexcept;
-	export bool LaserVisible() noexcept;
-	export void NoteRecallHistoryAvailability(bool canUndo, bool canRedo);
-	export bool CurrentPageHasContent() noexcept;
+	// 离屏夹具为没有 Draw3 Host 的桌面主栏提供内容。
+	void SetCurrentPageHasContent(bool hasContent, bool laserVisible = false) noexcept;
+	export void RefreshDesktopSceneFacts();
 	export void RefreshToolState() noexcept;
 	export struct PptIdleInputSnapshot
 	{
 		std::chrono::steady_clock::time_point activity{};
 		bool hovered = false, pressed = false;
 	};
-	export PptIdleInputSnapshot SnapshotPptIdleInput() noexcept;
-	export void ResetPptIdleInput() noexcept;
-	export void PublishPptIdleDeadline(std::chrono::steady_clock::time_point) noexcept;
+	export PptIdleInputSnapshot SnapshotPptIdleInput(BarUISetClass&) noexcept;
+	export void ResetPptIdleInput(BarUISetClass&) noexcept;
+	export void PublishPptIdleDeadline(BarUISetClass&, std::chrono::steady_clock::time_point) noexcept;
 	// 小尺寸悬停提示 500 ms 到点唤醒：交互 worker 到点后请求一帧 Bar 渲染。
-	export void PublishBarHoverHintDeadline(std::chrono::steady_clock::time_point) noexcept;
+	export void PublishBarHoverHintDeadline(BarUISetClass&, std::chrono::steady_clock::time_point) noexcept;
 	export void SetPptPresentationActive(bool active) noexcept;
 	export bool PptPresentationActive() noexcept;
 	export void PublishPptSession(std::uint64_t session, bool active, HWND showWindow) noexcept;
@@ -1917,7 +2147,7 @@ namespace Inkeys::UI::Bar
 	export HMONITOR PptSceneMonitor() noexcept;
 	export void UpdateSceneMonitor(HMONITOR monitor) noexcept;
 	export void UpdatePptSceneMonitor(HWND window) noexcept;
-	export double SceneBottomDockInsetDip() noexcept;
+	export double SceneBottomDockInsetDip(bool folded) noexcept;
 	export void SetBusinessFocusCallback(std::function<void()> callback);
 	export void NotifyPptBusinessAction();
 	export bool PptBusinessFocusAllowed() noexcept;
@@ -1929,10 +2159,10 @@ namespace Inkeys::UI::Bar
 	export void SetWhiteboardActive(bool active) noexcept;
 	export void CollapseAuxiliaryPanels(bool cancelCapture = true) noexcept;
 	export bool WhiteboardActive() noexcept;
-	export void RequestWhiteboardBottomDock() noexcept;
-	export bool ConsumeWhiteboardBottomDockRequest() noexcept;
-	export bool WhiteboardDockLockActive() noexcept;
-	export void ClearWhiteboardDockLock() noexcept;
+
+
+
+
 	export bool HideWhiteboardSnapIndicator() noexcept;
 	export void NotifyCanvasDrawingStarted();
 	export void NotifyCanvasDrawingEnded();
@@ -1941,6 +2171,7 @@ namespace Inkeys::UI::Bar
 	export std::uint64_t AutoCollapseSceneRevision() noexcept;
 
 	bool InitializeWindow(BarUISetClass& barUISet);
-	void InitializeUI(BarUISetClass& barUISet);
+	export void InitializeUI(BarUISetClass& barUISet);
+	export void InitializeBarStyle(BarUISetClass& barUISet);
 	void SetContentStateUpdatesReady(bool ready) noexcept;
 };

@@ -13,10 +13,13 @@
 #define NOMINMAX
 #endif
 #include <algorithm>
+#include <charconv>
 #include <cmath>
 #include <cstdint>
+#include <system_error>
 
 import Inkeys.Conv.Text;
+import Inkeys.Other.Config;
 import Inkeys.UI.StartupPlacement;
 
 namespace Inkeys::UI::Setting::Design
@@ -1572,7 +1575,7 @@ namespace Inkeys::UI::Setting::Design
 			events.startupPlacementChanged = true;
 		}
 
-		// PPT / 白板场景：同一布局，复选框决定进入前的哪些主栏状态会自动变成居中底栏。
+		// PPT 场景：复选框决定进入前的哪些主栏状态会自动变成居中底栏。
 		const auto workspaceRow = [&](const char* id, const char* title, const char* description, const char* glyph,
 			int& mask, int& direction, bool& maskChanged, bool& directionChanged)
 		{
@@ -1618,11 +1621,6 @@ namespace Inkeys::UI::Setting::Design
 		const std::string pptTitle = IA(position.PptAutoDock), pptDescription = IA(position.PptAutoDockE);
 		workspaceRow("##ppt-auto-dock", pptTitle.c_str(), pptDescription.c_str(), "\ue7b3",
 			draft.pptDockMask, draft.pptDockDirection, events.pptDockMaskChanged, events.pptDockDirectionChanged);
-		SectionHeader(IA(position.WhiteboardSection).c_str());
-		const std::string whiteboardTitle = IA(position.WhiteboardAutoDock), whiteboardDescription = IA(position.WhiteboardAutoDockE);
-		workspaceRow("##whiteboard-auto-dock", whiteboardTitle.c_str(), whiteboardDescription.c_str(), "\ue70f",
-			draft.whiteboardDockMask, draft.whiteboardDockDirection,
-			events.whiteboardDockMaskChanged, events.whiteboardDockDirectionChanged);
 	}
 
 	static void RenderWindowBehavior(GeneralDraft& draft, GeneralEvents& events)
@@ -1887,6 +1885,58 @@ namespace Inkeys::UI::Setting::Design
 			draft.logMaxSize, { 50, 100, 200, 500, 1024, 0 },
 			{ "50 MB", "100 MB", "200 MB", "500 MB", "1024 MB", IA(keys.MaxSize.Unlimited), IA(keys.Custom) },
 			IA(keys.MaxSize.CustomLabel).c_str(), 102400);
+	}
+
+	static bool CanvasCacheSizeRow(const char* id, const char* title, int& value,
+		int minimum, int maximum, bool editable)
+	{
+		bool changed = false;
+		SettingRow(id, title, nullptr, nullptr, 112.0F, ControlHeight, [&](const LayoutRect&)
+		{
+			ImFluent::BeginDisabled(!editable);
+			// 编辑中的文本由 ImGui 持有，提交前保留上一次保存的容量。
+			auto text = std::to_string(value);
+			const bool entered = TextBox("##value", text, nullptr,
+				ImGuiInputTextFlags_CharsDecimal | ImGuiInputTextFlags_EnterReturnsTrue);
+			const bool committed = entered || ImGui::IsItemDeactivatedAfterEdit();
+			ImFluent::EndDisabled();
+			if (!editable || !committed) return;
+
+			int parsed = 0;
+			const char* end = text.data() + text.size();
+			const auto result = std::from_chars(text.data(), end, parsed);
+			if (result.ptr != end || result.ec == std::errc::invalid_argument) return;
+
+			// 粘贴超宽整数时也按方向钳制，避免窄化后写入错误容量。
+			const int next = result.ec == std::errc::result_out_of_range
+				? (text.front() == '-' ? minimum : maximum) : std::clamp(parsed, minimum, maximum);
+			changed = next != value;
+			value = next;
+		});
+		return changed;
+	}
+
+	static bool RenderCanvasCacheSection(CanvasCacheDraft& draft)
+	{
+		using Limits = Inkeys::CanvasCacheCustomLimits;
+		const auto& keys = I18nKey.SettingsUI.Storage;
+		SectionHeader(IA(keys.CacheSection).c_str());
+		bool changed = ComboRow("canvas-cache-tier", IA(keys.Tier.N).c_str(), IA(keys.E).c_str(), "\ueda2",
+			draft.tier, { IA(keys.Tier.Auto), IA(keys.Tier.Low), IA(keys.Tier.Medium),
+				IA(keys.Tier.High), IA(keys.Tier.Custom) });
+		const bool editable = draft.tier == static_cast<int>(Inkeys::CanvasCacheTier::Custom);
+		const auto unit = " (" + IA(keys.Unit) + ")";
+		changed |= CanvasCacheSizeRow("canvas-cache-undo", (IA(keys.Undo) + unit).c_str(),
+			draft.customUndoMB, Limits::UndoMinMB, Limits::UndoMaxMB, editable);
+		changed |= CanvasCacheSizeRow("canvas-cache-composition", (IA(keys.Composition) + unit).c_str(),
+			draft.customCompositionMB, Limits::CompositionMinMB, Limits::CompositionMaxMB, editable);
+		return changed;
+	}
+
+	bool RenderStorage(CanvasCacheDraft& draft)
+	{
+		PageHeader(IA(I18nKey.SettingsUI.Storage.N).c_str());
+		return RenderCanvasCacheSection(draft);
 	}
 
 	GeneralEvents RenderGeneral(GeneralDraft& draft, NavigationDestination destination)

@@ -119,10 +119,6 @@ namespace
 		if (FAILED(result)) { Inkeys::UI::UI3::ObserveUi3SvgUnknownWrite(context); return; }
 		ObserveNonSvgRectWrite(context, bounds, D2D1_DEFAULT_FLATTENING_TOLERANCE);
 	}
-	[[nodiscard]] auto SharedD2DFactory()
-	{
-		return Inkeys::UI::RenderPipeline::D2DFactory();
-	}
 
 	[[nodiscard]] auto SharedDWriteFactory()
 	{
@@ -265,9 +261,32 @@ void UIRendering::NotifyFrameTargetDiscarded()
 	deviceGeneration = 0;
 }
 
+ID2D1Factory* UIRendering::ContextFactory(ID2D1DeviceContext* context)
+{
+	if (!context) return nullptr;
+	if (context != geometryContext.Get() || geometryGeneration != deviceGeneration)
+	{
+		// 也支持直接传上下文的离屏调用；同一上下文热路径只比较指针和代次。
+		ComPtr<ID2D1Factory> factory;
+		context->GetFactory(&factory);
+		if (factory.Get() != geometryFactory.Get() || geometryGeneration != deviceGeneration)
+		{
+			roundStrokeStyle.Reset();
+			roundStrokeStyleUnavailable = roundStrokeStyleFailureLogged = false;
+			superellipseGeometryCache = {};
+		}
+		geometryFactory = std::move(factory);
+		geometryContext = context;
+		geometryGeneration = deviceGeneration;
+	}
+	return geometryFactory.Get();
+}
+
 void UIRendering::DiscardDeviceDependentCaches()
 {
 	if (services_.resetDeviceCaches) services_.resetDeviceCaches();
+	geometryContext.Reset();
+	geometryFactory.Reset();
 	frameGradientBrushCache.clear();
 	frameDiffuseMaskCache.clear();
 	frameGeometryDiffuseMaskCache.clear();
@@ -715,7 +734,7 @@ bool UIRendering::DrawProgressRing(ID2D1DeviceContext* deviceContext,
 			center.y + radius * sinf(angle));
 		ComPtr<ID2D1PathGeometry> path;
 		ComPtr<ID2D1GeometrySink> sink;
-		auto factory = SharedD2DFactory();
+		auto* factory = ContextFactory(deviceContext);
 		if (!factory || FAILED(factory->CreatePathGeometry(&path))
 			|| FAILED(path->Open(&sink)))
 			return false;
@@ -729,15 +748,15 @@ bool UIRendering::DrawProgressRing(ID2D1DeviceContext* deviceContext,
 		sink->AddArc(arc);
 		sink->EndFigure(D2D1_FIGURE_END_OPEN);
 		if (FAILED(sink->Close())) return false;
-			(Inkeys::UI::UI3::ObserveUi3SvgUnknownWrite(deviceContext), deviceContext)->DrawGeometry(path.Get(), progressBrush, strokeWidth, roundCaps ? GetRoundStrokeStyle() : nullptr);
+			(Inkeys::UI::UI3::ObserveUi3SvgUnknownWrite(deviceContext), deviceContext)->DrawGeometry(path.Get(), progressBrush, strokeWidth, roundCaps ? GetRoundStrokeStyle(deviceContext) : nullptr);
 	} else return false;
 	return true;
 }
 
-ID2D1StrokeStyle* UIRendering::GetRoundStrokeStyle()
+ID2D1StrokeStyle* UIRendering::GetRoundStrokeStyle(ID2D1DeviceContext* context)
 {
-	if (roundStrokeStyle) return roundStrokeStyle.Get();
-	auto factory = SharedD2DFactory();
+	auto* factory = ContextFactory(context ? context : deviceContext.Get());
+	if (factory && roundStrokeStyle) return roundStrokeStyle.Get();
 	if (!factory || roundStrokeStyleUnavailable) return nullptr;
 	D2D1_STROKE_STYLE_PROPERTIES properties = D2D1::StrokeStyleProperties(
 		D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND,
@@ -1923,7 +1942,7 @@ bool UIRendering::Shape(ID2D1DeviceContext* deviceContext, const UiShapeClass& s
 			double fillPct = tarPct * (shape.themeSurface ? material.fillOpacityScale
 				* (shape.residentSurface
 					? ThemeMaterial::ResidentFillOpacityScale(material.lightWeight,
-						shape.lightFillOpacityScale, GetThemeResidentBackgroundOpacityOverride())
+						shape.lightFillOpacityScale, ResidentBackgroundOpacity())
 					: ThemeMaterial::Mix(1.0, shape.lightFillOpacityScale, material.lightWeight)) : 1.0);
 			if (shape.residentSurface)
 			{
@@ -1931,7 +1950,7 @@ bool UIRendering::Shape(ID2D1DeviceContext* deviceContext, const UiShapeClass& s
 				const double visibility = shape.themeSurface ? tarPct / ThemeMaterial::ResidentBaseFillOpacity : 1.0;
 				const double normal = shape.themeSurface ? ThemeMaterial::ResidentBaseFillOpacity
 					* material.fillOpacityScale * ThemeMaterial::ResidentFillOpacityScale(material.lightWeight,
-						shape.lightFillOpacityScale, GetThemeResidentBackgroundOpacityOverride()) : fillPct;
+						shape.lightFillOpacityScale, ResidentBackgroundOpacity()) : fillPct;
 				fillPct = ThemeMaterial::ResolveIdleOpacity(normal,
 					ThemeMaterial::IdleBackgroundOpacity, residentIdleFade) * visibility;
 			}
@@ -1987,9 +2006,9 @@ bool UIRendering::Shape(ID2D1DeviceContext* deviceContext, const UiShapeClass& s
 	return true;
 }
 ID2D1Geometry* UIRendering::GetSuperellipseGeometry(
-	FLOAT x, FLOAT y, FLOAT width, FLOAT height, FLOAT n, int segments)
+	FLOAT x, FLOAT y, FLOAT width, FLOAT height, FLOAT n, int segments, ID2D1DeviceContext* context)
 {
-	auto factory = SharedD2DFactory();
+	auto* factory = ContextFactory(context ? context : deviceContext.Get());
 	if (!factory || width <= 0.0F || height <= 0.0F || n <= 0.0F)
 		return nullptr;
 
@@ -2001,7 +2020,7 @@ ID2D1Geometry* UIRendering::GetSuperellipseGeometry(
 	if (pathChanged)
 	{
 		ComPtr<ID2D1PathGeometry> nextLocalGeometry;
-		const HRESULT hr = Inkeys::UI::UI3::CreateSuperellipsePath(factory.Get(),
+		const HRESULT hr = Inkeys::UI::UI3::CreateSuperellipsePath(factory,
 			width, height, n, segments, &nextLocalGeometry);
 		if (FAILED(hr) || !nextLocalGeometry) return nullptr;
 
@@ -2071,7 +2090,7 @@ bool UIRendering::Superellipse(ID2D1DeviceContext* deviceContext, const UiSupere
 	ID2D1Geometry* geometry = GetSuperellipseGeometry(
 		static_cast<FLOAT>(tarX), static_cast<FLOAT>(tarY),
 		static_cast<FLOAT>(tarW), static_cast<FLOAT>(tarH),
-		static_cast<FLOAT>(tarN), segs);
+		static_cast<FLOAT>(tarN), segs, deviceContext);
 	if (!geometry) return false;
 
 	// Clip
@@ -2097,7 +2116,7 @@ bool UIRendering::Superellipse(ID2D1DeviceContext* deviceContext, const UiSupere
 			double fillPct = tarPct * (superellipse.themeSurface ? material.fillOpacityScale
 				* (superellipse.residentSurface
 					? ThemeMaterial::ResidentFillOpacityScale(material.lightWeight,
-						superellipse.lightFillOpacityScale, GetThemeResidentBackgroundOpacityOverride())
+						superellipse.lightFillOpacityScale, ResidentBackgroundOpacity())
 					: ThemeMaterial::Mix(1.0, superellipse.lightFillOpacityScale, material.lightWeight)) : 1.0);
 			if (superellipse.residentSurface)
 				fillPct = ThemeMaterial::ResolveIdleOpacity(fillPct,

@@ -1,4 +1,4 @@
-module;
+﻿module;
 
 #include <windows.h>
 
@@ -74,8 +74,6 @@ export namespace Inkeys::UI::RenderPipeline
 		PptMiddleLeft,
 		PptMiddleRight,
 		Settings,
-		WhiteboardFreeze,
-		SelectionOverlay,
 		Count,
 	};
 
@@ -263,8 +261,7 @@ export namespace Inkeys::UI::RenderPipeline
 
 	[[nodiscard]] constexpr ClientMask WhiteboardMask() noexcept
 	{
-		return Mask(Client::WhiteboardFreeze)
-			| Mask(Client::PptBottomLeft) | Mask(Client::PptBottomRight);
+		return Mask(Client::PptBottomLeft) | Mask(Client::PptBottomRight);
 	}
 
 	struct DispatchDecision

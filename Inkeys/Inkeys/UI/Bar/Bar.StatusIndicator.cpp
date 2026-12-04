@@ -13,6 +13,7 @@
 #include <chrono>
 #include <cmath>
 #include <deque>
+#include <functional>
 #include <random>
 
 #include <cstdint>
@@ -49,6 +50,7 @@ namespace
 		double progress=-1;
 		bool complete=false;
 		StatusIndicatorRole role=StatusIndicatorRole::None;
+		std::function<bool(BarUISetClass&)> actionCurrent;
 	};
 	std::mutex commandsMutex;
 	std::deque<Command> commands;
@@ -58,7 +60,7 @@ namespace
 	void Queue(Command command)
 	{
 		{ std::lock_guard lock(commandsMutex);commands.push_back(std::move(command)); }
-		barUISet.UpdateRendering(false);
+		DesktopBarInstance().UpdateRendering(false);
 	}
 	COLORREF Accent(std::uint32_t argb) noexcept
 	{ return RGB((argb>>16)&255,(argb>>8)&255,argb&255); }
@@ -145,6 +147,7 @@ bool BarStatusIndicatorPanel::Advance(BarUISetClass& owner,double dt,double spee
 		case CommandKind::Feedback:hovered_=c.hover;pressed_=c.pressed;break;
 		case CommandKind::Outside:model_.ClickOutside(now);break;
 		case CommandKind::Click:
+			if (c.actionCurrent && !c.actionCurrent(owner)) break;
 			if(c.role==StatusIndicatorRole::Capsule)model_.ClickExpanded(c.key,now);
 			else if(model_.ClickDocked(c.key,now)==StatusIndicatorAction::OpenSoftwareVersion)
 				Inkeys::UI::Setting::ShowSoftwareVersion(); // 同橡皮自动粗细齿轮：走设置 Show FIFO 与开屏策略。
@@ -278,14 +281,14 @@ std::chrono::steady_clock::time_point BarStatusIndicatorPanel::PollUpdateSource(
 	nextUpdatePoll_=now+(updateTracker_.IsDownloading()?std::chrono::milliseconds(100):std::chrono::milliseconds(1000));
 	return nextUpdatePoll_;
 }
-std::chrono::steady_clock::time_point BarStatusIndicatorPanel::PollDeadline(std::chrono::steady_clock::time_point now)
+std::chrono::steady_clock::time_point BarStatusIndicatorPanel::PollDeadline(BarUISetClass& owner, std::chrono::steady_clock::time_point now)
 {
 	const auto updatePoll=PollUpdateSource(now);
 	auto ticks=deadlineTicks_.load(std::memory_order_acquire);
 	if(!ticks)return updatePoll;
 	const std::chrono::steady_clock::time_point deadline{std::chrono::steady_clock::duration(ticks)};
 	if(now<deadline)return (std::min)(deadline,updatePoll);
-	if(deadlineTicks_.compare_exchange_strong(ticks,0,std::memory_order_acq_rel))barUISet.UpdateRendering(false);
+	if(deadlineTicks_.compare_exchange_strong(ticks,0,std::memory_order_acq_rel))owner.UpdateRendering(false);
 	return updatePoll;
 }
 bool BarStatusIndicatorPanel::ResetPointerFeedback()
@@ -361,14 +364,38 @@ bool BarStatusIndicatorPanel::Pointer(BarUISetClass& owner,const ExMessage& mess
 	{ Command c;c.kind=CommandKind::Outside;Queue(std::move(c)); }
 	if(result.activate)
 	{
-		Command c;c.kind=CommandKind::Click;c.key=result.activate;c.role=result.activate==hit?role:StatusIndicatorRole::Dock;Queue(std::move(c));
+		Command c;c.kind=CommandKind::Click;c.key=result.activate;c.role=result.activate==hit?role:StatusIndicatorRole::Dock;
+		c.actionCurrent=owner.CaptureInputActionCheck("status-indicator");Queue(std::move(c));
 		if(accepted)*accepted=true;
 	}
 	if(contactPointer&&event==ButtonPointerEvent::Up)ResetPointerFeedback();
 	return hit||result.previousPressed||result.pressed;
 }
 
-bool BarStatusIndicatorPanel::ConsumeCompactMainClick()
+bool BarStatusIndicatorPanel::HitTestPresented(POINT gripPoint) const
+{
+	std::lock_guard lock(presentedMutex_);
+	return HitTestEntries(presented_.entries, gripPoint, presented_.zoom);
+}
+
+bool BarStatusIndicatorPanel::HitTestEntries(const std::vector<StatusIndicatorEntryLayout>& entries,
+	POINT gripPoint, double zoom)
+{
+	const double x = gripPoint.x / zoom, y = gripPoint.y / zoom;
+	for (const auto& entry : entries)
+	{
+		if (entry.opacity < .05) continue;
+		if (entry.shape == StatusIndicatorShape::Text)
+		{
+			if (entry.textOpacity >= .05 && entry.textClip.Width() > .5
+				&& HitRoundedRect(entry.textClip, 0, x, y, 0)) return true;
+		}
+		else if (HitRoundedRect(entry.bounds, entry.radius, x, y, 0)) return true;
+	}
+	return false;
+}
+
+bool BarStatusIndicatorPanel::ConsumeCompactMainClick(BarUISetClass& owner)
 {
 	// 主按钮手势已判定为点击：若小尺寸状态文字正在展示（可收起），改为收起该状态而不折叠主栏。
 	std::uint64_t key=0;
@@ -380,7 +407,7 @@ bool BarStatusIndicatorPanel::ConsumeCompactMainClick()
 				&&item.textClip.Width()>.5){key=item.key;break;}
 	}
 	if(!key)return false;
-	Command c;c.kind=CommandKind::Click;c.key=key;c.role=StatusIndicatorRole::Capsule;Queue(std::move(c));
+	Command c;c.kind=CommandKind::Click;c.key=key;c.role=StatusIndicatorRole::Capsule;c.actionCurrent=owner.CaptureInputActionCheck("status-indicator-collapse");Queue(std::move(c));
 	return true;
 }
 
@@ -409,7 +436,7 @@ void BarStatusIndicatorPanel::DrawStroke(UIRendering& renderer,ID2D1DeviceContex
 	if(!renderer.DrawPointLightFrame(context,color,theme,UiFrameLightColorEnum::Frame,true,1,-1,opacity,opacity,width,nullptr,geometry,variant))
 	{
 		brush_->SetColor(D2D1::ColorF(GetRValue(color)/255.f,GetGValue(color)/255.f,GetBValue(color)/255.f,static_cast<FLOAT>(std::clamp(opacity,0.0,1.0))));
-		context->DrawGeometry(geometry,brush_.Get(),width,renderer.GetRoundStrokeStyle());
+		context->DrawGeometry(geometry,brush_.Get(),width,renderer.GetRoundStrokeStyle(context));
 	}
 }
 
@@ -418,11 +445,11 @@ void BarStatusIndicatorPanel::DrawRing(UIRendering& renderer,ID2D1DeviceContext*
 	if(std::none_of(layout_.rings.begin(),layout_.rings.end(),[](const auto& ring){return ring.opacity>0;}))return;
 	const double width=main.w.val*zoom_,height=main.h.val*zoom_,n=main.n->val;
 	const std::array<double,3> key{width,height,n};
-	ComPtr<ID2D1Factory> factory;context->GetFactory(&factory);
+	auto* factory=ringFactory_.Get();
 	if(!ringGeometry_||ringKey_!=key)
 	{
 		ringGeometry_.Reset();
-		if(FAILED(Inkeys::UI::UI3::CreateSuperellipsePath(factory.Get(),static_cast<FLOAT>(width),static_cast<FLOAT>(height),static_cast<FLOAT>(n),128,&ringGeometry_)))ringGeometry_.Reset();
+		if(FAILED(Inkeys::UI::UI3::CreateSuperellipsePath(factory,static_cast<FLOAT>(width),static_cast<FLOAT>(height),static_cast<FLOAT>(n),128,&ringGeometry_)))ringGeometry_.Reset();
 		ringKey_=key;
 	}
 	if(!ringGeometry_)return;
@@ -473,19 +500,20 @@ void BarStatusIndicatorPanel::Draw(UIRendering& renderer,ID2D1DeviceContext* con
 		}
 		initialized_=true;
 	}
-	if(deviceGeneration_!=renderer.GetDeviceGeneration())
+	auto* factory=renderer.ContextFactory(context);
+	if(ringFactory_.Get()!=factory||deviceGeneration_!=renderer.GetDeviceGeneration())
 	{
+		ringFactory_=factory;
 		brush_.Reset();ringGeometry_.Reset();for(auto& icon:icons_)icon.ResetCache();deviceGeneration_=renderer.GetDeviceGeneration();
 	}
 	if(!brush_&&FAILED(context->CreateSolidColorBrush(D2D1::ColorF(1,1,1,1),&brush_)))return;
 	const double material=ThemeMaterial::ClampWeight(lightMaterial);
 	// 强调色边框/图标/文字均属常驻内容：跟随用户内容透明度与 PPT 闲置淡化。
-	const double residentContent=GetThemeResidentContentOpacity();
+	const double residentContent=renderer.ResidentContentOpacity();
 	const double content=ThemeMaterial::ResolveIdleOpacity(residentContent,ThemeMaterial::IdleContentOpacity,renderer.GetResidentIdleFade());
 	DrawRing(renderer,context,main,material,content);
 	if(layout_.entries.empty())return;
 
-	ComPtr<ID2D1Factory> factory;context->GetFactory(&factory);
 	const auto rounded=[&](const StatusIndicatorEntryLayout& item)
 	{
 		const auto r=Pixels(item.bounds,zoom_);const FLOAT radius=static_cast<FLOAT>(item.radius*zoom_);

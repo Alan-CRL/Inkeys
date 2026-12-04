@@ -14,11 +14,58 @@
 export module Inkeys.UI.Bar.SurfaceLayout;
 
 export import Inkeys.UI.Bar.Metrics;
+import Inkeys.UI.Bar.BottomDock;
 
 using namespace Inkeys::UI::UI3;
 
 export namespace Inkeys::UI::Bar
 {
+	struct WhiteboardControlsLayout
+	{
+		RECT mainBar, leftPager, rightPager;
+		bool showRightPager;
+	};
+
+	// 白板底栏以描边包络为准，纹理损伤矩形还包含阴影及抗锯齿留白。
+	[[nodiscard]] inline RECT WhiteboardStrokeBounds(double x, double y, double width, double height,
+		double stroke, double scale) noexcept
+	{
+		const double half = stroke * 0.5;
+		return {static_cast<LONG>(std::floor((x-half)*scale)), static_cast<LONG>(std::floor((y-half)*scale)),
+			static_cast<LONG>(std::ceil((x+width+half)*scale)), static_cast<LONG>(std::ceil((y+height+half)*scale))};
+	}
+
+	// 底栏描边贴着已知整数像素线。纵向直接在像素域求包络，避免 DIP 往返让 ceil 多取一行。
+	[[nodiscard]] inline RECT WhiteboardDockedBodyBounds(double x, LONG dockLine, double width,
+		double height, double stroke, double scale) noexcept
+	{
+		const double half = stroke * 0.5;
+		return {static_cast<LONG>(std::floor((x-half)*scale)), dockLine-static_cast<LONG>(std::ceil((height+stroke)*scale)),
+			static_cast<LONG>(std::ceil((x+width+half)*scale)), dockLine};
+	}
+
+	[[nodiscard]] inline WhiteboardControlsLayout ResolveWhiteboardControlsLayout(
+		SIZE client, SIZE mainContent, BarSizeMode mode, double dpiScale, double uiScale) noexcept
+	{
+		const LONG gap = std::lround(ButtonGapDip * uiScale);
+		const LONG pagerBottomInset = std::lround(ButtonGapDip * dpiScale);
+		const double heightDip = BarWhiteboardPaginationHeight(mode);
+		const LONG pagerHeight = std::lround(heightDip * uiScale);
+		// 分页按描边外沿贴底；主栏沿用居中底栏的屏幕 DIP 边距。
+		const LONG pagerTop = client.cy - pagerBottomInset -
+			static_cast<LONG>(std::ceil((heightDip + ButtonFrameThicknessDip / 2) * uiScale));
+		const LONG rightEdge = client.cx - gap;
+		RECT left{gap, pagerTop, gap + std::lround(BarWhiteboardPaginationLeftWidth(mode) * uiScale), pagerTop + pagerHeight};
+		RECT right{rightEdge - std::lround(BarWhiteboardPaginationWidth(mode) * uiScale), pagerTop, rightEdge, left.bottom};
+		const LONG bottom = client.cy - std::lround(BarWhiteboardBottomInsetDip * dpiScale);
+		LONG x = (client.cx - mainContent.cx) / 2;
+		const bool overlapsLeft = x < left.right + gap;
+		const bool showRight = !overlapsLeft && x + mainContent.cx + gap <= right.left;
+		// 左侧还有更多菜单，必须保留；即使主栏因此越过客户区右边也不再夹回。
+		if (overlapsLeft) x = left.right + gap;
+		return {{x, bottom - mainContent.cy, x + mainContent.cx, bottom}, left, right, showRight};
+	}
+
 	struct BarSurfacePoint
 	{
 		double x = 0.0;

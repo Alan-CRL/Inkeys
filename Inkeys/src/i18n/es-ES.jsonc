@@ -472,6 +472,24 @@
         }
       }
     },
+    "Storage":
+    {
+      "N": "Almacenamiento",
+      "CacheSection": "Caché del lienzo",
+      "Tier":
+      {
+        "N": "Nivel de caché",
+        "Auto": "Automático",
+        "Low": "Bajo",
+        "Medium": "Medio",
+        "High": "Alto",
+        "Custom": "Personalizado"
+      },
+      "Undo": "Caché de deshacer",
+      "Composition": "Caché de composición",
+      "E": "Una caché mayor da más fluidez al pasar de página, desplazar el lienzo y deshacer, a costa de usar más memoria gráfica.",
+      "Unit": "MB"
+    },
     "Logs":
     {
       "OutputSection": "Salida de registros",
@@ -1037,7 +1055,6 @@
     {
       "DesktopSection": "Escritorio",
       "PptSection": "Presentación",
-      "WhiteboardSection": "Pizarra",
       "StartupE": "Define dónde aparece la barra en el próximo inicio. La barra superior centrada es solo una posición inicial y no se acopla.",
       "TypeBottomBar": "Barra inferior centrada",
       "TypeTopBar": "Barra superior centrada",
@@ -1050,8 +1067,6 @@
       "FloatBottomCenter": "Centro inferior",
       "PptAutoDock": "Entrar en modo de barra inferior centrada al iniciar la presentación",
       "PptAutoDockE": "Si antes la barra está en un estado marcado, se convierte en una barra inferior centrada y expandida al iniciar la presentación y se restaura al terminar.",
-      "WhiteboardAutoDock": "Entrar en modo de barra inferior centrada al abrir la pizarra",
-      "WhiteboardAutoDockE": "Si antes la barra está en un estado marcado, se convierte en una barra inferior centrada y expandida al abrir la pizarra y se restaura al cerrarla.",
       "StateBottom": "Estado de barra inferior",
       "StateBottomFolded": "Estado de barra inferior (contraída)",
       "StateFloating": "Estado de ventana flotante",
@@ -1647,6 +1662,12 @@
         "ConfirmWildPointer": "Accede de inmediato a un puntero no válido y bloquea la aplicación, que se gestiona según la opción actual de gestión de fallos. ¿Continuar?",
         "ConfirmDraw3Fatal": "Hace que el hilo de dibujo lance un error grave y se detenga; la aplicación se gestiona según la opción actual. ¿Continuar?",
         "ConfirmUiHang": "Bloquea el hilo de la interfaz durante 20 segundos; tras unos 15 segundos se aplica la opción actual de gestión de fallos. ¿Continuar?"
+      },
+      "WindowSnapshot":
+      {
+        "N": "Captura de ventanas",
+        "Record": "Registrar captura de ventanas",
+        "Pending": "Se registrará en 5 segundos"
       },
       "ConsoleSection": "Salida del registro de depuración",
       "CanvasInformation": "Información de inicialización del lienzo",

@@ -1,4 +1,34 @@
-﻿	int RunPanScrollTest(bool withSwapChain) noexcept
+﻿	// 迁移前的 backbuffer 画法，只供像素隔离与平移对照用例使用。
+		template <class DrawDebugMarkers>
+		void DrawReferenceFrameOverlays(InkRenderer& renderer, const FrameOverlaySet& overlays,
+			std::span<const LaserTipVisual> laserTips, std::span<const DrawingCursorVisual> cursors,
+			float dpiScale, DrawDebugMarkers&& drawDebugMarkers)
+		{
+			for (const FrameOverlay& overlay : overlays.Items())
+			{
+				if (!overlay.redraw) continue;
+				switch (overlay.kind)
+				{
+				case FrameOverlayKind::LaserTip:
+					// 一个列表项覆盖全部激光笔尖（主指针与各触摸激光），范围是它们的并集。
+					for (const LaserTipVisual& visual : laserTips)
+					{
+						ConfigureLaserRendererStyle(renderer, visual.visualStyle, dpiScale);
+						renderer.DrawLaserDots(std::span<const LaserDot>(&visual.dot, 1));
+					}
+					break;
+				case FrameOverlayKind::DrawingCursor:
+					if (overlay.payloadIndex < cursors.size())
+						renderer.DrawTransientDrawingCursor(cursors[overlay.payloadIndex]);
+					break;
+				case FrameOverlayKind::DebugMarker:
+					drawDebugMarkers();
+					break;
+				}
+			}
+		}
+
+	int RunPanScrollTest(bool withSwapChain) noexcept
 	{
 		try
 		{
@@ -293,7 +323,7 @@
 					crumble = { left + 50, 235, left + 69, 253 };
 					require(renderer.CaptureCanvasClearSnapshot(), "capture shatter frame");
 				}
-				CollectPanOverlayBounds(frame.overlays, layers, stable, particles, waves, frameOverlays, plate, crumble, renderer.OperatorContentBounds(renderer.layerL0), renderer.OperatorContentBounds(renderer.layerL1));
+				CollectPanOverlayBounds(frame.overlays, layers, stable, particles, waves, frameOverlays.Items(), plate, crumble, renderer.OperatorContentBounds(renderer.layerL0), renderer.OperatorContentBounds(renderer.layerL1));
 				DCompScrollRect scroll{};
 				const auto plan = PlanPanPresentation(anchor, frame, receipt, true, width, height, scroll, dirty);
 				const auto expected = drawPattern && sample.plan == PanPresentPlan::Scroll ? PanPresentPlan::Full : sample.plan;
@@ -308,14 +338,18 @@
 				dirty.ClipTo(width, height);
 				dirty.Normalize(kCompositeDirtyCost);
 				if (plan == PanPresentPlan::Scroll && dirty.Area() < static_cast<long long>(width) * height) ++partialScrolls;
-				const auto compose = [&](std::span<const RECT> rects, RECT combined)
+				const auto compose = [&](std::span<const RECT> rects, RECT combined, bool reference)
 				{
-					for (const auto& rect : rects)
-						renderer.CopyResource(renderer.backBufferTexture.Get(), renderer.layerL2Texture.Get(), rect);
-					for (const auto& rect : rects)
-						require(renderer.CompositeOverviewPlaceholder(placeholder, rect), "compose placeholder");
-					require(ApplyActiveOperatorLayers(renderer, renderer.backBufferRTV.Get(), rects, OperatorLayerMergeMode::CoverageUnion),
-						"compose wet layers");
+					if (reference)
+					{
+						for (const auto& rect : rects)
+							renderer.CopyResource(renderer.backBufferTexture.Get(), renderer.layerL2Texture.Get(), rect);
+						for (const auto& rect : rects)
+							require(renderer.CompositeOverviewPlaceholder(placeholder, rect), "compose placeholder");
+						require(renderer.ApplyActiveOperatorLayers(renderer.backBufferRTV.Get(), rects, OperatorLayerMergeMode::CoverageUnion),
+							"compose wet layers");
+					}
+					else require(renderer.ResolveInkRegions(rects, false, &placeholder), "resolve scrolling ink regions");
 					for (const auto& rect : rects) require(renderer.DrawDebugPlateUnder(rect), "compose debug plate");
 					for (const auto& rect : rects) require(renderer.DrawWhiteboardPatternUnder(pattern, rect), "compose whiteboard pattern");
 					if (!IsEmptyRect(crumble))
@@ -342,7 +376,7 @@
 				result.scrollRect = scroll.destination;
 				result.offset = scroll.offset;
 				result.dirty.assign(dirty.Rects().begin(), dirty.Rects().end());
-				compose(std::span<const RECT>(&bounds, 1), bounds);
+				compose(std::span<const RECT>(&bounds, 1), bounds, true);
 				result.pixels = read();
 				if (!drawPattern && step == undoStep)
 				{
@@ -374,7 +408,7 @@
 								[](bool pixelDirty) { return pixelDirty; }), "scroll must redraw the entire invalid region");
 				}
 				upload(renderer.backBufferTexture.Get(), base);
-				compose(result.dirty, dirty.Bounds());
+				compose(result.dirty, dirty.Bounds(), false);
 				const auto poisoned = read();
 				for (size_t i = 0; i < poisoned.size(); ++i)
 					require(poisoned[i] == (modified[i] ? result.pixels[i] : sentinel), "dirty write or outside sentinel mismatch");
@@ -388,7 +422,7 @@
 							r.right - r.left, base.data() + y * width + r.left);
 				}
 				upload(renderer.backBufferTexture.Get(), base);
-				compose(result.dirty, dirty.Bounds());
+				compose(result.dirty, dirty.Bounds(), false);
 				const auto actual = read();
 				require(actual == result.pixels, "scroll-plus-dirty frame differs from full composition");
 				receipt.Presented(result.fail ? E_FAIL : S_OK);
@@ -400,7 +434,7 @@
 				}
 				frames.push_back(std::move(result));
 			};
-			// 同一序列分别覆盖默认 Freeze 归属的局部滚动和 Draw3 后备图案的整帧回退。
+			// 同一序列分别覆盖无图案时的局部滚动和 Draw3 后备图案的整帧回退。
 			for (const bool drawPattern : { false, true })
 			{
 				anchor = {};
@@ -410,8 +444,7 @@
 			if (withSwapChain) require(RunDCompScrollComparison(device.Get(), context.Get(), width, height, frames),
 				"real hidden composition swap chains");
 
-			// C3a：叠加物经生产入口 DrawFrameOverlays 只写 backbuffer。L2 是热前像的来源，概览与页面历史
-			// 由 CPU 文档重建；画光标前后 L2 逐像素不变、backbuffer 确有变化，即可证明叠加物不进这三者。
+			// 先保留旧画法的像素参照，再验证生产光标块有相同实心像素，且不会污染画布与 L2。
 			{
 				D3D11_TEXTURE2D_DESC l2Desc{};
 				renderer.layerL2Texture->GetDesc(&l2Desc);
@@ -450,11 +483,35 @@
 					DrawingCursorVisualBounds(isolationCursor, width, height), true });
 				isolationOverlays.Add({ FrameOverlayKind::DebugMarker, RECT{}, true, 0, false });
 				int markerCalls = 0;
-				DrawFrameOverlays(renderer, isolationOverlays, std::span<const LaserTipVisual>{}, isolationCursors, 1.0f,
+				DrawReferenceFrameOverlays(renderer, isolationOverlays, std::span<const LaserTipVisual>{}, isolationCursors, 1.0f,
 					[&] { ++markerCalls; });
 				require(markerCalls == 1, "overlay entry draws debug markers once");
 				require(readL2() == l2Before, "frame overlays never write L2");
-				require(read() != backBefore, "frame overlays draw into the back buffer");
+				const auto reference = read();
+				require(reference != backBefore, "reference frame overlays draw into the back buffer");
+				upload(renderer.backBufferTexture.Get(), backBefore);
+				const auto& overlay = isolationOverlays.Items()[1];
+				const SIZE extent{overlay.bounds.right - overlay.bounds.left, overlay.bounds.bottom - overlay.bounds.top};
+				D3D11_TEXTURE2D_DESC tileDesc{};
+				tileDesc.Width = UINT(extent.cx);
+				tileDesc.Height = UINT(extent.cy);
+				tileDesc.MipLevels = tileDesc.ArraySize = tileDesc.SampleDesc.Count = 1;
+				tileDesc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+				tileDesc.BindFlags = D3D11_BIND_RENDER_TARGET;
+				ComPtr<ID3D11Texture2D> tile;
+				require(SUCCEEDED(device->CreateTexture2D(&tileDesc, nullptr, tile.GetAddressOf())), "create isolation cursor tile");
+				const auto content = LocalCursorTile(overlay, {}, isolationCursors, {});
+				require(SUCCEEDED(renderer.DrawCursorTile(tile.Get(), 0, {}, extent, extent,
+					[&] { return PaintCursorTile(renderer, content); })), "paint isolated cursor from frame description");
+				require(readL2() == l2Before && read() == backBefore, "cursor layer leaves both L2 and canvas unchanged");
+				context->CopySubresourceRegion(staging.Get(), 0, overlay.bounds.left, overlay.bounds.top, 0, tile.Get(), 0, nullptr);
+				D3D11_MAPPED_SUBRESOURCE mapped{};
+				require(SUCCEEDED(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped)), "map isolated cursor");
+				const auto* row = reinterpret_cast<const std::uint32_t*>(static_cast<const BYTE*>(mapped.pData) + 140 * mapped.RowPitch);
+				const auto center = row[120];
+				context->Unmap(staging.Get(), 0);
+				require(center == reference[140 * width + 120] && center != backBefore[140 * width + 120],
+					"visible cursor pixel moved from the canvas to its tile");
 			}
 			return 0;
 		}

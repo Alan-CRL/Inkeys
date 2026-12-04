@@ -8,6 +8,7 @@
 #include <atomic>
 #include <cstdint>
 #include <deque>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -27,6 +28,7 @@ import Inkeys.Drawing.Draw3.contact_input;
 import Inkeys.Drawing.Draw3.desktop_ink_snapshots;
 import Inkeys.Drawing.Draw3.pen_cursor;
 export import Inkeys.Drawing.Draw3.paged_ink_store;
+export import Inkeys.Drawing.Draw3.canvas_command;
 
 namespace Inkeys::Drawing::Draw3 { class TouchpadNavigationOwner; class TouchpadInteractionOwner; }
 
@@ -41,6 +43,7 @@ export namespace Inkeys::Drawing::Draw3
 	// 无 HWND：关闭停止握手的原句柄后，独立通知仍可唤醒同一内核事件。
 	int RunTouchpadOwnerNotificationProductionProbe() noexcept;
 	int RunTouchpadIngressProductionProbe() noexcept;
+	int RunCursorPresentationTakeoverProbe() noexcept;
 	// 表示当前选择或活动 contact 锁定的绘制工具。
 	enum class DrawingTool
 	{
@@ -103,51 +106,6 @@ export namespace Inkeys::Drawing::Draw3
 		draw3::shapes::ShapeStyle shapeStyle;
 	};
 
-	enum class CanvasCommandType : uint8_t
-	{
-		Clear,
-		Undo,
-		NextPage,
-		PreviousPage,
-		Redo = 5, // 场景诊断沿用原编号。
-		SetPage,
-		SetWorkspace,
-		SetPresentationTarget,
-		DesktopPersistenceCompleted,
-		PresentationPersistenceCompleted,
-		PrepareExitAutoSave,
-		SetWhiteboardTheme,
-		ShapeInteraction = 14, // 保留场景诊断中的命令编号。
-		ShortcutFence,
-		RePresentWhiteboardPage, // 冷页失败只补原白板页呈现，不执行绝对切页。
-	};
-
-	struct PresentationPagedCompletion
-	{
-		Bridge::PresentationKey key;
-		PagedInkCompletion completion;
-	};
-
-	struct CanvasCommand
-	{
-		CanvasCommandType type = CanvasCommandType::Undo;
-		std::shared_ptr<const ShapeUiAction> shapeAction;
-		std::size_t pageIndex = 0;
-		std::uint8_t workspace = 0;
-		WhiteboardTheme whiteboardTheme;
-		std::uint64_t whiteboardGeneration = 0;
-		std::shared_ptr<const Bridge::PresentationTarget> presentationTarget;
-		std::shared_ptr<const Shortcuts::Request> shortcut;
-		std::optional<DesktopInkCompletion> desktopPersistenceCompletion;
-		std::optional<PresentationPagedCompletion> presentationPersistenceCompletion;
-		// 为真时，CPU 已在目标场景也要补发 ready。普通同场景命令保持假，避免每次撤销都补发。
-		bool sceneClosedAdmission = false;
-		// 普通业务绑定已接受时的场景；前缀准备失败时不得改动其他文稿。
-		bool requireSceneMatch = false;
-		bool explicitRecoveryRetry = false;
-		std::uint64_t recoveryRevision = 0;
-	};
-
 	using SetExtendedStyleFlagsCallback = bool(*)(
 		void* context, DWORD setMask, DWORD clearMask);
 
@@ -164,6 +122,10 @@ export namespace Inkeys::Drawing::Draw3
 		~WindowController() override;
 		// 产品路径只附着 Window Service 已创建的 HWND，不取得窗口生命周期所有权。
 		bool AttachExternal(HWND window, ExternalWindowCallbacks callbacks = {});
+		// 旧窗口 owner 在停产后串行交接；命令与存储回执仍属于同一 Host。
+		bool RetargetExternal(HWND window);
+		bool RequestExternalRetarget(HWND window);
+		bool DrainExternalInput(bool* ownerAcknowledged = nullptr) noexcept;
 		void DetachExternal() noexcept;
 		LRESULT HandleExternalMessage(HWND window, UINT message, WPARAM wParam, LPARAM lParam);
 #if defined(DRAW3_RTS_DIAGNOSTICS)
@@ -177,6 +139,10 @@ export namespace Inkeys::Drawing::Draw3
 		void CloseMouseInputAdmission() noexcept;
 		// DM 仅由 HWND owner 调用，绘制线程只交换带 epoch 的累计位移。
 		TouchpadAvailability StartTouchpadNavigation(TouchpadEntry entry) noexcept;
+		// 窗口线程只读已上屏布局的不可变副本，不回调绘制线程对象。
+		void SetControlNavigationHitTest(std::function<bool(POINT)> hitTest);
+		bool ControlAllowsNavigation(POINT client) const;
+		bool ControlAllowsTouchpadNavigation(HWND window) const;
 		void SetTouchpadNavigationEnabled(bool enabled, bool inertiaAllowed) noexcept;
 		void CancelTouchpadNavigation(std::int64_t takeoverQpc = 0) noexcept;
 		void RequestTouchpadNavigationUpdate() noexcept;
@@ -290,6 +256,8 @@ export namespace Inkeys::Drawing::Draw3
 		DrawingTool EffectiveDrawingCursorTool() const noexcept;
 		// 返回当前视觉归属；Touch 只暂时覆盖，不写入持久 Pen/Mouse owner。
 		DrawingCursorPointerAuthority CursorOwner() const noexcept;
+		CursorPresentation QueryCursorPresentation(Bridge::Workspace workspace, bool mouseDragging) const noexcept;
+		void QueueSystemCursorRefresh() noexcept;
 		bool ReadPenCursorSample(DrawingCursorSample& sample, bool* suppressed = nullptr) const noexcept;
 		bool ReadMouseCursorSample(DrawingCursorSample& sample) const noexcept;
 		// 仅由Host隐藏注入门调用；复用正常光标发布，不安装真实鼠标离窗跟踪。
@@ -303,9 +271,17 @@ export namespace Inkeys::Drawing::Draw3
 		void SuppressPenContactForTouchPan() noexcept;
 		bool PenContactSuppressedForTouchPan() const noexcept;
 		void NotifyTouchContactBegin() noexcept override;
-		void NotifyCanvasContactDown() noexcept override { if (canvasContactDown) canvasContactDown(); }
-		// Host 在输入生产者启动前设置；回调只发布异步 UI 请求。
-		void (*canvasContactDown)() = nullptr;
+		void NotifyCanvasContactDown() noexcept override
+		{
+			// 输入生产者只发撤下通知；分页的可变状态由 Draw3 线程处理。
+			if (watchCanvasContactDown_.exchange(false))
+			{
+				canvasContactDownPending_.store(true);
+				if (auto* input = inputCoordinator_.load()) input->PublishLayerWake();
+			}
+		}
+		void WatchCanvasContactDown(bool watch) noexcept { watchCanvasContactDown_.store(watch); }
+		bool ConsumeCanvasContactDown() noexcept { return canvasContactDownPending_.exchange(false); }
 		void NotifyTouchContactEnd() noexcept override;
 		void PublishPenCursorSample(const DrawingCursorSample& sample) noexcept override;
 		void ClearPenCursorSample() noexcept override;
@@ -332,6 +308,8 @@ export namespace Inkeys::Drawing::Draw3
 		bool ExitRequested() const;
 
 	private:
+		bool BindExternalWindow(HWND window, bool retarget);
+		bool SendMouseOwnerOperation(WPARAM operation) noexcept;
 		LRESULT HandleWindowMessage(HWND window, UINT message, WPARAM wParam, LPARAM lParam);
 		struct PointerDevice
 		{
@@ -374,7 +352,6 @@ export namespace Inkeys::Drawing::Draw3
 		void HandleCompatibilityMouse(HWND window, UINT message, WPARAM wParam, LPARAM lParam);
 		void RequestControlWake();
 		void QueueCanvasCommand(CanvasCommand command);
-		void QueueSystemCursorRefresh() noexcept;
 		void RestoreTabletInputProperty(HWND window) noexcept;
 		void SetDrawingCursorOwner(DrawingCursorPointerAuthority owner) noexcept;
 		void SetTouchCursorSuppressed(bool suppressed) noexcept;
@@ -385,7 +362,7 @@ export namespace Inkeys::Drawing::Draw3
 			uint64_t token, bool fromRts, uint32_t pointerContactId = 0) noexcept;
 		void NotifyTouchContactBegin(bool trackActiveContact,
 			uint32_t touchBarrierTick) noexcept;
-		void PublishMouseCursorSample(const DrawingCursorSample& sample) noexcept;
+		void PublishMouseCursorSample(const DrawingCursorSample& sample, bool testInjected = false) noexcept;
 		void ClearMouseCursorSample() noexcept;
 		bool ShouldIgnoreMouseCursorMessage(bool promotedPointerMessage,
 			bool penSampleValid, bool touchBarrierKnown,
@@ -409,10 +386,12 @@ export namespace Inkeys::Drawing::Draw3
 		std::atomic_bool mouseCompatibilitySelected_ = false;
 		std::atomic_bool mouseOwnerStopped_ = true;
 		std::atomic_bool mouseStartAllowed_ = false;
-		HANDLE mouseOwnerControlEvents_[2] = {};
-		std::atomic_bool mouseOwnerControlSucceeded_[2] = {};
+		HANDLE mouseOwnerControlEvents_[3] = {};
+		std::atomic_bool mouseOwnerControlSucceeded_[3] = {};
+		bool releasingMouseCapture_ = false; // owner 主动释放已终态捕获时，不取消刚排队的 Up。
 		unsigned mouseDispatchDepth_ = 0; // 仅 owner；直接停止不能等待自己的外层输入回调。
 		DWORD mouseStartTick_ = 0; // 仅 owner 读写，拒绝模式就绪前已经排队的 Down。
+		std::atomic<std::shared_ptr<const std::function<bool(POINT)>>> controlNavigationHitTest_;
 		std::shared_ptr<Detail::TouchpadNavigationBridge> touchpadNavigationBridge_ =
 			std::make_shared<Detail::TouchpadNavigationBridge>();
 		// 以下 COM holder 只由 owner 创建/清理，Host 必须取得 Stop 确认后才能销毁本对象。
@@ -432,6 +411,10 @@ export namespace Inkeys::Drawing::Draw3
 		unsigned touchpadDispatchDepth_ = 0; // 仅 owner，避免在 COM 嵌套回调中提前确认停止。
 		std::atomic<HWND> window_ = nullptr;
 		// 外部 HWND 的消息来自 Window Service 线程，绘制线程也会读取该状态。
+		std::mutex retargetMutex_;
+		HWND retargetDestination_ = nullptr;
+		UINT_PTR retargetSequence_ = 0;
+		bool retargetSucceeded_ = false;
 		std::atomic<bool> externalWindow_ = false;
 		std::atomic<HANDLE> previousTabletInputProperty_ = nullptr;
 		std::atomic<bool> tabletInputPropertyInstalled_ = false;
@@ -536,6 +519,7 @@ export namespace Inkeys::Drawing::Draw3
 		std::atomic<bool> lastCursorTracePointerTypeKnown_ = false;
 #endif
 		std::atomic<ContactInputCoordinator*> inputCoordinator_ = nullptr;
+		std::atomic_bool watchCanvasContactDown_{false}, canvasContactDownPending_{false};
 		DrawingCursorSampleMailbox penCursorSample_;
 		DrawingCursorSampleMailbox mouseCursorSample_;
 		DrawingCursorAppearance penCursorAppearance_ = {};

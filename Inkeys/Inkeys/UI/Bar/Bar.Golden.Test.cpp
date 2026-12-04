@@ -41,7 +41,6 @@ module Inkeys.UI.Bar;
 import :Main;
 import :Scene;
 import :Theme;
-import :Atomic;
 import Inkeys.UI.PageControl;
 import Inkeys.UI.RenderPipeline;
 import Inkeys.Text.Font;
@@ -245,9 +244,9 @@ namespace Inkeys::UI::Bar
 			// PositionUpdate 等生产入口仍使用全局 owner；早期 CLI 无订阅/worker，原址重建
 			// 保证面板、缓存、按压和候选帧全部从相同初值开始，不能沿用上一场景的动画历史。
 			SetThemeStyleSource(nullptr);
-			std::destroy_at(&barUISet);
-			std::construct_at(&barUISet);
-			auto& owner = barUISet;
+			std::destroy_at(&DesktopBarInstance());
+			std::construct_at(&DesktopBarInstance());
+			auto& owner = DesktopBarInstance();
 			owner.barStyle.requestedDarkStyle = scene.dark;
 			owner.barStyle.darkStyle = scene.dark;
 			owner.barStyle.requestedBackgroundOpacity = 0; owner.barStyle.backgroundOpacity = 0;
@@ -263,7 +262,7 @@ namespace Inkeys::UI::Bar
 			BarUiEdgeLightingEnabled = true; BarUiDynamicEdgeLightingEnabled = false;
 			BarUiDebugModeEnabled = false; BarUiDebugFrameRateEnabled = false;
 			SetStatusIndicatorOptions(false, false, false, false);
-			BarAtomic::sustainFlag = false; BarAtomic::renderOnceFlag = true;
+			owner.frameSignals.sustainFlag = false; owner.frameSignals.renderOnceFlag = true;
 			SetPptPresentationActive(false); SetWhiteboardActive(false); SetCurrentPageHasContent(false);
 			Inkeys::Drawing::Draw3::PublishShapeUiSnapshot({});
 			SurfaceSharedLighting lighting{};
@@ -286,7 +285,7 @@ namespace Inkeys::UI::Bar
 		// host 非空时由第二宿主测试复用同一份搭建：只多接内容重放回调、读回通知与静止后的接手点。
 		HRESULT RenderMain(const Scene& scene, Pixels& pixels, const BarGoldenMainSceneHost* host = nullptr)
 		{
-			auto& owner = barUISet;
+			auto& owner = DesktopBarInstance();
 			const auto* drawMatch = host && host->drawMatch ? &*host->drawMatch : nullptr;
 			if (drawMatch)
 			{
@@ -424,7 +423,7 @@ namespace Inkeys::UI::Bar
 				owner.UpdateRendering(false);
 			}
 			if (!advance(360)) return E_FAIL;
-			capture = true; BarAtomic::renderOnceFlag = true;
+			capture = true; owner.frameSignals.renderOnceFlag = true;
 			owner.UpdateRendering(false);
 			if (!advance(1) || result == Pipeline::FrameResult::Retry || !pixels.Valid()) return E_FAIL;
 			// 防止“场景名正确、实际面板没打开”的空基线混入 manifest。
@@ -469,7 +468,7 @@ namespace Inkeys::UI::Bar
 			const auto previousBytes = pixels.bytes;
 			capture = false;
 			if (!advance(120)) return E_FAIL;
-			capture = true; BarAtomic::renderOnceFlag = true; owner.UpdateRendering(false);
+			capture = true; owner.frameSignals.renderOnceFlag = true; owner.UpdateRendering(false);
 			pixels = {}; // 第二次必须收到新的真实提交，不能用上次缓冲冒充静止帧。
 			if (!advance(1) || result == Pipeline::FrameResult::Retry || !pixels.Valid()) return E_FAIL;
 			if (pixels.size.cx != previousSize.cx || pixels.size.cy != previousSize.cy || pixels.bytes != previousBytes) return S_FALSE;
@@ -478,7 +477,7 @@ namespace Inkeys::UI::Bar
 				// 第二宿主测试从静止态接手：每次强制渲染一帧，并要求收到新的真实提交。
 				const auto renderFrame = [&]
 				{
-					capture = true; pixels = {}; BarAtomic::renderOnceFlag = true; owner.UpdateRendering(false);
+					capture = true; pixels = {}; owner.frameSignals.renderOnceFlag = true; owner.UpdateRendering(false);
 					return advance(1) && result != Pipeline::FrameResult::Retry && pixels.Valid();
 				};
 				if (host->settledNatural)
@@ -516,7 +515,7 @@ namespace Inkeys::UI::Bar
 					owner.barState.drawAttributeBar.colorPickerOpen = false;
 				owner.barButtonSet.StateUpdate(); owner.UpdateRendering(false);
 				if (!advance(240)) return E_FAIL;
-				capture = true; pixels = {}; BarAtomic::renderOnceFlag = true; owner.UpdateRendering(false);
+				capture = true; pixels = {}; owner.frameSignals.renderOnceFlag = true; owner.UpdateRendering(false);
 				if (!advance(1) || result == Pipeline::FrameResult::Retry || !pixels.Valid()
 					|| (pixels.size.cx == expected.size.cx && pixels.size.cy == expected.size.cy && pixels.bytes == expected.bytes)) return E_FAIL;
 				pixels = expected;
@@ -576,6 +575,7 @@ namespace Inkeys::UI::Bar
 		Inkeys::Testing::WorkspaceSceneScope workspace(WorkspaceScene::Desktop);
 		if (!workspace || !ResetFixture(scene)) return E_FAIL;
 		Pixels pixels;
+		SetBarVisualShadowTestHook(DesktopBarInstance(), host.visualShadowObserver);
 		return RenderMain(scene, pixels, &host);
 	}
 
@@ -641,7 +641,7 @@ namespace Inkeys::UI::Bar
 			const Scene scene{name, Content::Expanded, false, 1};
 			Inkeys::Testing::WorkspaceSceneScope workspace(WorkspaceScene::Desktop);
 			if (!workspace || !ResetFixture(scene)) return E_FAIL;
-			auto& owner = barUISet;
+			auto& owner = DesktopBarInstance();
 			if (compact) owner.barStyle.requestedSizeMode = static_cast<int>(BarSizeMode::Compact);
 			(void)owner.InitializeStartupPlacement(placement);
 			InitializeUI(owner);
@@ -773,7 +773,7 @@ namespace Inkeys::UI::Bar
 			{
 				SetThemeStyleSource(nullptr);
 				Inkeys::Drawing::Draw3::PublishShapeUiSnapshot({});
-				barUISet.specTarget.Discard();
+				DesktopBarInstance().specTarget.Discard();
 				if (pipeline) Pipeline::Shutdown();
 				if (com) CoUninitialize();
 				globalPath = originalPath;
@@ -841,7 +841,7 @@ namespace Inkeys::UI::Bar
 			{
 				SetThemeStyleSource(nullptr);
 				Inkeys::Drawing::Draw3::PublishShapeUiSnapshot({});
-				barUISet.specTarget.Discard();
+				DesktopBarInstance().specTarget.Discard();
 				if (pipeline) Pipeline::Shutdown();
 				if (com) CoUninitialize();
 				globalPath = originalPath;

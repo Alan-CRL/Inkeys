@@ -40,6 +40,22 @@ namespace
 		return std::abs(lhs - rhs) <= epsilon;
 	}
 
+	void TestBarInstancePolicies()
+	{
+		using namespace Inkeys::UI::Bar;
+		const auto desktop = BarInstancePolicy::Desktop();
+		const auto board = BarInstancePolicy::Whiteboard();
+		const auto preview = BarInstancePolicy::Preview();
+		Check(desktop.showMainButton && desktop.layoutMode == BarLayoutMode::Free && desktop.draggable && desktop.dockable
+			&& desktop.actionsLive && !desktop.TrimForWhiteboard() && !desktop.TrimForWhiteboard(true),
+			"desktop bar retains desktop trimming in every workspace");
+		Check(!board.showMainButton && board.layoutMode == BarLayoutMode::FixedBottomCenter && !board.draggable && !board.dockable
+			&& board.actionsLive && board.TrimForWhiteboard(), "whiteboard bar keeps fixed workspace trimming");
+		Check(preview.showMainButton && preview.layoutMode == BarLayoutMode::Free && !preview.draggable && !preview.dockable
+			&& !preview.actionsLive && !preview.TrimForWhiteboard(false) && preview.TrimForWhiteboard(true),
+			"preview bar follows its page and suppresses product actions");
+	}
+
 	void TestFixedSurfaceWorldTargets()
 	{
 		using namespace Inkeys::UI::Bar;
@@ -836,6 +852,7 @@ namespace
 
 int RunBarBottomDockTests()
 {
+	TestBarInstancePolicies();
 	TestFixedSurfaceWorldTargets();
 	TestFixedSurfaceFramePresentation();
 	TestFixedSurfaceHorizontalHandoff();

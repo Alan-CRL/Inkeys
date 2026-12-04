@@ -1,4 +1,4 @@
-/*
+﻿/*
  * @file		IdtPlug-in.cpp
  * @brief		IDT plugin linkage | 智绘教插件联动
  * @note		PPT linkage components and other plugins | PPT联动组件和其他插件等
@@ -417,10 +417,8 @@ namespace
 PptImgStruct PptImg = { false }; // 其存储幻灯片放映时产生的图像数据。
 PptInfoStateStruct PptInfoState = { -1, -1 }; // 其存储幻灯片放映软件当前的状态，First 代表总幻灯片页数，Second 代表当前幻灯片编号。
 PptInfoStateStruct PptInfoStateBuffer = { -1, -1 }; // PptInfoState 的缓冲变量。*1
-bool FreezePPT;
 HWND ppt_show;
-wstring ppt_title, ppt_software;
-map<wstring, bool> ppt_title_recond;
+wstring ppt_software;
 
 wstring pptComVersion;
 wstring pptComExtraWarning;
@@ -1025,7 +1023,7 @@ bool StartPptTakeoverAnnotation(int toolType, std::uint64_t expectedRevision)
 		toolType > static_cast<int>(PptAnnotationTool::Highlighter)) return false;
 	if (!ChangeStateModeToPptAnnotation(
 		static_cast<PptAnnotationTool>(toolType), expectedRevision)) return false;
-	barUISet.UpdateRendering();
+	DesktopBarInstance().UpdateRendering();
 	return true;
 }
 
@@ -1098,13 +1096,12 @@ void PptInfo()
 		pptTakeoverConsumedInCurrentShow = false;
 		ppt_show = nullptr;
 		ppt_software.clear();
-		FreezePPT = false;
 		PptImg.IsSave = false;
 		PptImg.IsSaved.clear();
 		PptImg.Image.clear();
 		PptInfoStateBuffer = { -1, -1 };
 		cachedTarget.reset();
-		barUISet.UpdateRendering();
+		DesktopBarInstance().UpdateRendering();
 	};
 	while (!offSignal)
 	{
@@ -1284,16 +1281,16 @@ void PptInfo()
 				}
 				ppt_show = reinterpret_cast<HWND>(session.showWindow);
 				std::wstringstream title(GetPptTitle());
-				getline(title, ppt_title);
+				wstring pptTitle;
+				getline(title, pptTitle);
 				getline(title, ppt_software);
 				ppt_software = ppt_software.find(L"WPS") != std::wstring::npos ? L"WPS" : L"PowerPoint";
-				if (kPptLoadingPageEnabled && !ppt_title_recond[ppt_title]) FreezePPT = true;
 				pptTakeoverConsumedInCurrentShow = false;
 				Inkeys::UI::Ppt::PublishSession(session.localSession, true, ppt_show);
 				// 只在新场次开始边沿发布；同场窗口重新锚定不算新出现。
 				Inkeys::UI::Bar::PublishPptStatusIndicator(session.localSession, ppt_software == L"WPS");
 				Inkeys::UI::Freeze::SetPresentationActive(true);
-				barUISet.UpdateRendering();
+				DesktopBarInstance().UpdateRendering();
 				focusAfterStart = descriptorWindowMatches;
 				descriptorChanged = true;
 			}
@@ -1423,7 +1420,7 @@ void PptInfo()
 					CompletePresentationExitStateMode(exitModeRevision, exitWorkspaceEpoch))
 				{
 					// EndSession 的刷新早于模式收尾；成功进入选择后重绘实际工具高亮。
-					barUISet.UpdateRendering();
+					DesktopBarInstance().UpdateRendering();
 				}
 			}
 			else SyncPrimaryWorkspaceStateMode(sceneWorkspaceEpoch);
@@ -1572,8 +1569,8 @@ void PptInfo()
 					StartPptTakeoverAnnotation(toolType, modeRevision))
 				{
 					if (config.PlugIn.PPTHelper.AutoTakeOverOnce) pptTakeoverConsumedInCurrentShow = true;
-					if (config.PlugIn.PPTHelper.AutoTakeOverExpand && barUISet.barState.fold)
-					{ barUISet.barState.fold = false; barUISet.UpdateRendering(); }
+					if (config.PlugIn.PPTHelper.AutoTakeOverExpand && DesktopBarInstance().barState.fold)
+					{ DesktopBarInstance().barState.fold = false; DesktopBarInstance().UpdateRendering(); }
 				}
 			}
 		}

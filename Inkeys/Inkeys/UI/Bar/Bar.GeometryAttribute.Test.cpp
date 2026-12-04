@@ -237,7 +237,7 @@ namespace Inkeys::UI::Bar
 		std::string caseContext;
 		auto expect = [&](bool ok, const char* why) { ++checks; if (!ok) { ++failures; report << "FAIL " << why << " [" << caseContext << "]\n"; } };
 		expect(SUCCEEDED(fontHr), "shared multilingual font collection initializes");
-		auto& owner = barUISet; SetThemeStyleSource(&owner.barStyle);
+		auto& owner = DesktopBarInstance(); SetThemeStyleSource(&owner.barStyle);
 		expect(I18n::load(1, L"JSON", L"zh-CN"), "bundled base translation");
 		owner.ConfigureLocalizedTypography(); owner.barButtonSet.PresetInitialization(); owner.barMedia.LoadFormat();
 		auto root = std::make_shared<UiSuperellipseClass>(100, 600, 80, 80, 3.0, 1.0, std::nullopt, std::nullopt);
@@ -616,7 +616,7 @@ namespace Inkeys::UI::Bar
 		for (int presetIndex = 0; presetIndex < 3; ++presetIndex)
 		{
 			const auto before = GetStateModeVersionedSnapshot();
-			expect(ApplyBarThicknessPresetIfRevision(presetIndex, before.revision, false), "existing preset adapter accepts current shape"); tick(60);
+			expect(ApplyBarThicknessPresetIfRevision(owner, presetIndex, before.revision, false), "existing preset adapter accepts current shape"); tick(60);
 			for (int i = 0; i < 3; ++i)
 			{
 				const auto& button = BarGeometryAttributeTestAccess::Button(owner.geometryAttribute, GeometryThicknessBegin + i);

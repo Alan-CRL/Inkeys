@@ -94,6 +94,7 @@
     </Link>
   </ItemDefinitionGroup>
   <ItemGroup>
+    <ClInclude Include="..\Inkeys\Inkeys\UI\Bar\Bar.RoutedInput.h" />
     <ClCompile Include="..\Inkeys\Inkeys\UI\Bar\Bar.BottomDock.cppm" />
     <ClCompile Include="..\Inkeys\Inkeys\UI\Bar\Bar.AutoCollapse.cppm" />
     <ClCompile Include="..\Inkeys\Inkeys\UI\Bar\Bar.MainLayoutPolicy.cppm" />
@@ -133,6 +134,7 @@
     <ClCompile Include="..\Inkeys\Inkeys\UI\UI3\UI3.FramePacing.cppm" />
     <ClCompile Include="..\Inkeys\Inkeys\UI\UI3\UI3.DragSession.cppm" />
 	<ClCompile Include="..\Inkeys\Inkeys\UI\Bar\Bar.ToggleClickCoalescer.cppm" />
+	<ClCompile Include="..\Inkeys\Inkeys\UI\Bar\Bar.Atomic.cppm" />
 	<ClCompile Include="..\Inkeys\Inkeys\UI\UI3\UI3.WakeSignal.cppm" />
 	<ClCompile Include="..\Inkeys\Inkeys\UI\RenderPipeline\RenderPipeline.cppm" />
 	<ClCompile Include="..\Inkeys\Inkeys\UI\RenderPipeline\RenderPipeline.cpp" />
@@ -180,6 +182,23 @@
 	<ClCompile Include="..\Inkeys\Inkeys\Drawing\Draw3\Draw3.DirtyRegion.cppm" />
 	<ClCompile Include="..\Inkeys\Inkeys\Drawing\Draw3\Draw3.InkDocument.cpp" />
 	<ClCompile Include="..\Inkeys\Inkeys\Drawing\Draw3\Draw3.InkDocument.cppm" />
+	<ClCompile Include="..\inkStrokeModelerTest\draw3\uink_model.cppm" />
+	<ClCompile Include="..\inkStrokeModelerTest\draw3\uink_model.cpp" />
+	<ClCompile Include="..\inkStrokeModelerTest\draw3\uink_codec.cppm" />
+	<ClCompile Include="..\inkStrokeModelerTest\draw3\uink_codec.cpp" />
+	<ClCompile Include="..\inkStrokeModelerTest\draw3\uink_codec_encode.cpp" />
+	<ClCompile Include="..\inkStrokeModelerTest\draw3\uink_store.cppm" />
+	<ClCompile Include="..\inkStrokeModelerTest\draw3\uink_store.cpp" />
+	<ClCompile Include="..\inkStrokeModelerTest\draw3\uink_draw3_v11.cppm" />
+	<ClCompile Include="..\inkStrokeModelerTest\draw3\uink_draw3_v11.cpp" />
+	<ClCompile Include="..\Inkeys\Inkeys\Drawing\Draw3\Draw3.CanvasCommand.cppm" />
+	<ClCompile Include="..\Inkeys\Inkeys\Drawing\Draw3\Draw3.Environments.cppm" />
+	<ClCompile Include="..\Inkeys\Inkeys\Drawing\Draw3\Draw3.Background.cppm" />
+	<ClCompile Include="..\Inkeys\Inkeys\Drawing\Draw3\Draw3.DesktopInkSnapshots.cppm" />
+	<ClCompile Include="..\Inkeys\Inkeys\Drawing\Draw3\Draw3.DesktopInkSnapshots.cpp" />
+	<ClCompile Include="..\Inkeys\Inkeys\Drawing\Draw3\Draw3.PagedInkStore.cppm" />
+	<ClCompile Include="..\Inkeys\Inkeys\Drawing\Draw3\Draw3.PagedInkStore.cpp" />
+	<ClCompile Include="draw3_environment_tests.cpp" />
 	<ClCompile Include="..\Inkeys\Inkeys\Drawing\Draw3\Draw3.InkHistory.cpp" />
 	<ClCompile Include="..\Inkeys\Inkeys\Drawing\Draw3\Draw3.InkHistory.cppm" />
 	<ClCompile Include="..\inkStrokeModelerTest\draw3\shape_core.cpp" />
@@ -315,6 +334,7 @@
   </ItemGroup>
 	<ItemGroup>
 	  <ResourceCompile Include="message_box_test.rc" />
+	  <ResourceCompile Include="whiteboard_cursor_test.rc" />
 	  <ResourceCompile Include="setting_home_warp_tests.rc">
 	    <AdditionalIncludeDirectories>$(IntDir);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
 	  </ResourceCompile>
@@ -324,6 +344,8 @@
 	<ClInclude Include="..\Inkeys\Inkeys\Input\UiPointerInput.h" />
 	<ClInclude Include="..\Inkeys\Inkeys\Log\Log.h" />
     <ClInclude Include="..\Inkeys\Inkeys\Window\Window.MessageDispatch.h" />
+    <ClInclude Include="..\Inkeys\Inkeys\Window\Window.Whiteboard.inl" />
+    <ClInclude Include="..\Inkeys\Inkeys\Window\Window.DiagnosticSnapshot.h" />
 	<ClInclude Include="..\Inkeys\Inkeys\UI\RenderPipeline\RenderPipeline.Diagnostics.h" />
 	<ClInclude Include="..\Inkeys\Inkeys\UI\Setting\Setting.SessionState.h" />
 	<ClInclude Include="..\Inkeys\Inkeys\UI\Setting\Setting.Design.h" />
@@ -332,10 +354,14 @@
 	<ClInclude Include="..\Inkeys\Inkeys\UI\Setting\Setting.Motion.h" />
 	<ClInclude Include="..\Inkeys\Inkeys\UI\Setting\Setting.PageTransition.h" />
 	<ClInclude Include="..\Inkeys\Inkeys\Drawing\Draw3\Draw3.Bridge.h" />
+	<ClInclude Include="..\Inkeys\Inkeys\Drawing\Draw3\Draw3.CacheRetirement.h" />
 	<ClInclude Include="..\Inkeys\Inkeys\Drawing\Draw3\Draw3.CursorSettings.h" />
 	<ClInclude Include="..\Inkeys\Inkeys\Drawing\Draw3\Draw3.EraserCursor.h" />
 	<ClInclude Include="..\Inkeys\Inkeys\Drawing\Draw3\Draw3.FrameOverlay.h" />
 	<ClInclude Include="..\Inkeys\Inkeys\Drawing\Draw3\Draw3.CanvasFrameView.h" />
+	<ClInclude Include="..\Inkeys\Inkeys\Drawing\Draw3\Draw3.EnvironmentTarget.h" />
+	<ClInclude Include="..\Inkeys\Inkeys\Drawing\Draw3\Draw3.PresentationLayers.h" />
+	<ClInclude Include="..\Inkeys\Inkeys\Drawing\Draw3\Draw3.EnvironmentTransaction.h" />
 	<ClInclude Include="..\Inkeys\Inkeys\Drawing\Draw3\Draw3.HighlighterNib.h" />
 	<ClInclude Include="..\Inkeys\Inkeys\Drawing\Draw3\Draw3.PresentationState.h" />
 	<ClInclude Include="..\Inkeys\Inkeys\Drawing\Draw3\Draw3.Presentation.h" />

@@ -113,7 +113,7 @@ export struct FramePresentOutcome
 	bool succeeded = false;
 	DWORD error = ERROR_SUCCESS;
 };
-// 提交端由宿主提供：ULW、Freeze 表面提交、测试读回等。
+// 提交端由宿主提供：ULW、测试读回等。
 export using FramePresentSink = std::function<FramePresentOutcome(const FramePresentSource&)>;
 
 // 帧事务逐步结果；事务只如实返回，是否确认成功及推进何种状态由宿主决定。

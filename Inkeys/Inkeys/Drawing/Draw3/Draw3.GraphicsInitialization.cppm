@@ -5,6 +5,7 @@
 #endif
 
 #include <d3d11.h>
+#include <d2d1_1.h>
 #include <dxgi1_2.h>
 #include <wrl/client.h>
 
@@ -37,9 +38,16 @@ export namespace Inkeys::Drawing::Draw3
 		Microsoft::WRL::ComPtr<IDXGIDevice1> dxgiDevice;
 		Microsoft::WRL::ComPtr<IDXGIAdapter> adapter;
 		Microsoft::WRL::ComPtr<IDXGIFactory2> factory;
+		Microsoft::WRL::ComPtr<ID2D1Factory1> d2dFactory;
+		Microsoft::WRL::ComPtr<ID2D1Device> d2dDevice;
+		Microsoft::WRL::ComPtr<ID2D1DeviceContext> d2dContext;
+		std::uint64_t d2dGeneration = 0;
 		D3D_DRIVER_TYPE driverType = D3D_DRIVER_TYPE_UNKNOWN;
 		D3D_FEATURE_LEVEL featureLevel = D3D_FEATURE_LEVEL_11_0;
 	};
+
+	// 只在绘制线程调用；失败时清空整组 D2D 对象，D3D 仍可使用。
+	HRESULT RecreateD2DResources(GraphicsDeviceResources& resources);
 
 	// 关闭硬件加速时直接使用 WARP；开启时按 adapterPreference 依次尝试硬件适配器（需 11_0），
 	// 全部失败后按 allowWarpFallback 决定是否回退 WARP。

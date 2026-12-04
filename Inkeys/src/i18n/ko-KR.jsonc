@@ -472,6 +472,24 @@
         }
       }
     },
+    "Storage":
+    {
+      "N": "저장소",
+      "CacheSection": "캔버스 캐시",
+      "Tier":
+      {
+        "N": "캐시 단계",
+        "Auto": "자동",
+        "Low": "낮음",
+        "Medium": "중간",
+        "High": "높음",
+        "Custom": "사용자 지정"
+      },
+      "Undo": "실행 취소 캐시",
+      "Composition": "합성 캐시",
+      "E": "캐시가 클수록 페이지 전환, 캔버스 이동, 실행 취소가 더 부드러워지지만 비디오 메모리를 더 많이 사용합니다.",
+      "Unit": "MB"
+    },
     "Logs":
     {
       "OutputSection": "로그 출력",
@@ -1037,7 +1055,6 @@
     {
       "DesktopSection": "바탕 화면",
       "PptSection": "프레젠테이션",
-      "WhiteboardSection": "화이트보드",
       "StartupE": "다음 실행 시 도구 모음이 나타나는 위치를 정합니다. 가운데 상단 바는 초기 위치일 뿐이며 달라붙지 않습니다.",
       "TypeBottomBar": "가운데 하단 바",
       "TypeTopBar": "가운데 상단 바",
@@ -1050,8 +1067,6 @@
       "FloatBottomCenter": "하단 가운데",
       "PptAutoDock": "슬라이드 쇼 시작 시 가운데 하단 바 모드로 자동 전환",
       "PptAutoDockE": "진입 전 도구 모음이 선택한 상태이면 슬라이드 쇼가 시작될 때 펼쳐진 가운데 하단 바로 자동 전환되고, 종료하면 원래대로 복원됩니다.",
-      "WhiteboardAutoDock": "화이트보드 진입 시 가운데 하단 바 모드로 자동 전환",
-      "WhiteboardAutoDockE": "진입 전 도구 모음이 선택한 상태이면 화이트보드에 들어갈 때 펼쳐진 가운데 하단 바로 자동 전환되고, 종료하면 원래대로 복원됩니다.",
       "StateBottom": "하단 바 상태",
       "StateBottomFolded": "하단 바 상태(접힘)",
       "StateFloating": "플로팅 상태",
@@ -1647,6 +1662,12 @@
         "ConfirmWildPointer": "잘못된 포인터에 접근해 즉시 충돌시키고 현재 '충돌 처리 방식'에 따라 처리합니다. 계속하시겠습니까?",
         "ConfirmDraw3Fatal": "그리기 스레드에서 치명적 오류를 발생시켜 중지하고 현재 '충돌 처리 방식'에 따라 처리합니다. 계속하시겠습니까?",
         "ConfirmUiHang": "UI 스레드를 20초 동안 멈추고 약 15초 후 현재 '충돌 처리 방식'에 따라 처리합니다. 계속하시겠습니까?"
+      },
+      "WindowSnapshot":
+      {
+        "N": "창 스냅샷",
+        "Record": "창 스냅샷 기록",
+        "Pending": "5초 후에 기록합니다"
       },
       "ConsoleSection": "디버그 로그 출력",
       "CanvasInformation": "캔버스 초기화 정보",

@@ -13,6 +13,7 @@
 #include <vector>
 #include <windows.h>
 #include <d3d11.h>
+#include "Draw3.EnvironmentTarget.h"
 
 export module Inkeys.Drawing.Draw3.ink_history_gpu;
 
@@ -199,7 +200,11 @@ export namespace Inkeys::Drawing::Draw3
 		size_t compositionPages = 0, compositionSlices = 0;
 		size_t hotEntries = 0, residentNodes = 0;
 		size_t prebuildNodes = 0;
+		uint64_t undoTargetBytes = 0, compositionTargetBytes = 0;
+		uint64_t undoRetiringBytes = 0, compositionRetiringBytes = 0;
 		uint64_t undoBytes = 0, compositionBytes = 0;
+		// 热前像查询与合成节点查询（含驻留区间复用），不把空恒等算子算成缺失。
+		GpuCacheLookupCounts undoLookups, compositionLookups;
 		size_t hotTiles = 0;
 		size_t outsideNodes = 0, outsideHotTiles = 0;
 	};
@@ -257,6 +262,9 @@ export namespace Inkeys::Drawing::Draw3
 			UndoCachePolicy undoPolicy = {},
 			CompositionCachePolicy compositionPolicy = {});
 		void Release() noexcept;
+		// 绘制线程顶层每轮至多调用一步；返回 false 表示没有推进（如仍有借用）。
+		bool NeedsBudgetReclaim() const noexcept;
+		bool ReclaimOneBudgetSlot() noexcept;
 		void SetUndoPolicy(UndoCachePolicy policy);
 		void SetCompositionPolicy(CompositionCachePolicy policy);
 
@@ -344,11 +352,25 @@ export namespace Inkeys::Drawing::Draw3
 		// 该画布的概览不再代表当前内容（Undo、Redo、Replace、Clear 等）。
 		void MarkPageOverviewStale(HistoryCanvasIdentity canvas) noexcept;
 		void DiscardPageOverviews() noexcept;
+		void ResetResourceLookupCounts() noexcept;
 		// 诊断：概览纹理与暂存层占用的字节数。
 		uint64_t PageOverviewBytes() const noexcept;
 
 	private:
 		struct Impl;
 		std::unique_ptr<Impl> impl_;
+	};
+
+	class CacheBudgetDiagnostics
+	{
+	public:
+		void Applied(const InkHistoryGpuCache& cache, uint64_t generation);
+		bool Pending() const noexcept { return pending_; }
+		bool AfterStep(const InkHistoryGpuCache& cache, bool progressed);
+
+	private:
+		bool pending_ = false;
+		uint64_t generation_ = 0, steps_ = 0;
+		double startedMs_ = 0;
 	};
 }

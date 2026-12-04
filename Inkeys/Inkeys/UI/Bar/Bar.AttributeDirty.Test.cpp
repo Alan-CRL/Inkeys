@@ -113,10 +113,10 @@ namespace Inkeys::UI::Bar
 			bool com = false, pipeline = false;
 			~RuntimeScope()
 			{
-				SetBarVisualShadowTestHook({});
+				SetBarVisualShadowTestHook(DesktopBarInstance(), {});
 				SetThemeStyleSource(nullptr);
 				Inkeys::Drawing::Draw3::PublishShapeUiSnapshot({});
-				barUISet.specTarget.Discard();
+				DesktopBarInstance().specTarget.Discard();
 				if (pipeline) Pipeline::Shutdown();
 				if (com) CoUninitialize();
 				globalPath = originalPath;
@@ -138,16 +138,15 @@ namespace Inkeys::UI::Bar
 		if (FAILED(Pipeline::InitializeFontCollection(IdtFontFileLoader::GetLoader(), IdtFontCollectionLoader::GetLoader(), fonts)))
 			return 5;
 
-		auto& owner = barUISet;
+		auto& owner = DesktopBarInstance();
 		Capture current, previous;
 		BarVisualShadowFrame shadow{};
 		unsigned shadowFrames = 0, captures = 0;
 		std::vector<StepStats> steps;
 		StepStats* step = nullptr;
 
-		SetBarVisualShadowTestHook([&](const BarVisualShadowFrame& frame) { shadow = frame; ++shadowFrames; });
-
 		BarGoldenMainSceneHost host;
+		host.visualShadowObserver = [&](const BarVisualShadowFrame& frame) { shadow = frame; ++shadowFrames; };
 		host.captured = [&](const UPDATELAYEREDWINDOWINFO& info, const std::vector<BYTE>& bytes)
 			{
 				current.size = *info.psize;

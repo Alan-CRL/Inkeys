@@ -6,6 +6,7 @@
 #include <windows.h>
 
 #include <functional>
+#include <memory>
 
 namespace Inkeys::Drawing::Draw3
 {
@@ -13,10 +14,44 @@ namespace Inkeys::Drawing::Draw3
 	// 创建 HWND 前由透明呈现模块探测是否应预置不可变的 DComp 样式。
 	bool ShouldPreconfigureNoRedirectionBitmap();
 	Host& ProductHost() noexcept;
-	bool StartProduct(HWND drawpad, HWND drawpadPresentation,
+	// 状态/窗口线程发布，绘制线程推进；回复必须原样携带查询或通知取得的阶段与序号。
+	bool BeginEnvironmentSwitch(EnvironmentSwitchRequest request);
+	// true 表示回执已入队，提交以绘制线程发布的 Committed 为准。
+	bool ReplyEnvironmentSwitch(const EnvironmentSwitchStatus& expected, bool succeeded);
+	bool UpdateEnvironmentPresentation(std::uint64_t id, std::shared_ptr<const Bridge::PresentationTarget> page);
+	EnvironmentSwitchStatus QueryEnvironmentSwitch();
+	std::optional<EnvironmentTarget> TakeWhiteboardRecreationRequest() noexcept;
+	// 状态线程单独持有，Tick 只消费已完成的窗口回执。
+	class WhiteboardEnvironmentSwitch
+	{
+	public:
+		enum class Result { Pending, Committed, Failed };
+		// 重建成功后仍在白板；回滚得到的旧窗只能保留最后一帧，必须继续离开。
+		static std::optional<Bridge::Workspace> AfterRecreation(Result result, Bridge::Workspace primary) noexcept
+		{
+			if (result == Result::Failed) return primary;
+			return std::nullopt;
+		}
+		WhiteboardEnvironmentSwitch();
+		~WhiteboardEnvironmentSwitch();
+		bool Begin(EnvironmentSwitchRequest request, bool minimize = false,
+			std::function<bool(EnvironmentSwitchRequest)> start = BeginEnvironmentSwitch,
+			std::function<bool(const EnvironmentSwitchStatus&, bool)> sendReply = ReplyEnvironmentSwitch);
+		bool BeginRecreationIfRequested(EnvironmentSwitchRequest request = {});
+		Result Tick();
+	private:
+		struct Impl;
+		std::unique_ptr<Impl> impl_;
+	};
+	// 仅 Host::Start 所在线程服务输入请求；产品主循环与自检 owner 共用。
+	void ServiceInputOwnerRequests(std::chrono::milliseconds timeout, bool (*closing)() = nullptr);
+	bool RegisterEnvironmentTarget(const EnvironmentTarget& target) noexcept;
+	bool UnregisterEnvironmentTarget(const EnvironmentTarget& target) noexcept;
+	bool StartProduct(const EnvironmentTarget& desktopTarget,
 		HostStyleCallbacks callbacks = {},
 		HostStartOptions options = {},
 		HostRuntimeCallbacks runtimeCallbacks = {});
+	void ApplyProductCacheBudget() noexcept;
 	void StopProduct() noexcept;
 	void CancelInkRecoveryPrompts() noexcept;
 	bool ProductRunning() noexcept;
@@ -24,15 +59,20 @@ namespace Inkeys::Drawing::Draw3
 		const std::function<bool()>& stillDesired = {}) noexcept;
 	// 调试页“模拟绘制致命错误”：让绘制循环抛出异常并停止，交给教学安全模式处理。
 	void InjectProductDebugFatal() noexcept;
+	void NotifyLayerDebugDisplayChanged() noexcept;
 	Haptics::Context ProductHapticContext() noexcept;
 	bool PublishProductHapticClick(const Haptics::Click& source) noexcept;
 	bool ProductFirstFrameReady() noexcept;
+	// 窗口在光标刷新消息或 WM_SETCURSOR 中查询；拖动取自鼠标捕获，来源取自 Draw3。
+	CursorPresentation QueryProductCursorPresentation(bool mouseDragging) noexcept;
+	const Bridge::EnvironmentSceneChannel& ProductSceneFacts() noexcept;
 	HostRuntimeSnapshot ProductRuntimeSnapshot() noexcept;
 	bool WaitForProductContentRevision(std::uint64_t revision,
 		std::uint32_t timeoutMilliseconds) noexcept;
 	bool WaitForProductRuntimeRevision(std::uint64_t revision,
 		std::uint32_t timeoutMilliseconds, bool waitWhileStopped = false) noexcept;
 	void NotifyProductWorkspaceProgress() noexcept;
+	LRESULT CALLBACK EnvironmentTargetMsgCallback(HWND window, UINT message, WPARAM wParam, LPARAM lParam);
 	LRESULT ForwardProductMessage(HWND window, UINT message, WPARAM wParam, LPARAM lParam);
 	void PublishProductState(const Bridge::ProductState& state) noexcept;
 	// 协调者先关新 Down 再发布目标；只有同一 Host 代际和交接版本能够撤销自己的原因。

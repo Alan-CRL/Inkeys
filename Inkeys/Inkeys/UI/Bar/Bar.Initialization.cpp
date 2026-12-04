@@ -23,7 +23,6 @@ module Inkeys.UI.Bar;
 import :Main;
 import :DrawAttribute;
 import :Layout;
-import :Atomic;
 import :Zoom;
 import :Theme;
 
@@ -153,6 +152,7 @@ namespace Inkeys::UI::Bar
 
 	void Initialization(Inkeys::UI::StartupPlacement startupPlacement)
 	{
+		auto& barUISet = DesktopBarInstance();
 		Inkeys::Thread::StatusGuard guard("BarInitializationClass::BarInitialization");
 		Inkeys::UI::StartupPreview::SetBarStartupState(
 			Inkeys::UI::StartupPreview::BarStartupState::Initializing);
@@ -180,9 +180,6 @@ namespace Inkeys::UI::Bar
 		barUISet.barMedia.LoadFormat();
 		(void)Inkeys::Startup::Report(Inkeys::Startup::Milestone::BarMediaReady);
 
-		// 首次布局直接读取 Draw3 内容快照，避免依赖监控线程稍后的修订通知。
-		const auto drawpadRuntime = Inkeys::Drawing::Draw3::ProductRuntimeSnapshot();
-		SetCurrentPageHasContent(drawpadRuntime.currentPageHasContent, drawpadRuntime.laserHoldsBar);
 		// 初始化 按钮 们
 		barUISet.barButtonSet.PresetInitialization();
 		barUISet.barButtonSet.RegisterBuiltInComponents();
@@ -257,7 +254,7 @@ namespace Inkeys::UI::Bar
 		Keyboard::Stop();
 		Inkeys::Input::MouseHook::Stop();
 		// 退出信号与普通渲染请求共用代次通知，唤醒真正休眠的渲染线程。
-		BarAtomic::wait.Notify();
+		barUISet.frameSignals.wait.Notify();
 		Inkeys::UI::RenderPipeline::WakeForStop();
 
 		// 输入 worker 在无手势时无限休眠；退出必须显式唤醒同一个事件邮箱。
@@ -298,19 +295,27 @@ namespace Inkeys::UI::Bar
 
 		return true;
 	}
-	void InitializeUI(BarUISetClass& barUISet)
+	void InitializeBarStyle(BarUISetClass& barUISet)
 	{
 		// 启动尺寸在缩放与首帧几何之前落地，任务栏基准和首帧布局都按同一档位解析。
 		barUISet.barStyle.appliedSizeMode.store(static_cast<int>(NormalizeBarSizeMode(
 			barUISet.barStyle.requestedSizeMode.load(std::memory_order_acquire))),
 			std::memory_order_release);
-		Inkeys::UI::Bar::Zoom::Initialize(barUISet);
 		// 启动配置已在初始化线程之前发布，首帧直接采用该目标。
 		const bool darkStyle = barUISet.barStyle.requestedDarkStyle.load(
 			std::memory_order_acquire);
 		barUISet.barStyle.darkStyle = darkStyle;
-		SetThemeStyleSource(&barUISet.barStyle);
-
+		barUISet.barStyle.backgroundOpacity = barUISet.barStyle.requestedBackgroundOpacity.load();
+		barUISet.barStyle.contentOpacity = barUISet.barStyle.requestedContentOpacity.load();
+		// 外部图元使用宿主缩放；不能把进程主题来源改绑到短寿命的外部实例。
+		if (barUISet.specTarget.Kind() == FrameTargetKind::GdiCompatibleBitmap) SetThemeStyleSource(&barUISet.barStyle);
+	}
+	void InitializeUI(BarUISetClass& barUISet)
+	{
+		InitializeBarStyle(barUISet);
+		if (barUISet.specTarget.Kind() == FrameTargetKind::GdiCompatibleBitmap)
+			Inkeys::UI::Bar::Zoom::Initialize(barUISet);
+		const bool darkStyle = barUISet.barStyle.darkStyle;
 		// 首帧几何直接按已落地的界面尺寸构建，避免先显示大尺寸再收缩。
 		const auto& startupSizeMetrics = ResolveBarSizeMetrics(NormalizeBarSizeMode(
 			barUISet.barStyle.appliedSizeMode.load(std::memory_order_acquire)));

@@ -192,7 +192,6 @@ bool RetryWorkspaceTransitionIfRevision(std::uint64_t revision) noexcept;
 bool CancelFailedWhiteboardTransitionIfRevision(std::uint64_t revision) noexcept;
 bool RequestWhiteboardWindowView(bool minimized) noexcept;
 void RequestWhiteboardFromShortcut() noexcept;
-void NotifyWhiteboardWindowMinimizedChanged() noexcept;
 void NotifyWhiteboardWindowViewRequested(bool minimized) noexcept;
 void NotifyWhiteboardWindowCloseRequested() noexcept;
 bool PptScenePreparationAllowed() noexcept;

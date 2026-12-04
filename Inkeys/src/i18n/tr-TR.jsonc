@@ -472,6 +472,24 @@
         }
       }
     },
+    "Storage":
+    {
+      "N": "Depolama",
+      "CacheSection": "Tuval önbelleği",
+      "Tier":
+      {
+        "N": "Önbellek düzeyi",
+        "Auto": "Otomatik",
+        "Low": "Düşük",
+        "Medium": "Orta",
+        "High": "Yüksek",
+        "Custom": "Özel"
+      },
+      "Undo": "Geri alma önbelleği",
+      "Composition": "Birleştirme önbelleği",
+      "E": "Daha büyük bir önbellek sayfa değiştirmeyi, tuvali kaydırmayı ve geri almayı akıcı hâle getirir, ancak daha fazla video belleği kullanır.",
+      "Unit": "MB"
+    },
     "Logs":
     {
       "OutputSection": "Günlük çıktısı",
@@ -1037,7 +1055,6 @@
     {
       "DesktopSection": "Masaüstü",
       "PptSection": "Sunu",
-      "WhiteboardSection": "Beyaz tahta",
       "StartupE": "Araç çubuğunun bir sonraki açılışta nerede görüneceğini belirler. Ortalanmış üst çubuk yalnızca başlangıç konumudur ve yapışmaz.",
       "TypeBottomBar": "Ortalanmış alt çubuk",
       "TypeTopBar": "Ortalanmış üst çubuk",
@@ -1050,8 +1067,6 @@
       "FloatBottomCenter": "Alt orta",
       "PptAutoDock": "Slayt gösterisi başlarken ortalanmış alt çubuk moduna geç",
       "PptAutoDockE": "Çubuk öncesinde işaretli bir durumdaysa, slayt gösterisi başlarken açık ve ortalanmış alt çubuğa dönüşür; gösteri bitince eski haline getirilir.",
-      "WhiteboardAutoDock": "Beyaz tahtaya girerken ortalanmış alt çubuk moduna geç",
-      "WhiteboardAutoDockE": "Çubuk öncesinde işaretli bir durumdaysa, beyaz tahtaya girerken açık ve ortalanmış alt çubuğa dönüşür; çıkınca eski haline getirilir.",
       "StateBottom": "Alt çubuk durumu",
       "StateBottomFolded": "Alt çubuk durumu (daraltılmış)",
       "StateFloating": "Yüzen pencere durumu",
@@ -1647,6 +1662,12 @@
         "ConfirmWildPointer": "Hemen geçersiz bir işaretçiye erişip uygulamayı çökertir; ardından geçerli çökme işleme seçeneği uygulanır. Devam edilsin mi?",
         "ConfirmDraw3Fatal": "Çizim iş parçacığının ölümcül hata fırlatıp durmasını sağlar; ardından geçerli seçenek uygulanır. Devam edilsin mi?",
         "ConfirmUiHang": "Arayüz iş parçacığını 20 saniye dondurur; yaklaşık 15 saniye sonra geçerli seçenek uygulanır. Devam edilsin mi?"
+      },
+      "WindowSnapshot":
+      {
+        "N": "Pencere anlık görüntüsü",
+        "Record": "Pencere anlık görüntüsünü kaydet",
+        "Pending": "5 saniye sonra kaydedilecek"
       },
       "ConsoleSection": "Hata ayıklama günlüğü çıktısı",
       "CanvasInformation": "Tuval başlatma bilgisi",

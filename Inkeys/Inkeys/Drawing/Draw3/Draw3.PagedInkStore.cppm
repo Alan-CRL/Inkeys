@@ -60,7 +60,9 @@ export namespace Inkeys::Drawing::Draw3
 		uint64_t loadGeneration = 0;
 		std::optional<uint64_t> boundaryGeneration;
 		PagedInkRequestKind kind = PagedInkRequestKind::Full;
-		std::optional<int32_t> laneBinding; // 仅 LoadLane 使用，不携带页 GUID。
+		std::optional<int32_t> laneBinding; // LoadLane 的查询键；PPT 保存回执也携带原绑定。
+		std::optional<uint64_t> presentationSession;
+		uint64_t presentationBoundaryGeneration = 0;
 	};
 
 	struct PagedInkSaveRequest
@@ -79,6 +81,7 @@ export namespace Inkeys::Drawing::Draw3
 		draw3::uink::UInkGuid pageGuid;
 		uint64_t slotGeneration = 0;
 		uint64_t loadGeneration = 0;
+		std::optional<uint64_t> topologySession; // 重排预读独立于当前页导航，两者可同时在途。
 	};
 
 	struct PagedInkLoadLaneRequest
@@ -86,6 +89,7 @@ export namespace Inkeys::Drawing::Draw3
 		int32_t binding = 0;
 		uint64_t slotGeneration = 0;
 		uint64_t loadGeneration = 0;
+		std::optional<uint64_t> presentationSession;
 	};
 
 	struct PagedInkLoadPreviousRequest
@@ -170,6 +174,27 @@ export namespace Inkeys::Drawing::Draw3
 
 	const char* PagedInkWriteDiagnosticStage(const PagedInkCompletion& completion) noexcept;
 
+	// 绘制线程先判定页版本，再取得存储许可，避免与写入、整理同时释放唯一副本。
+	enum class PageUnloadResult { Unload, KeepUnconfirmed, KeepWriteFailed, KeepPersistenceOff, KeepLoading, KeepCurrent };
+
+	struct PageUnloadState
+	{
+		bool current, persistenceEnabled, loading, writeFailed, fileHealthy;
+		uint64_t pendingWrites;
+		std::optional<uint64_t> confirmedRevision;
+		uint64_t revision;
+	};
+
+	constexpr PageUnloadResult EvaluateUnload(const PageUnloadState& page) noexcept
+	{
+		if (page.current) return PageUnloadResult::KeepCurrent;
+		if (!page.persistenceEnabled) return PageUnloadResult::KeepPersistenceOff;
+		if (page.loading) return PageUnloadResult::KeepLoading;
+		if (page.writeFailed || !page.fileHealthy) return PageUnloadResult::KeepWriteFailed;
+		if (page.pendingWrites || page.confirmedRevision != page.revision) return PageUnloadResult::KeepUnconfirmed;
+		return PageUnloadResult::Unload;
+	}
+
 	struct PagedInkEvictionState
 	{
 		std::optional<uint64_t> confirmedRevision;
@@ -212,6 +237,9 @@ export namespace Inkeys::Drawing::Draw3
 		std::shared_ptr<void> (*preparePage)(void* context,
 			const draw3::uink::Draw3UInkCanvasSnapshot& snapshot) noexcept = nullptr;
 		void* prepareContext = nullptr;
+		// 桌面暂存即使恢复关闭也会写入，worker 在登记前取当前开关。
+		bool (*recoveryEnabled)(void*) noexcept = nullptr;
+		void* recoveryEnabledContext = nullptr;
 	};
 
 	// 仅供无窗口测试。
@@ -258,6 +286,8 @@ export namespace Inkeys::Drawing::Draw3
 		void Drain();
 		// 离开白板 / 结束放映时调用：排在已准入写入之后做一次不受空闲阈值限制的正序整理，不等待。
 		void RequestOrderedCompact() noexcept;
+		// 恢复开关重新打开时，即使桌面已冷也让 worker 补登记已有暂存文件。
+		void RequestDesktopRecoveryRegistration() noexcept;
 		// 桌面 Clear 后调用：排在已准入写入之后关闭当前文件（文件保留），下一次写入建新文件。pageGuid 只作队列身份。
 		// clearGeneration 原样交给 clearRecoveryFile（与桌面 Clear 快照的代次一致）。
 		PagedInkAdmission RotateFile(const draw3::uink::UInkGuid& pageGuid, uint64_t loadGeneration,
@@ -265,6 +295,7 @@ export namespace Inkeys::Drawing::Draw3
 		void Close(PagedInkCloseMode mode = PagedInkCloseMode::Drain);
 
 		std::wstring FilePath() const;
+		bool PersistenceEnabled() const noexcept;
 		PagedInkFileState FileState() const noexcept;
 		// C1.6b：会话记录里没有残留的写前登记（恢复读取不会截掉已确认内容）。恢复结算的落盘判定用。
 		bool RecoveryPendingSettled() const noexcept;

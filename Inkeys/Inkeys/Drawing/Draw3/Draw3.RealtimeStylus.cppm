@@ -44,6 +44,7 @@ export namespace Inkeys::Drawing::Draw3
 			Shutdown::FailedCleanupSignal failedCleanup = {});
 		// 先停止回调、移除插件，再取消生产者持有的 contact 并释放 COM。
 		void Shutdown() noexcept;
+		void Shutdown(Shutdown::FailedCleanupSignal failedCleanup) noexcept;
 		bool IsInitialized() const noexcept;
 		bool UsesBasicPacketDescription() const noexcept;
 		// 生命周期 owner 在 Initialize 返回后复制至 Host，不暴露 COM 或逐点诊断。

@@ -49,7 +49,7 @@ export namespace Inkeys::UI::Bar
 		BarPageLoadState loadState = BarPageLoadState::None;
 		unsigned surface = 0;
 		std::uint64_t loadingSession = 0;
-		bool whiteboard = false, switching = false, pptActive = false;
+		bool whiteboard = false, switching = false;
 		// 小尺寸档位：箭头/加页/更多 1×1、页码 2×1（竖向 1×2），外框短边 42.5，不显示按钮文字与状态词。
 		bool compact = false;
 		bool nextIsAdd = false, nextIsEndShow = false, unsaved = false;
@@ -112,6 +112,8 @@ export namespace Inkeys::UI::Bar
 		std::function<void()> invalidate, wake;
 	};
 
+	struct PageSurfaceHitLayout;
+
 	// 这里只保留分页的数据适配；按钮、输入、动画和渲染事务由主栏公共函数执行。
 	// More/Theme 是两个固定属性面板，不是可递归的 UI 节点图。
 	class BarPageSurface
@@ -145,11 +147,21 @@ export namespace Inkeys::UI::Bar
 		[[nodiscard]] RECT ConsumeDamage() noexcept;
 		[[nodiscard]] BarPageSurfaceLayout Layout() const;
 		[[nodiscard]] BarPageSurfaceGeometry Geometry() const noexcept;
+		void VisitLabelsForTest(const std::function<void(const std::wstring&, RECT)>&) const;
 		[[nodiscard]] RECT LogicalBounds() const noexcept;
 		[[nodiscard]] RECT PresentationBounds() const noexcept;
 		[[nodiscard]] LONG PresentationOutsetPixels() const noexcept;
 		// 输入仅查询上次成功提交的快照，候选帧失败不能提前移动命中区域。
 		void CommitPresented(bool inputEnabled = true) noexcept;
+		// 渲染线程冻结当前候选，随批次持有到受理或作废。释放候选不会改变输入。
+		[[nodiscard]] std::shared_ptr<const PageSurfaceHitLayout> FreezeHitLayout();
+		// 同一分页实例的已受理版本单调递增。调用线程仅在发布命中时持有输入锁。
+		void WithdrawHitLayout() noexcept;
+		// 目标导航回调跨线程持有上屏几何，不能读取随后推进的候选场景。
+		std::function<bool(POINT)> CommittedScreenHit() const;
+		POINT CommittedLogicalOrigin() const noexcept;
+		bool CommittedButtonPoint(BarSurfaceButtonId, POINT& screen) const noexcept;
+		void AcceptHitLayout(const PageSurfaceHitLayout&, bool acceptRenderedFrame = false) noexcept;
 		// 固定候选快照只保留最新帧；异步原生回执不能确认后来推进的命中或清除新 damage。
 		[[nodiscard]] std::uint64_t CapturePresentationCandidate() noexcept;
 		[[nodiscard]] bool IsPresentationCandidateCurrent(std::uint64_t serial) const noexcept;
@@ -169,16 +181,16 @@ export namespace Inkeys::UI::Bar
 		BarSurfacePointerResult PointerDown(POINT) noexcept;
 		BarSurfacePointerResult PointerUp(POINT, bool invokeCallback = false) noexcept;
 		BarSurfacePointerResult CancelPointer() noexcept;
-		[[nodiscard]] bool Advance(std::chrono::steady_clock::time_point) noexcept;
+		[[nodiscard]] bool Advance(std::chrono::steady_clock::time_point, bool settleAnimations = false) noexcept;
 		void SuspendForIdle(std::chrono::steady_clock::time_point) noexcept;
 		[[nodiscard]] bool AnimationActive() const noexcept;
 		// 仅字号修正动画；宿主在本帧 Render 之后据此决定是否续帧。
 		[[nodiscard]] bool FontAnimationsActive() const noexcept;
 		[[nodiscard]] bool PopupAnimationActive() const noexcept;
 		void SetLoadingIndicatorVisible(bool) noexcept;
-		[[nodiscard]] bool LoadingIndicatorAnimationActive() const noexcept;
+		[[nodiscard]] bool LoadingIndicatorAnimationActive(bool settleAnimations = false) const noexcept;
 		[[nodiscard]] std::chrono::steady_clock::time_point LoadingIndicatorDeadline() const noexcept;
-		BarSurfaceRenderResult Render(ID2D1DeviceContext*, std::chrono::steady_clock::time_point);
+		BarSurfaceRenderResult Render(ID2D1DeviceContext*, std::chrono::steady_clock::time_point, bool settleAnimations = false);
 	private:
 		struct Impl;
 		std::unique_ptr<Impl> impl_;
@@ -201,7 +213,7 @@ export namespace Inkeys::UI::Bar
 	class ShapeEditorSurface
 	{
 	public:
-		ShapeEditorSurface();
+		explicit ShapeEditorSurface(bool canvasLayer = false);
 		~ShapeEditorSurface();
 		void Configure(std::shared_ptr<const Inkeys::Drawing::Draw3::ShapeUiSnapshot>, RECT workArea, RECT barBounds);
 		bool Advance(std::chrono::steady_clock::time_point);
@@ -215,6 +227,9 @@ export namespace Inkeys::UI::Bar
 		void PrepareDeviceGeneration(unsigned long long generation);
 		// 内容绘制：宿主已开始帧事务，传入所绑定帧目标的设备上下文。
 		void Draw(ID2D1DeviceContext*);
+		void NotifyLayerDrawEnded(HRESULT result);
+		HRESULT DrawLayerTile(ID2D1DeviceContext*, unsigned long long generation, RECT tileScreen);
+		std::function<bool(POINT)> CommittedHitTest(POINT clientOrigin) const;
 		void CommitPresented(bool inputEnabled = true);
 		// 自上次成功提交后输入快照、布局、动画或光照有变化才需要回读与 ULW。
 		bool NeedsPresent() const noexcept;

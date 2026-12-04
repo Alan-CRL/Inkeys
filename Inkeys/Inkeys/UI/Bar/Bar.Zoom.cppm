@@ -10,7 +10,6 @@
 export module Inkeys.UI.Bar:Zoom;
 
 import :Main;
-import :Atomic;
 
 import Inkeys.Other.Config;
 import Inkeys.Display;
@@ -154,7 +153,7 @@ namespace
 
 		ClampMainButtonToScreen(barUISet);
 		barUISet.barState.PositionUpdate(newZoom);
-		BarAtomic::renderOnceFlag = true;
+		barUISet.frameSignals.renderOnceFlag = true;
 		barUISet.UpdateRendering();
 	}
 }
@@ -201,7 +200,7 @@ export namespace Inkeys::UI::Bar::Zoom
 		if (ClampMainButtonToScreen(barUISet))
 		{
 			barUISet.barState.PositionUpdate(currentZoom);
-			BarAtomic::renderOnceFlag = true;
+			barUISet.frameSignals.renderOnceFlag = true;
 		}
 
 		if (abs(barUISet.barStyle.configZoom.load() - 1.0) > 0.000001) return;
@@ -231,8 +230,8 @@ export namespace Inkeys::UI::Bar
 {
 	void RefreshScaleBase()
 	{
-		barUISet.PublishDisplaySnapshot(Inkeys::Display::GetSnapshot());
-		barUISet.UpdateRendering(false);
+		DesktopBarInstance().PublishDisplaySnapshot(Inkeys::Display::GetSnapshot());
+		DesktopBarInstance().UpdateRendering(false);
 		Inkeys::UI::PageControl::NotifyLayoutChanged();
 	}
 
@@ -241,7 +240,7 @@ export namespace Inkeys::UI::Bar
 		configZoom = RoundConfigZoom(configZoom);
 
 		Inkeys::config.UI.Bar.Zoom2 = configZoom;
-		ApplyConfigZoom(barUISet, configZoom, true);
+		ApplyConfigZoom(DesktopBarInstance(), configZoom, true);
 		Inkeys::UI::PageControl::NotifyLayoutChanged();
 	}
 }

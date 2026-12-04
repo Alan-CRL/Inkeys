@@ -3,6 +3,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstdint>
+#include <mutex>
 #include <numbers>
 #include <windows.h>
 
@@ -13,6 +14,30 @@ namespace Inkeys::Drawing::Draw3::Detail
 	inline constexpr unsigned kMouseInputOwnerMessage = 0x8000u + 0x3D4u;
 	inline constexpr std::uintptr_t kMouseInputStop = 0;
 	inline constexpr std::uintptr_t kMouseInputStart = 1;
+	inline constexpr std::uintptr_t kMouseInputDrain = 2;
+
+	// 失焦/失捕获可能发生在 Down 和绘制线程取包之间，统一推进路由取消代次。
+	template<class Coordinator>
+	void CancelRoutedOnWindowMessage(Coordinator& input, HWND window, UINT message, LPARAM parameter, bool whiteboard = false)
+	{
+		if (message == WM_KILLFOCUS || message == WM_CANCELMODE ||
+			(message == WM_CAPTURECHANGED && reinterpret_cast<HWND>(parameter) != window))
+			input.RequestRoutedCancel(whiteboard && message == WM_CAPTURECHANGED);
+	}
+
+	// 新 Host 代才初始化命令队列；同一代换窗必须先取得旧输入的停产证明。
+	template<class Commands, class BeginHost, class RetireWindow, class ResetCompletions>
+	bool PrepareExternalAttachment(bool retarget, bool attached, std::mutex& commandMutex, Commands& commands,
+		BeginHost beginHost, RetireWindow retireWindow, ResetCompletions resetCompletions)
+	{
+		if (retarget != attached) return false;
+		if (retarget) return retireWindow();
+		if (!beginHost()) return false;
+		const std::scoped_lock lock(commandMutex);
+		commands.clear();
+		resetCompletions();
+		return true;
+	}
 
 	// 兜底鼠标的“选择隔离”：白板移动模式下鼠标左键是平移触点，必须送达控制器；
 	// 桌面/PPT 的 Selection 仍隔离。
@@ -28,6 +53,7 @@ namespace Inkeys::Drawing::Draw3::Detail
 		bool Selection() const noexcept { return selection_.load(std::memory_order_acquire); }
 		bool SetSelection(bool enabled) noexcept
 		{ return selection_.exchange(enabled, std::memory_order_acq_rel) != enabled; }
+		bool Whiteboard() const noexcept { return whiteboard_.load(std::memory_order_acquire); }
 		void SetWhiteboard(bool enabled) noexcept { whiteboard_.store(enabled, std::memory_order_release); }
 		// 新窗口/Host 代次必须重新确认工作区，默认 Desktop 不会另发就绪回调。
 		void ResetWorkspace() noexcept { SetWhiteboard(false); }

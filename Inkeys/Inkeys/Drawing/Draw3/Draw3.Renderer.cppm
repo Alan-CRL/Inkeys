@@ -8,16 +8,23 @@
 #include "Draw3.EraserCursor.h"
 
 #include <array>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <d3d11.h>
+#include <d2d1_1.h>
 #include <d3d11_1.h>
 #include <DirectXMath.h>
 #include <dxgi1_2.h>
 #include <dxgi1_4.h>
 #include <functional>
+#include <memory>
+#include <mutex>
 #include <optional>
 #include <span>
+#include <thread>
 #include <vector>
 #include <wrl/client.h>
 
@@ -26,7 +33,10 @@
 export module Inkeys.Drawing.Draw3.renderer;
 
 export import Inkeys.Drawing.Draw3.laser_particles;
+import Inkeys.Drawing.Draw3.background;
+import Inkeys.Drawing.Draw3.ink_document;
 import Inkeys.Drawing.Draw3.pen_cursor;
+import Inkeys.Drawing.Draw3.graphics_initialization;
 
 export namespace Inkeys::Drawing::Draw3
 {
@@ -122,13 +132,14 @@ export namespace Inkeys::Drawing::Draw3
 
 	static_assert(sizeof(InkPoint) == 16, "InkPoint 必须与结构化缓冲区布局保持一致");
 
-	// 追加值 16..19 是 CPU/HLSL 协议，不能占用既有 0..15 shape 编号。
+	// 16..19 是既有墨迹 shader 协议；白板背景单独绑定形状 shader。
 	enum class ShapePrimitiveKind : uint32_t
 	{
 		SolidLine = 16,
 		DashedLine = 17,
 		OutlineRectangle = 18,
-		FilledRectangle = 19
+		FilledRectangle = 19,
+		WhiteboardBackground = 26
 	};
 
 	constexpr bool IsLineShapePrimitive(ShapePrimitiveKind kind) noexcept
@@ -249,10 +260,13 @@ export namespace Inkeys::Drawing::Draw3
 
 	// 无窗口生产上传/合成验证：只创建 WARP 离屏资源，不创建 HWND 或交换链。
 	int RunRendererUploadValidation() noexcept;
+	class InkRenderer;
+	bool ValidateEraserCursorPreparation(InkRenderer& fixture) noexcept;
 	// 无窗口生产验证：画布调试板在 L2/L1/L0 之下、关闭时字节一致，以及标记原语的真实像素读回。
 	int RunCanvasDebugOverlayValidation() noexcept;
-	// 无窗口生产验证：白板背景纹理 under pass 与旧 Freeze D2D 参考、alpha 不累积、相位和门控的真实像素读回。
+	// 无窗口生产验证：白板背景纹理 under pass 与主题预览 D2D 参考、alpha 不累积、相位和门控的真实像素读回。
 	int RunWhiteboardPatternValidation() noexcept;
+	bool ValidateD2DInterop(D3D_DRIVER_TYPE driver, HWND recoveryWindow = nullptr);
 	int RunLaserResourceLifecycleValidation() noexcept;
 
 	// 每段的屏幕矩形与物理纹理矩形等大。
@@ -366,9 +380,13 @@ export namespace Inkeys::Drawing::Draw3
 		// 以零像素视口预热 shape 16..19，避免首次选用时驱动延迟编译。
 		void WarmUpShapeShaders() noexcept;
 		// 在当前 backbuffer 最上层绘制一枚瞬态应用光标，不修改 L0/L1/L2。
-		void DrawTransientDrawingCursor(const DrawingCursorVisual& visual);
+		bool DrawTransientDrawingCursor(const DrawingCursorVisual& visual);
+		HRESULT DrawCursorTile(ID3D11Texture2D* target, UINT subresource, POINT offset,
+			SIZE request, SIZE extent, const std::function<bool()>& draw);
 		// 仅绘制 owner 调用；外观切换与设备重建释放精灵，位置和档内尺寸不失效。
 		void InvalidateEraserCursorCache() noexcept;
+		uint32_t CachedEraserCursorBakeShortSide(const DrawingCursorAppearance& appearance) const noexcept;
+		void SetEraserCursorTimingEnabled(bool enabled) noexcept { eraserCursorTimingEnabled_ = enabled; }
 		// 把可变压力胶囊写入当前 Laser coverage，四通道使用 MAX 累积。
 		int DrawLaserCoverage(std::span<const InkPoint> points, RECT scissorRect = {});
 		// 将单笔 coverage 解析为材质，并按 source-over 叠加到目标。
@@ -404,7 +422,7 @@ export namespace Inkeys::Drawing::Draw3
 		bool LaserIncrementalCoverageAvailable() const noexcept;
 		void ClearLaserIncrementalCoverage();
 		// 批量绘制 Laser 笔尖，不修改任何画布层。
-		void DrawLaserDots(std::span<const LaserDot> dots);
+		bool DrawLaserDots(std::span<const LaserDot> dots);
 		// 固定实例绘制粒子池；过期、未释放和空槽在粒子顶点着色器中退化。
 		void DrawLaserParticles(LaserParticlePass pass = LaserParticlePass::UnderBody);
 		// 点击光波：独立的环形图元，走墨迹着色器的类型 10，不经过粒子池。
@@ -465,7 +483,9 @@ export namespace Inkeys::Drawing::Draw3
 		void RemoveLaserParticleGroup(uint32_t group, bool endDissolve = false) noexcept;
 		void ResetLaserParticles() noexcept;
 		// 返回本进程当前 local/non-local GPU 显存占用；旧 DXGI 不支持时返回负值。
-		double QueryVideoMemoryUsageMiB() const noexcept;
+		// 绘制线程按需查询。交换链缓冲由呈现会话计量。
+		uint64_t SizeDependentBytes() const noexcept;
+		std::optional<double> QueryVideoMemoryUsageMiB() const noexcept;
 		// ---- 画布调试覆盖层：仅在启用画布调试时创建资源；关闭时全部为空操作 ----
 		// 创建（或按新尺寸重建）板子与标签纹理及其管线；已就绪且尺寸一致时直接返回 true。
 		// recreated 非空时报告本次是否（重新）创建了纹理，调用方据此重新上传内容。
@@ -492,6 +512,9 @@ export namespace Inkeys::Drawing::Draw3
 		// （Src=INV_DEST_ALPHA, Dest=ONE）不是幂等的：重复绘制同一像素会累积 alpha，
 		// 因此只写 dirty∩画布并用 scissor 硬约束，调用方保证该矩形刚由 L2 重新拷贝。
 		// params 未启用时为空操作；返回 false 表示 GPU 资源/提交失败（不得重试同一矩形）。
+		bool DrawBackgroundStackUnder(const BackgroundStack& stack, const InkViewport& viewport,
+			float dpiScale, std::span<const RECT> dirty);
+		bool DrawWhiteboardSolidUnder(std::uint32_t rgb, RECT dirty);
 		bool DrawWhiteboardPatternUnder(const WhiteboardPatternParams& params, RECT dirty) noexcept;
 		// 复制纹理中的指定矩形区域。
 		void CopyResource(ID3D11Texture2D* dst, ID3D11Texture2D* src, RECT rect);
@@ -504,7 +527,16 @@ export namespace Inkeys::Drawing::Draw3
 			const OperatorLayerResources& stableLayer, const OperatorLayerResources& liveLayer,
 			std::span<const RECT> rects, OperatorLayerMergeMode mergeMode = OperatorLayerMergeMode::CoverageUnion);
 		// 替换无效域并淡入已补齐的矩形，只写与 clip 的交集。
+		bool ResolveInkRegions(std::span<const RECT> rects, bool orderLiveOverStable,
+			const OverviewPlaceholderRequest* placeholder);
+		bool ApplyActiveOperatorLayers(ID3D11RenderTargetView* target, std::span<const RECT> rects,
+			OperatorLayerMergeMode mergeMode);
 		bool CompositeOverviewPlaceholder(const OverviewPlaceholderRequest& request, RECT clip) noexcept;
+		// 仅绘制线程使用。设备丢失由呈现器转入现有恢复流程。
+		HRESULT DrawD2DToTexture(GraphicsDeviceResources& graphics, ID3D11Texture2D* target,
+			const std::function<HRESULT(ID2D1DeviceContext*, std::uint64_t)>& draw);
+		HRESULT DrawD2DToSurface(GraphicsDeviceResources& graphics, IDXGISurface* target,
+			const std::function<HRESULT(ID2D1DeviceContext*, std::uint64_t)>& draw);
 		// 更新视口和屏幕尺寸。
 		void SetScreenSize(float width, float height);
 		// 设置当前输出合并目标。
@@ -572,6 +604,7 @@ export namespace Inkeys::Drawing::Draw3
 	private:
 		// 与设备同寿命的独立 shader/b4，以及按当前目标尺寸惰性分配的操作层。
 		bool EnsureShapePipeline();
+		bool BindWhiteboardShapeShaders(std::uint32_t offset, DirectX::XMFLOAT4 color);
 		bool EnsureShapeLayers();
 		struct ShapeScratchContent;
 		// 图形临时层（材质层、合成层）按上一次写域清除：没写过跳过；内容未知、无 ClearView 或超过画布 1/16 整屏清。
@@ -624,8 +657,11 @@ export namespace Inkeys::Drawing::Draw3
 		std::vector<ShapeRenderCacheEntry> shapeRenderCache_;
 		bool sweepOnlyStrokeGeometryEnabled_ = true;
 		friend int RunRendererUploadValidation() noexcept;
+		friend bool ValidateEraserCursorPreparation(InkRenderer& fixture) noexcept;
 		friend int RunCanvasDebugOverlayValidation() noexcept;
 		friend int RunWhiteboardPatternValidation() noexcept;
+		friend bool ValidateD2DInterop(D3D_DRIVER_TYPE driver, HWND recoveryWindow);
+		HRESULT injectedD2DEndDrawResult_ = S_OK;
 		friend int RunLaserResourceLifecycleValidation() noexcept;
 #if INKEYS_ENABLE_UI3_PRESENTATION_HARNESS
 		bool failLaserPreparationAfterColor_ = false;
@@ -639,14 +675,37 @@ export namespace Inkeys::Drawing::Draw3
 			UINT height = 0;
 		};
 		std::vector<EraserCursorSprite> eraserCursorSprites_;
+		struct EraserCursorPreparation
+		{
+			explicit EraserCursorPreparation(EraserCursorRecipe next, bool measure);
+			~EraserCursorPreparation();
+			const EraserCursorRecipe recipe;
+			std::atomic<bool> cancelled{false};
+			std::mutex mutex;
+			std::condition_variable changed;
+			bool finished = false;
+			static constexpr std::chrono::seconds retention{5};
+			std::chrono::steady_clock::time_point keepUntil;
+			EraserCursorRaster raster;
+			double cpuMs = -1.0;
+			std::thread worker;
+		};
+		std::unique_ptr<EraserCursorPreparation> eraserPreparation_;
+		uint64_t eraserPreparationHits_ = 0, eraserPreparationMisses_ = 0;
+		uint64_t eraserSyncRasterizations_ = 0;
+		void PrepareNextEraserCursor(const EraserCursorRecipe& current, float drawShortSide) noexcept;
+		bool eraserCursorTimingEnabled_ = false;
 		Microsoft::WRL::ComPtr<ID3D11SamplerState> eraserCursorSampler_;
 		EraserCursorSprite* EnsureEraserCursorSprite(
 			const DrawingCursorAppearance& appearance) noexcept;
 		bool useDefaultStructuredUpload_ = false;
+		void InvalidateD3DState(ID3D11RenderTargetView* const* targets,
+			std::span<const D3D11_VIEWPORT> viewports, std::span<const D3D11_RECT> scissors);
 		bool CreateFixedResources(D3D_DRIVER_TYPE driver);
 		HRESULT UploadStructuredBuffer(ID3D11Buffer* buffer, const void* data, UINT bytes,
 			UINT offset, D3D11_MAP mapType);
 		// 创建 BGRA8 Add 与 R16F Retain 两张尺寸相关纹理。
+		bool backBufferFromSwapChain_ = false;
 		SIZE l2Size_ = {};
 		POINT l2Origin_ = {};
 		Microsoft::WRL::ComPtr<ID3D11Texture2D> l2HorizontalBand_;
@@ -711,7 +770,7 @@ export namespace Inkeys::Drawing::Draw3
 		UINT debugLabelSlots_ = 0;
 		RECT debugPlateRect_ = {};
 		bool debugPlateVisible_ = false;
-		// 白板背景纹理：复用 shape 16 的零长度/长线 primitive，不新增 HLSL。
+		// 白板纹理沿用两槽图元上传，独立形状 PS 以固定像素宽度计算覆盖率。
 		bool EnsureWhiteboardPatternPipeline() noexcept;
 		Microsoft::WRL::ComPtr<ID3D11BlendState> whiteboardPatternUnderBlendState_;
 		std::vector<ShapePrimitive> whiteboardPatternPrimitives_;

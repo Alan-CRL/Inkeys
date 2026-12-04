@@ -1,8 +1,11 @@
 ﻿#include <array>
 #include <cstddef>
 #include <iostream>
+#include <optional>
 #include <string_view>
 #include <vector>
+
+#include "../Inkeys/Inkeys/Drawing/Draw3/Draw3.Bridge.h"
 
 import Inkeys.UI.UI3.ListLayout;
 import Inkeys.UI.Bar.MainLayoutPolicy;
@@ -217,8 +220,26 @@ namespace
 	}
 }
 
+namespace
+{
+	void TestBarLogPrefix()
+	{
+		using namespace Inkeys::UI::Bar;
+		using Inkeys::Drawing::Draw3::Bridge::Workspace;
+		Check(std::string_view{FormatBarLogPrefix(BarInstancePolicy::Desktop().workspaceTrim, Workspace::Desktop).data()}
+			== "instance=desktop env=desktop", "bar log prefix: desktop fields in order");
+		Check(std::string_view{FormatBarLogPrefix(BarInstancePolicy::Desktop().workspaceTrim, Workspace::Presentation).data()}
+			== "instance=desktop env=ppt", "bar log prefix: desktop instance in PPT");
+		Check(std::string_view{FormatBarLogPrefix(BarInstancePolicy::Whiteboard().workspaceTrim, Workspace::Whiteboard).data()}
+			== "instance=whiteboard env=whiteboard", "bar log prefix: whiteboard fields in order");
+		Check(std::string_view{FormatBarLogPrefix(BarInstancePolicy::Preview().workspaceTrim, std::nullopt).data()}
+			== "instance=preview env=none", "bar log prefix: preview without an environment");
+	}
+}
+
 int RunUi3ListLayoutTests()
 {
+	TestBarLogPrefix();
 	TestSingleRow(); TestCompactSingleRow(); TestFixedGrid(); TestGroupedGrid(); TestPairedRows(); TestUserDividerColumns(); TestEmptyAndSeparators();
 	return failures;
 }

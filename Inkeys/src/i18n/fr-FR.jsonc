@@ -472,6 +472,24 @@
         }
       }
     },
+    "Storage":
+    {
+      "N": "Stockage",
+      "CacheSection": "Cache du canevas",
+      "Tier":
+      {
+        "N": "Niveau de cache",
+        "Auto": "Automatique",
+        "Low": "Faible",
+        "Medium": "Moyen",
+        "High": "Élevé",
+        "Custom": "Personnalisé"
+      },
+      "Undo": "Cache d’annulation",
+      "Composition": "Cache de composition",
+      "E": "Un cache plus grand rend le changement de page, le déplacement du canevas et l’annulation plus fluides, mais utilise davantage de mémoire vidéo.",
+      "Unit": "Mo"
+    },
     "Logs":
     {
       "OutputSection": "Sortie des journaux",
@@ -1037,7 +1055,6 @@
     {
       "DesktopSection": "Bureau",
       "PptSection": "Présentation",
-      "WhiteboardSection": "Tableau blanc",
       "StartupE": "Définit l’emplacement de la barre au prochain lancement. La barre supérieure centrée n’est qu’une position initiale et ne s’aimante pas.",
       "TypeBottomBar": "Barre inférieure centrée",
       "TypeTopBar": "Barre supérieure centrée",
@@ -1050,8 +1067,6 @@
       "FloatBottomCenter": "Bas au centre",
       "PptAutoDock": "Passer en barre inférieure centrée au début du diaporama",
       "PptAutoDockE": "Si la barre se trouve dans un état coché avant le diaporama, elle devient une barre inférieure centrée et déployée au début, puis est restaurée à la fin.",
-      "WhiteboardAutoDock": "Passer en barre inférieure centrée à l’entrée du tableau blanc",
-      "WhiteboardAutoDockE": "Si la barre se trouve dans un état coché avant l’entrée, elle devient une barre inférieure centrée et déployée à l’ouverture du tableau blanc, puis est restaurée à sa fermeture.",
       "StateBottom": "État barre inférieure",
       "StateBottomFolded": "État barre inférieure (repliée)",
       "StateFloating": "État fenêtre flottante",
@@ -1647,6 +1662,12 @@
         "ConfirmWildPointer": "Accède immédiatement à un pointeur invalide et fait planter l'application, qui est ensuite traitée selon le mode actuel. Continuer ?",
         "ConfirmDraw3Fatal": "Fait lever une erreur fatale au thread de dessin puis l'arrête ; l'application est ensuite traitée selon le mode actuel. Continuer ?",
         "ConfirmUiHang": "Bloque le thread de l'interface pendant 20 secondes ; après environ 15 secondes, le mode actuel s'applique. Continuer ?"
+      },
+      "WindowSnapshot":
+      {
+        "N": "Instantané des fenêtres",
+        "Record": "Enregistrer l’instantané",
+        "Pending": "Enregistrement dans 5 secondes"
       },
       "ConsoleSection": "Sortie du journal de débogage",
       "CanvasInformation": "Informations d’initialisation du canevas",

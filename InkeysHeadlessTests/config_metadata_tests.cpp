@@ -3,9 +3,12 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cstdint>
+#include <optional>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <initializer_list>
 #include <iterator>
 #include <thread>
 #include <type_traits>
@@ -35,6 +38,109 @@ namespace
 		if (!Json::parseFromStream(reader, input, &result, &errors)) return {};
 		return result;
 	}
+	void TestCanvasCacheTiers(int& failures)
+	{
+		using namespace Inkeys;
+		using Tier = CanvasCacheTier;
+		constexpr std::uint64_t mib = 1ull << 20, gib = 1ull << 30;
+		constexpr std::uint64_t pixels = 3840ull * 2160 * 9 / 10;
+		const auto verify = [&](CanvasCacheDeviceInfo device, int autoUndo) {
+			for (const auto tier : {Tier::Auto, Tier::Low, Tier::Medium, Tier::High, Tier::Custom})
+			{
+				const auto budget = ResolveCanvasCacheBudget(tier, {40, 71}, device);
+				const int undo = tier == Tier::Auto ? autoUndo : tier == Tier::Low ? 32 :
+					tier == Tier::High ? 128 : tier == Tier::Custom ? 40 : 64;
+				if (!Expect(budget.undoBytes == undo * mib && budget.undoMaxEntries == (undo * 20 + 32) / 64 &&
+					budget.compositionBytes == (tier == Tier::Custom ? 71 : undo * 3) * mib, "resolve complete cache tier"))
+					++failures;
+			}
+		};
+		for (const auto ram : {4 * gib, 4 * gib + 1, 16 * gib - 1, 16 * gib})
+			for (const auto gpu : {gib - 1, gib, 4 * gib - 1, 4 * gib})
+				for (const auto screen : {pixels - 1, pixels})
+					verify({ram, gpu, screen}, ram == 4 * gib || gpu < gib ? 32 :
+						ram >= 16 * gib && gpu >= 4 * gib && screen >= pixels ? 128 : 64);
+		for (unsigned mask = 1; mask < 32; ++mask)
+		{
+			CanvasCacheDeviceInfo device{4 * gib, 1, pixels};
+			if (mask & 1) device.physicalBytes.reset();
+			if (mask & 2) device.adapterBytes.reset();
+			if (mask & 4) device.primaryPixels.reset();
+			device.warp = (mask & 8) != 0;
+			device.win7 = (mask & 16) != 0;
+			verify(device, 64);
+		}
+		for (const auto value : {7, 8, 12, 39, 40, 511, 512, 513})
+		{
+			const auto budget = ResolveCanvasCacheBudget(Tier::Custom, {value, 2 * value}, {});
+			const auto undo = std::clamp(value, 8, 512);
+			if (!Expect(budget.undoBytes == undo * mib && budget.compositionBytes == std::clamp(2 * value, 24, 1024) * mib &&
+				budget.undoMaxEntries == std::clamp((undo * 20 + 32) / 64, 4, 128), "custom endpoints and half-up rounding"))
+				++failures;
+		}
+	}
+
+	void TestCanvasCacheConfig(const std::filesystem::path& file, int& failures)
+	{
+		using Inkeys::Config;
+		using Inkeys::CanvasCacheTier;
+		using Limits = Inkeys::CanvasCacheCustomLimits;
+		auto check = [&](bool ok, const char* name) { if (!Expect(ok, name)) ++failures; };
+		auto write = [&](const Json::Value& document)
+		{
+			std::ofstream output(file, std::ios::binary | std::ios::trunc);
+			output << Json::writeString(Json::StreamWriterBuilder{}, document);
+			return output.good();
+		};
+		Config cfg;
+		auto& cache = cfg.Storage.CanvasCache;
+		const auto defaults = std::array{ static_cast<int>(CanvasCacheTier::Auto), 64, 192 };
+		auto values = [&] { return std::array{ cache.Tier.load(), cache.CustomUndoMB.load(), cache.CustomCompositionMB.load() }; };
+		check(values() == defaults, "canvas cache schema defaults to Auto and the product capacities");
+		const auto upload = cfg.GetUploadInfo();
+		for (const auto tier : { CanvasCacheTier::Auto, CanvasCacheTier::Low, CanvasCacheTier::Medium,
+			CanvasCacheTier::High, CanvasCacheTier::Custom })
+		{
+			const auto expected = std::array{ static_cast<int>(tier), Limits::UndoMinMB, Limits::CompositionMaxMB };
+			cache.Tier = expected[0];
+			cache.CustomUndoMB = expected[1];
+			cache.CustomCompositionMB = expected[2];
+			check(cfg.GetUploadInfo() == upload && cfg.Write(), "canvas cache preferences write without upload metadata");
+			const auto saved = ReadJson(file)["Storage"]["CanvasCache"];
+			check(saved["Tier"].type() == Json::intValue && saved["Tier"].asInt() == expected[0]
+				&& saved["CustomUndoMB"].type() == Json::intValue && saved["CustomUndoMB"].asInt() == expected[1]
+				&& saved["CustomCompositionMB"].type() == Json::intValue
+				&& saved["CustomCompositionMB"].asInt() == expected[2], "canvas cache preferences serialize as integers under Storage.CanvasCache");
+			cfg.ResetToDefaults();
+			check(cfg.ReadAll() && values() == expected, "each canvas cache tier and custom capacities round-trip together");
+		}
+
+		Json::Value root(Json::objectValue);
+		auto& input = root["Storage"]["CanvasCache"] = Json::Value(Json::objectValue);
+		check(write(root) && cfg.ReadAll() && values() == defaults, "missing canvas cache keys reset a previously loaded configuration");
+		for (const auto& invalid : { Json::Value(-1), Json::Value(static_cast<int>(CanvasCacheTier::Custom) + 1),
+			Json::Value(true), Json::Value(2.0), Json::Value("2"), Json::Value(), Json::Value(Json::UInt64{4294967298ULL}) })
+		{
+			input["Tier"] = invalid;
+			check(write(root) && cfg.ReadAll() && values() == defaults, "invalid canvas cache tier falls back to Auto without coercion");
+		}
+		input["Tier"] = static_cast<int>(CanvasCacheTier::Custom);
+		const auto checkSizes = [&](Json::Value undo, Json::Value composition, int expectedUndo, int expectedComposition)
+		{
+			input["CustomUndoMB"] = undo;
+			input["CustomCompositionMB"] = composition;
+			check(write(root) && cfg.ReadMini({ "Storage.CanvasCache" }) && cache.Tier.load() == input["Tier"].asInt()
+				&& cache.CustomUndoMB.load() == expectedUndo && cache.CustomCompositionMB.load() == expectedComposition,
+				"canvas cache sizes use their own exact integer bounds or the schema defaults for invalid types");
+		};
+		checkSizes(Limits::UndoMaxMB, Limits::CompositionMinMB, Limits::UndoMaxMB, Limits::CompositionMinMB);
+		checkSizes(Limits::UndoMinMB - 1, Limits::CompositionMaxMB + 1, Limits::UndoMinMB, Limits::CompositionMaxMB);
+		checkSizes(Limits::UndoMaxMB + 1, Limits::CompositionMinMB - 1, Limits::UndoMaxMB, Limits::CompositionMinMB);
+		checkSizes(Json::Int64{-4294967296LL}, Json::UInt64{18446744073709551615ULL},
+			Limits::UndoMinMB, Limits::CompositionMaxMB);
+		checkSizes(true, 192.5, defaults[1], defaults[2]);
+	}
+
 	void TestBarLayoutFiles(const std::filesystem::path& file, int& failures)
 	{
 		using namespace Inkeys;
@@ -471,6 +577,27 @@ int RunConfigMetadataTests()
 		output << Json::writeString(builder, document);
 		check(static_cast<bool>(output), "write mode input fixture");
 	};
+	{
+		// 用关闭 AutoClean 的旧配置验证两个退役键，白板同组的未知键仍应保留。
+		Json::Value legacy(Json::objectValue);
+		legacy["Config"]["AutoClean"] = false;
+		auto& workspace = legacy["UI"]["Bar"]["Workspace"];
+		workspace["Whiteboard"]["AutoDockMask"] = 15;
+		workspace["Whiteboard"]["Direction"] = 2;
+		workspace["Whiteboard"]["FutureSetting"] = 37;
+		workspace["Ppt"]["AutoDockMask"] = 6;
+		workspace["Ppt"]["Direction"] = 1;
+		writeModeDocument(legacy);
+		Inkeys::Config oldConfig;
+		const auto& ppt = oldConfig.UI.Bar.Workspace.Ppt;
+		check(oldConfig.ReadAll() && ppt.AutoDockMask.load() == 6 && ppt.Direction.load() == 1
+			&& ReadJson(file) == legacy, "legacy whiteboard dock keys do not prevent loading or trigger migration");
+		check(oldConfig.Write(), "save the configuration containing retired whiteboard dock keys");
+		const auto saved = ReadJson(file)["UI"]["Bar"]["Workspace"];
+		check(!saved["Whiteboard"].isMember("AutoDockMask") && !saved["Whiteboard"].isMember("Direction")
+			&& saved["Whiteboard"]["FutureSetting"] == 37 && saved["Ppt"] == workspace["Ppt"],
+			"saving drops the two retired whiteboard dock keys and preserves the other workspace settings");
+	}
 	{
 		Inkeys::Config inputConfig;
 		auto& preference = inputConfig.Experimental.Inkeys3.Draw3.InputMode;
@@ -1350,6 +1477,8 @@ int RunConfigMetadataTests()
 		assign(pan, { false, true, false, false, false, true }); pan.ResetToDefaults();
 		check(values(pan) == defaults, "inertia reset restores master and every device default");
 	}
+	TestCanvasCacheTiers(failures);
+	TestCanvasCacheConfig(file, failures);
 	TestBarLayoutFiles(file, failures);
 	std::cout << "Config metadata tests: " << failures << " failures\n";
 	return failures;

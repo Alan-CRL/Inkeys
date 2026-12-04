@@ -11,7 +11,6 @@ int recall_image_recond, recall_image_reference;
 shared_mutex RecallImageManipulatedSm;
 chrono::high_resolution_clock::time_point RecallImageManipulated;
 
-tm RecallImageTm;
 int RecallImagePeak = 0;
 deque<RecallStruct> RecallImage;//撤回栈
 

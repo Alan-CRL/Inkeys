@@ -1115,6 +1115,7 @@ namespace Inkeys::Drawing::Draw3
 			stream << "    {\"frameSerial\": " << frame.frameSerial << ", \"frameStartMs\": " << frame.frameStartMs
 				<< ", \"wallMs\": " << frame.wallMs << ", \"presentWallMs\": " << frame.presentWallMs
 				<< ", \"reasonFlags\": " << frame.reasonFlags << ", \"physicalBefore\": " << frame.physicalBefore
+				<< ", \"canvasCompositePixels\": " << frame.canvasCompositePixels
 				<< ", \"physicalAfter\": " << frame.physicalAfter << ", \"terminalCount\": " << frame.terminalCount
 				<< ", \"presentAttempted\": " << (frame.presentAttempted ? "true" : "false")
 				<< ", \"presentSucceeded\": " << (frame.presentSucceeded ? "true" : "false")

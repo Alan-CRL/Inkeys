@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <functional>
 #include <cmath>
 #include <memory>
 #include <optional>
@@ -39,7 +40,7 @@ namespace Inkeys::UI::Setting::ComponentEditor
 	namespace
 	{
 		// 主栏已公开按钮集合成员，沿用该成员的类型。
-		using BarButtons = decltype(barUISet.barButtonSet);
+		using BarButtons = decltype(DesktopBarInstance().barButtonSet);
 
 		struct Texture
 		{
@@ -85,7 +86,8 @@ namespace Inkeys::UI::Setting::ComponentEditor
 		struct Editor
 		{
 			BarContentInstance instance;
-			FrameTarget target{instance.Renderer(), FrameTargetKind::ExternalContext};
+			FrameTarget& target = instance.Target();
+			PreviewSink sink{target};
 			Texture preview, overlay;
 			ComPtr<ID2D1DeviceContext> dc;
 			uint64_t generation = 0, revision = 0, pointerSerial = 0;
@@ -194,23 +196,8 @@ namespace Inkeys::UI::Setting::ComponentEditor
 			HRESULT Render(Texture &texture, const Pipeline::DeviceEpoch &epoch, UINT w, UINT h, Paint paint)
 			{
 				if (!texture.Ensure(epoch, dc.Get(), w, h)) return E_FAIL;
-				if (const HRESULT attached = target.AttachExternalContext(dc.Get(), generation, w, h); FAILED(attached))
-					return attached;
-				dc->SetTarget(texture.bitmap.Get());
-				dc->SetDpi(96, 96);
-				dc->BeginDraw();
-				dc->Clear(D2D1::ColorF(0, 0.f));
-				target.BeginFrame(dc.Get(), D2D1::RectF(0, 0, float(w), float(h)));
-				const HRESULT commands = paint();
-				target.FinishDrawCommands(dc.Get());
-				target.EndFrame(dc.Get());
-				const HRESULT hr = dc->EndDraw();
-				target.NotifyExternalEndDraw(hr);
-				dc->SetTarget(nullptr);
-				// D2D 要求目标失效后丢弃本地资源；但当帧 ImGui 绘制列表可能已引用预览 SRV，
-				// 只做标记，由下一帧开头（尚未提交图像时）统一丢弃，Device() 随后按同一设备代次重建。
-				if (hr == D2DERR_RECREATE_TARGET) discardPending = true;
-				return FAILED(commands) ? commands : hr;
+				return sink.Paint(dc.Get(), texture.bitmap.Get(), generation,
+					{0, 0, static_cast<LONG>(w), static_cast<LONG>(h)}, std::ref(paint), discardPending);
 			}
 		};
 		std::unique_ptr<Editor> editor;
@@ -265,7 +252,7 @@ namespace Inkeys::UI::Setting::ComponentEditor
 			BarLayoutConfigValues barLayout = config.GetBarLayout();
 			PanelLayoutValues layout = config.GetPanelLayout();
 			bool animation = UiAnimationEnabled;
-			int sizeMode = barUISet.barStyle.appliedSizeMode.load();
+			int sizeMode = DesktopBarInstance().barStyle.appliedSizeMode.load();
 			ImGuiContext* previous = ImGui::GetCurrentContext();
 			ImGuiContext* context = ImGui::CreateContext();
 			~Restore()
@@ -273,16 +260,16 @@ namespace Inkeys::UI::Setting::ComponentEditor
 				ImGui::DestroyContext(context);
 				ImGui::SetCurrentContext(previous);
 				UiAnimationEnabled = animation;
-				barUISet.barStyle.appliedSizeMode.store(sizeMode);
+				DesktopBarInstance().barStyle.appliedSizeMode.store(sizeMode);
 				config.ReplaceBarLayout(barLayout, false);
 				config.ReplacePanelLayout(layout);
 			}
 		} restore;
 		ImGui::SetCurrentContext(restore.context);
 		UiAnimationEnabled = false;
-		barUISet.barStyle.appliedSizeMode.store(static_cast<int>(fixture.sizeMode));
+		DesktopBarInstance().barStyle.appliedSizeMode.store(static_cast<int>(fixture.sizeMode));
 		config.ReplaceBarLayout(ToConfig(fixture, fixture.sizeMode, restore.barLayout), false);
-		BarButtons buttons;
+		BarButtons buttons{DesktopBarInstance()};
 		buttons.PresetInitialization();
 		buttons.RegisterBuiltInComponents();
 		buttons.InitializeBarLayout();
@@ -392,7 +379,7 @@ namespace Inkeys::UI::Setting::ComponentEditor
 		if (e.lastFrame != ImGui::GetFrameCount() - 1) e.instance.ResetCamera();
 		e.lastFrame = ImGui::GetFrameCount();
 		e.previewReady = false;
-		auto &buttons = barUISet.barButtonSet;
+		auto &buttons = DesktopBarInstance().barButtonSet;
 		const auto published = e.SyncLayout(buttons);
 		if (!published) return;
 		auto epoch = Pipeline::GetDeviceEpoch();

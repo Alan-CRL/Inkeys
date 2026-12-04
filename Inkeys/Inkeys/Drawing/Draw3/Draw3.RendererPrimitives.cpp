@@ -8,13 +8,21 @@
 #include "Draw3.EraserCursor.h"
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <d3d11.h>
+#include <functional>
 #include <DirectXMath.h>
 #include <iostream>
+#include <memory>
+#include <mutex>
+#include <ratio>
+#include <thread>
 #include <span>
 #include <utility>
 #include <vector>
@@ -215,7 +223,7 @@ namespace Inkeys::Drawing::Draw3
 		ID3D11RasterizerState* rasterStateOverride)
 	{
 		if (primitives.empty()) return 0;
-		if (!IsLineShapePrimitive(kind) && !IsRectangleShapePrimitive(kind)) return -1;
+		if (kind != ShapePrimitiveKind::WhiteboardBackground && !IsLineShapePrimitive(kind) && !IsRectangleShapePrimitive(kind)) return -1;
 		constexpr size_t kMaximumPrimitiveBatch = kMaxBufferCapacity / 2;
 
 		size_t startIndex = 0;
@@ -237,32 +245,39 @@ namespace Inkeys::Drawing::Draw3
 			if (FAILED(UploadStructuredBuffer(inkDataBuffer.Get(), primitives.data() + startIndex,
 				static_cast<UINT>(batchCount * sizeof(ShapePrimitive)), bufferOffset * sizeof(InkPoint), mapType))) return -1;
 
-			D3D11_MAPPED_SUBRESOURCE mapped = {};
+			if (kind == ShapePrimitiveKind::WhiteboardBackground)
+			{
+				if (!BindWhiteboardShapeShaders(bufferOffset, color)) return -1;
+			}
+			else
+			{
+				D3D11_MAPPED_SUBRESOURCE mapped = {};
 
-			if (FAILED(context->Map(globalCB.Get(), 0,
-				D3D11_MAP_WRITE_DISCARD, 0, &mapped))) return -1;
-			auto* constants = static_cast<GlobalShaderConstants*>(mapped.pData);
-			constants->width = viewportWidth;
-			constants->height = viewportHeight;
-			constants->color = color;
-			constants->shapeType = static_cast<float>(static_cast<uint32_t>(kind));
-			constants->bufferOffset = bufferOffset;
-			constants->operatorKind = static_cast<uint32_t>(operatorKind);
-			constants->padding[0] = cornerRadiusOverride >= 0.0f
-				? cornerRadiusOverride : shapeRoundedCornerRadiusPixels_;
-			constants->padding[1] = 0.0f;
-			constants->padding[2] = 0.0f;
-			context->Unmap(globalCB.Get(), 0);
+				if (FAILED(context->Map(globalCB.Get(), 0,
+					D3D11_MAP_WRITE_DISCARD, 0, &mapped))) return -1;
+				auto* constants = static_cast<GlobalShaderConstants*>(mapped.pData);
+				constants->width = viewportWidth;
+				constants->height = viewportHeight;
+				constants->color = color;
+				constants->shapeType = static_cast<float>(static_cast<uint32_t>(kind));
+				constants->bufferOffset = bufferOffset;
+				constants->operatorKind = static_cast<uint32_t>(operatorKind);
+				constants->padding[0] = cornerRadiusOverride >= 0.0f
+					? cornerRadiusOverride : shapeRoundedCornerRadiusPixels_;
+				constants->padding[1] = 0.0f;
+				constants->padding[2] = 0.0f;
+				context->Unmap(globalCB.Get(), 0);
 
+				context->VSSetShader(vertexShader.Get(), nullptr, 0);
+				ID3D11Buffer* constantBuffers[] = { globalCB.Get() };
+				context->VSSetConstantBuffers(0, 1, constantBuffers);
+				context->PSSetShader(pixelShader.Get(), nullptr, 0);
+				context->PSSetConstantBuffers(0, 1, constantBuffers);
+			}
 			context->IASetInputLayout(nullptr);
 			context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-			context->VSSetShader(vertexShader.Get(), nullptr, 0);
 			ID3D11ShaderResourceView* shaderResources[] = { inkDataSRV.Get() };
 			context->VSSetShaderResources(0, 1, shaderResources);
-			ID3D11Buffer* constantBuffers[] = { globalCB.Get() };
-			context->VSSetConstantBuffers(0, 1, constantBuffers);
-			context->PSSetShader(pixelShader.Get(), nullptr, 0);
-			context->PSSetConstantBuffers(0, 1, constantBuffers);
 			context->OMSetBlendState(blendStateOverride ? blendStateOverride
 				: operatorBlendOverride_ ? operatorBlendOverride_ : strokeOperatorBlendState.Get(), nullptr, 0xFFFFFFFF);
 			// 仅白板纹理 under pass 传入 scissor 光栅状态；其余调用保持原固定状态。
@@ -298,14 +313,159 @@ namespace Inkeys::Drawing::Draw3
 		context->RSSetViewports(1, &savedViewport);
 	}
 
+	HRESULT InkRenderer::DrawCursorTile(ID3D11Texture2D* target, UINT subresource, POINT offset,
+		SIZE request, SIZE extent, const std::function<bool()>& draw)
+	{
+		using Microsoft::WRL::ComPtr;
+		D3D11_TEXTURE2D_DESC desc{};
+		target->GetDesc(&desc);
+		D3D11_RENDER_TARGET_VIEW_DESC view{};
+		view.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+		const UINT mip = subresource % desc.MipLevels;
+		if (desc.ArraySize == 1)
+		{
+			view.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
+			view.Texture2D.MipSlice = mip;
+		}
+		else
+		{
+			view.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2DARRAY;
+			view.Texture2DArray = {mip, subresource / desc.MipLevels, 1};
+		}
+		ComPtr<ID3D11RenderTargetView> rtv;
+		HRESULT hr = device->CreateRenderTargetView(target, &view, rtv.GetAddressOf());
+		if (FAILED(hr)) return hr;
+
+		ID3D11RenderTargetView* targets[2]{};
+		ComPtr<ID3D11RenderTargetView> savedTargets[2];
+		context->OMGetRenderTargets(2, targets, nullptr);
+		savedTargets[0].Attach(targets[0]);
+		savedTargets[1].Attach(targets[1]);
+		D3D11_VIEWPORT viewports[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE]{};
+		D3D11_RECT scissors[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE]{};
+		UINT viewportCount = ARRAYSIZE(viewports), scissorCount = ARRAYSIZE(scissors);
+		context->RSGetViewports(&viewportCount, viewports);
+		context->RSGetScissorRects(&scissorCount, scissors);
+		const float width = viewportWidth, height = viewportHeight;
+		auto savedTexture = std::move(backBufferTexture);
+		auto savedView = std::move(backBufferRTV);
+		backBufferTexture = target;
+		backBufferRTV = rtv;
+		try
+		{
+			// DComp 可能交回图集中的非零偏移和数组切片。整块清除仅用于真正独占整张的目标。
+			const RECT surface{0, 0, LONG((std::max)(1u, desc.Width >> mip)), LONG((std::max)(1u, desc.Height >> mip))};
+			const RECT dirty{offset.x, offset.y, offset.x + request.cx, offset.y + request.cy};
+			if (EqualRect(&surface, &dirty))
+				ClearRTV(rtv.Get(), kTransparentLayerClearColor);
+			else
+			{
+				SetScreenSize(float(surface.right), float(surface.bottom));
+				if (!ClearInvalidRects(rtv.Get(), {&dirty, 1}, surface)) hr = E_FAIL;
+			}
+			if (SUCCEEDED(hr))
+			{
+				viewportWidth = float(extent.cx);
+				viewportHeight = float(extent.cy);
+				const D3D11_VIEWPORT local{float(offset.x), float(offset.y), viewportWidth, viewportHeight, 0, 1};
+				context->RSSetViewports(1, &local);
+				if (!draw()) hr = E_FAIL;
+			}
+		}
+		catch (...) { hr = E_FAIL; }
+		backBufferTexture = std::move(savedTexture);
+		backBufferRTV = std::move(savedView);
+		viewportWidth = width;
+		viewportHeight = height;
+		InvalidateD3DState(targets, {viewports, viewportCount}, {scissors, scissorCount});
+		if (FAILED(hr))
+		{
+			// bool 绘制接口报告失败时保留设备丢失原因，交给呈现器恢复。
+			const HRESULT reason = device->GetDeviceRemovedReason();
+			if (FAILED(reason)) return reason;
+		}
+		return hr;
+	}
+
+	InkRenderer::EraserCursorPreparation::EraserCursorPreparation(EraserCursorRecipe next, bool measure)
+		: recipe(next)
+	{
+		worker = std::thread([this, measure]
+		{
+			EraserCursorRaster result;
+			using Clock = std::chrono::steady_clock;
+			const auto start = measure ? Clock::now() : Clock::time_point{};
+			try
+			{
+				result = RasterizeEraserCursor(recipe.appearance, recipe.shortSidePx,
+					ResolveEraserCursorCornerRadius(recipe.baseShortSidePx, recipe.dpiScale, recipe.shortSidePx),
+					[this] { return cancelled.load(std::memory_order_relaxed); });
+			}
+			catch (...) {} // 提前准备分配失败，跨档时仍可按同步路径重试。
+			std::unique_lock lock(mutex);
+			if (measure) cpuMs = std::chrono::duration<double, std::milli>(Clock::now() - start).count();
+			raster = std::move(result);
+			finished = true;
+			changed.notify_all();
+			// 绘制线程可能已经休眠，后台自行释放五秒内没有被取走的 mip 链。
+			keepUntil = std::chrono::steady_clock::now() + retention;
+			while (!raster.levels.empty() && !cancelled.load() && std::chrono::steady_clock::now() < keepUntil)
+			{
+				const auto deadline = keepUntil;
+				changed.wait_until(lock, deadline, [this] { return cancelled.load(); });
+			}
+			raster = {};
+		});
+	}
+
+	InkRenderer::EraserCursorPreparation::~EraserCursorPreparation()
+	{
+		{
+			std::lock_guard lock(mutex);
+			cancelled.store(true);
+		}
+		changed.notify_all();
+		worker.join();
+	}
+
+	void InkRenderer::PrepareNextEraserCursor(const EraserCursorRecipe& current, float drawShortSide) noexcept
+	{
+		if (current.shortSidePx < 128 || current.shortSidePx >= 1024 ||
+			drawShortSide <= static_cast<float>(current.shortSidePx)) return;
+		auto next = current;
+		next.shortSidePx *= 2;
+		if (eraserPreparation_ && eraserPreparation_->recipe == next)
+		{
+			std::lock_guard lock(eraserPreparation_->mutex);
+			if (!eraserPreparation_->finished) return;
+			if (!eraserPreparation_->raster.levels.empty())
+			{
+				eraserPreparation_->keepUntil = std::chrono::steady_clock::now() + EraserCursorPreparation::retention;
+				return;
+			}
+		}
+		eraserPreparation_.reset();
+		try { eraserPreparation_ = std::make_unique<EraserCursorPreparation>(next, eraserCursorTimingEnabled_); }
+		catch (...) {} // 线程或内存不足时保留当前纹理，实际跨档再同步生成。
+	}
+
 	void InkRenderer::InvalidateEraserCursorCache() noexcept
 	{
+		eraserPreparation_.reset();
 		if (context)
 		{
 			ID3D11ShaderResourceView* empty[] = { nullptr };
 			context->PSSetShaderResources(15, 1, empty);
 		}
 		std::vector<EraserCursorSprite>().swap(eraserCursorSprites_);
+	}
+
+	uint32_t InkRenderer::CachedEraserCursorBakeShortSide(const DrawingCursorAppearance& appearance) const noexcept
+	{
+		for (const auto& sprite : eraserCursorSprites_)
+			if (sprite.srv && sprite.recipe.appearance == appearance.eraserCursor)
+				return sprite.recipe.shortSidePx;
+		return 0;
 	}
 
 	InkRenderer::EraserCursorSprite* InkRenderer::EnsureEraserCursorSprite(
@@ -323,8 +483,22 @@ namespace Inkeys::Drawing::Draw3
 			const EraserCursorRecipe recipe = ResolveEraserCursorRecipe(appearance.eraserCursor,
 				appearance.eraserBaseShortSide, appearance.eraserDpiScale, drawShortSide,
 				found == eraserCursorSprites_.end() ? nullptr : &found->recipe);
+			// 外观、DPI、基准和设备代次均不能借用旧结果；跳过预备档时也只生成实际所需档。
+			const bool obsolete = eraserPreparation_ && (eraserPreparation_->recipe.appearance != recipe.appearance ||
+				eraserPreparation_->recipe.baseShortSidePx != recipe.baseShortSidePx ||
+				eraserPreparation_->recipe.dpiScale != recipe.dpiScale ||
+				eraserPreparation_->recipe.shortSidePx < recipe.shortSidePx);
 			if (found != eraserCursorSprites_.end() && found->recipe == recipe)
+			{
+				if (obsolete) eraserPreparation_.reset();
+				if (found->srv) PrepareNextEraserCursor(recipe, drawShortSide);
 				return found->srv ? &*found : nullptr;
+			}
+			const uint32_t previousSide = found != eraserCursorSprites_.end() ? found->recipe.shortSidePx : 0;
+			const bool sameBase = previousSide && found->recipe.baseShortSidePx == recipe.baseShortSidePx &&
+				found->recipe.dpiScale == recipe.dpiScale;
+			const uint32_t fromSide = sameBase ? previousSide : ResolveEraserCursorBakeShortSide(recipe.baseShortSidePx, 0);
+			const bool expensiveUpgrade = recipe.shortSidePx >= 256 && recipe.shortSidePx > fromSide;
 			if (found == eraserCursorSprites_.end())
 			{
 				eraserCursorSprites_.emplace_back();
@@ -335,8 +509,44 @@ namespace Inkeys::Drawing::Draw3
 			found->srv.Reset();
 			found->recipe = recipe;
 			found->width = found->height = 0;
-			const auto raster = RasterizeEraserCursor(recipe.appearance, recipe.shortSidePx,
-				ResolveEraserCursorCornerRadius(recipe.baseShortSidePx, recipe.dpiScale, recipe.shortSidePx));
+			const bool measure = eraserCursorTimingEnabled_ && (expensiveUpgrade || (previousSide && previousSide != recipe.shortSidePx));
+			const double startMs = measure ? GetQpcTimeMilliseconds() : 0.0;
+			if (obsolete) eraserPreparation_.reset();
+			bool hit = false;
+			EraserCursorRaster raster;
+			double cpuMs = -1.0;
+			if (eraserPreparation_ && eraserPreparation_->recipe == recipe)
+			{
+				auto& job = *eraserPreparation_;
+				{
+					std::unique_lock lock(job.mutex);
+					hit = job.finished && !job.raster.levels.empty();
+					job.changed.wait(lock, [&job] { return job.finished; });
+					raster = std::move(job.raster);
+					cpuMs = job.cpuMs;
+					job.cancelled.store(true);
+				}
+				// 唤醒保活中的 worker；跨档命中后直接上传，不在本帧等待线程退出。
+				job.changed.notify_one();
+			}
+			if (raster.levels.empty())
+			{
+				const double rasterStart = measure ? GetQpcTimeMilliseconds() : 0.0;
+				++eraserSyncRasterizations_;
+				raster = RasterizeEraserCursor(recipe.appearance, recipe.shortSidePx,
+					ResolveEraserCursorCornerRadius(recipe.baseShortSidePx, recipe.dpiScale, recipe.shortSidePx));
+				if (measure) cpuMs = GetQpcTimeMilliseconds() - rasterStart;
+			}
+			if (expensiveUpgrade)
+			{
+				if (hit) ++eraserPreparationHits_;
+				else ++eraserPreparationMisses_;
+			}
+			if (measure) DiagnosticOutput::Printf(DiagnosticOutput::Stream::Output,
+				"[Draw3Diag][eraser-bake] previous=%u next=%u shape=%u pattern=%u cpuMs=%.3f hits=%llu misses=%llu waitMs=%.3f\n",
+				previousSide, recipe.shortSidePx, static_cast<unsigned>(recipe.appearance.shape),
+				static_cast<unsigned>(recipe.appearance.pattern), cpuMs, eraserPreparationHits_, eraserPreparationMisses_,
+				expensiveUpgrade && !hit ? GetQpcTimeMilliseconds() - startMs : 0.0);
 			if (raster.levels.empty()) return nullptr;
 			std::vector<D3D11_SUBRESOURCE_DATA> initialData(raster.levels.size());
 			for (size_t level = 0; level < raster.levels.size(); ++level)
@@ -363,6 +573,7 @@ namespace Inkeys::Drawing::Draw3
 			found->height = description.Height;
 			found->texture = std::move(texture);
 			found->srv = std::move(srv);
+			PrepareNextEraserCursor(recipe, drawShortSide);
 			return &*found;
 		}
 		catch (...)
@@ -371,9 +582,9 @@ namespace Inkeys::Drawing::Draw3
 		}
 	}
 
-	void InkRenderer::DrawTransientDrawingCursor(const DrawingCursorVisual& visual)
+	bool InkRenderer::DrawTransientDrawingCursor(const DrawingCursorVisual& visual)
 	{
-		if (!visual.visible) return;
+		if (!visual.visible) return true;
 		// 只在绘制线程采样首个请求及每秒一次；关闭诊断时不查询 GPU 状态或格式化日志。
 		static thread_local ULONGLONG previousDiagnosticTick = 0;
 		static thread_local bool diagnosticSampled = false;
@@ -449,17 +660,17 @@ namespace Inkeys::Drawing::Draw3
 		if (!IsValidDrawingCursorAppearance(visual.appearance))
 		{
 			recordGpu("invalid-appearance", E_INVALIDARG, false);
-			return;
+			return false;
 		}
 		if (!backBufferRTV || !inkDataBuffer || !globalCB)
 		{
 			recordGpu("missing-resources", E_POINTER, false);
-			return;
+			return false;
 		}
 		const DrawingCursorAppearance& appearance = visual.appearance;
 		const bool spriteCursor = appearance.shape == DrawingCursorShape::EraserSprite;
 		EraserCursorSprite* sprite = spriteCursor ? EnsureEraserCursorSprite(appearance) : nullptr;
-		if (spriteCursor && !sprite) return;
+		if (spriteCursor && !sprite) return false;
 		const float shapeType = appearance.shape == DrawingCursorShape::Circle ? 4.0f
 			: appearance.shape == DrawingCursorShape::Rectangle ? 5.0f
 			: appearance.shape == DrawingCursorShape::PenIcon ? 21.0f
@@ -481,7 +692,7 @@ namespace Inkeys::Drawing::Draw3
 		if (FAILED(inkUploadResult))
 		{
 			recordGpu("upload-ink-data", inkUploadResult, false);
-			return;
+			return false;
 		}
 
 		D3D11_MAPPED_SUBRESOURCE mapped = {};
@@ -491,7 +702,7 @@ namespace Inkeys::Drawing::Draw3
 		if (FAILED(constantsMapResult))
 		{
 			recordGpu("map-global-cb", constantsMapResult, false);
-			return;
+			return false;
 		}
 		auto* constants = static_cast<GlobalShaderConstants*>(mapped.pData);
 		constants->width = viewportWidth;
@@ -536,6 +747,7 @@ namespace Inkeys::Drawing::Draw3
 		ID3D11ShaderResourceView* nullResource[] = { nullptr };
 		context->VSSetShaderResources(0, 1, nullResource);
 		if (spriteCursor) context->PSSetShaderResources(15, 1, nullResource);
+		return true;
 	}
 
 }

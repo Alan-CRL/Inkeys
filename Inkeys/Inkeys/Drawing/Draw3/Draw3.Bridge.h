@@ -151,6 +151,86 @@ namespace Inkeys::Drawing::Draw3::Bridge
 			target.bindingRevision, target.targetRevision, target.sessionRevision };
 	}
 
+
+	enum class SceneEnvironment : std::uint8_t { Desktop, Whiteboard };
+
+	constexpr SceneEnvironment SceneEnvironmentFor(Workspace workspace) noexcept
+	{
+		return workspace == Workspace::Whiteboard ? SceneEnvironment::Whiteboard : SceneEnvironment::Desktop;
+	}
+
+	struct EnvironmentSceneFacts
+	{
+		Workspace workspace = Workspace::Desktop;
+		std::array<std::uint8_t, 16> pageGuid{};
+		std::size_t pageIndex = 0, pageCount = 0;
+		std::optional<PresentationReadyIdentity> presentation;
+		std::uint64_t pageEpoch = 0, contentRevision = 0;
+		bool hasContent = false, laserVisible = false, laserHoldsBar = false;
+		bool canUndo = false, canRedo = false;
+		std::uint64_t whiteboardGeneration = 0;
+		bool whiteboardLoadPending = false, whiteboardUnsaved = false;
+
+		friend bool operator==(const EnvironmentSceneFacts&, const EnvironmentSceneFacts&) noexcept = default;
+	};
+
+	struct EnvironmentSceneSnapshot
+	{
+		EnvironmentSceneFacts facts;
+		std::uint64_t revision = 0;
+		std::uint64_t activationRevision = 0;
+		bool active = false;
+
+		friend bool operator==(const EnvironmentSceneSnapshot&, const EnvironmentSceneSnapshot&) noexcept = default;
+	};
+
+	struct SceneControlFacts
+	{
+		bool hasContent = false, laserHoldsBar = false, canUndo = false, canRedo = false;
+		friend bool operator==(const SceneControlFacts&, const SceneControlFacts&) noexcept = default;
+	};
+
+	constexpr SceneControlFacts ControlFactsFor(const EnvironmentSceneSnapshot& scene) noexcept
+	{
+		const auto& facts = scene.facts;
+		return {facts.hasContent,
+			facts.laserHoldsBar, facts.canUndo, facts.canRedo};
+	}
+
+	enum class SceneActionScope { Environment, Page, Revision };
+
+	constexpr bool SceneActionMatches(const EnvironmentSceneSnapshot& expected,
+		const EnvironmentSceneSnapshot& actual, SceneActionScope scope) noexcept
+	{
+		if (!expected.active || !actual.active || expected.facts.workspace != actual.facts.workspace ||
+			expected.activationRevision != actual.activationRevision) return false;
+		switch (scope)
+		{
+		case SceneActionScope::Revision: return expected.revision == actual.revision;
+		case SceneActionScope::Page:
+			return expected.facts.pageEpoch == actual.facts.pageEpoch &&
+				expected.facts.pageGuid == actual.facts.pageGuid &&
+				expected.facts.pageIndex == actual.facts.pageIndex &&
+				expected.facts.presentation == actual.facts.presentation;
+		default: return true;
+		}
+	}
+
+	// 两个槽在同一短锁内交接；读者复制完整值，锁不跨回调或渲染。
+	class EnvironmentSceneChannel
+	{
+	public:
+		bool Publish(const EnvironmentSceneFacts& facts) noexcept;
+		void Deactivate() noexcept;
+		EnvironmentSceneSnapshot Read(SceneEnvironment environment) const noexcept;
+
+	private:
+		mutable std::mutex mutex_;
+		std::array<EnvironmentSceneSnapshot, 2> scenes_{
+			EnvironmentSceneSnapshot{}, EnvironmentSceneSnapshot{EnvironmentSceneFacts{Workspace::Whiteboard}}
+		};
+	};
+
 	// 已通过实际工具覆写及初始化的起笔；完成/尾迹不会退休该场景身份。
 	struct AcceptedStrokeBegin
 	{
@@ -250,6 +330,19 @@ namespace Inkeys::Drawing::Draw3::Bridge
 		bool operator==(const WhiteboardStyleToken&) const = default;
 	};
 
+	struct CacheBudget
+	{
+		std::uint64_t undoBytes = 64ull << 20;
+		std::uint32_t undoMaxEntries = 20;
+		std::uint64_t compositionBytes = 192ull << 20;
+		bool operator==(const CacheBudget&) const = default;
+	};
+	struct AppliedCacheBudget
+	{
+		CacheBudget budget;
+		std::uint64_t generation = 0;
+	};
+
 	struct ProductState
 	{
 		WhiteboardStyleToken whiteboardStyle;
@@ -272,6 +365,7 @@ namespace Inkeys::Drawing::Draw3::Bridge
 		std::shared_ptr<const PresentationTarget> presentationTarget;
 		std::uint64_t revision = 0;
 		std::uint64_t shortcutIntentEpoch = 1; // 页/工作区意图独立于工具和内容修订。
+		CacheBudget cacheBudget;
 	};
 
 	struct Command
@@ -302,6 +396,7 @@ namespace Inkeys::Drawing::Draw3::Bridge
 	{
 	public:
 		explicit StateBridge(std::size_t capacity = 256) noexcept;
+		bool PublishCacheBudget(CacheBudget budget) noexcept;
 		void PublishState(ProductState state) noexcept;
 		// workspace 使用独立事务发布，使 Desktop/Whiteboard 能明确清除旧 PPT 页状态。
 		bool PublishWorkspace(Workspace workspace) noexcept;

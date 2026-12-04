@@ -10,6 +10,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstdint>
+#include <initializer_list>
 #include <iostream>
 #include <limits>
 #include <optional>
@@ -44,6 +45,40 @@ namespace
 		snapshot.qpc = 1;
 		snapshot.phase = phase;
 		return snapshot;
+	}
+
+	void TestEraserCursorLayerCapacity(int& failures)
+	{
+		DrawingCursorVisual visual;
+		visual.visible = true;
+		visual.x = 200.5f;
+		visual.y = 300.25f;
+		auto& appearance = visual.appearance;
+		appearance.shape = DrawingCursorShape::EraserSprite;
+		appearance.eraserBaseShortSide = 32;
+		const auto capacity = [&](EraserShape shape, float side, SIZE current = SIZE{})
+		{
+			appearance.eraserCursor.shape = shape;
+			appearance.width = side;
+			appearance.height = shape == EraserShape::Rectangle ? side * 1.5f : side;
+			const RECT bounds = DrawingCursorVisualBounds(visual, 4096, 4096);
+			const SIZE visible{bounds.right - bounds.left, bounds.bottom - bounds.top};
+			const SIZE result = ResolveEraserCursorLayerCapacity(appearance, visible, current);
+			if (!Expect(visible.cx > 0 && visible.cy > 0 && result.cx >= visible.cx && result.cy >= visible.cy,
+				"eraser cursor tile covers the clipped AA bounds")) ++failures;
+			return result;
+		};
+		for (const auto shape : {EraserShape::Circle, EraserShape::Rectangle, EraserShape::Square})
+		{
+			const SIZE first = capacity(shape, 32);
+			const SIZE threshold = capacity(shape, 40, first);
+			const SIZE grown = capacity(shape, 40.01f, threshold);
+			const SIZE retained = capacity(shape, 32, grown);
+			if (!Expect(first.cx == 64 && first.cy == (shape == EraserShape::Rectangle ? 128 : 64) &&
+				threshold.cx == first.cx && threshold.cy == first.cy && grown.cx == 128 && grown.cy == 128 &&
+				retained.cx == grown.cx && retained.cy == grown.cy,
+				"eraser cursor capacity follows the 1.25 bucket boundary and preserves the previous allocation")) ++failures;
+		}
 	}
 
 	void TestLiveTaperDevices(int& failures)
@@ -104,6 +139,42 @@ namespace
 			diagnostics.terminalPublished == 1 && diagnostics.recycled == 1 &&
 			diagnostics.occupiedSlots == 0,
 			"contact slot is recycled exactly once")) ++failures;
+	}
+
+	void TestRetiringTargetAdmissionAndDrain(int& failures)
+	{
+		ContactInputCoordinator input;
+		const auto check = [&](bool ok, const char* name) { if (!Expect(ok, name)) ++failures; };
+		const auto down = MakeSnapshot(1, 2, ContactPhase::Down);
+		check(input.PublishDown(7, 1, InputDeviceType::Pen, down), "old target accepts a contact");
+		ContactRecord* record = nullptr;
+		if (!Expect(input.TryDequeue(record) && record, "old target Down is observed")) { ++failures; return; }
+		const ContactHandle handle{record, record->Generation()};
+		check(!input.DrainRetiringTargetContacts(2), "drain requires a closed target gate");
+		ContactSnapshot snapshot{};
+		check(input.TryReadSnapshot(handle, snapshot) && snapshot.phase == ContactPhase::Down,
+			"out-of-order drain preserves the old contact");
+		input.SetTargetAdmissionBlocked(true);
+		input.SetAdmissionBlocked(false);
+		check(input.AdmissionBlocked() && !input.PublishDown(7, 2, InputDeviceType::Pen, down),
+			"workspace readiness cannot reopen target admission");
+		check(!input.DrainRetiringTargetContacts(3), "drain waits for the consumer of the old terminal");
+		check(input.TryReadSnapshot(handle, snapshot) && snapshot.phase == ContactPhase::Cancelled,
+			"remaining old contact has an irreversible terminal");
+		input.Recycle(handle);
+		check(input.DrainRetiringTargetContacts(4) && !input.PublishDown(7, 3, InputDeviceType::Pen, down),
+			"drain completes with the target gate still closed");
+		input.SetShortcutAdmissionBlocked(true);
+		input.SetTargetAdmissionBlocked(false);
+		check(input.AdmissionBlocked(), "opening target leaves the shortcut gate intact");
+		input.SetShortcutAdmissionBlocked(false);
+		check(!input.AdmissionBlocked() && input.PublishDown(7, 4, InputDeviceType::Pen, down),
+			"new target accepts the first contact after reopening");
+		while (input.TryDequeue(record) && !record) input.AcknowledgeControlWake();
+		if (!Expect(record && record->ContactId() == 4, "new target Down is dequeued")) { ++failures; return; }
+		const ContactHandle next{record, record->Generation()};
+		check(input.ContactAdmitted(next) && input.PublishUp(7, 4, down), "new target owns a normal contact");
+		input.Recycle(next);
 	}
 
 	void TestInvalidAndWakeContracts(int& failures)
@@ -1874,6 +1945,48 @@ namespace
 		}
 	}
 
+	void TestCursorPresentation(int& failures)
+	{
+		using Workspace = Bridge::Workspace;
+		using Owner = DrawingCursorPointerAuthority;
+		using Policy = CursorPresentation;
+		struct Case { Owner owner; Policy released, dragging; };
+		constexpr Case cases[] = {
+			{ Owner::Unknown, Policy::SystemHandOpen, Policy::SystemHandOpen },
+			{ Owner::Mouse, Policy::SystemHandOpen, Policy::SystemHandGrab },
+			{ Owner::Pen, Policy::SystemDefault, Policy::SystemDefault },
+			{ Owner::Touch, Policy::None, Policy::None }
+		};
+		for (const auto workspace : { Workspace::Desktop, Workspace::Presentation, Workspace::Whiteboard })
+			for (const auto& test : cases)
+				for (bool drag : { false, true })
+				{
+					if (!Expect(ResolveCursorPresentation(workspace, false, test.owner, drag) == Policy::Canvas,
+						"drawing enables canvas cursor visuals for every workspace and owner")) ++failures;
+					const auto expected = workspace == Workspace::Whiteboard
+						? (drag ? test.dragging : test.released) : Policy::None;
+					if (!Expect(ResolveCursorPresentation(workspace, true, test.owner, drag) == expected,
+						"selection cursor policy follows workspace, owner and mouse capture")) ++failures;
+				}
+
+		const DrawingCursorSample mouse{ .x = 37, .y = 51, .valid = true };
+		const DrawingCursorAppearance brush{ DrawingCursorShape::Circle, 8, 8 };
+		const CursorSettings settings;
+		for (bool penTool : { false, true })
+		{
+			const auto visual = ResolvePrimaryDrawingCursorVisual({}, mouse, Owner::Mouse, brush, {},
+				false, true, false, true, &settings, penTool, 2, true);
+			if (!Expect(visual.visible && visual.appearance.shape == DrawingCursorShape::Arrow &&
+				visual.x == mouse.x && visual.y == mouse.y &&
+				visual.appearance.width == kCursorArrowWidthDip * 2 &&
+				visual.appearance.height == kCursorArrowHeightDip * 2,
+				"whiteboard canvas renders the configured mouse arrow at the native hotspot")) ++failures;
+			if (!Expect(!ResolvePrimaryDrawingCursorVisual({}, mouse, Owner::Mouse, brush, {},
+				false, true, false, true, &settings, penTool, 2).visible,
+				"desktop keeps the real mouse arrow")) ++failures;
+		}
+	}
+
 	void TestTouchCursorOwnership(int& failures)
 	{
 		const DrawingCursorSample penHover{ .x = 10.0f, .y = 20.0f, .valid = true };
@@ -2161,6 +2274,19 @@ namespace
 		ordinary.WaitForFrameDeadline(100.0);
 		mover.join();
 		if (!Expect(GetTickCount64() - moveWait >= 80, "ordinary Move wake does not bypass active frame budget")) ++failures;
+	}
+
+	void TestLayerWakeAndDownPriority(int& failures)
+	{
+		ContactInputCoordinator input;
+		input.PublishLayerWake(false);
+		input.PublishLayerWake();
+		input.PublishDown(7, 1, InputDeviceType::Touch, MakeSnapshot(10, 20, ContactPhase::Down));
+		ContactRecord* record = nullptr;
+		if (!Expect(input.HasPendingDown() && input.TryDequeue(record) && record && !input.HasPendingDown(),
+			"ink Down is consumed before coalesced layer work")) ++failures;
+		if (!Expect(input.TryDequeue(record) && !record && input.LastDequeuedControlWakeKind() == ControlWakeKind::Layer &&
+			!input.HasPendingWork(), "layer notifications coalesce without claiming the canvas gate")) ++failures;
 	}
 
 	// A2：节拍唤醒只唤醒空闲等待，不打断帧尾 WaitForFrameDeadline；与打断式唤醒混合不丢事件。
@@ -2583,11 +2709,13 @@ int RunDraw3ContactInputTests()
 	TestTouchpadNavigationRetirement(failures);
 	TestTouchpadNavigationBridge(failures);
 	TestContactLifecycle(failures);
+	TestRetiringTargetAdmissionAndDrain(failures);
 	TestContactMeasurementReader(failures);
 	TestLiveTaperDevices(failures);
 	TestNavigationHistory(failures);
 	TestNavigationHistoryOverflow(failures);
 	TestNavigationUrgentFrameWake(failures);
+	TestLayerWakeAndDownPriority(failures);
 	TestPacedControlWake(failures);
 	TestObservedDiscardedContactCursor(failures);
 	TestShortcutAdmissionGateComposition(failures);
@@ -2617,6 +2745,8 @@ int RunDraw3ContactInputTests()
 	TestClosingDiscardLiveness(failures);
 	TestCursorOpacityContracts(failures);
 	TestPerDeviceCursorStyles(failures);
+	TestEraserCursorLayerCapacity(failures);
+	TestCursorPresentation(failures);
 	TestTouchCursorOwnership(failures);
 	TestSystemTouchMoveFilter(failures);
 	TestSystemTouchMoveSequence(failures);

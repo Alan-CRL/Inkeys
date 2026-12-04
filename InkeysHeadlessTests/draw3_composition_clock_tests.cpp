@@ -1,11 +1,25 @@
 ﻿#include "../Inkeys/Inkeys/Drawing/Draw3/Draw3.CompositionClock.h"
+#include "../Inkeys/Inkeys/Drawing/Draw3/Draw3.PresentationLayers.h"
 
+#include <array>
 #include <cmath>
+#include <cstddef>
+#include <vector>
+#include <initializer_list>
 #include <iostream>
+#include <optional>
 
 namespace
 {
 	using namespace Inkeys::Drawing::Draw3;
+
+	struct TestLayerCandidate
+	{
+		const int color;
+		const int hit;
+		const std::array<std::size_t, 2> dirtyTiles{0, 1};
+		std::array<int, 2> pixels{};
+	};
 
 	constexpr double kPeriod60 = 1000.0 / 60.0;
 
@@ -31,6 +45,203 @@ int RunDraw3CompositionClockTests()
 		++failures;
 		std::cerr << "[CompositionClock] failed: " << name << '\n';
 	};
+
+	{
+		Layers::LayerClock cursor;
+		expect(cursor.Due(1), "first cursor update is due immediately");
+		cursor.Submitted(1, 120);
+		expect(!cursor.Due(1) && !cursor.Due(9) && cursor.Due(1 + 1000.0 / 120),
+			"cursor updates coalesce until the next display interval");
+		cursor.Submitted(15, 60, {true, 0, kPeriod60});
+		expect(!cursor.Due(16) && cursor.Due(kPeriod60), "canvas and cursor can advance in the next display slot");
+		cursor.Submitted(20, 0);
+		expect(!cursor.Due(36) && cursor.Due(37), "missing monitor timing uses the fallback interval");
+	}
+	{
+		Layers::LayerClock editor, cursor;
+		std::optional<double> earliest;
+		editor.Submitted(10, 30);
+		cursor.Submitted(10, 120);
+		expect(!editor.Remaining(11) && !cursor.Remaining(11), "inactive layers have no wake deadline");
+		editor.IncludeDeadline(earliest, 10);
+		cursor.IncludeDeadline(earliest, 10);
+		expect(!earliest, "static layers do not schedule a timer");
+		editor.active = cursor.active = true;
+		cursor.IncludeDeadline(earliest, 10);
+		editor.IncludeDeadline(earliest, 10);
+		expect(earliest && Near(*earliest, 1000.0 / 120), "earliest active layer wins independent of traversal order");
+		expect(cursor.Due(20) && !editor.Due(20) && Near(*cursor.Remaining(20), 0) &&
+			Near(*editor.Remaining(20), 1000.0 / 30 - 10), "independent clocks honor editor and display rates");
+	}
+
+	{
+		Layers::LayerClock canvas, editor;
+		canvas.Submitted(0, 30);
+		editor.Submitted(0, 60);
+		canvas.active = editor.active = true;
+		std::optional<double> waitMs = canvas.Remaining(0);
+		editor.IncludeDeadline(waitMs, 0);
+		expect(waitMs && Near(*waitMs, kPeriod60) && editor.Due(*waitMs) && !canvas.Due(*waitMs),
+			"60 Hz editor wakes halfway through an active 30 fps canvas interval");
+	}
+
+	{
+		using namespace Layers;
+		DurationEma canvasCost;
+		canvasCost.Add(8.0);
+		canvasCost.Add(4.0);
+		const double reserve = canvasCost.EstimateMs(kCommitEstimateDefaultMs);
+		LayerWorkBudget budget;
+		const std::array<std::size_t, 2> tiles{3, 1};
+		budget.RecordTile(3, 5.0);
+		budget.RecordTile(3, 1.0);
+		budget.RecordTile(1, 3.0);
+		const double whole = budget.UnitEstimateMs(BatchMode::WholeBatch, tiles);
+		expect(Near(reserve, 7.0) && Near(whole, 7.0) &&
+			Near(budget.UnitEstimateMs(BatchMode::SnapshotTiles, tiles), 4.0),
+			"canvas and per-tile EMA give distinct whole-batch and snapshot-unit estimates");
+		expect(!budget.Admit(0, 13.9, reserve, whole) && !budget.GuaranteeDue(50) &&
+			budget.GuaranteeDue(50.1), "whole batch waits for every tile and leaves the canvas reserve");
+		expect(budget.GuaranteeWaitMs(20) && Near(*budget.GuaranteeWaitMs(20), 30) &&
+			budget.GuaranteeWaitMs(50) && *budget.GuaranteeWaitMs(50) > 0 &&
+			budget.GuaranteeWaitMs(51) == 0.0 && Near(budget.DelayMs(20), 20),
+			"deferred work contributes a deadline until its strict guarantee boundary");
+		budget.Started(50.1);
+		expect(!budget.GuaranteeWaitMs(51), "finished guarantee removes its wake deadline");
+		expect(Near(budget.MaxDelayMs(), 50.1) && !budget.GuaranteeDue(110) &&
+			budget.Admit(70, 84, reserve, whole), "whole batch gets one guarantee and admits at exact budget");
+	}
+
+
+	{
+		using namespace Layers;
+		LayerTable table;
+		constexpr auto kind = LayerKind::ShapeEditor;
+		constexpr auto slot = static_cast<std::size_t>(kind);
+		auto& layer = table.Ensure(kind);
+		layer.tiles.resize(2);
+		for (auto& tile : layer.tiles) tile.bounds = {0, 0, 8, 8};
+		auto& budget = table.workBudget[slot];
+		const std::array<std::size_t, 2> tiles{0, 1};
+		budget.RecordTile(0, 1);
+		budget.RecordTile(1, 12);
+		const auto apply = [&](const auto& changed, bool) { return changed[slot]; };
+		const auto accept = [] { return true; };
+		expect(table.Submit(apply, accept) == SubmitResult::Accepted, "whole batch fixture publishes initial version");
+		const auto prior = layer.committedRevision;
+		for (auto& tile : layer.tiles) tile.bounds.right = 16;
+		const auto whole = budget.UnitEstimateMs(BatchMode::WholeBatch, tiles);
+		for (double now : {0.0, 30.0, 60.0})
+		{
+			table.deferred[slot] = !budget.Admit(now, now + 10.0, 3.0, whole);
+			expect(table.Submit(apply, accept) == SubmitResult::Unchanged && layer.committedRevision == prior &&
+				table.Committed(kind).tiles.back().bounds.right == 8,
+				"deferred whole batch preserves both previously accepted tiles at each submission");
+		}
+		expect(budget.GuaranteeDue(63), "whole batch is eligible after third canvas submission");
+		budget.Started(63);
+		table.deferred[slot] = false;
+		expect(table.Submit(apply, [] { return false; }) == SubmitResult::Retry &&
+			layer.committedRevision == prior && table.Committed(kind).tiles.front().bounds.right == 8,
+			"next round rejection retains previously committed whole-batch geometry");
+		expect(table.Submit(apply, accept) == SubmitResult::Accepted && layer.committedRevision > prior &&
+			table.Committed(kind).tiles.front().bounds.right == 16 && table.Committed(kind).tiles.back().bounds.right == 16 &&
+			Near(budget.MaxDelayMs(), 63), "next accepted submission publishes all whole-batch geometry together");
+	}
+
+	{
+		using namespace Layers;
+		SnapshotTileBatches<TestLayerCandidate> batches;
+		const auto paint = [](TestLayerCandidate& snapshot, std::size_t tile)
+		{
+			snapshot.pixels[tile] = snapshot.color;
+			return tile == 0 ? 1.0 : 12.0;
+		};
+		std::vector<TestLayerCandidate> published;
+		const auto publish = [&](const TestLayerCandidate& candidate)
+		{
+			published.push_back(candidate);
+			return true;
+		};
+		// 单帧有 10ms 留给本轮画布及上层，完成提交后距下轮尚有 20ms 空档。
+		// 12ms 的慢块只在此空档推进，测试时钟包含它实际消耗的时间。
+		batches.budget.RecordTile(1, 12.0);
+		batches.Offer(TestLayerCandidate{11, 21});
+		double available = 0;
+		for (int round = 0; round != 4; ++round)
+		{
+			const double start = 30.0 * round;
+			const double deadline = start + 10.0;
+			double now = (std::max)(start, available);
+			batches.BeginRound();
+			auto timedPaint = [&](TestLayerCandidate& candidate, std::size_t index)
+			{
+				const double cost = paint(candidate, index);
+				now += cost;
+				return cost;
+			};
+			if (round == 0)
+			{
+				expect(batches.PaintBeforeSubmit(now, deadline, 3.0, timedPaint),
+					"snapshot first tile fits with canvas reserve");
+				batches.Offer(TestLayerCandidate{12, 22});
+			}
+			if (round == 1) batches.Offer(TestLayerCandidate{13, 23});
+			if (round < 3) expect(!batches.PaintBeforeSubmit(now, deadline, 3.0, timedPaint),
+				"slow snapshot tile is deferred before every canvas submission");
+			expect(!batches.PaintAfterSubmit(now, timedPaint), "guarantee cannot paint before submission");
+			now += 3.0;
+			expect(now <= deadline, "injected slow tile leaves each canvas submission on time");
+			const bool accepted = batches.FinishSubmission(publish);
+			expect(accepted == (round == 3), "complete guaranteed batch enters the following submission");
+			const bool guaranteed = batches.PaintAfterSubmit(now, timedPaint);
+			expect(guaranteed == (round == 2), "one guaranteed tile executes after submission past 50 ms");
+			expect(!batches.FinishSubmission(publish), "post-submit candidate cannot publish in the same round");
+			available = now;
+		}
+		expect(published.size() == 1 && published[0].pixels == std::array<int, 2>{11, 11} &&
+			published[0].hit == 21 && Near(batches.budget.MaxDelayMs(), 62.0),
+			"slow batch publishes frozen pixels and hit together and records its actual longest delay");
+		batches.BeginRound();
+		expect(batches.PaintBeforeSubmit(120, 150, 3, paint) &&
+			batches.PaintBeforeSubmit(121, 150, 3, paint) && batches.FinishSubmission(publish),
+			"latest queued version starts after the previous batch is accepted");
+		expect(published.size() == 2 && published[1].pixels == std::array<int, 2>{13, 13} &&
+			published[1].hit == 23, "intermediate state is skipped and latest hits match latest pixels");
+
+		// 设置变化发生在部分完成之后；同时覆盖进行中的批次和待处理的最新快照。
+		std::array<SnapshotBatchContext, 7> contexts{};
+		contexts[0].device++;
+		contexts[1].target++;
+		contexts[2].window++;
+		contexts[3].layout++;
+		contexts[4].provider++;
+		contexts[5].visible = false;
+		contexts[6].registered = false;
+		for (const auto& changed : contexts)
+		{
+			batches.SetContext({});
+			batches.Offer(TestLayerCandidate{14, 24});
+			batches.BeginRound();
+			expect(batches.PaintBeforeSubmit(150, 200, 3, paint), "invalidation fixture painted first tile");
+			batches.Offer(TestLayerCandidate{15, 25});
+			batches.SetContext(changed);
+			if (!changed.visible || !changed.registered) batches.Offer(TestLayerCandidate{17, 27});
+			batches.BeginRound();
+			expect(!batches.PaintBeforeSubmit(151, 200, 3, paint) && !batches.FinishSubmission(publish),
+				"invalid device, target, window, layout, provider, visibility or registration drops all candidates");
+		}
+		batches.SetContext({});
+		batches.Offer(TestLayerCandidate{16, 26});
+		batches.BeginRound();
+		expect(batches.PaintBeforeSubmit(200, 240, 0, paint) &&
+			batches.PaintBeforeSubmit(201, 240, 0, paint) &&
+			!batches.FinishSubmission([](const auto&) { return false; }) && published.size() == 2,
+			"rejected submit leaves previously published pixels and hit intact");
+		batches.BeginRound();
+		expect(batches.FinishSubmission(publish) && published.back().hit == 26 &&
+			published.back().pixels == std::array<int, 2>{16, 16}, "retry publishes the same completed version");
+	}
 
 	// 时钟：下一次垂直同步与截止时刻；垂直同步样本可在过去或未来。
 	{

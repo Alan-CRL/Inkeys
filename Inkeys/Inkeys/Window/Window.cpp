@@ -9,6 +9,7 @@
 #pragma comment(lib, "dwmapi.lib")
 
 #include "../Helper/FailedCleanupDeadline.h"
+#include "../Log/Log.h"
 #include "../Drawing/Draw3/Draw3.DiagnosticOutput.h"
 #include "Window.CommandCompletion.h"
 #include "Window.CandidateMailbox.h"
@@ -17,6 +18,8 @@
 #include "Window.ZOrderPolicy.h"
 #include "Window.SafetyOverride.h"
 #include "Window.ShellFullscreen.h"
+#include "Window.DiagnosticSnapshot.h"
+#include "../../resource.h"
 #include "Window.CanvasPolicy.h"
 #include "Window.MessageDispatch.h"
 
@@ -42,10 +45,12 @@ module Inkeys.Window;
 
 import Inkeys.Display;
 
+#include "Window.Whiteboard.inl"
+
 namespace
 {
 	using Inkeys::Window::WindowRole;
-	thread_local std::weak_ptr<Inkeys::Window::Detail::ShellFullscreenState> shellWorkerForOwner;
+
 	constexpr std::size_t RoleCount = static_cast<std::size_t>(WindowRole::Count);
 
 	[[nodiscard]] constexpr std::size_t RoleIndex(WindowRole role) noexcept
@@ -81,7 +86,7 @@ namespace
 
 	[[nodiscard]] constexpr bool IsUiPopup(WindowRole role) noexcept
 	{
-		return IsPpt(role) || role == WindowRole::Bar || role == WindowRole::SelectionOverlay;
+		return IsPpt(role) || role == WindowRole::Bar;
 	}
 
 	[[nodiscard]] constexpr int OverlayChainPosition(WindowRole role) noexcept
@@ -89,9 +94,8 @@ namespace
 		switch (role)
 		{
 		case WindowRole::MagnifierHost: return 0;
-		case WindowRole::Freeze: return 1;
-		case WindowRole::DrawpadPresentation: return 2;
-		case WindowRole::Drawpad: return 3;
+		case WindowRole::DrawpadPresentation: return 1;
+		case WindowRole::Drawpad: return 2;
 		default: return -1;
 		}
 	}
@@ -156,29 +160,12 @@ namespace
 		logWindow(L"DrawpadPresentation", presentation);
 	}
 
-	void LogWhiteboardAnchorState(const wchar_t* eventName, HWND hwnd,
-		bool groupMinimized) noexcept
-	{
-		RECT bounds{};
-		const bool boundsValid = hwnd && GetWindowRect(hwnd, &bounds);
-		wchar_t diagnostic[384]{};
-		swprintf_s(diagnostic,
-			L"[WhiteboardWindow] event=%s hwnd=0x%llX visible=%u iconic=%u groupMinimized=%u "
-			L"boundsOk=%u bounds=(%ld,%ld,%ld,%ld)\n", eventName,
-			static_cast<unsigned long long>(reinterpret_cast<UINT_PTR>(hwnd)),
-			hwnd && IsWindowVisible(hwnd) ? 1u : 0u, hwnd && IsIconic(hwnd) ? 1u : 0u,
-			groupMinimized ? 1u : 0u, boundsValid ? 1u : 0u,
-			bounds.left, bounds.top, bounds.right, bounds.bottom);
-		WriteWindowDiagnostic(diagnostic, false, Inkeys::Log::Level::Debug);
-	}
-
 	[[nodiscard]] const wchar_t* DefaultClassName(WindowRole role) noexcept
 	{
 		switch (role)
 		{
 		case WindowRole::MagnifierHost: return L"Inkeys.Window.MagnifierHost";
 		case WindowRole::MagnifierChild: return L"Inkeys.Window.MagnifierChild";
-		case WindowRole::Freeze: return L"Inkeys.Window.Freeze";
 		case WindowRole::DrawpadPresentation: return L"Inkeys.Window.DrawpadPresentation";
 		case WindowRole::Drawpad: return L"Inkeys.Window.Drawpad";
 		case WindowRole::PptBottomLeft: return L"Inkeys.Window.PptBottomLeft";
@@ -186,9 +173,9 @@ namespace
 		case WindowRole::PptMiddleLeft: return L"Inkeys.Window.PptMiddleLeft";
 		case WindowRole::PptMiddleRight: return L"Inkeys.Window.PptMiddleRight";
 		case WindowRole::Bar: return L"Inkeys.Window.Bar";
-		case WindowRole::SelectionOverlay: return L"Inkeys.Window.SelectionOverlay";
 		case WindowRole::Setting: return L"Inkeys.Window.Setting";
 		case WindowRole::DisplayObserver: return L"Inkeys.Window.DisplayObserver";
+		case WindowRole::Whiteboard: return L"Inkeys.Window.Whiteboard";
 		default: return L"Inkeys.Window.Unknown";
 		}
 	}
@@ -196,32 +183,8 @@ namespace
 	[[nodiscard]] LRESULT CALLBACK DefaultWindowProc(
 		HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
 	{
-		static const UINT taskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
-		if (taskbarCreated && message == taskbarCreated)
-			if (const auto state = shellWorkerForOwner.lock()) state->Invalidate();
-		// 系统命令只提交最新视图意图，不能绕过 Prepare→Frame→Complete 直接显示旧画布。
-		if (message == WM_SYSCOMMAND || message == WM_SIZE)
-		{
-			auto& service = Inkeys::Window::GetService();
-			if (service.Handle(WindowRole::Freeze) == hwnd)
-			{
-				if (message == WM_SYSCOMMAND)
-				{
-					const UINT command = static_cast<UINT>(wParam & 0xfff0u);
-					if ((command == SC_MINIMIZE || command == SC_RESTORE)
-						&& service.DispatchWhiteboardViewRequest(hwnd, command == SC_MINIMIZE)) return 0;
-				}
-				else if (wParam == SIZE_MINIMIZED || wParam == SIZE_RESTORED)
-				{
-					LogWhiteboardAnchorState(wParam == SIZE_MINIMIZED ? L"native-size-minimized" : L"native-size-restored", hwnd,
-						service.WhiteboardWindowGroupMinimized());
-					if (service.ConfirmWhiteboardWindowView(hwnd, wParam == SIZE_MINIMIZED)) return 0;
-				}
-			}
-		}
 		if (message == WM_CLOSE)
 		{
-			if (Inkeys::Window::GetService().DispatchWhiteboardClose(hwnd)) return 0;
 			DestroyWindow(hwnd);
 			return 0;
 		}
@@ -244,6 +207,7 @@ namespace Inkeys::Window
 			HWND hwnd = nullptr;
 			std::uint64_t generation = 0;
 			std::chrono::steady_clock::time_point deadline{};
+			RootRaiseTrigger trigger = RootRaiseTrigger::Diagnostic;
 		};
 		using NativeEventMailbox = Detail::NativeEventMailbox<NativeEventPayload>;
 	public:
@@ -360,14 +324,13 @@ namespace Inkeys::Window
 			constexpr WindowRole overlayRoles[] = {
 				WindowRole::MagnifierHost,
 				WindowRole::MagnifierChild,
-				WindowRole::Freeze,
 				WindowRole::DrawpadPresentation,
 				WindowRole::Drawpad,
 				WindowRole::PptBottomLeft,
 				WindowRole::PptBottomRight,
 				WindowRole::PptMiddleLeft,
 				WindowRole::PptMiddleRight,
-				WindowRole::Bar, WindowRole::SelectionOverlay,
+				WindowRole::Bar,
 				WindowRole::DisplayObserver,
 			};
 			for (const auto role : overlayRoles)
@@ -391,20 +354,78 @@ namespace Inkeys::Window
 			return record ? record->threadId.load(std::memory_order_acquire) : 0;
 		}
 
+		[[nodiscard]] std::uint64_t WindowGeneration(WindowRole role) const noexcept
+		{
+			const auto* record = Record(role);
+			return record ? record->generation.load(std::memory_order_acquire) : 0;
+		}
+
 		[[nodiscard]] HWND OverlayRoot() const noexcept
+		{
+			return Handle(OverlayRootRole());
+		}
+
+		[[nodiscard]] WindowRole OverlayRootRole() const noexcept
 		{
 			constexpr WindowRole order[] = {
 				WindowRole::MagnifierHost,
-				WindowRole::Freeze,
+				WindowRole::DrawpadPresentation,
 				WindowRole::Drawpad,
-				WindowRole::Bar, WindowRole::SelectionOverlay,
+				WindowRole::Bar,
 			};
 			for (const auto role : order)
+				if (Handle(role)) return role;
+			return WindowRole::Count;
+		}
+
+		[[nodiscard]] CommandReceipt RequestEnvironmentWindowSnapshot(std::shared_ptr<EnvironmentWindowSnapshot> snapshot)
+		{
+			if (!snapshot) return {};
+			Command command;
+			command.role = WindowRole::Whiteboard;
+			command.type = CommandType::CaptureEnvironmentSnapshot;
+			command.environmentSnapshot = std::move(snapshot);
+			return Submit(std::move(command), false) ? LastCommandReceipt() : CommandReceipt{};
+		}
+
+		[[nodiscard]] CommandReceipt RequestDesktopGroupVisibility(std::shared_ptr<EnvironmentWindowSnapshot> snapshot,
+			bool hide, std::function<bool()> stillDesired)
+		{
+			if (!snapshot) return {};
+			Command command;
+			command.type = CommandType::DesktopGroupVisibility;
+			command.role = WindowRole::Drawpad;
+			command.environmentSnapshot = std::move(snapshot);
+			command.enabled = hide;
+			command.stillDesired = std::move(stillDesired);
+			return Submit(std::move(command), false) ? LastCommandReceipt() : CommandReceipt{};
+		}
+
+		[[nodiscard]] CommandReceipt RequestDestroyWhiteboardWindow(WhiteboardWindowIdentity identity, WhiteboardWindowLogContext log)
+		{
+			if (!identity.hwnd || !identity.generation) return {};
+			Command command;
+			command.type = CommandType::DestroyWhiteboard;
+			command.whiteboardLog = log;
+			command.role = WindowRole::Whiteboard;
+			command.identityWindow = identity.hwnd;
+			command.identityGeneration = identity.generation;
+			return Submit(std::move(command), false) ? LastCommandReceipt() : CommandReceipt{};
+		}
+
+		[[nodiscard]] std::optional<WindowDiagnosticSnapshot> CaptureDiagnosticSnapshot()
+		{
+			if (shutdownRequested_.load(std::memory_order_acquire)) return std::nullopt;
+			try
 			{
-				if (const auto hwnd = Handle(role))
-					return hwnd;
+				Command command;
+				command.type = CommandType::CaptureDiagnosticSnapshot;
+				const auto result = std::make_shared<WindowDiagnosticSnapshot>();
+				command.diagnosticSnapshot = result;
+				if (Submit(std::move(command))) return std::move(*result);
 			}
-			return nullptr;
+			catch (...) {}
+			return std::nullopt;
 		}
 
 		[[nodiscard]] std::wstring Title(WindowRole role) const
@@ -430,9 +451,87 @@ namespace Inkeys::Window
 			return Submit(std::move(command));
 		}
 
+		[[nodiscard]] std::optional<WhiteboardWindowIdentity> EnsureWhiteboardWindow(WhiteboardWindowOptions options)
+		{
+			Command command;
+			command.role = WindowRole::Whiteboard;
+			command.type = CommandType::Create;
+			command.enabled = options.noRedirectionBitmap;
+			const auto identity = std::make_shared<WhiteboardWindowIdentity>();
+			command.whiteboardIdentity = identity;
+			if (!Submit(std::move(command))) return std::nullopt;
+			return *identity;
+		}
+
+		[[nodiscard]] CommandReceipt RequestWhiteboardTransition(WhiteboardWindowIdentity identity,
+			std::uint64_t transaction, WhiteboardTransitionAction action, std::function<bool()> guard)
+		{
+			if (!identity.hwnd || !identity.generation || !transaction) return {};
+			Command command;
+			command.type = CommandType::WhiteboardTransition;
+			command.role = WindowRole::Whiteboard;
+			command.identityWindow = identity.hwnd;
+			command.identityGeneration = identity.generation;
+			command.workspacePolicy.revision = transaction;
+			command.whiteboardAction = action;
+			command.stillDesired = std::move(guard);
+			if (!Submit(std::move(command), false)) return {};
+			return LastCommandReceipt();
+		}
+
+		[[nodiscard]] CommandReceipt RequestEnsureWhiteboardWindow(WhiteboardWindowOptions options,
+			std::shared_ptr<WhiteboardWindowIdentity> identity, WhiteboardWindowLogContext log)
+		{
+			if (!identity) return {};
+			Command command;
+			command.role = WindowRole::Whiteboard;
+			command.type = CommandType::Create;
+			command.enabled = options.noRedirectionBitmap;
+			command.whiteboardIdentity = std::move(identity);
+			command.whiteboardLog = log;
+			return Submit(std::move(command), false) ? LastCommandReceipt() : CommandReceipt{};
+		}
+
+		[[nodiscard]] CommandReceipt RequestCreateWhiteboardCandidate(std::uint64_t transaction, std::shared_ptr<WhiteboardWindowIdentity> identity)
+		{
+			if (!identity || !transaction) return {};
+			Command command;
+			command.type = CommandType::WhiteboardCandidate;
+			command.role = WindowRole::Whiteboard;
+			command.workspacePolicy.revision = transaction;
+			command.whiteboardIdentity = std::move(identity);
+			return Submit(std::move(command), false) ? LastCommandReceipt() : CommandReceipt{};
+		}
+
+		[[nodiscard]] CommandReceipt RequestWhiteboardCandidateAction(WhiteboardWindowIdentity identity, std::uint64_t transaction, WhiteboardCandidateAction action)
+		{
+			if (!identity.hwnd || !identity.generation || !transaction) return {};
+			Command command;
+			command.type = CommandType::WhiteboardCandidate;
+			command.role = WindowRole::Whiteboard;
+			command.workspacePolicy.revision = transaction;
+			command.identityWindow = identity.hwnd;
+			command.identityGeneration = identity.generation;
+			command.candidateAction = action;
+			return Submit(std::move(command), false) ? LastCommandReceipt() : CommandReceipt{};
+		}
+
+		[[nodiscard]] WhiteboardDestroyResult DestroyWhiteboardWindow()
+		{
+			Command command;
+			command.role = WindowRole::Whiteboard;
+			command.type = CommandType::Destroy;
+			command.deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(1500);
+			const auto completion = std::make_shared<Detail::CommandCompletion>(command.deadline);
+			command.completion = completion;
+			if (Submit(std::move(command))) return WhiteboardDestroyResult::Destroyed;
+			return completion->NativeError() == ERROR_BUSY
+				? WhiteboardDestroyResult::SettingStillOwned : WhiteboardDestroyResult::Failed;
+		}
+
 		[[nodiscard]] bool Create(WindowSpec spec)
 		{
-			if (!IsValidRole(spec.role) || spec.width <= 0 || spec.height <= 0)
+			if (!IsValidRole(spec.role) || spec.role == WindowRole::Whiteboard || spec.width <= 0 || spec.height <= 0)
 				return false;
 			Command command;
 			command.type = CommandType::Create;
@@ -481,8 +580,8 @@ namespace Inkeys::Window
 		[[nodiscard]] SurfacePresentationLease TryAcquirePresentationLease(WindowRole first, WindowRole second) noexcept
 		{
 			if (!running_.load(std::memory_order_acquire) || shutdownRequested_.load(std::memory_order_acquire) || !IsValidRole(first)
-				|| (!IsUiPopup(first) && first != WindowRole::Freeze)
-				|| (second != WindowRole::Count && (!IsValidRole(second) || (!IsUiPopup(second) && second != WindowRole::Freeze)))) return {};
+				|| !IsUiPopup(first)
+				|| (second != WindowRole::Count && (!IsValidRole(second) || !IsUiPopup(second)))) return {};
 			const auto mask = (std::uint64_t{1} << RoleIndex(first))
 				| (second == WindowRole::Count ? 0 : std::uint64_t{1} << RoleIndex(second));
 			return AcquirePresentationLeaseMask(mask);
@@ -497,7 +596,7 @@ namespace Inkeys::Window
 				const auto& target = candidate.targets[i];
 				if (shutdownRequested_.load(std::memory_order_acquire)
 					&& (target.applyBounds || target.promote || target.visibility != WindowCandidateVisibility::Hide)) return 0;
-				if ((!IsUiPopup(target.role) && target.role != WindowRole::Freeze) || !target.hwnd || !target.generation
+				if (!IsUiPopup(target.role) || !target.hwnd || !target.generation
 					|| (mask & (std::uint64_t{1} << RoleIndex(target.role)))) return 0;
 				mask |= std::uint64_t{1} << RoleIndex(target.role);
 			}
@@ -561,7 +660,7 @@ namespace Inkeys::Window
 		[[nodiscard]] std::optional<WorkspaceWindowPrepared> PrepareWorkspaceWindowPolicy(
 			WorkspaceWindowPolicy policy, std::function<bool()> stillDesired)
 		{
-			Command command; command.type = CommandType::PrepareWorkspacePolicy; command.role = WindowRole::Freeze;
+			Command command; command.type = CommandType::PrepareWorkspacePolicy; command.role = WindowRole::Drawpad;
 			command.workspacePolicy = policy; command.stillDesired = std::move(stillDesired);
 			command.workspaceResult = std::make_shared<std::optional<WorkspaceWindowPrepared>>();
 			const auto result = command.workspaceResult;
@@ -570,7 +669,7 @@ namespace Inkeys::Window
 		[[nodiscard]] bool CompleteWorkspaceWindowPolicy(WorkspaceWindowPolicy policy,
 			const WorkspaceWindowPrepared& prepared, std::function<bool()> stillDesired)
 		{
-			Command command; command.type = CommandType::CompleteWorkspacePolicy; command.role = WindowRole::Freeze;
+			Command command; command.type = CommandType::CompleteWorkspacePolicy; command.role = WindowRole::Drawpad;
 			command.workspacePolicy = policy; command.workspacePrepared = prepared;
 			command.stillDesired = std::move(stillDesired);
 			return Submit(std::move(command));
@@ -580,7 +679,7 @@ namespace Inkeys::Window
 		{
 			try
 			{
-				Command command; command.type = CommandType::PrepareWorkspacePolicy; command.role = WindowRole::Freeze;
+				Command command; command.type = CommandType::PrepareWorkspacePolicy; command.role = WindowRole::Drawpad;
 				command.workspacePolicy = policy; command.stillDesired = std::move(stillDesired);
 				command.workspaceResult = std::make_shared<std::optional<WorkspaceWindowPrepared>>();
 				command.workspaceRequest = std::make_shared<WorkspaceRequestState>();
@@ -593,7 +692,7 @@ namespace Inkeys::Window
 		{
 			try
 			{
-				Command command; command.type = CommandType::CompleteWorkspacePolicy; command.role = WindowRole::Freeze;
+				Command command; command.type = CommandType::CompleteWorkspacePolicy; command.role = WindowRole::Drawpad;
 				command.workspacePolicy = policy; command.workspacePrepared = prepared; command.stillDesired = std::move(stillDesired);
 				command.workspaceRequest = std::make_shared<WorkspaceRequestState>();
 				return SubmitWorkspaceRequest(std::move(command));
@@ -661,11 +760,25 @@ namespace Inkeys::Window
 				&& Handle(WindowRole::Drawpad) != nullptr;
 		}
 
-		[[nodiscard]] bool SettingAboveDrawpads(HWND setting) const noexcept
+		[[nodiscard]] CommandReceipt RequestSettingOwner(SettingOwnerIntent owner)
 		{
-			// 这只是局部 above 谓词：不把遍历到的三方窗口误认成 owner 组成员。
-			const auto snapshot = CaptureGroupZOrder(setting);
-			return snapshot && snapshot->Above(9, 3) && snapshot->Above(9, 2);
+			Command command;
+			command.type = CommandType::SetSettingOwnedByDrawpad;
+			command.role = WindowRole::Setting;
+			command.enabled = owner.target != SettingOwnerTarget::None;
+			if (command.enabled)
+			{
+				const auto role = owner.target == SettingOwnerTarget::Whiteboard ? WindowRole::Whiteboard : WindowRole::Drawpad;
+				command.identityRole = role;
+				command.identityWindow = Handle(role);
+				command.identityGeneration = owner.generation;
+				if (role == WindowRole::Whiteboard && owner.generation > WindowGeneration(role) &&
+					candidateRecord_.generation.load() == owner.generation)
+					command.identityWindow = candidateRecord_.hwnd.load();
+				if (!command.identityWindow || !owner.generation) return {};
+				command.settingOwner = command.identityWindow;
+			}
+			return Submit(std::move(command), false) ? LastCommandReceipt() : CommandReceipt{};
 		}
 
 		[[nodiscard]] bool PrepareSettingZOrder(bool forceRefresh)
@@ -674,33 +787,16 @@ namespace Inkeys::Window
 			if (!setting || !IsWindow(setting)) return false;
 			const HWND owner = GetWindow(setting, GW_OWNER);
 			if (!owner) return true;
+			if (owner == Handle(WindowRole::Whiteboard) || owner == candidateRecord_.hwnd.load()) return IsWindow(owner) != FALSE;
 			if (owner != Handle(WindowRole::Drawpad) || !IsWindow(owner)) return false;
-			const HWND root = OverlayRoot();
-			const bool topmost = overlayTopmost_.load(std::memory_order_acquire)
-				&& !whiteboardWindowMode_.load(std::memory_order_acquire);
-			const auto matches = [&]() noexcept
-			{
-				return setting == Handle(WindowRole::Setting) && IsWindow(setting)
-					&& owner == Handle(WindowRole::Drawpad) && IsWindow(owner)
-					&& GetWindow(setting, GW_OWNER) == owner
-					&& root && root == OverlayRoot() && IsWindow(root)
-					&& topmost == (overlayTopmost_.load(std::memory_order_acquire)
-						&& !whiteboardWindowMode_.load(std::memory_order_acquire))
-					&& ((GetWindowLongPtrW(root, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0) == topmost
-					&& ((GetWindowLongPtrW(setting, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0) == topmost
-					&& SettingAboveDrawpads(setting);
-			};
-			if (overlayRecoveryActive_.load(std::memory_order_acquire) && matches()) return true;
-			if (forceRefresh || !matches())
+			if (forceRefresh)
 			{
 				// 根操作可能同步向 owned 窗口发消息；设置线程不能等待 overlay 线程。
 				if (GetCurrentThreadId() == settingThreadId_.load(std::memory_order_acquire))
 					return false;
-				if (!RequestTopmostRefresh()) return false;
-				// 根已置顶时，新接入的 Setting 仍可能留在画布下方；由自身线程补齐带内顺序。
-				if (!Submit(WindowRole::Setting, CommandType::RaiseOwnedSetting)) return false;
+				(void)RequestTopmostRefresh(RootRaiseTrigger::Setting);
 			}
-			return matches();
+			return true;
 		}
 
 		[[nodiscard]] bool SetExtendedStyleFlags(WindowRole role, DWORD setMask, DWORD clearMask)
@@ -714,88 +810,28 @@ namespace Inkeys::Window
 			return Submit(std::move(command));
 		}
 
-		[[nodiscard]] bool SetWhiteboardMode(bool enabled, std::function<bool()> stillDesired)
-		{
-			Command command;
-			command.role = WindowRole::Freeze;
-			command.type = CommandType::SetWhiteboardWindowMode;
-			command.whiteboardMode = enabled;
-			command.stillDesired = std::move(stillDesired);
-			return Submit(std::move(command));
-		}
-
 		[[nodiscard]] bool WhiteboardWindowMode() const noexcept
 		{
-			return whiteboardWindowMode_.load(std::memory_order_acquire);
+			return desktopGroupHidden_.load(std::memory_order_acquire);
 		}
 
-		[[nodiscard]] bool WhiteboardWindowGroupMinimized() const noexcept
+		[[nodiscard]] bool WhiteboardWindowMinimized() const noexcept
 		{
-			return whiteboardGroupMinimized_.load(std::memory_order_acquire);
-		}
-
-		[[nodiscard]] bool DispatchWhiteboardClose(HWND hwnd) noexcept
-		{
-			if (!hwnd || Handle(WindowRole::Freeze) != hwnd
-				|| OwnerThreadId(WindowRole::Freeze) != GetCurrentThreadId()) return false;
-			const auto& spec = records_[RoleIndex(WindowRole::Freeze)].activeSpec;
-			// 离场后迟到的 WM_CLOSE 仍须保留共享 owner；不重复请求已结束的白板事务。
-			return spec ? DispatchWhiteboardCloseRequest(true, WhiteboardWindowMode(), spec->whiteboardCloseRequested)
-				: WhiteboardWindowMode();
-		}
-
-		[[nodiscard]] bool DispatchWhiteboardViewRequest(HWND hwnd, bool minimized) noexcept
-		{
-			if (!hwnd || hwnd != Handle(WindowRole::Freeze) || OwnerThreadId(WindowRole::Freeze) != GetCurrentThreadId()) return false;
-			const auto& spec = records_[RoleIndex(WindowRole::Freeze)].activeSpec;
-			bool allowed = true;
-			try { if (minimized && spec && spec->whiteboardMinimizeAllowed) allowed = spec->whiteboardMinimizeAllowed(); } catch (...) { allowed = false; }
-			return spec && DispatchWhiteboardViewIntent(true, WhiteboardWindowMode(), minimized,
-				allowed, spec->whiteboardViewRequested);
-		}
-		[[nodiscard]] bool ConfirmWhiteboardWindowView(HWND hwnd, bool minimized) noexcept
-		{
-			if (!hwnd || hwnd != Handle(WindowRole::Freeze) || OwnerThreadId(WindowRole::Freeze) != GetCurrentThreadId()
-				|| !WhiteboardWindowMode() || (IsIconic(hwnd) != FALSE) != minimized) return false;
-			if (whiteboardGroupMinimized_.exchange(minimized, std::memory_order_acq_rel) != minimized)
-			{ candidateMailbox_.InvalidateRoles((std::uint64_t{1} << RoleCount) - 1); workspaceNativeRevision_->fetch_add(1, std::memory_order_acq_rel); ApplyOverlayFullscreen(OverlayRoot()); NotifyWhiteboardMinimizedChanged(); }
-			return true;
-		}
-
-		[[nodiscard]] bool MinimizeWhiteboardWindowGroup()
-		{
-			return Submit(WindowRole::Freeze, CommandType::MinimizeWhiteboardGroup);
-		}
-
-		[[nodiscard]] bool RestoreWhiteboardWindowGroup()
-		{
-			return Submit(WindowRole::Freeze, CommandType::RestoreWhiteboardGroup);
-		}
-
-		[[nodiscard]] bool RequestWhiteboardActivation(std::function<bool()> stillDesired)
-		{
-			Command command;
-			command.role = WindowRole::Freeze;
-			command.type = CommandType::ActivateWhiteboard;
-			command.stillDesired = std::move(stillDesired);
-			const HWND anchor = Handle(WindowRole::Freeze);
-			if (!CommandCurrent(command) || shutdownRequested_.load(std::memory_order_acquire)
-				|| !WhiteboardWindowMode() || WhiteboardWindowGroupMinimized()
-				|| !anchor || !IsWindowVisible(anchor) || IsIconic(anchor)) return false;
-			// 原生前台调用可能同步进入 owned Setting；状态线程不能等待它才能完成白板进入。
-			return Submit(std::move(command), false);
+			const HWND board = Handle(WindowRole::Whiteboard);
+			return board && IsIconic(board);
 		}
 
 		[[nodiscard]] bool CancelPointerCapture()
 		{
-			return Submit(WindowRole::Freeze, CommandType::CancelPointerCapture);
+			return Submit(WindowRole::Drawpad, CommandType::CancelPointerCapture);
 		}
 
-		[[nodiscard]] bool RequestTopmostRefresh(DWORD timeoutMilliseconds = 1500)
+		[[nodiscard]] bool RequestTopmostRefresh(RootRaiseTrigger trigger, DWORD timeoutMilliseconds = 1500)
 		{
 			Command command;
 			command.role = WindowRole::MagnifierHost;
 			command.type = CommandType::RefreshTopmost;
+			command.trigger = trigger;
 			if (timeoutMilliseconds != INFINITE)
 				command.deadline = std::chrono::steady_clock::now()
 					+ std::chrono::milliseconds(timeoutMilliseconds);
@@ -848,7 +884,7 @@ namespace Inkeys::Window
 					return true;
 				}
 				Command command;
-				command.role = WindowRole::Freeze;
+				command.role = WindowRole::MagnifierHost;
 				command.type = CommandType::SetOverlayTopmost;
 				command.enabled = topmost;
 				command.stillDesired = std::move(stillDesired);
@@ -871,7 +907,7 @@ namespace Inkeys::Window
 					return true;
 				}
 				Command command;
-				command.role = WindowRole::Freeze;
+				command.role = WindowRole::MagnifierHost;
 				command.type = CommandType::SetOverlayFullscreen;
 				command.enabled = fullscreen;
 				command.stillDesired = std::move(stillDesired);
@@ -900,13 +936,16 @@ namespace Inkeys::Window
 				if (overlayEvent_) SetEvent(overlayEvent_);
 			}
 
-		[[nodiscard]] bool PublishNativeEvent(NativeEventMailbox& mailbox, WindowRole role)
+		[[nodiscard]] bool PublishNativeEvent(NativeEventMailbox& mailbox, WindowRole role,
+			RootRaiseTrigger trigger = RootRaiseTrigger::Diagnostic)
 		{
 			if (!running_.load(std::memory_order_acquire) || shutdownRequested_.load(std::memory_order_acquire)) return false;
+			if (!IsValidRole(role)) return false;
 			const auto generation = records_[RoleIndex(role)].generation.load(std::memory_order_acquire);
 			const HWND hwnd = Handle(role);
 			if (!hwnd || !generation || generation != records_[RoleIndex(role)].generation.load(std::memory_order_acquire)) return false;
-			const auto revision = mailbox.Publish({ role, hwnd, generation, std::chrono::steady_clock::now() + std::chrono::milliseconds(1500) });
+			const auto revision = mailbox.Publish({ role, hwnd, generation,
+				std::chrono::steady_clock::now() + std::chrono::milliseconds(1500), trigger });
 			if (revision && overlayEvent_) SetEvent(overlayEvent_);
 			return revision != 0;
 		}
@@ -914,9 +953,23 @@ namespace Inkeys::Window
 		{
 			return IsPpt(role) && PublishNativeEvent(promoteEvents_, role);
 		}
-		[[nodiscard]] bool RequestTopmostRefreshAsync()
+		[[nodiscard]] CommandReceipt RequestWorkspaceRootRaise(bool presentation, std::uint64_t transaction,
+			std::function<bool()> stillDesired)
 		{
-			return PublishNativeEvent(refreshEvents_, Handle(WindowRole::MagnifierHost) ? WindowRole::MagnifierHost : WindowRole::Freeze);
+			if (!transaction) return {};
+			Command command;
+			command.type = CommandType::WorkspaceRootRaise;
+			command.role = WindowRole::Drawpad;
+			command.trigger = RootRaiseTrigger::Workspace;
+			command.workspacePolicy.revision = transaction;
+			command.enabled = presentation;
+			command.stillDesired = std::move(stillDesired);
+			return Submit(std::move(command), false) ? LastCommandReceipt() : CommandReceipt{};
+		}
+
+		[[nodiscard]] bool RequestTopmostRefreshAsync(RootRaiseTrigger trigger)
+		{
+			return PublishNativeEvent(refreshEvents_, OverlayRootRole(), trigger);
 		}
 
 		[[nodiscard]] bool PromotePptWindow(WindowRole role)
@@ -963,22 +1016,24 @@ namespace Inkeys::Window
 			SetBounds,
 			SetClickThrough,
 			SetSettingOwnedByDrawpad,
-			RaiseOwnedSetting,
 			SetExtendedStyleFlags,
 			PrepareWorkspacePolicy,
 			CompleteWorkspacePolicy,
-			SetWhiteboardWindowMode,
+			DesktopGroupVisibility,
 			SetOverlayTopmost,
 			SetOverlayFullscreen,
-			MinimizeWhiteboardGroup,
-			RestoreWhiteboardGroup,
-			ActivateWhiteboard,
+			DestroyWhiteboard,
+			WhiteboardCandidate,
+			WhiteboardTransition,
 			CancelPointerCapture,
+			WorkspaceRootRaise,
 			RefreshTopmost,
 			PromotePpt,
 			ApplyCandidate,
 			BindMessages,
 			UnbindMessages,
+			CaptureDiagnosticSnapshot,
+			CaptureEnvironmentSnapshot,
 			Count,
 		};
 
@@ -1014,14 +1069,20 @@ namespace Inkeys::Window
 			std::function<bool()> stillDesired;
 			DWORD setMask = 0;
 			DWORD clearMask = 0;
-			bool whiteboardMode = false;
 			WorkspaceWindowPolicy workspacePolicy;
 			WorkspaceWindowPrepared workspacePrepared;
 			std::shared_ptr<std::optional<WorkspaceWindowPrepared>> workspaceResult;
 			std::shared_ptr<WorkspaceRequestState> workspaceRequest;
+			std::shared_ptr<WindowDiagnosticSnapshot> diagnosticSnapshot;
+			std::shared_ptr<EnvironmentWindowSnapshot> environmentSnapshot;
+			WhiteboardCandidateAction candidateAction = WhiteboardCandidateAction::Show;
+			std::shared_ptr<WhiteboardWindowIdentity> whiteboardIdentity;
+			WhiteboardWindowLogContext whiteboardLog;
+			WhiteboardTransitionAction whiteboardAction = WhiteboardTransitionAction::BeginShow;
 			WindowRole identityRole = WindowRole::Count;
 			HWND identityWindow = nullptr;
 			std::uint64_t identityGeneration = 0;
+			RootRaiseTrigger trigger = RootRaiseTrigger::Diagnostic;
 			bool notifyTopmost = false;
 			unsigned nativeEventKind = 0;
 			std::uint64_t nativeEventRevision = 0;
@@ -1070,7 +1131,6 @@ namespace Inkeys::Window
 			bool lifecycleActive = false;
 			std::wstring className;
 			CanvasWindowPolicy canvasPolicy;
-			bool activationStyleFramePending = false;
 			bool clickThroughFramePending = false; // 仅本窗口 owner 使用，不缓存期望值。
 			bool clickThroughApplying = false;
 		};
@@ -1092,7 +1152,6 @@ namespace Inkeys::Window
 				type == CommandType::SetDrawpadSurfaceVisibility ||
 				type == CommandType::SetBounds || type == CommandType::SetClickThrough ||
 				type == CommandType::SetSettingOwnedByDrawpad ||
-				type == CommandType::RaiseOwnedSetting ||
 				type == CommandType::RefreshTopmost ||
 				type == CommandType::PromotePpt;
 		}
@@ -1110,7 +1169,6 @@ namespace Inkeys::Window
 			case CommandType::SetClickThrough: return L"SetClickThrough";
 			case CommandType::SetSettingOwnedByDrawpad:
 				return L"SetSettingOwnedByDrawpad";
-			case CommandType::RaiseOwnedSetting: return L"RaiseOwnedSetting";
 			case CommandType::RefreshTopmost: return L"RefreshTopmost";
 			case CommandType::PromotePpt: return L"PromotePpt";
 			default: return L"Other";
@@ -1175,9 +1233,7 @@ namespace Inkeys::Window
 			{
 				overlayTopmost_.store(true, std::memory_order_release);
 				overlayFullscreen_.store(false, std::memory_order_release);
-				whiteboardWindowMode_.store(false, std::memory_order_release);
-				whiteboardGroupMinimized_.store(false, std::memory_order_release);
-				whiteboardVisibleBeforeMinimize_.fill(false);
+			desktopGroupHidden_.store(false, std::memory_order_release);
 			workspaceNativeRevision_->fetch_add(1, std::memory_order_acq_rel);
 			workspaceProgressPending_ = false;
 			promoteEvents_.Invalidate(); refreshEvents_.Invalidate();
@@ -1213,10 +1269,11 @@ namespace Inkeys::Window
 				record.lifecycleActive = false;
 				record.className.clear();
 				record.canvasPolicy = {};
-				record.activationStyleFramePending = false;
 				record.clickThroughFramePending = false;
 				record.clickThroughApplying = false;
 			}
+			rootRaiseEdges_ = {};
+			lastRootRaise_ = {};
 			for (auto& commandFailures : commandFailureActive_)
 				commandFailures.fill(false);
 			{
@@ -1279,7 +1336,6 @@ namespace Inkeys::Window
 				Shutdown::FailedCleanupSignal failedCleanup)
 			{
 				const DWORD threadId = GetCurrentThreadId();
-				if (!settingGroup) shellWorkerForOwner = shellFullscreen_;
 				(settingGroup ? settingThreadId_ : overlayThreadId_).store(
 					threadId, std::memory_order_release);
 				const HRESULT comInit = settingGroup ? E_FAIL : CoInitializeEx(
@@ -1416,7 +1472,7 @@ namespace Inkeys::Window
 					&& !token.stop_requested() && !shutdownRequested_.load(std::memory_order_acquire)
 					&& (!canvasPolicyRetry_ || std::chrono::steady_clock::now() >= canvasPolicyRetryAt_))
 				{
-					if (EnsureCanvasPolicy(whiteboardWindowMode_.load(std::memory_order_acquire)))
+					if (EnsureCanvasPolicy())
 						canvasPolicyRefreshPending_ = false;
 					else
 					{
@@ -1428,7 +1484,7 @@ namespace Inkeys::Window
 				if (!settingGroup && canvasPolicyRetry_ && !token.stop_requested()
 					&& !shutdownRequested_.load(std::memory_order_acquire)
 					&& std::chrono::steady_clock::now() >= canvasPolicyRetryAt_
-					&& EnsureCanvasPolicy(whiteboardWindowMode_.load(std::memory_order_acquire)))
+					&& EnsureCanvasPolicy())
 					canvasPolicyRefreshPending_ = false; // 成功即已按最新偏好应用，两个入口共用清账。
 			}
 
@@ -1441,12 +1497,9 @@ namespace Inkeys::Window
 				if (!settingGroup)
 				{
 					overlayFullscreen_.store(false, std::memory_order_release);
-					if (const HWND root = OverlayRoot())
-						ApplyOverlayFullscreen(root);
 				}
 				DestroyGroup(settingGroup);
 				PublishNativeSnapshots(settingGroup);
-				if (!settingGroup) shellWorkerForOwner.reset();
 				(settingGroup ? settingThreadId_ : overlayThreadId_).store(
 					0, std::memory_order_release);
 				if (comOwned) CoUninitialize();
@@ -1458,14 +1511,13 @@ namespace Inkeys::Window
 			constexpr WindowRole overlayCreationOrder[] = {
 				WindowRole::MagnifierHost,
 				WindowRole::MagnifierChild,
-				WindowRole::Freeze,
 				WindowRole::DrawpadPresentation,
 				WindowRole::Drawpad,
 				WindowRole::PptBottomLeft,
 				WindowRole::PptBottomRight,
 				WindowRole::PptMiddleLeft,
 				WindowRole::PptMiddleRight,
-				WindowRole::Bar, WindowRole::SelectionOverlay,
+				WindowRole::Bar,
 				WindowRole::DisplayObserver,
 			};
 
@@ -1499,19 +1551,7 @@ namespace Inkeys::Window
 				else if (role == WindowRole::DisplayObserver)
 					roleOwner = HWND_MESSAGE;
 				else if (role == WindowRole::DrawpadPresentation)
-				{
-					roleOwner = Handle(WindowRole::Freeze);
-					if (!roleOwner)
-					{
-						if (!spec->optional)
-						{
-							failedCleanup.BeginKnownFailure();
-							return false;
-						}
-						configured_[RoleIndex(role)].store(false, std::memory_order_release);
-						continue;
-					}
-				}
+					roleOwner = Handle(WindowRole::MagnifierHost);
 				else if (role == WindowRole::Drawpad)
 				{
 					// 主 Drawpad 挂到 presentation surface 下，Bar/PPT 才会稳定高于两块画布。
@@ -1575,9 +1615,17 @@ namespace Inkeys::Window
 			const WindowSpec& spec,
 			HWND owner,
 			DWORD threadId,
-			Shutdown::FailedCleanupSignal failedCleanup = {})
+			Shutdown::FailedCleanupSignal failedCleanup = {}, bool candidate = false, WhiteboardWindowLogContext log = {})
 		{
-			auto& record = records_[RoleIndex(spec.role)];
+			auto& record = candidate ? candidateRecord_ : records_[RoleIndex(spec.role)];
+			auto* board = candidate ? candidateNative_.get() : whiteboardNative_.get();
+			const bool whiteboard = spec.role == WindowRole::Whiteboard;
+			const auto started = whiteboard ? WhiteboardLogClock::now() : WhiteboardLogClock::time_point{};
+			const auto logCreation = [&](DWORD error)
+			{
+				if (whiteboard) LogWhiteboardLifecycle("create", log, error, started, nullptr,
+					error ? CurrentWhiteboardLogState() : board->machine.Current());
+			};
 			// 每次创建都绑定自己的生命周期描述，动态重建不会误用旧回调。
 			record.activeSpec = spec;
 			if (spec.beforeCreate)
@@ -1588,26 +1636,14 @@ namespace Inkeys::Window
 				if (!prepared)
 				{
 					RollbackCreation(record, failedCleanup);
+					logCreation(ERROR_CANCELLED);
 					return false;
 				}
 				record.lifecycleActive = true;
 			}
 			if (!record.channel)
 				record.channel = std::make_unique<Message::Channel>(messageCapacity_);
-			if (spec.role == WindowRole::Freeze || spec.role == WindowRole::Drawpad)
-			{
-				record.channel->SetCallback([this, role = spec.role, callback = spec.messageCallback](
-					HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
-				{
-					if (message == WM_ACTIVATE && LOWORD(wParam) != WA_INACTIVE
-						&& Handle(role) == hwnd && WhiteboardWindowMode()
-						&& !WhiteboardWindowGroupMinimized() && shellFullscreen_)
-						// 两个可激活白板表面共用一个绝对状态邮箱，WndProc 不等待 Explorer。
-						shellFullscreen_->Invalidate();
-					return callback ? callback(hwnd, message, wParam, lParam) : Message::Reply{};
-				});
-			}
-			else if (spec.messageCallback)
+			if (spec.messageCallback)
 				record.channel->SetCallback(spec.messageCallback);
 			else
 				record.channel->ClearCallback();
@@ -1617,7 +1653,7 @@ namespace Inkeys::Window
 			WNDCLASSEXW windowClass{};
 			windowClass.cbSize = sizeof(windowClass);
 			windowClass.style = spec.classStyle;
-			windowClass.lpfnWndProc = spec.windowProc ? spec.windowProc : DefaultWindowProc;
+			windowClass.lpfnWndProc = whiteboard ? WhiteboardWindowProc : (spec.windowProc ? spec.windowProc : DefaultWindowProc);
 			windowClass.hInstance = instance;
 			windowClass.hIcon = spec.largeIcon ? spec.largeIcon : LoadIconW(nullptr, IDI_APPLICATION);
 			windowClass.hIconSm = spec.smallIcon ? spec.smallIcon : windowClass.hIcon;
@@ -1629,9 +1665,10 @@ namespace Inkeys::Window
 			{
 				if (RegisterClassExW(&windowClass))
 					record.classRegistered = true;
-				else if (GetLastError() != ERROR_CLASS_ALREADY_EXISTS)
+				else if (const DWORD error = GetLastError(); error != ERROR_CLASS_ALREADY_EXISTS)
 				{
 					RollbackCreation(record, failedCleanup);
+					logCreation(error ? error : ERROR_GEN_FAILURE);
 					return false;
 				}
 			}
@@ -1704,9 +1741,15 @@ namespace Inkeys::Window
 				exStyle = exStyle ? exStyle :
 					WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
 			}
+			exStyle = EnvironmentWindowExStyle(spec.role, exStyle);
 
 			// NonRude 必须在首次显示前设置，不能让调用者的 WS_VISIBLE 提前揭开画布。
 			if (IsCanvas(spec.role)) style &= ~WS_VISIBLE;
+			if (whiteboard)
+			{
+				board->spec = &*record.activeSpec;
+				if (!candidate) board->fullscreen = shellFullscreen_;
+			}
 			const HWND hwnd = CreateWindowExW(
 				exStyle,
 				record.className.c_str(),
@@ -1719,7 +1762,7 @@ namespace Inkeys::Window
 				owner,
 				nullptr,
 				instance,
-				nullptr);
+				whiteboard ? board : nullptr);
 			if (!hwnd)
 			{
 				const DWORD createError = GetLastError();
@@ -1733,8 +1776,9 @@ namespace Inkeys::Window
 				wchar_t diagnostic[256]{};
 				swprintf_s(diagnostic, L"Inkeys.Window create failed: role=%u error=%lu class=%s\n",
 					static_cast<unsigned>(spec.role), createError, record.className.c_str());
-				WriteWindowDiagnostic(diagnostic, true, Inkeys::Log::Level::Error);
+				if (!whiteboard) WriteWindowDiagnostic(diagnostic, true, Inkeys::Log::Level::Error);
 				RollbackCreation(record, failedCleanup);
+				logCreation(createError ? createError : ERROR_GEN_FAILURE);
 				return false;
 			}
 			if (!record.lifecycleActive)
@@ -1775,7 +1819,9 @@ namespace Inkeys::Window
 				record.messagesBound = record.channel->Bind(hwnd, spec.messageOptions);
 				if (!record.messagesBound)
 				{
+					const DWORD error = whiteboard ? GetLastError() : ERROR_SUCCESS;
 					RollbackCreation(record, failedCleanup);
+					logCreation(error ? error : ERROR_GEN_FAILURE);
 					return false;
 				}
 			}
@@ -1791,16 +1837,14 @@ namespace Inkeys::Window
 				}
 				policy.originalNonRude = GetPropW(hwnd, Detail::CanvasNonRudeProperty);
 				policy.initialized = true;
-				if (!EnsureCanvasPolicy(whiteboardWindowMode_.load(std::memory_order_acquire),
-					false, &record))
+				if (!EnsureCanvasPolicy(false, &record))
 				{
 					RollbackCreation(record, failedCleanup);
 					return false;
 				}
 			}
-			if (IsSetting(spec.role) || spec.role == WindowRole::Freeze)
+			if (IsSetting(spec.role) || whiteboard)
 			{
-				// 外框校正只用于设置，Freeze 保持原来的无边框尺寸。
 				if (IsSetting(spec.role))
 				{
 					// 创建后重新计算一次自定义非客户区，避免首帧保留系统 caption 的旧几何。
@@ -1856,23 +1900,24 @@ namespace Inkeys::Window
 				catch (...)
 				{
 					RollbackCreation(record, failedCleanup);
+					logCreation(ERROR_GEN_FAILURE);
 					return false;
 				}
 			}
+			logCreation(ERROR_SUCCESS);
 			return true;
 		}
 
 		void DestroyGroup(bool settingGroup) noexcept
 		{
 			constexpr WindowRole overlayDestructionOrder[] = {
-				WindowRole::SelectionOverlay, WindowRole::Bar,
+				WindowRole::Bar,
 				WindowRole::PptMiddleRight,
 				WindowRole::PptMiddleLeft,
 				WindowRole::PptBottomRight,
 				WindowRole::PptBottomLeft,
 				WindowRole::Drawpad,
 				WindowRole::DrawpadPresentation,
-				WindowRole::Freeze,
 				WindowRole::MagnifierChild,
 				WindowRole::MagnifierHost,
 				WindowRole::DisplayObserver,
@@ -1882,16 +1927,21 @@ namespace Inkeys::Window
 				DestroyWindowFor(WindowRole::Setting);
 				return;
 			}
+			if (candidateRecord_.hwnd.load()) DestroyWindowFor(WindowRole::Whiteboard, &candidateRecord_);
+			candidateMachine_ = {};
+			if (Handle(WindowRole::Whiteboard)) DestroyWindowFor(WindowRole::Whiteboard);
 			for (const auto role : overlayDestructionOrder)
 				DestroyWindowFor(role);
 		}
 
-		void DestroyWindowFor(WindowRole role) noexcept
+		void DestroyWindowFor(WindowRole role, WindowRecord* alternate = nullptr, WhiteboardWindowLogContext log = {}) noexcept
 		{
-			auto& record = records_[RoleIndex(role)];
+			auto& record = alternate ? *alternate : records_[RoleIndex(role)];
 			const HWND hwnd = record.hwnd.load(std::memory_order_acquire);
-			if (role == WindowRole::Freeze || role == WindowRole::Drawpad || hwnd == OverlayRoot())
-				ApplyOverlayFullscreen(OverlayRoot(), true);
+			const bool whiteboard = role == WindowRole::Whiteboard && hwnd;
+			const auto started = whiteboard ? WhiteboardLogClock::now() : WhiteboardLogClock::time_point{};
+			EnvironmentWindowSnapshot before;
+			if (whiteboard && !alternate && Log::Enabled(Log::Level::Info)) ReadEnvironmentWindowSurfaces(before);
 			record.ready.store(false, std::memory_order_release);
 			if (hwnd && record.messagesBound && record.channel)
 			{
@@ -1905,8 +1955,13 @@ namespace Inkeys::Window
 					Handle(WindowRole::Drawpad),
 					Handle(WindowRole::DrawpadPresentation));
 			CleanupCanvasPolicy(record);
-			if (hwnd && IsWindow(hwnd))
-				DestroyWindow(hwnd);
+			if (hwnd && IsWindow(hwnd) && !DestroyWindow(hwnd) && role == WindowRole::Whiteboard)
+			{
+				const DWORD error = GetLastError();
+				LogWhiteboardLifecycle("destroy", log, error ? error : ERROR_GEN_FAILURE, started, nullptr,
+					CurrentWhiteboardLogState());
+				return; // 保留代次和 HWND，提交后的销毁失败由协调器重试。
+			}
 			if (role == WindowRole::Drawpad ||
 				role == WindowRole::DrawpadPresentation)
 				LogDrawpadSurfaceState(L"window-destroyed",
@@ -1915,7 +1970,6 @@ namespace Inkeys::Window
 					role == WindowRole::DrawpadPresentation
 						? nullptr : Handle(WindowRole::DrawpadPresentation));
 			record.hwnd.store(nullptr, std::memory_order_release);
-			record.activationStyleFramePending = false;
 			record.clickThroughFramePending = false;
 			record.threadId.store(0, std::memory_order_release);
 			if (record.channel)
@@ -1929,6 +1983,8 @@ namespace Inkeys::Window
 			CleanupLifecycle(record);
 			record.activeSpec.reset();
 			record.className.clear();
+			if (whiteboard) LogWhiteboardLifecycle("destroy", log, ERROR_SUCCESS, started,
+				alternate ? nullptr : &before, CurrentWhiteboardLogState());
 		}
 
 		static void RollbackCreation(WindowRecord& record,
@@ -1950,7 +2006,6 @@ namespace Inkeys::Window
 				(void)DestroyWindow(hwnd);
 			}
 			record.hwnd.store(nullptr, std::memory_order_release);
-			record.activationStyleFramePending = false;
 			record.clickThroughFramePending = false;
 			record.threadId.store(0, std::memory_order_release);
 			if (record.channel)
@@ -2018,20 +2073,10 @@ namespace Inkeys::Window
 			return true;
 		}
 
-		[[nodiscard]] bool Submit(WindowRole role, CommandType type, bool mode)
-		{
-			Command command;
-			command.type = type;
-			command.role = role;
-			command.whiteboardMode = mode;
-			return Submit(std::move(command));
-		}
-
 		[[nodiscard]] std::size_t IntentIndex(CommandType type) const noexcept
 		{
 			if (type == CommandType::Hide) type = CommandType::Show;
 			if (type == CommandType::CompleteWorkspacePolicy) type = CommandType::PrepareWorkspacePolicy;
-			if (type == CommandType::RestoreWhiteboardGroup) type = CommandType::MinimizeWhiteboardGroup;
 			return static_cast<std::size_t>(type);
 		}
 
@@ -2050,12 +2095,15 @@ namespace Inkeys::Window
 						mask |= std::uint64_t{1} << RoleIndex(command.candidate->candidate.value.targets[i].role);
 				return mask;
 			}
-			if (command.type == CommandType::SetBounds && (IsUiPopup(command.role) || command.role == WindowRole::Freeze))
-				return std::uint64_t{1} << RoleIndex(command.role);
-			if (command.type == CommandType::PrepareWorkspacePolicy || command.type == CommandType::CompleteWorkspacePolicy)
+			if (command.type == CommandType::DesktopGroupVisibility)
 			{
-				return std::uint64_t{1} << RoleIndex(WindowRole::Freeze);
+				// ULW 定位和显隐共用桌面窗口；等待已取得的租约归还后再执行整组切换。
+				std::uint64_t mask = 0;
+				for (const auto role : GroupRoles) mask |= std::uint64_t{1} << RoleIndex(role);
+				return mask;
 			}
+			if (command.type == CommandType::SetBounds && IsUiPopup(command.role))
+				return std::uint64_t{1} << RoleIndex(command.role);
 			return 0;
 		}
 
@@ -2082,7 +2130,12 @@ namespace Inkeys::Window
 					&& (!command.candidate || CandidateIdentityCurrent(*command.candidate))
 					&& (!command.nativeEventKind || (command.nativeEventKind == 1 ? promoteEvents_ : refreshEvents_).Current(command.nativeEventRevision))
 					&& (command.identityRole == WindowRole::Count || (Handle(command.identityRole) == command.identityWindow
-						&& records_[RoleIndex(command.identityRole)].generation.load(std::memory_order_acquire) == command.identityGeneration))
+						&& records_[RoleIndex(command.identityRole)].generation.load(std::memory_order_acquire) == command.identityGeneration) ||
+						(command.type == CommandType::SetSettingOwnedByDrawpad && command.identityRole == WindowRole::Whiteboard &&
+						 command.identityGeneration > WindowGeneration(WindowRole::Whiteboard) && candidateRecord_.hwnd.load() == command.identityWindow &&
+						 candidateRecord_.generation.load() == command.identityGeneration))
+					&& (command.type != CommandType::SetSettingOwnedByDrawpad || command.identityRole != WindowRole::Whiteboard ||
+						reinterpret_cast<UINT_PTR>(GetPropW(command.identityWindow, Detail::WindowGenerationProperty)) == command.identityGeneration)
 					&& (!command.intentVersion || command.intentVersion ==
 						intentVersions_[IntentIndex(command.type)][RoleIndex(command.role)].load(std::memory_order_acquire))
 					&& (!command.stillDesired || command.stillDesired());
@@ -2107,12 +2160,6 @@ namespace Inkeys::Window
 			HANDLE eventHandle = IsSetting(command.role) ? settingEvent_ : overlayEvent_;
 			const DWORD ownerThreadId = (IsSetting(command.role)
 				? settingThreadId_ : overlayThreadId_).load(std::memory_order_acquire);
-			if (ownerThreadId && ownerThreadId == GetCurrentThreadId() && commandApplying_[IsSetting(command.role) ? 1 : 0]
-				&& ((command.type == CommandType::MinimizeWhiteboardGroup && WhiteboardWindowGroupMinimized()
-					&& IsIconic(Handle(WindowRole::Freeze)))
-					|| (command.type == CommandType::RestoreWhiteboardGroup && !WhiteboardWindowGroupMinimized()
-						&& !IsIconic(Handle(WindowRole::Freeze)))))
-				return true; // 同次 ShowWindow 的 WM_SIZE 回执不是新意图，不能退休外层事务。
 			if (!command.deadline) command.deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(1500);
 			if (!command.completion) command.completion = std::make_shared<Detail::CommandCompletion>(command.deadline);
 			receiptOwner_ = this;
@@ -2122,7 +2169,8 @@ namespace Inkeys::Window
 				// 队列锁只被短临界区持有；try_lock 失败不能当作拒绝（会被协调器计为 API 故障或吞掉激活意图）。
 				std::scoped_lock lock(queue.mutex);
 				if (!running_.load(std::memory_order_acquire)) { completion->Cancel(); return false; }
-				command.intentVersion = intentVersions_[IntentIndex(command.type)][RoleIndex(command.role)]
+				// 并发 Ensure 在 owner 队列内依次读取同一代，不互相撤销。
+				if (!command.whiteboardIdentity) command.intentVersion = intentVersions_[IntentIndex(command.type)][RoleIndex(command.role)]
 					.fetch_add(1, std::memory_order_acq_rel) + 1;
 				// 周期刷新只保留最新一份排队责任；在途操作不能伪装成已经取消。
 				if (command.type == CommandType::RefreshTopmost || command.type == CommandType::PromotePpt)
@@ -2133,12 +2181,10 @@ namespace Inkeys::Window
 							it = queue.commands.erase(it);
 						}
 						else ++it;
-				if (!wait || !ownerThreadId || ownerThreadId != GetCurrentThreadId()
-					|| command.type == CommandType::ActivateWhiteboard) queue.commands.push_back(command);
+				if (!wait || !ownerThreadId || ownerThreadId != GetCurrentThreadId()) queue.commands.push_back(command);
 			}
 			// WndProc 重入不能越过尚未退栈的原生写入并提前报告新意图成功。
-			if (wait && ownerThreadId && ownerThreadId == GetCurrentThreadId()
-				&& command.type != CommandType::ActivateWhiteboard) return ExecuteTracked(command);
+			if (wait && ownerThreadId && ownerThreadId == GetCurrentThreadId()) return ExecuteTracked(command);
 			if (eventHandle) SetEvent(eventHandle);
 			if (IsSetting(command.role)
 				&& (command.type == CommandType::Hide || command.type == CommandType::HideAll))
@@ -2188,21 +2234,12 @@ namespace Inkeys::Window
 		[[nodiscard]] bool TouchesWorkspaceTruth(const Command& command) const noexcept
 		{
 			if (command.type == CommandType::PrepareWorkspacePolicy || command.type == CommandType::CompleteWorkspacePolicy
-				|| command.type == CommandType::SetWhiteboardWindowMode || command.type == CommandType::MinimizeWhiteboardGroup
-				|| command.type == CommandType::RestoreWhiteboardGroup || command.type == CommandType::HideAll
-				|| ((command.type == CommandType::Create || command.type == CommandType::Destroy) && !IsSetting(command.role) && !IsDisplayObserver(command.role))) return true;
-			if (command.candidate)
-			{
-				for (std::size_t i = 0; i < command.candidate->candidate.value.count; ++i)
-				{
-					const auto& target = command.candidate->candidate.value.targets[i];
-					if (target.role == WindowRole::Freeze && (target.applyBounds || target.visibility != WindowCandidateVisibility::Preserve)) return true;
-				}
-				return false;
-			}
-			return (IsCanvas(command.role) || command.role == WindowRole::Freeze)
+				|| command.type == CommandType::DesktopGroupVisibility || command.type == CommandType::HideAll
+				|| ((command.type == CommandType::Create || command.type == CommandType::Destroy) && !IsSetting(command.role) && !IsDisplayObserver(command.role)
+					&& command.role != WindowRole::Whiteboard)) return true;
+			return IsCanvas(command.role)
 				&& command.type != CommandType::RefreshTopmost && command.type != CommandType::SetOverlayTopmost
-				&& command.type != CommandType::SetOverlayFullscreen && command.type != CommandType::ActivateWhiteboard;
+				&& command.type != CommandType::SetOverlayFullscreen;
 		}
 
 		[[nodiscard]] WindowSurfaceState ReadNativeSurface(WindowRole role) const noexcept
@@ -2342,15 +2379,22 @@ namespace Inkeys::Window
 				const auto latest = mailbox.Take();
 				if (latest) pending = latest;
 				if (!pending) return;
-				if (!mailbox.Current(pending->revision) || now >= pending->payload.deadline)
-				{ pending.reset(); return; }
-				if (!latest && previousRetry && now < *previousRetry) { retryAt(*previousRetry); return; }
 				Command command; command.type = kind == 1 ? CommandType::PromotePpt : CommandType::RefreshTopmost;
 				command.role = kind == 1 ? pending->payload.role : WindowRole::Bar;
 				command.identityRole = pending->payload.role; command.identityWindow = pending->payload.hwnd;
 				command.identityGeneration = pending->payload.generation;
 				command.deadline = pending->payload.deadline; command.nativeEventKind = kind;
 				command.nativeEventRevision = pending->revision; command.notifyTopmost = kind == 2;
+				command.trigger = pending->payload.trigger;
+				if (!mailbox.Current(pending->revision) || now >= pending->payload.deadline)
+				{
+					// 只有真正过期的刷新才记“未执行”；被新请求取代的由新请求执行。此处不触碰窗口。
+					if (command.notifyTopmost && now >= pending->payload.deadline)
+						RecordRootRaiseSkipped(command.trigger, Detail::RootRaiseState::Stale);
+					pending.reset();
+					return;
+				}
+				if (!latest && previousRetry && now < *previousRetry) { retryAt(*previousRetry); return; }
 				try
 				{
 					command.completion = std::make_shared<Detail::CommandCompletion>(command.deadline);
@@ -2387,100 +2431,27 @@ namespace Inkeys::Window
 			}
 		}
 
-		static constexpr std::array GroupRoles{ WindowRole::MagnifierHost, WindowRole::Freeze,
+		static constexpr std::array GroupRoles{ WindowRole::MagnifierHost,
 			WindowRole::DrawpadPresentation, WindowRole::Drawpad, WindowRole::PptBottomLeft,
 			WindowRole::PptBottomRight, WindowRole::PptMiddleLeft, WindowRole::PptMiddleRight, WindowRole::Bar };
-		using GroupSnapshot = Detail::ZOrderSnapshot<10>;
-
-		[[nodiscard]] std::optional<GroupSnapshot> CaptureGroupZOrder(HWND setting = nullptr) const noexcept
+		struct GroupIdentity
 		{
-			GroupSnapshot snapshot;
+			std::array<HWND, GroupRoles.size()> windows{};
+			std::array<std::uint64_t, GroupRoles.size()> generations{};
+		};
+
+		[[nodiscard]] GroupIdentity CaptureGroupIdentity() const noexcept
+		{
+			GroupIdentity identity;
 			for (std::size_t i = 0; i < GroupRoles.size(); ++i)
 			{
-				snapshot.windows[i] = Handle(GroupRoles[i]);
-				snapshot.generations[i] = snapshot.windows[i]
-					? records_[RoleIndex(GroupRoles[i])].generation.load(std::memory_order_acquire) : 0;
+				identity.windows[i] = Handle(GroupRoles[i]);
+				identity.generations[i] = records_[RoleIndex(GroupRoles[i])].generation.load(std::memory_order_acquire);
 			}
-			snapshot.windows[9] = setting;
-			snapshot.generations[9] = setting ? records_[RoleIndex(WindowRole::Setting)].generation.load(std::memory_order_acquire) : 0;
-			struct Enumeration
-			{
-				GroupSnapshot& snapshot;
-				std::size_t ordinal = 0;
-				bool seen = false;
-				bool gap = false;
-			} enumeration{ snapshot };
-			// EnumWindows 提供有限的一次采样；变化中的全局 GetWindow 链可能形成回路。
-			if (!EnumWindows([](HWND hwnd, LPARAM context) -> BOOL
-				{
-					auto& state = *reinterpret_cast<Enumeration*>(context);
-					bool member = false;
-					for (std::size_t i = 0; i < state.snapshot.windows.size(); ++i)
-						if (state.snapshot.windows[i] == hwnd)
-						{
-							state.snapshot.ordinal[i] = state.ordinal;
-							member = true;
-							break;
-						}
-					if (member)
-					{
-						if (state.seen && state.gap) state.snapshot.continuous = false;
-						state.seen = true;
-						state.gap = false;
-					}
-					else if (state.seen)
-					{
-						// 允许同进程、已知 owner 树派生的辅助窗穿插；它们不由本策略直接重排。
-						bool owned = false;
-						DWORD process = 0;
-						(void)GetWindowThreadProcessId(hwnd, &process);
-						HWND owner = process == GetCurrentProcessId() ? GetWindow(hwnd, GW_OWNER) : nullptr;
-						for (unsigned depth = 0; owner && depth < 16 && !owned; ++depth)
-						{
-							for (const HWND known : state.snapshot.windows) if (known && known == owner) owned = true;
-							owner = GetWindow(owner, GW_OWNER);
-						}
-						if (!owned) state.gap = true;
-					}
-					++state.ordinal;
-					return TRUE;
-				}, reinterpret_cast<LPARAM>(&enumeration))) return {};
-			for (std::size_t i = 0; i < snapshot.windows.size(); ++i)
-			{
-				const auto role = i == 9 ? WindowRole::Setting : GroupRoles[i];
-				const HWND hwnd = snapshot.windows[i];
-				if (!hwnd) continue;
-				if (hwnd != Handle(role) || snapshot.generations[i] != records_[RoleIndex(role)].generation.load(std::memory_order_acquire)
-					|| !IsWindow(hwnd) || snapshot.ordinal[i] == Detail::MissingZOrder) return {};
-				snapshot.owners[i] = GetWindow(hwnd, GW_OWNER);
-				snapshot.topmost[i] = (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
-			}
-			return snapshot;
+			return identity;
 		}
 
-		[[nodiscard]] std::array<HWND, 10> ExpectedGroupOwners(const GroupSnapshot& snapshot) const noexcept
-		{
-			std::array<HWND, 10> owners{};
-			HWND parent = snapshot.windows[0];
-			for (std::size_t i = 1; i <= 3; ++i)
-			{
-				owners[i] = parent;
-				if (snapshot.windows[i]) parent = snapshot.windows[i];
-			}
-			for (std::size_t i = 4; i <= 8; ++i) owners[i] = snapshot.windows[3];
-			owners[9] = snapshot.windows[3];
-			return owners;
-		}
-
-		[[nodiscard]] bool GroupMatches(const GroupSnapshot& snapshot, bool topmost) const noexcept
-		{
-			if (!snapshot.Matches(ExpectedGroupOwners(snapshot), topmost)) return false;
-			for (std::size_t i = 4; i < 8; ++i)
-				if (snapshot.windows[i] && snapshot.windows[8] && !snapshot.Above(8, i)) return false;
-			return true;
-		}
-
-		[[nodiscard]] bool GroupIdentityCurrent(const GroupSnapshot& identity) const noexcept
+		[[nodiscard]] bool GroupIdentityCurrent(const GroupIdentity& identity) const noexcept
 		{
 			for (std::size_t i = 0; i < GroupRoles.size(); ++i)
 				if (identity.windows[i] != Handle(GroupRoles[i]) || (identity.windows[i] &&
@@ -2489,192 +2460,312 @@ namespace Inkeys::Window
 			return true;
 		}
 
-		[[nodiscard]] bool ReconcileRelativeOverlayGroup(const GroupSnapshot& identity,
-			const Detail::PptZOrder& order, const Command* command = nullptr, bool survivingOnly = false)
+		[[nodiscard]] bool IndependentWhiteboardShown() const noexcept
 		{
-			if (topmostRefreshSuspended_.load(std::memory_order_acquire)) return true;
-			const auto expected = ExpectedGroupOwners(identity);
-			HWND bandRoot = nullptr;
-			for (std::size_t i = 0; i < GroupRoles.size(); ++i)
-				if (identity.windows[i] && !expected[i]) { bandRoot = identity.windows[i]; break; }
-			struct Operations
+			if (!Handle(WindowRole::Whiteboard)) return false;
+			const auto& board = *whiteboardNative_;
+			return board.machine.Current() == WhiteboardWindowState::Shown || (board.transaction &&
+				((board.priorVisible && !board.priorIconic) || (board.target == WhiteboardWindowState::Shown && board.applied)));
+		}
+
+		[[nodiscard]] Detail::RootRaiseEnvironment CurrentRootRaiseEnvironment() const noexcept
+		{
+			using Environment = Detail::RootRaiseEnvironment;
+			// 独立白板提交后，即使失去前台也不能再抬桌面根。
+			if (IndependentWhiteboardShown())
+				return Environment::Whiteboard;
+			const auto& drawpad = records_[RoleIndex(WindowRole::Drawpad)].activeSpec;
+			if (!drawpad || !drawpad->pptPresentationActive) return Environment::Overlay;
+			return drawpad->pptPresentationActive() ? Environment::Ppt : Environment::Desktop;
+		}
+
+		void ReadEnvironmentWindowSurfaces(EnvironmentWindowSnapshot& snapshot) const noexcept
+		{
+			// 只采集本进程窗口。外部放映 HWND 不属于可回滚的显隐集合。
+			const auto capture = [&](WindowRole role)
 			{
-				Impl& service;
-				const GroupSnapshot& identity;
-				const Command* command;
-				bool survivingOnly;
-				HWND bandRoot;
-				bool Current() const
-				{
-					if (!service.running_.load(std::memory_order_acquire)
-						|| service.shutdownRequested_.load(std::memory_order_acquire)
-						|| (command && !service.CommandCurrent(*command))) return false;
-					for (std::size_t i = 0; i < GroupRoles.size(); ++i)
-					{
-						if (!identity.windows[i] && survivingOnly) continue;
-						if (service.Handle(GroupRoles[i]) != identity.windows[i]) return false;
-						if (identity.windows[i] && (!IsWindow(identity.windows[i]) || identity.generations[i] !=
-							service.records_[RoleIndex(GroupRoles[i])].generation.load(std::memory_order_acquire))) return false;
-					}
-					return true;
-				}
-				bool Read(GroupSnapshot& result) const
-				{
-					const auto actual = service.CaptureGroupZOrder();
-					if (!actual) return false;
-					result = *actual;
-					if (survivingOnly)
-						for (std::size_t i = 0; i < GroupRoles.size(); ++i)
-							if (!identity.windows[i])
-							{
-								result.windows[i] = result.owners[i] = nullptr;
-								result.generations[i] = 0;
-								result.ordinal[i] = Detail::MissingZOrder;
-							}
-					return true;
-				}
-				bool SetOwner(std::size_t i, HWND owner) const
-				{
-					if (!Current()) return false;
-					SetLastError(ERROR_SUCCESS);
-					if (service.topmostRefreshSuspended_.load(std::memory_order_acquire)) return false;
-					const auto previous = SetWindowLongPtrW(identity.windows[i], GWLP_HWNDPARENT, reinterpret_cast<LONG_PTR>(owner));
-					return (previous || GetLastError() == ERROR_SUCCESS) && Current();
-				}
-				bool SetBand(std::size_t i, bool topmost, bool noOwner) const
-				{
-					if (!Current() || !bandRoot) return false;
-					// 只有固定旧代际 root 显式切 band；其余成员从它继承，不能单独抬到全局 TOPMOST。
-					const HWND after = identity.windows[i] == bandRoot ? (topmost ? HWND_TOPMOST : HWND_NOTOPMOST) : bandRoot;
-					if (service.topmostRefreshSuspended_.load(std::memory_order_acquire)) return false;
-					return SetWindowPos(identity.windows[i], after, 0, 0, 0, 0,
-						SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | (noOwner ? SWP_NOOWNERZORDER : 0)) && Current();
-				}
-				bool PlaceAfter(std::size_t i, std::size_t anchor) const
-				{
-					return Current() && !service.topmostRefreshSuspended_.load(std::memory_order_acquire)
-						&& SetWindowPos(identity.windows[i], identity.windows[anchor], 0, 0, 0, 0,
-						SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER) && Current();
-				}
-			} operations{ *this, identity, command, survivingOnly, bandRoot };
-			const bool reconciled = Detail::ReconcileRelativeOverlayZOrder(identity, expected,
-				overlayTopmost_.load(std::memory_order_acquire) && !WhiteboardWindowMode(), order, operations);
-			// 暂停时中断原生排序，避免触发下一轮校验写入或回滚抬升。
-			return reconciled || topmostRefreshSuspended_.load(std::memory_order_acquire);
+				auto& surface = snapshot.surfaces[RoleIndex(role)];
+				surface.role = role;
+				surface.hwnd = Handle(role);
+				surface.generation = WindowGeneration(role);
+				surface.known = surface.hwnd != nullptr;
+				surface.visible = surface.hwnd && IsWindowVisible(surface.hwnd);
+				surface.iconic = surface.hwnd && IsIconic(surface.hwnd);
+				if (surface.hwnd) GetWindowRect(surface.hwnd, &surface.bounds);
+			};
+			for (const auto role : GroupRoles) capture(role);
+			capture(WindowRole::Setting);
+			capture(WindowRole::Whiteboard);
+			const HWND setting = snapshot.surfaces[RoleIndex(WindowRole::Setting)].hwnd;
+			snapshot.settingOwner = setting ? GetWindow(setting, GW_OWNER) : nullptr;
 		}
 
-		[[nodiscard]] bool PlaceSelectionOverlayBelowBar(const Command* command = nullptr)
+		[[nodiscard]] WhiteboardWindowState CurrentWhiteboardLogState() const noexcept
 		{
-			const HWND editor = Handle(WindowRole::SelectionOverlay);
-			if (!editor || !IsWindowVisible(editor)) return true;
-			const HWND bar = Handle(WindowRole::Bar);
-			if (!bar || (command && !CommandCurrent(*command))) return false;
-			// 新版整组排序完成后，仍让图形编辑层位于画布上方、主栏下方。
-			if (topmostRefreshSuspended_.load(std::memory_order_acquire)) return true;
-			return SetWindowPos(editor, bar, 0, 0, 0, 0,
-				SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER)
-				&& (!command || CommandCurrent(*command));
+			return Handle(WindowRole::Whiteboard) ? whiteboardNative_->machine.Current() : WhiteboardWindowState::Closed;
 		}
 
-		[[nodiscard]] bool CommitOverlayGroupPolicy(const Command* command = nullptr, HWND promoted = nullptr)
+		void ReadEnvironmentWindowSnapshot(EnvironmentWindowSnapshot& snapshot) const
 		{
-			if (topmostRefreshSuspended_.load(std::memory_order_acquire)) return true;
-			const HWND root = OverlayRoot();
-			if (!root) return false;
-			// mode=false 的离场及重入也只交接物理政策，不依赖前台许可或全局连续性。
-			const bool succeeded = Detail::CommitOverlayGroupPolicy([this] { return CaptureGroupZOrder(); },
-				[this, command](const GroupSnapshot& identity, const Detail::PptZOrder& order)
-				{ return ReconcileRelativeOverlayGroup(identity, order, command); },
-				[this, root] { ApplyOverlayFullscreen(root); },
-				[this, command] { return !command || CommandCurrent(*command); }, promoted);
-			return topmostRefreshSuspended_.load(std::memory_order_acquire)
-				|| (succeeded && PlaceSelectionOverlayBelowBar(command));
+			ReadEnvironmentWindowSurfaces(snapshot);
+			const auto& board = snapshot.surfaces[RoleIndex(WindowRole::Whiteboard)];
+			snapshot.whiteboardState = CurrentWhiteboardLogState();
+			snapshot.whiteboardFullscreen = board.visible && !board.iconic && snapshot.whiteboardState == WhiteboardWindowState::Shown;
 		}
 
-		[[nodiscard]] bool RefreshOverlayGroup(const Command* command = nullptr, HWND promoted = nullptr)
+	public:
+		void LogWhiteboardEvent(std::string_view event, std::uint64_t tx, std::string_view result,
+			SettingOwnerEnvironment from, SettingOwnerEnvironment to, WhiteboardWindowState state,
+			const EnvironmentWindowSnapshot* before, std::int64_t elapsedMs, bool ownerThread = false) const noexcept
 		{
-			if (topmostRefreshSuspended_.load(std::memory_order_acquire)) return true;
-			if (WhiteboardWindowMode()) return CommitOverlayGroupPolicy(command, promoted);
-			const auto current = [&] { return !command || CommandCurrent(*command); };
-			const bool topmost = overlayTopmost_.load(std::memory_order_acquire) && !WhiteboardWindowMode();
-			const HWND root = OverlayRoot();
-			const auto before = CaptureGroupZOrder();
-			if (!before || !root || !current() || (promoted && !before->windows[8])) return false;
-			std::array<HWND, 4> ppt{};
-			std::size_t count = 0;
-			for (std::size_t i = 4; i < 8; ++i) if (before->windows[i]) ppt[count++] = before->windows[i];
-			std::sort(ppt.begin(), ppt.begin() + count, [&](HWND left, HWND right)
-				{
-					std::size_t a = 0, b = 0;
-					for (std::size_t i = 4; i < 8; ++i) { if (before->windows[i] == left) a = i; if (before->windows[i] == right) b = i; }
-					return before->ordinal[a] < before->ordinal[b];
-				});
-			if (promoted)
-				for (std::size_t i = 0; i < count; ++i) if (ppt[i] == promoted)
-				{
-					std::rotate(ppt.begin(), ppt.begin() + i, ppt.begin() + i + 1);
-					break;
-				}
-			const auto expected = ExpectedGroupOwners(*before);
-			constexpr UINT flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
-			// 原生写入可能同步重入；每个改变层级的调用前都复查暂停状态。
-			// 两种 band 都核验完整基础组；失败只进行有限轮次，不转成正常态忙循环。
-			for (unsigned attempt = 0; attempt < 2 && current(); ++attempt)
+			if (!Log::Enabled(Log::Level::Info)) return;
+			const DWORD savedError = GetLastError();
+			try
 			{
-				for (std::size_t i = 0; i < GroupRoles.size(); ++i)
+				constexpr std::array<std::string_view, RoleCount> roles{
+					"MagnifierHost", "MagnifierChild", "DrawpadPresentation", "Drawpad", "PptBottomLeft",
+					"PptBottomRight", "PptMiddleLeft", "PptMiddleRight", "Bar", "Setting", "DisplayObserver", "Whiteboard"
+				};
+				constexpr std::array states{ "closed", "opening", "shown", "minimized", "restoring", "closing" };
+				constexpr std::array environments{ "desktop", "ppt", "whiteboard" };
+				EnvironmentWindowSnapshot after;
+				ReadEnvironmentWindowSurfaces(after);
+				std::string shown, hidden;
+				std::string_view settingOwner;
+				const auto append = [](std::string& list, std::string_view role)
 				{
-					const HWND member = before->windows[i];
-					if (!member) continue;
-					if (!current() || member != Handle(GroupRoles[i]) || !IsWindow(member)
-						|| before->generations[i] != records_[RoleIndex(GroupRoles[i])].generation.load(std::memory_order_acquire)) return false;
-					if (GetWindow(member, GW_OWNER) != expected[i])
-					{
-						SetLastError(ERROR_SUCCESS);
-						if (topmostRefreshSuspended_.load(std::memory_order_acquire)) return true;
-						if (!SetWindowLongPtrW(member, GWLP_HWNDPARENT, reinterpret_cast<LONG_PTR>(expected[i]))
-							&& GetLastError() != ERROR_SUCCESS) return false;
-						if (!current() || GetWindow(member, GW_OWNER) != expected[i]) return false;
-					}
-				}
-				if (!current()) return false;
-				if (topmostRefreshSuspended_.load(std::memory_order_acquire)) return true;
-				if (!SetWindowPos(root, topmost ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0, flags)) return false;
-				if (!current()) return false;
-				if (((GetWindowLongPtrW(root, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0) != topmost)
+					if (!list.empty()) list += ',';
+					list += role;
+				};
+				for (std::size_t i = 0; i < roles.size(); ++i)
 				{
-					if (topmostRefreshSuspended_.load(std::memory_order_acquire)) return true;
-					if (!SetWindowPos(root, topmost ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0, flags | SWP_NOOWNERZORDER)) return false;
+					const auto& current = after.surfaces[i];
+					if (current.hwnd && current.hwnd == after.settingOwner) settingOwner = roles[i];
+					if (!before) continue;
+					const auto& old = before->surfaces[i];
+					// 最小化仍具有 WS_VISIBLE，但画布已退场；换窗时同一角色可同时入场和退场。
+					const bool wasShown = old.visible && !old.iconic;
+					const bool isShown = current.visible && !current.iconic;
+					const bool replaced = old.generation != current.generation;
+					if (isShown && (!wasShown || replaced)) append(shown, roles[i]);
+					if (wasShown && (!isShown || replaced)) append(hidden, roles[i]);
 				}
-				std::array<HWND, 9> order{ before->windows[0], before->windows[1], before->windows[2], before->windows[3] };
-				for (std::size_t i = 0; i < count; ++i) order[4 + i] = ppt[count - i - 1];
-				order[8] = before->windows[8];
-				for (const HWND member : order)
-				{
-					if (!member) continue;
-					if (!current()) return false;
-					if (member != root && ((GetWindowLongPtrW(member, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0) != topmost)
-					{
-						if (topmostRefreshSuspended_.load(std::memory_order_acquire)) return true;
-						if (!SetWindowPos(member, root, 0, 0, 0, 0, flags | SWP_NOOWNERZORDER)) return false;
-					}
-					// 保留 Win32 对合法 owned Setting/辅助窗的传播合同，不统一禁止 owner 联动。
-					if (!current()) return false;
-					if (topmostRefreshSuspended_.load(std::memory_order_acquire)) return true;
-					if (!SetWindowPos(member, HWND_TOP, 0, 0, 0, 0, flags)) return false;
-				}
-				if (topmostRefreshSuspended_.load(std::memory_order_acquire)) return true;
-				const auto after = CaptureGroupZOrder();
-				bool ordered = after && GroupMatches(*after, topmost);
-				for (std::size_t i = 1; ordered && i < count; ++i)
-				{
-					std::size_t a = 0, b = 0;
-					for (std::size_t j = 4; j < 8; ++j) { if (after->windows[j] == ppt[i-1]) a = j; if (after->windows[j] == ppt[i]) b = j; }
-					ordered = after->Above(a, b);
-				}
-				if (ordered && current()) { ApplyOverlayFullscreen(root); return PlaceSelectionOverlayBelowBar(command); }
+				const auto& board = after.surfaces[RoleIndex(WindowRole::Whiteboard)];
+				const bool taskbar = board.visible && (GetWindowLongPtrW(board.hwnd, GWL_EXSTYLE) & WS_EX_APPWINDOW);
+				// Shell 异步应用发布的全屏意图，事件日志读取结算时的窗口策略。
+				const bool boardShown = state == WhiteboardWindowState::Shown || (event == "create" && from == SettingOwnerEnvironment::Whiteboard);
+				const bool fullscreen = boardShown && board.visible && !board.iconic;
+				const auto line = Detail::FormatWhiteboardWindowEvent({
+					event, tx, states[static_cast<std::size_t>(state)], result, environments[static_cast<std::size_t>(from)],
+					environments[static_cast<std::size_t>(to)], shown, hidden, taskbar, fullscreen, settingOwner, elapsedMs });
+				if (ownerThread) Log::TryFormat(Log::Level::Info, Log::Module::Window, "{}", line);
+				else Log::Info(Log::Module::Window, "{}", line);
 			}
-			SetLastError(ERROR_GEN_FAILURE);
+			catch (...) { Log::RecordDropped(Log::Level::Info); }
+			SetLastError(savedError);
+		}
+
+	private:
+		using WhiteboardLogClock = std::chrono::steady_clock;
+		void LogWhiteboardLifecycle(std::string_view event, WhiteboardWindowLogContext log, DWORD error,
+			WhiteboardLogClock::time_point started, const EnvironmentWindowSnapshot* before, WhiteboardWindowState state) noexcept
+		{
+			const DWORD savedError = GetLastError();
+			auto& failed = event == "create" ? whiteboardCreateFailed_ : whiteboardDestroyFailed_;
+			const auto edge = Detail::RecordFailureEdge(failed, error != ERROR_SUCCESS);
+			if (edge != Detail::FailureEdge::None)
+				Log::TryFormat(error ? Log::Level::Warn : Log::Level::Info, Log::Module::Window,
+					"[WhiteboardWindow] operation={} tx={} result={} error={}",
+					event, log.tx, error ? "failed" : "recovered", error);
+			if (error) { SetLastError(savedError); return; }
+			if (!log.tx)
+			{
+				const auto environment = CurrentRootRaiseEnvironment();
+				log.environment = environment == Detail::RootRaiseEnvironment::Whiteboard ? SettingOwnerEnvironment::Whiteboard
+					: environment == Detail::RootRaiseEnvironment::Ppt ? SettingOwnerEnvironment::Presentation : SettingOwnerEnvironment::Desktop;
+			}
+			LogWhiteboardEvent(event, log.tx, "committed", log.environment,
+				log.environment, state, before,
+				std::chrono::duration_cast<std::chrono::milliseconds>(WhiteboardLogClock::now() - started).count(), true);
+			SetLastError(savedError);
+		}
+
+		[[nodiscard]] WindowDiagnosticSnapshot ReadDiagnosticSnapshot() const
+		{
+			const auto readWindow = [this](WindowRole role)
+			{
+				WindowDiagnosticEntry window;
+				window.hwnd = Handle(role);
+				window.generation = WindowGeneration(role);
+				if (window.hwnd)
+				{
+					window.owner = GetWindow(window.hwnd, GW_OWNER);
+					window.visible = IsWindowVisible(window.hwnd) != FALSE;
+					window.iconic = IsIconic(window.hwnd) != FALSE;
+					window.topmost = (GetWindowLongPtrW(window.hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
+					(void)GetWindowRect(window.hwnd, &window.bounds);
+				}
+				return window;
+			};
+			const auto readTarget = [](HWND hwnd)
+			{
+				WindowDiagnosticTarget target;
+				target.hwnd = hwnd;
+				if (hwnd)
+				{
+					wchar_t className[256]{};
+					const int size = GetClassNameW(hwnd, className, 256);
+					target.className.assign(className, static_cast<std::size_t>(size));
+					(void)GetWindowThreadProcessId(hwnd, &target.processId);
+				}
+				return target;
+			};
+
+			WindowDiagnosticSnapshot snapshot;
+			snapshot.lastRootRaise = lastRootRaise_;
+			snapshot.root = readWindow(OverlayRootRole());
+			snapshot.bar = readWindow(WindowRole::Bar);
+			snapshot.drawpad = readWindow(WindowRole::Drawpad);
+			snapshot.drawpadPresentation = readWindow(WindowRole::DrawpadPresentation);
+			snapshot.whiteboard = readWindow(WindowRole::Whiteboard);
+			snapshot.magnifierHost = readWindow(WindowRole::MagnifierHost);
+			snapshot.foreground = readTarget(GetForegroundWindow());
+			snapshot.foregroundIsCurrentProcess = snapshot.foreground.processId == GetCurrentProcessId();
+			snapshot.cursorPositionValid = GetCursorPos(&snapshot.cursor) != FALSE;
+			if (snapshot.cursorPositionValid)
+				snapshot.hit = readTarget(WindowFromPoint(snapshot.cursor));
+			if (snapshot.hit.hwnd)
+				snapshot.hitRootOwner = GetAncestor(snapshot.hit.hwnd, GA_ROOTOWNER);
+
+			using Environment = Detail::RootRaiseEnvironment;
+			const auto environment = CurrentRootRaiseEnvironment();
+			snapshot.environment = environment == Environment::Whiteboard ? "whiteboard"
+				: environment == Environment::Ppt ? "ppt"
+				: environment == Environment::Desktop ? "desktop" : "overlay";
+			snapshot.overlayTopmost = OverlayTopmost();
+			snapshot.whiteboardMode = WhiteboardWindowMode();
+			snapshot.minimized = WhiteboardWindowMinimized();
+			return snapshot;
+		}
+
+		[[nodiscard]] Detail::RootRaiseOutcome RaiseEnvironmentRoot(
+			Detail::RootRaiseEnvironment environment, RootRaiseTrigger trigger,
+			std::optional<std::uint64_t> txId = {}, const Command* command = nullptr)
+		{
+			using namespace Detail;
+			const auto role = OverlayRootRole();
+			const HWND root = Handle(role);
+			const auto generation = root ? records_[RoleIndex(role)].generation.load(std::memory_order_acquire) : 0;
+			const HWND band = RootRaiseBand(environment, OverlayTopmost());
+
+			RootRaiseOutcome outcome{RootRaiseState::Executed, ERROR_SUCCESS, root};
+			if (topmostRefreshSuspended_.load(std::memory_order_acquire))
+				outcome.state = RootRaiseState::Suspended;
+			else if (environment == RootRaiseEnvironment::Inactive || environment == RootRaiseEnvironment::Whiteboard)
+				outcome.state = RootRaiseState::EnvironmentInactive;
+			else if (!root)
+				outcome.state = RootRaiseState::NoRoot;
+			else if (command && (CommandExpired(command->deadline) || !CommandCurrent(*command)))
+				outcome.state = RootRaiseState::Stale;
+			else
+			{
+				// 只抬根，保留 Win32 对 owned 窗口的联动。错误码在窗口线程立即锁存。
+				const bool bandChanged = ((GetWindowLongPtrW(root, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0)
+					!= (band == HWND_TOPMOST);
+				SetLastError(0);
+				BOOL executed = SetWindowPos(root, band,
+					0, 0, 0, 0, RootRaiseFlags);
+				DWORD error = GetLastError();
+				// 带切换或 Setting 刚改挂时对根补一次相同调用，让系统规整 owned 窗口顺序；
+				// 仍只作用于根，不逐窗抬升、不读回层级（原因见 RootRaiseNeedsSettle）。
+				if (executed && RootRaiseNeedsSettle(bandChanged, trigger == RootRaiseTrigger::Setting))
+				{
+					SetLastError(0);
+					executed = SetWindowPos(root, band, 0, 0, 0, 0, RootRaiseFlags);
+					error = GetLastError();
+				}
+				if (!executed) outcome = {RootRaiseState::Failed, error, root};
+			}
+			RecordRootRaise(role, environment, trigger, generation, band, txId, outcome);
+			return outcome;
+		}
+
+		void RecordRootRaise(WindowRole role, Detail::RootRaiseEnvironment environment,
+			RootRaiseTrigger trigger, std::uint64_t generation, HWND band,
+			std::optional<std::uint64_t> txId, Detail::RootRaiseOutcome outcome) noexcept
+		{
+			using namespace Detail;
+			const auto triggerIndex = static_cast<std::size_t>(trigger);
+			constexpr std::array triggerNames{ "Startup", "StartupRebuild", "FirstFrame", "Periodic",
+				"PptEnter", "PptExit", "FreezeEnable", "Workspace", "Setting", "Recovery", "Diagnostic" };
+			static_assert(triggerNames.size() == static_cast<std::size_t>(RootRaiseTrigger::Count));
+			// 成功的重复调用不会产生边沿日志，快照仍须记录这次实际结果。
+			constexpr std::array stateNames{ "Suspended", "NoRoot", "Stale", "EnvironmentInactive", "Executed", "Failed" };
+			static_assert(stateNames.size() == static_cast<std::size_t>(RootRaiseState::Failed) + 1);
+			lastRootRaise_ = { stateNames[static_cast<std::size_t>(outcome.state)], triggerNames[triggerIndex], band };
+			const auto edge = RecordRootRaiseEdge(rootRaiseEdges_[RoleIndex(role)][triggerIndex], outcome);
+			if (edge == RootRaiseEdge::None) return;
+
+			constexpr std::array rootNames{ "MagnifierHost", "MagnifierChild",
+				"DrawpadPresentation", "Drawpad", "PptBottomLeft", "PptBottomRight", "PptMiddleLeft",
+				"PptMiddleRight", "Bar", "Setting", "DisplayObserver", "Whiteboard", "none" };
+			static_assert(rootNames.size() == RoleCount + 1);
+			const char* env = environment == RootRaiseEnvironment::Whiteboard ? "whiteboard"
+				: environment == RootRaiseEnvironment::Ppt ? "ppt"
+				: environment == RootRaiseEnvironment::Desktop ? "desktop" : "overlay";
+			const auto level = edge == RootRaiseEdge::Failed ? Log::Level::Warn
+				: edge == RootRaiseEdge::Recovered ? Log::Level::Info : Log::Level::Debug;
+			const char* result = edge == RootRaiseEdge::Failed ? "failed"
+				: edge == RootRaiseEdge::Recovered ? "recovered" : "not-executed";
+			const char* reason = outcome.state == RootRaiseState::Suspended ? "suspended"
+				: outcome.state == RootRaiseState::NoRoot ? "no-root"
+				: outcome.state == RootRaiseState::Stale ? "stale"
+				: outcome.state == RootRaiseState::EnvironmentInactive ? "environment-inactive" : "none";
+			Log::TryFormat(level, Log::Module::Window,
+				"[WindowTopmost] result={} error={} env={} rootRole={} hwnd=0x{:X} generation={} trigger={} after={} flags=0x{:X} tx={} reason={}",
+				result, outcome.error, env, rootNames[RoleIndex(role)], reinterpret_cast<UINT_PTR>(outcome.root),
+				generation, triggerNames[triggerIndex], band == HWND_TOPMOST ? "TOPMOST" : "NOTOPMOST", RootRaiseFlags, txId.value_or(0), reason);
+		}
+
+		// 未进入原语就被丢弃的请求（例如异步刷新已过期）只记边沿日志，不调用 SetWindowPos。
+		void RecordRootRaiseSkipped(RootRaiseTrigger trigger, Detail::RootRaiseState state) noexcept
+		{
+			const auto environment = CurrentRootRaiseEnvironment();
+			const auto role = OverlayRootRole();
+			const HWND root = Handle(role);
+			const auto generation = root ? records_[RoleIndex(role)].generation.load(std::memory_order_acquire) : 0;
+			RecordRootRaise(role, environment, trigger, generation,
+				Detail::RootRaiseBand(environment, OverlayTopmost()), {}, {state, ERROR_SUCCESS, root});
+		}
+
+		[[nodiscard]] static bool RootRaiseSucceeded(Detail::RootRaiseOutcome outcome) noexcept
+		{
+			using State = Detail::RootRaiseState;
+			if (outcome.state == State::Executed || outcome.state == State::Suspended ||
+				outcome.state == State::EnvironmentInactive) return true;
+			SetLastError(outcome.state == State::Failed ? outcome.error
+				: outcome.state == State::NoRoot ? ERROR_INVALID_WINDOW_HANDLE : ERROR_CANCELLED);
 			return false;
+		}
+
+		[[nodiscard]] bool RefreshOverlayGroup(RootRaiseTrigger trigger, const Command* command = nullptr)
+		{
+			const auto outcome = RaiseEnvironmentRoot(CurrentRootRaiseEnvironment(), trigger, {}, command);
+			if (outcome.state != Detail::RootRaiseState::Executed) return RootRaiseSucceeded(outcome);
+			return !command || CommandCurrent(*command);
+		}
+
+		[[nodiscard]] bool PlacePptBelowBar(HWND ppt)
+		{
+			if (topmostRefreshSuspended_.load(std::memory_order_acquire)) return true;
+			const HWND bar = Handle(WindowRole::Bar);
+			if (!bar)
+			{
+				SetLastError(ERROR_INVALID_WINDOW_HANDLE);
+				return false;
+			}
+			return SetWindowPos(ppt, bar, 0, 0, 0, 0,
+				SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER) != FALSE;
 		}
 
 		[[nodiscard]] static bool ReadCanvasRegion(HWND hwnd, Detail::CanvasRegion& region) noexcept
@@ -2721,7 +2812,7 @@ namespace Inkeys::Window
 			policy = {};
 		}
 
-		[[nodiscard]] bool EnsureCanvasPolicy(bool whiteboard, bool changeStyle = false,
+		[[nodiscard]] bool EnsureCanvasPolicy(bool force = false,
 			WindowRecord* only = nullptr, std::function<bool()> stillCurrent = {}) noexcept
 		{
 			if (stillCurrent && !stillCurrent()) return false;
@@ -2732,7 +2823,7 @@ namespace Inkeys::Window
 				explicit ApplyingGuard(bool& value) noexcept : active(value) { active = true; }
 				~ApplyingGuard() { active = false; }
 			} applying(canvasPolicyApplying_);
-			changeStyle |= canvasPolicyDirty_;
+			force |= canvasPolicyDirty_;
 			// SetBounds 的调用者不一定会重发；失败由本 owner 的既有消息循环收敛。
 			canvasPolicyRetry_ = true;
 			canvasPolicyRetryAt_ = std::chrono::steady_clock::now() + std::chrono::milliseconds(250);
@@ -2746,9 +2837,6 @@ namespace Inkeys::Window
 			struct Operations
 			{
 				Impl& owner;
-				bool whiteboard;
-				bool changeStyle;
-				bool previousMode;
 				std::function<bool()> current;
 				bool Current() const { return !current || current(); }
 				std::array<WindowRecord*, 2> records{};
@@ -2792,18 +2880,8 @@ namespace Inkeys::Window
 							Detail::CanvasNonRudeValue(keys[i].keepNonFullscreen, policy.originalNonRude))
 						&& Current() && SetCanvasRegion(keys[i].hwnd, region.Get()));
 				}
-				bool ApplyScene() noexcept
-				{
-					if (!Current()) return false;
-					try { return !changeStyle || Checked(owner.ApplyWhiteboardActivationStyle(whiteboard, current)); }
-					catch (...) { return Checked(false); }
-				}
-				bool RollbackScene() noexcept
-				{
-					if (!Current()) return false;
-					try { return !changeStyle || Checked(owner.ApplyWhiteboardActivationStyle(previousMode, current)); }
-					catch (...) { return Checked(false); }
-				}
+				bool ApplyScene() const { return Current(); }
+				bool RollbackScene() const { return Current(); }
 				bool Restore(std::size_t i) noexcept
 				{
 					if (!Current()) return false;
@@ -2816,13 +2894,12 @@ namespace Inkeys::Window
 					if (!Current()) return false;
 					const bool visible = snapshots[i].visible
 						&& !owner.shutdownRequested_.load(std::memory_order_acquire)
-						&& !owner.SafetyHidden(keys[i].hwnd) && !owner.WhiteboardWindowGroupMinimized();
+						&& !owner.SafetyHidden(keys[i].hwnd) && !owner.WhiteboardWindowMode();
 					ShowWindow(keys[i].hwnd, visible
 						? (snapshots[i].iconic ? SW_SHOWMINNOACTIVE : SW_SHOWNOACTIVATE) : SW_HIDE);
 					return Checked((IsWindowVisible(keys[i].hwnd) != FALSE) == visible);
 				}
-			} operations{ *this, whiteboard, changeStyle,
-				whiteboardWindowMode_.load(std::memory_order_acquire), stillCurrent };
+			} operations{ *this, stillCurrent };
 
 			const auto failClosed = [this, &stillCurrent](DWORD error) noexcept
 			{
@@ -2847,9 +2924,8 @@ namespace Inkeys::Window
 				return false;
 			};
 			std::size_t count = 0;
-			bool changed = changeStyle || canvasPolicyDirty_;
+			bool changed = force;
 			bool geometryChanged = false;
-			// 两画布都参加，不受激活样式 helper 仅处理 Freeze/Drawpad 的筛选限制。
 			for (const auto role : { WindowRole::DrawpadPresentation, WindowRole::Drawpad })
 			{
 				if (stillCurrent && !stillCurrent()) return false;
@@ -2859,8 +2935,8 @@ namespace Inkeys::Window
 				if (!hwnd) continue;
 				if (!record.canvasPolicy.initialized || !IsWindow(hwnd))
 					return failClosed(ERROR_INVALID_WINDOW_HANDLE);
-				Detail::CanvasPolicyKey key{ .hwnd = hwnd, .whiteboard = whiteboard,
-					.keepNonFullscreen = Detail::ResolveCanvasKeepNonFullscreen(whiteboard,
+				Detail::CanvasPolicyKey key{ .hwnd = hwnd, .whiteboard = false,
+					.keepNonFullscreen = Detail::ResolveCanvasKeepNonFullscreen(false,
 						role == WindowRole::DrawpadPresentation, drawpadNonFullscreen_.load(std::memory_order_acquire)
 						|| drawpadSelectionNonFullscreen_.load(std::memory_order_acquire)) };
 				MONITORINFO monitor{ sizeof(monitor) };
@@ -2888,7 +2964,7 @@ namespace Inkeys::Window
 			}
 			// 只有全屏意图变化（非全屏开关、ULW 单窗口选择态）时原位改 region/NonRude，
 			// 不走下方先双窗隐藏的事务，避免切换闪烁；任一步失败再回退到完整事务。
-			if (!geometryChanged && !changeStyle)
+			if (!geometryChanged && !force)
 			{
 				bool inPlace = true;
 				for (std::size_t i = 0; inPlace && i < count; ++i)
@@ -2948,256 +3024,29 @@ namespace Inkeys::Window
 			return result.succeeded;
 		}
 
-		[[nodiscard]] bool ApplyWhiteboardWindowMode(bool whiteboard, std::function<bool()> current = {})
+		[[nodiscard]] bool ApplyDesktopGroupVisibility(const Command& command)
 		{
-			const bool changed = whiteboardWindowMode_.load(std::memory_order_acquire) != whiteboard;
-			if (!EnsureCanvasPolicy(whiteboard, changed || canvasPolicyDirty_, nullptr, current)) return false;
-			if (current && !current()) return false;
-			if (changed)
+			if (command.enabled && whiteboardNative_->machine.RestoringWithCloseQueued()) return false;
+			const auto& surfaces = command.environmentSnapshot->surfaces;
+			// 先核对全部代次，再按 T0 的组成员逐个应用。设置窗口由 Settings 线程单独确认。
+			for (const auto role : GroupRoles)
 			{
-				// 双画布策略提交成功后再清最小化锚点，失败回滚不得发布新场景。
-				if (!whiteboard && whiteboardGroupMinimized_.load(std::memory_order_acquire))
-				{
-					if (const HWND anchor = Handle(WindowRole::Freeze); anchor && IsIconic(anchor))
-					{
-						whiteboardGroupMinimized_.store(false, std::memory_order_release);
-						ShowWindow(anchor, SW_HIDE);
-					}
-				}
-				whiteboardWindowMode_.store(whiteboard, std::memory_order_release);
-				whiteboardGroupMinimized_.store(false, std::memory_order_release);
-				whiteboardVisibleBeforeMinimize_.fill(false);
-				NotifyWhiteboardMinimizedChanged();
+				const auto& surface = surfaces[RoleIndex(role)];
+				if (Handle(role) != surface.hwnd || (surface.hwnd && WindowGeneration(role) != surface.generation))
+					return false;
 			}
-			return true;
-		}
-
-		[[nodiscard]] bool ApplyWhiteboardActivationStyle(bool whiteboard, std::function<bool()> current = {})
-		{
-			constexpr WindowRole roles[] = {
-				WindowRole::MagnifierHost,
-				WindowRole::Freeze,
-				WindowRole::DrawpadPresentation,
-				WindowRole::Drawpad,
-				WindowRole::PptBottomLeft,
-				WindowRole::PptBottomRight,
-				WindowRole::PptMiddleLeft,
-				WindowRole::PptMiddleRight,
-				WindowRole::Bar, WindowRole::SelectionOverlay,
-			};
-			struct WindowStyleSnapshot
+			desktopGroupHidden_.store(command.enabled, std::memory_order_release);
+			for (const auto role : GroupRoles)
 			{
-				HWND hwnd = nullptr;
-				LONG_PTR exStyle = 0;
-				bool visible = false;
-				bool iconic = false;
-				bool styleApplied = false;
-				std::uintptr_t generation = 0;
-			};
-			std::vector<WindowStyleSnapshot> snapshots;
-			snapshots.reserve(std::size(roles));
-			auto RestoreVisibility = [this](const WindowStyleSnapshot& snapshot) noexcept
-			{
-				if (!snapshot.hwnd || !IsWindow(snapshot.hwnd) || snapshot.generation !=
-					reinterpret_cast<std::uintptr_t>(GetPropW(snapshot.hwnd, Detail::WindowGenerationProperty))) return;
-				if (shutdownRequested_.load(std::memory_order_acquire) || SafetyHidden(snapshot.hwnd))
-				{
-					ShowWindow(snapshot.hwnd, SW_HIDE);
-					return;
-				}
-				if (snapshot.visible)
-					ShowWindow(snapshot.hwnd, snapshot.iconic
-						? SW_SHOWMINNOACTIVE : SW_SHOWNOACTIVATE);
-				else
-					ShowWindow(snapshot.hwnd, SW_HIDE);
-			};
-			auto RestoreSnapshot = [&](const WindowStyleSnapshot& snapshot) noexcept
-			{
-				if (!snapshot.hwnd || !IsWindow(snapshot.hwnd) || snapshot.generation !=
-					reinterpret_cast<std::uintptr_t>(GetPropW(snapshot.hwnd, Detail::WindowGenerationProperty))) return;
-				if (snapshot.styleApplied)
-				{
-					SetLastError(ERROR_SUCCESS);
-					(void)SetWindowLongPtrW(snapshot.hwnd, GWL_EXSTYLE,
-						snapshot.exStyle);
-					(void)SetWindowPos(snapshot.hwnd, nullptr, 0, 0, 0, 0,
-						SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER |
-						SWP_NOACTIVATE | SWP_FRAMECHANGED);
-				}
-				RestoreVisibility(snapshot);
-			};
-			bool succeeded = true;
-			for (const WindowRole role : roles)
-			{
-				// 分页 HWND 与 Bar 的激活样式不变，不能为无效重写制造隐藏帧。
-				if (!RequiresOverlayActivationStyleTransition(role,
-					whiteboard ? OverlayActivationMode::Presentation
-						: OverlayActivationMode::Whiteboard,
-					whiteboard ? OverlayActivationMode::Whiteboard
-						: OverlayActivationMode::Presentation)) continue;
-				if (current && !current()) { succeeded = false; break; }
-				auto* record = Record(role);
-				const HWND hwnd = record ? record->hwnd.load(std::memory_order_acquire)
-					: nullptr;
-				if (!record || !hwnd || !IsWindow(hwnd)) continue;
-				const auto target = ResolveOverlayActivationStyle(role,
-					whiteboard ? OverlayActivationMode::Whiteboard
-						: OverlayActivationMode::Presentation);
-				SetLastError(ERROR_SUCCESS);
-				const LONG_PTR previousStyle = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-				if (!previousStyle && GetLastError() != ERROR_SUCCESS)
-				{
-					succeeded = false;
-					break;
-				}
-				// 只切换激活策略负责的位，保留 click-through 等运行时样式。
-				const LONG_PTR desired =
-					(previousStyle | static_cast<LONG_PTR>(target.setExStyle))
-					& ~static_cast<LONG_PTR>(target.clearExStyle);
-				if (desired == previousStyle && !record->activationStyleFramePending) continue;
-				record->activationStyleFramePending = true;
-				snapshots.push_back({ hwnd, previousStyle,
-					IsWindowVisible(hwnd) != FALSE, IsIconic(hwnd) != FALSE, false,
-					reinterpret_cast<std::uintptr_t>(GetPropW(hwnd, Detail::WindowGenerationProperty)) });
-				// Shell 要求动态 APPWINDOW/TOOLWINDOW 先隐藏，再 FrameChanged 后恢复。
-				ShowWindow(hwnd, SW_HIDE);
-				if (current && !current()) { succeeded = false; break; }
-				SetLastError(ERROR_SUCCESS);
-				const LONG_PTR previous = SetWindowLongPtrW(
-					hwnd, GWL_EXSTYLE, desired);
-				if (!previous && GetLastError() != ERROR_SUCCESS)
-				{
-					succeeded = false;
-					break;
-				}
-				snapshots.back().styleApplied = true;
-				if (current && !current()) { succeeded = false; break; }
-				if (!SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
-					SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER |
-					SWP_NOACTIVATE | SWP_FRAMECHANGED))
-				{
-					succeeded = false;
-					break;
-				}
-				if (current && !current()) { succeeded = false; break; }
-				record->activationStyleFramePending = false;
-				RestoreVisibility(snapshots.back());
+				if (!CommandCurrent(command)) return false;
+				const auto& surface = surfaces[RoleIndex(role)];
+				if (!surface.hwnd) continue;
+				const bool show = !command.enabled && surface.visible;
+				if ((IsWindowVisible(surface.hwnd) != FALSE) != show &&
+					!SetWindowPos(surface.hwnd, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE |
+						SWP_NOZORDER | SWP_NOACTIVATE | (show ? SWP_SHOWWINDOW : SWP_HIDEWINDOW)))
+					return false;
 			}
-			if (!succeeded)
-			{
-				// 任一 HWND 失败时恢复整组，禁止进入半套 taskbar/activation 样式。
-				for (std::size_t index = snapshots.size(); index > 0; --index)
-					RestoreSnapshot(snapshots[index - 1]);
-				return false;
-			}
-			return succeeded;
-		}
-
-		void NotifyWhiteboardMinimizedChanged() noexcept
-		{
-			const auto& spec = records_[RoleIndex(WindowRole::Freeze)].activeSpec;
-			try { if (spec && spec->whiteboardMinimizedChanged) spec->whiteboardMinimizedChanged(); }
-			catch (...) {}
-		}
-
-		[[nodiscard]] bool ApplyMinimizeWhiteboardGroup(std::function<bool()> current = {}) noexcept
-		{
-			if ((current && !current()) || !whiteboardWindowMode_.load(std::memory_order_acquire)) return false;
-			const auto& spec = records_[RoleIndex(WindowRole::Freeze)].activeSpec;
-			try { if (spec && spec->whiteboardMinimizeAllowed && !spec->whiteboardMinimizeAllowed()) return false; }
-			catch (...) { return false; }
-			if (whiteboardGroupMinimized_.load(std::memory_order_acquire)) return true;
-			constexpr WindowRole roles[] = {
-				WindowRole::MagnifierHost, WindowRole::Freeze,
-				WindowRole::DrawpadPresentation, WindowRole::Drawpad,
-				WindowRole::PptBottomLeft, WindowRole::PptBottomRight,
-				WindowRole::PptMiddleLeft, WindowRole::PptMiddleRight, WindowRole::SelectionOverlay,
-			};
-			for (const WindowRole role : roles)
-			{
-				if (current && !current()) return false;
-				const HWND hwnd = Handle(role);
-				if (!hwnd || !IsWindow(hwnd)) continue;
-				whiteboardVisibleBeforeMinimize_[RoleIndex(role)] =
-					IsWindowVisible(hwnd) != FALSE;
-			}
-			const HWND anchor = Handle(WindowRole::Freeze);
-			if (!anchor || !IsWindow(anchor)) return false;
-			// 先锁存状态再触发 WM_SIZE，避免系统消息重入时再次递归最小化。
-			whiteboardGroupMinimized_.store(true, std::memory_order_release);
-			ApplyOverlayFullscreen(OverlayRoot());
-			(void)ApplyCancelPointerCapture();
-			ShowWindow(anchor, SW_MINIMIZE);
-			if ((current && !current()) || !IsIconic(anchor)) return false;
-			for (const WindowRole role : roles)
-			{
-				if (current && !current()) return false;
-				if (role == WindowRole::Freeze) continue;
-				if (const HWND hwnd = Handle(role); hwnd && IsWindow(hwnd))
-					ShowWindow(hwnd, SW_HIDE);
-			}
-			// Windows 自动隐藏 owned popup，显式恢复主栏以保留工作区入口。
-			if (const HWND bar = Handle(WindowRole::Bar)) ShowWindow(bar, SafetyHidden(bar) ? SW_HIDE : SW_SHOWNOACTIVATE);
-			NotifyWhiteboardMinimizedChanged();
-			return true;
-		}
-
-		[[nodiscard]] bool ApplyRestoreWhiteboardGroup(bool preparing = false, std::function<bool()> current = {}) noexcept
-		{
-			if (shutdownRequested_.load(std::memory_order_acquire)) return false;
-			if ((current && !current()) || !whiteboardWindowMode_.load(std::memory_order_acquire)) return false;
-			if (!whiteboardGroupMinimized_.load(std::memory_order_acquire)) return true;
-			if (!preparing && !EnsureCanvasPolicy(true)) return false;
-			constexpr WindowRole roles[] = {
-				WindowRole::MagnifierHost, WindowRole::Freeze,
-				WindowRole::DrawpadPresentation, WindowRole::Drawpad,
-				WindowRole::PptBottomLeft, WindowRole::PptBottomRight,
-				WindowRole::PptMiddleLeft, WindowRole::PptMiddleRight, WindowRole::SelectionOverlay,
-			};
-			const HWND anchor = Handle(WindowRole::Freeze);
-			if (!anchor || !IsWindow(anchor)) return false;
-			constexpr std::array surfaces{WindowRole::DrawpadPresentation, WindowRole::Drawpad, WindowRole::Freeze};
-			std::array<WorkspaceWindowSurface, surfaces.size()> hiddenTargets{};
-			for (std::size_t i = 0; i < surfaces.size(); ++i)
-			{ hiddenTargets[i].hwnd = Handle(surfaces[i]); hiddenTargets[i].generation = records_[RoleIndex(surfaces[i])].generation.load(std::memory_order_acquire); }
-			const auto hidePreparedSurfaces = [&]
-			{
-				bool hidden = true;
-				for (std::size_t i = 0; i < surfaces.size(); ++i)
-					if (Handle(surfaces[i]) == hiddenTargets[i].hwnd && hiddenTargets[i].generation == records_[RoleIndex(surfaces[i])].generation.load(std::memory_order_acquire))
-					{ ShowWindow(hiddenTargets[i].hwnd, SW_HIDE); hidden &= IsWindowVisible(hiddenTargets[i].hwnd) == FALSE; }
-				return hidden;
-			};
-			if (preparing && !hidePreparedSurfaces()) return false;
-			if (current && !current()) return false;
-			// 先释放锁存再触发 WM_SIZE，系统恢复消息只需观察到一次结算。
-			whiteboardGroupMinimized_.store(false, std::memory_order_release);
-			// 标准非激活恢复存在锚点的系统显示瞬态；owned 窗口可自动显示，必须立即显式重隐。
-			ShowWindow(anchor, preparing ? SW_SHOWNOACTIVATE : SW_RESTORE);
-			// 即便旧业务 guard 在同步消息内失效，也先收束本次捕获的旧表面，不接触新代际。
-			if (preparing && !hidePreparedSurfaces()) return false;
-			if ((current && !current()) || IsIconic(anchor)) return false;
-			if (preparing || shutdownRequested_.load(std::memory_order_acquire) || SafetyHidden(anchor) ||
-				!whiteboardVisibleBeforeMinimize_[RoleIndex(WindowRole::Freeze)])
-				ShowWindow(anchor, SW_HIDE);
-			for (const WindowRole role : roles)
-			{
-				if (current && !current()) return false;
-				if (shutdownRequested_.load(std::memory_order_acquire)) break;
-				if (role == WindowRole::Freeze || (preparing && IsCanvas(role))) continue;
-				if (!whiteboardVisibleBeforeMinimize_[RoleIndex(role)]) continue;
-				if (const HWND hwnd = Handle(role); hwnd && IsWindow(hwnd))
-					ShowWindow(hwnd, SafetyHidden(hwnd) ? SW_HIDE : SW_SHOWNOACTIVATE);
-			}
-			if (shutdownRequested_.load(std::memory_order_acquire))
-			{
-				(void)HideUserWindowsInGroup(false);
-				return false;
-			}
-			// Windows 自动隐藏 owned popup，显式恢复主栏以保留工作区入口。
-			if (const HWND bar = Handle(WindowRole::Bar)) ShowWindow(bar, SafetyHidden(bar) ? SW_HIDE : SW_SHOWNOACTIVATE);
-			ApplyOverlayFullscreen(OverlayRoot());
-			NotifyWhiteboardMinimizedChanged();
 			return true;
 		}
 
@@ -3206,7 +3055,7 @@ namespace Inkeys::Window
 			constexpr WindowRole roles[] = {
 				WindowRole::Drawpad, WindowRole::PptBottomLeft,
 				WindowRole::PptBottomRight, WindowRole::PptMiddleLeft,
-				WindowRole::PptMiddleRight, WindowRole::Bar, WindowRole::SelectionOverlay,
+				WindowRole::PptMiddleRight, WindowRole::Bar,
 			};
 			for (const WindowRole role : roles)
 			{
@@ -3240,50 +3089,19 @@ namespace Inkeys::Window
 			const auto* monitor = display ? display->Find(prepared.targetMonitor) : nullptr;
 			return preparedWorkspace_ && preparedWorkspace_->policy == policy && prepared.policy == policy
 				&& prepared.safetyRevision == overlaySafetyRevision_
-				&& (!policy.whiteboard || WhiteboardWindowGroupMinimized() == policy.minimized)
-				&& monitor && (!policy.whiteboard || display->Primary() == monitor)
+				&& monitor
 				&& EqualRect(&monitor->bounds, &prepared.monitorBounds)
 				&& monitor->effectiveDpiX == prepared.dpiX && monitor->effectiveDpiY == prepared.dpiY
-				&& WorkspaceSurfaceMatches(WindowRole::Freeze, prepared.freeze)
 				&& WorkspaceSurfaceMatches(WindowRole::Drawpad, prepared.primary)
 				&& WorkspaceSurfaceMatches(WindowRole::DrawpadPresentation, prepared.presentation);
 		}
-		[[nodiscard]] bool WorkspaceNativePolicyMatches(const WorkspaceWindowPrepared& prepared) const noexcept
-		{
-			if (WhiteboardWindowMode() != prepared.policy.whiteboard || canvasPolicyDirty_) return false;
-			const bool expectedTopmost = !prepared.policy.whiteboard;
-			const auto group = CaptureGroupZOrder();
-			if (!group || !group->Matches(ExpectedGroupOwners(*group), expectedTopmost, false)) return false;
-			for (std::size_t i = 4; i < 8; ++i)
-				if (group->windows[i] && group->windows[8] && !group->Above(8, i)) return false;
-			for (const auto role : {WindowRole::Freeze, WindowRole::Drawpad})
-			{
-				const auto desired = ResolveOverlayActivationStyle(role, prepared.policy.whiteboard
-					? OverlayActivationMode::Whiteboard : OverlayActivationMode::Presentation);
-				const auto actual = GetWindowLongPtrW(Handle(role), GWL_EXSTYLE);
-				if ((actual & desired.setExStyle) != desired.setExStyle || (actual & desired.clearExStyle)
-					|| records_[RoleIndex(role)].activationStyleFramePending) return false;
-			}
-			for (const auto role : {WindowRole::DrawpadPresentation, WindowRole::Drawpad})
-			{
-				const auto& record = records_[RoleIndex(role)];
-				if (!record.canvasPolicy.applied) return false;
-				Detail::CanvasRegion expected, actual;
-				if (!Detail::BuildCanvasRegion(*record.canvasPolicy.applied, record.canvasPolicy.originalRegion.Get(), expected)
-					|| !ReadCanvasRegion(Handle(role), actual)
-					|| (expected.Get() ? !actual.Get() || !EqualRgn(expected.Get(), actual.Get()) : actual.Get() != nullptr)
-					|| GetPropW(Handle(role), Detail::CanvasNonRudeProperty) != Detail::CanvasNonRudeValue(record.canvasPolicy.applied->keepNonFullscreen, record.canvasPolicy.originalNonRude)) return false;
-			}
-			return true;
-		}
-
 		[[nodiscard]] bool WorkspaceInput(const Command& command, bool preparing, std::function<bool()> current)
 		{
 			for (const auto role : {WindowRole::DrawpadPresentation, WindowRole::Drawpad})
 			{
 				Command input; input.type = CommandType::SetClickThrough; input.role = role;
 				input.enabled = preparing || role == WindowRole::DrawpadPresentation || command.workspacePolicy.hideDrawpad
-					|| command.workspacePolicy.minimized || (!command.workspacePolicy.whiteboard && command.workspacePolicy.selectionMode);
+					|| command.workspacePolicy.minimized || command.workspacePolicy.selectionMode;
 				input.stillDesired = current;
 				if (!Execute(input)) return false;
 			}
@@ -3291,19 +3109,18 @@ namespace Inkeys::Window
 		}
 		[[nodiscard]] bool ApplyPrepareWorkspacePolicy(const Command& command)
 		{
-			if (!command.workspacePolicy.revision || !command.workspaceResult) return false;
-			if (preparedWorkspace_ && WorkspacePreparedMatches(command.workspacePolicy, *preparedWorkspace_) && WorkspaceNativePolicyMatches(*preparedWorkspace_))
+			if (!command.workspacePolicy.revision || !command.workspaceResult || command.workspacePolicy.whiteboard || WhiteboardWindowMode()) return false;
+			if (preparedWorkspace_ && WorkspacePreparedMatches(command.workspacePolicy, *preparedWorkspace_) && !canvasPolicyDirty_)
 			{ *command.workspaceResult = *preparedWorkspace_; return CommandCurrent(command); }
-			const auto identity = CaptureGroupZOrder();
+			const auto identity = CaptureGroupIdentity();
 			const auto display = Inkeys::Display::GetSnapshot();
 			RECT outputBounds{};
 			if (!GetWindowRect(Handle(WindowRole::Drawpad), &outputBounds)) return false;
-			const auto* monitor = display ? (command.workspacePolicy.whiteboard ? display->Primary()
-				: display->Find(MonitorFromRect(&outputBounds, MONITOR_DEFAULTTONEAREST))) : nullptr;
-			if (!identity || !monitor) return false;
+			const auto* monitor = display ? display->Find(MonitorFromRect(&outputBounds, MONITOR_DEFAULTTONEAREST)) : nullptr;
+			if (!monitor) return false;
 			struct Operations
 			{
-				Impl& owner; const Command& command; const GroupSnapshot& identity;
+				Impl& owner; const Command& command; const GroupIdentity& identity;
 				const RECT bounds; const std::uint64_t displayGeneration;
 				HMONITOR targetMonitor; UINT dpiX, dpiY;
 				const std::uint64_t safetyRevision;
@@ -3312,61 +3129,50 @@ namespace Inkeys::Window
 					const auto display = Inkeys::Display::GetSnapshot();
 					const auto* monitor = display ? display->Find(targetMonitor) : nullptr;
 					const bool physical = !owner.shutdownRequested_.load(std::memory_order_acquire) && safetyRevision == owner.overlaySafetyRevision_ && owner.GroupIdentityCurrent(identity) && monitor
-						&& (!command.workspacePolicy.whiteboard || display->Primary() == monitor)
 						&& EqualRect(&monitor->bounds, &bounds) && monitor->effectiveDpiX == dpiX && monitor->effectiveDpiY == dpiY;
 					if (!physical && command.completion) command.completion->Cancel();
 					return physical && owner.CommandCurrent(command);
 				}
 				bool WithdrawFullscreen()
 				{
-					if (!command.workspacePolicy.whiteboard || command.workspacePolicy.minimized)
-					{ owner.overlayFullscreen_.store(false, std::memory_order_release); owner.ApplyOverlayFullscreen(owner.OverlayRoot()); }
+					owner.overlayFullscreen_.store(false, std::memory_order_release);
 					return true;
 				}
 				bool PrepareGeometry()
 				{
-					const bool whiteboard = command.workspacePolicy.whiteboard;
-					if (whiteboard && command.workspacePolicy.minimized)
-						return owner.ApplyMinimizeWhiteboardGroup([this] { return Current(); });
-					if (whiteboard && owner.WhiteboardWindowGroupMinimized()
-						&& !owner.ApplyRestoreWhiteboardGroup(true, [this] { return Current(); })) return false;
-					for (const auto role : {WindowRole::Freeze, WindowRole::DrawpadPresentation, WindowRole::Drawpad})
-					{
-						if (!Current()) return false;
-						const HWND hwnd = owner.Handle(role); RECT actual{};
-						if (!hwnd || !GetWindowRect(hwnd, &actual)) return false;
-						const bool geometryChanged = whiteboard && !EqualRect(&actual, &bounds);
-						if (geometryChanged || whiteboard != owner.WhiteboardWindowMode() || command.workspacePolicy.hideDrawpad)
-						{ ShowWindow(hwnd, SW_HIDE); if (!Current() || IsWindowVisible(hwnd)) return false; }
-						if (whiteboard && role == WindowRole::Freeze && IsIconic(hwnd))
-						{ ShowWindow(hwnd, SW_SHOWNOACTIVATE); ShowWindow(hwnd, SW_HIDE); if (!Current() || IsIconic(hwnd)) return false; }
-						if (geometryChanged && (!SetWindowPos(hwnd, nullptr, bounds.left, bounds.top,
-							bounds.right-bounds.left, bounds.bottom-bounds.top, SWP_NOZORDER | SWP_NOACTIVATE) || !Current())) return false;
-					}
+					if (command.workspacePolicy.hideDrawpad)
+						for (const auto role : {WindowRole::DrawpadPresentation, WindowRole::Drawpad})
+						{
+							if (!Current()) return false;
+							const HWND hwnd = owner.Handle(role);
+							if (!hwnd || !SetWindowPos(hwnd, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE |
+								SWP_NOZORDER | SWP_NOACTIVATE | SWP_HIDEWINDOW)) return false;
+						}
 					return true;
 				}
 				bool ApplyMode()
 				{
-					const bool result = owner.ApplyWhiteboardWindowMode(command.workspacePolicy.whiteboard, [this] { return Current(); });
+					const bool result = owner.EnsureCanvasPolicy(owner.canvasPolicyDirty_, nullptr, [this] { return Current(); });
 					// 本请求的失败由捕获身份快照负责；旧自动策略重试不能转移到新 pair。
 					if (!result) owner.canvasPolicyRetry_ = false;
 					return result;
 				}
 				bool ApplyBand()
 				{
-					owner.overlayTopmost_.store(!command.workspacePolicy.whiteboard, std::memory_order_release);
-					return owner.ReconcileRelativeOverlayGroup(identity, Detail::CapturePptZOrder(identity), &command);
+					owner.overlayTopmost_.store(true, std::memory_order_release);
+					return RootRaiseSucceeded(owner.RaiseEnvironmentRoot(owner.CurrentRootRaiseEnvironment(),
+						RootRaiseTrigger::Workspace, {}, &command));
 				}
 				bool BlockInput() { return owner.WorkspaceInput(command, true, [this] { return Current(); }); }
 				bool CapturePrepared()
 				{
 					WorkspaceWindowPrepared prepared{command.workspacePolicy,
-						owner.CaptureWorkspaceSurface(WindowRole::Freeze), owner.CaptureWorkspaceSurface(WindowRole::Drawpad),
+						owner.CaptureWorkspaceSurface(WindowRole::Drawpad),
 						owner.CaptureWorkspaceSurface(WindowRole::DrawpadPresentation), displayGeneration, targetMonitor, bounds, dpiX, dpiY, safetyRevision};
 					if (!Current()) return false;
 					owner.preparedWorkspace_ = prepared; *command.workspaceResult = prepared; return true;
 				}
-			} operations{*this, command, *identity, monitor->bounds, display->generation, monitor->handle, monitor->effectiveDpiX, monitor->effectiveDpiY, overlaySafetyRevision_};
+			} operations{*this, command, identity, monitor->bounds, display->generation, monitor->handle, monitor->effectiveDpiX, monitor->effectiveDpiY, overlaySafetyRevision_};
 			return Detail::PrepareWorkspacePolicy(operations);
 		}
 		[[nodiscard]] bool ApplyCompleteWorkspacePolicy(const Command& command)
@@ -3380,13 +3186,13 @@ namespace Inkeys::Window
 					{ if (command.completion) command.completion->Cancel(); return false; }
 					return owner.CommandCurrent(command) && owner.WorkspacePreparedMatches(command.workspacePolicy, command.workspacePrepared);
 				}
-				bool ValidatePrepared() const { return owner.WorkspacePreparedMatches(command.workspacePolicy, command.workspacePrepared) && owner.WorkspaceNativePolicyMatches(command.workspacePrepared); }
+				bool ValidatePrepared() const { return Current() && !owner.canvasPolicyDirty_; }
 				bool ApplyInput() { return owner.WorkspaceInput(command, false, [this] { return Current(); }); }
 				bool ApplyVisibility()
 				{
 					const auto& policy = command.workspacePolicy;
 					const auto desired = policy.hideDrawpad || policy.minimized ? DrawpadSurfaceVisibility::Hidden
-						: (!policy.whiteboard && policy.selectionMode && policy.auxiliarySelection
+						: (policy.selectionMode && policy.auxiliarySelection
 							? DrawpadSurfaceVisibility::Presentation : DrawpadSurfaceVisibility::Primary);
 					for (const auto role : {WindowRole::DrawpadPresentation, WindowRole::Drawpad})
 					{
@@ -3396,23 +3202,12 @@ namespace Inkeys::Window
 						if ((IsWindowVisible(hwnd) != FALSE) != show) ShowWindow(hwnd, show ? SW_SHOWNOACTIVATE : SW_HIDE);
 						if (!Current() || (IsWindowVisible(hwnd) != FALSE) != show) return false;
 					}
-					const HWND freeze = command.workspacePrepared.freeze.hwnd;
-					// 最小化保持同一 APPWINDOW 任务栏锚点；只隐藏画布，不把 iconic 锚点撤掉。
-					if (policy.whiteboard && policy.minimized)
-					{
-						if (!IsIconic(freeze)) return false;
-						if (!IsWindowVisible(freeze)) ShowWindow(freeze, SW_SHOWMINNOACTIVE);
-						return Current() && IsIconic(freeze) && IsWindowVisible(freeze);
-					}
-					const bool show = policy.whiteboard && !policy.minimized;
-					if ((IsWindowVisible(freeze) != FALSE) != show) ShowWindow(freeze, show ? SW_SHOWNOACTIVATE : SW_HIDE);
-					return Current() && ValidatePrepared() && ((IsWindowVisible(freeze) != FALSE) == show)
-						&& (!show || !IsIconic(freeze));
+					return Current();
 				}
 				bool PublishFullscreen()
 				{
-					owner.overlayFullscreen_.store(command.workspacePolicy.whiteboard && !command.workspacePolicy.minimized, std::memory_order_release);
-					owner.ApplyOverlayFullscreen(owner.OverlayRoot()); return ValidatePrepared();
+					owner.overlayFullscreen_.store(false, std::memory_order_release);
+					return ValidatePrepared();
 				}
 			} operations{*this, command, overlaySafetyRevision_};
 			return Detail::CompleteWorkspacePolicy(operations);
@@ -3437,7 +3232,6 @@ namespace Inkeys::Window
 				std::optional<Detail::CanvasPolicyKey> applied;
 			};
 			std::vector<Native> windows;
-			bool mode = false;
 			bool topmost = false;
 			bool fullscreen = false;
 			bool group = false;
@@ -3445,9 +3239,6 @@ namespace Inkeys::Window
 			bool workspace = false;
 			bool visibilityOnly = false;
 			bool candidate = false;
-			std::optional<GroupSnapshot> zOrder;
-			bool minimized = false;
-			std::array<bool, RoleCount> visibleBeforeMinimize{};
 			std::optional<WindowSpec> destroyedSpec;
 			HWND originalWindow = nullptr;
 		};
@@ -3462,8 +3253,7 @@ namespace Inkeys::Window
 
 		[[nodiscard]] static bool IsZOrderOnlyCommand(CommandType type) noexcept
 		{
-			return type == CommandType::RefreshTopmost || type == CommandType::PromotePpt
-				|| type == CommandType::SetOverlayTopmost || type == CommandType::SetOverlayFullscreen;
+			return type == CommandType::SetOverlayTopmost || type == CommandType::SetOverlayFullscreen;
 		}
 
 		[[nodiscard]] CommandSnapshot CaptureCommandSnapshot(const Command& command)
@@ -3473,32 +3263,19 @@ namespace Inkeys::Window
 			snapshot.visibilityOnly = command.drawpadHandoff.has_value();
 			snapshot.candidate = command.type == CommandType::ApplyCandidate;
 			snapshot.workspace = command.type == CommandType::PrepareWorkspacePolicy || command.type == CommandType::CompleteWorkspacePolicy;
-			if (snapshot.workspace)
-			{ snapshot.zOrder = CaptureGroupZOrder(); if (!snapshot.zOrder) throw std::runtime_error("workspace identity"); }
-			snapshot.mode = WhiteboardWindowMode();
 			snapshot.topmost = OverlayTopmost();
 			snapshot.fullscreen = OverlayFullscreen();
-			snapshot.minimized = WhiteboardWindowGroupMinimized();
-			snapshot.visibleBeforeMinimize = whiteboardVisibleBeforeMinimize_;
-			snapshot.group = command.type == CommandType::SetWhiteboardWindowMode
-				|| command.type == CommandType::SetOverlayTopmost || command.type == CommandType::SetOverlayFullscreen
-				|| command.type == CommandType::RefreshTopmost || command.type == CommandType::PromotePpt
-				|| command.type == CommandType::MinimizeWhiteboardGroup || command.type == CommandType::RestoreWhiteboardGroup;
+			snapshot.group = IsZOrderOnlyCommand(command.type);
 			snapshot.canvas = (snapshot.group && !IsZOrderOnlyCommand(command.type)) || command.type == CommandType::SetDrawpadSurfaceVisibility
 				|| (command.type == CommandType::SetBounds && IsCanvas(command.role));
-			if (IsZOrderOnlyCommand(command.type))
-			{
-				snapshot.zOrder = CaptureGroupZOrder();
-				if (!snapshot.zOrder) throw std::runtime_error("z-order snapshot");
-				return snapshot;
-			}
+			if (IsZOrderOnlyCommand(command.type)) return snapshot;
 			const auto capture = [&](WindowRole role)
 			{
 				const HWND hwnd = Handle(role);
 				if (!hwnd || !IsWindow(hwnd)) return;
 				CommandSnapshot::Native native;
 				native.role = role;
-				native.viewOnly = snapshot.workspace && !IsCanvas(role) && role != WindowRole::Freeze;
+				native.viewOnly = snapshot.workspace && !IsCanvas(role);
 				native.hwnd = hwnd;
 				native.restoreBounds = !snapshot.visibilityOnly;
 				native.generation = records_[RoleIndex(role)].generation.load(std::memory_order_acquire);
@@ -3528,7 +3305,6 @@ namespace Inkeys::Window
 				{
 					const auto& target = command.candidate->candidate.value.targets[i];
 					capture(target.role);
-					if (target.promote || (target.visibility == WindowCandidateVisibility::Show && !IsWindowVisible(target.hwnd))) { snapshot.zOrder = CaptureGroupZOrder(); if (!snapshot.zOrder) throw std::runtime_error("candidate z-order"); }
 				}
 			}
 			else if (command.drawpadHandoff)
@@ -3539,10 +3315,7 @@ namespace Inkeys::Window
 			}
 			else if (snapshot.workspace)
 			{
-				capture(WindowRole::Freeze); capture(WindowRole::DrawpadPresentation); capture(WindowRole::Drawpad);
-				if (command.type == CommandType::PrepareWorkspacePolicy && command.workspacePolicy.whiteboard
-					&& command.workspacePolicy.minimized != snapshot.minimized)
-					for (const auto role : {WindowRole::MagnifierHost, WindowRole::PptBottomLeft, WindowRole::PptBottomRight, WindowRole::PptMiddleLeft, WindowRole::PptMiddleRight, WindowRole::Bar}) capture(role);
+				capture(WindowRole::DrawpadPresentation); capture(WindowRole::Drawpad);
 			}
 			else if (snapshot.group) for (const auto role : GroupRoles) capture(role);
 			else if (command.type == CommandType::SetDrawpadSurfaceVisibility)
@@ -3559,20 +3332,13 @@ namespace Inkeys::Window
 		{
 			preparedWorkspace_.reset();
 			canvasPolicyRetry_ = false;
-			whiteboardWindowMode_.store(snapshot.mode, std::memory_order_release);
 			overlayTopmost_.store(snapshot.topmost, std::memory_order_release);
 			overlayFullscreen_.store(snapshot.fullscreen, std::memory_order_release);
-			whiteboardGroupMinimized_.store(snapshot.minimized, std::memory_order_release);
-			whiteboardVisibleBeforeMinimize_ = snapshot.visibleBeforeMinimize;
-			const auto actualGroup = CaptureGroupZOrder();
-			if (!actualGroup || !snapshot.zOrder) return false;
-			const auto identity = Detail::RetainSurvivingZOrder(*snapshot.zOrder, *actualGroup, ExpectedGroupOwners(*snapshot.zOrder));
-			const auto alive = [this, &identity](const CommandSnapshot::Native& native)
+			const auto alive = [this](const CommandSnapshot::Native& native)
 			{
-				for (std::size_t i = 0; i < GroupRoles.size(); ++i)
-					if (GroupRoles[i] == native.role) return identity.windows[i] == native.hwnd && native.hwnd == Handle(native.role)
-						&& native.generation == records_[RoleIndex(native.role)].generation.load(std::memory_order_acquire) && IsWindow(native.hwnd);
-				return false;
+				return native.hwnd == Handle(native.role)
+					&& native.generation == records_[RoleIndex(native.role)].generation.load(std::memory_order_acquire)
+					&& IsWindow(native.hwnd);
 			};
 			bool restored = true;
 			for (const auto& native : snapshot.windows)
@@ -3587,8 +3353,7 @@ namespace Inkeys::Window
 				const bool regionChanged = native.region && (!regionRead || (native.region->Get()
 					? !actualRegion.Get() || !EqualRgn(native.region->Get(), actualRegion.Get()) : actualRegion.Get() != nullptr)
 					|| GetPropW(native.hwnd, Detail::CanvasNonRudeProperty) != native.nonRude);
-				const bool framePending = records_[RoleIndex(native.role)].activationStyleFramePending
-					|| records_[RoleIndex(native.role)].clickThroughFramePending;
+				const bool framePending = records_[RoleIndex(native.role)].clickThroughFramePending;
 				const bool changed = actual != style || !EqualRect(&bounds, &native.bounds) || regionChanged || framePending;
 				if (!changed) continue;
 				ShowWindow(native.hwnd, SW_HIDE);
@@ -3602,9 +3367,10 @@ namespace Inkeys::Window
 				if (!alive(native)) continue;
 				if (regionChanged && (!SetCanvasNonRude(native.hwnd, native.nonRude) || !alive(native) || !SetCanvasRegion(native.hwnd, native.region->Get()))) restored = false;
 				if (native.region && alive(native)) records_[RoleIndex(native.role)].canvasPolicy.applied = native.applied;
-				if (restored) { records_[RoleIndex(native.role)].activationStyleFramePending = false; records_[RoleIndex(native.role)].clickThroughFramePending = false; }
+				if (restored) records_[RoleIndex(native.role)].clickThroughFramePending = false;
 			}
-			if (!ReconcileRelativeOverlayGroup(identity, Detail::CapturePptZOrder(identity), nullptr, true)) restored = false;
+			if (!RootRaiseSucceeded(RaiseEnvironmentRoot(CurrentRootRaiseEnvironment(), RootRaiseTrigger::Recovery)))
+				restored = false;
 			if (!restored) return false;
 			for (const auto& native : snapshot.windows)
 			{
@@ -3618,24 +3384,16 @@ namespace Inkeys::Window
 					|| (!native.viewOnly && ((GetWindowLongPtrW(native.hwnd, GWL_EXSTYLE) ^ safetyOverrides_[RoleIndex(native.role)].Style(native.generation, native.style)) & ~static_cast<LONG_PTR>(WS_EX_TOPMOST))))) restored = false;
 			}
 			if (restored) canvasPolicyDirty_ = false;
-			ApplyOverlayFullscreen(OverlayRoot());
 			return restored;
 		}
 
 		[[nodiscard]] bool RestoreZOrderSnapshot(const CommandSnapshot& snapshot, CommandType type)
 		{
-			if (!snapshot.zOrder || shutdownRequested_.load(std::memory_order_acquire)) return false;
-			const auto actual = CaptureGroupZOrder();
-			if (!actual) return false;
+			if (shutdownRequested_.load(std::memory_order_acquire)) return false;
 			if (type == CommandType::SetOverlayTopmost) overlayTopmost_.store(snapshot.topmost, std::memory_order_release);
 			if (type == CommandType::SetOverlayFullscreen) overlayFullscreen_.store(snapshot.fullscreen, std::memory_order_release);
-			const auto identity = Detail::RetainSurvivingZOrder(*snapshot.zOrder, *actual,
-				ExpectedGroupOwners(*snapshot.zOrder));
-			// identity 保留请求前的 ordinal；不能从部分失败后的现场重新取 PPT 兄弟序。
-			const auto order = Detail::CapturePptZOrder(identity);
-			// 回滚使用当前物理身份，不受原请求已过期的 Current guard 阻止；保留失败回执。
-			if (!ReconcileRelativeOverlayGroup(identity, order, nullptr, true)) return false;
-			ApplyOverlayFullscreen(OverlayRoot());
+			const auto outcome = RaiseEnvironmentRoot(CurrentRootRaiseEnvironment(), RootRaiseTrigger::Recovery);
+			if (!RootRaiseSucceeded(outcome)) return false;
 			return true;
 		}
 
@@ -3675,7 +3433,6 @@ namespace Inkeys::Window
 						if ((IsWindowVisible(native.hwnd) != FALSE) != visible) restored = false;
 					}
 				}
-				if (snapshot.zOrder && !RestoreZOrderSnapshot(snapshot, CommandType::PromotePpt)) restored = false;
 				return restored;
 			}
 			// 场景恢复只写捕获的背景/画布；不能按当前 role 把旧策略应用到新 pair。
@@ -3689,9 +3446,6 @@ namespace Inkeys::Window
 			{
 				overlayTopmost_.store(snapshot.topmost, std::memory_order_release);
 				overlayFullscreen_.store(snapshot.fullscreen, std::memory_order_release);
-				whiteboardWindowMode_.store(snapshot.mode, std::memory_order_release);
-				whiteboardGroupMinimized_.store(snapshot.minimized, std::memory_order_release);
-				whiteboardVisibleBeforeMinimize_ = snapshot.visibleBeforeMinimize;
 			}
 			bool restored = true;
 			for (const auto& native : snapshot.windows)
@@ -3721,9 +3475,9 @@ namespace Inkeys::Window
 			if (snapshot.canvas)
 			{
 				canvasPolicyDirty_ = true;
-				if (!EnsureCanvasPolicy(snapshot.mode, true)) restored = false;
+				if (!EnsureCanvasPolicy(true)) restored = false;
 			}
-			if (snapshot.group && !CommitOverlayGroupPolicy()) restored = false;
+			if (snapshot.group && !RefreshOverlayGroup(RootRaiseTrigger::Recovery)) restored = false;
 			for (const auto& native : snapshot.windows)
 			{
 				if (Handle(native.role) != native.hwnd || records_[RoleIndex(native.role)].generation.load(std::memory_order_acquire) != native.generation) continue;
@@ -3738,7 +3492,6 @@ namespace Inkeys::Window
 					|| (!snapshot.group && GetWindow(native.hwnd, GW_OWNER) != native.owner)
 					|| ((GetWindowLongPtrW(native.hwnd, GWL_EXSTYLE) ^ safetyOverrides_[RoleIndex(native.role)].Style(native.generation, native.style)) & ~static_cast<LONG_PTR>(WS_EX_TOPMOST))) restored = false;
 			}
-			if (restored && snapshot.group) NotifyWhiteboardMinimizedChanged();
 			return restored;
 		}
 
@@ -3866,14 +3619,18 @@ namespace Inkeys::Window
 			{
 				safetyOverrides_[RoleIndex(role)].AllowShow(records_[RoleIndex(role)].generation.load(std::memory_order_acquire));
 			};
-			if (command.type == CommandType::CompleteWorkspacePolicy)
+			if (command.type == CommandType::DesktopGroupVisibility && !command.enabled)
 			{
-				if (command.workspacePolicy.whiteboard) allowShow(WindowRole::Freeze);
+				for (const auto role : GroupRoles)
+					if (command.environmentSnapshot->surfaces[RoleIndex(role)].visible) allowShow(role);
+			}
+			else if (command.type == CommandType::CompleteWorkspacePolicy)
+			{
 				if (!command.workspacePolicy.hideDrawpad && !command.workspacePolicy.minimized)
 				{
-					allowShow(!command.workspacePolicy.whiteboard && command.workspacePolicy.selectionMode
+					allowShow(command.workspacePolicy.selectionMode
 						&& command.workspacePolicy.auxiliarySelection ? WindowRole::DrawpadPresentation : WindowRole::Drawpad);
-					if (command.workspacePolicy.whiteboard || !command.workspacePolicy.selectionMode)
+					if (!command.workspacePolicy.selectionMode)
 						safetyOverrides_[RoleIndex(WindowRole::Drawpad)].AllowInput(command.workspacePrepared.primary.generation);
 				}
 			}
@@ -3897,18 +3654,41 @@ namespace Inkeys::Window
 
 		[[nodiscard]] bool IsTopmostRaiseSuspended(CommandType type) const noexcept
 		{
-			return (type == CommandType::RefreshTopmost || type == CommandType::PromotePpt
-				|| type == CommandType::RaiseOwnedSetting)
+			return (type == CommandType::RefreshTopmost || type == CommandType::PromotePpt)
 				&& topmostRefreshSuspended_.load(std::memory_order_acquire);
 		}
 
 		[[nodiscard]] bool ExecuteTracked(const Command& command, SurfacePresentationLease lease = {}, bool externalLeaseHeld = false)
 		{
+			// 诊断只读，不经过恢复、候选失效与原生快照发布。
+			if (command.type == CommandType::CaptureDiagnosticSnapshot || command.type == CommandType::CaptureEnvironmentSnapshot)
+			{
+				const auto& completion = command.completion;
+				if (!completion->Begin()) return false;
+				bool captured = false;
+				try
+				{
+					if (CommandCurrent(command) && !shutdownRequested_.load(std::memory_order_acquire))
+					{
+						if (command.environmentSnapshot)
+							ReadEnvironmentWindowSnapshot(*command.environmentSnapshot);
+						else
+							*command.diagnosticSnapshot = ReadDiagnosticSnapshot();
+						captured = CommandCurrent(command) && !shutdownRequested_.load(std::memory_order_acquire);
+					}
+				}
+				catch (...) {}
+				if (completion->Commit(captured)) return captured;
+				completion->Retired();
+				return false;
+			}
 			// 旧命令连缓存失效权也没有；先退休自身，不能伤及后来已提交的窗口凭据。
 			if (!CommandCurrent(command))
 			{
 				if (command.completion) { command.completion->Cancel(); command.completion->Retired(); }
-				if (command.workspaceRequest)
+				if (command.type == CommandType::RefreshTopmost)
+					(void)RaiseEnvironmentRoot(CurrentRootRaiseEnvironment(), command.trigger, {}, &command);
+				if (command.workspaceRequest || command.type == CommandType::WhiteboardTransition || command.type == CommandType::WhiteboardCandidate)
 				{
 					workspaceProgressPending_ = true;
 					if (!commandApplying_[0]) DrainWorkspaceProgress();
@@ -3918,6 +3698,8 @@ namespace Inkeys::Window
 			}
 			if (IsTopmostRaiseSuspended(command.type))
 			{
+				if (command.type == CommandType::RefreshTopmost)
+					(void)RaiseEnvironmentRoot(CurrentRootRaiseEnvironment(), command.trigger, {}, &command);
 				// 仅完成回执，避免取快照、重试旧事务或把暂停记成原生恢复。
 				if (!command.completion) return true;
 				if (!command.completion->Begin()) return false;
@@ -3948,10 +3730,9 @@ namespace Inkeys::Window
 				&& command.type != CommandType::CancelPointerCapture)
 			{
 				const bool group = command.type == CommandType::HideAll || command.type == CommandType::PrepareWorkspacePolicy
-					|| command.type == CommandType::CompleteWorkspacePolicy || command.type == CommandType::SetWhiteboardWindowMode
-					|| command.type == CommandType::MinimizeWhiteboardGroup || command.type == CommandType::RestoreWhiteboardGroup
+					|| command.type == CommandType::CompleteWorkspacePolicy || command.type == CommandType::DesktopGroupVisibility
 					|| command.type == CommandType::SetDrawpadSurfaceVisibility || IsCanvas(command.role)
-					|| command.role == WindowRole::Freeze || command.role == WindowRole::MagnifierHost;
+					|| command.role == WindowRole::MagnifierHost;
 				candidateMailbox_.InvalidateRoles(group ? (std::uint64_t{1} << RoleCount) - 1
 					: std::uint64_t{1} << RoleIndex(command.role));
 			}
@@ -3966,7 +3747,8 @@ namespace Inkeys::Window
 				if (command.candidate) PublishCandidateSnapshots(command.candidate->candidate.value);
 				else PublishNativeSnapshots(IsSetting(command.role));
 			}
-			if (command.workspaceRequest && command.completion->Phase() != Detail::CommandPhase::Executing
+			if ((command.workspaceRequest || command.type == CommandType::WhiteboardTransition || command.type == CommandType::WhiteboardCandidate)
+				&& command.completion->Phase() != Detail::CommandPhase::Executing
 				&& command.completion->Phase() != Detail::CommandPhase::Queued) workspaceProgressPending_ = true;
 			if (!IsSetting(command.role)) DrainWorkspaceProgress();
 			if (result && command.notifyTopmost) NotifyTopmostRefresh();
@@ -4001,12 +3783,6 @@ namespace Inkeys::Window
 					LatchSafetyCleanup(command); // 同步重入只锁存，外层退栈后由既有安全重试执行。
 					if (command.completion && command.completion->Begin() && !command.completion->Commit(false)) command.completion->Retired();
 					return false;
-				}
-				if (command.type == CommandType::MinimizeWhiteboardGroup && WhiteboardWindowGroupMinimized()
-					&& IsIconic(Handle(WindowRole::Freeze)))
-				{
-					if (command.completion && command.completion->Begin()) (void)commitResult(true);
-					return true;
 				}
 				if (command.completion) { command.completion->Cancel(); command.completion->Retired(); }
 				return false;
@@ -4060,10 +3836,17 @@ namespace Inkeys::Window
 			bool result = false;
 			try
 			{
-				prepared = Recovery{
-					[this, snapshot = CaptureCommandSnapshot(command), type = command.type, role = command.role]
-					{ return RestoreCommandSnapshot(snapshot, type, role); }, command.completion,
-					command.type == CommandType::PrepareWorkspacePolicy || command.type == CommandType::CompleteWorkspacePolicy || IsZOrderOnlyCommand(command.type), std::move(lease), command.workspaceRequest != nullptr };
+				// 刷新与 PPT 局部放置不改 band 策略，也没有需要撤回的兄弟顺序。
+				if (command.type != CommandType::RefreshTopmost && command.type != CommandType::PromotePpt &&
+					command.type != CommandType::WhiteboardTransition && command.type != CommandType::WorkspaceRootRaise &&
+					command.type != CommandType::DesktopGroupVisibility && command.type != CommandType::DestroyWhiteboard &&
+					command.type != CommandType::WhiteboardCandidate)
+				{
+					prepared = Recovery{
+						[this, snapshot = CaptureCommandSnapshot(command), type = command.type, role = command.role]
+						{ return RestoreCommandSnapshot(snapshot, type, role); }, command.completion,
+						command.type == CommandType::PrepareWorkspacePolicy || command.type == CommandType::CompleteWorkspacePolicy || IsZOrderOnlyCommand(command.type), std::move(lease), command.workspaceRequest != nullptr };
+				}
 				SetLastError(ERROR_SUCCESS);
 				result = Execute(command);
 				if (!result && command.completion) command.completion->RecordNativeFailure(GetLastError() ? GetLastError() : ERROR_GEN_FAILURE);
@@ -4079,6 +3862,28 @@ namespace Inkeys::Window
 			}
 			// 原生写入可能在超时/重入前已发生。先撤回；失败则由 owner 持有恢复责任并拒绝新事务越过。
 			if (!current && command.completion) { command.completion->RecordNativeFailure(ERROR_CANCELLED); command.completion->Cancel(); }
+			if (command.type == CommandType::WhiteboardCandidate && command.whiteboardIdentity && command.whiteboardIdentity->created && result &&
+				candidateMachine_.Allows(command.workspacePolicy.revision, WhiteboardCandidateAction::Discard))
+			{
+				// 创建已发生但结果未交付，产品还无法登记这个隐藏 HWND。
+				DestroyWindowFor(WindowRole::Whiteboard, &candidateRecord_,
+					{ command.workspacePolicy.revision, SettingOwnerEnvironment::Whiteboard });
+				if (!candidateRecord_.hwnd.load())
+				{
+					retiredCandidateTransaction_ = command.workspacePolicy.revision;
+					retiredCandidate_ = *command.whiteboardIdentity;
+					retiredCandidateAction_ = WhiteboardCandidateAction::Discard;
+					candidateMachine_ = {};
+				}
+			}
+			if (command.type == CommandType::WhiteboardTransition && whiteboardNative_->transaction == command.workspacePolicy.revision &&
+				(command.whiteboardAction == WhiteboardTransitionAction::BeginShow ||
+					command.whiteboardAction == WhiteboardTransitionAction::BeginClose ||
+					command.whiteboardAction == WhiteboardTransitionAction::BeginMinimize))
+			{
+				// Begin 不改显隐。撤销未交付的 Begin，使已有的最小化白板还能再次接受请求。
+				(void)whiteboardNative_->FinishTransition(command.identityWindow, command.workspacePolicy.revision, false);
+			}
 			if (prepared)
 			{
 				commandRecovery_[setting ? 1 : 0] = std::move(prepared);
@@ -4115,8 +3920,7 @@ namespace Inkeys::Window
 			{
 				const auto& target = candidate.targets[i];
 				if (!identityMatches(target)) { SetLastError(ERROR_CANCELLED); return false; }
-				if (WhiteboardWindowGroupMinimized() && target.role == WindowRole::Freeze
-					&& (target.applyBounds || target.visibility == WindowCandidateVisibility::Show)) return false;
+				if (WhiteboardWindowMode() && target.visibility == WindowCandidateVisibility::Show) return false;
 				if (shutdownRequested_.load(std::memory_order_acquire)
 					&& (target.applyBounds || target.promote || target.visibility != WindowCandidateVisibility::Hide)) return false;
 				Command operation;
@@ -4144,7 +3948,7 @@ namespace Inkeys::Window
 				}
 				if (target.promote)
 				{
-					if (!identityMatches(target) || !IsPpt(target.role) || !RefreshOverlayGroup(&command, target.hwnd)) return false;
+					if (!identityMatches(target) || !IsPpt(target.role) || !PlacePptBelowBar(target.hwnd)) return false;
 					if (work.candidate.measured) candidatePromotes_.fetch_add(1, std::memory_order_relaxed);
 				}
 			}
@@ -4163,6 +3967,130 @@ namespace Inkeys::Window
 			return CommandCurrent(command);
 		}
 
+		[[nodiscard]] bool ApplyWhiteboardCandidate(const Command& command)
+		{
+			using Action = WhiteboardCandidateAction;
+			const auto id = command.workspacePolicy.revision;
+			const WhiteboardWindowLogContext log{ id, SettingOwnerEnvironment::Whiteboard };
+			auto& current = records_[RoleIndex(WindowRole::Whiteboard)];
+			const HWND old = current.hwnd.load();
+			auto& next = candidateRecord_;
+			const HWND hwnd = next.hwnd.load();
+			if (command.whiteboardIdentity)
+			{
+				if (shutdownRequested_.load() || !old || !IsWindowVisible(old) || IsIconic(old)) return false;
+				if (!hwnd)
+				{
+					if (!current.activeSpec) return false;
+					auto spec = *current.activeSpec;
+					spec.exStyle &= ~WS_EX_NOREDIRECTIONBITMAP;
+					spec.visible = false;
+					RECT bounds{};
+					const auto started = WhiteboardLogClock::now();
+					if (!WhiteboardMonitorBounds(bounds))
+					{
+						const DWORD error = GetLastError();
+						LogWhiteboardLifecycle("create", log, error ? error : ERROR_GEN_FAILURE, started, nullptr, CurrentWhiteboardLogState());
+						return false;
+					}
+					if (!candidateMachine_.Begin(id)) return false;
+					spec.x = bounds.left;
+					spec.y = bounds.top;
+					spec.width = bounds.right - bounds.left;
+					spec.height = bounds.bottom - bounds.top;
+					bool created = false;
+					try { created = CreateWindowFor(spec, nullptr, GetCurrentThreadId(), {}, true, log); }
+					catch (...)
+					{
+						LogWhiteboardLifecycle("create", log, ERROR_NOT_ENOUGH_MEMORY, started, nullptr, CurrentWhiteboardLogState());
+					}
+					if (!created || !candidateNative_->BeginTransition(next.hwnd.load(), id, WhiteboardWindowState::Shown))
+					{
+						DestroyWindowFor(WindowRole::Whiteboard, &next, log);
+						candidateMachine_ = {};
+						return false;
+					}
+				}
+				if (!candidateMachine_.Allows(id, Action::Show)) return false;
+				*command.whiteboardIdentity = { next.hwnd.load(), next.generation.load(), !hwnd };
+				return true;
+			}
+
+			const auto action = command.candidateAction;
+			if (id == retiredCandidateTransaction_ && action == retiredCandidateAction_ &&
+				command.identityWindow == retiredCandidate_.hwnd && command.identityGeneration == retiredCandidate_.generation)
+			{
+				// 提交后的销毁可重试。此槽随后可能已被新候选使用，不能误销毁下一代。
+				if (action == Action::Commit && hwnd && current.hwnd.load() == retiredCandidate_.hwnd &&
+					next.generation.load() < retiredCandidate_.generation)
+					DestroyWindowFor(WindowRole::Whiteboard, &next, log);
+				return !next.hwnd.load() || next.generation.load() > retiredCandidate_.generation;
+			}
+			if (!hwnd || !old || command.identityWindow != hwnd || command.identityGeneration != next.generation.load() ||
+				!candidateMachine_.Allows(id, action)) return false;
+			const HWND setting = Handle(WindowRole::Setting);
+			const HWND owner = setting ? GetWindow(setting, GW_OWNER) : nullptr;
+			switch (action)
+			{
+			case Action::Show:
+				if (!candidateNative_->ApplyTransition(hwnd, id)) return false;
+				break;
+			case Action::PrepareCommit:
+				if (owner == old || !IsWindowVisible(hwnd)) return false;
+				// 设置已改挂，保留旧 HWND 到绘制线程退休旧会话。
+				whiteboardNative_->fullscreen.reset();
+				whiteboardNative_->SetView(old, false, false, id);
+				if (IsWindowVisible(old)) return false;
+				candidateNative_->fullscreen = shellFullscreen_;
+				candidateNative_->PublishFullscreen(hwnd);
+				break;
+			case Action::Restore:
+				candidateNative_->fullscreen.reset();
+				whiteboardNative_->fullscreen = shellFullscreen_;
+				whiteboardNative_->SetView(old, true, false, id);
+				whiteboardNative_->PublishFullscreen(old);
+				if (!IsWindowVisible(old) || IsIconic(old)) return false;
+				break;
+			case Action::Hide:
+				if (!IsWindowVisible(old) || owner == hwnd) return false;
+				candidateNative_->SetView(hwnd, false, false, id);
+				if (IsWindowVisible(hwnd)) return false;
+				candidateNative_->applied = false;
+				break;
+			case Action::Commit:
+			{
+				if (owner == old || IsWindowVisible(old) || !IsWindowVisible(hwnd)) return false;
+				// 消息通道、光标和 WndProc 上下文都随原 HWND 存活；窗口类的注销责任属于当前角色。
+				std::swap(whiteboardNative_, candidateNative_);
+				current.activeSpec.swap(next.activeSpec);
+				whiteboardNative_->spec = &*current.activeSpec;
+				candidateNative_->spec = &*next.activeSpec;
+				current.channel.swap(next.channel);
+				std::swap(current.messagesBound, next.messagesBound);
+				std::swap(current.lifecycleActive, next.lifecycleActive);
+				const auto oldGeneration = current.generation.exchange(next.generation.load());
+				current.hwnd.store(hwnd);
+				next.hwnd.store(old);
+				next.generation.store(oldGeneration);
+				(void)whiteboardNative_->FinishTransition(hwnd, id, true);
+				break;
+			}
+			case Action::Discard:
+				if (owner == hwnd || !IsWindowVisible(old)) return false;
+				break;
+			}
+			if (action == Action::Commit || action == Action::Discard)
+			{
+				DestroyWindowFor(WindowRole::Whiteboard, &next, log);
+				if (next.hwnd.load() && action == Action::Discard) return false;
+				retiredCandidateTransaction_ = id;
+				retiredCandidate_ = { command.identityWindow, command.identityGeneration };
+				retiredCandidateAction_ = action;
+			}
+			candidateMachine_.Applied(action);
+			return action != Action::Commit || !next.hwnd.load();
+		}
+
 		[[nodiscard]] bool Execute(const Command& command)
 		{
 			// 启动调用已超时的排队刷新不能在 owner 恢复后重新修改窗口层级。
@@ -4174,40 +4102,95 @@ namespace Inkeys::Window
 			{
 				// 旧队列中的显示事务不能越过正式退出；隐藏和销毁仍可排空。
 				if (command.type == CommandType::Show ||
-					command.type == CommandType::RaiseOwnedSetting ||
 					command.type == CommandType::Create ||
 					command.type == CommandType::PrepareWorkspacePolicy || command.type == CommandType::CompleteWorkspacePolicy ||
-					command.type == CommandType::SetWhiteboardWindowMode ||
-					command.type == CommandType::RestoreWhiteboardGroup ||
-					command.type == CommandType::ActivateWhiteboard ||
+					command.type == CommandType::DesktopGroupVisibility || command.type == CommandType::WhiteboardTransition ||
 					(command.type == CommandType::SetDrawpadSurfaceVisibility &&
 						command.drawpadVisibility != DrawpadSurfaceVisibility::Hidden))
 					return false;
 			}
 			// 这些事务可能需要处理一组 HWND，不能被单角色 HWND 前置检查短路。
+			if (command.type == CommandType::WorkspaceRootRaise)
+			{
+				// 离开白板时活动环境还未提交，只能使用本次事务明确指定的目的环境。
+				const auto destination = command.enabled ? Detail::RootRaiseEnvironment::Ppt : Detail::RootRaiseEnvironment::Desktop;
+				return RootRaiseSucceeded(RaiseEnvironmentRoot(destination, command.trigger, command.workspacePolicy.revision, &command));
+			}
 			if (command.type == CommandType::ApplyCandidate) return ApplyCandidate(command);
 			if (command.type == CommandType::PrepareWorkspacePolicy) return ApplyPrepareWorkspacePolicy(command);
 			if (command.type == CommandType::CompleteWorkspacePolicy) return ApplyCompleteWorkspacePolicy(command);
-			if (command.type == CommandType::SetWhiteboardWindowMode)
-				return ApplyWhiteboardWindowMode(command.whiteboardMode) && CommitOverlayGroupPolicy(&command);
+			if (command.type == CommandType::DesktopGroupVisibility)
+				return ApplyDesktopGroupVisibility(command);
 			if (command.type == CommandType::SetOverlayTopmost)
 			{
 				overlayTopmost_.store(command.enabled, std::memory_order_release);
-				return CommitOverlayGroupPolicy(&command);
+				return RefreshOverlayGroup(command.trigger, &command);
 			}
 			if (command.type == CommandType::SetOverlayFullscreen)
 			{
 				overlayFullscreen_.store(command.enabled, std::memory_order_release);
-				return CommitOverlayGroupPolicy(&command);
+				return RefreshOverlayGroup(command.trigger, &command);
 			}
-			if (command.type == CommandType::MinimizeWhiteboardGroup)
-				return ApplyMinimizeWhiteboardGroup();
-			if (command.type == CommandType::RestoreWhiteboardGroup)
-				return ApplyRestoreWhiteboardGroup();
 			if (command.type == CommandType::CancelPointerCapture)
 				return ApplyCancelPointerCapture();
 			auto* record = Record(command.role);
 			const HWND hwnd = record ? record->hwnd.load(std::memory_order_acquire) : nullptr;
+			if (command.type == CommandType::WhiteboardTransition)
+			{
+				using Action = WhiteboardTransitionAction;
+				using State = WhiteboardWindowState;
+				if (!hwnd || hwnd != command.identityWindow || WindowGeneration(command.role) != command.identityGeneration)
+					return false;
+				const auto id = command.workspacePolicy.revision;
+				switch (command.whiteboardAction)
+				{
+				case Action::BeginShow: return whiteboardNative_->BeginTransition(hwnd, id, State::Shown);
+				case Action::BeginMinimize: return whiteboardNative_->BeginTransition(hwnd, id, State::Minimized);
+				case Action::BeginClose: return whiteboardNative_->BeginTransition(hwnd, id, State::Closed);
+				case Action::Apply: return whiteboardNative_->ApplyTransition(hwnd, id);
+				case Action::Rollback: return whiteboardNative_->FinishTransition(hwnd, id, false);
+				case Action::Commit: return whiteboardNative_->FinishTransition(hwnd, id, true);
+				}
+				return false;
+			}
+			if (command.type == CommandType::WhiteboardCandidate) return ApplyWhiteboardCandidate(command);
+			if (command.type == CommandType::DestroyWhiteboard)
+				return !hwnd || (hwnd == command.identityWindow && WindowGeneration(command.role) == command.identityGeneration &&
+					DestroyDynamic(command.role, command.whiteboardLog));
+			if (command.whiteboardIdentity)
+			{
+				if (!hwnd)
+				{
+					auto spec = specs_[RoleIndex(WindowRole::Whiteboard)].value_or(WindowSpec{});
+					spec.role = WindowRole::Whiteboard;
+					spec.style = WS_POPUP | WS_SYSMENU | WS_MINIMIZEBOX;
+					spec.exStyle = WS_EX_APPWINDOW | (command.enabled ? WS_EX_NOREDIRECTIONBITMAP : 0);
+					spec.background = nullptr;
+					spec.visible = false;
+					RECT bounds{};
+					const auto started = WhiteboardLogClock::now();
+					if (!WhiteboardMonitorBounds(bounds))
+					{
+						const DWORD error = GetLastError();
+						LogWhiteboardLifecycle("create", command.whiteboardLog, error ? error : ERROR_GEN_FAILURE,
+							started, nullptr, CurrentWhiteboardLogState());
+						return false;
+					}
+					spec.x = bounds.left;
+					spec.y = bounds.top;
+					spec.width = bounds.right - bounds.left;
+					spec.height = bounds.bottom - bounds.top;
+					try { if (!CreateDynamic(spec, command.whiteboardLog)) return false; }
+					catch (...)
+					{
+						LogWhiteboardLifecycle("create", command.whiteboardLog, ERROR_NOT_ENOUGH_MEMORY,
+							started, nullptr, CurrentWhiteboardLogState());
+						throw;
+					}
+				}
+				*command.whiteboardIdentity = { Handle(command.role), WindowGeneration(command.role), !hwnd };
+				return true;
+			}
 			if (command.type == CommandType::Create)
 				return command.spec && CreateDynamic(*command.spec);
 			if (command.type == CommandType::Destroy)
@@ -4227,36 +4210,11 @@ namespace Inkeys::Window
 			case CommandType::SetOverlayTopmost:
 			case CommandType::SetOverlayFullscreen:
 				return false;
-			case CommandType::ActivateWhiteboard:
-			{
-				const auto canActivate = [&]
-				{
-					return CommandCurrent(command) && !shutdownRequested_.load(std::memory_order_acquire)
-						&& WhiteboardWindowMode() && !WhiteboardWindowGroupMinimized()
-						&& !SafetyHidden(hwnd) && IsWindowVisible(hwnd) && !IsIconic(hwnd);
-				};
-				if (!canActivate()) return false;
-				// 普通背景 Show 必须保持不激活；打开时才把唯一任务栏锚点带到前台。
-				const bool foreground = SetForegroundWindow(hwnd) != FALSE;
-				if (!canActivate()) return false; // 激活消息可能同步取消本次进入。
-				// 系统拒绝前台时保留后台白板，不能继续改动其他应用的键盘焦点。
-				if (foreground && GetForegroundWindow() == hwnd)
-				{
-					(void)SetActiveWindow(hwnd);
-					if (!canActivate()) return false;
-					if (GetForegroundWindow() == hwnd) (void)SetFocus(hwnd);
-				}
-				// 全屏标记是持久状态；激活边沿补发以便任务栏重新核对白板两面。
-				ApplyOverlayFullscreen(OverlayRoot(), false, true);
-				return true;
-			}
 			case CommandType::Show:
 			{
-				// 最小化前的分页/画布请求只被抑制；Freeze 必须区分未提交与显示成功。
-				if (WhiteboardWindowGroupMinimized() && command.role != WindowRole::Bar
-					&& !IsSetting(command.role)) return command.role != WindowRole::Freeze;
-				if (IsCanvas(command.role) && !EnsureCanvasPolicy(
-					whiteboardWindowMode_.load(std::memory_order_acquire))) return false;
+				if (WhiteboardWindowMode() && command.role != WindowRole::Whiteboard && !IsSetting(command.role))
+					return false;
+				if (IsCanvas(command.role) && !EnsureCanvasPolicy()) return false;
 				bool succeeded = true;
 				DWORD error = ERROR_SUCCESS;
 				if (IsSetting(command.role))
@@ -4269,7 +4227,6 @@ namespace Inkeys::Window
 						SetLastError(ERROR_SUCCESS);
 						succeeded = SetWindowPos(hwnd, HWND_TOP, 0, 0, 0, 0,
 							SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) != FALSE;
-						if (succeeded) succeeded = SettingAboveDrawpads(hwnd);
 						if (!succeeded)
 						{
 							error = GetLastError();
@@ -4288,13 +4245,12 @@ namespace Inkeys::Window
 						ShowWindow(hwnd, SW_SHOWNOACTIVATE);
 						// 首次显示只维护目标与 Bar 的相对位置；普通 Show 不是整组 promote。
 						const HWND bar = Handle(WindowRole::Bar);
-						if ((IsPpt(command.role) || command.role == WindowRole::SelectionOverlay) && bar && IsWindow(bar))
+						if (IsPpt(command.role) && bar && IsWindow(bar))
 							succeeded = SetWindowPos(hwnd, bar, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) != FALSE;
 						if (!succeeded) error = GetLastError();
 					}
 
-					if (succeeded && (IsPpt(command.role) || command.role == WindowRole::Freeze)
-						&& (!IsWindowVisible(hwnd) || (command.role == WindowRole::Freeze && IsIconic(hwnd))))
+					if (succeeded && IsPpt(command.role) && !IsWindowVisible(hwnd))
 					{
 						succeeded = false;
 						error = ERROR_GEN_FAILURE;
@@ -4306,8 +4262,6 @@ namespace Inkeys::Window
 					else ShowWindow(hwnd, SW_HIDE);
 					return false;
 				}
-				if (succeeded && (command.role == WindowRole::Freeze || command.role == WindowRole::Drawpad))
-					ApplyOverlayFullscreen(OverlayRoot());
 				ReportCommandResult(command, succeeded,
 					error == ERROR_SUCCESS && !succeeded ? ERROR_GEN_FAILURE : error,
 					hwnd);
@@ -4325,8 +4279,6 @@ namespace Inkeys::Window
 					return hidden;
 				}
 				if (IsWindowVisible(hwnd)) ShowWindow(hwnd, SW_HIDE);
-				if (command.role == WindowRole::Freeze || command.role == WindowRole::Drawpad)
-					ApplyOverlayFullscreen(OverlayRoot());
 				if (IsWindowVisible(hwnd))
 				{
 					ReportCommandResult(command, false, ERROR_GEN_FAILURE, hwnd);
@@ -4352,11 +4304,10 @@ namespace Inkeys::Window
 			}
 			case CommandType::SetBounds:
 			{
-				if (WhiteboardWindowGroupMinimized() && command.role == WindowRole::Freeze) return false;
 				RECT before{};
 				if (command.role != WindowRole::Drawpad && GetWindowRect(hwnd, &before) && EqualRect(&before, &command.bounds)) return true;
 				SetLastError(ERROR_SUCCESS);
-				if (IsUiPopup(command.role) || command.role == WindowRole::Freeze)
+				if (IsUiPopup(command.role))
 					presentationRevisions_[RoleIndex(command.role)].fetch_add(1, std::memory_order_acq_rel);
 				const bool succeeded = command.role == WindowRole::Drawpad
 					? ApplyDrawpadBounds(command.bounds)
@@ -4366,7 +4317,7 @@ namespace Inkeys::Window
 						SWP_NOZORDER | SWP_NOACTIVATE) != FALSE;
 				DWORD error = succeeded ? ERROR_SUCCESS : GetLastError();
 				bool applied = succeeded;
-				if (applied && (IsPpt(command.role) || command.role == WindowRole::Freeze))
+				if (applied && IsPpt(command.role))
 				{
 					RECT actual{};
 					applied = GetWindowRect(hwnd, &actual) != FALSE
@@ -4415,43 +4366,6 @@ namespace Inkeys::Window
 				ReportCommandResult(command, applied, !applied && !error ? ERROR_GEN_FAILURE : error, hwnd);
 				return applied;
 			}
-			case CommandType::RaiseOwnedSetting:
-			{
-				const HWND owner = Handle(WindowRole::Drawpad);
-				if (!owner || !IsWindow(owner) || GetWindow(hwnd, GW_OWNER) != owner)
-					return false;
-				const HWND root = OverlayRoot();
-				const bool topmost = overlayTopmost_.load(std::memory_order_acquire)
-					&& !whiteboardWindowMode_.load(std::memory_order_acquire);
-				if (!root || !IsWindow(root)
-					|| ((GetWindowLongPtrW(root, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0) != topmost)
-					return false;
-				if (((GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0) != topmost)
-				{
-					// 只在实际band失配时从当前根继承；随后TOP将owned恢复到owner上方。
-					SetLastError(ERROR_SUCCESS);
-					if (topmostRefreshSuspended_.load(std::memory_order_acquire)) return true;
-					const bool inherited = SetWindowPos(hwnd, root, 0, 0, 0, 0,
-						SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER) != FALSE;
-					const DWORD inheritError = inherited ? ERROR_SUCCESS : GetLastError();
-					if (topmostRefreshSuspended_.load(std::memory_order_acquire)) return true;
-					if (!inherited || ((GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0) != topmost)
-					{
-						ReportCommandResult(command, false, inheritError ? inheritError : ERROR_GEN_FAILURE, hwnd);
-						return false;
-					}
-				}
-				// 不显示、不激活、不改变 owner 的 Z 序；topmost band 继续只由根策略决定。
-				SetLastError(ERROR_SUCCESS);
-				if (topmostRefreshSuspended_.load(std::memory_order_acquire)) return true;
-				const bool succeeded = SetWindowPos(hwnd, HWND_TOP, 0, 0, 0, 0,
-					SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER) != FALSE;
-				DWORD error = succeeded ? ERROR_SUCCESS : GetLastError();
-				if (!succeeded && error == ERROR_SUCCESS) error = ERROR_GEN_FAILURE;
-				if (topmostRefreshSuspended_.load(std::memory_order_acquire)) return true;
-				ReportCommandResult(command, succeeded, error, hwnd);
-				return succeeded;
-			}
 			case CommandType::SetSettingOwnedByDrawpad:
 			{
 				const HWND drawpad = Handle(WindowRole::Drawpad);
@@ -4482,7 +4396,10 @@ namespace Inkeys::Window
 					}
 				}
 
-				if (succeeded && !command.enabled)
+				// 从桌面置顶树改挂独立白板时，设置随新 owner 回到普通窗口层级。
+				const bool leaveTopmost = command.identityRole == WindowRole::Whiteboard
+					&& (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST);
+				if (succeeded && (!command.enabled || leaveTopmost))
 				{
 					SetLastError(ERROR_SUCCESS);
 					succeeded = SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0,
@@ -4531,11 +4448,15 @@ namespace Inkeys::Window
 			case CommandType::RefreshTopmost:
 			case CommandType::PromotePpt:
 			{
-				if (command.type == CommandType::PromotePpt && !IsPpt(command.role)) return false;
-				const bool succeeded = RefreshOverlayGroup(&command,
-					command.type == CommandType::PromotePpt ? hwnd : nullptr);
+				const bool promote = command.type == CommandType::PromotePpt;
+				if (promote && !IsPpt(command.role)) return false;
+				SetLastError(ERROR_SUCCESS);
+				const bool succeeded = promote ? PlacePptBelowBar(hwnd)
+					: RefreshOverlayGroup(command.trigger, &command);
+				const DWORD error = succeeded ? ERROR_SUCCESS : GetLastError();
 				if (topmostRefreshSuspended_.load(std::memory_order_acquire)) return true;
-				ReportCommandResult(command, succeeded, succeeded ? ERROR_SUCCESS : GetLastError(), hwnd);
+				ReportCommandResult(command, succeeded, error, hwnd);
+				SetLastError(error);
 				return succeeded;
 			}
 
@@ -4549,6 +4470,8 @@ namespace Inkeys::Window
 				if (!record->channel || !record->messagesBound) return false;
 				record->messagesBound = !record->channel->Unbind(hwnd);
 				return !record->messagesBound;
+			case CommandType::CaptureEnvironmentSnapshot:
+			case CommandType::CaptureDiagnosticSnapshot: // 由 ExecuteTracked 的只读分支处理。
 			case CommandType::Count:
 				return false;
 			}
@@ -4585,14 +4508,14 @@ namespace Inkeys::Window
 			constexpr WindowRole overlayRoles[] = {
 				WindowRole::MagnifierHost,
 				WindowRole::MagnifierChild,
-				WindowRole::Freeze,
 				WindowRole::DrawpadPresentation,
 				WindowRole::Drawpad,
 				WindowRole::PptBottomLeft,
 				WindowRole::PptBottomRight,
 				WindowRole::PptMiddleLeft,
 				WindowRole::PptMiddleRight,
-				WindowRole::Bar, WindowRole::SelectionOverlay,
+				WindowRole::Bar,
+				WindowRole::Whiteboard,
 			};
 			bool hidden = true;
 			const HWND captured = GetCapture();
@@ -4618,13 +4541,12 @@ namespace Inkeys::Window
 					if (IsWindowVisible(hwnd)) hidden = false;
 				}
 			}
-			ApplyOverlayFullscreen(OverlayRoot(), true);
 			return hidden;
 		}
 
 		[[nodiscard]] bool ApplyDrawpadHandoff(const Command& command) noexcept
 		{
-			if (WhiteboardWindowMode() || WhiteboardWindowGroupMinimized() ||
+			if (WhiteboardWindowMode() ||
 				canvasPolicyDirty_ || canvasPolicyRetry_ || canvasPolicyApplying_ ||
 				command.drawpadVisibility == DrawpadSurfaceVisibility::Hidden) return false;
 			const bool primary = command.drawpadVisibility == DrawpadSurfaceVisibility::Primary;
@@ -4643,7 +4565,6 @@ namespace Inkeys::Window
 			{
 				if (!SetWindowPos(changed, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE |
 					SWP_NOZORDER | SWP_NOACTIVATE | (show ? SWP_SHOWWINDOW : SWP_HIDEWINDOW))) return false;
-				ApplyOverlayFullscreen(OverlayRoot());
 			}
 			return IsWindowVisible(retained) && (IsWindowVisible(changed) != FALSE) == show;
 		}
@@ -4651,7 +4572,7 @@ namespace Inkeys::Window
 		[[nodiscard]] bool ApplyDrawpadSurfaceVisibility(
 			DrawpadSurfaceVisibility visibility) noexcept
 		{
-			if (WhiteboardWindowGroupMinimized()) visibility = DrawpadSurfaceVisibility::Hidden;
+			if (WhiteboardWindowMode() && visibility != DrawpadSurfaceVisibility::Hidden) return false;
 			const HWND primary = Handle(WindowRole::Drawpad);
 			const HWND presentation = Handle(WindowRole::DrawpadPresentation);
 			const bool wasPrimaryVisible = primary && IsWindowVisible(primary);
@@ -4662,7 +4583,6 @@ namespace Inkeys::Window
 				const bool changed = wasPrimaryVisible !=
 					(primary && IsWindowVisible(primary)) || wasPresentationVisible !=
 					(presentation && IsWindowVisible(presentation));
-				if (changed) ApplyOverlayFullscreen(OverlayRoot());
 				if (!succeeded || changed)
 					LogDrawpadSurfaceState(succeeded ? L"visibility-applied"
 						: L"visibility-failed", visibility, error, primary, presentation);
@@ -4677,12 +4597,10 @@ namespace Inkeys::Window
 				for (const auto role : { WindowRole::DrawpadPresentation, WindowRole::Drawpad })
 					Detail::NoteCanvasRecoveryHidden(records_[RoleIndex(role)].canvasPolicy.recoveryVisible,
 						records_[RoleIndex(role)].canvasPolicy.recoveryIconic);
-			if (visibility != DrawpadSurfaceVisibility::Hidden && !EnsureCanvasPolicy(
-				whiteboardWindowMode_.load(std::memory_order_acquire)))
+			if (visibility != DrawpadSurfaceVisibility::Hidden && !EnsureCanvasPolicy())
 				return complete(false, GetLastError());
 			// ULW 单窗口选择态主画布保持可见但已穿透：WS_EX_TRANSPARENT 不会解除既有捕获，同样要释放。
 			const bool primaryPassesThrough = visibility == DrawpadSurfaceVisibility::Primary
-				&& !whiteboardWindowMode_.load(std::memory_order_acquire)
 				&& (GetWindowLongPtrW(primary, GWL_EXSTYLE) & WS_EX_TRANSPARENT) != 0;
 			// 窗口保持可见时 Pointer 隐式捕获仍会递交按住中的 Move；在 owner 线程同步取消画布接触（并释放鼠标捕获）。
 			if (primaryPassesThrough) (void)SendMessageW(primary, WM_CANCELMODE, 0, 0);
@@ -4790,13 +4708,12 @@ namespace Inkeys::Window
 			const bool positioned = positions && EndDeferWindowPos(positions) != FALSE;
 			const DWORD positionError = positioned ? ERROR_SUCCESS : GetLastError();
 			// USER32 批量移动可能部分失败，仍按两窗真实 RECT 重新计算裁剪。
-			const bool policyApplied = EnsureCanvasPolicy(
-				whiteboardWindowMode_.load(std::memory_order_acquire));
+			const bool policyApplied = EnsureCanvasPolicy();
 			if (!positioned) SetLastError(positionError);
 			return positioned && policyApplied;
 		}
 
-		[[nodiscard]] bool CreateDynamic(const WindowSpec& spec)
+		[[nodiscard]] bool CreateDynamic(const WindowSpec& spec, WhiteboardWindowLogContext log = {})
 		{
 			if (Handle(spec.role) || !CanChangeChainRole(spec.role))
 				return false;
@@ -4818,19 +4735,17 @@ namespace Inkeys::Window
 			}
 			else if (spec.role == WindowRole::DrawpadPresentation)
 			{
-				owner = Handle(WindowRole::Freeze);
-				if (!owner) return false;
+				owner = Handle(WindowRole::MagnifierHost);
 			}
 			else if (spec.role == WindowRole::Drawpad)
 			{
 				owner = Handle(WindowRole::DrawpadPresentation);
 				if (!owner) return false;
 			}
-			else if (!IsSetting(spec.role))
+			else if (!IsSetting(spec.role) && spec.role != WindowRole::Whiteboard)
 			{
 				constexpr WindowRole chain[] = {
 					WindowRole::MagnifierHost,
-					WindowRole::Freeze,
 					WindowRole::DrawpadPresentation,
 					WindowRole::Drawpad,
 				};
@@ -4841,47 +4756,33 @@ namespace Inkeys::Window
 				}
 			}
 
-			if (!CreateWindowFor(spec, owner, GetCurrentThreadId()))
+			if (!CreateWindowFor(spec, owner, GetCurrentThreadId(), {}, false, log))
 				return false;
-			specs_[RoleIndex(spec.role)] = spec;
+			if (spec.role != WindowRole::Whiteboard) specs_[RoleIndex(spec.role)] = spec;
 			configured_[RoleIndex(spec.role)].store(true, std::memory_order_release);
 			return true;
 		}
 
-		[[nodiscard]] bool DestroyDynamic(WindowRole role)
+		[[nodiscard]] bool DestroyDynamic(WindowRole role, WhiteboardWindowLogContext log = {})
 		{
 			if (!Handle(role) || !CanChangeChainRole(role))
 				return false;
-			DestroyWindowFor(role);
+			if (role == WindowRole::Whiteboard)
+			{
+				const auto started = WhiteboardLogClock::now();
+				const HWND setting = Handle(WindowRole::Setting);
+				if (setting && GetWindow(setting, GW_OWNER) == Handle(role))
+				{
+					LogWhiteboardLifecycle("destroy", log, ERROR_BUSY, started, nullptr, CurrentWhiteboardLogState());
+					SetLastError(ERROR_BUSY);
+					return false;
+				}
+			}
+			DestroyWindowFor(role, nullptr, log);
+			if (Handle(role)) return false;
 			configured_[RoleIndex(role)].store(false, std::memory_order_release);
 			return true;
 		}
-
-			void ApplyOverlayFullscreen(HWND root, bool forceDisabled = false, bool invalidate = false) noexcept
-			{
-				if (!shellFullscreen_) return;
-				const auto capture = [](HWND hwnd) noexcept
-				{
-					Detail::ShellFullscreenState::Target target;
-					target.hwnd = hwnd;
-					if (hwnd)
-					{
-						target.generation = reinterpret_cast<std::uintptr_t>(GetPropW(hwnd, Detail::WindowGenerationProperty));
-						target.thread = GetWindowThreadProcessId(hwnd, &target.process);
-					}
-					return target;
-				};
-				const bool enabled = !forceDisabled && !shutdownRequested_.load(std::memory_order_acquire)
-					&& overlayFullscreen_.load(std::memory_order_acquire);
-				auto targets = Detail::ShellFullscreenState::ResolveTargets(capture(root),
-					capture(Handle(WindowRole::Freeze)), capture(Handle(WindowRole::Drawpad)),
-					WhiteboardWindowMode(), enabled, WhiteboardWindowGroupMinimized());
-				for (auto& target : targets)
-					target.enabled = target.enabled && target.hwnd && IsWindowVisible(target.hwnd)
-						&& !IsIconic(target.hwnd) && !SafetyHidden(target.hwnd);
-				// 一批固定目标共用版本：旧 TRUE 迟到后也必须对同一组重发最新 FALSE。
-				shellFullscreen_->Publish(targets, invalidate);
-			}
 
 			[[nodiscard]] bool CanChangeChainRole(WindowRole role) const noexcept
 			{
@@ -4890,7 +4791,6 @@ namespace Inkeys::Window
 				return true;
 			constexpr WindowRole chain[] = {
 				WindowRole::MagnifierHost,
-				WindowRole::Freeze,
 				WindowRole::DrawpadPresentation,
 				WindowRole::Drawpad,
 			};
@@ -4900,7 +4800,6 @@ namespace Inkeys::Window
 			}
 			if (role == WindowRole::Drawpad)
 			{
-				if (Handle(WindowRole::SelectionOverlay)) return false;
 				for (auto popup = WindowRole::PptBottomLeft;
 					popup <= WindowRole::Bar;
 					popup = static_cast<WindowRole>(static_cast<unsigned>(popup) + 1))
@@ -4936,11 +4835,22 @@ namespace Inkeys::Window
 		std::size_t messageCapacity_ = 63;
 		std::array<std::optional<WindowSpec>, RoleCount> specs_{};
 		std::array<std::atomic_bool, RoleCount> configured_{};
+		std::unique_ptr<WhiteboardNative> whiteboardNative_ = std::make_unique<WhiteboardNative>();
+		std::unique_ptr<WhiteboardNative> candidateNative_ = std::make_unique<WhiteboardNative>();
+		WindowRecord candidateRecord_;
+		WhiteboardCandidateMachine candidateMachine_;
+		WhiteboardWindowIdentity retiredCandidate_{};
+		std::uint64_t retiredCandidateTransaction_ = 0;
+		WhiteboardCandidateAction retiredCandidateAction_ = WhiteboardCandidateAction::Discard;
 		std::array<WindowRecord, RoleCount> records_{};
 		std::atomic_bool running_ = false;
 		std::atomic_bool shutdownRequested_ = false;
+		WindowDiagnosticSnapshot::RootRaise lastRootRaise_;
+		std::array<std::array<std::optional<Detail::RootRaiseOutcome>,
+			static_cast<std::size_t>(RootRaiseTrigger::Count)>, RoleCount + 1> rootRaiseEdges_{};
 		std::atomic_bool topmostRefreshSuspended_ = false; // 崩溃提示期间不再抬升程序窗口（见 SuspendTopmostRefresh）
 		std::shared_ptr<Detail::ShellFullscreenState> shellFullscreen_;
+		bool whiteboardCreateFailed_ = false, whiteboardDestroyFailed_ = false;
 		std::jthread overlayThread_;
 		std::jthread settingThread_;
 		std::atomic<DWORD> overlayThreadId_ = 0;
@@ -4969,7 +4879,7 @@ namespace Inkeys::Window
 			std::size_t topmostObserverActiveCalls_ = 0;
 			static thread_local bool topmostObserverExecuting_;
 			std::atomic_bool overlayFullscreen_ = false;
-			std::atomic_bool whiteboardWindowMode_ = false;
+			std::atomic_bool desktopGroupHidden_ = false;
 			bool canvasPolicyDirty_ = false; // 仅 overlay owner thread 使用。
 			bool canvasPolicyApplying_ = false;
 			bool canvasPolicyRetry_ = false;
@@ -4978,8 +4888,6 @@ namespace Inkeys::Window
 			std::atomic_bool drawpadSelectionNonFullscreen_ = false; // ULW 单窗口选择态由 Drawpad 承担穿透。
 			std::atomic_bool canvasPolicyRefreshRequested_ = false;
 			bool canvasPolicyRefreshPending_ = false; // 仅 overlay owner thread 使用。
-			std::atomic_bool whiteboardGroupMinimized_ = false;
-			std::array<bool, RoleCount> whiteboardVisibleBeforeMinimize_{};
 		};
 
 	thread_local bool Service::Impl::workspaceObserverExecuting_ = false;
@@ -5146,12 +5054,18 @@ namespace Inkeys::Window
 	void Service::BeginShutdown() noexcept { impl_->BeginShutdown(); }
 	void Service::SuspendTopmostRefresh() noexcept { impl_->SuspendTopmostRefresh(); }
 	HWND Service::Handle(WindowRole role) const noexcept { return impl_->Handle(role); }
+	std::uint64_t Service::WindowGeneration(WindowRole role) const noexcept { return impl_->WindowGeneration(role); }
 	bool Service::Ready(WindowRole role) const noexcept { return impl_->Ready(role); }
 	bool Service::AllReady() const noexcept { return impl_->AllReady(); }
 	bool Service::OverlayReady() const noexcept { return impl_->OverlayReady(); }
 	bool Service::SettingReady() const noexcept { return impl_->SettingReady(); }
 	DWORD Service::OwnerThreadId(WindowRole role) const noexcept { return impl_->OwnerThreadId(role); }
 	HWND Service::OverlayRoot() const noexcept { return impl_->OverlayRoot(); }
+	CommandReceipt Service::RequestEnvironmentWindowSnapshot(std::shared_ptr<EnvironmentWindowSnapshot> snapshot)
+	{
+		return impl_->RequestEnvironmentWindowSnapshot(std::move(snapshot));
+	}
+	std::optional<WindowDiagnosticSnapshot> Service::CaptureDiagnosticSnapshot() { return impl_->CaptureDiagnosticSnapshot(); }
 	std::wstring Service::Title(WindowRole role) const { return impl_->Title(role); }
 
 	HWND Service::LastFocusWindow() noexcept
@@ -5161,6 +5075,50 @@ namespace Inkeys::Window
 		return GetGUIThreadInfo(0, &information) ? information.hwndFocus : nullptr;
 	}
 
+	std::optional<WhiteboardWindowIdentity> Service::EnsureWhiteboardWindow(WhiteboardWindowOptions options)
+	{
+		return impl_->EnsureWhiteboardWindow(options);
+	}
+	CommandReceipt Service::RequestWhiteboardTransition(WhiteboardWindowIdentity identity, std::uint64_t transaction,
+		WhiteboardTransitionAction action, std::function<bool()> guard)
+	{
+		return impl_->RequestWhiteboardTransition(identity, transaction, action, std::move(guard));
+	}
+	CommandReceipt Service::RequestEnsureWhiteboardWindow(WhiteboardWindowOptions options,
+		std::shared_ptr<WhiteboardWindowIdentity> identity, WhiteboardWindowLogContext log)
+	{
+		return impl_->RequestEnsureWhiteboardWindow(options, std::move(identity), log);
+	}
+
+	CommandReceipt Service::RequestDesktopGroupVisibility(std::shared_ptr<EnvironmentWindowSnapshot> snapshot,
+		bool hide, std::function<bool()> stillDesired)
+	{
+		return impl_->RequestDesktopGroupVisibility(std::move(snapshot), hide, std::move(stillDesired));
+	}
+	CommandReceipt Service::RequestDestroyWhiteboardWindow(WhiteboardWindowIdentity identity, WhiteboardWindowLogContext log)
+	{
+		return impl_->RequestDestroyWhiteboardWindow(identity, log);
+	}
+	CommandReceipt Service::RequestCreateWhiteboardCandidate(std::uint64_t transaction, std::shared_ptr<WhiteboardWindowIdentity> identity)
+	{
+		return impl_->RequestCreateWhiteboardCandidate(transaction, std::move(identity));
+	}
+	CommandReceipt Service::RequestWhiteboardCandidateAction(WhiteboardWindowIdentity identity, std::uint64_t transaction, WhiteboardCandidateAction action)
+	{
+		return impl_->RequestWhiteboardCandidateAction(identity, transaction, action);
+	}
+	void Service::LogWhiteboardEvent(std::string_view event, std::uint64_t tx, std::string_view result,
+		SettingOwnerEnvironment from, SettingOwnerEnvironment to, WhiteboardWindowState state,
+		const EnvironmentWindowSnapshot* before, std::int64_t elapsedMs) const noexcept
+	{
+		impl_->LogWhiteboardEvent(event, tx, result, from, to, state, before, elapsedMs);
+	}
+	WhiteboardDestroyResult Service::DestroyWhiteboardWindow() { return impl_->DestroyWhiteboardWindow(); }
+	void Service::RequestWhiteboardCursorRefresh() noexcept
+	{
+		if (const HWND hwnd = Handle(WindowRole::Whiteboard))
+			(void)PostMessageW(hwnd, WhiteboardRefreshCursorMessage, static_cast<WPARAM>(WindowGeneration(WindowRole::Whiteboard)), 0);
+	}
 	bool Service::Create(WindowSpec spec) { return impl_->Create(std::move(spec)); }
 	bool Service::Destroy(WindowRole role) { return impl_->Destroy(role); }
 	bool Service::Show(WindowRole role, std::function<bool()> stillDesired) { return impl_->Show(role, std::move(stillDesired)); }
@@ -5178,7 +5136,12 @@ namespace Inkeys::Window
 	WorkspaceWindowReceipt Service::RequestCompleteWorkspaceWindowPolicy(WorkspaceWindowPolicy policy, const WorkspaceWindowPrepared& prepared, std::function<bool()> guard) { return impl_->RequestCompleteWorkspaceWindowPolicy(policy, prepared, std::move(guard)); }
 	void Service::SetWorkspaceProgressObserver(std::function<void()> callback) { impl_->SetWorkspaceProgressObserver(std::move(callback)); }
 	bool Service::RequestPromotePptWindow(WindowRole role) { return impl_->RequestPromotePptWindow(role); }
-	bool Service::RequestTopmostRefreshAsync() { return impl_->RequestTopmostRefreshAsync(); }
+	CommandReceipt Service::RequestWorkspaceRootRaise(bool presentation, std::uint64_t transaction,
+		std::function<bool()> stillDesired)
+	{
+		return impl_->RequestWorkspaceRootRaise(presentation, transaction, std::move(stillDesired));
+	}
+	bool Service::RequestTopmostRefreshAsync(RootRaiseTrigger trigger) { return impl_->RequestTopmostRefreshAsync(trigger); }
 	std::uint64_t Service::PublishCandidate(const WindowCandidate& candidate) { return impl_->PublishCandidate(candidate); }
 	std::optional<WindowCandidateReceipt> Service::TryReadCandidateReceipt(WindowRole role, std::uint64_t revision) const { return impl_->TryReadCandidateReceipt(role, revision); }
 	void Service::RequestCancelCandidatePreservingReceipt(WindowRole role, std::uint64_t revision) noexcept { impl_->RequestCancelCandidatePreservingReceipt(role, revision); }
@@ -5192,6 +5155,11 @@ namespace Inkeys::Window
 	bool Service::SetClickThrough(WindowRole role, bool enabled,
 		std::function<bool()> stillDesired)
 	{ return impl_->SetClickThrough(role, enabled, std::move(stillDesired)); }
+	CommandReceipt Service::RequestSettingOwner(SettingOwnerIntent owner)
+	{
+		return impl_->RequestSettingOwner(owner);
+	}
+
 	bool Service::SetSettingOwnedByDrawpad(bool enabled)
 	{
 		return impl_->SetSettingOwnedByDrawpad(enabled);
@@ -5206,48 +5174,25 @@ namespace Inkeys::Window
 	bool Service::CompleteWorkspaceWindowPolicy(WorkspaceWindowPolicy policy,
 		const WorkspaceWindowPrepared& prepared, std::function<bool()> stillDesired)
 	{ return impl_->CompleteWorkspaceWindowPolicy(policy, prepared, std::move(stillDesired)); }
-		bool Service::EnterWhiteboardWindowMode(std::function<bool()> stillDesired)
-		{
-			return impl_->SetWhiteboardMode(true, std::move(stillDesired));
-		}
-		bool Service::LeaveWhiteboardWindowMode(std::function<bool()> stillDesired)
-		{
-			return impl_->SetWhiteboardMode(false, std::move(stillDesired));
-		}
 		bool Service::WhiteboardWindowMode() const noexcept
 		{
 			return impl_->WhiteboardWindowMode();
 		}
+		bool Service::WhiteboardWindowMinimized() const noexcept
+		{
+			return impl_->WhiteboardWindowMinimized();
+		}
 		bool Service::WhiteboardWindowGroupMinimized() const noexcept
 		{
-			return impl_->WhiteboardWindowGroupMinimized();
-		}
-		bool Service::DispatchWhiteboardClose(HWND hwnd) noexcept
-		{
-			return impl_->DispatchWhiteboardClose(hwnd);
-		}
-	bool Service::DispatchWhiteboardViewRequest(HWND hwnd, bool minimized) noexcept
-	{ return impl_->DispatchWhiteboardViewRequest(hwnd, minimized); }
-	bool Service::ConfirmWhiteboardWindowView(HWND hwnd, bool minimized) noexcept
-	{ return impl_->ConfirmWhiteboardWindowView(hwnd, minimized); }
-		bool Service::MinimizeWhiteboardWindowGroup()
-		{
-			return impl_->MinimizeWhiteboardWindowGroup();
-		}
-		bool Service::RestoreWhiteboardWindowGroup()
-		{
-			return impl_->RestoreWhiteboardWindowGroup();
-		}
-		bool Service::RequestWhiteboardActivation(std::function<bool()> stillDesired)
-		{
-			return impl_->RequestWhiteboardActivation(std::move(stillDesired));
+			// 桌面活动时，停放的白板按钮不能关闭桌面形状编辑器。
+			return WhiteboardWindowMode() && WhiteboardWindowMinimized();
 		}
 		bool Service::CancelPointerCapture()
 		{
 			return impl_->CancelPointerCapture();
 		}
-		bool Service::RequestTopmostRefresh(DWORD timeoutMilliseconds)
-		{ return impl_->RequestTopmostRefresh(timeoutMilliseconds); }
+		bool Service::RequestTopmostRefresh(RootRaiseTrigger trigger, DWORD timeoutMilliseconds)
+		{ return impl_->RequestTopmostRefresh(trigger, timeoutMilliseconds); }
 		void Service::SetTopmostRefreshObserver(std::function<void()> callback)
 		{
 			impl_->SetTopmostRefreshObserver(std::move(callback));

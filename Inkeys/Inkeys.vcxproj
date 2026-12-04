@@ -415,8 +415,6 @@
   </ItemDefinitionGroup>
   <ItemGroup>
 	<ClInclude Include="Inkeys\UI\Whiteboard\Whiteboard.Theme.h" />
-	<ClInclude Include="Inkeys\UI\Whiteboard\Whiteboard.PatternFollow.h" />
-	<ClInclude Include="Inkeys\UI\Whiteboard\Whiteboard.BackgroundState.h" />
 	<ClInclude Include="Inkeys\Drawing\Draw3\Draw3.WhiteboardModel.h" />
 	<ClInclude Include="Inkeys\Drawing\Draw3\Draw3.WhiteboardPattern.h" />
 	<ClInclude Include="Inkeys\UI\Freeze\Freeze.MagnifierCoordinator.h" />
@@ -467,7 +465,6 @@
     <ClInclude Include="additional\ziputils\unzip.h" />
     <ClInclude Include="additional\ziputils\zip.h" />
     <ClInclude Include="IdtConfiguration.h" />
-    <ClInclude Include="IdtFreezeFrame.h" />
     <ClInclude Include="IdtGuid.h" />
     <ClInclude Include="IdtI18n.h" />
     <ClInclude Include="IdtI18nLocales.h" />
@@ -477,6 +474,7 @@
     <ClInclude Include="Inkeys\Input\UiPointerInput.h" />
     <ClInclude Include="Inkeys\Input\UiPointerDiagnostics.h" />
     <ClInclude Include="Inkeys\Input\UiTouchRouting.h" />
+    <ClInclude Include="Inkeys\UI\Bar\Bar.RoutedInput.h" />
     <ClInclude Include="Inkeys\Window\Window.MessageDispatch.h" />
     <ClInclude Include="Inkeys\Window\Window.CandidateMailbox.h" />
     <ClInclude Include="Inkeys\Window\Window.CanvasPolicy.h" />
@@ -485,7 +483,9 @@
     <ClInclude Include="Inkeys\Window\Window.PresentationLease.h" />
     <ClInclude Include="Inkeys\Window\Window.SafetyOverride.h" />
     <ClInclude Include="Inkeys\Window\Window.ShellFullscreen.h" />
+    <ClInclude Include="Inkeys\Window\Window.Whiteboard.inl" />
     <ClInclude Include="Inkeys\Window\Window.ZOrderPolicy.h" />
+    <ClInclude Include="Inkeys\Window\Window.DiagnosticSnapshot.h" />
     <ClInclude Include="Inkeys\Helper\ShutdownSupervisor.h" />
     <ClInclude Include="Inkeys\Helper\FailedCleanupDeadline.h" />
     <ClInclude Include="Inkeys\Helper\Helper.Fatal.h" />
@@ -518,12 +518,16 @@
     <ClInclude Include="Inkeys\UI\Setting\Setting.HomeEntryCache.h" />
     <ClInclude Include="Inkeys\UI\Setting\Setting.Navigation.h" />
     <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.Bridge.h" />
+    <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.CacheRetirement.h" />
     <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.CursorSettings.h" />
     <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.HighlighterNib.h" />
     <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.SpeedEraser.h" />
     <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.EraserCursor.h" />
     <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.FrameOverlay.h" />
     <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.CanvasFrameView.h" />
+    <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.EnvironmentTarget.h" />
+    <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.PresentationLayers.h" />
+    <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.EnvironmentTransaction.h" />
     <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.PalmEraser.h" />
     <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.FrameLatencyGate.h" />
     <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.Win7DwmPolicy.h" />
@@ -535,7 +539,10 @@
     <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.DevicePerformanceLedger.h" />
     <ClInclude Include="Inkeys\Drawing\Draw3\Assets\EraserGripVisual.h" />
     <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.HiddenWindowTest.h" />
+    <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.ShapeEditorLayer.inl" />
+    <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.WhiteboardControlsHost.h" />
     <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.PresentationStorageTests.inl" />
+    <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.WhiteboardWindowTests.inl" />
     <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.ShapeRendererTests.h" />
     <ClInclude Include="..\inkStrokeModelerTest\draw3\shape_core.h" />
     <ClInclude Include="..\inkStrokeModelerTest\draw3\shape_uink_v11.inl" />
@@ -947,16 +954,11 @@
 	<ClCompile Include="Inkeys\UI\StartupPreview\StartupPreview.State.cpp" />
 	<ClCompile Include="Inkeys\UI\StartupPreview\StartupPreview.cppm" />
 	<ClCompile Include="Inkeys\UI\StartupPreview\StartupPreview.cpp" />
-	<ClCompile Include="Inkeys\UI\SelectionOverlay\SelectionOverlay.cppm" />
-	<ClCompile Include="Inkeys\UI\SelectionOverlay\SelectionOverlay.cpp" />
 	<ClCompile Include="Inkeys\UI\PageControl\PageControl.cppm" />
 	<ClCompile Include="Inkeys\UI\PageControl\PageControl.cpp" />
 	<ClCompile Include="Inkeys\UI\Ppt\Ppt.cppm" />
 	<ClCompile Include="Inkeys\UI\Ppt\Ppt.cpp" />
 	<ClCompile Include="Inkeys\UI\Whiteboard\Whiteboard.cppm" />
-	<ClCompile Include="Inkeys\UI\Whiteboard\Whiteboard.cpp">
-      <PreprocessorDefinitions Condition="'$(Configuration)'=='Debug'">INKEYS_WHITEBOARD_PATTERN_PROFILE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
-    </ClCompile>
 	<ClCompile Include="Inkeys\UI\MessageBox\MessageBox.cppm" />
 	<ClCompile Include="Inkeys\UI\MessageBox\MessageBox.cpp" />
 	<ClCompile Include="Inkeys\UI\MessageBox\MessageBox.Layout.cpp" />
@@ -995,7 +997,6 @@
     <ClInclude Include="Inkeys\UI\StartupPreview\StartupPreview.Drawing.h" />
     <ClInclude Include="Inkeys\UI\StartupPreview\StartupPreview.Effects.Drawing.h" />
     <ClInclude Include="Inkeys\UI\StartupPreview\StartupPreview.Effects.Policy.h" />
-    <ClCompile Include="IdtFreezeFrame.cpp" />
     <ClCompile Include="IdtGuid.cpp" />
     <ClCompile Include="IdtI18n.cpp" />
     <ClCompile Include="IdtImage.cpp" />
@@ -1188,6 +1189,9 @@
 	<ClCompile Include="Inkeys\Drawing\Draw3\Draw3.DesktopInkSnapshots.cppm"><CompileAs>CompileAsCppModule</CompileAs></ClCompile>
 	<ClCompile Include="Inkeys\Drawing\Draw3\Draw3.PagedInkStore.cpp" />
 	<ClCompile Include="Inkeys\Drawing\Draw3\Draw3.PagedInkStore.cppm"><CompileAs>CompileAsCppModule</CompileAs></ClCompile>
+	<ClCompile Include="Inkeys\Drawing\Draw3\Draw3.CanvasCommand.cppm"><CompileAs>CompileAsCppModule</CompileAs></ClCompile>
+	<ClCompile Include="Inkeys\Drawing\Draw3\Draw3.Environments.cppm"><CompileAs>CompileAsCppModule</CompileAs></ClCompile>
+	<ClCompile Include="Inkeys\Drawing\Draw3\Draw3.Background.cppm"><CompileAs>CompileAsCppModule</CompileAs></ClCompile>
 	<ClCompile Include="Inkeys\Drawing\Draw3\Draw3.PresentationPages.cpp" />
 	<ClCompile Include="Inkeys\Drawing\Draw3\Draw3.PresentationPages.cppm"><CompileAs>CompileAsCppModule</CompileAs></ClCompile>
     <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.CanvasDebug.cpp" />
@@ -1267,6 +1271,7 @@
     <ClCompile Include="..\inkStrokeModelerTestTests\shape_core_tests.cpp" />
     <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.RendererDebugOverlay.cpp" />
     <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.RendererPattern.cpp" />
+    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.D2DInteropTest.cpp" />
     <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.RendererSnapshot.cpp" />
     <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.RuntimeMetrics.cpp" />
     <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.RuntimeMetrics.cppm">
@@ -1276,6 +1281,7 @@
     <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.PalmEraser.cpp" />
     <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.StrokeGeometry.cpp" />
     <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.TransparentPresentation.cpp" />
+    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.WhiteboardControlsHost.cpp" />
     <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.TransparentPresentation.cppm">
       <CompileAs>CompileAsCppModule</CompileAs>
     </ClCompile>
@@ -1286,6 +1292,7 @@
     </ClCompile>
     <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.Bridge.cpp" />
     <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.HiddenWindowTest.cpp" />
+    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.CacheBudgetBenchmark.cpp" />
     <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.FailedCleanupFixture.cpp" />
     <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.PerformanceProbe.cpp" />
     <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.HistoryProbe.cpp" />
@@ -1302,6 +1309,8 @@
 	<Image Include="src\message_box\error.png" />
     <Image Include="src\icon.ico" />
     <Image Include="src\whiteboard.ico" />
+    <Image Include="src\cursor\handOpen.cur" />
+    <Image Include="src\cursor\handGrab.cur" />
     <Image Include="src\PluginFlag1.png" />
     <Image Include="src\PluginFlag2.png" />
     <Image Include="src\PluginFlag3.png" />

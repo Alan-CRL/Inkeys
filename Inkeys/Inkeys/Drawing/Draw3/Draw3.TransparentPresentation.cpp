@@ -8,6 +8,12 @@
 #include "../../../IdtStart.h"
 #include "Draw3.CompositionClock.h"
 #include "Draw3.FrameOverlay.h"
+#include "Draw3.HiddenWindowTest.h"
+#include "Draw3.EnvironmentTarget.h"
+#include "Draw3.PresentationLayers.h"
+#include "Draw3.ShapeInteraction.h"
+#include <memory>
+#include <chrono>
 #include "Draw3.Win7DwmPolicy.h"
 #include "Draw3.FrameLatencyGate.h"
 #include "Draw3.Presentation.h"
@@ -15,6 +21,7 @@
 #include "Draw3.UlwReadbackPacing.h"
 #include <algorithm>
 #include <array>
+#include <cassert>
 #include <atomic>
 #include <cstdio>
 #include <cstdint>
@@ -22,6 +29,9 @@
 #include <cwchar>
 #include <dcomp.h>
 #include <d3d11.h>
+#include <d2d1_1.h>
+#include <functional>
+#include <future>
 #include <DirectXMath.h>
 #include <dwmapi.h>
 #include <dxgi1_2.h>
@@ -32,6 +42,7 @@
 #include <string>
 #include <iostream>
 #include <limits>
+#include <new>
 #include <optional>
 #include <span>
 #include <sstream>
@@ -56,7 +67,13 @@
 module Inkeys.Drawing.Draw3.transparent_presentation;
 
 import Inkeys.Drawing.Draw3.diagnostics;
+import Inkeys.Drawing.Draw3.pen_cursor;
+import Inkeys.UI.Bar;
+import Inkeys.UI.UI3.DirtyRegion;
+import Inkeys.Drawing.Draw3.window_control;
 import Inkeys.Drawing.Draw3.dirty_region;
+import Inkeys.Drawing.Draw3.environments;
+import Inkeys.Drawing.Draw3.drawing_controller;
 
 namespace Inkeys::Drawing::Draw3
 {
@@ -67,6 +84,8 @@ namespace Inkeys::Drawing::Draw3
 		case TransparentPresentMode::UlwDirtyRect: return "UlwDirtyRect";
 		case TransparentPresentMode::DirectCompositionVisualTree: return "DirectCompositionVisualTree";
 		case TransparentPresentMode::DwmBlurBehind: return "Win7Dwm";
+		case TransparentPresentMode::OpaqueHwndFlip: return "OpaqueHwndFlip";
+		case TransparentPresentMode::OpaqueWin7Sequential: return "OpaqueWin7Sequential";
 		default: return "Unknown";
 		}
 	}
@@ -106,6 +125,11 @@ namespace Inkeys::Drawing::Draw3
 		bool IsDwmBlurBehindMode(TransparentPresentMode mode)
 		{
 			return mode == TransparentPresentMode::DwmBlurBehind;
+		}
+
+		bool IsOpaqueHwndMode(TransparentPresentMode mode)
+		{
+			return mode == TransparentPresentMode::OpaqueHwndFlip || mode == TransparentPresentMode::OpaqueWin7Sequential;
 		}
 
 		bool IsGpuMode(TransparentPresentMode mode)
@@ -255,7 +279,7 @@ namespace Inkeys::Drawing::Draw3
 			else clearMask |= WS_EX_NOREDIRECTIONBITMAP;
 			if (layered) setMask |= WS_EX_LAYERED;
 			else clearMask |= WS_EX_LAYERED;
-			return callbacks.setExtendedStyleFlags(callbacks.context, setMask, clearMask);
+			return callbacks.setExtendedStyleFlags(callbacks.context, window, setMask, clearMask);
 		}
 
 		struct UlwDirtyCopyResult
@@ -505,6 +529,7 @@ namespace Inkeys::Drawing::Draw3
 			Microsoft::WRL::ComPtr<ID3D11Texture2D> stagingTexture;
 			UINT stagingWidth = 0;
 			UINT stagingHeight = 0;
+			std::uint64_t stagingBytes = 0;
 			HDC memoryDC = nullptr;
 			HBITMAP dibBitmap = nullptr;
 			HGDIOBJ oldBitmap = nullptr;
@@ -731,8 +756,8 @@ namespace Inkeys::Drawing::Draw3
 
 			std::uint64_t ReadbackPayloadBytes() const noexcept
 			{
-				return (stagingTexture ? static_cast<std::uint64_t>(stagingWidth) * stagingHeight * 4 : 0) +
-					(stagingTextureAlt ? static_cast<std::uint64_t>(stagingWidth) * stagingHeight * 4 : 0) +
+				// 第二槽克隆第一槽的纹理描述；呈现热路径只读分配时记录的载荷。
+				return stagingBytes * (unsigned(bool(stagingTexture)) + unsigned(bool(stagingTextureAlt))) +
 					(dibBits ? static_cast<std::uint64_t>(dibWidth) * dibHeight * 4 : 0);
 			}
 
@@ -796,6 +821,7 @@ namespace Inkeys::Drawing::Draw3
 				}
 				stagingWidth = width;
 				stagingHeight = height;
+				stagingBytes = TexturePayloadBytes(stagingTexture.Get());
 				return true;
 			}
 
@@ -1163,13 +1189,16 @@ namespace Inkeys::Drawing::Draw3
 			}
 
 			// 同步读回（辅助输出、异步关闭或熔断）：单 Staging，拷贝后阻塞 Map，每帧提交。
-			bool PresentSync(ID3D11Texture2D* finalTexture, DirtyRegion region, bool presentFull)
+			bool PresentSync(ID3D11Texture2D* finalTexture, DirtyRegion region, bool presentFull, bool atomicLayers = false)
 			{
 				lastObservation = {};
 				lastObservation.ulw = true;
 				lastObservation.usedDirtyRect = !presentFull && !forceFullUlwUpdate;
 				RECT copyBounds = {};
+				const RECT required = region.Bounds();
 				if (PrepareFrame(finalTexture, region, presentFull, false, copyBounds) == FramePrepare::Failed) return false;
+				// Resize 夹在画层与提交之间时，不能只显示/发布同一块的一部分。
+				if (atomicLayers && (required.right > copyBounds.right || required.bottom > copyBounds.bottom)) return false;
 				lastObservation.usedDirtyRect = !presentFull && !forceFullUlwUpdate;
 				if (region.Empty())
 				{
@@ -1177,7 +1206,7 @@ namespace Inkeys::Drawing::Draw3
 					return true;
 				}
 				const Commit issued{ true, 0, region, presentFull,
-					multiStepCommitEnabled.load(std::memory_order_relaxed), QpcMilliseconds() };
+					!atomicLayers && multiStepCommitEnabled.load(std::memory_order_relaxed), QpcMilliseconds() };
 				IssueCopy(finalTexture, issued);
 				return CompleteCommit(issued, true, CompletionPoint::Sync).ok;
 			}
@@ -1460,6 +1489,207 @@ namespace Inkeys::Drawing::Draw3
 			return true;
 		}
 
+		HRESULT PaintLayerTile(ID2D1DeviceContext* dc, std::uint64_t generation, POINT offset, SIZE request,
+			SIZE extent, LayerKind kind, size_t index, const LayerPainter& paint)
+		{
+			D2D1_MATRIX_3X2_F transform;
+			dc->GetTransform(&transform);
+			const auto units = dc->GetUnitMode();
+			dc->SetUnitMode(D2D1_UNIT_MODE_PIXELS);
+			dc->SetTransform(D2D1::Matrix3x2F::Translation(float(offset.x), float(offset.y)));
+			// DComp 可能返回图集内偏移，普通纹理的偏移为零。只清本次请求的矩形。
+			dc->PushAxisAlignedClip(D2D1::RectF(0, 0, float(request.cx), float(request.cy)), D2D1_ANTIALIAS_MODE_ALIASED);
+			dc->Clear(D2D1::ColorF(0, 0, 0, 0));
+			dc->PushAxisAlignedClip(D2D1::RectF(0, 0, float(extent.cx), float(extent.cy)), D2D1_ANTIALIAS_MODE_ALIASED);
+			HRESULT painted;
+			try { painted = paint(kind, index, dc, generation); }
+			catch (...) { painted = E_FAIL; }
+			dc->PopAxisAlignedClip();
+			dc->PopAxisAlignedClip();
+			dc->SetTransform(transform);
+			dc->SetUnitMode(units);
+			return painted;
+		}
+
+		HRESULT ResolveTileCapacities(Layers::LayerTable& table)
+		{
+			for (auto& slot : table.layers)
+			{
+				if (!slot) continue;
+				for (auto& tile : slot->tiles)
+				{
+					const auto width = std::int64_t(tile.bounds.right) - tile.bounds.left;
+					const auto height = std::int64_t(tile.bounds.bottom) - tile.bounds.top;
+					constexpr auto limit = (std::numeric_limits<LONG>::max)();
+					if (width <= 0 || height <= 0 || width > limit || height > limit) return E_INVALIDARG;
+					tile.capacity = Layers::ResolveLayerCapacity(tile.capacity, {LONG(width), LONG(height)}, slot->sleep.sleeping);
+				}
+			}
+			return S_OK;
+		}
+
+		struct ManualTile
+		{
+			Microsoft::WRL::ComPtr<ID3D11Texture2D> texture;
+			Microsoft::WRL::ComPtr<ID2D1Bitmap1> bitmap;
+			std::uint64_t generation = 0;
+
+			HRESULT BindBitmap(ID2D1DeviceContext* dc, std::uint64_t deviceGeneration)
+			{
+				if (bitmap && generation == deviceGeneration) return S_OK;
+				Microsoft::WRL::ComPtr<IDXGISurface> surface;
+				HRESULT hr = texture.As(&surface);
+				if (SUCCEEDED(hr)) hr = dc->CreateBitmapFromDxgiSurface(surface.Get(),
+					D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_NONE,
+						D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96, 96),
+					bitmap.ReleaseAndGetAddressOf());
+				if (SUCCEEDED(hr)) generation = deviceGeneration;
+				return hr;
+			}
+		};
+		using ManualTiles = std::array<std::vector<ManualTile>, Layers::order.size()>;
+
+		HRESULT DrawTileDebugFrames(ID2D1DeviceContext* dc, const LayerTile& tile, POINT origin, RECT clip)
+		{
+			if (!tile.debug.showCapacity) return S_OK;
+			namespace ui = Inkeys::UI::UI3;
+			const RECT extent{0, 0, tile.bounds.right - tile.bounds.left, tile.bounds.bottom - tile.bounds.top};
+			const RECT capacity{0, 0, tile.capacity.cx, tile.capacity.cy};
+			const auto damage = ui::ResolveDebugDamage(tile.debug.damage, {}, {}, {}, true, tile.debug.finalFrame, extent);
+			const auto boundary = ui::ResolveDebugFrameRect(capacity, capacity, ui::DebugWindowFrameInset);
+			Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> brush;
+			const HRESULT hr = dc->CreateSolidColorBrush(D2D1::ColorF(0, 0, 0), brush.GetAddressOf());
+			if (FAILED(hr)) return hr;
+			D2D1_MATRIX_3X2_F transform;
+			dc->GetTransform(&transform);
+			const auto units = dc->GetUnitMode();
+			const auto aa = dc->GetAntialiasMode();
+			dc->SetUnitMode(D2D1_UNIT_MODE_PIXELS);
+			dc->SetTransform(D2D1::Matrix3x2F::Identity());
+			dc->PushAxisAlignedClip(D2D1::RectF(float(clip.left), float(clip.top), float(clip.right), float(clip.bottom)),
+				D2D1_ANTIALIAS_MODE_ALIASED);
+			dc->SetTransform(D2D1::Matrix3x2F::Translation(float(origin.x), float(origin.y)));
+			dc->SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
+			const auto stroke = [&](const ui::DebugFrameRect& frame, COLORREF color)
+			{
+				if (!frame.Visible()) return;
+				brush->SetColor(D2D1::ColorF(float(GetRValue(color)) / 255, float(GetGValue(color)) / 255,
+					float(GetBValue(color)) / 255));
+				dc->DrawRectangle(D2D1::RectF(frame.left, frame.top, frame.right, frame.bottom), brush.Get(), ui::DebugFrameWidth);
+			};
+			stroke(damage.frame, ui::ResolveDebugFrameColor(tile.debug.finalFrame));
+			stroke(boundary, ui::DebugTextureBoundaryColor);
+			dc->PopAxisAlignedClip();
+			dc->SetAntialiasMode(aa);
+			dc->SetTransform(transform);
+			dc->SetUnitMode(units);
+			return S_OK;
+		}
+
+		HRESULT DrawManualTiles(ID2D1DeviceContext* dc, std::uint64_t generation, const Layers::LayerTable& table,
+			ManualTiles& tiles, std::span<const RECT> damage, bool committedOnly)
+		{
+			const auto units = dc->GetUnitMode();
+			const auto blend = dc->GetPrimitiveBlend();
+			D2D1_MATRIX_3X2_F transform;
+			dc->GetTransform(&transform);
+			dc->SetUnitMode(D2D1_UNIT_MODE_PIXELS);
+			dc->SetTransform(D2D1::Matrix3x2F::Identity());
+			dc->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
+			HRESULT drawn = S_OK;
+			for (const RECT rect : damage)
+				if (!table.DrawIntersecting(rect, [&](LayerKind kind, size_t j, const LayerTile& tile, RECT clip)
+				{
+					auto& gpu = tiles[static_cast<size_t>(kind)][j];
+					drawn = gpu.BindBitmap(dc, generation);
+					if (FAILED(drawn)) return false;
+					const auto dest = D2D1::RectF(float(clip.left), float(clip.top), float(clip.right), float(clip.bottom));
+					const auto source = D2D1::RectF(float(clip.left - tile.bounds.left), float(clip.top - tile.bounds.top),
+						float(clip.right - tile.bounds.left), float(clip.bottom - tile.bounds.top));
+					dc->DrawBitmap(gpu.bitmap.Get(), &dest, 1.0f,
+						D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, &source, nullptr);
+					return true;
+				},committedOnly)) break;
+			// 调试框最后绘制，严格裁到本次恢复的输出区，不污染干净底图。
+			if (SUCCEEDED(drawn))
+				for (const RECT rect : damage)
+					if (!table.DrawIntersecting(rect, [&](LayerKind, size_t, const LayerTile& tile, RECT clip)
+					{
+						drawn = DrawTileDebugFrames(dc, tile, {tile.bounds.left, tile.bounds.top}, clip);
+						return SUCCEEDED(drawn);
+					}, committedOnly, true)) break;
+			dc->SetPrimitiveBlend(blend);
+			dc->SetTransform(transform);
+			dc->SetUnitMode(units);
+			return drawn;
+		}
+
+		HRESULT PaintManualTile(ManualTile& tile, const LayerTile& desired, LayerKind kind, size_t index,
+			InkRenderer& renderer, GraphicsDeviceResources& graphics, const LayerPainter& paint,
+			const CursorTilePainter& cursorPaint)
+		{
+			const bool nativeCursor = kind == LayerKind::Cursor && cursorPaint;
+			if (!paint && !nativeCursor) return E_UNEXPECTED;
+			D3D11_TEXTURE2D_DESC desc{};
+			desc.Width = UINT(desired.capacity.cx);
+			desc.Height = UINT(desired.capacity.cy);
+			desc.ArraySize = desc.MipLevels = desc.SampleDesc.Count = 1;
+			desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+			desc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+			ManualTile next;
+			HRESULT hr = graphics.device->CreateTexture2D(&desc, nullptr, next.texture.GetAddressOf());
+			const SIZE extent{desired.bounds.right - desired.bounds.left, desired.bounds.bottom - desired.bounds.top};
+			if (SUCCEEDED(hr) && nativeCursor)
+				hr = renderer.DrawCursorTile(next.texture.Get(), 0, {}, desired.capacity, extent, [&] { return cursorPaint(index); });
+			else if (SUCCEEDED(hr)) hr = renderer.DrawD2DToTexture(graphics, next.texture.Get(),
+				[&](ID2D1DeviceContext* dc, std::uint64_t generation)
+				{
+					return PaintLayerTile(dc, generation, {}, desired.capacity, extent, kind, index, paint);
+				});
+			if (SUCCEEDED(hr)) tile = std::move(next);
+			return hr;
+		}
+
+		struct DCompLayerTile
+		{
+			Microsoft::WRL::ComPtr<IDCompositionVisual> visual;
+			Microsoft::WRL::ComPtr<IDCompositionSurface> surface;
+			SIZE capacity{};
+		};
+		struct PreparedLayer
+		{
+			std::vector<ManualTile> manual;
+			std::vector<DCompLayerTile> dcomp;
+			bool ready = false;
+		};
+
+		struct DCompLayer
+		{
+			Microsoft::WRL::ComPtr<IDCompositionVisual> container;
+			std::vector<DCompLayerTile> tiles;
+		};
+
+		// 只由本翻译单元内的自检安装；读回发生在真实绘制之后、归还更新对象之前。
+		struct LayerTestProbe
+		{
+			unsigned failCommits = 0;
+			std::uint64_t commitsBeforeHandoffFlush = 0, presentsAtCommit = 0;
+			std::shared_future<void> holdRetirement;
+			std::vector<LayerKind> detached;
+			struct Link
+			{
+				IDCompositionVisual* parent;
+				IDCompositionVisual* child;
+				BOOL above;
+				IDCompositionVisual* relative;
+			};
+			std::vector<Link> links;
+			std::vector<LayerKind> attached;
+			std::vector<LayerKind> tileAttachments;
+			std::vector<LayerKind> offsets;
+			std::function<HRESULT(LayerKind, size_t, IDXGISurface*, POINT, SIZE, bool)> inspect;
+		};
+
 		struct DirectCompositionPresenter
 		{
 			HWND window = nullptr;
@@ -1468,6 +1698,192 @@ namespace Inkeys::Drawing::Draw3
 			Microsoft::WRL::ComPtr<IDCompositionDevice> compositionDevice;
 			Microsoft::WRL::ComPtr<IDCompositionTarget> compositionTarget;
 			Microsoft::WRL::ComPtr<IDCompositionVisual> rootVisual;
+			Microsoft::WRL::ComPtr<IDCompositionVisual> canvas;
+			std::array<DCompLayer, Layers::order.size()> upper;
+			std::uint64_t commitCount = 0;
+			bool updating = false, retiring = false;
+			DWORD ownerThread = 0;
+			LayerTestProbe* probe = nullptr;
+
+			std::uint64_t LayerBytes() const noexcept
+			{
+				std::uint64_t bytes = 0;
+				for (const auto& layer : upper)
+					for (const auto& tile : layer.tiles)
+						if (tile.surface) bytes += std::uint64_t(tile.capacity.cx) * tile.capacity.cy * 4;
+				return bytes;
+			}
+
+			HRESULT UpdateTile(DCompLayerTile& gpu, bool first, SIZE extent, const LayerTile& tile,
+				LayerKind kind, size_t index, InkRenderer& renderer, GraphicsDeviceResources& graphics,
+				const LayerPainter& paint, const CursorTilePainter& cursorPaint)
+			{
+				assert(!updating && ownerThread == GetCurrentThreadId());
+				assert(extent.cx > 0 && extent.cy > 0 && extent.cx <= gpu.capacity.cx && extent.cy <= gpu.capacity.cy);
+				const bool nativeCursor = kind == LayerKind::Cursor && cursorPaint;
+				if (updating || (!paint && !nativeCursor)) return E_UNEXPECTED;
+				const SIZE request = first || tile.debug.showCapacity ? gpu.capacity : extent;
+				const RECT region{0, 0, request.cx, request.cy};
+				POINT offset{};
+				Microsoft::WRL::ComPtr<IDXGISurface> surface;
+				HRESULT hr = gpu.surface->BeginDraw(first ? nullptr : &region, IID_PPV_ARGS(surface.GetAddressOf()), &offset);
+				if (FAILED(hr)) return hr;
+				updating = true;
+				try
+				{
+					if (nativeCursor)
+					{
+						Microsoft::WRL::ComPtr<IDXGISurface2> drawable;
+						Microsoft::WRL::ComPtr<ID3D11Texture2D> texture;
+						UINT subresource = 0;
+						hr = surface.As(&drawable);
+						if (SUCCEEDED(hr)) hr = drawable->GetResource(IID_PPV_ARGS(texture.GetAddressOf()), &subresource);
+						if (SUCCEEDED(hr) && tile.alignPixelQuads && ((offset.x | offset.y) & 1))
+						{
+							// fwidth 按 2×2 像素组求导。图集若以奇数像素起始，先在偶数原点绘制再原样拷入。
+							D3D11_TEXTURE2D_DESC desc{};
+							desc.Width = UINT(request.cx);
+							desc.Height = UINT(request.cy);
+							desc.ArraySize = desc.MipLevels = desc.SampleDesc.Count = 1;
+							desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+							desc.BindFlags = D3D11_BIND_RENDER_TARGET;
+							Microsoft::WRL::ComPtr<ID3D11Texture2D> aligned;
+							hr = graphics.device->CreateTexture2D(&desc, nullptr, aligned.GetAddressOf());
+							if (SUCCEEDED(hr)) hr = renderer.DrawCursorTile(aligned.Get(), 0, {}, request, extent,
+								[&] { return cursorPaint(index); });
+							if (SUCCEEDED(hr)) graphics.context->CopySubresourceRegion(texture.Get(), subresource,
+								UINT(offset.x), UINT(offset.y), 0, aligned.Get(), 0, nullptr);
+						}
+						else if (SUCCEEDED(hr)) hr = renderer.DrawCursorTile(texture.Get(), subresource, offset, request, extent,
+							[&] { return cursorPaint(index); });
+					}
+					if (SUCCEEDED(hr) && (!nativeCursor || tile.debug.showCapacity))
+						hr = renderer.DrawD2DToSurface(graphics, surface.Get(), [&](ID2D1DeviceContext* dc, std::uint64_t generation)
+						{
+							if (!nativeCursor)
+							{
+								const HRESULT painted = PaintLayerTile(dc, generation, offset, request, extent, kind, index, paint);
+								if (FAILED(painted)) return painted;
+							}
+							return DrawTileDebugFrames(dc, tile, offset,
+								{offset.x, offset.y, offset.x + request.cx, offset.y + request.cy});
+						});
+					if (SUCCEEDED(hr) && probe && probe->inspect)
+						hr = probe->inspect(kind, index, surface.Get(), offset, request, first);
+				}
+				catch (...) { hr = E_FAIL; }
+				surface.Reset();
+				const HRESULT ended = gpu.surface->EndDraw();
+				updating = false;
+				return FAILED(ended) ? ended : hr;
+			}
+
+			HRESULT Attach(IDCompositionVisual* parent, IDCompositionVisual* child, BOOL above, IDCompositionVisual* relative)
+			{
+				const HRESULT hr = parent->AddVisual(child, above, relative);
+				if (SUCCEEDED(hr) && probe) probe->links.push_back({parent, child, above, relative});
+				return hr;
+			}
+
+			HRESULT SetLayerTree(bool populated, IDXGISwapChain1* chain)
+			{
+				HRESULT hr = rootVisual->RemoveAllVisuals();
+				if (FAILED(hr)) return hr;
+				upper = {};
+				canvas.Reset();
+				if (!populated) return rootVisual->SetContent(chain);
+				hr = rootVisual->SetContent(nullptr);
+				if (SUCCEEDED(hr)) hr = compositionDevice->CreateVisual(canvas.GetAddressOf());
+				if (SUCCEEDED(hr)) hr = canvas->SetContent(chain);
+				if (SUCCEEDED(hr)) hr = Attach(rootVisual.Get(), canvas.Get(), FALSE, nullptr);
+				auto* previous = canvas.Get();
+				for (auto kind : Layers::order)
+				{
+					auto& group = upper[static_cast<size_t>(kind)].container;
+					if (SUCCEEDED(hr)) hr = compositionDevice->CreateVisual(group.GetAddressOf());
+					if (SUCCEEDED(hr)) hr = Attach(rootVisual.Get(), group.Get(), TRUE, previous);
+					if (FAILED(hr)) break;
+					if (probe) probe->attached.push_back(kind);
+					previous = group.Get();
+				}
+				return hr;
+			}
+
+			HRESULT ApplyLayer(size_t index, Layers::LayerTable& table, bool full, bool hidden, const PreparedLayer& prepared,
+				InkRenderer& renderer, GraphicsDeviceResources& graphics, const LayerPainter& paint,
+				const CursorTilePainter& cursorPaint)
+			{
+				const auto kind = Layers::order[index];
+				const auto& slot = table.layers[index];
+				auto& group = upper[index];
+				const auto& old = table.Committed(kind).tiles;
+				const size_t count = slot ? slot->tiles.size() : 0;
+				bool attach = full || count != group.tiles.size();
+				for (size_t i = 0; !attach && i < count; ++i)
+					attach = (slot->tiles[i].visible && !hidden) != old[i].visible;
+				if (attach)
+				{
+					const HRESULT hr = group.container->RemoveAllVisuals();
+					if (FAILED(hr)) return hr;
+					if (probe) probe->detached.push_back(kind);
+					group.tiles.resize(count);
+				}
+				for (size_t i = 0; i < count; ++i)
+				{
+					const auto& tile = slot->tiles[i];
+					const RECT bounds = tile.bounds;
+					const SIZE extent{bounds.right - bounds.left, bounds.bottom - bounds.top};
+					auto& gpu = group.tiles[i];
+					const bool first = !gpu.surface || tile.capacity.cx != gpu.capacity.cx || tile.capacity.cy != gpu.capacity.cy;
+					const bool sizeChanged = full || i >= old.size() || tile.debug.showCapacity != old[i].debug.showCapacity ||
+						extent.cx != old[i].bounds.right - old[i].bounds.left || extent.cy != old[i].bounds.bottom - old[i].bounds.top;
+					HRESULT hr = S_OK;
+					if (!gpu.visual) hr = compositionDevice->CreateVisual(gpu.visual.GetAddressOf());
+					const bool prepainted = i < prepared.dcomp.size() && prepared.dcomp[i].surface;
+					if (SUCCEEDED(hr) && prepainted)
+					{
+						gpu.surface = prepared.dcomp[i].surface;
+						gpu.capacity = prepared.dcomp[i].capacity;
+						hr = gpu.visual->SetContent(gpu.surface.Get());
+					}
+					else if (SUCCEEDED(hr) && first)
+					{
+						hr = compositionDevice->CreateSurface(tile.capacity.cx, tile.capacity.cy, DXGI_FORMAT_B8G8R8A8_UNORM,
+							DXGI_ALPHA_MODE_PREMULTIPLIED, gpu.surface.ReleaseAndGetAddressOf());
+						if (SUCCEEDED(hr))
+						{
+							gpu.capacity = tile.capacity;
+							hr = gpu.visual->SetContent(gpu.surface.Get());
+						}
+					}
+					if (SUCCEEDED(hr) && !prepainted && (first || sizeChanged || Layers::TileNeedsRaster(tile, old[i]) ||
+						(tile.debug.showCapacity && (tile.debug.finalFrame != old[i].debug.finalFrame ||
+							!EqualRect(&tile.debug.damage, &old[i].debug.damage)))))
+						hr = table.MeasureTile(kind, i, [&] {
+							return UpdateTile(gpu, first, extent, tile, kind, i, renderer, graphics, paint, cursorPaint);
+						});
+					if (SUCCEEDED(hr) && (first || sizeChanged))
+					{
+						const SIZE visible = tile.debug.showCapacity ? tile.capacity : extent;
+						hr = gpu.visual->SetClip(D2D1::RectF(0, 0, float(visible.cx), float(visible.cy)));
+					}
+					if (SUCCEEDED(hr) && (full || i >= old.size() || bounds.left != old[i].bounds.left || bounds.top != old[i].bounds.top))
+					{
+						hr = gpu.visual->SetOffsetX(float(bounds.left));
+						if (SUCCEEDED(hr)) hr = gpu.visual->SetOffsetY(float(bounds.top));
+						if (SUCCEEDED(hr) && probe) probe->offsets.push_back(kind);
+					}
+					if (SUCCEEDED(hr) && attach && tile.visible && !hidden)
+					{
+						// NULL + FALSE 插在所有现有子节点之上，块内 Z 序与数组顺序一致。
+						hr = Attach(group.container.Get(), gpu.visual.Get(), FALSE, nullptr);
+						if (SUCCEEDED(hr) && probe) probe->tileAttachments.push_back(kind);
+					}
+					if (FAILED(hr)) return hr;
+				}
+				return S_OK;
+			}
+
 			using CreateDeviceFunction = HRESULT(WINAPI*)(IDXGIDevice*, REFIID, void**);
 
 			~DirectCompositionPresenter()
@@ -1478,18 +1894,24 @@ namespace Inkeys::Drawing::Draw3
 			bool Reset()
 			{
 				phaseClock = {};
-				if (compositionTarget)
+				if (compositionTarget && !retiring)
 					(void)compositionTarget->SetRoot(nullptr);
 				if (compositionDevice)
 				{
 					// 先把 visual tree 从外部 HWND 解挂；退休等待有界，超时不得复用旧表面或启动第二退休 worker。
 					const auto device = compositionDevice;
-					const auto retired = WaitForDCompRetirement([device]
+					retiring = true;
+					const auto gate = probe ? probe->holdRetirement : std::shared_future<void>{};
+					const auto retired = WaitForDCompRetirement([device, gate]
 					{
+						if (gate.valid()) gate.wait();
 						return SUCCEEDED(device->Commit()) && SUCCEEDED(device->WaitForCommitCompletion());
 					});
 					if (retired != DCompRetirementResult::Completed) return false;
 				}
+				retiring = false;
+				upper = {};
+				canvas.Reset();
 				rootVisual.Reset();
 				compositionTarget.Reset();
 				compositionDevice.Reset();
@@ -1497,12 +1919,8 @@ namespace Inkeys::Drawing::Draw3
 				return true;
 			}
 
-			HRESULT Initialize(HWND inputWindow, IDXGIDevice* dxgiDevice, IDXGISwapChain1* swapChain, const char*& stage)
+			HRESULT CreateDevice(IDXGIDevice* dxgiDevice, const char*& stage)
 			{
-				// TryInitialize 已退休旧 presenter 并经 Window Service 核对窗口样式。
-				window = inputWindow;
-				stage = "DComp initialization";
-				if (!window || !dxgiDevice || !swapChain) return E_INVALIDARG;
 				stage = "LoadLibrary(dcomp.dll)";
 				if (!dcompModule) dcompModule = LoadSystemLibrary(L"dcomp.dll");
 				if (!dcompModule)
@@ -1521,6 +1939,17 @@ namespace Inkeys::Drawing::Draw3
 				HRESULT hr = createDevice(dxgiDevice, __uuidof(IDCompositionDevice),
 					reinterpret_cast<void**>(compositionDevice.ReleaseAndGetAddressOf()));
 				if (FAILED(hr) || !compositionDevice) return FAILED(hr) ? hr : E_UNEXPECTED;
+				return S_OK;
+			}
+
+			HRESULT Initialize(HWND inputWindow, IDXGIDevice* dxgiDevice, IDXGISwapChain1* swapChain, const char*& stage)
+			{
+				window = inputWindow;
+				ownerThread = GetCurrentThreadId();
+				stage = "DComp initialization";
+				if (!window || !dxgiDevice || !swapChain) return E_INVALIDARG;
+				HRESULT hr = CreateDevice(dxgiDevice, stage);
+				if (FAILED(hr)) return hr;
 				stage = "IDCompositionDevice::CreateTargetForHwnd";
 				hr = compositionDevice->CreateTargetForHwnd(window, TRUE, compositionTarget.ReleaseAndGetAddressOf());
 				if (FAILED(hr)) return hr;
@@ -1590,10 +2019,90 @@ namespace Inkeys::Drawing::Draw3
 		return IsDirectCompositionMode(kPreferredTransparentPresentMode) && SUCCEEDED(CheckDirectCompositionApi(stage)); // 只有首选 DComp 且 API 存在时才预置扩展样式。
 	}
 
+	Targets::WhiteboardRoute ProbeWhiteboardRoute(GraphicsDeviceResources& graphics)
+	{
+		const bool flipPlatform = !IsBelowWindows8();
+		bool composition = false;
+		if (flipPlatform && graphics.dxgiDevice)
+		{
+			const char* stage = nullptr;
+			DirectCompositionPresenter probe;
+			composition = SUCCEEDED(probe.CreateDevice(graphics.dxgiDevice.Get(), stage));
+			// 尚未创建树或发出 Commit，探测设备可直接释放。
+			probe.compositionDevice.Reset();
+		}
+		return Targets::SelectWhiteboardRoute(flipPlatform, composition);
+	}
+
 	struct TransparentPresentationController::Impl
 	{
-		HWND primaryWindow = nullptr;
-		HWND selectionWindow = nullptr;
+		EnvironmentTarget windowTarget;
+		Targets::WhiteboardRoute boardRoute = Targets::WhiteboardRoute::Unavailable;
+		PresentationTarget sceneTarget;
+		ManualTiles manualTiles;
+		std::array<PreparedLayer, Layers::order.size()> prepared;
+		std::array<bool, Layers::order.size()> deferred{};
+		struct WorkSubmission
+		{
+			Impl& p;
+			std::array<std::uint64_t, Layers::order.size()> prior{};
+			std::uint64_t priorRejections;
+			const DCompScrollRect* scroll;
+			explicit WorkSubmission(Impl& state, const DCompScrollRect* scrollRequest = nullptr) : p(state), scroll(scrollRequest)
+			{
+				auto& table = p.sceneTarget.upperLayers;
+				priorRejections = table.RejectionCount();
+				table.deferred = std::exchange(p.deferred, {});
+				for (auto kind : Layers::order) prior[static_cast<size_t>(kind)] = table.Committed(kind).revision;
+			}
+			~WorkSubmission()
+			{
+				auto& table = p.sceneTarget.upperLayers;
+				// 只退休本次提交真正拒收的候选；已经重画的重试批次可跨过纯画布提交。
+				const bool rejected = table.RejectionCount() != priorRejections;
+				if (rejected && p.controlsRejected) p.controlsRejected();
+				for (auto kind : Layers::order)
+				{
+					const auto i = static_cast<size_t>(kind);
+					if (p.prepared[i].ready && (prior[i] != table.Committed(kind).revision || rejected)) p.prepared[i] = {};
+				}
+				// 滚动被拒后同轮会重画整帧，重提不能意外带上预算外的候选。
+				if (scroll && scroll->retryFull) p.deferred = table.deferred;
+				table.deferred = {};
+			}
+		};
+		Microsoft::WRL::ComPtr<ID3D11Texture2D> cleanCanvas;
+		Microsoft::WRL::ComPtr<ID3D11RenderTargetView> cleanCanvasView;
+		Layers::CleanCanvasLifetime cleanLifetime;
+		double layerReportMs = 0.0;
+
+		void ReleaseCleanCanvas() noexcept
+		{
+			if (cleanCanvas && sceneTarget.upperLayers.diagnostics.enabled)
+				++sceneTarget.upperLayers.diagnostics.cleanReleased;
+			cleanCanvas.Reset();
+			cleanCanvasView.Reset();
+			flipDamage = {};
+			flipBuffer = 0;
+		}
+		bool canvasNeedsFull = false, manualSelection = false;
+		bool cleanInitialized = false;
+		RECT manualRetryBounds{};
+		std::array<Layers::ManualDamage, 2> flipDamage{};
+		size_t flipBuffer = 0;
+		LayerPainter layerPainter;
+		LayerPainter controlsPainter;
+		bool rejectControlsCommit = false;
+		WhiteboardControlsTestProbe* captureProbe = nullptr;
+		std::function<bool(PresentationLayer&)> beginControlsBatch;
+		std::function<void(size_t, HRESULT)> controlsDrawEnded;
+		std::function<void()> controlsRejected;
+		const LayerPainter& Painter(LayerKind kind) const noexcept
+		{
+			return kind == LayerKind::Controls && controlsPainter ? controlsPainter : layerPainter;
+		}
+		std::function<void(HRESULT)> shapeDrawEnded;
+		CursorTilePainter cursorTilePainter;
 		GraphicsDeviceResources* graphics = nullptr;
 		InkRenderer* renderer = nullptr;
 		TransparentPresentationCallbacks callbacks = {};
@@ -1713,12 +2222,12 @@ namespace Inkeys::Drawing::Draw3
 					ulwRefreshSource = "dwm";
 				}
 			}
-			if (ulwRefreshMs <= 0.0 && primaryWindow)
+			if (ulwRefreshMs <= 0.0 && windowTarget.primary)
 			{
 				// DWM 未合成（Win7 Basic/经典主题/DWM 未运行）时 GDI 直接画屏，用窗口所在显示器的刷新率节流。
 				MONITORINFOEXW monitor = {};
 				monitor.cbSize = sizeof(monitor);
-				const HMONITOR handle = MonitorFromWindow(primaryWindow, MONITOR_DEFAULTTONEAREST);
+				const HMONITOR handle = MonitorFromWindow(windowTarget.primary, MONITOR_DEFAULTTONEAREST);
 				if (handle && GetMonitorInfoW(handle, &monitor))
 				{
 					const double refreshHz = MonitorModeRefreshHz(monitor.szDevice);
@@ -1793,8 +2302,8 @@ namespace Inkeys::Drawing::Draw3
 				[this, policy, countable, &gpuBusyTimeout]() noexcept
 				{
 					// 等待期间窗口可能转为隐藏/最小化或进入交接：超时后重新检查，按排除处理；非计数状态清零 5 秒忙计时。
-					if (countable && (dcompHandoffBarrier.pendingOutputRevision != 0 || !IsWindowVisible(primaryWindow) ||
-						IsIconic(primaryWindow)))
+					if (countable && (dcompHandoffBarrier.pendingOutputRevision != 0 || !IsWindowVisible(windowTarget.primary) ||
+						IsIconic(windowTarget.primary)))
 					{
 						frameLatencyGpuBusySinceMs = 0.0;
 						return FrameLatencyTimeoutPolicy::Exclude;
@@ -1975,8 +2484,9 @@ namespace Inkeys::Drawing::Draw3
 				}
 				else if (SUCCEEDED(result))
 				{
-					text << "主画布呈现：" << (IsDirectCompositionMode(activeMode) ? "DirectComposition" : "Win7Dwm")
-						<< "\n辅助前置表面：UpdateLayeredWindow (ULW)\n交换链类型：" << (IsDirectCompositionMode(activeMode) ? "Composition" : "HWND")
+					text << "主画布呈现：" << (IsDirectCompositionMode(activeMode) ? "DirectComposition" : TransparentPresentModeName(activeMode))
+						<< (windowTarget.kind == TargetPresentationKind::OpaqueWindow ? "\n辅助前置表面：由画布承担" : "\n辅助前置表面：UpdateLayeredWindow (ULW)")
+						<< "\n交换链类型：" << (IsDirectCompositionMode(activeMode) ? "Composition" : "HWND")
 						<< "\n" << FormatDiagnosticSwapChain(description, waitableSwapChain);
 				}
 				else text << "窗口呈现与交换链：不可用（HRESULT：" << FormatDiagnosticHResult(result) << "）\n";
@@ -1990,6 +2500,38 @@ namespace Inkeys::Drawing::Draw3
 		DirectCompositionPresenter directCompositionPresenter;
 		DwmBlurBehindPresenter dwmBlurPresenter;
 
+		bool environmentHandoff = false, environmentFrameSubmitted = false, environmentFrameOccluded = false;
+		bool whiteboardLayerFailureLogged = false;
+
+		const char* WhiteboardLogPrefix() const noexcept
+		{
+			static constexpr auto prefix = Inkeys::UI::Bar::FormatBarLogPrefix(
+				Inkeys::UI::Bar::BarWorkspaceTrim::Whiteboard, Bridge::Workspace::Whiteboard);
+			return windowTarget.kind == TargetPresentationKind::OpaqueWindow ? prefix.data() : "";
+		}
+
+		void LogTargetFailure(const char* stage, HRESULT result) const noexcept
+		{
+			if (windowTarget.kind == TargetPresentationKind::OpaqueWindow)
+			{
+				const auto text = Inkeys::UI::Bar::FormatWhiteboardBarFault(stage, static_cast<std::uint32_t>(result));
+				DiagnosticOutput::Text(DiagnosticOutput::OutWarn, text.data());
+			}
+			else LogHResult(stage, result);
+		}
+
+		void ObserveLayerFailure(const char* stage, Layers::SubmitResult result, HRESULT hr) noexcept
+		{
+			if (windowTarget.kind != TargetPresentationKind::OpaqueWindow) return;
+			if (result == Layers::SubmitResult::Accepted) whiteboardLayerFailureLogged = false;
+			else if (FAILED(hr) && !whiteboardLayerFailureLogged)
+			{
+				// 普通拒收可以直接重试；这里仅记录实际返回的 HRESULT。
+				whiteboardLayerFailureLogged = true;
+				LogTargetFailure(stage, hr);
+			}
+		}
+
 		bool ResetPresenters()
 		{
 			primaryUlwPresenter.Reset();
@@ -1997,6 +2539,7 @@ namespace Inkeys::Drawing::Draw3
 			const bool retired = directCompositionPresenter.Reset();
 			dwmBlurPresenter.Reset();
 			presentFailureLogged = false;
+			whiteboardLayerFailureLogged = false;
 			presentSuccessLogged = false;
 			lastLoggedOutputTarget = TransparentOutputTarget::PrimaryDrawpad;
 			return retired;
@@ -2016,7 +2559,7 @@ namespace Inkeys::Drawing::Draw3
 		{
 			fallbackStage = stage;
 			fallbackResult = result;
-			LogHResult(stage, result);
+			LogTargetFailure(stage, result);
 		}
 
 		void SetFailure(HRESULT result) noexcept
@@ -2027,6 +2570,8 @@ namespace Inkeys::Drawing::Draw3
 			recoveryPending = true;
 			if (firstFailure)
 			{
+				if (windowTarget.kind == TargetPresentationKind::OpaqueWindow && FAILED(lastFailure))
+					LogTargetFailure("Draw3 presenter runtime", lastFailure);
 				try
 				{
 					if (options.preferredMode == activeMode || fallbackReport.lastAttemptFailure.empty())
@@ -2037,14 +2582,27 @@ namespace Inkeys::Drawing::Draw3
 			}
 		}
 
-		bool ReleaseAttempt()
+		bool ReleaseAttempt(bool releaseRenderer = true, bool preserveDeviceResources = false)
 		{
 			scrollReceipt.RecreateSurface();
 			gpuIdleQuery.Reset(); // 查询属于旧设备，换设备后重新创建
 			gpuIdleQueryIssued = false;
 			const bool retired = ResetPresenters();
-			const bool retireHwndChain = IsDwmBlurBehindMode(activeMode) && swapChain;
-			if (renderer) renderer->ReleaseResources();
+			sceneTarget.upperLayers.Invalidate();
+			manualTiles = {};
+			prepared = {};
+			deferred = {};
+			sceneTarget.upperLayers.workBudget = {};
+			manualRetryBounds = {};
+			ReleaseCleanCanvas();
+			cleanLifetime = {};
+			canvasNeedsFull = false;
+			const bool retireHwndChain = (IsDwmBlurBehindMode(activeMode) || IsOpaqueHwndMode(activeMode)) && swapChain;
+			if (renderer && releaseRenderer)
+			{
+				if (preserveDeviceResources) renderer->ReleaseSizeDependentResources();
+				else renderer->ReleaseResources();
+			}
 			CloseFrameLatencyHandle();
 			swapChain.Reset();
 			// D3D11 可延迟销毁交换链，切换 HWND 输出前先提交其退休。
@@ -2055,7 +2613,8 @@ namespace Inkeys::Drawing::Draw3
 
 		bool ConfigureWindow(TransparentPresentMode mode)
 		{
-			return ApplyExternalWindowStyle(primaryWindow, callbacks,
+			if (windowTarget.kind == TargetPresentationKind::OpaqueWindow) return true; // S4a 建窗时已确定样式。
+			return ApplyExternalWindowStyle(windowTarget.primary, callbacks,
 				IsDirectCompositionMode(mode), IsUlwMode(mode));
 		}
 
@@ -2070,9 +2629,9 @@ namespace Inkeys::Drawing::Draw3
 				return SUCCEEDED(result) && swapChain ? S_OK : (FAILED(result) ? result : E_FAIL);
 			}
 
-			// HWND 链使用 UNSPECIFIED；Draw3 实际像素仍为预乘 BGRA，由 Win7 玻璃客户区解释 alpha。
+			// 白板 HWND 的不透明合同和桌面玻璃的 alpha 合同由调用方的描述指定。
 			LogSwapChainDescription(TransparentPresentModeName(mode), "CreateSwapChainForHwnd", description);
-			result = graphics->factory->CreateSwapChainForHwnd(graphics->device.Get(), primaryWindow, &description, nullptr, nullptr,
+			result = graphics->factory->CreateSwapChainForHwnd(graphics->device.Get(), windowTarget.primary, &description, nullptr, nullptr,
 				swapChain.ReleaseAndGetAddressOf());
 			return SUCCEEDED(result) && swapChain ? S_OK : (FAILED(result) ? result : E_FAIL);
 		}
@@ -2142,7 +2701,10 @@ namespace Inkeys::Drawing::Draw3
 			description.AlphaMode = IsDirectCompositionMode(mode) ? DXGI_ALPHA_MODE_PREMULTIPLIED : DXGI_ALPHA_MODE_UNSPECIFIED;
 			// 交换链类型由呈现方式硬性决定，没有用户偏好：DComp 只支持 FLIP；Win7 Aero 下 FLIP 链能创建且 Present 成功，
 			// 但 DWM 模糊合成读不到其内容而黑屏，Win7Dwm 一律使用 SEQUENTIAL 单缓冲。
-			const bool sequential = IsDwmBlurBehindMode(mode);
+			if (mode == TransparentPresentMode::OpaqueHwndFlip) description.Scaling = DXGI_SCALING_NONE;
+			if (windowTarget.kind == TargetPresentationKind::OpaqueWindow && mode != TransparentPresentMode::OpaqueWin7Sequential)
+				description.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
+			const bool sequential = IsDwmBlurBehindMode(mode) || mode == TransparentPresentMode::OpaqueWin7Sequential;
 			description.SwapEffect = sequential ? DXGI_SWAP_EFFECT_SEQUENTIAL : DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
 			description.BufferCount = sequential ? 1 : 2;
 
@@ -2189,25 +2751,28 @@ namespace Inkeys::Drawing::Draw3
 			switch (activeMode)
 			{
 			case TransparentPresentMode::UlwDirtyRect:
-				primaryInitialized = primaryUlwPresenter.Initialize(primaryWindow,
+				primaryInitialized = primaryUlwPresenter.Initialize(windowTarget.primary,
 					graphics->device.Get(), graphics->context.Get(), width, height); break;
 			case TransparentPresentMode::DirectCompositionVisualTree:
-				fallbackResult = directCompositionPresenter.Initialize(primaryWindow,
+				fallbackResult = directCompositionPresenter.Initialize(windowTarget.primary,
 					graphics->dxgiDevice.Get(), swapChain.Get(), fallbackStage);
 				primaryInitialized = SUCCEEDED(fallbackResult);
-				if (!primaryInitialized) LogHResult(fallbackStage, fallbackResult);
+				if (!primaryInitialized) LogTargetFailure(fallbackStage, fallbackResult);
 				break;
+			case TransparentPresentMode::OpaqueHwndFlip:
+			case TransparentPresentMode::OpaqueWin7Sequential:
+				return true; // DXGI 已直接绑定白板，不需要透明客户区或辅助 ULW。
 			case TransparentPresentMode::DwmBlurBehind:
-				dwmBlurPresenter.window = primaryWindow;
+				dwmBlurPresenter.window = windowTarget.primary;
 				primaryInitialized = UpdateWin7Dwm(); break;
 			default:
 				return false;
 			}
 			if (!primaryInitialized) return false;
 			// ULW 主窗自身承担选择态，辅助前置窗不建 presenter（HWND 仍在窗口链中，保持隐藏）。
-			if (!PresentModeUsesAuxiliarySelection(activeMode) && !options.initializeAuxiliaryForUlw) return true;
+			if (!windowTarget.auxiliary || (!PresentModeUsesAuxiliarySelection(activeMode) && !options.initializeAuxiliaryForUlw)) return true;
 			// 辅助窗保留固定样式/设备借用，像素在真正需要辅助 Present 时才建立。
-			if (selectionUlwPresenter.Initialize(selectionWindow,
+			if (selectionUlwPresenter.Initialize(windowTarget.auxiliary,
 				graphics->device.Get(), graphics->context.Get(), width, height, false)) return true;
 			fallbackStage = "DrawpadPresentation ULW initialization";
 			fallbackResult = DeviceFailureOr(S_OK); // 初始化只返回 bool；没有设备错误时只显示失败步骤。
@@ -2216,7 +2781,7 @@ namespace Inkeys::Drawing::Draw3
 
 		bool TryInitialize(TransparentPresentMode mode,
 			Shutdown::FailedCleanupSignal releaseSignal = {},
-			Shutdown::FailedCleanupSignal terminalOuterSignal = {})
+			Shutdown::FailedCleanupSignal terminalOuterSignal = {}, bool preserveDeviceResources = false)
 		{
 			fallbackStage = nullptr;
 			fallbackResult = S_OK;
@@ -2225,7 +2790,7 @@ namespace Inkeys::Drawing::Draw3
 				const ULONGLONG deadline = releaseSignal.BeginKnownFailure();
 				terminalOuterSignal.BeginKnownFailure(deadline);
 			};
-			if (!ReleaseAttempt())
+			if (!ReleaseAttempt(true, preserveDeviceResources))
 			{
 				beginFailure();
 				return false; // 旧 DComp 未退休前禁止任何后续模式初始化。
@@ -2242,7 +2807,7 @@ namespace Inkeys::Drawing::Draw3
 					return false;
 				}
 			}
-			else if (!IsDirectCompositionMode(mode) && !IsUlwMode(mode))
+			else if (!IsDirectCompositionMode(mode) && !IsUlwMode(mode) && !IsOpaqueHwndMode(mode))
 			{
 				beginFailure();
 				DiagnosticOutput::Line(DiagnosticOutput::OutWarn) << "Transparent present mode " << TransparentPresentModeName(mode)
@@ -2268,9 +2833,11 @@ namespace Inkeys::Drawing::Draw3
 				const DWORD initializeError = GetLastError();
 				beginFailure();
 				RecordFallback("ConfigureWindow", initializeError ? HRESULT_FROM_WIN32(initializeError) : E_FAIL);
-				DiagnosticOutput::Line(DiagnosticOutput::OutWarn) << "ConfigureWindow failed in mode " << TransparentPresentModeName(mode)
+				DiagnosticOutput::Line line(DiagnosticOutput::OutWarn);
+				if (windowTarget.kind == TargetPresentationKind::OpaqueWindow) line << WhiteboardLogPrefix() << ' ';
+				line << "ConfigureWindow failed in mode " << TransparentPresentModeName(mode)
 					<< " exStyle=0x" << std::hex
-					<< static_cast<unsigned long>(GetWindowLongPtrW(primaryWindow, GWL_EXSTYLE))
+					<< static_cast<unsigned long>(GetWindowLongPtrW(windowTarget.primary, GWL_EXSTYLE))
 					<< std::dec << " lastError=" << initializeError << std::endl;
 				return false;
 			}
@@ -2279,7 +2846,9 @@ namespace Inkeys::Drawing::Draw3
 			{
 				const DWORD initializeError = GetLastError();
 				beginFailure();
-				DiagnosticOutput::Line(DiagnosticOutput::OutWarn) << "CreateSwapChain failed in mode " << TransparentPresentModeName(mode)
+				DiagnosticOutput::Line line(DiagnosticOutput::OutWarn);
+				if (windowTarget.kind == TargetPresentationKind::OpaqueWindow) line << WhiteboardLogPrefix() << ' ';
+				line << "CreateSwapChain failed in mode " << TransparentPresentModeName(mode)
 					<< " lastError=" << initializeError << std::endl;
 				return false;
 			}
@@ -2292,14 +2861,20 @@ namespace Inkeys::Drawing::Draw3
 					<< " without swapchain: final target is an offscreen texture " << width << "x" << height << "." << std::endl;
 
 			// 传递实际创建后端，不用适配器名称或 vendor 猜测 WARP。
-			if (!renderer->Init(graphics->device.Get(), graphics->context.Get(), swapChain.Get(), width, height,
-				graphics->driverType, options.enableZhaoxinCompatibility))
+			// 换 HWND 仍用同一个 D3D 设备；只重建尺寸相关纹理，保留着色器与管线。
+			const bool rendererReady = preserveDeviceResources
+				? renderer->CreateSizeDependentResources(swapChain.Get(), width, height)
+				: renderer->Init(graphics->device.Get(), graphics->context.Get(), swapChain.Get(), width, height,
+					graphics->driverType, options.enableZhaoxinCompatibility);
+			if (!rendererReady)
 			{
 				const DWORD initializeError = GetLastError();
 				beginFailure();
 				fallbackStage = "InkRenderer initialization";
 				fallbackResult = DeviceFailureOr(S_OK);
-				DiagnosticOutput::Line(DiagnosticOutput::OutWarn) << "Renderer initialization failed in mode " << TransparentPresentModeName(mode)
+				DiagnosticOutput::Line line(DiagnosticOutput::OutWarn);
+				if (windowTarget.kind == TargetPresentationKind::OpaqueWindow) line << WhiteboardLogPrefix() << ' ';
+				line << "Renderer initialization failed in mode " << TransparentPresentModeName(mode)
 					<< " lastError=" << initializeError << std::endl;
 				return false;
 			}
@@ -2307,7 +2882,9 @@ namespace Inkeys::Drawing::Draw3
 			{
 				const DWORD initializeError = GetLastError();
 				beginFailure();
-				DiagnosticOutput::Line(DiagnosticOutput::OutWarn) << "Presenter initialization failed in mode " << TransparentPresentModeName(mode)
+				DiagnosticOutput::Line line(DiagnosticOutput::OutWarn);
+				if (windowTarget.kind == TargetPresentationKind::OpaqueWindow) line << WhiteboardLogPrefix() << ' ';
+				line << "Presenter initialization failed in mode " << TransparentPresentModeName(mode)
 					<< " lastError=" << initializeError << std::endl;
 				return false;
 			}
@@ -2318,10 +2895,14 @@ namespace Inkeys::Drawing::Draw3
 		}
 
 		HRESULT PresentSwapChain(std::span<const RECT> dirtyRects, bool presentFull, UINT& dirtyRectCount,
-			DCompScrollRect* scroll, DCompPresentDiagnostics* diagnostics)
+			DCompScrollRect* scroll, DCompPresentDiagnostics* diagnostics, const std::function<void()>& commitLayers)
 		{
 			if (!swapChain) return E_FAIL;
-			if (!presentFull && dirtyRects.empty()) return S_OK;
+			if (!presentFull && dirtyRects.empty())
+			{
+				if (commitLayers) commitLayers();
+				return S_OK;
+			}
 			const auto parameters = MakeSwapChainPresentParameters(dirtyRects, presentFull, scroll);
 			// 帧循环外的呈现（清屏、整帧等）没有令牌时先补等一次，不绕过排队上限；超时照常 Present。
 			if (frameLatencyWaitHandle && frameLatencyGate.NeedsWaitBeforePresent())
@@ -2348,7 +2929,10 @@ namespace Inkeys::Drawing::Draw3
 					diagnostics->dirtyArea += static_cast<std::uint64_t>(rect.right - rect.left) * (rect.bottom - rect.top);
 				if (presentFull) diagnostics->dirtyArea = static_cast<std::uint64_t>(width) * height;
 			}
+			if (sceneTarget.upperLayers.diagnostics.enabled) ++sceneTarget.upperLayers.diagnostics.presents;
 			const HRESULT result = swapChain->Present1(0, 0, &parameters);
+			// 同一批上层须紧跟 Present1，先于 GPU 查询及输出交接的 DwmFlush。
+			if (SUCCEEDED(result) && commitLayers) commitLayers();
 			// 只有实际调用且成功的 Present1 才消耗令牌；上面的空矩形早退不算。
 			frameLatencyGate.OnPresentCalled(result == S_OK);
 			if (result == S_OK && IsDirectCompositionMode(activeMode)) IssueGpuIdleQuery();
@@ -2387,10 +2971,454 @@ namespace Inkeys::Drawing::Draw3
 
 	TransparentPresentationController::~TransparentPresentationController() = default;
 
+	TransparentPresentationController::TransparentPresentationController(TransparentPresentationController&&) noexcept = default;
+	TransparentPresentationController& TransparentPresentationController::operator=(TransparentPresentationController&&) noexcept = default;
+
+	PresentationTarget& TransparentPresentationController::SceneTarget() noexcept
+	{
+		return impl_->sceneTarget;
+	}
+
+	const CommittedLayer& TransparentPresentationController::CommittedLayerTiles(LayerKind kind) const noexcept
+	{
+		return impl_->sceneTarget.upperLayers.Committed(kind);
+	}
+
+	void TransparentPresentationController::UpdateLayerDiagnostics(bool enabled, double nowMs)
+	{
+		auto& d = impl_->sceneTarget.upperLayers.diagnostics;
+		if (d.enabled && (!enabled || nowMs - impl_->layerReportMs >= 1000.0))
+		{
+			DiagnosticOutput::Line() << "[Draw3Diag][layers] created=" << d.created << " grown=" << d.grown
+				<< " released=" << d.released << " cleanCreated=" << d.cleanCreated << " cleanReleased=" << d.cleanReleased
+				<< " present1=" << d.presents << " commit=" << d.commits << " sleepFrames=" << d.sleepFrames
+				<< " upperMaxDelayMs=" << d.maxDelayMs << " activityWakes=" << d.activityWakes << " controlWakes[general,command,layer]="
+				<< d.controlWakes[0] << ',' << d.controlWakes[1] << ',' << d.controlWakes[2] << " tileCostMs[<=1,<=2,<=4,<=8,>8]="
+				<< d.unitCost[0] << ',' << d.unitCost[1] << ',' << d.unitCost[2] << ',' << d.unitCost[3] << ',' << d.unitCost[4]
+				<< " wholeBatchMs[<=1,<=2,<=4,<=8,>8]=" << d.batchCost[0] << ',' << d.batchCost[1] << ','
+				<< d.batchCost[2] << ',' << d.batchCost[3] << ',' << d.batchCost[4] << std::endl;
+			d = {};
+		}
+		if (!d.enabled) impl_->layerReportMs = nowMs;
+		d.enabled = enabled;
+	}
+
+	void TransparentPresentationController::SetLayerPainter(LayerPainter painter, std::function<void(HRESULT)> shapeDrawEnded)
+	{
+		CancelPreparedLayerWork(LayerKind::ShapeEditor);
+		impl_->layerPainter = std::move(painter);
+		impl_->shapeDrawEnded = std::move(shapeDrawEnded);
+	}
+
+	void TransparentPresentationController::SetControlsCaptureForTest(WhiteboardControlsTestProbe* probe) noexcept
+	{
+		impl_->captureProbe = probe;
+	}
+
+	void TransparentPresentationController::RejectNextControlsCommitForTest() noexcept
+	{
+		impl_->rejectControlsCommit = true;
+	}
+
+	void TransparentPresentationController::SetControlsPainter(LayerPainter painter, std::function<bool(PresentationLayer&)> beginBatch,
+		std::function<void(size_t, HRESULT)> drawEnded, std::function<void()> rejectBatch)
+	{
+		CancelPreparedLayerWork(LayerKind::Controls);
+		impl_->controlsPainter = std::move(painter);
+		impl_->beginControlsBatch = std::move(beginBatch);
+		impl_->controlsDrawEnded = std::move(drawEnded);
+		impl_->controlsRejected = std::move(rejectBatch);
+	}
+
+	void TransparentPresentationController::SetCursorTilePainter(CursorTilePainter painter)
+	{
+		CancelPreparedLayerWork(LayerKind::Cursor);
+		impl_->cursorTilePainter = std::move(painter);
+	}
+
+	void TransparentPresentationController::UpdateLayerSleepFrames(bool debugEnabled, bool cursorDue, bool editorDue, bool controlsDue) noexcept
+	{
+		std::array<bool, Layers::order.size()> prepared{};
+		for (size_t i = 0; i < prepared.size(); ++i) prepared[i] = impl_->prepared[i].ready;
+		impl_->sceneTarget.upperLayers.UpdateSleepFrames(debugEnabled,
+			impl_->requestedOutputTarget == TransparentOutputTarget::SelectionUlw, cursorDue, editorDue, prepared, controlsDue);
+	}
+
+	bool TransparentPresentationController::HasPendingLayerFinalFrame() const noexcept
+	{
+		return impl_->sceneTarget.upperLayers.HasPendingFinalFrame();
+	}
+
+	bool TransparentPresentationController::DCompLayerChanges() const noexcept
+	{
+		return IsDirectCompositionMode(impl_->activeMode) && impl_->sceneTarget.upperLayers.HasChanges(
+			impl_->requestedOutputTarget == TransparentOutputTarget::SelectionUlw);
+	}
+
+	std::uint64_t TransparentPresentationController::LayerCommitCount() const noexcept
+	{
+		return impl_->directCompositionPresenter.commitCount;
+	}
+
+	bool TransparentPresentationController::PrepareManualCanvas(bool selection, bool& fullFrame)
+	{
+		auto& p = *impl_;
+		if (IsDirectCompositionMode(p.activeMode)) return true;
+		const bool board = p.windowTarget.workspace == Bridge::Workspace::Whiteboard ||
+			p.windowTarget.kind == TargetPresentationKind::OpaqueWindow;
+		p.manualSelection = !board && (selection || p.requestedOutputTarget == TransparentOutputTarget::SelectionUlw);
+		if (!board && !p.cleanCanvas && !p.sceneTarget.upperLayers.HasTiles())
+		{
+			fullFrame |= p.canvasNeedsFull;
+			return true;
+		}
+		const HRESULT capacity = ResolveTileCapacities(p.sceneTarget.upperLayers);
+		if (FAILED(capacity)) { MarkRuntimeFailure(capacity); return false; }
+		const bool needed = p.cleanLifetime.Needed(p.cleanCanvas.Get() != nullptr, board, p.manualSelection,
+			p.sceneTarget.upperLayers.HasVisibleTiles({0, 0, LONG(p.width), LONG(p.height)}), GetTickCount64());
+		if (!needed)
+		{
+			// 选择态首帧直接在输出重建，上层旧位置不能进入辅助窗读回。
+			p.canvasNeedsFull |= p.cleanCanvas && (p.manualSelection || p.sceneTarget.upperLayers.HasChanges(false) ||
+				!IsRectEmpty(&p.manualRetryBounds));
+			fullFrame |= p.canvasNeedsFull;
+			p.ReleaseCleanCanvas();
+			p.cleanLifetime.hiddenSince.reset();
+			return true;
+		}
+		if (!p.cleanCanvas)
+		{
+			D3D11_TEXTURE2D_DESC desc{};
+			p.renderer->backBufferTexture->GetDesc(&desc);
+			desc.BindFlags = D3D11_BIND_RENDER_TARGET;
+			desc.MiscFlags = 0;
+			HRESULT hr = p.graphics->device->CreateTexture2D(&desc, nullptr, p.cleanCanvas.GetAddressOf());
+			if (SUCCEEDED(hr)) hr = p.graphics->device->CreateRenderTargetView(p.cleanCanvas.Get(), nullptr,
+				p.cleanCanvasView.GetAddressOf());
+			if (FAILED(hr))
+			{
+				p.cleanCanvas.Reset();
+				MarkRuntimeFailure(hr);
+				return false;
+			}
+			if (p.sceneTarget.upperLayers.diagnostics.enabled) ++p.sceneTarget.upperLayers.diagnostics.cleanCreated;
+			p.cleanInitialized = false;
+			p.canvasNeedsFull = true;
+		}
+		fullFrame |= p.canvasNeedsFull;
+		return true;
+	}
+
+	std::optional<double> TransparentPresentationController::CleanCanvasReleaseWait(std::uint64_t now) const noexcept
+	{
+		const auto since = impl_->cleanLifetime.hiddenSince;
+		if (!since) return std::nullopt;
+		const auto elapsed = now - *since;
+		constexpr auto grace = Layers::CleanCanvasLifetime::hiddenGraceMs;
+		return double(elapsed > grace ? 0 : grace + 1 - elapsed);
+	}
+
+	bool TransparentPresentationController::ManualLayerChanges() const noexcept
+	{
+		if (IsDirectCompositionMode(impl_->activeMode)) return false;
+		if (!IsRectEmpty(&impl_->manualRetryBounds)) return true;
+		const auto& table = impl_->sceneTarget.upperLayers;
+		if (!table.HasChanges(impl_->manualSelection)) return false;
+		Layers::ManualDamage damage{{0, 0, LONG(impl_->width), LONG(impl_->height)}};
+		table.AddChangedBounds(damage, impl_->manualSelection);
+		return damage.count != 0;
+	}
+
+	void TransparentPresentationController::RecordManualCanvasDraw(bool drawn) noexcept
+	{
+		impl_->cleanInitialized = drawn;
+		if (!drawn) impl_->canvasNeedsFull = true;
+	}
+
+	bool TransparentPresentationController::SwapManualCanvasTarget() noexcept
+	{
+		auto& p = *impl_;
+		if (!p.cleanCanvas) return false;
+		// 现有墨迹、占位与瞬态绘制直接落到 cleanCanvas；调用作用域结束即归还真实输出。
+		p.renderer->backBufferTexture.Swap(p.cleanCanvas);
+		p.renderer->backBufferRTV.Swap(p.cleanCanvasView);
+		return true;
+	}
+
+	bool TransparentPresentationController::HasPreparedLayerWork(LayerKind kind) const noexcept
+	{
+		return impl_->prepared[static_cast<size_t>(kind)].ready;
+	}
+
+	void TransparentPresentationController::CancelPreparedLayerWork(LayerKind kind) noexcept
+	{
+		const auto i = static_cast<size_t>(kind);
+		impl_->prepared[i] = {};
+		impl_->deferred[i] = false;
+		impl_->sceneTarget.upperLayers.workBudget[i].CancelDeferral();
+	}
+
+	void TransparentPresentationController::PrepareLayerWork(double deadlineMs, double canvasReserveMs, bool canvasFrame)
+	{
+		auto& p = *impl_;
+		auto& table = p.sceneTarget.upperLayers;
+		p.deferred = {};
+		const HRESULT hr = ResolveTileCapacities(table);
+		if (FAILED(hr)) { MarkRuntimeFailure(hr); return; }
+		const bool hidden = p.requestedOutputTarget == TransparentOutputTarget::SelectionUlw ||
+			(!IsDirectCompositionMode(p.activeMode) && p.manualSelection);
+		for (auto kind : Layers::order)
+		{
+			const auto i = static_cast<size_t>(kind);
+			if (!table.LayerChanged(i, hidden)) { CancelPreparedLayerWork(kind); continue; }
+			if (hidden || (kind == LayerKind::Cursor && canvasFrame && !p.prepared[i].ready))
+			{
+				// 接触帧的最新光标在 Present 内光栅，耗时由画布预留承担。
+				CancelPreparedLayerWork(kind);
+				continue;
+			}
+			if (!p.prepared[i].ready) PrepareWorkUnit(kind, deadlineMs, canvasReserveMs, false);
+			p.deferred[i] = !p.prepared[i].ready;
+		}
+	}
+
+	void TransparentPresentationController::PrepareOverdueLayerWork()
+	{
+		auto& table = impl_->sceneTarget.upperLayers;
+		for (auto kind : Layers::order)
+		{
+			const auto i = static_cast<size_t>(kind);
+			if (!HasPreparedLayerWork(kind) && table.LayerChanged(i, false) &&
+				table.workBudget[i].GuaranteeDue(QpcMilliseconds()))
+				PrepareWorkUnit(kind, 0.0, 0.0, true);
+		}
+	}
+
+	void TransparentPresentationController::PrepareWorkUnit(LayerKind kind, double deadlineMs, double reserveMs, bool guarantee)
+	{
+		auto& p = *impl_;
+		auto& table = p.sceneTarget.upperLayers;
+		const auto i = static_cast<size_t>(kind);
+		auto& budget = table.workBudget[i];
+		auto& slot = table.layers[i];
+		const auto& old = table.Committed(kind).tiles;
+		const bool dcomp = IsDirectCompositionMode(p.activeMode);
+		const bool rebuild = table.NeedsRebuild();
+		const auto dirtyTiles = [&] {
+			const size_t count = slot ? slot->tiles.size() : 0;
+			std::vector<size_t> dirty;
+			for (size_t j = 0; j < count; ++j)
+			{
+				const auto& tile = slot->tiles[j];
+				if (!tile.visible && !dcomp) continue;
+				if (rebuild || j >= old.size() || (!dcomp && !old[j].visible) || Layers::TileNeedsRaster(tile, old[j]) ||
+					(dcomp && (tile.debug.showCapacity != old[j].debug.showCapacity || (tile.debug.showCapacity &&
+						(tile.debug.finalFrame != old[j].debug.finalFrame || !EqualRect(&tile.debug.damage, &old[j].debug.damage))))))
+					dirty.push_back(j);
+			}
+			return dirty;
+		};
+		auto dirty = dirtyTiles();
+		const double now = QpcMilliseconds();
+		// 退场动画的首帧同时撤下已提交命中，不能作为连续动画顺延到保底之后。
+		if (!Layers::AdmitLayerBatch(budget, guarantee, slot && slot->withdrawingHit,
+			now, deadlineMs, reserveMs, dirty)) return;
+		if (table.diagnostics.enabled)
+			table.diagnostics.maxDelayMs = (std::max)(table.diagnostics.maxDelayMs, budget.DelayMs(now));
+		budget.Started(now);
+		PreparedLayer next;
+		HRESULT hr = S_OK;
+		try
+		{
+			// 预算顺延时不推进动画；准入后再计算实际包络并为本轮整批分配纹理。
+			if (slot && kind == LayerKind::Controls && p.beginControlsBatch && !dirty.empty())
+			{
+				if (!p.beginControlsBatch(*slot)) return;
+				hr = ResolveTileCapacities(table);
+				if (FAILED(hr)) { MarkRuntimeFailure(hr); return; }
+				dirty = dirtyTiles();
+			}
+			const size_t count = slot ? slot->tiles.size() : 0;
+			if (!dirty.empty())
+			{
+				if (dcomp) next.dcomp.resize(count);
+				else next.manual.resize(count);
+			}
+			for (auto j : dirty)
+			{
+				const auto& tile = slot->tiles[j];
+				hr = table.MeasureTile(kind, j, [&]() -> HRESULT
+				{
+					if (!dcomp) return PaintManualTile(next.manual[j], tile, kind, j,
+						*p.renderer, *p.graphics, p.Painter(kind), p.cursorTilePainter);
+					// 独立候选 surface 尚未挂到 visual，提交后的保底光栅不会污染屏上旧版。
+					auto& tree = p.directCompositionPresenter;
+					auto& gpu = next.dcomp[j];
+					gpu.capacity = tile.capacity;
+					const HRESULT created = tree.compositionDevice->CreateSurface(tile.capacity.cx, tile.capacity.cy,
+						DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_ALPHA_MODE_PREMULTIPLIED, gpu.surface.GetAddressOf());
+					if (FAILED(created)) return created;
+					const SIZE extent{tile.bounds.right - tile.bounds.left, tile.bounds.bottom - tile.bounds.top};
+					return tree.UpdateTile(gpu, true, extent, tile, kind, j,
+						*p.renderer, *p.graphics, p.Painter(kind), p.cursorTilePainter);
+				});
+				if (kind == LayerKind::Controls && p.controlsDrawEnded) p.controlsDrawEnded(j, hr);
+				if (kind == LayerKind::ShapeEditor && p.shapeDrawEnded) p.shapeDrawEnded(hr);
+				if (FAILED(hr)) break;
+			}
+		}
+		catch (const std::bad_alloc&) { hr = E_OUTOFMEMORY; }
+		if (FAILED(hr))
+		{
+			// 准备失败同样走 S3c 的整批重试；连续失败或设备丢失再进入设备恢复。
+			if (kind == LayerKind::Controls && p.controlsRejected) p.controlsRejected();
+			if (table.RejectCandidate() == SubmitResult::Recover || IsGraphicsDeviceLostError(hr))
+				MarkRuntimeFailure(hr);
+			return;
+		}
+		if (table.diagnostics.enabled && !dirty.empty())
+			++table.diagnostics.batchCost[Layers::LayerDiagnostics::CostBucket(QpcMilliseconds() - now)];
+		next.ready = true;
+		p.prepared[i] = std::move(next);
+	}
+
+	SubmitResult TransparentPresentationController::SubmitLayers()
+	{
+		const Impl::WorkSubmission submission(*impl_);
+		auto& dcomp = impl_->directCompositionPresenter;
+		assert(!dcomp.updating);
+		if (RecoveryPending() || dcomp.retiring || dcomp.updating) return SubmitResult::Recover;
+		if (!IsDirectCompositionMode(impl_->activeMode))
+			return PresentManual({}, false, impl_->lastObservation.presentedContentRevision, nullptr, nullptr);
+		return SubmitDCompLayers({});
+	}
+
+	SubmitResult TransparentPresentationController::SubmitDCompLayers(const CanvasLayerSubmit& presentCanvas)
+	{
+		auto& table = impl_->sceneTarget.upperLayers;
+		auto& dcomp = impl_->directCompositionPresenter;
+		if (RecoveryPending() || dcomp.retiring || dcomp.updating) return SubmitResult::Recover;
+		if (!dcomp.compositionDevice) return table.HasTiles() ? SubmitResult::Recover : SubmitResult::Unchanged;
+		assert(dcomp.ownerThread == GetCurrentThreadId());
+		const bool hidden = impl_->requestedOutputTarget == TransparentOutputTarget::SelectionUlw;
+		HRESULT hr = ResolveTileCapacities(table);
+		bool canvasRejected = false;
+		const auto result = table.Submit([&](const auto& changed, bool rebuild)
+		{
+			if (FAILED(hr)) return false;
+			const bool populated = table.HasTiles();
+			const bool treeChange = rebuild || populated != (dcomp.canvas.Get() != nullptr);
+			try
+			{
+				if (treeChange) hr = dcomp.SetLayerTree(populated, impl_->swapChain.Get());
+				for (size_t i = 0; populated && SUCCEEDED(hr) && i < changed.size(); ++i)
+					if (!table.deferred[i] && (treeChange || changed[i]))
+					{
+						hr = dcomp.ApplyLayer(i, table, treeChange, hidden, impl_->prepared[i],
+							*impl_->renderer, *impl_->graphics, impl_->Painter(Layers::order[i]), impl_->cursorTilePainter);
+						if (Layers::order[i] == LayerKind::ShapeEditor && impl_->shapeDrawEnded && !impl_->prepared[i].ready)
+							impl_->shapeDrawEnded(hr);
+					}
+			}
+			catch (const std::bad_alloc&) { hr = E_OUTOFMEMORY; } // 已暂存的树操作也须随失败批次重建。
+			return SUCCEEDED(hr);
+		}, [&]
+		{
+			assert(!dcomp.updating && dcomp.ownerThread == GetCurrentThreadId());
+			bool attempted = false;
+			const auto commit = [&]
+			{
+				attempted = true;
+				++dcomp.commitCount;
+				if (std::exchange(impl_->rejectControlsCommit, false)) hr = E_FAIL;
+				else if (dcomp.probe && dcomp.probe->failCommits)
+				{
+					--dcomp.probe->failCommits;
+					hr = E_FAIL;
+				}
+				else
+				{
+					if (table.diagnostics.enabled) ++table.diagnostics.commits;
+					hr = dcomp.compositionDevice->Commit();
+					if (dcomp.probe && SUCCEEDED(hr)) dcomp.probe->presentsAtCommit = table.diagnostics.presents;
+				}
+			};
+			if (presentCanvas)
+			{
+				// 画布可能在上层已提交后才遇到交接屏障失败，两个回执按各自的真实结果推进。
+				const bool presented = presentCanvas(commit);
+				canvasRejected = !presented && !attempted;
+			}
+			else commit();
+			return attempted && SUCCEEDED(hr);
+		}, hidden);
+		if (canvasRejected) return SubmitResult::Retry;
+		impl_->ObserveLayerFailure("DirectComposition layer submission", result, hr);
+		if (result == SubmitResult::Recover || IsGraphicsDeviceLostError(hr))
+		{
+			MarkRuntimeFailure(hr);
+			return SubmitResult::Recover;
+		}
+		return result;
+	}
+
+	const EnvironmentTarget& TransparentPresentationController::Target() const noexcept
+	{
+		return impl_->windowTarget;
+	}
+
+	std::uint64_t TransparentPresentationController::SurfacePayloadBytes() const noexcept
+	{
+		auto bytes = impl_->directCompositionPresenter.LayerBytes() + impl_->primaryUlwPresenter.ReadbackPayloadBytes() +
+			impl_->selectionUlwPresenter.ReadbackPayloadBytes();
+		bytes += TexturePayloadBytes(impl_->cleanCanvas.Get());
+		for (const auto& group : impl_->manualTiles)
+			for (const auto& tile : group) bytes += TexturePayloadBytes(tile.texture.Get());
+		DXGI_SWAP_CHAIN_DESC1 desc{};
+		if (impl_->swapChain && SUCCEEDED(impl_->swapChain->GetDesc1(&desc)))
+		{
+			// DXGI 轮换的缓冲使用同一真实纹理描述；只计一次每个缓冲。
+			Microsoft::WRL::ComPtr<ID3D11Texture2D> buffer;
+			if (SUCCEEDED(impl_->swapChain->GetBuffer(0, IID_PPV_ARGS(buffer.GetAddressOf()))))
+				bytes += TexturePayloadBytes(buffer.Get()) * desc.BufferCount;
+		}
+		return bytes;
+	}
+
 	void TransparentPresentationController::Shutdown() noexcept
 	{
-		if (!impl_) return;
-		impl_->ReleaseAttempt();
+		(void)ReleaseSession(true);
+	}
+
+	void TransparentPresentationController::SetEnvironmentHandoff(bool active) noexcept
+	{
+		impl_->environmentHandoff = active;
+		if (active) impl_->dcompHandoffBarrier.Cancel();
+	}
+
+	bool TransparentPresentationController::LastEnvironmentFullFrameSubmitted() const noexcept
+	{
+		return impl_->environmentFrameSubmitted;
+	}
+
+	bool TransparentPresentationController::LastEnvironmentFrameOccluded() const noexcept
+	{
+		return impl_->environmentHandoff ? impl_->environmentFrameOccluded :
+			!impl_->lastObservation.ulw && impl_->lastObservation.dirtyRectCount &&
+			impl_->lastSwapChainPresent == DXGI_STATUS_OCCLUDED;
+	}
+
+	bool TransparentPresentationController::RebindRenderer(UINT width, UINT height)
+	{
+		if (!impl_->renderer->CreateSizeDependentResources(
+			impl_->swapChain.Get(), impl_->width, impl_->height)) return false;
+		if (width == impl_->width && height == impl_->height) return true;
+		return impl_->renderer->Resize(impl_->swapChain.Get(), width, height) && Resize(width, height);
+	}
+
+	bool TransparentPresentationController::ReleaseSession(bool releaseRenderer, bool preserveDeviceResources) noexcept
+	{
+		if (!impl_ || !impl_->ReleaseAttempt(releaseRenderer, preserveDeviceResources)) return false;
 		impl_->frameLatencyGate = {}; // 熔断只在本会话有效。
 		impl_->frameLatencyGpuBusyTimeoutsTotal = 0;
 		impl_->frameLatencyTargetMs = 1000.0 / 120.0;
@@ -2398,8 +3426,23 @@ namespace Inkeys::Drawing::Draw3
 		impl_->ulwAlignReason = nullptr;
 		impl_->ulwTimingAligned = false;
 		impl_->ulwFrameStartMs = 0.0;
-		impl_->primaryWindow = nullptr;
-		impl_->selectionWindow = nullptr;
+		impl_->directCompositionPresenter.commitCount = 0;
+		if (impl_->sceneTarget.upperLayers.diagnostics.enabled) UpdateLayerDiagnostics(false, 0.0);
+		impl_->sceneTarget.upperLayers = {};
+		impl_->sceneTarget.canvasViews.resize(1);
+		impl_->sceneTarget.canvasViews.front() = {};
+		impl_->sceneTarget.transform = {};
+		impl_->sceneTarget.window = {};
+		impl_->layerPainter = {};
+		impl_->controlsPainter = {};
+		impl_->beginControlsBatch = {};
+		impl_->controlsDrawEnded = {};
+		impl_->controlsRejected = {};
+		impl_->shapeDrawEnded = {};
+		impl_->cursorTilePainter = {};
+		impl_->manualSelection = false;
+		impl_->windowTarget = {};
+		impl_->boardRoute = Targets::WhiteboardRoute::Unavailable;
 		impl_->graphics = nullptr;
 		impl_->renderer = nullptr;
 		impl_->callbacks = {};
@@ -2421,20 +3464,28 @@ namespace Inkeys::Drawing::Draw3
 		impl_->presentFailureLogged = false;
 		impl_->presentSuccessLogged = false;
 		impl_->lastLoggedOutputTarget = TransparentOutputTarget::PrimaryDrawpad;
+		return true;
 	}
 
-	bool TransparentPresentationController::Initialize(HWND primaryWindow, HWND selectionWindow,
+	bool TransparentPresentationController::Initialize(const EnvironmentTarget& target,
 		GraphicsDeviceResources& graphics,
 		InkRenderer& renderer, UINT width, UINT height, TransparentPresentationCallbacks callbacks,
-		TransparentPresentationOptions options)
+		TransparentPresentationOptions options, bool preserveDeviceResources)
 	{
-		impl_->primaryWindow = primaryWindow;
-		impl_->selectionWindow = selectionWindow;
+		impl_->windowTarget = target;
+		impl_->sceneTarget.window = target;
 		impl_->graphics = &graphics;
 		impl_->renderer = &renderer;
 		impl_->callbacks = callbacks;
 		impl_->width = width;
 		impl_->height = height;
+		// 透明桌面的偏好与失败记录只描述桌面候选，不能继承为白板的后端决定。
+		if (target.kind == TargetPresentationKind::OpaqueWindow)
+		{
+			options.preferredMode.reset();
+			options.requireMode = false;
+			options.previousAttempt = {};
+		}
 		impl_->options = options;
 		impl_->fallbackStage = nullptr;
 		impl_->fallbackResult = S_OK;
@@ -2461,8 +3512,8 @@ namespace Inkeys::Drawing::Draw3
 		impl_->presentFailureLogged = false;
 		impl_->presentSuccessLogged = false;
 		impl_->lastLoggedOutputTarget = TransparentOutputTarget::PrimaryDrawpad;
-		if (!primaryWindow || !selectionWindow || !IsWindow(primaryWindow) ||
-			!IsWindow(selectionWindow))
+		if ((target.kind == TargetPresentationKind::OpaqueWindow && target.auxiliary) || !IsWindow(target.primary) ||
+			(target.auxiliary && !IsWindow(target.auxiliary)))
 		{
 			options.failedCleanup.BeginKnownFailure();
 			impl_->PublishInformation(true, "初始化失败（窗口不可用）");
@@ -2477,12 +3528,12 @@ namespace Inkeys::Drawing::Draw3
 			bool initialized = false;
 			try
 			{
-				initialized = impl_->TryInitialize(mode, releaseSignal, outerSignal);
+				initialized = impl_->TryInitialize(mode, releaseSignal, outerSignal, preserveDeviceResources);
 				impl_->FinishAttempt(mode, initialized);
 				if (!initialized)
 				{
 					outerSignal.BeginKnownFailure(releaseSignal.BeginKnownFailure());
-					if (!impl_->ReleaseAttempt()) return false;
+					if (!impl_->ReleaseAttempt(true, preserveDeviceResources)) return false;
 					if (!terminal)
 					{
 						DiagnosticOutput::Line(DiagnosticOutput::OutWarn) << "Transparent present mode " << TransparentPresentModeName(mode)
@@ -2502,6 +3553,21 @@ namespace Inkeys::Drawing::Draw3
 			if (initialized || terminal) impl_->PublishInformation(true, initialized ? "就绪" : "初始化失败");
 			return initialized;
 		};
+		if (target.kind == TargetPresentationKind::OpaqueWindow)
+		{
+			using Targets::WhiteboardRoute;
+			const bool styled = (GetWindowLongPtrW(target.primary, GWL_EXSTYLE) & WS_EX_NOREDIRECTIONBITMAP) != 0;
+			const auto initial = Targets::SelectWhiteboardRoute(!IsBelowWindows8() && !options.forceWhiteboardSequential, styled);
+			impl_->boardRoute = Targets::CreateWhiteboardRoute(initial, styled, [&](WhiteboardRoute route)
+			{
+				if ((route == WhiteboardRoute::Composition && options.failWhiteboardComposition) ||
+					(route == WhiteboardRoute::HwndFlip && options.failWhiteboardHwndFlip)) return false;
+				const auto mode = route == WhiteboardRoute::Composition ? TransparentPresentMode::DirectCompositionVisualTree :
+					route == WhiteboardRoute::HwndFlip ? TransparentPresentMode::OpaqueHwndFlip : TransparentPresentMode::OpaqueWin7Sequential;
+				return tryStartupMode(mode, true, mode);
+			});
+			return impl_->boardRoute != WhiteboardRoute::Unavailable && impl_->boardRoute != WhiteboardRoute::RecreateWithoutRedirectionStyle;
+		}
 		if (options.requireMode)
 			return tryStartupMode(options.requiredMode, true, options.requiredMode);
 		// 每个候选失败后都先由 tryStartupMode ReleaseAttempt，下一候选的 TryInitialize 开头再释放一次；
@@ -2525,6 +3591,8 @@ namespace Inkeys::Drawing::Draw3
 	std::uint64_t TransparentPresentationController::SetOutputTarget(
 		TransparentOutputTarget target) noexcept
 	{
+		if (target == TransparentOutputTarget::SelectionUlw && !impl_->windowTarget.auxiliary)
+			target = TransparentOutputTarget::PrimaryDrawpad;
 		if (impl_->requestedOutputTarget == target)
 			return impl_->requestedOutputRevision;
 		if (target != TransparentOutputTarget::PrimaryDrawpad && IsUlwMode(impl_->activeMode) &&
@@ -2538,10 +3606,11 @@ namespace Inkeys::Drawing::Draw3
 				impl_->SetFailure(E_FAIL);
 			impl_->SyncUlwFuse();
 		}
+		for (auto kind : Layers::order) CancelPreparedLayerWork(kind);
 		impl_->requestedOutputTarget = target;
 		if (++impl_->requestedOutputRevision == 0)
 			++impl_->requestedOutputRevision;
-		if (target == TransparentOutputTarget::PrimaryDrawpad)
+		if (target == TransparentOutputTarget::PrimaryDrawpad && !impl_->environmentHandoff)
 			impl_->dcompHandoffBarrier.Arm(impl_->requestedOutputRevision);
 		else
 			impl_->dcompHandoffBarrier.Cancel();
@@ -2565,14 +3634,21 @@ namespace Inkeys::Drawing::Draw3
 		return impl_->requestedOutputRevision;
 	}
 
-	bool TransparentPresentationController::RecoverFromRuntimeFailure()
+	bool TransparentPresentationController::RecoverFromRuntimeFailure(const std::function<void()>& beforeRebuild)
 	{
-		if (!impl_ || !impl_->recoveryPending || !impl_->primaryWindow ||
-			!impl_->selectionWindow ||
+		if (!impl_ || !impl_->recoveryPending || !impl_->windowTarget.primary ||
 			!impl_->graphics || !impl_->renderer) return false;
 		const HRESULT failure = impl_->lastFailure;
 		const bool deviceLost = IsGraphicsDeviceLostError(failure);
 		const TransparentPresentMode failedMode = impl_->activeMode;
+		const bool opaque = impl_->windowTarget.kind == TargetPresentationKind::OpaqueWindow;
+		if (opaque && IsDirectCompositionMode(failedMode) && !deviceLost && failure != DXGI_ERROR_WAIT_TIMEOUT)
+		{
+			// 保留旧会话，由窗口线程以普通窗口创建下一代目标并交给切换事务。
+			impl_->boardRoute = Targets::WhiteboardRoute::RecreateWithoutRedirectionStyle;
+			return false;
+		}
+		if (beforeRebuild) beforeRebuild();
 		// 手选 Win7Dwm，或自动在本代启动时选中 Win7Dwm：运行期一律只恢复到 ULW 并受无进展保护。
 		const bool requestedWin7Dwm = impl_->options.preferredMode == TransparentPresentMode::DwmBlurBehind ||
 			impl_->automaticWin7DwmEntered;
@@ -2584,6 +3660,16 @@ namespace Inkeys::Drawing::Draw3
 			impl_->PublishInformation(true, "ULW 恢复后仍未成功提交");
 			return false;
 		}
+		const auto rebuildLayers = [&]()
+		{
+			// 生产光标与调试标签的纹理由绘制循环随恢复后的首个画布帧重建。
+			if (impl_->cursorTilePainter || impl_->shapeDrawEnded || impl_->beginControlsBatch) return true;
+			if (!IsDirectCompositionMode(impl_->activeMode) || !impl_->sceneTarget.upperLayers.HasTiles()) return true;
+			const auto result = SubmitLayers();
+			if (result == SubmitResult::Accepted) return true;
+			MarkRuntimeFailure();
+			return false;
+		};
 		auto observeUlwRecovery = [&]()
 		{
 			if (requestedWin7Dwm && IsUlwMode(impl_->activeMode))
@@ -2599,7 +3685,7 @@ namespace Inkeys::Drawing::Draw3
 			return false;
 		}
 		RECT clientRect = {};
-		if (GetClientRect(impl_->primaryWindow, &clientRect) &&
+		if (GetClientRect(impl_->windowTarget.primary, &clientRect) &&
 			clientRect.right > clientRect.left && clientRect.bottom > clientRect.top)
 		{
 			impl_->width = static_cast<UINT>(clientRect.right - clientRect.left);
@@ -2619,13 +3705,18 @@ namespace Inkeys::Drawing::Draw3
 			}
 		}
 
-		if (impl_->options.requireMode)
+		if (impl_->options.requireMode || opaque)
 		{
 			// 强制后端也先完整重建一次；辅助 ULW 运行期失败不能退回主窗穿透。
-			const bool initialized = impl_->TryInitialize(impl_->options.requiredMode);
-			impl_->FinishAttempt(impl_->options.requiredMode, initialized);
+			const auto mode = opaque ? failedMode : impl_->options.requiredMode;
+			const bool initialized = impl_->TryInitialize(mode);
+			impl_->FinishAttempt(mode, initialized);
+			if (!initialized && opaque)
+				impl_->boardRoute = IsDirectCompositionMode(mode) ? Targets::WhiteboardRoute::RecreateWithoutRedirectionStyle :
+					Targets::WhiteboardRoute::Unavailable;
 			if (initialized)
 			{
+				if (!rebuildLayers()) return false;
 				observeUlwRecovery();
 				impl_->lastFailure = S_OK;
 				impl_->PublishInformation(true, "恢复完成");
@@ -2653,6 +3744,7 @@ namespace Inkeys::Drawing::Draw3
 			impl_->FinishAttempt(candidates[index], initialized);
 			if (initialized)
 			{
+				if (!rebuildLayers()) return false;
 				observeUlwRecovery();
 				impl_->lastFailure = S_OK;
 				impl_->PublishInformation(true, "恢复完成");
@@ -2677,14 +3769,24 @@ namespace Inkeys::Drawing::Draw3
 		case TransparentPresentMode::UlwDirtyRect:
 			succeeded = impl_->primaryUlwPresenter.Resize(width, height); break;
 		case TransparentPresentMode::DirectCompositionVisualTree:
+		case TransparentPresentMode::OpaqueHwndFlip:
+		case TransparentPresentMode::OpaqueWin7Sequential:
 			succeeded = true; break;
 		case TransparentPresentMode::DwmBlurBehind:
-			LogDwmModeDiagnostics("DwmBlurBehind", impl_->primaryWindow, "Resize");
+			LogDwmModeDiagnostics("DwmBlurBehind", impl_->windowTarget.primary, "Resize");
 			succeeded = impl_->UpdateWin7Dwm(); break;
 		default: break;
 		}
 		if (succeeded && sizeChanged)
 		{
+			for (auto kind : Layers::order) CancelPreparedLayerWork(kind);
+			impl_->ReleaseCleanCanvas();
+			if (IsOpaqueHwndMode(impl_->activeMode))
+			{
+				// ResizeBuffers 已在绘制线程完成；新缓冲的第一帧不能复用旧尺寸的分层损伤。
+				impl_->manualRetryBounds = {};
+				impl_->canvasNeedsFull = true;
+			}
 			// 辅助完整帧会按真实纹理/窗口尺寸重建，Resize 不把闲置大缓冲建回来。
 			impl_->selectionUlwPresenter.ReleaseReadbackResources();
 			impl_->selectionUlwPresenter.committedFullFrameClean = false;
@@ -2706,9 +3808,224 @@ namespace Inkeys::Drawing::Draw3
 	bool TransparentPresentationController::Present(
 		std::span<const RECT> dirtyRects, bool presentFull, std::uint64_t contentRevision,
 		DCompScrollRect* scroll, DCompPresentDiagnostics* diagnostics,
-		const FrameOverlaySet* overlays)
+		const FrameOverlaySet* overlays, bool deferLayerRetry)
 	{
-		// 叠加物已由调用方画进 backbuffer；现有三个后端只记录摘要，提交行为不变。
+		const Impl::WorkSubmission submission(*impl_, scroll);
+		if (!IsDirectCompositionMode(impl_->activeMode) && (impl_->cleanCanvas || impl_->canvasNeedsFull || !IsRectEmpty(&impl_->manualRetryBounds) ||
+			impl_->sceneTarget.upperLayers.HasChanges(impl_->manualSelection)))
+		{
+			const bool opaqueHandoff = impl_->windowTarget.kind == TargetPresentationKind::OpaqueWindow && impl_->environmentHandoff;
+			if (opaqueHandoff) impl_->environmentFrameOccluded = false;
+			const auto result = PresentManual(dirtyRects, presentFull, contentRevision, diagnostics, overlays,deferLayerRetry);
+			// 隐藏准备时，遮挡不能受理上层候选，但须将本帧的 OCCLUDED 回执送回事务。
+			return result == SubmitResult::Accepted || result == SubmitResult::Unchanged ||
+				(opaqueHandoff && result == SubmitResult::Retry && impl_->environmentFrameOccluded);
+		}
+		const auto submitCanvas = [&](const std::function<void()>& commitLayers = {})
+		{
+			return PresentOutput(dirtyRects, presentFull, contentRevision, scroll, diagnostics, overlays, false, commitLayers);
+		};
+		if (!deferLayerRetry && (impl_->cursorTilePainter || impl_->shapeDrawEnded) && DCompLayerChanges())
+		{
+			bool attempted = false, presented = false;
+			SubmitDCompLayers([&](const std::function<void()>& commitLayers)
+			{
+				attempted = true;
+				presented = submitCanvas(commitLayers);
+				return presented;
+			});
+			// 上层准备失败仍提交已经画好的画布。上层候选由下一轮单独重试。
+			if (attempted) return presented;
+		}
+		return submitCanvas();
+	}
+
+	SubmitResult TransparentPresentationController::PresentManual(std::span<const RECT> dirty, bool full,
+		std::uint64_t revision, DCompPresentDiagnostics* diagnostics, const FrameOverlaySet* overlays, bool committedOnly)
+	{
+		auto& p = *impl_;
+		if (p.recoveryPending) return SubmitResult::Recover;
+		auto& table = p.sceneTarget.upperLayers;
+		const bool hidden = p.manualSelection || p.requestedOutputTarget == TransparentOutputTarget::SelectionUlw;
+		// 书写中的编辑层上次提交失败时先展示墨迹，沿用上次成功的上层像素及其位置。
+		if (table.NeedsRebuild() && std::any_of(table.deferred.begin(), table.deferred.end(), [](bool d) { return d; }))
+			committedOnly = true;
+		const bool changed = !committedOnly && table.HasChanges(hidden);
+		if (!changed && dirty.empty() && !full && IsRectEmpty(&p.manualRetryBounds)) return SubmitResult::Unchanged;
+		const RECT surface{0, 0, LONG(p.width), LONG(p.height)};
+		if ((p.canvasNeedsFull && !full) || (p.cleanCanvas && !p.cleanInitialized) ||
+			(!hidden && !p.cleanCanvas && table.HasVisibleTiles(surface)))
+			return SubmitResult::Retry; // 调用方需先把整帧画布画进新目标。
+
+		Layers::ManualDamage damage{surface};
+		const bool mixedFrame = changed || ((!dirty.empty() || full) &&
+			std::any_of(table.deferred.begin(), table.deferred.end(), [](bool d) { return d; }));
+		damage.single = mixedFrame && IsUlwMode(p.activeMode);
+		if (!IsRectEmpty(&p.manualRetryBounds)) damage.Add(p.manualRetryBounds);
+		if (full) damage.Add(damage.surface);
+		else for (const RECT& rect : dirty) damage.Add(rect);
+		auto& ulw = p.primaryUlwPresenter;
+		if (damage.single)
+		{
+			if (ulw.pending.active) damage.Add(ulw.pending.region.Bounds());
+			if (ulw.hasAccumulated) damage.Add(ulw.accumulatedDirty.Bounds());
+		}
+		if (changed) table.AddChangedBounds(damage, hidden);
+		if (!damage.count) return SubmitResult::Unchanged; // 完全在屏外的候选等待下一次实际提交。
+		const bool flip = p.activeMode == TransparentPresentMode::OpaqueHwndFlip;
+		if (flip)
+		{
+			// 两个缓冲各自欠本帧的修改。被遮挡或拒收时保留两份损伤，只有 S_OK 才推进缓冲。
+			for (auto& pending : p.flipDamage)
+			{
+				pending.surface = surface;
+				for (const RECT& rect : damage.Regions()) pending.Add(rect);
+			}
+			damage = p.flipDamage[p.flipBuffer];
+		}
+		ManualTiles candidate;
+		HRESULT hr = S_OK;
+		const auto submit = [&](ManualTiles& tiles)
+		{
+			// 每次从干净底图恢复实际提交的整个区域；双缓冲 flip 的历史损伤应在此之前并入。
+			if (p.cleanCanvas)
+			{
+				p.graphics->context->OMSetRenderTargets(0, nullptr, nullptr);
+				for (RECT rect : damage.Regions())
+					p.renderer->CopyResource(p.renderer->backBufferTexture.Get(), p.cleanCanvas.Get(), rect);
+			}
+			if (!hidden && (committedOnly || std::any_of(damage.Regions().begin(), damage.Regions().end(),
+				[&](RECT rect) { return table.HasVisibleTiles(rect); })))
+			{
+				hr = DrawD2DToTexture(p.renderer->backBufferTexture.Get(), [&](ID2D1DeviceContext* dc, std::uint64_t generation)
+				{
+					return DrawManualTiles(dc, generation, table, tiles, damage.Regions(),committedOnly);
+				});
+				if (FAILED(hr)) return false;
+			}
+			if (changed && std::exchange(p.rejectControlsCommit, false)) return false;
+			if (changed && p.directCompositionPresenter.probe && p.directCompositionPresenter.probe->failCommits)
+			{
+				--p.directCompositionPresenter.probe->failCommits;
+				return false;
+			}
+			// flip 呈现会轮换后备缓冲。先复制本次完整画面，只在提交成功后交给外观自检。
+			Microsoft::WRL::ComPtr<ID3D11Texture2D> capture;
+			const auto& controlsLayer = table.layers[static_cast<size_t>(LayerKind::Controls)];
+			const bool sample = changed && p.captureProbe && p.captureProbe->captureAppearance.load() &&
+				controlsLayer && controlsLayer->candidateRevision != controlsLayer->committedRevision && !hidden;
+			if (sample)
+			{
+				D3D11_TEXTURE2D_DESC desc{};
+				p.renderer->backBufferTexture->GetDesc(&desc);
+				desc.BindFlags = desc.MiscFlags = 0;
+				desc.Usage = D3D11_USAGE_STAGING;
+				desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+				if (SUCCEEDED(p.graphics->device->CreateTexture2D(&desc, nullptr, &capture)))
+					p.graphics->context->CopyResource(capture.Get(), p.renderer->backBufferTexture.Get());
+			}
+			const auto before = CommittedPresentCount();
+			if (!PresentOutput(damage.Regions(), full, revision, nullptr, diagnostics, overlays, mixedFrame, {},
+				full || !dirty.empty())) return false;
+			if (sample && CommittedPresentCount() != before)
+			{
+				auto& probe = *p.captureProbe;
+				const auto& tiles = controlsLayer->tiles;
+				D3D11_MAPPED_SUBRESOURCE mapped{};
+				if (!tiles.empty() && capture && SUCCEEDED(p.graphics->context->Map(capture.Get(), 0, D3D11_MAP_READ, 0, &mapped)))
+				{
+					std::vector<std::uint32_t> pixels(size_t(p.width) * p.height);
+					for (UINT row = 0; row < p.height; ++row)
+						std::memcpy(pixels.data() + size_t(row) * p.width,
+							static_cast<const BYTE*>(mapped.pData) + size_t(row) * mapped.RowPitch, p.width * 4);
+					p.graphics->context->Unmap(capture.Get(), 0);
+					std::scoped_lock lock(probe.mutex);
+					if (probe.captureAppearance.load() && probe.capturedHitVersion != tiles.front().mainBarHitVersion)
+					{
+						probe.lastAppearance = std::move(pixels);
+						probe.capturedHitVersion = tiles.front().mainBarHitVersion;
+					}
+				}
+			}
+			if (flip && CommittedPresentCount() != before)
+			{
+				p.flipDamage[p.flipBuffer] = {};
+				p.flipBuffer ^= 1;
+			}
+			return !changed || CommittedPresentCount() != before;
+		};
+
+		auto result = SubmitResult::Accepted;
+		if (!changed)
+		{
+			if (!submit(p.manualTiles)) result = SubmitResult::Retry;
+		}
+		else
+		{
+			hr = ResolveTileCapacities(table);
+			result = table.Submit([&](const auto& changes, bool rebuild)
+			{
+				if (FAILED(hr)) return false;
+				try
+				{
+					// 候选只借用未重画的纹理；绘制或提交失败时已提交版本仍完整可用。
+					candidate = p.manualTiles;
+					for (size_t i = 0; i < changes.size(); ++i) if (changes[i])
+					{
+						const auto& slot = table.layers[i];
+						const auto kind = Layers::order[i];
+						const auto& old = table.Committed(kind).tiles;
+						candidate[i].resize(slot ? slot->tiles.size() : 0);
+						for (size_t j = 0; j < candidate[i].size(); ++j)
+						{
+							const auto& tile = slot->tiles[j];
+							auto& gpu = candidate[i][j];
+							if (hidden || !tile.visible) { gpu = {}; continue; }
+							if (j < p.prepared[i].manual.size() && p.prepared[i].manual[j].texture)
+							{
+								gpu = p.prepared[i].manual[j];
+								continue;
+							}
+							if (!rebuild && gpu.texture && j < old.size() && !Layers::TileNeedsRaster(tile, old[j])) continue;
+							hr = table.MeasureTile(kind, j, [&] {
+								return PaintManualTile(gpu, tile, kind, j, *p.renderer, *p.graphics, p.Painter(kind), p.cursorTilePainter);
+							});
+							if (kind == LayerKind::Controls && p.controlsDrawEnded) p.controlsDrawEnded(j, hr);
+							if (kind == LayerKind::ShapeEditor && p.shapeDrawEnded) p.shapeDrawEnded(hr);
+							if (FAILED(hr)) return false;
+						}
+					}
+				}
+				catch (const std::bad_alloc&) { hr = E_OUTOFMEMORY; return false; }
+				return true;
+			}, [&] { return submit(candidate); }, hidden);
+			if (result == SubmitResult::Accepted) p.manualTiles = std::move(candidate);
+		}
+		if (result == SubmitResult::Accepted)
+		{
+			p.manualRetryBounds = {};
+			if (full) p.canvasNeedsFull = false;
+		}
+		else
+		{
+			// 拒收后的 backbuffer 可能已有候选像素。即使输入又移动了一次，也要从底图修复这片区域。
+			for (RECT rect : damage.Regions()) UnionRect(&p.manualRetryBounds, &p.manualRetryBounds, &rect);
+			DiscardUlwAccumulated();
+		}
+		if (changed || FAILED(hr)) p.ObserveLayerFailure("Manual layer submission", result, hr);
+		// 同一原生块重画仍失败时，按既有恢复路径重新建立失效资源，避免纯光标帧空转。
+		if (IsGraphicsDeviceLostError(hr) || (result == SubmitResult::Recover && FAILED(hr) && (p.cursorTilePainter || p.shapeDrawEnded)))
+			MarkRuntimeFailure(hr);
+		if (p.recoveryPending) return SubmitResult::Recover;
+		return result == SubmitResult::Recover ? SubmitResult::Retry : result;
+	}
+
+	bool TransparentPresentationController::PresentOutput(
+		std::span<const RECT> dirtyRects, bool presentFull, std::uint64_t contentRevision,
+		DCompScrollRect* scroll, DCompPresentDiagnostics* diagnostics, const FrameOverlaySet* overlays, bool atomicLayers,
+		const std::function<void()>& commitLayers, bool canvasFrame)
+	{
+		// backbuffer 已包含本次输出。保留旧画布叠加物摘要用于诊断。
 		impl_->lastFrameOverlays = overlays ? SummarizeFrameOverlays(*overlays) : FrameOverlaySummary{};
 		if (diagnostics)
 		{
@@ -2734,12 +4051,16 @@ namespace Inkeys::Drawing::Draw3
 			++clippedCount;
 		}
 		bool succeeded = false;
+		auto previousCommits = impl_->environmentHandoff ? CommittedPresentCount() : 0;
 		const TransparentOutputTarget target = impl_->requestedOutputTarget;
 		if (target == TransparentOutputTarget::SelectionUlw)
 		{
 			impl_->selectionUlwPresenter.SetPanDiagnostics(diagnostics);
-			succeeded = impl_->selectionUlwPresenter.Present(
-				impl_->renderer->backBufferTexture.Get(), dirtyBounds, presentFull);
+			DirtyRegion selectionRegion;
+			selectionRegion.Add(dirtyBounds);
+			succeeded = impl_->selectionUlwPresenter.PresentSync(
+				impl_->renderer->backBufferTexture.Get(), selectionRegion, presentFull, atomicLayers);
+			if (succeeded && commitLayers) commitLayers();
 			impl_->lastObservation = impl_->selectionUlwPresenter.lastObservation;
 			if (diagnostics) diagnostics->placeholderPct = impl_->selectionUlwPresenter.committedPlaceholderPct;
 			if (!succeeded) impl_->SetFailure(E_FAIL);
@@ -2760,7 +4081,24 @@ namespace Inkeys::Drawing::Draw3
 					region.Add(rect);
 			}
 			// 熔断后残留的待完成提交/累计脏区仍经异步入口收尾（内部改走同步），不能被同步路径跳过。
-			if (impl_->UlwAsyncActive() || presenter.pending.active || presenter.hasAccumulated)
+			if (atomicLayers)
+			{
+				// 待完成槽和未入槽的范围已用本轮最新像素重画。GPU 按序执行拷贝，直接覆盖旧槽，
+				// 避免先把旧槽写入 USER32，导致本轮出现第二次提交。
+				presenter.pending = {};
+				presenter.ClearAccumulated();
+				succeeded = presenter.PresentSync(impl_->renderer->backBufferTexture.Get(), region, presentFull, true);
+			}
+			else if (impl_->environmentHandoff && presentFull)
+			{
+				// 先结清流水中的旧批次，本帧同步 UpdateLayeredWindowIndirect 的结果才属于本身份。
+				double waited = 0.0;
+				succeeded = presenter.CompleteBeforeIdle(impl_->renderer->backBufferTexture.Get(), QpcMilliseconds(), waited);
+				previousCommits = CommittedPresentCount();
+				if (succeeded) succeeded = presenter.PresentSync(impl_->renderer->backBufferTexture.Get(), region, true);
+				impl_->presentLatencyWait.waitedMs += waited;
+			}
+			else if (impl_->UlwAsyncActive() || presenter.pending.active || presenter.hasAccumulated)
 			{
 				// 异步读回：Present 内的背压与即时完成的阻塞 Map 经帧外补等通道计入等待（design §5.7）。
 				const UlwFrameTiming timing = impl_->MakeUlwTiming(QpcMilliseconds());
@@ -2789,7 +4127,7 @@ namespace Inkeys::Drawing::Draw3
 			UINT dirtyRectCount = 0;
 			const auto regions = scroll ? dirtyRects : std::span<const RECT>(clippedRects.data(), clippedCount);
 			HRESULT result = impl_->PresentSwapChain(regions,
-				presentFull, dirtyRectCount, scroll, diagnostics); // GPU 路径直接 Present1，DWM 读取 alpha。
+				presentFull, dirtyRectCount, scroll, diagnostics, commitLayers); // GPU 路径直接 Present1，DWM 读取 alpha。
 			impl_->lastSwapChainPresent = result; // 隐藏准备仍接受 OCCLUDED，显示后须核对原始结果。
 			if (scroll && !presentFull && FAILED(result) && RejectScrollParameters(*scroll, impl_->scrollDisabled, result,
 				impl_->graphics->device->GetDeviceRemovedReason()))
@@ -2801,12 +4139,14 @@ namespace Inkeys::Drawing::Draw3
 					<< std::hex << static_cast<unsigned long>(result) << std::dec << std::endl;
 				return false;
 			}
-			if (impl_->dcompHandoffBarrier.Consume(
+			if (!impl_->environmentHandoff && impl_->dcompHandoffBarrier.Consume(
 				IsGpuMode(impl_->activeMode), presentFull,
 				SUCCEEDED(result), impl_->requestedOutputRevision))
 			{
 				// 仅输出交接的全帧等待 DWM 上屏；普通帧和 ULW 不进入此屏障。
 				submitStage = "DwmFlush";
+				auto& tree = impl_->directCompositionPresenter;
+				if (tree.probe) tree.probe->commitsBeforeHandoffFlush = tree.commitCount;
 				result = DwmFlush();
 				if (FAILED(result))
 				{
@@ -2843,14 +4183,16 @@ namespace Inkeys::Drawing::Draw3
 						<< " target="
 						<< (target == TransparentOutputTarget::SelectionUlw
 							? "DrawpadPresentation" : "Drawpad")
-						<< " hwnd=0x" << std::hex << reinterpret_cast<UINT_PTR>(impl_->primaryWindow)
+						<< " hwnd=0x" << std::hex << reinterpret_cast<UINT_PTR>(impl_->windowTarget.primary)
 						<< " size=" << std::dec << impl_->width << "x" << impl_->height
 						<< " dirty=(" << dirtyBounds.left << "," << dirtyBounds.top << ","
 						<< dirtyBounds.right << "," << dirtyBounds.bottom << ")"
 						<< " dirtyRectCount=" << dirtyRectCount
 						<< " full=" << (presentFull ? 1 : 0)
 						<< " result=0x" << std::hex << static_cast<unsigned long>(result)
-						<< std::dec << std::endl;
+						<< std::dec
+						<< (!succeeded && impl_->windowTarget.kind == TargetPresentationKind::OpaqueWindow ? " " : "")
+						<< (!succeeded ? impl_->WhiteboardLogPrefix() : "") << std::endl;
 				}
 				impl_->lastLoggedOutputTarget = target;
 			}
@@ -2860,6 +4202,14 @@ namespace Inkeys::Drawing::Draw3
 				impl_->SetFailure(result);
 			}
 		}
+		// 纯上层更新仍保留本轮物理输出诊断，工作区交接只记最近的画布帧。
+		if (impl_->environmentHandoff && canvasFrame)
+		{
+			impl_->environmentFrameSubmitted = succeeded && presentFull && clippedCount &&
+				CommittedPresentCount() != previousCommits;
+			impl_->environmentFrameOccluded = !impl_->lastObservation.ulw && impl_->lastObservation.dirtyRectCount &&
+				impl_->lastSwapChainPresent == DXGI_STATUS_OCCLUDED;
+		}
 		if (target == TransparentOutputTarget::SelectionUlw) impl_->lastObservation.dirtyRectCount = 1;
 		impl_->lastObservation.dirtyBounds = dirtyBounds;
 		impl_->lastObservation.outputTarget = target;
@@ -2867,7 +4217,9 @@ namespace Inkeys::Drawing::Draw3
 		impl_->lastObservation.presentedContentRevision = contentRevision;
 		if (!succeeded && !impl_->presentFailureLogged)
 		{
-			DiagnosticOutput::Line(DiagnosticOutput::OutError) << "Present failed in mode " << TransparentPresentModeName(impl_->activeMode) << std::endl;
+			DiagnosticOutput::Line(DiagnosticOutput::OutError) << "Present failed in mode " << TransparentPresentModeName(impl_->activeMode)
+				<< (impl_->windowTarget.kind == TargetPresentationKind::OpaqueWindow ? " " : "")
+				<< impl_->WhiteboardLogPrefix() << std::endl;
 			impl_->presentFailureLogged = true;
 		}
 		if (succeeded)
@@ -2902,7 +4254,7 @@ namespace Inkeys::Drawing::Draw3
 	{
 		const auto& frame = impl_->lastObservation;
 		const bool primary = target == TransparentOutputTarget::PrimaryDrawpad;
-		const HWND hwnd = primary ? impl_->primaryWindow : impl_->selectionWindow;
+		const HWND hwnd = primary ? impl_->windowTarget.primary : impl_->windowTarget.auxiliary;
 		if (!IsGpuMode(impl_->activeMode) || impl_->recoveryPending || impl_->presentFailureLogged ||
 			target != impl_->requestedOutputTarget || outputRevision != impl_->requestedOutputRevision ||
 			frame.outputTarget != target || frame.outputRevision != outputRevision ||
@@ -2957,7 +4309,7 @@ namespace Inkeys::Drawing::Draw3
 		}
 		// 窗口隐藏/最小化或输出交接屏障未完成时句柄可能长期不发信号：超时只计统计，不参与熔断。
 		const bool countable = countsTowardTrip && impl_->dcompHandoffBarrier.pendingOutputRevision == 0 &&
-			IsWindowVisible(impl_->primaryWindow) && !IsIconic(impl_->primaryWindow);
+			IsWindowVisible(impl_->windowTarget.primary) && !IsIconic(impl_->windowTarget.primary);
 		if (!countable) impl_->frameLatencyGpuBusySinceMs = 0.0; // 5 秒忙计时不跨越排除区间
 		const bool gpuIdle = impl_->PreviousFrameGpuIdle();
 		const FrameLatencyWaitResult result = impl_->WaitFrameLatency(
@@ -2987,6 +4339,11 @@ namespace Inkeys::Drawing::Draw3
 	{
 		bool succeeded = true;
 		if (IsDwmBlurBehindMode(impl_->activeMode)) succeeded = impl_->UpdateWin7Dwm();
+		if (IsOpaqueHwndMode(impl_->activeMode))
+		{
+			impl_->displayTimingSampleMs = 0.0;
+			impl_->dwmBlurPresenter.phaseClock.Invalidate();
+		}
 		impl_->directCompositionPresenter.phaseClock.Invalidate();
 		impl_->RefreshUlwCompositionState("composition-changed"); // WM_DWMCOMPOSITIONCHANGED / DPI 变化
 		if (!succeeded) impl_->SetFailure(IsDwmBlurBehindMode(impl_->activeMode) ? impl_->fallbackResult : E_FAIL);
@@ -3008,6 +4365,7 @@ namespace Inkeys::Drawing::Draw3
 		if (!IsUlwMode(impl_->activeMode) || impl_->recoveryPending || !impl_->renderer ||
 			impl_->requestedOutputTarget != TransparentOutputTarget::PrimaryDrawpad ||
 			(!presenter.pending.active && !presenter.hasAccumulated)) return report;
+		if (ManualLayerChanges()) return report; // 本轮上层提交会合并待完成槽与累计脏区。
 		const UlwFrameTiming timing = impl_->MakeUlwTiming(QpcMilliseconds());
 		report.failed = !presenter.ServiceFrameStart(impl_->renderer->backBufferTexture.Get(), timing, report.waitedMs);
 		report.committedPlaceholderPct = presenter.committedPlaceholderPct;
@@ -3095,7 +4453,7 @@ namespace Inkeys::Drawing::Draw3
 		if (!impl_) return 0.0;
 		Impl& impl = *impl_;
 		const HWND window = impl.requestedOutputTarget == TransparentOutputTarget::SelectionUlw
-			? impl.selectionWindow : impl.primaryWindow;
+			? impl.windowTarget.auxiliary : impl.windowTarget.primary;
 		if (!window) return 0.0;
 		if (window == impl.diagnosticRefreshWindow && impl.diagnosticRefreshSampleMs > 0.0 &&
 			nowMs >= impl.diagnosticRefreshSampleMs &&
@@ -3120,6 +4478,16 @@ namespace Inkeys::Drawing::Draw3
 		return impl.diagnosticRefreshHz;
 	}
 
+	std::optional<double> TransparentPresentationController::ManualLayerDeadlineMs(double startMs, double expectedMs) noexcept
+	{
+		auto& p = *impl_;
+		if (IsUlwMode(p.activeMode) ? !p.options.enableUlwCompositionAlign :
+			(!IsOpaqueHwndMode(p.activeMode) && (!IsDwmBlurBehindMode(p.activeMode) || !p.options.enableWin7DwmCompositionAlign))) return {};
+		CompositionClock clock;
+		clock.Update(SampleDisplayTiming(startMs), startMs);
+		return clock.Valid() ? std::optional<double>{clock.DeadlineAtOrAfter(startMs + expectedMs)} : std::nullopt;
+	}
+
 	double TransparentPresentationController::FramePhaseAdjustMs(double frameStartMs, double intervalMs, double workMs)
 	{
 		// 只调整固定帧截止等待的目标；打断式唤醒（Down/Up 等）仍立即返回，不等对齐。
@@ -3127,14 +4495,15 @@ namespace Inkeys::Drawing::Draw3
 		// DComp 与 Win7dwm 都是“Present 写入、下一次 DWM 合成上屏”，用同一相位算法把帧完成贴近合成截止；
 		// 两者只差时钟来源：DComp 读 GetFrameStatistics，Win7dwm 读 DwmGetCompositionTimingInfo（Win7 无 DComp）。
 		const bool dcomp = IsDirectCompositionMode(impl_->activeMode);
-		const bool win7Dwm = IsDwmBlurBehindMode(impl_->activeMode);
+		const bool opaqueHwnd = IsOpaqueHwndMode(impl_->activeMode);
+		const bool win7Dwm = IsDwmBlurBehindMode(impl_->activeMode) || opaqueHwnd;
 		if (dcomp || win7Dwm)
 		{
 			auto& dcompPresenter = impl_->directCompositionPresenter;
 			auto& dwmPresenter = impl_->dwmBlurPresenter;
 			const bool enabled = dcomp
 				? impl_->options.enableDcompCompositionAlign && dcompPresenter.compositionDevice
-				: impl_->options.enableWin7DwmCompositionAlign && dwmPresenter.window && impl_->swapChain;
+				: (opaqueHwnd || (impl_->options.enableWin7DwmCompositionAlign && dwmPresenter.window)) && impl_->swapChain;
 			if (!enabled || impl_->requestedOutputTarget != TransparentOutputTarget::PrimaryDrawpad) return 0.0;
 			auto& clock = dcomp ? dcompPresenter.phaseClock : dwmPresenter.phaseClock;
 			if (clock.NeedsRefresh(frameStartMs))
@@ -3149,7 +4518,7 @@ namespace Inkeys::Drawing::Draw3
 						sample = DcompTimingSample(stats.nextEstimatedFrameTime.QuadPart, stats.currentTime.QuadPart,
 							stats.timeFrequency.QuadPart, stats.currentCompositionRate.Numerator, stats.currentCompositionRate.Denominator);
 				}
-				else sample = Impl::SampleCompositionTiming();
+				else sample = opaqueHwnd ? SampleDisplayTiming(frameStartMs) : Impl::SampleCompositionTiming();
 				// 失败仅让时钟本轮失效，下一采样周期再试，与 waitable 的超时/熔断分开。
 				clock.Update(sample, frameStartMs);
 				const double shiftMs = DcompPhaseAdjustMs(frameStartMs + intervalMs, intervalMs, workMs, clock);
@@ -3168,6 +4537,20 @@ namespace Inkeys::Drawing::Draw3
 			impl_->ulwFrameIntervalMs, impl_->compositionClock);
 	}
 
+	bool TransparentPresentationController::D2DAvailable() const noexcept
+	{
+		return impl_ && impl_->graphics && impl_->graphics->d2dContext;
+	}
+
+	HRESULT TransparentPresentationController::DrawD2DToTexture(ID3D11Texture2D* target,
+		const std::function<HRESULT(ID2D1DeviceContext*, std::uint64_t)>& draw)
+	{
+		if (!impl_->renderer || !impl_->graphics) return E_UNEXPECTED;
+		const HRESULT hr = impl_->renderer->DrawD2DToTexture(*impl_->graphics, target, draw);
+		if (IsGraphicsDeviceLostError(hr)) MarkRuntimeFailure(hr);
+		return hr;
+	}
+
 	void TransparentPresentationController::MarkRuntimeFailure(HRESULT result) noexcept
 	{
 		if (impl_) impl_->SetFailure(result);
@@ -3181,6 +4564,11 @@ namespace Inkeys::Drawing::Draw3
 	HRESULT TransparentPresentationController::LastFailure() const noexcept
 	{
 		return impl_ ? impl_->lastFailure : E_FAIL;
+	}
+
+	Targets::WhiteboardRoute TransparentPresentationController::WhiteboardRouteResult() const noexcept
+	{
+		return impl_->boardRoute;
 	}
 
 	TransparentPresentMode TransparentPresentationController::ActiveMode() const
@@ -3220,7 +4608,7 @@ namespace Inkeys::Drawing::Draw3
 
 	bool TransparentPresentationController::IsGpuTransparentComposition() const
 	{
-		return IsGpuMode(impl_->activeMode);
+		return impl_->windowTarget.kind == TargetPresentationKind::TransparentOverlay && IsGpuMode(impl_->activeMode);
 	}
 
 	IDXGISwapChain1* TransparentPresentationController::SwapChain() const
@@ -3704,6 +5092,791 @@ namespace Inkeys::Drawing::Draw3
 			if (RejectScrollParameters(scroll, disabled, error, S_OK) || scroll.retryFull) return false;
 		}
 		return true;
+	}
+
+	int RunPresentationLayersTest()
+	{
+		if (RunCursorPresentationTakeoverProbe() != 0) return 1;
+		using Microsoft::WRL::ComPtr;
+		const auto fail = [](const char* text)
+		{
+			std::fprintf(stderr, "[Draw3Layers] FAIL %s\n", text);
+			return 1;
+		};
+		struct HiddenWindow
+		{
+			HWND handle;
+			~HiddenWindow() { if (handle) DestroyWindow(handle); }
+		};
+		const auto window = [](DWORD style)
+		{
+			return HiddenWindow{CreateWindowExW(style | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, L"STATIC", L"",
+				WS_POPUP, 0, 0, 96, 96, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr)};
+		};
+		GraphicsDeviceResources graphics;
+		if (!InitializeGraphicsDevice(graphics)) return fail("graphics initialization");
+		TransparentPresentationCallbacks callbacks;
+		callbacks.setExtendedStyleFlags = [](void*, HWND hwnd, DWORD set, DWORD clear)
+		{
+			SetLastError(ERROR_SUCCESS);
+			const auto previous = SetWindowLongPtrW(hwnd, GWL_EXSTYLE, (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) | set) & ~LONG_PTR(clear));
+			return previous != 0 || GetLastError() == ERROR_SUCCESS;
+		};
+		for (auto mode : {TransparentPresentMode::UlwDirtyRect, TransparentPresentMode::DwmBlurBehind,
+			TransparentPresentMode::DirectCompositionVisualTree})
+		{
+			const bool dcomp = IsDirectCompositionMode(mode);
+			const char* stage = nullptr;
+			if (IsDwmBlurBehindMode(mode) && FAILED(CheckWin7Dwm(stage)))
+			{
+				std::fprintf(stderr, "[Draw3Layers] SKIP Win7Dwm %s (covered by ULW)\n", stage);
+				continue;
+			}
+			if (dcomp && FAILED(CheckDirectCompositionApi(stage)))
+			{
+				std::fprintf(stderr, "[Draw3Layers] SKIP DComp %s\n", stage);
+				continue;
+			}
+			auto primary = window(dcomp ? WS_EX_NOREDIRECTIONBITMAP : WS_EX_LAYERED);
+			auto auxiliary = window(WS_EX_LAYERED);
+			if (!primary.handle || !auxiliary.handle) return fail("hidden test windows");
+			InkRenderer renderer;
+			LayerTestProbe probe;
+			TransparentPresentationController presenter;
+			TransparentPresentationOptions options;
+			options.requiredMode = mode;
+			options.requireMode = true;
+			options.enableWaitableWait = false;
+			EnvironmentTarget target{Bridge::Workspace::Desktop, primary.handle, auxiliary.handle,
+				TargetPresentationKind::TransparentOverlay, 1};
+			if (!presenter.Initialize(target, graphics, renderer, 96, 96, callbacks, options))
+			{
+				const auto hr = presenter.impl_->fallbackResult;
+				if (dcomp && (hr == DXGI_ERROR_UNSUPPORTED || hr == DXGI_ERROR_NOT_CURRENTLY_AVAILABLE || hr == DWM_E_COMPOSITIONDISABLED))
+				{
+					std::fprintf(stderr, "[Draw3Layers] SKIP DComp HRESULT=0x%08lx\n", static_cast<unsigned long>(hr));
+					continue;
+				}
+				return fail("strict backend initialization");
+			}
+			if (mode == TransparentPresentMode::UlwDirtyRect && !ValidateEraserCursorPreparation(renderer))
+				return fail("eraser cursor preparation");
+			{
+				// 旧路径只在此用作参照：同一设备、同一生产着色器在整幅透明画布上生成原始 BGRA。
+				const RECT frame{0, 0, 96, 96};
+				const auto readPixels = [&](ID3D11Texture2D* source, UINT subresource, RECT rect,
+					std::vector<std::uint32_t>& output)
+				{
+					const UINT width = UINT(rect.right - rect.left), height = UINT(rect.bottom - rect.top);
+					D3D11_TEXTURE2D_DESC desc{};
+					desc.Width = width;
+					desc.Height = height;
+					desc.ArraySize = desc.MipLevels = desc.SampleDesc.Count = 1;
+					desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+					desc.Usage = D3D11_USAGE_STAGING;
+					desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+					ComPtr<ID3D11Texture2D> staging;
+					if (FAILED(graphics.device->CreateTexture2D(&desc, nullptr, staging.GetAddressOf()))) return false;
+					const D3D11_BOX box{UINT(rect.left), UINT(rect.top), 0, UINT(rect.right), UINT(rect.bottom), 1};
+					graphics.context->OMSetRenderTargets(0, nullptr, nullptr);
+					graphics.context->CopySubresourceRegion(staging.Get(), 0, 0, 0, 0, source, subresource, &box);
+					D3D11_MAPPED_SUBRESOURCE mapped{};
+					output.resize(size_t(width) * height);
+					if (FAILED(graphics.context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) return false;
+					for (UINT y = 0; y < height; ++y)
+						std::memcpy(output.data() + size_t(y) * width,
+							static_cast<const BYTE*>(mapped.pData) + size_t(y) * mapped.RowPitch, size_t(width) * 4);
+					graphics.context->Unmap(staging.Get(), 0);
+					return true;
+				};
+
+				DrawingCursorAppearance ink;
+				ink.width = ink.height = 12;
+				ink.red = 0.75f;
+				DrawingCursorAppearance eraser;
+				eraser.shape = DrawingCursorShape::EraserSprite;
+				eraser.width = eraser.height = 24;
+				eraser.eraserBaseShortSide = 32;
+				std::array<DrawingCursorVisual, 2> visuals{DrawingCursorVisual{true, 17.5f, 25.5f, ink},
+					MakeTouchEraserDrawingCursorVisual(69, 62, eraser)};
+				constexpr std::array<std::uint32_t, 4> label{0xff3180c0u, 0x80603010u, 0u, 0xff315070u};
+				if (!renderer.EnsureDebugOverlayResources(4, 4, 2, 2, 1) ||
+					!renderer.UploadDebugLabel(0, label.data(), 2, 2, 2)) return fail("cursor marker label fixture");
+				renderer.ConfigureLaserStyle(1.0f, {1.0f, 0.125f, 0.0f, 1.0f});
+				const auto drawItem = [&](size_t i, POINT origin)
+				{
+					if (i < visuals.size())
+					{
+						auto local = visuals[i];
+						local.x -= origin.x;
+						local.y -= origin.y;
+						return renderer.DrawTransientDrawingCursor(local);
+					}
+					else if (i == visuals.size())
+					{
+						const LaserDot dot{71.75f - origin.x, 20.25f - origin.y, LaserSolidRadius(), 1};
+						return renderer.DrawLaserDots({&dot, 1});
+					}
+					else
+					{
+						// 边缘避开半像素：覆盖率恰为 0.5 时 127.5 的舍入会随渲染目标尺寸在 1 LSB 内摆动，不属于迁移差异。
+						const ShapePrimitive box{{14.25f - origin.x, 66.25f - origin.y, 1, 0},
+							{36.75f - origin.x, 79.25f - origin.y, 0, 0}};
+						return renderer.DrawDebugMarkerShapes({&box, 1}, ShapePrimitiveKind::OutlineRectangle,
+							{1, 0.25f, 0.25f, 1}, 0) == 0 && renderer.DrawDebugLabel(0, 29 - origin.x, 82 - origin.y, 2, 2);
+					}
+				};
+				constexpr size_t itemCount = 4;
+				renderer.ClearRTV(renderer.backBufferRTV.Get(), kTransparentLayerClearColor);
+				for (size_t i = 0; i < itemCount; ++i)
+					if (!drawItem(i, {})) return fail("baseline overlay draw");
+				std::vector<std::uint32_t> reference;
+				if (!readPixels(renderer.backBufferTexture.Get(), 0, frame, reference) ||
+					!reference[25 * 96 + 17] || !reference[62 * 96 + 69] || !reference[20 * 96 + 71] ||
+					!reference[66 * 96 + 22] || reference[82 * 96 + 29] != label[0]) return fail("visible original overlay pixels");
+				auto& cursor = presenter.SceneTarget().upperLayers.Ensure(LayerKind::Cursor);
+				for (const auto& visual : visuals)
+				{
+					const RECT bounds = DrawingCursorVisualBounds(visual, 96, 96);
+					LayerTile tile{bounds};
+					if (visual.appearance.shape == DrawingCursorShape::EraserSprite)
+						tile.capacity = ResolveEraserCursorLayerCapacity(visual.appearance,
+							{bounds.right - bounds.left, bounds.bottom - bounds.top});
+					cursor.tiles.push_back(tile);
+				}
+				for (const RECT bounds : {RECT{60, 8, 84, 32}, RECT{8, 60, 44, 88}})
+				{
+					LayerTile effect{bounds};
+					effect.alignPixelQuads = true;
+					cursor.tiles.push_back(effect);
+				}
+				unsigned paints = 0, inspections = 0;
+				presenter.SetCursorTilePainter([&](size_t i)
+				{
+					++paints;
+					return drawItem(i, {cursor.tiles[i].bounds.left, cursor.tiles[i].bounds.top});
+				});
+				auto& state = *presenter.impl_;
+				auto& tree = state.directCompositionPresenter;
+				tree.probe = &probe;
+				presenter.UpdateLayerDiagnostics(true, 0);
+				probe.inspect = [&](LayerKind kind, size_t i, IDXGISurface* surface, POINT offset, SIZE size, bool)
+				{
+					if (kind != LayerKind::Cursor || i >= itemCount) return E_FAIL;
+					ComPtr<IDXGISurface2> drawable;
+					ComPtr<ID3D11Texture2D> texture;
+					UINT subresource = 0;
+					if (FAILED(surface->QueryInterface(IID_PPV_ARGS(drawable.GetAddressOf()))) ||
+						FAILED(drawable->GetResource(IID_PPV_ARGS(texture.GetAddressOf()), &subresource))) return E_FAIL;
+					std::vector<std::uint32_t> pixels;
+					if (!readPixels(texture.Get(), subresource,
+						{offset.x, offset.y, offset.x + size.cx, offset.y + size.cy}, pixels)) return E_FAIL;
+					const auto& bounds = cursor.tiles[i].bounds;
+					for (LONG y = 0; y < size.cy; ++y)
+						for (LONG x = 0; x < size.cx; ++x)
+						{
+							const auto sx = bounds.left + x, sy = bounds.top + y;
+							const auto expected = sx < bounds.right && sy < bounds.bottom ? reference[sy * 96 + sx] : 0u;
+							if (pixels[y * size.cx + x] != expected) return E_FAIL;
+						}
+					++inspections;
+					return S_OK;
+				};
+				const auto manualMatches = [&](const std::vector<std::uint32_t>& expected)
+				{
+					if (IsUlwMode(mode))
+					{
+						const auto& output = state.primaryUlwPresenter;
+						if (!output.dibBits || output.dibWidth != 96) return false;
+						// 主 ULW 输出带命中底层 alpha（α ≤ 127 时 +1），参照按同一公式换算后再逐字节比较。
+						const auto* dib = static_cast<const std::uint32_t*>(output.dibBits);
+						for (size_t i = 0; i < expected.size(); ++i)
+							if (dib[i] != ((expected[i] >> 24) <= 127 ? expected[i] + 0x01000000u : expected[i])) return false;
+						return true;
+					}
+					std::vector<std::uint32_t> pixels;
+					return readPixels(renderer.backBufferTexture.Get(), 0, frame, pixels) && pixels == expected;
+				};
+				if (dcomp)
+				{
+					presenter.SetOutputTarget(TransparentOutputTarget::SelectionUlw);
+					presenter.SetOutputTarget(TransparentOutputTarget::PrimaryDrawpad);
+				}
+				if (IsUlwMode(mode)) presenter.SetEnvironmentHandoff(true);
+				bool full = true;
+				if (!presenter.PrepareManualCanvas(false, full) || !presenter.DrawCanvas(true, [&]
+				{
+					renderer.ClearRTV(renderer.backBufferRTV.Get(), kTransparentLayerClearColor);
+					return true;
+				}) || !presenter.Present(frame, true, 42) || paints != itemCount ||
+					(dcomp ? inspections != itemCount : !manualMatches(reference))) return fail("native cursor pixel equivalence");
+				if (dcomp && probe.commitsBeforeHandoffFlush != 1)
+					return fail("commit prepared cursor batch before the output handoff flush");
+				if (IsUlwMode(mode) && !presenter.LastEnvironmentFullFrameSubmitted())
+					return fail("manual full canvas establishes handoff receipt");
+				if (dcomp && (probe.presentsAtCommit != 1 || presenter.SceneTarget().upperLayers.diagnostics.commits != 1))
+					return fail("canvas Present1 precedes same-round cursor Commit");
+				const auto& committed = presenter.CommittedLayerTiles(LayerKind::Cursor);
+				if (committed.tiles.size() != itemCount || committed.tiles[0].capacity.cx > 32 || committed.tiles[0].capacity.cy > 32 ||
+					committed.tiles[1].capacity.cx != 64 || committed.tiles[1].capacity.cy != 64)
+					return fail("independent cursor capacities");
+				// 暂借走真实绘制必需的光标顶点缓冲，拒收已清空但未能绘制的候选，再用原资源重试。
+				const auto priorRevision = cursor.committedRevision;
+				cursor.tiles[0].redraw = true;
+				auto vertices = std::move(renderer.inkDataBuffer);
+				const auto rejected = presenter.SubmitLayers();
+				renderer.inkDataBuffer = std::move(vertices);
+				if (rejected != SubmitResult::Retry || cursor.committedRevision != priorRevision ||
+					presenter.SubmitLayers() != SubmitResult::Accepted || cursor.committedRevision <= priorRevision)
+					return fail("failed native cursor paint preserves committed revision and retries");
+
+				if (dcomp)
+				{
+					// 已上屏的画布拥有独立回执；一次层 Commit 拒收只重试上层候选。
+					const auto revision = cursor.committedRevision;
+					cursor.tiles.front().redraw = true;
+					probe.failCommits = 1;
+					if (!presenter.Present(frame, true, 43) || cursor.committedRevision != revision ||
+						presenter.LastPresentObservation().presentedContentRevision != 43 || !presenter.DCompLayerChanges() ||
+						presenter.SubmitLayers() != SubmitResult::Accepted || presenter.DCompLayerChanges() ||
+						cursor.committedRevision <= revision)
+						return fail("rejected upper batch preserves canvas receipt and retries without another present");
+				}
+				const auto beforeMovePaints = paints;
+				const auto old = cursor.tiles.front().bounds;
+				const auto canvasSubmissions = presenter.CommittedPresentCount();
+				// 使用永不发信号的真实句柄，即使机器没有 waitable 链，也能检查仅上层提交是否误等画布。
+				if (dcomp)
+				{
+					state.frameLatencyWaitHandle = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+					if (!state.frameLatencyWaitHandle || !state.frameLatencyGate.Enable()) return fail("arm held canvas waitable");
+				}
+				const auto waitTimeouts = state.frameLatencyGate.TotalTimeouts();
+				OffsetRect(&cursor.tiles.front().bounds, 12, 0);
+				visuals.front().x += 12;
+				if (presenter.SubmitLayers() != SubmitResult::Accepted || paints != beforeMovePaints ||
+					presenter.CommittedLayerTiles(LayerKind::Cursor).tiles.front().bounds.left != old.left + 12 ||
+					(dcomp && presenter.CommittedPresentCount() != canvasSubmissions))
+					return fail("cursor movement uses only offsets and leaves DComp canvas unsubmitted");
+				if (dcomp)
+				{
+					if (state.frameLatencyGate.TotalTimeouts() != waitTimeouts) return fail("upper Commit waited on canvas handle");
+					state.CloseFrameLatencyHandle();
+				}
+				if (!dcomp)
+				{
+					auto moved = reference;
+					for (LONG y = old.top; y < old.bottom; ++y)
+					{
+						std::fill(moved.begin() + y * 96 + old.left, moved.begin() + y * 96 + old.right, 0u);
+						std::copy(reference.begin() + y * 96 + old.left, reference.begin() + y * 96 + old.right,
+							moved.begin() + y * 96 + old.left + 12);
+					}
+					if (!manualMatches(moved)) return fail("manual cursor restores old bounds and displays new position");
+					if (IsUlwMode(mode))
+					{
+						if (!presenter.LastEnvironmentFullFrameSubmitted())
+							return fail("upper-only manual presentation preserves the full canvas handoff receipt");
+						presenter.SetEnvironmentHandoff(false);
+					}
+				}
+				cursor.tiles.clear();
+				if (presenter.SubmitLayers() != SubmitResult::Accepted || !presenter.CommittedLayerTiles(LayerKind::Cursor).tiles.empty() ||
+					(dcomp ? tree.LayerBytes() != 0 : !state.manualTiles[size_t(LayerKind::Cursor)].empty()))
+					return fail("hidden cursor releases tile resources");
+				// 构造点使用真实编辑器的绘制和命中；只取其中一个控制点所在的块，空白像素应透至画布。
+				using namespace draw3::shapes;
+				ConstructionSession construction;
+				ObjectId shapeId{};
+				shapeId[0] = 1;
+				if (!construction.Begin({PresetKind::Polygon, CreationMode::Points}, {}, shapeId))
+					return fail("begin shape editor layer fixture");
+				for (Vec2 point : {Vec2{24,24}, Vec2{72,72}, Vec2{72,24}})
+					if (!construction.ConfirmDrag(point, point)) return fail("confirm editor fixture point");
+				auto shape = std::make_shared<ShapeUiSnapshot>();
+				shape->object = construction.Candidate();
+				shape->construction = construction.Status();
+				shape->identity.session = 1;
+				shape->identity.objectId = shapeId;
+				GeometryResult geometry;
+				if (!shape->object || !BuildGeometry(*shape->object, geometry, {1.f})) return fail("editor geometry");
+				shape->bounds = geometry.bounds;
+				for (size_t i = 0; i < construction.Points().size(); ++i)
+					shape->handles.push_back({static_cast<std::uint32_t>(1000+i), EditHandleKind::Vertex, construction.Points()[i]});
+				Inkeys::UI::Bar::ShapeEditorSurface editor(true);
+				editor.Configure(shape, {0,0,1024,768}, {});
+				auto now = std::chrono::steady_clock::now();
+				for (int i = 0; i < 60; ++i) editor.Advance(now += std::chrono::milliseconds(17));
+				const RECT editorTile{8,8,40,40};
+				auto& editorLayer = presenter.SceneTarget().upperLayers.Ensure(LayerKind::ShapeEditor);
+				editorLayer.tiles.push_back({editorTile});
+				unsigned editorPaints = 0;
+				presenter.SetLayerPainter([&](LayerKind kind, size_t, ID2D1DeviceContext* dc, std::uint64_t generation) {
+					++editorPaints;
+					return kind == LayerKind::ShapeEditor ? editor.DrawLayerTile(dc, generation, editorTile) : E_UNEXPECTED;
+				}, [&](HRESULT end) { editor.NotifyLayerDrawEnded(end); });
+				const auto matchesEditor = [](std::uint32_t vertex, std::uint32_t blank, bool hitFloor) {
+					return (vertex >> 24) > 1 && blank == (hitFloor ? 0x01000000u : 0u);
+				};
+				bool inspected = false;
+				probe.inspect = [&](LayerKind kind, size_t, IDXGISurface* surface, POINT offset, SIZE size, bool) {
+					ComPtr<IDXGISurface2> drawable;
+					ComPtr<ID3D11Texture2D> texture;
+					UINT subresource = 0;
+					std::vector<std::uint32_t> pixels;
+					if (kind != LayerKind::ShapeEditor || size.cx < 32 || size.cy < 32 ||
+						FAILED(surface->QueryInterface(IID_PPV_ARGS(&drawable))) ||
+						FAILED(drawable->GetResource(IID_PPV_ARGS(&texture), &subresource)) ||
+						!readPixels(texture.Get(), subresource, {offset.x,offset.y,offset.x+32,offset.y+32}, pixels))
+						return E_FAIL;
+					inspected = matchesEditor(pixels[16*32+16], pixels[0], false);
+					return inspected ? S_OK : E_FAIL;
+				};
+				if (IsUlwMode(mode))
+				{
+					auto& budget = state.sceneTarget.upperLayers.workBudget[size_t(LayerKind::ShapeEditor)];
+					const double overdue = QpcMilliseconds() - 51.0;
+					if (budget.Admit(overdue, overdue, 0.0, 1.0)) return fail("seed editor deferral");
+					// 只注入顺延起点。后续调用真实画布、候选纹理、ULW 读回与编辑器命中合同。
+					const auto before = presenter.CommittedPresentCount();
+					if (!presenter.DrawCanvas(true,[&] {
+						renderer.ClearRTV(renderer.backBufferRTV.Get(), kTransparentLayerClearColor);
+						return true;
+					})) return fail("draw guaranteed round canvas");
+					presenter.PrepareLayerWork(overdue, 1.0, true);
+					if (presenter.HasPreparedLayerWork(LayerKind::ShapeEditor) || editorPaints ||
+						!presenter.Present(frame, true, 43) || presenter.CommittedPresentCount() != before + 1)
+						return fail("deferred editor leaves canvas submission on time");
+					presenter.PrepareOverdueLayerWork();
+					const auto* bits = static_cast<const std::uint32_t*>(state.primaryUlwPresenter.dibBits);
+					if (!presenter.HasPreparedLayerWork(LayerKind::ShapeEditor) || !editorPaints ||
+						presenter.CommittedPresentCount() != before + 1 || editor.CommittedHitTest({}) ||
+						editorLayer.committedRevision || !bits || bits[24*96+24] != 0x01000000u ||
+						budget.MaxDelayMs() <= 50.0)
+						return fail("post-submit raster keeps editor pixels and hit unpublished");
+					presenter.PrepareLayerWork(overdue, 1.0, false);
+				}
+				const auto paintsBeforeAccept = editorPaints;
+				if (editor.CommittedHitTest({}) || presenter.SubmitLayers() != SubmitResult::Accepted ||
+					!editorLayer.committedRevision) return fail("editor pixels precede hit publication");
+				if (IsUlwMode(mode) && editorPaints != paintsBeforeAccept) return fail("accept guaranteed editor without repaint");
+				editor.CommitPresented();
+				const auto hit = editor.CommittedHitTest({});
+				if (!hit || !hit({24,24}) || hit({8,8})) return fail("committed shape handle and blank hit");
+				if (dcomp) { if (!inspected) return fail("shape editor visual pixels"); }
+				else if (IsUlwMode(mode))
+				{
+					const auto* bits = static_cast<const std::uint32_t*>(state.primaryUlwPresenter.dibBits);
+					if (!bits || !matchesEditor(bits[24*96+24],bits[8*96+8],true)) return fail("ULW shape editor pixels");
+				}
+				else
+				{
+					std::vector<std::uint32_t> pixels;
+					if (!readPixels(renderer.backBufferTexture.Get(), 0, editorTile, pixels) ||
+						!matchesEditor(pixels[16*32+16],pixels[0],false)) return fail("Win7Dwm shape editor pixels");
+				}
+				const auto oldRevision = editorLayer.committedRevision;
+				editorLayer.tiles.front().redraw = true;
+				probe.failCommits = 1;
+				if (presenter.SubmitLayers() != SubmitResult::Retry) return fail("reject editor candidate before ink");
+				const auto paintsBeforeInk = editorPaints;
+				if (!presenter.DrawCanvas(true,[&] {
+					renderer.ClearRTV(renderer.backBufferRTV.Get(),kTransparentLayerClearColor);
+					return true;
+				}) || !presenter.Present(std::span<const RECT>(&frame,1),true,44,nullptr,nullptr,nullptr,true) ||
+					editorPaints != paintsBeforeInk || editorLayer.committedRevision != oldRevision)
+					return fail("ink frame uses committed editor pixels without retrying the candidate");
+				if (presenter.SubmitLayers() != SubmitResult::Accepted || editorPaints <= paintsBeforeInk ||
+					editorLayer.committedRevision == oldRevision) return fail("retry editor after ink submission");
+				if (IsUlwMode(mode))
+				{
+					const auto before = presenter.CommittedPresentCount();
+					const auto revision = editorLayer.committedRevision;
+					const auto callsBefore = state.primaryUlwPresenter.pipelineSummary.ulwCalls;
+					editorLayer.tiles.front().redraw = true;
+					if (!presenter.DrawCanvas(true,[&] {
+						renderer.ClearRTV(renderer.backBufferRTV.Get(),kTransparentLayerClearColor);
+						return true;
+					})) return fail("prepare ULW mixed canvas");
+					presenter.PrepareLayerWork(QpcMilliseconds() + 1000.0, 0.0, true);
+					if (!presenter.HasPreparedLayerWork(LayerKind::ShapeEditor) ||
+						presenter.CommittedPresentCount() != before || editorLayer.committedRevision != revision ||
+						!presenter.Present(frame, true, 45) || presenter.CommittedPresentCount() != before + 1 ||
+						state.primaryUlwPresenter.pipelineSummary.ulwCalls != callsBefore + 1 ||
+						editorLayer.committedRevision == revision || presenter.SubmitLayers() != SubmitResult::Unchanged ||
+						presenter.CommittedPresentCount() != before + 1)
+						return fail("ULW mixed canvas and prepared editor accepted in exactly one submission");
+				}
+				editorLayer.tiles.clear();
+				if (presenter.SubmitLayers() != SubmitResult::Accepted) return fail("hide shape editor tile");
+				editor.CommitPresented(false);
+				if (editor.CommittedHitTest({}) || !presenter.CommittedLayerTiles(LayerKind::ShapeEditor).tiles.empty())
+					return fail("hidden shape editor has no committed hit");
+				// 同一块保留 64×64 的容量，实际重画区域只有 32×32，可分别核对两条框的右边。
+				constexpr LONG debugSide = 64;
+				const RECT debugRect{editorTile.left, editorTile.top, editorTile.left + debugSide, editorTile.top + debugSide};
+				for (const auto kind : {LayerKind::ShapeEditor, LayerKind::Cursor})
+				{
+					auto& layer = presenter.SceneTarget().upperLayers.Ensure(kind);
+					layer.tiles.push_back({editorTile, {debugSide, debugSide}});
+					std::vector<std::uint32_t> pixels;
+					probe.inspect = [&](LayerKind inspectedKind, size_t, IDXGISurface* surface, POINT offset, SIZE size, bool)
+					{
+						ComPtr<IDXGISurface2> drawable;
+						ComPtr<ID3D11Texture2D> texture;
+						UINT subresource = 0;
+						if (inspectedKind != kind || size.cx != debugSide || size.cy != debugSide ||
+							FAILED(surface->QueryInterface(IID_PPV_ARGS(&drawable))) ||
+							FAILED(drawable->GetResource(IID_PPV_ARGS(&texture), &subresource))) return E_FAIL;
+						return readPixels(texture.Get(), subresource,
+							{offset.x, offset.y, offset.x + debugSide, offset.y + debugSide}, pixels) ? S_OK : E_FAIL;
+					};
+					for (bool finalFrame : {false, true})
+					{
+						pixels.clear();
+						presenter.UpdateLayerSleepFrames(true);
+						if (presenter.SubmitLayers() != SubmitResult::Accepted ||
+							presenter.HasPendingLayerFinalFrame() == finalFrame) return fail("active and final debug submissions");
+						if (IsUlwMode(mode))
+						{
+							const auto& output = state.primaryUlwPresenter;
+							if (!output.dibBits || output.dibWidth != 96) return fail("manual debug frame DIB");
+							const auto* dib = static_cast<const std::uint32_t*>(output.dibBits);
+							for (LONG y = debugRect.top; y < debugRect.bottom; ++y)
+								pixels.insert(pixels.end(), dib + y * 96 + debugRect.left, dib + y * 96 + debugRect.right);
+						}
+						else if (!dcomp && !readPixels(renderer.backBufferTexture.Get(), 0, debugRect, pixels))
+							return fail("Win7Dwm debug frame readback");
+						const auto dirtyColor = finalFrame ? 0xff00ff00u : 0xffff0000u;
+						if (pixels.size() != debugSide * debugSide || pixels[16 * debugSide + 29] != dirtyColor ||
+							pixels[16 * debugSide + 63] != 0xff0078ffu) return fail("red/green redraw and blue allocation pixels");
+						if (!dcomp)
+						{
+							std::vector<std::uint32_t> clean;
+							if (!state.cleanCanvas || !readPixels(state.cleanCanvas.Get(), 0, debugRect, clean) ||
+								clean[16 * debugSide + 29] || clean[16 * debugSide + 63])
+								return fail("debug frames excluded from cleanCanvas");
+						}
+					}
+					presenter.UpdateLayerSleepFrames(true);
+					if (presenter.SubmitLayers() != SubmitResult::Unchanged) return fail("sleeping debug layer stops submissions");
+					layer.tiles.clear();
+					presenter.UpdateLayerSleepFrames(true);
+					if (presenter.SubmitLayers() != SubmitResult::Accepted) return fail("release debug layer");
+					probe.inspect = {};
+				}
+				presenter.SetLayerPainter({});
+				tree.probe = nullptr;
+				probe = {};
+				if (IsUlwMode(mode) && !RunSleepingShapeEditorWithdrawalTest(presenter, shape))
+					return fail("sleeping editor withdrawal submits immediately and returns the contact to canvas");
+				if (!presenter.ReleaseSession(true) || !presenter.Initialize(target, graphics, renderer, 96, 96, callbacks, options))
+					return fail("reset native cursor fixture");
+			}
+			auto& table = presenter.SceneTarget().upperLayers;
+			const auto submit = [&] { return presenter.SubmitLayers(); };
+			const auto baseBytes = presenter.SurfacePayloadBytes();
+			if (submit() != SubmitResult::Unchanged || presenter.LayerCommitCount()) return fail("empty target");
+			const auto colors = std::array{D2D1::ColorF(D2D1::ColorF::Red), D2D1::ColorF(D2D1::ColorF::Green),
+				D2D1::ColorF(D2D1::ColorF::Blue)};
+			const std::array<std::uint32_t, 3> bgra{0xffff0000u, 0xff008000u, 0xff0000ffu};
+			unsigned paints = 0;
+			presenter.SetLayerPainter([&](LayerKind kind, size_t, ID2D1DeviceContext* dc, std::uint64_t)
+			{
+				++paints;
+				// 三种不透明颜色，左上角另外留一格白色，以便读回核对相对于更新偏移的坐标。
+				dc->Clear(colors[static_cast<size_t>(kind)]);
+				ComPtr<ID2D1SolidColorBrush> white;
+				const HRESULT hr = dc->CreateSolidColorBrush(D2D1::ColorF(D2D1::ColorF::White), white.GetAddressOf());
+				if (SUCCEEDED(hr)) dc->FillRectangle(D2D1::RectF(0, 0, 2, 2), white.Get());
+				return hr;
+			});
+			if (!dcomp)
+			{
+				auto& state = *presenter.impl_;
+				const auto initialReadback = state.primaryUlwPresenter.ReadbackPayloadBytes();
+				DirtyRegion user32Rects;
+				state.primaryUlwPresenter.testCommitRects = &user32Rects;
+				const bool ulw = IsUlwMode(mode);
+				bool full = false;
+				if (!presenter.PrepareManualCanvas(false, full) || full || state.cleanCanvas)
+					return fail("empty desktop allocated clean canvas");
+				auto& controls = table.Ensure(LayerKind::Controls);
+				controls.tiles.push_back({{34, 7, 47, 16}});
+				auto& cursor = table.Ensure(LayerKind::Cursor);
+				cursor.tiles.push_back({{4, 7, 17, 16}});
+				auto& tile = cursor.tiles.front();
+				const RECT surface{0, 0, 96, 96};
+				constexpr auto canvasBytes = 96 * 96 * 4;
+				const auto drawBase = [&] {
+					return presenter.DrawCanvas(true, [&] {
+						renderer.ClearRTV(renderer.backBufferRTV.Get(), {1, 0, 0, 1});
+						return true;
+					});
+				};
+				const auto pixel = [&](LONG x, LONG y) -> std::optional<DWORD>
+				{
+					if (ulw)
+					{
+						const auto& output = state.primaryUlwPresenter;
+						if (!output.dibBits) return std::nullopt;
+						return static_cast<const DWORD*>(output.dibBits)[size_t(y) * output.dibWidth + x];
+					}
+					ComPtr<ID3D11Texture2D> staging;
+					D3D11_TEXTURE2D_DESC desc{};
+					desc.Width = desc.Height = desc.MipLevels = desc.ArraySize = desc.SampleDesc.Count = 1;
+					desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+					desc.Usage = D3D11_USAGE_STAGING;
+					desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+					if (FAILED(graphics.device->CreateTexture2D(&desc, nullptr, staging.GetAddressOf()))) return std::nullopt;
+					const D3D11_BOX box{UINT(x), UINT(y), 0, UINT(x + 1), UINT(y + 1), 1};
+					graphics.context->CopySubresourceRegion(staging.Get(), 0, 0, 0, 0, renderer.backBufferTexture.Get(), 0, &box);
+					D3D11_MAPPED_SUBRESOURCE mapped{};
+					if (FAILED(graphics.context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) return std::nullopt;
+					const auto value = *static_cast<const DWORD*>(mapped.pData);
+					graphics.context->Unmap(staging.Get(), 0);
+					return value;
+				};
+				if (!presenter.PrepareManualCanvas(false, full) || !full ||
+					presenter.SurfacePayloadBytes() != baseBytes + canvasBytes ||
+					submit() != SubmitResult::Retry || presenter.Present(surface, true) ||
+					!drawBase() || !presenter.Present(surface, true) ||
+					!cursor.committedRevision || presenter.SurfacePayloadBytes() != baseBytes + canvasBytes + 2 * 16 * 16 * 4 ||
+					paints != 2 || pixel(38, 11) != bgra[1] || pixel(8, 11) != bgra[2]) return fail("first full clean canvas and tile payload");
+
+				full = false;
+				if (!presenter.PrepareManualCanvas(false, full) || full || submit() != SubmitResult::Unchanged)
+					return fail("static visible tile keeps clean canvas without submitting");
+				const DWORD green = 0xff00ff00;
+				if (ulw)
+				{
+					// 已入槽的上一轮画布像素不能丢，也不能在本轮另行提交一次。
+					DirtyRegion deferred;
+					deferred.Add({75, 25, 76, 26});
+					const D3D11_BOX previous{75, 25, 0, 76, 26, 1};
+					graphics.context->UpdateSubresource(state.cleanCanvas.Get(), 0, &previous, &green, sizeof(green), 0);
+					auto& output = state.primaryUlwPresenter;
+					if (!output.IssueCommit(state.cleanCanvas.Get(), deferred, false, 0.0, 0.0, false,
+						UlwDirtyRectPresenter::CompletionPoint::Present, QpcMilliseconds(), 16.0, false).ok ||
+						!output.pending.active || pixel(75, 25) != bgra[0]) return fail("deferred canvas fixture");
+				}
+				const auto before = presenter.CommittedPresentCount();
+				const auto revision = cursor.committedRevision;
+				OffsetRect(&tile.bounds, 30, 0);
+				const RECT dot{65, 20, 66, 21};
+				const D3D11_BOX box{65, 20, 0, 66, 21, 1};
+				if (!presenter.DrawCanvas(false, [&] {
+					graphics.context->UpdateSubresource(renderer.backBufferTexture.Get(), 0, &box, &green, sizeof(green), 0);
+					return true;
+				}) || !presenter.Present(dot, false) || presenter.CommittedPresentCount() != before + 1 ||
+					cursor.committedRevision <= revision || paints != 2 || pixel(8, 11) != bgra[0] || pixel(38, 11) != bgra[2] ||
+					pixel(65, 20) != green || (ulw && pixel(75, 25) != green)) return fail("move restores clean pixels and combines canvas in one submit");
+				const RECT bounds{4, 7, ulw ? 76L : 66L, ulw ? 26L : 21L};
+				const auto observation = presenter.LastPresentObservation();
+				if (!EqualRect(&observation.dirtyBounds, &bounds) ||
+					(ulw ? state.primaryUlwPresenter.lastCommittedRectCount != 1 || user32Rects.Rects().size() != 1 ||
+						!EqualRect(&user32Rects.Rects().front(), &bounds) : observation.dirtyRectCount != 3))
+					return fail("atomic ULW bounds or Win7 multi-rect submit");
+
+				std::array<RECT, 17> islands{};
+				for (LONG i = 0; i < 17; ++i) islands[i] = {2 * i, 56, 2 * i + 1, 57};
+				const D3D11_BOX gap{1, 56, 0, 2, 57, 1};
+				graphics.context->UpdateSubresource(renderer.backBufferTexture.Get(), 0, &gap, &green, sizeof(green), 0);
+				if (ulw) static_cast<DWORD*>(state.primaryUlwPresenter.dibBits)[56 * state.primaryUlwPresenter.dibWidth + 1] = green;
+				if (!presenter.Present(islands, false) || presenter.CompleteUlwBeforeIdle().failed ||
+					presenter.LastPresentObservation().dirtyRectCount != 1 ||
+					pixel(1, 56) != bgra[0]) return fail("17 rect fallback repaints gap inside bounds");
+
+				state.directCompositionPresenter.probe = &probe;
+				probe.failCommits = 1;
+				const auto prior = cursor.committedRevision;
+				OffsetRect(&tile.bounds, 20, 0);
+				if (submit() != SubmitResult::Retry || cursor.committedRevision != prior ||
+					table.Committed(cursor.kind).tiles.front().bounds.left != 34 ||
+					submit() != SubmitResult::Accepted || pixel(38, 11) != bgra[1] || pixel(58, 11) != bgra[2])
+					return fail("manual failure preserves hit until whole tile retries");
+
+				controls.tiles.front().visible = false;
+				tile.visible = false;
+				if (!presenter.PrepareManualCanvas(false, full) || !state.cleanCanvas || submit() != SubmitResult::Accepted)
+					return fail("last hidden tile restores clean pixels");
+				if (!state.cleanLifetime.hiddenSince) return fail("missing hidden deadline");
+				// 推进生产回收期限，不让 GPU 用例实等三秒；边界由 headless 用例精确覆盖。
+				state.cleanLifetime.hiddenSince = GetTickCount64() - Layers::CleanCanvasLifetime::hiddenGraceMs - 1;
+				if (!presenter.PrepareManualCanvas(false, full) || state.cleanCanvas ||
+					presenter.SurfacePayloadBytes() != baseBytes + state.primaryUlwPresenter.ReadbackPayloadBytes() - initialReadback)
+					return fail("idle release and byte count");
+				tile.visible = true;
+				if (!presenter.PrepareManualCanvas(false, full) || !full || !drawBase() || !presenter.Present(surface, true))
+					return fail("show after release requires a full rebuild");
+				if (!ulw) presenter.SetOutputTarget(TransparentOutputTarget::SelectionUlw);
+				full = false;
+				if (!presenter.PrepareManualCanvas(true, full) || !full || state.cleanCanvas ||
+					!drawBase() || !presenter.Present(surface, true) || table.Committed(cursor.kind).tiles.front().visible)
+					return fail("selection releases clean canvas and hides layers");
+				const auto& selected = ulw ? state.primaryUlwPresenter : state.selectionUlwPresenter;
+				if (!selected.dibBits || static_cast<const DWORD*>(selected.dibBits)[11 * selected.dibWidth + 58] != bgra[0])
+					return fail("selection readback contains only canvas");
+				state.primaryUlwPresenter.testCommitRects = nullptr;
+				if (!presenter.ReleaseSession(true) || presenter.SurfacePayloadBytes()) return fail("desktop leave");
+
+				if (ulw && RunHiddenCursorLayerFrameTest(target, true) != 0) return fail("ULW production mixed frame");
+				target.workspace = Bridge::Workspace::Whiteboard;
+				if (!presenter.Initialize(target, graphics, renderer, 96, 96, callbacks, options)) return fail("whiteboard test target");
+				full = false;
+				const auto boardBase = presenter.SurfacePayloadBytes();
+				const auto boardReadback = state.primaryUlwPresenter.ReadbackPayloadBytes();
+				if (!presenter.PrepareManualCanvas(true, full) || !full || !drawBase() ||
+					!presenter.Present(surface, true) || presenter.CompleteUlwBeforeIdle().failed ||
+					presenter.SurfacePayloadBytes() != boardBase + canvasBytes + state.primaryUlwPresenter.ReadbackPayloadBytes() - boardReadback)
+					return fail("whiteboard move mode resident without upper tiles");
+				const auto generation = graphics.d2dGeneration;
+				presenter.MarkRuntimeFailure(DXGI_ERROR_DEVICE_REMOVED);
+				full = false;
+				if (!presenter.RecoverFromRuntimeFailure() || graphics.d2dGeneration == generation ||
+					!presenter.PrepareManualCanvas(true, full) || !full || !drawBase() || !presenter.Present(surface, true) ||
+					presenter.CompleteUlwBeforeIdle().failed || pixel(8, 11) != bgra[0] || !presenter.ReleaseSession(true) || presenter.SurfacePayloadBytes())
+					return fail("whiteboard device rebuild and leave");
+				std::fprintf(stderr, "[Draw3Layers] PASS %s manual composition\n", TransparentPresentModeName(mode));
+				continue;
+			}
+			for (auto kind : Layers::order) table.Ensure(kind).tiles.push_back({{4, 7, 17, 16}});
+			auto& tree = presenter.impl_->directCompositionPresenter;
+			if (tree.canvas || tree.LayerBytes()) return fail("empty canvas tree");
+			tree.probe = &probe;
+			unsigned updates = 0, firstUpdates = 0;
+			probe.inspect = [&](LayerKind kind, size_t index, IDXGISurface* surface, POINT offset, SIZE size, bool first)
+			{
+				const auto& tile = table.Ensure(kind).tiles[index];
+				const LONG width = tile.bounds.right - tile.bounds.left, height = tile.bounds.bottom - tile.bounds.top;
+				if (size.cx != (first ? tile.capacity.cx : width) || size.cy != (first ? tile.capacity.cy : height)) return E_FAIL;
+				ComPtr<IDXGISurface2> subSurface;
+				ComPtr<ID3D11Texture2D> source, staging;
+				UINT subresource = 0;
+				HRESULT hr = surface->QueryInterface(IID_PPV_ARGS(subSurface.GetAddressOf()));
+				if (SUCCEEDED(hr)) hr = subSurface->GetResource(IID_PPV_ARGS(source.GetAddressOf()), &subresource);
+				if (FAILED(hr)) return hr;
+				D3D11_TEXTURE2D_DESC desc{};
+				desc.Width = UINT(size.cx);
+				desc.Height = UINT(size.cy);
+				desc.ArraySize = desc.MipLevels = desc.SampleDesc.Count = 1;
+				desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+				desc.Usage = D3D11_USAGE_STAGING;
+				desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+				hr = graphics.device->CreateTexture2D(&desc, nullptr, staging.GetAddressOf());
+				if (FAILED(hr)) return hr;
+				const D3D11_BOX box{UINT(offset.x), UINT(offset.y), 0, UINT(offset.x + size.cx), UINT(offset.y + size.cy), 1};
+				graphics.context->CopySubresourceRegion(staging.Get(), 0, 0, 0, 0, source.Get(), subresource, &box);
+				D3D11_MAPPED_SUBRESOURCE mapped{};
+				hr = graphics.context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped);
+				if (FAILED(hr)) return hr;
+				for (LONG y = 0; y < size.cy; ++y)
+				{
+					const auto* row = reinterpret_cast<const std::uint32_t*>(static_cast<const BYTE*>(mapped.pData) + size_t(y) * mapped.RowPitch);
+					for (LONG x = 0; x < size.cx; ++x)
+					{
+						const auto expected = x >= width || y >= height ? 0u : x < 2 && y < 2 ? 0xffffffffu : bgra[static_cast<size_t>(kind)];
+						if (row[x] != expected) hr = E_FAIL;
+					}
+				}
+				graphics.context->Unmap(staging.Get(), 0);
+				++updates;
+				if (first) ++firstUpdates;
+				return hr;
+			};
+			const std::vector<LayerKind> order(Layers::order.begin(), Layers::order.end());
+			if (submit() != SubmitResult::Accepted || probe.attached != order || probe.tileAttachments != order ||
+				probe.offsets != order || firstUpdates != 3 || presenter.SurfacePayloadBytes() != baseBytes + 3 * 16 * 16 * 4)
+				return fail("ordered children, first full surfaces, pixel readback or target payload");
+			if (probe.links.size() != 7 || probe.links[0].parent != tree.rootVisual.Get() ||
+				probe.links[0].child != tree.canvas.Get()) return fail("canvas root child");
+			for (size_t i = 0; i < order.size(); ++i)
+			{
+				const auto& group = probe.links[1 + i];
+				const auto& block = probe.links[4 + i];
+				if (group.parent != tree.rootVisual.Get() || group.child != tree.upper[i].container.Get() ||
+					!group.above || group.relative != probe.links[i].child || block.parent != group.child ||
+					block.child != tree.upper[i].tiles.front().visual.Get()) return fail("sibling Z order and block parent");
+			}
+			auto& cursor = table.Ensure(LayerKind::Cursor);
+			auto& tile = cursor.tiles.front();
+			const auto revision = cursor.committedRevision;
+			OffsetRect(&tile.bounds, 12, -3);
+			renderer.ClearRTV(renderer.backBufferRTV.Get(), {0, 0, 0, 0});
+			if (!presenter.Present({0, 0, 96, 96}, true) || cursor.committedRevision != revision)
+				return fail("canvas present published upper layer");
+			if (submit() != SubmitResult::Accepted || cursor.committedRevision <= revision || updates != 3 ||
+				probe.offsets.size() != 4 || submit() != SubmitResult::Unchanged || presenter.LayerCommitCount() != 2)
+				return fail("offset only or unchanged batch");
+			tile.redraw = true;
+			if (submit() != SubmitResult::Accepted || updates != 4 || firstUpdates != 3) return fail("partial surface update");
+			tile.bounds.right += 16;
+			if (submit() != SubmitResult::Accepted || tile.capacity.cx != 32 || updates != 5 || firstUpdates != 4)
+				return fail("surface growth");
+			if (!renderer.Resize(presenter.SwapChain(), 80, 80) || !presenter.Resize(80, 80) || submit() != SubmitResult::Unchanged)
+				return fail("canvas resize");
+			probe.detached.clear();
+			probe.tileAttachments.clear();
+			tile.visible = false;
+			if (submit() != SubmitResult::Accepted || probe.detached != std::vector{cursor.kind} || !probe.tileAttachments.empty() ||
+				table.Committed(cursor.kind).tiles.front().visible) return fail("detach cursor");
+			presenter.SetOutputTarget(TransparentOutputTarget::SelectionUlw);
+			if (submit() != SubmitResult::Accepted || table.Committed(LayerKind::Controls).tiles.front().visible)
+				return fail("hide upper layers for selection");
+			presenter.SetOutputTarget(TransparentOutputTarget::PrimaryDrawpad);
+			tile.visible = true;
+			if (submit() != SubmitResult::Accepted || !table.Committed(cursor.kind).tiles.front().visible || updates != 5)
+				return fail("reattach without repaint");
+			table.Ensure(LayerKind::Controls).tiles.front().visible = false;
+			const auto beforeFailure = cursor.committedRevision;
+			OffsetRect(&tile.bounds, -2, 3);
+			probe.failCommits = 1;
+			if (submit() != SubmitResult::Retry || cursor.candidateRevision != beforeFailure ||
+				presenter.CommittedLayerTiles(cursor.kind).tiles.front().bounds.left == tile.bounds.left) return fail("discard rejected candidate");
+			probe.attached.clear();
+			probe.tileAttachments.clear();
+			probe.offsets.clear();
+			if (submit() != SubmitResult::Accepted || probe.attached != order ||
+				probe.tileAttachments != std::vector{LayerKind::ShapeEditor, LayerKind::Cursor} ||
+				table.Committed(LayerKind::Controls).tiles.front().visible || probe.offsets != order || updates != 8 || firstUpdates != 7) return fail("complete retry batch");
+			tile.redraw = true;
+			probe.failCommits = 2;
+			if (submit() != SubmitResult::Retry || submit() != SubmitResult::Recover || !presenter.RecoveryPending() ||
+				!presenter.RecoverFromRuntimeFailure() || submit() != SubmitResult::Unchanged) return fail("retire after consecutive failures");
+			const auto generation = graphics.d2dGeneration;
+			const auto beforeLoss = firstUpdates;
+			presenter.MarkRuntimeFailure(DXGI_ERROR_DEVICE_REMOVED);
+			if (!presenter.RecoverFromRuntimeFailure() || graphics.d2dGeneration == generation ||
+				firstUpdates != beforeLoss + 3 || table.Committed(cursor.kind).tiles.front().bounds.left != tile.bounds.left)
+				return fail("device replacement and reconstruction");
+			auto desired = std::move(table.layers);
+			table.layers = {};
+			if (submit() != SubmitResult::Accepted || tree.canvas || tree.LayerBytes() ||
+				!presenter.CommittedLayerTiles(LayerKind::Cursor).tiles.empty() || submit() != SubmitResult::Unchanged)
+				return fail("remove last upper tile and restore canvas-only tree");
+			table.layers = std::move(desired);
+			if (submit() != SubmitResult::Accepted) return fail("recreate upper layers on the same target");
+
+			// 阻塞真实退休 worker，验证超时后该目标仍持有旧表面，不能再向旧树提交。
+			std::promise<void> release;
+			probe.holdRetirement = release.get_future().share();
+			const auto pending = tree.LayerBytes();
+			const bool isolated = !presenter.ReleaseSession(true) && pending > 0 &&
+				presenter.SurfacePayloadBytes() == pending && submit() == SubmitResult::Recover && table.HasTiles();
+			release.set_value();
+			auto& retirement = GetDCompRetirementSlot();
+			{
+				std::unique_lock lock(retirement.mutex);
+				if (!retirement.wake.wait_for(lock, std::chrono::seconds(5), [&] { return !retirement.active; }))
+					return fail("release retirement worker");
+			}
+			if (!isolated || !presenter.ReleaseSession(true) || presenter.SurfacePayloadBytes() ||
+				presenter.LayerCommitCount() || tree.LayerBytes() || table.HasTiles())
+				return fail("retired target resources");
+			if (RunHiddenCursorLayerFrameTest(target) != 0) return fail("DComp production cursor frames");
+			std::fputs("[Draw3Layers] PASS DComp\n", stderr);
+		}
+		return 0;
 	}
 
 	bool RunDCompScrollComparison(ID3D11Device* device, ID3D11DeviceContext* context,

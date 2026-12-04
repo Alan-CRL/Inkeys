@@ -585,19 +585,20 @@ namespace Inkeys::Drawing::Draw3
 		ClearLaserCoverageContent(laserLiveCoverage);
 	}
 
-	void InkRenderer::DrawLaserDots(std::span<const LaserDot> dots)
+	bool InkRenderer::DrawLaserDots(std::span<const LaserDot> dots)
 	{
-		if (dots.empty() || !backBufferRTV || !UpdateLaserStyleConstants(1.0f)) return;
+		if (dots.empty()) return true;
+		if (!backBufferRTV || !UpdateLaserStyleConstants(1.0f)) return false;
 		size_t startIndex = 0;
 		while (startIndex < dots.size())
 		{
 			const size_t batchCount = std::min(dots.size() - startIndex, kMaxBufferCapacity);
 			if (FAILED(UploadStructuredBuffer(inkDataBuffer.Get(), dots.data() + startIndex,
-				static_cast<UINT>(batchCount * sizeof(LaserDot)), 0, D3D11_MAP_WRITE_DISCARD))) return;
+				static_cast<UINT>(batchCount * sizeof(LaserDot)), 0, D3D11_MAP_WRITE_DISCARD))) return false;
 			D3D11_MAPPED_SUBRESOURCE mapped = {};
 
 			if (FAILED(context->Map(globalCB.Get(), 0,
-				D3D11_MAP_WRITE_DISCARD, 0, &mapped))) return;
+				D3D11_MAP_WRITE_DISCARD, 0, &mapped))) return false;
 			auto* constants = static_cast<GlobalShaderConstants*>(mapped.pData);
 			constants->width = viewportWidth;
 			constants->height = viewportHeight;
@@ -624,6 +625,7 @@ namespace Inkeys::Drawing::Draw3
 			context->VSSetShaderResources(0, 1, nullResource);
 			startIndex += batchCount;
 		}
+		return true;
 	}
 
 	void InkRenderer::DrawLaserClickWaves(std::span<const LaserClickWaveVisual> waves)

@@ -127,6 +127,23 @@ namespace Inkeys::Drawing::Draw3
 		return true;
 	}
 
+	bool InkRenderer::BindWhiteboardShapeShaders(std::uint32_t offset, DirectX::XMFLOAT4 color)
+	{
+		// 复用独立形状管线；Win7 的保护版墨迹 PS 也不需要识别新的图案类型。
+		ShapeConstants constants{};
+		constants.screen = { viewportWidth, viewportHeight };
+		constants.bufferOffset = offset;
+		constants.color = color;
+		constants.pass = 2;
+		if (!UploadConstants(context.Get(), shapeCB_.Get(), constants)) return false;
+		context->VSSetShader(shapeVertexShader_.Get(), nullptr, 0);
+		context->PSSetShader(shapePixelShader_.Get(), nullptr, 0);
+		ID3D11Buffer* buffer = shapeCB_.Get();
+		context->VSSetConstantBuffers(4, 1, &buffer);
+		context->PSSetConstantBuffers(4, 1, &buffer);
+		return true;
+	}
+
 	bool InkRenderer::EnsureShapeLayers()
 	{
 		if (!(viewportWidth > 0 && viewportHeight > 0)) return false;

@@ -472,6 +472,24 @@
         }
       }
     },
+    "Storage":
+    {
+      "N": "Pamięć",
+      "CacheSection": "Pamięć podręczna płótna",
+      "Tier":
+      {
+        "N": "Poziom pamięci podręcznej",
+        "Auto": "Automatyczny",
+        "Low": "Niski",
+        "Medium": "Średni",
+        "High": "Wysoki",
+        "Custom": "Własny"
+      },
+      "Undo": "Pamięć podręczna cofania",
+      "Composition": "Pamięć podręczna kompozycji",
+      "E": "Większa pamięć podręczna usprawnia zmianę stron, przesuwanie płótna i cofanie, ale zużywa więcej pamięci karty graficznej.",
+      "Unit": "MB"
+    },
     "Logs":
     {
       "OutputSection": "Zapis dzienników",
@@ -1037,7 +1055,6 @@
     {
       "DesktopSection": "Pulpit",
       "PptSection": "Prezentacja",
-      "WhiteboardSection": "Tablica",
       "StartupE": "Określa, gdzie pasek pojawi się przy następnym uruchomieniu. Wyśrodkowany pasek górny to tylko położenie początkowe i nie przyciąga się.",
       "TypeBottomBar": "Wyśrodkowany pasek dolny",
       "TypeTopBar": "Wyśrodkowany pasek górny",
@@ -1050,8 +1067,6 @@
       "FloatBottomCenter": "Dół, środek",
       "PptAutoDock": "Przechodź do trybu wyśrodkowanego paska dolnego po rozpoczęciu pokazu",
       "PptAutoDockE": "Jeśli pasek wcześniej był w zaznaczonym stanie, po rozpoczęciu pokazu stanie się rozwiniętym, wyśrodkowanym paskiem dolnym, a po zakończeniu zostanie przywrócony.",
-      "WhiteboardAutoDock": "Przechodź do trybu wyśrodkowanego paska dolnego po wejściu do tablicy",
-      "WhiteboardAutoDockE": "Jeśli pasek wcześniej był w zaznaczonym stanie, po wejściu do tablicy stanie się rozwiniętym, wyśrodkowanym paskiem dolnym, a po wyjściu zostanie przywrócony.",
       "StateBottom": "Stan paska dolnego",
       "StateBottomFolded": "Stan paska dolnego (zwiniętego)",
       "StateFloating": "Stan okna swobodnego",
@@ -1647,6 +1662,12 @@
         "ConfirmWildPointer": "Natychmiast odwołuje się do nieprawidłowego wskaźnika i powoduje awarię aplikacji, obsługiwaną zgodnie z bieżącym ustawieniem. Kontynuować?",
         "ConfirmDraw3Fatal": "Powoduje krytyczny błąd w wątku rysowania i jego zatrzymanie; aplikacja jest obsługiwana zgodnie z bieżącym ustawieniem. Kontynuować?",
         "ConfirmUiHang": "Blokuje wątek interfejsu na 20 sekund; po około 15 sekundach działa bieżące ustawienie obsługi awarii. Kontynuować?"
+      },
+      "WindowSnapshot":
+      {
+        "N": "Migawka okien",
+        "Record": "Zapisz migawkę okien",
+        "Pending": "Zapis za 5 sekund"
       },
       "ConsoleSection": "Dziennik debugowania",
       "CanvasInformation": "Informacje o inicjalizacji płótna",

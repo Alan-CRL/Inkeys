@@ -116,6 +116,7 @@ namespace Inkeys::UI::Bar
 		class WhiteboardButtonStyleFixture : public BarButtonSetClass
 		{
 		public:
+			using BarButtonSetClass::BarButtonSetClass;
 			using BarButtonSetClass::UpdateWhiteboardButtonStyle;
 		};
 		class DragCursorLightFixture : public BarUISetClass
@@ -215,7 +216,7 @@ namespace Inkeys::UI::Bar
 	static void TestBarLayoutProjection(const std::function<void(bool, const char*)>& expect,
 		const std::function<bool()>& frame)
 	{
-		auto& buttons = barUISet.barButtonSet;
+		auto& buttons = DesktopBarInstance().barButtonSet;
 		auto original = buttons.MainLayoutSnapshot();
 		auto more = buttons.GetMoreButtonSnapshot();
 		expect(more.forcedOverflow.empty() && more.explicitMore.size() == 3 &&
@@ -225,7 +226,7 @@ namespace Inkeys::UI::Bar
 		auto first = more.explicitMore[1], second = more.explicitMore[2];
 		expect(first->id == BarComponentId::Explorer && second->id == first->id && first != second &&
 			first->state == &first->localState && second->state == &second->localState, "O1 independent More instances");
-		barUISet.barState.moreExpanded = true;
+		DesktopBarInstance().barState.moreExpanded = true;
 		bool presented = true;
 		for (int tick = 0; tick < 20 && presented; ++tick) presented = frame();
 		expect(presented, "O1 expanded More frame presented");
@@ -233,9 +234,9 @@ namespace Inkeys::UI::Bar
 		{
 			const auto bounds = Inkeys::UI::Bar::ResolveButtonHitSnapshot(*button,
 				{ button->button.inhX, button->button.inhY }).boundsDip;
-			const double zoom = barUISet.BottomDockPresentedSnapshot().zoom;
-			const POINT center{ barUISet.BottomDockRigidVisualX(static_cast<int>(std::lround((bounds.left + bounds.right) * zoom / 2))),
-				barUISet.BottomDockRigidVisualY(static_cast<int>(std::lround((bounds.top + bounds.bottom) * zoom / 2))) };
+			const double zoom = DesktopBarInstance().BottomDockPresentedSnapshot().zoom;
+			const POINT center{ DesktopBarInstance().BottomDockRigidVisualX(static_cast<int>(std::lround((bounds.left + bounds.right) * zoom / 2))),
+				DesktopBarInstance().BottomDockRigidVisualY(static_cast<int>(std::lround((bounds.top + bounds.bottom) * zoom / 2))) };
 			auto hit = HitPresentedLayoutButtonForTest(center);
 			expect(presented && hit == button, "O1 published More center hits its occurrence");
 			if (hit != button) continue;
@@ -245,7 +246,7 @@ namespace Inkeys::UI::Bar
 				"O1 coordinate hit presses only its own local state");
 			SetButtonPressedVisual(*hit, false);
 		}
-		barUISet.barState.moreExpanded = false;
+		DesktopBarInstance().barState.moreExpanded = false;
 		SetButtonPressedVisual(*first, true);
 		expect(first->state->emph == WidgetEmphasize::Pressed && second->state->emph != WidgetEmphasize::Pressed,
 			"O1 press affects only its occurrence");
@@ -311,7 +312,7 @@ namespace Inkeys::UI::Bar
 	static void TestBarLayoutLifetime(const std::function<void(bool, const char*)>& expect,
 		const std::function<bool()>& frame)
 	{
-		auto& buttons = barUISet.barButtonSet;
+		auto& buttons = DesktopBarInstance().barButtonSet;
 		auto model = buttons.ReadBarLayout();
 		auto more = buttons.GetMoreButtonSnapshot().explicitMore;
 		if (!model || more.size() != 3) { expect(false, "O2 lifetime fixture"); return; }
@@ -323,18 +324,18 @@ namespace Inkeys::UI::Bar
 		expect(copies.size() == 3, "O2 three registered Explorer clones");
 		expect(I18n::load(1, L"JSON", L"en-US"), "O2 change locale");
 		buttons.RefreshLocalizedText();
-		auto* dc = barUISet.specTarget.DeviceContext();
+		auto* dc = DesktopBarInstance().specTarget.DeviceContext();
 		for (const auto& copy : copies)
 		{
 			expect(copy->name.content.GetTar() == IW(I18nKey.UI.Bar.Components.ExplorerLabel), "O2 localized cloned label");
-			expect(dc && copy->icon.CacheBitmap(dc, 20, 20, barUISet.spec.GetDeviceGeneration()) && copy->icon.cacheBitmap,
+			expect(dc && copy->icon.CacheBitmap(dc, 20, 20, DesktopBarInstance().spec.GetDeviceGeneration()) && copy->icon.cacheBitmap,
 				"O2 seed a real device cache per copy");
 		}
-		barUISet.specTarget.Discard();
+		DesktopBarInstance().specTarget.Discard();
 		for (const auto& copy : copies) expect(!copy->icon.cacheBitmap, "O2 every clone discards bitmap");
 		auto target = more.back();
 		int actions = 0;
-		target->clickFunc = [&] { ++actions; };
+		target->clickFunc = [&](BarUISetClass&) { ++actions; };
 		expect(ReplayMoreLayoutPress(target, [] {}) && actions == 1, "O2 control press activates live target");
 		auto next = RemoveAllOf(*model, BarComponentId::Explorer, buttons.GetLayoutCatalog());
 		expect(ReplayMoreLayoutPress(target, [&]
@@ -356,9 +357,9 @@ namespace Inkeys::UI::Bar
 			expect(buttons.ApplyBarLayout(next, final) == BarButtonSetClass::ApplyResult::Applied,
 				"O2 second save before frame");
 			// 已发布的紧凑悬停提示也可能仍持有被删项。
-			barUISet.hoverHintSource.main = target;
-			barUISet.hoverHintSource.more = true;
-			expect(frame() && !barUISet.hoverHintSource.main, "O2 owner consumes final layout and drops stale hover source");
+			DesktopBarInstance().hoverHintSource.main = target;
+			DesktopBarInstance().hoverHintSource.more = true;
+			expect(frame() && !DesktopBarInstance().hoverHintSource.main, "O2 owner consumes final layout and drops stale hover source");
 		}) && actions == 1, "O2 retired pressed target cannot activate on frozen Up");
 		target->clickFunc = {};
 		// ApplyBarLayout 不写盘；生产由设置业务队列写出最新完整配置，这里直接执行同一写入。
@@ -383,9 +384,9 @@ namespace Inkeys::UI::Bar
 		{
 			const auto bounds = Inkeys::UI::Bar::ResolveButtonHitSnapshot(*button,
 				{ button->button.inhX, button->button.inhY }).boundsDip;
-			const double zoom = barUISet.BottomDockPresentedSnapshot().zoom;
-			return POINT{ barUISet.BottomDockRigidVisualX(static_cast<int>(std::lround((bounds.left + bounds.right) * zoom / 2))),
-				barUISet.BottomDockRigidVisualY(static_cast<int>(std::lround((bounds.top + bounds.bottom) * zoom / 2))) };
+			const double zoom = DesktopBarInstance().BottomDockPresentedSnapshot().zoom;
+			return POINT{ DesktopBarInstance().BottomDockRigidVisualX(static_cast<int>(std::lround((bounds.left + bounds.right) * zoom / 2))),
+				DesktopBarInstance().BottomDockRigidVisualY(static_cast<int>(std::lround((bounds.top + bounds.bottom) * zoom / 2))) };
 		};
 		shared_ptr<BarButtonClass> setting;
 		for (const auto& button : buttons.buttonList.Snapshot())
@@ -677,7 +678,7 @@ namespace Inkeys::UI::Bar
 		fs::create_directories(root / L"Inkeys/Config");
 		const fs::path file = config.GetFilePath();
 		{
-			BarButtonSetClass startup;
+			BarButtonSetClass startup{DesktopBarInstance()};
 			startup.PresetInitialization();
 			startup.InitializeBarLayout();
 			expect(!fs::exists(file), "H5 factory layout startup performs no write");
@@ -687,7 +688,7 @@ namespace Inkeys::UI::Bar
 		config.UI.Bar.ShortcutButton.Appliance.Control = true;
 		config.UI.Bar.ShortcutButton.System.Desktop = true;
 		{
-			BarButtonSetClass startup;
+			BarButtonSetClass startup{DesktopBarInstance()};
 			startup.PresetInitialization();
 			// 缺少注册资源仍须导入。把配置路径暂时放在普通文件下面，强制首次保存失败。
 			std::ofstream(root / L"blocked").put('x');
@@ -708,7 +709,7 @@ namespace Inkeys::UI::Bar
 			reopened.GetLegacyBarComponents().empty(), "H5 persisted retry reopens");
 		config = reopened;
 		{
-			BarButtonSetClass startup;
+			BarButtonSetClass startup{DesktopBarInstance()};
 			startup.PresetInitialization();
 			auto before = config.GetBarLayout();
 			if (!fs::is_regular_file(file)) { expect(false, "retry created private main.json"); return; }
@@ -739,7 +740,7 @@ namespace Inkeys::UI::Bar
 			output.close();
 			expect(output.good() && config.ReadAll(), "H5 private old preset reload");
 			const auto before = config.GetBarLayout();
-			BarButtonSetClass startup;
+			BarButtonSetClass startup{DesktopBarInstance()};
 			startup.PresetInitialization();
 			startup.InitializeBarLayout();
 			const auto saved = config.GetBarLayout();
@@ -764,7 +765,7 @@ namespace Inkeys::UI::Bar
 		BarGoldenMainSceneHost host;
 		host.settled = [&](const auto& frame)
 		{
-			barUISet.barButtonSet.InitializeBarLayout();
+			DesktopBarInstance().barButtonSet.InitializeBarLayout();
 			TestBarLayoutProjection(expect, frame);
 			TestBarLayoutLifetime(expect, frame);
 			return true;
@@ -976,7 +977,7 @@ namespace Inkeys::UI::Bar
 			BarUiEdgeLightingEnabled = savedEdge; BarUiDynamicEdgeLightingEnabled = savedDynamic;
 			UiAnimationEnabled = savedAnimation;
 		}
-		auto& owner=barUISet;
+		auto& owner=DesktopBarInstance();
 		expect(I18n::load(1,L"JSON",L"zh-CN"),"default bundled translation loads");
 		owner.ConfigureLocalizedTypography();
 		owner.barButtonSet.PresetInitialization();owner.barMedia.LoadFormat();
@@ -1143,14 +1144,14 @@ namespace Inkeys::UI::Bar
 					const UiCurveSpecClass closing{UiCurveEnum::EaseInBack,UiCurveEnum::EaseInBack,0,false};
 					// 与生产 PositionContentMore 一致：字号取整目标只取展开态倍率 1，收起端紧凑倍率不参与取整。
 					const auto moreFrame=[&](double elapsed){
-						ConfigureButtonVisualTargets(button,kind,duration,scale.val,true,std::nullopt,1.0);
+						ConfigureButtonVisualTargets(owner.spec, button,kind,duration,scale.val,true,std::nullopt,1.0);
 						return drawFrame(elapsed);
 					};
 					const auto proportional=[&](double size){
 						return std::abs(size-expected*static_cast<double>(scale.val))<0.00001;
 					};
 					// 隐藏布局不消费字体修正；覆盖首次可见尺寸尚不足 1px 的边界。
-					ConfigureButtonVisualTargets(button,kind,duration,0.01,true,std::nullopt,1.0);
+					ConfigureButtonVisualTargets(owner.spec, button,kind,duration,0.01,true,std::nullopt,1.0);
 					scale.SetTar(1,duration,std::nullopt,false,opening);
 					expect(std::abs(moreFrame(0)-expected*0.01)<0.00001,"first visible More label projects the final size even below one pixel");
 					bool overshoot=false;
@@ -1194,7 +1195,7 @@ namespace Inkeys::UI::Bar
 						"More reopening from compact settles without a second font growth");
 					// 同一溢出按钮回到主栏时，不得沿用紧凑面板的静止字号覆盖。
 					scale.SetDirect(0.16);(void)moreFrame(duration);
-					ConfigureButtonVisualTargets(button,kind,duration,1,false);
+					ConfigureButtonVisualTargets(owner.spec, button,kind,duration,1,false);
 					button.name.size.SetDirect(button.name.size.tar);
 					expect(button.name.fontTargetSize<0&&std::abs(drawFrame(duration)-expected)<0.00001,
 						"moving a More button back to the main bar restores its ordinary font target");
@@ -1328,14 +1329,14 @@ namespace Inkeys::UI::Bar
 			owner.UpdateRendering();
 			const auto annotation=GetStateModeSnapshot();
 			const auto revision=StateModeTransitionRevision();
-			freezeModeButton->clickFunc();
+			freezeModeButton->clickFunc(owner);
 			expect(Freeze::IsActive(),"Freeze fixture is active before the Pierce button click");
-			pierceModeButton->clickFunc();owner.UpdateRendering();expectStableButtons();
+			pierceModeButton->clickFunc(owner);owner.UpdateRendering();expectStableButtons();
 			expect(GetStateModeSnapshot().StateModeSelect==StateModeSelectEnum::IdtClickThrough &&
 				StateModeTransitionRevision()==revision+1 && !Freeze::IsActive() &&
 				pierceModeButton->state->state==WidgetState::Selected,
 				"production Pierce callback enters click-through and selects the same button");
-			pierceModeButton->clickFunc();owner.UpdateRendering();expectStableButtons();
+			pierceModeButton->clickFunc(owner);owner.UpdateRendering();expectStableButtons();
 			const auto restored=GetStateModeSnapshot();
 			const auto restoredPreset=tool==StateModeSelectEnum::IdtPen ? BarButtonPresetEnum::Draw :
 				tool==StateModeSelectEnum::IdtShape ? BarButtonPresetEnum::Geometry : BarButtonPresetEnum::Eraser;
@@ -1345,10 +1346,10 @@ namespace Inkeys::UI::Bar
 				!Freeze::IsActive() && pierceModeButton->state->state!=WidgetState::Selected &&
 				owner.barButtonSet.preset[(int)restoredPreset]->state->state==WidgetState::Selected,
 				"production Pierce callback restores the remembered tool and its selected button without Freeze");
-			pierceModeButton->clickFunc();owner.UpdateRendering();
+			pierceModeButton->clickFunc(owner);owner.UpdateRendering();
 			expect(GetStateModeSnapshot().StateModeSelect==StateModeSelectEnum::IdtClickThrough &&
 				pierceModeButton->state->state==WidgetState::Selected,"same Pierce callback can reenter click-through");
-			pierceModeButton->clickFunc();owner.UpdateRendering();
+			pierceModeButton->clickFunc(owner);owner.UpdateRendering();
 			expect(GetStateModeSnapshot().StateModeSelect==tool && StateModeTransitionRevision()==revision+4 &&
 				!Freeze::IsActive(),"same Pierce callback can exit again with one revision per click");
 		}
@@ -1473,7 +1474,7 @@ namespace Inkeys::UI::Bar
 			owner.barState.fold=false;
 			const char* ids[] = { Inkeys::BarComponentId::Explorer, Inkeys::BarComponentId::Taskmgr,
 				Inkeys::BarComponentId::Control, Inkeys::BarComponentId::Desktop };
-			const auto reload=[&](int count)
+			const auto reload=[&](BarUISetClass& target, int count)
 			{
 				auto values = savedLayout;
 				values.extension.clear();
@@ -1481,7 +1482,7 @@ namespace Inkeys::UI::Bar
 				values.extension.push_back({ Inkeys::BarButtonId::MoreBoundary });
 				values.extension.push_back({ Inkeys::BarButtonId::Setting });
 				Inkeys::config.ReplaceBarLayout(std::move(values), false);
-				owner.barButtonSet.Load();owner.UpdateRendering();
+				target.barButtonSet.Load();target.UpdateRendering();
 			};
 			const auto switchTool=[&](StateModeSelectEnum tool)
 			{
@@ -1493,6 +1494,12 @@ namespace Inkeys::UI::Bar
 			};
 			const auto savedA1=Inkeys::config.UI.Bar.FixedButtonsA1.Snapshot();
 			const auto savedA2=Inkeys::config.UI.Bar.FixedButtonsA2.Snapshot();
+			// 白板用独立实例执行原有的全部组合断言，桌面实例同时保留自身状态。
+			auto board = std::make_unique<BarUISetClass>(BarInstancePolicy::Whiteboard());
+			InitializeUI(*board);
+			board->barButtonSet.PresetInitialization();
+			board->barButtonSet.RegisterBuiltInComponents();
+			board->barButtonSet.Load();
 			int matrixCases=0;
 			Inkeys::Testing::WorkspaceSceneScope workspaceScope;
 			for(int count:{0,1,2,3,4,2,1,0})
@@ -1500,59 +1507,65 @@ namespace Inkeys::UI::Bar
 			for(const auto tool:{StateModeSelectEnum::IdtSelection,StateModeSelectEnum::IdtPen,
 				StateModeSelectEnum::IdtShape,StateModeSelectEnum::IdtEraser,StateModeSelectEnum::IdtClickThrough})
 			{
+				auto& target = scene == 2 ? *board : owner;
+				auto* pierceModeButton=target.barButtonSet.preset[(int)BarButtonPresetEnum::Pierce];
+				auto* freezeModeButton=target.barButtonSet.preset[(int)BarButtonPresetEnum::Freeze];
+				auto* clearModeButton=target.barButtonSet.preset[(int)BarButtonPresetEnum::Clean];
 				(void)workspaceScope.Set(scene==2 ? WorkspaceScene::Whiteboard : scene==1 ? WorkspaceScene::Presentation : WorkspaceScene::Desktop);
 				SetWhiteboardActive(scene==2);Freeze::SetWhiteboardActive(scene==2);
 				SetPptPresentationActive(scene==1);Freeze::SetPresentationActive(scene==1);
 				SetSelectAndClickThroughMode(mode);SetCurrentPageHasContent(content);switchTool(tool);
-				owner.barState.fold=false;reload(count);
+				target.SetTestSceneContent(content, false);
+				target.barState.fold=false;reload(target, count);
 				const bool selectionEmpty=tool==StateModeSelectEnum::IdtSelection && !content;
 				const bool pierceVisible=mode==1 && scene!=2 && !selectionEmpty;
 				expect(pierceModeButton->IsVisible()==pierceVisible && freezeModeButton->IsVisible()==(scene==0)
 					&& (!pierceVisible || pierceModeButton->size==(scene==1?ButtonSizeEnum::twoTwo:ButtonSizeEnum::twoOne))
 					&& (scene!=0 || freezeModeButton->size==(pierceVisible?ButtonSizeEnum::twoOne:ButtonSizeEnum::twoTwo)),
 					"component matrix keeps the workspace/mode/content A2 grids");
-				expect(owner.barButtonSet.preset[(int)BarButtonPresetEnum::Eraser]->IsVisible()==!(scene!=2 && selectionEmpty)
-					&& owner.barButtonSet.preset[(int)BarButtonPresetEnum::Geometry]->IsVisible()==!(scene!=2 && selectionEmpty)
+				expect(target.barButtonSet.preset[(int)BarButtonPresetEnum::Eraser]->IsVisible()==!(scene!=2 && selectionEmpty)
+					&& target.barButtonSet.preset[(int)BarButtonPresetEnum::Geometry]->IsVisible()==!(scene!=2 && selectionEmpty)
 					&& (clearModeButton->state->state==WidgetState::Disable)==selectionEmpty,
 					"component matrix retains compact tools and Clear availability");
-				const auto more=owner.barButtonSet.GetMoreButtonSnapshot();
+				const auto more=target.barButtonSet.GetMoreButtonSnapshot();
 				std::vector<std::string> mainIds;
-				for (const auto& button : owner.barButtonSet.buttonList.Snapshot())
+				for (const auto& button : target.barButtonSet.buttonList.Snapshot())
 					if (Inkeys::IsExtensionBarButtonId(button->id)) mainIds.push_back(button->id);
-				expect(owner.barButtonSet.tot==static_cast<int>(stableButtons.size())+count
+				expect(target.barButtonSet.tot==static_cast<int>(stableButtons.size())+count
 					&& mainIds == std::vector<std::string>(ids, ids + count)
 					&& more.explicitMore.size()==1 && more.explicitMore.front()->id==Inkeys::BarButtonId::Setting
 					&& more.forcedOverflow.empty(), "explicit B1 order and singleton Settings across component matrix");
-				const auto before=owner.barButtonSet.MainLayoutSnapshot();
-				owner.barButtonSet.Load();owner.UpdateRendering();
-				for(int repeat=0;repeat<3;++repeat)owner.UpdateRendering();
-				expect(owner.barButtonSet.MainLayoutSnapshot()==before
-					&& owner.barButtonSet.preset[(int)BarButtonPresetEnum::Freeze]==freezeModeButton
-					&& owner.barButtonSet.preset[(int)BarButtonPresetEnum::Pierce]==pierceModeButton,
+				const auto before=target.barButtonSet.MainLayoutSnapshot();
+				target.barButtonSet.Load();target.UpdateRendering();
+				for(int repeat=0;repeat<3;++repeat)target.UpdateRendering();
+				expect(target.barButtonSet.MainLayoutSnapshot()==before
+					&& target.barButtonSet.preset[(int)BarButtonPresetEnum::Freeze]==freezeModeButton
+					&& target.barButtonSet.preset[(int)BarButtonPresetEnum::Pierce]==pierceModeButton,
 					"repeated Load and projection preserve all effective geometry and stable identities");
 				++matrixCases;
 			}
 			// 真实准备路径必须在三种稳定工作区保持形状面板展开，同时保留统一收起条件。
-			auto* geometryModeButton=owner.barButtonSet.preset[(int)BarButtonPresetEnum::Geometry];
 			for(int scene:{0,1,2})
 			{
+				auto& target = scene == 2 ? *board : owner;
+				auto* geometryModeButton=target.barButtonSet.preset[(int)BarButtonPresetEnum::Geometry];
 				(void)workspaceScope.Set(scene==2 ? WorkspaceScene::Whiteboard : scene==1 ? WorkspaceScene::Presentation : WorkspaceScene::Desktop);
 				SetWhiteboardActive(scene==2);Freeze::SetWhiteboardActive(scene==2);
 				SetPptPresentationActive(scene==1);Freeze::SetPresentationActive(scene==1);
-				SetCurrentPageHasContent(true);owner.barState.fold=false;ChangeStateModeToShape();owner.UpdateRendering();
-				owner.barState.geometryAttribute=true;owner.UpdateRendering();
-				expect(owner.barState.geometryAttribute,
+				SetCurrentPageHasContent(true);target.SetTestSceneContent(true, false);target.barState.fold=false;ChangeStateModeToShape();target.UpdateRendering();
+				target.barState.geometryAttribute=true;target.UpdateRendering();
+				expect(target.barState.geometryAttribute,
 					"Shape panel stays open through production preparation in Desktop, Presentation and Whiteboard");
-				ChangeStateModeToPen();owner.barState.geometryAttribute=true;owner.UpdateRendering();
-				expect(!owner.barState.geometryAttribute,"Shape panel closes when the active tool is not Shape");
-				ChangeStateModeToShape();owner.barState.fold=false;owner.UpdateRendering();
-				owner.barState.fold=true;owner.barState.geometryAttribute=true;owner.UpdateRendering();
-				expect(!owner.barState.geometryAttribute,"Shape panel closes when the main bar folds");
-				owner.barState.fold=false;owner.UpdateRendering();
-				geometryModeButton->hide=true;owner.barState.geometryAttribute=true;
-				owner.barButtonSet.PrepareMainPanels(GetStateModeSnapshot());
-				expect(!owner.barState.geometryAttribute,"Shape panel closes when its main button is invisible");
-				owner.UpdateRendering();
+				ChangeStateModeToPen();target.barState.geometryAttribute=true;target.UpdateRendering();
+				expect(!target.barState.geometryAttribute,"Shape panel closes when the active tool is not Shape");
+				ChangeStateModeToShape();target.barState.fold=false;target.UpdateRendering();
+				target.barState.fold=true;target.barState.geometryAttribute=true;target.UpdateRendering();
+				expect(!target.barState.geometryAttribute,"Shape panel closes when the main bar folds");
+				target.barState.fold=false;target.UpdateRendering();
+				geometryModeButton->hide=true;target.barState.geometryAttribute=true;
+				target.barButtonSet.PrepareMainPanels(GetStateModeSnapshot());
+				expect(!target.barState.geometryAttribute,"Shape panel closes when its main button is invisible");
+				target.UpdateRendering();
 			}
 			report<<"[MainPresentation] componentMatrixCases="<<matrixCases<<'\n';
 			expect(WhiteboardActive() && !HideWhiteboardSnapIndicator()
@@ -1563,7 +1576,7 @@ namespace Inkeys::UI::Bar
 			(void)workspaceScope.Set(WorkspaceScene::Desktop);
 			SetWhiteboardActive(false);Freeze::SetWhiteboardActive(false);
 			SetPptPresentationActive(false);Freeze::SetPresentationActive(false);
-			SetSelectAndClickThroughMode(1);ChangeStateModeToPen();SetCurrentPageHasContent(false);reload(0);
+			SetSelectAndClickThroughMode(1);ChangeStateModeToPen();SetCurrentPageHasContent(false);reload(owner, 0);
 			const auto compact=owner.barButtonSet.MainLayoutSnapshot();
 			const double compactX=pierceModeButton->button.x.val;
 			const double compactY=pierceModeButton->button.y.val;
@@ -1900,7 +1913,7 @@ namespace Inkeys::UI::Bar
 			expect(owner.spec.GetFontFamily()==language.fontFamily && owner.spec.GetTextLocale()==language.code,
 				"localized font family and DWrite locale match language");
 			{
-				WhiteboardButtonStyleFixture style;
+				WhiteboardButtonStyleFixture style{owner};
 				auto* button=owner.barButtonSet.preset[(int)BarButtonPresetEnum::Whiteboard];
 				style.preset[(int)BarButtonPresetEnum::Whiteboard]=button;
 				UiSVGClass resumeIcon,closeIcon;
@@ -1930,7 +1943,7 @@ namespace Inkeys::UI::Bar
 					"inactive whiteboard ignores a stale minimized flag");
 			}
 			// 独立注册表模拟每种语言的冷启动，验证真实组件标签与元数据而非模板副本。
-			BarButtonSetClass localizedComponents;
+			BarButtonSetClass localizedComponents{DesktopBarInstance()};
 			localizedComponents.RegisterBuiltInComponents();
 			const struct { const char* id; const char* category; const char* title; const char* label; } componentCases[]{
 				{ "Component.ShortcutButton.Appliance.Explorer", I18nKey.SettingsUI.Component.SoftwareSection, I18nKey.SettingsUI.Component.ExplorerTitle, I18nKey.UI.Bar.Components.ExplorerLabel },
@@ -2163,12 +2176,12 @@ namespace Inkeys::UI::Bar
 		const auto preferencesBeforeOpen=EraserPreferencesSnapshot();
 		auto* eraserButton=owner.barButtonSet.preset[static_cast<int>(BarButtonPresetEnum::Eraser)];
 		stateMode.StateModeSelect=StateModeSelectEnum::IdtPen;
-		eraserButton->clickFunc();
+		eraserButton->clickFunc(owner);
 		expect(stateMode.StateModeSelect==StateModeSelectEnum::IdtEraser && !owner.barState.eraserAttribute,"first eraser click selects tool only");
 		owner.barState.drawAttribute=true;owner.barState.geometryAttribute=true;owner.barState.moreExpanded=true;
-		eraserButton->clickFunc();
+		eraserButton->clickFunc(owner);
 		expect(owner.barState.eraserAttribute && !owner.barState.drawAttribute && !owner.barState.geometryAttribute && !owner.barState.moreExpanded,"immediate second click opens eraser and closes other panels");
-		std::this_thread::sleep_for(std::chrono::milliseconds(310));eraserButton->clickFunc();
+		std::this_thread::sleep_for(std::chrono::milliseconds(310));eraserButton->clickFunc(owner);
 		expect(!owner.barState.eraserAttribute && EraserPreferencesSnapshot()==preferencesBeforeOpen,"next toggle closes without changing eraser configuration");
 		for(int scenario=0;scenario<21;++scenario)
 		{
@@ -2513,7 +2526,7 @@ namespace Inkeys::UI::Bar
 				button.button.enable.Initialization(true);button.button.framePct.emplace(0);button.button.frameLightPct.emplace(0);
 				button.icon.Initialization(0,metrics.iconOffsetYDip,GetThemeColor(ThemeColorEnum::TextPrimary),std::nullopt);button.icon.InitializationFromResource(L"UI",L"barAutoEraser");button.icon.enable.Initialization(true);button.icon.SetWH(metrics.iconSizeDip,metrics.iconSizeDip);button.icon.w.SetDirect(button.icon.w.tar);button.icon.h.SetDirect(button.icon.h.tar);
 				button.name.Initialization(0,metrics.primaryOffsetYDip,metrics.primarySlotWidthDip,metrics.primarySlotHeightDip,state==0?L"常规":state==1?L"选中":L"禁用",metrics.primaryFontSizeDip,GetThemeColor(ThemeColorEnum::TextPrimary));button.name.enable.Initialization(true);
-				RetargetButtonInteractionVisual(button,true,state!=2,state==1,0.0);
+				Inkeys::UI::UI3::RetargetButtonInteractionVisual(owner.barStyle.darkStyle, button,true,state!=2,state==1,0.0);
 				const UiAnimationAdvanceContextClass instant{0,1,false,true};UiAdvanceAnimation(button.button.pct,instant);UiAdvanceAnimation(*button.button.fill,instant);UiAdvanceAnimation(button.icon.pct,instant);UiAdvanceAnimation(*button.icon.color1,instant);UiAdvanceAnimation(button.name.pct,instant);UiAdvanceAnimation(button.name.color,instant);
 				DrawButtonVisual(owner.spec,dc,button,UiInheritClass(10+state*80,10));
 				expect(button.icon.cacheBitmap && button.icon.svg.GetVal().find(L"<text")==std::wstring::npos,"A icon rasterizes from path in normal/selected/disabled state");

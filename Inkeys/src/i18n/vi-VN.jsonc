@@ -472,6 +472,24 @@
         }
       }
     },
+    "Storage":
+    {
+      "N": "Lưu trữ",
+      "CacheSection": "Bộ nhớ đệm trang vẽ",
+      "Tier":
+      {
+        "N": "Mức bộ nhớ đệm",
+        "Auto": "Tự động",
+        "Low": "Thấp",
+        "Medium": "Trung bình",
+        "High": "Cao",
+        "Custom": "Tùy chỉnh"
+      },
+      "Undo": "Bộ nhớ đệm hoàn tác",
+      "Composition": "Bộ nhớ đệm tổng hợp",
+      "E": "Bộ nhớ đệm lớn hơn giúp lật trang, di chuyển trang vẽ và hoàn tác mượt hơn, nhưng dùng nhiều bộ nhớ đồ họa hơn.",
+      "Unit": "MB"
+    },
     "Logs":
     {
       "OutputSection": "Đầu ra nhật ký",
@@ -1037,7 +1055,6 @@
     {
       "DesktopSection": "Màn hình nền",
       "PptSection": "Trình chiếu",
-      "WhiteboardSection": "Bảng trắng",
       "StartupE": "Chọn vị trí thanh công cụ xuất hiện ở lần khởi động tiếp theo. Thanh trên ở giữa chỉ là vị trí ban đầu và không bám dính.",
       "TypeBottomBar": "Thanh dưới ở giữa",
       "TypeTopBar": "Thanh trên ở giữa",
@@ -1050,8 +1067,6 @@
       "FloatBottomCenter": "Giữa phía dưới",
       "PptAutoDock": "Tự động vào chế độ thanh dưới ở giữa khi bắt đầu trình chiếu",
       "PptAutoDockE": "Nếu trước đó thanh công cụ ở trạng thái đã chọn, thanh sẽ tự chuyển thành thanh dưới ở giữa đã mở rộng khi bắt đầu trình chiếu và được khôi phục khi kết thúc.",
-      "WhiteboardAutoDock": "Tự động vào chế độ thanh dưới ở giữa khi vào bảng trắng",
-      "WhiteboardAutoDockE": "Nếu trước đó thanh công cụ ở trạng thái đã chọn, thanh sẽ tự chuyển thành thanh dưới ở giữa đã mở rộng khi vào bảng trắng và được khôi phục khi thoát.",
       "StateBottom": "Trạng thái thanh dưới",
       "StateBottomFolded": "Trạng thái thanh dưới (thu gọn)",
       "StateFloating": "Trạng thái cửa sổ nổi",
@@ -1647,6 +1662,12 @@
         "ConfirmWildPointer": "Sẽ truy cập ngay con trỏ hoang khiến ứng dụng gặp sự cố, rồi xử lý theo cách hiện tại. Tiếp tục?",
         "ConfirmDraw3Fatal": "Sẽ khiến luồng vẽ ném lỗi nghiêm trọng và dừng; ứng dụng được xử lý theo cách hiện tại. Tiếp tục?",
         "ConfirmUiHang": "Sẽ làm luồng giao diện treo 20 giây; sau khoảng 15 giây sẽ xử lý theo cách hiện tại. Tiếp tục?"
+      },
+      "WindowSnapshot":
+      {
+        "N": "Ảnh chụp trạng thái cửa sổ",
+        "Record": "Ghi ảnh chụp trạng thái cửa sổ",
+        "Pending": "Sẽ ghi sau 5 giây"
       },
       "ConsoleSection": "Đầu ra nhật ký gỡ lỗi",
       "CanvasInformation": "Thông tin khởi tạo trang vẽ",

@@ -17,12 +17,14 @@
 #include "../../Drawing/Draw3/Draw3.Shortcut.h"
 #include "../../Input/KeyboardShortcuts.h"
 #include <deque>
+#include <vector>
 #include <cstdio>
 #include <d2d1helper.h>
 #include "../../Window/Window.Legacy.hpp"
 #include <limits>
 #include <mutex>
 #include "../../Input/UiPointerInput.h"
+#include "Bar.RoutedInput.h"
 #include "../../Input/UiTouchRouting.h"
 #include "../../Input/UiPointerDiagnostics.h"
 #include "../../Window/Window.MessageDispatch.h"
@@ -38,6 +40,8 @@
 #include <cstring>
 #include <future>
 #include <stop_token>
+#include <string>
+#include <string_view>
 #include "../../Drawing/Draw3/Draw3.HapticDiagnostics.h"
 
 #ifdef MessageBox
@@ -55,7 +59,6 @@
 module Inkeys.UI.Bar;
 import :Main;
 import :Layout;
-import :Atomic;
 import :Theme;
 
 import Inkeys.Conv.Color;
@@ -92,7 +95,424 @@ using Inkeys::UI::UI3::SetButtonPressedVisual;
 using Inkeys::UI::Bar::StartButtonHoverVisual;
 using Inkeys::UI::Bar::StopButtonHoverVisual;
 
-void ClearBarInteractionMessages(BYTE filter, HWND window);
+namespace
+{
+	constexpr std::array<Inkeys::Window::WindowRole, 4>
+		BorderCursorSurfaceRoles{
+			Inkeys::Window::WindowRole::PptBottomLeft,
+			Inkeys::Window::WindowRole::PptBottomRight,
+			Inkeys::Window::WindowRole::PptMiddleLeft,
+			Inkeys::Window::WindowRole::PptMiddleRight,
+		};
+	struct BorderCursorSurfaceRegionSnapshot
+	{
+		std::array<RECT, BorderCursorSurfaceRoles.size()> bounds{};
+		std::array<bool, BorderCursorSurfaceRoles.size()> visible{};
+	};
+	namespace BarHaptics = Inkeys::UI::Bar::Haptics;
+	struct BarTouchScreenSample
+	{
+		POINT point{};
+		bool ready = false;
+	};
+	namespace Pointer = Inkeys::Input::UiPointer;
+	using Inkeys::UI::Bar::BarPointerInput;
+	namespace Scene = Inkeys::Drawing::Draw3::Bridge;
+	struct BarSceneIdentity
+	{
+		Scene::EnvironmentSceneSnapshot snapshot;
+		WorkspaceScene fixtureWorkspace = WorkspaceScene::Desktop;
+		bool fixture = false;
+		std::uint64_t fixtureRevision = 0;
+	};
+
+	BarSceneIdentity ReadBarSceneIdentity(const BarUISetClass& owner)
+	{
+		const auto snapshot = owner.ReadSceneFacts();
+		if (snapshot.revision || Inkeys::Drawing::Draw3::ProductRunning()) return {snapshot};
+		// 无 Draw3 的离屏测试仍用既有 WorkspaceSceneScope 模拟切换。
+		const auto workspace = GetWorkspaceSceneSnapshot();
+		return {snapshot, workspace.committed, true, workspace.revision};
+	}
+	std::optional<Scene::Workspace> BarActionLogWorkspace(
+		Inkeys::UI::Bar::BarWorkspaceTrim instance, const BarSceneIdentity& scene) noexcept
+	{
+		if (instance == Inkeys::UI::Bar::BarWorkspaceTrim::Page) return std::nullopt;
+		if (!scene.fixture) return scene.snapshot.facts.workspace;
+		// 离屏夹具没有 Draw3 快照，日志沿用身份校验已采用的工作区。
+		switch (scene.fixtureWorkspace)
+		{
+		case WorkspaceScene::Whiteboard: return Scene::Workspace::Whiteboard;
+		case WorkspaceScene::Presentation: return Scene::Workspace::Presentation;
+		case WorkspaceScene::Desktop: return Scene::Workspace::Desktop;
+		}
+		return std::nullopt;
+	}
+	std::uint64_t BarActionLogRevision(const BarSceneIdentity& scene) noexcept
+	{
+		return scene.fixture ? scene.fixtureRevision : scene.snapshot.revision;
+	}
+
+	struct BarActionIdentity
+	{
+		MainContentKey host;
+		BarSceneIdentity scene;
+		Pointer::Sample contact;
+		std::uint64_t epoch;
+		std::shared_ptr<const std::atomic_bool> cancelled;
+	};
+
+	using Inkeys::UI::Bar::Input::IBarCapture;
+	using Inkeys::UI::Bar::Input::SameBarContact;
+	struct DesktopBarCapture final : IBarCapture
+	{
+		DesktopBarCapture(BarUISetClass& owner, HWND target, Pointer::Touch::Identity lease = {})
+			: barOwner(owner), window(target), route(lease) {}
+		BarUISetClass& barOwner;
+		HWND window;
+		Pointer::Touch::Identity route;
+		std::uint64_t Acquire(std::uint64_t) override;
+		void Release(std::uint64_t) override;
+		static bool ReadOwnerInfo(GUITHREADINFO& info)
+		{
+			return GetGUIThreadInfo(GetWindowThreadProcessId(floating_window, nullptr), &info) != FALSE;
+		}
+	};
+	struct BarQueuedPointerSample : BarPointerInput
+	{
+		std::uint64_t cancelSerial = 0;
+		Pointer::MouseGesture mouseAdmission;
+		BarHaptics::Click haptic;
+	};
+	struct BarTouchProducerState
+	{
+		HANDLE source = nullptr;
+		DWORD id = 0;
+		bool active = false;
+		bool primary = false;
+		POINT point{};
+		std::uint64_t generation = 0;
+		unsigned hapticToken = 0;
+		BarHaptics::Click haptic;
+	};
+	struct BarPointerDragDiagnostics
+	{
+		bool active = false;
+		std::uint64_t nativeConsumed = 0, rawConsumed = 0;
+		std::uint64_t nativeAccepted = 0, rawAccepted = 0;
+		Pointer::Sample nativeLatest{}, rawLatest{};
+		bool rawBound = false, rawDisabled = false;
+		DWORD rawActivityTime = 0;
+	};
+	// 票据仅由原生窗口线程推进；延迟释放必须核对同一接触，不能释放后来建立的捕获。
+	struct MainNativeCaptureOwnership
+	{
+		HWND window = nullptr;
+		std::uint64_t serial = 0, ticket = 0;
+		std::uint64_t Begin(HWND target) noexcept
+		{
+			window = target;
+			if (++serial == 0) ++serial;
+			return ticket = serial;
+		}
+		bool Owns(HWND target, std::uint64_t expected) const noexcept
+		{ return expected != 0 && window == target && ticket == expected; }
+		bool Retire(HWND target, std::uint64_t expected) noexcept
+		{
+			if (!Owns(target, expected)) return false;
+			ticket = 0; return true;
+		}
+		std::uint64_t Current(HWND target) const noexcept
+		{ return window == target ? ticket : 0; }
+	};
+	using AcceptedStrokeBegin = Inkeys::Drawing::Draw3::Bridge::AcceptedStrokeBegin;
+	struct BarAutoCollapseContext
+	{
+		std::uint64_t modeRevision = 0, sceneRevision = 0, inputSerial = 0;
+		int outsidePolicy = 0;
+		Inkeys::UI::Bar::BarBottomDockMode dock{};
+		bool blocked = true, folded = true;
+		bool operator==(const BarAutoCollapseContext&) const = default;
+	};
+	using Inkeys::UI::UI3::InteractionTask;
+	using Inkeys::UI::UI3::SurfaceInputEvent;
+	using InteractionClock = std::chrono::steady_clock;
+	// 主栏消息在共享输入邮箱里的载荷：UI3 只把它当不透明对象保序搬运，字段全部由主栏解释。
+	struct SharedInputEnvelope
+	{
+		BarUISetClass* owner = nullptr;
+		std::optional<BarActionIdentity> action;
+		SurfaceInputEvent surface{};
+		ExMessage main{};
+		std::optional<BarQueuedPointerSample> pointer;
+		bool sourceObserved = false;
+		std::shared_ptr<BarButtonClass> mainButtonHit;
+		// 命中冻结时刻的布局代次；按下手势以它为准，避免冻结后、处理前发生的重载被漏判。
+		std::uint64_t mainLayoutGeneration = 0;
+		bool mainHitFrozen = false, mainIdleHit = false;
+		bool fixtureSource = false;
+		bool forMain = false;
+	};
+	struct RoutedBarMailbox : Inkeys::UI::Bar::Input::RoutedInputMailbox<BarActionIdentity,512,Inkeys::UI::Bar::BarExternalInputFrame>
+	{
+		RoutedBarMailbox(MainContentKey key, std::function<void()> wake) : key(key), wakeHost(std::move(wake)) {}
+		const MainContentKey key;
+		const std::function<void()> wakeHost;
+	};
+	struct MainInteractionTestHooks
+	{
+		void (*releaseCapture)(HWND, std::uint64_t, void*) = nullptr;
+		void* releaseContext = nullptr;
+#if INKEYS_ENABLE_UI3_PRESENTATION_HARNESS
+		std::function<BOOL(HWND, int, int)> directMove;
+#endif
+	};
+	struct MainInteractionAwaitContext
+	{
+		BarUISetClass* owner = nullptr;
+		BarHaptics::Click currentHapticMessage;
+		MainInteractionTestHooks testHooks;
+		std::coroutine_handle<> continuation{};
+		ExMessage* output = nullptr;
+		BYTE filter = 0;
+		bool* received = nullptr;
+		bool preserveScreenCoordinates = false;
+		BarTouchScreenSample* screenSample = nullptr;
+		InteractionClock::time_point deadline = InteractionClock::time_point::max();
+		bool cancelled = false;
+		std::optional<BarActionIdentity> action;
+		std::shared_ptr<BarButtonClass> currentButtonHit;
+		bool currentHitFrozen = false;
+		std::uint64_t currentLayoutGeneration = 0;
+		std::uint64_t currentCaptureTicket = 0, gestureCaptureTicket = 0;
+		Pointer::Touch::Identity currentTouchRoute, gestureTouchRoute;
+
+		void ResetWait()
+		{
+			// 重建协程只复位等待状态，本线程的触觉凭据仍由下一次出队替换。
+			*this = { owner, std::move(currentHapticMessage), std::move(testHooks) };
+		}
+	};
+	// TLS 只绑定本线程正在执行的上下文，其他线程及其他实例均不借用它的手势票据。
+	thread_local MainInteractionAwaitContext* boundWorkerContext = nullptr;
+	MainInteractionAwaitContext* CurrentWorkerContext(const BarUISetClass& owner) noexcept
+	{
+		return boundWorkerContext && boundWorkerContext->owner == &owner ? boundWorkerContext : nullptr;
+	}
+
+	enum class InteractionBusinessKind { Persistence, Dialog, Component };
+	struct InteractionBusinessJob
+	{
+		std::function<void()> action;
+		InteractionBusinessKind kind = InteractionBusinessKind::Persistence;
+		std::optional<BarActionIdentity> identity;
+	};
+	struct InteractionVisualFeedback
+	{
+		const void* identity = nullptr;
+		unsigned slot = 0;
+		std::function<void()> apply;
+	};
+}
+
+// 窗口生产者、交互 worker 与渲染反馈沿用各自的锁和原子，只改变状态的归属。
+struct BarInteractionState
+{
+	std::atomic<std::shared_ptr<RoutedBarMailbox>> routed;
+	std::atomic_uint64_t actionEpoch{1};
+	std::atomic_uint64_t discardedActions{0};
+	std::mutex actionMutex;
+	std::optional<BarActionIdentity> consumedAction;
+	std::mutex pptIdleInputMutex;
+	Inkeys::UI::Bar::PptIdleInputSnapshot pptIdleInput;
+	Inkeys::UI::UI3::PageLoadingDeadline pptIdleDeadline;
+	Inkeys::UI::UI3::PageLoadingDeadline hoverHintDeadline;
+	std::atomic_uint BarCanvasDrawingActivityCount = 0;
+	// 每次 0→1 落笔递增；窗口线程按序号消费，短笔画在消息到达前结束也不会被丢弃。
+	std::atomic_uint64_t BarCanvasDrawingStartSerial{ 0 };
+	// 仅 Bar 窗口线程读写。
+	std::uint64_t BarCanvasDrawingHandledStartSerial = 0;
+	std::atomic_uint64_t BarAutoCollapseNativeDownSerial{ 0 };
+	// 消息线程拥有入口按压态，渲染线程只通过只读接口取得缩放目标。
+	IdtAtomic<bool> BarColorPickerEntryPressed = false;
+	std::mutex borderCursorSurfaceRegionMutex;
+	std::array<RECT, BorderCursorSurfaceRoles.size()>
+		borderCursorSurfaceRegions{};
+	std::array<bool, BorderCursorSurfaceRoles.size()>
+		borderCursorSurfaceRegionVisible{};
+	std::mutex barHapticMutex;
+	BarHaptics::ContactTokens barHapticTokens;
+	Pointer::MouseChannel barPointerMouse;
+	Pointer::Touch::Context barTouchContext;
+	Pointer::Touch::Identity barProducerRoute;
+	std::atomic_uint64_t barPointerCancelSerial{ 0 };
+	std::uint64_t barPointerNextOrdinal = 0;
+	std::uint64_t barTouchGeneration = 0;
+	// 原生鼠标代次由窗口线程生成，迟到的 Up 不能结束下一次按下。
+	std::uint64_t barNativeMouseGeneration = 0;
+	std::uint64_t barNativeMouseActiveGeneration = 0;
+	BarTouchProducerState barTouchProducer;
+	// 下列会话字段只由交互线程写；窗口线程仅发布 metadata / cancel serial。
+	// 只由交互线程记录已消费样本；不跨线程读取 producer 的可变状态。
+	BarPointerDragDiagnostics barPointerDragDiagnostics;
+	Pointer::Session barPointerSession;
+	BarHaptics::Click barPointerHapticSession;
+	Pointer::MouseGesture barMouseGesture;
+	Pointer::Sample barPointerLatest{};
+	bool barPointerSampleReady = false;
+	bool barMouseArmed = false;
+	std::uint64_t barPointerModeRevision = 0;
+	std::uint64_t barFixtureTouchGeneration = 0;
+	bool barPointerFoldAtDown = false;
+	std::uint64_t barPointerObservedCancel = 0;
+	MainNativeCaptureOwnership mainNativeCaptureOwnership;
+	std::atomic_uint64_t mainSliderCaptureTicket = 0, mainColorPickerCaptureTicket = 0;
+	std::atomic_uint64_t activeMainGestureCaptureTicket = 0;
+	std::mutex mainAttributeCaptureMutex;
+	std::uint64_t retiredMainSliderCaptureTicket = 0, retiredMainColorPickerCaptureTicket = 0;
+	std::uint64_t mainGestureCaptureOrdinal = 0;
+	std::mutex acceptedMainCaptureMutex;
+	HWND acceptedMainCaptureWindow = nullptr;
+	std::uint64_t acceptedMainCaptureTicket = 0;
+	Pointer::Touch::Identity acceptedMainTouchRoute;
+	std::atomic_uint64_t pendingMainNativeReleaseTicket = 0;
+	std::mutex barAcceptedStrokeMutex;
+	std::array<AcceptedStrokeBegin, 32> barAcceptedStrokes{};
+	std::size_t barAcceptedStrokeRead = 0, barAcceptedStrokeCount = 0;
+	Inkeys::UI::Bar::OutsideCollapsePending barOutsideCollapse;
+	BarAutoCollapseContext barAutoCollapseContext;
+	std::uint64_t barAutoCollapseContextRevision = 1;
+	// 仅由交互 worker 使用；非当前 filter 的键盘消息保持有界，手势结束后继续消费。
+	std::deque<SharedInputEnvelope> pendingMainInput;
+	std::mutex interactionBusinessMutex;
+	std::condition_variable interactionBusinessDrained;
+	std::deque<InteractionBusinessJob> interactionBusinessQueue;
+	unsigned interactionBusinessInFlight = 0;
+	bool interactionBusinessDrainScheduled = false;
+	std::stop_source interactionBusinessStop;
+	std::atomic_bool interactionMemorySaveRequested = false;
+	std::atomic_bool interactionMemorySaveScheduled = false;
+	std::mutex interactionVisualMutex;
+	std::vector<InteractionVisualFeedback> interactionVisualFeedback;
+	bool interactionVisualDrainPosted = false;
+	// 小尺寸悬停提示来源：经交互反馈队列投递到渲染线程（同一身份只保留最后一次，高频 Move 不堆积）。
+	const char barHoverHintFeedbackIdentity = 0;
+	std::mutex mainInteractionHandlerMutex;
+	unsigned mainInteractionHandlerUsers = 0;
+	bool voluntaryBarCaptureRelease = false;
+	MainInteractionAwaitContext workerContext;
+};
+
+BarUISetClass::BarUISetClass(Inkeys::UI::Bar::BarInstancePolicy instancePolicy)
+	: BarUISetClass(instancePolicy, instancePolicy.workspaceTrim == Inkeys::UI::Bar::BarWorkspaceTrim::Workspace
+		? FrameTargetKind::GdiCompatibleBitmap : FrameTargetKind::ExternalContext)
+{}
+
+BarUISetClass::BarUISetClass(Inkeys::UI::Bar::BarInstancePolicy instancePolicy, FrameTargetKind kind)
+	: BarUISetClass(instancePolicy, MakeMainBarRenderingServices(this), kind)
+{}
+
+BarUISetClass::BarUISetClass(Inkeys::UI::Bar::BarInstancePolicy instancePolicy, UIRenderingServices services, FrameTargetKind kind)
+	: policy(instancePolicy), interaction(std::make_unique<BarInteractionState>()), spec(std::move(services)),
+	specTarget(spec, kind), penPreviewRendering(this)
+{
+	mainLightingInput = [this] { return ReadMainBarLightingInput(this); };
+	colorPicker.SetCloseRequest([this] { CloseColorPicker(false); });
+}
+
+BarUISetClass::~BarUISetClass() = default;
+
+namespace
+{
+	MainContentKey BarInputKey(const BarUISetClass& owner)
+	{
+		const auto routed = owner.interaction->routed.load();
+		return routed ? routed->key : MainContentKey{reinterpret_cast<std::uintptr_t>(&owner), 0};
+	}
+	BarActionIdentity CaptureBarAction(const BarUISetClass& owner, Pointer::Sample contact)
+	{
+		return {BarInputKey(owner), ReadBarSceneIdentity(owner), contact, owner.interaction->actionEpoch.load()};
+	}
+	void FormatBarActionDiscard(Inkeys::UI::Bar::BarWorkspaceTrim instance, std::string_view actionKind,
+		const BarActionIdentity& action, MainContentKey currentHost, const BarSceneIdentity& current, auto&& write)
+	{
+		using namespace Inkeys::UI::Bar;
+		const auto environment = BarActionLogWorkspace(instance, current);
+		write("{} 丢弃过期主栏动作 host={} contentInstance={} environment={} revision={} contactGeneration={} "
+			"action={} targetEnv={} scene={} currentHost={} currentContentInstance={} currentEnv={} currentScene={} currentActive={}",
+			FormatBarLogPrefix(instance, environment).data(), action.host.hostId, action.host.contentInstance,
+			static_cast<unsigned>(action.scene.snapshot.facts.workspace), action.scene.snapshot.revision, action.contact.generation,
+			actionKind, BarLogEnvironmentName(BarActionLogWorkspace(instance, action.scene)), BarActionLogRevision(action.scene),
+			currentHost.hostId, currentHost.contentInstance, BarLogEnvironmentName(environment),
+			BarActionLogRevision(current), current.fixture || current.snapshot.active);
+	}
+	bool BarActionCurrent(BarUISetClass& owner, const BarActionIdentity& action, std::string_view actionKind,
+		Scene::SceneActionScope scope = Scene::SceneActionScope::Environment)
+	{
+		const auto current = ReadBarSceneIdentity(owner);
+		const auto& expected = action.scene;
+		const bool sameScene = !current.fixture || !expected.fixture
+			? Scene::SceneActionMatches(expected.snapshot, current.snapshot, scope)
+			: expected.fixtureWorkspace == current.fixtureWorkspace && expected.fixtureRevision == current.fixtureRevision
+				&& (owner.policy.workspaceTrim != Inkeys::UI::Bar::BarWorkspaceTrim::Whiteboard
+					|| current.fixtureWorkspace == WorkspaceScene::Whiteboard);
+		const auto routed = owner.interaction->routed.load();
+		bool valid = (!action.cancelled || !action.cancelled->load(std::memory_order_acquire))
+			&& (!routed || !routed->Frozen()) && action.host == BarInputKey(owner) && sameScene
+			&& action.epoch == owner.interaction->actionEpoch.load();
+		if (valid && action.contact.generation)
+		{
+			std::lock_guard lock(owner.interaction->actionMutex);
+			const auto& latest = owner.interaction->consumedAction;
+			valid = Inkeys::UI::Bar::Input::BarActionContactCurrent(action.contact, latest ? &latest->contact : nullptr);
+		}
+		if (!valid)
+		{
+			owner.interaction->discardedActions.fetch_add(1, std::memory_order_relaxed);
+			if (Inkeys::Log::Enabled(Inkeys::Log::Level::Debug))
+				FormatBarActionDiscard(owner.policy.workspaceTrim, actionKind, action, BarInputKey(owner), current,
+					[]<class... Args>(fmt::format_string<Args...> format, Args&&... args) noexcept
+					{
+						Inkeys::Log::TryFormat(Inkeys::Log::Level::Debug, Inkeys::Log::Module::Bar,
+							format, std::forward<Args>(args)...);
+					});
+		}
+		return valid;
+	}
+	void BindBarAction(BarUISetClass& owner, MainInteractionAwaitContext& context, const BarActionIdentity& identity)
+	{
+		context.action = identity;
+		std::lock_guard lock(owner.interaction->actionMutex);
+		owner.interaction->consumedAction = identity;
+	}
+}
+
+bool BarUISetClass::CanExecuteInputAction(std::string_view actionKind, Scene::SceneActionScope scope)
+{
+	const auto* context = CurrentWorkerContext(*this);
+	if (!policy.actionsLive) return false;
+	if (context && context->action) return BarActionCurrent(*this, *context->action, actionKind, scope);
+	const auto routed = interaction->routed.load();
+	return (!routed && !Inkeys::Drawing::Draw3::ProductRunning())
+		|| BarActionCurrent(*this, CaptureBarAction(*this, {}), actionKind, scope);
+}
+
+std::function<bool(BarUISetClass&)> BarUISetClass::CaptureInputActionCheck(std::string_view actionKind)
+{
+	const auto* context = CurrentWorkerContext(*this);
+	const auto identity = context && context->action ? *context->action : CaptureBarAction(*this, {});
+	return [identity, actionKind](BarUISetClass& target)
+	{ return target.policy.actionsLive && BarActionCurrent(target, identity, actionKind); };
+}
+
+bool BarUISetClass::DispatchButtonAction(const BarButtonClass& button)
+{
+	if (!button.clickFunc || !CanExecuteInputAction(button.id.empty() ? std::string_view{"button"} : std::string_view{button.id})) return false;
+	button.clickFunc(*this);
+	return true;
+}
+
+void ClearBarInteractionMessages(BarUISetClass& barOwner, BYTE filter, HWND window);
 
 int Inkeys::UI::Bar::RunKeyboardShortcutBusinessProductionTest() noexcept
 {
@@ -111,34 +531,31 @@ constexpr UINT_PTR BarThicknessOverflowTooltipGraceTimerId = 0x494B4303;
 constexpr UINT_PTR BarRecallChromeIdleTimerId = 0x494B4304;
 namespace
 {
-	std::mutex pptIdleInputMutex;
-	Inkeys::UI::Bar::PptIdleInputSnapshot pptIdleInput;
-	Inkeys::UI::UI3::PageLoadingDeadline pptIdleDeadline;
-	Inkeys::UI::UI3::PageLoadingDeadline hoverHintDeadline;
 
-	void UpdatePptIdleInput(bool hovered, bool pressed, bool activity = false) noexcept
+	void UpdatePptIdleInput(BarUISetClass& barOwner, bool hovered, bool pressed, bool activity = false) noexcept
 	{
 		{
-			std::scoped_lock lock(pptIdleInputMutex);
-			if (!activity && pptIdleInput.hovered == hovered && pptIdleInput.pressed == pressed) return;
-			pptIdleInput = {std::chrono::steady_clock::now(), hovered, pressed};
+			std::scoped_lock lock(barOwner.interaction->pptIdleInputMutex);
+			if (!activity && barOwner.interaction->pptIdleInput.hovered == hovered && barOwner.interaction->pptIdleInput.pressed == pressed) return;
+			barOwner.interaction->pptIdleInput = {std::chrono::steady_clock::now(), hovered, pressed};
 		}
 		// 渲染可能刚读过旧活动时间；每次有效边沿都请求重新决策。
+		if (const auto mailbox = barOwner.interaction->routed.load()) { mailbox->wakeHost(); return; }
 		Inkeys::UI::RenderPipeline::Request(Inkeys::UI::RenderPipeline::Client::Bar);
 	}
 }
-Inkeys::UI::Bar::PptIdleInputSnapshot Inkeys::UI::Bar::SnapshotPptIdleInput() noexcept
+Inkeys::UI::Bar::PptIdleInputSnapshot Inkeys::UI::Bar::SnapshotPptIdleInput(BarUISetClass& barOwner) noexcept
 {
-	std::scoped_lock lock(pptIdleInputMutex); return pptIdleInput;
+	std::scoped_lock lock(barOwner.interaction->pptIdleInputMutex); return barOwner.interaction->pptIdleInput;
 }
-void Inkeys::UI::Bar::ResetPptIdleInput() noexcept { UpdatePptIdleInput(false, false); }
-void Inkeys::UI::Bar::PublishPptIdleDeadline(std::chrono::steady_clock::time_point time) noexcept
+void Inkeys::UI::Bar::ResetPptIdleInput(BarUISetClass& barOwner) noexcept { UpdatePptIdleInput(barOwner, false, false); }
+void Inkeys::UI::Bar::PublishPptIdleDeadline(BarUISetClass& barOwner, std::chrono::steady_clock::time_point time) noexcept
 {
-	if (pptIdleDeadline.Publish(time)) WakeInteractionWorker();
+	if (barOwner.interaction->pptIdleDeadline.Publish(time)) WakeInteractionWorker();
 }
-void Inkeys::UI::Bar::PublishBarHoverHintDeadline(std::chrono::steady_clock::time_point time) noexcept
+void Inkeys::UI::Bar::PublishBarHoverHintDeadline(BarUISetClass& barOwner, std::chrono::steady_clock::time_point time) noexcept
 {
-	if (hoverHintDeadline.Publish(time)) WakeInteractionWorker();
+	if (barOwner.interaction->hoverHintDeadline.Publish(time)) WakeInteractionWorker();
 }
 constexpr UINT BarBorderCursorSuspendMessage = WM_APP + 0x31;
 constexpr UINT BarCanvasDrawingActivityMessage = WM_APP + 0x32;
@@ -180,42 +597,14 @@ constexpr double BarThicknessHoldStillnessPx = 5.0;
 constexpr ULONGLONG BarThicknessHoldHintDelayMs = 500;
 constexpr ULONGLONG BarThicknessHoldLockDelayMs = 1500;
 
-std::atomic_uint BarCanvasDrawingActivityCount = 0;
-// 每次 0→1 落笔递增；窗口线程按序号消费，短笔画在消息到达前结束也不会被丢弃。
-std::atomic_uint64_t BarCanvasDrawingStartSerial{ 0 };
-// 仅 Bar 窗口线程读写。
-std::uint64_t BarCanvasDrawingHandledStartSerial = 0;
-std::atomic_uint64_t BarAutoCollapseNativeDownSerial{ 0 };
-// 消息线程拥有入口按压态，渲染线程只通过只读接口取得缩放目标。
-IdtAtomic<bool> BarColorPickerEntryPressed = false;
-
 namespace
 {
-	constexpr std::array<Inkeys::Window::WindowRole, 4>
-		BorderCursorSurfaceRoles{
-			Inkeys::Window::WindowRole::PptBottomLeft,
-			Inkeys::Window::WindowRole::PptBottomRight,
-			Inkeys::Window::WindowRole::PptMiddleLeft,
-			Inkeys::Window::WindowRole::PptMiddleRight,
-		};
-	std::mutex borderCursorSurfaceRegionMutex;
-	std::array<RECT, BorderCursorSurfaceRoles.size()>
-		borderCursorSurfaceRegions{};
-	std::array<bool, BorderCursorSurfaceRoles.size()>
-		borderCursorSurfaceRegionVisible{};
-
-	struct BorderCursorSurfaceRegionSnapshot
-	{
-		std::array<RECT, BorderCursorSurfaceRoles.size()> bounds{};
-		std::array<bool, BorderCursorSurfaceRoles.size()> visible{};
-	};
-
 	[[nodiscard]] BorderCursorSurfaceRegionSnapshot
-		SnapshotBorderCursorSurfaceRegions() noexcept
+		SnapshotBorderCursorSurfaceRegions(BarUISetClass& barOwner) noexcept
 	{
-		std::lock_guard lock(borderCursorSurfaceRegionMutex);
-		return { borderCursorSurfaceRegions,
-			borderCursorSurfaceRegionVisible };
+		std::lock_guard lock(barOwner.interaction->borderCursorSurfaceRegionMutex);
+		return { barOwner.interaction->borderCursorSurfaceRegions,
+			barOwner.interaction->borderCursorSurfaceRegionVisible };
 	}
 
 	[[nodiscard]] bool IsBorderCursorAcceptingWindow(
@@ -230,9 +619,9 @@ namespace
 	}
 }
 
-bool ReadColorPickerEntryPressed()
+bool ReadColorPickerEntryPressed(BarUISetClass& barOwner)
 {
-	return BarColorPickerEntryPressed;
+	return barOwner.interaction->BarColorPickerEntryPressed;
 }
 
 void RequestBarBorderCursorSuspend()
@@ -269,6 +658,8 @@ bool IsBarThicknessPreviewPopupHit(
 		return false;
 	auto popupSurface = barUISet.shapeMap[
 		BarUISetShapeEnum::DrawAttributeBar_ThicknessPreviewPopupSurface];
+	if (const auto hits = barUISet.PresentedExternalHits()) return hits->popupVisible
+		&& IsPresentedBarVisualHit(barUISet,popupSurface,clientX,clientY);
 	return popupSurface && popupSurface->pct.val > 0.000001
 		&& popupSurface->w.val > 0.0 && popupSurface->h.val > 0.0
 		&& IsPresentedBarVisualHit(barUISet, popupSurface, clientX, clientY);
@@ -280,6 +671,11 @@ bool TryGetBarThicknessFineDialActivationGeometry(
 	auto& drawAttribute = barUISet.barState.drawAttributeBar;
 	if (drawAttribute.thicknessViewMode != ThicknessViewMode::Slider)
 		return false;
+	if (const auto hits = barUISet.PresentedExternalHits())
+	{
+		geometry = hits->dial;
+		return geometry.valid;
+	}
 	auto panel = barUISet.shapeMap[BarUISetShapeEnum::DrawAttributeBar];
 	auto region = barUISet.shapeMap[
 		BarUISetShapeEnum::DrawAttributeBar_ThicknessSelect];
@@ -320,9 +716,9 @@ BarThicknessFineDialHitZone HitTestBarThicknessFineDialFreshActivation(
 	// 动画未完成时 corridor 仍归 FineDial 专用，但暂不允许激活。
 	auto sliderThumb = barUISet.shapeMap[
 		BarUISetShapeEnum::DrawAttributeBar_ThicknessSliderThumb];
-	if (!sliderThumb || sliderThumb->w.val <= 0.0
-		|| sliderThumb->h.val <= 0.0
-		|| static_cast<double>(sliderThumb->pct.val) < 0.999999)
+	const auto hits = barUISet.PresentedExternalHits();
+	if (hits ? !hits->thumbReady : (!sliderThumb || sliderThumb->w.val <= 0.0
+		|| sliderThumb->h.val <= 0.0 || static_cast<double>(sliderThumb->pct.val) < 0.999999))
 		return BarThicknessFineDialHitZone::Consumed;
 
 	if (IsBarClientPointInLogicalRect(
@@ -354,12 +750,8 @@ bool IsBarThicknessPrecisionDragHit(
 
 namespace
 {
-	namespace BarHaptics = Inkeys::UI::Bar::Haptics;
-	std::mutex barHapticMutex;
-	BarHaptics::ContactTokens barHapticTokens;
-	thread_local BarHaptics::Click currentHapticMessage;
 
-	void ObserveBarHapticPointer(UINT message, WPARAM wParam) noexcept
+	void ObserveBarHapticPointer(BarUISetClass& barOwner, UINT message, WPARAM wParam) noexcept
 	{
 		struct LastErrorScope { DWORD value = GetLastError(); ~LastErrorScope() { SetLastError(value); } } preserveError;
 		const UINT id = LOWORD(wParam);
@@ -369,8 +761,8 @@ namespace
 		{
 			unsigned invalidated = 0;
 			{
-				std::lock_guard lock(barHapticMutex);
-				invalidated = barHapticTokens.Invalidate(
+				std::lock_guard lock(barOwner.interaction->barHapticMutex);
+				invalidated = barOwner.interaction->barHapticTokens.Invalidate(
 					message == WM_POINTERLEAVE || message == WM_POINTERCAPTURECHANGED ? id : 0,
 					message == WM_POINTERLEAVE);
 			}
@@ -396,10 +788,10 @@ namespace
 			? Inkeys::Drawing::Draw3::ProductHapticContext() : BarHaptics::Context{};
 		unsigned invalidated = 0;
 		{
-			std::lock_guard lock(barHapticMutex);
+			std::lock_guard lock(barOwner.interaction->barHapticMutex);
 			// 笔抬起后紧接着离开感应范围的 UPDATE 不得作废已完成、尚待消费的点击凭据（与 Leave 分支一致）。
-			if (!valid) invalidated = barHapticTokens.Invalidate(id, true);
-			else barHapticTokens.Observe(message,
+			if (!valid) invalidated = barOwner.interaction->barHapticTokens.Invalidate(id, true);
+			else barOwner.interaction->barHapticTokens.Observe(message,
 				{ id, cursor, info.sourceDevice, info.ptPixelLocationRaw, info.dwTime }, context, GetTickCount64());
 		}
 		if (invalidated)
@@ -459,11 +851,6 @@ bool IsBarTouchScreenMessage(const ExMessage& message)
 			|| message.wheel == BarTouchCancelScreenMessageMarker);
 }
 
-struct BarTouchScreenSample
-{
-	POINT point{};
-	bool ready = false;
-};
 
 bool IsBarCoordinateMessage(UINT message)
 {
@@ -490,12 +877,12 @@ bool IsBarCoordinateMessage(UINT message)
 	}
 }
 
-void ApplyBarBottomDockRigidHitTest(ExMessage& message)
+void ApplyBarBottomDockRigidHitTest(BarUISetClass& barOwner, ExMessage& message)
 {
 	if (!IsBarCoordinateMessage(message.message)
 		|| IsBarTouchScreenMessage(message))
 		return;
-	const POINT logicalPoint = barUISet.BottomDockRigidHitTestPoint(
+	const POINT logicalPoint = barOwner.BottomDockRigidHitTestPoint(
 		POINT{ message.x, message.y });
 	message.y = static_cast<short>(clamp(
 		static_cast<int>(logicalPoint.y),
@@ -505,7 +892,7 @@ void ApplyBarBottomDockRigidHitTest(ExMessage& message)
 		static_cast<int>(SHRT_MIN), static_cast<int>(SHRT_MAX)));
 }
 
-void ApplyBarBottomDockBodyHitTestFromRigid(
+void ApplyBarBottomDockBodyHitTestFromRigid(BarUISetClass& barOwner,
 	ExMessage& message, int* visualY = nullptr, int* visualX = nullptr)
 {
 	if (!IsBarCoordinateMessage(message.message)
@@ -516,7 +903,7 @@ void ApplyBarBottomDockBodyHitTestFromRigid(
 		return;
 	}
 	POINT visualPoint{};
-	const POINT logicalPoint = barUISet.BottomDockBodyHitTestPointFromRigid(
+	const POINT logicalPoint = barOwner.BottomDockBodyHitTestPointFromRigid(
 		POINT{ message.x, message.y }, &visualPoint);
 	if (visualY) *visualY = visualPoint.y;
 	if (visualX) *visualX = visualPoint.x;
@@ -528,175 +915,129 @@ void ApplyBarBottomDockBodyHitTestFromRigid(
 		static_cast<int>(SHRT_MIN), static_cast<int>(SHRT_MAX)));
 }
 
-bool BarScreenToLayout(
+bool BarScreenToLayout(BarUISetClass& barOwner,
 	POINT& point, bool preserveScreenDuringDirectDrag = false)
 {
-	const auto presented = barUISet.BottomDockPresentedSnapshot();
+	const auto presented = barOwner.BottomDockPresentedSnapshot();
 	POINT presentedTranslation = presented.directTranslation;
 	// WM_TOUCH 拖动采样保留物理屏幕坐标；其他命中和光源始终跟随实际 HWND。
 	if (preserveScreenDuringDirectDrag)
 		presentedTranslation =
-			barUISet.DirectWindowPresentedTranslation(true);
+			barOwner.DirectWindowPresentedTranslation(true);
+	presentedTranslation.x += presented.hostedLayoutOffset.x;
+	presentedTranslation.y += presented.hostedLayoutOffset.y;
 	point = Inkeys::UI::Bar::BarScreenToLayoutPoint(
 		point, presented.monitorOrigin,
 		presentedTranslation);
 	return true;
 }
 
-bool BarLayoutToScreen(POINT& point)
+bool BarLayoutToScreen(BarUISetClass& barOwner, POINT& point)
 {
-	const auto presented = barUISet.BottomDockPresentedSnapshot();
+	const auto presented = barOwner.BottomDockPresentedSnapshot();
 	point = Inkeys::UI::Bar::BarLayoutToScreenPoint(
-		point, presented.monitorOrigin, presented.directTranslation);
+		point, presented.monitorOrigin, {presented.directTranslation.x + presented.hostedLayoutOffset.x,
+		presented.directTranslation.y + presented.hostedLayoutOffset.y});
 	return true;
 }
 
 namespace
 {
-	namespace Pointer = Inkeys::Input::UiPointer;
-	Pointer::MouseChannel barPointerMouse;
-	Pointer::Touch::Context barTouchContext;
-	Pointer::Touch::Identity barProducerRoute;
-	std::atomic_uint64_t barPointerCancelSerial{ 0 };
-	std::atomic_uint64_t barPointerActiveOrdinal{ 0 };
-	std::atomic_uint64_t barPointerRequestedCancel{ 0 };
-	std::uint64_t barPointerNextOrdinal = 0;
-	struct BarQueuedPointerSample
+	void RecordBarDragPointerArrival(BarUISetClass& barOwner, bool raw, const Pointer::Sample& sample)
 	{
-		Pointer::Sample sample{};
-		std::uint64_t cancelSerial = 0;
-		Pointer::MouseGesture mouseAdmission;
-		BarHaptics::Click haptic;
-	};
-	struct BarTouchProducerState
-	{
-		HANDLE source = nullptr;
-		DWORD id = 0;
-		bool active = false;
-		bool primary = false;
-		POINT point{};
-		std::uint64_t generation = 0;
-		unsigned hapticToken = 0;
-		BarHaptics::Click haptic;
-	} barTouchProducer;
-	std::uint64_t barTouchGeneration = 0;
-	// 原生鼠标代次由窗口线程生成，迟到的 Up 不能结束下一次按下。
-	std::uint64_t barNativeMouseGeneration = 0;
-	std::uint64_t barNativeMouseActiveGeneration = 0;
-	// 下列会话字段只由交互线程写；窗口线程仅发布 metadata / cancel serial。
-	Pointer::Session barPointerSession;
-	BarHaptics::Click barPointerHapticSession;
-	Pointer::MouseGesture barMouseGesture;
-	Pointer::Sample barPointerLatest{};
-	bool barPointerSampleReady = false;
-	bool barMouseArmed = false;
-	std::uint64_t barPointerModeRevision = 0;
-	std::uint64_t barFixtureTouchGeneration = 0;
-	bool barPointerFoldAtDown = false;
-	std::uint64_t barPointerObservedCancel = 0;
-
-	// 只由交互线程记录已消费样本；不跨线程读取 producer 的可变状态。
-	struct BarPointerDragDiagnostics
-	{
-		bool active = false;
-		std::uint64_t nativeConsumed = 0, rawConsumed = 0;
-		std::uint64_t nativeAccepted = 0, rawAccepted = 0;
-		Pointer::Sample nativeLatest{}, rawLatest{};
-		bool rawBound = false, rawDisabled = false;
-		DWORD rawActivityTime = 0;
-	} barPointerDragDiagnostics;
-
-	void RecordBarDragPointerArrival(bool raw, const Pointer::Sample& sample)
-	{
-		auto& trace = barPointerDragDiagnostics;
+		auto& trace = barOwner.interaction->barPointerDragDiagnostics;
 		if (!trace.active) return;
 		if (raw) { ++trace.rawConsumed; trace.rawLatest = sample; }
 		else { ++trace.nativeConsumed; trace.nativeLatest = sample; }
 	}
 
-	void RecordBarDragPointerDecision(bool raw, bool accepted)
+	void RecordBarDragPointerDecision(BarUISetClass& barOwner, bool raw, bool accepted)
 	{
-		auto& trace = barPointerDragDiagnostics;
+		auto& trace = barOwner.interaction->barPointerDragDiagnostics;
 		if (!trace.active) return;
 		if (accepted) ++(raw ? trace.rawAccepted : trace.nativeAccepted);
-		trace.rawBound = barMouseGesture.RawBound();
-		trace.rawDisabled = barMouseGesture.RawDisabled();
-		trace.rawActivityTime = barMouseGesture.RawActivityTime();
+		trace.rawBound = barOwner.interaction->barMouseGesture.RawBound();
+		trace.rawDisabled = barOwner.interaction->barMouseGesture.RawDisabled();
+		trace.rawActivityTime = barOwner.interaction->barMouseGesture.RawActivityTime();
 	}
 
-	void PublishBarPointerCancellation()
+	void PublishBarPointerCancellation(BarUISetClass& barOwner)
 	{
-		{ std::lock_guard lock(barHapticMutex); barHapticTokens.Invalidate(); }
-		barPointerCancelSerial.fetch_add(1, std::memory_order_release);
-		barPointerMouse.Cancel();
+		{ std::lock_guard lock(barOwner.interaction->barHapticMutex); barOwner.interaction->barHapticTokens.Invalidate(); }
+		barOwner.interaction->barPointerCancelSerial.fetch_add(1, std::memory_order_release);
+		barOwner.interaction->barPointerMouse.Cancel();
 	}
 
-	void RequestBarPointerCancellation()
+	void RequestBarPointerCancellation(BarUISetClass& barOwner)
 	{
-		const auto ordinal = barPointerActiveOrdinal.load(std::memory_order_acquire);
-		if (ordinal) barPointerRequestedCancel.store(ordinal, std::memory_order_release);
+		const auto ordinal = barOwner.pointerCancellation.activeOrdinal.load(std::memory_order_acquire);
+		if (ordinal) barOwner.pointerCancellation.requestedOrdinal.store(ordinal, std::memory_order_release);
 	}
 
-	bool EnqueueBarPointerSample(HWND window, ExMessage message,
+	bool EnqueueBarPointerSample(BarUISetClass& barOwner, HWND window, ExMessage message,
 		const Pointer::Sample& sample, std::uint64_t captureTicket, const BarHaptics::Click& haptic = {});
 
-	void RequestCurrentBarTouchCancellation() noexcept;
+	void RequestCurrentBarTouchCancellation(BarUISetClass& owner) noexcept;
 
-	void FinishBarPointerSession()
+	void FinishBarPointerSession(BarUISetClass& barOwner)
 	{
-		const auto idle = Inkeys::UI::Bar::SnapshotPptIdleInput();
-		UpdatePptIdleInput(idle.hovered, false);
-		RecordBarDragPointerDecision(false, false);
-		if (barMouseArmed) barPointerMouse.FinishMouse();
-		barMouseArmed = false;
-		barPointerActiveOrdinal.store(0, std::memory_order_release);
-		barPointerHapticSession.reset();
-		barPointerSession.Reset();
-		barMouseGesture.Reset();
+		auto& inputState = *barOwner.interaction;
+		const auto idle = Inkeys::UI::Bar::SnapshotPptIdleInput(barOwner);
+		UpdatePptIdleInput(barOwner, idle.hovered, false);
+		RecordBarDragPointerDecision(barOwner, false, false);
+		if (inputState.barMouseArmed) inputState.barPointerMouse.FinishMouse();
+		inputState.barMouseArmed = false;
+		barOwner.pointerCancellation.activeOrdinal.store(0, std::memory_order_release);
+		inputState.barPointerHapticSession.reset();
+		inputState.barPointerSession.Reset();
+		inputState.barMouseGesture.Reset();
 	}
 
-	bool BarPointerSessionActive()
+	bool BarPointerSessionActive(BarUISetClass& barOwner)
 	{
-		return barPointerSession.Active() || barMouseGesture.Active();
+		return barOwner.interaction->barPointerSession.Active() || barOwner.interaction->barMouseGesture.Active();
 	}
 
 	// 所有按钮在业务接受点调用；不能以消息被消费、悬停或回调被程序化执行作为凭据。
-	void AcceptBarButtonFeedback()
+	void AcceptBarButtonFeedback(BarUISetClass& barOwner)
 	{
+		auto& inputState = *barOwner.interaction;
 		// 点击/拖动由控件业务判定；不能用系统鼠标拖动阈值否决已接受的笔点击。
-		UiDiag::Log("bar",floating_window,"action","business_accepted",WM_LBUTTONUP,&barPointerLatest,"haptic_is_separate=1");
-		const auto click = BarHaptics::AcceptedClick(barPointerHapticSession, currentHapticMessage,
-			barPointerLatest.kind == Pointer::Kind::Up ? WM_LBUTTONUP : 0,
+		UiDiag::Log("bar",floating_window,"action","business_accepted",WM_LBUTTONUP,&inputState.barPointerLatest,"haptic_is_separate=1");
+		const auto* context = CurrentWorkerContext(barOwner);
+		const auto message = context ? context->currentHapticMessage : BarHaptics::Click{};
+		const auto click = BarHaptics::AcceptedClick(inputState.barPointerHapticSession, message,
+			inputState.barPointerLatest.kind == Pointer::Kind::Up ? WM_LBUTTONUP : 0,
 			false);
 		const bool accepted = click && Inkeys::Drawing::Draw3::PublishProductHapticClick(click);
 		Inkeys::Drawing::Draw3::HapticDiagnostics::Log("bar_click", "accepted=%d pointer=%u reason=%s", accepted,
 			click ? click->pointerId : 0, click ? (accepted ? "queued" : "host_rejected")
-			: !barPointerHapticSession ? "no_pen_session"
-			: !currentHapticMessage ? "no_pen_message"
-			: barPointerLatest.kind != Pointer::Kind::Up ? "not_pointer_up" : "contact_mismatch");
+			: !inputState.barPointerHapticSession ? "no_pen_session"
+			: !message ? "no_pen_message"
+			: inputState.barPointerLatest.kind != Pointer::Kind::Up ? "not_pointer_up" : "contact_mismatch");
 	}
-	void PrepareBarMouseDragTracking()
+	void PrepareBarMouseDragTracking(BarUISetClass& barOwner)
 	{
-		if (!barMouseGesture.Active() || barMouseArmed) return;
+		if (!barOwner.interaction->barMouseGesture.Active() || barOwner.interaction->barMouseArmed) return;
 		// 只有连续交互候选准备私有补充；注册或配对失败不影响原生点击。
-		const auto& down = barMouseGesture.Latest();
-		barMouseArmed = barPointerMouse.BeginMouse(down.screen, down.messageTime);
+		const auto& down = barOwner.interaction->barMouseGesture.Latest();
+		barOwner.interaction->barMouseArmed = barOwner.interaction->barPointerMouse.BeginMouse(down.screen, down.messageTime);
 	}
 
-	void BeginBarMouseDrag()
+	void BeginBarMouseDrag(BarUISetClass& barOwner)
 	{
-		(void)barMouseGesture.BeginDrag();
+		(void)barOwner.interaction->barMouseGesture.BeginDrag();
 	}
 
-	void MakeBarPointerCancel(ExMessage& message)
+	void MakeBarPointerCancel(BarUISetClass& barOwner, ExMessage& message)
 	{
-		RequestCurrentBarTouchCancellation();
-		UiDiag::Log("bar",floating_window,"session_cancel","cancel_requested",message.message,&barPointerLatest,"tool_revision=%llu current_revision=%llu ordinal=%llu",static_cast<unsigned long long>(barPointerModeRevision),static_cast<unsigned long long>(StateModeTransitionRevision()),static_cast<unsigned long long>(barPointerActiveOrdinal.load(std::memory_order_relaxed)));
-		if (barPointerHapticSession) barPointerHapticSession->valid.store(false, std::memory_order_release);
-		currentHapticMessage.reset();
-		FinishBarPointerSession();
-		Inkeys::UI::Bar::ResetPptIdleInput();
-		barPointerLatest.kind = Pointer::Kind::Cancel;
+		RequestCurrentBarTouchCancellation(barOwner);
+		UiDiag::Log("bar",floating_window,"session_cancel","cancel_requested",message.message,&barOwner.interaction->barPointerLatest,"tool_revision=%llu current_revision=%llu ordinal=%llu",static_cast<unsigned long long>(barOwner.interaction->barPointerModeRevision),static_cast<unsigned long long>(StateModeTransitionRevision()),static_cast<unsigned long long>(barOwner.pointerCancellation.activeOrdinal.load(std::memory_order_relaxed)));
+		if (barOwner.interaction->barPointerHapticSession) barOwner.interaction->barPointerHapticSession->valid.store(false, std::memory_order_release);
+		if (auto* context = CurrentWorkerContext(barOwner)) context->currentHapticMessage.reset();
+		FinishBarPointerSession(barOwner);
+		Inkeys::UI::Bar::ResetPptIdleInput(barOwner);
+		barOwner.interaction->barPointerLatest.kind = Pointer::Kind::Cancel;
 		message = {};
 		message.category = EM_MOUSE;
 		message.message = WM_CANCELMODE;
@@ -705,21 +1046,21 @@ namespace
 		message.y = SHRT_MIN;
 	}
 
-	ULONGLONG BarPointerSampleTick()
+	ULONGLONG BarPointerSampleTick(BarUISetClass& barOwner)
 	{
-		return barPointerSampleReady ? barPointerLatest.tick : GetTickCount64();
+		return barOwner.interaction->barPointerSampleReady ? barOwner.interaction->barPointerLatest.tick : GetTickCount64();
 	}
 
-	POINT BarPointerScreenPoint(const ExMessage& message)
+	POINT BarPointerScreenPoint(BarUISetClass& barOwner, const ExMessage& message)
 	{
-		if (barPointerSampleReady) return barPointerLatest.screen;
+		if (barOwner.interaction->barPointerSampleReady) return barOwner.interaction->barPointerLatest.screen;
 		POINT point{ message.x, message.y };
-		if (!IsBarTouchScreenMessage(message)) BarLayoutToScreen(point);
+		if (!IsBarTouchScreenMessage(message)) BarLayoutToScreen(barOwner, point);
 		return point;
 	}
 }
 
-void PrepareBarInteractionMessage(ExMessage& message,
+void PrepareBarInteractionMessage(BarUISetClass& barOwner, ExMessage& message,
 	bool preserveTouchScreenCoordinates,
 	BarTouchScreenSample* touchScreenSample = nullptr,
 	const Pointer::Sample* pointerSample = nullptr)
@@ -738,19 +1079,19 @@ void PrepareBarInteractionMessage(ExMessage& message,
 
 		const bool cancelled = IsBarTouchCancelMessage(message);
 		POINT layoutPoint = screenPoint;
-		BarScreenToLayout(layoutPoint);
+		BarScreenToLayout(barOwner, layoutPoint);
 		message.x = static_cast<short>(clamp<LONG>(
 			layoutPoint.x, SHRT_MIN, SHRT_MAX));
 		message.y = static_cast<short>(clamp<LONG>(
 			layoutPoint.y, SHRT_MIN, SHRT_MAX));
 		MarkBarTouchPointerMessage(message, cancelled, false);
 	}
-	ApplyBarBottomDockRigidHitTest(message);
+	ApplyBarBottomDockRigidHitTest(barOwner, message);
 }
 
 namespace
 {
-	void ObservePptIdlePointer(const ExMessage& incoming, const Pointer::Sample* sample,
+	void ObservePptIdlePointer(BarUISetClass& barOwner, const ExMessage& incoming, const Pointer::Sample* sample,
 		std::optional<bool> frozenHit = std::nullopt)
 	{
 		const bool down = incoming.message == WM_LBUTTONDOWN || incoming.message == WM_LBUTTONDBLCLK;
@@ -759,25 +1100,25 @@ namespace
 		if (frozenHit) inside = *frozenHit;
 		else for (;;)
 		{
-			const auto before = barUISet.BottomDockPresentedSnapshot();
+			const auto before = barOwner.BottomDockPresentedSnapshot();
 			ExMessage rigid = incoming;
-			PrepareBarInteractionMessage(rigid, false, nullptr, sample);
-			ExMessage body = rigid; ApplyBarBottomDockBodyHitTestFromRigid(body);
-			const POINT grip=barUISet.BottomDockGripHitTestPointFromRigid({rigid.x,rigid.y});
+			PrepareBarInteractionMessage(barOwner, rigid, false, nullptr, sample);
+			ExMessage body = rigid; ApplyBarBottomDockBodyHitTestFromRigid(barOwner, body);
+			const POINT grip=barOwner.BottomDockGripHitTestPointFromRigid({rigid.x,rigid.y});
 			const double zoom = (std::max)(0.000001, before.zoom);
-			const auto main = barUISet.superellipseMap.find(BarUISetSuperellipseEnum::MainButton);
-			const auto bar = barUISet.shapeMap.find(BarUISetShapeEnum::MainBar);
-			inside = (main != barUISet.superellipseMap.end() && main->second
-				&& barUISet.HitTestPresentedShape(*main->second, grip.x / zoom, grip.y / zoom))
-				|| (bar != barUISet.shapeMap.end() && bar->second
-					&& barUISet.HitTestPresentedShape(*bar->second, body.x / zoom, body.y / zoom));
-			if (barUISet.BottomDockPresentedSnapshot().serial == before.serial) break;
+			const auto main = barOwner.superellipseMap.find(BarUISetSuperellipseEnum::MainButton);
+			const auto bar = barOwner.shapeMap.find(BarUISetShapeEnum::MainBar);
+			inside = (main != barOwner.superellipseMap.end() && main->second
+				&& barOwner.HitTestPresentedShape(*main->second, grip.x / zoom, grip.y / zoom))
+				|| (bar != barOwner.shapeMap.end() && bar->second
+					&& barOwner.HitTestPresentedShape(*bar->second, body.x / zoom, body.y / zoom));
+			if (barOwner.BottomDockPresentedSnapshot().serial == before.serial) break;
 		}
 		const bool mouse = !IsBarTouchPointerMessage(incoming)
 			&& (!sample || sample->source == Pointer::Source::Mouse);
-		const auto previous = Inkeys::UI::Bar::SnapshotPptIdleInput();
+		const auto previous = Inkeys::UI::Bar::SnapshotPptIdleInput(barOwner);
 		const bool pressed = down ? inside : incoming.message == WM_LBUTTONUP ? false : previous.pressed;
-		UpdatePptIdleInput(mouse && inside, pressed, inside && down);
+		UpdatePptIdleInput(barOwner, mouse && inside, pressed, inside && down);
 	}
 	Inkeys::UI::Bar::Ui3FixtureWireValue FixtureWireFromMessage(const ExMessage& message) noexcept
 	{
@@ -791,122 +1132,84 @@ namespace
 		if (!point) return false;
 		bool leftDown = false;
 		const auto result = Inkeys::UI::Bar::ReadFixturePointerForCurrentOwner(*point, leftDown);
-		if (result == Inkeys::UI::Bar::Ui3FixturePointResult::NotInstalled) return GetCursorPos(point) != FALSE;
+		if (result == Inkeys::UI::Bar::Ui3FixturePointResult::NotInstalled)
+		{
+			if (boundWorkerContext && boundWorkerContext->owner->interaction->routed.load())
+			{
+				*point = boundWorkerContext->owner->interaction->barPointerLatest.screen;
+				return boundWorkerContext->owner->interaction->barPointerSampleReady;
+			}
+			return GetCursorPos(point) != FALSE;
+		}
 		return result == Inkeys::UI::Bar::Ui3FixturePointResult::Available;
 	}
 }
 
 namespace
 {
-	// 票据仅由原生窗口线程推进；延迟释放必须核对同一接触，不能释放后来建立的捕获。
-	struct MainNativeCaptureOwnership
-	{
-		HWND window = nullptr;
-		std::uint64_t serial = 0, ticket = 0;
-		std::uint64_t Begin(HWND target) noexcept
-		{
-			window = target;
-			if (++serial == 0) ++serial;
-			return ticket = serial;
-		}
-		bool Owns(HWND target, std::uint64_t expected) const noexcept
-		{ return expected != 0 && window == target && ticket == expected; }
-		bool Retire(HWND target, std::uint64_t expected) noexcept
-		{
-			if (!Owns(target, expected)) return false;
-			ticket = 0; return true;
-		}
-		std::uint64_t Current(HWND target) const noexcept
-		{ return window == target ? ticket : 0; }
-	};
-	MainNativeCaptureOwnership mainNativeCaptureOwnership;
-	std::atomic_uint64_t mainSliderCaptureTicket = 0, mainColorPickerCaptureTicket = 0;
-	std::atomic_uint64_t activeMainGestureCaptureTicket = 0;
-	std::mutex mainAttributeCaptureMutex;
-	std::uint64_t retiredMainSliderCaptureTicket = 0, retiredMainColorPickerCaptureTicket = 0;
-	std::uint64_t mainGestureCaptureOrdinal = 0;
-	LRESULT ApplyMainAttributeCapture(HWND window, UINT message, WPARAM action, LPARAM value) noexcept;
-	bool UpdateMainAttributeCapture(std::atomic_uint64_t& attribute, std::uint64_t ticket, bool start) noexcept
+	LRESULT ApplyMainAttributeCapture(BarUISetClass& barOwner, HWND window, UINT message, WPARAM action, LPARAM value) noexcept;
+	bool UpdateMainAttributeCapture(BarUISetClass& barOwner, std::atomic_uint64_t& attribute, std::uint64_t ticket, bool start) noexcept
 	{
 		if (!ticket) return false;
 		if (start)
 		{
 			// 逻辑接触来自 worker 已消费的 Down；即使 native Up/新 Down 先到也不丢 FIFO 编辑。
-			if (activeMainGestureCaptureTicket.load(std::memory_order_acquire) != ticket) return false;
+			if (barOwner.interaction->activeMainGestureCaptureTicket.load(std::memory_order_acquire) != ticket) return false;
 			attribute.store(ticket, std::memory_order_release); return true;
 		}
 		return attribute.compare_exchange_strong(ticket, 0);
 	}
-	std::mutex acceptedMainCaptureMutex;
-	HWND acceptedMainCaptureWindow = nullptr;
-	std::uint64_t acceptedMainCaptureTicket = 0;
-	Pointer::Touch::Identity acceptedMainTouchRoute;
-	thread_local void (*mainCaptureReleaseTestSink)(HWND, std::uint64_t, void*) = nullptr;
-	thread_local void* mainCaptureReleaseTestContext = nullptr;
-#if INKEYS_ENABLE_UI3_PRESENTATION_HARNESS
-	thread_local std::function<BOOL(HWND, int, int)> bottomDockDirectMoveTestSink;
-#endif
-	std::atomic_uint64_t pendingMainNativeReleaseTicket = 0;
 	void RetainMainCaptureRelease(std::atomic_uint64_t& pending, std::uint64_t ticket) noexcept
 	{
 		auto current = pending.load(std::memory_order_acquire);
 		while (current < ticket && !pending.compare_exchange_weak(current, ticket,
 			std::memory_order_release, std::memory_order_acquire)) {}
 	}
-	void RequestMainCaptureRelease(HWND window, std::uint64_t ticket) noexcept
+	void RequestMainCaptureRelease(BarUISetClass& barOwner, HWND window, std::uint64_t ticket) noexcept
 	{
-		if (!window || !ticket) return;
-		if (mainCaptureReleaseTestSink) mainCaptureReleaseTestSink(window, ticket, mainCaptureReleaseTestContext);
+		if (!window || !ticket || barOwner.interaction->routed.load()) return;
+		if (const auto* context = CurrentWorkerContext(barOwner); context && context->testHooks.releaseCapture)
+			context->testHooks.releaseCapture(window, ticket, context->testHooks.releaseContext);
 		else
 		{
 			// 队列满导致唤醒投递失败时，后续任一原生消息仍会消费保留票据；旧释放不能覆盖新释放。
-			RetainMainCaptureRelease(pendingMainNativeReleaseTicket, ticket);
+			RetainMainCaptureRelease(barOwner.interaction->pendingMainNativeReleaseTicket, ticket);
 			PostMessage(window, BarInputReleaseCaptureMessage, static_cast<WPARAM>(ticket), 0);
 		}
 	}
-	void CancelAcceptedMainCapture() noexcept
+	void CancelAcceptedMainCapture(BarUISetClass& barOwner) noexcept
 	{
+		auto& inputState = *barOwner.interaction;
 		HWND window; std::uint64_t ticket;Pointer::Touch::Identity route;
 		{
-			std::lock_guard lock(acceptedMainCaptureMutex);
-			window = std::exchange(acceptedMainCaptureWindow, nullptr);
-			ticket = std::exchange(acceptedMainCaptureTicket, 0);
-			route=std::exchange(acceptedMainTouchRoute,{});
+			std::lock_guard lock(inputState.acceptedMainCaptureMutex);
+			window = std::exchange(inputState.acceptedMainCaptureWindow, nullptr);
+			ticket = std::exchange(inputState.acceptedMainCaptureTicket, 0);
+			route=std::exchange(inputState.acceptedMainTouchRoute,{});
 		}
 		Pointer::Touch::RequestCancel(route);
-		RequestMainCaptureRelease(window, ticket);
+		RequestMainCaptureRelease(barOwner, window, ticket);
 	}
-	std::uint64_t AcquireBarNativeCapture(HWND window,Pointer::Touch::Identity route={});
-	void ReleaseBarNativeCapture(HWND window, std::uint64_t ticket);
-	bool EnqueueMainInteractionMessage(HWND window, ExMessage message, std::uint64_t captureTicket = 0,
+	std::uint64_t AcquireBarNativeCapture(BarUISetClass& barOwner, HWND window,Pointer::Touch::Identity route={});
+	void ReleaseBarNativeCapture(BarUISetClass& barOwner, HWND window, std::uint64_t ticket);
+	bool EnqueueMainInteractionMessage(BarUISetClass& barOwner, HWND window, ExMessage message, std::uint64_t captureTicket = 0,
 		const BarQueuedPointerSample* pointer = nullptr);
 }
 
 namespace Inkeys::UI::Bar
 {
-	void RequestBarDragCancellation(unsigned long long expectedSession,
+	void RequestBarDragCancellation(BarUISetClass& barOwner, unsigned long long expectedSession,
 		const std::atomic<unsigned long long>& serial,
 		const std::atomic<unsigned long long>& activeSession,
 		const std::atomic<bool>& active) noexcept
 	{
-		// 先冻结指针代次，再验证对应拖动 tuple；异步取消不能转而命中新 Down。
-		const auto ordinal = barPointerActiveOrdinal.load(std::memory_order_acquire);
-		const auto before = serial.load(std::memory_order_acquire);
-		if (!ordinal || !expectedSession || (before & 1ULL) != 0) return;
-		const bool dragging = active.load(std::memory_order_relaxed);
-		const auto session = activeSession.load(std::memory_order_relaxed);
-		std::atomic_thread_fence(std::memory_order_acquire);
-		if (serial.load(std::memory_order_acquire) != before
-			|| !dragging || session != expectedSession) return;
-		// 延迟的旧请求不能覆盖已经登记的更新取消代次。
-		auto requested = barPointerRequestedCancel.load(std::memory_order_acquire);
-		while (requested < ordinal && !barPointerRequestedCancel.compare_exchange_weak(
-			requested, ordinal, std::memory_order_acq_rel, std::memory_order_acquire)) {}
-		WakeInteractionWorker();
+		if (barOwner.pointerCancellation.RequestForDrag(expectedSession, serial, activeSession, active))
+			WakeInteractionWorker();
 	}
 
 	Message::Reply DispatchAuthorizedFixtureIndex(HWND window, UINT message, WPARAM index, LPARAM extra) noexcept
 	{
+		auto& barOwner = DesktopBarInstance();
 		if (message == Ui3FixtureIndexMessage)
 		{
 			Ui3FixtureWireValue wire;
@@ -921,7 +1224,7 @@ namespace Inkeys::UI::Bar
 				try
 				{
 					Inkeys::Inputs::SetKeyBoardDown(VK_LBUTTON, input.lbutton);
-					enqueued = EnqueueMainInteractionMessage(window, input);
+					enqueued = EnqueueMainInteractionMessage(barOwner, window, input);
 				}
 				catch (...) { RejectAuthorizedFixtureSource(Ui3FixtureSourceFailure::Enqueue); }
 				FinishAuthorizedFixtureEnqueue(static_cast<std::uint32_t>(index), enqueued);
@@ -943,36 +1246,21 @@ namespace Inkeys::UI::Bar
 
 namespace
 {
-	using AcceptedStrokeBegin = Inkeys::Drawing::Draw3::Bridge::AcceptedStrokeBegin;
-	std::mutex barAcceptedStrokeMutex;
-	std::array<AcceptedStrokeBegin, 32> barAcceptedStrokes{};
-	std::size_t barAcceptedStrokeRead = 0, barAcceptedStrokeCount = 0;
-	Inkeys::UI::Bar::OutsideCollapsePending barOutsideCollapse;
-	struct BarAutoCollapseContext
-	{
-		std::uint64_t modeRevision = 0, sceneRevision = 0, inputSerial = 0;
-		int outsidePolicy = 0;
-		Inkeys::UI::Bar::BarBottomDockMode dock{};
-		bool blocked = true, folded = true;
-		bool operator==(const BarAutoCollapseContext&) const = default;
-	} barAutoCollapseContext;
-	std::uint64_t barAutoCollapseContextRevision = 1;
 
-	bool FoldBarAutomatically(bool preserveCurrentDrag = false)
+	bool FoldBarAutomatically(BarUISetClass& barOwner, bool preserveCurrentDrag = false)
 	{
-		if (barUISet.barState.fold) return false;
-		barUISet.barState.fold = true;
+		if (barOwner.barState.fold) return false;
+		barOwner.barState.fold = true;
 		if (preserveCurrentDrag)
-			barPointerFoldAtDown = true; // 仅本手势发起的收起可以更新其基线。
-		barUISet.CollapseAuxiliaryPanels(!preserveCurrentDrag);
-		barUISet.ClearBottomDockCenterForFold();
-		Inkeys::UI::Bar::ClearWhiteboardDockLock();
-		barUISet.UpdateRendering(false);
+			barOwner.interaction->barPointerFoldAtDown = true; // 仅本手势发起的收起可以更新其基线。
+		barOwner.CollapseAuxiliaryPanels(!preserveCurrentDrag);
+		barOwner.ClearBottomDockCenterForFold();
+		barOwner.UpdateRendering(false);
 		return true;
 	}
 
 	// 接受起笔后的唯一策略入口；通知锁存首笔构造资格，快照补充已发布的会话状态。
-	void ApplyAcceptedStrokeAutoCollapsePolicy(const AcceptedStrokeBegin& notice, Inkeys::UI::Bar::BarBottomDockMode dockMode)
+	void ApplyAcceptedStrokeAutoCollapsePolicy(BarUISetClass& barOwner, const AcceptedStrokeBegin& notice, Inkeys::UI::Bar::BarBottomDockMode dockMode)
 	{
 		using namespace Inkeys::UI::Bar;
 		const auto shapeUi = Inkeys::Drawing::Draw3::ProductShapeUiSnapshot();
@@ -980,48 +1268,49 @@ namespace
 		if (ShouldPauseDrawingAutoCollapse(notice.shapeConstruction || (shapeUi && shapeUi->construction.active),erasing)) return;
 		const int policy = erasing ? static_cast<int>(Inkeys::config.UI.Bar.AutoCollapse.Erasing)
 			: static_cast<int>(Inkeys::config.UI.Bar.AutoCollapse.Drawing);
-		if (ShouldAutoCollapse(policy,dockMode)) FoldBarAutomatically();
+		if (ShouldAutoCollapse(policy,dockMode)) FoldBarAutomatically(barOwner);
 	}
 
 }
 
 int Inkeys::UI::Bar::RunConstructionAutoCollapseProductionTest() noexcept
 {
+	auto& desktop = DesktopBarInstance();
 	try
 	{
 		using namespace Inkeys::Drawing::Draw3;
 		const auto saved = ProductShapeUiSnapshot();
-		const bool folded = barUISet.barState.fold;
+		const bool folded = desktop.barState.fold;
 		const int drawing = Inkeys::config.UI.Bar.AutoCollapse.Drawing, erasing = Inkeys::config.UI.Bar.AutoCollapse.Erasing;
 		struct Restore
 		{
 			std::shared_ptr<const ShapeUiSnapshot> snapshot; bool fold; int drawing, erasing;
-			~Restore(){ PublishShapeUiSnapshot(snapshot);barUISet.barState.fold=fold;Inkeys::config.UI.Bar.AutoCollapse.Drawing=drawing;Inkeys::config.UI.Bar.AutoCollapse.Erasing=erasing; }
+			~Restore(){ PublishShapeUiSnapshot(snapshot);DesktopBarInstance().barState.fold=fold;Inkeys::config.UI.Bar.AutoCollapse.Drawing=drawing;Inkeys::config.UI.Bar.AutoCollapse.Erasing=erasing; }
 		} restore{saved,folded,drawing,erasing};
 		int failures=0;
 		const auto check=[&](bool ok,const char* label){if(!ok){++failures;std::fprintf(stderr,"[Construction.AutoCollapse] FAIL %s\n",label);}};
 		AcceptedStrokeBegin notice{};notice.kind=Bridge::CompletedStrokeKind::Shape;
 		for(const auto mode:{BarBottomDockMode::Floating,BarBottomDockMode::BottomDocked})for(const int policy:{1,2})
 		{
-			Inkeys::config.UI.Bar.AutoCollapse.Drawing=policy;barUISet.barState.fold=false;
+			Inkeys::config.UI.Bar.AutoCollapse.Drawing=policy;desktop.barState.fold=false;
 			auto snapshot=std::make_shared<ShapeUiSnapshot>();snapshot->construction.active=true;PublishShapeUiSnapshot(snapshot);
-			ApplyAcceptedStrokeAutoCollapsePolicy(notice,mode);check(!barUISet.barState.fold,"active construction pauses Drawing policy in both modes");
+			ApplyAcceptedStrokeAutoCollapsePolicy(desktop, notice,mode);check(!desktop.barState.fold,"active construction pauses Drawing policy in both modes");
 			// 首笔通知可先于空快照/未激活快照到达，仍须保护构造提示。
-			notice.shapeConstruction=true;PublishShapeUiSnapshot({});ApplyAcceptedStrokeAutoCollapsePolicy(notice,mode);
-			check(!barUISet.barState.fold,"construction notice pauses Drawing before the first snapshot");
-			PublishShapeUiSnapshot(std::make_shared<ShapeUiSnapshot>());ApplyAcceptedStrokeAutoCollapsePolicy(notice,mode);
-			check(!barUISet.barState.fold,"construction notice pauses Drawing with an inactive snapshot");
+			notice.shapeConstruction=true;PublishShapeUiSnapshot({});ApplyAcceptedStrokeAutoCollapsePolicy(desktop, notice,mode);
+			check(!desktop.barState.fold,"construction notice pauses Drawing before the first snapshot");
+			PublishShapeUiSnapshot(std::make_shared<ShapeUiSnapshot>());ApplyAcceptedStrokeAutoCollapsePolicy(desktop, notice,mode);
+			check(!desktop.barState.fold,"construction notice pauses Drawing with an inactive snapshot");
 			notice.shapeConstruction=false;
 			for(const auto kind:{Bridge::CompletedStrokeKind::Shape,Bridge::CompletedStrokeKind::Drawing})
 			{
-				barUISet.barState.fold=false;notice.kind=kind;ApplyAcceptedStrokeAutoCollapsePolicy(notice,mode);
-				check(static_cast<bool>(barUISet.barState.fold)==ShouldAutoCollapse(policy,mode),"normal shapes and strokes retain the existing collapse policy");
+				desktop.barState.fold=false;notice.kind=kind;ApplyAcceptedStrokeAutoCollapsePolicy(desktop, notice,mode);
+				check(static_cast<bool>(desktop.barState.fold)==ShouldAutoCollapse(policy,mode),"normal shapes and strokes retain the existing collapse policy");
 			}
 		}
-		barUISet.barState.fold=false;Inkeys::config.UI.Bar.AutoCollapse.Erasing=2;
+		desktop.barState.fold=false;Inkeys::config.UI.Bar.AutoCollapse.Erasing=2;
 		auto snapshot=std::make_shared<ShapeUiSnapshot>();snapshot->construction.active=true;PublishShapeUiSnapshot(snapshot);
-		notice.kind=Bridge::CompletedStrokeKind::Eraser;notice.shapeConstruction=true;ApplyAcceptedStrokeAutoCollapsePolicy(notice,BarBottomDockMode::BottomDocked);
-		check(barUISet.barState.fold,"Eraser policy stays independent of construction");
+		notice.kind=Bridge::CompletedStrokeKind::Eraser;notice.shapeConstruction=true;ApplyAcceptedStrokeAutoCollapsePolicy(desktop, notice,BarBottomDockMode::BottomDocked);
+		check(desktop.barState.fold,"Eraser policy stays independent of construction");
 		return failures?1:0;
 	}
 	catch(...){return 1;}
@@ -1032,72 +1321,71 @@ bool BarUISetClass::IsAutoCollapsePointerHit(POINT point)
 	const HWND hit = WindowFromPoint(point);
 	if (hit && (hit == floating_window || IsChild(floating_window, hit))) return true;
 	// 使用成功上屏的区域，不能把整个透明 HWND 包络当成可点击主栏。
-	std::lock_guard lock(barUISet.borderCursorLightMutex);
-	for (std::size_t i = 0; i < barUISet.borderCursorVisibleRegionCount; ++i)
-		if (PtInRect(&barUISet.borderCursorVisibleRegions[i], point)) return true;
+	std::lock_guard lock(borderCursorLightMutex);
+	for (std::size_t i = 0; i < borderCursorVisibleRegionCount; ++i)
+		if (PtInRect(&borderCursorVisibleRegions[i], point)) return true;
 	return false;
 }
 
-void BarUISetClass::PollGlobalMouseInput()
+struct BarUISetClass::DesktopInputHost
 {
+	static void PollGlobalMouseInput(BarUISetClass& owner);
+	static LRESULT CancelMode(BarUISetClass& owner, HWND window);
+	static LRESULT CaptureChanged(BarUISetClass& owner, HWND window);
+};
+
+void BarUISetClass::DesktopInputHost::PollGlobalMouseInput(BarUISetClass& owner)
+{
+	const auto& interaction = owner.interaction;
 	using namespace Inkeys::UI::Bar;
 	namespace Hook = Inkeys::Input::MouseHook;
 	const auto mode = GetStateModeVersionedSnapshot();
-	const auto dock = barUISet.bottomDockMode.load(std::memory_order_acquire);
+	const auto dock = owner.bottomDockMode.load(std::memory_order_acquire);
 	const bool blocked = offSignal || !floating_window || !IsWindowVisible(floating_window)
 		|| Inkeys::UI::Setting::IsVisible() || Inkeys::UI::MessageBox::IsShowing();
 	const int outsidePolicy = Inkeys::config.UI.Bar.AutoCollapse.OutsideClick;
 	const BarAutoCollapseContext context{ mode.revision, AutoCollapseSceneRevision(),
-		BarAutoCollapseNativeDownSerial.load(std::memory_order_acquire),
-		outsidePolicy, dock, blocked, static_cast<bool>(barUISet.barState.fold) };
-	if (!(context == barAutoCollapseContext))
+		interaction->BarAutoCollapseNativeDownSerial.load(std::memory_order_acquire),
+		outsidePolicy, dock, blocked, static_cast<bool>(owner.barState.fold) };
+	if (!(context == interaction->barAutoCollapseContext))
 	{
-		barAutoCollapseContext = context;
-		++barAutoCollapseContextRevision;
-		barOutsideCollapse.Cancel();
+		interaction->barAutoCollapseContext = context;
+		++interaction->barAutoCollapseContextRevision;
+		interaction->barOutsideCollapse.Cancel();
 	}
 	const bool outsideEnabled = !blocked && !context.folded
 		&& IsComputerInteractionMode(mode.state.StateModeSelect)
 		&& ShouldAutoCollapse(outsidePolicy, dock);
-	const bool dismissWhiteboardMenu = !offSignal && Inkeys::UI::Bar::WhiteboardActive();
 	Hook::PublishRoute({ !blocked && !IsComputerInteractionMode(mode.state.StateModeSelect),
-		outsideEnabled || dismissWhiteboardMenu, barAutoCollapseContextRevision });
+		outsideEnabled, interaction->barAutoCollapseContextRevision });
 	Hook::Event event;
 	// 顶层及颜色/粗细/Seek 嵌套等待共用此入口，有限批量不会饿死原生输入。
 	for (unsigned int i = 0; i < 16 && Hook::TryPop(event); ++i)
 	{
 		if (event.kind == Hook::Kind::Wheel) { Hook::DispatchWheel(event); continue; }
-		const POINT point{ event.screen.x, event.screen.y };
-		if (dismissWhiteboardMenu)
+		if (outsideEnabled && event.contextRevision == interaction->barAutoCollapseContextRevision)
 		{
-			const HWND menu = Inkeys::Window::GetService().Handle(Inkeys::Window::WindowRole::PptBottomLeft);
-			const HWND hit = WindowFromPoint(point);
-			if (menu && hit != menu && !IsChild(menu, hit))
-				(void)Inkeys::UI::PageControl::RequestWhiteboardMenuDismiss();
-		}
-		if (outsideEnabled && event.contextRevision == barAutoCollapseContextRevision)
-		{
-			if (IsAutoCollapsePointerHit(POINT{ event.screen.x, event.screen.y })) barOutsideCollapse.Cancel();
-			else barOutsideCollapse.Arm(
+			if (owner.IsAutoCollapsePointerHit(POINT{ event.screen.x, event.screen.y })) interaction->barOutsideCollapse.Cancel();
+			else interaction->barOutsideCollapse.Arm(
 				Inkeys::Window::MessageDispatch::PostedTick(event.time),
-				barAutoCollapseContextRevision);
+				interaction->barAutoCollapseContextRevision);
 		}
 	}
 	Hook::PollPptWheel();
-	if (BarAutoCollapseNativeDownSerial.load(std::memory_order_acquire) != context.inputSerial)
-		barOutsideCollapse.Cancel();
-	if (barOutsideCollapse.Take(GetTickCount64(), barAutoCollapseContextRevision, outsideEnabled))
-		FoldBarAutomatically();
+	if (interaction->BarAutoCollapseNativeDownSerial.load(std::memory_order_acquire) != context.inputSerial)
+		interaction->barOutsideCollapse.Cancel();
+	if (interaction->barOutsideCollapse.Take(GetTickCount64(), interaction->barAutoCollapseContextRevision, outsideEnabled))
+		FoldBarAutomatically(owner);
 
 	std::array<AcceptedStrokeBegin, 16> notices{};
 	std::size_t count = 0;
 	{
-		std::lock_guard lock(barAcceptedStrokeMutex);
-		while (count < notices.size() && barAcceptedStrokeCount != 0)
+		std::lock_guard lock(interaction->barAcceptedStrokeMutex);
+		while (count < notices.size() && interaction->barAcceptedStrokeCount != 0)
 		{
-			notices[count++] = barAcceptedStrokes[barAcceptedStrokeRead];
-			barAcceptedStrokeRead = (barAcceptedStrokeRead + 1) % barAcceptedStrokes.size();
-			--barAcceptedStrokeCount;
+			notices[count++] = interaction->barAcceptedStrokes[interaction->barAcceptedStrokeRead];
+			interaction->barAcceptedStrokeRead = (interaction->barAcceptedStrokeRead + 1) % interaction->barAcceptedStrokes.size();
+			--interaction->barAcceptedStrokeCount;
 		}
 	}
 	for (std::size_t i = 0; i < count; ++i)
@@ -1106,110 +1394,83 @@ void BarUISetClass::PollGlobalMouseInput()
 		if (offSignal || !Inkeys::Drawing::Draw3::ProductHost().IsAcceptedStrokeCurrent(notice)) continue;
 		// 已完成的短笔迹仍是有效起笔；只检查场景身份，不检查聚合活动计数。
 		// 停靠模式由友元调用方读取后传入，策略函数本身不访问受保护成员。
-		ApplyAcceptedStrokeAutoCollapsePolicy(notice, barUISet.bottomDockMode.load(std::memory_order_acquire));
+		ApplyAcceptedStrokeAutoCollapsePolicy(owner, notice, owner.bottomDockMode.load(std::memory_order_acquire));
 	}
 }
 
 namespace
 {
-	using Inkeys::UI::UI3::InteractionTask;
-	using Inkeys::UI::UI3::SurfaceInputEvent;
-	using InteractionClock = std::chrono::steady_clock;
-	// 主栏消息在共享输入邮箱里的载荷：UI3 只把它当不透明对象保序搬运，字段全部由主栏解释。
-	struct SharedInputEnvelope
+	bool InteractionCancelled(BarUISetClass& owner) noexcept
 	{
-		SurfaceInputEvent surface{};
-		ExMessage main{};
-		std::optional<BarQueuedPointerSample> pointer;
-		bool sourceObserved = false;
-		std::shared_ptr<BarButtonClass> mainButtonHit;
-		// 命中冻结时刻的布局代次；按下手势以它为准，避免冻结后、处理前发生的重载被漏判。
-		std::uint64_t mainLayoutGeneration = 0;
-		bool mainHitFrozen = false, mainIdleHit = false;
-		bool fixtureSource = false;
-		bool forMain = false;
-	};
-	// 仅由交互 worker 使用；非当前 filter 的键盘消息保持有界，手势结束后继续消费。
-	std::deque<SharedInputEnvelope> pendingMainInput;
-	struct MainInteractionAwaitContext
+		const auto* context = CurrentWorkerContext(owner);
+		return context && context->cancelled;
+	}
+	std::uint64_t MainGestureCaptureTicket(BarUISetClass& owner) noexcept
 	{
-		std::coroutine_handle<> continuation{};
-		ExMessage* output = nullptr;
-		BYTE filter = 0;
-		bool* received = nullptr;
-		bool preserveScreenCoordinates = false;
-		BarTouchScreenSample* screenSample = nullptr;
-		InteractionClock::time_point deadline = InteractionClock::time_point::max();
-		bool cancelled = false;
-		std::shared_ptr<BarButtonClass> currentButtonHit;
-		bool currentHitFrozen = false;
-		std::uint64_t currentLayoutGeneration = 0;
-		std::uint64_t currentCaptureTicket = 0, gestureCaptureTicket = 0;
-		Pointer::Touch::Identity currentTouchRoute, gestureTouchRoute;
-	};
-	thread_local MainInteractionAwaitContext* mainInteractionAwaitContext = nullptr;
-	bool InteractionCancelled() noexcept
-	{ return mainInteractionAwaitContext && mainInteractionAwaitContext->cancelled; }
-	std::uint64_t MainGestureCaptureTicket() noexcept
-	{ return mainInteractionAwaitContext ? mainInteractionAwaitContext->gestureCaptureTicket : 0; }
-	void RequestCurrentBarTouchCancellation() noexcept
-	{if(mainInteractionAwaitContext)Pointer::Touch::RequestCancel(mainInteractionAwaitContext->gestureTouchRoute);}
-	void BeginMainGestureCapture() noexcept
+		const auto* context = CurrentWorkerContext(owner);
+		return context ? context->gestureCaptureTicket : 0;
+	}
+	void RequestCurrentBarTouchCancellation(BarUISetClass& owner) noexcept
 	{
-		if (mainInteractionAwaitContext)
+		if (const auto* context = CurrentWorkerContext(owner))
+			Pointer::Touch::RequestCancel(context->gestureTouchRoute);
+	}
+	void BeginMainGestureCapture(BarUISetClass& barOwner) noexcept
+	{
+		if (auto* context = CurrentWorkerContext(barOwner))
 		{
-			mainInteractionAwaitContext->gestureCaptureTicket = mainInteractionAwaitContext->currentCaptureTicket;
-			mainInteractionAwaitContext->gestureTouchRoute=mainInteractionAwaitContext->currentTouchRoute;
-			std::lock_guard lock(mainAttributeCaptureMutex);
-			activeMainGestureCaptureTicket.store(mainInteractionAwaitContext->gestureCaptureTicket, std::memory_order_release);
-			mainGestureCaptureOrdinal = barPointerActiveOrdinal.load(std::memory_order_acquire);
+			context->gestureCaptureTicket = context->currentCaptureTicket;
+			context->gestureTouchRoute=context->currentTouchRoute;
+			std::lock_guard lock(barOwner.interaction->mainAttributeCaptureMutex);
+			barOwner.interaction->activeMainGestureCaptureTicket.store(context->gestureCaptureTicket, std::memory_order_release);
+			barOwner.interaction->mainGestureCaptureOrdinal = barOwner.pointerCancellation.activeOrdinal.load(std::memory_order_acquire);
 		}
 	}
 
-	void FreezeMainPresentedButtonHit(SharedInputEnvelope& event)
+	void FreezeMainPresentedButtonHit(BarUISetClass& barOwner, SharedInputEnvelope& event)
 	{
 		if (!IsBarCoordinateMessage(event.main.message)) return;
 		event.mainHitFrozen = true;
 		for (;;)
 		{
 			// 先读代次、最后查暂停：两者之间发生的重载会让本次命中作废或在抬起时被代次拒绝。
-			const auto layoutGeneration = barUISet.barButtonSet.LayoutGeneration();
+			const auto layoutGeneration = barOwner.barButtonSet.LayoutGeneration();
 			// mapping 与命中 maps 在同一奇偶发布边界内提交；读者不拼接跨帧的缩放和按钮。
-			const auto before = barUISet.BottomDockPresentedSnapshot();
+			const auto before = barOwner.BottomDockPresentedSnapshot();
 			event.mainButtonHit.reset();
 			ExMessage rigid = event.main;
-			PrepareBarInteractionMessage(rigid, false, nullptr,
+			PrepareBarInteractionMessage(barOwner, rigid, false, nullptr,
 				event.pointer ? &event.pointer->sample : nullptr);
-			ExMessage body = rigid; ApplyBarBottomDockBodyHitTestFromRigid(body);
-			const POINT grip=barUISet.BottomDockGripHitTestPointFromRigid({rigid.x,rigid.y});
+			ExMessage body = rigid; ApplyBarBottomDockBodyHitTestFromRigid(barOwner, body);
+			const POINT grip=barOwner.BottomDockGripHitTestPointFromRigid({rigid.x,rigid.y});
 			const double zoom = (std::max)(0.000001, before.zoom);
-			const auto more = barUISet.barButtonSet.GetMoreButtonSnapshot();
+			const auto more = barOwner.barButtonSet.GetMoreButtonSnapshot();
 			auto hitMore = [&](const auto& buttons)
 			{
 				for (const auto& button : buttons)
-					if (button && barUISet.HitTestPresentedButton(*button, rigid.x / zoom, rigid.y / zoom))
+					if (button && barOwner.HitTestPresentedButton(*button, rigid.x / zoom, rigid.y / zoom))
 					{ event.mainButtonHit = button; return true; }
 				return false;
 			};
-			const bool moreHit = barUISet.barState.moreExpanded
+			const bool moreHit = barOwner.barState.moreExpanded
 				&& (hitMore(more.explicitMore) || hitMore(more.forcedOverflow));
 			if (!moreHit)
-				for (const auto& button : barUISet.barButtonSet.buttonList.Snapshot())
-					if (button && barUISet.HitTestPresentedButton(*button, body.x / zoom, body.y / zoom))
+				for (const auto& button : barOwner.barButtonSet.buttonList.Snapshot())
+					if (button && barOwner.HitTestPresentedButton(*button, body.x / zoom, body.y / zoom))
 					{ event.mainButtonHit = button; break; }
 			// 布局已重载但新命中表尚未发布：旧矩形可能对应已移动或已替换的按钮，不给按钮命中。
-			if (barUISet.barButtonSet.LayoutHitSuspended()
-				|| barUISet.barButtonSet.LayoutGeneration() != layoutGeneration)
+			if (barOwner.barButtonSet.LayoutHitSuspended()
+				|| barOwner.barButtonSet.LayoutGeneration() != layoutGeneration)
 				event.mainButtonHit.reset();
 			event.mainLayoutGeneration = layoutGeneration;
 			bool diagnosticBackground=false;
-			const auto shape=barUISet.shapeMap.find(BarUISetShapeEnum::MainBar);
-			if(shape!=barUISet.shapeMap.end()&&shape->second)
-				diagnosticBackground=barUISet.HitTestPresentedShape(*shape->second,body.x/zoom,body.y/zoom);
-			const auto main=barUISet.superellipseMap.find(BarUISetSuperellipseEnum::MainButton);
-			event.mainIdleHit=diagnosticBackground||(!moreHit&&event.mainButtonHit!=nullptr)||(main!=barUISet.superellipseMap.end()&&main->second
-				&&barUISet.HitTestPresentedShape(*main->second,grip.x/zoom,grip.y/zoom));
-			if (barUISet.BottomDockPresentedSnapshot().serial != before.serial) continue;
+			const auto shape=barOwner.shapeMap.find(BarUISetShapeEnum::MainBar);
+			if(shape!=barOwner.shapeMap.end()&&shape->second)
+				diagnosticBackground=barOwner.HitTestPresentedShape(*shape->second,body.x/zoom,body.y/zoom);
+			const auto main=barOwner.superellipseMap.find(BarUISetSuperellipseEnum::MainButton);
+			event.mainIdleHit=diagnosticBackground||(!moreHit&&event.mainButtonHit!=nullptr)||(main!=barOwner.superellipseMap.end()&&main->second
+				&&barOwner.HitTestPresentedShape(*main->second,grip.x/zoom,grip.y/zoom));
+			if (barOwner.BottomDockPresentedSnapshot().serial != before.serial) continue;
 			event.surface.presentedRevision = before.serial;
 			UiDiag::Log("bar",event.surface.window,"presented_hit",event.mainButtonHit?"button":"no_main_button",event.main.message,event.pointer?&event.pointer->sample:nullptr,"button=%p preset=%d presented=%llu rigid=%d,%d body=%d,%d zoom=%.4f background=%d ticket=%llu",event.mainButtonHit.get(),event.mainButtonHit?static_cast<int>(event.mainButtonHit->preset.load()):-1,static_cast<unsigned long long>(before.serial),rigid.x,rigid.y,body.x,body.y,zoom,diagnosticBackground,static_cast<unsigned long long>(event.surface.captureTicket));
 			return;
@@ -1220,10 +1481,7 @@ namespace
 	{
 		if (previous.pointer.has_value() != next.pointer.has_value()) return false;
 		if (previous.pointer && (previous.pointer->cancelSerial != next.pointer->cancelSerial
-			|| previous.pointer->sample.source != next.pointer->sample.source
-			|| previous.pointer->sample.generation != next.pointer->sample.generation
-			|| previous.pointer->sample.device != next.pointer->sample.device
-			|| previous.pointer->sample.contact != next.pointer->sample.contact)) return false;
+			|| !SameBarContact(previous.pointer->sample, next.pointer->sample))) return false;
 		return previous.forMain && next.forMain && !previous.fixtureSource && !next.fixtureSource
 			&& previous.surface.window == next.surface.window
 			&& previous.main.message == WM_MOUSEMOVE && next.main.message == WM_MOUSEMOVE
@@ -1236,28 +1494,33 @@ namespace
 			&& previous.surface.presentedRevision == next.surface.presentedRevision;
 	}
 
-	bool EnqueueMainInteractionMessage(HWND window, ExMessage message, std::uint64_t captureTicket,
+	bool EnqueueMainInteractionMessage(BarUISetClass& barOwner, HWND window, ExMessage message, std::uint64_t captureTicket,
 		const BarQueuedPointerSample* pointer)
 	{
 		message.hwnd = window;
 		if (message.category == 0)
 			message.category = EM_MOUSE;
 		SharedInputEnvelope event;
+		event.owner = &barOwner;
 		event.forMain = true; event.main = message;
+		if (message.message == WM_LBUTTONDOWN || message.message == WM_LBUTTONDBLCLK || message.message == WM_RBUTTONDOWN)
+			event.action = CaptureBarAction(barOwner, pointer ? pointer->sample : Pointer::Sample{});
 		if (pointer) event.pointer = *pointer;
 		event.fixtureSource = Inkeys::UI::Bar::AuthorizedUi3FixtureSourceInstalled();
 		event.surface.window = window;
 		event.surface.message = message.message;
 		event.surface.touch = IsBarTouchPointerMessage(message);
-		event.surface.captureTicket = captureTicket;
-		if(pointer&&pointer->sample.source==Pointer::Source::Touch){event.surface.touchRegistration=barProducerRoute.registration;event.surface.touchRouteGeneration=barProducerRoute.generation;}
+		event.surface.captureTicket = pointer ? pointer->captureToken : captureTicket;
+		if(pointer&&pointer->sample.source==Pointer::Source::Touch){event.surface.touchRegistration=barOwner.interaction->barProducerRoute.registration;event.surface.touchRouteGeneration=barOwner.interaction->barProducerRoute.generation;}
 		if (pointer)
 		{
+			event.surface.logicalPoint = pointer->layoutPoint;
+			event.surface.logicalPointValid = true;
 			event.surface.screenPoint = pointer->sample.screen;
 			event.surface.messageTime = pointer->sample.messageTime;
 			event.surface.tick = pointer->sample.tick;
 		}
-		FreezeMainPresentedButtonHit(event);
+		FreezeMainPresentedButtonHit(barOwner, event);
 		// 载荷整体交给共享邮箱；合并与准入回调仍在邮箱锁内执行，规则不变。
 		const bool queued=SubmitMainContentInput(std::make_shared<SharedInputEnvelope>(std::move(event)),
 			[](const void* previous, const void* next)
@@ -1271,10 +1534,10 @@ namespace
 			if (admitted.main.message == WM_LBUTTONDOWN || admitted.main.message == WM_LBUTTONDBLCLK)
 			{
 				// 与 mailbox 准入同锁发布；溢出时连尚未被协程消费的 Down 也有准确释放票据。
-				std::lock_guard lock(acceptedMainCaptureMutex);
-				acceptedMainCaptureWindow = admitted.surface.window;
-				acceptedMainCaptureTicket = admitted.surface.captureTicket;
-				acceptedMainTouchRoute={admitted.surface.window,admitted.surface.touchRegistration,admitted.surface.touchRouteGeneration};
+				std::lock_guard lock(admitted.owner->interaction->acceptedMainCaptureMutex);
+				admitted.owner->interaction->acceptedMainCaptureWindow = admitted.surface.window;
+				admitted.owner->interaction->acceptedMainCaptureTicket = admitted.surface.captureTicket;
+				admitted.owner->interaction->acceptedMainTouchRoute={admitted.surface.window,admitted.surface.touchRegistration,admitted.surface.touchRouteGeneration};
 			}
 			return true;
 		});
@@ -1282,14 +1545,22 @@ namespace
 		return queued;
 	}
 
-	bool EnqueueBarPointerSample(HWND window, ExMessage message,
+	bool EnqueueBarPointerSample(BarUISetClass& barOwner, HWND window, ExMessage message,
 		const Pointer::Sample& sample, std::uint64_t captureTicket, const BarHaptics::Click& haptic)
 	{
+		auto& inputState = *barOwner.interaction;
 		if (sample.kind == Pointer::Kind::Down && sample.source == Pointer::Source::Touch)
-			BarAutoCollapseNativeDownSerial.fetch_add(1, std::memory_order_acq_rel);
+			inputState.BarAutoCollapseNativeDownSerial.fetch_add(1, std::memory_order_acq_rel);
 		BarQueuedPointerSample queued;
 		queued.sample = sample;
-		queued.cancelSerial = barPointerCancelSerial.load(std::memory_order_acquire);
+		queued.captureToken = captureTicket;
+		queued.layoutPoint = {message.x, message.y};
+		if (sample.source == Pointer::Source::Touch)
+		{
+			queued.layoutPoint = sample.screen;
+			BarScreenToLayout(barOwner, queued.layoutPoint);
+		}
+		queued.cancelSerial = inputState.barPointerCancelSerial.load(std::memory_order_acquire);
 		// 凭据与原生样本共用 FIFO 所有权，不恢复旧可回绕的 HiMsg metadata 索引。
 		queued.haptic = haptic;
 		// 原生来源准入和完整屏幕点按值固化，不能借可回绕索引或新光标解释排队的 Down。
@@ -1298,28 +1569,29 @@ namespace
 		if (sample.source == Pointer::Source::Touch)
 			MarkBarTouchPointerMessage(message, sample.kind == Pointer::Kind::Cancel, true);
 		message.category = EM_MOUSE;
-		if (EnqueueMainInteractionMessage(window, message, captureTicket, &queued)) return true;
+		if (EnqueueMainInteractionMessage(barOwner, window, message, captureTicket, &queued)) return true;
 		if (haptic) haptic->valid.store(false, std::memory_order_release);
-		PublishBarPointerCancellation();
+		PublishBarPointerCancellation(barOwner);
 		return false;
 	}
 
-	bool TryReadQueuedMainInput(BYTE filter, SharedInputEnvelope& event)
+	bool TryReadQueuedMainInput(BarUISetClass& barOwner, BYTE filter, SharedInputEnvelope& event)
 	{
-		for (auto it = pendingMainInput.begin(); it != pendingMainInput.end(); ++it)
+		auto& inputState = *barOwner.interaction;
+		for (auto it = inputState.pendingMainInput.begin(); it != inputState.pendingMainInput.end(); ++it)
 		{
 			if ((it->main.category & filter) == 0) continue;
 			event = std::move(*it);
-			pendingMainInput.erase(it);
+			inputState.pendingMainInput.erase(it);
 			if (!event.sourceObserved)
 			{
 				if (!Inkeys::UI::Bar::ObserveAuthorizedFixtureDequeue(FixtureWireFromMessage(event.main))) return false;
 				event.sourceObserved = true;
 			}
-			auto& context = *mainInteractionAwaitContext;
+			auto& context = *CurrentWorkerContext(barOwner);
 			context.currentButtonHit = event.mainButtonHit; context.currentHitFrozen = event.mainHitFrozen;
 			context.currentLayoutGeneration = event.mainLayoutGeneration;
-			context.currentCaptureTicket = event.surface.captureTicket;
+			context.currentCaptureTicket = event.pointer ? event.pointer->captureToken : event.surface.captureTicket;
 			context.currentTouchRoute={event.surface.window,event.surface.touchRegistration,event.surface.touchRouteGeneration};
 			return true;
 		}
@@ -1328,6 +1600,7 @@ namespace
 
 	struct MainInteractionMessageAwaiter
 	{
+		MainInteractionAwaitContext* bound;
 		ExMessage* output;
 		BYTE filter;
 		bool preserveTouchScreenCoordinates;
@@ -1336,11 +1609,11 @@ namespace
 		bool received = false;
 		bool await_ready() const noexcept
 		{
-			return offSignal || !mainInteractionAwaitContext || mainInteractionAwaitContext->cancelled;
+			return offSignal || !bound || bound->cancelled;
 		}
 		void await_suspend(std::coroutine_handle<> continuation) noexcept
 		{
-			auto& context = *mainInteractionAwaitContext;
+			auto& context = *bound;
 			context.continuation = continuation; context.output = output;
 			context.filter = filter; context.received = &received; context.deadline = deadline;
 			context.preserveScreenCoordinates = preserveTouchScreenCoordinates;
@@ -1349,116 +1622,183 @@ namespace
 		bool await_resume() const noexcept { return received; }
 	};
 
-	MainInteractionMessageAwaiter NextBarInteractionMessage(ExMessage& message, BYTE filter, HWND,
+	MainInteractionMessageAwaiter NextBarInteractionMessage(BarUISetClass& owner, ExMessage& message, BYTE filter, HWND,
 		bool preserveTouchScreenCoordinates = false, BarTouchScreenSample* screenSample = nullptr,
 		InteractionClock::time_point deadline = InteractionClock::time_point::max())
 	{
-		return { &message, filter, preserveTouchScreenCoordinates, screenSample, deadline };
+		return { CurrentWorkerContext(owner), &message, filter, preserveTouchScreenCoordinates, screenSample, deadline };
 	}
-bool TryReadBarPointerMessage(ExMessage& message, BYTE filter, HWND window,
+bool TryReadBarPointerMessage(BarUISetClass& barOwner, ExMessage& message, BYTE filter, HWND window,
 	bool preserveScreenCoordinates, BarTouchScreenSample* screenSample)
 {
+	auto& inputState = *barOwner.interaction;
 	// 每次消费重新绑定，Raw/鼠标/键盘和无 metadata 消息不能继承上次笔凭据。
-	currentHapticMessage.reset();
+	if (auto* context = CurrentWorkerContext(barOwner)) context->currentHapticMessage.reset();
 	if (screenSample) screenSample->ready = false;
-	barPointerSampleReady = false;
+	inputState.barPointerSampleReady = false;
+	if (const auto routed = inputState.routed.load())
+	{
+		RoutedBarMailbox::Entry next;
+		if (!(filter & EM_MOUSE) || !routed->Pop(next)) return false;
+		// 入队时的映射和各面板成员属于同一已提交帧；worker 排队期间的动画不能改派 Down。
+		if (next.frame.hits) barOwner.BindInputFrame(next.frame);
+		const auto& input = next.input;
+		const auto& sample = input.sample;
+		auto& context = *CurrentWorkerContext(barOwner);
+		context.currentCaptureTicket = input.captureToken;
+		context.currentTouchRoute = {};
+		context.currentHitFrozen = false;
+		message = {};
+		message.category = EM_MOUSE;
+		const bool down = sample.kind == Pointer::Kind::Down;
+		message.message = down ? WM_LBUTTONDOWN : sample.kind == Pointer::Kind::Up ? WM_LBUTTONUP : WM_MOUSEMOVE;
+		message.lbutton = down || sample.kind == Pointer::Kind::Move;
+		message.x = static_cast<short>(std::clamp<LONG>(input.layoutPoint.x, SHRT_MIN, SHRT_MAX));
+		message.y = static_cast<short>(std::clamp<LONG>(input.layoutPoint.y, SHRT_MIN, SHRT_MAX));
+		if (!input.captureToken)
+		{
+			message.lbutton = false;
+			inputState.barPointerLatest = sample;
+			inputState.barPointerSampleReady = true;
+			// 悬停没有动作身份；上一笔已排队的业务仍可在下一次 Down 前完成。
+			context.action.reset();
+			if (screenSample) *screenSample = {sample.screen, true};
+			ApplyBarBottomDockRigidHitTest(barOwner,message);
+			return true;
+		}
+		if (down)
+		{
+			next.action->cancelled = std::move(next.cancelled);
+			BindBarAction(barOwner, context, *next.action);
+			(void)inputState.barPointerSession.Begin(sample);
+			barOwner.pointerCancellation.activeOrdinal.store(++inputState.barPointerNextOrdinal);
+			inputState.barPointerModeRevision = GetStateModeVersionedSnapshot().revision;
+			inputState.barPointerFoldAtDown = barOwner.barState.fold;
+		}
+		else if (!inputState.barPointerSession.Accept(sample) || sample.kind == Pointer::Kind::Cancel)
+		{
+			{ std::lock_guard lock(inputState.actionMutex); inputState.consumedAction.reset(); }
+			MakeBarPointerCancel(barOwner, message);
+			// 单个接触的取消交给当前手势收尾；冻结和失效会话仍须退出整个协程。
+			if (barOwner.colorPicker.colorPickerPointerPressed && sample.kind == Pointer::Kind::Cancel && !routed->Frozen() &&
+				sample.cancelReason == Pointer::CancelReason::Requested) context.action.reset();
+			else context.cancelled = true;
+			return true;
+		}
+		if (sample.kind == Pointer::Kind::Up) barOwner.pointerCancellation.activeOrdinal.store(0);
+		inputState.barPointerLatest = sample;
+		inputState.barPointerSampleReady = true;
+		if (sample.source != Pointer::Source::Mouse)
+		{
+			MarkBarTouchPointerMessage(message, false, preserveScreenCoordinates);
+			if (preserveScreenCoordinates)
+			{
+				message.x = static_cast<short>(std::clamp<LONG>(sample.screen.x, SHRT_MIN, SHRT_MAX));
+				message.y = static_cast<short>(std::clamp<LONG>(sample.screen.y, SHRT_MIN, SHRT_MAX));
+			}
+		}
+		if (screenSample) *screenSample = {sample.screen, true};
+		ApplyBarBottomDockRigidHitTest(barOwner, message);
+		return true;
+	}
 	const bool productionOwner = InteractionWorkerRunning() && !OffscreenInteractionWorkerActive();
 	if (productionOwner && barKeyboardShortcuts.Poll(false))
 	{
 		// 不在嵌套手势中执行命令，先走已有 cancel 路径退出控件引用栈。
-		MakeBarPointerCancel(message);
+		MakeBarPointerCancel(barOwner, message);
 		return true;
 	}
 	for (;;)
 	{
-		const auto ordinal = barPointerActiveOrdinal.load(std::memory_order_acquire);
-		if (ordinal && barPointerRequestedCancel.load(std::memory_order_acquire) == ordinal)
+		const auto ordinal = barOwner.pointerCancellation.activeOrdinal.load(std::memory_order_acquire);
+		if (ordinal && barOwner.pointerCancellation.requestedOrdinal.load(std::memory_order_acquire) == ordinal)
 		{
-			MakeBarPointerCancel(message);
+			MakeBarPointerCancel(barOwner, message);
 			return true;
 		}
-		const bool desktopAvailable = !productionOwner || !BarPointerSessionActive()
+		const bool desktopAvailable = !productionOwner || !BarPointerSessionActive(barOwner)
 			|| Pointer::CheckInputDesktop();
-		if (BarPointerSessionActive()
-			&& (barMouseGesture.SourceReplaced()
+		if (BarPointerSessionActive(barOwner)
+			&& (inputState.barMouseGesture.SourceReplaced()
 				|| !desktopAvailable
-				|| GetStateModeVersionedSnapshot().revision != barPointerModeRevision
-				|| static_cast<bool>(barUISet.barState.fold) != barPointerFoldAtDown))
+				|| GetStateModeVersionedSnapshot().revision != inputState.barPointerModeRevision
+				|| static_cast<bool>(barOwner.barState.fold) != inputState.barPointerFoldAtDown))
 		{
-			if(UiDiag::Enabled()) { UiDiag::ErrorScope diagnosticError; UiDiag::Log("bar",window,"consumer_cancel",!desktopAvailable?"input_desktop_unavailable":barMouseGesture.SourceReplaced()?"source_replaced":GetStateModeVersionedSnapshot().revision!=barPointerModeRevision?"tool_revision_changed":"fold_changed",WM_CANCELMODE,&barPointerLatest,"down_revision=%llu fold_at_down=%d",static_cast<unsigned long long>(barPointerModeRevision),barPointerFoldAtDown); }
+			if(UiDiag::Enabled()) { UiDiag::ErrorScope diagnosticError; UiDiag::Log("bar",window,"consumer_cancel",!desktopAvailable?"input_desktop_unavailable":inputState.barMouseGesture.SourceReplaced()?"source_replaced":GetStateModeVersionedSnapshot().revision!=inputState.barPointerModeRevision?"tool_revision_changed":"fold_changed",WM_CANCELMODE,&inputState.barPointerLatest,"down_revision=%llu fold_at_down=%d",static_cast<unsigned long long>(inputState.barPointerModeRevision),inputState.barPointerFoldAtDown); }
 			// 系统桌面失效在 owner 上撤销触摸租约；工具/折叠切换只取消当前交互。
 			if (!desktopAvailable)
 				PostMessageW(window, WM_CANCELMODE, 0, 0);
-			MakeBarPointerCancel(message);
+			MakeBarPointerCancel(barOwner, message);
 			return true;
 		}
-		const auto cancelSerial = barPointerCancelSerial.load(std::memory_order_acquire);
-		if (barPointerObservedCancel != cancelSerial)
+		const auto cancelSerial = inputState.barPointerCancelSerial.load(std::memory_order_acquire);
+		if (inputState.barPointerObservedCancel != cancelSerial)
 		{
-			barPointerObservedCancel = cancelSerial;
-			if (BarPointerSessionActive())
+			inputState.barPointerObservedCancel = cancelSerial;
+			if (BarPointerSessionActive(barOwner))
 			{
-				MakeBarPointerCancel(message);
+				MakeBarPointerCancel(barOwner, message);
 				return true;
 			}
 		}
 		Pointer::Sample sample;
-		if ((filter & EM_MOUSE) && barMouseArmed && barPointerMouse.TryPop(sample))
+		if ((filter & EM_MOUSE) && inputState.barMouseArmed && inputState.barPointerMouse.TryPop(sample))
 		{
-			RecordBarDragPointerArrival(true, sample);
+			RecordBarDragPointerArrival(barOwner, true, sample);
 			const bool cancelled = sample.kind == Pointer::Kind::Cancel;
-			const bool accepted = barMouseGesture.AcceptRaw(sample);
-			RecordBarDragPointerDecision(true, accepted);
+			const bool accepted = inputState.barMouseGesture.AcceptRaw(sample);
+			RecordBarDragPointerDecision(barOwner, true, accepted);
 			if (cancelled)
 			{
-				barPointerMouse.FinishMouse();
-				barMouseArmed = false;
+				inputState.barPointerMouse.FinishMouse();
+				inputState.barMouseArmed = false;
 				// 共享策略区分未绑定补充与拖动传输失效；不以业务已拖动扩大取消。
 				if (accepted)
 				{
-					MakeBarPointerCancel(message);
+					MakeBarPointerCancel(barOwner, message);
 					return true;
 				}
 			}
 			if (!accepted) continue;
-			mainInteractionAwaitContext->currentHitFrozen = false;
-			sample = barMouseGesture.Latest();
-			barPointerLatest = sample;
-			barPointerSampleReady = true;
+			CurrentWorkerContext(barOwner)->currentHitFrozen = false;
+			sample = inputState.barMouseGesture.Latest();
+			inputState.barPointerLatest = sample;
+			inputState.barPointerSampleReady = true;
 			message = {};
 			message.category = EM_MOUSE;
 			message.message = sample.kind == Pointer::Kind::Up ? WM_LBUTTONUP : WM_MOUSEMOVE;
 			message.lbutton = sample.kind != Pointer::Kind::Up;
 			POINT point = sample.screen;
-			BarScreenToLayout(point);
+			BarScreenToLayout(barOwner, point);
 			message.x = static_cast<short>(clamp<LONG>(point.x, SHRT_MIN, SHRT_MAX));
 			message.y = static_cast<short>(clamp<LONG>(point.y, SHRT_MIN, SHRT_MAX));
-			ObservePptIdlePointer(message, &sample);
-			ApplyBarBottomDockRigidHitTest(message);
+			ObservePptIdlePointer(barOwner, message, &sample);
+			ApplyBarBottomDockRigidHitTest(barOwner, message);
 			if (screenSample) *screenSample = { sample.screen, true };
 			if (sample.kind == Pointer::Kind::Up)
 			{
-				barMouseArmed = false;
-				barPointerActiveOrdinal.store(0, std::memory_order_release);
-				barPointerMouse.FinishMouse();
+				inputState.barMouseArmed = false;
+				barOwner.pointerCancellation.activeOrdinal.store(0, std::memory_order_release);
+				inputState.barPointerMouse.FinishMouse();
 			}
 			return true;
 		}
 		SharedInputEnvelope event;
-		if (!TryReadQueuedMainInput(filter, event)) return false;
+		if (!TryReadQueuedMainInput(barOwner, filter, event)) return false;
 		message = event.main;
+		if (event.action && !event.pointer) BindBarAction(barOwner, *CurrentWorkerContext(barOwner), *event.action);
 		BarQueuedPointerSample queued;
 		const bool hasMetadata = event.pointer.has_value();
 		if (hasMetadata) queued = *event.pointer;
-		UiDiag::Log("bar",window,"consume","dequeued",message.message,hasMetadata?&queued.sample:nullptr,"cancel_serial=%llu observed_cancel=%llu button=%p hit_frozen=%d presented=%llu ticket=%llu",static_cast<unsigned long long>(queued.cancelSerial),static_cast<unsigned long long>(barPointerObservedCancel),event.mainButtonHit.get(),event.mainHitFrozen,static_cast<unsigned long long>(event.surface.presentedRevision),static_cast<unsigned long long>(event.surface.captureTicket));
-		if (hasMetadata) RecordBarDragPointerArrival(false, queued.sample);
-		if (hasMetadata && queued.cancelSerial < barPointerObservedCancel) { UiDiag::Log("bar",window,"session","stale_cancel_serial",message.message,&queued.sample,""); continue; }
+		UiDiag::Log("bar",window,"consume","dequeued",message.message,hasMetadata?&queued.sample:nullptr,"cancel_serial=%llu observed_cancel=%llu button=%p hit_frozen=%d presented=%llu ticket=%llu",static_cast<unsigned long long>(queued.cancelSerial),static_cast<unsigned long long>(inputState.barPointerObservedCancel),event.mainButtonHit.get(),event.mainHitFrozen,static_cast<unsigned long long>(event.surface.presentedRevision),static_cast<unsigned long long>(event.surface.captureTicket));
+		if (hasMetadata) RecordBarDragPointerArrival(barOwner, false, queued.sample);
+		if (hasMetadata && queued.cancelSerial < inputState.barPointerObservedCancel) { UiDiag::Log("bar",window,"session","stale_cancel_serial",message.message,&queued.sample,""); continue; }
 		if (IsBarPointerCancelMessage(message))
 		{
 			if (hasMetadata && queued.sample.kind == Pointer::Kind::Cancel
 				&& queued.sample.source == Pointer::Source::Touch
-				&& !barPointerSession.Accept(queued.sample)) continue;
-			MakeBarPointerCancel(message);
+				&& !inputState.barPointerSession.Accept(queued.sample)) continue;
+			MakeBarPointerCancel(barOwner, message);
 			return true;
 		}
 		const bool touch = IsBarTouchPointerMessage(message);
@@ -1466,16 +1806,16 @@ bool TryReadBarPointerMessage(ExMessage& message, BYTE filter, HWND window,
 		const bool pointer = down || message.message == WM_MOUSEMOVE || message.message == WM_LBUTTONUP;
 		if (!pointer)
 		{
-			if (BarPointerSessionActive() && IsBarCoordinateMessage(message.message)) continue;
-			PrepareBarInteractionMessage(message, preserveScreenCoordinates, screenSample);
+			if (BarPointerSessionActive(barOwner) && IsBarCoordinateMessage(message.message)) continue;
+			PrepareBarInteractionMessage(barOwner, message, preserveScreenCoordinates, screenSample);
 			return true;
 		}
 		// 内部键盘/测试消息没有原生样本；真实 Mouse/Touch 均携带 owner 已固化的值。
 		if (!hasMetadata && !touch)
 		{
-			ObservePptIdlePointer(message, nullptr, down&&event.mainHitFrozen
+			ObservePptIdlePointer(barOwner, message, nullptr, down&&event.mainHitFrozen
 				? std::optional<bool>(event.mainIdleHit) : std::nullopt);
-			PrepareBarInteractionMessage(message, preserveScreenCoordinates, screenSample);
+			PrepareBarInteractionMessage(barOwner, message, preserveScreenCoordinates, screenSample);
 			return true;
 		}
 		if (!hasMetadata)
@@ -1484,125 +1824,133 @@ bool TryReadBarPointerMessage(ExMessage& message, BYTE filter, HWND window,
 			queued.sample.kind = down ? Pointer::Kind::Down
 				: message.message == WM_LBUTTONUP ? Pointer::Kind::Up : Pointer::Kind::Move;
 			queued.sample.screen = POINT{ message.x, message.y };
-			if (!IsBarTouchScreenMessage(message)) BarLayoutToScreen(queued.sample.screen);
+			if (!IsBarTouchScreenMessage(message)) BarLayoutToScreen(barOwner, queued.sample.screen);
 			queued.sample.tick = GetTickCount64();
 			queued.sample.generation = touch
-				? (down ? ++barFixtureTouchGeneration
-					: barPointerSession.Latest().generation) : 0;
-			queued.cancelSerial = barPointerObservedCancel;
+				? (down ? ++inputState.barFixtureTouchGeneration
+					: inputState.barPointerSession.Latest().generation) : 0;
+			queued.cancelSerial = inputState.barPointerObservedCancel;
 		}
 		sample = queued.sample;
-		if (!hasMetadata) RecordBarDragPointerArrival(false, sample);
+		if (!hasMetadata) RecordBarDragPointerArrival(barOwner, false, sample);
 		if (down)
 		{
-			if (BarPointerSessionActive())
+			if (BarPointerSessionActive(barOwner))
 			{
-				if (!touch && barPointerSession.Active()) { UiDiag::Log("bar",window,"session","nonmouse_active",message.message,&sample,""); continue; }
+				if (!touch && inputState.barPointerSession.Active()) { UiDiag::Log("bar",window,"session","nonmouse_active",message.message,&sample,""); continue; }
 				// 取消旧手势后原样重放下一接触，连同 frozen hit、来源证明和 capture 票据一起保留。
-				pendingMainInput.push_front(std::move(event));
-				MakeBarPointerCancel(message);
+				inputState.pendingMainInput.push_front(std::move(event));
+				MakeBarPointerCancel(barOwner, message);
 				return true;
 			}
-			barPointerHapticSession = queued.haptic;
-			if (touch) (void)barPointerSession.Begin(sample);
+			inputState.barPointerHapticSession = queued.haptic;
+			if (touch) (void)inputState.barPointerSession.Begin(sample);
 			else if (hasMetadata)
 			{
-				barMouseGesture = queued.mouseAdmission;
-				if (!barMouseGesture.Active() || barMouseGesture.SourceReplaced())
+				inputState.barMouseGesture = queued.mouseAdmission;
+				if (!inputState.barMouseGesture.Active() || inputState.barMouseGesture.SourceReplaced())
 				{
-					barMouseGesture.Reset();
+					inputState.barMouseGesture.Reset();
 					UiDiag::Log("bar",window,"session","mouse_admission_inactive_or_replaced",message.message,&sample,"");
 					continue;
 				}
 			}
-			else if (!barMouseGesture.Begin(sample)) continue;
-			barPointerActiveOrdinal.store(++barPointerNextOrdinal, std::memory_order_release);
-			barPointerModeRevision = GetStateModeVersionedSnapshot().revision;
-			barPointerFoldAtDown = barUISet.barState.fold;
-			// 栏内 Down 会退休 Hook 的栏外候选，由已准入的 worker 输入补齐白板菜单收起。
-			if (Inkeys::UI::Bar::WhiteboardActive())
-				(void)Inkeys::UI::PageControl::RequestWhiteboardMenuDismiss();
+			else if (!inputState.barMouseGesture.Begin(sample)) continue;
+			if (event.action) BindBarAction(barOwner, *CurrentWorkerContext(barOwner), *event.action);
+			barOwner.pointerCancellation.activeOrdinal.store(++inputState.barPointerNextOrdinal, std::memory_order_release);
+			inputState.barPointerModeRevision = GetStateModeVersionedSnapshot().revision;
+			inputState.barPointerFoldAtDown = barOwner.barState.fold;
 		}
 		else if (touch)
 		{
-			const bool accepted = barPointerSession.Accept(sample);
-			RecordBarDragPointerDecision(false, accepted);
-			UiDiag::Log("bar",window,"session",accepted?"accepted":"source_or_generation_rejected",message.message,&sample,"session=%p active=%d",&barPointerSession,barPointerSession.Active());
+			const bool accepted = inputState.barPointerSession.Accept(sample);
+			RecordBarDragPointerDecision(barOwner, false, accepted);
+			UiDiag::Log("bar",window,"session",accepted?"accepted":"source_or_generation_rejected",message.message,&sample,"session=%p active=%d",&inputState.barPointerSession,inputState.barPointerSession.Active());
 			if (!accepted) continue;
 		}
-		else if (barMouseGesture.Active())
+		else if (inputState.barMouseGesture.Active())
 		{
-			const bool accepted = barMouseGesture.AcceptNative(sample);
-			RecordBarDragPointerDecision(false, accepted);
-			UiDiag::Log("bar",window,"session",accepted?"accepted":"source_or_generation_rejected",message.message,&sample,"session=%p active=%d",&barPointerSession,barPointerSession.Active());
+			const bool accepted = inputState.barMouseGesture.AcceptNative(sample);
+			RecordBarDragPointerDecision(barOwner, false, accepted);
+			UiDiag::Log("bar",window,"session",accepted?"accepted":"source_or_generation_rejected",message.message,&sample,"session=%p active=%d",&inputState.barPointerSession,inputState.barPointerSession.Active());
 			if (!accepted) continue;
-			sample = barMouseGesture.Latest();
+			sample = inputState.barMouseGesture.Latest();
 			if (sample.screen.x != queued.sample.screen.x || sample.screen.y != queued.sample.screen.y)
 			{
-				mainInteractionAwaitContext->currentHitFrozen = false;
+				CurrentWorkerContext(barOwner)->currentHitFrozen = false;
 				POINT layoutPoint = sample.screen;
-				BarScreenToLayout(layoutPoint);
+				BarScreenToLayout(barOwner, layoutPoint);
 				message.x = static_cast<short>(clamp<LONG>(layoutPoint.x, SHRT_MIN, SHRT_MAX));
 				message.y = static_cast<short>(clamp<LONG>(layoutPoint.y, SHRT_MIN, SHRT_MAX));
 			}
 			if (sample.kind == Pointer::Kind::Cancel)
 			{
-				MakeBarPointerCancel(message);
+				MakeBarPointerCancel(barOwner, message);
 				return true;
 			}
 		}
-		else if (barPointerSession.Active() || sample.kind == Pointer::Kind::Up
+		else if (inputState.barPointerSession.Active() || sample.kind == Pointer::Kind::Up
 			|| message.lbutton) continue;
 		if (sample.kind == Pointer::Kind::Up)
 		{
-			if (barMouseArmed) barPointerMouse.FinishMouse();
-			barMouseArmed = false;
-			barPointerActiveOrdinal.store(0, std::memory_order_release);
+			if (inputState.barMouseArmed) inputState.barPointerMouse.FinishMouse();
+			inputState.barMouseArmed = false;
+			barOwner.pointerCancellation.activeOrdinal.store(0, std::memory_order_release);
 		}
-		currentHapticMessage = queued.haptic;
-		barPointerLatest = sample;
-		barPointerSampleReady = true;
-		ObservePptIdlePointer(message, &sample, down&&event.mainHitFrozen
+		CurrentWorkerContext(barOwner)->currentHapticMessage = queued.haptic;
+		inputState.barPointerLatest = sample;
+		inputState.barPointerSampleReady = true;
+		ObservePptIdlePointer(barOwner, message, &sample, down&&event.mainHitFrozen
 			? std::optional<bool>(event.mainIdleHit) : std::nullopt);
-		PrepareBarInteractionMessage(message, preserveScreenCoordinates, screenSample, &sample);
+		PrepareBarInteractionMessage(barOwner, message, preserveScreenCoordinates, screenSample, &sample);
 		return true;
 	}
 }
 
 	struct MainInteractionDelayAwaiter
 	{
+		MainInteractionAwaitContext* bound;
 		InteractionClock::time_point deadline;
 		bool received = false;
 		bool await_ready() const noexcept
 		{
-			return offSignal || !mainInteractionAwaitContext || mainInteractionAwaitContext->cancelled;
+			return offSignal || !bound || bound->cancelled;
 		}
 		void await_suspend(std::coroutine_handle<> continuation) noexcept
 		{
-			auto& context = *mainInteractionAwaitContext;
+			auto& context = *bound;
 			context.continuation = continuation; context.output = nullptr;
 			context.filter = 0; context.received = &received; context.deadline = deadline;
 		}
 		void await_resume() const noexcept {}
 	};
-	template<class Rep, class Period> MainInteractionDelayAwaiter InteractionDelay(
+	template<class Rep, class Period> MainInteractionDelayAwaiter InteractionDelay(BarUISetClass& owner,
 		std::chrono::duration<Rep, Period> delay) noexcept
 	{
-		return { InteractionClock::now() + delay };
+		return { CurrentWorkerContext(owner), InteractionClock::now() + delay };
 	}
 
-	bool ResumeMainInteraction(MainInteractionAwaitContext& context, InteractionClock::time_point now)
+	bool ResumeMainInteraction(BarUISetClass& barOwner, MainInteractionAwaitContext& context, InteractionClock::time_point now,
+		bool* consumedInput = nullptr)
 	{
 		if (!context.continuation) return false;
-		bool ready = offSignal || context.cancelled || now >= context.deadline;
+		const bool interrupted = context.action && context.action->cancelled && context.action->cancelled->load();
+		bool ready = offSignal || context.cancelled || interrupted || now >= context.deadline;
 		bool received = false;
 		if (!offSignal && !context.cancelled && context.output)
 		{
-			received = TryReadBarPointerMessage(*context.output, context.filter, floating_window,
+			received = TryReadBarPointerMessage(barOwner, *context.output, context.filter, floating_window,
 				context.preserveScreenCoordinates, context.screenSample);
+			if (received && consumedInput) *consumedInput = true;
 			ready = ready || received;
 		}
 		if (!ready) return false;
+		// 覆盖消息、长按截止时间与异步业务返回这三种续接入口。
+		if (!context.cancelled && context.action && !BarActionCurrent(barOwner, *context.action, "interaction-continuation"))
+		{
+			context.cancelled = true;
+			received = false;
+		}
 		if (context.received) *context.received = received;
 		auto continuation = std::exchange(context.continuation, {});
 		context.deadline = InteractionClock::time_point::max();
@@ -1611,9 +1959,9 @@ bool TryReadBarPointerMessage(ExMessage& message, BYTE filter, HWND window,
 	}
 
 
-	void ProcessBarTooltipTimer(HWND hWnd, WPARAM wParam);
-	void ProcessBarPointerLeave();
-	void PublishBarHoverHintSource(bool mouse, POINT screen, std::shared_ptr<BarButtonClass> main, bool more = false);
+	void ProcessBarTooltipTimer(BarUISetClass& barOwner, HWND hWnd, WPARAM wParam);
+	void ProcessBarPointerLeave(BarUISetClass& barOwner);
+	void PublishBarHoverHintSource(BarUISetClass& barOwner, bool mouse, POINT screen, std::shared_ptr<BarButtonClass> main, bool more = false);
 
 	// —— 主内容处理器回调：共享 worker 泵（Inkeys.UI.UI3:HostInput）对主栏消息做的每件事各对应一个。
 	// opaque 始终是泵调用方传入的 MainInteractionAwaitContext。
@@ -1622,25 +1970,27 @@ bool TryReadBarPointerMessage(ExMessage& message, BYTE filter, HWND window,
 	{
 		auto& context = *static_cast<MainInteractionAwaitContext*>(opaque);
 		auto& event = *static_cast<SharedInputEnvelope*>(payload.get());
-		if (event.main.message == WM_TIMER) ProcessBarTooltipTimer(event.main.hwnd, event.main.wParam);
-		else if (event.main.message == WM_MOUSELEAVE) ProcessBarPointerLeave();
+		auto& inputState = *context.owner->interaction;
+		if (event.main.message == WM_TIMER) ProcessBarTooltipTimer(*context.owner, event.main.hwnd, event.main.wParam);
+		else if (event.main.message == WM_MOUSELEAVE) ProcessBarPointerLeave(*context.owner);
 		else if (!event.pointer && (event.main.message == WM_CANCELMODE || event.main.message == WM_CAPTURECHANGED
 			|| event.main.message == WM_DESTROY))
 		{
-			pendingMainInput.clear(); context.cancelled = true;
-			FinishBarPointerSession();
-			Inkeys::UI::Bar::ResetPptIdleInput();
+			inputState.pendingMainInput.clear(); context.cancelled = true;
+			FinishBarPointerSession(*context.owner);
+			Inkeys::UI::Bar::ResetPptIdleInput(*context.owner);
 			// 取消/捕获丢失/销毁同样收起小尺寸悬停提示。
-			PublishBarHoverHintSource(false, POINT{}, nullptr);
+			PublishBarHoverHintSource(*context.owner, false, POINT{}, nullptr);
 		}
-		else if (!pendingMainInput.empty() && CanCoalesceMainInput(pendingMainInput.back(), event))
-			pendingMainInput.back() = std::move(event);
-		else if (pendingMainInput.size() < 512) pendingMainInput.push_back(std::move(event));
-		else { pendingMainInput.clear(); context.cancelled = true; FinishBarPointerSession(); Inkeys::UI::Bar::ResetPptIdleInput(); CancelAcceptedMainCapture(); }
+		else if (!inputState.pendingMainInput.empty() && CanCoalesceMainInput(inputState.pendingMainInput.back(), event))
+			inputState.pendingMainInput.back() = std::move(event);
+		else if (inputState.pendingMainInput.size() < 512) inputState.pendingMainInput.push_back(std::move(event));
+		else { inputState.pendingMainInput.clear(); context.cancelled = true; FinishBarPointerSession(*context.owner); Inkeys::UI::Bar::ResetPptIdleInput(*context.owner); CancelAcceptedMainCapture(*context.owner); }
 	}
 	bool ResumeMainInteractionInput(void* opaque, InteractionClock::time_point now)
 	{
-		return ResumeMainInteraction(*static_cast<MainInteractionAwaitContext*>(opaque), now);
+		auto& context = *static_cast<MainInteractionAwaitContext*>(opaque);
+		return ResumeMainInteraction(*context.owner, context, now);
 	}
 	bool MainInteractionInputCancelled(void* opaque)
 	{
@@ -1650,26 +2000,30 @@ bool TryReadBarPointerMessage(ExMessage& message, BYTE filter, HWND window,
 	void CancelMainInteractionInputOnOverflow(void* opaque)
 	{
 		auto& context = *static_cast<MainInteractionAwaitContext*>(opaque);
-		pendingMainInput.clear(); context.cancelled = true;
-		FinishBarPointerSession();
-		Inkeys::UI::Bar::ResetPptIdleInput();
-		CancelAcceptedMainCapture();
+		context.owner->interaction->pendingMainInput.clear(); context.cancelled = true;
+		FinishBarPointerSession(*context.owner);
+		Inkeys::UI::Bar::ResetPptIdleInput(*context.owner);
+		CancelAcceptedMainCapture(*context.owner);
 	}
 	// 主栏的时间事件与表面 tick 共用同一 owner，长按重复不依赖绘制帧率。
-	InteractionClock::time_point TickMainInteractionInput(InteractionClock::time_point now)
+	InteractionClock::time_point TickMainInteractionInput(BarUISetClass& barOwner, InteractionClock::time_point now)
 	{
 		auto deadline = InteractionClock::time_point::max();
+		const auto wake = [&] {
+			if (const auto mailbox = barOwner.interaction->routed.load()) mailbox->wakeHost();
+			else Inkeys::UI::RenderPipeline::Request(Inkeys::UI::RenderPipeline::Client::Bar);
+		};
 		bool idleDue = false;
-		deadline = (std::min)(deadline, pptIdleDeadline.Consume(now, idleDue));
-		if (idleDue) Inkeys::UI::RenderPipeline::Request(Inkeys::UI::RenderPipeline::Client::Bar);
+		deadline = (std::min)(deadline, barOwner.interaction->pptIdleDeadline.Consume(now, idleDue));
+		if (idleDue) wake();
 		bool hoverHintDue = false;
-		deadline = (std::min)(deadline, hoverHintDeadline.Consume(now, hoverHintDue));
-		if (hoverHintDue) Inkeys::UI::RenderPipeline::Request(Inkeys::UI::RenderPipeline::Client::Bar);
+		deadline = (std::min)(deadline, barOwner.interaction->hoverHintDeadline.Consume(now, hoverHintDue));
+		if (hoverHintDue) wake();
 		bool carouselDue = false;
-		const auto carouselWake = barUISet.geometryAttribute.ConsumeCarouselWake(now,carouselDue);
+		const auto carouselWake = barOwner.geometryAttribute.ConsumeCarouselWake(now,carouselDue);
 		if (carouselWake != InteractionClock::time_point{}) deadline = (std::min)(deadline,carouselWake);
-		if (carouselDue) Inkeys::UI::RenderPipeline::Request(Inkeys::UI::RenderPipeline::Client::Bar);
-		const auto holdWake = barUISet.geometryAttribute.ConsumeHoldWake(barUISet, now);
+		if (carouselDue) wake();
+		const auto holdWake = barOwner.geometryAttribute.ConsumeHoldWake(barOwner, now);
 		if (holdWake != InteractionClock::time_point{}) deadline = (std::min)(deadline, holdWake);
 		return deadline;
 	}
@@ -1686,51 +2040,39 @@ bool TryReadBarPointerMessage(ExMessage& message, BYTE filter, HWND window,
 	}
 
 
-	enum class InteractionBusinessKind { Persistence, Dialog, Component };
-	struct InteractionBusinessJob
+	std::stop_token InteractionBusinessCancellation(BarUISetClass& barOwner)
 	{
-		std::function<void()> action;
-		InteractionBusinessKind kind = InteractionBusinessKind::Persistence;
-	};
-	std::mutex interactionBusinessMutex;
-	std::condition_variable interactionBusinessDrained;
-	std::deque<InteractionBusinessJob> interactionBusinessQueue;
-	unsigned interactionBusinessInFlight = 0;
-	bool interactionBusinessDrainScheduled = false;
-	std::stop_source interactionBusinessStop;
-	std::atomic_bool interactionMemorySaveRequested = false;
-	std::atomic_bool interactionMemorySaveScheduled = false;
-	std::stop_token InteractionBusinessCancellation()
-	{
-		std::lock_guard lock(interactionBusinessMutex);
-		return interactionBusinessStop.get_token();
+		std::lock_guard lock(barOwner.interaction->interactionBusinessMutex);
+		return barOwner.interaction->interactionBusinessStop.get_token();
 	}
-	void CancelInteractionBusiness() noexcept
+	void CancelInteractionBusiness(BarUISetClass& barOwner) noexcept
 	{
 		std::stop_source cancellation;
 		{
-			std::lock_guard lock(interactionBusinessMutex);
-			cancellation = interactionBusinessStop;
+			std::lock_guard lock(barOwner.interaction->interactionBusinessMutex);
+			cancellation = barOwner.interaction->interactionBusinessStop;
 		}
 		cancellation.request_stop();
 	}
-	void DrainInteractionBusiness()
+	void DrainInteractionBusiness(BarUISetClass& barOwner)
 	{
-		std::unique_lock lock(interactionBusinessMutex);
-		interactionBusinessDrained.wait(lock, []
+		std::unique_lock lock(barOwner.interaction->interactionBusinessMutex);
+		barOwner.interaction->interactionBusinessDrained.wait(lock, [&barOwner]
 		{
-			return interactionBusinessInFlight == 0 && !interactionBusinessDrainScheduled;
+			return barOwner.interaction->interactionBusinessInFlight == 0 && !barOwner.interaction->interactionBusinessDrainScheduled;
 		});
 	}
-	bool ResetInteractionBusiness()
+	bool ResetInteractionBusiness(BarUISetClass& barOwner)
 	{
-		std::lock_guard lock(interactionBusinessMutex);
-		if (interactionBusinessInFlight != 0 || interactionBusinessDrainScheduled) return false;
-		interactionBusinessStop = std::stop_source{};
+		std::lock_guard lock(barOwner.interaction->interactionBusinessMutex);
+		if (barOwner.interaction->interactionBusinessInFlight != 0 || barOwner.interaction->interactionBusinessDrainScheduled) return false;
+		barOwner.interaction->interactionBusinessStop = std::stop_source{};
 		return true;
 	}
-	void CALLBACK DrainInteractionBusinessQueue(PTP_CALLBACK_INSTANCE instance, void*)
+	void CALLBACK DrainInteractionBusinessQueue(PTP_CALLBACK_INSTANCE instance, void* opaque)
 	{
+		auto& barOwner = *static_cast<BarUISetClass*>(opaque);
+		auto& inputState = *barOwner.interaction;
 		(void)CallbackMayRunLong(instance);
 		for (;;)
 		{
@@ -1741,134 +2083,145 @@ bool TryReadBarPointerMessage(ExMessage& message, BYTE filter, HWND window,
 				InteractionBusinessJob job;
 				bool cancelled = false;
 				{
-					std::lock_guard lock(interactionBusinessMutex);
-					if (interactionBusinessQueue.empty()) break;
-					job = std::move(interactionBusinessQueue.front()); interactionBusinessQueue.pop_front();
-					cancelled = interactionBusinessStop.stop_requested();
+					std::lock_guard lock(inputState.interactionBusinessMutex);
+					if (inputState.interactionBusinessQueue.empty()) break;
+					job = std::move(inputState.interactionBusinessQueue.front()); inputState.interactionBusinessQueue.pop_front();
+					cancelled = inputState.interactionBusinessStop.stop_requested();
 				}
 				// 退出后不再启动排队的外部组件；保存仍排空，dialog 自己消费 stop_token。
-				if (!cancelled || job.kind != InteractionBusinessKind::Component)
+				if ((!cancelled || job.kind != InteractionBusinessKind::Component)
+					&& (!job.identity || BarActionCurrent(barOwner, *job.identity, "component")))
 					try { job.action(); } catch (...) {}
 				{
-					std::lock_guard lock(interactionBusinessMutex);
-					--interactionBusinessInFlight;
+					std::lock_guard lock(inputState.interactionBusinessMutex);
+					--inputState.interactionBusinessInFlight;
 				}
 				WakeInteractionWorker();
 			}
 			if (SUCCEEDED(apartment)) CoUninitialize();
+			const auto routed = inputState.routed.load();
 			{
-				std::lock_guard lock(interactionBusinessMutex);
+				std::lock_guard lock(inputState.interactionBusinessMutex);
 				// apartment 清理期间收到的任务仍由当前 drain 接手，不遗漏通知。
-				if (!interactionBusinessQueue.empty()) continue;
-				interactionBusinessDrainScheduled = false;
-				interactionBusinessDrained.notify_all();
-				return;
+				if (!inputState.interactionBusinessQueue.empty()) continue;
+				inputState.interactionBusinessDrainScheduled = false;
+				inputState.interactionBusinessDrained.notify_all();
 			}
+			// T5 可能正在等最后一个 STA 动作退出；释放队列锁后通知原宿主。
+			if (routed) routed->wakeHost();
+			return;
 		}
 	}
-	bool SubmitInteractionBusiness(std::function<void()> action,
+	bool SubmitInteractionBusiness(BarUISetClass& barOwner, std::function<void()> action,
 		InteractionBusinessKind kind = InteractionBusinessKind::Persistence)
 	{
-		std::lock_guard lock(interactionBusinessMutex);
-		if (interactionBusinessQueue.size() >= 128
-			|| (kind == InteractionBusinessKind::Component && interactionBusinessStop.stop_requested())) return false;
-		interactionBusinessQueue.push_back({ std::move(action), kind }); ++interactionBusinessInFlight;
-		if (interactionBusinessDrainScheduled) return true;
-		interactionBusinessDrainScheduled = true;
-		if (!TrySubmitThreadpoolCallback(DrainInteractionBusinessQueue, nullptr, nullptr))
+		auto& inputState = *barOwner.interaction;
+		std::optional<BarActionIdentity> identity;
+		if (kind == InteractionBusinessKind::Component)
 		{
-			interactionBusinessQueue.pop_back(); --interactionBusinessInFlight;
-			interactionBusinessDrainScheduled = false;
-			interactionBusinessDrained.notify_all();
+			if (!barOwner.policy.actionsLive) return false;
+			const auto* context = CurrentWorkerContext(barOwner);
+			identity = context && context->action ? context->action : std::optional{CaptureBarAction(barOwner, {})};
+		}
+		std::lock_guard lock(inputState.interactionBusinessMutex);
+		if (inputState.interactionBusinessQueue.size() >= 128
+			|| (kind == InteractionBusinessKind::Component && inputState.interactionBusinessStop.stop_requested())) return false;
+		inputState.interactionBusinessQueue.push_back({ std::move(action), kind, std::move(identity) }); ++inputState.interactionBusinessInFlight;
+		if (inputState.interactionBusinessDrainScheduled) return true;
+		inputState.interactionBusinessDrainScheduled = true;
+		if (!TrySubmitThreadpoolCallback(DrainInteractionBusinessQueue, &barOwner, nullptr))
+		{
+			inputState.interactionBusinessQueue.pop_back(); --inputState.interactionBusinessInFlight;
+			inputState.interactionBusinessDrainScheduled = false;
+			inputState.interactionBusinessDrained.notify_all();
 			return false;
 		}
 		return true;
 	}
 
-	void RequestInteractionMemorySave()
+	void RequestInteractionMemorySave(BarUISetClass& barOwner)
 	{
-		interactionMemorySaveRequested.store(true, std::memory_order_release);
-		if (interactionMemorySaveScheduled.exchange(true, std::memory_order_acq_rel)) return;
-		if (!SubmitInteractionBusiness([]
+		barOwner.interaction->interactionMemorySaveRequested.store(true, std::memory_order_release);
+		if (barOwner.interaction->interactionMemorySaveScheduled.exchange(true, std::memory_order_acq_rel)) return;
+		if (!SubmitInteractionBusiness(barOwner, [&barOwner]
 		{
+			auto& inputState = *barOwner.interaction;
 			for (;;)
 			{
-				interactionMemorySaveRequested.store(false, std::memory_order_release);
+				inputState.interactionMemorySaveRequested.store(false, std::memory_order_release);
 				(void)SetMemory();
-				interactionMemorySaveScheduled.store(false, std::memory_order_release);
-				if (!interactionMemorySaveRequested.load(std::memory_order_acquire)
-					|| interactionMemorySaveScheduled.exchange(true, std::memory_order_acq_rel)) break;
+				inputState.interactionMemorySaveScheduled.store(false, std::memory_order_release);
+				if (!inputState.interactionMemorySaveRequested.load(std::memory_order_acquire)
+					|| inputState.interactionMemorySaveScheduled.exchange(true, std::memory_order_acq_rel)) break;
 			}
-		})) interactionMemorySaveScheduled.store(false, std::memory_order_release);
+		})) barOwner.interaction->interactionMemorySaveScheduled.store(false, std::memory_order_release);
 	}
-	struct InteractionVisualFeedback
+	void QueueInteractionVisualFeedback(BarUISetClass& barOwner, const void* identity, unsigned slot, std::function<void()> apply)
 	{
-		const void* identity = nullptr;
-		unsigned slot = 0;
-		std::function<void()> apply;
-	};
-	std::mutex interactionVisualMutex;
-	std::vector<InteractionVisualFeedback> interactionVisualFeedback;
-	bool interactionVisualDrainPosted = false;
-	void QueueInteractionVisualFeedback(const void* identity, unsigned slot, std::function<void()> apply)
-	{
+		if (barOwner.interaction->routed.load())
 		{
-			std::lock_guard lock(interactionVisualMutex);
-			auto previous = std::find_if(interactionVisualFeedback.begin(), interactionVisualFeedback.end(),
+			// 外部宿主由 worker 写交互树，光栅线程只读发布出去的副本。
+			apply();
+			return;
+		}
+		{
+			std::lock_guard lock(barOwner.interaction->interactionVisualMutex);
+			auto previous = std::find_if(barOwner.interaction->interactionVisualFeedback.begin(), barOwner.interaction->interactionVisualFeedback.end(),
 				[&](const auto& value) { return value.identity == identity && value.slot == slot; });
-			if (previous != interactionVisualFeedback.end()) previous->apply = std::move(apply);
-			else if (interactionVisualFeedback.size() < 1024)
-				interactionVisualFeedback.push_back({ identity, slot, std::move(apply) });
+			if (previous != barOwner.interaction->interactionVisualFeedback.end()) previous->apply = std::move(apply);
+			else if (barOwner.interaction->interactionVisualFeedback.size() < 1024)
+				barOwner.interaction->interactionVisualFeedback.push_back({ identity, slot, std::move(apply) });
 			else return;
-			if (interactionVisualDrainPosted) return;
-			interactionVisualDrainPosted = true;
+			if (barOwner.interaction->interactionVisualDrainPosted) return;
+			barOwner.interaction->interactionVisualDrainPosted = true;
 		}
 		// 高频 Move 只更新同一条反馈，RenderPipeline 中至多保留一个 drain 请求。
-		if (!Inkeys::UI::RenderPipeline::PostControl([]
+		if (!Inkeys::UI::RenderPipeline::PostControl([&barOwner]
 		{
 			std::vector<InteractionVisualFeedback> feedback;
 			{
-				std::lock_guard lock(interactionVisualMutex);
-				feedback.swap(interactionVisualFeedback);
-				interactionVisualDrainPosted = false;
+				std::lock_guard lock(barOwner.interaction->interactionVisualMutex);
+				feedback.swap(barOwner.interaction->interactionVisualFeedback);
+				barOwner.interaction->interactionVisualDrainPosted = false;
 			}
 			for (auto& value : feedback) value.apply();
 			Inkeys::UI::RenderPipeline::Request(Inkeys::UI::RenderPipeline::Client::Bar);
 		}))
 		{
-			std::lock_guard lock(interactionVisualMutex);
-			interactionVisualDrainPosted = false;
-			interactionVisualFeedback.clear();
+			std::lock_guard lock(barOwner.interaction->interactionVisualMutex);
+			barOwner.interaction->interactionVisualDrainPosted = false;
+			barOwner.interaction->interactionVisualFeedback.clear();
 		}
 	}
-	// 小尺寸悬停提示来源：经交互反馈队列投递到渲染线程（同一身份只保留最后一次，高频 Move 不堆积）。
-	const char barHoverHintFeedbackIdentity = 0;
-	void PublishBarHoverHintSource(bool mouse, POINT screen, std::shared_ptr<BarButtonClass> main, bool more)
+	void PublishBarHoverHintSource(BarUISetClass& barOwner, bool mouse, POINT screen, std::shared_ptr<BarButtonClass> main, bool more)
 	{
-		QueueInteractionVisualFeedback(&barHoverHintFeedbackIdentity, 0, [mouse, screen, more, main = std::move(main)]() mutable
+		QueueInteractionVisualFeedback(barOwner, &barOwner.interaction->barHoverHintFeedbackIdentity, 0, [&barOwner, mouse, screen, more, main = std::move(main)]() mutable
 		{
-			auto& source = barUISet.hoverHintSource;
-			if (main && !barUISet.barButtonSet.IsActiveLayoutButton(main, more)) main.reset();
+			auto& source = barOwner.hoverHintSource;
+			if (main && !barOwner.barButtonSet.IsActiveLayoutButton(main, more)) main.reset();
 			source.mouse = mouse; source.more = more; source.screen = screen; source.main = std::move(main);
 		});
 	}
 
-	bool SetInteractionPenColor(COLORREF color, bool save = true, std::uint64_t revision = 0)
+	bool SetInteractionPenColor(BarUISetClass& barOwner, COLORREF color, bool save = true, std::uint64_t revision = 0)
 	{
-		const bool accepted = SetPenColorIfRevision(color, revision ? revision : barPointerModeRevision, false);
-		if (accepted && save) RequestInteractionMemorySave();
+		if (!barOwner.CanExecuteInputAction("pen-color")) return false;
+		const bool accepted = SetPenColorIfRevision(color, revision ? revision : barOwner.interaction->barPointerModeRevision, false);
+		if (accepted && save) RequestInteractionMemorySave(barOwner);
 		return accepted;
 	}
-	bool SetInteractionPenWidthIfRevision(double width, std::uint64_t revision, bool save = true)
+	bool SetInteractionPenWidthIfRevision(BarUISetClass& barOwner, double width, std::uint64_t revision, bool save = true)
 	{
+		if (!barOwner.CanExecuteInputAction("pen-width")) return false;
 		const bool accepted = SetPenWidthIfRevision(width, revision, false);
-		if (accepted && save) RequestInteractionMemorySave();
+		if (accepted && save) RequestInteractionMemorySave(barOwner);
 		return accepted;
 	}
-	bool SetInteractionPenWidthPresetIfRevision(int preset, std::uint64_t revision, bool save = true)
+	bool SetInteractionPenWidthPresetIfRevision(BarUISetClass& barOwner, int preset, std::uint64_t revision, bool save = true)
 	{
+		if (!barOwner.CanExecuteInputAction("pen-width-preset")) return false;
 		const bool accepted = SetPenWidthPresetIfRevision(preset, revision, false);
-		if (accepted && save) RequestInteractionMemorySave();
+		if (accepted && save) RequestInteractionMemorySave(barOwner);
 		return accepted;
 	}
 
@@ -1883,36 +2236,42 @@ bool TryReadBarPointerMessage(ExMessage& message, BYTE filter, HWND window,
 		return true;
 	}
 
-	template<class Action> InteractionTask<std::invoke_result_t<Action>> RunInteractionBusiness(Action action)
+	template<class Action> InteractionTask<std::invoke_result_t<Action>> RunInteractionBusiness(BarUISetClass& barOwner, Action action)
 	{
 		using Result = std::invoke_result_t<Action>;
 		struct Completion { std::optional<Result> value; std::atomic_bool ready = false; };
 		auto completion = std::make_shared<Completion>();
-		if (!SubmitInteractionBusiness([completion, action = std::move(action)]() mutable
+		const auto* context = CurrentWorkerContext(barOwner);
+		const auto identity = context && context->action ? *context->action : CaptureBarAction(barOwner, {});
+		if (!SubmitInteractionBusiness(barOwner, [completion, &barOwner, identity, action = std::move(action)]() mutable
 		{
-			try { completion->value.emplace(action()); }
+			try { completion->value.emplace(barOwner.policy.actionsLive && BarActionCurrent(barOwner, identity, "dialog") ? action() : Result{}); }
 			catch (...) { completion->value.emplace(); }
 			completion->ready.store(true, std::memory_order_release);
 		}, InteractionBusinessKind::Dialog)) co_return Result{};
-		while (!completion->ready.load(std::memory_order_acquire) && !offSignal && !InteractionCancelled())
-			co_await InteractionDelay(std::chrono::milliseconds(8));
+		while (!completion->ready.load(std::memory_order_acquire) && !offSignal && !InteractionCancelled(barOwner))
+			co_await InteractionDelay(barOwner, std::chrono::milliseconds(8));
 		if (!completion->ready.load(std::memory_order_acquire)) co_return Result{};
 		co_return std::move(*completion->value);
 	}
 
-	// 离屏 worker 线程自己的续接上下文：线程内建立，退出前清空暂存输入并销毁。
+	// 离屏 worker 在线程内绑定桌面实例的续接上下文，退出前排空暂存输入。
 	void* BeginMainInteractionWorkerContext()
 	{
-		auto* context = new MainInteractionAwaitContext;
-		mainInteractionAwaitContext = context;
-		return context;
+		auto& owner = DesktopBarInstance();
+		auto& context = owner.interaction->workerContext;
+		context = { &owner };
+		boundWorkerContext = &context;
+		return &context;
 	}
 	void EndMainInteractionWorkerContext(void* opaque)
 	{
-		pendingMainInput.clear(); mainInteractionAwaitContext = nullptr;
-		delete static_cast<MainInteractionAwaitContext*>(opaque);
+		auto& context = *static_cast<MainInteractionAwaitContext*>(opaque);
+		context.owner->interaction->pendingMainInput.clear();
+		boundWorkerContext = nullptr;
+		context = {};
 	}
-	void ResetPendingMainInteractionInput() { pendingMainInput.clear(); }
+	void ResetPendingMainInteractionInput() { DesktopBarInstance().interaction->pendingMainInput.clear(); }
 	// 无 Window Service/Draw3 Host 且进程未在退出时，才允许建立无窗口输入 owner。
 	bool MainInteractionOffscreenWorkerAllowed()
 	{
@@ -1920,10 +2279,8 @@ bool TryReadBarPointerMessage(ExMessage& message, BYTE filter, HWND window,
 	}
 	bool QueueMainInteractionComponentAction(std::function<void()> action)
 	{
-		return SubmitInteractionBusiness(std::move(action), InteractionBusinessKind::Component);
+		return SubmitInteractionBusiness(boundWorkerContext ? *boundWorkerContext->owner : DesktopBarInstance(), std::move(action), InteractionBusinessKind::Component);
 	}
-	std::mutex mainInteractionHandlerMutex;
-	unsigned mainInteractionHandlerUsers = 0;
 
 	// UI3 的表面输入拒绝诊断经这里转回产品的指针诊断通道，输出文本与迁移前相同。
 	void ForwardSurfaceInputDiagnostic(HWND window, const char* stage, const char* reason,
@@ -1939,6 +2296,22 @@ bool TryReadBarPointerMessage(ExMessage& message, BYTE filter, HWND window,
 
 }
 
+bool BarUISetClass::QueueComponentAction(std::function<void()> action)
+{
+	if (!policy.actionsLive || !action || OffscreenInteractionWorkerActive()) return false;
+	if (!interaction->routed.load()) return QueueInteractionComponentAction(std::move(action));
+	return SubmitInteractionBusiness(*this, std::move(action), InteractionBusinessKind::Component);
+}
+
+void BarUISetClass::CancelRoutedInput(Pointer::CancelReason reason)
+{
+	if (const auto mailbox = interaction->routed.load())
+	{
+		if (mailbox->CancelContacts(false, reason)) interaction->actionEpoch.fetch_add(1);
+		WakeInteractionWorker();
+	}
+}
+
 namespace Inkeys::UI::Bar
 {
 	shared_ptr<BarButtonClass> HitPresentedLayoutButtonForTest(POINT point)
@@ -1947,38 +2320,48 @@ namespace Inkeys::UI::Bar
 		event.main.message = WM_LBUTTONDOWN;
 		event.main.x = static_cast<short>(point.x);
 		event.main.y = static_cast<short>(point.y);
-		FreezeMainPresentedButtonHit(event);
+		FreezeMainPresentedButtonHit(DesktopBarInstance(), event);
 		return event.mainButtonHit;
 	}
 
-	MainInteractionHandlerScope::MainInteractionHandlerScope()
+	MainInteractionHandlerScope::MainInteractionHandlerScope(BarUISetClass& owner) : state_(owner.interaction.get())
 	{
-		std::lock_guard lock(mainInteractionHandlerMutex);
-		if (mainInteractionHandlerUsers++ != 0) return;
+		std::lock_guard lock(state_->mainInteractionHandlerMutex);
+		if (state_->mainInteractionHandlerUsers != 0)
+		{
+			++state_->mainInteractionHandlerUsers;
+			return;
+		}
 		MainContentHandler handler;
 		handler.dispatch = DispatchMainInteractionInput;
 		handler.resume = ResumeMainInteractionInput;
 		handler.cancelled = MainInteractionInputCancelled;
 		handler.overflow = CancelMainInteractionInputOnOverflow;
-		handler.tick = TickMainInteractionInput;
+		handler.tick = [](InteractionClock::time_point now, void* opaque)
+		{
+			return TickMainInteractionInput(*static_cast<MainInteractionAwaitContext*>(opaque)->owner, now);
+		};
 		handler.deadline = MainInteractionInputDeadline;
 		handler.beginWorker = BeginMainInteractionWorkerContext;
 		handler.endWorker = EndMainInteractionWorkerContext;
 		handler.resetPending = ResetPendingMainInteractionInput;
 		handler.offscreenWorkerAllowed = MainInteractionOffscreenWorkerAllowed;
 		handler.queueComponentAction = QueueMainInteractionComponentAction;
-		(void)RegisterMainContentHandler(handler);
+		// 窗口与原有离屏回放保留默认键，使 PageControl 表面消息与桌面主栏继续保序。
+		if (RegisterMainContentHandler(handler)) ++state_->mainInteractionHandlerUsers;
+		else state_ = nullptr;
 	}
 	MainInteractionHandlerScope::~MainInteractionHandlerScope()
 	{
-		std::lock_guard lock(mainInteractionHandlerMutex);
-		if (--mainInteractionHandlerUsers == 0) UnregisterMainContentHandler();
+		if (!state_) return;
+		std::lock_guard lock(state_->mainInteractionHandlerMutex);
+		if (--state_->mainInteractionHandlerUsers == 0) UnregisterMainContentHandler();
 	}
 
-	bool ApplyBarThicknessPresetIfRevision(int preset, std::uint64_t revision, bool save)
+	bool ApplyBarThicknessPresetIfRevision(BarUISetClass& barOwner, int preset, std::uint64_t revision, bool save)
 	{
 		// 与既有画笔按钮共用异步保存，图形面板不能在输入 worker 同步写盘。
-		return SetInteractionPenWidthPresetIfRevision(preset, revision, save);
+		return SetInteractionPenWidthPresetIfRevision(barOwner, preset, revision, save);
 	}
 
 #if INKEYS_ENABLE_UI3_PRESENTATION_HARNESS
@@ -1994,32 +2377,30 @@ namespace Inkeys::UI::Bar
 			|| !directMove || !std::isfinite(downNormalizedY)
 			|| downNormalizedY < 0.0 || downNormalizedY > 1.0) return false;
 		// 直接驱动共享泵之前登记主内容处理器。
-		MainInteractionHandlerScope mainInput;
+		MainInteractionHandlerScope mainInput(owner);
 		// 与生产 worker 共用 mailbox、续接泵和真实 Seek；仅替换最终 SetWindowPos，不复制拖动算法。
 		struct Access : BarUISetClass
 		{
 			static auto SeekEntry() { return &Access::Seek; }
 		};
-		MainInteractionAwaitContext context;
-		auto* previousContext = mainInteractionAwaitContext;
-		mainInteractionAwaitContext = &context;
+		MainInteractionAwaitContext context{ &owner };
+		auto* previousContext = boundWorkerContext;
+		boundWorkerContext = &context;
 		InteractionTask<BarSeekResult> routine;
 		struct Restore
 		{
 			MainInteractionAwaitContext& context;
 			MainInteractionAwaitContext* previous;
 			InteractionTask<BarSeekResult>& routine;
-			std::function<BOOL(HWND, int, int)> previousDirectMove;
 			~Restore()
 			{
 				context.cancelled = true;
-				if (!routine.Done()) (void)ResumeMainInteraction(context, InteractionClock::now());
-				FinishBarPointerSession(); pendingMainInput.clear();
-				mainInteractionAwaitContext = previous;
-				bottomDockDirectMoveTestSink = std::move(previousDirectMove);
+				if (!routine.Done()) (void)ResumeMainInteraction(*context.owner, context, InteractionClock::now());
+				FinishBarPointerSession(*context.owner); context.owner->interaction->pendingMainInput.clear();
+				boundWorkerContext = previous;
 			}
-		} restore{ context, previousContext, routine, std::move(bottomDockDirectMoveTestSink) };
-		bottomDockDirectMoveTestSink = directMove;
+		} restore{ context, previousContext, routine };
+		context.testHooks.directMove = directMove;
 		const auto start = owner.BottomDockPresentedSnapshot();
 		const auto mainButton = owner.superellipseMap[BarUISetSuperellipseEnum::MainButton];
 		if (!start.serial || !mainButton) return false;
@@ -2038,13 +2419,13 @@ namespace Inkeys::UI::Bar
 			input.lbutton = message != WM_LBUTTONUP;
 			input.x = static_cast<short>(pointer.x); input.y = static_cast<short>(pointer.y);
 			MarkBarTouchPointerMessage(input, false, true);
-			if (!EnqueueMainInteractionMessage(nullptr, input)) return false;
+			if (!EnqueueMainInteractionMessage(owner, nullptr, input)) return false;
 			(void)PumpSharedInteraction(context, InteractionClock::now());
 			return true;
 		};
 		if (!enqueue(WM_LBUTTONDOWN)) return false;
 		ExMessage down{};
-		if (!TryReadBarPointerMessage(down, EM_MOUSE, nullptr, true, nullptr)) return false;
+		if (!TryReadBarPointerMessage(owner, down, EM_MOUSE, nullptr, true, nullptr)) return false;
 		routine = (owner.*Access::SeekEntry())(down);
 		routine.Start();
 		if (routine.Done() || !render("Begin", pointer)) return false;
@@ -2066,7 +2447,7 @@ namespace Inkeys::UI::Bar
 		}
 		// 按下取在途成功位置；后续捕获采样相对真实场景 dock 线，不能沿用桌面 Y。
 		const double dockLine = ResolveBarBottomDockLine(start.monitorBounds, start.workArea,
-			SceneBottomDockInsetDip(), static_cast<double>(start.dpi) / USER_DEFAULT_SCREEN_DPI,
+			SceneBottomDockInsetDip(owner.barState.fold), static_cast<double>(start.dpi) / USER_DEFAULT_SCREEN_DPI,
 			start.desktopDockLine);
 		const double dockCenter = ResolveBarBottomDockCenterScreenY(dockLine,
 			start.mapping.baseBottomDip - start.mapping.baseTopDip, 0.0, start.zoom);
@@ -2104,9 +2485,9 @@ namespace Inkeys::UI::Bar
 		routine.Rethrow();
 		if (!render("ReleaseAbsorbFailure", pointer)) return false;
 		// 吸收后立刻再按下，仍由同一生产 Seek 从成功快照建立下一手势。
-		context = {};
+		context.ResetWait();
 		if (!enqueue(WM_LBUTTONDOWN)) return false;
-		if (!TryReadBarPointerMessage(down, EM_MOUSE, nullptr, true, nullptr)) return false;
+		if (!TryReadBarPointerMessage(owner, down, EM_MOUSE, nullptr, true, nullptr)) return false;
 		routine = (owner.*Access::SeekEntry())(down); routine.Start();
 		if (routine.Done() || !render("ReleaseRetry", pointer)
 			|| !move(0, 0, "ImmediateCapture", 2)
@@ -2127,16 +2508,16 @@ namespace Inkeys::UI::Bar
 			pointer = { static_cast<LONG>(std::lround(settled.mainCenterScreenX)),
 				static_cast<LONG>(std::lround(settled.monitorOrigin.y
 					+ settled.mapping.MapY(settledRootY) * settled.zoom + settled.directTranslation.y)) };
-			context = {};
+			context.ResetWait();
 			if (!enqueue(WM_LBUTTONDOWN)
-				|| !TryReadBarPointerMessage(down, EM_MOUSE, nullptr, true, nullptr)) return false;
+				|| !TryReadBarPointerMessage(owner, down, EM_MOUSE, nullptr, true, nullptr)) return false;
 			routine = (owner.*Access::SeekEntry())(down); routine.Start();
 			if (routine.Done() || !repeatRelease(trial, "RepeatDown", pointer)) return false;
 			const double centeredGripX = settled.mainCenterScreenX
 				+ (static_cast<double>(settled.monitorBounds.left) + settled.monitorBounds.right) / 2.0
 				- settled.rawBodyCenterScreenX;
 			const double repeatDockLine = ResolveBarBottomDockLine(settled.monitorBounds, settled.workArea,
-				SceneBottomDockInsetDip(), static_cast<double>(settled.dpi) / USER_DEFAULT_SCREEN_DPI,
+				SceneBottomDockInsetDip(owner.barState.fold), static_cast<double>(settled.dpi) / USER_DEFAULT_SCREEN_DPI,
 				settled.desktopDockLine);
 			const double repeatDockCenter = ResolveBarBottomDockCenterScreenY(repeatDockLine,
 				settled.mapping.baseBottomDip - settled.mapping.baseTopDip, 0.0, settled.zoom);
@@ -2173,9 +2554,9 @@ namespace Inkeys::UI::Bar
 			pointer = { static_cast<LONG>(std::lround(settled.mainCenterScreenX)),
 				static_cast<LONG>(std::lround(settled.monitorOrigin.y
 					+ settled.mapping.MapY(settledRootY) * settled.zoom + settled.directTranslation.y)) };
-			context = {};
+			context.ResetWait();
 			if (!enqueue(WM_LBUTTONDOWN)
-				|| !TryReadBarPointerMessage(down, EM_MOUSE, nullptr, true, nullptr)) return false;
+				|| !TryReadBarPointerMessage(owner, down, EM_MOUSE, nullptr, true, nullptr)) return false;
 			routine = (owner.*Access::SeekEntry())(down); routine.Start();
 			if (routine.Done() || !repeatRelease(trial, pass ? "FarCenterDown" : "FarFloatDown", pointer)) return false;
 			const POINT from = pointer;
@@ -2188,7 +2569,7 @@ namespace Inkeys::UI::Bar
 					+ (static_cast<double>(settled.monitorBounds.left) + settled.monitorBounds.right) / 2.0
 					- settled.rawBodyCenterScreenX;
 				const double farDockLine = ResolveBarBottomDockLine(settled.monitorBounds, settled.workArea,
-					SceneBottomDockInsetDip(), static_cast<double>(settled.dpi) / USER_DEFAULT_SCREEN_DPI,
+					SceneBottomDockInsetDip(owner.barState.fold), static_cast<double>(settled.dpi) / USER_DEFAULT_SCREEN_DPI,
 					settled.desktopDockLine);
 				const double farDockCenter = ResolveBarBottomDockCenterScreenY(farDockLine,
 					settled.mapping.baseBottomDip - settled.mapping.baseTopDip, 0.0, settled.zoom);
@@ -2220,17 +2601,18 @@ namespace Inkeys::UI::Bar
 	bool RunConstructionPromptTouchRouteTest(POINT screen)
 	{
 		if (InteractionWorkerRunning()) return false;
-		MainInteractionHandlerScope mainInput;
+		auto& desktop = DesktopBarInstance();
+		MainInteractionHandlerScope mainInput(desktop);
 		// 使用普通 Bar 按钮的真实邮箱、来源会话和屏幕→Rigid 映射，不创建 HWND。
-		MainInteractionAwaitContext context;
-		auto* previous = mainInteractionAwaitContext;
-		mainInteractionAwaitContext = &context;
+		MainInteractionAwaitContext context{ &desktop };
+		auto* previous = boundWorkerContext;
+		boundWorkerContext = &context;
 		struct Restore
 		{
 			MainInteractionAwaitContext* previous;
-			~Restore() { FinishBarPointerSession(); mainInteractionAwaitContext = previous; }
+			~Restore() { FinishBarPointerSession(DesktopBarInstance()); boundWorkerContext = previous; }
 		} restore{previous};
-		FinishBarPointerSession();
+		FinishBarPointerSession(desktop);
 		unsigned consumed = 0, activations = 0;
 		for (unsigned phase = 0; phase < 3; ++phase)
 		{
@@ -2242,19 +2624,19 @@ namespace Inkeys::UI::Bar
 			ExMessage translated{};
 			translated.message = phase == 0 ? WM_LBUTTONDOWN : WM_LBUTTONUP;
 			translated.lbutton = phase == 0;
-			if (!EnqueueBarPointerSample(nullptr, translated, sample, 0)) return false;
+			if (!EnqueueBarPointerSample(desktop, nullptr, translated, sample, 0)) return false;
 			(void)PumpSharedInteraction(context, InteractionClock::now());
 			ExMessage message{};
-			if (!TryReadBarPointerMessage(message, EM_MOUSE, nullptr, false, nullptr))
+			if (!TryReadBarPointerMessage(desktop, message, EM_MOUSE, nullptr, false, nullptr))
 			{
 				if (phase < 2) return false;
 				continue; // 同一触摸的迟到 Up 必须在来源会话层丢弃。
 			}
 			bool accepted = false;
 			if (!IsBarTouchPointerMessage(message) || IsBarPointerCancelMessage(message)
-				|| !barUISet.constructionPrompt.Pointer(barUISet, message, false, &accepted)) return false;
+				|| !desktop.constructionPrompt.Pointer(desktop, message, false, &accepted)) return false;
 			++consumed;
-			if (accepted) { ++activations; AcceptBarButtonFeedback(); }
+			if (accepted) { ++activations; AcceptBarButtonFeedback(desktop); }
 			if ((phase == 0 && accepted) || (phase == 1 && !accepted)) return false;
 		}
 		return consumed == 2 && activations == 1;
@@ -2262,50 +2644,241 @@ namespace Inkeys::UI::Bar
 
 	int RunSharedInteractionWorkerTests() noexcept
 	{
+		auto& desktop = DesktopBarInstance();
 		if (InteractionWorkerRunning()) return 2;
+		auto& inputState = *desktop.interaction;
 		// 本回归直接驱动共享泵，并在内部建立离屏 worker；全程登记主内容处理器。
-		MainInteractionHandlerScope mainInput;
+		MainInteractionHandlerScope mainInput(desktop);
 		int failures = 0;
 		const auto check = [&](bool value, const char* name)
 		{
 			if (!value) { ++failures; std::fprintf(stderr, "[UI3Input] FAIL %s\n", name); }
 		};
 		{
-			const auto savedInput=SnapshotPptIdleInput();const auto savedDeadline=pptIdleDeadline.ticks.load();
+			struct Probe
+			{
+				std::vector<int> received;
+				InteractionClock::time_point due = InteractionClock::time_point::max();
+			};
+			MainContentHandler handler{};
+			handler.dispatch = [](std::shared_ptr<void> event, void* ctx)
+				{ static_cast<Probe*>(ctx)->received.push_back(*static_cast<int*>(event.get())); };
+			handler.resume = [](void*, InteractionClock::time_point) { return false; };
+			handler.cancelled = [](void*) { return false; };
+			handler.overflow = [](void* ctx) { static_cast<Probe*>(ctx)->received.clear(); };
+			handler.tick = [](InteractionClock::time_point, void* ctx) { return static_cast<Probe*>(ctx)->due; };
+			handler.deadline = [](void* ctx) { return static_cast<Probe*>(ctx)->due; };
+			const MainContentKey a{41, 2}, b{41, 3}, c{42, 2};
+			auto first = std::make_shared<Probe>(), second = std::make_shared<Probe>(), third = std::make_shared<Probe>();
+			check(RegisterMainContentHandler(handler, a, first) && RegisterMainContentHandler(handler, b, second)
+				&& RegisterMainContentHandler(handler, c, third) && !RegisterMainContentHandler(handler, a, third),
+				"main-content-key-includes-host-and-instance");
+			const auto submit = [&](MainContentKey key, int n)
+				{ return SubmitMainContentInput(std::make_shared<int>(n), nullptr, nullptr, key); };
+			check(submit(a, 1) && submit(b, 2) && submit(c, 3), "keyed-main-content-submit");
+			UnregisterMainContentHandler(b);
+			const auto now = InteractionClock::now();
+			first->due = now + std::chrono::milliseconds(500); third->due = now + std::chrono::milliseconds(10);
+			check(PumpInteractionWorker(nullptr, now) == third->due && first->received == std::vector<int>{1}
+				&& second->received.empty() && third->received == std::vector<int>{3} && !submit(b, 4),
+				"unregister-removes-only-its-mailbox-and-deadline");
+			UnregisterMainContentHandler(a);
+			UnregisterMainContentHandler(c);
+		}
+		{
+			Scene::EnvironmentSceneChannel scenes;
+			BarUISetClass desktop(BarInstancePolicy::Desktop());
+			BarUISetClass board(BarInstancePolicy::Whiteboard());
+			BarUISetClass preview(BarInstancePolicy::Preview());
+			desktop.testSceneFactsSource = board.testSceneFactsSource = preview.testSceneFactsSource = &scenes;
+			Scene::EnvironmentSceneFacts desktopFacts;
+			desktopFacts.hasContent = true;
+			scenes.Publish(desktopFacts);
+			const auto desktopAction = desktop.CaptureInputActionCheck("button");
+			Scene::EnvironmentSceneFacts boardFacts;
+			boardFacts.workspace = Scene::Workspace::Whiteboard;
+			boardFacts.canUndo = true;
+			scenes.Publish(boardFacts);
+			const auto boardAction = board.CaptureInputActionCheck("button");
+			check(!desktop.ReadSceneFacts().active && desktop.ReadSceneFacts().facts.hasContent &&
+				board.ReadSceneFacts().active && !board.ReadSceneFacts().facts.hasContent &&
+				!preview.ReadSceneFacts().revision && !desktopAction(desktop) && boardAction(board),
+				"bar-instances-read-their-own-scene-and-reject-late-action");
+		}
+		{
+			Scene::EnvironmentSceneChannel scenes;
+			BarUISetClass owner(BarInstancePolicy::Desktop());
+			owner.testSceneFactsSource = &scenes;
+			Scene::EnvironmentSceneFacts facts;
+			scenes.Publish(facts);
+			const auto action = CaptureBarAction(owner, {});
+			const auto before = owner.interaction->discardedActions.load(std::memory_order_relaxed);
+			check(BarActionCurrent(owner, action, "undo")
+				&& owner.interaction->discardedActions.load(std::memory_order_relaxed) == before,
+				"current-action-does-not-increment-discard-count");
+			facts.workspace = Scene::Workspace::Presentation;
+			scenes.Publish(facts);
+			check(!BarActionCurrent(owner, action, "undo")
+				&& owner.interaction->discardedActions.load(std::memory_order_relaxed) == before + 1,
+				"stale-action-increments-discard-count-once");
+			std::string message;
+			FormatBarActionDiscard(owner.policy.workspaceTrim, "undo", action, BarInputKey(owner), ReadBarSceneIdentity(owner),
+				[&message]<class... Args>(fmt::format_string<Args...> format, Args&&... args)
+				{ message = fmt::format(format, std::forward<Args>(args)...); });
+			check(message == fmt::format("instance=desktop env=ppt 丢弃过期主栏动作 host={} "
+				"contentInstance=0 environment=0 revision=1 contactGeneration=0 action=undo targetEnv=desktop scene=1 "
+				"currentHost={} currentContentInstance=0 currentEnv=ppt currentScene=2 currentActive=true",
+				action.host.hostId, action.host.hostId), "stale-action-diagnostic-matches-both-identities");
+		}
+		{
+			Inkeys::Testing::WorkspaceSceneScope scene(WorkspaceScene::Whiteboard);
+			check(static_cast<bool>(scene), "routed-bar-test-workspace");
+			std::array<std::shared_ptr<BarUISetClass>, 3> owners;
+			std::array<std::shared_ptr<BarButtonClass>, 3> buttons;
+			std::array<std::shared_ptr<BarInputRegistration>, 3> inputs;
+			std::array<unsigned, 3> clicks{};
+			std::function<bool(BarUISetClass&)> firstWhiteboardAction;
+			auto wakes = std::make_shared<std::array<std::atomic_uint, 3>>();
+			const std::array policies{BarInstancePolicy::Desktop(), BarInstancePolicy::Whiteboard(), BarInstancePolicy::Preview()};
+			for (unsigned i = 0; i < owners.size(); ++i)
+			{
+				auto& owner = owners[i] = std::make_shared<BarUISetClass>(policies[i], FrameTargetKind::ExternalContext);
+				InitializeUI(*owner);
+				owner->barState.fold = false;
+				auto& button = buttons[i] = std::make_shared<BarButtonClass>();
+				button->hide = false;
+				button->button.Initialization(0., 0., 60., 40., 4., 4., std::nullopt, RGB(30,30,30), std::nullopt);
+				button->button.enable.Initialization(true);
+				button->button.inhX = 3000; button->button.inhY = 2000;
+				button->clickFunc = [&, i](BarUISetClass& receiver)
+				{
+					if (&receiver == owners[i].get()) ++clicks[i];
+					if (i == 1) firstWhiteboardAction = receiver.CaptureInputActionCheck("button");
+				};
+				owner->barButtonSet.buttonList.Replace({button});
+				owner->PreparePresentedButtonHits(GetStateModeSnapshot(), 1);
+				owner->PublishPresentedButtonHits();
+				inputs[i] = BarUISetClass::RegisterRoutedInput(owner, {71, i + 1}, [wakes, i] { ++(*wakes)[i]; });
+			}
+			const auto pump = [] { (void)PumpInteractionWorker(nullptr, InteractionClock::now()); };
+			BarPointerInput event{};
+			event.layoutPoint = {3030,2020};
+			event.sample = {Pointer::Kind::Down, Pointer::Source::Touch, event.layoutPoint};
+			event.sample.generation = 3; event.sample.contact = 7; event.sample.device = 9; event.captureToken = 12;
+			const auto send = [&](unsigned i, Pointer::Kind kind)
+			{
+				event.sample.kind = kind;
+				return inputs[i] && inputs[i]->Deliver(event);
+			};
+			const auto pressed = [&](unsigned i) { return buttons[i]->state->emph == WidgetEmphasize::Pressed; };
+			check(send(0, Pointer::Kind::Down) && send(1, Pointer::Kind::Down) && send(2, Pointer::Kind::Down), "three-routed-bars-admit-same-contact");
+			pump();
+			check(pressed(0) && pressed(1) && pressed(2), "three-independent-running-presses");
+			check(send(1, Pointer::Kind::Up) && send(2, Pointer::Kind::Up), "interleaved-terminals");
+			pump();
+			check(pressed(0) && !pressed(1) && !pressed(2) && clicks == std::array<unsigned,3>{0,1,0},
+				"suspended-peer-and-preview-action-isolation");
+			check(firstWhiteboardAction && firstWhiteboardAction(*owners[1]) && !firstWhiteboardAction(*owners[0]),
+				"action-bound-to-original-host");
+			check(send(0, Pointer::Kind::Cancel), "routed-capture-loss-delivers-cancel");
+			pump();
+			check(!pressed(0) && !clicks[0], "capture-loss-clears-press");
+			++event.sample.generation; ++event.captureToken;
+			check(send(1, Pointer::Kind::Down), "admit-before-focus-loss");
+			pump();
+			check(pressed(1), "focus-loss-starts-pressed");
+			check(firstWhiteboardAction && !firstWhiteboardAction(*owners[1]), "old-action-generation-rejected-on-same-host");
+			owners[1]->CancelRoutedInput(Pointer::CancelReason::InputUnavailable);
+			pump();
+			check(!pressed(1) && clicks[1] == 1, "focus-loss-clears-press");
+			++event.sample.generation; ++event.captureToken;
+			check(send(1, Pointer::Kind::Down), "admit-before-device-loss");
+			pump();
+			check(pressed(1), "device-loss-starts-pressed");
+			(void)owners[1]->CompleteExternalFrame(D2DERR_RECREATE_TARGET);
+			pump();
+			check(!pressed(1) && clicks[1] == 1, "device-loss-clears-press");
+			++event.sample.generation; ++event.captureToken;
+			check(send(1, Pointer::Kind::Down), "press-before-scene-change");
+			pump();
+			check(scene.Set(WorkspaceScene::Presentation) && send(1, Pointer::Kind::Up), "change-scene-before-release");
+			pump();
+			check(!pressed(1) && clicks[1] == 1, "late-action-rejected-on-execution");
+
+			// 用占住 FIFO 的首项确定性地把组件动作留在队列内，冻结后才放行业务线程。
+			std::promise<void> entered, release;
+			auto gate = release.get_future().share();
+			std::atomic_uint oldActions{0};
+			const bool scheduled = SubmitInteractionBusiness(*owners[0], [&] { entered.set_value(); gate.wait(); });
+			check(scheduled && entered.get_future().wait_for(std::chrono::seconds(2)) == std::future_status::ready,
+				"routed-business-drain-started");
+			check(owners[0]->QueueComponentAction([&] { ++oldActions; }), "component-queued-before-retire");
+			check(send(0, Pointer::Kind::Down), "press-before-freeze");
+			pump();
+			check(pressed(0), "freeze-starts-pressed");
+			if (inputs[0])
+			{
+				inputs[0]->Freeze();
+				check(!send(0, Pointer::Kind::Down) && !inputs[0]->Unregister(), "freeze-awaits-worker-cancel");
+			}
+			pump();
+			check(!pressed(0) && inputs[0] && !inputs[0]->Unregister(), "retire-awaits-business-drain");
+			release.set_value();
+			DrainInteractionBusiness(*owners[0]);
+			check(send(2, Pointer::Kind::Down), "preview-down-before-unregister");
+			pump();
+			check(pressed(2) && inputs[2] && !inputs[2]->Unregister(), "unregister-live-press-awaits-cancel");
+			for (const auto& input : inputs) if (input) input->Freeze();
+			pump();
+			for (const auto& input : inputs) check(input && input->Unregister(), "retire-acknowledged-instance");
+			check(!pressed(2) && !oldActions && (*wakes)[0] && (*wakes)[1] && (*wakes)[2], "retire-discards-queued-action-and-wakes-owners");
+		}
+		{
+			// 两个完整主栏均不绑定窗口。用生产按压发布与唤醒入口检查实例边界。
+			auto first = std::make_unique<BarUISetClass>();
+			auto second = std::make_unique<BarUISetClass>();
+			UpdatePptIdleInput(*first, true, true);
+			first->UpdateRendering(false);
+			check(SnapshotPptIdleInput(*first).pressed && !SnapshotPptIdleInput(*second).pressed
+				&& first->frameSignals.wait.CurrentGeneration() == 1
+				&& second->frameSignals.wait.CurrentGeneration() == 0, "bar-instance-press-and-wake-isolation");
+		}
+		{
+			const auto savedInput=SnapshotPptIdleInput(desktop);const auto savedDeadline=inputState.pptIdleDeadline.ticks.load();
 			// 真正冻结→mailbox→成功几何变化→消费：同一次 Down 的恢复命中必须与业务冻结来源一致。
-			const auto original=barUISet.shapeMap.find(BarUISetShapeEnum::MainBar);
-			const bool hadBody=original!=barUISet.shapeMap.end();
+			const auto original=desktop.shapeMap.find(BarUISetShapeEnum::MainBar);
+			const bool hadBody=original!=desktop.shapeMap.end();
 			const auto savedBody=hadBody?original->second:nullptr;
 			auto body=std::make_shared<UiShapeClass>(0,0,100,60,0,0,std::nullopt,RGB(30,30,30),std::nullopt);
 			body->enable.Initialization(true);body->pct.SetDirect(.8);body->inhX=0;body->inhY=0;
-			barUISet.shapeMap[BarUISetShapeEnum::MainBar]=body;
-			const auto state=GetStateModeSnapshot();barUISet.PreparePresentedButtonHits(state);barUISet.PublishPresentedButtonHits();
+			desktop.shapeMap[BarUISetShapeEnum::MainBar]=body;
+			const auto state=GetStateModeSnapshot();desktop.PreparePresentedButtonHits(state);desktop.PublishPresentedButtonHits();
 			ExMessage down{};down.category=EM_MOUSE;down.message=WM_LBUTTONDOWN;down.x=30;down.y=30;down.lbutton=true;
-			check(EnqueueMainInteractionMessage(nullptr,down),"main idle Down is captured in the actual mailbox");
-			body->inhX=500;barUISet.PreparePresentedButtonHits(state);barUISet.PublishPresentedButtonHits();
-			check(!barUISet.HitTestPresentedShape(*body,30,30),"queued Down is outside the newly committed body geometry");
-			MainInteractionAwaitContext frozenContext;auto* previousContext=mainInteractionAwaitContext;
-			mainInteractionAwaitContext=&frozenContext;(void)PumpSharedInteraction(frozenContext,InteractionClock::now());
-			ExMessage consumed{};check(TryReadBarPointerMessage(consumed,EM_MOUSE,nullptr,false,nullptr)
-				&&frozenContext.currentHitFrozen&&SnapshotPptIdleInput().pressed,
+			check(EnqueueMainInteractionMessage(desktop, nullptr,down),"main idle Down is captured in the actual mailbox");
+			body->inhX=500;desktop.PreparePresentedButtonHits(state);desktop.PublishPresentedButtonHits();
+			check(!desktop.HitTestPresentedShape(*body,30,30),"queued Down is outside the newly committed body geometry");
+			MainInteractionAwaitContext frozenContext{ &desktop };auto* previousContext=boundWorkerContext;
+			boundWorkerContext=&frozenContext;(void)PumpSharedInteraction(frozenContext,InteractionClock::now());
+			ExMessage consumed{};check(TryReadBarPointerMessage(desktop, consumed,EM_MOUSE,nullptr,false,nullptr)
+				&&frozenContext.currentHitFrozen&&SnapshotPptIdleInput(desktop).pressed,
 				"accepted frozen Down restores main idle even after the committed geometry moves");
-			mainInteractionAwaitContext=previousContext;
-			if(hadBody)barUISet.shapeMap[BarUISetShapeEnum::MainBar]=savedBody;else barUISet.shapeMap.erase(BarUISetShapeEnum::MainBar);
-			barUISet.PreparePresentedButtonHits(state);barUISet.PublishPresentedButtonHits();
-			UpdatePptIdleInput(true,false);
-			check(SnapshotPptIdleInput().hovered,"main idle consumes actual hover state");
-			UpdatePptIdleInput(true,true);ProcessBarPointerLeave();
-			check(!SnapshotPptIdleInput().hovered&&SnapshotPptIdleInput().pressed,
+			boundWorkerContext=previousContext;
+			if(hadBody)desktop.shapeMap[BarUISetShapeEnum::MainBar]=savedBody;else desktop.shapeMap.erase(BarUISetShapeEnum::MainBar);
+			desktop.PreparePresentedButtonHits(state);desktop.PublishPresentedButtonHits();
+			UpdatePptIdleInput(desktop, true,false);
+			check(SnapshotPptIdleInput(desktop).hovered,"main idle consumes actual hover state");
+			UpdatePptIdleInput(desktop, true,true);ProcessBarPointerLeave(desktop);
+			check(!SnapshotPptIdleInput(desktop).hovered&&SnapshotPptIdleInput(desktop).pressed,
 				"mouse leave preserves the admitted press while dragging outside");
-			FinishBarPointerSession();
-			check(!SnapshotPptIdleInput().pressed,"main idle press is retired with its real input session");
+			FinishBarPointerSession(desktop);
+			check(!SnapshotPptIdleInput(desktop).pressed,"main idle press is retired with its real input session");
 			const auto now=InteractionClock::now(),due=now+std::chrono::seconds(10);
-			PublishPptIdleDeadline(due);MainInteractionAwaitContext idleContext;
+			PublishPptIdleDeadline(desktop, due);MainInteractionAwaitContext idleContext{ &desktop };
 			check(PumpSharedInteraction(idleContext,now)==due,"main idle deadline participates in the real worker wait");
 			check(PumpSharedInteraction(idleContext,due)==InteractionClock::time_point::max()
-				&&pptIdleDeadline.ticks.load()==0,"main idle expiry is consumed once without a busy wake loop");
-			{std::scoped_lock lock(pptIdleInputMutex);pptIdleInput=savedInput;}
-			pptIdleDeadline.ticks.store(savedDeadline);
+				&&inputState.pptIdleDeadline.ticks.load()==0,"main idle expiry is consumed once without a busy wake loop");
+			{std::scoped_lock lock(inputState.pptIdleInputMutex);inputState.pptIdleInput=savedInput;}
+			inputState.pptIdleDeadline.ticks.store(savedDeadline);
 		}
 		struct Probe
 		{
@@ -2345,47 +2918,48 @@ namespace Inkeys::UI::Bar
 			++probe.cancelled; probe.held = false;
 			probe.cancelledCaptureTicket=input.captureTicket;probe.cancelledTouchRegistration=input.touchRegistration;probe.cancelledTouchRouteGeneration=input.touchRouteGeneration;if(probe.throwOnCancel)throw 1;
 		};
-		MainInteractionAwaitContext context;
-		auto* previousContext = mainInteractionAwaitContext;
-		mainInteractionAwaitContext = &context;
+		MainInteractionAwaitContext context{ &desktop };
+		auto* previousContext = boundWorkerContext;
+		boundWorkerContext = &context;
 		try
 		{
 			if (InteractionSurfaceRegistrationCount() != 0)
-			{ mainInteractionAwaitContext = previousContext; return 2; }
+			{ boundWorkerContext = previousContext; return 2; }
 			{
 				// 调用真实取消入口，测试后恢复现有原子，不能污染后续手势回归。
 				struct RestoreCancellation
 				{
-					std::uint64_t active = barPointerActiveOrdinal.load();
-					std::uint64_t requested = barPointerRequestedCancel.load();
+					BarPointerCancellation& cancellation;
+					std::uint64_t active = cancellation.activeOrdinal.load();
+					std::uint64_t requested = cancellation.requestedOrdinal.load();
 					~RestoreCancellation()
 					{
-						barPointerActiveOrdinal.store(active);
-						barPointerRequestedCancel.store(requested);
+						cancellation.activeOrdinal.store(active);
+						cancellation.requestedOrdinal.store(requested);
 					}
-				} restoreCancellation;
+				} restoreCancellation{ desktop.pointerCancellation };
 				std::atomic<unsigned long long> serial{ 2 }, session{ 7 };
 				std::atomic<bool> active{ true };
-				barPointerActiveOrdinal.store(101); barPointerRequestedCancel.store(0);
-				RequestBarDragCancellation(7, serial, session, active);
-				check(barPointerRequestedCancel.load() == 101, "drag-cancel-targets-matching-pointer-session");
-				active.store(false); barPointerActiveOrdinal.store(102);
-				RequestBarDragCancellation(7, serial, session, active);
-				check(barPointerRequestedCancel.load() == 101, "drag-cancel-ignores-released-session");
+				desktop.pointerCancellation.activeOrdinal.store(101); desktop.pointerCancellation.requestedOrdinal.store(0);
+				RequestBarDragCancellation(desktop, 7, serial, session, active);
+				check(desktop.pointerCancellation.requestedOrdinal.load() == 101, "drag-cancel-targets-matching-pointer-session");
+				active.store(false); desktop.pointerCancellation.activeOrdinal.store(102);
+				RequestBarDragCancellation(desktop, 7, serial, session, active);
+				check(desktop.pointerCancellation.requestedOrdinal.load() == 101, "drag-cancel-ignores-released-session");
 				active.store(true); serial.store(3);
-				RequestBarDragCancellation(7, serial, session, active);
-				check(barPointerRequestedCancel.load() == 101, "drag-cancel-ignores-publishing-tuple");
-				serial.store(4); session.store(8); barPointerActiveOrdinal.store(103);
-				RequestBarDragCancellation(7, serial, session, active);
-				check(barPointerRequestedCancel.load() == 101, "old-drag-cancel-does-not-retire-new-down");
-				RequestBarDragCancellation(8, serial, session, active);
-				check(barPointerRequestedCancel.load() == 103, "new-drag-can-request-its-own-cancellation");
-				barPointerRequestedCancel.store(105);
-				RequestBarDragCancellation(8, serial, session, active);
-				check(barPointerRequestedCancel.load() == 105, "late-drag-cancel-cannot-overwrite-newer-request");
-				barPointerActiveOrdinal.store(0);
-				RequestBarDragCancellation(8, serial, session, active);
-				check(barPointerRequestedCancel.load() == 105, "drag-cancel-ignores-missing-pointer-session");
+				RequestBarDragCancellation(desktop, 7, serial, session, active);
+				check(desktop.pointerCancellation.requestedOrdinal.load() == 101, "drag-cancel-ignores-publishing-tuple");
+				serial.store(4); session.store(8); desktop.pointerCancellation.activeOrdinal.store(103);
+				RequestBarDragCancellation(desktop, 7, serial, session, active);
+				check(desktop.pointerCancellation.requestedOrdinal.load() == 101, "old-drag-cancel-does-not-retire-new-down");
+				RequestBarDragCancellation(desktop, 8, serial, session, active);
+				check(desktop.pointerCancellation.requestedOrdinal.load() == 103, "new-drag-can-request-its-own-cancellation");
+				desktop.pointerCancellation.requestedOrdinal.store(105);
+				RequestBarDragCancellation(desktop, 8, serial, session, active);
+				check(desktop.pointerCancellation.requestedOrdinal.load() == 105, "late-drag-cancel-cannot-overwrite-newer-request");
+				desktop.pointerCancellation.activeOrdinal.store(0);
+				RequestBarDragCancellation(desktop, 8, serial, session, active);
+				check(desktop.pointerCancellation.requestedOrdinal.load() == 105, "drag-cancel-ignores-missing-pointer-session");
 			}
 			for (std::size_t index = 0; index != probes.size(); ++index)
 				check(RegisterInteractionSurface(reinterpret_cast<HWND>(index + 1), 7,
@@ -2402,7 +2976,7 @@ namespace Inkeys::UI::Bar
 			auto waitForMain = [&]() -> InteractionTask<bool>
 			{
 				ExMessage message{};
-				receivedMain = co_await NextBarInteractionMessage(message, EM_MOUSE, nullptr);
+				receivedMain = co_await NextBarInteractionMessage(desktop, message, EM_MOUSE, nullptr);
 				co_return receivedMain;
 			};
 			auto mainTask = waitForMain(); mainTask.Start();
@@ -2449,11 +3023,11 @@ namespace Inkeys::UI::Bar
 			(void)PumpSharedInteraction(context, InteractionClock::now());
 			check(probes[0].up == 0, "old-surface-generation-rejected");
 			ExMessage pointer{}; pointer.category = EM_MOUSE; pointer.message = WM_LBUTTONUP;
-			check(EnqueueMainInteractionMessage(nullptr, pointer), "enqueue-main-same-mailbox");
+			check(EnqueueMainInteractionMessage(desktop, nullptr, pointer), "enqueue-main-same-mailbox");
 			(void)PumpSharedInteraction(context, InteractionClock::now());
 			check(mainTask.Done() && receivedMain, "main-resumes-after-other-targets");
 			mainTask.Rethrow();
-			context = {}; receivedMain = false;
+			context.ResetWait(); receivedMain = false;
 			auto cancelledTask = waitForMain(); cancelledTask.Start();
 			std::array<unsigned,4> downBeforeOverflow{};std::array<std::uint64_t,4> droppedCaptureTickets{};
 			for(std::size_t i=0;i<probes.size();++i)downBeforeOverflow[i]=probes[i].down;
@@ -2507,13 +3081,12 @@ namespace Inkeys::UI::Bar
 				const auto target = reinterpret_cast<HWND>(static_cast<std::uintptr_t>(0x500));
 				struct RestoreCaptureSink
 				{
-					decltype(mainCaptureReleaseTestSink) sink = mainCaptureReleaseTestSink;
-					void* context = mainCaptureReleaseTestContext;
-					~RestoreCaptureSink()
-					{ mainCaptureReleaseTestSink = sink; mainCaptureReleaseTestContext = context; }
-				} restore;
-				mainCaptureReleaseTestContext = &capture;
-				mainCaptureReleaseTestSink = +[](HWND window, std::uint64_t ticket, void* opaque)
+					MainInteractionTestHooks& hooks;
+					MainInteractionTestHooks saved;
+					~RestoreCaptureSink() { hooks = std::move(saved); }
+				} restore{ context.testHooks, context.testHooks };
+				context.testHooks.releaseContext = &capture;
+				context.testHooks.releaseCapture = +[](HWND window, std::uint64_t ticket, void* opaque)
 				{
 					auto& probe = *static_cast<CaptureProbe*>(opaque);
 					probe.requests.push_back(ticket);
@@ -2523,91 +3096,91 @@ namespace Inkeys::UI::Bar
 				auto gesture = [&]() -> InteractionTask<bool>
 				{
 					ExMessage input{};
-					if (!(co_await NextBarInteractionMessage(input, EM_MOUSE, target))) co_return false;
-					BeginMainGestureCapture();
-					capture.observedDowns.push_back(MainGestureCaptureTicket());
-					const bool started = ApplyMainAttributeCapture(target, BarThicknessSliderCaptureMessage,
-						BarThicknessSliderCaptureStart, static_cast<LPARAM>(MainGestureCaptureTicket())) != 0;
-					const bool up = co_await NextBarInteractionMessage(input, EM_MOUSE, target);
-					const bool stopped = mainSliderCaptureTicket.load(std::memory_order_acquire) == MainGestureCaptureTicket();
-					ApplyMainAttributeCapture(target, BarThicknessSliderCaptureMessage,
-						BarThicknessSliderCaptureStop, static_cast<LPARAM>(MainGestureCaptureTicket()));
+					if (!(co_await NextBarInteractionMessage(desktop, input, EM_MOUSE, target))) co_return false;
+					BeginMainGestureCapture(desktop);
+					capture.observedDowns.push_back(MainGestureCaptureTicket(desktop));
+					const bool started = ApplyMainAttributeCapture(desktop, target, BarThicknessSliderCaptureMessage,
+						BarThicknessSliderCaptureStart, static_cast<LPARAM>(MainGestureCaptureTicket(desktop))) != 0;
+					const bool up = co_await NextBarInteractionMessage(desktop, input, EM_MOUSE, target);
+					const bool stopped = inputState.mainSliderCaptureTicket.load(std::memory_order_acquire) == MainGestureCaptureTicket(desktop);
+					ApplyMainAttributeCapture(desktop, target, BarThicknessSliderCaptureMessage,
+						BarThicknessSliderCaptureStop, static_cast<LPARAM>(MainGestureCaptureTicket(desktop)));
 					capture.completed = started && stopped && up && input.message == WM_LBUTTONUP;
 					co_return capture.completed;
 				};
-				context = {};
+				context.ResetWait();
 				auto oldGesture = gesture(); oldGesture.Start();
 				ExMessage down{}; down.message = WM_LBUTTONDOWN; down.lbutton = true;
 				const auto oldTicket = capture.owner.Begin(target);
-				check(EnqueueMainInteractionMessage(target, down, oldTicket), "main-native-down-retains-capture-ticket");
+				check(EnqueueMainInteractionMessage(desktop, target, down, oldTicket), "main-native-down-retains-capture-ticket");
 				(void)PumpSharedInteraction(context, InteractionClock::now());
-				check(!oldGesture.Done() && MainGestureCaptureTicket() == oldTicket, "main-gesture-freezes-its-starting-ticket");
+				check(!oldGesture.Done() && MainGestureCaptureTicket(desktop) == oldTicket, "main-gesture-freezes-its-starting-ticket");
 				(void)capture.owner.Retire(target, oldTicket);
 				ExMessage cancelled{}; cancelled.message = WM_CANCELMODE;
-				check(EnqueueMainInteractionMessage(target, cancelled, oldTicket), "enqueue-old-main-cancel");
+				check(EnqueueMainInteractionMessage(desktop, target, cancelled, oldTicket), "enqueue-old-main-cancel");
 				const auto nextTicket = capture.owner.Begin(target);
-				check(EnqueueMainInteractionMessage(target, down, nextTicket), "enqueue-next-main-down-before-old-coroutine-finishes");
+				check(EnqueueMainInteractionMessage(desktop, target, down, nextTicket), "enqueue-next-main-down-before-old-coroutine-finishes");
 				ExMessage up{}; up.message = WM_LBUTTONUP;
-				check(EnqueueMainInteractionMessage(target, up, nextTicket), "enqueue-next-main-up-in-same-pump-batch");
+				check(EnqueueMainInteractionMessage(desktop, target, up, nextTicket), "enqueue-next-main-up-in-same-pump-batch");
 				(void)PumpSharedInteraction(context, InteractionClock::now());
 				check(oldGesture.Done() && !capture.completed && capture.owner.Owns(target, nextTicket)
 					&& capture.requests == std::vector<std::uint64_t>{ oldTicket }, "old-main-cleanup-cannot-release-new-capture");
-				context = {};
+				context.ResetWait();
 				auto nextGesture = gesture(); nextGesture.Start();
 				(void)PumpSharedInteraction(context, InteractionClock::now());
 				check(nextGesture.Done() && capture.completed
 					&& capture.observedDowns == std::vector<std::uint64_t>{ oldTicket, nextTicket }
 					&& capture.retired == 1, "cancel-boundary-preserves-following-main-down-up");
-				CancelAcceptedMainCapture();
-				context = {};
+				CancelAcceptedMainCapture(desktop);
+				context.ResetWait();
 				const auto fastTicket = capture.owner.Begin(target);
-				check(EnqueueMainInteractionMessage(target, down, fastTicket)
-					&& EnqueueMainInteractionMessage(target, up, fastTicket), "native-fast-tap-queued-before-property-start");
+				check(EnqueueMainInteractionMessage(desktop, target, down, fastTicket)
+					&& EnqueueMainInteractionMessage(desktop, target, up, fastTicket), "native-fast-tap-queued-before-property-start");
 				(void)capture.owner.Retire(target, fastTicket);
 				const auto replacementTicket = capture.owner.Begin(target);
-				check(EnqueueMainInteractionMessage(target, down, replacementTicket), "native-next-down-precedes-first-property-start");
+				check(EnqueueMainInteractionMessage(desktop, target, down, replacementTicket), "native-next-down-precedes-first-property-start");
 				auto fastGesture = gesture(); fastGesture.Start();
 				(void)PumpSharedInteraction(context, InteractionClock::now());
 				check(fastGesture.Done() && capture.completed && capture.owner.Owns(target, replacementTicket),
 					"queued-fast-edit-commits-without-reacquiring-or-releasing-next-native-capture");
-				context = {};
+				context.ResetWait();
 				auto replacementGesture = gesture(); replacementGesture.Start();
 				(void)PumpSharedInteraction(context, InteractionClock::now());
-				check(!replacementGesture.Done() && mainSliderCaptureTicket.load() == replacementTicket,
+				check(!replacementGesture.Done() && inputState.mainSliderCaptureTicket.load() == replacementTicket,
 					"queued-second-down-survives-first-gesture-completion");
-				check(!UpdateMainAttributeCapture(mainSliderCaptureTicket, fastTicket, false)
-					&& mainSliderCaptureTicket.load() == replacementTicket, "old-attribute-stop-cannot-clear-replacement-state");
+				check(!UpdateMainAttributeCapture(desktop, inputState.mainSliderCaptureTicket, fastTicket, false)
+					&& inputState.mainSliderCaptureTicket.load() == replacementTicket, "old-attribute-stop-cannot-clear-replacement-state");
 				(void)capture.owner.Retire(target, replacementTicket);
-				check(EnqueueMainInteractionMessage(target, up, replacementTicket), "enqueue-replacement-up");
+				check(EnqueueMainInteractionMessage(desktop, target, up, replacementTicket), "enqueue-replacement-up");
 				(void)PumpSharedInteraction(context, InteractionClock::now());
 				check(replacementGesture.Done() && capture.completed && capture.observedDowns.size() == 4,
 					"native-queued-taps-preserve-both-logical-property-edits");
-				check(!ApplyMainAttributeCapture(target, BarThicknessSliderCaptureMessage,
+				check(!ApplyMainAttributeCapture(desktop, target, BarThicknessSliderCaptureMessage,
 					BarThicknessSliderCaptureStart, static_cast<LPARAM>(replacementTicket)),
 					"stopped-main-ticket-cannot-be-revived-by-delayed-start");
 				const auto colorTicket = capture.owner.Begin(target);
-				activeMainGestureCaptureTicket.store(colorTicket, std::memory_order_release);
-				check(ApplyMainAttributeCapture(target, BarColorPickerCaptureMessage,
+				inputState.activeMainGestureCaptureTicket.store(colorTicket, std::memory_order_release);
+				check(ApplyMainAttributeCapture(desktop, target, BarColorPickerCaptureMessage,
 					BarColorPickerCaptureStart, static_cast<LPARAM>(colorTicket)) != 0,
 					"color-start-acknowledges-owner-ticket-without-synchronous-window-call");
-				ApplyMainAttributeCapture(target, BarColorPickerCaptureMessage,
+				ApplyMainAttributeCapture(desktop, target, BarColorPickerCaptureMessage,
 					BarColorPickerCaptureCancel, static_cast<LPARAM>(replacementTicket));
-				check(mainColorPickerCaptureTicket.load() == colorTicket
-					&& barUISet.barState.drawAttributeBar.colorPickerPointerCapture
+				check(inputState.mainColorPickerCaptureTicket.load() == colorTicket
+					&& desktop.barState.drawAttributeBar.colorPickerPointerCapture
 					&& capture.owner.Owns(target, colorTicket), "stale-cancel-preserves-new-logical-and-native-capture");
-				ApplyMainAttributeCapture(target, BarColorPickerCaptureMessage,
+				ApplyMainAttributeCapture(desktop, target, BarColorPickerCaptureMessage,
 					BarColorPickerCaptureCancel, static_cast<LPARAM>(colorTicket));
-				check(!barUISet.barState.drawAttributeBar.colorPickerPointerCapture
-					&& !ApplyMainAttributeCapture(target, BarColorPickerCaptureMessage,
+				check(!desktop.barState.drawAttributeBar.colorPickerPointerCapture
+					&& !ApplyMainAttributeCapture(desktop, target, BarColorPickerCaptureMessage,
 						BarColorPickerCaptureStart, static_cast<LPARAM>(colorTicket)),
 					"cancelled-color-ticket-releases-exact-owner-and-rejects-late-start");
 				const auto beforeStartTicket = capture.owner.Begin(target);
-				activeMainGestureCaptureTicket.store(beforeStartTicket, std::memory_order_release);
-				ApplyMainAttributeCapture(target, BarThicknessSliderCaptureMessage,
+				inputState.activeMainGestureCaptureTicket.store(beforeStartTicket, std::memory_order_release);
+				ApplyMainAttributeCapture(desktop, target, BarThicknessSliderCaptureMessage,
 					BarThicknessSliderCaptureCancel, static_cast<LPARAM>(beforeStartTicket));
-				check(!ApplyMainAttributeCapture(target, BarThicknessSliderCaptureMessage,
+				check(!ApplyMainAttributeCapture(desktop, target, BarThicknessSliderCaptureMessage,
 					BarThicknessSliderCaptureStart, static_cast<LPARAM>(beforeStartTicket))
-					&& !barUISet.barState.drawAttributeBar.thicknessSliderCapture,
+					&& !desktop.barState.drawAttributeBar.thicknessSliderCapture,
 					"cancel-before-start-retires-ticket-before-owner-acknowledgement");
 				std::atomic_uint64_t retainedRelease = 0;
 				RetainMainCaptureRelease(retainedRelease, replacementTicket);
@@ -2615,14 +3188,14 @@ namespace Inkeys::UI::Bar
 				RetainMainCaptureRelease(retainedRelease, replacementTicket);
 				check(retainedRelease.exchange(0) == beforeStartTicket,
 					"lost-wake-release-slot-keeps-newest-ticket-over-delayed-old-release");
-				CancelAcceptedMainCapture();
-				context = {}; receivedMain = false;
+				CancelAcceptedMainCapture(desktop);
+				context.ResetWait(); receivedMain = false;
 				auto unseenMain = waitForMain(); unseenMain.Start();
 				const auto admittedTicket = capture.owner.Begin(target);
 				for (unsigned i = 0; i != 512; ++i)
-					check(EnqueueMainInteractionMessage(target, down, admittedTicket), "main-overflow-fill-admitted");
+					check(EnqueueMainInteractionMessage(desktop, target, down, admittedTicket), "main-overflow-fill-admitted");
 				const auto rejectedTicket = capture.owner.Begin(target);
-				check(!EnqueueMainInteractionMessage(target, down, rejectedTicket), "main-overflow-rejects-next-native-down");
+				check(!EnqueueMainInteractionMessage(desktop, target, down, rejectedTicket), "main-overflow-rejects-next-native-down");
 				// 原生拒绝路径立即按被拒票据释放，不能覆盖 mailbox 已准入的票据。
 				check(capture.owner.Retire(target, rejectedTicket), "rejected-main-down-releases-only-its-own-ticket");
 				(void)PumpSharedInteraction(context, InteractionClock::now());
@@ -2630,18 +3203,18 @@ namespace Inkeys::UI::Bar
 					&& capture.requests.back() == admittedTicket && capture.observedDowns.size() == 4,
 					"main-overflow-releases-exact-ticket-of-unconsumed-down");
 				check(!InteractionInputOverflowPending(), "main-overflow-barrier-completes-after-release-request");
-				activeMainGestureCaptureTicket.store(0, std::memory_order_release);
-				mainSliderCaptureTicket.store(0); mainColorPickerCaptureTicket.store(0);
-				retiredMainSliderCaptureTicket = retiredMainColorPickerCaptureTicket = mainGestureCaptureOrdinal = 0;
-				barUISet.barState.drawAttributeBar.thicknessSliderCapture = false;
-				barUISet.barState.drawAttributeBar.colorPickerPointerCapture = false;
-				context = {};
+				inputState.activeMainGestureCaptureTicket.store(0, std::memory_order_release);
+				inputState.mainSliderCaptureTicket.store(0); inputState.mainColorPickerCaptureTicket.store(0);
+				inputState.retiredMainSliderCaptureTicket = inputState.retiredMainColorPickerCaptureTicket = inputState.mainGestureCaptureOrdinal = 0;
+				desktop.barState.drawAttributeBar.thicknessSliderCapture = false;
+				desktop.barState.drawAttributeBar.colorPickerPointerCapture = false;
+				context.ResetWait();
 			}
 			{
 				// 合并回归运行真实 mailbox/续接/MouseGesture；不创建窗口或依赖全局按键状态。
 				struct ResetPointerTest
 				{
-					~ResetPointerTest() { FinishBarPointerSession(); Pointer::Testing::ResetProvider(false); }
+					~ResetPointerTest() { FinishBarPointerSession(DesktopBarInstance()); Pointer::Testing::ResetProvider(false); }
 				} resetPointer;
 				const auto packet = [](Pointer::Kind kind, DWORD time, std::uint64_t generation, POINT point)
 				{
@@ -2656,7 +3229,7 @@ namespace Inkeys::UI::Bar
 					input.message = sample.kind == Pointer::Kind::Down ? WM_LBUTTONDOWN
 						: sample.kind == Pointer::Kind::Up ? WM_LBUTTONUP : WM_MOUSEMOVE;
 					input.lbutton = sample.kind != Pointer::Kind::Up;
-					return EnqueueBarPointerSample(nullptr, input, sample, ticket, haptic);
+					return EnqueueBarPointerSample(desktop, nullptr, input, sample, ticket, haptic);
 				};
 				std::vector<Pointer::Sample> samples;
 				std::vector<std::uint64_t> tickets;
@@ -2665,20 +3238,20 @@ namespace Inkeys::UI::Bar
 					ExMessage input{};
 					for (;;)
 					{
-						if (!(co_await NextBarInteractionMessage(input, EM_MOUSE, nullptr))) co_return false;
+						if (!(co_await NextBarInteractionMessage(desktop, input, EM_MOUSE, nullptr))) co_return false;
 						if (IsBarPointerCancelMessage(input)) co_return false;
-						samples.push_back(barPointerLatest);
+						samples.push_back(inputState.barPointerLatest);
 						if (input.message == WM_LBUTTONDOWN)
 						{
-							BeginMainGestureCapture(); tickets.push_back(MainGestureCaptureTicket());
-							if (prepareRaw) PrepareBarMouseDragTracking();
-							if (dragging) BeginBarMouseDrag();
+							BeginMainGestureCapture(desktop); tickets.push_back(MainGestureCaptureTicket(desktop));
+							if (prepareRaw) PrepareBarMouseDragTracking(desktop);
+							if (dragging) BeginBarMouseDrag(desktop);
 						}
 						if (input.message == WM_LBUTTONUP) co_return true;
 					}
 				};
 				Pointer::Testing::ResetProvider(false);
-				context = {};
+				context.ResetWait();
 				auto click = readGesture(false, false); click.Start();
 				check(enqueue(packet(Pointer::Kind::Down, 100, 501, { -90000, 80000 }), 71)
 					&& enqueue(packet(Pointer::Kind::Up, 101, 501, { -90000, 80000 }), 71),
@@ -2689,7 +3262,7 @@ namespace Inkeys::UI::Bar
 					&& tickets == std::vector<std::uint64_t>{ 71 }, "pointer-mailbox-preserves-full-sample-and-capture");
 				{
 					// 实际 FIFO/续接保留同一笔 Down/Up 凭据；不创建窗口或调用触觉后端。
-					FinishBarPointerSession(); samples.clear(); tickets.clear(); context = {};
+					FinishBarPointerSession(desktop); samples.clear(); tickets.clear(); context.ResetWait();
 					Inkeys::Drawing::Draw3::Haptics::ClickMailbox feedback;
 					feedback.Start();
 					const auto feedbackContext = Inkeys::Drawing::Draw3::Haptics::ButtonContext(feedback.Run());
@@ -2714,36 +3287,36 @@ namespace Inkeys::UI::Bar
 					check(enqueue(down, 77, credential) && enqueue(up, 77, credential),
 						"pen-feedback-input-enqueues-value-and-capture-together");
 					(void)PumpSharedInteraction(context, InteractionClock::now());
-					const auto accepted = BarHaptics::AcceptedClick(barPointerHapticSession,
-						currentHapticMessage, barPointerLatest.kind == Pointer::Kind::Up ? WM_LBUTTONUP : 0, false);
+					const auto accepted = BarHaptics::AcceptedClick(inputState.barPointerHapticSession,
+						context.currentHapticMessage, inputState.barPointerLatest.kind == Pointer::Kind::Up ? WM_LBUTTONUP : 0, false);
 					check(penClick.Done() && accepted == credential && accepted
 						&& feedback.Publish(accepted, feedbackContext, 3002),
 						"pen-feedback-worker-consumes-same-down-up-credential-once");
-					ClearBarInteractionMessages(EM_MOUSE, nullptr);
+					ClearBarInteractionMessages(desktop, EM_MOUSE, nullptr);
 					check(feedback.Take(feedbackContext, 3003) == credential
 						&& !feedback.Publish(credential, feedbackContext, 3003),
 						"pen-feedback-normal-up-cleanup-keeps-accepted-click-and-deduplicates");
-					context = {}; samples.clear(); tickets.clear();
+					context.ResetWait(); samples.clear(); tickets.clear();
 					auto ordinary = readGesture(false, false); ordinary.Start();
 					++down.generation; up.generation = down.generation;
 					check(enqueue(down, 78) && enqueue(up, 78), "touch-without-pen-credential-still-enqueues");
 					(void)PumpSharedInteraction(context, InteractionClock::now());
-					check(ordinary.Done() && !barPointerHapticSession && !currentHapticMessage,
+					check(ordinary.Done() && !inputState.barPointerHapticSession && !context.currentHapticMessage,
 						"touch-without-pen-credential-cannot-inherit-previous-feedback");
-					FinishBarPointerSession(); context = {}; samples.clear(); tickets.clear();
+					FinishBarPointerSession(desktop); context.ResetWait(); samples.clear(); tickets.clear();
 					auto cancelledSource = std::make_shared<Inkeys::Drawing::Draw3::Haptics::ClickSource>();
 					auto cancelled = readGesture(false, false); cancelled.Start(); ++down.generation;
 					check(enqueue(down, 79, cancelledSource), "pen-feedback-cancellable-down-enqueues");
 					(void)PumpSharedInteraction(context, InteractionClock::now());
-					ExMessage cancellation{}; MakeBarPointerCancel(cancellation);
-					check(!cancelledSource->valid && !barPointerHapticSession && !currentHapticMessage,
+					ExMessage cancellation{}; MakeBarPointerCancel(desktop, cancellation);
+					check(!cancelledSource->valid && !inputState.barPointerHapticSession && !context.currentHapticMessage,
 						"pen-feedback-worker-cancel-invalidates-in-flight-credential");
 				}
-				FinishBarPointerSession(); samples.clear(); tickets.clear(); context = {};
+				FinishBarPointerSession(desktop); samples.clear(); tickets.clear(); context.ResetWait();
 				auto source = readGesture(false, false); source.Start();
 				check(enqueue(packet(Pointer::Kind::Down, 200, 502, { 10, 20 }), 72), "pointer-queued-source-admission");
-				check(barPointerMouse.BeginTouch(90), "pointer-touch-replaces-before-queued-mouse-consumption");
-				barPointerMouse.EndTouch(90);
+				check(inputState.barPointerMouse.BeginTouch(90), "pointer-touch-replaces-before-queued-mouse-consumption");
+				inputState.barPointerMouse.EndTouch(90);
 				check(enqueue(packet(Pointer::Kind::Up, 201, 502, { 10, 20 }), 72), "pointer-stale-up-enqueued");
 				(void)PumpSharedInteraction(context, InteractionClock::now());
 				check(!source.Done() && samples.empty(), "pointer-retired-source-does-not-revive-from-mailbox");
@@ -2753,7 +3326,7 @@ namespace Inkeys::UI::Bar
 				check(source.Done() && samples.size() == 2 && tickets == std::vector<std::uint64_t>{ 73 },
 					"pointer-replacement-keeps-next-down-up-and-ticket");
 
-				FinishBarPointerSession(); samples.clear(); tickets.clear(); context = {};
+				FinishBarPointerSession(desktop); samples.clear(); tickets.clear(); context.ResetWait();
 				Pointer::Testing::ResetProvider(true); Pointer::Testing::SetClock(1000);
 				auto rawDown = packet(Pointer::Kind::Down, 1000, 0, { 40, 50 });
 				rawDown.device = 7; Pointer::Testing::PublishMouse(rawDown);
@@ -2768,7 +3341,7 @@ namespace Inkeys::UI::Bar
 				(void)PumpSharedInteraction(context, InteractionClock::now());
 				check(candidate.Done() && samples.size() == 2, "pointer-candidate-native-up-still-completes");
 
-				FinishBarPointerSession(); samples.clear(); tickets.clear(); context = {};
+				FinishBarPointerSession(desktop); samples.clear(); tickets.clear(); context.ResetWait();
 				Pointer::Testing::ResetProvider(true); Pointer::Testing::SetClock(2000);
 				rawDown = packet(Pointer::Kind::Down, 2000, 0, { 60, 70 }); rawDown.device = 7;
 				Pointer::Testing::PublishMouse(rawDown);
@@ -2781,7 +3354,7 @@ namespace Inkeys::UI::Bar
 				check(drag.Done() && samples.size() == 2 && samples[1].kind == Pointer::Kind::Up
 					&& samples[1].generation == 505 && samples[1].screen.x == 90000,
 					"pointer-raw-drag-up-preserves-native-identity-and-full-point");
-				context = {}; samples.clear(); tickets.clear();
+				context.ResetWait(); samples.clear(); tickets.clear();
 				auto next = readGesture(false, false); next.Start();
 				check(enqueue(packet(Pointer::Kind::Up, 2002, 505, { 60, 70 }), 75)
 					&& enqueue(packet(Pointer::Kind::Down, 2003, 506, { 60, 70 }), 76)
@@ -2789,14 +3362,14 @@ namespace Inkeys::UI::Bar
 				(void)PumpSharedInteraction(context, InteractionClock::now());
 				check(next.Done() && samples.size() == 2 && tickets == std::vector<std::uint64_t>{ 76 },
 					"pointer-late-native-up-does-not-complete-next-contact");
-				activeMainGestureCaptureTicket.store(0, std::memory_order_release);
-				CancelAcceptedMainCapture(); context = {};
+				inputState.activeMainGestureCaptureTicket.store(0, std::memory_order_release);
+				CancelAcceptedMainCapture(desktop); context.ResetWait();
 			}
-			check(ResetInteractionBusiness(), "business-service-starts-empty");
+			check(ResetInteractionBusiness(desktop), "business-service-starts-empty");
 			std::vector<unsigned> businessOrder;
 			std::promise<void> entered; auto enteredResult = entered.get_future();
-			const auto token = InteractionBusinessCancellation();
-			check(SubmitInteractionBusiness([&]
+			const auto token = InteractionBusinessCancellation(desktop);
+			check(SubmitInteractionBusiness(desktop, [&]
 			{
 				businessOrder.push_back(1); entered.set_value();
 				std::mutex mutex; std::condition_variable_any wake; std::unique_lock lock(mutex);
@@ -2805,12 +3378,12 @@ namespace Inkeys::UI::Bar
 			}, InteractionBusinessKind::Dialog), "cooperative-business-request-accepted");
 			check(enteredResult.wait_for(std::chrono::seconds(2)) == std::future_status::ready,
 				"business-drain-started");
-			check(SubmitInteractionBusiness([&] { businessOrder.push_back(3); }), "accepted-save-queued-after-modal-request");
+			check(SubmitInteractionBusiness(desktop, [&] { businessOrder.push_back(3); }), "accepted-save-queued-after-modal-request");
 			check(QueueInteractionComponentAction([&] { businessOrder.push_back(4); }), "external-action-queued-in-order");
-			CancelInteractionBusiness(); DrainInteractionBusiness();
+			CancelInteractionBusiness(desktop); DrainInteractionBusiness(desktop);
 			check(businessOrder == std::vector<unsigned>{ 1, 2, 3 }, "shutdown-cancels-dialog-drains-save-skips-pending-launch");
 			check(!QueueInteractionComponentAction([] {}), "shutdown-rejects-new-external-action");
-			check(ResetInteractionBusiness(), "business-context-fully-joined-before-reuse");
+			check(ResetInteractionBusiness(desktop), "business-context-fully-joined-before-reuse");
 			for (const auto [result, stopDuringDialog] : {
 				std::pair{ Inkeys::UI::MessageBox::Result::Ok, false },
 				std::pair{ Inkeys::UI::MessageBox::Result::Cancel, false },
@@ -2825,10 +3398,10 @@ namespace Inkeys::UI::Bar
 					std::atomic_uint closes = 0;
 				};
 				auto probe = std::make_shared<ModalProbe>(); auto started = probe->entered.get_future();
-				const auto cancellation = InteractionBusinessCancellation(); context = {};
+				const auto cancellation = InteractionBusinessCancellation(desktop); context.ResetWait();
 				auto confirm = [probe, result, cancellation]() -> InteractionTask<bool>
 				{
-					co_return co_await RunInteractionBusiness([probe, result, cancellation]
+					co_return co_await RunInteractionBusiness(DesktopBarInstance(), [probe, result, cancellation]
 					{
 						return RunMainCloseConfirmation(cancellation, [probe, result]
 						{
@@ -2842,17 +3415,17 @@ namespace Inkeys::UI::Bar
 					auto pending = confirm(); pending.Start();
 					check(started.wait_for(std::chrono::seconds(2)) == std::future_status::ready, "close-confirmation-business-enters");
 					ExMessage cancel{}; cancel.message = WM_CANCELMODE;
-					check(EnqueueMainInteractionMessage(nullptr, cancel), "modal-disable-enqueues-native-cancel");
+					check(EnqueueMainInteractionMessage(desktop, nullptr, cancel), "modal-disable-enqueues-native-cancel");
 					(void)PumpSharedInteraction(context, InteractionClock::now());
 					check(context.cancelled && pending.Done() && probe->closes == 0, "modal-disable-retires-waiting-gesture-before-confirmation");
 					pending.Rethrow();
 				}
 				// 等待协程已销毁；业务仍持有确认请求，取消/X/失败及生命周期停止不得退出。
-				if (stopDuringDialog) CancelInteractionBusiness();
-				probe->released.set_value(); DrainInteractionBusiness();
+				if (stopDuringDialog) CancelInteractionBusiness(desktop);
+				probe->released.set_value(); DrainInteractionBusiness(desktop);
 				check(probe->closes == (result == Inkeys::UI::MessageBox::Result::Ok && !stopDuringDialog ? 1u : 0u),
 					"close-confirmation-commits-once-after-gesture-cancel-and-honors-lifecycle-stop");
-				context = {}; check(ResetInteractionBusiness(), "close-confirmation-business-resets-after-drain");
+				context.ResetWait(); check(ResetInteractionBusiness(desktop), "close-confirmation-business-resets-after-drain");
 			}
 			{
 				auto scope = CreateOffscreenInteractionWorker();
@@ -2904,7 +3477,7 @@ namespace Inkeys::UI::Bar
 		}
 		catch (...) { ++failures; std::fputs("[UI3Input] FAIL exception\n", stderr); }
 		ResetInteractionInputForTesting();
-		pendingMainInput.clear(); mainInteractionAwaitContext = previousContext;
+		inputState.pendingMainInput.clear(); boundWorkerContext = previousContext;
 		std::fprintf(stderr, "[UI3Input] %s: production mailbox/dispatcher/continuation/deadline/cancel\n",
 			failures ? "FAIL" : "PASS");
 		return failures ? 1 : 0;
@@ -2912,59 +3485,60 @@ namespace Inkeys::UI::Bar
 
 }
 
-void ClearBarInteractionMessages(BYTE filter, HWND)
+void ClearBarInteractionMessages(BarUISetClass& barOwner, BYTE filter, HWND)
 {
 	Inkeys::UI::Bar::ObserveAuthorizedFixtureClear(filter, 0);
 	// 正常 Up 后的清理不撤销已接受、等待 owner 消费的反馈。
-	if (barPointerLatest.kind != Pointer::Kind::Up && barPointerHapticSession)
-		barPointerHapticSession->valid.store(false, std::memory_order_release);
-	currentHapticMessage.reset();
+	if (barOwner.interaction->barPointerLatest.kind != Pointer::Kind::Up && barOwner.interaction->barPointerHapticSession)
+		barOwner.interaction->barPointerHapticSession->valid.store(false, std::memory_order_release);
+	if (auto* context = CurrentWorkerContext(barOwner)) context->currentHapticMessage.reset();
 	// 只退休本次会话；不能清掉 mailbox 中下一次 Down 或另一来源的输入。
-	FinishBarPointerSession();
+	FinishBarPointerSession(barOwner);
 }
 
-void QueueBarThicknessSliderEnd(HWND, std::uint64_t ticket)
+void QueueBarThicknessSliderEnd(BarUISetClass& barOwner, HWND, std::uint64_t ticket)
 {
-	std::lock_guard lock(mainAttributeCaptureMutex);
-	if (ticket && activeMainGestureCaptureTicket.load(std::memory_order_acquire) == ticket
-		&& mainGestureCaptureOrdinal)
-		barPointerRequestedCancel.store(mainGestureCaptureOrdinal, std::memory_order_release);
+	std::lock_guard lock(barOwner.interaction->mainAttributeCaptureMutex);
+	if (ticket && barOwner.interaction->activeMainGestureCaptureTicket.load(std::memory_order_acquire) == ticket
+		&& barOwner.interaction->mainGestureCaptureOrdinal)
+		barOwner.pointerCancellation.requestedOrdinal.store(barOwner.interaction->mainGestureCaptureOrdinal, std::memory_order_release);
 }
 
-void QueueBarColorPickerEnd(HWND window, std::uint64_t ticket)
+void QueueBarColorPickerEnd(BarUISetClass& barOwner, HWND window, std::uint64_t ticket)
 {
-	QueueBarThicknessSliderEnd(window, ticket);
+	QueueBarThicknessSliderEnd(barOwner, window, ticket);
 }
 
 namespace
 {
-	LRESULT ApplyMainAttributeCapture(HWND window, UINT message, WPARAM action, LPARAM value) noexcept
+	LRESULT ApplyMainAttributeCapture(BarUISetClass& barOwner, HWND window, UINT message, WPARAM action, LPARAM value) noexcept
 	{
+		auto& inputState = *barOwner.interaction;
 		const auto ticket = static_cast<std::uint64_t>(value);
 		if (!ticket) return 0;
 		const bool slider = message == BarThicknessSliderCaptureMessage;
 		if (!slider && message != BarColorPickerCaptureMessage) return 0;
 		{
-			std::lock_guard lock(mainAttributeCaptureMutex);
-			auto& attribute = slider ? mainSliderCaptureTicket : mainColorPickerCaptureTicket;
-			auto& retired = slider ? retiredMainSliderCaptureTicket : retiredMainColorPickerCaptureTicket;
-			auto& captured = slider ? barUISet.barState.drawAttributeBar.thicknessSliderCapture
-				: barUISet.barState.drawAttributeBar.colorPickerPointerCapture;
+			std::lock_guard lock(inputState.mainAttributeCaptureMutex);
+			auto& attribute = slider ? inputState.mainSliderCaptureTicket : inputState.mainColorPickerCaptureTicket;
+			auto& retired = slider ? inputState.retiredMainSliderCaptureTicket : inputState.retiredMainColorPickerCaptureTicket;
+			auto& captured = slider ? barOwner.barState.drawAttributeBar.thicknessSliderCapture
+				: barOwner.barState.drawAttributeBar.colorPickerPointerCapture;
 			if (action == BarThicknessSliderCaptureStart)
 			{
 				// Down 已在原生 owner 建立捕获并签发票据；这里只确认 FIFO 的逻辑接触，绝不跨线程发同步消息。
-				if (retired == ticket || !UpdateMainAttributeCapture(attribute, ticket, true)) return 0;
+				if (retired == ticket || !UpdateMainAttributeCapture(barOwner, attribute, ticket, true)) return 0;
 				captured = true;
 				return 1;
 			}
-			const bool changed = UpdateMainAttributeCapture(attribute, ticket, false);
-			if (!changed && activeMainGestureCaptureTicket.load(std::memory_order_acquire) != ticket) return 0;
+			const bool changed = UpdateMainAttributeCapture(barOwner, attribute, ticket, false);
+			if (!changed && inputState.activeMainGestureCaptureTicket.load(std::memory_order_acquire) != ticket) return 0;
 			retired = ticket; // 即使取消先于 Start，也不能让延迟的 Start 复活该票据。
 			if (changed) captured = false;
 		}
 		// 原生释放继续回到窗口 owner，精确票据保证旧 Stop 不会释放下一次 Down。
-		RequestMainCaptureRelease(window, ticket);
-		if (action == BarThicknessSliderCaptureCancel) QueueBarThicknessSliderEnd(window, ticket);
+		RequestMainCaptureRelease(barOwner, window, ticket);
+		if (action == BarThicknessSliderCaptureCancel) QueueBarThicknessSliderEnd(barOwner, window, ticket);
 		return 0;
 	}
 }
@@ -2974,7 +3548,7 @@ namespace
 
 namespace
 {
-	void ProcessBarTooltipTimer(HWND hWnd, WPARAM wParam)
+	void ProcessBarTooltipTimer(BarUISetClass& barOwner, HWND hWnd, WPARAM wParam)
 	{
 		bool annotation =
 			wParam == BarThicknessAnnotationTooltipGraceTimerId;
@@ -2983,7 +3557,7 @@ namespace
 			: BarThicknessOverflowTooltipGraceTimerId;
 		KillTimer(hWnd, timerId);
 
-		auto& drawAttribute = barUISet.barState.drawAttributeBar;
+		auto& drawAttribute = barOwner.barState.drawAttributeBar;
 		IdtAtomic<bool>& grace = annotation
 			? drawAttribute.thicknessAnnotationHoverGrace
 			: drawAttribute.thicknessOverflowHoverGrace;
@@ -3002,18 +3576,18 @@ namespace
 
 		POINT point{};
 		bool pointAvailable = ReadBarPointerPosition(&point)
-			&& BarScreenToLayout(point);
+			&& BarScreenToLayout(barOwner, point);
 		if (pointAvailable)
-			point.y = barUISet.BottomDockRigidHitTestY(point.y);
-		auto infoHit = barUISet.shapeMap[annotation
+			point.y = barOwner.BottomDockRigidHitTestY(point.y);
+		auto infoHit = barOwner.shapeMap[annotation
 			? BarUISetShapeEnum::DrawAttributeBar_ThicknessAnnotationInfoHit
 			: BarUISetShapeEnum::DrawAttributeBar_ThicknessOverflowInfoHit];
-		auto popup = barUISet.shapeMap[annotation
+		auto popup = barOwner.shapeMap[annotation
 			? BarUISetShapeEnum::DrawAttributeBar_ThicknessAnnotationPopup
 			: BarUISetShapeEnum::DrawAttributeBar_ThicknessOverflowPopup];
 		const auto stateMode = GetStateModeSnapshot();
-			bool available = barUISet.barState.drawAttribute
-				&& !barUISet.barState.fold
+			bool available = barOwner.barState.drawAttribute
+				&& !barOwner.barState.fold
 				&& (annotation
 					? static_cast<bool>(drawAttribute.penTypeMenuOpen)
 						&& !stateMode.laserActive
@@ -3022,26 +3596,26 @@ namespace
 					: static_cast<bool>(
 						drawAttribute.thicknessOverflowHintPresent));
 			// 颜色选择器盖住下方控件时，宽限期计时器也不得再把悬停还给滑块/提示。
-			auto colorPickerPanel = barUISet.colorPicker.Shape(ColorPickerPart::Panel);
+			auto colorPickerPanel = barOwner.colorPicker.Shape(ColorPickerPart::Panel);
 			bool colorPickerOccludes = pointAvailable
-				&& barUISet.barState.drawAttributeBar.colorPickerOpen
+				&& barOwner.barState.drawAttributeBar.colorPickerOpen
 				&& colorPickerPanel
-				&& IsPresentedBarVisualHit(barUISet, colorPickerPanel, point.x, point.y);
+				&& IsPresentedBarVisualHit(barOwner, colorPickerPanel, point.x, point.y);
 			bool pointerInside = pointAvailable && available
 				&& !colorPickerOccludes
-				&& ((infoHit && IsPresentedBarVisualHit(barUISet, infoHit, point.x, point.y))
-					|| (popupInteractive && popup && IsPresentedBarVisualHit(barUISet, popup, point.x, point.y)));
+				&& ((infoHit && IsPresentedBarVisualHit(barOwner, infoHit, point.x, point.y))
+					|| (popupInteractive && popup && IsPresentedBarVisualHit(barOwner, popup, point.x, point.y)));
 			bool changed = static_cast<bool>(hover) != pointerInside;
 			hover = pointerInside;
 
-			auto sliderHit = barUISet.shapeMap[
+			auto sliderHit = barOwner.shapeMap[
 				BarUISetShapeEnum::DrawAttributeBar_ThicknessSliderHit];
 			bool sliderAvailable = stateMode.StateModeSelect
 				== StateModeSelectEnum::IdtPen
-				&& barUISet.barState.drawAttribute && !barUISet.barState.fold
+				&& barOwner.barState.drawAttribute && !barOwner.barState.fold
 				&& GetBarThicknessSliderRange(
 					stateMode.Pen.ModeSelect,
-					barUISet.barStyle.dpiZoom, stateMode).supported;
+					barOwner.barStyle.dpiZoom, stateMode).supported;
 			bool sliderHover = sliderAvailable
 				&& drawAttribute.thicknessViewMode
 					!= ThicknessViewMode::FineDial
@@ -3049,11 +3623,11 @@ namespace
 				&& !colorPickerOccludes
 				&& !pointerInside
 				&& pointAvailable
-				&& ((sliderHit && IsPresentedBarVisualHit(barUISet, sliderHit, point.x, point.y))
+				&& ((sliderHit && IsPresentedBarVisualHit(barOwner, sliderHit, point.x, point.y))
 					|| IsBarThicknessPreviewPopupHit(
-						barUISet, point.x, point.y)
+						barOwner, point.x, point.y)
 					|| IsBarThicknessPrecisionDragHit(
-						barUISet, point.x, point.y));
+						barOwner, point.x, point.y));
 		if (static_cast<bool>(drawAttribute.thicknessSliderHover)
 			!= sliderHover)
 		{
@@ -3071,32 +3645,32 @@ namespace
 				drawAttribute.thicknessViewMode = ThicknessViewMode::Preview;
 			changed = true;
 		}
-		if (changed) barUISet.UpdateRendering(false);
+		if (changed) barOwner.UpdateRendering(false);
 		return;
 	}
-	void ProcessBarPointerLeave()
+	void ProcessBarPointerLeave(BarUISetClass& barOwner)
 	{
 		// 离开窗口即收起小尺寸悬停提示。
-		PublishBarHoverHintSource(false, POINT{}, nullptr);
-		if (barUISet.geometryAttribute.ResetPointerFeedback()) barUISet.UpdateRendering(false);
-		barUISet.statusIndicator.ResetPointerFeedback();
-		const auto idle = Inkeys::UI::Bar::SnapshotPptIdleInput();
-		UpdatePptIdleInput(false, idle.pressed);
-		if (barUISet.eraserAttribute.ResetPointerFeedback()) barUISet.UpdateRendering(false);
-		if (barUISet.recallAttribute.ResetPointerFeedback()) barUISet.UpdateRendering(false);
+		PublishBarHoverHintSource(barOwner, false, POINT{}, nullptr);
+		if (barOwner.geometryAttribute.ResetPointerFeedback()) barOwner.UpdateRendering(false);
+		barOwner.statusIndicator.ResetPointerFeedback();
+		const auto idle = Inkeys::UI::Bar::SnapshotPptIdleInput(barOwner);
+		UpdatePptIdleInput(barOwner, false, idle.pressed);
+		if (barOwner.eraserAttribute.ResetPointerFeedback()) barOwner.UpdateRendering(false);
+		if (barOwner.recallAttribute.ResetPointerFeedback()) barOwner.UpdateRendering(false);
 		// 原生窗口线程统一处理离开反馈，解除边缘光效的重新激活限制。
 		Inkeys::UI::Bar::NotifyBorderCursorSurfacePointerLeft();
-		if (barUISet.barState.drawAttributeBar.thicknessSliderHover
-			&& !barUISet.barState.drawAttributeBar.thicknessSliderPinned
-			&& !barUISet.barState.drawAttributeBar.thicknessSliderPressed
-			&& !barUISet.barState.drawAttributeBar.thicknessSliderDragging)
+		if (barOwner.barState.drawAttributeBar.thicknessSliderHover
+			&& !barOwner.barState.drawAttributeBar.thicknessSliderPinned
+			&& !barOwner.barState.drawAttributeBar.thicknessSliderPressed
+			&& !barOwner.barState.drawAttributeBar.thicknessSliderDragging)
 		{
-			barUISet.barState.drawAttributeBar.thicknessSliderHover = false;
-			if (barUISet.barState.drawAttributeBar.thicknessViewMode
+			barOwner.barState.drawAttributeBar.thicknessSliderHover = false;
+			if (barOwner.barState.drawAttributeBar.thicknessViewMode
 				== ThicknessViewMode::Slider)
-				barUISet.barState.drawAttributeBar.thicknessViewMode =
+				barOwner.barState.drawAttributeBar.thicknessViewMode =
 					ThicknessViewMode::Preview;
-			barUISet.UpdateRendering(false);
+			barOwner.UpdateRendering(false);
 		}
 		return;
 
@@ -3106,101 +3680,114 @@ namespace
 
 namespace
 {
-	bool voluntaryBarCaptureRelease = false;
-	std::uint64_t AcquireBarNativeCapture(HWND window,Pointer::Touch::Identity route)
+	std::uint64_t DesktopBarCapture::Acquire(std::uint64_t)
 	{
+		auto& inputState = *barOwner.interaction;
 		const auto captureBefore=route?GetCapture():nullptr;
-		const auto ticketBefore=route?mainNativeCaptureOwnership.Current(window):0;
+		const auto ticketBefore=route?inputState.mainNativeCaptureOwnership.Current(window):0;
 		SetCapture(window);
-		if(route&&!barTouchContext.Current(route)){
-			if(Pointer::Touch::ShouldRollbackPreparingCapture(barTouchContext,route,captureBefore,GetCapture(),ticketBefore,mainNativeCaptureOwnership.Current(window))){
-				voluntaryBarCaptureRelease=true;ReleaseCapture();voluntaryBarCaptureRelease=false;
+		if(route&&!inputState.barTouchContext.Current(route)){
+			if(Pointer::Touch::ShouldRollbackPreparingCapture(inputState.barTouchContext,route,captureBefore,GetCapture(),ticketBefore,inputState.mainNativeCaptureOwnership.Current(window))){
+				inputState.voluntaryBarCaptureRelease=true;ReleaseCapture();inputState.voluntaryBarCaptureRelease=false;
 			}
 			return 0;
 		}
 		const auto captured=GetCapture();
-		const auto ticket=captured == window ? mainNativeCaptureOwnership.Begin(window) : 0;
-		UiDiag::Log("bar",window,"capture_acquire",ticket?"acquired":"not_captured",WM_LBUTTONDOWN,nullptr,"capture=%p ticket=%llu channel=0x%llx",captured,static_cast<unsigned long long>(ticket),static_cast<unsigned long long>(barPointerMouse.DiagnosticId()));
+		const auto ticket=captured == window ? inputState.mainNativeCaptureOwnership.Begin(window) : 0;
+		UiDiag::Log("bar",window,"capture_acquire",ticket?"acquired":"not_captured",WM_LBUTTONDOWN,nullptr,"capture=%p ticket=%llu channel=0x%llx",captured,static_cast<unsigned long long>(ticket),static_cast<unsigned long long>(inputState.barPointerMouse.DiagnosticId()));
 		return ticket;
 	}
-	void ReleaseBarNativeCapture(HWND window, std::uint64_t ticket)
+	void DesktopBarCapture::Release(std::uint64_t ticket)
 	{
-		if (!mainNativeCaptureOwnership.Retire(window, ticket) || GetCapture() != window) { UiDiag::Log("bar",window,"capture_release","ticket_or_owner_mismatch",WM_LBUTTONUP,nullptr,"ticket=%llu",static_cast<unsigned long long>(ticket)); return; }
-		voluntaryBarCaptureRelease = true;
+		if (!barOwner.interaction->mainNativeCaptureOwnership.Retire(window, ticket) || GetCapture() != window) { UiDiag::Log("bar",window,"capture_release","ticket_or_owner_mismatch",WM_LBUTTONUP,nullptr,"ticket=%llu",static_cast<unsigned long long>(ticket)); return; }
+		barOwner.interaction->voluntaryBarCaptureRelease = true;
 		ReleaseCapture();
 		UiDiag::Log("bar",window,"capture_release","released",WM_LBUTTONUP,nullptr,"ticket=%llu",static_cast<unsigned long long>(ticket));
-		voluntaryBarCaptureRelease = false;
+		barOwner.interaction->voluntaryBarCaptureRelease = false;
 	}
-	Pointer::Touch::Probe ProbeBarTouch(void*,const Pointer::Touch::Packet&)
+	std::uint64_t AcquireBarNativeCapture(BarUISetClass& owner, HWND window, Pointer::Touch::Identity route)
 	{
-		if(!IsWindowVisible(barTouchContext.window)||!IsWindowEnabled(barTouchContext.window)
+		return DesktopBarCapture(owner, window, route).Acquire(0);
+	}
+	void ReleaseBarNativeCapture(BarUISetClass& owner, HWND window, std::uint64_t ticket)
+	{
+		DesktopBarCapture(owner, window).Release(ticket);
+	}
+	Pointer::Touch::Probe ProbeBarTouch(void* opaque,const Pointer::Touch::Packet&)
+	{
+		auto& barOwner = *static_cast<BarUISetClass*>(opaque);
+		if(!IsWindowVisible(barOwner.interaction->barTouchContext.window)||!IsWindowEnabled(barOwner.interaction->barTouchContext.window)
 			||Inkeys::UI::Bar::CommittedPresentationAlpha()==0)return {};
 		// 触摸与鼠标同准入：系统已按分层窗口像素把这一指投给主栏，具体命中交给 worker 的同一套鼠标逻辑。
 		return {offSignal||Inkeys::UI::MessageBox::IsShowing()?Pointer::Touch::Hit::Blocked:Pointer::Touch::Hit::Accept,1};
 	}
-	void RetireBarTouchProducer(Pointer::Touch::Identity route)
+	void RetireBarTouchProducer(BarUISetClass& barOwner, Pointer::Touch::Identity route)
 	{
-		if(barProducerRoute!=route)return;
-		barPointerMouse.EndTouch(barTouchProducer.generation);
-		barTouchProducer={};barProducerRoute={};Inkeys::Inputs::SetKeyBoardDown(VK_LBUTTON,false);
+		if(barOwner.interaction->barProducerRoute!=route)return;
+		barOwner.interaction->barPointerMouse.EndTouch(barOwner.interaction->barTouchProducer.generation);
+		barOwner.interaction->barTouchProducer={};barOwner.interaction->barProducerRoute={};Inkeys::Inputs::SetKeyBoardDown(VK_LBUTTON,false);
 	}
-	bool DeliverBarTouch(void*,const Pointer::Touch::Packet& packet,Pointer::Touch::Identity route)
+	bool DeliverBarTouch(void* opaque,const Pointer::Touch::Packet& packet,Pointer::Touch::Identity route)
 	{
+		auto& barOwner = *static_cast<BarUISetClass*>(opaque);
+		auto& inputState = *barOwner.interaction;
 		const HWND hwnd=route.window;
 		const POINT hapticPoint{static_cast<LONG>(std::lround(packet.input.x/100.0)),static_cast<LONG>(std::lround(packet.input.y/100.0))};
 		const bool diagnostic=Inkeys::Drawing::Draw3::HapticDiagnostics::Enabled();
 		if(packet.kind==Pointer::Kind::Down){
-			const auto generation=++barTouchGeneration;
-			if(!barPointerMouse.BeginTouch(generation))return false;
-			barProducerRoute=route;
-			barTouchProducer={packet.input.hSource,packet.input.dwID,true,
+			const auto generation=++inputState.barTouchGeneration;
+			if(!inputState.barPointerMouse.BeginTouch(generation))return false;
+			inputState.barProducerRoute=route;
+			inputState.barTouchProducer={packet.input.hSource,packet.input.dwID,true,
 				(packet.input.dwFlags&TOUCHEVENTF_PRIMARY)!=0,packet.screen,generation};
 			const char* reason="none";BarHaptics::ContactTokens::MatchDiagnostics matches{};
 			{
-				std::lock_guard lock(barHapticMutex);
-				barTouchProducer.hapticToken=barHapticTokens.BindDown(packet.input,hapticPoint,GetTickCount64(),diagnostic?&reason:nullptr,diagnostic?&matches:nullptr);
-				barTouchProducer.haptic=barHapticTokens.Hold(barTouchProducer.hapticToken);
+				std::lock_guard lock(inputState.barHapticMutex);
+				inputState.barTouchProducer.hapticToken=inputState.barHapticTokens.BindDown(packet.input,hapticPoint,GetTickCount64(),diagnostic?&reason:nullptr,diagnostic?&matches:nullptr);
+				inputState.barTouchProducer.haptic=inputState.barHapticTokens.Hold(inputState.barTouchProducer.hapticToken);
 			}
-			if(diagnostic)Inkeys::Drawing::Draw3::HapticDiagnostics::Log("bar_touch","phase=down touch=%u flags=0x%lx mask=0x%lx source=%p time=%lu point=%ld,%ld token=%u match=%s candidates=%u/%u/%u/%u",packet.input.dwID,packet.input.dwFlags,packet.input.dwMask,packet.input.hSource,packet.input.dwTime,hapticPoint.x,hapticPoint.y,barTouchProducer.hapticToken,reason,matches.recent,matches.source,matches.time,matches.point);
+			if(diagnostic)Inkeys::Drawing::Draw3::HapticDiagnostics::Log("bar_touch","phase=down touch=%u flags=0x%lx mask=0x%lx source=%p time=%lu point=%ld,%ld token=%u match=%s candidates=%u/%u/%u/%u",packet.input.dwID,packet.input.dwFlags,packet.input.dwMask,packet.input.hSource,packet.input.dwTime,hapticPoint.x,hapticPoint.y,inputState.barTouchProducer.hapticToken,reason,matches.recent,matches.source,matches.time,matches.point);
 			Inkeys::Inputs::SetKeyBoardDown(VK_LBUTTON,true);
-		}else if(barProducerRoute!=route||!barTouchProducer.active)return false;
-		const auto ticket=packet.kind==Pointer::Kind::Down?AcquireBarNativeCapture(hwnd,route):mainNativeCaptureOwnership.Current(hwnd);
+		}else if(inputState.barProducerRoute!=route||!inputState.barTouchProducer.active)return false;
+		const auto ticket=packet.kind==Pointer::Kind::Down?AcquireBarNativeCapture(barOwner, hwnd,route):inputState.mainNativeCaptureOwnership.Current(hwnd);
 		// SetCapture 可同步取消旧 HWND；回到此处须复核本地代次和已呈现语义。
-		if(!barTouchContext.Current(route)||barProducerRoute!=route){ReleaseBarNativeCapture(hwnd,ticket);return false;}
+		if(!inputState.barTouchContext.Current(route)||inputState.barProducerRoute!=route){ReleaseBarNativeCapture(barOwner, hwnd,ticket);return false;}
 		if(packet.kind==Pointer::Kind::Down){
-			const auto probe=ProbeBarTouch(nullptr,packet);
-			if(probe.hit!=Pointer::Touch::Hit::Accept||probe.semantic!=barTouchContext.semantic){ReleaseBarNativeCapture(hwnd,ticket);return false;}
+			const auto probe=ProbeBarTouch(opaque,packet);
+			if(probe.hit!=Pointer::Touch::Hit::Accept||probe.semantic!=inputState.barTouchContext.semantic){ReleaseBarNativeCapture(barOwner, hwnd,ticket);return false;}
 		}else{
-			const auto before=barTouchProducer.hapticToken;const char* reason="none";
+			const auto before=inputState.barTouchProducer.hapticToken;const char* reason="none";
 			{
-				std::lock_guard lock(barHapticMutex);
-				barTouchProducer.hapticToken=barHapticTokens.Touch(before,packet.input,hapticPoint,packet.kind==Pointer::Kind::Up,diagnostic?&reason:nullptr);
+				std::lock_guard lock(inputState.barHapticMutex);
+				inputState.barTouchProducer.hapticToken=inputState.barHapticTokens.Touch(before,packet.input,hapticPoint,packet.kind==Pointer::Kind::Up,diagnostic?&reason:nullptr);
 			}
-			if(diagnostic&&(packet.kind==Pointer::Kind::Up||(before&&!barTouchProducer.hapticToken)))Inkeys::Drawing::Draw3::HapticDiagnostics::Log("bar_touch","phase=%s touch=%u flags=0x%lx mask=0x%lx source=%p time=%lu point=%ld,%ld token_before=%u token=%u match=%s",packet.kind==Pointer::Kind::Up?"up":"move",packet.input.dwID,packet.input.dwFlags,packet.input.dwMask,packet.input.hSource,packet.input.dwTime,hapticPoint.x,hapticPoint.y,before,barTouchProducer.hapticToken,reason);
+			if(diagnostic&&(packet.kind==Pointer::Kind::Up||(before&&!inputState.barTouchProducer.hapticToken)))Inkeys::Drawing::Draw3::HapticDiagnostics::Log("bar_touch","phase=%s touch=%u flags=0x%lx mask=0x%lx source=%p time=%lu point=%ld,%ld token_before=%u token=%u match=%s",packet.kind==Pointer::Kind::Up?"up":"move",packet.input.dwID,packet.input.dwFlags,packet.input.dwMask,packet.input.hSource,packet.input.dwTime,hapticPoint.x,hapticPoint.y,before,inputState.barTouchProducer.hapticToken,reason);
 		}
-		barTouchProducer.point=packet.screen;
+		inputState.barTouchProducer.point=packet.screen;
 		Pointer::Sample sample;sample.source=Pointer::Source::Touch;sample.kind=packet.kind;
 		sample.screen=packet.screen;sample.messageTime=packet.messageTime;sample.tick=packet.tick;
-		sample.generation=barTouchProducer.generation;sample.device=reinterpret_cast<std::uintptr_t>(packet.input.hSource);sample.contact=packet.input.dwID;
+		sample.generation=inputState.barTouchProducer.generation;sample.device=reinterpret_cast<std::uintptr_t>(packet.input.hSource);sample.contact=packet.input.dwID;
 		ExMessage translated{};translated.message=packet.kind==Pointer::Kind::Down?WM_LBUTTONDOWN:packet.kind==Pointer::Kind::Up?WM_LBUTTONUP:WM_MOUSEMOVE;
 		translated.x=static_cast<short>(clamp<LONG>(sample.screen.x,SHRT_MIN,SHRT_MAX));translated.y=static_cast<short>(clamp<LONG>(sample.screen.y,SHRT_MIN,SHRT_MAX));translated.lbutton=packet.kind!=Pointer::Kind::Up;
-		const bool accepted=EnqueueBarPointerSample(hwnd,translated,sample,ticket,barTouchProducer.haptic);
-		UiDiag::Log("bar",hwnd,"touch_enqueue",accepted?"accepted":"queue_rejected",translated.message,&sample,"origin=%p registration=%llu route_generation=%llu ticket=%llu haptic_token=%u",packet.origin,static_cast<unsigned long long>(route.registration),static_cast<unsigned long long>(route.generation),static_cast<unsigned long long>(ticket),barTouchProducer.hapticToken);
-		if(packet.kind==Pointer::Kind::Up){RetireBarTouchProducer(route);ReleaseBarNativeCapture(hwnd,ticket);}
+		const bool accepted=EnqueueBarPointerSample(barOwner, hwnd,translated,sample,ticket,inputState.barTouchProducer.haptic);
+		UiDiag::Log("bar",hwnd,"touch_enqueue",accepted?"accepted":"queue_rejected",translated.message,&sample,"origin=%p registration=%llu route_generation=%llu ticket=%llu haptic_token=%u",packet.origin,static_cast<unsigned long long>(route.registration),static_cast<unsigned long long>(route.generation),static_cast<unsigned long long>(ticket),inputState.barTouchProducer.hapticToken);
+		if(packet.kind==Pointer::Kind::Up){RetireBarTouchProducer(barOwner, route);ReleaseBarNativeCapture(barOwner, hwnd,ticket);}
 		return accepted;
 	}
-	void CancelBarTouch(void*,Pointer::Touch::Identity route)
+	void CancelBarTouch(void* opaque,Pointer::Touch::Identity route)
 	{
-		if(barProducerRoute!=route)return;
+		auto& barOwner = *static_cast<BarUISetClass*>(opaque);
+		auto& inputState = *barOwner.interaction;
+		if(inputState.barProducerRoute!=route)return;
 		Pointer::Sample sample;sample.source=Pointer::Source::Touch;sample.kind=Pointer::Kind::Cancel;
-		sample.screen=barTouchProducer.point;sample.messageTime=barTouchContext.latest.messageTime;
-		sample.tick=Inkeys::Window::MessageDispatch::PostedTick(sample.messageTime);sample.generation=barTouchProducer.generation;
-		sample.device=reinterpret_cast<std::uintptr_t>(barTouchProducer.source);sample.contact=barTouchProducer.id;
-		if(barTouchProducer.haptic)barTouchProducer.haptic->valid.store(false,std::memory_order_release);
+		sample.screen=inputState.barTouchProducer.point;sample.messageTime=inputState.barTouchContext.latest.messageTime;
+		sample.tick=Inkeys::Window::MessageDispatch::PostedTick(sample.messageTime);sample.generation=inputState.barTouchProducer.generation;
+		sample.device=reinterpret_cast<std::uintptr_t>(inputState.barTouchProducer.source);sample.contact=inputState.barTouchProducer.id;
+		if(inputState.barTouchProducer.haptic)inputState.barTouchProducer.haptic->valid.store(false,std::memory_order_release);
 		ExMessage cancel{};cancel.message=WM_LBUTTONUP;cancel.x=static_cast<short>(clamp<LONG>(sample.screen.x,SHRT_MIN,SHRT_MAX));cancel.y=static_cast<short>(clamp<LONG>(sample.screen.y,SHRT_MIN,SHRT_MAX));
-		const auto ticket=mainNativeCaptureOwnership.Current(route.window);
-		(void)EnqueueBarPointerSample(route.window,cancel,sample,ticket,barTouchProducer.haptic);
-		RetireBarTouchProducer(route);ReleaseBarNativeCapture(route.window,ticket);
+		const auto ticket=inputState.mainNativeCaptureOwnership.Current(route.window);
+		(void)EnqueueBarPointerSample(barOwner, route.window,cancel,sample,ticket,inputState.barTouchProducer.haptic);
+		RetireBarTouchProducer(barOwner, route);ReleaseBarNativeCapture(barOwner, route.window,ticket);
 	}
 
 }
@@ -3208,27 +3795,59 @@ namespace
 namespace Inkeys::UI::Bar
 {
 	void RegisterNativeTouchInput(HWND hwnd)
-	{(void)Pointer::Touch::RegisterTarget(0,hwnd,barTouchContext,{ProbeBarTouch,DeliverBarTouch,CancelBarTouch},nullptr);}
+	{
+		auto& barOwner = DesktopBarInstance();
+		(void)Pointer::Touch::RegisterTarget(0, hwnd, barOwner.interaction->barTouchContext,
+			{ ProbeBarTouch, DeliverBarTouch, CancelBarTouch }, &barOwner);
+	}
+}
+
+LRESULT BarUISetClass::DesktopInputHost::CancelMode(BarUISetClass& barOwner, HWND hWnd)
+{
+	auto& inputState = *barOwner.interaction;
+	ExMessage cancel{}; cancel.message = WM_CANCELMODE; (void)EnqueueMainInteractionMessage(barOwner, hWnd, cancel, inputState.mainNativeCaptureOwnership.Current(hWnd));
+	// Whiteboard Exit 会通过 Window Service 广播取消消息，清掉 Bar 的捕获和浮层输入。
+	barOwner.ShutdownWindowInput(hWnd);
+	barOwner.UpdateRendering(false);
+	return 0;
+}
+LRESULT BarUISetClass::DesktopInputHost::CaptureChanged(BarUISetClass& barOwner, HWND hWnd)
+{
+	auto& inputState = *barOwner.interaction;
+	if (!inputState.voluntaryBarCaptureRelease)
+	{
+		// 原生捕获仅作兼容；失去捕获不能替 Raw/Touch 伪造成功抬手。
+		const auto ticket = inputState.mainNativeCaptureOwnership.Current(hWnd);
+		(void)inputState.mainNativeCaptureOwnership.Retire(hWnd, ticket);
+		std::lock_guard lock(inputState.mainAttributeCaptureMutex);
+		if (const auto attribute = inputState.mainColorPickerCaptureTicket.exchange(0)) inputState.retiredMainColorPickerCaptureTicket = attribute;
+		if (const auto attribute = inputState.mainSliderCaptureTicket.exchange(0)) inputState.retiredMainSliderCaptureTicket = attribute;
+		barOwner.barState.drawAttributeBar.colorPickerPointerCapture = false;
+		barOwner.barState.drawAttributeBar.thicknessSliderCapture = false;
+	}
+	return 0;
 }
 
 LRESULT CALLBACK barWindowMsgCallback(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
 {
-	UiDiag::Raw("bar", hWnd, msg, wParam, lParam, barPointerMouse.DiagnosticId());
+	auto& barOwner = DesktopBarInstance();
+	auto& inputState = *barOwner.interaction;
+	UiDiag::Raw("bar", hWnd, msg, wParam, lParam, inputState.barPointerMouse.DiagnosticId());
 	Pointer::Touch::DrainCancels();
 	if(msg==Pointer::Touch::CancelWakeMessage)return 0;
 	if(msg==WM_CANCELMODE||msg==WM_DESTROY||(msg==WM_SHOWWINDOW&&!wParam)
 		||msg==WM_DPICHANGED||msg==WM_DISPLAYCHANGE)Pointer::Touch::CancelWindow(hWnd);
-	if(msg==WM_CAPTURECHANGED&&!voluntaryBarCaptureRelease)Pointer::Touch::CancelTargetWindow(hWnd);
+	if(msg==WM_CAPTURECHANGED&&!inputState.voluntaryBarCaptureRelease)Pointer::Touch::CancelTargetWindow(hWnd);
 	if(msg==WM_DESTROY)Pointer::Touch::RetireTarget(hWnd);
-	if (const auto ticket = pendingMainNativeReleaseTicket.exchange(0, std::memory_order_acq_rel))
-		ReleaseBarNativeCapture(hWnd, ticket);
+	if (const auto ticket = inputState.pendingMainNativeReleaseTicket.exchange(0, std::memory_order_acq_rel))
+		ReleaseBarNativeCapture(barOwner, hWnd, ticket);
 	if (msg == BarInputReleaseCaptureMessage)
 	{
-		ReleaseBarNativeCapture(hWnd, static_cast<std::uint64_t>(wParam));
+		ReleaseBarNativeCapture(barOwner, hWnd, static_cast<std::uint64_t>(wParam));
 		return 0;
 	}
 	// 被动旁观 Pointer，仍沿原路径交给 DefWindowProc；不改变 capture 或光标。
-	ObserveBarHapticPointer(msg, wParam);
+	ObserveBarHapticPointer(barOwner, msg, wParam);
 	// 阶段1探针（INKEYS_POINTER_PROBE=1）：触觉旁观后，接触阶段 Pointer 不交 DefWindowProc；默认关闭。
 	if (UiDiag::Probe::Swallow("bar", hWnd, msg, wParam)) return 0;
 	// 手指/笔接触直接由 Pointer 进入业务（PointerMode）；返回 0 使系统不再派生 WM_TOUCH/兼容 Mouse。
@@ -3236,7 +3855,7 @@ LRESULT CALLBACK barWindowMsgCallback(HWND hWnd, UINT msg, WPARAM wParam, LPARAM
 	if (msg == WM_CREATE)
 	{
 		(void)Pointer::AttachRawMouse(hWnd);
-		barPointerMouse.SetWakeWindow(hWnd, BarPointerInputWakeMessage);
+		inputState.barPointerMouse.SetWakeWindow(hWnd, BarPointerInputWakeMessage);
 		// 只有现有窗口宿主选择消息队列；UI3 的通知与推进方不持有 HWND。
 		SetLightingPublisherWake([hWnd](std::uint64_t serial){
 			if(!PostMessage(hWnd,BarLightingPointerWakeMessage,static_cast<WPARAM>(serial),0)){
@@ -3252,27 +3871,20 @@ LRESULT CALLBACK barWindowMsgCallback(HWND hWnd, UINT msg, WPARAM wParam, LPARAM
 	}
 	if (msg == WM_DESTROY)
 	{
-		ExMessage cancel{}; cancel.message = WM_DESTROY; (void)EnqueueMainInteractionMessage(hWnd, cancel, mainNativeCaptureOwnership.Current(hWnd));
+		ExMessage cancel{}; cancel.message = WM_DESTROY; (void)EnqueueMainInteractionMessage(barOwner, hWnd, cancel, inputState.mainNativeCaptureOwnership.Current(hWnd));
 		SetLightingPublisherWake({});
-		barUISet.ShutdownWindowInput(hWnd);
+		barOwner.ShutdownWindowInput(hWnd);
 		Pointer::DetachRawMouse(hWnd);
 		return DefWindowProcW(hWnd, msg, wParam, lParam);
 	}
-	if (msg == WM_CANCELMODE)
-	{
-		ExMessage cancel{}; cancel.message = WM_CANCELMODE; (void)EnqueueMainInteractionMessage(hWnd, cancel, mainNativeCaptureOwnership.Current(hWnd));
-		// Whiteboard Exit 会通过 Window Service 广播取消消息，清掉 Bar 的捕获和浮层输入。
-		barUISet.ShutdownWindowInput(hWnd);
-		barUISet.UpdateRendering(false);
-		return 0;
-	}
+	if (msg == WM_CANCELMODE) return BarUISetClass::DesktopInputHost::CancelMode(barOwner, hWnd);
 	// 关闭后不允许迟到的计时器或 Raw Input 重新建立交互/追踪状态。
 	if (offSignal) return DefWindowProcW(hWnd, msg, wParam, lParam);
 	// 显式主题配置优先，WM_THEMECHANGED 继续走默认窗口处理但不改写 Bar 目标。
 	if (msg == WM_DPICHANGED || msg == WM_DISPLAYCHANGE || msg == WM_SETTINGCHANGE)
 	{
 		if (msg == WM_DPICHANGED)
-			barUISet.PublishWindowDpi(LOWORD(wParam));
+			barOwner.PublishWindowDpi(LOWORD(wParam));
 		else
 			(void)Inkeys::Display::Refresh(msg == WM_DISPLAYCHANGE
 				? Inkeys::Display::ChangeReason::Display
@@ -3281,7 +3893,7 @@ LRESULT CALLBACK barWindowMsgCallback(HWND hWnd, UINT msg, WPARAM wParam, LPARAM
 	}
 
 	if (msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN || msg == WM_MBUTTONDOWN)
-		BarAutoCollapseNativeDownSerial.fetch_add(1, std::memory_order_acq_rel);
+		inputState.BarAutoCollapseNativeDownSerial.fetch_add(1, std::memory_order_acq_rel);
 
 	switch (msg)
 	{
@@ -3294,7 +3906,7 @@ LRESULT CALLBACK barWindowMsgCallback(HWND hWnd, UINT msg, WPARAM wParam, LPARAM
 		if (Pointer::HandleRawMouse(lParam))
 		{
 			Inkeys::Drawing::Draw3::RecordCursorRawInput(lParam);
-			barUISet.RegisterBorderCursorLight(hWnd);
+			barOwner.RegisterBorderCursorLight(hWnd);
 		}
 		// 私有有序通道供交互线程消费，默认过程仍负责 HRAWINPUT 清理。
 		return DefWindowProcW(hWnd, msg, wParam, lParam);
@@ -3304,7 +3916,7 @@ LRESULT CALLBACK barWindowMsgCallback(HWND hWnd, UINT msg, WPARAM wParam, LPARAM
 	{
 		if (wParam == BarBorderCursorGraceTimerId)
 		{
-			barUISet.HandleBorderCursorGraceTimeout(hWnd);
+			barOwner.HandleBorderCursorGraceTimeout(hWnd);
 			return 0;
 		}
 
@@ -3312,8 +3924,8 @@ LRESULT CALLBACK barWindowMsgCallback(HWND hWnd, UINT msg, WPARAM wParam, LPARAM
 		{
 			// 浮窗静止时渲染线程在休眠。到期只唤醒一帧；提前触发则按剩余时间重装。
 			unsigned retryMs = 0;
-			if (barUISet.PollRecallChromeIdleTimer(retryMs))
-				barUISet.UpdateRendering(false);
+			if (barOwner.PollRecallChromeIdleTimer(retryMs))
+				barOwner.UpdateRendering(false);
 			else if (retryMs != 0)
 				SetTimer(hWnd, BarRecallChromeIdleTimerId, retryMs, nullptr);
 			else
@@ -3324,7 +3936,7 @@ LRESULT CALLBACK barWindowMsgCallback(HWND hWnd, UINT msg, WPARAM wParam, LPARAM
 			|| wParam == BarThicknessOverflowTooltipGraceTimerId)
 		{
 			ExMessage timer{}; timer.message = WM_TIMER; timer.category = EM_WINDOW; timer.wParam = wParam;
-			(void)EnqueueMainInteractionMessage(hWnd, timer);
+			(void)EnqueueMainInteractionMessage(barOwner, hWnd, timer);
 			return 0;
 		}
 		return DefWindowProcW(hWnd, msg, wParam, lParam);
@@ -3332,13 +3944,13 @@ LRESULT CALLBACK barWindowMsgCallback(HWND hWnd, UINT msg, WPARAM wParam, LPARAM
 
 	case BarBorderCursorSuspendMessage:
 	{
-		barUISet.SuspendBorderCursorTracking(hWnd, wParam != 0);
+		barOwner.SuspendBorderCursorTracking(hWnd, wParam != 0);
 		return 0;
 	}
 
 	case BarCanvasDrawingActivityMessage:
 	{
-		barUISet.HandleCanvasDrawingActivity(hWnd, wParam != 0);
+		barOwner.HandleCanvasDrawingActivity(hWnd, wParam != 0);
 		return 0;
 	}
 
@@ -3347,44 +3959,31 @@ LRESULT CALLBACK barWindowMsgCallback(HWND hWnd, UINT msg, WPARAM wParam, LPARAM
 		LightingPointerNotification notification;
 		if(!ReadLightingPointerNotification(static_cast<std::uint64_t>(wParam),notification))return 0;
 		if (notification.kind == LightingPointerEventKind::Entered)
-			barUISet.ActivateBorderCursorTracking(hWnd);
+			barOwner.ActivateBorderCursorTracking(hWnd);
 		else if(notification.kind == LightingPointerEventKind::Left)
 		{
 			// PageControl 的真实离开与 Bar 自身 WM_MOUSELEAVE 使用同一解锁语义。
 			{
-				lock_guard lock(barUISet.borderCursorLightMutex);
-				barUISet.borderCursorActivationBlockedUntilLeave = false;
+				lock_guard lock(barOwner.borderCursorLightMutex);
+				barOwner.borderCursorActivationBlockedUntilLeave = false;
 			}
-			barUISet.RegisterBorderCursorLight(hWnd);
+			barOwner.RegisterBorderCursorLight(hWnd);
 		}
-		else barUISet.RegisterBorderCursorLight(hWnd);
+		else barOwner.RegisterBorderCursorLight(hWnd);
 		return 0;
 	}
 
 	case BarThicknessSliderCaptureMessage:
 	case BarColorPickerCaptureMessage:
-		return ApplyMainAttributeCapture(hWnd, msg, wParam, lParam);
+		return ApplyMainAttributeCapture(barOwner, hWnd, msg, wParam, lParam);
 
 	case WM_CAPTURECHANGED:
-	{
-		if (!voluntaryBarCaptureRelease)
-		{
-			// 原生捕获仅作兼容；失去捕获不能替 Raw/Touch 伪造成功抬手。
-			const auto ticket = mainNativeCaptureOwnership.Current(hWnd);
-			(void)mainNativeCaptureOwnership.Retire(hWnd, ticket);
-			std::lock_guard lock(mainAttributeCaptureMutex);
-			if (const auto attribute = mainColorPickerCaptureTicket.exchange(0)) retiredMainColorPickerCaptureTicket = attribute;
-			if (const auto attribute = mainSliderCaptureTicket.exchange(0)) retiredMainSliderCaptureTicket = attribute;
-			barUISet.barState.drawAttributeBar.colorPickerPointerCapture = false;
-			barUISet.barState.drawAttributeBar.thicknessSliderCapture = false;
-		}
-		return 0;
-	}
+		return BarUISetClass::DesktopInputHost::CaptureChanged(barOwner, hWnd);
 
 	case WM_MOUSELEAVE:
 	{
 		ExMessage leave{}; leave.message = WM_MOUSELEAVE; leave.category = EM_WINDOW;
-		(void)EnqueueMainInteractionMessage(hWnd, leave);
+		(void)EnqueueMainInteractionMessage(barOwner, hWnd, leave);
 		return 0;
 	}
 
@@ -3422,9 +4021,9 @@ LRESULT CALLBACK barWindowMsgCallback(HWND hWnd, UINT msg, WPARAM wParam, LPARAM
 		if (Inkeys::Message::IsPointerGeneratedMouseMessage(
 			msg, static_cast<ULONG_PTR>(GetMessageExtraInfo())))
 		{ if(UiDiag::Enabled()) { UiDiag::ErrorScope diagnosticError; UiDiag::Log("bar",hWnd,"filter","pointer_promoted_mouse",msg,nullptr,"extra=0x%llx",static_cast<unsigned long long>(GetMessageExtraInfo())); } return 0; }
-		if (msg == WM_MOUSEMOVE) barUISet.ActivateBorderCursorTracking(hWnd);
+		if (msg == WM_MOUSEMOVE) barOwner.ActivateBorderCursorTracking(hWnd);
 		// 只在未按键的移动时注册，避免为持键手势新增离开语义。
-		if (msg == WM_MOUSEMOVE && Inkeys::UI::Bar::AppliedSizeMode() == BarSizeMode::Compact
+		if (msg == WM_MOUSEMOVE && barOwner.AppliedSizeMode() == BarSizeMode::Compact
 			&& !(wParam & (MK_LBUTTON | MK_RBUTTON | MK_MBUTTON)))
 		{
 			// 小尺寸悬停提示依赖离开事件收起；边缘光效关闭时原路径不注册 TME_LEAVE。
@@ -3455,7 +4054,7 @@ LRESULT CALLBACK barWindowMsgCallback(HWND hWnd, UINT msg, WPARAM wParam, LPARAM
 // UI 总集
 void BarUISetClass::CloseAnnotationTooltip()
 {
-	if (floating_window && IsWindow(floating_window))
+	if (!interaction->routed.load() && floating_window && IsWindow(floating_window))
 		KillTimer(floating_window, BarThicknessAnnotationTooltipGraceTimerId);
 	barState.drawAttributeBar.thicknessAnnotationHover = false;
 	barState.drawAttributeBar.thicknessAnnotationHoverGrace = false;
@@ -3465,7 +4064,7 @@ void BarUISetClass::CloseAnnotationTooltip()
 
 void BarUISetClass::CloseThicknessOverflowTooltip()
 {
-	if (floating_window && IsWindow(floating_window))
+	if (!interaction->routed.load() && floating_window && IsWindow(floating_window))
 		KillTimer(floating_window, BarThicknessOverflowTooltipGraceTimerId);
 	barState.drawAttributeBar.thicknessOverflowHover = false;
 	barState.drawAttributeBar.thicknessOverflowHoverGrace = false;
@@ -3520,16 +4119,17 @@ void BarUISetClass::CloseThicknessSlider(bool cancelCapture)
 		barState.drawAttributeBar.thicknessSliderHoldLocked = false;
 		barState.drawAttributeBar.thicknessSliderHoldProgress = 0.0f;
 
-		if (floating_window && IsWindow(floating_window)
+		if ((interaction->routed.load() || (specTarget.Kind() == FrameTargetKind::GdiCompatibleBitmap
+			&& floating_window && IsWindow(floating_window)))
 			&& (barState.drawAttributeBar.thicknessSliderCapture
 				|| (cancelCapture && gestureActive)))
 		{
-			ApplyMainAttributeCapture(floating_window, BarThicknessSliderCaptureMessage,
+			ApplyMainAttributeCapture(*this, floating_window, BarThicknessSliderCaptureMessage,
 				cancelCapture
 					? BarThicknessSliderCaptureCancel
 					: BarThicknessSliderCaptureStop,
-			static_cast<LPARAM>(mainInteractionAwaitContext ? MainGestureCaptureTicket()
-				: mainSliderCaptureTicket.load(std::memory_order_acquire)));
+			static_cast<LPARAM>(CurrentWorkerContext(*this) ? MainGestureCaptureTicket(*this)
+				: interaction->mainSliderCaptureTicket.load(std::memory_order_acquire)));
 	}
 	else barState.drawAttributeBar.thicknessSliderCapture = false;
 }
@@ -3547,16 +4147,17 @@ void BarUISetClass::CloseColorPicker(bool cancelCapture)
 	colorPicker.colorPickerHoldProgress = 0.0f;
 	colorPicker.colorPickerTonePress = false;
 	colorPicker.colorPickerClosePress = false;
-	if (floating_window && IsWindow(floating_window))
+	if (interaction->routed.load() || (specTarget.Kind() == FrameTargetKind::GdiCompatibleBitmap
+		&& floating_window && IsWindow(floating_window)))
 	{
 		if (picker.colorPickerPointerCapture || (cancelCapture && gestureActive))
 		{
-			ApplyMainAttributeCapture(floating_window, BarColorPickerCaptureMessage,
+			ApplyMainAttributeCapture(*this, floating_window, BarColorPickerCaptureMessage,
 				cancelCapture
 					? BarColorPickerCaptureCancel
 					: BarColorPickerCaptureStop,
-				static_cast<LPARAM>(mainInteractionAwaitContext ? MainGestureCaptureTicket()
-					: mainColorPickerCaptureTicket.load(std::memory_order_acquire)));
+				static_cast<LPARAM>(CurrentWorkerContext(*this) ? MainGestureCaptureTicket(*this)
+					: interaction->mainColorPickerCaptureTicket.load(std::memory_order_acquire)));
 			return;
 		}
 	}
@@ -3579,25 +4180,25 @@ void BarUISetClass::CollapseAuxiliaryPanels(bool cancelCapture)
 
 void BarUISetClass::ArmRecallChromeIdleTimer() noexcept
 {
-	if (!floating_window || !IsWindow(floating_window)) return;
+	if (interaction->routed.load() || !floating_window || !IsWindow(floating_window)) return;
 	SetTimer(floating_window, BarRecallChromeIdleTimerId,
 		static_cast<UINT>(Inkeys::UI::Bar::RecallChromeIdleSeconds * 1000.0), nullptr);
 }
 
 void BarUISetClass::DisarmRecallChromeIdleTimer() noexcept
 {
-	if (!floating_window || !IsWindow(floating_window)) return;
+	if (interaction->routed.load() || !floating_window || !IsWindow(floating_window)) return;
 	KillTimer(floating_window, BarRecallChromeIdleTimerId);
 }
 
 void BarUISetClass::ShutdownWindowInput(HWND hWnd)
 {
-	Inkeys::UI::Bar::ResetPptIdleInput();
-	Inkeys::UI::Bar::PublishPptIdleDeadline(std::chrono::steady_clock::time_point::max());
+	Inkeys::UI::Bar::ResetPptIdleInput(*this);
+	Inkeys::UI::Bar::PublishPptIdleDeadline(*this, std::chrono::steady_clock::time_point::max());
 	Pointer::Touch::CancelWindow(hWnd);
-	PublishBarPointerCancellation();
-	barPointerMouse.EndTouch(barTouchProducer.generation);
-	barTouchProducer = {};
+	PublishBarPointerCancellation(*this);
+	interaction->barPointerMouse.EndTouch(interaction->barTouchProducer.generation);
+	interaction->barTouchProducer = {};
 	if (!hWnd) return;
 
 	// 先撤销输入源，避免 ReleaseCapture 重入时继续向交互队列投递手势。
@@ -3608,7 +4209,7 @@ void BarUISetClass::ShutdownWindowInput(HWND hWnd)
 	geometryAttribute.StopCarousel();
 	barState.drawAttributeBar.thicknessSliderCapture = false;
 	barState.drawAttributeBar.colorPickerPointerCapture = false;
-	ReleaseBarNativeCapture(hWnd, mainNativeCaptureOwnership.Current(hWnd));
+	ReleaseBarNativeCapture(*this, hWnd, interaction->mainNativeCaptureOwnership.Current(hWnd));
 	SuspendBorderCursorTracking(hWnd);
 }
 
@@ -3744,19 +4345,20 @@ public:
 
 	static bool ReplayMoreLayoutPress(const shared_ptr<BarButtonClass>& button, const std::function<void()>& duringPress)
 	{
-		if (mainInteractionAwaitContext || !pendingMainInput.empty() || InteractionWorkerRunning()) return false;
-		Inkeys::UI::Bar::MainInteractionHandlerScope mainInput;
+		auto& desktop = DesktopBarInstance();
+		if (boundWorkerContext || !desktop.interaction->pendingMainInput.empty() || InteractionWorkerRunning()) return false;
+		Inkeys::UI::Bar::MainInteractionHandlerScope mainInput(desktop);
 		std::atomic<unsigned long long> pulse{ 0 };
-		BarInteractionSession session(::barUISet, pulse, {});
-		MainInteractionAwaitContext context;
+		BarInteractionSession session(desktop, pulse, {});
+		MainInteractionAwaitContext context{ &desktop };
 		struct Restore
 		{
-			~Restore() { mainInteractionAwaitContext = nullptr; pendingMainInput.clear(); }
+			~Restore() { boundWorkerContext = nullptr; DesktopBarInstance().interaction->pendingMainInput.clear(); }
 		} restore;
-		mainInteractionAwaitContext = &context;
+		boundWorkerContext = &context;
 		context.currentButtonHit = button;
 		context.currentHitFrozen = true;
-		context.currentLayoutGeneration = ::barUISet.barButtonSet.LayoutGeneration();
+		context.currentLayoutGeneration = desktop.barButtonSet.LayoutGeneration();
 		session.barState.moreExpanded = true;
 		session.msg.category = EM_MOUSE;
 		session.msg.message = WM_LBUTTONDOWN;
@@ -3774,7 +4376,7 @@ public:
 		up.main.lbutton = false;
 		up.mainButtonHit = button;
 		up.mainHitFrozen = true;
-		pendingMainInput.push_back(std::move(up));
+		desktop.interaction->pendingMainInput.push_back(std::move(up));
 		(void)PumpSharedInteraction(context, InteractionClock::now());
 		return press.Done();
 	}
@@ -3782,25 +4384,26 @@ public:
 	// 离屏夹具复用真实 Down/Up 协程与命中快照，不启动窗口或交互线程。
 	static bool ReplayDrawAttributeClick(BarUISetClass& owner, short x, short y, BarInteractionMemberAccess access)
 	{
-		if (mainInteractionAwaitContext || !pendingMainInput.empty() || InteractionWorkerRunning()) return false;
-		Inkeys::UI::Bar::MainInteractionHandlerScope mainInput;
+		if (boundWorkerContext || !owner.interaction->pendingMainInput.empty() || InteractionWorkerRunning()) return false;
+		Inkeys::UI::Bar::MainInteractionHandlerScope mainInput(owner);
 		std::atomic<unsigned long long> pulse{0};
 		BarInteractionSession session(owner, pulse, access);
-		MainInteractionAwaitContext context;
+		MainInteractionAwaitContext context{ &owner };
 		struct Restore
 		{
-			std::uint64_t revision = barPointerModeRevision;
+			BarUISetClass& owner;
+			std::uint64_t revision = owner.interaction->barPointerModeRevision;
 			~Restore()
 			{
-				mainInteractionAwaitContext = nullptr;
-				pendingMainInput.clear();
-				barPointerModeRevision = revision;
-				DrainInteractionBusiness(); // 保存结束后夹具才可恢复原路径。
+				boundWorkerContext = nullptr;
+				owner.interaction->pendingMainInput.clear();
+				owner.interaction->barPointerModeRevision = revision;
+				DrainInteractionBusiness(owner); // 保存结束后夹具才可恢复原路径。
 			}
-		} restore;
-		mainInteractionAwaitContext = &context;
+		} restore{ owner };
+		boundWorkerContext = &context;
 		const auto state = GetStateModeVersionedSnapshot();
-		barPointerModeRevision = state.revision;
+		owner.interaction->barPointerModeRevision = state.revision;
 		session.stateMode = state.state;
 		session.msg.category = EM_MOUSE;
 		session.msg.message = WM_LBUTTONDOWN;
@@ -3821,7 +4424,7 @@ public:
 			up.main = session.msg;
 			up.main.message = WM_LBUTTONUP;
 			up.main.lbutton = false;
-			pendingMainInput.push_back(std::move(up));
+			owner.interaction->pendingMainInput.push_back(std::move(up));
 			(void)PumpSharedInteraction(context, InteractionClock::now());
 			return press.Done() && press.operator co_await().await_resume() == BarInteractionStageResult::Consumed;
 		}
@@ -3836,7 +4439,7 @@ public:
 			using namespace Inkeys::Drawing::Draw3;
 			if (ProductRunning() || Inkeys::Window::GetService().Running()) return 2;
 			std::atomic<unsigned long long> clickPulse = 0;
-			BarInteractionSession session(::barUISet, clickPulse, {});
+			BarInteractionSession session(::DesktopBarInstance(), clickPulse, {});
 			auto& shared = session.barState.drawAttributeBar;
 			session.barStyle.dpiZoom = 1.0;
 			session.barState.fold = false;
@@ -4206,7 +4809,7 @@ public:
 				require(!session.PublishThicknessSliderCandidate(20.0, candidateRange, true)
 					&& shared.thicknessSliderCandidateWidth == 11.75,
 					"touch-preview-hold-lock-preserves-candidate");
-				::barUISet.CollapseAuxiliaryPanels(true);
+				session.barUISet.CollapseAuxiliaryPanels(true);
 				session.barState.drawAttribute = true;
 				require(!shared.thicknessPreviewDragging && shared.thicknessSliderCandidateWidth == 0.0
 					&& GetPenWidthMetrics(GetStateModeSnapshot()).resolvedWidthDip == 7.0
@@ -4444,8 +5047,8 @@ private:
 	}
 	bool HitPresentedButton(const BarButtonClass& button, const ExMessage& message)
 	{
-		if (mainInteractionAwaitContext && mainInteractionAwaitContext->currentHitFrozen)
-			return mainInteractionAwaitContext->currentButtonHit.get() == &button;
+		if (const auto* context = CurrentWorkerContext(barUISet); context && context->currentHitFrozen)
+			return context->currentButtonHit.get() == &button;
 		if (barUISet.barButtonSet.LayoutHitSuspended()) return false;
 		const double zoom = (std::max)(0.000001, barUISet.BottomDockPresentedSnapshot().zoom);
 		return barUISet.HitTestPresentedButton(button, message.x / zoom, message.y / zoom);
@@ -4453,55 +5056,55 @@ private:
 	// 按下时的布局代次：冻结命中取入队时的值，未冻结路径取当前值。
 	std::uint64_t PressLayoutGeneration() const
 	{
-		if (mainInteractionAwaitContext && mainInteractionAwaitContext->currentHitFrozen)
-			return mainInteractionAwaitContext->currentLayoutGeneration;
+		if (const auto* context = CurrentWorkerContext(barUISet); context && context->currentHitFrozen)
+			return context->currentLayoutGeneration;
 		return barUISet.barButtonSet.LayoutGeneration();
 	}
 	void SetButtonPressed(const shared_ptr<BarButtonClass>& retained, bool pressed)
 	{
 		if (!retained) return;
-		QueueInteractionVisualFeedback(retained.get(), 1, [retained, pressed]
+		QueueInteractionVisualFeedback(barUISet, retained.get(), 1, [owner = &barUISet, retained, pressed]
 		{
 			SetButtonPressedVisual(*retained, pressed);
-			Inkeys::UI::RenderPipeline::Request(Inkeys::UI::RenderPipeline::Client::Bar);
+			if (!owner->interaction->routed.load()) Inkeys::UI::RenderPipeline::Request(Inkeys::UI::RenderPipeline::Client::Bar);
 		});
 	}
 	void StartHover(UiPctClass* pct, UiColorClass* fill,
 		IdtAtomic<ButtonHoverStageEnum>* stage)
 	{
-		QueueInteractionVisualFeedback(pct, 0, [pct, fill, stage]
+		QueueInteractionVisualFeedback(barUISet, pct, 0, [owner = &barUISet, pct, fill, stage]
 		{
 			if (Inkeys::UI::UI3::StartButtonHoverVisual(pct, fill, stage))
-				Inkeys::UI::RenderPipeline::Request(Inkeys::UI::RenderPipeline::Client::Bar);
+				if (!owner->interaction->routed.load()) Inkeys::UI::RenderPipeline::Request(Inkeys::UI::RenderPipeline::Client::Bar);
 		});
 	}
 	void StopHover(UiPctClass* pct, UiColorClass* fill,
 		IdtAtomic<ButtonHoverStageEnum>* stage, bool immediate, bool preserveVisual = false)
 	{
-		QueueInteractionVisualFeedback(pct, 0, [pct, fill, stage, immediate, preserveVisual]
+		QueueInteractionVisualFeedback(barUISet, pct, 0, [owner = &barUISet, pct, fill, stage, immediate, preserveVisual]
 		{
 			if (Inkeys::UI::UI3::StopButtonHoverVisual(pct, fill, stage, immediate, preserveVisual))
-				Inkeys::UI::RenderPipeline::Request(Inkeys::UI::RenderPipeline::Client::Bar);
+				if (!owner->interaction->routed.load()) Inkeys::UI::RenderPipeline::Request(Inkeys::UI::RenderPipeline::Client::Bar);
 		});
 	}
 	void StartMainBarButtonHover(BarButtonClass* button)
 	{
 		auto retained = RetainButton(button);
 		if (!retained) return;
-		QueueInteractionVisualFeedback(button, 0, [retained = std::move(retained)]
+		QueueInteractionVisualFeedback(barUISet, button, 0, [owner = &barUISet, retained = std::move(retained)]
 		{
 			if (StartButtonHoverVisual(*retained))
-				Inkeys::UI::RenderPipeline::Request(Inkeys::UI::RenderPipeline::Client::Bar);
+				if (!owner->interaction->routed.load()) Inkeys::UI::RenderPipeline::Request(Inkeys::UI::RenderPipeline::Client::Bar);
 		});
 	}
 	void StopMainBarButtonHover(BarButtonClass* button, bool immediate, bool preserveVisual = false)
 	{
 		auto retained = button == hoveredMainBarButton.get() ? hoveredMainBarButton : RetainButton(button);
 		if (!retained) return;
-		QueueInteractionVisualFeedback(button, 0, [retained = std::move(retained), immediate, preserveVisual]
+		QueueInteractionVisualFeedback(barUISet, button, 0, [owner = &barUISet, retained = std::move(retained), immediate, preserveVisual]
 		{
 			if (StopButtonHoverVisual(*retained, immediate, preserveVisual))
-				Inkeys::UI::RenderPipeline::Request(Inkeys::UI::RenderPipeline::Client::Bar);
+				if (!owner->interaction->routed.load()) Inkeys::UI::RenderPipeline::Request(Inkeys::UI::RenderPipeline::Client::Bar);
 		});
 	}
 
@@ -4682,7 +5285,7 @@ private:
 			std::uint64_t committedRevision = thicknessFineDialModeRevision;
 			if (shouldCommit)
 			{
-				if (SetInteractionPenWidthIfRevision(candidate, thicknessFineDialModeRevision, setMemory))
+				if (SetInteractionPenWidthIfRevision(barUISet, candidate, thicknessFineDialModeRevision, setMemory))
 					++committedRevision;
 				else committedRevision = 0;
 			}
@@ -4727,7 +5330,7 @@ private:
 			else thicknessFineDialDirty = thicknessFineDialDirty || inheritedAdjustment;
 			thicknessFineDialRawValue = startValue;
 			thicknessFineDialVelocity = 0.0;
-			thicknessFineDialGrabTick = BarPointerSampleTick();
+			thicknessFineDialGrabTick = BarPointerSampleTick(barUISet);
 			thicknessFineDialCommitIssued = false;
 			thicknessFineDialPhase = ThicknessFineDialPhase::Dragging;
 			barState.drawAttributeBar.thicknessFineDialDragging = true;
@@ -4993,7 +5596,7 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 					&& barState.drawAttributeBar.thicknessViewMode
 						== ThicknessViewMode::Preview;
 			case IndependentHoverTargetEnum::DrawAttributeColorPickerEntry:
-				return ColorPickerAvailable() && !ReadColorPickerEntryPressed();
+				return ColorPickerAvailable() && !ReadColorPickerEntryPressed(barUISet);
 			case IndependentHoverTargetEnum::DrawAttributeAnnotationInfo:
 				return AnnotationTooltipAvailable() && !barUISet.drawAttributeInfoFeedback[0].pressed;
 			case IndependentHoverTargetEnum::DrawAttributeOverflowInfo:
@@ -5031,16 +5634,17 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 			return true;
 		}
 
-	static void CancelTooltipHoverGrace(IdtAtomic<bool>& grace,
+	// 非静态：外部路由实例没有桌面窗口计时器，需要读本会话所属实例。
+	void CancelTooltipHoverGrace(IdtAtomic<bool>& grace,
 		UINT_PTR timerId)
 		{
 			if (!static_cast<bool>(grace)) return;
 			grace = false;
-			if (floating_window && IsWindow(floating_window))
+			if (!barUISet.interaction->routed.load() && floating_window && IsWindow(floating_window))
 				KillTimer(floating_window, timerId);
 		}
 
-	static bool UpdateTooltipHover(bool available, bool pointerInside,
+	bool UpdateTooltipHover(bool available, bool pointerInside,
 		IdtAtomic<bool>& hover, IdtAtomic<bool>& pinned,
 		IdtAtomic<bool>& grace, UINT_PTR timerId)
 		{
@@ -5063,7 +5667,7 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 				|| static_cast<bool>(grace))
 				return false;
 
-			if (floating_window && IsWindow(floating_window)
+			if (!barUISet.interaction->routed.load() && floating_window && IsWindow(floating_window)
 				&& SetTimer(floating_window, timerId,
 					BarThicknessTooltipHoverGraceMs, nullptr))
 			{
@@ -5130,44 +5734,50 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
   if (gestureMessage.message != WM_LBUTTONDOWN || !ColorPickerAvailable() || !barState.drawAttributeBar.colorPickerOpen) co_return false;
   auto& component = barUISet.colorPicker;
   const auto palette = component.Shape(ColorPickerPart::Palette);
-  if (!palette || palette->w.val <= 0 || palette->h.val <= 0) co_return false;
-  PrepareBarMouseDragTracking(); BeginBarMouseDrag();
+  const auto externalFrame = barUISet.PresentedExternalHits();
+  if (externalFrame ? !externalFrame->picker : (!palette || palette->w.val <= 0 || palette->h.val <= 0)) co_return false;
+  PrepareBarMouseDragTracking(barUISet); BeginBarMouseDrag(barUISet);
   BarHaptics::ButtonMotionGate paletteTap;
-  paletteTap.Begin(BarPointerScreenPoint(gestureMessage), GetSystemMetrics(SM_CXDRAG), GetSystemMetrics(SM_CYDRAG));
-  POINT activeScreenPoint = BarPointerScreenPoint(gestureMessage);
+  paletteTap.Begin(BarPointerScreenPoint(barUISet, gestureMessage), GetSystemMetrics(SM_CXDRAG), GetSystemMetrics(SM_CYDRAG));
+  POINT activeScreenPoint = BarPointerScreenPoint(barUISet, gestureMessage);
   const auto HoldNow = [] { return HoldProgressState::Time{std::chrono::milliseconds(GetTickCount64())}; };
   auto input = [&] {
    const double zoom = (std::max)(.000001, static_cast<double>(barStyle.zoom));
-   ColorPickerPointer point; point.frame = component.Snapshot();
+   ColorPickerPointer point; point.frame = externalFrame ? component.Presented() : component.Snapshot();
    point.frame.below = barState.widgetPosition.primaryBar;
-   point.x = (std::clamp)((gestureMessage.x/zoom-static_cast<double>(palette->inhX))/palette->w.val, 0., 1.);
-   point.y = (std::clamp)((gestureMessage.y/zoom-static_cast<double>(palette->inhY))/palette->h.val, 0., 1.);
+   const auto& bounds = point.frame.palette.boundsDip;
+   const double left = externalFrame ? bounds.left : static_cast<double>(palette->inhX);
+   const double top = externalFrame ? bounds.top : static_cast<double>(palette->inhY);
+   const double width = externalFrame ? (std::max)(0.000001,static_cast<double>(bounds.right-bounds.left)) : static_cast<double>(palette->w.val);
+   const double height = externalFrame ? (std::max)(0.000001,static_cast<double>(bounds.bottom-bounds.top)) : static_cast<double>(palette->h.val);
+   point.x = (std::clamp)((gestureMessage.x/zoom-left)/width, 0., 1.);
+   point.y = (std::clamp)((gestureMessage.y/zoom-top)/height, 0., 1.);
    point.frame.palette.boundsDip = {0, 0, 1, 1};
-   point.screen = BarPointerScreenPoint(gestureMessage); point.now = HoldNow();
+   point.screen = BarPointerScreenPoint(barUISet, gestureMessage); point.now = HoldNow();
    point.thresholdScale = static_cast<double>(barStyle.dpiZoom); point.quantizeMarker = true; point.holdCurve = HoldProgressCurve::EaseInOutCubic;
    return point;
   };
   bool accepted = false;
   ColorPickerCallbacks callbacks;
-  callbacks.preview = [&](COLORREF color) { SetInteractionPenColor(Inkeys::Color::SetAlphaR(color, 255), false); return GetPenColor(); };
-  callbacks.commit = [&](COLORREF color) { accepted = SetInteractionPenColor(Inkeys::Color::SetAlphaR(color, 255), true); };
+  callbacks.preview = [&](COLORREF color) { SetInteractionPenColor(barUISet, Inkeys::Color::SetAlphaR(color, 255), false); return GetPenColor(); };
+  callbacks.commit = [&](COLORREF color) { accepted = SetInteractionPenColor(barUISet, Inkeys::Color::SetAlphaR(color, 255), true); };
   component.PointerDown(input(), std::move(callbacks));
   component.colorPickerPointerY = static_cast<float>(gestureMessage.y/(std::max)(.000001, static_cast<double>(barStyle.zoom)));
-  ApplyMainAttributeCapture(floating_window, BarColorPickerCaptureMessage, BarColorPickerCaptureStart, static_cast<LPARAM>(MainGestureCaptureTicket()));
+  ApplyMainAttributeCapture(barUISet, floating_window, BarColorPickerCaptureMessage, BarColorPickerCaptureStart, static_cast<LPARAM>(MainGestureCaptureTicket(barUISet)));
   UpdateRendering();
-  while (!offSignal && !InteractionCancelled())
+  while (!offSignal && !InteractionCancelled(barUISet))
   {
-   const bool hasInput = co_await NextBarInteractionMessage(gestureMessage, EM_MOUSE, floating_window, false, nullptr, InteractionClock::now()+std::chrono::milliseconds(8));
+   const bool hasInput = co_await NextBarInteractionMessage(barUISet, gestureMessage, EM_MOUSE, floating_window, false, nullptr, InteractionClock::now()+std::chrono::milliseconds(8));
    stateMode = GetStateModeSnapshot();
    if (!hasInput) {
     if (!ColorPickerAvailable() || !barState.drawAttributeBar.colorPickerOpen) break;
     if (component.TickHold(activeScreenPoint, HoldNow(), static_cast<double>(barStyle.dpiZoom))) UpdateRendering(false);
     continue;
    }
-   paletteTap.Observe(BarPointerScreenPoint(gestureMessage));
+   paletteTap.Observe(BarPointerScreenPoint(barUISet, gestureMessage));
    if (IsBarPointerCancelMessage(gestureMessage) || !ColorPickerAvailable() || !barState.drawAttributeBar.colorPickerOpen) break;
    if (gestureMessage.message == WM_MOUSEMOVE && gestureMessage.lbutton) {
-    activeScreenPoint = BarPointerScreenPoint(gestureMessage);
+    activeScreenPoint = BarPointerScreenPoint(barUISet, gestureMessage);
     component.PointerMove(input());
     component.colorPickerPointerY = static_cast<float>(gestureMessage.y/(std::max)(.000001, static_cast<double>(barStyle.zoom)));
     component.TickHold(activeScreenPoint, HoldNow(), static_cast<double>(barStyle.dpiZoom));
@@ -5176,13 +5786,13 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
    if (gestureMessage.message == WM_LBUTTONUP || !gestureMessage.lbutton) break;
   }
   const bool captured = barState.drawAttributeBar.colorPickerPointerCapture;
-  if (captured) ApplyMainAttributeCapture(floating_window, BarColorPickerCaptureMessage, BarColorPickerCaptureStop, static_cast<LPARAM>(MainGestureCaptureTicket()));
+  if (captured) ApplyMainAttributeCapture(barUISet, floating_window, BarColorPickerCaptureMessage, BarColorPickerCaptureStop, static_cast<LPARAM>(MainGestureCaptureTicket(barUISet)));
   const bool completed = captured && !offSignal && !IsBarPointerCancelMessage(gestureMessage)
    && gestureMessage.message == WM_LBUTTONUP && !gestureMessage.lbutton && ColorPickerAvailable() && barState.drawAttributeBar.colorPickerOpen;
   // 主栏不在 Up 再应用选点；保持原有最终色记忆与轻点反馈时机。
   component.PointerUp(completed);
-  if (accepted && paletteTap.IsClick()) AcceptBarButtonFeedback();
-  UpdateRendering(); SuppressHoverUntilPointerMove(); ClearBarInteractionMessages(EM_MOUSE, floating_window);
+  if (accepted && paletteTap.IsClick()) AcceptBarButtonFeedback(barUISet);
+  UpdateRendering(); SuppressHoverUntilPointerMove(); ClearBarInteractionMessages(barUISet, EM_MOUSE, floating_window);
   co_return true;
  }
 
@@ -5192,11 +5802,13 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 	{
 		// 按住任一鼠标键（含面板按压后的移动）不算悬停；坐标取真实光标屏幕采样，由渲染线程按当帧原点换算。
 		POINT screen{};
-		const bool mouse = Inkeys::UI::Bar::AppliedSizeMode() == BarSizeMode::Compact
+		const bool mouse = barUISet.AppliedSizeMode() == BarSizeMode::Compact
 			&& msg.message == WM_MOUSEMOVE && !IsBarTouchPointerMessage(msg)
 			&& !msg.lbutton && !msg.rbutton && !msg.mbutton
-			&& !Inkeys::Inputs::IsKeyBoardDown(VK_LBUTTON)
+			&& (barUISet.interaction->routed.load() || !Inkeys::Inputs::IsKeyBoardDown(VK_LBUTTON))
 			&& ReadBarPointerPosition(&screen);
+		// 外部渲染图以布局像素定位提示；保留本体变换前的视觉点供后续帧复核。
+		if (mouse && barUISet.interaction->routed.load()) BarScreenToLayout(barUISet, screen);
 		if (!mouse && !hoverHintPublished) return;
 		hoverHintPublished = mouse;
 		std::shared_ptr<BarButtonClass> target;
@@ -5204,29 +5816,32 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 		if (mouse && !barState.fold && !IsColorPickerOccludingPoint(msg.x, msg.y)
 			&& !IsPenTypeMenuOccludingPoint(msg.x, msg.y))
 		{
-			auto Hit = [&](const std::shared_ptr<BarButtonClass>& button)
+			ExMessage body = msg;
+			// 入队点已经逆算了刚性平移，主栏按钮还需逆算本体映射；More 保留刚性坐标。
+			if (barUISet.interaction->routed.load()) ApplyBarBottomDockBodyHitTestFromRigid(barUISet, body);
+			auto Hit = [&](const std::shared_ptr<BarButtonClass>& button, const ExMessage& point)
 				{
 					return button && button->IsVisible() && button->preset != BarButtonPresetEnum::Divider
-						&& !button->name.content.GetTar().starts_with(L"__color") && HitPresentedButton(*button, msg);
+						&& !button->name.content.GetTar().starts_with(L"__color") && HitPresentedButton(*button, point);
 				};
 			for (const auto& button : barButtonSet.buttonList.Snapshot())
-				if (Hit(button)) { target = button; break; }
+				if (Hit(button, body)) { target = button; break; }
 			if (!target && barState.moreExpanded)
 			{
 				const BarMoreButtonSnapshotClass snapshot = barButtonSet.GetMoreButtonSnapshot();
 				for (const auto* list : { &snapshot.explicitMore, &snapshot.forcedOverflow })
 				{
-					for (const auto& button : *list) if (Hit(button)) { target = button; fromMore = true; break; }
+					for (const auto& button : *list) if (Hit(button, msg)) { target = button; fromMore = true; break; }
 					if (target) break;
 				}
 			}
 		}
-		PublishBarHoverHintSource(mouse, screen, std::move(target), fromMore);
+		PublishBarHoverHintSource(barUISet, mouse, screen, std::move(target), fromMore);
 	}
 
 	BarInteractionStageResult FinishInteraction()
 	{
-		FinishBarPointerSession();
+		FinishBarPointerSession(barUISet);
 		if (hoveredMainBarButton) StopMainBarButtonHover(hoveredMainBarButton.get(), true);
 		if (hoveredIndependentButton != IndependentHoverTargetEnum::None)
 			StopIndependentHover(hoveredIndependentButton, true);
@@ -5244,18 +5859,19 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 		auto& geometry = barState.geometryAttributeBar;
 		geometry.straightLinePress = geometry.rectanglePress = geometry.closePress = false;
 		geometry.thicknessFinePress = geometry.thicknessMediumPress = geometry.thicknessCoarsePress = false;
-		barState.moreClosePress = false; BarColorPickerEntryPressed = false;
+		barState.moreClosePress = false; barUISet.interaction->BarColorPickerEntryPressed = false;
 		for (auto& visual : barUISet.drawAttributeSwatchFeedback) visual.pressed = false;
 		for (auto& visual : barUISet.drawAttributeInfoFeedback) visual.pressed = false;
 		barUISet.geometryAttribute.ResetPointerFeedback();
-		barUISet.statusIndicator.ResetPointerFeedback();
+		if (barUISet.interaction->routed.load()) barUISet.constructionPrompt.ResetPointerFeedback();
+		else barUISet.statusIndicator.ResetPointerFeedback();
 		barUISet.eraserAttribute.ResetPointerFeedback(); barUISet.recallAttribute.ResetPointerFeedback();
 		CancelThicknessFineDialSelection();
 		CloseThicknessSlider(true); CloseColorPicker(true); ClosePenTypeMenu();
-		RequestCurrentBarTouchCancellation();
-		RequestMainCaptureRelease(floating_window, MainGestureCaptureTicket());
-		auto ticket = MainGestureCaptureTicket();
-		(void)activeMainGestureCaptureTicket.compare_exchange_strong(ticket, 0);
+		RequestCurrentBarTouchCancellation(barUISet);
+		RequestMainCaptureRelease(barUISet, floating_window, MainGestureCaptureTicket(barUISet));
+		auto ticket = MainGestureCaptureTicket(barUISet);
+		(void)barUISet.interaction->activeMainGestureCaptureTicket.compare_exchange_strong(ticket, 0);
 		UpdateRendering(false);
 		return BarInteractionStageResult::Shutdown;
 	}
@@ -5276,15 +5892,15 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 				|| thicknessFineDialPhase == ThicknessFineDialPhase::Settling);
 		const auto deadline = physics ? InteractionClock::now() + BarThicknessFineDialPhysicsPollInterval
 			: InteractionClock::time_point::max();
-		const bool received = co_await NextBarInteractionMessage(msg, EM_MOUSE,
+		const bool received = co_await NextBarInteractionMessage(barUISet, msg, EM_MOUSE,
 			floating_window, false, &currentTouchScreenSample, deadline);
-		if (offSignal || InteractionCancelled()) co_return BarInteractionStageResult::Shutdown;
+		if (offSignal || InteractionCancelled(barUISet)) co_return BarInteractionStageResult::Shutdown;
 		if (!received)
 		{
 			AdvanceThicknessFineDialPhysics();
 			co_return BarInteractionStageResult::Consumed;
 		}
-		if (msg.message == WM_LBUTTONDOWN || msg.message == WM_LBUTTONDBLCLK) BeginMainGestureCapture();
+		if (msg.message == WM_LBUTTONDOWN || msg.message == WM_LBUTTONDBLCLK) BeginMainGestureCapture(barUISet);
 		if (physics) thicknessFineDialPhysicsClockNeedsReset = true;
 		co_return BarInteractionStageResult::PassThrough;
 	}
@@ -5362,8 +5978,8 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 		barState.geometryAttributeBar.thicknessMediumPress = false;
 		barState.geometryAttributeBar.thicknessCoarsePress = false;
 		barState.geometryAttributeBar.closePress = false;
-		RequestCurrentBarTouchCancellation();
-		RequestMainCaptureRelease(floating_window, MainGestureCaptureTicket());
+		RequestCurrentBarTouchCancellation(barUISet);
+		RequestMainCaptureRelease(barUISet, floating_window, MainGestureCaptureTicket(barUISet));
 		UpdateRendering(false);
 		return BarInteractionStageResult::Consumed;
 	}
@@ -5816,14 +6432,14 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
        const bool inside = IsPresentedBarVisualHit(barUISet, visual, msg.x, msg.y);
        const auto result = barUISet.colorPicker.ButtonInput(!msg.lbutton ? ButtonPointerEvent::Up : ButtonPointerEvent::Move, inside ? part : ColorPickerPart::Outside);
        if (result.activate) {
-        AcceptBarButtonFeedback();
+        AcceptBarButtonFeedback(barUISet);
         barUISet.colorPicker.Activate(part);
         if (part == ColorPickerPart::Tone) ProjectCurrentColorPickerPoint();
        }
        if (!inside || !msg.lbutton) break;
       }
       barUISet.colorPicker.ButtonInput(ButtonPointerEvent::Cancel, ColorPickerPart::Outside);
-      UpdateRendering(false); SuppressHoverUntilPointerMove(); ClearBarInteractionMessages(EM_MOUSE, floating_window);
+      UpdateRendering(false); SuppressHoverUntilPointerMove(); ClearBarInteractionMessages(barUISet, EM_MOUSE, floating_window);
      }
     }
 				else if (pickerPalette && IsPresentedBarVisualHit(barUISet, pickerPalette, msg.x, msg.y))
@@ -5848,7 +6464,7 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 					if (msg.message == WM_LBUTTONDOWN)
 					{
 						ButtonPointerState pointer;
-						BarColorPickerEntryPressed = pointer.Update(ButtonPointerEvent::Down, 1).pressed != 0;
+						barUISet.interaction->BarColorPickerEntryPressed = pointer.Update(ButtonPointerEvent::Down, 1).pressed != 0;
 						StopIndependentHover(hoveredIndependentButton, true, true);
 						hoveredIndependentButton = IndependentHoverTargetEnum::None;
 						UpdateRendering(false);
@@ -5863,11 +6479,11 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 								? ButtonPointerEvent::Cancel
 								: (!msg.lbutton ? ButtonPointerEvent::Up : ButtonPointerEvent::Move),
 								IsPresentedBarVisualHit(barUISet, customSwatch, msg.x, msg.y) ? 1 : 0);
-							BarColorPickerEntryPressed = result.pressed != 0;
+							barUISet.interaction->BarColorPickerEntryPressed = result.pressed != 0;
 							if (!result.pressed && !result.activate) break;
 							if (result.activate)
 							{
-								AcceptBarButtonFeedback();
+								AcceptBarButtonFeedback(barUISet);
 								if (barState.drawAttributeBar.colorPickerOpen)
 									CloseColorPicker(false);
 								else
@@ -5882,10 +6498,10 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 								break;
 							}
 						}
-						BarColorPickerEntryPressed = false;
+						barUISet.interaction->BarColorPickerEntryPressed = false;
 						UpdateRendering(false);
 						SuppressHoverUntilPointerMove();
-						ClearBarInteractionMessages(
+						ClearBarInteractionMessages(barUISet,
 							EM_MOUSE, floating_window);
 					}
 				}
@@ -5972,7 +6588,7 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 						*tooltip.pressed = result.pressed != 0;
 						if (result.activate)
 						{
-							AcceptBarButtonFeedback();
+							AcceptBarButtonFeedback(barUISet);
 							*tooltip.pinned = false;
 							*tooltip.hover = false;
 							break;
@@ -5982,7 +6598,7 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 					*tooltip.pressed = false;
 					UpdateRendering(false);
 					SuppressHoverUntilPointerMove();
-					ClearBarInteractionMessages(EM_MOUSE, floating_window);
+					ClearBarInteractionMessages(barUISet, EM_MOUSE, floating_window);
 				}
 			}
 
@@ -6020,10 +6636,10 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 						{
 							if (result.activate)
 							{
-								AcceptBarButtonFeedback();
+								AcceptBarButtonFeedback(barUISet);
 								*tooltip.pinned = true;
 								// 悬停浮窗已经稳定时没有进度动画，固定后强制补一帧显示关闭按钮。
-								BarAtomic::renderOnceFlag = true;
+								barUISet.frameSignals.renderOnceFlag = true;
 								break;
 							}
 						}
@@ -6034,7 +6650,7 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 					*tooltip.hover = false;
 					UpdateRendering(false);
 					SuppressHoverUntilPointerMove();
-					ClearBarInteractionMessages(EM_MOUSE, floating_window);
+					ClearBarInteractionMessages(barUISet, EM_MOUSE, floating_window);
 				}
 			}
 
@@ -6101,7 +6717,7 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 							barState.drawAttributeBar.penTypeFreeLinePress = result.pressed != 0;
 							if (result.activate)
 							{
-								AcceptBarButtonFeedback();
+								AcceptBarButtonFeedback(barUISet);
 								clickCompleted = true;
 								ClosePenTypeMenu();
 								break;
@@ -6111,7 +6727,7 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 						barState.drawAttributeBar.penTypeFreeLinePress = false;
 						UpdateRendering(false);
 						if (clickCompleted) SuppressHoverUntilPointerMove();
-						ClearBarInteractionMessages(
+						ClearBarInteractionMessages(barUISet,
 							EM_MOUSE, floating_window);
 					}
 				}
@@ -6166,7 +6782,7 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 							barState.moreClosePress = result.pressed != 0;
 							if (result.activate)
 							{
-								AcceptBarButtonFeedback();
+								AcceptBarButtonFeedback(barUISet);
 								barState.moreExpanded = false;
 								break;
 							}
@@ -6175,7 +6791,7 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 						barState.moreClosePress = false;
 						UpdateRendering(false);
 						SuppressHoverUntilPointerMove();
-						ClearBarInteractionMessages(EM_MOUSE, floating_window);
+						ClearBarInteractionMessages(barUISet, EM_MOUSE, floating_window);
 					}
 				}
 				else
@@ -6226,9 +6842,8 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 										barState.moreExpanded = false;
 									if (button->clickFunc)
 									{
-										BarHaptics::AcceptedClickScope hapticClick(currentHapticMessage);
-										button->clickFunc();
-										if (BarHaptics::IsButtonActionAccepted()) AcceptBarButtonFeedback();
+										BarHaptics::AcceptedClickScope hapticClick(CurrentWorkerContext(barUISet)->currentHapticMessage);
+										if (barUISet.DispatchButtonAction(*button) && BarHaptics::IsButtonActionAccepted()) AcceptBarButtonFeedback(barUISet);
 									}
 									break;
 								}
@@ -6236,7 +6851,7 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 							SetButtonPressed(button, false);
 							UpdateRendering(false);
 							SuppressHoverUntilPointerMove();
-							ClearBarInteractionMessages(EM_MOUSE, floating_window);
+							ClearBarInteractionMessages(barUISet, EM_MOUSE, floating_window);
 						}
 						break;
 					}
@@ -6279,11 +6894,11 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 			visualMessageY = gripVisualPoint.y;
 
 			// 普通主栏控件继续使用主体逆映射，主按钮单独使用刚性抓手逆映射。
-			ApplyBarBottomDockBodyHitTestFromRigid(
+			ApplyBarBottomDockBodyHitTestFromRigid(barUISet,
 				msg, nullptr, nullptr);
 
 			// 主按钮
-			if (auto obj = superellipseMap[BarUISetSuperellipseEnum::MainButton]; continueFlag && IsPresentedBarVisualHit(barUISet, obj, gripMessage.x, gripMessage.y))
+			if (auto obj = superellipseMap[BarUISetSuperellipseEnum::MainButton]; continueFlag && barUISet.policy.showMainButton && IsPresentedBarVisualHit(barUISet, obj, gripMessage.x, gripMessage.y))
 			{
 				continueFlag = false;
 				if (msg.message == WM_LBUTTONDOWN)
@@ -6300,8 +6915,9 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 						static_cast<int>(SHRT_MAX)));
 					const BarSeekResult seekResult = co_await Seek(seekMessage);
 					// 小尺寸状态文字展示中：点击变宽的主按钮即收起该状态，不折叠主栏；拖动不受影响。
-					if (seekResult.allowClick && barUISet.statusIndicator.ConsumeCompactMainClick())
-						AcceptBarButtonFeedback();
+					if (seekResult.allowClick && !barUISet.interaction->routed.load()
+						&& barUISet.statusIndicator.ConsumeCompactMainClick(barUISet))
+						AcceptBarButtonFeedback(barUISet);
 					else if (seekResult.allowClick)
 					{
 						if (!Inkeys::UI::Bar::PermitAuthorizedFixtureAction(Inkeys::UI::UI3::Ui3FiniteScene::MainFold,
@@ -6311,7 +6927,7 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 						if (barUISet.TryBeginToggle(BarToggleChannel::Main))
 						{
 							finiteMutation.MarkBusinessAccepted();
-							AcceptBarButtonFeedback();
+							AcceptBarButtonFeedback(barUISet);
 							mainButtonClickPulseSerial.fetch_add(
 								1, std::memory_order_relaxed);
 							finiteMutation.ObserveBusinessWrite();
@@ -6326,7 +6942,6 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 							{
 								barState.fold = true;
 								barUISet.ClearBottomDockCenterForFold();
-								Inkeys::UI::Bar::ClearWhiteboardDockLock();
 								barState.moreExpanded = false;
 								CloseThicknessSlider(true);
 								CloseColorPicker(true);
@@ -6338,14 +6953,15 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 					}
 					SuppressHoverUntilPointerMove();
 
-					ClearBarInteractionMessages(EM_MOUSE, floating_window);
+					ClearBarInteractionMessages(barUISet, EM_MOUSE, floating_window);
 				}
 				PointerGestureRecognizer secondaryGesture;
 				const auto secondary = secondaryGesture.Update({msg.message == WM_RBUTTONDOWN
 					? ButtonPointerEvent::Down : ButtonPointerEvent::Move, InteractionClock::now(), 0, 0, 1, GestureButton::Secondary});
 				if (HasButtonGesture(secondary, GestureKind::SecondaryClick, 1) && Inkeys::config.UI.Bar.RightClickClose)
 				{
-					co_await RunInteractionBusiness([cancellation = InteractionBusinessCancellation()]() -> bool
+					const auto identity = CurrentWorkerContext(barUISet)->action.value_or(CaptureBarAction(barUISet, {}));
+					co_await RunInteractionBusiness(barUISet, [owner = &barUISet, identity, cancellation = InteractionBusinessCancellation(barUISet)]() -> bool
 					{
 					I18n::TextSnapshot localized;
 					if (!I18n::capture({ I18nKey.Dialogs.Common.TipsTitle, I18nKey.Dialogs.CloseInkeys.Body,
@@ -6366,10 +6982,10 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 						Inkeys::UI::MessageBox::SystemModality::System;
 					// 模态禁用会取消指针协程；明确确认后的退出由本次业务请求负责提交。
 					return RunMainCloseConfirmation(cancellation,
-						[&] { return Inkeys::UI::MessageBox::Show(request); }, [] { CloseProgram(); });
+						[&] { return Inkeys::UI::MessageBox::Show(request); }, [&] { if (BarActionCurrent(*owner, identity, "close-program")) CloseProgram(); });
 					});
 
-					ClearBarInteractionMessages(EM_MOUSE, floating_window);
+					ClearBarInteractionMessages(barUISet, EM_MOUSE, floating_window);
 				}
 			}
 
@@ -6419,7 +7035,7 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 									co_return BarInteractionStageResult::Shutdown;
 								}
 								if (IsBarPointerCancelMessage(msg)) break;
-								ApplyBarBottomDockBodyHitTestFromRigid(msg);
+								ApplyBarBottomDockBodyHitTestFromRigid(barUISet, msg);
 								if (doubleClickContinuation || HitPresentedButton(*temp, msg))
 								{
 									// 次键消息仍按旧协程的 Move 处理，不得替换正在等待抬起的主键接触。
@@ -6448,7 +7064,7 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 												bool opening = !static_cast<bool>(
 													barState.moreExpanded);
 												barState.moreExpanded = opening;
-												AcceptBarButtonFeedback();
+												AcceptBarButtonFeedback(barUISet);
 												if (opening)
 												{
 													CloseDrawAttributeTooltips();
@@ -6461,17 +7077,18 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 										}
 										else if (temp->preset == BarButtonPresetEnum::Clean)
 										{
-											BarHaptics::AcceptedClickScope hapticClick(currentHapticMessage);
+											BarHaptics::AcceptedClickScope hapticClick(CurrentWorkerContext(barUISet)->currentHapticMessage);
 											barButtonSet.ExecuteClearClick(doubleClick);
-											if (BarHaptics::IsButtonActionAccepted()) AcceptBarButtonFeedback();
+											if (BarHaptics::IsButtonActionAccepted()) AcceptBarButtonFeedback(barUISet);
 										}
 										else if (temp->clickFunc)
 										{
-											BarHaptics::AcceptedClickScope hapticClick(currentHapticMessage);
-											temp->clickFunc();
-											UiDiag::Log("bar",floating_window,"action",BarHaptics::IsButtonActionAccepted()?"callback_accepted":"callback_not_accepted",msg.message,&barPointerLatest,"button=%p preset=%d",temp,static_cast<int>(temp->preset.load()));
-											if (BarHaptics::IsButtonActionAccepted()) AcceptBarButtonFeedback();
+											BarHaptics::AcceptedClickScope hapticClick(CurrentWorkerContext(barUISet)->currentHapticMessage);
+											const bool dispatched = barUISet.DispatchButtonAction(*temp);
+											UiDiag::Log("bar",floating_window,"action",BarHaptics::IsButtonActionAccepted()?"callback_accepted":"callback_not_accepted",msg.message,&barUISet.interaction->barPointerLatest,"button=%p preset=%d",temp,static_cast<int>(temp->preset.load()));
+											if (dispatched && BarHaptics::IsButtonActionAccepted()) AcceptBarButtonFeedback(barUISet);
 										}
+										if (!barUISet.policy.actionsLive) break;
 										// 仅业务动作交还焦点；打开设置/颜色等编辑入口不抢走输入。
 										switch (temp->preset.load())
 										{
@@ -6484,7 +7101,8 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 										case BarButtonPresetEnum::Redo:
 										case BarButtonPresetEnum::Pierce:
 										case BarButtonPresetEnum::CanvasDebug:
-											Inkeys::UI::Bar::NotifyPptBusinessAction(); break;
+											if (!barUISet.interaction->routed.load()) Inkeys::UI::Bar::NotifyPptBusinessAction();
+											break;
 										default: break;
 										}
 										lastClickedMainBarButton = retainedButton;
@@ -6502,8 +7120,8 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 							SuppressHoverUntilPointerMove();
 
 							// 成功点击后保留队列中的下一击；拖出取消时仍清理本轮残留消息。
-							UiDiag::Log("bar",floating_window,"button_gesture",clickCompleted?"completed":"cancel_or_release_outside",msg.message,&barPointerLatest,"button=%p preset=%d",temp,static_cast<int>(temp->preset.load()));
-							if (!clickCompleted) ClearBarInteractionMessages(EM_MOUSE, floating_window);
+							UiDiag::Log("bar",floating_window,"button_gesture",clickCompleted?"completed":"cancel_or_release_outside",msg.message,&barUISet.interaction->barPointerLatest,"button=%p preset=%d",temp,static_cast<int>(temp->preset.load()));
+							if (!clickCompleted) ClearBarInteractionMessages(barUISet, EM_MOUSE, floating_window);
 						}
 						break;
 					}
@@ -6559,7 +7177,7 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 								&& !fineActivationCorridorConsumed
 								&& !rangeTransitionConsumesPress)
 							{
-				PrepareBarMouseDragTracking();
+				PrepareBarMouseDragTracking(barUISet);
 				const auto gestureState = GetStateModeVersionedSnapshot();
 				PenModeSelectEnum gesturePenMode =
 					gestureState.state.Pen.ModeSelect;
@@ -6616,7 +7234,7 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 									}
 								}
 
-								POINT startScreenPoint = BarPointerScreenPoint(msg);
+								POINT startScreenPoint = BarPointerScreenPoint(barUISet, msg);
 								double pressScreenX =
 									static_cast<double>(
 										startScreenPoint.x);
@@ -6641,7 +7259,8 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 								auto sliderThumb = shapeMap[
 									BarUISetShapeEnum::
 										DrawAttributeBar_ThicknessSliderThumb];
-								auto previewGeometry =
+								const auto externalHits = barUISet.PresentedExternalHits();
+								auto previewGeometry = externalHits ? externalHits->slider :
 									CalculateBarThicknessPreviewGeometry(
 										*panel, *region,
 										UiInheritClass(
@@ -6660,8 +7279,8 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 									static_cast<LONG>(lround(
 										(previewGeometry.trackRight - halfThumb)
 										* static_cast<double>(barStyle.zoom))), 0 };
-								BarLayoutToScreen(trackStartPoint);
-								BarLayoutToScreen(trackEndPoint);
+								BarLayoutToScreen(barUISet, trackStartPoint);
+								BarLayoutToScreen(barUISet, trackEndPoint);
 								double trackStartScreenX =
 									static_cast<double>(trackStartPoint.x);
 								double trackTravelScreenX = max(1.0,
@@ -6684,7 +7303,7 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 									trackStartScreenX
 									+ initialNormalized * trackTravelScreenX;
 								// 以渲染后的圆点透明度为准：未完全出现时忽略一切改值手势。
-								bool thumbFullyVisible = sliderThumb
+								bool thumbFullyVisible = externalHits ? externalHits->thumbReady : sliderThumb
 									&& sliderThumb->w.val > 0.0
 									&& sliderThumb->h.val > 0.0
 									&& static_cast<double>(sliderThumb->pct.val)
@@ -6775,7 +7394,7 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 											static_cast<double>(finalWidth - initialWidth))
 											> 0.000001;
 										AddThicknessFineDialSample(
-											screenX, BarPointerSampleTick());
+											screenX, BarPointerSampleTick(barUISet));
 										return visualChanged;
 									};
 
@@ -7001,7 +7620,7 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 											fineDialGesture = true;
 											precisionRelativeGesture = false;
 											gestureDragged = true;
-											BeginBarMouseDrag();
+											BeginBarMouseDrag(barUISet);
 											barState.drawAttributeBar.thicknessViewMode =
 												ThicknessViewMode::FineDial;
 											barState.drawAttributeBar.thicknessSliderHover = false;
@@ -7044,7 +7663,7 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 											}
 											// 仅接续本控件自己的提交版本，不接管期间到达的新工具/显示状态。
 											gestureRevision = committedRevision;
-											barPointerModeRevision = committedRevision;
+											barUISet.interaction->barPointerModeRevision = committedRevision;
 											initialWidth = GetPenWidthMetrics(committedState.state).resolvedWidthDip;
 											finalWidth = initialWidth;
 											lastCandidateWidth = initialWidth;
@@ -7058,7 +7677,7 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 											grabOffsetScreenX = screenX - committedThumbCenter;
 											valueAdjustAllowed = true;
 											gestureDragged = true;
-											BeginBarMouseDrag();
+											BeginBarMouseDrag(barUISet);
 											barState.drawAttributeBar.thicknessViewMode =
 												ThicknessViewMode::Slider;
 											barState.drawAttributeBar.thicknessSliderHover = false;
@@ -7206,15 +7825,15 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 										hoveredIndependentButton, true, true);
 									hoveredIndependentButton =
 										IndependentHoverTargetEnum::None;
-									ApplyMainAttributeCapture(floating_window,
+									ApplyMainAttributeCapture(barUISet, floating_window,
 										BarThicknessSliderCaptureMessage,
-										BarThicknessSliderCaptureStart, static_cast<LPARAM>(MainGestureCaptureTicket()));
+										BarThicknessSliderCaptureStart, static_cast<LPARAM>(MainGestureCaptureTicket(barUISet)));
 									UpdateRendering(false);
 
-									while (!offSignal && !InteractionCancelled())
+									while (!offSignal && !InteractionCancelled(barUISet))
 									{
 										// 等待输入或最近的计时期限；挂起期间其他窗口仍由同一 worker 处理。
-										const bool hasInput = co_await NextBarInteractionMessage(msg, EM_MOUSE, floating_window, false,
+										const bool hasInput = co_await NextBarInteractionMessage(barUISet, msg, EM_MOUSE, floating_window, false,
 											nullptr, InteractionClock::now() + std::chrono::milliseconds(8));
 										stateMode = GetStateModeSnapshot();
 										if (!hasInput)
@@ -7241,7 +7860,7 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 													POINT clientPoint{
 														static_cast<LONG>(lastTouchScreenX),
 														static_cast<LONG>(lastTouchScreenY) };
-													bool fineActivated = BarScreenToLayout(
+													bool fineActivated = BarScreenToLayout(barUISet,
 														clientPoint) && UpdateFineActivationDwell(
 															lastTouchScreenX,
 															clientPoint.x, clientPoint.y);
@@ -7258,11 +7877,11 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 											else if (!fineDialPopupReturnGesture
 												|| gestureDragged)
 											{
-											POINT cursorPoint = BarPointerScreenPoint(msg);
-											if (barPointerSampleReady)
+											POINT cursorPoint = BarPointerScreenPoint(barUISet, msg);
+											if (barUISet.interaction->barPointerSampleReady)
 											{
 												POINT clientPoint = cursorPoint;
-														BarScreenToLayout(clientPoint);
+														BarScreenToLayout(barUISet, clientPoint);
 												bool fineActivated = UpdateFineActivationDwell(
 													static_cast<double>(cursorPoint.x),
 													clientPoint.x, clientPoint.y);
@@ -7299,7 +7918,7 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 										if (msg.message == WM_MOUSEMOVE
 											&& msg.lbutton)
 										{
-											POINT screenPoint = BarPointerScreenPoint(msg);
+											POINT screenPoint = BarPointerScreenPoint(barUISet, msg);
 											double screenX =
 												static_cast<double>(
 													screenPoint.x);
@@ -7328,7 +7947,7 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 												if (screenX != fineDialAnchorScreenX)
 												{
 													gestureDragged = true;
-													BeginBarMouseDrag();
+													BeginBarMouseDrag(barUISet);
 												}
 												if (ApplyFineDialScreenX(screenX))
 												{
@@ -7378,7 +7997,7 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 												{
 													// 浮窗与 Thumb 共用绝对投影，并保留按下时的 X 抓取偏移。
 													gestureDragged = true;
-													BeginBarMouseDrag();
+													BeginBarMouseDrag(barUISet);
 													barState.drawAttributeBar
 														.thicknessSliderDragging = true;
 													BeginFineActivationRecognition();
@@ -7417,7 +8036,7 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 												{
 													// 超过 5 DIP 后永久归类为 Preview 拖动，回到原点也不再触发点击。
 													gestureDragged = true;
-													BeginBarMouseDrag();
+													BeginBarMouseDrag(barUISet);
 													barState.drawAttributeBar
 														.thicknessPreviewDragging = true;
 													UpdateRendering(false);
@@ -7444,7 +8063,7 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 												&& screenX != pressScreenX)
 											{
 												gestureDragged = true;
-												BeginBarMouseDrag();
+												BeginBarMouseDrag(barUISet);
 												barState.drawAttributeBar
 													.thicknessSliderDragging = true;
 												UpdateRendering(false);
@@ -7474,7 +8093,7 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 										{
 											// 仅水平位移会把按下手势切换为真实的滑轨拖动。
 											gestureDragged = true;
-											BeginBarMouseDrag();
+											BeginBarMouseDrag(barUISet);
 											// 圆点未完全出现时，滑动只用于区分点击/拖动，不进入候选拖动态。
 											if (valueAdjustAllowed
 												&& !barState.drawAttributeBar
@@ -7536,13 +8155,13 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 										{
 											if (fineDialGesture)
 											{
-												POINT screenPoint = BarPointerScreenPoint(msg);
+												POINT screenPoint = BarPointerScreenPoint(barUISet, msg);
 												ApplyFineDialScreenX(
 													static_cast<double>(screenPoint.x));
 											}
 											else if (fineDialPopupReturnGesture)
 											{
-												POINT screenPoint = BarPointerScreenPoint(msg);
+												POINT screenPoint = BarPointerScreenPoint(barUISet, msg);
 												double screenX = static_cast<double>(screenPoint.x);
 												double screenY = static_cast<double>(screenPoint.y);
 												lastTouchScreenX = screenX;
@@ -7564,7 +8183,7 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 											}
 											else if (sliderPopupGesture)
 											{
-												POINT screenPoint = BarPointerScreenPoint(msg);
+												POINT screenPoint = BarPointerScreenPoint(barUISet, msg);
 												double screenX = static_cast<double>(screenPoint.x);
 												double screenY = static_cast<double>(screenPoint.y);
 												lastTouchScreenX = screenX;
@@ -7574,7 +8193,7 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 														screenX, screenY))
 												{
 													gestureDragged = true;
-													BeginBarMouseDrag();
+													BeginBarMouseDrag(barUISet);
 													barState.drawAttributeBar
 														.thicknessSliderDragging = true;
 												}
@@ -7588,7 +8207,7 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 											}
 											else if (directTouchPreviewGesture)
 											{
-												POINT screenPoint = BarPointerScreenPoint(msg);
+												POINT screenPoint = BarPointerScreenPoint(barUISet, msg);
 												double moveDx = static_cast<double>(
 													screenPoint.x) - pressScreenX;
 												double moveDy = static_cast<double>(
@@ -7598,7 +8217,7 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 														> touchDragThresholdSquared)
 												{
 													gestureDragged = true;
-													BeginBarMouseDrag();
+													BeginBarMouseDrag(barUISet);
 													barState.drawAttributeBar
 														.thicknessPreviewDragging = true;
 												}
@@ -7610,13 +8229,13 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 											}
 											else if (precisionRelativeGesture)
 											{
-												POINT screenPoint = BarPointerScreenPoint(msg);
+												POINT screenPoint = BarPointerScreenPoint(barUISet, msg);
 												if (!gestureDragged
 													&& static_cast<double>(screenPoint.x)
 														!= pressScreenX)
 												{
 													gestureDragged = true;
-													BeginBarMouseDrag();
+													BeginBarMouseDrag(barUISet);
 												}
 												if (gestureDragged)
 													ApplyCandidateWidth(
@@ -7636,7 +8255,7 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 												POINT clientPoint{
 													static_cast<LONG>(lastTouchScreenX),
 													static_cast<LONG>(lastTouchScreenY) };
-														bool fineActivated = BarScreenToLayout(
+														bool fineActivated = BarScreenToLayout(barUISet,
 															clientPoint) && UpdateFineActivationDwell(
 														lastTouchScreenX,
 														clientPoint.x, clientPoint.y);
@@ -7655,8 +8274,8 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 											&& !fineDragActivationArmed
 											&& !fineActivationDwellTracking)
 										{
-											POINT cursorPoint = BarPointerScreenPoint(msg);
-											if (barPointerSampleReady)
+											POINT cursorPoint = BarPointerScreenPoint(barUISet, msg);
+											if (barUISet.interaction->barPointerSampleReady)
 											{
 												UpdateHoldLockState(
 													static_cast<double>(cursorPoint.x),
@@ -7668,9 +8287,9 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 									bool gestureCaptured = barState.drawAttributeBar
 										.thicknessSliderCapture;
 									if (gestureCaptured)
-										ApplyMainAttributeCapture(floating_window,
+										ApplyMainAttributeCapture(barUISet, floating_window,
 											BarThicknessSliderCaptureMessage,
-											BarThicknessSliderCaptureStop, static_cast<LPARAM>(MainGestureCaptureTicket()));
+											BarThicknessSliderCaptureStop, static_cast<LPARAM>(MainGestureCaptureTicket(barUISet)));
 									bool holdLockedAtRelease =
 										barState.drawAttributeBar
 											.thicknessSliderHoldLocked;
@@ -7756,7 +8375,7 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 												CommitThicknessFineDialSelection();
 											}
 											else if (candidateChanged)
-												SetInteractionPenWidthIfRevision(finalWidth, gestureRevision, true);
+												SetInteractionPenWidthIfRevision(barUISet, finalWidth, gestureRevision, true);
 											barState.drawAttributeBar
 												.thicknessSliderCandidateWidth = 0.0f;
 											barState.drawAttributeBar.thicknessViewMode =
@@ -7787,7 +8406,7 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 										bool canCommit = gestureCompleted
 											&& candidateChanged;
 										if (canCommit)
-											SetInteractionPenWidthIfRevision(finalWidth, gestureRevision, true);
+											SetInteractionPenWidthIfRevision(barUISet, finalWidth, gestureRevision, true);
 										barState.drawAttributeBar.thicknessSliderDragging = false;
 										barState.drawAttributeBar.thicknessPreviewDragging = false;
 										barState.drawAttributeBar.thicknessSliderCandidateWidth = 0.0f;
@@ -7811,7 +8430,7 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 												: ThicknessViewMode::Preview;
 									}
 								if (gestureCompleted && !gestureDragged && !fineDialGesture && !fineDragActivationArmed)
-									AcceptBarButtonFeedback();
+									AcceptBarButtonFeedback(barUISet);
 								if (gestureCompleted
 									&& !fineDialGesture && !fineDragActivationArmed)
 								{
@@ -7884,7 +8503,7 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 									CloseThicknessSlider(false);
 								UpdateRendering();
 								SuppressHoverUntilPointerMove();
-									ClearBarInteractionMessages(
+									ClearBarInteractionMessages(barUISet,
 									EM_MOUSE, floating_window);
 							}
 						}
@@ -7899,6 +8518,7 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 	{
 		auto SelectPenTool = [&](PenToolSelectionEnum tool)
 			{
+				if (!barUISet.CanExecuteInputAction("pen-tool")) return;
 				const bool expectedChange = PenToolSelectionWouldChange(tool);
 				if (expectedChange)
 				{
@@ -7908,7 +8528,7 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 						CancelThicknessFineDialSelection();
 				}
 				const bool changed = ChangeStateModeToPenTool(tool);
-				AcceptBarButtonFeedback();
+				AcceptBarButtonFeedback(barUISet);
 				if (changed && !expectedChange)
 				{
 					// PPT 在预检与提交间接管时，仍收尾旧面板；最终工具由锁内事务决定。
@@ -7959,7 +8579,7 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 						{
 							auto swatch = shapeMap[static_cast<BarUISetShapeEnum>(
 								static_cast<int>(BarUISetShapeEnum::DrawAttributeBar_ColorSelect1) + hit - 1)];
-							SetInteractionPenColor(Inkeys::Color::SetAlphaR(swatch->fill.value().tar, 255));
+							SetInteractionPenColor(barUISet, Inkeys::Color::SetAlphaR(swatch->fill.value().tar, 255));
 							if (barState.drawAttributeBar.colorPickerOpen) ProjectCurrentColorPickerPoint();
 							UpdateRendering();
 						};
@@ -7987,8 +8607,8 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 						StopIndependentHover(hoveredIndependentButton, true, true);
 						hoveredIndependentButton = IndependentHoverTargetEnum::None;
 						UpdateSwatch(ButtonPointerEvent::Down, initialHit);
-						PrepareBarMouseDragTracking();
-						BeginBarMouseDrag(); // 按下即改色，结束仅退休连续会话。
+						PrepareBarMouseDragTracking(barUISet);
+						BeginBarMouseDrag(barUISet); // 按下即改色，结束仅退休连续会话。
 						while (true)
 						{
 							if (!(co_await AwaitNextBarInteractionMessage(msg, EM_MOUSE, floating_window)))
@@ -8003,9 +8623,9 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 						auto swatch = shapeMap[static_cast<BarUISetShapeEnum>(
 							static_cast<int>(BarUISetShapeEnum::DrawAttributeBar_ColorSelect1) + activeSwatch - 1)];
 						// 保留原来的收尾触觉判定；抬起不再提交颜色。
-						if (!swatchDragged && swatch->IsClick(msg.x, msg.y, barStyle.zoom)) AcceptBarButtonFeedback();
+						if (!swatchDragged && swatch->IsClick(msg.x, msg.y, barStyle.zoom)) AcceptBarButtonFeedback(barUISet);
 						SuppressHoverUntilPointerMove();
-						ClearBarInteractionMessages(EM_MOUSE, floating_window);
+						ClearBarInteractionMessages(barUISet, EM_MOUSE, floating_window);
 					}
 				}
 
@@ -8097,7 +8717,7 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 											{
 												if (fineDialAtPress)
 													CancelThicknessFineDialSelection();
-												if (SetInteractionPenWidthPresetIfRevision(button.presetIndex, toolRevisionAtPress)) AcceptBarButtonFeedback();
+												if (SetInteractionPenWidthPresetIfRevision(barUISet, button.presetIndex, toolRevisionAtPress)) AcceptBarButtonFeedback(barUISet);
 											}
 											else
 											{
@@ -8115,7 +8735,7 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 													{
 														// 抬手时仍是有效 FineDial，才提交并允许 Popup 原地收尾。
 														CommitThicknessFineDialSelection();
-														AcceptBarButtonFeedback();
+														AcceptBarButtonFeedback(barUISet);
 														CloseThicknessSlider(false);
 														barState.drawAttributeBar
 															.thicknessFineDialPopupExitLatchRequested = true;
@@ -8130,7 +8750,7 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 												else if (barUISet.TryBeginToggle(
 													BarToggleChannel::ThicknessAdjust))
 												{
-													AcceptBarButtonFeedback();
+													AcceptBarButtonFeedback(barUISet);
 													barState.drawAttributeBar
 														.thicknessSliderPinned = !sliderPinnedAtPress;
 													barState.drawAttributeBar.thicknessViewMode =
@@ -8151,7 +8771,7 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 								*button.pressed = false;
 								UpdateRendering(clickCompleted && button.presetIndex >= 0);
 								SuppressHoverUntilPointerMove();
-									ClearBarInteractionMessages(
+									ClearBarInteractionMessages(barUISet,
 									EM_MOUSE, floating_window);
 							}
 						break;
@@ -8203,7 +8823,7 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 											BarToggleChannel::PenTypeMenu))
 										{
 											ClosePenTypeMenu();
-											AcceptBarButtonFeedback();
+											AcceptBarButtonFeedback(barUISet);
 										}
 									}
 									else
@@ -8239,7 +8859,7 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 											}
 											// 同方向快速反向时从当前进度续接。
 											barState.drawAttributeBar.penTypeMenuOpen = true;
-											AcceptBarButtonFeedback();
+											AcceptBarButtonFeedback(barUISet);
 										}
 									}
 									break;
@@ -8248,7 +8868,7 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 							barState.drawAttributeBar.penTypeExtensionPress = false;
 							UpdateRendering(false);
 							if (clickCompleted) SuppressHoverUntilPointerMove();
-							ClearBarInteractionMessages(
+							ClearBarInteractionMessages(barUISet,
 								EM_MOUSE, floating_window);
 						}
 					}
@@ -8275,8 +8895,9 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 								clickCompleted = true;
 								ClosePenTypeMenu();
 								CloseThicknessSlider(true);
+								if (!barUISet.CanExecuteInputAction("laser")) break;
 								ChangeStateModeToPenTool(PenToolSelectionEnum::Laser);
-								AcceptBarButtonFeedback();
+								AcceptBarButtonFeedback(barUISet);
 								UpdateRendering();
 								break;
 							}
@@ -8285,7 +8906,7 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 						barState.drawAttributeBar.laserPress = false;
 						UpdateRendering(false);
 						if (clickCompleted) SuppressHoverUntilPointerMove();
-						ClearBarInteractionMessages(EM_MOUSE, floating_window);
+						ClearBarInteractionMessages(barUISet, EM_MOUSE, floating_window);
 					}
 				}
 
@@ -8321,7 +8942,7 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 						barState.drawAttributeBar.brush1Press = false; UpdateRendering(false);
 						SuppressHoverUntilPointerMove();
 
-						ClearBarInteractionMessages(EM_MOUSE, floating_window);
+						ClearBarInteractionMessages(barUISet, EM_MOUSE, floating_window);
 					}
 				}
 
@@ -8355,7 +8976,7 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 						barState.drawAttributeBar.softPenPress = false;
 						UpdateRendering(false);
 						SuppressHoverUntilPointerMove();
-						ClearBarInteractionMessages(EM_MOUSE, floating_window);
+						ClearBarInteractionMessages(barUISet, EM_MOUSE, floating_window);
 					}
 				}
 				// 荧光笔
@@ -8390,7 +9011,7 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 						barState.drawAttributeBar.highlight1Press = false; UpdateRendering(false);
 						SuppressHoverUntilPointerMove();
 
-						ClearBarInteractionMessages(EM_MOUSE, floating_window);
+						ClearBarInteractionMessages(barUISet, EM_MOUSE, floating_window);
 					}
 				}
 			}
@@ -8429,22 +9050,33 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 public:
 	InteractionTask<bool> Run()
 	{
-		Inkeys::UI::Bar::EnterAuthorizedFixtureInteraction();
-		struct FixtureInteractionExit { ~FixtureInteractionExit() { Inkeys::UI::Bar::LeaveAuthorizedFixtureInteraction(); } } fixtureExit;
+		const bool desktop = !barUISet.interaction->routed.load();
+		if (desktop) Inkeys::UI::Bar::EnterAuthorizedFixtureInteraction();
+		struct FixtureInteractionExit { bool desktop; ~FixtureInteractionExit() { if (desktop) Inkeys::UI::Bar::LeaveAuthorizedFixtureInteraction(); } } fixtureExit{desktop};
 		// 私有pure latch独立于Startup tracker；默认observer不存在时不工作。
-		Inkeys::UI::UI3::NotifyFixtureInteractionReady();
+		if (desktop) Inkeys::UI::UI3::NotifyFixtureInteractionReady();
 		// Session 构造、mailbox 与交互状态全部可用后再报告 ready。
-		(void)Inkeys::Startup::Report(
-			Inkeys::Startup::Milestone::BarInteractionReady);
-		while (!offSignal && !InteractionCancelled())
+		if (desktop) (void)Inkeys::Startup::Report(Inkeys::Startup::Milestone::BarInteractionReady);
+		std::shared_ptr<BarButtonClass> previewPress;
+		while (!offSignal && !InteractionCancelled(barUISet))
 		{
 			// 旧控件手势已退栈后，才分发快捷键的工具/画布事务。
-			if (barKeyboardShortcuts.Poll(true))
-				co_await InteractionDelay(std::chrono::milliseconds(1));
+			if (desktop && barKeyboardShortcuts.Poll(true))
+				co_await InteractionDelay(barUISet, std::chrono::milliseconds(1));
 			const auto pollResult = co_await PollInteractionMessage();
 			stateMode = GetStateModeSnapshot();
 			if (pollResult == BarInteractionStageResult::Shutdown) break;
 			if (pollResult == BarInteractionStageResult::Consumed) continue;
+			if (!barUISet.policy.actionsLive)
+			{
+				// 设置预览只推进实例视觉，不能进入会改写工具或画布的面板业务。
+				if (previewPress) SetButtonPressed(previewPress, false);
+				previewPress.reset();
+				if (msg.message == WM_LBUTTONDOWN)
+					for (const auto& button : barButtonSet.buttonList.Snapshot())
+						if (button && HitPresentedButton(*button, msg)) { previewPress = button; SetButtonPressed(button, true); break; }
+				continue;
+			}
 			if (Inkeys::UI::Bar::AuthorizedUi3FixtureSourceInstalled())
 			{
 				if (IsBarPointerCancelMessage(msg)) continue;
@@ -8463,16 +9095,16 @@ public:
 			bool promptAccepted = false;
 			if (barUISet.constructionPrompt.Pointer(barUISet, msg, IsBarPointerCancelMessage(msg), &promptAccepted))
 			{
-				if (promptAccepted) AcceptBarButtonFeedback();
+				if (promptAccepted) AcceptBarButtonFeedback(barUISet);
 				if (hoveredMainBarButton) { StopMainBarButtonHover(hoveredMainBarButton.get(), true); hoveredMainBarButton = nullptr; }
 				if (hoveredIndependentButton != IndependentHoverTargetEnum::None)
 				{ StopIndependentHover(hoveredIndependentButton, true); hoveredIndependentButton = IndependentHoverTargetEnum::None; }
 				continue;
 			}
 			bool statusAccepted=false;
-			if(barUISet.statusIndicator.Pointer(barUISet,msg,IsBarPointerCancelMessage(msg),IsBarTouchPointerMessage(msg),&statusAccepted))
+			if(desktop && barUISet.statusIndicator.Pointer(barUISet,msg,IsBarPointerCancelMessage(msg),IsBarTouchPointerMessage(msg),&statusAccepted))
 			{
-				if(statusAccepted){AcceptBarButtonFeedback();SuppressHoverUntilPointerMove();}
+				if(statusAccepted){AcceptBarButtonFeedback(barUISet);SuppressHoverUntilPointerMove();}
 				if(hoveredMainBarButton){StopMainBarButtonHover(hoveredMainBarButton.get(),true);hoveredMainBarButton=nullptr;}
 				if(hoveredIndependentButton!=IndependentHoverTargetEnum::None)
 				{StopIndependentHover(hoveredIndependentButton,true);hoveredIndependentButton=IndependentHoverTargetEnum::None;}
@@ -8481,7 +9113,7 @@ public:
 			bool auxiliaryButtonAccepted = false;
 			if (barUISet.geometryAttribute.Pointer(barUISet, msg, IsBarPointerCancelMessage(msg), IsBarTouchPointerMessage(msg), &auxiliaryButtonAccepted))
 			{
-				if (auxiliaryButtonAccepted) AcceptBarButtonFeedback();
+				if (auxiliaryButtonAccepted) AcceptBarButtonFeedback(barUISet);
 				if (hoveredMainBarButton) { StopMainBarButtonHover(hoveredMainBarButton.get(), true); hoveredMainBarButton = nullptr; }
 				if (hoveredIndependentButton != IndependentHoverTargetEnum::None)
 				{ StopIndependentHover(hoveredIndependentButton, true); hoveredIndependentButton = IndependentHoverTargetEnum::None; }
@@ -8490,7 +9122,7 @@ public:
 
 			if (barUISet.eraserAttribute.Pointer(barUISet, msg, IsBarPointerCancelMessage(msg), IsBarTouchPointerMessage(msg), &auxiliaryButtonAccepted))
 			{
-				if (auxiliaryButtonAccepted) AcceptBarButtonFeedback();
+				if (auxiliaryButtonAccepted) AcceptBarButtonFeedback(barUISet);
 				if (hoveredMainBarButton) { StopMainBarButtonHover(hoveredMainBarButton.get(), true); hoveredMainBarButton = nullptr; }
 				if (hoveredIndependentButton != IndependentHoverTargetEnum::None)
 				{ StopIndependentHover(hoveredIndependentButton, true); hoveredIndependentButton = IndependentHoverTargetEnum::None; }
@@ -8499,7 +9131,7 @@ public:
 			// 撤回属性与橡皮同级早处理；二者互斥，同时最多一个展开。
 			if (barUISet.recallAttribute.Pointer(barUISet, msg, IsBarPointerCancelMessage(msg), IsBarTouchPointerMessage(msg), &auxiliaryButtonAccepted))
 			{
-				if (auxiliaryButtonAccepted) AcceptBarButtonFeedback();
+				if (auxiliaryButtonAccepted) AcceptBarButtonFeedback(barUISet);
 				if (hoveredMainBarButton) { StopMainBarButtonHover(hoveredMainBarButton.get(), true); hoveredMainBarButton = nullptr; }
 				if (hoveredIndependentButton != IndependentHoverTargetEnum::None)
 				{ StopIndependentHover(hoveredIndependentButton, true); hoveredIndependentButton = IndependentHoverTargetEnum::None; }
@@ -8513,7 +9145,8 @@ public:
 			if (pointerResult == BarInteractionStageResult::Shutdown) break;
 			if (pointerResult == BarInteractionStageResult::Consumed) continue;
 		}
-		barKeyboardShortcuts.Stop();
+		if (previewPress) SetButtonPressed(previewPress, false);
+		if (desktop) barKeyboardShortcuts.Stop();
 		(void)FinishInteraction();
 		co_return true;
 	}
@@ -8523,7 +9156,7 @@ private:
 		bool preserveTouchScreenCoordinates = false,
 		BarTouchScreenSample* touchScreenSample = nullptr)
 	{
-		const bool received = co_await NextBarInteractionMessage(message, filter, hWnd,
+		const bool received = co_await NextBarInteractionMessage(barUISet, message, filter, hWnd,
 			preserveTouchScreenCoordinates, touchScreenSample);
 		if (received) stateMode = GetStateModeSnapshot();
 		co_return received;
@@ -8673,6 +9306,207 @@ bool BarUISetClass::ReplayDrawAttributeClickForTest(short x, short y)
 	});
 }
 
+namespace
+{
+	class RoutedBarRegistration final : public Inkeys::UI::Bar::BarInputRegistration
+	{
+	public:
+		RoutedBarRegistration(std::shared_ptr<BarUISetClass> owner, std::shared_ptr<RoutedBarMailbox> mailbox,
+			std::atomic<unsigned long long>& pulse, BarInteractionMemberAccess access, bool publishFrames)
+			: owner_(std::move(owner)), mailbox_(std::move(mailbox)), pulse_(pulse), access_(access), context_{owner_.get()}, publishFrames_(publishFrames) {}
+
+		void FreezeBeforeWorkerExit()
+		{
+			Freeze();
+			while (!acknowledged_.load(std::memory_order_acquire)) (void)Poll(InteractionClock::now());
+		}
+
+		bool AwaitCancels(std::chrono::milliseconds timeout) override { return mailbox_->AwaitCancels(timeout); }
+		bool Deliver(const BarPointerInput& input) override
+		{
+			std::optional<BarActionIdentity> action;
+			if (input.sample.kind == Pointer::Kind::Down) action = CaptureBarAction(*owner_, input.sample);
+			if (!mailbox_->Push(input, std::move(action), owner_->CaptureInputFrame())) return false;
+			WakeInteractionWorker();
+			return true;
+		}
+		void Freeze() override
+		{
+			if (mailbox_->CancelContacts(true))
+			{
+				owner_->interaction->actionEpoch.fetch_add(1);
+				WakeInteractionWorker();
+			}
+		}
+		bool Unregister() override
+		{
+			if (retired_.load()) return true;
+			Freeze();
+			if (!acknowledged_.load(std::memory_order_acquire)) return false;
+			{
+				auto& state = *owner_->interaction;
+				std::lock_guard lock(state.interactionBusinessMutex);
+				if (state.interactionBusinessDrainScheduled || state.interactionBusinessInFlight) return false;
+			}
+			// T5 调用方串行注销；旧句柄的重复调用不能注销复用同一键的新注册。
+			if (!retired_.exchange(true))
+			{
+				UnregisterMainContentHandler(mailbox_->key);
+				owner_->interaction->routed.store(nullptr);
+				mailbox_->wakeHost();
+			}
+			return true;
+		}
+		void WaitForUnregister() override
+		{
+			Freeze();
+			{
+				std::unique_lock lock(retirementMutex_);
+				retirementConfirmed_.wait(lock, [this] { return acknowledged_.load(std::memory_order_acquire); });
+			}
+			DrainInteractionBusiness(*owner_);
+			(void)Unregister();
+		}
+		InteractionClock::time_point Poll(InteractionClock::time_point now)
+		{
+			if (acknowledged_.load()) return InteractionClock::time_point::max();
+			struct ConfirmTurn
+			{
+				RoutedBarMailbox& mailbox;
+				const InteractionTask<bool>& routine;
+				const MainInteractionAwaitContext& context;
+				~ConfirmTurn() { if (!context.cancelled || routine.Done()) mailbox.ConfirmWorkerTurn(); }
+			} confirm{*mailbox_,routine_,context_};
+			auto* previous = std::exchange(boundWorkerContext, &context_);
+			struct Restore { MainInteractionAwaitContext* previous; ~Restore() { boundWorkerContext = previous; } } restore{previous};
+			if (mailbox_->Frozen())
+			{
+				CancelInteractionBusiness(*owner_);
+				context_.cancelled = true;
+				if (!routine_.Done()) (void)ResumeMainInteraction(*owner_, context_, now);
+				// 在 owner 上交付冻结前仍排队的 Down/终态，只推进来源会话，不再执行业务。
+				ExMessage message{};
+				for (unsigned n = 0; n < 32 && TryReadBarPointerMessage(*owner_, message, EM_MOUSE, nullptr, false, nullptr); ++n) {}
+				if (!routine_.Done() || !mailbox_->FrozenAndEmpty()) return now;
+				FinishBarPointerSession(*owner_);
+				{
+					// 新注册可从相同票号重新计数；旧注册的延迟 Stop 已在冻结屏障之前退休。
+					auto& state = *owner_->interaction;
+					std::lock_guard lock(state.mainAttributeCaptureMutex);
+					state.mainSliderCaptureTicket = 0;
+					state.mainColorPickerCaptureTicket = 0;
+					state.retiredMainSliderCaptureTicket = state.retiredMainColorPickerCaptureTicket = 0;
+					state.activeMainGestureCaptureTicket = 0;
+					state.mainGestureCaptureOrdinal = 0;
+				}
+				routine_.Reset();
+				session_.reset();
+				// 冻结回执也覆盖协程退出时复位的按压/捕获；此快照不会打开控件层。
+				if (publishFrames_) owner_->PublishExternalRenderSnapshot({});
+				{
+					std::lock_guard lock(retirementMutex_);
+					acknowledged_.store(true, std::memory_order_release);
+				}
+				retirementConfirmed_.notify_all();
+				mailbox_->wakeHost();
+				return InteractionClock::time_point::max();
+			}
+			if (routine_.Done())
+			{
+				try { routine_.Rethrow(); }
+				catch (...) { Freeze(); return now; }
+				routine_.Reset();
+				context_.ResetWait();
+				session_ = std::make_unique<BarInteractionSession>(*owner_, pulse_, access_);
+				routine_ = session_->Run();
+				routine_.Start();
+			}
+			// 长按每次截止都会续接。没有新输入、也没有视觉变化时，不能作废正在提交的控件帧。
+			const bool trackingHold = owner_->colorPicker.colorPickerPointerPressed || owner_->barState.drawAttributeBar.thicknessSliderCapture;
+			const auto demandBefore = owner_->frameSignals.wait.CurrentGeneration();
+			bool consumedInput = false;
+			unsigned n = 0;
+			for (; n < 32 && !routine_.Done() && ResumeMainInteraction(*owner_, context_, now, &consumedInput); ++n) {}
+			const bool inputChanged = n && (!trackingHold || consumedInput || routine_.Done() ||
+				owner_->frameSignals.wait.CurrentGeneration() != demandBefore);
+			const auto revision = hostedBarInputsRevision.load(std::memory_order_acquire);
+			if (publishFrames_ && (inputChanged || firstFrame_ || revision != sharedRevision_ || panelRequest_.load() >= 0))
+			{
+				if (revision != sharedRevision_)
+				{
+					// 共享配置取目标档位，桌面渲染图在白板期间可以一直停放。
+					owner_->SyncHostedStyle();
+					owner_->barButtonSet.Load();
+					owner_->barButtonSet.StateUpdate(owner_->policy.TrimForWhiteboard() ? GetStateModeSnapshot() : GetCommittedStateModeSnapshot());
+					sharedRevision_ = revision;
+				}
+				const int panel = panelRequest_.exchange(-1);
+				if (panel >= 0) owner_->barState.drawAttribute = panel != 0;
+				owner_->PublishExternalRenderSnapshot({});
+				firstFrame_.store(false, std::memory_order_release);
+				mailbox_->wakeHost();
+			}
+			else if (!publishFrames_ && n) mailbox_->wakeHost();
+			if (offSignal) Freeze();
+			if (n == 32 || routine_.Done()) return now;
+			return (std::min)(context_.deadline, TickMainInteractionInput(*owner_, now));
+		}
+	private:
+		std::shared_ptr<BarUISetClass> owner_;
+		std::shared_ptr<RoutedBarMailbox> mailbox_;
+		std::atomic<unsigned long long>& pulse_;
+		BarInteractionMemberAccess access_;
+		MainInteractionAwaitContext context_;
+		std::unique_ptr<BarInteractionSession> session_;
+		InteractionTask<bool> routine_;
+		std::atomic_bool acknowledged_{false}, retired_{false};
+		std::mutex retirementMutex_;
+		std::condition_variable retirementConfirmed_;
+		bool publishFrames_;
+		std::atomic_bool firstFrame_{true};
+		bool InitialSnapshotPublished() const override { return !firstFrame_.load(std::memory_order_acquire); }
+		std::uint64_t sharedRevision_ = 0;
+		std::atomic_int panelRequest_{-1};
+		void RequestDrawPanel(bool open) override { panelRequest_.store(open ? 1 : 0); WakeInteractionWorker(); }
+	};
+	std::mutex hostedRegistrationMutex;
+	std::vector<std::weak_ptr<RoutedBarRegistration>> hostedRegistrations;
+}
+
+std::shared_ptr<Inkeys::UI::Bar::BarInputRegistration> BarUISetClass::RegisterRoutedInput(
+	std::shared_ptr<BarUISetClass> owner, MainContentKey key, std::function<void()> wakeHost, bool publishFrames)
+{
+	if (!owner || key == MainContentKey{} || !wakeHost || owner.get() == &DesktopBarInstance()
+		|| owner->specTarget.Kind() != FrameTargetKind::ExternalContext) return {};
+	std::unique_lock publication(hostedRegistrationMutex, std::defer_lock);
+	if (publishFrames)
+	{
+		publication.lock();
+		if (offSignal || !InteractionWorkerRunning()) return {};
+	}
+	auto mailbox = std::make_shared<RoutedBarMailbox>(key, std::move(wakeHost));
+	std::shared_ptr<RoutedBarMailbox> empty;
+	if (!owner->interaction->routed.compare_exchange_strong(empty, mailbox)) return {};
+	const BarInteractionMemberAccess access{&BarUISetClass::Seek, &BarUISetClass::CloseThicknessOverflowTooltip,
+		&BarUISetClass::CloseDrawAttributeTooltips, &BarUISetClass::ClosePenTypeMenu,
+		&BarUISetClass::CloseThicknessSlider, &BarUISetClass::CloseColorPicker};
+	auto input = std::make_shared<RoutedBarRegistration>(owner, mailbox, owner->mainButtonClickPulseSerial, access, publishFrames);
+	MainContentHandler handler;
+	handler.pollInstance = [](void* context, InteractionClock::time_point now)
+		{ return static_cast<RoutedBarRegistration*>(context)->Poll(now); };
+	if (!ResetInteractionBusiness(*owner) || !RegisterMainContentHandler(handler, key, input))
+	{
+		owner->interaction->routed.store(nullptr);
+		return {};
+	}
+	if (publishFrames)
+	{
+		std::erase_if(hostedRegistrations, [](const auto& registration) { return registration.expired(); });
+		hostedRegistrations.emplace_back(input);
+	}
+	return input;
+}
+
 // 鼠标交互
 void BarUISetClass::Interact()
 {
@@ -8688,10 +9522,11 @@ void BarUISetClass::Interact()
 	// 输入 owner 的所有权、邮箱等待与泵在 Inkeys.UI.UI3:HostInput；循环、协程与业务留在主栏。
 	if (!BeginInteractionWorker()) return;
 	// 主栏消息经主内容处理器派发；登记覆盖整个 worker 生命周期。
-	Inkeys::UI::Bar::MainInteractionHandlerScope mainInput;
-	(void)ResetInteractionBusiness();
-	MainInteractionAwaitContext context;
-	mainInteractionAwaitContext = &context;
+	Inkeys::UI::Bar::MainInteractionHandlerScope mainInput(*this);
+	(void)ResetInteractionBusiness(*this);
+	auto& context = interaction->workerContext;
+	context = { this };
+	boundWorkerContext = &context;
 	{
 		std::unique_ptr<BarInteractionSession> session;
 		InteractionTask<bool> routine;
@@ -8700,35 +9535,51 @@ void BarUISetClass::Interact()
 			if (routine.Done())
 			{
 				try { routine.Rethrow(); }
-				catch (...) { (void)Inkeys::Log::TryWrite(Inkeys::Log::Level::Error, Inkeys::Log::Module::UI3, std::nullopt, "交互续接失败，取消当前手势"); }
+				catch (...)
+				{
+					const auto target = context.action ? context.action->scene : ReadBarSceneIdentity(*this);
+					Inkeys::Log::TryFormat(Inkeys::Log::Level::Error, Inkeys::Log::Module::UI3,
+						"{} targetEnv={} scene={} 交互续接失败，取消当前手势", LogPrefix().data(),
+						Inkeys::UI::Bar::BarLogEnvironmentName(BarActionLogWorkspace(policy.workspaceTrim, target)),
+						BarActionLogRevision(target));
+				}
 				// Cancel 已清理旧接触；保留边界后已入队的新接触，交给新协程。
-				context = {};
+				context.ResetWait();
 				session = std::make_unique<BarInteractionSession>(*this, mainButtonClickPulseSerial, memberAccess);
 				routine = session->Run(); routine.Start();
 			}
 			const auto observed = InteractionInputRevision();
-			PollGlobalMouseInput();
+			DesktopInputHost::PollGlobalMouseInput(*this);
 			auto deadline = PumpSharedInteraction(context, InteractionClock::now());
-			deadline=(std::min)(deadline,statusIndicator.PollDeadline(InteractionClock::now()));
+			deadline=(std::min)(deadline,statusIndicator.PollDeadline(*this, InteractionClock::now()));
 			if (routine.Done()) continue;
 			// Hook 保留 250ms 安全租约，100ms 仅续租/收包，不请求渲染；Raw/桌面检查仅活动手势轮询。
 			deadline = (std::min)(deadline, InteractionClock::now() + std::chrono::milliseconds(
-				BarPointerSessionActive() ? 8 : 100));
+				BarPointerSessionActive(*this) ? 8 : 100));
 			WaitInteractionInput(deadline, observed);
 		}
-		CancelInteractionBusiness();
+		CancelInteractionBusiness(*this);
 		context.cancelled = true;
 		for (unsigned budget = 0; budget != 64 && !routine.Done(); ++budget)
-			if (!ResumeMainInteraction(context, InteractionClock::now())) break;
-		CancelAcceptedMainCapture();
+			if (!ResumeMainInteraction(*this, context, InteractionClock::now())) break;
+		CancelAcceptedMainCapture(*this);
 		CancelInteractionSurfaces();
 	}
+	// Draw3 可能晚于输入线程退出。最后一个 worker 时点先交付各实例的 Cancel 和确认。
+	std::vector<std::weak_ptr<RoutedBarRegistration>> closing;
+	{
+		std::lock_guard lock(hostedRegistrationMutex);
+		closing.swap(hostedRegistrations);
+	}
+	for (const auto& item : closing)
+		if (const auto registration = item.lock()) registration->FreezeBeforeWorkerExit();
 	// 清运行标志、唤醒等待取消回执的 drain、清 owner 线程号（顺序与迁移前一致）。
 	EndInteractionWorker();
-	mainInteractionAwaitContext = nullptr;
-	pendingMainInput.clear();
+	boundWorkerContext = nullptr;
+	interaction->pendingMainInput.clear();
 	// 停止时排空已经接受的保存/确认任务，不让其越过业务服务的生命周期。
-	DrainInteractionBusiness();
+	DrainInteractionBusiness(*this);
+	context = {};
 }
 
 bool BarUISetClass::SetBorderCursorRawInputEnabled(HWND hWnd, bool enabled)
@@ -8776,7 +9627,7 @@ void BarUISetClass::ActivateBorderCursorTracking(HWND hWnd)
 	// 接受区只控制生命周期；240px 邻近判断仅用于裁剪无效渲染唤醒。
 	bool cursorNearVisibleRegion = IsBorderCursorLightNearVisibleRegion(screenPoint);
 	POINT clientPoint = screenPoint;
-	if (!BarScreenToLayout(clientPoint)) return;
+	if (!BarScreenToLayout(*this, clientPoint)) return;
 	bool needRendering = false;
 	{
 		lock_guard lock(borderCursorLightMutex);
@@ -8857,7 +9708,7 @@ void BarUISetClass::RegisterBorderCursorLight(HWND hWnd)
 	// 区域外仍更新同一光源点；邻近判断不参与任何亮度公式。
 	bool cursorNearVisibleRegion = IsBorderCursorLightNearVisibleRegion(screenPoint);
 	POINT clientPoint = screenPoint;
-	if (!BarScreenToLayout(clientPoint)) return;
+	if (!BarScreenToLayout(*this, clientPoint)) return;
 	bool needRendering = false;
 	{
 		lock_guard lock(borderCursorLightMutex);
@@ -8924,9 +9775,9 @@ void BarUISetClass::HandleCanvasDrawingActivity(HWND hWnd, bool started)
 {
 	if (!hWnd || !started) return;
 	// 不以当前 count 复核：Draw3 同帧即可回落到 0，点按/短划的 Started 会被误当作过期。
-	const auto startSerial = BarCanvasDrawingStartSerial.load(std::memory_order_acquire);
-	if (startSerial == BarCanvasDrawingHandledStartSerial) return;
-	BarCanvasDrawingHandledStartSerial = startSerial;
+	const auto startSerial = interaction->BarCanvasDrawingStartSerial.load(std::memory_order_acquire);
+	if (startSerial == interaction->BarCanvasDrawingHandledStartSerial) return;
+	interaction->BarCanvasDrawingHandledStartSerial = startSerial;
 
 	// 落笔后 Redo 不可用：先清锁存，再收起浮窗，避免收起路径又收成 2×1。
 	ClearRecallForDrawing();
@@ -8984,8 +9835,7 @@ bool BarUISetClass::ScheduleBorderCursorGraceTimer(HWND hWnd, UINT delayMs)
 		}
 	}
 	if (needLog) Inkeys::Log::TryFormat(Inkeys::Log::Level::Error, Inkeys::Log::Module::Bar,
-		"创建第三光源休眠定时器失败, error={}",
-		timerError);
+		"{} 创建第三光源休眠定时器失败, error={}", LogPrefix().data(), timerError);
 	return false;
 }
 
@@ -9046,8 +9896,8 @@ void BarUISetClass::RefreshBorderCursorVisibleRegions()
 			nextRegions[nextCount++] = Inkeys::UI::Bar::TranslateBarBottomDockRigidRect(bounds,
 				bottomDockSnapshot.horizontalMapping.rigidOverlayTranslationXDip,
 				bottomDockSnapshot.rigidTranslationDip, frameZoom);
-	AddShape(barUISet.colorPicker.Shape(ColorPickerPart::Panel), false);
-	AddShape(barUISet.colorPicker.Shape(ColorPickerPart::Preview), false);
+	AddShape(colorPicker.Shape(ColorPickerPart::Panel), false);
+	AddShape(colorPicker.Shape(ColorPickerPart::Preview), false);
 	if (bottomDockSnapshot.indicatorVisible
 		&& bottomDockSnapshot.indicatorBounds.right
 			> bottomDockSnapshot.indicatorBounds.left
@@ -9111,7 +9961,7 @@ bool BarUISetClass::IsBorderCursorLightNearVisibleRegion(POINT screenPoint)
 	for (size_t i = 0; i < visibleRegionCount; i++)
 		if (IsNear(visibleRegions[i])) return true;
 
-	const auto surfaceRegions = SnapshotBorderCursorSurfaceRegions();
+	const auto surfaceRegions = SnapshotBorderCursorSurfaceRegions(*this);
 	auto& service = Inkeys::Window::GetService();
 	for (std::size_t index = 0; index < surfaceRegions.bounds.size(); ++index)
 	{
@@ -9415,6 +10265,7 @@ InteractionTask<BarSeekResult> BarUISetClass::Seek(const ExMessage& msg)
 {
 	using namespace Inkeys::UI::Bar;
 	BarSeekResult result;
+	if (!policy.draggable || policy.layoutMode != BarLayoutMode::Free) co_return result;
 	if (IsBottomDockIndicatorPresentedAt(msg.x, msg.y))
 	{
 		result.allowClick = false;
@@ -9428,7 +10279,7 @@ InteractionTask<BarSeekResult> BarUISetClass::Seek(const ExMessage& msg)
 
 	auto mainButton = superellipseMap[BarUISetSuperellipseEnum::MainButton];
 	if (!mainButton) co_return result;
-	PrepareBarMouseDragTracking();
+	PrepareBarMouseDragTracking(*this);
 
 	const BarPendingDisplaySnapshot initialDisplaySnapshot =
 		PendingDisplaySnapshot();
@@ -9443,8 +10294,8 @@ InteractionTask<BarSeekResult> BarUISetClass::Seek(const ExMessage& msg)
 		PollNativeDirectWindowMove();
 		if(nativeDirectMoveRevision.load(memory_order_acquire))
 		{
-			co_await InteractionDelay(std::chrono::milliseconds(1));
-			if(offSignal||InteractionCancelled()) co_return result;
+			co_await InteractionDelay(*this, std::chrono::milliseconds(1));
+			if(offSignal||InteractionCancelled(*this)) co_return result;
 			continue;
 		}
 		BarDirectWindowDragPhase expected = BarDirectWindowDragPhase::Idle;
@@ -9452,8 +10303,8 @@ InteractionTask<BarSeekResult> BarUISetClass::Seek(const ExMessage& msg)
 			expected, BarDirectWindowDragPhase::Dragging,
 			memory_order_acq_rel, memory_order_acquire)) break;
 		if (expected == BarDirectWindowDragPhase::Dragging) co_return result;
-		co_await InteractionDelay(std::chrono::milliseconds(1));
-		if (offSignal || InteractionCancelled()) co_return result;
+		co_await InteractionDelay(*this, std::chrono::milliseconds(1));
+		if (offSignal || InteractionCancelled(*this)) co_return result;
 	}
 	auto FinishDirectWindowDrag = [&]()
 		{
@@ -9477,7 +10328,6 @@ InteractionTask<BarSeekResult> BarUISetClass::Seek(const ExMessage& msg)
 	const BarBottomDockMode initialMode = initialPresentedSnapshot.mode;
 	const BarBottomDockCenterMode initialCenterMode =
 		initialPresentedSnapshot.centerMode;
-	bool whiteboardDockLocked = WhiteboardDockLockActive();
 	const BarBottomDockPhase initialPhase = initialPresentedSnapshot.phase;
 	const BarBottomDockPhase initialCenterPhase =
 		initialPresentedSnapshot.centerPhase;
@@ -9532,9 +10382,9 @@ InteractionTask<BarSeekResult> BarUISetClass::Seek(const ExMessage& msg)
 	LONG appliedDeltaY = directWindowDragTranslationY.load(memory_order_acquire);
 	bool directMoveFailed = false;
 
-		auto ResolveDockInsetDip = []() noexcept
+		auto ResolveDockInsetDip = [this]() noexcept
 			{
-				return Inkeys::UI::Bar::SceneBottomDockInsetDip();
+				return Inkeys::UI::Bar::SceneBottomDockInsetDip(barState.fold);
 			};
 		auto ResolveDockDpiScale = [](UINT dpi) noexcept
 			{
@@ -9568,7 +10418,7 @@ InteractionTask<BarSeekResult> BarUISetClass::Seek(const ExMessage& msg)
 				* interactionZoom / 2.0;
 		};
 
-	const POINT startPointer = BarPointerScreenPoint(msg);
+	const POINT startPointer = BarPointerScreenPoint(*this, msg);
 	POINT previousPointer = startPointer;
 	const double actualMainCenterScreenX =
 		initialPresentedSnapshot.mainCenterScreenX;
@@ -9742,27 +10592,33 @@ InteractionTask<BarSeekResult> BarUISetClass::Seek(const ExMessage& msg)
 	double diagnosticDesiredCenterY = actualMainCenterScreenY;
 	ULONGLONG diagnosticLastTick = 0;
 	bool diagnosticEnvironmentChanged = false;
-	barPointerDragDiagnostics = {};
-	barPointerDragDiagnostics.active = true;
-	RecordBarDragPointerArrival(false, barPointerLatest);
-	RecordBarDragPointerDecision(false, true);
+	interaction->barPointerDragDiagnostics = {};
+	interaction->barPointerDragDiagnostics.active = true;
+	RecordBarDragPointerArrival(*this, false, interaction->barPointerLatest);
+	RecordBarDragPointerDecision(*this, false, true);
+	std::optional<BarSceneIdentity> diagnosticTarget;
 	auto LogDragDiagnostics = [&](const char* event, bool force = false)
 		{
 			const auto now = GetTickCount64();
 			if (!force && now - diagnosticLastTick < 500) return;
 			diagnosticLastTick = now;
 			if (!Inkeys::Log::Enabled(Inkeys::Log::Level::Info)) return;
+			if (!diagnosticTarget)
+			{
+				// 拖动跨场景时，后续采样仍标出手势绑定的环境与修订。
+				const auto* context = CurrentWorkerContext(*this);
+				diagnosticTarget = context && context->action ? context->action->scene : ReadBarSceneIdentity(*this);
+			}
 			const auto presented = BottomDockPresentedSnapshot();
 			const auto pending = PendingDisplaySnapshot();
 			POINT cursor{};
 			const bool cursorValid = GetCursorPos(&cursor) != FALSE;
 			GUITHREADINFO ownerInfo{ sizeof(GUITHREADINFO) };
-			const bool ownerInfoValid = GetGUIThreadInfo(
-				GetWindowThreadProcessId(floating_window, nullptr), &ownerInfo) != FALSE;
-			const auto& trace = barPointerDragDiagnostics;
+			const bool ownerInfoValid = DesktopBarCapture::ReadOwnerInfo(ownerInfo);
+			const auto& trace = interaction->barPointerDragDiagnostics;
 			// 光标只用于对比样本/呈现，不生成移动，也不据此推断按键状态。
 			Inkeys::Log::TryFormat(Inkeys::Log::Level::Info, Inkeys::Log::Module::Input,
-				"[UiPointerDrag] event={} tick={} session={} source={} active={} dragging={} "
+				"{} targetEnv={} scene={} [UiPointerDrag] event={} tick={} session={} source={} active={} dragging={} "
 				"native={}/{} last=({},{},t{},k{},g{}) raw={}/{} last=({},{},t{},k{},g{},c{}) "
 				"armed={} bound={} disabled={} rawActivity={} accepted=({},{},t{},k{}) "
 				"cursor=({},{},valid{}) grab=({},{}) desired=({},{}) "
@@ -9770,8 +10626,10 @@ InteractionTask<BarSeekResult> BarUISetClass::Seek(const ExMessage& msg)
 				"display={}/{} zoom={}/{} "
 				"monitor=({},{},{},{}) transition={}/{} envChanged={} "
 				"foreground={} capture={} ownerInfo={} cancelled={} moveFailed={}",
-				event, now, barPointerLatest.generation, static_cast<int>(barPointerLatest.source),
-				BarPointerSessionActive(), barMouseGesture.Dragging(),
+				LogPrefix().data(), Inkeys::UI::Bar::BarLogEnvironmentName(BarActionLogWorkspace(policy.workspaceTrim, *diagnosticTarget)),
+				BarActionLogRevision(*diagnosticTarget),
+				event, now, interaction->barPointerLatest.generation, static_cast<int>(interaction->barPointerLatest.source),
+				BarPointerSessionActive(*this), interaction->barMouseGesture.Dragging(),
 				trace.nativeConsumed, trace.nativeAccepted,
 				trace.nativeLatest.screen.x, trace.nativeLatest.screen.y,
 				trace.nativeLatest.messageTime, static_cast<int>(trace.nativeLatest.kind),
@@ -9779,9 +10637,9 @@ InteractionTask<BarSeekResult> BarUISetClass::Seek(const ExMessage& msg)
 				trace.rawLatest.screen.x, trace.rawLatest.screen.y,
 				trace.rawLatest.messageTime, static_cast<int>(trace.rawLatest.kind),
 				trace.rawLatest.generation, static_cast<int>(trace.rawLatest.cancelReason),
-				barMouseArmed, trace.rawBound, trace.rawDisabled, trace.rawActivityTime,
-				barPointerLatest.screen.x, barPointerLatest.screen.y,
-				barPointerLatest.messageTime, static_cast<int>(barPointerLatest.kind),
+				interaction->barMouseArmed, trace.rawBound, trace.rawDisabled, trace.rawActivityTime,
+				interaction->barPointerLatest.screen.x, interaction->barPointerLatest.screen.y,
+				interaction->barPointerLatest.messageTime, static_cast<int>(interaction->barPointerLatest.kind),
 				cursor.x, cursor.y, cursorValid, grabOffsetScreenX, grabOffsetScreenY,
 				diagnosticDesiredCenterX, diagnosticDesiredCenterY,
 				presented.mainCenterScreenX, presented.mainCenterScreenY,
@@ -9811,7 +10669,7 @@ InteractionTask<BarSeekResult> BarUISetClass::Seek(const ExMessage& msg)
 					// 环境交接只从同一成功图像开启新的连续输入基准。
 					dragGripScreenX = presented.mainCenterScreenX;
 					effectiveGripScreenX = ClampBarBottomDockMainCenterScreenX(
-						whiteboardDockLocked ? dragGripScreenX : pointer.x - grabOffsetScreenX,
+						pointer.x - grabOffsetScreenX,
 						environment.monitorBounds, visibleHalfWidthDip, interactionZoom);
 					nativeGripBaselineScreenX = dragGripScreenX - presented.directTranslation.x;
 					dragTopScreenY = presented.monitorOrigin.y
@@ -9911,14 +10769,14 @@ InteractionTask<BarSeekResult> BarUISetClass::Seek(const ExMessage& msg)
 
 			const double floatingVisibleBottomScreenY =
 				pointer.y - grabOffsetScreenY + VisibleHalfHeightScreen();
-			const BarBottomDockDragUpdate dockUpdate = dockTracker.Update(
-				pointer.y, floatingVisibleBottomScreenY, environment);
+			const BarBottomDockDragUpdate dockUpdate = policy.dockable
+				? dockTracker.Update(pointer.y, floatingVisibleBottomScreenY, environment) : BarBottomDockDragUpdate{};
 			const bool realDrag = !ShouldAllowBarBottomDockClick(false, false,
 				result.modeChanged || dockUpdate.modeChanged, result.rawPathLength,
 				maximumElasticTravelScreen, maximumInteractionZoom);
 			const bool foldedDuringDrag = !barState.fold && dragCollapseGate.Take(
 				Inkeys::config.UI.Bar.AutoCollapse.Dragging, dockUpdate.mode, realDrag)
-				&& FoldBarAutomatically(true);
+				&& FoldBarAutomatically(*this, true);
 			const double rawMainCenterScreenX = pointer.x - grabOffsetScreenX;
 			const double rawBodyCenterScreenX = rawMainCenterScreenX
 				+ bodyToMainCenterScreenX;
@@ -9926,21 +10784,7 @@ InteractionTask<BarSeekResult> BarUISetClass::Seek(const ExMessage& msg)
 				rawBodyCenterScreenX,
 				dockUpdate.mode == BarBottomDockMode::BottomDocked,
 				!barState.fold, environment);
-			if (whiteboardDockLocked && dockUpdate.modeChanged)
-			{
-				// 手动离开或重新捕获底栏后即恢复普通拖动，不再保留专用横向锁。
-				ClearWhiteboardDockLock();
-				whiteboardDockLocked = false;
-				// 解除横向锁只接续此刻成功位置，不补加锁定期间积累的指针路程。
-				dragGripScreenX = presented.mainCenterScreenX;
-				effectiveGripScreenX = ClampBarBottomDockMainCenterScreenX(
-					pointer.x - grabOffsetScreenX, environment.monitorBounds,
-					visibleHalfWidthDip, interactionZoom);
-				nativeGripBaselineScreenX = dragGripScreenX - presented.directTranslation.x;
-			}
-
-			const double nextEffectiveGripScreenX = whiteboardDockLocked
-				? effectiveGripScreenX : ClampBarBottomDockMainCenterScreenX(
+			const double nextEffectiveGripScreenX = ClampBarBottomDockMainCenterScreenX(
 					pointer.x - grabOffsetScreenX, environment.monitorBounds,
 					visibleHalfWidthDip, interactionZoom);
 			dragGripScreenX += nextEffectiveGripScreenX - effectiveGripScreenX;
@@ -10056,9 +10900,9 @@ InteractionTask<BarSeekResult> BarUISetClass::Seek(const ExMessage& msg)
 						// 离屏轨迹保留最终 sink；产品只发布绝对目标，真实完成在回执中确认。
 						bool movedSynchronously = false;
 #if INKEYS_ENABLE_UI3_PRESENTATION_HARNESS
-						if (bottomDockDirectMoveTestSink)
+						if (const auto* context = CurrentWorkerContext(*this); context && context->testHooks.directMove)
 						{
-							if ((moveDelta.x || moveDelta.y) && !bottomDockDirectMoveTestSink(floating_window,
+							if ((moveDelta.x || moveDelta.y) && !context->testHooks.directMove(floating_window,
 								currentWindowRect.left + moveDelta.x, currentWindowRect.top + moveDelta.y))
 							{ directMoveFailed = true; return false; }
 							movedSynchronously = true;
@@ -10090,10 +10934,10 @@ InteractionTask<BarSeekResult> BarUISetClass::Seek(const ExMessage& msg)
 		PollNativeDirectWindowMove();
 		// 无输入时也输出限频摘要，才能区分流中断与已到达样本被仲裁拒绝。
 		LogDragDiagnostics("tracking");
-		if (!(co_await NextBarInteractionMessage(pointerMessage, EM_MOUSE, floating_window, true, nullptr,
+		if (!(co_await NextBarInteractionMessage(*this, pointerMessage, EM_MOUSE, floating_window, true, nullptr,
 			InteractionClock::now() + std::chrono::milliseconds(8))))
 		{
-			if (offSignal || InteractionCancelled()) { gestureCancelled = true; break; }
+			if (offSignal || InteractionCancelled(*this)) { gestureCancelled = true; break; }
 			continue;
 		}
 		if (IsBarPointerCancelMessage(pointerMessage))
@@ -10101,18 +10945,18 @@ InteractionTask<BarSeekResult> BarUISetClass::Seek(const ExMessage& msg)
 			gestureCancelled = true;
 			break;
 		}
-		(void)ApplyAbsolutePointer(BarPointerScreenPoint(pointerMessage));
+		(void)ApplyAbsolutePointer(BarPointerScreenPoint(*this, pointerMessage));
 		if (!ShouldAllowBarBottomDockClick(false, false, result.modeChanged,
 			result.rawPathLength, maximumElasticTravelScreen, maximumInteractionZoom))
-			BeginBarMouseDrag(); // 沿用原点击阈值；阈值内 Raw Up 不能触发折叠。
+			BeginBarMouseDrag(*this); // 沿用原点击阈值；阈值内 Raw Up 不能触发折叠。
 		if (pointerMessage.message == WM_LBUTTONUP) break;
 	}
 
 	if (offSignal) gestureCancelled = true;
 	LogDragDiagnostics("end", true);
-	barPointerDragDiagnostics.active = false;
+	interaction->barPointerDragDiagnostics.active = false;
 
-	if (InteractionCancelled()) gestureCancelled = true;
+	if (InteractionCancelled(*this)) gestureCancelled = true;
 	if (directMoveFailed)
 	{
 		// 直接移动失败时以最后一次真实上屏 tuple 为准，不能回到手势开始时的旧快照。
@@ -10192,8 +11036,8 @@ InteractionTask<BarSeekResult> BarUISetClass::Seek(const ExMessage& msg)
 		directMoveFailed, gestureCancelled, result.modeChanged,
 		result.rawPathLength, maximumElasticTravelScreen,
 		maximumInteractionZoom);
-	POINT releasePoint = BarPointerScreenPoint(pointerMessage);
-	if (result.allowClick && BarScreenToLayout(releasePoint)
+	POINT releasePoint = BarPointerScreenPoint(*this, pointerMessage);
+	if (result.allowClick && BarScreenToLayout(*this, releasePoint)
 		&& IsBottomDockIndicatorPresentedAt(releasePoint.x, releasePoint.y))
 		result.allowClick = false;
 	co_return result;
@@ -10214,16 +11058,17 @@ namespace Inkeys::UI::Bar
 	void PublishBorderCursorSurfaceBounds(
 		unsigned int index, const RECT& bounds, bool visible) noexcept
 	{
-		if (index >= borderCursorSurfaceRegions.size()) return;
+		auto& inputState = *DesktopBarInstance().interaction;
+		if (index >= inputState.borderCursorSurfaceRegions.size()) return;
 		const bool valid = visible && bounds.right > bounds.left
 			&& bounds.bottom > bounds.top;
 		bool leftVisibleSurface = false;
 		{
-			std::lock_guard lock(borderCursorSurfaceRegionMutex);
-			leftVisibleSurface = borderCursorSurfaceRegionVisible[index]
+			std::lock_guard lock(inputState.borderCursorSurfaceRegionMutex);
+			leftVisibleSurface = inputState.borderCursorSurfaceRegionVisible[index]
 				&& !valid;
-			borderCursorSurfaceRegions[index] = valid ? bounds : RECT{};
-			borderCursorSurfaceRegionVisible[index] = valid;
+			inputState.borderCursorSurfaceRegions[index] = valid ? bounds : RECT{};
+			inputState.borderCursorSurfaceRegionVisible[index] = valid;
 		}
 		if (leftVisibleSurface && !offSignal) NotifyLightingPointer(
 			{LightingPointerEventKind::Left,static_cast<std::uintptr_t>(index)+1});
@@ -10232,8 +11077,9 @@ namespace Inkeys::UI::Bar
 	Inkeys::Message::Reply QueueWindowMessageInLayoutSpace(
 		HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
 	{
+		auto& desktop = DesktopBarInstance();
 		const auto extraInfo = static_cast<ULONG_PTR>(GetMessageExtraInfo());
-		UiDiag::Raw("bar_queue", hwnd, message, wParam, lParam, barPointerMouse.DiagnosticId(), "channel_callback");
+		UiDiag::Raw("bar_queue", hwnd, message, wParam, lParam, desktop.interaction->barPointerMouse.DiagnosticId(), "channel_callback");
 		if (Inkeys::Message::IsPointerGeneratedMouseMessage(
 			message, extraInfo))
 		{ UiDiag::Log("bar_queue",hwnd,"filter","pointer_promoted_mouse",message,nullptr,"extra=0x%llx",static_cast<unsigned long long>(extraInfo)); return { Inkeys::Message::Action::Discard, 0 }; }
@@ -10260,7 +11106,7 @@ namespace Inkeys::UI::Bar
 			point.y = GET_Y_LPARAM(messagePosition);
 		}
 		const POINT screenPoint = point;
-		BarScreenToLayout(point);
+		BarScreenToLayout(desktop, point);
 
 		ExMessage queued{};
 		queued.message = static_cast<USHORT>(message);
@@ -10275,7 +11121,7 @@ namespace Inkeys::UI::Bar
 		queued.mbutton = (keyState & MK_MBUTTON) != 0;
 		queued.rbutton = (keyState & MK_RBUTTON) != 0;
 		const bool down = message == WM_LBUTTONDOWN || message == WM_LBUTTONDBLCLK;
-		const auto ticket = down ? AcquireBarNativeCapture(hwnd) : mainNativeCaptureOwnership.Current(hwnd);
+		const auto ticket = down ? AcquireBarNativeCapture(desktop, hwnd) : desktop.interaction->mainNativeCaptureOwnership.Current(hwnd);
 		bool accepted = false;
 		if (down || message == WM_LBUTTONUP || message == WM_MOUSEMOVE)
 		{
@@ -10283,43 +11129,45 @@ namespace Inkeys::UI::Bar
 			sample.source = Pointer::Source::Mouse;
 			sample.kind = down ? Pointer::Kind::Down : message == WM_LBUTTONUP
 				? Pointer::Kind::Up : Pointer::Kind::Move;
-			if (down) barNativeMouseActiveGeneration = ++barNativeMouseGeneration;
-			sample.generation = barNativeMouseActiveGeneration;
-			if (sample.kind == Pointer::Kind::Up) barNativeMouseActiveGeneration = 0;
+			if (down) desktop.interaction->barNativeMouseActiveGeneration = ++desktop.interaction->barNativeMouseGeneration;
+			sample.generation = desktop.interaction->barNativeMouseActiveGeneration;
+			if (sample.kind == Pointer::Kind::Up) desktop.interaction->barNativeMouseActiveGeneration = 0;
 			sample.screen = screenPoint;
 			sample.messageTime = hasPosted ? posted.time : static_cast<DWORD>(GetMessageTime());
 			sample.tick = Inkeys::Window::MessageDispatch::PostedTick(sample.messageTime);
-			accepted = EnqueueBarPointerSample(hwnd, queued, sample, ticket);
+			accepted = EnqueueBarPointerSample(desktop, hwnd, queued, sample, ticket);
 		}
-		else accepted = EnqueueMainInteractionMessage(hwnd, queued, ticket);
-		if (message == WM_LBUTTONUP || (down && !accepted)) ReleaseBarNativeCapture(hwnd, ticket);
+		else accepted = EnqueueMainInteractionMessage(desktop, hwnd, queued, ticket);
+		if (message == WM_LBUTTONUP || (down && !accepted)) ReleaseBarNativeCapture(desktop, hwnd, ticket);
 		return { accepted ? Inkeys::Message::Action::Discard : Inkeys::Message::Action::Handled, 0 };
 	}
 
 	void NotifyCanvasStrokeAccepted(const AcceptedStrokeBegin& notice) noexcept
 	{
+		auto& inputState = *DesktopBarInstance().interaction;
 		if (offSignal) return;
 		{
-			std::lock_guard lock(barAcceptedStrokeMutex);
-			if (barAcceptedStrokeCount == barAcceptedStrokes.size())
+			std::lock_guard lock(inputState.barAcceptedStrokeMutex);
+			if (inputState.barAcceptedStrokeCount == inputState.barAcceptedStrokes.size())
 			{
 				// 候选有界；突发时保留较新的场景，不为每个笔迹分配消息。
-				barAcceptedStrokeRead = (barAcceptedStrokeRead + 1) % barAcceptedStrokes.size();
-				--barAcceptedStrokeCount;
+				inputState.barAcceptedStrokeRead = (inputState.barAcceptedStrokeRead + 1) % inputState.barAcceptedStrokes.size();
+				--inputState.barAcceptedStrokeCount;
 			}
-			barAcceptedStrokes[(barAcceptedStrokeRead + barAcceptedStrokeCount)
-				% barAcceptedStrokes.size()] = notice;
-			++barAcceptedStrokeCount;
+			inputState.barAcceptedStrokes[(inputState.barAcceptedStrokeRead + inputState.barAcceptedStrokeCount)
+				% inputState.barAcceptedStrokes.size()] = notice;
+			++inputState.barAcceptedStrokeCount;
 		}
 		WakeInteractionWorker();
 	}
 
 	void NotifyCanvasDrawingStarted()
 	{
+		auto& inputState = *DesktopBarInstance().interaction;
 		// 只在首个并发笔迹进入时通知窗口线程，避免每个采样或多指笔迹重复切换状态。
-		if (BarCanvasDrawingActivityCount.fetch_add(1, std::memory_order_acq_rel) == 0)
+		if (inputState.BarCanvasDrawingActivityCount.fetch_add(1, std::memory_order_acq_rel) == 0)
 		{
-			BarCanvasDrawingStartSerial.fetch_add(1, std::memory_order_acq_rel);
+			inputState.BarCanvasDrawingStartSerial.fetch_add(1, std::memory_order_acq_rel);
 			if (!offSignal && floating_window)
 				PostMessage(floating_window, BarCanvasDrawingActivityMessage, 1, 0);
 		}
@@ -10327,10 +11175,11 @@ namespace Inkeys::UI::Bar
 
 	void NotifyCanvasDrawingEnded()
 	{
+		auto& inputState = *DesktopBarInstance().interaction;
 		unsigned int activityCount =
-			BarCanvasDrawingActivityCount.load(std::memory_order_acquire);
+			inputState.BarCanvasDrawingActivityCount.load(std::memory_order_acquire);
 		while (activityCount != 0
-			&& !BarCanvasDrawingActivityCount.compare_exchange_weak(
+			&& !inputState.BarCanvasDrawingActivityCount.compare_exchange_weak(
 				activityCount, activityCount - 1,
 				std::memory_order_acq_rel, std::memory_order_acquire))
 		{

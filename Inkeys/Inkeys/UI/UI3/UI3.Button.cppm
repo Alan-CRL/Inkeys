@@ -96,7 +96,6 @@ public:
 		icon(other.icon),
 		pngIcon(other.pngIcon),
 		iconKind(other.iconKind),
-		clickFunc(other.clickFunc),
 		badge(other.badge),
 		localState(other.localState),
 		state(other.state == &other.localState ? &localState : other.state)
@@ -120,7 +119,6 @@ public:
 	UiPNGClass pngIcon;
 	IdtAtomic<ButtonIconKindEnum> iconKind = ButtonIconKindEnum::Svg;
 
-	function<void()> clickFunc;
 	// 可选角标须在按钮发布给渲染线程前挂载，运行期只改其目标值。
 	std::optional<ButtonBadgeClass> badge;
 

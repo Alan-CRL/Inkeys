@@ -53,6 +53,20 @@ namespace
 		return condition;
 	}
 
+	void TestCacheBudgetPublication(int& failures)
+	{
+		StateBridge bridge;
+		const CacheBudget low{32ull << 20, 10, 96ull << 20};
+		const auto before = bridge.Snapshot();
+		const bool changed = bridge.PublishCacheBudget(low);
+		const auto after = bridge.Snapshot();
+		if (!Expect(changed && after.revision == before.revision + 1 && after.cacheBudget == low &&
+			!bridge.PublishCacheBudget(low) && bridge.Snapshot().revision == after.revision,
+			"both budgets share one revision and duplicate publication is idle")) ++failures;
+		bridge.PublishState(before);
+		if (!Expect(bridge.Snapshot().cacheBudget == low, "tool publication preserves cache budget")) ++failures;
+	}
+
 	void TestProductState(int& failures)
 	{
 		StateBridge bridge;
@@ -1106,37 +1120,29 @@ namespace
 	void TestCanvasFrameTraits(int& failures)
 	{
 		using Inkeys::Drawing::Draw3::CanvasBackground;
-		using Inkeys::Drawing::Draw3::WhiteboardPatternOwner;
 		namespace D3 = Inkeys::Drawing::Draw3;
 		for (const Workspace workspace : { Workspace::Desktop, Workspace::Whiteboard, Workspace::Presentation })
 		{
 			const bool whiteboard = workspace == Workspace::Whiteboard;
-			for (const WhiteboardPatternOwner owner : { WhiteboardPatternOwner::Freeze, WhiteboardPatternOwner::Draw3 })
+			const auto traits = D3::ResolveCanvasFrameTraits(workspace, whiteboard);
+			if (!Expect(!whiteboard || traits.background == CanvasBackground::Stack,
+				"whiteboard uses the bound background stack")) ++failures;
+			if (!Expect(whiteboard || traits.background == CanvasBackground::None,
+				"desktop and presentation canvases have no background")) ++failures;
+			// publishWorkspaceReadyAfterPresent：SetCanvasPanWorkspace(workspace == Whiteboard)。
+			if (!Expect(traits.movePansCanvas == whiteboard, "canvas traits match pan workspace")) ++failures;
+			for (const bool selectionMode : { false, true })
 			{
-				const auto traits = D3::ResolveCanvasFrameTraits(workspace, owner);
-				// syncWhiteboardPattern / 主题命令：WhiteboardPatternDrawnByDraw3(activeWorkspace == Whiteboard)。
-				if (!Expect((traits.background == CanvasBackground::Draw3Pattern) ==
-					D3::WhiteboardPatternDrawnByDraw3(whiteboard, owner), "canvas traits match Draw3 pattern gate")) ++failures;
-				// publishWhiteboardViewport：Freeze 归属时只在白板发布活动视口。
-				if (!Expect((traits.background == CanvasBackground::ExternalFreeze) ==
-					(whiteboard && D3::WhiteboardPatternDrawnByFreeze(owner)), "canvas traits match Freeze viewport gate")) ++failures;
-				if (!Expect(whiteboard || traits.background == CanvasBackground::None,
-					"desktop and presentation canvases have no background")) ++failures;
-				// publishWorkspaceReadyAfterPresent：SetCanvasPanWorkspace(workspace == Whiteboard)。
-				if (!Expect(traits.movePansCanvas == whiteboard, "canvas traits match pan workspace")) ++failures;
-				for (const bool selectionMode : { false, true })
-				{
-					if (!Expect((traits.movePansCanvas && selectionMode) == MoveModePansCanvas(selectionMode, workspace),
-						"canvas traits match move-mode pan")) ++failures;
-					// 帧循环开头的选择态输出目标。
-					for (const bool auxiliary : { false, true })
-						if (!Expect(D3::CanvasSelectionUsesAuxiliaryOutput(traits, selectionMode, auxiliary) ==
-							SelectionUsesAuxiliaryOutput(selectionMode, workspace, auxiliary),
-							"canvas traits match selection output target")) ++failures;
-					// 设备性能看板：selectionMode && activeWorkspace != Whiteboard。
-					if (!Expect(D3::CanvasSelectionIsPassThrough(traits, selectionMode) == (selectionMode && !whiteboard),
-						"canvas traits match pass-through selection")) ++failures;
-				}
+				if (!Expect((traits.movePansCanvas && selectionMode) == MoveModePansCanvas(selectionMode, workspace),
+					"canvas traits match move-mode pan")) ++failures;
+				// 帧循环开头的选择态输出目标。
+				for (const bool auxiliary : { false, true })
+					if (!Expect(D3::CanvasSelectionUsesAuxiliaryOutput(traits, selectionMode, auxiliary) ==
+						SelectionUsesAuxiliaryOutput(selectionMode, workspace, auxiliary),
+						"canvas traits match selection output target")) ++failures;
+				// 设备性能看板：selectionMode && activeWorkspace != Whiteboard。
+				if (!Expect(D3::CanvasSelectionIsPassThrough(traits, selectionMode) == (selectionMode && !whiteboard),
+					"canvas traits match pass-through selection")) ++failures;
 			}
 		}
 	}
@@ -1493,11 +1499,89 @@ namespace
 			"Stop retires pending completions and prevents new commands")) ++failures;
 	}
 
+	void TestEnvironmentSceneFacts(int& failures)
+	{
+		EnvironmentSceneChannel channel;
+		EnvironmentSceneFacts desktop;
+		desktop.pageGuid[0] = 1;
+		desktop.pageEpoch = 1;
+		desktop.pageCount = 1;
+		const auto readDesktop = [&] { return channel.Read(SceneEnvironment::Desktop); };
+		const auto readWhiteboard = [&] { return channel.Read(SceneEnvironment::Whiteboard); };
+		const auto emptyWhiteboard = readWhiteboard();
+		if (!Expect(channel.Publish(desktop) && readDesktop().active && readWhiteboard() == emptyWhiteboard,
+			"desktop scene publishes independently of the whiteboard subscriber")) ++failures;
+		const auto emptyDesktop = readDesktop();
+		desktop.hasContent = true;
+		desktop.canUndo = true;
+		++desktop.contentRevision;
+		if (!Expect(channel.Publish(desktop) && readDesktop().revision == emptyDesktop.revision + 1 &&
+			!channel.Publish(desktop) && readWhiteboard() == emptyWhiteboard,
+			"desktop ink advances only its scene revision and identical facts are deduplicated")) ++failures;
+
+		const auto beforeUndo = readDesktop();
+		desktop.canRedo = true;
+		++desktop.contentRevision;
+		channel.Publish(desktop);
+		const auto afterUndo = readDesktop();
+		if (!Expect(SceneActionMatches(beforeUndo, afterUndo, SceneActionScope::Page) &&
+			!SceneActionMatches(beforeUndo, afterUndo, SceneActionScope::Revision),
+			"same-page undo keeps the next history click valid while retiring stale Clear")) ++failures;
+		++desktop.contentRevision;
+		channel.Publish(desktop);
+		if (!Expect(ControlFactsFor(afterUndo) == ControlFactsFor(readDesktop()),
+			"a revision-only content edit leaves the control projection unchanged")) ++failures;
+
+		EnvironmentSceneFacts whiteboard;
+		whiteboard.workspace = Workspace::Whiteboard;
+		whiteboard.pageGuid[0] = 2;
+		whiteboard.pageEpoch = 2;
+		whiteboard.pageCount = 4;
+		channel.Publish(whiteboard);
+		const auto inactiveDesktop = readDesktop();
+		const auto firstWhiteboard = readWhiteboard();
+		whiteboard.hasContent = true;
+		whiteboard.laserVisible = true;
+		channel.Publish(whiteboard);
+		if (!Expect(!inactiveDesktop.active && inactiveDesktop.facts == desktop &&
+			readDesktop() == inactiveDesktop && readWhiteboard().revision == firstWhiteboard.revision + 1 &&
+			!SceneActionMatches(beforeUndo, readDesktop(), SceneActionScope::Environment),
+			"whiteboard changes preserve the parked desktop and reject its delayed actions")) ++failures;
+		const auto lastWhiteboard = readWhiteboard();
+		desktop.workspace = Workspace::Presentation;
+		desktop.presentation.emplace();
+		desktop.presentation->sessionRevision = 21;
+		desktop.presentation->slideId = 42;
+		++desktop.pageEpoch;
+		channel.Publish(desktop);
+		const auto inactiveWhiteboard = readWhiteboard();
+		++desktop.contentRevision;
+		channel.Publish(desktop);
+		if (!Expect(!inactiveWhiteboard.active && readWhiteboard() == inactiveWhiteboard &&
+			ControlFactsFor(lastWhiteboard) == ControlFactsFor(readWhiteboard()) &&
+			readDesktop().facts.presentation == desktop.presentation &&
+			!SceneActionMatches(lastWhiteboard, readWhiteboard(), SceneActionScope::Environment),
+			"PPT shares the desktop slot and retains SlideID without dirtying whiteboard controls")) ++failures;
+
+		const auto priorSlide = readDesktop();
+		++desktop.pageEpoch;
+		desktop.presentation->slideId = 43;
+		channel.Publish(desktop);
+		if (!Expect(SceneActionMatches(priorSlide, readDesktop(), SceneActionScope::Environment) &&
+			!SceneActionMatches(priorSlide, readDesktop(), SceneActionScope::Page),
+			"slide identity changes retire page actions while shared tool actions remain eligible")) ++failures;
+		channel.Deactivate();
+		if (!Expect(!readDesktop().active && readDesktop().facts == desktop && readWhiteboard() == inactiveWhiteboard,
+			"Host exit deactivates the active scene and retains both final snapshots")) ++failures;
+	}
+
 }
 
 int RunDraw3BridgeTests()
 {
 	int failures = 0;
+	TestEnvironmentSceneFacts(failures);
+	TestCacheBudgetPublication(failures);
 	TestProductState(failures);
 	TestConditionalShortcutCommands(failures);
 	TestWhiteboardShortcutCommandOrder(failures);

@@ -20,7 +20,7 @@ namespace Inkeys::Log
 	enum class Module : std::uint8_t
 	{
 		Main, Launch, Config, I18n, Window, UI3, Bar, Setting, Whiteboard,
-		PageControl, SelectionOverlay, Freeze, Magnifier, Ppt, PptCOM,
+		PageControl, Magnifier, Ppt, PptCOM,
 		Draw3, Input, Haptics, Update, Plugin, State, Shutdown, Logging, UInk,
 		Count
 	};

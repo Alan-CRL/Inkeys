@@ -1,4 +1,4 @@
-#include "Draw3.Bridge.h"
+﻿#include "Draw3.Bridge.h"
 #include "Draw3.Shortcut.h"
 
 #include <algorithm>
@@ -28,6 +28,15 @@ namespace Inkeys::Drawing::Draw3::Bridge
 	{
 	}
 
+	bool StateBridge::PublishCacheBudget(CacheBudget budget) noexcept
+	{
+		std::scoped_lock lock(mutex_);
+		if (!running_ || state_.cacheBudget == budget) return false;
+		state_.cacheBudget = budget;
+		++state_.revision;
+		return true;
+	}
+
 	void StateBridge::PublishState(ProductState state) noexcept
 	{
 		std::scoped_lock lock(mutex_);
@@ -47,6 +56,7 @@ namespace Inkeys::Drawing::Draw3::Bridge
 			state.presentationTarget != state_.presentationTarget;
 		state.shortcutIntentEpoch = state_.shortcutIntentEpoch + (sceneChanged ? 1 : 0);
 		state.revision = state_.revision + 1;
+		state.cacheBudget = state_.cacheBudget; // 工具快照不覆盖存储页独立发布的预算。
 		state_ = state;
 	}
 
@@ -320,5 +330,49 @@ namespace Inkeys::Drawing::Draw3::Bridge
 	{
 		std::scoped_lock lock(mutex_);
 		return running_;
+	}
+}
+
+namespace Inkeys::Drawing::Draw3::Bridge
+{
+	bool EnvironmentSceneChannel::Publish(const EnvironmentSceneFacts& facts) noexcept
+	{
+		std::scoped_lock lock(mutex_);
+		const auto index = static_cast<std::size_t>(SceneEnvironmentFor(facts.workspace));
+		auto& current = scenes_[index];
+		if (current.active && current.facts == facts) return false;
+
+		auto& previous = scenes_[1 - index];
+		if (previous.active)
+		{
+			previous.active = false;
+			++previous.revision;
+			++previous.activationRevision;
+		}
+		// 桌面与 PPT 共用一个槽，但切换工作区仍会退休旧动作。
+		if (!current.active || current.facts.workspace != facts.workspace)
+			++current.activationRevision;
+		current.active = true;
+		current.facts = facts;
+		++current.revision;
+		return true;
+	}
+
+	void EnvironmentSceneChannel::Deactivate() noexcept
+	{
+		std::scoped_lock lock(mutex_);
+		for (auto& scene : scenes_)
+		{
+			if (!scene.active) continue;
+			scene.active = false;
+			++scene.revision;
+			++scene.activationRevision;
+		}
+	}
+
+	EnvironmentSceneSnapshot EnvironmentSceneChannel::Read(SceneEnvironment environment) const noexcept
+	{
+		std::scoped_lock lock(mutex_);
+		return scenes_[static_cast<std::size_t>(environment)];
 	}
 }

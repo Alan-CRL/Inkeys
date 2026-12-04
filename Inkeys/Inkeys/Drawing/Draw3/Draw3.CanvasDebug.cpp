@@ -1080,9 +1080,10 @@ namespace Inkeys::Drawing::Draw3::CanvasDebug
 		}
 	}
 
-	RECT Overlay::Update(const FrameParams& params)
+	RECT Overlay::Update(const FrameParams& params, bool* separateMarkerDamage)
 	{
 		RECT dirty = {};
+		if (separateMarkerDamage) *separateMarkerDamage = false;
 		if (params.canvasWidth <= 0 || params.canvasHeight <= 0) return dirty;
 		const float dpi = (Finite(params.dpiScale) && params.dpiScale > 0.0f) ? params.dpiScale : 1.0f;
 		bool needRaster = false;
@@ -1090,7 +1091,8 @@ namespace Inkeys::Drawing::Draw3::CanvasDebug
 		if (atlas_.dpi <= 0.0f || std::abs(atlas_.dpi - dpi) > 0.001f)
 		{
 			// DPI 变化会重置板子/标记几何；旧范围仍要并入脏区，避免旧像素残留。
-			staleBounds = VisibleBounds();
+			staleBounds = separateMarkerDamage ? committedPlateRect_ : VisibleBounds();
+			if (separateMarkerDamage) *separateMarkerDamage = true;
 			BuildAtlas(dpi);
 			needRaster = true;
 		}
@@ -1198,6 +1200,7 @@ namespace Inkeys::Drawing::Draw3::CanvasDebug
 					current.labelY == previous.labelY && current.labelWidth == previous.labelWidth &&
 					current.labelHeight == previous.labelHeight && current.labelRevision == previous.labelRevision));
 			if (same) continue;
+			if (separateMarkerDamage) { *separateMarkerDamage = true; continue; }
 			if (previous.active) UnionInto(dirty, previous.bounds);
 			if (current.active) UnionInto(dirty, current.bounds);
 		}

@@ -1,4 +1,4 @@
-import Inkeys.Helper.CrashHandler;
+﻿import Inkeys.Helper.CrashHandler;
 import Inkeys.Window;
 import Inkeys.UI.MessageBox;
 import Inkeys.UI.StartupPreview;
@@ -20,65 +20,11 @@ import Inkeys.Other.Config;
 
 HWND floating_window = nullptr;
 HWND drawpad_window = nullptr;
-HWND freeze_window = nullptr;
 HWND setting_window = nullptr;
 
 IdtWindowsIsVisibleStruct IdtWindowsIsVisible;
 bool rtsWait = true;
 bool topWindowNow = false;
-
-namespace
-{
-	struct OverlaySnapshotRole
-	{
-		Inkeys::Window::WindowRole role;
-		const char* name;
-	};
-
-	constexpr OverlaySnapshotRole OverlaySnapshotRoles[] = {
-		{ Inkeys::Window::WindowRole::MagnifierHost, "MagnifierHost" },
-		{ Inkeys::Window::WindowRole::Freeze, "Freeze" },
-		{ Inkeys::Window::WindowRole::DrawpadPresentation, "DrawpadPresentation" },
-		{ Inkeys::Window::WindowRole::Drawpad, "Drawpad" },
-		{ Inkeys::Window::WindowRole::PptBottomLeft, "PptBottomLeft" },
-		{ Inkeys::Window::WindowRole::PptBottomRight, "PptBottomRight" },
-		{ Inkeys::Window::WindowRole::PptMiddleLeft, "PptMiddleLeft" },
-		{ Inkeys::Window::WindowRole::PptMiddleRight, "PptMiddleRight" },
-		{ Inkeys::Window::WindowRole::Bar, "Bar" },
-		{ Inkeys::Window::WindowRole::SelectionOverlay, "SelectionOverlay" },
-	};
-
-	void LogTopmostRefreshSnapshot(
-		Inkeys::Window::Service& service, bool recovered) noexcept
-	{
-		// 恢复只是信息；失败才是警告。等级关闭时跳过整棵窗口树采集。
-		const auto level = recovered ? Inkeys::Log::Level::Info : Inkeys::Log::Level::Warn;
-		if (!Inkeys::Log::Enabled(level)) return;
-		const char* transition = recovered ? "recovered" : "failed";
-		Inkeys::Log::Write(level, Inkeys::Log::Module::Window,
-			"topmost refresh {}: overlayTopmost={} whiteboardMode={}",
-			transition, service.OverlayTopmost(), service.WhiteboardWindowMode());
-		// 只在失败状态转换时抓取整棵 owner 树，避免周期刷新产生常态日志。
-		for (const auto& snapshotRole : OverlaySnapshotRoles)
-		{
-			const HWND hwnd = service.Handle(snapshotRole.role);
-			RECT bounds{};
-			if (hwnd) (void)GetWindowRect(hwnd, &bounds);
-			const HWND owner = hwnd ? GetWindow(hwnd, GW_OWNER) : nullptr;
-			const LONG_PTR exStyle = hwnd
-				? GetWindowLongPtrW(hwnd, GWL_EXSTYLE) : 0;
-			Inkeys::Log::Write(level, Inkeys::Log::Module::Window,
-				"role={} hwnd=0x{:X} owner=0x{:X} "
-				"valid={} visible={} topmost={} bounds=({},{},{},{})",
-				snapshotRole.name,
-				static_cast<unsigned long long>(reinterpret_cast<UINT_PTR>(hwnd)),
-				static_cast<unsigned long long>(reinterpret_cast<UINT_PTR>(owner)),
-				hwnd && IsWindow(hwnd), hwnd && IsWindowVisible(hwnd),
-				(exStyle & WS_EX_TOPMOST) != 0,
-				bounds.left, bounds.top, bounds.right, bounds.bottom);
-		}
-	}
-}
 
 HWND GetLastFocusWindow()
 {
@@ -110,8 +56,7 @@ void TopWindow()
 			return;
 		}
 		if (Inkeys::UI::StartupPreview::IsBarStartupReady(barState)
-			&& IdtWindowsIsVisible.pptWindow
-			&& IdtWindowsIsVisible.freezeWindow)
+			&& IdtWindowsIsVisible.pptWindow)
 		{
 			IdtWindowsIsVisible.allCompleted = true;
 			break;
@@ -148,27 +93,15 @@ void TopWindow()
 		return;
 	}
 
-	(void)service.Show(Inkeys::Window::WindowRole::Freeze);
 	// Drawpad 已由 Draw3 首帧握手确认，显隐只能交给选择/内容状态机。
 	// 分页窗口由 PageControl 在布局和呈现提交后决定显隐；
 	// 启动阶段不能直接显示，否则初始矩形可能滞留在左上角。
 	(void)service.Show(Inkeys::Window::WindowRole::Bar);
 	while (rtsWait && !offSignal)
 		std::this_thread::sleep_for(std::chrono::milliseconds(100));
-	bool topmostRefreshFailureActive = false;
 	while (!offSignal)
 	{
-		const bool refreshed = service.RequestTopmostRefresh();
-		if (!refreshed && !topmostRefreshFailureActive)
-		{
-			topmostRefreshFailureActive = true;
-			LogTopmostRefreshSnapshot(service, false);
-		}
-		else if (refreshed && topmostRefreshFailureActive)
-		{
-			topmostRefreshFailureActive = false;
-			LogTopmostRefreshSnapshot(service, true);
-		}
+		(void)service.RequestTopmostRefresh(Inkeys::Window::RootRaiseTrigger::Periodic);
 		int ticks = 300;
 		switch (Inkeys::config.UI.TopSleepTime.load())
 		{

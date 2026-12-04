@@ -472,6 +472,24 @@
         }
       }
     },
+    "Storage":
+    {
+      "N": "Storage",
+      "CacheSection": "Canvas cache",
+      "Tier":
+      {
+        "N": "Cache tier",
+        "Auto": "Automatic",
+        "Low": "Low",
+        "Medium": "Medium",
+        "High": "High",
+        "Custom": "Custom"
+      },
+      "Undo": "Undo cache",
+      "Composition": "Composition cache",
+      "E": "A larger cache makes page changes, panning, and undo smoother, but uses more video memory.",
+      "Unit": "MB"
+    },
     "Logs":
     {
       "OutputSection": "Log output",
@@ -1037,7 +1055,6 @@
     {
       "DesktopSection": "Desktop",
       "PptSection": "Presentation",
-      "WhiteboardSection": "Whiteboard",
       "StartupE": "Sets where the toolbar appears on the next launch. The centered top bar is only an initial position and does not snap.",
       "TypeBottomBar": "Centered bottom bar",
       "TypeTopBar": "Centered top bar",
@@ -1050,8 +1067,6 @@
       "FloatBottomCenter": "Bottom center",
       "PptAutoDock": "Enter centered bottom bar mode when a slideshow starts",
       "PptAutoDockE": "If the toolbar is in a checked state beforehand, it becomes an expanded centered bottom bar when the slideshow starts, and is restored when the slideshow ends.",
-      "WhiteboardAutoDock": "Enter centered bottom bar mode when entering the whiteboard",
-      "WhiteboardAutoDockE": "If the toolbar is in a checked state beforehand, it becomes an expanded centered bottom bar when the whiteboard opens, and is restored when the whiteboard closes.",
       "StateBottom": "Bottom bar state",
       "StateBottomFolded": "Bottom bar state (collapsed)",
       "StateFloating": "Floating window state",
@@ -1647,6 +1662,12 @@
         "ConfirmWildPointer": "This immediately accesses a wild pointer and crashes the app, which is then handled by the current crash handling option. Continue?",
         "ConfirmDraw3Fatal": "This makes the drawing thread throw a fatal error and stop; the app is then handled by the current crash handling option. Continue?",
         "ConfirmUiHang": "This blocks the UI thread for 20 seconds; after about 15 seconds the app is handled by the current crash handling option. Continue?"
+      },
+      "WindowSnapshot":
+      {
+        "N": "Window snapshot",
+        "Record": "Record window snapshot",
+        "Pending": "Recording in 5 seconds"
       },
       "ConsoleSection": "Debug log output",
       "CanvasInformation": "Canvas initialization information",

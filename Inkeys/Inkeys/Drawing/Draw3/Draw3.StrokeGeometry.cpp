@@ -27,6 +27,8 @@
 
 module Inkeys.Drawing.Draw3.ink_prediction;
 
+import Inkeys.Drawing.Draw3.environments;
+
 namespace Inkeys::Drawing::Draw3
 {
 	// 本实现单元集中维护笔宽估算、荧光笔几何和 ActiveStroke 热路径。
@@ -936,8 +938,8 @@ namespace Inkeys::Drawing::Draw3
 		std::optional<size_t> changedSegment;
 		auto appendPoint = [&](const InkPoint& point)
 		{
-			points.push_back({ point.x + canvasOffsetX,
-				point.y + canvasOffsetY, point.r * 2.0f });
+			const auto world = TargetPointToContent(InkViewport{ canvasOffsetX, canvasOffsetY }, { point.x, point.y });
+			points.push_back({ world.x, world.y, point.r * 2.0f });
 		};
 
 		if (style.inkType == StoredInkType::Pen)
@@ -1014,12 +1016,10 @@ namespace Inkeys::Drawing::Draw3
 			!std::isfinite(primitive.start.r) || primitive.start.r <= 0.0f)
 			return std::nullopt;
 		const float width = primitive.start.r * 2.0f;
-		InkStroke storedStroke(style, {
-			{ primitive.start.x + canvasOffsetX,
-				primitive.start.y + canvasOffsetY, width },
-			{ primitive.end.x + canvasOffsetX,
-				primitive.end.y + canvasOffsetY, width }
-		});
+		const InkViewport viewport{ canvasOffsetX, canvasOffsetY };
+		const auto start = TargetPointToContent(viewport, { primitive.start.x, primitive.start.y });
+		const auto end = TargetPointToContent(viewport, { primitive.end.x, primitive.end.y });
+		InkStroke storedStroke(style, { { start.x, start.y, width }, { end.x, end.y, width } });
 		if (!storedStroke.IsValid()) return std::nullopt;
 		return storedStroke;
 	}

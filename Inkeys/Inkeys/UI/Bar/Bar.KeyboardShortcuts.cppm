@@ -50,8 +50,8 @@ using namespace Inkeys::UI::UI3;
 		static auto Foreground() { return reinterpret_cast<std::uint64_t>(GetForegroundWindow()); }
 		static void UpdateUi()
 		{
-			barUISet.CollapseAuxiliaryPanels(true);
-			barUISet.UpdateRendering();
+			DesktopBarInstance().CollapseAuxiliaryPanels(true);
+			DesktopBarInstance().UpdateRendering();
 		}
 	};
 
@@ -315,7 +315,7 @@ using namespace Inkeys::UI::UI3;
 			const bool nextTextInput = setting && (active == setting || IsChild(setting, active));
 			const bool hardModal = offSignal || Inkeys::UI::MessageBox::IsShowing();
 			const bool whiteboardMinimized = ::WhiteboardActive()
-				&& Inkeys::Window::GetService().WhiteboardWindowGroupMinimized();
+				&& Inkeys::Window::GetService().WhiteboardWindowMinimized();
 			// 稳定白板按普通批注处理；仅进入/退出过渡与最小化期间暂停并交还系统。
 			const bool nextModal = hardModal || WhiteboardSwitching() || whiteboardMinimized;
 			const bool changedScene = initialized && next.scope != context.scope;

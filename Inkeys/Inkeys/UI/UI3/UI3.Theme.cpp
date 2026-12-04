@@ -24,6 +24,12 @@ namespace Inkeys::UI::UI3
 	namespace
 	{
 		ThemeStyleState* themeStyleSource = nullptr;
+		thread_local const ThemeStyleState* hostedStyle = nullptr;
+
+		const ThemeStyleState* CurrentStyle() noexcept
+		{
+			return hostedStyle ? hostedStyle : themeStyleSource;
+		}
 
 		struct ThemeChangeListenerRegistry
 		{
@@ -141,6 +147,11 @@ namespace Inkeys::UI::UI3
 		return darkStyle ? ThemeModeEnum::Dark : ThemeModeEnum::Light;
 	}
 
+	ScopedThemeStyle::ScopedThemeStyle(const ThemeStyleState& style) noexcept
+		: previous_(std::exchange(hostedStyle, &style)) {}
+
+	ScopedThemeStyle::~ScopedThemeStyle() { hostedStyle = previous_; }
+
 	void SetThemeStyleSource(ThemeStyleState* style)
 	{
 		themeStyleSource = style;
@@ -159,6 +170,7 @@ namespace Inkeys::UI::UI3
 	COLORREF GetThemeColor(ThemeColorEnum color, int alpha)
 	{
 		// 默认浅色；绑定样式后由当前已应用状态实时决定。
+		if (hostedStyle) return GetThemeColor(hostedStyle->darkStyle.load(), color, alpha);
 		if (!themeStyleSource) return GetThemeColor(ThemeModeEnum::Light, color, alpha);
 
 		// 主题与透明度由产品层落地；此处只在已应用值变化时通知订阅者。
@@ -180,8 +192,8 @@ namespace Inkeys::UI::UI3
 	// 用户设置的常驻背景绝对透明度（0~1）；0 表示跟随主题默认。读取渲染线程已应用的值。
 	double GetThemeResidentBackgroundOpacityOverride()
 	{
-		return themeStyleSource
-			? static_cast<double>(themeStyleSource->backgroundOpacity) / 100.0 : 0.0;
+		return CurrentStyle()
+			? static_cast<double>(CurrentStyle()->backgroundOpacity) / 100.0 : 0.0;
 	}
 
 	// 设置页显示与重置用的主题默认常驻背景透明度：Dark 0.80、Light 0.92。
@@ -193,14 +205,14 @@ namespace Inkeys::UI::UI3
 	// 常驻内容（主栏/主按钮/分页上的图标与文字）透明度倍率，弹出面板不使用。
 	double GetThemeResidentContentOpacity()
 	{
-		return themeStyleSource
-			? static_cast<double>(themeStyleSource->contentOpacity) / 100.0 : 1.0;
+		return CurrentStyle()
+			? static_cast<double>(CurrentStyle()->contentOpacity) / 100.0 : 1.0;
 	}
 
 	// 常驻表面（主栏、分页）的填充透明度；浅色端更实以免在深色背景上发灰，弹出面板不使用此函数。
 	double GetThemeResidentSurfaceOpacity(double darkOpacity)
 	{
-		const bool darkStyle = themeStyleSource ? static_cast<bool>(themeStyleSource->darkStyle) : false;
+		const bool darkStyle = CurrentStyle() ? static_cast<bool>(CurrentStyle()->darkStyle) : false;
 		return darkOpacity * ThemeMaterial::ResidentFillOpacityScale(darkStyle ? 0.0 : 1.0,
 			ThemeMaterial::LightResidentSurfaceOpacityScale, GetThemeResidentBackgroundOpacityOverride());
 	}
@@ -208,20 +220,20 @@ namespace Inkeys::UI::UI3
 	// 不经材质系统的独立表面（橡皮、撤销、分页）用它取得与材质表面一致的边框透明度。
 	double GetThemeSurfaceFrameOpacity(double darkOpacity)
 	{
-		const bool darkStyle = themeStyleSource ? static_cast<bool>(themeStyleSource->darkStyle) : false;
+		const bool darkStyle = CurrentStyle() ? static_cast<bool>(CurrentStyle()->darkStyle) : false;
 		return ThemeMaterial::FrameOpacity(darkStyle ? 0.0 : 1.0, darkOpacity);
 	}
 
 	// 不经主栏材质动画的客户端（分页）取当前主题端点：Dark 0、Light 1。
 	double GetThemeLightWeight()
 	{
-		const bool darkStyle = themeStyleSource ? static_cast<bool>(themeStyleSource->darkStyle) : false;
+		const bool darkStyle = CurrentStyle() ? static_cast<bool>(CurrentStyle()->darkStyle) : false;
 		return darkStyle ? 0.0 : 1.0;
 	}
 
 	double GetThemeDisabledContentOpacity()
 	{
-		const bool darkStyle = themeStyleSource ? static_cast<bool>(themeStyleSource->darkStyle) : false;
+		const bool darkStyle = CurrentStyle() ? static_cast<bool>(CurrentStyle()->darkStyle) : false;
 		return ThemeMaterial::DisabledContentOpacity(darkStyle ? 0.0 : 1.0);
 	}
 }

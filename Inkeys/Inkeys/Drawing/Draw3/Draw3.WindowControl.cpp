@@ -20,7 +20,9 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <functional>
 #include <iostream>
+#include <memory>
 #include <limits>
 #include <optional>
 #include <stdexcept>
@@ -29,10 +31,12 @@
 #include <utility>
 #include <tchar.h> // Tablet Pen Service 属性宏仍使用 _T。
 
+#include "Draw3.Bridge.h"
 #include "Draw3.SpeedEraser.h"
 #include "Draw3.HapticRequest.h"
 #include "Draw3.HapticDiagnostics.h"
 #include "Draw3.MouseInput.h"
+#include "Draw3.HiddenWindowTest.h"
 #include "Draw3.TouchpadNavigation.h"
 #include "Draw3.TouchpadInput.h"
 #include "../../Business/PenWidthPolicy.hpp"
@@ -45,6 +49,7 @@ namespace Inkeys::Drawing::Draw3
 {
 	namespace
 	{
+		const UINT kRetargetWindowMessage = RegisterWindowMessageW(L"Inkeys.Draw3.RetargetExternal");
 		constexpr UINT kApplySystemCursorMessage = WM_APP + 1;
 		using Detail::kTouchpadNavigationMessage;
 		constexpr UINT kStartTouchpadNavigationMessage = WM_APP + 0x3D6;
@@ -693,8 +698,8 @@ namespace Inkeys::Drawing::Draw3
 	class TouchpadInteractionOwner
 	{
 	public:
-		TouchpadInteractionOwner(Detail::TouchpadNavigationBridge& bridge, ContactInputCoordinator& input)
-			: bridge_(bridge), input_(input), output_(bridge) {}
+		TouchpadInteractionOwner(WindowController& window, Detail::TouchpadNavigationBridge& bridge, ContactInputCoordinator& input)
+			: owner_(window), bridge_(bridge), input_(input), output_(bridge) {}
 
 		TouchpadAvailability Initialize(HWND window)
 		{
@@ -787,9 +792,10 @@ namespace Inkeys::Drawing::Draw3
 				if (contacts_.empty())
 				{
 					Stop();
-					consume_ = moveMode && bridge_.enabled.load() && !input_.AdmissionBlocked();
+					consume_ = moveMode && bridge_.enabled.load() && !input_.AdmissionBlocked() && owner_.ControlAllowsTouchpadNavigation(window_);
 					if (consume_)
 					{
+						owner_.NotifyCanvasContactDown();
 						output_.Begin(input_.AdmissionRevision());
 						recognizing_ = true;
 					}
@@ -881,6 +887,7 @@ namespace Inkeys::Drawing::Draw3
 			if (active) api_.stop(context_);
 		}
 
+		WindowController& owner_;
 		Detail::TouchpadNavigationBridge& bridge_;
 		ContactInputCoordinator& input_;
 		Detail::TouchpadInteractionOutput output_;
@@ -901,44 +908,97 @@ namespace Inkeys::Drawing::Draw3
 	bool WindowController::AttachExternal(HWND window, ExternalWindowCallbacks callbacks)
 	{
 		(void)callbacks; // 产品样式由 HostStyleCallbacks/Window Service 负责。
-		if (!window || !IsWindow(window)) return false;
-		if (externalWindow_.load(std::memory_order_acquire)) return false;
-		mouseSelectionMode_.ResetWorkspace();
-		touchpadNavigationIdentity_.store(nextTouchpadNavigationIdentity.fetch_add(1, std::memory_order_acq_rel) + 1);
-		touchpadEntry_.store(TouchpadEntry::None, std::memory_order_release);
-		touchpadNavigationAllowed_.store(true, std::memory_order_release);
-		touchpadNavigationStoppedEvent_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-		if (!touchpadNavigationStoppedEvent_) return false;
+		return BindExternalWindow(window, false);
+	}
+
+	bool WindowController::RetargetExternal(HWND window)
+	{
+		return BindExternalWindow(window, true);
+	}
+
+	bool WindowController::RequestExternalRetarget(HWND destination)
+	{
+		const HWND previous = Handle();
+		if (previous == destination) return true;
+		if (!previous || !destination || !kRetargetWindowMessage) return false;
+		if (GetWindowThreadProcessId(previous, nullptr) == GetCurrentThreadId())
+			return RetargetExternal(destination);
+		UINT_PTR serial;
 		{
-			// Host generation 之间不得继承上一代异步 completion 或画布命令。
-			const std::scoped_lock lock(canvasCommandMutex_);
-			canvasCommands_.clear();
+			std::scoped_lock lock(retargetMutex_);
+			serial = ++retargetSequence_;
+			retargetDestination_ = destination;
+			retargetSucceeded_ = false;
+		}
+		// 只传序号，不借用调用栈。超时后撤销未执行的请求，迟到消息不能改绑。
+		DWORD_PTR result{};
+		SendMessageTimeoutW(previous, kRetargetWindowMessage, serial, reinterpret_cast<LPARAM>(this),
+			SMTO_ABORTIFHUNG | SMTO_BLOCK, 5000, &result);
+		std::scoped_lock lock(retargetMutex_);
+		retargetDestination_ = nullptr;
+		return retargetSucceeded_;
+	}
+
+	bool WindowController::BindExternalWindow(HWND window, bool retarget)
+	{
+		if (!window || !IsWindow(window)) return false;
+		RECT client{};
+		const bool prepared = Detail::PrepareExternalAttachment(retarget,
+			externalWindow_.load(std::memory_order_acquire), canvasCommandMutex_, canvasCommands_, [&]
+		{
+			touchpadNavigationStoppedEvent_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+			return touchpadNavigationStoppedEvent_ != nullptr;
+		}, [&]
+		{
+			const HWND oldWindow = Handle();
+			if (GetWindowThreadProcessId(oldWindow, nullptr) != GetCurrentThreadId() ||
+				mouseDispatchDepth_ || touchpadDispatchDepth_ || !GetClientRect(window, &client) ||
+				!mouseOwnerStopped_.load(std::memory_order_acquire) ||
+				!touchpadNavigationOwnerStopped_.load(std::memory_order_acquire)) return false;
+			// 旧窗 owner 完成 C3d 停产后才撤属性，已成功建立的事件与协调器继续使用。
+			externalWindow_.store(false, std::memory_order_release);
+			RestoreTabletInputProperty(oldWindow);
+			penCursorSample_.Clear();
+			mouseCursorSample_.Clear();
+			cursorOwner_.store(DrawingCursorPointerAuthority::Unknown, std::memory_order_release);
+			touchCursorSuppressed_.store(false, std::memory_order_release);
+			trackingMouseLeave_ = false;
+			return true;
+		}, [&]
+		{
 			desktopCompletion_.reset();
 			commandsBeforeDesktopCompletion_ = 0;
 			desktopCompletionFirst_ = false;
 			presentationCompletion_.reset();
 			commandsBeforePresentationCompletion_ = 0;
-		}
-		RECT client = {};
-		if (!GetClientRect(window, &client))
-		{ CloseHandle(touchpadNavigationStoppedEvent_); touchpadNavigationStoppedEvent_ = nullptr; return false; }
-		for (HANDLE& event : mouseOwnerControlEvents_)
+		});
+		if (!prepared) return false;
+		if (!retarget)
 		{
-			event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-			if (!event)
+			if (!GetClientRect(window, &client))
+			{ CloseHandle(touchpadNavigationStoppedEvent_); touchpadNavigationStoppedEvent_ = nullptr; return false; }
+			for (HANDLE& event : mouseOwnerControlEvents_)
 			{
-				for (HANDLE& created : mouseOwnerControlEvents_)
+				event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+				if (!event)
 				{
-					if (created) CloseHandle(created);
-					created = nullptr;
+					for (HANDLE& created : mouseOwnerControlEvents_)
+					{
+						if (created) CloseHandle(created);
+						created = nullptr;
+					}
+					CloseHandle(touchpadNavigationStoppedEvent_); touchpadNavigationStoppedEvent_ = nullptr;
+					return false;
 				}
-				CloseHandle(touchpadNavigationStoppedEvent_); touchpadNavigationStoppedEvent_ = nullptr;
-				return false;
 			}
 		}
+		mouseSelectionMode_.ResetWorkspace();
+		touchpadNavigationIdentity_.store(nextTouchpadNavigationIdentity.fetch_add(1, std::memory_order_acq_rel) + 1);
+		touchpadEntry_.store(TouchpadEntry::None, std::memory_order_release);
+		touchpadNavigationAllowed_.store(true, std::memory_order_release);
 		hapticSurfaceVisible_.store(IsWindowVisible(window) != FALSE, std::memory_order_release);
 		RequestHapticPointerLeave();
-		exitRequested_.store(false, std::memory_order_release);
+		if (!retarget) exitRequested_.store(false, std::memory_order_release);
 		resizeRequested_.store(false, std::memory_order_release);
 		fullPresentRequested_.store(false, std::memory_order_release);
 		compositionChangedRequested_.store(false, std::memory_order_release);
@@ -946,8 +1006,16 @@ namespace Inkeys::Drawing::Draw3
 		systemCursorRefreshPosted_.store(false, std::memory_order_release);
 		activationAllowed_.store(false, std::memory_order_release);
 		window_.store(window, std::memory_order_release);
-		size_.width = (std::max)(0L, client.right - client.left);
-		size_.height = (std::max)(0L, client.bottom - client.top);
+		const int width = (std::max)(0L, client.right - client.left);
+		const int height = (std::max)(0L, client.bottom - client.top);
+		if (retarget)
+		{
+			// 窗口 owner 只投递新尺寸，size_ 的运行期写入归绘制线程。
+			pendingResizeWidth_.store(width, std::memory_order_relaxed);
+			pendingResizeHeight_.store(height, std::memory_order_relaxed);
+			resizeRequested_.store(true, std::memory_order_release);
+		}
+		else CommitSize(width, height);
 		defaultCursor_ = LoadCursorW(nullptr, IDC_ARROW);
 		cursorSystemDiagnosticKnown_ = false;
 		lastTouchMousePositionKnown_ = false;
@@ -1036,6 +1104,26 @@ namespace Inkeys::Drawing::Draw3
 		return HandleWindowMessage(window, message, wParam, lParam);
 	}
 
+
+	int RunCursorPresentationTakeoverProbe() noexcept
+	{
+		WindowController window;
+		window.SetSelectionMode(true);
+		const auto query = [&] { return window.QueryCursorPresentation(Bridge::Workspace::Whiteboard, false); };
+		const DrawingCursorSample sample{ .x = 24, .y = 32, .qpc = 1, .valid = true };
+		// 鼠标停驻后只经 RTS 的 sink 发布；两次查询之间没有 WM_POINTER 或 WM_MOUSE 消息。
+		window.PublishHiddenTestMouseCursor(sample);
+		if (query() != CursorPresentation::SystemHandOpen) return 1;
+		DrawingCursorEventSink& rts = window;
+		rts.PublishPenCursorSampleForContact(sample, 0);
+		if (query() != CursorPresentation::SystemDefault) return 1;
+		window.PublishHiddenTestMouseCursor(sample);
+		if (query() != CursorPresentation::SystemHandOpen) return 1;
+		rts.NotifyTouchContactBegin();
+		if (query() != CursorPresentation::None) return 1;
+		rts.NotifyTouchContactEnd();
+		return query() == CursorPresentation::None ? 0 : 1;
+	}
 
 	int RunTouchpadIngressProductionProbe() noexcept
 	{
@@ -1176,6 +1264,25 @@ namespace Inkeys::Drawing::Draw3
 		if (result == static_cast<DWORD_PTR>(TouchpadAvailability::Ok)) return TouchpadAvailability::Ok;
 		return result == static_cast<DWORD_PTR>(TouchpadAvailability::RegistrationUnavailable)
 			? TouchpadAvailability::RegistrationUnavailable : TouchpadAvailability::InitFailed;
+	}
+
+	void WindowController::SetControlNavigationHitTest(std::function<bool(POINT)> hitTest)
+	{
+		controlNavigationHitTest_.store(hitTest ? std::make_shared<const std::function<bool(POINT)>>(std::move(hitTest)) : nullptr);
+	}
+
+	bool WindowController::ControlAllowsNavigation(POINT client) const
+	{
+		const auto hit = controlNavigationHitTest_.load();
+		return !hit || !(*hit)(client);
+	}
+
+	bool WindowController::ControlAllowsTouchpadNavigation(HWND window) const
+	{
+		const auto hit = controlNavigationHitTest_.load();
+		// 触控板操作的目标在系统指针位置；板面手指的物理坐标不代表桌面目标。
+		return Detail::ControlAllowsTouchpad<POINT>(hit, [window](POINT& client)
+		{ return GetCursorPos(&client) && ScreenToClient(window, &client); });
 	}
 
 	void WindowController::SetTouchpadNavigationEnabled(bool enabled, bool inertiaAllowed) noexcept
@@ -1605,11 +1712,27 @@ namespace Inkeys::Drawing::Draw3
 			CloseMouseInputAdmission();
 			if (mouseOwnerStopped_.load(std::memory_order_acquire)) return true;
 		}
+		return SendMouseOwnerOperation(enabled ? Detail::kMouseInputStart : Detail::kMouseInputStop);
+	}
+
+	bool WindowController::DrainExternalInput(bool* ownerAcknowledged) noexcept
+	{
+		if (ownerAcknowledged) *ownerAcknowledged = false;
+		auto* input = inputCoordinator_.load(std::memory_order_acquire);
+		if (!input || !input->TargetAdmissionBlocked()) return false;
+		if (!SendMouseOwnerOperation(Detail::kMouseInputDrain)) return false;
+		if (ownerAcknowledged) *ownerAcknowledged = true;
+		LARGE_INTEGER now{};
+		QueryPerformanceCounter(&now);
+		return input->DrainRetiringTargetContacts(now.QuadPart);
+	}
+
+	bool WindowController::SendMouseOwnerOperation(WPARAM operation) noexcept
+	{
 		const HWND window = Handle();
 		if (!window || !IsWindow(window)) return false;
 		// pending start 也必须走 owner 停止握手，不能因超时前尚未执行而误认为静止。
-		if (enabled) mouseOwnerStopped_.store(false, std::memory_order_release);
-		const WPARAM operation = enabled ? Detail::kMouseInputStart : Detail::kMouseInputStop;
+		if (operation == Detail::kMouseInputStart) mouseOwnerStopped_.store(false, std::memory_order_release);
 		const LPARAM identity = reinterpret_cast<LPARAM>(this);
 		if (GetWindowThreadProcessId(window, nullptr) == GetCurrentThreadId())
 		{
@@ -1630,7 +1753,10 @@ namespace Inkeys::Drawing::Draw3
 
 	void WindowController::ReleaseMouseCapture(HWND window) noexcept
 	{
-		if (GetCapture() == window) (void)ReleaseCapture();
+		if (GetCapture() != window) return;
+		releasingMouseCapture_ = true;
+		(void)ReleaseCapture();
+		releasingMouseCapture_ = false;
 	}
 
 	void WindowController::CancelMouseInput(HWND window, bool captureLost) noexcept
@@ -1665,8 +1791,6 @@ namespace Inkeys::Drawing::Draw3
 		const bool isolateForSelection = mouseSelectionMode_.Isolates();
 		if (down)
 		{
-			// 鼠标兜底不经过 RTS/Pointer Down，也要通知白板收起菜单。
-			NotifyCanvasContactDown();
 			if (mouseInput_.Down(*coordinator, button, x, y, qpc.QuadPart, isolateForSelection))
 			{
 				(void)SetCapture(window);
@@ -1915,7 +2039,7 @@ namespace Inkeys::Drawing::Draw3
 	{
 		SetTouchCursorSuppressed(false);
 		SetDrawingCursorOwner(DrawingCursorPointerAuthority::Mouse);
-		PublishMouseCursorSample(sample);
+		PublishMouseCursorSample(sample, true);
 	}
 
 	void WindowController::ClearHiddenTestMouseCursor() noexcept
@@ -2138,6 +2262,11 @@ namespace Inkeys::Drawing::Draw3
 			touchCursorSuppressed_.load(std::memory_order_acquire),
 			touchPanActive_.load(std::memory_order_acquire),
 			realMouseTakeoverDuringTouchPan_.load(std::memory_order_acquire));
+	}
+
+	CursorPresentation WindowController::QueryCursorPresentation(Bridge::Workspace workspace, bool mouseDragging) const noexcept
+	{
+		return ResolveCursorPresentation(workspace, SelectionMode(), CursorOwner(), mouseDragging);
 	}
 
 	bool WindowController::ReadPenCursorSample(DrawingCursorSample& sample, bool* suppressed) const noexcept
@@ -2550,9 +2679,22 @@ namespace Inkeys::Drawing::Draw3
 		RequestDrawingCursorRender();
 	}
 
-	void WindowController::PublishMouseCursorSample(
-		const DrawingCursorSample& sample) noexcept
+	static bool AcceptIsolatedHover(POINT point, bool testInjected)
 	{
+		auto& probe = *isolatedHoverProbe;
+		std::scoped_lock lock(probe.mutex);
+		if (++probe.hoverIngress == 2)
+		{
+			probe.secondHoverPoint = point;
+			probe.secondHoverTagged = testInjected;
+		}
+		return testInjected;
+	}
+
+	void WindowController::PublishMouseCursorSample(
+		const DrawingCursorSample& sample, bool testInjected) noexcept
+	{
+		if (isolatedHoverProbe && !AcceptIsolatedHover({static_cast<LONG>(sample.x), static_cast<LONG>(sample.y)}, testInjected)) return;
 		DrawingCursorSample previous;
 		mouseCursorSample_.Read(previous);
 		if (!mouseCursorSample_.Publish(sample)) return;
@@ -2573,11 +2715,17 @@ namespace Inkeys::Drawing::Draw3
 			(!CanvasPanMode() && unthrottledMouseMoveWhileDrawing_.load(std::memory_order_acquire)))
 			RequestDrawingCursorRender();
 		else if (!CanvasPanMode()) RequestDrawingCursorRenderPaced();
+		else if (!sample.inContact)
+		{
+			// 移动态只唤醒控件悬停，不请求画布光标帧或打断书写节拍。
+			if (auto* input = inputCoordinator_.load(std::memory_order_acquire)) input->PublishLayerWake(false);
+		}
 		if (stateChanged) QueueSystemCursorRefresh();
 	}
 
 	void WindowController::ClearMouseCursorSample() noexcept
 	{
+		if (isolatedHoverProbe && !AcceptIsolatedHover({-1,-1}, false)) return;
 		if (!mouseCursorSample_.Clear()) return;
 		RecordCursorDiagnostic("mouse-clear owner=%u",
 			static_cast<unsigned>(CursorOwner()));
@@ -2622,14 +2770,15 @@ namespace Inkeys::Drawing::Draw3
 	void WindowController::RequestDrawingCursorRender() noexcept
 	{
 		drawingCursorRenderRequested_.store(true, std::memory_order_release);
-		RequestControlWake();
+		if (ContactInputCoordinator* coordinator = inputCoordinator_.load(std::memory_order_acquire))
+			coordinator->PublishLayerWake();
 	}
 
 	void WindowController::RequestDrawingCursorRenderPaced() noexcept
 	{
 		drawingCursorRenderRequested_.store(true, std::memory_order_release);
 		if (ContactInputCoordinator* coordinator = inputCoordinator_.load(std::memory_order_acquire))
-			coordinator->PublishPacedWake();
+			coordinator->PublishLayerWake(false);
 	}
 
 	void WindowController::SetUnthrottledMouseMoveWhileDrawing(bool enabled) noexcept
@@ -2986,10 +3135,18 @@ namespace Inkeys::Drawing::Draw3
 
 	LRESULT WindowController::HandleWindowMessage(HWND window, UINT message, WPARAM wParam, LPARAM lParam)
 	{
+		if (message && message == kRetargetWindowMessage && lParam == reinterpret_cast<LPARAM>(this))
+		{
+			std::scoped_lock lock(retargetMutex_);
+			if (wParam != retargetSequence_ || !retargetDestination_) return 0;
+			retargetSucceeded_ = RetargetExternal(std::exchange(retargetDestination_, nullptr));
+			return retargetSucceeded_ ? 1 : 0;
+		}
 		if (message == Detail::kMouseInputOwnerMessage)
 		{
 			if (lParam != reinterpret_cast<LPARAM>(this) ||
-				(wParam != Detail::kMouseInputStart && wParam != Detail::kMouseInputStop)) return 0;
+				(wParam != Detail::kMouseInputStart && wParam != Detail::kMouseInputStop &&
+				 wParam != Detail::kMouseInputDrain)) return 0;
 			bool succeeded = false;
 			if (mouseDispatchDepth_ == 0 && wParam == Detail::kMouseInputStart)
 			{
@@ -3011,6 +3168,13 @@ namespace Inkeys::Drawing::Draw3
 					mouseCompatibilitySelected_.store(true, std::memory_order_release);
 					succeeded = true;
 				}
+			}
+			else if (mouseDispatchDepth_ == 0 && wParam == Detail::kMouseInputDrain)
+			{
+				// 生产者仍在旧 HWND，先完成接触终态及捕获读回；停止证明另走 stop 回执。
+				CancelPointerContacts();
+				CancelMouseInput(window);
+				succeeded = GetCapture() != window;
 			}
 			else if (mouseDispatchDepth_ == 0 && wParam == Detail::kMouseInputStop)
 			{
@@ -3066,7 +3230,7 @@ namespace Inkeys::Drawing::Draw3
 				}
 				else if (entry == TouchpadEntry::WindowRegistration && !pointerInputSelected_)
 				{
-					auto owner = std::make_shared<TouchpadInteractionOwner>(*touchpadNavigationBridge_, *input);
+					auto owner = std::make_shared<TouchpadInteractionOwner>(*this, *touchpadNavigationBridge_, *input);
 					result = owner->Initialize(window);
 					if (result == TouchpadAvailability::Ok || !owner->Shutdown())
 						touchpadInteractionOwner_ = std::move(owner);
@@ -3116,7 +3280,7 @@ namespace Inkeys::Drawing::Draw3
 			{
 				TouchpadDispatch dispatch(*this, window);
 				const auto owner = touchpadNavigationOwner_;
-				const bool associated = owner && owner->Contact(id);
+				const bool associated = ControlAllowsTouchpadNavigation(window) && owner && owner->Contact(id);
 				if (associated) NotifyCanvasContactDown();
 				return associated;
 			});
@@ -3197,6 +3361,14 @@ namespace Inkeys::Drawing::Draw3
 					mouseOwnerStopped_.store(true, std::memory_order_release);
 			}
 		}
+		const bool boardDeactivated = message == WM_ACTIVATE && LOWORD(wParam) == WA_INACTIVE && mouseSelectionMode_.Whiteboard();
+		if (boardDeactivated)
+		{
+			if (auto* input = inputCoordinator_.load(std::memory_order_acquire)) input->RequestRoutedCancel();
+		}
+		if (message == WM_KILLFOCUS || message == WM_CANCELMODE || (message == WM_CAPTURECHANGED && !releasingMouseCapture_))
+			if (auto* input = inputCoordinator_.load(std::memory_order_acquire))
+				Detail::CancelRoutedOnWindowMessage(*input, window, message, lParam, mouseSelectionMode_.Whiteboard());
 		// SetContact 造成的 pointer capture 改变是 DM 接管，不是整手势取消。
 		if (message == WM_CANCELMODE || message == WM_KILLFOCUS || message == WM_CLOSE || message == WM_DESTROY ||
 			message == WM_SIZE || (message == WM_SHOWWINDOW && !wParam) ||
@@ -3215,6 +3387,13 @@ namespace Inkeys::Drawing::Draw3
 			}
 		}
 		const bool compatibility = mouseCompatibilitySelected_.load(std::memory_order_acquire);
+		if (!compatibility && (boardDeactivated || message == WM_KILLFOCUS || message == WM_CANCELMODE ||
+			(message == WM_CAPTURECHANGED && !releasingMouseCapture_ && reinterpret_cast<HWND>(lParam) != window)) &&
+			mouseSelectionMode_.Whiteboard())
+		{
+			ClearMouseCursorSample();
+			ReleaseMouseCapture(window);
+		}
 		if (compatibility)
 		{
 			// Pointer 整个生命周期交默认处理，系统提供的单点鼠标提升只走下面一条 producer。
@@ -3397,13 +3576,10 @@ namespace Inkeys::Drawing::Draw3
 			bool touchKnown = false;
 			if (pointerInputSelected_) QueryPerformanceCounter(&arrival);
 			const uint32_t pointerId = static_cast<uint32_t>(LOWORD(wParam));
-			if (!pointerInputSelected_ && message == WM_POINTERDOWN) NotifyCanvasContactDown();
 			const PointerDetails details = QueryPointerDetails(pointerId, pointerInputSelected_ ? &penInfo : nullptr);
 			if (pointerInputSelected_ && details.type == PT_TOUCH)
 				touchKnown = DrawingPointerApi().touch(pointerId, &touchInfo) &&
 					touchInfo.pointerInfo.pointerType == PT_TOUCH;
-			if (pointerInputSelected_ && message == WM_POINTERDOWN &&
-				(details.type == PT_PEN || details.type == PT_TOUCH)) NotifyCanvasContactDown();
 #if defined(DRAW3_RTS_DIAGNOSTICS)
 			lastCursorTracePointerId_.store(pointerId, std::memory_order_release);
 			lastCursorTracePointerType_.store(
@@ -3751,6 +3927,22 @@ namespace Inkeys::Drawing::Draw3
 			const bool promotedPointerMessage = IsPromotedPointerMouseMessage(extraInfo);
 			const auto sourceSnapshot = CurrentInputMessageSource();
 			const INPUT_MESSAGE_DEVICE_TYPE inputSource = sourceSnapshot.deviceType;
+			// RTS 提供唯一鼠标接触流。窗口消息仅管理同窗捕获，不再次发布 Down／Up。
+			if ((message == WM_LBUTTONDOWN || message == WM_RBUTTONDOWN ||
+				message == WM_LBUTTONUP || message == WM_RBUTTONUP) && mouseSelectionMode_.Whiteboard() &&
+				!promotedPointerMessage && inputSource != IMDT_TOUCH && inputSource != IMDT_PEN)
+			{
+				if (message == WM_LBUTTONDOWN || message == WM_RBUTTONDOWN)
+				{
+					auto* input = inputCoordinator_.load(std::memory_order_acquire);
+					if (input && !input->AdmissionBlocked())
+					{
+						(void)SetCapture(window);
+						if (GetCapture() != window) input->RequestRoutedCancel(true);
+					}
+				}
+				else if (!(wParam & (MK_LBUTTON | MK_RBUTTON))) ReleaseMouseCapture(window);
+			}
 			const uint64_t diagnosticEvent = CursorDiagnosticsEnabled()
 				? ++cursorMouseDiagnosticEvent_ : 0;
 			RecordMouseMessageSource(diagnosticEvent, window, message, wParam, lParam, sourceSnapshot);

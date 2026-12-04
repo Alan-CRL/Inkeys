@@ -5,6 +5,8 @@
 #endif
 
 #include <windows.h>
+#include <d2d1_1.h>
+#include <memory>
 #include "../../Business/PptSessionToken.h"
 #include "../Ppt/Ppt.Recovery.h"
 
@@ -15,10 +17,12 @@
 #include <cstdint>
 #include <functional>
 #include <string_view>
+#include <string>
 
 export module Inkeys.UI.PageControl;
 
 import Inkeys.UI.RenderPipeline;
+import Inkeys.UI.Whiteboard;
 import Inkeys.UI.Bar.Metrics;
 
 using namespace Inkeys::UI::UI3;
@@ -610,6 +614,7 @@ export namespace Inkeys::UI::PageControl
 		// 白板期间放映控件不可见，但场次仍存活；菜单可用性不能由可见位推断。
 		bool presentationActive = false;
 		bool presentationVisible = false;
+		bool whiteboardCovered = false;
 		// 仅表示已观测到页面仍在准备；不授权输入，也不等同最终UI/Draw3回执。
 		bool pagePreparing = false;
 		// 只供数字文本显示；业务命令、target和ACK始终使用原currentPage/totalPage。
@@ -872,6 +877,41 @@ export namespace Inkeys::UI::PageControl
 		int menu = 0;
 	};
 
+
+	// 同一页的主题回执保留当前菜单；换页、事务锁定或代次替换会退休旧的菜单身份。
+	[[nodiscard]] inline WhiteboardState ResolveHostedPageSnapshot(const WhiteboardState& previous,
+		const Whiteboard::PageState& page, std::uint32_t rgb, int pattern, bool unsaved,
+		std::uint64_t generation) noexcept
+	{
+		WhiteboardState next;
+		next.active = next.expandedLayoutTarget = true;
+		next.currentPage = page.currentPage;
+		next.totalPage = page.totalPage;
+		next.previousEnabled = page.previousEnabled;
+		next.pageEnabled = page.pageEnabled;
+		next.nextEnabled = page.nextEnabled;
+		next.previousInteractive = page.previousInteractive;
+		next.pageInteractive = page.pageInteractive;
+		next.nextInteractive = page.nextInteractive;
+		next.nextIsAdd = page.nextIsAdd;
+		next.switching = page.switching;
+		next.generation = generation;
+		next.backgroundRgb = rgb;
+		next.pattern = pattern;
+		next.unsaved = unsaved;
+		if (!page.switching && previous.currentPage == page.currentPage && previous.generation == generation)
+			next.menu = previous.menu;
+		return next;
+	}
+	[[nodiscard]] constexpr int ResolveHostedPageMenu(unsigned side, std::uint32_t id, int current) noexcept
+	{
+		if (side != 0) return current;
+		if (id == 5) return current ? 0 : 1;
+		if (id == 8 && current) return current == 2 ? 1 : 2;
+		if (id == 6 || id == 7) return 0;
+		return current;
+	}
+
 	[[nodiscard]] inline bool ArePptStatesEquivalent(
 		const PptState& left, const PptState& right) noexcept
 	{
@@ -888,6 +928,7 @@ export namespace Inkeys::UI::PageControl
 			&& left.layout.pairVersions == right.layout.pairVersions
 			&& left.presentationActive == right.presentationActive
 			&& left.presentationVisible == right.presentationVisible
+			&& left.whiteboardCovered == right.whiteboardCovered
 			&& left.pagePreparing == right.pagePreparing
 			&& left.numericPageOverride == right.numericPageOverride
 			&& left.displayedCurrentPage == right.displayedCurrentPage
@@ -955,8 +996,46 @@ export namespace Inkeys::UI::PageControl
 	{
 		std::function<void()> previousPage;
 		std::function<void()> nextPage;
-		std::function<void()> closeWhiteboard;
 		std::function<void(std::uint32_t, int, std::uint64_t, int)> changeTheme;
+	};
+
+
+	// 两个分页场景与命中候选归各自白板宿主所有，只在 Draw3 绘制线程推进。
+	class WhiteboardPages
+	{
+	public:
+		using Time = std::chrono::steady_clock::time_point;
+		WhiteboardPages();
+		~WhiteboardPages();
+		void Update(int currentPage, int totalPage, bool switching, std::uint32_t rgb,
+			int pattern, bool unsaved, std::uint64_t generation);
+		void SetWake(std::function<void()> wake);
+		RECT Prepare(unsigned side, RECT body, float scale, BarSizeMode sizeMode, Time now, POINT clientOrigin = {}, bool settleAnimations = false);
+		HRESULT Draw(unsigned side, ID2D1DeviceContext*, std::uint64_t deviceGeneration, Time now, bool settleAnimations = false);
+		void DrawEnded(unsigned side, HRESULT result);
+		RECT VisitLabelsForTest(unsigned side, const std::function<void(const std::wstring&, RECT)>&) const;
+		void Accept(unsigned side);
+		void Discard(unsigned side);
+		bool HitTest(unsigned side, POINT screen) const;
+		std::function<bool(POINT)> NavigationHit(unsigned side) const;
+		bool ButtonPoint(unsigned side, unsigned id, POINT& screen) const;
+		void PointerDown(unsigned side, POINT screen);
+		void PointerMove(unsigned side, POINT screen);
+		void PointerUp(unsigned side, POINT screen, const WhiteboardCallbacks&, std::uint64_t generation, int currentPage);
+		void PointerCancel(unsigned side);
+		void PointerLeave(unsigned side);
+		void Withdraw(unsigned side);
+		[[nodiscard]] std::uint64_t AcceptedGeneration(unsigned side) const;
+		void DismissMenu();
+		void ReleaseDeviceResources();
+		[[nodiscard]] Time NextDue(unsigned side, Time now, bool settleAnimations = false) const;
+		[[nodiscard]] std::uint64_t Revision() const;
+		[[nodiscard]] const WhiteboardState& State() const;
+		void Invoke(unsigned side, std::uint32_t button, const WhiteboardCallbacks&);
+		void Invoke(unsigned side, std::uint32_t button, const WhiteboardCallbacks&, std::uint64_t generation, int currentPage);
+	private:
+		struct Impl;
+		std::unique_ptr<Impl> impl_;
 	};
 
 	struct ResolvedSurfaceLayout
@@ -1070,6 +1149,17 @@ export namespace Inkeys::UI::PageControl
 	{
 		return debugEnabled && (businessDamagePending || forceFullReplacement)
 			&& !finalFramePending;
+	}
+
+
+	// 原生四窗随放映保活和显隐；独立白板覆盖期间四窗全部退场。
+	[[nodiscard]] constexpr WorkspaceMode ResolvePptWindowMode(Surface surface, const PptState& ppt) noexcept
+	{
+		if (ppt.whiteboardCovered) return WorkspaceMode::Hidden;
+		const bool bottom = surface == Surface::BottomLeft || surface == Surface::BottomRight;
+		return (bottom ? ppt.presentationActive && ppt.layout.showBottomPair
+			: ppt.presentationVisible && ppt.layout.showMiddlePair)
+			? WorkspaceMode::PptCompact : WorkspaceMode::Hidden;
 	}
 
 	[[nodiscard]] inline WorkspaceMode ResolveWorkspaceMode(
@@ -1598,9 +1688,7 @@ export namespace Inkeys::UI::PageControl
 	[[nodiscard]] WNDPROC WindowProc() noexcept;
 	void SetPptCallbacks(PptCallbacks callbacks);
 	void FlushPositionCommits();
-	void SetWhiteboardCallbacks(WhiteboardCallbacks callbacks);
 	void PublishPptState(const PptState& state) noexcept;
-	void PublishWhiteboardState(const WhiteboardState& state) noexcept;
 	[[nodiscard]] bool CanAcceptPptWheel(const Business::PptSessionToken& session) noexcept;
 	void ConsumePptWheel(const Business::PptSessionToken& session,
 		std::uint64_t routeGeneration, short delta) noexcept;
@@ -1608,7 +1696,6 @@ export namespace Inkeys::UI::PageControl
 	void DrainLocalWheel() noexcept;
 	void SetDebugEnabled(bool enabled) noexcept;
 	void NotifyLayoutChanged() noexcept;
-	bool RequestWhiteboardMenuDismiss() noexcept;
 	void CancelPointerCapture() noexcept;
 	struct OffscreenSnapshot
 	{

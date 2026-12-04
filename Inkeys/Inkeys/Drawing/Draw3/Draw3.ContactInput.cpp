@@ -4,6 +4,7 @@
 #define NOMINMAX
 #endif
 
+#include "Draw3.HiddenWindowTest.h"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -59,7 +60,8 @@ namespace Inkeys::Drawing::Draw3
 			Closing,
 			ConsumerOwned,
 			Quarantined,
-			ClosingDiscarded
+			ClosingDiscarded,
+			Routed
 		};
 
 		constexpr uint64_t kProducerStateMask = 0x7;
@@ -170,6 +172,25 @@ namespace Inkeys::Drawing::Draw3
 
 	struct ContactRecordAccess
 	{
+		static void MarkRouted(ContactRecord& record, uint64_t generation, bool preserveTrajectory) noexcept
+		{
+			if (preserveTrajectory) record.routedTrajectoryGeneration_.Store(generation);
+			record.routedGeneration_.Store(generation);
+		}
+		static bool PreservesTrajectory(const ContactRecord& record, uint64_t generation) noexcept
+		{ return record.routedTrajectoryGeneration_.Load() == generation; }
+		static bool WasRouted(const ContactRecord& record, uint64_t generation) noexcept
+		{ return record.routedGeneration_.Load() == generation; }
+		static void PrepareTerminal(ContactRecord& record, uint64_t cancelEpoch) noexcept
+		{
+			ReadSnapshot(record, record.moveBeforeTerminal_);
+			record.terminalRoutedCancelEpoch_ = cancelEpoch;
+		}
+		static uint64_t TerminalCancelEpoch(const ContactRecord& record) noexcept
+		{ return record.terminalRoutedCancelEpoch_; }
+		static const ContactSnapshot& LastMove(const ContactRecord& record) noexcept
+		{ return record.moveBeforeTerminal_; }
+
 		static uint64_t Route(const ContactRecord& record) noexcept
 		{
 			return record.producerRoute_.Load();
@@ -340,6 +361,7 @@ namespace Inkeys::Drawing::Draw3
 				// 来源在 Down 锁存；RTS 映射换代会关闭旧 contact，不在 Move 中拼接另一设备。
 				candidate.source = record.downSnapshot_.source;
 				candidate.admissionRevision = record.downSnapshot_.admissionRevision;
+				candidate.routedCancelEpoch = record.downSnapshot_.routedCancelEpoch;
 				candidate.position.x = record.x_.Load();
 				candidate.position.y = record.y_.Load();
 				candidate.pressure = record.pressure_.Load();
@@ -496,6 +518,13 @@ namespace Inkeys::Drawing::Draw3
 			return true;
 		}
 
+		bool PublishLayerWake(bool interruptFrame) noexcept
+		{
+			if (!layerWakePending.exchange(true, std::memory_order_acq_rel)) Count(controlWakes);
+			SignalWake(interruptFrame);
+			return true;
+		}
+
 		void SignalWake(bool interruptFrame = true) noexcept
 		{
 			if (interruptFrame) frameWakeGeneration.fetch_add(1, std::memory_order_release);
@@ -528,6 +557,7 @@ namespace Inkeys::Drawing::Draw3
 					ContactRecord& record = block->records[slotIndex];
 					const uint64_t generation = ContactRecordAccess::Generation(record);
 					if ((ContactRecordAccess::HasRoute(record, generation, ProducerState::Producing) ||
+						ContactRecordAccess::HasRoute(record, generation, ProducerState::Routed) ||
 						ContactRecordAccess::HasRoute(record, generation, ProducerState::Quarantined)) &&
 						ContactRecordAccess::Matches(record, tabletContextId, contactId))
 						return LocatedContact{ &record, generation };
@@ -628,9 +658,11 @@ namespace Inkeys::Drawing::Draw3
 			ContactSnapshot snapshot, ContactPhase phase) noexcept
 		{
 			if (!ContactRecordAccess::Matches(record, tabletContextId, contactId)) return false;
+			const auto terminalCancelEpoch = RoutedCancelEpoch(record.DeviceType());
 			bool quarantined = false;
 			if (!ContactRecordAccess::TrySetExactState(record, expectedGeneration,
-				ProducerState::Producing, ProducerState::Closing))
+				ProducerState::Producing, ProducerState::Closing) &&
+				!ContactRecordAccess::TrySetExactState(record, expectedGeneration, ProducerState::Routed, ProducerState::Closing))
 			{
 				quarantined = ContactRecordAccess::TrySetExactState(record, expectedGeneration,
 					ProducerState::Quarantined, ProducerState::Closing);
@@ -673,6 +705,7 @@ namespace Inkeys::Drawing::Draw3
 				snapshot = latest; // 终态坏包仍要可靠闭合，并沿用最后一个有效位置。
 				if (terminalQpc > 0) snapshot.qpc = terminalQpc;
 			}
+			ContactRecordAccess::PrepareTerminal(record, terminalCancelEpoch); // 即使 Up 先于消费 Down，仍可交付最后一个真实 Move。
 			snapshot.phase = phase;
 			ContactRecordAccess::PublishSnapshot(record, snapshot);
 			if (IsNavigationDevice(record.DeviceType()))
@@ -702,6 +735,7 @@ namespace Inkeys::Drawing::Draw3
 					(void)PublishControlWake(); // 无绘制帧时也需退休聚合 physical-contact 状态。
 				}
 				Count(terminalPublished);
+				if (ContactRecordAccess::WasRouted(record, expectedGeneration)) (void)PublishLayerWake(true);
 				SignalWake(); // 终态必须打断活动帧等待，不能多滞留一个 120 FPS 周期。
 			}
 			return closed;
@@ -740,6 +774,7 @@ namespace Inkeys::Drawing::Draw3
 		std::atomic<uint64_t> commandFallbackRead = 0;
 		ControlWakeKind lastDequeuedControlWakeKind = ControlWakeKind::General;
 		std::atomic<bool> controlWakePending = false;
+		std::atomic<bool> layerWakePending = false;
 		std::atomic<bool> controlWakeFallbackPending = false;
 		std::atomic<uint64_t> controlWakeDrainTarget = 0;
 		std::atomic<bool> failNextControlWakeEnqueueForTesting = false;
@@ -755,6 +790,15 @@ namespace Inkeys::Drawing::Draw3
 		std::atomic<uint64_t> wakeGeneration = 0;
 		std::atomic<bool> idleMoveWakeArmed = false;
 		std::atomic<uint64_t> admissionRevision = 0;
+		// 白板根窗口失去鼠标捕获时，其余同时按住的笔和触摸仍有各自的 owner。
+		std::atomic<uint64_t> routedCancelEpoch = 0, mouseCancelEpoch = 0;
+		uint64_t RoutedCancelEpoch(InputDeviceType device) const noexcept
+		{
+			return (device == InputDeviceType::MouseLeft || device == InputDeviceType::MouseRight
+				? mouseCancelEpoch : routedCancelEpoch).load(std::memory_order_acquire);
+		}
+		uint64_t nextContactGeneration = 0; // navigationMutex 内递增，使跨槽复用的物理 ID 也有唯一代次。
+		std::atomic_bool targetAdmissionBlocked = false;
 		std::mutex admissionGateMutex; // 仅基础门查询和低频 setter 使用；输入 producer 仍只读原子 revision。
 		bool baseAdmissionBlocked = false, shortcutAdmissionBlocked = false, consumerFatal = false;
 		std::atomic<size_t> quarantinedContacts = 0;
@@ -816,27 +860,37 @@ namespace Inkeys::Drawing::Draw3
 	bool ContactInputCoordinator::PublishDown(uint32_t tabletContextId, uint32_t contactId,
 		InputDeviceType deviceType, const ContactSnapshot& snapshot)
 	{
-		if (!HasFinitePosition(snapshot))
+		if (TargetAdmissionBlocked() || !HasFinitePosition(snapshot))
 		{
+			if (auto* injection = whiteboardContactInjection) injection->Note("down-target-blocked-or-invalid-position");
 			impl_->Count(impl_->downRejected);
 			return false;
 		}
 		ContactRecord* record = impl_->AcquireFreeSlot();
 		if (!record)
 		{
+			if (auto* injection = whiteboardContactInjection) injection->Note("down-no-free-slot");
 			impl_->Count(impl_->downRejected);
 			return false;
 		}
 
-		const uint64_t previousGeneration = ContactRecordAccess::Generation(*record);
-		const uint64_t generation = previousGeneration >= kMaxProducerGeneration
-			? 1 : previousGeneration + 1;
+		uint64_t generation;
 		ContactSnapshot admitted = snapshot;
+		admitted.routedCancelEpoch = impl_->RoutedCancelEpoch(deviceType);
 		admitted.admissionRevision = impl_->admissionRevision.load(std::memory_order_acquire);
 		{
 			// Down 从公开 Producing 到导航事件发布共用一个截面；Move/Up 不能抢在 Down 前面。
 			// 此处不持 record writer；锁序为 navigation -> ingress，Move/Up 为 writer -> navigation。
 			std::scoped_lock lock(impl_->navigationMutex);
+			if (impl_->targetAdmissionBlocked.load(std::memory_order_acquire))
+			{
+				if (auto* injection = whiteboardContactInjection) injection->Note("down-target-blocked");
+				impl_->ReleaseSlot(*record);
+				impl_->Count(impl_->downRejected);
+				return false;
+			}
+			generation = impl_->nextContactGeneration = impl_->nextContactGeneration >= kMaxProducerGeneration
+				? 1 : impl_->nextContactGeneration + 1;
 			ContactRecordAccess::Initialize(
 				*record, tabletContextId, contactId, deviceType, admitted, generation);
 			// 满环先切 epoch，让这个新 Down 可以属于完整的新手势。
@@ -848,6 +902,15 @@ namespace Inkeys::Drawing::Draw3
 			}
 			ContactRecordAccess::SetNavigationIdentity(*record, impl_->navigationEpoch, impl_->navigationPublished + 1);
 			ContactRecordAccess::SetState(*record, ProducerState::Producing);
+			if (auto* injection = whiteboardContactInjection)
+			{
+				std::scoped_lock traceLock(injection->probe->contactMutex);
+				auto& trace = injection->probe->contacts[injection->source];
+				trace.context = tabletContextId;
+				trace.id = contactId;
+				trace.generation = generation;
+				trace.decision = "pending-routing";
+			}
 			if (impl_->EnqueueDown(record))
 			{
 				admitted.phase = ContactPhase::Down;
@@ -857,6 +920,7 @@ namespace Inkeys::Drawing::Draw3
 				return true;
 			}
 		}
+		if (auto* injection = whiteboardContactInjection) injection->Note("down-enqueue-failed");
 		impl_->AbortUnqueuedDown(*record, generation); // 入队失败也不能与已经进入的 Move/Up 争用复用。
 		impl_->Count(impl_->downRejected);
 		return false;
@@ -865,15 +929,22 @@ namespace Inkeys::Drawing::Draw3
 	bool ContactInputCoordinator::PublishMove(uint32_t tabletContextId, uint32_t contactId,
 		const ContactSnapshot& snapshot) noexcept
 	{
-		if (!HasFinitePosition(snapshot)) return false;
+		if (!HasFinitePosition(snapshot))
+		{
+			if (auto* injection = whiteboardContactInjection) injection->Note("move-invalid-position");
+			return false;
+		}
 		const LocatedContact located = impl_->FindProducing(tabletContextId, contactId);
 		if (!located || !ContactRecordAccess::TryLockWriter(*located.record))
 		{
 			impl_->Count(impl_->moveContended);
+			if (auto* injection = whiteboardContactInjection)
+				injection->Note(located ? "move-writer-busy" : "move-no-producer-route");
 			if (located && IsNavigationDevice(located.record->DeviceType()))
 			{
 				std::scoped_lock lock(impl_->navigationMutex);
-				if (ContactRecordAccess::HasRoute(*located.record, located.generation, ProducerState::Producing))
+				if (ContactRecordAccess::HasRoute(*located.record, located.generation, ProducerState::Producing) ||
+					ContactRecordAccess::PreservesTrajectory(*located.record, located.generation))
 				{
 					// 可检测的 producer 丢点不能继续使用缺口两侧估速；绘制仍保留旧的非阻塞丢 Move 合同。
 					impl_->navigationDropped += impl_->navigationCount + 1;
@@ -885,24 +956,38 @@ namespace Inkeys::Drawing::Draw3
 		}
 		const bool producing = ContactRecordAccess::HasRoute(
 			*located.record, located.generation, ProducerState::Producing);
+		const bool routed = ContactRecordAccess::HasRoute(*located.record, located.generation, ProducerState::Routed);
 		// 拒收光标观察：Quarantined 且被同一 generation 标记时只更新位置，不进入导航历史和墨迹。
 		const bool observedQuarantine = !producing &&
 			ContactRecordAccess::HasRoute(*located.record, located.generation, ProducerState::Quarantined) &&
 			ContactRecordAccess::CursorObservedGeneration(*located.record) == located.generation;
-		if ((!producing && !observedQuarantine) ||
+		if ((!producing && !routed && !observedQuarantine) ||
 			!ContactRecordAccess::Matches(*located.record, tabletContextId, contactId))
 		{
 			ContactRecordAccess::UnlockWriter(*located.record);
 			impl_->Count(impl_->moveContended);
+			if (auto* injection = whiteboardContactInjection) injection->Note("move-route-closed-or-quarantined");
 			return false;
 		}
 		ContactSnapshot moveSnapshot = snapshot;
 		moveSnapshot.phase = ContactPhase::Move;
 		ContactRecordAccess::PublishSnapshot(*located.record, moveSnapshot);
+		if (routed)
+		{
+			if (ContactRecordAccess::PreservesTrajectory(*located.record, located.generation))
+			{
+				std::scoped_lock lock(impl_->navigationMutex);
+				impl_->AppendNavigation(*located.record, located.generation, moveSnapshot);
+			}
+			ContactRecordAccess::UnlockWriter(*located.record);
+			(void)PublishLayerWake(false);
+			return true;
+		}
 		if (observedQuarantine)
 		{
 			ContactRecordAccess::UnlockWriter(*located.record);
-			(void)impl_->PublishControlWake(false); // 合并的节拍唤醒：空闲时刷新光标，不打断帧节拍。
+			(void)PublishLayerWake(false); // 合并的节拍唤醒：空闲时刷新光标，不打断帧节拍。
+			if (auto* injection = whiteboardContactInjection) injection->Note("move-quarantined-cursor-only");
 			return false; // 对墨迹而言仍是被拒收的 Move。
 		}
 		if (IsNavigationDevice(located.record->DeviceType()))
@@ -910,11 +995,19 @@ namespace Inkeys::Drawing::Draw3
 			std::scoped_lock lock(impl_->navigationMutex);
 			impl_->AppendNavigation(*located.record, located.generation, moveSnapshot);
 		}
-		const bool routeStillMatches = ContactRecordAccess::HasRoute(
-			*located.record, located.generation, ProducerState::Producing);
+		const auto finalRoute = ContactRecordAccess::Route(*located.record);
 		ContactRecordAccess::UnlockWriter(*located.record);
-		if (!routeStillMatches)
+		// 写入期间绘制线程可能已认领同一代接触。样本已发布，按已路由 Move 唤醒并回执成功。
+		if (finalRoute == MakeProducerRoute(located.generation, ProducerState::Routed))
 		{
+			(void)PublishLayerWake(false);
+			return true;
+		}
+		if (finalRoute != MakeProducerRoute(located.generation, ProducerState::Producing))
+		{
+			if (auto* injection = whiteboardContactInjection) injection->Note("move-route-retired-during-write");
+			// 若认领后又遇到终态，仍唤醒消费者收尾，但不能按活动接触回执。
+			if (ContactRecordAccess::WasRouted(*located.record, located.generation)) (void)PublishLayerWake(false);
 			impl_->Count(impl_->moveContended);
 			return false;
 		}
@@ -929,16 +1022,22 @@ namespace Inkeys::Drawing::Draw3
 		const ContactSnapshot& snapshot) noexcept
 	{
 		const LocatedContact located = impl_->FindProducing(tabletContextId, contactId);
-		return located && impl_->Close(*located.record, located.generation,
+		const bool closed = located && impl_->Close(*located.record, located.generation,
 			tabletContextId, contactId, snapshot, ContactPhase::Up);
+		if (!closed && whiteboardContactInjection)
+			whiteboardContactInjection->Note(located ? "terminal-route-already-closing" : "terminal-no-producer-route");
+		return closed;
 	}
 
 	bool ContactInputCoordinator::PublishCancelled(uint32_t tabletContextId, uint32_t contactId,
 		const ContactSnapshot& snapshot) noexcept
 	{
 		const LocatedContact located = impl_->FindProducing(tabletContextId, contactId);
-		return located && impl_->Close(*located.record, located.generation,
+		const bool closed = located && impl_->Close(*located.record, located.generation,
 			tabletContextId, contactId, snapshot, ContactPhase::Cancelled);
+		if (!closed && whiteboardContactInjection)
+			whiteboardContactInjection->Note(located ? "terminal-route-already-closing" : "terminal-no-producer-route");
+		return closed;
 	}
 
 	bool ContactInputCoordinator::TryReadSnapshot(ContactHandle handle, ContactSnapshot& snapshot) const noexcept
@@ -948,7 +1047,7 @@ namespace Inkeys::Drawing::Draw3
 		{
 			const ProducerState state = RouteState(route);
 			return RouteGeneration(route) == handle.generation &&
-				(state == ProducerState::Producing || state == ProducerState::Closing ||
+				(state == ProducerState::Producing || state == ProducerState::Routed || state == ProducerState::Closing ||
 					state == ProducerState::ConsumerOwned);
 		};
 		if (!readable(ContactRecordAccess::Route(*handle.record))) return false;
@@ -962,6 +1061,70 @@ namespace Inkeys::Drawing::Draw3
 		snapshot = candidate;
 		return true;
 	}
+
+	void ContactInputCoordinator::MarkRouted(ContactHandle handle, bool preserveTrajectory) noexcept
+	{
+		ContactRecordAccess::MarkRouted(*handle.record, handle.generation, preserveTrajectory);
+		ContactRecordAccess::TrySetExactState(*handle.record, handle.generation, ProducerState::Producing, ProducerState::Routed);
+	}
+
+	bool ContactInputCoordinator::ReadRoutedTrajectory(ContactHandle handle, uint64_t& ordinal,
+		std::vector<ContactNavigationEvent>& events, uint64_t beforeOrdinal) const
+	{
+		// 普通墨迹与静态控件都不走此路径。容量预留在锁外，锁内只复制环内的真样本。
+		events.reserve(events.size() + kContactNavigationHistoryCapacity);
+		std::scoped_lock lock(impl_->navigationMutex);
+		const auto published = impl_->navigationPublished;
+		const auto capacity = impl_->navigationEvents.size();
+		if (published - ordinal > capacity || handle.record->NavigationEpoch() != impl_->navigationEpoch) return false;
+		const auto tail = (impl_->navigationBegin + impl_->navigationCount) % capacity;
+		const auto downCount = impl_->downDequeuedCount.load(std::memory_order_acquire);
+		for (auto next = ordinal + 1; next <= published && next < beforeOrdinal; ++next)
+		{
+			const auto distance = static_cast<size_t>(published - next + 1);
+			const auto& event = impl_->navigationEvents[(tail + capacity - distance) % capacity];
+			if (event.ordinal != next) return false;
+			if (event.downWatermark > downCount) break; // 不越过仍排在入口队列中的下一次 Down。
+			if (event.handle.record == handle.record && event.handle.generation == handle.generation)
+			{
+				const auto phase = event.snapshot.phase;
+				if ((phase == ContactPhase::Up || phase == ContactPhase::Cancelled) &&
+					!ContactRecordAccess::HasRoute(*handle.record, handle.generation, ProducerState::ConsumerOwned)) break;
+				events.push_back(event);
+			}
+			ordinal = next;
+		}
+		return true;
+	}
+
+	bool ContactInputCoordinator::ReadMoveBeforeTerminal(ContactHandle handle, ContactSnapshot& snapshot) const noexcept
+	{
+		if (!ContactRecordAccess::HasRoute(*handle.record, handle.generation, ProducerState::ConsumerOwned)) return false;
+		snapshot = ContactRecordAccess::LastMove(*handle.record);
+		return snapshot.phase == ContactPhase::Move;
+	}
+
+	bool ContactInputCoordinator::RoutedCancelPrecedesTerminal(ContactHandle handle) const noexcept
+	{
+		const auto epoch = handle.record->DownSnapshot().routedCancelEpoch;
+		if (epoch == impl_->RoutedCancelEpoch(handle.record->DeviceType())) return false;
+		const auto route = ContactRecordAccess::Route(*handle.record);
+		if (RouteState(route) == ProducerState::Closing) return false; // 待 writer 发布终态代次后裁决。
+		if (RouteState(route) == ProducerState::ConsumerOwned)
+			return epoch != ContactRecordAccess::TerminalCancelEpoch(*handle.record);
+		return true;
+	}
+
+	void ContactInputCoordinator::RequestRoutedCancel(bool mouseOnly) noexcept
+	{
+		impl_->mouseCancelEpoch.fetch_add(1, std::memory_order_acq_rel);
+		if (!mouseOnly) impl_->routedCancelEpoch.fetch_add(1, std::memory_order_acq_rel);
+		(void)PublishControlWake();
+	}
+
+
+	uint64_t ContactInputCoordinator::RoutedCancelEpoch() const noexcept
+	{ return impl_->routedCancelEpoch.load(std::memory_order_acquire); }
 
 	ContactNavigationHistoryStatus ContactInputCoordinator::NavigationHistoryStatus() const noexcept
 	{
@@ -1016,7 +1179,8 @@ namespace Inkeys::Drawing::Draw3
 			// 先计数再交出 Producing 路由，保证抢先 Up 不会使计数下溢。
 			impl_->quarantinedContacts.fetch_add(1, std::memory_order_acq_rel);
 			if (ContactRecordAccess::TrySetExactState(*handle.record, handle.generation,
-				ProducerState::Producing, ProducerState::Quarantined)) return;
+				ProducerState::Producing, ProducerState::Quarantined) || ContactRecordAccess::TrySetExactState(
+				*handle.record, handle.generation, ProducerState::Routed, ProducerState::Quarantined)) return;
 			impl_->quarantinedContacts.fetch_sub(1, std::memory_order_acq_rel);
 			const uint64_t route = ContactRecordAccess::Route(*handle.record);
 			if (RouteGeneration(route) != handle.generation) return;
@@ -1030,7 +1194,7 @@ namespace Inkeys::Drawing::Draw3
 			if (state == ProducerState::ClosingDiscarded || state == ProducerState::Quarantined)
 				return; // 重复 Discard 不重复计数或释放。
 			if (state == ProducerState::ConsumerOwned) Recycle(handle);
-			if (state != ProducerState::Producing) return;
+			if (state != ProducerState::Producing && state != ProducerState::Routed) return;
 		}
 	}
 
@@ -1061,11 +1225,38 @@ namespace Inkeys::Drawing::Draw3
 		std::scoped_lock lock(impl_->admissionGateMutex);
 		impl_->baseAdmissionBlocked = blocked;
 		const uint64_t revision = impl_->admissionRevision.load(std::memory_order_acquire);
-		if ((revision % 2 != 0) != (blocked || impl_->shortcutAdmissionBlocked || impl_->consumerFatal))
+		if ((revision % 2 != 0) != (blocked || TargetAdmissionBlocked() || impl_->shortcutAdmissionBlocked || impl_->consumerFatal))
 		{
 			impl_->admissionRevision.store(revision + 1, std::memory_order_release);
 			(void)PublishControlWake();
 		}
+	}
+
+	void ContactInputCoordinator::SetTargetAdmissionBlocked(bool blocked) noexcept
+	{
+		// 与发布 Down 的截面互斥；返回后，排空不会漏掉已取槽但尚未入队的旧 Down。
+		std::scoped_lock lock(impl_->admissionGateMutex, impl_->navigationMutex);
+		impl_->targetAdmissionBlocked.store(blocked, std::memory_order_release);
+		const auto revision = AdmissionRevision();
+		if ((revision % 2 != 0) != (blocked || impl_->baseAdmissionBlocked ||
+			impl_->shortcutAdmissionBlocked || impl_->consumerFatal))
+		{
+			impl_->admissionRevision.store(revision + 1, std::memory_order_release);
+			(void)PublishControlWake();
+		}
+	}
+
+	bool ContactInputCoordinator::TargetAdmissionBlocked() const noexcept
+	{
+		return impl_->targetAdmissionBlocked.load(std::memory_order_acquire);
+	}
+
+	bool ContactInputCoordinator::DrainRetiringTargetContacts(int64_t qpc) noexcept
+	{
+		if (!TargetAdmissionBlocked()) return false;
+		CloseAllProducerContacts(qpc);
+		// Closing 及尚未由绘制线程消费/回收的终态都算旧代，不能提前报告排空。
+		return impl_->OccupiedSlotCount() == 0;
 	}
 
 	void ContactInputCoordinator::SetShortcutAdmissionBlocked(bool blocked) noexcept
@@ -1073,7 +1264,7 @@ namespace Inkeys::Drawing::Draw3
 		std::scoped_lock lock(impl_->admissionGateMutex);
 		impl_->shortcutAdmissionBlocked = blocked;
 		const uint64_t revision = impl_->admissionRevision.load(std::memory_order_acquire);
-		if ((revision % 2 != 0) != (blocked || impl_->baseAdmissionBlocked || impl_->consumerFatal))
+		if ((revision % 2 != 0) != (blocked || TargetAdmissionBlocked() || impl_->baseAdmissionBlocked || impl_->consumerFatal))
 		{
 			impl_->admissionRevision.store(revision + 1, std::memory_order_release);
 			(void)PublishControlWake();
@@ -1118,6 +1309,7 @@ namespace Inkeys::Drawing::Draw3
 	{
 		const uint64_t revision = AdmissionRevision();
 		return revision % 2 == 0 && handle.record &&
+			!ContactRecordAccess::WasRouted(*handle.record, handle.generation) &&
 			handle.record->Generation() == handle.generation &&
 			handle.record->DownSnapshot().admissionRevision == revision;
 	}
@@ -1140,6 +1332,7 @@ namespace Inkeys::Drawing::Draw3
 				ContactRecord& record = block->records[slotIndex];
 				const uint64_t generation = ContactRecordAccess::Generation(record);
 				while (ContactRecordAccess::HasRoute(record, generation, ProducerState::Producing) ||
+					ContactRecordAccess::HasRoute(record, generation, ProducerState::Routed) ||
 					ContactRecordAccess::HasRoute(record, generation, ProducerState::Quarantined))
 				{
 					ContactSnapshot snapshot;
@@ -1207,7 +1400,12 @@ namespace Inkeys::Drawing::Draw3
 			else impl_->lastDequeuedControlWakeKind = ControlWakeKind::General;
 			return true;
 		}
-		return fallbackReady() && impl_->TryTakeUnqueuedControlWake(record);
+		if (fallbackReady() && impl_->TryTakeUnqueuedControlWake(record)) return true;
+		// 层通知只表示最新外观待取，实体命令与 Down 仍按原队列顺序消费。
+		if (!impl_->layerWakePending.exchange(false, std::memory_order_acq_rel)) return false;
+		impl_->lastDequeuedControlWakeKind = ControlWakeKind::Layer;
+		record = nullptr;
+		return true;
 	}
 
 	void ContactInputCoordinator::WaitDequeue(ContactRecord*& record) noexcept
@@ -1230,7 +1428,8 @@ namespace Inkeys::Drawing::Draw3
 
 	bool ContactInputCoordinator::HasPendingWork() const noexcept
 	{
-		return impl_->deferredIngressPending.load(std::memory_order_acquire) ||
+		return impl_->layerWakePending.load(std::memory_order_acquire) ||
+			impl_->deferredIngressPending.load(std::memory_order_acquire) ||
 			impl_->commandFallbackRead.load(std::memory_order_acquire) !=
 			impl_->commandFallbackWrite.load(std::memory_order_acquire) ||
 			impl_->controlWakeFallbackPending.load(std::memory_order_acquire) ||
@@ -1245,6 +1444,17 @@ namespace Inkeys::Drawing::Draw3
 	bool ContactInputCoordinator::PublishPacedWake() noexcept
 	{
 		return impl_->PublishControlWake(false);
+	}
+
+	bool ContactInputCoordinator::PublishLayerWake(bool interruptFrame) noexcept
+	{
+		return impl_->PublishLayerWake(interruptFrame);
+	}
+
+	bool ContactInputCoordinator::HasPendingDown() const noexcept
+	{
+		return impl_->downEnqueuedCount.load(std::memory_order_acquire) !=
+			impl_->downDequeuedCount.load(std::memory_order_acquire);
 	}
 
 	bool ContactInputCoordinator::TryReserveCommandWake() noexcept
@@ -1303,6 +1513,7 @@ namespace Inkeys::Drawing::Draw3
 		{
 			std::scoped_lock lock(impl_->admissionGateMutex);
 			impl_->consumerFatal = false;
+			impl_->targetAdmissionBlocked.store(false, std::memory_order_release);
 			const auto revision = impl_->admissionRevision.load(std::memory_order_acquire);
 			if ((revision & 1U) != 0 && !impl_->baseAdmissionBlocked && !impl_->shortcutAdmissionBlocked)
 				impl_->admissionRevision.store(revision + 1, std::memory_order_release);
@@ -1334,6 +1545,7 @@ namespace Inkeys::Drawing::Draw3
 		impl_->commandFallbackRead.store(0, std::memory_order_relaxed);
 		impl_->controlWakePending.store(false, std::memory_order_relaxed);
 		impl_->controlWakeFallbackPending.store(false, std::memory_order_relaxed);
+		impl_->layerWakePending.store(false, std::memory_order_relaxed);
 		impl_->controlWakeDrainTarget.store(0, std::memory_order_relaxed);
 		impl_->failNextControlWakeEnqueueForTesting.store(false, std::memory_order_relaxed);
 		impl_->failNextCommandWakeEnqueueForTesting.store(false, std::memory_order_relaxed);
@@ -1391,7 +1603,7 @@ namespace Inkeys::Drawing::Draw3
 		}
 	}
 
-	void ContactInputCoordinator::WaitForFrameDeadline(
+	bool ContactInputCoordinator::WaitForFrameDeadline(
 		double timeoutMilliseconds) noexcept
 	{
 		impl_->Count(impl_->activeWaits);
@@ -1399,33 +1611,34 @@ namespace Inkeys::Drawing::Draw3
 		if (observed != impl_->frameWaitObservedGeneration)
 		{
 			impl_->frameWaitObservedGeneration = observed;
-			return; // 包含工作阶段到达的 Down/Up，不能只观察开始等待之后的唤醒。
+			return false; // 包含工作阶段到达的 Down/Up，不能只观察开始等待之后的唤醒。
 		}
-		if (timeoutMilliseconds <= 0.0 || impl_->qpcFrequency <= 0) return;
+		if (timeoutMilliseconds <= 0.0) return true;
+		if (impl_->qpcFrequency <= 0) return false;
 
 		LARGE_INTEGER now = {};
 		QueryPerformanceCounter(&now);
 		int64_t deadline = 0;
 		if (!TryComputeQpcDeadline(
-			now.QuadPart, impl_->qpcFrequency, timeoutMilliseconds, deadline)) return;
+			now.QuadPart, impl_->qpcFrequency, timeoutMilliseconds, deadline)) return false;
 		for (;;)
 		{
 			const auto current = impl_->frameWakeGeneration.load(std::memory_order_acquire);
 			if (current != observed)
 			{
 				impl_->frameWaitObservedGeneration = current;
-				return;
+				return false;
 			}
 			QueryPerformanceCounter(&now);
 			const int64_t remainingTicks = deadline - now.QuadPart;
-			if (remainingTicks <= 0) return;
+			if (remainingTicks <= 0) return true;
 			const double remainingMilliseconds =
 				static_cast<double>(remainingTicks) * 1000.0 / static_cast<double>(impl_->qpcFrequency);
 			const double coarseWaitMilliseconds = std::floor(remainingMilliseconds - 1.25);
 			if (impl_->wakeEvent && coarseWaitMilliseconds >= 1.0)
 			{
 				const DWORD coarseWait = SafeCoarseWaitMilliseconds(coarseWaitMilliseconds);
-				if (WaitForSingleObject(impl_->wakeEvent, coarseWait) == WAIT_FAILED) return;
+				if (WaitForSingleObject(impl_->wakeEvent, coarseWait) == WAIT_FAILED) return false;
 			}
 			else
 			{

@@ -1,4 +1,5 @@
 ﻿#include "Draw3.HiddenWindowTest.h"
+#include "Draw3.WhiteboardPattern.h"
 #include "Draw3.Product.h"
 #include "Draw3.TouchpadNavigation.h"
 #include "Draw3.Presentation.h"
@@ -8,6 +9,7 @@
 #include "Draw3.FrameOverlay.h"
 #include "Draw3.Win7GuardedShader.h"
 #include "Draw3.ShaderCompatibility.h"
+#include "../../Log/Log.h"
 
 import Inkeys.Window;
 import Inkeys.Drawing.Draw3.window_control;
@@ -18,6 +20,7 @@ import Inkeys.Drawing.Draw3.transparent_presentation;
 import Inkeys.Drawing.Draw3.pen_cursor;
 import Inkeys.Drawing.Draw3.diagnostics;
 import Inkeys.Drawing.Draw3.drawing_controller;
+import Inkeys.Drawing.Draw3.runtime_metrics;
 import Inkeys.Drawing.Draw3.ink_document;
 import Inkeys.Drawing.Draw3.ink_prediction;
 import Inkeys.Drawing.Draw3.ink_history;
@@ -29,9 +32,12 @@ import draw3.uink_store;
 
 #include <algorithm>
 #include <array>
+#include <cstdint>
 #include <atomic>
 #include <bit>
 #include <chrono>
+#include <condition_variable>
+#include <commctrl.h>
 #include <cmath>
 #include <cstdio>
 #include <crtdbg.h>
@@ -41,16 +47,35 @@ import draw3.uink_store;
 #include <exception>
 #include <filesystem>
 #include <fstream>
+#include <functional>
+#include <iterator>
 #include <json/json.h>
+#include <memory>
+#include <mutex>
 #include <optional>
 #include <span>
+#include <source_location>
+#include <stdexcept>
+#include <stop_token>
 #include <string>
+#include <string_view>
 #include <tchar.h>
 #include <tpcshrd.h>
+#include <system_error>
 #include <thread>
+#include <utility>
 #include <vector>
 #include <variant>
 #include <wrl/client.h>
+#include <wincodec.h>
+
+import Inkeys.UI.Bar;
+import Inkeys.Other.Config;
+import Inkeys.UI.PageControl;
+
+#include "../../../IdtState.h"
+#include "../../../IdtI18n.h"
+#include "../../../IdtI18nKeys.g.h"
 
 namespace Inkeys::Drawing::Draw3
 {
@@ -64,10 +89,16 @@ namespace Inkeys::Drawing::Draw3
 			std::atomic<std::uint64_t> callCount = 0;
 		};
 
-		bool ApplyDrawpadStyle(void* context, DWORD setMask, DWORD clearMask)
+		EnvironmentTarget TestDesktopTarget(Inkeys::Window::Service& service, HWND primary, HWND auxiliary)
+		{
+			return { Bridge::Workspace::Desktop, primary, auxiliary, TargetPresentationKind::TransparentOverlay,
+				service.WindowGeneration(Inkeys::Window::WindowRole::Drawpad) };
+		}
+
+		bool ApplyDrawpadStyle(void* context, HWND primary, DWORD setMask, DWORD clearMask)
 		{
 			auto* style = static_cast<StyleContext*>(context);
-			if (!style || !style->service) return false;
+			if (!style || !style->service || primary != style->service->Handle(Inkeys::Window::WindowRole::Drawpad)) return false;
 			style->callCount.fetch_add(1, std::memory_order_acq_rel);
 			return style->service->SetExtendedStyleFlags(
 				Inkeys::Window::WindowRole::Drawpad, setMask, clearMask);
@@ -101,6 +132,7 @@ namespace Inkeys::Drawing::Draw3
 			if (message == kHiddenCaptureProbeMessage)
 			{
 				if (wParam == 1) SetCapture(window);
+				else if (wParam == 2 && GetCapture() == window) ReleaseCapture();
 				return GetCapture() == window ? 1 : 0;
 			}
 			return DrawpadMsgCallback(window, message, wParam, lParam);
@@ -442,6 +474,13 @@ namespace Inkeys::Drawing::Draw3
 			Check(input.DiagnosticsSnapshot().occupiedSlots == 0 && GetCapture() != window && !IsWindowVisible(window),
 				"compatibility fixture ends without slots capture or visible UI", failures);
 			if (!Check(controller.SetMouseCompatibilityEnabled(false), "stop mouse before Pointer start", failures)) return false;
+			// RTS 使用同一窗口的非兼容分支；已停用的 WM_MOUSE 生产者不能再发布边沿。
+			controller.SetSelectionMode(false);
+			const auto inactive = input.DiagnosticsSnapshot();
+			dispatch(WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(30, 40));
+			dispatch(WM_LBUTTONUP, 0, MAKELPARAM(30, 40));
+			Check(!takeDown() && input.DiagnosticsSnapshot().terminalPublished == inactive.terminalPublished,
+				"inactive compatibility producer leaves ordinary mouse buttons to RTS", failures);
 			if (controller.StartPointerInput())
 			{
 				if (!waitForInputTick()) return false;
@@ -468,34 +507,13 @@ namespace Inkeys::Drawing::Draw3
 		}
 
 
-		struct HiddenViewportObservation
-		{
-			std::atomic<std::uint64_t> coordinates = 0;
-			std::atomic<std::uint64_t> publications = 0;
-			std::atomic_bool moving = false;
-			static void Observe(void* context, const WhiteboardViewportSample& sample) noexcept
-			{
-				auto& value = *static_cast<HiddenViewportObservation*>(context);
-				value.coordinates.store(static_cast<std::uint64_t>(std::bit_cast<std::uint32_t>(sample.x)) |
-					(static_cast<std::uint64_t>(std::bit_cast<std::uint32_t>(sample.y)) << 32), std::memory_order_release);
-				value.moving.store(sample.active && sample.moving, std::memory_order_release);
-				value.publications.fetch_add(1, std::memory_order_release);
-			}
-		};
-
-		bool CheckHiddenControllerMousePan(HWND drawpad, HiddenViewportObservation& viewport,
-			int& failures)
+		bool CheckHiddenControllerMousePan(HWND drawpad, const std::atomic_bool& contactActive, int& failures)
 		{
 			// Pointer 和纯鼠标模式都使用真实的 WM_MOUSE 生产者。
 			const auto inputMode = ProductHost().RuntimeSnapshot().inputMode;
 			if (inputMode != HostInputMode::Win32Mouse && inputMode != HostInputMode::Pointer)
 			{
 				Report("SKIP", "real-controller WM_MOUSE pan: Win32 mouse producer is inactive");
-				return true;
-			}
-			if constexpr (!kWhiteboardPatternOwnedByFreeze)
-			{
-				Report("SKIP", "real-controller WM_MOUSE pan: Draw3 owner does not publish an observable viewport callback");
 				return true;
 			}
 			const int beforeFailures = failures;
@@ -522,53 +540,69 @@ namespace Inkeys::Drawing::Draw3
 			post(WM_LBUTTONUP, 0, 40, 50);
 			post(WM_RBUTTONUP, 0, 40, 50);
 			const auto beforeRight = ProductHost().RuntimeSnapshot();
-			const auto rightPosition = viewport.coordinates.load(std::memory_order_acquire);
+			// 编辑层发布的画布原点随真实视口移动，隐藏窗口的位置固定。
+			const auto canvasOrigin = []() -> std::optional<std::pair<int, int>>
+			{
+				const auto scene = ProductShapeUiSnapshot();
+				if (!scene) return std::nullopt;
+				return std::pair{ scene->canvasOriginX, scene->canvasOriginY };
+			};
+			const auto rightPosition = canvasOrigin();
+			if (!Check(rightPosition.has_value(), "controller publishes the starting canvas origin", failures)) return false;
 			Check(post(WM_RBUTTONDOWN, MK_RBUTTON, 40, 50) && post(WM_MOUSEMOVE, MK_RBUTTON, 90, 80) &&
 				post(WM_RBUTTONUP, 0, 90, 80), "post real-controller right-button isolation sequence", failures);
 			Check(WaitUntil([beforeRight]
 			{
 				return ProductHost().RuntimeSnapshot().inputRecycled > beforeRight.inputRecycled;
-			}, 5s) && viewport.coordinates.load(std::memory_order_acquire) == rightPosition,
+			}, 5s) && canvasOrigin() == rightPosition,
 				"controller recycles MouseRight without changing the viewport", failures);
 			const auto beforeDown = ProductHost().RuntimeSnapshot();
-			const auto beforePosition = viewport.coordinates.load(std::memory_order_acquire);
+			const auto beforePosition = canvasOrigin();
 			Check(post(WM_LBUTTONDOWN, MK_LBUTTON, 40, 50), "post real WM_LBUTTONDOWN to hidden controller", failures);
 			Check(WaitUntil([&]
 			{
 				return ProductHost().RuntimeSnapshot().inputDownPublished > beforeDown.inputDownPublished &&
-					viewport.moving.load(std::memory_order_acquire);
-			}, 5s), "controller consumes compatibility Down before the first Move", failures);
+					contactActive.load(std::memory_order_acquire);
+			}, 5s), "controller holds compatibility Down before the first Move", failures);
 			Check(post(WM_MOUSEMOVE, MK_LBUTTON, 104, 86), "post real WM_MOUSEMOVE to hidden controller", failures);
 			Check(WaitUntil([&]
 			{
-				return viewport.publications.load(std::memory_order_acquire) != 0 &&
-					viewport.coordinates.load(std::memory_order_acquire) != beforePosition;
-			}, 5s), "real controller mouse drag changes the page viewport callback", failures);
+				const auto current = canvasOrigin();
+				return current && current != beforePosition;
+			}, 5s), "real controller mouse drag changes the published canvas origin", failures);
 			// 保持按键切换模式，窗口仍应把旧触点的 Move/Up 送给平移。
 			PublishProductState(drawing);
 			Check(WaitUntil([] { return !ProductHost().RuntimeSnapshot().selectionMode; }, 5s),
 				"real controller applies drawing mode during a mouse pan", failures);
-			const auto beforeHeldMove = viewport.coordinates.load(std::memory_order_acquire);
+			const auto beforeHeldMove = canvasOrigin();
 			Check(post(WM_MOUSEMOVE, MK_LBUTTON, 140, 100) && WaitUntil([&]
 			{
-				return viewport.moving.load(std::memory_order_acquire) &&
-					viewport.coordinates.load(std::memory_order_acquire) != beforeHeldMove;
+				const auto current = canvasOrigin();
+				return contactActive.load(std::memory_order_acquire) && current && current != beforeHeldMove;
 			}, 5s), "held mouse keeps moving the whiteboard after the mode switch", failures);
 			Check(post(WM_LBUTTONUP, 0, 140, 100), "post real WM_LBUTTONUP to hidden controller", failures);
+			// 终态回收后，等待惯性结束并连续观察静止位置。
+			auto lastPosition = canvasOrigin();
+			auto lastMotion = std::chrono::steady_clock::now();
 			const bool settled = Check(WaitUntil([&]
 			{
-				return ProductHost().RuntimeSnapshot().inputTerminalPublished > beforeDown.inputTerminalPublished &&
-					!viewport.moving.load(std::memory_order_acquire);
+				const auto current = canvasOrigin();
+				const auto now = std::chrono::steady_clock::now();
+				if (current != lastPosition) { lastPosition = current; lastMotion = now; }
+				const auto runtime = ProductHost().RuntimeSnapshot();
+				return current && runtime.inputTerminalPublished > beforeDown.inputTerminalPublished &&
+					runtime.inputRecycled > beforeDown.inputRecycled && now - lastMotion >= 150ms &&
+					!contactActive.load(std::memory_order_acquire);
 			}, 5s), "controller mouse pan settles after its real terminal", failures);
 			if (settled)
 			{
-				const auto stopped = viewport.coordinates.load(std::memory_order_acquire);
+				const auto stopped = canvasOrigin();
 				post(WM_MOUSEMOVE, MK_LBUTTON, 170, 120);
 				bool stable = true;
 				const auto deadline = std::chrono::steady_clock::now() + 150ms;
 				do
 				{
-					stable &= viewport.coordinates.load(std::memory_order_acquire) == stopped;
+					stable &= canvasOrigin() == stopped;
 					std::this_thread::sleep_for(5ms);
 				} while (std::chrono::steady_clock::now() < deadline);
 				Check(stable, "orphan Move after the real terminal produces no further viewport movement", failures);
@@ -936,6 +970,29 @@ namespace Inkeys::Drawing::Draw3
 			return succeeded;
 		}
 
+		bool WaitForParkedPresentationReceipts(const Bridge::PresentationReadyIdentity& emptyTarget)
+		{
+			std::uint64_t previousAccepted = 0, undoFence = 0;
+			unsigned stableFences = 0;
+			return WaitUntil([&]
+			{
+				const auto state = ProductHost().RuntimeSnapshot();
+				const auto saved = ProductHost().HiddenPersistenceSnapshot();
+				if (!saved || saved->presentationOutstanding || state.presentationReady != emptyTarget ||
+					state.currentPageHasContent || state.canUndo || state.undoCommandCount < undoFence) return false;
+				// Host 先记终态再尝试入单回执槽。第一个空页 Undo 排空已入槽回执，第二个排空待入槽回执。
+				// 若结算触发了补写，就等新的终态并重新核对这两个绘制线程屏障。
+				if (undoFence && saved->presentationAccepted == previousAccepted) ++stableFences;
+				else stableFences = 0;
+				if (stableFences == 2) return true;
+				previousAccepted = saved->presentationAccepted;
+				undoFence = 0;
+				if (PublishProductCommand(Bridge::CommandType::Undo) != Bridge::CommandResult::Accepted) return false;
+				undoFence = state.undoCommandCount + 1;
+				return false;
+			});
+		}
+
 		bool CheckPresentationPersistence(Inkeys::Window::Service& service,
 			HWND drawpad, HWND presentation,
 			const HostStyleCallbacks& callbacks, HostStartOptions options,
@@ -948,7 +1005,7 @@ namespace Inkeys::Drawing::Draw3
 			if (!Check(persistenceRoot.Create(L"Draw3HiddenPptPersistence-"),
 				"create isolated presentation persistence root", failures)) return false;
 			options.autoSaveRoot = persistenceRoot.path;
-			if (!Check(StartProduct(drawpad, presentation, callbacks, options),
+			if (!Check(StartProduct(TestDesktopTarget(service, drawpad, presentation), callbacks, options),
 				"start hidden Host with real persistence worker", failures)) return false;
 
 			PresentationDescriptor descriptor;
@@ -1083,7 +1140,7 @@ namespace Inkeys::Drawing::Draw3
 			targetA.pageIndex = targetA.totalPages;
 			targetA.slideId.reset();
 			succeeded &= select(targetA, true, "return to end screen restores its own ink B");
-			// 新笔取消 Clear 重做分支，停放后该页才可按正常资格驱逐。
+			// 新笔提交后不保留旧 redo；停放时另行核对完整记录的真实写回。
 			const auto beforeEndBranch = ProductHost().RuntimeSnapshot();
 			const auto beforeParkWrites = ProductHost().HiddenPersistenceSnapshot();
 			succeeded &= writePage(175, 125, "new end-page stroke retires the Clear redo branch");
@@ -1091,7 +1148,7 @@ namespace Inkeys::Drawing::Draw3
 			{
 				const auto state = ProductHost().RuntimeSnapshot();
 				return state.inputRecycled > beforeEndBranch.inputRecycled && !state.canRedo;
-			}), "end page becomes eligible for cold re-entry after its write", failures);
+			}), "end page commits its new stroke without a forward redo", failures);
 			succeeded &= select(targetB, false, "dirty A parks at independent persistent B");
 			const auto parkedIdentity = Bridge::ReadyIdentityFor(targetB);
 			std::optional<HiddenPresentationFile> originalFile;
@@ -1113,12 +1170,13 @@ namespace Inkeys::Drawing::Draw3
 				originalFile = std::move(file);
 				return true;
 			}), "parked write publishes a single complete UInk 1.1 file", failures);
-			if (!originalFile) return false;
+			if (!originalFile || !Check(WaitForParkedPresentationReceipts(parkedIdentity),
+				"draw thread settles parked A before the cold re-entry probe", failures)) return false;
 			const auto beforeCold = ProductHost().HiddenPersistenceSnapshot();
-			const auto inkFingerprint = [](const draw3::uink::UInkCanvas& canvas)
+			const auto inkFingerprint = [](const auto& content)
 			{
 				std::uint64_t hash = 1469598103934665603ull;
-				for (const auto& item : canvas.content)
+				for (const auto& item : content)
 					if (const auto* ink = std::get_if<draw3::uink::UInkInk>(&item))
 					{
 						hash = (hash ^ ink->points.size()) * 1099511628211ull;
@@ -1151,12 +1209,12 @@ namespace Inkeys::Drawing::Draw3
 			succeeded &= Check(separateEndContents,
 				"one UInk file contains distinct first, last and official end-page content", failures);
 			if (!separateEndContents) return false;
-			const auto a = inkFingerprint(*lastSlide);
-			const auto b = inkFingerprint(*firstSlide);
-			const auto z = inkFingerprint(*endScreen);
+			const auto a = inkFingerprint(lastSlide->content);
+			const auto b = inkFingerprint(firstSlide->content);
+			const auto z = inkFingerprint(endScreen->content);
 			succeeded &= Check(a != b && a != z && b != z,
 				"real UInk coordinates distinguish Selection A/B/Z content", failures);
-			// 同一次 Host 运行内，从已驱逐的 lane 恢复；直接选结束页并按新拓扑投影。
+			// 同一次 Host 运行内沿用停放的 lane，直接冷读结束页并按新拓扑投影。
 			++targetA.sessionRevision;
 			targetA.slideIds = { 603, 601, 602 };
 			targetA.pageKind = Bridge::PresentationPageKind::EndScreen;
@@ -1194,14 +1252,18 @@ namespace Inkeys::Drawing::Draw3
 				const auto before = ProductHost().RuntimeSnapshot();
 				if (!select(target, hasContent, name)) return false;
 				const auto identity = Bridge::ReadyIdentityFor(target);
+				// A、B、Z 都是非空页；Ready 与呈现修订还须对应文件里的同一页 GUID。
+				const auto* inkPage = !hasContent ? nullptr : target.pageKind == Bridge::PresentationPageKind::EndScreen
+					? endScreen : target.slideId == firstSlide->slideId ? firstSlide : lastSlide;
 				const bool contentWake = ProductHost().WaitForContentRevision(
 					before.contentRevision, 2000);
-				const bool settled = WaitUntil([identity, before, hasContent]
+				const bool settled = WaitUntil([identity, before, hasContent, inkPage]
 				{
 					const auto state = ProductHost().RuntimeSnapshot();
 					return state.running && state.selectionMode &&
 						state.workspace == Bridge::Workspace::Presentation &&
 						state.presentationReady == identity &&
+						(!inkPage || state.activeCanvas.pageGuid == inkPage->pageGuid.Bytes()) &&
 						state.currentPageHasContent == hasContent &&
 						state.contentRevision > before.contentRevision &&
 						state.presentedContentRevision == state.contentRevision &&
@@ -1350,8 +1412,12 @@ namespace Inkeys::Drawing::Draw3
 				{
 					return std::count_if(pages.begin(), pages.end(), [&](const auto& page)
 					{
+						// 退出时结束页另封存一笔；重排前的全部坐标仍须是同一页的前缀。
+						const bool end = draw3::uink::EffectiveUInkPageKind(original) == 1;
 						return page.pageGuid == original.pageGuid && page.slideId == original.slideId &&
 							page.pageIndex == index && page.pageNumber == index + 1 &&
+							(end ? page.content.size() >= original.content.size() : page.content.size() == original.content.size()) &&
+							inkFingerprint(std::span(page.content).first(original.content.size())) == inkFingerprint(original.content) &&
 							draw3::uink::EffectiveUInkPageKind(page) ==
 								draw3::uink::EffectiveUInkPageKind(original);
 					}) == 1;
@@ -1360,7 +1426,7 @@ namespace Inkeys::Drawing::Draw3
 					matchesPage(*firstSlide, 1) && matchesPage(*endScreen, 3),
 					"cold SlideID reorder persists new pageIndex and pageNumber with stable GUIDs", failures);
 			}
-			if (!Check(StartProduct(drawpad, presentation, callbacks, options),
+			if (!Check(StartProduct(TestDesktopTarget(service, drawpad, presentation), callbacks, options),
 				"restart hidden Host from the same isolated persistence root", failures)) return false;
 			const auto restarted = ProductHost().RuntimeSnapshot();
 			succeeded &= Check(restarted.running &&
@@ -1373,7 +1439,7 @@ namespace Inkeys::Drawing::Draw3
 		}
 
 		bool RunMode(Inkeys::Window::Service& service, StyleContext& styleContext,
-			HWND magnifierHost, HWND freeze, HWND drawpad, HWND presentation,
+			HWND magnifierHost, HWND drawpad, HWND presentation,
 			HostPresentationMode requiredMode,
 			bool allowDirectComposition, bool exerciseCommands,
 			bool exerciseUlwDirtyRect, int& failures, bool exerciseEraser = false)
@@ -1402,13 +1468,15 @@ namespace Inkeys::Drawing::Draw3
 				scale.pixelWidth=320;scale.pixelHeight=240;scale.logicalOutputKnown=true;
 				options.hiddenTestDisplayScale=scale;
 			}
-			HiddenViewportObservation viewportObservation;
+			// 活动回调由控制器消费平移触点后发布；观测状态须活到 Host 停止。
+			std::atomic_bool contactActive = false;
 			HostRuntimeCallbacks runtimeCallbacks;
-			runtimeCallbacks.context = &viewportObservation;
-			runtimeCallbacks.whiteboardViewportChanged = &HiddenViewportObservation::Observe;
-			// 回调借用本栈对象；异常/提前返回时也先 join Host，再销毁观测存储。
+			runtimeCallbacks.context = &contactActive;
+			runtimeCallbacks.drawingActivityChanged = [](void* context, bool active) noexcept {
+				static_cast<std::atomic_bool*>(context)->store(active, std::memory_order_release);
+			};
 			struct StopObservedHost { ~StopObservedHost() { StopProduct(); } } stopObservedHost;
-			if (!Check(StartProduct(drawpad, presentation, callbacks, options, runtimeCallbacks),
+			if (!Check(StartProduct(TestDesktopTarget(service, drawpad, presentation), callbacks, options, runtimeCallbacks),
 				"start real Draw3 host", failures))
 				return false;
 
@@ -1448,13 +1516,12 @@ namespace Inkeys::Drawing::Draw3
 				"primary Drawpad mouse input never activates the overlay", failures);
 			modeSucceeded &= Check(styleContext.callCount.load(std::memory_order_acquire) >
 				styleCallsBefore, "presenter used Window Service style callback", failures);
-			modeSucceeded &= Check(!IsWindowVisible(magnifierHost) && !IsWindowVisible(freeze) &&
+			modeSucceeded &= Check(!IsWindowVisible(magnifierHost) &&
 				!IsWindowVisible(drawpad) && !IsWindowVisible(presentation),
 				"all integration HWNDs remain invisible", failures);
-			modeSucceeded &= Check(GetWindow(freeze, GW_OWNER) == magnifierHost &&
-				GetWindow(drawpad, GW_OWNER) == presentation &&
-				GetWindow(presentation, GW_OWNER) == freeze,
-				"Drawpad remains owned by Presentation below Freeze", failures);
+			modeSucceeded &= Check(GetWindow(drawpad, GW_OWNER) == presentation &&
+				GetWindow(presentation, GW_OWNER) == magnifierHost,
+				"Drawpad remains owned by Presentation below MagnifierHost", failures);
 			// 产品 ULW 由穿透的主 Drawpad 承担桌面选择态：目标恒为主画布、选择态切换不推进 revision。
 			(void)WaitUntil([] { return ProductHost().RuntimeSnapshot().firstFrameReady; });
 			const bool ulwSingleWindow = ProductHost().RuntimeSnapshot().presentationMode == HostPresentationMode::UlwDirtyRect;
@@ -1734,7 +1801,7 @@ namespace Inkeys::Drawing::Draw3
 				PublishProductCommand(Bridge::CommandType::Redo);
 				modeSucceeded &= Check(WaitUntil([afterBlockedOlderCanvasUndo]{const auto s=ProductHost().RuntimeSnapshot();return s.redoCommandCount>afterBlockedOlderCanvasUndo.redoCommandCount && s.currentPageHasContent;}),"Redo after recovered canvas Undo restores a stroke",failures);
 				// 真实 Host/绘制线程回归：最近 Clear 的旧区间可撤空，前向重做仍保留后续两笔。
-				const auto exerciseClearContinuation = [&](const char* scope, auto&& pageIsolation)
+				const auto exerciseClearContinuation = [&](const char* scope, bool coldPresentation, auto&& pageIsolation)
 				{
 					std::fprintf(stderr, "[ClearRedoContinuation] workspace=%s begin\n", scope);
 					bool succeeded = true;
@@ -1747,7 +1814,8 @@ namespace Inkeys::Drawing::Draw3
 							&& WaitUntil([before]
 							{
 								const auto state = ProductHost().RuntimeSnapshot();
-								return state.inputRecycled > before.inputRecycled && state.currentPageHasContent;
+								return state.inputTerminalPublished > before.inputTerminalPublished &&
+									state.inputRecycled > before.inputRecycled && state.currentPageHasContent;
 							});
 					};
 					const auto command = [&](Bridge::CommandType type, bool content, const char* name)
@@ -1768,7 +1836,27 @@ namespace Inkeys::Drawing::Draw3
 					succeeded &= command(Bridge::CommandType::Clear, false, "continuation setup seals the older interval");
 					succeeded &= Check(stroke(40) && stroke(72), "continuation A has two committed strokes", failures);
 					succeeded &= command(Bridge::CommandType::Clear, false, "continuation seals A behind the latest Clear");
-					succeeded &= Check(stroke(112) && stroke(152), "continuation B has two committed strokes", failures);
+					succeeded &= Check(stroke(112), "continuation B1 commits its pen stroke", failures);
+					if (coldPresentation)
+					{
+						PublishProductState(eraserState);
+						succeeded &= Check(WaitUntil([] { return ProductHost().RuntimeSnapshot().appliedTool == Bridge::Tool::FixedEraser; }),
+							"cold continuation applies the eraser before B2", failures);
+					}
+					succeeded &= Check(stroke(152), "continuation B2 commits its stroke", failures);
+					if (coldPresentation)
+					{
+						succeeded &= Check(WaitUntil([]
+						{
+							return ProductHost().RuntimeSnapshot().completedStrokeKind == Bridge::CompletedStrokeKind::Eraser;
+						}), "cold continuation B2 is a real eraser stroke", failures);
+						PublishProductState(penState);
+						succeeded &= Check(WaitUntil([] { return ProductHost().RuntimeSnapshot().appliedTool == Bridge::Tool::Pen; }) &&
+							stroke(176), "cold continuation seeds a third stroke", failures);
+						succeeded &= command(Bridge::CommandType::Undo, true, "cold continuation seeds a real forward redo");
+						succeeded &= Check(ProductHost().RuntimeSnapshot().canRedo, "B3 is redoable before parking", failures);
+						succeeded &= pageIsolation(false);
+					}
 					succeeded &= command(Bridge::CommandType::Undo, true, "continuation Undo B2 preserves B1");
 					succeeded &= command(Bridge::CommandType::Undo, false, "continuation Undo B1 reaches the latest Clear");
 					succeeded &= command(Bridge::CommandType::Undo, true, "continuation Undo Clear restores A");
@@ -1781,8 +1869,14 @@ namespace Inkeys::Drawing::Draw3
 						&& !ProductHost().RuntimeSnapshot().canUndo,
 						"continuation never enters the interval before A", failures);
 					succeeded &= command(Bridge::CommandType::Redo, true, "continuation Redo A1 precedes Clear");
-					succeeded &= pageIsolation(false);
+					if (!coldPresentation) succeeded &= pageIsolation(false);
 					succeeded &= command(Bridge::CommandType::Redo, true, "continuation Redo A2 precedes Clear");
+					if (coldPresentation)
+					{
+						// 冷读 A 的规范根只含 A1、A2。刚撤回的两笔可再做，卸载前的 Clear/B 分支已舍弃。
+						return Check(!ProductHost().RuntimeSnapshot().canRedo,
+							"cold root redo ends at A2 without the discarded Clear and B branch", failures) && succeeded;
+					}
 					succeeded &= command(Bridge::CommandType::Redo, false, "continuation Redo Clear presents its empty boundary");
 					succeeded &= Check(ProductHost().RuntimeSnapshot().canRedo,
 						"continuation Clear keeps B redo available", failures);
@@ -1804,7 +1898,7 @@ namespace Inkeys::Drawing::Draw3
 					std::fprintf(stderr, "[ClearRedoContinuation] workspace=%s result=%s\n", scope, succeeded ? "PASS" : "FAIL");
 					return succeeded;
 				};
-				modeSucceeded &= exerciseClearContinuation("Desktop", [&](bool)
+				modeSucceeded &= exerciseClearContinuation("Desktop", false, [&](bool)
 				{
 					const auto original = ProductHost().RuntimeSnapshot();
 					if (!Check(PublishProductCommand(Bridge::CommandType::NextPage) == Bridge::CommandResult::Accepted,
@@ -1958,13 +2052,20 @@ namespace Inkeys::Drawing::Draw3
 				PublishProductCommand(Bridge::CommandType::Redo);
 				modeSucceeded &= Check(WaitUntil([afterBlockedPresentationUndo]{const auto s=ProductHost().RuntimeSnapshot();return s.redoCommandCount>afterBlockedPresentationUndo.redoCommandCount && s.currentPageHasContent;}),"Presentation stroke Redo remains available after boundary restore",failures);
 
+				// 当前页一直驻留时，Clear 及其后的两笔仍必须可连续重做，新笔才会截断分支。
+				modeSucceeded &= exerciseClearContinuation("Presentation resident", false, [&](bool)
+				{
+					const auto state = ProductHost().RuntimeSnapshot();
+					return Check(state.presentationReady && state.presentationReady->key == targetA.key &&
+						state.currentPageHasContent && state.canRedo, "resident A keeps its own forward redo", failures);
+				});
 				std::optional<HiddenPresentationFile> beforeContinuation;
 				modeSucceeded &= Check(WaitUntil([&]
 				{
 					beforeContinuation = ReadHiddenPresentationFile(options.autoSaveRoot, targetA);
 					return beforeContinuation.has_value();
 				}), "capture the current A file before continuation writes", failures);
-				modeSucceeded &= exerciseClearContinuation("Presentation", [&](bool canonicalRootJustRestored)
+				modeSucceeded &= exerciseClearContinuation("Presentation cold", true, [&](bool canonicalRootJustRestored)
 				{
 					const auto other = PublishProductPresentationTarget(targetB);
 					if (!other || !waitForPresentation(targetB, *other, false,
@@ -1983,7 +2084,7 @@ namespace Inkeys::Drawing::Draw3
 							committed != 0 && loaded != 0 && failed == 0 && canceled == 0;
 					}), "continuation persistence requests reach their terminal states", failures)) return false;
 					// 停放是真实保存点。只接受此后追加的 A 根版本，未登记的结束页保持稀疏。
-					if (canonicalRootJustRestored && !Check(WaitUntil([&]
+					if (!Check(WaitUntil([&]
 					{
 						const auto file = ReadHiddenPresentationFile(options.autoSaveRoot, targetA);
 						if (!file || !beforeContinuation || file->path != beforeContinuation->path ||
@@ -1991,17 +2092,33 @@ namespace Inkeys::Drawing::Draw3
 						const auto& canvases = file->read.document->canvases;
 						if (canvases.size() != 1) return false;
 						const auto& canvas = canvases.front();
-						return canvas.slideId == targetA.slideId && canvas.pageIndex == 0 && canvas.pageNumber == 1 &&
-							draw3::uink::EffectiveUInkBinding(canvas) == 0 &&
-							draw3::uink::EffectiveUInkPageKind(canvas) == 0 && canvas.content.size() == 2 &&
-							std::all_of(canvas.content.begin(), canvas.content.end(), [](const auto& item)
-							{ return std::holds_alternative<draw3::uink::UInkInk>(item); });
-					}), "parked continuation canonical root is durable and blank end page has no record", failures)) return false;
+						if (canvas.slideId != targetA.slideId || canvas.pageIndex != 0 || canvas.pageNumber != 1 ||
+							draw3::uink::EffectiveUInkBinding(canvas) != 0 || draw3::uink::EffectiveUInkPageKind(canvas) != 0)
+							return false;
+						if (canonicalRootJustRestored)
+							return canvas.content.size() == 2 && std::all_of(canvas.content.begin(), canvas.content.end(),
+								[](const auto& item) { return std::holds_alternative<draw3::uink::UInkInk>(item); });
+						if (canvas.content.size() != 5 || !std::holds_alternative<draw3::uink::UInkClear>(canvas.content[2])) return false;
+						const auto* pen = std::get_if<draw3::uink::UInkInk>(&canvas.content[3]);
+						const auto* eraser = std::get_if<draw3::uink::UInkInk>(&canvas.content[4]);
+						return pen && pen->effectiveKind == draw3::uink::UInkInkKind::Pen &&
+							eraser && eraser->effectiveKind == draw3::uink::UInkInkKind::Erase;
+					}), canonicalRootJustRestored ? "parked continuation canonical root is durable and blank end page has no record" :
+						"parked continuation has a durable Clear, pen and eraser without the undone third stroke", failures)) return false;
 					if (!Check(!ProductHost().RuntimeSnapshot().canUndo,
 						"new empty Presentation page has no synthetic Clear undo", failures)) return false;
+					auto emptyTarget = targetB;
+					emptyTarget.targetRevision = *other;
+					if (!Check(WaitForParkedPresentationReceipts(Bridge::ReadyIdentityFor(emptyTarget)),
+						"draw thread settles the parked continuation before re-entry", failures)) return false;
+					const auto beforeLoad = ProductHost().HiddenPersistenceSnapshot();
 					const auto returned = PublishProductPresentationTarget(targetA);
-					return returned && waitForPresentation(targetA, *returned, true,
-						"continuation returns to warm A without losing its stroke and Clear redo");
+					if (!returned || !waitForPresentation(targetA, *returned, true,
+						"continuation returns to cold A with its own ink")) return false;
+					const auto afterLoad = ProductHost().HiddenPersistenceSnapshot();
+					const auto restored = ProductHost().RuntimeSnapshot();
+					return Check(beforeLoad && afterLoad && afterLoad->presentationLoaded > beforeLoad->presentationLoaded &&
+						restored.canUndo && !restored.canRedo, "real cold read retains undo and discards the old redo", failures);
 				});
 				const auto firstBRevision = PublishProductPresentationTarget(targetB);
 				modeSucceeded &= Check(firstBRevision.has_value(),
@@ -2137,7 +2254,7 @@ namespace Inkeys::Drawing::Draw3
 						canvas.workspaceGuid != std::array<std::uint8_t, 16>{} &&
 						canvas.pageGuid != std::array<std::uint8_t, 16>{};
 				}), "active canvas identity follows the whiteboard switch", failures);
-				modeSucceeded &= CheckHiddenControllerMousePan(drawpad, viewportObservation, failures);
+				modeSucceeded &= CheckHiddenControllerMousePan(drawpad, contactActive, failures);
 				// 真实 Controller/Host 切页：同布尔内容也必须取得新版本，旧页成功帧不能冒充就绪。
 				const auto firstWhiteboardPage = ProductHost().RuntimeSnapshot().currentPageIndex;
 				const auto switchWhiteboardPage = [&](Bridge::CommandType type, std::size_t page,
@@ -3017,7 +3134,7 @@ namespace Inkeys::Drawing::Draw3
 			modeSucceeded &= Check(IsWindow(drawpad) && IsWindow(presentation) &&
 				!IsWindowVisible(drawpad) && !IsWindowVisible(presentation) &&
 				GetWindow(drawpad, GW_OWNER) == presentation &&
-				GetWindow(presentation, GW_OWNER) == freeze,
+				GetWindow(presentation, GW_OWNER) == magnifierHost,
 				"Host stop leaves hidden Window Service HWND intact", failures);
 			const bool removedCommands = commandRoot.Remove();
 			const bool removedPresentation = presentationRoot.Remove();
@@ -3084,6 +3201,2525 @@ namespace Inkeys::Drawing::Draw3
 		return failures == 0;
 	}
 
+	namespace
+	{
+		constexpr wchar_t isolatedHoverProperty[] = L"Inkeys.WhiteboardTest.IsolatedHover";
+		constexpr UINT kRetargetMouseFence = WM_APP + 0x3D9;
+		std::atomic_uint64_t retargetMouseDispatches = 0;
+		std::atomic<WhiteboardControlsTestProbe*> contactProbeForWindow{nullptr};
+
+		constexpr UINT appearanceBoundsMessage = WM_APP + 0x3DA;
+		constexpr RECT appearanceBounds{32,32,1632,672};
+
+		LRESULT CALLBACK AppearanceBoundsSubclass(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam,
+			UINT_PTR id, DWORD_PTR)
+		{
+			// 原生白板过程在这两种消息内同步 SetWindowPos。只隔离这次全屏定位，其余通知照常交给产品。
+			static thread_local UINT displayMessage = 0;
+			if (message == WM_DISPLAYCHANGE || message == WM_DPICHANGED)
+			{
+				const UINT previous = std::exchange(displayMessage, message);
+				const auto result = DefSubclassProc(hwnd, message, wParam, lParam);
+				displayMessage = previous;
+				return result;
+			}
+			if (message == WM_WINDOWPOSCHANGING)
+			{
+				auto& pos = *reinterpret_cast<WINDOWPOS*>(lParam);
+				RECT old{};
+				if (!(pos.flags & SWP_NOSIZE) && GetWindowRect(hwnd, &old))
+				{
+					MONITORINFO monitor{sizeof(monitor)};
+					const bool fullscreenRequest = displayMessage &&
+						GetMonitorInfoW(MonitorFromPoint({}, MONITOR_DEFAULTTOPRIMARY), &monitor) &&
+						((pos.flags & SWP_NOMOVE) ? old.left : pos.x) == monitor.rcMonitor.left &&
+						((pos.flags & SWP_NOMOVE) ? old.top : pos.y) == monitor.rcMonitor.top &&
+						pos.cx == monitor.rcMonitor.right - monitor.rcMonitor.left &&
+						pos.cy == monitor.rcMonitor.bottom - monitor.rcMonitor.top;
+					const auto oldWidth = old.right - old.left, oldHeight = old.bottom - old.top;
+					if (oldWidth != pos.cx || oldHeight != pos.cy)
+						std::fprintf(stderr, "[WhiteboardWindow] resize tick=%llu source=%s old=%ldx%ld requested=%dx%d pinned=%d\n",
+							GetTickCount64(), displayMessage == WM_DPICHANGED ? "WhiteboardNative/WM_DPICHANGED" :
+							displayMessage == WM_DISPLAYCHANGE ? "WhiteboardNative/WM_DISPLAYCHANGE" : "WM_WINDOWPOSCHANGING",
+							oldWidth, oldHeight, pos.cx, pos.cy, fullscreenRequest);
+					// 其他调用者照常调整窗口；记录本程序的返回地址（RVA），可用同次构建的 PDB 定位。
+					if (!fullscreenRequest && (oldWidth != pos.cx || oldHeight != pos.cy) &&
+						(pos.cx != appearanceBounds.right - appearanceBounds.left || pos.cy != appearanceBounds.bottom - appearanceBounds.top))
+					{
+						void* frames[32]{};
+						const auto depth = CaptureStackBackTrace(0, 32, frames, nullptr);
+						const auto module = GetModuleHandleW(nullptr);
+						std::fprintf(stderr, "[WhiteboardWindow] resize caller Inkeys.exe RVA");
+						for (USHORT i = 0; i < depth; ++i)
+						{
+							MEMORY_BASIC_INFORMATION page{};
+							if (VirtualQuery(frames[i], &page, sizeof(page)) && page.AllocationBase == module)
+								std::fprintf(stderr, " +%llx", static_cast<unsigned long long>(
+									reinterpret_cast<UINT_PTR>(frames[i]) - reinterpret_cast<UINT_PTR>(module)));
+						}
+						std::fputc('\n', stderr);
+					}
+					if (fullscreenRequest)
+					{
+						pos.x = appearanceBounds.left;
+						pos.y = appearanceBounds.top;
+						pos.cx = appearanceBounds.right - appearanceBounds.left;
+						pos.cy = appearanceBounds.bottom - appearanceBounds.top;
+					}
+				}
+			}
+			if (message == WM_WINDOWPOSCHANGED && !(reinterpret_cast<WINDOWPOS*>(lParam)->flags & SWP_NOSIZE))
+			{
+				RECT client{};
+				if (GetClientRect(hwnd, &client))
+					std::fprintf(stderr, "[WhiteboardWindow] resize committed tick=%llu client=%ldx%ld\n",
+						GetTickCount64(), client.right, client.bottom);
+			}
+			if (message == WM_NCDESTROY) RemoveWindowSubclass(hwnd, AppearanceBoundsSubclass, id);
+			return DefSubclassProc(hwnd, message, wParam, lParam);
+		}
+
+		LRESULT CALLBACK RetargetTestWindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam)
+		{
+			if (message == appearanceBoundsMessage)
+				return wParam ? SetWindowSubclass(window, AppearanceBoundsSubclass, 0, 0)
+					: RemoveWindowSubclass(window, AppearanceBoundsSubclass, 0);
+			if (message == kRetargetMouseFence) { ++retargetMouseDispatches; return 0; }
+			struct RestoreHoverProbe
+			{
+				WhiteboardControlsTestProbe* previous;
+				~RestoreHoverProbe() { isolatedHoverProbe = previous; }
+			} restore{isolatedHoverProbe};
+			isolatedHoverProbe = static_cast<WhiteboardControlsTestProbe*>(GetPropW(window, isolatedHoverProperty));
+			return HiddenDrawpadWindowProc(window, message, wParam, lParam);
+		}
+
+		LRESULT CALLBACK WhiteboardContactTestWindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam)
+		{
+			if (message == kDraw3HiddenTestContactMessage)
+			{
+				if (auto* probe = contactProbeForWindow.load())
+				{
+					WhiteboardContactInjection injection{probe, wParam & ~WPARAM{0xff}};
+					auto* previous = std::exchange(whiteboardContactInjection, &injection);
+					const auto result = RetargetTestWindowProc(window, message, wParam, lParam);
+					whiteboardContactInjection = previous;
+					return result;
+				}
+			}
+			return RetargetTestWindowProc(window, message, wParam, lParam);
+		}
+
+		bool SetRetargetWindowVisible(HWND window, bool visible)
+		{
+			return SetWindowPos(window, nullptr, 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOZORDER |
+				SWP_NOSIZE | SWP_NOMOVE | (visible ? SWP_SHOWWINDOW : SWP_HIDEWINDOW)) &&
+				(IsWindowVisible(window) != FALSE) == visible;
+		}
+
+		bool DispatchRetargetStroke(HWND hwnd)
+		{
+			const auto before = retargetMouseDispatches.load();
+			// 使用排队消息保留真实 GetMessageTime。尾标记已处理才读取生产者计数。
+			return PostMessageW(hwnd, WM_LBUTTONUP, 0, MAKELPARAM(30, 25)) &&
+				PostMessageW(hwnd, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(30, 25)) &&
+				PostMessageW(hwnd, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(60, 45)) &&
+				PostMessageW(hwnd, WM_LBUTTONUP, 0, MAKELPARAM(90, 60)) &&
+				PostMessageW(hwnd, kRetargetMouseFence, 0, 0) &&
+				WaitUntil([before] { return retargetMouseDispatches.load() > before; }, 2s);
+		}
+
+		// 夹具只写一笔，按页 GUID 读取这一笔实际落盘的定稿几何（尾尖可能早于鼠标 Up）。
+		std::optional<InkStroke> ReadRetargetPen(const std::wstring& root, const std::array<std::uint8_t, 16>& guid)
+		{
+			using namespace draw3::uink;
+			std::error_code error;
+			const auto directory = std::filesystem::path(root) / L"whiteboard";
+			for (std::filesystem::recursive_directory_iterator it(directory, error), end; !error && it != end; it.increment(error))
+			{
+				if (it->path().extension() != L".uink") continue;
+				const auto file = ReadUInkStoreFile(it->path().wstring());
+				if (file.status != UInkReadStatus::Complete || !file.document) continue;
+				for (const auto& canvas : file.document->canvases)
+				{
+					if (canvas.pageGuid.Bytes() != guid) continue;
+					const auto imported = ImportUInkV11Page(canvas);
+					if (!imported.page || imported.page->strokes.size() != 1 || imported.page->viewport.x != 0 ||
+						imported.page->viewport.y != 0 || imported.page->viewport.scale != 1) return {};
+					const auto& pen = imported.page->strokes.front();
+					if (pen.style.kind != Draw3UInkStrokeKind::Pen || pen.points.empty()) return {};
+					std::vector<StoredInkPoint> points;
+					for (const auto& point : pen.points) points.push_back({point.x, point.y, point.width});
+					return InkStroke({StoredInkType::Pen, pen.style.fallbackRgb, pen.style.opacity}, std::move(points));
+				}
+			}
+			return {};
+		}
+
+		// 使用同一离屏设备、落盘几何及画法，只改变栅格目标尺寸，
+		// 并要求两个对照各自重现整帧，包括每一个差异像素的位置和 BGRA。
+		std::optional<EnvironmentInkPixelsForTest> ReplayRetargetRaster(const GraphicsDeviceResources& graphics,
+			const InkStroke& stroke, UINT width, UINT height, UINT readWidth, UINT readHeight)
+		{
+			if (readWidth > width || readHeight > height) return {};
+			InkRenderer renderer;
+			const auto& context = graphics.context;
+			if (!renderer.Init(graphics.device.Get(), context.Get(), nullptr, width, height, graphics.driverType, true)) return {};
+			renderer.ClearOperatorLayer(renderer.layerL0);
+			const float transparent[4]{};
+			context->ClearRenderTargetView(renderer.layerL2RTV.Get(), transparent);
+			std::vector<InkPoint> points;
+			HighlighterGeometry highlighter;
+			const auto raster = DrawStoredStroke(stroke, renderer,
+				{ &renderer.layerL0, 0, 0, static_cast<int>(width), static_cast<int>(height) }, points, highlighter);
+			if (!raster.succeeded || !renderer.ApplyOperatorLayer(renderer.layerL2RTV.Get(), renderer.layerL0, raster.dirty)) return {};
+
+			D3D11_TEXTURE2D_DESC desc{};
+			renderer.layerL2Texture->GetDesc(&desc);
+			desc.Usage = D3D11_USAGE_STAGING;
+			desc.BindFlags = desc.MiscFlags = 0;
+			desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+			Microsoft::WRL::ComPtr<ID3D11Texture2D> staging;
+			if (FAILED(graphics.device->CreateTexture2D(&desc, nullptr, staging.GetAddressOf()))) return {};
+			context->OMSetRenderTargets(0, nullptr, nullptr);
+			context->CopyResource(staging.Get(), renderer.layerL2Texture.Get());
+			EnvironmentInkPixelsForTest result{readWidth, readHeight};
+			result.pixels.resize(std::size_t(readWidth) * readHeight);
+			D3D11_MAPPED_SUBRESOURCE mapped{};
+			if (FAILED(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) return {};
+			for (UINT y = 0; y < readHeight; ++y)
+				std::memcpy(result.pixels.data() + std::size_t(y) * readWidth,
+					static_cast<const BYTE*>(mapped.pData) + std::size_t(y) * mapped.RowPitch, std::size_t(readWidth) * 4);
+			context->Unmap(staging.Get(), 0);
+			return result;
+		}
+
+		constexpr std::size_t kMaxRetargetRasterDiffPixels = 3; // 40 次固定轨迹往返观测到的最大值。
+		constexpr unsigned kMaxRetargetRasterChannelDelta = 1; // 最多接受 8 位量化的相邻一级。
+
+		unsigned RetargetChannelDelta(std::uint32_t before, std::uint32_t after)
+		{
+			unsigned delta = 0;
+			for (unsigned shift = 0; shift < 32; shift += 8)
+			{
+				const unsigned a = (before >> shift) & 255u, b = (after >> shift) & 255u;
+				delta = (std::max)(delta, (std::max)(a, b) - (std::min)(a, b));
+			}
+			return delta;
+		}
+
+		bool RetargetRasterDifferenceWithinBound(const EnvironmentInkPixelsForTest& live,
+			const EnvironmentInkPixelsForTest& cold)
+		{
+			if (live.width != cold.width || live.height != cold.height) return false;
+			std::size_t changed = 0;
+			for (std::size_t i = 0; i < live.pixels.size(); ++i)
+			{
+				if (live.pixels[i] == cold.pixels[i]) continue;
+				if (++changed > kMaxRetargetRasterDiffPixels ||
+					RetargetChannelDelta(live.pixels[i], cold.pixels[i]) > kMaxRetargetRasterChannelDelta) return false;
+			}
+			return true;
+		}
+
+		void ReportRetargetInkMismatch(const EnvironmentInkPixelsForTest* before, const EnvironmentSwitchStatus& status,
+			const std::optional<InkStroke>& stroke)
+		{
+			const auto* after = status.firstFullPixels.get();
+			const auto& content = status.firstFullContent;
+			const auto printFrame = [&]
+			{
+				std::fprintf(stderr, "[Draw3RetargetTest] tx=%llu step=%u sampleStep=%u generation=%llu contentRevision=%llu "
+					"pageRevision=%llu pageReady=%d viewportReady=%d placeholder=%d ",
+					static_cast<unsigned long long>(status.id), static_cast<unsigned>(status.step),
+					static_cast<unsigned>(Retarget::Step::ConfirmFrame), static_cast<unsigned long long>(status.frame.generation),
+					static_cast<unsigned long long>(status.frame.contentRevision), static_cast<unsigned long long>(status.frame.pageRevision),
+					content.pageReady, content.viewportReady, content.hasPlaceholder);
+			};
+			if (!before || !after)
+			{
+				printFrame();
+				std::fprintf(stderr, "diffPixels=unavailable bounds=unavailable readbackBefore=%d readbackAfter=%d\n",
+					before != nullptr, after != nullptr);
+				return;
+			}
+			const UINT width = (std::max)(before->width, after->width);
+			const UINT height = (std::max)(before->height, after->height);
+			UINT left = width, top = height, right = 0, bottom = 0;
+			std::size_t count = 0;
+			unsigned maxDelta = 0;
+			for (UINT y = 0; y < height; ++y)
+				for (UINT x = 0; x < width; ++x)
+				{
+					const bool inBefore = x < before->width && y < before->height;
+					const bool inAfter = x < after->width && y < after->height;
+					if (inBefore == inAfter && (!inBefore || before->pixels[std::size_t(y) * before->width + x] ==
+						after->pixels[std::size_t(y) * after->width + x])) continue;
+					const char* segment = "unknown";
+					if (stroke)
+					{
+						const auto nearCap = [&](const StoredInkPoint& p)
+						{
+							return std::hypot(x + 0.5 - p.x, y + 0.5 - p.y) <= p.width * 0.5 + 1.5;
+						};
+						segment = nearCap(stroke->Points().front()) ? "start" :
+							nearCap(stroke->Points().back()) ? "end" : "middle";
+					}
+					std::fprintf(stderr, "[Draw3RetargetTest] pixel=(%u,%u) segment=%s tile=(%u,%u)",
+						x, y, segment, x / kCompositionTileSize, y / kCompositionTileSize);
+					const auto printBgra = [&](const char* name, bool present, const EnvironmentInkPixelsForTest& sample)
+					{
+						if (!present) { std::fprintf(stderr, " %s=absent", name); return; }
+						const auto p = sample.pixels[std::size_t(y) * sample.width + x];
+						std::fprintf(stderr, " %s=(%u,%u,%u,%u)", name, p & 255u, (p >> 8) & 255u,
+							(p >> 16) & 255u, p >> 24);
+					};
+					printBgra("beforeBGRA", inBefore, *before);
+					printBgra("afterBGRA", inAfter, *after);
+					std::fputc('\n', stderr);
+					if (inBefore && inAfter)
+						maxDelta = (std::max)(maxDelta, RetargetChannelDelta(before->pixels[std::size_t(y) * before->width + x],
+							after->pixels[std::size_t(y) * after->width + x]));
+					++count;
+					left = (std::min)(left, x);
+					top = (std::min)(top, y);
+					right = (std::max)(right, x + 1);
+					bottom = y + 1;
+				}
+			printFrame();
+			std::fprintf(stderr, "diffPixels=%zu bounds=[%u,%u,%u,%u) before=%ux%u after=%ux%u maxChannelDelta=%u\n",
+				count, count ? left : 0, count ? top : 0, right, bottom, before->width, before->height, after->width, after->height, maxDelta);
+		}
+
+		struct RetargetTestWindows
+		{
+			HWND previous, candidate;
+			bool previousVisible, candidateVisible;
+		};
+
+		struct RetargetLoadGate
+		{
+			void BeforeLoad()
+			{
+				std::unique_lock lock(mutex);
+				started = true;
+				condition.wait(lock, [&] { return released; });
+			}
+			void Release()
+			{
+				{ std::scoped_lock lock(mutex); released = true; }
+				condition.notify_all();
+			}
+			std::atomic_bool started = false;
+			std::mutex mutex;
+			std::condition_variable condition;
+			bool released = false;
+		};
+	}
+
+	int RunDisabledRecoveryCrashTest() noexcept
+	{
+		try
+		{
+			namespace fs = std::filesystem;
+			HiddenPersistenceRoot directory;
+			if (!directory.Create(L"Inkeys-DisabledRecovery-")) return 1;
+			const fs::path root(directory.path);
+			wchar_t executable[32768]{};
+			const auto length = GetModuleFileNameW(nullptr, executable, 32768);
+			if (!length || length == 32768) return 1;
+			const auto runChild = [&](const wchar_t* argument, DWORD expected)
+			{
+				std::wstring command = L"\"" + std::wstring(executable) + L"\" " + argument;
+				STARTUPINFOW startup{ sizeof(STARTUPINFOW) };
+				PROCESS_INFORMATION process{};
+				if (!CreateProcessW(executable, command.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW,
+					nullptr, directory.path.c_str(), &startup, &process)) return false;
+				CloseHandle(process.hThread);
+				const auto wait = WaitForSingleObject(process.hProcess, 60000);
+				if (wait != WAIT_OBJECT_0 && TerminateProcess(process.hProcess, 11))
+					WaitForSingleObject(process.hProcess, INFINITE);
+				DWORD code = 0;
+				const bool ok = wait == WAIT_OBJECT_0 && GetExitCodeProcess(process.hProcess, &code) && code == expected;
+				CloseHandle(process.hProcess);
+				if (!ok) std::fprintf(stderr, "[Draw3RecoveryDisabled] child wait=%lu exit=%lu expected=%lu\n", wait, code, expected);
+				return ok;
+			};
+			if (!runChild(L"--draw3-disabled-recovery-crash-child-test", kDisabledRecoveryCrashTestExit)) return 1;
+			const auto files = [](const fs::path& folder, const wchar_t* extension)
+			{
+				std::vector<fs::path> result;
+				for (const auto& entry : fs::recursive_directory_iterator(folder))
+					if (entry.is_regular_file() && entry.path().extension() == extension)
+						result.push_back(entry.path());
+				return result;
+			};
+			const auto bytes = [](const fs::path& path)
+			{
+				std::ifstream stream(path, std::ios::binary);
+				if (!stream) throw std::runtime_error("fixture file missing");
+				return std::string(std::istreambuf_iterator<char>(stream), {});
+			};
+			const auto journals = files(root / L"desktop-live", L".uink");
+			const auto records = files(root / L"session", L".json");
+			if (journals.size() != 1 || records.size() != 1) return 1;
+			const auto oldInk = bytes(journals.front()), oldSession = bytes(records.front());
+			const auto oldSessionTime = fs::last_write_time(records.front());
+			if (oldInk.empty() || oldSession.empty()) return 1;
+
+			if (!runChild(L"--draw3-disabled-recovery-restart-child-test", 0)) return 1;
+			// 检查强退残留仍逐字节一致、旧会话未被清理或重写，并且新进程成功发布了另一个文件。
+			if (files(root / L"desktop-live", L".uink").size() != 2 ||
+				bytes(journals.front()) != oldInk || bytes(records.front()) != oldSession ||
+				fs::last_write_time(records.front()) != oldSessionTime) return 1;
+			const auto logs = files(root / L"Inkeys" / L"Logs", L".log");
+			if (logs.size() != 2) return 1;
+			for (const auto& log : logs)
+			{
+				const auto text = bytes(log);
+				if (text.empty() || text.find("][WARN ][") != std::string::npos ||
+					text.find("][ERROR][") != std::string::npos || text.find("][CRIT ][") != std::string::npos)
+					return 1;
+			}
+			return 0;
+		}
+		catch (...) { return 1; }
+	}
+
+	struct ExpectedWhiteboardLog
+	{
+		std::string_view event;
+		std::uint64_t tx;
+		std::string_view outcome;
+	};
+
+	static int VerifyWhiteboardEventLogs(const std::wstring& logDirectory,
+		const std::vector<ExpectedWhiteboardLog>& expected, int& failures)
+	{
+		Log::FlushAndStop();
+		const auto directory = std::filesystem::path(logDirectory) / L"Inkeys" / L"Logs";
+		auto file = std::filesystem::directory_iterator(directory);
+		if (!Check(file != std::filesystem::directory_iterator{}, "locate flushed whiteboard log", failures)) return 1;
+		std::ifstream stream(file->path(), std::ios::binary);
+		if (!Check(stream.is_open(), "open flushed whiteboard log", failures)) return 1;
+		std::vector<std::string> lines;
+		for (std::string line; std::getline(stream, line);)
+			if (line.find("[WhiteboardWindow] event=") != std::string::npos) lines.push_back(std::move(line));
+		for (const auto& entry : expected)
+		{
+			const auto prefix = fmt::format("[WhiteboardWindow] event={} tx={} ", entry.event, entry.tx);
+			const auto outcome = fmt::format(" result={} ", entry.outcome);
+			const auto sameEvent = [&](const auto& line) { return line.find(prefix) != std::string::npos; };
+			const auto found = std::find_if(lines.begin(), lines.end(), sameEvent);
+			if (!Check(std::count_if(lines.begin(), lines.end(), sameEvent) == 1 &&
+				found->find(outcome) != std::string::npos && found->find("][INFO ][") != std::string::npos,
+				prefix.c_str(), failures)) return 1;
+		}
+		return 0;
+	}
+
+	static bool SaveControlsPng(const std::filesystem::path& path, SIZE size, std::vector<std::uint32_t>& pixels)
+	{
+		using Microsoft::WRL::ComPtr;
+		ComPtr<IWICImagingFactory> factory;
+		ComPtr<IWICStream> stream;
+		ComPtr<IWICBitmapEncoder> encoder;
+		ComPtr<IWICBitmapFrameEncode> frame; ComPtr<IPropertyBag2> properties;
+		HRESULT hr = CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory));
+		if (SUCCEEDED(hr)) hr = factory->CreateStream(&stream);
+		if (SUCCEEDED(hr)) hr = stream->InitializeFromFilename(path.c_str(), GENERIC_WRITE);
+		if (SUCCEEDED(hr)) hr = factory->CreateEncoder(GUID_ContainerFormatPng, nullptr, &encoder);
+		if (SUCCEEDED(hr)) hr = encoder->Initialize(stream.Get(), WICBitmapEncoderNoCache);
+		if (SUCCEEDED(hr)) hr = encoder->CreateNewFrame(&frame, &properties);
+		if (SUCCEEDED(hr)) hr = frame->Initialize(properties.Get());
+		if (SUCCEEDED(hr)) hr = frame->SetSize(size.cx, size.cy);
+		WICPixelFormatGUID format = GUID_WICPixelFormat32bppBGRA;
+		if (SUCCEEDED(hr)) hr = frame->SetPixelFormat(&format);
+		if (SUCCEEDED(hr) && !IsEqualGUID(format, GUID_WICPixelFormat32bppBGRA)) return false;
+		if (SUCCEEDED(hr)) hr = frame->WritePixels(size.cy, size.cx * 4,
+			static_cast<UINT>(pixels.size() * sizeof(std::uint32_t)), reinterpret_cast<BYTE*>(pixels.data()));
+		if (SUCCEEDED(hr)) hr = frame->Commit();
+		if (SUCCEEDED(hr)) hr = encoder->Commit();
+		return SUCCEEDED(hr);
+	}
+
+	// 采样框来自实际受理批次。高频亮度代表底色，标签框内的亮度范围用于区分字形与平坦背景。
+	struct ControlsImage
+	{
+		const std::vector<std::uint32_t>& pixels;
+		SIZE size;
+		int Luma(LONG x, LONG y) const
+		{
+			auto rgb = pixels[size_t(y) * size.cx + x];
+			return (77 * ((rgb >> 16) & 255) + 150 * ((rgb >> 8) & 255) + 29 * (rgb & 255)) >> 8;
+		}
+		bool HasEdge(LONG x, LONG y, LONG dx, LONG dy, LONG reach) const
+		{
+			// 外侧可能有 1～2 像素的柔光。沿垂直于描边的方向读色，不能把纹理留白算入本体。
+			const auto at = [&](LONG offset) {
+				const LONG px = (std::clamp)(x + dx*offset,0L,size.cx-1);
+				const LONG py = (std::clamp)(y + dy*offset,0L,size.cy-1);
+				return pixels[size_t(py)*size.cx+px] & 0xffffff;
+			};
+			const auto outside = at(-reach);
+			return outside != at(reach) && (at(-1) != at(1) || at(0) != at(2));
+		}
+		std::array<int,3> Tones(RECT box) const
+		{
+			RECT client{0,0,size.cx,size.cy}, clipped{};
+			if (!IntersectRect(&clipped,&client,&box)) return {-1,-1,-1};
+			std::array<unsigned,256> bins{};
+			int low = 255, high = 0;
+			for (LONG y = clipped.top; y < clipped.bottom; ++y)
+				for (LONG x = clipped.left; x < clipped.right; ++x)
+				{
+					const int tone = Luma(x,y);
+					++bins[tone];
+					low = (std::min)(low,tone);
+					high = (std::max)(high,tone);
+				}
+			return {low, static_cast<int>(std::max_element(bins.begin(),bins.end()) - bins.begin()), high};
+		}
+	};
+
+	// 调用方持有探针锁，版本、命中、标签和像素描述同一次观测。
+	static void PrintWhiteboardProbe(const WhiteboardControlsTestProbe& probe, const char* step, std::source_location at)
+	{
+		std::fprintf(stderr, "[WhiteboardWindow] FAIL %s line=%u tick=%llu dark=%d compact=%d pen=%d menu=%d "
+			"tool=%d panels=%#x opacity=%d/%d capturedHitVersion=%llu labelHitVersion=%llu hits=%llu sleeping=%d appearanceHintShown=%d "
+			"hoverSamples=%u hoverTimerStarts=%u hoverDeadlineWakes=%u hoverSnapshots=%u hoverFadeSnapshots=%u hoverIngress=%u secondHover=(%ld,%ld) secondTagged=%d hintLoss=%s firstPixels=%zu pixels=%zu body=(%ld,%ld,%ld,%ld) client=%ldx%ld dpi=%g scale=%g registration=%llu target=%llu device=%llu slider=%#x\n",
+			step, unsigned(at.line()), GetTickCount64(), probe.appearanceDark, probe.appearanceCompact, probe.barButtons[4].x >= 0,
+			probe.appearanceMenu, probe.appearanceTool, probe.appearancePanels, probe.appearanceBg, probe.appearanceFg,
+			static_cast<unsigned long long>(probe.capturedHitVersion), static_cast<unsigned long long>(probe.labelHitVersion),
+			static_cast<unsigned long long>(probe.hits),
+			probe.sleeping, probe.appearanceHintShown, probe.hoverSamples, probe.hoverTimerStarts, probe.hoverDeadlineWakes,
+			probe.hoverSnapshots, probe.hoverFadeSnapshots, probe.hoverIngress, probe.secondHoverPoint.x, probe.secondHoverPoint.y,
+			probe.secondHoverTagged, probe.hintLoss, probe.firstAppearance.size(), probe.lastAppearance.size(), probe.body.left, probe.body.top,
+			probe.body.right, probe.body.bottom, probe.client.cx, probe.client.cy, probe.appearanceDpi, probe.appearanceUiScale,
+			static_cast<unsigned long long>(probe.registration), static_cast<unsigned long long>(probe.target),
+			static_cast<unsigned long long>(probe.device), probe.sliderState);
+		const auto points = [](const char* kind, const auto& buttons) {
+			std::fprintf(stderr, "[WhiteboardWindow] %s", kind);
+			for (size_t i = 0; i < buttons.size(); ++i)
+				std::fprintf(stderr, " [%zu]=(%ld,%ld)", i, buttons[i].x, buttons[i].y);
+			std::fputc('\n', stderr);
+		};
+		points("barButtons", probe.barButtons);
+		points("pageButtons", probe.pageButtons);
+		for (const auto& [label, box] : probe.appearanceLabels)
+		{
+			const int bytes = WideCharToMultiByte(CP_UTF8, 0, label.data(), static_cast<int>(label.size()), nullptr, 0, nullptr, nullptr);
+			std::string text(bytes, '\0');
+			if (bytes) WideCharToMultiByte(CP_UTF8, 0, label.data(), static_cast<int>(label.size()), text.data(), bytes, nullptr, nullptr);
+			std::fprintf(stderr, "[WhiteboardWindow] label=(%ld,%ld,%ld,%ld) %s\n", box.left, box.top, box.right, box.bottom, text.c_str());
+		}
+	}
+
+	static bool CheckControlsAppearance(WhiteboardControlsTestProbe& probe, int& failures, const auto& click,
+		const auto& buttonPoint, const auto& sendContact, const auto& injectContact, const auto& adoptStyle)
+	{
+		namespace Bar = Inkeys::UI::Bar;
+		const auto directory = std::filesystem::temp_directory_path() /
+			(L"Inkeys-WhiteboardWindowTest-" + std::to_wstring(GetCurrentProcessId()));
+		std::filesystem::create_directories(directory);
+		auto& barStyle = DesktopBarInstance().barStyle;
+		const bool originalDark = barStyle.requestedDarkStyle.load();
+		const int originalSize = barStyle.requestedSizeMode.load();
+		const int originalBg = barStyle.requestedBackgroundOpacity.load(), originalFg = barStyle.requestedContentOpacity.load();
+		struct Restore
+		{
+			WhiteboardControlsTestProbe& probe;
+			bool dark;
+			int size, bg, fg;
+			~Restore()
+			{
+				probe.captureAppearance = false;
+				Bar::SetThemeMode(dark ? ThemeModeDark : ThemeModeLight);
+				Bar::SetResidentOpacity(bg,fg);
+				Bar::SetSizeMode(size);
+			}
+		} restore{probe,originalDark,originalSize,originalBg,originalFg};
+		const auto panel = [&](bool open) { probe.panelRequest = open ? 1 : 0; ProductHost().WakeShapeEditor(); };
+		const auto pageMenu = [&](int button) { probe.pageRequest = button; ProductHost().WakeShapeEditor(); };
+		auto& windows = Inkeys::Window::GetService();
+		Bar::SetSizeMode(0);
+		Bar::SetThemeMode(ThemeModeDark);
+		Bar::SetResidentOpacity(0,100);
+		const HWND appearanceWindow = windows.Handle(Inkeys::Window::WindowRole::Whiteboard);
+		if (!Check(SendMessageW(appearanceWindow, appearanceBoundsMessage, TRUE, 0) != 0,
+			"install appearance bounds fixture on the whiteboard owner thread", failures)) return false;
+		struct RestoreBoundsHandling
+		{
+			HWND window;
+			~RestoreBoundsHandling() { SendMessageW(window, appearanceBoundsMessage, FALSE, 0); }
+		} restoreBoundsHandling{appearanceWindow};
+		std::fprintf(stderr, "[WhiteboardWindow] resize tick=%llu source=appearance-fixture/SetBounds requested=1600x640\n",
+			GetTickCount64());
+		if (!Check(windows.SetBounds(Inkeys::Window::WindowRole::Whiteboard,appearanceBounds) && WaitUntil([&] {
+			std::scoped_lock lock(probe.mutex);
+			return probe.appearanceClient.cx == 1600 && probe.appearanceClient.cy == 640 && probe.hits &&
+				probe.appearanceDark && !probe.appearanceCompact && probe.appearanceBg == 0 && probe.appearanceFg == 100 &&
+				probe.rightVisible && probe.sleeping;
+		}), "prepare full-width appearance fixture", failures)) return false;
+		const auto arm = [&](bool styleChange = false) {
+			std::scoped_lock lock(probe.mutex);
+			probe.captureStyleChange = styleChange;
+			probe.firstAppearance.clear();
+			probe.lastAppearance.clear();
+			probe.capturedHitVersion = 0; // 只有已呈现的读回结果才携带命中版本。
+			probe.captureAppearance = true;
+		};
+		std::array<int,3> opaqueSurfaces{};
+		std::vector<std::uint32_t> previousPixels;
+		bool previousDark = true;
+		double regularMenuHeight = 0.0, regularThemeHeight = 0.0;
+		LONG closedPagerTop = 0;
+		const auto frame = [&](const wchar_t* name, bool dark, bool compact, bool pen, int menu,
+			bool first, int opacityCheck = 0, const std::function<bool()>& extraReady = {},
+			std::source_location at = std::source_location::current())
+		{
+			// 成功时把同一把锁交给像素断言，避免校验期间读到另一批的布局。
+			std::unique_lock lock(probe.mutex, std::defer_lock);
+			const auto ready = [&] {
+				lock.lock();
+				if (probe.capturedHitVersion == probe.hits && probe.labelHitVersion == probe.hits && !probe.lastAppearance.empty() && probe.sleeping &&
+					probe.appearanceClient.cx == probe.client.cx && probe.appearanceClient.cy == probe.client.cy &&
+					probe.appearanceDark == dark && probe.appearanceCompact == compact && probe.appearanceMenu == menu &&
+					probe.appearanceBg == barStyle.requestedBackgroundOpacity.load() &&
+					probe.appearanceFg == barStyle.requestedContentOpacity.load() &&
+					(probe.barButtons[4].x >= 0) == pen && (probe.pageButtons[7].x >= 0) == (menu != 0) &&
+					(!extraReady || extraReady())) return true;
+				lock.unlock();
+				return false;
+			};
+			if (!Check(WaitUntil(ready), "accepted appearance reaches final frame with matching hit layout", failures))
+			{
+				lock.lock();
+				std::fprintf(stderr, "[WhiteboardWindow] expected dark=%d compact=%d pen=%d menu=%d\n", dark, compact, pen, menu);
+				PrintWhiteboardProbe(probe, "appearance timeout", at);
+				return false;
+			}
+			probe.captureAppearance = false;
+			struct FrameDiagnostics
+			{
+				WhiteboardControlsTestProbe& probe;
+				int& failures;
+				int before;
+				std::source_location at;
+				~FrameDiagnostics() { if (failures != before) PrintWhiteboardProbe(probe, "appearance assertion", at); }
+			} diagnostics{probe, failures, failures, at};
+			const auto size = probe.client;
+			const auto count = size_t(size.cx) * size.cy;
+			if (!Check(probe.firstAppearance.size() == count && probe.lastAppearance.size() == count,
+				"read full committed whiteboard buffer", failures)) return false;
+			if (!Check(size.cx == appearanceBounds.right - appearanceBounds.left &&
+				size.cy == appearanceBounds.bottom - appearanceBounds.top, "retain appearance fixture dimensions", failures)) return false;
+			if (name)
+			{
+				const auto path = directory / (std::wstring(name) + L".png");
+				if (!Check(SaveControlsPng(path,size,probe.lastAppearance), "encode appearance PNG", failures)) return false;
+				std::fprintf(stderr,"[WhiteboardWindow] appearance=%ls\n",path.c_str());
+			}
+			const double scale = probe.appearanceUiScale, dpi = probe.appearanceDpi;
+			const LONG gap = std::lround(5 * dpi), edge = std::lround(5 * scale);
+			const double height = compact ? 42.5 : 80.0;
+			const LONG top = size.cy-gap-static_cast<LONG>(std::ceil((height+0.5)*scale));
+			const RECT body = probe.body;
+			if (!Check(body.bottom == size.cy-gap && body.top == static_cast<LONG>(std::floor(size.cy-gap-(height+1)*scale)),
+				"committed toolbar outline matches legacy dock pixels", failures)) return false;
+			std::array<RECT,3> areas{body,probe.appearancePageBodies[0],probe.appearancePageBodies[1]};
+			for (unsigned side = 0; side < 2; ++side)
+			{
+				const LONG width = std::lround((side ? (compact ? 155.0 : 230.0) : (compact ? 192.5 : 305.0))*scale);
+				const LONG x = side ? size.cx-edge-width : edge;
+				const RECT expected{x,top,x+width,top+std::lround(height*scale)};
+				if (!Check(EqualRect(&areas[side+1],&expected), "committed pager matches legacy side, height and bottom offsets",failures)) return false;
+			}
+			const ControlsImage settled{probe.lastAppearance,size}, accepted{probe.firstAppearance,size};
+			const bool closed = !pen && menu == 0 && !extraReady;
+			if (closed)
+			{
+				const LONG reach = (std::max)(3L,std::lround(4*scale));
+				for (size_t i = 0; i != 3; ++i)
+				{
+					RECT outline = areas[i];
+					if (i)
+					{
+						const double width = i == 1 ? (compact ? 192.5 : 305.0) : (compact ? 155.0 : 230.0);
+						outline.right = outline.left + static_cast<LONG>(std::ceil((width+0.5)*scale));
+						outline.left += static_cast<LONG>(std::floor(-0.5*scale));
+						outline.bottom = outline.top + static_cast<LONG>(std::ceil((height+0.5)*scale));
+						outline.top += static_cast<LONG>(std::floor(-0.5*scale));
+					}
+					const LONG x = (outline.left+outline.right)/2, y = (outline.top+outline.bottom)/2;
+					const auto edges = [&](const ControlsImage& image) {
+						return image.HasEdge(x,outline.top,0,1,reach) && image.HasEdge(x,outline.bottom-1,0,-1,reach)
+							&& image.HasEdge(outline.left,y,1,0,reach) && image.HasEdge(outline.right-1,y,-1,0,reach);
+					};
+					if (!Check(edges(settled) && (!first || edges(accepted)),
+						"visible body edges occur at the legacy screen coordinates",failures)) return false;
+				}
+			}
+			if (!menu) closedPagerTop = probe.leftPager.top;
+			if (menu)
+			{
+				// 先扣除闭合翻页自身的外扩，再按本档 UI 倍率还原 DIP。任务栏基准下两档倍率不同。
+				const double popupHeight = (closedPagerTop - probe.leftPager.top) / scale;
+				auto& reference = menu == 1 ? regularMenuHeight : regularThemeHeight;
+				// 两档弹层都是标准尺寸（1×4、2×2 按钮），小尺寸只水平平移；容差仅吸收像素取整。
+				if (compact && !Check(popupHeight>0 && std::abs(popupHeight-reference)<=1.0,
+					"compact pager popup keeps the regular popup size",failures)) return false;
+				if (!compact) reference=popupHeight;
+			}
+			std::array<int,3> surfaces{};
+			for (size_t i = 0; i < areas.size(); ++i)
+			{
+				RECT inner = areas[i];
+				InflateRect(&inner,-std::lround(6*scale),-std::lround(3*scale));
+				const auto tones = settled.Tones(inner);
+				surfaces[i] = tones[1];
+				if (!Check(dark ? tones[1]<128 && tones[2]-tones[1]>20 : tones[1]>128 && tones[1]-tones[0]>20,
+					"accepted bar and pagers have themed surfaces and contrasting content",failures)) return false;
+				if (first && !Check(std::abs(accepted.Tones(inner)[1]-tones[1])<=2,
+					"first accepted style batch already uses the settled material on every body",failures)) return false;
+				if (opacityCheck==2 && !Check(std::abs(surfaces[i]-opaqueSurfaces[i])>=4,
+					"resident opacity changes actual toolbar and pager pixels",failures)) return false;
+			}
+			if (opacityCheck==1) opaqueSurfaces=surfaces;
+			if (closed)
+			{
+				// 图标中心相对 2×2 按钮上移 10 DIP，紧凑 1×1 图标居中。只采该槽，避开描边和标签。
+				for (const auto& item : {std::pair{probe.barButtons[1],surfaces[0]},std::pair{probe.pageButtons[5],surfaces[1]}})
+				{
+					const auto center=item.first;
+					if (!Check(center.x>=0,"appearance has committed icon centers",failures)) return false;
+					const LONG cy=center.y - (compact ? 0L : std::lround(10*scale));
+					const LONG radius=(std::max)(3L,std::lround((compact ? 7.0 : 12.0)*scale));
+					const auto icon=settled.Tones({center.x-radius,cy-radius,center.x+radius,cy+radius});
+					if (!Check(dark ? icon[2]>item.second+16 : icon[0]<item.second-16,
+						"toolbar and pager icons have the expected contrast polarity",failures)) return false;
+				}
+			}
+			const auto hasLabel = [&](const char* key) {
+				const auto expected=IW(key);
+				return !expected.empty() && std::any_of(probe.appearanceLabels.begin(),probe.appearanceLabels.end(),
+					[&](const auto& entry) { return entry.first==expected; });
+			};
+			const auto& keys=I18nKey.UI.Bar.MainButtons;
+			if (!compact)
+			{
+				bool localizedToolbar = false;
+				for (const auto& [text,box] : probe.appearanceLabels)
+				{
+					POINT center{(box.left+box.right)/2,(box.top+box.bottom)/2};
+					if (!PtInRect(&body,center)) continue;
+					if (text==IW(keys.MoveLabel) || text==IW(keys.CloseWhiteboardLabel) ||
+						text==IW(keys.EraserLabel) || text==IW(keys.AreaEraserLabel))
+					{
+						const auto ink=settled.Tones(box);
+						localizedToolbar |= !text.empty() && (dark ? ink[2]>surfaces[0]+12 : ink[0]<surfaces[0]-12);
+					}
+				}
+				if (!Check(localizedToolbar,"toolbar label uses the active language and theme foreground",failures)) return false;
+			}
+			if ((!compact && !Check(hasLabel(keys.WhiteboardPreviousLabel) && hasLabel(keys.MoreLabel),
+				"page labels match the active language",failures)) ||
+				(menu && !Check(hasLabel(keys.CloseWhiteboardLabel) && hasLabel(keys.MinimizeWhiteboardLabel) &&
+					hasLabel(keys.WhiteboardThemeLabel),"More displays all three translated actions",failures)) ||
+				(menu==2 && !Check(hasLabel(keys.WhiteboardBackgroundColorLabel) && hasLabel(keys.WhiteboardBackgroundStyleLabel) &&
+					hasLabel(keys.WhiteboardGridLabel),"theme panel displays translated headings and patterns",failures))) return false;
+			if (!Check(!probe.appearanceLabels.empty(), "appearance contains measured label slots", failures)) return false;
+			for (const auto& [text,box] : probe.appearanceLabels)
+			{
+				const auto tones = settled.Tones(box);
+				if (text.empty() || tones[2]-tones[0]<4)
+				{
+					std::fprintf(stderr,"[WhiteboardWindow] label=%ls bounds=(%ld,%ld,%ld,%ld) luma=%d..%d\n",
+						text.c_str(),box.left,box.top,box.right,box.bottom,tones[0],tones[2]);
+					return Check(false,"visible label has localized text and glyph pixels",failures);
+				}
+			}
+			std::array<unsigned,3> changedContent{};
+			if (opacityCheck==3 && previousPixels.size()==count)
+			{
+				const ControlsImage previous{previousPixels,size};
+				for (size_t i=0; i<areas.size(); ++i)
+				{
+					for (const auto& [text,box] : probe.appearanceLabels)
+					{
+						RECT clip{};
+						if (!IntersectRect(&clip,&areas[i],&box)) continue;
+						for (LONG y=clip.top; y<clip.bottom; ++y) for (LONG x=clip.left; x<clip.right; ++x)
+							changedContent[i] += std::abs(settled.Luma(x,y)-previous.Luma(x,y))>6;
+					}
+					if (!Check(changedContent[i]>0,"content-only opacity change affects text on each body",failures)) return false;
+				}
+			}
+			if (first && previousPixels.size() == count)
+			{
+				// 每个区域只比较这次设置实际改变的像素，避免大片未变的底图掩盖混合版本。
+				const ControlsImage previous{previousPixels,size};
+				auto matchesChange = [&](RECT rect, bool mustChange, int fieldTone = -1) {
+					const RECT client{0,0,size.cx,size.cy};
+					RECT clip{};
+					if (!IntersectRect(&clip,&client,&rect)) return false;
+					size_t changed = 0, applied = 0;
+					for (LONG y=clip.top; y<clip.bottom; ++y)
+						for (LONG x=clip.left; x<clip.right; ++x)
+						{
+							const int now=settled.Luma(x,y), old=previous.Luma(x,y);
+							if (std::abs(now-old)<8 || (fieldTone>=0 && std::abs(now-fieldTone)<12)) continue;
+							++changed;
+							applied += std::abs(accepted.Luma(x,y)-now) < std::abs(accepted.Luma(x,y)-old);
+						}
+					return changed ? applied*100 >= changed*95 : !mustChange;
+				};
+				for (const RECT rect : areas)
+					if (!Check(matchesChange(rect,true),"first accepted batch changes body and content together",failures)) return false;
+				// 单独检查有对比度的文字像素，防止先换底色、延迟一帧才换文字也被大面积背景计数掩盖。
+				for (const auto& [label,box] : probe.appearanceLabels)
+					if (!Check(matchesChange(box,false,settled.Tones(box)[1]),
+						"first accepted style batch includes the changed glyphs",failures)) return false;
+				if (pen)
+				{
+					RECT panelArea=probe.barBounds;
+					panelArea.bottom=body.top;
+					if (!Check(matchesChange(panelArea,previousDark != dark),"first accepted batch includes the panel style change",failures)) return false;
+				}
+			}
+			previousPixels=probe.lastAppearance;
+			previousDark=dark;
+			return true;
+		};
+
+		arm(true); Bar::SetThemeMode(ThemeModeLight);
+		if (!frame(L"light-regular",false,false,false,0,true)) return false;
+		arm(); pageMenu(5);
+		if (!frame(L"light-regular-more",false,false,false,1,false)) return false;
+		// 设置页提交语言后经同一布局通知唤醒已休眠的白板。
+		for (const wchar_t* language : {L"en-US", L"zh-CN"})
+		{
+			arm();
+			if (!Check(I18n::load(1,L"JSON",language),"publish live whiteboard language",failures)) return false;
+			Inkeys::UI::PageControl::NotifyLayoutChanged();
+			if (!frame(nullptr,false,false,false,1,false)) return false;
+		}
+		arm(); pageMenu(8);
+		if (!frame(L"light-regular-theme",false,false,false,2,false)) return false;
+		arm(); pageMenu(5);
+		if (!frame(nullptr,false,false,false,0,false)) return false;
+		arm(); panel(true);
+		if (!frame(L"light-regular-pen",false,false,true,0,false,1)) return false;
+		arm(true); Bar::SetResidentOpacity(65,100);
+		if (!frame(nullptr,false,false,true,0,true,2)) return false;
+		arm(true); Bar::SetResidentOpacity(65,70);
+		if (!frame(nullptr,false,false,true,0,true,3)) return false;
+		arm(true); Bar::SetResidentOpacity(0,100);
+		if (!frame(nullptr,false,false,true,0,true)) return false;
+		arm(true); Bar::SetThemeMode(ThemeModeDark);
+		if (!frame(nullptr,true,false,true,0,true)) return false;
+		arm(); panel(false);
+		if (!frame(L"dark-regular",true,false,false,0,false)) return false;
+		arm(true); Bar::SetSizeMode(1);
+		if (!frame(L"dark-compact",true,true,false,0,true)) return false;
+		arm(); pageMenu(5);
+		if (!frame(L"dark-compact-more",true,true,false,1,false)) return false;
+		arm(); pageMenu(8);
+		if (!frame(L"dark-compact-theme",true,true,false,2,false)) return false;
+		arm(); pageMenu(5);
+		if (!frame(nullptr,true,true,false,0,false)) return false;
+		arm(true); Bar::SetThemeMode(ThemeModeLight);
+		if (!frame(L"light-compact",false,true,false,0,true)) return false;
+
+		const auto containsText = [&](const char* key) {
+			const auto expected = IW(key);
+			return !expected.empty() && std::any_of(probe.appearanceLabels.begin(),probe.appearanceLabels.end(),
+				[&](const auto& entry) { return entry.first == expected; });
+		};
+		// 小尺寸提示在真实悬停截止后才进入已提交帧，光源只随这一份样本更新一次。
+		using Contact = HiddenTestContactPhase;
+		arm();
+		{
+			std::scoped_lock lock(probe.mutex);
+			probe.hoverIngress = probe.hoverFadeSnapshots = 0;
+			probe.secondHoverPoint = {-1,-1};
+			probe.secondHoverTagged = false;
+			probe.hintLoss = "none";
+			probe.hoverSamples = probe.hoverTimerStarts = probe.hoverDeadlineWakes = probe.hoverSnapshots = 0;
+		}
+		const POINT eraserPoint = buttonPoint(false,1);
+		if (eraserPoint.x < 0) return false;
+		{
+			const HWND board = windows.Handle(Inkeys::Window::WindowRole::Whiteboard);
+			if (!Check(SetPropW(board, isolatedHoverProperty, &probe) != FALSE, "isolate the compact hover sample", failures)) return false;
+			struct RestoreMouseInput
+			{
+				HWND board;
+				~RestoreMouseInput() { RemovePropW(board, isolatedHoverProperty); }
+			} restoreMouse{board};
+			if (!sendContact(Contact::Hover,eraserPoint,kHiddenTestMouseFlag) ||
+				!frame(nullptr,false,true,false,0,false,0,[&] {
+					return probe.appearanceHintShown && containsText(I18nKey.UI.Bar.MainButtons.EraserLabel);
+				})) return false;
+			arm();
+			if (!sendContact(Contact::Hover,{20,20},kHiddenTestMouseFlag) ||
+				!frame(nullptr,false,true,false,0,false,0,[&] { return !probe.appearanceHintShown; })) return false;
+		}
+		arm(true);
+		Bar::SetSizeMode(0);
+		if (!frame(nullptr,false,false,false,0,true)) return false;
+
+		const auto mode = [] { return GetStateModeSnapshot().StateModeSelect; };
+		struct RestoreTool
+		{
+			StateModeSelectEnum initial;
+			~RestoreTool()
+			{
+				if (GetStateModeSnapshot().StateModeSelect == initial) return;
+				switch (initial)
+				{
+				case StateModeSelectEnum::IdtSelection: ChangeStateModeToSelection(); break;
+				case StateModeSelectEnum::IdtClickThrough: ChangeStateModeToClickThrough(); break;
+				case StateModeSelectEnum::IdtPen: ChangeStateModeToPen(); break;
+				case StateModeSelectEnum::IdtEraser: ChangeStateModeToEraser(); break;
+				case StateModeSelectEnum::IdtShape: ChangeStateModeToShape(); break;
+				case StateModeSelectEnum::IdtTouchTest: ChangeStateModeToTouchTest(); break;
+				}
+			}
+		} restoreTool{mode()};
+		const auto select = [&](unsigned button, StateModeSelectEnum target, std::source_location at = std::source_location::current()) {
+			arm();
+			if (mode() != target && !click(false,button,at)) return false;
+			if (WaitUntil([&] {
+				if (mode() != target || !adoptStyle()) return false;
+				std::scoped_lock lock(probe.mutex);
+				return probe.appearanceTool == static_cast<int>(target) && probe.hits &&
+					probe.sleeping && probe.barButtons[button].x >= 0;
+			})) return true;
+			std::scoped_lock lock(probe.mutex);
+			std::fprintf(stderr, "[WhiteboardWindow] select bar[%u] target=%d\n", button, int(target));
+			PrintWhiteboardProbe(probe, "select tool", at);
+			return false;
+		};
+		const auto& eraser = I18nKey.UI.Bar.EraserAttributes;
+		if (!select(1,StateModeSelectEnum::IdtEraser)) return Check(false,"select eraser for appearance",failures);
+		arm();
+		if (!click(false,1) || !frame(nullptr,false,false,false,0,false,0,[&] {
+			return probe.barButtons[9].x >= 0 && containsText(eraser.AutomaticLabel) && containsText(eraser.ClearCanvasLabel);
+		})) return false;
+		arm();
+		if (!click(false,9) || !frame(nullptr,false,false,false,0,false,0,[&] {
+			return containsText(eraser.SensitivityLabel) && containsText(eraser.LowLabel) &&
+				containsText(eraser.MediumLabel) && containsText(eraser.HighLabel);
+		})) return false;
+		if (!select(6,StateModeSelectEnum::IdtShape)) return Check(false,"select geometry for appearance",failures);
+		arm();
+		if (!click(false,6) || !frame(nullptr,false,false,false,0,false,0,[&] {
+			return probe.barButtons[14].x >= 0 && containsText(I18nKey.UI.Bar.GeometryAttributes.CategoryRegularLabel) &&
+				containsText(I18nKey.UI.Bar.GeometryAttributes.CategorySolidLabel);
+		})) return false;
+		arm();
+		if (!click(false,14) || !frame(nullptr,false,false,false,0,false,0,[&] {
+			return !containsText(I18nKey.UI.Bar.GeometryAttributes.CategoryRegularLabel);
+		})) return false;
+		// 用 Draw3 的真实逐点工具起一笔，下一顶点提示与取消命中须在同一受理帧出现。
+		auto polygon = ProductHost().ProductBridge().Snapshot();
+		polygon.tool = Bridge::Tool::Shape;
+		polygon.shapeTool.preset = draw3::shapes::PresetKind::Polygon;
+		polygon.shapeTool.creationMode = draw3::shapes::CreationMode::Points;
+		PublishProductState(polygon);
+		const auto polygonRevision = ProductHost().ProductBridge().Snapshot().revision;
+		if (!Check(WaitUntil([&] { return adoptStyle() && ProductRuntimeSnapshot().appliedProductRevision >= polygonRevision; }),
+			"apply polygon tool before confirming its first point", failures)) return false;
+		arm();
+		const POINT vertex{80,80};
+		if (!sendContact(Contact::Down,vertex,kHiddenTestExternalPenFlag) ||
+			!sendContact(Contact::Up,vertex,kHiddenTestExternalPenFlag) ||
+			!frame(nullptr,false,false,false,0,false,0,[&] {
+				const auto next = IW(I18nKey.UI.Bar.ShapeConstruction.NextVertex);
+				return probe.barButtons[13].x >= 0 && !next.empty() && std::any_of(probe.appearanceLabels.begin(),
+					probe.appearanceLabels.end(), [&](const auto& label) { return label.first.find(next) != std::wstring::npos; });
+			})) return false;
+		arm();
+		if (!click(false,13) || !frame(nullptr,false,false,false,0,false,0,[&] {
+			const auto shape = ProductShapeUiSnapshot();
+			return shape && !shape->construction.active && probe.barButtons[13].x < 0;
+		})) return false;
+		if (!select(0,StateModeSelectEnum::IdtPen)) return Check(false,"select pen for picker appearance",failures);
+		arm();
+		if (!click(false,0) || !frame(nullptr,false,false,true,0,false)) return false;
+		arm();
+		if (!click(false,7) || !frame(nullptr,false,false,true,0,false,0,[&] {
+			const auto& picker = I18nKey.UI.Bar.ColorPicker;
+			return probe.barButtons[8].x >= 0 && containsText(picker.RedChannelLabel) &&
+				containsText(picker.GreenChannelLabel) && containsText(picker.BlueChannelLabel) && containsText(picker.OpacityLabel);
+		})) return false;
+		const auto previousColor = GetPenColor();
+		POINT palette = buttonPoint(false,10);
+		if (!Check(palette.x >= 0 && palette.y >= 0, "find the committed palette (bar[10])", failures)) return false;
+		// 中央色相是青色，左右两点的绿蓝顺序相反。选与原色不同的一侧，重复运行也能验证改色。
+		const POINT tap{palette.x + (GetGValue(previousColor) >= GetBValue(previousColor) ? 8 : -8), palette.y};
+		arm();
+		if (!injectContact(Contact::Down,tap,kHiddenTestTouchFlag) || !sendContact(Contact::Up,tap,kHiddenTestTouchFlag) ||
+			!frame(nullptr,false,false,true,0,false,0,[&] {
+				return probe.barButtons[10].x >= 0 && GetPenColor() != previousColor;
+			})) return false;
+		arm();
+		palette = buttonPoint(false,10);
+		if (!Check(palette.x >= 0 && injectContact(Contact::Down,palette,kHiddenTestTouchFlag),
+			"hold the presented color palette",failures)) return false;
+		// 长按期间色环持续动画。只在已受理的当前帧里数文字笔画边沿，忽略色板本身的渐变。
+		const auto holdText = IW(I18nKey.UI.Bar.ColorPicker.HoldColorLabel);
+		const bool visible = WaitUntil([&] {
+			std::scoped_lock lock(probe.mutex);
+			if (holdText.empty() || probe.lastAppearance.empty() || !probe.hits ||
+				probe.capturedHitVersion != probe.hits || probe.labelHitVersion != probe.hits) return false;
+			const ControlsImage image{probe.lastAppearance,probe.client};
+			const RECT client{0,0,probe.client.cx,probe.client.cy};
+			for (const auto& [text,box] : probe.appearanceLabels)
+			{
+				RECT clip{};
+				if (text != holdText || !IntersectRect(&clip,&box,&client)) continue;
+				for (LONG y=clip.top+1; y<clip.bottom-1; ++y)
+				{
+					unsigned edges = 0;
+					for (LONG x=clip.left+2; x<clip.right-1; ++x)
+						edges += std::abs(image.Luma(x,y)-image.Luma(x-1,y)) >= 16;
+					if (edges >= 6) return true;
+				}
+			}
+			return false;
+		});
+		if (!visible)
+		{
+			std::scoped_lock lock(probe.mutex);
+			PrintWhiteboardProbe(probe, "bar[10] palette hold glyphs", std::source_location::current());
+		}
+		const bool cancelled = sendContact(Contact::Cancelled,palette,kHiddenTestTouchFlag);
+		const bool settled = cancelled && frame(nullptr,false,false,true,0,false,0,[&] {
+			return !containsText(I18nKey.UI.Bar.ColorPicker.HoldColorLabel);
+		});
+		// 预览会实时修改共享笔色。退出外观夹具前恢复，后面的输入断言仍使用原色。
+		if (GetPenColor() != previousColor) SetPenColor(previousColor,false);
+		if (!Check(visible && settled,
+			"held picker displays its localized hint and settles after cancellation",failures)) return false;
+		arm();
+		if (!click(false,8) || !frame(nullptr,false,false,true,0,false,0,[&] { return probe.barButtons[8].x < 0; })) return false;
+		// 用真实笔宽触发溢出入口，再用已提交命中打开提示。恢复时保留预设与显式值的区别。
+		const auto width = GetPenWidthSelection(GetStateModeSnapshot());
+		arm();
+		if (!Check(SetPenWidth(256.0, false), "set a width exceeding the preview", failures)) return false;
+		Bar::NotifyHostedBarInputsChanged();
+		const bool overflow = frame(nullptr,false,false,true,0,false,0,[&] { return probe.barButtons[11].x >= 0; });
+		if (overflow) arm();
+		// 等笔宽对应的业务回执后，再从已提交的溢出入口取点。
+		POINT info{-1,-1};
+		const bool infoReady = overflow && WaitUntil([&] {
+			if (!adoptStyle()) return false;
+			std::scoped_lock lock(probe.mutex);
+			RECT client{};
+			if (!GetClientRect(windows.Handle(Inkeys::Window::WindowRole::Whiteboard), &client) ||
+				probe.appearanceClient.cx != client.right || probe.appearanceClient.cy != client.bottom ||
+				probe.client.cx != client.right || probe.client.cy != client.bottom || !probe.sleeping || !probe.hits ||
+				!PtInRect(&client, probe.barButtons[11])) return false;
+			info = probe.barButtons[11];
+			return true;
+		});
+		const bool pressed = infoReady && injectContact(Contact::Down,info,kHiddenTestTouchFlag);
+		if (overflow && !pressed)
+		{
+			std::scoped_lock lock(probe.mutex);
+			std::fprintf(stderr, "[WhiteboardWindow] bar[11] point=(%ld,%ld) ready=%d\n", info.x, info.y, infoReady);
+			PrintWhiteboardProbe(probe, "overflow badge Down", std::source_location::current());
+		}
+		const bool opened = pressed && sendContact(Contact::Up,info,kHiddenTestTouchFlag) &&
+			frame(nullptr,false,false,true,0,false,0,[&] {
+			return containsText(I18nKey.UI.Bar.DrawAttributes.ThicknessOverflowTitle) &&
+				containsText(I18nKey.UI.Bar.DrawAttributes.ThicknessOverflowBody);
+		});
+		const bool restoredWidth = width.source == Inkeys::Business::PenWidth::Source::Preset
+			? SetPenWidthPresetIfRevision(static_cast<int>(width.preset), StateModeTransitionRevision(), false)
+			: SetPenWidth(width.explicitDip, false);
+		Bar::NotifyHostedBarInputsChanged();
+		if (!Check(restoredWidth && opened, "committed overflow popup displays its title and explanation", failures)) return false;
+		arm();
+		panel(false);
+		return frame(nullptr,false,false,false,0,false);
+	}
+
+	int RunWhiteboardWindowRollbackATest() noexcept
+	{
+		using Role = Inkeys::Window::WindowRole;
+		using Phase = Inkeys::Window::CommandPhase;
+		using Step = Retarget::Step;
+		int failures = 0;
+		try
+		{
+			// 夹具手动驱动窗口事务；主栏动作仍按产品的白板业务场景取样。
+			Inkeys::Testing::WorkspaceSceneScope scene(WorkspaceScene::Whiteboard);
+			if (!Check(static_cast<bool>(scene), "prepare isolated business state for routed controls", failures)) return 1;
+			WhiteboardControlsTestProbe controls;
+			contactProbeForWindow.store(&controls);
+			struct ClearContactProbe
+			{
+				~ClearContactProbe() { contactProbeForWindow.store(nullptr); }
+			} clearContactProbe;
+			const auto readControls = [&](auto read) {
+				std::scoped_lock lock(controls.mutex);
+				return read(controls);
+			};
+			const auto waitForState = [&](auto&& predicate, std::chrono::milliseconds timeout = 15s,
+				std::source_location at = std::source_location::current()) {
+				if (WaitUntil(predicate, timeout)) return true;
+				std::scoped_lock lock(controls.mutex);
+				PrintWhiteboardProbe(controls, "window state timeout", at);
+				return false;
+			};
+			HiddenPersistenceRoot root;
+			if (!Check(root.Create(L"Draw3WhiteboardRollback-"), "create private whiteboard rollback storage", failures)) return 1;
+			HiddenPersistenceRoot logRoot;
+			if (!Check(logRoot.Create(L"Draw3WhiteboardLogs-"), "create private whiteboard log directory", failures)) return 1;
+			Log::SessionInfo session;
+			session.rootPath = logRoot.path;
+			if (!Check(Log::Start(session), "start production log sink for whiteboard self-test", failures)) return 1;
+			struct StopLog
+			{
+				~StopLog() { if (Log::Started()) Log::FlushAndStop(); }
+			} stopLog;
+			std::vector<ExpectedWhiteboardLog> logs;
+			const auto verifyLogs = [&] { return VerifyWhiteboardEventLogs(logRoot.path, logs, failures); };
+			auto& service = Inkeys::Window::GetService();
+			StyleContext style{ &service };
+			std::atomic_bool rejectCreation = false;
+			struct StopBeforeWindows
+			{
+				Inkeys::Window::Service& windows;
+				~StopBeforeWindows() { StopProduct(); windows.StopAndJoin(); }
+			} stop{service};
+			std::vector<Inkeys::Window::WindowSpec> specs;
+			for (const auto role : { Role::DrawpadPresentation, Role::Drawpad, Role::Whiteboard, Role::Bar, Role::Setting })
+			{
+				auto spec = MakeHiddenSpec(role, L"Inkeys.Draw3.BoardRollback." + std::to_wstring(GetCurrentProcessId()) +
+					L"." + std::to_wstring(static_cast<int>(role)),
+					role == Role::Whiteboard ? WhiteboardContactTestWindowProc :
+					role == Role::Drawpad ? RetargetTestWindowProc : DefWindowProcW,
+					160, 120);
+				spec.x = spec.y = 32;
+				if (role == Role::Whiteboard) spec.beforeCreate = [&] { return !rejectCreation.exchange(false); };
+				specs.push_back(std::move(spec));
+			}
+			if (!Check(service.Start(std::move(specs)) && !service.Handle(Role::Whiteboard),
+				"desktop starts without a whiteboard HWND", failures)) return 1;
+			const auto desktop = TestDesktopTarget(service, service.Handle(Role::Drawpad), service.Handle(Role::DrawpadPresentation));
+			HostStartOptions options{ HostPresentationMode::UlwDirtyRect };
+			options.inputPreference = InputPreference::MouseCompatibility;
+			options.enableHiddenTestContactInjection = true;
+			options.hiddenTestControls = &controls;
+			// 外观阶段先使用可读回整窗合成结果的产品 HWND 路径，随后重启原生选路的事务夹具。
+			options.hiddenTestFailWhiteboardComposition = true;
+			options.autoSaveRoot = root.path;
+			HostStyleCallbacks callbacks;
+			callbacks.context = &style;
+			callbacks.setExtendedStyleFlags = ApplyDrawpadStyle;
+			if (!Check(StartProduct(desktop, callbacks, options) && service.Show(Role::Drawpad) &&
+				service.Show(Role::Bar) && service.Show(Role::Setting),
+				"start desktop host for independent whiteboard rollback", failures)) return 1;
+			Bridge::ProductState drawing;
+			drawing.selectionMode = false;
+			PublishProductState(drawing);
+			if (!Check(waitForState([&] { return ProductFirstFrameReady() && !ProductRuntimeSnapshot().selectionMode; }),
+				"desktop drawing session has its first frame", failures)) return 1;
+			const auto nativeBoardRoute = ProductHost().InitialWhiteboardRoute();
+			const auto committed = [&](const Inkeys::Window::CommandReceipt& receipt)
+			{
+				return waitForState([&]
+				{
+					const auto phase = receipt.Phase();
+					return phase != Phase::Queued && phase != Phase::Executing;
+				}) && receipt.Phase() == Phase::Committed;
+			};
+			using Workspace = Bridge::Workspace;
+			using Result = WhiteboardEnvironmentSwitch::Result;
+			using Rollback = Retarget::Rollback;
+			const HWND setting = service.Handle(Role::Setting), bar = service.Handle(Role::Bar);
+			RECT settingBounds{};
+			if (!Check(GetWindowRect(setting, &settingBounds) &&
+				committed(service.RequestSettingOwner({ Inkeys::Window::SettingOwnerTarget::Drawpad, desktop.generation })),
+				"attach visible settings to original drawing canvas", failures)) return 1;
+			const auto capture = [&]
+			{
+				auto windows = std::make_shared<Inkeys::Window::EnvironmentWindowSnapshot>();
+				if (!committed(service.RequestEnvironmentWindowSnapshot(windows))) windows.reset();
+				return windows;
+			};
+			const auto sameWindows = [&](const auto& before)
+			{
+				const auto after = capture();
+				if (!Check(after && before && after->settingOwner == before->settingOwner &&
+					after->whiteboardFullscreen == before->whiteboardFullscreen,
+					"compare rollback settings owner and whiteboard fullscreen state", failures)) return false;
+				for (std::size_t i = 0; i < before->surfaces.size(); ++i)
+				{
+					const auto& old = before->surfaces[i];
+					const auto& now = after->surfaces[i];
+					if (old.hwnd != now.hwnd || old.visible != now.visible || old.iconic != now.iconic ||
+						(old.hwnd && old.generation != now.generation))
+					{
+						std::fprintf(stderr, "[WhiteboardWindow] FAIL rollback surface[%zu] visible=%d/%d iconic=%d/%d\n",
+							i, int(old.visible), int(now.visible), int(old.iconic), int(now.iconic));
+						return false;
+					}
+				}
+				return true;
+			};
+			enum class Fault { None, HiddenFrame, Show, VisibleFrame, WindowReady, Stop };
+			auto coordinator = std::make_unique<WhiteboardEnvironmentSwitch>();
+			std::vector<std::uint64_t> boardGenerations;
+			std::uint64_t serial = 100;
+			EnvironmentSwitchStatus terminal;
+			std::shared_ptr<Bridge::PresentationTarget> page;
+			const auto exercise = [&](Workspace destination, bool minimize, Fault fault, bool endShow = false)
+			{
+				const auto before = capture();
+				if (!Check(before != nullptr, "record expected window state before coordinator begins", failures)) return false;
+				const HWND oldBoard = service.Handle(Role::Whiteboard);
+				const auto previousTarget = ProductRuntimeSnapshot().environmentTarget;
+				const auto oldRegistration = readControls([](const auto& c) { return c.registration; });
+				const auto freezes = readControls([](const auto& c) { return c.freezes; });
+				boardGenerations.clear();
+				std::uint64_t actualId = 0;
+				bool injected = false, gap = false, rejectedFault = false, updatedPage = false;
+				HWND candidate = nullptr;
+				const bool entering = destination == Workspace::Whiteboard;
+				const bool restoring = entering && oldBoard && IsIconic(oldBoard);
+				bool emptyAtShow = false;
+				if (restoring)
+				{
+					std::scoped_lock lock(controls.mutex);
+					controls.beforeResumeMask = ~0u;
+					controls.parkedCompositions = controls.visibleParkedCompositions = controls.staleVisibleCompositions = 0;
+				}
+				EnvironmentSwitchRequest request;
+				request.id = ++serial;
+				request.destination = destination;
+				if (destination == Workspace::Presentation)
+				{
+					request.presentation = page;
+					if (minimize)
+					{
+						auto first = std::make_shared<Bridge::PresentationTarget>(*page);
+						first->pageIndex = 0;
+						first->slideId = 101;
+						request.presentation = std::move(first);
+					}
+				}
+				const auto start = [&](EnvironmentSwitchRequest prepared)
+				{
+					actualId = prepared.id;
+					candidate = service.Handle(Role::Whiteboard);
+					if (entering)
+					{
+						boardGenerations.push_back(service.WindowGeneration(Role::Whiteboard));
+						if (!Check(candidate && (oldBoard ? IsIconic(candidate) : !IsWindowVisible(candidate)),
+							"start transaction with the expected hidden or minimized board", failures)) return false;
+					}
+					// 控制两次呈现的尺寸，避免把像素比较变成显示器分辨率测试。
+					if (entering && !oldBoard && !Check(service.SetBounds(Role::Whiteboard, {32, 32, 224, 160}),
+						"size the hidden transaction candidate", failures)) return false;
+					if (fault == Fault::Show)
+					{
+						// BeginShow 已保留原 iconic 状态。关闭排队后由生产 Apply 在 T3 回绝还原。
+						SendMessageW(oldBoard, WM_CLOSE, 0, 0);
+						injected = true;
+					}
+					const auto step = fault == Fault::HiddenFrame ? Step::PrepareHiddenFrame :
+						fault == Fault::VisibleFrame ? Step::ConfirmFrame : Step::Idle;
+					return ProductHost().BeginEnvironmentSwitchForTest(std::move(prepared), step);
+				};
+				const auto sendReply = [&](const EnvironmentSwitchStatus& status, bool ok)
+				{
+					if (ok && restoring && status.step == Step::WaitShown)
+						emptyAtShow = IsWindowVisible(oldBoard) && !IsIconic(oldBoard) && readControls([](const auto& c) {
+							return c.parkedCompositions && !c.lastParkedTiles && c.beforeResumeMask == 0;
+						});
+					if (ok && minimize && destination == Workspace::Presentation && !updatedPage && status.step == Step::WaitShown)
+					{
+						// 放映在桌面组显示后翻页或结束，旧回执随目标身份一起作废。
+						updatedPage = UpdateEnvironmentPresentation(status.id, endShow ? nullptr : page);
+						rejectedFault = !updatedPage;
+						return updatedPage;
+					}
+					if (ok && !injected && status.step == Step::WaitWindowReady &&
+						(fault == Fault::WindowReady || fault == Fault::Stop))
+					{
+						// 在生产协调器发送 T5a 回执的边界注入故障，确认 owner 与旧组可见性均已真实改变。
+						const auto pendingOwner = entering ? candidate : desktop.primary;
+						const bool changedOwner = GetWindow(setting, GW_OWNER) == pendingOwner && pendingOwner != before->settingOwner;
+						const bool oldHidden = entering ? !IsWindowVisible(desktop.primary) : !IsWindowVisible(oldBoard);
+						injected = changedOwner && oldHidden;
+						rejectedFault = !injected;
+						if (fault == Fault::Stop) { StopProduct(); return false; }
+						return ReplyEnvironmentSwitch(status, false);
+					}
+					return ReplyEnvironmentSwitch(status, ok);
+				};
+				if (!Check(coordinator->Begin(std::move(request), minimize, start, sendReply), "start product window coordinator", failures))
+					return false;
+				Result result = Result::Pending;
+				const auto finished = waitForState([&]
+				{
+					ServiceInputOwnerRequests(2ms);
+					const bool desk = IsWindowVisible(desktop.primary) || IsWindowVisible(desktop.auxiliary);
+					const auto board = service.Handle(Role::Whiteboard);
+					const bool white = IsWindowVisible(board) && !IsIconic(board);
+					gap |= !desk && !white;
+					result = coordinator->Tick();
+					return rejectedFault || result != Result::Pending;
+				}, 60s);
+				terminal = QueryEnvironmentSwitch();
+				if (!Check(finished && !rejectedFault && !gap && (!minimize || destination != Workspace::Presentation || updatedPage) &&
+					actualId && terminal.id == actualId &&
+					result == (fault == Fault::None ? Result::Committed : Result::Failed),
+					"coordinator reaches expected terminal state and retains at least one visible environment", failures)) return false;
+				RECT after{};
+				if (!Check(IsWindowVisible(setting) && GetWindowRect(setting, &after) && EqualRect(&settingBounds, &after),
+					"setting stays visible at its original position", failures)) return false;
+				if (!entering && fault != Fault::Stop && !Check(readControls([&](const auto& c) {
+					return c.freezes > freezes;
+				}), "T0 drains the whiteboard worker before leaving", failures)) return false;
+				if (!entering && fault == Fault::WindowReady && !Check(waitForState([&] {
+					return readControls([&](const auto& c) { return !c.frozen && c.registration == oldRegistration &&
+						c.target == previousTarget.generation && c.firstResumedBatch && c.hits; });
+				}), "rollback resumes the same interaction instance", failures)) return false;
+				if (fault != Fault::None)
+				{
+					const auto expected = fault == Fault::HiddenFrame ? Rollback::A :
+						(fault == Fault::Show || fault == Fault::VisibleFrame) ? Rollback::B : Rollback::C;
+					const bool stopped = fault == Fault::Stop;
+					logs.push_back({ entering ? (oldBoard ? "restore" : "enter") : (minimize ? "minimize" : "close"),
+						terminal.id, stopped ? "rejected:host-stopped" : expected == Rollback::A ? "rolled-back-A"
+							: expected == Rollback::B ? "rolled-back-B" : "rolled-back-C" });
+					return Check((stopped ? injected && terminal.step == Step::SafeFailure :
+						terminal.step == Step::RolledBack && terminal.rollback == expected && !terminal.inputAdmissionBlocked &&
+						SameEnvironmentTarget(ProductRuntimeSnapshot().environmentTarget, previousTarget)) &&
+						(fault != Fault::HiddenFrame || (terminal.target.primary == candidate &&
+						terminal.whiteboardRoute == ProductHost().InitialWhiteboardRoute())) &&
+						((fault != Fault::WindowReady && fault != Fault::Show) || injected) && sameWindows(before) &&
+						(oldBoard || (candidate && !IsWindow(candidate))), "failure restores T0 and retires candidate automatically", failures);
+				}
+				logs.push_back({ entering ? (oldBoard ? "restore" : "enter") : (minimize ? "minimize" : "close"),
+					terminal.id, "committed" });
+				const auto active = ProductRuntimeSnapshot();
+				const auto windows = capture();
+				const auto board = service.Handle(Role::Whiteboard);
+				if (!Check(windows && windows->whiteboardFullscreen == entering &&
+					terminal.step == Step::Committed && active.workspace == (endShow ? Workspace::Desktop : destination) && !terminal.inputAdmissionBlocked,
+					"fullscreen follows the committed destination", failures))
+					return false;
+				if (entering && !Check(waitForState([&] {
+					return readControls([&](const auto& c) { return c.target == active.environmentTarget.generation &&
+						c.tileCount >= 2 && c.hits && (!oldBoard || c.registration == oldRegistration) && !c.frozen; });
+				}), "whiteboard target accepts controls and hits from its own generation", failures)) return false;
+				if (restoring && !Check(emptyAtShow && readControls([](const auto& c) {
+					return c.visibleParkedCompositions && !c.staleVisibleCompositions;
+				}), "restore shows an empty controls layer at T3 and never composes a frozen control version", failures)) return false;
+				if (!entering && !Check(waitForState([&] {
+					return readControls([&](const auto& c) { return minimize ? c.registration == oldRegistration && c.frozen :
+						!c.registration && c.retirements; });
+				}), "minimize retains the frozen host and close retires it after acknowledgement", failures)) return false;
+				if (entering)
+					return Check(board && board == active.environmentTarget.primary && (!oldBoard || board == oldBoard) &&
+						IsWindowVisible(board) && !IsIconic(board) && (GetWindowLongPtrW(board, GWL_EXSTYLE) & WS_EX_APPWINDOW) &&
+						!(GetWindowLongPtrW(board, GWL_EXSTYLE) & WS_EX_TOPMOST) && !IsWindowVisible(desktop.primary) &&
+						!IsWindowVisible(desktop.auxiliary) && !IsWindowVisible(bar) && GetWindow(setting, GW_OWNER) == board,
+						"committed board hides desktop group and owns visible settings", failures);
+				return Check(SameEnvironmentTarget(active.environmentTarget, desktop) && IsWindowVisible(desktop.primary) &&
+					IsWindowVisible(bar) && GetWindow(setting, GW_OWNER) == desktop.primary &&
+					(minimize ? board == oldBoard && IsIconic(board) && IsWindowVisible(board) &&
+						(GetWindowLongPtrW(board, GWL_EXSTYLE) & WS_EX_APPWINDOW) : !board && !IsWindow(oldBoard)),
+					"committed desktop group restores settings and preserves exactly the requested taskbar state", failures);
+			};
+			{
+				const auto before = capture();
+				EnvironmentSwitchRequest request;
+				request.id = ++serial;
+				request.destination = Workspace::Whiteboard;
+				logs.push_back({ "enter", request.id, "rejected:window-create" });
+				rejectCreation.store(true);
+				bool reachedHost = false;
+				Result result = Result::Pending;
+				if (!Check(coordinator->Begin(std::move(request), false, [&](EnvironmentSwitchRequest)
+					{ reachedHost = true; return false; }) && waitForState([&] {
+						result = coordinator->Tick();
+						return result != Result::Pending;
+					}) && result == Result::Failed && !rejectCreation.load() && !reachedHost && sameWindows(before),
+					"rejected native window creation preserves the complete desktop before Host handoff", failures)) return 1;
+			}
+			using Contact = HiddenTestContactPhase;
+			const auto adoptStyle = [&]
+			{
+				const auto runtime = ProductRuntimeSnapshot();
+				auto desired = ProductHost().ProductBridge().Snapshot();
+				const auto& token = runtime.whiteboardStyle;
+				if (runtime.workspace == Workspace::Whiteboard && DrawpadPresentationReady(desired, runtime) &&
+					token.hostGeneration == runtime.hostGeneration && token.generation == runtime.whiteboardGeneration &&
+					token.serial && token.page == runtime.currentPageIndex && token.backgroundRgb == runtime.whiteboardTheme.backgroundRgb &&
+					desired.whiteboardStyle != token)
+				{
+					desired.whiteboardStyle = token;
+					PublishProductState(desired);
+					return false; // 当前 runtime 早于这份样式回执。
+				}
+				return runtime.presentationInputReady && runtime.appliedProductRevision >= desired.revision &&
+					desired.whiteboardStyle == token;
+			};
+			const auto injectContact = [&](Contact phase, POINT point, WPARAM source) {
+				{
+					std::scoped_lock lock(controls.contactMutex);
+					auto& trace = controls.contacts[source];
+					if (phase == Contact::Down) trace = {};
+					trace.publication = "handler-declined";
+				}
+				DWORD_PTR result = 0;
+				SetLastError(ERROR_SUCCESS);
+				const auto sent = SendMessageTimeoutW(service.Handle(Role::Whiteboard), kDraw3HiddenTestContactMessage,
+					source | static_cast<WPARAM>(phase), MAKELPARAM(point.x, point.y),
+					SMTO_BLOCK | SMTO_ABORTIFHUNG | SMTO_ERRORONEXIT, 2000, &result);
+				const DWORD sendError = sent ? ERROR_SUCCESS : GetLastError();
+				if (sent && result == 0)
+				{
+					if (phase == Contact::Up || phase == Contact::Cancelled)
+					{
+						std::scoped_lock lock(controls.contactMutex);
+						controls.contacts.at(source).publishedTerminal = phase == Contact::Up ? "up" : "cancel";
+					}
+					return true;
+				}
+				std::scoped_lock lock(controls.contactMutex);
+				const auto& trace = controls.contacts.at(source);
+				std::fprintf(stderr, "[WhiteboardWindow] contact phase=%u source=%llu sent=%d error=%lu "
+					"context=%u id=%u generation=%llu route=%s owner=%s deliveredTerminal=%s publishedTerminal=%s reason=%s\n",
+					unsigned(phase), static_cast<unsigned long long>(source), int(sent != 0), sendError,
+					trace.context, trace.id, static_cast<unsigned long long>(trace.generation),
+					trace.decision, trace.owner, trace.terminal, trace.publishedTerminal, sent ? trace.publication : "window-message-failed");
+				return false;
+			};
+			const auto sendContact = [&](Contact phase, POINT point, WPARAM source = kHiddenTestTouchFlag,
+				std::source_location at = std::source_location::current())
+			{
+				// 工具、笔色和粗细都会重新发布业务状态。每个新 Down 等相应回执，已持有的接触照常交付。
+				if (phase == Contact::Down && !waitForState(adoptStyle, 15s, at))
+				{
+					std::fprintf(stderr, "[WhiteboardWindow] FAIL input admission for Down (%ld,%ld) source=%llu line=%u route=not-injected owner=none terminal=none reason=style-admission-timeout\n",
+						point.x, point.y, static_cast<unsigned long long>(source), unsigned(at.line()));
+					return false;
+				}
+				if (injectContact(phase, point, source)) return true;
+				std::scoped_lock lock(controls.mutex);
+				std::fprintf(stderr, "[WhiteboardWindow] phase=%u source=%llu point=(%ld,%ld)\n",
+					unsigned(phase), static_cast<unsigned long long>(source), point.x, point.y);
+				PrintWhiteboardProbe(controls, "sendContact", at);
+				return false;
+			};
+			const auto buttonPoint = [&](bool pager, unsigned button)
+			{
+				return readControls([&](const auto& c) { return pager ? c.pageButtons.at(button) : c.barButtons.at(button); });
+			};
+			// 轮询允许坐标暂缺；实际用作输入的查询须留下按钮身份和同轮探针。
+			const auto inputPoint = [&](bool pager, unsigned button, std::source_location at = std::source_location::current()) {
+				POINT point{-1,-1};
+				if (!waitForState([&] {
+					if (!adoptStyle()) return false;
+					const auto target = ProductRuntimeSnapshot().environmentTarget;
+					return readControls([&](const auto& c) {
+						RECT client{};
+						if (!target.generation || c.registration != target.generation || c.target != target.generation ||
+							!c.hits || c.pointHitVersion != c.hits ||
+							!c.sleeping || !GetClientRect(target.primary, &client) ||
+							client.right != c.client.cx || client.bottom != c.client.cy ||
+							client.right != c.appearanceClient.cx || client.bottom != c.appearanceClient.cy) return false;
+						const POINT candidate = pager ? c.pageButtons.at(button) : c.barButtons.at(button);
+						if (!PtInRect(&client, candidate)) return false;
+						point = candidate;
+						return true;
+					});
+				}, 15s, at))
+				{
+					std::scoped_lock lock(controls.mutex);
+					std::fprintf(stderr, "[WhiteboardWindow] missing %s[%u]\n", pager ? "page" : "bar", button);
+					PrintWhiteboardProbe(controls, "buttonPoint", at);
+				}
+				return point;
+			};
+			const auto click = [&](bool pager, unsigned button, std::source_location at = std::source_location::current())
+			{
+				const POINT point = buttonPoint(pager, button);
+				RECT client{};
+				if (GetClientRect(service.Handle(Role::Whiteboard), &client) && PtInRect(&client, point) &&
+					sendContact(Contact::Down, point, kHiddenTestTouchFlag, at) && sendContact(Contact::Up, point, kHiddenTestTouchFlag, at)) return true;
+				std::scoped_lock lock(controls.mutex);
+				std::fprintf(stderr, "[WhiteboardWindow] %s[%u] point=(%ld,%ld) client=(%ld,%ld)\n",
+					pager ? "page" : "bar", button, point.x, point.y, client.right, client.bottom);
+				PrintWhiteboardProbe(controls, "click", at);
+				return false;
+			};
+			if (!exercise(Workspace::Whiteboard, false, Fault::None) || !Check(waitForState(adoptStyle), "appearance input admits the whiteboard style", failures) ||
+				!CheckControlsAppearance(controls,failures,click,inputPoint,sendContact,injectContact,adoptStyle) || !exercise(Workspace::Desktop,false,Fault::None)) return 1;
+			StopProduct();
+			options.hiddenTestFailWhiteboardComposition = false;
+			coordinator = std::make_unique<WhiteboardEnvironmentSwitch>();
+			if (!Check(StartProduct(desktop,callbacks,options), "restart native route after appearance readback",failures)) return 1;
+			PublishProductState(drawing);
+			if (!Check(waitForState([&] { return ProductFirstFrameReady() && !ProductRuntimeSnapshot().selectionMode; }),
+				"desktop is ready for native whiteboard transactions",failures)) return 1;
+			for (const auto fault : {Fault::HiddenFrame, Fault::VisibleFrame, Fault::WindowReady, Fault::None})
+				if (!exercise(Workspace::Whiteboard, false, fault)) return 1;
+			const HWND board = service.Handle(Role::Whiteboard);
+			RECT originalBoard{};
+			if (!Check(GetWindowRect(board, &originalBoard) && service.SetBounds(Role::Whiteboard, {32,32,1632,672}) &&
+				waitForState([&] { return readControls([](const auto& c) { return c.rightVisible && c.tileCount == 3 &&
+					c.client.cx == 1600 && std::abs((c.client.cx - c.body.right) - c.body.left) <= 1 && c.sleeping; }); }),
+				"wide whiteboard centers the committed body and sleeps with both pagers", failures)) return 1;
+			const auto [closeBox, wideMainBarWidth] = readControls([](const auto& c) {
+				return std::pair{c.barBounds, c.body.right - c.body.left};
+			});
+			controls.panelRequest.store(1);
+			ProductHost().WakeShapeEditor();
+			if (!Check(waitForState([&] { return readControls([&](const auto& c) {
+				return c.barButtons[4].x >= 0 && c.barBounds.top < closeBox.top && c.sleeping;
+			}); }), "open and settle toolbar before ordering the rejected commit",failures)) return 1;
+			// 面板已展开并休眠。在相同几何上分别强制两种顺序，验证重试、避让和再次休眠。
+			for (int order : {1, 2})
+			{
+				const auto prior = readControls([](const auto& c) { return c.hits; });
+				controls.retryOrderRequest.store(order);
+				ProductHost().WakeShapeEditor();
+				if (!Check(waitForState([&] { return readControls([&](const auto& c) {
+					return !c.retryOrderRequest.load() && c.acceptedRetryBatch && c.sleeping &&
+						c.barBounds.top < closeBox.top && EqualRect(&c.obstacle,&c.body) &&
+						c.beforeReject == prior && c.afterReject == prior && c.hits > prior &&
+						c.batches == c.acceptedRetryBatch && c.acceptedRetryBatch == c.rejectedBatch + 1 && (order == 2 || c.retrySurvivedSync);
+				}); }), "a rejected controls batch retries exactly once in either synchronization order", failures)) return 1;
+			}
+			controls.panelRequest.store(0);
+			ProductHost().WakeShapeEditor();
+			if (!Check(waitForState([&] { return readControls([&](const auto& c) {
+				return c.barButtons[4].x < 0 && EqualRect(&c.barBounds,&closeBox) && c.sleeping;
+			}); }), "close and settle the retry fixture before routed input",failures)) return 1;
+			const auto initialInk = ProductRuntimeSnapshot().pen.strokeId;
+			if (!Check(waitForState(adoptStyle) && click(false, 1) && waitForState([] {
+				return GetStateModeSnapshot().StateModeSelect == StateModeSelectEnum::IdtEraser;
+			}) && click(false, 0) && waitForState([] {
+				return GetStateModeSnapshot().StateModeSelect == StateModeSelectEnum::IdtPen;
+			}) && ProductRuntimeSnapshot().pen.strokeId == initialInk && !ProductRuntimeSnapshot().currentPageHasContent,
+				"committed toolbar buttons change tools without depositing ink", failures)) return 1;
+			const POINT drawButton = inputPoint(false, 0);
+			// 直接投递的 Move 不会移动真实鼠标，TrackMouseEvent 可能立即投递离窗并清空样本。
+			if (!Check(drawButton.x >= 0 && sendContact(Contact::Hover, drawButton, kHiddenTestMouseFlag) && waitForState([&] {
+				return QueryProductCursorPresentation(false) == CursorPresentation::Canvas &&
+					readControls([&](const auto& c) { return c.cursorTiles == 1 && PtInRect(&c.cursorBounds, drawButton); });
+			}), "drawing cursor remains visible above a committed toolbar button", failures)) return 1;
+			if (!Check(waitForState(adoptStyle) && sendContact(Contact::Down, {30,25}, kHiddenTestExternalPenFlag) &&
+				waitForState([] { return ProductRuntimeSnapshot().pen.active; }),
+				"admit real ink before opening the toolbar panel", failures)) return 1;
+			const auto [closedHits, closedBounds] = readControls([](const auto& c) { return std::pair{c.hits, c.barBounds}; });
+			{
+				std::scoped_lock lock(controls.mutex);
+				controls.rejectedBatch = 0;
+				controls.beforeReject = controls.afterReject = 0;
+			}
+			controls.rejectNext.store(true);
+			controls.measure.store(true);
+			if (!Check(click(false, 0), "touch Draw while a canvas stroke is active", failures)) return 1;
+			const auto ingress = ProductRuntimeSnapshot().inputMovePublished;
+			int penX = 30;
+			const auto downSequence = ProductRuntimeSnapshot().pen.inputSequence;
+			// 在面板已提交至少一个展开帧且仍有动画时连续发包，不等待绘制线程逐点读取。
+			if (!Check(waitForState([&] { return readControls([&](const auto& c) {
+				return c.hits > closedHits && c.barBounds.top < closedBounds.top && !c.sleeping;
+			}); }), "panel transition has a committed intermediate frame", failures)) return 1;
+			for (int i = 0; i != 12; ++i)
+				if (!Check(sendContact(Contact::Move, {++penX,45}, kHiddenTestExternalPenFlag),
+					"publish an unpaced canvas packet during the panel transition", failures)) return 1;
+			if (!Check(waitForState([&] { return ProductRuntimeSnapshot().inputMovePublished == ingress + 12 &&
+				readControls([&](const auto& c) { return c.consumedSequence == downSequence + 24 &&
+					c.consumedPosition.x == penX && c.consumedPosition.y == 45; }); }),
+				"unpaced panel-animation burst preserves every ingress packet and the latest canvas endpoint", failures)) return 1;
+			bool samplesMatch = true;
+			const bool opened = waitForState([&] {
+				if (penX < 180)
+				{
+					++penX;
+					// writer seqlock 每个一致样本推进两次。检查绘制线程实际消费的位置和序号，
+					// 避免把生产者成功入队误当成模型已经收到同一位置。
+					const auto expected = downSequence + 2u * (penX - 30);
+					samplesMatch = sendContact(Contact::Move, {penX,45}, kHiddenTestExternalPenFlag) && waitForState([&] {
+						return readControls([&](const auto& c) { return c.consumedSequence == expected &&
+							c.consumedPosition.x == penX && c.consumedPosition.y == 45; });
+					}, 2s);
+					if (!samplesMatch) return true;
+				}
+				return penX >= 55 && readControls([&](const auto& c) {
+					return c.hits > closedHits && c.barBounds.top < closedBounds.top && EqualRect(&c.obstacle, &c.body) &&
+						c.canvasFrames >= 12 && c.sleeping;
+				});
+			});
+			controls.measure.store(false);
+			if (!Check(samplesMatch && waitForState([&] { return ProductRuntimeSnapshot().inputMovePublished == ingress + penX - 30; }),
+				"every injected canvas move is received in order during panel animation", failures)) return 1;
+			const bool penUp = sendContact(Contact::Up, {penX,45}, kHiddenTestExternalPenFlag);
+			{
+				std::scoped_lock lock(controls.mutex);
+				const auto& bins = controls.rasterCosts;
+				std::fprintf(stderr, "[WhiteboardControls] batchMs[<=1,<=2,<=4,<=8,>8]=%u,%u,%u,%u,%u canvasFrames=%u maxGapMs=%.3f\n",
+					bins[0], bins[1], bins[2], bins[3], bins[4], controls.canvasFrames, controls.longestCanvasMs);
+			}
+			if (!Check(readControls([](const auto& c) {
+				return c.beforeReject && c.beforeReject == c.afterReject && c.rejectedBatch && c.batches > c.rejectedBatch;
+			}), "rejected commit preserves hits and the retry advances a fresh batch", failures)) return 1;
+			if (!Check(opened, "expanded toolbar avoids only the committed body and returns to sleep", failures)) return 1;
+			{
+				std::scoped_lock lock(controls.mutex);
+				const auto& bins = controls.rasterCosts;
+				// 50 ms 保底加 30 Hz 一帧和 60 Hz 一帧的交接余量，总计 100 ms。
+				if (!Check(bins[0]+bins[1]+bins[2]+bins[3]+bins[4] >= 2 && controls.longestCanvasMs <= 100.0,
+					"panel animation permits concurrent canvas commits within the scheduling bound", failures)) return 1;
+			}
+			if (!Check(penUp && waitForState(adoptStyle) &&
+				waitForState([] { const auto runtime = ProductRuntimeSnapshot(); return runtime.currentPageHasContent && runtime.canUndo; }),
+				"write real ink on committed whiteboard", failures)) return 1;
+			const auto colorHits = readControls([](const auto& c) { return c.hits; });
+			if (!Check(click(false, 3) && waitForState([&] { return readControls([&](const auto& c) {
+				return c.hits > colorHits && c.sleeping;
+			}); }),
+				"first committed color swatch accepts a touch", failures)) return 1;
+			const auto initialColor = GetPenColor();
+			if (!Check(click(false, 5) && waitForState([&] { return GetPenColor() != initialColor; }),
+				"routed swatch changes the shared drawing color", failures)) return 1;
+			if (!Check(click(true, 5) && waitForState([&] { return buttonPoint(true, 7).x >= 0; }),
+				"open the committed More menu before the concurrent canvas Down", failures)) return 1;
+			const auto slider = inputPoint(false, 4);
+			const auto penState = GetStateModeSnapshot();
+			const auto priorWidth = GetPenWidthMetrics(penState).resolvedWidthDip;
+			const auto range = GetBarThicknessSliderRange(penState.Pen.ModeSelect,
+				readControls([](const auto& c) { return c.appearanceDpi; }), penState);
+			const LONG direction = priorWidth - range.min < range.max - priorWidth ? 1 : -1;
+			const POINT dragged{slider.x + 42 * direction, slider.y};
+			const auto priorStroke = ProductRuntimeSnapshot().pen.strokeId;
+			constexpr WPARAM secondFinger = kHiddenTestTouchFlag | (WPARAM{1} << 16);
+			if (!Check(slider.x >= 0 && injectContact(Contact::Down, slider, kHiddenTestTouchFlag) &&
+				waitForState([&] { return readControls([](const auto& c) { return (c.sliderState & 1) != 0; }); }) &&
+				// 需要起拖点的手势先等拖动成立；Down 已改值的滑轨直接继续。第二指须等有效候选。
+				sendContact(Contact::Move, {slider.x + 16 * direction, slider.y}) &&
+				waitForState([&] { return readControls([](const auto& c) { return (c.sliderState & 2) != 0; }); }) &&
+				sendContact(Contact::Move, dragged) &&
+				waitForState([&] { return readControls([](const auto& c) { return (c.sliderState & 8) != 0; }); }) &&
+				waitForState(adoptStyle) && sendContact(Contact::Down, {25,110}, secondFinger) && waitForState([&] {
+					const auto pen = ProductRuntimeSnapshot().pen;
+					return pen.active && pen.strokeId > priorStroke && buttonPoint(true, 7).x < 0;
+				}), "first touch drags a toolbar slider while the second starts a separate canvas stroke", failures)) return 1;
+			for (LONG x = 33; x <= 97; x += 8)
+			{
+				const auto sequence = ProductRuntimeSnapshot().pen.inputSequence;
+				if (!Check(sendContact(Contact::Move, {x,110}, secondFinger) && waitForState([&] {
+					const auto pen = ProductRuntimeSnapshot().pen;
+					return pen.active && pen.inputSequence > sequence;
+				}), "ordered movement reaches the active canvas stroke during a slider gesture", failures)) return 1;
+			}
+			const auto sliderTarget = ProductRuntimeSnapshot().environmentTarget.generation;
+			auto [sliderRegistration, pressedHits] = readControls([](const auto& c) { return std::pair{c.registration, c.hits}; });
+			if (!Check(sendContact(Contact::Up, {97,110}, secondFinger) &&
+				waitForState([&] { return readControls([](const auto& c) { return (c.sliderState & 4) != 0; }); }) &&
+				sendContact(Contact::Up, dragged) && waitForState([&] {
+					return GetPenWidthMetrics(GetStateModeSnapshot()).resolvedWidthDip != priorWidth &&
+						readControls([](const auto& c) { return !c.sliderState; });
+				}), "slider hold locks its candidate and Up commits width without a stuck press", failures)) return 1;
+			// 从根窗口的真实鼠标 Down 建立 HWND 捕获。抢夺或取消模式均须退掉 worker 的按压态。
+			const auto pressSlider = [&] {
+				POINT point{};
+				// 上次 Up 或取消后，等输入准入与新布局都落定，再从同一份已提交命中取点。
+				if (!waitForState(adoptStyle) || !waitForState([&] { return readControls([&](const auto& c) {
+					if (c.registration != sliderRegistration || c.target != sliderTarget || c.hits <= pressedHits ||
+						!c.sleeping || c.sliderState || c.barButtons[4].x < 0) return false;
+					point = c.barButtons[4];
+					return true;
+				}); })) return false;
+				return PostMessageW(board, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(point.x,point.y)) &&
+					waitForState([&] { return SendMessageW(board, kHiddenCaptureProbeMessage, 0, 0) == 1 &&
+						readControls([](const auto& c) { return c.sliderState & 1; }); });
+			};
+			for (const UINT cancel : {WM_CAPTURECHANGED, WM_CANCELMODE, WM_ACTIVATE})
+			{
+				if (!Check(pressSlider(), "routed mouse Down captures the whiteboard and presses the slider", failures)) return 1;
+				pressedHits = readControls([](const auto& c) { return c.hits; });
+				if (cancel == WM_CAPTURECHANGED)
+				{
+					if (!Check(SendMessageW(desktop.primary, kHiddenCaptureProbeMessage, 1, 0) == 1,
+						"another native HWND actually acquires the whiteboard mouse capture", failures)) return 1;
+				}
+				else SendMessageW(board, cancel, cancel == WM_ACTIVATE ? WA_INACTIVE : 0, 0);
+				if (!Check(waitForState([&] { return !SendMessageW(board, kHiddenCaptureProbeMessage, 0, 0) &&
+					readControls([](const auto& c) { return c.sliderState == 0; }); }),
+					cancel == WM_CAPTURECHANGED ? "capture transfer cancels the original slider" : cancel == WM_CANCELMODE ?
+					"WM_CANCELMODE cancels the captured slider" : "deactivation cancels the captured slider", failures)) return 1;
+				if (cancel == WM_CAPTURECHANGED) SendMessageW(desktop.primary, kHiddenCaptureProbeMessage, 2, 0);
+				PostMessageW(board, WM_LBUTTONUP, 0, 0);
+			}
+			{
+				// 撤回浮窗只存在于常规档位。小尺寸的两枚常驻按钮沿用其产品行为。
+				const int savedSize = DesktopBarInstance().barStyle.requestedSizeMode.load();
+				struct RestoreRecallFixture
+				{
+					int size;
+					WhiteboardControlsTestProbe& probe;
+					~RestoreRecallFixture() { probe.captureAppearance = false; Inkeys::UI::Bar::SetSizeMode(size); }
+				} restoreRecall{savedSize, controls};
+				Inkeys::UI::Bar::SetSizeMode(0);
+				if (!Check(waitForState([&] { return readControls([](const auto& c) {
+					return !c.appearanceCompact && c.sleeping && c.barButtons[2].x >= 0;
+				}); }), "regular toolbar accepts Undo before opening its popup", failures)) return 1;
+				controls.captureAppearance = true;
+				// 非空页撤掉第二笔仍是非空。用同页编辑修订和实际消费的 Undo 命令确认这次撤回。
+				const auto beforeUndo = ProductHost().ShortcutContext();
+				const auto undoCount = ProductRuntimeSnapshot().undoCommandCount;
+				if (!Check(click(false, 2) && waitForState([&] {
+					const auto runtime = ProductRuntimeSnapshot();
+					const auto edited = ProductHost().ShortcutContext();
+					return edited.scope == beforeUndo.scope && edited.contentRevision > beforeUndo.contentRevision &&
+						runtime.undoCommandCount == undoCount + 1 && runtime.currentPageHasContent && runtime.canRedo;
+				}), "routed toolbar Undo removes just the concurrent stroke", failures)) return 1;
+				if (!Check(waitForState([&] { return readControls([](const auto& c) {
+					if (!c.hits || c.labelHitVersion != c.hits || !c.sleeping || c.barButtons[12].x < 0 ||
+						!PtInRect(&c.barBounds,c.barButtons[12])) return false;
+					const auto redo = IW(I18nKey.UI.Bar.MainButtons.RedoLabel);
+					return !redo.empty() && std::any_of(c.appearanceLabels.begin(),c.appearanceLabels.end(),[&](const auto& label) {
+						return label.first == redo && label.second.bottom <= c.body.top;
+					});
+				}); }), "Undo exposes the committed recall popup inside the toolbar tile", failures)) return 1;
+			}
+			if (!Check(waitForState([&] { return readControls([](const auto& c) {
+				return c.sleeping && c.pageButtons[4].x >= 0 && c.appearanceCompact ==
+					(DesktopBarInstance().barStyle.requestedSizeMode.load() == static_cast<int>(BarSizeMode::Compact));
+			}); }), "restore accepted pager size after the recall fixture", failures)) return 1;
+			const auto originalPage = ProductRuntimeSnapshot().currentPageIndex;
+			if (!Check(click(true, 4) && waitForState([&] {
+				return ProductRuntimeSnapshot().currentPageIndex == originalPage + 1 && adoptStyle();
+			}) && waitForState([&] { return buttonPoint(true, 2).x >= 0; }) && click(true, 2) && waitForState([&] {
+				return ProductRuntimeSnapshot().currentPageIndex == originalPage && adoptStyle() && ProductRuntimeSnapshot().currentPageHasContent;
+			}), "routed Next and Previous switch pages and recover original ink", failures)) return 1;
+			controls.panelRequest.store(0);
+			ProductHost().WakeShapeEditor();
+			if (!Check(service.SetBounds(Role::Whiteboard, originalBoard) && waitForState([&] {
+				return readControls([&](const auto& c) { return c.client.cx == originalBoard.right - originalBoard.left &&
+					!c.rightVisible && c.tileCount == 2 && c.sleeping; });
+			}), "narrow whiteboard retains the left pager and withdraws the right", failures)) return 1;
+			const auto deviceBeforeLoss = readControls([](const auto& c) {
+				return std::array<std::uint64_t,3>{c.registration, c.device, c.hits};
+			});
+			controls.loseDevice.store(true);
+			ProductHost().WakeShapeEditor();
+			if (!Check(waitForState([&] { return readControls([&](const auto& c) {
+				return c.registration == deviceBeforeLoss[0] && c.device > deviceBeforeLoss[1] &&
+					c.hits > deviceBeforeLoss[2] && c.tileCount == 2 && c.sleeping;
+			}); }), "device loss rebuilds the controls and hit layout on the original whiteboard instance", failures)) return 1;
+			const auto postPageAction = [&](int button)
+			{
+				const auto prior = controls.pageCalls.load();
+				controls.pageRequest.store(button);
+				ProductHost().WakeShapeEditor();
+				return waitForState([&] { return controls.pageCalls.load() != prior; });
+			};
+			const auto stablePagerAfterResume = [&](const RECT& closed)
+			{
+				return waitForState([&] { return readControls([&](const auto& c) {
+					return c.firstResumedBatch && c.firstResumedBatch == c.batchesAtResume + 1 &&
+						c.batches == c.firstResumedBatch && c.hits && !c.sliderState && c.firstResumedSleeping && c.sleeping &&
+						EqualRect(&closed, &c.firstResumedPager) && EqualRect(&closed, &c.leftPager);
+				}); });
+			};
+			ProductHost().SetCanvasPanInertiaOptions({.enabled = false});
+			auto tool = ProductHost().ProductBridge().Snapshot();
+			tool.selectionMode = true;
+			PublishProductState(tool);
+			const auto canvasOrigin = []() -> std::optional<POINT>
+			{
+				const auto ui = ProductShapeUiSnapshot();
+				if (!ui) return {};
+				return POINT{ui->canvasOriginX, ui->canvasOriginY};
+			};
+			if (!Check(waitForState([&] { return adoptStyle() && ProductRuntimeSnapshot().selectionMode && canvasOrigin(); }),
+				"whiteboard movement mode has a committed viewport", failures)) return 1;
+			const auto [hitsBeforeGestureResize, gestureWidth] = readControls([&](const auto& c) {
+				const auto mode = c.appearanceCompact ? BarSizeMode::Compact : BarSizeMode::Large;
+				const LONG gap = std::lround(Inkeys::UI::UI3::ButtonGapDip * c.appearanceUiScale);
+				const LONG leftWidth = std::lround(BarWhiteboardPaginationLeftWidth(mode) * c.appearanceUiScale);
+				const LONG rightWidth = std::lround(BarWhiteboardPaginationWidth(mode) * c.appearanceUiScale);
+				// 宽度取左翻页、外侧与栏间两个 gap，再加主栏与右翻页宽度中较小的一项。
+				// 右翻页比左翻页窄，客户区的一半仍小于左翻页右侧加 gap，居中主栏按 D10 触发退让。
+				return std::pair{c.hits, leftWidth + 2 * gap + (std::min)(wideMainBarWidth, rightWidth)};
+			});
+			RECT gestureBoard = originalBoard;
+			gestureBoard.right = gestureBoard.left + gestureWidth;
+			RECT parkedPager{};
+			if (!Check(service.SetBounds(Role::Whiteboard, gestureBoard) && waitForState([&] {
+				return readControls([&](const auto& c) {
+					RECT client{};
+					if (!GetClientRect(board, &client) || client.right != gestureWidth ||
+						client.bottom != gestureBoard.bottom - gestureBoard.top ||
+						c.client.cx != client.right || c.client.cy != client.bottom ||
+						c.appearanceClient.cx != client.right || c.appearanceClient.cy != client.bottom ||
+						c.rightVisible || c.tileCount != 2 || c.hits <= hitsBeforeGestureResize ||
+						c.pointHitVersion != c.hits || !c.sleeping ||
+						c.leftPager.right > client.right || !PtInRect(&client, c.pageButtons[5])) return false;
+					parkedPager = c.leftPager;
+					return true;
+				});
+			}), "gesture client fits the left pager and accepts fresh sleeping hits with the right pager hidden", failures)) return 1;
+			auto more = inputPoint(true, 5);
+			if (!Check(more.x >= 0 && sendContact(Contact::Hover, more, kHiddenTestMouseFlag) && waitForState([&] {
+				return QueryProductCursorPresentation(false) == CursorPresentation::SystemHandOpen &&
+					readControls([](const auto& c) { return c.cursorTiles == 0; });
+			}), "movement mode retains the system hand over a pager and clears the canvas cursor", failures)) return 1;
+			const auto beforeTouchPan = *canvasOrigin();
+			const auto panRecycled = ProductRuntimeSnapshot().inputRecycled;
+			// 先按住左翻页再落第二指；平移器只收到画布上的第二指，不应跟着翻页控件上的手指走。
+			more = inputPoint(true, 5);
+			if (!Check(more.x >= 0 && injectContact(Contact::Down, more, kHiddenTestTouchFlag) && sendContact(Contact::Move, {more.x + 40,more.y - 25}) &&
+				sendContact(Contact::Down, {28,22}, secondFinger) && sendContact(Contact::Move, {64,46}, secondFinger) &&
+				waitForState([&] { const auto p = canvasOrigin(); return p && p->x != beforeTouchPan.x && p->y != beforeTouchPan.y; }) &&
+				sendContact(Contact::Up, {74,55}, secondFinger) && sendContact(Contact::Cancelled, more) &&
+				waitForState([&] { return ProductRuntimeSnapshot().inputRecycled >= panRecycled + 2; }),
+				"canvas touch pans independently with the first touch held outside its pager", failures)) return 1;
+			const auto original = *canvasOrigin();
+			const auto recycled = ProductRuntimeSnapshot().inputRecycled;
+			if (!Check(DispatchRetargetStroke(board) && waitForState([&] {
+				const auto pos = canvasOrigin();
+				return pos && pos->x != original.x && pos->y != original.y && ProductRuntimeSnapshot().inputRecycled > recycled;
+			}), "real whiteboard drag changes both viewport axes", failures)) return 1;
+			const auto panned = *canvasOrigin();
+			if (!Check(readControls([&](const auto& c) { return EqualRect(&parkedPager, &c.leftPager); }),
+				"whiteboard pan keeps the pager in client coordinates", failures)) return 1;
+			tool = ProductHost().ProductBridge().Snapshot();
+			tool.selectionMode = false;
+			PublishProductState(tool);
+			if (!Check(waitForState([&] { return !ProductRuntimeSnapshot().selectionMode && adoptStyle(); }),
+				"drawing mode resumes after panning", failures)) return 1;
+			const auto saved = ProductRuntimeSnapshot().activeCanvas;
+			PresentationDescriptor descriptor;
+			descriptor.status = PresentationDescriptorStatus::StableSlideIds;
+			descriptor.provider = "PowerPoint";
+			descriptor.fullName = R"(C:/whiteboard/return.pptx)";
+			descriptor.presentationName = "return.pptx";
+			descriptor.applicationProcessId = static_cast<std::int32_t>(GetCurrentProcessId());
+			descriptor.slideShowHwnd = reinterpret_cast<std::intptr_t>(desktop.primary);
+			descriptor.currentPage = 2;
+			descriptor.totalPage = 2;
+			descriptor.currentSlideId = 102;
+			descriptor.slideIds = {101, 102};
+			descriptor.bindingRevision = 1;
+			const auto resolved = ResolvePresentationTarget(descriptor);
+			if (!Check(resolved.has_value(), "resolve active slide show", failures)) return 1;
+			page = std::make_shared<Bridge::PresentationTarget>(*resolved);
+			page->sessionRevision = 21;
+			const auto pagerExpandedAbove = [&](LONG top) {
+				return waitForState([&] { return readControls([&](const auto& c) { return c.leftPager.top < top && c.sleeping; }); });
+			};
+			if (!Check(postPageAction(5) && pagerExpandedAbove(parkedPager.top), "open More before injecting leave rollback", failures)) return 1;
+			const LONG menuTop = readControls([](const auto& c) { return c.leftPager.top; });
+			if (!Check(postPageAction(8) && pagerExpandedAbove(menuTop), "open the theme panel before freezing controls", failures) ||
+				!exercise(Workspace::Presentation, false, Fault::WindowReady) ||
+				!Check(stablePagerAfterResume(parkedPager), "leave rollback settles More and theme in its first accepted controls batch", failures) ||
+				!exercise(Workspace::Presentation, true, Fault::None)) return 1;
+			const auto savedHash = terminal.previousInkHashForTest;
+			if (!Check(savedHash && ProductRuntimeSnapshot().currentPageIndex == page->pageIndex,
+				"minimize returns to live slide page and captures nonempty whiteboard ink", failures)) return 1;
+			if (!exercise(Workspace::Whiteboard, false, Fault::Show) ||
+				!exercise(Workspace::Whiteboard, false, Fault::None)) return 1;
+			if (!Check(waitForState([&] {
+				const auto runtime = ProductRuntimeSnapshot();
+				const auto pos = canvasOrigin();
+				return adoptStyle() && runtime.activeCanvas.pageGuid == saved.pageGuid && runtime.currentPageIndex == saved.pageIndex &&
+					runtime.currentPageHasContent && runtime.canUndo && pos && pos->x == panned.x && pos->y == panned.y;
+			}) && terminal.firstFullInkHashForTest == savedHash, "restored viewport, page, ink pixels and undo history", failures)) return 1;
+			if (!Check(PublishProductCommand(Bridge::CommandType::Undo) == Bridge::CommandResult::Accepted &&
+				waitForState([] { return !ProductRuntimeSnapshot().currentPageHasContent; }), "restored stroke can actually be undone", failures))
+				return 1;
+			if (!exercise(Workspace::Presentation, false, Fault::None) ||
+				!Check(ProductRuntimeSnapshot().currentPageIndex == page->pageIndex, "close returns to current show page", failures)) return 1;
+			// 最小化返回途中放映结束，桌面接管。任务栏关闭 iconic 白板不再切换 Host 或还原画布。
+			if (!exercise(Workspace::Whiteboard, false, Fault::None) ||
+				!exercise(Workspace::Presentation, true, Fault::None, true)) return 1;
+			{
+				const HWND iconic = service.Handle(Role::Whiteboard);
+				const auto previous = QueryEnvironmentSwitch();
+				EnvironmentSwitchRequest close;
+				close.id = ++serial;
+				logs.push_back({ "close", close.id, "committed" });
+				close.destination = Workspace::Desktop;
+				Result result = Result::Pending;
+				if (!Check(iconic && IsIconic(iconic) && coordinator->Begin(std::move(close)) && waitForState([&]
+					{
+						result = coordinator->Tick();
+						return result != Result::Pending;
+					}) && result == Result::Committed && !IsWindow(iconic) && !service.Handle(Role::Whiteboard) &&
+					IsWindowVisible(desktop.primary) && IsWindowVisible(bar) && IsWindowVisible(setting) &&
+					GetWindow(setting, GW_OWNER) == desktop.primary && QueryEnvironmentSwitch().id == previous.id,
+					"close iconic board after slide show ends preserves desktop without a redundant Host transaction", failures)) return 1;
+			}
+			RECT closedBeforeMinimize{};
+			POINT heldAtMinimize{};
+			double widthBeforeMinimize = 0;
+			const auto failStep = [&](const char* step, std::source_location at = std::source_location::current()) {
+				std::scoped_lock lock(controls.mutex);
+				PrintWhiteboardProbe(controls, step, at);
+				return false;
+			};
+			const auto leaveThroughMenu = [&](int action)
+			{
+				// 真实菜单必须能在客户区内点击，窄窗夹具另有专门的越界裁剪断言。
+				const auto target = ProductRuntimeSnapshot().environmentTarget.generation;
+				const auto registration = readControls([](const auto& c) { return c.registration; });
+				const auto sameBoard = [&](const auto& c) { return c.registration == registration && c.target == target; };
+				if (!service.SetBounds(Role::Whiteboard, {32,32,1632,672}) || !waitForState([&] {
+					return readControls([&](const auto& c) {
+						return sameBoard(c) && c.client.cx == 1600 && c.appearanceClient.cx == 1600 && c.appearanceClient.cy == 640 &&
+							c.displayedHitMask == 3 && c.hits && c.sleeping;
+					});
+				})) return failStep("resize before menu action");
+				if (action == 7)
+				{
+					const auto closedHits = readControls([](const auto& c) { return c.hits; });
+					// 展开动画中也有滑轨坐标，注入前取本次登记下已落定的同一帧。
+					if (!waitForState(adoptStyle) || !click(false, 0) || !waitForState([&] {
+						return readControls([&](const auto& c) {
+							if (!sameBoard(c) || c.hits <= closedHits || !c.sleeping || c.barButtons[4].x < 0) return false;
+							heldAtMinimize = c.barButtons[4];
+							return true;
+						});
+					})) return failStep("arm slider before minimize (bar[4])");
+					widthBeforeMinimize = GetPenWidthMetrics(GetStateModeSnapshot()).resolvedWidthDip;
+					if (!sendContact(Contact::Down, heldAtMinimize, secondFinger) || !waitForState([&] {
+						return readControls([](const auto& c) { return (c.sliderState & 1) != 0; });
+					})) return failStep("slider accepts Down before minimize");
+					heldAtMinimize.x -= 40;
+					if (!sendContact(Contact::Move, heldAtMinimize, secondFinger) || !waitForState([&] {
+						return readControls([](const auto& c) { return (c.sliderState & 2) != 0; });
+					})) return failStep("slider accepts Move before minimize");
+				}
+				bool minimize = false, presentation = false;
+				if (!ConsumeHostedWindowRequestForTest([&]
+				{
+					const auto [closed, closedHits] = readControls([](const auto& c) { return std::pair{c.leftPager, c.hits}; });
+					if (action == 7) closedBeforeMinimize = closed;
+					std::uint64_t openHits = 0;
+					// 按住滑轨时主栏仍在绘制，只等左侧菜单自己的动画与命中一起落定。
+					if (!click(true, 5) || !waitForState([&] { return readControls([&](const auto& c) {
+						if (!sameBoard(c) || c.hits <= closedHits || c.appearanceMenu != 1 || c.leftPager.top >= closed.top ||
+							!c.leftPagerSettled || c.pageButtons.at(action).x < 0 ||
+							(action == 7 ? (c.sliderState & 3) != 3 : !c.sleeping)) return false;
+						openHits = c.hits;
+						return true;
+					}); })) return false;
+					return click(true, action) && waitForState([&] { return readControls([&](const auto& c) {
+						return sameBoard(c) && c.hits > openHits && !c.appearanceMenu && c.pageButtons.at(action).x < 0 &&
+							(action != 7 || (c.sliderState & 3) == 3);
+					}); });
+				}, minimize, presentation)) return failStep("consume hosted menu request");
+				// 目标和最小化标志取自真实非阻塞请求的消费结果；错投关闭与最小化会在此失败。
+				return Check(minimize == (action == 7), "menu request matches the chosen minimize or close action", failures) &&
+					exercise(presentation ? Workspace::Presentation :
+					Workspace::Desktop, minimize, Fault::None);
+			};
+			if (!exercise(Workspace::Whiteboard, false, Fault::None)) return 1;
+			const auto withdrawals = readControls([](const auto& c) { return c.withdrawals; });
+			if (!Check(leaveThroughMenu(7), "committed More/Minimize enters the native view transaction", failures) ||
+				!Check(readControls([&](const auto& c) { return c.withdrawals > withdrawals && c.frozenContent && !c.tileCount && !c.hits && !c.retiredSurfaceBytes && c.beforeWithdrawMask == 3 && c.afterWithdrawMask == 0 && !c.sliderState; }),
+					"More/Minimize withdraws committed controls and hits at T5b", failures) ||
+				!exercise(Workspace::Whiteboard, false, Fault::None) ||
+				!Check(stablePagerAfterResume(closedBeforeMinimize),
+					"restore accepts the closed pager bounds and sleeps after one controls batch", failures) ||
+				!Check(readControls([](const auto& c) { return !c.sliderState; }),
+					"restore publishes controls without the press cancelled by the transaction", failures)) return 1;
+			// 旧根已停产；新目标可能拒绝该物理 Up。两种处理均不应触发迟到的滑轨提交。
+			if (!Check(GetPenWidthMetrics(GetStateModeSnapshot()).resolvedWidthDip == widthBeforeMinimize,
+				"transaction cancellation discards the pending slider width", failures)) return 1;
+			(void)injectContact(Contact::Up, heldAtMinimize, secondFinger);
+			if (!Check(leaveThroughMenu(6), "committed More/Close destroys only the whiteboard window", failures) ||
+				!Check(GetPenWidthMetrics(GetStateModeSnapshot()).resolvedWidthDip == widthBeforeMinimize,
+					"late pre-minimize release cannot commit a width on the restored board", failures)) return 1;
+			if (!exercise(Workspace::Whiteboard, false, Fault::Stop)) return 1;
+
+			// 在新的 Host 代际单独注入建窗期 DComp 失败，避免与 A/B/C 注入互相遮蔽。
+			options.hiddenTestFailWhiteboardComposition = true;
+			if (!Check(StartProduct(desktop, callbacks, options), "restart desktop host for fallback route", failures)) return 1;
+			PublishProductState(drawing);
+			if (!Check(waitForState([&] { return ProductFirstFrameReady() && !ProductRuntimeSnapshot().selectionMode; }),
+				"desktop host ready before route injection", failures)) return 1;
+			if (ProductHost().InitialWhiteboardRoute() == Targets::WhiteboardRoute::Composition)
+			{
+				coordinator = std::make_unique<WhiteboardEnvironmentSwitch>();
+				if (!exercise(Workspace::Whiteboard, false, Fault::None) ||
+					!Check(terminal.whiteboardRoute == Targets::WhiteboardRoute::HwndFlip && boardGenerations.size() == 2 &&
+						boardGenerations[1] > boardGenerations[0] &&
+						!(GetWindowLongPtrW(service.Handle(Role::Whiteboard), GWL_EXSTYLE) & WS_EX_NOREDIRECTIONBITMAP),
+						"failed styled candidate is replaced by the HwndFlip generation", failures) ||
+					!exercise(Workspace::Desktop, false, Fault::None)) return 1;
+			}
+
+			// 单独的存储根只含本场景写入的一笔，独立冷重放据此验证候选首帧。
+			StopProduct();
+			options.hiddenTestFailWhiteboardComposition = false;
+			options.autoSaveRoot = (std::filesystem::path(root.path) / L"runtime-recreation").wstring();
+			if (!Check(StartProduct(desktop, callbacks, options), "start host for runtime whiteboard recreation", failures)) return 1;
+			PublishProductState(drawing);
+			if (!Check(waitForState([&] { return ProductFirstFrameReady() && !ProductRuntimeSnapshot().selectionMode; }),
+				"desktop ready for runtime recreation", failures)) return 1;
+			if (nativeBoardRoute != Targets::WhiteboardRoute::Composition)
+			{
+				Report("SKIP", "runtime whiteboard DComp fault requires a composition-capable device");
+				return verifyLogs();
+			}
+			coordinator = std::make_unique<WhiteboardEnvironmentSwitch>();
+			const auto windowViewport = [&](HWND window) -> std::optional<POINT>
+			{
+				const auto pos = canvasOrigin();
+				POINT client{};
+				if (!pos || !ClientToScreen(window, &client)) return {};
+				return POINT{client.x - pos->x, client.y - pos->y};
+			};
+			ATOM boardClass = 0;
+			const auto visibleBoardButtons = [&]
+			{
+				struct Count { ATOM atom; unsigned visible = 0; } count{boardClass};
+				EnumWindows([](HWND window, LPARAM parameter) -> BOOL
+				{
+					auto& result = *reinterpret_cast<Count*>(parameter);
+					DWORD pid{};
+					GetWindowThreadProcessId(window, &pid);
+					if (pid == GetCurrentProcessId() && GetClassLongPtrW(window, GCW_ATOM) == result.atom &&
+						IsWindowVisible(window) && (GetWindowLongPtrW(window, GWL_EXSTYLE) & WS_EX_APPWINDOW)) ++result.visible;
+					return TRUE;
+				}, reinterpret_cast<LPARAM>(&count));
+				return count.visible;
+			};
+			const auto waitResult = [&](Result expected)
+			{
+				Result result = Result::Pending;
+				bool gap = false;
+				return waitForState([&] {
+					ServiceInputOwnerRequests(2ms);
+					result = coordinator->Tick();
+					gap |= !IsWindowVisible(desktop.primary) && !IsWindowVisible(desktop.auxiliary) && !visibleBoardButtons();
+					return result != Result::Pending;
+				}, 60s) && result == expected && !gap;
+			};
+			const auto inject = [&](bool failCandidate)
+			{
+				EnvironmentSwitchRequest request;
+				request.captureInkPixelsForTest = !failCandidate;
+				ProductHost().InjectWhiteboardRuntimeFailureForTest(failCandidate);
+				return waitForState([&] {
+					ServiceInputOwnerRequests(2ms);
+					return coordinator->BeginRecreationIfRequested(request);
+				}) && waitResult(failCandidate ? Result::Failed : Result::Committed);
+			};
+			if (!exercise(Workspace::Whiteboard, false, Fault::None)) return 1;
+			const HWND failedOld = service.Handle(Role::Whiteboard);
+			boardClass = static_cast<ATOM>(GetClassLongPtrW(failedOld, GCW_ATOM));
+			if (!Check(inject(true), "runtime DComp fault followed by candidate chain failure rolls back", failures)) return 1;
+			const auto failed = QueryEnvironmentSwitch();
+			logs.push_back({ "rebuild", failed.id, "rolled-back-A" });
+			const auto leave = GetWorkspaceSceneSnapshot();
+			if (!Check(failed.step == Step::RolledBack && failed.rollback == Rollback::A &&
+				service.Handle(Role::Whiteboard) == failedOld && IsWindowVisible(failedOld) && visibleBoardButtons() == 1 &&
+				WorkspaceTransitionFailureRevision() != failed.id && leave.pending && leave.desired == WorkspaceScene::Desktop,
+				"failed candidate keeps old board visible and requests desktop before enabling retry", failures)) return 1;
+			// 与 StateMonitoring 同样消费失败结算产生的离开请求，绝不在夹具里补发意图。
+			EnvironmentSwitchRequest fallback;
+			fallback.id = leave.revision;
+			fallback.destination = Workspace::Desktop;
+			if (!Check(coordinator->Begin(std::move(fallback)) && waitResult(Result::Committed) &&
+				ProductRuntimeSnapshot().workspace == Workspace::Desktop && IsWindowVisible(desktop.primary) &&
+				WorkspaceTransitionFailureRevision() == failed.id && !IsWindow(failedOld) && !visibleBoardButtons() && !service.Handle(Role::Whiteboard) && GetWindow(setting, GW_OWNER) == desktop.primary,
+				"failed recreation returns to a visible desktop with no whiteboard taskbar entry", failures)) return 1;
+			(void)SetProductWorkspaceTransitionPending(leave.revision, false, ProductRuntimeSnapshot().hostGeneration);
+
+			if (!exercise(Workspace::Whiteboard, false, Fault::None)) return 1;
+			if (!Check(waitForState(adoptStyle) &&
+				PublishProductCommand(Bridge::CommandType::NextPage) == Bridge::CommandResult::Accepted &&
+				waitForState([&] { return ProductRuntimeSnapshot().currentPageIndex == 1 && adoptStyle(); }) &&
+				DispatchRetargetStroke(service.Handle(Role::Whiteboard)) &&
+				waitForState([] { return ProductRuntimeSnapshot().currentPageHasContent && ProductRuntimeSnapshot().canUndo; }),
+				"write test stroke before runtime reconstruction", failures)) return 1;
+			const auto guid = ProductRuntimeSnapshot().activeCanvas.pageGuid;
+			if (!exercise(Workspace::Desktop, false, Fault::None)) return 1;
+			std::optional<InkStroke> pen;
+			if (!Check(waitForState([&] { pen = ReadRetargetPen(options.autoSaveRoot, guid); return pen.has_value(); }),
+				"read saved stroke from independent UInk file", failures)) return 1;
+			if (!exercise(Workspace::Whiteboard, false, Fault::None)) return 1;
+			const auto previous = ProductRuntimeSnapshot();
+			const auto previousRegistration = readControls([](const auto& c) { return c.registration; });
+			boardClass = static_cast<ATOM>(GetClassLongPtrW(previous.environmentTarget.primary, GCW_ATOM));
+			ProductHost().SetCanvasPanInertiaOptions({.enabled = false});
+			tool = ProductHost().ProductBridge().Snapshot();
+			tool.selectionMode = true;
+			PublishProductState(tool);
+			if (!Check(waitForState([&] { return adoptStyle() && ProductRuntimeSnapshot().selectionMode; }) &&
+				DispatchRetargetStroke(previous.environmentTarget.primary) && waitForState([&] {
+					const auto pos = windowViewport(previous.environmentTarget.primary);
+					return pos && pos->x && pos->y && ProductRuntimeSnapshot().inputRecycled > previous.inputRecycled;
+				}), "pan the stored page away from its origin before recreation", failures)) return 1;
+			const auto viewport = *windowViewport(previous.environmentTarget.primary);
+			tool.selectionMode = false;
+			PublishProductState(tool);
+			if (!Check(waitForState([&] { return adoptStyle() && !ProductRuntimeSnapshot().selectionMode; }) && inject(false),
+				"active composition session recovers by switching to a new whiteboard generation", failures)) return 1;
+			const auto restored = ProductRuntimeSnapshot();
+			const auto replacement = restored.environmentTarget.primary;
+			if (!Check(waitForState([&] { return readControls([&](const auto& c) {
+				return c.registration == previousRegistration && c.target == restored.environmentTarget.generation &&
+					c.hits && c.tileCount >= 2;
+			}); }), "replacement accepts fresh controls without rebuilding the interaction instance", failures)) return 1;
+			const bool viewportRestored = waitForState([&] {
+				const auto current = windowViewport(replacement);
+				return adoptStyle() && current && current->x == viewport.x && current->y == viewport.y;
+			});
+			const auto replaced = QueryEnvironmentSwitch();
+			logs.push_back({ "rebuild", replaced.id, "committed" });
+			if (!Check(replaced.step == Step::Committed && replaced.whiteboardRoute == Targets::WhiteboardRoute::HwndFlip &&
+				restored.environmentTarget.generation > previous.environmentTarget.generation && !IsWindow(previous.environmentTarget.primary) &&
+				replacement == service.Handle(Role::Whiteboard) && IsWindowVisible(replacement) && visibleBoardButtons() == 1 &&
+				!(GetWindowLongPtrW(replacement, GWL_EXSTYLE) & WS_EX_NOREDIRECTIONBITMAP) &&
+				GetWindow(setting, GW_OWNER) == replacement && IsWindowVisible(setting) && !IsWindowVisible(desktop.primary) &&
+				restored.activeCanvas.pageGuid == guid && restored.currentPageIndex == previous.currentPageIndex &&
+				viewportRestored &&
+				restored.currentPageHasContent && restored.canUndo && replaced.firstFullInkHashForTest && replaced.firstFullPixels,
+				"new flip target preserves page, offset viewport, undo and settings ownership", failures)) return 1;
+			GraphicsDeviceResources reference;
+			if (!Check(InitializeGraphicsDevice(reference, options.enableHardwareAcceleration, options.allowWarpFallback),
+				"create independent cold replay device", failures)) return 1;
+			const auto tile = ReplayRetargetRaster(reference, *pen, kCompositionTileSize, kCompositionTileSize,
+				kCompositionTileSize, kCompositionTileSize);
+			if (!Check(tile.has_value(), "rasterize independently stored pen in its world tile", failures)) return 1;
+			const auto& frame = *replaced.firstFullPixels;
+			// 本夹具的笔迹全在世界坐标 (0,0) 瓦片；逐像素核对平移后可见部分与其余透明区。
+			for (UINT y = 0; y < frame.height; ++y)
+				for (UINT x = 0; x < frame.width; ++x)
+				{
+					const auto tx = static_cast<LONG>(x) + viewport.x, ty = static_cast<LONG>(y) + viewport.y;
+					const auto expected = tx >= 0 && ty >= 0 && tx < static_cast<LONG>(tile->width) && ty < static_cast<LONG>(tile->height)
+						? tile->pixels[static_cast<std::size_t>(ty) * tile->width + tx] : 0u;
+					if (!Check(frame.pixels[std::size_t(y) * frame.width + x] == expected,
+						"replacement first frame matches independent cold tile replay at the saved viewport", failures)) return 1;
+				}
+			if (!Check(waitForState(adoptStyle) && PublishProductCommand(Bridge::CommandType::Undo) == Bridge::CommandResult::Accepted &&
+				waitForState([&] {
+					const auto now = ProductRuntimeSnapshot();
+					return !now.currentPageHasContent && now.successfulPresentCount > restored.successfulPresentCount &&
+						now.presentedContentRevision == now.contentRevision;
+				}), "undo on the replacement removes the stroke and presents its new revision", failures)) return 1;
+			if (!exercise(Workspace::Desktop, false, Fault::None) || !exercise(Workspace::Whiteboard, false, Fault::None) ||
+				!Check(terminal.whiteboardRoute == Targets::WhiteboardRoute::HwndFlip && boardGenerations.size() == 1,
+					"subsequent whiteboard entry goes directly to the remembered plain-window route", failures) ||
+				!exercise(Workspace::Desktop, false, Fault::None)) return 1;
+			return verifyLogs();
+		}
+		catch (const std::exception& error) { Report("FAIL", error.what()); return 1; }
+		catch (...) { Report("FAIL", "unexpected product whiteboard window exception"); return 1; }
+	}
+
+	int RunEnvironmentRetargetTest() noexcept
+	{
+		using Role = Inkeys::Window::WindowRole;
+		using Workspace = Bridge::Workspace;
+		using Step = Retarget::Step;
+		using Rollback = Retarget::Rollback;
+		int failures = 0;
+		try
+		{
+			for (const auto mode : { HostPresentationMode::DirectCompositionVisualTree, HostPresentationMode::UlwDirtyRect })
+			{
+				const bool dcomp = mode == HostPresentationMode::DirectCompositionVisualTree;
+				if (dcomp && !ShouldPreconfigureNoRedirectionBitmap())
+				{
+					Report("SKIP", "environment retarget DComp: composition API unavailable in this session");
+					continue;
+				}
+				HiddenPersistenceRoot root;
+				if (!Check(root.Create(L"Draw3EnvironmentRetarget-"), "create private retarget storage", failures)) return 1;
+				Inkeys::Window::Service service(64);
+				auto loadGate = std::make_shared<RetargetLoadGate>();
+				struct StopBeforeWindows
+				{
+					Inkeys::Window::Service& service;
+					RetargetLoadGate& gate;
+					~StopBeforeWindows() { gate.Release(); StopProduct(); service.StopAndJoin(); }
+				} stop{ service, *loadGate };
+
+				std::vector<Inkeys::Window::WindowSpec> specs;
+				// Setting 角色只借用独立 owner 线程和顶层测试 HWND，窗口过程与桌面目标相同。
+				for (const auto role : { Role::DrawpadPresentation, Role::Drawpad, Role::Setting })
+				{
+					const bool primary = role == Role::Drawpad || role == Role::Setting;
+					auto spec = MakeHiddenSpec(role, L"Inkeys.Draw3.Retarget." + std::to_wstring(GetCurrentProcessId()) +
+						(dcomp ? L".Composition." : L".Ulw.") + std::to_wstring(static_cast<int>(role)),
+						primary ? RetargetTestWindowProc : DefWindowProcW, role == Role::Setting ? 192 : 160, 120);
+					if (primary)
+					{
+						spec.x = role == Role::Setting ? 212 : 32;
+						spec.y = 32;
+						spec.exStyle = WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | (dcomp ? WS_EX_NOREDIRECTIONBITMAP : 0);
+						if (role == Role::Setting)
+							spec.created = [exStyle = spec.exStyle](HWND hwnd)
+							{
+								// Service 会为 Setting 强制安装 sizing frame。测试窗需要与交换链/ULW 像素一一对应。
+								if (!SetWindowLongPtrW(hwnd, GWL_STYLE, WS_POPUP | WS_CLIPCHILDREN) ||
+									!SetWindowLongPtrW(hwnd, GWL_EXSTYLE, exStyle) ||
+									!SetWindowPos(hwnd, nullptr, 212, 32, 192, 120, SWP_NOZORDER | SWP_FRAMECHANGED | SWP_NOACTIVATE))
+									throw std::runtime_error("retarget test popup frame");
+							};
+					}
+					specs.push_back(std::move(spec));
+				}
+				if (!Check(service.Start(std::move(specs)), "create desktop and independent whiteboard test HWNDs", failures)) return 1;
+				const HWND desktop = service.Handle(Role::Drawpad), board = service.Handle(Role::Setting);
+				const auto desktopTarget = TestDesktopTarget(service, desktop, service.Handle(Role::DrawpadPresentation));
+				const EnvironmentTarget boardTarget{ Workspace::Whiteboard, board, nullptr,
+					TargetPresentationKind::TransparentOverlay, service.WindowGeneration(Role::Setting) };
+				HostStyleCallbacks callbacks;
+				callbacks.context = &service;
+				callbacks.setExtendedStyleFlags = [](void* context, HWND hwnd, DWORD setMask, DWORD clearMask)
+				{
+					auto& windows = *static_cast<Inkeys::Window::Service*>(context);
+					for (const auto role : { Role::Drawpad, Role::Setting })
+						if (hwnd == windows.Handle(role)) return windows.SetExtendedStyleFlags(role, setMask, clearMask);
+					return false;
+				};
+				HostStartOptions options{ mode };
+				options.allowDirectComposition = dcomp;
+				options.enableHardwareAcceleration = dcomp;
+				options.inputPreference = InputPreference::MouseCompatibility;
+				options.enableHiddenTestContactInjection = true;
+				options.autoSaveRoot = root.path;
+				if (!StartProduct(desktopTarget, callbacks, options))
+				{
+					const auto failure = ProductHost().CanvasFallbackReport().lastAttemptFailure;
+					if (dcomp && (failure.starts_with("CreateSwapChainForComposition ") ||
+						failure.starts_with("DCompositionCreateDevice ")) &&
+						(failure.ends_with(FormatDiagnosticHResult(DXGI_ERROR_UNSUPPORTED)) ||
+						 failure.ends_with(FormatDiagnosticHResult(DXGI_ERROR_NOT_CURRENTLY_AVAILABLE)) ||
+						 failure.ends_with(FormatDiagnosticHResult(DWM_E_COMPOSITIONDISABLED))))
+					{
+						Report("SKIP", ("environment retarget DComp: " + failure).c_str());
+						continue;
+					}
+					Report("FAIL", ("start requested strict retarget backend: " + failure).c_str());
+					return 1;
+				}
+				Host& host = ProductHost();
+				if (!Check(host.RegisterEnvironmentTarget(boardTarget) && host.RuntimeSnapshot().presentationMode == mode &&
+					SetRetargetWindowVisible(desktop, true) && !IsWindowVisible(board), "register and show only desktop", failures))
+					return 1;
+				Bridge::ProductState drawingState;
+				drawingState.selectionMode = false;
+				PublishProductState(drawingState);
+				if (!Check(WaitUntil([&] { return !host.RuntimeSnapshot().selectionMode; }),
+					"real target begins in ink mode", failures)) return 1;
+
+				PresentationDescriptor descriptor;
+				descriptor.status = PresentationDescriptorStatus::StableSlideIds;
+				descriptor.provider = "PowerPoint";
+				descriptor.fullName = R"(C:\retarget\quick.pptx)";
+				descriptor.presentationName = "quick.pptx";
+				descriptor.applicationProcessId = static_cast<std::int32_t>(GetCurrentProcessId());
+				descriptor.slideShowHwnd = reinterpret_cast<std::intptr_t>(desktop);
+				descriptor.currentPage = 1;
+				descriptor.totalPage = 3;
+				descriptor.currentSlideId = 101;
+				descriptor.slideIds = { 101, 102, 103 };
+				descriptor.bindingRevision = 1;
+				const auto resolved = ResolvePresentationTarget(descriptor);
+				if (!Check(resolved.has_value(), "resolve PPT scene for retarget", failures)) return 1;
+				auto page = std::make_shared<Bridge::PresentationTarget>(*resolved);
+				page->sessionRevision = 17;
+				unsigned serial = 0;
+				std::optional<std::uint64_t> savedWhiteboardInk;
+				std::shared_ptr<const EnvironmentInkPixelsForTest> savedWhiteboardPixels;
+				std::array<std::uint8_t, 16> savedWhiteboardPage{};
+				EnvironmentSwitchStatus firstCold;
+				const auto exercise = [&](Workspace destination, Rollback rollback, bool rapid, bool leaveLoading)
+				{
+					const auto old = host.RuntimeSnapshot();
+					const HWND previous = old.environmentTarget.primary;
+					const HWND candidate = destination == Workspace::Whiteboard ? board : desktop;
+					auto snapshot = std::make_shared<const RetargetTestWindows>(RetargetTestWindows{
+						previous, candidate, IsWindowVisible(previous) != FALSE, IsWindowVisible(candidate) != FALSE });
+					auto restored = std::make_shared<std::atomic<std::shared_ptr<const void>>>();
+					EnvironmentSwitchRequest request;
+					request.id = ++serial;
+					request.destination = destination;
+					if (destination == Workspace::Presentation) request.presentation = page;
+					request.windowSnapshot = snapshot;
+					request.captureInkPixelsForTest = rapid || savedWhiteboardInk.has_value();
+					const bool probeQueue = destination == Workspace::Whiteboard && rollback == Rollback::None && !firstCold.id;
+					request.changed = [restored, probeQueue, &host](const EnvironmentSwitchStatus& state, std::shared_ptr<const void> payload)
+					{
+						// 停产已获确认、owner 尚未切换 HWND：把命令放进真实 Host 的窗口 FIFO。
+						if (probeQueue && state.step == Step::StartNewInput) host.QueueEnvironmentCommandsForTest();
+						if (state.step == Step::RestoreWindowSnapshot) restored->store(std::move(payload));
+					};
+					if (!Check(snapshot->previousVisible && !snapshot->candidateVisible,
+						"T0 records the visible old and hidden new targets", failures)) return false;
+					const auto fault = rollback == Rollback::A ? Step::PrepareHiddenFrame :
+						rollback == Rollback::B ? Step::ConfirmFrame : Step::Idle;
+					const bool started = fault == Step::Idle ? host.BeginEnvironmentSwitch(std::move(request)) :
+						host.BeginEnvironmentSwitchForTest(std::move(request), fault);
+					if (!Check(started, "retarget request accepted", failures)) return false;
+					bool shown = false, ready = false, productRollback = false, updated = false, ended = false;
+					std::uint64_t lastReply = 0;
+					std::optional<EnvironmentSwitchStatus> stale;
+					const auto deadline = std::chrono::steady_clock::now() + 50s;
+					while (std::chrono::steady_clock::now() < deadline && host.Running())
+					{
+						// 真实 Host 的启动线程就是 RTS owner。每轮最多等一个短周期，以便处理窗口侧回执。
+						host.ServiceInputOwnerRequests(5ms);
+						const auto status = host.QueryEnvironmentSwitch();
+						if (status.id != serial) continue;
+						if (leaveLoading && !ended && loadGate->started.load())
+						{
+							if (!Check(host.UpdateEnvironmentPresentation(serial, {}), "PPT ends while real LoadLane is outstanding", failures))
+								return false;
+							ended = true;
+						}
+						if (lastReply && lastReply == status.sequence) continue;
+						switch (status.step)
+						{
+						case Step::WaitShown:
+							if (!shown && !Check(!IsWindowVisible(candidate) && status.inputAdmissionBlocked &&
+								status.previousSessions == 1, "T2 holds old session and closes admission before showing", failures)) return false;
+							if (probeQueue)
+							{
+								const auto runtime = host.RuntimeSnapshot();
+								if (!Check(runtime.undoCommandCount == old.undoCommandCount + 1 &&
+									runtime.redoCommandCount == old.redoCommandCount + 1,
+									"commands queued before HWND rebind were both consumed after it", failures)) return false;
+							}
+							if (leaveLoading && !ended) break;
+							if (destination == Workspace::Whiteboard && savedWhiteboardInk)
+							{
+								// 先等目标页真正装入。随后 T3 请求新全帧，绘制线程的 sceneReady 还会等待视口补清。
+								const auto state = host.RuntimeSnapshot();
+								if (state.workspace != destination || state.whiteboardLoadPending || state.commandScenePending ||
+									!state.currentPageHasContent || state.activeCanvas.pageGuid != savedWhiteboardPage) break;
+							}
+							if (!Check(SetRetargetWindowVisible(candidate, true) && host.ReplyEnvironmentSwitch(status, true),
+								"show candidate then acknowledge T3", failures)) return false;
+							lastReply = status.sequence;
+							shown = true;
+							break;
+						case Step::WaitWindowReady:
+							if (!Check(shown && status.inputAdmissionBlocked && IsWindowVisible(candidate) &&
+								status.confirmation == Retarget::Confirmation::Confirmed, "visible complete frame confirmed before T5a", failures))
+								return false;
+							if (destination == Workspace::Whiteboard && rollback == Rollback::None)
+							{
+								const auto before = host.RuntimeSnapshot();
+								if (!Check(!before.presentationInputReady && DispatchRetargetStroke(previous) &&
+									DispatchRetargetStroke(candidate) && host.RuntimeSnapshot().inputDownPublished == before.inputDownPublished,
+									"both real HWNDs reject mouse Down until T5b", failures)) return false;
+							}
+							if (rapid && !updated)
+							{
+								auto middle = std::make_shared<Bridge::PresentationTarget>(*page);
+								middle->pageIndex = 1; middle->slideId = 102;
+								if (!Check(host.UpdateEnvironmentPresentation(serial, middle), "supersede first visible PPT page", failures))
+									return false;
+								stale = status;
+								updated = true;
+							}
+							else if (rapid && stale && host.RuntimeSnapshot().currentPageIndex == 1)
+							{
+								if (!Check(!host.ReplyEnvironmentSwitch(*stale, true) &&
+									host.UpdateEnvironmentPresentation(serial, page), "obsolete T5a cannot commit during PPT A-B-A", failures))
+									return false;
+								stale.reset();
+							}
+							else
+							{
+								if (rapid && !Check(!stale && host.RuntimeSnapshot().currentPageIndex == page->pageIndex,
+									"fresh T5a belongs to latest PPT page", failures)) return false;
+								if (!Check(SetRetargetWindowVisible(previous, false) &&
+									host.ReplyEnvironmentSwitch(status, rollback != Rollback::C),
+									"window preparation explicitly replies before T5b", failures)) return false;
+								ready = true;
+							}
+							lastReply = status.sequence;
+							break;
+						case Step::HideNewWindow:
+							if (!Check(rollback == Rollback::B && status.inputAdmissionBlocked &&
+								SetRetargetWindowVisible(candidate, false) && host.ReplyEnvironmentSwitch(status, true),
+								"B hides new HWND before reversing", failures)) return false;
+							productRollback = true; lastReply = status.sequence;
+							break;
+						case Step::RestoreWindowSnapshot:
+						{
+							const auto payload = restored->load();
+							if (!payload) break; // 查询状态可先于绘制线程的回调返回。
+							const auto receipt = std::static_pointer_cast<const RetargetTestWindows>(payload);
+							if (!Check(rollback == Rollback::C && receipt == snapshot && status.inputAdmissionBlocked &&
+								SetRetargetWindowVisible(receipt->candidate, receipt->candidateVisible) &&
+								SetRetargetWindowVisible(receipt->previous, receipt->previousVisible) &&
+								host.ReplyEnvironmentSwitch(status, true), "C restores exact T0 window snapshot before A", failures)) return false;
+							productRollback = true; lastReply = status.sequence;
+							break;
+						}
+						case Step::RolledBack:
+							return Check(rollback != Rollback::None && status.rollback == rollback && !status.inputAdmissionBlocked &&
+								host.RuntimeSnapshot().environmentTarget.primary == previous && host.RuntimeSnapshot().workspace == old.workspace &&
+								IsWindowVisible(previous) && !IsWindowVisible(candidate) && (rollback == Rollback::A || productRollback),
+								"rollback restores previous scene, input, and visible window", failures);
+						case Step::Committed:
+						{
+							const auto& gpu = status.gpu;
+							if (!Check(SameEnvironmentTarget(status.previousTarget, old.environmentTarget) &&
+								gpu.before.surface > 0 && gpu.before.sizeBytes > 0 && gpu.after.sizeBytes > 0 &&
+								gpu.released.surface == gpu.before.surface && gpu.previousSurfaceBytes == 0 &&
+								gpu.released.sizeBytes == gpu.before.sizeBytes &&
+								gpu.released.undoBytes == gpu.before.undo.bytes &&
+								gpu.released.compositionBytes == gpu.before.composition.bytes &&
+								gpu.released.overviewBytes == gpu.before.overviewBytes && gpu.after.overviewBytes == 0 &&
+								gpu.after.undo.pages == 0 && gpu.after.undo.bytes == 0 &&
+								gpu.after.composition.pages == 0 && gpu.after.composition.bytes == 0 &&
+								gpu.released.pendingRetire == status.retirementPending &&
+								(!status.retirementPending || (dcomp && status.previousSessions == 1)),
+								"T5b releases old target bytes and reports DComp retirement separately", failures)) return false;
+							if (!dcomp && !Check(!gpu.vramMiB.before && !gpu.vramMiB.after,
+								"WARP VRAM query is unavailable", failures)) return false;
+							if (dcomp && status.retirementPending) break;
+							if (old.workspace == Workspace::Whiteboard && rapid)
+							{
+								savedWhiteboardInk = status.previousInkHashForTest;
+								savedWhiteboardPixels = status.previousPixels;
+								savedWhiteboardPage = old.activeCanvas.pageGuid;
+								if (!Check(savedWhiteboardInk.has_value() && savedWhiteboardPixels, "sample real whiteboard ink before leaving", failures))
+									return false;
+							}
+							if (leaveLoading) loadGate->Release();
+							return Check(rollback == Rollback::None && ready && !status.inputAdmissionBlocked && !status.previousSessions &&
+								!status.retirementPending && host.RuntimeSnapshot().environmentTarget.primary == candidate &&
+								status.destination == (leaveLoading ? Workspace::Desktop : destination) &&
+								IsWindowVisible(candidate) && !IsWindowVisible(previous), "T5b opens new admission and retires old session", failures);
+						}
+						case Step::SafeFailure:
+							return Check(false, "unexpected safe failure in window self-test", failures);
+						default: break;
+						}
+					}
+					const auto final = host.QueryEnvironmentSwitch();
+					std::fprintf(stderr, "[Draw3RetargetTest] timeout/runtime-stop id=%llu step=%u seq=%llu\n",
+						static_cast<unsigned long long>(serial), static_cast<unsigned>(final.step),
+						static_cast<unsigned long long>(final.sequence));
+					return Check(false, "retarget reaches terminal state", failures);
+				};
+
+				for (const auto rollback : { Rollback::A, Rollback::B, Rollback::C, Rollback::None })
+					if (!exercise(Workspace::Whiteboard, rollback, false, false)) return 1;
+				// 白板 Bar 的样式确认属于另一独立准入条件，测试替身用当前页的真实令牌完成它。
+				if (!Check(WaitUntil([&]
+				{
+					const auto runtime = host.RuntimeSnapshot();
+					auto desired = host.ProductBridge().Snapshot();
+					const auto& token = runtime.whiteboardStyle;
+					if (runtime.workspace == Workspace::Whiteboard && DrawpadPresentationReady(desired, runtime) &&
+						token.hostGeneration == runtime.hostGeneration && token.generation == runtime.whiteboardGeneration &&
+						token.serial && token.page == runtime.currentPageIndex && token.backgroundRgb == runtime.whiteboardTheme.backgroundRgb &&
+						desired.whiteboardStyle != token)
+					{
+						desired.whiteboardStyle = token;
+						PublishProductState(desired);
+					}
+					return runtime.presentationInputReady;
+				}), "committed whiteboard and its acknowledged style admit input", failures)) return 1;
+				const auto beforeStroke = host.RuntimeSnapshot();
+				if (!Check(DispatchRetargetStroke(desktop) && host.RuntimeSnapshot().inputDownPublished == beforeStroke.inputDownPublished &&
+					DispatchRetargetStroke(board) && WaitUntil([&]
+					{
+						const auto runtime = host.RuntimeSnapshot();
+						return runtime.inputDownPublished == beforeStroke.inputDownPublished + 1 && runtime.currentPageHasContent &&
+							runtime.contentRevision > beforeStroke.contentRevision && runtime.presentedContentRevision == runtime.contentRevision;
+					}), "real mouse producer writes only on the committed new target", failures)) return 1;
+				GraphicsDeviceResources referenceDevice;
+				if (!Check(InitializeGraphicsDevice(referenceDevice, options.enableHardwareAcceleration, options.allowWarpFallback),
+					"create offscreen device for retarget raster comparisons", failures)) return 1;
+				for (unsigned pass = 0; pass < 2; ++pass)
+				{
+					if (!exercise(Workspace::Presentation, Rollback::None, pass == 0, false)) return 1;
+					// 未确认的写入可使 CPU 页暂留。每次从真实文件独立冷读，不能把热页返回算作冷读证据。
+					std::optional<InkStroke> pen;
+					if (!Check(WaitUntil([&] { pen = ReadRetargetPen(root.path, savedWhiteboardPage); return pen.has_value(); }),
+						"read the committed pen from its whiteboard UInk page", failures)) return 1;
+					if (!exercise(Workspace::Whiteboard, Rollback::None, false, false)) return 1;
+					const auto returned = host.QueryEnvironmentSwitch();
+					const auto& pixels = returned.firstFullPixels;
+					if (!Check(returned.firstFullInkHashForTest && pixels, "capture nonempty returned L2", failures))
+					{
+						ReportRetargetInkMismatch(pass ? firstCold.firstFullPixels.get() : savedWhiteboardPixels.get(), returned, pen);
+						return 1;
+					}
+					const auto tile = ReplayRetargetRaster(referenceDevice, *pen, kCompositionTileSize, kCompositionTileSize,
+						pixels->width, pixels->height);
+					if (!Check(tile && tile->pixels == pixels->pixels,
+						"returned frame matches a fresh cold tile replay of the saved page", failures))
+						ReportRetargetInkMismatch(tile ? &*tile : nullptr, returned, pen);
+					if (pass == 0)
+					{
+						firstCold = returned;
+						const auto& live = *savedWhiteboardPixels;
+						if (live.width != pixels->width || live.height != pixels->height || live.pixels != pixels->pixels)
+						{
+							const auto viewport = ReplayRetargetRaster(referenceDevice, *pen, live.width, live.height, live.width, live.height);
+							const bool sameViewportRaster = viewport && viewport->pixels == live.pixels;
+							const bool withinBound = RetargetRasterDifferenceWithinBound(live, *pixels);
+							if (!Check(sameViewportRaster && withinBound,
+								"live ink and cold replay differ only by bounded, independently reproduced raster coverage", failures))
+							{
+								std::fprintf(stderr, "[Draw3RetargetTest] viewportReferenceMatch=%d withinBound=%d\n", sameViewportRaster, withinBound);
+								ReportRetargetInkMismatch(&live, returned, pen);
+							}
+						}
+					}
+					else
+					{
+						const auto& first = *firstCold.firstFullPixels;
+						if (!Check(first.width == pixels->width && first.height == pixels->height && first.pixels == pixels->pixels,
+							"consecutive cold returns reproduce identical ink pixels", failures))
+							ReportRetargetInkMismatch(&first, returned, pen);
+					}
+				}
+				if (failures) return 1;
+				// 使用新文稿键，确保真实存储 worker 执行冷加载；放行前事务必须能离开该页。
+				descriptor.fullName = R"(C:\retarget\loading.pptx)";
+				descriptor.presentationName = "loading.pptx";
+				const auto cold = ResolvePresentationTarget(descriptor);
+				if (!Check(cold && cold->key != page->key, "derive separate cold PPT lane", failures)) return 1;
+				page = std::make_shared<Bridge::PresentationTarget>(*cold);
+				page->sessionRevision = 18;
+				host.SetEnvironmentLoadHookForTest([loadGate] { loadGate->BeforeLoad(); });
+				if (!exercise(Workspace::Presentation, Rollback::None, false, true)) return 1;
+				if (!Check(WaitUntil([&]
+				{
+					const auto persistence = host.HiddenPersistenceSnapshot();
+					const auto runtime = host.RuntimeSnapshot();
+					return persistence && !persistence->presentationOutstanding &&
+						runtime.workspace == Workspace::Desktop && !runtime.presentationReady;
+				}), "late load settles outside the committed desktop scene", failures)) return 1;
+				Report("PASS", dcomp ? "environment retarget DComp" : "environment retarget ULW");
+			}
+		}
+		catch (const std::exception& error) { Report("FAIL", error.what()); return 1; }
+		return failures == 0 ? 0 : 1;
+	}
+
 	int RunAuxiliaryPresentationResourceLifecycleTest() noexcept
 	{
 		int failures = 0;
@@ -3100,7 +5736,6 @@ namespace Inkeys::Drawing::Draw3
 			const auto suffix = std::to_wstring(GetCurrentProcessId());
 			std::vector<Inkeys::Window::WindowSpec> specs;
 			for (const auto role : { Inkeys::Window::WindowRole::MagnifierHost,
-				Inkeys::Window::WindowRole::Freeze,
 				Inkeys::Window::WindowRole::DrawpadPresentation,
 				Inkeys::Window::WindowRole::Drawpad })
 				// Drawpad 须与产品一样经 DrawpadMsgCallback 转发：Host 的触控板/鼠标 owner 启停握手靠它确认，
@@ -3135,7 +5770,7 @@ namespace Inkeys::Drawing::Draw3
 				options.allowDirectComposition = false;
 				options.enableHardwareAcceleration = false;
 				options.initializeAuxiliaryForUlw = true; // 产品 ULW 不用辅助窗；这里只借 ULW 环境验证辅助读回生命周期。
-				if (!Check(presentation.Initialize(drawpad, auxiliary, graphics, renderer, size, size,
+				if (!Check(presentation.Initialize(TestDesktopTarget(service, drawpad, auxiliary), graphics, renderer, size, size,
 					{ &style, &ApplyDrawpadStyle }, options),
 					"auxiliary lifecycle initializes production presenter", failures)) return 1;
 				Check(presentation.AuxiliaryReadbackPayloadBytes() == 0 &&
@@ -3223,7 +5858,7 @@ namespace Inkeys::Drawing::Draw3
 			options.allowDirectComposition = false;
 			options.enableHardwareAcceleration = false;
 			const HostStyleCallbacks callbacks{ &style, &ApplyDrawpadStyle };
-			if (!Check(StartProduct(drawpad, auxiliary, callbacks, options),
+			if (!Check(StartProduct(TestDesktopTarget(service, drawpad, auxiliary), callbacks, options),
 				"start real ULW single-window Host", failures)) return 1;
 			const auto waitForPrimary = [](bool selection)
 			{
@@ -3365,6 +6000,7 @@ namespace Inkeys::Drawing::Draw3
 					unavailable ? "hardware-fl11-unavailable" : "device-initialization-failed");
 				return unavailable ? 3 : 1;
 			}
+			if (!Check(ValidateD2DInterop(driver, owner.window), "UI3 / Draw3 D2D interop and device recovery", failures)) return 1;
 			std::fprintf(stderr, "[Draw3PixelTest] driver=%s status=ready feature=0x%X\n", driverName, actualLevel);
 			D3D11_FEATURE_DATA_D3D11_OPTIONS options = {};
 			const HRESULT optionsResult = device->CheckFeatureSupport(D3D11_FEATURE_D3D11_OPTIONS,
@@ -5478,8 +8114,6 @@ namespace Inkeys::Drawing::Draw3
 			std::vector<Inkeys::Window::WindowSpec> specs;
 			specs.push_back(MakeHiddenSpec(Inkeys::Window::WindowRole::MagnifierHost,
 				L"Inkeys.Draw3.Hidden.Magnifier." + suffix, DefWindowProcW, 320, 240));
-			specs.push_back(MakeHiddenSpec(Inkeys::Window::WindowRole::Freeze,
-				L"Inkeys.Draw3.Hidden.Freeze." + suffix, DefWindowProcW, 320, 240));
 			specs.push_back(MakeHiddenSpec(Inkeys::Window::WindowRole::DrawpadPresentation,
 				L"Inkeys.Draw3.Hidden.Presentation." + suffix, DefWindowProcW, 320, 240));
 			specs.push_back(MakeHiddenSpec(Inkeys::Window::WindowRole::Drawpad,
@@ -5498,7 +8132,7 @@ namespace Inkeys::Drawing::Draw3
 			const HostStyleCallbacks callbacks{ &style, &ApplyDrawpadStyle };
 			HostStartOptions options{ HostPresentationMode::UlwDirtyRect };
 			options.allowDirectComposition = false;
-			if (!Check(StartProduct(drawpad, presentation, callbacks, options),
+			if (!Check(StartProduct(TestDesktopTarget(service, drawpad, presentation), callbacks, options),
 				"U3H03 defaultoff real Host starts", failures)) return 1;
 			const auto off = ProductHost().RuntimeSnapshot();
 			const auto offPath = output / L"defaultoff.json";
@@ -5513,7 +8147,7 @@ namespace Inkeys::Drawing::Draw3
 			for (const std::size_t invalidCapacity : { std::size_t{ 0 }, std::size_t{ 32769 } })
 			{
 				options.runtimeMetricsMaximumSamples = invalidCapacity;
-				if (!Check(StartProduct(drawpad, presentation, callbacks, options),
+				if (!Check(StartProduct(TestDesktopTarget(service, drawpad, presentation), callbacks, options),
 					"U3H04 invalid metrics capacity preserves product startup", failures)) return 1;
 				const auto unavailable = ProductHost().RuntimeSnapshot().runtimeMetrics;
 				StopProduct();
@@ -5537,7 +8171,7 @@ namespace Inkeys::Drawing::Draw3
 			for (unsigned run = 1; run <= 2; ++run)
 			{
 				options.runtimeMetricsMaximumSamples = run == 1 ? 128 : 32768;
-				if (!Check(StartProduct(drawpad, presentation, callbacks, options),
+				if (!Check(StartProduct(TestDesktopTarget(service, drawpad, presentation), callbacks, options),
 					"U3H05 metrics-on real Host starts", failures)) return 1;
 				const auto initial = ProductHost().RuntimeSnapshot().runtimeMetrics;
 				const auto livePath = output / (run == 1 ? L"live-one.json" : L"live-two.json");
@@ -5624,7 +8258,7 @@ namespace Inkeys::Drawing::Draw3
 				if (failures) return 1; // 本 run 报告读取结束后才建立下一 Session。
 			}
 			const auto failedPath = output / L"failed-start.json";
-			Check(!StartProduct(nullptr, presentation, callbacks, options) &&
+			Check(!StartProduct(TestDesktopTarget(service, nullptr, presentation), callbacks, options) &&
 				ProductHost().RuntimeSnapshot().runtimeMetrics.startupFailed &&
 				!ProductHost().WriteRuntimeMetrics(failedPath.c_str()) && absent(failedPath),
 				"U3H10 failed Start cannot export the previous sealed run", failures);
@@ -5638,6 +8272,268 @@ namespace Inkeys::Drawing::Draw3
 		}
 		if (failures == 0) Report("PASS", "U3H real Host metrics lifecycle smoke");
 		return failures == 0 ? 0 : 1;
+	}
+
+	int RunHiddenCursorLayerFrameTest(const Targets::EnvironmentTarget& target, bool manual)
+	{
+		ContactInputCoordinator input;
+		WindowController window;
+		GraphicsDeviceResources graphics;
+		InkRenderer renderer;
+		auto sessions = std::make_shared<TargetPresentationSessions>();
+		int failures = 0;
+		if (!Check(window.AttachExternal(target.primary) && InitializeGraphicsDevice(graphics),
+			"attach hidden layer drawing fixture", failures)) return 1;
+		const auto size = window.Size();
+		TransparentPresentationOptions options;
+		options.requiredMode = manual ? TransparentPresentMode::UlwDirtyRect : TransparentPresentMode::DirectCompositionVisualTree;
+		options.requireMode = true;
+		options.enableWaitableWait = true;
+		TransparentPresentationCallbacks callbacks;
+		callbacks.setExtendedStyleFlags = [](void*, HWND hwnd, DWORD set, DWORD clear)
+		{
+			SetLastError(ERROR_SUCCESS);
+			const auto previous = SetWindowLongPtrW(hwnd, GWL_EXSTYLE,
+				(GetWindowLongPtrW(hwnd, GWL_EXSTYLE) | set) & ~LONG_PTR(clear));
+			return previous != 0 || GetLastError() == ERROR_SUCCESS;
+		};
+		if (!Check(sessions->Create(target, graphics, renderer, size.width, size.height, callbacks, options),
+			"create requested presentation for drawing loop", failures)) return 1;
+		window.SetInputCoordinator(&input);
+		window.SetGpuTransparentComposition(!manual);
+		window.SetSelectionMode(false);
+		window.SetActiveTool(DrawingTool::Pen);
+		window.SetAutoSaveEnabled(false);
+		window.SetCrashRecoverInkEnabled(false);
+
+		const auto timestamp = [] { LARGE_INTEGER now{}; QueryPerformanceCounter(&now); return now.QuadPart; };
+		const auto hover = [&](POINT pt)
+		{
+			DrawingCursorSample pen{};
+			pen.x = float(pt.x);
+			pen.y = float(pt.y);
+			pen.qpc = timestamp();
+			pen.valid = true;
+			window.PublishPenCursorSample(pen);
+		};
+		const auto touch = [&](unsigned id, POINT pt, ContactPhase phase)
+		{
+			ContactSnapshot sample{};
+			sample.position = {float(pt.x), float(pt.y)};
+			sample.qpc = timestamp();
+			sample.source.kind = SpeedEraser::SourceKind::Touch;
+			sample.phase = phase;
+			if (phase == ContactPhase::Move) return input.PublishMove(1, id, sample);
+			if (phase == ContactPhase::Down)
+			{
+				window.NotifyTouchContactBegin();
+				return input.PublishDown(1, id, InputDeviceType::Touch, sample);
+			}
+			window.NotifyTouchContactEnd();
+			return input.PublishUp(1, id, sample);
+		};
+		const POINT left{size.width / 5, size.height / 3}, right{size.width * 4 / 5, size.height * 2 / 3};
+		const POINT moved{size.width / 2, left.y};
+		constexpr LONG panDistance = 4;
+		enum class Step { Initial, HoverHeld, Move, QuietHover, Intersect, Pan, TwoTouches, ContactMove, Release, Done };
+		Step step = Step::Initial;
+		std::uint64_t previousRevision = 0, movementPixels = 0;
+		bool observedCanvasDraw = false;
+		auto& presenter = sessions->Active();
+		std::uint64_t previousLayerCommits = 0, previousCanvasSequence = 0;
+		RECT movedBounds{};
+		std::atomic_bool idleEntered = false, resumeHover = false;
+		unsigned unsolicitedWakes = 0;
+		CursorLayerFrameProbe probe;
+		probe.idleWait = [&](bool entering)
+		{
+			if (step != Step::QuietHover) return;
+			if (entering) idleEntered.store(true, std::memory_order_release);
+			else if (!resumeHover.load(std::memory_order_acquire)) ++unsolicitedWakes;
+		};
+		// 只冻结光标刷新时钟。输入 QPC、实际绘制和 GPU 提交继续运行，慢机器也能覆盖同一周期。
+		probe.clockMs = GetQpcTimeMilliseconds();
+		probe.observe = [&](const CommittedLayer& layer, std::uint64_t pixels, bool scrolled)
+		{
+			const auto at = [&](POINT pt)
+			{
+				return std::find_if(layer.tiles.begin(), layer.tiles.end(), [&](const LayerTile& tile)
+					{ return tile.visible && PtInRect(&tile.bounds, pt); });
+			};
+			if (manual)
+			{
+				if (step == Step::Initial && pixels && at(left) != layer.tiles.end())
+				{
+					previousRevision = layer.revision;
+					previousCanvasSequence = presenter.CommittedPresentCount();
+					// 同一光标周期内同时污染画布并移动光标，下一轮必须合并提交。
+					probe.canvasDirty = {left.x, left.y, left.x + 1, left.y + 1};
+					hover(right);
+					window.RequestDrawingCursorRender();
+					step = Step::Move;
+				}
+				else if (step == Step::Move)
+				{
+					Check(pixels && presenter.CommittedPresentCount() == previousCanvasSequence + 1 &&
+						layer.revision != previousRevision && at(right) != layer.tiles.end(),
+						"one ULW drawing-loop submission publishes mixed canvas and cursor damage", failures);
+					step = Step::Done;
+					window.RequestExit();
+				}
+				return;
+			}
+			switch (step)
+			{
+			case Step::Initial:
+				observedCanvasDraw |= pixels > 0;
+				if (!observedCanvasDraw || layer.tiles.size() != 1 || at(left) == layer.tiles.end()) break;
+				previousRevision = layer.revision;
+				previousLayerCommits = presenter.LayerCommitCount();
+				hover(right);
+				step = Step::HoverHeld;
+				break;
+			case Step::HoverHeld:
+				movementPixels += pixels;
+				Check(layer.revision == previousRevision && presenter.LayerCommitCount() == previousLayerCommits &&
+					at(left) != layer.tiles.end(), "second hover in one refresh does not submit", failures);
+				probe.clockMs += 1000.0;
+				window.RequestDrawingCursorRender();
+				step = Step::Move;
+				break;
+			case Step::Move:
+				// 收集移动请求至成功 Commit 的每一帧，节流期间误重画画布也不能漏过。
+				movementPixels += pixels;
+				if (layer.revision == previousRevision || layer.tiles.size() != 1 || at(right) == layer.tiles.end()) break;
+				Check(movementPixels == 0, "moving the committed DComp cursor composes zero canvas pixels", failures);
+				if (presenter.EffectiveState().waitableWait)
+					Check(probe.latencyWait == FrameLatencyWaitState::NotApplicable,
+						"upper-only cursor commit does not acquire a canvas latency token", failures);
+				probe.clockMs += 1000.0; // 允许休眠前的末帧到期，随后保持悬停不动。
+				step = Step::QuietHover;
+				break;
+			case Step::QuietHover:
+				if (!resumeHover.load(std::memory_order_acquire)) break;
+				Check(idleEntered.load(std::memory_order_acquire) && unsolicitedWakes == 0,
+					"stationary visible cursor has zero wakes before external input", failures);
+				previousRevision = layer.revision;
+				previousCanvasSequence = presenter.ScrollReceipt().sequence;
+				probe.canvasDirty = {right.x, right.y, right.x + 1, right.y + 1};
+				window.RequestDrawingCursorRender();
+				step = Step::Intersect;
+				break;
+			case Step::Intersect:
+			{
+				const auto summary = presenter.LastFrameOverlaySummary();
+				Check(presenter.ScrollReceipt().sequence == previousCanvasSequence + 1 && pixels == 1 &&
+					summary.count == 1 && summary.redrawCount == 0 && layer.revision == previousRevision &&
+					at(right) != layer.tiles.end(), "one canvas pixel under the cursor neither expands nor repaints it", failures);
+				previousCanvasSequence = presenter.ScrollReceipt().sequence;
+				probe.viewportDeltaX = panDistance;
+				window.RequestDrawingCursorRender();
+				step = Step::Pan;
+				break;
+			}
+			case Step::Pan:
+				// 夹具画布小于一个合成瓦片：露出条带所在瓦片未就绪时其可见部分就是整个视口，合成面积不能作为判据。
+				// 直接断言平移规划没有把光标登记为不可滚动叠加物，并确实带滚动矩形提交。
+				Check(presenter.ScrollReceipt().sequence == previousCanvasSequence + 1 && scrolled &&
+					probe.panOverlayPixels == 0 &&
+					layer.tiles.size() == 1 && at(right) != layer.tiles.end(),
+					"integer pan with a visible cursor presents a scroll rect and plans no unscrollable cursor bounds", failures);
+				previousCanvasSequence = presenter.ScrollReceipt().sequence;
+				probe.clockMs += 1000.0; // Down 进入新周期，紧接的 Move 仍在这个周期内。
+				window.ClearPenCursorSample();
+				if (!Check(touch(11, left, ContactPhase::Down) && touch(22, right, ContactPhase::Down), "inject two independent touch contacts", failures))
+					window.RequestExit();
+				step = Step::TwoTouches;
+				break;
+			case Step::TwoTouches:
+			{
+				if (layer.tiles.size() != 2) break;
+				const auto a = at(left), b = at(right);
+				const auto compact = [&](const LayerTile& tile)
+				{
+					return tile.capacity.cx >= tile.bounds.right - tile.bounds.left &&
+						tile.capacity.cy >= tile.bounds.bottom - tile.bounds.top &&
+						tile.capacity.cx < right.x - left.x && tile.capacity.cy < size.height / 2;
+				};
+				Check(a != layer.tiles.end() && b != layer.tiles.end() && a != b && compact(*a) && compact(*b),
+					"two separated touch points submit two localized cursor textures", failures);
+				Check(pixels > 0 && presenter.ScrollReceipt().sequence > previousCanvasSequence,
+					"touch down commits the first contact canvas frame", failures);
+				if (a != layer.tiles.end())
+				{
+					movedBounds = a->bounds;
+					OffsetRect(&movedBounds, moved.x - left.x, moved.y - left.y);
+				}
+				previousCanvasSequence = presenter.ScrollReceipt().sequence;
+				previousRevision = layer.revision;
+				if (!Check(touch(11, moved, ContactPhase::Move), "move the first active contact", failures))
+					window.RequestExit();
+				step = Step::ContactMove;
+				break;
+			}
+			case Step::ContactMove:
+			{
+				// 第一笔的下一次画布提交必须携带新位置，不能等到再下一帧才检查。
+				if (presenter.ScrollReceipt().sequence == previousCanvasSequence) break;
+				const auto tile = at(moved);
+				Check(presenter.ScrollReceipt().sequence == previousCanvasSequence + 1 && pixels > 0 &&
+					layer.revision != previousRevision && layer.tiles.size() == 2 && tile != layer.tiles.end() &&
+					EqualRect(&tile->bounds, &movedBounds) && at(right) != layer.tiles.end(),
+					"second contact canvas frame in one refresh commits the latest cursor position", failures);
+				previousRevision = layer.revision;
+				if (!Check(touch(11, moved, ContactPhase::Up) && touch(22, right, ContactPhase::Up), "release both touch contacts", failures))
+					window.RequestExit();
+				step = Step::Release;
+				break;
+			}
+			case Step::Release:
+				if (layer.revision != previousRevision && layer.tiles.empty())
+				{
+					step = Step::Done;
+					window.RequestExit();
+				}
+				break;
+			case Step::Done: break;
+			}
+		};
+		DrawingControllerRuntimeObserver observer;
+		observer.cursorLayerFrame = &probe;
+		RuntimeMetricsSession metrics(128);
+		DrawingController controller(input, window, renderer, sessions, CreateStrokeModelConfiguration(96), observer, &metrics);
+		CursorSettings settings;
+		settings.tablet = settings.touch = CursorStyle::Dot;
+		controller.SetCursorSettings(settings);
+		controller.SetGeneralDrawingOptions(true, InkPredictionMode::Disabled);
+		controller.SetMultiTouchToolOptions(kMultiTouchToolPen);
+		controller.SetInterruptedStrokeReconnectEnabled(false);
+		controller.ClearCanvas();
+		hover(left);
+		window.RequestFullPresent();
+		// 即便回归使绘制线程直接进入空闲等待，也能退出并报告未到达的步骤。
+		std::jthread timeout([&](std::stop_token stop)
+		{
+			const auto deadline = std::chrono::steady_clock::now() + 15s;
+			while (!stop.stop_requested() && std::chrono::steady_clock::now() < deadline)
+			{
+				if (idleEntered.load(std::memory_order_acquire) && !resumeHover.load(std::memory_order_relaxed))
+				{
+					// 从真正进入无限等待开始观测，跨过多个显示周期；通过次数判断，不比较耗时。
+					std::this_thread::sleep_for(150ms);
+					resumeHover.store(true, std::memory_order_release);
+					window.RequestDrawingCursorRender();
+				}
+				else std::this_thread::sleep_for(10ms);
+			}
+			if (!stop.stop_requested()) window.RequestExit();
+		});
+		controller.Run();
+		timeout.request_stop();
+		timeout.join();
+		if (!Check(step == Step::Done, "drawing loop observes hover, move, two touches and final tile release", failures))
+			std::fprintf(stderr, "[Draw3Layers] cursor frame stopped at step=%u\n", static_cast<unsigned>(step));
+		return failures ? 1 : 0;
 	}
 
 	int RunHiddenWindowIntegrationTest(bool eraserOnly) noexcept
@@ -5661,8 +8557,6 @@ namespace Inkeys::Drawing::Draw3
 				std::vector<Inkeys::Window::WindowSpec> specs;
 				specs.push_back(MakeHiddenSpec(Inkeys::Window::WindowRole::MagnifierHost,
 					L"Inkeys.Draw3.Hidden.Magnifier." + suffix, DefWindowProcW, 320, 240));
-				specs.push_back(MakeHiddenSpec(Inkeys::Window::WindowRole::Freeze,
-					L"Inkeys.Draw3.Hidden.Freeze." + suffix, DefWindowProcW, 320, 240));
 				specs.push_back(MakeHiddenSpec(
 					Inkeys::Window::WindowRole::DrawpadPresentation,
 					L"Inkeys.Draw3.Hidden.Presentation." + suffix,
@@ -5680,25 +8574,23 @@ namespace Inkeys::Drawing::Draw3
 			if (!Check(service.Start(makeSpecs(dcompAvailable)), "start initial hidden Window Service", failures))
 				return 1;
 			const HWND dcompMagnifierHost = service.Handle(Inkeys::Window::WindowRole::MagnifierHost);
-			const HWND dcompFreeze = service.Handle(Inkeys::Window::WindowRole::Freeze);
 			const HWND dcompPresentation = service.Handle(
 				Inkeys::Window::WindowRole::DrawpadPresentation);
 			const HWND dcompDrawpad = service.Handle(Inkeys::Window::WindowRole::Drawpad);
-			Check(dcompMagnifierHost && dcompFreeze && dcompPresentation && dcompDrawpad,
+			Check(dcompMagnifierHost && dcompPresentation && dcompDrawpad,
 				"initial hidden HWND creation", failures);
-			Check(!IsWindowVisible(dcompMagnifierHost) && !IsWindowVisible(dcompFreeze) &&
+			Check(!IsWindowVisible(dcompMagnifierHost) &&
 				!IsWindowVisible(dcompPresentation) && !IsWindowVisible(dcompDrawpad),
 				"initial HWND creation never shows UI", failures);
 
 			if(eraserOnly)
 			{
-				RunMode(service,styleContext,dcompMagnifierHost,dcompFreeze,dcompDrawpad,dcompPresentation,
+				RunMode(service,styleContext,dcompMagnifierHost,dcompDrawpad,dcompPresentation,
 					HostPresentationMode::Automatic,dcompAvailable,false,false,failures,true);
 				StopProduct();
 				service.StopAndJoin();
 				if(!Check(service.Start(makeSpecs(false)),"fresh ULW eraser service",failures))return 1;
 				RunMode(service,styleContext,service.Handle(Inkeys::Window::WindowRole::MagnifierHost),
-					service.Handle(Inkeys::Window::WindowRole::Freeze),
 					service.Handle(Inkeys::Window::WindowRole::Drawpad),
 					service.Handle(Inkeys::Window::WindowRole::DrawpadPresentation),
 					HostPresentationMode::UlwDirtyRect,false,false,false,failures,true);
@@ -5730,7 +8622,7 @@ namespace Inkeys::Drawing::Draw3
 				options.requiredMode = TransparentPresentMode::DirectCompositionVisualTree;
 				options.enableHardwareAcceleration = false;
 				options.enableWaitableWait = false;
-				if (Check(presentation.Initialize(dcompDrawpad, dcompPresentation, graphics, renderer,
+				if (Check(presentation.Initialize(TestDesktopTarget(service, dcompDrawpad, dcompPresentation), graphics, renderer,
 					320, 240, { &styleContext, &ApplyDrawpadStyle }, options),
 					"DComp dirty-rect test initializes the real swap chain", failures))
 				{
@@ -5762,11 +8654,11 @@ namespace Inkeys::Drawing::Draw3
 				}
 				presentation.Shutdown();
 			}
-			RunMode(service, styleContext, dcompMagnifierHost, dcompFreeze, dcompDrawpad,
+			RunMode(service, styleContext, dcompMagnifierHost, dcompDrawpad,
 				dcompPresentation,
 				HostPresentationMode::Automatic, dcompAvailable, true, false, failures);
 			if (dcompAvailable)
-				RunMode(service, styleContext, dcompMagnifierHost, dcompFreeze, dcompDrawpad,
+				RunMode(service, styleContext, dcompMagnifierHost, dcompDrawpad,
 					dcompPresentation,
 					HostPresentationMode::DirectCompositionVisualTree, true, false, false, failures);
 			if (dcompAvailable)
@@ -5784,7 +8676,7 @@ namespace Inkeys::Drawing::Draw3
 					const HostStyleCallbacks callbacks{ &styleContext, &ApplyDrawpadStyle };
 					HostStartOptions legacyOnDcompOptions{ HostPresentationMode::UlwDirtyRect };
 					legacyOnDcompOptions.allowDirectComposition = false;
-					Check(!StartProduct(dcompDrawpad, dcompPresentation, callbacks,
+					Check(!StartProduct(TestDesktopTarget(service, dcompDrawpad, dcompPresentation), callbacks,
 						legacyOnDcompOptions),
 						"legacy presenter rejects immutable DComp HWND", failures);
 					Check(!ProductRunning() && !ProductFirstFrameReady(),
@@ -5793,7 +8685,7 @@ namespace Inkeys::Drawing::Draw3
 			}
 			StopProduct();
 			service.StopAndJoin();
-			Check(!IsWindow(dcompMagnifierHost) && !IsWindow(dcompFreeze) &&
+			Check(!IsWindow(dcompMagnifierHost) &&
 				!IsWindow(dcompPresentation) && !IsWindow(dcompDrawpad),
 				"Window Service destroys initial hidden HWNDs", failures);
 
@@ -5801,16 +8693,15 @@ namespace Inkeys::Drawing::Draw3
 			if (!Check(service.Start(makeSpecs(false)), "start legacy-compatible hidden Window Service", failures))
 				return 1;
 			const HWND legacyMagnifierHost = service.Handle(Inkeys::Window::WindowRole::MagnifierHost);
-			const HWND legacyFreeze = service.Handle(Inkeys::Window::WindowRole::Freeze);
 			const HWND legacyPresentation = service.Handle(
 				Inkeys::Window::WindowRole::DrawpadPresentation);
 			const HWND legacyDrawpad = service.Handle(Inkeys::Window::WindowRole::Drawpad);
-			Check(legacyMagnifierHost && legacyFreeze && legacyPresentation && legacyDrawpad,
+			Check(legacyMagnifierHost && legacyPresentation && legacyDrawpad,
 				"hidden legacy HWND creation", failures);
-			Check(!IsWindowVisible(legacyMagnifierHost) && !IsWindowVisible(legacyFreeze) &&
+			Check(!IsWindowVisible(legacyMagnifierHost) &&
 				!IsWindowVisible(legacyPresentation) && !IsWindowVisible(legacyDrawpad),
 				"legacy HWND creation never shows UI", failures);
-			RunMode(service, styleContext, legacyMagnifierHost, legacyFreeze, legacyDrawpad,
+			RunMode(service, styleContext, legacyMagnifierHost, legacyDrawpad,
 				legacyPresentation,
 				HostPresentationMode::Automatic, false, false, false, failures);
 			const HostStyleCallbacks legacyCallbacks{ &styleContext, &ApplyDrawpadStyle };
@@ -5821,7 +8712,7 @@ namespace Inkeys::Drawing::Draw3
 			{
 				if (disabledMode == HostPresentationMode::DwmBlurBehind && IsWin7DwmAvailable())
 				{
-					RunMode(service, styleContext, legacyMagnifierHost, legacyFreeze, legacyDrawpad,
+					RunMode(service, styleContext, legacyMagnifierHost, legacyDrawpad,
 						legacyPresentation, disabledMode, false, false, false, failures);
 					continue;
 				}
@@ -5832,7 +8723,7 @@ namespace Inkeys::Drawing::Draw3
 					legacyDrawpad, MICROSOFT_TABLETPENSERVICE_PROPERTY);
 				HostStartOptions disabledOptions{ disabledMode };
 				disabledOptions.allowDirectComposition = false;
-				Check(!StartProduct(legacyDrawpad, legacyPresentation, legacyCallbacks,
+				Check(!StartProduct(TestDesktopTarget(service, legacyDrawpad, legacyPresentation), legacyCallbacks,
 					disabledOptions), "forced DWM presenter is disabled", failures);
 				Check(!ProductRunning() && !ProductFirstFrameReady(),
 					"rejected DWM startup fully stops Draw3 host", failures);
@@ -5843,12 +8734,12 @@ namespace Inkeys::Drawing::Draw3
 					"rejected DWM startup preserves HWND style and tablet property", failures);
 				StopProduct();
 			}
-			RunMode(service, styleContext, legacyMagnifierHost, legacyFreeze, legacyDrawpad,
+			RunMode(service, styleContext, legacyMagnifierHost, legacyDrawpad,
 				legacyPresentation,
 				HostPresentationMode::UlwDirtyRect, false, true, true, failures);
 			StopProduct();
 			service.StopAndJoin();
-			Check(!IsWindow(legacyMagnifierHost) && !IsWindow(legacyFreeze) &&
+			Check(!IsWindow(legacyMagnifierHost) &&
 				!IsWindow(legacyPresentation) && !IsWindow(legacyDrawpad),
 				"Window Service destroys legacy-compatible hidden HWNDs", failures);
 		}
@@ -5861,7 +8752,7 @@ namespace Inkeys::Drawing::Draw3
 		if (failures == 0) Report("PASS", "all hidden integration checks");
 		return failures == 0 ? 0 : 1;
 	}
-	int RunShapeFocusHiddenTest() noexcept
+	int RunShapeFocusHiddenTest(bool routedInputOnly) noexcept
 	{
 		_CrtSetReportMode(_CRT_WARN, _CRTDBG_MODE_FILE);
 		_CrtSetReportFile(_CRT_WARN, _CRTDBG_FILE_STDERR);
@@ -5878,6 +8769,14 @@ namespace Inkeys::Drawing::Draw3
 		{
 			Inkeys::Window::Service service(64);
 			StyleContext style{ &service };
+			struct ShapeFocusObservation
+			{
+				std::atomic_uint acceptedStrokes{0};
+				std::atomic_bool contactActive{false};
+			} observation; // 回调上下文须活到 stopGuard 完成。
+			std::atomic<uint64_t> committedEditorHitGeneration{0};
+			ShapeFocusTestProbe focusProbe;
+
 			struct StopBeforeWindowDestruction
 			{
 				Inkeys::Window::Service& service;
@@ -5887,12 +8786,10 @@ namespace Inkeys::Drawing::Draw3
 			std::vector<Inkeys::Window::WindowSpec> specs;
 			specs.push_back(MakeHiddenSpec(Inkeys::Window::WindowRole::MagnifierHost,
 				L"Inkeys.Draw3.Hidden.Magnifier." + suffix, DefWindowProcW, 320, 240));
-			specs.push_back(MakeHiddenSpec(Inkeys::Window::WindowRole::Freeze,
-				L"Inkeys.Draw3.Hidden.Freeze." + suffix, DefWindowProcW, 320, 240));
 			specs.push_back(MakeHiddenSpec(Inkeys::Window::WindowRole::DrawpadPresentation,
 				L"Inkeys.Draw3.Hidden.Presentation." + suffix, DefWindowProcW, 320, 240));
 			specs.push_back(MakeHiddenSpec(Inkeys::Window::WindowRole::Drawpad,
-				L"Inkeys.Draw3.Hidden.Drawpad." + suffix, DrawpadMsgCallback, 320, 240));
+				L"Inkeys.Draw3.Hidden.Drawpad." + suffix, HiddenDrawpadWindowProc, 320, 240));
 			if (!Check(service.Start(specs), "SF00 create invisible legacy Window Service", failures)) return 1;
 			const HWND drawpad = service.Handle(Inkeys::Window::WindowRole::Drawpad);
 			const HWND presentation = service.Handle(Inkeys::Window::WindowRole::DrawpadPresentation);
@@ -5900,12 +8797,46 @@ namespace Inkeys::Drawing::Draw3
 			HostStartOptions options{ HostPresentationMode::UlwDirtyRect };
 			options.allowDirectComposition = false;
 			options.enableHiddenTestContactInjection = true;
+			options.hiddenTestEditorHitGeneration = &committedEditorHitGeneration;
+			options.hiddenTestShapeFocus = &focusProbe;
+			if (routedInputOnly) options.inputPreference = InputPreference::Pointer;
 			// 白板退出需有真实持久化worker；仅写本次构建产物旁的独立测试目录。
 			wchar_t imagePath[MAX_PATH]{};
 			if (!GetModuleFileNameW(nullptr,imagePath,MAX_PATH)) return 1;
 			const auto storageRoot=std::filesystem::path(imagePath).parent_path()/(L"ShapeFocus-"+std::to_wstring(GetCurrentProcessId())+L"-"+std::to_wstring(GetTickCount64()));
 			std::filesystem::create_directories(storageRoot);options.autoSaveRoot=storageRoot.wstring();
-			if (!Check(StartProduct(drawpad, presentation, callbacks, options), "SF01 real Host starts", failures)) return 1;
+			options.whiteboardDefaultTheme.pattern = WhiteboardPattern::Grid;
+			HostRuntimeCallbacks runtimeCallbacks;
+			runtimeCallbacks.context = &observation;
+			runtimeCallbacks.drawingActivityChanged = [](void* context, bool active) noexcept {
+				static_cast<ShapeFocusObservation*>(context)->contactActive.store(active, std::memory_order_release);
+			};
+			runtimeCallbacks.acceptedStrokeBegan = [](void* context, const Bridge::AcceptedStrokeBegin&) noexcept {
+				++static_cast<ShapeFocusObservation*>(context)->acceptedStrokes;
+			};
+			if (!Check(StartProduct(TestDesktopTarget(service, drawpad, presentation), callbacks, options, runtimeCallbacks), "SF01 real Host starts", failures)) return 1;
+			const auto waitForShape = [&](auto&& predicate, std::chrono::milliseconds timeout,
+				std::source_location at = std::source_location::current()) {
+				if (WaitUntil(predicate, timeout)) return true;
+				const auto host = ProductHost().RuntimeSnapshot();
+				const auto ui = ProductShapeUiSnapshot();
+				RECT client{};
+				GetClientRect(drawpad, &client);
+				std::scoped_lock lock(focusProbe.mutex);
+				const double delay = focusProbe.deferred ? focusProbe.delayMs +
+					std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - focusProbe.sampledAt).count() : 0.0;
+				std::fprintf(stderr, "[Draw3Hidden] shape-focus timeout line=%u tool=%u editorOpen=%d constructing=%d session=%llu generation=%llu hitGeneration=%llu "
+					"candidate=%llu tiles=%zu committed=%llu tiles=%zu sleeping=%d idleAfterFlush=%d pending=%d deferredMs=%.2f "
+					"claimed=%zu route=%s provider=%s client=%ldx%ld committedSize=%dx%d resizeCount=%llu\n",
+					unsigned(at.line()), unsigned(host.appliedTool), int(ui && ui->object && !ui->construction.active && !ui->drawingPreview),
+					int(ui && ui->construction.active),
+					static_cast<unsigned long long>(ui ? ui->identity.session : 0), static_cast<unsigned long long>(ui ? ui->identity.generation : 0),
+					static_cast<unsigned long long>(committedEditorHitGeneration.load()), static_cast<unsigned long long>(focusProbe.candidate),
+					focusProbe.candidateTiles, static_cast<unsigned long long>(focusProbe.committed), focusProbe.committedTiles,
+					focusProbe.sleeping, focusProbe.idleAfterUlwFlush, focusProbe.pending, delay, focusProbe.claimed, focusProbe.route, focusProbe.provider,
+					client.right, client.bottom, int(host.committedWidth), int(host.committedHeight), static_cast<unsigned long long>(host.resizeCount));
+				return false;
+			};
 			Bridge::ProductState state;
 			state.tool = Bridge::Tool::Shape;
 			state.shapeTool.preset = draw3::shapes::PresetKind::Rectangle;
@@ -5914,17 +8845,17 @@ namespace Inkeys::Drawing::Draw3
 			state.selectionMode = false;
 			state.autoSaveEnabled = false;
 			PublishProductState(state);
-			if (!Check(WaitUntil([]
+			if (!Check(waitForShape([]
 			{
 				const auto snapshot = ProductHost().RuntimeSnapshot();
 				return !snapshot.selectionMode && snapshot.readyOutputTarget == HostOutputTarget::PrimaryDrawpad &&
 					snapshot.readyOutputRevision == snapshot.requestedOutputRevision;
 			}, 3s), "SF02 primary drawing output ready", failures)) return 1;
-			const auto send = [&](HiddenTestContactPhase phase, int x, int y)
+			const auto send = [&](HiddenTestContactPhase phase, int x, int y, WPARAM source = kHiddenTestExternalPenFlag)
 			{
 				DWORD_PTR accepted = 0;
 				return SendMessageTimeoutW(drawpad, kDraw3HiddenTestContactMessage,
-					static_cast<WPARAM>(phase) | kHiddenTestExternalPenFlag, MAKELPARAM(x, y),
+					static_cast<WPARAM>(phase) | source, MAKELPARAM(x, y),
 					SMTO_BLOCK | SMTO_ABORTIFHUNG | SMTO_ERRORONEXIT, 2000, &accepted) != 0 && accepted == 0;
 			};
 			const auto editorOpen = []
@@ -5934,21 +8865,23 @@ namespace Inkeys::Drawing::Draw3
 				return shape && shape->object && !shape->construction.active && !shape->drawingPreview &&
 					!shape->editGestureActive && !ProductHost().RuntimeSnapshot().pen.active;
 			};
-			const auto editorClosed = []
+			const auto editorClosed = [&]
 			{
 				const auto shape = ProductShapeUiSnapshot();
-				return !shape || !shape->object;
+				// 模型可先于成功提交关闭；下一次真实 Down 要等旧命中一并退场。
+				return (!shape || !shape->object) && committedEditorHitGeneration.load() == 0;
 			};
 			// 画一个矩形；抬笔后应自动进入编辑，且对象只在焦点层（无 tile 重放、无落定）。
 			unsigned shapes = 0;
 			const auto drawShape = [&](int x, int y, const char* name)
 			{
+				if (!Check(waitForShape(editorClosed, 3s), name, failures)) return false;
 				const auto before = SnapshotShapePreviewMetrics();
 				const auto restores = CompositionRestoreCallsTotal();
 				++shapes;
 				const bool posted = send(HiddenTestContactPhase::Down, x, y) && send(HiddenTestContactPhase::Move, x + 30, y + 20) &&
 					send(HiddenTestContactPhase::Move, x + 70, y + 50) && send(HiddenTestContactPhase::Up, x + 70, y + 50);
-				const bool opened = posted && WaitUntil([&]
+				const bool opened = posted && waitForShape([&]
 				{
 					return editorOpen() && SnapshotShapePreviewMetrics().focusDraws > before.focusDraws;
 				}, 3s);
@@ -5998,7 +8931,7 @@ namespace Inkeys::Drawing::Draw3
 				Inkeys::Drawing::Draw3::ShapeUiAction action;
 				action.identity = snapshot->identity; action.handleId = handle->id; action.down = action.point = handle->position;
 				action.kind = Inkeys::Drawing::Draw3::ShapeUiActionKind::BeginEdit;
-				bool posted = publish(action) && WaitUntil([] { const auto s = ProductShapeUiSnapshot(); return s && s->editGestureActive; }, 2s);
+				bool posted = publish(action) && waitForShape([] { const auto s = ProductShapeUiSnapshot(); return s && s->editGestureActive; }, 2s);
 				action.kind = Inkeys::Drawing::Draw3::ShapeUiActionKind::PreviewEdit;
 				for (int step = 1; posted && step <= 40; ++step)
 				{
@@ -6008,7 +8941,7 @@ namespace Inkeys::Drawing::Draw3
 				}
 				action.kind = Inkeys::Drawing::Draw3::ShapeUiActionKind::CommitEdit;
 				posted = posted && publish(action);
-				const bool committed = posted && WaitUntil([revision]
+				const bool committed = posted && waitForShape([revision]
 				{
 					const auto s = ProductShapeUiSnapshot();
 					return s && s->object && !s->editGestureActive && s->object->revision > revision;
@@ -6028,6 +8961,66 @@ namespace Inkeys::Drawing::Draw3
 					static_cast<unsigned long long>(after.latencySamples),
 					static_cast<unsigned long long>(after.latencySamples ? after.latencyTotalMicroseconds / after.latencySamples : 0),
 					static_cast<unsigned long long>(after.latencyMaxMicroseconds));
+				const auto input = ProductHost().RuntimeSnapshot();
+				if (routedInputOnly && !HasInputFallback(input.inputFallback, InputFallback::PointerUnavailableOnOs) &&
+					!Check(input.inputMode == HostInputMode::Pointer, "SF08c native mouse fixture starts the Pointer producer", failures)) return 1;
+				if (input.inputMode == HostInputMode::Pointer)
+				{
+					const auto prior = ProductShapeUiSnapshot();
+					if (!Check(prior && prior->object, "SF08c visible rectangle before mouse drag", failures)) return 1;
+					const auto corner = std::find_if(prior->handles.begin(), prior->handles.end(),
+						[&](const auto& h) { return h.id == handle->id; });
+					if (!Check(corner != prior->handles.end(), "SF08c rectangle retains its scale handle", failures)) return 1;
+					const POINT point{std::lround(corner->position.x), std::lround(corner->position.y)};
+					if (!Check(waitForShape([&] { return committedEditorHitGeneration.load() == prior->identity.generation && ProductHost().HiddenTestControlHit(point); }, 3s),
+						"SF08c committed handle accepts a mouse Down", failures)) return 1;
+					const auto acceptedBefore = observation.acceptedStrokes.load();
+					const auto post = [&](UINT message, WPARAM buttons, LONG dx, LONG dy) {
+						return PostMessageW(drawpad, message, buttons, MAKELPARAM(point.x + dx, point.y + dy)) != FALSE;
+					};
+					// 启动时按住的键先释放；真实窗口队列提供 GetMessageTime 和捕获生命周期。
+					const bool down = post(WM_LBUTTONUP, 0, 0, 0) && post(WM_LBUTTONDOWN, MK_LBUTTON, 0, 0);
+					const bool owned = down && waitForShape([] {
+						const auto s = ProductShapeUiSnapshot();
+						return s && s->editGestureActive;
+					}, 3s);
+					const bool captured = owned && SendMessageW(drawpad, kHiddenCaptureProbeMessage, 0, 0) == 1;
+					const bool moved = post(WM_MOUSEMOVE, MK_LBUTTON, 16, 12);
+					const bool released = post(WM_LBUTTONUP, 0, 16, 12);
+					if (!Check(captured && moved && released && waitForShape([&] {
+						const auto host = ProductHost().RuntimeSnapshot();
+						const auto s = ProductShapeUiSnapshot();
+						return s && s->object && !s->editGestureActive && s->identity.session == prior->identity.session &&
+							s->object->revision > prior->object->revision &&
+							s->bounds.right - s->bounds.left > prior->bounds.right - prior->bounds.left &&
+							host.inputDownPublished == input.inputDownPublished + 1 &&
+							host.inputTerminalPublished == input.inputTerminalPublished + 1 &&
+							observation.acceptedStrokes.load() == acceptedBefore;
+					}, 3s) && SendMessageW(drawpad, kHiddenCaptureProbeMessage, 0, 0) == 0, "SF08c Pointer companion mouse resizes the rectangle without starting a stroke", failures)) return 1;
+				}
+				else if (routedInputOnly) Report("SKIP", "SF08c WM_POINTER unavailable on this OS");
+			}
+			// 前面的逐帧预览已把同一个矩形呈现到 Drawpad。客户区内的本体拖动只能修改该对象。
+			{
+				const auto prior = ProductShapeUiSnapshot();
+				if (!Check(prior && prior->object, "SF08a routed drag has a live rectangle", failures)) return 1;
+				const auto strokeId = ProductHost().RuntimeSnapshot().pen.strokeId;
+				const int x = static_cast<int>((prior->bounds.left + prior->bounds.right) * .5f);
+				const int y = static_cast<int>((prior->bounds.top + prior->bounds.bottom) * .5f);
+				if (!Check(waitForShape([&] { return committedEditorHitGeneration.load() == prior->identity.generation && ProductHost().HiddenTestControlHit({x,y}); }, 3s),
+					"SF08a body hit is published with the visible editor", failures)) return 1;
+				const bool down = send(HiddenTestContactPhase::Down, x, y);
+				const bool owned = down && waitForShape([&] {
+					const auto shape = ProductShapeUiSnapshot();
+					return shape && shape->editGestureActive && !ProductHost().RuntimeSnapshot().pen.active;
+				}, 3s);
+				const bool moved = send(HiddenTestContactPhase::Move, x + 9, y + 7);
+				const bool released = send(HiddenTestContactPhase::Up, x + 9, y + 7);
+				if (!Check(owned && moved && released && waitForShape([&] {
+					const auto shape = ProductShapeUiSnapshot();
+					return shape && shape->object && !shape->editGestureActive && shape->identity.session == prior->identity.session &&
+						shape->object->revision > prior->object->revision && ProductHost().RuntimeSnapshot().pen.strokeId == strokeId;
+				}, 3s), "SF08b editor body takes native contact and commits without starting an ink stroke", failures)) return 1;
 			}
 			// 每个失焦触发：先关闭编辑框，再落定（或撤销/重建时丢弃）焦点层，且不重放 tile。
 			const auto expectEnd = [&](const char* name, std::uint64_t materialized, std::uint64_t dropped, std::uint64_t undone)
@@ -6035,7 +9028,7 @@ namespace Inkeys::Drawing::Draw3
 				const auto before = SnapshotShapePreviewMetrics();
 				return [&, name, materialized, dropped, undone, before]
 				{
-					const bool closed = WaitUntil(editorClosed, 3s) && WaitUntil([&]
+					const bool closed = waitForShape(editorClosed, 3s) && waitForShape([&]
 					{
 						const auto now = SnapshotShapePreviewMetrics();
 						return now.materializations - before.materializations == materialized &&
@@ -6065,8 +9058,10 @@ namespace Inkeys::Drawing::Draw3
 				const auto before = SnapshotShapePreviewMetrics();
 				const auto previous = ProductShapeUiSnapshot();
 				const auto contentRevision = ProductHost().RuntimeSnapshot().contentRevision;
-				send(HiddenTestContactPhase::Down,150,140); send(HiddenTestContactPhase::Move,220,190); send(HiddenTestContactPhase::Up,220,190);
-				Check(WaitUntil(editorClosed,3s),"SF12 outside contact closes editor without creating another shape",failures);
+				if (!Check(waitForShape([] { return ProductHost().HiddenTestControlHit({180,60}); }, 3s) &&
+					!ProductHost().HiddenTestControlHit({12,225}), "SF12a visible body claims its area and leaves the outside Down to the canvas", failures)) return 1;
+				send(HiddenTestContactPhase::Down,12,225); send(HiddenTestContactPhase::Move,55,220); send(HiddenTestContactPhase::Up,55,220);
+				Check(waitForShape(editorClosed,3s),"SF12 outside contact closes editor without creating another shape",failures);
 				const auto finished = ProductShapeUiSnapshot();
 				Check(previous && finished && finished->finishedEditingSession == previous->identity.session &&
 					ProductHost().RuntimeSnapshot().contentRevision == contentRevision,
@@ -6088,7 +9083,31 @@ namespace Inkeys::Drawing::Draw3
 			drawShape(40, 140, "SF15 rectangle before tool switch");
 			{
 				auto verify = expectEnd("SF16 tool switch materializes", 1, 0, 0);
-				auto pen = state; pen.tool = Bridge::Tool::Pen; PublishProductState(pen); verify();
+				auto pen = state; pen.tool = Bridge::Tool::Pen; PublishProductState(pen); if (!verify()) return 1;
+				const auto prior = ProductHost().RuntimeSnapshot();
+				// 此页已有图形。快捷键上下文的修订随每次实际编辑递增，可验证这笔已登记到文档。
+				const auto editRevision = ProductHost().ShortcutContext().contentRevision;
+				const bool down = send(HiddenTestContactPhase::Down, 250, 195);
+				const bool accepted = down && waitForShape([&] {
+					const auto active = ProductHost().RuntimeSnapshot().pen;
+					return active.active && active.strokeId != prior.pen.strokeId;
+				}, 3s);
+				const bool moved = send(HiddenTestContactPhase::Move, 270, 200);
+				const bool released = send(HiddenTestContactPhase::Up, 285, 205);
+				if (!Check(accepted && moved && released && waitForShape([&] {
+					const auto host = ProductHost().RuntimeSnapshot();
+					return !host.pen.active && host.completedStrokeKind == Bridge::CompletedStrokeKind::Drawing &&
+						ProductHost().ShortcutContext().contentRevision > editRevision;
+				}, 3s), "SF16a canvas outside editor accepts and commits an ordinary pen stroke", failures))
+				{
+					const auto host = ProductHost().RuntimeSnapshot();
+					std::fprintf(stderr, "[Draw3Hidden] SF16a tool=%u editorOpen=%d down=%d accepted=%d move=%d up=%d completed=%u editRevision=%llu/%llu\n",
+						static_cast<unsigned>(host.appliedTool), !editorClosed(), down, accepted, moved, released,
+						static_cast<unsigned>(host.completedStrokeKind), static_cast<unsigned long long>(editRevision),
+						static_cast<unsigned long long>(ProductHost().ShortcutContext().contentRevision));
+				}
+				// 原生路由入口与完整失焦套件共用以上的真实 HWND、控制器和输入断言。
+				if (routedInputOnly) return failures ? 1 : 0;
 				PublishProductState(state);
 			}
 			// 进入选择模式。
@@ -6097,7 +9116,7 @@ namespace Inkeys::Drawing::Draw3
 				auto verify = expectEnd("SF18 selection mode materializes", 1, 0, 0);
 				auto selection = state; selection.selectionMode = true; PublishProductState(selection); verify();
 				PublishProductState(state);
-				WaitUntil([] { return !ProductHost().RuntimeSnapshot().selectionMode; }, 2s);
+				waitForShape([] { return !ProductHost().RuntimeSnapshot().selectionMode; }, 2s);
 			}
 			// 画布外失焦（PPT 放映按键、窗口最小化共用同一入口）。
 			drawShape(60, 90, "SF19 rectangle before external focus loss");
@@ -6111,13 +9130,21 @@ namespace Inkeys::Drawing::Draw3
 				auto verify = expectEnd("SF22 Clear materializes before clearing", 1, 0, 0);
 				Check(PublishProductCommand(Bridge::CommandType::Clear) == Bridge::CommandResult::Accepted, "SF22 publish Clear", failures);
 				verify();
-				Check(WaitUntil([] { return !ProductHost().RuntimeSnapshot().currentPageHasContent; }, 2s), "SF23 Clear leaves no content", failures);
+				Check(waitForShape([] { return !ProductHost().RuntimeSnapshot().currentPageHasContent; }, 2s), "SF23 Clear leaves no content", failures);
 			}
 			// 尺寸变化：L2 从文档整体重建（含该项），焦点层只丢弃，绝不重复绘制。
-			drawShape(80, 60, "SF24 rectangle before resize");
+			if (!drawShape(80, 60, "SF24 rectangle before resize")) return 1;
+			// 旧尺寸的 ULW 帧会设置同一 HWND 的大小。等本矩形的最终帧受理再发唯一一次 resize。
+			if (!Check(waitForShape([&] {
+				const auto shape = ProductShapeUiSnapshot();
+				std::scoped_lock lock(focusProbe.mutex);
+				return shape && shape->object && focusProbe.hitGeneration == shape->identity.generation &&
+					focusProbe.committedTiles && focusProbe.sleeping && !focusProbe.pending && focusProbe.idleAfterUlwFlush;
+			}, 3s), "SF24 editor final frame committed before resize", failures)) return 1;
 			{
 				auto verify = expectEnd("SF25 resize drops the focus layer and rebuilds L2 from the document", 0, 1, 0);
-				SetWindowPos(drawpad, nullptr, 0, 0, 360, 260, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+				if (!Check(SetWindowPos(drawpad, nullptr, 0, 0, 360, 260, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE) != FALSE,
+					"SF25 window accepts resize", failures)) return 1;
 				verify();
 				Check(ProductHost().RuntimeSnapshot().currentPageHasContent, "SF26 resized page still contains the shape", failures);
 			}
@@ -6127,10 +9154,10 @@ namespace Inkeys::Drawing::Draw3
 				if (workspace != state.workspace)
 				{
 					state.workspace = workspace; PublishProductState(state); PublishProductWorkspace(workspace);
-					Check(WaitUntil([&]{ const auto s=ProductHost().RuntimeSnapshot();return s.workspace==workspace&&!s.whiteboardLoadPending&&!s.commandScenePending; },3s),"SF27 hidden workspace ready",failures);
+					Check(waitForShape([&]{ const auto s=ProductHost().RuntimeSnapshot();return s.workspace==workspace&&!s.whiteboardLoadPending&&!s.commandScenePending; },3s),"SF27 hidden workspace ready",failures);
 					// 真实产品由IdtState确认主题token；独立fixture也必须完成同一门禁，不能绕过准入。
 					state.whiteboardStyle=ProductHost().RuntimeSnapshot().whiteboardStyle;PublishProductState(state);
-					Check(WaitUntil([]{return ProductHost().RuntimeSnapshot().presentationInputReady;},3s),"SF27 matching whiteboard theme acknowledged",failures);
+					Check(waitForShape([]{return ProductHost().RuntimeSnapshot().presentationInputReady;},3s),"SF27 matching whiteboard theme acknowledged",failures);
 				}
 				for (bool closeFirst : {false,true})
 				{
@@ -6140,19 +9167,19 @@ namespace Inkeys::Drawing::Draw3
 					const auto begin = std::chrono::steady_clock::now();
 					if(closeFirst){ShapeUiAction close;close.kind=ShapeUiActionKind::CloseEditor;close.identity=ProductShapeUiSnapshot()->identity;Check(publish(close),"SF30 immediate checkmark accepted",failures);}
 					Check(PublishProductCommand(Bridge::CommandType::Undo)==Bridge::CommandResult::Accepted,"SF31 immediate Undo accepted",failures);
-					Check(WaitUntil([&]{const auto s=ProductHost().RuntimeSnapshot();return s.undoCommandCount>before.undoCommandCount&&s.canRedo&&editorClosed();},3s),"SF32 immediate Undo executes and exposes Redo",failures);
+					Check(waitForShape([&]{const auto s=ProductHost().RuntimeSnapshot();return s.undoCommandCount>before.undoCommandCount&&s.canRedo&&editorClosed();},3s),"SF32 immediate Undo executes and exposes Redo",failures);
 					std::fprintf(stderr,"[Draw3Hidden] shape-undo workspace=%u close=%u elapsed_us=%lld\n",unsigned(workspace),unsigned(closeFirst),static_cast<long long>(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-begin).count()));
 				}
 			}
 			// 控件动作与下一条物理接触在真实Run中交替，覆盖上一轮helper测试未经过的生产分派。
 			state.shapeTool.preset=draw3::shapes::PresetKind::Polygon;state.shapeTool.creationMode=draw3::shapes::CreationMode::Points;
 			PublishProductState(state);const auto desired=ProductHost().ProductBridge().Snapshot().revision;
-			Check(WaitUntil([&]{return ProductHost().RuntimeSnapshot().appliedProductRevision>=desired;},3s),"SF35 point tool applied",failures);
+			if (!Check(waitForShape([&]{return ProductHost().RuntimeSnapshot().appliedProductRevision>=desired && editorClosed();},3s),"SF35 point tool applied",failures)) return 1;
 			unsigned expectedPoints=0;
 			for(auto point : {POINT{50,50},POINT{160,50},POINT{160,160}})
 			{
 				++expectedPoints;send(HiddenTestContactPhase::Down,point.x,point.y);send(HiddenTestContactPhase::Up,point.x,point.y);
-				Check(WaitUntil([&]{const auto s=ProductShapeUiSnapshot();return s&&s->construction.active&&!s->constructionContactActive&&s->handles.size()==expectedPoints;},3s),"SF36 physical point confirmed",failures);
+				Check(waitForShape([&]{const auto s=ProductShapeUiSnapshot();return s&&s->construction.active&&!s->constructionContactActive&&s->handles.size()==expectedPoints;},3s),"SF36 physical point confirmed",failures);
 			}
 			const auto construction=ProductShapeUiSnapshot();
 			if(construction&&construction->construction.active&&construction->handles.size()==3)
@@ -6162,25 +9189,25 @@ namespace Inkeys::Drawing::Draw3
 				drag.kind=ShapeUiActionKind::ConstructionPreviewPointEdit;Check(publish(drag),"SF38 point handle Move accepted",failures);
 				drag.kind=ShapeUiActionKind::ConstructionCommitPointEdit;Check(publish(drag),"SF39 point handle Up accepted",failures);
 				const auto pointIs=[&](float x,float y){const auto s=ProductShapeUiSnapshot();return s&&s->construction.active&&!s->constructionContactActive&&s->handles.size()==3&&s->handles[0].position==draw3::shapes::Vec2{x,y};};
-				Check(WaitUntil([&]{return pointIs(65,70);},3s),"SF40 point edit preserves construction and vertex count",failures);
+				Check(waitForShape([&]{return pointIs(65,70);},3s),"SF40 point edit preserves construction and vertex count",failures);
 				Check(ProductHost().RuntimeSnapshot().canUndo,"SF41 main-bar equivalent Undo gate is enabled for construction edit",failures);
-				PublishProductCommand(Bridge::CommandType::Undo);Check(WaitUntil([&]{return pointIs(50,50);},3s),"SF41 construction edit Undo through real command dispatcher",failures);
+				PublishProductCommand(Bridge::CommandType::Undo);Check(waitForShape([&]{return pointIs(50,50);},3s),"SF41 construction edit Undo through real command dispatcher",failures);
 				Check(ProductHost().RuntimeSnapshot().canRedo,"SF42 main-bar equivalent Redo gate follows construction session",failures);
-				PublishProductCommand(Bridge::CommandType::Redo);Check(WaitUntil([&]{return pointIs(65,70);},3s),"SF42 construction edit Redo through real command dispatcher",failures);
+				PublishProductCommand(Bridge::CommandType::Redo);Check(waitForShape([&]{return pointIs(65,70);},3s),"SF42 construction edit Redo through real command dispatcher",failures);
 				send(HiddenTestContactPhase::Down,50,160);send(HiddenTestContactPhase::Up,50,160);
-				Check(WaitUntil([]{const auto s=ProductShapeUiSnapshot();return s&&s->construction.active&&!s->constructionContactActive&&s->handles.size()==4;},3s),"SF43 drawing continues after control-point edit",failures);
+				Check(waitForShape([]{const auto s=ProductShapeUiSnapshot();return s&&s->construction.active&&!s->constructionContactActive&&s->handles.size()==4;},3s),"SF43 drawing continues after control-point edit",failures);
 				const auto ready=ProductShapeUiSnapshot();ShapeUiAction finish;finish.identity=ready->identity;finish.kind=ShapeUiActionKind::ConstructionComplete;publish(finish);
-				Check(WaitUntil(editorOpen,3s),"SF44 completed adjusted polygon enters ordinary editor",failures);
+				Check(waitForShape(editorOpen,3s),"SF44 completed adjusted polygon enters ordinary editor",failures);
 			}
 			// 后续检查针对零步骤构造；先按正式完成路径结束前一多边形，不能把失焦 Down 当新构造 Down。
 			if (const auto previous = ProductShapeUiSnapshot(); previous && previous->object && !previous->construction.active)
 			{
 				ShapeUiAction close; close.identity=previous->identity; close.kind=ShapeUiActionKind::CloseEditor; close.finishEditing=true;
-				Check(publish(close) && WaitUntil(editorClosed,3s),"SF44a completed polygon explicitly finishes before next construction",failures);
+				if (!Check(publish(close) && waitForShape(editorClosed,3s),"SF44a completed polygon explicitly finishes before next construction",failures)) return 1;
 			}
 			const auto beforeConstruction = ProductHost().RuntimeSnapshot();
 			const bool downAccepted = send(HiddenTestContactPhase::Down,80,80);
-			const bool constructionOpened = WaitUntil([]{const auto s=ProductShapeUiSnapshot();return s&&s->construction.active&&s->constructionContactActive;},3s);
+			const bool constructionOpened = waitForShape([]{const auto s=ProductShapeUiSnapshot();return s&&s->construction.active&&s->constructionContactActive;},3s);
 			if (!Check(downAccepted && constructionOpened,"SF44b new construction becomes current command target",failures))
 			{
 				const auto ui = ProductShapeUiSnapshot(); const auto host = ProductHost().RuntimeSnapshot();
@@ -6190,22 +9217,101 @@ namespace Inkeys::Drawing::Draw3
 					static_cast<unsigned long long>(host.inputDownPublished),static_cast<unsigned long long>(beforeConstruction.inputDownPublished),static_cast<unsigned long long>(host.inputTerminalPublished),static_cast<unsigned long long>(host.inputRecycled),host.pen.active);
 				// 失败也闭合已注入的真实接触，再让既有停产保护执行，不能留下 held Down。
 				send(HiddenTestContactPhase::Cancelled,80,80);
-				WaitUntil([]{return !ProductHost().RuntimeSnapshot().pen.active;},2s);
+				waitForShape([]{return !ProductHost().RuntimeSnapshot().pen.active;},2s);
 				return 1;
 			}
 			Check(!ProductHost().RuntimeSnapshot().canUndo,"SF44c zero-step construction cannot accidentally Undo earlier document object",failures);
 			send(HiddenTestContactPhase::Cancelled,80,80);
-			Check(WaitUntil([]{const auto s=ProductShapeUiSnapshot();return s&&!s->construction.active&&ProductHost().RuntimeSnapshot().canUndo;},3s),"SF44d construction cancel immediately restores document Undo availability",failures);
+			if (!Check(waitForShape([&]{const auto s=ProductShapeUiSnapshot();return s&&!s->construction.active&&ProductHost().RuntimeSnapshot().canUndo && editorClosed();},3s),"SF44d construction cancel immediately restores document Undo availability",failures)) return 1;
 			state.shapeTool.preset=draw3::shapes::PresetKind::Triangle;state.shapeTool.creationMode=draw3::shapes::CreationMode::Drag;
 			state.shapeTool.constraint=draw3::shapes::PlanarConstraint::Isosceles;PublishProductState(state);
 			const auto triangleRevision=ProductHost().ProductBridge().Snapshot().revision;
-			Check(WaitUntil([&]{return ProductHost().RuntimeSnapshot().appliedProductRevision>=triangleRevision;},3s),"SF45 triangle tool applied",failures);
+			Check(waitForShape([&]{return ProductHost().RuntimeSnapshot().appliedProductRevision>=triangleRevision;},3s),"SF45 triangle tool applied",failures);
 			send(HiddenTestContactPhase::Down,50,50);send(HiddenTestContactPhase::Move,180,160);
-			Check(WaitUntil([]{const auto s=ProductShapeUiSnapshot();return s&&s->drawingPreview&&s->object&&s->handles.size()==3&&!s->construction.active;},3s),"SF46 first triangle drag publishes read-only equal-side marker geometry",failures);
+			Check(waitForShape([]{const auto s=ProductShapeUiSnapshot();return s&&s->drawingPreview&&s->object&&s->handles.size()==3&&!s->construction.active;},3s),"SF46 first triangle drag publishes read-only equal-side marker geometry",failures);
 			send(HiddenTestContactPhase::Up,180,160);
-			Check(WaitUntil([]{const auto s=ProductShapeUiSnapshot();return s&&s->object&&!s->drawingPreview&&!s->construction.active&&s->frameRect.valid&&std::any_of(s->handles.begin(),s->handles.end(),[](const auto& h){return h.kind==draw3::shapes::EditHandleKind::Rotate;});},3s),"SF47 same-position triangle Up restores completed editor frame and rotation handle",failures);
+			Check(waitForShape([]{const auto s=ProductShapeUiSnapshot();return s&&s->object&&!s->drawingPreview&&!s->construction.active&&s->frameRect.valid&&std::any_of(s->handles.begin(),s->handles.end(),[](const auto& h){return h.kind==draw3::shapes::EditHandleKind::Rotate;});},3s),"SF47 same-position triangle Up restores completed editor frame and rotation handle",failures);
 			Check(availabilityProbe.observedEditors>0 && availabilityProbe.missingUndo==0,"SF33 every initial editor publication already has Undo in Host snapshot",failures);
 			Check(!IsWindowVisible(drawpad)&&!IsWindowVisible(presentation),"SF34 fixture windows remain invisible",failures);
+			// 在白板背景的中央网格交点落笔。用真实隐藏 HWND、编辑层的画布原点和文档形状交叉核对坐标。
+			ProductHost().SetCanvasPanInertiaOptions({ .enabled = false });
+			state.selectionMode = true;
+			PublishProductState(state);
+			if (!Check(waitForShape([&] { const auto s = ProductHost().RuntimeSnapshot();
+				return s.selectionMode && s.presentationInputReady && editorClosed(); }, 3s), "view binding enters whiteboard move mode", failures)) return 1;
+			POINT origin{};
+			RECT client{};
+			if (!Check(ClientToScreen(drawpad, &origin) && GetClientRect(drawpad, &client) &&
+				origin.x != 0 && origin.y != 0, "view binding has nonzero screen origin", failures)) return 1;
+			const auto observedViewport = [&]() -> draw3::shapes::Vec2
+			{
+				const auto scene = ProductShapeUiSnapshot();
+				if (!scene) return {};
+				return { static_cast<float>(origin.x - scene->canvasOriginX), static_cast<float>(origin.y - scene->canvasOriginY) };
+			};
+			const auto terminalBeforePan = ProductHost().RuntimeSnapshot().inputTerminalPublished;
+			const auto beforePan = ProductHost().RuntimeSnapshot().inputRecycled;
+			const bool panDown = send(HiddenTestContactPhase::Down, 70, 65);
+			const bool moved = panDown && send(HiddenTestContactPhase::Move, 103, 92) &&
+				waitForShape([&] { const auto offset = observedViewport(); return offset.x != 0 && offset.y != 0; }, 3s);
+			const bool panUp = send(HiddenTestContactPhase::Up, 103, 92);
+			if (!Check(moved && panUp && waitForShape([&] {
+				return ProductHost().RuntimeSnapshot().inputRecycled > beforePan &&
+					ProductHost().RuntimeSnapshot().inputTerminalPublished > terminalBeforePan && !observation.contactActive.load();
+			}, 3s), "view binding pans and settles the background", failures)) return 1;
+			const auto [vx, vy] = observedViewport();
+			const int x = client.right / 2 - static_cast<int>(vx);
+			const int y = client.bottom / 2 - static_cast<int>(vy);
+			state.selectionMode = false;
+			state.shapeTool = {};
+			state.shapeTool.preset = draw3::shapes::PresetKind::Line;
+			PublishProductState(state);
+			const auto lineRevision = ProductHost().ProductBridge().Snapshot().revision;
+			if (!Check(waitForShape([&] { const auto s = ProductHost().RuntimeSnapshot();
+				return s.appliedProductRevision >= lineRevision && !s.selectionMode && s.presentationInputReady; }, 3s) &&
+				send(HiddenTestContactPhase::Down, x - 40, y - 20) && send(HiddenTestContactPhase::Move, x, y) &&
+				send(HiddenTestContactPhase::Up, x, y) && waitForShape([&] {
+					const auto s = ProductShapeUiSnapshot();
+					return editorOpen() && s && s->object && s->object->kind == draw3::shapes::Kind::Line;
+				}, 3s), "view binding commits ink at the panned grid intersection", failures)) return 1;
+			const auto shape = ProductShapeUiSnapshot();
+			if (!Check(shape && shape->object, "view binding keeps committed shape for hit testing", failures)) return 1;
+			const auto grid = MakeWhiteboardPatternParams(ProductHost().RuntimeSnapshot().whiteboardTheme, vx, vy,
+				client.right, client.bottom, shape->displayScale);
+			const draw3::shapes::Vec2 hitPoint{ static_cast<float>(origin.x + x - shape->canvasOriginX),
+				static_cast<float>(origin.y + y - shape->canvasOriginY) };
+			const auto endpoint = std::find_if(shape->handles.begin(), shape->handles.end(), [&](const auto& handle) {
+				return handle.kind == draw3::shapes::EditHandleKind::Endpoint && handle.position == hitPoint;
+			});
+			draw3::shapes::GeometryResult geometry;
+			if (!Check(grid.Enabled() && std::abs(std::remainder(x - grid.phaseX, grid.stepPx)) < 0.01 &&
+				std::abs(std::remainder(y - grid.phaseY, grid.stepPx)) < 0.01 &&
+				hitPoint.x == x + vx && hitPoint.y == y + vy &&
+				draw3::shapes::BuildGeometry(*shape->object, geometry, { shape->displayScale }) &&
+				draw3::shapes::HitTest(*shape->object, geometry, hitPoint).kind != draw3::shapes::HitKind::None &&
+				endpoint != shape->handles.end(), "background, committed ink and editor hit share the screen point", failures)) return 1;
+			ShapeUiAction edit;
+			edit.identity = shape->identity;
+			edit.kind = ShapeUiActionKind::BeginEdit;
+			edit.handleId = endpoint->id;
+			edit.down = edit.point = hitPoint;
+			if (!Check(publish(edit) && waitForShape([] { const auto s = ProductShapeUiSnapshot();
+				return s && s->editGestureActive; }, 3s), "panned endpoint accepts edit at cursor location", failures)) return 1;
+			edit.kind = ShapeUiActionKind::CloseEditor;
+			edit.identity = ProductShapeUiSnapshot()->identity;
+			if (!Check(publish(edit) && waitForShape(editorClosed, 3s), "panned editor finishes", failures)) return 1;
+			state.tool = Bridge::Tool::SpeedEraser;
+			PublishProductState(state);
+			if (!Check(waitForShape([] { return ProductHost().RuntimeSnapshot().appliedTool == Bridge::Tool::SpeedEraser; }, 3s),
+				"view binding applies eraser cursor tool", failures)) return 1;
+			const bool cursorMatches = send(HiddenTestContactPhase::Down, x, y, kHiddenTestTouchFlag) && waitForShape([&] {
+				const auto cursor = ProductHost().RuntimeSnapshot().eraser;
+				return cursor.inputContact && cursor.cursorVisible &&
+					cursor.cursorCanvasXpx + origin.x == hitPoint.x + shape->canvasOriginX &&
+					cursor.cursorCanvasYpx + origin.y == hitPoint.y + shape->canvasOriginY;
+			}, 3s);
+			const bool cursorUp = send(HiddenTestContactPhase::Up, x, y, kHiddenTestTouchFlag);
+			Check(cursorMatches && cursorUp, "contact cursor covers the same ink and background point", failures);
 			const auto stopping = ProductHost().RuntimeSnapshot();
 			std::fprintf(stderr,"[Draw3Hidden] SF48 before-stop running=%d pen=%d down=%llu terminal=%llu recycled=%llu\n",stopping.running,stopping.pen.active,
 				static_cast<unsigned long long>(stopping.inputDownPublished),static_cast<unsigned long long>(stopping.inputTerminalPublished),static_cast<unsigned long long>(stopping.inputRecycled));

@@ -9,7 +9,7 @@
 
 export module Inkeys.UI.UI3:HostInput;
 
-// 宿主输入接入：一个有界邮箱、一个输入 owner。表面事件与宿主主内容的消息共用同一 FIFO，
+// 宿主输入接入：同一个输入 owner 轮询各实例。桌面主内容与表面事件共用原有 FIFO，
 // 保序、限批、溢出即取消；UI3 不解释主内容载荷，也不认识任何产品消息类型。
 export namespace Inkeys::UI::UI3
 {
@@ -40,7 +40,7 @@ export namespace Inkeys::UI::UI3
 		bool logicalPointValid = false;
 		bool backgroundHit = false;
 		bool preserveMoveSamples = false; // 角度手势逐点累计，仍受有界邮箱的溢出取消保护。
-		// 同一 HWND 内的内容实例；与 window 一起构成注册键。今天全部调用方恒为 0。
+		// 同一 HWND 内的内容实例；默认内容沿用 0。
 		std::uint64_t contentInstance = 0;
 	};
 	using SurfaceInputHandler = void(*)(const SurfaceInputEvent&, void*);
@@ -78,6 +78,8 @@ export namespace Inkeys::UI::UI3
 	struct MainContentHandler
 	{
 		using Clock = std::chrono::steady_clock;
+		// 已路由实例直接从预留终态的邮箱续接，避免二次入队失去预留。
+		Clock::time_point (*pollInstance)(void* context, Clock::time_point now) = nullptr;
 		// 处理一条主内容消息；载荷就是入队时交来的那一份。
 		void (*dispatch)(std::shared_ptr<void> payload, void* context) = nullptr;
 		// 每条信封（含表面事件）之后及批末尝试续接主手势；返回是否推进了一步。
@@ -87,7 +89,7 @@ export namespace Inkeys::UI::UI3
 		// 邮箱溢出：丢弃暂存的主输入并取消已准入的主捕获（先于表面取消）。
 		void (*overflow)(void* context) = nullptr;
 		// 主内容的时间事件；返回下一次需要唤醒的时刻。
-		Clock::time_point (*tick)(Clock::time_point now) = nullptr;
+		Clock::time_point (*tick)(Clock::time_point now, void* context) = nullptr;
 		// 当前续接等待的截止时间。
 		Clock::time_point (*deadline)(void* context) = nullptr;
 		// 离屏 worker 线程内建立/销毁续接上下文。
@@ -99,15 +101,22 @@ export namespace Inkeys::UI::UI3
 		bool (*offscreenWorkerAllowed)() = nullptr;
 		bool (*queueComponentAction)(std::function<void()> action) = nullptr;
 	};
-	// 同一时刻只有一个主内容处理器；已有处理器或缺少必需回调时返回 false。
-	[[nodiscard]] bool RegisterMainContentHandler(const MainContentHandler&);
-	void UnregisterMainContentHandler() noexcept;
+	// 桌面默认键与表面事件共用 FIFO；其余注册各有邮箱、续接上下文和截止时间。
+	struct MainContentKey
+	{
+		std::uintptr_t hostId = 0;
+		std::uint64_t contentInstance = 0;
+		bool operator==(const MainContentKey&) const = default;
+	};
+	[[nodiscard]] bool RegisterMainContentHandler(const MainContentHandler&, MainContentKey key = {},
+		std::shared_ptr<void> context = {});
+	void UnregisterMainContentHandler(MainContentKey key = {}) noexcept;
 	// 主内容消息进入共享邮箱。两个回调在邮箱锁内执行：canCoalesce 只在前后两条都是主内容消息时
 	// 询问能否合并；admit 在确定准入后调用，返回 false 表示放弃入队。
 	using MainContentCoalesce = bool(*)(const void* previous, const void* next);
 	using MainContentAdmit = bool(*)(const void* admitted);
 	bool SubmitMainContentInput(std::shared_ptr<void> payload, MainContentCoalesce canCoalesce,
-		MainContentAdmit admit);
+		MainContentAdmit admit, MainContentKey key = {});
 
 	// 生产输入 owner：循环留在宿主线程，所有权、等待与泵由这里提供。
 	[[nodiscard]] bool BeginInteractionWorker() noexcept;

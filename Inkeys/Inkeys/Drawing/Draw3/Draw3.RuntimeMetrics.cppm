@@ -92,6 +92,7 @@ export namespace Inkeys::Drawing::Draw3
 		uint32_t physicalBefore = 0;
 		uint32_t physicalAfter = 0;
 		uint32_t terminalCount = 0;
+		uint64_t canvasCompositePixels = 0; // 实际进入画布合成的像素数，含滚动失败的同帧重试。
 		bool presentAttempted = false;
 		bool presentSucceeded = false;
 		// 帧延迟等待：0 不适用，1 已持有令牌，2 等到信号，3 超时；耗时不计入 presentWallMs。

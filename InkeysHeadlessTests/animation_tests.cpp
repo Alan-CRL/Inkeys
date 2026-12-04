@@ -87,6 +87,7 @@ int RunPalmEraserTests();
 int RunCanvasDebugTests();
 int RunDraw3DirtyRegionTests();
 int RunDraw3SpatialIndexTests();
+int RunDraw3EnvironmentTests();
 int RunDraw3CanvasPanTests();
 int RunDraw3FrameLatencyGateTests();
 int RunDraw3UlwReadbackPacingTests();
@@ -1942,6 +1943,7 @@ int main(int argc, char** argv)
 	failureCount += RunCanvasDebugTests();
 	failureCount += RunDraw3DirtyRegionTests();
 	failureCount += RunDraw3SpatialIndexTests();
+	failureCount += RunDraw3EnvironmentTests();
 	failureCount += RunDraw3CanvasPanTests();
 	failureCount += RunDraw3FrameLatencyGateTests();
 	failureCount += RunDraw3UlwReadbackPacingTests();

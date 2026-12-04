@@ -13,11 +13,14 @@ import Inkeys.UI.UI3;
 
 using namespace Inkeys::UI::UI3;
 
+export class BarUISetClass;
+
 // 主栏专用预览自持缓存；通用绘制器只提供字体和设备绘制能力。
 // 不绑定绘制器：需要绘制器能力的入口由调用者传入本次绘制所用的那一个。
 export class BarPenPreviewRenderer
 {
 public:
+	explicit BarPenPreviewRenderer(const BarUISetClass* logOwner = nullptr) noexcept : logOwner_(logOwner) {}
 	void ResetDeviceCaches();
 	void ResetTypographyCaches() noexcept;
 	struct ThicknessFineDialLabelCacheClass
@@ -43,13 +46,18 @@ public:
 		ID2D1DeviceContext* deviceContext, COLORREF color,
 		D2D1_POINT_2F startPoint, D2D1_POINT_2F endPoint,
 		FLOAT leftOpacity, FLOAT opacity);
-	ID2D1PathGeometry* GetThicknessPreviewPath(UIRendering& renderer);
-	ID2D1StrokeStyle1* GetThicknessPreviewStrokeStyle(UIRendering& renderer);
-	ID2D1PathGeometry* GetThicknessFineDialSelectorGeometry(UIRendering& renderer);
+	ID2D1PathGeometry* GetThicknessPreviewPath(UIRendering& renderer, ID2D1DeviceContext* context);
+	ID2D1StrokeStyle1* GetThicknessPreviewStrokeStyle(UIRendering& renderer, ID2D1DeviceContext* context);
+	ID2D1PathGeometry* GetThicknessFineDialSelectorGeometry(UIRendering& renderer, ID2D1DeviceContext* context);
 	ThicknessFineDialLabelCacheClass* GetThicknessFineDialLabelLayout(
 		UIRendering& renderer, int value, FLOAT zoom, ID2D1DeviceContext* context = nullptr);
 
 private:
+	const BarUISetClass* logOwner_;
+	void ResetGeometryCaches();
+	ID2D1Factory* PrepareGeometryFactory(UIRendering& renderer, ID2D1DeviceContext* context);
+	ComPtr<ID2D1Factory> geometryFactory;
+	unsigned long long geometryGeneration = 0;
 	UiFontCorrectionClass fineDialFontCorrection;
 	bool thicknessPreviewGradientFailureLogged = false;
 	bool thicknessPreviewGradientUnavailable = false;

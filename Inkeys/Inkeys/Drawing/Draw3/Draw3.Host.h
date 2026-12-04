@@ -2,6 +2,8 @@
 
 #include "Draw3.Bridge.h"
 #include "Draw3.CanvasFrameView.h"
+#include "Draw3.EnvironmentTarget.h"
+#include "Draw3.EnvironmentTransaction.h"
 #include "Draw3.Recovery.h"
 #include "Draw3.HapticRequest.h"
 #include "Draw3.Shortcut.h"
@@ -29,9 +31,14 @@
 #include <optional>
 #include <mutex>
 #include <string>
+#include <vector>
+
+struct IDXGIAdapter;
 
 namespace Inkeys::Drawing::Draw3
 {
+	struct ShapeFocusTestProbe;
+	struct WhiteboardControlsTestProbe;
 	namespace Detail
 	{
 		// Host 与无窗口测试共用真实 revision 发布/等待实现，不以测试专用 helper 代替唤醒链。
@@ -202,7 +209,7 @@ namespace Inkeys::Drawing::Draw3
 	struct HostStyleCallbacks
 	{
 		void* context = nullptr;
-		bool (*setExtendedStyleFlags)(void*, DWORD, DWORD) = nullptr;
+		bool (*setExtendedStyleFlags)(void*, HWND, DWORD, DWORD) = nullptr;
 	};
 
 	// 只复制拒绝快照；控制台输出由产品调用方退出生命周期闸门后执行。
@@ -221,8 +228,6 @@ namespace Inkeys::Drawing::Draw3
 			const Inkeys::Business::PenWidth::Context&) noexcept = nullptr;
 		void (*acceptedStrokeBegan)(void*, const Bridge::AcceptedStrokeBegin&) noexcept = nullptr;
 		void (*whiteboardThemeEdited)(void*, WhiteboardTheme) noexcept = nullptr;
-		// 绘制线程同步调用；产品层只可做无锁写入与原子唤醒（新字段必须追加在末尾，聚合初始化为位置式）。
-		void (*whiteboardViewportChanged)(void*, const WhiteboardViewportSample&) noexcept = nullptr;
 	};
 
 	enum class HostPresentationMode : std::uint8_t
@@ -231,12 +236,16 @@ namespace Inkeys::Drawing::Draw3
 		UlwDirtyRect,
 		DirectCompositionVisualTree,
 		DwmBlurBehind,
+		OpaqueComposition,
+		OpaqueHwndFlip,
+		OpaqueWin7Sequential,
 	};
 
 	// 实际后端为 ULW 时由主窗承担选择态；初始化前（Automatic）沿用辅助窗语义。
 	constexpr bool HostModeUsesAuxiliarySelection(HostPresentationMode mode) noexcept
 	{
-		return mode != HostPresentationMode::UlwDirtyRect;
+		return mode == HostPresentationMode::Automatic || mode == HostPresentationMode::DirectCompositionVisualTree ||
+			mode == HostPresentationMode::DwmBlurBehind;
 	}
 
 	enum class HostOutputTarget : std::uint8_t
@@ -257,6 +266,7 @@ namespace Inkeys::Drawing::Draw3
 		std::uint64_t outputRevision, contentRevision, resizeCount, recoveryRevision;
 		int width, height;
 		std::uint64_t primaryGeneration, auxiliaryGeneration;
+		HWND outputWindow = nullptr;
 		bool operator==(const ShownFrameKey&) const = default;
 	};
 
@@ -359,6 +369,11 @@ namespace Inkeys::Drawing::Draw3
 		void* presentationStoreTestContext = nullptr;
 		void (*beforePresentationStoreWriteForTest)(void*) = nullptr;
 		HostDesktopInkSnapshotsTestHook desktopInkSnapshotsTestHook;
+		std::atomic<uint64_t>* hiddenTestEditorHitGeneration = nullptr;
+		ShapeFocusTestProbe* hiddenTestShapeFocus = nullptr;
+		WhiteboardControlsTestProbe* hiddenTestControls = nullptr;
+		bool hiddenTestFailWhiteboardComposition = false;
+		Bridge::CacheBudget (*startupCacheBudget)(IDXGIAdapter*, bool warp, bool win7) = nullptr;
 	};
 
 	// 只供显式 hidden caller 读取 worker 事实，不加到普通帧/RuntimeSnapshot 热路。
@@ -404,6 +419,7 @@ namespace Inkeys::Drawing::Draw3
 	// 原子快照仅用于无窗口验收和故障诊断，不暴露 Renderer/Document 所有权。
 	struct HostRuntimeSnapshot
 	{
+		EnvironmentTarget environmentTarget;
 		bool running = false;
 		std::uint64_t hostGeneration = 0;
 		std::uint64_t appliedProductRevision = 0;
@@ -503,6 +519,43 @@ namespace Inkeys::Drawing::Draw3
 		uint32_t limit = 1;
 	};
 
+	struct EnvironmentInkPixelsForTest
+	{
+		UINT width = 0, height = 0;
+		std::vector<std::uint32_t> pixels;
+	};
+
+	struct EnvironmentSwitchStatus
+	{
+		std::uint64_t id = 0, sequence = 0;
+		Retarget::Step step = Retarget::Step::Idle;
+		Retarget::Confirmation confirmation = Retarget::Confirmation::Pending;
+		Retarget::Rollback rollback = Retarget::Rollback::None;
+		Bridge::Workspace destination = Bridge::Workspace::Desktop;
+		EnvironmentTarget target{};
+		bool inputAdmissionBlocked = false;
+		unsigned previousSessions = 0;
+		bool retirementPending = false;
+		Retarget::FrameIdentity frame;
+		EnvironmentGpuTransition gpu;
+		EnvironmentTarget previousTarget;
+		std::optional<std::uint64_t> previousInkHashForTest, firstFullInkHashForTest;
+		std::optional<Targets::WhiteboardRoute> whiteboardRoute; // 候选建链的结果随事务回执保留到回滚结束。
+		std::shared_ptr<const EnvironmentInkPixelsForTest> previousPixels, firstFullPixels;
+		Retarget::FrameContent firstFullContent;
+	};
+
+	struct EnvironmentSwitchRequest
+	{
+		std::uint64_t id = 0;
+		Bridge::Workspace destination = Bridge::Workspace::Desktop;
+		std::shared_ptr<const Bridge::PresentationTarget> presentation;
+		std::shared_ptr<const void> windowSnapshot;
+		// 绘制线程无锁通知。窗口操作须派给窗口 owner；回滚 C 才携带原始快照。
+		std::function<void(const EnvironmentSwitchStatus&, std::shared_ptr<const void>)> changed;
+		bool captureInkPixelsForTest = false;
+	};
+
 	class Host
 	{
 	public:
@@ -511,7 +564,18 @@ namespace Inkeys::Drawing::Draw3
 		Host(const Host&) = delete;
 		Host& operator=(const Host&) = delete;
 
-		bool Start(HWND drawpad, HWND drawpadPresentation,
+		// 状态/窗口线程发布，绘制线程推进；回复必须原样携带查询或通知取得的阶段与序号。
+		bool BeginEnvironmentSwitch(EnvironmentSwitchRequest request);
+		bool ReplyEnvironmentSwitch(const EnvironmentSwitchStatus& expected, bool succeeded);
+		bool UpdateEnvironmentPresentation(std::uint64_t id, std::shared_ptr<const Bridge::PresentationTarget> page);
+		EnvironmentSwitchStatus QueryEnvironmentSwitch() const;
+		std::optional<EnvironmentTarget> TakeWhiteboardRecreationRequest() noexcept;
+		void InjectWhiteboardRuntimeFailureForTest(bool alsoFailCandidate) noexcept;
+		void ServiceInputOwnerRequests(std::chrono::milliseconds timeout, bool (*closing)() = nullptr);
+		Targets::WhiteboardRoute InitialWhiteboardRoute() const noexcept;
+		bool RegisterEnvironmentTarget(const EnvironmentTarget& target) noexcept;
+		bool UnregisterEnvironmentTarget(const EnvironmentTarget& target) noexcept;
+		bool Start(const EnvironmentTarget& desktopTarget,
 			HostStyleCallbacks styleCallbacks = {},
 			HostStartOptions options = {},
 			HostRuntimeCallbacks runtimeCallbacks = {});
@@ -521,7 +585,17 @@ namespace Inkeys::Drawing::Draw3
 		// 串行 Start/Stop owner 在真 join 后调用；caller 提供新私有绝对路径，旧报告读完再 Start。
 		bool WriteRuntimeMetrics(const wchar_t* absoluteOutputPath) const noexcept;
 		bool Running() const noexcept;
+		// 绘制线程独立控制目标准入。排空若仍有旧终态待消费，按旧场景继续消费后重试。
+		bool SetTargetInputAdmissionBlocked(bool blocked) noexcept;
+		bool DrainRetiringTargetInput() noexcept;
+		// 停启由 Host::Start 的输入 owner 串行执行；停止未获证明时不得换窗。
+		bool StopTargetInputOnOwner() noexcept;
+		// 旧 HWND owner 调用。完成后新窗可接收控制消息，接触准入仍关闭。
+		bool RetargetInputWindow(HWND primary);
+		bool StartTargetInputOnOwner();
 		bool FirstFrameReady() const noexcept;
+		CursorPresentation QueryCursorPresentation(bool mouseDragging) const noexcept;
+		const Bridge::EnvironmentSceneChannel& SceneFacts() const noexcept;
 		HostRuntimeSnapshot RuntimeSnapshot() const noexcept;
 		// 只复制初始化/恢复边界发布的文本，不在设置线程访问图形或 RTS 对象。
 		std::string CanvasInformation(PresentationFallbackReport* fallback = nullptr) const;
@@ -533,6 +607,7 @@ namespace Inkeys::Drawing::Draw3
 		// Caller 仅在成功 Start 后且不并行下一 Start 时读取；未启用 hidden 则 nullopt。
 		std::optional<HostHiddenPersistenceSnapshot> HiddenPersistenceSnapshot() const noexcept;
 		// 保存期望值并唤醒绘制线程，启动前设置也保留到下一次 Start。
+		void WakeShapeEditor() noexcept;
 		void SetInterruptedStrokeReconnectEnabled(bool enabled) noexcept;
 		// 断触接续适用的设备：触摸 / 笔尾（橡皮端）；只在总开关开启时生效，默认两者都开。
 		void SetInterruptedStrokeReconnectDevices(bool touch, bool penTail) noexcept;
@@ -561,6 +636,7 @@ namespace Inkeys::Drawing::Draw3
 		void SetEraserDevelopmentOptions(const SpeedEraser::DevelopmentOptions& options);
 		SpeedEraser::DevelopmentOptions EraserDevelopmentOptions() const;
 		SpeedEraser::DisplayScale EraserDisplayScaleSnapshot() const;
+		bool HiddenTestControlHit(POINT client) const noexcept;
 		void SetHiddenTestContactArea(const SpeedEraser::ContactAreaSample& sample);
 		// 内容 revision 变化或超时后返回；用于产品状态线程即时响应绘制线程更新。
 		bool WaitForContentRevision(std::uint64_t revision,
@@ -579,6 +655,8 @@ namespace Inkeys::Drawing::Draw3
 		bool PublishHapticClick(const Haptics::Click& source,
 			HostHapticClickDiagnostics* diagnostics = nullptr) noexcept;
 		Bridge::StateBridge& ProductBridge() noexcept;
+		void PublishCacheBudget(Bridge::CacheBudget budget) noexcept;
+		Bridge::AppliedCacheBudget CurrentCacheBudget() const noexcept;
 		void PublishState(const Bridge::ProductState& state) noexcept;
 		bool SetWorkspaceTransitionPending(std::uint64_t epoch, bool pending,
 			std::uint64_t expectedHostGeneration) noexcept;
@@ -603,6 +681,12 @@ namespace Inkeys::Drawing::Draw3
 
 	private:
 		friend int RunHostWorkspaceTransitionInputProductionProbe() noexcept;
+		friend int RunEnvironmentRetargetTest() noexcept;
+		friend int RunWhiteboardWindowRollbackATest() noexcept;
+		friend int RunDisabledRecoveryCrashChildTest(bool crash) noexcept;
+		void SetEnvironmentLoadHookForTest(std::function<void()> hook);
+		void QueueEnvironmentCommandsForTest();
+		bool BeginEnvironmentSwitchForTest(EnvironmentSwitchRequest request, Retarget::Step failure);
 		friend int RunLaserParticleOptionsProductionTest() noexcept;
 		bool PublishHiddenTestContact(WPARAM phase, LPARAM position) noexcept;
 

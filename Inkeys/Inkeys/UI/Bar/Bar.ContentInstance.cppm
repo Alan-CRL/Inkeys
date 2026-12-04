@@ -20,6 +20,7 @@ import Inkeys.UI.Bar.Metrics;
 import Inkeys.UI.Bar.LayoutModel;
 import Inkeys.UI.Bar.PanelLayoutModel;
 import :Button;
+import :State;
 
 export namespace Inkeys::UI::Bar
 {
@@ -45,6 +46,7 @@ export namespace Inkeys::UI::Bar
 		double overflowTop = 0;
 		// 宿主仅发布笔宽上下文；笔型、颜色和档位由预览独立维护。
 		Business::PenWidth::Context drawPenContext;
+		bool whiteboard = false;
 	};
 	enum class PreviewPanel { None, Draw, Geometry, Eraser };
 	enum class PreviewHitKind { Empty, Item, UserDivider, Boundary, Companion, More, Panel, Close,
@@ -196,6 +198,7 @@ export namespace Inkeys::UI::Bar
 		void ResetCamera();
 		PreviewFrame Advance(const PreviewInputs& inputs);
 		UI3::UIRendering& Renderer();
+		UI3::FrameTarget& Target();
 		static UI3::LocalizedTypography CurrentTypography();
 		// 浮层与预览共用同代上下文；point 是浮层纹理内的像素坐标。
 		HRESULT DrawFollowingHint(UI3::FrameTarget& target, D2D1_POINT_2F point, const std::wstring& hint, double offsetDip);
@@ -224,6 +227,7 @@ namespace Inkeys::UI::Bar
 	using namespace UI3;
 	struct PreviewTestAccess
 	{
+		static BarUISetClass& Owner(BarContentInstance& instance);
 		static D2D1_RECT_F HintBounds(const BarContentInstance& instance);
 		static const PreviewGeometry& PendingGeometry(const BarContentInstance& instance);
 		static D2D1_RECT_F EraserFixedDividerBounds(const BarContentInstance& instance);

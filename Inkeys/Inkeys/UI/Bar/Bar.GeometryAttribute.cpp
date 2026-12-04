@@ -345,6 +345,7 @@ std::chrono::steady_clock::time_point BarGeometryAttributePanel::ConsumeHoldWake
 		else { holdCommitted_ = true; item = holdItem_; }
 	}
 	if (item < 0) { if (requestRing) owner.UpdateRendering(false); return next; }
+	if (!owner.CanExecuteInputAction("geometry-hold")) return {};
 	const auto preset = ShapeCategoryCatalog()[item].preset;
 	{
 		// 与成功帧发布、列表提交互斥，校验后到固定动作之间不能换序。
@@ -602,7 +603,7 @@ int Inkeys::UI::Bar::GeometryItemForKey(PanelListId list, std::string_view key)
 
 bool BarGeometryAttributePanel::Advance(BarUISetClass& owner, const StateModeClass& state,
 	double dt, double speed, double zoom, RECT workArea, POINT origin, double rigidX, double rigidY,
-	const UiTimelineClass* parentTimeline, bool dragPlacementLocked, std::chrono::steady_clock::time_point frameTime)
+	const UiTimelineClass* parentTimeline, bool dragPlacementLocked, std::chrono::steady_clock::time_point frameTime, bool settleAnimations)
 {
 	Initialize(); changed_ = false; active_ = false;
 	const bool shouldClose = owner.barState.fold || state.StateModeSelect != StateModeSelectEnum::IdtShape
@@ -687,7 +688,7 @@ bool BarGeometryAttributePanel::Advance(BarUISetClass& owner, const StateModeCla
 		input.thicknessSelected[i] = IsBarThicknessPresetSelected(PenModeSelectEnum::IdtPenSoftPen, i, owner.barStyle.dpiZoom, state);
 		input.thicknessWidths[i] = GetBarThicknessPresetMetrics(PenModeSelectEnum::IdtPenSoftPen, i, state).appliedCanvasWidthPx;
 	}
-	const UiAnimationAdvanceContextClass context{dt, speed, static_cast<bool>(UiAnimationEnabled), false};
+	const UiAnimationAdvanceContextClass context{dt, speed, !settleAnimations && UiAnimationEnabled, false};
 	const auto sampleFeedback = [&]
 	{
 		unsigned carouselSides;
@@ -726,17 +727,17 @@ bool BarGeometryAttributePanel::Advance(BarUISetClass& owner, const StateModeCla
 		else if (ringOpacity_ <= 0.000001) ringItem_ = -1;
 		return carouselSides;
 	};
-	AdvanceVisuals(input, owner.spec, context, parentTimeline, scrollRequest_, hovered_, pressed_, pressCancelled_, scrollDragging_,
+	AdvanceVisuals(input, owner.spec, input.dark, context, parentTimeline, scrollRequest_, hovered_, pressed_, pressCancelled_, scrollDragging_,
 		[&] { scrollRequest_ = 0; ResetPointerFeedback(); }, sampleFeedback);
 	UpdatePanelFrame(open);
 	UpdateCarousel(open && frame_.acceptsInput && rowsAcceptInput_
-		&& frame_.categoriesAcceptInput && category_ == ShapeToolbarCategory::Regular && static_cast<bool>(UiAnimationEnabled)
+		&& frame_.categoriesAcceptInput && category_ == ShapeToolbarCategory::Regular && context.animationEnabled
 		&& tool.preset != PresetKind::RegularPolygon && pressed_ < 0, frameTime);
 	if (!context.animationEnabled) layoutTimeline_.Restart(0); else layoutTimeline_.Advance(dt,speed);
 	return changed_ || active_;
 }
 
-bool GeometryAttributeVisuals::AdvanceVisuals(const GeometryAttributeVisualInput& input, UIRendering& renderer,
+bool GeometryAttributeVisuals::AdvanceVisuals(const GeometryAttributeVisualInput& input, UIRendering& renderer, bool buttonDark,
 	const UiAnimationAdvanceContextClass& context, const UiTimelineClass* parentTimeline,
 	const IdtAtomic<double>& scrollRequest, const IdtAtomic<int>& hovered, const IdtAtomic<int>& pressed,
 	const IdtAtomic<bool>& pressCancelled, const IdtAtomic<bool>& scrollDragging, const std::function<void()>& resetCategory,
@@ -1033,7 +1034,7 @@ bool GeometryAttributeVisuals::AdvanceVisuals(const GeometryAttributeVisualInput
 			b.button.pct.SetTar(selected ? ThemeMaterial::SelectedFillOpacity(input.dark ? 0.0 : 1.0) : 0.0,layoutDuration,std::nullopt,true,layoutCurve);
 			b.button.frameLightPct->SetTar(selected ? 1.0 : 0.0,layoutDuration,std::nullopt,true,layoutCurve);
 		}
-		RetargetButtonInteractionVisual(b, wanted && pf.visible, available, selected, segment ? layoutDuration : ButtonHoverTransitionDuration,
+		Inkeys::UI::UI3::RetargetButtonInteractionVisual(buttonDark, b, wanted && pf.visible, available, selected, segment ? layoutDuration : ButtonHoverTransitionDuration,
 			std::nullopt,true,std::nullopt,segment ? std::optional<COLORREF>(GetThemeColor(selected ? ThemeColorEnum::Accent : ThemeColorEnum::SurfaceFrame)) : std::nullopt);
 		if (i < CategoryCount || segment)
 		{
@@ -1053,7 +1054,7 @@ bool GeometryAttributeVisuals::AdvanceVisuals(const GeometryAttributeVisualInput
 		if (category)
 		{
 			// 小尺寸类别按钮为 1×1 仅图标，名称交给悬停提示。
-			ConfigureButtonVisualTargets(b, compactSize ? ButtonVisualLayoutKind::StandardOneOne
+			ConfigureButtonVisualTargets(renderer, b, compactSize ? ButtonVisualLayoutKind::StandardOneOne
 				: ButtonVisualLayoutKind::StandardTwoTwo, UiDefaultOperationDur, scale, true);
 			b.name.size.SetDirect(categoryFontSizes_[i] * scale);
 			b.name.fontTargetSize = categoryFontSizes_[i]*fontTargetScale;
@@ -1272,7 +1273,7 @@ void GeometryAttributeVisuals::DrawVisuals(UIRendering& renderer, ID2D1DeviceCon
 				const float corner = button.button.rw ? static_cast<float>(button.button.rw->val) : static_cast<float>(ButtonCornerRadiusDip) * scale;
 				if (!ring_.Draw(dc, inh.button.x, inh.button.y, button.button.w.val, button.button.h.val, corner,
 					static_cast<float>(ButtonFrameThicknessDip), scale, static_cast<float>(r.GetFrameZoom()), {0.0, ringProgress_, true},
-					GetThemeColor(ThemeColorEnum::IconPrimary), static_cast<float>(ringOpacity_))) ringFailed_ = true;
+					r.FrameThemeColor(ThemeColorEnum::IconPrimary), static_cast<float>(ringOpacity_))) ringFailed_ = true;
 				return true;
 			};
 		}
@@ -1517,7 +1518,7 @@ bool BarGeometryAttributePanel::Execute(BarUISetClass& owner, int item, std::uin
 	}
 	else if (item >= StyleBegin && item < PatternBegin) SetShapeFillModeIfRevision(static_cast<draw3::shapes::FillMode>(item - StyleBegin), revision);
 	else if (item >= PatternBegin && item < ThicknessBegin) SetShapeLinePatternIfRevision(static_cast<LinePattern>(item - PatternBegin), revision);
-	else if (item >= ThicknessBegin && item < ThicknessBegin + ThicknessCount) ApplyBarThicknessPresetIfRevision(item - ThicknessBegin, revision);
+	else if (item >= ThicknessBegin && item < ThicknessBegin + ThicknessCount) ApplyBarThicknessPresetIfRevision(owner, item - ThicknessBegin, revision);
 	else if (item == CloseButton) Close(owner);
 	// 仅有效动作报告接受；重复选择也推进 revision，不能把面板消费消息当作按钮成功。
 	if (accepted) *accepted = item == CloseButton || item >= SegmentBegin || StateModeTransitionRevision() == revision + 1;
@@ -1630,7 +1631,8 @@ bool BarGeometryAttributePanel::Pointer(BarUISetClass& owner, const ExMessage& m
 	if (message.message == WM_LBUTTONUP)
 	{
 		// Up 可能先于到期唤醒被处理：已到提交期限则先按长按提交。
-		(void)ConsumeHoldWake(owner, std::chrono::steady_clock::now());
+		const bool actionCurrent = owner.CanExecuteInputAction("geometry-release");
+		if (actionCurrent) (void)ConsumeHoldWake(owner, std::chrono::steady_clock::now());
 		int pressed;
 		bool executed = false;
 		{
@@ -1643,7 +1645,7 @@ bool BarGeometryAttributePanel::Pointer(BarUISetClass& owner, const ExMessage& m
 				holdConsumed = holdCommitted_ || (holdItem_ >= 0 && holdProgress_.Sample(std::chrono::steady_clock::now()).visible);
 				ResetHoldLocked();
 			}
-			if (!holdConsumed && pressed >= 0 && hit == pressed && !pressCancelled_ && owner.barState.geometryAttribute
+			if (actionCurrent && !holdConsumed && pressed >= 0 && hit == pressed && !pressCancelled_ && owner.barState.geometryAttribute
 				&& PressOrderIsCurrent(owner.barButtonSet, pressed))
 				executed = Execute(owner, pressed, pressRevision_, presented_.category, accepted);
 		}

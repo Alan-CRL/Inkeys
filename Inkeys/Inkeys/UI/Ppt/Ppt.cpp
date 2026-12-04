@@ -1,11 +1,10 @@
-module;
+﻿module;
 
 #include <windows.h>
 #include "Ppt.Recovery.h"
 #include "../../../PptWaitingDiagnostics.h"
 
 #include <atomic>
-#include <cstdio>
 #include <cwchar>
 #include <mutex>
 #include <utility>
@@ -58,7 +57,6 @@ namespace Inkeys::UI::Ppt
 		Inkeys::UI::PageControl::PptNavigationWaitingState navigationWaiting;
 		PptRecovery::State pageRecovery;
 		TopmostRefreshState topmostRefresh;
-		bool topmostRefreshFailureLogged = false;
 
 		namespace WaitTrace=Inkeys::Business::PptWaitTrace;
 		// 调用方持有原stateMutex；只拷贝已有纯值，不增加业务锁或窗口读取。
@@ -74,32 +72,6 @@ namespace Inkeys::UI::Ppt
 			value.flags=WaitTrace::Initialized|(positions.active?WaitTrace::PositionActive:0)
 				|(navigationWaiting.current.waiting?WaitTrace::Waiting:0)|(topmostRefresh.presentationVisible?WaitTrace::Visible:0);
 			return value;
-		}
-
-		void LogTopmostRefreshState(bool recovered) noexcept
-		{
-			auto& service = Inkeys::Window::GetService();
-			const HWND root = service.OverlayRoot();
-			RECT bounds{};
-			if (root) (void)GetWindowRect(root, &bounds);
-			const HWND owner = root ? GetWindow(root, GW_OWNER) : nullptr;
-			const LONG_PTR exStyle = root
-				? GetWindowLongPtrW(root, GWL_EXSTYLE) : 0;
-			char message[512]{};
-			const int length = std::snprintf(message, sizeof(message),
-				"topmost refresh %s: hwnd=0x%llX owner=0x%llX "
-				"visible=%d topmost=%d bounds=(%ld,%ld,%ld,%ld)",
-				recovered ? "recovered" : "failed",
-				static_cast<unsigned long long>(reinterpret_cast<UINT_PTR>(root)),
-				static_cast<unsigned long long>(reinterpret_cast<UINT_PTR>(owner)),
-				root && IsWindowVisible(root) ? 1 : 0,
-				(exStyle & WS_EX_TOPMOST) != 0 ? 1 : 0,
-				bounds.left, bounds.top, bounds.right, bounds.bottom);
-			// 失败/恢复边沿诊断：非阻塞投递统一日志，不在窗口/渲染路径等待。
-			if (length > 0)
-				(void)Inkeys::Log::TryWrite(recovered ? Inkeys::Log::Level::Info : Inkeys::Log::Level::Warn,
-					Inkeys::Log::Module::Ppt, std::nullopt,
-					std::string_view(message, (std::min)(static_cast<std::size_t>(length), sizeof(message) - 1)));
 		}
 
 		[[nodiscard]] LayoutConfiguration SnapshotLegacyConfiguration()
@@ -252,7 +224,6 @@ namespace Inkeys::UI::Ppt
 			navigationWaiting = {};
 			pageRecovery = {};
 			topmostRefresh = {};
-			topmostRefreshFailureLogged = false;
 		}
 		if (!Inkeys::UI::PageControl::Acquire())
 		{
@@ -295,7 +266,6 @@ namespace Inkeys::UI::Ppt
 			navigationWaiting = {};
 			stablePageNumbers = {};
 			topmostRefresh = {};
-			topmostRefreshFailureLogged = false;
 		}
 		PublishSnapshot();
 		Inkeys::UI::PageControl::SetPptCallbacks({});
@@ -318,32 +288,15 @@ namespace Inkeys::UI::Ppt
 			// 进入放映只抬升 owner 树根；失败后由后续 500ms 状态发布重试。
 			requestTopmostRefresh = BeginTopmostRefreshPublication(
 				topmostRefresh, visible);
-			if (!visible) topmostRefreshFailureLogged = false;
 		}
 		PublishSnapshot();
 		DispatchSettings(RetryPptComSettingJson());
 		if (!requestTopmostRefresh) return;
 
-		const bool refreshed =
-			Inkeys::Window::GetService().RequestTopmostRefresh();
-		bool logFailure = false;
-		bool logRecovery = false;
-		{
-			std::scoped_lock lock(stateMutex);
-			CompleteTopmostRefresh(topmostRefresh, refreshed);
-			if (refreshed)
-			{
-				logRecovery = topmostRefreshFailureLogged;
-				topmostRefreshFailureLogged = false;
-			}
-			else if (topmostRefresh.pending && !topmostRefreshFailureLogged)
-			{
-				topmostRefreshFailureLogged = true;
-				logFailure = true;
-			}
-		}
-		if (logFailure) LogTopmostRefreshState(false);
-		else if (logRecovery) LogTopmostRefreshState(true);
+		const bool refreshed = Inkeys::Window::GetService().RequestTopmostRefresh(
+			Inkeys::Window::RootRaiseTrigger::PptEnter);
+		std::scoped_lock lock(stateMutex);
+		CompleteTopmostRefresh(topmostRefresh, refreshed);
 	}
 
 	void PublishPageState(int current, int total, std::uint64_t target,
@@ -450,7 +403,6 @@ namespace Inkeys::UI::Ppt
 				if (positions.configuration.rememberPosition) save = CapturePositionSave();
 				(void)positions.EndSession(session);
 				topmostRefresh = {};
-				topmostRefreshFailureLogged = false;
 				changed = true;
 			}
 			if (changed)

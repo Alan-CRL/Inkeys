@@ -478,9 +478,10 @@ void Inkeys::UI::Bar::AdvanceEraserVisuals(EraserVisualParts& parts,const Eraser
 }
 bool BarEraserAttributePanel::Advance(BarUISetClass& owner,double dt,double speed,double zoom,UINT dpi,
 	RECT workArea,POINT origin,double rigidX,double rigidY,const UiTimelineClass* parentTimeline,
-	bool dragPlacementLocked,std::optional<bool> eraserSelected)
+	bool dragPlacementLocked,std::optional<bool> eraserSelected,
+	const Inkeys::Drawing::Draw3::SpeedEraser::InputSettings* framePreferences, std::optional<bool> framePalm, bool settleAnimations)
 {
-	const auto style=ReadEraserVisualStyle(barUISet.barStyle.darkStyle.load());
+	const auto style=ReadEraserVisualStyle(owner.barStyle.darkStyle.load());
 	ConfigureEraserVisuals(parts_,style);changed_=false;active_=false;
 	const bool selected = eraserSelected.has_value() ? *eraserSelected
 		: GetStateModeSnapshot().StateModeSelect == StateModeSelectEnum::IdtEraser;
@@ -492,12 +493,12 @@ bool BarEraserAttributePanel::Advance(BarUISetClass& owner,double dt,double spee
 	const bool menuOpen=owner.barState.eraserSensitivityOpen;
 	parts_.panel_.SetExternalState(open,motion_.panelMotion_.Geometry(),motion_.panelMotion_.Opacity());
 	parts_.menuPanel_.SetExternalState(menuOpen,motion_.menuMotion_.Geometry(),motion_.menuMotion_.Opacity());
-	const UiAnimationAdvanceContextClass context{dt,speed,static_cast<bool>(UiAnimationEnabled),false};
+	const UiAnimationAdvanceContextClass context{dt,speed,!settleAnimations && UiAnimationEnabled,false};
 	auto root=owner.superellipseMap[BarUISetSuperellipseEnum::MainButton];
 	root->UpInh(UiInheritClass(root->x.val-root->w.val/2,root->y.val-root->h.val/2));
 	auto main=owner.shapeMap[BarUISetShapeEnum::MainBar];main->Inherit(UiInheritEnum::Center,*root);
 	auto anchor=owner.barButtonSet.preset[static_cast<int>(BarButtonPresetEnum::Eraser)];anchor->button.Inherit(UiInheritEnum::CenterFromTopLeft,*main);
-	const auto preferences=EraserPreferencesSnapshot();
+	const auto preferences=framePreferences ? *framePreferences : EraserPreferencesSnapshot();
 	EraserAttributeLayoutInput currentInput;currentInput.shape=preferences.shape;
 	// 收起时保留上一帧顺序；展开时仅使用已规范化的提交快照。
 	if(open)
@@ -614,7 +615,7 @@ bool BarEraserAttributePanel::Advance(BarUISetClass& owner,double dt,double spee
 	active_|=holdReleaseOrderPlacement;
 	if(menuOpen && motion_.menuSide_<0)motion_.menuSide_=motion_.layout_.menuBelow?1:0;
 	const EraserVisualSelection selection{preferences.cursorPattern,preferences.cursorTheme,
-		GetAutomaticState(preferences)==AutomaticState::On,PalmEraserPreferencesSnapshot().enabled,
+		GetAutomaticState(preferences)==AutomaticState::On,framePalm ? *framePalm : PalmEraserPreferencesSnapshot().enabled,
 		static_cast<int>(preferences.baseSize),static_cast<int>(preferences.sensitivity),hovered_.load(),pressed_.load()};
 	AdvanceEraserVisuals(parts_,motion_,input,zoom,open,menuOpen,selection,style,context,changed_,active_);
 	UpdatePanelFrame();
@@ -854,6 +855,7 @@ void BarEraserAttributePanel::Close(BarUISetClass& owner)
 }
 bool BarEraserAttributePanel::Execute(BarUISetClass& owner,int item,std::uint64_t generation)
 {
+	if (!owner.CanExecuteInputAction("eraser-attribute")) return false;
 	std::unique_lock lock(presentationMutex_);
 	if(reorderBlocksItems_ || generation!=reorderGeneration_ || !owner.barState.eraserAttribute)return false;
 	bool performed=item>=1 && item<=10;

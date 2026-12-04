@@ -15,7 +15,7 @@ namespace Inkeys::UI::Setting::Design
 		Home = 0, Language = 1, Build = 2, Configuration = 3, General = 4,
 		Draw = 5, Plugins = 8, Components = 9,
 		HotKeys = 10, Version = 11, Support = 12, Debug = 13, Experimental = 14, Feedback = 15, Performance = 16, Linkage = 17,
-		Window = 18, Keys = 19, LogsConfig = 20, Appearance = 21,
+		Window = 18, Keys = 19, LogsConfig = 20, Appearance = 21, Storage = 22,
 	};
 
 	// 所有带子页的页面共用一个枚举，数值全局唯一，因此 section 本身即可判定所属页面。
@@ -80,6 +80,7 @@ namespace Inkeys::UI::Setting::Design
 		NavigationEntry{ PageId::Window, I18nKey.SettingsUI.Design.NavWindowDisplay, "\ue7f4", WindowChildren },
 		NavigationEntry{ PageId::Keys, I18nKey.SettingsUI.Design.NavKeysShortcuts, "\ue765", {} },
 		NavigationEntry{ PageId::LogsConfig, I18nKey.SettingsUI.Design.NavLogsConfig, "\ue81c", LogsConfigChildren },
+		NavigationEntry{ PageId::Storage, I18nKey.SettingsUI.Storage.N, "\ueda2", {} },
 		NavigationEntry{ PageId::Performance, I18nKey.SettingsUI.Performance.N, "\uec4a", {} },
 		NavigationEntry{ PageId::Linkage, I18nKey.SettingsUI.Linkage.N, "\ue71b", {} },
 		NavigationEntry{ PageId::Components, I18nKey.SettingsUI.Component.N, "\ue70b", {} },

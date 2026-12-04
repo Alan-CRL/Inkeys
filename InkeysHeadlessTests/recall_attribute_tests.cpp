@@ -401,7 +401,7 @@ int RunRecallAttributeTests()
 				"popup command identity commits its matching SVG and label together without showing the previous action");
 			auto compactAdvance = advance;
 			std::erase_if(compactAdvance, [](char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; });
-			expect(compactAdvance.find("RetargetButtonInteractionVisual(b,presented,commandEnabled,false") != std::string::npos
+			expect(compactAdvance.find("RetargetButtonInteractionVisual(owner.barStyle.darkStyle,b,presented,commandEnabled,false") != std::string::npos
 				&& advance.find("ResolveRecallCommandContentColor") == std::string::npos,
 				"popup uses the same theme and disabled opacity as Clear and Freeze");
 			// 内容推进已移入经过运行时测试的公共按钮函数，属性面板只负责传入当帧上下文。
@@ -421,7 +421,7 @@ int RunRecallAttributeTests()
 			const auto projection = buttons.substr(projectionBegin, projectionEnd - projectionBegin);
 			expect(projection.find("button->size = size;") != std::string::npos
 				&& projection.find("button->hide = hide;") != std::string::npos
-				&& projection.find("barUISet.RecallChromeView(compactSelection)") != std::string::npos,
+				&& projection.find("owner_.RecallChromeView(compactSelection)") != std::string::npos,
 				"final grids and visibility share the same compact Selection and history inputs");
 		}
 		const auto eventsBegin = buttons.find("void BarUISetClass::NoteRecallHistoryAvailability(");

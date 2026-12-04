@@ -118,6 +118,8 @@ PLUGINFLAG4             PNG                     "src\\PluginFlag4.png"
 // remains consistent on all systems.
 IDI_ICON1               ICON                    "src\\icon.ico"
 IDI_ICON2               ICON                    "src\\whiteboard.ico"
+IDC_WHITEBOARD_HAND_OPEN CURSOR                  "src\\cursor\\handOpen.cur"
+IDC_WHITEBOARD_HAND_GRAB CURSOR                  "src\\cursor\\handGrab.cur"
 
 
 /////////////////////////////////////////////////////////////////////////////

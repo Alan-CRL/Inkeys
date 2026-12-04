@@ -6,6 +6,7 @@
 #include <array>
 #include <atomic>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <functional>
@@ -19,16 +20,17 @@
 #include <utility>
 #include <vector>
 
+#include "../Inkeys/Inkeys/Drawing/Draw3/Draw3.CacheRetirement.h"
 #include "../Inkeys/Inkeys/Drawing/Draw3/Draw3.TouchpadInput.h"
 #include "../Inkeys/Inkeys/Drawing/Draw3/Draw3.CanvasPanDiagnostics.h"
 #include "../Inkeys/Inkeys/Drawing/Draw3/Draw3.WhiteboardPattern.h"
-#include "../Inkeys/Inkeys/UI/Whiteboard/Whiteboard.PatternFollow.h"
 
+import Inkeys.Drawing.Draw3.background;
 import Inkeys.Drawing.Draw3.ink_document;
 import Inkeys.Drawing.Draw3.ink_history;
 import Inkeys.Drawing.Draw3.canvas_navigation;
 
-// 白板产品手感与有序输入回归；背景/Freeze 回归保留在本文件末尾。
+// 白板产品手感与有序输入回归；背景几何回归保留在本文件末尾。
 namespace
 {
 	using namespace Inkeys::Drawing::Draw3;
@@ -85,8 +87,84 @@ namespace
 			"progressive recovery uses its own time budget");
 	}
 
+	void TestDeferredCacheTargets(Checks& check)
+	{
+		CompositionCachePlanner nodes({4 * kCompositionTileBytes});
+		for (unsigned key = 1; key <= 4; ++key)
+			check(nodes.Acquire({key}).status == CompositionCacheAcquireStatus::Allocated, "populate composition planner");
+		check(nodes.Pin({4}), "borrow a high slot before shrinking");
+		nodes.SetTarget({2 * kCompositionTileBytes});
+		check(nodes.SlotCapacity() == 2 && nodes.ResidentCount() == 4 &&
+			nodes.Acquire({5}).status != CompositionCacheAcquireStatus::Allocated &&
+			nodes.AcquireReplacing({5}, {1}).status != CompositionCacheAcquireStatus::Allocated &&
+			nodes.Acquire({4}).status == CompositionCacheAcquireStatus::Hit, "new target immediately constrains new slots");
+		check(nodes.Unpin({4}).empty() && nodes.ResidentCount() == 4,
+			"returning a borrowed slot does not synchronously trim the pool");
+		check(nodes.Release({1}) && nodes.Release({2}) && nodes.AcquireReplacing({5}, {4}).evictedKey.has_value() &&
+			nodes.ResidentCount() == 2, "retained high logical slot can be reused within target");
+		UndoCachePlanner undo({4 * kUndoTileBytes, 2});
+		check(undo.Reserve({1}, 4).status == UndoCacheReservationStatus::Reserved && undo.Commit({1}), "reserve four hot tiles");
+		undo.SetTarget({kUndoTileBytes, 1});
+		check(undo.SlotCapacity() == 1 && undo.UsedSlotCount() == 4 &&
+			undo.ReleaseTiles({1}, 1) && undo.UsedSlotCount() == 3, "one hot entry can retire one physical slot at a time");
+	}
+
+	void TestBudgetPageRetirement(Checks& check)
+	{
+		struct Page { size_t sliceCount; bool retiring = false; };
+		struct Slot { size_t page, slice; };
+		std::vector<Page> pages{{2}, {4}};
+		std::vector<Slot> free{{0, 1}, {1, 1}, {1, 2}};
+		std::vector<Slot> live{{0, 0}, {1, 0}, {1, 3}};
+		size_t capacity = 2, copies = 0, drops = 0, releases = 0;
+		bool pending = CacheRetirement::MarkPages(pages, capacity);
+		const auto step = [&](bool pinned) {
+			auto victim = live.end();
+			return CacheRetirement::Advance(pages, free, pending, capacity, pinned,
+				[&](size_t index, bool) -> Slot* {
+					victim = std::find_if(live.begin(), live.end(), [&](Slot s) { return s.page == index; });
+					return victim == live.end() ? nullptr : &*victim;
+				}, [&](Slot from, Slot to) { check(from.page == 1 && to.page == 0, "move into retained page"); ++copies; },
+				[&] { live.erase(victim); ++drops; }, [&] { ++releases; });
+		};
+		check(pending && !step(true) && !copies && !drops && !releases, "borrow defers shrink");
+		check(step(false) && copies == 1 && !drops && !releases, "one frame moves only one slot");
+		capacity = 6;
+		pending = CacheRetirement::MarkPages(pages, capacity);
+		check(!pending && !pages[1].retiring && !step(false), "growth cancels unfinished shrink");
+		capacity = 1;
+		pending = CacheRetirement::MarkPages(pages, capacity);
+		for (size_t frame = 0; frame < 5; ++frame)
+		{
+			check(CacheRetirement::PrepareFreeSlots(pages, free) == 0,
+				"hot insertion cannot take a free slot on either oversized page");
+			const auto before = copies + drops + releases;
+			check(step(false) && copies + drops + releases == before + 1, "one physical action per active frame");
+		}
+		check(!pending && live.empty() && drops == 3 && releases == 2 && pages[0].sliceCount + pages[1].sliceCount <= capacity,
+			"latest target drains even the last oversized page");
+	}
+
 	void TestRasterCacheResidency(Checks& check)
 	{
+		constexpr LONG limit = static_cast<LONG>(kCanvasViewportLimitDip);
+		for (LONG origin : {-limit, -limit + 7, limit - 7, limit})
+		{
+			const auto bounds = ComputeRasterCacheBounds({float(origin), float(-origin), 1}, 512, 384);
+			check(bounds && bounds->viewport.left == origin && bounds->viewport.right == origin + 512 &&
+				bounds->viewport.top == -origin && bounds->viewport.bottom == -origin + 384 &&
+				bounds->residency.left == (std::max)(-limit, origin - 128) &&
+				bounds->residency.right == (std::min)(limit, origin + 128) + 512 &&
+				bounds->residency.top == (std::max)(-limit, -origin - 96) &&
+				bounds->residency.bottom == (std::min)(limit, -origin + 96) + 384,
+				"virtual boundary clips only prefetch margins on all four sides");
+			if (bounds && origin == limit)
+			{
+				const auto x = static_cast<int32_t>(limit) / 256;
+				check(bounds->ContainsTile({x + 1, -x}, 256) && !bounds->ContainsTile({x + 2, -x}, 256) &&
+					!bounds->ContainsTile({x, -x - 1}, 256), "prefetch, lookup and eviction share the half-open edge");
+			}
+		}
 		const InkViewport view{ -256, -128, 1 };
 		const auto defaults = ComputeRasterCacheBounds(view, 512, 384);
 		const auto asymmetric = ComputeRasterCacheBounds(view, 512, 384, RasterResidencyMargins{ 17, 51, 73, 98 });
@@ -2982,6 +3060,82 @@ namespace
 		check(shortage.decisions[0].accepted && out.heldContacts == 1, "same frame can be retried with sufficient admission storage");
 	}
 
+	void TestBackgroundStackUnder(Checks& check)
+	{
+		const std::array<RECT, 2> dirty{ RECT{3, 7, 13, 11}, RECT{43, 20, 53, 33} };
+		const InkViewport view{ -17, 13, 1 };
+		struct Recorder final : BackgroundRenderContext
+		{
+			std::vector<BackgroundKind> calls;
+			std::span<const RECT> expected;
+			bool Record(BackgroundKind kind, std::span<const RECT> received)
+			{
+				calls.push_back(kind);
+				return received.size() == expected.size() && std::equal(received.begin(), received.end(), expected.begin(),
+					[](const RECT& a, const RECT& b) { return EqualRect(&a, &b) != FALSE; });
+			}
+			bool Solid(std::uint32_t rgb, std::span<const RECT> regions) override
+			{ return rgb == 0x123B32 && Record(BackgroundKind::Solid, regions); }
+			bool Pattern(const WhiteboardTheme& theme, const InkViewport& vp, std::span<const RECT> regions) override
+			{ return vp.x == -17 && vp.y == 13 && theme.pattern == WhiteboardPattern::Grid && Record(BackgroundKind::Pattern, regions); }
+		} recorder;
+		struct Media final : BackgroundSource
+		{
+			BackgroundKind Kind() const noexcept override { return BackgroundKind::Media; }
+			RECT WorldBounds() const noexcept override { return { 0, 0, 128, 128 }; }
+			std::uint64_t Revision() const noexcept override { return 1; }
+			bool Render(BackgroundRenderContext& context, const InkViewport& vp, std::span<const RECT> regions) const override
+			{ return vp.x == -17 && vp.y == 13 && static_cast<Recorder&>(context).Record(Kind(), regions); }
+		} media;
+		recorder.expected = dirty;
+		WhiteboardBackground page;
+		check(page.Stack().count == 0, "desktop content has no background");
+		page.SetTheme({ 0x123B32, WhiteboardPattern::Grid });
+		auto stack = page.Stack();
+		const auto before = stack.Revisions();
+		stack.sources[stack.count++] = &media;
+		check(stack.RenderUnder(recorder, view, dirty) && recorder.calls ==
+			std::vector<BackgroundKind>{ BackgroundKind::Media, BackgroundKind::Pattern, BackgroundKind::Solid },
+			"under pass visits media, pattern and solid with the same dirty rectangles and viewport");
+		page.SetTheme({ 0x102030, WhiteboardPattern::Grid });
+		check(page.Stack().Revisions() != before, "same-shade background colour changes the revision");
+		page.SetTheme({ 0x102030, WhiteboardPattern::Blank });
+		check(page.Stack().count == 1, "blank opaque page still has the solid source");
+	}
+
+	void TestAnalyticPatternTranslation(Checks& check)
+	{
+		// 用生产代码生成脏区所需的圆心/轴线，再以一个像素宽的解析滤波计算参考覆盖率。
+		const auto alphaAt = [](const WhiteboardPatternParams& params, int px, int py) {
+			double alpha = 0;
+			EnumerateWhiteboardPatternPrimitives(params, px, py, px + 1, py + 1,
+				[&](double x0, double y0, double x1, double y1, float radius) {
+					const double dx = px + 0.5 - x0, dy = py + 0.5 - y0;
+					const double distance = x0 != x1 ? std::abs(dy) : y0 != y1 ? std::abs(dx) : std::hypot(dx, dy);
+					alpha += (1.0 - alpha) * kWhiteboardPatternAlpha * std::clamp(radius + 0.5 - distance, 0.0, 1.0);
+				});
+			return std::lround(255.0 * alpha);
+		};
+		bool equal = true, sampledEdge = false;
+		for (const auto kind : { WhiteboardPattern::Grid, WhiteboardPattern::Dots })
+			for (const float dpi : {1.f, 1.25f, 1.3333334f, 1.5f, 2.f})
+				for (const float origin : {-kInkCanvasViewportLimitDip, 0.f, kInkCanvasViewportLimitDip})
+				{
+					const int shift = origin < 0 ? 7 : -5;
+					const WhiteboardTheme theme{ 0x123B32, kind };
+					const auto oldView = MakeWhiteboardPatternParams(theme, origin, -origin, 129, 113, dpi);
+					const auto newView = MakeWhiteboardPatternParams(theme, origin + shift, -origin - shift, 129, 113, dpi);
+					for (int y = 8; y < 90; ++y)
+						for (int x = 8; x < 110; ++x)
+						{
+							const auto alpha = alphaAt(oldView, x, y);
+							sampledEdge |= alpha > 0 && alpha < 40;
+							equal &= alpha == alphaAt(newView, x - shift, y + shift);
+						}
+				}
+		check(equal && sampledEdge, "analytic pattern coverage is pixel-identical after odd translations at fractional DPI and viewport limits");
+	}
+
 	void TestWhiteboardPatternGeometry(Checks& check)
 	{
 		const WhiteboardTheme light{ 0xF5F1E6, WhiteboardPattern::Dots };
@@ -3091,251 +3245,6 @@ namespace
 	}
 }
 
-namespace
-{
-	// Freeze 归属下的点阵/网格相位跟随：无锁视口通道、相位数学、重画规划、页身份过期、归属开关门控与诊断聚合。
-	void TestWhiteboardFreezePatternFollow(Checks& check)
-	{
-		namespace Follow = Inkeys::UI::WhiteboardFollow;
-		using Sample = Follow::Sample;
-		const auto sample = [](bool active, bool moving, std::uint32_t page, std::uint64_t generation, float x, float y) {
-			Sample value;
-			value.active = active; value.moving = moving; value.page = page;
-			value.generation = generation; value.x = x; value.y = y;
-			return value;
-		};
-
-		// ---- 归属开关：单点、互斥、Draw3 侧门控由同一纯函数决定 ----
-		{
-			using Inkeys::Drawing::Draw3::WhiteboardPatternOwner;
-			check(kWhiteboardPatternOwnedByFreeze != kWhiteboardPatternOwnedByDraw3, "pattern owner constants are exclusive");
-			check(WhiteboardPatternDrawnByDraw3(true) == kWhiteboardPatternOwnedByDraw3, "default gate follows the owner constant");
-			check(!WhiteboardPatternDrawnByDraw3(false) && !WhiteboardPatternDrawnByDraw3(false, WhiteboardPatternOwner::Draw3),
-				"desktop and presentation never draw the Draw3 pattern");
-			check(!WhiteboardPatternDrawnByDraw3(true, WhiteboardPatternOwner::Freeze) &&
-				WhiteboardPatternDrawnByDraw3(true, WhiteboardPatternOwner::Draw3), "explicit owners select the Draw3 pass");
-			check(WhiteboardPatternDrawnByFreeze(WhiteboardPatternOwner::Freeze) && !WhiteboardPatternDrawnByFreeze(WhiteboardPatternOwner::Draw3),
-				"explicit owners select the Freeze pattern");
-			// 控制器 syncWhiteboardPattern 的组合：Freeze 归属下参数恒为未启用，外观键为空，不会触发 forceFullPresent。
-			const WhiteboardTheme dots{ 0x123B32, WhiteboardPattern::Dots };
-			for (const WhiteboardPatternOwner owner : { WhiteboardPatternOwner::Freeze, WhiteboardPatternOwner::Draw3 })
-			{
-				const auto params = ResolveWhiteboardPatternForFrame(WhiteboardPatternDrawnByDraw3(true, owner), dots, 0.0, 0.0, 1920, 1080, 1.0f);
-				check(params.Enabled() == (owner == WhiteboardPatternOwner::Draw3), "Draw3 pattern params exist only under Draw3 ownership");
-				check((MakeWhiteboardPatternKey(params) == WhiteboardPatternKey{}) == (owner == WhiteboardPatternOwner::Freeze),
-					"Freeze ownership keeps the Draw3 appearance key empty");
-			}
-		}
-
-		// ---- 通道：往返、空通道、位级保持 ----
-		{
-			Follow::ViewportChannel channel;
-			Sample read;
-			check(channel.Read(read) == Follow::ReadResult::Empty, "empty channel reports Empty");
-			Sample value = sample(true, true, 7, 0x1234567890ABCDEFull, -1048576.0f, 1048575.5f);
-			value.serial = 99; value.qpc = -123456789012345LL;
-			channel.Write(value);
-			check(channel.Read(read) == Follow::ReadResult::Ok && read.active && read.moving && read.page == 7 &&
-				read.generation == value.generation && read.x == value.x && read.y == value.y &&
-				read.serial == 99 && read.qpc == value.qpc, "channel round-trips every field");
-			value = sample(false, false, 0xFFFFFFFFu, 1, std::numeric_limits<float>::quiet_NaN(), -0.0f);
-			channel.Write(value);
-			check(channel.Read(read) == Follow::ReadResult::Ok && !read.active && !read.moving && read.page == 0xFFFFFFFFu &&
-				std::isnan(read.x) && std::signbit(read.y), "channel keeps NaN and signed zero bit-exactly");
-		}
-
-		// ---- seqlock 撕裂压力：每个样本满足不变量，读端永不见到混合样本 ----
-		{
-			Follow::ViewportChannel channel;
-			std::atomic<bool> done{ false };
-			constexpr std::uint64_t kWrites = 2'000'000;
-			std::thread writer([&] {
-				for (std::uint64_t n = 1; n <= kWrites; ++n)
-				{
-					Sample value;
-					value.active = true;
-					value.moving = (n & 1) != 0;
-					value.generation = n;
-					value.page = static_cast<std::uint32_t>(n);
-					value.x = static_cast<float>(n % 100000);
-					value.y = -static_cast<float>(n % 100000);
-					value.serial = n * 3;
-					value.qpc = static_cast<std::int64_t>(n * 7);
-					channel.Write(value);
-				}
-				done.store(true, std::memory_order_release);
-			});
-			std::uint64_t reads = 0, torn = 0, contended = 0, lastGeneration = 0, regressions = 0;
-			while (!done.load(std::memory_order_acquire) || reads < 1'000'000)
-			{
-				Sample read;
-				const auto result = channel.Read(read);
-				if (result == Follow::ReadResult::Empty) continue;
-				if (result == Follow::ReadResult::Contended) { ++contended; continue; }
-				++reads;
-				const std::uint64_t n = read.generation;
-				const bool consistent = read.page == static_cast<std::uint32_t>(n) && read.serial == n * 3 &&
-					read.qpc == static_cast<std::int64_t>(n * 7) && read.x == static_cast<float>(n % 100000) &&
-					read.y == -static_cast<float>(n % 100000) && read.moving == ((n & 1) != 0) && read.active;
-				if (!consistent) ++torn;
-				if (n < lastGeneration) ++regressions;
-				lastGeneration = n;
-				if (done.load(std::memory_order_acquire) && reads >= 1'000'000) break;
-			}
-			writer.join();
-			Info("seqlock stress reads=" + std::to_string(reads) + " contended=" + std::to_string(contended) +
-				" torn=" + std::to_string(torn));
-			check(reads >= 1'000'000, "seqlock stress performed at least one million consistent reads");
-			check(torn == 0, "seqlock never exposes a torn sample");
-			check(regressions == 0, "seqlock samples never move backwards");
-			Sample finalRead;
-			check(channel.Read(finalRead) == Follow::ReadResult::Ok && finalRead.generation == kWrites, "final sample is the last write");
-		}
-
-		// ---- 相位数学：与 Draw3 后备路径同源，视口 (0,0) 等于旧 Freeze 相位 ----
-		{
-			for (const float scale : { 1.0f, 1.1f, 1.25f, 1.5f, 2.0f })
-			{
-				const double step = 24.0 * scale;
-				const Follow::Phase zero = Follow::ResolvePhase(1920.0, 1080.0, scale, 0.0, 0.0);
-				check(zero.xPx == std::fmod(960.0, step) && zero.yPx == std::fmod(540.0, step), "phase at viewport zero is fmod(W/2, step)");
-				check(zero.xDip == zero.xPx / scale && zero.yDip == zero.yPx / scale, "DIP phase is the pixel phase over the scale");
-				for (const std::pair<double, double> viewport : { std::pair<double, double>{ 13.25, -7.5 }, { -1048576.0, 1048576.0 },
-					{ 1048575.5, -0.125 }, { 0.0, 1e-9 }, { -step, step * 1000.0 } })
-				{
-					const Follow::Phase phase = Follow::ResolvePhase(1920.0, 1080.0, scale, viewport.first, viewport.second);
-					check(phase.xPx >= 0.0 && phase.xPx < step && phase.yPx >= 0.0 && phase.yPx < step, "phase stays inside one period");
-					const auto draw3 = MakeWhiteboardPatternParams(WhiteboardTheme{ 0x123B32, WhiteboardPattern::Dots },
-						viewport.first, viewport.second, 1920, 1080, scale);
-					check(phase.xPx == draw3.phaseX && phase.yPx == draw3.phaseY, "Freeze phase equals the Draw3 fallback phase");
-					const Follow::Phase shifted = Follow::ResolvePhase(1920.0, 1080.0, scale, viewport.first + step * 4.0, viewport.second - step * 6.0);
-					check(std::fabs(shifted.xPx - phase.xPx) < 1e-6 || std::fabs(std::fabs(shifted.xPx - phase.xPx) - step) < 1e-6,
-						"phase is periodic in the viewport");
-				}
-			}
-			check(Follow::ResolvePhase(1920.0, 1080.0, 0.0f, 1.0, 2.0) == Follow::Phase{}, "invalid scale gives a zero phase");
-			check(Follow::CircularDistance(23.99, 0.01, 24.0) < 0.03 && Follow::CircularDistance(5.0, 5.0, 24.0) == 0.0, "circular phase distance wraps");
-		}
-
-		// ---- 规划：最新者胜出、运动期 ε 合并、落定帧精确、页身份过期、Blank 不画 ----
-		{
-			constexpr double W = 1920.0, H = 1080.0;
-			Follow::State state;
-			const std::uint64_t known = 5;
-			const auto plan = [&](const Sample& s, std::uint64_t knownGeneration = 5, bool enabled = true, float scale = 1.0f) {
-				return Follow::PlanFollow(s, knownGeneration, state, W, H, scale, enabled);
-			};
-			// 从未画过：首帧必画，且空样本使用视口 (0,0) 的相位（与改动前像素一致）。
-			Follow::Plan first = plan(sample(false, false, 0, 0, 0, 0));
-			check(!first.usable && !first.draw && first.phase == Follow::ResolvePhase(W, H, 1.0f, 0.0, 0.0), "unusable sample falls back to the viewport-zero phase");
-			first = plan(sample(true, false, 0, 5, 0.0f, 0.0f));
-			check(first.usable && first.draw, "first usable sample always draws");
-			state.drawnValid = true; state.drawn = first.phase;
-			// 页身份：更老的 generation 属于上一段会话/上一页，绝不能画到当前页上。
-			check(!plan(sample(true, false, 2, 4, 300.0f, 0.0f), known).usable && !plan(sample(true, false, 2, 4, 300.0f, 0.0f), known).draw,
-				"sample from an older generation is rejected");
-			check(plan(sample(true, false, 2, 5, 300.0f, 0.0f), known).draw, "sample with the known generation is accepted");
-			check(plan(sample(true, false, 9, 6, 300.0f, 0.0f), known).draw, "newer generation arriving before the page snapshot is accepted");
-			check(plan(sample(true, false, 3, 5, 300.0f, 0.0f), known).usable, "same generation on another page is still accepted");
-			check(!plan(sample(false, false, 0, 9, 300.0f, 0.0f), known).usable, "inactive sample is never used");
-			check(!plan(sample(true, false, 0, 9, std::numeric_limits<float>::infinity(), 0.0f), known).usable &&
-				!plan(sample(true, false, 0, 9, 0.0f, std::numeric_limits<float>::quiet_NaN()), known).usable, "non-finite viewport is rejected");
-			check(plan(sample(false, false, 0, 9, 300.0f, 0.0f), known).phase == state.drawn, "rejected sample keeps the drawn phase");
-			// ε：运动期亚阈值位移合并，落定帧精确重画。
-			check(!plan(sample(true, true, 0, 5, 0.2f, 0.0f)).draw, "moving sub-epsilon shift is coalesced");
-			check(plan(sample(true, true, 0, 5, 0.3f, 0.0f)).draw, "moving shift above epsilon redraws");
-			check(plan(sample(true, false, 0, 5, 0.2f, 0.0f)).draw, "settled frame redraws even for a sub-epsilon difference");
-			check(!plan(sample(true, false, 0, 5, 0.0f, 0.0f)).draw, "settled frame equal to the drawn phase does not redraw");
-			check(!plan(sample(true, true, 0, 5, 24.0f * 7.0f, 24.0f * -3.0f)).draw, "whole-period shift needs no redraw");
-			state.drawn = Follow::ResolvePhase(W, H, 1.0f, 0.01, 0.0); // 相位约 23.99
-			check(!plan(sample(true, true, 0, 5, -0.01f, 0.0f)).draw, "phase wrap 23.99 -> 0.01 counts as a tiny move");
-			state.drawn = first.phase;
-			check(!plan(sample(true, true, 0, 5, 500.0f, 0.0f), 5, false).draw && plan(sample(true, true, 0, 5, 500.0f, 0.0f), 5, false).usable,
-				"Blank pattern never draws but still resolves the phase");
-			check(!plan(sample(true, true, 0, 5, 500.0f, 0.0f), 5, true, 0.1f).draw, "out-of-range DPI scale is not drawn");
-		}
-
-		// ---- 合成回放：多样本合并为最新者；运动期少画；落定帧精确且之后静止 ----
-		{
-			constexpr double W = 1920.0, H = 1080.0;
-			Follow::State state;
-			std::uint64_t serial = 0, draws = 0;
-			const std::uint64_t generation = 3;
-			Sample latest;
-			double viewport = 0.0;
-			for (int callbackIndex = 0; callbackIndex < 60; ++callbackIndex)
-			{
-				// 每个回调之间 Draw3 发布 8 个样本（约 480 Hz）；只有最后一个会被读到。
-				for (int n = 0; n < 8; ++n) { viewport += 3.7; latest = sample(true, true, 0, generation, static_cast<float>(viewport), 0.0f); latest.serial = ++serial; }
-				const Follow::Plan p = Follow::PlanFollow(latest, generation, state, W, H, 1.0f, true);
-				if (p.draw) { state.drawnValid = true; state.drawn = p.phase; state.drawnSerial = latest.serial; ++draws; }
-			}
-			check(draws == 60, "one redraw per callback no matter how many samples were published in between");
-			check(state.drawnSerial == serial, "the redraw uses the latest published sample");
-			// 惰性尾巴：运动中但位移 <ε 的样本不触发重画，随后落定样本精确重画一次。
-			const std::uint64_t before = draws;
-			latest = sample(true, true, 0, generation, static_cast<float>(viewport + 0.1), 0.0f); latest.serial = ++serial;
-			Follow::Plan p = Follow::PlanFollow(latest, generation, state, W, H, 1.0f, true);
-			check(!p.draw, "inertia tail below epsilon does not redraw");
-			latest = sample(true, false, 0, generation, static_cast<float>(viewport + 0.1), 0.0f); latest.serial = ++serial;
-			p = Follow::PlanFollow(latest, generation, state, W, H, 1.0f, true);
-			check(p.draw && p.phase == Follow::ResolvePhase(W, H, 1.0f, static_cast<float>(viewport + 0.1), 0.0), "settle redraws at the exact final phase");
-			state.drawnValid = true; state.drawn = p.phase; state.drawnSerial = latest.serial; ++draws;
-			p = Follow::PlanFollow(latest, generation, state, W, H, 1.0f, true);
-			check(!p.draw && draws == before + 1, "after the settled frame the plan is idle");
-		}
-
-		// ---- 唤醒门控与发布去重 ----
-		{
-			check(!Follow::ShouldWakeFreeze(0, true, true), "Blank pattern never wakes Freeze");
-			check(!Follow::ShouldWakeFreeze(1, false, true) && !Follow::ShouldWakeFreeze(2, true, false), "inactive whiteboard or inactive sample never wakes Freeze");
-			check(Follow::ShouldWakeFreeze(1, true, true) && Follow::ShouldWakeFreeze(2, true, true), "dots and grid wake Freeze");
-			// 退休规则：Freeze 归属下纹理类型变化退休像素；Draw3 归属下只有底色变化才退休。视口相位不在此规则内。
-			check(Follow::ThemeChangeRetiresPixels(0x123B32, 1, 0x123B32, 2, true), "Freeze ownership: pattern-kind change retires pixels");
-			check(!Follow::ThemeChangeRetiresPixels(0x123B32, 1, 0x123B32, 2, false), "Draw3 ownership: pattern-kind change does not retire pixels");
-			check(Follow::ThemeChangeRetiresPixels(0x123B32, 1, 0x172A46, 1, true) && Follow::ThemeChangeRetiresPixels(0x123B32, 1, 0x172A46, 1, false),
-				"RGB change retires pixels under either owner");
-			check(!Follow::ThemeChangeRetiresPixels(0x123B32, 1, 0x123B32, 1, true), "identical theme never retires pixels");
-			const Sample base = sample(true, true, 2, 5, 10.0f, 20.0f);
-			check(!WhiteboardViewportSampleChanged(base, base), "identical sample is deduplicated");
-			Sample other = base; other.serial = 42; other.qpc = 99;
-			check(!WhiteboardViewportSampleChanged(base, other), "serial and qpc do not affect deduplication");
-			for (int field = 0; field < 5; ++field)
-			{
-				other = base;
-				if (field == 0) other.moving = false;
-				if (field == 1) other.page = 3;
-				if (field == 2) other.generation = 6;
-				if (field == 3) other.x = 10.5f;
-				if (field == 4) other.y = 19.0f;
-				check(WhiteboardViewportSampleChanged(base, other), "each identity or position field changes the sample");
-			}
-			check(WhiteboardViewportSampleChanged(base, sample(false, false, 0, 0, 0, 0)), "leaving the whiteboard publishes once");
-			check(!WhiteboardViewportSampleChanged(sample(false, false, 0, 0, 0, 0), sample(false, true, 4, 9, 7.0f, 7.0f)),
-				"inactive samples are equivalent regardless of stale fields");
-		}
-
-		// ---- 诊断聚合（M1/M2）：固定容量，无分配 ----
-		{
-			Follow::Profile profile;
-			check(profile.Empty() && profile.Summarize().updates == 0, "empty profile summarises to zero");
-			for (int n = 0; n < 101; ++n) profile.Record(1000.0 + n * 16.0, n % 3, 20.0 + (n % 5), 4.0 * (n % 7), 8.0);
-			profile.RecordAck(2.0); profile.RecordAck(4.0);
-			profile.RecordSettle(33.5);
-			const auto summary = profile.Summarize();
-			check(summary.updates == 101 && summary.dropped == 0, "profile counts updates");
-			check(std::fabs(summary.segmentMs - 1600.0) < 1e-9 && std::fabs(summary.updatesPerSecond - 62.5) < 1e-9, "profile reports updates per second");
-			check(std::fabs(summary.gapP50 - 16.0) < 1e-9 && std::fabs(summary.gapMax - 16.0) < 1e-9, "profile reports update gaps");
-			check(summary.lagFramesMax == 2.0 && summary.lagMsMax == 24.0 && summary.lagPxMax == 24.0 && summary.costMsP50 == 8.0, "profile reports lag and cost");
-			check(summary.ackSamples == 2 && summary.ackLagFramesMax == 4.0 && summary.settleMs == 33.5, "profile reports ack lag and settle latency");
-			for (int n = 0; n < 600; ++n) profile.Record(5000.0 + n, 0, 0, 0, 0);
-			check(profile.Summarize().updates == Follow::Profile::kCapacity && profile.Summarize().dropped > 0, "profile drops instead of allocating past capacity");
-			profile.Reset();
-			check(profile.Empty(), "profile resets for the next pan segment");
-		}
-	}
-}
-
 int RunDraw3CanvasPanTests()
 {
 	Checks check;
@@ -3344,6 +3253,8 @@ int RunDraw3CanvasPanTests()
 	TestPanDiagnosticSamples(check);
 	TestHistoryOperationClassification(check);
 	TestCanvasTileRecoveryBudget(check);
+	TestDeferredCacheTargets(check);
+	TestBudgetPageRetirement(check);
 	TestRasterCacheResidency(check);
 	TestUndoCachePartialRelease(check);
 	TestVisibleRecoveryGuarantee(check);
@@ -3374,9 +3285,10 @@ int RunDraw3CanvasPanTests()
 	TestPhysicalMotionCanonicalOutput(check);
 	TestMotionAdmissionAndMixedFrames(check);
 	TestPerSourceInertiaGate(check);
+	TestBackgroundStackUnder(check);
+	TestAnalyticPatternTranslation(check);
 	TestWhiteboardPatternGeometry(check);
-	TestWhiteboardFreezePatternFollow(check);
 	if (check.failures == 0)
-		std::cout << "PASS Draw3 product canvas pan, whiteboard pattern geometry and Freeze pattern follow\n";
+		std::cout << "PASS Draw3 product canvas pan and whiteboard pattern geometry\n";
 	return check.failures;
 }

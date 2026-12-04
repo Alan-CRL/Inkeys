@@ -23,7 +23,8 @@ struct PanHistoryCommandTest
 		std::vector<RuntimeStroke*>& active, int64_t qpcFrequency,
 		const std::function<void(int64_t, const std::function<bool(const InkViewport&)>&)>& navigate,
 		uint64_t& rasterGeneration, const std::function<bool()>& serviceAtRest,
-		const std::function<void()>& resizeRaster)
+		const std::function<void()>& resizeRaster, ActivePresentationSlotRefs pptSlot,
+		const std::function<void()>& markPptMutation)
 	{
 		const auto require = [](bool ok, const char* what) { if (!ok) throw std::runtime_error(what); };
 		const auto size = window.Size();
@@ -1253,6 +1254,7 @@ struct PanHistoryCommandTest
 		run({});
 		append(InkStroke({StoredInkType::Pen, 0x32639a, 0.7f, 0}, {{12, 100, 6}, {38, 100, 6}}));
 		targetItem = seed(StoredInkType::Pen, 20, 44);
+		markPptMutation();
 		const auto pptKey = key();
 		const auto pptView = canvas().Viewport();
 		const auto pptTiles = CollectVisibleCompositionTiles(runtime().history, pptView, size.width, size.height);
@@ -1273,6 +1275,8 @@ struct PanHistoryCommandTest
 			return pixels(reference);
 		};
 		goToSlide(1);
+		require(pptSlot.pages[0].pendingWrites != 0 && pptSlot.pages[0].residency == PresentationPageResidency::Resident,
+			"the warm PPT probe keeps slide A resident until its full-save receipt is consumed");
 		require(key() == pptKey && gpu.Residency().hotEntries == 0, "PPT same-lane flip discards only hot tickets");
 		append(InkStroke({StoredInkType::Pen, 0xab4422, 0.6f, 0}, {{50, 100, 6}, {120, 100, 6}}));
 		const auto beforeWarmFlip = gpu.NextCompositionBuildKey();
@@ -1383,7 +1387,7 @@ static void CheckOffscreenPanHistoryCommands(InkRenderer& renderer, InkRenderer&
 	auto input = std::make_unique<ContactInputCoordinator>();
 	auto window = std::make_unique<WindowController>();
 	window->CommitSize(width, height);
-	TransparentPresentationController presentation;
+	auto sessions = std::make_shared<TargetPresentationSessions>();
 	DrawingControllerRuntimeObserver observer;
 	observer.context = &pptStore;
 	observer.presentationStoreRequested = [](void* context, const Bridge::PresentationTarget&) noexcept
@@ -1391,7 +1395,7 @@ static void CheckOffscreenPanHistoryCommands(InkRenderer& renderer, InkRenderer&
 		return static_cast<PagedInkStore*>(context);
 	};
 	observer.whiteboardRoot = storage.path.wstring();
-	DrawingController controller(*input, *window, renderer, presentation, CreateStrokeModelConfiguration(96), observer);
+	DrawingController controller(*input, *window, renderer, sessions, CreateStrokeModelConfiguration(96), observer);
 	controller.SetLaserParticleOptions(0);
 	controller.SetInterruptedStrokeReconnectEnabled(false);
 	CanvasPanInertiaOptions inertia;

@@ -5,7 +5,9 @@
 #endif
 
 #include "Draw3.DiagnosticOutput.h"
-#include "Draw3.CursorSettings.h"
+#include "Draw3.Bridge.h"
+#include "Draw3.EraserCursor.h"
+#include "Draw3.PresentationLayers.h"
 #include <windows.h>
 
 #include <algorithm>
@@ -28,7 +30,7 @@ namespace Inkeys::Drawing::Draw3
 		DrawingCursorDiagnosticVisualState drawingCursorDiagnosticVisual = {};
 
 		// 把设备样式应用到软/硬笔的光标外观：不改变热点，只改变几何与描边。
-		// Arrow 为自绘的白底黑边箭头（鼠标设备的 Arrow 是真实系统光标，不经过这里）。
+		// 白板鼠标与笔设备共用自绘的白底黑边箭头。
 		void ApplyCursorStyle(DrawingCursorAppearance& appearance, CursorStyle style, float scale,
 			int opacityPercent) noexcept
 		{
@@ -328,6 +330,18 @@ namespace Inkeys::Drawing::Draw3
 				std::isfinite(appearance.eraserDpiScale) && appearance.eraserDpiScale > 0.0f));
 	}
 
+	CursorPresentation ResolveCursorPresentation(Bridge::Workspace workspace, bool selectionMode,
+		DrawingCursorPointerAuthority owner, bool mouseDragging) noexcept
+	{
+		if (!selectionMode) return CursorPresentation::Canvas;
+		if (workspace != Bridge::Workspace::Whiteboard) return CursorPresentation::None;
+		if (owner == DrawingCursorPointerAuthority::Pen) return CursorPresentation::SystemDefault;
+		if (owner == DrawingCursorPointerAuthority::Touch) return CursorPresentation::None;
+		// 首次输入前按停驻鼠标显示张开手；只有已确认鼠标拖动才握拳。
+		return owner == DrawingCursorPointerAuthority::Mouse && mouseDragging
+			? CursorPresentation::SystemHandGrab : CursorPresentation::SystemHandOpen;
+	}
+
 	DrawingCursorVisual ResolvePrimaryDrawingCursorVisual(
 		const DrawingCursorSample& penSample,
 		const DrawingCursorSample& mouseSample,
@@ -338,7 +352,7 @@ namespace Inkeys::Drawing::Draw3
 		bool drawingCursorDuringContactEnabled,
 		bool translucentInkCursorEnabled,
 		bool mouseUsesSystemCursor, const CursorSettings* productSettings,
-		bool penIconAllowed, float dpiScale) noexcept
+		bool penIconAllowed, float dpiScale, bool canvasMouseArrow) noexcept
 	{
 		if (productSettings)
 			mouseUsesSystemCursor = productSettings->mouse == CursorStyle::Arrow;
@@ -366,10 +380,11 @@ namespace Inkeys::Drawing::Draw3
 		const CursorStyle style = !productSettings ? CursorStyle::None
 			: device == CursorDevice::Mouse ? productSettings->mouse
 			: screenPen ? productSettings->screenPen : productSettings->tablet;
+		const bool drawMouseArrow = canvasMouseArrow && !pen && !tabletMouse && mouseUsesSystemCursor;
 		const bool eraser = selectedToolIsEraser || (pen && sample->inverted);
 		if (!eraser)
 		{
-			if (!pen && !tabletMouse && mouseUsesSystemCursor)
+			if (!pen && !tabletMouse && mouseUsesSystemCursor && !canvasMouseArrow)
 			{
 				TraceResolvedDrawingCursor(penSample, mouseSample, pointerAuthority,
 					false, false,
@@ -394,11 +409,16 @@ namespace Inkeys::Drawing::Draw3
 		visual.y = sample->y;
 		visual.appearance = eraser ? eraserAppearance : selectedAppearance;
 		if (eraser && sample->inContact) visual.appearance.opacity = 1.0f;
-		if (productSettings && !eraser)
+		if (!eraser && (productSettings || drawMouseArrow))
 		{
 			const float scale = std::isfinite(dpiScale) && dpiScale > 0.0f
 				? std::clamp(dpiScale, 0.25f, 8.0f) : 1.0f;
-			if (penIconAllowed)
+			if (drawMouseArrow)
+			{
+				// 白板内的鼠标箭头也要随光标层覆盖控件；复用笔设备的同形箭头和热点。
+				ApplyCursorStyle(visual.appearance, CursorStyle::Arrow, scale, 100);
+			}
+			else if (penIconAllowed)
 			{
 				// 设备样式只作用于软/硬笔；荧光笔矩形、图形圆形和其它工具保持原几何与原高亮规则。
 				ApplyCursorStyle(visual.appearance, style, scale,
@@ -693,6 +713,21 @@ namespace Inkeys::Drawing::Draw3
 				0.0, static_cast<double>(canvasHeight)))
 		};
 		return bounds.left < bounds.right && bounds.top < bounds.bottom ? bounds : RECT{};
+	}
+
+	SIZE ResolveEraserCursorLayerCapacity(const DrawingCursorAppearance& appearance,
+		SIZE visibleExtent, SIZE current) noexcept
+	{
+		const float side = (std::min)(appearance.width, appearance.height);
+		const auto bucket = ResolveEraserCursorBakeShortSide(appearance.eraserBaseShortSide, side);
+		const LONG maxShort = static_cast<LONG>(bucket * 5 / 4);
+		const LONG maxHeight = appearance.eraserCursor.shape == EraserShape::Rectangle
+			? maxShort * 3 / 2 : maxShort;
+		// 两侧各 2.5px AA 余量，再留 1px 给亚像素中心的 floor/ceil。
+		// 最高烘焙档仍允许继续缩放，实际可见范围始终是容量下界。
+		const SIZE required{(std::max)(visibleExtent.cx, maxShort + 6),
+			(std::max)(visibleExtent.cy, maxHeight + 6)};
+		return Layers::ResolveLayerCapacity(current, required, false);
 	}
 
 	bool AreDrawingCursorVisualsEquivalent(

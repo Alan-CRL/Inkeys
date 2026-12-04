@@ -50,6 +50,18 @@ export namespace Inkeys::UI::UI3
 		IdtAtomic<int> contentOpacity = 100;
 	};
 
+	// 宿主批次在设备线程按快照查询颜色，作用域结束后恢复桌面主题来源。
+	class ScopedThemeStyle
+	{
+	public:
+		explicit ScopedThemeStyle(const ThemeStyleState& style) noexcept;
+		~ScopedThemeStyle();
+		ScopedThemeStyle(const ScopedThemeStyle&) = delete;
+		ScopedThemeStyle& operator=(const ScopedThemeStyle&) = delete;
+	private:
+		const ThemeStyleState* previous_;
+	};
+
 	void SetThemeStyleSource(ThemeStyleState* style);
 
 	using ThemeChangeListenerToken = std::uint64_t;

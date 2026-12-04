@@ -12,6 +12,7 @@
 
 module Inkeys.UI.Bar;
 import :PenPreviewRendering;
+import :Main;
 import Inkeys.UI.UI3;
 import Inkeys.UI.RenderPipeline;
 import Inkeys.Conv.Color;
@@ -20,6 +21,12 @@ using namespace Inkeys::UI::UI3;
 
 namespace
 {
+	auto PenPreviewLogPrefix(const BarUISetClass* owner) noexcept
+	{
+		using namespace Inkeys::UI::Bar;
+		return owner ? owner->LogPrefix() : FormatBarLogPrefix(BarWorkspaceTrim::Page, std::nullopt);
+	}
+
 	constexpr double BarThicknessFineDialLabelFontSizeDip = 10.0;
 	auto SharedDWriteFactory() { return Inkeys::UI::RenderPipeline::DWriteFactory(); }
 	auto SharedFontCollection() { return Inkeys::UI::RenderPipeline::FontCollection(); }
@@ -35,12 +42,19 @@ void BarPenPreviewRenderer::ResetDeviceCaches()
 {
 	for (auto& cached : thicknessPreviewGradientBrushCache) cached = {};
 	thicknessPreviewGradientUseSerial = 0;
-	thicknessPreviewPath.Reset();
-	thicknessPreviewStrokeStyle.Reset();
-	thicknessFineDialSelectorGeometry.Reset();
+	ResetGeometryCaches();
 	ResetTypographyCaches();
 	thicknessPreviewGradientFailureLogged = false;
 	thicknessPreviewGradientUnavailable = false;
+}
+
+void BarPenPreviewRenderer::ResetGeometryCaches()
+{
+	geometryFactory.Reset();
+	geometryGeneration = 0;
+	thicknessPreviewPath.Reset();
+	thicknessPreviewStrokeStyle.Reset();
+	thicknessFineDialSelectorGeometry.Reset();
 	thicknessPreviewPathFailureLogged = false;
 	thicknessPreviewPathUnavailable = false;
 	thicknessFineDialSelectorUnavailable = false;
@@ -96,8 +110,8 @@ ID2D1LinearGradientBrush* BarPenPreviewRenderer::GetThicknessPreviewGradientBrus
 		{
 			thicknessPreviewGradientFailureLogged = true;
 			Inkeys::Log::TryFormat(Inkeys::Log::Level::Error, Inkeys::Log::Module::Bar,
-				"创建粗细预览渐变失败, hr=0x{:08X}",
-				static_cast<unsigned int>(hr));
+				"{} 创建粗细预览渐变失败, hr=0x{:08X}",
+				PenPreviewLogPrefix(logOwner_).data(), static_cast<unsigned int>(hr));
 		}
 		return nullptr;
 	}
@@ -123,9 +137,21 @@ ID2D1LinearGradientBrush* BarPenPreviewRenderer::GetThicknessPreviewGradientBrus
 	return target->brush.Get();
 }
 
-ID2D1PathGeometry* BarPenPreviewRenderer::GetThicknessPreviewPath(UIRendering& renderer)
+ID2D1Factory* BarPenPreviewRenderer::PrepareGeometryFactory(UIRendering& renderer, ID2D1DeviceContext* context)
 {
-	auto factory = renderer.GetGeometryFactory();
+	auto* factory = renderer.ContextFactory(context);
+	if (geometryFactory.Get() != factory || geometryGeneration != renderer.GetDeviceGeneration())
+	{
+		ResetGeometryCaches();
+		geometryFactory = factory;
+		geometryGeneration = renderer.GetDeviceGeneration();
+	}
+	return factory;
+}
+
+ID2D1PathGeometry* BarPenPreviewRenderer::GetThicknessPreviewPath(UIRendering& renderer, ID2D1DeviceContext* context)
+{
+	auto* factory = PrepareGeometryFactory(renderer, context);
 	if (!factory || thicknessPreviewPathUnavailable) return nullptr;
 	if (thicknessPreviewPath)
 	{
@@ -164,8 +190,8 @@ ID2D1PathGeometry* BarPenPreviewRenderer::GetThicknessPreviewPath(UIRendering& r
 		{
 			thicknessPreviewPathFailureLogged = true;
 			Inkeys::Log::TryFormat(Inkeys::Log::Level::Error, Inkeys::Log::Module::Bar,
-				"创建粗细预览路径失败, hr=0x{:08X}",
-				static_cast<unsigned int>(hr));
+				"{} 创建粗细预览路径失败, hr=0x{:08X}",
+				PenPreviewLogPrefix(logOwner_).data(), static_cast<unsigned int>(hr));
 		}
 		return nullptr;
 	}
@@ -174,10 +200,10 @@ ID2D1PathGeometry* BarPenPreviewRenderer::GetThicknessPreviewPath(UIRendering& r
 	return thicknessPreviewPath.Get();
 }
 
-ID2D1StrokeStyle1* BarPenPreviewRenderer::GetThicknessPreviewStrokeStyle(UIRendering& renderer)
+ID2D1StrokeStyle1* BarPenPreviewRenderer::GetThicknessPreviewStrokeStyle(UIRendering& renderer, ID2D1DeviceContext* context)
 {
+	auto* factory = PrepareGeometryFactory(renderer, context);
 	if (thicknessPreviewStrokeStyle) return thicknessPreviewStrokeStyle.Get();
-	auto factory = renderer.GetGeometryFactory();
 	if (!factory || thicknessPreviewPathUnavailable) return nullptr;
 	// 非均匀单位变换只拉伸路径，FIXED 保持真实笔宽与圆头不变形。
 	D2D1_STROKE_STYLE_PROPERTIES1 properties{
@@ -185,7 +211,9 @@ ID2D1StrokeStyle1* BarPenPreviewRenderer::GetThicknessPreviewStrokeStyle(UIRende
 		D2D1_CAP_STYLE_ROUND, D2D1_LINE_JOIN_ROUND,
 		10.0F, D2D1_DASH_STYLE_SOLID, 0.0F,
 		D2D1_STROKE_TRANSFORM_TYPE_FIXED };
-	HRESULT hr = factory->CreateStrokeStyle(
+	ComPtr<ID2D1Factory1> factory1;
+	HRESULT hr = factory->QueryInterface(IID_PPV_ARGS(factory1.GetAddressOf()));
+	if (SUCCEEDED(hr)) hr = factory1->CreateStrokeStyle(
 		&properties, nullptr, 0, &thicknessPreviewStrokeStyle);
 	if (FAILED(hr))
 	{
@@ -194,19 +222,19 @@ ID2D1StrokeStyle1* BarPenPreviewRenderer::GetThicknessPreviewStrokeStyle(UIRende
 		{
 			thicknessPreviewPathFailureLogged = true;
 			Inkeys::Log::TryFormat(Inkeys::Log::Level::Error, Inkeys::Log::Module::Bar,
-				"创建圆头描边样式失败, hr=0x{:08X}",
-				static_cast<unsigned int>(hr));
+				"{} 创建圆头描边样式失败, hr=0x{:08X}",
+				PenPreviewLogPrefix(logOwner_).data(), static_cast<unsigned int>(hr));
 		}
 		return nullptr;
 	}
 	return thicknessPreviewStrokeStyle.Get();
 }
 
-ID2D1PathGeometry* BarPenPreviewRenderer::GetThicknessFineDialSelectorGeometry(UIRendering& renderer)
+ID2D1PathGeometry* BarPenPreviewRenderer::GetThicknessFineDialSelectorGeometry(UIRendering& renderer, ID2D1DeviceContext* context)
 {
+	auto* factory = PrepareGeometryFactory(renderer, context);
 	if (thicknessFineDialSelectorGeometry)
 		return thicknessFineDialSelectorGeometry.Get();
-	auto factory = renderer.GetGeometryFactory();
 	if (!factory || thicknessFineDialSelectorUnavailable) return nullptr;
 
 	ComPtr<ID2D1PathGeometry> geometry;
@@ -233,8 +261,8 @@ ID2D1PathGeometry* BarPenPreviewRenderer::GetThicknessFineDialSelectorGeometry(U
 		{
 			thicknessFineDialSelectorFailureLogged = true;
 			Inkeys::Log::TryFormat(Inkeys::Log::Level::Error, Inkeys::Log::Module::Bar,
-				"创建 FineDial selector 失败, hr=0x{:08X}",
-				static_cast<unsigned int>(hr));
+				"{} 创建 FineDial selector 失败, hr=0x{:08X}",
+				PenPreviewLogPrefix(logOwner_).data(), static_cast<unsigned int>(hr));
 		}
 		return nullptr;
 	}

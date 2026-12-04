@@ -6,6 +6,8 @@
 
 #include "Draw3.DiagnosticOutput.h"
 #include <d3d11.h>
+#include <d2d1_1.h>
+#include <atomic>
 #include <dxgi1_2.h>
 #include <cstdio>
 #include <cstring>
@@ -13,6 +15,7 @@
 #include <sstream>
 #include <string>
 #include <vector>
+#include <utility>
 #include <windows.h>
 #include <wrl/client.h>
 
@@ -287,6 +290,31 @@ namespace Inkeys::Drawing::Draw3
 		return order;
 	}
 
+	HRESULT RecreateD2DResources(GraphicsDeviceResources& resources)
+	{
+		// 每次恢复都产生新代次，包括仅重建 D2D 而保留 D3D 设备的情况。
+		static std::atomic<std::uint64_t> nextGeneration{ 1 };
+		resources.d2dContext.Reset();
+		resources.d2dDevice.Reset();
+		resources.d2dFactory.Reset();
+		resources.d2dGeneration = 0;
+		Microsoft::WRL::ComPtr<ID2D1Factory1> factory;
+		Microsoft::WRL::ComPtr<ID2D1Device> device;
+		HRESULT hr = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, factory.GetAddressOf());
+		if (SUCCEEDED(hr)) hr = factory->CreateDevice(resources.dxgiDevice.Get(), &device);
+		if (SUCCEEDED(hr)) hr = device->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, &resources.d2dContext);
+		if (FAILED(hr))
+		{
+			LogHResult("Draw3 D2D initialization", hr);
+			return hr;
+		}
+		resources.d2dFactory = std::move(factory);
+		resources.d2dDevice = std::move(device);
+		// 最高位区分 UI3 的低 63 位代次，位图跨设备时必须重传。
+		resources.d2dGeneration = (1ull << 63) | nextGeneration.fetch_add(1, std::memory_order_relaxed);
+		return S_OK;
+	}
+
 	bool InitializeGraphicsDevice(GraphicsDeviceResources& resources, bool enableHardwareAcceleration, bool allowWarpFallback,
 		GraphicsAdapterPreference adapterPreference)
 	{
@@ -359,6 +387,7 @@ namespace Inkeys::Drawing::Draw3
 			LogHResult("IDXGIAdapter::GetParent(IDXGIFactory2)", result);
 			return false;
 		}
+		(void)RecreateD2DResources(resources);
 		return true;
 	}
 

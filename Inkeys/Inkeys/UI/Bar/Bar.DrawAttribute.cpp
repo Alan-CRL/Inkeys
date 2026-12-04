@@ -2183,7 +2183,7 @@ namespace Inkeys::UI::Bar
 							previewRect.right
 								- previewEndpointDiameter / 2.0F);
 						FLOAT span = max(0.0F, endX - startX);
-						auto strokeStyle = penPreview.GetThicknessPreviewStrokeStyle(contentRenderer);
+						auto strokeStyle = penPreview.GetThicknessPreviewStrokeStyle(contentRenderer, barDeviceContext);
 						D2D1_MATRIX_3X2_F originalTransform{};
 						barDeviceContext->GetTransform(&originalTransform);
 						if (span <= 0.001F || !strokeStyle)
@@ -2194,7 +2194,7 @@ namespace Inkeys::UI::Bar
 						}
 						else
 						{
-							auto path = penPreview.GetThicknessPreviewPath(contentRenderer);
+							auto path = penPreview.GetThicknessPreviewPath(contentRenderer, barDeviceContext);
 							if (path)
 							{
 								D2D1_MATRIX_3X2_F unitTransform =
@@ -2253,7 +2253,7 @@ namespace Inkeys::UI::Bar
 					else
 					{
 						auto strokeStyle =
-							penPreview.GetThicknessPreviewStrokeStyle(contentRenderer);
+							penPreview.GetThicknessPreviewStrokeStyle(contentRenderer, barDeviceContext);
 						if (abs(signedAmplitude) <= 0.001F && strokeStyle)
 							(Inkeys::UI::UI3::ObserveUi3SvgUnknownWrite(barDeviceContext), barDeviceContext)->DrawLine(
 								D2D1::Point2F(startX, centerY),
@@ -2261,7 +2261,7 @@ namespace Inkeys::UI::Bar
 								solidBrush, previewThickness, strokeStyle);
 						else
 						{
-							auto path = penPreview.GetThicknessPreviewPath(contentRenderer);
+							auto path = penPreview.GetThicknessPreviewPath(contentRenderer, barDeviceContext);
 							if (path && strokeStyle)
 							{
 								D2D1_MATRIX_3X2_F unitTransform =
@@ -2677,7 +2677,7 @@ namespace Inkeys::UI::Bar
 										* panelAnimationScale * uiZoom)));
 
 								if (auto selector =
-								penPreview.GetThicknessFineDialSelectorGeometry(contentRenderer))
+								penPreview.GetThicknessFineDialSelectorGeometry(contentRenderer, barDeviceContext))
 							{
 								D2D1_MATRIX_3X2_F originalTransform;
 								barDeviceContext->GetTransform(

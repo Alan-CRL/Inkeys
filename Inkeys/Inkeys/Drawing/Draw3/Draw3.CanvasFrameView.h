@@ -14,7 +14,7 @@ namespace Inkeys::Drawing::Draw3
 	{
 		None,           // 桌面/PPT：透明画布，下面是外部内容。
 		Draw3Pattern,   // 白板点阵/网格由 Draw3 合成路径画在墨迹下（后备归属）。
-		ExternalFreeze, // 白板点阵/网格由 Freeze 窗口按 Draw3 发布的视口绘制（默认归属）。
+		Stack,          // 当前页的背景栈随墨迹同帧合成。
 	};
 
 	// 渲染路径对“当前画布”需要知道的工作区相关性质。绘制主干只读这些性质，不再直接判断工作区；
@@ -28,13 +28,16 @@ namespace Inkeys::Drawing::Draw3
 		bool selectionKeepsPrimaryOutput = false;
 	};
 
-	[[nodiscard]] constexpr CanvasFrameTraits ResolveCanvasFrameTraits(Bridge::Workspace workspace,
-		WhiteboardPatternOwner owner = kWhiteboardPatternOwner) noexcept
+	[[nodiscard]] constexpr bool CanvasPatternBlocksScroll(const CanvasFrameTraits& traits, bool patternVisible) noexcept
 	{
-		const bool whiteboard = workspace == Bridge::Workspace::Whiteboard;
+		return traits.background == CanvasBackground::Draw3Pattern && patternVisible;
+	}
+
+	[[nodiscard]] constexpr CanvasFrameTraits ResolveCanvasFrameTraits(Bridge::Workspace workspace,
+		bool hasBackgroundStack = false) noexcept
+	{
 		CanvasFrameTraits traits;
-		if (WhiteboardPatternDrawnByDraw3(whiteboard, owner)) traits.background = CanvasBackground::Draw3Pattern;
-		else if (whiteboard && WhiteboardPatternDrawnByFreeze(owner)) traits.background = CanvasBackground::ExternalFreeze;
+		if (hasBackgroundStack) traits.background = CanvasBackground::Stack;
 		traits.movePansCanvas = Bridge::MoveModePansCanvas(true, workspace);
 		traits.selectionKeepsPrimaryOutput = !Bridge::SelectionUsesAuxiliaryOutput(true, workspace, true);
 		return traits;

@@ -15,6 +15,10 @@
 #include <string>
 #include <windows.h>
 #include "Draw3.Bridge.h"
+#include "Draw3.HiddenWindowTest.h"
+#include "Draw3.EnvironmentTransaction.h"
+#include "Draw3.EnvironmentTarget.h"
+#include <functional>
 #include "Draw3.Recovery.h"
 #include "Draw3.HapticRequest.h"
 #include "Draw3.Shortcut.h"
@@ -31,6 +35,7 @@ export module Inkeys.Drawing.Draw3.drawing_controller;
 
 import Inkeys.Drawing.Draw3.desktop_ink_snapshots;
 import Inkeys.Drawing.Draw3.contact_input;
+import Inkeys.Drawing.Draw3.environments;
 import Inkeys.Drawing.Draw3.haptic_feedback;
 import Inkeys.Drawing.Draw3.ink_document;
 import Inkeys.Drawing.Draw3.ink_history;
@@ -77,8 +82,12 @@ export namespace Inkeys::Drawing::Draw3
 	int RunDraw3ContentProofProductionProbe() noexcept;
 	int RunWhiteboardStorageProductionTest() noexcept;
 	int RunWhiteboardLoadBenchmark(unsigned rounds) noexcept;
+	// 借用分层自检的已初始化 ULW，验证真实编辑提供者的退场与路由。
+	bool RunSleepingShapeEditorWithdrawalTest(TransparentPresentationController& presenter,
+		const std::shared_ptr<const ShapeUiSnapshot>& snapshot);
 	// 无窗口：参数图形、复合历史、旧图形身份及白板冷恢复。
 	int RunShapeDocumentProductionTest() noexcept;
+	int RunShapeEditorNativeInputTests() noexcept;
 	// 无窗口 WARP：合成节点构建提速前后逐字节 A/B（C2a S2）。
 	int RunHistoryRasterEquivalenceTest() noexcept;
 	// 无窗口 WARP：低分辨率概览近似与失效规则（C2a S4）。
@@ -88,6 +97,7 @@ export namespace Inkeys::Drawing::Draw3
 	// 无窗口 WARP：整数平移后的 L2、透明条带与部分瓦片写保护。
 	int RunPanShiftTest() noexcept;
 	int RunPanScrollTest(bool withSwapChain) noexcept;
+	int RunWhiteboardWindowTest() noexcept;
 	// 离屏冷翻页性能基准（C2a S6）：概览构建、首帧限时补块与逐块补完的 CPU/GPU 耗时。
 	int RunColdFlipGpuBenchmark(unsigned rounds) noexcept;
 	// C2a S3：PagedInkStore 载入后准备回调（worker 线程调用）。预先物化冷页的笔画、足迹、合成树与空间索引，
@@ -98,11 +108,34 @@ export namespace Inkeys::Drawing::Draw3
 
 	enum class DesktopSnapshotTrigger : std::uint8_t { Clear, Exit };
 
+	struct EnvironmentDrawState
+	{
+		Retarget::FrameIdentity frame;
+		const Bridge::PresentationTarget* page;
+		bool contactsSettled, sceneReady, rasterFailed, scenePreparationFailed;
+		InkHistoryGpuCache& historyCache;
+		EnvironmentDiagnostics::Scene diagnosticScene;
+		std::function<bool(bool)> setControlsFrozen;
+	};
+
+	// 隐藏窗口夹具只提供下一帧的输入；平移规划、脏区收敛和提交均走实际绘制循环。
+	struct CursorLayerFrameProbe
+	{
+		LONG viewportDeltaX = 0;
+		RECT canvasDirty{};
+		double clockMs = 0.0;
+		// 最近一次平移规划中作为“不可滚动内容”传入的光标类叠加物面积；DComp 下应为 0。
+		std::uint64_t panOverlayPixels = 0;
+		FrameLatencyWaitState latencyWait = FrameLatencyWaitState::NotApplicable;
+		std::function<void(bool)> idleWait;
+		std::function<void(const CommittedLayer&, std::uint64_t, bool)> observe;
+	};
+
 	struct DrawingControllerRuntimeObserver
 	{
 		void* context = nullptr;
 		void (*presented)(void*, bool, RECT, bool,
-			TransparentPresentObservation) = nullptr;
+			TransparentPresentObservation, Retarget::FrameContent) = nullptr;
 		void (*resized)(void*, int, int) = nullptr;
 		void (*commandProcessed)(void*, CanvasCommandType,
 			std::size_t, std::size_t) = nullptr;
@@ -135,8 +168,6 @@ export namespace Inkeys::Drawing::Draw3
 		void (*whiteboardThemeEdited)(void*, WhiteboardTheme) noexcept = nullptr;
 		void (*recoveryChanged)(void*, const CanvasRecoveryState&) noexcept = nullptr;
 		bool (*recoveryRetryAllowed)(void*, std::uint64_t) noexcept = nullptr;
-		// 绘制线程直接调用：白板当前页视口变化（平移/翻页/冷页恢复/进入或离开白板）。必须无锁、不等待。
-		void (*whiteboardViewportChanged)(void*, const WhiteboardViewportSample&) noexcept = nullptr;
 		// C3c：绘制线程在发布点采样当前画布内容身份，与上次不同才调用；revision 从 1 起递增，回绕时跳过 0。
 		void (*canvasViewChanged)(void*, const CanvasContentIdentity&, std::uint64_t) noexcept = nullptr;
 		// 第二个参数：激光主体是否还在（主栏据此决定是否保持完整）。
@@ -163,6 +194,25 @@ export namespace Inkeys::Drawing::Draw3
 		void (*recoveryDurable)(void*, std::uint8_t scene, bool durable) noexcept = nullptr;
 		// 恢复的墨迹在当前画面上可见（桌面装入了墨迹、PPT 接管后当前页有墨迹）：请求切到绘制。只写标志，不等待。
 		void (*recoveryInkVisible)(void*) noexcept = nullptr;
+		// 环境事务在帧边界执行；借用的保存与重画动作只在本次调用内有效。
+		const std::atomic_bool* environmentPending = nullptr;
+		const std::atomic_uint64_t* whiteboardControlsRegistration = nullptr;
+		void (*requestWhiteboardRecreation)(void*, const EnvironmentTarget&) = nullptr;
+		std::atomic_bool* injectWhiteboardFailure = nullptr;
+		const std::atomic_bool* environmentStopping = nullptr;
+		bool (*environmentPump)(void*, const EnvironmentDrawState&,
+			const std::function<void()>&, const std::function<bool()>&,
+			const std::function<void(std::uint64_t, Bridge::Workspace)>&, double&) = nullptr;
+		void (*environmentSceneChanged)(void*, const Bridge::EnvironmentSceneFacts&) noexcept = nullptr;
+		// 隐藏验收在绘制线程读取同一帧的合成计数以及 Commit 已受理的块。
+		CursorLayerFrameProbe* cursorLayerFrame = nullptr;
+		uint64_t (*inputTransactionId)(void*) noexcept = nullptr;
+		std::atomic<uint64_t>* hiddenTestEditorHitGeneration = nullptr;
+		ShapeFocusTestProbe* hiddenTestShapeFocus = nullptr;
+		// 仅基准在绘制线程帧尾读取两池水位与可见瓦片就绪状态。
+		void (*cacheBudgetFrame)(void*, const InkHistoryGpuResidency&, std::uint64_t, bool) = nullptr;
+		WhiteboardControlsTestProbe* hiddenTestControls = nullptr;
+		void (*cacheBudgetApplied)(void*, Bridge::AppliedCacheBudget) noexcept = nullptr;
 	};
 
 	// 协调窗口请求、三层画布和多 contact 实时绘制循环。
@@ -174,7 +224,7 @@ export namespace Inkeys::Drawing::Draw3
 	{
 	public:
 		DrawingController(ContactInputCoordinator& input, WindowController& window, InkRenderer& renderer,
-			TransparentPresentationController& presentation, StrokeModelConfiguration configuration,
+			std::shared_ptr<TargetPresentationSessions> sessions, StrokeModelConfiguration configuration,
 			DrawingControllerRuntimeObserver observer = {},
 			RuntimeMetricsSession* metrics = nullptr, PenHapticFeedback* haptics = nullptr,
 			Haptics::ClickMailbox* hapticClicks = nullptr,
@@ -232,6 +282,8 @@ export namespace Inkeys::Drawing::Draw3
 		bool SetLaserHoldDurationSeconds(double seconds) noexcept;
 		double GetLaserHoldDurationSeconds() const noexcept;
 		// 运行时调整热前像和合成树预算；0 表示关闭对应缓存。
+		void SetCacheBudget(Bridge::CacheBudget budget);
+		// 单池入口仅用于基准与测试。
 		void SetUndoCachePolicy(UndoCachePolicy policy);
 		UndoCachePolicy GetUndoCachePolicy() const;
 		void SetCompositionCachePolicy(CompositionCachePolicy policy);
@@ -251,16 +303,17 @@ export namespace Inkeys::Drawing::Draw3
 			const OverviewPlaceholderRequest* placeholder = nullptr);
 		bool CompositeFinalRegions(std::span<const RECT> rects, bool orderLiveOverStable,
 			const OverviewPlaceholderRequest* placeholder);
-		// 在 backbuffer 已合成内容之下补画白板点阵/网格；仅白板工作区且主题非 Blank 时生效。
+		// 背景来源按给定视口和脏区垫在已解析的墨迹之下；当前来源为白板点阵/网格。
 		// dirty 必须是刚由 L2 重新拷贝的矩形（under 混合不幂等）。
-		void DrawWhiteboardPatternUnder(RECT dirty);
+		void DrawWhiteboardPatternUnder(const InkViewport& viewport, std::span<const RECT> dirty);
 		bool PresentFrame(std::span<const RECT> dirtyRects, bool presentFull, int64_t* presentReturnQpc = nullptr,
 			DCompScrollRect* scroll = nullptr, DCompPresentDiagnostics* diagnostics = nullptr,
-			const FrameOverlaySet* overlays = nullptr);
+			const FrameOverlaySet* overlays = nullptr, Retarget::FrameContent content = {});
 
 		ContactInputCoordinator& input_;
 		WindowController& window_;
 		InkRenderer& renderer_;
+		std::shared_ptr<TargetPresentationSessions> sessions_;
 		TransparentPresentationController& presentation_;
 		StrokeModelConfiguration configuration_;
 		DrawingControllerRuntimeObserver observer_;
@@ -290,8 +343,9 @@ export namespace Inkeys::Drawing::Draw3
 		UndoCachePolicy undoCachePolicy_ = {};
 		CompositionCachePolicy compositionCachePolicy_ = {};
 		std::atomic<uint64_t> historyCachePolicyGeneration_ = 1;
-		std::optional<InkCanvasCollection> document_;
-		size_t currentPageIndex_ = 0;
+		DrawingEnvironments environments_;
+		std::uint64_t lastBoundViewRevision_ = 0;
+		const CanvasView& RefreshCanvasBinding(float dpiScale);
 		RuntimeMetricsSession* metrics_ = nullptr;
 		std::unique_ptr<DrawingControllerMetricsState> metricsState_;
 		bool metricsUnavailable_ = false;

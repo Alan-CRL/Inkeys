@@ -1472,7 +1472,13 @@ namespace Inkeys::Drawing::Draw3
 	{
 		const auto rect = IntegerRasterViewport(viewport, width, height);
 		if (!rect) return std::nullopt;
-		const auto margin = margins.value_or(RasterResidencyMargins{ width / 4, width / 4, height / 4, height / 4 });
+		auto margin = margins.value_or(RasterResidencyMargins{ width / 4, width / 4, height / 4, height / 4 });
+		// 界限约束的是原点；右、下边缘仍须覆盖从极限原点展开的整个视口。
+		constexpr LONG limit = static_cast<LONG>(kInkCanvasViewportLimitDip);
+		margin.marginLeft = (std::min)(margin.marginLeft, static_cast<int>(rect->left + limit));
+		margin.marginRight = (std::min)(margin.marginRight, static_cast<int>(limit - rect->left));
+		margin.marginTop = (std::min)(margin.marginTop, static_cast<int>(rect->top + limit));
+		margin.marginBottom = (std::min)(margin.marginBottom, static_cast<int>(limit - rect->top));
 		const auto expand = [](LONG edge, int pixels, int direction)
 		{
 			return static_cast<LONG>(std::clamp(static_cast<int64_t>(edge) +
@@ -1492,6 +1498,11 @@ namespace Inkeys::Drawing::Draw3
 		const int64_t top = static_cast<int64_t>(tile.y) * tileSize;
 		return left < rect.right && left + tileSize > rect.left &&
 			top < rect.bottom && top + tileSize > rect.top;
+	}
+
+	bool RasterCacheBounds::ContainsTile(SignedTileCoordinate tile, uint32_t tileSize) const noexcept
+	{
+		return RasterTileIntersects(tile, tileSize, residency);
 	}
 
 	double RasterTileDistanceSquared(SignedTileCoordinate tile, uint32_t tileSize, const RECT& rect) noexcept
@@ -1562,7 +1573,7 @@ namespace Inkeys::Drawing::Draw3
 		size_t evictedCount = 0;
 		while (evictedCount < entries_.size() &&
 			(entries_.size() - evictedCount >= policy_.maxEntries ||
-				tileCount > capacity - remainingSlots))
+				remainingSlots > capacity - tileCount))
 		{
 			const auto& evicted = entries_[evictedCount++];
 			result.evictedEntries.push_back(evicted.id);
@@ -1673,6 +1684,7 @@ namespace Inkeys::Drawing::Draw3
 	std::vector<CompositionCacheKeyId> CompositionCachePlanner::SetPolicy(
 		CompositionCachePolicy policy)
 	{
+		deferredTrim_ = false;
 		policy_ = policy;
 		return TrimToPolicy();
 	}
@@ -1722,7 +1734,7 @@ namespace Inkeys::Drawing::Draw3
 			return { CompositionCacheAcquireStatus::Hit, existing->slot, std::nullopt };
 		}
 		const size_t capacity = SlotCapacity();
-		if (capacity == 0) return {};
+		if (capacity == 0 || (deferredTrim_ && entries_.size() > capacity)) return {};
 
 		uint32_t freeSlot = 0;
 		bool foundFreeSlot = false;
@@ -1730,9 +1742,8 @@ namespace Inkeys::Drawing::Draw3
 			static_cast<size_t>((std::numeric_limits<uint32_t>::max)()));
 		// 缩预算时高槽的 pin 仍可能保留，只计入当前可用范围内的槽。
 		const bool usableSlotsFull = entries_.size() >= representableCapacity &&
-			static_cast<size_t>(std::count_if(entries_.begin(), entries_.end(),
-				[&](const ResidentEntry& entry) { return entry.slot.value < representableCapacity; }))
-				== representableCapacity;
+			(deferredTrim_ || static_cast<size_t>(std::count_if(entries_.begin(), entries_.end(),
+				[&](const ResidentEntry& entry) { return entry.slot.value < representableCapacity; })) == representableCapacity);
 		for (size_t candidate = 0; !usableSlotsFull && candidate < representableCapacity; ++candidate)
 		{
 			const bool used = std::any_of(entries_.begin(), entries_.end(),
@@ -1751,7 +1762,7 @@ namespace Inkeys::Drawing::Draw3
 			auto victim = entries_.end();
 			for (auto entry = entries_.begin(); entry != entries_.end(); ++entry)
 			{
-				if (entry->pinCount != 0 || entry->slot.value >= representableCapacity) continue;
+				if (entry->pinCount != 0 || (!deferredTrim_ && entry->slot.value >= representableCapacity)) continue;
 				if (victim == entries_.end() || entry->lastUse < victim->lastUse)
 					victim = entry;
 			}
@@ -1772,7 +1783,9 @@ namespace Inkeys::Drawing::Draw3
 	{
 		const auto found = std::find_if(entries_.begin(), entries_.end(),
 			[&](const ResidentEntry& entry) { return entry.key == victim; });
-		if (found == entries_.end() || found->pinCount != 0 || found->slot.value >= SlotCapacity())
+		const auto capacity = SlotCapacity();
+		if (found == entries_.end() || found->pinCount != 0 || capacity == 0 ||
+			(deferredTrim_ ? entries_.size() > capacity : found->slot.value >= capacity))
 			return { CompositionCacheAcquireStatus::AllUsableSlotsPinned, {}, std::nullopt };
 		// 直接复用牺牲项的逻辑槽，满池时不需要再遍历全部槽查找空位。
 		found->key = key;
@@ -1797,6 +1810,7 @@ namespace Inkeys::Drawing::Draw3
 			[&](const ResidentEntry& entry) { return entry.key == key; });
 		if (found == entries_.end() || found->pinCount == 0) return {};
 		--found->pinCount;
+		if (deferredTrim_) return {};
 		return TrimToPolicy();
 	}
 

@@ -5,6 +5,11 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
+#include <optional>
+#include <span>
+#include <utility>
+#include <vector>
 
 namespace Inkeys::Drawing::Draw3
 {
@@ -32,6 +37,192 @@ namespace Inkeys::Drawing::Draw3
 		double vblankMs = 0.0;  // 某一次垂直同步的时刻（可在过去或未来）
 		double periodMs = 0.0;  // 刷新周期
 	};
+
+	// 层时钟沿用画布的 QPC 毫秒时间轴，测试可直接注入同一时刻。
+	namespace Layers
+	{
+
+		enum class BatchMode { WholeBatch, SnapshotTiles };
+
+		class DurationEma
+		{
+		public:
+			void Add(double ms) noexcept
+			{
+				ms_ = ms_ ? *ms_ + kCommitEstimateEmaAlpha * (ms - *ms_) : ms;
+			}
+			double EstimateMs(double initialMs) const noexcept { return ms_.value_or(initialMs); }
+		private:
+			std::optional<double> ms_;
+		};
+
+		class LayerWorkBudget
+		{
+		public:
+			void RecordTile(std::size_t index, double ms)
+			{
+				if (index >= costs_.size()) costs_.resize(index + 1);
+				costs_[index].Add(ms);
+			}
+			double TileEstimateMs(std::size_t index) const noexcept
+			{
+				return index < costs_.size() ? costs_[index].EstimateMs(1.0) : 1.0;
+			}
+			double UnitEstimateMs(BatchMode mode, std::span<const std::size_t> tiles) const noexcept
+			{
+				if (tiles.empty()) return 0.0;
+				if (mode == BatchMode::SnapshotTiles) return TileEstimateMs(tiles.front());
+				double total = 0.0;
+				for (auto index : tiles) total += TileEstimateMs(index);
+				return total;
+			}
+			bool Admit(double nowMs, double deadlineMs, double canvasReserveMs, double estimateMs) noexcept
+			{
+				if (deadlineMs - nowMs >= canvasReserveMs + estimateMs) return true;
+				if (!deferredAt_) deferredAt_ = nowMs;
+				return false;
+			}
+			bool GuaranteeDue(double nowMs) const noexcept
+			{
+				return deferredAt_ && nowMs - *deferredAt_ > 50.0;
+			}
+			double DelayMs(double nowMs) const noexcept
+			{
+				return deferredAt_ ? (std::max)(0.0, nowMs - *deferredAt_) : 0.0;
+			}
+			std::optional<double> GuaranteeWaitMs(double nowMs) const noexcept
+			{
+				if (!deferredAt_) return {};
+				// 严格超过 50 ms 才保底，恰在边界时仍给等待方一个未来截止。
+				const double due = std::nextafter(*deferredAt_ + 50.0, (std::numeric_limits<double>::infinity)());
+				return (std::max)(0.0, due - nowMs);
+			}
+			void Started(double nowMs) noexcept
+			{
+				if (deferredAt_) maxDelayMs_ = (std::max)(maxDelayMs_, nowMs - *deferredAt_);
+				CancelDeferral();
+			}
+			void CancelDeferral() noexcept { deferredAt_.reset(); }
+			double MaxDelayMs() const noexcept { return maxDelayMs_; }
+		private:
+			std::vector<DurationEma> costs_;
+			std::optional<double> deferredAt_;
+			double maxDelayMs_ = 0.0;
+		};
+
+		// 同一版本的绘制输入、命中快照和候选像素由提供者一起持有。
+		// 生命周期标识变化时，连同等待中的最新快照一起丢弃，不发布旧候选。
+		struct SnapshotBatchContext
+		{
+			std::uint64_t device = 0, target = 0, window = 0, layout = 0, provider = 0;
+			bool visible = true, registered = true;
+			bool operator==(const SnapshotBatchContext&) const = default;
+		};
+
+		template<class Candidate>
+		class SnapshotTileBatches
+		{
+		public:
+			LayerWorkBudget budget;
+
+			void SetContext(const SnapshotBatchContext& context)
+			{
+				if (context == context_) return;
+				active_.reset();
+				latest_.reset();
+				next_ = 0;
+				budget.CancelDeferral();
+				context_ = context;
+			}
+			void Offer(Candidate candidate)
+			{
+				if (context_.visible && context_.registered) latest_.emplace(std::move(candidate));
+			}
+			void BeginRound()
+			{
+				submitted_ = false;
+				if (!active_ && latest_)
+				{
+					active_.emplace(std::move(*latest_));
+					latest_.reset();
+					next_ = 0;
+				}
+			}
+
+			// 每画一块重新取剩余预算；候选的块列表在 Offer 时随快照固定。
+			template<class Paint>
+			bool PaintBeforeSubmit(double nowMs, double deadlineMs, double canvasReserveMs, Paint paint)
+			{
+				if (submitted_ || !HasNext()) return false;
+				const auto remaining = std::span<const std::size_t>(active_->dirtyTiles).subspan(next_);
+				if (!budget.Admit(nowMs, deadlineMs, canvasReserveMs,
+					budget.UnitEstimateMs(BatchMode::SnapshotTiles, remaining))) return false;
+				return PaintNext(nowMs, paint);
+			}
+			template<class Commit>
+			bool FinishSubmission(Commit commit)
+			{
+				if (submitted_) return false;
+				submitted_ = true;
+				if (!active_ || HasNext() || !commit(std::as_const(*active_))) return false;
+				active_.reset();
+				return true;
+			}
+			template<class Paint>
+			bool PaintAfterSubmit(double nowMs, Paint paint)
+			{
+				if (!submitted_ || !HasNext() || !budget.GuaranteeDue(nowMs)) return false;
+				return PaintNext(nowMs, paint);
+			}
+		private:
+			bool HasNext() const { return active_ && next_ < active_->dirtyTiles.size(); }
+			template<class Paint>
+			bool PaintNext(double nowMs, Paint& paint)
+			{
+				const auto index = active_->dirtyTiles[next_];
+				budget.Started(nowMs);
+				// 提供者在真正画完后返回该块的耗时；失败的块保持待画。
+				if (const std::optional<double> ms = paint(*active_, index))
+				{
+					budget.RecordTile(index, *ms);
+					++next_;
+					return true;
+				}
+				return false;
+			}
+			SnapshotBatchContext context_;
+			std::optional<Candidate> active_, latest_;
+			std::size_t next_ = 0;
+			bool submitted_ = false;
+		};
+
+		struct LayerClock
+		{
+			double nextDue = 0.0;
+			double rateHz = 0.0;
+			bool active = false;
+			std::optional<double> Remaining(double nowMs, bool finalFramePending = false) const noexcept
+			{
+				return (active || finalFramePending) ? std::optional<double>{(std::max)(0.0, nextDue - nowMs)} : std::nullopt;
+			}
+			void IncludeDeadline(std::optional<double>& earliestWaitMs, double nowMs, bool finalFramePending = false) const noexcept
+			{
+				if (const auto delay = Remaining(nowMs, finalFramePending))
+					earliestWaitMs = earliestWaitMs ? (std::min)(*earliestWaitMs, *delay) : *delay;
+			}
+			bool Due(double nowMs) const noexcept { return nowMs >= nextDue; }
+			void Submitted(double nowMs, double refreshHz, CompositionTimingSample timing = {}) noexcept
+			{
+				rateHz = refreshHz > 0.0 ? refreshHz : 60.0;
+				const double period = 1000.0 / rateHz;
+				nextDue = nowMs + period;
+				// 采用同一合成周期的边界，避免等满一整周期令同频书写隔帧才更新光标。
+				if (timing.valid && std::abs(timing.periodMs - period) < 0.01)
+					nextDue = timing.vblankMs + (std::floor((nowMs - timing.vblankMs) / timing.periodMs) + 1) * timing.periodMs;
+				active = false;
+			}
+		};
+	}
 
 	class CompositionClock
 	{

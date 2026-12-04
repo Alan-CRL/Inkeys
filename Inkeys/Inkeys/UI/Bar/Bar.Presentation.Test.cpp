@@ -548,7 +548,7 @@ namespace Inkeys::UI::Bar
 			return false;
 		}
 		Ui3FiniteSignature signature;
-		try { signature = barUISet.ReadFiniteSignature(GetStateModeVersionedSnapshot()); }
+		try { signature = DesktopBarInstance().ReadFiniteSignature(GetStateModeVersionedSnapshot()); }
 		catch (...) { RejectAuthorizedFixtureSource(Ui3FixtureSourceFailure::UnsupportedState); return false; }
 		const auto actionFlag = point == Ui3FixtureActionPoint::Down ? DownAllowed : point == Ui3FixtureActionPoint::Commit ? CommitAllowed : CallbackAllowed;
 		const auto flags = state->entries[currentConsumed].flags.load(std::memory_order_acquire);
@@ -732,25 +732,25 @@ namespace Inkeys::UI::Bar
 					state.svgBindings[state.svgBindingCount++] = { tag, source, id, preset, iconKind };
 				return true;
 			};
-			for (const auto& [id, object] : barUISet.svgMap)
+			for (const auto& [id, object] : DesktopBarInstance().svgMap)
 				if (!object || !bind(*object, 0x10000u + static_cast<std::uint32_t>(id), "svg_map",
 					static_cast<int>(id), -1, -1)) return false;
 			std::uint32_t ordinal = 0;
-			for (std::size_t preset = 0; preset < std::size(barUISet.barButtonSet.preset); ++preset)
+			for (std::size_t preset = 0; preset < std::size(DesktopBarInstance().barButtonSet.preset); ++preset)
 			{
-				auto* button = barUISet.barButtonSet.preset[preset];
+				auto* button = DesktopBarInstance().barButtonSet.preset[preset];
 				if (button && button->iconKind == ButtonIconKindEnum::Svg
 					&& !bind(button->icon, 0x20000u + ordinal++, "preset", static_cast<int>(preset),
 						static_cast<int>(button->preset.load()), static_cast<int>(button->iconKind.load()))) return false;
 			}
-			auto extensions = barUISet.barButtonSet.GetExtensionRegistrations();
+			auto extensions = DesktopBarInstance().barButtonSet.GetExtensionRegistrations();
 			if (extensions.size() > Ui3SvgCapacity) return false;
 			std::sort(extensions.begin(), extensions.end(), [](const auto& a, const auto& b) { return a.id < b.id; });
 			for (const auto& registration : extensions)
 				if (registration.button && registration.button->iconKind == ButtonIconKindEnum::Svg
 					&& !bind(registration.button->icon, 0x20000u + ordinal++, "extension", -1,
 						static_cast<int>(registration.button->preset.load()), static_cast<int>(registration.button->iconKind.load()))) return false;
-			if (auto* button = barUISet.barButtonSet.GetMoreButton(); button
+			if (auto* button = DesktopBarInstance().barButtonSet.GetMoreButton(); button
 				&& !bind(button->icon, 0x20000u + ordinal, "more", -1,
 					static_cast<int>(button->preset.load()), static_cast<int>(button->iconKind.load()))) return false;
 			return count != 0;
@@ -821,24 +821,24 @@ namespace Inkeys::UI::Bar
 				cleanup.CompleteOrFatal();
 				if (!started || HasFailed(state)) return false;
 			}
-			if (!ChangeStateModeToPen() || !InitializeWindow(barUISet)) return false;
+			if (!ChangeStateModeToPen() || !InitializeWindow(DesktopBarInstance())) return false;
 			{
 				SvgObservationScope initialization(&state.svg, state.clocks, true);
-				barUISet.ConfigureLocalizedTypography();
-				InitializeUI(barUISet);
+				DesktopBarInstance().ConfigureLocalizedTypography();
+				InitializeUI(DesktopBarInstance());
 				state.displayTrackingAttempted = true;
-				barUISet.StartDisplayTracking();
-				barUISet.barMedia.LoadFormat();
-				barUISet.barButtonSet.PresetInitialization();
-				barUISet.barButtonSet.RegisterBuiltInComponents();
+				DesktopBarInstance().StartDisplayTracking();
+				DesktopBarInstance().barMedia.LoadFormat();
+				DesktopBarInstance().barButtonSet.PresetInitialization();
+				DesktopBarInstance().barButtonSet.RegisterBuiltInComponents();
 				if (!OrdinaryFileOrAbsent(config.GetFilePath())) return false;
-				barUISet.barButtonSet.Load();
-				barUISet.barButtonSet.StateUpdate();
+				DesktopBarInstance().barButtonSet.Load();
+				DesktopBarInstance().barButtonSet.StateUpdate();
 				SetContentStateUpdatesReady(true);
-				barUISet.barState.PositionUpdate(barUISet.barStyle.zoom);
+				DesktopBarInstance().barState.PositionUpdate(DesktopBarInstance().barStyle.zoom);
 				if (!BindRealSvgObjects(state)) return false;
 			}
-			const auto initial = barUISet.ReadFiniteSignature(GetStateModeVersionedSnapshot());
+			const auto initial = DesktopBarInstance().ReadFiniteSignature(GetStateModeVersionedSnapshot());
 			state.publication.emplace(state.runSerial, initial);
 			state.observer.emplace(*state.publication);
 			if (!state.observer->EnableBootstrapBaselineBeforeOwnersStart()) return false;
@@ -847,11 +847,11 @@ namespace Inkeys::UI::Bar
 				{ state.goalDiagnostics.get(), Ui3FiniteCapacity })) return false;
 			if (SetActiveUi3FiniteObserver(&*state.observer) != nullptr) return false;
 			state.renderingAttempted = true;
-			if (!barUISet.Rendering() || !WaitBootstrap(state, false)) return false;
+			if (!DesktopBarInstance().Rendering() || !WaitBootstrap(state, false)) return false;
 			// acquire 初始真 Fit/成功帧后才创建 Interact，plain frozen baseline 不再改写。
 			state.interaction = std::thread([&state]() noexcept
 			{
-				try { barUISet.Interact(); }
+				try { DesktopBarInstance().Interact(); }
 				catch (...) { Fail(state, Ui3FixtureSourceFailure::UnsupportedState); }
 			});
 			if (!WaitBootstrap(state, true)) return false;
@@ -891,8 +891,8 @@ namespace Inkeys::UI::Bar
 			// Unregister 只 drain 帧 callback；单个 control job 已真实结算才可 Seal/reset。
 			if (!state.job.done.load(std::memory_order_acquire)) KeepFailedOwnersAlive();
 			SetContentStateUpdatesReady(false);
-			if (state.displayTrackingAttempted) barUISet.StopDisplayTracking();
-			if (state.renderingAttempted) barUISet.StopRendering();
+			if (state.displayTrackingAttempted) DesktopBarInstance().StopDisplayTracking();
+			if (state.renderingAttempted) DesktopBarInstance().StopRendering();
 			if (state.windowAttempted) Window::GetService().StopAndJoin(); // overlay + empty-setting 两个 owner。
 			if (state.displayStarted) Display::Shutdown();
 			if (state.pipelineAttempted || state.clocks) RenderPipeline::Shutdown();
@@ -901,7 +901,7 @@ namespace Inkeys::UI::Bar
 				state.observer->SealAfterRenderStopped();
 				state.publication->AbsorbAfterOwnersStopped(state.observer->RecordsAfterRenderStopped());
 			}
-			state.finalSignature = barUISet.ReadFiniteSignature(GetStateModeVersionedSnapshot());
+			state.finalSignature = DesktopBarInstance().ReadFiniteSignature(GetStateModeVersionedSnapshot());
 			(void)SetActiveUi3FiniteObserver(nullptr);
 			if (state.bindingInstalled) installed.store(nullptr, std::memory_order_release);
 			floating_window = nullptr;
@@ -1324,9 +1324,9 @@ namespace Inkeys::UI::Bar
 			if (state.clocks) keep(WriteOutput(state, L"button-layout.csv", [&](std::ostream& out)
 			{
 				out << "index,preset,icon_kind,button_x,button_y,button_w,button_h,button_pct,icon_x,icon_y,icon_w,icon_h,icon_pct\n";
-				for (int index = 0; index < barUISet.barButtonSet.tot; ++index)
+				for (int index = 0; index < DesktopBarInstance().barButtonSet.tot; ++index)
 				{
-					auto* button = barUISet.barButtonSet.buttonList.Get(index);
+					auto* button = DesktopBarInstance().barButtonSet.buttonList.Get(index);
 					if (!button) continue;
 					out << index << ',' << static_cast<int>(button->preset.load()) << ',' << static_cast<int>(button->iconKind.load())
 						<< ',' << button->button.x.val << ',' << button->button.y.val << ',' << button->button.w.val << ',' << button->button.h.val

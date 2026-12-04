@@ -110,7 +110,7 @@ void BarRecallAttributePanel::ConfigureSurface(UiShapeClass& surface, RecallAttr
 bool BarRecallAttributePanel::Advance(BarUISetClass& owner, const RecallChromeView& chrome,
 	bool anchorVisible, double dt, double speed, double zoom, UINT dpi,
 	RECT workArea, POINT origin, double rigidX, double rigidY, const UiTimelineClass* parentTimeline,
-	bool dragPlacementLocked)
+	bool dragPlacementLocked, bool settleAnimations)
 {
 	Initialize(); changed_ = false; active_ = false;
 	// 同一份布局快照决定锚点、可见性与弹窗身份；Redo 展开时不能再检查已隐藏的 Undo。
@@ -131,7 +131,7 @@ bool BarRecallAttributePanel::Advance(BarUISetClass& owner, const RecallChromeVi
 	if (shouldClose) Close(owner);
 	const bool open = chrome.popupOpen && !shouldClose;
 	panel_.SetExternalState(open, panelMotion_.Geometry(), panelMotion_.Opacity());
-	const UiAnimationAdvanceContextClass context{ dt, speed, static_cast<bool>(UiAnimationEnabled), false };
+	const UiAnimationAdvanceContextClass context{ dt, speed, !settleAnimations && UiAnimationEnabled, false };
 	auto advance = [&](auto& value) { const auto result = UiAdvanceAnimation(value, context); changed_ |= result.changed; active_ |= result.active; };
 	auto root = owner.superellipseMap[BarUISetSuperellipseEnum::MainButton];
 	root->UpInh(UiInheritClass(root->x.val - root->w.val / 2, root->y.val - root->h.val / 2));
@@ -251,7 +251,7 @@ bool BarRecallAttributePanel::Advance(BarUISetClass& owner, const RecallChromeVi
 	b.state->state = WidgetState::None;
 	SetButtonPressedVisual(b, commandEnabled && pressed_ == 0);
 	// 与主栏清空/定格共用禁用透明度，仍由现有命令策略处理灰色重复点击。
-	RetargetButtonInteractionVisual(b,presented,commandEnabled,false,ButtonHoverTransitionDuration,
+	Inkeys::UI::UI3::RetargetButtonInteractionVisual(owner.barStyle.darkStyle, b,presented,commandEnabled,false,ButtonHoverTransitionDuration,
 		std::nullopt,true,std::nullopt,GetThemeColor(ThemeColorEnum::SurfaceFrame));
 	Place(b.button, g.items[0]);
 	b.button.rw->SetDirect(ButtonCornerRadiusDip * scale); b.button.rh->SetDirect(ButtonCornerRadiusDip * scale); b.button.ft->SetDirect(ButtonFrameThicknessDip * scale);
@@ -261,7 +261,7 @@ bool BarRecallAttributePanel::Advance(BarUISetClass& owner, const RecallChromeVi
 	b.name.w.SetDirect(metrics.primarySlotWidthDip * scale); b.name.h.SetDirect(metrics.primarySlotHeightDip * scale); b.name.size.SetDirect(metrics.primaryFontSizeDip * scale);
 	b.name.fontTargetSize=metrics.primaryFontSizeDip*panelFrame.expandedPose.scale;
 	ButtonAnimationContext buttonFrame;
-	buttonFrame.dtSeconds=dt;buttonFrame.speedRate=speed;buttonFrame.animationEnabled=UiAnimationEnabled;
+	buttonFrame.dtSeconds=dt;buttonFrame.speedRate=speed;buttonFrame.animationEnabled=context.animationEnabled;
 	buttonFrame.visible=presented;buttonFrame.hoverAllowed=commandEnabled;
 	const auto advanced=AdvanceButtonVisual(b,buttonFrame);
 	changed_|=advanced.changed;active_|=advanced.active;

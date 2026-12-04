@@ -333,8 +333,8 @@ namespace Inkeys::Drawing::Draw3
 
 	bool IsPageEvictable(const PagedInkEvictionState& page, const PagedInkFileState& file) noexcept
 	{
-		return page.confirmedRevision == page.currentRevision && !page.isCurrentPage &&
-			!page.isLoadTarget && !page.degraded && IsEvictionFileHealthy(file) && !file.compacting;
+		return !file.compacting && EvaluateUnload({page.isCurrentPage, true, page.isLoadTarget, page.degraded,
+			IsEvictionFileHealthy(file), 0, page.confirmedRevision, page.currentRevision}) == PageUnloadResult::Unload;
 	}
 
 	struct PagedInkStore::Impl
@@ -1065,20 +1065,30 @@ namespace Inkeys::Drawing::Draw3
 		static constexpr uint8_t kRecoveryPendingShapeGroup = 3;
 
 		// 返回 false 时调用方拒绝这次写入。登记文件同时清除该槽位的写前登记。
+		bool RecoveryEnabled() const noexcept
+		{
+			return !options.recoveryEnabled || options.recoveryEnabled(options.recoveryEnabledContext);
+		}
+
 		bool NoteRecoveryFile(const std::wstring& filePath) noexcept
 		{
+			if (!RecoveryEnabled())
+			{
+				registerOnNextWrite = true;
+				return true;
+			}
 			if (!options.registerRecoveryFile || filePath.empty()) return true;
 			bool registered = false;
 			try { registered = options.registerRecoveryFile(options.recoveryContext, filePath); }
 			catch (...) {}
-			if (registered) recoveryPendingStale = false;
+			if (registered) { recoveryPendingStale = false; registerOnNextWrite = false; }
 			else ::Inkeys::Log::Warn(::Inkeys::Log::Module::UInk, "[UInkRecovery] scene={} event=register_file_failed", LogScene());
 			return registered;
 		}
 
 		bool NoteRecoveryPending(uint8_t kind) noexcept
 		{
-			if (!options.registerRecoveryPending || !writer) return true;
+			if (!options.registerRecoveryPending || !writer || !RecoveryEnabled()) return true;
 			bool registered = false;
 			try { registered = options.registerRecoveryPending(options.recoveryContext, writer->Path(), writer->FileBytes(), kind); }
 			catch (...) {}
@@ -1090,7 +1100,7 @@ namespace Inkeys::Drawing::Draw3
 
 		void ClearRecoveryPending() noexcept
 		{
-			if (!options.clearRecoveryPending || !writer) return;
+			if (!options.clearRecoveryPending || !writer || (!RecoveryEnabled() && !recoveryPendingStale)) return;
 			bool cleared = false;
 			try { cleared = options.clearRecoveryPending(options.recoveryContext, writer->Path()); }
 			catch (...) {}
@@ -1466,7 +1476,7 @@ namespace Inkeys::Drawing::Draw3
 								testHook.onSaveBlockedByEviction(testHook.context);
 							return false;
 						}
-						if (closing) return true;
+						if (closing || desktopRegistrationRequested) return true;
 						// 清除写前登记失败后的空闲重试（接管等不触发整理检查的路径也要能进来）。
 						if (recoveryClearRetryPending && recoveryPendingStale && writer) return true;
 						if (!compactCheckPending) return false;
@@ -1479,6 +1489,16 @@ namespace Inkeys::Drawing::Draw3
 					if (loads.empty() && saves.empty())
 					{
 						if (closing) break;
+						if (std::exchange(desktopRegistrationRequested, false))
+						{
+							busy = true;
+							lock.unlock();
+							if (writer && registerOnNextWrite && RecoveryEnabled()) (void)NoteRecoveryFile(writer->Path());
+							lock.lock();
+							busy = false;
+							changed.notify_all();
+							continue;
+						}
 						if (std::exchange(recoveryClearRetryPending, false) && recoveryPendingStale && writer)
 						{
 							// 清除写前登记失败后空闲重试一次（锁外写会话记录）；之后重新进入循环判断队列。
@@ -1540,6 +1560,8 @@ namespace Inkeys::Drawing::Draw3
 							rotated = true;
 							node.completion.result = fileCleared ? PagedInkResult::Succeeded : PagedInkResult::Failed;
 						}
+						else if (save && writer && registerOnNextWrite && RecoveryEnabled() && !NoteRecoveryFile(writer->Path()))
+							node.completion.error = PagedInkError::FileWriteFailed;
 						else if (save && node.completion.identity.kind == PagedInkRequestKind::Append)
 							AppendStroke(node, publishedPath, writeLog);
 						else if (save) SavePage(node, publishedPath, writeLog, spliceRead);
@@ -1647,6 +1669,8 @@ namespace Inkeys::Drawing::Draw3
 		// 会话记录里可能留有未清的写前登记：登记成功即置位，确认清除（或登记文件、Rotate 清条目）后复位。
 		// 置位期间单块追加也先重新登记，覆盖旧起点。worker 写，绘制线程经 RecoveryPendingSettled 只读。
 		std::atomic<bool> recoveryPendingStale{ false };
+		bool desktopRegistrationRequested = false; // 由既有 worker 互斥量保护。
+		bool registerOnNextWrite = false; // 开关关闭时建的 desktop-live，恢复开启后的首写前补登记。
 		bool recoveryClearRetryPending = false; // 仅 worker：清除失败后在下一次空闲时重试一次
 		std::atomic<bool> adoptedNotice{ false };
 		bool compacting = false;
@@ -1700,14 +1724,14 @@ namespace Inkeys::Drawing::Draw3
 	PagedInkAdmission PagedInkStore::Load(PagedInkLoadRequest request) noexcept
 	{
 		return impl_->Submit({ request.pageGuid, 0, request.slotGeneration, request.loadGeneration,
-			std::nullopt, PagedInkRequestKind::Load });
+			std::nullopt, PagedInkRequestKind::Load, std::nullopt, request.topologySession });
 	}
 
 	PagedInkAdmission PagedInkStore::LoadLane(PagedInkLoadLaneRequest request) noexcept
 	{
 		if (request.binding != 0 && request.binding != 1) return PagedInkAdmission::InvalidRequest;
 		return impl_->Submit({ {}, 0, request.slotGeneration, request.loadGeneration,
-			std::nullopt, PagedInkRequestKind::LoadLane, request.binding });
+			std::nullopt, PagedInkRequestKind::LoadLane, request.binding, request.presentationSession });
 	}
 
 	PagedInkAdmission PagedInkStore::LoadPreviousInterval(PagedInkLoadPreviousRequest request) noexcept
@@ -1732,7 +1756,7 @@ namespace Inkeys::Drawing::Draw3
 	{
 		std::unique_lock lock(impl_->mutex);
 		impl_->changed.wait(lock, [&]
-			{ return impl_->loads.empty() && impl_->saves.empty() && !impl_->busy && !impl_->compactCheckPending; });
+			{ return impl_->loads.empty() && impl_->saves.empty() && !impl_->busy && !impl_->compactCheckPending && !impl_->desktopRegistrationRequested; });
 	}
 
 	PagedInkAdmission PagedInkStore::RotateFile(const draw3::uink::UInkGuid& pageGuid, uint64_t loadGeneration,
@@ -1745,6 +1769,16 @@ namespace Inkeys::Drawing::Draw3
 		// Rotate 不用基准修订，借该字段把 Clear 代次带给 worker。
 		return impl_->Submit({ pageGuid, 1, 0, loadGeneration, std::nullopt, PagedInkRequestKind::Rotate },
 			std::move(marker), std::nullopt, clearGeneration);
+	}
+
+	void PagedInkStore::RequestDesktopRecoveryRegistration() noexcept
+	{
+		{
+			const std::lock_guard lock(impl_->mutex);
+			if (impl_->closing || impl_->options.naming.kind != PagedInkFileKind::Desktop) return;
+			impl_->desktopRegistrationRequested = true;
+		}
+		impl_->changed.notify_one();
 	}
 
 	void PagedInkStore::RequestOrderedCompact() noexcept
@@ -1765,6 +1799,7 @@ namespace Inkeys::Drawing::Draw3
 		{
 			const std::lock_guard lock(impl_->mutex);
 			impl_->closing = true;
+			impl_->desktopRegistrationRequested = false;
 			impl_->evictionRetryPending = false;
 			impl_->compactCheckPending = false;
 			if (mode == PagedInkCloseMode::Cancel)
@@ -1799,6 +1834,11 @@ namespace Inkeys::Drawing::Draw3
 	bool PagedInkStore::RecoveryPendingSettled() const noexcept
 	{
 		return !impl_->recoveryPendingStale.load(std::memory_order_acquire);
+	}
+
+	bool PagedInkStore::PersistenceEnabled() const noexcept
+	{
+		return !impl_->options.root.empty();
 	}
 
 	PagedInkFileState PagedInkStore::FileState() const noexcept

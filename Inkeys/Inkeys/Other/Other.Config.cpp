@@ -5,6 +5,7 @@
 #include "../Business/DesktopShortcut.h"
 #include "../UI/StartupPreview.Effect.h"
 
+#include <algorithm>
 #include <atomic>
 #include <initializer_list>
 #include <iterator>
@@ -695,10 +696,8 @@ bool TryReadBarButtonSizeKind(const Json::Value& jsonValue, Inkeys::BarButtonSiz
 
 				{
 					const auto workspacePath = JoinPath(groupPath, name);
-					const bool workspaceMask = workspacePath == "UI.Bar.Workspace.Ppt.AutoDockMask"
-						|| workspacePath == "UI.Bar.Workspace.Whiteboard.AutoDockMask";
-					const bool workspaceDirection = workspacePath == "UI.Bar.Workspace.Ppt.Direction"
-						|| workspacePath == "UI.Bar.Workspace.Whiteboard.Direction";
+					const bool workspaceMask = workspacePath == "UI.Bar.Workspace.Ppt.AutoDockMask";
+					const bool workspaceDirection = workspacePath == "UI.Bar.Workspace.Ppt.Direction";
 					if (workspaceMask || workspaceDirection)
 					{
 						// 场景进入策略：掩码仅低 4 位、方向仅 0..2；非法类型或越界回默认值。
@@ -792,6 +791,29 @@ bool TryReadBarButtonSizeKind(const Json::Value& jsonValue, Inkeys::BarButtonSiz
 					const int maximum = path == "Application.Logging.RetentionDays" ? 3650
 						: path == "Application.Logging.MaxSizeMB" ? 102400 : 4;
 					value = candidate >= 0 && candidate <= maximum ? candidate : defaultValue.load();
+					return;
+				}
+				if (path == "Storage.CanvasCache.Tier")
+				{
+					const int candidate = ReadNarrowInt(*jsonValue);
+					value = candidate >= static_cast<int>(Inkeys::CanvasCacheTier::Auto)
+						&& candidate <= static_cast<int>(Inkeys::CanvasCacheTier::Custom) ? candidate : defaultValue.load();
+					return;
+				}
+				if (path == "Storage.CanvasCache.CustomUndoMB" || path == "Storage.CanvasCache.CustomCompositionMB")
+				{
+					using Limits = Inkeys::CanvasCacheCustomLimits;
+					const bool undo = path == "Storage.CanvasCache.CustomUndoMB";
+					const int minimum = undo ? Limits::UndoMinMB : Limits::CompositionMinMB;
+					const int maximum = undo ? Limits::UndoMaxMB : Limits::CompositionMaxMB;
+					if (jsonValue->type() != Json::intValue && jsonValue->type() != Json::uintValue)
+						value = defaultValue.load();
+					else
+					{
+						// 先按原始整数宽度钳制；超出有符号 64 位的无符号值直接取上限。
+						value = jsonValue->isInt64()
+							? static_cast<int>(std::clamp<Json::Int64>(jsonValue->asInt64(), minimum, maximum)) : maximum;
+					}
 					return;
 				}
 				if (path == "PlugIn.PPTHelper.IdleFadeSeconds")
@@ -1186,6 +1208,14 @@ namespace Inkeys
 		draw3Node.removeMember("EnableDirectComposition");
 		// 交换链类型已由呈现方式固定，旧偏好键不再写回。
 		draw3Node.removeMember("SwapChainMode");
+		// 即使保留未知配置，也只从白板位置分组移除已退役的两个键。
+		auto& workspace = outputRoot["UI"]["Bar"]["Workspace"];
+		if (workspace.isMember("Whiteboard") && workspace["Whiteboard"].isObject())
+		{
+			auto& whiteboard = workspace["Whiteboard"];
+			whiteboard.removeMember("AutoDockMask");
+			whiteboard.removeMember("Direction");
+		}
 		if (compactLayoutPending || panelLayoutPending)
 		{
 			// Bar 注册前也会写配置，保留新字段的原始缺失/错误状态供布局初始化处理。

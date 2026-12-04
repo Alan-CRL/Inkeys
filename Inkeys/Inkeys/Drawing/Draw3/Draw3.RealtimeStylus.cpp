@@ -1125,7 +1125,6 @@ namespace Inkeys::Drawing::Draw3
 		void NotifyRtsStylusDownCursor(InputDeviceType deviceType,
 			DrawingCursorEventSink* drawingCursorSink) noexcept
 		{
-			if (drawingCursorSink) drawingCursorSink->NotifyCanvasContactDown();
 			if (drawingCursorSink && deviceType == InputDeviceType::Touch)
 				drawingCursorSink->NotifyTouchContactBegin();
 		}
@@ -3059,6 +3058,13 @@ namespace Inkeys::Drawing::Draw3
 		logTrace();
 #endif
 		return true;
+	}
+
+	void RealTimeStylusInput::Shutdown(Shutdown::FailedCleanupSignal failedCleanup) noexcept
+	{
+		// 换窗发生在启动监督结束之后，清理沿用本次操作的失败截止。
+		if (impl_) impl_->failedCleanup = failedCleanup;
+		Shutdown();
 	}
 
 	void RealTimeStylusInput::Shutdown() noexcept

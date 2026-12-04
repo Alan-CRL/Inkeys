@@ -1,12 +1,17 @@
 ﻿#include <windows.h>
 #include "../Inkeys/Inkeys/UI/Setting/Setting.Layout.h"
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cstddef>
+#include <cstdint>
 #include <future>
 #include <functional>
 #include <iostream>
+#include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -15,12 +20,13 @@
 #include "../Inkeys/Inkeys/Window/Window.PresentationLease.h"
 #include "../Inkeys/Inkeys/Window/Window.NativeEventMailbox.h"
 #include "../Inkeys/Inkeys/Window/Window.ZOrderPolicy.h"
+#include "../Inkeys/Inkeys/Window/Window.DiagnosticSnapshot.h"
 #include "../Inkeys/Inkeys/Window/Window.SafetyOverride.h"
 #include "../Inkeys/Inkeys/Window/Window.ShellFullscreen.h"
 #include "../Inkeys/Inkeys/Window/Window.CanvasPolicy.h"
-#include "../Inkeys/Inkeys/UI/Whiteboard/Whiteboard.BackgroundState.h"
 
 import Inkeys.Window;
+import Inkeys.Startup.Progress;
 
 namespace
 {
@@ -150,55 +156,10 @@ namespace
 		return true;
 	}
 
-	template<std::size_t WindowCount>
-	[[nodiscard]] bool IsAdditionalOwnedWindow(
-		const std::array<HWND, WindowCount>& windows, HWND candidate) noexcept
+	[[nodiscard]] bool IsAbove(HWND hwnd, HWND reference) noexcept
 	{
-		// IME 等合法辅助窗可插入基础成员之间；只接受同进程、可追溯的 owner 后代。
-		const DWORD expectedProcess = GetCurrentProcessId();
-		for (unsigned depth = 0; candidate && depth < 64; ++depth)
-		{
-			DWORD process = 0;
-			if (!GetWindowThreadProcessId(candidate, &process) || process != expectedProcess)
-				return false;
-			if (ContainsWindow(windows, candidate)) return true;
-			candidate = GetWindow(candidate, GW_OWNER);
-		}
-		return false;
-	}
-
-	template<std::size_t WindowCount>
-	[[nodiscard]] bool IsContinuousOwnerTree(
-		const std::array<HWND, WindowCount>& windows) noexcept
-	{
-		std::size_t found = 0;
-		bool unrelatedBetweenMembers = false;
-		for (HWND hwnd = GetTopWindow(nullptr); hwnd;
-			hwnd = GetWindow(hwnd, GW_HWNDNEXT))
-		{
-			if (ContainsWindow(windows, hwnd))
-			{
-				if (unrelatedBetweenMembers) return false;
-				if (++found == WindowCount) return true;
-			}
-			else if (found && !IsAdditionalOwnedWindow(windows, hwnd))
-				unrelatedBetweenMembers = true;
-		}
-		return false;
-	}
-
-	template<std::size_t WindowCount>
-	[[nodiscard]] bool IsOwnerTreeAbove(
-		const std::array<HWND, WindowCount>& windows, HWND reference) noexcept
-	{
-		const int referenceIndex = ZOrderIndex(reference);
-		if (referenceIndex < 0) return false;
-		for (const HWND hwnd : windows)
-		{
-			const int index = ZOrderIndex(hwnd);
-			if (index < 0 || index >= referenceIndex) return false;
-		}
-		return true;
+		const int index = ZOrderIndex(hwnd);
+		return index >= 0 && index < ZOrderIndex(reference);
 	}
 
 	template<std::size_t WindowCount>
@@ -335,31 +296,20 @@ int RunCanvasPolicyTests()
 	{ otherApplied = ApplyCanvasClickThrough(false, otherRole.pending, otherRole.applying, other); };
 	check(ApplyCanvasClickThrough(true, clickState.pending, clickState.applying, click) && otherApplied,
 		"independent HWND roles do not share a global reentry gate");
-	unsigned viewRequests = 0;
-	bool requestedMinimized = false;
-	const std::function<void(bool)> requestView = [&](bool minimized) { ++viewRequests; requestedMinimized = minimized; };
-	check(Inkeys::Window::DispatchWhiteboardViewIntent(true, true, true, true, requestView)
-		&& viewRequests == 1 && requestedMinimized, "system minimize submits a view intent without native Show");
-	check(!Inkeys::Window::DispatchWhiteboardViewIntent(true, false, true, true, requestView)
-		&& viewRequests == 1, "inactive Freeze owner keeps native minimize behavior outside Whiteboard");
-	check(Inkeys::Window::DispatchWhiteboardViewIntent(true, true, true, false, requestView) && viewRequests == 1,
-		"active presentation consumes a disabled system minimize without changing workspace");
-	check(Inkeys::Window::DispatchWhiteboardViewIntent(true, true, false, false, requestView)
-		&& viewRequests == 2 && !requestedMinimized, "system restore submits the same coordinated view intent");
-	unsigned closeRequests = 0;
-	const std::function<void()> close = [&] { ++closeRequests; };
-	check(!Inkeys::Window::DispatchWhiteboardCloseRequest(false, true, close) && closeRequests == 0,
-		"desktop close retains the original window lifecycle");
-	check(Inkeys::Window::DispatchWhiteboardCloseRequest(true, true, close) && closeRequests == 1,
-		"taskbar whiteboard close requests exit while preserving the shared anchor");
-	check(Inkeys::Window::DispatchWhiteboardCloseRequest(true, true, {}),
-		"a missing close callback cannot destroy the whiteboard owner chain");
-	check(Inkeys::Window::DispatchWhiteboardCloseRequest(true, true, [] { throw 1; }),
-		"a failed close request cannot destroy the whiteboard owner chain");
-	check(Inkeys::Window::DispatchWhiteboardCloseRequest(true, false, close) && closeRequests == 1,
-		"late close after leaving whiteboard preserves its owner without replaying exit");
-	check(!Inkeys::Window::DispatchWhiteboardCloseRequest(true, false, {}),
-		"an ordinary unmanaged desktop window keeps the original close policy");
+	// 原生意图只属于独立白板 HWND。解码后交给同一状态机，放映中也允许最小化。
+	{
+		using namespace Inkeys::Window;
+		WhiteboardWindowMachine machine;
+		machine.CreatedHidden();
+		check(machine.Begin(1, WhiteboardWindowState::Shown), "prepare independent whiteboard for native commands");
+		(void)machine.Finish(1, true);
+		const auto minimize = DecodeWhiteboardIntent(WM_SYSCOMMAND, SC_MINIMIZE, false);
+		const auto close = DecodeWhiteboardIntent(WM_CLOSE, 0, false);
+		check(minimize && machine.Request(*minimize) == minimize && machine.Current() == WhiteboardWindowState::Shown,
+			"system minimize publishes intent and preserves the shown board pending commit");
+		check(close && machine.Request(*close) == close && machine.Current() == WhiteboardWindowState::Shown,
+			"window close publishes intent and preserves the independent window pending commit");
+	}
 	const RECT screen{ -1920, -1080, 0, 0 };
 	const HWND generation = reinterpret_cast<HWND>(static_cast<UINT_PTR>(1));
 	CanvasPolicyKey key{ generation, screen, screen, false };
@@ -631,6 +581,154 @@ int RunCanvasPolicyTests()
 	return failures;
 }
 
+namespace
+{
+	template<class Check>
+	void CheckWhiteboardWindowState(const Check& check)
+	{
+		using namespace Inkeys::Window;
+		using State = WhiteboardWindowState;
+		using Source = WhiteboardIntentSource;
+		using Intent = WhiteboardIntent;
+		const WhiteboardIntentEvent minimize{ Intent::Minimize, Source::SystemCommand };
+		const WhiteboardIntentEvent restore{ Intent::Restore, Source::SystemCommand };
+		const WhiteboardIntentEvent close{ Intent::Close, Source::CloseMessage };
+		const WhiteboardIntentEvent shellMin{ Intent::Minimize, Source::Size };
+		const WhiteboardIntentEvent shellRestore{ Intent::Restore, Source::Size };
+		check(DecodeWhiteboardIntent(WM_SYSCOMMAND, SC_MINIMIZE | 2, false) == minimize
+			&& DecodeWhiteboardIntent(WM_SYSCOMMAND, SC_RESTORE, true) == restore
+			&& DecodeWhiteboardIntent(WM_SYSCOMMAND, SC_CLOSE, true) == WhiteboardIntentEvent{ Intent::Close, Source::SystemCommand }
+			&& DecodeWhiteboardIntent(WM_CLOSE, 0, false) == close, "whiteboard maps system commands and close source");
+		check(DecodeWhiteboardIntent(WM_SIZE, SIZE_MINIMIZED, true) == shellMin
+			&& DecodeWhiteboardIntent(WM_SIZE, SIZE_RESTORED, false) == shellRestore
+			&& !DecodeWhiteboardIntent(WM_SIZE, SIZE_MINIMIZED, false)
+			&& !DecodeWhiteboardIntent(WM_SIZE, SIZE_RESTORED, true)
+			&& !DecodeWhiteboardIntent(WM_SIZE, SIZE_MAXIMIZED, false)
+			&& !DecodeWhiteboardIntent(WM_ACTIVATE, WA_INACTIVE, false), "whiteboard verifies shell size and ignores deactivation");
+
+		SettingOwnerPolicy owners;
+		const SettingOwnerScene desktop{ SettingOwnerEnvironment::Desktop, 8 };
+		const SettingOwnerIntent drawpad{ SettingOwnerTarget::Drawpad, 8 };
+		const SettingOwnerIntent board{ SettingOwnerTarget::Whiteboard, 10 };
+		const SettingOwnerIntent rebuilt{ SettingOwnerTarget::Whiteboard, 11 };
+		owners.PublishTool(true);
+		check(owners.Resolve(desktop) == drawpad && owners.Begin(1, { SettingOwnerEnvironment::Whiteboard, 10 }, drawpad)
+			&& owners.Active().environment == SettingOwnerEnvironment::Desktop && owners.Requested(1, false) == board,
+			"setting owner stages whiteboard without changing active environment");
+		owners.PublishTool(false);
+		check(owners.Requested(1, false) == board && owners.Requested(1, true) == drawpad,
+			"selection tool cannot supersede staged owner or T0 snapshot");
+		owners.Finish(1, true);
+		check(owners.Resolve(owners.Active()) == board && owners.Begin(2, { SettingOwnerEnvironment::Whiteboard, 11 }, board)
+			&& owners.Requested(2, false) == rebuilt && owners.Requested(2, true) == board && !owners.Requested(1, false),
+			"same-environment replacement distinguishes owner generations");
+		owners.Finish(2, false);
+		check(owners.Resolve(owners.Active()) == board && owners.Begin(3, { SettingOwnerEnvironment::Presentation, 8 }, board)
+			&& owners.Requested(3, false) == SettingOwnerIntent{}, "rollback keeps old generation and PPT selection detaches");
+		owners.Finish(3, true);
+		owners.PublishTool(true);
+		check(owners.Resolve(owners.Active()) == drawpad, "PPT drawing attaches to current drawpad generation");
+		owners.PublishTool(false);
+		check(owners.Begin(4, {SettingOwnerEnvironment::Presentation, 8}, board) &&
+			owners.Requested(4, false) == SettingOwnerIntent{}, "return to slide show stages selection owner");
+		owners.PresentationEnded(4);
+		owners.PublishTool(true);
+		check(owners.Requested(4, false) == drawpad && owners.Requested(4, true) == board,
+			"slide show end uses desktop tool for T5a and preserves original rollback owner");
+		owners.Finish(4, true);
+		check(owners.Active().environment == SettingOwnerEnvironment::Desktop, "slide show end commits desktop owner scene");
+
+		using Candidate = WhiteboardCandidateAction;
+		WhiteboardCandidateMachine candidate;
+		check(candidate.Begin(51) && !candidate.Begin(52) && !candidate.Allows(52, Candidate::Show)
+			&& !candidate.Allows(51, Candidate::PrepareCommit) && !candidate.Allows(51, Candidate::Commit)
+			&& candidate.Allows(51, Candidate::Discard), "hidden replacement accepts only its transaction");
+		candidate.Applied(Candidate::Discard);
+		check(candidate.Begin(52) && candidate.Allows(52, Candidate::Show), "discard releases the candidate slot");
+		candidate.Applied(Candidate::Show);
+		check(candidate.Allows(52, Candidate::PrepareCommit), "shown replacement can prepare handoff");
+		candidate.Applied(Candidate::PrepareCommit);
+		check(candidate.Allows(52, Candidate::Commit) && !candidate.Allows(52, Candidate::Hide)
+			&& !candidate.Allows(52, Candidate::Discard), "prepared replacement cannot remove the only visible window");
+		candidate.Applied(Candidate::Restore);
+		check(candidate.Allows(52, Candidate::Hide) && !candidate.Allows(52, Candidate::Commit), "rollback restores the old generation first");
+		candidate.Applied(Candidate::Hide);
+		check(!candidate.Allows(52, Candidate::PrepareCommit) && candidate.Allows(52, Candidate::Discard),
+			"hidden rolled back replacement can retire");
+		candidate.Applied(Candidate::Discard);
+		check(!candidate.Allows(52, Candidate::Show), "retired transaction cannot reshow replacement");
+
+		WhiteboardWindowMachine machine;
+		check(machine.Current() == State::Closed && !machine.Request(close), "closed whiteboard ignores requests");
+		machine.CreatedHidden();
+		check(machine.Current() == State::Opening && machine.Begin(1, State::Shown)
+			&& machine.MatchesNativeReceipt(1, shellRestore) && !machine.Finish(1, true)
+			&& machine.Current() == State::Shown, "whiteboard commits opening once");
+		check(machine.Request(minimize) == minimize && machine.Request(close) == close
+			&& machine.Current() == State::Shown, "unconsumed whiteboard intents preserve shown state");
+		check(machine.Begin(2, State::Minimized) && machine.MatchesNativeReceipt(2, shellMin)
+			&& !machine.MatchesNativeReceipt(1, close) && !machine.MatchesNativeReceipt(2, close) && !machine.Finish(1, true)
+			&& !machine.Finish(2, true) && machine.Current() == State::Minimized,
+			"whiteboard native transaction acknowledgements and stale ids do not emit intents");
+		auto minimized = machine;
+		check(machine.Request(close) == close && machine.Begin(3, State::Closed)
+			&& machine.Current() == State::Closing && !machine.Finish(3, true)
+			&& machine.Current() == State::Closed, "whiteboard closes from minimized without restoring");
+
+		machine = minimized;
+		check(machine.Request(restore) == restore && machine.Begin(4, State::Shown)
+			&& machine.Current() == State::Restoring && !machine.Request(restore)
+			&& !machine.Request(close) && machine.RestoringWithCloseQueued() && !machine.Request(minimize)
+			&& machine.RestoringWithCloseQueued() && machine.Finish(4, false) == close
+			&& !machine.RestoringWithCloseQueued()
+			&& machine.Current() == State::Minimized, "whiteboard close takes priority during restore rollback");
+		check(machine.Begin(5, State::Shown) && !machine.Request(minimize)
+			&& !machine.Request(restore) && !machine.Finish(5, true) && machine.Current() == State::Shown,
+			"whiteboard drops a superseded minimize when latest intent is already satisfied");
+		check(machine.Begin(6, State::Minimized) && !machine.Request(minimize)
+			&& !machine.Request(shellRestore) && machine.Finish(6, true) == shellRestore
+			&& machine.Current() == State::Minimized, "whiteboard emits latest queued intent and source after commit");
+		machine = minimized;
+		check(machine.Begin(7, State::Shown) && !machine.Request(minimize) && !machine.Request(close)
+			&& !machine.Request(restore) && machine.Finish(7, true) == close && machine.Current() == State::Shown,
+			"late close follows committed restore and targets the shown board");
+		check(machine.Begin(8, State::Shown) && !machine.Finish(8, true)
+			&& machine.Begin(9, State::Minimized) && !machine.Request(close)
+			&& machine.Finish(9, true) == close && machine.Current() == State::Minimized,
+			"whiteboard pending minimize delivers close directly");
+	}
+
+	template<class Check>
+	void CheckWhiteboardCursorPolicy(const Check& check)
+	{
+		using namespace Inkeys::Window;
+		using Cursor = WhiteboardCursor;
+		constexpr std::array sources{ WhiteboardPointer::Mouse, WhiteboardPointer::Pen, WhiteboardPointer::Touch };
+		constexpr std::array resting{ Cursor::SystemHandOpen, Cursor::SystemDefault, Cursor::None };
+		constexpr std::array dragging{ Cursor::SystemHandGrab, Cursor::SystemDefault, Cursor::None };
+		for (std::size_t i = 0; i < sources.size(); ++i)
+		{
+			for (bool whiteboard : { false, true })
+				for (bool selection : { false, true })
+				{
+					const bool moveMode = whiteboard && selection;
+					check(ResolveWhiteboardCursor(whiteboard, selection, sources[i], false) == (moveMode ? resting[i] : Cursor::CanvasCursor)
+						&& ResolveWhiteboardCursor(whiteboard, selection, sources[i], true) == (moveMode ? dragging[i] : Cursor::CanvasCursor),
+						"whiteboard cursor policy matrix");
+				}
+		}
+		using MetricsForDpi = int (WINAPI*)(int, UINT);
+		const auto metrics = reinterpret_cast<MetricsForDpi>(GetProcAddress(GetModuleHandleW(L"user32.dll"), "GetSystemMetricsForDpi"));
+		for (UINT dpi : { 96u, 144u, 192u })
+		{
+			const SIZE actual = QueryWhiteboardCursorSize(dpi);
+			check(actual.cx == (metrics ? metrics(SM_CXCURSOR, dpi) : GetSystemMetrics(SM_CXCURSOR))
+				&& actual.cy == (metrics ? metrics(SM_CYCURSOR, dpi) : GetSystemMetrics(SM_CYCURSOR)),
+				"whiteboard cursor uses system metrics at requested dpi");
+		}
+	}
+}
+
 int RunWindowCommandCompletionTests()
 {
 	using namespace Inkeys::Window::Detail;
@@ -639,6 +737,28 @@ int RunWindowCommandCompletionTests()
 	{
 		if (!passed) { ++failures; std::cerr << "FAIL " << name << '\n'; }
 	};
+	CheckWhiteboardWindowState(check);
+	CheckWhiteboardCursorPolicy(check);
+	{
+		const auto event = FormatWhiteboardWindowEvent({ "enter", 21, "shown", "committed", "desktop", "whiteboard",
+			"Whiteboard", "Drawpad,Bar", true, true, "Whiteboard", 17 });
+		check(event == "[WhiteboardWindow] event=enter tx=21 state=shown result=committed from=desktop to=whiteboard "
+			"shown=[Whiteboard] hidden=[Drawpad,Bar] taskbar=present fullscreen=1 setting=owner:Whiteboard elapsedMs=17",
+			"whiteboard event log formats every field in order");
+		const auto rollback = FormatWhiteboardWindowEvent({ "enter", 0, "closed", "rolled-back-A", "ppt", "whiteboard",
+			{}, {}, false, false, {}, 0 });
+		check(rollback == "[WhiteboardWindow] event=enter tx=0 state=closed result=rolled-back-A from=ppt to=whiteboard "
+			"shown=[] hidden=[] taskbar=absent fullscreen=0 setting=none elapsedMs=0",
+			"whiteboard event log formats empty role lists and absent window state");
+		bool active = false;
+		check(RecordFailureEdge(active, false) == FailureEdge::None &&
+			RecordFailureEdge(active, true) == FailureEdge::Failed &&
+			RecordFailureEdge(active, true) == FailureEdge::None &&
+			RecordFailureEdge(active, false) == FailureEdge::Recovered &&
+			RecordFailureEdge(active, false) == FailureEdge::None &&
+			RecordFailureEdge(active, true) == FailureEdge::Failed,
+			"whiteboard failure logging deduplicates ongoing failures and records recovery");
+	}
 	{
 		using Mailbox = Inkeys::Window::Detail::CandidateMailbox<int, int, 4>;
 		Mailbox box;
@@ -799,358 +919,116 @@ int RunWindowCommandCompletionTests()
 		check(old.Phase() == CommandPhase::Cancelled, "superseded operation reaches cancelled after restore");
 	}
 	{
-		ZOrderSnapshot<4> group;
-		for (std::size_t i = 0; i < 4; ++i)
-		{
-			group.windows[i] = reinterpret_cast<HWND>(static_cast<UINT_PTR>(i + 1));
-			group.ordinal[i] = 3 - i;
-			group.owners[i] = i ? group.windows[i-1] : nullptr;
-		}
-		const auto expected = group.owners;
-		check(group.Matches(expected, false), "ordinary group validates all owners and bands");
-		group.topmost[2] = true;
-		check(!group.Matches(expected, false), "ordinary refresh rejects a mixed band below Bar");
-		group.topmost.fill(true);
-		check(group.Matches(expected, true), "topmost group uses identical complete predicate");
-		group.owners[2] = group.windows[0];
-		check(!group.Matches(expected, true), "valid-looking owner chain cannot substitute wrong owner identity");
-		group.owners = expected;
-		group.ordinal[2] = group.ordinal[1] + 1;
-		check(!group.Matches(expected, true), "child below its owner fails order predicate");
-		group.ordinal[2] = 1;
-		group.continuous = false;
-		check(!group.Matches(expected, true), "foreign interleaving fails whole-group continuity");
-		check(group.Above(3, 1), "Setting-like local above predicate ignores unrelated group continuity");
-		group.ordinal[3] = MissingZOrder;
-		check(!group.Above(3, 1) && !group.Matches(expected, true), "missing enumerated target fails finitely");
+		using Environment = RootRaiseEnvironment;
+		using State = RootRaiseState;
+		using Edge = RootRaiseEdge;
+		check(RootRaiseBand(Environment::Desktop, true) == HWND_TOPMOST
+			&& RootRaiseBand(Environment::Ppt, true) == HWND_TOPMOST
+			&& RootRaiseBand(Environment::Whiteboard, true) == nullptr
+			&& RootRaiseBand(Environment::Desktop, false) == HWND_NOTOPMOST,
+			"root policy chooses the desktop/PPT band and leaves the desktop root inactive on whiteboard");
+		check(RootRaiseFlags == (SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE)
+			&& !(RootRaiseFlags & SWP_NOOWNERZORDER), "root raise keeps owner propagation enabled");
+		check(RootRaiseNeedsSettle(true, false) && RootRaiseNeedsSettle(false, true)
+			&& !RootRaiseNeedsSettle(false, false),
+			"root raise settles only after a band change or a newly owned window");
+		std::optional<RootRaiseOutcome> previous;
+		check(RecordRootRaiseEdge(previous, {State::Failed, ERROR_ACCESS_DENIED}) == Edge::Failed,
+			"first root raise failure is logged");
+		check(RecordRootRaiseEdge(previous, {State::Failed, ERROR_ACCESS_DENIED}) == Edge::None,
+			"repeated root raise failure is suppressed");
+		check(RecordRootRaiseEdge(previous, {State::Failed, ERROR_INVALID_WINDOW_HANDLE}) == Edge::Failed,
+			"root raise error change is logged");
+		check(RecordRootRaiseEdge(previous, {State::Executed}) == Edge::Recovered
+			&& RecordRootRaiseEdge(previous, {State::Executed}) == Edge::None,
+			"root raise recovery is logged once");
+		for (const auto state : {State::Suspended, State::NoRoot, State::Stale, State::EnvironmentInactive})
+			check(RecordRootRaiseEdge(previous, {state}) == Edge::NotExecuted
+				&& RecordRootRaiseEdge(previous, {state}) == Edge::None,
+				"root raise not-executed reason is logged on change");
+		check(RecordRootRaiseEdge(previous, {State::Executed}) == Edge::None,
+			"successful root raise after a skip stays quiet");
+
+		unsigned refreshes = 0;
+		const auto failRootRaise = [&] { ++refreshes; return false; };
+		check(PrepareDraw3WindowIdentity(true, failRootRaise, [] { return true; }) == Draw3WindowIdentity::Ready
+			&& refreshes == 1, "startup proceeds after a failed root raise");
+		check(PrepareDraw3WindowIdentity(false, failRootRaise, [] { return true; }) == Draw3WindowIdentity::DrawpadMismatch
+			&& refreshes == 1, "startup stops on mismatched Drawpad identity before raising");
+		check(PrepareDraw3WindowIdentity(true, failRootRaise, [] { return false; }) == Draw3WindowIdentity::WindowGeneration
+			&& refreshes == 2, "startup stops if a window generation changes during refresh");
 	}
 	{
-		// 不创建 HWND：Fake 只执行插入/读回，排序、恢复目标及失败判定均调用生产策略。
-		using Snapshot = ZOrderSnapshot<10>;
-		struct RelativeOperations
+		using namespace Inkeys::Window;
+		WindowDiagnosticSnapshot snapshot;
+		snapshot.environment = "ppt";
+		snapshot.overlayTopmost = true;
+		snapshot.whiteboardMode = false;
+		snapshot.minimized = true;
+		WindowDiagnosticEntry window{ reinterpret_cast<HWND>(UINT_PTR{0x12}), 1,
+			reinterpret_cast<HWND>(UINT_PTR{0x34}), true, false, true, { -1, 2, 30, 40 } };
+		const std::array entries{ &snapshot.root, &snapshot.bar, &snapshot.drawpad,
+			&snapshot.drawpadPresentation, &snapshot.whiteboard, &snapshot.magnifierHost };
+		for (auto* entry : entries)
 		{
-			Snapshot state, identity;
-			std::vector<HWND> stack;
-			std::vector<std::size_t> moved;
-			unsigned calls = 0, failAt = 0, ownerWrites = 0, bandWrites = 0;
-			bool current = true, stopped = false, ignoreMove = false, ignoreOwner = false, ignoreBand = false;
-			std::function<void()> afterWrite;
-			RelativeOperations()
-			{
-				for (std::size_t i = 0; i < 9; ++i)
-				{
-					state.windows[i] = reinterpret_cast<HWND>(static_cast<UINT_PTR>(i + 1));
-					state.generations[i] = i + 11;
-					state.owners[i] = i ? state.windows[i < 4 ? i - 1 : 3] : nullptr;
-				}
-				// 与现场相同：四个隐藏 PPT 都在 Bar 上方，owner/band/continuous 完全合法。
-				for (const auto i : { 7, 6, 5, 4, 8, 3, 2, 1, 0 }) stack.push_back(state.windows[i]);
-				identity = state;
-			}
-			bool Passed() { return ++calls != failAt; }
-			bool Current() const
-			{
-				if (!current || stopped) return false;
-				for (std::size_t i = 0; i < 9; ++i)
-					if (identity.windows[i] && (identity.windows[i] != state.windows[i]
-						|| identity.generations[i] != state.generations[i])) return false;
-				return true;
-			}
-			bool Read(Snapshot& actual)
-			{
-				if (!Passed()) return false;
-				actual = state;
-				for (std::size_t i = 0; i < 10; ++i)
-				{
-					if (!identity.windows[i])
-					{
-						actual.windows[i] = actual.owners[i] = nullptr;
-						actual.generations[i] = 0;
-						actual.ordinal[i] = MissingZOrder;
-						continue;
-					}
-					const auto found = std::find(stack.begin(), stack.end(), actual.windows[i]);
-					actual.ordinal[i] = found == stack.end() ? MissingZOrder : static_cast<std::size_t>(found - stack.begin());
-				}
-				return true;
-			}
-			bool SetOwner(std::size_t i, HWND owner)
-			{
-				if (!Passed()) return false;
-				++ownerWrites;
-				if (!ignoreOwner) state.owners[i] = owner;
-				if (afterWrite) afterWrite();
-				return true;
-			}
-			bool SetBand(std::size_t i, bool topmost, bool)
-			{
-				if (!Passed()) return false;
-				++bandWrites;
-				if (!ignoreBand) state.topmost[i] = topmost;
-				if (afterWrite) afterWrite();
-				return true;
-			}
-			bool PlaceAfter(std::size_t i, std::size_t anchor)
-			{
-				if (!Passed()) return false;
-				// 不提供 HWND_TOP/激活/几何/画布/显隐入口；只模拟 Win32 相对插入。
-				moved.push_back(i);
-				if (!ignoreMove)
-				{
-					const auto hwnd = state.windows[i];
-					stack.erase(std::find(stack.begin(), stack.end(), hwnd));
-					stack.insert(std::find(stack.begin(), stack.end(), state.windows[anchor]) + 1, hwnd);
-				}
-				if (afterWrite) afterWrite();
-				return true;
-			}
-		};
-		const auto capture = [](RelativeOperations& ops) { Snapshot snapshot; (void)ops.Read(snapshot); return snapshot; };
-		const auto reconcile = [](RelativeOperations& ops, const Snapshot& saved, const PptZOrder& order)
-		{ return ReconcileRelativeOverlayZOrder(saved, saved.owners, false, order, ops); };
-		RelativeOperations initial;
-		const auto before = capture(initial);
-		const auto originalOrder = CapturePptZOrder(before);
-		check(reconcile(initial, before, originalOrder) && initial.moved == std::vector<std::size_t>({7,6,5,4})
-			&& !initial.ownerWrites && !initial.bandWrites,
-			"background hidden Middle is lowered below stationary Bar without global TOP or canvas writes");
-		const auto healthy = capture(initial);
-		const auto moves = initial.moved.size();
-		check(reconcile(initial, healthy, originalOrder) && initial.moved.size() == moves,
-			"healthy background group requires no native ordering mutation");
-		std::array<std::size_t, 4> permutation{4,5,6,7};
-		do
-		{
-			for (int promoted = -1; promoted < 4; ++promoted)
-			{
-				RelativeOperations ops;
-				ops.stack.clear();
-				for (const auto i : permutation) ops.stack.push_back(ops.state.windows[i]);
-				for (const auto i : {8,3,2,1,0}) ops.stack.push_back(ops.state.windows[i]);
-				const auto saved = capture(ops);
-				const HWND target = promoted < 0 ? nullptr : saved.windows[4 + promoted];
-				const auto desired = CapturePptZOrder(saved, target);
-				check(reconcile(ops, saved, desired), "all PPT permutations preserve or promote with lower-only operations");
-				std::vector<HWND> expected{saved.windows[8]};
-				if (target) expected.push_back(target);
-				for (const auto i : permutation) if (saved.windows[i] != target) expected.push_back(saved.windows[i]);
-				check(std::equal(expected.begin(), expected.end(), ops.stack.begin()),
-					"promote preserves original relative order of the other PPT siblings");
-			}
-		} while (std::next_permutation(permutation.begin(), permutation.end()));
-		RelativeOperations foreign;
-		const HWND external = reinterpret_cast<HWND>(100);
-		foreign.stack.insert(foreign.stack.begin() + 3, external);
-		foreign.state.continuous = false;
-		const auto separated = capture(foreign);
-		check(!separated.Matches(separated.owners, false) && reconcile(foreign, separated, CapturePptZOrder(separated))
-			&& std::find(foreign.stack.begin(), foreign.stack.end(), external) < std::find(foreign.stack.begin(), foreign.stack.end(), separated.windows[8]),
-			"whiteboard permits foreign interleaving while retaining Bar versus foreign order and strict desktop default");
-		for (const auto missing : { 0, 4, 8 })
-		{
-			RelativeOperations partial;
-			const auto absent = partial.state.windows[missing];
-			partial.stack.erase(std::find(partial.stack.begin(), partial.stack.end(), absent));
-			partial.state.windows[missing] = partial.identity.windows[missing] = nullptr;
-			partial.state.generations[missing] = partial.identity.generations[missing] = 0;
-			if (missing == 0) partial.state.owners[1] = nullptr;
-			const auto saved = capture(partial);
-			check(reconcile(partial, saved, CapturePptZOrder(saved)), "valid missing Mag/PPT/Bar fixtures converge without lowering owned windows below owners");
+			*entry = window;
+			++window.generation;
 		}
-		RelativeOperations badBase;
-		std::swap(badBase.stack[7], badBase.stack[8]);
-		const auto invalidBase = capture(badBase);
-		check(reconcile(badBase, invalidBase, CapturePptZOrder(invalidBase))
-			&& capture(badBase).Matches(invalidBase.owners, false, false),
-			"child physically below its owner is repaired instead of rejecting a valid owner identity");
-		RelativeOperations inverted;
-		inverted.stack.clear();
-		for (std::size_t i = 0; i < 9; ++i) inverted.stack.push_back(inverted.state.windows[i]);
-		inverted.state.topmost.fill(true);
-		inverted.state.continuous = false;
-		inverted.stack.insert(inverted.stack.begin() + 2, external);
-		const auto invertedBefore = capture(inverted);
-		check(ReconcileRelativeOverlayZOrder(invertedBefore, invertedBefore.owners, true,
-			CapturePptZOrder(invertedBefore), inverted), "desktop exit repairs a fully inverted owner chain");
-		const auto invertedAfter = capture(inverted);
-		check(invertedAfter.Matches(invertedBefore.owners, true, false)
-			&& std::find(inverted.stack.begin(), inverted.stack.end(), external) < inverted.stack.end(),
-			"owner-chain repair accepts foreign gaps while preserving actual topmost bands");
-		for (std::size_t i = 4; i < 8; ++i)
-			check(invertedAfter.Above(8, i), "desktop exit restores Bar above every PPT window after owner-chain repair");
-		const auto invertedMoves = inverted.moved.size();
-		check(ReconcileRelativeOverlayZOrder(invertedAfter, invertedBefore.owners, true,
-			CapturePptZOrder(invertedAfter), inverted) && inverted.moved.size() == invertedMoves,
-			"repaired owner chain is idempotent without global TOP operations");
-		RelativeOperations mutation;
-		const auto mutationBefore = capture(mutation);
-		mutation.state.owners[6] = nullptr;
-		mutation.state.topmost[7] = true;
-		check(reconcile(mutation, mutationBefore, originalOrder) && mutation.ownerWrites == 1 && mutation.bandWrites == 1,
-			"actual owner and mixed-band drift must be repaired before success");
-		const auto successfulCalls = mutation.calls;
-		for (unsigned failedCall = 1; failedCall <= successfulCalls - 1; ++failedCall)
+		snapshot.foreground = { reinterpret_cast<HWND>(UINT_PTR{0x56}), L"Slide\nShow", 900 };
+		snapshot.foregroundIsCurrentProcess = false;
+		snapshot.cursorPositionValid = true;
+		snapshot.cursor = { -20, 45 };
+		snapshot.hit = { reinterpret_cast<HWND>(UINT_PTR{0x78}), L"Hit\"Class", 1000 };
+		snapshot.hitRootOwner = reinterpret_cast<HWND>(UINT_PTR{0x90});
+		const auto line = Detail::FormatDiagnosticSnapshot(snapshot, { L"ppt", L"Pointer", true, false, true, 6, 7, 8 });
+		const std::array roleNames{ L"Root", L"Bar", L"Drawpad", L"DrawpadPresentation", L"Whiteboard", L"MagnifierHost" };
+		bool allRoles = true;
+		for (std::size_t i = 0; i < roleNames.size(); ++i)
 		{
-			RelativeOperations failure;
-			const auto saved = capture(failure);
-			failure.calls = 0; failure.failAt = failedCall;
-			failure.state.owners[6] = nullptr; failure.state.topmost[7] = true;
-			check(!reconcile(failure, saved, originalOrder), "every native capture/owner/band/move failure rejects rather than reporting ready");
+			const std::wstring token = std::wstring(L" ") + roleNames[i]
+				+ L"={hwnd=0x12 generation=" + std::to_wstring(i + 1)
+				+ L" owner=0x34 visible=true iconic=false topmost=true rect=(-1,2,30,40)}";
+			allRoles &= line.find(token) != std::wstring::npos;
 		}
-		for (int ignored = 0; ignored < 3; ++ignored)
+		const std::array fields{ L"foreground.hwnd=0x56", L"foreground.pid=900", L"foreground.class=\"Slide\\nShow\"",
+			L"foreground.sameProcess=false", L"cursor.valid=true", L"cursor.position=(-20,45)", L"hit.hwnd=0x78",
+			L"hit.pid=1000", L"hit.class=\"Hit\\\"Class\"", L"hit.rootOwner=0x90", L"draw3.workspace=ppt",
+			L"draw3.backend=Pointer", L"draw3.running=true", L"draw3.selectionMode=false", L"draw3.presentationInputReady=true",
+			L"draw3.inputDownPublished=6", L"draw3.inputMovePublished=7", L"draw3.inputTerminalPublished=8" };
+		check(allRoles && line.starts_with(L"[WindowSnapshot] env=ppt overlayTopmost=true whiteboardMode=false minimized=true")
+			&& std::all_of(fields.begin(), fields.end(), [&](const wchar_t* field) { return line.find(field) != std::wstring::npos; })
+			&& line.find_first_of(L"\r\n") == std::wstring::npos
+			&& line.find(L"title=") == std::wstring::npos && line.find(L"Title=") == std::wstring::npos,
+			"window snapshot log includes every field on one line without window titles");
+	}
+	{
+		using namespace Inkeys::Startup;
+		const auto plan = Plan::ForStartup(true);
+		ProgressTracker tracker(plan);
+		for (unsigned index = 0; index < static_cast<unsigned>(Milestone::Count); ++index)
 		{
-			RelativeOperations ignoredWrite;
-			const auto saved = capture(ignoredWrite);
-			ignoredWrite.ignoreMove = ignored == 0;
-			ignoredWrite.ignoreOwner = ignored == 1;
-			ignoredWrite.ignoreBand = ignored == 2;
-			if (ignored == 1) ignoredWrite.state.owners[6] = nullptr;
-			if (ignored == 2) ignoredWrite.state.topmost[7] = true;
-			check(!reconcile(ignoredWrite, saved, originalOrder) && ignoredWrite.moved.size() <= 8,
-				"successful BOOL with failed readback never fabricates readiness or loops without bound");
+			const auto milestone = static_cast<Milestone>(index);
+			if (milestone != Milestone::InitialTopmostRefresh) (void)tracker.Complete(milestone);
 		}
-		for (int changed = 0; changed < 3; ++changed)
-		{
-			RelativeOperations stale;
-			const auto saved = capture(stale);
-			stale.afterWrite = [&] { if (changed == 0) ++stale.state.generations[6];
-				else if (changed == 1) stale.state.windows[6] = reinterpret_cast<HWND>(66); else stale.current = false; };
-			check(!reconcile(stale, saved, originalOrder) && stale.moved.size() == 1,
-				"generation reuse, replacement and reentrant cancellation stop before next native write");
-		}
-		RelativeOperations recovery;
-		const auto saved = capture(recovery);
-		check(reconcile(recovery, saved, CapturePptZOrder(saved, saved.windows[4])), "prepare partially promoted physical state");
-		// 分别验证生产排序 helper 与回执；Service 私有恢复/Retired 分派由源码复审确认。
-		CommandCompletion expired(std::chrono::steady_clock::now() + std::chrono::milliseconds(10));
-		check(expired.Begin() && !expired.Wait(), "expired request retains restoration responsibility");
-		recovery.ignoreMove = true;
-		for (int attempt = 0; attempt < 3; ++attempt)
-			check(!reconcile(recovery, saved, originalOrder) && expired.Phase() == CommandPhase::Executing,
-				"relative recovery helper may fail repeatedly while receipt remains executing");
-		recovery.ignoreMove = false;
-		check(reconcile(recovery, saved, originalOrder),
-			"pure relative recovery helper can restore captured sibling order");
-		expired.Retired();
-		check(expired.Phase() == CommandPhase::Expired, "restored expired operation is retired, never committed");
-		const auto restored = capture(recovery);
-		check(CapturePptZOrder(restored).members == originalOrder.members, "failed promote restores request-before sibling sequence");
-		++recovery.state.generations[6];
-		const auto current = capture(recovery);
-		const auto retained = RetainSurvivingZOrder(saved, current, saved.owners);
-		check(!retained.windows[6] && retained.windows[7], "retired PPT is excluded without discarding surviving siblings");
-		recovery.identity = retained;
-		const auto oldWrites = recovery.moved.size();
-		check(reconcile(recovery, retained, CapturePptZOrder(retained))
-			&& std::find(recovery.moved.begin() + oldWrites, recovery.moved.end(), 6) == recovery.moved.end(),
-			"old recovery cannot write replacement generation");
-		for (const std::size_t retiredParent : { 1, 3 }) // Freeze 或 Drawpad 原 HWND 的 generation 已换代。
-		{
-			RelativeOperations replacedParent;
-			const auto parentBefore = capture(replacedParent);
-			++replacedParent.state.generations[retiredParent];
-			const auto parentCurrent = capture(replacedParent);
-			const auto surviving = RetainSurvivingZOrder(parentBefore, parentCurrent, parentBefore.owners);
-			bool excludedSubtree = surviving.windows[retiredParent - 1] == parentBefore.windows[retiredParent - 1];
-			for (std::size_t i = retiredParent; i < 9; ++i) excludedSubtree = excludedSubtree && !surviving.windows[i];
-			check(excludedSubtree, "same HWND with new parent generation excludes its saved old subtree but retains independent old ancestors");
-			replacedParent.identity = surviving;
-			check(reconcile(replacedParent, surviving, CapturePptZOrder(surviving))
-				&& replacedParent.moved.empty() && !replacedParent.ownerWrites && !replacedParent.bandWrites,
-				"old recovery performs no ordering, owner or band write to replacement parent subtree");
-		}
-		RelativeOperations shutdown;
-		const auto stoppingSnapshot = capture(shutdown);
-		shutdown.stopped = true;
-		check(!reconcile(shutdown, stoppingSnapshot, originalOrder) && shutdown.moved.empty(),
-			"shutdown forbids stale physical ordering writes");
-		check(!CapturePptZOrder(saved, external).valid, "unknown promoted HWND is rejected");
-
-		// 实际政策提交接缝调用相同物理算法；不复制 Service 的 mode/回滚状态机。
-		const auto commitPolicy = [](RelativeOperations& ops, bool mode, bool requestedTopmost,
-			std::function<void()> publish)
-		{
-			return CommitOverlayGroupPolicy([&]() -> std::optional<Snapshot>
-				{ Snapshot identity; if (!ops.Read(identity)) return {}; return identity; },
-				[&](const Snapshot& identity, const PptZOrder& order)
-				{ return ReconcileRelativeOverlayZOrder(identity, ops.identity.owners, requestedTopmost && !mode, order, ops); },
-				publish, [&] { return ops.Current(); });
-		};
-		RelativeOperations desktopExit;
-		desktopExit.stack.insert(desktopExit.stack.begin() + 2, external);
-		desktopExit.state.continuous = false;
-		const auto exitBefore = capture(desktopExit);
-		unsigned policyPublications = 0;
-		const auto publishPolicy = [&] { ++policyPublications; };
-		check(commitPolicy(desktopExit, false, false, publishPolicy) && policyPublications == 1,
-			"mode=false non-topmost physical policy commits hidden PPT with foreign gaps and no global TOP operation");
-		const auto exitAfter = capture(desktopExit);
-		check(!exitAfter.Matches(exitAfter.owners, false) && exitAfter.Matches(exitAfter.owners, false, false)
-			&& CapturePptZOrder(exitBefore).members == CapturePptZOrder(exitAfter).members,
-			"policy commit keeps PPT siblings while strict ordinary global predicate remains unchanged");
-		const auto exitMoves = desktopExit.moved.size();
-		check(commitPolicy(desktopExit, false, false, publishPolicy) && desktopExit.moved.size() == exitMoves,
-			"same mode=false policy is idempotent without repeating ordering writes");
-		desktopExit.ignoreBand = true;
-		check(!commitPolicy(desktopExit, false, true, publishPolicy) && policyPublications == 2,
-			"post-Leave topmost readback failure remains false and does not publish completion");
-		desktopExit.ignoreBand = false;
-		check(commitPolicy(desktopExit, false, false, publishPolicy)
-			&& commitPolicy(desktopExit, false, false, publishPolicy)
-			&& commitPolicy(desktopExit, false, true, publishPolicy),
-			"mode=false retry of fullscreen/Leave/topmost physical commits recovers after later band failure");
-		check(commitPolicy(desktopExit, false, true, publishPolicy),
-			"policy repeat after a later caller failure still uses the same physical contract");
-		// 完整 Restore 的最后提交也使用此函数；Canvas/逐窗回滚和私有分派另经静态审阅。
-		check(commitPolicy(desktopExit, false, false, publishPolicy)
-			&& capture(desktopExit).Matches(desktopExit.identity.owners, false, false),
-			"mode=false full-group restore tail can commit actual internal state without global continuity");
-		RelativeOperations commitSuccess;
-		commitSuccess.state.owners[6] = nullptr;
-		commitSuccess.state.topmost[7] = true;
-		check(commitPolicy(commitSuccess, false, false, [] {}), "prepare real policy commit failure boundaries");
-		for (unsigned failedCall = 1; failedCall <= commitSuccess.calls; ++failedCall)
-		{
-			RelativeOperations commitFailure;
-			commitFailure.state.owners[6] = nullptr;
-			commitFailure.state.topmost[7] = true;
-			commitFailure.failAt = failedCall;
-			unsigned published = 0;
-			check(!commitPolicy(commitFailure, false, false, [&] { ++published; }) && !published,
-				"capture/owner/band/move failure cannot publish a successful physical policy commit");
-		}
-		for (int ignored = 0; ignored < 3; ++ignored)
-		{
-			RelativeOperations uncommitted;
-			uncommitted.ignoreMove = ignored == 0;
-			uncommitted.ignoreOwner = ignored == 1;
-			uncommitted.ignoreBand = ignored == 2;
-			if (ignored == 1) uncommitted.state.owners[6] = nullptr;
-			if (ignored == 2) uncommitted.state.topmost[7] = true;
-			unsigned published = 0;
-			check(!commitPolicy(uncommitted, false, false, [&] { ++published; }) && !published,
-				"BOOL success without owner/band/order readback cannot commit a physical policy");
-		}
-		for (const bool generationChange : { false, true })
-		{
-			RelativeOperations cancelledPolicy;
-			cancelledPolicy.afterWrite = [&]
-			{ if (generationChange) ++cancelledPolicy.state.generations[6]; else cancelledPolicy.current = false; };
-			unsigned published = 0;
-			check(!commitPolicy(cancelledPolicy, false, false, [&] { ++published; }) && !published
-				&& cancelledPolicy.moved.size() == 1,
-				"identity change or cancellation during a policy commit stops before publication and further writes");
-		}
+		check(tracker.GetSnapshot().completedUnits == plan.totalUnits,
+			"startup progress reaches completion without a successful root refresh");
+		check(tracker.Complete(Milestone::InitialTopmostRefresh)
+			&& !tracker.Complete(Milestone::InitialTopmostRefresh)
+			&& tracker.GetSnapshot().completedUnits == plan.totalUnits,
+			"first late successful root refresh records the milestone exactly once");
+	}
+	{
 		// 生产两次 owner 调用的步骤编排；原生几何/region/显隐的 Service 接线仍由源码复审。
 		struct WorkspaceSteps
 		{
-			RelativeOperations& windows;
+			std::uint64_t windowGeneration = 1;
+			bool replaceWindowOnBand = false;
 			std::vector<int> steps;
 			int fail = -1;
 			bool current = true;
 			std::uint64_t safetyRevision = 0;
 			std::optional<std::uint64_t> preparedSafety;
-			bool Current() const { return current && windows.Current() && (!preparedSafety || *preparedSafety == safetyRevision); }
+			bool Current() const { return current && windowGeneration == 1 && (!preparedSafety || *preparedSafety == safetyRevision); }
 			bool Step(int step) { steps.push_back(step); return fail != step; }
 			bool WithdrawFullscreen() { return Step(0); }
 			bool PrepareGeometry() { return Step(1); }
@@ -1158,9 +1036,8 @@ int RunWindowCommandCompletionTests()
 			bool ApplyBand()
 			{
 				if (!Step(3)) return false;
-				Snapshot snapshot;
-				return windows.Read(snapshot) && ReconcileRelativeOverlayZOrder(snapshot, windows.identity.owners,
-					false, CapturePptZOrder(snapshot), windows);
+				if (replaceWindowOnBand) ++windowGeneration;
+				return true;
 			}
 			bool BlockInput() { return Step(4); }
 			bool CapturePrepared() { if (!Step(5)) return false; preparedSafety = safetyRevision; return true; }
@@ -1169,92 +1046,31 @@ int RunWindowCommandCompletionTests()
 			bool ApplyVisibility() { return Step(8); }
 			bool PublishFullscreen() { return Step(9); }
 		};
-		RelativeOperations stagedWindows;
-		stagedWindows.state.continuous = false;
-		WorkspaceSteps staged{stagedWindows};
-		check(PrepareWorkspacePolicy(staged) && staged.steps == std::vector<int>({0,1,2,3,4,5})
-			&& stagedWindows.moved == std::vector<std::size_t>({7,6,5,4}),
-			"owner preparation returns after actual relative policy without showing or waiting on rendering");
+		WorkspaceSteps staged;
+		check(PrepareWorkspacePolicy(staged) && staged.steps == std::vector<int>({0,1,2,3,4,5}),
+			"owner preparation applies the band before capturing a receipt without showing");
 		staged.steps.clear();
 		check(CompleteWorkspacePolicy(staged) && staged.steps == std::vector<int>({6,7,8,9}),
 			"same request completion validates before input/visibility and publishes fullscreen last");
 		for (int failure = 0; failure < 10; ++failure)
 		{
-			RelativeOperations windows;
-			WorkspaceSteps failing{windows}; failing.fail = failure;
+			WorkspaceSteps failing; failing.fail = failure;
 			const bool succeeded = failure < 6 ? PrepareWorkspacePolicy(failing) : CompleteWorkspacePolicy(failing);
 			check(!succeeded && !failing.steps.empty() && failing.steps.back() == failure,
 				"failed native stage stops later owner writes and never fabricates a prepared/completed receipt");
 		}
-		RelativeOperations cancelledStage;
-		WorkspaceSteps staleStage{cancelledStage};
-		cancelledStage.afterWrite = [&] { ++cancelledStage.state.generations[6]; };
+		WorkspaceSteps staleStage;
+		staleStage.replaceWindowOnBand = true;
 		check(!PrepareWorkspacePolicy(staleStage) && staleStage.steps.back() == 3,
 			"replacement generation during preparation cannot reach capture or final visibility");
 		for (int cleanup = 0; cleanup < 2; ++cleanup)
 		{
-			RelativeOperations windows;
-			WorkspaceSteps oldPrepared{windows};
+			WorkspaceSteps oldPrepared;
 			check(PrepareWorkspacePolicy(oldPrepared), "prepare captures safety coverage identity");
 			oldPrepared.steps.clear(); ++oldPrepared.safetyRevision;
 			check(!CompleteWorkspacePolicy(oldPrepared) && oldPrepared.steps.empty(),
 				"Hide or transparency accepted after prepare rejects old completion before input, Show or coverage clearing");
 		}
-		RelativeOperations retiredAtPublication;
-		check(!commitPolicy(retiredAtPublication, false, false, [&] { retiredAtPublication.current = false; }),
-			"intent retired at publication is not reported as a committed policy");
-	}
-	{
-		using namespace Inkeys::UI::WhiteboardDetail;
-		BackgroundState background;
-		background.Reset();
-		unsigned hides = 0;
-		check(CompleteBackgroundInactive(background, background.Desired(), [&](const BackgroundState::Surface&) { ++hides; return true; }) && !hides,
-			"initial inactive baseline does not hide the shared Desktop/PPT Freeze");
-		check(background.Publish(true, 3), "current background request is accepted");
-		const auto first = background.Desired();
-		check(background.Prepare({first, reinterpret_cast<HWND>(1), 7, {-1920,-1080,0,0}})
-			&& background.Prepared(3).has_value() && !background.InactiveCommitted(first),
-			"pixel preparation records request, full negative-origin bounds and native identity without fabricating visibility");
-		check(background.Publish(false, 4), "inactive request supersedes prepared pixels");
-		const auto closing = background.Desired();
-		check(!CompleteBackgroundInactive(background, closing, [&](const BackgroundState::Surface&) { ++hides; return false; })
-			&& !background.InactiveCommitted(closing), "failed real Hide cannot acknowledge inactive even if minimized");
-		check(CompleteBackgroundInactive(background, closing, [&](const BackgroundState::Surface&) { ++hides; return true; })
-			&& background.InactiveCommitted(closing), "successful inactive Hide is acknowledged without requiring Restore");
-		const auto hideCount = hides;
-		check(CompleteBackgroundInactive(background, closing, [&](const BackgroundState::Surface&) { ++hides; return true; }) && hides == hideCount,
-			"already committed inactive never hides a later Desktop shared surface again");
-		check(background.Publish(false, 6) && CompleteBackgroundInactive(background, background.Desired(),
-			[&](const BackgroundState::Surface&) { ++hides; return true; }) && hides == hideCount,
-			"later Desktop inactive revision after real close does not hide the reused shared Freeze");
-		check(background.Publish(true, 7) && !background.Prepare({first, reinterpret_cast<HWND>(1), 7, {}})
-			&& !background.CommitInactive(closing), "old Show/frame/Hide ACK cannot confirm a new same-valued active request");
-		const auto reopened = background.Desired();
-		check(!background.Publish(false, 4) && !background.Publish(false, 0) && !background.Publish(true, 0) && background.Current(reopened), "old revision cannot replace a later background request");
-		background.Reset();
-		check(background.Publish(true, 0) && background.Publish(false, 0), "explicit lifecycle Reset permits legacy baseline again");
-		check(!background.Current(reopened) && !background.Prepare({reopened, reinterpret_cast<HWND>(1), 7, {}}),
-			"new lifecycle retires background frame even if external revision is reused");
-		(void)background.Publish(true, 5);
-		check(background.Bind(background.Desired(), {reinterpret_cast<HWND>(1), 7}), "active renderer binds exact held native generation");
-		(void)background.Publish(false, 6);
-		const auto interrupted = background.Desired();
-		check(!CompleteBackgroundInactive(background, interrupted, [&](const BackgroundState::Surface&) { (void)background.Publish(true, 7); return true; })
-			&& !background.InactiveCommitted(interrupted), "native Hide finishing after reopen cannot commit stale inactive ACK");
-		const auto owning = background.Desired();
-		const BackgroundState::Surface oldSurface{reinterpret_cast<HWND>(1), 7};
-		check(background.Bind(owning, oldSurface) && background.Prepare({owning, oldSurface.hwnd, oldSurface.generation, {0,0,1920,1080}}),
-			"renderer prepares only its bound generation");
-		background.RetireHeld(oldSurface);
-		check(!background.Prepared(7) && background.Bind(owning, {oldSurface.hwnd, 8}) && !background.Prepared(7),
-			"retired or rebound same-HWND generation invalidates prepared pixels for a required full repaint");
-		(void)background.Publish(false, 8);
-		background.RetireHeld({oldSurface.hwnd, 8});
-		const auto retiredClose = background.Desired();
-		check(CompleteBackgroundInactive(background, retiredClose, [&](const BackgroundState::Surface&) { ++hides; return true; })
-			&& !background.Held() && !background.Prepared(8) && hides == hideCount,
-			"retiring old background responsibility does not hide or acknowledge pixels on a replacement Freeze");
 	}
 	{
 		WindowSafetyOverride safety;
@@ -1277,22 +1093,18 @@ int RunWindowCommandCompletionTests()
 	{
 		// 只驱动生产邮箱和固定目标策略；不创建窗口、不启动 Shell COM worker。
 		using State = ShellFullscreenState;
-		const State::Target root{ reinterpret_cast<HWND>(1), 11, 17, 23 };
-		const State::Target freeze{ reinterpret_cast<HWND>(2), 12, 17, 23 };
-		const State::Target drawpad{ reinterpret_cast<HWND>(3), 13, 17, 23 };
-		const auto fullscreen = State::ResolveTargets(root, freeze, drawpad, true, true, false);
-		check(!fullscreen[0].enabled && fullscreen[1].enabled && fullscreen[2].enabled,
-			"whiteboard marks both activation surfaces and clears the ordinary root");
-		const auto ordinaryFullscreen = State::ResolveTargets(root, freeze, drawpad, false, true, false);
-		check(ordinaryFullscreen[0].enabled && !ordinaryFullscreen[1].enabled && !ordinaryFullscreen[2].enabled,
-			"ordinary fullscreen keeps its root and clears both whiteboard surfaces");
-		const auto duplicate = State::ResolveTargets(freeze, freeze, drawpad, true, true, false);
-		check(duplicate[0].hwnd == freeze.hwnd && duplicate[0].enabled && !duplicate[1].hwnd
-			&& duplicate[2].enabled, "shared fullscreen HWND receives one merged absolute value");
-		const auto minimized = State::ResolveTargets(root, freeze, drawpad, true, true, true);
-		const auto disabled = State::ResolveTargets(root, freeze, drawpad, true, false, false);
-		check(minimized == disabled && !disabled[0].enabled && !disabled[1].enabled && !disabled[2].enabled,
-			"minimize and leave clear all known surfaces without losing their identities");
+		const State::Target board{ reinterpret_cast<HWND>(2), 12, 17, 23 };
+		const auto fullscreen = State::WhiteboardTarget(board, true, true, false);
+		check(fullscreen.enabled && fullscreen.hwnd == board.hwnd && fullscreen.generation == board.generation,
+			"only the shown independent whiteboard owns the fullscreen mark");
+		const auto disabled = State::WhiteboardTarget(board, false, true, false);
+		check(!disabled.enabled && disabled.hwnd == board.hwnd,
+			"opening and closing do not publish a fullscreen mark");
+		check(!State::WhiteboardTarget({}, true, true, false).enabled,
+			"no whiteboard target means no fullscreen mark for the desktop root or drawpad");
+		const auto minimized = State::WhiteboardTarget(board, true, true, true);
+		check(minimized == disabled && State::WhiteboardTarget(board, true, false, false) == disabled,
+			"iconic and hidden whiteboards clear the mark on the same generation");
 		State state;
 		state.Publish(fullscreen);
 		const auto entering = state.Snapshot();
@@ -1303,7 +1115,7 @@ int RunWindowCommandCompletionTests()
 			"current fullscreen batch records its own completion");
 		state.Invalidate();
 		const auto activated = state.Snapshot();
-		check(activated.revision > entering.revision && activated.targets == entering.targets
+		check(activated.revision > entering.revision && activated.target == entering.target
 			&& WaitForSingleObject(state.wake, 0) == WAIT_OBJECT_0,
 			"activation edge wakes the same bounded batch even when values are unchanged");
 		check(!state.Complete(entering, S_OK), "pre-activation completion cannot confirm a refreshed batch");
@@ -1311,24 +1123,24 @@ int RunWindowCommandCompletionTests()
 		const auto minimizedRequest = state.Snapshot();
 		check(!state.Current(activated) && !state.Complete(activated, S_OK)
 			&& state.confirmedRevision.load() == entering.revision,
-			"late fullscreen TRUE cannot confirm newer whole-group FALSE");
+			"late fullscreen TRUE cannot confirm newer whiteboard FALSE");
 		check(state.Complete(minimizedRequest, E_FAIL) && state.lastResult.load() == E_FAIL
 			&& state.confirmedRevision.load() == entering.revision,
 			"failed clear keeps the current batch unconfirmed for bounded worker retry");
 		state.Publish(fullscreen);
 		const auto restored = state.Snapshot();
-		check(restored.targets == fullscreen && !state.Complete(minimizedRequest, S_OK)
-			&& state.Complete(restored, S_OK), "restore supersedes late minimized completion with both current surfaces");
+		check(restored.target == fullscreen && !state.Complete(minimizedRequest, S_OK)
+			&& state.Complete(restored, S_OK), "restore supersedes late minimized completion with the current whiteboard");
 		state.Publish(disabled);
 		const auto leaving = state.Snapshot();
-		check(!state.Complete(restored, S_OK) && state.Current(leaving) && leaving.targets == disabled,
-			"latest leave retains absolute FALSE compensation for every known surface");
+		check(!state.Complete(restored, S_OK) && state.Current(leaving) && leaving.target == disabled,
+			"latest leave retains absolute FALSE compensation for the whiteboard");
 		auto replacement = disabled;
-		++replacement[1].generation;
+		++replacement.generation;
 		state.Publish(replacement);
 		const auto recreated = state.Snapshot();
-		check(!state.Current(leaving) && recreated.targets[1].generation != leaving.targets[1].generation
-			&& !state.TargetAlive(recreated.targets[1]), "HWND identity changes retire old generation and reject dead targets");
+		check(!state.Current(leaving) && recreated.target.generation != leaving.target.generation
+			&& !state.TargetAlive(recreated.target), "HWND identity changes retire old generation and reject dead targets");
 		state.stopping.store(true);
 		state.Invalidate();
 		state.Publish(fullscreen);
@@ -1355,7 +1167,7 @@ int RunWindowExitVisibilityTests()
 	auto specs = [](const wchar_t* suffix)
 	{
 		std::vector<WindowSpec> result;
-		for (const auto role : { WindowRole::MagnifierHost, WindowRole::Freeze,
+		for (const auto role : { WindowRole::MagnifierHost,
 			WindowRole::DrawpadPresentation, WindowRole::Drawpad })
 		{
 			WindowSpec spec;
@@ -1493,7 +1305,7 @@ int RunSettingCaptureTests()
 		}
 	};
 	std::vector<WindowSpec> specs;
-	for (const auto role : { WindowRole::Freeze, WindowRole::DrawpadPresentation,
+	for (const auto role : { WindowRole::DrawpadPresentation,
 		WindowRole::Drawpad, WindowRole::PptBottomLeft, WindowRole::PptBottomRight,
 		WindowRole::PptMiddleLeft, WindowRole::PptMiddleRight, WindowRole::Bar, WindowRole::Setting })
 	{
@@ -1515,6 +1327,10 @@ int RunSettingCaptureTests()
 	const bool started = service.Start(std::move(specs));
 	check(started, "service starts");
 	if (!started) return failures;
+	const HWND presentation = service.Handle(WindowRole::DrawpadPresentation);
+	check(presentation && service.OverlayRoot() == presentation && !GetWindow(presentation, GW_OWNER)
+		&& GetWindow(service.Handle(WindowRole::Drawpad), GW_OWNER) == presentation,
+		"absent magnifier leaves presentation ownerless and makes it the overlay root");
 	const HWND setting = service.Handle(WindowRole::Setting);
 	const HWND bar = service.Handle(WindowRole::Bar);
 	const auto captureFor = [&](WindowRole role)
@@ -1529,7 +1345,7 @@ int RunSettingCaptureTests()
 	for (const bool owned : { false, true })
 	{
 		check(service.SetSettingOwnedByDrawpad(owned), "set setting owner");
-		const std::array fallbackTree{ service.Handle(WindowRole::Freeze),
+		const std::array fallbackTree{
 			service.Handle(WindowRole::DrawpadPresentation), service.Handle(WindowRole::Drawpad),
 			service.Handle(WindowRole::PptBottomLeft), service.Handle(WindowRole::PptBottomRight),
 			service.Handle(WindowRole::PptMiddleLeft), service.Handle(WindowRole::PptMiddleRight), bar, setting };
@@ -1618,10 +1434,276 @@ int RunSettingCaptureTests()
 	return failures;
 }
 
+namespace
+{
+	constexpr UINT WhiteboardCursorProbe = WM_APP + 0x650;
+	constexpr UINT WhiteboardNativeMinimizeProbe = WM_APP + 0x652;
+	constexpr UINT WhiteboardPositionProbe = WM_APP + 0x653;
+	constexpr UINT WhiteboardReleaseCaptureProbe = WM_APP + 0x654;
+	thread_local unsigned whiteboardPositionChanges = 0;
+
+	LRESULT CALLBACK WhiteboardTestForward(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
+	{
+		if (message == WhiteboardCursorProbe) return reinterpret_cast<LRESULT>(GetCursor());
+		if (message == WhiteboardPositionProbe) return whiteboardPositionChanges;
+		if (message == WM_WINDOWPOSCHANGING) ++whiteboardPositionChanges;
+		if (message == WM_LBUTTONDOWN) { SetCapture(hwnd); return 0; }
+		if (message == WM_LBUTTONUP) { ReleaseCapture(); return 0; }
+		if (message == WhiteboardNativeMinimizeProbe) { ShowWindow(hwnd, SW_MINIMIZE); return 0; }
+		if (message == WhiteboardReleaseCaptureProbe) return ReleaseCapture();
+		return DefWindowProcW(hwnd, message, wParam, lParam);
+	}
+
+	struct BoardTaskbarProbe { ULONG_PTR windowClass; unsigned count = 0; };
+	BOOL CALLBACK CountVisibleBoardButton(HWND hwnd, LPARAM data)
+	{
+		auto& probe = *reinterpret_cast<BoardTaskbarProbe*>(data);
+		DWORD process = 0;
+		GetWindowThreadProcessId(hwnd, &process);
+		if (process == GetCurrentProcessId() && GetClassLongPtrW(hwnd, GCW_ATOM) == probe.windowClass &&
+			IsWindowVisible(hwnd) && (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_APPWINDOW)) ++probe.count;
+		return TRUE;
+	}
+
+	int RunIndependentWhiteboardWindowTests()
+	{
+		using namespace Inkeys::Window;
+		int failures = 0;
+		const auto check = [&](bool pass, const char* name)
+		{
+			if (!pass) { std::cerr << "FAILED whiteboard window: " << name << '\n'; ++failures; }
+		};
+		std::atomic cursor = WhiteboardCursor::SystemHandOpen;
+		std::atomic_bool useInput = false;
+		std::atomic_uint intents = 0, geometryDpi = 0;
+		std::atomic lastIntent = WhiteboardIntent::Close;
+		std::atomic lastSource = WhiteboardIntentSource::CloseMessage;
+		WindowSpec board;
+		board.role = WindowRole::Whiteboard;
+		board.title = L"Whiteboard contract";
+		board.windowProc = WhiteboardTestForward;
+		board.whiteboardCursor = [&](WhiteboardPointer pointer, bool dragging)
+		{
+			return useInput.load() ? ResolveWhiteboardCursor(true, true, pointer, dragging) : cursor.load();
+		};
+		board.whiteboardGeometryChanged = [&](HWND, RECT, UINT dpi) { geometryDpi.store(dpi); };
+		board.whiteboardIntent = [&](WhiteboardIntentEvent event)
+		{
+			lastIntent.store(event.intent);
+			lastSource.store(event.source);
+			++intents;
+		};
+		WindowSpec root;
+		root.role = WindowRole::DrawpadPresentation;
+		WindowSpec setting;
+		setting.role = WindowRole::Setting;
+		Service service;
+		if (!service.Start({ root, setting, board })) { check(false, "fixture starts"); return failures; }
+		check(service.OverlayReady() && !service.Handle(WindowRole::Whiteboard), "whiteboard absent at startup");
+		const auto identity = service.EnsureWhiteboardWindow();
+		if (!identity || !identity->hwnd) { check(false, "ensure creates window"); return failures; }
+		const HWND hwnd = identity->hwnd;
+		const auto again = service.EnsureWhiteboardWindow();
+		check(again && again->hwnd == hwnd && identity->generation && again->generation == identity->generation
+			&& !IsWindowVisible(hwnd) && service.OwnerThreadId(WindowRole::Whiteboard) == service.OwnerThreadId(WindowRole::DrawpadPresentation),
+			"ensure is hidden and idempotent on overlay owner");
+		const auto style = GetWindowLongPtrW(hwnd, GWL_STYLE), exStyle = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+		const DWORD required = WS_POPUP | WS_SYSMENU | WS_MINIMIZEBOX;
+		check((style & required) == required && !(style & WS_CAPTION) && (exStyle & WS_EX_APPWINDOW)
+			&& !(exStyle & (WS_EX_TOPMOST | WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP))
+			&& !GetWindow(hwnd, GW_OWNER), "taskbar app window has independent ordinary band and system menu");
+		check(service.Title(WindowRole::Whiteboard) == board.title && GetClassLongPtrW(hwnd, GCLP_HBRBACKGROUND) == 0
+			&& SendMessageW(hwnd, WM_ERASEBKGND, 0, 0) == 1, "whiteboard title and background erasure");
+		const auto snapshot = service.CaptureDiagnosticSnapshot();
+		check(snapshot && snapshot->whiteboard.hwnd == hwnd && snapshot->whiteboard.generation == identity->generation
+			&& snapshot->drawpadPresentation.hwnd == service.OverlayRoot(), "diagnostic snapshot contains independent window and desktop root");
+		RECT original{}, after{};
+		MONITORINFO info{ sizeof(info) };
+		check(GetMonitorInfoW(MonitorFromPoint({}, MONITOR_DEFAULTTOPRIMARY), &info) && GetWindowRect(hwnd, &original)
+			&& EqualRect(&original, &info.rcMonitor), "initial geometry covers primary monitor");
+
+		geometryDpi.store(0);
+		SendMessageW(hwnd, WM_DISPLAYCHANGE, 32, 0);
+		check(geometryDpi.load() && GetWindowRect(hwnd, &after) && EqualRect(&after, &info.rcMonitor),
+			"display change publishes primary geometry");
+		const auto currentCursor = [&] { return reinterpret_cast<HCURSOR>(SendMessageW(hwnd, WhiteboardCursorProbe, 0, 0)); };
+		const auto setCursor = [&](WhiteboardCursor policy)
+		{
+			cursor.store(policy);
+			check(SendMessageW(hwnd, WM_SETCURSOR, reinterpret_cast<WPARAM>(hwnd), MAKELPARAM(HTCLIENT, WM_MOUSEMOVE)) == TRUE,
+				"whiteboard handles client cursor");
+			return currentCursor();
+		};
+		for (UINT dpi : { 96u, 144u, 192u })
+		{
+			RECT suggested{ 10, 10, 60, 60 };
+			SendMessageW(hwnd, WM_DPICHANGED, MAKEWPARAM(dpi, dpi), reinterpret_cast<LPARAM>(&suggested));
+			check(geometryDpi.load() == dpi && GetWindowRect(hwnd, &after) && EqualRect(&after, &info.rcMonitor),
+				"dpi change resets primary bounds and publishes dpi");
+			const HCURSOR open = setCursor(WhiteboardCursor::SystemHandOpen);
+			const HCURSOR grab = setCursor(WhiteboardCursor::SystemHandGrab);
+			check(open && grab && open != grab, "both hand cursor resources load for requested dpi");
+			for (const HCURSOR hand : { open, grab })
+			{
+				ICONINFO icon{};
+				BITMAP bitmap{};
+				const SIZE size = QueryWhiteboardCursorSize(dpi);
+				check(hand && GetIconInfo(hand, &icon) && !icon.fIcon && icon.hbmColor
+					&& GetObjectW(icon.hbmColor, sizeof(bitmap), &bitmap)
+					&& bitmap.bmWidth == size.cx && bitmap.bmHeight == size.cy, "hand cursor pixels match system dpi size");
+				if (icon.hbmColor) DeleteObject(icon.hbmColor);
+				if (icon.hbmMask) DeleteObject(icon.hbmMask);
+			}
+		}
+		check(!setCursor(WhiteboardCursor::CanvasCursor) && !setCursor(WhiteboardCursor::None)
+			&& setCursor(WhiteboardCursor::SystemDefault) == LoadCursorW(nullptr, IDC_ARROW),
+			"canvas and touch hide the cursor and pen delegates to the class cursor");
+		using Action = WhiteboardTransitionAction;
+		const auto committed = [](CommandReceipt receipt)
+		{
+			const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+			auto phase = receipt.Phase();
+			while ((phase == CommandPhase::Queued || phase == CommandPhase::Executing) &&
+				std::chrono::steady_clock::now() < limit)
+			{
+				Sleep(1);
+				phase = receipt.Phase();
+			}
+			return phase == CommandPhase::Committed;
+		};
+		const auto transition = [&](std::uint64_t id, Action action)
+		{ return committed(service.RequestWhiteboardTransition(*identity, id, action)); };
+		check(transition(11, Action::BeginShow) && !IsWindowVisible(hwnd) && transition(11, Action::Apply)
+			&& transition(11, Action::Commit) && IsWindowVisible(hwnd), "show whiteboard test window");
+		const auto moves = SendMessageW(hwnd, WhiteboardPositionProbe, 0, 0);
+		check(service.RequestTopmostRefresh(RootRaiseTrigger::Periodic) && GetWindowRect(hwnd, &after)
+			&& EqualRect(&original, &after) && !(GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST)
+			&& SendMessageW(hwnd, WhiteboardPositionProbe, 0, 0) == moves, "root refresh never repositions whiteboard");
+		const auto open = setCursor(WhiteboardCursor::SystemHandOpen);
+		useInput.store(true);
+		SendMessageW(hwnd, WM_LBUTTONDOWN, MK_LBUTTON, 0);
+		const auto held = currentCursor();
+		check(held && open && held != open, "mouse capture immediately selects closed hand");
+		useInput.store(false);
+		cursor.store(WhiteboardCursor::CanvasCursor);
+		service.RequestWhiteboardCursorRefresh();
+		// 已发送的探针会越过 PostMessage；在 owner 队列送达模式更新前有限等待。
+		const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+		while (currentCursor() && std::chrono::steady_clock::now() < deadline) Sleep(1);
+		check(!currentCursor(), "posted mode change refreshes cursor while captured");
+		useInput.store(true);
+		SendMessageW(hwnd, WM_LBUTTONUP, 0, 0);
+		check(currentCursor() == open, "release restores the open hand");
+		SendMessageW(hwnd, WM_LBUTTONDOWN, MK_LBUTTON, 0);
+		check(currentCursor() == held && SendMessageW(hwnd, WhiteboardReleaseCaptureProbe, 0, 0)
+			&& setCursor(WhiteboardCursor::SystemHandOpen) == open, "capture loss ends mouse drag without button up");
+		const auto before = intents.load();
+		SendMessageW(hwnd, WM_ACTIVATE, WA_INACTIVE, 0);
+		check(intents.load() == before, "deactivation emits no intent");
+		SendMessageW(hwnd, WM_SYSCOMMAND, SC_MINIMIZE, 0);
+		check(intents.load() == before + 1 && lastIntent == WhiteboardIntent::Minimize
+			&& lastSource == WhiteboardIntentSource::SystemCommand && !IsIconic(hwnd), "system minimize records and refuses intent");
+		SendMessageW(hwnd, WhiteboardNativeMinimizeProbe, 0, 0);
+		check(intents.load() == before + 2 && lastSource == WhiteboardIntentSource::Size
+			&& !IsIconic(hwnd) && IsWindowVisible(hwnd), "shell size rollback preserves shown window without duplicate request");
+		SendMessageW(hwnd, WM_CLOSE, 0, 0);
+		check(lastIntent == WhiteboardIntent::Close && lastSource == WhiteboardIntentSource::CloseMessage
+			&& IsWindow(hwnd) && IsWindowVisible(hwnd), "close request preserves the test window");
+		check(committed(service.RequestWorkspaceRootRaise(true, 12)) &&
+			!(GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST),
+			"pending presentation raises the desktop root independently of the shown whiteboard");
+		const auto beforeTransition = intents.load();
+		check(transition(12, Action::BeginMinimize) && !IsIconic(hwnd) && transition(12, Action::Apply)
+			&& transition(12, Action::Commit) && IsIconic(hwnd) && IsWindowVisible(hwnd)
+			&& (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_APPWINDOW) && beforeTransition == intents.load(),
+			"transaction minimize retains taskbar window without posting another request");
+		check(transition(13, Action::BeginShow) && IsIconic(hwnd), "restore stays iconic during preparation");
+		SendMessageW(hwnd, WM_CLOSE, 0, 0);
+		SendMessageW(hwnd, WM_SYSCOMMAND, SC_RESTORE, 0);
+		check(!transition(13, Action::Apply) && transition(13, Action::Rollback) && IsIconic(hwnd)
+			&& intents.load() == beforeTransition + 1 && lastIntent == WhiteboardIntent::Close,
+			"close supersedes pending restore and is delivered after rollback");
+		check(transition(14, Action::BeginShow) && transition(14, Action::Apply) && !IsIconic(hwnd)
+			&& transition(14, Action::Rollback) && IsIconic(hwnd), "restore rollback reinstates iconic window");
+		const auto intentsBeforeLateClose = intents.load();
+		check(transition(15, Action::BeginShow) && transition(15, Action::Apply), "T3 restores original whiteboard generation");
+		SendMessageW(hwnd, WM_CLOSE, 0, 0);
+		check(intents.load() == intentsBeforeLateClose && transition(15, Action::Commit) &&
+			!IsIconic(hwnd) && IsWindowVisible(hwnd) && intents.load() == intentsBeforeLateClose + 1 &&
+			lastIntent == WhiteboardIntent::Close, "close after successful T3 follows restore commit without undoing visibility");
+		check(transition(15, Action::Commit) && !transition(15, Action::Rollback) &&
+			intents.load() == intentsBeforeLateClose + 1 && IsWindowVisible(hwnd) && !IsIconic(hwnd),
+			"repeated commit accepts the same receipt without dispatching a queued close twice");
+		const HWND settingHwnd = service.Handle(WindowRole::Setting);
+		RECT settingBefore{}, settingAfter{};
+		check(service.Show(WindowRole::Setting) && GetWindowRect(settingHwnd, &settingBefore), "show settings before owner switch");
+		const HWND foregroundBefore = GetForegroundWindow();
+		check(committed(service.RequestSettingOwner({ SettingOwnerTarget::Whiteboard, identity->generation }))
+			&& GetWindow(settingHwnd, GW_OWNER) == hwnd && IsWindowVisible(settingHwnd)
+			&& GetWindowRect(settingHwnd, &settingAfter) && EqualRect(&settingBefore, &settingAfter)
+			&& GetForegroundWindow() == foregroundBefore
+			&& service.DestroyWhiteboardWindow() == WhiteboardDestroyResult::SettingStillOwned && IsWindow(hwnd)
+			&& IsWindow(settingHwnd), "attached setting refuses whiteboard destruction with reason");
+		check(committed(service.RequestSettingOwner({})) && !GetWindow(settingHwnd, GW_OWNER)
+			&& transition(16, Action::BeginClose) && transition(16, Action::Apply)
+			&& IsWindow(hwnd) && !IsWindowVisible(hwnd) && transition(16, Action::Commit)
+			&& IsWindow(hwnd) && committed(service.RequestDestroyWhiteboardWindow(*identity))
+			&& !IsWindow(hwnd) && !service.Handle(WindowRole::Whiteboard), "detached whiteboard taskbar hwnd is destroyed after commit");
+		const auto fresh = service.EnsureWhiteboardWindow({ true });
+		check(fresh && fresh->generation != identity->generation && !IsWindowVisible(fresh->hwnd)
+			&& (GetWindowLongPtrW(fresh->hwnd, GWL_EXSTYLE) & WS_EX_NOREDIRECTIONBITMAP),
+			"recreated generation honors requested presentation style");
+		check(!committed(service.RequestSettingOwner({ SettingOwnerTarget::Whiteboard, identity->generation }))
+			&& !GetWindow(settingHwnd, GW_OWNER) && fresh &&
+			committed(service.RequestSettingOwner({ SettingOwnerTarget::Whiteboard, fresh->generation }))
+			&& GetWindow(settingHwnd, GW_OWNER) == fresh->hwnd && committed(service.RequestSettingOwner({})),
+			"stale owner generation cannot reattach settings to replacement window");
+		if (!fresh) return failures;
+		const auto candidate = std::make_shared<WhiteboardWindowIdentity>();
+		using Candidate = WhiteboardCandidateAction;
+		const auto act = [&](std::uint64_t tx, Candidate action)
+		{ return committed(service.RequestWhiteboardCandidateAction(*candidate, tx, action)); };
+		check(committed(service.RequestWhiteboardTransition(*fresh, 17, Action::BeginShow))
+			&& committed(service.RequestWhiteboardTransition(*fresh, 17, Action::Apply))
+			&& committed(service.RequestWhiteboardTransition(*fresh, 17, Action::Commit)), "prepare shown board for replacement");
+		const auto initialIntents = intents.load();
+		check(committed(service.RequestCreateWhiteboardCandidate(18, candidate)) && candidate->hwnd != fresh->hwnd
+			&& candidate->generation > fresh->generation && !IsWindowVisible(candidate->hwnd)
+			&& !(GetWindowLongPtrW(candidate->hwnd, GWL_EXSTYLE) & WS_EX_NOREDIRECTIONBITMAP)
+			&& service.Handle(WindowRole::Whiteboard) == fresh->hwnd && IsWindowVisible(fresh->hwnd),
+			"hidden ordinary replacement preserves published role and shown old window");
+		check(act(18, Candidate::Show) &&
+			committed(service.RequestSettingOwner({ SettingOwnerTarget::Whiteboard, candidate->generation }))
+			&& act(18, Candidate::PrepareCommit) && !IsWindowVisible(fresh->hwnd) && IsWindowVisible(candidate->hwnd)
+			&& act(18, Candidate::Restore) && IsWindowVisible(fresh->hwnd) && IsWindowVisible(candidate->hwnd)
+			&& committed(service.RequestSettingOwner({ SettingOwnerTarget::Whiteboard, fresh->generation }))
+			&& act(18, Candidate::Hide) && act(18, Candidate::Discard) && !IsWindow(candidate->hwnd)
+			&& IsWindowVisible(fresh->hwnd) && GetWindow(settingHwnd, GW_OWNER) == fresh->hwnd && IsWindowVisible(settingHwnd)
+			&& service.Handle(WindowRole::Whiteboard) == fresh->hwnd, "rollback discards replacement and preserves old board");
+		check(committed(service.RequestCreateWhiteboardCandidate(19, candidate)) && act(19, Candidate::Show)
+			&& IsWindowVisible(fresh->hwnd) && IsWindowVisible(candidate->hwnd)
+			&& service.Handle(WindowRole::Whiteboard) == fresh->hwnd, "T3 keeps both generations visible");
+		check(committed(service.RequestSettingOwner({ SettingOwnerTarget::Whiteboard, candidate->generation }))
+			&& GetWindow(settingHwnd, GW_OWNER) == candidate->hwnd && IsWindowVisible(settingHwnd)
+			&& act(19, Candidate::PrepareCommit) && IsWindow(fresh->hwnd) && !IsWindowVisible(fresh->hwnd)
+			&& IsWindowVisible(candidate->hwnd) && service.Handle(WindowRole::Whiteboard) == fresh->hwnd,
+			"T5a moves visible settings and hides old board before retirement");
+		check(act(19, Candidate::Commit) && !IsWindow(fresh->hwnd) && service.Handle(WindowRole::Whiteboard) == candidate->hwnd
+			&& service.WindowGeneration(WindowRole::Whiteboard) == candidate->generation && intents.load() == initialIntents
+			&& GetWindow(settingHwnd, GW_OWNER) == candidate->hwnd && IsWindowVisible(settingHwnd),
+			"commit retires old HWND without synthetic intents or losing settings");
+		BoardTaskbarProbe buttons{ GetClassLongPtrW(candidate->hwnd, GCW_ATOM) };
+		check(EnumWindows(CountVisibleBoardButton, reinterpret_cast<LPARAM>(&buttons)) && buttons.count == 1,
+			"committed replacement owns exactly one visible process whiteboard APPWINDOW");
+		check(committed(service.RequestSettingOwner({})), "detach settings after replacement");
+		return failures;
+	}
+}
+
 int RunWindowTests()
 {
 	using namespace Inkeys::Window;
-	int failures = 0;
+	int failures = RunIndependentWhiteboardWindowTests();
 	auto check = [&](bool condition, const char* name)
 		{
 			if (!condition)
@@ -1630,48 +1712,6 @@ int RunWindowTests()
 				++failures;
 			}
 		};
-
-	std::atomic_bool whiteboardMinimizeAllowed = true;
-	// 使用真实 HWND 对照：允许 owner 树的辅助后代，但独立竞争窗夹入仍须被拒绝。
-	{
-		const auto create = [](HWND owner, const wchar_t* title)
-		{
-			return CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
-				L"Static", title, WS_POPUP, -25000, -25000, 16, 16,
-				owner, nullptr, GetModuleHandleW(nullptr), nullptr);
-		};
-		const HWND root = create(nullptr, L"Owner continuity root");
-		const HWND first = create(root, L"Owner continuity first");
-		const HWND second = create(root, L"Owner continuity second");
-		const HWND auxiliary = create(first, L"Owner continuity auxiliary");
-		const HWND external = create(nullptr, L"Owner continuity external");
-		check(root && first && second && auxiliary && external, "create owner continuity controls");
-		if (root && first && second && auxiliary && external)
-		{
-			const std::array members{ root, first, second };
-			constexpr UINT flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
-			check(SetWindowPos(root, HWND_TOP, 0, 0, 0, 0, flags)
-				&& SetWindowPos(first, HWND_TOP, 0, 0, 0, 0, flags | SWP_NOOWNERZORDER)
-				&& SetWindowPos(auxiliary, HWND_TOP, 0, 0, 0, 0, flags | SWP_NOOWNERZORDER)
-				&& SetWindowPos(second, HWND_TOP, 0, 0, 0, 0, flags | SWP_NOOWNERZORDER),
-				"position owned auxiliary between base members");
-			check(ZOrderIndex(second) < ZOrderIndex(auxiliary)
-				&& ZOrderIndex(auxiliary) < ZOrderIndex(first)
-				&& IsAdditionalOwnedWindow(members, auxiliary)
-				&& IsContinuousOwnerTree(members), "owned auxiliary preserves owner tree continuity");
-			check(SetWindowPos(external, second, 0, 0, 0, 0, flags | SWP_NOOWNERZORDER)
-				&& ZOrderIndex(second) < ZOrderIndex(external)
-				&& ZOrderIndex(external) < ZOrderIndex(first),
-				"position independent competitor between base members");
-			check(GetWindow(external, GW_OWNER) == nullptr
-				&& !IsAdditionalOwnedWindow(members, external)
-				&& !IsContinuousOwnerTree(members), "independent window still breaks owner tree continuity");
-			check(SetWindowPos(external, HWND_BOTTOM, 0, 0, 0, 0, flags)
-				&& IsContinuousOwnerTree(members), "owner continuity recovers after competitor leaves");
-		}
-		for (const HWND hwnd : { auxiliary, second, first, root, external })
-			if (hwnd && IsWindow(hwnd)) (void)DestroyWindow(hwnd);
-	}
 
 	std::array<std::atomic<DWORD>, static_cast<std::size_t>(WindowRole::Count)> callbackThreads{};
 	auto makeSpec = [&](WindowRole role, const wchar_t* suffix)
@@ -1698,9 +1738,7 @@ int RunWindowTests()
 	// MagnifierChild 使用系统类，不经过服务注册测试类。
 	magnifierChildSpec.className = L"Static";
 	specs.push_back(std::move(magnifierChildSpec));
-	auto freezeSpec = makeSpec(WindowRole::Freeze, L"Freeze");
-	freezeSpec.whiteboardMinimizeAllowed = [&] { return whiteboardMinimizeAllowed.load(); };
-	specs.push_back(std::move(freezeSpec));
+	specs.push_back(makeSpec(WindowRole::Whiteboard, L"Whiteboard"));
 	specs.push_back(makeSpec(WindowRole::DrawpadPresentation, L"DrawpadPresentation"));
 	specs.push_back(makeSpec(WindowRole::Drawpad, L"Drawpad"));
 	specs.push_back(makeSpec(WindowRole::PptBottomLeft, L"PptBottomLeft"));
@@ -1759,7 +1797,6 @@ int RunWindowTests()
 	constexpr WindowRole roles[] = {
 		WindowRole::MagnifierHost,
 		WindowRole::MagnifierChild,
-		WindowRole::Freeze,
 		WindowRole::DrawpadPresentation,
 		WindowRole::Drawpad,
 		WindowRole::PptBottomLeft,
@@ -1781,7 +1818,6 @@ int RunWindowTests()
 
 	const DWORD overlayThread = service.OwnerThreadId(WindowRole::MagnifierHost);
 	check(service.OwnerThreadId(WindowRole::MagnifierChild) == overlayThread
-		&& service.OwnerThreadId(WindowRole::Freeze) == overlayThread
 		&& service.OwnerThreadId(WindowRole::DrawpadPresentation) == overlayThread
 		&& service.OwnerThreadId(WindowRole::Drawpad) == overlayThread
 		&& service.OwnerThreadId(WindowRole::PptBottomLeft) == overlayThread
@@ -1796,7 +1832,6 @@ int RunWindowTests()
 
 	const HWND magnifierHost = service.Handle(WindowRole::MagnifierHost);
 	const HWND magnifierChild = service.Handle(WindowRole::MagnifierChild);
-	const HWND freeze = service.Handle(WindowRole::Freeze);
 	const HWND drawpadPresentation = service.Handle(WindowRole::DrawpadPresentation);
 	const HWND drawpad = service.Handle(WindowRole::Drawpad);
 	const HWND pptBottomLeft = service.Handle(WindowRole::PptBottomLeft);
@@ -1808,7 +1843,6 @@ int RunWindowTests()
 	const HWND observer = service.Handle(WindowRole::DisplayObserver);
 	const std::array overlayOwnerTree{
 		magnifierHost,
-		freeze,
 		drawpadPresentation,
 		drawpad,
 		pptBottomLeft,
@@ -1818,7 +1852,6 @@ int RunWindowTests()
 		bar,
 	};
 	const std::array nonRootOverlayWindows{
-		freeze,
 		drawpadPresentation,
 		drawpad,
 		pptBottomLeft,
@@ -1829,9 +1862,8 @@ int RunWindowTests()
 	};
 	check(service.OverlayRoot() == magnifierHost, "overlay root");
 	check(GetParent(magnifierChild) == magnifierHost, "magnifier child parent");
-	check(GetWindow(freeze, GW_OWNER) == magnifierHost, "freeze owner");
-	check(GetWindow(drawpadPresentation, GW_OWNER) == freeze,
-		"drawpad presentation freeze owner");
+	check(GetWindow(drawpadPresentation, GW_OWNER) == magnifierHost,
+		"drawpad presentation magnifier host owner");
 	check(GetWindow(drawpad, GW_OWNER) == drawpadPresentation,
 		"drawpad presentation owner");
 	check(GetWindow(pptBottomLeft, GW_OWNER) == drawpad
@@ -1920,7 +1952,7 @@ int RunWindowTests()
 	check(!nonRootTopmost,
 		"non-root has no independent topmost before refresh");
 
-	// 竞争窗保持隐藏，验证根刷新会把完整 owner 树作为连续整体抬升。
+	// 竞争窗保持隐藏，观察 Win32 是否把根带到竞争窗上方。
 	const HWND competingTopmost = CreateWindowExW(
 		WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
 		L"Static", L"Window test competing topmost", WS_POPUP,
@@ -1934,14 +1966,12 @@ int RunWindowTests()
 		check(!IsWindowVisible(magnifierHost)
 			&& !IsWindowVisible(competingTopmost),
 			"topmost ordering probe remains hidden");
-		check(IsContinuousOwnerTree(overlayOwnerTree)
-			&& IsOwnerTreeBelow(overlayOwnerTree, competingTopmost),
-			"competing topmost starts above continuous owner tree");
+		check(IsOwnerTreeBelow(overlayOwnerTree, competingTopmost),
+			"competing topmost starts above owner tree");
 	}
 	auto logOwnerTree = [&](const char* phase)
 		{
 			std::cerr << "window owner order phase=" << phase
-				<< " continuous=" << IsContinuousOwnerTree(overlayOwnerTree)
 				<< " policy=" << service.OverlayTopmost()
 				<< " whiteboard=" << service.WhiteboardWindowMode()
 				<< " competitorZ=" << ZOrderIndex(competingTopmost) << '\n';
@@ -1979,13 +2009,52 @@ int RunWindowTests()
 					<< L" class=[" << className << L"] title=[" << title << L"]\n";
 			}
 		};
-	if (competingTopmost && (!IsContinuousOwnerTree(overlayOwnerTree)
-		|| !IsOwnerTreeBelow(overlayOwnerTree, competingTopmost)))
+	if (competingTopmost && !IsOwnerTreeBelow(overlayOwnerTree, competingTopmost))
 		logOwnerTree("before-root-refresh");
-	check(service.RequestTopmostRefresh(), "root-only topmost refresh");
+	{
+		const std::array windows{ magnifierHost, drawpadPresentation, drawpad, bar,
+			pptBottomLeft, pptBottomRight, pptMiddleLeft, pptMiddleRight, setting, competingTopmost };
+		const auto nativeState = [&]
+		{
+			struct State
+			{
+				std::vector<HWND> order;
+				std::array<HWND, 10> owners{};
+				std::array<BOOL, 10> visible{};
+				bool operator==(const State&) const = default;
+			} state;
+			for (HWND hwnd = GetTopWindow(nullptr); hwnd; hwnd = GetWindow(hwnd, GW_HWNDNEXT))
+				if (ContainsWindow(windows, hwnd)) state.order.push_back(hwnd);
+			for (std::size_t i = 0; i < windows.size(); ++i)
+			{
+				if (!windows[i]) continue;
+				state.owners[i] = GetWindow(windows[i], GW_OWNER);
+				state.visible[i] = IsWindowVisible(windows[i]);
+			}
+			return state;
+		};
+		const auto before = nativeState();
+		const auto snapshot = service.CaptureDiagnosticSnapshot();
+		const auto after = nativeState();
+		const auto matches = [&](const WindowDiagnosticEntry& entry, WindowRole role, HWND hwnd)
+		{
+			return entry.hwnd && entry.hwnd == hwnd && entry.generation != 0
+				&& entry.generation == service.WindowGeneration(role);
+		};
+		check(snapshot && matches(snapshot->root, WindowRole::MagnifierHost, service.OverlayRoot())
+			&& matches(snapshot->drawpad, WindowRole::Drawpad, drawpad)
+			&& matches(snapshot->bar, WindowRole::Bar, bar)
+			&& before.order.size() == windows.size() - (competingTopmost ? 0 : 1) && before == after,
+			"diagnostic snapshot preserves window Z order, owners and visibility and reports live identities");
+	}
+	const auto drawpadGeneration = service.WindowGeneration(WindowRole::Drawpad);
+	check(Detail::PrepareDraw3WindowIdentity(drawpad && IsWindow(drawpad),
+		[] { return false; }, [&] { return service.Handle(WindowRole::Drawpad) == drawpad
+			&& drawpadGeneration != 0 && service.WindowGeneration(WindowRole::Drawpad) == drawpadGeneration; })
+		== Detail::Draw3WindowIdentity::Ready, "root raise failure does not reject a live Drawpad at startup");
+	check(service.RequestTopmostRefresh(RootRaiseTrigger::Diagnostic), "root-only topmost refresh");
 	if (!(GetWindowLongPtrW(magnifierHost, GWL_EXSTYLE) & WS_EX_TOPMOST)
-		|| (competingTopmost && (!IsContinuousOwnerTree(overlayOwnerTree)
-			|| !IsOwnerTreeAbove(overlayOwnerTree, competingTopmost))))
+		|| (competingTopmost && !IsAbove(magnifierHost, competingTopmost)))
 		logOwnerTree("after-root-refresh");
 	check((GetWindowLongPtrW(magnifierHost, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0,
 		"overlay root receives topmost style");
@@ -1993,9 +2062,14 @@ int RunWindowTests()
 		"root topmost refresh propagates band and owner order to every overlay");
 	if (competingTopmost)
 	{
-		check(IsContinuousOwnerTree(overlayOwnerTree)
-			&& IsOwnerTreeAbove(overlayOwnerTree, competingTopmost),
-			"hidden root refresh raises continuous owner tree above competitor");
+		check(IsAbove(magnifierHost, competingTopmost), "hidden root refresh raises root above competitor");
+		check(SetWindowPos(competingTopmost, bar, 0, 0, 0, 0,
+			SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER)
+			&& GetWindow(competingTopmost, GW_OWNER) == nullptr
+			&& IsAbove(bar, competingTopmost) && IsAbove(competingTopmost, magnifierHost),
+			"independent topmost window can interleave with the owner tree");
+		check(service.RequestTopmostRefresh(RootRaiseTrigger::Diagnostic),
+			"external interleaving does not cause root refresh to fail");
 	}
 	check(service.SetOverlayTopmost(false) && !service.OverlayTopmost()
 		&& !(GetWindowLongPtrW(magnifierHost, GWL_EXSTYLE) & WS_EX_TOPMOST),
@@ -2014,6 +2088,36 @@ int RunWindowTests()
 	check(service.SetOverlayTopmost(true) && service.OverlayTopmost()
 		&& (GetWindowLongPtrW(magnifierHost, GWL_EXSTYLE) & WS_EX_TOPMOST),
 		"persistent overlay topmost restore");
+	// 四个检查各含一次实际操作；仅在这一次断言失败后采样，不重放操作。
+	const auto logSettingOrder = [&](const char* phase)
+	{
+		const auto snapshot = service.CaptureDiagnosticSnapshot();
+		std::cerr << "setting order phase=" << phase;
+		const auto window = [](const char* name, HWND hwnd)
+		{
+			std::cerr << ' ' << name << '=' << hwnd << "(z=" << ZOrderIndex(hwnd)
+				<< ",visible=" << IsWindowVisible(hwnd)
+				<< ",topmost=" << ((GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0) << ')';
+		};
+		window("setting", setting);
+		window("drawpad", drawpad);
+		window("drawpadPresentation", drawpadPresentation);
+		window("root", service.OverlayRoot());
+		const HWND owner = GetWindow(setting, GW_OWNER);
+		std::cerr << " settingOwner=" << owner << " ownerChain=";
+		for (HWND hop = owner; hop; hop = GetWindow(hop, GW_OWNER))
+			std::cerr << hop << "(visible=" << IsWindowVisible(hop) << ") ";
+		if (snapshot)
+		{
+			const auto& raise = snapshot->lastRootRaise;
+			std::cerr << " lastRaise=" << raise.state << " trigger=" << raise.trigger
+				<< " band=" << (raise.band == HWND_TOPMOST ? "HWND_TOPMOST"
+					: raise.band == HWND_NOTOPMOST ? "HWND_NOTOPMOST" : "none");
+		}
+		else std::cerr << " lastRaise=unavailable trigger=unavailable band=unavailable";
+		std::cerr << '\n';
+	};
+	int beforeSettingCheck = failures;
 	// 已置顶根 + 隐藏 Setting 的 attach 也必须立即收敛，不能靠 Show/激活补救。
 	check(service.SetSettingOwnedByDrawpad(true)
 		&& !IsWindowVisible(setting)
@@ -2022,8 +2126,9 @@ int RunWindowTests()
 		&& ZOrderIndex(setting) < ZOrderIndex(drawpad)
 		&& ZOrderIndex(setting) < ZOrderIndex(drawpadPresentation),
 		"hidden setting attach to prepromoted root prepares ordering without show");
+	if (failures != beforeSettingCheck) logSettingOrder("hidden-attach");
 	check(service.SetSettingOwnedByDrawpad(false)
-		&& service.RequestTopmostRefresh(),
+		&& service.RequestTopmostRefresh(RootRaiseTrigger::Diagnostic),
 		"restore detached setting and promoted root before visible attach");
 	check(service.Show(WindowRole::Setting),
 		"show setting before owner attach");
@@ -2048,11 +2153,13 @@ int RunWindowTests()
 	service.SetTopmostRefreshObserver({});
 	check(GetWindow(setting, GW_OWNER) == drawpad,
 		"setting joins drawpad owner chain");
+	beforeSettingCheck = failures;
 	check((GetWindowLongPtrW(setting, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0
 		&& ZOrderIndex(setting) >= 0
 		&& ZOrderIndex(setting) < ZOrderIndex(drawpad)
 		&& ZOrderIndex(setting) < ZOrderIndex(drawpadPresentation),
 		"visible selection setting immediately rises above both canvases on attach");
+	if (failures != beforeSettingCheck) logSettingOrder("visible-attach");
 	check(service.OwnerThreadId(WindowRole::Setting) == settingOwnerThread,
 		"setting owner thread remains stable");
 	check(settingOwnerThread != service.OwnerThreadId(WindowRole::Drawpad),
@@ -2063,20 +2170,23 @@ int RunWindowTests()
 		&& reinterpret_cast<HICON>(SendMessageW(
 			setting, WM_GETICON, ICON_BIG, 0)) == settingIconBeforeOwner,
 		"setting owner attach preserves app window contract");
+	beforeSettingCheck = failures;
 	check(service.Hide(WindowRole::Setting) && service.Show(WindowRole::Setting)
 		&& IsWindowVisible(setting)
 		&& ZOrderIndex(setting) >= 0
 		&& ZOrderIndex(setting) < ZOrderIndex(drawpad)
 		&& ZOrderIndex(setting) < ZOrderIndex(drawpadPresentation),
 		"owned setting reshow immediately stays above both canvases");
+	if (failures != beforeSettingCheck) logSettingOrder("reshow");
 	// 周期根刷新也必须随Drawpad带起已显示的owned Setting，不能只验证Show瞬间。
-	const std::array visibleSettingTree{ magnifierHost, freeze, drawpadPresentation, drawpad,
+	const std::array visibleSettingTree{ magnifierHost, drawpadPresentation, drawpad,
 		pptBottomLeft, pptBottomRight, pptMiddleLeft, pptMiddleRight, bar, setting };
-	const bool settingSurvivesRefresh = service.RequestTopmostRefresh()
+	const bool settingSurvivesRefresh = service.RequestTopmostRefresh(RootRaiseTrigger::Diagnostic)
 		&& IsWindowVisible(setting) && GetWindow(setting, GW_OWNER) == drawpad
 		&& HasConsistentOwnerBand(visibleSettingTree, true)
 		&& ZOrderIndex(setting) >= 0 && ZOrderIndex(setting) < ZOrderIndex(drawpad)
 		&& ZOrderIndex(setting) < ZOrderIndex(drawpadPresentation);
+	if (!settingSurvivesRefresh) logSettingOrder("root-refresh");
 	if (!settingSurvivesRefresh) logOwnerTree("visible-setting-after-root-refresh");
 	check(settingSurvivesRefresh, "root refresh preserves visible owned setting above both canvases");
 	check(service.SetOverlayTopmost(false)
@@ -2089,7 +2199,7 @@ int RunWindowTests()
 		"setting immediate ordering respects non-topmost root policy");
 	check(service.SetOverlayTopmost(true), "restore root policy after setting show");
 	check(barAboveDrawpadSurfaces(), "root policy restore keeps bar above both canvas owners");
-	if (competingTopmost && !IsOwnerTreeAbove(overlayOwnerTree, competingTopmost))
+	if (competingTopmost && !IsAbove(magnifierHost, competingTopmost))
 		logOwnerTree("after-setting-root-restore");
 	check(service.SetSettingOwnedByDrawpad(false)
 		&& service.SetSettingOwnedByDrawpad(false),
@@ -2100,11 +2210,11 @@ int RunWindowTests()
 	if (competingTopmost)
 		check(ZOrderIndex(setting) > ZOrderIndex(competingTopmost),
 			"setting detach returns below competing topmost");
-	if (competingTopmost && !IsOwnerTreeAbove(overlayOwnerTree, competingTopmost))
+	if (competingTopmost && !IsAbove(magnifierHost, competingTopmost))
 		logOwnerTree("after-setting-detach");
 	if (competingTopmost)
-		check(IsOwnerTreeAbove(overlayOwnerTree, competingTopmost),
-			"topmost restore raises the complete owner tree again");
+		check(IsAbove(magnifierHost, competingTopmost) && HasConsistentOwnerBand(overlayOwnerTree, true),
+			"topmost restore raises the root above its competitor and preserves owner ordering");
 	const HWND focusBeforePromote = Service::LastFocusWindow();
 	check(service.PromotePptWindow(WindowRole::PptMiddleRight), "promote ppt below bar");
 	check(GetWindow(bar, GW_HWNDNEXT) == pptMiddleRight
@@ -2119,99 +2229,114 @@ int RunWindowTests()
 		"reshown ppt remains drawpad sibling below bar");
 	check(Service::LastFocusWindow() == focusBeforePromote,
 		"reshow ppt does not activate");
-	check(service.RequestTopmostRefresh() && GetWindow(bar, GW_HWNDNEXT) == pptBottomLeft
+	check(service.RequestTopmostRefresh(RootRaiseTrigger::Diagnostic)
 		&& HasConsistentOwnerBand(overlayOwnerTree, true),
-		"root refresh preserves promoted ppt sibling order and complete owner band");
+		"root refresh keeps the expected bands and owned windows above their owners");
 	if (competingTopmost)
-		check(IsOwnerTreeAbove(overlayOwnerTree, competingTopmost),
-			"bar and promoted ppt remain above competing topmost");
+		check(IsAbove(magnifierHost, competingTopmost),
+			"overlay root remains above competing topmost");
 	if (competingTopmost)
 		check(DestroyWindow(competingTopmost) != FALSE,
 			"destroy hidden competing topmost");
 
-	// 白板模式只把 Freeze 变成 taskbar anchor，其余窗口仍保持 owned popup。
-	for (const auto role : {
-		WindowRole::MagnifierHost, WindowRole::Freeze,
-		WindowRole::PptBottomLeft, WindowRole::PptBottomRight,
-		WindowRole::PptMiddleLeft, WindowRole::PptMiddleRight,
-		WindowRole::Bar })
-		check(service.Show(role), "show whiteboard group member");
-	check(service.SetDrawpadSurfaceVisibility(DrawpadSurfaceVisibility::Primary),
-		"show primary drawpad for whiteboard group");
-	check(!service.RequestWhiteboardActivation(), "presentation mode rejects whiteboard activation");
-	check(service.EnterWhiteboardWindowMode(), "enter whiteboard window mode");
-	check(service.RequestTopmostRefresh() && HasConsistentOwnerBand(overlayOwnerTree, false),
-		"whiteboard root refresh preserves normal owner band and order");
-	const auto whiteboardFreezeExStyle = static_cast<DWORD>(
-		GetWindowLongPtrW(freeze, GWL_EXSTYLE));
-	const auto whiteboardDrawpadExStyle = static_cast<DWORD>(
-		GetWindowLongPtrW(drawpad, GWL_EXSTYLE));
-	check((whiteboardFreezeExStyle & WS_EX_APPWINDOW) != 0
-		&& (whiteboardFreezeExStyle & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)) == 0,
-		"whiteboard Freeze is the only activatable taskbar anchor");
-	check((whiteboardDrawpadExStyle & WS_EX_TOOLWINDOW) != 0
-		&& (whiteboardDrawpadExStyle & WS_EX_NOACTIVATE) == 0,
-		"whiteboard Drawpad accepts activation without a taskbar button");
-	const HWND focusBeforeWhiteboardActivation = Service::LastFocusWindow();
-	check(!service.RequestWhiteboardActivation([] { return false; })
-		&& Service::LastFocusWindow() == focusBeforeWhiteboardActivation,
-		"cancelled whiteboard entry cannot activate its anchor");
-	check(service.Hide(WindowRole::Freeze) && !service.RequestWhiteboardActivation()
-		&& !IsWindowVisible(freeze), "activation cannot revive a hidden anchor");
-	check(service.Show(WindowRole::Freeze) && service.RequestWhiteboardActivation(),
-		"ready whiteboard accepts its explicit asynchronous activation request");
-	const auto activationReceipt = service.LastCommandReceipt();
-	check(service.RequestTopmostRefresh() && activationReceipt.Phase() == CommandPhase::Committed,
-		"owner barrier observes the queued activation independently of caller admission");
-	GUITHREADINFO whiteboardThreadInfo{ sizeof(GUITHREADINFO) };
-	check(GetGUIThreadInfo(overlayThread, &whiteboardThreadInfo)
-		&& (GetForegroundWindow() != freeze
-			|| (whiteboardThreadInfo.hwndActive == freeze && whiteboardThreadInfo.hwndFocus == freeze)),
-		"granted whiteboard foreground owns keyboard focus while denied foreground remains valid");
-	whiteboardMinimizeAllowed.store(false);
-	check(!service.MinimizeWhiteboardWindowGroup() && !service.WhiteboardWindowGroupMinimized(),
-		"PPT policy rejects whiteboard minimization");
-	whiteboardMinimizeAllowed.store(true);
-	check(service.MinimizeWhiteboardWindowGroup(), "minimize whiteboard window group");
-	check(service.WhiteboardWindowGroupMinimized(), "minimize publishes minimized state");
-	check(!service.RequestWhiteboardActivation(), "activation cannot restore a minimized whiteboard");
-	RECT boundsBeforeRejectedShow{};
-	check(GetWindowRect(freeze, &boundsBeforeRejectedShow) != FALSE, "capture minimized freeze bounds");
-	const RECT minimizedFreezeBounds{ 11, 13, 1911, 1073 };
-	check(service.Show(WindowRole::PptBottomLeft) && !service.Show(WindowRole::Freeze)
-		&& !service.SetBounds(WindowRole::Freeze, minimizedFreezeBounds)
-		&& service.LastCommandReceipt().Phase() == CommandPhase::Rejected,
-		"minimized freeze show and bounds cannot report a successful presentation");
-	RECT boundsAfterRejectedShow{};
-	check(GetWindowRect(freeze, &boundsAfterRejectedShow) != FALSE
-		&& EqualRect(&boundsBeforeRejectedShow, &boundsAfterRejectedShow) != FALSE,
-		"rejected minimized bounds leave the native window unchanged");
-	check(IsIconic(freeze) && !IsWindowVisible(drawpad)
-		&& !IsWindowVisible(pptBottomLeft) && !IsWindowVisible(pptBottomRight)
-		&& IsWindowVisible(bar), "minimize hides canvas and pagination while preserving toolbar");
-	check(service.RestoreWhiteboardWindowGroup(), "restore whiteboard window group");
-	check(!service.WhiteboardWindowGroupMinimized() && IsWindowVisible(freeze) && IsWindowVisible(drawpad)
-		&& !IsWindowVisible(drawpadPresentation)
-		&& IsWindowVisible(pptBottomLeft) && IsWindowVisible(pptBottomRight)
-		&& IsWindowVisible(bar), "restore returns the prior whiteboard visible state");
-	RECT presentedFreezeBounds{};
-	check(service.SetBounds(WindowRole::Freeze, minimizedFreezeBounds)
-		&& service.Show(WindowRole::Freeze) && !IsIconic(freeze)
-		&& GetWindowRect(freeze, &presentedFreezeBounds) != FALSE
-		&& EqualRect(&presentedFreezeBounds, &minimizedFreezeBounds) != FALSE,
-		"restored freeze commits its first background bounds and visibility retry");
-	check(service.MinimizeWhiteboardWindowGroup(), "minimize before toolbar close");
-	check(service.LeaveWhiteboardWindowMode(), "leave whiteboard window mode");
-	check(!IsIconic(freeze) && !IsWindowVisible(freeze) && !service.WhiteboardWindowGroupMinimized(),
-		"closing minimized whiteboard clears iconic anchor without restoring canvas");
-	check(service.RequestTopmostRefresh() && HasConsistentOwnerBand(overlayOwnerTree, true),
-		"leaving whiteboard root refresh restores complete owner band and order");
-	const auto presentationFreezeExStyle = static_cast<DWORD>(
-		GetWindowLongPtrW(freeze, GWL_EXSTYLE));
-	check((presentationFreezeExStyle & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)) ==
-		(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)
-		&& (presentationFreezeExStyle & WS_EX_APPWINDOW) == 0,
-		"leaving whiteboard restores presentation overlay style");
+	// 交接阶段保留旧组直至新组已显示；终态按原显隐逐个检查所有桌面窗口。
+	const auto waitCommand = [](const CommandReceipt& receipt)
+	{
+		const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+		auto phase = receipt.Phase();
+		while ((phase == CommandPhase::Queued || phase == CommandPhase::Executing) &&
+			std::chrono::steady_clock::now() < deadline)
+		{
+			Sleep(1);
+			phase = receipt.Phase();
+		}
+		return phase == CommandPhase::Committed;
+	};
+	const std::array desktopRoles{ WindowRole::MagnifierHost, WindowRole::DrawpadPresentation,
+		WindowRole::Drawpad, WindowRole::PptBottomLeft, WindowRole::PptBottomRight,
+		WindowRole::PptMiddleLeft, WindowRole::PptMiddleRight, WindowRole::Bar };
+	for (const auto role : desktopRoles)
+		if (role != WindowRole::DrawpadPresentation && role != WindowRole::Drawpad)
+			check(service.Show(role), "prepare visible desktop overlay");
+	check(service.SetDrawpadSurfaceVisibility(DrawpadSurfaceVisibility::Primary), "prepare primary desktop output");
+	const auto desktopSnapshot = std::make_shared<EnvironmentWindowSnapshot>();
+	check(waitCommand(service.RequestEnvironmentWindowSnapshot(desktopSnapshot)), "capture desktop visibility");
+	const auto desktopMatches = [&](bool hidden)
+	{
+		return std::all_of(desktopRoles.begin(), desktopRoles.end(), [&](WindowRole role)
+		{
+			const auto& surface = desktopSnapshot->surfaces[static_cast<std::size_t>(role)];
+			return surface.hwnd == service.Handle(role) && surface.hwnd &&
+				(IsWindowVisible(surface.hwnd) != FALSE) == (!hidden && surface.visible) &&
+				!(GetWindowLongPtrW(surface.hwnd, GWL_EXSTYLE) & WS_EX_APPWINDOW);
+		});
+	};
+	const auto focusBeforeCandidate = Service::LastFocusWindow();
+	const auto board = service.EnsureWhiteboardWindow();
+	if (!board || !board->hwnd) { check(false, "create independent whiteboard"); return failures; }
+	const HWND boardHwnd = board->hwnd;
+	using Action = WhiteboardTransitionAction;
+	const auto applyBoard = [&](std::uint64_t id, Action action)
+	{ return waitCommand(service.RequestWhiteboardTransition(*board, id, action)); };
+	// 设置自有任务栏按钮，单独统计本进程其余可见 APPWINDOW，能抓到重复代次泄漏。
+	const auto canvasTaskbarButtons = [&]
+	{
+		unsigned count = 0;
+		for (HWND window = GetTopWindow(nullptr); window; window = GetWindow(window, GW_HWNDNEXT))
+		{
+			DWORD process = 0;
+			GetWindowThreadProcessId(window, &process);
+			if (process == GetCurrentProcessId() && window != setting && IsWindowVisible(window) &&
+				(GetWindowLongPtrW(window, GWL_EXSTYLE) & WS_EX_APPWINDOW)) ++count;
+		}
+		return count;
+	};
+	const auto boardShown = [&]
+	{
+		const auto exStyle = GetWindowLongPtrW(boardHwnd, GWL_EXSTYLE);
+		return IsWindowVisible(boardHwnd) && !IsIconic(boardHwnd) && (exStyle & WS_EX_APPWINDOW) &&
+			!(exStyle & (WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW)) && !GetWindow(boardHwnd, GW_OWNER);
+	};
+	check(!IsWindowVisible(boardHwnd) && desktopMatches(false) && Service::LastFocusWindow() == focusBeforeCandidate,
+		"hidden candidate preserves desktop focus and visibility before show");
+	check(applyBoard(31, Action::BeginShow) && applyBoard(31, Action::Apply) && boardShown() &&
+		desktopMatches(false), "new and old windows are both visible before entering T5a");
+	check(waitCommand(service.RequestSettingOwner({SettingOwnerTarget::Whiteboard, board->generation})) &&
+		waitCommand(service.RequestDesktopGroupVisibility(desktopSnapshot, true)) && applyBoard(31, Action::Commit) &&
+		desktopMatches(true) && boardShown() && canvasTaskbarButtons() == 1 && IsWindowVisible(setting) && GetWindow(setting, GW_OWNER) == boardHwnd,
+		"shown independent whiteboard is the only canvas taskbar window and owns visible settings");
+	check(IsWindowVisible(setting) && IsAbove(setting, boardHwnd), "enter T5a keeps visible setting above whiteboard");
+	GUITHREADINFO activeInfo{sizeof(GUITHREADINFO)};
+	check(GetGUIThreadInfo(overlayThread, &activeInfo) && (GetForegroundWindow() != boardHwnd ||
+		(activeInfo.hwndActive == boardHwnd && activeInfo.hwndFocus == boardHwnd)),
+		"granted whiteboard activation and keyboard focus belong to independent window");
+	check((GetWindowLongPtrW(drawpad, GWL_EXSTYLE) & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)) ==
+		(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE), "hidden desktop canvas retains the overlay activation policy");
+	check(applyBoard(32, Action::BeginMinimize) && waitCommand(service.RequestDesktopGroupVisibility(desktopSnapshot, false)) &&
+		desktopMatches(false) && boardShown(), "desktop appears before the old whiteboard minimizes");
+	check(waitCommand(service.RequestSettingOwner({SettingOwnerTarget::Drawpad, service.WindowGeneration(WindowRole::Drawpad)})) &&
+		waitCommand(service.RequestWorkspaceRootRaise(true, 32)) && applyBoard(32, Action::Apply) &&
+		applyBoard(32, Action::Commit) && desktopMatches(false) && canvasTaskbarButtons() == 1 && IsIconic(boardHwnd) && IsWindowVisible(boardHwnd) &&
+		(GetWindowLongPtrW(boardHwnd, GWL_EXSTYLE) & WS_EX_APPWINDOW) && IsWindowVisible(setting) &&
+		GetWindow(setting, GW_OWNER) == drawpad, "minimize returns to presentation and keeps one iconic board button");
+	check(IsWindowVisible(setting) && IsAbove(setting, drawpad) && IsAbove(setting, drawpadPresentation),
+		"leave T5a keeps visible drawpad-owned setting above both canvases");
+	check(applyBoard(33, Action::BeginShow) && IsIconic(boardHwnd) && desktopMatches(false) &&
+		applyBoard(33, Action::Apply) && boardShown() &&
+		waitCommand(service.RequestSettingOwner({SettingOwnerTarget::Whiteboard, board->generation})) &&
+		waitCommand(service.RequestDesktopGroupVisibility(desktopSnapshot, true)) && applyBoard(33, Action::Commit) &&
+		desktopMatches(true), "restore preserves original HWND and hides desktop only after showing");
+	check(IsWindowVisible(setting) && IsAbove(setting, boardHwnd), "restored whiteboard stays below visible setting");
+	check(applyBoard(34, Action::BeginMinimize) && waitCommand(service.RequestDesktopGroupVisibility(desktopSnapshot, false)) &&
+		waitCommand(service.RequestSettingOwner({})) && applyBoard(34, Action::Apply) && applyBoard(34, Action::Commit) &&
+		IsIconic(boardHwnd), "minimize before taskbar close");
+	check(applyBoard(35, Action::BeginClose) && applyBoard(35, Action::Apply) && !IsWindowVisible(boardHwnd) &&
+		IsWindow(boardHwnd) && applyBoard(35, Action::Commit) && IsWindow(boardHwnd) &&
+		waitCommand(service.RequestDestroyWhiteboardWindow(*board)) && !IsWindow(boardHwnd) &&
+		!service.Handle(WindowRole::Whiteboard) && desktopMatches(false) && canvasTaskbarButtons() == 0 && !IsIconic(service.OverlayRoot()) &&
+		IsWindowVisible(setting), "closing minimized whiteboard removes its button and preserves active desktop");
+	check(service.RequestTopmostRefresh(RootRaiseTrigger::Diagnostic) && HasConsistentOwnerBand(overlayOwnerTree, true),
+		"desktop root refresh after close preserves overlay band and owner order");
 
 	for (const auto role : roles)
 	{
@@ -2248,7 +2373,7 @@ int RunWindowTests()
 		"message clear");
 
 	// 基础 owner 链存在时只能按逆序动态销毁；UI popup 可独立销毁。
-	check(!service.Destroy(WindowRole::Freeze), "reject middle owner destruction");
+	check(!service.Destroy(WindowRole::DrawpadPresentation), "reject middle owner destruction");
 	check(service.Destroy(WindowRole::Bar) && !IsWindow(bar), "destroy leaf on owner thread");
 	auto replacementBar = makeSpec(WindowRole::Bar, L"ReplacementBar");
 	check(service.Create(std::move(replacementBar))
@@ -2281,14 +2406,12 @@ int RunWindowTests()
 	service.StopAndJoin();
 
 	std::vector<WindowSpec> incompleteChainSpecs;
-	incompleteChainSpecs.push_back(makeSpec(WindowRole::Freeze, L"IncompleteFreeze"));
 	incompleteChainSpecs.push_back(makeSpec(WindowRole::Drawpad, L"IncompleteDrawpad"));
 	check(!service.Start(std::move(incompleteChainSpecs)),
 		"static drawpad rejects missing presentation owner");
 
 	std::vector<WindowSpec> dynamicChainSpecs;
 	dynamicChainSpecs.push_back(makeSpec(WindowRole::MagnifierHost, L"DynamicMagnifier"));
-	dynamicChainSpecs.push_back(makeSpec(WindowRole::Freeze, L"DynamicFreeze"));
 	check(service.Start(std::move(dynamicChainSpecs)), "start dynamic drawpad chain");
 	auto orphanDynamicDrawpad = makeSpec(WindowRole::Drawpad, L"OrphanDynamicDrawpad");
 	check(!service.Create(std::move(orphanDynamicDrawpad)),
@@ -2299,8 +2422,8 @@ int RunWindowTests()
 	check(service.Create(std::move(dynamicPresentation))
 		&& service.Create(std::move(dynamicDrawpad)),
 		"create dynamic drawpad surfaces");
-	check(GetWindow(service.Handle(WindowRole::DrawpadPresentation), GW_OWNER) ==
-		service.Handle(WindowRole::Freeze)
+	check(service.OverlayRoot() == service.Handle(WindowRole::MagnifierHost)
+		&& GetWindow(service.Handle(WindowRole::DrawpadPresentation), GW_OWNER) == service.OverlayRoot()
 		&& GetWindow(service.Handle(WindowRole::Drawpad), GW_OWNER) ==
 		service.Handle(WindowRole::DrawpadPresentation),
 		"dynamic drawpad surface owner chain");

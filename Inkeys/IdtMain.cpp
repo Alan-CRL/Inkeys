@@ -28,8 +28,7 @@ import Inkeys.UI.Bar;
 import Inkeys.UI.Freeze;
 import Inkeys.UI.Ppt;
 import Inkeys.UI.PageControl;
-import Inkeys.UI.SelectionOverlay;
-import Inkeys.UI.Whiteboard;
+import Inkeys.UI.UI3;
 import Inkeys.UI.RenderPipeline;
 import Inkeys.Helper.Thread;
 import Inkeys.Helper.ProcessScheduling;
@@ -86,7 +85,6 @@ int RunShapeCoreTests();
 #include "Inkeys/Drawing/Draw3/Draw3.HapticDiagnostics.h"
 #include "Inkeys/Input/UiPointerDiagnostics.h"
 #include "IdtDraw.h"
-#include "IdtFreezeFrame.h"
 #include "IdtGuid.h"
 #include "IdtI18n.h"
 #include "IdtI18nKeys.g.h"
@@ -98,6 +96,7 @@ int RunShapeCoreTests();
 #include "IdtState.h"
 #include "IdtTime.h"
 #include "Inkeys/Window/Window.Legacy.hpp"
+#include "Inkeys/Window/Window.ZOrderPolicy.h"
 #include "Inkeys/Drawing/Draw3/Draw3.HiddenWindowTest.h"
 #include "Inkeys/Drawing/Draw3/Draw3.ShapeRendererTests.h"
 #include "Inkeys/Drawing/Draw3/Draw3.PerformanceProbe.h"
@@ -111,6 +110,8 @@ int RunShapeCoreTests();
 #include "SuperTop/IdtSuperTop.h"
 
 #include <atomic>
+#include <memory>
+#include <mutex>
 #include <lm.h>
 #include <shellscalingapi.h>
 #include <shlobj.h>
@@ -118,6 +119,11 @@ int RunShapeCoreTests();
 import Inkeys.UI.StartupPlacement;
 import Inkeys.UI.Bar.PresentationSource;
 #pragma comment(lib, "netapi32.lib")
+
+namespace Inkeys::Drawing::Draw3
+{
+	int RunCacheBudgetBenchmark() noexcept;
+}
 
 #ifdef MessageBox
 #undef MessageBox
@@ -141,7 +147,47 @@ namespace
 	// PptCOM 会长期持有该地址；不要把原子包装对象强转成 LONG 指针。
 	LONG offSignalInterop = 0;
 	Inkeys::Display::Subscription displaySubscription;
+
+	// 快照回调在绘制线程的发布锁内运行，只投递恢复动作；实际切工具会重新发布 Draw3 状态。
+	void SubmitShapeToolRestore(std::shared_ptr<const Inkeys::Drawing::Draw3::ShapeUiSnapshot> next = {}) noexcept
+	{
+		// 同一把锁排定发布与重试顺序；拥塞时保留最新的会话代次，直到业务队列收下。
+		static std::mutex mutex;
+		static std::shared_ptr<const Inkeys::Drawing::Draw3::ShapeUiSnapshot> pending;
+		static std::atomic_bool retry = false;
+		if (!next && !retry.load(std::memory_order_acquire)) return;
+		std::scoped_lock lock(mutex);
+		if (next) pending = std::move(next);
+		if (!pending) return;
+		if (Inkeys::UI::UI3::QueueInteractionComponentAction(
+			[workspace = pending->finishedEditingWorkspace, epoch = pending->finishedEditingEntryEpoch]
+			{ RestoreToolAfterShapeEditing(workspace, epoch); }))
+			pending.reset();
+		retry.store(static_cast<bool>(pending), std::memory_order_release);
+	}
+	void ShapeSnapshotPublished(void*) noexcept
+	{
+		const auto snapshot = Inkeys::Drawing::Draw3::ProductShapeUiSnapshot();
+		const bool editing = snapshot && snapshot->object.has_value();
+		const bool constructing = snapshot && snapshot->construction.active;
+		const auto session = snapshot ? snapshot->identity.session : 0;
+		static bool previousEditing = false, previousConstructing = false;
+		static std::uint64_t previousSession = 0, finishedSession = 0, finishedEpoch = 0;
+		if (constructing || constructing != previousConstructing || editing != previousEditing || session != previousSession)
+			Inkeys::UI::RenderPipeline::Request(Inkeys::UI::RenderPipeline::Client::Bar);
+		previousEditing = editing;
+		previousConstructing = constructing;
+		previousSession = session;
+		if (!snapshot || !snapshot->finishedEditingSession ||
+			(snapshot->finishedEditingSession == finishedSession && snapshot->finishedEditingEntryEpoch == finishedEpoch)) return;
+		finishedSession = snapshot->finishedEditingSession;
+		finishedEpoch = snapshot->finishedEditingEntryEpoch;
+		SubmitShapeToolRestore(snapshot);
+	}
+
 	std::atomic_bool startupPreviewManualDelayRequested = false;
+	// 首帧后的根置顶刷新失败时置位，由之后首次成功的刷新补报启动里程碑。
+	std::atomic_bool initialTopmostMilestonePending = false;
 	constexpr LONGLONG kMaximumUpdateInstructionBytes = 64LL * 1024LL;
 
 	[[nodiscard]] HMODULE LoadSystemLibrary(const wchar_t* fileName) noexcept
@@ -935,6 +981,30 @@ namespace
 					}
 				}
 			}
+			stage = "canvas cache configuration";
+			{
+				using Limits = Inkeys::CanvasCacheCustomLimits;
+				Inkeys::Config canvasCache;
+				auto& cache = canvasCache.Storage.CanvasCache;
+				const int automatic = static_cast<int>(Inkeys::CanvasCacheTier::Auto);
+				const int custom = static_cast<int>(Inkeys::CanvasCacheTier::Custom);
+				if (!writeBytes(mainConfig, "{}") || !canvasCache.ReadAll()
+					|| cache.Tier.load() != automatic || cache.CustomUndoMB.load() != 64 || cache.CustomCompositionMB.load() != 192)
+				{
+					std::fputs("[ConfigBoundary] FAIL: missing canvas cache keys did not use defaults\n", stderr);
+					return 1;
+				}
+				cache.Tier = custom;
+				cache.CustomUndoMB = Limits::UndoMinMB;
+				cache.CustomCompositionMB = Limits::CompositionMaxMB;
+				if (!canvasCache.Write() || !canvasCache.ReadAll()
+					|| cache.Tier.load() != custom || cache.CustomUndoMB.load() != Limits::UndoMinMB
+					|| cache.CustomCompositionMB.load() != Limits::CompositionMaxMB)
+				{
+					std::fputs("[ConfigBoundary] FAIL: canvas cache preferences did not round-trip\n", stderr);
+					return 1;
+				}
+			}
 			stage = "touch reconnect configuration";
 			// 旧配置缺键默认开启；关闭及重新开启都必须经真实 main.json 写入/读取恢复。
 			Inkeys::Config reconnectDefaults;
@@ -1470,34 +1540,53 @@ namespace
 		}
 	}
 
-	bool PrepareDraw3WindowTopmost(Inkeys::Window::Service& service, HWND drawpad, const char* phase)
+	bool PrepareDraw3WindowTopmost(Inkeys::Window::Service& service, HWND drawpad,
+		Inkeys::Window::RootRaiseTrigger trigger)
 	{
 		using Role = Inkeys::Window::WindowRole;
-		constexpr std::array<Role, 4> roles{
-			Role::MagnifierHost, Role::Freeze, Role::DrawpadPresentation, Role::Drawpad };
-		constexpr std::array<const char*, 4> names{ "Mag", "Freeze", "Presentation", "Drawpad" };
-		std::array<HWND, 4> windows{}, owners{};
-		std::array<LONG_PTR, 4> styles{};
-		std::array<DWORD, 4> styleErrors{};
-		std::array<bool, 4> valid{};
-		for (size_t i = 0; i != roles.size(); ++i) windows[i] = service.Handle(roles[i]);
-		const HWND root = service.OverlayRoot();
-		const HWND expectedRoot = windows[0] ? windows[0] : windows[1];
-		const bool desktopTopmost = service.OverlayTopmost() && !service.WhiteboardWindowMode();
-		const char* failure = nullptr;
-		const char* failedRole = "Root";
-		if (!desktopTopmost) failure = "desktop-policy";
-		else if (!root || root != expectedRoot) failure = "root-mismatch";
-		else if (!drawpad || drawpad != windows[3]) failure = "drawpad-mismatch";
-
-		// 沿用历史合同：隐藏窗口链必须先完成根置顶，再注册 RTS；策略值不能代替实际 HWND 状态。
-		// 刷新在窗口所属线程同步执行，错误码由服务捕获，不能在此读取跨线程的 GetLastError。
-		constexpr DWORD startupRefreshMilliseconds = 5000;
-		if (!failure && !service.RequestTopmostRefresh(startupRefreshMilliseconds))
-			failure = "root-refresh";
+		constexpr std::array<Role, 3> roles{
+			Role::MagnifierHost, Role::DrawpadPresentation, Role::Drawpad };
+		constexpr std::array<const char*, 3> names{ "Mag", "Presentation", "Drawpad" };
+		std::array<HWND, roles.size()> windows{}, owners{};
+		std::array<LONG_PTR, roles.size()> styles{};
+		std::array<DWORD, roles.size()> styleErrors{};
+		std::array<bool, roles.size()> valid{};
+		std::array<std::uint64_t, roles.size()> generations{};
 		for (size_t i = 0; i != roles.size(); ++i)
 		{
-			if (i == 0 && !windows[i]) continue; // Mag 为可选窗口，缺失时 Freeze 是根。
+			windows[i] = service.Handle(roles[i]);
+			generations[i] = service.WindowGeneration(roles[i]);
+		}
+		const HWND root = service.OverlayRoot();
+		const bool desktopTopmost = service.OverlayTopmost() && !service.WhiteboardWindowMode();
+		const char* phase = trigger == Inkeys::Window::RootRaiseTrigger::StartupRebuild ? "rebuilt-ulw" : "initial";
+		const char* failedRole = "Drawpad";
+
+		// 根置顶仍先于 RTS 注册，失败由窗口线程记录，启动只核验窗口身份。
+		constexpr DWORD startupRefreshMilliseconds = 5000;
+		using namespace Inkeys::Window::Detail;
+		const auto identity = PrepareDraw3WindowIdentity(
+			drawpad && drawpad == windows[2] && IsWindow(drawpad),
+			[&] { return service.RequestTopmostRefresh(trigger, startupRefreshMilliseconds); },
+			[&]
+			{
+				for (size_t i = 0; i != roles.size(); ++i)
+				{
+					if (windows[i] != service.Handle(roles[i])
+						|| generations[i] != service.WindowGeneration(roles[i]))
+					{
+						failedRole = names[i];
+						return false;
+					}
+				}
+				return true;
+			});
+		const char* failure = identity == Draw3WindowIdentity::DrawpadMismatch ? "drawpad-mismatch"
+			: identity == Draw3WindowIdentity::WindowGeneration ? "window-generation" : nullptr;
+		if (!failure) failedRole = "Root";
+		for (size_t i = 0; i != roles.size(); ++i)
+		{
+			if (i == 0 && !windows[i]) continue; // Mag 为可选窗口，缺失时由辅助呈现窗作为根。
 			valid[i] = IsWindow(windows[i]) != FALSE;
 			if (valid[i])
 			{
@@ -1506,37 +1595,14 @@ namespace
 				styles[i] = GetWindowLongPtrW(windows[i], GWL_EXSTYLE);
 				styleErrors[i] = styles[i] == 0 ? GetLastError() : ERROR_SUCCESS;
 			}
-			const HWND expectedOwner = i == 0 ? nullptr : windows[i - 1];
-			const char* nodeFailure = !valid[i] ? "invalid-window"
-				: styleErrors[i] != ERROR_SUCCESS ? "read-style"
-				: owners[i] != expectedOwner ? "owner-mismatch"
-				: (styles[i] & WS_EX_TOPMOST) == 0 ? "missing-topmost" : nullptr;
-			if (!failure && nodeFailure)
-			{
-				failure = nodeFailure;
-				failedRole = names[i];
-			}
 		}
-		// 启动与重建由主线程串行协调；复核句柄，不能将上一代窗口的成功状态用于新 Host。
-		for (size_t i = 0; i != roles.size(); ++i)
-		{
-			if (!failure && service.Handle(roles[i]) != windows[i])
-			{
-				failure = "window-generation";
-				failedRole = names[i];
-			}
-		}
-		if (!failure && (service.OverlayRoot() != root
-			|| !service.OverlayTopmost() || service.WhiteboardWindowMode()))
-			failure = "root-or-policy-changed";
 
-		// 有限等待失败后先建立独立退场监督，日志和窗口 join 也不能无限阻塞。
+		// HWND 身份失败后先建立独立退场监督。
 		if (failure) SetOffSignal(1);
 		char message[2048]{};
 		std::snprintf(message, sizeof(message),
 			"[Draw3Topmost] phase=%s result=%s cause=%s role=%s root=%p desktop=%d "
 			"Mag={hwnd=%p owner=%p valid=%d exstyle=0x%llX error=%lu} "
-			"Freeze={hwnd=%p owner=%p valid=%d exstyle=0x%llX error=%lu} "
 			"Presentation={hwnd=%p owner=%p valid=%d exstyle=0x%llX error=%lu} "
 			"Drawpad={hwnd=%p owner=%p valid=%d exstyle=0x%llX error=%lu}",
 			phase, failure ? "failed" : "ready", failure ? failure : "none", failedRole,
@@ -1546,9 +1612,7 @@ namespace
 			static_cast<void*>(windows[1]), static_cast<void*>(owners[1]), valid[1],
 			static_cast<unsigned long long>(styles[1]), styleErrors[1],
 			static_cast<void*>(windows[2]), static_cast<void*>(owners[2]), valid[2],
-			static_cast<unsigned long long>(styles[2]), styleErrors[2],
-			static_cast<void*>(windows[3]), static_cast<void*>(owners[3]), valid[3],
-			static_cast<unsigned long long>(styles[3]), styleErrors[3]);
+			static_cast<unsigned long long>(styles[2]), styleErrors[2]);
 		// 日志服务未启动（私有测试 child）时保留原 stderr 回退。
 		if (Inkeys::Log::Started())
 		{
@@ -1568,17 +1632,24 @@ namespace
 		bool retryWithLegacyWindows, StartWindows&& StartWindowService,
 		Inkeys::Shutdown::CleanupRealPacket* observation = nullptr)
 	{
-		if (!PrepareDraw3WindowTopmost(windowService, drawpad_window, "initial")) return false;
+		if (!PrepareDraw3WindowTopmost(windowService, drawpad_window, Inkeys::Window::RootRaiseTrigger::Startup)) return false;
 		Inkeys::Shutdown::FailedCleanupDeadline firstHostCleanup(
 			observation ? &Inkeys::Shutdown::PublishAuthorizedCleanupFatal
 			: &Inkeys::Shutdown::PublishFatalFailedCleanupNoWait);
 		firstHostCleanup.PrepareOrFatal();
 		const auto firstHostFailure = firstHostCleanup.Signal();
+		// 兼容路径可能重建窗口链，每次启动都从窗口服务取同一代的目标。
+		const auto desktopTarget = [&]
+		{
+			using namespace Inkeys::Drawing::Draw3;
+			using Role = Inkeys::Window::WindowRole;
+			return EnvironmentTarget{ Bridge::Workspace::Desktop, drawpad_window,
+				windowService.Handle(Role::DrawpadPresentation), TargetPresentationKind::TransparentOverlay,
+				windowService.WindowGeneration(Role::Drawpad) };
+		};
 		draw3StartOptions.failedCleanup = firstHostFailure;
 		bool draw3Started = Inkeys::Drawing::Draw3::StartProduct(
-			drawpad_window, windowService.Handle(
-				Inkeys::Window::WindowRole::DrawpadPresentation),
-			draw3StyleCallbacks, draw3StartOptions, draw3RuntimeCallbacks);
+			desktopTarget(), draw3StyleCallbacks, draw3StartOptions, draw3RuntimeCallbacks);
 		if (!draw3Started && retryWithLegacyWindows)
 		{
 			// 同一失败episode覆盖Host内部清理、失败日志和旧Window owner join。
@@ -1613,7 +1684,7 @@ namespace
 			}
 			if (InterlockedCompareExchange(&offSignalInterop, 0, 0) == 0 && StartWindowService())
 			{
-				if (!PrepareDraw3WindowTopmost(windowService, drawpad_window, "rebuilt-ulw")) return false;
+				if (!PrepareDraw3WindowTopmost(windowService, drawpad_window, Inkeys::Window::RootRaiseTrigger::StartupRebuild)) return false;
 				Inkeys::Shutdown::FailedCleanupDeadline ulwHostCleanup(
 					observation ? &Inkeys::Shutdown::PublishAuthorizedCleanupFatal
 					: &Inkeys::Shutdown::PublishFatalFailedCleanupNoWait);
@@ -1623,9 +1694,7 @@ namespace
 				// 保留原偏好用于诊断，重建的窗口链只尝试 ULW。
 				draw3StartOptions.requiredPresentationMode = Inkeys::Drawing::Draw3::HostPresentationMode::UlwDirtyRect;
 				draw3Started = Inkeys::Drawing::Draw3::StartProduct(
-					drawpad_window, windowService.Handle(
-						Inkeys::Window::WindowRole::DrawpadPresentation),
-					draw3StyleCallbacks, draw3StartOptions, draw3RuntimeCallbacks);
+					desktopTarget(), draw3StyleCallbacks, draw3StartOptions, draw3RuntimeCallbacks);
 				if (!draw3Started) (void)draw3StartOptions.failedCleanup.BeginKnownFailure();
 				ulwHostCleanup.CompleteOrFatal();
 			}
@@ -1651,11 +1720,11 @@ namespace Inkeys::Shutdown
 			Inkeys::Window::Service* service = nullptr;
 			CleanupRealPacket* packet = nullptr;
 			std::atomic<unsigned> generation{ 0 }, styleRejected{ 0 }, graphicsReady{ 0 };
-			std::array<std::atomic<unsigned>, 4> created{}, destroyed{};
-			std::array<std::atomic<HWND>, 4> windows{};
+			std::array<std::atomic<unsigned>, 3> created{}, destroyed{};
+			std::array<std::atomic<HWND>, 3> windows{};
 		};
 		std::shared_ptr<State> state;
-		std::array<HANDLE, 4> oldOwners{};
+		std::array<HANDLE, 3> oldOwners{};
 		auto& packet = *launch.packet;
 		auto& service = Inkeys::Window::GetService();
 		const auto fail = [&](DWORD error) noexcept
@@ -1677,7 +1746,7 @@ namespace Inkeys::Shutdown
 			state->service = &service;
 			state->packet = &packet;
 			std::vector<Inkeys::Window::WindowSpec> specs;
-			constexpr std::array<Role, 4> roles{ Role::MagnifierHost, Role::Freeze, Role::DrawpadPresentation, Role::Drawpad };
+			constexpr std::array<Role, 3> roles{ Role::MagnifierHost, Role::DrawpadPresentation, Role::Drawpad };
 			for (unsigned i = 0; i != roles.size(); ++i)
 			{
 				Inkeys::Window::WindowSpec spec;
@@ -1750,7 +1819,7 @@ namespace Inkeys::Shutdown
 					return drawpad && presentation;
 				};
 			if (!startWindows()) return fail(90);
-			const HostStyleCallbacks styles{ state.get(), [](void* context, DWORD set, DWORD clear) -> bool
+			const HostStyleCallbacks styles{ state.get(), [](void* context, HWND primary, DWORD set, DWORD clear) -> bool
 			{
 				auto* state = static_cast<State*>(context);
 				if (state->generation.load(std::memory_order_acquire) == 1)
@@ -1765,7 +1834,8 @@ namespace Inkeys::Shutdown
 					}
 					return false; // 首Host所有真实mode都拒绝，不能在其内部ULW成功绕过Main重建。
 				}
-				return state->service->SetExtendedStyleFlags(Role::Drawpad, set, clear);
+				return primary == state->service->Handle(Role::Drawpad) &&
+					state->service->SetExtendedStyleFlags(Role::Drawpad, set, clear);
 			} };
 			HostStartOptions options;
 			options.allowDirectComposition = true;
@@ -1917,6 +1987,28 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 #endif
 		}
 		if (count > 1 && CompareStringOrdinal(arguments[1], -1,
+			L"--draw3-layers-test", -1, TRUE) == CSTR_EQUAL)
+		{
+			LocalFree(arguments);
+			if (count != 2) return 2;
+#if INKEYS_ENABLE_UI3_PRESENTATION_HARNESS
+			return runDraw3SelfTest([] { return Inkeys::Drawing::Draw3::RunPresentationLayersTest(); });
+#else
+			return 2;
+#endif
+		}
+		if (count > 1 && CompareStringOrdinal(arguments[1], -1,
+			L"--draw3-environment-retarget-test", -1, TRUE) == CSTR_EQUAL)
+		{
+			LocalFree(arguments);
+			if (count != 2) return 2;
+#if INKEYS_ENABLE_UI3_PRESENTATION_HARNESS
+			return runDraw3SelfTest([] { return Inkeys::Drawing::Draw3::RunEnvironmentRetargetTest(); });
+#else
+			return 2;
+#endif
+		}
+		if (count > 1 && CompareStringOrdinal(arguments[1], -1,
 			L"--draw3-auxiliary-resource-lifecycle-test", -1, TRUE) == CSTR_EQUAL)
 		{
 			LocalFree(arguments);
@@ -1934,18 +2026,6 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 			if (count != 2) return 2;
 #if INKEYS_ENABLE_UI3_PRESENTATION_HARNESS
 			return Inkeys::UI::Bar::RunIdleBackingResourceLifecycleTest();
-#else
-			return 2;
-#endif
-		}
-		// 资源回收使用真实不可见 layered HWND；坏参数及关闭harness始终在普通启动前退出。
-		if (count > 1 && CompareStringOrdinal(arguments[1], -1,
-			L"--freeze-resource-lifecycle-test", -1, TRUE) == CSTR_EQUAL)
-		{
-			LocalFree(arguments);
-			if (count != 2) return 2;
-#if INKEYS_ENABLE_UI3_PRESENTATION_HARNESS
-			return RunFreezeSurfaceResourceLifecycleTest();
 #else
 			return 2;
 #endif
@@ -2015,7 +2095,34 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 			if (count != 2) return 2;
 			return runDraw3SelfTest([] { return Inkeys::Drawing::Draw3::RunCanvasDebugOverlayValidation(); });
 		}
-		// 白板背景纹理 under pass：与旧 Freeze D2D 参考逐像素对比、alpha 不累积、相位/门控/不进 L2；仅离屏 WARP，无 HWND。
+		if (count > 1 && CompareStringOrdinal(arguments[1], -1,
+			L"--draw3-whiteboard-window-test", -1, TRUE) == CSTR_EQUAL)
+		{
+			LocalFree(arguments);
+			if (count != 2) { std::fputs("[WhiteboardWindow] FAIL argument count\n", stderr); return 2; }
+			return runDraw3SelfTest([] {
+				// 白板控件复用 UI3 字体，自检在产品启动之前进入，需显式建立同一组共享资产。
+				if (FAILED(CoInitializeEx(nullptr, COINIT_MULTITHREADED))) { std::fputs("[WhiteboardWindow] FAIL initialize COM\n", stderr); return 1; }
+				struct ComScope { ~ComScope() { CoUninitialize(); } } com;
+				if (FAILED(Inkeys::UI::RenderPipeline::Initialize())) { std::fputs("[WhiteboardWindow] FAIL initialize RenderPipeline\n", stderr); return 1; }
+				struct PipelineScope { ~PipelineScope() { Inkeys::UI::RenderPipeline::Shutdown(); } } pipeline;
+				IdtFontFileLoader::IsLoaderInitialized();
+				IdtFontCollectionLoader::IsLoaderInitialized();
+				const std::array<UINT, 4> fonts{IDR_TTF1, IDR_TTF7, IDR_TTF3, IDR_TTF8};
+				if (FAILED(Inkeys::UI::RenderPipeline::InitializeFontCollection(IdtFontFileLoader::GetLoader(),
+					IdtFontCollectionLoader::GetLoader(), fonts))) { std::fputs("[WhiteboardWindow] FAIL initialize font collection\n", stderr); return 1; }
+				// 自检同样早于产品的语言包加载；不加载时控件上的翻译文字全部为空。
+				if (!I18n::load(1, L"JSON", L"zh-CN")) { std::fputs("[WhiteboardWindow] FAIL load zh-CN\n", stderr); return 1; }
+				const auto& ui = Inkeys::config.Experimental.Inkeys3.UI3;
+				Inkeys::UI::Bar::SetThemeMode(Inkeys::NormalizeThemeMode(ui.ThemeMode));
+				Inkeys::UI::Bar::SetSizeMode(static_cast<int>(NormalizeBarSizeMode(ui.SizeMode)));
+				Inkeys::UI::Bar::SetResidentOpacity(Inkeys::NormalizeResidentBackgroundOpacity(ui.BackgroundOpacity),
+					Inkeys::NormalizeResidentContentOpacity(ui.ContentOpacity));
+				Inkeys::UI::Bar::InitializeBarStyle(DesktopBarInstance());
+				return Inkeys::Drawing::Draw3::RunWhiteboardWindowTest();
+			});
+		}
+		// 白板背景纹理 under pass：alpha 不累积、相位/门控/不进 L2；仅离屏 WARP，无 HWND。
 		if (count > 1 && CompareStringOrdinal(arguments[1], -1,
 			L"--draw3-whiteboard-pattern-test", -1, TRUE) == CSTR_EQUAL)
 		{
@@ -2077,6 +2184,12 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 			if (count != 2) return 2;
 			return runDraw3SelfTest([] { return Inkeys::Drawing::Draw3::RunPanScrollTest(true); });
 		}
+		if (count > 1 && wcscmp(arguments[1], L"--draw3-cache-budget-benchmark") == 0)
+		{
+			LocalFree(arguments);
+			if (count != 2) return 2;
+			return runDraw3SelfTest([] { return Inkeys::Drawing::Draw3::RunCacheBudgetBenchmark(); });
+		}
 		// 冷翻页性能基准：优先硬件 GPU 的离屏设备，无 HWND。
 		if (count > 1 && wcscmp(arguments[1], L"--draw3-cold-flip-benchmark") == 0)
 		{
@@ -2103,7 +2216,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 		{
 			LocalFree(arguments);
 			if (count != 2) return 2;
-			return Inkeys::UI::SelectionOverlay::RunNativeInputRoutingTests();
+			return Inkeys::Drawing::Draw3::RunShapeEditorNativeInputTests();
 		}
 		if (count > 1 && wcscmp(arguments[1], L"--ui3-shape-editor-test") == 0)
 		{
@@ -2318,6 +2431,15 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 		return Inkeys::UI::Bar::RunSharedInteractionWorkerTests();
 	// 显式无窗口诊断在配置、单实例和 Drawpad HWND 初始化前退出。
 	if (lpCmdLine && CompareStringOrdinal(lpCmdLine, -1,
+		L"--draw3-disabled-recovery-crash-test", -1, TRUE) == CSTR_EQUAL)
+		return Inkeys::Drawing::Draw3::RunDisabledRecoveryCrashTest();
+	if (lpCmdLine && CompareStringOrdinal(lpCmdLine, -1,
+		L"--draw3-disabled-recovery-crash-child-test", -1, TRUE) == CSTR_EQUAL)
+		return Inkeys::Drawing::Draw3::RunDisabledRecoveryCrashChildTest(true);
+	if (lpCmdLine && CompareStringOrdinal(lpCmdLine, -1,
+		L"--draw3-disabled-recovery-restart-child-test", -1, TRUE) == CSTR_EQUAL)
+		return Inkeys::Drawing::Draw3::RunDisabledRecoveryCrashChildTest(false);
+	if (lpCmdLine && CompareStringOrdinal(lpCmdLine, -1,
 		L"--draw3-renderer-map-test", -1, TRUE) == CSTR_EQUAL)
 		return runDraw3SelfTest([] { return Inkeys::Drawing::Draw3::RunRendererMapCompatibilityTest(); });
 	if (lpCmdLine && CompareStringOrdinal(lpCmdLine, -1,
@@ -2402,7 +2524,6 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 	bool cursorConsoleOutputEnabled = false;
 	bool canvasPanConsoleOutputEnabled = false;
 	// 白板入口与启动失败、正常退出清理路径使用同一功能开关。
-	const bool whiteboardFeatureEnabled = IsWhiteboardFeatureEnabled();
 
 	// 路径预处理
 	{
@@ -3698,9 +3819,10 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 	(void)Inkeys::Helper::ApplyProcessScheduling(
 		Inkeys::Helper::NormalizeGpuSchedulingTier(config.Experimental.Inkeys3.Draw3.GpuSchedulingPriority.load()),
 		config.Experimental.Inkeys3.Draw3.DisablePowerThrottling.load());
-	// 显示快照发布后只桥接旧绘图尺度，UI 自身通过各自客户端处理布局。
+	// 显示快照同时更新旧绘图尺度和形状编辑层的显示器工作区。
 	displaySubscription = Inkeys::Display::Subscribe([](Inkeys::Display::SnapshotPtr snapshot)
 		{
+			Inkeys::Drawing::Draw3::RequestShapeEditorRefresh();
 			const auto* monitor = snapshot ? snapshot->Primary() : nullptr;
 			if (!monitor)
 			{
@@ -4059,27 +4181,13 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 				}
 				else if (role == Inkeys::Window::WindowRole::Drawpad)
 				{
+					spec.pptPresentationActive = &Inkeys::UI::Bar::PptPresentationActive;
 					// DComp 的不可变样式只在能力探测通过时预置；否则创建可用于 ULW 的 HWND。
 					spec.exStyle &= ~(WS_EX_LAYERED | WS_EX_TRANSPARENT);
 					if (preferDraw3DirectComposition)
 						spec.exStyle |= WS_EX_NOREDIRECTIONBITMAP;
 				}
-				if (role == Inkeys::Window::WindowRole::Freeze)
-				{
-					spec.largeIcon = applicationIcon;
-					spec.smallIcon = applicationIcon;
-					spec.whiteboardMinimizeAllowed = [] { return !Inkeys::UI::Bar::PptPresentationActive(); };
-					spec.whiteboardCloseRequested = [] { NotifyWhiteboardWindowCloseRequested(); };
-					spec.whiteboardViewRequested = [](bool minimized) { NotifyWhiteboardWindowViewRequested(minimized); };
-					spec.whiteboardMinimizedChanged = []
-					{
-						NotifyWhiteboardWindowMinimizedChanged();
-						Inkeys::UI::PageControl::NotifyLayoutChanged();
-						Inkeys::UI::SelectionOverlay::NotifyStateChanged();
-						Inkeys::UI::RenderPipeline::Request(Inkeys::UI::RenderPipeline::Client::Bar);
-						Inkeys::UI::RenderPipeline::Request(Inkeys::UI::RenderPipeline::Client::WhiteboardFreeze);
-					};
-				}
+
 				spec.windowProc = proc;
 				spec.created = [created,role](HWND hwnd)
 				{
@@ -4111,13 +4219,46 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 				}
 				windowSpecs.push_back(std::move(spec));
 			};
-		AddOverlayWindow(Inkeys::Window::WindowRole::Freeze, L"Inkeys1;", IW(I18nKey.UI.Bar.MainButtons.WhiteboardWindowTitle).c_str(),
-			nullptr, WS_EX_TRANSPARENT, {});
+		// 这里只登记模板，首次 Ensure 才由 overlay owner 创建独立白板。
+		Inkeys::Window::WindowSpec whiteboardSpec;
+		whiteboardSpec.role = Inkeys::Window::WindowRole::Whiteboard;
+		whiteboardSpec.className = L"Inkeys.Whiteboard;" + ClassName;
+		whiteboardSpec.title = IW(I18nKey.UI.Bar.MainButtons.WhiteboardWindowTitle);
+		whiteboardSpec.largeIcon = whiteboardSpec.smallIcon = applicationIcon;
+		whiteboardSpec.windowProc = Inkeys::Drawing::Draw3::EnvironmentTargetMsgCallback;
+		whiteboardSpec.whiteboardIntent = [](Inkeys::Window::WhiteboardIntentEvent event)
+		{
+			using Inkeys::Window::WhiteboardIntent;
+			if (event.intent == WhiteboardIntent::Close) NotifyWhiteboardWindowCloseRequested();
+			else NotifyWhiteboardWindowViewRequested(event.intent == WhiteboardIntent::Minimize);
+		};
+		whiteboardSpec.whiteboardCursor = [](Inkeys::Window::WhiteboardPointer, bool dragging)
+		{
+			using Inkeys::Drawing::Draw3::CursorPresentation;
+			using Inkeys::Window::WhiteboardCursor;
+			// 输入来源由 Draw3 发布，窗口线程补充当前鼠标捕获状态。
+			switch (Inkeys::Drawing::Draw3::QueryProductCursorPresentation(dragging))
+			{
+			case CursorPresentation::Canvas: return WhiteboardCursor::CanvasCursor;
+			case CursorPresentation::SystemHandOpen: return WhiteboardCursor::SystemHandOpen;
+			case CursorPresentation::SystemHandGrab: return WhiteboardCursor::SystemHandGrab;
+			case CursorPresentation::SystemDefault: return WhiteboardCursor::SystemDefault;
+			default: return WhiteboardCursor::None;
+			}
+		};
+		windowSpecs.push_back(std::move(whiteboardSpec));
 		AddOverlayWindow(Inkeys::Window::WindowRole::DrawpadPresentation,
 			L"Inkeys2.Presentation;", L"Inkeys DrawpadPresentationWindow",
 			DefWindowProcW, 0, {});
 		AddOverlayWindow(Inkeys::Window::WindowRole::Drawpad, L"Inkeys2;", L"Inkeys DrawpadWindow",
-			DrawpadMsgCallback, 0, [createdDrawpadHwnd, disableGestureFuc](HWND hwnd)
+			[](HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) -> LRESULT
+			{
+				// S4a 的活动目标仍是 Drawpad。将既有工具变化唤醒也投递给按需创建的白板。
+				const auto result = DrawpadMsgCallback(hwnd, message, wParam, lParam);
+				if (message == Inkeys::Window::Draw3SystemCursorRefreshMessage)
+					Inkeys::Window::GetService().RequestWhiteboardCursorRefresh();
+				return result;
+			}, 0, [createdDrawpadHwnd, disableGestureFuc](HWND hwnd)
 			{
 				// created 回调只发布 HWND；Draw3 在 Window Service 完成创建后再同步启动。
 				disableGestureFuc(hwnd);
@@ -4138,7 +4279,6 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 		AddOverlayWindow(Inkeys::Window::WindowRole::Bar, L"Inkeys5;", L"Inkeys BarWindow",
 			Inkeys::UI::Bar::WindowProc(), 0, touchRegisterFuc("bar"));
 
-		windowSpecs.push_back(Inkeys::UI::SelectionOverlay::MakeWindowSpec());
 
 		Inkeys::Window::WindowSpec settingSpec;
 		settingSpec.role = Inkeys::Window::WindowRole::Setting;
@@ -4193,7 +4333,6 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 			{
 				magnifierWindow = windowService.Handle(Inkeys::Window::WindowRole::MagnifierHost);
 				magnifierChild = windowService.Handle(Inkeys::Window::WindowRole::MagnifierChild);
-				freeze_window = windowService.Handle(Inkeys::Window::WindowRole::Freeze);
 				drawpad_window = createdDrawpadHwnd->load(std::memory_order_acquire);
 				floating_window = windowService.Handle(Inkeys::Window::WindowRole::Bar);
 				setting_window = windowService.Handle(Inkeys::Window::WindowRole::Setting);
@@ -4230,11 +4369,11 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 		// Draw3 只附着 Window Service 已创建的 HWND；样式变更仍回到 owner thread。
 		Inkeys::Drawing::Draw3::HostStyleCallbacks draw3StyleCallbacks{
 			&windowService,
-			[](void* context, DWORD setMask, DWORD clearMask) -> bool
+			[](void* context, HWND primary, DWORD setMask, DWORD clearMask) -> bool
 			{
 				auto* service = static_cast<Inkeys::Window::Service*>(context);
-				return service && service->SetExtendedStyleFlags(
-					Inkeys::Window::WindowRole::Drawpad, setMask, clearMask);
+				return service && primary == service->Handle(Inkeys::Window::WindowRole::Drawpad) &&
+					service->SetExtendedStyleFlags(Inkeys::Window::WindowRole::Drawpad, setMask, clearMask);
 			}
 		};
 		Inkeys::Drawing::Draw3::HostStartOptions draw3StartOptions{};
@@ -4336,11 +4475,6 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 				if (config.SetWhiteboardThemeDefault(theme.backgroundRgb, static_cast<std::uint32_t>(theme.pattern)))
 					Inkeys::UI::Setting::RequestConfigWrite(); // 仅冻结载荷入已有 FIFO，不在绘制线程执行文件 I/O。
 			},
-			[](void*, const Inkeys::Drawing::Draw3::WhiteboardViewportSample& sample) noexcept
-			{
-				// 绘制线程直达 Whiteboard 的无锁视口通道；Draw3 归属或模块未初始化时为空操作。
-				Inkeys::UI::Whiteboard::PublishCanvasViewport(sample);
-			}
 		};
 		// 自动在 Win7 上会尝试 Win7Dwm，Host 内 Win7Dwm → ULW 都失败时与手选 Win7Dwm 一样重建窗口链再以 ULW 重试。
 		const IdtSysVersionStruct draw3WindowsVersion = GetWindowsVersion();
@@ -4373,24 +4507,6 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 		}
 		ReportStartupMilestoneForManualTest(
 			Inkeys::Startup::Milestone::SettingReady);
-		if (whiteboardFeatureEnabled && !Inkeys::UI::Whiteboard::Initialize({
-			[] { RequestWhiteboardPreviousPage(); },
-			[] { RequestWhiteboardNextPage(); },
-			[] { RequestWhiteboardActive(false); },
-			[](std::uint32_t rgb, int pattern, std::uint64_t generation, int page) { RequestWhiteboardTheme(rgb, pattern, generation, page); },
-			}))
-		{
-			SetOffSignal(1);
-			Inkeys::Log::Critical(Inkeys::Log::Module::Main, "Whiteboard 渲染客户端初始化失败");
-			PublishFatalStartupFailure(0xD401u,
-				L"白板界面初始化失败，程序无法继续启动。");
-			Inkeys::UI::Setting::Shutdown();
-			Inkeys::Drawing::Draw3::StopProduct();
-			windowService.StopAndJoin();
-			Inkeys::UI::RenderPipeline::Shutdown();
-			return 1;
-		}
-		// 发布前临时跳过白板 UI 初始化，但仍完成既有启动进度契约。
 		ReportStartupMilestoneForManualTest(
 			Inkeys::Startup::Milestone::WhiteboardReady);
 		// Host 启动会清空桥接队列；首帧前重新发布当前 UI 状态。
@@ -4402,7 +4518,6 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 			Inkeys::Log::Critical(Inkeys::Log::Module::Main, "Draw3 首帧准备失败");
 			PublishFatalStartupFailure(0xD202u,
 				L"Draw3 首帧提交失败，程序无法继续启动。");
-			if (whiteboardFeatureEnabled) Inkeys::UI::Whiteboard::Shutdown();
 			Inkeys::Drawing::Draw3::StopProduct();
 			windowService.StopAndJoin();
 			Inkeys::UI::RenderPipeline::Shutdown();
@@ -4419,37 +4534,21 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 			{
 				// observer 不同步反调 Window Service，只向 Preview owner 异步 post。
 				Inkeys::UI::StartupPreview::RevalidateTopmost();
+				// 首帧后的同步刷新失败时，由之后首次成功的周期或异步刷新补报一次里程碑。
+				if (initialTopmostMilestonePending.exchange(false, std::memory_order_acq_rel))
+					(void)Inkeys::Startup::Report(Inkeys::Startup::Milestone::InitialTopmostRefresh);
 			});
-		if (windowService.RequestTopmostRefresh())
+		if (windowService.RequestTopmostRefresh(Inkeys::Window::RootRaiseTrigger::FirstFrame))
 			ReportStartupMilestoneForManualTest(
 				Inkeys::Startup::Milestone::InitialTopmostRefresh);
 		else
 		{
-			SetOffSignal(1);
-			windowService.SetTopmostRefreshObserver({});
-			PublishFatalStartupFailure(0xD102u,
-				L"窗口层级初始化失败，程序无法继续启动。");
-			if (whiteboardFeatureEnabled) Inkeys::UI::Whiteboard::Shutdown();
-			Inkeys::UI::Setting::Shutdown();
-			Inkeys::Drawing::Draw3::StopProduct();
-			windowService.StopAndJoin();
-			Inkeys::UI::RenderPipeline::Shutdown();
-			return 1;
+			// 根置顶失败不阻止启动：原因已由窗口线程记入 [WindowTopmost]，交给周期刷新重试。
+			initialTopmostMilestonePending.store(true, std::memory_order_release);
+			Inkeys::Log::Warn(Inkeys::Log::Module::Window, "首帧后的窗口根置顶刷新未完成，继续启动");
 		}
 
-		if (!Inkeys::UI::SelectionOverlay::Acquire())
-		{
-			// 与窗口层级失败同序退场；Acquire 失败时未进入 running，无需 Release。
-			SetOffSignal(1);
-			windowService.SetTopmostRefreshObserver({});
-			PublishFatalStartupFailure(0xB003u, L"图形编辑表面初始化失败。");
-			if (whiteboardFeatureEnabled) Inkeys::UI::Whiteboard::Shutdown();
-			Inkeys::UI::Setting::Shutdown();
-			Inkeys::Drawing::Draw3::StopProduct();
-			windowService.StopAndJoin();
-			Inkeys::UI::RenderPipeline::Shutdown();
-			return 1;
-		}
+		Inkeys::Drawing::Draw3::SetShapeUiRefreshCallback(ShapeSnapshotPublished, nullptr);
 		Inkeys::Log::Info(Inkeys::Log::Module::Main, "窗口初始化完成");
 	}
 	// Draw3 Host 已初始化唯一 RTS producer；不再启动 Draw2 RTS/速度线程。
@@ -4458,14 +4557,12 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 
 	jthread topWindowThread;
 	jthread ui3InitializationThread;
-	jthread freezeFrameThread;
 	jthread stateMonitoringThread;
 	if (!isolatedStartupFailure)
 	{
 		topWindowThread = jthread(TopWindow);
 		ui3InitializationThread = jthread([startupPlacement]()
 			{ Inkeys::UI::Bar::Initialization(startupPlacement); });
-		freezeFrameThread = jthread(FreezeFrameWindow);
 		stateMonitoringThread = jthread(StateMonitoring);
 	}
 	else if (Inkeys::Shutdown::IsAuthorizedStartupFailure(
@@ -4497,7 +4594,8 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 	bool watchdogStarted = false;
 	while (!offSignal)
 	{
-		this_thread::sleep_for(chrono::milliseconds(100));
+		Inkeys::Drawing::Draw3::ServiceInputOwnerRequests(chrono::milliseconds(100), [] { return offSignal.load() != 0; });
+		SubmitShapeToolRestore();
 		// Bar 可能异步发布 B001/B002；先接受退场意图，再进入配置写回等业务工作。
 		const bool startupFailed = Inkeys::Startup::ActiveSnapshot().failed;
 		if (offSignal || startupFailed) Inkeys::Drawing::Draw3::CancelInkRecoveryPrompts();
@@ -4637,11 +4735,8 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 	// Preview 先停止接收 render callback，再注销并销毁 owner HWND。
 	{ ShutdownTrace::Scope trace("main-topmost-observer"); Inkeys::Window::GetService().SetTopmostRefreshObserver({}); }
 	{ ShutdownTrace::Scope trace("main-startup-preview"); Inkeys::UI::StartupPreview::Stop(); }
-	// 当前对象编辑先注销输入和共享渲染，随后才停止画布和窗口 owner。
-	{ ShutdownTrace::Scope trace("main-selection-overlay"); Inkeys::UI::SelectionOverlay::Release(); }
-	if (whiteboardFeatureEnabled) { ShutdownTrace::Scope trace("main-whiteboard"); Inkeys::UI::Whiteboard::Shutdown(); }
+	Inkeys::Drawing::Draw3::SetShapeUiRefreshCallback(nullptr, nullptr);
 	if (ui3InitializationThread.joinable()) { ShutdownTrace::Scope trace("main-join-ui3-initialization"); ui3InitializationThread.join(); }
-	if (freezeFrameThread.joinable()) { ShutdownTrace::Scope trace("main-join-freeze"); freezeFrameThread.join(); }
 	if (stateMonitoringThread.joinable()) { ShutdownTrace::Scope trace("main-join-state"); stateMonitoringThread.join(); }
 	if (magnifierThread.joinable()) { ShutdownTrace::Scope trace("main-join-magnifier"); magnifierThread.join(); }
 	if (pptLinkageThread.joinable()) { ShutdownTrace::Scope trace("main-join-ppt"); pptLinkageThread.join(); }
@@ -4668,7 +4763,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 		int WaitingCount = 0;
 		for (; WaitingCount < 20; WaitingCount++)
 		{
-			if (!GetStatus("FreezeFrameWindow") && !GetStatus("NetUpdate") && !GetStatus("PPTLinkageMain")) break;
+			if (!GetStatus("NetUpdate") && !GetStatus("PPTLinkageMain")) break;
 			this_thread::sleep_for(chrono::milliseconds(500));
 		}
 		if (WaitingCount >= 20) Inkeys::Log::Warn(Inkeys::Log::Module::Main, "结束函数线程超时并强制结束线程");

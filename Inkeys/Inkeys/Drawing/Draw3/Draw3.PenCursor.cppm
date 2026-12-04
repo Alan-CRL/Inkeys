@@ -6,7 +6,7 @@
 
 #include "Draw3.SpeedEraser.h"
 #include "Draw3.EraserCursor.h"
-#include "Draw3.CursorSettings.h"
+#include "Draw3.Bridge.h"
 
 #include <atomic>
 #include <cstdint>
@@ -62,6 +62,9 @@ export namespace Inkeys::Drawing::Draw3
 		Mouse,
 		Touch
 	};
+
+	CursorPresentation ResolveCursorPresentation(Bridge::Workspace workspace, bool selectionMode,
+		DrawingCursorPointerAuthority owner, bool mouseDragging) noexcept;
 
 	// RTS 或窗口线程发布的单个指针最新状态。
 	struct DrawingCursorSample
@@ -196,7 +199,7 @@ export namespace Inkeys::Drawing::Draw3
 		bool translucentInkCursorEnabled = false,
 		bool mouseUsesSystemCursor = true,
 		const CursorSettings* productSettings = nullptr,
-		bool penIconAllowed = false, float dpiScale = 1.0f) noexcept;
+		bool penIconAllowed = false, float dpiScale = 1.0f, bool canvasMouseArrow = false) noexcept;
 	// Laser 的 Pen/Mouse Hover 都显示发光点，Contact 笔尖由活动 contact 独立生成。
 	DrawingCursorVisual ResolveLaserDrawingCursorVisual(
 		const DrawingCursorSample& penSample,
@@ -294,6 +297,9 @@ export namespace Inkeys::Drawing::Draw3
 	// 计算包含 1px AA 和 shader quad padding 的画布内脏区。
 	RECT DrawingCursorVisualBounds(const DrawingCursorVisual& visual,
 		int canvasWidth, int canvasHeight) noexcept;
+	// 以单个橡皮的烘焙档和当前可见范围确定层块容量。
+	SIZE ResolveEraserCursorLayerCapacity(const DrawingCursorAppearance& appearance,
+		SIZE visibleExtent, SIZE current = {}) noexcept;
 	bool AreDrawingCursorVisualsEquivalent(
 		const DrawingCursorVisual& left, const DrawingCursorVisual& right) noexcept;
 }

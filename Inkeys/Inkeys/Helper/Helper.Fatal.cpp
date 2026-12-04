@@ -116,7 +116,6 @@ namespace Inkeys::Fatal
 		case Reason::Draw3PresentFailures: return "Draw3PresentFailures";
 		case Reason::UiDeviceRecovery: return "UiDeviceRecovery";
 		case Reason::UiClientFailures: return "UiClientFailures";
-		case Reason::FreezeFailures: return "FreezeFailures";
 		case Reason::ThreadHang: return "ThreadHang";
 		case Reason::CrtAbort: return "CrtAbort";
 		case Reason::CrtInvalidParameter: return "CrtInvalidParameter";

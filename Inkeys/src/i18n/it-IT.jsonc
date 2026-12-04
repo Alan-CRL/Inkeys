@@ -472,6 +472,24 @@
         }
       }
     },
+    "Storage":
+    {
+      "N": "Archiviazione",
+      "CacheSection": "Cache della tela",
+      "Tier":
+      {
+        "N": "Livello della cache",
+        "Auto": "Automatico",
+        "Low": "Basso",
+        "Medium": "Medio",
+        "High": "Alto",
+        "Custom": "Personalizzato"
+      },
+      "Undo": "Cache di annullamento",
+      "Composition": "Cache di composizione",
+      "E": "Una cache più grande rende più fluidi il cambio di pagina, lo spostamento e l’annullamento, ma usa più memoria video.",
+      "Unit": "MB"
+    },
     "Logs":
     {
       "OutputSection": "Output dei registri",
@@ -1037,7 +1055,6 @@
     {
       "DesktopSection": "Desktop",
       "PptSection": "Presentazione",
-      "WhiteboardSection": "Lavagna",
       "StartupE": "Imposta dove compare la barra al prossimo avvio. La barra superiore centrata è solo una posizione iniziale e non si aggancia.",
       "TypeBottomBar": "Barra inferiore centrata",
       "TypeTopBar": "Barra superiore centrata",
@@ -1050,8 +1067,6 @@
       "FloatBottomCenter": "In basso al centro",
       "PptAutoDock": "Passa alla barra inferiore centrata all’avvio della presentazione",
       "PptAutoDockE": "Se prima la barra si trova in uno stato selezionato, all’avvio della presentazione diventa una barra inferiore centrata ed espansa e al termine viene ripristinata.",
-      "WhiteboardAutoDock": "Passa alla barra inferiore centrata all’ingresso nella lavagna",
-      "WhiteboardAutoDockE": "Se prima la barra si trova in uno stato selezionato, all’ingresso nella lavagna diventa una barra inferiore centrata ed espansa e all’uscita viene ripristinata.",
       "StateBottom": "Stato barra inferiore",
       "StateBottomFolded": "Stato barra inferiore (compressa)",
       "StateFloating": "Stato finestra mobile",
@@ -1647,6 +1662,12 @@
         "ConfirmWildPointer": "Accede subito a un puntatore non valido facendo arrestare l'app, poi gestita secondo l'opzione attuale. Continuare?",
         "ConfirmDraw3Fatal": "Fa generare al thread di disegno un errore fatale e lo arresta; l'app viene poi gestita secondo l'opzione attuale. Continuare?",
         "ConfirmUiHang": "Blocca il thread dell'interfaccia per 20 secondi; dopo circa 15 secondi si applica l'opzione attuale. Continuare?"
+      },
+      "WindowSnapshot":
+      {
+        "N": "Istantanea delle finestre",
+        "Record": "Registra istantanea delle finestre",
+        "Pending": "Registrazione tra 5 secondi"
       },
       "ConsoleSection": "Output del registro di debug",
       "CanvasInformation": "Informazioni di inizializzazione della tela",

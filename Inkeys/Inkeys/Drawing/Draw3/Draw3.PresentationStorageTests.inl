@@ -416,26 +416,33 @@
 			test.Check(PptTestHasStroke(slot.document->PageAt(0), 20.0f) &&
 				runtime.history.LastVisibleItem() && !runtime.intervalOrdinal && !state.previousIntervalOnDisk &&
 				state.Dirty() && runtime.clearRedoContinuation, "disk Clear undo restores ink and its successor redo branch");
-			test.Check(!CanEvictPresentationCpuSlot(slot), "undo Clear redo branch still protects the slot");
-			runtime.clearRedoContinuation.reset();
-			runtime.clearRedoAvailable = false;
+			EvictPresentationCpuSlot(slot);
+			test.Check(state.residency == PresentationPageResidency::Resident &&
+				runtime.clearRedoContinuation, "unconfirmed post-undo ink and redo remain resident");
 
 			fault.throwSaveRevision = state.revision;
-			test.Require(SavePresentationSlot(DocumentSlotRefs(slot)), "attempt dirty post-undo page save");
+			SavePresentationForUnload(DocumentSlotRefs(slot));
+			test.Require(state.pendingWrites == 1, "attempt dirty post-undo page save");
 			const auto failed = PptTestTake(test, store);
 			test.Check(failed.result == PagedInkResult::Failed && failed.error == PagedInkError::Exception,
 				"real worker settles the injected write failure");
 			CompletePresentationPageSave(DocumentSlotRefs(slot), failed, true);
 			store.Drain();
 			test.Check(!store.Take() && state.Dirty() && !state.pendingWrites &&
-				!IsPresentationSlotDurable(DocumentSlotRefs(slot)) && !CanEvictPresentationCpuSlot(slot) &&
+				!IsPresentationSlotDurable(DocumentSlotRefs(slot)) &&
+				PresentationUnloadDecision(state, runtime, false, true, store.FileState()) == PageUnloadResult::KeepWriteFailed &&
 				PptTestHasStroke(slot.document->PageAt(0), 20.0f),
 				"failed write never auto-retries, cannot evict and keeps the restored ink");
 			fault.throwSaveRevision = 0;
 			test.Require(SavePresentationSlot(DocumentSlotRefs(slot)), "next natural save retries the dirty page");
 			PptTestFinishSaves(test, slot);
-			test.Check(IsPresentationSlotDurable(DocumentSlotRefs(slot)) && CanEvictPresentationCpuSlot(slot),
-				"the slot becomes evictable only after a later natural save durably confirms it");
+			test.Check(IsPresentationSlotDurable(DocumentSlotRefs(slot)) && runtime.clearRedoContinuation &&
+				PresentationUnloadDecision(state, runtime, false, true, store.FileState()) == PageUnloadResult::Unload,
+				"a later full confirmation allows eviction with the Clear redo branch");
+			auto evicted = slot;
+			EvictPresentationCpuSlot(evicted);
+			test.Check(evicted.presentationPages[0].residency == PresentationPageResidency::Cold &&
+				!evicted.pageRuntimeStates[0].clearRedoContinuation, "the cold shell releases the Clear redo branch");
 
 			PptTestAppendInk(test, *slot.document->PageAt(0), runtime, 30.0f);
 			++state.revision;
@@ -458,6 +465,145 @@
 				"cold load of the canonical post-undo page cannot decrease its boundary generation");
 		}
 
+		void CheckPresentationColdFlips(PptStorageTest& test, const PptStorageTestRoot& root)
+		{
+			auto target = PptTestTarget(0xD3, {101, 102});
+			const auto workspace = PptTestGuid(0x96);
+			PagedInkStore store(PptTestStoreOptions(root, target, workspace));
+			PptTestWrite(test, store, PptTestPage(0x97, 0, 101, 10.f), 11);
+			PptTestWrite(test, store, PptTestPage(0x98, 1, 102, 20.f), 11);
+			auto slot = PptTestInstall(test, store, PptTestLoad(test, store, 0, 11), target, workspace);
+			auto active = DocumentSlotRefs(slot);
+			auto& runtime = slot.pageRuntimeStates[0];
+			uint64_t token = 100;
+			const auto allocate = [&] { return ++token; };
+			auto page = FindPresentationPage(active, PptTestGuid(0x97));
+			auto prefix = CaptureCanvasTail(*page->page, runtime, 0, 101);
+			test.Require(prefix && ApplyCanvasClearDocument(*slot.document, 0, runtime,
+				Bridge::Workspace::Presentation, allocate, {}), "set the latest Clear boundary");
+			CommitPresentationClear(active, std::move(*prefix));
+			PptTestFinishSaves(test, slot);
+			PptTestAppendInk(test, *page->page, runtime, 30.f);
+			++page->storage->revision;
+			SavePresentationForUnload(active, 1);
+			active.currentPageIndex = target.pageIndex = 1;
+			active.target->pageIndex = 1;
+			active.target->slideId = 102;
+			++active.target->targetRevision;
+			EvictPresentationPages(active, true);
+			test.Check(page->storage->residency == PresentationPageResidency::Resident &&
+				PptTestHasStroke(page->page, 30.f), "the unconfirmed neighbor survives the flip to B");
+			PptTestFinishSaves(test, slot);
+			EvictPresentationPages(active, true);
+			test.Require(page->storage->residency == PresentationPageResidency::Cold &&
+				PptTestHasStroke(slot.document->PageAt(1), 20.f), "only confirmed A is evicted");
+			// A 移入保留页、再回到正常页。两次都从真实冷壳开始，写回后从文件验证 Clear 两侧。
+			DrawingDocumentSlot source, isolated;
+			PresentationParkedSlots parked;
+			std::optional<Bridge::PresentationKey> key{target.key};
+			Bridge::Workspace workspaceKind = Bridge::Workspace::Presentation;
+			uint64_t nextGeneration = 12;
+			const auto reorder = [&](const Bridge::PresentationTarget& next, bool retained)
+			{
+				PresentationTopologyReads reads;
+				const auto apply = [&]
+				{
+					return SwitchPresentationCpuSlot(workspaceKind, key, active, source, isolated, parked,
+						nextGeneration, next, allocate,
+						[&](ActivePresentationSlotRefs prior, const Bridge::PresentationTarget& requested,
+							std::optional<DrawingDocumentSlot>& replacement)
+						{
+							replacement = RebindStablePresentationTopology(prior, requested, allocate, &reads);
+							return replacement.has_value();
+						});
+				};
+				const auto previousTarget = *active.target;
+				const auto pending = apply();
+				test.Require(!pending.accepted && !pending.topologyConflict && *active.target == previousTarget,
+					"cold metadata waits for its page without publishing a conflict or partial topology");
+				auto receipt = PptTestTake(test, store);
+				if (retained)
+				{
+					const auto originalBytes = PptTestReadBytes(store.FilePath());
+					test.Require(originalBytes && receipt.result == PagedInkResult::Succeeded && receipt.snapshot &&
+						PptTestHasStroke(*receipt.snapshot, 30.f) && receipt.snapshot->operations.size() == 3,
+						"capture a real topology read and the original file before failure injection");
+					// 从真实终态注入一个缺尾笔的部分页，随后再送回已取消代次的完整终态。
+					auto stale = receipt;
+					receipt.readDegraded = receipt.tailReadDegraded = true;
+					receipt.tailSkippedBlocks = 1;
+					receipt.snapshot->strokes.clear();
+					receipt.snapshot->operations.pop_back();
+					test.Require(reads.Settle(std::move(receipt)) && !apply().accepted && reads.rejected &&
+						*active.target == previousTarget && !page->storage->Dirty() &&
+						page->storage->residency == PresentationPageResidency::Cold && active.retainedSlides.empty(),
+						"a partial topology read cannot replace the old lane or dirty the cold page");
+					reads.Reset();
+					test.Require(!apply().accepted && !reads.Settle(std::move(stale)) && reads.pending == 1 &&
+						*active.target == previousTarget && PptTestReadBytes(store.FilePath()) == originalBytes,
+						"replaying a canceled read cannot finish the retry or change the real file");
+					receipt = PptTestTake(test, store);
+				}
+				test.Require(receipt.identity.kind == PagedInkRequestKind::Load &&
+					receipt.identity.pageGuid == PptTestGuid(0x97) && reads.Settle(std::move(receipt)),
+					"only A is read by GUID for the topology change");
+				test.Require(apply().accepted && *active.target == next && SavePresentationSlot(active),
+					"reorder commits with the hydrated page and queues the metadata rewrite");
+				PptTestFinishSaves(test, slot);
+				const auto saved = PptTestLoad(test, store, 0, slot.slotGeneration);
+				const auto* rewritten = PptTestFindPage(saved, 0x97);
+				const auto index = retained ? 2u : 0u;
+				test.Require(rewritten && rewritten->metadata.pageIndex == index && rewritten->metadata.pageNumber == index + 1 &&
+					rewritten->metadata.slideId == 101 && (rewritten->metadata.pageState == 1) == retained &&
+					rewritten->confirmedBoundary && rewritten->snapshot && PptTestHasStroke(*rewritten->snapshot, 30.f) &&
+					rewritten->snapshot->operations.size() == 3 &&
+					std::holds_alternative<Draw3UInkClearSnapshot>(rewritten->snapshot->operations[1]),
+					"rewritten page keeps its identity, Clear and tail ink on disk");
+				const auto* prefixStroke = std::get_if<Draw3UInkStrokeSnapshot>(&rewritten->snapshot->operations.front());
+				test.Require(prefixStroke && prefixStroke->points.size() == 2 && prefixStroke->points.front().x == 10.f,
+					"metadata rewrite preserves the ink before Clear");
+				SavePresentationForUnload(active, active.currentPageIndex);
+				PptTestFinishSaves(test, slot);
+				EvictPresentationPages(active, true);
+				page = FindPresentationPage(active, PptTestGuid(0x97));
+				test.Require(page && page->storage->residency == PresentationPageResidency::Cold,
+					"the confirmed rewritten page can become cold again");
+			};
+			auto shortened = PptTestTarget(0xD3, {102});
+			shortened.targetRevision = active.target->targetRevision + 1;
+			auto restored = *active.target;
+			restored.targetRevision = shortened.targetRevision + 1;
+			reorder(shortened, true);
+			reorder(restored, false);
+			// 让 B 保持未确认，随后装回 A 必须完全不触碰 B。
+			PptTestAppendInk(test, *slot.document->PageAt(1), slot.pageRuntimeStates[1], 40.f);
+			++slot.presentationPages[1].revision;
+			active.currentPageIndex = active.target->pageIndex = 0;
+			active.target->slideId = 101;
+			++active.target->targetRevision;
+			test.Require(BeginPresentationPageRead(active), "A to B to A starts only a GUID load");
+			const auto obsolete = PptTestTake(test, store);
+			CancelPresentationPageRead(active);
+			test.Check(CompletePresentationPageRead(active, obsolete, allocate) == PresentationReadSettlement::Stale &&
+				page->storage->residency == PresentationPageResidency::Cold, "leaving during load rejects its completion");
+			++active.target->sessionRevision;
+			test.Require(BeginPresentationPageRead(active), "new session submits its own read");
+			const auto actual = PptTestTake(test, store);
+			test.Check(CompletePresentationPageRead(active, obsolete, allocate) == PresentationReadSettlement::Stale &&
+				page->storage->residency == PresentationPageResidency::Loading, "late old A cannot settle the new A read");
+			test.Require(CompletePresentationPageRead(active, actual, allocate) == PresentationReadSettlement::Installed &&
+				slot.presentationPages[1].Dirty() && slot.pageRuntimeStates[1].history.Items().size() == 2 &&
+				PptTestHasStroke(slot.document->PageAt(0), 30.f) && !page->runtime->history.LastRedoItem() &&
+				!page->runtime->clearRedoContinuation && page->runtime->history.UndoLastVisible().has_value(),
+				"cold A has stroke undo and no old redo while dirty B survives");
+			page->runtime->intervalLoadPending = true;
+			RequestPresentationPreviousInterval(active, *page);
+			const auto previous = PptTestTake(test, store);
+			test.Require(SettlePresentationPreviousInterval(active, *page, previous, allocate) &&
+				PptTestHasStroke(slot.document->PageAt(0), 10.f) && page->runtime->history.UndoLastVisible().has_value(),
+				"cold A restores its previous interval and can undo the original pen stroke");
+		}
+
 		void CheckPresentationReadDegradation(PptStorageTest& test, const PptStorageTestRoot& root)
 		{
 			const auto target = PptTestTarget(0xD2, { 102 });
@@ -469,13 +615,17 @@
 			PptTestWrite(test, store, page, 9);
 			const auto healthy = PptTestLoad(test, store, 0, 9);
 			auto clean = PptTestInstall(test, store, healthy, target, workspace);
-			test.Check(CanEvictPresentationCpuSlot(clean), "healthy confirmed lane can evict");
+			SavePresentationForUnload(DocumentSlotRefs(clean));
+			PptTestFinishSaves(test, clean);
+			EvictPresentationCpuSlot(clean);
+			test.Check(clean.presentationPages[0].residency == PresentationPageResidency::Cold,
+				"healthy confirmed page becomes a cold shell");
 			auto bytes = PptTestReadBytes(store.FilePath());
 			test.Require(bytes.has_value(), "read healthy file for a same-length damaged copy");
-			const auto firstKey = bytes->find("inkType");
-			const auto secondKey = firstKey == std::string::npos ? std::string::npos :
-				bytes->find("inkType", firstKey + 1);
-			test.Require(secondKey != std::string::npos, "locate a second encoded ink block");
+			// 卸载前的 Full 已追加一份双笔完整记录，worker 的索引指向最后一份。
+			const auto secondKey = bytes->rfind("inkType");
+			test.Require(secondKey != std::string::npos && bytes->find("inkType") < secondKey,
+				"locate the second encoded ink block in the latest full record");
 			(*bytes)[secondKey] = 'X';
 			fault.readPath = root.path + L"\\partial.uink";
 			test.Require(PptTestWriteBytes(fault.readPath, *bytes), "write the bounded read-degradation fixture");
@@ -485,7 +635,9 @@
 				damaged->tailSkippedBlocks == 1, "real read reports a displayable partial page");
 			auto active = PptTestInstall(test, store, partial, target, workspace);
 			test.Check(active.presentationPages[0].degraded && PptTestHasStroke(active.document->PageAt(0), 10.0f) &&
-				IsPresentationSlotDurable(DocumentSlotRefs(active)) && !CanEvictPresentationCpuSlot(active) &&
+				IsPresentationSlotDurable(DocumentSlotRefs(active)) &&
+				PresentationUnloadDecision(active.presentationPages[0], active.pageRuntimeStates[0], false, true,
+					store.FileState()) == PageUnloadResult::KeepWriteFailed &&
 				!store.FileState().sealed, "degraded confirmed page displays intact ink and blocks eviction");
 		}
 	}
@@ -497,6 +649,7 @@
 		{
 			PptStorageTestRoot root(test);
 			CheckPresentationClearAndEviction(test, root);
+			CheckPresentationColdFlips(test, root);
 			CheckPresentationReadDegradation(test, root);
 			const auto activeTarget = PptTestTarget(0xA1, { 101 });
 			const auto parkedTarget = PptTestTarget(0xB1, { 101 });
@@ -1210,7 +1363,7 @@
 				wire.document->canvases.size() == 4,
 				"overlapping lane indices share one Workspace and file");
 
-			// 后续场景修改使两个 lane 在来回切换测试中都继续常驻。
+			// 两个 lane 的第 0 页修订均高于确认值，往返时须保留这两页的内存副本。
 			++activeSlot.presentationPages[0].revision;
 			++old.presentationPages[0].revision;
 			const auto stableWorkspaceGuid = document->WorkspaceGuid().Bytes();
@@ -1433,14 +1586,16 @@
 				[&](auto*) { earlyReady = true; }) && !earlyReady,
 				"retired empty lane never fabricates initialization or ready before verified new-target Load");
 
-			// 页序 lane 已被释放后，磁盘只含稀疏页，不能靠记录数量推断旧拓扑。
+			// 页序 lane 的非空页卸载后，仍须用保留的拓扑区分页数冲突；磁盘只含稀疏页。
 			PresentationParkedSlots coldSlots;
 			auto& knownFallback = coldSlots[LaneFor(fallback)];
 			knownFallback = PptTestInstall(test, store, PptTestLoad(test, store, 1, 77),
 				fallback, workspaceGuid);
-			test.Require(CanEvictPresentationCpuSlot(knownFallback), "durable fallback lane can be evicted");
+			SavePresentationForUnload(DocumentSlotRefs(knownFallback));
+			PptTestFinishSaves(test, knownFallback);
 			EvictPresentationCpuSlot(knownFallback);
-			test.Check(!knownFallback.document && knownFallback.presentationTarget &&
+			test.Check(knownFallback.document && knownFallback.presentationTarget &&
+				knownFallback.presentationPages[0].residency == PresentationPageResidency::Cold &&
 				knownFallback.presentationTarget->totalPages == fallback.totalPages,
 				"fallback eviction records the last trusted page count");
 			DrawingDocumentSlot exitingDesktop, reentering;
@@ -1457,13 +1612,13 @@
 				"changed fallback count stays protected after eviction and before any cold projection");
 			const auto reenter = SwitchPresentationCpuSlot(reenteringWorkspace, reenteringKey,
 				DocumentSlotRefs(reentering), exitingDesktop, isolated, coldSlots, newGeneration, fallback, allocate);
-			test.Require(reenter.accepted && reentering.slotGeneration == 78 && !reentering.persistenceInitialized,
-				"unchanged fallback count creates a fresh unresolved generation");
-			reentering.presentationStore = &store;
-			const auto coldLoad = PptTestLoad(test, store, 1, reentering.slotGeneration);
-			auto coldCandidate = MaterializePresentationSlot(coldLoad, fallback, InkGuid(workspaceGuid.Bytes()), allocate);
-			test.Require(coldCandidate && InstallLoadedPresentationSlot(DocumentSlotRefs(reentering),
-				std::move(*coldCandidate)), "re-enter evicted lane with a real cold load");
+			test.Require(reenter.accepted && reentering.slotGeneration == 77 && reentering.persistenceInitialized,
+				"unchanged fallback count keeps the lane generation and current-page shell");
+			auto coldSlot = DocumentSlotRefs(reentering);
+			test.Require(BeginPresentationPageRead(coldSlot), "submit single-page cold load");
+			const auto coldLoad = PptTestTake(test, store);
+			test.Require(CompletePresentationPageRead(coldSlot, coldLoad, allocate) ==
+				PresentationReadSettlement::Installed, "re-enter evicted lane with a real single-page load");
 			test.Check(reentering.document->PageAt(0)->PageGuid().Bytes() == oldPageGuid &&
 				PptTestHasStroke(reentering.document->PageAt(0), 10.0f),
 				"same-count fallback projection restores the original GUID and ink after eviction");

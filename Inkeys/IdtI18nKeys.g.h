@@ -475,6 +475,24 @@ inline constexpr struct I18nKeyRoot
                 } SaveTime{};
             } CanvasSave{};
         } Configuration{};
+        struct Node__SettingsUI__Storage
+        {
+            const char* N = "SettingsUI/Storage/N";
+            const char* CacheSection = "SettingsUI/Storage/CacheSection";
+            struct Node__SettingsUI__Storage__Tier
+            {
+                const char* N = "SettingsUI/Storage/Tier/N";
+                const char* Auto = "SettingsUI/Storage/Tier/Auto";
+                const char* Low = "SettingsUI/Storage/Tier/Low";
+                const char* Medium = "SettingsUI/Storage/Tier/Medium";
+                const char* High = "SettingsUI/Storage/Tier/High";
+                const char* Custom = "SettingsUI/Storage/Tier/Custom";
+            } Tier{};
+            const char* Undo = "SettingsUI/Storage/Undo";
+            const char* Composition = "SettingsUI/Storage/Composition";
+            const char* E = "SettingsUI/Storage/E";
+            const char* Unit = "SettingsUI/Storage/Unit";
+        } Storage{};
         struct Node__SettingsUI__Logs
         {
             const char* OutputSection = "SettingsUI/Logs/OutputSection";
@@ -1040,7 +1058,6 @@ inline constexpr struct I18nKeyRoot
         {
             const char* DesktopSection = "SettingsUI/Position/DesktopSection";
             const char* PptSection = "SettingsUI/Position/PptSection";
-            const char* WhiteboardSection = "SettingsUI/Position/WhiteboardSection";
             const char* StartupE = "SettingsUI/Position/StartupE";
             const char* TypeBottomBar = "SettingsUI/Position/TypeBottomBar";
             const char* TypeTopBar = "SettingsUI/Position/TypeTopBar";
@@ -1053,8 +1070,6 @@ inline constexpr struct I18nKeyRoot
             const char* FloatBottomCenter = "SettingsUI/Position/FloatBottomCenter";
             const char* PptAutoDock = "SettingsUI/Position/PptAutoDock";
             const char* PptAutoDockE = "SettingsUI/Position/PptAutoDockE";
-            const char* WhiteboardAutoDock = "SettingsUI/Position/WhiteboardAutoDock";
-            const char* WhiteboardAutoDockE = "SettingsUI/Position/WhiteboardAutoDockE";
             const char* StateBottom = "SettingsUI/Position/StateBottom";
             const char* StateBottomFolded = "SettingsUI/Position/StateBottomFolded";
             const char* StateFloating = "SettingsUI/Position/StateFloating";
@@ -1651,6 +1666,12 @@ inline constexpr struct I18nKeyRoot
                 const char* ConfirmDraw3Fatal = "SettingsUI/DebugSoftware/CrashTest/ConfirmDraw3Fatal";
                 const char* ConfirmUiHang = "SettingsUI/DebugSoftware/CrashTest/ConfirmUiHang";
             } CrashTest{};
+            struct Node__SettingsUI__DebugSoftware__WindowSnapshot
+            {
+                const char* N = "SettingsUI/DebugSoftware/WindowSnapshot/N";
+                const char* Record = "SettingsUI/DebugSoftware/WindowSnapshot/Record";
+                const char* Pending = "SettingsUI/DebugSoftware/WindowSnapshot/Pending";
+            } WindowSnapshot{};
             const char* ConsoleSection = "SettingsUI/DebugSoftware/ConsoleSection";
             const char* CanvasInformation = "SettingsUI/DebugSoftware/CanvasInformation";
             const char* PresentationFallback = "SettingsUI/DebugSoftware/PresentationFallback";

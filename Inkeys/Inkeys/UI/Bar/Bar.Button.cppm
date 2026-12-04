@@ -7,6 +7,8 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <unordered_map>
@@ -54,6 +56,7 @@ public:
 	// 产品元数据留在主栏；通用视觉与共享状态指针由基类保持原拷贝语义。
 	BarButtonClass(const BarButtonClass& other)
 		: ButtonClass(other),
+		clickFunc(other.clickFunc),
 		baseSize(other.baseSize),
 		baseUserVisible(other.baseUserVisible),
 		preset(other.preset),
@@ -80,6 +83,8 @@ public:
 	bool TransitionContent(const wstring& iconResourceName, const wstring& label, bool immediateLabel = false);
 
 public:
+	std::function<void(BarUISetClass&)> clickFunc;
+
 	// 基准元数据由注册/Load更新；运行时有效值只由统一主栏投影提交。
 	IdtAtomic<ButtonSizeEnum> baseSize = ButtonSizeEnum::twoTwo;
 	IdtAtomic<bool> baseUserVisible = true;
@@ -150,10 +155,23 @@ namespace Inkeys::UI::Bar
 	using PanelLayoutRevisions = std::array<std::uint64_t, static_cast<std::size_t>(PanelListId::Count)>;
 }
 
+struct BarPresentationEnvironment
+{
+	bool whiteboard, presentation, hasContent, featureEnabled, separate, laserVisible;
+	bool freezeAvailable, freezeActive, freezeSupported, canvasDebugEnabled, canvasDebugVisual, settingsVisible;
+	bool whiteboardMinimized;
+	bool sceneHistoryKnown = false, canUndo = false, canRedo = false;
+};
+
 class BarButtonSetClass
 {
+	BarUISetClass& owner_;
+	std::optional<BarPresentationEnvironment> externalPresentation_;
+	std::mutex drawStyleMutex, eraserStyleMutex, geometryStyleMutex;
 	friend class BarGeometryAttributePanel;
+	friend class BarRenderLoopCoordinator;
 public:
+	explicit BarButtonSetClass(BarUISetClass& owner) : owner_(owner) {}
 	// 只保护基准、列表和有效投影/目标扫描；不跨窗口等待、面板Close或呈现。
 	mutable recursive_mutex presentationMutex;
 	BarButtonListClass buttonList;
@@ -183,14 +201,16 @@ bool RegisterButton(
 		void PresetInitialization();
 		void RefreshLocalizedText();
 		void RegisterBuiltInComponents();
-		void StateUpdate();
+		BarPresentationEnvironment ReadPresentationEnvironment() const;
+	void StateUpdate();
 		void StateUpdate(const StateModeClass& stateMode);
 		void PrepareMainPanels(const StateModeClass& stateMode);
 		void UpdateMainPresentation(const StateModeClass& stateMode);
 		vector<BarMainButtonLayoutEntry> MainLayoutSnapshot();
 		void ExecuteClearClick(bool doubleClickContinuation);
 
-		void Load();
+		static ButtonSizeEnum ToRuntimeSize(Inkeys::BarButtonSizeKind size);
+	void Load();
 		// Applied 只表示内存配置与主栏已更新；写盘由调用方经设置业务队列完成（渲染线程不得同步写盘）。
 		enum class ApplyResult { Applied, Unchanged, Stale };
 		Inkeys::UI::Bar::BarLayoutCatalog GetLayoutCatalog() const;
@@ -202,7 +222,7 @@ bool RegisterButton(
 			const Inkeys::UI::Bar::PanelLayoutValues& next);
 		void InitializeBarLayout();
 		bool ConsumeLayoutReload(std::optional<BarSizeMode> nextSize = std::nullopt);
-		void ReleaseRetiredLayoutInstances();
+		void ReleaseRetiredLayoutInstances(std::optional<std::uint64_t> expectedGeneration = std::nullopt);
 		bool IsActiveLayoutButton(const shared_ptr<BarButtonClass>& button, bool inMore) const;
 		// 每次实际重载布局递增；按下时记录命中冻结时刻的值，抬起时不一致则不执行动作。
 		[[nodiscard]] std::uint64_t LayoutGeneration() const noexcept { return layoutGeneration.load(std::memory_order_acquire); }
@@ -213,12 +233,12 @@ bool RegisterButton(
 	protected:
 		void UpdateDrawButtonStyle(const StateModeClass& stateMode, bool immediateLabel = false);
 		void UpdateWhiteboardButtonStyle(bool active, bool minimized, bool immediateLabel = false);
+		void LoadLayoutLocked(const Inkeys::UI::Bar::BarLayoutModel& model);
 		void ApplyMainPresentationLocked(const StateModeClass& stateMode, bool immediateLabel = false);
 		void UpdateEraserButtonStyle(const StateModeClass& stateMode, bool immediateLabel = false);
 		void UpdateGeometryButtonStyle(const StateModeClass& stateMode, bool immediateLabel = false);
 		void PresetHoming(const StateModeClass& stateMode);
 		static Inkeys::BarButtonSizeKind ToConfigSize(ButtonSizeEnum size);
-		static ButtonSizeEnum ToRuntimeSize(Inkeys::BarButtonSizeKind size);
 			// 交界分割线仅进运行时列表，不写回配置。
 			void AppendBoundaryDivider(
 				vector<shared_ptr<BarButtonClass>>& activeButtons,
@@ -272,24 +292,9 @@ namespace Inkeys::UI::Bar
 	bool StartButtonHoverVisual(BarButtonClass& button) noexcept;
 	bool StopButtonHoverVisual(BarButtonClass& button, bool immediate,
 		bool preserveVisual = false) noexcept;
-	void RetargetButtonInteractionVisual(BarButtonClass& button,
-		bool visible, bool enabled, bool selected,
-		double durationSeconds, std::optional<COLORREF> contentColor = std::nullopt,
-		bool iconVisible = true, std::optional<COLORREF> fillColorOverride = std::nullopt,
-		std::optional<COLORREF> frameColorOverride = std::nullopt) noexcept;
-	void RetargetFixedButtonVisual(const ButtonVisualParts& parts,
-		bool visible, bool enabled, bool selected, bool pressed, double duration,
-		std::optional<COLORREF> contentColor = std::nullopt, bool iconVisible = true,
-		std::optional<COLORREF> fillColor = std::nullopt,
-		std::optional<COLORREF> frameColor = std::nullopt) noexcept;
-	void ConfigureButtonVisualTargets(BarButtonClass& button,
-		ButtonVisualLayoutKind layoutKind, double durationSeconds,
-		double scale = 1.0, bool direct = false,
-		std::optional<double> iconHeightOverride = std::nullopt,
-		std::optional<double> fontTargetScale = std::nullopt);
 	void ConfigureButtonVisualTargets(UIRendering& renderer, BarButtonClass& button,
-		ButtonVisualLayoutKind layoutKind, double duration, double scale, bool direct,
-		std::optional<double> iconHeightOverride, std::optional<double> fontTargetScale);
+		ButtonVisualLayoutKind layoutKind, double duration, double scale = 1.0, bool direct = false,
+		std::optional<double> iconHeightOverride = std::nullopt, std::optional<double> fontTargetScale = std::nullopt);
 	[[nodiscard]] ButtonAnimationResult AdvanceButtonVisual(
 		BarButtonClass& button, const ButtonAnimationContext& frame,
 		UiWordClass* secondary = nullptr);

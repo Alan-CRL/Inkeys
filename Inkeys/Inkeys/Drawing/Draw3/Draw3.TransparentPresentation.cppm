@@ -5,6 +5,8 @@
 #endif
 
 #include <d3d11.h>
+#include <d2d1_1.h>
+#include <functional>
 #include <dxgi1_2.h>
 #include <cstdint>
 #include <memory>
@@ -16,22 +18,40 @@
 
 #include "../../Helper/FailedCleanupDeadline.h"
 #include "Draw3.CompositionClock.h"
+#include "Draw3.HiddenWindowTest.h"
 #include "Draw3.FrameOverlay.h"
+#include "Draw3.EnvironmentTarget.h"
+#include "Draw3.PresentationLayers.h"
 #include "Draw3.PresentationFallbackReport.h"
 
 export module Inkeys.Drawing.Draw3.transparent_presentation;
 
 import Inkeys.Drawing.Draw3.graphics_initialization;
 import Inkeys.Drawing.Draw3.renderer;
+import Inkeys.Drawing.Draw3.environments;
 
 export namespace Inkeys::Drawing::Draw3
 {
+	using Layers::LayerKind;
+	using Layers::LayerTile;
+	using Layers::LayerClock;
+	using Layers::LayerSleepLatch;
+	using Layers::LayerDebugFrames;
+	using Layers::CommittedLayer;
+	using Layers::PresentationLayer;
+	using Layers::SubmitResult;
+	using CursorTilePainter = std::function<bool(size_t)>;
+	using LayerPainter = std::function<HRESULT(LayerKind, size_t, ID2D1DeviceContext*, std::uint64_t)>;
+	int RunPresentationLayersTest();
+
 	// 自动候选：Win8+ 为 DComp/ULW；Win7（低于 6.2）为 DComp/DwmBlurBehind/ULW。手选 DwmBlurBehind 同样可用。
 	enum class TransparentPresentMode
 	{
 		UlwDirtyRect,
 		DirectCompositionVisualTree,
-		DwmBlurBehind
+		DwmBlurBehind,
+		OpaqueHwndFlip,
+		OpaqueWin7Sequential
 	};
 
 	inline constexpr TransparentPresentMode kPreferredTransparentPresentMode =
@@ -40,7 +60,7 @@ export namespace Inkeys::Drawing::Draw3
 	// ULW 主窗本身就是分层窗口，选择态改由它切换 WS_EX_TRANSPARENT 承担，不建辅助前置 presenter。
 	inline constexpr bool PresentModeUsesAuxiliarySelection(TransparentPresentMode mode) noexcept
 	{
-		return mode != TransparentPresentMode::UlwDirtyRect;
+		return mode == TransparentPresentMode::DwmBlurBehind || mode == TransparentPresentMode::DirectCompositionVisualTree;
 	}
 
 	enum class TransparentOutputTarget : std::uint8_t
@@ -62,7 +82,7 @@ export namespace Inkeys::Drawing::Draw3
 	};
 
 	using SetWindowStyleCallback = bool(*)(
-		void* context, DWORD setMask, DWORD clearMask);
+		void* context, HWND primary, DWORD setMask, DWORD clearMask);
 	struct TransparentPresentationCallbacks
 	{
 		void* context = nullptr;
@@ -100,6 +120,9 @@ export namespace Inkeys::Drawing::Draw3
 		bool enableWin7DwmCompositionAlign = true;
 		// 仅隐藏窗口测试：ULW 下仍建辅助 presenter，用无 DComp 的 WARP 环境覆盖 DComp/Win7Dwm 共用的辅助读回生命周期。
 		bool initializeAuxiliaryForUlw = false;
+		bool failWhiteboardHwndFlip = false; // 仅自检注入普通候选建链失败。
+		bool failWhiteboardComposition = false; // 白板自检的创建故障注入。
+		bool forceWhiteboardSequential = false;
 	};
 
 	// ULW 异步读回在帧开头/空闲前的完成结果：阻塞 Map 计入等待而非工作耗时。
@@ -190,6 +213,7 @@ export namespace Inkeys::Drawing::Draw3
 	const char* TransparentPresentModeName(TransparentPresentMode mode);
 	// 返回启动创建窗口前是否应预置 DComp 扩展样式。
 	bool ShouldPreconfigureNoRedirectionBitmap();
+	Targets::WhiteboardRoute ProbeWhiteboardRoute(GraphicsDeviceResources& graphics);
 	bool IsWin7DwmAvailable() noexcept;
 	// 只测生产 ULW 的 CPU 脏区拷贝与 alpha 检查，不创建窗口或 GPU 资源。
 	int RunUlwDirtyCopyBenchmark() noexcept;
@@ -216,14 +240,60 @@ export namespace Inkeys::Drawing::Draw3
 	public:
 		TransparentPresentationController();
 		~TransparentPresentationController();
+		TransparentPresentationController(TransparentPresentationController&&) noexcept;
+		TransparentPresentationController& operator=(TransparentPresentationController&&) noexcept;
 		TransparentPresentationController(const TransparentPresentationController&) = delete;
 		TransparentPresentationController& operator=(const TransparentPresentationController&) = delete;
 
-		// 按首选模式和回退链创建交换链、渲染器及 presenter。
-		bool Initialize(HWND primaryWindow, HWND selectionWindow,
+		PresentationTarget& SceneTarget() noexcept;
+		void SetLayerPainter(LayerPainter painter, std::function<void(HRESULT)> shapeDrawEnded = {});
+		void UpdateLayerDiagnostics(bool enabled, double nowMs);
+		void RejectNextControlsCommitForTest() noexcept;
+		void SetControlsCaptureForTest(WhiteboardControlsTestProbe* probe) noexcept;
+		void SetControlsPainter(LayerPainter painter, std::function<bool(PresentationLayer&)> beginBatch = {},
+			std::function<void(size_t, HRESULT)> drawEnded = {}, std::function<void()> rejectBatch = {});
+		void SetCursorTilePainter(CursorTilePainter painter);
+		void UpdateLayerSleepFrames(bool debugEnabled, bool cursorDue = true, bool editorDue = true, bool controlsDue = true) noexcept;
+		bool HasPendingLayerFinalFrame() const noexcept;
+		bool DCompLayerChanges() const noexcept;
+		const CommittedLayer& CommittedLayerTiles(LayerKind kind) const noexcept;
+		// 每轮先处理手动画布的生命周期；fullFrame 置位时必须完整绘制后才能提交上层。
+		bool PrepareManualCanvas(bool selection, bool& fullFrame);
+		std::optional<double> CleanCanvasReleaseWait(std::uint64_t now) const noexcept;
+		bool ManualLayerChanges() const noexcept;
+		// 画布绘制共用同一入口。按当前目标直接写交换链、ULW 离屏纹理或 cleanCanvas。
+		template<class Draw>
+		bool DrawCanvas(bool fullFrame, Draw&& draw)
+		{
+			if (!SwapManualCanvasTarget()) return draw();
+			struct RestoreTarget
+			{
+				TransparentPresentationController& owner;
+				~RestoreTarget() { owner.SwapManualCanvasTarget(); }
+			} restore{*this};
+			const bool drawn = draw();
+			if (!drawn || fullFrame) RecordManualCanvasDraw(drawn);
+			return drawn;
+		}
+		void PrepareLayerWork(double deadlineMs, double canvasReserveMs, bool canvasFrame);
+		void PrepareOverdueLayerWork();
+		bool HasPreparedLayerWork(LayerKind kind) const noexcept;
+		void CancelPreparedLayerWork(LayerKind kind) noexcept;
+		SubmitResult SubmitLayers();
+		std::uint64_t LayerCommitCount() const noexcept;
+		const EnvironmentTarget& Target() const noexcept;
+		bool ReleaseSession(bool releaseRenderer, bool preserveDeviceResources = false) noexcept;
+		std::uint64_t SurfacePayloadBytes() const noexcept;
+		bool RebindRenderer(UINT width, UINT height);
+		// 事务要求本次完整 ULW 帧实际提交；在其间也由事务异步取得 DWM 证据。
+		void SetEnvironmentHandoff(bool active) noexcept;
+		bool LastEnvironmentFullFrameSubmitted() const noexcept;
+		bool LastEnvironmentFrameOccluded() const noexcept;
+		// 按目标和首选模式创建会话，renderer 始终由绘制线程共享。
+		bool Initialize(const EnvironmentTarget& target,
 			GraphicsDeviceResources& graphics, InkRenderer& renderer,
 			UINT width, UINT height, TransparentPresentationCallbacks callbacks = {},
-			TransparentPresentationOptions options = {});
+			TransparentPresentationOptions options = {}, bool preserveDeviceResources = false);
 		// 只记录绘制线程请求；目标首个完整帧成功前不会改变窗口可见性。
 		std::uint64_t SetOutputTarget(TransparentOutputTarget target) noexcept;
 		TransparentOutputTarget RequestedOutputTarget() const noexcept;
@@ -239,7 +309,7 @@ export namespace Inkeys::Drawing::Draw3
 		bool Present(std::span<const RECT> dirtyRects, bool presentFull,
 			std::uint64_t contentRevision = 0, DCompScrollRect* scroll = nullptr,
 			DCompPresentDiagnostics* diagnostics = nullptr,
-			const FrameOverlaySet* overlays = nullptr);
+			const FrameOverlaySet* overlays = nullptr, bool deferLayerRetry = false);
 		bool CanPresentScroll() const noexcept;
 		DCompScrollReceipt ScrollReceipt() const noexcept;
 		// 帧开头、消费输入之前调用：DComp waitable 交换链未持有令牌时做一次有界等待。
@@ -262,18 +332,23 @@ export namespace Inkeys::Drawing::Draw3
 		// textureValid=false（本帧光栅失败，最终纹理可能被部分覆写）时只完成已冻结的提交，累计脏区留给重建后的整帧。
 		UlwFrameReport CompleteUlwBeforeIdle(bool textureValid = true);
 		// 连续绘制帧尾：当前呈现后端根据合成时钟建议的下帧起点调整量（毫秒，正=多等）。
+		std::optional<double> ManualLayerDeadlineMs(double startMs, double expectedMs) noexcept;
 		double FramePhaseAdjustMs(double frameStartMs, double intervalMs, double workMs);
 		// 在 DWM 合成状态变化后刷新玻璃效果。
 		bool RefreshAfterCompositionChanged();
+		bool D2DAvailable() const noexcept;
+		HRESULT DrawD2DToTexture(ID3D11Texture2D* target,
+			const std::function<HRESULT(ID2D1DeviceContext*, std::uint64_t)>& draw);
 		// Resize 等外部图形操作失败后，记录当前设备状态并安排恢复。
 		void MarkRuntimeFailure(HRESULT result = E_FAIL) noexcept;
 		// 返回是否需要在绘制线程重建设备或降级透明后端。
 		bool RecoveryPending() const noexcept;
 		// 在原 HWND 上执行恢复；设备仍有效时只尝试当前模式之后的回退项。
-		bool RecoverFromRuntimeFailure();
+		bool RecoverFromRuntimeFailure(const std::function<void()>& beforeRebuild = {});
 		HRESULT LastFailure() const noexcept;
 		// 返回当前生效的透明呈现模式。
 		TransparentPresentMode ActiveMode() const;
+		Targets::WhiteboardRoute WhiteboardRouteResult() const noexcept;
 		// 主画布实际生效的呈现状态，与选择模式输出目标无关。
 		TransparentPresentationEffectiveState EffectiveState() const noexcept;
 		// 返回绘制线程上一次呈现的区域数和 ULW alpha 观测。
@@ -308,8 +383,21 @@ export namespace Inkeys::Drawing::Draw3
 		double DiagnosticDisplayRefreshHz(double nowMs) noexcept;
 
 	private:
+		void PrepareWorkUnit(LayerKind kind, double deadlineMs, double reserveMs, bool guarantee);
+		using CanvasLayerSubmit = std::function<bool(const std::function<void()>& commitLayers)>;
+		SubmitResult SubmitDCompLayers(const CanvasLayerSubmit& presentCanvas);
+		void RecordManualCanvasDraw(bool drawn) noexcept;
+		bool SwapManualCanvasTarget() noexcept;
+		bool PresentOutput(std::span<const RECT> dirty, bool full, std::uint64_t revision,
+			DCompScrollRect* scroll, DCompPresentDiagnostics* diagnostics, const FrameOverlaySet* overlays, bool atomicLayers,
+			const std::function<void()>& commitLayers = {}, bool canvasFrame = true);
+		SubmitResult PresentManual(std::span<const RECT> dirty, bool full, std::uint64_t revision,
+			DCompPresentDiagnostics* diagnostics, const FrameOverlaySet* overlays, bool committedOnly = false);
+		friend int RunPresentationLayersTest();
 		friend bool CheckDCompScrollReceiptRules(IDXGISwapChain1* chain) noexcept;
 		struct Impl;
 		std::unique_ptr<Impl> impl_;
 	};
+
+	using TargetPresentationSessions = Targets::PresentationSessions<TransparentPresentationController>;
 }

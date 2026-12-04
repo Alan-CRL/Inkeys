@@ -472,6 +472,24 @@
         }
       }
     },
+    "Storage":
+    {
+      "N": "Penyimpanan",
+      "CacheSection": "Cache kanvas",
+      "Tier":
+      {
+        "N": "Tingkat cache",
+        "Auto": "Otomatis",
+        "Low": "Rendah",
+        "Medium": "Sedang",
+        "High": "Tinggi",
+        "Custom": "Khusus"
+      },
+      "Undo": "Cache untuk mengurungkan tindakan",
+      "Composition": "Cache komposisi",
+      "E": "Cache yang lebih besar membuat pergantian halaman, penggeseran kanvas, dan pembatalan tindakan lebih lancar, tetapi memakai lebih banyak memori video.",
+      "Unit": "MB"
+    },
     "Logs":
     {
       "OutputSection": "Keluaran log",
@@ -1037,7 +1055,6 @@
     {
       "DesktopSection": "Desktop",
       "PptSection": "Presentasi",
-      "WhiteboardSection": "Papan tulis",
       "StartupE": "Menentukan lokasi bilah muncul pada peluncuran berikutnya. Bilah atas di tengah hanya posisi awal dan tidak menempel.",
       "TypeBottomBar": "Bilah bawah di tengah",
       "TypeTopBar": "Bilah atas di tengah",
@@ -1050,8 +1067,6 @@
       "FloatBottomCenter": "Tengah bawah",
       "PptAutoDock": "Masuk ke mode bilah bawah di tengah saat tayangan slide dimulai",
       "PptAutoDockE": "Jika sebelumnya bilah berada dalam keadaan yang dicentang, bilah otomatis menjadi bilah bawah di tengah yang terbuka saat tayangan dimulai dan dipulihkan setelah selesai.",
-      "WhiteboardAutoDock": "Masuk ke mode bilah bawah di tengah saat masuk ke papan tulis",
-      "WhiteboardAutoDockE": "Jika sebelumnya bilah berada dalam keadaan yang dicentang, bilah otomatis menjadi bilah bawah di tengah yang terbuka saat papan tulis dibuka dan dipulihkan setelah ditutup.",
       "StateBottom": "Keadaan bilah bawah",
       "StateBottomFolded": "Keadaan bilah bawah (diciutkan)",
       "StateFloating": "Keadaan jendela mengambang",
@@ -1647,6 +1662,12 @@
         "ConfirmWildPointer": "Langsung mengakses pointer liar sehingga aplikasi crash, lalu ditangani sesuai cara penanganan crash saat ini. Lanjutkan?",
         "ConfirmDraw3Fatal": "Membuat utas gambar melempar galat fatal lalu berhenti; aplikasi ditangani sesuai cara penanganan crash saat ini. Lanjutkan?",
         "ConfirmUiHang": "Membuat utas UI macet selama 20 detik; setelah sekitar 15 detik ditangani sesuai cara penanganan crash saat ini. Lanjutkan?"
+      },
+      "WindowSnapshot":
+      {
+        "N": "Cuplikan jendela",
+        "Record": "Catat cuplikan jendela",
+        "Pending": "Dicatat dalam 5 detik"
       },
       "ConsoleSection": "Keluaran log debug",
       "CanvasInformation": "Info inisialisasi kanvas",

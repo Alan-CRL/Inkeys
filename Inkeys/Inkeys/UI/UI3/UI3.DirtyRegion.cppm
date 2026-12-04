@@ -17,6 +17,7 @@ export namespace Inkeys::UI::UI3
 	inline constexpr FLOAT DebugDirtyFrameInset = 2.5F;
 	inline constexpr FLOAT DebugWindowFrameInset = DebugFrameWidth / 2.0F;
 	inline constexpr COLORREF DebugDirtyColor = RGB(255, 0, 0);
+	inline constexpr COLORREF DebugTextureBoundaryColor = RGB(0, 120, 255);
 	inline constexpr COLORREF DebugPresentedColor = RGB(0, 255, 0);
 
 	[[nodiscard]] inline constexpr COLORREF ResolveDebugFrameColor(

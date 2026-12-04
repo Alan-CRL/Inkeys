@@ -9,12 +9,14 @@
 #include "../../../resource.h"
 #include "../../Drawing/Draw3/Draw3.ShapeInteraction.h"
 #include "../../Drawing/Draw3/Draw3.Product.h"
+#include "../../Drawing/Draw3/Draw3.WhiteboardControlsHost.h"
 #include "../../Log/Log.h"
 #include "../../Window/Window.Legacy.hpp"
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
 #include <d2d1_1.h>
+#include <d3d11.h>
 #include <d2d1helper.h>
 #include <wrl/client.h>
 #include <algorithm>
@@ -38,6 +40,8 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <thread>
+#include <future>
 #include <variant>
 #include <utility>
 #include <vector>
@@ -46,6 +50,9 @@
 
 module Inkeys.UI.Bar;
 import :Main;
+import Inkeys.Drawing.Draw3.graphics_initialization;
+import Inkeys.UI.PageControl;
+import :Scene;
 import :ContentInstance;
 import :MainContent;
 import Inkeys.UI.Bar.A2;
@@ -60,6 +67,14 @@ import Inkeys.Text.Font;
 #include "../Setting/Setting.ComponentEditor.h"
 
 using namespace Inkeys::UI::UI3;
+
+struct BarSceneFactsTestAccess
+{
+	static void Bind(BarUISetClass& owner, const Inkeys::Drawing::Draw3::Bridge::EnvironmentSceneChannel& source)
+	{
+		owner.testSceneFactsSource = &source;
+	}
+};
 
 namespace Inkeys::UI::Bar
 {
@@ -121,6 +136,51 @@ namespace Inkeys::UI::Bar
 					"Host offscreen check {}: {}", name, why.empty() ? "check failed" : why);
 			}
 		};
+
+		void CheckFrozenPageHitLayout(Report& report)
+		{
+			BarPageSurface render, input;
+			BarPageSurfaceContent content;
+			content.whiteboard=true;
+			render.ConfigurePagination(content);
+			const auto layout=render.Layout();
+			const auto previous=std::find_if(layout.buttons.begin(),layout.buttons.end(),
+				[](const auto& button){return button.id==2 && button.enabled;});
+			report.Check(previous!=layout.buttons.end(),"page.batch.previous-button");
+			if(previous==layout.buttons.end())return;
+			const RECT bounds=previous->localPixels;
+			const POINT center{(bounds.left+bounds.right)/2,(bounds.top+bounds.bottom)/2};
+
+			const auto first=render.FreezeHitLayout();
+			content.interactive[0]=false;
+			render.ConfigurePagination(content);
+			const auto second=render.FreezeHitLayout();
+			report.Check(input.HitTest(center)==0,"page.batch.prepare-keeps-presented");
+			input.AcceptHitLayout(*first);
+			report.Check(input.HitTest(center)==2,"page.batch.accept-captured-button");
+			input.AcceptHitLayout(*second);
+			const auto generation=input.PresentedGeneration();
+			report.Check(generation==2 && input.HitTest(center)==0 && input.HitTestBackground(center),
+				"page.batch.accept-newer");
+			input.AcceptHitLayout(*first);
+			report.Check(input.PresentedGeneration()==generation && input.HitTest(center)==0,
+				"page.batch.ignore-late");
+			content.interactive[0]=true;
+			render.ConfigurePagination(content);
+			render.FreezeHitLayout().reset();
+			report.Check(input.PresentedGeneration()==generation && input.HitTest(center)==0,
+				"page.batch.discard-keeps-presented");
+			render.Reset();
+			render.ConfigurePagination(content);
+			const auto afterReset=render.FreezeHitLayout();
+			input.AcceptHitLayout(*afterReset);
+			report.Check(input.PresentedGeneration()==generation+2 && input.HitTest(center)==2,
+				"page.batch.render-reset-keeps-version");
+			input.Reset();
+			input.AcceptHitLayout(*first);
+			report.Check(input.HitTest(center)==0 && !input.HitTestBackground(center),
+				"page.batch.input-reset-retires-old-hit");
+		}
 
 		// 当前线程名下的顶层窗口与 message-only 窗口数。测试的全部绘制都在本线程同步执行，
 		// 被测代码若创建了窗口必然归属本线程；按线程统计可避开其他注入线程的无关窗口。
@@ -418,6 +478,8 @@ namespace Inkeys::UI::Bar
 					hr = epoch.d2dDevice->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, &externalContext_);
 					if (FAILED(hr)) return Fail("CreateDeviceContext", hr);
 					externalContext_->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+					externalContext_->SetDpi(96, 96);
+					externalContext_->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_DEFAULT);
 					externalGeneration_ = epoch.generation;
 				}
 				const auto size = externalBitmap_ ? externalBitmap_->GetPixelSize() : D2D1::SizeU();
@@ -432,8 +494,9 @@ namespace Inkeys::UI::Bar
 					externalContext_->SetTarget(externalBitmap_.Get());
 					++recreations_;
 				}
-				hr = target_.AttachExternalContext(externalContext_.Get(), epoch.generation,
-					replay.targetSize.width, replay.targetSize.height);
+				ExternalContextSink sink(target_);
+				hr = sink.Attach(externalContext_.Get(), epoch.generation,
+					{0, 0, static_cast<LONG>(replay.targetSize.width), static_cast<LONG>(replay.targetSize.height)});
 				if (FAILED(hr)) return Fail("AttachExternalContext", hr);
 				if (target_.DeviceContext() != externalContext_.Get() || target_.TargetBitmap()
 					|| target_.GdiInteropRenderTarget()) return Fail("external target state", E_UNEXPECTED);
@@ -458,13 +521,13 @@ namespace Inkeys::UI::Bar
 					{
 						replay.draw(renderer_, transaction.DeviceContext(), replay.mapping);
 						// 宿主自行呈现：空提交端；事务不替宿主 EndDraw。
-						result_ = transaction.Commit({});
+						result_ = sink.Submit(transaction);
 						transactionValid = !transaction.Active();
 					}
 				}
 				if (!externalClip_) externalContext_->PopAxisAlignedClip();
 				const HRESULT endDraw = externalContext_->EndDraw();
-				target_.NotifyExternalEndDraw(endDraw);
+				sink.Ended(endDraw);
 				if (!fontFrameReady) return Fail("font frame not synchronized", E_UNEXPECTED);
 				if (!transactionValid) return Fail("transaction inactive", E_UNEXPECTED);
 				if (FAILED(endDraw)) return Fail("EndDraw", endDraw);
@@ -605,9 +668,9 @@ namespace Inkeys::UI::Bar
 			const Frame& real, Report& report)
 		{
 			BarContentInstance preview;
-			auto model = barUISet.barButtonSet.ReadBarLayout();
+			auto model = DesktopBarInstance().barButtonSet.ReadBarLayout();
 			// 离屏夹具直接调用 Load，走与生产 Load 相同的未提交模型回退。
-			if (!model) model = FromConfig(config.GetBarLayout(),barUISet.barButtonSet.GetLayoutCatalog(),AppliedSizeMode());
+			if (!model) model = FromConfig(config.GetBarLayout(),DesktopBarInstance().barButtonSet.GetLayoutCatalog(),AppliedSizeMode());
 			report.Check(model && !(*model)[Segment::A1].empty(),"preview.match.model");
 			if (!model) return;
 			preview.SetLayout(*model,1);
@@ -623,7 +686,7 @@ namespace Inkeys::UI::Bar
 			const auto assets = Pipeline::GetSharedAssets();
 			input.writeFactory = assets.dwriteFactory.Get(); input.fonts = assets.fontCollection.Get();
 			auto frame = preview.Advance(input);
-			const auto* select = barUISet.barButtonSet.preset[static_cast<int>(BarButtonPresetEnum::Select)];
+			const auto* select = DesktopBarInstance().barButtonSet.preset[static_cast<int>(BarButtonPresetEnum::Select)];
 			const auto origin = LayoutToTarget(replay.mapping,D2D1::Point2F(static_cast<float>(select->button.inhX),
 				static_cast<float>(select->button.inhY)));
 			// 只对齐测试采样的像素相位；预览和实栏不需要使用相同的屏幕坐标。
@@ -632,7 +695,7 @@ namespace Inkeys::UI::Bar
 			const bool painted = PaintPreview(preview,frame,FrameTargetKind::PlainBitmap,previewWidth,previewHeight,rendered);
 			report.Check(painted,"preview.match.render");
 			if (!painted) return;
-			const auto body = barUISet.shapeMap[BarUISetShapeEnum::MainBar];
+			const auto body = DesktopBarInstance().shapeMap[BarUISetShapeEnum::MainBar];
 			const auto previewBody = preview.Geometry().body;
 			report.Check(std::abs(previewBody.bottom-previewBody.top-body->h.val*scene.scale)<0.01,
 				"preview.match.body-height");
@@ -715,7 +778,7 @@ namespace Inkeys::UI::Bar
 		struct PanelMatchMainLayouts
 		{
 			BarLayoutConfigValues original = config.GetBarLayout();
-			int originalSize = barUISet.barStyle.appliedSizeMode.load();
+			int originalSize = DesktopBarInstance().barStyle.appliedSizeMode.load();
 			BarLayoutModel large = Reset(BarSizeMode::Large), compact = Reset(BarSizeMode::Compact);
 
 			explicit PanelMatchMainLayouts(std::string_view anchor)
@@ -728,7 +791,7 @@ namespace Inkeys::UI::Bar
 			}
 			~PanelMatchMainLayouts()
 			{
-				barUISet.barStyle.appliedSizeMode.store(originalSize);
+				DesktopBarInstance().barStyle.appliedSizeMode.store(originalSize);
 				config.ReplaceBarLayout(original, false);
 			}
 			bool Matches(const BarLayoutModel& model, BarSizeMode size, std::string_view anchor) const
@@ -756,7 +819,7 @@ namespace Inkeys::UI::Bar
 				BarUISetClass& owner;
 				const PanelLayoutValues& original;
 				bool animation = UiAnimationEnabled;
-				bool dark = barUISet.barStyle.darkStyle;
+				bool dark = DesktopBarInstance().barStyle.darkStyle;
 				int shape = config.Drawing.Eraser.Shape.load();
 				int pattern = config.Drawing.Eraser.CursorPattern.load();
 				int theme = config.Drawing.Eraser.CursorTheme.load();
@@ -769,7 +832,7 @@ namespace Inkeys::UI::Bar
 					if (const auto current = owner.barButtonSet.ReadPanelLayout(); current && *current != original)
 						owner.barButtonSet.ApplyPanelLayout(*current, original);
 					UiAnimationEnabled = animation;
-					barUISet.barStyle.darkStyle = dark;
+					DesktopBarInstance().barStyle.darkStyle = dark;
 					config.Drawing.Eraser.Shape = shape;
 					config.Drawing.Eraser.CursorPattern = pattern;
 					config.Drawing.Eraser.CursorTheme = theme;
@@ -816,9 +879,9 @@ namespace Inkeys::UI::Bar
 						+ (below ? "below." : "above.") + (dark ? "dark." : "light.")
 						+ (values == &defaults ? "default" : "custom");
 					owner->barStyle.darkStyle = dark;
-					barUISet.barStyle.darkStyle = dark;
+					DesktopBarInstance().barStyle.darkStyle = dark;
 					owner->barStyle.appliedSizeMode.store(static_cast<int>(size));
-					barUISet.barStyle.appliedSizeMode.store(static_cast<int>(size));
+					DesktopBarInstance().barStyle.appliedSizeMode.store(static_cast<int>(size));
 					owner->barState.fold = false;
 					owner->barState.widgetPosition.mainBar = true;
 					owner->barState.widgetPosition.primaryBar = below;
@@ -1033,7 +1096,7 @@ namespace Inkeys::UI::Bar
 				const std::string name = std::string("preview.geometry.editor-preview.")
 					+ (size == BarSizeMode::Compact ? "compact." : "large.") + (values == &defaults ? "default" : "custom");
 				owner->barStyle.appliedSizeMode.store(static_cast<int>(size));
-				barUISet.barStyle.appliedSizeMode.store(static_cast<int>(size));
+				DesktopBarInstance().barStyle.appliedSizeMode.store(static_cast<int>(size));
 				const auto model = owner->barButtonSet.ReadBarLayout();
 				if (!model || !layouts.Matches(*model, size, BarButtonId::Geometry))
 				{ report.Check(false, name, "load size-specific Geometry slot"); continue; }
@@ -1141,7 +1204,7 @@ namespace Inkeys::UI::Bar
 				Frame sample;
 				host.settled = [&](const std::function<bool()>& renderFrame)
 				{
-					model = barUISet.barButtonSet.ReadBarLayout();
+					model = DesktopBarInstance().barButtonSet.ReadBarLayout();
 					if (!model) return false;
 					preview.SetLayout(*model, 1);
 					preview.SetPanelLayout(*values, 1);
@@ -1151,17 +1214,17 @@ namespace Inkeys::UI::Bar
 					const auto selection = GetPenWidthSelection(real);
 					const auto expectedMode = highlighter ? PenModeSelectEnum::IdtPenHighlighter1
 						: soft ? PenModeSelectEnum::IdtPenSoftPen : PenModeSelectEnum::IdtPenHardPen;
-					const auto& draw = barUISet.barState.drawAttributeBar;
+					const auto& draw = DesktopBarInstance().barState.drawAttributeBar;
 					const bool effective = real.StateModeSelect == StateModeSelectEnum::IdtPen && IsLaserToolActive(real) == laser
 						&& (laser || real.Pen.ModeSelect == expectedMode)
 						&& GetPenWidthFamily(real) == (laser ? Family::Laser : highlighter ? Family::Highlighter : Family::Brush)
 						&& selection.source == Source::Preset && selection.preset == Preset::Medium && GetPenColor(real) == color
-						&& AppliedSizeMode() == size && barUISet.barButtonSet.ReadPanelLayout() == *values
-						&& (GetThemeLightWeight() < 0.5) == dark && barUISet.barState.widgetPosition.primaryBar.load() == below
+						&& AppliedSizeMode() == size && DesktopBarInstance().barButtonSet.ReadPanelLayout() == *values
+						&& (GetThemeLightWeight() < 0.5) == dark && DesktopBarInstance().barState.widgetPosition.primaryBar.load() == below
 						&& draw.penTypeMenuOpen.load() == menu
 						&& (!menu || (draw.penTypeMenuDirectionLocked.load() && draw.penTypeMenuOpenBelow.load() == below
 							&& draw.penTypeMenuAnchorMode.load() == static_cast<int>(expectedMode)
-							&& barUISet.shapeMap.at(BarUISetShapeEnum::DrawAttributeBar_PenTypeMenu)->pct.val > .01));
+							&& DesktopBarInstance().shapeMap.at(BarUISetShapeEnum::DrawAttributeBar_PenTypeMenu)->pct.val > .01));
 					report.Check(effective, name + ".effective-state");
 					if (!effective) return false;
 					auto input = EraserPreviewInputs(size);
@@ -1190,12 +1253,12 @@ namespace Inkeys::UI::Bar
 				{
 					if (!ready) return;
 					// 独立读取实栏成功帧中 Draw 按钮的布局及实栏面板继承坐标。
-					const auto* draw = barUISet.barButtonSet.preset[static_cast<int>(BarButtonPresetEnum::Draw)];
+					const auto* draw = DesktopBarInstance().barButtonSet.preset[static_cast<int>(BarButtonPresetEnum::Draw)];
 					const auto& referenceAnchor = draw->button;
-					const auto& referencePanel = *barUISet.shapeMap.at(BarUISetShapeEnum::DrawAttributeBar);
+					const auto& referencePanel = *DesktopBarInstance().shapeMap.at(BarUISetShapeEnum::DrawAttributeBar);
 					const double zoom = source.mapping.layoutScale;
 					report.Check(std::abs(frame.scale - zoom) < 0.000001
-						&& barUISet.barState.widgetPosition.primaryBar.load() == below, name + ".frame");
+						&& DesktopBarInstance().barState.widgetPosition.primaryBar.load() == below, name + ".frame");
 					PreviewTestAccess::AlignDrawPanelPixelPhase(preview,
 						{float(referenceAnchor.inhX * zoom), float(referenceAnchor.inhY * zoom)});
 					if (!PaintPreview(preview, frame, FrameTargetKind::PlainBitmap, 1000, 620, sample)) return;
@@ -1210,7 +1273,7 @@ namespace Inkeys::UI::Bar
 					const auto targetOrigin = replay.mapping.targetOrigin;
 					replay.viewport = {targetOrigin.x, targetOrigin.y, targetOrigin.x + 1000, targetOrigin.y + 620};
 					replay.targetSize = D2D1::SizeU(1000, 620);
-					SecondHost second(barUISet, FrameTargetKind::PlainBitmap, true);
+					SecondHost second(DesktopBarInstance(), FrameTargetKind::PlainBitmap, true);
 					if (!second.Render(replay, Pipeline::GetDeviceEpoch()))
 					{
 						report.Check(false, name + ".second-host", second.Failure());
@@ -1222,7 +1285,7 @@ namespace Inkeys::UI::Bar
 						return D2D1::RectF(p.x, p.y, p.x + float(shape.w.val * zoom), p.y + float(shape.h.val * zoom));
 					};
 					std::vector<D2D1_RECT_F> expected{pixelRect(referencePanel)};
-					if (menu) expected.push_back(pixelRect(*barUISet.shapeMap.at(BarUISetShapeEnum::DrawAttributeBar_PenTypeMenu)));
+					if (menu) expected.push_back(pixelRect(*DesktopBarInstance().shapeMap.at(BarUISetShapeEnum::DrawAttributeBar_PenTypeMenu)));
 					std::vector<D2D1_RECT_F> actual;
 					for (const auto& hit : preview.Geometry().panelItems)
 						if (hit.kind == PreviewHitKind::PanelSurface) actual.push_back(hit.rect);
@@ -1254,7 +1317,7 @@ namespace Inkeys::UI::Bar
 							&& y >= rect.top - outset && y < rect.bottom + outset;
 					};
 					const auto body = preview.Geometry().body;
-					const auto realBody = pixelRect(*barUISet.shapeMap.at(BarUISetShapeEnum::MainBar));
+					const auto realBody = pixelRect(*DesktopBarInstance().shapeMap.at(BarUISetShapeEnum::MainBar));
 					CheckPanelPixels(report, name, sample, pixels, [&](LONG x, LONG y)
 					{
 						return !insideOutset(body, x, y, pad) && !insideOutset(realBody, x, y, pad)
@@ -1308,7 +1371,7 @@ namespace Inkeys::UI::Bar
 				{
 					if (!renderFrame()) return false;
 					const auto before = latest;
-					const bool applied = barUISet.barButtonSet.ApplyPanelLayout(defaults, custom) == BarButtonSetClass::ApplyResult::Applied;
+					const bool applied = DesktopBarInstance().barButtonSet.ApplyPanelLayout(defaults, custom) == BarButtonSetClass::ApplyResult::Applied;
 					const auto capturesBefore = captures;
 					for (int i = 0; i < 90; ++i) naturalFrame();
 					const auto natural = latest;
@@ -1316,7 +1379,7 @@ namespace Inkeys::UI::Bar
 					const bool forced = renderFrame();
 					report.Check(applied && presented && natural != before, name + ".natural-frame-shows-new-order");
 					report.Check(forced && natural == latest, name + ".natural-equals-full-frame");
-					barUISet.barButtonSet.ApplyPanelLayout(custom, defaults);
+					DesktopBarInstance().barButtonSet.ApplyPanelLayout(custom, defaults);
 					ran = true;
 					return true;
 				};
@@ -1341,7 +1404,7 @@ namespace Inkeys::UI::Bar
 			const auto model = Reset(size);
 			auto values = DefaultPanelValues();
 			config.ReplacePanelLayout(values);
-			BarButtonSetClass buttons;
+			BarButtonSetClass buttons{DesktopBarInstance()};
 			buttons.PresetInitialization();
 			buttons.RegisterBuiltInComponents();
 			buttons.InitializeBarLayout();
@@ -1372,7 +1435,7 @@ namespace Inkeys::UI::Bar
 			};
 			const auto anchor = [&] { return DrawAnchor(preview, model); };
 			const auto realBefore = GetStateModeSnapshot();
-			const auto& realDraw = barUISet.barState.drawAttributeBar;
+			const auto& realDraw = DesktopBarInstance().barState.drawAttributeBar;
 			const auto pickerBefore = realDraw.colorPickerOpen.load();
 			const auto realHelp = [&]
 			{
@@ -1406,7 +1469,7 @@ namespace Inkeys::UI::Bar
 			// 调色盘入口可选中（以主题强调色作为自定义色显示），但不展开颜色选择。
 			const auto wheelBefore = pixels.bytes;
 			choose(PanelListId::DrawColors, "Custom");
-			check(!pickerBefore && paint() && wheelBefore != pixels.bytes && !barUISet.barState.drawAttributeBar.colorPickerOpen.load(),
+			check(!pickerBefore && paint() && wheelBefore != pixels.bytes && !DesktopBarInstance().barState.drawAttributeBar.colorPickerOpen.load(),
 				"color-wheel-selects-without-picker");
 			check(choose(PanelListId::DrawPenTypes, "Highlighter")
 				&& DrawItem(preview, PanelListId::DrawThicknessHighlighter, 3).kind == PreviewHitKind::PanelItem
@@ -1627,7 +1690,7 @@ namespace Inkeys::UI::Bar
 				~Restore() { config.ReplacePanelLayout(layout); UiAnimationEnabled = animation; }
 			} restore;
 			UiAnimationEnabled = false;
-			BarButtonSetClass buttons;
+			BarButtonSetClass buttons{DesktopBarInstance()};
 			buttons.PresetInitialization();
 			buttons.RegisterBuiltInComponents();
 			buttons.InitializeBarLayout();
@@ -1705,8 +1768,8 @@ namespace Inkeys::UI::Bar
 					&& preview.OpenPanel() == PreviewPanel::None && paint() && click(anchor()) && paint(), "rounded-surface-corner-dismisses");
 
 				const auto before = GetStateModeVersionedSnapshot();
-				const bool realPanelOpen = barUISet.barState.geometryAttribute;
-				const auto realSides = GeometryCarouselSidesForTest(barUISet.geometryAttribute);
+				const bool realPanelOpen = DesktopBarInstance().barState.geometryAttribute;
+				const auto realSides = GeometryCarouselSidesForTest(DesktopBarInstance().geometryAttribute);
 				const int polygonItem = GeometryItemForKey(regular, "regularPolygon");
 				UiAnimationEnabled = true;
 				bool armed = polygonItem >= 0;
@@ -1723,9 +1786,9 @@ namespace Inkeys::UI::Bar
 				}
 				UiAnimationEnabled = false;
 				const bool settled = paint() && !frame.panelDeadline;
-				check(advanced && GeometryCarouselSidesForTest(barUISet.geometryAttribute) == realSides
+				check(advanced && GeometryCarouselSidesForTest(DesktopBarInstance().geometryAttribute) == realSides
 					&& GetStateModeVersionedSnapshot().revision == before.revision
-					&& barUISet.barState.geometryAttribute == realPanelOpen && settled,
+					&& DesktopBarInstance().barState.geometryAttribute == realPanelOpen && settled,
 					"preview-clock-advances-polygon-only");
 				if (compact)
 				{
@@ -1775,7 +1838,7 @@ namespace Inkeys::UI::Bar
 					&& after.revision == before.revision && after.state.StateModeSelect == before.state.StateModeSelect
 					&& GetShapeToolSpec(after.state) == GetShapeToolSpec(before.state)
 					&& GetShapeStyle(after.state) == GetShapeStyle(before.state)
-					&& barUISet.barState.geometryAttribute == realPanelOpen
+					&& DesktopBarInstance().barState.geometryAttribute == realPanelOpen
 					&& after.state.Shape.pinnedPreset == before.state.Shape.pinnedPreset
 					&& IsShapeToolPinned(after.state) == IsShapeToolPinned(before.state), "sandbox-does-not-change-real-state");
 
@@ -1983,7 +2046,7 @@ namespace Inkeys::UI::Bar
 				PanelLayoutValues original = config.GetPanelLayout();
 				~RestorePanelLayout() { config.ReplacePanelLayout(original); }
 			} restoreLayout;
-			BarButtonSetClass buttons;
+			BarButtonSetClass buttons{DesktopBarInstance()};
 			buttons.PresetInitialization();
 			buttons.RegisterBuiltInComponents();
 			buttons.InitializeBarLayout();
@@ -2664,7 +2727,7 @@ namespace Inkeys::UI::Bar
 			report.Check(paint() && recall && redo && hasItem(*recall) && hasItem(*redo),
 				"preview.restore-recall-and-redo");
 			const Position firstGap{Segment::A1, 0};
-			const auto redoFirst = redo ? Move(model, *redo, firstGap, barUISet.barButtonSet.GetLayoutCatalog()) : std::nullopt;
+			const auto redoFirst = redo ? Move(model, *redo, firstGap, DesktopBarInstance().barButtonSet.GetLayoutCatalog()) : std::nullopt;
 			const bool placedRedo = redoFirst && recall && instance.Lift(*redo, 10) && paint()
 				&& hasItem(*recall) && !hasItem(*redo) && instance.Place(*redoFirst, firstGap, 10);
 			if (placedRedo) model = *redoFirst;
@@ -2679,7 +2742,7 @@ namespace Inkeys::UI::Bar
 				morePoint = D2D1::Point2F((more->rect.left + more->rect.right) / 2, (more->rect.top + more->rect.bottom) / 2);
 			report.Check(more != emptyGeometry.items.end() && !instance.Activate(*more) && !instance.MoreExpanded(),
 				"preview.empty-more-does-not-toggle");
-			const auto catalog = barUISet.barButtonSet.GetLayoutCatalog();
+			const auto catalog = DesktopBarInstance().barButtonSet.GetLayoutCatalog();
 			bool emptyHover = false;
 			if (morePoint)
 			{
@@ -2852,7 +2915,7 @@ namespace Inkeys::UI::Bar
 				~RestoreAnimation() { UiAnimationEnabled = enabled; UiAnimationSpeedRate = rate; }
 			} restore;
 			UiAnimationEnabled = true; UiAnimationSpeedRate = 1;
-			const auto catalog = barUISet.barButtonSet.GetLayoutCatalog();
+			const auto catalog = DesktopBarInstance().barButtonSet.GetLayoutCatalog();
 			std::uint64_t revision = 20;
 			for (const auto mode : {BarSizeMode::Large, BarSizeMode::Compact})
 			{
@@ -3504,7 +3567,7 @@ namespace Inkeys::UI::Bar
 			CheckPreviewProjection(input,report);
 			CheckPreviewPanelInput(input,report);
 			CheckPreviewReplica(input,report);
-			const auto catalog = barUISet.barButtonSet.GetLayoutCatalog();
+			const auto catalog = DesktopBarInstance().barButtonSet.GetLayoutCatalog();
 			const auto point = [](D2D1_RECT_F r){ return D2D1::Point2F((r.left+r.right)/2,(r.top+r.bottom)/2); };
 			auto check = [&](bool ok,const char* label){report.Check(ok,std::string(scene.name)+".preview."+label);};
 			for (const auto mode : {BarSizeMode::Large,BarSizeMode::Compact})
@@ -3554,12 +3617,12 @@ namespace Inkeys::UI::Bar
 					const auto bottom = static_cast<unsigned>(std::ceil(body.bottom));
 					check(bottom+18<plain.height && alpha(bottom+1)>alpha(bottom+18),"shadow-decay");
 				}
-				const double realZoom = barUISet.barStyle.configZoom;
-				barUISet.barStyle.configZoom = realZoom*1.5;
+				const double realZoom = DesktopBarInstance().barStyle.configZoom;
+				DesktopBarInstance().barStyle.configZoom = realZoom*1.5;
 				Frame zoomed;
 				const auto afterZoom = a.Advance(input);
 				bool zoomOk = PaintPreview(a,afterZoom,FrameTargetKind::PlainBitmap,1200,360,zoomed);
-				barUISet.barStyle.configZoom = realZoom;
+				DesktopBarInstance().barStyle.configZoom = realZoom;
 				check(zoomOk && zoomed.bytes==plain.bytes,"desktop-zoom-independent");
 				check(PreviewTestAccess::OwnsInactiveActions(a), "clone-ownership");
 				const auto initial = a.Geometry();
@@ -3633,11 +3696,11 @@ namespace Inkeys::UI::Bar
 				for (int step=0; step<24; ++step) moving = advance();
 				const bool originalPainted = PaintPreview(a,moving,FrameTargetKind::PlainBitmap,1200,360,originalTheme);
 				const auto surface = a.Geometry().body;
-				barUISet.barStyle.darkStyle = !scene.dark;
+				DesktopBarInstance().barStyle.darkStyle = !scene.dark;
 				auto opposite = advance();
 				Frame themed;
 				bool switched = PaintPreview(a,opposite,FrameTargetKind::PlainBitmap,1200,360,themed);
-				barUISet.barStyle.darkStyle = scene.dark;
+				DesktopBarInstance().barStyle.darkStyle = scene.dark;
 				const size_t surfacePixel = (size_t(surface.top+2)*1200 + size_t((surface.left+surface.right)/2))*4;
 				check(originalPainted && switched && originalTheme.Valid() && themed.Valid()
 					&& std::memcmp(originalTheme.bytes.data()+surfacePixel,themed.bytes.data()+surfacePixel,3)!=0,"theme-switch");
@@ -3719,10 +3782,572 @@ namespace Inkeys::UI::Bar
 			}
 		}
 
+		void CheckWhiteboardDevicePixels(Report& report, bool hardware, int themeMode)
+		{
+			using namespace Inkeys::Drawing::Draw3;
+			const std::string name = std::string(hardware ? "whiteboard.pixels.hardware." : "whiteboard.pixels.warp.")
+				+ (themeMode == ThemeModeLight ? "light." : "dark.");
+			SetThemeMode(themeMode);
+			SetSizeMode(static_cast<int>(BarSizeMode::Large));
+			SetResidentOpacity(ResidentBackgroundOpacityThemeDefault, ResidentContentOpacityDefault);
+			InitializeBarStyle(DesktopBarInstance());
+			GraphicsDeviceResources gpu;
+			if (!InitializeGraphicsDevice(gpu, hardware, false))
+			{
+				if (hardware) report.Check(false, name + "device");
+				else report.text << "SKIP " << name << "WARP unavailable\n";
+				return;
+			}
+			if (!gpu.d2dContext) { report.Check(false, name + "draw3-context"); return; }
+
+			// 和 S3a 相同，在同一适配器上建立独立参照设备；参照 D2D 设备由 UI3 工厂创建。
+			Pipeline::DeviceEpoch reference;
+			const HRESULT created = D3D11CreateDevice(hardware ? gpu.adapter.Get() : nullptr,
+				hardware ? D3D_DRIVER_TYPE_UNKNOWN : D3D_DRIVER_TYPE_WARP, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+				&gpu.featureLevel, 1, D3D11_SDK_VERSION, &reference.d3dDevice, &reference.featureLevel, &reference.immediateContext);
+			const auto assets = Pipeline::GetSharedAssets();
+			ComPtr<ID2D1DeviceContext> referenceDc;
+			if (FAILED(created) || FAILED(reference.d3dDevice.As(&reference.dxgiDevice))
+				|| !assets.d2dFactory || FAILED(assets.d2dFactory->CreateDevice(reference.dxgiDevice.Get(), &reference.d2dDevice))
+				|| FAILED(reference.d2dDevice->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, &referenceDc)))
+			{ report.Check(false, name + "reference-device"); return; }
+			reference.generation = Pipeline::GetDeviceEpoch().generation + 1;
+			struct Options
+			{
+				bool animation = UiAnimationEnabled, lighting = BarUiDynamicEdgeLightingEnabled;
+				~Options() { UiAnimationEnabled = animation; BarUiDynamicEdgeLightingEnabled = lighting; }
+			} options;
+			UiAnimationEnabled = false;
+			BarUiDynamicEdgeLightingEnabled = false;
+			const auto time = std::chrono::steady_clock::now();
+			using PagePair = Inkeys::UI::PageControl::WhiteboardPages;
+			struct Capture { Frame pixels; RECT body{}, bounds{}; };
+			const auto capture = [&](ID2D1DeviceContext* dc, std::uint64_t generation, unsigned scene, Capture& out)
+			{
+				constexpr RECT client{0,0,2400,1000};
+				HostedBarFrame main;
+				auto owner = std::make_unique<BarUISetClass>(BarInstancePolicy::Whiteboard());
+				PagePair pages;
+				owner->SyncHostedStyle();
+				if (scene < 2)
+				{
+					owner->barButtonSet.PresetInitialization();
+					owner->barButtonSet.RegisterBuiltInComponents();
+					owner->barButtonSet.Load();
+					owner->barState.fold = false;
+					owner->barState.widgetPosition.mainBar = true;
+					owner->barState.drawAttribute = scene == 1;
+					owner->PublishExternalRenderSnapshot({});
+					Pipeline::FrameContext context{};
+					context.assets = assets;
+					context.frameTime = time;
+					if (owner->RenderExternalFrame(context, nullptr, client, std::chrono::milliseconds(16), &main)
+						!= Pipeline::FrameResult::Continue || !main.paint) return false;
+					out.body = main.body;
+					IntersectRect(&main.bounds, &main.bounds, &client);
+					out.bounds = main.bounds;
+				}
+				else
+				{
+					pages.Update(2, 5, false, 0x123b32, 0, false, 1);
+					out.bounds = pages.Prepare(scene - 2, {0,0,305,80}, 1.0f, BarSizeMode::Large, time);
+				}
+				const LONG width = out.bounds.right-out.bounds.left, height = out.bounds.bottom-out.bounds.top;
+				if (width <= 0 || height <= 0) return false;
+				const auto props = D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_TARGET,
+					D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96, 96);
+				ComPtr<ID2D1Bitmap1> bitmap;
+				if (FAILED(dc->CreateBitmap(D2D1::SizeU(width,height), nullptr, 0, &props, &bitmap))) return false;
+				dc->SetTarget(bitmap.Get());
+				dc->SetDpi(96,96);
+				dc->SetTransform(D2D1::IdentityMatrix());
+				dc->BeginDraw();
+				dc->Clear(D2D1::ColorF(0,0.f));
+				HRESULT hr = scene < 2 ? main.paint(dc, generation) : pages.Draw(scene - 2, dc, generation, time);
+				const HRESULT end = dc->EndDraw();
+				if (SUCCEEDED(hr)) hr = end;
+				dc->SetTarget(nullptr);
+				if (scene < 2) owner->CompleteExternalFrame(hr, false);
+				else pages.DrawEnded(scene - 2, hr);
+				return SUCCEEDED(hr) && ReadBitmap(dc, bitmap.Get(), out.pixels);
+			};
+			const char* names[]{"body","draw-panel","left-page","right-page"};
+			Capture closed;
+			for (unsigned scene = 0; scene != 4; ++scene)
+			{
+				Capture expected, actual;
+				const bool captured = capture(referenceDc.Get(), reference.generation, scene, expected)
+					&& capture(gpu.d2dContext.Get(), gpu.d2dGeneration, scene, actual);
+				bool painted = false;
+				if (captured)
+				{
+					for (UINT y=0; y<actual.pixels.height && !painted; ++y)
+						for (UINT x=0; x<actual.pixels.width && !painted; ++x)
+						{
+							const POINT point{actual.bounds.left + static_cast<LONG>(x), actual.bounds.top + static_cast<LONG>(y)};
+							if (scene == 0 && !PtInRect(&actual.body,point)) continue;
+							if (scene == 1)
+							{
+								if (PtInRect(&actual.body,point)) continue;
+								if (PtInRect(&closed.bounds,point) && closed.pixels.Valid())
+								{
+									const auto index = static_cast<size_t>(point.y-closed.bounds.top)*closed.pixels.width
+										+ static_cast<size_t>(point.x-closed.bounds.left);
+									if (closed.pixels.bytes[index*4 + 3]) continue;
+								}
+							}
+							painted = actual.pixels.bytes[(static_cast<size_t>(y)*actual.pixels.width + x)*4 + 3] != 0;
+						}
+				}
+				// 相同适配器、96 DPI、固定时钟和预乘 BGRA8，共用字库与设备无关绘制输入，逐字节比较。
+				report.Check(captured && painted && EqualRect(&actual.bounds,&expected.bounds)
+					&& actual.pixels.bytes == expected.pixels.bytes, name + names[scene],
+					captured ? Difference(expected.pixels, actual.pixels) : "draw/readback failed");
+				if (scene == 0 && captured) closed = std::move(actual);
+			}
+		}
+
+		void CheckWhiteboardStateDeadlines(Report& report)
+		{
+			using namespace Inkeys::Drawing::Draw3;
+			using Clock = std::chrono::steady_clock;
+			auto worker = CreateOffscreenInteractionWorker();
+			if (!worker) { report.Check(false,"bar.hosted.deadline.worker"); return; }
+			WhiteboardControlsHost host([] {});
+			Layers::LayerTable table;
+			auto& layer = table.Ensure(Layers::LayerKind::Controls);
+			const auto epoch = Pipeline::GetDeviceEpoch();
+			constexpr SIZE wide{4096,1080}, narrow{64,1080};
+			double now = 0;
+			const auto stage = [&](SIZE size) {
+				now += 1;
+				layer.clock.active = true;
+				layer.clock.nextDue = now + 60000;
+				host.Prepare(layer,size,1,2,4,false,0xffffff,0,false,1,now);
+				return layer.clock.Due(now);
+			};
+			const auto admit = [&](double budgetMs) {
+				std::vector<size_t> dirty;
+				for (size_t i = 0; i < layer.tiles.size(); ++i)
+					if (layer.tiles[i].redraw) dirty.push_back(i);
+				return Layers::AdmitLayerBatch(table.workBudget[static_cast<size_t>(Layers::LayerKind::Controls)],
+					false,layer.withdrawingHit,now,now + budgetMs,0,dirty);
+			};
+			// 每次受理都实际画出候选位图，EndDraw 成功才提交整批并让宿主更新已呈现版本。
+			const auto present = [&](bool succeed = true) {
+				if (!host.BeginBatch(layer)) return false;
+				const auto result = table.Submit([&](const auto&, bool) {
+					for (size_t i = 0; i < layer.tiles.size(); ++i)
+					{
+						const auto bounds = layer.tiles[i].bounds;
+						FrameTarget bitmap(FrameTargetKind::PlainBitmap);
+						if (FAILED(bitmap.Ensure(epoch,bounds.right-bounds.left,bounds.bottom-bounds.top))) return false;
+						auto* dc = bitmap.DeviceContext();
+						dc->BeginDraw();
+						dc->Clear(D2D1::ColorF(0,0.f));
+						const HRESULT drawn = host.Paint(i,dc,epoch.generation);
+						const HRESULT ended = dc->EndDraw();
+						const HRESULT hr = FAILED(drawn) ? drawn : ended;
+						host.DrawEnded(i,hr);
+						if (FAILED(hr)) return false;
+					}
+					return true;
+				}, [succeed] { return succeed; });
+				if (!succeed)
+				{
+					host.Discard();
+					return result == Layers::SubmitResult::Retry;
+				}
+				if (result != Layers::SubmitResult::Accepted) return false;
+				host.Accept(layer);
+				return true;
+			};
+			const auto await = [](auto condition) {
+				const auto limit = Clock::now() + std::chrono::seconds(5);
+				while (!condition())
+				{
+					if (Clock::now() >= limit) return false;
+					std::this_thread::yield();
+				}
+				return true;
+			};
+			const auto changePanel = [&](bool open) {
+				host.RequestDrawPanel(open);
+				return await([&] { return bool(host.PublishedPanelMask() & BarPanelMask(BarPanelId::DrawAttribute)) == open; });
+			};
+
+			const bool ready = stage(wide) && present() && layer.tiles.size() == 3 && host.AcceptedHitVersion();
+			report.Check(ready,"bar.hosted.deadline.visible-baseline");
+			if (!ready) return;
+			const Layers::LayerTable nextTarget;
+			report.Check(host.VisibleHitVersion(table.Committed(Layers::LayerKind::Controls)) == host.AcceptedHitVersion() &&
+				!host.VisibleHitVersion(nextTarget.Committed(Layers::LayerKind::Controls)),
+				"bar.hosted.deadline.hits-follow-displayed-target");
+			const bool opened = changePanel(true) && stage(wide) && !layer.withdrawingHit && !admit(0) && admit(100) && present();
+			report.Check(opened,"bar.hosted.deadline.panel-open-obeys-budget");
+			if (!opened) return;
+			const bool closed = changePanel(false) && stage(wide) && layer.withdrawingHit && admit(0) && present();
+			report.Check(closed,"bar.hosted.deadline.panel-close-withdraws");
+			if (!closed) return;
+			const auto priorHits = host.AcceptedHitVersion();
+			const bool rejectedHide = stage(narrow) && layer.withdrawingHit && admit(0) && present(false)
+				&& host.AcceptedHitVersion() == priorHits;
+			report.Check(rejectedHide,"bar.hosted.deadline.pager-hide-rejected");
+			const bool hidden = rejectedHide && stage(narrow) && layer.withdrawingHit && admit(0) && present() && layer.tiles.size() == 2;
+			report.Check(hidden,"bar.hosted.deadline.pager-hide-withdraws");
+			if (!hidden) return;
+			const bool shown = stage(wide) && !layer.withdrawingHit && !admit(0) && admit(100) && present() && layer.tiles.size() == 3;
+			report.Check(shown,"bar.hosted.deadline.pager-show-obeys-budget");
+			if (!shown) return;
+			const auto previous = host.AcceptedHitVersion();
+			const bool frozen = await([&] { return host.Freeze(); }) && stage(wide) && layer.tiles.empty()
+				&& layer.withdrawingHit && admit(0) && host.AcceptedHitVersion() == previous && present()
+				&& host.AcceptedHitVersion() == 0;
+			report.Check(frozen,"bar.hosted.deadline.freeze-withdraws-on-commit");
+		}
+
+		void CheckHostedFrameHandoff(Report& report)
+		{
+			auto owner = std::make_unique<BarUISetClass>(BarInstancePolicy::Whiteboard());
+			owner->barButtonSet.PresetInitialization();
+			owner->barButtonSet.RegisterBuiltInComponents();
+			owner->barButtonSet.Load();
+			owner->barState.fold = false;
+			owner->barState.widgetPosition.mainBar = true;
+			owner->PublishExternalRenderSnapshot({});
+			const auto epoch = Pipeline::GetDeviceEpoch();
+			Pipeline::FrameContext context{epoch, Pipeline::GetSharedAssets(), std::chrono::steady_clock::now()};
+			HostedBarFrame hosted;
+			const RECT client{0,0,1920,1080};
+			const auto interval = std::chrono::milliseconds(16);
+			if (owner->RenderExternalFrame(context,nullptr,client,interval,&hosted) != Pipeline::FrameResult::Continue)
+			{
+				report.Check(false,"bar.hosted.handoff.prepare");
+				return;
+			}
+			const auto first = owner->PendingExternalFrameHits();
+			FrameTarget target(FrameTargetKind::PlainBitmap);
+			if (FAILED(target.Ensure(epoch,hosted.bounds.right-hosted.bounds.left,hosted.bounds.bottom-hosted.bounds.top)))
+			{
+				report.Check(false,"bar.hosted.handoff.target");
+				return;
+			}
+			auto* dc = target.DeviceContext();
+			dc->BeginDraw();
+			// 整轮像素尚未完成，交互生产者必须能独立发布下一版；当前的绘制仍使用旧图。
+			auto publication = std::async(std::launch::async,[&] {
+				owner->barState.fold = true;
+				owner->PublishExternalRenderSnapshot({});
+			});
+			const bool independent = publication.wait_for(std::chrono::seconds(5)) == std::future_status::ready;
+			dc->Clear(D2D1::ColorF(0,0.f));
+			const HRESULT painted = hosted.paint(dc,epoch.generation);
+			const HRESULT end = dc->EndDraw();
+			owner->CompleteExternalFrame(FAILED(painted) ? painted : end,false);
+			publication.get();
+			Frame pixels;
+			const bool visible = ReadBitmap(dc,target.TargetBitmap(),pixels) &&
+				std::any_of(pixels.bytes.begin(),pixels.bytes.end(),[](BYTE v) { return v != 0; });
+			report.Check(independent && first && SUCCEEDED(painted) && SUCCEEDED(end) && visible &&
+				!(owner->ExternalPanelMask() & BarPanelMask(BarPanelId::Main))
+				&& owner->ExternalNextDue() == std::chrono::steady_clock::time_point::min(),
+				"bar.hosted.handoff.publish-before-end-draw");
+		}
+
+		void CheckExternalFrames(Report& report)
+		{
+			using Result = Pipeline::FrameResult;
+			struct RestoreOptions
+			{
+				bool animation = UiAnimationEnabled, debug = BarUiDebugModeEnabled;
+				~RestoreOptions() { UiAnimationEnabled = animation; BarUiDebugModeEnabled = debug; }
+			} restore;
+			UiAnimationEnabled = true;
+			BarUiDebugModeEnabled = true;
+			const auto epoch = Pipeline::GetDeviceEpoch();
+			const auto assets = Pipeline::GetSharedAssets();
+			FrameTarget storage(FrameTargetKind::PlainBitmap);
+			const HRESULT targetHr = storage.Ensure(epoch, 1200, 400);
+			if (FAILED(targetHr))
+			{
+				std::ostringstream why;
+				why << "size=1200x400 epoch=" << epoch.generation << " ensure=0x"
+					<< std::hex << static_cast<unsigned long>(targetHr);
+				report.Check(false, "bar.external.target", why.str());
+				return;
+			}
+			auto* dc = storage.DeviceContext();
+			dc->SetDpi(96, 96);
+			dc->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_DEFAULT);
+			const RECT block{0,0,1200,400};
+			const POINT anchor{600,300};
+			using namespace Inkeys::Drawing::Draw3::Bridge;
+			EnvironmentSceneChannel scenes;
+			auto whiteboard = std::make_unique<BarUISetClass>(BarInstancePolicy::Whiteboard());
+			auto& desktop = DesktopBarInstance();
+			BarContentInstance preview;
+			auto& previewOwner = PreviewTestAccess::Owner(preview);
+			unsigned calls = 0;
+			BarButtonClass counted;
+			counted.clickFunc = [&](BarUISetClass&) { ++calls; };
+			const bool live = desktop.DispatchButtonAction(counted);
+			const bool blocked = !previewOwner.DispatchButtonAction(counted);
+			report.Check(live && blocked && calls == 1, "bar.policy.preview-action-count",
+				"desktopDispatched=" + std::to_string(live) + " previewBlocked=" + std::to_string(blocked)
+				+ " actionCalls=" + std::to_string(calls));
+
+			whiteboard->barButtonSet.PresetInitialization();
+			whiteboard->barButtonSet.RegisterBuiltInComponents();
+			whiteboard->barButtonSet.Load();
+			whiteboard->barState.widgetPosition.mainBar = true;
+			const bool desktopPanel = desktop.barState.drawAttribute;
+			const auto desktopClock = desktop.spec.FontFrameSerial();
+			const auto* drawPreset = desktop.barButtonSet.preset[static_cast<int>(BarButtonPresetEnum::Draw)];
+			if (!drawPreset)
+			{
+				report.Check(false, "bar.policy.desktop-fixture", "desktop Draw preset is null, fontFrame="
+					+ std::to_string(desktopClock));
+				return;
+			}
+			const auto& desktopDraw = *drawPreset;
+			const auto desktopPress = desktopDraw.state->emph.load();
+			auto& wbDraw = *whiteboard->barButtonSet.preset[static_cast<int>(BarButtonPresetEnum::Draw)];
+			const auto wbPress = wbDraw.state->emph.load();
+			const bool wbPanel = whiteboard->barState.drawAttribute;
+			PreviewInputs input;
+			input.time = std::chrono::steady_clock::now();
+			input.width = 1200; input.height = 400;
+			input.writeFactory = assets.dwriteFactory.Get(); input.fonts = assets.fontCollection.Get();
+			input.typography = BarContentInstance::CurrentTypography();
+			const auto layout = Reset(BarSizeMode::Large);
+			preview.SetLayout(layout, 1);
+			auto frame = preview.Advance(input);
+			Frame image;
+			const bool painted = PaintPreview(preview, frame, FrameTargetKind::PlainBitmap, 1200, 400, image);
+			const auto& items = preview.Geometry().items;
+			const auto draw = std::find_if(items.begin(), items.end(), [&](const PreviewHit& hit)
+			{ return hit.position && layout[hit.position->segment][hit.position->index].Id == BarButtonId::Draw; });
+			if (painted && draw != items.end())
+			{
+				const auto hit = *draw;
+				const bool pressed = preview.Press(hit);
+				const auto before = preview.Renderer().FontFrameSerial();
+				const double scaleBefore = PreviewTestAccess::PressScale(preview, hit);
+				input.time += std::chrono::milliseconds(24);
+				preview.Advance(input);
+				const bool scaled = PreviewTestAccess::PressScale(preview, hit) < scaleBefore;
+				preview.ReleasePress();
+				const bool opened = preview.Activate(hit) && preview.OpenPanel() == PreviewPanel::Draw;
+				const auto previewClock = preview.Renderer().FontFrameSerial();
+				const auto currentDesktopClock = desktop.spec.FontFrameSerial();
+				const bool desktopPanelAfter = desktop.barState.drawAttribute;
+				const bool wbPanelAfter = whiteboard->barState.drawAttribute;
+				const auto desktopPressAfter = desktopDraw.state->emph.load();
+				const auto wbPressAfter = wbDraw.state->emph.load();
+				std::ostringstream why;
+				why << std::boolalpha << "previewPressed=" << pressed << " previewScaled=" << scaled
+					<< " previewOpened=" << opened << " previewFontFrame=" << before << "->" << previewClock
+					<< " desktopFontFrame=" << desktopClock << "->" << currentDesktopClock
+					<< " desktopPanel=" << desktopPanel << "->" << desktopPanelAfter
+					<< " desktopPress=" << static_cast<int>(desktopPress) << "->" << static_cast<int>(desktopPressAfter)
+					<< " whiteboardPanel=" << wbPanel << "->" << wbPanelAfter
+					<< " whiteboardPress=" << static_cast<int>(wbPress) << "->" << static_cast<int>(wbPressAfter);
+				report.Check(pressed && scaled && opened && previewClock != before
+					&& desktopPanel == desktopPanelAfter && desktopPress == desktopPressAfter
+					&& desktopClock == currentDesktopClock && wbPress == wbPressAfter
+					&& wbPanel == wbPanelAfter, "bar.policy.three-instance-isolation", why.str());
+			}
+			else report.Check(false, "bar.policy.three-instance-isolation", "previewPainted="
+				+ std::to_string(painted) + " previewDrawHit=" + std::to_string(draw != items.end())
+				+ " previewHits=" + std::to_string(items.size()));
+
+			const auto interval = std::chrono::milliseconds(16);
+			Pipeline::FrameContext context{epoch, assets, input.time};
+			unsigned frameNumber = 0, lastPresentedFrame = 0;
+			Result issued = Result::Idle, completed = Result::Idle;
+			HRESULT endDraw = S_OK;
+			std::optional<HRESULT> receipt;
+			decltype(whiteboard->PendingExternalFrameHits()) lastDrawnHits;
+			const auto render = [&](std::optional<HRESULT> failure = {})
+			{
+				++frameNumber;
+				context.frameTime += interval;
+				dc->BeginDraw();
+				issued = whiteboard->RenderExternalFrame(context, dc, block, interval);
+				endDraw = dc->EndDraw();
+				receipt.reset();
+				completed = issued;
+				if (issued == Result::Continue)
+				{
+					lastDrawnHits = whiteboard->PendingExternalFrameHits();
+					receipt = FAILED(endDraw) ? endDraw : failure.value_or(endDraw);
+					completed = whiteboard->CompleteExternalFrame(*receipt);
+					if (SUCCEEDED(*receipt)) lastPresentedFrame = frameNumber;
+				}
+				return completed;
+			};
+			const auto resultName = [](Result result)
+			{
+				switch (result)
+				{
+				case Result::Idle: return "Idle";
+				case Result::Continue: return "Continue";
+				case Result::Retry: return "Retry";
+				case Result::DeviceLost: return "DeviceLost";
+				case Result::Stop: return "Stop";
+				}
+				return "unknown";
+			};
+			const auto describeFrame = [&]
+			{
+				std::ostringstream why;
+				why << "frame=" << frameNumber << " lastPresentedFrame=" << lastPresentedFrame
+					<< " epoch=" << context.epoch.generation << " issued=" << resultName(issued)
+					<< " result=" << resultName(completed) << " nextDue=";
+				const auto due = whiteboard->ExternalNextDue();
+				if (!due) why << "none";
+				else if (*due == std::chrono::steady_clock::time_point::min()) why << "immediate";
+				else why << std::chrono::duration_cast<std::chrono::milliseconds>(*due - context.frameTime).count() << "ms";
+				why << std::hex << " endDraw=0x" << static_cast<unsigned long>(endDraw) << " receipt=";
+				if (receipt) why << "0x" << static_cast<unsigned long>(*receipt);
+				else why << "none";
+				return why.str();
+			};
+			const auto idle = render();
+			report.Check(idle == Result::Idle && !whiteboard->ExternalNextDue(), "bar.external.idle-before-publication",
+				describeFrame());
+			// 发布之后改变生产者状态，直到下一次发布才允许改变渲染图。
+			std::thread interaction([&]
+			{
+				whiteboard->PublishExternalRenderSnapshot(anchor);
+				whiteboard->barState.fold = true;
+			});
+			interaction.join();
+			const auto continued = render();
+			const auto borderPixel = [](const Frame& pixels, int y, COLORREF rgb)
+			{
+				if (!pixels.Valid() || pixels.width <= 100 || pixels.height <= static_cast<unsigned>(y)) return false;
+				const auto offset = (static_cast<size_t>(y) * pixels.width + 100) * 4;
+				return pixels.bytes[offset] == GetBValue(rgb) && pixels.bytes[offset+1] == GetGValue(rgb)
+					&& pixels.bytes[offset+2] == GetRValue(rgb) && pixels.bytes[offset+3] == 255;
+			};
+			const auto describePixels = [&](const Frame& pixels)
+			{
+				std::ostringstream why;
+				why << std::boolalpha << " readback=" << pixels.Valid()
+					<< " redAt(100,2)=" << borderPixel(pixels, 2, RGB(255,0,0))
+					<< " greenAt(100,2)=" << borderPixel(pixels, 2, RGB(0,255,0))
+					<< " blueAt(100,0)=" << borderPixel(pixels, 0, RGB(0,120,255));
+				return why.str();
+			};
+			Frame first;
+			const bool firstRead = ReadBitmap(dc, storage.TargetBitmap(), first);
+			const auto firstWhy = describeFrame() + describePixels(first);
+			report.Check(continued == Result::Continue && whiteboard->ExternalNextDue() == context.frameTime + interval,
+				"bar.external.continue-deadline", firstWhy);
+			report.Check(firstRead && borderPixel(first, 2, RGB(255,0,0))
+				&& borderPixel(first, 0, RGB(0,120,255)), "bar.external.active-red-and-block-blue", firstWhy);
+			const auto settle = [&]
+			{
+				for (unsigned n = 0; n < 360; ++n)
+				{
+					const auto result = render();
+					if (result == Result::Idle) return !whiteboard->ExternalNextDue();
+					if (result != Result::Continue) return false;
+				}
+				return false;
+			};
+			Frame expanded, folded;
+			const bool stable = settle();
+			const auto expandedHits = lastDrawnHits;
+			// 从已呈现表选实际按钮内部的点，再交给独立的交互实例验证旧版、拒收与乱序受理。
+			std::optional<POINT> buttonPoint;
+			for (LONG y=block.top; y<block.bottom && !buttonPoint; y+=8)
+				for (LONG x=block.left; x<block.right; x+=8)
+					if (whiteboard->HitTestInstance({x,y})==BarHit::Button)
+					{
+						buttonPoint=POINT{x,y};
+						break;
+					}
+			auto receiver=std::make_unique<BarUISetClass>(BarInstancePolicy::Whiteboard());
+			report.Check(expandedHits && buttonPoint && receiver->HitTestInstance(*buttonPoint)==BarHit::None,
+				"bar.batch.before-accept");
+			if (expandedHits) receiver->AcceptExternalHits(expandedHits);
+			const auto queuedDownFrame = receiver->CaptureInputFrame();
+			report.Check(buttonPoint && receiver->HitTestInstance(*buttonPoint)==BarHit::Button,
+				"bar.batch.accept-expanded");
+			// 即使未休眠也读回最后一帧，保留调试框颜色供失败诊断。
+			const bool expandedRead = ReadBitmap(dc, storage.TargetBitmap(), expanded);
+			const bool nonzero = std::any_of(expanded.bytes.begin(), expanded.bytes.end(), [](BYTE value) { return value != 0; });
+			const auto expandedWhy = describeFrame() + describePixels(expanded) + " settled=" + std::to_string(stable)
+				+ " nonzero=" + std::to_string(nonzero);
+			report.Check(stable && lastPresentedFrame == frameNumber && expandedRead && nonzero,
+				"bar.external.final-frame-and-sleep", expandedWhy);
+			report.Check(stable && expandedRead && borderPixel(expanded, 2, RGB(0,255,0)),
+				"bar.external.final-green", expandedWhy);
+
+			whiteboard->PublishExternalRenderSnapshot(anchor);
+			const auto publishedDue = whiteboard->ExternalNextDue();
+			const bool publishWoke = publishedDue && *publishedDue <= context.frameTime;
+			const auto retry = render(E_FAIL);
+			report.Check(retry == Result::Retry && whiteboard->ExternalNextDue() == context.frameTime + interval,
+				"bar.external.retry-keeps-deadline", describeFrame());
+			report.Check(buttonPoint && whiteboard->HitTestInstance(*buttonPoint)==BarHit::Button
+				&& !whiteboard->PendingExternalFrameHits(), "bar.batch.discard-keeps-presented");
+			const auto lost = render(DXGI_ERROR_DEVICE_REMOVED);
+			report.Check(lost == Result::DeviceLost && !whiteboard->ExternalNextDue(),
+				"bar.external.device-lost", describeFrame());
+			++context.epoch.generation;
+			const auto recoveryStart = frameNumber;
+			const bool recovered = settle();
+			const auto foldedHits=lastDrawnHits;
+			if (foldedHits) receiver->AcceptExternalHits(foldedHits);
+			report.Check(foldedHits && expandedHits && foldedHits->version>expandedHits->version
+				&& buttonPoint && receiver->HitTestInstance(*buttonPoint)!=BarHit::Button,
+				"bar.batch.accept-folded");
+			if (queuedDownFrame.hits) receiver->BindInputFrame(queuedDownFrame);
+			const POINT rigid = receiver->BottomDockRigidHitTestPoint(buttonPoint.value_or(POINT{}));
+			report.Check(expandedHits && receiver->BottomDockPresentedSnapshot().serial == expandedHits->version
+				&& buttonPoint && receiver->FrontPresentedPanel(rigid.x,rigid.y,~std::uint32_t{})
+				&& receiver->HitTestInstance(*buttonPoint)!=BarHit::Button,
+				"bar.routed.queued-down-keeps-presented-frame-after-later-fold");
+			if (expandedHits) receiver->AcceptExternalHits(expandedHits);
+			report.Check(buttonPoint && receiver->HitTestInstance(*buttonPoint)!=BarHit::Button,
+				"bar.batch.ignore-late");
+			const bool foldedRead = ReadBitmap(dc, storage.TargetBitmap(), folded);
+			const bool different = expanded.Valid() && folded.Valid() && expanded.bytes != folded.bytes;
+			report.Check(stable && expandedRead && publishWoke && recovered && lastPresentedFrame > recoveryStart
+				&& foldedRead && different, "bar.external.republished-state-and-recovery",
+				"expanded{" + expandedWhy + "} publishDuePresent=" + std::to_string(publishedDue.has_value())
+				+ " publishWoke=" + std::to_string(publishWoke) + " recoveryStart=" + std::to_string(recoveryStart)
+				+ " recovery{" + describeFrame() + describePixels(folded) + "} settled=" + std::to_string(recovered)
+				+ " different=" + std::to_string(different));
+
+			BarSceneFactsTestAccess::Bind(*whiteboard, scenes);
+			EnvironmentSceneFacts whiteboardFacts;
+			whiteboardFacts.workspace = Workspace::Whiteboard;
+			whiteboardFacts.hasContent = true;
+			scenes.Publish(whiteboardFacts);
+			const bool whiteboardSettled = settle();
+			const auto own = whiteboard->ReadSceneFacts();
+			EnvironmentSceneFacts desktopFacts;
+			scenes.Publish(desktopFacts);
+			desktopFacts.hasContent = true;
+			scenes.Publish(desktopFacts);
+			report.Check(whiteboardSettled && own.active && own.facts.hasContent &&
+				!whiteboard->ReadSceneFacts().active && whiteboard->ReadSceneFacts().facts == own.facts &&
+				!whiteboard->ExternalNextDue() && render() == Result::Idle,
+				"bar.external.desktop-content-does-not-wake-whiteboard", describeFrame());
+			whiteboardFacts.hasContent = false;
+			scenes.Publish(whiteboardFacts);
+			report.Check(whiteboard->ExternalNextDue() == std::chrono::steady_clock::time_point::min(),
+				"bar.external.own-content-change-wakes-whiteboard", describeFrame());
+		}
+
 		void RunScene(const HostScene& scene, Report& report, const std::filesystem::path& directory,
 			std::array<Frame,2>& lightSamples)
 		{
-			auto& owner = barUISet;
+			auto& owner = DesktopBarInstance();
 			const std::string prefix = std::string(scene.name) + '.';
 			const auto check = [&](bool ok, const char* name, const std::string& why = {})
 			{ report.Check(ok, prefix + name, why); };
@@ -3787,6 +4412,8 @@ namespace Inkeys::UI::Bar
 				plain.emplace(owner, FrameTargetKind::PlainBitmap, true);
 				external.emplace(owner, FrameTargetKind::ExternalContext, true);
 				externalNoClip.emplace(owner, FrameTargetKind::ExternalContext, false);
+				owner.specTarget.DeviceContext()->SetDpi(96, 96);
+				owner.specTarget.DeviceContext()->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_DEFAULT);
 				armed = true;
 
 				// ① 第一帧：现有路径提交一次，三个第二宿主各画一次。
@@ -3798,6 +4425,32 @@ namespace Inkeys::UI::Bar
 				const Frame externalNoClipFirst = externalNoClip->Pixels();
 				const ReplayGeometry first = geometry;
 				CheckMatchingBarButton(scene,first,plainFirst,report);
+				if (rendered && gdiFirst.frame.Valid())
+				{
+					const auto& image = gdiFirst.frame;
+					// 对照真实 ULW 源的内部像素与透明背景，避开半透明抗锯齿边缘。
+					unsigned inside = 0, outside = 0, differences = 0;
+					for (unsigned y = 3; y + 3 < image.height; y += 7)
+						for (unsigned x = 3; x + 3 < image.width; x += 7)
+						{
+							auto alpha = [&](unsigned px, unsigned py)
+								{ return image.bytes[(static_cast<std::size_t>(py) * image.width + px) * 4 + 3]; };
+							const auto a = alpha(x, y);
+							if (a && a < 128) continue;
+							bool interior = true;
+							for (int dy = -3; dy <= 3 && interior; ++dy)
+								for (int dx = -3; dx <= 3 && interior; ++dx)
+									interior = a ? alpha(x + dx, y + dy) >= 128 : alpha(x + dx, y + dy) == 0;
+							if (!interior) continue;
+							const POINT point{first.viewport.left + static_cast<LONG>(x), first.viewport.top + static_cast<LONG>(y)};
+							const auto hit = owner.HitTestInstance(point);
+							if (a) ++inside; else ++outside;
+							if ((hit != BarHit::None) != (a != 0)) ++differences;
+						}
+					check(inside && outside && !differences, "presented-instance-hit-vs-ulw-alpha",
+						"painted=" + std::to_string(inside) + " transparent=" + std::to_string(outside)
+						+ " mismatches=" + std::to_string(differences));
+				}
 				const auto epoch = Pipeline::GetDeviceEpoch();
 
 				// 检查 1：第二宿主（普通位图形态 + 新绘制器）经内容绘制入口画入。
@@ -4064,7 +4717,7 @@ namespace Inkeys::UI::Bar
 
 	int RunUi3HostOffscreenTest()
 	{
-		// 只初始化共享设备、字体与隔离配置；不创建 HWND，不启动主窗口或后台交互线程。
+		// 共享设备、字体与配置使用离屏环境；白板宿主用例在自身作用域内启停输入 worker。
 		SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
 		_CrtSetReportMode(_CRT_ASSERT, _CRTDBG_MODE_FILE); _CrtSetReportFile(_CRT_ASSERT, _CRTDBG_FILE_STDERR);
 		Report report;
@@ -4078,7 +4731,7 @@ namespace Inkeys::UI::Bar
 			{
 				SetThemeStyleSource(nullptr);
 				Inkeys::Drawing::Draw3::PublishShapeUiSnapshot({});
-				barUISet.specTarget.Discard();
+				DesktopBarInstance().specTarget.Discard();
 				if (pipeline) Pipeline::Shutdown();
 				if (com) CoUninitialize();
 				// 提前退出的路径上也要停掉测试日志会话（已停止时为空操作）。
@@ -4142,6 +4795,17 @@ namespace Inkeys::UI::Bar
 					}
 				if (assets)
 				{
+					CheckExternalFrames(report);
+					CheckHostedFrameHandoff(report);
+					CheckWhiteboardStateDeadlines(report);
+					report.Check(I18n::load(1, L"JSON", L"zh-CN"), "whiteboard.pixels.language");
+					for (const int mode : {ThemeModeLight, ThemeModeDark})
+					{
+						CheckWhiteboardDevicePixels(report, true, mode);
+						CheckWhiteboardDevicePixels(report, false, mode);
+					}
+					SetThemeStyleSource(nullptr);
+					CheckFrozenPageHitLayout(report);
 					try { CheckMatchingDrawPanel(report); }
 					catch (...) { report.Check(false, "preview.match.panel.draw.exception", "unexpected exception"); }
 					try { CheckRuntimeDrawPanelOrder(report); }

@@ -19,8 +19,10 @@ export namespace Inkeys::UI::UI3
         struct Key{float width=0,height=0,radius=0;bool operator==(const Key&) const noexcept=default;};
         Microsoft::WRL::ComPtr<ID2D1PathGeometry> path;
         Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> brush;
+        Microsoft::WRL::ComPtr<ID2D1DeviceContext> pathContext;
+        Microsoft::WRL::ComPtr<ID2D1Factory> factory;
         Key key;float perimeter=0;
-        void Reset() noexcept{path.Reset();brush.Reset();key={};perimeter=0;}
+        void Reset() noexcept{path.Reset();brush.Reset();pathContext.Reset();factory.Reset();key={};perimeter=0;}
         struct Arc{double start=0,length=0;bool progress=false;};
         // 按钮位置/尺寸/圆角/边框为 DIP，unit 为面板姿态缩放；arc 以周长比例表示，起点为顶边中点、顺时针。
         // progress=true 时弧长可到整圈（进度环），否则保留页码环原有的最大弧长。
@@ -35,7 +37,10 @@ export namespace Inkeys::UI::UI3
             // 圆角与按钮自身圆角一致（环中心线取按钮圆角），仅在放不下时收小。
             const float radius=(std::max)(.5F*unit,(std::min)({corner,width/2,height/2}));
             const Key next{width,height,radius};
-            Microsoft::WRL::ComPtr<ID2D1Factory> factory;context->GetFactory(factory.GetAddressOf());
+            // 环的画刷也随设备变化；换上下文时同时丢弃路径与画刷。
+            if(pathContext.Get()!=context){
+                Reset();pathContext=context;context->GetFactory(factory.GetAddressOf());
+            }
             if(!factory)return false;
             if(!path||!(next==key)){
                 path.Reset();perimeter=0;

@@ -76,14 +76,28 @@ namespace
 	std::atomic_bool interactionWorkerRunning = false;
 	std::atomic_bool offscreenInteractionWorker = false;
 	std::atomic<DWORD> interactionWorkerThreadId = 0;
-	// 主内容处理器只是一组函数指针；泵与离屏 worker 各自在锁内取值快照后使用。
+	struct MainRegistration
+	{
+		MainContentKey key;
+		MainContentHandler handler;
+		std::shared_ptr<void> context;
+		InteractionMailbox<SharedInputEnvelope> mailbox;
+		std::atomic_bool active{true};
+	};
 	std::mutex mainContentHandlerMutex;
-	MainContentHandler mainContentHandler;
-	bool mainContentHandlerRegistered = false;
-	MainContentHandler SnapshotMainContentHandler()
+	std::vector<std::shared_ptr<MainRegistration>> mainRegistrations;
+
+	std::shared_ptr<MainRegistration> FindMainRegistration(MainContentKey key)
 	{
 		std::lock_guard lock(mainContentHandlerMutex);
-		return mainContentHandler;
+		for (const auto& item : mainRegistrations)
+			if (item->key == key) return item;
+		return {};
+	}
+	MainContentHandler SnapshotMainContentHandler()
+	{
+		const auto item = FindMainRegistration({});
+		return item ? item->handler : MainContentHandler{};
 	}
 	// 注册键：HWND + 内容实例。
 	bool SameSurfaceKey(const SurfaceInputRegistration& registration, HWND window,
@@ -186,34 +200,59 @@ namespace
 		return deadline;
 	}
 	// 泵：main 为主内容处理器的取值快照（可为空），context 为宿主的续接上下文。
-	InteractionClock::time_point PumpSharedInteraction(const MainContentHandler& main, void* context,
-		InteractionClock::time_point now)
+	InteractionClock::time_point PumpMailbox(InteractionMailbox<SharedInputEnvelope>& mailbox,
+		const MainContentHandler& main, void* context, InteractionClock::time_point now, const MainRegistration* instance)
 	{
-		if (sharedInputMailbox.OverflowPending())
+		const auto active = [&] { return !instance || instance->active.load(std::memory_order_acquire); };
+		if (active() && mailbox.OverflowPending())
 		{
-			struct Complete {~Complete(){sharedInputMailbox.CompleteOverflow();}} complete;
+			struct Complete { InteractionMailbox<SharedInputEnvelope>& target; ~Complete(){ target.CompleteOverflow(); } } complete{mailbox};
 			(void)Inkeys::Log::TryWrite(Inkeys::Log::Level::Warn, Inkeys::Log::Module::UI3, std::nullopt,
 				"输入邮箱溢出：已清空在途输入并建立取消屏障，取消全部已准入的捕获");
 			// 丢掉整个在途接触并显式取消；宁可取消点击，也不能丢 Up 后留下捕获。
 			if (main.overflow) main.overflow(context);
-			CancelRegisteredInteractionSurfaces();
+			if (!instance) CancelRegisteredInteractionSurfaces();
 		}
 		SharedInputEnvelope event;
-		for (unsigned budget = 0; budget != 32 && sharedInputMailbox.Pop(event); ++budget)
+		unsigned dispatched = 0;
+		for (; dispatched != 32 && active() && mailbox.Pop(event); ++dispatched)
 		{
 			if (!event.forMain) DispatchSurfaceInteraction(event.surface);
 			else if (main.dispatch) main.dispatch(std::move(event.main), context);
+			if (!active()) break;
 			if (main.resume) (void)main.resume(context, now);
 			// 主手势取消后先重建续接，再消费随后接触；不能把新 Down/Up 丢在旧协程后。
 			if (main.cancelled && main.cancelled(context)) break;
 		}
 		// 时间事件也通过同一 owner，长按重复不再依赖绘制帧率。
-		auto deadline = TickSurfaceInteractions(now);
-		if (main.tick) deadline = (std::min)(deadline, main.tick(now));
+		if (!active()) return InteractionClock::time_point::max();
+		auto deadline = !instance ? TickSurfaceInteractions(now) : InteractionClock::time_point::max();
+		if (main.tick) deadline = (std::min)(deadline, main.tick(now, context));
 		if (main.resume)
-			for (unsigned budget = 0; budget != 32 && main.resume(context, now); ++budget) {}
+			for (unsigned budget = 0; budget != 32 && active() && main.resume(context, now); ++budget) {}
+		if (!active()) return InteractionClock::time_point::max();
+		if (instance && dispatched == 32) deadline = now;
 		return main.deadline ? (std::min)(deadline, main.deadline(context)) : deadline;
 	}
+	InteractionClock::time_point PumpSharedInteraction(const MainContentHandler& desktop, void* context,
+		InteractionClock::time_point now)
+	{
+		auto deadline = PumpMailbox(sharedInputMailbox, desktop, context, now, nullptr);
+		std::vector<std::shared_ptr<MainRegistration>> instances;
+		{
+			std::lock_guard lock(mainContentHandlerMutex);
+			for (const auto& item : mainRegistrations)
+				if (item->key != MainContentKey{}) instances.push_back(item);
+		}
+		// 每实例独立批量。回调和协程均在注册锁外，快照持有上下文直到本轮退出。
+		for (const auto& item : instances)
+			if (item->active.load(std::memory_order_acquire))
+				deadline = (std::min)(deadline, item->handler.pollInstance
+					? item->handler.pollInstance(item->context.get(), now)
+					: PumpMailbox(item->mailbox, item->handler, item->context.get(), now, item.get()));
+		return deadline;
+	}
+
 }
 	bool RegisterInteractionSurface(HWND window, std::uint64_t generation, SurfaceInputHandler handler,
 		SurfaceInputTick tick, SurfaceInputCancel cancel, void* context, bool nativeWindow,
@@ -425,44 +464,64 @@ namespace
 		}
 	}
 
-	bool RegisterMainContentHandler(const MainContentHandler& handler)
+	bool RegisterMainContentHandler(const MainContentHandler& handler, MainContentKey key, std::shared_ptr<void> context)
 	{
-		if (!handler.dispatch || !handler.resume || !handler.cancelled || !handler.overflow
-			|| !handler.tick || !handler.deadline) return false;
+		if (!(key != MainContentKey{} && handler.pollInstance)
+			&& (!handler.dispatch || !handler.resume || !handler.cancelled || !handler.overflow
+				|| !handler.tick || !handler.deadline)) return false;
+		if (key != MainContentKey{} && !context) return false;
+		auto item = std::make_shared<MainRegistration>();
+		item->key = key;
+		item->handler = handler;
+		item->context = std::move(context);
 		{
 			std::lock_guard lock(mainContentHandlerMutex);
-			if (mainContentHandlerRegistered) return false;
-			mainContentHandler = handler; mainContentHandlerRegistered = true;
+			for (const auto& existing : mainRegistrations)
+				if (existing->key == key) return false;
+			mainRegistrations.push_back(std::move(item));
 		}
+		sharedInputMailbox.Wake();
 		// 生产路径在输入 owner 线程登记，只用非阻塞日志。
 		Inkeys::Log::TryFormat(Inkeys::Log::Level::Info, Inkeys::Log::Module::UI3,
 			"主内容输入处理器注册 offscreen_context={} component_actions={}",
 			handler.beginWorker != nullptr && handler.endWorker != nullptr, handler.queueComponentAction != nullptr);
 		return true;
 	}
-	void UnregisterMainContentHandler() noexcept
+	void UnregisterMainContentHandler(MainContentKey key) noexcept
 	{
+		std::shared_ptr<MainRegistration> retiring;
 		{
 			std::lock_guard lock(mainContentHandlerMutex);
-			if (!mainContentHandlerRegistered) return;
-			mainContentHandler = {}; mainContentHandlerRegistered = false;
+			const auto it = std::find_if(mainRegistrations.begin(), mainRegistrations.end(),
+				[&](const auto& item) { return item->key == key; });
+			if (it == mainRegistrations.end()) return;
+			retiring = std::move(*it);
+			retiring->active.store(false, std::memory_order_release);
+			mainRegistrations.erase(it);
 		}
+		sharedInputMailbox.Wake();
 		(void)Inkeys::Log::TryWrite(Inkeys::Log::Level::Info, Inkeys::Log::Module::UI3, std::nullopt,
 			"主内容输入处理器注销");
 	}
 	bool SubmitMainContentInput(std::shared_ptr<void> payload, MainContentCoalesce canCoalesce,
-		MainContentAdmit admit)
+		MainContentAdmit admit, MainContentKey key)
 	{
 		if (!payload) return false;
 		SharedInputEnvelope event; event.forMain = true; event.main = std::move(payload);
 		// 合并与准入仍在邮箱锁内判定；主内容消息只与相邻的主内容消息合并，绝不跨越表面事件。
-		return sharedInputMailbox.Push(std::move(event),
+		const auto registration = key == MainContentKey{} ? nullptr : FindMainRegistration(key);
+		if (key != MainContentKey{} && (!registration || registration->handler.pollInstance)) return false;
+		auto& mailbox = registration ? registration->mailbox : sharedInputMailbox;
+		const bool queued = mailbox.Push(std::move(event),
 			[canCoalesce](const SharedInputEnvelope& previous, const SharedInputEnvelope& next)
 			{
 				return previous.forMain && next.forMain && canCoalesce
 					&& canCoalesce(previous.main.get(), next.main.get());
 			},
-			[admit](SharedInputEnvelope& admitted) { return !admit || admit(admitted.main.get()); });
+			[&](SharedInputEnvelope& admitted) { return (!registration || registration->active.load())
+				&& (!admit || admit(admitted.main.get())); });
+		if (registration) sharedInputMailbox.Wake();
+		return queued;
 	}
 
 	bool BeginInteractionWorker() noexcept

@@ -472,6 +472,24 @@
         }
       }
     },
+    "Storage":
+    {
+      "N": "Stocare",
+      "CacheSection": "Memoria cache a pânzei",
+      "Tier":
+      {
+        "N": "Nivelul memoriei cache",
+        "Auto": "Automat",
+        "Low": "Scăzut",
+        "Medium": "Mediu",
+        "High": "Ridicat",
+        "Custom": "Personalizat"
+      },
+      "Undo": "Cache pentru anulare",
+      "Composition": "Cache pentru compoziție",
+      "E": "O memorie cache mai mare face mai fluide schimbarea paginilor, deplasarea pânzei și anularea, dar folosește mai multă memorie video.",
+      "Unit": "MB"
+    },
     "Logs":
     {
       "OutputSection": "Ieșirea jurnalelor",
@@ -1037,7 +1055,6 @@
     {
       "DesktopSection": "Desktop",
       "PptSection": "Prezentare",
-      "WhiteboardSection": "Tablă",
       "StartupE": "Stabilește unde apare bara la următoarea pornire. Bara de sus centrată este doar o poziție inițială și nu se lipește.",
       "TypeBottomBar": "Bară de jos centrată",
       "TypeTopBar": "Bară de sus centrată",
@@ -1050,8 +1067,6 @@
       "FloatBottomCenter": "Jos, centru",
       "PptAutoDock": "Intră în modul bară de jos centrată la începutul prezentării",
       "PptAutoDockE": "Dacă înainte bara se află într-o stare bifată, la începutul prezentării devine o bară de jos centrată și extinsă, iar la final este restaurată.",
-      "WhiteboardAutoDock": "Intră în modul bară de jos centrată la intrarea în tablă",
-      "WhiteboardAutoDockE": "Dacă înainte bara se află într-o stare bifată, la intrarea în tablă devine o bară de jos centrată și extinsă, iar la ieșire este restaurată.",
       "StateBottom": "Starea barei de jos",
       "StateBottomFolded": "Starea barei de jos (restrânsă)",
       "StateFloating": "Starea ferestrei flotante",
@@ -1647,6 +1662,12 @@
         "ConfirmWildPointer": "Accesează imediat un pointer invalid și blochează aplicația, care este apoi tratată conform modului actual. Continuați?",
         "ConfirmDraw3Fatal": "Face ca firul de desenare să arunce o eroare fatală și să se oprească; aplicația este tratată conform modului actual. Continuați?",
         "ConfirmUiHang": "Blochează firul interfeței timp de 20 de secunde; după circa 15 secunde se aplică modul actual. Continuați?"
+      },
+      "WindowSnapshot":
+      {
+        "N": "Instantaneu al ferestrelor",
+        "Record": "Înregistrează instantaneul ferestrelor",
+        "Pending": "Înregistrare în 5 secunde"
       },
       "ConsoleSection": "Jurnal de depanare",
       "CanvasInformation": "Informații despre inițializarea pânzei",

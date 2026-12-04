@@ -71,6 +71,7 @@ export namespace Inkeys::Drawing::Draw3
 	{
 		RECT viewport = {};
 		RECT residency = {};
+		bool ContainsTile(SignedTileCoordinate tile, uint32_t tileSize) const noexcept;
 	};
 
 	std::optional<RECT> IntegerRasterViewport(const InkViewport& viewport, int width, int height) noexcept;
@@ -312,6 +313,7 @@ export namespace Inkeys::Drawing::Draw3
 	public:
 		explicit UndoCachePlanner(UndoCachePolicy policy = {});
 
+		void SetTarget(UndoCachePolicy policy) noexcept { policy_ = policy; }
 		std::vector<UndoCacheEntryId> SetPolicy(UndoCachePolicy policy);
 		UndoCacheReservation Reserve(UndoCacheEntryId id, size_t tileCount);
 		bool Commit(UndoCacheEntryId id) noexcept;
@@ -369,6 +371,7 @@ export namespace Inkeys::Drawing::Draw3
 	public:
 		explicit CompositionCachePlanner(CompositionCachePolicy policy = {});
 
+		void SetTarget(CompositionCachePolicy policy) noexcept { policy_ = policy; deferredTrim_ = true; }
 		std::vector<CompositionCacheKeyId> SetPolicy(CompositionCachePolicy policy);
 		CompositionCacheAcquireResult Acquire(CompositionCacheKeyId key);
 		CompositionCacheAcquireResult AcquireReplacing(CompositionCacheKeyId key, CompositionCacheKeyId victim) noexcept;
@@ -398,6 +401,7 @@ export namespace Inkeys::Drawing::Draw3
 		std::vector<CompositionCacheKeyId> TrimToPolicy();
 		void Touch(ResidentEntry& entry) noexcept;
 
+		bool deferredTrim_ = false;
 		CompositionCachePolicy policy_ = {};
 		std::vector<ResidentEntry> entries_;
 		uint64_t useClock_ = 0;

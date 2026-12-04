@@ -25,16 +25,17 @@
 
 #include "Draw3.WhiteboardPattern.h"
 #include "../../UI/Whiteboard/Whiteboard.Theme.h"
-#include "../../UI/Whiteboard/Whiteboard.PatternFollow.h"
 
 #pragma comment(lib, "d2d1.lib")
 
 module Inkeys.Drawing.Draw3.renderer;
 
+import Inkeys.Drawing.Draw3.background;
+import Inkeys.Drawing.Draw3.ink_document;
+
 namespace Inkeys::Drawing::Draw3
 {
-	// 本实现单元只服务白板背景纹理：CPU 生成 shape 16 的零长度/长线 primitive，
-	// 以 under 混合写入 backbuffer（已合成内容之下）。不新增 HLSL，不触碰 L2/L1/L0/快照。
+	// 同一 RTV 上所有背景来源都按预乘 alpha 的 under 混合。
 
 	bool InkRenderer::EnsureWhiteboardPatternPipeline() noexcept
 	{
@@ -59,6 +60,47 @@ namespace Inkeys::Drawing::Draw3
 		return true;
 	}
 
+	bool InkRenderer::DrawBackgroundStackUnder(const BackgroundStack& stack, const InkViewport& viewport,
+		float dpiScale, std::span<const RECT> dirty)
+	{
+		struct Context final : BackgroundRenderContext
+		{
+			InkRenderer& renderer;
+			float dpi;
+			Context(InkRenderer& renderer, float dpi) : renderer(renderer), dpi(dpi) {}
+			bool Solid(std::uint32_t rgb, std::span<const RECT> rects) override
+			{
+				for (const auto& rect : rects) if (!renderer.DrawWhiteboardSolidUnder(rgb, rect)) return false;
+				return true;
+			}
+			bool Pattern(const WhiteboardTheme& theme, const InkViewport& viewport, std::span<const RECT> rects) override
+			{
+				const auto params = MakeWhiteboardPatternParams(theme, viewport.x, viewport.y,
+					static_cast<int>(renderer.viewportWidth), static_cast<int>(renderer.viewportHeight), dpi);
+				for (const auto& rect : rects) if (!renderer.DrawWhiteboardPatternUnder(params, rect)) return false;
+				return true;
+			}
+		} context(*this, dpiScale);
+		return stack.RenderUnder(context, viewport, dirty);
+	}
+
+	bool InkRenderer::DrawWhiteboardSolidUnder(std::uint32_t rgb, RECT dirty)
+	{
+		if (!backBufferRTV || !laserScissorRasterState || !EnsureWhiteboardPatternPipeline()) return false;
+		RECT target{ (std::max)(dirty.left, 0L), (std::max)(dirty.top, 0L),
+			(std::min)(dirty.right, static_cast<LONG>(viewportWidth)), (std::min)(dirty.bottom, static_cast<LONG>(viewportHeight)) };
+		if (target.left >= target.right || target.top >= target.bottom) return true;
+		const ShapePrimitive quad{ { float(target.left), float(target.top), 0, 0 },
+			{ float(target.right), float(target.bottom), 0, 3 } };
+		const DirectX::XMFLOAT4 color(((rgb >> 16) & 255) / 255.f, ((rgb >> 8) & 255) / 255.f, (rgb & 255) / 255.f, 1.f);
+		SetOMTarget(backBufferRTV.Get());
+		context->RSSetScissorRects(1, &target);
+		const int result = DrawShapePrimitives({ &quad, 1 }, ShapePrimitiveKind::WhiteboardBackground, color,
+			InkOperatorKind::Draw, whiteboardPatternUnderBlendState_.Get(), 0.f, laserScissorRasterState.Get());
+		context->RSSetState(rasterState.Get());
+		return result == 0;
+	}
+
 	bool InkRenderer::DrawWhiteboardPatternUnder(
 		const WhiteboardPatternParams& params, RECT dirty) noexcept
 	{
@@ -81,10 +123,15 @@ namespace Inkeys::Drawing::Draw3
 			EnumerateWhiteboardPatternPrimitives(params, static_cast<int>(target.left),
 				static_cast<int>(target.top), static_cast<int>(target.right),
 				static_cast<int>(target.bottom),
-				[this](float x0, float y0, float x1, float y1, float halfWidth)
+				[this](double x0, double y0, double x1, double y1, float halfWidth)
 				{
+					// 先拆开中心整数与小数再转 float，避免屏幕位置改变时损失不同的尾数。
+					const double left = std::floor(x0), top = std::floor(y0);
+					const float kind = x0 != x1 ? 2.f : y0 != y1 ? 1.f : 0.f; // 横线、竖线、圆点。
 					whiteboardPatternPrimitives_.push_back(ShapePrimitive{
-						{ x0, y0, halfWidth, 0.0f }, { x1, y1, 0.0f, 0.0f } });
+						{ static_cast<float>(left), static_cast<float>(top), halfWidth, static_cast<float>(x0 - left) },
+						{ static_cast<float>(std::floor(x1)), static_cast<float>(std::floor(y1)),
+						  static_cast<float>(y0 - top), kind } });
 				});
 		}
 		catch (...)
@@ -97,12 +144,12 @@ namespace Inkeys::Drawing::Draw3
 
 		SetOMTarget(backBufferRTV.Get());
 		context->RSSetScissorRects(1, &target);
-		// PS 对 shape 16 输出 color.rgb * (color.a * coverage)，under 混合只读取 target0。
+		// PS 对背景图元输出 color.rgb * (color.a * coverage)，under 混合只读取 target0。
 		const DirectX::XMFLOAT4 color(params.shade, params.shade, params.shade,
 			kWhiteboardPatternAlpha);
 		const int result = DrawShapePrimitives(
 			std::span<const ShapePrimitive>(whiteboardPatternPrimitives_),
-			ShapePrimitiveKind::SolidLine, color, InkOperatorKind::Draw,
+			ShapePrimitiveKind::WhiteboardBackground, color, InkOperatorKind::Draw,
 			whiteboardPatternUnderBlendState_.Get(), 0.0f, laserScissorRasterState.Get());
 		context->RSSetState(rasterState.Get()); // 恢复普通光栅状态，避免影响后续 pass。
 		return result == 0;
@@ -118,7 +165,7 @@ namespace Inkeys::Drawing::Draw3
 			int firstX = -1, firstY = -1;
 		};
 
-		// border > 0 时忽略画布四周 border 像素：旧 Freeze 的 D2D 循环以 x<right/y<bottom 丢弃恰好落在
+		// border > 0 时忽略画布四周 border 像素：主题预览的 D2D 循环以 x<right/y<bottom 丢弃恰好落在
 		// 右/下边缘上的点和线，而 GPU 路径会画出该边缘的半个图元，这是参考实现的边界伪影，不属于一致性对象。
 		ImageDifference CompareImages(const std::vector<std::uint32_t>& a,
 			const std::vector<std::uint32_t>& b, int width = 0, int border = 0) noexcept
@@ -257,7 +304,7 @@ namespace Inkeys::Drawing::Draw3
 				return ok;
 			};
 
-			// D2D 参考：直接调用旧 Freeze 使用的 DrawThemePattern（点/网格、18% 黑白、屏幕中心相位）。
+			// D2D 参考：直接调用主题预览使用的 DrawThemePattern（点/网格、18% 黑白、屏幕中心相位）。
 			ComPtr<ID2D1Factory1> d2dFactory;
 			ComPtr<ID2D1Device> d2dDevice;
 			ComPtr<ID2D1DeviceContext> d2dContext;
@@ -274,7 +321,7 @@ namespace Inkeys::Drawing::Draw3
 					return 1;
 				}
 			}
-			// shifted=false 与旧 Freeze 完全一致（bounds=[0,W]x[0,H] DIP）；shifted=true 把格点锚点移到
+			// shifted=false 使用主题预览原点（bounds=[0,W]x[0,H] DIP）；shifted=true 把格点锚点移到
 			// (anchorX, anchorY) 像素，并用足够大的 bounds 覆盖整屏，以验证视口位移后的相位。
 			const auto renderLegacy = [&](UINT width, UINT height, float scale, std::uint32_t rgb,
 				int pattern, ID3D11Texture2D* staging, bool shifted, double anchorX, double anchorY) {
@@ -375,7 +422,7 @@ namespace Inkeys::Drawing::Draw3
 				const WhiteboardPatternParams disabled = ResolveWhiteboardPatternForFrame(
 					false, theme, 0.0, 0.0, static_cast<int>(W), static_cast<int>(H), config.scale);
 
-				// (a) 空 L2：纹理像素与旧 Freeze 的 D2D 参考比较；关闭时字节为零。
+				// (a) 空 L2：纹理像素与主题预览的 D2D 参考比较；关闭时字节为零。
 				renderer.ClearOperatorLayer(renderer.layerL1);
 				renderer.ClearOperatorLayer(renderer.layerL0);
 				uploadL2(zeros);
@@ -404,13 +451,12 @@ namespace Inkeys::Drawing::Draw3
 				check(IsLightWhiteboardBackground(config.rgb) ? (sample & 0x00FFFFFF) == 0
 					: ((sample >> 16) & 0xFF) == (sample >> 24) && ((sample >> 8) & 0xFF) == (sample >> 24) &&
 						(sample & 0xFF) == (sample >> 24), named("pattern colour is black on light and white on dark"));
-				// 网格在 100%/150%（线宽落在整数像素）与旧 Freeze 逐像素一致；200% 的 2 px 线宽、点的 1 DIP 圆
-				// 则受 shader 约 1.5 px 的 smoothstep 抗锯齿斜坡与 D2D 面积覆盖的差异影响，只在边缘尾部相差若干 LSB。
+				// 解析的一像素斜坡和 D2D 面积覆盖在边缘可有差异，沿用原外观容差。
 				const int phaseTolerance = grid ? (config.scale < 1.75f ? 2 : 8) : 10;
 				check(phaseZero.maxDelta <= phaseTolerance, named(grid
-					? (config.scale < 1.75f ? "grid matches the legacy Freeze pattern within 2 LSB"
-						: "wide grid matches the legacy Freeze pattern within the AA-tail tolerance")
-					: "dots match the legacy Freeze pattern within the AA-tail tolerance"));
+					? (config.scale < 1.75f ? "grid matches the D2D reference pattern within 2 LSB"
+						: "wide grid matches the D2D reference pattern within the AA-tail tolerance")
+					: "dots match the D2D reference pattern within the AA-tail tolerance"));
 
 				// (e)(f) 墨迹/橡皮/L0 在纹理之上，擦除露出纹理；L2 不含纹理。
 				uploadL2(l2);
@@ -493,6 +539,19 @@ namespace Inkeys::Drawing::Draw3
 				std::uint32_t doubledPeak = 0;
 				for (std::uint32_t value : doubled) doubledPeak = (std::max)(doubledPeak, value >> 24);
 				check(doubledPeak > peak + 10, named("a second under pass without recopy would accumulate alpha"));
+
+				// 保留上面的旧顺序作为参照，真实荧光笔与活动橡皮共同参与两次 BGRA8 读回。
+				const std::array<HighlighterPrimitive, 1> highlight = {
+					HighlighterPrimitive{{100, 130}, {150, 130}, {3, 8}} };
+				renderer.SetOperatorTarget(renderer.layerL0);
+				check(renderer.DrawHighlighterPrimitives(highlight, DirectX::XMFLOAT4(1, 1, 0, 0.5f)) == 0,
+					named("active translucent highlighter"));
+				check(composite(renderer, enabled, full), named("legacy ink order"));
+				const auto legacyInk = readBackBuffer();
+				check(alphaOf(at(legacyInk, 125, 130)) > 0 && alphaOf(at(legacyInk, 125, 130)) < 255 &&
+					renderer.ResolveInkRegions(std::span<const RECT>(&full, 1), false, nullptr) &&
+					renderer.DrawWhiteboardPatternUnder(enabled, full) && readBackBuffer() == legacyInk,
+					named("resolved eraser and translucent highlighter match legacy bytes"));
 
 				// (c) 相位随视口：整周期位移不变；小数位移与旧函数按锚点平移后的参考一致；超大视口按 double fmod。
 				const double step = enabled.stepPx;
@@ -653,117 +712,9 @@ namespace Inkeys::Drawing::Draw3
 				}
 			}
 
-			// Freeze 纯色辅助：旧纹理参数已从 Freeze 移除，任意主题都只产生不透明纯色。
-			{
-				ComPtr<ID3D11Texture2D> texture;
-				ComPtr<IDXGISurface> surface;
-				ComPtr<ID2D1Bitmap1> bitmap;
-				D3D11_TEXTURE2D_DESC description = {};
-				description.Width = 64;
-				description.Height = 48;
-				description.MipLevels = description.ArraySize = description.SampleDesc.Count = 1;
-				description.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
-				description.Usage = D3D11_USAGE_DEFAULT;
-				description.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
-				ComPtr<ID3D11Texture2D> solidStaging = makeStaging(64, 48);
-				if (check(SUCCEEDED(device->CreateTexture2D(&description, nullptr, texture.GetAddressOf())) &&
-					SUCCEEDED(texture.As(&surface)) && SUCCEEDED(d2dContext->CreateBitmapFromDxgiSurface(surface.Get(),
-						D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
-							D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96.0f, 96.0f),
-						bitmap.GetAddressOf())) && solidStaging != nullptr, "Freeze solid-colour target"))
-				{
-					d2dContext->SetTarget(bitmap.Get());
-					d2dContext->BeginDraw();
-					d2dContext->Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
-					d2dContext->SetTransform(D2D1::Matrix3x2F::Identity());
-					Inkeys::UI::WhiteboardVisual::DrawThemeSolid(d2dContext.Get(), D2D1::RectF(0, 0, 64, 48), 0x172A46);
-					check(SUCCEEDED(d2dContext->EndDraw()), "Freeze solid-colour draw");
-					d2dContext->SetTarget(nullptr);
-					const std::vector<std::uint32_t> pixels = readTexture(texture.Get(), solidStaging.Get(), 64, 48);
-					bool uniform = !pixels.empty();
-					for (std::uint32_t value : pixels) uniform = uniform && value == 0xFF172A46u;
-					check(uniform, "DrawThemeSolid (Draw3-owned Freeze fallback) draws only the opaque theme colour");
-				}
-			}
-
-			// 归属开关：Draw3 路径只在归属 Draw3 时产生像素（门控纯函数），Freeze 归属下 Draw3 侧惰性。
-			// 默认归属 Freeze 时 Freeze 画点阵/网格：带相位的辅助函数在视口 (0,0) 与旧 DrawThemePattern 逐位一致
-			// （忽略右/下边缘新增的半个点），在非零视口与旧函数按锚点平移后的参考一致。两种归属下这些辅助都保持可用。
-			{
-				check(WhiteboardPatternDrawnByDraw3(true) == kWhiteboardPatternOwnedByDraw3 &&
-					!WhiteboardPatternDrawnByDraw3(false) &&
-					WhiteboardPatternDrawnByFreeze() == kWhiteboardPatternOwnedByFreeze &&
-					kWhiteboardPatternOwnedByFreeze != kWhiteboardPatternOwnedByDraw3,
-					"owner switch is a single exclusive gate");
-				std::fprintf(stderr, "[WhiteboardPatternGpu] owner=%s\n", kWhiteboardPatternOwnedByFreeze ? "Freeze" : "Draw3");
-				const auto renderPhased = [&](UINT width, UINT height, float scale, std::uint32_t rgb, int pattern,
-					double viewportX, double viewportY, ID3D11Texture2D* stagingTexture) {
-					D3D11_TEXTURE2D_DESC description = {};
-					description.Width = width;
-					description.Height = height;
-					description.MipLevels = description.ArraySize = description.SampleDesc.Count = 1;
-					description.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
-					description.Usage = D3D11_USAGE_DEFAULT;
-					description.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
-					ComPtr<ID3D11Texture2D> texture;
-					ComPtr<IDXGISurface> surface;
-					ComPtr<ID2D1Bitmap1> bitmap;
-					std::vector<std::uint32_t> empty;
-					if (!check(SUCCEEDED(device->CreateTexture2D(&description, nullptr, texture.GetAddressOf())) &&
-						SUCCEEDED(texture.As(&surface)) &&
-						SUCCEEDED(d2dContext->CreateBitmapFromDxgiSurface(surface.Get(),
-							D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
-								D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96.0f, 96.0f),
-							bitmap.GetAddressOf())), "Freeze phased target")) return empty;
-					const Inkeys::UI::WhiteboardFollow::Phase phase = Inkeys::UI::WhiteboardFollow::ResolvePhase(
-						width, height, scale, viewportX, viewportY);
-					d2dContext->SetTarget(bitmap.Get());
-					d2dContext->BeginDraw();
-					d2dContext->Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
-					d2dContext->SetTransform(D2D1::Matrix3x2F::Scale(scale, scale));
-					Inkeys::UI::WhiteboardVisual::DrawThemePatternPhase(d2dContext.Get(),
-						D2D1::RectF(0.0f, 0.0f, static_cast<float>(width / scale), static_cast<float>(height / scale)),
-						rgb, pattern, phase.xDip, phase.yDip);
-					const HRESULT drawn = d2dContext->EndDraw();
-					d2dContext->SetTarget(nullptr);
-					if (!check(SUCCEEDED(drawn), "Freeze phased draw")) return empty;
-					return readTexture(texture.Get(), stagingTexture, width, height);
-				};
-				constexpr int kEdge = 3; // 忽略右/下边缘新增的半个点/线以及左/上抗锯齿边
-				for (const float scale : { 1.0f, 1.5f })
-					for (const int pattern : { 1, 2 })
-					{
-						const std::string caption = std::string(pattern == 1 ? "dots" : "grid") + "@" + (scale == 1.0f ? "1.0" : "1.5");
-						const std::vector<std::uint32_t> legacy = renderLegacy(W, H, scale, 0x123B32, pattern, staging.Get(), false, 0, 0);
-						const std::vector<std::uint32_t> phased = renderPhased(W, H, scale, 0x123B32, pattern, 0.0, 0.0, staging.Get());
-						const ImageDifference zero = CompareImages(phased, legacy, static_cast<int>(W), kEdge);
-						std::fprintf(stderr, "[WhiteboardPatternGpu] Freeze %s viewport(0,0) vs legacy DrawThemePattern: maxDelta=%d differing=%zu\n",
-							caption.c_str(), zero.maxDelta, zero.pixelsDifferent);
-						check(!legacy.empty() && !phased.empty() && phased != std::vector<std::uint32_t>(phased.size(), 0u),
-							(caption + ": phased pattern draws pixels").c_str());
-						check(zero.maxDelta <= (scale == 1.0f ? 0 : 1), (caption + ": viewport (0,0) equals the legacy Freeze pattern").c_str());
-						for (const std::pair<double, double> shift : { std::pair<double, double>{ 137.25, -61.5 }, { -203.75, 44.125 } })
-						{
-							const std::vector<std::uint32_t> moved = renderPhased(W, H, scale, 0x123B32, pattern, shift.first, shift.second, staging.Get());
-							const std::vector<std::uint32_t> reference = renderLegacy(W, H, scale, 0x123B32, pattern, staging.Get(),
-								true, W * 0.5 - shift.first, H * 0.5 - shift.second);
-							const ImageDifference difference = CompareImages(moved, reference, static_cast<int>(W), 8);
-							std::fprintf(stderr, "[WhiteboardPatternGpu] Freeze %s viewport(%.2f,%.2f) vs anchor-shifted legacy: maxDelta=%d pixelsOver2=%zu differing=%zu\n",
-								caption.c_str(), shift.first, shift.second, difference.maxDelta, difference.pixelsOver2, difference.pixelsDifferent);
-							check(moved != phased, (caption + ": viewport moves the Freeze pattern").c_str());
-							// 参考函数用浮点 bounds 推导锚点（如 1.5x 下行中心 147.6667），D2D/WARP 把路径顶点吸附到定点子像素，
-							// 约 1e-5 DIP 的参考侧舍入噪声可使圆点边缘跳一个子像素格（约 0.06 px，≈3–4 LSB）；相位错误则至少几十 LSB。
-							check(difference.maxDelta <= 6, (caption + ": shifted Freeze pattern matches the anchor-shifted legacy reference").c_str());
-						}
-						// 整周期位移不改变像素（相位以 double fmod 取模）。
-						const double period = 24.0 * scale;
-						check(renderPhased(W, H, scale, 0x123B32, pattern, period * 5.0, -period * 3.0, staging.Get()) == phased,
-							(caption + ": whole-period viewport leaves the Freeze pattern unchanged").c_str());
-					}
-			}
-
 			context->ClearState();
 			renderer.ReleaseResources();
+			check(ValidateD2DInterop(D3D_DRIVER_TYPE_WARP), "UI3 / Draw3 D2D interop without HWND");
 			std::fprintf(stderr, "[WhiteboardPatternGpu] %s failures=%d no_hwnd=1 no_swapchain=1 device=WARP\n",
 				failures ? "FAIL" : "PASS", failures);
 			return failures ? 1 : 0;

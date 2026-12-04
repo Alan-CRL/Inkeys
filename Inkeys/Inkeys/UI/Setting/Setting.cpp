@@ -23,6 +23,7 @@
 #include "../../Input/KeyboardShortcuts.h"
 #include "../../Window/Window.Legacy.hpp"
 #include "../../Window/Window.MessageDispatch.h"
+#include "../../Window/Window.DiagnosticSnapshot.h"
 #include "Setting.SessionState.h"
 #include "imgui/misc/freetype/imgui_freetype.h"
 #ifndef NOMINMAX
@@ -52,13 +53,12 @@
 #include <array>
 #include <cstdio>
 #include <cstring>
-#if defined(INKEYS_SETTING_ENTRY_PROFILE)
 #include <chrono>
-#endif
 #include <condition_variable>
 #include <coroutine>
 #include <deque>
 #include <mutex>
+#include <optional>
 #include <stop_token>
 #include <atomic>
 #pragma comment(lib, "shlwapi.lib")
@@ -1017,6 +1017,7 @@ namespace
 		ConfirmRestart,
 		// 调试页“崩溃恢复测试”：确认后触发 crashTest 指定的故障。
 		ConfirmCrashTest,
+		CaptureWindowSnapshot,
 		Restart,
 		Close,
 		ShowWindow,
@@ -1053,6 +1054,7 @@ namespace
 		I18n::TextSnapshot dialogText;
 		Inkeys::Business::DesktopShortcut::Kind shortcutKind = Inkeys::Business::DesktopShortcut::Kind::App;
 		int crashTest = 0; // 0 野指针、1 模拟绘制致命错误、2 模拟界面卡死
+		chrono::steady_clock::time_point windowSnapshotDue{};
 	};
 
 	class SettingBusinessQueue
@@ -1082,6 +1084,7 @@ namespace
 			{
 				lock_guard lock(mutex_);
 				stopping_ = true;
+				windowSnapshotDue_.reset();
 			}
 			// 先取消正在显示的对话框，再等待 FIFO；已接受的持久化命令仍需排空。
 			worker_.request_stop();
@@ -1099,10 +1102,24 @@ namespace
 			{
 				lock_guard lock(mutex_);
 				if (stopping_ || !worker_.joinable()) return;
-				// FIFO 节点完整拥有 payload，禁止借用帧内字符串或临时对象。
-				commands_.push_back(std::move(command));
+				if (command.kind == SettingBusinessKind::CaptureWindowSnapshot)
+				{
+					if (windowSnapshotDue_) return;
+					windowSnapshotDue_ = chrono::steady_clock::now() + chrono::seconds(5);
+				}
+				else
+				{
+					// FIFO 节点完整拥有 payload，禁止借用帧内字符串或临时对象。
+					commands_.push_back(std::move(command));
+				}
 			}
 			condition_.notify_one();
+		}
+
+		bool WindowSnapshotPending()
+		{
+			lock_guard lock(mutex_);
+			return windowSnapshotDue_.has_value();
 		}
 
 	private:
@@ -1114,14 +1131,25 @@ namespace
 				bool cancelExternal = false;
 				{
 					unique_lock lock(mutex_);
-					condition_.wait(lock, token, [this]
-						{ return stopping_ || !commands_.empty(); });
+					// 定时等待释放队列锁，让配置写入和其他命令继续按 FIFO 执行。
+					const auto due = windowSnapshotDue_;
+					const auto ready = [&] { return stopping_ || !commands_.empty() || windowSnapshotDue_ != due; };
+					if (due) condition_.wait_until(lock, token, *due, ready);
+					else condition_.wait(lock, token, ready);
 					// 停止生产后继续排空既有命令，避免退出时丢失最后一次配置写盘。
-					if (commands_.empty() && (stopping_ || token.stop_requested())) break;
-					if (commands_.empty()) continue;
-					command = std::move(commands_.front());
-					commands_.pop_front();
 					cancelExternal = stopping_ || token.stop_requested();
+					if (!cancelExternal && windowSnapshotDue_ && chrono::steady_clock::now() >= *windowSnapshotDue_)
+					{
+						command.kind = SettingBusinessKind::CaptureWindowSnapshot;
+						command.windowSnapshotDue = *windowSnapshotDue_;
+					}
+					else
+					{
+						if (commands_.empty() && cancelExternal) break;
+						if (commands_.empty()) continue;
+						command = std::move(commands_.front());
+						commands_.pop_front();
+					}
 				}
 				bool succeeded = false;
 				try
@@ -1131,6 +1159,11 @@ namespace
 							: Execute(command, token);
 				}
 				catch (...) { succeeded = false; }
+				if (command.kind == SettingBusinessKind::CaptureWindowSnapshot)
+				{
+					lock_guard lock(mutex_);
+					if (windowSnapshotDue_ == command.windowSnapshotDue) windowSnapshotDue_.reset();
+				}
 				if (executeOverride_) continue; // 无窗口生产探针不发布真实 UI 状态。
 				{
 					lock_guard stateLock(settingStateMutex);
@@ -1152,11 +1185,38 @@ namespace
 				|| kind == SettingBusinessKind::ClearInstallerAndSetChannel
 				|| kind == SettingBusinessKind::ClearInstallerAndSetArchitecture;
 		}
-		static bool Execute(const SettingBusinessCommand& command, stop_token token)
+		bool CaptureWindowSnapshot(chrono::steady_clock::time_point due, stop_token token)
+		{
+			{
+				lock_guard lock(mutex_);
+				if (windowSnapshotDue_ != due || token.stop_requested() || offSignal.load() != 0) return false;
+			}
+			const auto snapshot = Inkeys::Window::GetService().CaptureDiagnosticSnapshot();
+			if (!snapshot) return false;
+
+			namespace Draw3 = Inkeys::Drawing::Draw3;
+			const auto runtime = Draw3::ProductRuntimeSnapshot();
+			const wchar_t* workspace = runtime.workspace == Draw3::Bridge::Workspace::Whiteboard ? L"whiteboard"
+				: runtime.workspace == Draw3::Bridge::Workspace::Presentation ? L"ppt" : L"desktop";
+			const auto backend = utf8ToUtf16(Draw3::InputPreferenceName(runtime.resolvedInputBackend));
+			const auto line = Inkeys::Window::Detail::FormatDiagnosticSnapshot(*snapshot,
+				{ workspace, backend, runtime.running, runtime.selectionMode, runtime.presentationInputReady,
+					runtime.inputDownPublished, runtime.inputMovePublished, runtime.inputTerminalPublished });
+
+			// 设置窗口关闭不取消采集（延时就是为了让用户回到现场）；只有队列停止或程序退出才放弃。
+			lock_guard lock(mutex_);
+			if (windowSnapshotDue_ != due || token.stop_requested() || offSignal.load() != 0) return false;
+			Inkeys::Log::Info(Inkeys::Log::Module::Window, line);
+			return true;
+		}
+
+		bool Execute(const SettingBusinessCommand& command, stop_token token)
 		{
 			if (token.stop_requested() && !MustDrain(command.kind)) return false;
 			switch (command.kind)
 			{
+			case SettingBusinessKind::CaptureWindowSnapshot:
+				return CaptureWindowSnapshot(command.windowSnapshotDue, token);
 			case SettingBusinessKind::RetryCanvasRecovery:
 				return Inkeys::Drawing::Draw3::RetryProductCanvasRecovery(command.recovery);
 			case SettingBusinessKind::RetryWorkspaceTransition:
@@ -1389,6 +1449,7 @@ namespace
 		mutex mutex_;
 		condition_variable_any condition_;
 		deque<SettingBusinessCommand> commands_;
+		optional<chrono::steady_clock::time_point> windowSnapshotDue_;
 		jthread worker_;
 		bool stopping_ = true;
 	};
@@ -2948,6 +3009,7 @@ SettingSessionCoroutine RunSettingSession()
 					tabKeys = 19,
 					tabLogsConfig = 20,
 					tabAppearance = 21,
+					tabStorage = static_cast<int>(Design::PageId::Storage),
 				};
 				enum settingPlugInTabEnum
 				{
@@ -3697,9 +3759,7 @@ SettingSessionCoroutine RunSettingSession()
 						using Inkeys::UI::Bar::NormalizeBarWorkspaceAutoDockMask;
 						const auto& workspace = Inkeys::config.UI.Bar.Workspace;
 						draft.pptDockMask = NormalizeBarWorkspaceAutoDockMask(workspace.Ppt.AutoDockMask.load());
-						draft.whiteboardDockMask = NormalizeBarWorkspaceAutoDockMask(workspace.Whiteboard.AutoDockMask.load());
 						draft.pptDockDirection = std::clamp(workspace.Ppt.Direction.load(), 0, 2);
-						draft.whiteboardDockDirection = std::clamp(workspace.Whiteboard.Direction.load(), 0, 2);
 					}
 					draft.themeMode = ThemeMode - Inkeys::ThemeModeDark;
 					draft.sizeMode = SizeMode;
@@ -3825,15 +3885,12 @@ SettingSessionCoroutine RunSettingSession()
 						Inkeys::config.UI.Bar.StartupPlacement = draft.startupPlacement;
 						QueueConfigWrite();
 					}
-					if (events.pptDockMaskChanged || events.pptDockDirectionChanged
-						|| events.whiteboardDockMaskChanged || events.whiteboardDockDirectionChanged)
+					if (events.pptDockMaskChanged || events.pptDockDirectionChanged)
 					{
-						// 场景进入策略只在下次进入 PPT/白板时由渲染线程读取，立即保存即可。
+						// 场景进入策略只在下次进入 PPT 时由渲染线程读取，立即保存即可。
 						auto& workspace = Inkeys::config.UI.Bar.Workspace;
 						if (events.pptDockMaskChanged) workspace.Ppt.AutoDockMask = draft.pptDockMask;
 						if (events.pptDockDirectionChanged) workspace.Ppt.Direction = draft.pptDockDirection;
-						if (events.whiteboardDockMaskChanged) workspace.Whiteboard.AutoDockMask = draft.whiteboardDockMask;
-						if (events.whiteboardDockDirectionChanged) workspace.Whiteboard.Direction = draft.whiteboardDockDirection;
 						QueueConfigWrite();
 					}
 					if (destination.page == Design::PageId::Appearance)
@@ -4037,7 +4094,7 @@ SettingSessionCoroutine RunSettingSession()
 					{
 						if (events.iconOrderChanged) Inkeys::config.UI.Bar.IconOrder = draft.iconOrder;
 						if (events.expansionDirectionChanged) Inkeys::config.UI.Bar.ExpandDirectionAdjustment = draft.expansionDirection;
-						barUISet.UpdateRendering(false);
+						DesktopBarInstance().UpdateRendering(false);
 						QueueConfigWrite();
 					}
 					for (int item = 0; item < 4; ++item)
@@ -4774,7 +4831,7 @@ SettingSessionCoroutine RunSettingSession()
 						ImGui::Dummy({ 0.0F, 0.0F });
 					}
 					using namespace Inkeys::UI::Bar;
-					auto& buttons = barUISet.barButtonSet;
+					auto& buttons = DesktopBarInstance().barButtonSet;
 					auto layout = buttons.ReadBarLayout();
 					const auto catalog = buttons.GetLayoutCatalog();
 					// 提交一次编辑：设置页运行在共享渲染线程，Applied 后交设置业务队列写盘；
@@ -5266,6 +5323,20 @@ SettingSessionCoroutine RunSettingSession()
 					}
 					break;
 				}
+				case settingTabEnum::tabStorage:
+				{
+					auto& cache = Inkeys::config.Storage.CanvasCache;
+					Design::CanvasCacheDraft draft{ cache.Tier.load(), cache.CustomUndoMB.load(), cache.CustomCompositionMB.load() };
+					if (Design::RenderStorage(draft))
+					{
+						cache.Tier = draft.tier;
+						cache.CustomUndoMB = draft.customUndoMB;
+						cache.CustomCompositionMB = draft.customCompositionMB;
+						Inkeys::Drawing::Draw3::ApplyProductCacheBudget();
+						QueueConfigWrite();
+					}
+					break;
+				}
 				case settingTabEnum::tabPerformance:
 				{
 					Design::PageHeader(IA(I18nKey.SettingsUI.Performance.N).c_str());
@@ -5513,7 +5584,7 @@ SettingSessionCoroutine RunSettingSession()
 					{
 						Inkeys::config.Experimental.Inkeys3.UI3.AllowFractionalFontSize = Experimental.Inkeys3.AllowFractionalFontSize;
 						// 只发轻请求，由现有渲染 owner 更新字号缓存与脏区。
-						barUISet.UpdateRendering(false);
+						DesktopBarInstance().UpdateRendering(false);
 						Inkeys::UI::PageControl::NotifyLayoutChanged();
 						QueueConfigWrite();
 					}
@@ -5551,6 +5622,7 @@ SettingSessionCoroutine RunSettingSession()
 					{
 						Inkeys::config.Experimental.Inkeys3.UI3.Debug.Enable = Experimental.Inkeys3.DebugMode;
 						Inkeys::UI::Bar::SetDebugOptions(Experimental.Inkeys3.DebugMode, Experimental.Inkeys3.ShowFrameRate);
+						Inkeys::Drawing::Draw3::NotifyLayerDebugDisplayChanged();
 						// 翻页控件复用同一脏区调试开关（不显示帧率），运行中切换也必须同步，与启动路径一致。
 						Inkeys::UI::Ppt::SetDebugEnabled(Experimental.Inkeys3.DebugMode);
 						QueueConfigWrite();
@@ -5619,6 +5691,15 @@ SettingSessionCoroutine RunSettingSession()
 					else if (crashTestAction == 2)
 						QueueConfirmCrashTest(2, IW(I18nKey.SettingsUI.DebugSoftware.CrashTest.ConfirmUiHang));
 					Design::SectionHeader(IA(I18nKey.SettingsUI.DebugSoftware.ConsoleSection).c_str());
+					const auto& snapshotText = I18nKey.SettingsUI.DebugSoftware.WindowSnapshot;
+					const bool snapshotPending = settingBusinessQueue.WindowSnapshotPending();
+					if (Design::ButtonGroupRow("##window-snapshot", IA(snapshotText.N).c_str(), "", "\ue7ba", {
+						{ "record", IA(snapshotPending ? snapshotText.Pending : snapshotText.Record), false, snapshotPending } }) == 0)
+					{
+						lock_guard stateLock(settingStateMutex);
+						if (settingSessionState.IsVisible())
+							QueueBusiness({ SettingBusinessKind::CaptureWindowSnapshot });
+					}
 					const auto consoleToggle = [&](const char* id, const char* title, const char* description,
 						bool& value, auto& saved)
 					{
@@ -6916,11 +6997,15 @@ namespace Inkeys::UI::Setting
 						probe.session.CommitEpoch(1);
 					}
 					return FrameResult::Idle;
-				}) || !scheduler.Register(Client::WhiteboardFreeze, [&](const auto&)
+				}) || !scheduler.Register(Client::Bar, [&](const auto&)
 				{
 					lock_guard lock(probe.mutex);
-					// 真实调度顺序中，此 sentinel 必须经过 Settings 的 dispatch slot 后才执行。
-					if (probe.drainRan) { probe.afterSettingsSlot = true; probe.changed.notify_all(); }
+					// Bar 排在 Settings 之前；控制任务在本批全部回调结束后才会执行。
+					if (probe.drainRan) (void)scheduler.PostControl([&]
+					{
+						lock_guard completed(probe.mutex);
+						probe.afterSettingsSlot = true; probe.changed.notify_all();
+					});
 					return FrameResult::Idle;
 				}) || !scheduler.Start()) return false;
 			{
@@ -6935,7 +7020,7 @@ namespace Inkeys::UI::Setting
 					probe.session.ReleaseResident();
 				}
 				// 对应最终清理后到达的 Hide/业务完成请求，不依赖 Sleep 争抢 waiter。
-				scheduler.Request(Mask(Client::Settings) | Mask(Client::WhiteboardFreeze));
+				scheduler.Request(Mask(Client::Settings) | Mask(Client::Bar));
 			};
 			bool queued = false;
 			if (oldOrder) queued = scheduler.PostControl(drain);

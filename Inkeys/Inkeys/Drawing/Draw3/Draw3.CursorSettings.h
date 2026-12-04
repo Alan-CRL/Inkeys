@@ -16,6 +16,9 @@ namespace Inkeys::Drawing::Draw3
 		HighlightDot = 5
 	};
 
+	// 当前窗口的光标呈现方式。Canvas 由绘制工具继续解析具体光标与接触显隐。
+	enum class CursorPresentation : std::uint8_t { Canvas, SystemHandOpen, SystemHandGrab, SystemDefault, None };
+
 	enum class CursorDevice : std::uint8_t { Mouse, Touch, ScreenPen, Tablet };
 
 	// 数值同时作为设备掩码；鼠标和触摸不参与落笔隐藏。

@@ -216,22 +216,18 @@ namespace
 			for (const auto& item : workspaceCases)
 			{
 				Json::Value document(Json::objectValue);
-				for (const char* scene : { "Ppt", "Whiteboard" })
-				{
-					document["UI"]["Bar"]["Workspace"][scene]["AutoDockMask"] = item.mask;
-					document["UI"]["Bar"]["Workspace"][scene]["Direction"] = item.direction;
-				}
+				auto& pptDocument = document["UI"]["Bar"]["Workspace"]["Ppt"];
+				pptDocument["AutoDockMask"] = item.mask;
+				pptDocument["Direction"] = item.direction;
 				Inkeys::Config all;
-				const auto& workspace = all.UI.Bar.Workspace;
+				const auto& ppt = all.UI.Bar.Workspace.Ppt;
 				if (!Expect(write(document) && all.ReadAll()
-					&& workspace.Ppt.AutoDockMask.load() == item.expectedMask && workspace.Ppt.Direction.load() == item.expectedDirection
-					&& workspace.Whiteboard.AutoDockMask.load() == item.expectedMask && workspace.Whiteboard.Direction.load() == item.expectedDirection,
-					"workspace entry policy config rejects illegal masks and directions")) ++failures;
+					&& ppt.AutoDockMask.load() == item.expectedMask && ppt.Direction.load() == item.expectedDirection,
+					"PPT workspace entry policy config rejects illegal masks and directions")) ++failures;
 			}
 			Inkeys::Config defaults;
-			if (!Expect(defaults.UI.Bar.Workspace.Ppt.AutoDockMask.load() == 1 && defaults.UI.Bar.Workspace.Ppt.Direction.load() == 0
-				&& defaults.UI.Bar.Workspace.Whiteboard.AutoDockMask.load() == 1 && defaults.UI.Bar.Workspace.Whiteboard.Direction.load() == 0,
-				"workspace entry policy defaults to the bottom-bar state and no direction change")) ++failures;
+			if (!Expect(defaults.UI.Bar.Workspace.Ppt.AutoDockMask.load() == 1 && defaults.UI.Bar.Workspace.Ppt.Direction.load() == 0,
+				"PPT workspace entry policy defaults to the bottom-bar state and no direction change")) ++failures;
 		}
 		Json::Value document(Json::objectValue);
 		document["UI"]["Bar"]["StartupPlacement"] = 1;

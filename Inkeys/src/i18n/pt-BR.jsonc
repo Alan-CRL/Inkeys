@@ -472,6 +472,24 @@
         }
       }
     },
+    "Storage":
+    {
+      "N": "Armazenamento",
+      "CacheSection": "Cache do desenho",
+      "Tier":
+      {
+        "N": "Nível do cache",
+        "Auto": "Automático",
+        "Low": "Baixo",
+        "Medium": "Médio",
+        "High": "Alto",
+        "Custom": "Personalizado"
+      },
+      "Undo": "Cache de desfazer",
+      "Composition": "Cache de composição",
+      "E": "Com um cache maior, fica mais fácil trocar de página, mover a área de desenho e desfazer ações com fluidez, mas o uso de memória de vídeo aumenta.",
+      "Unit": "MB"
+    },
     "Logs":
     {
       "OutputSection": "Saída de logs",
@@ -1037,7 +1055,6 @@
     {
       "DesktopSection": "Área de trabalho",
       "PptSection": "Apresentação",
-      "WhiteboardSection": "Quadro branco",
       "StartupE": "Define onde a barra aparece na próxima inicialização. A barra superior centralizada é apenas uma posição inicial e não se prende.",
       "TypeBottomBar": "Barra inferior centralizada",
       "TypeTopBar": "Barra superior centralizada",
@@ -1050,8 +1067,6 @@
       "FloatBottomCenter": "Centro inferior",
       "PptAutoDock": "Entrar no modo de barra inferior centralizada ao iniciar a apresentação",
       "PptAutoDockE": "Se a barra estiver antes em um estado marcado, ela vira uma barra inferior centralizada e expandida ao iniciar a apresentação e é restaurada ao terminar.",
-      "WhiteboardAutoDock": "Entrar no modo de barra inferior centralizada ao abrir o quadro branco",
-      "WhiteboardAutoDockE": "Se a barra estiver antes em um estado marcado, ela vira uma barra inferior centralizada e expandida ao abrir o quadro branco e é restaurada ao fechá-lo.",
       "StateBottom": "Estado da barra inferior",
       "StateBottomFolded": "Estado da barra inferior (recolhida)",
       "StateFloating": "Estado da janela flutuante",
@@ -1647,6 +1662,12 @@
         "ConfirmWildPointer": "Acessa imediatamente um ponteiro inválido e faz o app falhar, que é tratado conforme a opção atual. Continuar?",
         "ConfirmDraw3Fatal": "Faz o thread de desenho lançar um erro fatal e parar; o app é tratado conforme a opção atual. Continuar?",
         "ConfirmUiHang": "Trava o thread da interface por 20 segundos; após cerca de 15 segundos a opção atual é aplicada. Continuar?"
+      },
+      "WindowSnapshot":
+      {
+        "N": "Instantâneo das janelas",
+        "Record": "Registrar instantâneo das janelas",
+        "Pending": "Registro em 5 segundos"
       },
       "ConsoleSection": "Saída do log de depuração",
       "CanvasInformation": "Informações de inicialização do desenho",

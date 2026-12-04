@@ -121,7 +121,7 @@ export namespace Inkeys::Drawing::Draw3::CanvasDebug
 
 		// 结算计时、接触表与标记，必要时重绘板子位图。返回本迭代需要并入 frameDirty 的矩形
 		// （板子/标记的上一次与当前范围并集）；无变化时为空矩形。
-		RECT Update(const FrameParams& params);
+		RECT Update(const FrameParams& params, bool* separateMarkerDamage = nullptr);
 
 		// 每轮帧循环结算一次（绘制线程在下一轮开始时调用，口径与设备性能看板一致）：
 		// rendered = 有脏区且 Present 成功（调试自刷新帧为 false）；displayed = 提交落进新的 DWM 合成周期；

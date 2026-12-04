@@ -5,6 +5,7 @@
 #include "../Inkeys/Inkeys/Drawing/Draw3/Draw3.MouseInput.h"
 #include "../Inkeys/Inkeys/Drawing/Draw3/Draw3.SpeedEraser.h"
 #include <chrono>
+#include <deque>
 #include <condition_variable>
 #include <initializer_list>
 #include <iostream>
@@ -12,6 +13,7 @@
 #include <thread>
 
 import Inkeys.Drawing.Draw3.contact_input;
+import Inkeys.Drawing.Draw3.canvas_command;
 
 namespace
 {
@@ -48,6 +50,33 @@ namespace
 		ContactSnapshot snapshot;
 		Expect(handle && input.TryReadSnapshot(handle, snapshot) && snapshot.phase == phase,
 			name, failures);
+	}
+
+	void TestExternalRetargetPreservesCommands(int& failures)
+	{
+		std::deque<CanvasCommand> commands;
+		auto queue = [&](CanvasCommandType type) { commands.emplace_back().type = type; };
+		bool stopComplete = false;
+		std::mutex commandMutex;
+		bool pendingCompletion = true;
+		const auto beginRun = [] { return true; };
+		const auto clearCompletion = [&] { pendingCompletion = false; };
+		const auto retireOld = [&] { return stopComplete; };
+		queue(CanvasCommandType::Undo);
+		Expect(Detail::PrepareExternalAttachment(false, false, commandMutex, commands, beginRun, retireOld, clearCompletion) &&
+			commands.empty() && !pendingCompletion,
+			"first attach clears previous Host commands", failures);
+		pendingCompletion = true;
+		queue(CanvasCommandType::Clear);
+		queue(CanvasCommandType::NextPage);
+		Expect(!Detail::PrepareExternalAttachment(false, true, commandMutex, commands, beginRun, retireOld, clearCompletion) && commands.size() == 2,
+			"second ordinary attach is rejected before queue reset", failures);
+		Expect(!Detail::PrepareExternalAttachment(true, true, commandMutex, commands, beginRun, retireOld, clearCompletion) && commands.size() == 2,
+			"retarget refuses an unproven stop", failures);
+		stopComplete = true;
+		Expect(Detail::PrepareExternalAttachment(true, true, commandMutex, commands, beginRun, retireOld, clearCompletion) &&
+			pendingCompletion && commands.size() == 2 && commands.front().type == CanvasCommandType::Clear &&
+			commands.back().type == CanvasCommandType::NextPage, "retarget preserves pending command order", failures);
 	}
 
 	void TestLifecycleAndHandover(int& failures)
@@ -508,6 +537,7 @@ int RunDraw3MouseInputTests()
 {
 	int failures = 0;
 	TestLifecycleAndHandover(failures);
+	TestExternalRetargetPreservesCommands(failures);
 	TestAdmissionAndCancel(failures);
 	TestAdmissionRejectedCursorHeld(failures);
 	TestCaptureLossResynchronization(failures);

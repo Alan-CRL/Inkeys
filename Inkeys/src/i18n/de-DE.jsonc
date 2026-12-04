@@ -472,6 +472,24 @@
         }
       }
     },
+    "Storage":
+    {
+      "N": "Speicher",
+      "CacheSection": "Zeichenflächen-Cache",
+      "Tier":
+      {
+        "N": "Cache-Stufe",
+        "Auto": "Automatisch",
+        "Low": "Niedrig",
+        "Medium": "Mittel",
+        "High": "Hoch",
+        "Custom": "Benutzerdefiniert"
+      },
+      "Undo": "Rückgängig-Cache",
+      "Composition": "Kompositions-Cache",
+      "E": "Mit einem größeren Cache laufen Seitenwechsel, Verschieben und Rückgängigmachen flüssiger, benötigen aber mehr Grafikspeicher.",
+      "Unit": "MB"
+    },
     "Logs":
     {
       "OutputSection": "Protokollausgabe",
@@ -1037,7 +1055,6 @@
     {
       "DesktopSection": "Desktop",
       "PptSection": "Präsentation",
-      "WhiteboardSection": "Whiteboard",
       "StartupE": "Legt fest, wo die Leiste beim nächsten Start erscheint. Die zentrierte obere Leiste ist nur eine Startposition und rastet nicht ein.",
       "TypeBottomBar": "Zentrierte untere Leiste",
       "TypeTopBar": "Zentrierte obere Leiste",
@@ -1050,8 +1067,6 @@
       "FloatBottomCenter": "Unten mittig",
       "PptAutoDock": "Beim Start der Präsentation in die zentrierte untere Leiste wechseln",
       "PptAutoDockE": "Befindet sich die Leiste vorher in einem aktivierten Zustand, wird sie beim Start der Präsentation zur aufgeklappten zentrierten unteren Leiste und danach wiederhergestellt.",
-      "WhiteboardAutoDock": "Beim Öffnen des Whiteboards in die zentrierte untere Leiste wechseln",
-      "WhiteboardAutoDockE": "Befindet sich die Leiste vorher in einem aktivierten Zustand, wird sie beim Öffnen des Whiteboards zur aufgeklappten zentrierten unteren Leiste und danach wiederhergestellt.",
       "StateBottom": "Zustand untere Leiste",
       "StateBottomFolded": "Zustand untere Leiste (eingeklappt)",
       "StateFloating": "Zustand schwebendes Fenster",
@@ -1647,6 +1662,12 @@
         "ConfirmWildPointer": "Greift sofort auf einen ungültigen Zeiger zu und bringt die App zum Absturz; danach greift die aktuelle Absturzbehandlung. Fortfahren?",
         "ConfirmDraw3Fatal": "Lässt den Zeichenthread einen schweren Fehler auslösen und anhalten; danach greift die aktuelle Absturzbehandlung. Fortfahren?",
         "ConfirmUiHang": "Blockiert den UI-Thread für 20 Sekunden; nach etwa 15 Sekunden greift die aktuelle Absturzbehandlung. Fortfahren?"
+      },
+      "WindowSnapshot":
+      {
+        "N": "Fensterschnappschuss",
+        "Record": "Fensterschnappschuss aufzeichnen",
+        "Pending": "Aufzeichnung in 5 Sekunden"
       },
       "ConsoleSection": "Debug-Protokollausgabe",
       "CanvasInformation": "Informationen zur Zeichenflächeninitialisierung",

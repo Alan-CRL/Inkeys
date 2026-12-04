@@ -94,7 +94,7 @@ namespace Inkeys::Log
 		constexpr const char* ModuleNames[] =
 		{
 			"Main", "Launch", "Config", "I18n", "Window", "UI3", "Bar", "Setting", "Whiteboard",
-			"PageControl", "SelectionOverlay", "Freeze", "Magnifier", "Ppt", "PptCOM",
+			"PageControl", "Magnifier", "Ppt", "PptCOM",
 			"Draw3", "Input", "Haptics", "Update", "Plugin", "State", "Shutdown", "Log", "UInk",
 		};
 		static_assert(std::size(ModuleNames) == static_cast<std::size_t>(Module::Count));

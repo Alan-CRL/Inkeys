@@ -5,17 +5,15 @@ auto shapeScene = [&]()
 	snapshot.identity.documentGeneration = shapeUi.documentGeneration;
 	snapshot.finishedEditingSession = shapeUi.finishedEditingSession; snapshot.finishedEditingEntryEpoch = shapeUi.finishedEditingEntryEpoch; snapshot.finishedEditingWorkspace = shapeUi.finishedEditingWorkspace;
 
-	snapshot.identity.workspace = static_cast<uint8_t>(activeWorkspace); snapshot.identity.pageIndex = currentPageIndex_;
-	snapshot.displayScale = ProductTargetScale(visual);
+	const auto& view = RefreshCanvasBinding(ProductTargetScale(visual));
+	const auto& transform = presentation_.SceneTarget().transform;
+	snapshot.identity.workspace = static_cast<uint8_t>(view.content.identity.workspace);
+	snapshot.identity.pageIndex = view.content.identity.pageIndex;
+	snapshot.identity.pageId = view.content.identity.pageGuid;
+	snapshot.displayScale = transform.dpiScale;
 	snapshot.predictionMode = static_cast<uint8_t>(DecodeGeneralDrawingOptions(generalDrawingOptions_.load(std::memory_order_acquire)).predictionMode);
 	snapshot.timingProfile = configuration_.timingProfile.target_fps <= 30 ? 0 : configuration_.timingProfile.target_fps <= 60 ? 1 : configuration_.timingProfile.target_fps <= 120 ? 2 : 3;
-	POINT origin{}; if (window_.Handle()) ClientToScreen(window_.Handle(),&origin);
-	if (document_) if (const auto* page = document_->PageAt(currentPageIndex_))
-	{
-		snapshot.identity.pageId = page->PageGuid().Bytes();
-		if (const auto* canvas = page->FindCanvas(kDefaultDeviceKey))
-		{ origin.x -= static_cast<LONG>(std::lround(canvas->Viewport().x)); origin.y -= static_cast<LONG>(std::lround(canvas->Viewport().y)); }
-	}
+	const POINT origin = transform.ContentOriginOnScreen();
 	snapshot.canvasOriginX = origin.x; snapshot.canvasOriginY = origin.y;
 	const auto size = window_.Size();
 	if (shapeUi.observedDisplayRevision != visual.penWidthContext.revision || shapeUi.observedOriginX != origin.x ||
@@ -81,7 +79,7 @@ auto replayShapeEdit = [&](const std::optional<draw3::shapes::ShapeObject>& afte
 	bool useHotPreimages = true) -> bool
 {
 	if (!shapeUi.editor.item || !shapeUi.editor.object || !document_ || currentPageIndex_ >= pageRuntimeStates.size()) return false;
-	auto* page = document_->PageAt(currentPageIndex_); auto* canvas = page ? page->FindCanvas(kDefaultDeviceKey) : nullptr;
+	auto* page = environments_.ActivePage(); auto* canvas = page ? page->FindCanvas(kDefaultDeviceKey) : nullptr;
 	if (!canvas) return false;
 	auto& runtime = pageRuntimeStates[currentPageIndex_]; const auto* original = runtime.history.Find(*shapeUi.editor.item);
 	if (!original || !original->visible || original->strokeIndex >= canvas->Strokes().size() ||
@@ -369,7 +367,7 @@ closeShapeSessions = [&](RECT& dirty,bool restore)
 auto commitFocusShapeEdit = [&](const draw3::shapes::ShapeObject& after,RECT& dirty) -> bool
 {
 	if (!shapeUi.editor.item || !shapeUi.editor.object || !document_ || currentPageIndex_ >= pageRuntimeStates.size()) return false;
-	auto* page = document_->PageAt(currentPageIndex_); auto* canvas = page ? page->FindCanvas(kDefaultDeviceKey) : nullptr;
+	auto* page = environments_.ActivePage(); auto* canvas = page ? page->FindCanvas(kDefaultDeviceKey) : nullptr;
 	if (!canvas) return false;
 	auto& runtime = pageRuntimeStates[currentPageIndex_];
 	const auto edit = CommitRuntimeShapeEditCpu(*canvas,runtime,*shapeUi.editor.item,*shapeUi.editor.object,after,allocateRasterStateToken);
@@ -390,7 +388,7 @@ auto publishShapeUi = [&]()
 	auto snapshot = shapeScene();
 	if (active.empty() && shapeUi.pendingObject && shapeUi.pendingItem && document_)
 	{
-		const auto* page = document_->PageAt(currentPageIndex_);
+		const auto* page = environments_.ActivePage();
 		if (page && page->PageGuid() == shapeUi.pendingPage && currentPageIndex_ == shapeUi.pendingPageIndex)
 		{
 			shapeUi.editor = {}; shapeUi.editor.item = shapeUi.pendingItem; shapeUi.editor.object = shapeUi.pendingObject;
@@ -463,12 +461,14 @@ auto updateConstructionPreview = [&](ShapeConstructionRuntime& state)
 auto commitShapeConstruction = [&](draw3::shapes::ShapeObject object,RECT& dirty) -> bool
 {
 	if (!document_ || currentPageIndex_ >= pageRuntimeStates.size()) return false;
-	auto* page = document_->PageAt(currentPageIndex_); auto* canvas = page ? page->FindCanvas(kDefaultDeviceKey) : nullptr;
+	auto* page = environments_.ActivePage(); auto* canvas = page ? page->FindCanvas(kDefaultDeviceKey) : nullptr;
 	if (!canvas) return false;
 	auto& runtime = pageRuntimeStates[currentPageIndex_]; const auto viewport = canvas->Viewport();
 	const uint64_t overviewPreviousStamp = runtime.history.ContentStamp();
 	object.revision = nextShapeRevision(object.id,object.revision); if (!object.revision) return false;
-	object.transform.dx += viewport.x; object.transform.dy += viewport.y;
+	const auto& bound = RefreshCanvasBinding(ProductTargetScale(currentProductVisualStyle));
+	const auto world = TargetPointToContent(presentation_.SceneTarget(), bound, { object.transform.dx, object.transform.dy });
+	object.transform.dx = world.x; object.transform.dy = world.y;
 	if (ShapeFocusLayerEnabled().load(std::memory_order_relaxed) && !shapeUi.focus.Active())
 	{
 		// 焦点层：CPU 文档/journal 照常追加，L2 暂不含该对象，覆盖率只画进 L1。

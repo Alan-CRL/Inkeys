@@ -61,8 +61,6 @@ namespace Inkeys::UI::RenderPipeline
 			Client::PptMiddleLeft,
 			Client::PptMiddleRight,
 			Client::Settings,
-			Client::WhiteboardFreeze,
-			Client::SelectionOverlay,
 		};
 
 		[[nodiscard]] constexpr std::size_t Index(Client client) noexcept
@@ -108,7 +106,7 @@ namespace Inkeys::UI::RenderPipeline
 		std::string FormatDiagnostics(const DiagnosticsDetail::DiagnosticsAccumulator& diagnostics)
 		{
 			static constexpr const char* clientNames[]{ "Bar", "StartupPreview", "PptBottomLeft",
-				"PptBottomRight", "PptMiddleLeft", "PptMiddleRight", "Settings", "WhiteboardFreeze", "SelectionOverlay" };
+				"PptBottomRight", "PptMiddleLeft", "PptMiddleRight", "Settings" };
 			static constexpr const char* resultNames[]{ "idle", "continue", "retry", "deviceLost", "stop" };
 			static constexpr const char* stageNames[]{ "presentLockWait", "draw", "getDC", "ULW", "releaseDC", "endDraw",
 				"wakeAndSnapshot", "displayTransition", "submitTargetsAndLayout",
@@ -180,7 +178,13 @@ namespace Inkeys::UI::RenderPipeline
 		DeviceEpoch currentEpoch;
 		std::optional<DeviceEpoch> preparedEpoch;
 		std::optional<DeviceEpoch> pendingEpoch;
-		std::uint64_t nextGeneration = 1;
+		std::uint64_t NextDeviceGeneration() noexcept
+		{
+			// 0 表示无缓存，最高位由 Draw3 使用。初始化和恢复沿用原有的分配顺序。
+			static std::uint64_t generation = 0;
+			if (++generation == (1ull << 63)) generation = 1;
+			return generation;
+		}
 		std::atomic_bool initialized = false;
 
 		HRESULT CreateRenderDevice(
@@ -260,7 +264,7 @@ namespace Inkeys::UI::RenderPipeline
 			{
 				std::scoped_lock lock(assetMutex);
 				backend = currentEpoch.backend;
-				generation = nextGeneration++;
+				generation = NextDeviceGeneration();
 			}
 
 			DeviceEpoch recovered;
@@ -1162,7 +1166,7 @@ namespace Inkeys::UI::RenderPipeline
 		}
 
 		DeviceEpoch initialEpoch;
-		hr = CreateRenderDevice(Backend::Warp, nextGeneration++, initialEpoch);
+		hr = CreateRenderDevice(Backend::Warp, NextDeviceGeneration(), initialEpoch);
 		if (FAILED(hr))
 		{
 			std::scoped_lock lock(assetMutex);
@@ -1253,7 +1257,7 @@ namespace Inkeys::UI::RenderPipeline
 				return S_FALSE;
 			}
 			preparedEpoch.reset();
-			generation = nextGeneration++;
+			generation = NextDeviceGeneration();
 		}
 		DeviceEpoch prepared;
 		const HRESULT hr = CreateRenderDevice(backend, generation, prepared);

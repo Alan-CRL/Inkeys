@@ -472,6 +472,24 @@
         }
       }
     },
+    "Storage":
+    {
+      "N": "儲存空間",
+      "CacheSection": "畫布快取",
+      "Tier":
+      {
+        "N": "快取等級",
+        "Auto": "自動",
+        "Low": "低",
+        "Medium": "中",
+        "High": "高",
+        "Custom": "自訂"
+      },
+      "Undo": "復原快取",
+      "Composition": "合成快取",
+      "E": "較大的快取能讓翻頁、平移與復原更流暢，但會占用更多顯示記憶體。",
+      "Unit": "MB"
+    },
     "Logs":
     {
       "OutputSection": "記錄輸出",
@@ -1037,7 +1055,6 @@
     {
       "DesktopSection": "桌面場景",
       "PptSection": "PPT 場景",
-      "WhiteboardSection": "白板場景",
       "StartupE": "決定下次啟動時主列出現的位置。置中頂列只是初始位置，不會吸附。",
       "TypeBottomBar": "置中底列",
       "TypeTopBar": "置中頂列",
@@ -1050,8 +1067,6 @@
       "FloatBottomCenter": "底部置中",
       "PptAutoDock": "開始放映時自動進入置中底列模式",
       "PptAutoDockE": "進入前的主列處於已勾選的狀態時，放映開始後會自動變為置中底列並展開；結束放映後還原。",
-      "WhiteboardAutoDock": "進入白板時自動進入置中底列模式",
-      "WhiteboardAutoDockE": "進入前的主列處於已勾選的狀態時，進入白板後會自動變為置中底列並展開；退出白板後還原。",
       "StateBottom": "底列狀態",
       "StateBottomFolded": "底列狀態（摺疊）",
       "StateFloating": "懸浮視窗狀態",
@@ -1647,6 +1662,12 @@
         "ConfirmWildPointer": "將立即存取野指標使軟體當機，並依目前的「當機處理方式」處理。確定繼續嗎？",
         "ConfirmDraw3Fatal": "將讓繪製執行緒擲回致命錯誤並停止，軟體會依目前的「當機處理方式」處理。確定繼續嗎？",
         "ConfirmUiHang": "將讓介面執行緒卡住 20 秒，約 15 秒後依目前的「當機處理方式」處理。確定繼續嗎？"
+      },
+      "WindowSnapshot":
+      {
+        "N": "視窗快照",
+        "Record": "記錄視窗快照",
+        "Pending": "將在 5 秒後記錄"
       },
       "ConsoleSection": "偵錯記錄輸出",
       "CanvasInformation": "畫布初始化資訊",

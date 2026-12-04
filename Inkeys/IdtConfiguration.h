@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 #include "IdtMain.h"
 #include "PptSettingsPersistence.h"
 #include "Inkeys/Business/PenWidthPolicy.hpp"
@@ -6,9 +6,6 @@
 bool OccupyFileForRead(HANDLE* hFile, const wstring& filePath);
 bool OccupyFileForWrite(HANDLE* hFile, const wstring& filePath);
 bool UnOccupyFile(HANDLE* hFile);
-
-// PPT 加载页实现保留且固定禁用，旧配置不能重新开启。
-inline constexpr bool kPptLoadingPageEnabled = false;
 
 // PPT 控件位置写入日志：配置值保存在 Inkeys::config.PlugIn.PPTHelper，落盘写 main.json。
 string CapturePptComPositionSettingJson(Inkeys::PptSettings::Positions positions, bool remember);

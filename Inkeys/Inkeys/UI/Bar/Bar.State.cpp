@@ -23,20 +23,14 @@ using namespace Inkeys::UI::UI3;
 
 void BarStateClass::PositionUpdate(double tarZoom)
 {
-	if (Inkeys::UI::Bar::WhiteboardDockLockActive())
-	{
-		// 白板首次自动贴底期间保留进入前的左右展开方向，仅固定次级面板向上。
-		widgetPosition.primaryBar = false;
-		return;
-	}
-	if (barUISet.IsBottomDockLayoutLocked())
+	if (owner_.IsBottomDockLayoutLocked())
 	{
 		// 底栏及脱离回弹阶段仍强制次级面板向上，避免纵向翻边。
 		widgetPosition.primaryBar = false;
-		const auto presented = barUISet.BottomDockPresentedSnapshot();
-		const double x = barUISet.superellipseMap[
+		const auto presented = owner_.BottomDockPresentedSnapshot();
+		const double x = owner_.superellipseMap[
 			BarUISetSuperellipseEnum::MainButton]->GetX() * tarZoom;
-		const double windowWidth = static_cast<double>(barUISet.barWindow.w);
+		const double windowWidth = static_cast<double>(owner_.barWindow.w);
 		if (Inkeys::UI::Bar::NormalizeBarExpandDirectionAdjustment(
 			Inkeys::config.UI.Bar.ExpandDirectionAdjustment.load())
 			== Inkeys::UI::Bar::BarExpandDirectionAdjustment::Centerline)
@@ -48,10 +42,10 @@ void BarStateClass::PositionUpdate(double tarZoom)
 	}
 
 	// 获取主按钮中心位置
-	double x = barUISet.superellipseMap[BarUISetSuperellipseEnum::MainButton]->GetX() * tarZoom;
-	double y = barUISet.superellipseMap[BarUISetSuperellipseEnum::MainButton]->GetY() * tarZoom;
-	double monW = static_cast<double>(barUISet.barWindow.w);
-	double monH = static_cast<double>(barUISet.barWindow.h);
+	double x = owner_.superellipseMap[BarUISetSuperellipseEnum::MainButton]->GetX() * tarZoom;
+	double y = owner_.superellipseMap[BarUISetSuperellipseEnum::MainButton]->GetY() * tarZoom;
+	double monW = static_cast<double>(owner_.barWindow.w);
+	double monH = static_cast<double>(owner_.barWindow.h);
 
 	// 判断主栏所有位置
 	// 空间模式由渲染线程拿到完整稳定目标宽度后判定，此处不能按中轴覆盖已选侧。
@@ -76,5 +70,5 @@ void BarStateClass::ThicknessDisplayUpdate(double penWidth)
 	wstring tar = Inkeys::UI::Bar::Detail::FormatWidthDipText(
 		IW(I18nKey.UI.Bar.DrawAttributes.ThicknessFormat), penWidth);
 
-	barUISet.wordMap[BarUISetWordEnum::DrawAttributeBar_ThicknessDisplay]->content.SetTar(tar);
+	owner_.wordMap[BarUISetWordEnum::DrawAttributeBar_ThicknessDisplay]->content.SetTar(tar);
 }

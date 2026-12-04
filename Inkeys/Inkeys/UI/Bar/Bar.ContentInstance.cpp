@@ -321,7 +321,7 @@ namespace Inkeys::UI::Bar
 
 		// 退场按钮先画，收拢时由仍可见的前驱覆盖，不改变列表与命中顺序。
 		// 主栏图标/文字属于常驻内容，受用户内容透明度控制；选中底板等形状不受影响。
-		renderer.SetResidentContentOpacity(GetThemeResidentContentOpacity());
+		renderer.SetResidentContentOpacity(renderer.ResidentContentOpacity());
 		for (const bool visible : { false, true })
 		{
 			size_t layoutIndex = 0;
@@ -387,10 +387,10 @@ namespace Inkeys::UI::Bar
 		const double radius = BarHoverHintCornerRadiusDip;
 		auto& surface = shape.emplace(0.0, 0.0, (r.right - r.left) / frameZoom, (r.bottom - r.top) / frameZoom,
 			radius, radius, ButtonFrameThicknessDip,
-			GetThemeColor(ThemeColorEnum::Surface), GetThemeColor(ThemeColorEnum::SurfaceFrame));
+			renderer.FrameThemeColor(ThemeColorEnum::Surface), renderer.FrameThemeColor(ThemeColorEnum::SurfaceFrame));
 		surface.enable.Initialization(true);
 		surface.pct.Initialization(BarMainBarFillOpacity);
-		surface.framePct = UiPctClass(GetThemeSurfaceFrameOpacity(BarMainBarFrameOpacity));
+		surface.framePct = UiPctClass(renderer.FrameSurfaceOpacity(BarMainBarFrameOpacity));
 		surface.themeSurface = true;
 		surface.lightMaterial = light;
 		renderer.Shape(dc, surface, UiInheritClass(r.left / frameZoom, r.top / frameZoom));
@@ -401,7 +401,7 @@ namespace Inkeys::UI::Bar
 			DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, renderer.GetTextLocale(),
 			DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
 		if (auto hintBrush = renderer.GetFrameSolidColorBrush(dc,
-			GetThemeColor(ThemeColorEnum::TextPrimary), 1.0); hintBrush && hintFormat)
+			renderer.FrameThemeColor(ThemeColorEnum::TextPrimary), 1.0); hintBrush && hintFormat)
 			(Inkeys::UI::UI3::ObserveUi3SvgUnknownWrite(dc), dc)->DrawTextW(
 				text.c_str(), static_cast<UINT32>(text.size()), hintFormat,
 				D2D1::RectF(static_cast<FLOAT>(r.left), static_cast<FLOAT>(r.top),
@@ -414,10 +414,6 @@ namespace Inkeys::UI::Bar
 	namespace
 	{
 		using ButtonPtr = std::shared_ptr<BarButtonClass>;
-		struct PreviewPrototypes : BarButtonSetClass
-		{
-			using BarButtonSetClass::ToRuntimeSize;
-		};
 		bool Contains(D2D1_RECT_F r, D2D1_POINT_2F p)
 		{
 			return p.x >= r.left && p.x <= r.right && p.y >= r.top && p.y <= r.bottom;
@@ -1662,7 +1658,8 @@ namespace Inkeys::UI::Bar
 				}
 				if (!tick.animationEnabled || pressed >= 0 || lifted >= 0 || input.category != Category::Regular
 					|| input.tool.preset == Preset::RegularPolygon) carouselDeadline.reset();
-				AdvanceVisuals(input, renderer, tick, nullptr, scroll, hovered, pressed, pressCancelled, scrollDragging,
+				// 预览几何沿用动画中的主题权重，按钮配色仍取桌面已应用的深浅档。
+				AdvanceVisuals(input, renderer, DesktopBarInstance().barStyle.darkStyle, tick, nullptr, scroll, hovered, pressed, pressCancelled, scrollDragging,
 					[this] { scroll = 0; pressed = -1; hovered = -1; },
 					[&]
 					{
@@ -2127,20 +2124,19 @@ namespace Inkeys::UI::Bar
 		std::uint64_t revision = 0, serial = 0, drawn = 0;
 		std::optional<Position> lifted;
 		std::optional<PanelItemRef> liftedPanelItem;
-		PreviewPanel openPanel = PreviewPanel::None, pressedPanel = PreviewPanel::None;
+		PreviewPanel pressedPanel = PreviewPanel::None;
 		PreviewPanelSandbox panelSandbox;
 		std::optional<PanelLayoutValues> panelLayout;
 		PreviewEraserPanel eraserPanel;
 		PreviewDrawPanel drawPanel;
 		PreviewGeometryPanel geometryPanel;
 		std::array<PreviewPanelHooks, 3> panelHooks;
-		bool expanded = false, initialized = false, styleDirty = false;
+		bool initialized = false, styleDirty = false;
 		// 抓起期间锁住相机适配宽度（抓起前的目标宽），避免窄宿主里底板越缩、按钮越大。
 		double editWidth = 0, targetWidth = 0;
 		// 沙盒状态：默认绘制模式（软笔）；样式键变化时才重新解析按钮内容。
 		StateModeSelectEnum mode = StateModeSelectEnum::IdtPen;
 		std::optional<long long> styleKey;
-		std::unique_ptr<PreviewPrototypes> prototypes;
 		std::array<std::vector<ButtonPtr>, 4> entries;
 		std::unordered_map<std::string, ButtonPtr> singletons;
 		ButtonPtr boundary[2], more, redo, pierce, ghost;
@@ -2162,9 +2158,7 @@ namespace Inkeys::UI::Bar
 		bool cameraSnap = false;
 		MainBarBatchState batch;
 		RecallChromeView recall;
-		IdtAtomic<ButtonHoverStageEnum> closeHover = ButtonHoverStageEnum::None;
-		Panel mainPanel{"main"}, morePanel{"more"};
-		LightingStateMachine lighting;
+
 		FrameAnimationClock clock;
 		PreviewGeometry pending, presented;
 		PreviewInputs inputs;
@@ -2177,14 +2171,12 @@ namespace Inkeys::UI::Bar
 		ButtonPtr hovered;
 		// 按压中的实例（或 X）；松开后悬停暂停到下一次指针移动，与真实主栏一致。
 		ButtonPtr pressed;
-		bool closePressed = false;
 		std::optional<std::uint64_t> hoverSuppressedSerial;
-		std::unique_ptr<FormatCache> formats;
-		UIRendering renderer{ UIRenderingServices{
-			[this] { return formats.get(); }, [this] { ResetCaches(); },
-			[this] { return inputs.typography.revision; }, [this] { return inputs.typography; } } };
-
-		State()
+		// 编辑器只持有拖放、相机与沙盒；绘制器、面板、光照和 More 开合属于主栏实例。
+		BarUISetClass owner;
+		State() : owner(BarInstancePolicy::Preview(), UIRenderingServices{
+			[this] { return owner.barMedia.formatCache.get(); }, [this] { ResetCaches(); },
+			[this] { return inputs.typography.revision; }, [this] { return inputs.typography; } })
 		{
 			body.Initialization(0,0,80,80,8,8,ButtonFrameThicknessDip,GetThemeColor(ThemeColorEnum::Surface),GetThemeColor(ThemeColorEnum::SurfaceFrame));
 			panel = body;
@@ -2209,6 +2201,19 @@ namespace Inkeys::UI::Bar
 			closeSvg.enable.Initialization(true);
 		}
 
+		PreviewPanel OpenPanel() const
+		{
+			if (owner.barState.drawAttribute) return PreviewPanel::Draw;
+			if (owner.barState.geometryAttribute) return PreviewPanel::Geometry;
+			if (owner.barState.eraserAttribute) return PreviewPanel::Eraser;
+			return PreviewPanel::None;
+		}
+		void SelectPanel(PreviewPanel panel)
+		{
+			owner.barState.drawAttribute = panel == PreviewPanel::Draw;
+			owner.barState.geometryAttribute = panel == PreviewPanel::Geometry;
+			owner.barState.eraserAttribute = panel == PreviewPanel::Eraser;
+		}
 		MoreChrome Chrome() { return {&panel,&divider,&close,&closeSvg,press}; }
 		void ResetPanelCaches()
 		{
@@ -2219,7 +2224,7 @@ namespace Inkeys::UI::Bar
 		{
 			ResetPanelCaches();
 			drawingState.Reset();
-			if (formats) formats->CleanAll();
+			if (owner.barMedia.formatCache) owner.barMedia.formatCache->CleanAll();
 			auto reset = [](const ButtonPtr& b)
 			{
 				if (!b) return;
@@ -2236,20 +2241,23 @@ namespace Inkeys::UI::Bar
 		void PreparePrototypes()
 		{
 			ghost.reset();
-			prototypes = std::make_unique<PreviewPrototypes>();
-			prototypes->PresetInitialization();
-			prototypes->RegisterBuiltInComponents();
+			if (!owner.barButtonSet.GetMoreButton())
+			{
+				owner.barButtonSet.PresetInitialization();
+				owner.barButtonSet.RegisterBuiltInComponents();
+			}
+			else owner.barButtonSet.RefreshLocalizedText();
 			auto refresh = [](ButtonPtr& slot, const BarButtonClass* prototype)
 			{
 				if (!prototype) return;
 				if (slot) slot->name.SetStringImmediate(prototype->name.content.GetTar());
 				else slot = Clone(*prototype);
 			};
-			const auto* line = prototypes->preset[static_cast<int>(BarButtonPresetEnum::Divider)];
+			const auto* line = owner.barButtonSet.preset[static_cast<int>(BarButtonPresetEnum::Divider)];
 			for (auto& b : boundary) refresh(b,line);
-			refresh(redo,prototypes->preset[static_cast<int>(BarButtonPresetEnum::Redo)]);
-			refresh(pierce,prototypes->preset[static_cast<int>(BarButtonPresetEnum::Pierce)]);
-			refresh(more,prototypes->GetMoreButton());
+			refresh(redo,owner.barButtonSet.preset[static_cast<int>(BarButtonPresetEnum::Redo)]);
+			refresh(pierce,owner.barButtonSet.preset[static_cast<int>(BarButtonPresetEnum::Pierce)]);
+			refresh(more,owner.barButtonSet.GetMoreButton());
 			// 原型刷新后按当前语言与沙盒状态重新解析样式。
 			styleKey.reset();
 		}
@@ -2296,7 +2304,7 @@ namespace Inkeys::UI::Bar
 		void RefreshLabel(const std::string& id, BarButtonClass& button) const
 		{
 			BarButtonRegistrationClass registration;
-			if (prototypes->TryGetRegistration(id, registration) && registration.button)
+			if (owner.barButtonSet.TryGetRegistration(id, registration) && registration.button)
 				button.name.SetStringImmediate(registration.button->name.content.GetTar());
 		}
 		ButtonPtr Create(const BarButtonClass& prototype)
@@ -2308,7 +2316,7 @@ namespace Inkeys::UI::Bar
 		ButtonPtr Make(const std::string& id, bool forLayout = false)
 		{
 			BarButtonRegistrationClass registration;
-			if (!prototypes->TryGetRegistration(id, registration) || !registration.button) return {};
+			if (!owner.barButtonSet.TryGetRegistration(id, registration) || !registration.button) return {};
 			if (!forLayout || registration.allowMultiple) return Create(*registration.button);
 			auto& button = singletons[id];
 			if (!button) button = Create(*registration.button);
@@ -2319,13 +2327,13 @@ namespace Inkeys::UI::Bar
 		ButtonPtr Fresh(const std::string& id)
 		{
 			BarButtonRegistrationClass registration;
-			if (!prototypes->TryGetRegistration(id, registration) || !registration.button) return {};
+			if (!owner.barButtonSet.TryGetRegistration(id, registration) || !registration.button) return {};
 			auto button = Create(*registration.button);
 			if (!registration.allowMultiple) singletons[id] = button;
 			// 伴随项（撤回的重做、定格的穿透）随主项一起移出列表，放回时一并换新。
 			const auto companion = [&](ButtonPtr& slot, BarButtonPresetEnum preset)
 			{
-				if (const auto* prototype = prototypes->preset[static_cast<int>(preset)]) slot = Clone(*prototype);
+				if (const auto* prototype = owner.barButtonSet.preset[static_cast<int>(preset)]) slot = Clone(*prototype);
 			};
 			if (inputs.sizeMode == BarSizeMode::Large && button->preset == BarButtonPresetEnum::Recall)
 				companion(redo, BarButtonPresetEnum::Redo);
@@ -2350,7 +2358,7 @@ namespace Inkeys::UI::Bar
 		}
 		void Rebuild(const BarLayoutModel& next)
 		{
-			if (!prototypes) PreparePrototypes();
+			if (!owner.barButtonSet.GetMoreButton()) PreparePrototypes();
 			for (size_t zone = 0; zone < entries.size(); ++zone)
 			{
 				const auto& previous = model.segments[zone];
@@ -2363,7 +2371,7 @@ namespace Inkeys::UI::Bar
 				{
 					const auto& id = items[index].Id;
 					BarButtonRegistrationClass registration;
-					if (!prototypes->TryGetRegistration(id, registration) || !registration.button) continue;
+					if (!owner.barButtonSet.TryGetRegistration(id, registration) || !registration.button) continue;
 					if (registration.allowMultiple) newGroups[id].push_back(index);
 					else ordered[index] = Make(id, true);
 				}
@@ -2379,7 +2387,7 @@ namespace Inkeys::UI::Bar
 				}
 				entries[zone] = std::move(ordered);
 			}
-			if (!HasVisibleMoreItems(next)) expanded = false;
+			if (!HasVisibleMoreItems(next)) owner.barState.moreExpanded = false;
 			// 新加入或重新启用的按钮须使用当前沙盒样式，不取离开布局前的样式。
 			styleDirty = true;
 		}
@@ -2400,7 +2408,7 @@ namespace Inkeys::UI::Bar
 		{
 			if (hit.kind == PreviewHitKind::More) return more;
 			if (hit.kind != PreviewHitKind::Item && hit.kind != PreviewHitKind::Companion) return {};
-			if (hit.position && hit.position->segment == Segment::More && !expanded) return {};
+			if (hit.position && hit.position->segment == Segment::More && !owner.barState.moreExpanded) return {};
 			for (const auto* list : {&main, &panelButtons.explicitMore})
 				for (const auto& b : *list)
 				{
@@ -2417,10 +2425,11 @@ namespace Inkeys::UI::Bar
 			const bool compact = inputs.sizeMode == BarSizeMode::Compact;
 			const bool selection = mode == StateModeSelectEnum::IdtSelection;
 			const bool separate = GetSelectAndClickThroughMode() == 1;
-			const auto a2 = ResolveBarA2Projection(inputs.presentation, false, inputs.whiteboardEnabled, separate, selection, inputs.freezeAvailable);
+			const bool whiteboard = owner.policy.TrimForWhiteboard(inputs.whiteboard);
+			const auto a2 = ResolveBarA2Projection(inputs.presentation, whiteboard, inputs.whiteboardEnabled, separate, selection, inputs.freezeAvailable);
 			recall = ResolveRecallChrome({}, selection, compact);
-			const MainBarPresentationInput presentation{ mode, false, false, inputs.whiteboardEnabled,
-				inputs.freezeAvailable, false, false, false, inputs.settingsVisible, expanded, compact, a2, recall };
+			const MainBarPresentationInput presentation{ mode, whiteboard, false, inputs.whiteboardEnabled,
+				inputs.freezeAvailable, false, false, false, inputs.settingsVisible, owner.barState.moreExpanded, compact, a2, recall };
 			if (const auto key = StyleKey(separate); styleDirty || styleKey != key)
 			{
 				const bool immediate = !initialized || !styleKey;
@@ -2454,7 +2463,7 @@ namespace Inkeys::UI::Bar
 					const auto& b = buttons[i];
 					// 与真实主栏一致：用户隐藏的条目不进入运行时列表。
 					if (!b || !model[zone][i].Visible) continue;
-					b->baseSize = PreviewPrototypes::ToRuntimeSize(model[zone][i].Size);
+					b->baseSize = BarButtonSetClass::ToRuntimeSize(model[zone][i].Size);
 					// 抓起项（及其伴随项）直接移出运行时列表，其余按钮靠布局动画补位，不做隐藏收拢。
 					if (lifted && SamePosition(*lifted,pos)) continue;
 					const auto key = b->preset.load();
@@ -2549,11 +2558,11 @@ namespace Inkeys::UI::Bar
 		AlignMainButtonPixelPhase(instance, BarButtonPresetEnum::Draw, reference);
 		auto& state = *instance.state_;
 		auto* draw = state.Preset(BarButtonPresetEnum::Draw);
-		if (!draw || state.openPanel != PreviewPanel::Draw) return;
+		if (!draw || state.OpenPanel() != PreviewPanel::Draw) return;
 		state.pending.panelItems.clear();
 		state.pending.panelGaps.clear();
 		state.drawPanel.Advance(true, {state.inputs, state.panelLayout, state.panelSandbox, Pixels(state.body, 1),
-			Pixels(draw->button, 1)}, state.frame, {0, 1, false, true}, state.renderer, state.pending.panelItems, state.pending.panelGaps);
+			Pixels(draw->button, 1)}, state.frame, {0, 1, false, true}, state.owner.spec, state.pending.panelItems, state.pending.panelGaps);
 		state.pending.panelBehindBody = true;
 	}
 
@@ -2671,13 +2680,14 @@ namespace Inkeys::UI::Bar
 		state_->panelSandbox.eraserPalm = Inkeys::ConfigDetail::GetDefaultLargeScreenDevice();
 		SetPanelHooks(PreviewPanel::Eraser, state_->eraserPanel.Hooks());
 		SetPanelHooks(PreviewPanel::Draw, state_->drawPanel.Hooks());
-		SetPanelHooks(PreviewPanel::Geometry, state_->geometryPanel.Hooks(state_->renderer));
+		SetPanelHooks(PreviewPanel::Geometry, state_->geometryPanel.Hooks(state_->owner.spec));
 	}
 	BarContentInstance::~BarContentInstance() = default;
+	BarUISetClass& PreviewTestAccess::Owner(BarContentInstance& instance) { return instance.state_->owner; }
 	void BarContentInstance::SetLayout(const BarLayoutModel& model, std::uint64_t revision)
 	{
 		auto& s = *state_;
-		const bool changed = !s.prototypes || !(s.model == model);
+		const bool changed = !s.owner.barButtonSet.GetMoreButton() || !(s.model == model);
 		if (!changed && revision == s.revision) return;
 		ReleasePress();
 		if (s.liftedPanelItem) CancelLift();
@@ -2686,10 +2696,10 @@ namespace Inkeys::UI::Bar
 			s.Rebuild(model);
 			s.model = model;
 			// 移至 More、隐藏或删除锚点，都会结束主栏属性面板。
-			if (s.openPanel != PreviewPanel::None)
+			if (s.OpenPanel() != PreviewPanel::None)
 			{
 				bool found = false;
-				const auto preset = PanelPreset(s.openPanel);
+				const auto preset = PanelPreset(s.OpenPanel());
 				for (auto zone : {Segment::A1, Segment::B1, Segment::A2})
 				{
 					const auto& buttons = s.entries[static_cast<std::size_t>(zone)];
@@ -2716,7 +2726,7 @@ namespace Inkeys::UI::Bar
 		// 越过拖动阈值：先让按压回弹，再抓起（隐藏并收拢）。
 		ReleasePress();
 		const auto& button = s.entries[static_cast<std::size_t>(pos.segment)][pos.index];
-		if (s.openPanel != PreviewPanel::None && button && button->preset == PanelPreset(s.openPanel))
+		if (s.OpenPanel() != PreviewPanel::None && button && button->preset == PanelPreset(s.OpenPanel()))
 			ClosePanel();
 		s.editWidth = s.targetWidth;
 		s.lifted = pos;
@@ -2729,7 +2739,7 @@ namespace Inkeys::UI::Bar
 		if (s.liftedPanelItem)
 		{
 			s.liftedPanelItem.reset();
-			if (auto* hooks = s.Hooks(s.openPanel); hooks && hooks->cancelLift) hooks->cancelLift();
+			if (auto* hooks = s.Hooks(s.OpenPanel()); hooks && hooks->cancelLift) hooks->cancelLift();
 			s.Invalidate();
 		}
 		if (!s.lifted) return;
@@ -2743,9 +2753,9 @@ namespace Inkeys::UI::Bar
 	bool BarContentInstance::Place(const BarLayoutModel& accepted, Position gap, std::uint64_t revision)
 	{
 		auto& s = *state_;
-		if (!s.prototypes || revision != s.revision || static_cast<size_t>(gap.segment) >= s.entries.size()
+		if (!s.owner.barButtonSet.GetMoreButton() || revision != s.revision || static_cast<size_t>(gap.segment) >= s.entries.size()
 			|| gap.index > s.model[gap.segment].size()) return false;
-		auto catalog = s.prototypes->GetLayoutCatalog();
+		auto catalog = s.owner.barButtonSet.GetLayoutCatalog();
 		auto& target = s.entries[static_cast<size_t>(gap.segment)];
 		ButtonPtr placed;
 		if (s.lifted)
@@ -2772,7 +2782,7 @@ namespace Inkeys::UI::Bar
 		target.insert(target.begin() + gap.index,placed);
 		s.model = accepted;
 		s.lifted.reset();
-		if (!s.HasVisibleMoreItems(s.model)) s.expanded = false;
+		if (!s.HasVisibleMoreItems(s.model)) s.owner.barState.moreExpanded = false;
 		s.ClearHint();
 		s.Invalidate();
 		return true;
@@ -2780,9 +2790,9 @@ namespace Inkeys::UI::Bar
 	bool BarContentInstance::PlaceSwap(const BarLayoutModel& accepted, Position target, std::uint64_t revision)
 	{
 		auto& s = *state_;
-		if (!s.prototypes || !s.lifted || revision != s.revision) return false;
+		if (!s.owner.barButtonSet.GetMoreButton() || !s.lifted || revision != s.revision) return false;
 		const Position from = *s.lifted;
-		const auto expected = Swap(s.model,from,target,s.prototypes->GetLayoutCatalog());
+		const auto expected = Swap(s.model,from,target,s.owner.barButtonSet.GetLayoutCatalog());
 		if (!expected || !(*expected == accepted)) return false;
 		auto& source = s.entries[static_cast<size_t>(from.segment)][from.index];
 		auto& other = s.entries[static_cast<size_t>(target.segment)][target.index];
@@ -2792,16 +2802,16 @@ namespace Inkeys::UI::Bar
 		if (fresh) other = std::move(fresh);
 		s.model = accepted;
 		s.lifted.reset();
-		if (!s.HasVisibleMoreItems(s.model)) s.expanded = false;
+		if (!s.HasVisibleMoreItems(s.model)) s.owner.barState.moreExpanded = false;
 		s.ClearHint();
 		s.Invalidate();
 		return true;
 	}
 	void BarContentInstance::SetMoreExpanded(bool value)
 	{
-		if (state_->expanded == value || (value && !state_->HasVisibleMoreItems(state_->model))) return;
+		if (state_->owner.barState.moreExpanded == value || (value && !state_->HasVisibleMoreItems(state_->model))) return;
 		if (value) ClosePanel();
-		state_->expanded = value;
+		state_->owner.barState.moreExpanded = value;
 		state_->Invalidate();
 	}
 	void BarContentInstance::SetPanelLayout(const std::optional<PanelLayoutValues>& layout, std::uint64_t revision)
@@ -2820,7 +2830,7 @@ namespace Inkeys::UI::Bar
 		auto& s = *state_;
 		if (auto* entry = s.Hooks(panel))
 		{
-			if (panel == s.openPanel)
+			if (panel == s.OpenPanel())
 			{
 				ReleasePress();
 				CancelLift();
@@ -2829,27 +2839,27 @@ namespace Inkeys::UI::Bar
 			s.Invalidate();
 		}
 	}
-	PreviewPanel BarContentInstance::OpenPanel() const { return state_->openPanel; }
+	PreviewPanel BarContentInstance::OpenPanel() const { return state_->OpenPanel(); }
 	void BarContentInstance::ClosePanel()
 	{
 		auto& s = *state_;
-		if (s.openPanel == PreviewPanel::None) return;
+		if (s.OpenPanel() == PreviewPanel::None) return;
 		if (s.pressedPanel != PreviewPanel::None) ReleasePress();
 		if (s.liftedPanelItem) CancelLift();
-		if (s.openPanel == PreviewPanel::Geometry) s.geometryPanel.carouselDeadline.reset();
-		if (s.openPanel == PreviewPanel::Eraser) s.panelSandbox.sensitivityMenuOpen = false;
-		if (s.openPanel == PreviewPanel::Draw)
+		if (s.OpenPanel() == PreviewPanel::Geometry) s.geometryPanel.carouselDeadline.reset();
+		if (s.OpenPanel() == PreviewPanel::Eraser) s.panelSandbox.sensitivityMenuOpen = false;
+		if (s.OpenPanel() == PreviewPanel::Draw)
 		{
 			s.panelSandbox.drawMenuOpen = s.panelSandbox.drawSlider = false;
 			s.panelSandbox.drawHelp = PreviewDrawHelp::None;
 		}
-		s.openPanel = PreviewPanel::None;
+		s.SelectPanel(PreviewPanel::None);
 		s.Invalidate();
 	}
 	bool BarContentInstance::LiftPanelItem(PanelItemRef source, std::uint64_t revision)
 	{
 		auto& s = *state_;
-		auto* hooks = s.Hooks(s.openPanel);
+		auto* hooks = s.Hooks(s.OpenPanel());
 		if (s.lifted || s.liftedPanelItem || s.revision != revision || !s.panelLayout || !hooks || !hooks->lift
 			|| std::none_of(s.presented.panelItems.begin(), s.presented.panelItems.end(), [&](const PreviewHit& hit) {
 				return hit.kind == PreviewHitKind::PanelItem && hit.panelItem == source;
@@ -2865,7 +2875,7 @@ namespace Inkeys::UI::Bar
 	{
 		auto& s = *state_;
 		if (!s.liftedPanelItem || revision != s.revision) return;
-		if (auto* hooks = s.Hooks(s.openPanel); hooks && hooks->place)
+		if (auto* hooks = s.Hooks(s.OpenPanel()); hooks && hooks->place)
 			hooks->place(*s.liftedPanelItem, accepted, target, swap);
 		s.panelLayout = accepted;
 		s.liftedPanelItem.reset();
@@ -2879,12 +2889,12 @@ namespace Inkeys::UI::Bar
 		state_->Invalidate();
 	}
 	StateModeSelectEnum BarContentInstance::ToolMode() const { return state_->mode; }
-	bool BarContentInstance::MoreExpanded() const { return state_->expanded; }
+	bool BarContentInstance::MoreExpanded() const { return state_->owner.barState.moreExpanded; }
 	bool BarContentInstance::Press(const PreviewHit& hit)
 	{
 		auto& s = *state_;
 		ReleasePress();
-		if (hit.kind == PreviewHitKind::Close && s.expanded && s.panelButtons.HasButtons())
+		if (hit.kind == PreviewHitKind::Close && s.owner.barState.moreExpanded && s.panelButtons.HasButtons())
 			SetClosePressed(true);
 		else if (auto b = s.ButtonAt(hit))
 		{
@@ -2896,9 +2906,9 @@ namespace Inkeys::UI::Bar
 		}
 		else if (IsPanelHit(hit.kind))
 		{
-			auto* hooks = s.Hooks(s.openPanel);
+			auto* hooks = s.Hooks(s.OpenPanel());
 			if (!hooks || !hooks->press || !hooks->press(hit)) return false;
-			s.pressedPanel = s.openPanel;
+			s.pressedPanel = s.OpenPanel();
 		}
 		else return false;
 		if (s.hovered && s.hovered != s.pressed) UI3::StopButtonHoverVisual(*s.hovered,true);
@@ -2910,15 +2920,15 @@ namespace Inkeys::UI::Bar
 	bool BarContentInstance::SetClosePressed(bool pressed)
 	{
 		auto& s = *state_;
-		if (pressed == s.closePressed) return false;
-		s.closePressed = pressed;
+		if (pressed == s.owner.barState.moreClosePress) return false;
+		s.owner.barState.moreClosePress = pressed;
 		RetargetPressScale(s.press, pressed);
 		return true;
 	}
 	void BarContentInstance::ReleasePress()
 	{
 		auto& s = *state_;
-		if (!s.pressed && !s.closePressed && s.pressedPanel == PreviewPanel::None) return;
+		if (!s.pressed && !s.owner.barState.moreClosePress && s.pressedPanel == PreviewPanel::None) return;
 		auto* hooks = s.Hooks(std::exchange(s.pressedPanel, PreviewPanel::None));
 		if (s.pressed)
 		{
@@ -2934,22 +2944,22 @@ namespace Inkeys::UI::Bar
 	{
 		if (hit.dragOnly) return false;
 		auto& s = *state_;
-		const bool wasExpanded = s.expanded;
+		const bool wasExpanded = s.owner.barState.moreExpanded;
 		const auto wasMode = s.mode;
-		const auto wasPanel = s.openPanel;
+		const auto wasPanel = s.OpenPanel();
 		bool panelChanged = false;
-		if (hit.kind == PreviewHitKind::Close) s.expanded = false;
+		if (hit.kind == PreviewHitKind::Close) s.owner.barState.moreExpanded = false;
 		else if (hit.kind == PreviewHitKind::More)
 		{
 			if (!s.HasVisibleMoreItems(s.model)) return false;
-			SetMoreExpanded(!s.expanded);
+			SetMoreExpanded(!s.owner.barState.moreExpanded);
 			return true;
 		}
 		else if (IsPanelHit(hit.kind))
 		{
-			if (auto* hooks = s.Hooks(s.openPanel); hooks && hooks->activate && hit.kind != PreviewHitKind::PanelSurface)
+			if (auto* hooks = s.Hooks(s.OpenPanel()); hooks && hooks->activate && hit.kind != PreviewHitKind::PanelSurface)
 				{
-				if (s.openPanel == PreviewPanel::Geometry && hit.kind == PreviewHitKind::PanelControl
+				if (s.OpenPanel() == PreviewPanel::Geometry && hit.kind == PreviewHitKind::PanelControl
 					&& hit.panelControl == GeometryCloseButton) ClosePanel();
 				else panelChanged = hooks->activate(hit, s.panelSandbox);
 			}
@@ -2959,7 +2969,7 @@ namespace Inkeys::UI::Bar
 			if (hit.position && hit.position->segment == Segment::More)
 			{
 				// 与真实主栏一致：面板项默认先收起 More 再执行动作（预览不执行功能）。
-				if (b->closeMoreAfterAction) s.expanded = false;
+				if (b->closeMoreAfterAction) s.owner.barState.moreExpanded = false;
 			}
 			else
 			{
@@ -2977,14 +2987,14 @@ namespace Inkeys::UI::Bar
 					ClosePanel();
 				else if (panel != PreviewPanel::None)
 				{
-					s.openPanel = panel;
+					s.SelectPanel(panel);
 					if (panel == PreviewPanel::Geometry)
 						s.panelSandbox.shape.page = GeometryCategoryList(PreviewGeometryPanel::Page(s.panelSandbox.shape.preset));
-					s.expanded = false;
+					s.owner.barState.moreExpanded = false;
 				}
 			}
 		}
-		const bool changed = panelChanged || wasExpanded != s.expanded || wasMode != s.mode || wasPanel != s.openPanel;
+		const bool changed = panelChanged || wasExpanded != s.owner.barState.moreExpanded || wasMode != s.mode || wasPanel != s.OpenPanel();
 		if (changed) s.Invalidate();
 		return changed;
 	}
@@ -3009,7 +3019,27 @@ namespace Inkeys::UI::Bar
 		s.cameraSnap = true;
 		s.Invalidate();
 	}
-	UIRendering& BarContentInstance::Renderer() { return state_->renderer; }
+	UIRendering& BarContentInstance::Renderer() { return state_->owner.spec; }
+	FrameTarget& BarContentInstance::Target() { return state_->owner.specTarget; }
+
+	HRESULT PreviewSink::Paint(ID2D1DeviceContext* dc, ID2D1Bitmap1* bitmap, std::uint64_t generation,
+		const RECT& block, const std::function<HRESULT()>& paint, bool& discardPending)
+	{
+		if (const HRESULT hr = Attach(dc, generation, block); FAILED(hr)) return hr;
+		dc->SetTarget(bitmap);
+		dc->SetDpi(96, 96);
+		dc->BeginDraw();
+		dc->Clear(D2D1::ColorF(0, 0.f));
+		FrameTransaction transaction(target_, D2D1::RectF(0, 0, float(block.right-block.left), float(block.bottom-block.top)));
+		const HRESULT commands = paint();
+		Submit(transaction);
+		const HRESULT hr = dc->EndDraw();
+		Ended(hr);
+		dc->SetTarget(nullptr);
+		// ImGui 的本帧绘制列表仍可能持有纹理，推迟到下一帧再丢弃。
+		if (hr == D2DERR_RECREATE_TARGET) discardPending = true;
+		return FAILED(commands) ? commands : hr;
+	}
 	const PreviewGeometry& BarContentInstance::Geometry() const { return state_->presented; }
 
 	void BarContentInstance::State::BuildGeometry()
@@ -3025,7 +3055,7 @@ namespace Inkeys::UI::Bar
 			hit.rect = Pixels(b->button,frame.scale);
 			pending.items.push_back(hit);
 		};
-		if (expanded && panelButtons.HasButtons() && panel.pct.val > 0.000001)
+		if (owner.barState.moreExpanded && panelButtons.HasButtons() && panel.pct.val > 0.000001)
 		{
 			pending.items.push_back({PreviewHitKind::Panel,{},Pixels(panel,frame.scale)});
 			for (auto& b : panelButtons.explicitMore) add(b);
@@ -3159,11 +3189,11 @@ namespace Inkeys::UI::Bar
 	bool BarContentInstance::ShouldDismissPanelOnPress(bool overPreview, D2D1_POINT_2F point) const
 	{
 		const auto& s = *state_;
-		if (!overPreview || s.openPanel == PreviewPanel::None || !Geometry().frameId) return false;
+		if (!overPreview || s.OpenPanel() == PreviewPanel::None || !Geometry().frameId) return false;
 		const auto hit = HitTest(point);
 		if (IsPanelHit(hit.kind)) return false;
 		const auto button = s.ButtonAt(hit);
-		return !button || button->preset.load() != PanelPreset(s.openPanel);
+		return !button || button->preset.load() != PanelPreset(s.OpenPanel());
 	}
 	std::vector<PreviewPanelGap> BarContentInstance::PanelGaps(D2D1_POINT_2F point) const
 	{
@@ -3225,7 +3255,7 @@ namespace Inkeys::UI::Bar
 	{
 		auto& s = *state_;
 		const bool languageChanged = s.initialized && inputs.typography.revision != s.inputs.typography.revision;
-		if (!s.prototypes) s.Rebuild(s.model);
+		if (!s.owner.barButtonSet.GetMoreButton()) s.Rebuild(s.model);
 		else if (languageChanged)
 		{
 			s.PreparePrototypes();
@@ -3236,9 +3266,9 @@ namespace Inkeys::UI::Bar
 						s.RefreshLabel(s.model.segments[z][i].Id, *b);
 			for (auto& [id, button] : s.singletons) s.RefreshLabel(id, *button);
 		}
-		if (!s.formats || inputs.writeFactory != s.inputs.writeFactory || inputs.fonts != s.inputs.fonts || languageChanged)
-			s.formats = std::make_unique<FormatCache>(inputs.writeFactory);
-		else s.formats->Clean();
+		if (!s.owner.barMedia.formatCache || inputs.writeFactory != s.inputs.writeFactory || inputs.fonts != s.inputs.fonts || languageChanged)
+			s.owner.barMedia.formatCache = std::make_unique<FormatCache>(inputs.writeFactory);
+		else s.owner.barMedia.formatCache->Clean();
 		s.inputs = inputs;
 		s.drawn = 0;
 		s.frame = {};
@@ -3248,9 +3278,9 @@ namespace Inkeys::UI::Bar
 			return s.frame;
 		}
 		s.Project();
-		if (s.openPanel != PreviewPanel::None)
+		if (s.OpenPanel() != PreviewPanel::None)
 		{
-			const auto* anchor = s.Preset(PanelPreset(s.openPanel));
+			const auto* anchor = s.Preset(PanelPreset(s.OpenPanel()));
 			if (!anchor || !anchor->IsVisible()) ClosePanel();
 		}
 		auto& frame = s.frame;
@@ -3270,9 +3300,9 @@ namespace Inkeys::UI::Bar
 		const double light = GetThemeLightWeight();
 		const bool dark = light < 0.5;
 		s.body.lightMaterial = s.panel.lightMaterial = light;
-		const bool open = s.expanded && s.panelButtons.HasButtons();
-		if (!s.initialized) s.renderer.ConfigureLocalizedTypography();
-		else s.renderer.RefreshLocalizedTypography();
+		const bool open = s.owner.barState.moreExpanded && s.panelButtons.HasButtons();
+		if (!s.initialized) s.owner.spec.ConfigureLocalizedTypography();
+		else s.owner.spec.RefreshLocalizedTypography();
 
 		// 相机（第二轮实机反馈）：缩放与预览块高度固定，面板、More、子浮层的开合与换序都不参与。
 		// 内容宽度取主栏目标宽、More 包络与三个面板展开目标包络的最大值，上方预留取 More 预留与面板越界补足，
@@ -3368,11 +3398,11 @@ namespace Inkeys::UI::Bar
 		if (extentPixels > cappedHeight) extentPixels = std::nextafter(extentPixels, 0.0f);
 		// 预览块从纹理的 overflowTop 处开始；其上方只供属性面板越界绘制。
 		const double overflowTop = (std::max)(0.0, inputs.overflowTop);
-		s.renderer.UpdateFontRenderingPolicy(inputs.fractionalFont);
-		s.renderer.SetFrameZoom(zoom);
-		frame.active |= s.renderer.FontAnimationsActive();
-		s.renderer.BeginFontFrame(inputs.time,tick,zoomTarget);
-		s.renderer.SetFontTargetScale(1.0);
+		s.owner.spec.UpdateFontRenderingPolicy(inputs.fractionalFont);
+		s.owner.spec.SetFrameZoom(zoom);
+		frame.active |= s.owner.spec.FontAnimationsActive();
+		s.owner.spec.BeginFontFrame(inputs.time,tick,zoomTarget);
+		s.owner.spec.SetFontTargetScale(1.0);
 
 		// 与真实主栏同一编排：批次决策 → 按钮目标（含隐藏锚定）→ 底板目标；预览无主按钮、无折叠、无换边，底板居中。
 		const auto batch = ResolveMainBarBatch(s.batch, {s.visible, packed.width, UiDefaultOperationDur, order,
@@ -3380,7 +3410,7 @@ namespace Inkeys::UI::Bar
 		const MainBarThemeColor themeColor = [](ThemeColorEnum role) { return GetThemeColor(role); };
 		ApplyMainBarButtonTargets(s.main, [&](BarButtonPresetEnum id) { return s.Preset(id); }, packed, batch,
 			{false, true, s.mode == StateModeSelectEnum::IdtShape, !s.initialized, dark, metrics.barHeight / 2,
-				UiDefaultOperationDur, order, s.recall, ButtonPressCurve(), ButtonReleaseCurve(), themeColor}, s.renderer);
+				UiDefaultOperationDur, order, s.recall, ButtonPressCurve(), ButtonReleaseCurve(), themeColor}, s.owner.spec);
 		ApplyMainBarBodyTargets(s.body, batch, {packed.width, metrics.barHeight, std::nullopt, metrics,
 			false, true, animate, UiDefaultOperationDur, themeColor});
 		frame.active |= AdvanceShapeVisual(s.body,motion).active;
@@ -3410,7 +3440,7 @@ namespace Inkeys::UI::Bar
 		};
 		if (!animate) advanceMore();
 		PositionContentMore(s.Chrome(),s.more.get(),s.body,s.panelButtons,inputs.sizeMode,s.progress,s.opacity,
-			open,false,inputs.width,overflowTop + extentPixels,zoom,{},dark,s.closePressed,s.closeHover,s.renderer,shadow);
+			open,false,inputs.width,overflowTop + extentPixels,zoom,{},dark,s.owner.barState.moreClosePress,s.owner.moreCloseHoverStage,s.owner.spec,shadow);
 		if (animate) advanceMore();
 		frame.active |= UiAdvanceAnimation(s.press,tick).active;
 		for (auto& b : s.panelButtons.explicitMore) advanceButton(*b,true);
@@ -3430,8 +3460,8 @@ namespace Inkeys::UI::Bar
 		s.BuildGeometry();
 		if (s.hoverSuppressedSerial && *s.hoverSuppressedSerial != inputs.pointerSerial) s.hoverSuppressedSerial.reset();
 		const bool canHover = inputs.pointer && inputs.mouse && !inputs.editing && !s.lifted && !s.liftedPanelItem
-			&& !s.pressed && !s.closePressed && s.pressedPanel == PreviewPanel::None && !s.hoverSuppressedSerial;
-		const auto panelHover = canHover && s.openPanel == PreviewPanel::Geometry ? HitTest(*inputs.pointer) : PreviewHit{};
+			&& !s.pressed && !s.owner.barState.moreClosePress && s.pressedPanel == PreviewPanel::None && !s.hoverSuppressedSerial;
+		const auto panelHover = canHover && s.OpenPanel() == PreviewPanel::Geometry ? HitTest(*inputs.pointer) : PreviewHit{};
 		const int geometryHover = (panelHover.kind == PreviewHitKind::PanelItem || panelHover.kind == PreviewHitKind::PanelControl)
 			&& panelHover.panelControl < GeometryControlCount ? static_cast<int>(panelHover.panelControl) : -1;
 		s.geometryPanel.hovered = geometryHover;
@@ -3440,14 +3470,14 @@ namespace Inkeys::UI::Bar
 			auto& hooks = s.panelHooks[i];
 			if (!hooks.advance) continue;
 			const auto panel = static_cast<PreviewPanel>(i + 1);
-			const bool isOpen = panel == s.openPanel;
+			const bool isOpen = panel == s.OpenPanel();
 			const auto* button = s.Preset(PanelPreset(panel));
 			std::optional<D2D1_RECT_F> anchor;
 			if (button && button->IsVisible()) anchor = Pixels(button->button, 1);
 			std::vector<PreviewHit> items;
 			std::vector<PreviewPanelGap> gaps;
 			frame.active |= hooks.advance(isOpen, {inputs, s.panelLayout, s.panelSandbox, Pixels(s.body, 1), anchor},
-				frame, tick, s.renderer, items, gaps);
+				frame, tick, s.owner.spec, items, gaps);
 			if (isOpen)
 			{
 				s.pending.panelItems = std::move(items);
@@ -3490,7 +3520,7 @@ namespace Inkeys::UI::Bar
 			// 提示按宿主系统 DIP 缩放（未提供时沿用预览缩放），留边同样按提示自身阴影换算。
 			const double hintScale = inputs.hintScale > 0 ? inputs.hintScale : zoom;
 			const LONG inset = static_cast<LONG>(std::ceil(shadow * hintScale));
-			s.hintRect = PositionMainBarHoverHint(s.renderer, s.hint.text, hintScale, s.hintSource.screen, POINT{},
+			s.hintRect = PositionMainBarHoverHint(s.owner.spec, s.hint.text, hintScale, s.hintSource.screen, POINT{},
 				RECT{inset, static_cast<LONG>(overflowTop) + inset, static_cast<LONG>(inputs.width) - inset,
 					static_cast<LONG>(frame.bounds.bottom) - inset}, inputs.width, frame.bounds.bottom);
 		}
@@ -3510,7 +3540,7 @@ namespace Inkeys::UI::Bar
 		lights.cursorScreenPoint = inputs.pointer.value_or(D2D1_POINT_2F{});
 		lights.cursorSerial = inputs.pointerSerial;
 		lights.initialAccentColor = lights.accentColor = GetThemeColor(ThemeColorEnum::Accent);
-		if (s.openPanel == PreviewPanel::Draw)
+		if (s.OpenPanel() == PreviewPanel::Draw)
 		{
 			// 绘制属性的描边沿用笔色光，颜色来源仍为沙盒笔族。
 			lights.initialAccentColor = lights.accentColor = PreviewDrawPanel::SandboxColor(s.panelSandbox) & 0x00FFFFFF;
@@ -3520,9 +3550,9 @@ namespace Inkeys::UI::Bar
 			lights.colorSourceCarriesHistory = s.panelSandbox.pen == PenToolSelectionEnum::Highlighter;
 			lights.historyResetSourceId = static_cast<int>(PenModeSelectEnum::IdtPenSoftPen);
 		}
-		s.lighting.SetFrameZoom(zoom);
-		frame.active |= s.lighting.PrepareFrameLighting(dt,{},lights);
-		s.renderer.SetFrameLightingSnapshot(s.lighting.SnapshotFrameLighting(),inputs.edgeLighting);
+		s.owner.lightingStateMachine.SetFrameZoom(zoom);
+		frame.active |= s.owner.lightingStateMachine.PrepareFrameLighting(dt,{},lights);
+		s.owner.spec.SetFrameLightingSnapshot(s.owner.lightingStateMachine.SnapshotFrameLighting(),inputs.edgeLighting);
 		s.initialized = true;
 		if (!frame.active) s.clock.SuspendForIdle(inputs.time);
 		return frame;
@@ -3532,8 +3562,8 @@ namespace Inkeys::UI::Bar
 		auto& s = *state_;
 		auto* dc = target.DeviceContext();
 		s.drawn = 0;
-		if (!frame.frameId || frame.frameId != s.frame.frameId || !dc || target.BoundRenderer() != &s.renderer
-			|| dc != s.renderer.GetDeviceContext()) return E_INVALIDARG;
+		if (!frame.frameId || frame.frameId != s.frame.frameId || !dc || target.BoundRenderer() != &s.owner.spec
+			|| dc != s.owner.spec.GetDeviceContext()) return E_INVALIDARG;
 		if (!s.drawingState)
 		{
 			Microsoft::WRL::ComPtr<ID2D1Factory> factory;
@@ -3560,23 +3590,23 @@ namespace Inkeys::UI::Bar
 		dc->SetTransform(D2D1::Matrix3x2F::Identity());
 		for (auto& hooks : s.panelHooks)
 			if (hooks.drawBeforeBody && hooks.draw)
-				if (const auto hr = hooks.draw(s.renderer, dc); FAILED(hr)) return hr;
+				if (const auto hr = hooks.draw(s.owner.spec, dc); FAILED(hr)) return hr;
 		if (s.panel.pct.val > 0.000001)
-			DrawContentMore(s.renderer,dc,s.morePanel,s.Chrome(),s.body,s.panelButtons,nullptr);
-		DrawContentBody(s.renderer,dc,s.mainPanel,s.body,s.main,s.visible,nullptr,0);
-		auto* openHooks = s.Hooks(s.openPanel);
+			DrawContentMore(s.owner.spec,dc,s.owner.morePanel,s.Chrome(),s.body,s.panelButtons,nullptr);
+		DrawContentBody(s.owner.spec,dc,s.owner.mainPanel,s.body,s.main,s.visible,nullptr,0);
+		auto* openHooks = s.Hooks(s.OpenPanel());
 		for (auto& hooks : s.panelHooks)
 			if (&hooks != openHooks && !hooks.drawBeforeBody && hooks.draw)
-				if (const auto hr = hooks.draw(s.renderer, dc); FAILED(hr)) return hr;
+				if (const auto hr = hooks.draw(s.owner.spec, dc); FAILED(hr)) return hr;
 		if (openHooks && !openHooks->drawBeforeBody && openHooks->draw)
-			if (const auto hr = openHooks->draw(s.renderer, dc); FAILED(hr)) return hr;
+			if (const auto hr = openHooks->draw(s.owner.spec, dc); FAILED(hr)) return hr;
 		for (auto& hooks : s.panelHooks)
 			if (hooks.drawOverlay)
-				if (const auto hr = hooks.drawOverlay(s.renderer, dc); FAILED(hr)) return hr;
+				if (const auto hr = hooks.drawOverlay(s.owner.spec, dc); FAILED(hr)) return hr;
 		if (s.hint.shown)
-			DrawContentHint(s.renderer,dc,s.hintRect,s.hint.text,
+			DrawContentHint(s.owner.spec,dc,s.hintRect,s.hint.text,
 				s.inputs.hintScale > 0 ? s.inputs.hintScale : s.frame.scale,s.body.lightMaterial,
-				s.hintShape,*s.formats,s.inputs.fonts);
+				s.hintShape,*s.owner.barMedia.formatCache,s.inputs.fonts);
 
 		s.drawn = frame.frameId;
 		return S_OK;
@@ -3590,7 +3620,7 @@ namespace Inkeys::UI::Bar
 	{
 		auto& s = *state_;
 		auto* dc = target.DeviceContext();
-		if (!dc || dc != s.renderer.GetDeviceContext() || !s.initialized) return E_INVALIDARG;
+		if (!dc || dc != s.owner.spec.GetDeviceContext() || !s.initialized) return E_INVALIDARG;
 		const auto* pos = std::get_if<Position>(&source);
 		if (pos && (size_t(pos->segment)>=s.entries.size() || pos->index>=s.entries[size_t(pos->segment)].size())) return E_INVALIDARG;
 		const std::string& id = pos ? s.model[pos->segment][pos->index].Id : std::get<std::string>(source);
@@ -3610,7 +3640,7 @@ namespace Inkeys::UI::Bar
 		}
 		else
 		{
-			const auto size = PreviewPrototypes::ToRuntimeSize(DefaultSizeForBarButtonId(id));
+			const auto size = BarButtonSetClass::ToRuntimeSize(DefaultSizeForBarButtonId(id));
 			button.size = s.inputs.sizeMode == BarSizeMode::Compact && size != ButtonSizeEnum::oneTwo ? ButtonSizeEnum::oneOne : size;
 			button.state->state = WidgetState::None;
 		}
@@ -3629,7 +3659,7 @@ namespace Inkeys::UI::Bar
 			button.hoverStage = ButtonHoverStageEnum::None;
 			button.state->emph = WidgetEmphasize::None;
 			UI3::ConfigureButtonVisualTargets(button,kind,0,1,true,nullopt,nullopt,
-				button.LabelFontSize(ResolveButtonVisualMetrics(kind).primaryFontSizeDip),&s.renderer);
+				button.LabelFontSize(ResolveButtonVisualMetrics(kind).primaryFontSizeDip),&s.owner.spec);
 			UI3::RetargetButtonInteractionVisual(GetThemeLightWeight()<0.5,button,true,true,button.state->state==WidgetState::Selected,0);
 			if (button.size == ButtonSizeEnum::oneOne) button.name.pct.SetDirect(0);
 		}
@@ -3643,7 +3673,7 @@ namespace Inkeys::UI::Bar
 		background.h.SetDirect(button.button.h.val + 2 * ButtonGapDip);
 		background.UpInh(UiInheritClass(x - ButtonGapDip, y - ButtonGapDip));
 
-		s.renderer.SetFrameZoom(ghostZoom);
+		s.owner.spec.SetFrameZoom(ghostZoom);
 		button.button.lightMaterial = background.lightMaterial;
 		button.button.themeSurface = button.preset != BarButtonPresetEnum::Divider;
 		if (dangerOutline)
@@ -3654,18 +3684,18 @@ namespace Inkeys::UI::Bar
 				nullptr, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1::IdentityMatrix(), 0.45f, nullptr,
 				D2D1_LAYER_OPTIONS1_NONE), nullptr);
 		}
-		s.renderer.Shape(dc, background, UiInheritClass(background.inhX, background.inhY));
-		DrawButtonVisual(s.renderer, dc, button, UiInheritClass(x, y));
+		s.owner.spec.Shape(dc, background, UiInheritClass(background.inhX, background.inhY));
+		DrawButtonVisual(s.owner.spec, dc, button, UiInheritClass(x, y));
 		if (dangerOutline)
 		{
 			dc->PopLayer();
 			const auto rect = Pixels(background, ghostZoom);
 			const float rx = static_cast<float>(background.rw->val * ghostZoom);
 			const float ry = static_cast<float>(background.rh->val * ghostZoom);
-			if (auto* brush = s.renderer.ContentSolidBrush(*dangerOutline))
+			if (auto* brush = s.owner.spec.ContentSolidBrush(*dangerOutline))
 				dc->DrawRoundedRectangle(D2D1::RoundedRect(rect, rx, ry), brush, static_cast<float>(ghostZoom));
 		}
-		s.renderer.SetFrameZoom(zoom);
+		s.owner.spec.SetFrameZoom(zoom);
 		// 提示与悬停提示同距同方位地贴近指针，与跟手按钮叠加（提示后绘制，位于上层）。
 		return DrawFollowingHint(target, point, hint, BarHoverHintCursorOffsetDip);
 	}
@@ -3673,9 +3703,9 @@ namespace Inkeys::UI::Bar
 		D2D1_POINT_2F point, const std::wstring& hint)
 	{
 		auto& s = *state_;
-		auto* hooks = s.Hooks(s.openPanel);
+		auto* hooks = s.Hooks(s.OpenPanel());
 		auto* dc = target.DeviceContext();
-		if (!dc || dc != s.renderer.GetDeviceContext() || !s.initialized
+		if (!dc || dc != s.owner.spec.GetDeviceContext() || !s.initialized
 			|| s.liftedPanelItem != source || !hooks || !hooks->drawGhost) return E_INVALIDARG;
 		const auto hr = hooks->drawGhost(target, source, point);
 		if (FAILED(hr)) return hr;
@@ -3685,17 +3715,17 @@ namespace Inkeys::UI::Bar
 	{
 		auto& s = *state_;
 		auto* dc = target.DeviceContext();
-		if (!dc || dc != s.renderer.GetDeviceContext() || !s.initialized) return E_INVALIDARG;
+		if (!dc || dc != s.owner.spec.GetDeviceContext() || !s.initialized) return E_INVALIDARG;
 		// 尺寸、偏移与圆角按宿主系统 DIP 缩放，不随预览（主栏）缩放。
 		const double zoom = s.inputs.hintScale > 0 ? s.inputs.hintScale : s.frame.scale;
 		if (!hint.empty())
 		{
-			const auto size = s.renderer.MeasureText(hint,BarHoverHintFontSizeDip);
+			const auto size = s.owner.spec.MeasureText(hint,BarHoverHintFontSizeDip);
 			const auto pixels = target.PixelSize();
 			const auto rect = ResolveBarHoverHintRect(point.x,point.y,
 				(std::ceil(size.width)+2*BarHoverHintPaddingXDip)*zoom,(std::ceil(size.height)+2*BarHoverHintPaddingYDip)*zoom,
 				offsetDip*zoom,{0,0,double(pixels.width),double(pixels.height)});
-			DrawContentHint(s.renderer,dc,rect,hint,zoom,GetThemeLightWeight(),s.hintShape,*s.formats,s.inputs.fonts);
+			DrawContentHint(s.owner.spec,dc,rect,hint,zoom,GetThemeLightWeight(),s.hintShape,*s.owner.barMedia.formatCache,s.inputs.fonts);
 		}
 		return S_OK;
 	}

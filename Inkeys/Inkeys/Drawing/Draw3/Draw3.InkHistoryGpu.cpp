@@ -4,6 +4,8 @@
 #define NOMINMAX
 #endif
 
+#include "Draw3.CacheRetirement.h"
+#include "Draw3.DiagnosticOutput.h"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -25,9 +27,11 @@
 #include <windows.h>
 #include <wrl/client.h>
 #include "../../Log/Log.h"
+#include "Draw3.EnvironmentTarget.h"
 
 module Inkeys.Drawing.Draw3.ink_history_gpu;
 
+import Inkeys.Drawing.Draw3.diagnostics;
 import Inkeys.Drawing.Draw3.ink_document;
 import Inkeys.Drawing.Draw3.ink_prediction;
 
@@ -210,6 +214,8 @@ namespace Inkeys::Drawing::Draw3
 		{
 			ComPtr<ID3D11Texture2D> texture;
 			uint32_t sliceCount = 0;
+			bool retiring = false;
+			GpuPoolPageAllocation allocation;
 		};
 
 		struct UndoSlot
@@ -234,6 +240,7 @@ namespace Inkeys::Drawing::Draw3
 			InkRasterStateToken beforeState = 0;
 			InkRasterStateToken afterState = 0;
 			bool committed = false;
+			uint64_t lastUse = 0;
 			std::vector<HotTile> tiles;
 		};
 
@@ -246,9 +253,11 @@ namespace Inkeys::Drawing::Draw3
 			std::vector<ComPtr<ID3D11ShaderResourceView>> retainSRVs;
 			std::vector<ComPtr<ID3D11RenderTargetView>> retainRTVs;
 			uint32_t sliceCount = 0;
+			bool retiring = false;
 			// 覆盖全部 slice 的 RTV（仅叶构建暂存池使用）：一次清除整组，代替逐项清除。
 			ComPtr<ID3D11RenderTargetView> addRTVAll;
 			ComPtr<ID3D11RenderTargetView> retainRTVAll;
+			GpuPoolPageAllocation allocation;
 		};
 
 		struct OperatorSlot
@@ -280,6 +289,7 @@ namespace Inkeys::Drawing::Draw3
 			CompositionCacheKeyId plannerKey = {};
 			OperatorSlot slot = {};
 			bool predicted = false;
+			uint64_t lastUse = 0;
 		};
 
 		struct NodeBuildContext
@@ -312,8 +322,12 @@ namespace Inkeys::Drawing::Draw3
 		ComPtr<ID3D11DeviceContext1> context1;
 		UndoCachePolicy undoPolicy = {};
 		CompositionCachePolicy compositionPolicy = {};
+		bool undoRetiring = false, compositionRetiring = false, trimPrediction = false;
 		UndoCachePlanner undoPlanner;
 		CompositionCachePlanner compositionPlanner;
+		// 水位由下方纹理页持有，必须比它们先构造、后析构。
+		GpuPoolWatermark undoAllocation, compositionAllocation;
+		GpuCacheLookupCounts undoLookups, compositionLookups;
 		std::vector<UndoPage> undoPages;
 		std::vector<UndoSlot> freeUndoSlots;
 		std::vector<HotEntry> hotEntries;
@@ -331,6 +345,8 @@ namespace Inkeys::Drawing::Draw3
 		ComPtr<ID3D11Buffer> cacheConstantBuffer;
 		std::vector<InkPoint> pointScratch;
 		HighlighterGeometry highlighterScratch;
+		// 前像常规预留仍按 FIFO；收缩只在目标页上淘汰最近最少使用的槽。
+		uint64_t cacheUseClock = 0;
 		uint64_t nextHotEntryId = 1;
 		uint64_t nextCompositionKeyId = 1;
 		bool scratchReady = false;
@@ -377,17 +393,43 @@ namespace Inkeys::Drawing::Draw3
 
 		Impl() : undoPlanner(undoPolicy), compositionPlanner(compositionPolicy) {}
 
-		void Reset() noexcept
+		void DiscardHotPreimages() noexcept
 		{
-			renderer = nullptr;
-			context1.Reset();
-			undoPages.clear();
-			freeUndoSlots.clear();
+			undoRetiring = false;
 			hotEntries.clear();
-			compositionPages.clear();
-			freeCompositionSlots.clear();
+			freeUndoSlots.clear();
+			undoPages.clear();
+			undoPlanner = UndoCachePlanner(undoPolicy);
+		}
+
+		void DiscardCompositionCache() noexcept
+		{
+			compositionRetiring = trimPrediction = false;
 			residentNodes.clear();
 			predictionEvictions.clear();
+			freeCompositionSlots.clear();
+			compositionPages.clear();
+			compositionPlanner = CompositionCachePlanner(compositionPolicy);
+		}
+
+		void DiscardPageOverviews() noexcept
+		{
+			// 概览 SRV/RTV 可能刚用于合成或烘焙，先让即时上下文归还引用。
+			UnbindAllShaderResources();
+			if (renderer && renderer->context) renderer->context->OMSetRenderTargets(0, nullptr, nullptr);
+			overviews.clear();
+			overviewScratch = {};
+			overviewScratchWidth = overviewScratchHeight = 0;
+		}
+
+		void Reset() noexcept
+		{
+			DiscardPageOverviews();
+			DiscardHotPreimages();
+			DiscardCompositionCache();
+			undoLookups = compositionLookups = {};
+			renderer = nullptr;
+			context1.Reset();
 			for (OperatorPage& page : scratchPages) page = {};
 			directReplayTile = {};
 			itemPool = {};
@@ -396,8 +438,6 @@ namespace Inkeys::Drawing::Draw3
 			pointScratch.clear();
 			highlighterScratch.primitives.clear();
 			highlighterScratch.bounds = {};
-			undoPlanner = UndoCachePlanner(undoPolicy);
-			compositionPlanner = CompositionCachePlanner(compositionPolicy);
 			failCompactionCopy = false;
 			nodeRegistrationsUntilThrow = 0;
 			throwBeforeUndoCapturePublish = false;
@@ -406,9 +446,6 @@ namespace Inkeys::Drawing::Draw3
 			nextCompositionKeyId = 1;
 			scratchReady = false;
 			compositionPassAvailable = false;
-			overviews.clear();
-			overviewScratch = {};
-			overviewScratchWidth = overviewScratchHeight = 0;
 			overviewDirectBlend.Reset();
 			overviewDirectUnavailable = false;
 		}
@@ -427,12 +464,14 @@ namespace Inkeys::Drawing::Draw3
 			if (FAILED(renderer->device->CreateTexture2D(
 				&description, nullptr, page.texture.ReleaseAndGetAddressOf()))) return false;
 			++pageTextureAllocations;
+			page.allocation.Record(undoAllocation, TexturePayloadBytes(page.texture.Get()));
 			page.sliceCount = sliceCount;
 			return true;
 		}
 
 		bool EnsureUndoSlots(size_t required)
 		{
+			if (undoRetiring) return CacheRetirement::PrepareFreeSlots(undoPages, freeUndoSlots) >= required;
 			const size_t capacity = undoPlanner.SlotCapacity();
 			size_t allocated = 0;
 			for (const UndoPage& page : undoPages) allocated += page.sliceCount;
@@ -476,75 +515,6 @@ namespace Inkeys::Drawing::Draw3
 			for (UndoCacheEntryId id : ids) RemoveHotEntry(id);
 		}
 
-		bool RepackUndoStorageToPolicy()
-		{
-			const size_t capacity = undoPlanner.SlotCapacity();
-			if (capacity == 0 || undoPlanner.Policy().maxEntries == 0)
-			{
-				hotEntries.clear();
-				freeUndoSlots.clear();
-				undoPages.clear();
-				return true;
-			}
-
-			size_t allocated = 0;
-			for (const UndoPage& page : undoPages) allocated += page.sliceCount;
-			if (allocated <= capacity) return true;
-			const size_t required = undoPlanner.UsedSlotCount();
-			if (required > capacity) return false;
-			if (required == 0)
-			{
-				freeUndoSlots.clear();
-				for (auto& page : undoPages)
-					if (page.sliceCount) page = {};
-				return true;
-			}
-
-			std::vector<UndoPage> replacementPages;
-			std::vector<UndoSlot> replacementFreeSlots;
-			size_t replacementAllocated = 0;
-			while (replacementFreeSlots.size() < required)
-			{
-				const uint32_t slices = static_cast<uint32_t>(std::min<size_t>(
-					capacity - replacementAllocated, kUndoTilesPerPage));
-				UndoPage page;
-				if (!CreateUndoPage(slices, page)) return false;
-				const uint32_t pageIndex = static_cast<uint32_t>(replacementPages.size());
-				replacementPages.push_back(std::move(page));
-				for (uint32_t slice = 0; slice < slices; ++slice)
-					replacementFreeSlots.push_back({ pageIndex, slice });
-				replacementAllocated += slices;
-			}
-
-			// 策略收缩仍先准备新页，复制完成后退休旧页，原有页号不重新编号。
-			const auto firstReplacement = static_cast<uint32_t>(undoPages.size());
-			undoPages.reserve(undoPages.size() + replacementPages.size());
-			UnbindAllShaderResources();
-			renderer->context->OMSetRenderTargets(0, nullptr, nullptr);
-			for (HotEntry& entry : hotEntries)
-			{
-				for (HotTile& tile : entry.tiles)
-				{
-					const UndoSlot replacement = replacementFreeSlots.back();
-					replacementFreeSlots.pop_back();
-					const UINT sourceSubresource = D3D11CalcSubresource(0, tile.slot.slice, 1);
-					const UINT destinationSubresource = D3D11CalcSubresource(
-						0, replacement.slice, 1);
-					renderer->context->CopySubresourceRegion(
-						replacementPages[replacement.page].texture.Get(), destinationSubresource,
-						0, 0, 0, undoPages[tile.slot.page].texture.Get(),
-						sourceSubresource, nullptr);
-					tile.slot = { firstReplacement + replacement.page, replacement.slice };
-				}
-			}
-			for (auto& page : undoPages)
-				if (page.sliceCount) page = {};
-			for (auto& page : replacementPages) undoPages.push_back(std::move(page));
-			for (auto& slot : replacementFreeSlots) slot.page += firstReplacement;
-			freeUndoSlots = std::move(replacementFreeSlots);
-			return true;
-		}
-
 		void UnbindAllShaderResources()
 		{
 			if (!renderer || !renderer->context) return;
@@ -559,7 +529,7 @@ namespace Inkeys::Drawing::Draw3
 			for (size_t index = 0; index < pages.size(); ++index)
 			{
 				auto& page = pages[index];
-				if (page.sliceCount == 0) continue;
+				if (page.sliceCount == 0 || page.retiring) continue;
 				const auto onPage = [index](const Slot& slot) { return slot.page == index; };
 				// pin 和未提交票据仍持有物理槽；只有整页都已归还才可释放。
 				if (static_cast<size_t>(std::count_if(freeSlots.begin(), freeSlots.end(), onPage)) != page.sliceCount)
@@ -630,7 +600,7 @@ namespace Inkeys::Drawing::Draw3
 				0, 0, 0, source, D3D11CalcSubresource(0, sourceSlice, 1), nullptr);
 		}
 
-		bool CreateOperatorPage(uint32_t sliceCount, OperatorPage& page)
+		bool CreateOperatorPage(uint32_t sliceCount, OperatorPage& page, GpuPoolWatermark* allocation = nullptr)
 		{
 			if (!renderer || !renderer->device || sliceCount == 0) return false;
 			D3D11_TEXTURE2D_DESC description = {};
@@ -684,6 +654,9 @@ namespace Inkeys::Drawing::Draw3
 			if (!createTextureAndViews(DXGI_FORMAT_R16_FLOAT,
 				created.retainTexture, created.retainSRVs, created.retainRTVs)) return false;
 			created.sliceCount = sliceCount;
+			if (allocation)
+				created.allocation.Record(*allocation, TexturePayloadBytes(created.addTexture.Get()) +
+					TexturePayloadBytes(created.retainTexture.Get()));
 			page = std::move(created);
 			return true;
 		}
@@ -746,6 +719,7 @@ namespace Inkeys::Drawing::Draw3
 
 		bool EnsureCompositionSlot()
 		{
+			if (compositionRetiring) return CacheRetirement::PrepareFreeSlots(compositionPages, freeCompositionSlots) != 0;
 			if (!freeCompositionSlots.empty()) return true;
 			const size_t capacity = compositionPlanner.SlotCapacity();
 			size_t allocated = 0;
@@ -756,7 +730,7 @@ namespace Inkeys::Drawing::Draw3
 			// 先为整页槽账留空间，发布纹理之后归还槽位无需分配。
 			freeCompositionSlots.reserve(allocated + slices);
 			OperatorPage page;
-			if (!CreateOperatorPage(slices, page)) return false;
+			if (!CreateOperatorPage(slices, page, &compositionAllocation)) return false;
 			const auto hole = std::find_if(compositionPages.begin(), compositionPages.end(),
 				[](const OperatorPage& entry) { return entry.sliceCount == 0; });
 			const auto pageIndex = static_cast<uint32_t>(hole - compositionPages.begin());
@@ -1308,75 +1282,6 @@ namespace Inkeys::Drawing::Draw3
 			for (CompositionCacheKeyId key : keys) RemoveResident(key);
 		}
 
-		bool RepackCompositionStorageToPolicy()
-		{
-			const size_t capacity = compositionPlanner.SlotCapacity();
-			if (capacity == 0)
-			{
-				residentNodes.clear();
-				freeCompositionSlots.clear();
-				compositionPages.clear();
-				return true;
-			}
-
-			size_t allocated = 0;
-			for (const OperatorPage& page : compositionPages) allocated += page.sliceCount;
-			if (allocated <= capacity) return true;
-			if (residentNodes.size() > capacity) return false;
-			if (residentNodes.empty())
-			{
-				freeCompositionSlots.clear();
-				for (auto& page : compositionPages)
-					if (page.sliceCount) page = {};
-				return true;
-			}
-
-			std::vector<OperatorPage> replacementPages;
-			std::vector<OperatorSlot> replacementFreeSlots;
-			size_t replacementAllocated = 0;
-			while (replacementFreeSlots.size() < residentNodes.size())
-			{
-				const uint32_t slices = static_cast<uint32_t>(std::min<size_t>(
-					capacity - replacementAllocated, kCompositionTilesPerPage));
-				OperatorPage page;
-				if (slices == 0 || !CreateOperatorPage(slices, page)) return false;
-				const uint32_t pageIndex = static_cast<uint32_t>(replacementPages.size());
-				replacementPages.push_back(std::move(page));
-				for (uint32_t slice = 0; slice < slices; ++slice)
-					replacementFreeSlots.push_back({ pageIndex, slice });
-				replacementAllocated += slices;
-			}
-
-			const auto firstReplacement = static_cast<uint32_t>(compositionPages.size());
-			compositionPages.reserve(compositionPages.size() + replacementPages.size());
-			UnbindAllShaderResources();
-			renderer->context->OMSetRenderTargets(0, nullptr, nullptr);
-			for (ResidentNode& resident : residentNodes)
-			{
-				const OperatorSlot replacement = replacementFreeSlots.back();
-				replacementFreeSlots.pop_back();
-				OperatorPage& source = PageFor(resident.slot);
-				OperatorPage& destination = replacementPages[replacement.page];
-				const UINT sourceSubresource = D3D11CalcSubresource(
-					0, resident.slot.slice, 1);
-				const UINT destinationSubresource = D3D11CalcSubresource(
-					0, replacement.slice, 1);
-				renderer->context->CopySubresourceRegion(destination.addTexture.Get(),
-					destinationSubresource, 0, 0, 0, source.addTexture.Get(),
-					sourceSubresource, nullptr);
-				renderer->context->CopySubresourceRegion(destination.retainTexture.Get(),
-					destinationSubresource, 0, 0, 0, source.retainTexture.Get(),
-					sourceSubresource, nullptr);
-				resident.slot = { firstReplacement + replacement.page, replacement.slice };
-			}
-			for (auto& page : compositionPages)
-				if (page.sliceCount) page = {};
-			for (auto& page : replacementPages) compositionPages.push_back(std::move(page));
-			for (auto& slot : replacementFreeSlots) slot.page += firstReplacement;
-			freeCompositionSlots = std::move(replacementFreeSlots);
-			return true;
-		}
-
 		void UnpinNode(CompositionCacheKeyId key)
 		{
 			const std::vector<CompositionCacheKeyId> evicted =
@@ -1426,7 +1331,7 @@ namespace Inkeys::Drawing::Draw3
 				const bool stale = StaleContent(entry.key, target.canvas, history);
 				const bool sameRaster = !stale && SameRaster(entry.key, target.canvas, target.rasterKey);
 				const bool visible = sameRaster && RasterTileIntersects(entry.key.tile, kCompositionTileSize, bounds.viewport);
-				const bool resident = sameRaster && RasterTileIntersects(entry.key.tile, kCompositionTileSize, bounds.residency);
+				const bool resident = sameRaster && bounds.ContainsTile(entry.key.tile, kCompositionTileSize);
 				if (sameRaster && work.background && (entry.key.tile == target.tile || visible ||
 					std::find(work.protectedTiles.begin(), work.protectedTiles.end(), entry.key.tile) != work.protectedTiles.end()))
 					continue;
@@ -1475,10 +1380,14 @@ namespace Inkeys::Drawing::Draw3
 					compositionPlanner.Acquire(resident->plannerKey);
 				if (acquire.status == CompositionCacheAcquireStatus::Hit)
 				{
+					resident->lastUse = ++cacheUseClock;
+					++compositionLookups.hits;
 					compositionPlanner.Pin(resident->plannerKey);
 					return { true, false, resident->plannerKey, resident->slot, false, resident->predicted };
 				}
 			}
+
+			++compositionLookups.misses;
 
 			NodeBuildResult earlierChild;
 			NodeBuildResult laterChild;
@@ -1580,7 +1489,7 @@ namespace Inkeys::Drawing::Draw3
 					canvas, history, node, tile, page, slot.slice);
 			}
 			if (!built) return {};
-			residentNodes.push_back({ fullKey, plannerKey, slot, work && work->prediction });
+			residentNodes.push_back({ fullKey, plannerKey, slot, work && work->prediction, ++cacheUseClock });
 			compositionPlanner.Pin(plannerKey);
 			published = true;
 			if (work && work->prediction && (work->stats || prebuildDiagnosticStats)) ++work->prediction->nodes;
@@ -2033,50 +1942,154 @@ namespace Inkeys::Drawing::Draw3
 	{
 		if (!impl_) return;
 		impl_->undoPolicy = policy;
-		const std::vector<UndoCacheEntryId> evicted = impl_->undoPlanner.SetPolicy(policy);
-		impl_->ApplyUndoEvictions(evicted);
-		if (!impl_->RepackUndoStorageToPolicy())
-		{
-			// 重排失败只丢弃热缓存，CPU history 和冷撤回仍可继续。
-			impl_->hotEntries.clear();
-			impl_->freeUndoSlots.clear();
-			impl_->undoPages.clear();
-			impl_->undoPlanner = UndoCachePlanner(policy);
-			ReportCacheFailureOnce(
-				L"[InkHistory] undo cache repack failed; hot preimages were discarded.\n");
-		}
+		impl_->undoPlanner.SetTarget(policy);
+		impl_->undoRetiring = CacheRetirement::MarkPages(impl_->undoPages,
+			policy.maxEntries ? impl_->undoPlanner.SlotCapacity() : 0);
 	}
 
 	void InkHistoryGpuCache::SetCompositionPolicy(CompositionCachePolicy policy)
 	{
 		if (!impl_) return;
 		impl_->compositionPolicy = policy;
+		impl_->compositionPlanner.SetTarget(policy);
 		impl_->predictionEvictions.clear();
-		const std::vector<CompositionCacheKeyId> evicted =
-			impl_->compositionPlanner.SetPolicy(policy);
-		impl_->ApplyCompositionEvictions(evicted);
-		// 预算下调时预测驻留同步缩到新额度，避免旧预建长期挤占前台槽。
-		size_t predicted = impl_->PredictionResidentCount();
-		const size_t quota = impl_->compositionPlanner.SlotCapacity() / kCompositionPrebuildSlotDivisor;
-		while (predicted > quota)
+		const auto capacity = impl_->compositionPlanner.SlotCapacity();
+		impl_->compositionRetiring = CacheRetirement::MarkPages(impl_->compositionPages, capacity);
+		impl_->trimPrediction = impl_->PredictionResidentCount() > capacity / kCompositionPrebuildSlotDivisor;
+	}
+
+	namespace
+	{
+		void ReportCacheBudget(bool reclaimed, uint64_t generation, const InkHistoryGpuResidency& held,
+			uint64_t steps, double elapsedMs)
 		{
-			const auto victim = std::find_if(impl_->residentNodes.begin(), impl_->residentNodes.end(),
-				[](const Impl::ResidentNode& entry) { return entry.predicted; });
-			const auto key = victim->plannerKey;
-			if (!impl_->compositionPlanner.Release(key)) break;
-			impl_->RemoveResident(key);
-			--predicted;
+			DiagnosticOutput::Line line;
+			line << "[Draw3Diag][cache-budget] phase=" << (reclaimed ? "reclaimed" : "applied") << " generation=" << generation
+				<< " undoTarget=" << held.undoTargetBytes << " undoRetiring=" << held.undoRetiringBytes << " undoHeld=" << held.undoBytes
+				<< " compositionTarget=" << held.compositionTargetBytes << " compositionRetiring=" << held.compositionRetiringBytes
+				<< " compositionHeld=" << held.compositionBytes;
+			if (reclaimed) line << " steps=" << steps << " elapsedMs=" << elapsedMs;
+			line << std::endl;
 		}
-		if (!impl_->RepackCompositionStorageToPolicy())
+	}
+
+	void CacheBudgetDiagnostics::Applied(const InkHistoryGpuCache& cache, uint64_t generation)
+	{
+		// 改档覆盖上一次尚未完成的回收，只为当前代次计步和计时。
+		generation_ = generation;
+		steps_ = 0;
+		pending_ = cache.NeedsBudgetReclaim();
+		startedMs_ = pending_ ? GetQpcTimeMilliseconds() : 0;
+		ReportCacheBudget(false, generation_, cache.Residency(), 0, 0);
+	}
+
+	bool CacheBudgetDiagnostics::AfterStep(const InkHistoryGpuCache& cache, bool progressed)
+	{
+		if (!pending_) return false;
+		if (progressed) ++steps_;
+		if (cache.NeedsBudgetReclaim()) return false;
+		const auto held = cache.Residency();
+		if (held.undoRetiringBytes || held.compositionRetiringBytes ||
+			held.undoBytes > held.undoTargetBytes || held.compositionBytes > held.compositionTargetBytes) return false;
+		pending_ = false;
+		ReportCacheBudget(true, generation_, held, steps_, GetQpcTimeMilliseconds() - startedMs_);
+		return true;
+	}
+
+	bool InkHistoryGpuCache::NeedsBudgetReclaim() const noexcept
+	{
+		return impl_ && (impl_->undoRetiring || impl_->compositionRetiring || impl_->trimPrediction ||
+			impl_->hotEntries.size() > impl_->undoPolicy.maxEntries);
+	}
+
+	bool InkHistoryGpuCache::ReclaimOneBudgetSlot() noexcept
+	{
+		if (!NeedsBudgetReclaim()) return false;
+		auto& c = *impl_;
+		// 顶层切片不跨前像提交和合成借用；被推迟时等待下一帧或当前事务结束。
+		const bool borrowed = c.compositionPlanner.PinnedCount() != 0 || std::any_of(c.hotEntries.begin(), c.hotEntries.end(),
+			[](const Impl::HotEntry& entry) { return !entry.committed; });
+		auto unbind = [&] {
+			c.UnbindAllShaderResources();
+			c.renderer->context->OMSetRenderTargets(0, nullptr, nullptr);
+		};
+		auto hot = c.hotEntries.end();
+		size_t tileIndex = 0;
+		auto evictHot = [&] {
+			if (!hot->tiles.empty())
+			{
+				c.undoPlanner.ReleaseTiles(hot->id, 1);
+				hot->tiles[tileIndex] = hot->tiles.back();
+				hot->tiles.pop_back();
+			}
+			if (hot->tiles.empty())
+			{
+				c.undoPlanner.Consume(hot->id);
+				c.hotEntries.erase(hot);
+			}
+		};
+		if (c.hotEntries.size() > c.undoPolicy.maxEntries)
 		{
-			// GPU 重排失败时回到按需重建，不影响文档和有序重放。
-			impl_->residentNodes.clear();
-			impl_->freeCompositionSlots.clear();
-			impl_->compositionPages.clear();
-			impl_->compositionPlanner = CompositionCachePlanner(policy);
-			ReportCacheFailureOnce(
-				L"[InkHistory] composition cache repack failed; cached nodes were discarded.\n");
+			if (borrowed) return false;
+			hot = std::min_element(c.hotEntries.begin(), c.hotEntries.end(),
+				[](const auto& a, const auto& b) { return a.lastUse < b.lastUse; });
+			if (!hot->tiles.empty()) c.freeUndoSlots.push_back(hot->tiles.front().slot);
+			evictHot();
+			return true;
 		}
+		if (c.undoRetiring)
+			return CacheRetirement::Advance(c.undoPages, c.freeUndoSlots, c.undoRetiring,
+				c.undoPolicy.maxEntries ? c.undoPlanner.SlotCapacity() : 0, borrowed,
+				[&](size_t index, bool migrating) -> Impl::UndoSlot* {
+					for (auto entry = c.hotEntries.begin(); entry != c.hotEntries.end(); ++entry)
+					{
+						if (hot != c.hotEntries.end() && (migrating ? hot->lastUse >= entry->lastUse : hot->lastUse <= entry->lastUse)) continue;
+						const auto tile = std::find_if(entry->tiles.begin(), entry->tiles.end(),
+							[&](const auto& t) { return t.slot.page == index; });
+						if (tile == entry->tiles.end()) continue;
+						hot = entry;
+						tileIndex = static_cast<size_t>(tile - entry->tiles.begin());
+					}
+					return hot == c.hotEntries.end() ? nullptr : &hot->tiles[tileIndex].slot;
+				}, [&](Impl::UndoSlot from, Impl::UndoSlot to) {
+					c.CopyCompactionSlice(c.undoPages[from.page].texture.Get(), from.slice,
+						c.undoPages[to.page].texture.Get(), to.slice);
+				}, evictHot, unbind);
+
+		auto victim = c.residentNodes.end();
+		auto selectMatching = [&](bool newest, auto matches) {
+			for (auto node = c.residentNodes.begin(); node != c.residentNodes.end(); ++node)
+				if (matches(*node) && (victim == c.residentNodes.end() ||
+					(newest ? node->lastUse > victim->lastUse : node->lastUse < victim->lastUse))) victim = node;
+		};
+		auto evictNode = [&] {
+			c.compositionPlanner.Release(victim->plannerKey);
+			c.residentNodes.erase(victim);
+		};
+		const auto capacity = c.compositionPlanner.SlotCapacity();
+		if (c.trimPrediction)
+		{
+			if (borrowed) return false;
+			if (c.PredictionResidentCount() > capacity / kCompositionPrebuildSlotDivisor)
+			{
+				selectMatching(false, [](const auto& node) { return node.predicted; });
+				c.freeCompositionSlots.push_back(victim->slot);
+				evictNode();
+				return true;
+			}
+			c.trimPrediction = false;
+		}
+		return CacheRetirement::Advance(c.compositionPages, c.freeCompositionSlots, c.compositionRetiring, capacity,
+			borrowed, [&](size_t index, bool migrating) -> Impl::OperatorSlot* {
+				selectMatching(migrating, [&](const auto& node) { return node.slot.page == index; });
+				return victim == c.residentNodes.end() ? nullptr : &victim->slot;
+			}, [&](Impl::OperatorSlot from, Impl::OperatorSlot to) {
+				unbind();
+				const auto& source = c.PageFor(from);
+				const auto& target = c.PageFor(to);
+				c.CopyCompactionSlice(source.addTexture.Get(), from.slice, target.addTexture.Get(), to.slice);
+				c.CopyCompactionSlice(source.retainTexture.Get(), from.slice, target.retainTexture.Get(), to.slice);
+			}, evictNode, unbind);
 	}
 
 	HotPreimageCaptureResult InkHistoryGpuCache::CapturePreimage(
@@ -2099,6 +2112,15 @@ namespace Inkeys::Drawing::Draw3
 		if (!request.preserveRingLayout && !renderer.NormalizeL2())
 		{
 			// 暂存失败时底图刚被清零，不能把透明像素记录成已就绪的前像。
+			result.status = HotPreimageCaptureStatus::ResourceFailure;
+			return result;
+		}
+		// 缩容期间避免一次新写入触发整批 FIFO 淘汰，未命中走既有冷恢复路径。
+		const auto capacity = impl_->undoPlanner.SlotCapacity();
+		const auto used = impl_->undoPlanner.UsedSlotCount();
+		if (used > capacity || impl_->hotEntries.size() > impl_->undoPolicy.maxEntries ||
+			(impl_->undoRetiring && (plan.tiles.size() > capacity - used || impl_->hotEntries.size() >= impl_->undoPolicy.maxEntries)))
+		{
 			result.status = HotPreimageCaptureStatus::ResourceFailure;
 			return result;
 		}
@@ -2141,6 +2163,7 @@ namespace Inkeys::Drawing::Draw3
 		entry.item = request.item;
 		entry.rasterKey = request.rasterKey;
 		entry.beforeState = request.beforeState;
+		entry.lastUse = ++impl_->cacheUseClock;
 		entry.afterState = request.afterState;
 		entry.tiles.reserve(plan.tiles.size());
 
@@ -2209,7 +2232,13 @@ namespace Inkeys::Drawing::Draw3
 				return entry.committed && entry.canvas == canvas && entry.item == item &&
 					entry.rasterKey == rasterKey && entry.afterState == currentState;
 			});
-		if (match == impl_->hotEntries.rend()) return std::nullopt;
+		if (match == impl_->hotEntries.rend())
+		{
+			++impl_->undoLookups.misses;
+			return std::nullopt;
+		}
+		match->lastUse = ++impl_->cacheUseClock;
+		++impl_->undoLookups.hits;
 		HotPreimageRestorePlan plan{ match->id, match->beforeState };
 		plan.tiles.reserve(match->tiles.size());
 		for (const Impl::HotTile& tile : match->tiles)
@@ -2294,11 +2323,7 @@ namespace Inkeys::Drawing::Draw3
 
 	void InkHistoryGpuCache::DiscardHotPreimages() noexcept
 	{
-		if (!impl_) return;
-		impl_->hotEntries.clear();
-		impl_->freeUndoSlots.clear();
-		impl_->undoPages.clear();
-		impl_->undoPlanner = UndoCachePlanner(impl_->undoPolicy);
+		if (impl_) impl_->DiscardHotPreimages();
 	}
 
 	bool InkHistoryGpuCache::TryShiftL2(const RECT& source, const RECT& destination, std::span<const RECT> exposed)
@@ -2377,6 +2402,8 @@ namespace Inkeys::Drawing::Draw3
 		}
 		if (!request.writeRects.empty() && (!request.readinessRestore || tiles.size() != 1 || request.writeRects.size() > 4))
 			return result;
+		// 缩容期间使用既有暂存池，禁用直接回放的调用也能恢复缺块。
+		const bool orderedReplay = request.preferOrderedReplay || impl_->compositionRetiring;
 		for (SignedTileCoordinate tile : tiles)
 		{
 			const auto mapping = *MapTileToScreen(tile, kCompositionTileSize, viewport,
@@ -2409,7 +2436,7 @@ namespace Inkeys::Drawing::Draw3
 			const Impl::NodeBuildContext buildContext{ bounds ? &*bounds : nullptr, nullptr, request.tileStats };
 			bool* const wroteL2 = request.tileStats ? &replayWroteL2 : nullptr;
 			bool tileSucceeded = !request.clearTargetTiles || clearDomain();
-			if (tileSucceeded && !usedReplay && request.preferOrderedReplay)
+			if (tileSucceeded && !usedReplay && orderedReplay)
 			{
 				const auto replaySpan = [&](size_t begin, size_t end)
 				{
@@ -2431,7 +2458,7 @@ namespace Inkeys::Drawing::Draw3
 				if (request.reuseResidentNodes)
 				{
 					const auto hits = impl_->FindReplayNodes(request, tile, rangeEnd, excludedIndex);
-					for (const Impl::ResidentNode* hit : hits)
+					for (Impl::ResidentNode* hit : hits)
 					{
 						const auto range = request.history->CompositionTree().NodeItemRange(hit->key.node);
 						if (range.begin < next || !impl_->compositionPlanner.Contains(hit->plannerKey)) continue;
@@ -2440,7 +2467,9 @@ namespace Inkeys::Drawing::Draw3
 							tileSucceeded = false;
 							break;
 						}
+						hit->lastUse = ++impl_->cacheUseClock;
 						(void)impl_->compositionPlanner.Acquire(hit->plannerKey);
+						++impl_->compositionLookups.hits;
 						tileSucceeded = impl_->ApplyOperator(impl_->PageFor(hit->slot), hit->slot.slice,
 							tile, viewport, request.canvasWidth, request.canvasHeight, request.writeRects);
 						if (!tileSucceeded) break;
@@ -2583,7 +2612,7 @@ namespace Inkeys::Drawing::Draw3
 			canvasWidth <= 0 || canvasHeight <= 0) return false;
 		const auto bounds = ComputeRasterCacheBounds(documentCanvas.Viewport(), canvasWidth, canvasHeight);
 		if (!bounds || rasterKey.scale != documentCanvas.Viewport().scale ||
-			!RasterTileIntersects(tile, kCompositionTileSize, bounds->residency)) return false;
+			!bounds->ContainsTile(tile, kCompositionTileSize)) return false;
 		const RenderItemRange range = history.CompositionTree().NodeItemRange(node);
 		const size_t existingEnd = std::min(range.end, history.Items().size());
 		if (range.begin >= existingEnd) return false;
@@ -2617,7 +2646,7 @@ namespace Inkeys::Drawing::Draw3
 			!IsValidViewport(request.RasterViewport()) || request.excludedItem)
 			return CompositionPrebuildResult::Unavailable;
 		const auto bounds = ComputeRasterCacheBounds(request.RasterViewport(), request.canvasWidth, request.canvasHeight);
-		if (!bounds || !RasterTileIntersects(tile, kCompositionTileSize, bounds->residency))
+		if (!bounds || !bounds->ContainsTile(tile, kCompositionTileSize))
 			return CompositionPrebuildResult::Unavailable;
 		const auto plan = request.history->CompositionTree().DecomposeRange(0,
 			(std::min)(request.rangeEnd, request.history->Items().size()), tile);
@@ -2665,33 +2694,34 @@ namespace Inkeys::Drawing::Draw3
 		for (const auto& page : impl_->undoPages)
 		{
 			if (!page.texture) continue;
-			++result.undoPages;
+			if (page.retiring) result.undoRetiringBytes += page.sliceCount * kUndoTileBytes;
 			result.undoSlices += page.sliceCount;
 		}
 		for (const auto& page : impl_->compositionPages)
 		{
 			if (!page.addTexture && !page.retainTexture) continue;
-			++result.compositionPages;
+			if (page.retiring) result.compositionRetiringBytes += page.sliceCount * kCompositionTileBytes;
 			result.compositionSlices += page.sliceCount;
 		}
+		result.undoTargetBytes = impl_->undoPolicy.byteBudget;
+		result.compositionTargetBytes = impl_->compositionPolicy.byteBudget;
 		result.hotEntries = impl_->hotEntries.size();
 		result.residentNodes = impl_->residentNodes.size();
 		result.prebuildNodes = impl_->PredictionResidentCount();
 		// 空闲 slice 仍占纹理空间，按整页容量计；暂存纹理不属于这两池。
-		result.undoBytes = result.undoSlices * kUndoTileBytes;
-		result.compositionBytes = result.compositionSlices * kCompositionTileBytes;
+		result.undoPages = impl_->undoAllocation.pages;
+		result.undoBytes = impl_->undoAllocation.bytes;
+		result.compositionPages = impl_->compositionAllocation.pages;
+		result.compositionBytes = impl_->compositionAllocation.bytes;
+		result.undoLookups = impl_->undoLookups;
+		result.compositionLookups = impl_->compositionLookups;
 		result.hotTiles = impl_->undoPlanner.UsedSlotCount();
 		return result;
 	}
 
 	void InkHistoryGpuCache::DiscardCompositionCache() noexcept
 	{
-		if (!impl_) return;
-		impl_->residentNodes.clear();
-		impl_->predictionEvictions.clear();
-		impl_->freeCompositionSlots.clear();
-		impl_->compositionPages.clear();
-		impl_->compositionPlanner = CompositionCachePlanner(impl_->compositionPolicy);
+		if (impl_) impl_->DiscardCompositionCache();
 	}
 
 	size_t InkHistoryGpuCache::EvictOutsideResidency(HistoryCanvasIdentity canvas,
@@ -2724,7 +2754,7 @@ namespace Inkeys::Drawing::Draw3
 			{
 				// Resize 使所有画布的旧栅格失效；同栅格的其他画布仍按全局预算保留。
 				return (entry.key.rasterKey != rasterKey || (!staleRasterOnly && entry.key.canvas == canvas &&
-					!RasterTileIntersects(entry.key.tile, kCompositionTileSize, bounds.residency) &&
+					!bounds.ContainsTile(entry.key.tile, kCompositionTileSize) &&
 					std::find(protectedTiles.begin(), protectedTiles.end(), entry.key.tile) == protectedTiles.end())) && evict(entry);
 			});
 		}
@@ -2735,7 +2765,7 @@ namespace Inkeys::Drawing::Draw3
 		size_t remaining = kHotTilesPerBatch;
 		const auto outside = [&](const Impl::HotTile& tile)
 		{
-			return !RasterTileIntersects(tile.rasterTile, kUndoTileSize, bounds.residency);
+			return !bounds.ContainsTile(tile.rasterTile, kUndoTileSize);
 		};
 		for (auto& entry : cache.hotEntries)
 		{
@@ -2763,8 +2793,8 @@ namespace Inkeys::Drawing::Draw3
 	bool InkHistoryGpuCache::ReleaseEmptyPageAtRest() noexcept
 	{
 		if (!impl_ || !impl_->renderer || !impl_->renderer->context) return false;
-		return impl_->ReleaseEmptyPage(impl_->undoPages, impl_->freeUndoSlots, false) ||
-			impl_->ReleaseEmptyPage(impl_->compositionPages, impl_->freeCompositionSlots, true);
+		return (!impl_->undoRetiring && impl_->ReleaseEmptyPage(impl_->undoPages, impl_->freeUndoSlots, false)) ||
+			(!impl_->compositionRetiring && impl_->ReleaseEmptyPage(impl_->compositionPages, impl_->freeCompositionSlots, true));
 	}
 
 	HistoryCacheCompactionStep InkHistoryGpuCache::CompactOneSlotAtRest(HistoryCanvasIdentity canvas,
@@ -2773,6 +2803,7 @@ namespace Inkeys::Drawing::Draw3
 		if (!impl_ || !impl_->renderer || !impl_->renderer->context || !impl_->renderer->device)
 			return HistoryCacheCompactionStep::NoMove;
 		auto& cache = *impl_;
+		if (cache.undoRetiring || cache.compositionRetiring) return HistoryCacheCompactionStep::NoMove;
 		if (FAILED(cache.renderer->device->GetDeviceRemovedReason())) return HistoryCacheCompactionStep::DeviceLost;
 		[[maybe_unused]] const auto allocations = cache.pageTextureAllocations;
 		// 顶层空闲点已退出所有物理槽借用，每步重新查询当前节点、票据与空闲表。
@@ -2829,11 +2860,11 @@ namespace Inkeys::Drawing::Draw3
 		if (!impl_) return result;
 		for (const auto& entry : impl_->residentNodes)
 			if (Impl::SameRaster(entry.key, canvas, rasterKey) &&
-				!RasterTileIntersects(entry.key.tile, kCompositionTileSize, bounds.residency)) ++result.outsideNodes;
+				!bounds.ContainsTile(entry.key.tile, kCompositionTileSize)) ++result.outsideNodes;
 		for (const auto& entry : impl_->hotEntries)
 			if (entry.canvas == canvas && entry.rasterKey == rasterKey)
 				for (const auto& tile : entry.tiles)
-					if (!RasterTileIntersects(tile.rasterTile, kUndoTileSize, bounds.residency)) ++result.outsideHotTiles;
+					if (!bounds.ContainsTile(tile.rasterTile, kUndoTileSize)) ++result.outsideHotTiles;
 		return result;
 	}
 
@@ -3017,19 +3048,21 @@ namespace Inkeys::Drawing::Draw3
 
 	void InkHistoryGpuCache::DiscardPageOverviews() noexcept
 	{
-		if (!impl_) return;
-		impl_->overviews.clear();
-		impl_->overviewScratch = {};
-		impl_->overviewScratchWidth = impl_->overviewScratchHeight = 0;
+		if (impl_) impl_->DiscardPageOverviews();
+	}
+
+	void InkHistoryGpuCache::ResetResourceLookupCounts() noexcept
+	{
+		if (impl_) impl_->undoLookups = impl_->compositionLookups = {};
 	}
 
 	uint64_t InkHistoryGpuCache::PageOverviewBytes() const noexcept
 	{
 		if (!impl_) return 0;
-		uint64_t bytes = static_cast<uint64_t>(impl_->overviewScratchWidth) *
-			static_cast<uint64_t>(impl_->overviewScratchHeight) * 6u;
+		uint64_t bytes = TexturePayloadBytes(impl_->overviewScratch.addTexture.Get()) +
+			TexturePayloadBytes(impl_->overviewScratch.retainTexture.Get());
 		for (const Impl::OverviewEntry& entry : impl_->overviews)
-			if (entry.texture) bytes += Impl::OverviewTextureBytes(entry.width, entry.height);
+			bytes += TexturePayloadBytes(entry.texture.Get());
 		return bytes;
 	}
 }

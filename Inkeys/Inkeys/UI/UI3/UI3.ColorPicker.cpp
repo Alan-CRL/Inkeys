@@ -778,7 +778,7 @@ void ColorPicker::Draw(UIRendering& renderer, ID2D1DeviceContext* dc, RECT* boun
   const FLOAT z = static_cast<FLOAT>(renderer.GetFrameZoom());
   const FLOAT cx = static_cast<FLOAT>((inh.button.x+button.button.w.val/2)*z), cy = static_cast<FLOAT>((inh.button.y+button.button.h.val/2)*z);
   const FLOAT half = (std::max)(1.f*z, static_cast<FLOAT>(button.button.w.val*z*(1.f/3.f)*.5f));
-  if (auto* brush = r.GetFrameSolidColorBrush(context, GetThemeColor(ThemeColorEnum::IconPrimary), pickerOpacity)) {
+  if (auto* brush = r.GetFrameSolidColorBrush(context, renderer.FrameThemeColor(ThemeColorEnum::IconPrimary), pickerOpacity)) {
    ObserveUi3SvgUnknownWrite(context); context->DrawLine({cx-half,cy-half}, {cx+half,cy+half}, brush, (std::max)(1.f,1.6f*z));
    ObserveUi3SvgUnknownWrite(context); context->DrawLine({cx+half,cy-half}, {cx-half,cy+half}, brush, (std::max)(1.f,1.6f*z));
   } return true;
@@ -816,11 +816,11 @@ void ColorPicker::Draw(UIRendering& renderer, ID2D1DeviceContext* dc, RECT* boun
 						colorPickerHoldProgress),
 						0.0F, 1.0F);
 				COLORREF holdRingTrackColor = MixUiColor(
-					GetThemeColor(ThemeColorEnum::TextPrimary),
-					GetThemeColor(ThemeColorEnum::Surface), 0.70);
+					renderer.FrameThemeColor(ThemeColorEnum::TextPrimary),
+					renderer.FrameThemeColor(ThemeColorEnum::Surface), 0.70);
 				COLORREF holdRingFillColor = MixUiColor(
-					GetThemeColor(ThemeColorEnum::TextPrimary),
-					GetThemeColor(ThemeColorEnum::Surface), 0.35);
+					renderer.FrameThemeColor(ThemeColorEnum::TextPrimary),
+					renderer.FrameThemeColor(ThemeColorEnum::Surface), 0.35);
 				if (!renderer.DrawProgressRing(
 					dc, ringCenter, ringRadius,
 					static_cast<FLOAT>(2.0 * pickerGeometryScale) * uiZoom,

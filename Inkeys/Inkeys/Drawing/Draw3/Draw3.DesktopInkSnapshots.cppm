@@ -58,6 +58,7 @@ export namespace Inkeys::Drawing::Draw3
 	{
 		DesktopInkIdentity identity;
 		draw3::uink::UInkGuid saveRequestId;
+		std::wstring archivePath; // 冷返桌面时额外核对当前 Clear 已确认的留档路径。
 	};
 
 	struct DesktopInkCompletion

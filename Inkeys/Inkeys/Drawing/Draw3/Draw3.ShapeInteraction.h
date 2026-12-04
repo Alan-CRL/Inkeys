@@ -173,4 +173,5 @@ namespace Inkeys::Drawing::Draw3
 	void SetShapeUiRefreshCallback(ShapeUiRefresh callback, void* context) noexcept;
 	// 画布外的焦点丢失（PPT 放映按键/翻页、窗口最小化等）：若当前有编辑框则请求关闭，由绘制线程落定。
 	void RequestShapeEditorFocusLoss() noexcept;
+	void RequestShapeEditorRefresh() noexcept;
 }

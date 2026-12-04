@@ -472,6 +472,24 @@
         }
       }
     },
+    "Storage":
+    {
+      "N": "存储",
+      "CacheSection": "画布缓存",
+      "Tier":
+      {
+        "N": "缓存档位",
+        "Auto": "自动",
+        "Low": "低",
+        "Medium": "中",
+        "High": "高",
+        "Custom": "自定义"
+      },
+      "Undo": "撤回缓存",
+      "Composition": "合成缓存",
+      "E": "更大的缓存让翻页、平移和撤回更流畅，但会占用更多显存。",
+      "Unit": "MB"
+    },
     "Logs":
     {
       "OutputSection": "日志输出",
@@ -1037,7 +1055,6 @@
     {
       "DesktopSection": "桌面场景",
       "PptSection": "PPT 场景",
-      "WhiteboardSection": "白板场景",
       "StartupE": "决定下次启动时主栏出现的位置。居中顶栏只是初始位置，不会吸附。",
       "TypeBottomBar": "居中底栏",
       "TypeTopBar": "居中顶栏",
@@ -1050,8 +1067,6 @@
       "FloatBottomCenter": "底部居中",
       "PptAutoDock": "开始放映时自动进入居中底栏模式",
       "PptAutoDockE": "进入前的主栏处于已勾选的状态时，放映开始后自动变为居中底栏并展开；退出放映后还原。",
-      "WhiteboardAutoDock": "进入白板时自动进入居中底栏模式",
-      "WhiteboardAutoDockE": "进入前的主栏处于已勾选的状态时，进入白板后自动变为居中底栏并展开；退出白板后还原。",
       "StateBottom": "底栏状态",
       "StateBottomFolded": "底栏状态（折叠）",
       "StateFloating": "悬浮窗状态",
@@ -1647,6 +1662,12 @@
         "ConfirmWildPointer": "将立即访问野指针使软件崩溃，并按当前“崩溃处理方式”处理。确定继续吗？",
         "ConfirmDraw3Fatal": "将让绘制线程抛出致命错误并停止，软件会按当前“崩溃处理方式”处理。确定继续吗？",
         "ConfirmUiHang": "将让界面线程卡住 20 秒，约 15 秒后按当前“崩溃处理方式”处理。确定继续吗？"
+      },
+      "WindowSnapshot":
+      {
+        "N": "窗口快照",
+        "Record": "记录窗口快照",
+        "Pending": "将在 5 秒后记录"
       },
       "ConsoleSection": "调试日志输出",
       "CanvasInformation": "画布初始化信息",

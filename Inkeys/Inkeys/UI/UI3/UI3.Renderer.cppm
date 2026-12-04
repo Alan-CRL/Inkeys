@@ -12,6 +12,7 @@
 #include <tuple>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -73,6 +74,20 @@ export class UIRendering
 	friend class PanelPoseScope; // 同模块面板作用域只保存/恢复局部绘制姿态。
 public:
 	UIRendering() = default;
+	void SetExternalResidentBackgroundOpacity(double opacity) noexcept
+	{ externalResidentBackgroundOpacity = opacity; }
+	void SetExternalThemeMode(ThemeModeEnum mode) noexcept { externalThemeMode = mode; }
+	COLORREF FrameThemeColor(ThemeColorEnum color) const
+	{ return externalThemeMode ? GetThemeColor(*externalThemeMode, color) : GetThemeColor(color); }
+	double FrameSurfaceOpacity(double darkOpacity) const
+	{
+		return externalThemeMode ? ThemeMaterial::FrameOpacity(*externalThemeMode == ThemeModeEnum::Dark ? 0.0 : 1.0, darkOpacity)
+			: GetThemeSurfaceFrameOpacity(darkOpacity);
+	}
+	void SetExternalResidentContentOpacity(double opacity) noexcept
+	{ externalResidentContentOpacity = opacity; }
+	double ResidentContentOpacity() const
+	{ return externalResidentContentOpacity ? *externalResidentContentOpacity : GetThemeResidentContentOpacity(); }
 	explicit UIRendering(UIRenderingServices services) : services_(std::move(services)) {}
 
 public:
@@ -216,8 +231,7 @@ public:
 public:
 	[[nodiscard]] bool IsFontFrameReady() const noexcept { return fontFrameReady; }
 	[[nodiscard]] double GetResidentIdleFade() const noexcept { return residentIdleFade; }
-	[[nodiscard]] ComPtr<ID2D1Factory1> GetGeometryFactory() const
-	{ return Inkeys::UI::RenderPipeline::D2DFactory(); }
+	[[nodiscard]] ID2D1Factory* ContextFactory(ID2D1DeviceContext* context);
 	FormatCache* GetTypographyCache();
 protected:
 	UIRenderingServices services_;
@@ -321,10 +335,10 @@ public:
 		D2D1_POINT_2F center, FLOAT radius, FLOAT strokeWidth,
 		FLOAT progress, COLORREF trackColor, COLORREF progressColor,
 		FLOAT trackOpacity, FLOAT progressOpacity, bool roundCaps = false);
-	ID2D1StrokeStyle* GetRoundStrokeStyle();
+	ID2D1StrokeStyle* GetRoundStrokeStyle(ID2D1DeviceContext* context = nullptr);
 protected:
 	ID2D1Geometry* GetSuperellipseGeometry(
-		FLOAT x, FLOAT y, FLOAT width, FLOAT height, FLOAT n, int segments);
+		FLOAT x, FLOAT y, FLOAT width, FLOAT height, FLOAT n, int segments, ID2D1DeviceContext* context = nullptr);
 	FrameDiffuseMaskCacheClass* GetRoundedRectDiffuseMask(
 		ID2D1DeviceContext* deviceContext,
 		const D2D1_ROUNDED_RECT& roundedRect, FLOAT strokeWidth);
@@ -374,6 +388,9 @@ protected:
 
 	// 所绑定帧目标的设备上下文（共享引用，资源归帧目标）与缓存所属设备代次。
 	ComPtr<ID2D1DeviceContext> deviceContext;
+	ComPtr<ID2D1DeviceContext> geometryContext;
+	ComPtr<ID2D1Factory> geometryFactory;
+	unsigned long long geometryGeneration = 0;
 	unsigned long long deviceGeneration = 0;
 
 	D2D1_POINT_2F framePrimaryLight = D2D1::Point2F();
@@ -409,6 +426,12 @@ protected:
 	unsigned long long frameDiffuseExactMaskPromotionFrameSerial = 0;
 	double frameZoom = 1.0;
 	double residentContentOpacity = 1.0;
+	std::optional<ThemeModeEnum> externalThemeMode;
+	std::optional<double> externalResidentBackgroundOpacity, externalResidentContentOpacity;
+	double ResidentBackgroundOpacity() const
+	{
+		return externalResidentBackgroundOpacity ? *externalResidentBackgroundOpacity : GetThemeResidentBackgroundOpacityOverride();
+	}
 	double residentIdleFade = 0.0;
 	bool frameDirtyClipActive = false;
 	D2D1_RECT_F frameDirtyClipDeviceRect{};

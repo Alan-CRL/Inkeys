@@ -14,7 +14,7 @@
 namespace Inkeys::Drawing::Draw3
 {
 	// 屏幕叠加物：画在已合成画布之上、每帧可能移动的短生命内容。
-	// 现有呈现端把它们画进 backbuffer；第三步可改画到独立表面。它们从不写入 L0/L1/L2、
+	// 呈现端按项生成独立的光标层块。它们从不写入 L0/L1/L2、
 	// 热前像、页面历史或低分辨率概览。
 	// 激光主体、粒子、点击光波、清屏碎裂与调试板和墨迹交错绘制，属于画布合成内容，不在此列，
 	// 因此“激光笔尖可独立呈现”不改变激光主体的可见性与清除语义。
@@ -29,11 +29,11 @@ namespace Inkeys::Drawing::Draw3
 	struct FrameOverlay
 	{
 		FrameOverlayKind kind = FrameOverlayKind::DrawingCursor;
-		// 本帧在 backbuffer 上占的范围（画布像素）；未重画的光标含上一份实际画着的范围。
+		// 本帧层块在客户区内的可见范围，单位为物理像素。
 		RECT bounds = {};
 		// 本帧是否需要重画（脏区覆盖了它、或它自身变化）。
 		bool redraw = false;
-		// 种类内的数据下标：光标为本帧光标视觉数组下标，其余种类为 0。
+		// 各自描述数组的下标；调试标记同时用此下标查找标签纹理。
 		std::uint32_t payloadIndex = 0;
 		// 是否参加“与帧脏区相交即补画”的收敛循环。常驻调试标记由调用方直接并入脏区，不参加。
 		bool joinsConvergence = true;
@@ -92,8 +92,8 @@ namespace Inkeys::Drawing::Draw3
 		std::vector<FrameOverlay> items_;
 	};
 
-	// 呈现端看到的本帧叠加物摘要（只读诊断）：现有后端不据此改变提交行为。
-	// 只统计范围非空的项：列表总会登记激光笔尖与调试标记的占位项，它们为空时本帧没有对应像素。
+	// 呈现端看到的本帧叠加物摘要，供诊断读取。
+	// 只统计有可见范围的项。
 	struct FrameOverlaySummary
 	{
 		std::uint32_t count = 0;

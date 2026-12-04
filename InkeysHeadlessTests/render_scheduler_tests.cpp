@@ -234,12 +234,12 @@ int RunRenderSchedulerTests()
 		std::jthread secondRequester([&]
 			{
 				for (int index = 0; index < 100; ++index)
-					concurrentState.Request(Mask(Client::WhiteboardFreeze));
+					concurrentState.Request(Mask(Client::Settings));
 			});
 		firstRequester.join();
 		secondRequester.join();
 		if (!Expect(concurrentState.TakeRequested() ==
-			(Mask(Client::Bar) | Mask(Client::WhiteboardFreeze)),
+			(Mask(Client::Bar) | Mask(Client::Settings)),
 			"concurrent requests merge without loss")) ++failures;
 	}
 
@@ -247,10 +247,10 @@ int RunRenderSchedulerTests()
 	results.fill(FrameResult::Idle);
 	results[static_cast<std::size_t>(Client::PptBottomLeft)] = FrameResult::Continue;
 	results[static_cast<std::size_t>(Client::PptMiddleRight)] = FrameResult::Retry;
-	state.Request(Mask(Client::WhiteboardFreeze));
+	state.Request(Mask(Client::Settings));
 	const ClientMask all = (ClientMask{ 1 } << static_cast<unsigned>(Client::Count)) - 1;
 	const auto continued = state.Complete(first, all, results);
-	if (!Expect(continued.next == (first | Mask(Client::WhiteboardFreeze)),
+	if (!Expect(continued.next == (first | Mask(Client::Settings)),
 		"continue retry and concurrent request survive")) ++failures;
 	if (!Expect(!continued.sleep, "active clients do not sleep")) ++failures;
 
@@ -373,7 +373,7 @@ int RunRenderSchedulerTests()
 		bool release = false;
 		std::atomic_bool stop = false;
 		std::atomic_bool unregisterReturned = false;
-		(void)scheduler.Register(Client::WhiteboardFreeze, [&](const auto&)
+		(void)scheduler.Register(Client::Settings, [&](const auto&)
 			{
 				std::unique_lock lock(mutex);
 				entered = true;
@@ -388,7 +388,7 @@ int RunRenderSchedulerTests()
 		}
 		std::jthread unregisterThread([&]
 			{
-				scheduler.Unregister(Client::WhiteboardFreeze);
+				scheduler.Unregister(Client::Settings);
 				unregisterReturned = true;
 			});
 		std::this_thread::sleep_for(10ms);

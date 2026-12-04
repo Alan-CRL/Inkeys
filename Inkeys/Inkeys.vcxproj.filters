@@ -280,9 +280,6 @@
     <Filter Include="Modules\Inkeys\UI\RenderPipeline\Assets\ImGui">
       <UniqueIdentifier>{db9757aa-b695-415a-8971-7e820af31043}</UniqueIdentifier>
     </Filter>
-    <Filter Include="Modules\Inkeys\UI\SelectionOverlay">
-      <UniqueIdentifier>{FE820E40-F1FE-4184-9E82-A2A786F1616B}</UniqueIdentifier>
-    </Filter>
     <Filter Include="Modules\Inkeys\UI\Setting">
       <UniqueIdentifier>{1b63320d-15d7-481e-b05e-f5d09c8795bc}</UniqueIdentifier>
     </Filter>
@@ -298,12 +295,6 @@
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="Inkeys\UI\Whiteboard\Whiteboard.Theme.h">
-      <Filter>Modules\Inkeys\UI\Whiteboard</Filter>
-    </ClInclude>
-    <ClInclude Include="Inkeys\UI\Whiteboard\Whiteboard.PatternFollow.h">
-      <Filter>Modules\Inkeys\UI\Whiteboard</Filter>
-    </ClInclude>
-    <ClInclude Include="Inkeys\UI\Whiteboard\Whiteboard.BackgroundState.h">
       <Filter>Modules\Inkeys\UI\Whiteboard</Filter>
     </ClInclude>
     <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.WhiteboardModel.h">
@@ -456,9 +447,6 @@
     <ClInclude Include="IdtConfiguration.h">
       <Filter>头文件</Filter>
     </ClInclude>
-    <ClInclude Include="IdtFreezeFrame.h">
-      <Filter>头文件</Filter>
-    </ClInclude>
     <ClInclude Include="IdtGuid.h">
       <Filter>头文件</Filter>
     </ClInclude>
@@ -482,6 +470,9 @@
     </ClInclude>
     <ClInclude Include="Inkeys\Input\UiPointerDiagnostics.h">
       <Filter>Modules\Inkeys\Input</Filter>
+    </ClInclude>
+    <ClInclude Include="Inkeys\UI\Bar\Bar.RoutedInput.h">
+      <Filter>Modules\Inkeys\UI\Bar</Filter>
     </ClInclude>
     <ClInclude Include="Inkeys\Input\UiTouchRouting.h">
       <Filter>Modules\Inkeys\Input</Filter>
@@ -510,7 +501,13 @@
     <ClInclude Include="Inkeys\Window\Window.ShellFullscreen.h">
       <Filter>Modules\Inkeys\Window</Filter>
     </ClInclude>
+    <ClInclude Include="Inkeys\Window\Window.Whiteboard.inl">
+      <Filter>Modules\Inkeys\Window</Filter>
+    </ClInclude>
     <ClInclude Include="Inkeys\Window\Window.ZOrderPolicy.h">
+      <Filter>Modules\Inkeys\Window</Filter>
+    </ClInclude>
+    <ClInclude Include="Inkeys\Window\Window.DiagnosticSnapshot.h">
       <Filter>Modules\Inkeys\Window</Filter>
     </ClInclude>
     <ClInclude Include="Inkeys\Helper\ShutdownSupervisor.h">
@@ -609,6 +606,9 @@
     <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.Bridge.h">
       <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
     </ClInclude>
+    <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.CacheRetirement.h">
+      <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
+    </ClInclude>
     <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.CursorSettings.h">
       <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
     </ClInclude>
@@ -625,6 +625,15 @@
       <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
     </ClInclude>
     <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.CanvasFrameView.h">
+      <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
+    </ClInclude>
+    <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.EnvironmentTarget.h">
+      <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
+    </ClInclude>
+    <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.PresentationLayers.h">
+      <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
+    </ClInclude>
+    <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.EnvironmentTransaction.h">
       <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
     </ClInclude>
     <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.PalmEraser.h">
@@ -660,7 +669,16 @@
     <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.HiddenWindowTest.h">
       <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
     </ClInclude>
+    <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.ShapeEditorLayer.inl">
+      <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
+    </ClInclude>
+    <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.WhiteboardControlsHost.h">
+      <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
+    </ClInclude>
     <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.PresentationStorageTests.inl">
+      <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
+    </ClInclude>
+    <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.WhiteboardWindowTests.inl">
       <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
     </ClInclude>
     <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.ShapeRendererTests.h">
@@ -1922,12 +1940,6 @@
     <ClCompile Include="Inkeys\UI\StartupPreview\StartupPreview.cpp">
       <Filter>Modules\Inkeys\UI\StartupPreview</Filter>
     </ClCompile>
-    <ClCompile Include="Inkeys\UI\SelectionOverlay\SelectionOverlay.cppm">
-      <Filter>Modules\Inkeys\UI\SelectionOverlay</Filter>
-    </ClCompile>
-    <ClCompile Include="Inkeys\UI\SelectionOverlay\SelectionOverlay.cpp">
-      <Filter>Modules\Inkeys\UI\SelectionOverlay</Filter>
-    </ClCompile>
     <ClCompile Include="Inkeys\UI\PageControl\PageControl.cppm">
       <Filter>Modules\Inkeys\UI\PageControl</Filter>
     </ClCompile>
@@ -1941,9 +1953,6 @@
       <Filter>Modules\Inkeys\UI\Ppt</Filter>
     </ClCompile>
     <ClCompile Include="Inkeys\UI\Whiteboard\Whiteboard.cppm">
-      <Filter>Modules\Inkeys\UI\Whiteboard</Filter>
-    </ClCompile>
-    <ClCompile Include="Inkeys\UI\Whiteboard\Whiteboard.cpp">
       <Filter>Modules\Inkeys\UI\Whiteboard</Filter>
     </ClCompile>
     <ClCompile Include="Inkeys\UI\MessageBox\MessageBox.cppm">
@@ -2028,9 +2037,6 @@
       <Filter>源文件</Filter>
     </ClCompile>
     <ClCompile Include="IdtDraw.cpp">
-      <Filter>源文件</Filter>
-    </ClCompile>
-    <ClCompile Include="IdtFreezeFrame.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
     <ClCompile Include="IdtGuid.cpp">
@@ -2573,6 +2579,15 @@
     <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.PagedInkStore.cppm">
       <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
     </ClCompile>
+    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.CanvasCommand.cppm">
+      <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.Environments.cppm">
+      <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.Background.cppm">
+      <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
+    </ClCompile>
     <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.PresentationPages.cpp">
       <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
     </ClCompile>
@@ -2708,6 +2723,9 @@
     <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.RendererPattern.cpp">
       <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
     </ClCompile>
+    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.D2DInteropTest.cpp">
+      <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
+    </ClCompile>
     <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.RendererSnapshot.cpp">
       <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
     </ClCompile>
@@ -2729,6 +2747,9 @@
     <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.TransparentPresentation.cpp">
       <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
     </ClCompile>
+    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.WhiteboardControlsHost.cpp">
+      <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
+    </ClCompile>
     <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.TransparentPresentation.cppm">
       <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
     </ClCompile>
@@ -2745,6 +2766,9 @@
       <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
     </ClCompile>
     <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.HiddenWindowTest.cpp">
+      <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.CacheBudgetBenchmark.cpp">
       <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
     </ClCompile>
     <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.FailedCleanupFixture.cpp">
@@ -2785,6 +2809,12 @@
       <Filter>资源文件</Filter>
     </Image>
     <Image Include="src\whiteboard.ico">
+      <Filter>资源文件</Filter>
+    </Image>
+    <Image Include="src\cursor\handOpen.cur">
+      <Filter>资源文件</Filter>
+    </Image>
+    <Image Include="src\cursor\handGrab.cur">
       <Filter>资源文件</Filter>
     </Image>
     <Image Include="src\PluginFlag1.png">

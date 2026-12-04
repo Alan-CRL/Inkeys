@@ -1,4 +1,4 @@
-#ifndef NOMINMAX
+﻿#ifndef NOMINMAX
 #define NOMINMAX
 #endif
 
@@ -42,8 +42,8 @@ namespace Inkeys::Shutdown
 	{
 		namespace Draw3 = Inkeys::Drawing::Draw3;
 		using Inkeys::Window::WindowRole;
-		constexpr std::array<WindowRole, 4> kFixtureRoles{
-			WindowRole::MagnifierHost, WindowRole::Freeze,
+		constexpr std::array<WindowRole, 3> kFixtureRoles{
+			WindowRole::MagnifierHost,
 			WindowRole::DrawpadPresentation, WindowRole::Drawpad };
 
 		LONG ReadFlag(volatile LONG& value) noexcept
@@ -369,8 +369,8 @@ namespace Inkeys::Shutdown
 		{
 			explicit FixtureChildState(const VerifiedCleanupRealLaunch& value) : launch(value) {}
 			VerifiedCleanupRealLaunch launch;
-			std::array<std::atomic<HWND>, 4> windows{};
-			std::array<std::atomic_uint32_t, 4> created{}, destroyed{};
+			std::array<std::atomic<HWND>, kFixtureRoles.size()> windows{};
+			std::array<std::atomic_uint32_t, kFixtureRoles.size()> created{}, destroyed{};
 			std::atomic_uint32_t beforeInvoked = 0, createdFailureInvoked = 0;
 			std::atomic_bool graphicsReady = false, firstFrameCommitted = false;
 			std::atomic_uint32_t styleRejected = 0, styleSetMask = 0, styleClearMask = 0;
@@ -436,17 +436,17 @@ namespace Inkeys::Shutdown
 				spec.width = 640; spec.height = 480;
 				spec.style = WS_POPUP | WS_CLIPCHILDREN;
 				spec.exStyle = WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
-				if (index == 2) spec.exStyle |= WS_EX_LAYERED | WS_EX_TRANSPARENT;
-				else if (index != 3) spec.exStyle |= WS_EX_TRANSPARENT;
-				spec.windowProc = index == 3 ? &DrawpadMsgCallback : &DefWindowProcW;
+				if (index == 1) spec.exStyle |= WS_EX_LAYERED | WS_EX_TRANSPARENT;
+				else if (index != 2) spec.exStyle |= WS_EX_TRANSPARENT;
+				spec.windowProc = index == 2 ? &DrawpadMsgCallback : &DefWindowProcW;
 				spec.bindMessages = false;
 				spec.visible = false;
-				if (index == 3)
+				if (index == 2)
 				{
 					spec.beforeCreate = [state]
 					{
 						const auto scenario = state->launch.scenario;
-						state->launch.packet->trace.ownerThreadIds[3] = GetCurrentThreadId();
+						state->launch.packet->trace.ownerThreadIds[2] = GetCurrentThreadId();
 						state->beforeInvoked.fetch_add(1, std::memory_order_release);
 						if (scenario == CleanupRealCase::WindowBeforeHold || scenario == CleanupRealCase::WindowBeforeRelease)
 						{
@@ -463,8 +463,8 @@ namespace Inkeys::Shutdown
 					auto& trace = state->launch.packet->trace;
 					trace.ownerThreadIds[index] = GetCurrentThreadId();
 					if (index == 0) trace.oldGeneration = state->created[0].load(std::memory_order_acquire);
-					if (index == 2) trace.oldPresentation = reinterpret_cast<UINT_PTR>(hwnd);
-					if (index == 3)
+					if (index == 1) trace.oldPresentation = reinterpret_cast<UINT_PTR>(hwnd);
+					if (index == 2)
 					{
 						trace.oldDrawpad = reinterpret_cast<UINT_PTR>(hwnd);
 						const auto scenario = state->launch.scenario;
@@ -498,10 +498,17 @@ namespace Inkeys::Shutdown
 			return true;
 		}
 
-		bool StyleCallback(void* context, DWORD setMask, DWORD clearMask)
+		Draw3::EnvironmentTarget FixtureTarget(const FixtureChildState& state)
+		{
+			return { Draw3::Bridge::Workspace::Desktop, state.windows[2].load(std::memory_order_acquire),
+				state.windows[1].load(std::memory_order_acquire), Draw3::TargetPresentationKind::TransparentOverlay,
+				Inkeys::Window::GetService().WindowGeneration(WindowRole::Drawpad) };
+		}
+
+		bool StyleCallback(void* context, HWND primary, DWORD setMask, DWORD clearMask)
 		{
 			auto* state = static_cast<FixtureChildState*>(context);
-			if (!state) return false;
+			if (!state || primary != state->windows[2].load(std::memory_order_acquire)) return false;
 			if (state->launch.scenario == CleanupRealCase::PresenterHold ||
 				state->launch.scenario == CleanupRealCase::PresenterRelease)
 			{
@@ -545,8 +552,7 @@ namespace Inkeys::Shutdown
 				}
 				const bool started = operation == ThreadOperation::StartWindow
 					? Inkeys::Window::GetService().Start(BuildHiddenSpecs(state), state->signal)
-					: Draw3::StartProduct(state->windows[3].load(std::memory_order_acquire),
-						state->windows[2].load(std::memory_order_acquire),
+					: Draw3::StartProduct(FixtureTarget(*state),
 						{ state.get(), &StyleCallback }, state->options);
 				state->startSucceeded.store(started, std::memory_order_release);
 				if (!started) state->launch.packet->trace.firstStartFalseTick = GetTickCount64();
@@ -611,7 +617,7 @@ namespace Inkeys::Shutdown
 				windowCleanup.PrepareOrFatal();
 				if (!Inkeys::Window::GetService().Start(BuildHiddenSpecs(state), windowCleanup.Signal())) FailFixture(state->launch);
 				windowCleanup.CompleteOrFatal();
-				if (!CheckHiddenChain(state, 4)) FailFixture(state->launch);
+				if (!CheckHiddenChain(state, kFixtureRoles.size())) FailFixture(state->launch);
 				PublishCleanupRealStage(*state->launch.packet, CleanupRealStage::WindowReady);
 			}
 			FailedCleanupTestGates gates{};
@@ -635,14 +641,14 @@ namespace Inkeys::Shutdown
 				FailFixture(state->launch);
 			if (presenter)
 			{
-				if (!CheckHiddenChain(state, 4) || !state->graphicsReady.load(std::memory_order_acquire) ||
+				if (!CheckHiddenChain(state, kFixtureRoles.size()) || !state->graphicsReady.load(std::memory_order_acquire) ||
 					state->firstFrameCommitted.load(std::memory_order_acquire) ||
 					state->styleRejected.load(std::memory_order_acquire) != 1 ||
 					state->styleSetMask.load(std::memory_order_acquire) != WS_EX_LAYERED ||
 					state->styleClearMask.load(std::memory_order_acquire) != WS_EX_NOREDIRECTIONBITMAP ||
 					Draw3::ProductFirstFrameReady() || !Draw3::ProductRunning()) FailFixture(state->launch);
 			}
-			else if (!CheckHiddenChain(state, before ? 3 : 4) ||
+			else if (!CheckHiddenChain(state, kFixtureRoles.size() - (before ? 1 : 0)) ||
 				state->beforeInvoked.load(std::memory_order_acquire) != 1 ||
 				(before ? trace.oldDrawpad != 0 : state->createdFailureInvoked.load(std::memory_order_acquire) != 1))
 				FailFixture(state->launch);
@@ -662,8 +668,8 @@ namespace Inkeys::Shutdown
 			Inkeys::Window::GetService().StopAndJoin();
 			trace.stopReturnTick = GetTickCount64();
 			InterlockedExchange(&trace.stopReturned, 1);
-			if (!CheckDestroyedChain(state, before ? 3 : 4) ||
-				(before && state->destroyed[3].load(std::memory_order_acquire) != 0)) FailFixture(state->launch);
+			if (!CheckDestroyedChain(state, kFixtureRoles.size() - (before ? 1 : 0)) ||
+				(before && state->destroyed[2].load(std::memory_order_acquire) != 0)) FailFixture(state->launch);
 			InterlockedExchange(&trace.oldChainDestroyed, 1);
 			cleanup.CompleteOrFatal();
 			if (state->signal.BeginKnownFailure() != 0) FailFixture(state->launch);
@@ -675,7 +681,7 @@ namespace Inkeys::Shutdown
 		bool PostContact(const std::shared_ptr<FixtureChildState>& state,
 			Draw3::HiddenTestContactPhase phase, int x, int y)
 		{
-			const HWND hwnd = state->windows[3].load(std::memory_order_acquire);
+			const HWND hwnd = state->windows[2].load(std::memory_order_acquire);
 			if (!IsOwnedHidden(hwnd) || Inkeys::Window::GetService().Handle(WindowRole::Drawpad) != hwnd) return false;
 			return PostMessageW(hwnd, Draw3::kDraw3HiddenTestContactMessage,
 				static_cast<WPARAM>(phase) | Draw3::kHiddenTestMouseFlag, MAKELPARAM(x, y)) != FALSE;
@@ -718,7 +724,7 @@ namespace Inkeys::Shutdown
 				const auto afterTerminal = Draw3::ProductRuntimeSnapshot();
 				if (afterTerminal.presentCount < afterTerminal.partialPresentCount) return false;
 				const auto fullAttempts = afterTerminal.presentCount - afterTerminal.partialPresentCount;
-				const HWND hwnd = state->windows[3].load(std::memory_order_acquire);
+				const HWND hwnd = state->windows[2].load(std::memory_order_acquire);
 				if (!IsOwnedHidden(hwnd) || Inkeys::Window::GetService().Handle(WindowRole::Drawpad) != hwnd) return false;
 				DWORD_PTR reply = 0;
 				// 无payload的真实own入口：composition request→Controller→FullPresent，ULW也执行。
@@ -765,7 +771,7 @@ namespace Inkeys::Shutdown
 			windowCleanup.PrepareOrFatal();
 			if (!Inkeys::Window::GetService().Start(BuildHiddenSpecs(state), windowCleanup.Signal())) FailFixture(state->launch);
 			windowCleanup.CompleteOrFatal();
-			if (!CheckHiddenChain(state, 4)) FailFixture(state->launch);
+			if (!CheckHiddenChain(state, kFixtureRoles.size())) FailFixture(state->launch);
 			PublishCleanupRealStage(*state->launch.packet, CleanupRealStage::WindowReady);
 			FailedCleanupDeadline hostCleanup(&PublishAuthorizedCleanupFatal);
 			hostCleanup.PrepareOrFatal();
@@ -780,14 +786,13 @@ namespace Inkeys::Shutdown
 				state->options.successfulPresentReachedEvent = state->reached;
 				state->options.continueSuccessfulPresentEvent = state->proceed;
 			}
-			if (!Draw3::StartProduct(state->windows[3].load(std::memory_order_acquire),
-				state->windows[2].load(std::memory_order_acquire), { state.get(), &StyleCallback }, state->options))
+			if (!Draw3::StartProduct(FixtureTarget(*state), { state.get(), &StyleCallback }, state->options))
 				FailFixture(state->launch);
 			fixtureHostStarted.store(true, std::memory_order_release);
 			InterlockedExchange(&state->launch.packet->trace.startReturned, 1);
 			hostCleanup.CompleteOrFatal();
 			const auto value = Draw3::ProductRuntimeSnapshot();
-			const DWORD style = static_cast<DWORD>(GetWindowLongPtrW(state->windows[3].load(), GWL_EXSTYLE));
+			const DWORD style = static_cast<DWORD>(GetWindowLongPtrW(state->windows[2].load(), GWL_EXSTYLE));
 			if (!value.firstFrameReady || !value.lastPresentSucceeded || !value.successfulPresentCount ||
 				value.presentationMode != Draw3::HostPresentationMode::UlwDirtyRect ||
 				(style & (WS_EX_NOREDIRECTIONBITMAP | WS_EX_TRANSPARENT)) || !(style & WS_EX_LAYERED))
@@ -997,7 +1002,7 @@ namespace Inkeys::Shutdown
 			if (hold) FailFixture(state->launch); // 非预期提前返回不能算普通截止通过。
 			Inkeys::Window::GetService().StopAndJoin(); trace.stopReturnTick = GetTickCount64();
 			InterlockedExchange(&trace.stopReturned, 1);
-			if (!CheckDestroyedChain(state, 4)) FailFixture(state->launch);
+			if (!CheckDestroyedChain(state, kFixtureRoles.size())) FailFixture(state->launch);
 			InterlockedExchange(&trace.oldChainDestroyed, 1); TracePersistence(state, ppt);
 			PublishCleanupRealStage(*state->launch.packet, CleanupRealStage::StopReturned);
 		}
@@ -1346,7 +1351,7 @@ namespace Inkeys::Shutdown
 			Inkeys::Window::GetService().StopAndJoin();
 			trace.stopReturnTick = GetTickCount64();
 			InterlockedExchange(&trace.stopReturned, 1);
-			if (state->launch.scenario == CleanupRealCase::RenderHold || !CheckDestroyedChain(state, 4))
+			if (state->launch.scenario == CleanupRealCase::RenderHold || !CheckDestroyedChain(state, kFixtureRoles.size()))
 				FailFixture(state->launch);
 			InterlockedExchange(&trace.oldChainDestroyed, 1);
 			PublishCleanupRealStage(*state->launch.packet, CleanupRealStage::StopReturned);
