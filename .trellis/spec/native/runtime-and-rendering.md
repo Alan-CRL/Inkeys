@@ -730,7 +730,7 @@ Correct：`runtime.selectedTool` 保留批次选择，`runtime.tool` 只保存�
 - `L1`：共享临时操作层，合并全部活动 contact 已稳定的前缀操作。
 - `L0`：共享临时操作层，合并全部活动 contact 当前帧仍会变化的真实尾部、预测与笔锋；每帧只恢复一次单位操作再重画。
 
-白板点阵/网格不属于上述画布层：`Draw3.WhiteboardModel.h::kWhiteboardPatternOwner` 默认 Freeze，由独立 Freeze 场景在共享 UI3 D2D/WARP 管线按视口相位重画；切到 Draw3 时仅在 backbuffer 做 under pass，仍不进入 L2/L1/L0、历史或快照。归属、通道与回执不变量见 [whiteboard.md](../native-desktop/whiteboard.md#场景白板点阵网格背景的归属与视口跟随2026-11-06)，后备合成/裁剪见 [cpu-gpu-contracts.md](../shaders/cpu-gpu-contracts.md#scenario-whiteboard-pattern-under-pass-draw3-后备归属)。
+白板底色与点阵/网格不属于上述画布层：2026-12-03 起它们作为页的背景栈由 Draw3 绘制线程在 backbuffer 做 under pass（原 Freeze 窗口用 D2D 重画背景的路径与 `kWhiteboardPatternOwner` 归属开关已删除），仍不进入 L2/L1/L0、历史或快照。归属与合成顺序见 [whiteboard.md](../native-desktop/whiteboard.md) 的“白板背景栈与同帧合成”，着色器合成/裁剪见 [cpu-gpu-contracts.md](../shaders/cpu-gpu-contracts.md#scenario-whiteboard-background-under-pass)。
 
 应用绘制 cursor 虽属于 L0 帧的瞬态视觉层级，但只在 backbuffer 最终合成阶段绘制；它不是 `layerL0` operator 的内容，也不得参与任何 L0→L2 resolve。
 
@@ -974,7 +974,7 @@ Correct：`Error 只清 active contact state；decoder/binding 通过 rare-write
 | HWND 控制器附着/解绑 | 重置已确认白板门禁，旧 Host 不影响新工作区 |
 | `--draw3-canvas-pan-feel-test` | 必须运行当前生产路径并记录退出码；收尾清理还需与清理前全量scenario记录对比，不能只检查历史PASS或末行计数 |
 | `--draw3-hidden-test` 的 S8 增量 | `CheckCompatibilityMouseWindow` 验证真实 WndProc；`CheckHiddenControllerMousePan` 验证隐藏控制器，保留后端/归属条件导致的 SKIP |
-| `--page-control-hidden-test` 的 S8 增量 | `Whiteboard.cpp:RunFollowStream` 验证 Freeze 跟随、落定像素精确、无相位候选取消、回 Idle、代次/翻页/主题/Blank，并输出 M1/M2 |
+| `--draw3-whiteboard-window-test`（2026-12-03 取代原 `--page-control-hidden-test` 的 S8 Freeze 跟随增量，该增量已随 Freeze 窗口删除） | 验证拖动、惯性、停稳与翻页中白板网格和墨迹同帧不相滑；检查项见 [whiteboard.md](../native-desktop/whiteboard.md) 的“白板背景栈与同帧合成” |
 | 正常模式（未开 CanvasPan diagnostics） | 不输出 `LogCanvasPan` |
 | 活动 Touch Pan + 无 promoted 标记的同位置 Pen 兼容 Mouse contact | 依据新鲜 Pen presence 锁存并抑制 Pen 光标/触觉到终态，不依赖 cursor owner；位置或时间不匹配时按真实鼠标处理并显式 takeover |
 | 远端有限 viewport 发生小位移 | 按 double 候选值判断未越界，不得因 float 量化差异报告 `viewport-clamp` |
@@ -990,7 +990,7 @@ Correct：`Error 只清 active contact state；decoder/binding 通过 rare-write
 ### 6. Tests Required
 
 - 当前运动/输入/诊断回归与构建命令见[平移规范](../native-desktop/canvas-pan.md)。旧阶段1 PASS/数值黄金值不能替代本轮产品路径验证。
-- 保留坐标、每页视角、Freeze跟随、tile规划、未写入dirty/history的既有测试。
+- 保留坐标、每页视角、tile规划、未写入dirty/history的既有测试；原 Freeze 跟随测试已随 Freeze 窗口删除，背景与墨迹的同帧对齐由 `--draw3-whiteboard-window-test` 覆盖。
 - 隐藏窗口/GUI测试按用户明确授权执行，不因本节存在历史入口就自动启动。
 
 ### 7. Wrong vs Correct

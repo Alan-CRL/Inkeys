@@ -49,6 +49,7 @@
 
 ```
 <root>\desktop\YYYY-MM-DD\HHmmssfff_<请求GUID前8位>[_n].uink          每次 Clear / 退出一个快照
+<root>\desktop-live\YYYY-MM-DD\HHmmssfff_<文件GUID前8位>[_n].uink     桌面活动区间与进程内返场暂存
 <root>\whiteboard\YYYY-MM-DD\HHmmssfff_<文件GUID前8位>.uink            每个 Draw3 运行实例一个，首次写入时创建
 <root>\presentation\<文稿名≤40>_<key前8位>\YYYYMMDD-HHmmssfff_<文件GUID前8位>.uink   每个运行实例每份文稿一个
 ```
@@ -164,12 +165,12 @@ if (imported.counts.footprintBudget != 0) result.readDegraded = true;
 
 ### 3. Contracts
 
-- **页写入时机**（白板与 PPT 相同）：Clear 时追加“上一区间 + Clear”（当前区间为空），**确认落盘后**才释放上一区间内存副本（`boundaryFallback`）；翻页、离开工作区/文稿、退出时追加该页完整记录（能撤回到上一区间时“上一区间 + Clear + 当前区间”，否则只有当前区间）；页无变化不写；不写重做；任何时刻都不做“修正”。上一区间已释放时，worker 从页目录读出该页最后版本中 Clear 及之前的块（`splice_prefix`），按确认边界身份（页 GUID + 边界代次 + 页修订）核验后与当前区间拼接并重新编号；失配则写入失败、页保脏。
+- **页写入时机**（白板与 PPT 相同）：Clear 时追加“上一区间 + Clear”（当前区间为空），**确认落盘后**才释放上一区间内存副本（`boundaryFallback`）；翻页、离开工作区/文稿、退出时追加该页完整记录（能撤回到上一区间时“上一区间 + Clear + 当前区间”，否则只有当前区间）；页无需持久化的空白页不写；不写重做；任何时刻都不做“修正”。上一区间已释放时，worker 从页目录读出该页最后版本中 Clear 及之前的块（`splice_prefix`），按确认边界身份（页 GUID + 边界代次 + 页修订）核验后与当前区间拼接并重新编号；失配则写入失败、页保脏。
 - **桌面**：每次 Clear（及 Redo Clear）在 CPU Clear 成功后提交被清空的当前区间快照（不带 Clear），退出写活动或停放桌面的当前区间；门控沿用 `config.Drawing.AutoSave.Enable` 与非空判定；保存不合并；跨 Clear 撤回先用内存副本，已释放时按回执登记的实际路径整读该快照；路径登记随恢复点退休释放。
 - **队列**：一个 worker；加载优先但不越过同页未落盘写入（直接用内存数据）；Clear 写入先进先出不合并；同页普通写入只在同一 Clear 分段内合并。
 - **完成合同**：准入时预留终态位置；成功、失败、被合并、关闭取消各结算恰好一次；投递与唤醒不分配、不抛异常；`Close` 等待在途唤醒后返回，之后不再回调；PPT 与桌面回执经 Host 泵投递到 WindowController 预留槽，保持与已排队命令的相对顺序。
-- **驱逐**：白板与 PPT 共用 `IsPageEvictable`（已确认、非当前页、非加载目标、未降级、文件未失败/封闭/尾部未确认）；实际释放必须持有 `TryBeginEviction` 许可（DrawingController 的 `ScopedPagedInkEviction` 守卫），许可与“可能封闭写入器的保存阶段”及整理互斥；被屏障拒绝的驱逐在之后的回执或整理结束唤醒时重扫候选重试；驱逐时的分配失败局部捕获、保留原页并重新登记；存储关闭后拒绝许可。写失败或写入器封闭后页一律保留。
-- **PPT**：一份文稿在一个运行实例里一个文件；两种绑定的 lane 共用文件、各自 `pageGuid`，冷加载按 lane 批量读取并按有效 `binding` 过滤；普通翻页不读盘；SlideID 重排按 GUID 追加新版本更新 `pageIndex`，找不到的页写 `pageState = 1` 保留，重现时改回 Active；`LoadPreviousInterval` 只读该页最后版本。首次 lane 加载失败最多自动重试 4 次（250/500/1000/2000 ms）；写入自动重试 0 次（下一个自然保存点再提交）。
+- **驱逐**：桌面、白板与 PPT 共用 `EvaluateUnload`。翻页保护当前页，离开时可卸载原当前页。卸载要求持久化开启、非加载目标、待写归零、确认完整记录修订与当前修订一致、未降级、文件健康；实际释放必须持有 `TryBeginEviction` 许可（DrawingController 的 `ScopedPagedInkEviction` 守卫），许可与“可能封闭写入器的保存阶段”及整理互斥；被屏障拒绝的驱逐在之后的回执或整理结束唤醒时重扫候选重试；驱逐时的分配失败局部捕获、保留原页并重新登记；存储关闭后拒绝许可。写失败或写入器封闭后页一律保留。
+- **PPT**：一份文稿在一个运行实例里一个文件；两种绑定的 lane 共用文件、各自 `pageGuid`，首入按 lane 批量读取并按有效 `binding` 过滤，已有 lane 回翻冷页按 GUID 单页读取；SlideID 重排按 GUID 追加新版本更新 `pageIndex`，找不到的页写 `pageState = 1` 保留，重现时改回 Active；`LoadPreviousInterval` 只读该页最后版本。首次 lane 加载失败最多自动重试 4 次（250/500/1000/2000 ms）；写入自动重试 0 次（下一个自然保存点再提交）。
 - **空闲整理**：worker 在队列空、无在途业务、未关闭、写入器健康且无驱逐许可时整理；被替代字节 ≥ 8 MiB 且 ≥ 50% 触发；按 `pageGuid`+物理版本记录有独立证据的损坏段（纯资源限额不算），同页新版本确认后低于阈值也整理，仍有“最新版本”坏页时推迟并 Debug 记录；失败后等下次成功写入再查；`Compact` 原样复制页字节、保留原 `pageIndex`、刷新 Header 时间，替换已提交后用新目录，重开失败则封闭；整理不占完成槽、不清除页的降级或脏标记。
 - **退出**：Host 发 `PrepareExitAutoSave`，绘制线程截取活动与停放页；三个服务排空已接受的保存，未执行的读取逐个以取消结算；退出等待无超时（风险登记在父任务“异常退出与卡死兜底”）。
 
@@ -186,7 +187,7 @@ if (imported.counts.footprintBudget != 0) result.readDegraded = true;
 
 ### 5. Good / Base / Bad Cases
 
-- Good：`A → Clear → B → 离页 → 翻回 → 撤空 B → 撤回 Clear 恢复 A → 撤空 A`，冷读页按连续相同 `undoId` 装回撤回组。
+- Good：`A → Clear → B → 离页 → 翻回 → 撤空 B → 撤回 Clear 恢复 A → 撤空 A`，冷读页装回后可逐笔撤回。
 - Base：PPT 未修改时切页/退出零写盘。
 - Bad：在绘制线程编码或写盘；未确认就释放上一区间；整理时清除降级标记；凭快照判断可驱逐后在锁外释放而不持许可。
 
@@ -221,13 +222,13 @@ if (permit) ReleasePage(page);
 
 ### 1. Scope / Trigger
 
-“崩溃重启后自动恢复墨迹”（`Application.CrashRecoverInk`，默认开）开启时，桌面、白板、PPT 每次抬笔后异步追加；崩溃重启或非正常结束后的下一次启动按场景恢复。修改 `AppendContent` / `RelocatePage` / 前缀读取、`PagedInkStore` 的 Append / Rotate / 接管、会话记录、绘制线程的提交与恢复装入时适用。开关关闭时三场景保持 C1.4 行为（桌面“启用桌面画布自动保存”已去掉，桌面快照始终写）。
+“崩溃重启后自动恢复墨迹”（`Application.CrashRecoverInk`，默认开）开启时，桌面、白板、PPT 每次抬笔后异步追加；崩溃重启或非正常结束后的下一次启动按场景恢复。修改 `AppendContent` / `RelocatePage` / 前缀读取、`PagedInkStore` 的 Append / Rotate / 接管、会话记录、绘制线程的提交与恢复装入时适用。开关关闭时不逐笔追加。三环境在卸载时仍提交完整记录，桌面 Clear／退出留档照常写。
 
 ### 2. Signatures
 
 - L1：`EncodeUInkContentBlocks(blocks, firstContentId, previousUndoId, previousWasClear, limits)`。
 - L2：`UInkPagedFileWriter::AppendContent(pageIdentity /*content 为空*/, blocks)`、`RelocatePage(pageGuid)`；`ReadUInkStoreFilePrefix(path, prefixBytes, limits)`；页目录新增 `lastIsClear`。
-- L4：`PagedInkRequestKind::Append`（`PagedInkSaveRequest::baseRevision`）、`Rotate`（`RotateFile`，仅 Desktop）；`PagedInkFileKind::Desktop`（隐式 Workspace，`root\desktop-live\YYYY-MM-DD\HHMMSSmmm_<guid8>.uink`）；`RequestOrderedCompact()`；`PagedInkStoreOptions::adoptPages` 与写前登记钩子 `registerRecoveryFile / registerRecoveryPending / clearRecoveryPending / clearRecoveryFile`；错误 `AppendBaseMismatch`。
+- L4：`PagedInkRequestKind::Append`（`PagedInkSaveRequest::baseRevision`）、`Rotate`（`RotateFile`，仅 Desktop）；`PagedInkFileKind::Desktop`（隐式 Workspace，`root\desktop-live\YYYY-MM-DD\HHmmssfff_<guid8>[_n].uink`）；`RequestOrderedCompact()`；`PagedInkStoreOptions::adoptPages` 与写前登记钩子 `registerRecoveryFile / registerRecoveryPending / clearRecoveryPending / clearRecoveryFile`；错误 `AppendBaseMismatch`。
 - L3：`Draw3UInkV11PageImportResult::footprintUsed / pageTilesUsed / geometryUsed`（本次导入消耗的页级冷读预算），`kDraw3UInkV11PageGeometryBudget`。
 - 绘制线程 → Host：`DrawingControllerRuntimeObserver::recoveryDurable(context, scene /*0 桌面 1 白板*/, durable)`、`recoveryInkVisible(context)`；`takeDesktopRecovery(context, current&, previous&)`。
 - Host：`HostStartOptions::recoveryEnterDrawing`；`PagedInkStore::RecoveryPendingSettled()`、`TakeAdoptedNotice()`；`RotateFile(pageGuid, loadGeneration, clearGeneration)`，`clearRecoveryFile(context, clearGeneration)`。
@@ -240,9 +241,10 @@ if (permit) ReleasePage(page);
 - **冷读预算累计**：`ConfirmedPage::coldUsage` 由整页写入的整页冷读给出（接管时同样计算），续接把单笔用量累加上去；累加后超出任一页预算（足迹访问、页瓦片、几何）或用量未知时返回 `AppendBaseMismatch`，交给整页写入判定降级。
 - **绘制线程**：抬笔与图形构造成功后只做单笔快照与入队（`submitStrokeAppend`）；页还没有盘上版本且无在途写入时改为整页写入。撤回、重做、图形编辑、主题等导致失配的页在无接触的空闲时机补一次整页（每个修订只试一次）。不在输入路径上 `Drain`。
 - **合并**：Full 的合并扫描遇到 Append / Rotate / Clear 即停。
-- **写前登记**：整页写入（已有文件时）、搬页、多块图形追加前登记 `{fileId, start}`（记录只有 `start`，查不到 FileId 视为登记失败），写成功后清除；登记成功到确认清除之间 `RecoveryPendingSettled()` 为 false，清除失败 worker 空闲重试一次；建文件发布前登记候选路径（无身份）、建好与整理替换后登记文件身份；接管逐页走同一协议。登记失败拒绝这次写入；清除失败后之后每次写入（含单块追加）先重新登记，覆盖残留旧起点。开关关闭时不做写前登记（文件登记与清除照常）。恢复读取：文件身份与记录一致且有登记时截到登记起点，否则读全文件（单块残缺由解码器丢弃）。
+- **写前登记**：整页写入（已有文件时）、搬页、多块图形追加前登记 `{fileId, start}`（记录只有 `start`，查不到 FileId 视为登记失败），写成功后清除；登记成功到确认清除之间 `RecoveryPendingSettled()` 为 false，清除失败 worker 空闲重试一次；建文件发布前登记候选路径（无身份）、建好与整理替换后登记文件身份；接管逐页走同一协议。登记失败拒绝这次写入；清除失败后之后每次写入（含单块追加）先重新登记，覆盖残留旧起点。桌面存储根据当前恢复开关跳过文件登记和写前登记。已有待清登记仍可结算。恢复读取：文件身份与记录一致且有登记时截到登记起点，否则读全文件（单块残缺由解码器丢弃）。
 - **整理**：离开白板、结束一份放映、退出时仍在其中，排一次不受阈值限制的正序整理（物理整理，保留 pageIndex）；没有被替代字节但物理顺序与页号不一致时同样整理。
 - **桌面**：活动区间文件；Clear 后不建文件，首笔建文件，之后续接；Clear 时（开关关闭也做）`RotateFile` 并递增 epoch（旧区间回执只结算 pendingWrites）。Rotate 先经 `clearRecoveryFile` 持久化“无活动区间文件”与 Clear 代次再关写入器，失败回执 Failed；Rotate 不受文件失败准入限制。换文件成功回执之前（`rotateInFlight` / `rotatePending`）不写新区间；失败下次写入前或空闲时重试（每 epoch 空闲最多 3 次）。最近一次 Clear 快照完整保存后登记为上一区间（按 Clear 代次与 Rotate 配对）。跨 Clear 撤回装回清前区间后推进日志修订并立即补整页。C1.4 的 Clear/退出快照与跨 Clear 冷读不变。
+- **桌面暂存**：`desktop-live` 使用 `PagedInkFileKind::Desktop` 的隐式 Workspace。离开桌面时为待卸载内容写 Full，允许停放槽补写。回执按页 GUID、槽、Clear epoch 和修订核验。返场按页读回活动区间，最近 Clear 的已确认 `desktop` 留档路径由本进程保存，作为上一区间撤回点。Clear 后未落笔时也可保留撤回点。打开恢复时活动文件和 Clear 留档随会话登记，关闭时 `desktop-live` 仍可供本进程返场，无需会话登记。关闭恢复后重启跳过旧会话扫描，新写入使用独立文件名并避免覆盖旧文件。
 - **会话**：先 `CREATE_NEW + DELETE_ON_CLOSE` 拿存活锁再发布记录；绘制线程只写原子量（场景、白板页），记录 worker 合并写出（写盘成功才推进序号，失败 500 ms 后重试；白板页 GUID 与索引成对，不一致时不写 GUID）；场景 worker 的登记同步写盘（临时文件 + Flush + `MoveFileExW(WRITE_THROUGH)`）。正常退出且退出屏障完成后写 `clean`。
 - **恢复**（启动时开关开启才扫描，独立线程，DPI 按值传入）：认领最新一份被放弃的会话；较旧的逐个认领，最新会话缺桌面或白板条目而旧会话该场景未结算时借用该条目，最新记录持久化后删除旧记录（文件保留）。崩溃场景是桌面/白板且有墨迹时弹 YesNo（静默重启档的崩溃拉起除外），其他场景静默恢复；PPT 从不弹窗，读出的页只在本次启动内、识别到同一文稿时接管（存储创建时等待扫描最多 3 秒）。桌面只在当前页为空时装入；白板只在未进入且会话为空时热装入（按旧页号与崩溃时的当前页补足空白页，上限 256）并立即写盘，崩溃场景是白板时请求进入白板。最后一次保存距今 ≤5 分钟直接恢复，超过才询问（询问框在主栏存在时以主栏为所有者，失败则无所有者重试一次；否则无所有者置顶；Host 停止或 `Draw3::CancelInkRecoveryPrompts()` 经 `stop_token` 取消）。询问结果 `RecoveryPromptResult` 三态，只有明确“否”才结算，显示失败或取消保持未结算。恢复扫描在 Host 启动成功后才开始。候选路径只有系统明确报告不存在才视为缺失。旧记录全部删除成功后才删除最新记录。借用旧会话：只登记了候选路径且文件不存在的条目视为无该场景；桌面只看最近一个带桌面状态的旧会话。快照登记推进 Clear 代次时同一次写盘撤下清前活动条目。本次启动后已 Clear 过桌面则不再装入恢复包；降级的桌面确认不算落盘。用户选“否”或无内容即结算；装入成功后等 `recoveryDurable` 报告装入的墨迹已由本进程确认写盘才结算（最多等 2 分钟；正常退出且退出屏障完成时按已落盘结算，其余退出或超时保持未结算）；读不出连续 3 次后结算。合并后的最新记录写成功才删除旧记录；最新会话 Clear 过不借用旧桌面。桌面装入时一并装入上一区间快照作为跨 Clear 撤回点（代次须与最新 Clear 一致；Clear 后尚未落笔时只装撤回点）。恢复的墨迹在当前画面可见时请求切到画笔（桌面装入了墨迹；PPT 接管后当前页加载完成且有墨迹）。
 

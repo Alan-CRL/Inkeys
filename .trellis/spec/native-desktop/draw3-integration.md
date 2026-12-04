@@ -54,11 +54,13 @@ Correct：同包Abseil头/库、MT/NDEBUG/iterator0/std别名、13TU独立优化
 
 ## 窗口与所有权
 
-- `WindowService` 是 `WindowRole::Drawpad` 与 `WindowRole::DrawpadPresentation` HWND 的唯一创建、显示、隐藏和销毁者。Draw3 只把主 Drawpad 交给 `AttachExternal(HWND, callbacks)`；辅助窗不得绑定 RTS、WndProc mailbox、document 或第二套 Host。
+- `WindowService` 是 `WindowRole::Drawpad` 与 `WindowRole::DrawpadPresentation` HWND 的唯一创建、显示、隐藏和销毁者。启动时 Draw3 把桌面主 Drawpad 交给 `AttachExternal(HWND, callbacks)`；换目标时附着迁移到新主 HWND。辅助窗只负责呈现。
 - Draw3 不创建/销毁顶层窗口，不修改标题、owner 或 Z 序；样式和 `Primary/Presentation/Hidden` 可见性变化必须通过 Window Service 的 owner-thread 命令完成。
-- owner 层级保持 `MagnifierHost -> Freeze -> DrawpadPresentation -> Drawpad -> PPT/Bar`，使 PPT/Bar 通过传递 Owner 关系始终高于两套画布表面。Drawpad 仍是顶层 owned popup，不是 `WS_CHILD`。Draw3 presenter 不得调用 `SetWindowPos`、`SetParent` 或直接改 owner；`SetBounds(Drawpad)` 必须同步两窗。
+- owner 层级保持 `MagnifierHost -> DrawpadPresentation -> Drawpad -> PPT/Bar`（Freeze 窗口已于 2026-12-03 删除；MagnifierHost 缺失时 DrawpadPresentation 无 owner 并成为根），使 PPT/Bar 通过传递 Owner 关系始终高于两套画布表面。Drawpad 仍是顶层 owned popup，不是 `WS_CHILD`。Draw3 presenter 不得调用 `SetWindowPos`、`SetParent` 或直接改 owner；`SetBounds(Drawpad)` 必须同步两窗。
 
 ## Scenario: 产品 RTS 注册前置顶准备
+
+> 2026-12-03 现状：Freeze 窗口已在第 3 步 S4d 删除，Mag 缺失时由 DrawpadPresentation 作根，下文已按此改写。另自 2026-12-02 起 `PrepareDraw3WindowTopmost(Window::Service&, HWND drawpad, Window::RootRaiseTrigger)` 只核验 Mag／DrawpadPresentation／Drawpad 的 HWND 与窗口代次身份，根置顶结果不影响返回值，owner 与扩展样式只写入日志；下文关于 owner／实际 topmost 核验和白板 NOTOPMOST 的条目仅作历史记录，现行合同见 [canvas-freeze-boundaries.md](canvas-freeze-boundaries.md#overlay-根窗口置顶2026-12-02) 的“Overlay 根窗口置顶”。
 
 ### 1. Scope / Trigger
 
@@ -71,18 +73,18 @@ Correct：同包Abseil头/库、MT/NDEBUG/iterator0/std别名、13TU独立优化
 ### 3. Contracts
 
 - 每次 `StartDraw3ProductWithFallback` 的 `StartProduct` 前准备，phase 为 initial 或 rebuilt-ulw；后者只在旧 Host/窗口清理并完成新链创建后执行。
-- 桌面策略必须允许 topmost 且非 Whiteboard；只通过 Window Service 同步刷新根，Mag 缺失时 Freeze 为根，不显示/激活或单独置顶画布/主栏。
-- 检查 root、Freeze、DrawpadPresentation、Drawpad 的有效句柄、直接 GW_OWNER、实际 WS_EX_TOPMOST 和刷新前后身份；策略 true 和 API 成功都不能代替 HWND 事实。
+- 桌面策略必须允许 topmost 且非 Whiteboard；只通过 Window Service 同步刷新根，Mag 缺失时 DrawpadPresentation 为根，不显示/激活或单独置顶画布/主栏。
+- 检查 root、DrawpadPresentation、Drawpad 的有效句柄、直接 GW_OWNER、实际 WS_EX_TOPMOST 和刷新前后身份；策略 true 和 API 成功都不能代替 HWND 事实。
 - 初次准备失败立即返回，不能误进 DComp 回退；新链准备失败也不启动 Host/RTS。启动根刷新最多等待 5 秒；超时队列命令不再执行，准备失败在日志和 join 前建立既有退出监督。准备成功后才创建该次 Host cleanup scope，保留原失败监督。
 - 首帧后的 Preview observer/InitialTopmostRefresh 及周期刷新、白板 NOTOPMOST 保留。日志每次准备一次，含阶段、角色、原因和 HWND/owner/exstyle/read error；服务调用错误由 owner thread 捕获，不从调用线程读取陈旧 GetLastError。
 
 ### 4. Validation & Error Matrix
 
-root/策略/句柄/owner/实际 topmost 不符、刷新失败、读取样式失败或身份变化 → 返回 false，不调用该次 StartProduct。Mag 未创建但 Freeze 为有效无 owner 根 → 允许。成功 → 返回 true，随后才初始化 RTS。
+root/策略/句柄/owner/实际 topmost 不符、刷新失败、读取样式失败或身份变化 → 返回 false，不调用该次 StartProduct。Mag 未创建但 DrawpadPresentation 为有效无 owner 根 → 允许。成功 → 返回 true，随后才初始化 RTS。
 
 ### 5. Good / Base / Bad Cases
 
-Good：初代及重建代都完成准备再初始化 RTS；Base：Mag 缺失仍以 Freeze 抬升整链；Bad：只在首帧后刷新，或 prepare && StartProduct 失败统一进入 DComp 回退。
+Good：初代及重建代都完成准备再初始化 RTS；Base：Mag 缺失仍以 DrawpadPresentation 抬升整链；Bad：只在首帧后刷新，或 prepare && StartProduct 失败统一进入 DComp 回退。
 
 ### 6. Tests Required
 
@@ -114,7 +116,7 @@ Windows 对创建时带 `WS_EX_NOREDIRECTIONBITMAP` 且已经绑定过 DComp tar
 
 桥接工具固定为 Pen、HardPen、Highlighter、FixedEraser、SpeedEraser、Laser、SolidLine、DashedLine、OutlineRectangle、FilledRectangle。清屏、撤销/重做、页面切换、Desktop UInk 自动保存及当前进程内的 PPT UInk 自动保存/恢复已接入；手动保存、跨进程 PPT 恢复/冲突交互、超级恢复、自动直线拉直和输入测试仍保留 `Unsupported/NotReady` 空接口并隐藏产品入口。保留 Draw3 速度橡皮、固定橡皮及 `SpeedEraserOcController`；仅删除旧 Draw2 压感橡皮实现和设置入口。
 
-Whiteboard 的独立保存、按页冷热状态与冷读撤回语义见 [whiteboard.md](whiteboard.md)，存储合同见 [uink-storage.md](uink-storage.md)。其保存不读取 Desktop 开关；白板与 PPT 共用按页追加服务，但 PPT 按 lane 批量冷读、页常驻。
+白板和 PPT 共用按页追加服务，确认保存后可卸载非当前页，返回冷页时按单页读取。PPT 首入 lane 仍成组读取。白板冷读撤回与存储见 [whiteboard.md](whiteboard.md)、[uink-storage.md](uink-storage.md)。
 
 ## Scenario: Desktop 墨迹快照与退出屏障
 
@@ -190,7 +192,7 @@ if (ClearCurrentInterval() && eligible) desktopSnapshots.Save({identity, std::mo
 - `Bridge::ProductState::presentationTarget` 与 scene-stamped `Bridge::Command` 共享不可变 target；`PresentationReadyIdentity` 是固定大小 runtime ready 值。
 - `PublishProductPresentationTarget(Bridge::PresentationTarget) -> optional<uint64_t>` / `ClearProductPresentationTarget()`。
 - `StablePresentationTopologyChanged(previous, next) -> bool`；只比较同一 StableSlideId 文稿的有序 `slideIds`。
-- 存储：Host 持有的 PPT 存储注册表，每个完整 `PresentationKey` 一个懒建的 `PagedInkStore`（`Load(kind=LoadLane|LoadPreviousInterval)`、`Save(kind=Clear|Full)`）；`Draw3.PresentationPages` 的 `BuildPresentationPageMetadata`、`ProjectPresentationLane` 纯函数。
+- 存储：Host 持有的 PPT 存储注册表，每个完整 `PresentationKey` 一个懒建的 `PagedInkStore`（`Load`、`LoadLane`、`LoadPreviousInterval`、`Save(kind=Clear|Full)`）；`Draw3.PresentationPages` 的 `BuildPresentationPageMetadata`、`ProjectPresentationLane` 纯函数。
 - 产品布局：`<root>\presentation\<文稿名≤40>_<key前8位>\YYYYMMDD-HHmmssfff_<文件GUID前8位>.uink`，每个运行实例每份文稿一个文件。
 
 ### 3. Contracts
@@ -201,10 +203,10 @@ if (ClearCurrentInterval() && eligible) desktopSnapshots.Save({identity, std::mo
 - `SetPresentationTarget` 复用 active 或 parked/warm slot 时，必须先读取该 slot 的旧 target，再比较新旧有序 `slideIds`、按旧 SlideID 映射页面，成功后才写入新 target。普通翻页中的 `pageIndex`、当前 `slideId`、binding/target revision 变化不是拓扑变化，不能因此重建 document/runtime。
 - **文件结构**：一份文稿一个显式 Workspace（`workspaceType = 2`、`hostId = PresentationKey`）；两个 lane 共用文件、各自 `pageGuid`，Canvas `binding` 标明归属；稳定页写 `slideId`，页序绑定与结束页不写；删除/不可见的幻灯片写 `pageState = 1`（Retained，沿用原 GUID），重新出现改回 Active；结束页 `pageKind = 1`，不进入 retained SlideID 集合。
 - **dirty 与修订是页级的**：每页持有当前修订、已排队修订、确认修订、确认边界代次、降级、待写、上一区间在盘等状态，随页 GUID 移动。Stored stroke、成功 Undo/Redo、有历史的 Clear、viewport 修改、以及热重排/冷重投影/进出保留页/结束页移动推进受影响页修订；Laser/预测/纯 Present 不推进。不得用 `currentPageHasContent` 作保存门控：恢复后 Clear 再离页也必须写出空的当前区间。未登记且无历史的空白占位不写、不挡驱逐。
-- **保存时机**：Clear 成功后提交该页“上一区间 + Clear”，确认落盘后释放 `boundaryFallback`；同 PPT 换页、A/B/workspace 离开与正常退出屏障提交脏页的完整记录。最终 scene-stamped 屏障位于前序 Clear/Undo/Redo 之后并扫描 active 与全部 parked slot。写入自动重试 0 次：失败页保留内存与脏状态，下一个自然保存点再提交，Error 日志。
-- **加载**：普通翻页复用常驻页、不读盘。只在首次进入某 lane 或该 lane 被驱逐后重进时，按 lane 批量读取该 lane 全部已登记页（含保留页、结束页，按有效 `binding` 过滤），绘制线程成组安装；从未写过的 lane 直接确认空槽。首次 lane 加载失败最多自动重试 4 次（250/500/1000/2000 ms），之后转人工重试状态；调用方跨驱逐保留页序 lane 的可信旧页数，冷投影前检查页数变化。加载期间清空 surface、不发布 identity-ready，并丢弃 physical contact/破坏性命令，直到结果收敛。
+- **保存时机**：Clear 提交该页“上一区间 + Clear”，确认后释放 `boundaryFallback`。同 lane 翻页时为有持久化义务的非当前页准备卸载用 Full，离开文稿或环境时为旧槽准备 Full。退出屏障在前序 Clear、Undo、Redo 之后扫描活动与停放槽。写入失败保留内存、后续自然保存点再尝试。
+- **加载**：首次进 lane 用 `LoadLane` 批量读取已登记页，按 binding 过滤，空 lane 直接确认。已有 lane 的页为 `Resident / Cold / Loading / Failed`。回翻冷页以页 GUID 提交 `Load`，回执须匹配文稿、场次、槽代次、绑定和目标修订、页 GUID、读取代次，以及快照中的页序、SlideID、页修订和确认边界。只安装该页。准入保持关闭，直到有效场景帧就绪。瞬态读失败沿用 250、500、1000、2000 ms 退避，随后转显式重试。翻页或离开会取消旧单页读取意图。Stable SlideID 重排若要改写冷页元数据，先按 GUID 定向读回并在候选槽安装完整载荷，核验失败则保留原槽和原文件。
 - **跨 Clear 撤回**：当前区间 Undo 到 floor 且 `previousClearUndoAvailable` 时，依次使用 `clearUndoHistory`、`boundaryFallback`、单页 `LoadPreviousInterval`（只读该页最后版本，取 Clear 之前的部分，并按确认边界核验）。controller 只替换匹配 Page/Slide 的 runtime，以 `undoFloor = 0、intervalOrdinal = 0` 物化并消费跨 Clear 资格；恢复出的 Stroke 可逐笔 Undo/Redo，到空后不得继续进入更早区间。跨最近 Clear 的会话 Redo 以同页有限 CPU continuation 保留后继隐藏 Stroke 及 redo 栈；新 Stroke 取消分支。
-- **驱逐**：PPT 槽整体驱逐的入口共用一个谓词 = 历史保护（无 redo、无 Clear redo、无 `clearUndoHistory`、无图形编辑历史）+ 每个有持久化义务的页都通过 `IsPageEvictable`，实际释放持有驱逐许可；被写入/整理屏障拒绝时登记重试。dirty/pending/failed/降级 slot 保持 warm，不得被旧磁盘内容覆盖。
+- **卸载**：`EvictPresentationPage` 按页守住 `EvaluateUnload` 和存储许可。离开后仍保留 lane 拓扑与 retained 页身份，页壳保留 GUID 与视口。翻页、离开、回执和许可唤醒使用同一逐页路径。等待确认、失败或降级的页保留原运行态。已确认页可释放原撤回历史、重做和跨 Clear 重做分支，逐笔撤回和上一区间从 UInk 恢复。
 - `PageIndexFallback -> StableSlideId` 不能凭路径、页数或完整 SlideID 列表证明旧 ordinal 墨迹的一一对应；当前会话旧 fallback lane 保留其内容，新 Stable lane 建立独立空页集合（同一文件内不同 `pageGuid`）。
 
 ### 4. Validation & Error Matrix
@@ -226,7 +228,7 @@ if (ClearCurrentInterval() && eligible) desktopSnapshots.Save({identity, std::mo
 
 ### 5. Good / Base / Bad Cases
 
-- Good：A 上绘制 -> 换页保存 -> 切 B -> 再进 A；被驱逐的 A lane 批量冷读恢复，B 不变。A 重排或删除页面后仍按 SlideID 显示，删除页 retained，重新出现时恢复。
+- Good：A 上绘制 -> 换页保存 -> 切 B -> 再进 A；A 的目标冷页单独读回，B 的驻留或待写页保持原状。A 重排或删除页面后仍按 SlideID 显示，删除页 retained，重新出现时恢复。
 - Base：PPT 从未修改，切页/退出零写盘；Desktop 与 Whiteboard 的 slot 不变。
 - Bad：用当前页非空作 dirty，按页生成多个 `.uink`，用页码代替 `PresentationKey`，未确认落盘就释放 `boundaryFallback`，或读取失败时用空白页覆盖有确认记录的页。
 
@@ -577,7 +579,7 @@ Correct：`Present -> 拷贝入槽 + Flush -> 背压完成上一条 -> 即时模
 白板使用 `Draw3.PagedInkStore`（与 PPT 共用的按页追加服务）与 L3 `draw3.uink_draw3_v11`；旧 `whiteboard_store`、`draw3.uink_page_file`、`current` 索引、版本文件与 `extra["inkeysWhiteboardHistory"]` 历史 JSON 已删除。产品范围与撤回语义见 [whiteboard.md](whiteboard.md)，格式、保存时机、读取容错与驱逐许可见 [uink-storage.md](uink-storage.md)。
 
 - 每个 Draw3 运行实例一个白板文件（`<root>\whiteboard\YYYY-MM-DD\HHmmssfff_<文件GUID前8位>.uink`），首次写入时创建；同进程关闭重开白板续写，新进程新建，不读旧文件。
-- 绘制线程只截取不可变单页快照（当前区间 + 可用时的上一区间、背景、视角）并消费回执；编码、写盘、按页读取与 L3 导入在 worker。保存回执以页修订、边界代次与页身份仲裁；只有确认落盘、非当前页、非加载目标、未降级且文件健康时才驱逐，且须持有驱逐许可。
+- 绘制线程只截取不可变单页快照（当前区间 + 可用时的上一区间、背景、视角）并消费回执；编码、写盘、按页读取与 L3 导入在 worker。保存回执以页修订、边界代次与页身份仲裁；确认完整记录、非加载目标、未降级且文件健康时才可卸载，实际释放持有驱逐许可。翻页保护当前页，离开白板时可卸载原当前页。
 - 冷读回执携带页面及运行 generation，安装前核对 active workspace、待加载页、generation 和 pageGuid；成功才成对恢复内容/主题并切页。页身份/结构错误时保留原页，部分损坏时安装可显示内容并 Warn。
 - 必须验证多页与主题空页 roundtrip、Clear 前后时机与拼接、过期回执、写失败与封闭、快速返回，以及至少 100 个非空页的正常卸载（`--draw3-whiteboard-storage-test`）。GUI/PPT/任务栏验收不由无窗口测试替代。
 
@@ -589,7 +591,7 @@ Correct：`Present -> 拷贝入槽 + Flush -> 背压完成上一条 -> 即时模
 
 - `Drawpad` 与 `DrawpadPresentation` 在 Desktop/PPT 的实际可见/输入区域始终排除目标屏幕最底 1 **物理像素**；不依赖任务栏方向、autoHide、UI 倍率或 DPI。由 Window Service owner 在线程内设置 window region，保留完整 HWND/client、Host/backbuffer、RTS 标尺和文档坐标；区域外笔迹不删除、不改写持久化。
 - 两窗首次显示前设置公开的 `NonRudeHWND` 属性；调用者传入 WS_VISIBLE 也必须先撤掉，策略成功后才显示。`MarkFullscreenWindow(FALSE)` 只撤销显式标记，不能替代禁止 Shell 自动识别全屏的属性。
-- Whiteboard 恢复两画布创建时的原 region/属性，继续由 Freeze/root 作为既有全屏锚点。退出、进入失败和窗口重建均恢复相应场景；selection 固定穿透、单 Host 与 owner 链不变。
+- Whiteboard 恢复两画布创建时的原 region/属性，继续由 Freeze/root 作为既有全屏锚点。（2026-12-03：Freeze 窗口已在第 3 步 S4d 删除，白板改为独立全屏窗口并只由它带 Shell 全屏标记，本句仅作历史记录，现行合同见 [whiteboard.md](whiteboard.md) 的“独立白板窗口与环境切换”。）退出、进入失败和窗口重建均恢复相应场景；selection 固定穿透、单 Host 与 owner 链不变。
 - scene、实际 bounds/monitor 或 HWND 变化才重新应用；两个角色共同隐藏、应用、核对并恢复可见性后才确认白板 mode。失败逆序回滚；原状态可信、几何未变且完整回滚时保留旧 applied key 并停止内部重试，避免对原场景重复隐藏/显示；首次空 key 保持空值，后续显式请求仍可应用。旧 region 不适用于新 bounds、回滚未收敛或已有 dirty/恢复状态时保留双隐藏及原显隐意图，交既有 owner 循环 250ms 失败重试，正常无额外轮询。后来的 Hide/Hidden/HideAll 优先于保存的恢复显隐；连续失败即使已清旧 applied key，也必须保持双隐藏直到真实成功。
 - 2026-11-20 起（任务 `11-20-draw3-canvas-gesture-fullscreen`）：上面“两窗始终排除底行”改为按角色解析 `CanvasPolicyKey.keepNonFullscreen`（`ResolveCanvasKeepNonFullscreen`）。`DrawpadPresentation` 在 Desktop/PPT 仍排除底行并设 `NonRudeHWND`；`Drawpad` 默认不排除、不设属性，让 Shell 认定全屏，使 `DisableTouchWhenFullscreen` 屏蔽边缘手势（绘制态下自动隐藏任务栏不升起，选择态由辅助窗兼容）。设置“窗口和显示器 → 窗口 → 其他选项 → 桌面画布绘制时使用非全屏窗口”（`UI.DesktopCanvasNonFullscreen`，默认关）开启后恢复旧行为；`Service::SetDrawpadNonFullscreen` 唤醒 overlay owner 按键差异重算，不置 `canvasPolicyDirty_`。只有全屏意图变化（几何、场景、样式均未变）时原位改 region/属性，不走双窗隐藏事务，失败再回退完整事务；2026-11-20 真机确认：原位修改后 Explorer 会重新分类，仅去掉底行与 NonRude 即可屏蔽边缘手势，`MarkFullscreenWindow` 仍只用于白板。
 - 2026-11-20 ULW 单窗口选择态：主呈现实际为 ULW（`PresentModeUsesAuxiliarySelection` / `HostModeUsesAuxiliarySelection` 为 false）时，`Bridge::SelectionUsesAuxiliaryOutput(selection, workspace, auxiliaryAvailable)` 恒为 false：桌面/PPT 选择态仍输出到 `PrimaryDrawpad`，Drawpad 保持可见并沿用稳定态 `SyncDrawpadClickThrough` 的 `WS_EX_TRANSPARENT` 穿透；`ResolveDrawpadPresentationSurface` 返回 Primary（空页也不隐藏），不做辅助全帧净化校验，选择态切换不重发输出目标、不强制整帧，点击承接垫底（α=1/255）保留。辅助前置 HWND 仍在窗口链中但不初始化 presenter、保持隐藏；运行期回退到 ULW 时恢复分支当帧把辅助目标改回主画布，已有读回像素由隐藏回执回收。此时 Drawpad 的底行策略按状态切换：`Service::SetDrawpadSelectionNonFullscreen` 在选择态保留底行与 NonRude（兼容自动隐藏任务栏），绘制态回到全屏策略；只改全屏意图时原位更新。调试信息“辅助前置表面”显示“由画布承担”。DComp/Win7Dwm 行为不变。
@@ -826,7 +828,7 @@ Good：关闭产品准入后，合法 Stop 仍到 owner并确认。Base：普通
 
 ### 已知边界
 
-- 白板背景窗口（Freeze，WARP）与画布不在同一窗口，平移中滞后属已知现象，由中期重构第 3 步合并视觉树解决。
+- 白板背景窗口（Freeze，WARP）与画布不在同一窗口，平移中滞后属已知现象，由中期重构第 3 步合并视觉树解决。（2026-12-03：已解决，Freeze 窗口已删除，背景由 Draw3 背景栈同帧合成，见 [whiteboard.md](whiteboard.md) 的“白板背景栈与同帧合成”。）
 - 概览无法分帧，只在空闲时整页重建；运动中概览过期则占位为透明。
 - 单个昂贵瓦片可超过恢复预算；转回在一帧内完成（2880×1920 双轴约相当于拷贝 L2 四遍）。
 - 构造激活时快捷键撤回/重做绕过消费时校验与回执（基线既有，登记于 C2b `handoff.md` §3.5）。
@@ -846,8 +848,8 @@ Good：关闭产品准入后，合法 Stop 仍到 owner并确认。Base：普通
 - **热前像坐标**：`HotTile` 保存当前 `rasterKey` 设备栅格下的 128 瓦片坐标与有效采集矩形（= 该瓦片 ∩ 采集视口，裁到窗口），像素紧贴槽 `(0,0)`。采集计划 `PlanHotPreimageCapture` 只接受整数 1x 视口；读前补齐按同一计划的实际读域。匹配键为画布身份、`RenderItemId`、`rasterKey`、`afterState`，不含视口与窗口尺寸；平移不再丢弃热前像。翻页（含 PPT 同 lane）、文档槽切换、Clear、Resize（`pipelineGeneration` 递增）、设备恢复、旧图形路径仍丢弃；静止 `Replace` 在重放前丢弃，运动 `Replace` 在提交成功后丢弃；单纯 DPI 通知不丢弃（不改 L2 栅格）。
 - **三段式贴回**：`FindHotPreimage`（不消费）→ `PasteHotPreimage`（按 `MapL2Rect` 拆块写环形 L2，不调用 `NormalizeL2`；源盒相对采集矩形原点）→ `SettleHotPreimage`（成功提交后才消费）。抬笔与静止重做的采集先转回；运动中重做以 `preserveRingLayout` 按环形采集，先对读域补齐隐藏态，候选提交成功后才提交票据，采集失败或抛异常降级为“重做成功、未重新采集”。
 - **混合撤回**：静止与运动共用 `PlanAppendUndo`/`ApplyAppendUndo`，按 256 写域分流。对写域 D：T = 目标 `undoTiles`（128）∩ 外接矩形 ∩ D（矩形集合），V = D 内现有效像素（不在就绪表即 D），H = 匹配票据的采集矩形 ∩ D。`H ∪ (V − T) ⊇ D` 时热拷回并 `MarkReady`，否则整块按候选历史重画；视口外只提交历史与合成树代次。只有出现冷写域才复制候选历史。任一写入失败或抛异常：保留票据，用原历史切面重画已写或可能写过的域，再失败则清透明、置 Missing。写入与回滚的屏幕矩形都进入滚动呈现的脏区。
-- **视口驻留**：驻留范围 = 整数视口按四向独立余量扩展（默认左右各 1/4 视口宽、上下各 1/4 视口高，`RasterResidencyMargins`，设备像素）。计划与执行两端都过滤：预测预建、停下后补建、旧维护队列不在范围外建节点；满池替换先取范围外非 pin 节点，再由远到近（与诊断开关无关）。静止后在可见 L2 恢复与可见合成树补建完成之后分批淘汰：范围外合成节点、旧栅格代次节点、范围外热前像小块（同步扣减 `UndoCachePlanner` 条目槽数与 `usedSlotCount_`，空条目保留元数据、仍占 FIFO）。每批后有输入就让出，新运动中止。
-- **纹理页释放与活槽迁移**：两池页号稳定，释放后留空洞，增长优先复用空洞，所有遍历跳过空洞。静止维护先释放全空页，再逐槽迁移：选活槽最少且其他页空位足够的源页（跳过含 pin、未提交票据或旧栅格节点的页），解绑后在同一 immediate context 复制（合成池 Add 与 Retain，热前像池 BGRA8），以 `std::swap` 一步更新唯一持久引用并归还源槽。全程不新分配纹理、不等待 GPU；设备丢失走整池重置。合成节点构建失败或抛异常时，作用域守卫归还槽位与子节点 pin，成功后才可命中。
+- **视口驻留**：驻留范围 = 整数视口按四向独立余量扩展（默认左右各 1/4 视口宽、上下各 1/4 视口高，`RasterResidencyMargins`，设备像素；白板虚拟边界处只裁余量，见下文“画布缓存预算、档位与逐步回收”）。计划与执行两端都过滤：预测预建、停下后补建、旧维护队列不在范围外建节点；满池替换先取范围外非 pin 节点，再由远到近（与诊断开关无关）。静止后在可见 L2 恢复与可见合成树补建完成之后分批淘汰：范围外合成节点、旧栅格代次节点、范围外热前像小块（同步扣减 `UndoCachePlanner` 条目槽数与 `usedSlotCount_`，空条目保留元数据、仍占 FIFO）。每批后有输入就让出，新运动中止。
+- **纹理页释放与活槽迁移**：两池页号稳定，释放后留空洞，增长优先复用空洞，所有遍历跳过空洞。静止维护先释放全空页，再逐槽迁移：选活槽最少且其他页空位足够的源页（跳过含 pin、未提交票据或旧栅格节点的页），解绑后在同一 immediate context 复制（合成池 Add 与 Retain，热前像池 BGRA8），以 `std::swap` 一步更新唯一持久引用并归还源槽。全程不新分配纹理、不等待 GPU；设备丢失走整池重置。合成节点构建失败或抛异常时，作用域守卫归还槽位与子节点 pin，成功后才可命中。改档缩容另走待回收页的逐步回收，见下文“画布缓存预算、档位与逐步回收”。
 - **可见块恢复保底**：`SelectVisibleRecoveryGuarantee` 在可见区有缺块时返回 `Rest`（静止或未平移）、`Still`（本帧整数视口未变）或 `Starved`（运动中约 100 ms 未补可见块），保底的第一块越过零块预算与待处理输入；EWMA 公式与预算不变。
 - **运动中可见补块不建节点**（C2 最终审查发现 2）：`ConfigureVisibleRecovery` 在渐进翻页或 `VisibleRecoveryMoving`（阶段为 `Moving`、本帧导航提交了整数位移、或导航手势仍在进行）时让可见缺块走 `RestoreComposition` 的有序分支：按历史顺序贴仍有效的驻留区间，空档池化逐项回放，不新建也不淘汰持久节点。持久节点只由预测预建（每帧 4 个、≤ 1/4 池）和停稳补建产生；静止时的可见补块仍走合成分支。逐项回放与合成树的量化位置不同（就绪自检容差每通道 2），同一手势内离开又回到的未预建区会再次回放。
 - **移动模式切换**：同一白板内切换选择模式不停止平移（惯性滑完；按住的平移触点保持到松手）；新模式下合法绘制 Down（笔或触摸书写）仍立即停止并压制旧平移触点到终态；离开白板工作区、翻页、Clear 仍立即停止。触控板原生惯性离开移动模式时仍取消。
@@ -860,7 +862,7 @@ Good：关闭产品准入后，合法 Stop 仍到 owner并确认。Base：普通
 ### 已知边界
 
 - 墨迹着色器以 `fwidth(d)` 求抗锯齿宽度，整数平移不逐字节等价（视口原点奇偶不同，笔帽处可差 20 级以上）；跨视口像素对照每通道允许差 1。
-- 重页上“视口 + 1/4 余量”的合成节点需求可超过 512 槽，此时池保持满，只按预算尽力保留；默认大小与用户自定义留到中期重构第 3 步之后。
+- 重页上“视口 + 1/4 余量”的合成节点需求可超过 512 槽，此时池保持满，只按预算尽力保留；预算由档位决定（默认中档 192 MiB），见下文“画布缓存预算、档位与逐步回收”。
 - 运动中重做或 `Replace` 失败仍按 C2b 清透明、置 Missing；首个平移增量前撤回焦点项走冷重画（仅性能）。
 - `Draw3.DrawingController.cpp` 因包含测试 `.inl` 超过目标文件节数上限，工程只为该文件加 `/bigobj`。
 
@@ -879,7 +881,7 @@ Good：关闭产品准入后，合法 Stop 仍到 owner并确认。Base：普通
 - `Draw3.FrameOverlay.h`：`FrameOverlayKind{LaserTip, DrawingCursor, DebugMarker}`、`FrameOverlay{kind, bounds, redraw, payloadIndex, joinsConvergence}`、`FrameOverlaySet`、`FrameOverlaySummary`、`SummarizeFrameOverlays`。
 - `DrawingController.cpp`：`DrawFrameOverlays(renderer, overlays, laserTips, cursors, dpiScale, drawDebugMarkers)`；`CollectPanOverlayBounds(..., const FrameOverlaySet&, ...)`。
 - `TransparentPresentationController::Present(dirtyRects, presentFull, contentRevision, scroll, diagnostics, const FrameOverlaySet* overlays = nullptr)`、`LastFrameOverlaySummary()`。
-- `Draw3.CanvasFrameView.h`：`CanvasBackground{None, Draw3Pattern, ExternalFreeze}`、`CanvasFrameTraits`、`ResolveCanvasFrameTraits(workspace, owner)`、`CanvasSelectionUsesAuxiliaryOutput`、`CanvasSelectionIsPassThrough`、`CanvasContentIdentity`。
+- `Draw3.CanvasFrameView.h`：`CanvasBackground{None, Draw3Pattern, Stack}`（`ExternalFreeze` 已于 2026-12-03 随 Freeze 窗口删除）、`CanvasFrameTraits`、`ResolveCanvasFrameTraits(workspace, hasBackgroundStack)`、`CanvasSelectionUsesAuxiliaryOutput`、`CanvasSelectionIsPassThrough`、`CanvasContentIdentity`。
 - `Run()` 内 `resolveCanvasFrameView()`、`publishCanvasView()`；观察者 `DrawingControllerRuntimeObserver::canvasViewChanged`；`HostRuntimeSnapshot::activeCanvas`／`canvasViewRevision`；诊断行 `[Draw3Diag][canvas-view]`。
 
 ### 3. Contracts
@@ -887,8 +889,8 @@ Good：关闭产品准入后，合法 Stop 仍到 owner并确认。Base：普通
 - **叠加物只指三类**：激光笔尖、绘制光标（含橡皮精灵）、画布调试标记。`FrameOverlaySet` 的顺序就是绘制顺序（笔尖 → 各光标 → 调试标记），平移叠加物范围也按此顺序登记。激光主体、粒子、点击光波、清屏碎裂、调试板与墨迹交错，属于画布合成内容，不入列；“笔尖可独立呈现”不改变激光主体的可见性与清除语义。
 - 叠加物只写 backbuffer（第三步可改为独立表面），从不写 L0/L1/L2、热前像、页面历史或概览。收敛循环只处理 `joinsConvergence` 为真的项；常驻调试标记在帧脏区非空时直接并入。
 - 激光笔尖与调试标记总会登记一个占位项（可为空范围）；`FrameOverlaySummary` 只统计范围非空的项。现有 DComp/Win7Dwm/ULW 后端只记录摘要，提交行为与不传 `overlays` 时完全相同。
-- **渲染路径不直接判断工作区**：白板图案门控、平移准入、向 Freeze 发布视口、选择态输出目标、设备性能计帧都读 `CanvasFrameTraits`；当前页、设备画布、视口与内容身份从 `resolveCanvasFrameView()` 取。解析函数每次调用按此刻的活动文档求值、不缓存，所以帧内命令切换页或工作区后各点观察到的状态与原先一致。持久化、恢复、场景命令与输入准入的工作区判断不在此范围，文档槽仍在 `Run()` 内（第三步再搬）。覆盖范围：帧合成、呈现、平移规划与锚点、概览占位与淡出、可见区恢复、写前补齐、后停缓存与空闲概览。已知保留的独立取法：历史与命令路径、缓存驱逐等维护路径；`beginViewportRefresh` 写视口，用自己的可变取法；`Run()` 之外的成员函数（如 `DrawWhiteboardPatternUnder` 读纹理相位视口）无法调用 `Run()` 内的解析函数，仍直接读成员；raster key 只来自 `currentRasterKey()`。这些与原先等价，第三步把文档槽移出 `Run()` 时一并收口。
-- **内容身份不含 HWND／显示器**：`CanvasContentIdentity = {workspace, workspaceGuid, pageGuid, deviceKey, pageIndex, canvasAvailable}`。`publishCanvasView()` 与白板视口在同样三个时点（平移帧、命令处理后 idle 判定前、帧尾合成前）**采样**，采样到的身份与上次发布不同才递增修订并回调观察者：首次发布修订为 1，回绕时跳过 0。工作区切换、普通翻页、白板冷页完成后的内部 SetPage 都会经过这些采样点；同一批命令里被后续命令覆盖的中间身份可能被合并，PPT 重建若保留工作区 GUID、页 GUID 与页序号则修订不变，PPT 占位画布同样带身份。视口平移不改变身份。形状 UI 快照沿用已有的 `ShapeUiIdentity`（工作区、页 ID、页序号），同样不含 HWND；其 `documentGeneration` 是编辑场景代次（Clear/Undo/Redo 也会推进），不能与 `canvasViewRevision` 对齐。
+- **渲染路径**：帧合成、呈现、平移规划、概览和选择态输出读取 `resolveCanvasFrameView()` 的 `CanvasFrameTraits`，页、设备画布与视口来自活动目标的 `CanvasView`。历史、命令和维护路径需要访问活动文档时用 `DrawingEnvironments`，纹理相位与形状屏幕原点读取已绑定视图和 `ViewTransform`。栅格身份仍由 `currentRasterKey()` 提供。
+- **内容身份不含 HWND／显示器**：`CanvasContentIdentity = {workspace, workspaceGuid, pageGuid, deviceKey, pageIndex, canvasAvailable}`。`publishCanvasView()` 在三个时点（平移帧、命令处理后 idle 判定前、帧尾合成前）**采样**（原先同时点的白板视口发布已随 Freeze 窗口删除），采样到的身份与上次发布不同才递增修订并回调观察者：首次发布修订为 1，回绕时跳过 0。工作区切换、普通翻页、白板冷页完成后的内部 SetPage 都会经过这些采样点；同一批命令里被后续命令覆盖的中间身份可能被合并，PPT 重建若保留工作区 GUID、页 GUID 与页序号则修订不变，PPT 占位画布同样带身份。视口平移不改变身份。形状 UI 快照沿用已有的 `ShapeUiIdentity`（工作区、页 ID、页序号），同样不含 HWND；其 `documentGeneration` 是编辑场景代次（Clear/Undo/Redo 也会推进），不能与 `canvasViewRevision` 对齐。
 - **产品边界四态**，调用方不得混用：
 
   | 状态 | 机制 | 不代表 |
@@ -910,7 +912,7 @@ Good：关闭产品准入后，合法 Stop 仍到 owner并确认。Base：普通
 | 帧脏区越界保护（>16 或重叠） | 外接矩形并入全部叠加物范围，全部重画 |
 | 滚动帧同帧整帧重试 | 复用同一份列表与重画标志 |
 | 无文档／当前页无该设备画布 | 视图 `canvas == nullptr`，滚动跟踪与占位关闭，`canvasAvailable == false` |
-| Freeze 归属、非白板 | 发布非活动视口样本；Draw3 归属时视口发布在编译期关闭 |
+| 白板页／桌面与 PPT | 白板页 `background == Stack`；桌面与 PPT 为 `None`，没有背景像素（原“Freeze 归属发布视口样本”一行已随 Freeze 窗口删除） |
 
 ### 5. Good / Base / Bad Cases
 
@@ -920,7 +922,7 @@ Good：关闭产品准入后，合法 Stop 仍到 owner并确认。Base：普通
 
 ### 6. Tests Required
 
-- headless：`draw3_dirty_region_tests.cpp` 的 `CheckFrameOverlaySet`；`draw3_bridge_tests.cpp` 的 `TestCanvasFrameTraits`（全部工作区 × 两种图案归属 × 选择态／辅助输出组合与原表达式逐一等价）。
+- headless：`draw3_dirty_region_tests.cpp` 的 `CheckFrameOverlaySet`；`draw3_bridge_tests.cpp` 的 `TestCanvasFrameTraits`（全部工作区 × 有无背景栈 × 选择态／辅助输出组合与原表达式逐一等价）。
 - 产品自检：`--draw3-pan-scroll-test`（经 `DrawFrameOverlays` 画光标后 backbuffer 变化、L2 逐像素不变）、`--draw3-pan-scroll-swapchain-test`、`--draw3-hidden-test`（DComp 呈现摘要、白板切换后 `activeCanvas` 一致）及 C2 缓存／平移系列。
 
 ### 7. Wrong vs Correct
@@ -928,3 +930,218 @@ Good：关闭产品准入后，合法 Stop 仍到 owner并确认。Base：普通
 - Wrong：在 `composeFrame` 末尾再追加一段 `DrawTransientDrawingCursor`。Correct：登记到 `FrameOverlaySet`，由 `DrawFrameOverlays` 绘制。
 - Wrong：在帧开头缓存一份视图供整帧使用。Correct：在每个使用点调用 `resolveCanvasFrameView()`，保持原有求值时机。
 - 诊断对齐：`[Draw3Diag][present]` 事件行带 `canvasView=<修订>`，与 `[Draw3Diag][canvas-view] revision=` 对应；事件分类沿用 success/recovery/failure，设备丢失与上屏确认见各自的既有日志。
+
+## Scenario: Draw3 环境宿主、目标事务与卸载
+
+### 1. Scope / Trigger
+
+维护桌面、PPT、白板的文档归属、视图绑定、换目标输入与呈现握手，或调整环境切换与冷页卸载时适用。Draw3 绘制线程独占共享设备即时上下文。桌面和 PPT 共用透明目标，白板未注册独立目标时沿用桌面目标。
+
+### 2. Signatures
+
+- `DrawingController::environments_` 是 `DrawingEnvironments`，含 desktop、whiteboard、presentation、活动 workspace 与活动页状态。`Run()` 通过同名引用使用成员，进入和退出负责重置本次会话。白板槽和 `PagedInkStore` 首次进入时建立，实际装入白板崩溃恢复包是提前创建的例外，离开后 worker 保留到 Host 退出。
+- `RefreshCanvasBinding(dpiScale)` 调用 `UpdateCanvasViewBinding(PresentationTarget&, DrawingEnvironments&, EnvironmentTarget, origin, width, height, dpiScale)`。切页、恢复、平移、调整尺寸、DPI 和换窗以这一写入点更新内容引用、窗口、裁剪和 `ViewTransform`。身份、视口、目标、原点、尺寸或 DPI 改变时推进绑定修订。
+- `RegisterEnvironmentTarget`、`UnregisterEnvironmentTarget` 使用 `EnvironmentTarget {workspace, primary, auxiliary, kind, generation}`。Host 的 `EnvironmentTargetTable` 保留活动目标和每个可登记环境的最后代次。桌面和白板可登记，PPT 解析到桌面。禁止替换、注销活动目标或复活旧代次。
+- `BeginEnvironmentSwitch(EnvironmentSwitchRequest)`、`QueryEnvironmentSwitch()`、`ReplyEnvironmentSwitch(expected, succeeded)` 以事务 ID、阶段序号和帧身份握手。`TransparentPresentationController` 的每目标会话持有交换链、DComp 树、ULW 资源、失效与等待状态。切换中同时持有 active 和 retiring。renderer 与内容 GPU 池仍只有一套。
+
+### 3. Contracts
+
+- **内容／视图／目标**：`CanvasContentRef` 引用环境内的文档、页和设备画布，通过 `CanvasContentIdentity` 标识。每个 `PresentationTarget` 的 `canvasViews` 本期只有一个 `CanvasView`，带视口、裁剪、透明度、Z 序与修订。`resolveCanvasFrameView()` 读取绑定。Down 经 `HitCanvasView`、`TargetPointToContent` 锁存视口，随同该接触结算。页视口随页保存和冷读。
+- **T0 / T1**：关旧准入，正常抬笔结算已有墨迹，再保存旧场景完整记录。在 T5b 前保留可回滚的 CPU 场景。产品侧的窗口快照随事务带入，回滚 C 送回。
+- **T2**：请求输入 owner 证明旧生产者已排空并停止，随后迁移窗口、启动新生产者，准入保持关闭。在隐藏候选窗上建立呈现会话、重绑 renderer、装入目标场景并提交完整准备帧。旧会话保留最后一帧。
+- **T3 / T4**：收到窗口已显示回执后请求新的完整帧。以事务、实际输出 HWND 和主／辅助输出及其修订、目标代次、场景、PPT ready 身份、视口／页／内容修订、设备代次核对证据。PPT 更新或显示变化可使回执作废并重新准备或确认。
+- **T5a / T5b**：等待产品窗口准备回执，再校验当下场景并开放新准入，退休旧会话、释放 GPU 资源、尝试卸载已确认的页。发起后仍可能被场景变化作废的 T5a 回执须重新核验。共用 HWND 的换槽使用既有场景命令和帧就绪链路。
+- **输入 owner**：Host 将启停请求放进输入所有者线程的邮箱，`ServiceInputOwnerRequests` 在该线程消费，按事务 ID 和阶段序号返回回执。RTS 和 COM 在原所有者线程启停。窗口 owner 处理指针生产者排空和目标迁移，`RetargetExternal` 保留已有命令队列。触控板导航随输入停启，主／辅助 HWND 用于 Host 消息过滤与样式回调，辅助 HWND 仅呈现。
+- **GPU 计量**：尺寸纹理在 T2 解绑并按新目标重建，换槽也可能先丢弃旧热前像或合成池。T5b 显式清理两池、概览和旧呈现会话，保留设备、即时上下文及设备级资源。计量取 T2 准备前载荷与 T5b 后实际水位，事务开始和结束各取显存样本。资源计量包含旧呈现表面载荷、`SizeDependentBytes()`、两池页数、字节及命中／缺失计数和 `PageOverviewBytes()`。显存取 `QueryVideoMemoryUsageMiB()` 的适配器进程用量。DComp 待退休与应用已释放字节分别计量，旧会话待退休时延后清理。
+- **CPU 卸载**：三环境用 `EvaluateUnload`，翻页保护当前页，离开时尝试卸载原环境。卸载前提交 Full 与恢复开关无关。Full 确认修订匹配、文件健康且非降级后再取 `ScopedPagedInkEviction` 许可，释放内容与运行历史，保留页身份及视口。保留原因按当前页、持久化关闭、加载中、写入失败或文件失效、当前修订未确认的顺序判定。许可尚未取得时也计为未确认。恢复后的当前区间可逐笔撤回，最近 Clear 前的内容由白板和 PPT 的上一区间加载或桌面的 Clear 留档恢复。桌面使用 `desktop-live` 暂存，关闭恢复时完整记录仍用于本次运行内返场，启动不扫描恢复。文件与登记规则见 [uink-storage.md](uink-storage.md)。
+
+### 4. Validation & Error Matrix
+
+| 条件 | 结果 |
+|---|---|
+| T2 新生产者启动、呈现器或隐藏帧准备失败 | 回滚 A，拆候选，反向迁移输入，恢复旧页和旧目标完整帧，再开放旧准入 |
+| T3／T4 候选呈现失败或无完整帧证据超预算 | 回滚 B，先隐藏候选，再走 A |
+| T5a 窗口准备失败，或曾发出 T5a 后再次需要回滚 | 回滚 C，先恢复 T0 窗口快照，再走 A |
+| 旧输入停产无法证实，或回滚无法恢复旧目标 | 安全失败，进入 Host 失败清理 |
+| DComp／HWND flip／Win7 Aero | 可见、非最小化、显示后的完整帧 `S_OK` 与 `DwmFlush` 成功。当前 S2 生产会话为透明目标，HWND flip 是确认判定支持的类型 |
+| Win7 Basic | 完整帧 `S_OK`、可见、非最小化，无 DWM flush。`DXGI_STATUS_OCCLUDED` 不计整帧证据 |
+| ULW（含选择态辅助输出） | 实际完整的 `UpdateLayeredWindowIndirect` 成功且实际输出 HWND 可见 |
+
+确认超时按帧、可见性、DWM flush 分类，缺证据类的无进展预算为 15 s，250 ms 起指数退避至 2 s。当前身份第一次取得某项证据才算进展。DWM flush 异步执行，绘制线程读取与阶段序号匹配的结果。证据齐全为 `Confirmed`，呈现失败或缺整帧证据超时为 `Failed`，已有整帧证据但其余证据超时为 `Unconfirmed`，允许继续提交。事件字段见 [errors-logging-and-resources.md](errors-logging-and-resources.md)。
+
+### 5. Good / Base / Bad Cases
+
+- 换目标后旧页仍有待写时保留内存，确认回执到达后再卸载。PPT A → B → A 优先处理最新页身份，旧读回执只能结算自身。
+- 普通桌面／PPT 换槽沿用桌面呈现会话。PPT 同 lane 纯换页且目标页已驻留时可复用身份和栅格版本仍匹配的合成条目。冷回翻重建栅格，经 C2 概览与逐块补清。
+- 隐藏窗口的准备帧和重复的同身份 `S_OK` 均不足以证明新目标已上屏。
+
+### 6. Tests Required
+
+`InkeysHeadlessTests --no-window` 覆盖视图绑定、事务状态机、逐页卸载、PPT 单页冷读与诊断格式。`--draw3-environment-retarget-test` 覆盖 DComp／ULW 双窗口交接、回滚和释放计量。Win7 RTS、Win7Dwm、真实窗体与 DComp 退休时序另行实测。
+
+### 7. Wrong vs Correct
+
+保存排队表示已有写入意图。页替换须等待 Full 确认且匹配当前修订，再在 `ScopedPagedInkEviction` 生命周期内换成冷壳。按回执关联窗口日志时使用 `tx` 和实际场景身份。
+
+## Scenario: 分层合成
+
+### 1. Scope / Trigger
+
+桌面画布上的形状编辑、控件和光标共用呈现目标。目标切换、手动合成和 DComp 上层提交都要维护同一个命中边界。
+
+### 2. Signatures
+
+- `PresentationTarget::{canvasViews, upperLayers, inputRouter}` 保存画布绑定、按 Z 序排列的层表与该目标的输入提供者。
+- `LayerTable::Submit(apply, commit, hidden)` 管理候选与已提交块表。`TargetInputRouter::RouteDown` 查询已提交版本。
+- `PrepareLayerWork(deadlineMs, canvasReserveMs, canvasFrame)` 在提交前准备候选。提交返回后，`PrepareOverdueLayerWork()` 可以准备下一轮的候选。期限、预算与耗时均以毫秒计。
+- `InkRenderer::DrawD2DToSurface` 向回调提供 Draw3 的 D2D 设备上下文及设备代次。几何工厂从绘制上下文取得，详见 ui3-layers.md「几何工厂来源」。
+
+### 3. Contracts
+
+- 从下向上排列画布、ShapeEditor、Controls、Cursor。DComp 空树根直接承载交换链；有上层块时画布成为子 visual，块的内容与位置可分别更新。单独移动光标可以只改偏移。
+- Draw3 在绘制线程创建单线程 D2D 工厂。重建 D2D 时更换代次，外部上下文绘制结束时解除目标绑定、恢复 D3D 状态。跨代次的设备位图需要重新绑定。
+- 画布先解析墨迹并完成已启用的背景 under pass，再绘制清屏碎裂与激光。手动模式的这些输出写入 cleanCanvas。上层在最终输出合成，不进入墨迹历史、页面概览和画布快照。
+- 在手动后端，桌面首个可见块要求建立完整底图；选择态释放底图，普通隐藏保留 3 秒宽限期。提交前从底图恢复受损区域，按 Z 序混合相交块。ULW 有层变化时把旧位置、新位置及未提交损伤合为一个外接矩形，一次提交成功后才发布命中。
+- DComp 只有画布交换链尝试创建 waitable。已准备的上层批次在本轮画布 Present1 成功返回后直接 Commit，早于交接的 DwmFlush；仅上层提交直接走 SubmitLayers。Win7Dwm 使用 SEQUENTIAL 链。DComp 的 FramePhaseAdjustMs 读取 IDCompositionDevice::GetFrameStatistics，Win7Dwm 读取 DwmGetCompositionTimingInfo。Win7 Basic 使用帧节拍。
+- 帧循环合并待处理的层期限。编辑层读取 UI 的 30／60 Hz 设置，光标在画布提交时跟随最新接触位置。空闲悬停在最终帧成功后撤销层期限，待输入通过 WaitDequeue 唤醒；开启画布性能 HUD 或有底图回收期限时，仍保留对应的独立等待。
+- 帧尾取活动层的最早期限。30 fps 画布与 60 Hz 编辑动画同时活动时，中间的编辑帧单独提交，画布保留原截止。会话与内容修订唤醒编辑层，只有连续动画受层频率限制。休眠帧和纹理容量框的几何见 ui3-render-diagnostics.md「Draw3 层调试框」。
+- 光标、形状编辑与白板控件使用 `WholeBatch`。按本批实际待画块的耗时 EMA 求和，剩余时间须覆盖该和与画布预留才能开始。预留来自画布合成与提交的 EMA，已完成的底图合成从预留中扣除，仍须留足输出提交时间。随画布提交的光标取最新位置，其光栅开销计入画布。控件层在准入之后才经 `beginControlsBatch` 推进动画、确定包络并分配容量，预算顺延期间不推进；块划分与命中受理见 [whiteboard.md](whiteboard.md)“白板控件层、D10 布局与外观”。
+- 不可变提供者使用 `SnapshotTiles`，每个调度单位为一个待画块。一次批次固定版本 V 的绘制输入与命中快照，新状态只覆盖排队中的下一版。V 整批受理后才一起发布像素和命中，然后从最新状态开始。失去设备、目标或窗口代次、隐藏、Resize 布局重建及提供者注销时，丢弃失效候选。本阶段由 headless 提供者驱动该模式，白板控件不使用它。
+- 上层连续顺延严格超过 50 ms 时，本轮提交结束后、进入等待之前执行该层一个单位。光栅完成不发布，下轮整批提交受理后再切换。不可中断单位占用的时间可能推迟下一轮开始；最长推迟目标为 100 ms。
+- 手动混合帧先更新 cleanCanvas，再准备上层候选，沿用已提交纹理补齐顺延层。按当轮相位截止安排一次可打断的提交；Win7 Basic 按普通帧节拍。有画布与待更新层的 ULW 轮次将挂起读回损伤一并合成，一次物理提交后发布受理层的命中。编辑层在本轮墨迹呈现后不再追加一次提交。
+- 提供者从最高层向下查询成功提交的布局。认领接触后沿 Down 的票据交付 Move 和终态，墨迹准入只处理 Canvas 路由。路由跟踪用 tx、env、page、viewportRevision、generation 关联环境日志，contactGeneration 表示触点记录的代次。
+- 画布调试打开时，layers 汇总记录已提交块的创建、扩容与释放、cleanCanvas 生命周期、实际 Present1 和上层 Commit 调用，以及块光栅、整批工作耗时分档与最长顺延时间。输入到首个有墨迹提交的延迟沿用 RuntimeMetrics 的落笔样本。
+
+### 4. Validation & Error Matrix
+
+| 条件 | 可观察结果 |
+| --- | --- |
+| DComp 候选提交失败 | 保留上次提交的命中；重试重建批次，连续失败进入恢复 |
+| 手动输出提交失败 | 保留已提交纹理与命中，保留待修复的脏区 |
+| 上层隐藏或目标已退休 | 命中查询跳过不可见版本，失效的设备资源须重建 |
+| 单独上层提交 | 页面就绪、内容版本和整帧交接回执保持原值 |
+
+### 5. Good / Base / Bad Cases
+
+编辑块重画失败时，墨迹仍可用上次成功的编辑像素呈现。候选块已经画完只说明绘制成功，发布命中还须取得该批次的提交结果。
+
+### 6. Tests Required
+
+- Headless 的 LayerBatchPublishesOnlyOnAcceptance、ManualLayerDamageAndPublication、ManualCleanCanvasLifetime、LayerDiagnosticsTrackAcceptedTiles 与 RoutedShortTapAndDrag 分别验证版本发布、手动损伤、底图回收、生命周期计量与路由锁存。
+- `RunDraw3CompositionClockTests` 注入慢块与时钟，检查预留、50 ms 严格边界、下一轮发布、快照最新者胜及作废。
+- 产品自检 `--draw3-layers-test` 验证 DComp visual 顺序、手动像素、上层拒收重试及独立回执，并对 ULW 混合帧检查提交数与实际窗口更新调用数都只增加一次。真实 Win7 Aero 后端另行验证。
+
+### 7. Wrong vs Correct
+
+不能从画布 Present1 成功推断编辑的候选命中已经生效。形状编辑宿主通过 SyncCommitted 读取层自己的 committedRevision 后才发布布局。
+
+## Scenario: 画布缓存预算、档位与逐步回收（2026-12-04 第3步 S6）
+
+来源：任务 `12-02-step3-s6-cache-budget`（实测数据见其 `research/cache-measurements.md`）。“存储”页见 [settings-storage.md](settings-storage.md)，配置项见 [configuration-i18n-and-assets.md](configuration-i18n-and-assets.md)“画布缓存配置合同”。
+
+### 1. Scope / Trigger
+
+改动热前像池或合成缓存池的预算数值、档位解析与 `Auto` 判定、预算发布与生效、缩容回收、`Residency()` 计量、`[Draw3Diag][cache-budget]` 诊断，或驻留范围（预取、驻留判断、驱逐）时。
+
+### 2. Signatures
+
+- `Other.Config.cppm`（`Inkeys`）：`CanvasCacheTier { Auto=0, Low=1, Medium=2, High=3, Custom=4 }`；`CanvasCacheCustomLimits::{UndoMinMB, UndoMaxMB, CompositionMinMB, CompositionMaxMB}`；`CanvasCacheCustomValues{undoMB, compositionMB}`；`CanvasCacheDeviceInfo{optional physicalBytes, adapterBytes, primaryPixels; bool warp, win7}`；`CanvasCacheBudget{undoBytes, undoMaxEntries, compositionBytes}`；`constexpr ResolveCanvasCacheBudget(tier, custom, info) noexcept`。
+- 桥与宿主：`Bridge::CacheBudget{undoBytes, undoMaxEntries, compositionBytes}`（默认值 = 中档）、`Bridge::AppliedCacheBudget{budget, generation}`、`ProductState::cacheBudget`、`StateBridge::PublishCacheBudget(budget) -> bool`；`HostStartOptions::startupCacheBudget(IDXGIAdapter*, bool warp, bool win7)`、`Host::PublishCacheBudget(budget)`、`Host::CurrentCacheBudget()`；产品入口 `Draw3.Product.h` 的 `ApplyProductCacheBudget()`。
+- 控制器：`DrawingController::SetCacheBudget(Bridge::CacheBudget)`（合并入口）；`SetUndoCachePolicy`／`SetCompositionCachePolicy` 仍在，各自推进一次代次，产品不调用；观察者 `cacheBudgetApplied(void*, Bridge::AppliedCacheBudget)`。
+- 缓存：`InkHistoryGpuCache::{SetUndoPolicy, SetCompositionPolicy, NeedsBudgetReclaim, ReclaimOneBudgetSlot, Residency}`；`InkHistoryGpuResidency::{undoTargetBytes, compositionTargetBytes, undoRetiringBytes, compositionRetiringBytes, undoBytes, compositionBytes}`；`CacheBudgetDiagnostics::{Applied, Pending, AfterStep}`（控制器与基准共用）；`Draw3.CacheRetirement.h` 的 `CacheRetirement::{MarkPages, PrepareFreeSlots, Advance}`（两池与 headless 共用）。
+- 驻留：`ComputeRasterCacheBounds(viewport, width, height, margins = nullopt)`、`RasterCacheBounds{viewport, residency, ContainsTile(tile, tileSize)}`、`RasterResidencyMargins`。
+
+### 3. Contracts
+
+**档位与数值**：下表与 `Auto` 规则是 2026-12-04 依据单台设备（Windows 11 ARM64，Adreno X1-85 共享显存）实测的推荐值，用户尚未确认。调整时只改 `ResolveCanvasCacheBudget` 与 `CanvasCacheCustomLimits`，同步本节、headless 期望与基准。
+
+| 档位 | 热前像（字节／条数） | 合成缓存 |
+| --- | --- | --- |
+| Low | 32 MiB／10 条 | 96 MiB |
+| Medium（`default` 分支；与 `Bridge::CacheBudget`、`UndoCachePolicy`、`CompositionCachePolicy` 的默认值相同） | 64 MiB／20 条 | 192 MiB |
+| High | 128 MiB／40 条 | 384 MiB |
+| Custom | 用户 MiB 钳到 [8, 512]；条数 = `clamp((MiB × 20 + 32) / 64, 4, 128)`（四舍五入，与三档同比例） | 用户 MiB 钳到 [24, 1024] |
+
+- `Auto`：只有在非 Win7、非 WARP 且物理内存、适配器内存、主显示器像素三项都取得时才判定。物理内存 ≤ 4 GiB 或适配器内存 < 1 GiB → Low；物理内存 ≥ 16 GiB 且适配器内存 ≥ 4 GiB 且主显示器像素 ≥ 3840×2160 的九成 → High；其余 Medium。任一项缺失、Win7 或 WARP → Medium。
+- 设备信息来源：物理内存为 `GlobalMemoryStatusEx` 的 `ullTotalPhys`；适配器内存为 Host 实际适配器 `DXGI_ADAPTER_DESC` 的 `DedicatedVideoMemory + SharedSystemMemory`；主显示器像素来自 `EnumDisplaySettingsW(nullptr, ENUM_CURRENT_SETTINGS)`；Win7 指系统版本 ≤ 6.1。
+- 采集时机与线程：`StartProduct` 填入 `startupCacheBudget` 回调；Host 在启动调用线程上、图形设备就绪之后、输入初始化之前调用它一次（此时 GPU owner 正在等待，适配器有效），返回值由 Host 发布为首代预算。物理内存、适配器内存、像素数在进程内只采集一次（`std::call_once`），`warp` 在每次 Host 启动时按本次实际驱动更新。之后改档沿用缓存的设备信息，不重新查询。
+- `ResolveCanvasCacheBudget` 是 constexpr 纯函数，不读配置、不查设备；产品侧由 `Draw3.Product.cpp` 的 `ConfiguredCacheBudget()` 读取三项配置与缓存的设备信息后调用。
+
+**发布与生效**
+
+- 两池预算只作为一个 `Bridge::CacheBudget` 发布。`StateBridge::PublishCacheBudget` 在桥锁内比较，值相同返回 false 且不推进修订，不同则推进一次修订；`PublishState`（工具快照）保留已发布的 `cacheBudget`，不得覆盖。`Host::PublishCacheBudget` 只在发布成功时唤醒绘制线程。
+- Host 消费桥快照时调用 `DrawingController::SetCacheBudget`：在 `historyCachePolicyMutex_` 内同时写两池策略并推进一次 `historyCachePolicyGeneration_`，值相同不推进。新建 Controller 时 Host 用当前桥快照补齐初值。不得用两个单池 setter 发布两池（中间帧可能应用混合档位）。
+- 绘制线程在帧开始比较代次；变化时在同一帧对两池调用 `SetUndoPolicy`、`SetCompositionPolicy`，再 `CacheBudgetDiagnostics::Applied`，并经 `cacheBudgetApplied` 回执 `{budget, generation}`。`Run` 初始化缓存成功后也回执一次。`Host::CurrentCacheBudget()` 读回最后一次回执；Host 未运行时返回空值（`generation == 0`）。
+- 产品接线：启动经 `startupCacheBudget`；设置“存储”页写回三项配置后调用 `ApplyProductCacheBudget()`（持 `productMutex`；产品停止中或 Host 未运行时不发布），再排队写盘。改档无需重启。
+
+**预算生效与物理回收分开**
+
+- 生效：`SetUndoPolicy`／`SetCompositionPolicy` 只更新规划器目标（`SetTarget`）并重新标记待回收页，不同步淘汰、不分配替换纹理、不复制槽。新目标立即约束新分配：持有超过目标时，新的热前像采集与合成节点分配不成功，已有条目照常命中；归还借用（unpin）不触发整池同步裁剪。分配器经 `PrepareFreeSlots` 把待回收页的空槽排除在可分配范围之外，这些空槽只用于判断整页能否释放。
+- 选页规则（`MarkPages`）：槽容量由字节预算按每槽字节数换算（热前像在 `maxEntries == 0` 时为 0）；按物理页索引递增遍历，页的已分配槽数能放进剩余容量就保留并扣减，否则标记待回收。每次改档都按最新目标重新标记：扩容使原待回收页不再标记，即取消未完成的回收；回收中再次缩容按新目标继续。
+- `NeedsBudgetReclaim()` 为真的条件：热前像条目数超过 `maxEntries`、任一池有待回收页、或合成预建节点超过合成槽容量的 1/`kCompositionPrebuildSlotDivisor`（4）。`ReclaimOneBudgetSlot()` 每次只做一个物理动作，依次检查：
+  1. 热前像条目数超额：释放最久未用条目的一个槽，条目槽清空后移除条目。
+  2. 热前像待回收页：保留页有空槽时，把待回收页上最近使用条目的一个槽迁移过去；没有空槽时，淘汰该页上最久未用条目的一个槽；页上已无活槽时释放整页纹理（页项留作空洞）并按当前目标重新标记。
+  3. 合成预建节点超额：淘汰最久未用的预建节点。
+  4. 合成待回收页：迁移、淘汰、释放规则同第 2 步，迁移复制 Add 与 Retain 两张纹理的对应 slice。
+
+  迁移只改物理槽地址，节点键、代次与规划器逻辑槽不变。被淘汰的条目都可重建，只牺牲速度。
+- 安全点：存在合成借用（规划器 pin）或未提交的热前像时，整步推迟（返回 false），等借用结束或前像提交。
+- 调度：绘制线程每轮循环至多一步。回收未完成时普通驻留淘汰让出切片；空闲帧推进一步后回到循环入口重新检查输入；活动帧在没有待处理 Down 和画布命令时也推进一步，然后正常提交。单步工作量上限为一个槽的复制（热前像一个 64 KiB slice，合成 Add＋Retain 共 384 KiB）或一张空页的释放，不等待 GPU。
+- 回收全程不新分配页纹理。完成条件：两池都没有待回收页，且持有字节都不超过目标。
+
+**计量**：`Residency()` 分别给出 `undoTargetBytes`／`compositionTargetBytes`（当前策略字节预算，即“预算生效”）、`undoRetiringBytes`／`compositionRetiringBytes`（待回收页的已分配槽字节）、`undoBytes`／`compositionBytes`（仍持有的页纹理字节，空闲槽按整页计）。
+
+**诊断**：`[Draw3Diag][cache-budget]` 只在代次应用与回收完成时输出，不逐帧。
+
+- `phase=applied generation=<n> undoTarget=<B> undoRetiring=<B> undoHeld=<B> compositionTarget=<B> compositionRetiring=<B> compositionHeld=<B>`：每次应用新代次（含启动首代）一行，字节为应用时的 `Residency()`。
+- `phase=reclaimed`：同上字段，另加 `steps=<推进步数> elapsedMs=<从应用到完成的毫秒>`。只在该代次确有回收且完成时输出一行；被新代次取代的回收不报告完成，同一代次不重复报告。
+
+**驻留范围与白板边界**
+
+- `ComputeRasterCacheBounds` 的默认四向余量保持 1/4 视口（左右按宽、上下按高，设备像素）。白板虚拟边界 `kInkCanvasViewportLimitDip`（±1048576）限制的是视口原点；余量按原点到对应极限的剩余距离裁剪，使 `residency.left`、`residency.top` ≥ −limit，`residency.right` ≤ limit + 宽，`residency.bottom` ≤ limit + 高。可见矩形（`viewport`）不裁，原点等于 ±limit 时仍完整覆盖；被裁掉的只有预取余量。桌面与 PPT 视口恒为原点，不受影响。
+- 预取（预测预建与停下后补建的候选过滤、`cancelOutsidePrebuilds`、合成节点预建准入）、驻留判断（满池替换的范围内外）与驱逐（`EvictOutsideResidency`）都使用同一个 `RasterCacheBounds::ContainsTile`（半开区间，与 `RasterTileIntersects` 一致），不得在其中一处另算范围。可见优先级的瓦片不经此过滤。
+
+**已知事实**
+
+- 白板翻页，以及不保留合成缓存的文档槽切换（含 PPT 冷读），在装入新页时调用 `DiscardCompositionCache()`；重访页的历史领取新的瓦片代次，旧节点留着也不会命中。合成缓存只对同页操作（平移、撤回）有收益；PPT 同 lane 暖页保留合成池（`keepCompositionCache`）。
+- 热前像在常见情况下先受条数上限约束：1080p 全宽笔画每条约 1.6 MiB，20 条约 32 MiB；字节上限只对大面积笔画或 4K 起作用。
+
+### 4. Validation & Error Matrix
+
+| 条件 | 必须行为 |
+| --- | --- |
+| 设备信息任一项缺失、Win7 或 WARP | `Auto` 解析为 Medium |
+| 自定义值越界 | MiB 钳到上下限，条数钳到 [4, 128] |
+| 同值重复发布 | 桥修订与控制器代次都不推进 |
+| 工具快照 `PublishState` | 保留已发布的预算 |
+| 改档 | 同一帧应用两池，一次回执，`CurrentCacheBudget().generation` 加一 |
+| 缩容时有 pin 或未提交前像 | 回收推迟，不计步 |
+| 缩容未完成时扩容 | 取消回收，保留现有页 |
+| 回收中再次改档 | 按最新目标重新标记继续；旧代次不报告 `phase=reclaimed` |
+| 回收中新的热前像采集 | 不占用待回收页的空槽 |
+| 单页超预算且仍有活槽 | 逐槽淘汰到页空后释放 |
+| 视口原点 = ±limit | 可见矩形完整覆盖，余量不越过边界 |
+| Host 未运行 | `CurrentCacheBudget()` 为空值；`ApplyProductCacheBudget()` 不发布 |
+
+### 5. Good / Base / Bad Cases
+
+- Good：改档位数值只动 `ResolveCanvasCacheBudget`／`CanvasCacheCustomLimits`，设置页、配置读取与自检都引用这组常量。
+- Base：Medium 与此前的默认预算相同。
+- Bad：在 `Set*Policy` 里同步淘汰或分配替换页；分两次 setter 发布两池；预取用一套范围、驱逐用另一套；一次回收步处理多个槽。
+
+### 6. Tests Required
+
+- `InkeysHeadlessTests.exe --no-window`：`TestCanvasCacheTiers`（五档 × 设备组合、门槛两侧、缺项／WARP／Win7 回退、自定义端点与四舍五入）、`TestCanvasCacheConfig`（配置读写与钳制）、`TestCacheBudgetPublication`（单一修订、重复发布空转、工具快照保留预算）、`TestDeferredCacheTargets`（新目标立即约束新槽、归还借用不同步裁剪、热前像逐槽释放）、`TestBudgetPageRetirement`（借用推迟、每帧一个动作、扩容取消、热点插入不占待回收页、最后一张超预算页也能排空）、`TestRasterCacheResidency`（±limit 及附近四向裁剪、半开边界共用）、设置页 `CheckStoragePage`。
+- `Inkeys.exe --draw3-cache-budget-benchmark`（退出码 0 = 全部通过）：先跑五个场景 `whiteboard_flip`、`whiteboard_pan`、`ppt_flip`、`undo_across_clear`、`environment_roundtrip` 的内容校验与计量（预算组 0.5×／1×／2×／very_low；4K 只跑 1×；环境往返只跑 `product_default`），再跑三个预算阶段：
+  - `CheckProductBudgetPublication`：经 `StartProduct` 以 High 启动，改 Low、改 Custom、只改自定义 MB，各推进一个代次，经 `CurrentCacheBudget()` 读回。
+  - `CheckBudgetSlotLifetime`：pin 与未提交前像推迟、一步一槽、改档取代旧回收且不报告完成、扩容保留现有页、热点插入不回填待回收页、超预算页最终释放。
+  - `CheckBudgetReclaimFrames`：2×（= High）缩到 0.5×（= Low），逐帧写 `cache-reclaim-frames.csv`；收敛后无待回收、持有不超过目标、页纹理分配数不变；`phase=reclaimed` 缩容轮恰一次、等长基线轮零次。
+- 回收计时判据：单步直接计时取 99 分位，≤ 1 ms；整帧以缩容轮与等长 2× 基线轮的中位数对照，缩容中位数 ≤ 基线中位数 + 1 ms；最大值只打印。理由：单个样本受系统调度抢占影响（同一构建两次运行的单步最大值为 0.84 ms 与 20 ms）；两轮各约千帧的整帧 99 分位彼此可差 1.5 ms，分辨不出一个 1 ms 切片。
+- `Inkeys.exe --draw3-pan-shift-test`：三张双槽页缩到 5 槽目标时，两池先各持有 6 槽、各标记一页（待回收 2 槽字节）；16 步内回收完成，两池各剩 2 页／4 槽；`middle` 仍走 `composition_cache` 且整帧像素差异为 0，热前像粘贴逐行一致。逐项输出 `[Draw3.PanShiftTest] PASS|FAIL shrink <field>`。
+- `Inkeys.exe --config-boundary-test`：自定义上下限的读取钳制。
+
+### 7. Wrong vs Correct
+
+Wrong：改档后在绘制线程按新预算同步重排两池（帧尖峰、临时显存增长、释放的槽被下一帧立即占回）。
+
+Correct：新预算立即约束新分配，待回收页不再接收新条目，空闲与活动帧各至多推进一个槽，分别验收“预算生效”与“物理回收完成”。

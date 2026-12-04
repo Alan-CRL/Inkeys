@@ -29,6 +29,10 @@
   2. `ResolveMainBarBatch` → `ApplyMainBarButtonTargets`（含 `AnchorHiddenBarButton`，预览也用它为抓起项补锚点）→ `ApplyMainBarBodyTargets`（`mainButtonWidth = std::nullopt`，居中）→ 推进底板及本体的 `Bar::AdvanceButtonVisual`。底板与按钮沿用同一批次相位。
   3. `ApplyMainBarMoreTargets` → `PositionContentMore` → 推进 More 的进度和透明度、面板按钮、X 形状及 `AdvanceSvgVisual`；关闭动画时先把 More 进度和透明度同步到目标再定位。随后推进批次时间轴，更新几何与 `UpdateMainBarHoverHint`，提示显示时调用 `PositionMainBarHoverHint`。绘制共用 `DrawContentBody`、`DrawContentMore`、`DrawContentHint`。
 - 预览按钮为独立克隆（`state = &localState`、`clickFunc` 为空），自持布局、动画时钟、`UIRendering`、字号与格式缓存、光照及输入。沙盒默认 `IdtPen`／软笔，无画布、白板或放映会话。预览独占工具模式、More、属性面板开合及面板部件。笔型、颜色、粗细、形状页签/分类、橡皮尺寸/自动/手掌点击只改变沙盒。笔型切换后按笔族选粗细列表。【2026-12-01】预览面板只保留选择类点击：绘制面板的调色盘入口（Custom）可选中，选中时以主题强调色作为自定义色显示，不展开颜色选择；小三角（Adjust）只可拖动排序、点击无动作（无粗细滑条）；笔型展开箭头、批注/溢出帮助不响应（只作面板底板）。形状面板输入 `GeometryAttributeVisualInput::editorPreview = true`：不显示参数行与样式行，分类区高度与宽度取三个页签中最大的网格，切页时面板尺寸不变，只保留分类、页签与关闭按钮命中。橡皮面板不提供灵敏度菜单，自动粗细的小箭头并入自动粗细按钮的抓起/点击区。预览橡皮光标按出厂默认值初始化，清空在沙盒内为空操作。预览不派发真实画布或主栏动作，不固定形状，不读取实时笔宽/颜色/图形/橡皮偏好，不调用 `GetStateModeSnapshot()`。克隆后的 `ApplyStyle` 首帧直接初始化文字和图标。状态真正变化才用 `TransitionContent` 做淡出淡入。
+- 【2026-12-02 第3步 S5b】预览是主栏实例模型里的一个实例：`BarContentInstance` 内部持有一个预览策略的 `BarUISetClass`（`BarInstancePolicy::Preview()`：显示主按钮、自由布局、不可拖动、不可停靠、按页面裁剪、`actionsLive = false`），与桌面实例、白板实例共用同一套内容与面板代码。按钮目录、绘制器、帧目标、光照、More 与属性面板开合归该实例；拖放编辑、沙盒工具值与相机仍由组件页维护。提交端是 `PreviewSink`（`ExternalContextSink` 的派生，负责设置纹理的绘制批次）。
+  - `actionsLive = false` 时 `CanExecuteInputAction` 恒为假：预览里的任何动作都不调用产品函数、不操作真实画布。这是实例策略的保证，不依赖某个按钮的 `clickFunc` 是否为空。
+  - 预览实例的运行状态（按压、展开、面板、停靠、交互协程与邮箱）与桌面实例互不影响；UI3 主内容输入按 `MainContentKey` 分开注册，见 [ui3-layers.md](ui3-layers.md)。
+  - 生存期：实例随组件页的预览状态对象存在，离开页面时沿用原有的暂停行为，不销毁。
 - 沙盒的外部只读输入限于以下入口。
   - 设置宿主读取 `ReadBarLayout()`、`ReadPanelLayout()` 与组件目录，跟随已应用的 `sizeMode`，没有预览内换档。【2026-12-01】预览面板固定向上展开，不再读取实栏面板方向（`PreviewInputs::panelBelow` 已删除）。宿主把预览块上沿到正文窗口 `ClipRect` 上沿的像素写入 `PreviewInputs::overflowTop`。
   - 设置宿主调用 `ReadPenWidthContext()` 写入 `PreviewInputs::drawPenContext`，供共享粗细解析做设备、DPI 和像素尺寸换算。它不传笔型、来源、档位或当前笔宽。

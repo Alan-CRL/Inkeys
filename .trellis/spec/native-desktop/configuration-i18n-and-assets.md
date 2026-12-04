@@ -635,7 +635,7 @@ X(ConfigUploadMode::Upload, "ch", std::string, Channel, "LTS")  // Application.U
 
 ## 启动位置预设配置合同
 - UI.Bar.StartupPlacement 属于main.json，IdtAtomic<int>默认0；0居中底栏（向右展开）、1左下角主按钮、2右下角主按钮；2026-11-06 追加3居中底栏（向左展开）、4居中顶栏（向右展开）、5居中顶栏（向左展开）、6悬浮窗底栏居中，0..2 旧值含义不变。居中顶栏是展开的 Floating+Free 初始落点（上沿贴工作区上沿、水平居中），不引入顶栏模式或吸附。读盘仅接受JSON int/uint且isInt()可表示的0..6；浮点、超宽整数及其他类型直接回退0，不能先窄化后Normalize。NormalizeStartupPlacement统一非法回退0，Mini/正式UI使用同一冻结值。
-- 启动后位置位于“通用 → 位置”页的桌面场景分类，拆成“类型（居中底栏/居中顶栏/悬浮窗）+位置（底/顶栏：向右/向左展开；悬浮窗：左下角/右下角/底栏居中）”两个联动下拉，仍是同一个枚举（`StartupPlacementType/Position/FromSelection`）；不提供Preset导航页。同页 PPT/白板场景分类写 `UI.Bar.Workspace.{Ppt,Whiteboard}.AutoDockMask`（int，仅 0..15，默认1）与 `.Direction`（int 0..2，默认0），非法类型/越界回默认；复选框为 bit0 底栏（含居中）、bit1 底栏折叠、bit2 悬浮、bit3 悬浮折叠。进入策略见 rendering-and-ui.md 场景入口条目。旧deploy.json的Preset与画笔记忆继续退休，不恢复读写或旧条目；启动动画开关仍常规。
+- 启动后位置位于“通用 → 位置”页的桌面场景分类，拆成“类型（居中底栏/居中顶栏/悬浮窗）+位置（底/顶栏：向右/向左展开；悬浮窗：左下角/右下角/底栏居中）”两个联动下拉，仍是同一个枚举（`StartupPlacementType/Position/FromSelection`）；不提供Preset导航页。同页 PPT 场景分类写 `UI.Bar.Workspace.Ppt.AutoDockMask`（int，仅 0..15，默认1）与 `.Direction`（int 0..2，默认0），非法类型/越界回默认；复选框为 bit0 底栏（含居中）、bit1 底栏折叠、bit2 悬浮、bit3 悬浮折叠。进入策略见 rendering-and-ui.md 场景入口条目。【2026-12-02 第3步 S5f】白板的同类选项已删除（白板主栏固定为居中底栏、不可拖动，由白板实例策略决定）：`UI.Bar.Workspace.Whiteboard.{AutoDockMask, Direction}` 不再属于 schema，设置页不再有白板分组，i18n 键 `SettingsUI.Position.{WhiteboardSection, WhiteboardAutoDock, WhiteboardAutoDockE}` 已从 20 份语言文件删除。旧配置文件里的这两个键在加载时按未知键跳过（不报错、不迁移、不改写磁盘），下次保存时从 `UI.Bar.Workspace.Whiteboard` 中移除，同组其它未知键保留（`config_metadata_tests.cpp` 的旧白板停靠键读写回归）。旧deploy.json的Preset与画笔记忆继续退休，不恢复读写或旧条目；启动动画开关仍常规。
 - 下拉仅更新偏好并QueueConfigWrite冻结副本，明确下次启动生效，不触发本次Bar移动/折叠或锁内窗口同步。
 - 所有新标题/说明/三选项为zh-CN/zh-TW/en-US，通过i18n sync/check生成头与快照。
 - 新增导航必须检测整个侧栏与固定页脚/分隔线边界，不以单个新页面回放替代整体布局验证。
@@ -813,3 +813,15 @@ main.json 新增 `Experimental.Inkeys3.Draw3.InputMode`（`IdtAtomic<int>`，默
 ## 界面尺寸模式（小尺寸）
 
 - `Experimental.Inkeys3.UI3.SizeMode`（0 = 大尺寸默认，1 = 小尺寸，读入时校验）与 `StartupPreview.CachedStartupBarWidthDipCompact`（默认 352.5）。`UI.Bar.UseTaskbarHeightAsScaleBase` 默认改为 1（任务栏基础量，两档统一为 48 DIP）。设置项“界面尺寸”位于窗口和显示器 → 窗口 → 缩放分区首项。
+
+## 画布缓存配置合同（2026-12-04 第3步 S6）
+
+- 组：`Storage.CanvasCache`（NoUpload），三项均为 `IdtAtomic<int>`：
+  - `Tier`：`0 Auto | 1 Low | 2 Medium | 3 High | 4 Custom`（`Inkeys::CanvasCacheTier`），默认 `0`（Auto）。
+  - `CustomUndoMB`：热前像自定义容量（MiB），默认 64，范围 [8, 512]。
+  - `CustomCompositionMB`：合成缓存自定义容量（MiB），默认 192，范围 [24, 1024]。
+- 上下限只定义在 `Other.Config.cppm` 的 `CanvasCacheCustomLimits`；配置读取、“存储”页输入、`ResolveCanvasCacheBudget`、`--config-boundary-test` 与 headless 测试都引用这组常量，不得另写数字。数值是 2026-12-04 依据单台设备实测的推荐值，用户尚未确认。
+- 读取校验在 `Other.Config.cpp` 读取钩子：`Tier` 用 `ReadNarrowInt`，不在 0..4 时回默认；两项 MB 不是 JSON 整数时回默认，整数按原始宽度钳到上下限，超出有符号 64 位的无符号值取上限。不写迁移代码，旧配置缺项取默认。
+- 两项 MB 只在 `Tier == Custom` 时参与解析，其他档位下保留用户上次填写的值。
+- 档位到字节数、`Auto` 规则、发布到 Draw3 的路径见 [draw3-integration.md](draw3-integration.md)“画布缓存预算、档位与逐步回收”；设置页见 [settings-storage.md](settings-storage.md)。
+- i18n：`SettingsUI.Storage.{N, CacheSection, Tier.{N, Auto, Low, Medium, High, Custom}, Undo, Composition, E, Unit}` 共 12 键，20 语言齐全，经 `Scripts/i18n.ps1 sync/check` 生成头与 snapshot。

@@ -237,3 +237,65 @@ Wrong：RTS 回调栅格化，或 `Sample * opacity` 后再次乘 alpha。Correc
 Wrong：`if (!CanvasPanMode() || stateChanged) RequestDrawingCursorRender();`（按下书写时每次移动都打断帧节拍）。
 
 Correct：`stateChanged`/悬停 → `RequestDrawingCursorRender()`；按下纯移动 → 选项开（仅鼠标）则 `RequestDrawingCursorRender()`，否则 `RequestDrawingCursorRenderPaced()`；帧尾 `active.empty() && cursorContactPacingActive()` 时按帧截止等待。
+
+## Scenario: 光标层（2026-12-02 第3步 S3d）
+
+### 1. Scope / Trigger
+
+修改光标、激光笔尖、画布调试标记的绘制位置、提交节奏、容量规则，或白板窗口的光标呈现策略时适用。来源任务 `12-02-step3-s3-layered-composition`（S3d）。层模型与手动合成的合同见 `draw3-integration.md`“分层合成”场景。
+
+### 2. Signatures
+
+- 光标层：`LayerKind::Cursor`，位于目标层树最上。`buildDrawingCursorVisuals` 产出的每个可见光标、每个激光笔尖、每个调试标记各占一块（`LayerTile`）；`FrameOverlaySet` 仍是“本帧叠加物描述”。
+- `ResolveEraserCursorLayerCapacity(appearance, extent)`：橡皮块容量沿用精灵的 2 次幂档（`ResolveEraserCursorBakeShortSide`）。
+- 光标槽的 `Layers::LayerClock`（`Draw3.CompositionClock.h`）保存 nextDue、rateHz 与 active，按已提交帧计算下次悬停更新期限。
+- `CursorPresentation QueryProductCursorPresentation(bool mouseDragging) noexcept`（`Draw3.Product.h`）：返回画布光标／系统抓手张开／系统抓手握拳／系统默认（笔）／无（触摸）。线程安全，供白板窗口在光标刷新消息或 `WM_SETCURSOR` 中查询。
+- 诊断（画布调试开关下）：`[Draw3Diag][eraser-bake]`、`[Draw3Diag][eraser-composite]`、光标帧诊断（帧 QPC、输入 QPC、预测模式与点数、轨迹末端与笔尖坐标）。
+
+### 3. Contracts
+
+- **画在层里，不画进画布**：光标、激光笔尖、调试标记不再写入画布 backbuffer。激光轨迹、粒子、清屏碎裂仍是画布内容，绘制顺序不变。叠加物不进热前像、概览、页面历史。
+- **各块独立**：普通光标是固定小块；橡皮按 2 次幂档定容量，笔速橡皮在同档内只改偏移与重画，跨档才扩容；多指时每个接触一块，不求并集、不出现覆盖所有手指的大纹理。块内像素不变时只更新偏移。
+- **DirectComposition**：光标移动只改子 visual 偏移并 `Commit`，不重合成画布（纯光标帧的画布合成面积为 0）。平移规划（`CollectPanOverlayBounds`）与画布脏区收敛循环都不把光标当作不可滚动内容或需要补画的叠加物：光标可见时整数平移仍带滚动矩形提交；画布脏区落在光标正下方时，画布合成区域不因光标外扩，光标块不重画。
+- **Win7Dwm／ULW**：光标块经 `cleanCanvas` 手动合成；`cleanCanvas` 的分配、释放与提交规则见 `draw3-integration.md`。
+- **提交节奏**：本轮会提交画布帧（整帧、增量平移、可见画布脏区）时，光标块取最新位置随该帧一起暂存并提交，不受闸门限制——接触中的光标不落后于笔迹。只有“仅上层”的提交（悬停）受光标层时钟限制：每个显示刷新周期最多一次，过早到达的样本保留到期限再取最新位置；刷新率读不到时按 60 Hz。DComp 下 `Commit` 紧随 `Present1` 成功返回、在交接用的 `DwmFlush` 之前。
+- **回执不受上层影响**：仅上层的提交不推进页面就绪、选择态、内容 ready 回执；这些回执仍只由画布成功呈现驱动。桌面选择态清空本帧光标描述，上层全部隐藏。
+- **呈现策略**（按已提交目标、选择模式与有效 `CursorOwner()`）：桌面／PPT 绘制态为画布光标，桌面选择态无绘制光标；白板绘制态为画布光标（指针在控件上也显示，白板窗口隐藏系统光标）；白板移动模式光标层不画，改用系统光标——鼠标为抓手（悬停张开、拖动中握拳）、笔为系统默认、触摸无光标。RTS 的笔或触摸在没有原生输入消息的情况下接管光标来源时，已有的光标刷新消息会让窗口线程重新查询。
+- **橡皮跨档预烘焙**：下一档 ≥ 256 且绘制短边超过当前档位（进入 1.0×–1.25× 区间）时，在后台线程用同一个 `RasterizeEraserCursor` 准备下一档；跨过 1.25× 的那一帧结果已就绪则直接创建纹理（当帧不做 CPU 栅格化）；匹配的任务仍在运行时等待剩余计算；单样本直接跳档时同步生成。下一档 ≤ 128 保持同步烘焙。每个渲染器最多一个准备任务；未被使用的结果闲置 5 秒或外观／DPI／基准变化时释放；渲染器析构时工作线程已退出。预烘焙结果与同步烘焙逐字节一致。
+
+### 4. Validation & Error Matrix
+
+| 条件 | 必需结果 |
+|---|---|
+| DComp，光标悬停移动 | 只有上层 `Commit`；画布合成面积 0；每刷新周期至多一次提交 |
+| DComp，同一刷新周期内两个接触画布帧 | 第二次提交后光标块位置等于最新接触位置 |
+| DComp，光标可见时整数平移 | 带滚动矩形提交；传入平移规划的光标类叠加物面积为 0 |
+| DComp，光标正下方 1×1 画布脏区 | 画布合成面积 1；光标重画数 0；光标已提交版本不变 |
+| 两个分开的触摸点 | 两块互相独立的局部纹理，容量远小于两点间距 |
+| 光标块绘制失败 | 候选被拒收，已提交版本保留，下一轮重试 |
+| 桌面选择态 | 光标层为空；辅助输出读回不含上层 |
+| 橡皮 `40 → 40.01`（下一档 64） | 当帧同步得到 68×68 纹理（不走预烘焙） |
+| 橡皮进入区间后给足时间再跨到 ≥ 256 档 | 当帧同步栅格化次数不增加，纹理为新档 |
+| 橡皮直接跳档 | 当帧得到新档纹理，未命中计数 +1 |
+
+实测依据（Release|ARM64，Snapdragon X Elite，单次 CPU 栅格化含完整 mip 链）：256 → 512 圆形约 7 ms、矩形约 12 ms；512 → 1024 圆形约 28 ms、矩形约 45–57 ms；128 档及以下不足 2 ms。
+
+### 5. Good / Base / Bad Cases
+
+- Good：悬停移动只提交光标块偏移；书写时光标随画布帧一起提交。
+- Base：Win7Dwm／ULW 下光标与画布在一次提交里合成，外观与改动前一致。
+- Bad：让光标重新参与画布脏区收敛或平移的不可滚动集合；用刷新闸门限制接触帧的光标；仅上层的提交推进页面或选择态回执；为多指光标求并集纹理。
+
+### 6. Tests Required
+
+- `Inkeys.exe --draw3-layers-test`：三路后端的光标像素与旧画法对照（Win7Dwm 在非 Win7 机器上 SKIP，由 ULW 覆盖）；DComp 真实绘制循环（`RunHiddenCursorLayerFrameTest`）覆盖上表中 DComp 各行；显隐释放、失败重试、交接回执。
+- `Inkeys.exe --draw3-renderer-upload-test`：`ValidateEraserCursorPreparation`（预烘焙命中、跳档未命中、外观变化丢弃、析构后线程退出、各级 mip 逐字节一致）与既有跨档断言。
+- `InkeysHeadlessTests.exe --no-window`：`TestCursorPresentation`（目标 × 模式 × 输入来源全组合）、`TestEraserCursorLayerCapacity`、刷新闸门用例。
+- 像素对照夹具注意：主 ULW 输出带命中底层 alpha（α ≤ 127 时 +1），参照要按同一公式换算；同一图元画进块纹理与整张画布，在恰为半覆盖的像素上可能有 1 LSB 的舍入差，夹具边缘避开半像素。
+- 实机（最终集成）：书写时光标与笔迹的相对时序；Release 下预烘焙命中率；激光书写抽动的数据采集（`Drawing.InkPredictionMode` 0／1／2 对照）。
+
+### 7. Wrong vs Correct
+
+Wrong：`stageCursor = cursor.clock.Due(now)`（接触帧也被闸门拦住，同一周期内第二个画布帧带着旧光标位置上屏）。
+
+Correct：先确定本轮画布脏区；有画布帧则暂存最新光标并随帧提交，只有仅上层的提交才检查 `cursor.clock.Due(now)`。

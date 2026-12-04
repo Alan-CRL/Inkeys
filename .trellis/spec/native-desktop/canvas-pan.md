@@ -2,7 +2,7 @@
 
 ## 1. Scope / Trigger
 
-适用于Draw3白板Selection移动模式的MouseLeft、Touch、Pen/PenTail。接触输入保留已修复的连续手势正确性和呈现节拍；Surface Pro 11触摸正常不表示旧距离/时长最优。2026-11-13收尾移除未被产品使用的Chromium参考估速器与PhysicsBased/Legacy曲线，当前只保留可靠尾段估速和向量摩擦。2026-11-12起PTP双指扩展曾整体停用，2026-11-20第4步起改为按实际后端启用（见下文“配置与按后端启用的触控板入口”）；以下为当时原因：本机探针证明RTS与DM在同一HWND的Activate/Enable存在输入委托冲突，独立DM HWND也无法跨窗SetContact；因此RTS实际后端时`TouchpadNavigationOwner::Initialize`仍必须在任何COM/Activate之前返回，不得只Disable viewport或盲目重建RTS；下文DM细则只在实际WM_POINTER后端时生效，真机能力待验收。2026-11-13起接入可信物理尺度及设备profile；触控板按压拖动独立识别、绘制模式漫游和缩放继续延后。绘制latest mailbox、页面存储、Freeze/背景与呈现树保持。
+适用于Draw3白板Selection移动模式的MouseLeft、Touch、Pen/PenTail。接触输入保留已修复的连续手势正确性和呈现节拍；Surface Pro 11触摸正常不表示旧距离/时长最优。2026-11-13收尾移除未被产品使用的Chromium参考估速器与PhysicsBased/Legacy曲线，当前只保留可靠尾段估速和向量摩擦。2026-11-12起PTP双指扩展曾整体停用，2026-11-20第4步起改为按实际后端启用（见下文“配置与按后端启用的触控板入口”）；以下为当时原因：本机探针证明RTS与DM在同一HWND的Activate/Enable存在输入委托冲突，独立DM HWND也无法跨窗SetContact；因此RTS实际后端时`TouchpadNavigationOwner::Initialize`仍必须在任何COM/Activate之前返回，不得只Disable viewport或盲目重建RTS；下文DM细则只在实际WM_POINTER后端时生效，真机能力待验收。2026-11-13起接入可信物理尺度及设备profile；触控板按压拖动独立识别、绘制模式漫游和缩放继续延后。绘制latest mailbox、页面存储与呈现树保持；当时由 Freeze 窗口绘制的白板背景已于 2026-12-03 改为 Draw3 背景栈（见文末“平移与白板背景、白板呈现链”）。
 
 ## 2. Signatures
 
@@ -194,3 +194,23 @@ Correct：有序Down唯一准入、逐段canonical DIP；重复帧在Drain前no-
 - 同一白板内切换选择模式不停止平移：惯性滑完，按住的平移触点保持到松手；新模式下合法绘制 Down 仍立即停止；离开白板工作区仍立即停止。触控板原生惯性离开移动模式时仍取消。
 - 平移中可见区有缺块时：本帧整数视口未变（按住不动）或约 100 ms 未补可见块，保底补一块，避免高单块耗时使预算长期为零。
 - 平移后撤回、重做可命中热前像（细节见 `draw3-integration.md` 的 C2c 场景）。
+
+## 平移与光标层（2026-12-02 第3步 S3d）
+
+- DirectComposition 下光标、激光笔尖、调试标记在独立的层块里，不属于平移时“不可滚动的画布内容”：平移规划不再登记它们，光标可见时整数平移仍带滚动矩形提交，不会因光标把增量平移拖回补画。激光轨迹、粒子、清屏碎裂、活动笔画层（L0／L1 的算子内容范围）仍按原规则登记。
+- Win7Dwm 与 ULW 没有滚动呈现，光标经 `cleanCanvas` 手动合成，规则不变。
+- 白板移动模式下光标层不画，使用系统光标（鼠标抓手、笔系统默认、触摸无光标），见 `draw3-cursors.md`“光标层”场景。
+
+## 平移与白板背景、白板呈现链（2026-12-03 第3步 S4）
+
+来源：任务 `12-02-step3-s4-whiteboard-window`。
+
+- 白板背景（底色、点阵、网格）与墨迹在同一窗口、同一视口、同一帧合成，见 `whiteboard.md`“白板背景栈与同帧合成”。平移时背景不再滞后于墨迹，也不存在向其他窗口或线程发布视口的通道。
+- 图案使用解析抗锯齿，对整数视口平移逐像素不变，见 `shaders/cpu-gpu-contracts.md`“Whiteboard Background Under Pass”。白板图案开启时，DirectComposition 路径的平移规划不因图案退回整帧：整数平移仍带滚动矩形提交，露出的条带按世界坐标重画背景与墨迹，滚动帧占比不因图案下降。
+- 白板的 HWND flip 回退链与 Win7 `SEQUENTIAL` 链不用滚动矩形，平移整帧。这两条链只要求像素正确，不断言滚动增量。
+- 活动墨迹的算子内容范围（L0／L1）仍要登记给平移规划：直接滚动的旧笔缘与在新视口重画的笔缘在边缘像素上不相同。自检夹具须经生产的 `CollectPanOverlayBounds` 登记这些范围，再比较“滚动复用加露出条带”与“同一视口完整重画”。
+- 验证：`Inkeys.exe --draw3-whiteboard-window-test` 的 `integer viewport translation is scrollable at each limit`、`only DComp moving frames submit a scroll rectangle`、`pattern retains DComp scroll frame ratio`、`restored marker stays on same world grid line through drag, coast, settle and page flip`；回归 `--draw3-pan-scroll-swapchain-test`。HWND flip 回退与 Win7 链的实机观感未验证。
+
+## 平移与缓存驻留边界（2026-12-04 第3步 S6）
+
+- 平移的预测预建、停下后补建与驻留淘汰共用 `RasterCacheBounds::ContainsTile`；视口原点贴近白板虚拟边界（±1048576）时只裁掉越界一侧的预取余量，可见范围始终完整覆盖。细节与缓存预算见 `draw3-integration.md`“画布缓存预算、档位与逐步回收”。

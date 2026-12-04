@@ -56,7 +56,7 @@ UI3 基础模块的命名空间统一为 `Inkeys::UI::UI3`。文件名 `UI3.<Nam
 
 | 分区 | 层 | 内容 |
 | --- | --- | --- |
-| `:Primitive`、`:Format`、`:Theme`、`:Envelope` | L1 | 图元、DWrite 格式缓存、主题（产品绑定主题状态来源 `SetThemeStyleSource`，UI3 查询时实时读取；状态变化在查询路径上经边沿闩锁通知订阅者）、图元可视包络 |
+| `:Primitive`、`:Format`、`:Theme`、`:Envelope` | L1 | 图元、DWrite 格式缓存、主题（产品绑定主题状态来源 `SetThemeStyleSource`，UI3 查询时实时读取；`ScopedThemeStyle` 在当前线程的作用域内覆盖该来源；状态变化在查询路径上经边沿闩锁通知订阅者）、图元可视包络 |
 | `:Renderer` | L1 | 内容绘制器 `UIRendering`：设备相关缓存与内容绘制；不拥有目标、不 Begin/End |
 | `:Button` | L2 | `ButtonClass` 与标准按钮的配置、推进、命中、绘制入口；固定按钮入口与扩展内容合同 |
 | `:VisualDirtySampler` | L2 | 标准图元、按钮、固定按钮的登记表采样器与可见性门槛（与绘制门槛一致） |
@@ -120,8 +120,10 @@ bool RegisterInteractionSurface(HWND, uint64_t generation, SurfaceInputHandler, 
     SurfaceInputCancel, void* context, bool nativeWindow = true, uint64_t contentInstance = 0);
 void UnregisterInteractionSurface(HWND, uint64_t contentInstance = 0);
 bool SubmitSurfaceInput(const SurfaceInputEvent&);
-bool RegisterMainContentHandler(const MainContentHandler&);
-bool SubmitMainContentInput(std::shared_ptr<void> payload, MainContentCoalesce, MainContentAdmit);
+struct MainContentKey { uintptr_t hostId = 0; uint64_t contentInstance = 0; };   // 缺省键 = 桌面主内容
+bool RegisterMainContentHandler(const MainContentHandler&, MainContentKey key = {}, std::shared_ptr<void> context = {});
+void UnregisterMainContentHandler(MainContentKey key = {}) noexcept;
+bool SubmitMainContentInput(std::shared_ptr<void> payload, MainContentCoalesce, MainContentAdmit, MainContentKey key = {});
 bool BeginInteractionWorker() noexcept;  void EndInteractionWorker() noexcept;
 steady_clock::time_point PumpInteractionWorker(void* mainContext, steady_clock::time_point now);
 void WaitInteractionInput(steady_clock::time_point deadline, uint64_t observed);
@@ -136,8 +138,11 @@ void WaitInteractionInput(steady_clock::time_point deadline, uint64_t observed);
 - **成功判定归宿主**：事务只如实返回四步结果。只有 `PixelsCommitted()` 且宿主自己的后续步骤（窗口几何交接、回执核对等）成功，宿主才可以消费脏区、发布命中与已呈现范围。失败时保留旧的成功快照并保留全脏重试。
 - **视口裁剪**：内容绘制不保证自己限制在视口内（柔和阴影会画到视口之外）。位图形态由帧目标的脏区裁剪保证；`ExternalContext` 若 `SetExternalDirtyClipEnabled(false)`，宿主必须自己裁到视口。
 - **内容绘制入口不认识宿主**：一段内容（例：主栏的 `DrawMainBarContent`）只依赖传入的绘制器、设备上下文、`FrameCoordinateMapping` 和本帧状态，不读窗口句柄、不读某个特定帧目标的成员、不依赖 GDI 兼容标志。
-- **输入**：一个有界邮箱、一个输入 owner。表面事件与宿主主内容的消息共用同一 FIFO，保序、每批最多 32 条、溢出即取消全部已准入的捕获。表面注册键是「HWND + 内容实例」（今天全部调用方的内容实例为 0）；同键的新注册使旧注册失效。主内容消息在 UI3 里是不透明载荷（`shared_ptr<void>`），合并与准入由宿主回调在邮箱锁内判定，只在相邻两条都是主内容消息时才询问合并。生产输入循环留在宿主线程，所有权、等待与泵由 `:HostInput` 提供。
+- **输入**：一个有界邮箱、一个输入 owner。表面事件与宿主主内容的消息共用同一 FIFO，保序、每批最多 32 条、溢出即取消全部已准入的捕获。表面注册键是「HWND + 内容实例」；同键的新注册使旧注册失效。主内容消息在 UI3 里是不透明载荷（`shared_ptr<void>`），合并与准入由宿主回调在邮箱锁内判定，只在相邻两条都是主内容消息时才询问合并。生产输入循环留在宿主线程，所有权、等待与泵由 `:HostInput` 提供。
+- **多个主内容实例**：主内容处理器按 `MainContentKey{hostId, contentInstance}` 注册，同一时刻允许多个活动（桌面主栏、白板主栏、设置预览各一个）。缺省键（桌面）与表面事件共用上面那条 FIFO；其余键各有自己的邮箱、续接上下文（注册时交来的 `context`）与截止时间，由同一个输入 owner 在每轮泵里依次轮询（`pollInstance`），单个实例每轮最多续接 32 次，不让一个实例饿死其它实例。注销某个键只取消该键的捕获与在途输入，不影响其它键。自带已路由邮箱的实例（白板主栏：Down 时预留 Down 与终态槽、只合并 Move）由 `pollInstance` 直接从该邮箱续接，不经 `SubmitMainContentInput` 二次入队，以免失去预留。
+- **几何工厂来源**：几何、描边样式等与工厂绑定的 D2D 资源一律从**实际绘制的设备上下文**取工厂（`UIRendering::ContextFactory(context)`），不使用进程级共享工厂。同一份内容可能被画进 UI3 自己的设备，也可能画进宿主提供的外部上下文（Draw3 的 D2D）；两者工厂不同，混用会得到 `D2DERR_WRONG_FACTORY`。几何缓存按「工厂 + 设备代次」判旧；Draw3 的 D2D 代次最高位恒为 1，与 UI3 的代次（低 63 位）不相交，换上下文时缓存必然失效。SVG／PNG 位图缓存在代次不同时先清再上传。
 - **面板输入归属**：面板登记进 `PanelStack`；点落在谁的已呈现范围内、谁在前，由叠层统一裁决。面板的已呈现范围与成员命中快照在同一把锁内一起提交和读取。
+- **主题来源与多实例**：进程级主题来源（`UI3.Theme.cpp` 的 `themeStyleSource`）只绑定桌面主栏实例的 `barStyle`（`Bar.Initialization.cpp`，仅 `GdiCompatibleBitmap` 目标），外部上下文实例不得改绑。其它实例（白板主栏与白板翻页）在自己的绘制作用域内用 `ScopedThemeStyle`（线程局部，按作用域恢复）提供本批的深浅色与透明度；同一批里的所有块使用同一份值。合同见 [whiteboard.md](whiteboard.md)“白板控件层、D10 布局与外观”3.5。
 
 ### 4.3 Validation & Error Matrix
 
@@ -152,7 +157,9 @@ void WaitInteractionInput(steady_clock::time_point deadline, uint64_t observed);
 | `EndDraw` 返回 `D2DERR_RECREATE_TARGET` | 宿主丢弃本地帧目标（`Discard`）；共享设备丢失另经 RenderPipeline 上报，两者分开处理 |
 | 表面事件的注册代次与当前注册不符、或没有活动注册 | 丢弃该事件；诊断开启时经宿主登记的诊断出口输出 |
 | 输入邮箱溢出 | 清空在途输入、建立取消屏障、先取消主内容捕获再取消表面捕获；记一次 Warn |
-| 已有主内容处理器或缺少必需回调时 `RegisterMainContentHandler` | 返回 `false` |
+| 同一个 `MainContentKey` 已有处理器、或缺少必需回调时 `RegisterMainContentHandler` | 返回 `false`；其它键的注册不受影响 |
+| `SubmitMainContentInput` 用非缺省键，而该键没有活动注册，或该实例自带已路由邮箱（由 `pollInstance` 直接续接，不接受二次入队） | 返回 `false`，载荷丢弃 |
+| 把一个工厂创建的几何画进另一个工厂的上下文 | 禁止；一律经 `ContextFactory(context)` 取工厂（全仓不再有 `GetGeometryFactory`／`SharedD2DFactory`） |
 
 ### 4.4 Good / Base / Bad Cases
 
@@ -166,7 +173,8 @@ void WaitInteractionInput(steady_clock::time_point deadline, uint64_t observed);
 | --- | --- |
 | `Inkeys.exe --ui3-host-offscreen-test`（`Bar.Host.Test.cpp`，不创建窗口） | 同一帧主栏内容画进普通位图目标、外部上下文（两种裁剪方式），与 GDI 兼容路径逐字节相同；视口外全透明；连续多帧不漂移；丢弃目标后绘制器清缓存并能重建；`transaction-unwind.*`：四种抛出点之后下一帧四步全部成功；`log.*`：UI3 生命周期记录落盘 |
 | `Inkeys.exe --ui3-golden-dump <目录>` | 35 个场景的 BGRA 与基线逐字节相同（纯迁移类改动必须保持） |
-| `Inkeys.exe --ui3-input-worker-test` | 生产邮箱、派发、续接、截止时间、取消 |
+| `Inkeys.exe --ui3-input-worker-test` | 生产邮箱、派发、续接、截止时间、取消；多个主内容键并存时互不影响（按压、展开、面板）、两实例交错输入与同号触点、注销一个键时另一个键的手势继续 |
+| `Inkeys.exe --draw3-renderer-pixel-test`（WARP）与 `--draw3-renderer-pixel-test-hardware` 的 `[Draw3D2D]` | 同一段 UI3 内容画进 Draw3 的 D2D 上下文，与同一适配器上独立设备的参照逐像素相等；换上下文后几何缓存重建 |
 | `InkeysHeadlessTests.exe --no-window` | `Interaction`、`Progress`、`ListLayout`、`PanelStack`、`FramePacing` 等独立模块的单元测试 |
 
 所有 `Inkeys.exe --…-test` 入口都在产品的日志启动点之前返回。需要核对日志落盘的入口自己开测试专用日志会话：`--ui3-host-offscreen-test` 把 `Inkeys::Log::Start` 的根目录指向隔离目录 `Build/ui3-host/runtime-config/`，结束前 `FlushAndStop` 并断言 `[UI3]` 的 `frame target recreated / attached / discarded` 各至少出现一次（`log.session`、`log.ui3-frame-target-lifecycle`）。日志入口非阻塞、可能丢弃，断言只要求「至少一次」，不核对条数。其余入口不启动日志，其日志调用为空操作。

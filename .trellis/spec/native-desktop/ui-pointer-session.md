@@ -301,3 +301,51 @@ Wrong：RegisterTouchWindow后输出GetLastError但不看BOOL；GetPointerInfo�
 
 Wrong：为让设置支持触摸把 `TargetCount` 改成 6 并登记设置 HWND。Correct：共享 `DecodePointer` 规则，设置在自己的线程用本地路由，消费者为 ImGui IO。
 
+## 场景：白板控件的接触路由（2026-12-04）
+
+### 1. Scope / Trigger
+
+白板窗口统一接收触摸、笔与鼠标，主栏、弹出面板与左右翻页没有自己的 HWND，接触在 Draw3 绘制线程按已受理的控件层命中分派。任务依据：`.trellis/tasks/12-02-step3-s5-whiteboard-controls/`（S5e）。修改 `Draw3.WhiteboardControlsHost.cpp` 的 `IInputHitProvider` 实现、`Bar.RoutedInput.h` 的已路由邮箱、白板窗口的鼠标捕获与取消消息（`Draw3.WindowControl.cpp`），或控件悬停分发时适用。控件层本身与命中受理见 [whiteboard.md](whiteboard.md)“白板控件层、D10 布局与外观”，层树路由见 [draw3-integration.md](draw3-integration.md)“分层合成”。
+
+### 2. Signatures
+
+- `WhiteboardControlsHost::State` 实现 `IInputHitProvider::{HitTest, RejectWithdrawn, NavigationHitTest, TryReserve, Deliver, Cancel, AwaitCancellations, ReclaimCancelled, Hover}`，以 `LayerKind::Controls` 注册到白板目标的 `TargetInputRouter`。认领值 `claim`：1 主栏实例，2 左翻页，3 右翻页。
+- `Bar::Input::RoutedInputMailbox<Action, 512, Frame>::{Push, CancelContacts, Pop, ConfirmWorkerTurn, AwaitCancels}`、`RoutedBarCapture`、`BarPointerInput{sample, layoutPoint, captureToken}`、`BarActionContactCurrent`。
+
+### 3. Contracts
+
+- 归属：`TargetInputRouter::RouteDown` 从最高层向下询问，白板目标的顺序是光标层之下的控件层（主栏实例 → 左翻页 → 右翻页）→ 形状编辑层 → 画布。归属在绘制线程消费 Down 时只判定一次，之后的 Move 与终态按 Down 的 owner 交付，不重新查询。墨迹准入、掌触与平移判定只处理归画布的 Down；首指按住控件时，落在画布上的另一根手指照常书写（`first touch drags a toolbar slider while the second starts a separate canvas stroke`）。
+- 命中只读已受理版本：控件层不可见、已撤下或未受理当前修订时不认领；仍落在上次已受理命中范围内的 Down 拒收到终态（`RejectWithdrawn`），不落到画布。
+- 主栏：认领 Down 时 `TryReserve` 把 Down 原子写入实例邮箱，同时预留一个终态槽，邮箱满或已有捕获时不认领。Move 只与相邻 Move 合并，Up／Cancel 用预留槽，不丢失。坐标按已受理帧的平移换算到布局坐标。业务动作执行时用 `BarActionContactCurrent` 核对原始接触，触点号复用不继承旧动作。
+- 翻页：绘制线程直接调用 `WhiteboardPages::PointerDown/Move/Up/Cancel`，坐标用已受理帧的屏幕原点；Up 触发的动作绑定按下时已受理的页代次与页号。
+- 鼠标：白板窗口持有原生鼠标捕获；失去捕获、`WM_CANCELMODE`、失去焦点与 `WM_ACTIVATE` 失活转成所属控件的 Cancel，清除按压状态。无按键悬停按已受理布局单独命中并交付给对应控件；无票据的鼠标 Move 只在邮箱无捕获时入队，不占预留槽。
+- 注销与冻结：先对已认领接触交付 Cancel，等 worker 确认取消（`AwaitCancels`）后才退休邮箱。
+
+### 4. Validation & Error Matrix
+
+| 条件 | 必须行为 |
+| --- | --- |
+| Down 落在已受理的控件命中内 | 控件认领，不落墨 |
+| Down 落在画布 | 走画布准入与平移判定，不触发控件 |
+| 控件已撤下、新版本尚未受理 | 原命中区域拒收到终态 |
+| 主栏邮箱满 | 不认领该 Down |
+| 排队中的 Down 之后主栏布局变化 | 按入队时已受理的几何派发 |
+| 白板失去捕获或失活 | 所属控件收到 Cancel，按压清零 |
+
+### 5. Good / Base / Bad Cases
+
+- Good：一指拖动主栏滑轨，另一指在画布上书写，两者互不干扰。
+- Base：鼠标悬停主栏按钮显示悬停反馈，移出后清除。
+- Bad：Move 期间重新查询层树改派接触；把正在绘制的候选命中当作可路由命中；用拒收观察通道代替“已路由”交付。
+
+### 6. Tests Required
+
+- `InkeysHeadlessTests.exe --no-window`：`draw3_environment_tests.cpp` 的 `RoutedHoverAndWithdrawnContacts`、`RoutedControlAndCanvasContactsKeepTheirDownOwner`、`RoutedTouchCursorLifecycle`、`RoutedMailboxKeepsPublishedHitFrame`、`RoutedActionRequiresOriginalContact`。
+- `Inkeys.exe --ui3-host-offscreen-test`：`bar.routed.queued-down-keeps-presented-frame-after-later-fold`。
+- `Inkeys.exe --draw3-whiteboard-window-test`：`routed mouse Down captures the whiteboard and presses the slider`、`drawing cursor remains visible above a committed toolbar button` 等控件路由阶段。该自检开真实窗口并抢前台，不能在用户使用电脑时循环运行。
+- 实机：RTS 与 WM_POINTER 后端、红外屏、副屏边缘的控件路由未实机验证。
+
+### 7. Wrong vs Correct
+
+Wrong：控件区接触先交给画布，再由画布判断是否转给主栏。Correct：Down 时按已受理的控件层命中一次性决定归属，控件区接触从不进入墨迹准入。
+

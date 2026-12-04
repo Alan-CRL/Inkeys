@@ -33,7 +33,7 @@ namespace Inkeys::Log {
 enum class Level : std::uint8_t { Debug, Info, Warn, Error, Critical };
 enum class Threshold : std::uint8_t { Debug, Info, Warn, Error, Off };
 enum class Module : std::uint8_t { Main, Launch, Config, I18n, Window, UI3, Bar, Setting, Whiteboard,
-    PageControl, SelectionOverlay, Freeze, Magnifier, Ppt, PptCOM, Draw3, Input, Haptics, Update,
+    PageControl, Magnifier, Ppt, PptCOM, Draw3, Input, Haptics, Update,
     Plugin, State, Shutdown, Logging, UInk, Count };   // UInk：2026-11-26 墨迹存储读写（见 uink-storage.md）
 enum class Channel : std::uint8_t { TouchArea, PptCOM, Draw3, Haptics, Cursor, CanvasPan, ContactArea, InputTrace, Count }; // 2026-11-30 C2.1/C2.2 新增触摸面积回报、输入报点与断触接续
 
@@ -59,6 +59,12 @@ std::wstring Directory();
 - 会话头（纯文本，文件最前）：时间与时区、edition/version、`build=Release|Dev`（按 `IDT_RELEASE`，项目 Debug 配置不定义 `_DEBUG`）、架构、系统版本、pid、userId、路径、启动状态；`ApplyConfig` 再写一行不受阈值影响的 `session.config threshold=… channels=… retention.days=… retention.maxMB=…`。
 - 同步：两块 2 MiB 静态缓冲，SRWLock 只保护容量检查与 memcpy；唯一写线程交换缓冲后在锁外经 `spdlog::sinks::basic_file_sink_st` 写文件。Debug/Info 只用前 75%，Warn+ 可用全部。Warn+ 立即落盘，其余距上次落盘 1 s 内落盘。
 - `Module::UInk`（2026-11-26）：墨迹存储由 L4 worker 在服务锁外输出，每次实际读盘一行 `[UInkRead]`、写入失败/降级 `[UInkWrite]`、读盘前失败 `[UInkQueue]`、整理 `[UInkCompact]`；先查 `Enabled`、只记文件名、计数取 L1 汇总；格式化异常调用 `RecordDropped`。判级与字段见 [uink-storage.md](uink-storage.md)。新增模块须同步 `Log.h` 枚举与 `Log.cpp` 名称表（`static_assert` 校验）；模型器测试工程中引用 `Log.h` 的源文件需单文件 `/utf-8`。
+- `Module::Window` 的 `[WindowTopmost]` 由窗口 owner 线程按根角色和触发原因维护边沿。字段为 `result`、`error`、`env`（`desktop/ppt/whiteboard/overlay`）、`rootRole`、`hwnd`、`generation`、`trigger`、`after`（`TOPMOST/NOTOPMOST`）、`flags`、`tx`（未传为 0）与 `reason`。首次失败、错误码或结果变化后的失败为 Warn，错误码在原生调用线程立即保存。上一次结果为失败且本次成功时记一次 Info 恢复。暂停、无根、过期或环境未活动仅在未执行原因变化时记 Debug。异步入队和普通成功不输出此标签。异步请求到期走 `stale` 边沿，跳过原生调用。信箱预检发现旧请求已被取代且尚未到期时，直接丢弃该请求。
+- `Module::Draw3` 的 `[Draw3Diag][environment]` 每次换目标事务终止时一行，通常为 Info。耗时超过 300 ms 或有完整帧但确认超时为 Warn。公共字段 `tx`、`page`（从 1 起，0 表示尚无页）、`viewportRevision`、`generation`（呈现目标代次）记录候选场景。业务字段 `from`、`to`（`desktop/ppt/whiteboard`）、`targetChanged`（0/1）、`kind`（`transparentOverlay/opaqueWindow`）、`hwnd`（主目标，十六进制）、`phase`（终止前最后到达的正向阶段 `T0` 至 `T5b`）、`confirm`（`confirmed/timedout/failed`）、`released={surface,sizeBytes,undoBytes,compositionBytes,overviewBytes,pendingRetire}`（字节数与待退休标志）、`vramMiB={before,after}`（不可用为 `n/a`）、`elapsedMs`、`result`（`committed/rolledBackA/rolledBackB/rolledBackC/safeFailure`）。DComp 待退休状态取提交时快照，后续退休重试沿用原事件。
+- `targetChanged=0` 的环境换槽事件取文档换槽完成点，`tx=0`、`phase=T5b`、`confirm=confirmed` 表示换槽已应用，实际就绪仍由既有帧回执给出。`released` 保留尺寸与内容缓存字节字段，主目标与呈现会话复用。
+- `[WhiteboardControls][route]`（`Draw3.WhiteboardControlsHost.cpp`，S5f-2b）：白板控件的三种路由异常 `reason=hit-snapshot-missing|instance-not-ready|mailbox-reservation` 各用一个 `Bar::BarRouteLogState` 维护边沿，首次失败 Warn、持续不重复、恢复 Info（`result=failed|recovered`），字段为实例前缀（`FormatBarLogPrefix`，如 `instance=whiteboard env=whiteboard`）、`tx`（只在环境事务回调内取得，否则为 0）与 `scene`。只在实际 Down（`ObserveRouteAvailability`、`TryReserve` 的首个 Down 预留）、worker 注册失败与批次受理处观察失败；解冻（`Resume`）时 worker 尚未发布首份快照是正常过渡，只记恢复不记失败（否则每次正常进入白板都会多一条 Warn），不得放到逐帧、逐包、悬停或命中查询路径上。白板窗口目标（`TargetPresentationKind::OpaqueWindow`）的呈现初始化、图层提交（成功受理前只记一次）、运行期设备故障、控件光栅化失败与路由取消超时日志都带同一前缀（`Bar::FormatWhiteboardBarFault`），桌面目标保持原写法；“控件已绘制”不能当作系统实际命中写日志。用例：`whiteboard_ui_tests.cpp` 的 `TestWhiteboardRouteLogEdges`、`TestWhiteboardPresentationFaultLog`。
+- `Module::Draw3` 的 `[Draw3Diag][unload]` 在环境离开、翻页或存储回执及许可唤醒时汇总卸载判定，级别 Info。公共字段同上，场景身份取事件时的活动场景。`env` 指被评估的环境，`trigger` 为 `page-turn/leave/receipt`，`unloaded` 是实际释放 CPU 页数，`kept={unconfirmed,writeFailed,persistenceOff,loading,current}` 是保留原因页次。无可评估非当前页的翻页和回执省略汇总。T5b 的离开事件沿用本次事务 ID，其余 `tx=0`。两类事件靠 `tx` 与场景字段对齐窗口和路由日志。逐帧缓存驻留诊断仍由平移诊断开关控制。
+- `Module::Window` 的 `[WindowSnapshot]` 只由设置调试页手动触发。五秒后设置业务线程读取 `Window::Service::CaptureDiagnosticSnapshot()` 和 Draw3 产品运行快照，成功时合写一条 Info。关闭或隐藏设置窗口不取消等待（延时用于让用户回到要记录的现场），业务队列停止或程序退出时放弃。窗口采样在 overlay owner 线程进行，使用有限回执等待，全程只读。日志字段包括 `env`、`overlayTopmost`、`whiteboardMode`、`minimized`，以及 Root、Bar、Drawpad、DrawpadPresentation、Whiteboard、MagnifierHost 各自的 HWND、代次、owner、可见、iconic、TOPMOST 和屏幕矩形。另含前台 HWND／类名／PID／是否本进程、光标屏幕坐标及有效位、命中 HWND／类名／PID／根 owner，以及 Draw3 的工作区、输入后端、运行态、选择态、放映输入就绪、Down/Move/终止发布计数。外部窗口标题既不读取也不输出。单行日志格式与 HWND 只读性分别由无窗口和真实 HWND 测试覆盖。
 - 热路径（Draw3 绘制/输入线程、RTS 回调、WndProc、窗口 owner、UI3 渲染回调、UI3 输入 owner）只能用 `TryWrite`/`TryFormat`/`Trace`/`DiagnosticOutput`：拿不到锁或空间不足即丢弃计数，下一批开头写 `dropped debug=… info=…` 行。
 - `Inkeys/Inkeys/UI/UI3/` 内的代码无法预知调用线程，一律只用 `TryFormat`/`TryWrite`，Module 固定为 `UI3`；不做逐帧日志，失败类事件经闩锁后每设备代次或每次状态边沿记录一次。事件、级别与频率表见 [ui3-layers.md](ui3-layers.md) §6。
 - 阈值：Critical 永远写入；`Off` 只关闭普通分级日志，会话头、`session.config`、Critical 与已开启通道仍写入。8 个调试开关（`Experimental.Inkeys3.ConsoleOutput.*`，需重启）与非 Release 的 `INKEYS_DRAW3_WIN7_DIAGNOSTICS` 合成通道掩码，通道记录不受阈值过滤。
@@ -123,7 +129,7 @@ Draw3 输入/橡皮诊断仅在显式开关启用时发布：显示/EDID 信息�
 
 ### 内存优化的既有所有权边界
 
-- `【直接确认】` `IdtImage.cpp` 的 `alpha_drawpad/tester/pptdrawpad` 仅保留默认空构造和既有 extern；产品 ClCompile 中已无消费者，`IdtMain.cpp` 不再为它们做整屏 resize。保留 `LegacySurfaceReady` 日志/里程碑；旧 Draw2 源码仍是工程 None 项。不能为了保留历史符号重新创建整屏 DIB；有效的 Freeze/Draw3/UI 表面不属于这些空占位。
+- `【直接确认】` `IdtImage.cpp` 的 `alpha_drawpad/tester/pptdrawpad` 仅保留默认空构造和既有 extern；产品 ClCompile 中已无消费者，`IdtMain.cpp` 不再为它们做整屏 resize。保留 `LegacySurfaceReady` 日志/里程碑；旧 Draw2 源码仍是工程 None 项。不能为了保留历史符号重新创建整屏 DIB；有效的 Draw3/UI 表面不属于这些空占位。
 - `【直接确认】` UInk 导出循环以 `const auto& sourceCanvas` 读取局部规范页；Desktop/PPT 导入结果保持非 const，再将独占 snapshot 移入后续投影。`std::move(*constOptional)` 仍会选择深复制，不能仅凭出现 `std::move` 就认为转移了容器。移动后不再读取来源，异步请求仍按值拥有数据，现有 active/retained/legacy 投影与输出格式不变。
 - `【修改约束】` 内存优化继续保持 UI 共享 WARP 与 Draw3 独立 hardware-first/fallback device、L0/L1/L2 和原渲染线程合同。优先去除无消费者分配和不必要值副本；将大分配、解码、资源重建移入首笔、Undo、切页或首次显示路径属于另行评估的行为变化。
 - `【验证】` 先解析工程 ClCompile/None 再查全部读写方；保留文件 BOM/CRLF及启动里程碑顺序；通过主产品构建、现有 UInk/保存恢复测试及相同配置的前后内存采样。像素载荷、缓存预算、Private Bytes、Working Set、映像/映射的统计口径不得重复相加。
@@ -533,6 +539,8 @@ Wrong：PostControl(final drain) → wait(drained) → Unregister(Settings)。
 Correct：Unregister(Settings) 并排空在途帧 → PostControl(final drain) → wait(drained) → 业务 FIFO Stop。
 
 ## Scenario: 教学安全模式致命路径统一重启（C1.6a，2026-11-26）
+
+> 2026-12-03：Freeze 窗口已在第 3 步 S4d 删除，`FailureSlot::Freeze`、`Reason::FreezeFailures`（`ThreadHang` 仍为 6）与 `SubmitFreezeSurface` 随之删除；本场景中涉及 Freeze 呈现失败分支与 `SubmitFreezeSurface` 的内容仅作历史记录，现行合同见 [canvas-freeze-boundaries.md](canvas-freeze-boundaries.md) 的“删除 Freeze 窗口后的窗口结构与定格”。
 
 ### 1. Scope / Trigger
 

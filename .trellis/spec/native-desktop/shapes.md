@@ -52,7 +52,7 @@
 
 - 仅刚完成的Shape自动进入编辑，不搜索/重选旧对象，普通墨迹不进入。多接触全部结束后采用最后真实Up的完成对象；空白下一笔直接沿画布创建。原`selectionMode`仍是电脑交互模式，不得改成对象选择开关。
 - 绘制线程唯一持有`ConstructionSession`/`EditSession`与文档，UI通过`Draw3.ShapeInteraction.h`取不可变快照、发带身份意图。会话、对象/页面、工作区、文档、显示代次均须校验。手势Down身份被冻结；Preview更换revision后仍用同一身份Commit；独立属性/Back/Complete必须匹配当前代次。取消屏障在活动接触期间也须生效，不能等最后Up提交后才处理。
-- SelectionOverlay由Window Service及已有RenderPipeline/Bar worker管理，处于Drawpad之上、Bar之下，与PPT同层；没有独立窗口线程或RTS。按成功呈现的Frame命中，零alpha热区的44DIP触达须有原生输入支撑。控制点为共享 `DrawSliderThumb` 的 WinUI3 Thumb（外径20DIP，内芯12/14/10，中心类点8/10/6），旋转钮外径28DIP、距 frameRect 顶边24DIP、1.5DIP连接线；外框为 frameRect 上的2DIP、r6 圆角框；立体外框角缩放点画成沿圆角的L形角标（4/5DIP）；平面图形仅矩形/圆角矩形（四角有真实顶点）补同款装饰角标，椭圆、圆、多边形等不支持四角拖动的只画外框（第八轮）。热区至少44DIP且不可见（alpha≤1）；优先旋转，其次专属点与外框角标取最近者（相等取专属点），最后对象本体。视觉细节以 `11-05-shape-ux-edit-visual/design.md` 为准。
+- 画布宿主的 ShapeEditorLayer 在绘制线程承载 ShapeEditorSurface，命中使用最近成功提交的编辑布局。控制点为共享 `DrawSliderThumb` 的 WinUI3 Thumb（外径20DIP，内芯12/14/10，中心类点8/10/6），旋转钮外径28DIP、距 frameRect 顶边24DIP、1.5DIP连接线；外框为 frameRect 上的2DIP、r6 圆角框；立体外框角缩放点画成沿圆角的L形角标（4/5DIP）；平面图形仅矩形/圆角矩形（四角有真实顶点）补同款装饰角标，椭圆、圆、多边形等不支持四角拖动的只画外框（第八轮）。热区至少44DIP且不可见（alpha≤1）；优先旋转，其次专属点与外框角标取最近者（相等取专属点），最后对象本体。视觉细节以 `11-05-shape-ux-edit-visual/design.md` 为准。
 - 浮条复用标准按钮/独立SingleRow属性list及既有调色内容，只改当前对象；进入主栏工具配置结束编辑。三档宽度来自已有策略；不引入细调滑块/数字框/复制删除翻转组合。小工作区采用受限可滚动扩展区，保持按钮尺寸。主栏自身图形目录、属性list、底部5DIP留白不变。
 - 多笔创建首笔冻结工具/样式/ID/显示上下文，真实Up确认参数，预测只重建当前未确认步骤。中间态不入InkCanvas/历史/L2持久层。固定两步最后Up自动提交；折线至少2点、多边形至少3个有效简单多边形顶点后Complete闭合，首点不重复保存。Cancel/Fatal未完成步骤不能物化成圆或矩形降级对象。
 - 主栏提示是Bar场景的独立状态，复用原居中提示位置/外观/动画，包含必要Complete/Back/Forward/Cancel；不得覆盖原bottomDockIndicator状态或新增HWND。全局Undo/Redo在构造中执行Back/Forward，结束后恢复文档Undo/Redo。
@@ -93,7 +93,7 @@
   - 可信 L2 快照在焦点层期间不刷新，落定后立即刷新。
   - 「L2 尚未包含的对象」只由绘制线程持有（页面 GUID + 索引），必须是 Z 序后缀，当前最多一个。不能放进会被撤回快照复制的 `CanvasPageRuntimeState`。
   - 回退开关 `ShapeFocusLayerEnabled()`：L1 绘制或落定失败时，记录日志并按文档重放受影响的 tile。
-- 编辑浮层：控制点和外框由 UI worker 用共享核心在本地即时计算（跟手），绘制线程回传的快照只用于校正。允许画布上的图形比控制点晚 1–2 帧。拖动期间窗口只增不减（按 256 DIP 扩大），内容不变时不 Present。重写 `Bar.ShapeEditor.cpp` 时必须保留这三点。
+- 编辑层在绘制线程推进控制点、外框与工具条。可见包络裁到画布客户区后按最多 512 × 512 物理像素分块，布局、原点和内容均稳定时复用上次纹理。
 - 验证：`--draw3-shape-focus-hidden-test`（真实 Host、注入笔输入、整个会话零 tile 重放）；`--draw3-shape-renderer-test` 覆盖首帧和落定结果与旧路径逐字节一致，以及 4K/2000 笔基准。
 
 ## 辅助显示与 v4（edit-interaction Part B）
@@ -137,7 +137,7 @@ Wrong：`loaded.style.auxiliary = DefaultAuxiliary(preset)`。Correct：旧metad
 
 ### 1. Scope / Trigger
 
-修改 SelectionOverlay 的按压归属、Move 合并或编辑器子控件绘制时适用。
+修改画布编辑层的按压归属、Move 合并或编辑器子控件绘制时适用。
 
 ### 2. Signatures
 
@@ -366,9 +366,10 @@ Wrong：`style.width=screenWidth`，每指各自 Begin/Commit，或直接把 pre
 形状控件入场、几何面板触摸、预测拖动及镜像后 UI 停靠变更适用。
 
 ### 2. Signatures
-`ShapeEditorSurface::Contact/Hit/PreservePointerTrajectory`、`SelectionOverlay::NativeContactRouting`、`BarUISetClass::PreparePresentedButtonHits`、`SubmitSurfaceInput`。
+`ShapeEditorSurface::Contact/Hit/PreservePointerTrajectory`、`TargetInputRouter::RouteDown`、`BarUISetClass::PreparePresentedButtonHits`、`SubmitSurfaceInput`。
 
 ### 3. Contracts
+- ShapeEditorLayer::SyncCommitted 在层提交成功后调用 CommitPresented 并发布导航命中。候选被拒时继续用上次的命中版本和屏幕原点。
 - 控制点已成功呈现且编辑层可见即可接纳首个 Down；浮条按钮的动画稳定门单独保留，不能把几何控件一起禁用。
 - 新几何面板须以同次呈现帧加入 TouchRegions，不能读取已退役旧控件；可见退场面板 Blocked，成功提交前不发布新命中（第十一轮已替代：主栏触摸与鼠标同准入，不再有 TouchRegions/ProbeTouchScreen）。
 - 绝对位置控件可按同窗口、生命周期、捕获、来源、触点和呈现身份合并相邻 Move；Down/Up/Cancel 不合并。Angle/Rotate 的累计角及多指中心接触保留有序轨迹，预测不等于保留全部昂贵几何重建。
@@ -387,7 +388,7 @@ Wrong：`style.width=screenWidth`，每指各自 Begin/Commit，或直接把 pre
 Good：同一成功呈现帧验证原生准入和业务候选。Base：稳定鼠标点击/角度绕圈继续可用。Bad：只调用 Pointer，或只检测动作枚举便宣称实际控件和触摸正确。
 
 ### 6. Tests Required
-入场期间真实 Contact；所有可操作 Scale/Vertex 控件的候选变化；真实队列绝对位置合并与绕圈保留；几何离屏各语言/DPI/停靠同帧 Touch Probe；镜像和重新选中。真实设备延迟另行验收，队列数量断言不等同实测时延。
+`--draw3-layers-test` 覆盖编辑块像素先于命中发布、空白未命中、失败后旧版可用及隐藏后撤销命中。入场期间真实 Contact；所有可操作 Scale/Vertex 控件的候选变化；真实队列绝对位置合并与绕圈保留；几何离屏各语言/DPI/停靠同帧 Touch Probe；镜像和重新选中。真实设备延迟另行验收，队列数量断言不等同实测时延。
 
 ### 7. Wrong vs Correct
 Wrong：所有控件等待浮条动画完毕，所有拖动 preserveMoveSamples=true。Correct：控件可见性决定几何准入，按手势所需轨迹保留样本；绝对位置合并并保留可靠终态。
@@ -434,17 +435,17 @@ Wrong：所有控件等待浮条动画完毕，所有拖动 preserveMoveSamples=
 `draw3::shapes::RotateShape(before, radians, revision, options)`；`ShapeUiActionKind::Rotate45Clockwise/Rotate90Clockwise`；编辑器按钮 `Rotate45/Rotate90`（图标 `barShapeRotate45/90`，文案 `UI/Bar/GeometryAttributes/Rotate45Label/Rotate90Label`）；`ShapeEditorSurface::TickToolbarIdle(now)`；`BarConstructionPrompt::Pointer(..., bool* accepted)`。
 
 ### 3. Contracts
-- 构造输入覆盖：SelectionOverlay 是按像素 alpha 收触摸的 ULW，原生覆盖必须与 `Hit()` 一致。构造期只覆盖顶点圆（22×scale），不得填包围盒；否则 `WM_TOUCH` 被收下又因未命中丢弃，画布收不到加点（鼠标靠 `HTTRANSPARENT` 穿透不受影响）。
+- 构造输入由目标路由查询已提交的编辑布局。顶点热区内由编辑器收下，构造包围盒内的空白继续交给画布加点。
 - 触摸身份释放：画布 Touch Down 在建笔前已 `touchContacts.TryRegister(CanvasTouchKey)`；图形建笔被拒（构造会话占用、`InitializeRuntimeShape` 失败）必须走 `RejectShapeStrokeInitialization`：先保存 key、Discard 后 Release。漏释放会让循环复用的 ContactId 被判为重复接触，只跟踪手势不建笔，表现为多指被拒后单指加点偶发无响应（真机日志确认）。
 - 构造连点时序：构造步骤的帧末确认（`finishShapeContact`）晚于入口批处理；快速连点时 Up₁ 与 Down₂ 可同批出队，Down₂ 时 `contactActive` 仍为真。`beginShapeContact` 必须先用 `FindPendingConstructionContact` 找到同会话已 ended 未确认的接触并按真实顺序确认，再接受新接触；`constructionFinished` 保证帧末不重复确认。手指仍按着的接触照旧单接触拒收。
 - 构造提示触摸：提示按钮必须进入 `PreparePresentedButtonHits()` 的同帧候选触摸表（Rigid）：可用按钮 Accept，禁用按钮与可见面板 Blocked，随成功呈现事务发布（第十一轮已替代：主栏触摸与鼠标同准入，不再有 TouchRegions/ProbeTouchScreen）。`Pointer()` 区分 consumed 与 accepted，只有意图提交成功才调用 `AcceptBarButtonFeedback()`。
 - 离散旋转：pivot 与旋转把手相同（变换后局部路径框中心）；外层组合，y 向下正角为顺时针；保留 construction 并重建，走属性候选与单次 Replace 历史。立体（`preset >= Cuboid`）核心拒绝、UI 不显示；圆不显示。按钮顺序：翻转H、翻转V、旋转45、旋转90、完成。
-- 样式栏冻结：样式栏任一按钮 Down、`Activate()`、子层/取色 Move/Up、点外关闭子层都冻结在最近成功呈现的锚点，期限 now+3s，每次操作续期；按钮或取色手势进行中不过期，Up 后再满 3s。到期只发一次唤醒（SelectionOverlay Tick 合并 deadline），从冻结点用既有 .4s EaseOutCubic 残差动画移向最新目标（同一停靠分支也动画）。直接操作图形本体/控制点立即解冻并动画回跟随；Finish、关闭编辑器、会话/对象/文档/显示/工作区/页面变化立即清除。冻结只接受与当前已配置场景同身份的呈现帧，旧帧迟到的操作不得把旧锚点冻结到新图形。冻结期间尺寸/显隐动画照常，仅锁左上锚点，并做屏内钳制。
+- 样式栏冻结：样式栏任一按钮 Down、`Activate()`、子层/取色 Move/Up、点外关闭子层都冻结在最近成功呈现的锚点，期限 now+3s，每次操作续期；按钮或取色手势进行中不过期，Up 后再满 3s。到期只发一次唤醒（ShapeEditorLayer::TickInput 合并预测与工具条期限），从冻结点用既有 .4s EaseOutCubic 残差动画移向最新目标（同一停靠分支也动画）。直接操作图形本体/控制点立即解冻并动画回跟随；Finish、关闭编辑器、会话/对象/文档/显示/工作区/页面变化立即清除。冻结只接受与当前已配置场景同身份的呈现帧，旧帧迟到的操作不得把旧锚点冻结到新图形。冻结期间尺寸/显隐动画照常，仅锁左上锚点，并做屏内钳制。
 
 ### 4. Validation & Error Matrix
 | 条件 | 结果 |
 | --- | --- |
-| 触摸点在构造包围盒内、顶点外 | alpha=0，落到画布加点 |
+| 触摸点在构造包围盒内、顶点外 | 编辑提供者未命中，交给画布加点 |
 | 触摸点在顶点圆内 | 编辑器收下，移点 |
 | Up₁/Down₂ 同批出队 | 先确认上一步再加新点，不拒收 |
 | 构造期第二指被拒后同 ContactId 复用 | key 已释放，单指照常加点 |
@@ -466,7 +467,7 @@ Wrong：所有控件等待浮条动画完毕，所有拖动 preserveMoveSamples=
 `ProbeBarTouch`（不再调用 `ProbeTouchScreen`）；`RejectRegisteredStrokeInitialization`（原 `RejectShapeStrokeInitialization`）；`draw3::shapes::EditHandleId::{Body,Rotate,ScaleBase,Center,Radius,Axis1,Axis2,Height,Focus1,Focus2,VertexBase,SolidBase}`；`BarConstructionPrompt::Submit`；`BarGeometryAttributePanel::ResetHoldLocked`。
 
 ### 3. Contracts
-- 主栏触摸与鼠标同准入：系统已按分层窗口像素投递，`ProbeBarTouch` 只判窗口可见可用、已有呈现帧、无关闭信号/消息框；命中、禁用按钮与退场面板都由 worker 的鼠标逻辑处理。新增面板不得重新引入手写触摸名单。SelectionOverlay 的原生触摸路径暂不改（后续并入画布窗口）。
+- 主栏触摸与鼠标同准入：系统已按分层窗口像素投递，`ProbeBarTouch` 只判窗口可见可用、已有呈现帧、无关闭信号/消息框；命中、禁用按钮与退场面板都由 worker 的鼠标逻辑处理。新增面板不得重新引入手写触摸名单。画布编辑层的触摸由目标路由处理。
 - 取笔成功前后的所有建笔失败（取笔失败、modeler Reset/Update 失败、图形初始化或构造会话拒收）都必须释放已登记的 Touch key；取笔后的失败统一走同一回收（metrics 失效、交还速度橡皮、归还 runtime）。
 - `ConfirmRuntimeConstructionContact` 自身幂等并置位 `constructionFinished`；调用方不再手动置位。
 - 控制点 ID 数值不变，生产代码使用 `EditHandleId` 常量；测试断言可继续用字面值。

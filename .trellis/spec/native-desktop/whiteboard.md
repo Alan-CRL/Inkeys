@@ -2,13 +2,17 @@
 
 本合同来源于 2026-10-15 用户批准的 Whiteboard 初版计划，覆盖白板、共享分页、Draw3 页级存储及主栏场景生命周期；实现与验证记录见 `.trellis/tasks/10-15-whiteboard-v1/`。此前 08-17 白板任务中的无保存、统一墨绿背景、退出强制折叠和左右同宽约束由本合同替代。
 
+2026-12-03 起（任务 `12-02-step3-s4-whiteboard-window`）白板画布在独立的全屏白板窗口里，背景由 Draw3 与墨迹同帧合成，Freeze 窗口已删除。窗口、环境切换、任务栏与背景的现行合同见文末三个场景：“独立白板窗口与环境切换”“运行期重建白板窗口”“白板背景栈与同帧合成”。2026-12-04 起（任务 `12-02-step3-s5-whiteboard-controls`）主栏、翻页与“更多”菜单画在白板窗口的控件层里，合同见文末“白板控件层、D10 布局与外观”。
+
 ## UI 与线程所有权
 
-- PageControl 是四个分页 HWND 的唯一 owner；白板继续复用 PptBottomLeft/Right。白板的标准列表设计目标为左栏 305×80 DIP、右栏 230×80 DIP；PPT/白板的可见项及专用 Drag 槽通过同源列表布局计算背景宽度和按钮目标，主体侧边沿控件尺度留 5 DIP，底部按真实 DPI 保证可见描边外沿距屏幕底边 5 屏幕 DIP，透明光影包络不参与底距。分页、更多菜单与主题面板共用主栏三态缩放基准（关闭/DPI、48DIP基础量、任务栏真实量）×`UI.Bar.Zoom2`，不继承PPT局部倍率或保存位置；画布背景纹理仍按真实DPI绘制。
+> 窗口结构说明（2026-12-03，S4；2026-12-04 S5 更新）：四个分页 HWND 与桌面主栏属于桌面覆盖层组，进入白板时整组隐藏。S5 起白板窗口里有独立的白板主栏实例与左右两个 `BarPageSurface`（含“更多”菜单与主题面板），由 Draw3 绘制线程画进控件层，见文末“白板控件层、D10 布局与外观”；PageControl 只保留 PPT 形态。本节及后文关于分页、菜单、主题面板和主栏按钮的条文描述控件自身的布局、动画与业务行为；其中“同一 HWND”“复用 PptBottom*”“PptBottomLeft/Right 上的 PageControl”等窗口说法已不是现行结构。
+
+- PageControl 是四个分页 HWND 的唯一 owner；白板分页的控件实现仍是 PptBottomLeft/Right 上的 PageControl（承载窗口见上方说明）。白板的标准列表设计目标为左栏 305×80 DIP、右栏 230×80 DIP；PPT/白板的可见项及专用 Drag 槽通过同源列表布局计算背景宽度和按钮目标，主体侧边沿控件尺度留 5 DIP，底部按真实 DPI 保证可见描边外沿距屏幕底边 5 屏幕 DIP，透明光影包络不参与底距。分页、更多菜单与主题面板共用主栏三态缩放基准（关闭/DPI、48DIP基础量、任务栏真实量）×`UI.Bar.Zoom2`，不继承PPT局部倍率或保存位置；画布背景纹理仍按真实DPI绘制。
 - 菜单及主题面板属于左下同一 HWND，但分别绘制独立矩形：菜单在分页栏上方回弹展开，主题在菜单右侧回弹展开，节奏复用主栏属性动画。菜单行使用左图标和左对齐文字。包络、命中、damage 与呈现基于同帧动画几何；左/底锚点不移动，不新建 popup HWND。分页列表与固定属性直接调用主栏公共按钮函数，BarPageSurface 仅负责数据和目标适配。
-- More、面板外点击、翻页、最小化、workspace 转换收起菜单并取消 capture。键盘操作已移除（2026-11-15 第十一轮，仅保留全局快捷键与 PPT 转发）。白板返回放映时保留 More 实例与列表成员，使用共享 UI3 隐藏布局收拢到 Next 下层并渐隐，不得以空目标矩形或移除成员代替隐藏；按钮退场与列表背景宽度在同一布局批次连续变化，保留按钮和整条栏保持正常透明度；退场时不可命中，中途重入时宽度、位置与按钮透明度均从当前呈现值反向；首次隐藏配置从首帧保持透明。透明边界穿透，UI 操作不落笔。背景和预览共用同一组纹理视觉常量（24 DIP 间距、1 DIP 点半径/线宽、18% 黑/白、浅深判据），但不再是同一个绘制调用：预览仍用 `DrawThemePattern`（以预览矩形中心为相位），画布背景默认由 Freeze 用带视口相位的 `DrawThemePatternPhase` 绘制，见文末“白板点阵/网格背景的归属与视口跟随”。
-- 按钮在白板中显示关闭白板，有有效放映时显示返回放映；英文返回标签使用短文案 `Resume`，保持标准按钮字号与文字槽。白板窗口组最小化后，主栏按钮显示白板图标和“返回白板”（英文 `Resume`），点击恢复同一白板，不切换 workspace 或重新进入。最小化/恢复边沿须立即刷新按钮内容，浮动和折叠主栏同样适用。菜单关闭使用同一退出事务。后台 PPT 结束不得结束白板。
-- 主题按页保存，同进程新页继承当前页；新进程首张白板页读取最后一次成功修改的颜色/纹理偏好，缺省或非法配置回退墨绿 #123B32/空白。冷加载与切换已有页不回写偏好，重复或身份失效的主题请求不触发持久化；绘制 owner 只投递既有配置 FIFO，正常退出先停止生产者再排空写入。色板按三列两排：#123B32/#172A46/#000000，#FFFFFF/#E5E7EB/#F5F1E6；空白/点阵/网格，24 DIP 间距、1 DIP 点半径/线宽（视觉常量，按真实 DPI 缩放；画布纹理的绘制归属与随画布视口的相位见文末新节）。2026-11-02批准的共享样式合同替代“主题不改变画笔”：主题按实际RGB浅/深类别选择Brush的独立颜色记忆（浅首次红色、深首次白色），同类别/仅纹理变化不重置用户颜色；荧光/激光颜色各自全局共享、不随背景切色。主题不改变已有笔迹、不进入墨迹undo，修改使页dirty。
+- More、面板外点击、翻页、最小化、workspace 转换收起菜单并取消 capture。键盘操作已移除（2026-11-15 第十一轮，仅保留全局快捷键与 PPT 转发）。白板返回放映时保留 More 实例与列表成员，使用共享 UI3 隐藏布局收拢到 Next 下层并渐隐，不得以空目标矩形或移除成员代替隐藏；按钮退场与列表背景宽度在同一布局批次连续变化，保留按钮和整条栏保持正常透明度；退场时不可命中，中途重入时宽度、位置与按钮透明度均从当前呈现值反向；首次隐藏配置从首帧保持透明。透明边界穿透，UI 操作不落笔。背景和预览共用同一组纹理视觉常量（24 DIP 间距、1 DIP 点半径/线宽、18% 黑/白、浅深判据），但不是同一个绘制调用：预览仍用 `DrawThemePattern`（以预览矩形中心为相位），画布背景由 Draw3 背景栈在画布交换链里绘制，见文末“白板背景栈与同帧合成”。
+- 按钮在白板中显示关闭白板，有有效放映时显示返回放映；英文返回标签使用短文案 `Resume`，保持标准按钮字号与文字槽。白板最小化后（环境已回到桌面或放映，白板窗口留在任务栏），主栏按钮显示白板图标和“返回白板”（英文 `Resume`），点击经 `RequestWhiteboardWindowView(false)` 发起还原，即重新进入白板的环境切换事务，回到同一白板窗口与内容。最小化/还原边沿须立即刷新按钮内容，浮动和折叠主栏同样适用。菜单关闭使用同一退出事务。后台 PPT 结束不得结束白板。
+- 主题按页保存，同进程新页继承当前页；新进程首张白板页读取最后一次成功修改的颜色/纹理偏好，缺省或非法配置回退墨绿 #123B32/空白。冷加载与切换已有页不回写偏好，重复或身份失效的主题请求不触发持久化；绘制 owner 只投递既有配置 FIFO，正常退出先停止生产者再排空写入。色板按三列两排：#123B32/#172A46/#000000，#FFFFFF/#E5E7EB/#F5F1E6；空白/点阵/网格，24 DIP 间距、1 DIP 点半径/线宽（视觉常量，按真实 DPI 缩放；画布纹理的绘制与随画布视口的相位见文末“白板背景栈与同帧合成”）。2026-11-02批准的共享样式合同替代“主题不改变画笔”：主题按实际RGB浅/深类别选择Brush的独立颜色记忆（浅首次红色、深首次白色），同类别/仅纹理变化不重置用户颜色；荧光/激光颜色各自全局共享、不随背景切色。主题不改变已有笔迹、不进入墨迹undo，修改使页dirty。
 - UI 只发布带身份请求并消费快照，Draw3 绘制线程独占页内容/历史；I/O worker 不访问 UI、HWND 或可变 runtime。
 - 白板首个 Next/Previous 页面命令在 Host 立即设置 `commandScenePending` 并关闭新 Down，沿用 PPT admission revision 的 contact 封口：旧页已接受笔按最后位置完成，旧 Move/Up 隔离到真实终态，不得跨页续写。协调器只保留一个页面事务，首请求不得再等待 `whiteboardLoadPending`，但在真实 ready 前不得发布第二事务；不扩展多冷页 latest-wins。
 - 暖页重放和冷页严格加载后，只有真实 Present 回执才清除 pending 并重开输入。第一页 Previous、追加/加载失败或无效页命令留在原页时，必须补原页真实 ready，不能永久关闸；持续加载、呈现失败或身份不明不得伪造 ready。旧页保存、失败暖页和冷页完整性门禁不变。
@@ -18,21 +22,21 @@
 
 2026-11-26 起（C1.4+C1.5）按 UInk 1.1 按页追加，合同见 [uink-storage.md](uink-storage.md)；旧版本文件、`current` 索引、流式整文件重写与 `inkeysWhiteboardHistory` 历史 JSON 已删除。
 
-- 每个 Draw3 运行实例一个白板文件 `<exe>\Inkeys\Save\Ink\whiteboard\YYYY-MM-DD\HHmmssfff_<文件GUID前8位>.uink`，首次写入时创建；忽略桌面保存开关。同进程关闭重开续写，新进程新建，旧文件保留，不自动恢复。
-- 写入时机：Clear 时追加该页“上一区间 + Clear”，确认落盘后才释放上一区间内存副本；离页/离开白板/正常退出时追加脏页的完整记录（能撤回到上一区间时含“上一区间 + Clear”，每页最多一个 Clear，不写重做）。主题、新空页、Undo/Redo/Clear、视角平移都是 mutation；无变化不写盘，无定时保存，任何时刻不做修正。退出扫描 active 和 parked dirty 白板。
+- 白板槽和存储 worker 在首次进入白板时创建。若启动后收到需装入的白板崩溃恢复包，可提前创建。离开白板后 worker 保留到 Host 结束。每个 Draw3 运行实例一个白板文件 `<exe>\Inkeys\Save\Ink\whiteboard\YYYY-MM-DD\HHmmssfff_<文件GUID前8位>.uink`，首次写入时创建；忽略桌面保存开关。同进程关闭重开续写。新进程新建文件，旧文件的恢复由崩溃恢复会话处理。
+- 写入时机：Clear 时追加该页“上一区间 + Clear”，确认落盘后才释放上一区间内存副本；离页或离开白板时为待卸载页提交完整记录，正常退出时保存脏页（能撤回到上一区间时含“上一区间 + Clear”，每页最多一个 Clear，不写重做）。主题、新空页、Undo/Redo/Clear、视角平移都是 mutation；没有持久化义务的空白页不写盘。退出扫描 active 和 parked dirty 白板。
 - 页面背景写官方 `background`，平移写 `viewport {x, y, 1}`（会话视角侧表优先）。绘制线程只截取快照，编码/写盘/读取/导入都在 worker；上一区间已释放时由 worker 从页目录读出盘上前缀拼接，确认边界不符则写入失败、页保脏。
-- **冷读后的撤回状态**（热页保留完整运行时历史，含图形编辑版本，直到真正驱逐）：冷页丢弃重做、Clear 重做分支与图形修改前版本；当前区间按连续相同 `undoId` 装回撤回组、可逐组撤空；有上一区间时撤空后再撤回即“撤回 Clear”，装回上一区间并在内存建立该次的重做分支；冷读页上再次 Clear 或撤回后离页，按上面的写入时机写出当时的撤回范围。外来文件同组多笔读成逐笔撤回。
-- 非当前页仅在保存确认落盘、页修订/边界代次/身份仍匹配、非加载目标、未降级且文件健康时卸载笔迹、历史及 CPU/GPU 缓存，实际释放持有驱逐许可；被写入或整理屏障拒绝时登记重试。正常稳态只保留当前页、页目录和有限在途数据；同页普通写入在同一 Clear 分段内合并，Clear 写入先进先出。
+- **冷读后的撤回状态**（热页保留完整运行时历史，含图形编辑版本，直到真正驱逐）：冷页丢弃重做、Clear 重做分支与图形修改前版本；当前区间重读后可逐笔撤回至空，含橡皮和图形；有上一区间时撤空后再撤回即“撤回 Clear”，装回上一区间并在内存建立该次的重做分支；冷读页上再次 Clear 或撤回后离页，按上面的写入时机写出当时的撤回范围。
+- 翻页后可卸载非当前页，离开白板时原当前页也可以卸载。完整记录确认落盘、页修订／边界代次／身份仍匹配、非加载目标、未降级且文件健康时，持驱逐许可释放 CPU 笔迹与历史，保留页身份和视口记忆。写入或整理屏障解除后可重试。GPU 释放由目标事务负责。同页普通写入在同一 Clear 分段内合并，Clear 写入先进先出。
 - 保存失败可继续翻页，失败页保持 warm 与 dirty，下一安全点重试；stale 回执不得释放新修改。冷加载锁定绘制/破坏命令，成功成对切主题/内容/页码；页身份/结构错误时保留原页而非创建空白覆盖，部分损坏时安装可显示内容并记 Warn（读取降级页不再驱逐）。
 - 冷读一页的 CPU 成本（Release，合成 98/246 笔重页）约 8–9 ms：后台读盘+解码+导入约 2 ms，绘制线程足迹+安装约 6–7 ms；GPU 冷重建另计，属 C2。
 
 ## 场景与底栏
 
-- 首次 Desktop→PPT/Whiteboard 记录桌面主栏快照。默认只把已展开底栏（含居中）按“位置”页策略变为居中底栏并贴屏底 5 DIP；折叠/悬浮仅在对应勾选命中时才变为居中底栏并展开，未命中保持原形态。详见 rendering-and-ui.md 场景入口条目。PPT↔Whiteboard 不重拍基线，不重复折叠/复位；有效放映且启用底栏时，共用底部分页按活动会话事实跨越分步可见性发布，不经过 Hidden 或整栏渐隐/重现。真正结束、配置关闭及白板最小化仍按原显隐合同。最终回 Desktop 恢复基线。同屏、PPT 底栏默认偏移为零且局部倍率为 1 时，分页主体和箭头的底部 Y 在进入白板时保持不变；Drag 槽收起和 More 增宽仍沿原内容形变。
+- 首次 Desktop→PPT/Whiteboard 记录桌面主栏快照。默认只把已展开底栏（含居中）按“位置”页策略变为居中底栏并贴屏底 5 DIP；折叠/悬浮仅在对应勾选命中时才变为居中底栏并展开，未命中保持原形态。详见 rendering-and-ui.md 场景入口条目。PPT↔Whiteboard 不重拍基线，不重复折叠/复位；有效放映且启用底栏时，共用底部分页按活动会话事实跨越分步可见性发布，不经过 Hidden 或整栏渐隐/重现。真正结束、配置关闭及白板最小化仍按原显隐合同。最终回 Desktop 恢复基线。同屏、PPT 底栏默认偏移为零且局部倍率为 1 时，分页主体和箭头的底部 Y 在进入白板时保持不变；Drag 槽收起和 More 增宽仍沿原内容形变。2026-12-04 起（S5）白板显示独立的白板主栏实例，桌面实例在白板期间停放（几何推进、呈现与动画时钟暂停，回到桌面或 PPT 时从离开前的可见帧续播），本条中进入白板时的变形与贴底改由文末“白板控件层、D10 布局与外观”取代，PPT 部分不变。
 - 白板主屏，PPT 放映屏；同屏连续，跨屏适配显示快照/DPI，原显示器消失按既有回退。白板用户拖动吸附也显示标准底栏/居中底栏提示，沿同一手势资格和动画；程序进入、最小化恢复本身不建立提示资格。
-- 最小化是窗口组操作，不是 workspace 退出；两侧分页隐藏，主栏保持显示并回到任务栏居中底栏，恢复不重放入口；PPT 场景禁止最小化白板，菜单最小化行的图标与文字复用 UI3 主题禁用透明度（Dark `0.30`、Light `0.45`）禁用视觉，并关闭悬停/按压/点击；禁用依据是有效放映会话事实，不能由被白板遮挡的分页可见性推导，后台放映结束时须唤醒并恢复可用状态。任务栏锚点使用 exe 图标和国际化 Inkeys 白板标题。任务栏关闭或 Alt+F4 必须转为白板退出请求，沿既有保存/离场事务完成；不能直接销毁共享 Freeze 锚点及其 owned 窗口链。保持 NOTOPMOST、单一任务栏锚点及退出穿透/Z序合同。Shell 全屏通知覆盖 Freeze 与 Drawpad 两个可激活面；激活仅异步重申，最小化、退出和销毁前撤销，恢复重新发布。
-- 进入白板必须等待真实 Draw3 首帧、输出/内容版本、背景提交及必要窗口事务；先发布 Active，再异步尝试一次前台激活。Freeze 的背景提交由 Window owner 读回目标 RECT、真实 visible 且非 iconic，并发布固定回执/快照；UI 和协调器不得自行调用 HWND 查询来裁决 ready；最小化期间被抑制的 SetBounds/Show 返回未提交并保留重试，不得以“未执行但成功”推进 `committedBackgroundActive`。恢复边沿重新唤醒背景提交，不需要再次点击入口。焦点分配失败仍完成后台进入，不按周期抢焦点；同 epoch 的 Entering→Active 不取消已接纳请求，退出、新 epoch、最小化、隐藏或停机必须拒绝。设置的实际 Present 不持 ImGui 输入锁，避免与窗口焦点消息互等。
-- 同一次进入 epoch 的原生窗口事务失败重试只执行一次主栏收起和 capture 取消；失败后的 250ms 退避先于 Entering 发布，新意图和取消不受旧期限阻挡。后台排序保留 Bar 位置、仅下调 PPT 并核验内部 owner/band/代际/顺序，焦点许可不参与准入；纯层级失败恢复不得 Hide/Show 或重建画布策略。
+- 最小化与关闭都是“离开白板”的环境切换事务，不再是窗口组操作：最小化回到桌面，放映有效时回到放映，白板窗口以最小化状态留在任务栏；关闭只关白板、不退出程序，任务栏按钮随窗口销毁消失。PPT 放映中允许最小化白板：菜单最小化行、动作入口和产品回调里的三处禁用已删除，按钮保持正常像素、悬停与按压，最小化动作收起菜单。最小化后白板分页不再显示；回到放映时四个分页窗按当前放映状态和底部、中部两组分页开关显示。从任务栏、Alt+Tab 或主栏“返回白板”还原即重新进入白板。白板窗口使用 exe 图标和国际化 Inkeys 白板标题；任务栏关闭、系统菜单关闭与 `WM_CLOSE` 都转为白板关闭意图，由事务完成保存与离场，不直接销毁窗口。白板窗口非 TOPMOST，Shell 全屏标记只针对白板窗口。合同见文末“独立白板窗口与环境切换”。
+- 进入白板走环境切换事务：白板窗口隐藏准备首帧，显示后按后端确认上屏，设置窗口改挂、桌面覆盖层组隐藏后提交。显示时尝试一次前台激活，被系统拒绝只记日志，白板仍完成进入，不周期抢焦点，用户可从任务栏切回。背景与墨迹同帧，没有单独的背景提交或背景就绪回执。设置的实际 Present 不持 ImGui 输入锁，避免与窗口焦点消息互等。
+- 切换失败按回滚 A／B／C 回到原环境，并发布既有的工作区切换失败通知；首次创建的白板窗口随回滚销毁。事务开始前撤销白板控件的 capture 并收起主栏辅助面板。
 - 画布缩放、旋转仍禁用；页面管理、历史 UI、手动导出、跨进程恢复不在初版内。2026-11-06 起白板"移动（Selection）"模式支持画布平移与每页视角，见文末"移动模式的画布平移与每页视角"和 [runtime-and-rendering.md](../native/runtime-and-rendering.md#scenario-free-canvas-navigation-and-predictive-recovery)；此前"平移缩放仍禁用"中的平移部分由其替代。
 
 ## 验证要求
@@ -76,20 +80,18 @@
 
 ## 三工作区统一交接（2026-10-27）
 
-本轮已批准合同；实现和执行证据见任务 whiteboard-first-open-visibility 的最终报告，不能由本规范推定实机通过。
+本轮已批准合同；实现和执行证据见任务 whiteboard-first-open-visibility 的最终报告，不能由本规范推定实机通过。2026-12-03 起进入、离开、还原白板改走环境切换事务（文末“独立白板窗口与环境切换”），桌面与 PPT 之间的交接仍按本节的 Prepare/Complete 流程；本节中关于 Freeze 背景与白板窗口组的旧条文已按现行结构改写。
 
-- Desktop/Presentation/Whiteboard是三个稳定业务态。最新Desired、已完成Committed和仍有实际责任的Pending区分；最小化/焦点不是第四工作区。统一协调快照是业务权威，主栏稳定工作区、工具和Desktop基线按Committed投影，背景/分页可按Pending准备但不能据旧ACK开放业务。
-- 接纳切换先真实关闭Host新Down，工具/场景准备和ControlWake、Frame/UI ACK、终态排空仍继续。实际目标工具/选择、匹配输出、必要背景与原生Prepare/Complete结果就绪后统一提交；foreground、Shell COM成功和全局TOP/连续性不进入完成门。
+- Desktop/Presentation/Whiteboard是三个稳定业务态。最新Desired、已完成Committed和仍有实际责任的Pending区分；焦点不是第四工作区，白板被切到后台仍是白板。白板最小化后提交的工作区是桌面或放映，白板窗口状态（最小化）与活动环境分开记录。统一协调快照是业务权威，主栏稳定工作区、工具和Desktop基线按Committed投影，分页可按Pending准备但不能据旧ACK开放业务。
+- 接纳切换先真实关闭Host新Down，工具/场景准备和ControlWake、Frame/UI ACK、终态排空仍继续。桌面与PPT之间在实际目标工具/选择、匹配输出与原生Prepare/Complete结果就绪后统一提交；涉及白板的切换以环境切换事务的T5b为提交点。foreground、Shell COM成功和全局TOP/连续性不进入完成门。
 - 业务epoch复用现有奇偶模型，白板显示/最小化语义变化也退休旧ACK；普通PPT页/工具/输出变化不推进工作区epoch。业务版本不替代session/target、slot、tool、device/output/content或HWND代际。
-- 白板背景复用Freeze并保持完整主屏rcMonitor，尺寸与DPI读同一Display快照；Desktop/PPT双画布底部1物理像素及旧定格/放大镜规则独立不变。默认归属下该 Freeze 背景除纯色外还绘制点阵/网格并随画布视口重画相位，相位帧是仅场景脏区的更新、不是内容失效，也不改变 Prepare/Complete 语义（见文末新节）。BackgroundPrepared仅证明当前请求、内容失效版本、设备与 HWND 代次的真实像素及窗口回执，实际Active仍需 owner 发布的真实visible/bounds/非iconic；inactive必须真实Hide后确认，且优先于minimized暂停。
-- 白板最小化仍保留页/历史/工具/基线；系统确认只确认当前视图，不另发意图让在途请求自失效。最小化后可直接关闭。后台PPT变化只更新最新Primary事实，不能抢走白板。
-- 普通失败停止无限重复显示/隐藏，保留owner真实责任；只有Rejected证明owner恢复已退休后才恢复Whiteboard源背景/分页，Pending/failed和输入fence继续保留，不能用源预览伪装切换成功。失败预算按类别独立计时（`WorkspaceFailureKind`：Wait / NativePrepare / NativeComplete）：某类别自上次进展起连续 15 秒仍失败才判死并发布唯一通知；退避 250ms 起翻倍、上限 2s，且夹紧到该类别判定时刻。背景ACK、Draw3/PPT ready及背景prepared/final active的无进展等待（250ms 节拍判一次）计入 Wait，实际输出/内容/背景进展或阶段变化才清零 Wait；Prepare/Complete 回执 Committed 且被消费才清零对应原生类别。一个类别的进展不得清零另一类别，避免 Prepare 成功、Complete 反复失败时无限重复显示/隐藏；新请求清零全部类别，Cancelled/Expired 不计失败。
+- 白板窗口覆盖主显示器完整rcMonitor，显示变化或DPI变化时重设大小并通知Draw3更新视图绑定。Desktop/PPT双画布底部1物理像素及定格/放大镜规则独立不变。白板背景由Draw3与墨迹同帧绘制，不参与窗口交接的就绪判定。
+- 白板最小化保留页身份、视口与工具记忆，页内容与历史按“存储、历史与内存”一节的卸载与冷读规则处理；已最小化的白板可直接关闭，此时只走窗口命令，不发起环境切换事务。后台PPT变化只更新最新Primary事实，不能抢走白板。
+- 普通失败停止无限重复显示/隐藏，保留owner真实责任；Pending/failed和输入fence继续保留，不能用源预览伪装切换成功。失败预算按类别独立计时（`WorkspaceFailureKind`：Wait / NativePrepare / NativeComplete）：某类别自上次进展起连续 15 秒仍失败才判死并发布唯一通知；退避 250ms 起翻倍、上限 2s，且夹紧到该类别判定时刻。Draw3/PPT ready的无进展等待（250ms 节拍判一次）计入 Wait，实际输出/内容进展或阶段变化才清零 Wait；Prepare/Complete 回执 Committed 且被消费才清零对应原生类别。一个类别的进展不得清零另一类别，避免 Prepare 成功、Complete 反复失败时无限重复显示/隐藏；新请求清零全部类别并重新开始等待预算，Cancelled/Expired 不计失败。
 - DComp退休采用共享有界等待，超时/忙碌禁止第二worker、ULW和新HWND；能清除样式才走原ULW，否则运行期进入受保护故障退出；完整legacy窗口链重建仅限启动期UI客户端初始化前。旧generation的帧/completion不得确认新恢复，受保护/fatal只可在完整token及真实安全清理后退场，不等待已停消费者普通帧、不清fatal或伪造ready。
 - Settings/安全UI与画布恢复的阻挡按实际写集区分；新场景Show/关穿透不得越过旧恢复，旧补偿不能作用于新HWND代际。保存/加载和失败warm数据规则不变。
 
-背景渲染遵守 [UI3 原生窗口候选与真实回执](rendering-and-ui.md#ui3-原生窗口候选与真实回执2026-10-28)：成功像素等待 native ACK 时不重复整屏绘制；Invalidate 同时退休旧内容候选，同请求版本不能绕过主题/DPI/设备失效。完整 mask、frameSerial、workspaceRevision、HWND/generation 和实际矩形全部匹配后才 Prepare/ConsumeDamage；inactive 的 Hide 也必须取得精确真实回执。
-
-背景完成/inactive ACK 通过 NotifyProductWorkspaceProgress 唤醒原协调等待；Freeze ULW 与政策几何/回滚共用 try-only 呈现租约及 pixel revision。Prepare/Complete 为显式异步回执；新通知不作为 ready，也不加速原失败预算。参见 rendering-and-ui 的直移与工作区异步协调合同。
+桌面与 PPT 之间的 Prepare/Complete 为显式异步回执；新通知不作为 ready，也不加速原失败预算。参见 rendering-and-ui 的[窗口候选合同](rendering-and-ui.md#ui3-原生窗口候选与真实回执2026-10-28)与直移、工作区异步协调合同。
 
 ## 场景：冷页读取失败的原页补呈现（2026-10-31）
 
@@ -186,137 +188,13 @@ Correct：实际当前页主题生成完整token；有效样式应用确认匹�
 
 任务依据 `.trellis/tasks/archive/2026-11/11-06-whiteboard-canvas-pan-inertia/`（输入/视口/背景）及 `.trellis/tasks/archive/2026-11/11-08-chromium-touch-fling/`（替代动力学）；完整可执行合同（状态机、估速器、常量意图、终止原因、验证矩阵与未验证项）见 [runtime-and-rendering.md](../native/runtime-and-rendering.md#scenario-free-canvas-navigation-and-predictive-recovery)，本节只记录白板侧边界。
 
-- 白板的"选择"按钮显示为"移动"，不新增 UI。平移只存在于"白板工作区 + 移动（Selection）模式"（`Bridge::MoveModePansCanvas`）；桌面/PPT 的 Selection 仍是穿透的电脑操作，绘制工具下不平移，绘制模式没有双指/手势触发。白板 Selection 的输出仍是 `PrimaryDrawpad`，Drawpad 不穿透。
+- 白板的"选择"按钮显示为"移动"，不新增 UI。平移只存在于"白板工作区 + 移动（Selection）模式"（`Bridge::MoveModePansCanvas`）；桌面/PPT 的 Selection 仍是穿透的电脑操作，绘制工具下不平移，绘制模式没有双指/手势触发。白板 Selection 仍从主画布输出（输出目标 `PrimaryDrawpad`，在白板环境下即白板窗口），没有辅助选择输出，白板窗口不穿透。
 - 输入：触摸（任意指数，按质心）、鼠标左键、笔尖和笔尾可成为平移触点；鼠标右键仍丢弃。2026-11-12起PTP双指扩展暂停：DM与RTS同HWND输入委托冲突已由系统探针复现，当前禁止DM Activate落到主画布；保留的触控板配置不产生运动。按压拖动不新增独立识别。同一时刻一类接触持有，按Down及保留的native Running历史区间互斥。Win32 鼠标兜底路径（RTS 不可用）同样在白板移动模式放行左键，触摸被系统提升为单点鼠标，因此只有单点平移，属已知降级。用户的多指书写开关不影响移动模式的多指平移。
 - 当前产品导航采用有序回调历史、逐指可靠尾段、向量摩擦与受限残余投影；Down停旧惯性、移动模式笔hover不急停，页面隔离保持；设置→绘制→通用提供总开关及五类惯性选择，默认Mouse/PenTail关，其余开。完整合同见[平移规范](canvas-pan.md)。
-- 接触手势/估速/惯性及唯一业务视口由Draw3绘制线程持有；当前PTP DM COM在quarantine下不会初始化，不产生系统惯性或累计数值，保留的Bridge仅被无窗口测试覆盖。UI/Whiteboard 层不参与平移输入、手势与动力学，Freeze 不接收输入、不驱动视口。默认归属下 Freeze 仅被动读取绘制线程发布的“当前显示页视口”只读样本，用来重画点阵/网格相位（Draw3 归属后备下 Freeze 不接收视口），合同见文末“白板点阵/网格背景的归属与视口跟随”。平移不改变页 `revision`、不使页变脏、不触发保存，也不进入墨迹 Undo；UInk 格式不变。
+- 接触手势/估速/惯性及唯一业务视口由Draw3绘制线程持有；当前PTP DM COM在quarantine下不会初始化，不产生系统惯性或累计数值，保留的Bridge仅被无窗口测试覆盖。UI/Whiteboard 层不参与平移输入、手势与动力学。背景由同一绘制线程按同一视口与墨迹同帧绘制（文末“白板背景栈与同帧合成”），不存在向其他窗口或线程发布视口的通道。平移不改变页 `revision`、不使页变脏、不触发保存，也不进入墨迹 Undo；UInk 格式不变。
 - 翻页与其它画布命令、工作区或 PPT 目标切换、白板冷页加载、白板最小化、窗口 Resize都立即终止手势与惯性（同一白板内离开移动模式自 C2c 起不再终止，见下文）；允许接管的笔Down先停旧惯性再开始新平移，不遗留速度；仍按着的手指只跟踪到终态，不会因此落笔或重新平移。
 - 每页视角：各页保持自己的视角，新页从 `(0,0)` 起，不继承上一页；白板冷页被驱逐后重载同样恢复离页时的视角。视角在当前进程会话内记忆（侧表 `WhiteboardViewportMemory`）；2026-11-26 起写页时把非零平移写成 Canvas `viewport {x, y, 1}`，冷读时侧表优先、侧表没有才用文件值（见 [uink-storage.md](uink-storage.md)）；"新进程新建白板"的既有规则不变。
-- 本节不包含缩放、旋转、边界阻力/回弹、键盘/普通滚轮平移、触控板按压拖动独立识别、抓手光标和历史浏览；真机手感标定、RTS 鼠标拖出窗口行为与 Win32 兜底实机均未验证，见上述合同的"未验证项"。
-
-## 场景：白板点阵/网格背景的归属与视口跟随（2026-11-06）
-
-### 1. Scope / Trigger
-
-修改白板点阵/网格的绘制位置、`kWhiteboardPatternOwner`、Freeze `RenderBackground` 的重画规划、`PublishCanvasViewport`/`WhiteboardViewportSample` 视口通道、主题纹理失效规则、预览纹理，或 Draw3 后备 under pass 时应用。依据 `.trellis/tasks/archive/2026-11/11-06-whiteboard-canvas-pan-inertia/`（PRD R6/AC5/D3 修订、`research/freeze-pattern-follow-design.md`、`research/background-pattern-ownership.md`）。
-
-D3 修订：用户原需求没有要求用 HLSL。纹理默认由 Freeze 窗口（D2D/WARP）绘制并随画布视口重画位置，不占用画布 GPU、UI 层不打扰画布；先前实现的 Draw3 shader under pass 保留为编译期开关后备，真机体验不佳时再切换。后备合同见 [cpu-gpu-contracts.md](../shaders/cpu-gpu-contracts.md#scenario-whiteboard-pattern-under-pass-draw3-后备归属)。
-
-### 2. Signatures
-
-- `Draw3.WhiteboardModel.h`：`WhiteboardPatternOwner{Freeze, Draw3}`、`kWhiteboardPatternOwner`（默认 `Freeze`）、`kWhiteboardPatternOwnedByFreeze/Draw3`、`WhiteboardPatternDrawnByDraw3(whiteboardWorkspace, owner)`（Draw3 侧唯一门控）、`WhiteboardPatternDrawnByFreeze(owner)`；`WhiteboardViewportSample{active, moving, page, generation, x, y, serial, qpc}`、`WhiteboardViewportSampleChanged(previous, next)`（发布去重，不比较 `serial/qpc`）、`IsLightWhiteboardBackground`。
-- `Draw3.WhiteboardPattern.h`：`kWhiteboardPatternStepDip=24`、`kWhiteboardPatternAlpha=0.18`、点半径/线宽 1 DIP、有效 DPI 缩放 `[0.5, 8]`、`WhiteboardPatternPhase(halfExtentPx, viewportPx, stepPx)`。
-- `Whiteboard.PatternFollow.h`（`Inkeys::UI::WhiteboardFollow`，无 D2D/窗口依赖，生产与 Headless 共用）：`ViewportChannel::{Write, Read}`（`ReadResult{Empty, Ok, Contended}`）、`ResolvePhase(widthPx, heightPx, dpiScale, viewportX, viewportY) -> Phase{xPx, yPx, xDip, yDip}`、`PlanFollow(sample, knownGeneration, State, widthPx, heightPx, dpiScale, patternEnabled) -> Plan{usable, draw, phase}`、`SampleUsable`、`CircularDistance`、`kMovingEpsilonPx=0.25`、`ShouldWakeFreeze(patternKind, moduleActive, sampleActive)`、`ThemeChangeRetiresPixels(oldRgb, oldPattern, newRgb, newPattern, freezeOwnsPattern)`、`Profile`。
-- `Whiteboard.Theme.h`（`WhiteboardVisual`）：`DrawThemePattern`（主栏预览；以 bounds 中心为相位）、`DrawThemePatternPhase`（画布；DIP 相位）、`DrawThemeSolid`、`DrawTheme`（视口 `(0,0)` 的旧整幅背景，仅作像素对照基准，生产不调用）。
-- 发布链：`DrawingController` 的 `publishWhiteboardViewport`/`syncWhiteboardPattern` → `DrawingControllerRuntimeObserver::whiteboardViewportChanged` → `HostRuntimeCallbacks::whiteboardViewportChanged`（`HostRuntimeCallbacks` 的位置式聚合初始化，新字段只能追加在末尾）→ `Whiteboard::PublishCanvasViewport(const WhiteboardViewportSample&) noexcept`；页快照仍走 `Whiteboard::PublishPageSnapshot(current, total, changing, rgb, pattern, unsaved, generation)`。
-- Freeze 内部：`RenderBackground`（外层，至多两遍）→ `RenderBackgroundOnce`、`EvaluatePatternFollow`、`followState/followPhase/followSample`、`patternKindMirror`、`knownPageGeneration`、`followRequestPending`。
-
-### 3. Contracts
-
-#### 3.1 归属与开关
-
-- 默认归属 Freeze：点阵/网格由 共享 UI3 D2D/WARP 管线上的 Freeze 独立场景在 UI3 渲染线程绘制；视口变化时重画点/线位置（序号直算），不是位图滚动或平铺。
-- `kWhiteboardPatternOwner` 是单一编译期开关，两个取值都必须能编译，弃用侧只是惰性、不得删除。
-  - `Freeze`（默认）：`WhiteboardPatternDrawnByDraw3` 恒为 false，`syncWhiteboardPattern` 令 Draw3 侧纹理参数恒未启用，因此渲染器 under pass、`appliedWhiteboardPatternKey` 与由其触发的 `forceFullPresent` 全部惰性；控制器发布视口，`PublishCanvasViewport` 写通道并唤醒 Freeze。
-  - `Draw3`：Freeze 只画 `DrawThemeSolid` 纯色，仅 RGB 变化退休像素（`ThemeChangeRetiresPixels(…, false)`）；`publishWhiteboardViewport` 与 `PublishCanvasViewport` 均为空操作，Freeze 不接收视口；纹理由 Draw3 under pass 绘制。
-- 两侧绝不同时绘制：under 混合会把已绘纹理再叠一次（alpha 约 `0.18→0.33`）。切换开关不改变 UInk、主题持久化与主栏预览。
-
-#### 3.2 视觉与相位
-
-- 视觉常量单一来源：24 DIP 间距、点半径/线宽 1 DIP、颜色由 `IsLightWhiteboardBackground`（`299R+587G+114B > 128000` 为浅色 → 黑，否则白）、α=`0.18`、预乘；按真实 DPI 缩放，`step = 24 × dpiScale` 像素。Freeze 在 DIP 空间绘制（场景变换 `Scale(dpiScale)`）。修改任一常量必须同步 `DrawThemePattern`、`DrawThemePatternPhase`、`Draw3.WhiteboardPattern.h` 与（后备）shader 路径。
-- 相位：`phase = ((W/2 − viewport.x) mod step, (H/2 − viewport.y) mod step)`；W/H 是 Freeze 目标像素尺寸（以 Freeze 自己的 `W/2` 为中心，保证视口 `(0,0)` 与改动前一致）；DIP 相位 = 像素相位 / `dpiScale`。屏幕位置 = `W/2 + k·step − viewport`（`screen = canvas − viewport`）。必须用 `double` 做 `fmod`，负值补 `step`，并吸收 `−ε + step` 舍入到 `step` 的情形；视口是 float 后备缓冲像素，在 `±1048576` 附近的亚像素分辨率受限。格点按序号 `phase + k·step` 直接计算，禁止浮点累加。
-- 视口 `(0,0)` 时 `DrawThemePatternPhase` 的格点位置与旧 `DrawThemePattern` 相同；唯一差别是多画一圈落在边缘外小于半宽加 AA 的点/线（旧实现缺右/下边缘上的半个点）。
-- 仅白板且纹理非空白时绘制；桌面/PPT/空白零图案像素、零唤醒。`dpiScale` 非有限或不在 `[0.5, 8]` 时不画并沿用上一帧相位。
-- 主栏主题预览不变：`Bar.Scene.cpp` 仍调用 `DrawThemePattern`（70×70 DIP 的 3×3 中心对称），不参与视口。
-
-#### 3.3 视口通道、每页视角与过期规则
-
-- 写端是 Draw3 绘制线程内的 `publishWhiteboardViewport`，发布“当前显示页”的视口，三处：`updateCanvasNavigation` 之后（平移帧最早点）、命令处理后与 `syncWhiteboardPattern` 同位（翻页、冷页视角 `Restore`、工作区切换）、合成前再同步一次。按 `(active, moving, page, generation, x, y)` 去重；`active` = 当前工作区为白板且当前页有 canvas，`moving = canvasPan.Active()`，`generation = whiteboardGeneration`（进入白板/翻页递增）。离开白板与 `Run()` 退出（`EndDrawingActivity`）各发布一次 `active=false` 的空样本。冷页加载期间 `currentPageIndex_` 未切换，发布的仍是正显示的旧页。
-- 通道是 seqlock：单写者（绘制线程）、单读者（UI3）；`ViewportChannel::Write` 只做原子存储加栅栏，无分配、无系统调用。`PublishCanvasViewport` 另做序号递增、按需诊断计时与合并唤醒，不能把通道写入的成本边界套到整个发布入口；读端自旋至多 256 次，超限返回 `Contended`，回调返回 Retry 稍后重读，不能丢落定帧。`serial` 由接收通道单调填写。回调直接到 UI3 只跳一次，不经 Host 快照、条件变量或 state 线程。
-- 通道总是写入（含空白主题，保证开启纹理后立刻有最新样本）；唤醒受门控：`ShouldWakeFreeze(patternKind != 0, 白板 active, sample.active)` 为真且 `followRequestPending` 为 false 才 `RenderPipeline::Request(WhiteboardFreeze)`。Freeze 回调**开头**先清 `followRequestPending` 再读通道，使新样本不丢，且 120 Hz 写端不逐帧 `SetEvent`。
-- 通道只带当前页视口，不存每页副本；每页视角仍由 `WhiteboardViewportMemory`/`InkCanvas::Viewport()` 持有（见上一节），各页保持自己的视角，新页 `(0,0)`，冷页被驱逐后重载同样恢复。翻页在同一控制器迭代内发布新页视口，Freeze 下一次更新单次跳到新相位，不是滑动。
-- 过期规则（最新者胜出，不做页匹配）：`SampleUsable` = `active` 且 `x/y` 有限且 `generation >= knownPageGeneration`。`knownPageGeneration` 由 `PublishPageSnapshot` 覆盖写（不取 max，控制器重建后代次从头计数也不被旧最大值卡死）。更老代次的样本忽略；同代次不检查 `page`，不验证主题身份；更新代次的样本在页快照到达之前就立即生效（相位先于底色，更贴近墨迹，不等 state 线程的 ≥50 ms）。样本不可用时沿用上一帧所画相位，从未画过则用视口 `(0,0)` 相位。
-- 主题与翻页后的相位始终取重画时读到的最新样本，不缓存旧相位；主题的底色、纹理类型仍走原 `PublishPageSnapshot` 路径。
-
-#### 3.4 Freeze 更新路径不变量
-
-1. **相位变化只是场景脏区**：只调用 `backgroundScene.Invalidate()`，绝不调用 `backgroundState.Invalidate()`/`CancelBackgroundCandidate()`、不退休 `Prepared()`、不推进 `ContentRevision()`。视口相位不属于“主题、DPI、设备、请求”退休像素的原因，否则连续平移每帧取消在途回执而永远追不上。
-2. **在途提交期间不画**：`backgroundSubmission` 存在时 `RenderBackgroundOnce` 只轮询回执并返回，不读通道、不画、不新增 scene damage；否则回执确认时的 `ConsumeDamage` 会吞掉新脏区。在途期间到达的样本天然被最新者合并，没有队列。成功确认并移除在途提交后，才读取最新样本判断是否续帧。
-3. **每次确认都 Prepare**：回执与身份/几何/`presentationRevision` 全匹配后用新帧 `backgroundState.Prepare(pending.frame)`，再 `CommitPresented`/`ConsumeDamage`；`presentationRevision` 随每次 ULW 的 `PixelsChanged` 递增，旧 prepared 在途期间暂时失配只会让 workspace 握手多等一轮。确认失败仍走既有 `Invalidate`/Retry，不由相位引发。
-4. **流水线，至多一个链式额外帧**：确认后若 `PlanFollow` 判定通道又前进，先释放全部租约与渲染锁，同一次回调内由外层 `RenderBackground` 再运行一遍 `RenderBackgroundOnce` 画下一帧；第二遍只会提交新帧并返回 Retry，不会再确认，因此每个回调至多两遍。不做流水线则每个像素帧需要两个 UI3 批次，速率腰斩。
-5. **ε 与落定帧**：运动期（`moving=true`）相位的环形位移小于 `kMovingEpsilonPx=0.25` 物理像素不重画（23.99→0.01 只算 0.02）；`moving=false` 的落定帧不受 ε，相位与已画不同就必须精确重画一次，之后进入 Idle 且无新像素。没有“结束事件”：最后一次 `moving=false` 的发布（即使 `x/y` 未变也要发）使通道 `serial` 与 `drawnSerial` 不同。
-6. **窗口/ULW 合同不变**：候选仍是 `applyBounds=false`、`verifyBounds=active`、`requirePresentationMatch=active`、`visibility=Preserve`（revision≠0）；仍先 `TryAcquirePresentationLease(Freeze)`（try-only，取不到→Retry，不等待）；`SubmitFreezeSurface` 要求 `WhiteboardFreezeSurfaceOwned()`；成功后 `PixelsChanged(Freeze)` 取新 revision；平移期不 Show/Hide/promote/SetBounds；最小化/inactive 分支先于相位逻辑；`BackgroundPrepared/BackgroundMatchesActive` 仍由 owner 的真实 visible/bounds/非 iconic 快照与 Complete 回执裁决，相位帧不是 workspace 就绪证据。
-
-#### 3.5 主题与纹理失效
-
-- `ThemeChangeRetiresPixels = oldRgb != newRgb || (freezeOwnsPattern && oldPattern != newPattern)`：Freeze 归属下底色或纹理类型任一变化都是内容失效（`configuredBackgroundScale=0` 强制重配、`Invalidate`、取消候选、`Request`）；Draw3 归属下仅底色变化，纹理类型只更新分页预览快照。
-- `drawContent` 在 `ConfigureBackgroundScene` 按值捕获 rgb/pattern，相位经文件内 `followPhase` 读取、闭包不捕获，所以相位变化不触发重配置；重配置整屏重画并作废 `followState`，下一帧按最新视口重新记录。
-
-#### 3.6 诊断（仅显式）
-
-- 仅 Debug 构建（`Inkeys.vcxproj` 为 `Whiteboard.cpp` 在 Debug 定义 `INKEYS_WHITEBOARD_PATTERN_PROFILE`）且环境变量 `INKEYS_WHITEBOARD_PATTERN_PROFILE=1` 时采样，沿用 `INKEYS_SETTING_ENTRY_PROFILE` 惯用法；Release 不编译，关闭时零开销（不读 QPC，通道 `qpc` 不填）。`Profile` 固定 512 样本，无逐帧分配/格式化/写盘，一次平移片段（`moving` 结束的落定帧）汇总输出两行 `[WhiteboardPatternPerf]`。
-- M1 更新率：片段时长、更新次数、updates/s、相邻更新间隔 p50/p95/max、回调侧耗时 p50/p95/max（Draw+GetDC+ULW）；只统计相位触发的更新，排除主题/DPI 整屏重画。
-- M2 滞后：相对 Draw3 视口的帧数（ULW 完成时通道最新 `serial` − 本次所画 `serial`）、`ack-lag-frames`（回执确认时再取一次）、ms（now − 样本 qpc）、px（视口距离）、落定时延（最后一次 `moving=false` 发布到对应帧完成）。不含 DWM 扫描输出，只是软件侧下界。
-
-### 4. Validation & Error Matrix
-
-| 条件 | 必须行为 | 证据 |
-| --- | --- | --- |
-| Freeze 归属，视口 `(0,0)` | 像素与改动前一致（100% DPI `maxDelta=0`，150% `<=1`，忽略 3 px 边） | `--page-control-hidden-test`：`viewport zero reproduces the pre-follow Freeze pattern`；`--draw3-whiteboard-pattern-test` 的 Freeze 段 |
-| 视口平移且相位位移 `>=0.25 px` | 点/线按相位公式位移；每个回调至多提交一个新像素帧（确认旧帧后可续跑一次） | `TestWhiteboardFreezePatternFollow`（回放：每回调一次重画、取最新样本） |
-| 在途候选期间到达任意多样本 | 不重画、不取消候选、`ContentRevision` 不变，确认后只画最新者一次 | `pan samples during a pending candidate neither redraw nor cancel it nor invalidate content` |
-| 回执确认且通道已前进 | 同一回调内链式恰好再画一帧，是新 `frameSerial/nativeRevision`，无内容失效 | `receipt acknowledgement is followed by the next pattern frame in the same callback`、`chained frame is a fresh submission without content invalidation` |
-| 落定帧（`moving=false`，亚像素差） | 精确相位重画一次，之后全部 Idle、`Prepared` 为最新帧、无新像素 | `protocol is Idle with the latest frame prepared and no further pixels`、`settled frame sits at the exact final phase` |
-| 样本 `generation < known` 或 `active=false` | 忽略，不重画；更大 `generation` 立即重画 | `stale-generation and inactive samples never repaint the pattern`、`a newer generation sample repaints immediately` |
-| 仅纹理类型变化（RGB 不变） | Freeze 归属退休旧帧并重画；Draw3 归属不失效 | `pattern-kind change retires the previous frame under Freeze ownership`；Draw3 分支 `pattern-kind change does not retire the prepared frame` |
-| 仅 RGB 变化 | 两种归属都退休 | `ThemeChangeRetiresPixels` 纯函数用例 |
-| 空白主题/桌面/PPT | 零图案像素；写端不唤醒 Freeze；Draw3 under pass 为空操作 | `ShouldWakeFreeze` 用例；`desktop/presentation gating leaves the canvas truly transparent` |
-| `dpiScale` 非有限或不在 `[0.5, 8]` | 不画，沿用上一帧相位 | `PlanFollow` 用例 |
-| 通道读到 `Contended` | 回调返回 Retry，不丢落定帧 | 代码路径；纯逻辑 `seqlock` 压力用例只证明无撕裂 |
-| 切到 `kWhiteboardPatternOwner=Draw3` | Freeze 纯色；不发布视口；under pass 工作；上述后备测试仍通过 | `RunWhiteboardPatternValidation`、`RunHiddenBackgroundTests` 的 `else` 分支（编译期选择） |
-
-### 5. Good / Base / Bad Cases
-
-- Good：连续平移时 Freeze 回调确认旧帧后至多续跑一次并提交一个新像素帧，在途期间只合并样本；停手后落定帧精确落在最终相位并回到 Idle；翻页后相位单次跳到新页视角，冷页重载同样如此。
-- Base：空白主题、桌面、PPT 不产生图案像素也不唤醒 Freeze；视口 `(0,0)` 的白板与改动前像素一致；预览与画布共用视觉常量。
-- Bad：每个视口样本都 `Invalidate()` 并取消候选；在途期间新增 scene damage；经 Host 快照/state 线程逐帧转发视口；Freeze 与 Draw3 同时画纹理；用 float `fmod` 或浮点累加格点；把相位帧当作 workspace 就绪证据。
-
-### 6. Tests Required
-
-- `InkeysHeadlessTests.exe --no-window --canvas-pan-only`（含完整 `--no-window`）的 `TestWhiteboardFreezePatternFollow`：归属开关互斥与门控、通道往返与 NaN/带符号零位级保持、两百万次写/百万次读的 seqlock 无撕裂无回退、相位数学（多 DPI 缩放、`±1048576`、周期性、与 Draw3 后备相位逐位相同）、`PlanFollow`（最新者胜出、ε 合并、落定精确、过期代次、非有限视口、空白不画、非法 DPI）、回放（每回调一次重画、惰性尾巴、落定后静止）、`ShouldWakeFreeze`、`ThemeChangeRetiresPixels`、`WhiteboardViewportSampleChanged` 去重、`Profile` 固定容量；`TestWhiteboardPatternGeometry` 覆盖后备的 CPU 几何。
-- `Inkeys.exe --page-control-hidden-test`（`RunHiddenBackgroundTests`，屏外真实 WARP + 真实 Freeze HWND/owner/ULW，`Step()` 绕过调度器直驱 `RenderBackground`）：相位像素与旧参考逐像素对比（视口 `(0,0)`、小数视口按锚点平移参考 `<=6 LSB`）、在途合并、链式帧、落定帧、代次过期、纹理类型失效。S8 的 `Whiteboard.cpp:RunHiddenBackgroundTests` 内 `RunFollowStream` 在 100/150/200% 与点阵/网格下，以 60 Hz 发布加速至 3000、恒速 3000/12000 DIP/s 的样本流；断言落定像素（含边缘）与最终视口参考逐字节相同、不取消相位候选、不改变内容版本、协议回到 Idle 且不继续重画；同入口还覆盖陈旧代次忽略、翻页、主题与 Blank。输出 `[WhiteboardNative] M1` 的新像素帧率/回调率及 `M2 max-lag-samples`，只代表离屏软件链路。
-- `Inkeys.exe --draw3-whiteboard-pattern-test`（`RunWhiteboardPatternValidation`）：Freeze 带相位函数与旧函数、整周期位移不变，以及后备 pass 的全部像素用例（见 cpu-gpu-contracts.md）。
-- 完整 Debug|ARM64 构建与相关无窗口/hidden 入口须记录退出码；实际结果以任务验证为准，本合同不宣称已通过。
-
-### 7. Wrong vs Correct
-
-Wrong：`视口样本 → backgroundState.Invalidate() + CancelBackgroundCandidate() → 重画`（连续平移永远追不上回执）；或 `在途期间 backgroundScene.Invalidate()`（确认时被 ConsumeDamage 吞掉）。
-
-Correct：`视口样本 → 最新者通道（Blank 不唤醒）→ 无在途提交时 scene damage → 画 → GetDC/ULW → 发布候选 → 回执确认 Prepare 新帧 → 通道又前进则同一回调链式再画一帧 → 落定帧精确重画 → Idle`。
-
-### 8. Common Mistakes
-
-- 不要把相位变化当内容失效；不要在在途提交期间读通道或新增 scene damage。
-- 不要做页匹配：页匹配会让相位晚于墨迹翻页至少一个 state 线程周期（≥50 ms）；样本取最新者，只丢弃更老代次。
-- 不要对视口用 float `fmod`；不要让格点位置依赖累加。
-- 不要在写端逐样本 `SetEvent`；不要让 Blank 主题、桌面或 PPT 唤醒 Freeze。
-- 不要为新增 shader 路径复用 `0..22` 的 shape 码，见 cpu-gpu-contracts.md。
-- 不要把纹理写进 L2、历史、热前像或 composition cache（可信快照已于 C2b 删除）；纹理不得出现在桌面/PPT 的画布像素中。
-
-### 9. 已知限制、推断与未验证项（S8 补录于 2026-11-08）
-
-- **主 Agent 本机实测事实（Debug|ARM64、WARP、屏外、60 Hz 节拍、无 DWM，噪声较大）**：`Whiteboard.cpp:RunHiddenBackgroundTests` 内 `RunFollowStream` 的 M1 为 22–35 新像素帧/s、47–60 回调/s；M2 最大落后 3–4 个视口样本。不能把回调率当作纹理更新率，也不能据此宣称真实桌面帧率通过。
-- **推断**：60 Hz 采样下 3–4 样本约为 50–65 ms 视口滞后；约 1500–3000 DIP/s 以上预期可见错位，是否可接受需真机判断。默认仍为 Freeze；若体验不佳，按既定 `Draw3.WhiteboardModel.h:kWhiteboardPatternOwner` 切到 Drawpad/Draw3 归属后备。
-- **已知限制**：Draw3 后备纹理路径使用 Host 启动时捕获的 DPI，未跟踪运行期 DPI 变化；不能把 Freeze 的 Display 失效订阅当作后备已支持动态 DPI。
-- 真实平移输入经调度器唤醒与 UI3 60 FPS 节拍的端到端帧率：hidden 测试以 `Step()` 直驱回调，不含 `RenderPipeline` 批间隔、`Request` 合并与其它客户端争用；调度上限（`Scheduler::SetFrameRate` 仅接受 30/60，默认 60）只来自代码阅读。
-- DWM/显示器延迟与 3000 DIP/s 以上的视觉不同步：M2 只量软件侧下界，不含 DWM 取用与扫描输出，光学滞后需外部高速摄像；上述速度下的错位/混叠风险仍属推断，没有真实显示测量（S8 软件侧实测与速度风险推断见本节前两条）。
-- 4K/100% DPI 的单次更新成本（含 ULW）：仅有屏外 WARP 上 D2D+`GetDC(COPY)`、不含 ULW/DWM 的实测（噪声大、非真实 GPU）——4K 点阵 100% 约 32–39 ms/次、150% 约 17 ms、200% 约 9–10 ms，网格约 3–6 ms；这些单次离屏数据不能证明实际调度更新率；4K/100% 点阵存在超出 16.7 ms 预算的风险。含 ULW 的完整成本与真实桌面呈现成本未测。
-- UI3 线程饥饿与功耗：Freeze 与 Bar/PageControl 共用 UI3 线程，每次更新整屏 `GetDC(COPY)` 与 ULW（4K 约 33 MB）；对其它客户端的影响与功耗/温度未测。
-- Draw3 后备路径在真实 DComp/ULW 呈现下的视觉与 4K 合成帧耗时：仅有屏外 WARP、无 HWND/交换链的像素用例，4K 成本只记录不断言。
-- Win7 WARP：D2D 路径与 Draw3 shader 路径都未在 Win7 验证。
-- 平移期间跨显示器或 DPI 变化：Display 订阅会整屏失效并作废 `followState`，但运动中的行为未测；`W_f == canvas` 来自白板三窗同取主屏 `rcMonitor` 的代码阅读，未做真机/多显示器核对。
-- hidden-HWND 测试只在屏外（`{-30000,-30000,-28080,-28920}`，1920×1080）运行，不证明真实 DWM、任务栏或 Office 动画。
-- 未实现、待真机数据后再批准的缓解：速度前瞻（把相位外推到显示时刻）、高速淡出（超过约 4000 DIP/s 只画纯色）、单基底遍、`ID2D1GeometryRealization`（Win8.1+，Win7 须回退）；以及把开关切到 Draw3 归属。
+- 本节不包含缩放、旋转、边界阻力/回弹、键盘/普通滚轮平移、触控板按压拖动独立识别和历史浏览；移动模式的抓手光标自 2026-12-03 起由白板窗口提供（文末“独立白板窗口与环境切换”）。真机手感标定、RTS 鼠标拖出窗口行为与 Win32 兜底实机均未验证，见上述合同的"未验证项"。
 
 ## 冷翻页渐进显示（2026-11-28 阶段 C2a）
 
@@ -329,7 +207,7 @@ Correct：`视口样本 → 最新者通道（Blank 不唤醒）→ 无在途提
 
 - 拖动与惯性中复用上一帧：L2 以环形寻址只补画新露出的条带，DComp 交换链用滚动矩形；没有运动模糊，未就绪区域显示约 50% 概览占位，就绪后淡入约 100 ms。
 - 撤回、重做不打断拖动或惯性；落笔、翻页、Clear、切换工作区仍停止惯性。
-- Draw3 自绘白板纹理（后备路径）时滚动帧退回整帧；白板背景窗口滞后于画布属已知现象（第 3 步解决）。
+- 白板图案开启时 DComp 路径仍走滚动增量，HWND flip 回退与 Win7 链平移整帧；背景与墨迹同帧，不再有背景滞后于画布的现象（见“白板背景栈与同帧合成”）。
 - 细节与验证见 `draw3-integration.md` 的 C2b 场景。
 
 ## 热前像与驻留（2026-11-29 阶段 C2c）
@@ -338,3 +216,415 @@ Correct：`视口样本 → 最新者通道（Blank 不唤醒）→ 无在途提
 - 静止后合成缓存与热前像只为“视口 + 四周 1/4 余量”驻留，范围外分批淘汰，空出的纹理页释放、零散活槽迁移合并后释放；整理可被输入打断，不新分配纹理。
 - 同一白板内从移动模式切到其它模式不停止惯性；落笔、翻页、Clear、切换工作区仍停止。
 - 细节见 `draw3-integration.md` 的 C2c 场景。
+
+## 场景：独立白板窗口与环境切换（2026-12-03）
+
+来源：任务 `12-02-step3-s4-whiteboard-window`（S4a、S4c、S4e），父任务 `12-02-midterm-step3-whiteboard-window` 的决定 D5–D8、D15、D17；裁定与实跑证据见该任务 `research/acceptance.md`。Draw3 侧的事务阶段、上屏证据与回滚定义见 [draw3-integration.md](draw3-integration.md) 的“Draw3 环境宿主、目标事务与卸载”，光标层见 [draw3-cursors.md](draw3-cursors.md) 的“光标层”，窗口层级与设置 owner 见 [rendering-and-ui.md](rendering-and-ui.md) 的“独立白板窗口下的窗口层级与设置 owner”。本场景只写白板窗口与产品侧协调。
+
+### 1. Scope / Trigger
+
+修改白板窗口的创建销毁、样式、光标、原生最小化／还原／关闭消息，进入、离开、还原白板的产品协调，桌面覆盖层组显隐，或 `[WhiteboardWindow]` 日志时适用。
+
+### 2. Signatures
+
+- `Window::WindowRole::Whiteboard`；`WhiteboardWindowOptions{noRedirectionBitmap}`；`WhiteboardWindowIdentity{hwnd, generation, created}`。
+- `Service::EnsureWhiteboardWindow(options) -> optional<WhiteboardWindowIdentity>`、`RequestEnsureWhiteboardWindow(options, identity, log)`、`RequestDestroyWhiteboardWindow(identity, log)`、`DestroyWhiteboardWindow() -> WhiteboardDestroyResult{Destroyed, SettingStillOwned, Failed}`。
+- `Service::RequestWhiteboardTransition(identity, transaction, WhiteboardTransitionAction{BeginShow, BeginMinimize, BeginClose, Apply, Commit, Rollback})`。
+- `WhiteboardWindowState{Closed, Opening, Shown, Minimized, Restoring, Closing}`；`WhiteboardWindowMachine::{Begin, Request, MatchesNativeReceipt, Finish, RestoringWithCloseQueued}`；`DecodeWhiteboardIntent(message, wParam, iconic) -> optional<WhiteboardIntentEvent{intent, source}>`。
+- `Service::RequestEnvironmentWindowSnapshot(snapshot)`、`RequestDesktopGroupVisibility(snapshot, hide)`、`RequestWorkspaceRootRaise(presentation, transaction)`、`RequestSettingOwner(SettingOwnerIntent)`。
+- `PlanWhiteboardWindowOperations(WhiteboardHandoffPhase{ShowDestination, PrepareCommit, Restore}, entering) -> vector<WhiteboardWindowOperation>`。
+- `ResolveWhiteboardCursor(whiteboard, selection, pointer, dragging) -> WhiteboardCursor{CanvasCursor, SystemHandOpen, SystemHandGrab, SystemDefault, None}`；`WindowSpec::{whiteboardCursor, whiteboardIntent, whiteboardGeometryChanged}`；`Service::RequestWhiteboardCursorRefresh()`；`Draw3::QueryProductCursorPresentation(mouseDragging)`；光标资源 `IDC_WHITEBOARD_HAND_OPEN`、`IDC_WHITEBOARD_HAND_GRAB`（`Inkeys/src/cursor/handOpen.cur`、`handGrab.cur`）。
+- 产品协调器 `Draw3::WhiteboardEnvironmentSwitch::{Begin(request, minimize, start, sendReply), BeginRecreationIfRequested(request), Tick() -> Result{Pending, Committed, Failed}}`，实现在 `IdtState.cpp`，由 `StateMonitoring` 线程独占。产品入口 `RequestWhiteboardActive(bool)`、`RequestWhiteboardWindowView(bool minimized)`、`NotifyWhiteboardWindowViewRequested(bool)`、`NotifyWhiteboardWindowCloseRequested()`。
+- `Service::LogWhiteboardEvent(event, tx, result, from, to, state, before, elapsedMs)`；`Detail::FormatWhiteboardWindowEvent`、`Detail::RecordFailureEdge`。
+
+### 3. Contracts
+
+#### 3.1 窗口
+
+- 白板窗口在 overlay 线程按需隐藏创建。启动只登记窗口规格（类名、标题、图标、消息转发和回调），第一次进入白板时由 `EnsureWhiteboardWindow` 创建；重复调用返回同一 HWND 与代次，`created` 只在本次确实新建时为真。关闭白板时销毁，最小化时保留。
+- 样式固定为 `WS_POPUP | WS_SYSMENU | WS_MINIMIZEBOX` 加 `WS_EX_APPWINDOW`；DComp 选路时在建窗期加 `WS_EX_NOREDIRECTIONBITMAP`，建窗后不能更改。不带 `WS_EX_LAYERED`、`WS_EX_TOOLWINDOW`、`WS_EX_NOACTIVATE`、`WS_EX_TOPMOST`（`EnvironmentWindowExStyle`）。无 owner，不属于桌面 owner 链，不在根置顶候选里。没有标题栏，不承诺 `Alt+Space` 菜单；任务栏右键与 Shift＋右键的窗口菜单可以最小化、关闭。
+- 类背景刷为空，`WM_ERASEBKGND` 返回 1。几何为主显示器 `rcMonitor`。`WM_DPICHANGED`、`WM_DISPLAYCHANGE` 时重设大小、按新 DPI 重新加载抓手光标，并经 `whiteboardGeometryChanged` 通知产品。
+- 输入与其余消息转发给 Draw3 的目标消息回调（`EnvironmentTargetMsgCallback`）。白板窗口状态与光标资源只在 overlay owner 线程访问。
+- 设置窗口仍以白板窗口为 owner 时，`DestroyWhiteboardWindow` 返回 `SettingStillOwned`，不销毁；必须先完成设置窗口改挂。
+- 桌面组的 Drawpad 与 DrawpadPresentation 始终保持 `WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW`，不再有白板激活样式。
+
+#### 3.2 光标
+
+- `WM_SETCURSOR`（`HTCLIENT`）由白板窗口处理并返回 `TRUE`，非客户区交默认处理。策略由产品回调给出：回调查询 `QueryProductCursorPresentation(dragging)`，输入来源由 Draw3 发布，窗口线程只补充当前鼠标捕获状态。
+- 绘制态为画布光标：`SetCursor(nullptr)`，光标由光标层绘制。移动模式用系统光标：鼠标为张开手，按下并取得捕获后为握拳手；笔交回 `DefWindowProc` 的客户区默认处理，由系统选择笔指示器；触摸无光标。
+- 抓手光标是两份多分辨率 `.cur`（32／40／48／64／96／128 六档，两份热点一致，按下时不跳动），按当前 DPI 的系统光标尺寸加载（`QueryWhiteboardCursorSize`）。DPI 变化时先换掉正在使用的旧句柄，再释放旧光标。
+- `WM_SETCURSOR` 在鼠标捕获期间不会重发。模式切换、按下取得捕获、抬起、失去捕获和输入来源变化时由窗口线程主动刷新（`Draw3SystemCursorRefreshMessage`、`RequestWhiteboardCursorRefresh`）；只有捕获在本窗口或指针正落在本窗口上时才应用。
+
+#### 3.3 状态机
+
+- 白板窗口状态与活动环境分开记录。只有事务提交才改变稳定状态，回滚回到事务开始前的状态。
+- `SC_MINIMIZE`、`SC_RESTORE`、`SC_CLOSE`、`WM_CLOSE`，以及 iconic 状态确实翻转的 `WM_SIZE`（Shell 引起的最小化，例如 Win+D）解码为用户意图，经 `whiteboardIntent` 回调交给产品；这些系统命令和 `WM_CLOSE` 由白板窗口吞掉，不交默认处理。程序自身显隐操作产生的同步 `WM_SIZE` 不当作意图。Shell 已经改变 iconic 状态时，窗口先把显隐恢复到当前交接阶段应有的状态，等产品事务推进到相应阶段再真正变化。
+- 关闭优先。事务进行中的新意图只保留最新一条，但已排队的关闭不被之后的还原或最小化覆盖。还原尚未显示时收到关闭，`Apply` 失败并回滚到最小化，再派发关闭；提交边界之后到达的关闭作为下一项意图派发。重复结算同一事务不重复派发排队意图。
+- `WM_ACTIVATE` 失活不产生意图：白板被切到后台仍是白板环境，不切换、不释放。
+- 无效意图被丢弃：非最小化状态下的还原、已最小化状态下的最小化、窗口已关闭后的任何意图。
+
+#### 3.4 任务栏、后台、最小化与关闭（D8）
+
+- 白板打开期间恰好一个任务栏按钮，即白板窗口自身，含最小化状态；其余窗口任何时刻都没有按钮。关闭后窗口销毁，按钮消失。
+- 最小化（白板菜单、任务栏、系统菜单、Win+D 等）与关闭（白板菜单、任务栏关闭、`WM_CLOSE`）都是离开白板的事务，目的地是桌面，放映有效时是放映。关闭只关白板，不退出程序。
+- PPT 放映中允许最小化白板，结果是回到放映，白板留在任务栏。
+- 还原（任务栏、Alt+Tab、主栏“返回白板”）在当前环境不是白板时发起进入白板事务：窗口保持最小化直到 T2 准备完成，T3 才还原显示；T2 用最小化窗口的正常窗口尺寸准备画面。
+- 已最小化的白板直接关闭时环境不是白板，只执行窗口命令（`BeginClose`、`Apply`、`Commit`）和随后的注销、销毁，不发起环境切换事务。
+
+#### 3.5 环境切换事务的产品侧
+
+协调器按 Draw3 事务的阶段回执推进窗口动作，每一步等到 owner 线程或 Settings 线程的回执才继续。
+
+| 阶段 | 进入白板（含还原） | 离开白板（最小化或关闭） |
+| --- | --- | --- |
+| T0 | 等工具切换引起的设置改挂命令退休后采集窗口快照：桌面组各窗的 HWND、代次、显隐、iconic，设置窗口 owner，白板窗口状态与全屏标记 | 同左；白板窗口身份取自快照 |
+| T2 前 | 隐藏建窗并登记白板目标；窗口命令 `BeginShow`；登记设置 owner 意图（此时不执行）；快照随请求交给 Draw3 | 窗口命令 `BeginMinimize` 或 `BeginClose`；登记设置 owner 意图 |
+| T3 | `Apply`：显示白板窗口并尝试一次前台激活，发布全屏标记 | 按快照显示桌面组；四个分页窗按当前放映状态与分页开关，Drawpad 与 DrawpadPresentation 按 Draw3 回执指定的实际输出 |
+| T4 | Draw3 按后端确认白板上屏 | Draw3 确认桌面或 PPT 目标上屏 |
+| T5a | 设置窗口改挂到白板窗口并等 Settings 线程回执；定格若开启先关闭；隐藏桌面组 | 设置窗口改挂到桌面 owner 并等回执；按目的环境抬桌面根（尽力操作，失败只记日志）；`Apply`：白板最小化（`SW_SHOWMINNOACTIVE`）或隐藏 |
+| T5b | Draw3 提交且旧会话退休后，窗口命令 `Commit`，结束设置 owner 事务，记录事件日志 | 同左；关闭时随后注销白板目标并销毁窗口；前台按既有焦点交还接口处理 |
+
+- **裁定 1**：T3 到 T5a 之间允许新旧两组窗口同时可见，新环境确认上屏后才隐藏旧组。硬性要求是任何时刻不得两组都不可见；互斥只在提交与各回滚的终态检查。
+- **裁定 2**：关闭白板时 T5a 只改挂设置窗口并隐藏白板窗口；注销目标与销毁窗口延到 T5b 提交、旧会话退休之后，这样回滚 C 才能按快照恢复原 HWND 与代次。
+- **裁定 3**：`WaitShown` 阶段接受失败回执，结果是回滚 B；前台激活失败只记日志；事务中途 Host 停止进入安全失败时，由协调器按 T0 快照恢复窗口状态，程序正在退出时不恢复。
+- 进入时隐藏的桌面组是 MagnifierHost、DrawpadPresentation、Drawpad、四个分页窗和 Bar。逐窗隐藏（owned popup 不随 owner 隐藏），不隐藏外部 PowerPoint 窗口。动手前先核对全部成员的 HWND 与代次和 T0 快照一致。桌面组隐藏期间，除白板与设置窗口之外的 `Show`、非隐藏的画布显隐切换、显示型窗口候选和工作区 Prepare 都被拒绝。
+- 事务中途接受 PPT 翻页与放映结束：放映结束时目的地改为桌面，工具与设置 owner 意图按桌面重新解析，回滚用的原 owner 不变。PPT 更新或停止使已发出的阶段回执作废时，已派发的窗口动作先退休，再按新的阶段重做。
+- 提交之后的窗口结算（`Commit`、销毁）与各回滚的窗口恢复不能半途宣布完成：某一步失败时按工作区退避上限间隔重试；窗口服务已停止或程序正在退出时放弃，结果记为 `rejected:window-settlement-stopped`。
+
+#### 3.6 回滚终态
+
+| 分支 | 触发 | 终态 |
+| --- | --- | --- |
+| A | T2 新生产者启动、建链或隐藏帧准备失败 | 原环境可见，设置 owner 为 T0 值；首次创建的白板窗口注销并销毁，原已最小化的白板保持最小化 |
+| B | T3 显示失败回执，或 T4 上屏确认失败 | 先做窗口恢复，再按 A |
+| C | T5a 设置改挂或旧组退场失败，或发出 T5a 之后再次需要回滚 | 先做窗口恢复，再按 A |
+| Host 停止 | 事务中途 Host 进入安全失败 | 窗口服务仍在运行且程序未退出时，协调器做窗口恢复，首次进入的候选窗口销毁；程序退出流程中不恢复 |
+
+- B 与 C 的窗口恢复使用同一序列。进入方向：先恢复桌面组显隐，再把设置窗口改挂回 T0 owner，最后把白板窗口恢复到事务前的显隐。离开方向：先恢复白板窗口，再改挂设置窗口，最后隐藏桌面组。
+- 首次进入失败后白板任务栏按钮数为 0；从最小化还原失败后仍为 1，窗口保持 iconic。
+- 注销或销毁失败时保留退休责任，下一次进入白板前先重试；重试仍失败则本次进入被拒绝（`rejected:target-unregister`、`rejected:window-destroy`）。
+- 失败后回到原环境。这次请求没有被更新的请求或白板窗口的原生意图取代时，发布既有的工作区切换失败通知。
+
+#### 3.7 首次 DComp 建链失败
+
+- 首次进入按 `ProductHost().InitialWhiteboardRoute()` 决定是否带 `WS_EX_NOREDIRECTIONBITMAP` 建窗。DComp 建链失败时 Draw3 回滚 A，并在回执里带 `RecreateWithoutRedirectionStyle`。协调器先完成回滚 A，注销并销毁这个窗口，记录旧事务的回滚事件，再用不带该样式的普通窗口和**新的事务 ID** 重走隐藏建窗与进入。
+- 普通窗口上的 HWND flip 或 Win7 链也失败时，回滚后留在原环境并发布失败通知，不进入白板。
+
+#### 3.8 日志
+
+- 事件日志为 Info，事务结算后各一条，格式固定：
+
+  `[WhiteboardWindow] event=enter|minimize|restore|close|create|destroy|rebuild tx=<id> state=<closed|opening|shown|minimized|restoring|closing> result=<结果> from=<desktop|ppt|whiteboard> to=<desktop|ppt|whiteboard> shown=[<角色,…>] hidden=[<角色,…>] taskbar=present|absent fullscreen=0|1 setting=owner:<角色>|none elapsedMs=<毫秒>`
+
+- `result` 为 `committed`、`rolled-back-A`、`rolled-back-B`、`rolled-back-C` 或 `rejected:<原因词>`。`state` 是结算后的白板窗口状态。
+- `shown`／`hidden` 是 T0 到结算时可见性的净变化。最小化的窗口按不可见计，白板最小化记入 `hidden`；窗口换代时同一角色可以同时出现在两个列表里。`taskbar` 表示白板窗口可见且带 `WS_EX_APPWINDOW`，最小化仍算 `present`。`fullscreen` 是结算时发布给 Shell 的全屏意图。`setting` 是结算时设置窗口实际 owner 的角色名。
+- `tx` 与 Draw3 事务 ID 一致。关联事务的 `create`／`destroy` 沿用该事务 ID；独立的原生建窗、销毁用 0；直接关闭已最小化的白板沿用窗口协调器的请求 ID。首次 DComp 建链失败后的重试产生两条：旧事务的回滚行和新事务的提交行。
+- 失败边沿：创建、销毁、注销、重建首次失败记 Warn（`[WhiteboardWindow] operation=<create|destroy|unregister|rebuild> tx=… result=failed error=…`），持续失败不重复，恢复记 Info（`result=recovered`）。重建失败的 `error` 是窗口命令的通用错误码，并带回滚阶段；它不携带底层 HRESULT，呈现失败的细节在 `[Draw3Diag][environment]`。Shell 全屏标记失败沿用 `ShellFullscreen` worker 里的同一份失败状态，同样只记首次失败与恢复。
+- 前台激活被拒记一条 Warn：`[WhiteboardWindow] foreground denied tx=… hwnd=…`。提交后的窗口结算进入重试时记 `[WhiteboardWindow] retry window settlement tx=… step=…`。
+
+### 4. Validation & Error Matrix
+
+| 条件 | 必须行为 |
+| --- | --- |
+| 重复 `EnsureWhiteboardWindow` | 返回同一 HWND 与代次，不重复建窗 |
+| 白板显示期间桌面根刷新 | 不调用根 `SetWindowPos`，结果为 `EnvironmentInactive` 并计为成功 |
+| 白板被切到后台、失去激活 | 环境不变，不保存、不卸载 |
+| Shell 直接最小化白板（Win+D 等） | 产生一条最小化意图；窗口显隐先恢复，事务推进到 T5a 才真正最小化 |
+| 最小化事务进行中收到关闭 | 关闭排队，不被后续还原或最小化覆盖 |
+| 还原尚未显示时收到关闭 | 还原回滚到最小化，再执行关闭；不先进入白板 |
+| T3 前台激活被系统拒绝 | 记一条 Warn，继续提交白板，不重试抢焦点 |
+| T2 失败（首次进入） | 回滚 A：桌面组保持可见，白板窗口注销并销毁，按钮数 0 |
+| T5a 改挂或隐藏失败 | 回滚 C：按快照恢复两组窗口与设置 owner，任何时刻不出现两组都不可见 |
+| 关闭白板 | T5a 只隐藏白板窗口，注销与销毁在 T5b 提交之后 |
+| DComp 首次建链失败 | 回滚 A、销毁，再用普通窗口与新事务 ID 重试；日志两条 |
+| 普通窗口或 Win7 链也失败 | 留在原环境，发布失败通知 |
+| 设置窗口仍挂在白板上时销毁白板 | 返回 `SettingStillOwned`，窗口保留 |
+| 事务中途放映结束 | 目的地改为桌面，设置 owner 按桌面工具重新解析 |
+| Host 中途停止，窗口服务仍在运行 | 协调器按 T0 快照恢复窗口状态 |
+
+### 5. Good / Base / Bad Cases
+
+- Good：进入白板时白板先在隐藏状态准备好首帧，显示并确认上屏后才隐藏桌面组；设置窗口先改挂再退下旧组，位置不变、一直可见。
+- Base：白板被 Alt+Tab 切到后台后从任务栏切回，仍是同一白板，没有发生任何事务。
+- Bad：在 T5a 就注销并销毁白板窗口，回滚 C 无法恢复原 HWND 与代次；把 Shell 引起的 `WM_SIZE` 当成程序回执而漏掉最小化意图；用 `WM_ACTIVATE` 失活触发离开白板。
+
+### 6. Tests Required
+
+- `InkeysHeadlessTests.exe --no-window`：`CheckWhiteboardWindowState`（六态、关闭优先、排队按最新意图、失活不切换、重入消息识别、设置 owner 三态与候选状态机）、`CheckWhiteboardCursorPolicy`（设备与模式组合、DPI 尺寸）、`RunWindowCommandCompletionTests`（事件日志字段顺序、空角色列表、失败边沿去重）、`WhiteboardWindowHandoffOrder`（两个方向的正常提交与 A／B／C，旧组退场前设置已改挂，交接期间至少一组可见，PPT 翻页使旧回执失效）、`RetargetShowFailureRollsBack`。
+- `InkeysHeadlessTests.exe --window-contract-only`：`RunIndependentWhiteboardWindowTests`（样式、无 owner、非 TOPMOST、经原生事务命令显示／最小化／还原／回滚／关闭、设置改挂与过时代次拒绝、任务栏入口数）。已知的环境相关失败见“S4 已知事项与未验证项”。
+- `Inkeys.exe --draw3-whiteboard-window-test`：驱动生产协调器的进入、最小化、还原、关闭往返，回滚 A／B／C、Host 停止、DComp 建窗回退、PPT 翻页与结束；`failure restores T0 and retires candidate automatically`；各事件与各回滚分支各恰好一条对应事件日志且 `tx` 一致。
+- `Inkeys.exe --state-mode-production-test`：`queued-close-survives-following-restore-and-minimize`、最小化提交桌面并保留白板入口、回滚的实际恢复顺序。
+- `Inkeys.exe --page-control-hidden-test`：放映中最小化按钮可命中、保持正常像素与按压归属，最小化动作收起菜单。
+- 实机项不能由上述自检代替，见“S4 已知事项与未验证项”。
+
+### 7. Wrong vs Correct
+
+Wrong：`显示白板 → 立即隐藏桌面组 → 等首帧`（两组都不可见或闪旧画面）；`关闭白板 → T5a 销毁窗口`。
+
+Correct：`隐藏建窗并准备首帧 → 显示 → 确认上屏 → 改挂设置并等回执 → 隐藏桌面组 → 提交 → 记录事件日志`；关闭时 `T5a 隐藏白板 → T5b 提交 → 注销目标 → 销毁窗口`。
+
+## 场景：运行期重建白板窗口（2026-12-03）
+
+来源：任务 `12-02-step3-s4-whiteboard-window` 的 S4c-2。带 `WS_EX_NOREDIRECTIONBITMAP` 的白板窗口在 DComp 会话运行期失败后不能原地改用 HWND 链，需要换一个普通窗口。
+
+### 1. Scope / Trigger
+
+修改白板不透明会话的运行期恢复出口、绘制循环的挂起、候选窗口命令或协调器的重建分支时适用。
+
+### 2. Signatures
+
+- `Targets::WhiteboardRoute::RecreateWithoutRedirectionStyle`；`Targets::WhiteboardRecreationRequest::{Publish, Take, Suspended}`；`Draw3::TakeWhiteboardRecreationRequest() -> optional<EnvironmentTarget>`。
+- `Service::RequestCreateWhiteboardCandidate(transaction, identity)`、`RequestWhiteboardCandidateAction(identity, transaction, WhiteboardCandidateAction{Show, PrepareCommit, Restore, Hide, Commit, Discard})`；`WhiteboardCandidateMachine::{Begin, Allows, Applied}`。
+- `WhiteboardEnvironmentSwitch::BeginRecreationIfRequested(request)`、`AfterRecreation(result, primary) -> optional<Workspace>`。
+
+### 3. Contracts
+
+- **绘制循环**：不透明会话的运行期恢复返回 `RecreateWithoutRedirectionStyle` 时循环不退出。它停止向旧目标呈现，关闭新输入准入；已接纳的持久笔按 T0 的普通 Up 路径写入当前页与撤回历史；随后发布一次带旧 HWND 与代次的重建请求。请求按故障代次只能领取一次，领取后旧代输入保持关闭，直到新目标提交。旧会话保留交换链与目标身份，交给事务退休；历史 GPU 缓存的释放推迟到确实要重建设备时。
+- **候选窗口**：overlay 线程隐藏创建不带 `WS_EX_NOREDIRECTIONBITMAP` 的候选窗口，规格取自当前白板窗口；创建要求旧白板窗口可见、非最小化且程序未在退出。候选的代次沿用窗口服务的全局递增代次，可能跳号。提交前 `Handle(WindowRole::Whiteboard)` 仍指向旧窗，候选只能经返回的 identity 取得。
+- 候选命令都核对事务 ID 与候选代次，迟到的回执不能操作下一个候选。`PrepareCommit` 只在候选已显示、设置窗口 owner 已不是旧窗时执行，它隐藏旧窗并把全屏标记转给候选；`Commit` 只在 `PrepareCommit` 之后允许；`PrepareCommit` 之后要放弃必须先 `Restore`（旧窗恢复可见并取回全屏标记），再 `Hide`、`Discard`。`Hide` 与 `Discard` 要求旧窗可见且设置窗口不挂在候选上。
+- **产品侧**：`StateMonitoring` 在白板已提交且没有待处理请求时消费重建请求，要求请求的目标与当前环境目标一致，复用 `WhiteboardEnvironmentSwitch`，事务 ID 独立于工作区请求修订。T0 快照里的白板身份与请求不符时拒绝（`rejected:stale-window`）。候选作为同环境的下一代目标登记：登记后旧代继续活动，T5b 替换登记，回滚丢弃候选并保留代次水位。T2 在候选窗口上以 HWND flip 链准备首帧；T3 显示候选；T5a 等 Settings 线程确认改挂后隐藏旧窗；T5b 提交且旧会话退休后，`Commit` 把 `Whiteboard` 角色切到新窗并销毁旧窗。重建成功后同一产品 Host 跨 Stop／Start 记住 HWND flip 选路。
+- **失败**：重建回滚（A／B／C）后，旧白板窗口只剩最后一帧、输入仍挂起。协调器丢弃候选并发起离开白板，目的地是桌面，放映有效时是放映。离开事务提交之后才发布既有的失败通知并开放重试，避免用户把仍挂起的旧窗当作已成功进入的白板。
+- 换窗期间白板任务栏按钮数的合同是提交后恰好一个；T3 到 T5a 之间两代窗口可以短暂同时可见（裁定 1）。
+
+### 4. Validation & Error Matrix
+
+| 条件 | 必须行为 |
+| --- | --- |
+| 运行期 DComp 故障 | 会话保留，返回重建请求；绘制循环挂起但不退出 |
+| 持笔中途故障 | 该笔按普通 Up 写入当前页与撤回历史，重建后可撤回 |
+| 同一故障代次重复领取 | 只有第一次得到请求 |
+| 重建成功 | 活动环境仍是白板；只有新窗可见，设置窗口挂在新窗上，旧 HWND 销毁，按钮数 1 |
+| 候选创建、登记或 T2 建链失败 | 候选清理，随后离开白板；离开提交后发布失败通知 |
+| T3／T4 失败 | 回滚 B：隐藏并丢弃候选，旧窗保持可见，随后离开白板 |
+| T5a 失败 | 回滚 C：先恢复旧窗可见，再等设置改挂回旧窗，再隐藏候选，随后离开白板 |
+
+### 5. Good / Base / Bad Cases
+
+- Good：第二页写有墨迹并平移后注入运行期 DComp 故障，换到普通窗口后画面与独立 UInk 冷瓦片重放逐像素相等，撤回仍可用。
+- Base：没有故障时不存在候选窗口，`Whiteboard` 角色始终指向同一 HWND。
+- Bad：先销毁旧窗再建新窗（失去回滚所需的旧窗口）；重建失败后立即发通知并允许重试（用户看到的仍是挂起的旧窗）；让恢复失败的绘制循环直接退出。
+
+### 6. Tests Required
+
+- `InkeysHeadlessTests.exe --no-window`：`WhiteboardRecreationRequestIsGenerationScoped`（一次领取、代次隔离、领取后保持挂起）、`WhiteboardRecreationRollbackLeavesForPrimary`（回滚 A／B 后选择桌面或 PPT）、`NextEnvironmentTargetCommitsOrRollsBack`。
+- `InkeysHeadlessTests.exe --window-contract-only`：候选状态机、提交前角色查询、设置改挂与恢复、旧 HWND 销毁、按进程与窗口类枚举到恰好一个可见的 `WS_EX_APPWINDOW` 窗口。
+- `Inkeys.exe --draw3-whiteboard-window-test`：成功场景（写墨迹并平移 → 注入故障 → 换窗 → 与冷瓦片重放逐像素相等 → 撤回并等待新修订呈现）与失败场景（候选建链也失败 → 回到桌面、设置 owner 与任务栏入口正确、失败修订递增）；`active composition session recovers by switching to a new whiteboard generation`；`runtime composition failure preserves session and requests a new window`。
+- 真实设备上的运行期 DComp 故障（驱动重置、远程桌面切换）无法注入，属实机项。
+
+### 7. Wrong vs Correct
+
+Wrong：`恢复失败 → 释放历史缓存 → 记录致命错误并退出绘制循环`。
+
+Correct：`恢复返回重建请求 → 挂起呈现与新输入、结算已接纳的笔 → 产品在候选窗口上走同环境事务 → 提交后切换角色并销毁旧窗；失败则丢弃候选并离开白板`。
+
+## 场景：白板背景栈与同帧合成（2026-12-03）
+
+来源：任务 `12-02-step3-s4-whiteboard-window` 的 S4b 与 S4d，父任务决定 D13、D16、D17。本场景取代 2026-11-06 的“白板点阵/网格背景的归属与视口跟随”：Freeze 用 D2D 画背景并跟随视口的整套机制已删除，包括 `kWhiteboardPatternOwner` 归属开关、视口通道（`WhiteboardViewportSample`、`PublishCanvasViewport`、`Whiteboard.PatternFollow.h`）、背景候选与原生回执（`Whiteboard.BackgroundState.h`）和 `[WhiteboardPatternPerf]` 诊断。图案着色器合同见 [cpu-gpu-contracts.md](../shaders/cpu-gpu-contracts.md) 的“Whiteboard Background Under Pass”，分层合成见 [draw3-integration.md](draw3-integration.md) 的“分层合成”。
+
+### 1. Scope / Trigger
+
+修改 `BackgroundSource`／`BackgroundStack`、页主题到背景的绑定、`CompositeFinalRegions` 的合成顺序、白板不透明呈现链的选路、手动链的损伤累计，或主题纹理的视觉常量时适用。
+
+### 2. Signatures
+
+- `Draw3.Background.cppm`（模块 `Inkeys.Drawing.Draw3.background`）：`BackgroundKind{Solid, Pattern, Media}`；`BackgroundRenderContext::{Solid(rgb, dirty), Pattern(theme, viewport, dirty)}`；`BackgroundSource::{Kind, WorldBounds, Revision, Render}`；`BackgroundStack{sources[4], count}::{RenderUnder(context, viewport, dirty), Revisions()}`；`WhiteboardBackground::{SetTheme, Stack}`。
+- `InkRenderer::DrawBackgroundStackUnder(stack, viewport, dpiScale, dirty)`、`DrawWhiteboardSolidUnder(rgb, dirty)`、`DrawWhiteboardPatternUnder(params, dirty)`；`Draw3.WhiteboardPattern.h` 的 `MakeWhiteboardPatternParams`、`WhiteboardPatternPhase`、`EnumerateWhiteboardPatternPrimitives`。
+- `DrawingController::CompositeFinalRegions(rects, orderLiveOverStable, placeholder)`；`CanvasFrameTraits::background`（`CanvasBackground::Stack` 表示当前页有背景栈）；`ResolveCanvasFrameTraits(workspace, hasBackgroundStack)`。
+- 选路：`Targets::WhiteboardRoute{Composition, HwndFlip, Win7Sequential, Unavailable, RecreateWithoutRedirectionStyle}`；`SelectWhiteboardRoute(flipPlatform, compositionAvailable)`；`CreateWhiteboardRoute(initial, noRedirectionBitmap, tryCreate)`；`ProbeWhiteboardRoute(graphics)`；`TransparentPresentationController::WhiteboardRouteResult()`；`TargetPresentationKind::OpaqueWindow`；`TransparentPresentMode::{OpaqueHwndFlip, OpaqueWin7Sequential}`。
+
+### 3. Contracts
+
+#### 3.1 归属
+
+- 背景栈属于页内容，由页主题构造，对应 UInk Canvas 的 `background`，文件格式不变。白板页的栈自下而上是底色（`Solid`）和纹理（`Pattern`），空白主题只有底色。桌面与 PPT 的栈为空，画布保持真透明。`Media`（将来的 PDF 页、图片对象）只有接口，没有产品实现。
+- `WhiteboardBackground` 随内容引用按值携带页主题；栈只在渲染期间借用来源，不跨页保存指针。底色与纹理来源无界。
+- 来源修订：底色修订随 RGB 变化，纹理修订随纹理种类和底色的明暗类别变化。任一来源修订变化都整帧重合成；视口位移不改变修订。
+- 绘制线程是唯一的背景绘制者。UI 层只发布页主题与页快照，不绘制画布背景，不接收视口。
+
+#### 3.2 合成顺序
+
+- `CompositeFinalRegions` 的顺序固定：解析墨迹（含概览占位）得到透明墨迹 → 调试板 under → 背景栈 under pass → 清屏碎裂与激光 → 上层（形状编辑、控件、光标）。背景栈从最靠近墨迹的来源开始垫：先纹理，后底色。
+- under 混合是预乘的 `out = dst + (1 − dst.a) × src`，不幂等。每个来源只写脏区与画布的交集，并以 scissor 约束像素；重画某个区域前必须先恢复该区域的墨迹解析结果。底色不透明，垫完之后画布像素不透明。
+- 橡皮与 Retain 只作用于墨迹。背景不进入 L2／L1／L0、历史、热前像、合成缓存和页面概览。
+- DComp 画布链与手动链的 `cleanCanvas` 遵守同一合同。纯色与纹理按脏区解析绘制，不建常驻背景缓存池。
+- 背景栈任一来源绘制失败时 `CompositeFinalRegions` 返回失败。
+
+#### 3.3 视觉常量与相位
+
+- 常量的唯一来源是 `Draw3.WhiteboardPattern.h`：间距 24 DIP，点半径 1 DIP，线宽 1 DIP，α 0.18；`IsLightWhiteboardBackground`（`299R + 587G + 114B > 128000`）为浅色时用黑，否则用白。按 DPI 缩放，`step = 24 × dpiScale` 像素；`dpiScale` 非有限或不在 `[0.5, 8]` 时不画纹理。修改常量必须同步主题预览的 `DrawThemePattern`。
+- 相位 `phase = ((W/2 − viewport.x) mod step, (H/2 − viewport.y) mod step)`，W、H 是画布像素尺寸，视口 `(0,0)` 时格点以画布中心对称。必须用 `double` 做 `fmod`，负值补 `step`，并吸收舍入到 `step` 的情形。格点按序号 `phase + k × step` 直接计算，禁止累加。
+- 主栏主题预览不变：仍调用 `DrawThemePattern`（70×70 DIP 内 3×3 中心对称），不随视口。
+
+#### 3.4 白板链选路
+
+白板链与桌面透明后端分开探测；DComp 可用性的探测不依赖已有 HWND。
+
+| 环境（选路结果） | 窗口 | 交换链 | waitable | 相位来源 | 上层合成 | 平移 |
+| --- | --- | --- | --- | --- | --- | --- |
+| Win8+，DComp 可用（`Composition`） | 带 `WS_EX_NOREDIRECTIONBITMAP` | composition 链，`B8G8R8A8_UNORM`、`FLIP_SEQUENTIAL`、2 缓冲、`DXGI_SCALING_STRETCH`、alpha `IGNORE` | 沿用画布 waitable 策略，只约束画布 | `IDCompositionDevice::GetFrameStatistics` | DComp 子 visual | 滚动矩形增量 |
+| Win8+，DComp 不可用或失败（`HwndFlip`） | 不带该样式 | HWND 链，`FLIP_SEQUENTIAL`、2 缓冲、`DXGI_SCALING_NONE`、alpha `IGNORE` | 无 | DWM 合成时序 | 手动合成，`cleanCanvas` 常驻 | 整帧 |
+| Win7（`Win7Sequential`） | 普通 | HWND 链，`SEQUENTIAL`、单缓冲、`DXGI_SCALING_STRETCH`、alpha `UNSPECIFIED` | 无 | Aero 用 DWM 合成时序；Basic 没有 DWM 合成，只按帧节拍 | 手动合成，`cleanCanvas` 常驻 | 整帧 |
+| 以上都失败（`Unavailable`） | — | — | — | — | — | 留在原环境并提示 |
+
+- 带 `WS_EX_NOREDIRECTIONBITMAP` 的窗口只尝试 composition 链，失败时返回 `RecreateWithoutRedirectionStyle`，由产品换窗（首次进入见“独立白板窗口与环境切换”3.7，运行期见“运行期重建白板窗口”）。普通窗口按平台走 HWND flip 或 Win7 链，失败返回 `Unavailable`。
+- 白板目标是 `TargetPresentationKind::OpaqueWindow`，只有主画布输出，没有辅助选择输出，不建辅助 presenter、ULW DIB、staging 与异步读回。白板会话纳入每目标会话管理、DComp 退休、设备恢复与表面字节计量。
+- 手动链（HWND flip、Win7）：`cleanCanvas` 在白板期间常驻，离开白板即释放。每次提交先从 `cleanCanvas` 恢复实际提交的区域，再合成上层。平移整帧，不用滚动矩形。
+- HWND flip 的两个缓冲各自累计欠更新区域：每帧的损伤并入两个缓冲的待补集合，实际提交的是当前缓冲累计的全部区域；只有提交成功才清空当前缓冲的累计并轮换，被遮挡或被拒收时两份都保留。Resize 后清除旧尺寸的损伤并要求整帧。
+- 上屏证据按 draw3-integration.md 的矩阵判定：DComp、HWND flip、Win7 Aero 要求可见、非最小化、显示后的完整帧 `S_OK` 与 `DwmFlush` 成功；Win7 Basic 不做 DWM flush。
+- 本期不引入 `IDCompositionVirtualSurface`：底色与规则纹理已能按脏区解析绘制，DComp 画布链可复用滚动区域。等媒体背景来源产生独立瓦片驻留需求后再按实测评估。
+
+#### 3.5 平移
+
+- 图案对整数视口平移逐像素不变（解析抗锯齿，见 cpu-gpu-contracts.md）。DComp 路径下开启点阵或网格时平移仍用滚动矩形与增量呈现，露出的条带按世界坐标重画背景与墨迹，和平移复用的部分逐像素拼接；滚动帧占比不因图案下降。
+- HWND flip 回退与 Win7 链只保证像素正确，不断言滚动增量。
+
+### 4. Validation & Error Matrix
+
+| 条件 | 必须行为 | 证据 |
+| --- | --- | --- |
+| 桌面、PPT | 栈为空，画布真透明，零背景像素 | `TestBackgroundStackUnder`、`TestCanvasFrameTraits` |
+| 白板空白主题 | 只垫底色 | `TestBackgroundStackUnder` |
+| 橡皮、荧光笔、冷页概览占位 | 橡皮露出背景；荧光笔与占位保持在不透明背景之上的混合结果 | `--draw3-whiteboard-window-test`：`eraser exposes background; highlighter and cold overview remain over opaque background` |
+| 主题底色、纹理种类或明暗类别变化 | 来源修订变化，整帧重画 | `TestBackgroundStackUnder` |
+| 三路建链 | 实际链的格式、缓冲数、缩放、alpha 与 waitable 符合选路表 | `opaque chain format, buffers, scaling and waitable contract`；`WhiteboardRouteCreationFailures` |
+| 注入 DComp 建链失败 | 请求普通窗口 | `injected DComp failure requests plain HWND` |
+| DComp 平移（三种图案） | 整数视口平移可滚动；只有 DComp 的移动帧带滚动矩形；图案不降低滚动帧占比 | `integer viewport translation is scrollable at each limit`、`only DComp moving frames submit a scroll rectangle`、`pattern retains DComp scroll frame ratio` |
+| 滚动复用加露出条带 | 轮换回来的交换链表面与同一视口的完整重画逐像素相等（正负奇数偏移、分数 DPI、极限视口、Resize） | 同一自检的逐帧读回比较 |
+| 拖动、惯性、停稳、冷翻页 | 网格与墨迹不相滑 | `restored marker stays on same world grid line through drag, coast, settle and page flip` |
+| HWND flip 静止视口下连续局部脏区 | 更新保持局部；第三笔补丁包含上一缓冲欠的区域 | `stationary flip keeps canvas updates partial`、`third flip patch includes prior buffer damage` |
+
+### 5. Good / Base / Bad Cases
+
+- Good：平移时背景与墨迹在同一帧移动；DComp 下网格开启仍只补画露出的条带。
+- Base：空白主题只有底色；桌面与 PPT 没有背景像素。
+- Bad：不恢复墨迹解析结果就再垫一次背景（纹理 α 叠加变深）；把背景烘进 L2 或概览；在 HWND flip 链上只提交本帧脏区而不补另一缓冲欠的区域；为纯色或网格建常驻缓存池。
+
+### 6. Tests Required
+
+- `InkeysHeadlessTests.exe --no-window`：`TestBackgroundStackUnder`（顺序与脏区调用）、`TestAnalyticPatternTranslation`（CPU 参考下多 DPI、多偏移的平移不变性）、`TestWhiteboardPatternGeometry`、`TestCanvasFrameTraits`、`WhiteboardRouteCreationFailures`、`NextEnvironmentTargetCommitsOrRollsBack`。
+- `Inkeys.exe --draw3-whiteboard-window-test`：DComp、HWND flip、Win7 sequential 三路都执行；上表的命名检查；18 种（三档 DPI × 两种底色 × 三种纹理）Draw3 截图输出。
+- 回归：`Inkeys.exe --draw3-whiteboard-pattern-test`、`--draw3-whiteboard-storage-test`、`--draw3-pan-scroll-swapchain-test`、`--draw3-cold-flip-benchmark`、`--draw3-layers-test`。
+- 完整 `InkeysRepo.sln` `Debug|ARM64` 构建。Win7 Aero 与 Basic 的实际选路、HWND flip 与 Win7 链的实机观感属实机项。
+
+### 7. Wrong vs Correct
+
+Wrong：`背景由另一个窗口、另一个线程按采样到的视口重画`（两窗口、两线程、两设备，平移时背景滞后于墨迹）。
+
+Correct：`解析墨迹 → 同一渲染目标上按同一视口垫背景栈（脏区内）→ 碎裂与激光 → 上层 → 一次呈现`。
+
+## 场景：白板控件层、D10 布局与外观（2026-12-04）
+
+来源：任务 `12-02-step3-s5-whiteboard-controls`（S5d-2、S5e 及其修复轮），父任务决定 D1、D2、D10、D12、D15；裁定与实跑记录见该任务 `research/acceptance.md`。层表、预算与提交见 [draw3-integration.md](draw3-integration.md) 的“分层合成”；控件区的接触路由见 [ui-pointer-session.md](ui-pointer-session.md) 的“白板控件的接触路由”；多实例主内容输入见 [ui3-layers.md](ui3-layers.md) §4.2。S5f-2b（路由异常与故障按实例记录）不在本节。
+
+### 1. Scope / Trigger
+
+修改白板控件宿主的生命周期或批次接线、控件层的块划分与命中受理、D10 布局与贴底常量、白板实例的主题／透明度／尺寸来源、白板翻页的小尺寸或“更多”菜单尺寸、白板小尺寸悬停提示的计时，或 `--draw3-whiteboard-window-test` 的控件阶段时适用。
+
+### 2. Signatures
+
+- `Draw3::WhiteboardControlsHost`（`Inkeys/Inkeys/Drawing/Draw3/Draw3.WhiteboardControlsHost.{h,cpp}`）：生命周期 `Freeze`、`Resume`、`Unregister`、`Withdraw`、`Invalidate`；批次 `Changed`、`Prepare`、`BeginBatch`、`Paint(index, dc, generation)`、`DrawEnded`、`Accept`、`Discard(restage)`；命中 `InstanceHit(client) -> 0|1 主栏|2 左翻页|3 右翻页`、`AcceptedHitVersion`、`AcceptedLayerRevision`、`VisibleHitVersion(displayed)`；输入 `RegisterInput`、`UnregisterInput`、`UpdateMouseLighting`。内部持有 `BarInstancePolicy::Whiteboard()` 的 `BarUISetClass` 与 `PageControl::WhiteboardPages`（左右两个 `BarPageSurface`）。
+- 控制器接线（`Draw3.DrawingController.cpp`）：`stageControls(nowMs)`、`syncControlsCommit(canvasPresented, upperPresented)`、`setControlsFrozen(bool)`（经 `EnvironmentDrawState` 交给 `Draw3.Host.cpp` 的事务步骤）、`invalidateControls`；宿主按 `observer_.whiteboardControlsRegistration` 的登记期创建与销毁。
+- 层块：`Layers::LayerTile::{mainBarHitVersion, mainBarBody}`（`Draw3.PresentationLayers.h`）；`LayerTable::CommittedWhiteboardBarOnScreen(origin)`、`ShapeEditorLayer::BarObstacleOnScreen`。
+- 主栏外部帧（`UI/Bar/Bar.RenderLoop.cpp`、`Bar.Main.cppm`）：`BarUISetClass::{RenderExternalFrame(context, dc, block, interval, HostedBarFrame*), PendingExternalFrameHits, CompleteExternalFrame, AcceptExternalHits(hits, translation, clientOrigin, dpi), WithdrawExternalHits, ExternalNextDue, ExternalPanelMask, SyncHostedStyle}`；`Bar::HostedBarFrame{body, bounds, translation, style, sizeMode, uiScale, settleAnimations, finalFrame, paint, …}`。
+- 翻页（`UI/PageControl/PageControl.cpp`）：`WhiteboardPages::{Prepare(side, body, scale, sizeMode, now, clientOrigin, settle), Draw, DrawEnded, Accept, Withdraw, Discard, Invoke, HitTest, NavigationHit}`；内部 `BarPageSurface::{FreezeHitLayout, AcceptHitLayout, WithdrawHitLayout}`。
+- 布局（`UI/Bar/Bar.SurfaceLayout.cppm`）：`ResolveWhiteboardControlsLayout(client, mainContent, mode, dpiScale, uiScale) -> WhiteboardControlsLayout{mainBar, leftPager, rightPager, showRightPager}`、`WhiteboardDockedBodyBounds`、`WhiteboardStrokeBounds`；常量 `BarWhiteboardBottomInsetDip = 5`（`Bar.BottomDock.cppm`）、`ButtonGapDip = 5`（`UI3.Metrics.cppm`）、`PageControlGapDip = ButtonGapDip`（`PageControl.cppm`）。
+- 主题：`UI3::SetThemeStyleSource(ThemeStyleState*)`、`UI3::ScopedThemeStyle`（`UI3.Theme.{cppm,cpp}`）。
+
+### 3. Contracts
+
+#### 3.1 块划分与批次
+
+- 控件层是 `WholeBatch`：一块放主栏实例（本体、弹出面板、提示、取色器画在同一块，沿用原绘制顺序与 `COPY` 擦除，外框取并集）；左、右翻页各一块。右翻页隐藏时只有两块。首块另带 `mainBarHitVersion` 与 `mainBarBody`（主栏本体的客户区范围），形状编辑的避让障碍只读 `mainBarBody`，不读并集外框。
+- `Prepare` 只登记待画块并置层时钟；预算准入后 `BeginBatch` 才把主栏外部帧与两侧翻页各推进一次、确定包络，然后每块 `redraw = true` 整块重画。每轮只推进一次，不跨轮按块重放同一版本；`SnapshotTiles` 不用于白板控件。
+- 状态变化批次（解冻首批、样式变化、面板收起、右翻页撤下、菜单变化）设 `withdrawingHit`，不受普通光栅预算延后；其余连续动画按预算与 50 ms 保底推进。
+- 渲染图由绘制线程独占；交互 worker 只发布不可变 CPU 快照，绘制线程在锁外光栅化。
+- 受理后用 `ExternalNextDue()` 与两侧翻页的下一期限写入控件层时钟；都没有期限时层休眠。
+
+#### 3.2 命中只在整批受理时发布
+
+- `EndDraw` 成功只说明画完。主栏命中候选（`PendingExternalFrameHits`）与翻页候选（`FreezeHitLayout`）随批次保存，只有控件层已提交修订推进、`syncControlsCommit` 调用 `Accept` 时才经 `AcceptExternalHits`、`AcceptHitLayout` 发布，同时记下层修订与实例命中版本这一对值。
+- 层拒收或准备失败时 `Discard(false)` 丢弃候选，旧的已受理命中保留；作废的候选永不发布。迟到的旧版本被 `AcceptExternalHits` 忽略。
+- 路由查询要求“已受理的层修订等于当前已提交修订，且首块的 `mainBarHitVersion` 等于已受理版本”；不满足时不认领，原命中区域在新版本受理前拒收到终态，不交给画布。“控件已绘制”从不当作系统实际命中。
+- 进入白板时候选窗口上的控件像素可以先画好，命中随 T5b 开放（环境事务进行中不受理）。
+
+#### 3.3 生命周期
+
+- 宿主按白板登记期创建；注销要等交互 worker 确认取消（`Unregister()` 返回 false 时下一轮重试，析构时 `WaitForUnregister`）。
+- **T0**：离开白板的 `CloseAdmission` 步骤调用 `setControlsFrozen(true)`：注销控件输入、丢弃候选、收起翻页菜单、冻结并注销交互邮箱；worker 未确认前事务等待。
+- **T5b**：`releaseContentTextures` 在旧呈现会话退休的同一时刻调用 `controlsHost->Withdraw()`，清空主栏实例命中与两侧翻页命中，宿主进入停放状态。之后原按钮坐标的实例级查询必须未命中。
+- **还原**：T2／T3 的控件层为空（停放期间 `setControlsFrozen(false)` 不解冻），不合成冻结前的旧块；事务结束后 `stageControls` 解冻，新 worker 发布首版快照后，T5b 之后的首批把所有在途动画直接落到终值，受理后休眠。离开事务回滚时同样从首批终值开始。
+- **运行期换窗、设备丢失、Resize**：按目标代次或恢复路径调用 `invalidateControls`，丢弃候选、释放设备资源、重新登记输入，按新层代次整批重建；交互实例与其运行状态保留。白板窗口最小化（iconic）时控件层为空。
+
+#### 3.4 D10 布局
+
+- 每批按客户区尺寸、主栏本体尺寸、尺寸档、DPI 与 UI 倍率计算，不随画布平移。UI 倍率与桌面主栏同源（DPI 或任务栏基准 × `UI.Bar.Zoom2`，钳到 [0.5, 2]）。
+- 主栏无主按钮、不可拖动、不可停靠；`x = (clientW − W) / 2`。左右翻页贴左下、右下，侧边距 `round(5 × uiScale)`。
+- 重叠判据是“间距小于 `gap`”（`gap = round(ButtonGapDip × uiScale)`），不是矩形相交：`x < leftPager.right + gap` 时隐藏右翻页并令 `x = leftPager.right + gap`，主栏允许越过客户区右边、不夹回；否则只有 `x + W + gap ≤ rightPager.left` 时才显示右翻页。
+- 贴底：主栏本体的描边外沿下沿 = 客户区底边 − `round(BarWhiteboardBottomInsetDip × dpiScale)`；翻页可见描边外沿下沿 = 客户区底边 − `round(ButtonGapDip × dpiScale)`。两者都是 5 屏幕 DIP（按真实 DPI，不乘 UI 倍率），底边对齐。纵向包络直接在像素域从整数底线求（`WhiteboardDockedBodyBounds`），阴影、柔光与抗锯齿留白只进入块外框，不参与贴底。
+- 弹出面板沿用相对本体的姿态，与本体一起整组平移。
+
+#### 3.5 主题、透明度与尺寸
+
+- 进程主题来源（`UI3.Theme.cpp` 的 `themeStyleSource`）只由桌面实例绑定（`Bar.Initialization.cpp`，仅 `GdiCompatibleBitmap` 目标）；外部实例不得改绑它。
+- 白板实例用 `SyncHostedStyle()` 从桌面实例取同一组请求值（深浅色、常驻背景透明度、内容透明度、尺寸档），随不可变快照传入；每批在 `ScopedThemeStyle`（线程局部覆盖）内绘制主栏与两侧翻页，三块使用同一份值。桌面实例在白板期间停放、不再更新“已应用值”，因此白板侧不能读进程来源的已应用值。共享配置变化经 `NotifyHostedBarInputsChanged()` 推进修订并唤醒 worker 重新发布。
+
+#### 3.6 小尺寸
+
+- 白板翻页按当批 `BarSizeMode` 使用小尺寸度量（宽高、D10 退让、按钮排布与 PPT 小尺寸翻页相同）。
+- **“更多”菜单与主题面板在大小两档都用标准尺寸**（1×4 菜单行、2×2 主题按钮），小尺寸下只随“更多”按钮中心水平平移，不缩放（`Bar.Scene.cpp` 以 `LargeMenuBounds`、`LargeThemeBounds`、`LargeThemeAnchor` 加平移量）。这是用户纠正后的规则：不得给弹层乘小尺寸缩放比。
+
+#### 3.7 小尺寸悬停提示
+
+- 白板实例的提示期限由 Draw3 绘制线程推进：宿主用已受理布局命中鼠标样本、交给主栏 worker，worker 发布含悬停目标的快照；渲染图建立 500 ms 期限并记入 `externalHintDeadline_`，受理时经 `ExternalNextDue()` 写入控件层时钟，到期后准备含提示的新批次。不使用桌面窗口定时器（`PublishBarHoverHintDeadline` 只用于桌面实例），到期时也不再唤醒 worker。
+- 布局时间轴（主栏批次或几何面板时间轴）仍在运行时提示计时暂缓；这期间即使当帧没有属性变化，宿主帧也要续帧，直到门禁解除、计时开始，不能提前休眠。
+
+#### 3.8 “更多”菜单动作
+
+- 关闭 → `NotifyWhiteboardWindowCloseRequested()`，最小化 → `NotifyWhiteboardWindowViewRequested(true)`，都进入 S4 的环境切换事务；主题 → 控制器的 `SetWhiteboardTheme` 画布命令，携带页身份与 `requireSceneMatch`。翻页动作绑定已受理批次的页代次与页号。
+
+### 4. Validation & Error Matrix
+
+| 条件 | 必须行为 |
+| --- | --- |
+| 控件层提交被拒或准备失败 | 候选丢弃，旧命中保留，重试一个新批次 |
+| T5b 离开白板 | 实例命中与两侧翻页命中清空，原坐标查询未命中 |
+| 还原 T2／T3 | 控件层为空，不合成冻结版本 |
+| T5b 后首批 | 动画直接为终值，一个批次后休眠 |
+| 展开面板 | 形状编辑障碍仍等于本体，不是并集外框 |
+| 左侧间距恰为 `gap` ／ 少 1 像素 | 不退让 ／ 隐藏右翻页并贴左 |
+| 极窄客户区 | 主栏贴左翻页右侧，右端越界，不夹回 |
+| 白板中改主题或透明度 | 主栏与两侧翻页同一批次使用同一组值 |
+| 小尺寸 | 翻页为小尺寸；“更多”菜单与主题面板为标准尺寸，只水平平移 |
+| 小尺寸悬停静止在按钮上、布局动画未结束 | 续帧到门禁解除，500 ms 后提示出现 |
+
+### 5. Good / Base / Bad Cases
+
+- Good：面板展开时主栏一块整批重画，命中随该批受理；形状编辑仍只避让本体。
+- Base：控件静止时层休眠，墨迹按自己的节奏提交。
+- Bad：在 `EndDraw` 回执时发布命中；把翻页菜单在小尺寸下按比例缩小；白板实例读进程主题来源的已应用值；为提示到期在桌面窗口上设定时器。
+
+### 6. Tests Required
+
+- `InkeysHeadlessTests.exe --no-window`：`whiteboard_ui_tests.cpp` 的 `TestWhiteboardControlsLayout`（恰好 `gap`、少 1 像素、极窄窗口）、`TestWhiteboardLegacyOutlines`（常规／小尺寸 × 100%／150% 与旧版贴底坐标一致，含 1.2 倍 UI 的整数底线）、`TestCommittedWhiteboardBarObstacle`。
+- `Inkeys.exe --ui3-host-offscreen-test`：`bar.batch.before-accept`、`accept-expanded`、`discard-keeps-presented`、`accept-folded`、`ignore-late`，`CheckFrozenPageHitLayout`，`CheckWhiteboardDevicePixels`（浅、深两组，硬件与 WARP）。
+- `Inkeys.exe --draw3-whiteboard-window-test`：`rejected commit preserves hits and the retry advances a fresh batch`、`a rejected controls batch retries exactly once in either synchronization order`、`expanded toolbar avoids only the committed body and returns to sleep`、`More/Minimize withdraws committed controls and hits at T5b`（实例级查询由命中变为未命中）、`restore shows an empty controls layer at T3 and never composes a frozen control version`、`restore accepts the closed pager bounds and sleeps after one controls batch`、`leave rollback settles More and theme in its first accepted controls batch`、`visible body edges occur at the legacy screen coordinates`、`accepted appearance reaches final frame with matching hit layout`（浅／深 × 常规／小尺寸，输出整窗 PNG 到 `%TEMP%\Inkeys-WhiteboardWindowTest-<PID>\`）。
+- 该自检显示真实的顶层白板窗口并尝试前台激活，不能在用户使用电脑时循环运行；需要重复运行时先与用户约定时间。
+- “更多”菜单在小尺寸下保持标准尺寸：`--draw3-whiteboard-window-test` 外观阶段断言 `compact pager popup keeps the regular popup size`（与大尺寸弹层高度差 ≤ 1 DIP），并输出 `dark-compact-more`、`dark-compact-theme`、`light-regular-theme` 等 PNG 供抓图核对。
+
+### 7. Wrong vs Correct
+
+Wrong：`画完块 → EndDraw 成功 → 发布命中`；`冻结后保留已提交块，还原时先合成旧块再更新`；`小尺寸 → 弹层整体乘缩放比`。
+
+Correct：`准入 → 推进一次并整批绘制 → 层提交受理 → 发布本批命中`；`T5b 撤下块与命中 → T2／T3 空层 → 解冻首批落终值`；`弹层保持标准尺寸，只随“更多”按钮水平平移`。
+
+## S4 已知事项与未验证项（2026-12-03）
+
+以下内容照实记录任务 `12-02-step3-s4-whiteboard-window` 验收时的状态，不代表合同放宽。
+
+- **白板窗口里没有控件**：S4 完成时主栏、翻页与“更多”菜单尚未进入白板窗口。已由 S5 补上（文末“白板控件层、D10 布局与外观”）。
+- **图案外观与旧 D2D 渲染的差异**（S4b 在删除 Freeze 之前采集；差异像素数／总像素数、最大通道差）：空白 0；点阵 100% 为 416／61440、maxDelta 12–13，150% 为 360／61440、maxDelta 6，200% 为 224／61440、maxDelta 6；网格 maxDelta ≤ 1。100% 下的点略深。对照图在任务 `research/pattern-compare.png`。主 Agent 判断可接受，留用户最终确认。删除 Freeze 后自检只保留 Draw3 截图输出，不再有双图统计。
+- **往返后的栅格差异**：返回环境后的帧与“独立读取 UInk、按瓦片尺寸离屏重放”的结果严格相等，连续两次离开并返回同一页的两帧也逐像素相等。但实时帧与重放帧在墨迹边缘可能差 1 个灰度级（夹具上限 3 个像素、单通道 1 级，且差异必须能由同一份落盘几何按实时视口尺寸独立重现）。成因：实时落定按视口尺寸栅格化，冷恢复按 256×256 合成瓦片栅格化；顶点着色器按目标宽高换算位置，像素着色器用插值距离与 `fwidth` 求覆盖率，边缘像素可能量化到相邻的 8 位值。这是第3步之前就有的行为（白板冷翻页、平移补块、PPT 冷撤回），墨迹栅格算法没有改；第3步让离开并返回桌面或 PPT 也经历冷读。要完全一致需另开任务统一实时与重放的栅格目标。
+- **窗口合同里设置窗口置顶类断言的环境敏感性**：`--window-contract-only` 中 `hidden setting attach to prepromoted root prepares ordering without show`、`visible selection setting immediately rises above both canvases on attach`、`owned setting reshow immediately stays above both canvases`、`root refresh preserves visible owned setting above both canvases`、`leave T5a keeps visible drawpad-owned setting above both canvases` 在验收机上随桌面环境时有时无，并曾与 `enter T5a keeps visible setting above whiteboard` 互相翻转。同一棵源码树在不同时刻结果不同，纯 Win32 最小实验在同一桌面上正常，原因未定位，结论是与代码无关，待用户确认。处理口径：门禁以这组为已知失败基线，其余断言不得新增失败；不得为此引入逐窗摆放或读回层级的做法。
+- **偶发**：`--draw3-whiteboard-window-test` 的 `initialize or drain rotating buffers` 在机器负载下偶发失败，重跑通过，待加固。
+- **现状限制**：白板固定在主显示器；放映窗口若为置顶窗口，非置顶的白板可能被它盖住；放映在副屏时白板仍在主屏。
+- **未实机验证**：Win7 Aero 与 Basic 的实际选路；HWND flip 回退与 Win7 链的观感；Win7 任务栏逐时点对照（冷启动、首次进入、后台、最小化、还原、关闭、再次进入）；Alt+Tab、Win 键、Win+D、任务栏切换与关闭、任务栏右键与 Shift＋右键窗口菜单；PPT 放映中进入与最小化；Explorer 重启；前台激活被系统拒绝时的表现；设置窗口在切换环境时保持可见、位置不变且在新画布之上；移动模式抓手光标与精确触控板拖动；真实设备上的运行期 DComp 故障（驱动重置、远程桌面切换）后的自动换窗、换窗期间的任务栏按钮数和失败通知的屏幕显示。

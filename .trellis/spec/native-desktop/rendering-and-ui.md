@@ -10,8 +10,9 @@
 | 传统 `IdtFloating` | `【历史/兼容】` 源码暂存但在 `Inkeys.vcxproj` 中为 `None`，生产代码不得 include | 不参与产品编译 | `Inkeys.vcxproj`、`Inkeys.vcxproj.filters` |
 | 设置窗口 | `【直接确认】` 当前主工程编译的唯一 ImGui renderer 是 DX11 | Dear ImGui Win32 + ImFluent 生成标准 `ImDrawData`，复用共享 WARP D3D11 device/immediate context；Setting 常驻 ImGui context、backend、字体和图片 SRV，仅在可见时持有独占 discard swap chain/RTV | `Setting.Base.cppm::CreateDeviceD3D`、`Setting.cpp` 中 `RenderSettingFrame`、`Inkeys.vcxproj` |
 | 主画板 | `【直接确认】` Draw3 已接管 Window Service 的主 Drawpad；选择态使用同一 Host 的 presentation-only 辅助表面 | Draw3 独立 D3D11.1 device、单一 swap chain/final backbuffer，以及主 DComp/DWM/ULW + 辅助 ULW target | `Draw3.Host.*`、`Draw3.TransparentPresentation.*`、`draw3-integration.md` |
-| PPT / Whiteboard 分页控件 | `【直接确认】` `Inkeys.UI.PageControl` 独占四个 owned layered HWND；`PptBottomLeft/PptBottomRight` 在 PPT 与 Whiteboard 间连续切换布局 | 与 Bar/Setting 共享 D3D11 epoch；PageControl 独占四套 BarPageSurface/device context/target/GDI interop，PPT 与 Whiteboard 只发布状态和业务回调 | `Inkeys/Inkeys/UI/PageControl/PageControl.*`、`Inkeys/Inkeys/UI/Ppt/Ppt.*`、`Inkeys/Inkeys/UI/Whiteboard/Whiteboard.*` |
-| 冻结帧、放大镜等 | `【直接确认】` Window Service 统一创建，图像承载使用 `DibSurface` | GDI/GDI+、Magnification API | `IdtFreezeFrame.cpp`、`IdtMagnification.cpp` |
+| PPT / Whiteboard 分页控件 | `【直接确认】` `Inkeys.UI.PageControl` 独占四个 owned layered HWND；`PptBottomLeft/PptBottomRight` 在 PPT 与 Whiteboard 间连续切换布局（2026-12-03 起进入白板时这四个 HWND 随桌面覆盖层组隐藏，白板控件在 S5 才进入白板窗口，见 whiteboard.md） | 与 Bar/Setting 共享 D3D11 epoch；PageControl 独占四套 BarPageSurface/device context/target/GDI interop，PPT 与 Whiteboard 只发布状态和业务回调 | `Inkeys/Inkeys/UI/PageControl/PageControl.*`、`Inkeys/Inkeys/UI/Ppt/Ppt.*`、`Inkeys/Inkeys/UI/Whiteboard/Whiteboard.*` |
+| 独立白板窗口 | `【直接确认】` 第一次进入白板时由 Window Service 按需创建（`WindowRole::Whiteboard`），关闭白板时销毁；与桌面／PPT 覆盖层互斥显示 | Draw3 的不透明呈现会话：composition `FLIP_SEQUENTIAL`、HWND flip 或 Win7 `SEQUENTIAL`，背景与墨迹同帧（见 whiteboard.md 选路表） | `Window.Whiteboard.inl`、`Draw3.TransparentPresentation.*`、`Draw3.Background.cppm` |
+| 定格（放大镜） | `【直接确认】` Window Service 统一创建放大镜宿主与子窗，定格画面由放大镜窗口显示；原冻结帧窗口与 `IdtFreezeFrame.cpp` 已于 2026-12-03 删除 | Magnification API | `IdtMagnification.cpp` |
 
 `Experimental.Inkeys3.UI3` 名下的 Animation、EdgeLighting 和 Debug 仍是 UI3 功能配置，不是路由开关。旧路由 JSON key 只能清理，不能恢复读取或写入。
 
@@ -29,12 +30,12 @@
 
 `【直接确认】` 消费者并不相同：
 
-- `DeviceEpoch` 由 Bar、PageControl 四个分页客户端、Whiteboard Freeze 和 Setting 共用；每个客户端仍持有自己的 D2D device context、target bitmap 和 GDI interop，共享底部 HWND 只有 PageControl 一个呈现所有者；
+- `DeviceEpoch` 由 Bar、PageControl 四个分页客户端和 Setting 共用；每个客户端仍持有自己的 D2D device context、target bitmap 和 GDI interop，共享底部 HWND 只有 PageControl 一个呈现所有者；
 - `SharedAssets` 中的 D2D 1.1 factory、DWrite factory/font collection 被 Bar/PPT 文字资源使用；
 - Setting 借用同一 D3D11 device/immediate context；ImGui context、Win32/DX11 backend、字体和图片资源从 `Initialize()` 到 `Shutdown()` 常驻，discard swap chain/RTV 仅在窗口可见时存在；
 - 主画板不是 D2D target。
 
-`【直接确认】` `IdtD2DPreparation.*`、旧图形全局和 `Inkeys.UI.RenderScheduler` 已从产品工程移除。新增 Bar/PPT/Setting/Whiteboard UI 图形资产必须沿用 RenderPipeline 的共享生命周期；Draw2、legacy Freeze 和其他背景窗口不因本合同自动迁移。
+`【直接确认】` `IdtD2DPreparation.*`、旧图形全局和 `Inkeys.UI.RenderScheduler` 已从产品工程移除。新增 Bar/PPT/Setting/Whiteboard UI 图形资产必须沿用 RenderPipeline 的共享生命周期；Draw2 不因本合同自动迁移；白板背景由 Draw3 在画布交换链里绘制，不是 RenderPipeline 客户端。
 
 ## `Inkeys.UI.Bar`
 
@@ -198,14 +199,14 @@ return FrameResult::Idle;
 
 #### 1. Scope / Trigger
 
-新增或修改 Bar、PageControl 四个分页 HWND、Whiteboard Freeze、Settings、请求唤醒、动画续帧、target/device 失败恢复或渲染线程退出时适用。当前固定顺序为 Bar、PPT 底部左、PPT 底部右、中部左、中部右、Settings、Whiteboard Freeze。
+新增或修改 Bar、启动预览、PageControl 四个分页 HWND、Settings、请求唤醒、动画续帧、target/device 失败恢复或渲染线程退出时适用。当前固定顺序为 Bar、启动预览、PPT 底部左、PPT 底部右、中部左、中部右、Settings；原 Whiteboard Freeze 客户端已于 2026-12-03 删除。
 
 #### 2. Signatures
 
 ~~~cpp
 enum class Client : std::uint8_t {
-	Bar, PptBottomLeft, PptBottomRight, PptMiddleLeft,
-	PptMiddleRight, Settings, WhiteboardFreeze, Count
+	Bar, StartupPreview, PptBottomLeft, PptBottomRight, PptMiddleLeft,
+	PptMiddleRight, Settings, Count
 };
 
 enum class FrameResult : std::uint8_t {
@@ -234,7 +235,7 @@ bool Inkeys::UI::Bar::TryWaitForRemainingFrameTime(double requestedWaitMs) noexc
 - 设备恢复失败时保留 recovery pending 状态，后续 16,666,667 ns 节拍只重试恢复；恢复成功前禁止调用任何客户端或向旧 epoch 提交。`Stop()` 后清空请求位、控制位和 event 状态，Scheduler 重启不得回放旧请求。
 - `PostControl` 用于必须在渲染线程执行的会话销毁等生命周期任务；FIFO 控制任务在每轮设备恢复重试前执行，因此 recovery pending 不得阻塞 Setting teardown。停止接收任务后投递必须失败，调用者不得无限等待未入队任务。
 - 所有客户端共享 D3D11/D2D device，但各自持有 device context、target bitmap、GDI interop 和 ULW 状态。COM、配置写盘、模态确认或其他可能阻塞的业务回调必须投递到业务线程，不能在调度回调内直接执行。客户端也不得调用 `HighPrecisionWait`、`Sleep` 或条件变量做本地帧等待；最多 60 FPS 的节拍只由共享调度器负责。
-- `PptPageMask()` 固定只包含四个 PageControl 槽；`WhiteboardMask()` 包含 Freeze 与两个底部 PageControl 槽。结束放映是 Bar A2 的业务按钮，不得重新增加独立 RenderPipeline client。
+- `PptPageMask()` 固定只包含四个 PageControl 槽；`WhiteboardMask()` 包含两个底部 PageControl 槽。结束放映是 Bar A2 的业务按钮，不得重新增加独立 RenderPipeline client。
 - 主按钮直拖激活时，Bar 仍须推进并呈现已有动画；Window Service 直移与 ULW 共用 try-only `SurfacePresentationLease`，原有本地几何锁继续保护成功映射；输入只发布候选，拿不到锁或租约即让出，不能等待慢提交。拖动累计屏幕位移必须同时叠加到 ULW `pptDst`，允许动画帧改变 viewport 大小而不把窗口拉回；松手后由渲染线程把位移吸收到主按钮布局并重基准脏区快照，吸收前后的屏幕到布局转换继续扣除尚未接管的位移，保证快速下一段拖动命中和坐标连续。
 
 #### 4. Validation & Error Matrix
@@ -449,7 +450,7 @@ constexpr bool IsPptDirectionActionRepeatable(
 - DragHandle 是 PageControl 自有且仅 PptCompact 存在的 shape/hit region，不属于 Bar 按钮，无 hover/press/click/selected/content 视觉。PPT 成对拖动可从 DragHandle、Page 和未被 Previous/Next 占用的真实圆角背景开始；透明 presentation margin、圆角外像素和 diffuse 光晕继续 `HTTRANSPARENT`，不能把整个矩形 HWND 当作背景。Previous/Next 永远是纯按钮。Page 按下先产生标准 press，超过 `SM_CXDRAG/SM_CYDRAG` 对应系统阈值后取消 press 并转为拖动，阈值内且仍命中 Page 时抬起调用 `ViewShow`，不写位置。Up 必须先验证来源归属，再使用该事件的完整屏幕点按同一阈值采纳最终候选；只有 Up 才越阈值的 Page/background 也按最终拖动处理，不能误触预览。Whiteboard 不创建 DragHandle 或 drag candidate。
 - Bar 与 PageControl 的原生 Down/Move/Up 均按值进入唯一交互 worker；HWND owner 固化采样时间、来源与精确捕获票据，PageControl 只读取成功呈现快照完成准入，业务由 worker 推进。只有连续/拖动路径准备私有 Raw 补充，原生 Up 与 Raw Up 按同一归属去重；Raw 不可用不能阻断普通点击，未过阈值的 Raw Up 不能点击。来源/失败/时序合同见 [ui-pointer-session.md](ui-pointer-session.md)。
 - PPT 普通 Arrow 的 Pointer Down 立即投递一次 Previous/Next，并在该次 Down 边界通过 `SPI_GETKEYBOARDDELAY` / `SPI_GETKEYBOARDSPEED` 快照系统键盘重复设置；一次按压中途不得重新读取或改变节奏。`keyboardDelay` 先限制到 `0..3`，首次重复延迟为 `250ms * (delay + 1)`；`keyboardSpeed` 先限制到 `0..31`，按 Windows 文档给出的 `2.5..30 次/秒` 线性换算并取最近毫秒作为后续重复间隔。任一 SPI 查询失败时仅该字段回退到 `delay=1` / `speed=31`，按压仍可继续。只有 PPT 快照发布的 `longPressEnabled=true`、指针仍命中同一 Arrow 且所属指针会话有效时才重复。首次实际重复以当前帧锚定，保证第二次至少等待完整 interval；第二次起以计划 deadline 推进 repeat anchor，避免 60 FPS 把 `34ms` 等间隔量化成固定 `50ms`。若实际帧已落后计划 deadline 至少一个完整 interval，则只触发一次并以当前时刻重新锚定，不追赶积压。既有 COM outstanding gate 继续合并未完成普通页命令。结束页 Next 在 Down 时只调用一次 EndShow dispatcher，不建立 repeat timing；普通 Next 按住期间若 UI 状态进入结束页，则下一次合法 repeat 改投一次 EndShow 并立即清除 tracking。移出 Arrow、Pointer Up、会话/capture cancel 或 workspace 切换立即停止。Whiteboard 不继承 long-press；键盘 Hook 与 wheel 不得合成 Arrow pressed 闪按，真实 Pointer 的标准 hover/press 保留。
-- 每个有效 PPT Pointer Down 都调用非阻塞 `RequestPromotePptWindow(surfaceRole)`，请求绑定 HWND/generation，并沿独立事件队列保留提升意图而不被普通像素候选合并丢失；由 owner 把最近交互窗放到其他 PPT 窗口之上、Bar 正下方，不激活窗口；纯平移继续使用 `SWP_NOZORDER`。
+- 每个有效 PPT Pointer Down 都调用非阻塞 `RequestPromotePptWindow(surfaceRole)`，请求绑定 HWND/generation，并沿独立事件队列保留提升意图而不被普通像素候选合并丢失；由 owner 把目标窗一次放到 Bar 正下方，不激活窗口；纯平移继续使用 `SWP_NOZORDER`。
 - Enter 开始即 cancel capture、关闭 DragHandle hit；Window Service 撤销必须广播 Drawpad、四个 PageControl HWND 与 Bar。PageControl 的 `WM_CANCELMODE` 在 `renderTransactionMutex` 内清 pointer/drag/touch 状态，释放该锁后才调用可能重入 `WM_CAPTURECHANGED` 的 `ReleaseCapture`。Down 的 `SetCapture` 同样必须在该非递归锁外：先完成旧 capture 的同步取消，再在短锁内复核本次 gesture/session/epoch/mode 与命中并建立新 tracking；长按依赖的 `GetCapture` 判断位于捕获完成之后，不能用递归锁掩盖旧 Cancel 覆盖新 tracker。背景、三枚按钮、Drag slot/opacity、SVG/文字和 HWND bounds 使用同一批次从当前成功呈现值重定向。PPT 底栏可见时重定向到 Whiteboard 可见描边外沿距屏幕底边 `5 屏幕 DIP` 的固定角落并形变；同屏默认位置和局部倍率为 1 时保持底部 Y；不可见时直接用最终几何渐显。Exit 反向返回 PPT 最新运行时位置，稳定 PptCompact 成功呈现后才恢复 DragHandle hit。
 - Surface 首次在 Hidden 配置时必须把当前/目标透明度直接提交为 `0`，不能只留下尚未推进的零时长 target；随后显示必须形成真实 `0 -> 1` 渐显。可见或退场 Surface 的续帧由 Scene/bounds 实际动画和待绘制 damage 决定，不增加截止时间锁存；`inputLocked` 逐帧消费实际布局动画及工作区切换事实。布局结束帧自行解除布局锁，各动画与 damage 收敛后进入 Idle，不得依赖 Bar 鼠标、共享光源或其他客户端消息再次唤醒。
 - 四个 PageControl HWND 创建时继续统一执行 `RegisterTouchWindow(hwnd, 0)` 与 `DisableEdgeGestures(hwnd, true)`；WndProc 还必须对 `WM_TABLET_QUERYSYSTEMGESTURESTATUS` 返回与 Bar 一致的 press-and-hold、pen tap feedback、Touch UI 和 flick 禁用标志。`WM_TOUCH` 每批优先锁定带 `TOUCHEVENTF_PRIMARY` 的触点；整批没有 primary 标志时锁定第一个 DOWN 作为 fallback。同批处理必须先保序消费 primary、再消费 non-primary，防止旧 fallback 的 Up 在新 primary 替换 cancel 前触发 click。活动触点的 id、是否 primary 和最后 client 坐标必须锁存；新合格 DOWN 替换旧 id 时先取消旧 press/capture（等价于 cancel up，且不得触发 click），再建立新 Down。只有锁定 id 的 Move/Up 可转译，Up/cancel/workspace 切换必须清空锁存；系统生成的兼容 mouse 副本仍由现有来源签名过滤。
@@ -459,7 +460,7 @@ constexpr bool IsPptDirectionActionRepeatable(
 - PageControl 继续拥有 stable backing、logical/presentation 映射、direct-move revision、ULW/Window 提交与调试覆盖层事务。共享 Bar 运行时返回 animation/damage，不直接调用 Window Service；隐藏生命周期不得被光源动画无限延长。渲染回调不得跨 Window owner 同步等待；窗口策略通过固定 candidate/receipt 交接，owner WndProc 也不得等待呈现锁。每次拖动采样必须先按原始 drag 起点计算并发布 latest-wins 绝对候选；发布本身不得请求 pair。直移目标必须分别解析上一 feasible layout 与当前 candidate layout，确认尺寸、scale、mode 仅发生平移，再由 candidate logical bounds 加减当前不变的 presentation outset 得到绝对 HWND 目标；不得依赖上一候选已成功提交，也不得为取得目标调用 `ApplySceneBounds`。
 - 输入只发布 latest-wins 二成员窗口候选；Window owner 取得 pair 呈现租约并复核像素版本后，依次对两个 HWND 调用 `SetWindowPos`；第一窗失败直接保留 pending，第二窗失败必须把第一窗回滚到 original，并记录 first/second/rollback 阶段及 Win32 error。只有完整 mask=3 的当前原生回执确认两窗成功后，UI 才对两个 `SurfaceState.bounds` 调用 `SetBoundsDirect`、提交 mailbox/direct-move revision，并发布两个 cursor-light 接收边界；mailbox/layout/bounds payload 必须先完整写入，再以 release store 发布单调且由 `dragCommitMutex` 串行的 revision。普通完整直移热路径不得调用 `ApplySceneBounds` 或制造 Scene damage；必要的回执消费续帧不能变成重复 D2D 绘制。吸附动画的中间直移只推进 direct-move 过期帧屏障，不确认最终 pair，并显式请求 pair 续帧。普通拖动仅在锁/租约争用、非纯平移、失效像素版本或窗口移动失败时走 pair render fallback。较新的候选可以覆盖旧候选，但 fallback 必须保留最新候选，不能依赖另一条可能被合并的 `WM_MOUSEMOVE`。渲染帧以 acquire 读取 revision，取得 `renderTransactionMutex` 后、`ConfigureSurface/PresentScene` 前必须复核，窗口提交后继续第二次复核；任一过期帧均返回 `Retry`，不得先以旧 ULW 拉回 HWND。松手在合法终点采样后只 `RequestAll` 一次让 Scene/layout 吸收最终位置，并且不得在最新候选成功提交或明确回滚前清除 pending 所有权。正在拖动及 released pending 的同 pair 非吸附纯位置 fallback 必须直接落定，包含同组未设 `dragging` 的另一面；目标相同也必须结束旧位置缓动。只有明确的中轴吸附 Y 修正允许有界短动画，不能恢复普通拖动的旧位置缓动。render 只有实际 logical/presentation 像素几何与本帧拟合目标一致才推进该面 commit，不能以动画中间帧凑满两面 mask；正常显隐、倍率和工作区形变仍沿用原动画。采集 pair ownership 与快照时保持 `dragCommitMutex -> snapshotMutex`，禁止新增反向锁序。
 - 中间竖向 pair 的主体中心吸附屏幕水平中线；`middlePairHeight=0` 即居中，不另加边距/阴影补偿。复用 `BarBottomDockThresholdDip` 的20屏幕DIP，同时要求 `abs(middlePairHeight)` 与 `middlePairWidth` 均不超过阈值，含等号；后者已是主体距对应屏幕侧边扣除既有缩放间隙后的额外距离，不读取阴影/outset，也不强制 X 归零。阈值仅乘同一布局屏幕的归一化DPI，不乘控件倍率。先裁剪原候选，再尝试中心候选；中心碰撞保留可行原候选，否则上一 feasible。仅吸附 Y 修正复用现有 UI3 PageControl 曲线/RenderPipeline 做140ms过渡，两面共享起点时刻和单调采样进度，owner采样已推进后不得被较早的RenderPipeline批次frameTime回退；X及时跟随；重复 Move、页码发布和 Up 不重启，同目标完成后不重播，released pending等两面真实几何到位才提交。过渡不新增 inputLocked，离开任一阈值、真正Cancel、新gesture/session/epoch及模式/显示布局失效可打断；Up后无活动pointer的capture取消不能清掉刚释放的pending吸附。只在用户拖动/合法Up采样吸附，普通页码发布不得重写已存偏移。
-- 当前 COM→Draw3→页码提交→输入开放、session/target revision、采样/唤醒、位置持久化及有效缩放合同见 [native-session-ui3.md](../ppt-interop/native-session-ui3.md)。Ppt 生命周期不得再由 presentationVisible 派生；白板最小化按钮的禁用视觉与业务门禁必须使用独立活动会话事实，不能把白板期间隐藏分页当作放映结束。图标/文字沿共享 UI3 0.30 禁用目标过渡，禁用时无 hover/press/click，活动会话变化须请求分页刷新；成功呈现前不发布 ready，成功页码提交前不开放新页输入。
+- 当前 COM→Draw3→页码提交→输入开放、session/target revision、采样/唤醒、位置持久化及有效缩放合同见 [native-session-ui3.md](../ppt-interop/native-session-ui3.md)。Ppt 生命周期不得再由 presentationVisible 派生；2026-12-03 起 PPT 放映中允许最小化白板，白板最小化按钮不再因放映而禁用，保持正常像素与 hover/press/click；仍不能把白板期间隐藏分页当作放映结束，活动会话变化须请求分页刷新；成功呈现前不发布 ready，成功页码提交前不开放新页输入。
 
 #### 4. Validation & Error Matrix
 
@@ -1167,7 +1168,7 @@ RECT ResolveBarBottomDockCapacityEnvelope(
 - 固定手势回归通过真实 Seek/RenderLoop 检查 Down 成功后 source/size/capacity/viewport 不变、跨带 T 连续、Docked/Centered 无旧图直移、partial dirty 保留，以及零 T Up/Cancel、失败重试与包络溢出取消。Up 首帧保持成功表面，随后125帧恢复尾段必须观察到 HWND 相对 held 预留严格缩小（含动画关闭）；同 owner 先3次真实手势warmup，再连续6次立即/静止释放覆盖 Docked/Centered/Floating，不重新 Initialize；严格验证末笔正常位移、每次最终收窗及重复同一稳定手势无尺寸递增。真实短重放每次重新核对 PID/Logo 命中并区分 endpoint cursor ack 与成功画面；离屏 PASS 不等于肉眼跳变已修复。
 - 折叠点击释放回归关闭动画，通过真实 Seek 的 `allowClick` 执行展开；微移与 Up 之间不得插入渲染。断言尾输入确实未提交、旧表面溢出帧不丢输入或推进成功快照，随后有真实释放提交，展开宽度超过旧预留，pending 归零且最终回 Idle。
 - 几何验收覆盖 `r=0、33/81、38/81、0.5、1` 的 Down 逆映射和成功形状交接；固定输入时底端从1820到1824 px，顶边须始终为1658 px，而非旧求解器的1654.465116 px。输入再前进4 px时顶边只前进4 px；跨 zoom/origin/base/translation、正高度冲突、松手/失败重试分别保持同一端点合同。按住时不要求恢复基准高度，松手后才恢复布局；真实可见边框仍需人工验证。
-- `--ui3-workspace-centering-test` 运行真实 RenderLoop/离屏 ULW，覆盖 Enter/Switch/Leave、快速反向、左右展开、合成 DPI/负原点以及有内容桌面→空 PPT 的 Freeze 成员/隐藏锚点/渐隐。`--ui3-bottom-dock-transition-test` 用真实 mailbox/Pump/Seek 和同一 RenderLoop 覆盖成功形状交接、真实抓点与位置、失败重试、释放吸收与命中往返、PPT/Whiteboard 动画中拖动、提示及动画关闭；仅替换最终 ULW 与生产直移 sink，其余生产路径不变，并记录 SetWindowPos/ULW 顺序。两个入口在 harness 关闭时初始化产品窗口前返回 2。场景返回还须验证 dt=0 首帧不跳、多个成功 Y 移动帧、逐帧联合居中、返回中再次进入不污染桌面目标，以及动画关闭时首帧到位；仅终点有位移或宽度仍在动画不能证明 Y 动画存在。软件通过不代表真实 ULW/DWM、Office、最小化/恢复或手感已验收。
+- `--ui3-workspace-centering-test` 运行真实 RenderLoop/离屏 ULW，覆盖 Enter/Switch/Leave、快速反向、左右展开、合成 DPI/负原点以及有内容桌面→空 PPT 的 Freeze 成员（主栏定格按钮，非已删除的 Freeze 窗口）/隐藏锚点/渐隐。`--ui3-bottom-dock-transition-test` 用真实 mailbox/Pump/Seek 和同一 RenderLoop 覆盖成功形状交接、真实抓点与位置、失败重试、释放吸收与命中往返、PPT/Whiteboard 动画中拖动、提示及动画关闭；仅替换最终 ULW 与生产直移 sink，其余生产路径不变，并记录 SetWindowPos/ULW 顺序。两个入口在 harness 关闭时初始化产品窗口前返回 2。场景返回还须验证 dt=0 首帧不跳、多个成功 Y 移动帧、逐帧联合居中、返回中再次进入不污染桌面目标，以及动画关闭时首帧到位；仅终点有位移或宽度仍在动画不能证明 Y 动画存在。软件通过不代表真实 ULW/DWM、Office、最小化/恢复或手感已验收。
 - 完整构建 `InkeysRepo.sln` 的 `Debug | ARM64`，并完成完整 `InkeysHeadlessTests --no-window`；达到超时上限、只有选择集或缺少最终 PASS 都不能记为全量通过。手工检查横纵果冻叠加、脏区调试、动画关闭和多显示器切换。
 
 #### 7. Wrong vs Correct
@@ -1926,11 +1927,13 @@ SetTransparentClear(mode != BackdropMode::Solid);
 
 ## Whiteboard 分页与 workspace 生命周期合同
 
-> 2026-10-15 初版扩展以 [whiteboard.md](whiteboard.md) 为准：左栏含 More 为 305×80 DIP，右栏仍为 230×80 DIP；页面主题和存储独立，退出恢复桌面基线而非强制折叠。以下共享 HWND、呈现事务与窗口组资源合同继续适用。
+> 2026-10-15 初版扩展以 [whiteboard.md](whiteboard.md) 为准：左栏含 More 为 305×80 DIP，右栏仍为 230×80 DIP；页面主题和存储独立，退出恢复桌面基线而非强制折叠。以下共享 HWND 与呈现事务合同继续适用于控件自身。
+>
+> 2026-12-03 起（任务 `12-02-step3-s4-whiteboard-window`）白板画布在独立白板窗口里，进入、离开、还原白板走环境切换事务。本节里白板窗口组、Freeze 锚点与激活样式的旧条文已按现行结构改写，窗口合同见 [whiteboard.md](whiteboard.md) 的“独立白板窗口与环境切换”和本页“独立白板窗口下的窗口层级与设置 owner”。S4 完成时白板窗口里没有控件，分页与菜单的承载窗口待 S5 更新；下文关于共享底部 HWND 在 PPT 与白板之间连续形变的条文描述的是控件行为，S4 之后进入白板时桌面覆盖层组整体隐藏，这段形变不再可见。
 
 ### 1. Scope / Trigger
 
-修改 PageControl 的 Whiteboard 布局、页码发布、Draw3 workspace 切换、辅助面板收起、taskbar/activation 或退出恢复时适用。该功能横跨 `IdtState`、Draw3、Bar、PageControl 与 Window Service，任何一层都不得自行推导另一层尚未确认的稳定状态。
+修改 PageControl 的 Whiteboard 布局、页码发布、Draw3 workspace 切换、辅助面板收起或退出恢复时适用；任务栏、激活与白板窗口本身见 whiteboard.md。该功能横跨 `IdtState`、Draw3、Bar、PageControl 与 Window Service，任何一层都不得自行推导另一层尚未确认的稳定状态。
 
 ### 2. Signatures
 
@@ -1944,27 +1947,25 @@ PageControl::PublishWhiteboardState(const WhiteboardState&) -> void;
 PageControl::ResolveWorkspaceMode(Surface, const PptState&,
     const WhiteboardState&) -> WorkspaceMode;
 Bar::CollapseAuxiliaryPanels(bool cancelCapture = true) -> void;
-Window::Service::EnterWhiteboardWindowMode() -> bool;
-Window::Service::LeaveWhiteboardWindowMode() -> bool;
-Window::Service::MinimizeWhiteboardWindowGroup() -> bool;
-Window::Service::RestoreWhiteboardWindowGroup() -> bool;
+RequestWhiteboardActive(bool active) noexcept -> void;
+RequestWhiteboardWindowView(bool minimized) noexcept -> bool;
 ~~~
 
 ### 3. Contracts
 
 - 白板左侧分页主体为 `305x80 DIP`，在 Next 右侧增加 More；右侧仍为 `230x80 DIP`。Previous/Page/Next 跨工作区保持稳定实例，左侧 More 和菜单按钮也使用共享 Bar `twoTwo`/菜单视觉行为。按钮布局、SVG、颜色、光效、交互、动画和 visual damage 来自共享 Bar 运行时；PageControl 拥有拓扑、独立资源与 ULW present 映射。页码按钮保持标准交互视觉，业务 no-op。
 - `PptBottomLeft/PptBottomRight` 是 Presentation 与 Whiteboard 共用的唯一左右底部分页 HWND；不得恢复 `WhiteboardLeft/WhiteboardRight` 窗口角色、窗口规格或句柄。`Inkeys.UI.PageControl` 是两种工作区唯一的 surface host、输入路由和呈现所有者，PPT/Whiteboard 只发布状态与业务回调；Whiteboard 不创建 DragHandle，也不继承 PPT 的拖动、滚轮、长按、缩放或位置持久化。
-- PageControl 的稳定态为 `Hidden / PptCompact / WhiteboardExpanded`。Bottom 的放映布局资格使用 `presentationActive && showBottomPair`，Middle 仍使用 `presentationVisible && showMiddlePair`，Fit/Clamp/组碰撞预算使用同源资格；白板最小化继续单独覆盖为 Hidden。进入/退出白板的分步发布不能使原本应连续可见的 Bottom 经 Hidden、整栏淡出和重新入场；业务输入继续沿原可见性、事务与会话门禁。`WhiteboardState::expandedLayoutTarget` 对底部 surface 的优先级高于 PPT 布局资格，并隐藏两侧；背景 `active` 只表示 Draw3 Whiteboard 首帧已就绪后的 Freeze 目标。两者不一致时 PageControl 必须锁定输入，不再使用 Presentation/Whiteboard 双 renderer owner 或 `TransitionHidden` 中间 owner。
+- PageControl 的稳定态为 `Hidden / PptCompact / WhiteboardExpanded`。Bottom 的放映布局资格使用 `presentationActive && showBottomPair`，Middle 仍使用 `presentationVisible && showMiddlePair`，Fit/Clamp/组碰撞预算使用同源资格；白板最小化继续单独覆盖为 Hidden。进入/退出白板的分步发布不能使原本应连续可见的 Bottom 经 Hidden、整栏淡出和重新入场；业务输入继续沿原可见性、事务与会话门禁。`WhiteboardState::expandedLayoutTarget` 对底部 surface 的优先级高于 PPT 布局资格，并隐藏两侧；`active` 不再对应任何背景窗口（Freeze 已删除）。两者不一致时 PageControl 必须锁定输入，不再使用 Presentation/Whiteboard 双 renderer owner 或 `TransitionHidden` 中间 owner。
 - PageControl 的 render/present 事务锁只保护 D2D、GDI interop、共享 Bar visual state 与 present 快照；原生显隐/几何只发布固定 Window candidate，非阻塞消费回执；即使释放该锁也不得在 render callback 中同步 `Hide/SetBounds/Show`。由于只有一个呈现所有者，迟到帧必须消费最新快照后重新定向，不能靠调用方抢先隐藏共享 HWND 仲裁。
-- Enter 先撤销 capture、关闭 PPT DragHandle 命中并进入 Whiteboard window mode；PPT 可见状态保持当前 COM 事实。窗口模式事务成功后立即发布 expanded 目标，使已显示 PPT 底栏从当前实际位置重定向到可见描边外沿距屏幕底边 `5 屏幕 DIP` 的 Whiteboard 角落、收拢 Drag slot 并连续形变；同屏默认偏移/局部倍率时主体和箭头的 Y 保持不变；原本未显示时直接使用左 `305x80 DIP`、右 `230x80 DIP` 的最终主体位置/几何渐显。Whiteboard 背景 active 仍须等待 Draw3 Whiteboard 首帧就绪。Exit 先发布 compact 目标并关闭背景 active，反向回到 PPT 最新运行时位置；不得在交接前后显式隐藏两个共享底部 HWND。Exiting 期间反向重入从当前背景、按钮、内容、DragHandle 与 HWND 插值值重新定向，再等待 Draw3/Freeze readiness，期间保持输入锁定。
+- Enter 先撤销 capture、关闭 PPT DragHandle 命中并发起进入白板的环境切换事务；PPT 可见状态保持当前 COM 事实。随后发布 expanded 目标，使已显示 PPT 底栏从当前实际位置重定向到可见描边外沿距屏幕底边 `5 屏幕 DIP` 的 Whiteboard 角落、收拢 Drag slot 并连续形变；同屏默认偏移/局部倍率时主体和箭头的 Y 保持不变；原本未显示时直接使用左 `305x80 DIP`、右 `230x80 DIP` 的最终主体位置/几何渐显。Whiteboard active 仍须等待 Draw3 Whiteboard 首帧就绪。Exit 先发布 compact 目标并关闭 active，反向回到 PPT 最新运行时位置；不得在交接前后显式隐藏两个共享底部 HWND。Exiting 期间反向重入从当前背景、按钮、内容、DragHandle 与 HWND 插值值重新定向，再等待 Draw3 readiness，期间保持输入锁定。
 - `totalPage` 至少为 1，`currentPage` 限制到 `[1, totalPage]`。首次发布若直接为 `switching=true`，稳定基线必须来自该次真实输入。
 - 进入翻页事务时锁存上一稳定帧的 Previous enabled 与 Add/Arrow；事务中锁定分页和菜单交互，未变化的 SVG 和文字不得重启动画。普通 Arrow 跨工作区保留同一 `barMore` 对象并只缩放；追加页事务全程保持 Add，只有稳定语义真实发生 Arrow/Add 变化时才运行一次同批 SVG/文字转换。Host 接受白板 Next/Previous 后立即关闭新输入并复用 PPT contact 封口，不等待物理 Up；一次只运行一个页面事务，暖页/冷页真实 Present 后才重开。第一页 Previous 与失败回原页也必须补真实 ready，不能遗留分页或画布输入锁。
 - `Inactive / Entering / Active / Exiting` 的每次 workspace 转换都先调用 `CollapseAuxiliaryPanels(true)` 并撤销 Whiteboard capture。进入稳定白板时绘制属性、几何属性、更多、笔菜单和粗细预览均保持关闭。
 - More 在左下同一 HWND 向上展开关闭白板、最小化白板、主题样式；主题内联展开六色与空白/点阵/网格预览。左/底主体锚点固定，窗口大小、命中、阴影及 damage 使用同帧几何；不得新增 popup HWND。菜单外点击、翻页、最小化和工作区切换关闭菜单。键盘操作已移除（2026-11-15 第十一轮，仅保留全局快捷键与 PPT 转发）。Hook 只异步投递收起请求，排除左侧控件本身，原画布点击继续正常处理。
-- 白板主栏 A2 按钮恢复；有效放映存在时为“返回放映”，否则为“关闭白板”，后台 PPT 结束会同步文案；白板组最小化时主栏优先显示 `barWhiteboard` 和“返回白板”/`Resume`，点击仅恢复原窗口组，最小化/恢复边沿立即刷新图标和文字；主栏非最小化关闭与菜单关闭共用 `RequestWhiteboardActive(false)`。
-- 每页主题及笔迹/历史自动保存到进程会话下的多页 `.uink`，不受桌面自动保存开关影响。新页继承当前主题，主题修改不进墨迹撤销栈。色板、纹理、冷页加载和页级内存合同见 [whiteboard.md](whiteboard.md) 与 [draw3-integration.md](draw3-integration.md#whiteboard-页级-uink-与编辑历史合同)。本次替代此前无保存、固定墨绿的初始范围；2026-11-06 起白板"移动（Selection）"模式支持画布平移与每页视角（会话内，不改页 revision、不使页变脏，合同见 [whiteboard.md](whiteboard.md#移动模式的画布平移与每页视角2026-11-06) 与 [runtime-and-rendering.md](../native/runtime-and-rendering.md#scenario-free-canvas-navigation-and-predictive-recovery)），仍不支持缩放、旋转和历史浏览。白板点阵/网格默认由 Freeze 窗口按画布视口重画相位（仅场景脏区的更新，不是内容失效），合同见 [whiteboard.md](whiteboard.md#场景白板点阵网格背景的归属与视口跟随2026-11-06)。
-- Freeze 是 Whiteboard mode 的唯一 `WS_EX_APPWINDOW`、任务栏和 activation anchor；Drawpad 可激活但保留 `WS_EX_TOOLWINDOW`，其余辅助窗口不进入任务栏。整个 owner group 保持 `HWND_NOTOPMOST`，最小化/恢复只恢复此前可见成员。白板仍等待 Draw3 对应输出/内容版本的真实首帧、背景提交及必要窗口事务完成，随后先发布 Active，再异步尝试一次激活。Freeze 的窗口操作由 owner 读回目标 RECT、真实可见且非最小化，并发布固定快照；UI 只消费匹配回执，minimized 时被抑制的请求返回未提交，不得确认背景 Active，恢复通知驱动一次新的真实提交。前台分配失败不阻止后台进入，不周期抢焦点。异步请求仅在同 epoch 且仍为 Entering/Active 的白板意图下执行，退出、新 epoch、隐藏、最小化和停机均拒绝过期激活。
-- 退出必须恢复 `DrawpadPresentation` click-through 并释放白板 dock request/lock；有有效 PPT 则返回放映，没有则回桌面。最终回桌面恢复首次进入前的主栏基线，不再强制 `fold=true`。窗口交接由同一工作区政策的 Prepare/Complete 完成，内部依次撤销显式全屏、离开白板样式、恢复目标 band 与穿透，并核验实际 owner/Z-order；不得再把独立的 `LeaveWhiteboardWindowMode()`、`SetOverlayTopmost(true)` 调用拼成另一套完成条件。
+- 白板主栏 A2 按钮恢复；有效放映存在时为“返回放映”，否则为“关闭白板”，后台 PPT 结束会同步文案；白板最小化时主栏优先显示 `barWhiteboard` 和“返回白板”/`Resume`，点击发起还原（重新进入白板的环境切换事务），最小化/还原边沿立即刷新图标和文字；主栏非最小化关闭与菜单关闭共用 `RequestWhiteboardActive(false)`。
+- 每页主题及笔迹/历史自动保存到进程会话下的多页 `.uink`，不受桌面自动保存开关影响。新页继承当前主题，主题修改不进墨迹撤销栈。色板、纹理、冷页加载和页级内存合同见 [whiteboard.md](whiteboard.md) 与 [draw3-integration.md](draw3-integration.md#whiteboard-页级-uink-与编辑历史合同)。本次替代此前无保存、固定墨绿的初始范围；2026-11-06 起白板"移动（Selection）"模式支持画布平移与每页视角（会话内，不改页 revision、不使页变脏，合同见 [whiteboard.md](whiteboard.md#移动模式的画布平移与每页视角2026-11-06) 与 [runtime-and-rendering.md](../native/runtime-and-rendering.md#scenario-free-canvas-navigation-and-predictive-recovery)），仍不支持缩放、旋转和历史浏览。白板底色与点阵/网格由 Draw3 背景栈与墨迹同帧绘制，合同见 [whiteboard.md](whiteboard.md#场景白板背景栈与同帧合成2026-12-03)。
+- 独立白板窗口是白板环境唯一的 `WS_EX_APPWINDOW`、任务栏按钮和可激活窗口；Drawpad、DrawpadPresentation 与其余辅助窗口始终是 `WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW`，不进入任务栏。白板窗口无 owner、非 TOPMOST；白板显示期间不对桌面根做置顶调用。进入白板要等事务确认真实上屏后才提交；显示时尝试一次前台激活，失败不阻止进入，不周期抢焦点。白板被切到后台仍是白板；只有最小化和关闭离开白板。
+- 退出白板时有有效 PPT 则返回放映，没有则回桌面；最终回桌面恢复首次进入前的主栏基线，不再强制 `fold=true`。窗口交接由离开白板的环境切换事务完成：显示桌面覆盖层组并确认上屏后，改挂设置窗口、按目的环境抬桌面根、最小化或隐藏白板窗口，提交后在关闭的情形下销毁白板窗口。它不经过工作区政策的 Prepare/Complete。
 
 ### 4. Validation & Error Matrix
 
@@ -1973,12 +1974,12 @@ Window::Service::RestoreWhiteboardWindowGroup() -> bool;
 | `3/3 -> 3/4 -> 4/4` 且 switching | Next 始终为 Add；分页及菜单按钮锁输入，保留既有内容语义 |
 | 普通翻页进入末页 | 事务中保持 Arrow，稳定后才转 Add |
 | 首次发布即 switching | Previous/Add 基线来自真实页码，不从内部 `1/1` 泄漏 |
-| Enter/Exit 中途反向请求 | 先切换 expanded 目标并回到完整的另一状态事务；PageControl 从当前插值值重新定向且共享 HWND 不隐藏，背景 active 不提前发布 |
-| `EnterWhiteboardWindowMode()` 失败 | Window Service 回滚 Presentation style；PPT 可见性按当前 COM 页数恢复 |
+| Enter/Exit 中途反向请求 | 白板窗口的新意图在当前事务结算后按最新意图处理，关闭优先；控件层的反向重定向沿原合同，active 不提前发布 |
+| 进入白板的事务失败 | 按回滚 A／B／C 恢复 T0 的窗口快照（含四个分页窗的显隐）与设置 owner，留在原环境并发布失败通知 |
 | PageControl present 与 `PublishActive(false)` 交错 | present 先结算 D2D 事务；下一帧按最新快照反向重定向，且不在 Scene 锁内同步调用 Window Service |
-| Whiteboard group 最小化/恢复 | Freeze 作为组锚点；仅恢复快照中可见的成员，并清除/恢复两面 Shell 全屏标记 |
-| 前台分配失败或 Setting 保持前台 | 真实首帧和背景就绪后仍进入 Active；激活请求不阻塞状态线程 |
-| 窗口状态调用失败 | phase 不发布假稳定态，下一轮继续收敛或回滚 Presentation |
+| 白板最小化/还原 | 最小化：桌面覆盖层组按快照显示，白板窗口最小化并留在任务栏，全屏标记清除；还原：发起进入白板事务，T3 才还原显示并重新标记全屏 |
+| 前台分配失败或 Setting 保持前台 | 上屏确认后仍提交白板；激活失败只记日志，不阻塞状态线程 |
+| 窗口命令失败 | 事务回滚，phase 不发布假稳定态；提交之后的窗口结算失败按退避重试 |
 
 ### 5. Good / Base / Bad Cases
 
@@ -1988,7 +1989,7 @@ Window::Service::RestoreWhiteboardWindowGroup() -> bool;
 
 ### 6. Tests Required
 
-- Headless 覆盖页码归一化、追加页、到末页、离开第一页、首次 switching、按钮 no-op、稳定实例、普通 Arrow SVG 身份、Arrow/Add 同批转换、PPT/Whiteboard 双向位置/布局、DragHandle 门禁、Whiteboard drag/wheel/long-press/persist 负向断言、反向重入、首次渐显、输入门禁与窗口 activation style/group 状态；静态审查 workspace 交接不显式隐藏共享底部 HWND。
+- Headless 覆盖页码归一化、追加页、到末页、离开第一页、首次 switching、按钮 no-op、稳定实例、普通 Arrow SVG 身份、Arrow/Add 同批转换、PPT/Whiteboard 双向位置/布局、DragHandle 门禁、Whiteboard drag/wheel/long-press/persist 负向断言、反向重入、首次渐显、输入门禁与白板窗口状态机；静态审查 workspace 交接不显式隐藏共享底部 HWND。
 - 使用 ARM64 MSBuild 完整构建 `InkeysRepo.sln` 的 `Debug|ARM64`，并执行 ARM64 `InkeysHeadlessTests.exe --no-window`。
 - GUI 环境另行执行连续 50 次 Enter/Exit、任务栏最小化/恢复、桌面首次点击穿透和辅助面板默认关闭验收；无窗口测试不得冒充这些结果。
 
@@ -2012,7 +2013,7 @@ service.Hide(WindowRole::PptBottomLeft);
 // Correct：单一 PageControl 根据两份快照从当前帧重定向布局。
 pageControl.PublishWhiteboardState({
     .expandedLayoutTarget = true,
-    .active = false, // Draw3/Freeze 尚未就绪，输入继续锁定。
+    .active = false, // Draw3 尚未就绪，输入继续锁定。
 });
 ~~~
 
@@ -2020,7 +2021,7 @@ pageControl.PublishWhiteboardState({
 
 ### 1. Scope / Trigger
 
-创建或操作 Mag、Freeze、Drawpad/DrawpadPresentation、四个 UI3 PageControl 窗口（其中底部两个由 Whiteboard 复用）、UI3 Bar、Setting、DisplayObserver，或迁移 Draw2 图像/消息路径时适用。HiEasyX/EasyX 已从源码、工程和链接中删除，不得重新引入。
+创建或操作 Mag、Drawpad/DrawpadPresentation、独立白板窗口、四个 UI3 PageControl 窗口、UI3 Bar、Setting、DisplayObserver，或迁移 Draw2 图像/消息路径时适用。HiEasyX/EasyX 已从源码、工程和链接中删除，不得重新引入。
 
 ### 2. Signatures
 
@@ -2029,11 +2030,15 @@ Window::Service::Start(std::vector<WindowSpec>) -> bool;
 Window::Service::SetBounds(WindowRole, RECT) -> bool;
 Window::Service::SetDrawpadSurfaceVisibility(DrawpadSurfaceVisibility) -> bool;
 Window::Service::SetClickThrough(WindowRole, bool) -> bool;
-Window::Service::EnterWhiteboardWindowMode() -> bool;
-Window::Service::LeaveWhiteboardWindowMode() -> bool;
-Window::Service::MinimizeWhiteboardWindowGroup() -> bool;
-Window::Service::RestoreWhiteboardWindowGroup() -> bool;
-Window::Service::RequestTopmostRefresh() -> bool;
+Window::Service::EnsureWhiteboardWindow(WhiteboardWindowOptions = {})
+    -> std::optional<WhiteboardWindowIdentity>;
+Window::Service::RequestWhiteboardTransition(WhiteboardWindowIdentity,
+    std::uint64_t transaction, WhiteboardTransitionAction) -> CommandReceipt;
+Window::Service::RequestDesktopGroupVisibility(
+    std::shared_ptr<EnvironmentWindowSnapshot>, bool hide) -> CommandReceipt;
+Window::Service::RequestSettingOwner(SettingOwnerIntent) -> CommandReceipt;
+Window::Service::RequestTopmostRefresh(RootRaiseTrigger,
+    DWORD timeoutMilliseconds = 1500) -> bool;
 Window::Service::SetOverlayTopmost(bool) -> bool;
 Window::Service::SetOverlayFullscreen(bool) -> bool;
 Window::Service::SetSettingOwnedByDrawpad(bool enabled) -> bool;
@@ -2066,21 +2071,21 @@ Graphics::DibSurface::pixels() -> std::span<std::uint32_t>;
 
 ### 3. Contracts
 
-- Window Service 的受管线程拥有 Mag host/child、Freeze、DrawpadPresentation、Drawpad、四个 PageControl HWND、Bar、Setting 和 DisplayObserver；Whiteboard 复用两个 `PptBottom*` HWND，不再创建独立左右窗口。创建结果通过 promise/future 返回，stop callback 用事件唤醒 `MsgWaitForMultipleObjectsEx`。Setting 仍是普通 app window，但不再自带绘制线程。
+- Window Service 的受管线程拥有 Mag host/child、DrawpadPresentation、Drawpad、四个 PageControl HWND、Bar、Setting、DisplayObserver，以及按需创建的独立白板窗口（`WindowRole::Whiteboard`，在 overlay 线程）；白板分页的控件实现仍在两个 `PptBottom*` HWND 上，不创建独立左右窗口，S5 起控件进入白板窗口。创建结果通过 promise/future 返回，stop callback 用事件唤醒 `MsgWaitForMultipleObjectsEx`。Setting 仍是普通 app window，但不再自带绘制线程。
 - style、owner、显隐、bounds、click-through、HiMsg bind/unbind 和销毁必须投递到 HWND 所属线程。`UpdateLayeredWindowIndirect`、D3D present 和明确要求 HWND 的外部 API 是受控跨线程例外。
 - 四个分页 HWND 的业务显隐只由 PageControl 提交：`Acquire()` 注册客户端后以 `RequestAll()` 唤醒，成功像素提交后发布带 frame/workspace/HWND generation 的候选，Hidden 目标发布 Hide 候选，真实 owner 回执匹配后才提交内部成功状态。`TopWindow()` 不得无条件显示分页窗；`IdtWindowsIsVisible.pptWindow` 只表示客户端注册就绪，否则尚未布局的 `(0,0)` 初始矩形可能滞留左上角并干扰新接触。
-- 基础 overlay owner 链只在创建时建立：`Mag -> Freeze -> DrawpadPresentation -> Drawpad -> PPT/Bar`；Mag 缺失时 Freeze 为根。Drawpad 是 DrawpadPresentation 的顶层 owned popup，不是 `WS_CHILD`；该传递链必须保证 Bar/PPT 高于两套画布表面。Presentation mode 中 overlay 保持 `WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW`。Whiteboard mode 是显式例外：Freeze 切为唯一 `WS_EX_APPWINDOW`、可激活和任务栏锚点；Drawpad 清除 `WS_EX_NOACTIVATE` 但保留 `WS_EX_TOOLWINDOW`；其他成员仍为非任务栏辅助 UI。Bar 必须高于所有 PPT；共享底窗或其他 PPT show、`PromotePptWindow` 只把目标窗放到 Bar 正下方。置顶刷新只对链根调用一次 `HWND_TOPMOST` 或 `HWND_NOTOPMOST`，且 Whiteboard mode 强制 NOTOPMOST。Win32 会把根的 topmost band 变化传播给 owned popup；刷新后非根出现 `WS_EX_TOPMOST` 不能证明代码对它执行了独立置顶，必须审查 `SetWindowPos` 调用点。白板期间对可激活的 Freeze 和 Drawpad 调用 `ITaskbarList2::MarkFullscreenWindow`；任一面激活时仅使 Shell 邮箱失效并由独立 worker 重申，最小化、退出和销毁前清除，恢复时重新发布。不得将 Setting 标记全屏或独立置顶。
+- 基础 overlay owner 链在创建和重建时建立：`Mag -> DrawpadPresentation -> Drawpad -> PPT/Bar`；Mag 缺失时 DrawpadPresentation 没有 owner 并成为根。Drawpad 是 DrawpadPresentation 的顶层 owned popup，不是 `WS_CHILD`；该传递链必须保证 Bar/PPT 高于两套画布表面。overlay 在所有环境下都保持 `WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW`，不再有白板激活样式。独立白板窗口不在这条链里：它无 owner，是白板环境唯一的 `WS_EX_APPWINDOW`、可激活窗口和任务栏按钮，非 TOPMOST。初次显示 PPT 分页窗时相对 Bar 放置。`PromotePptWindow` 只对目标 PPT 做一次相对 Bar 的放置。置顶刷新只对链根调用 `HWND_TOPMOST` 或 `HWND_NOTOPMOST`；独立白板显示期间不对桌面根调用，结果为 `EnvironmentInactive`。Win32 会把根的 topmost band 变化传播给 owned popup；刷新后非根出现 `WS_EX_TOPMOST` 不能证明代码对它执行了独立置顶，必须审查 `SetWindowPos` 调用点。根刷新不校验整组 Z 序、兄弟顺序或带区读回。`ITaskbarList2::MarkFullscreenWindow` 只针对独立白板窗口：显示且非最小化时为 TRUE，隐藏、最小化和销毁时为 FALSE，被激活或任务栏重建时由独立 worker 重申。不得将 Setting、Drawpad 或桌面根标记全屏，也不得把 Setting 独立置顶。详见本页“独立白板窗口下的窗口层级与设置 owner”。
 - PPT 可见性 `false -> true` 发布完成后立即请求一次根置顶刷新；成功后连续可见状态去重，失败时保留 pending 并由既有 500ms 发布节拍重试，离开放映取消 pending。PageControl 的 present 成功不代表 HWND 提交完成：`SetBounds/Show/Hide` 任一步失败都返回 RenderPipeline `Retry`。Draw3 surface 切换失败同样保留 reconciliation pending，由既有 250ms 状态节拍重试；只有窗口提交成功后才更新 drawpad ready 事实。
 - 主栏定格按钮在 `Freeze::Toggle()` 前后比较 `IsActive()`；只有 `false -> true` 转换立即显式调用一次 `RequestTopmostRefreshAsync()`。`true -> false` 和 PPT/白板导致的不可用点击不提交。Bar 入口不得持有 HWND 或直接调用 `SetWindowPos`；立即刷新失败不回滚定格状态，由既有周期性根刷新继续收敛。
 - `Inkeys.UI.Freeze` 把业务 flags 与单调 `revision` 放在同一原子状态字中，每次真实 Toggle 或 PPT/Whiteboard 工作区切换发布完整 `StateSnapshot`。observer 只能把 `{revision, active}` 投递到 latest-wins mailbox 并唤醒 `MagnifierThread`，不得直接操作 HWND；迟到通知按 revision 丢弃，失败回退只能调用 `DeactivateIfRevision(request.revision)`，禁止无条件 `Toggle()`。
-- `MagnifierThread` 是桌面定格唯一的 Magnifier 更新/显示协调入口。一次有效 active revision 依次校验 Window Service 当前 Host/Child、保持 Host 透明并显示 Host/Child、从当前角色 HWND 重建并提交排除列表、提交一次 source、invalidate/redraw，最后再校验 revision 与当前句柄后揭开 Host；Reveal 后仍需复查，过期结果必须立即 conceal 且不得提交 applied/visible。过滤、source 或必要显示步骤任一失败都停止成功链、条件撤销对应 Freeze revision，并允许后续新 revision 重试。inactive、工作区切换、停止和退出只透明并隐藏 Magnifier Host/Child，不隐藏 Bar/Drawpad，不改变 owner/topmost/focus/taskbar。`FreezeFrameWindow` 只保留 Freeze/PPT/Recall surface 绘制，不得调用 Magnifier 更新、显隐或 alpha API。
-- 桌面定格不得调用 `SetOverlayFullscreen`：Magnifier 和 Freeze surface 都继续使用显示器高度减 1 像素，Shell fullscreen 标记只属于白板工作区。Window Service 重建 Magnifier 生命周期时先停止旧 coordinator，再在新 `PrepareMagnifierWindow` 生命周期 reset；每次事务重新读取当前 Host/Child 和完整排除集合，不能缓存旧 HWND。
-- Setting 创建时及 `IdtSelection`/`IdtClickThrough` 透传操作状态的 owner 必须为 null；绘制状态通过 `SetSettingOwnedByDrawpad(true)` 把 Drawpad 设为 owner，回到透传操作状态通过 `SetSettingOwnedByDrawpad(false)` 清除 owner 并以 `HWND_NOTOPMOST` 退出画布置顶链。owner 修改必须投递到 Setting 所属线程，重复请求幂等；目标 HWND 缺失、Win32 调用失败或最终 `GW_OWNER` 不符合请求时返回 false，部分修改必须回滚原 owner。`SyncDraw3State()` 只保存带版本的最新期望值并轻量唤醒；`StateMonitoring()` 负责原生提交，失败沿既有 250ms 兜底重试；提交与 applied 写回必须串行，并在持锁后丢弃过期版本，避免旧命令覆盖新模式或产生假收敛。该动态 owner 是 Setting 唯一受控例外，不得直接从工具按钮、快捷键或渲染线程修改。
-- Setting owner attach 与 owned Show 必须立即完成根/相对层级并核验位于两块画布上方，不能只设置 GW_OWNER 后等周期刷新。不独立执行 HWND_TOPMOST；根策略造成的 WS_EX_TOPMOST 传播允许变化，其余应用样式保持。重复 owner且实际层级正确时幂等；刷新失败返回 false 保留重试。Setting owner-thread 不得同步等待 overlay 命令造成 USER32 互等，正常业务/状态协调线程在 Setting 命令完成后进行根刷新。
+- `MagnifierThread` 是桌面定格唯一的 Magnifier 更新/显示协调入口。一次有效 active revision 依次校验 Window Service 当前 Host/Child、保持 Host 透明并显示 Host/Child、从当前角色 HWND 重建并提交排除列表、提交一次 source、invalidate/redraw，最后再校验 revision 与当前句柄后揭开 Host；Reveal 后仍需复查，过期结果必须立即 conceal 且不得提交 applied/visible。过滤、source 或必要显示步骤任一失败都停止成功链、条件撤销对应 Freeze revision，并允许后续新 revision 重试。inactive、工作区切换、停止和退出只透明并隐藏 Magnifier Host/Child，不隐藏 Bar/Drawpad，不改变 owner/topmost/focus/taskbar。原 `FreezeFrameWindow` 线程已随 Freeze 窗口删除，定格画面只由放大镜窗口显示。
+- 桌面定格不得调用 `SetOverlayFullscreen`：Magnifier 继续使用显示器高度减 1 像素，Shell fullscreen 标记只属于独立白板窗口。Window Service 重建 Magnifier 生命周期时先停止旧 coordinator，再在新 `PrepareMagnifierWindow` 生命周期 reset；每次事务重新读取当前 Host/Child 和完整排除集合，不能缓存旧 HWND。
+- 桌面／PPT 环境下，Setting 创建时及 `IdtSelection`/`IdtClickThrough` 透传操作状态的 owner 必须为 null；绘制状态通过 `SetSettingOwnedByDrawpad(true)` 把 Drawpad 设为 owner，回到透传操作状态通过 `SetSettingOwnedByDrawpad(false)` 清除 owner 并以 `HWND_NOTOPMOST` 退出画布置顶链。owner 修改必须投递到 Setting 所属线程，重复请求幂等；目标 HWND 缺失、Win32 调用失败或最终 `GW_OWNER` 不符合请求时返回 false，部分修改必须回滚原 owner。`SyncDraw3State()` 只发布工具意图并轻量唤醒；`StateMonitoring()` 在没有待处理的工作区交接时按当前环境解析意图，并向 Setting 线程提交 `RequestSettingOwner`。只有 Setting 线程的 Committed 回执才更新已应用记录，失败或取消后在下一个 250ms 节拍重试；提交与已应用记录的写回在同一把协调锁内串行，避免旧命令覆盖新模式或产生假收敛。2026-12-03 起 owner 意图为三态（`None | Drawpad | Whiteboard`，带环境与目标代次），白板环境下 owner 是白板窗口，且只在环境切换事务的 T5a 改挂，见本页“独立白板窗口下的窗口层级与设置 owner”。该动态 owner 是 Setting 唯一受控例外，不得直接从工具按钮、快捷键或渲染线程修改。
+- Setting 改挂 Drawpad 或已挂 Drawpad 的 Setting 即将显示时，由业务／状态协调线程请求一次根置顶。`PrepareSettingZOrder` 只核验 Setting 与 owner 身份，根刷新结果不影响准备。重复改挂同一 owner 时无需再次刷新。Setting owner 线程不等待 Overlay 命令。用户打开 Setting 时保留 `ShowWindow`、owned 窗口的 `HWND_TOP` 与前台激活。
 - 主栏设置按钮调用统一 `UI::Setting::Toggle()`：隐藏时显示并激活；已显示但真实 Setting HWND 不是前台线程的焦点窗口时，只重新提交 Setting `Show` 命令以 restore/foreground/active/focus；仅在已显示且前台窗口与真实焦点 HWND 都是 Setting 时隐藏。Bar 保持 `WS_EX_NOACTIVATE`，只读取焦点状态，不得从 Bar 输入线程直接调用 `ShowWindow`、`SetForegroundWindow`、`SetActiveWindow` 或 `SetFocus`。
 - Setting 创建时 owner 为 null，运行时 owner 遵守发布分支的受控切换；style 固定为 `WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN`；保留 caption/sizing/system menu 的标准桌面窗口语义，自绘内容替换原生标题区域。ex-style 包含 `WS_EX_APPWINDOW` 且排除 topmost/layered/noactivate/toolwindow。窗口保留箭头光标、大小图标和任务栏按钮，普通关闭映射 Hide，只有进程退出时销毁 HWND。WindowSpec 宽高表示客户区，创建时只外扩真实 sizing frame，不重复加入原生 caption 高度，outer rect 夹紧到工作区。
 - Setting 的 sizing frame 仍由 QuerySettingFrameThickness 按系统 DPI 查询，不乘用户 UI 倍率；创建/NCCALCSIZE 用 QuerySettingClientFrameInsets 决定客户区内缩。DWM 合成判断复用不依赖 manifest 的真实版本能力：Win8 起始终开启，Win7 才查询实际开关；不能因缺少 supportedOS 清单得到的兼容 FALSE 走错外框分支。DWM 开启且恢复态时，只有 top 使用 DWMWA_VISIBLE_FRAME_BORDER_THICKNESS 的实际可见描边；左右/下在 accent 平台（Win10 RS4+/Win11）为 0，其余现代 DWM 仍保留完整系统 sizing frame；最大化或 composition 关闭时四边都保持完整 frame。现代 DWM 的可见边框属性不可用时，恢复态 top 回退为 0；Win10 不能以 SM_CYBORDER 的 1px 代替可见顶部，否则 DWM 会在自绘窗口外额外画出完整系统标题栏。Win7 仍走原四边 sizing frame，不改变其他窗口角色。DWM 顶部没有左右/下边那段不可见外扩，不能把完整 sizing 高度画成标题栏上方宽带。composition 改变后立即 FRAMECHANGED。自绘标题栏/图标/caption cell/glyph 仍为 32/16/46/10 DIP。
-- 创建前尚无 HWND，现代 DWM 的顶部估算为 0，可能与创建后的实际 DWM 描边不同。只在 Setting 的首次 FRAMECHANGED 后读取实际 outer/client 差，用 ResolveWindowFrameCreationCorrection 恢复请求的客户区尺寸；对应创建校正必须显式由 IsSetting 门控，不能因 Setting/Freeze 共用图标初始化块而对 Freeze 发 FRAMECHANGED 或套用设置尺寸校正，并按原请求中心和当前工作区夹紧；仅尺寸确有差异时校正一次。不用猜测分数 DPI 下 DWM 的取整，不修改其他窗口角色或最大化字段。
+- 创建前尚无 HWND，现代 DWM 的顶部估算为 0，可能与创建后的实际 DWM 描边不同。只在 Setting 的首次 FRAMECHANGED 后读取实际 outer/client 差，用 ResolveWindowFrameCreationCorrection 恢复请求的客户区尺寸；对应创建校正必须显式由 IsSetting 门控，不能因 Setting 与白板窗口共用图标初始化块而对白板窗口发 FRAMECHANGED 或套用设置尺寸校正，并按原请求中心和当前工作区夹紧；仅尺寸确有差异时校正一次。不用猜测分数 DPI 下 DWM 的取整，不修改其他窗口角色或最大化字段。
 - WM_NCPAINT/WM_NCACTIVATE 保持默认处理。NCHITTEST 使用实际 screen-space outer/client：只有空白 HTCAPTION 的最上方允许补足系统 sizing 高度，外侧顶角同样保持完整可操作高度；先保护 close/max/min、主题、Debug、版本和系统菜单的整个客户区矩形，其余 client（特别是右侧 scrollbar）不增加 resize 区。左右/下的 resize 仍完全位于 client 外；最大化不返回 resize，outer 外返回 HTNOWHERE。accent 平台恢复态 HWND 内不返回任何 resize（含顶部补足带），四边与四角热区由窗外透明 resize 边框窗口承担，见 Setting 会话合同。caption button 仍投递标准 WM_SYSCOMMAND，关闭映射 Hide。
 - 系统 modal loop 使用原子 `None/Move/Size` 状态：`WM_NCLBUTTONDOWN` 根据 `HTCAPTION`/八方向 hit 分类，`WM_SYSCOMMAND` 补充 `SC_MOVE/SC_SIZE` 键盘路径，未知 `WM_ENTERSIZEMOVE` 默认为 Size。只有 Move 允许 Settings 回调在 swap-chain 操作与 Present 前返回 `Idle`；Size 中的每个非最小化 `WM_SIZE` 都覆盖 latest resize 并 `Request(Settings)`，渲染线程按自身节拍执行 `ResizeBuffers -> Render -> Present`。`WM_EXITSIZEMOVE`、Hide/Shutdown 清除状态并保证最终请求。Setting Hide/HideAll 入队及 Stop 还需投递原生交互取消唤醒，不能只设置仅外层消息泵读取的事件；owner 校验当前 HWND/线程/代际及实际 move/size 状态后才取消，不在 WndProc 重入 Drain。仅 Setting 外层泵在每次 DispatchMessage 退栈后处理已置位的命令事件，避免唤醒先于 modal 入口时丢责任；唤醒不等于 Hide 已成功，不取消其他 HWND 的捕获。
 - RightHeader 显示真实 editionVersion 并路由到 tab6，其右侧依次为 32 DIP 主题、问题反馈、Debug Bug 按钮，再接 caption cells。反馈路由到 Feedback=15 专用页并提供本地化悬停提示，Debug 路由到现有调试页；两入口在 IDT_RELEASE 始终可见，主题/Debug 保留无提示行为，交互和选中使用 subtle fill。新增反馈槽只让版本/主题向左让位，caption 位置保持。空间不足先隐藏版本并让标题文字让位；正常 720-DIP 最小窗保留至少 96 DIP 拖拽区，工作区小于最小尺寸时保留三入口和原 caption、拖动区以剩余物理预算为限（360 DIP 示例剩余 62 DIP）。版本、相邻主题/反馈/Debug/caption glyph 使用同一 TextPrimary，active=1.0/inactive=0.55 保持；关闭 hover/pressed 为 critical red，其余为 Fluent subtle fill。
@@ -2096,7 +2101,7 @@ Graphics::DibSurface::pixels() -> std::span<std::uint32_t>;
 | --- | --- |
 | `beforeCreate`、注册类、CreateWindow、HiMsg bind 或 `created` 失败 | 回滚 HWND、channel、class、thread id 和已激活 lifecycle；optional role 不拖垮同组 |
 | 动态重建窗口 | 当前 `activeSpec` 决定 cleanup；不得调用旧 spec 的 `destroyed` |
-| Mag 创建失败 | 跳过 Mag child，Freeze 成为 overlay root |
+| Mag 创建失败 | 跳过 Mag child，DrawpadPresentation 没有 owner 并成为 overlay root |
 | Setting 传入旧 popup 或 overlay style | Service 强制归一化为 WS_OVERLAPPEDWINDOW 普通 app window |
 | 指针位于 Setting 边角/边缘 | 恢复态返回对应 resize；仅顶部空白 caption 可补足 sizing 高度，标题控件优先保护；最大化不返回 resize。accent 平台改由窗外边框窗口返回，HWND 内无 resize |
 | 指针位于右侧 scrollbar 整个轨道 | 始终 client，不被 resize 热区截走 |
@@ -2109,20 +2114,23 @@ Graphics::DibSurface::pixels() -> std::span<std::uint32_t>;
 | Interactive Size | 高频 `WM_SIZE` 只保留 latest serial 但每次唤醒 Settings，渲染线程持续 `ResizeBuffers/Render/Present` |
 | Setting 最大化或还原 | 保留 Windows 默认 maximize geometry，不自定义 `ptMaxPosition/ptMaxSize` |
 | Setting 普通关闭 | 调用 `Hide()`，保留 HWND、窗口状态和常驻 ImGui 资源 |
-| 静态或动态创建双画布 | `GW_OWNER(DrawpadPresentation)=Freeze`，`GW_OWNER(Drawpad)=DrawpadPresentation`；两者仍为顶层 popup |
-| Whiteboard window mode 切换失败 | 回滚已修改成员的 style/visibility，不发布稳定 workspace 状态 |
-| Whiteboard group 收到最小化/恢复 | 保存成员可见性；恢复时只显示此前可见成员，不激活辅助窗 |
+| 静态或动态创建双画布 | `GW_OWNER(DrawpadPresentation)=MagnifierHost`（缺失时无 owner），`GW_OWNER(Drawpad)=DrawpadPresentation`；两者仍为顶层 popup |
+| 进入或离开白板的事务失败 | 按 T0 快照回滚窗口显隐与设置 owner，不发布稳定 workspace 状态 |
+| 白板窗口收到最小化/还原/关闭 | 解码为用户意图交给产品事务；窗口先保持当前交接阶段应有的显隐，事务推进后才变化；不激活辅助窗 |
+| 白板环境下的 Setting | owner 为白板窗口并回到普通窗口带；只在事务 T5a 改挂，由 Setting 线程确认 |
 | Setting 创建规格传入 overlay ex-style 或 owner | Service 强制归一化为普通 app window 且初始 owner=null；运行时 owner 只能由 `SetSettingOwnedByDrawpad` 修改 |
 | `SetSettingOwnedByDrawpad(true)` 缺少 Setting 或 Drawpad HWND | 返回 false，不改变现有 owner/style/Z 序 |
 | Setting owner 写入失败或最终 `GW_OWNER` 不匹配 | 回滚调用前 owner 并沿用 Window Service 命令失败日志 |
 | Setting owner 同步提交失败 | 保留 desired/applied 版本差异，按 250ms 状态节拍重试直至最新模式生效；失败日志由 Window Service 去重 |
 | owner 提交等待期间发布了新模式 | 旧请求持锁后若已过期则不提交；若调用期间才过期，记录实际应用的旧版本，使下一轮继续收敛到新版本 |
 | `SetSettingOwnedByDrawpad(false)` 成功 | owner=null，执行 `HWND_NOTOPMOST`；窗口仍保留 `WS_EX_APPWINDOW`、激活能力与图标 |
+| 新改挂 Drawpad 或显示 owned Setting | 准备阶段请求一次根置顶。显示沿用正常激活，层级读回和补抬已移除 |
+| Draw3 Host 启动前刷新、首帧后刷新 | 启动前只以窗口身份为门槛。Host 初始化失败使用 `0xD201`。首帧刷新失败记录日志并继续，设置补报标记后由首次成功刷新的观察者补报一次 `InitialTopmostRefresh`，该里程碑权重为 0 |
 | 主栏设置按钮：Setting 隐藏 | 提交 `Show(Setting)`，显示并激活 |
 | 主栏设置按钮：Setting 可见但未拥有前台焦点 | 再次提交 `Show(Setting)` 恢复并聚焦，不隐藏 |
 | 主栏设置按钮：Setting 可见且拥有前台焦点 | 提交 Hide，关闭设置窗口 |
 | Bar/PPT 收到系统触摸兼容 mouse | HiMsg callback 不入队但继续 WndProc；业务 WndProc 同样返回 0，自定义 `WM_TOUCH -> Enqueue` 是唯一单指来源 |
-| PPT hide 后重新 show 或交互前置 | owner 仍为 Drawpad，目标位于 Bar 正下方，且前台/焦点窗口不变化 |
+| PPT hide 后重新 show 或交互前置 | owner 仍为 Drawpad，目标一次放到 Bar 正下方，前台和焦点保持 |
 | PPT 进入放映时根刷新失败 | 保留一次 refresh pending；后续状态发布继续请求根刷新，成功或离开放映后清除 |
 | 定格按钮从 inactive 切换为 active | 在按钮入口立即非阻塞提交一次 `RequestTopmostRefreshAsync()`；不等待定格线程轮询 |
 | 定格按钮从 active 切换为 inactive，或 Toggle 因工作区不可用而 no-op | 不提交立即置顶刷新 |
@@ -2143,9 +2151,9 @@ Graphics::DibSurface::pixels() -> std::span<std::uint32_t>;
 - Good：Setting 移动时复用最后一帧，拖动 native border 时 ImGui 与 swap chain 按渲染管线节拍连续跟随；最大化/还原使用系统 geometry。
 - Base：Bar/PPT 合成触摸按 `WM_LBUTTONDOWN/MOVE/UP` 投递，消费者按 Mouse filter 取回完全相同字段；普通 HiMsg consumer 不配置 callback 时仍可接收系统转译。
 - Bad：用一个 move/size bool 导致 sizing loop 整段停帧；把 client 内的滚动条当作 resize 区；或直接把目标副屏尺寸写入 primary-based ptMaxSize。
-- Good：Draw3 绘制线程只向已请求且就绪的 target present；双窗尺寸与互斥显隐通过 Window Service；Drawpad 以顶层 owned popup 挂到 DrawpadPresentation，根刷新整体抬升单条 owner 树；桌面定格激活发布一次立即的 service refresh，并由唯一 Magnifier coordinator 对该 revision 提交一次减 1 像素 source，不向 Shell 声明全屏。
-- Base：隐藏根也能通过 `RequestTopmostRefresh()` 越过同桌面的外部 topmost HWND；绘制态 Setting 作为 Drawpad owned window 随链位于画布之上，选择/穿透态清除 owner 后回到普通窗口层级；owner 提交短暂失败时保持最新期望并周期重试；两种状态下标题栏拖动与主栏按钮的失焦恢复行为一致。Win32 传播后的非根 topmost style 是 owner 树状态，不是节点级调用证据。
-- Bad：把 DrawpadPresentation 和 Drawpad 都直接挂到 Freeze，会让 Bar 与 selection-only 表面缺少可传递的 Owner 层级保证；定格按钮直接 `SetWindowPos(Freeze, HWND_TOPMOST, ...)` 或把置顶延迟到定格画面准备完成，会分裂链根置顶所有权或让用户误以为定格加载很慢。
+- Good：Draw3 绘制线程只向已请求且就绪的 target present；双窗尺寸与互斥显隐通过 Window Service；Drawpad 以顶层 owned popup 挂到 DrawpadPresentation，根刷新只调用根窗口（带切换或 Setting 改挂时对根补一次，见 canvas-freeze-boundaries.md“Overlay 根窗口置顶”），由 Win32 传播；桌面定格激活发布一次立即的 service refresh，并由唯一 Magnifier coordinator 对该 revision 提交一次减 1 像素 source，不向 Shell 声明全屏。
+- Base：隐藏根也能通过 `RequestTopmostRefresh(RootRaiseTrigger::Diagnostic)` 越过同桌面的外部 topmost HWND；绘制态 Setting 作为 Drawpad owned window 随链位于画布之上，选择/穿透态清除 owner 后回到普通窗口层级；owner 提交短暂失败时保持最新期望并周期重试；两种状态下标题栏拖动与主栏按钮的失焦恢复行为一致。Win32 传播后的非根 topmost style 是 owner 树状态，不是节点级调用证据。
+- Bad：把 DrawpadPresentation 和 Drawpad 都直接挂到同一个 owner（MagnifierHost），会让 Bar 与 selection-only 表面缺少可传递的 Owner 层级保证；定格按钮直接对某个窗口 `SetWindowPos(..., HWND_TOPMOST, ...)` 或把置顶延迟到定格画面准备完成，会分裂链根置顶所有权或让用户误以为定格加载很慢。
 
 ### 6. Tests Required
 
@@ -2153,18 +2161,18 @@ Graphics::DibSurface::pixels() -> std::span<std::uint32_t>;
 - Headless 覆盖 Surface 创建/复制/移动/resize/合成/加载保存/失败路径和 GDI handle 压力；HiMsg 覆盖过滤、clear、capacity、dropped、shutdown、并发及合成触摸字段往返。
 - Message 测试需覆盖 touch signature + touch flag、真实鼠标、笔兼容 mouse、wheel/hwheel 和 XButton；Window 测试需覆盖线程 ID、owner/style（包括 Setting resizable/system styles）、动态创建失败回滚与 stop 后无 HWND/jthread。Setting 纯 helper 测试覆盖 caption/RightHeader/主题/Debug/拖拽互斥、窄宽版本隐藏、八方向 frame 与整个 scrollbar client 区、不同 DPI 的最小尺寸、创建估计/实际边框差一像素时的客户区校正与工作区夹紧、真实 MINMAXINFO 的 max 字段保留，以及 DPI 建议矩形与响应式断点。禁止创建 HWND 的环境使用 `InkeysHeadlessTests.exe --no-window`，真实拖动/Snap/系统菜单仍需 GUI 验收。
 - 静态审查必须确认仅 Move guard 位于 swap-chain create/probe/resize 与 coroutine resume/Present 之前；Size 不经过该 guard，`WM_SIZE` 仍 `QueueResize + Request`。真实 resize 流畅度、Snap Layout、active/accent border 和多显示器 DPI 仍只能在允许 GUI 的阶段人工验收。
-- 手工 Z 序、Setting 任务栏/激活、Draw2/PPT/Freeze/Mag/DPI 回归必须在允许 GUI 的独立阶段执行，不能用静态构建冒充。
-- 白板后台相对排序与纯 Z 恢复的无窗口测试须调用生产策略，覆盖隐藏 Middle 在 Bar 上方、拒绝全局 TOP、写后重新采样、HWND/generation 变化、原 PPT 序恢复及零 Canvas/显隐写入；正常 Desktop/PPT 刷新政策保持。相关合同见 [canvas-freeze-boundaries.md](canvas-freeze-boundaries.md#纯层级命令的恢复写集2026-10-27)。禁止 GUI 时仅记录该层验证，不声称真实 USER32 或各系统实测。
-- Window 测试还需覆盖持久 `SetOverlayTopmost`、白板专用 `SetOverlayFullscreen`、Whiteboard activation style 和 group minimize/restore；fullscreen 不得自行改变 topmost 位，退出白板或 `StopAndJoin` 前必须清掉 Freeze 全屏标记。静态审查需确认 `IdtFreezeFrame` 的桌面定格路径不调用 `SetOverlayFullscreen`。
-- Window 测试必须分别断言静态与动态创建的 `Freeze -> DrawpadPresentation -> Drawpad -> Bar/PPT` Owner 链，并在 Presentation/Primary 互斥显隐切换后断言 Bar 保持可见且 Z 序高于两个 Drawpad HWND。
+- 手工 Z 序、Setting 任务栏/激活、Draw2/PPT/定格/Mag/DPI 回归必须在允许 GUI 的独立阶段执行，不能用静态构建冒充。
+- 根置顶无窗口测试调用生产策略，覆盖 band、flags、日志边沿和启动身份判定。回滚保留窗口代次约束，纯层级路径只恢复相关策略。详见 [Overlay 根窗口置顶](canvas-freeze-boundaries.md#overlay-根窗口置顶2026-12-02)。
+- Window 测试还需覆盖持久 `SetOverlayTopmost`、独立白板窗口的样式与生命周期，以及 Shell 全屏标记单目标（没有白板时没有 TRUE 目标，白板显示且非最小化时为 TRUE，最小化或隐藏时同一 HWND 发布 FALSE）；fullscreen 不得自行改变 topmost 位。静态审查需确认桌面定格路径不调用 `SetOverlayFullscreen`。
+- Window 测试必须分别断言静态与动态创建的 `MagnifierHost -> DrawpadPresentation -> Drawpad -> Bar/PPT` Owner 链（含放大镜宿主缺失时 DrawpadPresentation 为根），并在 Presentation/Primary 互斥显隐切换后断言 Bar 保持可见且 Z 序高于两个 Drawpad HWND。
 - 若主栏定格点击建立稳定测试接缝，必须通过 topmost refresh observer 断言 inactive->active 立即发布一次，active->inactive 和 unavailable no-op 发布零次；在当前 Bar 生产文件未进入 headless target 且无注入边界时，以生产分支静态审查和完整 Solution 构建验证，不得只为计数测试扩大公共 API。
 - Magnifier coordinator headless 测试必须复用生产事务边界，覆盖单次 source、filter/source/invalidate/redraw/reveal 失败阻断、失败后新 revision 恢复、开启→关闭→开启、准备中取消、Reveal 后迟到取消、PPT/Whiteboard 状态切换、停止/重建生命周期以及 conceal 失败不产生假 visible/applied。排除列表测试需覆盖 null、销毁、跨进程、`WS_CHILD`、重复 HWND、可选 Setting 缺失和下一请求读取新 HWND。
 - Window 测试还需覆盖 Setting 初始 owner=null、attach/detach 与重复请求幂等、缺失 HWND 安全失败、独立窗口线程不变、style/ex-style/icon 不变；detach 后断言 owner=null、退出 topmost 链并落到独立 topmost 竞争窗之下。
 - Setting owner 状态同步需覆盖失败后 desired/applied 不相等并由 250ms 状态节拍重试，以及“旧请求等待/执行期间发布新模式”最终仍以最新模式为准；若没有稳定失败注入边界，必须以并发路径静态审查、Window Service 失败测试和完整集成构建共同验证，不得扩大公共 API 只为测试内部 token。
 - Setting session-state 测试需覆盖主栏按钮三态决策：隐藏状态不受残留 focus 标记影响且总是 ShowAndActivate；可见未聚焦为 Activate；可见已聚焦为 Hide。窗口集成审查需确认两种显示动作都复用 owner-thread `Show(Setting)`。
-- 允许创建隐藏 HWND 时，Window 测试需创建一个 ownerless 外部 topmost 竞争窗：先确认它位于完整 owner 树之上，再刷新根并确认每个 overlay popup 都越过竞争窗；同时断言根保持隐藏、Bar 位于目标 PPT 之上且前台/焦点不变化。禁止用“刷新后非根没有 `WS_EX_TOPMOST`”判断独立置顶，因为该位可由 Win32 owner 传播。
+- 允许创建隐藏 HWND 时，Window 测试需创建一个 ownerless 外部 topmost 竞争窗：验证刷新后根处于期望带区、根越过竞争窗且各 owned 窗保持在其 owner 上方。独立竞争窗穿插时刷新不因排序失败。另验证根保持隐藏、PPT 局部放置和前台／焦点保持。禁止用“刷新后非根没有 `WS_EX_TOPMOST`”判断独立置顶，因为该位可由 Win32 owner 传播。
 - RenderPipeline 测试需保留 `Retry` 会再次调度的合同；若没有稳定的 Win32 失败注入边界，PageControl/Draw3 的失败映射通过生产分支静态审查和完整集成构建验证，不得为单测扩大 module 公共 API。
-- 手工 Z 序、Setting 任务栏/激活、Draw2/PPT/Freeze/Mag/DPI 回归必须在允许 GUI 的独立阶段执行，不能用静态构建冒充。白板全屏必须确认任务栏按普通全屏窗让出，且已展开底栏及白板分页栏底边距屏幕底边 `5 DIP`；浮动和折叠主栏保持进入前形态。
+- 手工 Z 序、Setting 任务栏/激活、Draw2/PPT/定格/Mag/DPI 回归必须在允许 GUI 的独立阶段执行，不能用静态构建冒充。白板全屏必须确认任务栏按普通全屏窗让出，且已展开底栏及白板分页栏底边距屏幕底边 `5 DIP`；浮动和折叠主栏保持进入前形态。
 
 ### 7. Wrong vs Correct
 
@@ -2173,26 +2181,25 @@ Graphics::DibSurface::pixels() -> std::span<std::uint32_t>;
 SetWindowPos(bar, HWND_TOPMOST, 0, 0, 0, 0, flags);
 assert((GetWindowLongPtrW(drawpad, GWL_EXSTYLE) & WS_EX_TOPMOST) == 0);
 
-// Correct：外部层级只刷新根；Bar/PPT 仅维护 owner 树内顺序。
-service.RequestTopmostRefresh();
-SetWindowPos(bar, HWND_TOP, 0, 0, 0, 0, flags);
-SetWindowPos(ppt, bar, 0, 0, 0, 0, flags);
+// Correct：根刷新与 PPT 局部提升各有单独入口。
+service.RequestTopmostRefresh(RootRaiseTrigger::Diagnostic);
+service.RequestPromotePptWindow(pptRole);
 ~~~
 
 ~~~cpp
-// Wrong：双画布互为 Freeze 的兄弟，Bar 只能保证高于主 Drawpad。
-CreateOwnedPopup(drawpadPresentation, freeze);
-CreateOwnedPopup(drawpad, freeze);
+// Wrong：双画布互为同一 owner 的兄弟，Bar 只能保证高于主 Drawpad。
+CreateOwnedPopup(drawpadPresentation, magnifierHost);
+CreateOwnedPopup(drawpad, magnifierHost);
 
 // Correct：Drawpad 仍为顶层 popup，但通过 Owner 传递使 Bar 高于两个表面。
-CreateOwnedPopup(drawpadPresentation, freeze);
+CreateOwnedPopup(drawpadPresentation, magnifierHost); // 放大镜宿主缺失时为 nullptr
 CreateOwnedPopup(drawpad, drawpadPresentation);
 ~~~
 
 ~~~cpp
-// Wrong：业务入口直接操作 Freeze HWND，且定格关闭也重复置顶。
+// Wrong：业务入口直接操作根 HWND，且定格关闭也重复置顶。
 Freeze::Toggle();
-SetWindowPos(freeze, HWND_TOPMOST, 0, 0, 0, 0, flags);
+SetWindowPos(root, HWND_TOPMOST, 0, 0, 0, 0, flags);
 
 // Correct：只在 inactive->active 后立即提交链根刷新。
 const bool wasActive = Freeze::IsActive();
@@ -2205,7 +2212,7 @@ if (!wasActive && Freeze::IsActive())
 // Wrong：桌面定格表面刻意少 1 像素，却仍通知 Shell 它是全屏窗口。
 service.SetOverlayFullscreen(true);
 
-// Correct：桌面定格只提交画面和统一根置顶；仅白板工作区设置 fullscreen 标记。
+// Correct：桌面定格只提交画面和统一根置顶；只有独立白板窗口带 fullscreen 标记。
 // Bar 的 inactive -> active 入口：
 service.RequestTopmostRefreshAsync();
 // MagnifierThread 唯一入口：
@@ -2213,7 +2220,7 @@ coordinator.Publish({ snapshot.revision, snapshot.active });
 ~~~
 
 ~~~cpp
-// Wrong：FreezeFrameWindow 与 MagnifierThread 各自抓取并无条件揭开 Host。
+// Wrong：MagnifierThread 之外的线程也抓取并无条件揭开 Host。
 UpdateMagWindow();
 SetLayeredWindowAttributes(host, 0, 255, LWA_ALPHA);
 RequestUpdateMagWindow = 1;
@@ -2241,10 +2248,11 @@ Inkeys::Window::GetService().SetDrawpadSurfaceVisibility(
 SetWindowLongPtrW(setting, GWLP_HWNDPARENT,
     reinterpret_cast<LONG_PTR>(drawpad));
 
-// Correct：统一发布最新期望；同步失败由状态线程持续重试到 applied 版本追上。
-const auto desired = PublishSettingOwnerDesiredState(
+// Correct：统一发布工具意图；状态线程按当前环境解析并提交，直到 Setting 线程回执确认。
+PublishSettingOwnerDesiredState(
     !IsComputerInteractionMode(stateMode.StateModeSelect));
-ApplySettingOwnerDesiredState(desired);
+// StateMonitoring：没有待处理的工作区交接时
+ReconcileSettingOwnerDesiredState();
 ~~~
 
 ~~~cpp
@@ -2301,6 +2309,98 @@ spec.messageCallback = [](HWND, UINT message, WPARAM, LPARAM) {
 `UiSVGClass` 的原始尺寸 `rW/rH` 必须默认初始化为 `0.0`。默认构造或资源解析失败后，单边 `SetWH` 应稳定返回失败，不能读取未初始化尺寸来推导宽高。
 
 Bar、PPT 与 Setting 共享 RenderPipeline device epoch 和调度线程；Bar/PPT 不得共享 per-window device context/target/ULW，Setting 仍独占 ImGui DX11 swap-chain/RTV/SRV。Draw2 的 `DibSurface` 仍是独立生命周期，不能套用共享 D2D target 规则。
+
+## 独立白板窗口下的窗口层级与设置 owner（2026-12-03）
+
+来源：任务 `12-02-step3-s4-whiteboard-window`（S4c、S4d），父任务决定 D5、D7、D8。白板窗口本身的合同见 [whiteboard.md](whiteboard.md) 的“独立白板窗口与环境切换”，根置顶原语见 [canvas-freeze-boundaries.md](canvas-freeze-boundaries.md#overlay-根窗口置顶2026-12-02)。本节取代此前“白板借用 Freeze／Drawpad 样式切换、白板窗口组最小化与还原、白板 NOTOPMOST band”的条文。
+
+### 1. Scope / Trigger
+
+修改 overlay owner 链、根置顶的环境判定、Shell 全屏标记、设置窗口 owner 的解析与改挂，或桌面覆盖层组的整组显隐时适用。
+
+### 2. Signatures
+
+~~~cpp
+enum class SettingOwnerTarget { None, Drawpad, Whiteboard };
+struct SettingOwnerIntent { SettingOwnerTarget target; std::uint64_t generation; };
+enum class SettingOwnerEnvironment { Desktop, Presentation, Whiteboard };
+struct SettingOwnerScene { SettingOwnerEnvironment environment; std::uint64_t generation; };
+
+class SettingOwnerPolicy {
+    void PublishTool(bool drawing) noexcept;
+    SettingOwnerIntent Resolve(SettingOwnerScene scene) const noexcept;
+    bool Begin(std::uint64_t id, SettingOwnerScene destination, SettingOwnerIntent previous) noexcept;
+    void PresentationEnded(std::uint64_t id) noexcept;
+    std::optional<SettingOwnerIntent> Requested(std::uint64_t id, bool rollback) const noexcept;
+    void Finish(std::uint64_t id, bool committed) noexcept;
+};
+
+Window::Service::RequestSettingOwner(SettingOwnerIntent) -> CommandReceipt;
+Window::Service::RequestDesktopGroupVisibility(
+    std::shared_ptr<EnvironmentWindowSnapshot>, bool hide) -> CommandReceipt;
+Window::Service::RequestWorkspaceRootRaise(bool presentation, std::uint64_t transaction) -> CommandReceipt;
+Window::Service::OverlayRoot() const noexcept -> HWND;
+Window::Service::WhiteboardWindowMode() const noexcept -> bool;
+Detail::ShellFullscreenState::WhiteboardTarget(Target, bool shown, bool visible, bool iconic) -> Target;
+~~~
+
+### 3. Contracts
+
+- **owner 链**：`MagnifierHost → DrawpadPresentation → Drawpad → Bar／四个分页窗`；放大镜宿主缺失时 `DrawpadPresentation` 没有 owner 并成为根。`OverlayRoot()` 按 MagnifierHost、DrawpadPresentation、Drawpad、Bar 的顺序取第一个存在的窗口。独立白板窗口无 owner，不在这条链里。
+- **根置顶**：独立白板显示期间（包括事务里已经应用显示的阶段）环境判定为白板，任何来源的根刷新都不对桌面根调用 `SetWindowPos`，结果为 `EnvironmentInactive`，按成功返回。`RootRaiseBand` 对白板环境和不活动环境返回空，不操作。白板失去前台也不抬桌面根。离开白板时由事务在 T5a 以明确的目的环境抬根一次，这是尽力操作。
+- **窗口层级强制规则**：层级操作只对根调用，不逐窗调整，不读回 Z 序。带切换或设置窗口刚改挂时对根补一次相同调用（`RootRaiseNeedsSettle`），仍只作用于根。这条规则适用于白板相关的全部改挂路径：进入白板、离开白板、白板窗口重建时的设置窗口改挂。不得为了让设置窗口位于画布之上而读取 Drawpad 或白板窗口的前驱，再把设置窗口插到相邻位置。
+- **Shell 全屏标记**：只标独立白板窗口。显示且非最小化时为 TRUE，隐藏、最小化、销毁时为 FALSE；T3 显示后即发布，不等 T5b。白板窗口被激活或任务栏重建时重申当前状态。桌面根、Drawpad、设置窗口和其余窗口一律不标记，桌面定格也不标记。标记首次失败记 Warn，恢复记 Info。
+- **设置窗口 owner 三态**：意图为 `Whiteboard | Drawpad | None`，带环境与目标代次。解析规则：白板环境为白板窗口；桌面／PPT 的绘制态为 Drawpad；桌面／PPT 的选择或穿透态没有 owner。
+  - 工具切换只发布工具意图（`PublishTool`），由状态线程按当前已提交的环境解析并提交。环境切换事务进行中不提交工具引起的改挂，工具切换不得覆盖事务结果。
+  - 事务在 T2 前登记意图（目的环境、目标代次、T0 的实际 owner），只在 T5a 应用，并等到 Settings 线程的回执确认后才退下旧组；回滚时改挂回 T0 的 owner。事务提交则记为已应用，回滚则清空已应用记录，由下一次工具协调重新核对。
+  - 改挂命令在 Settings 线程执行，按 owner 角色的 HWND 与代次核对身份，过时代次的请求被拒绝；白板窗口重建期间可以按候选代次指向候选窗口。写入失败或读回的 `GW_OWNER` 不符时恢复原 owner。
+  - 从桌面置顶链改挂到白板窗口时，设置窗口同时回到普通窗口带（`HWND_NOTOPMOST`）；清除 owner 时同样回到普通带。
+  - 放映在事务中途结束时，目的环境由 PPT 改为桌面，owner 按桌面工具重新解析，回滚用的 owner 不变。
+- **层级保证的范围**：“设置窗口高于两个桌面画布”的合同只适用于 Drawpad-owned（绘制态）分支。选择态的无 owner 分支沿用既有合同：回到普通带，位于竞争置顶窗之下，不加层级保证。白板环境下设置窗口是白板窗口的 owned 窗口，随 owner 处于普通带。
+- **桌面覆盖层组整体隐藏**：进入白板的 T5a 把 MagnifierHost、DrawpadPresentation、Drawpad、四个分页窗和 Bar 逐个隐藏，不隐藏外部 PowerPoint，也不隐藏设置窗口；离开白板的 T3 按快照恢复。隐藏期间 `Service::WhiteboardWindowMode()` 为真，这些角色的 `Show`、非隐藏的画布显隐切换、显示型窗口候选和工作区 Prepare 被拒绝。
+- **已删除的旧机制**：`EnterWhiteboardWindowMode`／`LeaveWhiteboardWindowMode`、`ApplyWhiteboardActivationStyle`、白板 NOTOPMOST band、`MinimizeWhiteboardWindowGroup`／`RestoreWhiteboardWindowGroup`、`whiteboardGroupMinimized_`、Shell 全屏的多目标解析、Freeze 窗口及其上的白板消息分派。
+
+### 4. Validation & Error Matrix
+
+| 条件 | 必须行为 |
+| --- | --- |
+| 白板显示期间的周期刷新或 Setting 触发的刷新 | 不调用根 API，结果为 `EnvironmentInactive`；设置窗口不因此进入置顶带 |
+| 没有白板窗口 | Shell 没有 TRUE 目标 |
+| 白板最小化或隐藏 | 同一白板 HWND 发布 FALSE，补偿迟到的旧 TRUE |
+| 进入白板的 T5a | 设置窗口 owner 为白板窗口，保持可见、位置不变，位于白板之上（`enter T5a keeps visible setting above whiteboard`） |
+| 还原白板 | 白板不越过可见的设置窗口（`restored whiteboard stays below visible setting`） |
+| 离开白板的 T5a，绘制态 | owner 为 Drawpad，设置窗口高于两个桌面画布（`leave T5a keeps visible drawpad-owned setting above both canvases`，环境敏感，见 whiteboard.md“S4 已知事项与未验证项”） |
+| 离开白板，选择态 | owner 为空，普通带，不加层级保证 |
+| 事务进行中切换工具 | 不提交改挂，事务结果保留 |
+| 过时代次的改挂请求 | 拒绝，owner 不变 |
+| T5a 改挂失败 | 事务回滚 C，owner 恢复为 T0 值 |
+| 放大镜宿主缺失 | `DrawpadPresentation` 无 owner 并且是根（`absent magnifier leaves presentation ownerless and makes it the overlay root`） |
+
+### 5. Good / Base / Bad Cases
+
+- Good：设置窗口打开时进入白板，它先改挂到白板窗口并得到确认，桌面组才隐藏；全程可见、位置不变、不抢焦点。
+- Base：没有打开过白板时，窗口结构与根置顶行为同桌面／PPT 合同，Shell 没有全屏目标。
+- Bad：改挂后读取 Drawpad 的前驱并把设置窗口插到相邻位置（逐窗调整并读回层级，该做法已被裁定撤回）；白板显示期间继续周期抬桌面根；对 Drawpad 或桌面根标记全屏；让工具切换在事务中途覆盖 T5a 的改挂。
+
+### 6. Tests Required
+
+- `InkeysHeadlessTests.exe --no-window`：`CheckWhiteboardWindowState` 里的设置 owner 三态、工具重发、事务回滚与代次变化；Shell 全屏单目标断言组；根置顶策略的 `EnvironmentInactive` 分支。
+- `InkeysHeadlessTests.exe --window-contract-only`：白板显示时桌面根不执行抬升；逐个检查桌面组成员的显隐；可见设置窗口的 owner；上表的命名断言；有、无放大镜宿主两组 owner 链。
+- `Inkeys.exe --draw3-whiteboard-window-test`、`--state-mode-production-test`。
+- 设置窗口在切换环境时保持可见、位置不变且在新画布之上，需要实机确认，尤其是装有常驻置顶程序的机器。
+
+### 7. Wrong vs Correct
+
+~~~cpp
+// Wrong：改挂后逐窗摆放，并依赖读回的层级。
+HWND above = GetWindow(drawpad, GW_HWNDPREV);
+SetWindowPos(setting, above, 0, 0, 0, 0, flags);
+
+// Correct：改挂由 Settings 线程确认；需要规整时只对根请求，白板环境下不请求。
+auto receipt = service.RequestSettingOwner(intent);
+// 桌面／PPT 绘制态，设置窗口刚挂到 Drawpad：
+(void)service.RequestTopmostRefreshAsync(RootRaiseTrigger::Setting);
+~~~
 
 ## Win32、DPI 与坐标
 
@@ -2657,7 +2757,7 @@ void SyncDraw3State() {
 
 ## 2026-10-15 白板截图反馈修订
 
-白板最新 UI/最小化合同见 [whiteboard.md](whiteboard.md)，覆盖此前同页的旧行为：更多和主题为同 HWND 内分开的上方/右侧矩形，采用共享属性 Back 动画；2×2 分页标签使用主文字槽。最小化隐藏画布和分页但保留主栏，已有展开底栏回到任务栏居中位置；PPT 活动时拒绝最小化。居中白板空间不足换向按屏幕边缘计算。Freeze 使用国际化 Inkeys 标题与 exe 图标。
+白板最新 UI/最小化合同见 [whiteboard.md](whiteboard.md)，覆盖此前同页的旧行为：更多和主题为同 HWND 内分开的上方/右侧矩形，采用共享属性 Back 动画；2×2 分页标签使用主文字槽。最小化是离开白板的环境切换事务，白板窗口留在任务栏；2026-12-03 起 PPT 放映中允许最小化。居中白板空间不足换向按屏幕边缘计算。白板窗口使用国际化 Inkeys 标题与 exe 图标。
 
 白板 UI3 统一轮使用公共固定属性面板计算、动态 presentation crop、140×32.5 操作行与完整 2×2 主题按钮；已移除独立 popup clock、递归 pose 和旧 springLayout。尺寸、选中 SVG、同帧坐标及 opacity 目标防振荡合同见 [whiteboard.md](whiteboard.md#ui3-统一菜单与主题合同覆盖截图轮旧尺寸)。
 
@@ -2858,7 +2958,7 @@ fontSize = currentSize * coefficient;
 
 ### 1. Scope / Trigger
 
-适用于 PageControl 与 Whiteboard Freeze 的渲染提交及其原生窗口准备。Window Service 仍为唯一 HWND owner；D2D/GetDC/ULW 仍由现有共享 render owner 执行。
+适用于 PageControl 的渲染提交及其原生窗口准备；原 Whiteboard Freeze 背景客户端已于 2026-12-03 删除，白板背景由 Draw3 绘制，不经过窗口候选。Window Service 仍为唯一 HWND owner；D2D/GetDC/ULW 仍由现有共享 render owner 执行。
 
 ### 2. Signatures
 
@@ -2876,8 +2976,7 @@ fontSize = currentSize * coefficient;
 - 普通相同 bounds/Show/Hide 幂等；普通 Show 不隐式整组 Refresh 或 promote。明确 Pointer Down、workspace/topology/band/owner 改变及真实恢复才进入相应层级策略。
 - 只有完整 GetDC/ULW/ReleaseDC/EndDraw 和当前精确 native 回执都成功，才提交捕获的命中、damage、几何及页码 UI-ready。回执不得提交后来计算的命中；捕获后新 damage 保留。
 - 新几何或业务身份正在等待 ACK 时不接纳对应新输入；已有合法手势及相同几何/身份的旧成功快照不因每个反馈像素刷新而取消。旧快照的保留不授予新身份权限。
-- Whiteboard 成功像素在相同内容/设备/窗口代次下等待 native 回执时复用；主题、DPI、设备、请求改变退休旧像素候选。BackgroundPrepared 只证明匹配请求的像素与几何，最终 Active 仍核验 owner 的 visible/非 iconic 快照；inactive 必须真实 Hide 或已知旧代际退休。
-- 白板平移的相位更新仅产生 scene damage：`Whiteboard::PublishCanvasViewport` 经 `ViewportChannel` 合并最新样本，`RenderBackgroundOnce` 仅在无在途提交时 `backgroundScene.Invalidate()`，不得为相位调用 `backgroundState.Invalidate()` / `CancelBackgroundCandidate()`。在途期间不新增 scene damage（防止确认时 `ConsumeDamage` 吞掉新损伤），只等待当前回执；成功 ACK 每次都 `Prepare(pending.frame)`，随后提交并消费旧 damage。外层 `RenderBackground` 可在同一回调续跑一次来画最新相位，每回调至多提交一个新像素帧；主题失效仍按归属判断，Freeze 归属比较 RGB/纹理，Draw3 归属只比较 RGB。ULW、租约、presentationRevision、窗口身份/几何与真实回执门禁不变，详细合同见 [whiteboard.md](whiteboard.md#场景白板点阵网格背景的归属与视口跟随2026-11-06)。
+- 桌面覆盖层组因白板而整体隐藏期间，显示型候选（`visibility=Show`）不被接纳，调用方保留请求并 Retry；Hide 与保持显隐的候选不受影响。
 - pair 必须完整 mask 与两个实际身份都匹配；第二窗失败回滚第一窗，未完成的恢复继续持有原责任。停机/安全 Hide 的 generation 检查必须在安全覆盖锁存之前完成。
 
 ### 4. Validation & Error Matrix
@@ -2887,17 +2986,16 @@ fontSize = currentSize * coefficient;
 | owner 延迟 | 当前客户端 Retry，其他 Scheduler 客户端继续推进，不提前发布 UI-ready |
 | 新 pair 覆盖旧 singleton / 连续 bounds | 只执行最新未消费候选，旧回执不确认新 role 状态 |
 | ULW 成功、原生失败或取消 | 旧成功快照与未确认 damage 保留，按原失败恢复责任重试 |
-| 同请求主题/DPI失效或 HWND generation 改变 | 迟到帧/回执拒绝，不复活 prepared |
+| HWND generation 改变 | 迟到帧/回执拒绝，不复活 prepared |
 | pair 半完成 | mask 不完整，不能发布成对成功 |
-| 平移相位样本在候选在途时继续到达 | 最新者合并，不重画/取消/内容失效；ACK 后至多链式提交一个新帧 |
 
 ### 5. Good / Base / Bad Cases
 
-Good：ULW 后 owner 精确核验，再提交捕获快照；Freeze 相位在 ACK 后同回调续帧。Base：没有新像素且 native 未决时只续回执。Bad：入队即 ConsumeDamage、拿当前 Scene 确认旧帧，或将逐帧整组排序仅移到另一线程。Common Mistakes：把平移当内容失效反复取消候选，或在 ACK 前新增 scene damage。
+Good：ULW 后 owner 精确核验，再提交捕获快照。Base：没有新像素且 native 未决时只续回执。Bad：入队即 ConsumeDamage、拿当前 Scene 确认旧帧，或将逐帧整组排序仅移到另一线程。
 
 ### 6. Tests Required
 
-`RunHiddenBackgroundTests`（`--page-control-hidden-test`）须检查 `pan samples during a pending candidate neither redraw nor cancel it nor invalidate content` 与 `receipt acknowledgement is followed by the next pattern frame in the same callback`。真实生产 mailbox/背景状态红绿、owner 延迟时其他客户端推进、普通 Show 零整组提升、幂等显隐、过期/取消/代际、pair 第二窗失败回滚、完整 ACK 前命中/UI-ready 门禁。完整 Debug|ARM64 solution 与相关 no-window/hidden/offscreen/state 回归；性能使用屏外真实四 HWND 的生产 RenderSurface。实际结果及未覆盖项以任务 verification 为准，不能由本合同宣称已通过。
+`--page-control-hidden-test` 覆盖真实生产 mailbox 红绿、owner 延迟时其他客户端推进、普通 Show 零整组提升、幂等显隐、过期/取消/代际、pair 第二窗失败回滚、完整 ACK 前命中/UI-ready 门禁。完整 Debug|ARM64 solution 与相关 no-window/hidden/offscreen/state 回归；性能使用屏外真实四 HWND 的生产 RenderSurface。实际结果及未覆盖项以任务 verification 为准，不能由本合同宣称已通过。
 
 ### 7. Wrong vs Correct
 
@@ -2909,7 +3007,7 @@ Correct：成功像素捕获固定帧后发布 candidate，返回 Retry/Continue
 
 ### 1. Scope / Trigger
 
-PageControl 成对拖动、Bar 主按钮直移、显式层级提升、Whiteboard 背景与 StateMonitoring Prepare/Complete 交接适用。复用原三态状态机、Window overlay owner 和共享 RenderPipeline。
+PageControl 成对拖动、Bar 主按钮直移、显式层级提升，以及 StateMonitoring 在桌面与 PPT 之间的 Prepare/Complete 交接适用；涉及白板的切换走环境切换事务（whiteboard.md“独立白板窗口与环境切换”）。复用原三态状态机、Window overlay owner 和共享 RenderPipeline。
 
 ### 2. Signatures
 
@@ -2928,10 +3026,10 @@ PageControl 成对拖动、Bar 主按钮直移、显式层级提升、Whiteboard
 - pair 入队不是成功；完整 mask、两面 HWND/generation、pixel revision、目标几何及 drag/session 身份全部匹配后才提交双面状态。最后 Move+Up 即使没有后续输入也必须收敛；普通位置不播放历史动画，中轴吸附仍保留原短动画。
 - Bar 保留 translation、geometry/deferred barrier、固定 held/release surface、Up 吸收和命中逆映射；旧窗口结果不能把新位图拉回，也不能越过新 dock/center/display 屏障先搬旧位图。测试同步 sink 与产品异步回执分开验证。
 - 显式 promote/根刷新为稀疏事件，绑定提交时原生身份，沿既有队列/恢复处理；普通像素候选不能覆盖事件意图。没有恢复/交互/政策变化时不重复全组排序。
-- StateMonitoring 沿原 request→Prepare回执→Host/background/UI ready→Complete回执→Committed 推进。回执 payload/真实窗口快照先于终态和通知发布；Current 校验原生真值版本，已取消/旧代际命令不能仅凭出队就使新回执失效。
+- StateMonitoring 沿原 request→Prepare回执→Host/UI ready→Complete回执→Committed 推进。回执 payload/真实窗口快照先于终态和通知发布；Current 校验原生真值版本，已取消/旧代际命令不能仅凭出队就使新回执失效。
 - 新 policy/product/Host/PPT 身份到来时取消旧请求；Executing 不是退休，继续保留恢复责任，不能提前发源补偿或绕过屏障。仅真实 Rejected 退休允许原有源预览补偿。
 - Complete 的前台基线在该请求入队前捕获一次，匹配成功后重基准一次；轮询不能重新捕获并放宽原焦点许可。
-- 原生/背景进展只唤醒，不伪造 ready。250ms 兜底保持；失败按 Wait/NativePrepare/NativeComplete 分类，各类别自上次真实进展起连续 15 秒仍失败才判死（退避 250ms 起翻倍、上限 2s 且不越过判死时刻；超时后仍卡在 Executing 的原生操作到期同样判死，但仍等其退休后才清理）；一拍内密集通知不能加速消耗无进展失败预算，进展仍比较真实输出/内容/UI/背景身份。
+- 原生回执的进展只唤醒，不伪造 ready。250ms 兜底保持；失败按 Wait/NativePrepare/NativeComplete 分类，各类别自上次真实进展起连续 15 秒仍失败才判死（退避 250ms 起翻倍、上限 2s 且不越过判死时刻；超时后仍卡在 Executing 的原生操作到期同样判死，但仍等其退休后才清理）；一拍内密集通知不能加速消耗无进展失败预算，进展仍比较真实输出/内容/UI 身份。
 - UI 工具的 SyncDraw3State 立即发布业务/bridge 状态与最新 Setting owner 期望，再轻量唤醒协调线程；原生 reconciliation 不在共享输入 worker 内执行。启动前显式生命周期 reconciliation 保持。
 
 ### 4. Validation & Error Matrix
@@ -2942,12 +3040,12 @@ PageControl 成对拖动、Bar 主按钮直移、显式层级提升、Whiteboard
 | pair 第二面失败且回滚未结束 | 不释放 lease、不确认半对、不忙转 |
 | 新像素代次 / 新几何屏障 | 旧直移拒绝，不能升级旧成功 bounds 的版本 |
 | Prepare/Complete Queued / Executing 被取消 | 未开始不执行；在途先退休恢复，再接受新责任 |
-| 背景完成且 Draw3 没有新帧 | 通知立即唤醒原等待，仍核完整 ACK |
+| 原生回执完成且 Draw3 没有新帧 | 通知立即唤醒原等待，仍核完整 ACK |
 | 重复通知或停止中的 Host | 不忙轮询、不提前失败、不清独立故障门 |
 
 ### 5. Good / Base / Bad Cases
 
-Good：最后一次 Up 由完整回执吸收；背景完成直接唤醒协调器。Base：启动/停止保留必要同步。Bad：以入队 true 更新命中、丢弃 Executing 责任、每次通知扣一次失败次数，或用新版 native revision 掩盖旧像素。
+Good：最后一次 Up 由完整回执吸收；原生回执完成直接唤醒协调器。Base：启动/停止保留必要同步。Bad：以入队 true 更新命中、丢弃 Executing 责任、每次通知扣一次失败次数，或用新版 native revision 掩盖旧像素。
 
 ### 6. Tests Required
 

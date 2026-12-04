@@ -127,7 +127,7 @@ failed = sample.presentFailed || result == FrameResult::DeviceLost;
 - SVG分段复用实际Parse/Raster/Upload/Draw钩子，calls表示真实执行次数；Draw仅为CPU提交，Raster包含lunasvg内部工作，UTF转换/换色等前置CPU工作不在四段内，不将四段之和称为完整SVG函数或全部WARP耗时。
 - 转场数值sidecar预先分配32768个固定帧槽，按Bar callback ordinal/frame_ticks/phase关联；Stop/join后写`*-svg.csv`，缺配、溢出或验真scope变化使fixture失败。RawCaptureReport原schema不变，metadata另记numericSvgTiming/svgStageCount/svgTimingDropped；新旧二进制证据分别保存。
 - RawCaptureReport仍用既有schema。原始结果在忽略目录 `TestResults/ui3-workspace-transition/`，每个版本另存目录、EXE哈希、执行环境/倍率/光效/实际cycles；采样之间不并行构建或运行其它重负载。
-- 当前fixture直接发布测试workspace，未覆盖真实Draw3/原生窗口协调、WhiteboardFreeze全屏背景或fresh容量；metadata必须明确这些边界，不能把场景直接切换称为完整业务请求到ACK的总延迟。首次新峰值扩容须另查实际尺寸序列，warm无resize不能外推cold。
+- 当前fixture直接发布测试workspace，未覆盖真实Draw3/原生窗口协调、WhiteboardFreeze全屏背景或fresh容量；metadata必须明确这些边界，不能把场景直接切换称为完整业务请求到ACK的总延迟。首次新峰值扩容须另查实际尺寸序列，warm无resize不能外推cold。（2026-12-03：UI3 `Client::WhiteboardFreeze` 及其全屏背景已在第 3 步 S4d 随 Freeze 窗口删除，白板背景改由 Draw3 绘制；本场景中的“WhiteboardFreeze／Freeze”指删除前的边界，仅作历史记录。）
 - 像素读回/文件写出仅在测试标志启用且指定帧发生，不进入默认产品帧；同一确定时间轨迹按实际source/viewport比较BGRA，不能只比较bitmap尺寸或裁剪中心。读回发生在ULW sink内、EndDraw之前，失败attempt的图片不能冒充成功帧。差异必须定位原因，不能以平均差很低自动宣称等价。
 
 ### 4. Validation & Error Matrix
@@ -255,3 +255,26 @@ Wrong：因有三点或零Recovery日志便断定没有Status，或因选了Anim
 Correct：记录真实Scene策略、原setter返回、同快照数字与前后数值；结合用户观察和实际帧边界判定，缺乏timeline/提交证据时明确unknown。
 
 当前角标显示合同已改为每面Page右上角一组3点/1branch，旧双箭头6点/2branch仅为历史样本；方向仍是业务事实，不作为两个视觉marker。content-policy的content_current_page/total_page取实际视觉override后数字，控制currentPage另有身份语义，不能互换。详见PPT规范“恢复进度页码角标与稳定数字”。
+
+## Scenario: Draw3 层调试框
+
+### Signatures
+
+UI3.DirtyRegion 导出 DebugTextureBoundaryColor。DrawTileDebugFrames 使用 ResolveDebugDamage、ResolveDebugFrameRect 和 ResolveDebugFrameColor，以物理像素绘制。
+
+### Contracts
+
+UI 调试显示开启时，红框表示本帧实际光栅化的块内容范围。只移动位置或只有相邻块重画时，清除旧框。休眠前的最终帧显示绿框。蓝线 RGB(0,120,255) 标出实际分配的纹理容量。块的可见内容小于容量时，两条边界可以相距多个像素。DComp 在块 surface 的图集偏移处绘制，手动后端在输出上覆盖相交块；布局命中仍使用编辑提供者已提交的几何。
+
+### Validation & Error Matrix
+
+| 状态 | 结果 |
+| --- | --- |
+| 一个活动提交结束 | 下一个层期限可提交一次最终帧 |
+| 最终帧被拒 | 已提交版本保留，最终帧仍待处理 |
+| 最终帧成功，内容静止 | 撤销该层期限；其他层可独立活动 |
+| 手动输出 | cleanCanvas 相同位置保持画布像素 |
+
+### Tests Required
+
+LayerFinalFrameRequiresAcceptance 覆盖几何、到期、拒收与恢复。`--draw3-layers-test` 在形状编辑和光标块上抽取红、绿、蓝像素，并读取手动合成的底图作对照。

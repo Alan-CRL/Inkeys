@@ -14,17 +14,17 @@
 - [ppt-idle-fade.md](ppt-idle-fade.md)：PPT 闲置淡化三范围、背景/内容独立上限、主栏交互与附属面板保护。
 - [bar-icons.md](bar-icons.md)：Bar SVG 图标设计语言、占位色着色、专属资源映射与 lint/预览流程。
 - [setting-motion.md](setting-motion.md)：Setting页面入场、条件块、稳定正文轨道、开屏标题栏及resize/材质连续性。
-- [whiteboard.md](whiteboard.md)：白板初版菜单、每页主题、按页存储与冷读撤回语义、底栏恢复合同。
+- [whiteboard.md](whiteboard.md)：白板初版菜单、每页主题、按页存储与冷读撤回语义、底栏恢复合同；独立白板窗口、背景栈，以及白板控件层（主栏与翻页的整批绘制、命中受理、D10 布局与外观）。
 - [canvas-pan.md](canvas-pan.md)：白板导航事件顺序、可靠释放、向量惯性与独立诊断开关。
 - [canvas-pan-release-quality.md](canvas-pan-release-quality.md)：释放支持、Touch空间进展/停止年龄、boost与呈现速度分工。
 - [ui3-layers.md](ui3-layers.md)：UI3 四层责任、`UI/UI3/` 模块表、依赖方向、帧目标/帧事务/输入接入的宿主合同、产品层引用约定与 UI3 日志规则。
 - [ui3-render-diagnostics.md](ui3-render-diagnostics.md)：UI3 当前回调采样、限频聚合、非阻塞日志与无窗口验证边界。
 - [input-and-ink.md](input-and-ink.md)：RTS、鼠标归一化、多点触控、墨迹合成和历史记录。
-- [ui-pointer-session.md](ui-pointer-session.md)：Bar/PPT 私有 Raw Mouse、WM_TOUCH 来源会话、窗口外拖动与取消合同。
+- [ui-pointer-session.md](ui-pointer-session.md)：Bar/PPT 私有 Raw Mouse、WM_TOUCH 来源会话、窗口外拖动与取消合同；白板控件的接触路由。
 - [mouse-hook-and-autocollapse.md](mouse-hook-and-autocollapse.md)：有界鼠标 Hook、PPT 滚轮业务入口与独立 Inkeys3 自动收起策略。
 - [keyboard-shortcuts.md](keyboard-shortcuts.md)：固定快捷键、按压归属、启动同步、条件画布命令与清空选择事务。
 - [desktop-shortcuts.md](desktop-shortcuts.md)：桌面快捷方式名称、双开关保障、main.json 配置与设置 FIFO 合同。
-- [memory-resource-lifecycle.md](memory-resource-lifecycle.md)：Setting图片配方、Laser按工具持有、辅助ULW隐藏回执及Freeze/白板/隐藏UI资源退役合同。
+- [memory-resource-lifecycle.md](memory-resource-lifecycle.md)：Setting图片配方、Laser按工具持有、辅助ULW隐藏回执及隐藏UI资源退役合同。
 - [errors-logging-and-resources.md](errors-logging-and-resources.md)：错误传播、日志、COM/DirectX/Win32 资源生命周期。
 - [canvas-freeze-boundaries.md](canvas-freeze-boundaries.md)：Draw3 标准流隔离、PPT IoError 有限重试、橡皮 idle Move 握手与 Setting 隐藏输入会话。
 - [configuration-i18n-and-assets.md](configuration-i18n-and-assets.md)：配置模式、二十语言映射、菜单排序与热切换、国际化生成链及字体资源归属。
@@ -32,6 +32,7 @@
 - [settings-attention-notes.md](settings-attention-notes.md)：设置说明下的信息提示、响应式测高、文案分离与无窗口专项。
 - [settings-component-editor.md](settings-component-editor.md)：设置组件页主栏编辑器：与实栏共享的内容编排、沙盒预览、UI3 拖放及落点、预乘合成与页面动效、组件库页面。
 - [settings-navigation.md](settings-navigation.md)：设置页分类树、导航表（唯一数据源）、旧入口重定向、分组状态与空页约定。
+- [settings-storage.md](settings-storage.md)：设置“存储”页：画布缓存档位与自定义容量、写回后立即发布到 Draw3、预留节位。
 - [pen-haptics.md](pen-haptics.md)：笔触觉 Host 注入、设备绑定、UI3 接触凭据、失败回退与无窗口验证合同。
 - [pen-width.md](pen-width.md)：画笔DIP、设备预设身份、显示上下文、连续输出与配置迁移合同。
 - [draw3-integration.md](draw3-integration.md)：Draw3 外部 HWND、独立设备、输入所有权、生命周期和产品功能边界。
@@ -64,7 +65,7 @@ PPT/WPS 的托管 COM 服务和原生边界另见 [../ppt-interop/index.md](../p
 
 - wWinMain 位于 Inkeys/IdtMain.cpp。新增其他入口会改变现有进程模型，属于架构变更，而不是本 Spec 已批准的路线。
 - Draw3 由唯一 Host/选定输入后端绑定 Window Service 已创建的主 `WindowRole::Drawpad` HWND；同一 Host 可把 `WindowRole::DrawpadPresentation` 前置表面作为 selection-only ULW 呈现目标，但辅助窗不绑定输入、document 或第二套 runtime。Draw3 的 D3D11.1 device、swap chain 和 presenter 均独立于 `Inkeys.UI.RenderPipeline`；自动候选为 DComp/ULW，Win7（低于 6.2）上为 DComp/Win7Dwm/ULW（2026-11-21 阶段 A2）；Win7Dwm 只在 Win7 Aero 条件满足时启用。H0 曾未对齐，2026-09-27 工作区已做源码修补，真实 Win7 与运行期故障仍待验证。资源 ID 301-304 由 `draw3-integration.md` 统一维护。
-- `Inkeys.UI.RenderPipeline` 在 UI 客户端启动前创建共享 D3D11 WARP、D2D 1.1 factory/device 和 DWrite 对象；UI3 Bar、`Inkeys.UI.PageControl` 的四个分页客户端、Whiteboard Freeze 与 Setting 共享同一 device epoch 和唯一串行渲染线程。
+- `Inkeys.UI.RenderPipeline` 在 UI 客户端启动前创建共享 D3D11 WARP、D2D 1.1 factory/device 和 DWrite 对象；UI3 Bar、`Inkeys.UI.PageControl` 的四个分页客户端与 Setting 共享同一 device epoch 和唯一串行渲染线程（原 Whiteboard Freeze 客户端已于 2026-12-03 删除）。
 - 设置窗口的已编译产品实现是普通 Win32 顶层窗口上的 Dear ImGui + Direct3D 11；它复用 RenderPipeline 的 WARP device/immediate context，并独占 discard swap chain、RTV、图片 SRV 和 ImGui session。
 - 当前Draw3的RTS或Win32鼠标兼容输入构造ContactSnapshot并发布到ContactInputCoordinator；TouchMode、TouchPos、TouchList、TouchTemp仅属于保留的历史Draw2链。
 - 画布合成、撤销历史和按 PPT 页保存的墨迹彼此有关，不能只验证屏幕上的即时笔迹。

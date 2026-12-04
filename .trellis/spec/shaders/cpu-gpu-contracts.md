@@ -140,7 +140,7 @@ Laser 矩形 shape `8/11/12/13` 不读取 `InkData`：CPU 把 `(left, top, right
 - `21`：瞬态笔形 Cursor，PS 调用 `GetPenIconDist`。
 - `22`：瞬态箭头 Cursor，PS 调用 `GetArrowDist`。
 
-主产品锚点：`Draw3/Assets/inkPixelShader.hlsl` 的 `type == 21/22` 分支；`0..22` 已占用，不得将白板纹理另编码为 21/22。
+主产品锚点：`Draw3/Assets/inkPixelShader.hlsl` 的 `type == 21/22` 分支；`0..22` 已占用，不得将白板纹理另编码为 21/22。白板背景（底色与点阵／网格）走独立的形状着色器：`ShapePrimitiveKind::WhiteboardBackground = 26` 只是 CPU 侧的分派值，对应 `shapePass == 2`，不占用墨迹着色器的 shape 码，见下方“Whiteboard Background Under Pass”。
 
 `globalOperatorKind`：
 
@@ -151,66 +151,70 @@ Laser 矩形 shape `8/11/12/13` 不读取 `InkData`：CPU 把 `(left, top, right
 
 Cursor `InkData[0]` 使用 `pos=center, r=halfWidth, time=halfHeight`；`InkData[1].pos` 使用 `x=outlineWidth, y=fillAlpha`，`r=outlineOpacity+1`，`time=outerOutlineWidth`（仅高亮 Pen/Dot 为 1 物理像素，其它光标为 0）。VS 将后两者映射为 `uv.x/uv.y`；PS 依次合成外黑边、灰色/白色环和彩色填充，外黑边与高亮白环不透明。`globalColor` 保存 fill RGB 与整体 opacity，`globalPadding` 保存 outline RGB。Cursor shape 不写 operator texture，而是对 backbuffer 使用 `operatorResolveBlendState` 直接计算 `premultiplied Add + Retain * Destination`。
 
-## Scenario: Whiteboard Pattern Under Pass (Draw3 后备归属)
+## Scenario: Whiteboard Background Under Pass
+
+来源：任务 `12-02-step3-s4-whiteboard-window`（S4b、S4d，2026-12-03）。本场景取代原“Whiteboard Pattern Under Pass (Draw3 后备归属)”：Freeze 归属与 `kWhiteboardPatternOwner` 开关已删除，白板的底色和纹理都由 Draw3 以 under pass 绘制；图案抗锯齿由 `1.5*fwidth(d)` 的 smoothstep 改为解析抗锯齿。背景栈、合成顺序与呈现链选路见 [whiteboard.md](../native-desktop/whiteboard.md) 的“白板背景栈与同帧合成”。
 
 ### 1. Scope / Trigger
 
-主产品白板点阵/网格的 Draw3 后备路径适用；默认归属仍是 Freeze（D2D/WARP，不占用画布 GPU）。修改参数、under 混合、dirty 裁剪或两个合成调用点时应用本节。默认归属及 Freeze 协议见 [whiteboard.md](../native-desktop/whiteboard.md#场景白板点阵网格背景的归属与视口跟随2026-11-06)。
+修改白板底色或点阵／网格的图元编码、形状着色器的 `shapePass == 2` 分支、under 混合、dirty 裁剪或相关验证时适用。
 
 ### 2. Signatures / Anchors
 
-- `Draw3.WhiteboardModel.h`（`Inkeys::Drawing::Draw3`）：`WhiteboardPatternOwner::{Freeze, Draw3}`、`kWhiteboardPatternOwner`、`WhiteboardPatternDrawnByDraw3`。
-- `Draw3.WhiteboardPattern.h`（同命名空间）：`WhiteboardPatternParams`、`ResolveWhiteboardPatternForFrame`、`WhiteboardPatternPhase`、`EnumerateWhiteboardPatternPrimitives`、`WhiteboardPatternKey`、`MakeWhiteboardPatternKey`。
-- `Draw3.RendererPattern.cpp`：`InkRenderer::EnsureWhiteboardPatternPipeline`、`InkRenderer::DrawWhiteboardPatternUnder(const WhiteboardPatternParams&, RECT dirty) noexcept -> bool`、`RunWhiteboardPatternValidation`。
-- `Draw3.DrawingController.cpp`：`syncWhiteboardPattern`、`DrawingController::DrawWhiteboardPatternUnder`、`CompositeLayersToBackBuffer` 与 `Run` 的可信快照平移合成分支；PS：`Assets/inkPixelShader.hlsl` 的 shape 16 分支。
+- `Draw3.Renderer.cppm`：`ShapePrimitiveKind::WhiteboardBackground = 26`；`InkRenderer::DrawBackgroundStackUnder(stack, viewport, dpiScale, dirty)`、`DrawWhiteboardSolidUnder(rgb, dirty)`、`DrawWhiteboardPatternUnder(const WhiteboardPatternParams&, RECT dirty) noexcept -> bool`、`EnsureWhiteboardPatternPipeline`。
+- `Draw3.WhiteboardPattern.h`（`Inkeys::Drawing::Draw3`）：`WhiteboardPatternParams`、`MakeWhiteboardPatternParams`、`ResolveWhiteboardPatternForFrame`、`WhiteboardPatternPhase`、`EnumerateWhiteboardPatternPrimitives`。
+- 着色器：`Assets/shapeVertexShader.hlsl` 与 `Assets/shapePixelShader.hlsl` 的 `shapePass == 2` 分支，常量与资源在 `Assets/shape.hlsli`（`b4 ShapeBuffer`、`t0 ShapeData`）。
+- 验证：`RunWhiteboardPatternValidation`（`--draw3-whiteboard-pattern-test`）、`RunWhiteboardWindowTest`（`--draw3-whiteboard-window-test`）、`InkeysHeadlessTests/draw3_canvas_pan_tests.cpp::TestAnalyticPatternTranslation`。
 
 ### 3. Contracts
 
-- 门控为白板工作区、非 `WhiteboardPattern::Blank` 且 owner 为 `WhiteboardPatternOwner::Draw3`。控制器 `syncWhiteboardPattern` 单点应用归属门控；renderer 只消费参数。默认 Freeze 时参数未启用、appearance key 为空、under pass 惰性；显式探针仍可直接传启用参数验证后备管线。
-- 两个合成位置都先恢复 dirty 范围的内容基底，再 `ApplyOperatorLayers` → `DrawDebugPlateUnder` → `DrawWhiteboardPatternUnder`：普通路径在 `CompositeLayersToBackBuffer`，平移路径在可信快照重投影之后。图案在墨迹、快照与调试板之下，擦除只显露图案。
-- 预乘 under：RGB/Alpha 都用 `SrcBlend=INV_DEST_ALPHA, DestBlend=ONE, BlendOp=ADD`，即 `out = base + (1-base.a)*pattern`。它**不幂等**：不恢复基底就重画会让 0.18 的 alpha 约变成 0.33。必须 scissor 到本帧 dirty 与画布的交集；仅限制 CPU 图元枚举不够，边缘图元仍会越界。缺少 scissor raster 或建管线失败返回 false；控制器仅记录一次失败并呈现无图案的墨迹帧。
-- 复用 `ShapePrimitiveKind::SolidLine`（shape 16）、现有 `t0` 两槽布局，无新增 HLSL shape/资源：点为零长度线、半线宽=半径 1 DIP；网格为贯穿整幅 canvas 的长线、线宽 1 DIP（半线宽 0.5 DIP），端帽外延至画布之外。同序号网格线端点不依赖 dirty，保证分块与整帧插值一致；枚举保留 AA 边距，结束恢复普通 raster state。
-- 视觉常量来自 `Draw3.WhiteboardPattern.h`：间距 24 DIP、alpha 0.18；`IsLightWhiteboardBackground` 按 `299R+587G+114B > 128000` 选黑，否则白。CPU 传未预乘的 shade/alpha；PS 以 `outAlpha=color.a*coverage` 输出 `(color.rgb*outAlpha, outAlpha)`，不得在 CPU 再预乘一次。
-- `stepPx=24*dpiScale`；`phaseX=fmod(W/2-viewport.x, stepPx)`、Y 同理，负余数补 step，舍入到 step 时归零。必须用 **double 精度的 fmod**；格点按 `phase+k*step` 直算，不逐点累加。视口是后备缓冲像素，屏幕=画布−视口；有效 DPI 为 [0.5,8]，Blank/非法主题、尺寸或 DPI 返回未启用参数。
-- 仅写 backbuffer：不进入 L2/L1/L0、history、trusted snapshots、hot preimages 或 composition cache，不从带纹理的 backbuffer 回灌内容。白板空页仍绘制图案；桌面/PPT 保持真透明。
-- appearance key 为 `WhiteboardPatternKey{kind, shade, stepPx}`；`syncWhiteboardPattern` 与 `appliedWhiteboardPatternKey` 比较，变化设置 `forceFullPresent=true`，包括关闭纹理/离开白板以清旧像素。同明暗类 RGB 变化不改图案键，纯色由 Freeze 更新；phase 不入键，因为视口平移已有整屏重合成。命令处理后、idle 前及合成前均同步，不能只在已有墨迹 dirty 时检查。
-- D2D 对照须区分已知结果与断言：任务提供的已知零视口差异为点阵 ≤10 LSB、200% 网格 ≤7 LSB；当前 `RunWhiteboardPatternValidation` 的 `phaseTolerance` 为点阵 10、100%/150% 网格 2、200% 网格 **8**，小数位移对照为 12。PS 的 `1.5*fwidth(d)` smoothstep 边缘与 D2D 面积覆盖不同，不能宣称仅有 ≤1 LSB 的量化差。后备零视口对照忽略 8 px 边缘（旧 D2D 循环遗漏部分边界图元），上述值不是任意相位的全屏承诺。
+- **图元编码**：每个背景图元占 `t0` 的两个 `float4` 槽，沿用 32 字节 `ShapePrimitive` 布局：`a = (floor(x0), floor(y0), halfWidth, frac(x0))`，`b = (floor(x1), floor(y1), frac(y0), kind)`。`kind` 为 0 圆点、1 竖线、2 横线、3 实心矩形（底色，`a.xy` 与 `b.xy` 是矩形的左上与右下）。圆点是 `x0 == x1 && y0 == y1`，半宽等于点半径；网格线贯穿整幅画布并外延到画布之外，同一序号的线的端点不依赖 dirty，分块与整帧的图元逐位相同。CPU 用 `double` 先拆出整数与小数，再转 `float`，避免屏幕位置不同时丢掉不同的尾数。
+- **VS**：`shapePass == 2` 时每个图元读两槽，quad 取 `a.xy − (halfWidth + 2)` 到 `b.xy + (halfWidth + 2)`。
+- **PS（解析抗锯齿）**：`kind != 3` 时 `deltaPx = float2(int2(SV_Position.xy) − int2(a.xy)) + (0.5 − float2(a.w, b.z))`，先做整数像素差，再加小数部分。距离取值：圆点为 `length(deltaPx)`，竖线为 `abs(deltaPx.x)`，横线为 `abs(deltaPx.y)`。覆盖率为 `saturate(halfWidth + 0.5 − 距离)`，滤波宽度固定 1 像素，不使用 `fwidth`、`ddx`、`ddy`。输出 `add = (color.rgb × opacity, opacity)`、`retain = 1 − opacity`，其中 `opacity = color.a × 覆盖率`；`kind == 3` 时覆盖率为 1。
+- **平移不变性**：视口平移整数个像素时，格点坐标的整数部分整体平移，小数部分不变，同一世界像素在平移前后进入浮点运算的输入逐位相同，所以图案对整数视口平移逐像素不变。这是 DComp 路径在图案开启时仍能使用滚动矩形的前提。相位按 `double` 的 `fmod` 计算（`phase = fmod(W/2 − viewport.x, stepPx)`，负余数补 step，舍入到 step 时归零），格点按 `phase + k × step` 直算，不逐点累加。
+- **混合**：预乘 under，RGB 与 Alpha 都用 `SrcBlend=INV_DEST_ALPHA, DestBlend=ONE, BlendOp=ADD`，即 `out = base + (1 − base.a) × src`。它**不幂等**：不恢复基底就重画会让 0.18 的 alpha 约变成 0.33。必须 scissor 到本帧 dirty 与画布的交集；只限制 CPU 图元枚举不够，边缘图元仍会越界。缺少 scissor 光栅状态或建管线失败时返回 false。绘制结束恢复普通光栅状态。
+- **颜色**：纹理颜色为 `(shade, shade, shade, 0.18)`，`shade` 由 `IsLightWhiteboardBackground`（`299R+587G+114B > 128000`）决定，浅色背景为 0（黑），否则为 1（白）。CPU 传未预乘的值，PS 做一次预乘，不得在 CPU 再预乘。底色传 `(r, g, b, 1)`。
+- **写入范围**：只写 backbuffer 渲染目标，不进入 L2／L1／L0、history、hot preimages、composition cache 或页面概览，不从带背景的 backbuffer 回灌内容。白板空页仍绘制背景；桌面与 PPT 没有背景栈，画布保持真透明。
+- **不改动的部分**：墨迹着色器（`inkVertexShader.hlsl`、`inkPixelShader.hlsl`）与 Win7 内嵌的保护版墨迹 PS 没有修改，shape 码 `0..22` 的协议不变，背景不得复用这些码。仓库只提交 `.hlsl`，不提交 `.cso`。
+- **D2D 对照**：`RunWhiteboardPatternValidation` 以 D2D 主题图案为参考，零视口的 `phaseTolerance` 为点阵 10、100%／150% 网格 2、200% 网格 8，小数位移对照为 12，比较时忽略 8 px 边缘。解析的一像素斜坡与 D2D 的面积覆盖在边缘不同，不能宣称两者只有 ≤1 LSB 的量化差。与删除前的 Freeze 渲染的实测差异统计见 whiteboard.md 的“S4 已知事项与未验证项”。
 
 ### 4. Validation & Error Matrix
 
-下列命名断言锚定 `RunWhiteboardPatternValidation`（`--draw3-whiteboard-pattern-test`），不宣称本轮执行通过。
+下列命名断言锚定现有自检，本合同不宣称某次执行通过。
 
 | 场景 | 断言 / 探针 |
 | --- | --- |
-| 默认 Freeze / 两种归属 | `owner switch is a single exclusive gate`；默认下后备像素用例仍可执行 |
-| 桌面/PPT、Blank、非法 DPI | `desktop/presentation gating leaves the canvas truly transparent`、`blank pattern never draws`、`invalid DPI disables the pattern` |
-| 深浅背景、多 DPI、零视口 | `dots match the legacy Freeze pattern within the AA-tail tolerance`、`wide grid matches the legacy Freeze pattern within the AA-tail tolerance`；按上述实际阈值核验 |
+| 桌面／PPT、Blank、非法 DPI | `desktop/presentation gating leaves the canvas truly transparent`；`TestWhiteboardPatternGeometry` 的 `pattern gate: …` 各项 |
+| 深浅背景、多 DPI、零视口 | `dots match the D2D reference pattern within the AA-tail tolerance`、`grid matches the D2D reference pattern within 2 LSB`、`wide grid matches the D2D reference pattern within the AA-tail tolerance`、`pattern colour is black on light and white on dark` |
 | 重复整帧、分块、重叠 dirty | `repeated frames never accumulate alpha (byte-identical)`、`tiled dirty rectangles equal one full frame byte-for-byte`、`overlapping partial recomposites stay byte-identical` |
 | 不恢复基底重复 under（反证） | `a second under pass without recopy would accumulate alpha` 必须检测到增长 |
-| 橡皮与透明/半透明/不透明墨迹 | `pattern is exactly under the ink: out = base + (1-a)*pattern`、`opaque ink pixels are never altered by the pattern` |
-| L2、可信快照、平移分支 | `L2 contains no pattern pixels`、`trusted L2 snapshot contains no pattern pixels`、`pan branch: the pattern sits under both the L2 and the trusted snapshot` |
+| 橡皮与透明、半透明、不透明墨迹 | `pattern is exactly under the ink: out = base + (1-a)*pattern`、`opaque ink pixels are never altered by the pattern`、`L2 contains no pattern pixels` |
 | 周期、小数、正负大视口 | `viewport shifted by whole periods leaves the pattern unchanged`、`1048576 px viewport follows the exact fmod phase`、`shifted pattern matches the anchor-shifted D2D reference` |
-| 管线/scissor 失败、4K 成本 | 前者按代码返回 false 并降级装饰；4K 只记录成本，不代替真实 DComp/ULW 或 Win7 验证 |
+| 平移概览占位 | `the pattern sits under both valid L2 and the overview` |
+| 平移不变性（CPU 参考） | `TestAnalyticPatternTranslation`：`analytic pattern coverage is pixel-identical after odd translations at fractional DPI and viewport limits`，覆盖网格与点阵、DPI 1／1.25／1.333／1.5／2、视口下限／0／上限、正负奇数位移 |
+| 平移不变性（GPU 读回） | `--draw3-whiteboard-window-test`：轮换回来的交换链表面（滚动复用加露出条带）与同一视口的完整重画逐像素相等；`integer viewport translation is scrollable at each limit`、`pattern retains DComp scroll frame ratio` |
+| 管线或 scissor 失败 | 按代码返回 false |
 
 ### 5. Good / Base / Bad Cases
 
-- Good：恢复 dirty 基底后，仅在 dirty scissor 内画一次 under；分块与整帧逐字节相同，换样式即整屏刷新。
-- Base：默认 Freeze 归属时 Draw3 图案为空操作；主题预览仍用 `WhiteboardVisual::DrawThemePattern`。
-- Bad：直接对旧 backbuffer 再叠 under；网格端点随 dirty 截短；把纹理烘进 L2 或快照；复用已占用的 shape 21/22。
+- Good：恢复 dirty 基底后，只在 dirty scissor 内垫一次背景；分块与整帧逐字节相同；整数平移后同一世界像素的值不变。
+- Base：桌面与 PPT 没有背景；主题预览仍用 `WhiteboardVisual::DrawThemePattern`。
+- Bad：对旧 backbuffer 直接再叠一次 under；网格端点随 dirty 截短；把背景烘进 L2；在图案 PS 里用 `fwidth` 求滤波宽度；把格点坐标整体转成 `float` 再相减；复用已占用的 shape 码。
 
 ### 6. Tests Required
 
-- `InkeysHeadlessTests/draw3_canvas_pan_tests.cpp::TestWhiteboardPatternGeometry`：相位周期/负数/大坐标、参数门控、外观键、枚举数量与 dirty 无关的网格端点。
-- `RunWhiteboardPatternValidation`：上述完整像素矩阵及反证必须保留；两种 owner 都保留可编译后备代码，不能因默认惰性删掉验证。
-- history/hot preimages/composition cache 隔离还须静态核对调用和数据源，不能把 L2/可信快照读回断言扩大成全部缓存的运行覆盖。真实显示、调度、耗时与诊断边界见 whiteboard.md 的“未验证项”。
+- `InkeysHeadlessTests/draw3_canvas_pan_tests.cpp`：`TestWhiteboardPatternGeometry`（相位周期、负数、大坐标、参数门控、枚举数量与 dirty 无关的网格端点）、`TestAnalyticPatternTranslation`、`TestBackgroundStackUnder`。
+- `RunWhiteboardPatternValidation`：上表的像素矩阵与反证必须保留。
+- `RunWhiteboardWindowTest`：三条呈现链上的逐帧读回比较，以及只在 DComp 路径断言的滚动帧占比。
+- history、hot preimages、composition cache 的隔离还须静态核对调用与数据源，不能把 L2 读回断言扩大成全部缓存的运行覆盖。真实显示与 Win7 的验证边界见 whiteboard.md 的“S4 已知事项与未验证项”。
 
 ### 7. Wrong vs Correct / Common Mistakes
 
-Wrong：每帧对旧 backbuffer 直接 `DrawWhiteboardPatternUnder(full)`；仅靠图元枚举范围限制写入。
+Wrong：每帧对旧 backbuffer 直接 `DrawWhiteboardPatternUnder(full)`；只靠图元枚举范围限制写入；用依赖 2×2 像素块对齐的导数做图案抗锯齿，使整数平移后边缘覆盖率改变。
 
-Correct：恢复 dirty 基底 → `ApplyOperatorLayers` → `DrawDebugPlateUnder` → 图案 under（dirty∩canvas scissor）→ 后续瞬态视觉/Present。
+Correct：恢复 dirty 基底 → 解析墨迹 → `DrawDebugPlateUnder` → 背景栈 under（dirty∩canvas scissor，先纹理后底色）→ 后续瞬态视觉与呈现；图案覆盖率由整数像素差加小数偏移解析求得。
 
-Common Mistakes：将 under 当作幂等；把 1 DIP 网格宽度误作半宽；CPU/PS 双重预乘；漏掉可信快照平移分支或空页；把测得 ≤7 LSB 误写成现有测试已强制 ≤7。
+Common Mistakes：把 under 当作幂等；把 1 DIP 网格线宽误作半宽；CPU 与 PS 双重预乘；漏掉空页；把实测差异误写成现有测试强制的阈值。
 
 ## Scenario: Trusted L2 Snapshot Fallback
 
