@@ -269,7 +269,7 @@ Wrong：用成功计数或 worker 已处理来推定 Controller 已收到终态�
 ### 3. Contracts
 
 - `OverlayRootRole()` 选择当前可用角色，依次尝试 MagnifierHost、DrawpadPresentation、Drawpad、Bar（2026-12-03 起 Freeze 角色已删除）。带区由环境和 `overlayTopmost_` 决定：桌面／PPT 按策略使用 `HWND_TOPMOST` 或 `HWND_NOTOPMOST`。独立白板显示期间环境判定为白板，`RootRaiseBand` 对白板与不活动环境返回空，`RaiseEnvironmentRoot` 不调用 `SetWindowPos`，结果为 `EnvironmentInactive` 并按成功返回；白板窗口无 owner、非 TOPMOST，不在根置顶候选里，失去前台也不抬桌面根。
-- owner 线程每次原生根刷新只对根调用 `SetWindowPos`，flags 为 `SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE`，由 Win32 带动 owned 窗口。稳定状态下调用一次；根的置顶带发生切换（调用前根的 `WS_EX_TOPMOST` 与目标带不同），或触发原因为 Setting 改挂（`RootRaiseTrigger::Setting`）时，对根再补一次相同调用（`Detail::RootRaiseNeedsSettle`）。依据是 2026-12-02 在 Win11 26300 上的最小实验（可见与隐藏窗口结果一致）：带切换或新窗口刚改挂进 owner 链时，第一次调用只完成带的切换，owned 窗口可能暂时排在各自 owner 之下（主栏落到画布下方），第二次根调用后系统才把它们规整到 owner 之上；已在置顶带内时一次调用即保持兄弟顺序并越过竞争窗；在已置顶 owner 下新建的 owned 窗口自动进入置顶带并位于 owner 之上。补调用仍只作用于根，不逐窗抬升，不读回层级。owner 在创建、重建和 Setting 改挂时建立。外窗可以穿插，刷新结果无需全局排序、兄弟顺序或带区读回。
+- owner 线程每次原生根刷新只对根调用 `SetWindowPos`，flags 为 `SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE`，由 Win32 带动 owned 窗口。稳定状态下调用一次；根的置顶带发生切换（调用前根的 `WS_EX_TOPMOST` 与目标带不同），或触发原因为 Setting 改挂（`RootRaiseTrigger::Setting`）时，对根再补一次相同调用（`Detail::RootRaiseNeedsSettle`）。用户 2026-12-04 确认允许在需要时对根置顶两次，程序内不检查 Z 序；这与桌面画布早先的约束同源：窗口链建好后先置顶一次，RTS 初始化后再置顶一次。依据是 2026-12-02 在 Win11 26300 上的最小实验（可见与隐藏窗口结果一致）：带切换或新窗口刚改挂进 owner 链时，第一次调用只完成带的切换，owned 窗口可能暂时排在各自 owner 之下（主栏落到画布下方），第二次根调用后系统才把它们规整到 owner 之上；已在置顶带内时一次调用即保持兄弟顺序并越过竞争窗；在已置顶 owner 下新建的 owned 窗口自动进入置顶带并位于 owner 之上。补调用仍只作用于根，不逐窗抬升，不读回层级。owner 在创建、重建和 Setting 改挂时建立。外窗可以穿插，刷新结果无需全局排序、兄弟顺序或带区读回。
 - 普通刷新只执行根调用，不附带 Shell 全屏标记（全屏标记只属于独立白板窗口，由白板窗口自己发布）。PPT 提升只对目标窗做一次相对 Bar 的 `SetWindowPos`，带 `SWP_NOOWNERZORDER`，不激活窗口。PPT 分页窗首次显示也会相对 Bar 放置。
 - 离开白板时活动环境尚未提交，`RequestWorkspaceRootRaise` 使用事务明确指定的目的环境（桌面或 PPT）抬根，触发源为 `Workspace` 并带事务 ID；它是尽力操作，失败只记日志，不使事务失败。
 - 窗口层级强制规则——只对根调用、不逐窗调整、不读回 Z 序——同样适用于环境切换事务里的设置窗口改挂（进入白板、离开白板、白板窗口重建）：改挂之后不得读取其他窗口的层级位置，也不得把设置窗口插到某个窗口的相邻位置。
@@ -444,7 +444,6 @@ Correct：`CreateOwnedPopup(drawpadPresentation, magnifierHost /* 缺失时为 n
 
 ### 8. 已知遗留（S4d 发现但未处理）
 
-- `IdtI18n.cpp` 仍检查旧“超级恢复”提示的时间戳格式，对应的显示调用已删除，i18n 键未动。
-- `IdtDraw.h`、`IdtDraw.cpp` 里有无调用的历史 `FreezeFrameStruct` 与 `FreezeFrame` 实例。
-- `SIGN4` 加载页资源、设置页的停用说明和 `ShowLoadingScreen=false` 的持久化兼容处理保留。
+- 2026-12-04 已清理：`IdtI18n.cpp` 的旧“超级恢复”提示检查与 `UI.Operate.Recall` 键；`FreezeFrameStruct`／`FreezeFrame`；`SIGN4` 资源与 `src\sign3.png`；`FailureSlot::UiWhiteboard`；`CanvasBackground::Draw3Pattern` 及其后备图案路径（`CanvasPatternBlocksScroll`、控制器的 `DrawWhiteboardPatternUnder`、平移锚点的 `whiteboardPatternActive`）。
+- 设置页的停用说明和 PPT 设置里 `ShowLoadingScreen=false` 的持久化兼容处理保留（属于配置兼容，不是死代码）。
 - `Draw3.WhiteboardPattern.h`、`PageControl.cppm` 里有旧背景的历史注释。

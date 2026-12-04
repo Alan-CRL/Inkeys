@@ -881,7 +881,7 @@ Good：关闭产品准入后，合法 Stop 仍到 owner并确认。Base：普通
 - `Draw3.FrameOverlay.h`：`FrameOverlayKind{LaserTip, DrawingCursor, DebugMarker}`、`FrameOverlay{kind, bounds, redraw, payloadIndex, joinsConvergence}`、`FrameOverlaySet`、`FrameOverlaySummary`、`SummarizeFrameOverlays`。
 - `DrawingController.cpp`：`DrawFrameOverlays(renderer, overlays, laserTips, cursors, dpiScale, drawDebugMarkers)`；`CollectPanOverlayBounds(..., const FrameOverlaySet&, ...)`。
 - `TransparentPresentationController::Present(dirtyRects, presentFull, contentRevision, scroll, diagnostics, const FrameOverlaySet* overlays = nullptr)`、`LastFrameOverlaySummary()`。
-- `Draw3.CanvasFrameView.h`：`CanvasBackground{None, Draw3Pattern, Stack}`（`ExternalFreeze` 已于 2026-12-03 随 Freeze 窗口删除）、`CanvasFrameTraits`、`ResolveCanvasFrameTraits(workspace, hasBackgroundStack)`、`CanvasSelectionUsesAuxiliaryOutput`、`CanvasSelectionIsPassThrough`、`CanvasContentIdentity`。
+- `Draw3.CanvasFrameView.h`：`CanvasBackground{None, Stack}`（`ExternalFreeze` 已于 2026-12-03 随 Freeze 窗口删除；`Draw3Pattern` 后备归属已于 2026-12-04 删除）、`CanvasFrameTraits`、`ResolveCanvasFrameTraits(workspace, hasBackgroundStack)`、`CanvasSelectionUsesAuxiliaryOutput`、`CanvasSelectionIsPassThrough`、`CanvasContentIdentity`。
 - `Run()` 内 `resolveCanvasFrameView()`、`publishCanvasView()`；观察者 `DrawingControllerRuntimeObserver::canvasViewChanged`；`HostRuntimeSnapshot::activeCanvas`／`canvasViewRevision`；诊断行 `[Draw3Diag][canvas-view]`。
 
 ### 3. Contracts
@@ -1062,7 +1062,7 @@ Good：关闭产品准入后，合法 Stop 仍到 owner并确认。Base：普通
 | High | 128 MiB／40 条 | 384 MiB |
 | Custom | 用户 MiB 钳到 [8, 512]；条数 = `clamp((MiB × 20 + 32) / 64, 4, 128)`（四舍五入，与三档同比例） | 用户 MiB 钳到 [24, 1024] |
 
-- `Auto`：只有在非 Win7、非 WARP 且物理内存、适配器内存、主显示器像素三项都取得时才判定。物理内存 ≤ 4 GiB 或适配器内存 < 1 GiB → Low；物理内存 ≥ 16 GiB 且适配器内存 ≥ 4 GiB 且主显示器像素 ≥ 3840×2160 的九成 → High；其余 Medium。任一项缺失、Win7 或 WARP → Medium。
+- `Auto`：只有在非 Win7、非 WARP 且物理内存、适配器内存、主显示器像素三项都取得时才判定。物理内存 < 3.5 GiB 或适配器内存 < 800 MiB → Low（适配器内存含共享系统内存，核显一般不会因显存一项落到 Low）；物理内存 ≥ 16 GiB 且适配器内存 ≥ 4 GiB 且主显示器像素 ≥ 3840×2160 的九成 → High；其余 Medium。任一项缺失、Win7 或 WARP → Medium。
 - 设备信息来源：物理内存为 `GlobalMemoryStatusEx` 的 `ullTotalPhys`；适配器内存为 Host 实际适配器 `DXGI_ADAPTER_DESC` 的 `DedicatedVideoMemory + SharedSystemMemory`；主显示器像素来自 `EnumDisplaySettingsW(nullptr, ENUM_CURRENT_SETTINGS)`；Win7 指系统版本 ≤ 6.1。
 - 采集时机与线程：`StartProduct` 填入 `startupCacheBudget` 回调；Host 在启动调用线程上、图形设备就绪之后、输入初始化之前调用它一次（此时 GPU owner 正在等待，适配器有效），返回值由 Host 发布为首代预算。物理内存、适配器内存、像素数在进程内只采集一次（`std::call_once`），`warp` 在每次 Host 启动时按本次实际驱动更新。之后改档沿用缓存的设备信息，不重新查询。
 - `ResolveCanvasCacheBudget` 是 constexpr 纯函数，不读配置、不查设备；产品侧由 `Draw3.Product.cpp` 的 `ConfiguredCacheBudget()` 读取三项配置与缓存的设备信息后调用。
