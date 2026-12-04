@@ -2847,9 +2847,6 @@
     <Image Include="src\setting\SettingSponsor.png">
       <Filter>资源文件</Filter>
     </Image>
-    <Image Include="src\sign3.png">
-      <Filter>资源文件</Filter>
-    </Image>
     <Image Include="src\UI\color\colorCustom.png">
       <Filter>资源文件</Filter>
     </Image>

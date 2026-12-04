@@ -392,9 +392,6 @@ int IdtTest::RunI18nLocaleTests()
 				"actual wide frame-rate formatting preserves both typed numeric arguments");
 		}
 		catch (const std::format_error&) { expect(false, "wide UI format syntax and argument types"); }
-		const auto recall = IW(I18nKey.UI.Operate.Recall);
-		expect(recall.find(L'%') == std::wstring::npos && recall.size() + 18 < 100,
-			"legacy swprintf label cannot introduce conversions or overflow its fixed timestamp buffer");
 		std::cout << "[I18n] checked " << locale.codeUtf8 << '\n';
 	}
 	// 并发业务线程必须拿到同一版本的语言码与LANGID，而非分别加锁的混合快照。

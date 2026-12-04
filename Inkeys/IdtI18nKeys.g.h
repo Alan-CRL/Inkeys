@@ -38,7 +38,6 @@ inline constexpr struct I18nKeyRoot
         struct Node__UI__Operate
         {
             const char* Revoke = "UI/Operate/Revoke";
-            const char* Recall = "UI/Operate/Recall";
             const char* Freeze = "UI/Operate/Freeze";
             const char* Pierce = "UI/Operate/Pierce";
         } Operate{};

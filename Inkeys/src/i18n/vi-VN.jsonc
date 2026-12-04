@@ -35,7 +35,6 @@
     "Operate":
     {
       "Revoke": "Hoàn tác",
-      "Recall": "Khôi phục",
       "Freeze": "Đóng băng",
       "Pierce": "Nhấp xuyên"
     },
@@ -487,7 +486,7 @@
       },
       "Undo": "Bộ nhớ đệm hoàn tác",
       "Composition": "Bộ nhớ đệm tổng hợp",
-      "E": "Bộ nhớ đệm lớn hơn giúp lật trang, di chuyển trang vẽ và hoàn tác mượt hơn, nhưng dùng nhiều bộ nhớ đồ họa hơn.",
+      "E": "Bộ nhớ đệm lớn hơn giúp di chuyển trang vẽ và hoàn tác mượt hơn, nhưng dùng nhiều bộ nhớ đồ họa hơn.",
       "Unit": "MB"
     },
     "Logs":

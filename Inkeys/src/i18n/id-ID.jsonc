@@ -35,7 +35,6 @@
     "Operate":
     {
       "Revoke": "Urungkan",
-      "Recall": "Pulihkan",
       "Freeze": "Bekukan",
       "Pierce": "Tembus klik"
     },
@@ -487,7 +486,7 @@
       },
       "Undo": "Cache untuk mengurungkan tindakan",
       "Composition": "Cache komposisi",
-      "E": "Cache yang lebih besar membuat pergantian halaman, penggeseran kanvas, dan pembatalan tindakan lebih lancar, tetapi memakai lebih banyak memori video.",
+      "E": "Cache yang lebih besar membuat penggeseran kanvas dan pembatalan tindakan lebih lancar, tetapi memakai lebih banyak memori video.",
       "Unit": "MB"
     },
     "Logs":

@@ -35,7 +35,6 @@
     "Operate":
     {
       "Revoke": "Geri al",
-      "Recall": "Geri yükle",
       "Freeze": "Dondur",
       "Pierce": "Tıklama geçişi"
     },
@@ -487,7 +486,7 @@
       },
       "Undo": "Geri alma önbelleği",
       "Composition": "Birleştirme önbelleği",
-      "E": "Daha büyük bir önbellek sayfa değiştirmeyi, tuvali kaydırmayı ve geri almayı akıcı hâle getirir, ancak daha fazla video belleği kullanır.",
+      "E": "Daha büyük bir önbellek tuvali kaydırmayı ve geri almayı akıcı hâle getirir, ancak daha fazla video belleği kullanır.",
       "Unit": "MB"
     },
     "Logs":

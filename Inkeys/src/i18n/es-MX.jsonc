@@ -35,7 +35,6 @@
     "Operate":
     {
       "Revoke": "Deshacer",
-      "Recall": "Restaurar",
       "Freeze": "Congelar",
       "Pierce": "Dejar pasar clics"
     },
@@ -487,7 +486,7 @@
       },
       "Undo": "Caché de deshacer",
       "Composition": "Caché de composición",
-      "E": "Una caché más grande mejora la fluidez al cambiar de página, mover el lienzo y deshacer, pero consume más memoria de video.",
+      "E": "Una caché más grande mejora la fluidez al mover el lienzo y deshacer, pero consume más memoria de video.",
       "Unit": "MB"
     },
     "Logs":

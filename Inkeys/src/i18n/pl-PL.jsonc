@@ -35,7 +35,6 @@
     "Operate":
     {
       "Revoke": "Cofnij",
-      "Recall": "Przywróć",
       "Freeze": "Zamroź ekran",
       "Pierce": "Przepuszczanie kliknięć"
     },
@@ -487,7 +486,7 @@
       },
       "Undo": "Pamięć podręczna cofania",
       "Composition": "Pamięć podręczna kompozycji",
-      "E": "Większa pamięć podręczna usprawnia zmianę stron, przesuwanie płótna i cofanie, ale zużywa więcej pamięci karty graficznej.",
+      "E": "Większa pamięć podręczna usprawnia przesuwanie płótna i cofanie, ale zużywa więcej pamięci karty graficznej.",
       "Unit": "MB"
     },
     "Logs":

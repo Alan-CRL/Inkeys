@@ -305,7 +305,6 @@ export namespace Inkeys::Drawing::Draw3
 			const OverviewPlaceholderRequest* placeholder);
 		// 背景来源按给定视口和脏区垫在已解析的墨迹之下；当前来源为白板点阵/网格。
 		// dirty 必须是刚由 L2 重新拷贝的矩形（under 混合不幂等）。
-		void DrawWhiteboardPatternUnder(const InkViewport& viewport, std::span<const RECT> dirty);
 		bool PresentFrame(std::span<const RECT> dirtyRects, bool presentFull, int64_t* presentReturnQpc = nullptr,
 			DCompScrollRect* scroll = nullptr, DCompPresentDiagnostics* diagnostics = nullptr,
 			const FrameOverlaySet* overlays = nullptr, Retarget::FrameContent content = {});
@@ -363,8 +362,5 @@ export namespace Inkeys::Drawing::Draw3
 		bool graphicsRecoveryPending_ = false;
 		std::uint64_t currentContentRevision_ = 0;
 		// 白板背景纹理的帧状态（仅绘制线程）：Run() 每轮在合成前同步，值取当前页主题。
-		bool whiteboardPatternWorkspace_ = false;
-		std::uint8_t whiteboardPatternKind_ = 0; // WhiteboardPattern 数值，0 = Blank。
-		std::uint32_t whiteboardPatternRgb_ = 0;
 	};
 }

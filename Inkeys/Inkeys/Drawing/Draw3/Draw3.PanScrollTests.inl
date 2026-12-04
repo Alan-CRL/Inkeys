@@ -186,7 +186,7 @@
 			std::vector<ScrollComparisonFrame> frames;
 			std::vector<std::uint32_t> previous(width * height), l2(width * height);
 			size_t partialScrolls = 0;
-			const auto renderFrame = [&](size_t step, bool drawPattern)
+			const auto renderFrame = [&](size_t step)
 			{
 				const auto sample = motion[step];
 				PanPresentedFrame frame;
@@ -210,7 +210,6 @@
 				renderer.CopyResource(renderer.backBufferTexture.Get(), renderer.layerL2Texture.Get(), bounds);
 				require(read() == l2, "full composition copy reads all four ring pieces");
 				DirtyRegion dirty;
-				if (!drawPattern)
 				{
 					require(historyCanvas->SetViewport(frame.viewport), "set scroll undo viewport");
 					// 在合成基图的一块中重放真实历史；撤回帧仅从事务取得脏区。
@@ -256,9 +255,6 @@
 				auto placeholder = MakeOverviewPlaceholderRequest(view, frame.viewport);
 				placeholder.invalidRects = frame.invalid;
 				placeholder.fading = fades;
-				const auto pattern = ResolveWhiteboardPatternForFrame(drawPattern, { 0x123b32u, WhiteboardPattern::Dots },
-					frame.viewport.x, frame.viewport.y, width, height, 1.0f);
-				frame.whiteboardPatternActive = pattern.Enabled();
 				// 屏幕叠加物交替出现在两处，旧位置随画布滚动后必须擦除。
 				const LONG left = step % 2 == 0 ? 82 : 437;
 				const float fx = static_cast<float>(left);
@@ -326,8 +322,7 @@
 				CollectPanOverlayBounds(frame.overlays, layers, stable, particles, waves, frameOverlays.Items(), plate, crumble, renderer.OperatorContentBounds(renderer.layerL0), renderer.OperatorContentBounds(renderer.layerL1));
 				DCompScrollRect scroll{};
 				const auto plan = PlanPanPresentation(anchor, frame, receipt, true, width, height, scroll, dirty);
-				const auto expected = drawPattern && sample.plan == PanPresentPlan::Scroll ? PanPresentPlan::Full : sample.plan;
-				require(plan == expected, "unexpected motion frame plan");
+				require(plan == sample.plan, "unexpected motion frame plan");
 				if (plan == PanPresentPlan::Full) dirty.Add(bounds);
 				else if (plan == PanPresentPlan::Dirty)
 				{
@@ -351,7 +346,6 @@
 					}
 					else require(renderer.ResolveInkRegions(rects, false, &placeholder), "resolve scrolling ink regions");
 					for (const auto& rect : rects) require(renderer.DrawDebugPlateUnder(rect), "compose debug plate");
-					for (const auto& rect : rects) require(renderer.DrawWhiteboardPatternUnder(pattern, rect), "compose whiteboard pattern");
 					if (!IsEmptyRect(crumble))
 						require(renderer.ResolveCanvasClearSnapshot(renderer.backBufferRTV.Get(), crumble, MakeLaserDissolveFront()), "compose shatter");
 					renderer.DrawLaserParticles();
@@ -378,7 +372,7 @@
 				result.dirty.assign(dirty.Rects().begin(), dirty.Rects().end());
 				compose(std::span<const RECT>(&bounds, 1), bounds, true);
 				result.pixels = read();
-				if (!drawPattern && step == undoStep)
+				if (step == undoStep)
 				{
 					// 探针远离露边和叠加物，旧呈现平移过来仍有墨，本帧应完全透明。
 					const int x = 635 - sample.x, y = 320 - sample.y;
@@ -434,12 +428,8 @@
 				}
 				frames.push_back(std::move(result));
 			};
-			// 同一序列分别覆盖无图案时的局部滚动和 Draw3 后备图案的整帧回退。
-			for (const bool drawPattern : { false, true })
-			{
-				anchor = {};
-				for (size_t step = 0; step < motion.size(); ++step) renderFrame(step, drawPattern);
-			}
+			anchor = {};
+			for (size_t step = 0; step < motion.size(); ++step) renderFrame(step);
 			require(partialScrolls >= 2, "expected partial composites across multiple motion frames");
 			if (withSwapChain) require(RunDCompScrollComparison(device.Get(), context.Get(), width, height, frames),
 				"real hidden composition swap chains");

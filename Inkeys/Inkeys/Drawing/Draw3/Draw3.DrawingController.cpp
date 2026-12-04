@@ -2003,7 +2003,6 @@ namespace Inkeys::Drawing::Draw3
 			PanPresentIdentity identity;
 			InkViewport viewport{};
 			DirtyRegion overlays, fading;
-			bool whiteboardPatternActive = false;
 			std::vector<RECT> invalid;
 			uint64_t sequence = 0;
 		};
@@ -2017,8 +2016,8 @@ namespace Inkeys::Drawing::Draw3
 			if (!receipt.valid || anchor.sequence != receipt.sequence || anchor.identity != frame.identity ||
 				anchor.viewport.scale != frame.viewport.scale) return PanPresentPlan::Full;
 			if (anchor.viewport.x == frame.viewport.x && anchor.viewport.y == frame.viewport.y) return PanPresentPlan::Dirty;
-			// 旧结构的图案仍按原策略整帧；页背景栈按世界像素绘制，可复用滚动区域。
-			if (!canShift || anchor.whiteboardPatternActive || frame.whiteboardPatternActive) return PanPresentPlan::Full;
+			// 页背景栈按世界像素绘制，可复用滚动区域。
+			if (!canShift) return PanPresentPlan::Full;
 			const auto shift = MapL2ViewportShift(anchor.viewport, frame.viewport,
 				anchor.identity.raster, frame.identity.raster, width, height);
 			if (IsEmptyRect(shift.destination)) return PanPresentPlan::Full;
@@ -23563,9 +23562,6 @@ namespace Inkeys::Drawing::Draw3
 		const auto stack = view.content.background.Stack();
 		if (stack.count != 0)
 			return renderer_.DrawBackgroundStackUnder(stack, view.viewport, configuration_.dpiScale, rects);
-		// 旧白板的可选 Draw3 图案仍保持原来的单独 under 路径。
-		if (whiteboardPatternWorkspace_ && whiteboardPatternKind_ != 0)
-			DrawWhiteboardPatternUnder(presentation_.SceneTarget().canvasViews.front().viewport, rects);
 		return true;
 	}
 
@@ -23587,28 +23583,6 @@ namespace Inkeys::Drawing::Draw3
 			origin, size.width, size.height, dpiScale);
 		lastBoundViewRevision_ = view.revision;
 		return view;
-	}
-
-	void DrawingController::DrawWhiteboardPatternUnder(const InkViewport& viewport, std::span<const RECT> dirty)
-	{
-		const WindowSize size = window_.Size();
-		// 纹理相位来自当前页视口，与 L2 同向移动。
-		const WhiteboardTheme theme{ whiteboardPatternRgb_,
-			static_cast<WhiteboardPattern>(whiteboardPatternKind_) };
-		const WhiteboardPatternParams params = ResolveWhiteboardPatternForFrame(true, theme,
-			static_cast<double>(viewport.x), static_cast<double>(viewport.y),
-			size.width, size.height, configuration_.dpiScale);
-		for (const RECT& rect : dirty) if (!renderer_.DrawWhiteboardPatternUnder(params, rect))
-		{
-			// 纹理是装饰层：失败只记一次，不让本帧墨迹合成失败；恢复路径沿用设备失效处理。
-			static thread_local bool reported = false;
-			if (!reported)
-			{
-				reported = true;
-				DiagnosticOutput::Printf(DiagnosticOutput::Stream::Error,
-					"[Draw3.Pattern] whiteboard pattern pass failed; the frame is presented without it\n");
-			}
-		}
 	}
 
 	bool DrawingController::PresentFrame(std::span<const RECT> dirtyRects, bool presentFull, int64_t* presentReturnQpc,
@@ -24429,7 +24403,7 @@ namespace Inkeys::Drawing::Draw3
 			auto& content = presentation_.SceneTarget().canvasViews.front().content;
 			const auto owner = resolveCanvasFrameView().traits.background;
 			const bool hasStack = owner == CanvasBackground::Stack;
-			const bool whiteboard = hasStack || owner == CanvasBackground::Draw3Pattern;
+			const bool whiteboard = hasStack;
 			const auto index = content.identity.pageIndex;
 			const auto theme = whiteboard && index < whiteboardThemes.size() ? whiteboardThemes[index] : WhiteboardTheme{};
 			if (hasStack) content.background.SetTheme(theme);
@@ -24442,10 +24416,6 @@ namespace Inkeys::Drawing::Draw3
 			const WindowSize size = window_.Size();
 			const WhiteboardPatternParams params = ResolveWhiteboardPatternForFrame(whiteboard, theme,
 				0.0, 0.0, size.width, size.height, configuration_.dpiScale);
-			whiteboardPatternWorkspace_ = owner == CanvasBackground::Draw3Pattern;
-			whiteboardPatternKind_ = static_cast<std::uint8_t>(
-				params.Enabled() ? theme.pattern : WhiteboardPattern::Blank);
-			whiteboardPatternRgb_ = theme.backgroundRgb;
 			const WhiteboardPatternKey key = MakeWhiteboardPatternKey(params);
 			if (key == appliedWhiteboardPatternKey) return;
 			appliedWhiteboardPatternKey = key;
@@ -31775,16 +31745,11 @@ namespace Inkeys::Drawing::Draw3
 				}
 				if (command.type == CanvasCommandType::SetWhiteboardTheme)
 				{
-					const WhiteboardTheme themeBefore = activeWorkspace == Bridge::Workspace::Whiteboard &&
-						currentPageIndex_ < whiteboardThemes.size() ? whiteboardThemes[currentPageIndex_] : WhiteboardTheme{};
 					if (activeWorkspace == Bridge::Workspace::Whiteboard &&
 						ApplyWhiteboardThemeCommand(command, activeWorkspace, whiteboardLoadPending(), whiteboardGeneration,
 						currentPageIndex_, whiteboardThemes[currentPageIndex_], whiteboardPages[currentPageIndex_].revision, observer_))
 					{
 						publishWhiteboard();
-						// 后备图案的主题变化需要整屏重合成。
-						if (resolveCanvasFrameView().traits.background == CanvasBackground::Draw3Pattern &&
-							whiteboardThemes[currentPageIndex_] != themeBefore) forceFullPresent = true;
 					}
 					continue;
 				}
@@ -35896,8 +35861,6 @@ namespace Inkeys::Drawing::Draw3
 					frameView.workspaceGuid, scrollPage->PageGuid(), currentRasterKey(), acceptedStrokeSceneGeneration,
 					display.generation, display.revision, configuration_.dpiScale };
 				nextAnchor.viewport = scrollViewport;
-				nextAnchor.whiteboardPatternActive = CanvasPatternBlocksScroll(frameView.traits,
-					appliedWhiteboardPatternKey.kind != WhiteboardPattern::Blank);
 				// DComp 下光标在独立的层块里，不属于平移时不可滚动的画布内容。
 				const auto panFrameOverlays = independentCursors ? std::span<const FrameOverlay>{} : frameOverlays.Items();
 				if (cursorProbe)

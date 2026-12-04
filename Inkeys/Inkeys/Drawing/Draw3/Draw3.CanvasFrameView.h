@@ -13,7 +13,6 @@ namespace Inkeys::Drawing::Draw3
 	enum class CanvasBackground : std::uint8_t
 	{
 		None,           // 桌面/PPT：透明画布，下面是外部内容。
-		Draw3Pattern,   // 白板点阵/网格由 Draw3 合成路径画在墨迹下（后备归属）。
 		Stack,          // 当前页的背景栈随墨迹同帧合成。
 	};
 
@@ -27,11 +26,6 @@ namespace Inkeys::Drawing::Draw3
 		// 选择态是否仍从主画布输出。否则在有辅助输出时改由辅助 ULW 输出（主窗可被穿透）。
 		bool selectionKeepsPrimaryOutput = false;
 	};
-
-	[[nodiscard]] constexpr bool CanvasPatternBlocksScroll(const CanvasFrameTraits& traits, bool patternVisible) noexcept
-	{
-		return traits.background == CanvasBackground::Draw3Pattern && patternVisible;
-	}
 
 	[[nodiscard]] constexpr CanvasFrameTraits ResolveCanvasFrameTraits(Bridge::Workspace workspace,
 		bool hasBackgroundStack = false) noexcept

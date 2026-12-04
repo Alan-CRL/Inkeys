@@ -90,8 +90,6 @@ PLUGINFLAG2             PNG                     "src\\PluginFlag2.png"
 
 
 
-SIGN4                   PNG                     "src\\sign3.png"
-
 PROFILE_PICTURE         PNG                     "src\\setting\\Profile_Picture.png"
 
 HOME_FEEDBACK           PNG                     "src\\setting\\Home_Feedback.png"

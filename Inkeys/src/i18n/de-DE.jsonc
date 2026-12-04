@@ -35,7 +35,6 @@
     "Operate":
     {
       "Revoke": "Rückgängig",
-      "Recall": "Wiederherstellen",
       "Freeze": "Einfrieren",
       "Pierce": "Durchklicken"
     },
@@ -487,7 +486,7 @@
       },
       "Undo": "Rückgängig-Cache",
       "Composition": "Kompositions-Cache",
-      "E": "Mit einem größeren Cache laufen Seitenwechsel, Verschieben und Rückgängigmachen flüssiger, benötigen aber mehr Grafikspeicher.",
+      "E": "Mit einem größeren Cache laufen Verschieben und Rückgängigmachen flüssiger, benötigen aber mehr Grafikspeicher.",
       "Unit": "MB"
     },
     "Logs":

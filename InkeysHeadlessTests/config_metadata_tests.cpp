@@ -55,10 +55,10 @@ namespace
 					++failures;
 			}
 		};
-		for (const auto ram : {4 * gib, 4 * gib + 1, 16 * gib - 1, 16 * gib})
-			for (const auto gpu : {gib - 1, gib, 4 * gib - 1, 4 * gib})
+		for (const auto ram : {7 * gib / 2 - 1, 7 * gib / 2, 16 * gib - 1, 16 * gib})
+			for (const auto gpu : {800 * mib - 1, 800 * mib, 4 * gib - 1, 4 * gib})
 				for (const auto screen : {pixels - 1, pixels})
-					verify({ram, gpu, screen}, ram == 4 * gib || gpu < gib ? 32 :
+					verify({ram, gpu, screen}, ram < 7 * gib / 2 || gpu < 800 * mib ? 32 :
 						ram >= 16 * gib && gpu >= 4 * gib && screen >= pixels ? 128 : 64);
 		for (unsigned mask = 1; mask < 32; ++mask)
 		{

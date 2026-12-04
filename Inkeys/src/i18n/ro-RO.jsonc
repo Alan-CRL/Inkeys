@@ -35,7 +35,6 @@
     "Operate":
     {
       "Revoke": "Anulare",
-      "Recall": "Restabilire",
       "Freeze": "Înghețare",
       "Pierce": "Clicuri prin fereastră"
     },
@@ -487,7 +486,7 @@
       },
       "Undo": "Cache pentru anulare",
       "Composition": "Cache pentru compoziție",
-      "E": "O memorie cache mai mare face mai fluide schimbarea paginilor, deplasarea pânzei și anularea, dar folosește mai multă memorie video.",
+      "E": "O memorie cache mai mare face mai fluide deplasarea pânzei și anularea, dar folosește mai multă memorie video.",
       "Unit": "MB"
     },
     "Logs":

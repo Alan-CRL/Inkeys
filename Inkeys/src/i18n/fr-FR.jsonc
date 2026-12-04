@@ -35,7 +35,6 @@
     "Operate":
     {
       "Revoke": "Annuler",
-      "Recall": "Restaurer",
       "Freeze": "Figer",
       "Pierce": "Laisser passer les clics"
     },
@@ -487,7 +486,7 @@
       },
       "Undo": "Cache d’annulation",
       "Composition": "Cache de composition",
-      "E": "Un cache plus grand rend le changement de page, le déplacement du canevas et l’annulation plus fluides, mais utilise davantage de mémoire vidéo.",
+      "E": "Un cache plus grand rend le déplacement du canevas et l’annulation plus fluides, mais utilise davantage de mémoire vidéo.",
       "Unit": "Mo"
     },
     "Logs":

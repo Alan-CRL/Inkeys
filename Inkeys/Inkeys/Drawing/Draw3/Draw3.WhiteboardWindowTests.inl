@@ -361,9 +361,6 @@
 						if (!submitted.empty()) checkReturnedBuffer();
 						PanPresentedFrame frame{};
 						frame.overlays.Add(tagRect);
-						CanvasFrameTraits traits;
-						traits.background = CanvasBackground::Stack;
-						frame.whiteboardPatternActive = CanvasPatternBlocksScroll(traits, pattern != WhiteboardPattern::Blank);
 						const int vertical = step == 1 ? 0 : delta;
 						frame.viewport = { base + sign * delta, -base - sign * vertical, 1.f };
 						frame.identity.surface = session.ScrollReceipt().surfaceGeneration;

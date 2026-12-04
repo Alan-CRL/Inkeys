@@ -35,7 +35,6 @@
     "Operate":
     {
       "Revoke": "Annulla",
-      "Recall": "Recupera",
       "Freeze": "Fermo immagine",
       "Pierce": "Clic passanti"
     },
@@ -487,7 +486,7 @@
       },
       "Undo": "Cache di annullamento",
       "Composition": "Cache di composizione",
-      "E": "Una cache più grande rende più fluidi il cambio di pagina, lo spostamento e l’annullamento, ma usa più memoria video.",
+      "E": "Una cache più grande rende più fluidi lo spostamento e l’annullamento, ma usa più memoria video.",
       "Unit": "MB"
     },
     "Logs":

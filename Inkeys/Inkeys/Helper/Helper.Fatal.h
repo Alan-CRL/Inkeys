@@ -50,7 +50,7 @@ namespace Inkeys::Fatal
 	enum class FailureSlot : std::uint8_t
 	{
 		UiDeviceRecovery, UiBar, UiSetting, UiPageControl, UiPageControl2, UiPageControl3, UiPageControl4,
-		UiWhiteboard, UiSelection,
+		UiSelection,
 		UiStartupPreview, Draw3Present, Count
 	};
 	void RecordFailure(FailureSlot slot) noexcept;  // 真实故障：首次失败开始计时

@@ -1321,7 +1321,6 @@
     <Image Include="src\setting\EraserDemoSweep.png" />
     <Image Include="src\setting\Profile_Picture.png" />
     <Image Include="src\setting\SettingSponsor.png" />
-    <Image Include="src\sign3.png" />
   </ItemGroup>
   <ItemGroup>
 	<None Include="additional\imfluent\LICENSE" />

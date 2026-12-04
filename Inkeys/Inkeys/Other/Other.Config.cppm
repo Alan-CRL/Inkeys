@@ -88,7 +88,8 @@ export namespace Inkeys
 		if (tier == CanvasCacheTier::Auto && !info.win7 && !info.warp &&
 			info.physicalBytes && info.adapterBytes && info.primaryPixels)
 		{
-			if (*info.physicalBytes <= 4 * gib || *info.adapterBytes < gib) tier = CanvasCacheTier::Low;
+			// 适配器内存含共享系统内存，核显通常远高于 800 MiB；低档只留给内存或显存确实紧张的设备。
+			if (*info.physicalBytes < 7 * gib / 2 || *info.adapterBytes < 800 * mib) tier = CanvasCacheTier::Low;
 			else if (*info.physicalBytes >= 16 * gib && *info.adapterBytes >= 4 * gib &&
 				*info.primaryPixels >= 3840ull * 2160 * 9 / 10) tier = CanvasCacheTier::High;
 		}

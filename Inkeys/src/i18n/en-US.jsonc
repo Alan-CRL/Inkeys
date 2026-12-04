@@ -35,7 +35,6 @@
     "Operate":
     {
       "Revoke": "Undo",
-      "Recall": "Restore",
       "Freeze": "Freeze",
       "Pierce": "Click-through"
     },
@@ -487,7 +486,7 @@
       },
       "Undo": "Undo cache",
       "Composition": "Composition cache",
-      "E": "A larger cache makes page changes, panning, and undo smoother, but uses more video memory.",
+      "E": "A larger cache makes panning and undo smoother, but uses more video memory.",
       "Unit": "MB"
     },
     "Logs":

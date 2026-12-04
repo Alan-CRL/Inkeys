@@ -35,7 +35,6 @@
     "Operate":
     {
       "Revoke": "Desfazer",
-      "Recall": "Restaurar",
       "Freeze": "Congelar",
       "Pierce": "Passagem de cliques"
     },
@@ -487,7 +486,7 @@
       },
       "Undo": "Cache de desfazer",
       "Composition": "Cache de composição",
-      "E": "Com um cache maior, fica mais fácil trocar de página, mover a área de desenho e desfazer ações com fluidez, mas o uso de memória de vídeo aumenta.",
+      "E": "Com um cache maior, fica mais fácil mover a área de desenho e desfazer ações com fluidez, mas o uso de memória de vídeo aumenta.",
       "Unit": "MB"
     },
     "Logs":
