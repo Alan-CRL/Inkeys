@@ -42,6 +42,7 @@ import Inkeys.Drawing.Draw3.environments;
 import Inkeys.Drawing.Draw3.ink_document;
 import Inkeys.Drawing.Draw3.ink_history;
 import Inkeys.Drawing.Draw3.paged_ink_store;
+import Inkeys.UI.UI3.SurfaceCapacity;
 
 namespace
 {
@@ -510,20 +511,59 @@ namespace
 			Detail::ControlAllowsTouchpad<POINT>(hit, [](POINT& point) { point = {90, 4}; return true; });
 	}
 
-	bool LayerCapacityBucketsAndIdleShrink()
+	bool SurfaceCapacityPolicies()
 	{
-		using Layers::ResolveLayerCapacity;
+		namespace ui = Inkeys::UI::UI3;
+		using ui::SurfaceCapacityPolicy;
 		const auto is = [](SIZE value, LONG x, LONG y) { return value.cx == x && value.cy == y; };
 		const auto full = (std::numeric_limits<LONG>::max)();
-		return is(ResolveLayerCapacity({}, {17, 63}, false), 32, 64) &&
-			is(ResolveLayerCapacity({32, 64}, {16, 32}, false), 32, 64) &&
-			is(ResolveLayerCapacity({1024, 1024}, {512, 512}, false), 1024, 1024) &&
-			is(ResolveLayerCapacity({1024, 512}, {512, 512}, true), 1024, 512) &&
-			is(ResolveLayerCapacity({512, 512}, {1, 1}, true), 512, 512) &&
-			is(ResolveLayerCapacity({1024, 512}, {511, 512}, true), 512, 512) &&
-			is(ResolveLayerCapacity({8, 16}, {0, 1}, true), 8, 16) &&
-			is(ResolveLayerCapacity({}, {full, full}, false), full, full) &&
-			is(ResolveLayerCapacity({full, full}, {full, full}, true), full, full);
+		const auto resolve = [](SurfaceCapacityPolicy policy, SIZE current, SIZE required, bool idle = false,
+			SIZE reserve = {}, bool animating = false, LONG maxExtent = 0)
+		{
+			return ui::ResolveSurfaceCapacity({current, required, reserve, policy, idle, animating, maxExtent});
+		};
+		constexpr auto fit = SurfaceCapacityPolicy::Fit;
+		constexpr auto dynamic = SurfaceCapacityPolicy::Dynamic;
+		constexpr auto viewport = SurfaceCapacityPolicy::Viewport;
+		// Fit：贴合内容，不取 2 的幂，可缩。
+		bool ok = is(resolve(fit, {}, {17, 63}), 17, 63) && is(resolve(fit, {512, 512}, {20, 20}), 20, 20) &&
+			is(resolve(fit, {8, 16}, {0, 1}), 8, 16);
+		// Dynamic：突破时 1.25 倍并取 16；活动中不足一半才收（收到同样的余量）；休眠精确贴合。
+		ok = ok && is(resolve(dynamic, {}, {100, 40}), 128, 64) &&
+			is(resolve(dynamic, {128, 64}, {101, 33}), 128, 64) &&
+			is(resolve(dynamic, {128, 64}, {63, 31}), 80, 48) &&
+			is(resolve(dynamic, {128, 64}, {100, 40}, true), 100, 40) &&
+			is(resolve(dynamic, {64, 64}, {80, 20}, true), 80, 20) &&
+			is(resolve(dynamic, {128, 64}, {129, 40}), 176, 64);
+		// 同一帧可能解析多次（预绘与提交），任意输入两次解析结果必须相同。
+		for (LONG required = 1; required <= 300 && ok; required += 3)
+			for (LONG current = 0; current <= 600 && ok; current += 7)
+				for (bool idle : {false, true})
+				{
+					const SIZE once = resolve(dynamic, {current, current}, {required, required}, idle);
+					ok = is(resolve(dynamic, once, {required, required}, idle), once.cx, once.cy) &&
+						once.cx >= required;
+				}
+		// 两轴独立：高 7、容量高 16 时宽在 128↔129 之间来回，容量不反复重建。
+		SIZE capacity{160, 16};
+		for (int i = 0; i < 16; ++i)
+		{
+			const SIZE next = resolve(dynamic, capacity, {LONG(128 + (i & 1)), 7});
+			ok = ok && is(next, 160, 16);
+			capacity = next;
+		}
+		// Viewport：动画中只扩到包络，末帧收回到内容。
+		ok = ok && is(resolve(viewport, {300, 80}, {200, 60}, false, {400, 70}, true), 400, 80) &&
+			is(resolve(viewport, {400, 80}, {200, 60}, false, {}, false), 200, 60) &&
+			is(resolve(viewport, {}, {200, 60}, false, {}, true), 200, 60);
+		// 设备上限只截断余量；饱和不溢出；无效内容保持原容量。
+		ok = ok && is(resolve(dynamic, {}, {4000, 100}, false, {}, false, 4096), 4096, 128) &&
+			is(resolve(dynamic, {}, {5000, 100}, false, {}, false, 4096), 5000, 128) &&
+			is(resolve(dynamic, {}, {full, full}), full, full) &&
+			is(resolve(dynamic, {full, full}, {full, full}, true), full, full) &&
+			is(resolve(dynamic, {8, 16}, {0, 1}, true), 8, 16) &&
+			ui::SurfaceCapacityMaxExtent(0xb100) == 16384 && ui::SurfaceCapacityMaxExtent(0x9100) == 2048;
+		return ok;
 	}
 
 	bool LayerDiagnosticsTrackAcceptedTiles()
@@ -1658,7 +1698,7 @@ int RunDraw3EnvironmentTests()
 	if (!RoutedMailboxReservationAndRetirement()) { std::fputs("FAIL RoutedMailboxReservationAndRetirement\n", stderr); ++failures; }
 	if (!RoutedMailboxAcknowledgesCancel()) { std::fputs("FAIL RoutedMailboxAcknowledgesCancel\n", stderr); ++failures; }
 	if (!RoutedMouseAndTouchpadArbitration()) { std::fputs("FAIL RoutedMouseAndTouchpadArbitration\n", stderr); ++failures; }
-	if (!LayerCapacityBucketsAndIdleShrink()) { std::fputs("FAIL LayerCapacityBucketsAndIdleShrink\n", stderr); ++failures; }
+	if (!SurfaceCapacityPolicies()) { std::fputs("FAIL SurfaceCapacityPolicies\n", stderr); ++failures; }
 	if (!LayerDiagnosticsTrackAcceptedTiles()) { std::fputs("FAIL LayerDiagnosticsTrackAcceptedTiles\n", stderr); ++failures; }
 	if (!LayerTableFollowsTargetSession()) { std::fputs("FAIL LayerTableFollowsTargetSession\n", stderr); ++failures; }
 	if (!LayerBatchPublishesOnlyOnAcceptance()) { std::fputs("FAIL LayerBatchPublishesOnlyOnAcceptance\n", stderr); ++failures; }

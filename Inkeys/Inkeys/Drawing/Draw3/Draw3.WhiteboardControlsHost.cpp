@@ -536,8 +536,15 @@ namespace Inkeys::Drawing::Draw3
 		{
 			tile.visible = true;
 			tile.redraw = true;
+			// 翻页内容随加载与按压动画变化：不够才扩，休眠贴合。
+			tile.capacityPolicy = Layers::CapacityPolicy::Dynamic;
 			tile.debug = {{0,0,tile.bounds.right-tile.bounds.left,tile.bounds.bottom-tile.bounds.top},final,s.debug};
 		}
+		// 主栏块按桌面主栏视口规则：动画中按预测包络只扩，末帧收回到内容。包络只取尺寸，原点随 bounds 平移。
+		auto& bar = layer.tiles[0];
+		bar.capacityPolicy = Layers::CapacityPolicy::Viewport;
+		bar.capacityReserve = {s.frame.reserve.right-s.frame.reserve.left, s.frame.reserve.bottom-s.frame.reserve.top};
+		bar.capacityAnimating = s.frame.animating;
 		return true;
 	}
 

@@ -247,7 +247,7 @@ Correct：`stateChanged`/悬停 → `RequestDrawingCursorRender()`；按下纯�
 ### 2. Signatures
 
 - 光标层：`LayerKind::Cursor`，位于目标层树最上。`buildDrawingCursorVisuals` 产出的每个可见光标、每个激光笔尖、每个调试标记各占一块（`LayerTile`）；`FrameOverlaySet` 仍是“本帧叠加物描述”。
-- `ResolveEraserCursorLayerCapacity(appearance, extent)`：橡皮块容量沿用精灵的 2 次幂档（`ResolveEraserCursorBakeShortSide`）。
+- 光标块容量：橡皮精灵与随笔宽变化的圆点（`Circle`）／荧光笔矩形（`Rectangle`）用 UI3 `SurfaceCapacityPolicy::Dynamic`，按当前画出的范围计算，与精灵烘焙档（`ResolveEraserCursorBakeShortSide`）脱钩；箭头、笔图标、激光笔尖、调试标记用 `Fit`（贴合内容）。规则见 `draw3-integration.md`“分层合成”。
 - 光标槽的 `Layers::LayerClock`（`Draw3.CompositionClock.h`）保存 nextDue、rateHz 与 active，按已提交帧计算下次悬停更新期限。
 - `CursorPresentation QueryProductCursorPresentation(bool mouseDragging) noexcept`（`Draw3.Product.h`）：返回画布光标／系统抓手张开／系统抓手握拳／系统默认（笔）／无（触摸）。线程安全，供白板窗口在光标刷新消息或 `WM_SETCURSOR` 中查询。
 - 诊断（画布调试开关下）：`[Draw3Diag][eraser-bake]`、`[Draw3Diag][eraser-composite]`、光标帧诊断（帧 QPC、输入 QPC、预测模式与点数、轨迹末端与笔尖坐标）。
@@ -255,7 +255,7 @@ Correct：`stateChanged`/悬停 → `RequestDrawingCursorRender()`；按下纯�
 ### 3. Contracts
 
 - **画在层里，不画进画布**：光标、激光笔尖、调试标记不再写入画布 backbuffer。激光轨迹、粒子、清屏碎裂仍是画布内容，绘制顺序不变。叠加物不进热前像、概览、页面历史。
-- **各块独立**：普通光标是固定小块；橡皮按 2 次幂档定容量，笔速橡皮在同档内只改偏移与重画，跨档才扩容；多指时每个接触一块，不求并集、不出现覆盖所有手指的大纹理。块内像素不变时只更新偏移。
+- **各块独立**：普通光标是固定小块，容量贴合内容；橡皮块容量按画出范围动态扩缩（突破时 1.25 倍、休眠贴合），笔速橡皮变大后再变小，停住后容量收回；精灵纹理本身仍只升档。另一触点升高共享精灵档时，块内尺寸未变也要重画。多指时每个接触一块，不求并集、不出现覆盖所有手指的大纹理。块内像素不变时只更新偏移。
 - **DirectComposition**：光标移动只改子 visual 偏移并 `Commit`，不重合成画布（纯光标帧的画布合成面积为 0）。平移规划（`CollectPanOverlayBounds`）与画布脏区收敛循环都不把光标当作不可滚动内容或需要补画的叠加物：光标可见时整数平移仍带滚动矩形提交；画布脏区落在光标正下方时，画布合成区域不因光标外扩，光标块不重画。
 - **Win7Dwm／ULW**：光标块经 `cleanCanvas` 手动合成；`cleanCanvas` 的分配、释放与提交规则见 `draw3-integration.md`。
 - **提交节奏**：本轮会提交画布帧（整帧、增量平移、可见画布脏区）时，光标块取最新位置随该帧一起暂存并提交，不受闸门限制——接触中的光标不落后于笔迹。只有“仅上层”的提交（悬停）受光标层时钟限制：每个显示刷新周期最多一次，过早到达的样本保留到期限再取最新位置；刷新率读不到时按 60 Hz。DComp 下 `Commit` 紧随 `Present1` 成功返回、在交接用的 `DwmFlush` 之前。

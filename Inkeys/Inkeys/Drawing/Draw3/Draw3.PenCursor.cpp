@@ -7,7 +7,6 @@
 #include "Draw3.DiagnosticOutput.h"
 #include "Draw3.Bridge.h"
 #include "Draw3.EraserCursor.h"
-#include "Draw3.PresentationLayers.h"
 #include <windows.h>
 
 #include <algorithm>
@@ -713,21 +712,6 @@ namespace Inkeys::Drawing::Draw3
 				0.0, static_cast<double>(canvasHeight)))
 		};
 		return bounds.left < bounds.right && bounds.top < bounds.bottom ? bounds : RECT{};
-	}
-
-	SIZE ResolveEraserCursorLayerCapacity(const DrawingCursorAppearance& appearance,
-		SIZE visibleExtent, SIZE current) noexcept
-	{
-		const float side = (std::min)(appearance.width, appearance.height);
-		const auto bucket = ResolveEraserCursorBakeShortSide(appearance.eraserBaseShortSide, side);
-		const LONG maxShort = static_cast<LONG>(bucket * 5 / 4);
-		const LONG maxHeight = appearance.eraserCursor.shape == EraserShape::Rectangle
-			? maxShort * 3 / 2 : maxShort;
-		// 两侧各 2.5px AA 余量，再留 1px 给亚像素中心的 floor/ceil。
-		// 最高烘焙档仍允许继续缩放，实际可见范围始终是容量下界。
-		const SIZE required{(std::max)(visibleExtent.cx, maxShort + 6),
-			(std::max)(visibleExtent.cy, maxHeight + 6)};
-		return Layers::ResolveLayerCapacity(current, required, false);
 	}
 
 	bool AreDrawingCursorVisualsEquivalent(

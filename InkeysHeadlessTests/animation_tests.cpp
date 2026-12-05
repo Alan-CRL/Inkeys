@@ -22,6 +22,7 @@
 #include <optional>
 
 import Inkeys.UI.UI3.Animation;
+import Inkeys.UI.UI3.AnimationRange;
 import Inkeys.UI.Bar.Metrics;
 import Inkeys.UI.Bar.PenPreviewMotion;
 import Inkeys.UI.Bar.BottomDock;
@@ -123,6 +124,25 @@ namespace
 	bool Near(double lhs, double rhs, double epsilon = 0.000001)
 	{
 		return std::abs(lhs - rhs) <= epsilon;
+	}
+
+	void TestPredictRange()
+	{
+		// 静止值只贡献当前值；在途段按起点→目标乘曲线极值，回弹段可越过目标。
+		UiValueClass settled(40.0);
+		const auto still = UiPredictRange(settled);
+		Check(still.minimum == 40.0 && still.maximum == 40.0, "settled value predicts only its current value");
+		UiValueClass moving(0.0);
+		moving.SetTar(100.0, 0.4);
+		const auto curve = UiGetCurveExtrema(moving.activeCurve);
+		const auto range = UiPredictRange(moving);
+		Check(Near(range.minimum, (std::min)(0.0, 100.0 * curve.minimum)) && Near(range.maximum, 100.0 * curve.maximum) &&
+			range.maximum >= 100.0, "moving value predicts the full segment including curve overshoot");
+		UiValueClass keyed(0.0);
+		keyed.SetTar(60.0, 0.4, 120.0);
+		const auto keyRange = UiPredictRange(keyed);
+		Check(keyed.hasMiddleV && keyRange.maximum >= 120.0 && keyRange.minimum <= 0.0,
+			"middle keyframe contributes both segments");
 	}
 
 	void TestFontPixelSizes()
@@ -1884,6 +1904,7 @@ int main(int argc, char** argv)
 
 	TestCurvesAndTimelines();
 	TestLocalizedFormatFallbacks();
+	TestPredictRange();
 	TestFontPixelSizes();
 	TestSharedBarButtonRuntime();
 	TestBarThicknessVisualTransitions();

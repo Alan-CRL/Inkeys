@@ -20,10 +20,15 @@ namespace Inkeys::Drawing::Draw3::Layers
 
 	struct LayerSleepLatch { bool sleeping = false, finalFramePending = false; };
 	struct LayerDebugFrames { RECT damage{}; bool finalFrame = false, showCapacity = false; };
+	// 与 UI3 SurfaceCapacityPolicy 同值；头文件不能导入模块，由 TransparentPresentation 映射。
+	enum class CapacityPolicy : std::uint8_t { Fit, Dynamic, Viewport };
 	struct LayerTile
 	{
 		RECT bounds{};
 		SIZE capacity{};
+		CapacityPolicy capacityPolicy = CapacityPolicy::Fit;
+		SIZE capacityReserve{}; // Viewport：动画包络尺寸（块局部）。
+		bool capacityAnimating = false; // Viewport：本帧仍在动画，容量只扩不收。
 		bool visible = true, redraw = true;
 		LayerDebugFrames debug;
 		bool alignPixelQuads = false; // 使用 fwidth 的图元需要与画布相同的 2×2 像素组起点。
@@ -58,26 +63,6 @@ namespace Inkeys::Drawing::Draw3::Layers
 	{
 		return guarantee || withdrawingHit || dirty.empty() ||
 			budget.Admit(nowMs, deadlineMs, reserveMs, budget.UnitEstimateMs(BatchMode::WholeBatch, dirty));
-	}
-
-	inline SIZE ResolveLayerCapacity(SIZE current, SIZE required, bool idle) noexcept
-	{
-		if (required.cx <= 0 || required.cy <= 0) return current;
-		const auto bucket = [](LONG extent)
-		{
-			// 小光标从 1 像素起分档；极端输入饱和，避免最高档左移溢出。
-			LONG size = 1;
-			while (size < extent && size <= (std::numeric_limits<LONG>::max)() / 2) size *= 2;
-			return size < extent ? (std::numeric_limits<LONG>::max)() : size;
-		};
-		const SIZE rounded{bucket(required.cx), bucket(required.cy)};
-		if (idle && current.cx >= required.cx && current.cy >= required.cy)
-		{
-			const auto have = std::uint64_t(current.cx) * current.cy;
-			const auto need = std::uint64_t(required.cx) * required.cy;
-			if (have > 2 * need && have - need >= 256ull * 1024) return rounded;
-		}
-		return {(std::max)(current.cx, rounded.cx), (std::max)(current.cy, rounded.cy)};
 	}
 
 	enum class SubmitResult { Unchanged, Accepted, Retry, Recover };
@@ -143,7 +128,9 @@ namespace Inkeys::Drawing::Draw3::Layers
 
 	inline bool TileChanged(const LayerTile& tile, const LayerTile& old, bool hidden)
 	{
-		return !EqualRect(&tile.mainBarBody, &old.mainBarBody) || tile.debug.finalFrame != old.debug.finalFrame || tile.debug.showCapacity != old.debug.showCapacity ||
+		// 末帧标记只改变调试框（红框收起）；关闭调试框时不为它多提交一次。
+		const bool finalFrameChanged = (tile.debug.showCapacity || old.debug.showCapacity) && tile.debug.finalFrame != old.debug.finalFrame;
+		return !EqualRect(&tile.mainBarBody, &old.mainBarBody) || finalFrameChanged || tile.debug.showCapacity != old.debug.showCapacity ||
 			(tile.debug.showCapacity && !EqualRect(&tile.debug.damage, &old.debug.damage)) ||
 			tile.redraw || tile.alignPixelQuads != old.alignPixelQuads || !EqualRect(&tile.bounds, &old.bounds) || tile.capacity.cx != old.capacity.cx ||
 			tile.capacity.cy != old.capacity.cy || (tile.visible && !hidden) != old.visible;
@@ -157,6 +144,8 @@ namespace Inkeys::Drawing::Draw3::Layers
 		std::uint64_t created = 0, grown = 0, released = 0;
 		std::uint64_t cleanCreated = 0, cleanReleased = 0, presents = 0, commits = 0;
 		std::uint64_t sleepFrames = 0, activityWakes = 0;
+		// 层纹理（DComp surface／手动合成纹理）新建与备用复用次数；对齐临时纹理新建次数。
+		std::uint64_t surfacesCreated = 0, surfacesReused = 0, scratchCreated = 0;
 		std::array<std::uint64_t, 3> controlWakes{}; // General、Command、Layer 控制标记实际出队次数。
 		std::array<std::uint64_t, 5> unitCost{}; // ≤1、≤2、≤4、≤8、>8 ms。
 		std::array<std::uint64_t, 5> batchCost{};
@@ -369,7 +358,11 @@ namespace Inkeys::Drawing::Draw3::Layers
 				for (auto& tile : next[i].tiles) { tile.redraw = false; tile.visible &= !hidden; }
 				next[i].revision = ++sequence_;
 			}
-			if (!any) return SubmitResult::Unchanged;
+			if (!any)
+			{
+				for (size_t i = 0; i < layers.size(); ++i) AdvanceIdleLatch(i, hidden);
+				return SubmitResult::Unchanged;
+			}
 			bool ok = apply(changed, retry_);
 			if (ok)
 			{
@@ -409,10 +402,31 @@ namespace Inkeys::Drawing::Draw3::Layers
 				sleep.finalFramePending = visible && !final;
 				for (auto& tile : layers[i]->tiles) tile.redraw = false;
 			}
+			for (size_t i = 0; i < layers.size(); ++i) if (!changed[i]) AdvanceIdleLatch(i, hidden);
 			retry_ = false;
 			return SubmitResult::Accepted;
 		}
+		// 调用方在进入 Submit 前就判定无块变化（主循环、手动合成）时，同样推进无像素变化的末帧锁存。有变化的层留给提交。
+		void SettleUnchanged(bool hidden) noexcept
+		{
+			if (retry_) return;
+			for (size_t i = 0; i < layers.size(); ++i)
+				if (!deferred[i] && !LayerChanged(i, hidden)) AdvanceIdleLatch(i, hidden);
+		}
 	private:
+		// 关闭调试框时末帧没有像素变化：不提交，按受理后的同一规则把锁存推进为休眠，层随之停止唤醒。
+		void AdvanceIdleLatch(size_t i, bool hidden) noexcept
+		{
+			auto& layer = layers[i];
+			if (!layer || deferred[i] || !layer->sleep.finalFramePending) return;
+			const auto& tiles = layer->tiles;
+			const bool final = !hidden && std::any_of(tiles.begin(), tiles.end(),
+				[](const LayerTile& t) { return t.visible && t.debug.finalFrame; });
+			if (!final) return;
+			if (diagnostics.enabled) ++diagnostics.sleepFrames;
+			layer->sleep.sleeping = true;
+			layer->sleep.finalFramePending = false;
+		}
 		std::array<CommittedLayer, order.size()> committed_;
 		std::uint64_t sequence_ = 0, rejections_ = 0;
 		bool retry_ = false;

@@ -132,6 +132,8 @@
 	<ClCompile Include="..\Inkeys\Inkeys\UI\Bar\Bar.Metrics.cppm" />
 	<ClCompile Include="..\Inkeys\Inkeys\UI\Bar\Bar.SurfaceLayout.cppm" />
     <ClCompile Include="..\Inkeys\Inkeys\UI\UI3\UI3.FramePacing.cppm" />
+    <ClCompile Include="..\Inkeys\Inkeys\UI\UI3\UI3.SurfaceCapacity.cppm" />
+    <ClCompile Include="..\Inkeys\Inkeys\UI\UI3\UI3.AnimationRange.cppm" />
     <ClCompile Include="..\Inkeys\Inkeys\UI\UI3\UI3.DragSession.cppm" />
 	<ClCompile Include="..\Inkeys\Inkeys\UI\Bar\Bar.ToggleClickCoalescer.cppm" />
 	<ClCompile Include="..\Inkeys\Inkeys\UI\Bar\Bar.Atomic.cppm" />

@@ -48,6 +48,8 @@ UI3 基础模块的命名空间统一为 `Inkeys::UI::UI3`。文件名 `UI3.<Nam
 | `Inkeys.UI.UI3.ListLayout` | 列表排布算法（Main / GroupedGrid / SingleRow） |
 | `Inkeys.UI.UI3.PanelStack` | 面板范围、命中几何、叠层与输入归属裁决 |
 | `Inkeys.UI.UI3.WakeSignal`、`Inkeys.UI.UI3.FramePacing` | 唤醒信号；帧节拍与动画时钟 |
+| `Inkeys.UI.UI3.AnimationRange` | 动画取值范围预测：`UiScalarRange`、`UiResolveAnimationRange`（当前→目标含中点关键帧的曲线极值）、`UiResolveAnimatedRect`、`UiPredictRange(value)`；桌面与白板宿主主栏的包络预测共用（`Bar.WindowGeometry` 保留原名别名） |
+| `Inkeys.UI.UI3.SurfaceCapacity` | 表面容量策略 `ResolveSurfaceCapacity`（`Fit`／`Dynamic`／`Viewport`，两轴独立、16 px 步长、1.25 倍余量、设备上限截断）与 `SurfaceCapacityMaxExtent(featureLevel)`；Draw3 层块容量的唯一来源 |
 | `Inkeys.UI.UI3.DragSession` | 通用拖放状态机（阈值、接触 ID、点击/放下/取消），不依赖主栏与 ImGui（合同见 `settings-component-editor.md`） |
 | `Inkeys.UI.UI3.PresentationProbe` | 有限场景观察协议（`Ui3Finite*`、`Ui3Svg*`） |
 | `Inkeys.UI.Bar.PanelLayoutModel` | Bar 产品层独立模块，定义属性面板列表、默认顺序、排列校验与页内移动 |

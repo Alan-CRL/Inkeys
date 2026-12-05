@@ -539,6 +539,7 @@ Correct：`解析墨迹 → 同一渲染目标上按同一视口垫背景栈（�
 - 状态变化批次（解冻首批、样式变化、面板收起、右翻页撤下、菜单变化）设 `withdrawingHit`，不受普通光栅预算延后；其余连续动画按预算与 50 ms 保底推进。
 - 渲染图由绘制线程独占；交互 worker 只发布不可变 CPU 快照，绘制线程在锁外光栅化。
 - 受理后用 `ExternalNextDue()` 与两侧翻页的下一期限写入控件层时钟；都没有期限时层休眠。
+- 块容量：主栏块按桌面主栏视口规则（`CapacityPolicy::Viewport`）——外部帧在测量前先 `SyncMainBarPanelInheritance`，再调用与桌面共用的 `PredictMainBarAnimationEnvelope(..., desktop = nullptr)`，`HostedBarFrame::reserve` = `bounds` ∪ 预测包络（仅动画中），`animating` = 活动且非 settle；宿主把 `reserve` 的尺寸写入 `capacityReserve`，动画中只扩，末帧贴合 `bounds`。翻页块用 `Dynamic`。
 
 #### 3.2 命中只在整批受理时发布
 

@@ -297,9 +297,6 @@ export namespace Inkeys::Drawing::Draw3
 	// 计算包含 1px AA 和 shader quad padding 的画布内脏区。
 	RECT DrawingCursorVisualBounds(const DrawingCursorVisual& visual,
 		int canvasWidth, int canvasHeight) noexcept;
-	// 以单个橡皮的烘焙档和当前可见范围确定层块容量。
-	SIZE ResolveEraserCursorLayerCapacity(const DrawingCursorAppearance& appearance,
-		SIZE visibleExtent, SIZE current = {}) noexcept;
 	bool AreDrawingCursorVisualsEquivalent(
 		const DrawingCursorVisual& left, const DrawingCursorVisual& right) noexcept;
 }

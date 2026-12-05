@@ -2422,6 +2422,23 @@ private:
 	std::optional<Inkeys::UI::Bar::BarWindowPresentationTransaction> directDragTransaction;
 };
 
+// 主栏动画包络：active 表示本帧仍有动画需要预留；predicted 为布局像素中的预测外框（含当前内容）。
+struct BarAnimationEnvelope
+{
+	bool active = false;
+	RECT predicted{};
+	POINT anchorMin{}, anchorMax{};
+};
+// 只属于桌面主栏窗口的包络输入：吸附目标指示器、底栏弹性外扩与固定拖动／松手表面。
+struct BarDesktopEnvelopeExtras
+{
+	RECT dockTargetIndicatorEnvelope{};
+	double maximumIndicatorScale = 0.0;
+	bool reserveBottomDockVisual = false;
+	double horizontalDockOutsetDip = 0.0, verticalDockOutsetDip = 0.0;
+	bool fixedReleaseGeometry = false;
+};
+
 // 渲染线程的阶段协调器仅在当前 module 内可见，不扩大 BarUISetClass 的公开接口。
 class BarRenderLoopCoordinator
 {
@@ -2492,6 +2509,10 @@ private:
 	BarRenderLoopStageResult CalculateDirtyAndDrawPresent(
 		BarRenderLoopState& state, const BarRenderFrameSnapshot& frame,
 		const Inkeys::UI::RenderPipeline::FrameContext& context);
+	BarAnimationEnvelope PredictMainBarAnimationEnvelope(
+		BarRenderLoopState& state, const BarRenderFrameSnapshot& frame, double frameZoom, POINT frameAnchor,
+		const RECT& currentContentBounds, const RECT& layoutBounds, const BarDesktopEnvelopeExtras* desktop);
+	void SyncMainBarPanelInheritance(BarRenderLoopState& state);
 	// 主栏内容绘制入口：只使用传入的绘制器、设备上下文、坐标映射与本帧内容状态；
 	// 不读取窗口、帧目标或屏幕信息。帧的开始、结束与提交由宿主（帧事务）负责。
 	void DrawMainBarContent(BarRenderLoopState& state, UIRendering& contentRenderer,
@@ -7548,6 +7569,8 @@ Inkeys::UI::RenderPipeline::FrameResult BarRenderLoopCoordinator::RenderExternal
 	hostedIdleFrame_ = hosted && (!active || frame.settleAnimations);
 	if (hosted)
 	{
+		// 与桌面一致：面板继承在测量与包络预测前同步到本帧坐标。
+		SyncMainBarPanelInheritance(state);
 		// 先测量同轮已推进的渲染图。布局平移整组，所有面板沿用相对本体的姿态。
 		const auto& body = *state.shapeMap.at(BarUISetShapeEnum::MainBar);
 		// D10 对齐描边外沿。纹理的柔光、阴影及抗锯齿留白只进入块外框。
@@ -7580,6 +7603,14 @@ Inkeys::UI::RenderPipeline::FrameResult BarRenderLoopCoordinator::RenderExternal
 			owner_.eraserAttribute.Bounds(), owner_.constructionPrompt.Bounds(), state.hoverHintBounds})
 			UnionBarWindowRect(bounds, item);
 		hosted->bounds = bounds;
+		{
+			// 与桌面主栏同一份活动判定与预测包络；宿主不吸附、不拖动，没有桌面专用输入。
+			const RECT layout{ 0, 0, static_cast<LONG>(state.barWindow.w), static_cast<LONG>(state.barWindow.h) };
+			const auto envelope = PredictMainBarAnimationEnvelope(state, frame, frame.zoom, {}, bounds, layout, nullptr);
+			hosted->animating = envelope.active && !frame.settleAnimations;
+			hosted->reserve = bounds;
+			if (hosted->animating) UnionBarWindowRect(hosted->reserve, envelope.predicted);
+		}
 		hosted->finalFrame = frame.settleAnimations || finalFrame || (!active && !externalRetry_);
 		hosted->panelMask = ExternalSnapshotPanelMask(inputs->interaction);
 		externalBlock_ = bounds;
@@ -7779,6 +7810,559 @@ void BarRenderLoopCoordinator::ReplayMainBarContent(BarRenderLoopState& state,
 	contentReplay_(replay);
 }
 
+// 主栏活动判定与动画包络预测：桌面与白板宿主共用一份元素清单。桌面专用的吸附、指示器与拖动表面由 desktop 给出，宿主传空。
+BarAnimationEnvelope BarRenderLoopCoordinator::PredictMainBarAnimationEnvelope(
+	BarRenderLoopState& state, const BarRenderFrameSnapshot& frame, double frameZoom, POINT frameAnchor,
+	const RECT& currentContentBounds, const RECT& layoutBounds, const BarDesktopEnvelopeExtras* desktop)
+{
+	const auto& stateMode = state.stateModeSnapshot;
+	auto ValueRange = [](const auto& value) { return UiPredictRange(value); };
+	auto mainButton = state.superellipseMap[BarUISetSuperellipseEnum::MainButton];
+	auto mainBar = state.shapeMap[BarUISetShapeEnum::MainBar];
+	auto drawButton = state.barButtonSet.preset[static_cast<int>(BarButtonPresetEnum::Draw)];
+	auto drawAttribute = state.shapeMap[BarUISetShapeEnum::DrawAttributeBar];
+	auto geometryButton = state.barButtonSet.preset[static_cast<int>(BarButtonPresetEnum::Geometry)];
+	auto geometryAttribute = state.shapeMap[BarUISetShapeEnum::GeometryAttributeBar];
+	const bool desktopDockVisual = desktop && desktop->reserveBottomDockVisual;
+	const bool reserveThicknessInteractionEnvelope =
+		state.barState.drawAttributeBar.thicknessSliderCapture
+		|| state.barState.drawAttributeBar.thicknessSliderPressed
+		|| state.barState.drawAttributeBar.thicknessSliderDragging
+		|| state.barState.drawAttributeBar.thicknessPreviewDragging
+		|| state.barState.drawAttributeBar.thicknessFineDialDragging
+		|| state.barState.drawAttributeBar.thicknessFineDialPhysicsActive;
+	const auto thicknessReservationMode =
+		ResolveBarThicknessPreviewReservationMode(
+			state.drawAttributeThicknessPreviewPopupTargetVisible,
+			reserveThicknessInteractionEnvelope,
+			!state.drawAttributePenThickness.IsSame(),
+			!state.drawAttributeThicknessSliderNormalized.IsSame(),
+			!state.drawAttributeThicknessPreviewNumberInsideProgress.IsSame());
+	const bool reserveThicknessTargetEnvelope = thicknessReservationMode
+		== BarThicknessPreviewReservationMode::Target;
+	const bool reserveAnimationEnvelope =
+		state.displayTransitionActive || state.taskbarDockAnimationActive || state.whiteboardDockAnimationActive
+		|| state.mainBarBatch.timeline.IsActive()
+		|| state.drawAttributeTimeline.IsActive()
+		|| state.geometryAttributeTimeline.IsActive()
+		|| owner_.constructionPrompt.Changed()
+		|| owner_.geometryAttribute.Changed()
+		|| owner_.eraserAttribute.Changed()
+		|| owner_.recallAttribute.Changed()
+		|| owner_.statusIndicator.Changed()
+		|| !state.morePanelProgress.IsSame()
+		|| !state.drawAttributeLaserShellProgress.IsSame()
+		|| !state.drawAttributeLaserOuterThickness.IsSame()
+		|| !state.drawAttributeLaserCoreThickness.IsSame()
+		|| !state.drawAttributeLaserCoreWhiteMix.IsSame()
+		|| !state.drawAttributeThicknessPresetNumberProgress.IsSame()
+		|| std::any_of(
+			state.drawAttributePenTypeExtensionProgress.begin(),
+			state.drawAttributePenTypeExtensionProgress.end(),
+			[](UiValueClass& value) { return !value.IsSame(); })
+		|| std::any_of(
+			state.drawAttributeThicknessPresetCircleDiameter.begin(),
+			state.drawAttributeThicknessPresetCircleDiameter.end(),
+			[](UiValueClass& value) { return !value.IsSame(); })
+		|| !state.drawAttributeThicknessPreviewPopupProgress.IsSame()
+		|| !state.drawAttributeThicknessPreviewPopupRetargetProgress.IsSame()
+		|| !state.drawAttributeThicknessFineDialProgress.IsSame()
+		|| !state.drawAttributeAnnotationPopupProgress.IsSame()
+		|| !state.drawAttributeOverflowPopupProgress.IsSame()
+		|| !state.drawAttributePenTypeMenuProgress.IsSame()
+		|| owner_.colorPicker.Active()
+		|| !state.bottomDockTargetIndicatorProgress.IsSame()
+		|| reserveThicknessInteractionEnvelope
+		|| reserveThicknessTargetEnvelope
+		|| desktopDockVisual;
+	RECT predictedEnvelope{};
+	POINT minimumCapacityAnchor = frameAnchor, maximumCapacityAnchor = frameAnchor;
+	if (reserveAnimationEnvelope)
+	{
+		// 只传播实际动画段的 Back 极值，禁止把绝对坐标或整张 capacity 放大。
+		auto AddRanges = [](BarWindowScalarRange left,
+			BarWindowScalarRange right)
+			{
+				return BarWindowScalarRange{
+					left.minimum + right.minimum,
+					left.maximum + right.maximum };
+			};
+		auto SubtractHalfRange = [](BarWindowScalarRange center,
+			BarWindowScalarRange size)
+			{
+				return BarWindowScalarRange{
+					center.minimum - size.maximum / 2.0,
+					center.maximum - size.minimum / 2.0 };
+			};
+		struct PredictedVisualExtent
+		{
+			bool visible = false;
+			LONG outset = 0;
+		};
+		auto VisualExtent = [&](const auto& root)
+			{
+				const bool enabled = root->enable.val || root->enable.tar;
+				const double objectOpacity = ValueRange(root->pct).maximum;
+				double baseFrameOpacity = root->framePct.has_value()
+					? ValueRange(root->framePct.value()).maximum
+					: objectOpacity;
+				double lightOpacity = baseFrameOpacity;
+				if (root->frameLightOpacitySource
+					== UiFrameLightOpacitySourceEnum::ObjectPct)
+					lightOpacity = objectOpacity;
+				if constexpr (requires { root->frameLightPct; })
+					if (root->frameLightPct.has_value())
+						lightOpacity = ValueRange(
+							root->frameLightPct.value()).maximum;
+				const bool hasPossibleLightSource = BarUiEdgeLightingEnabled
+					&& (root->framePrimaryLightEnabled
+						|| (BarUiDynamicEdgeLightingEnabled
+							&& root->frameCursorLightIntensityScale > 0.0));
+				const bool pointLightFrame = root->frame.has_value()
+					&& root->frameRendering == UiFrameRenderingEnum::PointLight;
+				const bool visibleFrame = root->frame.has_value()
+					&& (baseFrameOpacity > 0.0
+						|| (pointLightFrame && lightOpacity > 0.0
+							&& hasPossibleLightSource));
+				double frameWidth = visibleFrame
+					? (root->ft.has_value()
+						? max(0.0, ValueRange(root->ft.value()).maximum)
+						: 4.0)
+					: 0.0;
+				const bool pointLightVisible = pointLightFrame
+					&& frameWidth > 0.0 && lightOpacity > 0.0
+					&& hasPossibleLightSource;
+				if (pointLightVisible)
+					frameWidth += RenderingAttribute::pointLightDiffuseExtraWidth;
+				if (root->themeSurface)
+					frameWidth = max(frameWidth, ThemeMaterial::SurfaceShadowOutsetDip);
+				const bool visible = enabled
+					&& ((root->fill.has_value() && objectOpacity > 0.0)
+						|| visibleFrame);
+				return PredictedVisualExtent{
+					visible,
+					visible ? static_cast<LONG>(ceil(frameWidth * frameZoom))
+						+ RenderingAttribute::dirtyAntialiasPadding : 0 };
+			};
+		auto AddRoot = [&](BarWindowScalarRange centerX,
+			BarWindowScalarRange centerY, const auto& root)
+			{
+				const PredictedVisualExtent extent = VisualExtent(root);
+				if (!extent.visible) return;
+				const RECT rootEnvelope = ResolveBarWindowAnimatedRect(
+					centerX, centerY, ValueRange(root->w), ValueRange(root->h),
+					frameZoom, extent.outset);
+				UnionBarWindowRect(predictedEnvelope, rootEnvelope);
+			};
+
+		BarWindowScalarRange mainButtonX = ValueRange(mainButton->x);
+		const auto mainButtonY = ValueRange(mainButton->y);
+		const auto mainBarOffsetX = ValueRange(mainBar->x);
+		const auto mainBarWidth = ValueRange(mainBar->w);
+		// 居中吸底且主按钮宽、主栏偏移/宽与描边同相推进时的同姿态极值；无效时沿用独立区间。
+		BarBottomDockCenteredPoseRange centeredPoseRange{};
+		if (desktop && ShouldDeriveBarBottomDockCenteredRoot(
+			state.bottomDockFrameMode == BarBottomDockMode::BottomDocked,
+			state.bottomDockFrameCenterMode,
+			state.bottomDockFrameCenterPhase,
+			frame.bottomDockDragActive, !state.barState.fold,
+			false, state.workspaceEntryRootTween, state.displayTransitionActive, state.whiteboardDockAnimationActive))
+		{
+			const auto mainButtonWidth = ValueRange(mainButton->w);
+			const auto mainButtonStroke = mainButton->ft.has_value()
+				? ValueRange(mainButton->ft.value())
+				: BarWindowScalarRange{};
+			const auto mainBarStroke = mainBar->ft.has_value()
+				? ValueRange(mainBar->ft.value())
+				: BarWindowScalarRange{};
+			const double monitorCenterLocalDip = (
+				ResolveBarBottomDockMonitorCenterScreenX(
+					state.activeMonitorBounds)
+					- state.monitorOrigin.x
+					- frame.bottomDockTransitionTranslation.x)
+				/ max(0.000001, frameZoom);
+			const auto centeredRootRange =
+				ResolveBarBottomDockCenteredRootRange(
+					monitorCenterLocalDip,
+					max(0.0, mainButtonWidth.minimum
+						+ mainButtonStroke.minimum),
+					max(0.0, mainButtonWidth.maximum
+						+ mainButtonStroke.maximum),
+					mainBarOffsetX.minimum, mainBarOffsetX.maximum,
+					max(0.0, mainBarWidth.minimum
+						+ mainBarStroke.minimum),
+					max(0.0, mainBarWidth.maximum
+						+ mainBarStroke.maximum));
+			// 用主栏完整动画 range 反推根节点范围，提前覆盖收缩时的水平位移。
+			if (centeredRootRange.valid)
+				mainButtonX = {
+					centeredRootRange.minimumDip,
+					centeredRootRange.maximumDip };
+			// 布局一次 SetTar 让主栏偏移与宽同批次同曲线推进：主栏变宽时根节点反向移动、主栏中心不动。
+			// 上面的独立区间会把不可能同时出现的极值拼起来（实机居中展开时多出约 340 px），
+			// 同相时改按共同进度逐姿态求实际极值；带中点关键帧（换边）或不同相时保留独立区间。
+			{
+				const UiValueClass* tracked[] = { &mainButton->w,
+					mainButton->ft.has_value() ? &mainButton->ft.value() : nullptr,
+					&mainBar->x, &mainBar->w,
+					mainBar->ft.has_value() ? &mainBar->ft.value() : nullptr };
+				const UiValueClass* lead = nullptr;
+				// 只有本帧推进阶段实际按居中摆放了根节点（弹簧未收敛等情况下根不由宽度推导）才收紧。
+				bool samePhase = state.bottomDockCenteredRootApplied;
+				for (const UiValueClass* value : tracked)
+				{
+					if (!value) continue;
+					if (value->hasMiddleV) { samePhase = false; break; }
+					if (static_cast<double>(value->val) == static_cast<double>(value->tar)) continue; // 与 ValueRange 一致：已到终点视为静止
+					if (!lead) { lead = value; continue; }
+					if (static_cast<UiCurveEnum>(value->activeCurve) != static_cast<UiCurveEnum>(lead->activeCurve)
+						|| static_cast<double>(value->progress) != static_cast<double>(lead->progress)
+						|| static_cast<double>(value->dur) != static_cast<double>(lead->dur)
+						|| static_cast<double>(value->timelineStartProgress) != static_cast<double>(lead->timelineStartProgress)
+						|| static_cast<bool>(value->continueTimelinePhase) != static_cast<bool>(lead->continueTimelinePhase))
+					{
+						samePhase = false;
+						break;
+					}
+				}
+				// 实际摆放把描边钳到 0 以上（w + max(0, ft)）；描边为负或正在推进（Back 过冲可能穿过 0）时，
+				// 线性轨道与摆放不一致，回退独立区间。
+				for (const UiValueClass* stroke : { tracked[1], tracked[4] })
+					if (stroke && (static_cast<double>(stroke->val) < 0.0
+						|| static_cast<double>(stroke->val) != static_cast<double>(stroke->tar) || stroke->hasMiddleV))
+						samePhase = false;
+				if (samePhase)
+				{
+					auto Track = [](const UiValueClass* value)
+						{
+							if (!value) return BarBottomDockCenteredPoseTrack{};
+							const double current = value->val, target = value->tar;
+							if (current == target) return BarBottomDockCenteredPoseTrack{ current, current };
+							return BarBottomDockCenteredPoseTrack{ static_cast<double>(value->startV), target };
+						};
+					auto Sum = [](BarBottomDockCenteredPoseTrack a, BarBottomDockCenteredPoseTrack b)
+						{
+							return BarBottomDockCenteredPoseTrack{ a.start + b.start, a.target + b.target };
+						};
+					const auto curve = lead ? UiGetCurveExtrema(static_cast<UiCurveEnum>(lead->activeCurve)) : UiCurveExtremaClass{ 0.0, 0.0 };
+					centeredPoseRange = ResolveBarBottomDockCenteredPoseRange(monitorCenterLocalDip,
+						Sum(Track(&mainButton->w), Track(tracked[1])), Track(&mainBar->x),
+						Sum(Track(&mainBar->w), Track(tracked[4])), Track(&mainBar->w),
+						(std::min)(0.0, curve.minimum), (std::max)(lead ? 1.0 : 0.0, curve.maximum));
+					if (centeredPoseRange.valid)
+						mainButtonX = { centeredPoseRange.rootMinimumDip, centeredPoseRange.rootMaximumDip };
+				}
+			}
+		}
+		// Y由displayCenterY逐帧SetDirect派生，预约其完整已知段而不是当前采样。
+		const auto displayAnchorY = ValueRange(state.displayCenterY);
+		minimumCapacityAnchor.y = static_cast<LONG>(floor(min(mainButtonY.minimum * frameZoom, displayAnchorY.minimum)));
+		maximumCapacityAnchor.y = static_cast<LONG>(ceil(max(mainButtonY.maximum * frameZoom, displayAnchorY.maximum)));
+		AddRoot(mainButtonX, mainButtonY, mainButton);
+		// 同相居中时主栏中心与左缘直接取同姿态极值，不再把根与偏移、中心与半宽当独立区间相加。
+		const auto mainBarX = centeredPoseRange.valid
+			? BarWindowScalarRange{ centeredPoseRange.barCenterMinimumDip, centeredPoseRange.barCenterMaximumDip }
+			: AddRanges(mainButtonX, mainBarOffsetX);
+		const auto mainBarY = AddRanges(mainButtonY, ValueRange(mainBar->y));
+		AddRoot(mainBarX, mainBarY, mainBar);
+
+		const auto mainBarLeft = centeredPoseRange.valid
+			? BarWindowScalarRange{ centeredPoseRange.barLeftMinimumDip, centeredPoseRange.barLeftMaximumDip }
+			: SubtractHalfRange(mainBarX, ValueRange(mainBar->w));
+		const auto mainBarTop = SubtractHalfRange(
+			mainBarY, ValueRange(mainBar->h));
+		const auto drawButtonCenterX = AddRanges(
+			mainBarLeft, ValueRange(drawButton->button.x));
+		const auto drawButtonCenterY = AddRanges(
+			mainBarTop, ValueRange(drawButton->button.y));
+		AddRoot(AddRanges(drawButtonCenterX, ValueRange(drawAttribute->x)),
+			AddRanges(drawButtonCenterY, ValueRange(drawAttribute->y)),
+			drawAttribute);
+		const auto geometryButtonCenterX = AddRanges(
+			mainBarLeft, ValueRange(geometryButton->button.x));
+		const auto geometryButtonCenterY = AddRanges(
+			mainBarTop, ValueRange(geometryButton->button.y));
+		AddRoot(AddRanges(geometryButtonCenterX, ValueRange(geometryAttribute->x)),
+			AddRanges(geometryButtonCenterY, ValueRange(geometryAttribute->y)),
+			geometryAttribute);
+
+		// 根 Surface 之外的 Popup/More 也必须在首次可见帧前预留目标外框。
+		auto AddInheritedVisual = [&](const shared_ptr<UiShapeClass>& visual,
+			BarWindowScalarRange parentX, BarWindowScalarRange parentY,
+			double parentCurrentX, double parentCurrentY)
+			{
+				if (!visual || (!visual->enable.val && !visual->enable.tar)
+					|| (visual->pct.val <= 0.0 && visual->pct.tar <= 0.0
+						&& (!visual->frameLightPct.has_value()
+							|| (visual->frameLightPct->val <= 0.0
+								&& visual->frameLightPct->tar <= 0.0)))) return;
+				const double currentCenterX = visual->inhX + visual->w.val / 2.0;
+				const double currentCenterY = visual->inhY + visual->h.val / 2.0;
+				auto childX = ValueRange(visual->x);
+				auto childY = ValueRange(visual->y);
+				childX.minimum -= visual->x.val;
+				childX.maximum -= visual->x.val;
+				childY.minimum -= visual->y.val;
+				childY.maximum -= visual->y.val;
+				parentX.minimum -= parentCurrentX;
+				parentX.maximum -= parentCurrentX;
+				parentY.minimum -= parentCurrentY;
+				parentY.maximum -= parentCurrentY;
+				AddRoot(AddRanges({ currentCenterX, currentCenterX },
+					AddRanges(parentX, childX)),
+					AddRanges({ currentCenterY, currentCenterY },
+						AddRanges(parentY, childY)), visual);
+			};
+		const double drawAttributeCurrentCenterX =
+			drawAttribute->inhX + drawAttribute->w.val / 2.0;
+		const double drawAttributeCurrentCenterY =
+			drawAttribute->inhY + drawAttribute->h.val / 2.0;
+		const auto drawAttributeCenterX = AddRanges(
+			drawButtonCenterX, ValueRange(drawAttribute->x));
+		const auto drawAttributeCenterY = AddRanges(
+			drawButtonCenterY, ValueRange(drawAttribute->y));
+		for (BarUISetShapeEnum visual : {
+			BarUISetShapeEnum::DrawAttributeBar_ThicknessPreviewPopupSurface,
+			BarUISetShapeEnum::DrawAttributeBar_ThicknessPreviewPopupCircle,
+			BarUISetShapeEnum::DrawAttributeBar_ThicknessAnnotationPopup,
+			BarUISetShapeEnum::DrawAttributeBar_ThicknessOverflowPopup,
+			BarUISetShapeEnum::DrawAttributeBar_PenTypeMenu })
+			AddInheritedVisual(state.shapeMap[visual],
+				drawAttributeCenterX, drawAttributeCenterY,
+				drawAttributeCurrentCenterX, drawAttributeCurrentCenterY);
+		for (auto part : {ColorPickerPart::Panel, ColorPickerPart::Preview, ColorPickerPart::HoldHint})
+			AddInheritedVisual(owner_.colorPicker.Shape(part), drawAttributeCenterX, drawAttributeCenterY, drawAttributeCurrentCenterX, drawAttributeCurrentCenterY);
+		if (thicknessReservationMode
+			!= BarThicknessPreviewReservationMode::None)
+		{
+			const auto range = GetBarThicknessSliderRange(
+				frame.penMode, state.barStyle.dpiZoom, stateMode);
+			const auto sliderThumb = state.shapeMap[
+				BarUISetShapeEnum::DrawAttributeBar_ThicknessSliderThumb];
+			const auto popupSurface = state.shapeMap[
+				BarUISetShapeEnum::DrawAttributeBar_ThicknessPreviewPopupSurface];
+			if (range.supported && sliderThumb && popupSurface)
+			{
+				auto panel = state.shapeMap[BarUISetShapeEnum::DrawAttributeBar];
+				auto region = state.shapeMap[
+					BarUISetShapeEnum::DrawAttributeBar_ThicknessSelect];
+				auto adjust = state.shapeMap[
+					BarUISetShapeEnum::DrawAttributeBar_ThicknessAdjust];
+				const auto regionInherit = region->Inherit(
+					UiInheritEnum::TopLeft, *panel);
+				const auto adjustInherit = adjust->Inherit(
+					UiInheritEnum::TopLeft, *panel);
+				const auto geometry = CalculateBarThicknessPreviewGeometry(
+					*panel, *region, regionInherit, *adjust, adjustInherit);
+				if (geometry.valid)
+				{
+					// 连续手势预留完整量程；快捷粗细和切笔只预留已知动画范围。
+					const double maximumThickness = reserveThicknessInteractionEnvelope
+						? static_cast<double>(range.max)
+						: max(0.0, ValueRange(
+							state.drawAttributePenThickness).maximum);
+					const auto measuredThicknessText = Inkeys::UI::Bar::Detail::FormatWidthDipNumber(
+						maximumThickness);
+					if (state.drawAttributeThicknessEnvelopeMeasuredText != measuredThicknessText)
+					{
+						// 缓存按实际整数文字更新，合法大值不能共用旧测量键。
+						state.drawAttributeThicknessEnvelopeMeasuredText = measuredThicknessText;
+						state.drawAttributeThicknessEnvelopeMeasuredSize =
+							state.spec.MeasureText(measuredThicknessText,
+								BarThicknessPreviewNumberFontSize,
+								DWRITE_FONT_WEIGHT_BOLD);
+					}
+					const D2D1_SIZE_F maximumTextSize =
+						state.drawAttributeThicknessEnvelopeMeasuredSize;
+					const double circleDiameter = maximumThickness
+						* Inkeys::Business::PenWidth::SystemScale(stateMode.penWidthContext)
+						/ max(0.000001, static_cast<double>(frameZoom));
+					const double textWidth = max(1.0,
+						static_cast<double>(maximumTextSize.width));
+					const double textHeight = max(1.0,
+						static_cast<double>(maximumTextSize.height));
+					const double popupHeight = max(circleDiameter, textHeight)
+						+ BarThicknessPreviewPopupPadding * 2.0;
+					const double anchorY = ResolveThicknessSliderCenterY(
+						state, geometry);
+					const double outsideNumberWidth = circleDiameter
+						+ BarThicknessPreviewNumberGap + textWidth;
+					// 最大值刚出现时数字仍可能位于圆外，完整会话必须覆盖该过渡帧。
+					const double popupWidth = max(circleDiameter, outsideNumberWidth)
+						+ BarThicknessPreviewPopupPadding * 2.0;
+					double penTypeSafeRight = numeric_limits<double>::infinity();
+					auto IncludePenTypeLeft = [&](const auto& widget)
+						{
+							if (!widget || widget->w.val <= 0.0
+								|| widget->h.val <= 0.0)
+								return;
+							const auto inherit = widget->Inherit(
+								UiInheritEnum::TopLeft, *panel);
+							penTypeSafeRight = min(penTypeSafeRight,
+								static_cast<double>(inherit.x)
+									- BarThicknessPreviewAvoidGap);
+						};
+					IncludePenTypeLeft(state.shapeMap[
+						BarUISetShapeEnum::DrawAttributeBar_Brush1]);
+					IncludePenTypeLeft(state.shapeMap[
+						BarUISetShapeEnum::DrawAttributeBar_Highlight1]);
+					IncludePenTypeLeft(state.shapeMap[
+						BarUISetShapeEnum::DrawAttributeBar_PenTypeMenu]);
+					if (!isfinite(penTypeSafeRight))
+						penTypeSafeRight = panel->inhX
+							+ BarDrawAttributePenTypeLeft * geometry.panelScale
+							- BarThicknessPreviewAvoidGap;
+					const auto popupCurve = UiGetCurveExtrema(
+						UiCurveEnum::EaseOutBack);
+					double fineTargetCenterX =
+						(geometry.trackLeft + geometry.trackRight) / 2.0;
+					double fineTargetCenterY = panel->inhY
+						+ panel->h.val / 2.0 + geometry.previewSide
+							* (panel->h.val / 2.0
+								+ BarThicknessFineDialPopupPanelGapDip
+									* geometry.panelScale + popupHeight / 2.0);
+					const double logicalWindowWidth = static_cast<double>(
+						state.barWindow.w) / max(0.000001,
+							static_cast<double>(frameZoom));
+					const double logicalWindowHeight = static_cast<double>(
+						state.barWindow.h) / max(0.000001,
+							static_cast<double>(frameZoom));
+					auto ClampPopupCenter = [&](double& centerX, double& centerY)
+						{
+							centerX = clamp(centerX, popupWidth / 2.0,
+								max(popupWidth / 2.0,
+									logicalWindowWidth - popupWidth / 2.0));
+							centerY = clamp(centerY, popupHeight / 2.0,
+								max(popupHeight / 2.0,
+									logicalWindowHeight - popupHeight / 2.0));
+						};
+					const auto extent = VisualExtent(popupSurface);
+					const double maximumPopupScale = reserveThicknessInteractionEnvelope
+						? popupCurve.maximum
+						: max(0.000001, ValueRange(
+							state.drawAttributeThicknessPreviewPopupProgress).maximum);
+					const bool fullPointLightVisible = BarUiEdgeLightingEnabled
+						&& popupSurface->frameRendering
+							== UiFrameRenderingEnum::PointLight
+						&& (popupSurface->framePrimaryLightEnabled
+							|| (BarUiDynamicEdgeLightingEnabled
+								&& popupSurface->frameCursorLightIntensityScale > 0.0));
+					const double fullPopupOutsetDip = max(
+						maximumPopupScale + (fullPointLightVisible
+							? RenderingAttribute::pointLightDiffuseExtraWidth : 0.0),
+						popupSurface->themeSurface ? ThemeMaterial::SurfaceShadowOutsetDip : 0.0);
+					const LONG fullPopupOutset = static_cast<LONG>(ceil(
+						fullPopupOutsetDip * frameZoom)) + RenderingAttribute::dirtyAntialiasPadding;
+					const LONG maximumPopupOutset = max(
+						extent.outset, fullPopupOutset);
+					const double baseThumbDiameter =
+						BarThicknessSliderThumbDiameter * geometry.panelScale;
+					const double thumbTravel = max(0.0,
+						geometry.trackRight - geometry.trackLeft - baseThumbDiameter);
+					const auto normalizedRange = reserveThicknessInteractionEnvelope
+						? BarWindowScalarRange{ 1.0, 1.0 }
+						: ValueRange(state.drawAttributeThicknessSliderNormalized);
+					const auto fineDialRange = reserveThicknessInteractionEnvelope
+						? BarWindowScalarRange{ 0.0, 1.0 }
+						: ValueRange(state.drawAttributeThicknessFineDialProgress);
+					auto AddPopupEnvelope = [&](double normalized,
+						double fineDialProgress)
+						{
+							normalized = clamp(normalized, 0.0, 1.0);
+							fineDialProgress = clamp(fineDialProgress, 0.0, 1.0);
+							const double anchorX = geometry.trackLeft
+								+ baseThumbDiameter / 2.0 + thumbTravel * normalized;
+							double sliderTargetCenterX = min(anchorX,
+								penTypeSafeRight - popupWidth / 2.0);
+							const double safePopupScale = max(
+								0.000001, maximumPopupScale);
+							sliderTargetCenterX = min(sliderTargetCenterX,
+								anchorX + (penTypeSafeRight - anchorX) / safePopupScale
+									- popupWidth / 2.0);
+							double sliderTargetCenterY = anchorY + geometry.previewSide
+								* (baseThumbDiameter / 2.0
+									+ BarThicknessPreviewPopupThumbGap + popupHeight / 2.0);
+							ClampPopupCenter(sliderTargetCenterX, sliderTargetCenterY);
+							double clampedFineCenterX = fineTargetCenterX;
+							double clampedFineCenterY = fineTargetCenterY;
+							ClampPopupCenter(clampedFineCenterX, clampedFineCenterY);
+							const double targetCenterX = sliderTargetCenterX
+								+ (clampedFineCenterX - sliderTargetCenterX)
+									* fineDialProgress;
+							const double targetCenterY = sliderTargetCenterY
+								+ (clampedFineCenterY - sliderTargetCenterY)
+									* fineDialProgress;
+							UnionBarWindowRect(predictedEnvelope,
+								ResolveBarThicknessPreviewEnvelope({
+							anchorX, anchorY, targetCenterX, targetCenterY,
+							circleDiameter, textWidth, textHeight,
+							BarThicknessPreviewPopupPadding,
+							BarThicknessPreviewNumberGap,
+							maximumPopupScale,
+							static_cast<double>(frameZoom), maximumPopupOutset }));
+						};
+					for (double normalized : {
+						normalizedRange.minimum, normalizedRange.maximum })
+						for (double fineDialProgress : {
+							fineDialRange.minimum, fineDialRange.maximum })
+							AddPopupEnvelope(normalized, fineDialProgress);
+				}
+			}
+		}
+		// More 的实际锚点是 More 按钮（栏端），主栏变宽时它相对栏中心移动至多半个宽度变化量；
+		// 同姿态收紧后栏中心几乎不动，这段位移要按宽度区间补回（原独立区间恰好把它包住）。
+		BarWindowScalarRange morePanelParentX = mainBarX;
+		if (centeredPoseRange.valid)
+		{
+			const double halfWidthTravel = (mainBarWidth.maximum - mainBarWidth.minimum) / 2.0;
+			morePanelParentX.minimum -= halfWidthTravel;
+			morePanelParentX.maximum += halfWidthTravel;
+		}
+		AddInheritedVisual(state.shapeMap[BarUISetShapeEnum::MorePanel],
+			morePanelParentX, mainBarY, mainBar->inhX + mainBar->w.val / 2.0,
+			mainBar->inhY + mainBar->h.val / 2.0);
+		if (desktop && desktop->maximumIndicatorScale > 0.000001)
+		{
+			// viewport 与 capacity 使用完全相同的 Back/描边/Gaussian 峰值。
+			UnionBarWindowRect(predictedEnvelope,
+				desktop->dockTargetIndicatorEnvelope);
+		}
+		if (desktopDockVisual)
+		{
+			// 预留普通抓手幅度，并覆盖两轴成功像素捕获初值的完整恢复范围。
+			if (IsBarWindowRectEmpty(predictedEnvelope))
+				predictedEnvelope = currentContentBounds;
+			predictedEnvelope = ResolveBarBottomDockVisualEnvelope(
+				predictedEnvelope, frameZoom, desktop->horizontalDockOutsetDip, desktop->verticalDockOutsetDip);
+		}
+		UnionBarWindowRect(predictedEnvelope, currentContentBounds);
+		// 宿主只取包络尺寸，布局随后整组平移，平移前越出布局范围的部分仍可能可见，不裁剪。
+		if (desktop && !frame.bottomDockDragActive && !desktop->fixedReleaseGeometry)
+			predictedEnvelope = IntersectBarWindowRect(predictedEnvelope, layoutBounds);
+	}
+	return { reserveAnimationEnvelope, predictedEnvelope, minimumCapacityAnchor, maximumCapacityAnchor };
+}
+
+// 绘制属性与图形属性面板的继承在绘制阶段才更新；测量与包络预测前先同步到本帧坐标。
+void BarRenderLoopCoordinator::SyncMainBarPanelInheritance(BarRenderLoopState& state)
+{
+	auto mainBar = state.shapeMap[BarUISetShapeEnum::MainBar];
+	auto drawButton =
+		state.barButtonSet.preset[static_cast<int>(BarButtonPresetEnum::Draw)];
+	drawButton->button.Inherit(
+		UiInheritEnum::CenterFromTopLeft, *mainBar);
+	auto drawAttribute = state.shapeMap[BarUISetShapeEnum::DrawAttributeBar];
+	drawAttribute->Inherit(UiInheritEnum::Center, drawButton->button);
+	auto geometryButton =
+		state.barButtonSet.preset[static_cast<int>(BarButtonPresetEnum::Geometry)];
+	geometryButton->button.Inherit(
+		UiInheritEnum::CenterFromTopLeft, *mainBar);
+	auto geometryAttribute =
+		state.shapeMap[BarUISetShapeEnum::GeometryAttributeBar];
+	geometryAttribute->Inherit(
+		UiInheritEnum::Center, geometryButton->button);
+}
+
 BarRenderLoopStageResult BarRenderLoopCoordinator::CalculateDirtyAndDrawPresent(
 	BarRenderLoopState& state, const BarRenderFrameSnapshot& frame,
 	const Inkeys::UI::RenderPipeline::FrameContext& context)
@@ -7830,16 +8414,7 @@ BarRenderLoopStageResult BarRenderLoopCoordinator::CalculateDirtyAndDrawPresent(
 		const POINT frameAnchor{
 			static_cast<LONG>(lround(static_cast<double>(mainButton->x.val) * frameZoom)),
 			static_cast<LONG>(lround(static_cast<double>(mainButton->y.val) * frameZoom)) };
-		auto ValueRange = [](const auto& value)
-			{
-				const auto first = UiGetCurveExtrema(value.activeCurve);
-				const auto second = UiGetCurveExtrema(value.activeMiddleCurve);
-				return ResolveBarWindowAnimationRange(
-					value.val, value.startV, value.tar,
-					value.hasMiddleV, value.middleV,
-					{ first.minimum, first.maximum },
-					{ second.minimum, second.maximum });
-			};
+		auto ValueRange = [](const auto& value) { return UiPredictRange(value); };
 		// 横向保留原有安全预约；仅对完整曲线极值加固定裕量，不重复放大回弹current。
 		const auto mainBarWidthRange = ValueRange(mainBar->w);
 		double mainBarMaximumWidth = max(state.mainButtonBaseSize, max(abs(mainBarWidthRange.minimum), abs(mainBarWidthRange.maximum)));
@@ -8094,20 +8669,14 @@ BarRenderLoopStageResult BarRenderLoopCoordinator::CalculateDirtyAndDrawPresent(
 		owner_.bottomDockIndicatorPanel.SetCandidate(dockTargetIndicatorBounds,
 			{{static_cast<double>(dockTargetIndicatorHitBounds.left), static_cast<double>(dockTargetIndicatorHitBounds.top),
 				static_cast<double>(dockTargetIndicatorHitBounds.right), static_cast<double>(dockTargetIndicatorHitBounds.bottom)}}, dockTargetIndicatorVisible);
+		SyncMainBarPanelInheritance(state);
 		auto drawButton =
 			state.barButtonSet.preset[static_cast<int>(BarButtonPresetEnum::Draw)];
-		drawButton->button.Inherit(
-			UiInheritEnum::CenterFromTopLeft, *mainBar);
 		auto drawAttribute = state.shapeMap[BarUISetShapeEnum::DrawAttributeBar];
-		drawAttribute->Inherit(UiInheritEnum::Center, drawButton->button);
 		auto geometryButton =
 			state.barButtonSet.preset[static_cast<int>(BarButtonPresetEnum::Geometry)];
-		geometryButton->button.Inherit(
-			UiInheritEnum::CenterFromTopLeft, *mainBar);
 		auto geometryAttribute =
 			state.shapeMap[BarUISetShapeEnum::GeometryAttributeBar];
-		geometryAttribute->Inherit(
-			UiInheritEnum::Center, geometryButton->button);
 		// 这些子视觉在绘制阶段才调用 Inherit，脏区采集前先同步同一屏幕坐标。
 		auto customSwatch = state.shapeMap[
 			BarUISetShapeEnum::DrawAttributeBar_ColorSelect12];
@@ -9078,526 +9647,19 @@ BarRenderLoopStageResult BarRenderLoopCoordinator::CalculateDirtyAndDrawPresent(
 			UnionBarWindowRect(capacityContentBounds,
 				ResolveBarBottomDockCapacityEnvelope(
 					bottomDockElasticBaseBounds, frameZoom, horizontalDockOutsetDip, verticalDockOutsetDip));
-		const bool reserveThicknessInteractionEnvelope =
-			state.barState.drawAttributeBar.thicknessSliderCapture
-			|| state.barState.drawAttributeBar.thicknessSliderPressed
-			|| state.barState.drawAttributeBar.thicknessSliderDragging
-			|| state.barState.drawAttributeBar.thicknessPreviewDragging
-			|| state.barState.drawAttributeBar.thicknessFineDialDragging
-			|| state.barState.drawAttributeBar.thicknessFineDialPhysicsActive;
-		const auto thicknessReservationMode =
-			ResolveBarThicknessPreviewReservationMode(
-				state.drawAttributeThicknessPreviewPopupTargetVisible,
-				reserveThicknessInteractionEnvelope,
-				!state.drawAttributePenThickness.IsSame(),
-				!state.drawAttributeThicknessSliderNormalized.IsSame(),
-				!state.drawAttributeThicknessPreviewNumberInsideProgress.IsSame());
-		const bool reserveThicknessTargetEnvelope = thicknessReservationMode
-			== BarThicknessPreviewReservationMode::Target;
 		const bool reserveBottomDockVisualEnvelope =
 			frame.bottomDockDragActive
 			|| frame.bottomDockRecoveryActive
 			|| state.bottomDockVisualActive;
-		const bool reserveAnimationEnvelope =
-			state.displayTransitionActive || state.taskbarDockAnimationActive || state.whiteboardDockAnimationActive
-			|| state.mainBarBatch.timeline.IsActive()
-			|| state.drawAttributeTimeline.IsActive()
-			|| state.geometryAttributeTimeline.IsActive()
-			|| owner_.constructionPrompt.Changed()
-			|| owner_.geometryAttribute.Changed()
-			|| owner_.eraserAttribute.Changed()
-			|| owner_.recallAttribute.Changed()
-			|| owner_.statusIndicator.Changed()
-			|| !state.morePanelProgress.IsSame()
-			|| !state.drawAttributeLaserShellProgress.IsSame()
-			|| !state.drawAttributeLaserOuterThickness.IsSame()
-			|| !state.drawAttributeLaserCoreThickness.IsSame()
-			|| !state.drawAttributeLaserCoreWhiteMix.IsSame()
-			|| !state.drawAttributeThicknessPresetNumberProgress.IsSame()
-			|| std::any_of(
-				state.drawAttributePenTypeExtensionProgress.begin(),
-				state.drawAttributePenTypeExtensionProgress.end(),
-				[](UiValueClass& value) { return !value.IsSame(); })
-			|| std::any_of(
-				state.drawAttributeThicknessPresetCircleDiameter.begin(),
-				state.drawAttributeThicknessPresetCircleDiameter.end(),
-				[](UiValueClass& value) { return !value.IsSame(); })
-			|| !state.drawAttributeThicknessPreviewPopupProgress.IsSame()
-			|| !state.drawAttributeThicknessPreviewPopupRetargetProgress.IsSame()
-			|| !state.drawAttributeThicknessFineDialProgress.IsSame()
-			|| !state.drawAttributeAnnotationPopupProgress.IsSame()
-			|| !state.drawAttributeOverflowPopupProgress.IsSame()
-			|| !state.drawAttributePenTypeMenuProgress.IsSame()
-			|| owner_.colorPicker.Active()
-			|| !state.bottomDockTargetIndicatorProgress.IsSame()
-			|| reserveThicknessInteractionEnvelope
-			|| reserveThicknessTargetEnvelope
-			|| reserveBottomDockVisualEnvelope;
 		constexpr LONG viewportPadding = 2;
-		RECT predictedEnvelope{};
-		POINT minimumCapacityAnchor = frameAnchor, maximumCapacityAnchor = frameAnchor;
-		if (reserveAnimationEnvelope)
-		{
-			// 只传播实际动画段的 Back 极值，禁止把绝对坐标或整张 capacity 放大。
-			auto AddRanges = [](BarWindowScalarRange left,
-				BarWindowScalarRange right)
-				{
-					return BarWindowScalarRange{
-						left.minimum + right.minimum,
-						left.maximum + right.maximum };
-				};
-			auto SubtractHalfRange = [](BarWindowScalarRange center,
-				BarWindowScalarRange size)
-				{
-					return BarWindowScalarRange{
-						center.minimum - size.maximum / 2.0,
-						center.maximum - size.minimum / 2.0 };
-				};
-			struct PredictedVisualExtent
-			{
-				bool visible = false;
-				LONG outset = 0;
-			};
-			auto VisualExtent = [&](const auto& root)
-				{
-					const bool enabled = root->enable.val || root->enable.tar;
-					const double objectOpacity = ValueRange(root->pct).maximum;
-					double baseFrameOpacity = root->framePct.has_value()
-						? ValueRange(root->framePct.value()).maximum
-						: objectOpacity;
-					double lightOpacity = baseFrameOpacity;
-					if (root->frameLightOpacitySource
-						== UiFrameLightOpacitySourceEnum::ObjectPct)
-						lightOpacity = objectOpacity;
-					if constexpr (requires { root->frameLightPct; })
-						if (root->frameLightPct.has_value())
-							lightOpacity = ValueRange(
-								root->frameLightPct.value()).maximum;
-					const bool hasPossibleLightSource = BarUiEdgeLightingEnabled
-						&& (root->framePrimaryLightEnabled
-							|| (BarUiDynamicEdgeLightingEnabled
-								&& root->frameCursorLightIntensityScale > 0.0));
-					const bool pointLightFrame = root->frame.has_value()
-						&& root->frameRendering == UiFrameRenderingEnum::PointLight;
-					const bool visibleFrame = root->frame.has_value()
-						&& (baseFrameOpacity > 0.0
-							|| (pointLightFrame && lightOpacity > 0.0
-								&& hasPossibleLightSource));
-					double frameWidth = visibleFrame
-						? (root->ft.has_value()
-							? max(0.0, ValueRange(root->ft.value()).maximum)
-							: 4.0)
-						: 0.0;
-					const bool pointLightVisible = pointLightFrame
-						&& frameWidth > 0.0 && lightOpacity > 0.0
-						&& hasPossibleLightSource;
-					if (pointLightVisible)
-						frameWidth += RenderingAttribute::pointLightDiffuseExtraWidth;
-					if (root->themeSurface)
-						frameWidth = max(frameWidth, ThemeMaterial::SurfaceShadowOutsetDip);
-					const bool visible = enabled
-						&& ((root->fill.has_value() && objectOpacity > 0.0)
-							|| visibleFrame);
-					return PredictedVisualExtent{
-						visible,
-						visible ? static_cast<LONG>(ceil(frameWidth * frameZoom))
-							+ RenderingAttribute::dirtyAntialiasPadding : 0 };
-				};
-			auto AddRoot = [&](BarWindowScalarRange centerX,
-				BarWindowScalarRange centerY, const auto& root)
-				{
-					const PredictedVisualExtent extent = VisualExtent(root);
-					if (!extent.visible) return;
-					const RECT rootEnvelope = ResolveBarWindowAnimatedRect(
-						centerX, centerY, ValueRange(root->w), ValueRange(root->h),
-						frameZoom, extent.outset);
-					UnionBarWindowRect(predictedEnvelope, rootEnvelope);
-				};
-
-			BarWindowScalarRange mainButtonX = ValueRange(mainButton->x);
-			const auto mainButtonY = ValueRange(mainButton->y);
-			const auto mainBarOffsetX = ValueRange(mainBar->x);
-			const auto mainBarWidth = ValueRange(mainBar->w);
-			// 居中吸底且主按钮宽、主栏偏移/宽与描边同相推进时的同姿态极值；无效时沿用独立区间。
-			BarBottomDockCenteredPoseRange centeredPoseRange{};
-			if (ShouldDeriveBarBottomDockCenteredRoot(
-				state.bottomDockFrameMode == BarBottomDockMode::BottomDocked,
-				state.bottomDockFrameCenterMode,
-				state.bottomDockFrameCenterPhase,
-				frame.bottomDockDragActive, !state.barState.fold,
-				false, state.workspaceEntryRootTween, state.displayTransitionActive, state.whiteboardDockAnimationActive))
-			{
-				const auto mainButtonWidth = ValueRange(mainButton->w);
-				const auto mainButtonStroke = mainButton->ft.has_value()
-					? ValueRange(mainButton->ft.value())
-					: BarWindowScalarRange{};
-				const auto mainBarStroke = mainBar->ft.has_value()
-					? ValueRange(mainBar->ft.value())
-					: BarWindowScalarRange{};
-				const double monitorCenterLocalDip = (
-					ResolveBarBottomDockMonitorCenterScreenX(
-						state.activeMonitorBounds)
-						- state.monitorOrigin.x
-						- frame.bottomDockTransitionTranslation.x)
-					/ max(0.000001, frameZoom);
-				const auto centeredRootRange =
-					ResolveBarBottomDockCenteredRootRange(
-						monitorCenterLocalDip,
-						max(0.0, mainButtonWidth.minimum
-							+ mainButtonStroke.minimum),
-						max(0.0, mainButtonWidth.maximum
-							+ mainButtonStroke.maximum),
-						mainBarOffsetX.minimum, mainBarOffsetX.maximum,
-						max(0.0, mainBarWidth.minimum
-							+ mainBarStroke.minimum),
-						max(0.0, mainBarWidth.maximum
-							+ mainBarStroke.maximum));
-				// 用主栏完整动画 range 反推根节点范围，提前覆盖收缩时的水平位移。
-				if (centeredRootRange.valid)
-					mainButtonX = {
-						centeredRootRange.minimumDip,
-						centeredRootRange.maximumDip };
-				// 布局一次 SetTar 让主栏偏移与宽同批次同曲线推进：主栏变宽时根节点反向移动、主栏中心不动。
-				// 上面的独立区间会把不可能同时出现的极值拼起来（实机居中展开时多出约 340 px），
-				// 同相时改按共同进度逐姿态求实际极值；带中点关键帧（换边）或不同相时保留独立区间。
-				{
-					const UiValueClass* tracked[] = { &mainButton->w,
-						mainButton->ft.has_value() ? &mainButton->ft.value() : nullptr,
-						&mainBar->x, &mainBar->w,
-						mainBar->ft.has_value() ? &mainBar->ft.value() : nullptr };
-					const UiValueClass* lead = nullptr;
-					// 只有本帧推进阶段实际按居中摆放了根节点（弹簧未收敛等情况下根不由宽度推导）才收紧。
-					bool samePhase = state.bottomDockCenteredRootApplied;
-					for (const UiValueClass* value : tracked)
-					{
-						if (!value) continue;
-						if (value->hasMiddleV) { samePhase = false; break; }
-						if (static_cast<double>(value->val) == static_cast<double>(value->tar)) continue; // 与 ValueRange 一致：已到终点视为静止
-						if (!lead) { lead = value; continue; }
-						if (static_cast<UiCurveEnum>(value->activeCurve) != static_cast<UiCurveEnum>(lead->activeCurve)
-							|| static_cast<double>(value->progress) != static_cast<double>(lead->progress)
-							|| static_cast<double>(value->dur) != static_cast<double>(lead->dur)
-							|| static_cast<double>(value->timelineStartProgress) != static_cast<double>(lead->timelineStartProgress)
-							|| static_cast<bool>(value->continueTimelinePhase) != static_cast<bool>(lead->continueTimelinePhase))
-						{
-							samePhase = false;
-							break;
-						}
-					}
-					// 实际摆放把描边钳到 0 以上（w + max(0, ft)）；描边为负或正在推进（Back 过冲可能穿过 0）时，
-					// 线性轨道与摆放不一致，回退独立区间。
-					for (const UiValueClass* stroke : { tracked[1], tracked[4] })
-						if (stroke && (static_cast<double>(stroke->val) < 0.0
-							|| static_cast<double>(stroke->val) != static_cast<double>(stroke->tar) || stroke->hasMiddleV))
-							samePhase = false;
-					if (samePhase)
-					{
-						auto Track = [](const UiValueClass* value)
-							{
-								if (!value) return BarBottomDockCenteredPoseTrack{};
-								const double current = value->val, target = value->tar;
-								if (current == target) return BarBottomDockCenteredPoseTrack{ current, current };
-								return BarBottomDockCenteredPoseTrack{ static_cast<double>(value->startV), target };
-							};
-						auto Sum = [](BarBottomDockCenteredPoseTrack a, BarBottomDockCenteredPoseTrack b)
-							{
-								return BarBottomDockCenteredPoseTrack{ a.start + b.start, a.target + b.target };
-							};
-						const auto curve = lead ? UiGetCurveExtrema(static_cast<UiCurveEnum>(lead->activeCurve)) : UiCurveExtremaClass{ 0.0, 0.0 };
-						centeredPoseRange = ResolveBarBottomDockCenteredPoseRange(monitorCenterLocalDip,
-							Sum(Track(&mainButton->w), Track(tracked[1])), Track(&mainBar->x),
-							Sum(Track(&mainBar->w), Track(tracked[4])), Track(&mainBar->w),
-							(std::min)(0.0, curve.minimum), (std::max)(lead ? 1.0 : 0.0, curve.maximum));
-						if (centeredPoseRange.valid)
-							mainButtonX = { centeredPoseRange.rootMinimumDip, centeredPoseRange.rootMaximumDip };
-					}
-				}
-			}
-			// Y由displayCenterY逐帧SetDirect派生，预约其完整已知段而不是当前采样。
-			const auto displayAnchorY = ValueRange(state.displayCenterY);
-			minimumCapacityAnchor.y = static_cast<LONG>(floor(min(mainButtonY.minimum * frameZoom, displayAnchorY.minimum)));
-			maximumCapacityAnchor.y = static_cast<LONG>(ceil(max(mainButtonY.maximum * frameZoom, displayAnchorY.maximum)));
-			AddRoot(mainButtonX, mainButtonY, mainButton);
-			// 同相居中时主栏中心与左缘直接取同姿态极值，不再把根与偏移、中心与半宽当独立区间相加。
-			const auto mainBarX = centeredPoseRange.valid
-				? BarWindowScalarRange{ centeredPoseRange.barCenterMinimumDip, centeredPoseRange.barCenterMaximumDip }
-				: AddRanges(mainButtonX, mainBarOffsetX);
-			const auto mainBarY = AddRanges(mainButtonY, ValueRange(mainBar->y));
-			AddRoot(mainBarX, mainBarY, mainBar);
-
-			const auto mainBarLeft = centeredPoseRange.valid
-				? BarWindowScalarRange{ centeredPoseRange.barLeftMinimumDip, centeredPoseRange.barLeftMaximumDip }
-				: SubtractHalfRange(mainBarX, ValueRange(mainBar->w));
-			const auto mainBarTop = SubtractHalfRange(
-				mainBarY, ValueRange(mainBar->h));
-			const auto drawButtonCenterX = AddRanges(
-				mainBarLeft, ValueRange(drawButton->button.x));
-			const auto drawButtonCenterY = AddRanges(
-				mainBarTop, ValueRange(drawButton->button.y));
-			AddRoot(AddRanges(drawButtonCenterX, ValueRange(drawAttribute->x)),
-				AddRanges(drawButtonCenterY, ValueRange(drawAttribute->y)),
-				drawAttribute);
-			const auto geometryButtonCenterX = AddRanges(
-				mainBarLeft, ValueRange(geometryButton->button.x));
-			const auto geometryButtonCenterY = AddRanges(
-				mainBarTop, ValueRange(geometryButton->button.y));
-			AddRoot(AddRanges(geometryButtonCenterX, ValueRange(geometryAttribute->x)),
-				AddRanges(geometryButtonCenterY, ValueRange(geometryAttribute->y)),
-				geometryAttribute);
-
-			// 根 Surface 之外的 Popup/More 也必须在首次可见帧前预留目标外框。
-			auto AddInheritedVisual = [&](const shared_ptr<UiShapeClass>& visual,
-				BarWindowScalarRange parentX, BarWindowScalarRange parentY,
-				double parentCurrentX, double parentCurrentY)
-				{
-					if (!visual || (!visual->enable.val && !visual->enable.tar)
-						|| (visual->pct.val <= 0.0 && visual->pct.tar <= 0.0
-							&& (!visual->frameLightPct.has_value()
-								|| (visual->frameLightPct->val <= 0.0
-									&& visual->frameLightPct->tar <= 0.0)))) return;
-					const double currentCenterX = visual->inhX + visual->w.val / 2.0;
-					const double currentCenterY = visual->inhY + visual->h.val / 2.0;
-					auto childX = ValueRange(visual->x);
-					auto childY = ValueRange(visual->y);
-					childX.minimum -= visual->x.val;
-					childX.maximum -= visual->x.val;
-					childY.minimum -= visual->y.val;
-					childY.maximum -= visual->y.val;
-					parentX.minimum -= parentCurrentX;
-					parentX.maximum -= parentCurrentX;
-					parentY.minimum -= parentCurrentY;
-					parentY.maximum -= parentCurrentY;
-					AddRoot(AddRanges({ currentCenterX, currentCenterX },
-						AddRanges(parentX, childX)),
-						AddRanges({ currentCenterY, currentCenterY },
-							AddRanges(parentY, childY)), visual);
-				};
-			const double drawAttributeCurrentCenterX =
-				drawAttribute->inhX + drawAttribute->w.val / 2.0;
-			const double drawAttributeCurrentCenterY =
-				drawAttribute->inhY + drawAttribute->h.val / 2.0;
-			const auto drawAttributeCenterX = AddRanges(
-				drawButtonCenterX, ValueRange(drawAttribute->x));
-			const auto drawAttributeCenterY = AddRanges(
-				drawButtonCenterY, ValueRange(drawAttribute->y));
-			for (BarUISetShapeEnum visual : {
-				BarUISetShapeEnum::DrawAttributeBar_ThicknessPreviewPopupSurface,
-				BarUISetShapeEnum::DrawAttributeBar_ThicknessPreviewPopupCircle,
-				BarUISetShapeEnum::DrawAttributeBar_ThicknessAnnotationPopup,
-				BarUISetShapeEnum::DrawAttributeBar_ThicknessOverflowPopup,
-				BarUISetShapeEnum::DrawAttributeBar_PenTypeMenu })
-				AddInheritedVisual(state.shapeMap[visual],
-					drawAttributeCenterX, drawAttributeCenterY,
-					drawAttributeCurrentCenterX, drawAttributeCurrentCenterY);
-			for (auto part : {ColorPickerPart::Panel, ColorPickerPart::Preview, ColorPickerPart::HoldHint})
-				AddInheritedVisual(owner_.colorPicker.Shape(part), drawAttributeCenterX, drawAttributeCenterY, drawAttributeCurrentCenterX, drawAttributeCurrentCenterY);
-			if (thicknessReservationMode
-				!= BarThicknessPreviewReservationMode::None)
-			{
-				const auto range = GetBarThicknessSliderRange(
-					frameDrawingState.penMode, state.barStyle.dpiZoom, stateMode);
-				const auto sliderThumb = state.shapeMap[
-					BarUISetShapeEnum::DrawAttributeBar_ThicknessSliderThumb];
-				const auto popupSurface = state.shapeMap[
-					BarUISetShapeEnum::DrawAttributeBar_ThicknessPreviewPopupSurface];
-				if (range.supported && sliderThumb && popupSurface)
-				{
-					auto panel = state.shapeMap[BarUISetShapeEnum::DrawAttributeBar];
-					auto region = state.shapeMap[
-						BarUISetShapeEnum::DrawAttributeBar_ThicknessSelect];
-					auto adjust = state.shapeMap[
-						BarUISetShapeEnum::DrawAttributeBar_ThicknessAdjust];
-					const auto regionInherit = region->Inherit(
-						UiInheritEnum::TopLeft, *panel);
-					const auto adjustInherit = adjust->Inherit(
-						UiInheritEnum::TopLeft, *panel);
-					const auto geometry = CalculateBarThicknessPreviewGeometry(
-						*panel, *region, regionInherit, *adjust, adjustInherit);
-					if (geometry.valid)
-					{
-						// 连续手势预留完整量程；快捷粗细和切笔只预留已知动画范围。
-						const double maximumThickness = reserveThicknessInteractionEnvelope
-							? static_cast<double>(range.max)
-							: max(0.0, ValueRange(
-								state.drawAttributePenThickness).maximum);
-						const auto measuredThicknessText = Inkeys::UI::Bar::Detail::FormatWidthDipNumber(
-							maximumThickness);
-						if (state.drawAttributeThicknessEnvelopeMeasuredText != measuredThicknessText)
-						{
-							// 缓存按实际整数文字更新，合法大值不能共用旧测量键。
-							state.drawAttributeThicknessEnvelopeMeasuredText = measuredThicknessText;
-							state.drawAttributeThicknessEnvelopeMeasuredSize =
-								state.spec.MeasureText(measuredThicknessText,
-									BarThicknessPreviewNumberFontSize,
-									DWRITE_FONT_WEIGHT_BOLD);
-						}
-						const D2D1_SIZE_F maximumTextSize =
-							state.drawAttributeThicknessEnvelopeMeasuredSize;
-						const double circleDiameter = maximumThickness
-							* Inkeys::Business::PenWidth::SystemScale(stateMode.penWidthContext)
-							/ max(0.000001, static_cast<double>(frameZoom));
-						const double textWidth = max(1.0,
-							static_cast<double>(maximumTextSize.width));
-						const double textHeight = max(1.0,
-							static_cast<double>(maximumTextSize.height));
-						const double popupHeight = max(circleDiameter, textHeight)
-							+ BarThicknessPreviewPopupPadding * 2.0;
-						const double anchorY = ResolveThicknessSliderCenterY(
-							state, geometry);
-						const double outsideNumberWidth = circleDiameter
-							+ BarThicknessPreviewNumberGap + textWidth;
-						// 最大值刚出现时数字仍可能位于圆外，完整会话必须覆盖该过渡帧。
-						const double popupWidth = max(circleDiameter, outsideNumberWidth)
-							+ BarThicknessPreviewPopupPadding * 2.0;
-						double penTypeSafeRight = numeric_limits<double>::infinity();
-						auto IncludePenTypeLeft = [&](const auto& widget)
-							{
-								if (!widget || widget->w.val <= 0.0
-									|| widget->h.val <= 0.0)
-									return;
-								const auto inherit = widget->Inherit(
-									UiInheritEnum::TopLeft, *panel);
-								penTypeSafeRight = min(penTypeSafeRight,
-									static_cast<double>(inherit.x)
-										- BarThicknessPreviewAvoidGap);
-							};
-						IncludePenTypeLeft(state.shapeMap[
-							BarUISetShapeEnum::DrawAttributeBar_Brush1]);
-						IncludePenTypeLeft(state.shapeMap[
-							BarUISetShapeEnum::DrawAttributeBar_Highlight1]);
-						IncludePenTypeLeft(state.shapeMap[
-							BarUISetShapeEnum::DrawAttributeBar_PenTypeMenu]);
-						if (!isfinite(penTypeSafeRight))
-							penTypeSafeRight = panel->inhX
-								+ BarDrawAttributePenTypeLeft * geometry.panelScale
-								- BarThicknessPreviewAvoidGap;
-						const auto popupCurve = UiGetCurveExtrema(
-							UiCurveEnum::EaseOutBack);
-						double fineTargetCenterX =
-							(geometry.trackLeft + geometry.trackRight) / 2.0;
-						double fineTargetCenterY = panel->inhY
-							+ panel->h.val / 2.0 + geometry.previewSide
-								* (panel->h.val / 2.0
-									+ BarThicknessFineDialPopupPanelGapDip
-										* geometry.panelScale + popupHeight / 2.0);
-						const double logicalWindowWidth = static_cast<double>(
-							state.barWindow.w) / max(0.000001,
-								static_cast<double>(frameZoom));
-						const double logicalWindowHeight = static_cast<double>(
-							state.barWindow.h) / max(0.000001,
-								static_cast<double>(frameZoom));
-						auto ClampPopupCenter = [&](double& centerX, double& centerY)
-							{
-								centerX = clamp(centerX, popupWidth / 2.0,
-									max(popupWidth / 2.0,
-										logicalWindowWidth - popupWidth / 2.0));
-								centerY = clamp(centerY, popupHeight / 2.0,
-									max(popupHeight / 2.0,
-										logicalWindowHeight - popupHeight / 2.0));
-							};
-						const auto extent = VisualExtent(popupSurface);
-						const double maximumPopupScale = reserveThicknessInteractionEnvelope
-							? popupCurve.maximum
-							: max(0.000001, ValueRange(
-								state.drawAttributeThicknessPreviewPopupProgress).maximum);
-						const bool fullPointLightVisible = BarUiEdgeLightingEnabled
-							&& popupSurface->frameRendering
-								== UiFrameRenderingEnum::PointLight
-							&& (popupSurface->framePrimaryLightEnabled
-								|| (BarUiDynamicEdgeLightingEnabled
-									&& popupSurface->frameCursorLightIntensityScale > 0.0));
-						const double fullPopupOutsetDip = max(
-							maximumPopupScale + (fullPointLightVisible
-								? RenderingAttribute::pointLightDiffuseExtraWidth : 0.0),
-							popupSurface->themeSurface ? ThemeMaterial::SurfaceShadowOutsetDip : 0.0);
-						const LONG fullPopupOutset = static_cast<LONG>(ceil(
-							fullPopupOutsetDip * frameZoom)) + RenderingAttribute::dirtyAntialiasPadding;
-						const LONG maximumPopupOutset = max(
-							extent.outset, fullPopupOutset);
-						const double baseThumbDiameter =
-							BarThicknessSliderThumbDiameter * geometry.panelScale;
-						const double thumbTravel = max(0.0,
-							geometry.trackRight - geometry.trackLeft - baseThumbDiameter);
-						const auto normalizedRange = reserveThicknessInteractionEnvelope
-							? BarWindowScalarRange{ 1.0, 1.0 }
-							: ValueRange(state.drawAttributeThicknessSliderNormalized);
-						const auto fineDialRange = reserveThicknessInteractionEnvelope
-							? BarWindowScalarRange{ 0.0, 1.0 }
-							: ValueRange(state.drawAttributeThicknessFineDialProgress);
-						auto AddPopupEnvelope = [&](double normalized,
-							double fineDialProgress)
-							{
-								normalized = clamp(normalized, 0.0, 1.0);
-								fineDialProgress = clamp(fineDialProgress, 0.0, 1.0);
-								const double anchorX = geometry.trackLeft
-									+ baseThumbDiameter / 2.0 + thumbTravel * normalized;
-								double sliderTargetCenterX = min(anchorX,
-									penTypeSafeRight - popupWidth / 2.0);
-								const double safePopupScale = max(
-									0.000001, maximumPopupScale);
-								sliderTargetCenterX = min(sliderTargetCenterX,
-									anchorX + (penTypeSafeRight - anchorX) / safePopupScale
-										- popupWidth / 2.0);
-								double sliderTargetCenterY = anchorY + geometry.previewSide
-									* (baseThumbDiameter / 2.0
-										+ BarThicknessPreviewPopupThumbGap + popupHeight / 2.0);
-								ClampPopupCenter(sliderTargetCenterX, sliderTargetCenterY);
-								double clampedFineCenterX = fineTargetCenterX;
-								double clampedFineCenterY = fineTargetCenterY;
-								ClampPopupCenter(clampedFineCenterX, clampedFineCenterY);
-								const double targetCenterX = sliderTargetCenterX
-									+ (clampedFineCenterX - sliderTargetCenterX)
-										* fineDialProgress;
-								const double targetCenterY = sliderTargetCenterY
-									+ (clampedFineCenterY - sliderTargetCenterY)
-										* fineDialProgress;
-								UnionBarWindowRect(predictedEnvelope,
-									ResolveBarThicknessPreviewEnvelope({
-								anchorX, anchorY, targetCenterX, targetCenterY,
-								circleDiameter, textWidth, textHeight,
-								BarThicknessPreviewPopupPadding,
-								BarThicknessPreviewNumberGap,
-								maximumPopupScale,
-								static_cast<double>(frameZoom), maximumPopupOutset }));
-							};
-						for (double normalized : {
-							normalizedRange.minimum, normalizedRange.maximum })
-							for (double fineDialProgress : {
-								fineDialRange.minimum, fineDialRange.maximum })
-								AddPopupEnvelope(normalized, fineDialProgress);
-					}
-				}
-			}
-			// More 的实际锚点是 More 按钮（栏端），主栏变宽时它相对栏中心移动至多半个宽度变化量；
-			// 同姿态收紧后栏中心几乎不动，这段位移要按宽度区间补回（原独立区间恰好把它包住）。
-			BarWindowScalarRange morePanelParentX = mainBarX;
-			if (centeredPoseRange.valid)
-			{
-				const double halfWidthTravel = (mainBarWidth.maximum - mainBarWidth.minimum) / 2.0;
-				morePanelParentX.minimum -= halfWidthTravel;
-				morePanelParentX.maximum += halfWidthTravel;
-			}
-			AddInheritedVisual(state.shapeMap[BarUISetShapeEnum::MorePanel],
-				morePanelParentX, mainBarY, mainBar->inhX + mainBar->w.val / 2.0,
-				mainBar->inhY + mainBar->h.val / 2.0);
-			if (maximumIndicatorScale > 0.000001)
-			{
-				// viewport 与 capacity 使用完全相同的 Back/描边/Gaussian 峰值。
-				UnionBarWindowRect(predictedEnvelope,
-					dockTargetIndicatorEnvelopeBounds);
-			}
-			if (reserveBottomDockVisualEnvelope)
-			{
-				// 预留普通抓手幅度，并覆盖两轴成功像素捕获初值的完整恢复范围。
-				if (IsBarWindowRectEmpty(predictedEnvelope))
-					predictedEnvelope = currentContentBounds;
-				predictedEnvelope = ResolveBarBottomDockVisualEnvelope(
-					predictedEnvelope, frameZoom, horizontalDockOutsetDip, verticalDockOutsetDip);
-			}
-			UnionBarWindowRect(predictedEnvelope, currentContentBounds);
-			if (!frame.bottomDockDragActive && !fixedReleaseGeometry)
-				predictedEnvelope = IntersectBarWindowRect(predictedEnvelope, layoutBounds);
-		}
+		// 活动判定与预测包络与白板宿主共用；吸附指示器、底栏弹性与拖动表面只属于桌面。
+		const BarDesktopEnvelopeExtras desktopEnvelope{ dockTargetIndicatorEnvelopeBounds, maximumIndicatorScale,
+			reserveBottomDockVisualEnvelope, horizontalDockOutsetDip, verticalDockOutsetDip, fixedReleaseGeometry };
+		const auto envelope = PredictMainBarAnimationEnvelope(state, frame, frameZoom, frameAnchor,
+			currentContentBounds, layoutBounds, &desktopEnvelope);
+		const bool reserveAnimationEnvelope = envelope.active;
+		RECT predictedEnvelope = envelope.predicted;
+		const POINT minimumCapacityAnchor = envelope.anchorMin, maximumCapacityAnchor = envelope.anchorMax;
 		POINT viewportTranslation{};
 		if (state.committedAnchorInitialized)
 		{

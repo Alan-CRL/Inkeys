@@ -47,40 +47,6 @@ namespace
 		return snapshot;
 	}
 
-	void TestEraserCursorLayerCapacity(int& failures)
-	{
-		DrawingCursorVisual visual;
-		visual.visible = true;
-		visual.x = 200.5f;
-		visual.y = 300.25f;
-		auto& appearance = visual.appearance;
-		appearance.shape = DrawingCursorShape::EraserSprite;
-		appearance.eraserBaseShortSide = 32;
-		const auto capacity = [&](EraserShape shape, float side, SIZE current = SIZE{})
-		{
-			appearance.eraserCursor.shape = shape;
-			appearance.width = side;
-			appearance.height = shape == EraserShape::Rectangle ? side * 1.5f : side;
-			const RECT bounds = DrawingCursorVisualBounds(visual, 4096, 4096);
-			const SIZE visible{bounds.right - bounds.left, bounds.bottom - bounds.top};
-			const SIZE result = ResolveEraserCursorLayerCapacity(appearance, visible, current);
-			if (!Expect(visible.cx > 0 && visible.cy > 0 && result.cx >= visible.cx && result.cy >= visible.cy,
-				"eraser cursor tile covers the clipped AA bounds")) ++failures;
-			return result;
-		};
-		for (const auto shape : {EraserShape::Circle, EraserShape::Rectangle, EraserShape::Square})
-		{
-			const SIZE first = capacity(shape, 32);
-			const SIZE threshold = capacity(shape, 40, first);
-			const SIZE grown = capacity(shape, 40.01f, threshold);
-			const SIZE retained = capacity(shape, 32, grown);
-			if (!Expect(first.cx == 64 && first.cy == (shape == EraserShape::Rectangle ? 128 : 64) &&
-				threshold.cx == first.cx && threshold.cy == first.cy && grown.cx == 128 && grown.cy == 128 &&
-				retained.cx == grown.cx && retained.cy == grown.cy,
-				"eraser cursor capacity follows the 1.25 bucket boundary and preserves the previous allocation")) ++failures;
-		}
-	}
-
 	void TestLiveTaperDevices(int& failures)
 	{
 		for (unsigned mask = 0; mask < 16; ++mask)
@@ -2745,7 +2711,6 @@ int RunDraw3ContactInputTests()
 	TestClosingDiscardLiveness(failures);
 	TestCursorOpacityContracts(failures);
 	TestPerDeviceCursorStyles(failures);
-	TestEraserCursorLayerCapacity(failures);
 	TestCursorPresentation(failures);
 	TestTouchCursorOwnership(failures);
 	TestSystemTouchMoveFilter(failures);

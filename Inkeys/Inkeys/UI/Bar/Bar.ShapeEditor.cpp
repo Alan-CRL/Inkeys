@@ -34,6 +34,7 @@ import :Layout;
 import :Theme;
 import Inkeys.UI.UI3;
 import Inkeys.UI.UI3.FramePacing;
+import Inkeys.UI.UI3.SurfaceCapacity;
 import Inkeys.UI.Bar.EraserAttributeMotion;
 import Inkeys.Drawing.Draw3.drawing_controller;
 import Inkeys.Drawing.Draw3.ink_prediction;
@@ -2830,8 +2831,8 @@ namespace Inkeys::UI::Bar
 				PrepareDeviceGeneration(graphics.d2dGeneration);
 				const RECT bounds = Bounds();
 				const auto prior = bitmap ? bitmap->GetPixelSize() : D2D1_SIZE_U{};
-				const auto capacity = Layers::ResolveLayerCapacity({static_cast<LONG>(prior.width),static_cast<LONG>(prior.height)},
-					{(std::max)(1L,bounds.right-bounds.left),(std::max)(1L,bounds.bottom-bounds.top)}, false);
+				const auto capacity = ResolveSurfaceCapacity({{static_cast<LONG>(prior.width),static_cast<LONG>(prior.height)},
+					{(std::max)(1L,bounds.right-bounds.left),(std::max)(1L,bounds.bottom-bounds.top)}, {}, SurfaceCapacityPolicy::Dynamic});
 				const D2D1_SIZE_U size{static_cast<UINT32>(capacity.cx),static_cast<UINT32>(capacity.cy)};
 				if (prior.width == size.width && prior.height == size.height) return S_OK;
 				const auto properties = D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_TARGET,

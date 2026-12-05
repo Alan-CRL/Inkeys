@@ -8761,11 +8761,17 @@ namespace Inkeys::Drawing::Draw3
 						std::get<DrawingCursorVisual>(previous->content).appearance.shape))
 						tile.capacity = {};
 					const auto bounds = descriptor.bounds;
-					const SIZE extent{bounds.right - bounds.left, bounds.bottom - bounds.top};
+					// 橡皮精灵随触点或笔速、圆点与荧光笔矩形随笔宽变化，容量按画出范围动态扩缩；
+					// 箭头、笔图标、激光尖与调试标记尺寸固定，贴合内容。
+					tile.capacityPolicy = Layers::CapacityPolicy::Fit;
+					if (const auto* cursor = std::get_if<DrawingCursorVisual>(&content);
+						cursor && (cursor->appearance.shape == DrawingCursorShape::Circle ||
+							cursor->appearance.shape == DrawingCursorShape::Rectangle))
+						tile.capacityPolicy = Layers::CapacityPolicy::Dynamic;
 					if (const auto* cursor = std::get_if<DrawingCursorVisual>(&content);
 						cursor && cursor->appearance.shape == DrawingCursorShape::EraserSprite)
 					{
-						tile.capacity = ResolveEraserCursorLayerCapacity(cursor->appearance, extent, tile.capacity);
+						tile.capacityPolicy = Layers::CapacityPolicy::Dynamic;
 						// 另一触点可能升高同外观的共享精灵档。块内尺寸未变时也要重新采样新纹样。
 						repaint |= previous && previous->bakedShortSide != renderer.CachedEraserCursorBakeShortSide(cursor->appearance);
 					}
@@ -15577,6 +15583,47 @@ namespace Inkeys::Drawing::Draw3
 
 	#include "Draw3.ShapeRuntimeTests.inl"
 
+	// 大图形的编辑层只用一块纹理覆盖整个内容包络，每次更新只光栅化一块（场景只绘制一遍）。
+	bool RunShapeEditorSingleTileTest(TransparentPresentationController& presenter,
+		const std::shared_ptr<const ShapeUiSnapshot>& snapshot)
+	{
+		ContactInputCoordinator input;
+		WindowController window;
+		ShapeUiRuntime runtime;
+		runtime.editor.identity = snapshot->identity;
+		runtime.editor.object = snapshot->object;
+		ShapeEditorLayer::ActionQueue actions;
+		auto& scene = presenter.SceneTarget();
+		auto& table = scene.upperLayers;
+		const RECT priorClip = scene.canvasViews.front().clipInTarget;
+		const bool priorDiagnostics = table.diagnostics.enabled;
+		bool ok = false;
+		{
+			ShapeEditorLayer editor(presenter, input, window, runtime, actions, 1000, nullptr);
+			editor.Attach();
+			scene.canvasViews.front().clipInTarget = {0,0,4096,4096};
+			table.diagnostics.enabled = true;
+			auto& slot = table.Ensure(LayerKind::ShapeEditor);
+			const auto painted = [&] { std::uint64_t n = 0; for (auto c : table.diagnostics.unitCost) n += c; return n; };
+			const auto epoch = ShapeEditorLayer::Clock::now();
+			const auto before = painted();
+			editor.Stage(snapshot, false, 40.0, epoch + std::chrono::milliseconds(40));
+			const RECT tile = slot.tiles.empty() ? RECT{} : slot.tiles.front().bounds;
+			ok = slot.tiles.size() == 1 && tile.right - tile.left > 512 && tile.bottom - tile.top > 512 &&
+				presenter.SubmitLayers() == SubmitResult::Accepted && painted() == before + 1 &&
+				presenter.CommittedLayerTiles(LayerKind::ShapeEditor).tiles.size() == 1;
+			if (!ok) std::fprintf(stderr, "[ShapeEditorSingleTile] tiles=%zu bounds=(%ld,%ld,%ld,%ld) painted=%llu\n",
+				slot.tiles.size(), tile.left, tile.top, tile.right, tile.bottom,
+				static_cast<unsigned long long>(painted() - before));
+			editor.SyncCommitted();
+			slot.tiles.clear();
+			ok = presenter.SubmitLayers() == SubmitResult::Accepted && ok;
+		}
+		scene.canvasViews.front().clipInTarget = priorClip;
+		table.diagnostics.enabled = priorDiagnostics;
+		return ok;
+	}
+
 	bool RunSleepingShapeEditorWithdrawalTest(TransparentPresentationController& presenter,
 		const std::shared_ptr<const ShapeUiSnapshot>& snapshot)
 	{
@@ -15627,7 +15674,10 @@ namespace Inkeys::Drawing::Draw3
 		};
 		if (!route(1, ContactRoute::Claimed)) return false;
 		presenter.UpdateLayerSleepFrames(false);
-		if (presenter.SubmitLayers() != SubmitResult::Accepted || !slot.sleep.sleeping) return false;
+		// 关闭调试框时末帧没有像素变化：只有动态容量收缩时才提交，否则不提交而直接推进休眠锁存。
+		const auto settled = presenter.SubmitLayers();
+		if ((settled != SubmitResult::Accepted && settled != SubmitResult::Unchanged) ||
+			!slot.sleep.sleeping || slot.sleep.finalFramePending) return false;
 		editor.SyncCommitted();
 		const auto before = slot.committedRevision;
 		runtime.editor = {};

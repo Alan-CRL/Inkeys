@@ -85,6 +85,9 @@ export namespace Inkeys::Drawing::Draw3
 	// 借用分层自检的已初始化 ULW，验证真实编辑提供者的退场与路由。
 	bool RunSleepingShapeEditorWithdrawalTest(TransparentPresentationController& presenter,
 		const std::shared_ptr<const ShapeUiSnapshot>& snapshot);
+	// 借用分层自检的已初始化呈现器：大图形编辑层只有一块纹理、每次更新只光栅化一块。
+	bool RunShapeEditorSingleTileTest(TransparentPresentationController& presenter,
+		const std::shared_ptr<const ShapeUiSnapshot>& snapshot);
 	// 无窗口：参数图形、复合历史、旧图形身份及白板冷恢复。
 	int RunShapeDocumentProductionTest() noexcept;
 	int RunShapeEditorNativeInputTests() noexcept;

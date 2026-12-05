@@ -206,19 +206,14 @@ public:
 		screenTiles_.clear();
 		if (IntersectRect(&clip,&bounds,&target.canvasViews.front().clipInTarget))
 		{
-			// 大图形分块，小浮条只占内容包络；屏幕外既不分配纹理也不计入手动合成。
-			constexpr LONG side = 512;
-			for (LONG y = clip.top; y < clip.bottom; y += side)
-				for (LONG x = clip.left; x < clip.right; x += side)
-				{
-					RECT rect{x,y,(std::min)(clip.right,x+side),(std::min)(clip.bottom,y+side)};
-					const auto index = screenTiles_.size();
-					if (index == layer.tiles.size()) layer.tiles.emplace_back();
-					layer.tiles[index].bounds = rect;
-					layer.tiles[index].redraw = true;
-					OffsetRect(&rect,origin.x,origin.y);
-					screenTiles_.push_back(rect);
-				}
+			// 整个内容包络一块纹理，每次更新只绘制一遍场景；屏幕外既不分配纹理也不计入手动合成。
+			// 包络已与画布裁剪相交，尺寸不超过画布后备缓冲，也就不超过设备最大纹理边长。
+			if (layer.tiles.empty()) layer.tiles.emplace_back();
+			layer.tiles[0].bounds = clip;
+			layer.tiles[0].redraw = true;
+			layer.tiles[0].capacityPolicy = Layers::CapacityPolicy::Dynamic;
+			OffsetRect(&clip,origin.x,origin.y);
+			screenTiles_.push_back(clip);
 		}
 		layer.tiles.resize(screenTiles_.size());
 	}

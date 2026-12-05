@@ -999,6 +999,9 @@ export namespace Inkeys::UI::Bar
 		BarSizeMode sizeMode{};
 		ThemeStyleState style;
 		RECT body{}, bounds{};
+		// 与桌面主栏同一份预测：bounds ∪ 动画包络（布局坐标）；animating 期间纹理只扩不收。
+		RECT reserve{};
+		bool animating = false;
 		POINT translation{};
 		std::optional<POINT> cursorLayout;
 		std::uint64_t cursorSerial = 0;

@@ -70,6 +70,7 @@ import Inkeys.Drawing.Draw3.diagnostics;
 import Inkeys.Drawing.Draw3.pen_cursor;
 import Inkeys.UI.Bar;
 import Inkeys.UI.UI3.DirtyRegion;
+import Inkeys.UI.UI3.SurfaceCapacity;
 import Inkeys.Drawing.Draw3.window_control;
 import Inkeys.Drawing.Draw3.dirty_region;
 import Inkeys.Drawing.Draw3.environments;
@@ -1511,8 +1512,11 @@ namespace Inkeys::Drawing::Draw3
 			return painted;
 		}
 
-		HRESULT ResolveTileCapacities(Layers::LayerTable& table)
+		HRESULT ResolveTileCapacities(Layers::LayerTable& table, LONG maxExtent)
 		{
+			namespace ui = Inkeys::UI::UI3;
+			static_assert(int(Layers::CapacityPolicy::Dynamic) == int(ui::SurfaceCapacityPolicy::Dynamic) &&
+				int(Layers::CapacityPolicy::Viewport) == int(ui::SurfaceCapacityPolicy::Viewport));
 			for (auto& slot : table.layers)
 			{
 				if (!slot) continue;
@@ -1522,7 +1526,11 @@ namespace Inkeys::Drawing::Draw3
 					const auto height = std::int64_t(tile.bounds.bottom) - tile.bounds.top;
 					constexpr auto limit = (std::numeric_limits<LONG>::max)();
 					if (width <= 0 || height <= 0 || width > limit || height > limit) return E_INVALIDARG;
-					tile.capacity = Layers::ResolveLayerCapacity(tile.capacity, {LONG(width), LONG(height)}, slot->sleep.sleeping);
+					// 层休眠与 UI3 策略同源：固定光标贴合，动态内容 1.25 倍扩、休眠或减半收，主栏按视口。
+					// 末帧即进入休眠：在这一轮就收回到贴合尺寸，收缩随末帧一起提交，之后不再单独唤醒。
+					const bool idle = slot->sleep.sleeping || tile.debug.finalFrame;
+					tile.capacity = ui::ResolveSurfaceCapacity({tile.capacity, {LONG(width), LONG(height)}, tile.capacityReserve,
+						static_cast<ui::SurfaceCapacityPolicy>(tile.capacityPolicy), idle, tile.capacityAnimating, maxExtent});
 				}
 			}
 			return S_OK;
@@ -1548,6 +1556,13 @@ namespace Inkeys::Drawing::Draw3
 			}
 		};
 		using ManualTiles = std::array<std::vector<ManualTile>, Layers::order.size()>;
+		inline bool SameManualTileSize(const ManualTile& left, const ManualTile& right) noexcept
+		{
+			D3D11_TEXTURE2D_DESC a{}, b{};
+			left.texture->GetDesc(&a);
+			right.texture->GetDesc(&b);
+			return a.Width == b.Width && a.Height == b.Height;
+		}
 
 		HRESULT DrawTileDebugFrames(ID2D1DeviceContext* dc, const LayerTile& tile, POINT origin, RECT clip)
 		{
@@ -1626,18 +1641,30 @@ namespace Inkeys::Drawing::Draw3
 
 		HRESULT PaintManualTile(ManualTile& tile, const LayerTile& desired, LayerKind kind, size_t index,
 			InkRenderer& renderer, GraphicsDeviceResources& graphics, const LayerPainter& paint,
-			const CursorTilePainter& cursorPaint)
+			const CursorTilePainter& cursorPaint, ManualTile* spare, Layers::LayerDiagnostics& diagnostics)
 		{
 			const bool nativeCursor = kind == LayerKind::Cursor && cursorPaint;
 			if (!paint && !nativeCursor) return E_UNEXPECTED;
-			D3D11_TEXTURE2D_DESC desc{};
-			desc.Width = UINT(desired.capacity.cx);
-			desc.Height = UINT(desired.capacity.cy);
-			desc.ArraySize = desc.MipLevels = desc.SampleDesc.Count = 1;
-			desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
-			desc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
 			ManualTile next;
-			HRESULT hr = graphics.device->CreateTexture2D(&desc, nullptr, next.texture.GetAddressOf());
+			HRESULT hr = S_OK;
+			// 备用纹理从未上屏（受理后换下或取消归还）；容量相同才复用，并整块清除重画。
+			D3D11_TEXTURE2D_DESC spareDesc{};
+			if (spare && spare->texture) spare->texture->GetDesc(&spareDesc);
+			const bool reuse = spare && spare->texture &&
+				LONG(spareDesc.Width) == desired.capacity.cx && LONG(spareDesc.Height) == desired.capacity.cy;
+			if (reuse) next = std::move(*spare);
+			else
+			{
+				if (spare) *spare = {};
+				D3D11_TEXTURE2D_DESC desc{};
+				desc.Width = UINT(desired.capacity.cx);
+				desc.Height = UINT(desired.capacity.cy);
+				desc.ArraySize = desc.MipLevels = desc.SampleDesc.Count = 1;
+				desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+				desc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+				hr = graphics.device->CreateTexture2D(&desc, nullptr, next.texture.GetAddressOf());
+			}
+			if (diagnostics.enabled && SUCCEEDED(hr)) ++(reuse ? diagnostics.surfacesReused : diagnostics.surfacesCreated);
 			const SIZE extent{desired.bounds.right - desired.bounds.left, desired.bounds.bottom - desired.bounds.top};
 			if (SUCCEEDED(hr) && nativeCursor)
 				hr = renderer.DrawCursorTile(next.texture.Get(), 0, {}, desired.capacity, extent, [&] { return cursorPaint(index); });
@@ -1655,6 +1682,9 @@ namespace Inkeys::Drawing::Draw3
 			Microsoft::WRL::ComPtr<IDCompositionVisual> visual;
 			Microsoft::WRL::ComPtr<IDCompositionSurface> surface;
 			SIZE capacity{};
+			// 预备批次的双缓冲：retired 是本轮换下、提交尚未受理的屏上旧 surface；受理后才转为 spare 供下一轮候选复用。
+			Microsoft::WRL::ComPtr<IDCompositionSurface> retired, spare;
+			SIZE retiredCapacity{}, spareCapacity{};
 		};
 		struct PreparedLayer
 		{
@@ -1688,6 +1718,7 @@ namespace Inkeys::Drawing::Draw3
 			std::vector<LayerKind> tileAttachments;
 			std::vector<LayerKind> offsets;
 			std::function<HRESULT(LayerKind, size_t, IDXGISurface*, POINT, SIZE, bool)> inspect;
+			bool forceAlignedScratch = false; // 偶数图集偏移也走对齐临时纹理，验证复用与像素一致。
 		};
 
 		struct DirectCompositionPresenter
@@ -1710,13 +1741,67 @@ namespace Inkeys::Drawing::Draw3
 				std::uint64_t bytes = 0;
 				for (const auto& layer : upper)
 					for (const auto& tile : layer.tiles)
+					{
 						if (tile.surface) bytes += std::uint64_t(tile.capacity.cx) * tile.capacity.cy * 4;
+						if (tile.spare) bytes += std::uint64_t(tile.spareCapacity.cx) * tile.spareCapacity.cy * 4;
+					}
 				return bytes;
+			}
+
+			// 提交受理：换下的旧 surface 已离开屏幕，容量与新屏上块相同才留作备用，否则释放。
+			void AcceptRetired() noexcept
+			{
+				for (auto& layer : upper)
+					for (auto& tile : layer.tiles)
+					{
+						if (tile.retired && tile.retiredCapacity.cx == tile.capacity.cx && tile.retiredCapacity.cy == tile.capacity.cy)
+						{
+							tile.spare = std::move(tile.retired);
+							tile.spareCapacity = tile.retiredCapacity;
+						}
+						else if (tile.spare && (tile.spareCapacity.cx != tile.capacity.cx || tile.spareCapacity.cy != tile.capacity.cy))
+							tile.spare.Reset(); // 容量变化后旧备用不再可用，蓝框收小时不保留大纹理。
+						tile.retired.Reset();
+					}
+			}
+			// 提交未受理：换下的 surface 仍是屏上内容，不能写入；拒收后整树重建，这里只放弃暂存引用。
+			void DropRetired() noexcept
+			{
+				for (auto& layer : upper)
+					for (auto& tile : layer.tiles) tile.retired.Reset();
+			}
+
+			// 对齐临时纹理：同一设备上复用，不够大时按动态容量规则扩建；设备变化或光标层清空时释放。
+			Microsoft::WRL::ComPtr<ID3D11Texture2D> alignedScratch;
+			SIZE alignedScratchSize{};
+
+			HRESULT EnsureAlignedScratch(GraphicsDeviceResources& graphics, SIZE request, Layers::LayerDiagnostics& diagnostics)
+			{
+				if (alignedScratch)
+				{
+					Microsoft::WRL::ComPtr<ID3D11Device> owner;
+					alignedScratch->GetDevice(owner.GetAddressOf());
+					if (owner.Get() != graphics.device.Get()) alignedScratch.Reset();
+				}
+				if (alignedScratch && alignedScratchSize.cx >= request.cx && alignedScratchSize.cy >= request.cy) return S_OK;
+				const SIZE size = Inkeys::UI::UI3::ResolveSurfaceCapacity({alignedScratch ? alignedScratchSize : SIZE{}, request, {},
+					Inkeys::UI::UI3::SurfaceCapacityPolicy::Dynamic});
+				D3D11_TEXTURE2D_DESC desc{};
+				desc.Width = UINT((std::max)(size.cx, alignedScratchSize.cx));
+				desc.Height = UINT((std::max)(size.cy, alignedScratchSize.cy));
+				desc.ArraySize = desc.MipLevels = desc.SampleDesc.Count = 1;
+				desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+				desc.BindFlags = D3D11_BIND_RENDER_TARGET;
+				alignedScratch.Reset();
+				const HRESULT hr = graphics.device->CreateTexture2D(&desc, nullptr, alignedScratch.GetAddressOf());
+				alignedScratchSize = SUCCEEDED(hr) ? SIZE{LONG(desc.Width), LONG(desc.Height)} : SIZE{};
+				if (SUCCEEDED(hr) && diagnostics.enabled) ++diagnostics.scratchCreated;
+				return hr;
 			}
 
 			HRESULT UpdateTile(DCompLayerTile& gpu, bool first, SIZE extent, const LayerTile& tile,
 				LayerKind kind, size_t index, InkRenderer& renderer, GraphicsDeviceResources& graphics,
-				const LayerPainter& paint, const CursorTilePainter& cursorPaint)
+				const LayerPainter& paint, const CursorTilePainter& cursorPaint, Layers::LayerDiagnostics& diagnostics)
 			{
 				assert(!updating && ownerThread == GetCurrentThreadId());
 				assert(extent.cx > 0 && extent.cy > 0 && extent.cx <= gpu.capacity.cx && extent.cy <= gpu.capacity.cy);
@@ -1738,21 +1823,16 @@ namespace Inkeys::Drawing::Draw3
 						UINT subresource = 0;
 						hr = surface.As(&drawable);
 						if (SUCCEEDED(hr)) hr = drawable->GetResource(IID_PPV_ARGS(texture.GetAddressOf()), &subresource);
-						if (SUCCEEDED(hr) && tile.alignPixelQuads && ((offset.x | offset.y) & 1))
+						if (SUCCEEDED(hr) && tile.alignPixelQuads && (((offset.x | offset.y) & 1) || (probe && probe->forceAlignedScratch)))
 						{
 							// fwidth 按 2×2 像素组求导。图集若以奇数像素起始，先在偶数原点绘制再原样拷入。
-							D3D11_TEXTURE2D_DESC desc{};
-							desc.Width = UINT(request.cx);
-							desc.Height = UINT(request.cy);
-							desc.ArraySize = desc.MipLevels = desc.SampleDesc.Count = 1;
-							desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
-							desc.BindFlags = D3D11_BIND_RENDER_TARGET;
-							Microsoft::WRL::ComPtr<ID3D11Texture2D> aligned;
-							hr = graphics.device->CreateTexture2D(&desc, nullptr, aligned.GetAddressOf());
-							if (SUCCEEDED(hr)) hr = renderer.DrawCursorTile(aligned.Get(), 0, {}, request, extent,
+							// 临时纹理按设备复用：只用左上 request 区域，绘制只清除并写入该区域，拷贝也只取该区域。
+							hr = EnsureAlignedScratch(graphics, request, diagnostics);
+							if (SUCCEEDED(hr)) hr = renderer.DrawCursorTile(alignedScratch.Get(), 0, {}, request, extent,
 								[&] { return cursorPaint(index); });
+							const D3D11_BOX box{0, 0, 0, UINT(request.cx), UINT(request.cy), 1};
 							if (SUCCEEDED(hr)) graphics.context->CopySubresourceRegion(texture.Get(), subresource,
-								UINT(offset.x), UINT(offset.y), 0, aligned.Get(), 0, nullptr);
+								UINT(offset.x), UINT(offset.y), 0, alignedScratch.Get(), 0, &box);
 						}
 						else if (SUCCEEDED(hr)) hr = renderer.DrawCursorTile(texture.Get(), subresource, offset, request, extent,
 							[&] { return cursorPaint(index); });
@@ -1791,7 +1871,13 @@ namespace Inkeys::Drawing::Draw3
 				if (FAILED(hr)) return hr;
 				upper = {};
 				canvas.Reset();
-				if (!populated) return rootVisual->SetContent(chain);
+				if (!populated)
+				{
+					// 撤下全部上层块时不经过 ApplyLayer，对齐临时纹理在这里一并释放。
+					alignedScratch.Reset();
+					alignedScratchSize = {};
+					return rootVisual->SetContent(chain);
+				}
 				hr = rootVisual->SetContent(nullptr);
 				if (SUCCEEDED(hr)) hr = compositionDevice->CreateVisual(canvas.GetAddressOf());
 				if (SUCCEEDED(hr)) hr = canvas->SetContent(chain);
@@ -1818,6 +1904,12 @@ namespace Inkeys::Drawing::Draw3
 				auto& group = upper[index];
 				const auto& old = table.Committed(kind).tiles;
 				const size_t count = slot ? slot->tiles.size() : 0;
+				// 光标层清空：对齐临时纹理随之释放，下次出现激光笔尖再建。
+				if (kind == LayerKind::Cursor && !count)
+				{
+					alignedScratch.Reset();
+					alignedScratchSize = {};
+				}
 				bool attach = full || count != group.tiles.size();
 				for (size_t i = 0; !attach && i < count; ++i)
 					attach = (slot->tiles[i].visible && !hidden) != old[i].visible;
@@ -1842,6 +1934,12 @@ namespace Inkeys::Drawing::Draw3
 					const bool prepainted = i < prepared.dcomp.size() && prepared.dcomp[i].surface;
 					if (SUCCEEDED(hr) && prepainted)
 					{
+						// SetContent 先于 Commit：受理前旧 surface 仍在屏上，只暂存，受理后才转为备用。
+						if (gpu.surface && gpu.surface.Get() != prepared.dcomp[i].surface.Get())
+						{
+							gpu.retired = std::move(gpu.surface);
+							gpu.retiredCapacity = gpu.capacity;
+						}
 						gpu.surface = prepared.dcomp[i].surface;
 						gpu.capacity = prepared.dcomp[i].capacity;
 						hr = gpu.visual->SetContent(gpu.surface.Get());
@@ -1852,6 +1950,7 @@ namespace Inkeys::Drawing::Draw3
 							DXGI_ALPHA_MODE_PREMULTIPLIED, gpu.surface.ReleaseAndGetAddressOf());
 						if (SUCCEEDED(hr))
 						{
+							if (table.diagnostics.enabled) ++table.diagnostics.surfacesCreated;
 							gpu.capacity = tile.capacity;
 							hr = gpu.visual->SetContent(gpu.surface.Get());
 						}
@@ -1860,7 +1959,7 @@ namespace Inkeys::Drawing::Draw3
 						(tile.debug.showCapacity && (tile.debug.finalFrame != old[i].debug.finalFrame ||
 							!EqualRect(&tile.debug.damage, &old[i].debug.damage)))))
 						hr = table.MeasureTile(kind, i, [&] {
-							return UpdateTile(gpu, first, extent, tile, kind, i, renderer, graphics, paint, cursorPaint);
+							return UpdateTile(gpu, first, extent, tile, kind, i, renderer, graphics, paint, cursorPaint, table.diagnostics);
 						});
 					if (SUCCEEDED(hr) && (first || sizeChanged))
 					{
@@ -1911,6 +2010,8 @@ namespace Inkeys::Drawing::Draw3
 				}
 				retiring = false;
 				upper = {};
+				alignedScratch.Reset();
+				alignedScratchSize = {};
 				canvas.Reset();
 				rootVisual.Reset();
 				compositionTarget.Reset();
@@ -2040,6 +2141,12 @@ namespace Inkeys::Drawing::Draw3
 		Targets::WhiteboardRoute boardRoute = Targets::WhiteboardRoute::Unavailable;
 		PresentationTarget sceneTarget;
 		ManualTiles manualTiles;
+		// 手动合成的备用纹理：受理后换下、容量与新屏上块相同的旧纹理，供下一次候选复用。
+		ManualTiles manualSpares;
+		ManualTile* ManualSpare(size_t layer, size_t index) noexcept
+		{
+			return index < manualSpares[layer].size() ? &manualSpares[layer][index] : nullptr;
+		}
 		std::array<PreparedLayer, Layers::order.size()> prepared;
 		std::array<bool, Layers::order.size()> deferred{};
 		struct WorkSubmission
@@ -2105,6 +2212,11 @@ namespace Inkeys::Drawing::Draw3
 		CursorTilePainter cursorTilePainter;
 		GraphicsDeviceResources* graphics = nullptr;
 		InkRenderer* renderer = nullptr;
+		// 层纹理的扩容余量不超过设备最大纹理边长；未绑定设备时不截断。
+		LONG MaxLayerExtent() const noexcept
+		{
+			return graphics ? Inkeys::UI::UI3::SurfaceCapacityMaxExtent(graphics->featureLevel) : 0;
+		}
 		TransparentPresentationCallbacks callbacks = {};
 		Microsoft::WRL::ComPtr<IDXGISwapChain1> swapChain;
 		TransparentPresentMode activeMode = kPreferredTransparentPresentMode;
@@ -2590,6 +2702,7 @@ namespace Inkeys::Drawing::Draw3
 			const bool retired = ResetPresenters();
 			sceneTarget.upperLayers.Invalidate();
 			manualTiles = {};
+			manualSpares = {};
 			prepared = {};
 			deferred = {};
 			sceneTarget.upperLayers.workBudget = {};
@@ -3040,8 +3153,12 @@ namespace Inkeys::Drawing::Draw3
 	{
 		std::array<bool, Layers::order.size()> prepared{};
 		for (size_t i = 0; i < prepared.size(); ++i) prepared[i] = impl_->prepared[i].ready;
-		impl_->sceneTarget.upperLayers.UpdateSleepFrames(debugEnabled,
-			impl_->requestedOutputTarget == TransparentOutputTarget::SelectionUlw, cursorDue, editorDue, prepared, controlsDue);
+		auto& table = impl_->sceneTarget.upperLayers;
+		const bool hidden = impl_->requestedOutputTarget == TransparentOutputTarget::SelectionUlw;
+		table.UpdateSleepFrames(debugEnabled, hidden, cursorDue, editorDue, prepared, controlsDue);
+		// 调用方随后才判定本轮上层是否变化：先按末帧解析容量（收缩本身是变化），
+		// 没有块变化的末帧（关闭调试框时）不提交，在这里推进锁存，层随之停止唤醒。
+		if (SUCCEEDED(ResolveTileCapacities(table, impl_->MaxLayerExtent()))) table.SettleUnchanged(hidden);
 	}
 
 	bool TransparentPresentationController::HasPendingLayerFinalFrame() const noexcept
@@ -3072,7 +3189,7 @@ namespace Inkeys::Drawing::Draw3
 			fullFrame |= p.canvasNeedsFull;
 			return true;
 		}
-		const HRESULT capacity = ResolveTileCapacities(p.sceneTarget.upperLayers);
+		const HRESULT capacity = ResolveTileCapacities(p.sceneTarget.upperLayers, p.MaxLayerExtent());
 		if (FAILED(capacity)) { MarkRuntimeFailure(capacity); return false; }
 		const bool needed = p.cleanLifetime.Needed(p.cleanCanvas.Get() != nullptr, board, p.manualSelection,
 			p.sceneTarget.upperLayers.HasVisibleTiles({0, 0, LONG(p.width), LONG(p.height)}), GetTickCount64());
@@ -3153,6 +3270,18 @@ namespace Inkeys::Drawing::Draw3
 	void TransparentPresentationController::CancelPreparedLayerWork(LayerKind kind) noexcept
 	{
 		const auto i = static_cast<size_t>(kind);
+		// 未提交的候选从未上屏，取消（顺延、撤销）时还回备用槽，下一轮可继续复用。
+		auto& prepared = impl_->prepared[i];
+		auto& tiles = impl_->directCompositionPresenter.upper[i].tiles;
+		for (size_t j = 0; j < prepared.dcomp.size() && j < tiles.size(); ++j)
+			if (prepared.dcomp[j].surface && !tiles[j].spare)
+			{
+				tiles[j].spare = std::move(prepared.dcomp[j].surface);
+				tiles[j].spareCapacity = prepared.dcomp[j].capacity;
+			}
+		for (size_t j = 0; j < prepared.manual.size(); ++j)
+			if (auto* spare = impl_->ManualSpare(i, j); spare && prepared.manual[j].texture && !spare->texture)
+				*spare = std::move(prepared.manual[j]);
 		impl_->prepared[i] = {};
 		impl_->deferred[i] = false;
 		impl_->sceneTarget.upperLayers.workBudget[i].CancelDeferral();
@@ -3163,7 +3292,7 @@ namespace Inkeys::Drawing::Draw3
 		auto& p = *impl_;
 		auto& table = p.sceneTarget.upperLayers;
 		p.deferred = {};
-		const HRESULT hr = ResolveTileCapacities(table);
+		const HRESULT hr = ResolveTileCapacities(table, impl_->MaxLayerExtent());
 		if (FAILED(hr)) { MarkRuntimeFailure(hr); return; }
 		const bool hidden = p.requestedOutputTarget == TransparentOutputTarget::SelectionUlw ||
 			(!IsDirectCompositionMode(p.activeMode) && p.manualSelection);
@@ -3234,7 +3363,7 @@ namespace Inkeys::Drawing::Draw3
 			if (slot && kind == LayerKind::Controls && p.beginControlsBatch && !dirty.empty())
 			{
 				if (!p.beginControlsBatch(*slot)) return;
-				hr = ResolveTileCapacities(table);
+				hr = ResolveTileCapacities(table, p.MaxLayerExtent());
 				if (FAILED(hr)) { MarkRuntimeFailure(hr); return; }
 				dirty = dirtyTiles();
 			}
@@ -3250,17 +3379,28 @@ namespace Inkeys::Drawing::Draw3
 				hr = table.MeasureTile(kind, j, [&]() -> HRESULT
 				{
 					if (!dcomp) return PaintManualTile(next.manual[j], tile, kind, j,
-						*p.renderer, *p.graphics, p.Painter(kind), p.cursorTilePainter);
+						*p.renderer, *p.graphics, p.Painter(kind), p.cursorTilePainter, p.ManualSpare(i, j), table.diagnostics);
 					// 独立候选 surface 尚未挂到 visual，提交后的保底光栅不会污染屏上旧版。
+					// 候选优先取上次受理时换下的备用 surface（容量相同），否则新建并整块首绘。
 					auto& tree = p.directCompositionPresenter;
 					auto& gpu = next.dcomp[j];
 					gpu.capacity = tile.capacity;
-					const HRESULT created = tree.compositionDevice->CreateSurface(tile.capacity.cx, tile.capacity.cy,
-						DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_ALPHA_MODE_PREMULTIPLIED, gpu.surface.GetAddressOf());
-					if (FAILED(created)) return created;
+					auto* screen = j < tree.upper[i].tiles.size() ? &tree.upper[i].tiles[j] : nullptr;
+					const bool reuse = screen && screen->spare &&
+						screen->spareCapacity.cx == tile.capacity.cx && screen->spareCapacity.cy == tile.capacity.cy;
+					if (reuse) gpu.surface = std::move(screen->spare);
+					else
+					{
+						if (screen) screen->spare.Reset();
+						const HRESULT created = tree.compositionDevice->CreateSurface(tile.capacity.cx, tile.capacity.cy,
+							DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_ALPHA_MODE_PREMULTIPLIED, gpu.surface.GetAddressOf());
+						if (FAILED(created)) return created;
+					}
+					if (table.diagnostics.enabled) ++(reuse ? table.diagnostics.surfacesReused : table.diagnostics.surfacesCreated);
 					const SIZE extent{tile.bounds.right - tile.bounds.left, tile.bounds.bottom - tile.bounds.top};
-					return tree.UpdateTile(gpu, true, extent, tile, kind, j,
-						*p.renderer, *p.graphics, p.Painter(kind), p.cursorTilePainter);
+					// 复用时仍整块（内容范围；开调试框时整个容量）清除重画，局部重画留给 B。
+					return tree.UpdateTile(gpu, !reuse, extent, tile, kind, j,
+						*p.renderer, *p.graphics, p.Painter(kind), p.cursorTilePainter, table.diagnostics);
 				});
 				if (kind == LayerKind::Controls && p.controlsDrawEnded) p.controlsDrawEnded(j, hr);
 				if (kind == LayerKind::ShapeEditor && p.shapeDrawEnded) p.shapeDrawEnded(hr);
@@ -3301,7 +3441,7 @@ namespace Inkeys::Drawing::Draw3
 		if (!dcomp.compositionDevice) return table.HasTiles() ? SubmitResult::Recover : SubmitResult::Unchanged;
 		assert(dcomp.ownerThread == GetCurrentThreadId());
 		const bool hidden = impl_->requestedOutputTarget == TransparentOutputTarget::SelectionUlw;
-		HRESULT hr = ResolveTileCapacities(table);
+		HRESULT hr = ResolveTileCapacities(table, impl_->MaxLayerExtent());
 		bool canvasRejected = false;
 		const auto result = table.Submit([&](const auto& changed, bool rebuild)
 		{
@@ -3352,6 +3492,9 @@ namespace Inkeys::Drawing::Draw3
 			else commit();
 			return attempted && SUCCEEDED(hr);
 		}, hidden);
+		// 所有权只在受理后交换：换下的屏上 surface 转为备用；未受理时它仍在屏上，放弃暂存。
+		if (result == SubmitResult::Accepted) dcomp.AcceptRetired();
+		else dcomp.DropRetired();
 		if (canvasRejected) return SubmitResult::Retry;
 		impl_->ObserveLayerFailure("DirectComposition layer submission", result, hr);
 		if (result == SubmitResult::Recover || IsGraphicsDeviceLostError(hr))
@@ -3373,6 +3516,8 @@ namespace Inkeys::Drawing::Draw3
 			impl_->selectionUlwPresenter.ReadbackPayloadBytes();
 		bytes += TexturePayloadBytes(impl_->cleanCanvas.Get());
 		for (const auto& group : impl_->manualTiles)
+			for (const auto& tile : group) bytes += TexturePayloadBytes(tile.texture.Get());
+		for (const auto& group : impl_->manualSpares)
 			for (const auto& tile : group) bytes += TexturePayloadBytes(tile.texture.Get());
 		DXGI_SWAP_CHAIN_DESC1 desc{};
 		if (impl_->swapChain && SUCCEEDED(impl_->swapChain->GetDesc1(&desc)))
@@ -3850,7 +3995,10 @@ namespace Inkeys::Drawing::Draw3
 		// 书写中的编辑层上次提交失败时先展示墨迹，沿用上次成功的上层像素及其位置。
 		if (table.NeedsRebuild() && std::any_of(table.deferred.begin(), table.deferred.end(), [](bool d) { return d; }))
 			committedOnly = true;
+		// 末帧按休眠收回的容量本身是变化，须在判定变化之前解析；失败时由下方提交路径整批拒收。
+		if (!committedOnly) (void)ResolveTileCapacities(table, p.MaxLayerExtent());
 		const bool changed = !committedOnly && table.HasChanges(hidden);
+		if (!changed && !committedOnly) table.SettleUnchanged(hidden);
 		if (!changed && dirty.empty() && !full && IsRectEmpty(&p.manualRetryBounds)) return SubmitResult::Unchanged;
 		const RECT surface{0, 0, LONG(p.width), LONG(p.height)};
 		if ((p.canvasNeedsFull && !full) || (p.cleanCanvas && !p.cleanInitialized) ||
@@ -3962,7 +4110,7 @@ namespace Inkeys::Drawing::Draw3
 		}
 		else
 		{
-			hr = ResolveTileCapacities(table);
+			hr = ResolveTileCapacities(table, p.MaxLayerExtent());
 			result = table.Submit([&](const auto& changes, bool rebuild)
 			{
 				if (FAILED(hr)) return false;
@@ -3976,6 +4124,8 @@ namespace Inkeys::Drawing::Draw3
 						const auto kind = Layers::order[i];
 						const auto& old = table.Committed(kind).tiles;
 						candidate[i].resize(slot ? slot->tiles.size() : 0);
+						// 备用槽在提交前扩好：受理之后不能再有可能失败的分配。
+						if (p.manualSpares[i].size() < candidate[i].size()) p.manualSpares[i].resize(candidate[i].size());
 						for (size_t j = 0; j < candidate[i].size(); ++j)
 						{
 							const auto& tile = slot->tiles[j];
@@ -3988,7 +4138,8 @@ namespace Inkeys::Drawing::Draw3
 							}
 							if (!rebuild && gpu.texture && j < old.size() && !Layers::TileNeedsRaster(tile, old[j])) continue;
 							hr = table.MeasureTile(kind, j, [&] {
-								return PaintManualTile(gpu, tile, kind, j, *p.renderer, *p.graphics, p.Painter(kind), p.cursorTilePainter);
+								return PaintManualTile(gpu, tile, kind, j, *p.renderer, *p.graphics, p.Painter(kind), p.cursorTilePainter,
+									p.ManualSpare(i, j), table.diagnostics);
 							});
 							if (kind == LayerKind::Controls && p.controlsDrawEnded) p.controlsDrawEnded(j, hr);
 							if (kind == LayerKind::ShapeEditor && p.shapeDrawEnded) p.shapeDrawEnded(hr);
@@ -3999,6 +4150,27 @@ namespace Inkeys::Drawing::Draw3
 				catch (const std::bad_alloc&) { hr = E_OUTOFMEMORY; return false; }
 				return true;
 			}, [&] { return submit(candidate); }, hidden);
+			for (size_t i = 0; i < candidate.size(); ++i)
+			{
+				auto& spares = p.manualSpares[i];
+				const auto& prior = p.manualTiles[i];
+				// 只在已有槽位内移动引用；收缩不分配。
+				for (size_t j = 0; j < candidate[i].size() && j < spares.size(); ++j)
+				{
+					auto& spare = spares[j];
+					const auto& next = candidate[i][j];
+					const bool painted = next.texture && (j >= prior.size() || prior[j].texture != next.texture);
+					if (result == SubmitResult::Accepted)
+					{
+						// 受理后换下的旧纹理已离开屏幕，留作备用；容量与新屏上块不同的备用随即释放。
+						if (painted && j < prior.size() && prior[j].texture) spare = prior[j];
+						if (spare.texture && (!next.texture || !SameManualTileSize(spare, next))) spare = {};
+					}
+					// 未受理：本轮新画的候选从未上屏，还回空着的备用槽。
+					else if (painted && !spare.texture) spare = next;
+				}
+				if (result == SubmitResult::Accepted && spares.size() > candidate[i].size()) spares.resize(candidate[i].size());
+			}
 			if (result == SubmitResult::Accepted) p.manualTiles = std::move(candidate);
 		}
 		if (result == SubmitResult::Accepted)
@@ -5239,9 +5411,8 @@ namespace Inkeys::Drawing::Draw3
 				{
 					const RECT bounds = DrawingCursorVisualBounds(visual, 96, 96);
 					LayerTile tile{bounds};
-					if (visual.appearance.shape == DrawingCursorShape::EraserSprite)
-						tile.capacity = ResolveEraserCursorLayerCapacity(visual.appearance,
-							{bounds.right - bounds.left, bounds.bottom - bounds.top});
+					// 与产品光标层同策略：圆点与橡皮精灵按画出范围动态扩缩。
+					tile.capacityPolicy = Layers::CapacityPolicy::Dynamic;
 					cursor.tiles.push_back(tile);
 				}
 				for (const RECT bounds : {RECT{60, 8, 84, 32}, RECT{8, 60, 44, 88}})
@@ -5317,8 +5488,24 @@ namespace Inkeys::Drawing::Draw3
 				if (dcomp && (probe.presentsAtCommit != 1 || presenter.SceneTarget().upperLayers.diagnostics.commits != 1))
 					return fail("canvas Present1 precedes same-round cursor Commit");
 				const auto& committed = presenter.CommittedLayerTiles(LayerKind::Cursor);
-				if (committed.tiles.size() != itemCount || committed.tiles[0].capacity.cx > 32 || committed.tiles[0].capacity.cy > 32 ||
-					committed.tiles[1].capacity.cx != 64 || committed.tiles[1].capacity.cy != 64)
+				// 圆点与橡皮精灵按画出范围 1.25 倍取 16（与烘焙档无关），两块各自独立；调试标记贴合内容。
+				const auto tileExtent = [&](size_t i)
+				{
+					const RECT b = committed.tiles[i].bounds;
+					return SIZE{b.right - b.left, b.bottom - b.top};
+				};
+				const auto dynamicCapacity = [&](size_t i) { return Inkeys::UI::UI3::ResolveSurfaceCapacity(
+					{{}, tileExtent(i), {}, Inkeys::UI::UI3::SurfaceCapacityPolicy::Dynamic}); };
+				const bool independent = committed.tiles.size() == itemCount && [&]
+				{
+					for (size_t i = 0; i < itemCount; ++i)
+					{
+						const SIZE expected = i < visuals.size() ? dynamicCapacity(i) : tileExtent(i);
+						if (committed.tiles[i].capacity.cx != expected.cx || committed.tiles[i].capacity.cy != expected.cy) return false;
+					}
+					return dynamicCapacity(1).cx < 64;
+				}();
+				if (!independent)
 					return fail("independent cursor capacities");
 				// 暂借走真实绘制必需的光标顶点缓冲，拒收已清空但未能绘制的候选，再用原资源重试。
 				const auto priorRevision = cursor.committedRevision;
@@ -5329,6 +5516,26 @@ namespace Inkeys::Drawing::Draw3
 				if (rejected != SubmitResult::Retry || cursor.committedRevision != priorRevision ||
 					presenter.SubmitLayers() != SubmitResult::Accepted || cursor.committedRevision <= priorRevision)
 					return fail("failed native cursor paint preserves committed revision and retries");
+				if (dcomp)
+				{
+					// 对齐临时纹理：偶数图集偏移下也强制走拷贝路径。inspect 逐像素对照参照图；
+					// 连续更新只在首轮按需建（两块尺寸不同时至多扩一次），之后不再新建。
+					auto& diagnostics = presenter.SceneTarget().upperLayers.diagnostics;
+					const auto before = diagnostics.scratchCreated;
+					const auto update = [&]
+					{
+						for (auto& t : cursor.tiles) if (t.alignPixelQuads) t.redraw = true;
+						return presenter.SubmitLayers() == SubmitResult::Accepted;
+					};
+					probe.forceAlignedScratch = true;
+					const bool warmed = update();
+					const auto warmCount = diagnostics.scratchCreated;
+					bool steady = warmed;
+					for (int k = 0; k < 4 && steady; ++k) steady = update();
+					probe.forceAlignedScratch = false;
+					if (!steady || !tree.alignedScratch || warmCount - before > 2 || diagnostics.scratchCreated != warmCount)
+						return fail("aligned scratch texture is reused across updates with identical pixels");
+				}
 
 				if (dcomp)
 				{
@@ -5382,7 +5589,7 @@ namespace Inkeys::Drawing::Draw3
 				}
 				cursor.tiles.clear();
 				if (presenter.SubmitLayers() != SubmitResult::Accepted || !presenter.CommittedLayerTiles(LayerKind::Cursor).tiles.empty() ||
-					(dcomp ? tree.LayerBytes() != 0 : !state.manualTiles[size_t(LayerKind::Cursor)].empty()))
+					(dcomp ? tree.LayerBytes() != 0 || tree.alignedScratch : !state.manualTiles[size_t(LayerKind::Cursor)].empty()))
 					return fail("hidden cursor releases tile resources");
 				// 构造点使用真实编辑器的绘制和命中；只取其中一个控制点所在的块，空白像素应透至画布。
 				using namespace draw3::shapes;
@@ -5518,7 +5725,12 @@ namespace Inkeys::Drawing::Draw3
 				for (const auto kind : {LayerKind::ShapeEditor, LayerKind::Cursor})
 				{
 					auto& layer = presenter.SceneTarget().upperLayers.Ensure(kind);
-					layer.tiles.push_back({editorTile, {debugSide, debugSide}});
+					// 视口策略在动画中按包络保留容量，末帧也不收，便于分别核对红／绿框与蓝框。
+					LayerTile debugTile{editorTile, {debugSide, debugSide}};
+					debugTile.capacityPolicy = Layers::CapacityPolicy::Viewport;
+					debugTile.capacityReserve = {debugSide, debugSide};
+					debugTile.capacityAnimating = true;
+					layer.tiles.push_back(debugTile);
 					std::vector<std::uint32_t> pixels;
 					probe.inspect = [&](LayerKind inspectedKind, size_t, IDXGISurface* surface, POINT offset, SIZE size, bool)
 					{
@@ -5570,6 +5782,26 @@ namespace Inkeys::Drawing::Draw3
 				probe = {};
 				if (IsUlwMode(mode) && !RunSleepingShapeEditorWithdrawalTest(presenter, shape))
 					return fail("sleeping editor withdrawal submits immediately and returns the contact to canvas");
+				{
+					// 大图形：控制点跨出 512，验证编辑层单块。
+					ConstructionSession large;
+					if (!large.Begin({PresetKind::Polygon, CreationMode::Points}, {}, shapeId))
+						return fail("begin large shape editor fixture");
+					for (Vec2 point : {Vec2{24,24}, Vec2{1400,1000}, Vec2{1400,24}})
+						if (!large.ConfirmDrag(point, point)) return fail("confirm large editor fixture point");
+					auto big = std::make_shared<ShapeUiSnapshot>(*shape);
+					big->identity.generation = shape->identity.generation + 100; // 新代次，不被上一用例的层时钟挡住。
+					big->object = large.Candidate();
+					big->construction = large.Status();
+					GeometryResult bigGeometry;
+					if (!big->object || !BuildGeometry(*big->object, bigGeometry, {1.f})) return fail("large editor geometry");
+					big->bounds = bigGeometry.bounds;
+					big->handles.clear();
+					for (size_t i = 0; i < large.Points().size(); ++i)
+						big->handles.push_back({static_cast<std::uint32_t>(1000+i), EditHandleKind::Vertex, large.Points()[i]});
+					if (!RunShapeEditorSingleTileTest(presenter, big))
+						return fail("large shape editor uses one tile and rasterizes it once per update");
+				}
 				if (!presenter.ReleaseSession(true) || !presenter.Initialize(target, graphics, renderer, 96, 96, callbacks, options))
 					return fail("reset native cursor fixture");
 			}
@@ -5641,7 +5873,7 @@ namespace Inkeys::Drawing::Draw3
 					presenter.SurfacePayloadBytes() != baseBytes + canvasBytes ||
 					submit() != SubmitResult::Retry || presenter.Present(surface, true) ||
 					!drawBase() || !presenter.Present(surface, true) ||
-					!cursor.committedRevision || presenter.SurfacePayloadBytes() != baseBytes + canvasBytes + 2 * 16 * 16 * 4 ||
+					!cursor.committedRevision || presenter.SurfacePayloadBytes() != baseBytes + canvasBytes + 2 * 13 * 9 * 4 ||
 					paints != 2 || pixel(38, 11) != bgra[1] || pixel(8, 11) != bgra[2]) return fail("first full clean canvas and tile payload");
 
 				full = false;
@@ -5695,6 +5927,30 @@ namespace Inkeys::Drawing::Draw3
 					table.Committed(cursor.kind).tiles.front().bounds.left != 34 ||
 					submit() != SubmitResult::Accepted || pixel(38, 11) != bgra[1] || pixel(58, 11) != bgra[2])
 					return fail("manual failure preserves hit until whole tile retries");
+				{
+					// 手动合成双缓冲：受理后换下的旧纹理留作备用，重画时复用；拒收时本轮候选还回备用，重试不新建。
+					controls.tiles.front().visible = false;
+					if (submit() != SubmitResult::Accepted) return fail("hide controls before manual spare checks");
+					presenter.UpdateLayerDiagnostics(true, 0);
+					auto& diagnostics = table.diagnostics;
+					const auto repaint = [&] { tile.redraw = true; return submit() == SubmitResult::Accepted; };
+					bool ok = repaint() && repaint();
+					const auto created = diagnostics.surfacesCreated, reused = diagnostics.surfacesReused;
+					for (int k = 0; k < 4 && ok; ++k) ok = repaint();
+					if (!ok || diagnostics.surfacesCreated != created || diagnostics.surfacesReused != reused + 4 ||
+						pixel(58, 11) != bgra[2])
+						return fail("manual repaint reuses the spare texture");
+					tile.redraw = true;
+					probe.failCommits = 1;
+					const size_t cursorIndex = size_t(cursor.kind);
+					const auto* onScreen = state.manualTiles[cursorIndex].front().texture.Get();
+					// 拒收当刻：屏上纹理不变，归还备用槽的是本轮另一张候选纹理（候选从未写入屏上纹理）。
+					if (submit() != SubmitResult::Retry || state.manualTiles[cursorIndex].front().texture.Get() != onScreen ||
+						state.manualSpares[cursorIndex].empty() || !state.manualSpares[cursorIndex].front().texture ||
+						state.manualSpares[cursorIndex].front().texture.Get() == onScreen ||
+						submit() != SubmitResult::Accepted || diagnostics.surfacesCreated != created || pixel(58, 11) != bgra[2])
+						return fail("manual rejected candidate returns to the spare slot");
+				}
 
 				controls.tiles.front().visible = false;
 				tile.visible = false;
@@ -5786,7 +6042,7 @@ namespace Inkeys::Drawing::Draw3
 			};
 			const std::vector<LayerKind> order(Layers::order.begin(), Layers::order.end());
 			if (submit() != SubmitResult::Accepted || probe.attached != order || probe.tileAttachments != order ||
-				probe.offsets != order || firstUpdates != 3 || presenter.SurfacePayloadBytes() != baseBytes + 3 * 16 * 16 * 4)
+				probe.offsets != order || firstUpdates != 3 || presenter.SurfacePayloadBytes() != baseBytes + 3 * 13 * 9 * 4)
 				return fail("ordered children, first full surfaces, pixel readback or target payload");
 			if (probe.links.size() != 7 || probe.links[0].parent != tree.rootVisual.Get() ||
 				probe.links[0].child != tree.canvas.Get()) return fail("canvas root child");
@@ -5811,7 +6067,7 @@ namespace Inkeys::Drawing::Draw3
 			tile.redraw = true;
 			if (submit() != SubmitResult::Accepted || updates != 4 || firstUpdates != 3) return fail("partial surface update");
 			tile.bounds.right += 16;
-			if (submit() != SubmitResult::Accepted || tile.capacity.cx != 32 || updates != 5 || firstUpdates != 4)
+			if (submit() != SubmitResult::Accepted || tile.capacity.cx != 29 || updates != 5 || firstUpdates != 4)
 				return fail("surface growth");
 			if (!renderer.Resize(presenter.SwapChain(), 80, 80) || !presenter.Resize(80, 80) || submit() != SubmitResult::Unchanged)
 				return fail("canvas resize");
@@ -5856,6 +6112,69 @@ namespace Inkeys::Drawing::Draw3
 				return fail("remove last upper tile and restore canvas-only tree");
 			table.layers = std::move(desired);
 			if (submit() != SubmitResult::Accepted) return fail("recreate upper layers on the same target");
+			{
+				// 预备批次双缓冲：受理后换下的 surface 留作备用，容量不变的批次不再新建（inspect 逐像素核对复用后的内容）。
+				presenter.UpdateLayerDiagnostics(true, 0);
+				auto& diagnostics = table.diagnostics;
+				auto& editor = table.Ensure(LayerKind::ShapeEditor);
+				auto& editorTile = editor.tiles.front();
+				const auto screen = [&]() -> auto& { return tree.upper[size_t(LayerKind::ShapeEditor)].tiles.front(); };
+				const auto prepared = [&]
+				{
+					editorTile.redraw = true;
+					presenter.PrepareLayerWork(QpcMilliseconds() + 1000.0, 0.0, false);
+					return presenter.HasPreparedLayerWork(LayerKind::ShapeEditor) && submit() == SubmitResult::Accepted;
+				};
+				const auto created = diagnostics.surfacesCreated, reused = diagnostics.surfacesReused;
+				bool ok = true;
+				for (int k = 0; k < 6 && ok; ++k) ok = prepared();
+				if (!ok || diagnostics.surfacesCreated != created + 1 || diagnostics.surfacesReused != reused + 5 || !screen().spare)
+					return fail("prepared batches reuse the spare surface after warm-up");
+				editorTile.redraw = true;
+				presenter.PrepareLayerWork(QpcMilliseconds() + 1000.0, 0.0, false);
+				presenter.CancelPreparedLayerWork(LayerKind::ShapeEditor);
+				if (!screen().spare || !prepared() || diagnostics.surfacesCreated != created + 1)
+					return fail("cancelled candidate returns to the spare slot");
+				editorTile.redraw = true;
+				presenter.PrepareLayerWork(QpcMilliseconds() + 1000.0, 0.0, false);
+				const auto* onScreen = screen().surface.Get();
+				probe.failCommits = 1;
+				// 拒收当刻：被换下的屏上 surface 仍在屏上，不能出现在备用槽里。
+				if (submit() != SubmitResult::Retry || screen().spare.Get() == onScreen ||
+					submit() != SubmitResult::Accepted || !prepared() || !prepared())
+					return fail("rejected prepared batch rebuilds and resumes reuse");
+				// 容量变化：不同容量的备用立即释放，蓝框变小后不再驻留旧纹理。
+				editorTile.bounds.right += 20;
+				if (!prepared() || screen().spare || !prepared() || !screen().spare ||
+					screen().spareCapacity.cx != editorTile.capacity.cx)
+					return fail("capacity change releases the old spare");
+				// 关闭调试框：动态容量在末帧收回贴合尺寸并随末帧一起提交；之后不再提交。
+				editorTile.capacityPolicy = Layers::CapacityPolicy::Dynamic;
+				editorTile.bounds.right += 9;
+				editorTile.redraw = true;
+				const LONG width = editorTile.bounds.right - editorTile.bounds.left;
+				if (submit() != SubmitResult::Accepted || editorTile.capacity.cx <= width || !editor.sleep.finalFramePending)
+					return fail("dynamic tile grows with headroom");
+				presenter.UpdateLayerSleepFrames(false);
+				auto commits = presenter.LayerCommitCount();
+				if (submit() != SubmitResult::Accepted || editorTile.capacity.cx != width || !editor.sleep.sleeping ||
+					presenter.LayerCommitCount() != commits + 1)
+					return fail("final frame shrinks dynamic capacity in the same commit");
+				presenter.UpdateLayerSleepFrames(false);
+				if (submit() != SubmitResult::Unchanged) return fail("sleeping layer stays unchanged");
+				// 固定容量：末帧没有像素变化，不提交，锁存直接推进为休眠。
+				editorTile.capacityPolicy = Layers::CapacityPolicy::Fit;
+				editorTile.redraw = true;
+				presenter.UpdateLayerSleepFrames(false); // 与主循环一致：提交前按本轮活动更新末帧标记。
+				if (submit() != SubmitResult::Accepted || editor.sleep.sleeping || !editor.sleep.finalFramePending)
+					return fail("redraw wakes the layer");
+				presenter.UpdateLayerSleepFrames(false);
+				commits = presenter.LayerCommitCount();
+				// 主循环只在有变化时才提交：休眠须在判定变化之前就已推进，不能依赖之后的 Submit。
+				if (!editor.sleep.sleeping || editor.sleep.finalFramePending || presenter.HasPendingLayerFinalFrame() ||
+					table.HasChanges(false) || submit() != SubmitResult::Unchanged || presenter.LayerCommitCount() != commits)
+					return fail("final frame without debug frames advances sleep without a commit");
+			}
 
 			// 阻塞真实退休 worker，验证超时后该目标仍持有旧表面，不能再向旧树提交。
 			std::promise<void> release;
