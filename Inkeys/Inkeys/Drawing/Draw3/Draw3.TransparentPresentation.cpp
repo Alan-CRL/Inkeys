@@ -1636,21 +1636,18 @@ namespace Inkeys::Drawing::Draw3
 		struct ManualTile
 		{
 			Microsoft::WRL::ComPtr<ID3D11Texture2D> texture;
-			Microsoft::WRL::ComPtr<ID2D1Bitmap1> bitmap;
-			std::uint64_t generation = 0;
+			// 绘制目标与合成源共用一张位图（TARGET、可作源），光标块的 RTV 同样随纹理保存；
+			// 两者随纹理（含备用纹理）一起移动与释放。块绘制与合成不在同一个 BeginDraw 区间内。
+			D2DTargetBitmap target{{}, 0, D2D1_BITMAP_OPTIONS_TARGET};
+			Microsoft::WRL::ComPtr<ID3D11RenderTargetView> rtv;
 			SurfaceContent content;
 
-			HRESULT BindBitmap(ID2D1DeviceContext* dc, std::uint64_t deviceGeneration)
+			HRESULT BindBitmap(InkRenderer& renderer, ID2D1DeviceContext* dc, std::uint64_t deviceGeneration)
 			{
-				if (bitmap && generation == deviceGeneration) return S_OK;
+				if (target.bitmap && target.generation == deviceGeneration) return S_OK;
 				Microsoft::WRL::ComPtr<IDXGISurface> surface;
-				HRESULT hr = texture.As(&surface);
-				if (SUCCEEDED(hr)) hr = dc->CreateBitmapFromDxgiSurface(surface.Get(),
-					D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_NONE,
-						D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96, 96),
-					bitmap.ReleaseAndGetAddressOf());
-				if (SUCCEEDED(hr)) generation = deviceGeneration;
-				return hr;
+				const HRESULT hr = texture.As(&surface);
+				return FAILED(hr) ? hr : renderer.BindD2DTarget(dc, deviceGeneration, surface.Get(), target);
 			}
 		};
 		using ManualTiles = std::array<std::vector<ManualTile>, Layers::order.size()>;
@@ -1663,7 +1660,8 @@ namespace Inkeys::Drawing::Draw3
 		}
 
 		// mark：局部块实际重画的范围（取自光栅计划或纹理内容）；为空时画业务报告的 damage。
-		HRESULT DrawTileDebugFrames(ID2D1DeviceContext* dc, const LayerTile& tile, POINT origin, RECT clip, const RECT* mark = nullptr)
+		HRESULT DrawTileDebugFrames(InkRenderer& renderer, ID2D1DeviceContext* dc, std::uint64_t generation, const LayerTile& tile,
+			POINT origin, RECT clip, const RECT* mark = nullptr)
 		{
 			if (!tile.debug.showCapacity) return S_OK;
 			namespace ui = Inkeys::UI::UI3;
@@ -1673,7 +1671,7 @@ namespace Inkeys::Drawing::Draw3
 				tile.debug.finalFrame, extent);
 			const auto boundary = ui::ResolveDebugBoundaryRect(capacity);
 			Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> brush;
-			const HRESULT hr = dc->CreateSolidColorBrush(D2D1::ColorF(0, 0, 0), brush.GetAddressOf());
+			const HRESULT hr = renderer.DebugFrameBrush(dc, generation, brush.GetAddressOf());
 			if (FAILED(hr)) return hr;
 			D2D1_MATRIX_3X2_F transform;
 			dc->GetTransform(&transform);
@@ -1702,7 +1700,7 @@ namespace Inkeys::Drawing::Draw3
 			return S_OK;
 		}
 
-		HRESULT DrawManualTiles(ID2D1DeviceContext* dc, std::uint64_t generation, const Layers::LayerTable& table,
+		HRESULT DrawManualTiles(InkRenderer& renderer, ID2D1DeviceContext* dc, std::uint64_t generation, const Layers::LayerTable& table,
 			ManualTiles& tiles, std::span<const RECT> damage, bool committedOnly)
 		{
 			const auto units = dc->GetUnitMode();
@@ -1717,12 +1715,12 @@ namespace Inkeys::Drawing::Draw3
 				if (!table.DrawIntersecting(rect, [&](LayerKind kind, size_t j, const LayerTile& tile, RECT clip)
 				{
 					auto& gpu = tiles[static_cast<size_t>(kind)][j];
-					drawn = gpu.BindBitmap(dc, generation);
+					drawn = gpu.BindBitmap(renderer, dc, generation);
 					if (FAILED(drawn)) return false;
 					const auto dest = D2D1::RectF(float(clip.left), float(clip.top), float(clip.right), float(clip.bottom));
 					const auto source = D2D1::RectF(float(clip.left - tile.bounds.left), float(clip.top - tile.bounds.top),
 						float(clip.right - tile.bounds.left), float(clip.bottom - tile.bounds.top));
-					dc->DrawBitmap(gpu.bitmap.Get(), &dest, 1.0f,
+					dc->DrawBitmap(gpu.target.bitmap.Get(), &dest, 1.0f,
 						D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, &source, nullptr);
 					return true;
 				},committedOnly)) break;
@@ -1732,7 +1730,7 @@ namespace Inkeys::Drawing::Draw3
 					if (!table.DrawIntersecting(rect, [&](LayerKind kind, size_t j, const LayerTile& tile, RECT clip)
 					{
 						const auto& content = tiles[static_cast<size_t>(kind)][j].content;
-						drawn = DrawTileDebugFrames(dc, tile, {tile.bounds.left, tile.bounds.top}, clip, &content.mark);
+						drawn = DrawTileDebugFrames(renderer, dc, generation, tile, {tile.bounds.left, tile.bounds.top}, clip, &content.mark);
 						return SUCCEEDED(drawn);
 					}, committedOnly, true)) break;
 			dc->SetPrimitiveBlend(blend);
@@ -1775,12 +1773,12 @@ namespace Inkeys::Drawing::Draw3
 			next.content = {};
 			const RECT request = plan.full ? RECT{0, 0, desired.capacity.cx, desired.capacity.cy} : plan.request;
 			if (SUCCEEDED(hr) && nativeCursor)
-				hr = renderer.DrawCursorTile(next.texture.Get(), 0, {}, desired.capacity, extent, [&] { return cursorPaint(index); });
+				hr = renderer.DrawCursorTile(next.texture.Get(), 0, {}, desired.capacity, extent, [&] { return cursorPaint(index); }, std::addressof(next.rtv));
 			else if (SUCCEEDED(hr) && !IsRectEmpty(&request)) hr = renderer.DrawD2DToTexture(graphics, next.texture.Get(),
 				[&](ID2D1DeviceContext* dc, std::uint64_t generation)
 				{
 					return PaintLayerTile(dc, generation, {}, request, extent, kind, index, paint);
-				});
+				}, &next.target);
 			if (SUCCEEDED(hr))
 			{
 				next.content = {plan.revision, desired.bounds, {}, desired.debug.showCapacity, plan.mark};
@@ -1887,8 +1885,17 @@ namespace Inkeys::Drawing::Draw3
 			}
 
 			// 对齐临时纹理：同一设备上复用，不够大时按动态容量规则扩建；设备变化或光标层清空时释放。
+			// RTV 随纹理保存，两者一起释放。
 			Microsoft::WRL::ComPtr<ID3D11Texture2D> alignedScratch;
+			Microsoft::WRL::ComPtr<ID3D11RenderTargetView> alignedScratchRTV;
 			SIZE alignedScratchSize{};
+
+			void ReleaseAlignedScratch() noexcept
+			{
+				alignedScratchRTV.Reset();
+				alignedScratch.Reset();
+				alignedScratchSize = {};
+			}
 
 			HRESULT EnsureAlignedScratch(GraphicsDeviceResources& graphics, SIZE request, Layers::LayerDiagnostics& diagnostics)
 			{
@@ -1896,7 +1903,7 @@ namespace Inkeys::Drawing::Draw3
 				{
 					Microsoft::WRL::ComPtr<ID3D11Device> owner;
 					alignedScratch->GetDevice(owner.GetAddressOf());
-					if (owner.Get() != graphics.device.Get()) alignedScratch.Reset();
+					if (owner.Get() != graphics.device.Get()) ReleaseAlignedScratch();
 				}
 				if (alignedScratch && alignedScratchSize.cx >= request.cx && alignedScratchSize.cy >= request.cy) return S_OK;
 				const SIZE size = Inkeys::UI::UI3::ResolveSurfaceCapacity({alignedScratch ? alignedScratchSize : SIZE{}, request, {},
@@ -1907,6 +1914,7 @@ namespace Inkeys::Drawing::Draw3
 				desc.ArraySize = desc.MipLevels = desc.SampleDesc.Count = 1;
 				desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
 				desc.BindFlags = D3D11_BIND_RENDER_TARGET;
+				alignedScratchRTV.Reset();
 				alignedScratch.Reset();
 				const HRESULT hr = graphics.device->CreateTexture2D(&desc, nullptr, alignedScratch.GetAddressOf());
 				alignedScratchSize = SUCCEEDED(hr) ? SIZE{LONG(desc.Width), LONG(desc.Height)} : SIZE{};
@@ -1955,7 +1963,7 @@ namespace Inkeys::Drawing::Draw3
 							// 临时纹理按设备复用：只用左上 request 区域，绘制只清除并写入该区域，拷贝也只取该区域。
 							hr = EnsureAlignedScratch(graphics, request, diagnostics);
 							if (SUCCEEDED(hr)) hr = renderer.DrawCursorTile(alignedScratch.Get(), 0, {}, request, extent,
-								[&] { return cursorPaint(index); });
+								[&] { return cursorPaint(index); }, std::addressof(alignedScratchRTV));
 							const D3D11_BOX box{0, 0, 0, UINT(request.cx), UINT(request.cy), 1};
 							if (SUCCEEDED(hr)) graphics.context->CopySubresourceRegion(texture.Get(), subresource,
 								UINT(offset.x), UINT(offset.y), 0, alignedScratch.Get(), 0, &box);
@@ -1971,7 +1979,7 @@ namespace Inkeys::Drawing::Draw3
 								const HRESULT painted = PaintLayerTile(dc, generation, origin, region, extent, kind, index, paint);
 								if (FAILED(painted)) return painted;
 							}
-							return DrawTileDebugFrames(dc, tile, origin,
+							return DrawTileDebugFrames(renderer, dc, generation, tile, origin,
 								{origin.x + region.left, origin.y + region.top, origin.x + region.right, origin.y + region.bottom}, &plan.mark);
 						});
 					// 读回探针按整块校验；局部更新时图集只保证请求区，区外像素不属于这块 surface，不读回。
@@ -2003,8 +2011,7 @@ namespace Inkeys::Drawing::Draw3
 				if (!populated)
 				{
 					// 撤下全部上层块时不经过 ApplyLayer，对齐临时纹理在这里一并释放。
-					alignedScratch.Reset();
-					alignedScratchSize = {};
+					ReleaseAlignedScratch();
 					return rootVisual->SetContent(chain);
 				}
 				hr = rootVisual->SetContent(nullptr);
@@ -2035,10 +2042,7 @@ namespace Inkeys::Drawing::Draw3
 				const size_t count = slot ? slot->tiles.size() : 0;
 				// 光标层清空：对齐临时纹理随之释放，下次出现激光笔尖再建。
 				if (kind == LayerKind::Cursor && !count)
-				{
-					alignedScratch.Reset();
-					alignedScratchSize = {};
-				}
+					ReleaseAlignedScratch();
 				bool attach = full || count != group.tiles.size();
 				for (size_t i = 0; !attach && i < count; ++i)
 					attach = (slot->tiles[i].visible && !hidden) != old[i].visible;
@@ -2146,8 +2150,7 @@ namespace Inkeys::Drawing::Draw3
 				}
 				retiring = false;
 				upper = {};
-				alignedScratch.Reset();
-				alignedScratchSize = {};
+				ReleaseAlignedScratch();
 				canvas.Reset();
 				rootVisual.Reset();
 				compositionTarget.Reset();
@@ -2343,6 +2346,8 @@ namespace Inkeys::Drawing::Draw3
 		Microsoft::WRL::ComPtr<ID3D11RenderTargetView> cleanCanvasView;
 		Layers::CleanCanvasLifetime cleanLifetime;
 		double layerReportMs = 0.0;
+		// 上次层诊断报告时的渲染器小对象计数；报告输出差值。
+		DrawObjectCounters drawObjectsAtReport;
 
 		void ReleaseCleanCanvas() noexcept
 		{
@@ -3261,6 +3266,10 @@ namespace Inkeys::Drawing::Draw3
 	void TransparentPresentationController::UpdateLayerDiagnostics(bool enabled, double nowMs)
 	{
 		auto& d = impl_->sceneTarget.upperLayers.diagnostics;
+		// 渲染器计数单调累计；渲染器换绑后计数从零开始，基线随之归零。
+		const DrawObjectCounters objects = impl_->renderer ? impl_->renderer->DrawObjects() : DrawObjectCounters{};
+		auto& base = impl_->drawObjectsAtReport;
+		if (objects.d2dTargetBitmaps < base.d2dTargetBitmaps || objects.renderTargetViews < base.renderTargetViews) base = {};
 		if (d.enabled && (!enabled || nowMs - impl_->layerReportMs >= 1000.0))
 		{
 			DiagnosticOutput::Line() << "[Draw3Diag][layers] created=" << d.created << " grown=" << d.grown
@@ -3270,10 +3279,16 @@ namespace Inkeys::Drawing::Draw3
 				<< d.controlWakes[0] << ',' << d.controlWakes[1] << ',' << d.controlWakes[2] << " tileCostMs[<=1,<=2,<=4,<=8,>8]="
 				<< d.unitCost[0] << ',' << d.unitCost[1] << ',' << d.unitCost[2] << ',' << d.unitCost[3] << ',' << d.unitCost[4]
 				<< " wholeBatchMs[<=1,<=2,<=4,<=8,>8]=" << d.batchCost[0] << ',' << d.batchCost[1] << ','
-				<< d.batchCost[2] << ',' << d.batchCost[3] << ',' << d.batchCost[4] << std::endl;
+				<< d.batchCost[2] << ',' << d.batchCost[3] << ',' << d.batchCost[4]
+				<< " d2dTargets=" << objects.d2dTargetBitmaps - base.d2dTargetBitmaps << " rtvs=" << objects.renderTargetViews - base.renderTargetViews << std::endl;
 			d = {};
+			impl_->drawObjectsAtReport = objects;
 		}
-		if (!d.enabled) impl_->layerReportMs = nowMs;
+		if (!d.enabled)
+		{
+			impl_->layerReportMs = nowMs;
+			impl_->drawObjectsAtReport = objects;
+		}
 		d.enabled = enabled;
 	}
 
@@ -3800,6 +3815,8 @@ namespace Inkeys::Drawing::Draw3
 		impl_->sceneTarget.window = target;
 		impl_->graphics = &graphics;
 		impl_->renderer = &renderer;
+		// 诊断基线从绑定渲染器时起算。环境切换期间新旧会话共用同一渲染器，旧会话末次报告仍可能含候选首帧的创建（仅诊断口径）。
+		impl_->drawObjectsAtReport = renderer.DrawObjects();
 		impl_->callbacks = callbacks;
 		impl_->width = width;
 		impl_->height = height;
@@ -4232,7 +4249,7 @@ namespace Inkeys::Drawing::Draw3
 			{
 				hr = DrawD2DToTexture(p.renderer->backBufferTexture.Get(), [&](ID2D1DeviceContext* dc, std::uint64_t generation)
 				{
-					return DrawManualTiles(dc, generation, table, tiles, damage.Regions(),committedOnly);
+					return DrawManualTiles(*p.renderer, dc, generation, table, tiles, damage.Regions(),committedOnly);
 				});
 				if (FAILED(hr)) return false;
 			}
@@ -5803,11 +5820,21 @@ namespace Inkeys::Drawing::Draw3
 					probe.forceAlignedScratch = true;
 					const bool warmed = update();
 					const auto warmCount = diagnostics.scratchCreated;
+					// 临时纹理的 RTV 随纹理保存：预热之后连续更新始终是同一个对象（持有引用，地址不会被复用）。
+					// 同批其他光标块走 DComp 图集分支时每次新建 RTV，属预期，故不比较总数。
+					const ComPtr<ID3D11RenderTargetView> warmView = tree.alignedScratchRTV;
+					const auto warmViews = renderer.DrawObjects().renderTargetViews;
 					bool steady = warmed;
 					for (int k = 0; k < 4 && steady; ++k) steady = update();
 					probe.forceAlignedScratch = false;
-					if (!steady || !tree.alignedScratch || warmCount - before > 2 || diagnostics.scratchCreated != warmCount)
+					if (!steady || !tree.alignedScratch || warmCount - before > 2 || diagnostics.scratchCreated != warmCount ||
+						!warmView || tree.alignedScratchRTV.Get() != warmView.Get())
+					{
+						std::fprintf(stderr, "[Draw3Layers] scratch steady=%d views=%llu->%llu cached=%d\n", int(steady),
+							static_cast<unsigned long long>(warmViews), static_cast<unsigned long long>(renderer.DrawObjects().renderTargetViews),
+							int(warmView && tree.alignedScratchRTV.Get() == warmView.Get()));
 						return fail("aligned scratch texture is reused across updates with identical pixels");
+					}
 				}
 
 				if (dcomp)
@@ -6224,11 +6251,24 @@ namespace Inkeys::Drawing::Draw3
 					presenter.UpdateLayerDiagnostics(true, 0);
 					auto& diagnostics = table.diagnostics;
 					const auto repaint = [&] { tile.redraw = true; return submit() == SubmitResult::Accepted; };
+					const auto createdBefore = diagnostics.surfacesCreated;
+					const auto objectsBefore = renderer.DrawObjects();
 					bool ok = repaint() && repaint();
 					const auto created = diagnostics.surfacesCreated, reused = diagnostics.surfacesReused;
+					// 单位图：预热中每张新建的块纹理只建一张位图（绘制目标与合成源共用）。
+					const auto warmBitmaps = renderer.DrawObjects().d2dTargetBitmaps - objectsBefore.d2dTargetBitmaps;
+					if (!ok || warmBitmaps != created - createdBefore)
+					{
+						std::fprintf(stderr, "[Draw3Layers] manual warm bitmaps=%llu textures=%llu\n",
+							static_cast<unsigned long long>(warmBitmaps), static_cast<unsigned long long>(created - createdBefore));
+						return fail("manual tile texture owns a single target bitmap");
+					}
+					// 块纹理的单位图与 RTV、后备缓冲位图都随所有者保存：轮换两张纹理的连续重画不再新建。
+					const auto objects = renderer.DrawObjects();
 					for (int k = 0; k < 4 && ok; ++k) ok = repaint();
 					if (!ok || diagnostics.surfacesCreated != created || diagnostics.surfacesReused != reused + 4 ||
-						pixel(58, 11) != bgra[2])
+						pixel(58, 11) != bgra[2] || renderer.DrawObjects().d2dTargetBitmaps != objects.d2dTargetBitmaps ||
+						renderer.DrawObjects().renderTargetViews != objects.renderTargetViews)
 						return fail("manual repaint reuses the spare texture");
 					tile.redraw = true;
 					probe.failCommits = 1;
@@ -6240,6 +6280,25 @@ namespace Inkeys::Drawing::Draw3
 						state.manualSpares[cursorIndex].front().texture.Get() == onScreen ||
 						submit() != SubmitResult::Accepted || diagnostics.surfacesCreated != created || pixel(58, 11) != bgra[2])
 						return fail("manual rejected candidate returns to the spare slot");
+				}
+				{
+					// 原生光标块：RTV 随块纹理（含备用纹理）保存，轮换两张纹理的连续重画不再新建。
+					presenter.SetCursorTilePainter([&](size_t)
+					{
+						renderer.ClearRTV(renderer.backBufferRTV.Get(), {0, 0, 1, 1});
+						return true;
+					});
+					const auto repaint = [&] { tile.redraw = true; return submit() == SubmitResult::Accepted; };
+					const auto viewsBefore = renderer.DrawObjects().renderTargetViews;
+					bool ok = repaint() && repaint();
+					const auto views = renderer.DrawObjects().renderTargetViews;
+					for (int k = 0; k < 4 && ok; ++k) ok = repaint();
+					const size_t cursorIndex = size_t(cursor.kind);
+					const bool cached = !state.manualTiles[cursorIndex].empty() && state.manualTiles[cursorIndex].front().rtv;
+					presenter.SetCursorTilePainter({});
+					// 恢复 D2D 绘制的块内容，后续用例按原像素断言。
+					ok = ok && cached && views - viewsBefore <= 2 && renderer.DrawObjects().renderTargetViews == views && repaint();
+					if (!ok) return fail("manual native cursor repaint reuses tile render target views");
 				}
 				{
 					// 局部重画：复用备用纹理时按纹理已绘修订合并损伤历史；拒收、坐标平移后读回与整块结果一致。

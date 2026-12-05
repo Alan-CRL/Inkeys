@@ -72,6 +72,20 @@ export namespace Inkeys::Drawing::Draw3
 		uint64_t bakeCopies = 0;
 		uint64_t backupAllocations = 0;
 	};
+	// 绘制小对象（D2D 目标位图、RTV）的累计创建次数，供层诊断按差值报告、自检断言连续更新不增长。
+	struct DrawObjectCounters
+	{
+		uint64_t d2dTargetBitmaps = 0;
+		uint64_t renderTargetViews = 0;
+	};
+	// D2D 目标位图缓存：由持有目标纹理的一方保存，随纹理一起释放（位图持有表面引用，身份不会被新纹理复用）；
+	// D2D 设备代次变化时重建。默认只作绘制目标；需要同时作 DrawBitmap 源时去掉 CANNOT_DRAW。
+	struct D2DTargetBitmap
+	{
+		Microsoft::WRL::ComPtr<ID2D1Bitmap1> bitmap;
+		std::uint64_t generation = 0;
+		D2D1_BITMAP_OPTIONS options = static_cast<D2D1_BITMAP_OPTIONS>(D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW);
+	};
 	inline constexpr float kLaserSolidDiameterAt96Dpi = 5.0f;
 	inline constexpr float kLaserCoreDiameterRatio = 1.0f / 3.0f;
 	inline constexpr float kLaserDiffuseExtentAt96Dpi = 5.0f;
@@ -381,8 +395,11 @@ export namespace Inkeys::Drawing::Draw3
 		void WarmUpShapeShaders() noexcept;
 		// 在当前 backbuffer 最上层绘制一枚瞬态应用光标，不修改 L0/L1/L2。
 		bool DrawTransientDrawingCursor(const DrawingCursorVisual& visual);
+		// cachedView：调用方随目标纹理保存的 RTV（仅子资源 0 的独占纹理）；为空时每次新建。
+		// 须用 std::addressof 传入：WRL ComPtr 的 operator& 转成 ComPtr* 时会先清空原指针。
 		HRESULT DrawCursorTile(ID3D11Texture2D* target, UINT subresource, POINT offset,
-			SIZE request, SIZE extent, const std::function<bool()>& draw);
+			SIZE request, SIZE extent, const std::function<bool()>& draw,
+			Microsoft::WRL::ComPtr<ID3D11RenderTargetView>* cachedView = nullptr);
 		// 仅绘制 owner 调用；外观切换与设备重建释放精灵，位置和档内尺寸不失效。
 		void InvalidateEraserCursorCache() noexcept;
 		uint32_t CachedEraserCursorBakeShortSide(const DrawingCursorAppearance& appearance) const noexcept;
@@ -533,10 +550,17 @@ export namespace Inkeys::Drawing::Draw3
 			OperatorLayerMergeMode mergeMode);
 		bool CompositeOverviewPlaceholder(const OverviewPlaceholderRequest& request, RECT clip) noexcept;
 		// 仅绘制线程使用。设备丢失由呈现器转入现有恢复流程。
+		// cache：调用方随目标纹理保存的位图；为空时后备缓冲用渲染器自己的缓存，其余目标每次新建
+		// （DComp 图集表面只在 BeginDraw 到 EndDraw 之间有效，不能缓存）。
 		HRESULT DrawD2DToTexture(GraphicsDeviceResources& graphics, ID3D11Texture2D* target,
-			const std::function<HRESULT(ID2D1DeviceContext*, std::uint64_t)>& draw);
+			const std::function<HRESULT(ID2D1DeviceContext*, std::uint64_t)>& draw, D2DTargetBitmap* cache = nullptr);
 		HRESULT DrawD2DToSurface(GraphicsDeviceResources& graphics, IDXGISurface* target,
-			const std::function<HRESULT(ID2D1DeviceContext*, std::uint64_t)>& draw);
+			const std::function<HRESULT(ID2D1DeviceContext*, std::uint64_t)>& draw, D2DTargetBitmap* cache = nullptr);
+		// 缓存命中（同一 D2D 设备代次）直接返回，否则按 cache.options 新建并计数。
+		HRESULT BindD2DTarget(ID2D1DeviceContext* dc, std::uint64_t generation, IDXGISurface* surface, D2DTargetBitmap& cache);
+		const DrawObjectCounters& DrawObjects() const noexcept { return drawObjectCounters_; }
+		// 调试框画刷：按 D2D 设备代次缓存，仅调试绘制使用。
+		HRESULT DebugFrameBrush(ID2D1DeviceContext* dc, std::uint64_t generation, ID2D1SolidColorBrush** brush);
 		// 更新视口和屏幕尺寸。
 		void SetScreenSize(float width, float height);
 		// 设置当前输出合并目标。
@@ -706,6 +730,13 @@ export namespace Inkeys::Drawing::Draw3
 			UINT offset, D3D11_MAP mapType);
 		// 创建 BGRA8 Add 与 R16F Retain 两张尺寸相关纹理。
 		bool backBufferFromSwapChain_ = false;
+		DrawObjectCounters drawObjectCounters_;
+		// 后备缓冲的 D2D 目标位图：持有来源纹理引用以确认身份；ReleaseSizeDependentResources 中释放，
+		// 必须早于 ResizeBuffers（DXGI 要求释放对后备缓冲的全部引用）。
+		Microsoft::WRL::ComPtr<ID3D11Texture2D> backBufferTargetSource_;
+		D2DTargetBitmap backBufferTarget_;
+		Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> debugFrameBrush_;
+		std::uint64_t debugFrameBrushGeneration_ = 0;
 		SIZE l2Size_ = {};
 		POINT l2Origin_ = {};
 		Microsoft::WRL::ComPtr<ID3D11Texture2D> l2HorizontalBand_;

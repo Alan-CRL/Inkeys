@@ -314,7 +314,7 @@ namespace Inkeys::Drawing::Draw3
 	}
 
 	HRESULT InkRenderer::DrawCursorTile(ID3D11Texture2D* target, UINT subresource, POINT offset,
-		SIZE request, SIZE extent, const std::function<bool()>& draw)
+		SIZE request, SIZE extent, const std::function<bool()>& draw, Microsoft::WRL::ComPtr<ID3D11RenderTargetView>* cachedView)
 	{
 		using Microsoft::WRL::ComPtr;
 		D3D11_TEXTURE2D_DESC desc{};
@@ -332,9 +332,18 @@ namespace Inkeys::Drawing::Draw3
 			view.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2DARRAY;
 			view.Texture2DArray = {mip, subresource / desc.MipLevels, 1};
 		}
+		// 缓存的 RTV 随调用方的纹理保存（同设备、子资源 0）；DComp 图集每次 BeginDraw 都可能换纹理，不传缓存。
+		if (subresource != 0) cachedView = nullptr;
 		ComPtr<ID3D11RenderTargetView> rtv;
-		HRESULT hr = device->CreateRenderTargetView(target, &view, rtv.GetAddressOf());
-		if (FAILED(hr)) return hr;
+		if (cachedView) rtv = *cachedView;
+		HRESULT hr = S_OK;
+		if (!rtv)
+		{
+			hr = device->CreateRenderTargetView(target, &view, rtv.GetAddressOf());
+			if (FAILED(hr)) return hr;
+			++drawObjectCounters_.renderTargetViews;
+			if (cachedView) *cachedView = rtv;
+		}
 
 		ID3D11RenderTargetView* targets[2]{};
 		ComPtr<ID3D11RenderTargetView> savedTargets[2];

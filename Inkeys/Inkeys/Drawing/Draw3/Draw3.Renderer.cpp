@@ -466,17 +466,52 @@ namespace Inkeys::Drawing::Draw3
 	}
 
 	HRESULT InkRenderer::DrawD2DToTexture(GraphicsDeviceResources& graphics, ID3D11Texture2D* target,
-		const std::function<HRESULT(ID2D1DeviceContext*, std::uint64_t)>& draw)
+		const std::function<HRESULT(ID2D1DeviceContext*, std::uint64_t)>& draw, D2DTargetBitmap* cache)
 	{
 		Microsoft::WRL::ComPtr<IDXGISurface> surface;
 		if (!graphics.d2dContext) return E_NOINTERFACE;
 		if (!target) return E_INVALIDARG;
+		if (!cache && target == backBufferTexture.Get())
+		{
+			// 后备缓冲：flip 交换链的 buffer 0 由 D3D11 运行时轮换，同一张位图可跨帧复用；来源变了才重建。
+			if (backBufferTargetSource_.Get() != target)
+			{
+				backBufferTarget_.bitmap.Reset();
+				backBufferTargetSource_ = target;
+			}
+			cache = &backBufferTarget_;
+		}
 		const HRESULT hr = target->QueryInterface(IID_PPV_ARGS(surface.GetAddressOf()));
-		return FAILED(hr) ? hr : DrawD2DToSurface(graphics, surface.Get(), draw);
+		return FAILED(hr) ? hr : DrawD2DToSurface(graphics, surface.Get(), draw, cache);
+	}
+
+	HRESULT InkRenderer::BindD2DTarget(ID2D1DeviceContext* dc, std::uint64_t generation, IDXGISurface* surface, D2DTargetBitmap& cache)
+	{
+		if (cache.bitmap && cache.generation == generation) return S_OK;
+		cache.bitmap.Reset();
+		const HRESULT hr = dc->CreateBitmapFromDxgiSurface(surface,
+			D2D1::BitmapProperties1(cache.options, D2D1::PixelFormat(DXGI_FORMAT_UNKNOWN, D2D1_ALPHA_MODE_PREMULTIPLIED)),
+			cache.bitmap.GetAddressOf());
+		if (FAILED(hr)) return hr;
+		cache.generation = generation;
+		++drawObjectCounters_.d2dTargetBitmaps;
+		return S_OK;
+	}
+
+	HRESULT InkRenderer::DebugFrameBrush(ID2D1DeviceContext* dc, std::uint64_t generation, ID2D1SolidColorBrush** brush)
+	{
+		if (!debugFrameBrush_ || debugFrameBrushGeneration_ != generation)
+		{
+			debugFrameBrush_.Reset();
+			const HRESULT hr = dc->CreateSolidColorBrush(D2D1::ColorF(0, 0, 0), debugFrameBrush_.GetAddressOf());
+			if (FAILED(hr)) return hr;
+			debugFrameBrushGeneration_ = generation;
+		}
+		return debugFrameBrush_.CopyTo(brush);
 	}
 
 	HRESULT InkRenderer::DrawD2DToSurface(GraphicsDeviceResources& graphics, IDXGISurface* target,
-		const std::function<HRESULT(ID2D1DeviceContext*, std::uint64_t)>& draw)
+		const std::function<HRESULT(ID2D1DeviceContext*, std::uint64_t)>& draw, D2DTargetBitmap* cache)
 	{
 		using Microsoft::WRL::ComPtr;
 		auto dc = graphics.d2dContext;
@@ -494,14 +529,14 @@ namespace Inkeys::Drawing::Draw3
 		context->RSGetScissorRects(&scissorCount, scissors);
 		context->ClearState(); // 先解绑各阶段的 SRV/UAV 和输出目标，再交给 D2D。
 
-		ComPtr<ID2D1Bitmap1> bitmap;
-		HRESULT hr = dc->CreateBitmapFromDxgiSurface(target,
-			D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
-				D2D1::PixelFormat(DXGI_FORMAT_UNKNOWN, D2D1_ALPHA_MODE_PREMULTIPLIED)), &bitmap);
+		// 无缓存时用临时项：每次新建，绘制结束即释放（DComp 图集表面等）。
+		D2DTargetBitmap transient;
+		D2DTargetBitmap& targetBitmap = cache ? *cache : transient;
+		HRESULT hr = BindD2DTarget(dc.Get(), graphics.d2dGeneration, target, targetBitmap);
 		const bool began = SUCCEEDED(hr);
 		if (began)
 		{
-			dc->SetTarget(bitmap.Get());
+			dc->SetTarget(targetBitmap.bitmap.Get());
 			dc->BeginDraw();
 			try { hr = draw(dc.Get(), graphics.d2dGeneration); }
 			catch (...) { hr = E_FAIL; }
@@ -518,10 +553,14 @@ namespace Inkeys::Drawing::Draw3
 			else if (hr == D2DERR_RECREATE_TARGET)
 			{
 				const HRESULT rebuilt = RecreateD2DResources(graphics);
+				// 代次已变：渲染器自己持有的旧设备对象立即放掉，不等下次访问。块上的缓存随块下次合成重建或随块释放。
+				backBufferTarget_.bitmap.Reset();
+				debugFrameBrush_.Reset();
 				if (FAILED(rebuilt)) hr = rebuilt;
 			}
 		}
 		if (began) dc->SetTarget(nullptr); // 重建后仍须解绑旧上下文。
+		if (FAILED(hr)) targetBitmap.bitmap.Reset(); // 失败后不沿用缓存，下一次按当前设备重建。
 		InvalidateD3DState(targets, {viewports, viewportCount}, {scissors, scissorCount});
 		return hr;
 	}
@@ -1088,6 +1127,9 @@ namespace Inkeys::Drawing::Draw3
 	bool InkRenderer::CreateSizeDependentResources(IDXGISwapChain1* swapChain, UINT width, UINT height)
 	{
 		if (!device || !context || width == 0 || height == 0) return false;
+		// 后备缓冲即将替换：旧位图会让旧交换链的缓冲继续存活，先放掉（未经 Release 直接重建的路径也覆盖）。
+		backBufferTarget_.bitmap.Reset();
+		backBufferTargetSource_.Reset();
 		backBufferFromSwapChain_ = swapChain != nullptr;
 		if (swapChain)
 		{
@@ -1160,6 +1202,9 @@ namespace Inkeys::Drawing::Draw3
 			context->Flush();
 		}
 		backBufferRTV.Reset();
+		// D2D 位图也持有后备缓冲引用：先于纹理与 ResizeBuffers 释放。
+		backBufferTarget_.bitmap.Reset();
+		backBufferTargetSource_.Reset();
 		backBufferTexture.Reset();
 		backBufferFromSwapChain_ = false;
 		shapeMaterialLayer_ = {};
@@ -1189,6 +1234,7 @@ namespace Inkeys::Drawing::Draw3
 
 	void InkRenderer::ReleaseResources()
 	{
+		debugFrameBrush_.Reset(); // 旧画刷会让旧 D2D 设备继续存活。
 		laserParticleSystem_.Release();
 		ReleaseSizeDependentResources();
 		shapeVertexShader_.Reset();

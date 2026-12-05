@@ -279,3 +279,10 @@ UI 调试显示开启时，红框表示本帧实际光栅化的块内容范围�
 ### Tests Required
 
 LayerFinalFrameRequiresAcceptance 覆盖几何、到期、拒收与恢复。`--draw3-layers-test` 在形状编辑和光标块上抽取红、绿、蓝像素，并读取手动合成的底图作对照。
+
+## Scenario: 绘制小对象创建计数（纹理尺寸 C，2026-12-05）
+
+- `InkRenderer::DrawObjects()` 返回单调累计的 `DrawObjectCounters{d2dTargetBitmaps, renderTargetViews}`，每次实际新建时加一（命中缓存不计）。
+- `[Draw3Diag][layers]` 行末输出 `d2dTargets=`、`rtvs=`，即上次报告以来的差值。基线在呈现器绑定渲染器时与诊断开启时重取；渲染器换绑导致计数回落时，基线归零。环境切换期间新旧会话共用同一渲染器，旧会话的末次报告可能计入候选会话首帧的创建，这只影响诊断口径。
+- 测试要求：`--draw3-layers-test` 断言对齐临时纹理预热后 RTV 保持同一对象；手动合成预热时新建位图数等于新建块纹理数（单位图），轮换备用纹理的连续重画中两项计数都不增长；原生光标块连续重画不新建 RTV；带 HWND 的 D2D 互操作（`--draw3-renderer-pixel-test`）断言 flip 交换链后备缓冲经 D2D 绘制后仍能 `Resize`；D2D 互操作自检断言后备缓冲位图同代次命中、`D2DERR_RECREATE_TARGET` 后恰好重建一次；状态指示器离屏自检（`--bar-eraser-offscreen-test`）断言布局不变的连续帧 `drawObjectsCreated_` 不增长，主按钮平移后沿用缓存的绘制与清空缓存重画逐像素一致。
+- DComp 路径每次更新仍新建 1 张位图（光标图集分支为 1 个 RTV），这是接口约定所致的预期结果，不算回归。

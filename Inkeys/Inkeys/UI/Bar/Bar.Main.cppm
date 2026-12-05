@@ -171,6 +171,21 @@ private:
 	Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> brush_;
 	std::array<double,3> ringKey_{};
 	unsigned long long deviceGeneration_=0;
+	// 绘制小对象缓存：外形、遮挡遮罩、环位置与进度段按像素几何逐值匹配（键不等即重建）；
+	// 渐隐画刷按停止点缓存，每帧只改起止点。工厂或设备代次变化时与 brush_ 一起清空。
+	struct ShapeCache { D2D1_ROUNDED_RECT rect{}; Microsoft::WRL::ComPtr<ID2D1RoundedRectangleGeometry> geometry; };
+	struct MaskCache { D2D1_RECT_F area{}; std::vector<D2D1_ROUNDED_RECT> excluded; Microsoft::WRL::ComPtr<ID2D1Geometry> geometry; };
+	struct FadeCache { bool left=false,right=false; FLOAT edge=0; Microsoft::WRL::ComPtr<ID2D1LinearGradientBrush> brush; };
+	struct ProgressCache { double value=-1; D2D1_POINT_2F origin{}; Microsoft::WRL::ComPtr<ID2D1PathGeometry> geometry; };
+	std::vector<ShapeCache> shapeCache_;
+	std::vector<MaskCache> maskCache_;
+	std::map<std::uint64_t,ShapeCache> innerCache_;
+	std::map<std::uint64_t,FadeCache> fadeCache_;
+	D2D1_POINT_2F ringOrigin_{};
+	Microsoft::WRL::ComPtr<ID2D1TransformedGeometry> ringPositioned_;
+	std::vector<ProgressCache> progressCache_;
+	std::uint64_t drawObjectsCreated_=0; // 离屏自检断言连续帧不再新建。
+	void ResetDrawCaches();
 	double zoom_=1,simulatedSampleAt_=0;
 	Inkeys::UI::Bar::StatusIndicatorSpring orientation_;
 	// 新版本轮询只在交互 worker 上推进（PollDeadline），下载中 10Hz、其余 1Hz。

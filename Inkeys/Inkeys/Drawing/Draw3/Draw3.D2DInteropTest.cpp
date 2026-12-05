@@ -419,6 +419,12 @@ namespace Inkeys::Drawing::Draw3
 			dc->Clear(D2D1::ColorF(0, 0.f));
 			return S_OK;
 		};
+		// 后备缓冲的目标位图由渲染器缓存：同一 D2D 设备代次下再次绘制不新建。
+		const auto backBufferDraw = [&] { return renderer.DrawD2DToTexture(graphics, renderer.backBufferTexture.Get(), clear); };
+		const auto warmTargets = renderer.DrawObjects().d2dTargetBitmaps;
+		if (!Expect(SUCCEEDED(backBufferDraw()) && SUCCEEDED(backBufferDraw())
+			&& renderer.DrawObjects().d2dTargetBitmaps - warmTargets <= 1, "back buffer target bitmap is reused")) return false;
+		const auto cachedTargets = renderer.DrawObjects().d2dTargetBitmaps;
 		renderer.injectedD2DEndDrawResult_ = D2DERR_RECREATE_TARGET;
 		auto result = render(clear);
 		ComPtr<ID2D1Image> oldTarget;
@@ -428,6 +434,38 @@ namespace Inkeys::Drawing::Draw3
 			&& graphics.device.Get() == oldDevice.Get() && graphics.d2dDevice.Get() != oldD2DDevice.Get()
 			&& graphics.d2dGeneration != oldGeneration && matchesReference(*drawOnly)
 			&& before == DrawInkMarker(renderer), "recreate D2D and render again")) return false;
+		// D2D 设备代次变化：缓存的后备缓冲位图属于旧设备，必须恰好重建一次，之后再次命中。
+		// 期间 render(clear) 与 matchesReference 各给 L0 临时建一张，共 +3。
+		if (!Expect(SUCCEEDED(backBufferDraw()) && renderer.DrawObjects().d2dTargetBitmaps == cachedTargets + 3
+			&& SUCCEEDED(backBufferDraw()) && renderer.DrawObjects().d2dTargetBitmaps == cachedTargets + 3,
+			"back buffer target bitmap rebuilt after D2D recreation")) return false;
+		if (recoveryWindow)
+		{
+			// 交换链后备缓冲：D2D 画过之后缩放。缓存位图持有缓冲引用，必须早于 ResizeBuffers 释放，否则缩放失败。
+			// 用从不显示的 STATIC 窗口独占一条 flip 交换链（同一 HWND 只能有一条）。
+			const HWND window = CreateWindowExW(0, L"STATIC", L"", WS_POPUP, 0, 0, int(extent), int(extent),
+				nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+			struct WindowGuard { HWND handle; ~WindowGuard() { if (handle) DestroyWindow(handle); } } windowGuard{window};
+			ComPtr<IDXGISwapChain1> chain;
+			DXGI_SWAP_CHAIN_DESC1 description{};
+			description.Width = description.Height = extent;
+			description.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+			description.SampleDesc.Count = 1;
+			description.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+			description.BufferCount = 2;
+			description.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
+			if (window && graphics.factory)
+				graphics.factory->CreateSwapChainForHwnd(graphics.device.Get(), window, &description, nullptr, nullptr, chain.GetAddressOf());
+			InkRenderer swapRenderer;
+			struct SwapGuard { InkRenderer& renderer; ~SwapGuard() { if (renderer.device) renderer.ReleaseResources(); } } swapGuard{swapRenderer};
+			const auto drawSwap = [&] { return swapRenderer.DrawD2DToTexture(graphics, swapRenderer.backBufferTexture.Get(), clear); };
+			const bool swapReady = chain && swapRenderer.Init(graphics.device.Get(), graphics.context.Get(), chain.Get(), extent, extent, driver, true);
+			const bool resized = swapReady && SUCCEEDED(drawSwap()) && swapRenderer.Resize(chain.Get(), extent + 8, extent) && SUCCEEDED(drawSwap());
+			// 第二个渲染器共用立即上下文：先释放它（会解绑输出），再恢复主渲染器的输出目标。
+			if (swapRenderer.device) swapRenderer.ReleaseResources();
+			renderer.SetOperatorTarget(renderer.layerL0);
+			if (!Expect(resized, "swap chain back buffer resizes after D2D draw")) return false;
+		}
 
 		const auto beforeRemoval = graphics.d2dGeneration;
 		renderer.injectedD2DEndDrawResult_ = DXGI_ERROR_DEVICE_REMOVED;

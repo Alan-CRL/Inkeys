@@ -109,3 +109,15 @@ ReleaseLaserResources(); // 内部解除绑定，再释放views/textures。
 - 静止维护顺序：可见 L2 恢复 → 可见合成树补建 → 范围外与旧栅格节点、范围外热前像小块分批淘汰 → 释放全空页 → 逐槽迁移活槽后再释放。迁移不新分配纹理（测试以纹理分配计数断言），每步可让出，新运动中止，设备丢失整体重置。
 - 预算不变：合成 192 MiB / 512 槽，热前像 64 MiB / 20 条；热前像部分淘汰同步扣减规划器槽数，空条目仍占 FIFO。（2026-12-04 S6 起预算由档位决定、缩容逐步回收，以上为中档值，见 `draw3-integration.md`“画布缓存预算、档位与逐步回收”。）
 - 合成节点构建失败或抛异常时，作用域守卫归还逻辑槽、物理槽与子节点 pin；节点构建成功后才可命中。
+
+## 绘制小对象缓存与失效（纹理尺寸 C，2026-12-05）
+
+- D2D 目标位图由**持有目标纹理的一方**保存（`D2DTargetBitmap`，经 `InkRenderer::BindD2DTarget` 建立）。位图持有表面引用，所以资源身份不会被新纹理复用；D2D 设备代次（`GraphicsDeviceResources::d2dGeneration`，进程内唯一）变化或绘制失败时重建。不要用裸指针做全局缓存键。
+- 手动块（`ManualTile`）每张纹理只有一张 `TARGET`（不带 `CANNOT_DRAW`）位图，绘制与 `DrawBitmap` 合成共用。光标块的 RTV 同样随纹理保存，随备用纹理一起移动与释放。块绘制与合成不能在同一个 `BeginDraw` 区间。
+- 对齐临时纹理的 RTV 随纹理保存，两者只经 `ReleaseAlignedScratch` 一起释放。
+- 把 ComPtr 成员按指针传给可选缓存参数（如 `DrawCursorTile` 的 `cachedView`）时，必须用 `std::addressof`：WRL 的 `operator&` 返回 `ComPtrRef`，转成 `ComPtr<T>*` 时会先清空原指针，缓存就永远不会命中。
+- 后备缓冲位图由渲染器保存，在 `ReleaseSizeDependentResources` 与 `CreateSizeDependentResources` 开头释放，必须早于 `ResizeBuffers`（DXGI 要求释放对后备缓冲的全部引用）。不能用交换链指针判断失效，因为缩放后指针不变。
+- **DComp 图集表面不缓存**：`IDCompositionSurface::BeginDraw` 每次都可能返回不同对象，文档要求画完即释放。从它派生的位图、RTV 都每次新建，不传缓存。
+- 调试框画刷按 D2D 设备代次缓存在渲染器，`ReleaseResources` 时释放。
+- `D2DERR_RECREATE_TARGET` 重建 D2D 时，渲染器立即释放自己持有的后备缓冲位图与调试画刷。块上的位图（含备用纹理）在下次合成时按代次重建，或随块释放，不做全量清扫。
+- 状态指示器的外形、遮挡遮罩、环位置与进度段按像素几何逐值匹配缓存，渐隐画刷按停止点缓存、每帧只改起止点；工厂或设备代次变化时随 `brush_` 清空。键不全的项不缓存。

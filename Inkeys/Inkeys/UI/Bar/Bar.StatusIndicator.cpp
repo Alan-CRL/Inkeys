@@ -448,43 +448,64 @@ void BarStatusIndicatorPanel::DrawRing(UIRendering& renderer,ID2D1DeviceContext*
 	auto* factory=ringFactory_.Get();
 	if(!ringGeometry_||ringKey_!=key)
 	{
-		ringGeometry_.Reset();
+		ringGeometry_.Reset();ringPositioned_.Reset();progressCache_.clear();
 		if(FAILED(Inkeys::UI::UI3::CreateSuperellipsePath(factory,static_cast<FLOAT>(width),static_cast<FLOAT>(height),static_cast<FLOAT>(n),128,&ringGeometry_)))ringGeometry_.Reset();
+		else ++drawObjectsCreated_;
 		ringKey_=key;
 	}
 	if(!ringGeometry_)return;
 	const FLOAT left=static_cast<FLOAT>((main.x.val-main.w.val/2)*zoom_),top=static_cast<FLOAT>((main.y.val-main.h.val/2)*zoom_);
-	ComPtr<ID2D1TransformedGeometry> positioned;
-	factory->CreateTransformedGeometry(ringGeometry_.Get(),D2D1::Matrix3x2F::Translation(left,top),&positioned);
-	const int shapeVariant=static_cast<int>(lround(n*4))&255;
-	// 按淡出层、当前层顺序绘制；颜色与段长由各层持有，不再用进度硬切普通环。
-	for(const auto& ring:layout_.rings)
+	// 平移后的环与进度段按位置缓存：主栏静止时连续帧不再新建。
+	if(!ringPositioned_||ringOrigin_.x!=left||ringOrigin_.y!=top)
 	{
+		ringPositioned_.Reset();ringOrigin_={left,top};
+		if(SUCCEEDED(factory->CreateTransformedGeometry(ringGeometry_.Get(),D2D1::Matrix3x2F::Translation(left,top),&ringPositioned_)))++drawObjectsCreated_;
+	}
+	auto* positioned=ringPositioned_.Get();
+	const int shapeVariant=static_cast<int>(lround(n*4))&255;
+	progressCache_.resize(layout_.rings.size());
+	// 按淡出层、当前层顺序绘制；颜色与段长由各层持有，不再用进度硬切普通环。
+	for(std::size_t r=0;r<layout_.rings.size();++r)
+	{
+		const auto& ring=layout_.rings[r];
 		if(ring.opacity<=0)continue;
 		const auto accent=Accent(StatusIndicatorColor::Display(ring.argb,material));
 		if(!ring.progress)
 		{
-			if(positioned)DrawStroke(renderer,context,positioned.Get(),accent,ring.opacity*content,material,0x20000000|shapeVariant);
+			if(positioned)DrawStroke(renderer,context,positioned,accent,ring.opacity*content,material,0x20000000|shapeVariant);
 			continue;
 		}
 		if(ring.value<=0)continue;
-		// 进度段从顶部中点顺时针按路径长度截取，下方原边框为轨道。
-		FLOAT length=0;
-		if(FAILED(ringGeometry_->ComputeLength(nullptr,&length)))continue;
-		ComPtr<ID2D1PathGeometry> progress;ComPtr<ID2D1GeometrySink> sink;
-		if(FAILED(factory->CreatePathGeometry(&progress))||FAILED(progress->Open(&sink)))continue;
-		const int segments=(std::max)(1,static_cast<int>(ceil(192*ring.value)));
-		for(int i=0;i<=segments;++i)
+		auto& cached=progressCache_[r];
+		if(!cached.geometry||cached.value!=ring.value||cached.origin.x!=left||cached.origin.y!=top)
 		{
-			D2D1_POINT_2F point{};ringGeometry_->ComputePointAtLength(static_cast<FLOAT>(length*ring.value*i/segments),nullptr,&point,nullptr);
-			point.x+=left;point.y+=top;if(i==0)sink->BeginFigure(point,D2D1_FIGURE_BEGIN_HOLLOW);else sink->AddLine(point);
+			cached={};
+			// 进度段从顶部中点顺时针按路径长度截取，下方原边框为轨道。
+			FLOAT length=0;
+			if(FAILED(ringGeometry_->ComputeLength(nullptr,&length)))continue;
+			ComPtr<ID2D1PathGeometry> progress;ComPtr<ID2D1GeometrySink> sink;
+			if(FAILED(factory->CreatePathGeometry(&progress))||FAILED(progress->Open(&sink)))continue;
+			++drawObjectsCreated_;
+			const int segments=(std::max)(1,static_cast<int>(ceil(192*ring.value)));
+			for(int i=0;i<=segments;++i)
+			{
+				D2D1_POINT_2F point{};ringGeometry_->ComputePointAtLength(static_cast<FLOAT>(length*ring.value*i/segments),nullptr,&point,nullptr);
+				point.x+=left;point.y+=top;if(i==0)sink->BeginFigure(point,D2D1_FIGURE_BEGIN_HOLLOW);else sink->AddLine(point);
+			}
+			sink->EndFigure(D2D1_FIGURE_END_OPEN);
+			if(FAILED(sink->Close()))continue;
+			cached={ring.value,{left,top},progress};
 		}
-		sink->EndFigure(D2D1_FIGURE_END_OPEN);
-		if(FAILED(sink->Close()))continue;
 		// 模式与段长共同区分遮罩，不能复用完整边框或另一层进度的遮罩。
 		const int variant=0x40000000|shapeVariant|(static_cast<int>(lround(ring.value*1024))<<8);
-		DrawStroke(renderer,context,progress.Get(),accent,ring.opacity*content,material,variant);
+		DrawStroke(renderer,context,cached.geometry.Get(),accent,ring.opacity*content,material,variant);
 	}
+}
+
+void BarStatusIndicatorPanel::ResetDrawCaches()
+{
+	shapeCache_.clear();maskCache_.clear();innerCache_.clear();fadeCache_.clear();
+	ringPositioned_.Reset();progressCache_.clear();
 }
 
 void BarStatusIndicatorPanel::Draw(UIRendering& renderer,ID2D1DeviceContext* context,const UiSuperellipseClass& main,double lightMaterial)
@@ -504,9 +525,12 @@ void BarStatusIndicatorPanel::Draw(UIRendering& renderer,ID2D1DeviceContext* con
 	if(ringFactory_.Get()!=factory||deviceGeneration_!=renderer.GetDeviceGeneration())
 	{
 		ringFactory_=factory;
-		brush_.Reset();ringGeometry_.Reset();for(auto& icon:icons_)icon.ResetCache();deviceGeneration_=renderer.GetDeviceGeneration();
+		brush_.Reset();ringGeometry_.Reset();ResetDrawCaches();for(auto& icon:icons_)icon.ResetCache();deviceGeneration_=renderer.GetDeviceGeneration();
 	}
 	if(!brush_&&FAILED(context->CreateSolidColorBrush(D2D1::ColorF(1,1,1,1),&brush_)))return;
+	// 按项缓存的渐隐画刷与内侧外形只保留当前仍在布局中的项。
+	const auto retired=[&](const auto& cached){return std::none_of(layout_.entries.begin(),layout_.entries.end(),[&](const auto& item){return item.key==cached.first;});};
+	std::erase_if(fadeCache_,retired);std::erase_if(innerCache_,retired);
 	const double material=ThemeMaterial::ClampWeight(lightMaterial);
 	// 强调色边框/图标/文字均属常驻内容：跟随用户内容透明度与 PPT 闲置淡化。
 	const double residentContent=renderer.ResidentContentOpacity();
@@ -520,28 +544,85 @@ void BarStatusIndicatorPanel::Draw(UIRendering& renderer,ID2D1DeviceContext* con
 		return D2D1::RoundedRect(r,radius,radius);
 	};
 	// 上层外形逐个遮挡下层：下层只在外露部分完整绘制（含图标/文字），不靠半透明叠加或省略绘制。
-	std::vector<ComPtr<ID2D1RoundedRectangleGeometry>> shapes(layout_.entries.size());
-	for(std::size_t i=0;i<layout_.entries.size();++i)factory->CreateRoundedRectangleGeometry(rounded(layout_.entries[i]),&shapes[i]);
+	const auto sameRounded=[](const D2D1_ROUNDED_RECT& a,const D2D1_ROUNDED_RECT& b)
+	{
+		return a.rect.left==b.rect.left&&a.rect.top==b.rect.top&&a.rect.right==b.rect.right&&a.rect.bottom==b.rect.bottom
+			&&a.radiusX==b.radiusX&&a.radiusY==b.radiusY;
+	};
+	shapeCache_.resize(layout_.entries.size());
+	for(std::size_t i=0;i<layout_.entries.size();++i)
+	{
+		const auto rect=rounded(layout_.entries[i]);auto& cached=shapeCache_[i];
+		if(cached.geometry&&sameRounded(cached.rect,rect))continue;
+		cached={rect,nullptr};
+		if(SUCCEEDED(factory->CreateRoundedRectangleGeometry(rect,&cached.geometry)))++drawObjectsCreated_;
+	}
+	// 渐隐画刷：停止点（两端是否渐隐、边缘比例）不变即复用，每帧只按文字裁剪区改起止点。
+	const auto fadeBrush=[&](std::uint64_t key,bool left,bool right,FLOAT edge,const D2D1_RECT_F& clip)->ID2D1LinearGradientBrush*
+	{
+		if(!left&&!right)return nullptr;
+		auto& cached=fadeCache_[key];
+		if(!cached.brush||cached.left!=left||cached.right!=right||cached.edge!=edge)
+		{
+			cached={left,right,edge,nullptr};
+			const std::array<D2D1_GRADIENT_STOP,4> stops{{{0,D2D1::ColorF(0,0,0,left?0.f:1.f)},{edge,D2D1::ColorF(0,0,0,1)},
+				{1-edge,D2D1::ColorF(0,0,0,1)},{1,D2D1::ColorF(0,0,0,right?0.f:1.f)}}};
+			ComPtr<ID2D1GradientStopCollection> collection;
+			if(SUCCEEDED(context->CreateGradientStopCollection(stops.data(),static_cast<UINT32>(stops.size()),&collection)))
+			{
+				++drawObjectsCreated_;
+				if(SUCCEEDED(context->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties(D2D1::Point2F(clip.left,0),D2D1::Point2F(clip.right,0)),collection.Get(),&cached.brush)))
+					++drawObjectsCreated_;
+			}
+		}
+		if(!cached.brush)return nullptr;
+		cached.brush->SetStartPoint(D2D1::Point2F(clip.left,0));cached.brush->SetEndPoint(D2D1::Point2F(clip.right,0));
+		return cached.brush.Get();
+	};
 	const FLOAT glow=static_cast<FLOAT>(GlowOutsetDip()*zoom_);
 	const COLORREF surface=GetThemeColor(ThemeModeEnum::Dark,ThemeColorEnum::Surface);
+	maskCache_.resize(layout_.entries.size());
+	std::vector<std::size_t> covers;
 	for(std::size_t i=0;i<layout_.entries.size();++i)
 	{
 		const auto& item=layout_.entries[i];
 		const auto* entry=model_.Find(item.key);if(!entry)continue;
 		const auto rr=rounded(item);
 		const auto area=D2D1::RectF(rr.rect.left-glow,rr.rect.top-glow,rr.rect.right+glow,rr.rect.bottom+glow);
-		ComPtr<ID2D1Geometry> mask;
+		covers.clear();
 		for(std::size_t j=i+1;j<layout_.entries.size();++j)
 		{
-			if(!shapes[j]||layout_.entries[j].opacity<.02||layout_.entries[j].shape==StatusIndicatorShape::Text
+			if(!shapeCache_[j].geometry||layout_.entries[j].opacity<.02||layout_.entries[j].shape==StatusIndicatorShape::Text
 				||!OutsetStatusIndicatorRect(item.bounds,GlowOutsetDip()).Intersects(layout_.entries[j].bounds))continue;
-			if(!mask)
+			covers.push_back(j);
+		}
+		// 遮罩按（区域，依次排除的上层外形）缓存；任一步失败时照常使用部分结果但不缓存。
+		ComPtr<ID2D1Geometry> mask;
+		auto& cachedMask=maskCache_[i];
+		const bool hit=!covers.empty()&&cachedMask.geometry&&cachedMask.excluded.size()==covers.size()
+			&&cachedMask.area.left==area.left&&cachedMask.area.top==area.top&&cachedMask.area.right==area.right&&cachedMask.area.bottom==area.bottom
+			&&std::equal(covers.begin(),covers.end(),cachedMask.excluded.begin(),[&](std::size_t j,const D2D1_ROUNDED_RECT& r){return sameRounded(shapeCache_[j].rect,r);});
+		if(hit)mask=cachedMask.geometry;
+		else if(!covers.empty())
+		{
+			cachedMask={};
+			bool complete=true;
+			ComPtr<ID2D1RectangleGeometry> full;
+			if(SUCCEEDED(factory->CreateRectangleGeometry(area,&full))){++drawObjectsCreated_;mask=full;}else complete=false;
+			for(const auto j:covers)
 			{
-				ComPtr<ID2D1RectangleGeometry> full;factory->CreateRectangleGeometry(area,&full);mask=full;
+				if(!mask)break;
+				ComPtr<ID2D1PathGeometry> next;ComPtr<ID2D1GeometrySink> sink;
+				if(FAILED(factory->CreatePathGeometry(&next))||FAILED(next->Open(&sink))){complete=false;continue;}
+				++drawObjectsCreated_;
+				if(SUCCEEDED(mask->CombineWithGeometry(shapeCache_[j].geometry.Get(),D2D1_COMBINE_MODE_EXCLUDE,nullptr,sink.Get()))&&SUCCEEDED(sink->Close()))mask=next;
+				else complete=false;
 			}
-			ComPtr<ID2D1PathGeometry> next;ComPtr<ID2D1GeometrySink> sink;
-			if(FAILED(factory->CreatePathGeometry(&next))||FAILED(next->Open(&sink)))continue;
-			if(SUCCEEDED(mask->CombineWithGeometry(shapes[j].Get(),D2D1_COMBINE_MODE_EXCLUDE,nullptr,sink.Get()))&&SUCCEEDED(sink->Close()))mask=next;
+			if(complete)
+			{
+				cachedMask.area=area;cachedMask.geometry=mask;
+				for(const auto j:covers)cachedMask.excluded.push_back(shapeCache_[j].rect);
+			}
 		}
 		const bool layered=mask||item.opacity<.999;
 		// 整项透明度单次合成：停靠组 50%、出现/退场渐隐不会让边框、图标、文字分别叠加。
@@ -559,18 +640,9 @@ void BarStatusIndicatorPanel::Draw(UIRendering& renderer,ID2D1DeviceContext* con
 			{
 				const auto accent=Accent(StatusIndicatorColor::Display(item.accentArgb,material));
 				const auto clip=Pixels(item.textClip,zoom_);
-				ComPtr<ID2D1LinearGradientBrush> fade;
-				if(item.fadeLeft||item.fadeRight)
-				{
-					const FLOAT span=(std::max)(1.0F,clip.right-clip.left),edge=(std::min)(.45F,static_cast<FLOAT>(StatusIndicatorStyle::TextFade*zoom_)/span);
-					const std::array<D2D1_GRADIENT_STOP,4> stops{{{0,D2D1::ColorF(0,0,0,item.fadeLeft?0.f:1.f)},{edge,D2D1::ColorF(0,0,0,1)},
-						{1-edge,D2D1::ColorF(0,0,0,1)},{1,D2D1::ColorF(0,0,0,item.fadeRight?0.f:1.f)}}};
-					ComPtr<ID2D1GradientStopCollection> collection;
-					if(SUCCEEDED(context->CreateGradientStopCollection(stops.data(),static_cast<UINT32>(stops.size()),&collection)))
-						context->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties(D2D1::Point2F(clip.left,0),D2D1::Point2F(clip.right,0)),collection.Get(),&fade);
-				}
+				const FLOAT span=(std::max)(1.0F,clip.right-clip.left),edge=(std::min)(.45F,static_cast<FLOAT>(StatusIndicatorStyle::TextFade*zoom_)/span);
 				context->PushLayer(D2D1::LayerParameters1(clip,nullptr,D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,D2D1::IdentityMatrix(),
-					1.0F,fade.Get(),D2D1_LAYER_OPTIONS1_NONE),nullptr);
+					1.0F,fadeBrush(item.key,item.fadeLeft,item.fadeRight,edge,clip),D2D1_LAYER_OPTIONS1_NONE),nullptr);
 				auto [wordIt,created]=words_.try_emplace(item.key);auto& word=wordIt->second;
 				if(created){word.Initialization(0,0,1,StatusIndicatorStyle::CapsuleHeight,DisplayText(entry->spec),StatusIndicatorStyle::TextSize,accent);word.enable.Initialization(true);}
 				word.SetStringImmediate(DisplayText(entry->spec));word.color.SetDirect(accent);word.pct.SetDirect(item.textOpacity);
@@ -618,21 +690,17 @@ void BarStatusIndicatorPanel::Draw(UIRendering& renderer,ID2D1DeviceContext* con
 			// 文字裁入胶囊内侧圆角，滚动时两端线性渐隐，不留矩形切口。
 			const auto clip=Pixels(item.textClip,zoom_);
 			const FLOAT inset=static_cast<FLOAT>(zoom_);
-			ComPtr<ID2D1RoundedRectangleGeometry> inner;
-			factory->CreateRoundedRectangleGeometry(D2D1::RoundedRect(D2D1::RectF(rr.rect.left+inset,rr.rect.top+inset,rr.rect.right-inset,rr.rect.bottom-inset),
-				(std::max)(0.0F,rr.radiusX-inset),(std::max)(0.0F,rr.radiusY-inset)),&inner);
-			ComPtr<ID2D1LinearGradientBrush> fade;
-			if(item.fadeLeft||item.fadeRight)
+			const auto innerRect=D2D1::RoundedRect(D2D1::RectF(rr.rect.left+inset,rr.rect.top+inset,rr.rect.right-inset,rr.rect.bottom-inset),
+				(std::max)(0.0F,rr.radiusX-inset),(std::max)(0.0F,rr.radiusY-inset));
+			auto& inner=innerCache_[item.key];
+			if(!inner.geometry||!sameRounded(inner.rect,innerRect))
 			{
-				const FLOAT span=(std::max)(1.0F,clip.right-clip.left),edge=(std::min)(.45F,static_cast<FLOAT>(StatusIndicatorStyle::TextFade*item.textScale*zoom_)/span);
-				const std::array<D2D1_GRADIENT_STOP,4> stops{{{0,D2D1::ColorF(0,0,0,item.fadeLeft?0.f:1.f)},{edge,D2D1::ColorF(0,0,0,1)},
-					{1-edge,D2D1::ColorF(0,0,0,1)},{1,D2D1::ColorF(0,0,0,item.fadeRight?0.f:1.f)}}};
-				ComPtr<ID2D1GradientStopCollection> collection;
-				if(SUCCEEDED(context->CreateGradientStopCollection(stops.data(),static_cast<UINT32>(stops.size()),&collection)))
-					context->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties(D2D1::Point2F(clip.left,0),D2D1::Point2F(clip.right,0)),collection.Get(),&fade);
+				inner={innerRect,nullptr};
+				if(SUCCEEDED(factory->CreateRoundedRectangleGeometry(innerRect,&inner.geometry)))++drawObjectsCreated_;
 			}
-			context->PushLayer(D2D1::LayerParameters1(clip,inner.Get(),D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,D2D1::IdentityMatrix(),
-				1.0F,fade.Get(),D2D1_LAYER_OPTIONS1_NONE),nullptr);
+			const FLOAT span=(std::max)(1.0F,clip.right-clip.left),edge=(std::min)(.45F,static_cast<FLOAT>(StatusIndicatorStyle::TextFade*item.textScale*zoom_)/span);
+			context->PushLayer(D2D1::LayerParameters1(clip,inner.geometry.Get(),D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,D2D1::IdentityMatrix(),
+				1.0F,fadeBrush(item.key,item.fadeLeft,item.fadeRight,edge,clip),D2D1_LAYER_OPTIONS1_NONE),nullptr);
 			auto [wordIt,created]=words_.try_emplace(item.key);auto& word=wordIt->second;
 			if(created){word.Initialization(0,0,1,StatusIndicatorStyle::CapsuleHeight,DisplayText(entry->spec),StatusIndicatorStyle::TextSize,accent);word.enable.Initialization(true);}
 			const auto text=DisplayText(entry->spec);
@@ -737,6 +805,35 @@ int BarStatusIndicatorPanel::RunOffscreenTest(BarUISetClass& owner)
 		model_.Advance(ringNow+.15,.15,1,true);layout();
 		check(layout_.rings[0].progress&&!layout_.rings[1].progress&&layout_.rings[0].opacity>0&&layout_.rings[1].opacity>0);
 		draw();
+		// 布局不变的连续帧：外形、遮罩、环位置、进度段与渐隐画刷全部命中缓存，不再新建。
+		const auto created=drawObjectsCreated_;
+		draw();
+		check(created>0&&drawObjectsCreated_==created);
+		// 缓存键失效：主按钮平移后，沿用缓存的绘制须与清空缓存后重画逐像素一致（外形、遮罩、环位置、进度段都按新位置重建）。
+		check(std::any_of(maskCache_.begin(),maskCache_.end(),[](const auto& cached){return cached.geometry!=nullptr;}));
+		const auto readPixels=[&]
+		{
+			std::vector<std::uint32_t> pixels;
+			auto* target=owner.specTarget.TargetBitmap();if(!target)return pixels;
+			ComPtr<ID2D1Bitmap1> readable;D2D1_MAPPED_RECT map{};
+			const auto props=D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_CPU_READ|D2D1_BITMAP_OPTIONS_CANNOT_DRAW,target->GetPixelFormat());
+			const auto size=target->GetPixelSize();
+			if(FAILED(context->CreateBitmap(size,nullptr,0,&props,&readable))||FAILED(readable->CopyFromBitmap(nullptr,target,nullptr))
+				||FAILED(readable->Map(D2D1_MAP_OPTIONS_READ,&map)))return pixels;
+			pixels.resize(static_cast<std::size_t>(size.width)*size.height);
+			for(UINT32 y=0;y<size.height;++y)
+			{
+				const auto* row=reinterpret_cast<const std::uint32_t*>(map.bits+static_cast<std::size_t>(y)*map.pitch);
+				std::copy(row,row+size.width,pixels.begin()+static_cast<std::ptrdiff_t>(static_cast<std::size_t>(y)*size.width));
+			}
+			readable->Unmap();return pixels;
+		};
+		const double originalX=root->x.val;
+		root->x.SetDirect(originalX+9);input.mainCenterX=root->x.val;layout();draw();
+		const auto cachedPixels=readPixels();
+		ResetDrawCaches();draw();
+		check(!cachedPixels.empty()&&cachedPixels==readPixels());
+		root->x.SetDirect(originalX);input.mainCenterX=root->x.val;layout();
 	}
 	model_.Retire(first.key,model_.Now());layout();CommitPresented();
 	{std::lock_guard lock(presentedMutex_);check(std::none_of(presented_.entries.begin(),presented_.entries.end(),[&](const auto& hit){return hit.key==first.key&&hit.role!=StatusIndicatorRole::None;}));}
