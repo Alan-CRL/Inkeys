@@ -58,6 +58,7 @@
 - **A 实机（用户 2026-12-05）**：效果正确、基本通过。两点裁定：①形状编辑层近乎静止时纹理由大变小（末帧收回贴合），**先不改**（备选“休眠满 300–500 ms 再收”留作以后）；②白板控件红框恒为整块、没有绿框，**交给 B**。
 - A6 结论已告知用户：一级轮换（未做两级延迟）；用户实机反馈效果正确，未专门报告闪旧帧问题，B 实机时可顺带留意。
 - trellis：A 为 in_progress（不归档，等整棵树收尾）；B、C、D 为 planning；会话当前任务指针为 A，B 开工时 `task.py start` B。
+- **B 已提交（2026-12-05）**：B0–B8 与 B10 规范已实现，细节、偏离、变异与已知局限见 B 的 `implement.md`“实施记录”。快照 `texture-b-base`／`texture-b-b1b3-unbuilt`／`texture-b-b6`（`snapshots.txt`）。已完成：全量 B 门禁、Codex 两轮审查（`review-b-report.md`、`review-b-fix-report.md`）及全部修复、Release 构建（快照 `texture-b-fix2`）。实机反馈的白板主栏悬停离开慢淡（宿主跟随快照的旧问题）已修。用户实机通过并授权提交（2026-12-05）；白板开窗自检由实机替代；4 项设计偏离未另行裁定，按现状提交。下一步：C（B 任务与 A 一样暂不归档）。会话任务指针已切到 B（A 仍 in_progress）。
 - 未提交：无代码改动；本次交接与任务树文件随“chore(task)”提交一并入库。
 - 工作目录 `%TEMP%\inkeys-codex\texture\`：`build.ps1`、`selftest.ps1`、`headless.ps1`、`gate.ps1`、`run-codex.sh`、`run-codex-review.sh`、`00-common.md`（规划审核）、`00-review.md`（代码审查）、`review-a-brief.md`、`mutate.py`、`run-mutations.sh`、`verify_move.py`、`withdrawal_dbg.py`、`snapshots.txt`。丢失时按 `research/tooling.md` 重建。
 
