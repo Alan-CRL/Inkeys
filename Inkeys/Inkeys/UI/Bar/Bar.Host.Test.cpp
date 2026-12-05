@@ -4054,6 +4054,122 @@ namespace Inkeys::UI::Bar
 				"bar.hosted.handoff.publish-before-end-draw");
 		}
 
+		// 局部重画（B4）：宿主主栏按解析出的块局部损伤只重画变化区（点光扫过主栏），
+		// 累积在同一幅位图上的结果须与每帧整块重画逐像素一致。
+		void CheckHostedPartialDamage(Report& report)
+		{
+			struct RestoreOptions
+			{
+				bool animation = UiAnimationEnabled, edge = BarUiEdgeLightingEnabled, dynamic = BarUiDynamicEdgeLightingEnabled;
+				~RestoreOptions()
+				{
+					UiAnimationEnabled = animation;
+					BarUiEdgeLightingEnabled = edge;
+					BarUiDynamicEdgeLightingEnabled = dynamic;
+				}
+			} restore;
+			UiAnimationEnabled = BarUiEdgeLightingEnabled = BarUiDynamicEdgeLightingEnabled = true;
+			auto owner = std::make_unique<BarUISetClass>(BarInstancePolicy::Whiteboard());
+			owner->barButtonSet.PresetInitialization();
+			owner->barButtonSet.RegisterBuiltInComponents();
+			owner->barButtonSet.Load();
+			owner->barState.fold = false;
+			owner->barState.widgetPosition.mainBar = true;
+			owner->PublishExternalRenderSnapshot({});
+			const auto epoch = Pipeline::GetDeviceEpoch();
+			const RECT client{0,0,1920,1080};
+			const auto interval = std::chrono::milliseconds(16);
+			FrameTarget partial(FrameTargetKind::PlainBitmap), full(FrameTargetKind::PlainBitmap);
+			RECT bounds{};
+			int compared = 0, partialFrames = 0, fullFrames = 0, skippedFrames = 0, changedFrames = 0, smallFrames = 0;
+			Frame previous;
+			std::string mismatch;
+			auto time = std::chrono::steady_clock::now();
+			// 中段按下再松开一个主栏按钮：按压动画只经观察段登记的视觉键进入损伤（点光已由面板登记覆盖）。
+			std::shared_ptr<BarButtonClass> pressed;
+			for (const auto& button : owner->barButtonSet.buttonList.Snapshot())
+				if (button && button->preset != BarButtonPresetEnum::Divider && button->IsVisible()) { pressed = button; break; }
+			for (int frame = 0; frame < 56 && mismatch.empty(); ++frame)
+			{
+				if (pressed && (frame == 40 || frame == 46))
+				{
+					pressed->state->emph = frame == 40 ? WidgetEmphasize::Pressed : WidgetEmphasize::None;
+					owner->PublishExternalRenderSnapshot({});
+				}
+				HostedBarFrame hosted;
+				hosted.cursorSerial = static_cast<std::uint64_t>(frame) + 1;
+				if (frame >= 4 && frame < 40) hosted.cursorLayout = POINT{bounds.left + 20 + (frame - 4) * 40, (bounds.top + bounds.bottom) / 2};
+				time += interval;
+				Pipeline::FrameContext context{epoch, Pipeline::GetSharedAssets(), time};
+				if (owner->RenderExternalFrame(context,nullptr,client,interval,&hosted) != Pipeline::FrameResult::Continue)
+				{
+					mismatch = "prepare frame " + std::to_string(frame);
+					break;
+				}
+				const bool sameMapping = EqualRect(&bounds, &hosted.bounds) != FALSE;
+				bounds = hosted.bounds;
+				const LONG width = bounds.right - bounds.left, height = bounds.bottom - bounds.top;
+				if (!sameMapping && (FAILED(partial.Ensure(epoch,width,height)) || FAILED(full.Ensure(epoch,width,height))))
+				{
+					mismatch = "targets";
+					break;
+				}
+				const RECT whole{0,0,width,height};
+				const bool skip = sameMapping && !hosted.damage.full && IsRectEmpty(&hosted.damage.local);
+				const RECT clip = !sameMapping || hosted.damage.full ? whole : hosted.damage.local;
+				const auto draw = [&](FrameTarget& target, RECT area)
+				{
+					auto* dc = target.DeviceContext();
+					dc->BeginDraw();
+					dc->SetTransform(D2D1::Matrix3x2F::Identity());
+					dc->PushAxisAlignedClip(D2D1::RectF(float(area.left),float(area.top),float(area.right),float(area.bottom)),
+						D2D1_ANTIALIAS_MODE_ALIASED);
+					dc->Clear(D2D1::ColorF(0,0.f));
+					const HRESULT painted = hosted.paint(dc,epoch.generation);
+					dc->PopAxisAlignedClip();
+					const HRESULT ended = dc->EndDraw();
+					return FAILED(painted) ? painted : ended;
+				};
+				HRESULT hr = draw(full, whole);
+				if (SUCCEEDED(hr) && !skip) hr = draw(partial, clip);
+				owner->CompleteExternalFrame(hr,false);
+				if (FAILED(hr))
+				{
+					mismatch = "paint frame " + std::to_string(frame);
+					break;
+				}
+				if (sameMapping && !hosted.damage.full && !skip)
+				{
+					++partialFrames;
+					// 局部矩形须真的小于整块：把局部扩成整块而保留 full=false 也算违规。
+					const auto area = [](RECT r) { return std::int64_t(r.right - r.left) * (r.bottom - r.top); };
+					if (2 * area(clip) <= area(whole)) ++smallFrames;
+				}
+				else if (skip) ++skippedFrames;
+				else ++fullFrames;
+				Frame a, b;
+				if (!ReadBitmap(partial.DeviceContext(),partial.TargetBitmap(),a) || !ReadBitmap(full.DeviceContext(),full.TargetBitmap(),b))
+				{
+					mismatch = "readback";
+					break;
+				}
+				// 整块画面须确实随点光变化，否则比较没有意义。
+				if (previous.Valid() && previous.width == b.width && previous.height == b.height && previous.bytes != b.bytes) ++changedFrames;
+				previous = b;
+				mismatch = Difference(a,b);
+				if (!mismatch.empty()) mismatch = "frame " + std::to_string(frame) + " damage=" +
+					std::to_string(clip.left) + "," + std::to_string(clip.top) + "," + std::to_string(clip.right) + "," +
+					std::to_string(clip.bottom) + ": " + mismatch;
+				++compared;
+			}
+			const std::string stats = "compared=" + std::to_string(compared) + " partial=" + std::to_string(partialFrames) +
+				" full=" + std::to_string(fullFrames) + " skipped=" + std::to_string(skippedFrames) + " changed=" + std::to_string(changedFrames) +
+				" small=" + std::to_string(smallFrames);
+			report.Check(mismatch.empty() && compared >= 50 && smallFrames >= 10 && changedFrames >= 10 && pressed,
+				"bar.hosted.partial-damage-matches-full", mismatch.empty() ? stats : mismatch + " " + stats);
+			report.Check(true, "bar.hosted.partial-damage-stats " + stats);
+		}
+
 		void CheckExternalFrames(Report& report)
 		{
 			using Result = Pipeline::FrameResult;
@@ -4797,6 +4913,7 @@ namespace Inkeys::UI::Bar
 				{
 					CheckExternalFrames(report);
 					CheckHostedFrameHandoff(report);
+					CheckHostedPartialDamage(report);
 					CheckWhiteboardStateDeadlines(report);
 					report.Check(I18n::load(1, L"JSON", L"zh-CN"), "whiteboard.pixels.language");
 					for (const int mode : {ThemeModeLight, ThemeModeDark})

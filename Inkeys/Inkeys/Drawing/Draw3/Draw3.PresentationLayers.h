@@ -30,6 +30,9 @@ namespace Inkeys::Drawing::Draw3::Layers
 		SIZE capacityReserve{}; // Viewport：动画包络尺寸（块局部）。
 		bool capacityAnimating = false; // Viewport：本帧仍在动画，容量只扩不收。
 		bool visible = true, redraw = true;
+		// 局部重画：partial 时 damage 是相对该块上一次光栅的块局部损伤（空表示无像素变化）；否则整块重画。
+		bool partial = false;
+		RECT damage{};
 		LayerDebugFrames debug;
 		bool alignPixelQuads = false; // 使用 fwidth 的图元需要与画布相同的 2×2 像素组起点。
 		std::uint64_t mainBarHitVersion = 0; // 新目标首批受理前不能借用旧目标的命中。
@@ -132,6 +135,8 @@ namespace Inkeys::Drawing::Draw3::Layers
 		const bool finalFrameChanged = (tile.debug.showCapacity || old.debug.showCapacity) && tile.debug.finalFrame != old.debug.finalFrame;
 		return !EqualRect(&tile.mainBarBody, &old.mainBarBody) || finalFrameChanged || tile.debug.showCapacity != old.debug.showCapacity ||
 			(tile.debug.showCapacity && !EqualRect(&tile.debug.damage, &old.debug.damage)) ||
+			// 控件批次可以三块都无需光栅，仍要受理新的命中版本并排下一帧。
+			tile.mainBarHitVersion != old.mainBarHitVersion ||
 			tile.redraw || tile.alignPixelQuads != old.alignPixelQuads || !EqualRect(&tile.bounds, &old.bounds) || tile.capacity.cx != old.capacity.cx ||
 			tile.capacity.cy != old.capacity.cy || (tile.visible && !hidden) != old.visible;
 	}

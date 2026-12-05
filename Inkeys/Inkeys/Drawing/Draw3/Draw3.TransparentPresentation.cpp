@@ -1490,7 +1490,7 @@ namespace Inkeys::Drawing::Draw3
 			return true;
 		}
 
-		HRESULT PaintLayerTile(ID2D1DeviceContext* dc, std::uint64_t generation, POINT offset, SIZE request,
+		HRESULT PaintLayerTile(ID2D1DeviceContext* dc, std::uint64_t generation, POINT offset, RECT request,
 			SIZE extent, LayerKind kind, size_t index, const LayerPainter& paint)
 		{
 			D2D1_MATRIX_3X2_F transform;
@@ -1498,8 +1498,10 @@ namespace Inkeys::Drawing::Draw3
 			const auto units = dc->GetUnitMode();
 			dc->SetUnitMode(D2D1_UNIT_MODE_PIXELS);
 			dc->SetTransform(D2D1::Matrix3x2F::Translation(float(offset.x), float(offset.y)));
-			// DComp 可能返回图集内偏移，普通纹理的偏移为零。只清本次请求的矩形。
-			dc->PushAxisAlignedClip(D2D1::RectF(0, 0, float(request.cx), float(request.cy)), D2D1_ANTIALIAS_MODE_ALIASED);
+			// DComp 可能返回图集内偏移，普通纹理的偏移为零。只清本次请求的矩形（块局部），
+			// 绘制回调同样被裁到请求区：局部更新时请求区外保留纹理旧内容。
+			dc->PushAxisAlignedClip(D2D1::RectF(float(request.left), float(request.top), float(request.right), float(request.bottom)),
+				D2D1_ANTIALIAS_MODE_ALIASED);
 			dc->Clear(D2D1::ColorF(0, 0, 0, 0));
 			dc->PushAxisAlignedClip(D2D1::RectF(0, 0, float(extent.cx), float(extent.cy)), D2D1_ANTIALIAS_MODE_ALIASED);
 			HRESULT painted;
@@ -1536,11 +1538,107 @@ namespace Inkeys::Drawing::Draw3
 			return S_OK;
 		}
 
+		// 纹理内容：已绘到的层块修订、绘制时的块坐标与画进纹理的调试框（块局部）。
+		struct SurfaceContent
+		{
+			std::uint64_t revision = 0;
+			RECT bounds{}, frame{};
+			bool debug = false;
+			// 这张纹理对应的红框范围（局部块实际重画的范围）：DComp 已画进纹理，手动合成在合成时按它画框。
+			RECT mark{};
+		};
+		// 每块的光栅历史：每次光栅一条，记录相对上一次光栅的损伤。受理前的损伤并入后续光栅（carry）：
+		// 翻页按受理确认损伤，取消或拒收后再报告的损伤不含这一段；主栏按光栅确认，多并一段只会多画。
+		struct TileRasterHistory
+		{
+			struct Entry
+			{
+				std::uint64_t revision = 0;
+				RECT damage{}, bounds{};
+				bool full = true, debug = false;
+			};
+			static constexpr std::uint64_t depth = 8;
+			std::uint64_t revision = 0;
+			std::array<Entry, depth> entries{};
+			RECT carry{};
+			bool carryFull = false;
+		};
+		using RasterHistories = std::array<std::vector<TileRasterHistory>, Layers::order.size()>;
+		struct RasterPlan
+		{
+			std::uint64_t revision = 0;
+			bool full = true;
+			RECT request{}, frame{}, mark{};
+		};
+		// 局部块有未受理的光栅（取消或拒收）：UI 侧可能已按光栅确认损伤，屏上仍是旧内容，
+		// 即使本批没有新损伤也必须重画（carry 只在光栅时读取）。整块块的生产者自己保留重画请求，隐藏块不光栅。
+		inline bool RasterCarryPending(const std::vector<TileRasterHistory>& histories, size_t index, const LayerTile& tile) noexcept
+		{
+			return tile.partial && tile.visible && index < histories.size() &&
+				(histories[index].carryFull || !IsRectEmpty(&histories[index].carry));
+		}
+
+		// 记一次光栅并给出请求区：纹理内容修订到当前之间的历史完整、坐标与调试框开关一致时，
+		// 请求区 = 这段历史损伤之并（调试框开启时再并入纹理里的旧框与本次新框）；否则整块。
+		RasterPlan PlanTileRaster(TileRasterHistory& history, const LayerTile& tile, const SurfaceContent* source)
+		{
+			namespace ui = Inkeys::UI::UI3;
+			const RECT extent{0, 0, tile.bounds.right - tile.bounds.left, tile.bounds.bottom - tile.bounds.top};
+			RasterPlan plan;
+			plan.revision = ++history.revision;
+			// 红框标实际重画范围：整块退化时整块，历史合并时并集；无新损伤（末帧重涂）时沿用报告的框。
+			const auto markDrawn = [&](RECT drawn)
+			{
+				plan.mark = drawn;
+				if (tile.debug.showCapacity)
+					plan.frame = ui::ResolveDebugDamage(drawn, {}, {}, {}, true, tile.debug.finalFrame, extent).frame.bounds;
+			};
+			auto& entry = history.entries[plan.revision % TileRasterHistory::depth];
+			entry = {plan.revision, {}, tile.bounds, !tile.partial || history.carryFull, tile.debug.showCapacity};
+			if (!entry.full)
+			{
+				entry.damage = ui::IntersectDirtyRect(tile.damage, extent);
+				ui::DirtyRegionTracker::UnionInPlace(entry.damage, ui::IntersectDirtyRect(history.carry, extent));
+			}
+			history.carry = entry.damage;
+			history.carryFull = entry.full;
+			bool full = !source || source->revision == 0 || source->revision >= plan.revision ||
+				plan.revision - source->revision > TileRasterHistory::depth ||
+				!EqualRect(&source->bounds, &tile.bounds) || source->debug != tile.debug.showCapacity;
+			RECT request{};
+			for (std::uint64_t r = full ? plan.revision + 1 : source->revision + 1; r <= plan.revision; ++r)
+			{
+				const auto& e = history.entries[r % TileRasterHistory::depth];
+				if (e.revision != r || e.full || !EqualRect(&e.bounds, &tile.bounds) || e.debug != tile.debug.showCapacity)
+				{
+					full = true;
+					break;
+				}
+				ui::DirtyRegionTracker::UnionInPlace(request, e.damage);
+			}
+			if (full)
+			{
+				markDrawn(extent);
+				return plan;
+			}
+			request = ui::IntersectDirtyRect(request, extent);
+			markDrawn(!ui::DirtyRegionTracker::IsEmpty(request) ? request : ui::IntersectDirtyRect(tile.debug.damage, extent));
+			if (tile.debug.showCapacity)
+			{
+				ui::DirtyRegionTracker::UnionInPlace(request, source->frame);
+				ui::DirtyRegionTracker::UnionInPlace(request, plan.frame);
+			}
+			plan.full = false;
+			plan.request = ui::IntersectDirtyRect(request, tile.debug.showCapacity ? RECT{0, 0, tile.capacity.cx, tile.capacity.cy} : extent);
+			return plan;
+		}
+
 		struct ManualTile
 		{
 			Microsoft::WRL::ComPtr<ID3D11Texture2D> texture;
 			Microsoft::WRL::ComPtr<ID2D1Bitmap1> bitmap;
 			std::uint64_t generation = 0;
+			SurfaceContent content;
 
 			HRESULT BindBitmap(ID2D1DeviceContext* dc, std::uint64_t deviceGeneration)
 			{
@@ -1564,14 +1662,16 @@ namespace Inkeys::Drawing::Draw3
 			return a.Width == b.Width && a.Height == b.Height;
 		}
 
-		HRESULT DrawTileDebugFrames(ID2D1DeviceContext* dc, const LayerTile& tile, POINT origin, RECT clip)
+		// mark：局部块实际重画的范围（取自光栅计划或纹理内容）；为空时画业务报告的 damage。
+		HRESULT DrawTileDebugFrames(ID2D1DeviceContext* dc, const LayerTile& tile, POINT origin, RECT clip, const RECT* mark = nullptr)
 		{
 			if (!tile.debug.showCapacity) return S_OK;
 			namespace ui = Inkeys::UI::UI3;
 			const RECT extent{0, 0, tile.bounds.right - tile.bounds.left, tile.bounds.bottom - tile.bounds.top};
 			const RECT capacity{0, 0, tile.capacity.cx, tile.capacity.cy};
-			const auto damage = ui::ResolveDebugDamage(tile.debug.damage, {}, {}, {}, true, tile.debug.finalFrame, extent);
-			const auto boundary = ui::ResolveDebugFrameRect(capacity, capacity, ui::DebugWindowFrameInset);
+			const auto damage = ui::ResolveDebugDamage(mark && tile.partial ? *mark : tile.debug.damage, {}, {}, {}, true,
+				tile.debug.finalFrame, extent);
+			const auto boundary = ui::ResolveDebugBoundaryRect(capacity);
 			Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> brush;
 			const HRESULT hr = dc->CreateSolidColorBrush(D2D1::ColorF(0, 0, 0), brush.GetAddressOf());
 			if (FAILED(hr)) return hr;
@@ -1585,15 +1685,16 @@ namespace Inkeys::Drawing::Draw3
 				D2D1_ANTIALIAS_MODE_ALIASED);
 			dc->SetTransform(D2D1::Matrix3x2F::Translation(float(origin.x), float(origin.y)));
 			dc->SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
-			const auto stroke = [&](const ui::DebugFrameRect& frame, COLORREF color)
+			const auto color = [&](COLORREF value)
 			{
-				if (!frame.Visible()) return;
-				brush->SetColor(D2D1::ColorF(float(GetRValue(color)) / 255, float(GetGValue(color)) / 255,
-					float(GetBValue(color)) / 255));
-				dc->DrawRectangle(D2D1::RectF(frame.left, frame.top, frame.right, frame.bottom), brush.Get(), ui::DebugFrameWidth);
+				brush->SetColor(D2D1::ColorF(float(GetRValue(value)) / 255, float(GetGValue(value)) / 255,
+					float(GetBValue(value)) / 255));
 			};
-			stroke(damage.frame, ui::ResolveDebugFrameColor(tile.debug.finalFrame));
-			stroke(boundary, ui::DebugTextureBoundaryColor);
+			// 单画刷按顺序换色：先损伤框，再表面边界。
+			color(ui::ResolveDebugFrameColor(tile.debug.finalFrame));
+			ui::StrokeDebugFrames(dc, brush.Get(), damage.frame, nullptr, {});
+			color(ui::DebugTextureBoundaryColor);
+			ui::StrokeDebugFrames(dc, nullptr, {}, brush.Get(), boundary);
 			dc->PopAxisAlignedClip();
 			dc->SetAntialiasMode(aa);
 			dc->SetTransform(transform);
@@ -1628,9 +1729,10 @@ namespace Inkeys::Drawing::Draw3
 			// 调试框最后绘制，严格裁到本次恢复的输出区，不污染干净底图。
 			if (SUCCEEDED(drawn))
 				for (const RECT rect : damage)
-					if (!table.DrawIntersecting(rect, [&](LayerKind, size_t, const LayerTile& tile, RECT clip)
+					if (!table.DrawIntersecting(rect, [&](LayerKind kind, size_t j, const LayerTile& tile, RECT clip)
 					{
-						drawn = DrawTileDebugFrames(dc, tile, {tile.bounds.left, tile.bounds.top}, clip);
+						const auto& content = tiles[static_cast<size_t>(kind)][j].content;
+						drawn = DrawTileDebugFrames(dc, tile, {tile.bounds.left, tile.bounds.top}, clip, &content.mark);
 						return SUCCEEDED(drawn);
 					}, committedOnly, true)) break;
 			dc->SetPrimitiveBlend(blend);
@@ -1641,7 +1743,8 @@ namespace Inkeys::Drawing::Draw3
 
 		HRESULT PaintManualTile(ManualTile& tile, const LayerTile& desired, LayerKind kind, size_t index,
 			InkRenderer& renderer, GraphicsDeviceResources& graphics, const LayerPainter& paint,
-			const CursorTilePainter& cursorPaint, ManualTile* spare, Layers::LayerDiagnostics& diagnostics)
+			const CursorTilePainter& cursorPaint, ManualTile* spare, TileRasterHistory& history,
+			Layers::LayerDiagnostics& diagnostics)
 		{
 			const bool nativeCursor = kind == LayerKind::Cursor && cursorPaint;
 			if (!paint && !nativeCursor) return E_UNEXPECTED;
@@ -1666,14 +1769,23 @@ namespace Inkeys::Drawing::Draw3
 			}
 			if (diagnostics.enabled && SUCCEEDED(hr)) ++(reuse ? diagnostics.surfacesReused : diagnostics.surfacesCreated);
 			const SIZE extent{desired.bounds.right - desired.bounds.left, desired.bounds.bottom - desired.bounds.top};
+			// 复用的备用纹理按历史只重画请求区；新纹理或历史不完整时整块。调试框在合成时画，不进纹理。
+			const auto source = next.content;
+			const auto plan = PlanTileRaster(history, desired, reuse ? &source : nullptr);
+			next.content = {};
+			const RECT request = plan.full ? RECT{0, 0, desired.capacity.cx, desired.capacity.cy} : plan.request;
 			if (SUCCEEDED(hr) && nativeCursor)
 				hr = renderer.DrawCursorTile(next.texture.Get(), 0, {}, desired.capacity, extent, [&] { return cursorPaint(index); });
-			else if (SUCCEEDED(hr)) hr = renderer.DrawD2DToTexture(graphics, next.texture.Get(),
+			else if (SUCCEEDED(hr) && !IsRectEmpty(&request)) hr = renderer.DrawD2DToTexture(graphics, next.texture.Get(),
 				[&](ID2D1DeviceContext* dc, std::uint64_t generation)
 				{
-					return PaintLayerTile(dc, generation, {}, desired.capacity, extent, kind, index, paint);
+					return PaintLayerTile(dc, generation, {}, request, extent, kind, index, paint);
 				});
-			if (SUCCEEDED(hr)) tile = std::move(next);
+			if (SUCCEEDED(hr))
+			{
+				next.content = {plan.revision, desired.bounds, {}, desired.debug.showCapacity, plan.mark};
+				tile = std::move(next);
+			}
 			return hr;
 		}
 
@@ -1685,6 +1797,8 @@ namespace Inkeys::Drawing::Draw3
 			// 预备批次的双缓冲：retired 是本轮换下、提交尚未受理的屏上旧 surface；受理后才转为 spare 供下一轮候选复用。
 			Microsoft::WRL::ComPtr<IDCompositionSurface> retired, spare;
 			SIZE retiredCapacity{}, spareCapacity{};
+			// 三个 surface 各自已绘到的内容修订，随所有权一起移动。
+			SurfaceContent content, retiredContent, spareContent;
 		};
 		struct PreparedLayer
 		{
@@ -1758,6 +1872,7 @@ namespace Inkeys::Drawing::Draw3
 						{
 							tile.spare = std::move(tile.retired);
 							tile.spareCapacity = tile.retiredCapacity;
+							tile.spareContent = tile.retiredContent;
 						}
 						else if (tile.spare && (tile.spareCapacity.cx != tile.capacity.cx || tile.spareCapacity.cy != tile.capacity.cy))
 							tile.spare.Reset(); // 容量变化后旧备用不再可用，蓝框收小时不保留大纹理。
@@ -1799,7 +1914,7 @@ namespace Inkeys::Drawing::Draw3
 				return hr;
 			}
 
-			HRESULT UpdateTile(DCompLayerTile& gpu, bool first, SIZE extent, const LayerTile& tile,
+			HRESULT UpdateTile(DCompLayerTile& gpu, bool first, SIZE extent, const LayerTile& tile, const RasterPlan& plan,
 				LayerKind kind, size_t index, InkRenderer& renderer, GraphicsDeviceResources& graphics,
 				const LayerPainter& paint, const CursorTilePainter& cursorPaint, Layers::LayerDiagnostics& diagnostics)
 			{
@@ -1808,11 +1923,22 @@ namespace Inkeys::Drawing::Draw3
 				const bool nativeCursor = kind == LayerKind::Cursor && cursorPaint;
 				if (updating || (!paint && !nativeCursor)) return E_UNEXPECTED;
 				const SIZE request = first || tile.debug.showCapacity ? gpu.capacity : extent;
-				const RECT region{0, 0, request.cx, request.cy};
+				// 局部更新：BeginDraw 只更新请求区，区外保留 surface 旧内容；光标块总是整块。
+				const bool partial = !first && !plan.full && !nativeCursor;
+				const RECT region = partial ? plan.request : RECT{0, 0, request.cx, request.cy};
+				gpu.content = {};
+				if (partial && IsRectEmpty(&region))
+				{
+					// 历史之并为空：旧内容即是本修订，无需 BeginDraw。
+					gpu.content = {plan.revision, tile.bounds, plan.frame, tile.debug.showCapacity, plan.mark};
+					return S_OK;
+				}
 				POINT offset{};
 				Microsoft::WRL::ComPtr<IDXGISurface> surface;
 				HRESULT hr = gpu.surface->BeginDraw(first ? nullptr : &region, IID_PPV_ARGS(surface.GetAddressOf()), &offset);
 				if (FAILED(hr)) return hr;
+				// offset 对应请求区左上角；绘制坐标系的原点（块局部 0,0）相应平移。
+				const POINT origin{offset.x - region.left, offset.y - region.top};
 				updating = true;
 				try
 				{
@@ -1842,19 +1968,22 @@ namespace Inkeys::Drawing::Draw3
 						{
 							if (!nativeCursor)
 							{
-								const HRESULT painted = PaintLayerTile(dc, generation, offset, request, extent, kind, index, paint);
+								const HRESULT painted = PaintLayerTile(dc, generation, origin, region, extent, kind, index, paint);
 								if (FAILED(painted)) return painted;
 							}
-							return DrawTileDebugFrames(dc, tile, offset,
-								{offset.x, offset.y, offset.x + request.cx, offset.y + request.cy});
+							return DrawTileDebugFrames(dc, tile, origin,
+								{origin.x + region.left, origin.y + region.top, origin.x + region.right, origin.y + region.bottom}, &plan.mark);
 						});
-					if (SUCCEEDED(hr) && probe && probe->inspect)
+					// 读回探针按整块校验；局部更新时图集只保证请求区，区外像素不属于这块 surface，不读回。
+					if (SUCCEEDED(hr) && !partial && probe && probe->inspect)
 						hr = probe->inspect(kind, index, surface.Get(), offset, request, first);
 				}
 				catch (...) { hr = E_FAIL; }
 				surface.Reset();
 				const HRESULT ended = gpu.surface->EndDraw();
 				updating = false;
+				if (SUCCEEDED(hr) && SUCCEEDED(ended))
+					gpu.content = {plan.revision, tile.bounds, tile.debug.showCapacity ? plan.frame : RECT{}, tile.debug.showCapacity, plan.mark};
 				return FAILED(ended) ? ended : hr;
 			}
 
@@ -1897,10 +2026,10 @@ namespace Inkeys::Drawing::Draw3
 
 			HRESULT ApplyLayer(size_t index, Layers::LayerTable& table, bool full, bool hidden, const PreparedLayer& prepared,
 				InkRenderer& renderer, GraphicsDeviceResources& graphics, const LayerPainter& paint,
-				const CursorTilePainter& cursorPaint)
+				const CursorTilePainter& cursorPaint, std::vector<TileRasterHistory>& histories)
 			{
 				const auto kind = Layers::order[index];
-				const auto& slot = table.layers[index];
+				auto& slot = table.layers[index];
 				auto& group = upper[index];
 				const auto& old = table.Committed(kind).tiles;
 				const size_t count = slot ? slot->tiles.size() : 0;
@@ -1922,7 +2051,7 @@ namespace Inkeys::Drawing::Draw3
 				}
 				for (size_t i = 0; i < count; ++i)
 				{
-					const auto& tile = slot->tiles[i];
+					auto& tile = slot->tiles[i];
 					const RECT bounds = tile.bounds;
 					const SIZE extent{bounds.right - bounds.left, bounds.bottom - bounds.top};
 					auto& gpu = group.tiles[i];
@@ -1939,9 +2068,11 @@ namespace Inkeys::Drawing::Draw3
 						{
 							gpu.retired = std::move(gpu.surface);
 							gpu.retiredCapacity = gpu.capacity;
+							gpu.retiredContent = gpu.content;
 						}
 						gpu.surface = prepared.dcomp[i].surface;
 						gpu.capacity = prepared.dcomp[i].capacity;
+						gpu.content = prepared.dcomp[i].content;
 						hr = gpu.visual->SetContent(gpu.surface.Get());
 					}
 					else if (SUCCEEDED(hr) && first)
@@ -1952,14 +2083,19 @@ namespace Inkeys::Drawing::Draw3
 						{
 							if (table.diagnostics.enabled) ++table.diagnostics.surfacesCreated;
 							gpu.capacity = tile.capacity;
+							gpu.content = {};
 							hr = gpu.visual->SetContent(gpu.surface.Get());
 						}
 					}
 					if (SUCCEEDED(hr) && !prepainted && (first || sizeChanged || Layers::TileNeedsRaster(tile, old[i]) ||
+						RasterCarryPending(histories, i, tile) ||
 						(tile.debug.showCapacity && (tile.debug.finalFrame != old[i].debug.finalFrame ||
 							!EqualRect(&tile.debug.damage, &old[i].debug.damage)))))
 						hr = table.MeasureTile(kind, i, [&] {
-							return UpdateTile(gpu, first, extent, tile, kind, i, renderer, graphics, paint, cursorPaint, table.diagnostics);
+							// 屏上 surface 就地更新始终整块；仍记一次光栅，备用纹理的历史链随之延续。
+							if (histories.size() <= i) histories.resize(i + 1);
+							const auto plan = PlanTileRaster(histories[i], tile, nullptr);
+							return UpdateTile(gpu, first, extent, tile, plan, kind, i, renderer, graphics, paint, cursorPaint, table.diagnostics);
 						});
 					if (SUCCEEDED(hr) && (first || sizeChanged))
 					{
@@ -2146,6 +2282,31 @@ namespace Inkeys::Drawing::Draw3
 		ManualTile* ManualSpare(size_t layer, size_t index) noexcept
 		{
 			return index < manualSpares[layer].size() ? &manualSpares[layer][index] : nullptr;
+		}
+		RasterHistories rasterHistories;
+		TileRasterHistory& RasterHistory(size_t layer, size_t index)
+		{
+			auto& histories = rasterHistories[layer];
+			if (histories.size() <= index) histories.resize(index + 1);
+			return histories[index];
+		}
+		// 受理后：屏上内容已是该块最新光栅的块不再携带未受理损伤。
+		void SettleRasterCarry(bool dcomp) noexcept
+		{
+			for (size_t i = 0; i < rasterHistories.size(); ++i)
+				for (size_t j = 0; j < rasterHistories[i].size(); ++j)
+				{
+					auto& history = rasterHistories[i][j];
+					const SurfaceContent* screen = nullptr;
+					if (dcomp && j < directCompositionPresenter.upper[i].tiles.size())
+						screen = &directCompositionPresenter.upper[i].tiles[j].content;
+					else if (!dcomp && j < manualTiles[i].size()) screen = &manualTiles[i][j].content;
+					if (screen && screen->revision == history.revision)
+					{
+						history.carry = {};
+						history.carryFull = false;
+					}
+				}
 		}
 		std::array<PreparedLayer, Layers::order.size()> prepared;
 		std::array<bool, Layers::order.size()> deferred{};
@@ -3278,6 +3439,7 @@ namespace Inkeys::Drawing::Draw3
 			{
 				tiles[j].spare = std::move(prepared.dcomp[j].surface);
 				tiles[j].spareCapacity = prepared.dcomp[j].capacity;
+				tiles[j].spareContent = prepared.dcomp[j].content;
 			}
 		for (size_t j = 0; j < prepared.manual.size(); ++j)
 			if (auto* spare = impl_->ManualSpare(i, j); spare && prepared.manual[j].texture && !spare->texture)
@@ -3341,6 +3503,7 @@ namespace Inkeys::Drawing::Draw3
 				const auto& tile = slot->tiles[j];
 				if (!tile.visible && !dcomp) continue;
 				if (rebuild || j >= old.size() || (!dcomp && !old[j].visible) || Layers::TileNeedsRaster(tile, old[j]) ||
+					RasterCarryPending(p.rasterHistories[i], j, tile) ||
 					(dcomp && (tile.debug.showCapacity != old[j].debug.showCapacity || (tile.debug.showCapacity &&
 						(tile.debug.finalFrame != old[j].debug.finalFrame || !EqualRect(&tile.debug.damage, &old[j].debug.damage))))))
 					dirty.push_back(j);
@@ -3375,11 +3538,12 @@ namespace Inkeys::Drawing::Draw3
 			}
 			for (auto j : dirty)
 			{
-				const auto& tile = slot->tiles[j];
+				auto& tile = slot->tiles[j];
 				hr = table.MeasureTile(kind, j, [&]() -> HRESULT
 				{
 					if (!dcomp) return PaintManualTile(next.manual[j], tile, kind, j,
-						*p.renderer, *p.graphics, p.Painter(kind), p.cursorTilePainter, p.ManualSpare(i, j), table.diagnostics);
+						*p.renderer, *p.graphics, p.Painter(kind), p.cursorTilePainter, p.ManualSpare(i, j),
+						p.RasterHistory(i, j), table.diagnostics);
 					// 独立候选 surface 尚未挂到 visual，提交后的保底光栅不会污染屏上旧版。
 					// 候选优先取上次受理时换下的备用 surface（容量相同），否则新建并整块首绘。
 					auto& tree = p.directCompositionPresenter;
@@ -3388,7 +3552,12 @@ namespace Inkeys::Drawing::Draw3
 					auto* screen = j < tree.upper[i].tiles.size() ? &tree.upper[i].tiles[j] : nullptr;
 					const bool reuse = screen && screen->spare &&
 						screen->spareCapacity.cx == tile.capacity.cx && screen->spareCapacity.cy == tile.capacity.cy;
-					if (reuse) gpu.surface = std::move(screen->spare);
+					SurfaceContent source{};
+					if (reuse)
+					{
+						gpu.surface = std::move(screen->spare);
+						source = std::exchange(screen->spareContent, {});
+					}
 					else
 					{
 						if (screen) screen->spare.Reset();
@@ -3398,14 +3567,19 @@ namespace Inkeys::Drawing::Draw3
 					}
 					if (table.diagnostics.enabled) ++(reuse ? table.diagnostics.surfacesReused : table.diagnostics.surfacesCreated);
 					const SIZE extent{tile.bounds.right - tile.bounds.left, tile.bounds.bottom - tile.bounds.top};
-					// 复用时仍整块（内容范围；开调试框时整个容量）清除重画，局部重画留给 B。
-					return tree.UpdateTile(gpu, !reuse, extent, tile, kind, j,
+					// 复用时按纹理已绘修订与损伤历史只重画请求区；新建或历史不完整时整块。
+					const auto plan = PlanTileRaster(p.RasterHistory(i, j), tile, reuse ? &source : nullptr);
+					return tree.UpdateTile(gpu, !reuse, extent, tile, plan, kind, j,
 						*p.renderer, *p.graphics, p.Painter(kind), p.cursorTilePainter, table.diagnostics);
 				});
 				if (kind == LayerKind::Controls && p.controlsDrawEnded) p.controlsDrawEnded(j, hr);
 				if (kind == LayerKind::ShapeEditor && p.shapeDrawEnded) p.shapeDrawEnded(hr);
 				if (FAILED(hr)) break;
 			}
+			// 控件块可以在推进后判定无需光栅：告知宿主（S_FALSE），由它在受理时收尾。
+			if (SUCCEEDED(hr) && kind == LayerKind::Controls && p.controlsDrawEnded)
+				for (size_t j = 0; j < count; ++j)
+					if (std::find(dirty.begin(), dirty.end(), j) == dirty.end()) p.controlsDrawEnded(j, S_FALSE);
 		}
 		catch (const std::bad_alloc&) { hr = E_OUTOFMEMORY; }
 		if (FAILED(hr))
@@ -3455,7 +3629,8 @@ namespace Inkeys::Drawing::Draw3
 					if (!table.deferred[i] && (treeChange || changed[i]))
 					{
 						hr = dcomp.ApplyLayer(i, table, treeChange, hidden, impl_->prepared[i],
-							*impl_->renderer, *impl_->graphics, impl_->Painter(Layers::order[i]), impl_->cursorTilePainter);
+							*impl_->renderer, *impl_->graphics, impl_->Painter(Layers::order[i]), impl_->cursorTilePainter,
+							impl_->rasterHistories[i]);
 						if (Layers::order[i] == LayerKind::ShapeEditor && impl_->shapeDrawEnded && !impl_->prepared[i].ready)
 							impl_->shapeDrawEnded(hr);
 					}
@@ -3493,7 +3668,11 @@ namespace Inkeys::Drawing::Draw3
 			return attempted && SUCCEEDED(hr);
 		}, hidden);
 		// 所有权只在受理后交换：换下的屏上 surface 转为备用；未受理时它仍在屏上，放弃暂存。
-		if (result == SubmitResult::Accepted) dcomp.AcceptRetired();
+		if (result == SubmitResult::Accepted)
+		{
+			dcomp.AcceptRetired();
+			impl_->SettleRasterCarry(true);
+		}
 		else dcomp.DropRetired();
 		if (canvasRejected) return SubmitResult::Retry;
 		impl_->ObserveLayerFailure("DirectComposition layer submission", result, hr);
@@ -3997,6 +4176,12 @@ namespace Inkeys::Drawing::Draw3
 			committedOnly = true;
 		// 末帧按休眠收回的容量本身是变化，须在判定变化之前解析；失败时由下方提交路径整批拒收。
 		if (!committedOnly) (void)ResolveTileCapacities(table, p.MaxLayerExtent());
+		// 有未受理光栅的块按重画计入变化：补画后的纹理必须进入本次合成的输出损伤，不能只更新纹理。
+		if (!committedOnly)
+			for (size_t i = 0; i < table.layers.size(); ++i)
+				if (auto& slot = table.layers[i])
+					for (size_t j = 0; j < slot->tiles.size(); ++j)
+						if (RasterCarryPending(p.rasterHistories[i], j, slot->tiles[j])) slot->tiles[j].redraw = true;
 		const bool changed = !committedOnly && table.HasChanges(hidden);
 		if (!changed && !committedOnly) table.SettleUnchanged(hidden);
 		if (!changed && dirty.empty() && !full && IsRectEmpty(&p.manualRetryBounds)) return SubmitResult::Unchanged;
@@ -4120,7 +4305,7 @@ namespace Inkeys::Drawing::Draw3
 					candidate = p.manualTiles;
 					for (size_t i = 0; i < changes.size(); ++i) if (changes[i])
 					{
-						const auto& slot = table.layers[i];
+						auto& slot = table.layers[i];
 						const auto kind = Layers::order[i];
 						const auto& old = table.Committed(kind).tiles;
 						candidate[i].resize(slot ? slot->tiles.size() : 0);
@@ -4128,7 +4313,7 @@ namespace Inkeys::Drawing::Draw3
 						if (p.manualSpares[i].size() < candidate[i].size()) p.manualSpares[i].resize(candidate[i].size());
 						for (size_t j = 0; j < candidate[i].size(); ++j)
 						{
-							const auto& tile = slot->tiles[j];
+							auto& tile = slot->tiles[j];
 							auto& gpu = candidate[i][j];
 							if (hidden || !tile.visible) { gpu = {}; continue; }
 							if (j < p.prepared[i].manual.size() && p.prepared[i].manual[j].texture)
@@ -4136,10 +4321,11 @@ namespace Inkeys::Drawing::Draw3
 								gpu = p.prepared[i].manual[j];
 								continue;
 							}
-							if (!rebuild && gpu.texture && j < old.size() && !Layers::TileNeedsRaster(tile, old[j])) continue;
+							if (!rebuild && gpu.texture && j < old.size() && !Layers::TileNeedsRaster(tile, old[j]) &&
+								!RasterCarryPending(p.rasterHistories[i], j, tile)) continue;
 							hr = table.MeasureTile(kind, j, [&] {
 								return PaintManualTile(gpu, tile, kind, j, *p.renderer, *p.graphics, p.Painter(kind), p.cursorTilePainter,
-									p.ManualSpare(i, j), table.diagnostics);
+									p.ManualSpare(i, j), p.RasterHistory(i, j), table.diagnostics);
 							});
 							if (kind == LayerKind::Controls && p.controlsDrawEnded) p.controlsDrawEnded(j, hr);
 							if (kind == LayerKind::ShapeEditor && p.shapeDrawEnded) p.shapeDrawEnded(hr);
@@ -4171,7 +4357,11 @@ namespace Inkeys::Drawing::Draw3
 				}
 				if (result == SubmitResult::Accepted && spares.size() > candidate[i].size()) spares.resize(candidate[i].size());
 			}
-			if (result == SubmitResult::Accepted) p.manualTiles = std::move(candidate);
+			if (result == SubmitResult::Accepted)
+			{
+				p.manualTiles = std::move(candidate);
+				p.SettleRasterCarry(false);
+			}
 		}
 		if (result == SubmitResult::Accepted)
 		{
@@ -5266,6 +5456,88 @@ namespace Inkeys::Drawing::Draw3
 		return true;
 	}
 
+	// 局部更新的请求区：按纹理已绘修订合并损伤历史；历史不完整、坐标或调试框开关变化时整块。
+	bool CheckTileRasterPlans() noexcept
+	{
+		TileRasterHistory history;
+		LayerTile tile{{100, 50, 160, 70}};
+		tile.capacity = {64, 32};
+		tile.partial = true;
+		const auto raster = [&](RECT damage, const SurfaceContent* source)
+		{
+			tile.damage = damage;
+			return PlanTileRaster(history, tile, source);
+		};
+		const auto content = [&](const RasterPlan& plan) { return SurfaceContent{plan.revision, tile.bounds, plan.frame, tile.debug.showCapacity}; };
+		const auto same = [](RECT a, RECT b) { return EqualRect(&a, &b) != FALSE; };
+		// 新纹理整块；随后受理，清掉未受理损伤。
+		const auto first = raster({0, 0, 10, 10}, nullptr);
+		if (!first.full) return false;
+		history.carry = {};
+		history.carryFull = false;
+		const auto a = content(first);
+		const auto second = raster({10, 0, 20, 10}, &a);
+		if (second.full || !same(second.request, {10, 0, 20, 10})) return false;
+		history.carry = {};
+		// 一级轮换：备用纹理停在上上次，请求区须并入中间那一次的损伤（不能只取本次）。
+		const auto third = raster({30, 0, 40, 10}, &a);
+		if (third.full || !same(third.request, {10, 0, 40, 10})) return false;
+		history.carry = {};
+		// 未受理的损伤并入后续光栅：取消后还回的候选与再次报告只含新损伤的表面都不漏画。
+		const auto b = content(third);
+		const auto fourth = raster({0, 10, 5, 15}, &b);
+		const auto cancelled = content(fourth);
+		const auto fifth = raster({50, 10, 55, 15}, &cancelled);
+		if (fourth.full || fifth.full || !same(fifth.request, {0, 10, 55, 15})) return false;
+		history.carry = {};
+		// 坐标映射变化（块原点平移、内容随之平移）：即使只报告新露出的区域也须整块。
+		const auto c = content(fifth);
+		OffsetRect(&tile.bounds, -10, 0);
+		if (!raster({0, 0, 10, 20}, &c).full) return false;
+		history.carry = {};
+		OffsetRect(&tile.bounds, 10, 0);
+		// 历史溢出：纹理内容早于保留深度时整块。
+		const auto old = content(raster({0, 0, 1, 1}, nullptr));
+		history.carry = {};
+		for (std::uint64_t k = 0; k <= TileRasterHistory::depth; ++k)
+		{
+			(void)raster({0, 0, 1, 1}, nullptr);
+			history.carry = {};
+		}
+		if (!raster({0, 0, 1, 1}, &old).full) return false;
+		history.carry = {};
+		// 非局部块（整块）中断历史链。
+		const auto d = content(raster({0, 0, 1, 1}, nullptr));
+		history.carry = {};
+		tile.partial = false;
+		(void)raster({}, &d);
+		history.carry = {};
+		history.carryFull = false;
+		tile.partial = true;
+		if (!raster({0, 0, 1, 1}, &d).full) return false;
+		history.carry = {};
+		// 空损伤：请求区为空，旧内容即本修订。
+		const auto e = content(raster({0, 0, 1, 1}, nullptr));
+		history.carry = {};
+		const auto empty = raster({}, &e);
+		if (empty.full || !IsRectEmpty(&empty.request)) return false;
+		history.carry = {};
+		// 调试框开启：请求区并入纹理里的旧框与本次新框；开关变化整块。
+		tile.debug.showCapacity = true;
+		tile.debug.damage = {40, 10, 50, 20};
+		const auto f = content(raster({40, 10, 50, 20}, nullptr));
+		history.carry = {};
+		const auto debugToggle = raster({}, &e);
+		if (!debugToggle.full) return false;
+		history.carry = {};
+		tile.debug.damage = {2, 2, 12, 12};
+		const auto framed = raster({2, 2, 12, 12}, &f);
+		if (framed.full) return false;
+		RECT expected = f.frame;
+		UnionRect(&expected, &expected, &framed.frame);
+		return IsRectEmpty(&f.frame) == FALSE && same(framed.request, expected);
+	}
+
 	int RunPresentationLayersTest()
 	{
 		if (RunCursorPresentationTakeoverProbe() != 0) return 1;
@@ -5275,6 +5547,7 @@ namespace Inkeys::Drawing::Draw3
 			std::fprintf(stderr, "[Draw3Layers] FAIL %s\n", text);
 			return 1;
 		};
+		if (!CheckTileRasterPlans()) return fail("tile raster plans merge damage history only when complete");
 		struct HiddenWindow
 		{
 			HWND handle;
@@ -5813,8 +6086,25 @@ namespace Inkeys::Drawing::Draw3
 				D2D1::ColorF(D2D1::ColorF::Blue)};
 			const std::array<std::uint32_t, 3> bgra{0xffff0000u, 0xff008000u, 0xff0000ffu};
 			unsigned paints = 0;
+			// 局部重画读回：控件块按屏幕列画 10 像素宽的色格，颜色取 screenCells（屏幕 x = 50 + 10k）。
+			bool cellMode = false;
+			std::array<size_t, 5> screenCells{};
+			const RECT* cellTile = nullptr;
 			presenter.SetLayerPainter([&](LayerKind kind, size_t, ID2D1DeviceContext* dc, std::uint64_t)
 			{
+				if (cellMode && kind == LayerKind::Controls && cellTile)
+				{
+					ComPtr<ID2D1SolidColorBrush> brush;
+					const HRESULT created = dc->CreateSolidColorBrush(colors[0], brush.GetAddressOf());
+					if (FAILED(created)) return created;
+					for (LONG x = 0; x < cellTile->right - cellTile->left; x += 10)
+					{
+						const auto k = size_t((cellTile->left + x - 50) / 10);
+						brush->SetColor(colors[k < screenCells.size() ? screenCells[k] : 0]);
+						dc->FillRectangle(D2D1::RectF(float(x), 0, float(x + 10), float(cellTile->bottom - cellTile->top)), brush.Get());
+					}
+					return S_OK;
+				}
 				++paints;
 				// 三种不透明颜色，左上角另外留一格白色，以便读回核对相对于更新偏移的坐标。
 				dc->Clear(colors[static_cast<size_t>(kind)]);
@@ -5950,6 +6240,76 @@ namespace Inkeys::Drawing::Draw3
 						state.manualSpares[cursorIndex].front().texture.Get() == onScreen ||
 						submit() != SubmitResult::Accepted || diagnostics.surfacesCreated != created || pixel(58, 11) != bgra[2])
 						return fail("manual rejected candidate returns to the spare slot");
+				}
+				{
+					// 局部重画：复用备用纹理时按纹理已绘修订合并损伤历史；拒收、坐标平移后读回与整块结果一致。
+					auto& cells = controls.tiles.front();
+					cells = {{60, 30, 90, 40}};
+					cells.capacityPolicy = Layers::CapacityPolicy::Dynamic;
+					cellMode = true;
+					cellTile = &cells.bounds;
+					screenCells = {0, 0, 0, 0, 0};
+					const auto matches = [&]
+					{
+						for (LONG x = cells.bounds.left; x < cells.bounds.right; x += 10)
+							if (pixel(x + 5, 35) != bgra[screenCells[size_t((x - 50) / 10)]]) return false;
+						return true;
+					};
+					const auto change = [&](size_t k, size_t color)
+					{
+						screenCells[k] = color;
+						cells.partial = true;
+						cells.redraw = true;
+						cells.damage = {LONG(50 + 10 * k) - cells.bounds.left, 0, LONG(60 + 10 * k) - cells.bounds.left, 10};
+						return submit() == SubmitResult::Accepted && matches();
+					};
+					bool ok = submit() == SubmitResult::Accepted && matches();
+					// 连续三次局部更新：第三次复用的备用纹理停在第一次之后，须补画第二次的损伤。
+					ok = ok && change(1, 1) && change(3, 2) && change(2, 1) && change(1, 2);
+					if (!ok) return fail("manual partial redraw merges the spare texture's damage history");
+					screenCells[2] = 0;
+					cells.partial = true;
+					cells.redraw = true;
+					cells.damage = {10, 0, 20, 10};
+					probe.failCommits = 1;
+					if (submit() != SubmitResult::Retry || submit() != SubmitResult::Accepted || !matches())
+						return fail("manual partial redraw survives a rejected commit");
+					// 拒收后 UI 侧已按光栅确认：下一批没有新损伤、只换命中版本，未上屏的损伤仍须画出。
+					screenCells[1] = 0;
+					cells.partial = true;
+					cells.redraw = true;
+					cells.damage = {0, 0, 10, 10};
+					probe.failCommits = 1;
+					if (submit() != SubmitResult::Retry) return fail("reject the partial raster before a damage-free batch");
+					cells.redraw = false;
+					cells.damage = {};
+					++cells.mainBarHitVersion;
+					const auto noDamageResult = submit();
+					if (noDamageResult != SubmitResult::Accepted)
+					{
+						std::fprintf(stderr, "[Draw3Layers] damage-free batch result=%d\n", int(noDamageResult));
+						return fail("manual damage-free batch after a rejected raster is accepted");
+					}
+					if (!matches())
+					{
+						for (LONG x = cells.bounds.left; x < cells.bounds.right; x += 10)
+							std::fprintf(stderr, "[Draw3Layers] cell x=%ld pixel=%08lx expected=%08x\n", x,
+								static_cast<unsigned long>(pixel(x + 5, 35).value_or(0)), bgra[screenCells[size_t((x - 50) / 10)]]);
+						return fail("manual partial redraw repaints a rejected raster's damage without new damage");
+					}
+					// 块原点平移、内容随之平移：只报告新露出的一格，仍须整块重画。
+					screenCells[0] = 2;
+					OffsetRect(&cells.bounds, -10, 0);
+					cells.partial = true;
+					cells.redraw = true;
+					cells.damage = {0, 0, 10, 10};
+					if (submit() != SubmitResult::Accepted || !matches())
+						return fail("manual partial redraw repaints the whole tile when the mapping moves");
+					cellMode = false;
+					cellTile = nullptr;
+					cells = {{34, 7, 47, 16}};
+					cells.visible = false;
+					if (submit() != SubmitResult::Accepted) return fail("hide controls after partial redraw checks");
 				}
 
 				controls.tiles.front().visible = false;
@@ -6130,6 +6490,36 @@ namespace Inkeys::Drawing::Draw3
 				for (int k = 0; k < 6 && ok; ++k) ok = prepared();
 				if (!ok || diagnostics.surfacesCreated != created + 1 || diagnostics.surfacesReused != reused + 5 || !screen().spare)
 					return fail("prepared batches reuse the spare surface after warm-up");
+				{
+					// 局部块的预绘候选被取消：UI 侧可能已按光栅确认损伤，屏上仍是旧内容。下一批没有新损伤、
+					// 只换命中版本，也必须重画并覆盖被取消的那段损伤（carry 只在光栅时读取）。
+					editorTile.partial = true;
+					editorTile.damage = {0, 0, 4, 4};
+					editorTile.redraw = true;
+					presenter.PrepareLayerWork(QpcMilliseconds() + 1000.0, 0.0, false);
+					const bool cancelledReady = presenter.HasPreparedLayerWork(LayerKind::ShapeEditor);
+					presenter.CancelPreparedLayerWork(LayerKind::ShapeEditor);
+					editorTile.redraw = false;
+					editorTile.damage = {};
+					++editorTile.mainBarHitVersion;
+					// 预绘路径：取消后的块必须进入脏块（预算可以顺延它，但不能准入一个不光栅它的批次）。
+					auto paintsBefore = paints;
+					presenter.PrepareLayerWork(QpcMilliseconds() + 1000.0, 0.0, false);
+					if (presenter.HasPreparedLayerWork(LayerKind::ShapeEditor) && paints == paintsBefore)
+						return fail("prepared batch after a cancelled partial raster still rasterizes the tile");
+					presenter.CancelPreparedLayerWork(LayerKind::ShapeEditor);
+					paintsBefore = paints;
+					// 直接提交（不预绘）：屏上 surface 就地更新，同样须因未受理损伤而重画。
+					const auto cancelSubmit = submit();
+					const bool repainted = paints > paintsBefore;
+					editorTile.partial = false;
+					if (!cancelledReady || !repainted || cancelSubmit != SubmitResult::Accepted)
+					{
+						std::fprintf(stderr, "[Draw3Layers] cancel ready=%d repainted=%d paints=%u/%u submit=%d\n", int(cancelledReady),
+							int(repainted), paints, paintsBefore, int(cancelSubmit));
+						return fail("cancelled partial raster is repainted by a damage-free batch");
+					}
+				}
 				editorTile.redraw = true;
 				presenter.PrepareLayerWork(QpcMilliseconds() + 1000.0, 0.0, false);
 				presenter.CancelPreparedLayerWork(LayerKind::ShapeEditor);

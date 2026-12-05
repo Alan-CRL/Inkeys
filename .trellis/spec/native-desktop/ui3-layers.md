@@ -39,7 +39,7 @@ UI3 基础模块的命名空间统一为 `Inkeys::UI::UI3`。文件名 `UI3.<Nam
 | `Inkeys.UI.UI3.Animation` | 动画值/颜色/透明度/状态、曲线、时间线、事务、推进上下文、字号修正 |
 | `Inkeys.UI.UI3.Metrics` | 通用控件的间距、圆角、描边、图标与文字槽、按压/hover/禁用/光效/时长常量 |
 | `Inkeys.UI.UI3.Material` | 颜色与透明度数学、材质解析、边缘光 |
-| `Inkeys.UI.UI3.DirtyRegion` | 脏区跟踪、调试包络 |
+| `Inkeys.UI.UI3.DirtyRegion` | 脏区跟踪、调试包络与统一描边（`StrokeDebugFrames`、`ResolveDebugBoundaryRect`）；表面损伤契约 `SurfaceDamage{local, full, revision}`；帧损伤解析 `ResolveFrameDamage`（整窗替换、只扩刷新、空损伤整窗兜底；1 px 保活留在 ULW 调用方） |
 | `Inkeys.UI.UI3.VisualDirty` | 视觉脏区登记表：对象/组登记、逐帧采样比较、候选提交与淘汰、墓碑、重基准、绘制纯度检查（合同见 `rendering-and-ui.md`「UI3 自动脏区登记表合同」） |
 | `Inkeys.UI.UI3.Superellipse` | 超椭圆路径 |
 | `Inkeys.UI.UI3.LoadingIndicator`、`Inkeys.UI.UI3.FrameRing` | 等待/失败动效状态；沿圆角外框的进度环 |
@@ -145,6 +145,8 @@ void WaitInteractionInput(steady_clock::time_point deadline, uint64_t observed);
 - **几何工厂来源**：几何、描边样式等与工厂绑定的 D2D 资源一律从**实际绘制的设备上下文**取工厂（`UIRendering::ContextFactory(context)`），不使用进程级共享工厂。同一份内容可能被画进 UI3 自己的设备，也可能画进宿主提供的外部上下文（Draw3 的 D2D）；两者工厂不同，混用会得到 `D2DERR_WRONG_FACTORY`。几何缓存按「工厂 + 设备代次」判旧；Draw3 的 D2D 代次最高位恒为 1，与 UI3 的代次（低 63 位）不相交，换上下文时缓存必然失效。SVG／PNG 位图缓存在代次不同时先清再上传。
 - **面板输入归属**：面板登记进 `PanelStack`；点落在谁的已呈现范围内、谁在前，由叠层统一裁决。面板的已呈现范围与成员命中快照在同一把锁内一起提交和读取。
 - **主题来源与多实例**：进程级主题来源（`UI3.Theme.cpp` 的 `themeStyleSource`）只绑定桌面主栏实例的 `barStyle`（`Bar.Initialization.cpp`，仅 `GdiCompatibleBitmap` 目标），外部上下文实例不得改绑。其它实例（白板主栏与白板翻页）在自己的绘制作用域内用 `ScopedThemeStyle`（线程局部，按作用域恢复）提供本批的深浅色与透明度；同一批里的所有块使用同一份值。合同见 [whiteboard.md](whiteboard.md)“白板控件层、D10 布局与外观”3.5。
+
+- **层块局部更新（Draw3 上层）**：`LayerTile::partial` 为真时 `damage` 是相对该块上一次光栅的块局部损伤（空 = 无像素变化）。每张纹理（DComp 屏上／retired／spare surface、手动合成纹理）记 `SurfaceContent{已绘修订, 块坐标, 纹理内调试框}`，每块记最近 8 次光栅的 `TileRasterHistory`。复用纹理时 `PlanTileRaster` 只在“纹理修订 → 当前修订”的历史完整、块坐标与调试开关一致时把这段历史的损伤之并作为请求区（调试框开启时再并入纹理内旧框与新框），否则整块；不能只取“上一帧 ∪ 这一帧”（顺延、取消、拒收、只移位都会打断严格轮换）。未受理光栅的损伤并入后续光栅（carry），受理后清零：按受理确认损伤的表面（翻页）与按光栅确认的表面（主栏）都不漏画；carry 非空的块即使本批没有新损伤也强制光栅（`RasterCarryPending`，预绘、手动提交、就地更新三处）。局部块的红框画纹理内容里记下的实际重画范围 `SurfaceContent::mark`（DComp 光栅时画进纹理，手动合成合成时按当前纹理画），业务报告的 `damage` 只参与变化判定；手动合成在判定变化前把 carry 非空的块标为重画，使补画进入输出损伤。`PaintLayerTile` 的清除与裁剪都用请求区（块局部）；DComp `BeginDraw(&request)`，绘制原点 = 返回 offset − 请求区左上角；请求区为空时不 BeginDraw。
 
 ### 4.3 Validation & Error Matrix
 

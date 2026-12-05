@@ -427,6 +427,38 @@ namespace
 		Check(SameRect(idle.frame.bounds, damage.frame.bounds),
 			"final idle frame recolors exactly the previously drawn frame");
 	}
+
+	void TestFrameDamageResolution()
+	{
+		const RECT viewport{ 10, 20, 210, 120 };
+		const RECT inside{ 30, 40, 60, 70 };
+		auto r = ResolveFrameDamage({ inside, viewport });
+		Check(SameRect(r.present, inside) && SameRect(r.business, inside) && !r.fallback,
+			"frame damage keeps classified business damage");
+		r = ResolveFrameDamage({ RECT{ 0, 0, 40, 50 }, viewport });
+		Check(SameRect(r.present, RECT{ 10, 20, 40, 50 }), "frame damage clips present to viewport");
+		r = ResolveFrameDamage({ inside, viewport, true });
+		Check(SameRect(r.present, viewport) && SameRect(r.business, viewport) && !r.fallback,
+			"window replacement expands business and present");
+		r = ResolveFrameDamage({ inside, viewport, false, true });
+		Check(SameRect(r.present, viewport) && SameRect(r.business, inside),
+			"forced full present does not invent business damage");
+		r = ResolveFrameDamage({ RECT{}, viewport });
+		Check(SameRect(r.present, viewport) && SameRect(r.business, viewport) && r.fallback,
+			"empty damage falls back to the whole viewport");
+		r = ResolveFrameDamage({ RECT{}, viewport, false, false, true });
+		Check(SameRect(r.present, viewport) && DirtyRegionTracker::IsEmpty(r.business) && r.fallback,
+			"alpha-only fallback expands present only");
+		r = ResolveFrameDamage({ RECT{}, viewport, false, false, false, true });
+		Check(DirtyRegionTracker::IsEmpty(r.present) && !r.fallback,
+			"caller-owned empty present is left empty");
+		SurfaceDamage surface{};
+		Check(!surface.Empty(), "default surface damage is a full redraw");
+		surface.full = false;
+		Check(surface.Empty(), "partial surface damage without a rect is empty");
+		surface.local = inside;
+		Check(!surface.Empty(), "partial surface damage with a rect is not empty");
+	}
 }
 
 int RunDirtyRegionTests()
@@ -445,5 +477,6 @@ int RunDirtyRegionTests()
 	TestScaledDirectContentUsesPresentedBounds();
 	TestDebugOverlayDamageAndClear();
 	TestDebugFrameGeometryIsAlwaysVisible();
+	TestFrameDamageResolution();
 	return failureCount;
 }

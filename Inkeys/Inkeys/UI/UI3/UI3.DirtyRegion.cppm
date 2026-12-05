@@ -1,13 +1,14 @@
 ﻿module;
 
 #include <Windows.h>
+#include <d2d1_1.h>
 
 #include <cmath>
 #include <cstdint>
 #include <unordered_map>
 #include <vector>
 
-// L1 脏区跟踪与调试包络；只处理几何数值，不拥有呈现目标。
+// L1 脏区跟踪与调试包络；只处理几何数值与调试框描边，不拥有呈现目标。
 export module Inkeys.UI.UI3.DirtyRegion;
 
 export namespace Inkeys::UI::UI3
@@ -386,6 +387,27 @@ export namespace Inkeys::UI::UI3
 		return result;
 	}
 
+	// 表面边界（蓝框）：沿整个表面内缩半像素，右/下边不被裁切。
+	[[nodiscard]] inline DebugFrameRect ResolveDebugBoundaryRect(const RECT& surface) noexcept
+	{
+		return ResolveDebugFrameRect(surface, surface, DebugWindowFrameInset);
+	}
+
+	// 调试框统一描边（Bar、PageControl、Draw3 共用）：红/绿框标本帧损伤，蓝框标表面边界。
+	// 画刷由调用方提供（各自缓存或按帧创建）；坐标系、裁剪与抗锯齿模式也由调用方设置。
+	inline void StrokeDebugFrames(ID2D1DeviceContext* dc,
+		ID2D1Brush* damageBrush, const DebugFrameRect& damage,
+		ID2D1Brush* boundaryBrush, const DebugFrameRect& boundary) noexcept
+	{
+		if (!dc) return;
+		if (damageBrush && damage.Visible())
+			dc->DrawRectangle(D2D1::RectF(damage.left, damage.top, damage.right, damage.bottom),
+				damageBrush, DebugFrameWidth);
+		if (boundaryBrush && boundary.Visible())
+			dc->DrawRectangle(D2D1::RectF(boundary.left, boundary.top, boundary.right, boundary.bottom),
+				boundaryBrush, DebugFrameWidth);
+	}
+
 	struct DebugDamageResolution
 	{
 		// 本帧框所标记的范围（业务刷新范围 ∪ 调试文字；最终空闲帧无新范围时沿用上一帧框）。
@@ -430,6 +452,55 @@ export namespace Inkeys::UI::UI3
 				result.presentDamage, result.frameTarget);
 			DirtyRegionTracker::UnionInPlace(
 				result.presentDamage, result.frame.bounds);
+		}
+		return result;
+	}
+
+	// 表面损伤契约：宿主 Prepare 后读取，按 local（或整块）开事务；
+	// 提交成功后由表面按 revision 确认，失败时保留（拒收或设备问题置 full）。
+	struct SurfaceDamage
+	{
+		RECT local{};               // 表面局部坐标（与该表面 bounds 左上角对齐）
+		bool full = true;           // 整块重画
+		std::uint64_t revision = 0; // 本次损伤对应的表面修订
+
+		[[nodiscard]] bool Empty() const noexcept
+		{
+			return !full && DirtyRegionTracker::IsEmpty(local);
+		}
+	};
+
+	struct FrameDamageInputs
+	{
+		RECT business{};            // 已分类的业务损伤（未分类兜底由 DirtyRegionTracker 负责）
+		RECT viewport{};            // 本帧可提交范围
+		bool replaceWindow = false; // 映射变化等整窗替换：业务与刷新都扩为整窗
+		bool forceFullPresent = false; // 只扩刷新范围（如透明度整窗），不虚构业务损伤
+		bool alphaOnly = false;     // 空损伤兜底时只扩刷新范围，不扩业务损伤
+		bool allowEmpty = false;    // 调用方自行处理空刷新（调试重涂、保活）
+	};
+
+	struct FrameDamageResolution
+	{
+		RECT business{};
+		RECT present{};
+		bool fallback = false;      // 空损伤退回整窗
+	};
+
+	// 帧损伤解析：整窗替换、空损伤整窗兜底。1 px 保活只服务 ULW 节拍，留在调用方。
+	[[nodiscard]] inline FrameDamageResolution ResolveFrameDamage(
+		const FrameDamageInputs& inputs) noexcept
+	{
+		FrameDamageResolution result{};
+		result.business = inputs.replaceWindow ? inputs.viewport : inputs.business;
+		result.present = inputs.replaceWindow || inputs.forceFullPresent ? inputs.viewport
+			: IntersectDirtyRect(result.business, inputs.viewport);
+		if (DirtyRegionTracker::IsEmpty(result.present) && !inputs.allowEmpty)
+		{
+			// 这里只扩大绘制范围；晚置全脏会在提交时丢失未观察对象的旧边界。
+			if (!inputs.alphaOnly) result.business = inputs.viewport;
+			result.present = inputs.viewport;
+			result.fallback = true;
 		}
 		return result;
 	}

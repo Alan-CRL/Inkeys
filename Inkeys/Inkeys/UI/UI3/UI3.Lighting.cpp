@@ -3,6 +3,7 @@
 #include <windows.h>
 #include <d2d1_1.h>
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <mutex>
 #include <utility>
@@ -51,18 +52,24 @@ UiFrameLightingSnapshot LightingStateMachine::SnapshotFrameLighting() const noex
 	return snapshot;
 }
 
+RECT ResolvePointLightInfluence(double x, double y, double radius, double padding) noexcept
+{
+	if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(radius) || !std::isfinite(padding)) return {};
+	const double reach = (std::max)(0.0, radius) + padding;
+	return RECT(
+		static_cast<LONG>(floor(x - reach)),
+		static_cast<LONG>(floor(y - reach)),
+		static_cast<LONG>(ceil(x + reach)),
+		static_cast<LONG>(ceil(y + reach)));
+}
+
 RECT LightingStateMachine::GetFramePrimaryLightDamageBounds() const noexcept
 {
 	if (!frameEdgeLightingEnabled || !framePrimaryLightAnchorInitialized)
 		return {};
 	const double padding = RenderingAttribute::pointLightDiffuseExtraWidth
 		* frameZoom + RenderingAttribute::dirtyAntialiasPadding;
-	const double radius = (std::max)(0.0, static_cast<double>(frameLightRadius)) + padding;
-	return RECT(
-		static_cast<LONG>(floor(static_cast<double>(framePrimaryLight.x) - radius)),
-		static_cast<LONG>(floor(static_cast<double>(framePrimaryLight.y) - radius)),
-		static_cast<LONG>(ceil(static_cast<double>(framePrimaryLight.x) + radius)),
-		static_cast<LONG>(ceil(static_cast<double>(framePrimaryLight.y) + radius)));
+	return ResolvePointLightInfluence(framePrimaryLight.x, framePrimaryLight.y, frameLightRadius, padding);
 }
 
 RECT LightingStateMachine::GetFrameCursorLightDamageBounds() const noexcept
@@ -73,12 +80,7 @@ RECT LightingStateMachine::GetFrameCursorLightDamageBounds() const noexcept
 		return {};
 	const double padding = RenderingAttribute::pointLightDiffuseExtraWidth
 		* frameZoom + RenderingAttribute::dirtyAntialiasPadding;
-	const double radius = (std::max)(0.0, static_cast<double>(frameCursorLightRadius)) + padding;
-	return RECT(
-		static_cast<LONG>(floor(static_cast<double>(frameCursorLight.x) - radius)),
-		static_cast<LONG>(floor(static_cast<double>(frameCursorLight.y) - radius)),
-		static_cast<LONG>(ceil(static_cast<double>(frameCursorLight.x) + radius)),
-		static_cast<LONG>(ceil(static_cast<double>(frameCursorLight.y) + radius)));
+	return ResolvePointLightInfluence(frameCursorLight.x, frameCursorLight.y, frameCursorLightRadius, padding);
 }
 
 bool LightingStateMachine::PrepareFrameLighting(double animationDtSeconds, POINT layoutScreenOrigin,
@@ -591,68 +593,91 @@ namespace
 		LightingSubscriberToken nextToken = 0;
 		std::vector<LightingSubscriber> lightingSubscribers;
 	};
-	SharedLightingRegistry& GetSharedLightingRegistry()
+	SharedLightingRegistry& GetSharedLightingRegistry(LightingDomain domain)
 	{
-		// 函数内静态保证产品侧静态注册器先构造、先于注册表注销。
-		static SharedLightingRegistry registry;
-		return registry;
+		// 函数内静态保证产品侧静态注册器先构造、先于注册表注销。每个光照域一份，互不借用。
+		static SharedLightingRegistry registries[2];
+		return registries[domain == LightingDomain::Whiteboard ? 1 : 0];
 	}
-		bool SameLighting(const SurfaceSharedLighting& a,const SurfaceSharedLighting& b) noexcept
-		{
-			return a.primaryScreenX==b.primaryScreenX && a.primaryScreenY==b.primaryScreenY
-				&& a.primaryRadiusPixels==b.primaryRadiusPixels && a.cursorScreenX==b.cursorScreenX
-				&& a.cursorScreenY==b.cursorScreenY && a.cursorRadiusPixels==b.cursorRadiusPixels
-				&& a.cursorIntensity==b.cursorIntensity && a.drawingPenColor==b.drawingPenColor
-				&& a.drawingPenColorBlend==b.drawingPenColorBlend && a.drawingLightOpacity==b.drawingLightOpacity
-				&& a.primaryVisible==b.primaryVisible && a.cursorVisible==b.cursorVisible
-				&& a.edgeLightingEnabled==b.edgeLightingEnabled;
-		}
+	// 订阅令牌跨域唯一：注销时不必知道所属域。
+	std::atomic<LightingSubscriberToken> nextLightingSubscriberToken{0};
 	bool NeedsLightingUpdate(const LightingSubscriptionTarget& target,
 		const SurfaceSharedLighting& before, const SurfaceSharedLighting& after) noexcept
 	{
 		if(!target.enabled)return false;
 		if(target.allChanges)return true;
-			const bool colorsChanged=before.drawingPenColor!=after.drawingPenColor
-				||before.drawingPenColorBlend!=after.drawingPenColorBlend
-				||before.drawingLightOpacity!=after.drawingLightOpacity;
-			const bool primaryChanged=colorsChanged||before.primaryScreenX!=after.primaryScreenX
-				||before.primaryScreenY!=after.primaryScreenY||before.primaryRadiusPixels!=after.primaryRadiusPixels
-				||before.primaryVisible!=after.primaryVisible||before.edgeLightingEnabled!=after.edgeLightingEnabled;
-			const bool cursorChanged=colorsChanged||before.cursorScreenX!=after.cursorScreenX
-				||before.cursorScreenY!=after.cursorScreenY||before.cursorRadiusPixels!=after.cursorRadiusPixels
-				||before.cursorVisible!=after.cursorVisible||before.cursorIntensity!=after.cursorIntensity
-				||before.edgeLightingEnabled!=after.edgeLightingEnabled;
-			const auto influence=[&](const SurfaceSharedLighting& light,bool cursor){
-				if(!light.edgeLightingEnabled||(cursor?(!light.cursorVisible||light.cursorIntensity<=0.0001):!light.primaryVisible))return RECT{};
-				const double x=cursor?light.cursorScreenX:light.primaryScreenX;
-				const double y=cursor?light.cursorScreenY:light.primaryScreenY;
-				const double radius=cursor?light.cursorRadiusPixels:light.primaryRadiusPixels;
-				if(!std::isfinite(x)||!std::isfinite(y)||!std::isfinite(radius)||radius<=0)return RECT{};
-				const double reach=radius+target.damageOutsetPixels;
-				return RECT{static_cast<LONG>(std::floor(x-reach)),static_cast<LONG>(std::floor(y-reach)),
-					static_cast<LONG>(std::ceil(x+reach)),static_cast<LONG>(std::ceil(y+reach))};
-			};
-			const RECT oldPrimary=primaryChanged?influence(before,false):RECT{};
-			const RECT newPrimary=primaryChanged?influence(after,false):RECT{};
-			const RECT oldCursor=cursorChanged?influence(before,true):RECT{};
-			const RECT newCursor=cursorChanged?influence(after,true):RECT{};
-		for(const auto& border:target.borders)
-			for(const RECT& light:{oldPrimary,newPrimary,oldCursor,newCursor}){
-				const auto damage=ResolveLightBorderDamage(border.outer,border.inner,light);
-				if(damage.right>damage.left&&damage.bottom>damage.top)return true;
-			}
-		return false;
+		return !DirtyRegionTracker::IsEmpty(ResolveSharedLightBorderDamage(before,after,target.borders,target.damageOutsetPixels));
 	}
 }
 
-LightingSubscriberToken AddSharedLightingSubscriber(
-	std::function<LightingSubscriptionTarget()> queryTarget)
+RECT ResolveSharedLightInfluence(const SurfaceSharedLighting& light, bool cursor, double padding) noexcept
 {
-	auto& registry=GetSharedLightingRegistry();
+	if(!light.edgeLightingEnabled||(cursor?(!light.cursorVisible||light.cursorIntensity<=0.0001):!light.primaryVisible))return RECT{};
+	const double radius=cursor?light.cursorRadiusPixels:light.primaryRadiusPixels;
+	if(!std::isfinite(radius)||radius<=0)return RECT{};
+	return ResolvePointLightInfluence(cursor?light.cursorScreenX:light.primaryScreenX,
+		cursor?light.cursorScreenY:light.primaryScreenY,radius,padding);
+}
+
+bool SameSharedLighting(const SurfaceSharedLighting& a,const SurfaceSharedLighting& b) noexcept
+{
+	return a.primaryScreenX==b.primaryScreenX && a.primaryScreenY==b.primaryScreenY
+		&& a.primaryRadiusPixels==b.primaryRadiusPixels && a.cursorScreenX==b.cursorScreenX
+		&& a.cursorScreenY==b.cursorScreenY && a.cursorRadiusPixels==b.cursorRadiusPixels
+		&& a.cursorIntensity==b.cursorIntensity && a.drawingPenColor==b.drawingPenColor
+		&& a.drawingPenColorBlend==b.drawingPenColorBlend && a.drawingLightOpacity==b.drawingLightOpacity
+		&& a.primaryVisible==b.primaryVisible && a.cursorVisible==b.cursorVisible
+		&& a.edgeLightingEnabled==b.edgeLightingEnabled;
+}
+
+namespace
+{
+	bool SharedLightColorsChanged(const SurfaceSharedLighting& before,const SurfaceSharedLighting& after) noexcept
+	{
+		return before.drawingPenColor!=after.drawingPenColor||before.drawingPenColorBlend!=after.drawingPenColorBlend
+			||before.drawingLightOpacity!=after.drawingLightOpacity;
+	}
+}
+
+bool SharedPrimaryLightChanged(const SurfaceSharedLighting& before,const SurfaceSharedLighting& after) noexcept
+{
+	return SharedLightColorsChanged(before,after)||before.primaryScreenX!=after.primaryScreenX
+		||before.primaryScreenY!=after.primaryScreenY||before.primaryRadiusPixels!=after.primaryRadiusPixels
+		||before.primaryVisible!=after.primaryVisible||before.edgeLightingEnabled!=after.edgeLightingEnabled;
+}
+
+bool SharedCursorLightChanged(const SurfaceSharedLighting& before,const SurfaceSharedLighting& after) noexcept
+{
+	return SharedLightColorsChanged(before,after)||before.cursorScreenX!=after.cursorScreenX
+		||before.cursorScreenY!=after.cursorScreenY||before.cursorRadiusPixels!=after.cursorRadiusPixels
+		||before.cursorVisible!=after.cursorVisible||before.cursorIntensity!=after.cursorIntensity
+		||before.edgeLightingEnabled!=after.edgeLightingEnabled;
+}
+
+RECT ResolveSharedLightBorderDamage(const SurfaceSharedLighting& before,const SurfaceSharedLighting& after,
+	const std::vector<LightingBorderBounds>& borders,double padding) noexcept
+{
+	const bool primaryChanged=SharedPrimaryLightChanged(before,after);
+	const bool cursorChanged=SharedCursorLightChanged(before,after);
+	const RECT lights[]{primaryChanged?ResolveSharedLightInfluence(before,false,padding):RECT{},
+		primaryChanged?ResolveSharedLightInfluence(after,false,padding):RECT{},
+		cursorChanged?ResolveSharedLightInfluence(before,true,padding):RECT{},
+		cursorChanged?ResolveSharedLightInfluence(after,true,padding):RECT{}};
+	RECT damage{};
+	for(const auto& border:borders)
+		for(const RECT& light:lights)
+			DirtyRegionTracker::UnionInPlace(damage,ResolveLightBorderDamage(border.outer,border.inner,light));
+	return damage;
+}
+
+LightingSubscriberToken AddSharedLightingSubscriber(
+	std::function<LightingSubscriptionTarget()> queryTarget, LightingDomain domain)
+{
+	auto& registry=GetSharedLightingRegistry(domain);
 	LightingSubscriberToken token;std::size_t count;
 	{
 		std::scoped_lock lock(registry.lightingMutex);
-		token=++registry.nextToken;registry.lightingSubscribers.push_back({token,std::move(queryTarget)});
+		token=++nextLightingSubscriberToken;registry.lightingSubscribers.push_back({token,std::move(queryTarget)});
 		count=registry.lightingSubscribers.size();
 	}
 	Inkeys::Log::TryFormat(Inkeys::Log::Level::Info,Inkeys::Log::Module::UI3,
@@ -662,26 +687,29 @@ LightingSubscriberToken AddSharedLightingSubscriber(
 void RemoveSharedLightingSubscriber(LightingSubscriberToken token) noexcept
 {
 	if(!token)return;
-	auto& registry=GetSharedLightingRegistry();std::size_t count;
+	std::size_t count=0;bool removed=false;
+	for(const auto domain:{LightingDomain::Desktop,LightingDomain::Whiteboard})
 	{
+		auto& registry=GetSharedLightingRegistry(domain);
 		std::scoped_lock lock(registry.lightingMutex);
-		if(!std::erase_if(registry.lightingSubscribers,[&](const auto& item){return item.token==token;}))return;
-		count=registry.lightingSubscribers.size();
+		if(!std::erase_if(registry.lightingSubscribers,[&](const auto& item){return item.token==token;}))continue;
+		count=registry.lightingSubscribers.size();removed=true;break;
 	}
+	if(!removed)return;
 	Inkeys::Log::TryFormat(Inkeys::Log::Level::Info,Inkeys::Log::Module::UI3,
 		"光照订阅者注销, token={}, count={}",token,count);
 }
-SharedLightingSnapshot ReadSharedLighting() noexcept
+SharedLightingSnapshot ReadSharedLighting(LightingDomain domain) noexcept
 {
-	auto& registry=GetSharedLightingRegistry();
+	auto& registry=GetSharedLightingRegistry(domain);
 	std::scoped_lock lock(registry.lightingMutex);return {registry.sharedLighting,registry.lightingRevision};
 }
-void PublishSharedLighting(const SurfaceSharedLighting& value) noexcept
+void PublishSharedLighting(const SurfaceSharedLighting& value, LightingDomain domain) noexcept
 {
-	auto& registry=GetSharedLightingRegistry();std::vector<std::function<void()>> targets,globalTargets;
+	auto& registry=GetSharedLightingRegistry(domain);std::vector<std::function<void()>> targets,globalTargets;
 	{
 		std::scoped_lock lock(registry.lightingMutex);
-		if(SameLighting(registry.sharedLighting,value))return;
+		if(SameSharedLighting(registry.sharedLighting,value))return;
 		const auto previous=registry.sharedLighting;registry.sharedLighting=value;++registry.lightingRevision;
 		for(const auto& subscriber:registry.lightingSubscribers){
 			auto target=subscriber.queryTarget();

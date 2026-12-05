@@ -30,6 +30,7 @@
 
 module Inkeys.UI.UI3;
 import :Renderer;
+import :Lighting;
 import :Primitive;
 import :Format;
 import :Envelope;
@@ -494,12 +495,7 @@ RECT UIRendering::GetFramePrimaryLightDamageBounds() const noexcept
 		return {};
 	const double padding = RenderingAttribute::pointLightDiffuseExtraWidth
 		* frameZoom + RenderingAttribute::dirtyAntialiasPadding;
-	const double radius = (std::max)(0.0, static_cast<double>(frameLightRadius)) + padding;
-	return RECT(
-		static_cast<LONG>(floor(static_cast<double>(framePrimaryLight.x) - radius)),
-		static_cast<LONG>(floor(static_cast<double>(framePrimaryLight.y) - radius)),
-		static_cast<LONG>(ceil(static_cast<double>(framePrimaryLight.x) + radius)),
-		static_cast<LONG>(ceil(static_cast<double>(framePrimaryLight.y) + radius)));
+	return ResolvePointLightInfluence(framePrimaryLight.x, framePrimaryLight.y, frameLightRadius, padding);
 }
 
 RECT UIRendering::GetFrameCursorLightDamageBounds() const noexcept
@@ -509,12 +505,7 @@ RECT UIRendering::GetFrameCursorLightDamageBounds() const noexcept
 		return {};
 	const double padding = RenderingAttribute::pointLightDiffuseExtraWidth
 		* frameZoom + RenderingAttribute::dirtyAntialiasPadding;
-	const double radius = (std::max)(0.0, static_cast<double>(frameCursorLightRadius)) + padding;
-	return RECT(
-		static_cast<LONG>(floor(static_cast<double>(frameCursorLight.x) - radius)),
-		static_cast<LONG>(floor(static_cast<double>(frameCursorLight.y) - radius)),
-		static_cast<LONG>(ceil(static_cast<double>(frameCursorLight.x) + radius)),
-		static_cast<LONG>(ceil(static_cast<double>(frameCursorLight.y) + radius)));
+	return ResolvePointLightInfluence(frameCursorLight.x, frameCursorLight.y, frameCursorLightRadius, padding);
 }
 
 ComPtr<ID2D1RadialGradientBrush> UIRendering::GetFrameGradientBrush(

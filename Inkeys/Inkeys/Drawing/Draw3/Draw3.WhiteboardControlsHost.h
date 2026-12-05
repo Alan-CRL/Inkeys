@@ -15,6 +15,8 @@ namespace Inkeys::Drawing::Draw3
 		explicit WhiteboardControlsHost(std::function<void()> wake);
 		~WhiteboardControlsHost();
 		void UpdateMouseLighting(std::optional<POINT> client);
+		// 画布开始接触（笔、触摸或鼠标落笔）：点光按桌面同一规则熄灭，指针进入控件才恢复。
+		void CanvasContactStarted();
 		void RegisterInput(void* presentationTarget);
 		bool UnregisterInput(void* presentationTarget, void* contactCoordinator);
 		void ObserveRouteAvailability();

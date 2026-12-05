@@ -24878,6 +24878,7 @@ namespace Inkeys::Drawing::Draw3
 		CanvasPanInput canvasPan(gestureContacts, input_);
 		canvasPan.BindTouchpad(window_);
 		bool publishedDrawingActivity = false;
+		std::uint64_t drawingStartSerial = 0, controlsDrawingStart = 0;
 		auto reconcileDrawingActivity = [&]() noexcept
 		{
 			// 移动模式的平移触点与旧 Selection 隔离触点一样是画布上的活动接触。
@@ -24885,6 +24886,7 @@ namespace Inkeys::Drawing::Draw3
 				canvasPan.HasContacts();
 			if (activeNow == publishedDrawingActivity) return;
 			publishedDrawingActivity = activeNow;
+			if (activeNow) ++drawingStartSerial;
 			if (observer_.drawingActivityChanged)
 				observer_.drawingActivityChanged(observer_.context, activeNow);
 		};
@@ -34192,6 +34194,12 @@ namespace Inkeys::Drawing::Draw3
 						}
 					}
 					if (window_.ConsumeCanvasContactDown()) controlsHost->DismissPageMenu();
+					// 画布活动（笔、触摸、鼠标任一物理接触）开始：白板点光按桌面规则熄灭。按起点计数比较，两笔之间不漏。
+					if (drawingStartSerial != controlsDrawingStart)
+					{
+						controlsDrawingStart = drawingStartSerial;
+						controlsHost->CanvasContactStarted();
+					}
 					const auto size = window_.Size();
 					const SIZE client{size.width, size.height};
 					const auto theme = currentPageIndex_ < whiteboardThemes.size() ? whiteboardThemes[currentPageIndex_] : WhiteboardTheme{};
@@ -34205,7 +34213,8 @@ namespace Inkeys::Drawing::Draw3
 						controlsHost->AcceptedLayerRevision() == prior.revision)
 					{
 						controlsHoverSequence = hoverSample.sequence;
-						controlsHost->UpdateMouseLighting(hoverSample.valid ?
+						// 接触中（按着拖动）的样本不跟随也不恢复点光，抬起后才按恢复规则判断。
+						controlsHost->UpdateMouseLighting(hoverSample.valid && !hoverSample.inContact ?
 							std::optional<POINT>{POINT{static_cast<LONG>(hoverSample.x), static_cast<LONG>(hoverSample.y)}} :
 							std::nullopt);
 						auto& target = presentation_.SceneTarget();

@@ -3525,9 +3525,20 @@ namespace Inkeys::UI::Bar
 					static_cast<LONG>(frame.bounds.bottom) - inset}, inputs.width, frame.bounds.bottom);
 		}
 		UiFrameLightingInput lights;
+		// 预览没有主按钮：主光落在沙盒当前工具对应的按钮上（与白板主栏一致）；工具按钮恒在主栏上，不另设回退。
+		const BarButtonPresetEnum toolPreset = [&] {
+			switch (s.mode)
+			{
+			case StateModeSelectEnum::IdtPen: return BarButtonPresetEnum::Draw;
+			case StateModeSelectEnum::IdtEraser: return BarButtonPresetEnum::Eraser;
+			case StateModeSelectEnum::IdtShape: return BarButtonPresetEnum::Geometry;
+			case StateModeSelectEnum::IdtClickThrough: return BarButtonPresetEnum::Pierce;
+			default: return BarButtonPresetEnum::Select;
+			}
+		}();
 		for (auto& b : s.main)
 		{
-			if (b->preset == BarButtonPresetEnum::Divider || !b->IsVisible()) continue;
+			if (b->preset != toolPreset || !b->IsVisible()) continue;
 			lights.primaryAnchor = D2D1::Point2F(static_cast<float>(b->button.inhX+b->button.w.val/2),
 				static_cast<float>(b->button.inhY+b->button.h.val/2));
 			lights.primaryAnchorAvailable = true;

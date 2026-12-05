@@ -146,18 +146,63 @@ export struct LightingSubscriptionTarget
 	std::function<void()> notify;
 };
 export using LightingSubscriberToken = std::uint64_t;
+// 共享光照按域独立：桌面（桌面主栏发布，PPT 翻页与桌面形状编辑器订阅）、白板（白板主栏发布，
+// 白板翻页与白板形状编辑器订阅）。组件页预览用自有状态机，不经共享光照。
+export enum class LightingDomain : unsigned char { Desktop, Whiteboard };
 export struct SharedLightingSnapshot
 {
 	SurfaceSharedLighting lighting;
 	std::uint64_t revision = 1;
 };
 export LightingSubscriberToken AddSharedLightingSubscriber(
-	std::function<LightingSubscriptionTarget()> queryTarget);
+	std::function<LightingSubscriptionTarget()> queryTarget, LightingDomain domain = LightingDomain::Desktop);
 export void RemoveSharedLightingSubscriber(LightingSubscriberToken token) noexcept;
-export void PublishSharedLighting(const SurfaceSharedLighting& value) noexcept;
-export SharedLightingSnapshot ReadSharedLighting() noexcept;
+export void PublishSharedLighting(const SurfaceSharedLighting& value, LightingDomain domain = LightingDomain::Desktop) noexcept;
+export SharedLightingSnapshot ReadSharedLighting(LightingDomain domain = LightingDomain::Desktop) noexcept;
+
+// 点光的落笔抑制（与桌面主栏同一规则，不含 Win32 计时与宽限）：落笔即熄灭；之后只有指针进入表面才恢复跟随，
+// 落笔时指针已在表面上则须先真实离开再进入。表面 = 会被点光照亮的控件（主栏、翻页等）。
+export class PointLightContactGate
+{
+public:
+	void ContactStarted(bool overSurface) noexcept
+	{
+		dormant_ = true;
+		blockedUntilLeave_ = overSurface;
+	}
+	// 每次指针采样调用，返回点光是否跟随这一采样。
+	[[nodiscard]] bool Sample(bool overSurface) noexcept
+	{
+		if (blockedUntilLeave_)
+		{
+			if (overSurface) return false;
+			blockedUntilLeave_ = false;
+		}
+		if (dormant_)
+		{
+			if (!overSurface) return false;
+			dormant_ = false;
+		}
+		return true;
+	}
+private:
+	bool dormant_ = false, blockedUntilLeave_ = false;
+};
 export UiFrameLightingSnapshot ResolveSurfaceFrameLightingSnapshot(
 	const SurfaceSharedLighting& lighting, const RECT& bounds, LONG outset) noexcept;
+
+// 光照损伤：点光影响范围与“光照是否变化”比较各只此一份，状态机、绘制器、共享订阅与各表面共用。
+// 影响范围 = 圆心 ± (半径 + 外扩)，取整到像素；非有限值返回空。
+export RECT ResolvePointLightInfluence(double x, double y, double radius, double padding) noexcept;
+// 共享光照（屏幕坐标）的主光或点光影响范围；不可见、关闭或半径为零时为空。
+export RECT ResolveSharedLightInfluence(const SurfaceSharedLighting& lighting, bool cursor, double padding) noexcept;
+export bool SameSharedLighting(const SurfaceSharedLighting& a, const SurfaceSharedLighting& b) noexcept;
+// 笔色光变化同时计入两路：它只改变已被照亮的边框。
+export bool SharedPrimaryLightChanged(const SurfaceSharedLighting& before, const SurfaceSharedLighting& after) noexcept;
+export bool SharedCursorLightChanged(const SurfaceSharedLighting& before, const SurfaceSharedLighting& after) noexcept;
+// 两次共享光照之间受影响的边框带之并（与 borders 同一坐标）；未变化的光源不计入。
+export RECT ResolveSharedLightBorderDamage(const SurfaceSharedLighting& before, const SurfaceSharedLighting& after,
+	const std::vector<LightingBorderBounds>& borders, double padding) noexcept;
 
 // 每条通知单独唤醒并按序号读取，宿主可保持它与自身输入的原队列顺序。
 export enum class LightingPointerEventKind { Entered, Left, Moved };

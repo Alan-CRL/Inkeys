@@ -57,16 +57,22 @@ namespace Inkeys::UI::Bar
 	namespace
 	{
 		// 离屏入口也需在首帧发布前完成订阅，保持原发布端的无条件检查。
+		// 两个光照域都订阅，但只有编辑器当前所在的域会唤醒它。
+		std::atomic<LightingDomain> shapeEditorLightingDomain{LightingDomain::Desktop};
+		LightingSubscriptionTarget ShapeLightingTarget(LightingDomain domain)
+		{
+			LightingSubscriptionTarget target;target.enabled=shapeEditorLightingDomain.load()==domain;target.allChanges=true;
+			target.notify=[]{
+				Inkeys::Drawing::Draw3::RequestShapeEditorRefresh();
+			};
+			return target;
+		}
 		struct ShapeLightingRegistration
 		{
-			LightingSubscriberToken token=AddSharedLightingSubscriber([]{
-				LightingSubscriptionTarget target;target.enabled=true;target.allChanges=true;
-				target.notify=[]{
-					Inkeys::Drawing::Draw3::RequestShapeEditorRefresh();
-				};
-				return target;
-			});
-			~ShapeLightingRegistration(){RemoveSharedLightingSubscriber(token);}
+			LightingSubscriberToken token=AddSharedLightingSubscriber([]{return ShapeLightingTarget(LightingDomain::Desktop);});
+			LightingSubscriberToken whiteboardToken=AddSharedLightingSubscriber(
+				[]{return ShapeLightingTarget(LightingDomain::Whiteboard);},LightingDomain::Whiteboard);
+			~ShapeLightingRegistration(){RemoveSharedLightingSubscriber(token);RemoveSharedLightingSubscriber(whiteboardToken);}
 		} shapeLightingRegistration;
 
 		constexpr unsigned Color = 1, Style = 2, Pattern = 5, Thickness = 9, Sides = 12, Swatch = Sides+GeometrySidesCount, Tone = Swatch+11, Rotate = Tone+1;
@@ -231,15 +237,6 @@ namespace Inkeys::UI::Bar
 		bool HasOpacity(BarButtonClass& p)
 		{
 			return p.icon.pct.val > .000001 || p.name.pct.val > .000001 || p.button.pct.val > .000001;
-		}
-
-		bool SameEditorLighting(const SurfaceSharedLighting& a, const SurfaceSharedLighting& b) noexcept
-		{
-			return a.primaryScreenX == b.primaryScreenX && a.primaryScreenY == b.primaryScreenY && a.primaryRadiusPixels == b.primaryRadiusPixels
-				&& a.cursorScreenX == b.cursorScreenX && a.cursorScreenY == b.cursorScreenY && a.cursorRadiusPixels == b.cursorRadiusPixels
-				&& a.cursorIntensity == b.cursorIntensity && a.drawingPenColor == b.drawingPenColor
-				&& a.drawingPenColorBlend == b.drawingPenColorBlend && a.drawingLightOpacity == b.drawingLightOpacity
-				&& a.primaryVisible == b.primaryVisible && a.cursorVisible == b.cursorVisible && a.edgeLightingEnabled == b.edgeLightingEnabled;
 		}
 
 		bool SaveEditorPng(const std::filesystem::path& path, const BYTE* bytes, UINT width, UINT height, UINT stride)
@@ -738,6 +735,7 @@ namespace Inkeys::UI::Bar
 		// 渲染线程私有：本帧输入来源与是否需要重新呈现。
 		std::shared_ptr<const ShapeUiSnapshot> sourceSnapshot, sourceLocal;
 		bool tracking = false, holdingLocal = false, presentPending = true, lightingValid = false;
+		LightingDomain lightingDomain = LightingDomain::Desktop;
 		SurfaceSharedLighting presentedLighting{};
 		double appliedSurfaceOpacity = -1, appliedContentOpacity = -1, appliedLightWeight = -1;
 		Microsoft::WRL::ComPtr<ID2D1Factory> geometryFactory;
@@ -1814,10 +1812,23 @@ namespace Inkeys::UI::Bar
 				presentPending = true;
 				return true;
 			}
-			const auto lighting = ReadShapeEditorSharedLighting();
-			if (!lightingValid || !SameEditorLighting(lighting, presentedLighting))
+			const auto lighting = ReadSharedLighting(lightingDomain).lighting;
+			if (!lightingValid || !SameSharedLighting(lighting, presentedLighting))
 			{
-				presentPending = true;
+				// 编辑器没有脏区登记：光照只在经过面板边框时才唤醒整块重画；不经过时只记下新光照。
+				std::vector<LightingBorderBounds> borders;
+				const LONG inset = static_cast<LONG>(std::ceil(8 * scale));
+				for (const auto& visual : panelVisualBounds)
+					if (!EmptyRect(visual))
+					{
+						RECT inner = visual;
+						InflateRect(&inner, -inset, -inset);
+						borders.push_back({visual, inner});
+					}
+				const double padding = RenderingAttribute::pointLightDiffuseExtraWidth * scale + RenderingAttribute::dirtyAntialiasPadding;
+				if (!lightingValid || lighting.edgeLightingEnabled != presentedLighting.edgeLightingEnabled
+					|| !DirtyRegionTracker::IsEmpty(ResolveSharedLightBorderDamage(presentedLighting, lighting, borders, padding)))
+					presentPending = true;
 				presentedLighting = lighting;
 				lightingValid = true;
 			}
@@ -2216,6 +2227,15 @@ namespace Inkeys::UI::Bar
 	}
 
 	ShapeEditorSurface::~ShapeEditorSurface() = default;
+	void ShapeEditorSurface::SetLightingDomain(LightingDomain domain) noexcept
+	{
+		// 全局订阅域总是同步：新实例默认桌面，但上一个实例可能把订阅域留在白板。
+		shapeEditorLightingDomain.store(domain);
+		if (impl_->lightingDomain == domain) return;
+		impl_->lightingDomain = domain;
+		impl_->lightingValid = false; // 换域后按新域重新取光照并重画一次
+	}
+
 	void ShapeEditorSurface::Configure(std::shared_ptr<const ShapeUiSnapshot> s, RECT work, RECT bar)
 	{
 		impl_->Configure(std::move(s), work, bar);

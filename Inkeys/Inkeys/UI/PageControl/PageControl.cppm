@@ -1029,6 +1029,8 @@ export namespace Inkeys::UI::PageControl
 		void DismissMenu();
 		void ReleaseDeviceResources();
 		[[nodiscard]] Time NextDue(unsigned side, Time now, bool settleAnimations = false) const;
+		// 相对已受理画面的待重画范围（表面局部，与 Prepare 返回的块左上角对齐）。
+		[[nodiscard]] RECT PendingDamage(unsigned side) const;
 		[[nodiscard]] std::uint64_t Revision() const;
 		[[nodiscard]] const WhiteboardState& State() const;
 		void Invoke(unsigned side, std::uint32_t button, const WhiteboardCallbacks&);

@@ -117,7 +117,8 @@ BarUiMainLightingInput ReadMainBarLightingInput(BarUISetClass* owner)
 		const auto& main = *mainIt->second;
 		input.anchors[0] = D2D1::Point2F(static_cast<FLOAT>(main.x.val),
 			static_cast<FLOAT>(main.y.val + main.h.val / 2.0));
-		input.anchorAvailable[0] = true;
+		// 白板主栏没有主按钮（只保留隐藏的布局锚点）：主光只落在当前工具按钮上，不借隐藏主按钮。
+		input.anchorAvailable[0] = owner->policy.showMainButton;
 		constexpr BarButtonPresetEnum presets[] = {BarButtonPresetEnum::Select,
 			BarButtonPresetEnum::Draw, BarButtonPresetEnum::Eraser,
 			BarButtonPresetEnum::Geometry, BarButtonPresetEnum::Pierce};

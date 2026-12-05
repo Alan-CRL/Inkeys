@@ -174,7 +174,8 @@ namespace Inkeys::UI::Bar
 		std::uint64_t appliedLightingRevision=0;
 		RECT appliedLightingPresentation{};
 		SurfaceSharedLighting appliedLighting;
-		RECT previousCursorDamage{};
+		RECT previousCursorDamage{}, previousPrimaryDamage{};
+		LightingDomain lightingDomain = LightingDomain::Desktop;
 		int FrontPanel(const PageSurfaceHitLayout& frame,double x,double y) const noexcept
 		{
 			const auto front=panelStack.FrontPanel(x,y,[&frame](const PanelStackEntry& entry) -> const PanelFrame& {
@@ -750,34 +751,39 @@ namespace Inkeys::UI::Bar
 		{
 			if(!subscribed)return;
 			SurfaceSharedLighting light;std::uint64_t revision;
-			{const auto snapshot=ReadSharedLighting();light=snapshot.lighting;revision=snapshot.revision;}
+			{const auto snapshot=ReadSharedLighting(lightingDomain);light=snapshot.lighting;revision=snapshot.revision;}
 			if(subscribed&&(appliedLightingRevision!=revision||!EqualRect(&appliedLightingPresentation,&presentation))){
 				const bool mappingChanged=!EqualRect(&appliedLightingPresentation,&presentation);
-				const bool primaryChanged=mappingChanged||light.primaryScreenX!=appliedLighting.primaryScreenX
-					||light.primaryScreenY!=appliedLighting.primaryScreenY||light.primaryRadiusPixels!=appliedLighting.primaryRadiusPixels
-					||light.primaryVisible!=appliedLighting.primaryVisible||light.edgeLightingEnabled!=appliedLighting.edgeLightingEnabled
-					||light.drawingPenColor!=appliedLighting.drawingPenColor||light.drawingPenColorBlend!=appliedLighting.drawingPenColorBlend
-					||light.drawingLightOpacity!=appliedLighting.drawingLightOpacity;
+				const bool primaryChanged=SharedPrimaryLightChanged(appliedLighting,light);
 				renderer.SetFrameLightingSnapshot(ResolveSurfaceFrameLightingSnapshot(light,presentation,0), BarUiEdgeLightingEnabled);
-				RECT cursorDamage{};
-				if(light.edgeLightingEnabled&&light.cursorVisible&&light.cursorIntensity>0.0001){
-					const auto influence=renderer.GetFrameCursorLightDamageBounds();
-					const auto includeBorder=[&](EraserAttributeRect rect){
-						RECT contentPixels=Pixels(rect,scale);OffsetRect(&contentPixels,logical.left-presentation.left,logical.top-presentation.top);
-						RECT outer=contentPixels;InflateRect(&outer,Outset(),Outset());
-						DirtyRegionTracker::UnionInPlace(cursorDamage,ResolveLightBorderDamage(outer,contentPixels,influence));
-					};
+				// 主光与点光各自只重画受影响的面板边框带（旧 ∪ 新）；映射或总开关变化时整块。
+				const auto borderDamage=[&](const RECT& influence){
+					RECT result{};
+					if(Empty(influence))return result;
 					for(const auto& panel:panels)if(panel.Candidate().visible){
-						const auto& r=panel.Candidate().interaction.bounds;includeBorder({r.left,r.top,r.right,r.bottom});
+						const auto& r=panel.Candidate().interaction.bounds;
+						RECT contentPixels=Pixels({r.left,r.top,r.right,r.bottom},scale);
+						OffsetRect(&contentPixels,logical.left-presentation.left,logical.top-presentation.top);
+						RECT outer=contentPixels;InflateRect(&outer,Outset(),Outset());
+						DirtyRegionTracker::UnionInPlace(result,ResolveLightBorderDamage(outer,contentPixels,influence));
 					}
-				}
-				if(primaryChanged)FullDamage();
+					return result;
+				};
+				const RECT cursorDamage=light.edgeLightingEnabled&&light.cursorVisible&&light.cursorIntensity>0.0001
+					?borderDamage(renderer.GetFrameCursorLightDamageBounds()):RECT{};
+				const RECT primaryDamage=light.edgeLightingEnabled&&light.primaryVisible
+					?borderDamage(renderer.GetFramePrimaryLightDamageBounds()):RECT{};
+				if(mappingChanged||light.edgeLightingEnabled!=appliedLighting.edgeLightingEnabled)FullDamage();
 				else{
 					RECT changedLight=previousCursorDamage;DirtyRegionTracker::UnionInPlace(changedLight,cursorDamage);
+					if(primaryChanged){
+						DirtyRegionTracker::UnionInPlace(changedLight,previousPrimaryDamage);
+						DirtyRegionTracker::UnionInPlace(changedLight,primaryDamage);
+					}
 					changedLight=IntersectDirtyRect(changedLight,{0,0,presentation.right-presentation.left,presentation.bottom-presentation.top});
 					if(!Empty(changedLight)){DirtyRegionTracker::UnionInPlace(damage,changedLight);invalidated=true;++damageRevision;}
 				}
-				previousCursorDamage=cursorDamage;appliedLighting=light;
+				previousCursorDamage=cursorDamage;previousPrimaryDamage=primaryDamage;appliedLighting=light;
 				appliedLightingRevision=revision;appliedLightingPresentation=presentation;
 			}
 		}
@@ -1057,10 +1063,20 @@ namespace Inkeys::UI::Bar
 		if(!impl_||impl_->subscribed==value)return;
 		impl_->subscribed=value;
 		if(value)impl_->lightingSubscription=AddSharedLightingSubscriber(
-			[owner=impl_.get()]{return owner->SnapshotLightingTarget();});
+			[owner=impl_.get()]{return owner->SnapshotLightingTarget();},impl_->lightingDomain);
 		else{RemoveSharedLightingSubscriber(impl_->lightingSubscription);impl_->lightingSubscription=0;}
 		// 订阅可晚于本帧 Advance/SetBounds；首帧不等待下一次光源发布。
 		if(value){impl_->appliedLightingRevision=0;impl_->RefreshLighting();}
+	}
+	void BarPageSurface::SetSharedLightingDomain(LightingDomain domain) noexcept
+	{
+		if(!impl_||impl_->lightingDomain==domain)return;
+		const bool subscribed=impl_->subscribed;
+		if(subscribed)SetSharedLightingSubscribed(false);
+		impl_->lightingDomain=domain;
+		// 换域后旧光照的快照与边框损伤不再有效，下一次刷新按映射变化整块。
+		impl_->appliedLightingRevision=0;impl_->appliedLightingPresentation={};
+		if(subscribed)SetSharedLightingSubscribed(true);
 	}
 	void BarPageSurface::Reset() noexcept
 	{

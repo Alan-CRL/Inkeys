@@ -90,6 +90,43 @@ namespace Inkeys::Drawing::Draw3
 		std::optional<POINT> lightClient;
 		RECT committedBarBounds{};
 		std::uint64_t lightSerial = 0;
+		// 局部重画：各块上一次光栅的损伤（红框沿用），主栏本批是否判定无需光栅、外部帧是否已收尾。
+		std::array<RECT, 3> lastDamage{};
+		bool barSkipped = false, barCompleted = true;
+		Inkeys::UI::UI3::PointLightContactGate lightGate;
+		bool lightOver = false;
+		POINT cursorTranslation{}; // 本批点光样本换算到布局坐标时用的平移（上一批已受理的平移）
+
+		// 白板光照域：主栏光源（布局坐标）换算到屏幕（布局 → 客户区 → 屏幕）后发布，翻页与编辑器只订阅这一域。
+		void PublishLighting() const
+		{
+			const auto& l = frame.lighting;
+			const double x = double(clientOrigin.x) + frame.translation.x, y = double(clientOrigin.y) + frame.translation.y;
+			Inkeys::UI::UI3::SurfaceSharedLighting shared;
+			shared.primaryScreenX = x + l.primaryLight.x;
+			shared.primaryScreenY = y + l.primaryLight.y;
+			shared.primaryRadiusPixels = l.primaryRadius;
+			// 点光样本按换算时的平移还原到屏幕；平移变化的批次不能用新平移偏移鼠标点光。
+			shared.cursorScreenX = double(clientOrigin.x) + cursorTranslation.x + l.cursorScreenLight.x;
+			shared.cursorScreenY = double(clientOrigin.y) + cursorTranslation.y + l.cursorScreenLight.y;
+			shared.cursorRadiusPixels = l.cursorRadius;
+			shared.cursorIntensity = l.cursorIntensity;
+			shared.drawingPenColor = l.drawingPenColor;
+			shared.drawingPenColorBlend = l.drawingPenColorBlend;
+			shared.drawingLightOpacity = l.drawingLightOpacity;
+			shared.primaryVisible = l.primaryLightVisible;
+			shared.cursorVisible = l.cursorLightVisible;
+			shared.edgeLightingEnabled = l.edgeLightingEnabled;
+			Inkeys::UI::UI3::PublishSharedLighting(shared, Inkeys::UI::UI3::LightingDomain::Whiteboard);
+		}
+
+		// 主栏未光栅的帧没有像素待确认：受理、取消或下一批开始前按无光栅帧收尾，推进登记表与休眠。
+		void FinishSkippedBar()
+		{
+			if (barSkipped && !barCompleted) owner->CompleteExternalFrame(S_OK, false, false);
+			barSkipped = false;
+			barCompleted = true;
+		}
 
 		void ObserveRouteFault(Bar::BarRouteLogState& state, bool failed, const char* reason, std::uint64_t tx = 0) const noexcept
 		{
@@ -241,13 +278,31 @@ namespace Inkeys::Drawing::Draw3
 	void WhiteboardControlsHost::UpdateMouseLighting(std::optional<POINT> client)
 	{
 		auto& s = *state_;
+		// 落笔后熄灭的点光只有指针进入主栏或翻页才恢复跟随（与桌面主栏同一规则）。
+		s.lightOver = client && s.InstanceHit(*client) != 0;
+		if (client && !s.lightGate.Sample(s.lightOver)) client.reset();
+		// 点光跟随范围：已提交的全部控件块（主栏与两侧翻页）外扩光半径，翻页远离主栏时也能被照亮。
 		RECT area = s.committedBarBounds;
+		if (s.target)
+			for (const auto& tile : s.target->upperLayers.Committed(Layers::LayerKind::Controls).tiles)
+				if (tile.visible) UnionRect(&area, &area, &tile.bounds);
 		const int radius = static_cast<int>(std::ceil(Inkeys::UI::UI3::BorderCursorLightRadius * s.zoom));
 		InflateRect(&area, radius, radius);
 		if (!s.Visible() || !Bar::GetBarCursorLightingEnabled() || (client && !PtInRect(&area,*client))) client.reset();
 		if (client.has_value() == s.lightClient.has_value() && (!client ||
 			(client->x == s.lightClient->x && client->y == s.lightClient->y))) return;
 		s.lightClient = client;
+		++s.lightSerial;
+		s.dirty = true;
+		s.wake();
+	}
+
+	void WhiteboardControlsHost::CanvasContactStarted()
+	{
+		auto& s = *state_;
+		s.lightGate.ContactStarted(s.lightOver);
+		if (!s.lightClient) return;
+		s.lightClient.reset();
 		++s.lightSerial;
 		s.dirty = true;
 		s.wake();
@@ -308,6 +363,8 @@ namespace Inkeys::Drawing::Draw3
 
 	bool WhiteboardControlsHost::Freeze()
 	{
+		// 冻结或注销（Unregister → Freeze）同样清空白板光照域。
+		Inkeys::UI::UI3::PublishSharedLighting({}, Inkeys::UI::UI3::LightingDomain::Whiteboard);
 		auto& s = *state_;
 		if (!s.frozen)
 		{
@@ -331,7 +388,9 @@ namespace Inkeys::Drawing::Draw3
 	void WhiteboardControlsHost::Discard(bool restage)
 	{
 		auto& s = *state_;
-		if (s.frame.paint) s.owner->CompleteExternalFrame(E_FAIL, false);
+		if (s.frame.paint && !s.barCompleted) s.owner->CompleteExternalFrame(E_FAIL, false);
+		s.barSkipped = false;
+		s.barCompleted = true;
 		s.frame.paint = {};
 		s.hits.reset();
 		for (unsigned side = 0; side < 2; ++side) s.pages.Discard(side);
@@ -356,6 +415,8 @@ namespace Inkeys::Drawing::Draw3
 		s.owner->WithdrawExternalHits();
 		s.pages.Withdraw(0);
 		s.pages.Withdraw(1);
+		// 白板控件撤下：清空白板光照域，编辑器与翻页不再沿用旧光源。
+		Inkeys::UI::UI3::PublishSharedLighting({}, Inkeys::UI::UI3::LightingDomain::Whiteboard);
 		s.accepted = s.acceptedLayer = s.acceptedPanels = s.acceptedMenu = 0;
 		s.showRight = s.acceptedRight = false;
 	}
@@ -482,6 +543,7 @@ namespace Inkeys::Drawing::Draw3
 		s.time = admitted;
 		s.staged = true;
 		const RECT client{0,0,s.client.cx,s.client.cy};
+		s.FinishSkippedBar();
 		s.frame = {};
 		if (probe && probe->captureAppearance.load())
 		{
@@ -494,6 +556,7 @@ namespace Inkeys::Drawing::Draw3
 		}
 		s.frame.dpiScale = s.dpi;
 		s.frame.cursorSerial = s.lightSerial;
+		s.cursorTranslation = s.committedTranslation;
 		if (s.lightClient) s.frame.cursorLayout = POINT{s.lightClient->x - s.committedTranslation.x,
 			s.lightClient->y - s.committedTranslation.y};
 		s.frame.uiScale = s.zoom;
@@ -503,6 +566,7 @@ namespace Inkeys::Drawing::Draw3
 		context.frameTime = s.time;
 		if (s.owner->RenderExternalFrame(context, nullptr, client, s.interval, &s.frame) != Pipeline::FrameResult::Continue)
 			return false;
+		s.barCompleted = false;
 		if (probe && (s.frame.hoverTimerStarted || s.frame.hoverDeadlineReached))
 		{
 			std::scoped_lock lock(probe->mutex);
@@ -532,13 +596,28 @@ namespace Inkeys::Drawing::Draw3
 		}
 		const bool final = s.frame.finalFrame && (s.frame.settleAnimations || (s.pages.NextDue(0,s.time) == Clock::time_point::max()
 			&& (!s.showRight || s.pages.NextDue(1,s.time) == Clock::time_point::max())));
-		for (auto& tile : layer.tiles)
+		for (size_t index = 0; index < layer.tiles.size(); ++index)
 		{
+			auto& tile = layer.tiles[index];
 			tile.visible = true;
-			tile.redraw = true;
 			// 翻页内容随加载与按压动画变化：不够才扩，休眠贴合。
 			tile.capacityPolicy = Layers::CapacityPolicy::Dynamic;
-			tile.debug = {{0,0,tile.bounds.right-tile.bounds.left,tile.bounds.bottom-tile.bounds.top},final,s.debug};
+			// 三块各自判断：主栏取宿主解析的损伤；翻页取自身登记，动画中没有登记的变化与整批定格时整块。
+			Inkeys::UI::UI3::SurfaceDamage damage = s.frame.damage;
+			if (index)
+			{
+				const unsigned side = static_cast<unsigned>(index - 1);
+				damage = {s.pages.PendingDamage(side), false};
+				damage.full = s.frame.settleAnimations || (IsRectEmpty(&damage.local)
+					&& s.pages.NextDue(side, s.time, s.frame.settleAnimations) <= s.time);
+			}
+			const RECT extent{0,0,tile.bounds.right-tile.bounds.left,tile.bounds.bottom-tile.bounds.top};
+			tile.partial = !damage.full;
+			tile.damage = tile.partial ? Inkeys::UI::UI3::IntersectDirtyRect(damage.local, extent) : extent;
+			tile.redraw = !tile.partial || !IsRectEmpty(&tile.damage);
+			// 红框标本批实际损伤；没有新损伤的块沿用上一次的框，末帧把它重涂为绿框。
+			if (tile.redraw) s.lastDamage[index] = tile.damage;
+			tile.debug = {Inkeys::UI::UI3::IntersectDirtyRect(s.lastDamage[index], extent),final,s.debug};
 		}
 		// 主栏块按桌面主栏视口规则：动画中按预测包络只扩，末帧收回到内容。包络只取尺寸，原点随 bounds 平移。
 		auto& bar = layer.tiles[0];
@@ -564,13 +643,23 @@ namespace Inkeys::Drawing::Draw3
 			const auto text = Bar::FormatWhiteboardBarFault("Whiteboard controls raster", static_cast<std::uint32_t>(hr));
 			DiagnosticOutput::Text(DiagnosticOutput::OutWarn, text.data());
 		}
-		if (index == 0) state_->owner->CompleteExternalFrame(hr, false);
+		if (index == 0)
+		{
+			// S_FALSE：主栏本批判定无需光栅，受理或下一批前再按无光栅帧收尾。
+			if (hr == S_FALSE) state_->barSkipped = true;
+			else
+			{
+				state_->owner->CompleteExternalFrame(hr, false);
+				state_->barCompleted = true;
+				state_->barSkipped = false;
+			}
+		}
 		else
 		{
 			auto& s = *state_;
 			const unsigned side = static_cast<unsigned>(index - 1);
 			s.pages.DrawEnded(side, hr);
-			if (SUCCEEDED(hr) && s.frame.observeLabel)
+			if (hr != S_FALSE && SUCCEEDED(hr) && s.frame.observeLabel)
 			{
 				RECT body = s.pages.VisitLabelsForTest(side, [&s](const std::wstring& text, RECT screen) {
 					OffsetRect(&screen, -s.clientOrigin.x, -s.clientOrigin.y);
@@ -600,6 +689,7 @@ namespace Inkeys::Drawing::Draw3
 			s.acceptedLayer = layer.committedRevision;
 			return;
 		}
+		s.FinishSkippedBar();
 		if (s.hits)
 		{
 			s.accepted = s.hits->version;
@@ -619,6 +709,8 @@ namespace Inkeys::Drawing::Draw3
 		s.committedOrigin = s.clientOrigin;
 		s.committedTranslation = s.frame.translation;
 		s.committedBarBounds = s.frame.bounds;
+		// 只发布已受理批次的光照：拒收或取消的候选不会被翻页与编辑器读到。
+		s.PublishLighting();
 		s.suspended = false;
 		s.rasterFailureLogged = false;
 		if (s.target) s.ObserveRouteFault(s.hitSnapshotLog, !s.Visible(), "hit-snapshot-missing");

@@ -535,11 +535,20 @@ Correct：`解析墨迹 → 同一渲染目标上按同一视口垫背景栈（�
 #### 3.1 块划分与批次
 
 - 控件层是 `WholeBatch`：一块放主栏实例（本体、弹出面板、提示、取色器画在同一块，沿用原绘制顺序与 `COPY` 擦除，外框取并集）；左、右翻页各一块。右翻页隐藏时只有两块。首块另带 `mainBarHitVersion` 与 `mainBarBody`（主栏本体的客户区范围），形状编辑的避让障碍只读 `mainBarBody`，不读并集外框。
-- `Prepare` 只登记待画块并置层时钟；预算准入后 `BeginBatch` 才把主栏外部帧与两侧翻页各推进一次、确定包络，然后每块 `redraw = true` 整块重画。每轮只推进一次，不跨轮按块重放同一版本；`SnapshotTiles` 不用于白板控件。
+- `Prepare` 只登记待画块并置层时钟（预标 `redraw` 作为准入信号）；预算准入后 `BeginBatch` 才把主栏外部帧与两侧翻页各推进一次、确定包络，再**三块各自**判定是否重画与块局部损伤（`LayerTile::partial`／`damage`）：主栏取宿主解析的 `HostedBarFrame::damage`（与桌面同一份观察段 `ObserveBarVisuals` 与 `DirtyRegionTracker` 解析；结构性输入、重试、定格或活动而无登记时整块）；翻页取 `WhiteboardPages::PendingDamage(side)`（相对已受理画面），动画中没有登记或整批定格时整块。主栏动画不连带重画翻页，翻页加载转圈不连带重画主栏。每轮只推进一次，不跨轮按块重放同一版本；`SnapshotTiles` 不用于白板控件。
+- 块无需光栅时 Draw3 以 `controlsDrawEnded(j, S_FALSE)` 告知宿主；主栏外部帧在受理、取消或下一批开始前按无光栅帧收尾（`CompleteExternalFrame(S_OK, false, rasterized = false)`：推进登记表与休眠，不调用 `NotifyExternalEndDraw`）。三块都无需光栅的批次仍因 `mainBarHitVersion` 变化而提交，受理命中并排下一帧。
+- 调试框：红框 = 该块纹理**实际重画**的范围（Draw3 光栅时随纹理内容记下 `SurfaceContent::mark`：整块退化为整块，历史合并为并集；局部重画后变小是预期）。DComp 光栅时把框画进纹理，手动合成在合成时按当前纹理的 `mark` 画框，两条路径一致。没有光栅的块保留上一次的框（与桌面主栏、PPT 翻页各为独立窗口时一样，不因相邻块重画而擦除），末帧重涂为绿框；蓝框沿纹理容量。宿主报告的 `debug.damage` 只参与变化判定（末帧无新损伤时作为重涂范围）。
+- 块有未受理的光栅（预绘候选被取消或拒收）时，Draw3 即使本批没有新损伤也强制重画该块（`RasterCarryPending`），手动合成同时把它计入输出损伤；否则 UI 侧已按光栅确认的损伤会在屏上丢失。
 - 状态变化批次（解冻首批、样式变化、面板收起、右翻页撤下、菜单变化）设 `withdrawingHit`，不受普通光栅预算延后；其余连续动画按预算与 50 ms 保底推进。
 - 渲染图由绘制线程独占；交互 worker 只发布不可变 CPU 快照，绘制线程在锁外光栅化。
 - 受理后用 `ExternalNextDue()` 与两侧翻页的下一期限写入控件层时钟；都没有期限时层休眠。
 - 块容量：主栏块按桌面主栏视口规则（`CapacityPolicy::Viewport`）——外部帧在测量前先 `SyncMainBarPanelInheritance`，再调用与桌面共用的 `PredictMainBarAnimationEnvelope(..., desktop = nullptr)`，`HostedBarFrame::reserve` = `bounds` ∪ 预测包络（仅动画中），`animating` = 活动且非 settle；宿主把 `reserve` 的尺寸写入 `capacityReserve`，动画中只扩，末帧贴合 `bounds`。翻页块用 `Dynamic`。
+
+#### 3.1a 白板光照域
+
+- 白板主栏、白板翻页、白板形状编辑器构成独立的**白板光照域**（`UI3::LightingDomain::Whiteboard`），与桌面域互不借用光源。宿主在批次**受理**（`Accept`）后把该批主栏光照（`HostedBarFrame::lighting`，布局坐标）加上已受理的平移与客户区原点换算到屏幕，`PublishSharedLighting(…, Whiteboard)`——未受理的候选光照不会被翻页与编辑器读到，翻页比主栏晚一批取光；控件撤下（`Withdraw`）或冻结、注销（`Freeze`）时发布空光照清场。
+- 白板翻页 `SetSharedLightingDomain(Whiteboard)` 后订阅；形状编辑器两域都订阅，但只有所在目标的域（白板窗口 = 白板域）会唤醒它。
+- 主光：白板主栏没有主按钮（实例策略 `showMainButton = false`），主光只落在当前工具对应的按钮上，不借隐藏的布局锚点主按钮；工具按钮恒在主栏固定段内，不设回退。点光跟随已提交控件块（主栏与两侧翻页）并集外扩光半径范围内的鼠标，接触中（按着拖动）的样本不跟随也不恢复；画布活动每次开始（起点计数变化：笔、触摸、鼠标任一物理接触）即熄灭，之后指针进入主栏或翻页才恢复（`WhiteboardControlsHost::CanvasContactStarted` + `UI3::PointLightContactGate`，与桌面主栏同一规则，不含 Win32 宽限计时）。
 
 #### 3.2 命中只在整批受理时发布
 

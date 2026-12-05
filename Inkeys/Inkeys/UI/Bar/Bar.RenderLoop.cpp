@@ -1340,6 +1340,34 @@ RECT MapBarVisualBounds(const BarRenderLoopState& state, BarVisualMapping mappin
 	}
 }
 
+// 观察段的四类底栏变换（原 CalculateDirtyAndDrawPresent 内同名枚举与 lambda，使用本帧缩放）。
+enum class BottomDockBoundsTransform
+{
+	None,
+	Body,
+	Grip,
+	Rigid,
+};
+RECT TransformBarBottomDockBoundsAt(const BarRenderLoopState& state, double frameZoom,
+	RECT bounds, BottomDockBoundsTransform transform)
+{
+	if (transform == BottomDockBoundsTransform::Body)
+		return TransformBarBottomDockBodyRect(
+			bounds, state.bottomDockHorizontalMapping,
+			state.bottomDockMapping, frameZoom);
+	if (transform == BottomDockBoundsTransform::Grip)
+		return TransformBarBottomDockGripRect(
+			bounds, state.bottomDockHorizontalMapping,
+			state.bottomDockMapping, frameZoom);
+	if (transform == BottomDockBoundsTransform::Rigid)
+		return TranslateBarBottomDockRigidRect(bounds,
+			state.bottomDockHorizontalMapping
+				.rigidOverlayTranslationXDip,
+			state.bottomDockMapping.rigidOverlayTranslationYDip,
+			frameZoom);
+	return bounds;
+}
+
 // ---- UI3 自动脏区：绘制属性登记（V5） ----
 // 位置沿继承链纯计算（主按钮 → 主栏 Center → 绘制按钮 CenterFromTopLeft → 绘制属性 Center → 子对象），
 // 与绘制代码中的 Inherit 公式相同但不写对象，避免读到绘制阶段才更新的 inhX。
@@ -2422,6 +2450,16 @@ private:
 	std::optional<Inkeys::UI::Bar::BarWindowPresentationTransaction> directDragTransaction;
 };
 
+// 观察段输入：桌面由本帧局部量提供，白板宿主由宿主分支提供（无吸附指示器）。
+struct BarVisualObservationInputs
+{
+	double frameZoom = 1.0;
+	std::shared_ptr<UiShapeClass> mainBar;
+	const BarMoreButtonSnapshotClass* moreSnapshot = nullptr;
+	bool dockTargetIndicatorVisible = false;
+	RECT dockTargetIndicatorBounds{};
+	RECT dockTargetIndicatorHitBounds{};
+};
 // 主栏动画包络：active 表示本帧仍有动画需要预留；predicted 为布局像素中的预测外框（含当前内容）。
 struct BarAnimationEnvelope
 {
@@ -2454,7 +2492,7 @@ public:
 		const Inkeys::UI::RenderPipeline::FrameContext& context,
 		ID2D1DeviceContext* dc, RECT block, std::chrono::steady_clock::duration interval,
 		Inkeys::UI::Bar::HostedBarFrame* hosted);
-	Inkeys::UI::RenderPipeline::FrameResult CompleteExternal(HRESULT hr);
+	Inkeys::UI::RenderPipeline::FrameResult CompleteExternal(HRESULT hr, bool rasterized = true);
 	std::optional<std::chrono::steady_clock::time_point> NextDue() const { return nextDue_; }
 	bool HasApplied(const std::shared_ptr<const BarExternalSnapshot>& snapshot,
 		const std::optional<SceneControlFacts>& sceneControls) const noexcept
@@ -2506,6 +2544,7 @@ private:
 	void PrepareLightingAndDemand(
 		BarRenderLoopState& state, const BarRenderFrameSnapshot& frame,
 		bool needRendering);
+	RECT ObserveBarVisuals(BarRenderLoopState& state, const BarVisualObservationInputs& inputs);
 	BarRenderLoopStageResult CalculateDirtyAndDrawPresent(
 		BarRenderLoopState& state, const BarRenderFrameSnapshot& frame,
 		const Inkeys::UI::RenderPipeline::FrameContext& context);
@@ -7076,33 +7115,15 @@ void DrawBarDebugFrames(BarRenderLoopState& state, ID2D1DeviceContext* barDevice
 	// 红框标记本帧最终刷新范围（业务、保活与整窗兜底）与调试文字；几何已按窗口裁剪并保证最小可见尺寸。
 	COLORREF frame = ResolveDebugFrameColor(
 		state.debugFrameSleepLatch.IsPending());
-	constexpr FLOAT debugFrameWidth = DebugFrameWidth;
-	constexpr FLOAT windowFrameInset = DebugWindowFrameInset;
 	// 脏区框比 HWND 框再内缩 2px，最终全脏帧仍能同时辨认绿框与蓝框。
-	D2D1_ROUNDED_RECT roundedRect = D2D1::RoundedRect(D2D1::RectF(
-		debugFrame.left, debugFrame.top, debugFrame.right, debugFrame.bottom), 0, 0);
-
-	ID2D1SolidColorBrush* borderBrush =
-		state.spec.GetFrameSolidColorBrush(
-			barDeviceContext, frame, 1.0);
-
-	if (borderBrush && debugFrame.Visible())
-		(Inkeys::UI::UI3::ObserveUi3SvgUnknownWrite(barDeviceContext), barDeviceContext)->DrawRoundedRectangle(
-			&roundedRect, borderBrush, debugFrameWidth);
-
+	// 帧画刷缓存按颜色取用时会改写同一支画刷：取一支、画一支，不能先取齐再画。
+	Inkeys::UI::UI3::ObserveUi3SvgUnknownWrite(barDeviceContext);
+	Inkeys::UI::UI3::StrokeDebugFrames(barDeviceContext,
+		state.spec.GetFrameSolidColorBrush(barDeviceContext, frame, 1.0), debugFrame, nullptr, {});
 	// 蓝框表示当前 HWND 或外部纹理块的边界，内缩半像素避免右/下边被裁切。
-	const RECT debugWindowTarget = candidateViewport;
-	D2D1_ROUNDED_RECT windowRect = D2D1::RoundedRect(D2D1::RectF(
-		static_cast<FLOAT>(debugWindowTarget.left) + windowFrameInset,
-		static_cast<FLOAT>(debugWindowTarget.top) + windowFrameInset,
-		static_cast<FLOAT>(debugWindowTarget.right) - windowFrameInset,
-		static_cast<FLOAT>(debugWindowTarget.bottom) - windowFrameInset), 0, 0);
-	ID2D1SolidColorBrush* windowBrush =
-		state.spec.GetFrameSolidColorBrush(
-			barDeviceContext, Inkeys::UI::UI3::DebugTextureBoundaryColor, debugFrameWidth);
-	if (windowBrush)
-		(Inkeys::UI::UI3::ObserveUi3SvgUnknownWrite(barDeviceContext), barDeviceContext)->DrawRoundedRectangle(
-			&windowRect, windowBrush, debugFrameWidth);
+	Inkeys::UI::UI3::StrokeDebugFrames(barDeviceContext, nullptr, {},
+		state.spec.GetFrameSolidColorBrush(barDeviceContext, Inkeys::UI::UI3::DebugTextureBoundaryColor, DebugFrameWidth),
+		Inkeys::UI::UI3::ResolveDebugBoundaryRect(candidateViewport));
 }
 
 static void VisitPickerLabelsForTest(const ColorPicker& picker, UIRendering& renderer,
@@ -7254,14 +7275,14 @@ Inkeys::UI::RenderPipeline::FrameResult BarUISetClass::RenderExternalFrame(
 	return result;
 }
 
-Inkeys::UI::RenderPipeline::FrameResult BarUISetClass::CompleteExternalFrame(HRESULT hr, bool acceptHits)
+Inkeys::UI::RenderPipeline::FrameResult BarUISetClass::CompleteExternalFrame(HRESULT hr, bool acceptHits, bool rasterized)
 {
 	using Inkeys::UI::RenderPipeline::FrameResult;
 	// 宿主丢设备时，即使当前没有等待 EndDraw 的帧，也要终止旧目标上的接触。
 	if (Inkeys::UI::Bar::IsBarSharedDeviceLost(hr) || hr == D2DERR_RECREATE_TARGET)
 		CancelRoutedInput(Inkeys::Input::UiPointer::CancelReason::SinkDestroyed);
 	if (!renderCoordinator || !renderCoordinator->OwnsExternalGraph()) return FrameResult::Idle;
-	const auto result = renderCoordinator->CompleteExternal(hr);
+	const auto result = renderCoordinator->CompleteExternal(hr, rasterized);
 	auto hits = std::move(pendingExternalHits_);
 	if (acceptHits && SUCCEEDED(hr)) AcceptExternalHits(std::move(hits));
 	if (result == FrameResult::Idle)
@@ -7366,6 +7387,10 @@ Inkeys::UI::RenderPipeline::FrameResult BarRenderLoopCoordinator::RenderExternal
 	if (whiteboardFrame_) hostedShape_ = ReadWhiteboardShape();
 	const bool updated = applied_ != inputs;
 	const bool sceneChanged = appliedSceneControls_ != sceneControls;
+	// 宿主局部重画：布局、面板、缩放等结构性输入变化没有视觉键登记，本帧整块重画。
+	const bool hostedStructural = hosted && updated && (!applied_ || inputs->layout != applied_->layout
+		|| inputs->panels != applied_->panels || inputs->layoutGeneration != applied_->layoutGeneration
+		|| inputs->zoom != applied_->zoom || inputs->dpiZoom != applied_->dpiZoom);
 	if (!hosted && !updated && !sceneChanged && !replaced && !externalRetry_ && state.debugFrameSleepLatch.IsPresented()
 		&& (!nextDue_ || context.frameTime < *nextDue_)) return FrameResult::Idle;
 	nextDue_ = due;
@@ -7428,9 +7453,13 @@ Inkeys::UI::RenderPipeline::FrameResult BarRenderLoopCoordinator::RenderExternal
 				// worker 保留 Showing；渲染图会自行淡出。相同输入快照不能重新点亮同一按钮。
 				if (hosted && previous && i < previous->size() && (*previous)[i].id == values[i].id
 					&& (*previous)[i].hover == values[i].hover) continue;
+				// worker 刚离开（上一快照仍是 Showing）：渲染图可能已自行转入 5 秒慢淡，同样改为快速收起，与桌面直接收起一致。
+				const bool workerLeft = hosted && previous && i < previous->size() && (*previous)[i].id == values[i].id
+					&& (*previous)[i].hover == ButtonHoverStageEnum::Showing;
 				if (values[i].hover == ButtonHoverStageEnum::Showing && button->hoverStage != values[i].hover)
 					StartButtonHoverVisual(*button);
-				else if (values[i].hover != ButtonHoverStageEnum::Showing && button->hoverStage == ButtonHoverStageEnum::Showing)
+				else if (values[i].hover != ButtonHoverStageEnum::Showing && (button->hoverStage == ButtonHoverStageEnum::Showing
+					|| (workerLeft && button->hoverStage == ButtonHoverStageEnum::Fading)))
 					StopButtonHoverVisual(*button, false);
 			}
 		};
@@ -7511,7 +7540,8 @@ Inkeys::UI::RenderPipeline::FrameResult BarRenderLoopCoordinator::RenderExternal
 	root.y.SetDirect(centerY / frame.zoom);
 	RefreshLocalizedText(state);
 	const bool fontPending = state.spec.FontAnimationsActive();
-	state.spec.UpdateFontRenderingPolicy(inputs->fractionalFont);
+	// 字号策略影响全栏文字：变化时宿主本帧整块（同帧登记的小损伤不能代替它）。
+	const bool fontPolicyChanged = state.spec.UpdateFontRenderingPolicy(inputs->fractionalFont);
 	state.spec.SetFrameZoom(frame.zoom);
 	state.spec.BeginFontFrame(frame.frameTime, {frame.animationDtSeconds, frame.animationSpeedRate,
 		!frame.settleAnimations && UiAnimationEnabled, false}, frame.zoom);
@@ -7611,6 +7641,32 @@ Inkeys::UI::RenderPipeline::FrameResult BarRenderLoopCoordinator::RenderExternal
 			hosted->reserve = bounds;
 			if (hosted->animating) UnionBarWindowRect(hosted->reserve, envelope.predicted);
 		}
+		{
+			// 与桌面同一份观察段与解析：固定视觉键、面板登记表与光照损伤；宿主没有吸附指示器。
+			auto& tracker = state.dirtyRegionTracker;
+			if (state.visualPanelsPrepared) tracker.IncludeDamage(RECT{}, state.visualPanelsAttempt.damage);
+			if (lightChanged)
+			{
+				// 两个光源独立累计，鼠标光移动不能把静止主光拉进同一个大矩形。
+				if (owner_.lightingStateMachine.DidFramePrimaryLightChange())
+					tracker.MarkChanged(GetBarDirtyVisualKey(BarDirtyFixedVisual::PrimaryLight));
+				if (owner_.lightingStateMachine.DidFrameCursorLightChange())
+					tracker.MarkChanged(GetBarDirtyVisualKey(BarDirtyFixedVisual::CursorLight));
+			}
+			// 首帧、重试、样式或结构替换、场景投影整块；其余活动没有登记到视觉键时同桌面按未分类整块兜底。
+			if (externalRetry_ || styleChanged || hostedStructural || sceneChanged || fontPolicyChanged || frame.settleAnimations
+				|| (active && !tracker.HasPendingDamage()))
+				state.unclassifiedDamagePending = true;
+			if (state.unclassifiedDamagePending) tracker.ForceFullDamage();
+			(void)ObserveBarVisuals(state, { frame.zoom, state.shapeMap.at(BarUISetShapeEnum::MainBar),
+				&frame.moreButtons, false, {}, {} });
+			RECT business = tracker.ResolveDamage(state.unclassifiedDamagePending);
+			hosted->damage = {};
+			hosted->damage.full = tracker.ResolvedFullDamage();
+			OffsetRect(&business, -bounds.left, -bounds.top);
+			hosted->damage.local = Inkeys::UI::UI3::IntersectDirtyRect(business, RECT{ 0, 0, bounds.right - bounds.left, bounds.bottom - bounds.top });
+		}
+		hosted->lighting = state.spec.SnapshotFrameLighting();
 		hosted->finalFrame = frame.settleAnimations || finalFrame || (!active && !externalRetry_);
 		hosted->panelMask = ExternalSnapshotPanelMask(inputs->interaction);
 		externalBlock_ = bounds;
@@ -7733,13 +7789,14 @@ Inkeys::UI::RenderPipeline::FrameResult BarRenderLoopCoordinator::RenderExternal
 	return FrameResult::Continue;
 }
 
-Inkeys::UI::RenderPipeline::FrameResult BarRenderLoopCoordinator::CompleteExternal(HRESULT hr)
+Inkeys::UI::RenderPipeline::FrameResult BarRenderLoopCoordinator::CompleteExternal(HRESULT hr, bool rasterized)
 {
 	using Inkeys::UI::RenderPipeline::FrameResult;
 	if (!externalPending_) return FrameResult::Idle;
 	externalPending_ = false;
 	auto& state = *state_;
-	state.specTarget.NotifyExternalEndDraw(hr);
+	// 未光栅的帧没有挂上外部目标，不能结束一次并未开始的绘制。
+	if (rasterized) state.specTarget.NotifyExternalEndDraw(hr);
 	externalRetry_ = FAILED(hr);
 	if (externalRetry_)
 	{
@@ -8363,6 +8420,534 @@ void BarRenderLoopCoordinator::SyncMainBarPanelInheritance(BarRenderLoopState& s
 		UiInheritEnum::Center, geometryButton->button);
 }
 
+// 固定视觉键观察段：原 CalculateDirtyAndDrawPresent 中的同一段原样搬出（去掉一级缩进）。
+// 桌面主栏与白板宿主共用；只观察并登记脏区与光照损伤，不绘制。
+RECT BarRenderLoopCoordinator::ObserveBarVisuals(
+	BarRenderLoopState& state, const BarVisualObservationInputs& inputs)
+{
+	const double frameZoom = inputs.frameZoom;
+	const auto& mainBar = inputs.mainBar;
+	const BarMoreButtonSnapshotClass& predictedMoreSnapshot = *inputs.moreSnapshot;
+	const bool dockTargetIndicatorVisible = inputs.dockTargetIndicatorVisible;
+	const RECT dockTargetIndicatorBounds = inputs.dockTargetIndicatorBounds;
+	const RECT dockTargetIndicatorHitBounds = inputs.dockTargetIndicatorHitBounds;
+	const BarMainBarBoundsUnion boundsUnion{ state, frameZoom };
+	auto UnionShapeBounds = [&](RECT& bounds, const UiShapeClass* shape) { boundsUnion.Shape(bounds, shape); };
+	auto UnionSvgBounds = [&](RECT& bounds, const UiSVGClass* svg) { boundsUnion.Svg(bounds, svg); };
+	auto UnionPngBounds = [&](RECT& bounds, const UiPNGClass* png) { boundsUnion.Png(bounds, png); };
+	auto UnionWordBounds = [&](RECT& bounds, const UiWordClass* word) { boundsUnion.Word(bounds, word); };
+	auto TransformBottomDockBounds = [&](RECT bounds, BottomDockBoundsTransform transform)
+		{
+			return TransformBarBottomDockBoundsAt(state, frameZoom, bounds, transform);
+		};
+	RECT mainGroupBounds{};
+	RECT drawAttributeGroupBounds{};
+	RECT geometryAttributeGroupBounds{};
+	RECT moreGroupBounds{};
+	RECT primaryLightDamageBounds{};
+	RECT cursorLightDamageBounds{};
+	const DirtyVisualKey mainGroupKey = GetBarDirtyVisualKey(
+		BarDirtyFixedVisual::MainGroup);
+	const DirtyVisualKey drawAttributeGroupKey = GetBarDirtyVisualKey(
+		BarDirtyFixedVisual::DrawAttributeGroup);
+	const DirtyVisualKey geometryAttributeGroupKey = GetBarDirtyVisualKey(
+		BarDirtyFixedVisual::GeometryAttributeGroup);
+	const DirtyVisualKey moreGroupKey = GetBarDirtyVisualKey(
+		BarDirtyFixedVisual::MoreGroup);
+	const DirtyVisualKey primaryLightKey = GetBarDirtyVisualKey(
+		BarDirtyFixedVisual::PrimaryLight);
+	const DirtyVisualKey cursorLightKey = GetBarDirtyVisualKey(
+		BarDirtyFixedVisual::CursorLight);
+	const DirtyVisualKey dockTargetIndicatorKey = GetBarDirtyVisualKey(
+		BarDirtyFixedVisual::DockTargetIndicator);
+	const bool observeMainGroup =
+		state.dirtyRegionTracker.ShouldObserve(mainGroupKey);
+	const bool observeDrawAttributeGroup =
+		state.dirtyRegionTracker.ShouldObserve(drawAttributeGroupKey);
+	const bool observeGeometryAttributeGroup =
+		state.dirtyRegionTracker.ShouldObserve(geometryAttributeGroupKey);
+	const bool observeMoreGroup =
+		state.dirtyRegionTracker.ShouldObserve(moreGroupKey);
+	const bool observePrimaryLight =
+		state.dirtyRegionTracker.ShouldObserve(primaryLightKey);
+	const bool observeCursorLight =
+		state.dirtyRegionTracker.ShouldObserve(cursorLightKey);
+	const bool observeDockTargetIndicator =
+		state.dirtyRegionTracker.ShouldObserve(dockTargetIndicatorKey);
+	auto SyncRegisteredButtonPresentedBounds =
+		[&](BarButtonClass* button)
+		{
+			if (!button) return;
+			const auto buttonInherit = button->button.Inherit(
+				UiInheritEnum::CenterFromTopLeft, *mainBar);
+			(void)Inkeys::UI::UI3::PrepareButtonVisualInheritance(
+				*button, buttonInherit);
+		};
+	// 功能组必须使用本帧绘制坐标，不能提交上一帧的继承位置快照。
+	if (observeMainGroup)
+	{
+		for (int id = 0; id < state.barButtonSet.tot; ++id)
+			SyncRegisteredButtonPresentedBounds(
+				state.barButtonSet.buttonList.Get(id));
+	}
+	if (observeMoreGroup)
+	{
+		for (const shared_ptr<BarButtonClass>& button :
+			predictedMoreSnapshot.explicitMore)
+			SyncRegisteredButtonPresentedBounds(button.get());
+		for (const shared_ptr<BarButtonClass>& button :
+			predictedMoreSnapshot.forcedOverflow)
+			SyncRegisteredButtonPresentedBounds(button.get());
+	}
+	const bool lightOnlyFrame = !observeMainGroup
+		&& !observeDrawAttributeGroup && !observeGeometryAttributeGroup
+		&& !observeMoreGroup
+		&& state.dirtyRegionTracker.HasOnlyChangedKeys(
+			primaryLightKey, cursorLightKey);
+	const RECT primaryLightInfluence = observePrimaryLight
+		? owner_.lightingStateMachine.GetFramePrimaryLightDamageBounds() : RECT{};
+	const RECT cursorLightInfluence = observeCursorLight
+		? owner_.lightingStateMachine.GetFrameCursorLightDamageBounds() : RECT{};
+	auto ResolvePrimaryLightInfluence = [&](BottomDockBoundsTransform transform)
+		{
+			RECT influence = TransformBottomDockBounds(
+				primaryLightInfluence, transform);
+			if (transform != BottomDockBoundsTransform::None
+				&& influence.left < influence.right
+				&& influence.top < influence.bottom)
+			{
+				// 第一光源随绘制组变换；额外设备像素兜住变换后的抗锯齿边缘。
+				influence.left -= RenderingAttribute::dirtyAntialiasPadding;
+				influence.top -= RenderingAttribute::dirtyAntialiasPadding;
+				influence.right += RenderingAttribute::dirtyAntialiasPadding;
+				influence.bottom += RenderingAttribute::dirtyAntialiasPadding;
+			}
+			return influence;
+		};
+	auto GetContentBounds = [&](double x, double y, double w, double h)
+		{
+			return RECT(
+				static_cast<LONG>(floor(x * frameZoom)),
+				static_cast<LONG>(floor(y * frameZoom)),
+				static_cast<LONG>(ceil((x + w) * frameZoom)),
+				static_cast<LONG>(ceil((y + h) * frameZoom)));
+		};
+	auto IsShapePointLightCandidate = [](const UiShapeClass* shape)
+		{
+			if (!shape || !shape->frame.has_value()
+				|| shape->frameRendering != UiFrameRenderingEnum::PointLight
+				|| !shape->enable.val || shape->w.val <= 0.0 || shape->h.val <= 0.0)
+				return false;
+			if (shape->ft.has_value() && shape->ft->val <= 0.0) return false;
+			double lightOpacity = shape->frameLightPct.has_value()
+				? static_cast<double>(shape->frameLightPct->val)
+				: (shape->framePct.has_value()
+					? static_cast<double>(shape->framePct->val)
+					: static_cast<double>(shape->pct.val));
+			if (!shape->frameLightPct.has_value()
+				&& shape->frameLightOpacitySource
+					== UiFrameLightOpacitySourceEnum::ObjectPct)
+				lightOpacity = static_cast<double>(shape->pct.val);
+			return lightOpacity > 0.0;
+		};
+	auto IncludeShapeLightDamage = [&](const UiShapeClass* shape,
+		const RECT& outerBounds, BottomDockBoundsTransform transform)
+		{
+			if (!IsShapePointLightCandidate(shape)) return;
+			const RECT contentBounds = TransformBottomDockBounds(
+				GetContentBounds(shape->inhX, shape->inhY,
+					shape->w.val, shape->h.val), transform);
+			if (observePrimaryLight && shape->framePrimaryLightEnabled)
+				RenderingAttribute::UnionRectInPlace(
+					primaryLightDamageBounds,
+					ResolveLightBorderDamage(
+						outerBounds, contentBounds,
+						ResolvePrimaryLightInfluence(transform)));
+			if (observeCursorLight
+				&& shape->frameCursorLightIntensityScale > 0.0)
+				RenderingAttribute::UnionRectInPlace(
+					cursorLightDamageBounds,
+					ResolveLightBorderDamage(
+						outerBounds, contentBounds, cursorLightInfluence));
+		};
+	auto ObserveShape = [&](const UiShapeClass* shape,
+		bool includeGroup, BottomDockBoundsTransform transform) -> RECT
+		{
+			if (!shape) return {};
+			const DirtyVisualKey visualKey = GetBarDirtyVisualKey(shape);
+			const bool observeVisual = !lightOnlyFrame
+				&& state.dirtyRegionTracker.ShouldObserve(visualKey);
+			const bool lightCandidate = (observePrimaryLight || observeCursorLight)
+				&& IsShapePointLightCandidate(shape);
+			if (!observeVisual && !includeGroup && !lightCandidate) return {};
+			RECT bounds{};
+			UnionShapeBounds(bounds, shape);
+			bounds = TransformBottomDockBounds(bounds, transform);
+			if (observeVisual || includeGroup)
+				state.dirtyRegionTracker.Observe(visualKey, bounds);
+			if (lightCandidate)
+				IncludeShapeLightDamage(shape, bounds, transform);
+			return bounds;
+		};
+	auto ObserveSuperellipse = [&](const UiSuperellipseClass* shape,
+		bool includeGroup, BottomDockBoundsTransform transform) -> RECT
+		{
+			if (!shape) return {};
+			const DirtyVisualKey visualKey = GetBarDirtyVisualKey(shape);
+			const bool observeVisual = !lightOnlyFrame
+				&& state.dirtyRegionTracker.ShouldObserve(visualKey);
+			double lightOpacity = shape->framePct.has_value()
+				? static_cast<double>(shape->framePct->val)
+				: static_cast<double>(shape->pct.val);
+			if (shape->frameLightOpacitySource
+				== UiFrameLightOpacitySourceEnum::ObjectPct)
+				lightOpacity = static_cast<double>(shape->pct.val);
+			const bool lightCandidate = (observePrimaryLight || observeCursorLight)
+				&& shape->frame.has_value()
+				&& shape->frameRendering == UiFrameRenderingEnum::PointLight
+				&& shape->enable.val && shape->w.val > 0.0 && shape->h.val > 0.0
+				&& (!shape->ft.has_value() || shape->ft->val > 0.0)
+				&& lightOpacity > 0.0;
+			if (!observeVisual && !includeGroup && !lightCandidate) return {};
+			RECT bounds{};
+			if (shape->enable.val && shape->pct.val > 0.0
+				&& shape->w.val > 0.0 && shape->h.val > 0.0)
+				RenderingAttribute::UnionRectInPlace(bounds,
+					RenderingAttribute::GetWeigetRect(
+						*shape, static_cast<double>(frameZoom)));
+			bounds = TransformBottomDockBounds(
+			bounds, transform);
+			if (observeVisual || includeGroup)
+				state.dirtyRegionTracker.Observe(visualKey, bounds);
+			if (lightCandidate)
+			{
+				const RECT contentBounds = TransformBottomDockBounds(
+					GetContentBounds(shape->inhX, shape->inhY,
+						shape->w.val, shape->h.val),
+					transform);
+				if (observePrimaryLight && shape->framePrimaryLightEnabled)
+					RenderingAttribute::UnionRectInPlace(
+						primaryLightDamageBounds,
+						ResolveLightBorderDamage(
+							bounds, contentBounds,
+							ResolvePrimaryLightInfluence(
+							transform)));
+				if (observeCursorLight
+					&& shape->frameCursorLightIntensityScale > 0.0)
+					RenderingAttribute::UnionRectInPlace(
+						cursorLightDamageBounds,
+						ResolveLightBorderDamage(
+							bounds, contentBounds, cursorLightInfluence));
+			}
+			return bounds;
+		};
+	auto ObserveSvg = [&](const UiSVGClass* svg,
+		bool includeGroup, BottomDockBoundsTransform transform,
+		DirtyVisualKey visualKey = 0) -> RECT
+		{
+			if (!svg) return {};
+			if (visualKey == 0) visualKey = GetBarDirtyVisualKey(svg);
+			const bool observeVisual =
+				state.dirtyRegionTracker.ShouldObserve(visualKey);
+			if (!observeVisual && !includeGroup) return {};
+			RECT bounds{};
+			UnionSvgBounds(bounds, svg);
+			bounds = TransformBottomDockBounds(bounds, transform);
+			if (observeVisual || includeGroup)
+				state.dirtyRegionTracker.Observe(visualKey, bounds);
+			return bounds;
+		};
+	auto ObservePng = [&](const UiPNGClass* png,
+		bool includeGroup, BottomDockBoundsTransform transform,
+		DirtyVisualKey visualKey = 0) -> RECT
+		{
+			if (!png) return {};
+			if (visualKey == 0) visualKey = GetBarDirtyVisualKey(png);
+			const bool observeVisual =
+				state.dirtyRegionTracker.ShouldObserve(visualKey);
+			if (!observeVisual && !includeGroup) return {};
+			RECT bounds{};
+			UnionPngBounds(bounds, png);
+			bounds = TransformBottomDockBounds(bounds, transform);
+			if (observeVisual || includeGroup)
+				state.dirtyRegionTracker.Observe(visualKey, bounds);
+			return bounds;
+		};
+	auto ObserveWord = [&](const UiWordClass* word,
+		bool includeGroup, BottomDockBoundsTransform transform) -> RECT
+		{
+			if (!word) return {};
+			const DirtyVisualKey visualKey = GetBarDirtyVisualKey(word);
+			const bool observeVisual =
+				state.dirtyRegionTracker.ShouldObserve(visualKey);
+			if (!observeVisual && !includeGroup) return {};
+			RECT bounds{};
+			UnionWordBounds(bounds, word);
+			bounds = TransformBottomDockBounds(bounds, transform);
+			if (observeVisual || includeGroup)
+				state.dirtyRegionTracker.Observe(visualKey, bounds);
+			return bounds;
+		};
+	auto AddGroupBounds = [&](RECT& group, const RECT& bounds)
+		{
+			RenderingAttribute::UnionRectInPlace(group, bounds);
+		};
+
+	// 标准视觉按对象记录；父布局和自绘控件另用功能组键做保守兜底。
+	for (const auto& [visual, shape] : state.shapeMap)
+	{
+		const int ordinal = static_cast<int>(visual);
+		const bool mainVisual = visual == BarUISetShapeEnum::MainBar;
+		const bool moreVisual = ordinal >= static_cast<int>(
+			BarUISetShapeEnum::MorePanel)
+			&& ordinal <= static_cast<int>(
+				BarUISetShapeEnum::MorePanelCloseHit);
+		const bool drawVisual = ordinal >= static_cast<int>(
+			BarUISetShapeEnum::DrawAttributeBar)
+			&& ordinal <= static_cast<int>(
+				BarUISetShapeEnum::DrawAttributeBar_ColorSelect12Inner);
+		const bool geometryVisual = ordinal >= static_cast<int>(
+			BarUISetShapeEnum::GeometryAttributeBar);
+		const bool includeMain = mainVisual && observeMainGroup;
+		const bool includeMore = moreVisual && observeMoreGroup;
+		const bool includeDraw = drawVisual && observeDrawAttributeGroup;
+		const bool includeGeometry = geometryVisual
+			&& observeGeometryAttributeGroup;
+		const auto transform = mainVisual
+			? BottomDockBoundsTransform::Body
+			: ((moreVisual || drawVisual || geometryVisual)
+				? BottomDockBoundsTransform::Rigid
+				: BottomDockBoundsTransform::None);
+		RECT bounds = ObserveShape(shape.get(),
+			includeMain || includeMore || includeDraw || includeGeometry,
+			transform);
+		if (includeMain)
+			AddGroupBounds(mainGroupBounds, bounds);
+		else if (includeMore)
+			AddGroupBounds(moreGroupBounds, bounds);
+		else if (includeDraw)
+			AddGroupBounds(drawAttributeGroupBounds, bounds);
+		else if (includeGeometry)
+			AddGroupBounds(geometryAttributeGroupBounds, bounds);
+	}
+	// 取色器图元归 UI3 组件所有、不在 shapeMap 中，但仍是绘制属性组成员：
+	// 面板可越出绘制属性外框，组边界与主光/鼠标光重绘范围都必须计入它们。
+	for (const auto& shape : owner_.colorPicker.Shapes())
+	{
+		RECT bounds = ObserveShape(shape.get(), observeDrawAttributeGroup,
+			BottomDockBoundsTransform::Rigid);
+		if (observeDrawAttributeGroup)
+			AddGroupBounds(drawAttributeGroupBounds, bounds);
+	}
+	for (const auto& [visual, shape] : state.superellipseMap)
+	{
+		RECT bounds = ObserveSuperellipse(shape.get(), observeMainGroup,
+			BottomDockBoundsTransform::Grip);
+		if (observeMainGroup) AddGroupBounds(mainGroupBounds, bounds);
+	}
+	if (!lightOnlyFrame)
+	{
+		for (const auto& [visual, svg] : state.svgMap)
+		{
+			const int ordinal = static_cast<int>(visual);
+			const bool mainVisual = visual == BarUISetSvgEnum::logo1;
+			const bool moreVisual = visual == BarUISetSvgEnum::MorePanelClose;
+			const bool drawVisual = ordinal >= static_cast<int>(
+				BarUISetSvgEnum::DrawAttributeBar_ColorSelect1)
+				&& ordinal < static_cast<int>(
+					BarUISetSvgEnum::GeometryAttributeBar_StraightLine);
+			const bool geometryVisual = ordinal >= static_cast<int>(
+				BarUISetSvgEnum::GeometryAttributeBar_StraightLine);
+			const bool includeMain = mainVisual && observeMainGroup;
+			const bool includeMore = moreVisual && observeMoreGroup;
+			const bool includeDraw = drawVisual && observeDrawAttributeGroup;
+			const bool includeGeometry = geometryVisual
+				&& observeGeometryAttributeGroup;
+			const auto transform = mainVisual
+				? BottomDockBoundsTransform::Grip
+				: ((moreVisual || drawVisual || geometryVisual)
+					? BottomDockBoundsTransform::Rigid
+					: BottomDockBoundsTransform::None);
+			RECT bounds = ObserveSvg(svg.get(),
+				includeMain || includeMore || includeDraw || includeGeometry,
+				transform);
+			if (includeMain)
+				AddGroupBounds(mainGroupBounds, bounds);
+			else if (includeMore)
+				AddGroupBounds(moreGroupBounds, bounds);
+			else if (includeDraw)
+				AddGroupBounds(drawAttributeGroupBounds, bounds);
+			else if (includeGeometry)
+				AddGroupBounds(geometryAttributeGroupBounds, bounds);
+		}
+	}
+	if (!lightOnlyFrame)
+	{
+		for (const auto& [visual, png] : state.pngMap)
+		{
+			RECT bounds = ObservePng(png.get(), observeDrawAttributeGroup,
+				BottomDockBoundsTransform::Rigid);
+			if (observeDrawAttributeGroup)
+				AddGroupBounds(drawAttributeGroupBounds, bounds);
+		}
+	}
+	if (!lightOnlyFrame)
+	{
+		for (const auto& [visual, word] : state.wordMap)
+		{
+			const int ordinal = static_cast<int>(visual);
+			const bool mainVisual = visual == BarUISetWordEnum::MainButton;
+			const bool backgroundVisual =
+				visual == BarUISetWordEnum::BackgroundWarning;
+			const bool drawVisual = ordinal >= static_cast<int>(
+				BarUISetWordEnum::DrawAttributeBar_Brush1)
+				&& ordinal < static_cast<int>(
+					BarUISetWordEnum::GeometryAttributeBar_StraightLine);
+			const bool geometryVisual = ordinal >= static_cast<int>(
+				BarUISetWordEnum::GeometryAttributeBar_StraightLine);
+			const bool includeMain = (mainVisual || backgroundVisual)
+				&& observeMainGroup;
+			const bool includeDraw = drawVisual && observeDrawAttributeGroup;
+			const bool includeGeometry = geometryVisual
+				&& observeGeometryAttributeGroup;
+			const auto transform = mainVisual
+				? BottomDockBoundsTransform::Grip
+				: ((drawVisual || geometryVisual)
+					? BottomDockBoundsTransform::Rigid
+					: BottomDockBoundsTransform::None);
+			RECT bounds = ObserveWord(word.get(),
+				includeMain || includeDraw || includeGeometry, transform);
+			if (includeMain)
+				AddGroupBounds(mainGroupBounds, bounds);
+			else if (includeDraw)
+				AddGroupBounds(drawAttributeGroupBounds, bounds);
+			else if (includeGeometry)
+				AddGroupBounds(geometryAttributeGroupBounds, bounds);
+		}
+	}
+
+	auto ObserveRegisteredButton = [&](BarButtonClass* button, RECT& group,
+		bool includeGroup, BottomDockBoundsTransform transform)
+		{
+			if (!button) return;
+			RECT buttonBounds = ObserveShape(
+				&button->button, includeGroup, transform);
+			if (includeGroup) AddGroupBounds(group, buttonBounds);
+			// 高频纯光源帧只需检查按钮边框，不遍历不会受光的图标和文字。
+			if (lightOnlyFrame) return;
+			const auto iconKey = GetBarDirtyVisualKey(&button->icon);
+			// PNG 与 SVG 共用 icon 控制器，避免观察到绘制阶段同步前的旧 PNG 几何。
+			RECT iconBounds = ObserveSvg(
+				&button->icon, includeGroup, transform, iconKey);
+			if (includeGroup) AddGroupBounds(group, iconBounds);
+			RECT nameBounds = ObserveWord(
+				&button->name, includeGroup, transform);
+			if (includeGroup) AddGroupBounds(group, nameBounds);
+			if (button->badge)
+			{
+				const auto badgeKey = GetBarDirtyVisualKey(&*button->badge);
+				if (includeGroup || state.dirtyRegionTracker.ShouldObserve(badgeKey))
+				{
+					const RECT badgeBounds = TransformBottomDockBounds(Inkeys::UI::UI3::ResolveButtonBadgeBounds(*button,
+						UiInheritClass(button->button.inhX, button->button.inhY), static_cast<double>(frameZoom)), transform);
+					state.dirtyRegionTracker.Observe(badgeKey, badgeBounds);
+					if (includeGroup) AddGroupBounds(group, badgeBounds);
+				}
+			}
+		};
+	for (int id = 0; id < state.barButtonSet.tot; ++id)
+		ObserveRegisteredButton(
+			state.barButtonSet.buttonList.Get(id), mainGroupBounds,
+			observeMainGroup, BottomDockBoundsTransform::Body);
+	for (const shared_ptr<BarButtonClass>& button :
+		predictedMoreSnapshot.explicitMore)
+		ObserveRegisteredButton(
+			button.get(), moreGroupBounds, observeMoreGroup,
+			BottomDockBoundsTransform::Rigid);
+	for (const shared_ptr<BarButtonClass>& button :
+		predictedMoreSnapshot.forcedOverflow)
+		ObserveRegisteredButton(
+			button.get(), moreGroupBounds, observeMoreGroup,
+			BottomDockBoundsTransform::Rigid);
+
+	if (dockTargetIndicatorVisible)
+	{
+		// 瞬态指示器不进入 shapeMap，光源脏区在这里使用同源缩放边界补齐。
+		if (observePrimaryLight)
+			RenderingAttribute::UnionRectInPlace(
+				primaryLightDamageBounds,
+				ResolveLightBorderDamage(
+					dockTargetIndicatorBounds,
+					dockTargetIndicatorHitBounds,
+					ResolvePrimaryLightInfluence(
+						BottomDockBoundsTransform::None)));
+		if (observeCursorLight)
+			RenderingAttribute::UnionRectInPlace(
+				cursorLightDamageBounds,
+				ResolveLightBorderDamage(
+					dockTargetIndicatorBounds,
+					dockTargetIndicatorHitBounds,
+					cursorLightInfluence));
+	}
+
+	RECT geometryBounds = TransformBottomDockBounds(owner_.geometryAttribute.Bounds(), BottomDockBoundsTransform::Rigid);
+	state.dirtyRegionTracker.Observe(GetBarDirtyVisualKey(BarDirtyFixedVisual::GeometryPanelGroup), geometryBounds);
+	const RECT promptBounds = TransformBottomDockBounds(owner_.constructionPrompt.Bounds(), BottomDockBoundsTransform::Rigid);
+	state.dirtyRegionTracker.Observe(GetBarDirtyVisualKey(BarDirtyFixedVisual::ConstructionPrompt), promptBounds);
+	// 光影范围沿用原「形状面板 ∪ 构造提示」整块计算（光影不在本次脏区细分范围）。
+	RenderingAttribute::UnionRectInPlace(geometryBounds, promptBounds);
+	if (observePrimaryLight) RenderingAttribute::UnionRectInPlace(primaryLightDamageBounds,
+		IntersectBarWindowRect(geometryBounds, ResolvePrimaryLightInfluence(BottomDockBoundsTransform::Rigid)));
+	if (observeCursorLight) RenderingAttribute::UnionRectInPlace(cursorLightDamageBounds,
+		IntersectBarWindowRect(geometryBounds, cursorLightInfluence));
+
+	const RECT statusBounds = TransformBottomDockBounds(owner_.statusIndicator.Bounds(), BottomDockBoundsTransform::Grip);
+	state.dirtyRegionTracker.Observe(GetBarDirtyVisualKey(BarDirtyFixedVisual::StatusIndicator),statusBounds);
+	state.dirtyRegionTracker.Observe(GetBarDirtyVisualKey(BarDirtyFixedVisual::HoverHint),state.hoverHintBounds);
+	if(observePrimaryLight)RenderingAttribute::UnionRectInPlace(primaryLightDamageBounds,
+		IntersectBarWindowRect(statusBounds,ResolvePrimaryLightInfluence(BottomDockBoundsTransform::Grip)));
+	if(observeCursorLight)RenderingAttribute::UnionRectInPlace(cursorLightDamageBounds,
+		IntersectBarWindowRect(statusBounds,cursorLightInfluence));
+	const RECT eraserBounds = TransformBottomDockBounds(owner_.eraserAttribute.Bounds(), BottomDockBoundsTransform::Rigid);
+	const auto eraserKey = GetBarDirtyVisualKey(BarDirtyFixedVisual::EraserAttributeGroup);
+	state.dirtyRegionTracker.Observe(eraserKey, eraserBounds);
+	if (observePrimaryLight) RenderingAttribute::UnionRectInPlace(primaryLightDamageBounds,
+		IntersectBarWindowRect(eraserBounds, ResolvePrimaryLightInfluence(BottomDockBoundsTransform::Rigid)));
+	if (observeCursorLight) RenderingAttribute::UnionRectInPlace(cursorLightDamageBounds,
+		IntersectBarWindowRect(eraserBounds, cursorLightInfluence));
+	const RECT recallBounds = TransformBottomDockBounds(owner_.recallAttribute.Bounds(), BottomDockBoundsTransform::Rigid);
+	const auto recallKey = GetBarDirtyVisualKey(BarDirtyFixedVisual::RecallAttributeGroup);
+	state.dirtyRegionTracker.Observe(recallKey, recallBounds);
+	if (observePrimaryLight) RenderingAttribute::UnionRectInPlace(primaryLightDamageBounds,
+		IntersectBarWindowRect(recallBounds, ResolvePrimaryLightInfluence(BottomDockBoundsTransform::Rigid)));
+	if (observeCursorLight) RenderingAttribute::UnionRectInPlace(cursorLightDamageBounds,
+		IntersectBarWindowRect(recallBounds, cursorLightInfluence));
+	if (observeMainGroup)
+		state.dirtyRegionTracker.Observe(mainGroupKey, mainGroupBounds);
+	if (observeDrawAttributeGroup)
+		state.dirtyRegionTracker.Observe(
+			drawAttributeGroupKey, drawAttributeGroupBounds);
+	if (observeGeometryAttributeGroup)
+		state.dirtyRegionTracker.Observe(
+			geometryAttributeGroupKey, geometryAttributeGroupBounds);
+	if (observeMoreGroup)
+		state.dirtyRegionTracker.Observe(moreGroupKey, moreGroupBounds);
+	state.visualLightDamage = primaryLightDamageBounds;
+	RenderingAttribute::UnionRectInPlace(state.visualLightDamage, cursorLightDamageBounds);
+	if (observePrimaryLight)
+		state.dirtyRegionTracker.Observe(
+			primaryLightKey, primaryLightDamageBounds);
+	if (observeCursorLight)
+		state.dirtyRegionTracker.Observe(
+			cursorLightKey, cursorLightDamageBounds);
+	if (observeDockTargetIndicator)
+	{
+		state.dirtyRegionTracker.Observe(
+			dockTargetIndicatorKey, dockTargetIndicatorBounds);
+	}
+	return statusBounds;
+}
+
 BarRenderLoopStageResult BarRenderLoopCoordinator::CalculateDirtyAndDrawPresent(
 	BarRenderLoopState& state, const BarRenderFrameSnapshot& frame,
 	const Inkeys::UI::RenderPipeline::FrameContext& context)
@@ -8814,31 +9399,10 @@ BarRenderLoopStageResult BarRenderLoopCoordinator::CalculateDirtyAndDrawPresent(
 			{
 				boundsUnion.Word(bounds, word);
 			};
-		enum class BottomDockBoundsTransform
-		{
-			None,
-			Body,
-			Grip,
-			Rigid,
-		};
 		auto TransformBottomDockBounds = [&](RECT bounds,
 			BottomDockBoundsTransform transform)
 			{
-				if (transform == BottomDockBoundsTransform::Body)
-					return TransformBarBottomDockBodyRect(
-						bounds, state.bottomDockHorizontalMapping,
-						state.bottomDockMapping, frameZoom);
-				if (transform == BottomDockBoundsTransform::Grip)
-					return TransformBarBottomDockGripRect(
-						bounds, state.bottomDockHorizontalMapping,
-						state.bottomDockMapping, frameZoom);
-				if (transform == BottomDockBoundsTransform::Rigid)
-					return TranslateBarBottomDockRigidRect(bounds,
-						state.bottomDockHorizontalMapping
-							.rigidOverlayTranslationXDip,
-						state.bottomDockMapping.rigidOverlayTranslationYDip,
-						frameZoom);
-				return bounds;
+				return TransformBarBottomDockBoundsAt(state, frameZoom, bounds, transform);
 			};
 		auto IncludeVisibleBounds = [&](RECT bounds,
 			BottomDockBoundsTransform transform)
@@ -9052,511 +9616,9 @@ BarRenderLoopStageResult BarRenderLoopCoordinator::CalculateDirtyAndDrawPresent(
 			RenderingAttribute::UnionRectInPlace(visibleContentBounds,overflow);
 		}
 
-		RECT mainGroupBounds{};
-		RECT drawAttributeGroupBounds{};
-		RECT geometryAttributeGroupBounds{};
-		RECT moreGroupBounds{};
-		RECT primaryLightDamageBounds{};
-		RECT cursorLightDamageBounds{};
-		const DirtyVisualKey mainGroupKey = GetBarDirtyVisualKey(
-			BarDirtyFixedVisual::MainGroup);
-		const DirtyVisualKey drawAttributeGroupKey = GetBarDirtyVisualKey(
-			BarDirtyFixedVisual::DrawAttributeGroup);
-		const DirtyVisualKey geometryAttributeGroupKey = GetBarDirtyVisualKey(
-			BarDirtyFixedVisual::GeometryAttributeGroup);
-		const DirtyVisualKey moreGroupKey = GetBarDirtyVisualKey(
-			BarDirtyFixedVisual::MoreGroup);
-		const DirtyVisualKey primaryLightKey = GetBarDirtyVisualKey(
-			BarDirtyFixedVisual::PrimaryLight);
-		const DirtyVisualKey cursorLightKey = GetBarDirtyVisualKey(
-			BarDirtyFixedVisual::CursorLight);
-		const DirtyVisualKey dockTargetIndicatorKey = GetBarDirtyVisualKey(
-			BarDirtyFixedVisual::DockTargetIndicator);
-		const bool observeMainGroup =
-			state.dirtyRegionTracker.ShouldObserve(mainGroupKey);
-		const bool observeDrawAttributeGroup =
-			state.dirtyRegionTracker.ShouldObserve(drawAttributeGroupKey);
-		const bool observeGeometryAttributeGroup =
-			state.dirtyRegionTracker.ShouldObserve(geometryAttributeGroupKey);
-		const bool observeMoreGroup =
-			state.dirtyRegionTracker.ShouldObserve(moreGroupKey);
-		const bool observePrimaryLight =
-			state.dirtyRegionTracker.ShouldObserve(primaryLightKey);
-		const bool observeCursorLight =
-			state.dirtyRegionTracker.ShouldObserve(cursorLightKey);
-		const bool observeDockTargetIndicator =
-			state.dirtyRegionTracker.ShouldObserve(dockTargetIndicatorKey);
-		auto SyncRegisteredButtonPresentedBounds =
-			[&](BarButtonClass* button)
-			{
-				if (!button) return;
-				const auto buttonInherit = button->button.Inherit(
-					UiInheritEnum::CenterFromTopLeft, *mainBar);
-				(void)Inkeys::UI::UI3::PrepareButtonVisualInheritance(
-					*button, buttonInherit);
-			};
-		// 功能组必须使用本帧绘制坐标，不能提交上一帧的继承位置快照。
-		if (observeMainGroup)
-		{
-			for (int id = 0; id < state.barButtonSet.tot; ++id)
-				SyncRegisteredButtonPresentedBounds(
-					state.barButtonSet.buttonList.Get(id));
-		}
-		if (observeMoreGroup)
-		{
-			for (const shared_ptr<BarButtonClass>& button :
-				predictedMoreSnapshot.explicitMore)
-				SyncRegisteredButtonPresentedBounds(button.get());
-			for (const shared_ptr<BarButtonClass>& button :
-				predictedMoreSnapshot.forcedOverflow)
-				SyncRegisteredButtonPresentedBounds(button.get());
-		}
-		const bool lightOnlyFrame = !observeMainGroup
-			&& !observeDrawAttributeGroup && !observeGeometryAttributeGroup
-			&& !observeMoreGroup
-			&& state.dirtyRegionTracker.HasOnlyChangedKeys(
-				primaryLightKey, cursorLightKey);
-		const RECT primaryLightInfluence = observePrimaryLight
-			? owner_.lightingStateMachine.GetFramePrimaryLightDamageBounds() : RECT{};
-		const RECT cursorLightInfluence = observeCursorLight
-			? owner_.lightingStateMachine.GetFrameCursorLightDamageBounds() : RECT{};
-		auto ResolvePrimaryLightInfluence = [&](BottomDockBoundsTransform transform)
-			{
-				RECT influence = TransformBottomDockBounds(
-					primaryLightInfluence, transform);
-				if (transform != BottomDockBoundsTransform::None
-					&& influence.left < influence.right
-					&& influence.top < influence.bottom)
-				{
-					// 第一光源随绘制组变换；额外设备像素兜住变换后的抗锯齿边缘。
-					influence.left -= RenderingAttribute::dirtyAntialiasPadding;
-					influence.top -= RenderingAttribute::dirtyAntialiasPadding;
-					influence.right += RenderingAttribute::dirtyAntialiasPadding;
-					influence.bottom += RenderingAttribute::dirtyAntialiasPadding;
-				}
-				return influence;
-			};
-		auto GetContentBounds = [&](double x, double y, double w, double h)
-			{
-				return RECT(
-					static_cast<LONG>(floor(x * frameZoom)),
-					static_cast<LONG>(floor(y * frameZoom)),
-					static_cast<LONG>(ceil((x + w) * frameZoom)),
-					static_cast<LONG>(ceil((y + h) * frameZoom)));
-			};
-		auto IsShapePointLightCandidate = [](const UiShapeClass* shape)
-			{
-				if (!shape || !shape->frame.has_value()
-					|| shape->frameRendering != UiFrameRenderingEnum::PointLight
-					|| !shape->enable.val || shape->w.val <= 0.0 || shape->h.val <= 0.0)
-					return false;
-				if (shape->ft.has_value() && shape->ft->val <= 0.0) return false;
-				double lightOpacity = shape->frameLightPct.has_value()
-					? static_cast<double>(shape->frameLightPct->val)
-					: (shape->framePct.has_value()
-						? static_cast<double>(shape->framePct->val)
-						: static_cast<double>(shape->pct.val));
-				if (!shape->frameLightPct.has_value()
-					&& shape->frameLightOpacitySource
-						== UiFrameLightOpacitySourceEnum::ObjectPct)
-					lightOpacity = static_cast<double>(shape->pct.val);
-				return lightOpacity > 0.0;
-			};
-		auto IncludeShapeLightDamage = [&](const UiShapeClass* shape,
-			const RECT& outerBounds, BottomDockBoundsTransform transform)
-			{
-				if (!IsShapePointLightCandidate(shape)) return;
-				const RECT contentBounds = TransformBottomDockBounds(
-					GetContentBounds(shape->inhX, shape->inhY,
-						shape->w.val, shape->h.val), transform);
-				if (observePrimaryLight && shape->framePrimaryLightEnabled)
-					RenderingAttribute::UnionRectInPlace(
-						primaryLightDamageBounds,
-						ResolveLightBorderDamage(
-							outerBounds, contentBounds,
-							ResolvePrimaryLightInfluence(transform)));
-				if (observeCursorLight
-					&& shape->frameCursorLightIntensityScale > 0.0)
-					RenderingAttribute::UnionRectInPlace(
-						cursorLightDamageBounds,
-						ResolveLightBorderDamage(
-							outerBounds, contentBounds, cursorLightInfluence));
-			};
-		auto ObserveShape = [&](const UiShapeClass* shape,
-			bool includeGroup, BottomDockBoundsTransform transform) -> RECT
-			{
-				if (!shape) return {};
-				const DirtyVisualKey visualKey = GetBarDirtyVisualKey(shape);
-				const bool observeVisual = !lightOnlyFrame
-					&& state.dirtyRegionTracker.ShouldObserve(visualKey);
-				const bool lightCandidate = (observePrimaryLight || observeCursorLight)
-					&& IsShapePointLightCandidate(shape);
-				if (!observeVisual && !includeGroup && !lightCandidate) return {};
-				RECT bounds{};
-				UnionShapeBounds(bounds, shape);
-				bounds = TransformBottomDockBounds(bounds, transform);
-				if (observeVisual || includeGroup)
-					state.dirtyRegionTracker.Observe(visualKey, bounds);
-				if (lightCandidate)
-					IncludeShapeLightDamage(shape, bounds, transform);
-				return bounds;
-			};
-		auto ObserveSuperellipse = [&](const UiSuperellipseClass* shape,
-			bool includeGroup, BottomDockBoundsTransform transform) -> RECT
-			{
-				if (!shape) return {};
-				const DirtyVisualKey visualKey = GetBarDirtyVisualKey(shape);
-				const bool observeVisual = !lightOnlyFrame
-					&& state.dirtyRegionTracker.ShouldObserve(visualKey);
-				double lightOpacity = shape->framePct.has_value()
-					? static_cast<double>(shape->framePct->val)
-					: static_cast<double>(shape->pct.val);
-				if (shape->frameLightOpacitySource
-					== UiFrameLightOpacitySourceEnum::ObjectPct)
-					lightOpacity = static_cast<double>(shape->pct.val);
-				const bool lightCandidate = (observePrimaryLight || observeCursorLight)
-					&& shape->frame.has_value()
-					&& shape->frameRendering == UiFrameRenderingEnum::PointLight
-					&& shape->enable.val && shape->w.val > 0.0 && shape->h.val > 0.0
-					&& (!shape->ft.has_value() || shape->ft->val > 0.0)
-					&& lightOpacity > 0.0;
-				if (!observeVisual && !includeGroup && !lightCandidate) return {};
-				RECT bounds{};
-				if (shape->enable.val && shape->pct.val > 0.0
-					&& shape->w.val > 0.0 && shape->h.val > 0.0)
-					RenderingAttribute::UnionRectInPlace(bounds,
-						RenderingAttribute::GetWeigetRect(
-							*shape, static_cast<double>(frameZoom)));
-				bounds = TransformBottomDockBounds(
-				bounds, transform);
-				if (observeVisual || includeGroup)
-					state.dirtyRegionTracker.Observe(visualKey, bounds);
-				if (lightCandidate)
-				{
-					const RECT contentBounds = TransformBottomDockBounds(
-						GetContentBounds(shape->inhX, shape->inhY,
-							shape->w.val, shape->h.val),
-						transform);
-					if (observePrimaryLight && shape->framePrimaryLightEnabled)
-						RenderingAttribute::UnionRectInPlace(
-							primaryLightDamageBounds,
-							ResolveLightBorderDamage(
-								bounds, contentBounds,
-								ResolvePrimaryLightInfluence(
-								transform)));
-					if (observeCursorLight
-						&& shape->frameCursorLightIntensityScale > 0.0)
-						RenderingAttribute::UnionRectInPlace(
-							cursorLightDamageBounds,
-							ResolveLightBorderDamage(
-								bounds, contentBounds, cursorLightInfluence));
-				}
-				return bounds;
-			};
-		auto ObserveSvg = [&](const UiSVGClass* svg,
-			bool includeGroup, BottomDockBoundsTransform transform,
-			DirtyVisualKey visualKey = 0) -> RECT
-			{
-				if (!svg) return {};
-				if (visualKey == 0) visualKey = GetBarDirtyVisualKey(svg);
-				const bool observeVisual =
-					state.dirtyRegionTracker.ShouldObserve(visualKey);
-				if (!observeVisual && !includeGroup) return {};
-				RECT bounds{};
-				UnionSvgBounds(bounds, svg);
-				bounds = TransformBottomDockBounds(bounds, transform);
-				if (observeVisual || includeGroup)
-					state.dirtyRegionTracker.Observe(visualKey, bounds);
-				return bounds;
-			};
-		auto ObservePng = [&](const UiPNGClass* png,
-			bool includeGroup, BottomDockBoundsTransform transform,
-			DirtyVisualKey visualKey = 0) -> RECT
-			{
-				if (!png) return {};
-				if (visualKey == 0) visualKey = GetBarDirtyVisualKey(png);
-				const bool observeVisual =
-					state.dirtyRegionTracker.ShouldObserve(visualKey);
-				if (!observeVisual && !includeGroup) return {};
-				RECT bounds{};
-				UnionPngBounds(bounds, png);
-				bounds = TransformBottomDockBounds(bounds, transform);
-				if (observeVisual || includeGroup)
-					state.dirtyRegionTracker.Observe(visualKey, bounds);
-				return bounds;
-			};
-		auto ObserveWord = [&](const UiWordClass* word,
-			bool includeGroup, BottomDockBoundsTransform transform) -> RECT
-			{
-				if (!word) return {};
-				const DirtyVisualKey visualKey = GetBarDirtyVisualKey(word);
-				const bool observeVisual =
-					state.dirtyRegionTracker.ShouldObserve(visualKey);
-				if (!observeVisual && !includeGroup) return {};
-				RECT bounds{};
-				UnionWordBounds(bounds, word);
-				bounds = TransformBottomDockBounds(bounds, transform);
-				if (observeVisual || includeGroup)
-					state.dirtyRegionTracker.Observe(visualKey, bounds);
-				return bounds;
-			};
-		auto AddGroupBounds = [&](RECT& group, const RECT& bounds)
-			{
-				RenderingAttribute::UnionRectInPlace(group, bounds);
-			};
-
-		// 标准视觉按对象记录；父布局和自绘控件另用功能组键做保守兜底。
-		for (const auto& [visual, shape] : state.shapeMap)
-		{
-			const int ordinal = static_cast<int>(visual);
-			const bool mainVisual = visual == BarUISetShapeEnum::MainBar;
-			const bool moreVisual = ordinal >= static_cast<int>(
-				BarUISetShapeEnum::MorePanel)
-				&& ordinal <= static_cast<int>(
-					BarUISetShapeEnum::MorePanelCloseHit);
-			const bool drawVisual = ordinal >= static_cast<int>(
-				BarUISetShapeEnum::DrawAttributeBar)
-				&& ordinal <= static_cast<int>(
-					BarUISetShapeEnum::DrawAttributeBar_ColorSelect12Inner);
-			const bool geometryVisual = ordinal >= static_cast<int>(
-				BarUISetShapeEnum::GeometryAttributeBar);
-			const bool includeMain = mainVisual && observeMainGroup;
-			const bool includeMore = moreVisual && observeMoreGroup;
-			const bool includeDraw = drawVisual && observeDrawAttributeGroup;
-			const bool includeGeometry = geometryVisual
-				&& observeGeometryAttributeGroup;
-			const auto transform = mainVisual
-				? BottomDockBoundsTransform::Body
-				: ((moreVisual || drawVisual || geometryVisual)
-					? BottomDockBoundsTransform::Rigid
-					: BottomDockBoundsTransform::None);
-			RECT bounds = ObserveShape(shape.get(),
-				includeMain || includeMore || includeDraw || includeGeometry,
-				transform);
-			if (includeMain)
-				AddGroupBounds(mainGroupBounds, bounds);
-			else if (includeMore)
-				AddGroupBounds(moreGroupBounds, bounds);
-			else if (includeDraw)
-				AddGroupBounds(drawAttributeGroupBounds, bounds);
-			else if (includeGeometry)
-				AddGroupBounds(geometryAttributeGroupBounds, bounds);
-		}
-		// 取色器图元归 UI3 组件所有、不在 shapeMap 中，但仍是绘制属性组成员：
-		// 面板可越出绘制属性外框，组边界与主光/鼠标光重绘范围都必须计入它们。
-		for (const auto& shape : owner_.colorPicker.Shapes())
-		{
-			RECT bounds = ObserveShape(shape.get(), observeDrawAttributeGroup,
-				BottomDockBoundsTransform::Rigid);
-			if (observeDrawAttributeGroup)
-				AddGroupBounds(drawAttributeGroupBounds, bounds);
-		}
-		for (const auto& [visual, shape] : state.superellipseMap)
-		{
-			RECT bounds = ObserveSuperellipse(shape.get(), observeMainGroup,
-				BottomDockBoundsTransform::Grip);
-			if (observeMainGroup) AddGroupBounds(mainGroupBounds, bounds);
-		}
-		if (!lightOnlyFrame)
-		{
-			for (const auto& [visual, svg] : state.svgMap)
-			{
-				const int ordinal = static_cast<int>(visual);
-				const bool mainVisual = visual == BarUISetSvgEnum::logo1;
-				const bool moreVisual = visual == BarUISetSvgEnum::MorePanelClose;
-				const bool drawVisual = ordinal >= static_cast<int>(
-					BarUISetSvgEnum::DrawAttributeBar_ColorSelect1)
-					&& ordinal < static_cast<int>(
-						BarUISetSvgEnum::GeometryAttributeBar_StraightLine);
-				const bool geometryVisual = ordinal >= static_cast<int>(
-					BarUISetSvgEnum::GeometryAttributeBar_StraightLine);
-				const bool includeMain = mainVisual && observeMainGroup;
-				const bool includeMore = moreVisual && observeMoreGroup;
-				const bool includeDraw = drawVisual && observeDrawAttributeGroup;
-				const bool includeGeometry = geometryVisual
-					&& observeGeometryAttributeGroup;
-				const auto transform = mainVisual
-					? BottomDockBoundsTransform::Grip
-					: ((moreVisual || drawVisual || geometryVisual)
-						? BottomDockBoundsTransform::Rigid
-						: BottomDockBoundsTransform::None);
-				RECT bounds = ObserveSvg(svg.get(),
-					includeMain || includeMore || includeDraw || includeGeometry,
-					transform);
-				if (includeMain)
-					AddGroupBounds(mainGroupBounds, bounds);
-				else if (includeMore)
-					AddGroupBounds(moreGroupBounds, bounds);
-				else if (includeDraw)
-					AddGroupBounds(drawAttributeGroupBounds, bounds);
-				else if (includeGeometry)
-					AddGroupBounds(geometryAttributeGroupBounds, bounds);
-			}
-		}
-		if (!lightOnlyFrame)
-		{
-			for (const auto& [visual, png] : state.pngMap)
-			{
-				RECT bounds = ObservePng(png.get(), observeDrawAttributeGroup,
-					BottomDockBoundsTransform::Rigid);
-				if (observeDrawAttributeGroup)
-					AddGroupBounds(drawAttributeGroupBounds, bounds);
-			}
-		}
-		if (!lightOnlyFrame)
-		{
-			for (const auto& [visual, word] : state.wordMap)
-			{
-				const int ordinal = static_cast<int>(visual);
-				const bool mainVisual = visual == BarUISetWordEnum::MainButton;
-				const bool backgroundVisual =
-					visual == BarUISetWordEnum::BackgroundWarning;
-				const bool drawVisual = ordinal >= static_cast<int>(
-					BarUISetWordEnum::DrawAttributeBar_Brush1)
-					&& ordinal < static_cast<int>(
-						BarUISetWordEnum::GeometryAttributeBar_StraightLine);
-				const bool geometryVisual = ordinal >= static_cast<int>(
-					BarUISetWordEnum::GeometryAttributeBar_StraightLine);
-				const bool includeMain = (mainVisual || backgroundVisual)
-					&& observeMainGroup;
-				const bool includeDraw = drawVisual && observeDrawAttributeGroup;
-				const bool includeGeometry = geometryVisual
-					&& observeGeometryAttributeGroup;
-				const auto transform = mainVisual
-					? BottomDockBoundsTransform::Grip
-					: ((drawVisual || geometryVisual)
-						? BottomDockBoundsTransform::Rigid
-						: BottomDockBoundsTransform::None);
-				RECT bounds = ObserveWord(word.get(),
-					includeMain || includeDraw || includeGeometry, transform);
-				if (includeMain)
-					AddGroupBounds(mainGroupBounds, bounds);
-				else if (includeDraw)
-					AddGroupBounds(drawAttributeGroupBounds, bounds);
-				else if (includeGeometry)
-					AddGroupBounds(geometryAttributeGroupBounds, bounds);
-			}
-		}
-
-		auto ObserveRegisteredButton = [&](BarButtonClass* button, RECT& group,
-			bool includeGroup, BottomDockBoundsTransform transform)
-			{
-				if (!button) return;
-				RECT buttonBounds = ObserveShape(
-					&button->button, includeGroup, transform);
-				if (includeGroup) AddGroupBounds(group, buttonBounds);
-				// 高频纯光源帧只需检查按钮边框，不遍历不会受光的图标和文字。
-				if (lightOnlyFrame) return;
-				const auto iconKey = GetBarDirtyVisualKey(&button->icon);
-				// PNG 与 SVG 共用 icon 控制器，避免观察到绘制阶段同步前的旧 PNG 几何。
-				RECT iconBounds = ObserveSvg(
-					&button->icon, includeGroup, transform, iconKey);
-				if (includeGroup) AddGroupBounds(group, iconBounds);
-				RECT nameBounds = ObserveWord(
-					&button->name, includeGroup, transform);
-				if (includeGroup) AddGroupBounds(group, nameBounds);
-				if (button->badge)
-				{
-					const auto badgeKey = GetBarDirtyVisualKey(&*button->badge);
-					if (includeGroup || state.dirtyRegionTracker.ShouldObserve(badgeKey))
-					{
-						const RECT badgeBounds = TransformBottomDockBounds(Inkeys::UI::UI3::ResolveButtonBadgeBounds(*button,
-							UiInheritClass(button->button.inhX, button->button.inhY), static_cast<double>(frameZoom)), transform);
-						state.dirtyRegionTracker.Observe(badgeKey, badgeBounds);
-						if (includeGroup) AddGroupBounds(group, badgeBounds);
-					}
-				}
-			};
-		for (int id = 0; id < state.barButtonSet.tot; ++id)
-			ObserveRegisteredButton(
-				state.barButtonSet.buttonList.Get(id), mainGroupBounds,
-				observeMainGroup, BottomDockBoundsTransform::Body);
-		for (const shared_ptr<BarButtonClass>& button :
-			predictedMoreSnapshot.explicitMore)
-			ObserveRegisteredButton(
-				button.get(), moreGroupBounds, observeMoreGroup,
-				BottomDockBoundsTransform::Rigid);
-		for (const shared_ptr<BarButtonClass>& button :
-			predictedMoreSnapshot.forcedOverflow)
-			ObserveRegisteredButton(
-				button.get(), moreGroupBounds, observeMoreGroup,
-				BottomDockBoundsTransform::Rigid);
-
-		if (dockTargetIndicatorVisible)
-		{
-			// 瞬态指示器不进入 shapeMap，光源脏区在这里使用同源缩放边界补齐。
-			if (observePrimaryLight)
-				RenderingAttribute::UnionRectInPlace(
-					primaryLightDamageBounds,
-					ResolveLightBorderDamage(
-						dockTargetIndicatorBounds,
-						dockTargetIndicatorHitBounds,
-						ResolvePrimaryLightInfluence(
-							BottomDockBoundsTransform::None)));
-			if (observeCursorLight)
-				RenderingAttribute::UnionRectInPlace(
-					cursorLightDamageBounds,
-					ResolveLightBorderDamage(
-						dockTargetIndicatorBounds,
-						dockTargetIndicatorHitBounds,
-						cursorLightInfluence));
-		}
-
-		RECT geometryBounds = TransformBottomDockBounds(owner_.geometryAttribute.Bounds(), BottomDockBoundsTransform::Rigid);
-		state.dirtyRegionTracker.Observe(GetBarDirtyVisualKey(BarDirtyFixedVisual::GeometryPanelGroup), geometryBounds);
-		const RECT promptBounds = TransformBottomDockBounds(owner_.constructionPrompt.Bounds(), BottomDockBoundsTransform::Rigid);
-		state.dirtyRegionTracker.Observe(GetBarDirtyVisualKey(BarDirtyFixedVisual::ConstructionPrompt), promptBounds);
-		// 光影范围沿用原「形状面板 ∪ 构造提示」整块计算（光影不在本次脏区细分范围）。
-		RenderingAttribute::UnionRectInPlace(geometryBounds, promptBounds);
-		if (observePrimaryLight) RenderingAttribute::UnionRectInPlace(primaryLightDamageBounds,
-			IntersectBarWindowRect(geometryBounds, ResolvePrimaryLightInfluence(BottomDockBoundsTransform::Rigid)));
-		if (observeCursorLight) RenderingAttribute::UnionRectInPlace(cursorLightDamageBounds,
-			IntersectBarWindowRect(geometryBounds, cursorLightInfluence));
-
-		const RECT statusBounds = TransformBottomDockBounds(owner_.statusIndicator.Bounds(), BottomDockBoundsTransform::Grip);
-		state.dirtyRegionTracker.Observe(GetBarDirtyVisualKey(BarDirtyFixedVisual::StatusIndicator),statusBounds);
-		state.dirtyRegionTracker.Observe(GetBarDirtyVisualKey(BarDirtyFixedVisual::HoverHint),state.hoverHintBounds);
-		if(observePrimaryLight)RenderingAttribute::UnionRectInPlace(primaryLightDamageBounds,
-			IntersectBarWindowRect(statusBounds,ResolvePrimaryLightInfluence(BottomDockBoundsTransform::Grip)));
-		if(observeCursorLight)RenderingAttribute::UnionRectInPlace(cursorLightDamageBounds,
-			IntersectBarWindowRect(statusBounds,cursorLightInfluence));
-		const RECT eraserBounds = TransformBottomDockBounds(owner_.eraserAttribute.Bounds(), BottomDockBoundsTransform::Rigid);
-		const auto eraserKey = GetBarDirtyVisualKey(BarDirtyFixedVisual::EraserAttributeGroup);
-		state.dirtyRegionTracker.Observe(eraserKey, eraserBounds);
-		if (observePrimaryLight) RenderingAttribute::UnionRectInPlace(primaryLightDamageBounds,
-			IntersectBarWindowRect(eraserBounds, ResolvePrimaryLightInfluence(BottomDockBoundsTransform::Rigid)));
-		if (observeCursorLight) RenderingAttribute::UnionRectInPlace(cursorLightDamageBounds,
-			IntersectBarWindowRect(eraserBounds, cursorLightInfluence));
-		const RECT recallBounds = TransformBottomDockBounds(owner_.recallAttribute.Bounds(), BottomDockBoundsTransform::Rigid);
-		const auto recallKey = GetBarDirtyVisualKey(BarDirtyFixedVisual::RecallAttributeGroup);
-		state.dirtyRegionTracker.Observe(recallKey, recallBounds);
-		if (observePrimaryLight) RenderingAttribute::UnionRectInPlace(primaryLightDamageBounds,
-			IntersectBarWindowRect(recallBounds, ResolvePrimaryLightInfluence(BottomDockBoundsTransform::Rigid)));
-		if (observeCursorLight) RenderingAttribute::UnionRectInPlace(cursorLightDamageBounds,
-			IntersectBarWindowRect(recallBounds, cursorLightInfluence));
-		if (observeMainGroup)
-			state.dirtyRegionTracker.Observe(mainGroupKey, mainGroupBounds);
-		if (observeDrawAttributeGroup)
-			state.dirtyRegionTracker.Observe(
-				drawAttributeGroupKey, drawAttributeGroupBounds);
-		if (observeGeometryAttributeGroup)
-			state.dirtyRegionTracker.Observe(
-				geometryAttributeGroupKey, geometryAttributeGroupBounds);
-		if (observeMoreGroup)
-			state.dirtyRegionTracker.Observe(moreGroupKey, moreGroupBounds);
-		state.visualLightDamage = primaryLightDamageBounds;
-		RenderingAttribute::UnionRectInPlace(state.visualLightDamage, cursorLightDamageBounds);
-		if (observePrimaryLight)
-			state.dirtyRegionTracker.Observe(
-				primaryLightKey, primaryLightDamageBounds);
-		if (observeCursorLight)
-			state.dirtyRegionTracker.Observe(
-				cursorLightKey, cursorLightDamageBounds);
-		if (observeDockTargetIndicator)
-		{
-			state.dirtyRegionTracker.Observe(
-				dockTargetIndicatorKey, dockTargetIndicatorBounds);
-		}
+		// 固定视觉键观察段（桌面与白板宿主共用）；返回状态指示器范围供内容绘制使用。
+		const RECT statusBounds = ObserveBarVisuals(state, { frameZoom, mainBar, &predictedMoreSnapshot,
+			dockTargetIndicatorVisible, dockTargetIndicatorBounds, dockTargetIndicatorHitBounds });
 
 		D2D1_RECT_F debugTextLayoutRect{};
 		RECT currentDebugTextBounds{};
@@ -9931,17 +9993,9 @@ BarRenderLoopStageResult BarRenderLoopCoordinator::CalculateDirtyAndDrawPresent(
 		const bool forceFullWindowReplacement = mappingFullWindowReplacement
 			|| alphaAttempt.fullWindow;
 		state.visualFullReason |= (mappingFullWindowReplacement ? 4u : 0u) | (alphaAttempt.fullWindow ? 8u : 0u);
-		if (mappingFullWindowReplacement)
-		{
-			// 映射 tuple 变化会重新解释整张 HWND，本帧必须清除并替换完整候选范围。
-			// 只扩大清绘范围；观察结束后不能丢掉未变对象的成功边界。
-			businessDirty = candidateViewport;
-		}
 		// 先只按业务确定本帧刷新范围（整窗替换、1px 保活、整窗兜底都在这里定），调试框再标记这一最终范围：
 		// 每次提交都有红/绿框，且框反映本帧真正重画的范围，而不是兜底之前的业务脏区。
 		const bool debugFinalIdleFrame = state.debugFrameSleepLatch.IsPending();
-		RECT framePresent = forceFullWindowReplacement ? candidateViewport
-			: IntersectBarWindowRect(businessDirty, candidateViewport);
 		// 本帧需求均已分类（无未分类请求；整幅需求已使 ResolveDamage 返回整窗），而解析出的业务脏区为空：
 		// 被标记的键前后包络都为空（对象不可见、无旧像素），登记表也确认像素未变——没有任何像素需要重画，
 		// 只保活，不再退回整窗。
@@ -9950,9 +10004,16 @@ BarRenderLoopStageResult BarRenderLoopCoordinator::CalculateDirtyAndDrawPresent(
 		// 调试最终空闲帧只把上一帧框重涂为绿框，没有业务像素需要保活或整窗兜底。
 		const bool debugRecolorOnly = debugModeEnabled && debugFinalIdleFrame
 			&& !IsBarWindowRectEmpty(IntersectBarWindowRect(state.lastPresentedDebugFrameBounds, candidateViewport));
-		if (DirtyRegionTracker::IsEmpty(framePresent) && !debugRecolorOnly
-			&& (state.visualPanelsKeepAlive || registryOnlyNoDamage) && !alphaOnlyDemand
-			&& !forceFullWindowReplacement && !IsBarWindowRectEmpty(candidateViewport))
+		const bool keepAliveEligible = (state.visualPanelsKeepAlive || registryOnlyNoDamage) && !alphaOnlyDemand
+			&& !forceFullWindowReplacement && !IsBarWindowRectEmpty(candidateViewport);
+		// 映射 tuple 变化会重新解释整张 HWND，本帧必须清除并替换完整候选范围（业务与刷新都扩为整窗）；
+		// alpha-only demand 只要求整窗 ULW，不虚构业务 scene dirty。
+		const auto frameDamage = Inkeys::UI::UI3::ResolveFrameDamage({ businessDirty, candidateViewport,
+			mappingFullWindowReplacement, alphaAttempt.fullWindow, alphaOnlyDemand,
+			debugRecolorOnly || keepAliveEligible });
+		businessDirty = frameDamage.business;
+		RECT framePresent = frameDamage.present;
+		if (DirtyRegionTracker::IsEmpty(framePresent) && !debugRecolorOnly && keepAliveEligible)
 		{
 			// 面板推进但像素未变：提交 1 像素保活脏区维持帧节奏；该像素按原样重画，不改变画面。
 			framePresent = RECT{ candidateViewport.left, candidateViewport.top,
@@ -9960,17 +10021,7 @@ BarRenderLoopStageResult BarRenderLoopCoordinator::CalculateDirtyAndDrawPresent(
 		}
 		const bool debugKeepAlivePresent = !DirtyRegionTracker::IsEmpty(framePresent)
 			&& framePresent.right - framePresent.left == 1 && framePresent.bottom - framePresent.top == 1;
-		const bool debugEmptyFallback = DirtyRegionTracker::IsEmpty(framePresent) && !debugRecolorOnly;
-		if (DirtyRegionTracker::IsEmpty(framePresent) && !debugRecolorOnly)
-		{
-			// alpha-only demand 只要求整窗 ULW，不虚构业务 scene dirty。
-			if (!alphaOnlyDemand)
-			{
-				// 这里只扩大绘制范围；晚置全脏会在提交时丢失未观察对象的旧边界。
-				businessDirty = candidateViewport;
-			}
-			framePresent = candidateViewport;
-		}
+		const bool debugEmptyFallback = frameDamage.fallback;
 		// 调试覆盖层在业务刷新范围确定后加入，避免红框反向污染业务 damage；
 		// 框按窗口裁剪并保证最小可见尺寸，提交区并入上一帧框与文字以擦除旧覆盖层。
 		// 整窗替换与开关刷新帧整窗重新提交，框标记整窗。

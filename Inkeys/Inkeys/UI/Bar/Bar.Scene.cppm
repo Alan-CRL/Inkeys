@@ -133,6 +133,8 @@ export namespace Inkeys::UI::Bar
 		void SetIdleFade(bool dimmed, double durationSeconds) noexcept;
 		void SetHooks(BarSurfaceHooks);
 		void SetSharedLightingSubscribed(bool) noexcept;
+		// 订阅的光照域（默认桌面）；已订阅时切换域会改订新域并立即刷新。
+		void SetSharedLightingDomain(LightingDomain) noexcept;
 		void Reset() noexcept;
 		// 帧目标由宿主持有并驱动（Ensure、帧事务）；场景只把内部绘制器绑定上去，传 nullptr 解绑。
 		// 一个帧目标同一时刻只绑定一个场景；帧目标须先于场景析构（声明在场景之后）或先解绑。
@@ -216,6 +218,8 @@ export namespace Inkeys::UI::Bar
 		explicit ShapeEditorSurface(bool canvasLayer = false);
 		~ShapeEditorSurface();
 		void Configure(std::shared_ptr<const Inkeys::Drawing::Draw3::ShapeUiSnapshot>, RECT workArea, RECT barBounds);
+		// 编辑器所在环境的光照域：桌面或白板（白板窗口内取白板主栏发布的光源）。
+		void SetLightingDomain(LightingDomain) noexcept;
 		bool Advance(std::chrono::steady_clock::time_point);
 		bool Visible() const noexcept;
 		bool AnimationActive() const noexcept;

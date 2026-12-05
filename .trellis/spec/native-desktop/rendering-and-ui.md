@@ -978,9 +978,12 @@ visuals.Commit(capturedVisualSerial);          // CommitPresentationCandidate
 
 修改 `BarPageSurface::PublishSharedLighting`、光照到局部 damage 的映射或分页订阅时适用。目标是光源与窗口无交集时不唤醒窗口，同时保留擦除旧光的必要帧。
 
-- `SetSharedLightingSubscribed(bool)` 管理目标订阅；`PublishSharedLighting(const SurfaceSharedLighting&)` 保存全局最新值与 revision。注册、移动、Reset 和销毁使用同一注册表锁，锁外只调用复制的 hooks，不能保留裸 impl 指针。
+- `SetSharedLightingSubscribed(bool)` 管理目标订阅；`PublishSharedLighting(const SurfaceSharedLighting&, LightingDomain = Desktop)` 保存该域最新值与 revision。注册、移动、Reset 和销毁使用同一注册表锁，锁外只调用复制的 hooks，不能保留裸 impl 指针。
+- **光照域**：共享光照按域独立——桌面（桌面主栏发布；PPT 翻页、桌面形状编辑器订阅）与白板（白板主栏发布；白板翻页、白板形状编辑器订阅，见 [whiteboard.md](whiteboard.md) 3.1a）。每域一份注册表，订阅令牌跨域唯一；`ReadSharedLighting(domain)`、`AddSharedLightingSubscriber(query, domain)` 默认桌面。`BarPageSurface::SetSharedLightingDomain` 换域时改订并按映射变化整块。组件页预览用自有状态机，不经共享光照。
+- **主光（第一光源）**：桌面不变（按当前工具落在对应按钮，没有对应工具时落在主按钮）；主按钮锚点只在实例策略 `showMainButton` 为真时提供，白板不借隐藏主按钮。组件页预览按沙盒当前工具（`ToolMode()`）找对应且可见的按钮，不再取第一个可见按钮。工具按钮恒在主栏固定段内，不设回退；锚点暂不可用（如首帧）时沿用“无锚点不点亮”。
+- **光照损伤只此一份**：点光影响范围 `ResolvePointLightInfluence(x, y, radius, padding)`（状态机、绘制器、共享订阅共用）、`ResolveSharedLightInfluence`；“光照是否变化”用 `SameSharedLighting`、`SharedPrimaryLightChanged`、`SharedCursorLightChanged`；两次光照间受影响的边框带 `ResolveSharedLightBorderDamage`。翻页主光变化不再整块：主光、点光各自只并入受影响面板边框带（旧 ∪ 新），映射或光影总开关变化才整块。形状编辑器（无脏区登记）只在光照经过其面板边框时才重画整块单块。
 - `Impl::NeedsLightingUpdate(before, after)` 使用最近成功呈现的可见面板和倍率，检测旧/新 primary/cursor 范围与真实边缘 damage 的交集；已有业务 dirty 不属于本次光照贡献。只有相关变化才收集 hooks，不因其他目标动画唤醒远处目标。
-- Render owner 在共享帧 Advance 中应用最新光照。cursor damage 取旧/新贡献并集；移出、隐藏或强度归零仍擦旧光。mapping/primary 变化按公共规则重绘，同时更新 cursor 历史范围。
+- Render owner 在共享帧 Advance 中应用最新光照。primary 与 cursor damage 各取旧/新贡献并集；移出、隐藏或强度归零仍擦旧光。mapping 或总开关变化整块重绘，同时更新两路历史范围。
 - 布局、业务、动画 Continue、设备重建和失败 Retry 保持各自请求；光照过滤不提前消费失败 damage。无 damage 的稳定回调不执行 GetDC/提交。
 - 实际 `--bar-eraser-offscreen-test` 覆盖远处光移动不唤醒、进入/离开窗口唤醒、Reset 退订与真实呈现事务；多目标基准验证稳定后不持续回调。headless 纯数学测试不能替代这些集成检查。
 

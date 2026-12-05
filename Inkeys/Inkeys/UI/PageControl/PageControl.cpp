@@ -1565,10 +1565,9 @@ namespace Inkeys::UI::PageControl
 			}
 			// GDI interop 由帧事务在整个提交期间持有。
 			ComPtr<ID2D1DeviceContext> context(rawContext);
-			RECT businessDamage=forceFullReplacement
-				?RECT{0,0,static_cast<LONG>(width),static_cast<LONG>(height)}:state.scene.PendingDamage();
-			const bool businessDamagePending =
-				!Inkeys::UI::UI3::DirtyRegionTracker::IsEmpty(businessDamage);
+			RECT businessDamage=state.scene.PendingDamage();
+			const bool businessDamagePending = forceFullReplacement
+				|| !Inkeys::UI::UI3::DirtyRegionTracker::IsEmpty(businessDamage);
 			if(!businessDamagePending&&!forceFullReplacement&&!lifecycleRendering
 				&&!state.scene.AnimationActive()&&!state.scene.LoadingIndicatorAnimationActive()&&!state.debugFrameSleepLatch.IsPending()&&!state.debugOverlayRefreshPending
 				// 调试开启且活动结束后尚未提交过最终绿框时不能早退：否则最后一帧红框留在屏幕上、绿框永远不出现。
@@ -1592,12 +1591,9 @@ namespace Inkeys::UI::PageControl
 			const bool debugRecolorOnly = showDebugFrames && finalIdleFrame
 				&& !Inkeys::UI::UI3::DirtyRegionTracker::IsEmpty(Inkeys::UI::UI3::IntersectDirtyRect(
 					state.lastPresentedDebugFrameBounds, windowTarget));
-			if (!businessDamagePending && !debugRecolorOnly)
-			{
-				// 非调试请求缺少分类 damage 时仍安全回退整窗。
-				businessDamage = RECT{ 0, 0, static_cast<LONG>(width),
-					static_cast<LONG>(height) };
-			}
+			// 整窗替换与非调试请求缺少分类 damage 时都安全回退整窗。
+			businessDamage = Inkeys::UI::UI3::ResolveFrameDamage({ businessDamage, windowTarget,
+				forceFullReplacement, false, false, debugRecolorOnly }).business;
 			// 框按窗口裁剪并保证最小可见尺寸；实际画出的范围记为上一帧框，下一帧擦除。
 			const auto debugDamage = Inkeys::UI::UI3::ResolveDebugDamage(
 				businessDamage, {}, state.lastPresentedDebugFrameBounds, {},
@@ -1640,21 +1636,12 @@ namespace Inkeys::UI::PageControl
 					GetRValue(damageColor) / 255.0F,
 					GetGValue(damageColor) / 255.0F,
 					GetBValue(damageColor) / 255.0F, 1.0F), &damageBrush);
+				constexpr COLORREF windowColor = Inkeys::UI::UI3::DebugTextureBoundaryColor;
 				(void)context->CreateSolidColorBrush(D2D1::ColorF(
-					0.0F, 120.0F / 255.0F, 1.0F, 1.0F), &windowBrush);
-				constexpr FLOAT frameWidth = Inkeys::UI::UI3::DebugFrameWidth;
-				constexpr FLOAT windowInset =
-					Inkeys::UI::UI3::DebugWindowFrameInset;
-				const D2D1_RECT_F damageRect = D2D1::RectF(
-					debugFrame.left, debugFrame.top, debugFrame.right, debugFrame.bottom);
-				if (damageBrush && debugFrame.Visible())
-					context->DrawRectangle(&damageRect, damageBrush.Get(), frameWidth);
-				const D2D1_RECT_F windowRect = D2D1::RectF(
-					windowInset, windowInset,
-					static_cast<FLOAT>(width) - windowInset,
-					static_cast<FLOAT>(height) - windowInset);
-				if (windowBrush)
-					context->DrawRectangle(&windowRect, windowBrush.Get(), frameWidth);
+					GetRValue(windowColor) / 255.0F, GetGValue(windowColor) / 255.0F,
+					GetBValue(windowColor) / 255.0F, 1.0F), &windowBrush);
+				Inkeys::UI::UI3::StrokeDebugFrames(context.Get(), damageBrush.Get(), debugFrame,
+					windowBrush.Get(), Inkeys::UI::UI3::ResolveDebugBoundaryRect(windowTarget));
 			}
 			transaction.FinishDrawCommands();
 			drawTimer.Stop();
@@ -3820,6 +3807,7 @@ namespace Inkeys::UI::PageControl
 		// 共享光源和命中使用屏幕坐标；层树中的块始终是白板客户坐标。
 		OffsetRect(&body, clientOrigin.x, clientOrigin.y);
 		if (!item.scene.SetBounds(body, scale)) return {};
+		item.scene.SetSharedLightingDomain(Inkeys::UI::UI3::LightingDomain::Whiteboard);
 		item.scene.SetSharedLightingSubscribed(static_cast<bool>(impl_->lighting));
 		item.scene.SetFontTargetScale(scale);
 		item.scene.SetLoadingIndicatorVisible(true);
@@ -3854,7 +3842,12 @@ namespace Inkeys::UI::PageControl
 
 	void WhiteboardPages::DrawEnded(unsigned side, HRESULT result)
 	{
-		impl_->sides[side].target.NotifyExternalEndDraw(result);
+		// S_FALSE：本批判定无需光栅，外部目标没有开始绘制。
+		if (result != S_FALSE) impl_->sides[side].target.NotifyExternalEndDraw(result);
+	}
+	RECT WhiteboardPages::PendingDamage(unsigned side) const
+	{
+		return impl_->sides[side].scene.PendingDamage();
 	}
 	void WhiteboardPages::Accept(unsigned side)
 	{
@@ -5268,6 +5261,22 @@ Check(loading.loadState==Inkeys::UI::Bar::BarPageLoadState::Loading&&loading.sta
 			light.cursorScreenX=205;light.cursorScreenY=120;Inkeys::UI::UI3::PublishSharedLighting(light);Check(wakes>0,"cursor entering a committed border wakes it");wakes=0;
 			light.cursorScreenX=-9000;light.cursorScreenY=-9000;Inkeys::UI::UI3::PublishSharedLighting(light);Check(wakes>0,"cursor leaving wakes the previous lit border");wakes=0;
 			light.cursorScreenX=-8990;Inkeys::UI::UI3::PublishSharedLighting(light);Check(wakes==0,"subsequent far cursor movement remains idle");
+			{
+				// 光照域：白板域的发布不唤醒桌面域订阅者，也不改变桌面域的读值。
+				const auto desktopBefore=Inkeys::UI::UI3::ReadSharedLighting().revision;
+				auto board=light;board.cursorScreenX=205;board.cursorScreenY=120;
+				Inkeys::UI::UI3::PublishSharedLighting(board,Inkeys::UI::UI3::LightingDomain::Whiteboard);
+				Check(wakes==0&&Inkeys::UI::UI3::ReadSharedLighting().revision==desktopBefore,"whiteboard lighting does not wake or change the desktop domain");
+				Inkeys::UI::UI3::PublishSharedLighting({},Inkeys::UI::UI3::LightingDomain::Whiteboard);
+			}
+			{
+				// 落笔抑制：落笔熄灭；不在表面上时进入表面才恢复；落笔时已在表面上须先离开再进入。
+				Inkeys::UI::UI3::PointLightContactGate gate;
+				bool ok=gate.Sample(false)&&gate.Sample(true);
+				gate.ContactStarted(false);ok=ok&&!gate.Sample(false)&&gate.Sample(true)&&gate.Sample(false);
+				gate.ContactStarted(true);ok=ok&&!gate.Sample(true)&&!gate.Sample(false)&&gate.Sample(true);
+				Check(ok,"point light contact gate matches the desktop suspend rule");
+			}
 			light.primaryVisible=true;light.primaryScreenX=300;light.primaryScreenY=180;light.primaryRadiusPixels=80;
 			light.cursorScreenX=240;light.cursorScreenY=150;Inkeys::UI::UI3::PublishSharedLighting(light);
 			const auto sameFrame=origin+22s;(void)surface.Advance(sameFrame);

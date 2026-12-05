@@ -184,6 +184,9 @@ public:
 		GetMonitorInfoW(MonitorFromPoint(center,MONITOR_DEFAULTTONEAREST),&monitor);
 		const RECT bar = BarObstacleOnScreen(presenter_);
 		if (presenter_.Target().kind == TargetPresentationKind::OpaqueWindow) stagedWhiteboardBar_ = bar;
+		// 白板窗口内的编辑器取白板主栏发布的光源，桌面取桌面主栏。
+		content_.SetLightingDomain(presenter_.Target().kind == TargetPresentationKind::OpaqueWindow
+			? Inkeys::UI::UI3::LightingDomain::Whiteboard : Inkeys::UI::UI3::LightingDomain::Desktop);
 		content_.Configure(snapshot,monitor.rcWork,bar);
 		DrawingCursorSample mouse;
 		// 白板由层树决定悬停归属，避免主栏盖住形状时仍点亮下层。
