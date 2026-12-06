@@ -944,6 +944,8 @@
 	<ClCompile Include="Inkeys\UI\Wheel\Wheel.Picker.cppm" />
 	<ClCompile Include="Inkeys\UI\Timer\Timer.Model.cppm" />
 	<ClCompile Include="Inkeys\UI\Timer\Timer.Layout.cppm" />
+	<ClCompile Include="Inkeys\UI\Timer\Timer.Surface.cppm" />
+	<ClCompile Include="Inkeys\UI\Timer\Timer.Scene.cppm" />
 	<ClCompile Include="Inkeys\Startup\Startup.Progress.cppm" />
 	<ClCompile Include="Inkeys\Startup\Startup.Progress.cpp" />
 	<ClCompile Include="Inkeys\UI\StartupPreview\StartupPreview.State.cppm" />
