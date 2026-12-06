@@ -59,3 +59,6 @@
 /.trellis/tasks/archive/**/validation/before-bin/
 /.trellis/tasks/archive/**/validation/after-bin/
 /.trellis/tasks/archive/**/validation/**/source-before/
+
+# 工作记忆目录不入库
+.dsh/memory/
