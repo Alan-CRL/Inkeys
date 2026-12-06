@@ -175,7 +175,9 @@ export namespace Inkeys::UI::Wheel
 		[[nodiscard]] bool Step(int deltaItems, bool animate = true) noexcept
 		{
 			if (deltaItems == 0) return false;
-			const double base = animate && !dragging_ ? spring_.position
+			// 连发时以目标为基准：否则第二格还在弹簧中途，spring_.position 几乎没动，
+			// 连续滚三格只会走一格（滚轮吞步）。
+			const double base = animate && !dragging_ && IsSettled() ? spring_.position
 				: static_cast<double>(target_);
 			const double next = std::clamp(base + static_cast<double>(deltaItems),
 				0.0, static_cast<double>(maxValue_));
