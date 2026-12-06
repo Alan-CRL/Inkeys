@@ -683,23 +683,30 @@ void DrawStage(Frame& frame, Canvas& g, const Palette& palette, double widthDip,
 	double heightDip, double deviceScale, double ease, double fromX, double fromY)
 {
 	auto* ctx = g.Context();
-	// 自带的变换：DIP → 像素靠 deviceScale，卡片再加一层 k。别继承外面的，Render 那条路
+	// 自带的变换：DIP → 像素靠 deviceScale，内容再加一层 k。别继承外面的，Render 那条路
 	// 只设了一个 DIP→像素，而这里的成对缩放/平移必须一次算对，否则卡片偏到左上角。
 	const float s = static_cast<float>(deviceScale);
 	ctx->SetTransform(D2D1::Matrix3x2F::Scale(s, s));
 	// 纯色底：深色端 #0C0C0C、浅色端 #E2E2E2（跟非合成路径那块底同一个值）。
 	// 不能用 surface——卡片自己就是那个色，铺满之后卡片整个消失，只剩一圈投影。
-	// 底色 alpha 跟着 ease 走：ease=0 那一帧整屏还是桌面（透明），卡片才能"接着原位
-	// 长大"，而不是先闪一整块纯色再把卡片飞出来。
+	// 底色 alpha 跟着 ease 走：ease=0 那一帧整屏还是桌面（透明），内容才能"接着原位
+	// 长大"，而不是先闪一整块纯色再飞出来。
 	auto bg = palette.backdrop;
 	bg.a = static_cast<float>(ease);
 	g.FillRect(D2D1::RectF(0.0f, 0.0f, static_cast<float>(widthDip),
 		static_cast<float>(heightDip)), bg);
 
+	// 全屏不是"卡片单独飞"：面板就在原地一边收成卡片（DrawPanel 那条 morph），一边
+	// 整体放大到 k、中心走到屏心。两件事同一帧推进，高度从 382 单调收到 220，
+	// 不会先缩成一张小卡再弹起来，也不会出现"先收再放"的停顿。
+	const auto panel = L::ComputePanel().surface;
 	const auto card = L::ComputeCard().surface;
-	// 卡片占屏宽 52%：1440 宽下是 396→749 DIP，大得够远看；窄屏收着点，别顶到边。
-	// 放大倍数和中心都按 ease 插值：ease=0 时 k=1、中心=进全屏前那张卡片的位置，
-	// 这一帧跟面板路径画出来的卡片严丝合缝，眼睛看不出换过窗口；ease=1 就是老的定态。
+	const L::Box cardBox{ panel.x + (panel.w - card.w) / 2.0,
+		panel.y + (panel.h - card.h) / 2.0, card.w, card.h };
+	const L::Box morph = LerpBox(panel, cardBox, SmoothStep(std::clamp(frame.card, 0.0, 1.0)));
+	// 内容占屏宽 52%：1440 宽下是 396→749 DIP，大得够远看；窄屏收着点，别顶到边。
+	// 放大倍数和中心都按 ease 插值：ease=0 时 k=1、中心=进全屏前那一眼的位置，
+	// 这一帧跟面板路径画出来的东西严丝合缝，眼睛看不出换过窗口；ease=1 就是定态。
 	const double targetScale = std::clamp(widthDip * 0.52 / card.w, 1.3, 2.4);
 	const double k = 1.0 + (targetScale - 1.0) * ease;
 	const double centerX = fromX + (widthDip * 0.5 - fromX) * ease;
@@ -708,9 +715,9 @@ void DrawStage(Frame& frame, Canvas& g, const Palette& palette, double widthDip,
 		D2D1::Matrix3x2F::Scale(static_cast<float>(k * deviceScale),
 			static_cast<float>(k * deviceScale))
 		* D2D1::Matrix3x2F::Translation(
-			static_cast<float>((centerX - card.CenterX() * k) * deviceScale),
-			static_cast<float>((centerY - card.CenterY() * k) * deviceScale)));
-	DrawCard(frame, g, palette);
+			static_cast<float>((centerX - morph.CenterX() * k) * deviceScale),
+			static_cast<float>((centerY - morph.CenterY() * k) * deviceScale)));
+	detail::DrawPanel(frame, g, palette);
 	ctx->SetTransform(D2D1::IdentityMatrix());
 }
 
