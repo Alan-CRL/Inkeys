@@ -39,9 +39,8 @@ namespace Inkeys::UI::Timer
 	};
 
 	// 圆角超椭圆路径。UI3 面板/chip/列底纹都是"小圆角 + 超椭圆指数"，
-	// 不能沿用 Inkeys::UI::CreateSuperellipsePath（它把半径写死成 min(w,h)/2）。
-	// TODO(render): 在 Inkeys.UI.Render 里补一个带 cornerRadius 参数的实现，
-	//               并缓存到 (w,h,n,r) 键上；禁止每帧新建路径几何。
+	// 用 Inkeys::UI::CreateSuperellipsePath 那个带 cornerRadius 的重载（半径不再写死成 min(w,h)/2）。
+	// TODO(render): 路径要缓存到 (w,h,n,r) 键上；禁止每帧新建路径几何。
 	struct SuperellipseSpec
 	{
 		double widthDip = 0.0;
