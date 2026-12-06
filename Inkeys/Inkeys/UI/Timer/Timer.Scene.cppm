@@ -355,6 +355,8 @@ void DrawPanel(Frame& frame, Canvas& g, const Palette& palette)
 		panel.y + (panel.h - cardLayout.surface.h) / 2.0,
 		cardLayout.surface.w, cardLayout.surface.h };
 	const L::Box surface = LerpBox(panel, cardBox, eased);
+	// 面板件压缩用：进来时的变换（DIP→像素那层），做完内容要还回去。
+	D2D1_MATRIX_3X2_F prior{};
 
 	// 真投影：窗现在是透明的，投影只能自己画在留白里。10 层递增外扩 + 递减 alpha，
 	// 效果等价一次高斯模糊——以前那层"更暗的圆角矩形"在不透明窗口里还能糊弄，
@@ -421,15 +423,26 @@ void DrawPanel(Frame& frame, Canvas& g, const Palette& palette)
 		}
 	}
 
-	// 收起过渡：面板件裁在当前这块表面里淡出，卡片内容随后淡入。
+	// 收起过渡：面板件跟着表面整块压扁、淡出，卡片内容随后淡入。
 	if (eased < 0.999)
 	{
+		// 只裁不缩就是一幕"拉帘子"：标题、×、底部按钮在半路上被切掉半截。这里按
+		// 表面盒子的比例把面板件整块缩放，内容跟着一起缩，谁都切不着。缩放比在内容
+		// 淡净（30%）之前就到 0.9 以上，压扁本身几乎看不见。
+		const double sx = surface.w / panel.w;
+		const double sy = surface.h / panel.h;
+		ctx->GetTransform(&prior);
+		ctx->SetTransform(D2D1::Matrix3x2F::Scale(static_cast<float>(sx),
+			static_cast<float>(sy))
+			* D2D1::Matrix3x2F::Translation(
+				static_cast<float>(surface.x - panel.x * sx),
+				static_cast<float>(surface.y - panel.y * sy)) * prior);
 		ctx->PushAxisAlignedClip(D2D1::RectF(static_cast<float>(surface.x),
 			static_cast<float>(surface.y), static_cast<float>(surface.Right()),
 			static_cast<float>(surface.Bottom())), D2D1_ANTIALIAS_MODE_ALIASED);
-		// 面板件在前 40% 就淡干净，别和随之淡入的卡片数字糊在一起；
-		// 两种内容叠图比"慢一点淡出"难看十倍。
-		g.fade = 1.0 - std::clamp(eased * 1.9, 0.0, 1.0);
+		// 面板件在 30% 就淡干净：表面这时候已经裁掉一大截，慢一点淡就是一幕"拉帘子"，
+		// 而且会和随后进场的卡片数字糊成两套数字。
+		g.fade = 1.0 - std::clamp(eased * 3.4, 0.0, 1.0);
 
 	// 标题
 	g.DrawText(L"计时器", layout.title, 15.0, 600, palette.text);
@@ -575,9 +588,12 @@ void DrawPanel(Frame& frame, Canvas& g, const Palette& palette)
 		// 三角/暂停条：用两条竖直圆角矩形表达暂停，播放时用四边形
 		ComPtr<ID2D1SolidColorBrush> brush;
 		// 主色圆上的图标：深色主题用近黑，浅色主题用白，否则对比不足。
-		const auto inkColor = frame.lightWeight > 0.5
+		// 这颗图标直接走 FillGeometry（不经 Canvas 那层 fade），透明度得自己乘，
+		// 否则收起过渡里圆淡没了、三角还挂在那儿。
+		auto inkColor = frame.lightWeight > 0.5
 			? ToColor(BarThemeMaterial::Rgb(255, 255, 255))
 			: ToColor(BarThemeMaterial::Rgb(16, 16, 16));
+		inkColor.a *= static_cast<float>(g.fade);
 		if (SUCCEEDED(ctx->CreateSolidColorBrush(inkColor, brush.GetAddressOf())))
 		{
 			if (frame.model->IsRunning())
@@ -662,13 +678,15 @@ void DrawPanel(Frame& frame, Canvas& g, const Palette& palette)
 	}
 	g.fade = 1.0;
 	ctx->PopAxisAlignedClip();
+	ctx->SetTransform(prior);
 	}
 
 	// 收起态内容：和面板共用同一块正在变形的表面，所以这里只画数字。
 	if (eased > 0.001)
 	{
-		// 数字在中后段才进场：先看见盒子收拢，再看见数字落定，别两套数字叠着走
-		g.fade = std::clamp((eased - 0.40) / 0.42, 0.0, 1.0);
+		// 数字接在面板件彻底淡净之后进场（0.30 起、0.70 落定）：先看见盒子变形，
+		// 再看见数字落定，中间不留任何一帧同时画着两套数字。
+		g.fade = std::clamp((eased - 0.30) / 0.40, 0.0, 1.0);
 		DrawCardContent(frame, g, palette, cardBox.x, cardBox.y);
 		g.fade = 1.0;
 	}
