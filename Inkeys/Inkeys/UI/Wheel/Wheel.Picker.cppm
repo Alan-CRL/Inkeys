@@ -1,0 +1,367 @@
+module;
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdint>
+#include <optional>
+
+export module Inkeys.UI.Wheel.Picker;
+
+// 数字滚轮选择器：纯逻辑 + 布局，不含 D2D/DWrite 依赖。
+// 宿主只要拿到 Slots() 的槽描述就能画：值、DIP 偏移、字号、字重、透明度。
+// 与主栏同一套手感常数，来历见 Bar.BottomDock.h:21-26 与 :1809 AdvanceBarBottomDockSpring。
+export namespace Inkeys::UI::Wheel
+{
+	// ---- 尺寸（DIP） ----
+	inline constexpr double ItemHeightDip = 50.0;          // 一格
+	inline constexpr int VisibleRows = 3;                  // 三行可见
+	inline constexpr double ViewportHeightDip = ItemHeightDip * VisibleRows; // 150
+	inline constexpr double EdgeFadeDip = 13.0;            // 上下两端渐隐高度
+	inline constexpr double CenterFontSizeDip = 44.0;
+	inline constexpr int CenterFontWeight = 600;
+	inline constexpr double AdjacentFontSizeDip = 36.0;
+	inline constexpr int AdjacentFontWeight = 500;
+	inline constexpr double AdjacentOpacity = 0.42;
+	inline constexpr double CenterLetterSpacingDip = -1.0;
+	// 槽数固定 5：三行可见 + 上下各一格预备，滑动时不出现空洞，也不逐值建元素。
+	inline constexpr int SlotsPerColumn = 5;
+
+	// ---- 交互 ----
+	inline constexpr double DragProjectionSeconds = 0.10;  // 松手投射
+	inline constexpr int MaxProjectedItems = 5;            // 最多投射 5 格
+	inline constexpr double TypingWindowSeconds = 1.5;     // 数字直输窗口
+	inline constexpr double WheelNotchItems = 1.0;         // 滚轮一格
+	inline constexpr double WheelPageItems = 10.0;         // Ctrl / PageUp 十格
+
+	// ---- 弹簧：与 BarBottomDock 完全同常数 ----
+	inline constexpr double SpringOmega = 18.0;
+	inline constexpr double SpringDampingRatio = 0.72;
+	inline constexpr double SpringMaxDtSeconds = 0.032;
+	inline constexpr double SpringStepSeconds = 1.0 / 120.0;
+	// 落位判据从 DIP 换成"格"：1 格 = 50 DIP，故 0.15 DIP -> 0.003 格、4 DIP/s -> 0.08 格/s。
+	inline constexpr double SettleDistanceItems = 0.15 / ItemHeightDip;
+	inline constexpr double SettleVelocityItemsPerSecond = 4.0 / ItemHeightDip;
+
+	struct SpringState
+	{
+		double position = 0.0;              // 单位：格
+		double velocity = 0.0;              // 单位：格/秒
+	};
+
+	struct SpringResult
+	{
+		double position = 0.0;
+		double velocity = 0.0;
+		bool active = false;
+	};
+
+	// 半隐式欧拉 + 1/120 定步；公式与 AdvanceBarBottomDockSpring 一致，
+	// 只把 ±24 DIP 的可视限位换成列的目标夹取（见 Column::EndDrag）。
+	[[nodiscard]] inline SpringResult AdvanceSpring(SpringState& state,
+		double targetItems, double dtSeconds, bool animationsEnabled) noexcept
+	{
+		if (!std::isfinite(targetItems)) targetItems = 0.0;
+		if (!std::isfinite(state.position)) state.position = targetItems;
+		if (!std::isfinite(state.velocity)) state.velocity = 0.0;
+		if (!animationsEnabled)
+		{
+			state.position = targetItems;
+			state.velocity = 0.0;
+			return { state.position, state.velocity, false };
+		}
+
+		double remaining = std::clamp(std::isfinite(dtSeconds) ? dtSeconds : 0.0,
+			0.0, SpringMaxDtSeconds);
+		while (remaining > 0.0)
+		{
+			const double step = (std::min)(remaining, SpringStepSeconds);
+			const double acceleration = SpringOmega * SpringOmega * (targetItems - state.position)
+				- 2.0 * SpringDampingRatio * SpringOmega * state.velocity;
+			state.velocity += acceleration * step;
+			state.position += state.velocity * step;
+			remaining -= step;
+		}
+
+		const bool settled = std::abs(state.position - targetItems) <= SettleDistanceItems
+			&& std::abs(state.velocity) <= SettleVelocityItemsPerSecond;
+		if (settled)
+		{
+			state.position = targetItems;
+			state.velocity = 0.0;
+		}
+		return { state.position, state.velocity, !settled };
+	}
+
+	[[nodiscard]] inline double PositionToDip(double positionItems) noexcept
+	{
+		return positionItems * ItemHeightDip;
+	}
+
+	// 视觉环绕：位置可以跑出 [0,max]，取模回落；目标永远夹在 [0,max]，列间不自动进位。
+	[[nodiscard]] inline int WrapValue(long long index, int span) noexcept
+	{
+		if (span <= 0) return 0;
+		long long m = index % span;
+		if (m < 0) m += span;
+		return static_cast<int>(m);
+	}
+
+	struct SlotView
+	{
+		int value = 0;             // 该槽应显示的数字（已环绕）
+		double offsetDip = 0.0;    // 相对视口中心的竖直偏移
+		double fontSizeDip = AdjacentFontSizeDip;
+		int fontWeight = AdjacentFontWeight;
+		double opacity = 0.0;      // 0 = 视口外或两端渐隐到底
+		bool center = false;       // 正中一行：可加 letter-spacing 并作为"当前值"
+	};
+
+	struct AdvanceResult
+	{
+		bool changed = false;              // 有任何槽需要重画
+		bool active = false;               // 还需要下一帧（静态时必须是 false）
+		std::optional<int> committed;       // 本次落位提交的值；宿主据此发 onChanged
+	};
+
+	class Column
+	{
+	public:
+		void Initialization(int maxValueT, int valueT = 0) noexcept
+		{
+			maxValue_ = (std::max)(0, maxValueT);
+			value_ = target_ = std::clamp(valueT, 0, maxValue_);
+			spring_ = { static_cast<double>(target_), 0.0 };
+			dragging_ = false;
+			typedDigits_ = 0;
+			typedDeadline_ = 0.0;
+		}
+
+		void SetMaxValue(int maxValueT) noexcept
+		{
+			maxValue_ = (std::max)(0, maxValueT);
+			value_ = std::clamp(value_, 0, maxValue_);
+			target_ = std::clamp(target_, 0, maxValue_);
+			spring_.position = std::clamp(spring_.position,
+				-static_cast<double>(maxValue_), static_cast<double>(maxValue_));
+		}
+
+		[[nodiscard]] int Value() const noexcept { return value_; }
+		[[nodiscard]] int Target() const noexcept { return target_; }
+		[[nodiscard]] int MaxValue() const noexcept { return maxValue_; }
+		[[nodiscard]] double PositionItems() const noexcept { return spring_.position; }
+		[[nodiscard]] bool Dragging() const noexcept { return dragging_; }
+
+		[[nodiscard]] bool IsSettled() const noexcept
+		{
+			return std::abs(spring_.position - static_cast<double>(target_)) <= SettleDistanceItems
+				&& std::abs(spring_.velocity) <= SettleVelocityItemsPerSecond;
+		}
+
+		// 外部赋值（点预设、重置、读秒）：animate=false 时直接落位，首帧不弹。
+		[[nodiscard]] bool SetValue(int valueT, bool animate = false) noexcept
+		{
+			const int clamped = std::clamp(valueT, 0, maxValue_);
+			const bool changed = clamped != value_ || clamped != target_;
+			value_ = target_ = clamped;
+			if (!animate)
+			{
+				spring_ = { static_cast<double>(clamped), 0.0 };
+			}
+			return changed;
+		}
+
+		// 点击上下半格 / 滚轮 / 方向键：一次一格，可连发。
+		[[nodiscard]] bool Step(int deltaItems, bool animate = true) noexcept
+		{
+			if (deltaItems == 0) return false;
+			const double base = animate && !dragging_ ? spring_.position
+				: static_cast<double>(target_);
+			const double next = std::clamp(base + static_cast<double>(deltaItems),
+				0.0, static_cast<double>(maxValue_));
+			const int nextTarget = static_cast<int>(std::lround(next));
+			if (nextTarget == target_) return false;
+			target_ = nextTarget;
+			if (!animate)
+			{
+				spring_ = { next, 0.0 };
+				value_ = nextTarget;
+			}
+			return true;
+		}
+
+		void BeginDrag(double pointerYDip, double nowSeconds) noexcept
+		{
+			dragging_ = true;
+			dragStartPointerDip_ = pointerYDip;
+			dragStartPosition_ = spring_.position;
+			lastPointerDip_ = pointerYDip;
+			lastSampleSeconds_ = nowSeconds;
+			spring_.velocity = 0.0;
+		}
+
+		// 1:1 跟手：控件位移 = 指针位移，不缩放、不加惯性（惯性只在松手投射里体现）。
+		[[nodiscard]] bool DragTo(double pointerYDip, double nowSeconds) noexcept
+		{
+			if (!dragging_) return false;
+			// 指针上移（y 减小）数值变大：内容是跟手的，不是反向滚动。
+			const double next = dragStartPosition_
+				- (pointerYDip - dragStartPointerDip_) / ItemHeightDip;
+			// 采样速度：一格/秒为单位，低于 16 ms 的采样直接丢弃，避免抖动放大。
+			const double dtSample = nowSeconds - lastSampleSeconds_;
+			if (dtSample >= 0.016)
+			{
+				// 与 position 同轴：指针上移产生正速度。
+				const double instant =
+					(lastPointerDip_ - pointerYDip) / ItemHeightDip / dtSample;
+				// 一阶低通，0.35 权重；松手投射只用这个速度，不做二阶外推。
+				spring_.velocity += (instant - spring_.velocity) * 0.35;
+				lastPointerDip_ = pointerYDip;
+				lastSampleSeconds_ = nowSeconds;
+			}
+			if (next == spring_.position) return false;
+			spring_.position = next;
+			return true;
+		}
+
+		// 松手：投射 0.10 s，最多 5 格，四舍五入吸附，目标夹在 [0,max]。
+		[[nodiscard]] bool EndDrag(bool animate = true) noexcept
+		{
+			if (!dragging_) return false;
+			dragging_ = false;
+			const double projected = spring_.position
+				+ std::clamp(spring_.velocity * DragProjectionSeconds,
+					-static_cast<double>(MaxProjectedItems),
+					static_cast<double>(MaxProjectedItems));
+			const int nextTarget = std::clamp(
+				static_cast<int>(std::lround(projected)), 0, maxValue_);
+			const bool changed = nextTarget != target_;
+			target_ = nextTarget;
+			if (!animate)
+			{
+				spring_ = { static_cast<double>(target_), 0.0 };
+				value_ = target_;
+			}
+			return changed;
+		}
+
+		void CancelDrag() noexcept
+		{
+			if (!dragging_) return;
+			dragging_ = false;
+			target_ = std::clamp(static_cast<int>(std::lround(spring_.position)), 0, maxValue_);
+		}
+
+		// 每帧调用。静态时返回 active=false，宿主不得为此排帧。
+		[[nodiscard]] AdvanceResult Advance(double dtSeconds, bool animationsEnabled) noexcept
+		{
+			AdvanceResult result;
+			if (dragging_)
+			{
+				// 拖拽期间位置由指针驱动，但速度要留给松手投射用。
+				result.active = true;
+				return result;
+			}
+
+			const double before = spring_.position;
+			const auto spring = AdvanceSpring(spring_, static_cast<double>(target_),
+				dtSeconds, animationsEnabled);
+			result.changed = spring.position != before;
+			result.active = spring.active;
+			if (!spring.active && value_ != target_)
+			{
+				value_ = target_;
+				result.committed = value_;
+				result.changed = true;
+			}
+			return result;
+		}
+
+		// 渲染用的 5 个槽。位置连续，槽值环绕。
+		[[nodiscard]] std::array<SlotView, SlotsPerColumn> Slots() const noexcept
+		{
+			std::array<SlotView, SlotsPerColumn> slots{};
+			const double base = std::floor(spring_.position);
+			const int span = maxValue_ + 1;
+			for (int i = 0; i < SlotsPerColumn; ++i)
+			{
+				const int k = i - 2; // -2..+2，围绕 floor(position)
+				const long long index = static_cast<long long>(base) + k;
+				const double offsetDip = (static_cast<double>(index) - spring_.position)
+					* ItemHeightDip;
+				// d：离中心的格数（0 = 正中，1 = 相邻，2 = 视口外）。
+				const double d = std::abs(offsetDip) / ItemHeightDip;
+				const double ease = std::clamp(d, 0.0, 1.0);
+				const double smooth = ease * ease * (3.0 - 2.0 * ease); // smoothstep
+				SlotView& slot = slots[static_cast<std::size_t>(i)];
+				slot.value = WrapValue(index, span);
+				slot.offsetDip = offsetDip;
+				slot.fontSizeDip = CenterFontSizeDip
+					+ (AdjacentFontSizeDip - CenterFontSizeDip) * smooth;
+				slot.fontWeight = d < 0.5 ? CenterFontWeight : AdjacentFontWeight;
+				slot.center = d < 0.5;
+				// 基础透明度 1 -> AdjacentOpacity 按 d 线性衰减，再乘边缘淡出（半视口之外一格内归零）。
+				const double baseOpacity = 1.0 + (AdjacentOpacity - 1.0) * std::clamp(d, 0.0, 1.0);
+				const double halfRows = (VisibleRows - 1) / 2.0; // 1.0
+				const double edge = std::clamp(halfRows + 1.0 - d, 0.0, 1.0);
+				slot.opacity = baseOpacity * edge;
+			}
+			return slots;
+		}
+
+		// 命中分区：-1 上半 = 减一格，+1 下半 = 加一格，0 = 中心行（用于点开直输）。
+		[[nodiscard]] int HitZone(double pointerYDip) const noexcept
+		{
+			const double local = pointerYDip - ViewportHeightDip / 2.0;
+			if (local < -ItemHeightDip / 6.0) return -1;
+			if (local > ItemHeightDip / 6.0) return 1;
+			return 0;
+		}
+
+		// 数字直输：窗口内累积两位，越界按位截断。
+		[[nodiscard]] bool TypeDigit(int digit, double nowSeconds) noexcept
+		{
+			if (digit < 0 || digit > 9) return false;
+			if (nowSeconds > typedDeadline_) typedDigits_ = 0;
+			typedDigits_ = typedDigits_ * 10 + digit;
+			typedDeadline_ = nowSeconds + TypingWindowSeconds;
+			if (typedDigits_ > maxValue_ || typedDigits_ > 99)
+			{
+				// 两位都越界时只看个位，模拟"重新输入"。
+				typedDigits_ = digit;
+				if (typedDigits_ > maxValue_) typedDigits_ = std::min(digit, maxValue_);
+			}
+			return SetValue(typedDigits_, false);
+		}
+
+	private:
+		int maxValue_ = 0;
+		int value_ = 0;   // 已提交（对外可见）的值
+		int target_ = 0;  // 弹簧目标
+		SpringState spring_{};
+		bool dragging_ = false;
+		double dragStartPointerDip_ = 0.0;
+		double dragStartPosition_ = 0.0;
+		double lastPointerDip_ = 0.0;
+		double lastSampleSeconds_ = 0.0;
+		int typedDigits_ = 0;
+		double typedDeadline_ = 0.0;
+	};
+
+	// 三列组合成一个总秒数，并把总秒数拆回三列（供预设/重置使用）。
+	[[nodiscard]] inline int ComposeSeconds(int hours, int minutes, int seconds) noexcept
+	{
+		hours = std::clamp(hours, 0, 99);
+		minutes = std::clamp(minutes, 0, 59);
+		seconds = std::clamp(seconds, 0, 59);
+		return hours * 3600 + minutes * 60 + seconds;
+	}
+
+	inline void DecomposeSeconds(int totalSeconds, int& hours, int& minutes, int& seconds) noexcept
+	{
+		totalSeconds = std::clamp(totalSeconds, 0, 99 * 3600 + 59 * 60 + 59);
+		hours = totalSeconds / 3600;
+		minutes = (totalSeconds / 60) % 60;
+		seconds = totalSeconds % 60;
+	}
+}

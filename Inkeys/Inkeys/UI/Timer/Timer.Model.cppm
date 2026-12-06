@@ -1,0 +1,363 @@
+module;
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdint>
+#include <optional>
+
+export module Inkeys.UI.Timer.Model;
+
+// 计时器状态机：只管"多少秒、什么状态、什么时候收起"，不碰绘制、不碰窗口。
+// 时间基准由宿主传入（steady_clock 秒），模块内不做任何时钟调用，便于无窗口测试。
+export namespace Inkeys::UI::Timer
+{
+	enum class SegmentKind : std::uint8_t
+	{
+		Countdown, // 倒计时
+		Stopwatch, // 正计时
+		Clock,     // 时间（当日时分秒）
+		Count,
+	};
+
+	enum class RunState : std::uint8_t
+	{
+		Setup,     // 设置态：滚轮可用
+		Running,
+		Paused,
+		Ringing,   // 倒计时归零响铃
+		Finished,  // 正计时被停或时钟态
+		Count,
+	};
+
+	enum class CollapseState : std::uint8_t
+	{
+		Expanded,   // 面板
+		Collapsing, // 正在收
+		Collapsed,  // 三块数字卡
+		Expanding,
+		Count,
+	};
+
+	// 与易教学同一组预设文案；默认 5 分钟是刻意偏离（课堂最常用，且能让 chip 展示选中态）。
+	inline constexpr std::array<int, 5> PresetMinutes{ 3, 5, 15, 30, 60 };
+	inline constexpr int DefaultPresetIndex = 1;
+
+	inline constexpr int MaxHours = 99;
+	inline constexpr int MaxSeconds = MaxHours * 3600 + 59 * 60 + 59;
+
+	// 静置多久自动收起。易教学的实测值没拿到（窗口状态在重开 App 后复位），
+	// 6 s 是按"老师写板书时不希望面板一直挡着、抬笔就能点开"定的，待现场标定。
+	inline constexpr double IdleCollapseDelaySeconds = 6.0;
+	// 响铃无人处理时的自动降级，避免课堂里无限响。
+	inline constexpr double RingDegradeSeconds = 90.0;
+	// 收起/展开的形态切换时长（弹簧落位约 350 ms，这里给的是内容淡出窗口）。
+	inline constexpr double CollapseContentFadeSeconds = 0.090;
+
+	// 每帧结果：宿主据此决定要不要重画、要不要排下一帧。
+	struct TickResult
+	{
+		bool changed = false;      // 显示内容变了（秒数、状态、收起进度）
+		bool active = false;       // 还需要下一帧
+		bool ringStarted = false;  // 刚归零，需要响铃
+		bool ringDegraded = false; // 响铃超时自动停
+		bool collapsed = false;    // 收起动作刚刚完成
+		bool expanded = false;     // 展开动作刚刚完成
+	};
+
+	[[nodiscard]] constexpr int ClampTotalSeconds(int seconds) noexcept
+	{
+		return std::clamp(seconds, 0, MaxSeconds);
+	}
+
+	// HH:MM:SS，固定 8 字符，供 DWrite 直接排版（不做逐帧字符串拼接以外的事）。
+	inline void FormatSeconds(int seconds, wchar_t (&out)[9]) noexcept
+	{
+		seconds = ClampTotalSeconds(seconds);
+		const int hours = seconds / 3600;
+		const int minutes = (seconds / 60) % 60;
+		const int rest = seconds % 60;
+		out[0] = static_cast<wchar_t>(L'0' + hours / 10);
+		out[1] = static_cast<wchar_t>(L'0' + hours % 10);
+		out[2] = L':';
+		out[3] = static_cast<wchar_t>(L'0' + minutes / 10);
+		out[4] = static_cast<wchar_t>(L'0' + minutes % 10);
+		out[5] = L':';
+		out[6] = static_cast<wchar_t>(L'0' + rest / 10);
+		out[7] = static_cast<wchar_t>(L'0' + rest % 10);
+		out[8] = L'\0';
+	}
+
+	class Model
+	{
+	public:
+		void Initialization() noexcept
+		{
+			segment_ = SegmentKind::Countdown;
+			state_ = RunState::Setup;
+			collapse_ = CollapseState::Expanded;
+			presetIndex_ = DefaultPresetIndex;
+			totalSeconds_ = PresetMinutes[DefaultPresetIndex] * 60;
+			elapsedAnchorSeconds_ = 0.0;
+			elapsedBeforeAnchorSeconds_ = 0.0;
+			clockSeconds_ = 0;
+			lastActivitySeconds_ = 0.0;
+			ringStartedSeconds_ = 0.0;
+			collapseProgress_ = 0.0;
+		}
+
+		// ---- 读取 ----
+		[[nodiscard]] SegmentKind Segment() const noexcept { return segment_; }
+		[[nodiscard]] RunState State() const noexcept { return state_; }
+		[[nodiscard]] CollapseState Collapse() const noexcept { return collapse_; }
+		[[nodiscard]] int PresetIndex() const noexcept { return presetIndex_; }
+		[[nodiscard]] int TotalSeconds() const noexcept { return totalSeconds_; }
+		[[nodiscard]] double CollapseProgress() const noexcept { return collapseProgress_; }
+
+		[[nodiscard]] bool IsRunning() const noexcept
+		{
+			return state_ == RunState::Running;
+		}
+
+		// 当前应显示的总秒数（倒计时=剩余，正计时=已过，时钟=当日秒）。
+		[[nodiscard]] int DisplaySeconds() const noexcept
+		{
+			switch (segment_)
+			{
+			case SegmentKind::Countdown:
+			{
+				const int remain = totalSeconds_ - ElapsedSeconds();
+				return remain > 0 ? remain : 0;
+			}
+			case SegmentKind::Stopwatch:
+				return ElapsedSeconds();
+			case SegmentKind::Clock:
+				return clockSeconds_;
+			default:
+				return 0;
+			}
+		}
+
+		// 0..1，给贴底 2 px 进度线用；倒计时是"已走过"的比例。
+		[[nodiscard]] double Progress() const noexcept
+		{
+			if (segment_ == SegmentKind::Clock) return 0.0;
+			if (segment_ == SegmentKind::Countdown)
+			{
+				if (totalSeconds_ <= 0) return 0.0;
+				return std::clamp(1.0 - static_cast<double>(DisplaySeconds())
+					/ static_cast<double>(totalSeconds_), 0.0, 1.0);
+			}
+			// 正计时没有终点，用 60 分钟一圈做参考进度，仅用于视觉。
+			return std::clamp(static_cast<double>(ElapsedSeconds()) / 3600.0, 0.0, 1.0);
+		}
+
+		// ---- 设置 ----
+		[[nodiscard]] bool SetSegment(SegmentKind kind, double nowSeconds) noexcept
+		{
+			if (kind == segment_ || kind >= SegmentKind::Count)
+				return false;
+			segment_ = kind;
+			state_ = RunState::Setup;
+			elapsedAnchorSeconds_ = 0.0;
+			elapsedBeforeAnchorSeconds_ = 0.0;
+			NotifyActivity(nowSeconds);
+			return true;
+		}
+
+		[[nodiscard]] bool SetTotalSeconds(int seconds, double nowSeconds) noexcept
+		{
+			const int next = ClampTotalSeconds(seconds);
+			if (next == totalSeconds_) return false;
+			totalSeconds_ = next;
+			if (state_ != RunState::Setup) state_ = RunState::Setup;
+			elapsedAnchorSeconds_ = 0.0;
+			elapsedBeforeAnchorSeconds_ = 0.0;
+			presetIndex_ = MatchPreset(next);
+			NotifyActivity(nowSeconds);
+			return true;
+		}
+
+		// 点 chip：写时长并把 chip 标为选中；负数 = 无匹配（滚轮改出来的非预设值）。
+		[[nodiscard]] bool ApplyPreset(int index, double nowSeconds) noexcept
+		{
+			if (index < 0 || index >= static_cast<int>(PresetMinutes.size())) return false;
+			presetIndex_ = index;
+			return SetTotalSeconds(PresetMinutes[static_cast<std::size_t>(index)] * 60,
+				nowSeconds);
+		}
+
+		[[nodiscard]] static int MatchPreset(int totalSeconds) noexcept
+		{
+			for (int i = 0; i < static_cast<int>(PresetMinutes.size()); ++i)
+				if (PresetMinutes[static_cast<std::size_t>(i)] * 60 == totalSeconds) return i;
+			return -1;
+		}
+
+		void SetClockSeconds(int secondsOfDay) noexcept
+		{
+			clockSeconds_ = ((secondsOfDay % 86400) + 86400) % 86400;
+		}
+
+		// ---- 运行 ----
+		[[nodiscard]] bool Start(double nowSeconds) noexcept
+		{
+			if (state_ == RunState::Running) return false;
+			nowSeconds_ = nowSeconds;
+			elapsedAnchorSeconds_ = nowSeconds;
+			state_ = RunState::Running;
+			NotifyActivity(nowSeconds);
+			return true;
+		}
+
+		[[nodiscard]] bool Pause(double nowSeconds) noexcept
+		{
+			if (state_ != RunState::Running) return false;
+			nowSeconds_ = nowSeconds;
+			elapsedBeforeAnchorSeconds_ = ElapsedSeconds();
+			state_ = RunState::Paused;
+			NotifyActivity(nowSeconds);
+			return true;
+		}
+
+		[[nodiscard]] bool Toggle(double nowSeconds) noexcept
+		{
+			return state_ == RunState::Running ? Pause(nowSeconds) : Start(nowSeconds);
+		}
+
+		[[nodiscard]] bool Reset(double nowSeconds) noexcept
+		{
+			const bool wasActive = state_ != RunState::Setup;
+			state_ = RunState::Setup;
+			elapsedAnchorSeconds_ = 0.0;
+			elapsedBeforeAnchorSeconds_ = 0.0;
+			presetIndex_ = MatchPreset(totalSeconds_);
+			NotifyActivity(nowSeconds);
+			return wasActive;
+		}
+
+		// 响铃被确认（点任意键/点面板）。
+		[[nodiscard]] bool Acknowledge(double nowSeconds) noexcept
+		{
+			if (state_ != RunState::Ringing) return false;
+			state_ = RunState::Setup;
+			elapsedBeforeAnchorSeconds_ = 0.0;
+			elapsedAnchorSeconds_ = 0.0;
+			NotifyActivity(nowSeconds);
+			return true;
+		}
+
+		// ---- 每帧 ----
+		[[nodiscard]] TickResult Tick(double nowSeconds) noexcept
+		{
+			TickResult result;
+			nowSeconds_ = nowSeconds;
+			const int beforeDisplay = DisplaySeconds();
+			const RunState beforeState = state_;
+
+			if (state_ == RunState::Running)
+			{
+				const int elapsed = ElapsedSeconds();
+				if (segment_ == SegmentKind::Countdown && elapsed >= totalSeconds_)
+				{
+					elapsedBeforeAnchorSeconds_ = totalSeconds_;
+					state_ = RunState::Ringing;
+					ringStartedSeconds_ = nowSeconds;
+					result.ringStarted = true;
+				}
+				else if (segment_ == SegmentKind::Clock)
+				{
+					// 时钟态不累计，靠宿主 SetClockSeconds 推进。
+				}
+			}
+			else if (state_ == RunState::Ringing)
+			{
+				if (nowSeconds - ringStartedSeconds_ >= RingDegradeSeconds)
+				{
+					state_ = RunState::Finished;
+					result.ringDegraded = true;
+				}
+			}
+
+			result.changed = beforeDisplay != DisplaySeconds() || beforeState != state_;
+			// 运行中只需要整秒重画：靠 DisplaySeconds 变化驱动，静态不排帧。
+			result.active = state_ == RunState::Running || state_ == RunState::Ringing
+				|| collapse_ == CollapseState::Collapsing || collapse_ == CollapseState::Expanding;
+			return result;
+		}
+
+		// ---- 收起 / 展开 ----
+		// 任何指针或键盘活动都重置静置计时；收起只在 Setup/Paused/Finished 发生。
+		void NotifyActivity(double nowSeconds) noexcept
+		{
+			nowSeconds_ = nowSeconds;
+			lastActivitySeconds_ = nowSeconds;
+			if (collapse_ == CollapseState::Collapsed || collapse_ == CollapseState::Collapsing)
+				collapse_ = CollapseState::Expanding;
+		}
+
+		[[nodiscard]] TickResult AdvanceCollapse(double dtSeconds, double nowSeconds) noexcept
+		{
+			TickResult result;
+			nowSeconds_ = nowSeconds;
+			const bool running = state_ == RunState::Running || state_ == RunState::Ringing;
+			const bool idle = nowSeconds - lastActivitySeconds_ >= IdleCollapseDelaySeconds;
+
+			if (collapse_ == CollapseState::Expanded && idle && !running)
+				collapse_ = CollapseState::Collapsing;
+			if (collapse_ == CollapseState::Collapsed && !idle)
+				collapse_ = CollapseState::Expanding;
+
+			const double step = dtSeconds > 0.0 ? dtSeconds / 0.35 : 1.0; // 350 ms 走完
+			switch (collapse_)
+			{
+			case CollapseState::Collapsing:
+				collapseProgress_ = std::min(1.0, collapseProgress_ + step);
+				if (collapseProgress_ >= 1.0)
+				{
+					collapse_ = CollapseState::Collapsed;
+					result.collapsed = true;
+				}
+				result.changed = true;
+				result.active = true;
+				break;
+			case CollapseState::Expanding:
+				collapseProgress_ = std::max(0.0, collapseProgress_ - step);
+				if (collapseProgress_ <= 0.0)
+				{
+					collapse_ = CollapseState::Expanded;
+					result.expanded = true;
+				}
+				result.changed = true;
+				result.active = true;
+				break;
+			default:
+				break;
+			}
+			return result;
+		}
+
+	private:
+		// 已走过秒数 = 暂停前累计 + 运行中经过的时间；now_ 由 Tick/Start/Pause 更新。
+		[[nodiscard]] int ElapsedSeconds() const noexcept
+		{
+			double elapsed = elapsedBeforeAnchorSeconds_;
+			if (state_ == RunState::Running)
+				elapsed += std::max(0.0, nowSeconds_ - elapsedAnchorSeconds_);
+			return static_cast<int>(elapsed);
+		}
+
+		SegmentKind segment_ = SegmentKind::Countdown;
+		RunState state_ = RunState::Setup;
+		CollapseState collapse_ = CollapseState::Expanded;
+		int presetIndex_ = DefaultPresetIndex;
+		int totalSeconds_ = 300;
+		double elapsedAnchorSeconds_ = 0.0;
+		double elapsedBeforeAnchorSeconds_ = 0.0;
+		int clockSeconds_ = 0;
+		double lastActivitySeconds_ = 0.0;
+		double ringStartedSeconds_ = 0.0;
+		double collapseProgress_ = 0.0;
+		double nowSeconds_ = 0.0; // 最后一次已知时间，DisplaySeconds 据此外推
+	};
+}
