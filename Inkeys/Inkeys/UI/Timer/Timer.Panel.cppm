@@ -1012,6 +1012,15 @@ namespace Inkeys::UI::Timer::Panel
 			return;
 		}
 		g_host = host;
+		// 上一扇是面板自己关掉的（×/Esc）：线程已经退干净，句柄得先收掉再开新的，
+		// 否则每关一次漏一个 handle。
+		if (g_thread)
+		{
+			WaitForSingleObject(g_thread, 2000);
+			CloseHandle(g_thread);
+			g_thread = nullptr;
+			g_threadId = 0;
+		}
 		g_thread = CreateThread(nullptr, 0, PanelThread, nullptr, 0, &g_threadId);
 		if (!g_thread) g_host = HostServices{};
 	}
