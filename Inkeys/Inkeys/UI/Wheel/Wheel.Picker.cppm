@@ -131,7 +131,8 @@ export namespace Inkeys::UI::Wheel
 		{
 			maxValue_ = (std::max)(0, maxValueT);
 			value_ = target_ = std::clamp(valueT, 0, maxValue_);
-			spring_ = { static_cast<double>(target_), 0.0 };
+			springTarget_ = static_cast<double>(target_);
+			spring_ = { springTarget_, 0.0 };
 			dragging_ = false;
 			typedDigits_ = 0;
 			typedDeadline_ = 0.0;
@@ -142,6 +143,7 @@ export namespace Inkeys::UI::Wheel
 			maxValue_ = (std::max)(0, maxValueT);
 			value_ = std::clamp(value_, 0, maxValue_);
 			target_ = std::clamp(target_, 0, maxValue_);
+			springTarget_ = std::clamp(springTarget_, 0.0, static_cast<double>(maxValue_));
 			spring_.position = std::clamp(spring_.position,
 				-static_cast<double>(maxValue_), static_cast<double>(maxValue_));
 		}
@@ -154,7 +156,7 @@ export namespace Inkeys::UI::Wheel
 
 		[[nodiscard]] bool IsSettled() const noexcept
 		{
-			return std::abs(spring_.position - static_cast<double>(target_)) <= SettleDistanceItems
+			return std::abs(spring_.position - springTarget_) <= SettleDistanceItems
 				&& std::abs(spring_.velocity) <= SettleVelocityItemsPerSecond;
 		}
 
@@ -164,12 +166,16 @@ export namespace Inkeys::UI::Wheel
 			const int clamped = std::clamp(valueT, 0, maxValue_);
 			const bool changed = clamped != value_ || clamped != target_;
 			value_ = target_ = clamped;
-			// 跨度超过两格半就落位不滚：切段、重置、预设都是几十格的跳变，
-			// 让它滚过去会看到整列数字飞过一屏（秒表 59→00 最明显）。
-			const double distance = std::abs(static_cast<double>(clamped) - spring_.position);
-			if (!animate || distance > 2.5)
+			// 数字首尾相接，所以"从 59 到 00"既可以退一格也可以进 59 格。
+			// 取同余里离当前位置最近的那个当落点：跨度再大也只滚几格，
+			// 靠 Slots() 的取模把 60 显示成 00。
+			const double span = static_cast<double>(maxValue_ + 1);
+			const double turns =
+				std::round((spring_.position - static_cast<double>(clamped)) / span);
+			springTarget_ = static_cast<double>(clamped) + turns * span;
+			if (!animate)
 			{
-				spring_ = { static_cast<double>(clamped), 0.0 };
+				spring_ = { springTarget_, 0.0 };
 			}
 			return changed;
 		}
@@ -181,18 +187,14 @@ export namespace Inkeys::UI::Wheel
 			// 连发时以目标为基准：否则第二格还在弹簧中途，spring_.position 几乎没动，
 			// 连续滚三格只会走一格（滚轮吞步）。
 			const double base = animate && !dragging_ && IsSettled() ? spring_.position
-				: static_cast<double>(target_);
-			const int from = static_cast<int>(std::lround(base));
-			const int span = maxValue_ + 1;       // 0…maxValue 首尾相接，滚到头再冒出来
-			const int nextTarget = WrapValue(static_cast<long long>(from) + deltaItems, span);
-			// 回绕不弹簧：99→00 若走弹簧会整列飞过去。直接换行落位。
-			const bool wrapped = std::abs(nextTarget - from) > 1;
-			if (nextTarget == target_ && !wrapped) return false;
-			target_ = nextTarget;
-			if (!animate || wrapped)
+				: springTarget_;
+			const int span = maxValue_ + 1;   // 0…maxValue 首尾相接，滚到头再冒出来
+			springTarget_ = base + static_cast<double>(deltaItems);
+			target_ = WrapValue(static_cast<long long>(std::lround(springTarget_)), span);
+			if (!animate)
 			{
-				spring_ = { static_cast<double>(nextTarget), 0.0 };
-				value_ = nextTarget;
+				spring_ = { springTarget_, 0.0 };
+				value_ = target_;
 			}
 			return true;
 		}
@@ -240,13 +242,14 @@ export namespace Inkeys::UI::Wheel
 				+ std::clamp(spring_.velocity * DragProjectionSeconds,
 					-static_cast<double>(MaxProjectedItems),
 					static_cast<double>(MaxProjectedItems));
-			const int nextTarget = std::clamp(
-				static_cast<int>(std::lround(projected)), 0, maxValue_);
+			springTarget_ = std::round(projected);
+			const int nextTarget = WrapValue(static_cast<long long>(springTarget_),
+				maxValue_ + 1);
 			const bool changed = nextTarget != target_;
 			target_ = nextTarget;
 			if (!animate)
 			{
-				spring_ = { static_cast<double>(target_), 0.0 };
+				spring_ = { springTarget_, 0.0 };
 				value_ = target_;
 			}
 			return changed;
@@ -256,7 +259,8 @@ export namespace Inkeys::UI::Wheel
 		{
 			if (!dragging_) return;
 			dragging_ = false;
-			target_ = std::clamp(static_cast<int>(std::lround(spring_.position)), 0, maxValue_);
+			springTarget_ = std::round(spring_.position);
+			target_ = WrapValue(static_cast<long long>(springTarget_), maxValue_ + 1);
 		}
 
 		// 每帧调用。静态时返回 active=false，宿主不得为此排帧。
@@ -271,7 +275,7 @@ export namespace Inkeys::UI::Wheel
 			}
 
 			const double before = spring_.position;
-			const auto spring = AdvanceSpring(spring_, static_cast<double>(target_),
+			const auto spring = AdvanceSpring(spring_, springTarget_,
 				dtSeconds, animationsEnabled);
 			result.changed = spring.position != before;
 			result.active = spring.active;
@@ -344,7 +348,8 @@ export namespace Inkeys::UI::Wheel
 	private:
 		int maxValue_ = 0;
 		int value_ = 0;   // 已提交（对外可见）的值
-		int target_ = 0;  // 弹簧目标
+		int target_ = 0;  // 意图值（始终在 0…max 内）
+		double springTarget_ = 0.0;  // 弹簧目标（连续，可以跑到 0…max 之外，显示时取模）
 		SpringState spring_{};
 		bool dragging_ = false;
 		double dragStartPointerDip_ = 0.0;
