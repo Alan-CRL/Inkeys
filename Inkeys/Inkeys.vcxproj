@@ -491,7 +491,7 @@
     <ClInclude Include="Inkeys\Helper\Helper.Fatal.h" />
     <ClInclude Include="Inkeys\Helper\Ui3PresentationFixtureAuth.h" />
     <ClInclude Include="Inkeys\Helper\FailedCleanupRealCases.h" />
-    <ClInclude Include="Inkeys\Helper\SecRandom.PipeIo.h" />
+    <ClInclude Include="Inkeys\Helper\NamedPipe.h" />
     <ClInclude Include="IdtOther.h" />
     <ClInclude Include="IdtPlug-in.h" />
     <ClInclude Include="IdtStart.h" />
@@ -1032,6 +1032,7 @@
     <ClCompile Include="Inkeys\Helper\Helper.Enum.cppm" />
     <ClCompile Include="Inkeys\Helper\Helper.ProcessScheduling.cppm" />
     <ClCompile Include="Inkeys\Helper\Helper.SecRandom.cppm" />
+    <ClCompile Include="Inkeys\Helper\Helper.IslandCaller.cppm" />
     <ClCompile Include="Inkeys\Helper\Helper.Thread.cppm" />
     <ClCompile Include="Inkeys\Load\Load.cppm" />
     <ClCompile Include="Inkeys\Net\Net.Update.cpp" />
@@ -1477,7 +1478,6 @@
     <None Include="src\UI\compLockScreen.svg" />
     <None Include="src\UI\compEscape.svg" />
     <None Include="src\UI\compAltF4.svg" />
-    <None Include="src\UI\compRollCallRandom.svg" />
     <None Include="src\UI\compRollCallSingle.svg" />
     <None Include="src\UI\compRollCallQuick.svg" />
     <None Include="src\UI\compRollCallQuick2.svg" />

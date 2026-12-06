@@ -1318,7 +1318,6 @@ namespace Inkeys
 		visit(BarComponentId::LockWorkStation, flags.System.LockWorkStation);
 		visit(BarComponentId::Keyboardesc, flags.Keyboard.Keyboardesc);
 		visit(BarComponentId::KeyboardAltF4, flags.Keyboard.KeyboardAltF4);
-		visit(BarComponentId::IslandCaller1, flags.RollCall.IslandCaller1);
 		visit(BarComponentId::IslandCaller2, flags.RollCall.IslandCaller2);
 		visit(BarComponentId::SecRandom1, flags.RollCall.SecRandom1);
 		visit(BarComponentId::SecRandom2, flags.RollCall.SecRandom2);

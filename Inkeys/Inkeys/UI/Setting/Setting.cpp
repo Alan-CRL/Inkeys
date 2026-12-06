@@ -5224,7 +5224,6 @@ SettingSessionCoroutine RunSettingSession()
 						{ Inkeys::BarComponentId::LockWorkStation, 2, "\ue72e", component.LockScreenTitle, component.LockScreenShort, component.LockScreenDescription, nullptr },
 						{ Inkeys::BarComponentId::Keyboardesc, 2, "\ue765", component.EscapeTitle, component.EscapeShort, component.EscapeDescription, nullptr },
 						{ Inkeys::BarComponentId::KeyboardAltF4, 2, "\ue765", component.AltF4Title, component.AltF4Short, component.AltF4Description, nullptr },
-						{ Inkeys::BarComponentId::IslandCaller1, 3, "\ue716", component.IslandCaller1Title, component.IslandCaller1Short, component.IslandCaller1Description, component.IslandCallerRequirement },
 						{ Inkeys::BarComponentId::IslandCaller2, 3, "\ue716", component.IslandCaller2Title, component.IslandCaller2Short, component.IslandCaller2Description, component.IslandCallerRequirement },
 						{ Inkeys::BarComponentId::SecRandom1, 4, "\ue716", component.SecRandom1Title, component.SecRandom1Short, component.SecRandom1Description, component.SecRandomUrlRequirement },
 						{ Inkeys::BarComponentId::SecRandom2, 4, "\ue716", component.SecRandom2Title, component.SecRandom2Short, component.SecRandom2Description, component.SecRandomIpcRequirement },

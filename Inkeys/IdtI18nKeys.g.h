@@ -1539,7 +1539,6 @@ inline constexpr struct I18nKeyRoot
             const char* LockScreenTitle = "SettingsUI/Component/LockScreenTitle";
             const char* EscapeTitle = "SettingsUI/Component/EscapeTitle";
             const char* AltF4Title = "SettingsUI/Component/AltF4Title";
-            const char* IslandCaller1Title = "SettingsUI/Component/IslandCaller1Title";
             const char* IslandCaller2Title = "SettingsUI/Component/IslandCaller2Title";
             const char* SecRandom1Title = "SettingsUI/Component/SecRandom1Title";
             const char* SecRandom2Title = "SettingsUI/Component/SecRandom2Title";
@@ -1583,8 +1582,6 @@ inline constexpr struct I18nKeyRoot
             const char* EscapeDescription = "SettingsUI/Component/EscapeDescription";
             const char* AltF4Short = "SettingsUI/Component/AltF4Short";
             const char* AltF4Description = "SettingsUI/Component/AltF4Description";
-            const char* IslandCaller1Short = "SettingsUI/Component/IslandCaller1Short";
-            const char* IslandCaller1Description = "SettingsUI/Component/IslandCaller1Description";
             const char* IslandCaller2Short = "SettingsUI/Component/IslandCaller2Short";
             const char* IslandCaller2Description = "SettingsUI/Component/IslandCaller2Description";
             const char* SecRandom1Short = "SettingsUI/Component/SecRandom1Short";

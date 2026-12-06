@@ -14,7 +14,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
-#include "../Inkeys/Inkeys/Helper/SecRandom.PipeIo.h"
+#include "../Inkeys/Inkeys/Helper/NamedPipe.h"
 #include "../Inkeys/Inkeys/UI/Ppt/Ppt.Recovery.h"
 #include <thread>
 
@@ -236,7 +236,7 @@ namespace
 	}
 	void TestPipeCancellation()
 	{
-		using namespace Inkeys::SecRandom::Detail;
+		using namespace Inkeys::NamedPipe;
 		struct PipePair
 		{
 			HANDLE server = INVALID_HANDLE_VALUE, client = INVALID_HANDLE_VALUE;

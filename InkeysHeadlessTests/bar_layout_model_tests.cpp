@@ -266,12 +266,12 @@ namespace
 	{
 		const std::vector<std::string> ids = { BarComponentId::Explorer, BarComponentId::Taskmgr, BarComponentId::Control,
 			BarComponentId::Desktop, BarComponentId::LockWorkStation, BarComponentId::Keyboardesc, BarComponentId::KeyboardAltF4,
-			BarComponentId::IslandCaller1, BarComponentId::IslandCaller2, BarComponentId::SecRandom1, BarComponentId::SecRandom2,
+			BarComponentId::IslandCaller2, BarComponentId::SecRandom1, BarComponentId::SecRandom2,
 			BarComponentId::SecRandom2Compat, BarComponentId::NamePicker, BarComponentId::ClassislandSettings,
 			BarComponentId::ClassislandProfile, BarComponentId::ClassislandClassswap };
 		for (const auto& id : ids)
 			Check(ImportLegacy(Reset(), { id })[Segment::B1] == BarLayoutEntries{ { id } }, "individual legacy flags");
-		for (const auto& enabled : { ids, std::vector<std::string>{ ids[4], ids[8], ids[15] }, std::vector<std::string>{} })
+		for (const auto& enabled : { ids, std::vector<std::string>{ ids[4], ids[8], ids[14] }, std::vector<std::string>{} })
 		{
 			auto expected = Reset();
 			for (size_t i = 0; i < enabled.size(); ++i)

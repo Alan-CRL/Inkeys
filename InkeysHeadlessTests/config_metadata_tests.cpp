@@ -199,7 +199,6 @@ namespace
 			BarComponentId::LockWorkStation,
 			BarComponentId::Keyboardesc,
 			BarComponentId::KeyboardAltF4,
-			BarComponentId::IslandCaller1,
 			BarComponentId::IslandCaller2,
 			BarComponentId::SecRandom1,
 			BarComponentId::SecRandom2,
