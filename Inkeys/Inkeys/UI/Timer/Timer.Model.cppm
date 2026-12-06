@@ -119,6 +119,13 @@ export namespace Inkeys::UI::Timer
 			return state_ == RunState::Running;
 		}
 
+		// 现在按"重置"有没有意义。设定态（还没开始计时）重置回到的就是眼前这个值，
+		// 等于原地踏步——按钮该画成不可点。这条判断放模型里，别让每个宿主自己推。
+		[[nodiscard]] bool CanReset() const noexcept
+		{
+			return state_ != RunState::Setup;
+		}
+
 		// 当前应显示的总秒数（倒计时=剩余，正计时=已过，时钟=当日秒）。
 		[[nodiscard]] int DisplaySeconds() const noexcept
 		{
