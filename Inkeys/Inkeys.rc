@@ -282,6 +282,8 @@ BARWHITEBOARD           UI                      "src\\UI\\barWhiteboard.svg"
 
 BARSETTING              UI                      "src\\UI\\barSetting.svg"
 
+BARTIMER                UI                      "src\\UI\\barTimer.svg"
+
 BARERASER               UI                      "src\\UI\\barEraser.svg"
 
 BARAUTOERASER           UI                      "src\\UI\\barAutoEraser.svg"

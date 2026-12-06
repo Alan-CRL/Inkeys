@@ -81,6 +81,7 @@ export namespace Inkeys
 		inline constexpr char Freeze[] = "Inkeys.Bar.Freeze";
 		inline constexpr char EndShow[] = "Inkeys.Bar.EndShow";
 		inline constexpr char Setting[] = "Inkeys.Bar.Setting";
+		inline constexpr char Timer[] = "Inkeys.Bar.Timer";
 	}
 
 // 与 BarButtonSizeEnum 对应的配置侧尺寸枚举，JSON 使用同名字符串。

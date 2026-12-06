@@ -41,6 +41,7 @@ enum class BarButtonPresetEnum : int
 
 	More,
 	Setting,
+	Timer,
 	Pierce,
 	CanvasDebug
 };

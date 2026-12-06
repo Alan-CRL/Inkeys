@@ -19,6 +19,7 @@ module;
 #include "Bar.WindowGeometry.h"
 #include "../../Input/UiTouchRouting.h"
 #include "Bar.ThemeMaterial.h"
+#include "../Timer/Timer.Host.h"
 
 #include <d2d1_1.h>
 #include <algorithm>
@@ -45,6 +46,7 @@ import Inkeys.Business.ComponentActions;
 import Inkeys.UI.Freeze;
 import Inkeys.UI.Setting;
 import Inkeys.Window;
+import Inkeys.UI.Timer.Panel;
 
 using Inkeys::Business::BuiltInComponentAction;
 using Inkeys::Business::ExecuteBuiltInComponentAction;
@@ -128,7 +130,7 @@ bool BarButtonSetClass::RegisterButton(
 	}
 	else if (!Inkeys::IsExtensionBarButtonId(id)
 		&& !(zone == BarButtonLayoutZoneEnum::Extension
-			&& id == Inkeys::BarButtonId::Setting))
+			&& (id == Inkeys::BarButtonId::Setting || id == Inkeys::BarButtonId::Timer)))
 	{
 		return false;
 	}
@@ -751,6 +753,40 @@ void BarButtonSetClass::PresetInitialization()
 		preset[(int)obj->preset.load()] = obj;
 	}
 
+	// 计时器：点一下叫起自己的面板线程。跟设置一样只住在「更多」里，不占主区。
+	{
+		BarButtonClass* obj = new BarButtonClass;
+		{
+			obj->size = BarButtonSizeEnum::twoTwo;
+			obj->preset = BarButtonPresetEnum::Timer;
+			obj->hide = false;
+		}
+		{
+			obj->name.Initialization(0.0, 0.0, 0.0, 0.0, L"计时器", 0.0);
+			obj->name.enable.Initialization(true);
+		}
+		{
+			obj->button.Initialization(0.0, 0.0, 0.0, 0.0, 4.0, 4.0, nullopt, defaultButtonFill, nullopt);
+			obj->button.enable.Initialization(true);
+		}
+		{
+			obj->icon.Initialization(0.0, 0.0, defaultIconColor, nullopt);
+			obj->icon.InitializationFromResource(L"UI", L"barTimer");
+			obj->icon.enable.Initialization(true);
+		}
+
+		obj->clickFunc = []() -> void
+			{
+				// 宿主只提供"现在主题多浅"这一件事；窗口、设备、消息循环全归面板线程。
+				Inkeys::UI::Timer::HostServices host{};
+				host.lightWeight = []() noexcept { return GetThemeLightWeight(); };
+				Inkeys::UI::Timer::Panel::Toggle(host);
+			};
+
+		obj->state = &barButtonState[(int)obj->preset.load()];
+		preset[(int)obj->preset.load()] = obj;
+	}
+
 	// 官方按钮使用稳定 ID；A1/A2 固定区与扩展区在注册时写死分区和默认显隐。
 	RegisterButton(Inkeys::BarButtonId::Select, preset[(int)BarButtonPresetEnum::Select], false, BarButtonLayoutZoneEnum::FixedA1);
 	RegisterButton(Inkeys::BarButtonId::Draw, preset[(int)BarButtonPresetEnum::Draw], false, BarButtonLayoutZoneEnum::FixedA1);
@@ -764,6 +800,7 @@ void BarButtonSetClass::PresetInitialization()
 	RegisterButton(Inkeys::BarButtonId::Freeze, preset[(int)BarButtonPresetEnum::Freeze], false, BarButtonLayoutZoneEnum::FixedA2);
 	RegisterButton(Inkeys::BarButtonId::EndShow, preset[(int)BarButtonPresetEnum::EndShow], false, BarButtonLayoutZoneEnum::FixedA2);
 	RegisterButton(Inkeys::BarButtonId::Setting, preset[(int)BarButtonPresetEnum::Setting], false, BarButtonLayoutZoneEnum::Extension);
+	RegisterButton(Inkeys::BarButtonId::Timer, preset[(int)BarButtonPresetEnum::Timer], false, BarButtonLayoutZoneEnum::Extension);
 	RegisterLayoutMarker(Inkeys::BarButtonId::MoreBoundary);
 
 	BarButtonRegistrationClass dividerRegistration;
@@ -1622,6 +1659,14 @@ void BarButtonSetClass::Load()
 		settingRegistration.button->baseUserVisible = true;
 		settingRegistration.button->baseSize = settingRegistration.defaultSize;
 		explicitMore.push_back(settingRegistration.button);
+	}
+	BarButtonRegistrationClass timerRegistration;
+	if (TryGetRegistration(Inkeys::BarButtonId::Timer, timerRegistration)
+		&& timerRegistration.button)
+	{
+		timerRegistration.button->baseUserVisible = true;
+		timerRegistration.button->baseSize = timerRegistration.defaultSize;
+		explicitMore.push_back(timerRegistration.button);
 	}
 	{
 		lock_guard lock(moreSnapshotMutex);
