@@ -61,6 +61,9 @@ namespace Inkeys::UI::RenderPipeline
 			Client::Settings,
 			Client::WhiteboardFreeze,
 			Client::SelectionOverlay,
+			// 漏加这一行的后果不是"不画"，而是数组尾部被值初始化成 Client::Bar，
+			// 于是 Bar 每帧被派发两次——加新 Client 必须同时补这张表。
+			Client::TimerPanel,
 		};
 
 		[[nodiscard]] constexpr std::size_t Index(Client client) noexcept

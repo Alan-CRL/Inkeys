@@ -76,6 +76,8 @@ export namespace Inkeys::UI::RenderPipeline
 		Settings,
 		WhiteboardFreeze,
 		SelectionOverlay,
+		// 计时器面板：自成一扇无边框窗口，排在最后——它每帧都在动，别去扰动 Bar 的提交时序。
+		TimerPanel,
 		Count,
 	};
 
