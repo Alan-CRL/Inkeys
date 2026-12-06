@@ -58,6 +58,10 @@ export namespace Inkeys::UI::Timer::Layout
 	inline constexpr double TitleHeightDip = 32.0;
 	inline constexpr double TitleTopDip = 12.0;
 
+	// 无边框窗口没有系统标题栏，"关掉"这颗只能自己给。放在右上角、和标题同一行。
+	inline constexpr double CloseSizeDip = 26.0;
+	inline constexpr double CloseInsetDip = 12.0;
+
 	inline constexpr double TabTrackWidthDip = 246.0;
 	inline constexpr double TabTrackHeightDip = 30.0;
 	inline constexpr int TabCount = 3;
@@ -105,6 +109,7 @@ export namespace Inkeys::UI::Timer::Layout
 		Play,
 		Reset,
 		Fullscreen,
+		Close,
 		Progress,
 		Count,
 	};
@@ -139,6 +144,7 @@ export namespace Inkeys::UI::Timer::Layout
 		Box play{};
 		Box reset{};
 		Box fullscreen{};
+		Box close{};
 		Box progress{};
 	};
 
@@ -156,6 +162,10 @@ export namespace Inkeys::UI::Timer::Layout
 		layout.surface = { 0.0, 0.0, PanelWidthDip, PanelHeightDip };
 		layout.title = { PanelPaddingDip, TitleTopDip,
 			PanelWidthDip - PanelPaddingDip * 2.0, TitleHeightDip };
+		// 压在标题这一行的中线：标题条高 32、这颗 26，上沿让出 (32-26)/2。
+		layout.close = { PanelWidthDip - CloseInsetDip - CloseSizeDip,
+			TitleTopDip + (TitleHeightDip - CloseSizeDip) / 2.0,
+			CloseSizeDip, CloseSizeDip };
 
 		layout.tabTrack = { (PanelWidthDip - TabTrackWidthDip) / 2.0, TabTopDip,
 			TabTrackWidthDip, TabTrackHeightDip };
@@ -256,6 +266,8 @@ export namespace Inkeys::UI::Timer::Layout
 		if (layout.reset.ContainsRounded(x, y, SmallButtonDiameterDip / 2.0)) return ShapeId::Reset;
 		if (layout.fullscreen.ContainsRounded(x, y, SmallButtonDiameterDip / 2.0))
 			return ShapeId::Fullscreen;
+		// 先于 title：这颗压在标题条上，标题不是可操作项，谁在上面谁赢。
+		if (layout.close.ContainsRounded(x, y, CloseSizeDip / 2.0)) return ShapeId::Close;
 		for (int i = 0; i < ChipCount; ++i)
 			if (layout.chips[i].ContainsRounded(x, y, ChipCornerRadiusDip)) return ChipShape(i);
 		for (int i = 0; i < TabCount; ++i)
