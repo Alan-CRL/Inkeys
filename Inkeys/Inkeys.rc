@@ -485,8 +485,6 @@ COMPESCAPE              UI                      "src\\UI\\compEscape.svg"
 
 COMPALTF4               UI                      "src\\UI\\compAltF4.svg"
 
-COMPROLLCALLRANDOM      UI                      "src\\UI\\compRollCallRandom.svg"
-
 COMPROLLCALLSINGLE      UI                      "src\\UI\\compRollCallSingle.svg"
 
 COMPROLLCALLQUICK       UI                      "src\\UI\\compRollCallQuick.svg"

@@ -555,7 +555,7 @@
     <ClInclude Include="Inkeys\Helper\FailedCleanupRealCases.h">
       <Filter>Modules\Inkeys\Helper</Filter>
     </ClInclude>
-    <ClInclude Include="Inkeys\Helper\SecRandom.PipeIo.h">
+    <ClInclude Include="Inkeys\Helper\NamedPipe.h">
       <Filter>Modules\Inkeys\Helper</Filter>
     </ClInclude>
     <ClInclude Include="Inkeys\UI\Bar\Bar.PresentationProbe.h">
@@ -2096,6 +2096,9 @@
     <ClCompile Include="Inkeys\Helper\Helper.SecRandom.cppm">
       <Filter>Modules\Inkeys\Helper</Filter>
     </ClCompile>
+    <ClCompile Include="Inkeys\Helper\Helper.IslandCaller.cppm">
+      <Filter>Modules\Inkeys\Helper</Filter>
+    </ClCompile>
     <ClCompile Include="Inkeys\Helper\Helper.Thread.cppm">
       <Filter>Modules\Inkeys\Helper</Filter>
     </ClCompile>
@@ -3009,9 +3012,6 @@
       <Filter>资源文件</Filter>
     </None>
     <None Include="src\UI\compAltF4.svg">
-      <Filter>资源文件</Filter>
-    </None>
-    <None Include="src\UI\compRollCallRandom.svg">
       <Filter>资源文件</Filter>
     </None>
     <None Include="src\UI\compRollCallSingle.svg">
