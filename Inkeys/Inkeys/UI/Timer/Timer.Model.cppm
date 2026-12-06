@@ -313,7 +313,10 @@ export namespace Inkeys::UI::Timer
 		{
 			TickResult result;
 			nowSeconds_ = nowSeconds;
-			const bool mayCollapse = state_ == RunState::Running;
+			// 时钟段没有"开始"这一步，state_ 永远停在 Setup；它跟跑着的计时一样该收起来，
+			// 否则选到时钟就等于钉死一块 798×767 的板在桌面上。
+			const bool mayCollapse = state_ == RunState::Running
+				|| segment_ == SegmentKind::Clock;
 			const bool idle = nowSeconds - lastActivitySeconds_ >= IdleCollapseDelaySeconds;
 
 			if (collapse_ == CollapseState::Expanded && idle && mayCollapse)
