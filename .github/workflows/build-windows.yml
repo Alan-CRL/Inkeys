@@ -709,6 +709,9 @@ jobs:
             $exePath = Join-Path $target 'Inkeys.exe'
             Copy-Item -LiteralPath (Join-Path $selected.Directory $names[$index]) -Destination $exePath -ErrorAction Stop
             Assert-EmbeddedPptCom -ExecutablePath $exePath -DllPath 'download/pptcom/PptCOM.dll'
+            # GPLv3 第 6 条：二进制包必须随附许可文本与第三方声明。
+            Copy-Item -LiteralPath 'LICENSE' -Destination $target -ErrorAction Stop
+            Copy-Item -LiteralPath 'NOTICE' -Destination $target -ErrorAction Stop
           }
           "signing_status=$($selected.Status)" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
           "PptCOM DLL 签名: $env:DLL_SIGNING_STATUS" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
@@ -745,13 +748,13 @@ jobs:
       # 包名使用完整 editionDate；源码改为纯版本号后，日期后缀随之移除。
       - name: Compressed update package 1
         run: |
-          Compress-Archive -Path .\signedUpload\Inkeys\Inkeys.exe -DestinationPath ".\packageUpload\UpatePackage-Inkeys${{ steps.softwareDate.outputs.VALUE }}-x86.zip" -CompressionLevel Optimal
+          Compress-Archive -Path .\signedUpload\Inkeys\* -DestinationPath ".\packageUpload\UpatePackage-Inkeys${{ steps.softwareDate.outputs.VALUE }}-x86.zip" -CompressionLevel Optimal
       - name: Compressed update package 2
         run: |
-          Compress-Archive -Path .\signedUpload\Inkeys64\Inkeys.exe -DestinationPath ".\packageUpload\UpatePackage-Inkeys${{ steps.softwareDate.outputs.VALUE }}-x64.zip" -CompressionLevel Optimal
+          Compress-Archive -Path .\signedUpload\Inkeys64\* -DestinationPath ".\packageUpload\UpatePackage-Inkeys${{ steps.softwareDate.outputs.VALUE }}-x64.zip" -CompressionLevel Optimal
       - name: Compressed update package 3
         run: |
-          Compress-Archive -Path .\signedUpload\InkeysArm64\Inkeys.exe -DestinationPath ".\packageUpload\UpatePackage-Inkeys${{ steps.softwareDate.outputs.VALUE }}-arm64.zip" -CompressionLevel Optimal
+          Compress-Archive -Path .\signedUpload\InkeysArm64\* -DestinationPath ".\packageUpload\UpatePackage-Inkeys${{ steps.softwareDate.outputs.VALUE }}-arm64.zip" -CompressionLevel Optimal
       
       - name: 更新信息编写
         shell: pwsh
