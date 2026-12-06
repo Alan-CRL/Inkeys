@@ -162,9 +162,11 @@ export namespace Inkeys::UI::Timer
 		// ---- 设置 ----
 		[[nodiscard]] bool SetSegment(SegmentKind kind, double nowSeconds) noexcept
 		{
-			// 跑着/暂停/响铃时不许换段：换段会把 elapsed 锚点清零，等于把正在跑的倒计时
-			// 或者已经跑了两分钟的秒表静默丢掉。要换段先重置（重置在 Setup 才回得去）。
-			if (kind == segment_ || kind >= SegmentKind::Count || state_ != RunState::Setup)
+			// 跑着/响铃时不许换段：换段会把 elapsed 锚点清零，等于把正在跑的倒计时
+			// 或者已经跑了两分钟的秒表静默丢掉。暂停**放开**——暂停本来就是"我要改主意"
+			// 的那一刻，锁着只剩一个死角，用户还得先重置才能选段。
+			if (kind == segment_ || kind >= SegmentKind::Count
+				|| state_ == RunState::Running || state_ == RunState::Ringing)
 				return false;
 			segment_ = kind;
 			state_ = RunState::Setup;
