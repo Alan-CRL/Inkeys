@@ -153,6 +153,7 @@ Author's email: `alan-crl@foxmail.com` `alancrl1007@gmail.com`
 
 ### License
 This project is licensed under the [GNU General Public License v3.0](LICENSE).
+
 **Copyright notice**
 
 Inkeys (智绘教 Inkeys)

@@ -153,6 +153,7 @@ GPU 加速的自主研發繪圖引擎，配合即時平滑、筆跡預測與壓�
 
 ### 授權條款
 本專案依據 [GNU General Public License v3.0](LICENSE) 授權。
+
 **版權聲明**
 
 智繪教Inkeys
