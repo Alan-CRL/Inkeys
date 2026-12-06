@@ -297,7 +297,8 @@ export namespace Inkeys::UI::Timer
 		}
 
 		// ---- 收起 / 展开 ----
-		// 任何指针或键盘活动都重置静置计时；收起只在 Setup/Paused/Finished 发生。
+		// 任何指针或键盘活动都重置静置计时。
+		// 收起只在**跑着**的时候发生：跑着才需要给桌面让位，设定态/暂停态收起来纯属碍事。
 		void NotifyActivity(double nowSeconds) noexcept
 		{
 			nowSeconds_ = nowSeconds;
@@ -310,10 +311,10 @@ export namespace Inkeys::UI::Timer
 		{
 			TickResult result;
 			nowSeconds_ = nowSeconds;
-			const bool running = state_ == RunState::Running || state_ == RunState::Ringing;
+			const bool mayCollapse = state_ == RunState::Running;
 			const bool idle = nowSeconds - lastActivitySeconds_ >= IdleCollapseDelaySeconds;
 
-			if (collapse_ == CollapseState::Expanded && idle && !running)
+			if (collapse_ == CollapseState::Expanded && idle && mayCollapse)
 				collapse_ = CollapseState::Collapsing;
 			if (collapse_ == CollapseState::Collapsed && !idle)
 				collapse_ = CollapseState::Expanding;
