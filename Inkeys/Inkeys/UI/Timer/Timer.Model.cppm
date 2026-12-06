@@ -167,6 +167,9 @@ export namespace Inkeys::UI::Timer
 
 		[[nodiscard]] bool SetTotalSeconds(int seconds, double nowSeconds) noexcept
 		{
+			// 设定值只在 Setup 能改：运行/响铃时把滚轮位置写回来，等于拿"剩余"覆盖总时长，
+			// 运行被打断，之后按重置也回不到原设定。这条规则必须在模型层，宿主别各写一份。
+			if (state_ != RunState::Setup) return false;
 			const int next = ClampTotalSeconds(seconds);
 			if (next == totalSeconds_) return false;
 			totalSeconds_ = next;
