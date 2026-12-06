@@ -2183,6 +2183,9 @@
     <ClCompile Include="Inkeys\UI\UI3\UI3.AnimationRange.cppm">
       <Filter>Modules\Inkeys\UI\UI3</Filter>
     </ClCompile>
+    <ClCompile Include="Inkeys\UI\UI3\UI3.PanelMotion.cppm">
+      <Filter>Modules\Inkeys\UI\UI3</Filter>
+    </ClCompile>
     <ClCompile Include="Inkeys\UI\UI3\UI3.DragSession.cppm">
       <Filter>Modules\Inkeys\UI\UI3</Filter>
     </ClCompile>

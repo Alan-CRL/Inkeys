@@ -7,21 +7,15 @@
 #include "../../Drawing/Draw3/Draw3.SpeedEraser.h"
 
 export module Inkeys.UI.Bar.EraserAttributeLayout;
+export import Inkeys.UI.UI3.PanelMotion;
 export import Inkeys.UI.Bar.Metrics;
 
 using namespace Inkeys::UI::UI3;
 
 export namespace Inkeys::UI::Bar
 {
-	struct EraserAttributeRect
-	{
-		double left = 0, top = 0, right = 0, bottom = 0;
-		double Width() const noexcept { return right - left; }
-		double Height() const noexcept { return bottom - top; }
-		bool Contains(double x, double y) const noexcept
-		{ return x >= left && x < right && y >= top && y < bottom; }
-		friend bool operator==(const EraserAttributeRect&, const EraserAttributeRect&) = default;
-	};
+	// 双精度矩形移到 UI3（面板动效共用），Bar 保留原名。
+	using EraserAttributeRect = Inkeys::UI::UI3::UiRectD;
 	enum class EraserAttributeItem : int
 	{
 		Clear, Small, Medium, Large, Automatic, Extension, Low, Normal, High, Settings, Palm,

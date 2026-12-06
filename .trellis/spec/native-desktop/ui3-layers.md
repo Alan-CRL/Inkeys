@@ -36,7 +36,7 @@ UI3 基础模块的命名空间统一为 `Inkeys::UI::UI3`。文件名 `UI3.<Nam
 
 | 模块 | 内容 |
 | --- | --- |
-| `Inkeys.UI.UI3.Animation` | 动画值/颜色/透明度/状态、曲线、时间线、事务、推进上下文、字号修正 |
+| `Inkeys.UI.UI3.Animation` | 动画值/颜色/透明度/状态、曲线、时间线、事务、推进上下文、字号修正；`UiAnimationAdvanceContextClass::ForFrame(dt, speed, settle)`（普通帧上下文）、`UiHoldOnZeroDt`（首帧/同帧重定向保持姿态）、`UiActivityTag`／`UiActivityAccumulator`（推进时按标签累计“是否在动”，`touched` 含落地帧、`active` 为推进后仍未到目标） |
 | `Inkeys.UI.UI3.Metrics` | 通用控件的间距、圆角、描边、图标与文字槽、按压/hover/禁用/光效/时长常量 |
 | `Inkeys.UI.UI3.Material` | 颜色与透明度数学、材质解析、边缘光 |
 | `Inkeys.UI.UI3.DirtyRegion` | 脏区跟踪、调试包络与统一描边（`StrokeDebugFrames`、`ResolveDebugBoundaryRect`）；表面损伤契约 `SurfaceDamage{local, full, revision}`；帧损伤解析 `ResolveFrameDamage`（整窗替换、只扩刷新、空损伤整窗兜底；1 px 保活留在 ULW 调用方） |
@@ -47,8 +47,9 @@ UI3 基础模块的命名空间统一为 `Inkeys::UI::UI3`。文件名 `UI3.<Nam
 | `Inkeys.UI.UI3.Progress` | 长按进度的纯状态 |
 | `Inkeys.UI.UI3.ListLayout` | 列表排布算法（Main / GroupedGrid / SingleRow） |
 | `Inkeys.UI.UI3.PanelStack` | 面板范围、命中几何、叠层与输入归属裁决 |
-| `Inkeys.UI.UI3.WakeSignal`、`Inkeys.UI.UI3.FramePacing` | 唤醒信号；帧节拍与动画时钟 |
+| `Inkeys.UI.UI3.WakeSignal`、`Inkeys.UI.UI3.FramePacing` | 唤醒信号；一次性到期 `UiDeadline`（原 `PageLoadingDeadline`，保留别名）、`UiNoDeadline`（“没有下一次”统一为 `time_point::max()`）、`UiEarliest`；帧节拍与动画时钟；共享设备丢失判断 `UiIsDeviceLost` |
 | `Inkeys.UI.UI3.AnimationRange` | 动画取值范围预测：`UiScalarRange`、`UiResolveAnimationRange`（当前→目标含中点关键帧的曲线极值）、`UiResolveAnimatedRect`、`UiPredictRange(value)`；桌面与白板宿主主栏的包络预测共用（`Bar.WindowGeometry` 保留原名别名） |
+| `Inkeys.UI.UI3.PanelMotion` | 面板开合动效：double 精度矩形 `UiRectD`、姿态 `UiSurfacePose`（`UiResolveSurfacePose`／`UiComposeSurfacePose`／`UiFitSurfacePose`）、开合时间线 `UiPanelMotion`、帧 `UiPanelFrame`／`UiResolvePanelFrame`；换边 `UiResolveSideSwitchDurations`／`UiSideSwitchPlan`；静态包络 `UiPanelEnvelope`（宽高分别插值）、`UiSurfaceEnvelope`（等比）与进度区间 `UiPanelOpenProgressRange`、`UiPanelBounceProgressRange`、`UiPanelReversalPeak`。Bar 保留 `EraserAttributeRect`、`EraserSurfacePose`、`BarAttributePanelMotion`、`BarAttributePanelFrame` 别名 |
 | `Inkeys.UI.UI3.SurfaceCapacity` | 表面容量策略 `ResolveSurfaceCapacity`（`Fit`／`Dynamic`／`Viewport`，两轴独立、16 px 步长、1.25 倍余量、设备上限截断）与 `SurfaceCapacityMaxExtent(featureLevel)`；Draw3 层块容量的唯一来源 |
 | `Inkeys.UI.UI3.DragSession` | 通用拖放状态机（阈值、接触 ID、点击/放下/取消），不依赖主栏与 ImGui（合同见 `settings-component-editor.md`） |
 | `Inkeys.UI.UI3.PresentationProbe` | 有限场景观察协议（`Ui3Finite*`、`Ui3Svg*`） |
@@ -63,7 +64,7 @@ UI3 基础模块的命名空间统一为 `Inkeys::UI::UI3`。文件名 `UI3.<Nam
 | `:Button` | L2 | `ButtonClass` 与标准按钮的配置、推进、命中、绘制入口；固定按钮入口与扩展内容合同 |
 | `:VisualDirtySampler` | L2 | 标准图元、按钮、固定按钮的登记表采样器与可见性门槛（与绘制门槛一致） |
 | `:List` | L3 | `ButtonListOf` 容器 |
-| `:Panel` | L3 | `Panel`：外框、开合、候选/已呈现范围、留白阻挡 |
+| `:Panel` | L3 | `Panel`：外框、候选/已呈现范围、留白阻挡；开合只经 `SetExternalState` 同步拥有者的 `UiPanelMotion` 结果，自身不再推进动效 |
 | `:Lighting` | L3 | 光照状态机、共享光照发布与订阅、指针通知 |
 | `:ColorPicker` | L3 | 连续颜色选择器（主栏与形状样式栏共用） |
 | `:Host` | L4 | `FrameTarget`、`FrameTransaction`、提交端、`FrameCoordinateMapping` |

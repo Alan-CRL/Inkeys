@@ -12,6 +12,8 @@
 
 export module Inkeys.UI.Bar.StatusIndicatorModel;
 
+import Inkeys.UI.UI3.Animation;
+
 export namespace Inkeys::UI::Bar
 {
     enum class StatusIndicatorKind : std::uint8_t { PptSlideshow, WpsSlideshow, SuperTop, NewVersion, Debug };
@@ -47,7 +49,10 @@ export namespace Inkeys::UI::Bar
         // 胶囊同“底栏模式”指示器：高 30、圆角 6、13 DIP 粗体；内边距取高度扣除行高后的单侧余量。
         inline constexpr double CapsuleHeight=30,CapsuleRadius=6,CapsuleIcon=18,CapsuleGap=6,TextSize=13,TextLineHeight=17;
         inline constexpr double CapsulePadding=(CapsuleHeight-TextLineHeight)/2,CapsuleMaxWidth=160,TextFade=8;
-        inline constexpr double StackStep=4,StackLayers=3,EnterScale=.35,EnterPeakScale=1.12;
+        inline constexpr double StackStep=4,StackLayers=3,EnterScale=.35,
+            // 窗口 viewport 的峰值预留（不参与元素布局）。不由曲线极值推导：出现缩放峰值只有约 1.029，
+            // 覆盖不了胶囊宽度弹簧约 3.8% 的过冲（status_indicator_tests 的逐帧覆盖用例钉住）。
+            EnterPeakScale=1.12;
         inline constexpr double DockSize=18,DockRadius=4,DockIcon=12,DockStep=6,DockInset=14,DockOpacity=.5,DockHitMin=24,MainButtonYield=3;
         inline constexpr double FanSize=28,FanRadius=6,FanIcon=17,FanGap=4,FanClear=6,FanLayerGap=32,FanSpanDegrees=130;
         inline constexpr double FrameWidth=1,RingWidth=1.5,BreathPeriod=1.6,ScrollPause=.3;
@@ -87,8 +92,9 @@ export namespace Inkeys::UI::Bar
         inline double OutSine(double t) noexcept { return std::sin(Clamp01(t)*StatusIndicatorStyle::Pi/2); }
         inline double InSine(double t) noexcept { return 1-std::cos(Clamp01(t)*StatusIndicatorStyle::Pi/2); }
         inline double InOutSine(double t) noexcept { return (1-std::cos(StatusIndicatorStyle::Pi*Clamp01(t)))/2; }
-        inline double OutBack(double t) noexcept { const double s=Clamp01(t)-1;return 1+2.1*s*s*s+1.1*s*s; }
-        inline double InBack(double t) noexcept { t=Clamp01(t);return 2.1*t*t*t-1.1*t*t; }
+        // Back 曲线与 UI3 共用同一份（回弹系数 1.1）；非有限输入按 0 处理。
+        inline double OutBack(double t) noexcept { return Inkeys::UI::UI3::UiApplyCurve(Inkeys::UI::UI3::UiCurveEnum::EaseOutBack,Clamp01(t)); }
+        inline double InBack(double t) noexcept { return Inkeys::UI::UI3::UiApplyCurve(Inkeys::UI::UI3::UiCurveEnum::EaseInBack,Clamp01(t)); }
         inline double SmoothStep(double t) noexcept { t=Clamp01(t);return t*t*(3-2*t); }
         inline double SmoothRange(double a,double b,double x) noexcept { return SmoothStep((x-a)/(b-a)); }
         inline double Lerp(double a,double b,double t) noexcept { return a+(b-a)*t; }

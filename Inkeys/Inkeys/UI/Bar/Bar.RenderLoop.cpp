@@ -1005,7 +1005,8 @@ struct BarRenderLoopState
 	bool geometryAttributeLayoutOpen = barState.geometryAttribute;
 	Inkeys::UI::Bar::MainBarBatchState mainBarBatch;
 	UiTimelineClass drawAttributeTimeline;
-	UiTimelineClass geometryAttributeTimeline;
+	// 本帧推进时按活动标签累计的“是否在动”；收集可见外框与预测包络按掩码读取，不再各列一份属性清单。
+	UiActivityAccumulator animationActivity;
 	UiValueClass morePanelProgress{ 0.0 };
 	UiValueClass morePanelOpacity{ 0.0 };
 	// 主按钮独立于其他浮层；收展仅改变这一个材质权重。
@@ -2493,7 +2494,7 @@ public:
 		ID2D1DeviceContext* dc, RECT block, std::chrono::steady_clock::duration interval,
 		Inkeys::UI::Bar::HostedBarFrame* hosted);
 	Inkeys::UI::RenderPipeline::FrameResult CompleteExternal(HRESULT hr, bool rasterized = true);
-	std::optional<std::chrono::steady_clock::time_point> NextDue() const { return nextDue_; }
+	std::chrono::steady_clock::time_point NextDue() const { return nextDue_; }
 	bool HasApplied(const std::shared_ptr<const BarExternalSnapshot>& snapshot,
 		const std::optional<SceneControlFacts>& sceneControls) const noexcept
 	{
@@ -2599,7 +2600,8 @@ private:
 	bool whiteboardFrame_ = false;
 	std::shared_ptr<const Inkeys::Drawing::Draw3::ShapeUiSnapshot> hostedShape_;
 	std::shared_ptr<const BarExternalSnapshot> applied_;
-	std::optional<std::chrono::steady_clock::time_point> nextDue_, externalHintDeadline_;
+	// 没有下一次统一用 UiNoDeadline（time_point::max()）。
+	std::chrono::steady_clock::time_point nextDue_ = UiNoDeadline, externalHintDeadline_ = UiNoDeadline;
 	Microsoft::WRL::ComPtr<ID2D1Image> externalTarget_;
 	RECT externalBlock_{}, externalDebugBounds_{}, pendingDebugBounds_{};
 	bool externalPending_ = false, externalRetry_ = true, hostedIdleFrame_ = false;
@@ -3060,9 +3062,8 @@ void BarRenderLoopCoordinator::ApplyDisplayTransition(
 		state.taskbarDockRetargetPending = false;
 	}
 
-	const UiAnimationAdvanceContextClass animationContext{
-		frame.animationDtSeconds, frame.animationSpeedRate,
-		true == UiAnimationEnabled, false };
+	const auto animationContext = UiAnimationAdvanceContextClass::ForFrame(
+		frame.animationDtSeconds, frame.animationSpeedRate);
 	if (!dragging)
 	{
 		const auto dpiResult = UiAdvanceAnimation(
@@ -4609,6 +4610,7 @@ bool BarRenderLoopCoordinator::AdvanceAnimationsAndDeriveLayout(
 	const double contentDt = frame.settleAnimations ? (std::numeric_limits<float>::max)() : animationDtSeconds;
 	const int forNum = frame.ordinal;
 	bool needRendering = false;
+	state.animationActivity = {};
 	// 主栏、主按钮、Logo、More 与绘制属性的视觉变化由 UI3 自动脏区登记表按对象/绘制块得出
 	// （RegisterBarMainVisuals、RegisterBarDrawAttributeVisuals）：推进时只登记「已由登记表处理」的分类键，
 	// 不再逐对象观察或整组观察（原整组键会把整块主栏/More/绘制属性登记为脏区）。
@@ -4655,7 +4657,7 @@ bool BarRenderLoopCoordinator::AdvanceAnimationsAndDeriveLayout(
 		return context;
 	};
 	auto AdvanceAnimation = [&](auto& animation, bool forceReplace,
-		DirtyVisualKey dirtyKey, Ui3PropertyRole role) -> void
+		DirtyVisualKey dirtyKey, Ui3PropertyRole role, UiActivityTag activity = UiActivityTag::Repaint) -> void
 		{
 			const UiAnimationAdvanceContextClass context{
 				animationDtSeconds,
@@ -4664,6 +4666,7 @@ bool BarRenderLoopCoordinator::AdvanceAnimationsAndDeriveLayout(
 				forceReplace,
 			};
 			const auto result = UiAdvanceAnimation(animation, context);
+			state.animationActivity.Observe(activity, result.changed || result.active, !animation.IsSame());
 			// active 保证量化后未变色的中间帧继续推进，changed 保证最后一帧提交。
 			needRendering = needRendering || result.changed || result.active;
 			if ((result.changed || result.active) && dirtyKey != 0)
@@ -4679,8 +4682,12 @@ bool BarRenderLoopCoordinator::AdvanceAnimationsAndDeriveLayout(
 		DirtyVisualKey dirtyKey = 0)
 		{ AdvanceAnimation(target, forceReplace, dirtyKey, geometryRole); };
 	auto ChangeValue = [&](UiValueClass& value, bool forceReplace,
-		DirtyVisualKey dirtyKey = 0, Ui3PropertyRole role = Ui3PropertyRole::Unspecified)
-		{ AdvanceAnimation(value, forceReplace, dirtyKey, role == Ui3PropertyRole::Unspecified ? geometryRole : role); };
+		DirtyVisualKey dirtyKey = 0, Ui3PropertyRole role = Ui3PropertyRole::Unspecified,
+		UiActivityTag activity = UiActivityTag::Repaint)
+		{ AdvanceAnimation(value, forceReplace, dirtyKey, role == Ui3PropertyRole::Unspecified ? geometryRole : role, activity); };
+	// 会改变可见外框的浮层进度、粗细目标量与吸附提示显式标注活动标签；其余值默认只需重画。
+	auto ChangeTagged = [&](UiValueClass& value, DirtyVisualKey dirtyKey, UiActivityTag activity)
+		{ ChangeValue(value, false, dirtyKey, Ui3PropertyRole::Unspecified, activity); };
 	auto ChangeColor = [&](UiColorClass& color, bool forceReplace,
 		DirtyVisualKey dirtyKey = 0)
 		{ AdvanceAnimation(color, forceReplace, dirtyKey, colorRole); };
@@ -4744,27 +4751,27 @@ bool BarRenderLoopCoordinator::AdvanceAnimationsAndDeriveLayout(
 			state.dirtyRegionTracker.MarkChanged(drawAttributeDirtyKey);
 		}
 		// 独立的粗细值也进入统一动画时钟，方便后续直接替换为非线性或回弹曲线。
-		if (!state.drawAttributePenThickness.IsSame()) ChangeValue(state.drawAttributePenThickness, false, drawAttributeDirtyKey);
+		if (!state.drawAttributePenThickness.IsSame()) ChangeTagged(state.drawAttributePenThickness, drawAttributeDirtyKey, UiActivityTag::ThicknessTarget);
 		if (!state.drawAttributePenPreviewMorph.IsSame())
 			ChangeValue(state.drawAttributePenPreviewMorph, false, drawAttributeDirtyKey);
 		if (!state.drawAttributeLaserShellProgress.IsSame())
-			ChangeValue(state.drawAttributeLaserShellProgress, false, drawAttributeDirtyKey);
+			ChangeTagged(state.drawAttributeLaserShellProgress, drawAttributeDirtyKey, UiActivityTag::OuterFrame);
 		if (!state.drawAttributeLaserOuterThickness.IsSame())
-			ChangeValue(state.drawAttributeLaserOuterThickness, false, drawAttributeDirtyKey);
+			ChangeTagged(state.drawAttributeLaserOuterThickness, drawAttributeDirtyKey, UiActivityTag::OuterFrame);
 		if (!state.drawAttributeLaserCoreThickness.IsSame())
-			ChangeValue(state.drawAttributeLaserCoreThickness, false, drawAttributeDirtyKey);
+			ChangeTagged(state.drawAttributeLaserCoreThickness, drawAttributeDirtyKey, UiActivityTag::OuterFrame);
 		if (!state.drawAttributeLaserCoreWhiteMix.IsSame())
-			ChangeValue(state.drawAttributeLaserCoreWhiteMix, false, drawAttributeDirtyKey);
+			ChangeTagged(state.drawAttributeLaserCoreWhiteMix, drawAttributeDirtyKey, UiActivityTag::OuterFrame);
 		if (!state.drawAttributeThicknessPresetNumberProgress.IsSame())
-			ChangeValue(state.drawAttributeThicknessPresetNumberProgress, false,
-				drawAttributeDirtyKey);
+			ChangeTagged(state.drawAttributeThicknessPresetNumberProgress,
+				drawAttributeDirtyKey, UiActivityTag::OuterFrame);
 		for (auto& progress : state.drawAttributePenTypeExtensionProgress)
 			if (!progress.IsSame())
-				ChangeValue(progress, false, drawAttributeDirtyKey);
+				ChangeTagged(progress, drawAttributeDirtyKey, UiActivityTag::OuterFrame);
 		for (auto& diameter : state.drawAttributeThicknessPresetCircleDiameter)
-			if (!diameter.IsSame()) ChangeValue(diameter, false, drawAttributeDirtyKey);
+			if (!diameter.IsSame()) ChangeTagged(diameter, drawAttributeDirtyKey, UiActivityTag::OuterFrame);
 		if (!state.drawAttributeThicknessSliderNormalized.IsSame())
-			ChangeValue(state.drawAttributeThicknessSliderNormalized, false, drawAttributeDirtyKey);
+			ChangeTagged(state.drawAttributeThicknessSliderNormalized, drawAttributeDirtyKey, UiActivityTag::ThicknessTarget);
 		if (!state.drawAttributeThicknessHoldRingLockOpacity.IsSame())
 			ChangeValue(state.drawAttributeThicknessHoldRingLockOpacity, false, drawAttributeDirtyKey);
 		if (!state.drawAttributeThicknessHoldTextMix.IsSame())
@@ -4774,17 +4781,17 @@ bool BarRenderLoopCoordinator::AdvanceAnimationsAndDeriveLayout(
 		if (!state.drawAttributeThicknessHoldGroupScale.IsSame())
 			ChangeValue(state.drawAttributeThicknessHoldGroupScale, false, drawAttributeDirtyKey);
 		if (!state.drawAttributeThicknessPreviewPopupProgress.IsSame())
-			ChangeValue(state.drawAttributeThicknessPreviewPopupProgress, false, drawAttributeDirtyKey);
+			ChangeTagged(state.drawAttributeThicknessPreviewPopupProgress, drawAttributeDirtyKey, UiActivityTag::OuterFrame);
 		if (!state.drawAttributeThicknessPreviewPopupRetargetProgress.IsSame())
-			ChangeValue(
-				state.drawAttributeThicknessPreviewPopupRetargetProgress, false,
-				drawAttributeDirtyKey);
+			ChangeTagged(
+				state.drawAttributeThicknessPreviewPopupRetargetProgress,
+				drawAttributeDirtyKey, UiActivityTag::OuterFrame);
 		if (!state.drawAttributeThicknessSliderProgress.IsSame())
 			ChangeValue(state.drawAttributeThicknessSliderProgress, false, drawAttributeDirtyKey);
 		if (!state.drawAttributeThicknessSliderTrackOpacity.IsSame())
 			ChangeValue(state.drawAttributeThicknessSliderTrackOpacity, false, drawAttributeDirtyKey);
 		if (!state.drawAttributeThicknessFineDialProgress.IsSame())
-			ChangeValue(state.drawAttributeThicknessFineDialProgress, false, drawAttributeDirtyKey);
+			ChangeTagged(state.drawAttributeThicknessFineDialProgress, drawAttributeDirtyKey, UiActivityTag::OuterFrame);
 		if (!state.drawAttributeThicknessFineDialRecognitionVisibility.IsSame())
 			ChangeValue(
 				state.drawAttributeThicknessFineDialRecognitionVisibility, false,
@@ -4813,13 +4820,13 @@ bool BarRenderLoopCoordinator::AdvanceAnimationsAndDeriveLayout(
 	if (!state.drawAttributeThicknessSliderCenterDiameter.IsSame())
 		ChangeValue(state.drawAttributeThicknessSliderCenterDiameter, false, drawAttributeDirtyKey);
 	if (!state.drawAttributeAnnotationPopupProgress.IsSame())
-		ChangeValue(state.drawAttributeAnnotationPopupProgress, false, drawAttributeDirtyKey);
+		ChangeTagged(state.drawAttributeAnnotationPopupProgress, drawAttributeDirtyKey, UiActivityTag::OuterFrame);
 	if (!state.drawAttributeOverflowPopupProgress.IsSame())
-		ChangeValue(state.drawAttributeOverflowPopupProgress, false, drawAttributeDirtyKey);
+		ChangeTagged(state.drawAttributeOverflowPopupProgress, drawAttributeDirtyKey, UiActivityTag::OuterFrame);
 	if (!state.drawAttributeOverflowBadgeProgress.IsSame())
 		ChangeValue(state.drawAttributeOverflowBadgeProgress, false, drawAttributeDirtyKey);
 	if (!state.drawAttributePenTypeMenuProgress.IsSame())
-		ChangeValue(state.drawAttributePenTypeMenuProgress, false, drawAttributeDirtyKey);
+		ChangeTagged(state.drawAttributePenTypeMenuProgress, drawAttributeDirtyKey, UiActivityTag::OuterFrame);
 	{
 		const auto pickerAnimation = owner_.colorPicker.Advance(FixedVisualContext());
 		if (pickerAnimation.changed || pickerAnimation.active) { needRendering = true; state.dirtyRegionTracker.MarkChanged(drawAttributeDirtyKey); }
@@ -4827,7 +4834,7 @@ bool BarRenderLoopCoordinator::AdvanceAnimationsAndDeriveLayout(
 	if (!state.drawAttributeColorPickerEntryPressScale.IsSame())
 		ChangeValue(state.drawAttributeColorPickerEntryPressScale, false, drawAttributeDirtyKey);
 	if (!state.morePanelProgress.IsSame())
-		ChangeValue(state.morePanelProgress, false, moreDirtyKey);
+		ChangeTagged(state.morePanelProgress, moreDirtyKey, UiActivityTag::OuterFrame);
 	if (!state.morePanelOpacity.IsSame())
 		ChangeValue(state.morePanelOpacity, false, moreDirtyKey);
 	// 保持进度仅在按压期间推进；静止打开的面板不会维持渲染唤醒。
@@ -5279,7 +5286,10 @@ bool BarRenderLoopCoordinator::AdvanceAnimationsAndDeriveLayout(
 			 state.drawAttributeThicknessPreviewPopupRetargetProgress.val},
 			state.spec, state.drawAttributeThicknessPreviewMeasuredText, state.drawAttributeThicknessPreviewMeasuredSize,
 			state.drawAttributeThicknessPreviewNumberInsideProgress,
-			[&](UiValueClass& value) { ChangeValue(value, false, drawAttributeDirtyKey); });
+			[&](UiValueClass& value) { ChangeTagged(value, drawAttributeDirtyKey, UiActivityTag::ThicknessTarget); });
+		// 弹窗几何无效时派生函数跳过数字推进；值仍未到目标时同样计入粗细目标量活动（与旧的 !IsSame() 判据一致）。
+		if (!state.drawAttributeThicknessPreviewNumberInsideProgress.IsSame())
+			state.animationActivity.MarkActive(UiActivityTag::ThicknessTarget);
 		state.drawAttributeThicknessPreviewPopupGeometryValid = popup.valid;
 		state.drawAttributeThicknessPreviewPopupRenderedCenterValid = popup.valid;
 		if (popup.valid)
@@ -5784,8 +5794,8 @@ bool BarRenderLoopCoordinator::AdvanceAnimationsAndDeriveLayout(
 				state.bottomDockIndicatorTextTransitionActive = false;
 		}
 		if (!state.bottomDockTargetIndicatorProgress.IsSame())
-			ChangeValue(state.bottomDockTargetIndicatorProgress, false,
-				dockTargetIndicatorDirtyKey);
+			ChangeTagged(state.bottomDockTargetIndicatorProgress,
+				dockTargetIndicatorDirtyKey, UiActivityTag::DockIndicator);
 		const bool targetIndicatorProgressChanged =
 			abs(previousTargetIndicatorProgress
 				- state.bottomDockTargetIndicatorProgress.val) > 0.000001;
@@ -6090,9 +6100,7 @@ bool BarRenderLoopCoordinator::AdvanceAnimationsAndDeriveLayout(
 	}
 	if (state.drawAttributeTimeline.IsActive())
 		state.dirtyRegionTracker.MarkChanged(drawAttributeDirtyKey);
-	if (state.geometryAttributeTimeline.IsActive())
-		state.dirtyRegionTracker.MarkChanged(geometryAttributeDirtyKey);
-	for (auto* timeline : {&state.mainBarBatch.timeline, &state.drawAttributeTimeline, &state.geometryAttributeTimeline})
+	for (auto* timeline : {&state.mainBarBatch.timeline, &state.drawAttributeTimeline})
 	{
 		if (frame.settleAnimations) timeline->Restart(0);
 		else timeline->Advance(animationDtSeconds, currentAnimationSpeedRate);
@@ -6190,19 +6198,18 @@ bool BarRenderLoopCoordinator::AdvanceAnimationsAndDeriveLayout(
 		}
 		// 布局时间轴可能仍在走，但这一帧没有属性值变化。静止样本须续到门禁解除，才能开始提示计时。
 		if (whiteboardFrame_ && state.sizeMode == BarSizeMode::Compact && owner_.hoverHintSource.mouse
-			&& owner_.hoverHintSource.main && !state.barState.fold && (state.mainBarBatch.timeline.IsActive()
-				|| state.geometryAttributeTimeline.IsActive())) needRendering = true;
+			&& owner_.hoverHintSource.main && !state.barState.fold && state.mainBarBatch.timeline.IsActive()) needRendering = true;
 		auto& source = whiteboardFrame_ ? hostedSource : owner_.hoverHintSource;
 		const auto hint = Inkeys::UI::Bar::UpdateMainBarHoverHint(state.hoverHint, source, {
 			state.sizeMode, state.barState.fold, frame.bottomDockDragActive, state.mainBarBatch.timeline.IsActive(),
-			state.geometryAttributeTimeline.IsActive(), !state.morePanelProgress.IsSame(),
+			false, !state.morePanelProgress.IsSame(),
 			[&] { return !owner_.eraserAttribute.HoverHintMotionActive() && !owner_.geometryAttribute.HoverHintMotionActive()
 				&& owner_.requestedPresentationAlpha.load(std::memory_order_acquire) > 0; },
 			[&] {
 				auto text = owner_.eraserAttribute.HoverHintText();
 				return text.empty() ? owner_.geometryAttribute.HoverHintText() : text;
 			}, [&] { return state.barState.moreExpanded.load(); }, frame.frameTime });
-		if (externalGraph_) externalHintDeadline_ = hint.deadline;
+		if (externalGraph_) externalHintDeadline_ = hint.deadline.value_or(UiNoDeadline);
 		else if (hint.deadline) Inkeys::UI::Bar::PublishBarHoverHintDeadline(owner_, *hint.deadline);
 		RECT hintBounds{};
 		if (state.hoverHint.shown)
@@ -6295,6 +6302,7 @@ bool BarRenderLoopCoordinator::AdvanceAnimationsAndDeriveLayout(
 		owner_.colorPicker.Geometry(), owner_.colorPicker.Opacity());
 	// 登记表发现的成员变化本身就是呈现需求（直接写值可能没有任何推进标志）。
 	const bool panelDamage = state.visualPanelsAttempt.HasDamage();
+	owner_.animationActivityMask_.store(state.animationActivity.active, std::memory_order_relaxed);
 	state.visualPanelsProgressOnly = (geometryChanged || eraserChanged || recallChanged || recallIdleDismissed)
 		&& !panelDamage && !(needRendering || promptChanged || statusChanged);
 	return needRendering || promptChanged || geometryChanged || eraserChanged || recallChanged || recallIdleDismissed || statusChanged
@@ -7346,12 +7354,12 @@ std::uint32_t BarUISetClass::ExternalPanelMask() const
 	return externalSnapshot ? ExternalSnapshotPanelMask(externalSnapshot->interaction) : 0;
 }
 
-std::optional<std::chrono::steady_clock::time_point> BarUISetClass::ExternalNextDue() const
+std::chrono::steady_clock::time_point BarUISetClass::ExternalNextDue() const
 {
 	std::lock_guard lock(externalSnapshotMutex);
 	if (externalSnapshot && (!renderCoordinator || !renderCoordinator->HasApplied(externalSnapshot, ReadExternalSceneControls(*this))))
 		return std::chrono::steady_clock::time_point::min();
-	return renderCoordinator ? renderCoordinator->NextDue() : std::nullopt;
+	return renderCoordinator ? renderCoordinator->NextDue() : UiNoDeadline;
 }
 
 Inkeys::UI::RenderPipeline::FrameResult BarRenderLoopCoordinator::RenderExternal(
@@ -7392,7 +7400,7 @@ Inkeys::UI::RenderPipeline::FrameResult BarRenderLoopCoordinator::RenderExternal
 		|| inputs->panels != applied_->panels || inputs->layoutGeneration != applied_->layoutGeneration
 		|| inputs->zoom != applied_->zoom || inputs->dpiZoom != applied_->dpiZoom);
 	if (!hosted && !updated && !sceneChanged && !replaced && !externalRetry_ && state.debugFrameSleepLatch.IsPresented()
-		&& (!nextDue_ || context.frameTime < *nextDue_)) return FrameResult::Idle;
+		&& context.frameTime < nextDue_) return FrameResult::Idle;
 	nextDue_ = due;
 	externalTarget_ = std::move(image);
 	// 兼容整幅目标从帧首就使用物理像素。白板等取得该块的真实 DC 后再进入相同坐标系。
@@ -7566,8 +7574,7 @@ Inkeys::UI::RenderPipeline::FrameResult BarRenderLoopCoordinator::RenderExternal
 	}
 	bool carouselDue = false;
 	const auto carousel = owner_.geometryAttribute.ConsumeCarouselWake(frame.frameTime, carouselDue);
-	if (carousel > frame.frameTime && (!externalHintDeadline_ || carousel < *externalHintDeadline_))
-		externalHintDeadline_ = carousel;
+	externalHintDeadline_ = UiEarliest(externalHintDeadline_, carousel);
 	const bool laser = frame.stateMode == StateModeSelectEnum::IdtPen && frame.laserActive;
 	auto lighting = ResolveMainBarFrameLightingInput(&owner_, static_cast<int>(frame.stateMode),
 		static_cast<int>(laser ? PenModeSelectEnum::IdtPenSoftPen : frame.penMode),
@@ -7807,7 +7814,7 @@ Inkeys::UI::RenderPipeline::FrameResult BarRenderLoopCoordinator::CompleteExtern
 			state.specTarget.Discard();
 			externalTarget_.Reset();
 		}
-		if (lost) { nextDue_.reset(); return FrameResult::DeviceLost; }
+		if (lost) { nextDue_ = UiNoDeadline; return FrameResult::DeviceLost; }
 		return FrameResult::Retry;
 	}
 	state.dirtyRegionTracker.CommitPresented();
@@ -7819,7 +7826,7 @@ Inkeys::UI::RenderPipeline::FrameResult BarRenderLoopCoordinator::CompleteExtern
 	{
 		state.animationClock.SuspendForIdle();
 		nextDue_ = externalHintDeadline_;
-		return nextDue_ ? FrameResult::Continue : FrameResult::Idle;
+		return nextDue_ != UiNoDeadline ? FrameResult::Continue : FrameResult::Idle;
 	}
 	return FrameResult::Continue;
 }
@@ -7892,43 +7899,20 @@ BarAnimationEnvelope BarRenderLoopCoordinator::PredictMainBarAnimationEnvelope(
 		ResolveBarThicknessPreviewReservationMode(
 			state.drawAttributeThicknessPreviewPopupTargetVisible,
 			reserveThicknessInteractionEnvelope,
-			!state.drawAttributePenThickness.IsSame(),
-			!state.drawAttributeThicknessSliderNormalized.IsSame(),
-			!state.drawAttributeThicknessPreviewNumberInsideProgress.IsSame());
+			state.animationActivity.AnyActive(UiActivityTag::ThicknessTarget), false, false);
 	const bool reserveThicknessTargetEnvelope = thicknessReservationMode
 		== BarThicknessPreviewReservationMode::Target;
 	const bool reserveAnimationEnvelope =
 		state.displayTransitionActive || state.taskbarDockAnimationActive || state.whiteboardDockAnimationActive
 		|| state.mainBarBatch.timeline.IsActive()
 		|| state.drawAttributeTimeline.IsActive()
-		|| state.geometryAttributeTimeline.IsActive()
 		|| owner_.constructionPrompt.Changed()
 		|| owner_.geometryAttribute.Changed()
 		|| owner_.eraserAttribute.Changed()
 		|| owner_.recallAttribute.Changed()
 		|| owner_.statusIndicator.Changed()
-		|| !state.morePanelProgress.IsSame()
-		|| !state.drawAttributeLaserShellProgress.IsSame()
-		|| !state.drawAttributeLaserOuterThickness.IsSame()
-		|| !state.drawAttributeLaserCoreThickness.IsSame()
-		|| !state.drawAttributeLaserCoreWhiteMix.IsSame()
-		|| !state.drawAttributeThicknessPresetNumberProgress.IsSame()
-		|| std::any_of(
-			state.drawAttributePenTypeExtensionProgress.begin(),
-			state.drawAttributePenTypeExtensionProgress.end(),
-			[](UiValueClass& value) { return !value.IsSame(); })
-		|| std::any_of(
-			state.drawAttributeThicknessPresetCircleDiameter.begin(),
-			state.drawAttributeThicknessPresetCircleDiameter.end(),
-			[](UiValueClass& value) { return !value.IsSame(); })
-		|| !state.drawAttributeThicknessPreviewPopupProgress.IsSame()
-		|| !state.drawAttributeThicknessPreviewPopupRetargetProgress.IsSame()
-		|| !state.drawAttributeThicknessFineDialProgress.IsSame()
-		|| !state.drawAttributeAnnotationPopupProgress.IsSame()
-		|| !state.drawAttributeOverflowPopupProgress.IsSame()
-		|| !state.drawAttributePenTypeMenuProgress.IsSame()
+		|| state.animationActivity.AnyActive(UiActivityTag::OuterFrame | UiActivityTag::DockIndicator)
 		|| owner_.colorPicker.Active()
-		|| !state.bottomDockTargetIndicatorProgress.IsSame()
 		|| reserveThicknessInteractionEnvelope
 		|| reserveThicknessTargetEnvelope
 		|| desktopDockVisual;
@@ -9343,37 +9327,13 @@ BarRenderLoopStageResult BarRenderLoopCoordinator::CalculateDirtyAndDrawPresent(
 			|| true == owner_.frameSignals.sustainFlag
 			|| state.mainBarBatch.timeline.IsActive()
 			|| state.drawAttributeTimeline.IsActive()
-			|| state.geometryAttributeTimeline.IsActive()
 			|| owner_.constructionPrompt.Changed()
 			|| owner_.geometryAttribute.Changed()
 			|| owner_.eraserAttribute.Changed()
 			|| owner_.recallAttribute.Changed()
 			|| owner_.statusIndicator.Changed()
-			|| !state.morePanelProgress.IsSame()
-			|| !state.drawAttributePenThickness.IsSame()
-			|| !state.drawAttributeLaserShellProgress.IsSame()
-			|| !state.drawAttributeLaserOuterThickness.IsSame()
-			|| !state.drawAttributeLaserCoreThickness.IsSame()
-			|| !state.drawAttributeLaserCoreWhiteMix.IsSame()
-			|| !state.drawAttributeThicknessPresetNumberProgress.IsSame()
-			|| std::any_of(
-				state.drawAttributePenTypeExtensionProgress.begin(),
-				state.drawAttributePenTypeExtensionProgress.end(),
-				[](UiValueClass& value) { return !value.IsSame(); })
-			|| std::any_of(
-				state.drawAttributeThicknessPresetCircleDiameter.begin(),
-				state.drawAttributeThicknessPresetCircleDiameter.end(),
-				[](UiValueClass& value) { return !value.IsSame(); })
-			|| !state.drawAttributeThicknessSliderNormalized.IsSame()
-			|| !state.drawAttributeThicknessPreviewNumberInsideProgress.IsSame()
-			|| !state.drawAttributeThicknessPreviewPopupProgress.IsSame()
-			|| !state.drawAttributeThicknessPreviewPopupRetargetProgress.IsSame()
-			|| !state.drawAttributeThicknessFineDialProgress.IsSame()
-			|| !state.drawAttributeAnnotationPopupProgress.IsSame()
-			|| !state.drawAttributeOverflowPopupProgress.IsSame()
-			|| !state.drawAttributePenTypeMenuProgress.IsSame()
+			|| state.animationActivity.AnyActive(UiActivityTag::OuterFrame | UiActivityTag::ThicknessTarget | UiActivityTag::DockIndicator)
 			|| owner_.colorPicker.Active()
-			|| !state.bottomDockTargetIndicatorProgress.IsSame()
 			|| state.bottomDockTargetIndicatorBoundsVisible
 			|| bottomDockBoundsChanged
 			|| state.bottomDockVisualActive
@@ -11215,8 +11175,8 @@ BarRenderLoopCoordinator::RenderFrame(
 			state.dirtyRegionTracker.ForceFullDamage();
 			state.presentDecision.RequireVisualRetry();
 		}
-		(void)UiAdvanceAnimation(state.mainBodyHeight, UiAnimationAdvanceContextClass{
-			frame.animationDtSeconds, frame.animationSpeedRate, true == UiAnimationEnabled, false });
+		(void)UiAdvanceAnimation(state.mainBodyHeight, UiAnimationAdvanceContextClass::ForFrame(
+			frame.animationDtSeconds, frame.animationSpeedRate));
 		if (!state.mainBodyHeight.IsSame()) state.presentDecision.RequireVisualRetry();
 		// 小尺寸状态展示：主按钮向远离主栏一侧变宽只发生在绘制层。根节点与主按钮节点保持静止几何，
 		// 主栏、显示过渡、拖动与换边都不受影响；变宽量取自上一帧指示器布局。

@@ -325,8 +325,8 @@ struct BarInteractionState
 	std::optional<BarActionIdentity> consumedAction;
 	std::mutex pptIdleInputMutex;
 	Inkeys::UI::Bar::PptIdleInputSnapshot pptIdleInput;
-	Inkeys::UI::UI3::PageLoadingDeadline pptIdleDeadline;
-	Inkeys::UI::UI3::PageLoadingDeadline hoverHintDeadline;
+	Inkeys::UI::UI3::UiDeadline pptIdleDeadline;
+	Inkeys::UI::UI3::UiDeadline hoverHintDeadline;
 	std::atomic_uint BarCanvasDrawingActivityCount = 0;
 	// 每次 0→1 落笔递增；窗口线程按序号消费，短笔画在消息到达前结束也不会被丢弃。
 	std::atomic_uint64_t BarCanvasDrawingStartSerial{ 0 };
@@ -2008,23 +2008,22 @@ bool TryReadBarPointerMessage(BarUISetClass& barOwner, ExMessage& message, BYTE 
 	// 主栏的时间事件与表面 tick 共用同一 owner，长按重复不依赖绘制帧率。
 	InteractionClock::time_point TickMainInteractionInput(BarUISetClass& barOwner, InteractionClock::time_point now)
 	{
-		auto deadline = InteractionClock::time_point::max();
+		auto deadline = Inkeys::UI::UI3::UiNoDeadline;
 		const auto wake = [&] {
 			if (const auto mailbox = barOwner.interaction->routed.load()) mailbox->wakeHost();
 			else Inkeys::UI::RenderPipeline::Request(Inkeys::UI::RenderPipeline::Client::Bar);
 		};
+		using Inkeys::UI::UI3::UiEarliest;
 		bool idleDue = false;
-		deadline = (std::min)(deadline, barOwner.interaction->pptIdleDeadline.Consume(now, idleDue));
+		deadline = UiEarliest(deadline, barOwner.interaction->pptIdleDeadline.Consume(now, idleDue));
 		if (idleDue) wake();
 		bool hoverHintDue = false;
-		deadline = (std::min)(deadline, barOwner.interaction->hoverHintDeadline.Consume(now, hoverHintDue));
+		deadline = UiEarliest(deadline, barOwner.interaction->hoverHintDeadline.Consume(now, hoverHintDue));
 		if (hoverHintDue) wake();
 		bool carouselDue = false;
-		const auto carouselWake = barOwner.geometryAttribute.ConsumeCarouselWake(now,carouselDue);
-		if (carouselWake != InteractionClock::time_point{}) deadline = (std::min)(deadline,carouselWake);
+		deadline = UiEarliest(deadline, barOwner.geometryAttribute.ConsumeCarouselWake(now,carouselDue));
 		if (carouselDue) wake();
-		const auto holdWake = barOwner.geometryAttribute.ConsumeHoldWake(barOwner, now);
-		if (holdWake != InteractionClock::time_point{}) deadline = (std::min)(deadline, holdWake);
+		deadline = UiEarliest(deadline, barOwner.geometryAttribute.ConsumeHoldWake(barOwner, now));
 		return deadline;
 	}
 	InteractionClock::time_point MainInteractionInputDeadline(void* opaque)
@@ -3435,7 +3434,7 @@ namespace Inkeys::UI::Bar
 					check(!CreateOffscreenInteractionWorker(), "second-interaction-owner-rejected");
                     {
                         // 没有Pointer Down也必须沿生产worker的deadline等待唤醒。
-                        struct DeadlineProbe { PageLoadingDeadline deadline;std::mutex mutex;std::condition_variable wake;unsigned calls=0; } probe;
+                        struct DeadlineProbe { UiDeadline deadline;std::mutex mutex;std::condition_variable wake;unsigned calls=0; } probe;
                         const auto deadlineTick=+[](InteractionClock::time_point now,void* opaque){
                             auto& p=*static_cast<DeadlineProbe*>(opaque);bool due=false;const auto next=p.deadline.Consume(now,due);
                             if(due){std::lock_guard lock(p.mutex);++p.calls;p.wake.notify_all();}return next;

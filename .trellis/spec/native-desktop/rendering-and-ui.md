@@ -46,7 +46,7 @@
 ### 公共按钮、固定面板与多目标事务
 
 - 主栏 Main/MainMore 与分页分别持有 `BarButtonListClass`；通过稳定 `Snapshot`、`ResolveBarButtonListLayout`（Main/GroupedGrid/SingleRow）、`ConfigureButtonVisualTargets`、`AdvanceButtonVisual` 和 `DrawButtonVisual` 消费同一套生产能力。固定属性保留字段/数组，使用 `ButtonVisualParts` 和固定按钮 helper；不引入通用节点树。
-- `BarAttributePanelMotion`、`ResolveBarAttributePanelFrame` 管理既有属性与白板两个面板的目标、回弹及父级继承；同批次使用 `FrameContext::frameTime`，同一按钮每帧只推进一次。Idle 后首帧 dt=0，后续沿共享 `FrameAnimationClock` 推进。同布局的页码/主题更新只处理对应字段、缓存测量与脏区，不重新设置其余按钮或重置进行中的布局目标；同透明度目标保持幂等，显式零时长仍可完成未结束的运动。
+- `BarAttributePanelMotion`、`ResolveBarAttributePanelFrame`（现为 UI3 `UiPanelMotion`、`UiResolvePanelFrame`，Bar 保留类型别名）管理既有属性与白板两个面板的目标、回弹及父级继承；同批次使用 `FrameContext::frameTime`，同一按钮每帧只推进一次。Idle 后首帧 dt=0，后续沿共享 `FrameAnimationClock` 推进。同布局的页码/主题更新只处理对应字段、缓存测量与脏区，不重新设置其余按钮或重置进行中的布局目标；同透明度目标保持幂等，显式零时长仍可完成未结束的运动。
 - `UIRenderingServices` 显式提供字体与必要状态，分页 renderer 不构造伪 `BarUISetClass`。每个目标保留独立 context/bitmap/SVG/字体缓存，共享设备 epoch。固定面板透明度使用有界 `PushPanelOpacity`，不为每个子按钮叠整幅透明层。
 - `FrameTransaction` 构造时在 Clear/绘制前设置 dirty clip；`FinishDrawCommands` 在 GetDC 前退出裁剪；GetDC、ULW、ReleaseDC、EndDraw（`FrameTransactionResult::PixelsCommitted()`）及必要 HWND 几何交接全部成功后才消费 damage、发布命中和映射。资源/容量重建必须完整重画当前 viewport，不能沿旧局部脏区向空位图提交全窗。
 - 公共 Shape/Word/标准按钮可以在当前设备脏区之外保守跳过绘制；范围必须包含当前变换、缩放、按压及光效边缘。未知自定义内容、无效范围和需要完整 SVG 验证的路径保留原调用。真实部分/完整 BGRA 对照与生产 cull 计数必须同时证明正确性和实际生效。
@@ -2915,7 +2915,7 @@ UI3主栏、属性面板及共用Bar renderer的PPT/白板分页文字适用；�
 - T=0的退出几何已自然归零，保留当前有效c避免除0及再打开额外放大；0<T<1的静止目标Q=0则修正到0。动画中间字号允许小于1px，不强行钳到1px。
 - 开合式弹出面板（2026-11-26 修订）：主栏绘制/橡皮/撤回/几何属性窗、颜色选择器、More（真实主栏与组件页预览共用 `PositionContentMore`）及 Scene 菜单面板，名义目标一律取**展开态**倍率（几何进度=1，父子组合 `BarAttributePanelFrame::expandedPose`），与开合方向、进度及 `.tar` 无关；收起到非零紧凑倍率（约0.16）的目标不参与取整，否则约2px的收起目标Q/T误差达30%–50%，c再以EaseInOutCubic插值，与面板Back曲线叠加成“展开到位后放大、收起前偏小”。如此一次开合内T恒定、c恒定，字号全程与面板等比，静止展开仍为整数像素，收起后c停在展开值、重开无尾段。收起到0的弹窗仍走T=0保持分支。
 - 形状编辑浮条（`ShapeEditorSurface::Impl`，2026-11-26）持有独立 renderer：`Draw` 开头必须 `BeginFontFrame(now,{0,1,false,true},scale)` 重置目标变换（保持立即落定、无修正动画），每层内容前 `SetFontTargetScale(fontTargetScales[layer])`；工具栏/参数/色板/取色器的展开态倍率在布局阶段按几何进度1求出并经 `FitEditorPose` 约束（取色器用 `ResolveEditorPickerPose(1.0,…)`）。宿主 DC 原始变换为单位矩阵，故目标Y向量 {0,展开态倍率} 即静止实际变换。未设置目标的独立 renderer 会退回当前DC缩放并逐帧floor，属错误用法。
-- 后续“属性窗/More 用户展开倍率”必须乘在展开态 pose 上（几何与字号同源），不得作为额外DC变换叠加。落点：`ResolveBarAttributePanelFrame` 的 `expandedPose`、`PositionContentMore` 的 `scale` 展开端与 `fontTargetScale`、RenderLoop 的 `drawAttributeFontTargetScale`/`fontPanelTargetScale`、`ColorPicker::Layout` 的 `fontPickerTargetScale`。
+- 后续“属性窗/More 用户展开倍率”必须乘在展开态 pose 上（几何与字号同源），不得作为额外DC变换叠加。落点：`UiResolvePanelFrame` 的 `expandedPose`、`PositionContentMore` 的 `scale` 展开端与 `fontTargetScale`、RenderLoop 的 `drawAttributeFontTargetScale`/`fontPanelTargetScale`、`ColorPicker::Layout` 的 `fontPickerTargetScale`。
 - 当前DC仅描述实际连续轨迹；动画终点显式组合绝对目标Y向量。禁止用当前FLOAT矩阵与double目标/当前比值反推终点：13×float(0.95)/0.95可能得到12.999999836…并误截断12。不得加epsilon或round掩盖，静态默认入口可用实际DC。
 - DIP目标向量的物理长度为hypot(targetY.x*dpiX/96,targetY.y*dpiY/96)，PIXELS模式DPI因子为1；frameZoom已含屏幕/UI基准，不重复乘显示器DPI。
 - 公共/固定/手工按钮传press.tar，按住的静止端点也取整；contentScale只乘连续当前值，其换字终点为1，不用中点反复生成目标。父/子panel用展开态pose组合，Eraser/Recall等SetDirect(nominal*currentPose)另供nominal*expandedPose。
@@ -3254,7 +3254,7 @@ ShapeUiSnapshot::completedConstructionSession 保留成功构造的 session；Sh
 - Shape/More 文本的 fontTargetSize 使用展开态 pose（收起时也不取紧凑倍率），不使用当前回弹倍率；实际字号仍跟随动画；窄屏还须把最终工作区 fit 乘入目标字号。
 - 进行中固定两步用 (step-1)/N。正常完成时按原构造 session 消费完成沿并锁存到退场结束，进度从 .5→1 与收缩并行；新构造重新取 active 状态，取消/工具切换/旧会话完成不得走满。随后编辑器可使用不同 session，不能覆盖完成沿身份。
 
-共享 FitEraserSurfacePose 只平移：实际尺寸在工作区尺寸 + 1e-6 内仍须钳制，并用 max(lower,upper) 保证 clamp 区间有序。缩放贴边的浮点尾差不能跳过整轴钳制，真正过大的对象仍由调用方缩放。
+共享 UiFitSurfacePose（原 FitEraserSurfacePose）只平移：实际尺寸在工作区尺寸 + 1e-6 内仍须钳制，并用 max(lower,upper) 保证 clamp 区间有序。缩放贴边的浮点尾差不能跳过整轴钳制，真正过大的对象仍由调用方缩放。
 
 ### 4. Validation & Error Matrix
 当前侧可用→保持；仅对侧可用→换一次；两侧不足→当前侧 fit。13/14 点击→SetSides，不能发颜色动作。取消或跨 session 完成→不走满。Fill→隐藏辅助控件但不清模型状态。
@@ -3323,3 +3323,12 @@ Good：撤回远端顶点时完整圆点淡出。Base：真实主栏在编辑层
 四侧停靠/锁边/粘性、实际旋转轨迹、焦点镜像、退场圆点像素、粗角标边缘、叉勾顺序、真实产品撤回准入（键盘操作已移除（2026-11-15 第十一轮，仅保留全局快捷键与 PPT 转发）），深浅主题及不同DPI离屏。
 ### Wrong vs Correct
 Wrong：仅扩大固定控制点padding。Correct：按实际仍绘制的对象及其姿态计算呈现包络，再核验ULW像素与命中使用同一成功帧。
+
+## UI3 动画工具与活动累计（2026-12-05，纹理尺寸 D）
+
+- “没有下一次”只用 `UiNoDeadline`（`time_point::max()`），汇总用 `UiEarliest`；不要再用 `{}`、`optional` 表示无到期（`ExternalNextDue()`、图形属性轮播／长按唤醒已统一；`time_point::min()` 仍表示“立即”）。
+- 普通帧推进上下文用 `UiAnimationAdvanceContextClass::ForFrame(dt, speed, settle)`；`dt ≤ 0` 时开动画的首帧／同帧重定向用 `UiHoldOnZeroDt` 判断并跳过推进、保持姿态。
+- 面板开合、换边统一用 UI3 `UiPanelMotion`／`UiSideSwitchPlan`；换边先收拢到透明中点再展开，收拢时长按父批次已走进度补齐前半程（`UiResolveSideSwitchDurations`），跨过中点的帧步余量交给展开段（`UiSideSwitchPlan::CarryDt`）。图形属性不接续父批次（只共用时长计算）。
+- 桌面主栏“是否在动”：推进入口按 `UiActivityTag` 累计。**新增会改变可见外框的浮层／弹层动画值时，必须用 `ChangeTagged(..., UiActivityTag::OuterFrame)` 推进**，否则收集可见外框与预测包络都看不到它（外框复用旧值、包络不预留）。粗细目标量用 `ThicknessTarget`（只在粗细弹窗可见时预留），吸附提示用 `DockIndicator`；只改像素的值保持默认 `Repaint`。`active` 位取推进后的 `!IsSame()`（回弹曲线中途数值恰好等于目标时推进仍报 active，不能用推进结果）；因几何无效被跳过推进的值须 `MarkActive`（粗细数字已处理）。收集读 `AnyActive(OuterFrame|ThicknessTarget|DockIndicator)`，预测包络读 `AnyActive(OuterFrame|DockIndicator)`；子面板 `Changed()`、取色器 `Active()`、时间轴与吸附等非值条件仍单独列出。
+- 预览相机静态包络：`UiPanelEnvelope` 只取进度区间两端（边是进度的仿射函数）。预览图形／橡皮用保守区间 `UiPanelBounceProgressRange()`（[1−峰值, 峰值]，与旧相位网格逐值相同；按钮靠栏端、面板被横向限位时，下冲一侧决定横向边界，不能省）；预览绘制面板用 `{1, UiPanelReversalPeak()}`（覆盖在峰值处反向一次）；More 用 `{1, 峰值}`。不要改成逐帧续接语义：反向时相机会中途变化。
+- 状态指示器 `EnterPeakScale=1.12` 是窗口 viewport 预留，不由曲线极值推导（出现缩放峰值约 1.029，覆盖不了胶囊宽度弹簧约 3.8% 的过冲）。主栏宽度 ×1.06 仍保留（容量裕量）。

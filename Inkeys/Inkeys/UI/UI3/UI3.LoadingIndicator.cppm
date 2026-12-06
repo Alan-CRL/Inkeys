@@ -7,6 +7,7 @@
 
 // L2 加载反馈状态与截止时间；不依赖具体页码表面。
 export module Inkeys.UI.UI3.LoadingIndicator;
+export import Inkeys.UI.UI3.WakeSignal;
 
 export namespace Inkeys::UI::UI3
 {
@@ -97,23 +98,6 @@ export namespace Inkeys::UI::UI3
         [[nodiscard]] bool NeedsFrames(bool animations) const noexcept { return dim.moving||ring.moving||(animations&&ring.value>0); }
         [[nodiscard]] Time WakeDeadline() const noexcept { return requested&&!reached?deadline:Time::max(); }
     };
-    // 与可替换的Scene/SurfaceState分离：输入worker只消费数值并请求渲染，不保存对象指针。
-    struct PageLoadingDeadline
-    {
-        std::atomic<std::int64_t> ticks=0;
-        bool Publish(PageLoadingIndicator::Time time) noexcept
-        {
-            const auto value=time==PageLoadingIndicator::Time::max()?0:time.time_since_epoch().count();
-            return ticks.exchange(value,std::memory_order_acq_rel)!=value;
-        }
-        PageLoadingIndicator::Time Consume(PageLoadingIndicator::Time now,bool& due) noexcept
-        {
-            due=false;auto value=ticks.load(std::memory_order_acquire);
-            if(!value)return PageLoadingIndicator::Time::max();
-            const PageLoadingIndicator::Time time{PageLoadingIndicator::Clock::duration(value)};
-            if(now<time)return time;
-            if(ticks.compare_exchange_strong(value,0,std::memory_order_acq_rel))due=true;
-            return PageLoadingIndicator::Time::max();
-        }
-    };
+    // 一次性到期已移到 UI3.WakeSignal 的 UiDeadline；旧名只作过渡别名。
+    using PageLoadingDeadline = UiDeadline;
 }

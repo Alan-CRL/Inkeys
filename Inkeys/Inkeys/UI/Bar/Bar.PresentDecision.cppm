@@ -9,6 +9,7 @@
 
 // 主栏呈现需求、映射提交与失败重试决策。
 export module Inkeys.UI.Bar.PresentDecision;
+import Inkeys.UI.UI3.FramePacing;
 
 export namespace Inkeys::UI::Bar
 {
@@ -84,11 +85,10 @@ export namespace Inkeys::UI::Bar
 		bool hasPresentedMapping = false;
 	};
 
+	// 判断规则与翻页共用 UI3 的一份；保留原名供主栏与测试调用。
 	[[nodiscard]] constexpr bool IsBarSharedDeviceLost(HRESULT hr) noexcept
 	{
-		return hr == DXGI_ERROR_DEVICE_REMOVED
-			|| hr == DXGI_ERROR_DEVICE_RESET
-			|| hr == DXGI_ERROR_DRIVER_INTERNAL_ERROR;
+		return Inkeys::UI::UI3::UiIsDeviceLost(hr);
 	}
 
 	struct BarPresentDemand

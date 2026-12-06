@@ -700,8 +700,8 @@ namespace Inkeys::UI::Bar
 			const auto old=presentation;
 			const auto moreButton = Bounds(pageButtons[4]->button);
 			// 弹层在大小尺寸下都用标准尺寸（1×4、2×2 按钮），小尺寸只随“更多”按钮水平平移，不缩放。
-			menuFrame=ResolveBarAttributePanelFrame(menuMotion,MenuBounds,moreButton,60);
-			themeFrame=ResolveBarAttributePanelFrame(themeMotion,ThemeBounds,ThemeAnchor,60,&menuFrame);
+			menuFrame=UiResolvePanelFrame(menuMotion,MenuBounds,moreButton,60);
+			themeFrame=UiResolvePanelFrame(themeMotion,ThemeBounds,ThemeAnchor,60,&menuFrame);
 			menuPose=menuFrame.pose;themePose=themeFrame.pose;
 			RECT extent=Pixels(Bounds(root),scale);
 			// 小尺寸长边为非整数 DIP（如 192.5）：根外框按 PageControl 布局同一 lround 取整，
@@ -877,7 +877,7 @@ namespace Inkeys::UI::Bar
 				}
 			}
 			const auto advance=[&](auto& value){
-				if(frame.animationEnabled&&dt<=0&&!value.IsSame()){active=true;return;}
+				if(UiHoldOnZeroDt(frame)&&!value.IsSame()){active=true;return;}
 				auto r=UiAdvanceAnimation(value,frame);active|=r.active;changed|=r.changed;};
 			advance(opacity);advance(idleFade);
 			// 文字与 SVG 的关键帧沿用时间推进接口，恢复时在本轮跨到终点。

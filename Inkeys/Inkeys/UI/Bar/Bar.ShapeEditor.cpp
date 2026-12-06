@@ -105,14 +105,14 @@ namespace Inkeys::UI::Bar
 		}
 		EraserSurfacePose FitEditorPose(EraserSurfacePose pose, EraserAttributeRect shell, EraserAttributeRect work)
 		{
-			// FitEraserSurfacePose只平移；先按GeometryAttribute同一方式约束回弹峰值，再夹紧位置。
+			// UiFitSurfacePose只平移；先按GeometryAttribute同一方式约束回弹峰值，再夹紧位置。
 			const double bounded = (std::min)({pose.scale, work.Width()/shell.Width(), work.Height()/shell.Height()});
 			if (bounded>0 && bounded<pose.scale)
 			{
 				const auto current = pose.Apply(shell); const double cx = EraserRectCenterX(current), cy = EraserRectCenterY(current);
 				pose.scale = bounded; pose.x = cx-EraserRectCenterX(shell)*bounded; pose.y = cy-EraserRectCenterY(shell)*bounded;
 			}
-			pose = FitEraserSurfacePose(pose, shell, work);
+			pose = UiFitSurfacePose(pose, shell, work);
 			// 贴边包络相减可能多出浮点尾差，不能因此跳过整轴夹紧；直接约束平移量。
 			const double left = work.left-shell.left*pose.scale, top = work.top-shell.top*pose.scale;
 			const double right = work.right-shell.right*pose.scale, bottom = work.bottom-shell.bottom*pose.scale;
@@ -190,8 +190,8 @@ namespace Inkeys::UI::Bar
 			}
 			placedBelow = EraserRectCenterY(base.Apply(panel)) >= EraserRectCenterY(paletteRect);
 			const double ax = (triggerX-base.x)/base.scale, ay = (triggerY-base.y)/base.scale;
-			const auto pose = ResolveEraserSurfacePose(panel, {ax, ay, ax, ay}, geometryProgress, 300.*60./370.);
-			return FitEditorPose(ComposeEraserPose(base, pose), panel, envelope);
+			const auto pose = UiResolveSurfacePose(panel, {ax, ay, ax, ay}, geometryProgress, 300.*60./370.);
+			return FitEditorPose(UiComposeSurfacePose(base, pose), panel, envelope);
 		}
 		bool EmptyRect(RECT r)
 		{
@@ -1135,7 +1135,7 @@ namespace Inkeys::UI::Bar
 		bool Advance(std::chrono::steady_clock::time_point now)
 		{
 			const double dt = clock.Tick(now), speed = (std::max)(.01, static_cast<double>(UiAnimationSpeedRate));
-			const UiAnimationAdvanceContextClass anim{dt, speed, static_cast<bool>(UiAnimationEnabled), false};
+			const auto anim = UiAnimationAdvanceContextClass::ForFrame(dt, speed);
 			active = false;
 			bool changed = false;
 			const double surfaceOpacity = GetThemeResidentSurfaceOpacity(BarMainBarFillOpacity);
@@ -1446,7 +1446,7 @@ namespace Inkeys::UI::Bar
 				dockResidualX.SetTar(0,.4,std::nullopt,true,curve); dockResidualY.SetTar(0,.4,std::nullopt,true,curve);
 			}
 			// 到期前的空闲间隔不计入新残差动画，首帧仍从冻结位置开始。
-			const UiAnimationAdvanceContextClass dockAnim{resume ? 0.0 : dt,speed,static_cast<bool>(UiAnimationEnabled),false};
+			const auto dockAnim=UiAnimationAdvanceContextClass::ForFrame(resume ? 0.0 : dt,speed);
 			for (auto* value : {&dockResidualX,&dockResidualY}) { const auto r=UiAdvanceAnimation(*value,dockAnim); active|=r.active; changed|=r.changed; }
 			if (!frozen) { toolbarPlacement=nextPlacement; toolbarBelow=nextBelow; }
 			dockTargetX=position.x; dockTargetY=position.y;
@@ -1455,10 +1455,10 @@ namespace Inkeys::UI::Bar
 			const auto& anchor = toolbarBelow ? bottomAnchor : topAnchor;
 			const double anchorX = ((snapshot->canvasOriginX+anchor.x)/scale-toolbarX.val)/toolbarFit;
 			const double anchorY = ((snapshot->canvasOriginY+anchor.y)/scale-toolbarY.val)/toolbarFit;
-			auto barFrame = ResolveBarAttributePanelFrame(toolbarMotion, {0, 0, toolbarWidth, toolbarHeight}, {anchorX, anchorY, anchorX, anchorY}, 60);
+			auto barFrame = UiResolvePanelFrame(toolbarMotion, {0, 0, toolbarWidth, toolbarHeight}, {anchorX, anchorY, anchorX, anchorY}, 60);
 			std::array<EraserSurfacePose, 4> poses{};
 			std::array<double, 4> fontTargetScales{1, 1, 1, 1};
-			poses[0] = FitEditorPose(ComposeEraserPose({toolbarFit, toolbarX.val, toolbarY.val}, barFrame.pose), {0, 0, toolbarWidth, toolbarHeight}, safeWork);
+			poses[0] = FitEditorPose(UiComposeSurfacePose({toolbarFit, toolbarX.val, toolbarY.val}, barFrame.pose), {0, 0, toolbarWidth, toolbarHeight}, safeWork);
 			if (frozen)
 			{
 				// 显隐和尺寸动画照常推进，只锁存最终表面的左上锚点。
@@ -1481,8 +1481,8 @@ namespace Inkeys::UI::Bar
 				const double fit = (std::min)({1., safeWork.Width()/panel.Width(), safeWork.Height()/panel.Height()});
 				const auto base = layerBase(panel, parent, triggerX, preferBelow, placedBelow);
 				const double ax = (triggerX-base.x)/fit, ay = (triggerY-base.y)/fit;
-				const auto frame = ResolveBarAttributePanelFrame(motion, panel, {ax, ay, ax, ay}, 60);
-				return FitEditorPose(ComposeEraserPose(base, frame.pose), panel, safeWork);
+				const auto frame = UiResolvePanelFrame(motion, panel, {ax, ay, ax, ay}, 60);
+				return FitEditorPose(UiComposeSurfacePose(base, frame.pose), panel, safeWork);
 			};
 			const auto barRect = poses[0].Apply({0, 0, toolbarWidth, toolbarHeight});
 			bool layerBelow = below, sidesBelow = below, pickerBelow = below;
@@ -1500,14 +1500,14 @@ namespace Inkeys::UI::Bar
 			{
 				const double toolbarRestFit = (std::min)({1., available/(std::max)(1., targetWidth), available/(std::max)(1., targetHeight)});
 				const EraserAttributeRect restShell{0, 0, targetWidth, targetHeight};
-				auto toolbarExpanded = FitEditorPose(ComposeEraserPose({toolbarRestFit, toolbarX.val, toolbarY.val}, barFrame.expandedPose), restShell, safeWork);
+				auto toolbarExpanded = FitEditorPose(UiComposeSurfacePose({toolbarRestFit, toolbarX.val, toolbarY.val}, barFrame.expandedPose), restShell, safeWork);
 				if (frozen) { toolbarExpanded.x = poses[0].x; toolbarExpanded.y = poses[0].y; toolbarExpanded = FitEditorPose(toolbarExpanded, restShell, safeWork); }
 				fontTargetScales[0] = toolbarExpanded.scale;
 				const auto barExpanded = toolbarExpanded.Apply(restShell);
 				const auto expandedLayer = [&](const BarAttributePanelMotion& motion, EraserAttributeRect panel, unsigned trigger, bool& placedBelow)
 				{
 					const auto base = layerBase(panel, barExpanded, toolbarExpanded.x+targetX[trigger]*toolbarExpanded.scale, below, placedBelow);
-					return FitEditorPose(ComposeEraserPose(base, ResolveBarAttributePanelFrame(motion, panel, {0, 0, 0, 0}, 60).expandedPose), panel, safeWork);
+					return FitEditorPose(UiComposeSurfacePose(base, UiResolvePanelFrame(motion, panel, {0, 0, 0, 0}, 60).expandedPose), panel, safeWork);
 				};
 				bool sidesExpandedBelow = below, paletteExpandedBelow = below, pickerExpandedBelow = below;
 				fontTargetScales[1] = expandedLayer(sidesMotion, {0, 0, sidesPanelWidth, sidesPanelHeight}, SidesEntry, sidesExpandedBelow).scale;

@@ -341,7 +341,7 @@ namespace Inkeys::UI::Bar
 		const auto carouselDeadline = BarGeometryAttributeTestAccess::CarouselDeadline(owner.geometryAttribute);
 		bool carouselDue = false;
 		expect(owner.geometryAttribute.ConsumeCarouselWake(carouselDeadline-std::chrono::milliseconds(1),carouselDue) == carouselDeadline && !carouselDue,"early deadline preserves sleeping render");
-		expect(owner.geometryAttribute.ConsumeCarouselWake(carouselDeadline,carouselDue) == std::chrono::steady_clock::time_point{} && carouselDue,"deadline requests exactly one render frame");
+		expect(owner.geometryAttribute.ConsumeCarouselWake(carouselDeadline,carouselDue) == UiNoDeadline && carouselDue,"deadline requests exactly one render frame");
 		expect(BarGeometryAttributeTestAccess::CarouselSides(owner.geometryAttribute) == carouselBefore,"wake owner does not advance visual state");
 		(void)owner.geometryAttribute.ConsumeCarouselWake(carouselDeadline,carouselDue); expect(!carouselDue,"deadline wake is consumed once");
 		owner.geometryAttribute.Advance(owner,GetStateModeSnapshot(),1.0/60,1,zoom,work,{},0,0,nullptr,false,carouselDeadline);
@@ -653,11 +653,11 @@ namespace Inkeys::UI::Bar
 			const auto beforeHold = GetStateModeVersionedSnapshot();
 			expect(pointer(WM_LBUTTONDOWN, rect, true), "hold down consumed");
 			auto wake = panel.ConsumeHoldWake(owner, std::chrono::steady_clock::now());
-			expect(wake != std::chrono::steady_clock::time_point{} && wake - std::chrono::steady_clock::now() <= 200ms, "hold arms the 0.2s ring deadline");
+			expect(wake != UiNoDeadline && wake - std::chrono::steady_clock::now() <= 200ms, "hold arms the 0.2s ring deadline");
 			tick(5); expect(BarGeometryAttributeTestAccess::RingItem(panel) < 0, "no progress ring before half a second");
 			BarGeometryAttributeTestAccess::ShiftHold(panel, 250ms);
 			wake = panel.ConsumeHoldWake(owner, std::chrono::steady_clock::now());
-			expect(wake != std::chrono::steady_clock::time_point{} && wake - std::chrono::steady_clock::now() <= 750ms && wake - std::chrono::steady_clock::now() > 600ms, "ring wake then hands over the one-second commit deadline");
+			expect(wake != UiNoDeadline && wake - std::chrono::steady_clock::now() <= 750ms && wake - std::chrono::steady_clock::now() > 600ms, "ring wake then hands over the one-second commit deadline");
 			tick(1);
 			expect(BarGeometryAttributeTestAccess::RingItem(panel) == rect && BarGeometryAttributeTestAccess::RingProgress(panel) > 0
 				&& BarGeometryAttributeTestAccess::RingProgress(panel) < .2 && panel.Active(), "progress ring starts after the delay and keeps frames active");
@@ -698,7 +698,7 @@ namespace Inkeys::UI::Bar
 			pointer(WM_MOUSEMOVE, ellipse, true);
 			expect(BarGeometryAttributeTestAccess::HoldItem(panel) < 0, "leaving the button aborts the hold");
 			BarGeometryAttributeTestAccess::ShiftHold(panel, 2000ms);
-			expect(panel.ConsumeHoldWake(owner, std::chrono::steady_clock::now()) == std::chrono::steady_clock::time_point{}, "aborted hold schedules nothing");
+			expect(panel.ConsumeHoldWake(owner, std::chrono::steady_clock::now()) == UiNoDeadline, "aborted hold schedules nothing");
 			pointer(WM_LBUTTONUP, ellipse, false); tick(40);
 			expect(SameBusinessSnapshot(beforeHold, GetStateModeVersionedSnapshot()), "aborted hold leaves the tool unchanged");
 
@@ -719,13 +719,13 @@ namespace Inkeys::UI::Bar
 			pointer(WM_LBUTTONDOWN, ellipse, true); BarGeometryAttributeTestAccess::ShiftHold(panel, 730ms);
 			{ ExMessage lost{}; panel.Pointer(owner, lost, true); }
 			BarGeometryAttributeTestAccess::ShiftHold(panel, 1000ms);
-			expect(panel.ConsumeHoldWake(owner, std::chrono::steady_clock::now()) == std::chrono::steady_clock::time_point{}, "cancelled hold cannot commit later");
+			expect(panel.ConsumeHoldWake(owner, std::chrono::steady_clock::now()) == UiNoDeadline, "cancelled hold cannot commit later");
 			pointer(WM_LBUTTONUP, ellipse, false); tick(40);
 			expect(SameBusinessSnapshot(beforeCancel, GetStateModeVersionedSnapshot()), "pointer cancellation leaves no side effect");
 
 			// 满 1s：选中并固定；随后的抬起不触发短按。
 			pointer(WM_LBUTTONDOWN, ellipse, true); BarGeometryAttributeTestAccess::ShiftHold(panel, 1100ms);
-			expect(panel.ConsumeHoldWake(owner, std::chrono::steady_clock::now()) == std::chrono::steady_clock::time_point{}, "commit deadline is consumed once");
+			expect(panel.ConsumeHoldWake(owner, std::chrono::steady_clock::now()) == UiNoDeadline, "commit deadline is consumed once");
 			expect(GetShapeToolSpec(GetStateModeSnapshot()).preset == PresetKind::Ellipse && pinned() && GetStateModeSnapshot().Shape.pinnedPreset == PresetKind::Ellipse,
 				"completed hold selects and pins the category");
 			const auto afterCommit = StateModeTransitionRevision();
@@ -794,7 +794,7 @@ namespace Inkeys::UI::Bar
 			pointer(WM_LBUTTONDOWN, ellipse, true); BarGeometryAttributeTestAccess::ShiftHold(panel, 680ms);
 			(void)panel.ConsumeHoldWake(owner, std::chrono::steady_clock::now()); tick(30);
 			BarGeometryAttributeTestAccess::ShiftHold(panel, 420ms);
-			expect(panel.ConsumeHoldWake(owner, std::chrono::steady_clock::now()) == std::chrono::steady_clock::time_point{}, "accepted hold commits on the deadline");
+			expect(panel.ConsumeHoldWake(owner, std::chrono::steady_clock::now()) == UiNoDeadline, "accepted hold commits on the deadline");
 			tick(1);
 			expect(pinned() && BarGeometryAttributeTestAccess::RingProgress(panel) == 1, "accepted hold freezes the ring at full progress");
 			pointer(WM_LBUTTONUP, ellipse, false); tick(60);
@@ -811,7 +811,7 @@ namespace Inkeys::UI::Bar
 				{ const auto s = GetStateModeVersionedSnapshot(); (void)SetShapeLinePatternIfRevision(GetShapeStyle(s.state).linePattern, s.revision); }
 				const auto staleRevision = StateModeTransitionRevision();
 				BarGeometryAttributeTestAccess::ShiftHold(panel, 260ms);
-				expect(panel.ConsumeHoldWake(owner, std::chrono::steady_clock::now()) == std::chrono::steady_clock::time_point{}, "stale hold deadline is consumed once");
+				expect(panel.ConsumeHoldWake(owner, std::chrono::steady_clock::now()) == UiNoDeadline, "stale hold deadline is consumed once");
 				expect(!pinned() && GetShapeToolSpec(GetStateModeSnapshot()).preset == PresetKind::Rectangle && StateModeTransitionRevision() == staleRevision,
 					"stale revision neither selects nor pins and is not retried");
 				tick(1);
@@ -846,7 +846,7 @@ namespace Inkeys::UI::Bar
 				pointer(WM_LBUTTONUP, ellipse, false);
 				expect(pinned() && GetShapeToolSpec(GetStateModeSnapshot()).preset == PresetKind::Ellipse && StateModeTransitionRevision() == beforeUp + 1 && !pointerAccepted,
 					"up after the deadline commits the hold exactly once without a short tap");
-				expect(panel.ConsumeHoldWake(owner, std::chrono::steady_clock::now()) == std::chrono::steady_clock::time_point{} && StateModeTransitionRevision() == beforeUp + 1,
+				expect(panel.ConsumeHoldWake(owner, std::chrono::steady_clock::now()) == UiNoDeadline && StateModeTransitionRevision() == beforeUp + 1,
 					"late deadline wake does not commit again");
 				tick(60); click(rect); tick(60); expect(!pinned(), "late-up pin cleared by switching category");
 			}

@@ -811,12 +811,61 @@ export namespace Inkeys::UI::UI3
 		double speedRate = 1.0;
 		bool animationEnabled = true;
 		bool forceReplace = false;
+
+		// 普通帧的推进上下文：settle（冻结、恢复等直接落定）或全局关闭动画时不播动画。
+		[[nodiscard]] static UiAnimationAdvanceContextClass ForFrame(
+			double dt, double speed, bool settle = false) noexcept
+		{
+			return { dt, speed, !settle && static_cast<bool>(UiAnimationEnabled), false };
+		}
 	};
+
+	// 首帧或同帧重定向（dt ≤ 0）：底层推进把它当作立即落定，开动画时调用方应跳过推进、保持当前姿态并视为仍在动。
+	[[nodiscard]] inline bool UiHoldOnZeroDt(const UiAnimationAdvanceContextClass& context) noexcept
+	{
+		return context.animationEnabled && !context.forceReplace
+			&& (!std::isfinite(context.dtSeconds) || context.dtSeconds <= 0.0);
+	}
 
 	struct UiAnimationAdvanceResultClass
 	{
 		bool changed = false;
 		bool active = false;
+	};
+
+	// “是否在动”的活动标签：推进时按标签累计，消费者按掩码查询，替代各自维护的平行属性清单。
+	enum class UiActivityTag : std::uint32_t
+	{
+		Repaint = 1u << 0,         // 只需重画（悬停、按压、颜色、透明度、面板内内容）
+		OuterFrame = 1u << 1,      // 浮层／弹层进度，会改变可见外框
+		ThicknessTarget = 1u << 2, // 粗细目标量：只在粗细弹窗可见时才预留包络
+		DockIndicator = 1u << 3,   // 吸附目标提示进度
+	};
+	[[nodiscard]] constexpr std::uint32_t operator|(UiActivityTag a, UiActivityTag b) noexcept
+	{
+		return static_cast<std::uint32_t>(a) | static_cast<std::uint32_t>(b);
+	}
+	[[nodiscard]] constexpr std::uint32_t operator|(std::uint32_t a, UiActivityTag b) noexcept
+	{
+		return a | static_cast<std::uint32_t>(b);
+	}
+	// 两张位图：touched 含落地帧（本帧有变化），active 记推进后值仍未到目标（!IsSame()）；落地帧两者不同，消费者按需选择。
+	// active 用 !IsSame() 而非推进结果的 active：回弹曲线中途数值恰好等于目标时，推进仍报 active，但值已“静止”。
+	struct UiActivityAccumulator
+	{
+		std::uint32_t touched = 0;
+		std::uint32_t active = 0;
+		void Observe(UiActivityTag tag, bool changed, bool moving) noexcept
+		{
+			const auto bit = static_cast<std::uint32_t>(tag);
+			if (changed || moving) touched |= bit;
+			if (moving) active |= bit;
+		}
+		// 本帧未经推进入口、但值仍未到目标的项（例如几何无效时跳过推进）。
+		void MarkActive(UiActivityTag tag) noexcept { active |= static_cast<std::uint32_t>(tag); }
+		[[nodiscard]] bool AnyTouched(std::uint32_t mask) const noexcept { return (touched & mask) != 0; }
+		[[nodiscard]] bool AnyActive(std::uint32_t mask) const noexcept { return (active & mask) != 0; }
+		[[nodiscard]] bool AnyActive(UiActivityTag tag) const noexcept { return AnyActive(static_cast<std::uint32_t>(tag)); }
 	};
 
 	COLORREF MixUiColor(COLORREF startColor, COLORREF targetColor, double progress);

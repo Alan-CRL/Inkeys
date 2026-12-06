@@ -257,8 +257,7 @@ namespace Inkeys::UI::Bar
 		EraserAttributeLayout layout_, reorderStart_;
 		UiValueClass reorderProgress_{1.0};
 		EraserSurfaceMotion panelMotion_, menuMotion_;
-		bool sideSwitchActive_ = false;
-		double sideSwitchExpandDuration_ = 0;
+		UiSideSwitchPlan sideSwitch_;
 		bool previousBelow_ = false, previousReversed_ = false;
 		int menuSide_ = -1;
 		bool interpolateReorderWork_ = false;
@@ -369,8 +368,8 @@ private:
 	double zoom_ = 1;
 	bool initialized_ = false, changed_ = false, active_ = false;
 	bool hasStableLayoutInput_ = false, dragPlacementLocked_ = false;
-	bool releaseSwitchLayoutLocked_ = false, sideSwitchActive_ = false;
-	double sideSwitchExpandDuration_ = 0;
+	bool releaseSwitchLayoutLocked_ = false;
+	UiSideSwitchPlan sideSwitch_;
 	bool previousBelow_ = false;
 	int appliedHover_ = -1; // 仅渲染线程消费输入反馈并操作按钮动画。
 	IdtAtomic<int> hovered_ = -1, pressed_ = -1;
@@ -1115,6 +1114,7 @@ public:
 	const Inkeys::UI::Bar::BarInstancePolicy policy;
 	// 协调器的定义留在渲染单元；启动透明度可在协调器注册之前发布。
 	std::shared_ptr<BarRenderLoopCoordinator> renderCoordinator;
+	std::atomic<std::uint32_t> animationActivityMask_{0};
 	std::atomic<std::uint8_t> requestedPresentationAlpha{255}, committedPresentationAlpha{255};
 	std::atomic<std::uint64_t> presentationAlphaRevision{1};
 	std::atomic<std::uint32_t> presentationAlphaCommitMask{0};
@@ -1143,6 +1143,8 @@ public:
 	void VisitPanelLabelsForTest(const Inkeys::UI::Bar::HostedBarFrame&) const;
 	void WithdrawExternalHits();
 	std::uint32_t ExternalPanelMask() const;
+	// 诊断：最近一次推进后仍在动的活动标签位（UiActivityTag），由渲染协调器每帧写入（含离屏自检协调器），供自检核对标注。
+	std::uint32_t AnimationActivityMask() const noexcept { return animationActivityMask_.load(std::memory_order_relaxed); }
 	bool ExternalStyleChanged(const Inkeys::UI::Bar::HostedBarFrame& frame) const;
 	Inkeys::UI::RenderPipeline::FrameResult RenderExternalFrame(
 		const Inkeys::UI::RenderPipeline::FrameContext& frame, ID2D1DeviceContext* dc,
@@ -1151,7 +1153,7 @@ public:
 	// rasterized 为假：本帧判定无需光栅（损伤为空），只推进登记表与休眠，不结束外部绘制。
 	Inkeys::UI::RenderPipeline::FrameResult CompleteExternalFrame(HRESULT endDraw, bool acceptHits = true,
 		bool rasterized = true);
-	std::optional<std::chrono::steady_clock::time_point> ExternalNextDue() const;
+	std::chrono::steady_clock::time_point ExternalNextDue() const;
 	// 渲染线程取当前候选；持有者可跨轮保留 CPU 数据，丢弃引用不会改变已呈现命中。
 	std::shared_ptr<const Inkeys::UI::Bar::BarExternalHitSnapshot> PendingExternalFrameHits() const
 	{ return pendingExternalHits_; }

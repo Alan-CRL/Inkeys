@@ -720,7 +720,7 @@ namespace Inkeys::Drawing::Draw3
 			const POINT screen{p.x + origin.x, p.y + origin.y};
 			return (bar && bar(p)) || (left && left(screen)) || (right && right(screen));
 		};
-		auto due = s.owner->ExternalNextDue().value_or(Clock::time_point::max());
+		auto due = s.owner->ExternalNextDue();
 		const auto pageDue = [&](unsigned side) {
 			auto next = s.pages.NextDue(side,s.time,s.frame.settleAnimations);
 			return next <= s.time ? s.time + s.interval : next;

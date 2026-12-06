@@ -240,6 +240,7 @@ namespace Inkeys::UI::PageControl
 		{
 			std::array<UiValueClass,5> values;
 			std::chrono::steady_clock::time_point frameTime{};
+			Inkeys::UI::UI3::FrameAnimationClock clock{};
 			double left = 0.0;
 			double top = 0.0;
 			double right = 1.0;
@@ -488,7 +489,7 @@ namespace Inkeys::UI::PageControl
 		std::mutex inputSnapshotMutex;
 		std::array<InputPresentation,4> inputPresentations;
 		std::atomic_uint64_t inputLifecycle=1;
-		std::array<Inkeys::UI::UI3::PageLoadingDeadline,4> loadingDeadlines;
+		std::array<Inkeys::UI::UI3::UiDeadline,4> loadingDeadlines;
 		// 闲置淡化信号跨输入 worker、发布线程与渲染线程；渲染线程只读后决定 Scene 透明度。
 		struct IdleFadeSignals
 		{
@@ -497,7 +498,7 @@ namespace Inkeys::UI::PageControl
 			std::atomic_uint64_t consumedExternalTurn{ 0 };
 		};
 		std::array<IdleFadeSignals,4> idleFade;
-		std::array<Inkeys::UI::UI3::PageLoadingDeadline,4> idleDeadlines;
+		std::array<Inkeys::UI::UI3::UiDeadline,4> idleDeadlines;
 		std::atomic_uint64_t externalTurnSerial{ 0 };
 		std::atomic<std::int64_t> lastControlNavigation{ 0 };
 		struct InputRegistrationContext {std::size_t index=0;std::uint64_t generation=0;};
@@ -1202,12 +1203,12 @@ namespace Inkeys::UI::PageControl
 		void AdvanceBounds(AnimatedBounds& animation,std::chrono::steady_clock::time_point now) noexcept
 		{
 			if(animation.frameTime==now)return;
-			const double dt=animation.frameTime.time_since_epoch().count()
-				?(std::clamp)(std::chrono::duration<double>(now-animation.frameTime).count(),0.0,0.05):0;
+			// 第一次推进只建立基准（dt=0），之后按帧间隔推进。
+			if(!animation.frameTime.time_since_epoch().count())animation.clock.Rebase(now);
+			const double dt=animation.clock.Tick(now);
 			animation.frameTime=now;
-			if(!animation.active || (dt<=0&&UiAnimationEnabled))return;
-			const UiAnimationAdvanceContextClass frame{
-				dt,static_cast<double>(UiAnimationSpeedRate),static_cast<bool>(UiAnimationEnabled),false};
+			const auto frame=UiAnimationAdvanceContextClass::ForFrame(dt,static_cast<double>(UiAnimationSpeedRate));
+			if(!animation.active || UiHoldOnZeroDt(frame))return;
 			animation.active=false;
 			for(auto& value:animation.values)animation.active|=UiAdvanceAnimation(value,frame).active;
 			if(animation.sceneSized){animation.anchorX=animation.values[0].val;animation.anchorBottom=animation.values[1].val;}
@@ -1460,12 +1461,6 @@ namespace Inkeys::UI::PageControl
 			return true;
 		}
 
-		[[nodiscard]] bool IsDeviceLost(HRESULT hr) noexcept
-		{
-			return hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET
-				|| hr == DXGI_ERROR_DRIVER_INTERNAL_ERROR;
-		}
-
 		enum class PresentStatus : std::uint8_t
 		{
 			Success,
@@ -1546,7 +1541,7 @@ namespace Inkeys::UI::PageControl
 				result.failureStage = "resources";
 				result.failureHr = resourceHr;
 				result.resourcesFailed = true;
-				result.status = IsDeviceLost(resourceHr)
+				result.status = Inkeys::UI::UI3::UiIsDeviceLost(resourceHr)
 					? PresentStatus::DeviceLost : PresentStatus::Retry;
 				return result;
 			}
@@ -1658,7 +1653,7 @@ namespace Inkeys::UI::PageControl
 				state.presentLog.Report(SurfaceRoleName(index), deferred);
 				const auto end = deferred.endDraw;
 				result.failureStage = "native-presentation-busy"; result.failureHr = end; result.deferred = SUCCEEDED(end);
-				result.status = IsDeviceLost(end) ? PresentStatus::DeviceLost : PresentStatus::Retry;
+				result.status = Inkeys::UI::UI3::UiIsDeviceLost(end) ? PresentStatus::DeviceLost : PresentStatus::Retry;
 				return result;
 			}
 			bool presented = false;
@@ -1723,13 +1718,13 @@ namespace Inkeys::UI::PageControl
 					|| FAILED(endDrawHr) || !presented;
 				diagnostics->presentCommitted = !diagnostics->presentFailed;
 			}
-			if (IsDeviceLost(getDcHr) || IsDeviceLost(releaseDcHr)
-				|| IsDeviceLost(endDrawHr))
+			if (Inkeys::UI::UI3::UiIsDeviceLost(getDcHr) || Inkeys::UI::UI3::UiIsDeviceLost(releaseDcHr)
+				|| Inkeys::UI::UI3::UiIsDeviceLost(endDrawHr))
 			{
-				result.failureStage = IsDeviceLost(getDcHr) ? "getdc"
-					: IsDeviceLost(releaseDcHr) ? "releasedc" : "enddraw";
-				result.failureHr = IsDeviceLost(getDcHr) ? getDcHr
-					: IsDeviceLost(releaseDcHr) ? releaseDcHr : endDrawHr;
+				result.failureStage = Inkeys::UI::UI3::UiIsDeviceLost(getDcHr) ? "getdc"
+					: Inkeys::UI::UI3::UiIsDeviceLost(releaseDcHr) ? "releasedc" : "enddraw";
+				result.failureHr = Inkeys::UI::UI3::UiIsDeviceLost(getDcHr) ? getDcHr
+					: Inkeys::UI::UI3::UiIsDeviceLost(releaseDcHr) ? releaseDcHr : endDrawHr;
 				result.failureError = ulwError;
 				state.scene.ReleaseDeviceResources();
 				result.status = PresentStatus::DeviceLost;

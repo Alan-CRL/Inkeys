@@ -21,31 +21,6 @@ extern const double BarDrawAttributeCompactWidth;
 
 namespace
 {
-	struct RecallSideSwitchDurations
-	{
-		double collapse = 0, expand = 0;
-	};
-	RecallSideSwitchDurations ResolveRecallSideSwitchDurations(
-		double duration, const UiTimelineClass* parent, double dt, double speed) noexcept
-	{
-		duration = std::isfinite(duration) && duration > 0 ? duration : 0;
-		if (parent)
-		{
-			const double observedProgress = parent->GetProgress();
-			const double remaining = parent->GetRemainingDuration();
-			const double full = observedProgress < 1 ? remaining / (1 - observedProgress) : duration;
-			double progress = observedProgress;
-			// RenderLoop在调用子面板前已推进父时间线一帧；回退该帧后再加入，避免子面板抢跑。
-			if (full > 0 && std::isfinite(dt) && dt > 0 && std::isfinite(speed) && speed > 0)
-				progress = (std::max)(0.0, progress - dt * speed / full);
-			if (full > 0 && progress <= 0.5)
-			{
-				// 与绘制属性的0.5关键帧一致：只补父批次尚未走完的前半程，后半程保持完整。
-				return { (std::max)(0.0, (0.5 - progress) * full), full / 2 };
-			}
-		}
-		return { duration / 2, duration / 2 };
-	}
 	D2D1_RECT_F PixelRect(RecallAttributeRect r, double zoom)
 	{ return D2D1::RectF(static_cast<float>(r.left * zoom), static_cast<float>(r.top * zoom), static_cast<float>(r.right * zoom), static_cast<float>(r.bottom * zoom)); }
 	RECT IntegerRect(RecallAttributeRect r, double zoom, int outset = 0)
@@ -131,7 +106,7 @@ bool BarRecallAttributePanel::Advance(BarUISetClass& owner, const RecallChromeVi
 	if (shouldClose) Close(owner);
 	const bool open = chrome.popupOpen && !shouldClose;
 	panel_.SetExternalState(open, panelMotion_.Geometry(), panelMotion_.Opacity());
-	const UiAnimationAdvanceContextClass context{ dt, speed, !settleAnimations && UiAnimationEnabled, false };
+	const auto context = UiAnimationAdvanceContextClass::ForFrame(dt, speed, settleAnimations);
 	auto advance = [&](auto& value) { const auto result = UiAdvanceAnimation(value, context); changed_ |= result.changed; active_ |= result.active; };
 	auto root = owner.superellipseMap[BarUISetSuperellipseEnum::MainButton];
 	root->UpInh(UiInheritClass(root->x.val - root->w.val / 2, root->y.val - root->h.val / 2));
@@ -164,30 +139,17 @@ bool BarRecallAttributePanel::Advance(BarUISetClass& owner, const RecallChromeVi
 	bool switching = targetBelow != previousBelow_;
 	if (releasedDragPlacement) releaseSwitchLayoutLocked_ = switching;
 	else if (!switching) releaseSwitchLayoutLocked_ = false;
-	const bool beginSideSwitch = switching && !sideSwitchActive_;
-	double panelDuration = static_cast<double>(UiDefaultOperationDur);
-	if (beginSideSwitch)
-	{
-		const auto durations = ResolveRecallSideSwitchDurations(UiDefaultOperationDur, parentTimeline, dt, speed);
-		panelDuration = durations.collapse; sideSwitchExpandDuration_ = durations.expand;
-		sideSwitchActive_ = true;
-	}
-	else if (!switching) sideSwitchActive_ = false;
+	const double panelDuration = sideSwitch_.Update(switching, static_cast<double>(UiDefaultOperationDur), parentTimeline, dt, speed);
 	const UiTimelineClass* panelParent = switching ? nullptr : parentTimeline;
 	changed_ |= panelMotion_.Retarget(open && !switching, panelDuration, panelParent);
-	double sideSwitchCarryDt = 0;
-	if (switching && context.animationEnabled && std::isfinite(dt) && dt > 0 && std::isfinite(speed) && speed > 0)
-	{
-		const double collapseSeconds = panelMotion_.Active() ? panelMotion_.Timeline().GetRemainingDuration() / speed : 0;
-		sideSwitchCarryDt = (std::max)(0.0, dt - collapseSeconds);
-	}
+	const double sideSwitchCarryDt = UiSideSwitchPlan::CarryDt(switching, context, panelMotion_);
 	changed_ |= panelMotion_.Advance(context);
 	// 与绘制属性一致，在一个默认时长的前后半段完成收拢与展开。
 	if (switching && !panelMotion_.Visible())
 	{
 		previousBelow_ = targetBelow;
-		releaseSwitchLayoutLocked_ = false; sideSwitchActive_ = false;
-		changed_ |= panelMotion_.Retarget(open, sideSwitchExpandDuration_);
+		releaseSwitchLayoutLocked_ = false; sideSwitch_.active = false;
+		changed_ |= panelMotion_.Retarget(open, sideSwitch_.expandDuration);
 		if (!context.animationEnabled) { changed_ |= panelMotion_.Advance(context); }
 		else if (sideSwitchCarryDt > 0)
 		{
@@ -211,7 +173,7 @@ bool BarRecallAttributePanel::Advance(BarUISetClass& owner, const RecallChromeVi
 	}
 	layout_ = ResolveRecallAttributeLayout(input);
 	RecallAttributePresentation next; next.zoom = zoom;
-	const auto panelFrame=ResolveBarAttributePanelFrame(panelMotion_,
+	const auto panelFrame=UiResolvePanelFrame(panelMotion_,
 		{layout_.panel.left,layout_.panel.top,layout_.panel.right,layout_.panel.bottom},
 		{input.anchor.left,input.anchor.top,input.anchor.right,input.anchor.bottom},BarDrawAttributeCompactWidth);
 	next.panelPose=FitRecallSurfacePose({panelFrame.pose.scale,panelFrame.pose.x,panelFrame.pose.y},layout_.panel,input.work);

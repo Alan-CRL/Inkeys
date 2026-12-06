@@ -2,12 +2,14 @@
 #include "../Inkeys/Inkeys/Drawing/Draw3/Draw3.Bridge.h"
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <iostream>
 #include <utility>
 
 import Inkeys.UI.Bar.EraserAttributeMotion;
 import Inkeys.UI.UI3.Animation;
+import Inkeys.UI.UI3.WakeSignal;
 
 using namespace Inkeys::UI::UI3;
 
@@ -21,12 +23,12 @@ int RunEraserAttributeTests()
 	for(const EraserAttributeRect work: {EraserAttributeRect{0,0,100,50},EraserAttributeRect{-1200,-300,-1100,-250}})
 	{
 		const EraserAttributeRect shell{0,0,200,100};
-		const auto fitted=FitEraserSurfacePose({std::nextafter(.5,1.),80,120},shell,work);
+		const auto fitted=UiFitSurfacePose({std::nextafter(.5,1.),80,120},shell,work);
 		const auto actual=fitted.Apply(shell);
 		expect(std::abs(actual.left-work.left)<1e-6&&std::abs(actual.top-work.top)<1e-6
 			&&actual.right<=work.right+1e-6&&actual.bottom<=work.bottom+1e-6,"fitted edge rounding cannot skip translation clamping");
 		const EraserSurfacePose oversized{.6,80,120};
-		expect(FitEraserSurfacePose(oversized,shell,work)==oversized,"translation-only fit preserves genuinely oversized poses");
+		expect(UiFitSurfacePose(oversized,shell,work)==oversized,"translation-only fit preserves genuinely oversized poses");
 	}
 	// 方案B已确认：以下断言先在af22b4a6实现上运行，定位旧预设/锚点/菜单差异。
 	expect(static_cast<int>(BaseSize::Small)==24 && static_cast<int>(BaseSize::Large)==40,"B presets are24/32/40");
@@ -372,8 +374,8 @@ int RunEraserAttributeTests()
 		const EraserAttributeRect panel{200,300,558,380},anchor{344,390,414,460},automatic{430,305,532.5,375},menu{390,200,572.5,290};
 		for(double g:{0.0,0.2,0.8,1.04,1.0})
 		{
-			const auto p=ResolveEraserSurfacePose(panel,anchor,g,60);
-			const auto c=ComposeEraserPose(p,ResolveEraserSurfacePose(menu,automatic,0,60));
+			const auto p=UiResolveSurfacePose(panel,anchor,g,60);
+			const auto c=UiComposeSurfacePose(p,UiResolveSurfacePose(menu,automatic,0,60));
 			expect(std::abs(EraserRectCenterX(c.Apply(menu))-EraserRectCenterX(p.Apply(automatic)))<0.001 && std::abs(EraserRectCenterY(c.Apply(menu))-EraserRectCenterY(p.Apply(automatic)))<0.001,"closed child follows actual moving parent anchor");
 			if(g>1)expect(p.Apply(panel).Width()>panel.Width(),"bounds must include actual overshoot, not final shell");
 		}
@@ -381,13 +383,13 @@ int RunEraserAttributeTests()
 		// 收起端紧凑倍率不参与取整，避免修正系数在两端之间追赶造成文字与面板不等比。
 		{
 			EraserSurfaceMotion parentMotion,childMotion;
-			const auto expectedParent=ResolveEraserSurfacePose(panel,anchor,1.0,60);
-			const auto expectedChild=ComposeEraserPose(expectedParent,ResolveEraserSurfacePose(menu,automatic,1.0,60));
+			const auto expectedParent=UiResolveSurfacePose(panel,anchor,1.0,60);
+			const auto expectedChild=UiComposeSurfacePose(expectedParent,UiResolveSurfacePose(menu,automatic,1.0,60));
 			const auto same=[](EraserSurfacePose a,EraserSurfacePose b){
 				return std::abs(a.scale-b.scale)<1e-12 && std::abs(a.x-b.x)<1e-9 && std::abs(a.y-b.y)<1e-9;};
 			const auto check=[&](const char* message){
-				const auto parentFrame=ResolveBarAttributePanelFrame(parentMotion,panel,anchor,60);
-				const auto childFrame=ResolveBarAttributePanelFrame(childMotion,menu,automatic,60,&parentFrame);
+				const auto parentFrame=UiResolvePanelFrame(parentMotion,panel,anchor,60);
+				const auto childFrame=UiResolvePanelFrame(childMotion,menu,automatic,60,&parentFrame);
 				expect(same(parentFrame.expandedPose,expectedParent) && same(childFrame.expandedPose,expectedChild) && parentFrame.expandedPose.scale==1,message);
 			};
 			check("never-opened panel already uses the expanded font target pose");
@@ -398,6 +400,92 @@ int RunEraserAttributeTests()
 			expect(!parentMotion.Visible() && parentMotion.TargetGeometry()==0,"closed fixture really targets the compact pose");
 		}
 		std::cout<<"[EraserMotion] openingPeak="<<openingPeak<<" closingPeak="<<closingPeak<<'\n';
+	}
+	{
+		// UI3 面板动效、换边、到期与包络工具：逐项对照迁移前的写法（纹理尺寸 D）。
+		const double d=0.4;
+		const auto none=UiResolveSideSwitchDurations(d,nullptr,1.0/60,1);
+		expect(none.collapse==d/2&&none.expand==d/2,"side switch without a parent splits the duration in half");
+		UiTimelineClass quarter;quarter.Restart(d);quarter.Advance(d/4,1);
+		const auto joined=UiResolveSideSwitchDurations(d,&quarter,0,1);
+		expect(std::abs(joined.collapse-d/4)<1e-12&&std::abs(joined.expand-d/2)<1e-12,
+			"side switch joining a parent at 1/4 collapses for the rest of the first half and expands for a full half");
+		const auto rolled=UiResolveSideSwitchDurations(d,&quarter,d/8,1);
+		expect(std::abs(rolled.collapse-(d/4+d/8))<1e-12,"side switch rolls back the parent frame already advanced this frame");
+		UiTimelineClass late;late.Restart(d);late.Advance(d*0.75,1);
+		const auto independent=UiResolveSideSwitchDurations(d,&late,0,1);
+		expect(independent.collapse==d/2&&independent.expand==d/2,"side switch after the parent midpoint runs an independent batch");
+		UiSideSwitchPlan plan;
+		const double collapse=plan.Update(true,d,&quarter,0,1);
+		expect(std::abs(collapse-d/4)<1e-12&&plan.active&&std::abs(plan.expandDuration-d/2)<1e-12,
+			"starting a side switch returns the collapse duration and keeps the expand duration");
+		expect(plan.Update(true,d,&quarter,0,1)==d&&plan.active&&std::abs(plan.expandDuration-d/2)<1e-12,
+			"continuing a side switch keeps the planned expand duration");
+		expect(plan.Update(false,d,nullptr,0,1)==d&&!plan.active,"leaving the side switch clears the plan");
+		UiPanelMotion lead;(void)lead.Retarget(true,d);(void)lead.Advance({d-0.01,1,true,false});
+		const UiAnimationAdvanceContextClass step{1.0/60,1,true,false};
+		expect(std::abs(UiSideSwitchPlan::CarryDt(true,step,lead)-(1.0/60-0.01))<1e-9,
+			"a frame step crossing the transparent midpoint carries the remainder into the expand half");
+		expect(UiSideSwitchPlan::CarryDt(false,step,lead)==0&&UiSideSwitchPlan::CarryDt(true,{1.0/60,1,false,false},lead)==0,
+			"no carry without a side switch or with animations disabled");
+		expect(UiHoldOnZeroDt({0,1,true,false})&&UiHoldOnZeroDt({-1,1,true,false})&&UiHoldOnZeroDt({std::nan(""),1,true,false}),
+			"zero, negative and non-finite dt hold the current pose");
+		expect(!UiHoldOnZeroDt({1.0/60,1,true,false})&&!UiHoldOnZeroDt({0,1,false,false})&&!UiHoldOnZeroDt({0,1,true,true}),
+			"positive dt, disabled animations and forced replacement do not hold");
+		const auto settled=UiAnimationAdvanceContextClass::ForFrame(.02,1.5,true);
+		expect(!settled.animationEnabled&&settled.dtSeconds==.02&&settled.speedRate==1.5&&!settled.forceReplace,
+			"settled frames advance without animation");
+		using namespace std::chrono_literals;
+		const auto t0=std::chrono::steady_clock::time_point{}+5s;
+		expect(UiEarliest(UiNoDeadline,t0)==t0&&UiEarliest(t0,UiNoDeadline)==t0&&UiEarliest(t0+1s,t0)==t0&&UiEarliest(t0,t0+1s)==t0,
+			"earliest deadline ignores none and keeps the smaller time");
+		UiDeadline deadline;bool due=true;
+		expect(deadline.Consume(t0,due)==UiNoDeadline&&!due,"an empty deadline reports none");
+		(void)deadline.Publish(t0+1s);
+		expect(deadline.Consume(t0,due)==t0+1s&&!due,"an early consume keeps the deadline");
+		expect(deadline.Consume(t0+1s,due)==UiNoDeadline&&due,"a reached deadline fires");
+		expect(deadline.Consume(t0+2s,due)==UiNoDeadline&&!due,"a fired deadline is consumed once");
+		const double peak=UiGetCurveExtrema(UiCurveEnum::EaseOutBack).maximum;
+		expect(UiPanelReversalPeak()==peak*peak,"the reversal peak equals the opening peak squared");
+		// 旧相位网格 {0,1,峰值,1−峰值}（无父级）：保守区间包络须四边逐值相同。第二组为按钮靠栏端、
+		// 面板被横向限位到同一栏边（锚点中心距栏边 21.25），紧凑态越过锚点的一侧决定左边界。
+		for(const auto& [gridPanel,gridAnchor]:{std::pair{EraserAttributeRect{200,300,558,380},EraserAttributeRect{344,390,414,460}},
+			std::pair{EraserAttributeRect{-250,-120,108,-40},EraserAttributeRect{-246.25,-17.5,-211.25,17.5}}})
+		{
+			EraserAttributeRect grid=gridPanel;
+			for(const double g:{0.0,1.0,peak,1.0-peak})
+			{
+				const auto r=UiResolveSurfacePose(gridPanel,gridAnchor,g,60).Apply(gridPanel);
+				grid.left=(std::min)(grid.left,r.left);grid.top=(std::min)(grid.top,r.top);
+				grid.right=(std::max)(grid.right,r.right);grid.bottom=(std::max)(grid.bottom,r.bottom);
+			}
+			const auto bounce=UiSurfaceEnvelope(gridPanel,gridAnchor,60,UiPanelBounceProgressRange());
+			expect(std::abs(bounce.left-grid.left)<1e-9&&std::abs(bounce.top-grid.top)<1e-9
+				&&std::abs(bounce.right-grid.right)<1e-9&&std::abs(bounce.bottom-grid.bottom)<1e-9,
+				"the bounce envelope matches the old phase grid on all four edges");
+		}
+		// 旧绘制面板：展开目标与 peak² 两端，宽高从紧凑 60×30 分别插值、中心从锚点移到面板。
+		const double w=370,h=185,cx=-75,ay=40,dx=70,py=-142.5;
+		const auto panelAt=[&](double p)
+		{
+			const double pw=60+(w-60)*p,ph=30+(h-30)*p,x=cx+dx*p,y=ay+py*p;
+			return EraserAttributeRect{x-pw/2,y-ph/2,x+pw/2,y+ph/2};
+		};
+		const auto target=panelAt(1),expanded=panelAt(peak*peak);
+		const auto drawn=UiPanelEnvelope({cx+dx-w/2,ay+py-h/2,cx+dx+w/2,ay+py+h/2},cx,ay,60,30,{1.0,UiPanelReversalPeak()});
+		expect(std::abs(drawn.left-(std::min)(target.left,expanded.left))<1e-9&&std::abs(drawn.top-(std::min)(target.top,expanded.top))<1e-9
+			&&std::abs(drawn.right-(std::max)(target.right,expanded.right))<1e-9&&std::abs(drawn.bottom-(std::max)(target.bottom,expanded.bottom))<1e-9,
+			"the drawing panel envelope matches the old target and single-reversal peak");
+		// 旧 More 预留：中心离锚点 (anchorHalf+H/2)·峰值，高度由紧凑 30 插值；宽度取目标与峰值宽的较大者。
+		for(const double moreHeight:{42.5,80.0,117.5})
+		{
+			const double anchorHalf=47,moreWidth=200;
+			const double oldTop=(anchorHalf+moreHeight/2)*peak+(30+(moreHeight-30)*peak)/2;
+			const double y=-(anchorHalf+moreHeight/2);
+			const auto more=UiPanelEnvelope({-moreWidth/2,y-moreHeight/2,moreWidth/2,y+moreHeight/2},0,0,60,30,{1.0,peak});
+			expect(std::abs(-more.top-oldTop)<1e-9&&std::abs(more.Width()-(std::max)(moreWidth,60+(moreWidth-60)*peak))<1e-9,
+				"the More envelope matches the old reserve and width formulas");
+		}
 	}
 	std::cout<<"[EraserAttribute] layouts="<<layouts<<" failures="<<failures<<'\n';
 	return failures;

@@ -17,6 +17,14 @@ export module Inkeys.UI.UI3.FramePacing;
 
 export namespace Inkeys::UI::UI3
 {
+	// 共享设备丢失：这三类错误须重建设备，其余失败按重试处理。主栏与翻页共用。
+	[[nodiscard]] constexpr bool UiIsDeviceLost(HRESULT hr) noexcept
+	{
+		return hr == DXGI_ERROR_DEVICE_REMOVED
+			|| hr == DXGI_ERROR_DEVICE_RESET
+			|| hr == DXGI_ERROR_DRIVER_INTERNAL_ERROR;
+	}
+
 	enum class FramePacingWaitStrategy
 	{
 		FixedSpinTail,

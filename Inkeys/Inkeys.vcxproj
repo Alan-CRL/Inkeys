@@ -1055,6 +1055,7 @@
     <ClCompile Include="Inkeys\UI\UI3\UI3.FramePacing.cppm" />
     <ClCompile Include="Inkeys\UI\UI3\UI3.SurfaceCapacity.cppm" />
     <ClCompile Include="Inkeys\UI\UI3\UI3.AnimationRange.cppm" />
+    <ClCompile Include="Inkeys\UI\UI3\UI3.PanelMotion.cppm" />
     <ClCompile Include="Inkeys\UI\UI3\UI3.DragSession.cppm" />
 	<ClCompile Include="Inkeys\UI\Bar\Bar.ToggleClickCoalescer.cppm" />
     <ClCompile Include="Inkeys\UI\UI3\UI3.WakeSignal.cppm" />

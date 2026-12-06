@@ -17,14 +17,6 @@ import :Lighting;
 
 export namespace Inkeys::UI::UI3
 {
-struct PanelMotionSpec
-{
-	double openDuration = .4, closeDuration = .4;
-	UiCurveEnum openGeometry = UiCurveEnum::EaseOutBack, closeGeometry = UiCurveEnum::EaseInBack;
-	UiCurveEnum openOpacity = UiCurveEnum::EaseOutSine, closeOpacity = UiCurveEnum::EaseInSine;
-	bool opacityFollowsGeometry = false;
-};
-
 class Panel : public PanelState
 {
 public:
@@ -34,9 +26,7 @@ public:
 	void SetCandidate(RECT visual, PanelRegion interaction, bool visible) noexcept;
 	RECT CandidateBounds() const noexcept;
 	RECT PresentedInteractionBounds() const noexcept;
-	bool Retarget(bool open, const PanelMotionSpec& spec = {});
-	void Advance(const UiAnimationAdvanceContextClass& context);
-	// 专用 motion 保留在拥有者；只同步结果，不再推进第二条动画时间线。
+	// 开合 motion 由拥有者持有（UI3.PanelMotion）；面板只同步结果，不推进第二条动画时间线。
 	void SetExternalState(bool open, double geometry, double opacity);
 	double Geometry() const noexcept { return geometry_; }
 	double Opacity() const noexcept { return opacity_; }
@@ -47,9 +37,6 @@ private:
 	std::string identifier_;
 	UiShapeClass* shape_ = nullptr;
 	bool requested_ = false;
-	PanelMotionSpec spec_;
-	UiValueClass geometryValue_{0};
-	UiPctClass opacityValue_{0};
 	double geometry_ = 0, opacity_ = 0;
 };
 

@@ -342,7 +342,7 @@ namespace Inkeys::UI::Bar
 					|| DesktopBarInstance().BottomDockPresentedSnapshot().serial != parkedSerial)
 					return Pipeline::FrameResult::DeviceLost;
 				if (++externalAttempt <= TotalFrames + 1) owner.PublishExternalRenderSnapshot({});
-				else if (!owner.ExternalNextDue()) return Pipeline::FrameResult::Idle;
+				else if (owner.ExternalNextDue() == UiNoDeadline) return Pipeline::FrameResult::Idle;
 				return PaintWhiteboardBenchmarkFrame(owner, externalStorage, context,
 					{static_cast<LONG>(owner.barWindow.w),static_cast<LONG>(owner.barWindow.h)},scale,receipts);
 			};
@@ -845,9 +845,9 @@ namespace Inkeys::UI::Bar
 						if (attemptedUlw_ || previousDesktopSerial != owner_->BottomDockPresentedSnapshot().serial
 							|| result != Pipeline::FrameResult::Idle)
 							result = Pipeline::FrameResult::DeviceLost;
-						else if (const auto due = board->ExternalNextDue(); due && *due <= frame.frameTime)
+						else if (const auto due = board->ExternalNextDue(); due <= frame.frameTime)
 							result = PaintWhiteboardBenchmarkFrame(*board,boardStorage,frame,client,scale_,receipts);
-						else if (due) result = Pipeline::FrameResult::Continue;
+						else if (due != UiNoDeadline) result = Pipeline::FrameResult::Continue;
 					}
 					if (svgFrame) svgFrame->observationUnchanged = CurrentUi3SvgScope() == originalObservation;
 					transitions.back().end = ordinal;

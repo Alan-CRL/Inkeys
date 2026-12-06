@@ -4321,16 +4321,16 @@ namespace Inkeys::UI::Bar
 					<< " epoch=" << context.epoch.generation << " issued=" << resultName(issued)
 					<< " result=" << resultName(completed) << " nextDue=";
 				const auto due = whiteboard->ExternalNextDue();
-				if (!due) why << "none";
-				else if (*due == std::chrono::steady_clock::time_point::min()) why << "immediate";
-				else why << std::chrono::duration_cast<std::chrono::milliseconds>(*due - context.frameTime).count() << "ms";
+				if (due == UiNoDeadline) why << "none";
+				else if (due == std::chrono::steady_clock::time_point::min()) why << "immediate";
+				else why << std::chrono::duration_cast<std::chrono::milliseconds>(due - context.frameTime).count() << "ms";
 				why << std::hex << " endDraw=0x" << static_cast<unsigned long>(endDraw) << " receipt=";
 				if (receipt) why << "0x" << static_cast<unsigned long>(*receipt);
 				else why << "none";
 				return why.str();
 			};
 			const auto idle = render();
-			report.Check(idle == Result::Idle && !whiteboard->ExternalNextDue(), "bar.external.idle-before-publication",
+			report.Check(idle == Result::Idle && whiteboard->ExternalNextDue() == UiNoDeadline, "bar.external.idle-before-publication",
 				describeFrame());
 			// 发布之后改变生产者状态，直到下一次发布才允许改变渲染图。
 			std::thread interaction([&]
@@ -4368,7 +4368,7 @@ namespace Inkeys::UI::Bar
 				for (unsigned n = 0; n < 360; ++n)
 				{
 					const auto result = render();
-					if (result == Result::Idle) return !whiteboard->ExternalNextDue();
+					if (result == Result::Idle) return whiteboard->ExternalNextDue() == UiNoDeadline;
 					if (result != Result::Continue) return false;
 				}
 				return false;
@@ -4404,14 +4404,14 @@ namespace Inkeys::UI::Bar
 
 			whiteboard->PublishExternalRenderSnapshot(anchor);
 			const auto publishedDue = whiteboard->ExternalNextDue();
-			const bool publishWoke = publishedDue && *publishedDue <= context.frameTime;
+			const bool publishWoke = publishedDue <= context.frameTime;
 			const auto retry = render(E_FAIL);
 			report.Check(retry == Result::Retry && whiteboard->ExternalNextDue() == context.frameTime + interval,
 				"bar.external.retry-keeps-deadline", describeFrame());
 			report.Check(buttonPoint && whiteboard->HitTestInstance(*buttonPoint)==BarHit::Button
 				&& !whiteboard->PendingExternalFrameHits(), "bar.batch.discard-keeps-presented");
 			const auto lost = render(DXGI_ERROR_DEVICE_REMOVED);
-			report.Check(lost == Result::DeviceLost && !whiteboard->ExternalNextDue(),
+			report.Check(lost == Result::DeviceLost && whiteboard->ExternalNextDue() == UiNoDeadline,
 				"bar.external.device-lost", describeFrame());
 			++context.epoch.generation;
 			const auto recoveryStart = frameNumber;
@@ -4434,7 +4434,7 @@ namespace Inkeys::UI::Bar
 			const bool different = expanded.Valid() && folded.Valid() && expanded.bytes != folded.bytes;
 			report.Check(stable && expandedRead && publishWoke && recovered && lastPresentedFrame > recoveryStart
 				&& foldedRead && different, "bar.external.republished-state-and-recovery",
-				"expanded{" + expandedWhy + "} publishDuePresent=" + std::to_string(publishedDue.has_value())
+				"expanded{" + expandedWhy + "} publishDuePresent=" + std::to_string(publishedDue != UiNoDeadline)
 				+ " publishWoke=" + std::to_string(publishWoke) + " recoveryStart=" + std::to_string(recoveryStart)
 				+ " recovery{" + describeFrame() + describePixels(folded) + "} settled=" + std::to_string(recovered)
 				+ " different=" + std::to_string(different));
@@ -4452,7 +4452,7 @@ namespace Inkeys::UI::Bar
 			scenes.Publish(desktopFacts);
 			report.Check(whiteboardSettled && own.active && own.facts.hasContent &&
 				!whiteboard->ReadSceneFacts().active && whiteboard->ReadSceneFacts().facts == own.facts &&
-				!whiteboard->ExternalNextDue() && render() == Result::Idle,
+				whiteboard->ExternalNextDue() == UiNoDeadline && render() == Result::Idle,
 				"bar.external.desktop-content-does-not-wake-whiteboard", describeFrame());
 			whiteboardFacts.hasContent = false;
 			scenes.Publish(whiteboardFacts);

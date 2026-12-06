@@ -798,9 +798,6 @@ namespace Inkeys::UI::Bar
 			{
 				if (!context.anchor) return {};
 				const double shadow = ThemeMaterial::SurfaceShadowOutsetDip + RenderingAttribute::dirtyAntialiasPadding;
-				const double openingPeak = UiGetCurveExtrema(UiCurveEnum::EaseOutBack).maximum;
-				// 在展开回弹的峰值反向时，退场回弹会从该进度继续外扩。
-				const double peak = openingPeak * openingPeak;
 				const auto& metrics = ResolveBarSizeMetrics(context.inputs.sizeMode);
 				const auto pen = Pen(context.sandbox.pen);
 				const bool laser = context.sandbox.pen == PenToolSelectionEnum::Laser;
@@ -810,16 +807,11 @@ namespace Inkeys::UI::Bar
 				const double cx = anchor.x - (context.body.left + context.body.right) / 2.0;
 				const double ay = anchor.y - context.body.top;
 				const double dx = PanelShift(*context.anchor, context.body);
-				const auto panelAt = [&](double p)
-				{
-					const double width = BarDrawAttributeCompactWidth + (g.panel.w - BarDrawAttributeCompactWidth) * p;
-					const double height = BarDrawAttributeCompactHeight + (g.panel.h - BarDrawAttributeCompactHeight) * p;
-					const double centerX = cx + dx * p, centerY = ay + g.panel.y * p;
-					return EraserAttributeRect{centerX - width / 2, centerY - height / 2, centerX + width / 2, centerY + height / 2};
-				};
-				const auto target = panelAt(1), expanded = panelAt(peak);
-				return D2D1::RectF(float((std::min)(target.left, expanded.left) - shadow), float((std::min)(target.top, expanded.top) - shadow),
-					float((std::max)(target.right, expanded.right) + shadow), float((std::max)(target.bottom, expanded.bottom) + shadow));
+				// 宽高从紧凑态分别插值、中心从锚点移到面板；取展开目标与“峰值处反向一次”两端（反向时退场回弹会从该进度继续外扩）。
+				const double panelX = cx + dx, panelY = ay + g.panel.y;
+				const auto e = UiPanelEnvelope({panelX - g.panel.w / 2, panelY - g.panel.h / 2, panelX + g.panel.w / 2, panelY + g.panel.h / 2},
+					cx, ay, BarDrawAttributeCompactWidth, BarDrawAttributeCompactHeight, {1.0, UiPanelReversalPeak()});
+				return D2D1::RectF(float(e.left - shadow), float(e.top - shadow), float(e.right + shadow), float(e.bottom + shadow));
 			}
 
 			void AdvanceTool(const PreviewPanelSandbox& sandbox, const Business::PenWidth::Context& context,
@@ -1553,7 +1545,7 @@ namespace Inkeys::UI::Bar
 				auto input = Input(context, true);
 				ApplyWork(input, context, renderer);
 				const auto target = ExpandedPanel(input, renderer, context.inputs.typography.revision);
-				const auto extent = ResolveEraserPopupEnvelope(target, input.anchor, CompactWidth);
+				const auto extent = UiSurfaceEnvelope(target, input.anchor, CompactWidth, UiPanelBounceProgressRange());
 				const double shadow = ThemeMaterial::SurfaceShadowOutsetDip + RenderingAttribute::dirtyAntialiasPadding;
 				return Pixels({extent.left - shadow, extent.top - shadow, extent.right + shadow, extent.bottom + shadow}, 1);
 			}
@@ -1837,7 +1829,7 @@ namespace Inkeys::UI::Bar
 				if (!context.anchor) return {};
 				const double zoom = context.inputs.targetHeight / ResolveBarSizeMetrics(context.inputs.sizeMode).barHeight;
 				const auto layout = ResolveEraserAttributeLayout(Input(context, zoom));
-				const auto extent = ResolveEraserPopupEnvelope(layout.panel, layout.anchor, BarDrawAttributeCompactWidth);
+				const auto extent = UiSurfaceEnvelope(layout.panel, layout.anchor, BarDrawAttributeCompactWidth, UiPanelBounceProgressRange());
 				const double shadow = ThemeMaterial::SurfaceShadowOutsetDip + RenderingAttribute::dirtyAntialiasPadding;
 				return Pixels(EraserAttributeRect{extent.left - shadow, extent.top - shadow,
 					extent.right + shadow, extent.bottom + shadow}, 1);
@@ -3311,15 +3303,19 @@ namespace Inkeys::UI::Bar
 		const auto moreGrid = ResolveBarButtonListLayout(s.panelButtons.explicitMore,BarButtonListLayoutKind::GroupedGrid,{},inputs.sizeMode);
 		const auto moreSize = MeasureMoreGrid(moreGrid,compact ? metrics.gap : BarMorePanelGap);
 		const double oneRow = BarMorePanelPadding * 2 + ButtonOneSideDip;
-		const double peak = UiGetCurveExtrema(UiCurveEnum::EaseOutBack).maximum;
-		auto reserveFor = [&](double panelHeight)
+		const UiScalarRange moreProgress{1.0, UiPanelOpenProgressRange().maximum};
+		// 与 PositionContentMore 同一套展开几何：中心离 More 锚点 D·p，宽高由紧凑态分别插值到面板尺寸；锚点为主栏中心。
+		auto moreEnvelope = [&](double panelWidth, double panelHeight)
 		{
-			// 与 PositionContentMore 同一套展开几何：中心离 More 锚点 D·p，高度由紧凑态线性插值到面板高度。
 			const double anchorHalf = compact ? metrics.barHeight / 2 + metrics.attachedGap
 				: (s.more && s.more->size == ButtonSizeEnum::twoTwo ? ButtonTwoSideDip : ButtonOneSideDip) / 2 + BarMorePanelAnchorGap;
-			const double distance = (anchorHalf + panelHeight / 2) * peak;
-			const double height = BarMorePanelCompactHeight + (panelHeight - BarMorePanelCompactHeight) * peak;
-			return (std::max)(0.0, distance + height / 2 - metrics.barHeight / 2) + shadow;
+			const double panelY = -(anchorHalf + panelHeight / 2);
+			return UiPanelEnvelope({-panelWidth / 2, panelY - panelHeight / 2, panelWidth / 2, panelY + panelHeight / 2},
+				0, 0, BarMorePanelCompactWidth, BarMorePanelCompactHeight, moreProgress);
+		};
+		auto reserveFor = [&](double panelHeight)
+		{
+			return (std::max)(0.0, -moreEnvelope(BarMorePanelCompactWidth, panelHeight).top - metrics.barHeight / 2) + shadow;
 		};
 		if (s.cameraSize != inputs.sizeMode)
 		{
@@ -3330,10 +3326,9 @@ namespace Inkeys::UI::Bar
 		const double bottomReserve = reserveFor(oneRow);
 		if (!s.lifted) s.editWidth = 0;
 		s.targetWidth = packed.width;
-		const double morePeakWidth = BarMorePanelCompactWidth + (moreSize.width - BarMorePanelCompactWidth) * peak;
-		const double moreEnvelope = (std::max)(moreSize.width, morePeakWidth) + 2 * shadow;
+		const double moreWidth = moreEnvelope(moreSize.width, moreSize.height).Width() + 2 * shadow;
 		const double mainEnvelope = (std::max)(packed.width, s.editWidth) + 2 * shadow;
-		double envelope = s.panelButtons.HasButtons() ? (std::max)(mainEnvelope, moreEnvelope) : mainEnvelope;
+		double envelope = s.panelButtons.HasButtons() ? (std::max)(mainEnvelope, moreWidth) : mainEnvelope;
 		// 三个面板按“向上、展开目标、主栏目标位置”求静态包络，与是否展开无关；工具不在主栏时不计入。
 		double panelTop = 0;
 		const auto targetBody = D2D1::RectF(float(-packed.width / 2), 0, float(packed.width / 2), float(metrics.barHeight));
@@ -3389,7 +3384,7 @@ namespace Inkeys::UI::Bar
 		double zoom = s.cameraZoom.val;
 		// More 的网格立即采用新布局；其宽度与（含面板预留的）目标高度保留原有的即时夹取。
 		if (s.panelButtons.HasButtons())
-			zoom = (std::min)({zoom, inputs.width / moreEnvelope, inputs.height / targetExtent});
+			zoom = (std::min)({zoom, inputs.width / moreWidth, inputs.height / targetExtent});
 		frame.scale = zoom;
 		const double extentPixelsTarget = (std::max)(moreReserve * zoom, static_cast<double>(s.cameraTop.val))
 			+ metrics.barHeight * zoom + (std::max)(bottomReserve * zoom, static_cast<double>(s.cameraBottom.val));

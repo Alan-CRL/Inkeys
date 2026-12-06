@@ -314,10 +314,10 @@ std::chrono::steady_clock::time_point BarGeometryAttributePanel::ConsumeCarousel
 	std::chrono::steady_clock::time_point now, bool& due)
 {
 	std::lock_guard lock(carouselMutex_); due = false;
-	if (!carouselEnabled_ || !carouselArmed_ || carouselWakeRequested_) return {};
+	if (!carouselEnabled_ || !carouselArmed_ || carouselWakeRequested_) return UiNoDeadline;
 	if (now < carouselDeadline_) return carouselDeadline_;
 	// 输入 owner 只请求一帧，图标与下个期限仍由 render owner 推进。
-	carouselWakeRequested_ = true; due = true; return {};
+	carouselWakeRequested_ = true; due = true; return UiNoDeadline;
 }
 bool BarGeometryAttributePanel::CancelHold()
 {
@@ -331,27 +331,27 @@ std::chrono::steady_clock::time_point BarGeometryAttributePanel::ConsumeHoldWake
 {
 	int item = -1;
 	bool requestRing = false;
-	std::chrono::steady_clock::time_point next{};
+	auto next = UiNoDeadline;
 	{
 		std::lock_guard lock(holdMutex_);
-		if (holdItem_ < 0 || holdCommitted_) return {};
+		if (holdItem_ < 0 || holdCommitted_) return UiNoDeadline;
 		const auto sample = holdProgress_.Sample(now);
-		if (!sample.visible) return sample.nextWake.value_or(std::chrono::steady_clock::time_point{});
+		if (!sample.visible) return sample.nextWake.value_or(UiNoDeadline);
 		if (!sample.due)
 		{
 			// 只唤醒一次，之后由 render owner 连续推进进度环。
-			requestRing = !holdRingWake_; holdRingWake_ = true; next = sample.nextWake.value_or(std::chrono::steady_clock::time_point{});
+			requestRing = !holdRingWake_; holdRingWake_ = true; next = sample.nextWake.value_or(UiNoDeadline);
 		}
 		else { holdCommitted_ = true; item = holdItem_; }
 	}
 	if (item < 0) { if (requestRing) owner.UpdateRendering(false); return next; }
-	if (!owner.CanExecuteInputAction("geometry-hold")) return {};
+	if (!owner.CanExecuteInputAction("geometry-hold")) return UiNoDeadline;
 	const auto preset = ShapeCategoryCatalog()[item].preset;
 	{
 		// 与成功帧发布、列表提交互斥，校验后到固定动作之间不能换序。
 		std::scoped_lock lock(presentationMutex_, owner.barButtonSet.layoutCommitMutex);
 		std::lock_guard holdLock(holdMutex_);
-		if (holdItem_ != item || !holdCommitted_) return {};
+		if (holdItem_ != item || !holdCommitted_) return UiNoDeadline;
 		if (!PressOrderIsCurrent(owner.barButtonSet, item)) pressCancelled_ = true;
 		if (!pressCancelled_ && preset && owner.barState.geometryAttribute
 			&& ShapeCategoryCatalog()[item].category == presented_.category
@@ -365,7 +365,7 @@ std::chrono::steady_clock::time_point BarGeometryAttributePanel::ConsumeHoldWake
 		}
 	}
 	owner.UpdateRendering();
-	return {};
+	return UiNoDeadline;
 }
 
 namespace
@@ -688,7 +688,7 @@ bool BarGeometryAttributePanel::Advance(BarUISetClass& owner, const StateModeCla
 		input.thicknessSelected[i] = IsBarThicknessPresetSelected(PenModeSelectEnum::IdtPenSoftPen, i, owner.barStyle.dpiZoom, state);
 		input.thicknessWidths[i] = GetBarThicknessPresetMetrics(PenModeSelectEnum::IdtPenSoftPen, i, state).appliedCanvasWidthPx;
 	}
-	const UiAnimationAdvanceContextClass context{dt, speed, !settleAnimations && UiAnimationEnabled, false};
+	const auto context = UiAnimationAdvanceContextClass::ForFrame(dt, speed, settleAnimations);
 	const auto sampleFeedback = [&]
 	{
 		unsigned carouselSides;
@@ -854,18 +854,20 @@ bool GeometryAttributeVisuals::AdvanceVisuals(const GeometryAttributeVisualInput
 	}
 	for (auto* value : {&width_, &height_, &viewportHeight_})
 	{
-		if (context.animationEnabled && dt <= 0 && !value->IsSame()) { active_ = true; continue; }
+		if (UiHoldOnZeroDt(context) && !value->IsSame()) { active_ = true; continue; }
 		const auto result = UiAdvanceAnimation(*value, context); changed_ |= result.changed; active_ |= result.active;
 	}
 	if (open && hadOpen_ && below != previousBelow_ && !input.freezePosition) sideSwitch_ = true;
 	if (!hadOpen_ || !open) previousBelow_ = below;
-	changed_ |= motion_.Retarget(open && !sideSwitch_, sideSwitch_ ? static_cast<double>(UiDefaultOperationDur) / 2 : static_cast<double>(UiDefaultOperationDur),
+	// 换边不接续父批次（无父时间线），收拢与展开各占默认时长一半；与橡皮、撤回共用同一份时长计算。
+	const auto switchDurations = UiResolveSideSwitchDurations(static_cast<double>(UiDefaultOperationDur), nullptr, 0, 0);
+	changed_ |= motion_.Retarget(open && !sideSwitch_, sideSwitch_ ? switchDurations.collapse : static_cast<double>(UiDefaultOperationDur),
 		sideSwitch_ ? nullptr : parentTimeline);
 	changed_ |= motion_.Advance(context);
 	if (sideSwitch_ && !motion_.Visible())
 	{
 		previousBelow_ = below; sideSwitch_ = false;
-		changed_ |= motion_.Retarget(open, UiDefaultOperationDur / 2);
+		changed_ |= motion_.Retarget(open, switchDurations.expand);
 		if (!context.animationEnabled) changed_ |= motion_.Advance(context);
 	}
 	active_ |= motion_.Active(); hadOpen_ = open || motion_.Visible();
@@ -880,7 +882,7 @@ bool GeometryAttributeVisuals::AdvanceVisuals(const GeometryAttributeVisualInput
 		panel = {moved.left,moved.top,moved.left+width,moved.top+height};
 	}
 	previousPanel_ = panel; previousAnchor_ = trigger;
-	auto pf = ResolveBarAttributePanelFrame(motion_, panel, trigger, 60);
+	auto pf = UiResolvePanelFrame(motion_, panel, trigger, 60);
 	const double fontTargetScale = pf.expandedPose.scale;
 	const double viewport = (std::clamp)(static_cast<double>(viewportHeight_.val), 1.0, (std::max)(1.0,height - fixedHeight));
 	const double scrollMaximum = (std::max)(0.0, categoryLayout_.height - viewport);
@@ -888,7 +890,7 @@ bool GeometryAttributeVisuals::AdvanceVisuals(const GeometryAttributeVisualInput
 	if (initializeLayout) scroll_.SetDirect(requestedScroll);
 	else scroll_.SetTar(requestedScroll, UiDefaultOperationDur, std::nullopt, false,
 		{UiCurveEnum::EaseOutCubic,UiCurveEnum::EaseOutCubic,0,false});
-	if (context.animationEnabled && dt <= 0 && !scroll_.IsSame()) active_ = true;
+	if (UiHoldOnZeroDt(context) && !scroll_.IsSame()) active_ = true;
 	else { const auto advanced = UiAdvanceAnimation(scroll_,context); changed_ |= advanced.changed; active_ |= advanced.active; }
 	const double offset = (std::clamp)(static_cast<double>(scroll_.val),0.0,scrollMaximum);
 	GeometryAttributePresentation next; next.zoom = zoom; next.pose = pf.pose; next.workArea = work;
@@ -910,7 +912,7 @@ bool GeometryAttributeVisuals::AdvanceVisuals(const GeometryAttributeVisualInput
 		else { x.SetTar(item.x,layoutDuration); y.SetTar(item.y,layoutDuration); }
 		for (auto* value : {&x,&y})
 		{
-			if (context.animationEnabled && dt <= 0 && !value->IsSame()) active_ = true;
+			if (UiHoldOnZeroDt(context) && !value->IsSame()) active_ = true;
 			else { const auto result = UiAdvanceAnimation(*value,context); changed_ |= result.changed; active_ |= result.active; }
 		}
 		grid[index] = {x.val, y.val, item.width, item.height};
@@ -921,7 +923,7 @@ bool GeometryAttributeVisuals::AdvanceVisuals(const GeometryAttributeVisualInput
 		auto& position = categoryTabSlots_[tab];
 		if (initializeLayout) position.SetDirect(i);
 		else position.SetTar(i, layoutDuration);
-		if (context.animationEnabled && dt <= 0 && !position.IsSame()) active_ = true;
+		if (UiHoldOnZeroDt(context) && !position.IsSame()) active_ = true;
 		else
 		{
 			const auto result = UiAdvanceAnimation(position, context);
@@ -942,7 +944,7 @@ bool GeometryAttributeVisuals::AdvanceVisuals(const GeometryAttributeVisualInput
 		const auto& placement = attributeLayout_.placements[index]; auto& position = attributeX_[index];
 		if (initializeLayout) position.SetDirect(placement.x);
 		else position.SetTar(placement.x, UiDefaultOperationDur);
-		if (context.animationEnabled && dt <= 0 && !position.IsSame()) active_ = true;
+		if (UiHoldOnZeroDt(context) && !position.IsSame()) active_ = true;
 		else { const auto advanced = UiAdvanceAnimation(position, context); changed_ |= advanced.changed; active_ |= advanced.active; }
 		attributesAcceptInput &= position.IsSame();
 	}

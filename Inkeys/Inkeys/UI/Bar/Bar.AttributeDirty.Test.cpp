@@ -235,14 +235,15 @@ namespace Inkeys::UI::Bar
 						}
 						return true;
 					};
-				auto run = [&](const char* name, const std::function<void()>& action, int frames = 40) -> bool
+				auto run = [&](const char* name, const std::function<void()>& action, int frames = 40,
+					const std::function<void()>& afterFrame = {}) -> bool
 					{
 						steps.push_back({});
 						step = &steps.back();
 						step->name = name;
 						action();
 						owner.UpdateRendering(false);
-						for (int i = 0; i < frames; ++i) if (!frame()) return false;
+						for (int i = 0; i < frames; ++i) { if (!frame()) return false; if (afterFrame) afterFrame(); }
 						step = nullptr;
 						return true;
 					};
@@ -284,7 +285,11 @@ namespace Inkeys::UI::Bar
 				ok = ok && run("picker.open", [&] { owner.barState.drawAttributeBar.colorPickerOpen = true; }, 60);
 				ok = ok && run("picker.tone", [&] { owner.colorPicker.colorPickerDarkTone = !owner.colorPicker.colorPickerDarkTone; }, 40);
 				ok = ok && run("picker.close", [&] { owner.barState.drawAttributeBar.colorPickerOpen = false; }, 60);
-				ok = ok && run("more.expand", [&] { owner.barState.moreExpanded = true; }, 60);
+				// More 开合不重启主栏批次：More 进度必须计入外框活动，收集可见外框与预测包络都依赖它。
+				bool moreOuterFrame = false;
+				ok = ok && run("more.expand", [&] { owner.barState.moreExpanded = true; }, 60, [&] {
+					moreOuterFrame |= (owner.AnimationActivityMask() & static_cast<std::uint32_t>(UiActivityTag::OuterFrame)) != 0; });
+				if (ok && !moreOuterFrame) { report << "MORE-ACTIVITY more.expand never marked the outer frame\n"; ok = false; }
 				ok = ok && run("more.collapse", [&] { owner.barState.moreExpanded = false; }, 60);
 
 				// —— 属性面板：经面板自己的 Pointer 入口注入真实悬停/按下/抬起（布局坐标 = 呈现快照矩形中心 × zoom）。

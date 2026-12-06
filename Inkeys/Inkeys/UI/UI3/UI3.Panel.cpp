@@ -39,27 +39,6 @@ bool Panel::SetTarget(bool open)
 		"Panel target: id={} open={}", identifier_, open);
 	return true;
 }
-bool Panel::Retarget(bool open, const PanelMotionSpec& spec)
-{
-	if (!SetTarget(open)) return false;
-	spec_ = spec;
-	const double duration = open ? spec.openDuration : spec.closeDuration;
-	const auto geometry = open ? spec.openGeometry : spec.closeGeometry;
-	const auto opacity = open ? spec.openOpacity : spec.closeOpacity;
-	geometryValue_.SetTar(open ? 1 : 0, duration, std::nullopt, false, {geometry, geometry, 0, false});
-	opacityValue_.SetTar(open ? 1 : 0, duration, std::nullopt, false, {opacity, opacity, 0, false});
-	return true;
-}
-void Panel::Advance(const UiAnimationAdvanceContextClass& context)
-{
-	const double duration = requested_ ? spec_.openDuration : spec_.closeDuration;
-	// idle 后的零 dt 首帧保持当前姿态；显式零时长及禁用动画仍立即完成。
-	if (context.animationEnabled && !context.forceReplace && duration > 0 &&
-		(!std::isfinite(context.dtSeconds) || context.dtSeconds <= 0)) return;
-	UiAdvanceAnimation(geometryValue_, context); UiAdvanceAnimation(opacityValue_, context);
-	geometry_ = geometryValue_.val;
-	opacity_ = (std::clamp)(spec_.opacityFollowsGeometry ? geometry_ : static_cast<double>(opacityValue_.val), 0.0, 1.0);
-}
 void Panel::SetExternalState(bool open, double geometry, double opacity)
 {
 	SetTarget(open); geometry_ = geometry; opacity_ = opacity;

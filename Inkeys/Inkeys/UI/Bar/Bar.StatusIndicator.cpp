@@ -209,7 +209,7 @@ bool BarStatusIndicatorPanel::Advance(BarUISetClass& owner,double dt,double spee
 		}
 		if(hover.stage!=ButtonHoverStageEnum::None)changed_|=UpdateButtonHoverVisual(hover.pct,&hover.fill,hover.stage,true,!pressed,ButtonHoverFadeDurationSeconds);
 		p->second.SetTar(pressed?ButtonPressScale:1,UiDefaultOperationDur,std::nullopt,false,pressed?ButtonPressCurve():ButtonReleaseCurve());
-		const UiAnimationAdvanceContextClass context{dt,speed,static_cast<bool>(UiAnimationEnabled),false};
+		const auto context=UiAnimationAdvanceContextClass::ForFrame(dt,speed);
 		const auto hAdvance=UiAdvanceAnimation(hover.pct,context),pAdvance=UiAdvanceAnimation(p->second,context);
 		const auto fillAdvance=UiAdvanceAnimation(hover.fill,context);
 		changed_|=hAdvance.changed||pAdvance.changed||fillAdvance.changed;

@@ -38,31 +38,6 @@ namespace
 	constexpr double EraserSizeSelectionGapDip=3.0;
 	constexpr double EraserSizeSelectionThicknessDip=1.0;
 	constexpr double EraserAutomaticArrowSizeDip=18.0;
-	struct EraserSideSwitchDurations
-	{
-		double collapse=0,expand=0;
-	};
-	EraserSideSwitchDurations ResolveEraserSideSwitchDurations(
-		double duration,const UiTimelineClass* parent,double dt,double speed) noexcept
-	{
-		duration=std::isfinite(duration) && duration>0?duration:0;
-		if(parent)
-		{
-			const double observedProgress=parent->GetProgress();
-			const double remaining=parent->GetRemainingDuration();
-			const double full=observedProgress<1?remaining/(1-observedProgress):duration;
-			double progress=observedProgress;
-			// RenderLoop在调用子面板前已推进父时间线一帧；回退该帧后再加入，避免子面板抢跑。
-			if(full>0 && std::isfinite(dt) && dt>0 && std::isfinite(speed) && speed>0)
-				progress=(std::max)(0.0,progress-dt*speed/full);
-			if(full>0 && progress<=0.5)
-			{
-				// 与绘制属性的0.5关键帧一致：只补父批次尚未走完的前半程，后半程保持完整。
-				return {(std::max)(0.0,(0.5-progress)*full),full/2};
-			}
-		}
-		return {duration/2,duration/2};
-	}
 	D2D1_RECT_F PixelRect(EraserAttributeRect r,double zoom)
 	{ return D2D1::RectF(static_cast<float>(r.left*zoom),static_cast<float>(r.top*zoom),static_cast<float>(r.right*zoom),static_cast<float>(r.bottom*zoom)); }
 	RECT IntegerRect(EraserAttributeRect r,double zoom,int outset=0)
@@ -214,33 +189,20 @@ bool Inkeys::UI::Bar::AdvanceEraserMotion(EraserVisualMotion& motion,bool open,b
 	const double dt=context.dtSeconds,speed=context.speedRate;
 	bool switching=targetBelow!=motion.previousBelow_ || targetReversed!=motion.previousReversed_;
 	if(!open && !motion.panelMotion_.Visible())motion.reorderProgress_.SetDirect(1);
-	const bool beginSideSwitch=switching && !motion.sideSwitchActive_;
-	double panelDuration=static_cast<double>(UiDefaultOperationDur);
-	if(beginSideSwitch)
-	{
-		const auto durations=ResolveEraserSideSwitchDurations(UiDefaultOperationDur,parentTimeline,dt,speed);
-		panelDuration=durations.collapse;motion.sideSwitchExpandDuration_=durations.expand;
-		motion.sideSwitchActive_=true;
-	}
-	else if(!switching)motion.sideSwitchActive_=false;
+	const double panelDuration=motion.sideSwitch_.Update(switching,static_cast<double>(UiDefaultOperationDur),parentTimeline,dt,speed);
 	const UiTimelineClass* panelParent=switching?nullptr:parentTimeline;
 	changed|=motion.panelMotion_.Retarget(open && !switching,panelDuration,panelParent);
 	changed|=motion.menuMotion_.Retarget(menuOpen && !switching,panelDuration,&motion.panelMotion_.Timeline());
-	double sideSwitchCarryDt=0;
-	if(switching && context.animationEnabled && std::isfinite(dt) && dt>0 && std::isfinite(speed) && speed>0)
-	{
-		const double collapseSeconds=motion.panelMotion_.Active()?motion.panelMotion_.Timeline().GetRemainingDuration()/speed:0;
-		sideSwitchCarryDt=(std::max)(0.0,dt-collapseSeconds);
-	}
+	const double sideSwitchCarryDt=UiSideSwitchPlan::CarryDt(switching,context,motion.panelMotion_);
 	changed|=motion.panelMotion_.Advance(context);changed|=motion.menuMotion_.Advance(context);
 	// 与绘制属性一致，在一个默认时长的前后半段完成收拢与展开。
 	if(switching && !motion.panelMotion_.Visible())
 	{
 		motion.reorderProgress_.SetDirect(1);
 		motion.previousBelow_=targetBelow;motion.previousReversed_=targetReversed;motion.menuSide_=-1;
-		motion.sideSwitchActive_=false;
-		changed|=motion.panelMotion_.Retarget(open,motion.sideSwitchExpandDuration_);
-		changed|=motion.menuMotion_.Retarget(menuOpen,motion.sideSwitchExpandDuration_,&motion.panelMotion_.Timeline());
+		motion.sideSwitch_.active=false;
+		changed|=motion.panelMotion_.Retarget(open,motion.sideSwitch_.expandDuration);
+		changed|=motion.menuMotion_.Retarget(menuOpen,motion.sideSwitch_.expandDuration,&motion.panelMotion_.Timeline());
 		if(!context.animationEnabled){changed|=motion.panelMotion_.Advance(context);changed|=motion.menuMotion_.Advance(context);}
 		else if(sideSwitchCarryDt>0)
 		{
@@ -342,11 +304,11 @@ void Inkeys::UI::Bar::AdvanceEraserVisuals(EraserVisualParts& parts,const Eraser
 {
 	auto advance=[&](auto& value){const auto result=UiAdvanceAnimation(value,context);changed|=result.changed;active|=result.active;};
 	EraserAttributePresentation next;next.zoom=zoom;
-	auto panelFrame=ResolveBarAttributePanelFrame(motion.panelMotion_,motion.layout_.panel,input.anchor,BarDrawAttributeCompactWidth);
-	panelFrame.pose=FitEraserSurfacePose(panelFrame.pose,motion.layout_.panel,input.work);
-	auto menuFrame=ResolveBarAttributePanelFrame(motion.menuMotion_,motion.layout_.menu,motion.layout_.automatic,
+	auto panelFrame=UiResolvePanelFrame(motion.panelMotion_,motion.layout_.panel,input.anchor,BarDrawAttributeCompactWidth);
+	panelFrame.pose=UiFitSurfacePose(panelFrame.pose,motion.layout_.panel,input.work);
+	auto menuFrame=UiResolvePanelFrame(motion.menuMotion_,motion.layout_.menu,motion.layout_.automatic,
 		BarDrawAttributeCompactWidth,&panelFrame);
-	menuFrame.pose=FitEraserSurfacePose(menuFrame.pose,motion.layout_.menu,input.work);
+	menuFrame.pose=UiFitSurfacePose(menuFrame.pose,motion.layout_.menu,input.work);
 	next.panelPose=panelFrame.pose;next.menuPose=menuFrame.pose;
 	next.geometry=TransformEraserAttributeLayout(motion.layout_,next.panelPose,next.menuPose);
 	next.panelOpacity=panelFrame.opacity;next.menuOpacity=menuFrame.opacity;
@@ -493,7 +455,7 @@ bool BarEraserAttributePanel::Advance(BarUISetClass& owner,double dt,double spee
 	const bool menuOpen=owner.barState.eraserSensitivityOpen;
 	parts_.panel_.SetExternalState(open,motion_.panelMotion_.Geometry(),motion_.panelMotion_.Opacity());
 	parts_.menuPanel_.SetExternalState(menuOpen,motion_.menuMotion_.Geometry(),motion_.menuMotion_.Opacity());
-	const UiAnimationAdvanceContextClass context{dt,speed,!settleAnimations && UiAnimationEnabled,false};
+	const auto context=UiAnimationAdvanceContextClass::ForFrame(dt,speed,settleAnimations);
 	auto root=owner.superellipseMap[BarUISetSuperellipseEnum::MainButton];
 	root->UpInh(UiInheritClass(root->x.val-root->w.val/2,root->y.val-root->h.val/2));
 	auto main=owner.shapeMap[BarUISetShapeEnum::MainBar];main->Inherit(UiInheritEnum::Center,*root);

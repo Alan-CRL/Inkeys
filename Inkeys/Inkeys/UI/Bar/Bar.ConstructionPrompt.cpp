@@ -106,7 +106,7 @@ bool BarConstructionPrompt::Advance(BarUISetClass& owner,std::shared_ptr<const S
 	const auto curve=open?UiCurveEnum::EaseOutBack:UiCurveEnum::EaseInBack;
 	const UiCurveSpecClass visibilityCurve{curve,curve,0,false};
 	opacity_.SetTar(open?1:0,.4,std::nullopt,false,visibilityCurve);
-	const UiAnimationAdvanceContextClass anim{dt,speed,!settleAnimations && UiAnimationEnabled,false};
+	const auto anim=UiAnimationAdvanceContextClass::ForFrame(dt,speed,settleAnimations);
 	bool active=false;const auto advance=[&](auto& v){const auto r=UiAdvanceAnimation(v,anim);changed_|=r.changed;active|=r.active;};
 	if(!open&&hidden&&opacity_.IsSame())
 	{
