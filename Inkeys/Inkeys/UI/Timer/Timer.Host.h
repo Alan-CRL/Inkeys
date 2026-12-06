@@ -25,6 +25,8 @@ namespace Inkeys::UI::Timer
 		Material (*resolveMaterial)(double lightWeight) noexcept = nullptr;
 		// 等价 Scheduler::Request(Client::TimerPanel)；空闲时调用会制造一帧。
 		void (*requestFrame)() noexcept = nullptr;
+		// 当前主题的浅色权重（0=深色，1=浅色）。宿主每帧问一次，Bar 上切了立刻跟。
+		double (*lightWeight)() noexcept = nullptr;
 		// 当前窗口 DPI 缩放；所有布局按 DIP 计算，只有落窗口时才乘它。
 		double (*dpiScale)() noexcept = nullptr;
 		// 收起/展开要改窗口尺寸；参数是物理像素。
