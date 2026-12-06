@@ -164,7 +164,10 @@ export namespace Inkeys::UI::Wheel
 			const int clamped = std::clamp(valueT, 0, maxValue_);
 			const bool changed = clamped != value_ || clamped != target_;
 			value_ = target_ = clamped;
-			if (!animate)
+			// 跨度超过两格半就落位不滚：切段、重置、预设都是几十格的跳变，
+			// 让它滚过去会看到整列数字飞过一屏（秒表 59→00 最明显）。
+			const double distance = std::abs(static_cast<double>(clamped) - spring_.position);
+			if (!animate || distance > 2.5)
 			{
 				spring_ = { static_cast<double>(clamped), 0.0 };
 			}
@@ -179,14 +182,16 @@ export namespace Inkeys::UI::Wheel
 			// 连续滚三格只会走一格（滚轮吞步）。
 			const double base = animate && !dragging_ && IsSettled() ? spring_.position
 				: static_cast<double>(target_);
-			const double next = std::clamp(base + static_cast<double>(deltaItems),
-				0.0, static_cast<double>(maxValue_));
-			const int nextTarget = static_cast<int>(std::lround(next));
-			if (nextTarget == target_) return false;
+			const int from = static_cast<int>(std::lround(base));
+			const int span = maxValue_ + 1;       // 0…maxValue 首尾相接，滚到头再冒出来
+			const int nextTarget = WrapValue(static_cast<long long>(from) + deltaItems, span);
+			// 回绕不弹簧：99→00 若走弹簧会整列飞过去。直接换行落位。
+			const bool wrapped = std::abs(nextTarget - from) > 1;
+			if (nextTarget == target_ && !wrapped) return false;
 			target_ = nextTarget;
-			if (!animate)
+			if (!animate || wrapped)
 			{
-				spring_ = { next, 0.0 };
+				spring_ = { static_cast<double>(nextTarget), 0.0 };
 				value_ = nextTarget;
 			}
 			return true;
