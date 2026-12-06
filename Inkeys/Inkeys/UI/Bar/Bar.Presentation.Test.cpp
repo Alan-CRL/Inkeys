@@ -632,7 +632,7 @@ namespace Inkeys::UI::Bar
 			shortcuts.Appliance.Explorer = false; shortcuts.Appliance.Taskmgr = false; shortcuts.Appliance.Control = false;
 			shortcuts.System.Desktop = false; shortcuts.System.LockWorkStation = false;
 			shortcuts.Keyboard.Keyboardesc = false; shortcuts.Keyboard.KeyboardAltF4 = false;
-			shortcuts.RollCall.IslandCaller1 = false; shortcuts.RollCall.IslandCaller2 = false;
+			shortcuts.RollCall.IslandCaller2 = false;
 			shortcuts.RollCall.SecRandom1 = false; shortcuts.RollCall.SecRandom2 = false;
 			shortcuts.RollCall.SecRandom2Compat = false; shortcuts.RollCall.NamePicker = false;
 			shortcuts.Linkage.ClassislandSettings = false; shortcuts.Linkage.ClassislandProfile = false; shortcuts.Linkage.ClassislandClassswap = false;

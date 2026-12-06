@@ -31,7 +31,7 @@
 | 选择按钮：白板中「移动」 / 其他 | `barMove` / `barSelect` |
 | 橡皮面板项 0 / 4 / 9 | `barClean`（沿用主栏垃圾桶） / `barAutoEraser` / `barEraserSpeedSetting`（`Bar.EraserAttribute.cpp` 显式映射，无默认分支） |
 | 组件 Explorer / Taskmgr / Control / Desktop / Lock / Esc / Alt+F4 | `compExplorer` / `compTaskManager` / `compControlPanel` / `compShowDesktop` / `compLockScreen` / `compEscape` / `compAltF4` |
-| 组件 IslandCaller1 / IslandCaller2 / SecRandom1 / SecRandom2 / SecRandom2Compat / NamePicker | `compRollCallRandom` / `compRollCallSingle` / `compRollCallQuick` / `compRollCallQuick2` / `compRollCallQuickCompat` / `compNamePicker` |
+| 组件 IslandCaller IpcLite（沿用 IslandCaller2 键）/ SecRandom1 / SecRandom2 / SecRandom2Compat / NamePicker | `compRollCallSingle` / `compRollCallQuick` / `compRollCallQuick2` / `compRollCallQuickCompat` / `compNamePicker` |
 | 组件 ClassIsland 设置 / 档案 / 换课 | `compClassSettings` / `compClassProfile` / `compClassSwap` |
 
 ## 4. Validation & Error Matrix
