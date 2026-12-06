@@ -1,3 +1,6 @@
+Inkeys (智绘教 Inkeys) is licensed under the GNU General Public License v3.0; the full
+license text is in ./LICENSE, and the corresponding source is this repository.
+
 The development of this software makes use of a number of excellent third-party open source libraries. We would like to express our sincere gratitude to the contributors of these projects. Below is the list of third-party code libraries that this software currently uses or has used in the past, together with their license information.
 
 License: SPDX identifier of the license under which the component is used.
@@ -143,9 +146,10 @@ Copyright: Copyright (c) 2026 Alan-CRL
 Usage: Git submodule (Inkeys/additional/HiMsg)
 
 Component: Alan-CRL/DesktopDrawpadBlocker (https://github.com/Alan-CRL/DesktopDrawpadBlocker)
-License: GPL-3.0
-Copyright: No license file is bundled.
+License: GPL-3.0 (license text: ./LICENSE)
+Copyright: No license file is bundled upstream.
 Usage: Distributed with the program (Inkeys/exe/DesktopDrawpadBlocker.exe)
+Source: https://github.com/Alan-CRL/DesktopDrawpadBlocker
 
 Component: cmdwtf/imgui_toggle (https://github.com/cmdwtf/imgui_toggle)
 License: 0BSD

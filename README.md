@@ -153,6 +153,20 @@ Author's email: `alan-crl@foxmail.com` `alancrl1007@gmail.com`
 
 ### License
 This project is licensed under the [GNU General Public License v3.0](LICENSE).
+**Copyright notice**
+
+Inkeys (智绘教 Inkeys)
+Copyright (C) 2023-2026 AlanCRL (陈润林) Studio
+
+Inkeys is free software: you can redistribute it and/or modify it under the terms of the
+GNU General Public License as published by the Free Software Foundation, version 3.
+
+Inkeys is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY;
+without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+See [LICENSE](LICENSE) for the full text.
+
+The complete corresponding source of Inkeys is this repository. If you received a binary
+without the source, or need the source of a particular build, take it from here.
 
 ### Terms of Use
 Using Inkeys requires agreeing to our [Inkeys Terms of Use](https://www.inkeys.top/tos/en-us) | [Mirror](./TOS/en-US.md)
