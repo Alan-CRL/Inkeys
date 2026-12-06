@@ -19,7 +19,7 @@ module;
 #include <dwrite.h>
 #include <wrl/client.h>
 
-#include "UI/Bar/Bar.ThemeMaterial.h"
+#include "../Bar/Bar.ThemeMaterial.h"
 
 export module Inkeys.UI.Timer.Scene;
 
