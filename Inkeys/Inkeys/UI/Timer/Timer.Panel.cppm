@@ -48,8 +48,12 @@ namespace Inkeys::UI::Timer::Panel
 {
 	// 面板外面留给阴影/描边的空白（DIP）。窗口比面板大这么多，绘制原点也在这上面。
 	constexpr double PanelMarginDip = 28.0;
-	// 投影糊出去的余量（DIP）：窗口区域和"这一帧擦哪块"都得算进去，否则阴影被切一刀。
+	// 投影糊出去的余量（DIP）：脏矩形得按它算，不然画面被切一刀。
 	constexpr double ShadowExtentDip = 16.0;
+	// 窗口区域只比面板大这么多（DIP）。区域同时是"输入区"和"裁剪区"，
+	// 收小就等于把阴影尾巴裁掉——但尾巴已经淡到 4% 以下，裁了看不出来；
+	// 收小换回来的是那圈空白不再吃点击（原来 16 DIP ≈ 4 mm 的隐形吸收带）。
+	constexpr double RegionMarginDip = 6.0;
 
 	// 命中的动作表在 Scene 里：按钮点了算不算数由绘制侧那张 Modes 决定，两处共用一份。
 	using Action = S::Action;
@@ -392,15 +396,15 @@ namespace Inkeys::UI::Timer::Panel
 			return;
 		const double eased = SmoothStep(app.card);
 		const double radius = (L::PanelCornerRadiusDip
-			+ (L::CardCornerRadiusDip - L::PanelCornerRadiusDip) * eased + ShadowExtentDip) * scale;
+			+ (L::CardCornerRadiusDip - L::PanelCornerRadiusDip) * eased + RegionMarginDip) * scale;
 		const int left = static_cast<int>(std::lround(
-			(PanelMarginDip + shiftX + surface.x - ShadowExtentDip) * scale));
+			(PanelMarginDip + shiftX + surface.x - RegionMarginDip) * scale));
 		const int top = static_cast<int>(std::lround(
-			(PanelMarginDip + shiftY + surface.y - ShadowExtentDip) * scale));
+			(PanelMarginDip + shiftY + surface.y - RegionMarginDip) * scale));
 		const int right = static_cast<int>(std::lround(
-			(PanelMarginDip + shiftX + surface.Right() + ShadowExtentDip) * scale));
+			(PanelMarginDip + shiftX + surface.Right() + RegionMarginDip) * scale));
 		const int bottom = static_cast<int>(std::lround(
-			(PanelMarginDip + shiftY + surface.Bottom() + ShadowExtentDip) * scale));
+			(PanelMarginDip + shiftY + surface.Bottom() + RegionMarginDip) * scale));
 		HRGN region = CreateRoundRectRgn(left, top, right + 1, bottom + 1,
 			static_cast<int>(std::lround(2.0 * radius)),
 			static_cast<int>(std::lround(2.0 * radius)));
