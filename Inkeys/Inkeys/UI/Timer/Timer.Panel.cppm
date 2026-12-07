@@ -24,6 +24,7 @@ module;
 #include <d2d1_1.h>
 #include <dcomp.h>
 #include <dwrite.h>
+#include <dwmapi.h>
 #include <wrl/client.h>
 
 #include "../Bar/Bar.ThemeMaterial.h"
@@ -297,7 +298,11 @@ namespace Inkeys::UI::Timer::Panel
 		// 跨线程只走这几个原子 + 一个句柄：Window 里的字段全在面板线程上，宿主不去读。
 		std::atomic<HWND> g_windowHandle{ nullptr };
 		std::atomic<bool> g_open{ false };
-		HWINEVENTHOOK g_raiseHook = nullptr;
+		// 层级钩子：前台变化 + 窗口重排两个，装完就不再有定时器摸底。
+		HWINEVENTHOOK g_foregroundHook = nullptr;
+		HWINEVENTHOOK g_reorderHook = nullptr;
+		// 一串重排事件会连着来，排一次就够，别把消息队列塞满。
+		std::atomic<bool> g_raiseQueued{ false };
 		HostServices g_host{};
 		HANDLE g_thread = nullptr;
 		DWORD g_threadId = 0;
@@ -835,6 +840,11 @@ namespace Inkeys::UI::Timer::Panel
 		for (HWND above = GetWindow(hwnd, GW_HWNDPREV); above; above = GetWindow(above, GW_HWNDPREV))
 		{
 			if (!IsWindowVisible(above)) continue;
+			// DWM 屏蔽的窗（挂起的 UWP、被系统藏起来的壳窗）IsWindowVisible 照样是真，
+			// 只是不在屏幕上；不跳过就会为一扇看不见的窗反复抬自己。
+			int cloaked = 0;
+			if (SUCCEEDED(DwmGetWindowAttribute(above, DWMWA_CLOAKED, &cloaked, sizeof cloaked))
+				&& cloaked != 0) continue;
 			const LONG_PTR ex = GetWindowLongPtrW(above, GWL_EXSTYLE);
 			// 置顶组里再往上都不是置顶的，那就盖不住我们。
 			if (!(ex & WS_EX_TOPMOST)) break;
@@ -942,15 +952,28 @@ namespace Inkeys::UI::Timer::Panel
 		(void)app.device.Present(&dirty);
 	}
 
-	// 别的窗口一抢到前台，立刻把"抬回来"这件事排进队列，不等定时器。
-	// 之前只有 150 ms 轮询：画布一被激活就压在上面，最多要等 150 ms 才翻回去，
-	// 那几十上百毫秒就是"仍然可能被抢占"的来源。
+	// 层级：用事件，不轮询。
+	//
+	// Windows 不会主动告诉我们"有人抬到你上面了"，但抢置顶组的动作只有两种，两种都有信号：
+	//   1) 那扇窗被激活（用户点了它）→ EVENT_SYSTEM_FOREGROUND；
+	//   2) 那扇窗自己也 SetWindowPos(HWND_TOPMOST)，不激活地抬自己 → EVENT_OBJECT_REORDER。
+	// app/ZOrderProbe.cpp 对着这两点实测过：不激活地抬，面板仍在最上面；一激活就翻过去，
+	// 同时收到 FOREGROUND。重排事件两次动作都收到（obj=OBJID_WINDOW）。
+	// 所以"抬回来"有事件可等，不必按固定间隔去摸底——没有事件的时候本来就什么都没发生。
 	constexpr UINT kRaiseMessage = WM_APP + 7;
 
-	void CALLBACK ForegroundEventProc(HWINEVENTHOOK, DWORD event, HWND, LONG, LONG, DWORD, DWORD)
+	void QueueRaise() noexcept
 	{
-		if (event != EVENT_SYSTEM_FOREGROUND) return;
-		if (HWND window = g_windowHandle.load()) PostMessageW(window, kRaiseMessage, 0, 0);
+		if (g_raiseQueued.exchange(true)) return;
+		HWND window = g_windowHandle.load();
+		if (!window || !PostMessageW(window, kRaiseMessage, 0, 0)) g_raiseQueued = false;
+	}
+
+	void CALLBACK ZOrderEventProc(HWINEVENTHOOK, DWORD event, HWND, LONG idObject, LONG, DWORD, DWORD)
+	{
+		// 重排事件是系统级的：只认窗口这一层，菜单/光标那些对象重排跟我们无关。
+		if (event == EVENT_OBJECT_REORDER && idObject != OBJID_WINDOW) return;
+		QueueRaise();
 	}
 
 	LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
@@ -961,6 +984,7 @@ namespace Inkeys::UI::Timer::Panel
 		switch (message)
 		{
 		case kRaiseMessage:
+			g_raiseQueued = false;
 			window->RaiseIfCovered();
 			return 0;
 		case WM_ERASEBKGND:
@@ -975,7 +999,6 @@ namespace Inkeys::UI::Timer::Panel
 		}
 		case WM_TIMER:
 			if (wParam == 1 || wParam == 2) { window->Frame(); window->Render(); }
-			else if (wParam == 3) window->RaiseIfCovered();
 			return 0;
 		case WM_LBUTTONDOWN:
 			window->OnPointer(static_cast<short>(LOWORD(lParam)), static_cast<short>(HIWORD(lParam)), true, false);
@@ -1104,10 +1127,11 @@ namespace Inkeys::UI::Timer::Panel
 			window->Render();
 			ShowWindow(hwnd, SW_SHOW);
 			// 层级这件事不能只在建窗时做一次：工具栏/画布被激活就会翻到我们上面。
-			// 60 ms 轮询兜住"自己抬上来的窗口"（不激活也能抬），前台事件钩子兜住"被激活"。
-			SetTimer(hwnd, 3, 60, nullptr);
-			g_raiseHook = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND,
-				nullptr, ForegroundEventProc, 0, 0, WINEVENT_OUTOFCONTEXT);
+			// 两个钩子各管一条路，装完之后这扇窗上没有任何定时器在摸底。
+			g_foregroundHook = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND,
+				nullptr, ZOrderEventProc, 0, 0, WINEVENT_OUTOFCONTEXT);
+			g_reorderHook = SetWinEventHook(EVENT_OBJECT_REORDER, EVENT_OBJECT_REORDER,
+				nullptr, ZOrderEventProc, 0, 0, WINEVENT_OUTOFCONTEXT);
 			window->EnsureTick(true);
 
 			MSG msg{};
@@ -1116,11 +1140,17 @@ namespace Inkeys::UI::Timer::Panel
 				TranslateMessage(&msg);
 				DispatchMessageW(&msg);
 			}
-			if (g_raiseHook)
+			if (g_foregroundHook)
 			{
-				UnhookWinEvent(g_raiseHook);
-				g_raiseHook = nullptr;
+				UnhookWinEvent(g_foregroundHook);
+				g_foregroundHook = nullptr;
 			}
+			if (g_reorderHook)
+			{
+				UnhookWinEvent(g_reorderHook);
+				g_reorderHook = nullptr;
+			}
+			g_raiseQueued = false;
 			g_window = nullptr;
 			g_windowHandle = nullptr;
 			g_open = false;
