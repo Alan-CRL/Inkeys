@@ -2531,6 +2531,11 @@ namespace Inkeys::Window
 				{ return ReconcileRelativeOverlayGroup(identity, order, command); },
 				[this, root] { ApplyOverlayFullscreen(root); },
 				[this, command] { return !command || CommandCurrent(*command); }, promoted);
+			// 计时器面板不在这个 band 里，而同一进程里改 z 序它收不到 WinEvent——
+			// 这里是所有"整组重排"的唯一出口，成功就在这统一叫一声。改在各分支里各喊一次
+			// 迟早漏（白板模式、SetOverlayTopmost/Fullscreen 都是直接走到这儿的）。
+			// Raise 自己会合并重复请求，多喊几次不多花一次提升。
+			if (succeeded) Inkeys::UI::Timer::Panel::Raise();
 			return succeeded && PlaceSelectionOverlayBelowBar(command);
 		}
 
@@ -2603,8 +2608,6 @@ namespace Inkeys::Window
 				if (ordered && current())
 				{
 					ApplyOverlayFullscreen(root);
-					// 计时器面板不在这个 band 里，但同进程改 z 序它收不到事件，必须主动叫它抬回来。
-					Inkeys::UI::Timer::Panel::Raise();
 					return PlaceSelectionOverlayBelowBar(command);
 				}
 			}
