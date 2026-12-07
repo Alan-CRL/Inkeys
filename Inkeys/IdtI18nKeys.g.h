@@ -111,6 +111,7 @@ inline constexpr struct I18nKeyRoot
                 const char* EndPresentationLabel = "UI/Bar/MainButtons/EndPresentationLabel";
                 const char* SettingsLabel = "UI/Bar/MainButtons/SettingsLabel";
                 const char* MoreLabel = "UI/Bar/MainButtons/MoreLabel";
+                const char* TimerLabel = "UI/Bar/MainButtons/TimerLabel";
             } MainButtons{};
             struct Node__UI__Bar__Components
             {

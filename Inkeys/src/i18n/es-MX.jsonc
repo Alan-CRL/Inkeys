@@ -107,7 +107,8 @@
         "CanvasDebugLabel": "Depurar visual",
         "EndPresentationLabel": "Fin pase",
         "SettingsLabel": "Ajustes",
-        "MoreLabel": "Más"
+        "MoreLabel": "Más",
+        "TimerLabel": "Temporizador"
       },
       "Components":
       {

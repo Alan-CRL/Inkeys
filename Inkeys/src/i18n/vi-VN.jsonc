@@ -107,7 +107,8 @@
         "CanvasDebugLabel": "Gỡ lỗi trực quan",
         "EndPresentationLabel": "Kết thúc",
         "SettingsLabel": "Thiết lập",
-        "MoreLabel": "Thêm"
+        "MoreLabel": "Thêm",
+        "TimerLabel": "Hẹn giờ"
       },
       "Components":
       {

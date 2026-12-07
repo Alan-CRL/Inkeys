@@ -762,7 +762,8 @@ void BarButtonSetClass::PresetInitialization()
 			obj->hide = false;
 		}
 		{
-			obj->name.Initialization(0.0, 0.0, 0.0, 0.0, L"计时器", 0.0);
+			obj->name.Initialization(0.0, 0.0, 0.0, 0.0,
+				IW(I18nKey.UI.Bar.MainButtons.TimerLabel), 0.0);
 			obj->name.enable.Initialization(true);
 		}
 		{
@@ -1146,6 +1147,7 @@ void BarButtonSetClass::RefreshLocalizedText()
 	if (auto* button = preset[(int)BarButtonPresetEnum::Freeze]) button->name.SetStringImmediate(IW(I18nKey.UI.Bar.MainButtons.FreezeLabel));
 	if (auto* button = preset[(int)BarButtonPresetEnum::EndShow]) button->name.SetStringImmediate(IW(I18nKey.UI.Bar.MainButtons.EndPresentationLabel));
 	if (auto* button = preset[(int)BarButtonPresetEnum::Setting]) button->name.SetStringImmediate(IW(I18nKey.UI.Bar.MainButtons.SettingsLabel));
+	if (auto* button = preset[(int)BarButtonPresetEnum::Timer]) button->name.SetStringImmediate(IW(I18nKey.UI.Bar.MainButtons.TimerLabel));
 	if (moreButton) moreButton->name.SetStringImmediate(IW(I18nKey.UI.Bar.MainButtons.MoreLabel));
 	if (mainRedoButton) mainRedoButton->name.SetStringImmediate(IW(I18nKey.UI.Bar.MainButtons.RedoLabel));
 	if (mainCanvasDebugButton) mainCanvasDebugButton->name.SetStringImmediate(IW(I18nKey.UI.Bar.MainButtons.CanvasDebugLabel));

@@ -107,7 +107,8 @@
         "CanvasDebugLabel": "Visual debug",
         "EndPresentationLabel": "End show",
         "SettingsLabel": "Settings",
-        "MoreLabel": "More"
+        "MoreLabel": "More",
+        "TimerLabel": "Timer"
       },
       "Components":
       {

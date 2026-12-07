@@ -107,7 +107,8 @@
         "CanvasDebugLabel": "Görsel hata ayıklama",
         "EndPresentationLabel": "Bitir",
         "SettingsLabel": "Ayarlar",
-        "MoreLabel": "Diğer"
+        "MoreLabel": "Diğer",
+        "TimerLabel": "Zamanlayıcı"
       },
       "Components":
       {

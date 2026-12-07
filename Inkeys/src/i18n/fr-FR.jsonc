@@ -107,7 +107,8 @@
         "CanvasDebugLabel": "Débogage visuel",
         "EndPresentationLabel": "Fin diapo",
         "SettingsLabel": "Réglages",
-        "MoreLabel": "Plus"
+        "MoreLabel": "Plus",
+        "TimerLabel": "Minuteur"
       },
       "Components":
       {

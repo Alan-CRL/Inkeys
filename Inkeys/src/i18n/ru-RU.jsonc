@@ -107,7 +107,8 @@
         "CanvasDebugLabel": "Визуальная отладка",
         "EndPresentationLabel": "Конец",
         "SettingsLabel": "Настройки",
-        "MoreLabel": "Ещё"
+        "MoreLabel": "Ещё",
+        "TimerLabel": "Таймер"
       },
       "Components":
       {

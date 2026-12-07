@@ -107,7 +107,8 @@
         "CanvasDebugLabel": "시각화 디버그",
         "EndPresentationLabel": "발표종료",
         "SettingsLabel": "설정",
-        "MoreLabel": "더보기"
+        "MoreLabel": "더보기",
+        "TimerLabel": "타이머"
       },
       "Components":
       {

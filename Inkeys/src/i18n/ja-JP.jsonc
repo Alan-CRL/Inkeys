@@ -107,7 +107,8 @@
         "CanvasDebugLabel": "可視化デバッグ",
         "EndPresentationLabel": "発表終了",
         "SettingsLabel": "設定",
-        "MoreLabel": "その他"
+        "MoreLabel": "その他",
+        "TimerLabel": "タイマー"
       },
       "Components":
       {

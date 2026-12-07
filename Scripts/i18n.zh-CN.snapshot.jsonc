@@ -107,7 +107,8 @@
         "CanvasDebugLabel": "可视化调试",
         "EndPresentationLabel": "结束放映",
         "SettingsLabel": "设置",
-        "MoreLabel": "更多"
+        "MoreLabel": "更多",
+        "TimerLabel": "计时器"
       },
       "Components":
       {

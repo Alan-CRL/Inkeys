@@ -107,7 +107,8 @@
         "CanvasDebugLabel": "Depanare vizuală",
         "EndPresentationLabel": "Încheiere",
         "SettingsLabel": "Setări",
-        "MoreLabel": "Mai multe"
+        "MoreLabel": "Mai multe",
+        "TimerLabel": "Cronometru"
       },
       "Components":
       {

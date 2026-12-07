@@ -107,7 +107,8 @@
         "CanvasDebugLabel": "Debug visivo",
         "EndPresentationLabel": "Termina",
         "SettingsLabel": "Impost.",
-        "MoreLabel": "Altro"
+        "MoreLabel": "Altro",
+        "TimerLabel": "Timer"
       },
       "Components":
       {

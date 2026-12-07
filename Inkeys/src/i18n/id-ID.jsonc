@@ -107,7 +107,8 @@
         "CanvasDebugLabel": "Debug visual",
         "EndPresentationLabel": "Akhiri",
         "SettingsLabel": "Setelan",
-        "MoreLabel": "Lainnya"
+        "MoreLabel": "Lainnya",
+        "TimerLabel": "Pengatur waktu"
       },
       "Components":
       {
