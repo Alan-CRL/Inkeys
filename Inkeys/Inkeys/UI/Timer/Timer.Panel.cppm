@@ -376,6 +376,9 @@ namespace Inkeys::UI::Timer::Panel
 		// 跨线程只走这几个原子 + 一个句柄：Window 里的字段全在面板线程上，宿主不去读。
 		std::atomic<HWND> g_windowHandle{ nullptr };
 		std::atomic<bool> g_open{ false };
+		// 线程已起、窗口还没露面。g_open 要等建窗成功才为真，这段空窗期里再点一次入口
+		// 就会穿过 g_open 的判断，等在旧线程上两秒再把它当尸体关掉——两扇窗同时活着。
+		std::atomic<bool> g_starting{ false };
 		// 层级钩子：前台变化 + 窗口重排两个，装完就不再有定时器摸底。
 		HWINEVENTHOOK g_foregroundHook = nullptr;
 		HWINEVENTHOOK g_reorderHook = nullptr;
@@ -452,10 +455,12 @@ namespace Inkeys::UI::Timer::Panel
 		{
 			if (!stageWindow)
 			{
+				// 撤区域失败就别记成"已经在全屏"：下一帧再试。没撤下来的话，全屏画面
+				// 会被旧的圆角区域裁掉一圈，而且区域外还继续穿透。
+				if (!SetWindowRgn(hwnd, nullptr, TRUE)) return;
 				stageWindow = true;
 				stageWDip = windowW / scale;
 				stageHDip = windowH / scale;
-				SetWindowRgn(hwnd, nullptr, TRUE);
 				regionValid = false;
 			}
 			return;
@@ -494,8 +499,14 @@ namespace Inkeys::UI::Timer::Panel
 			static_cast<int>(std::lround(2.0 * radius)),
 			static_cast<int>(std::lround(2.0 * radius)));
 		if (!region) return;
-		// SetWindowRgn 成功后系统接管 HRGN，不要自己 DeleteObject。
-		if (!SetWindowRgn(hwnd, region, TRUE)) DeleteObject(region);
+		// SetWindowRgn 成功后系统接管 HRGN，不要自己 DeleteObject。失败时缓存也不许改成
+		// "已设置"——否则下一帧同尺寸直接跳过重试，区域永远停在上一份，点外面还是被吃掉。
+		if (!SetWindowRgn(hwnd, region, TRUE))
+		{
+			DeleteObject(region);
+			regionValid = false;
+			return;
+		}
 		regionBox = surface;
 		regionScale = scale;
 		regionValid = true;
@@ -1114,7 +1125,10 @@ namespace Inkeys::UI::Timer::Panel
 			const double dipX = point.x / window->scale - PanelMarginDip - window->shiftX;
 			const double dipY = point.y / window->scale - PanelMarginDip - window->shiftY;
 			const auto hit = Classify(L::HitTest(L::ComputePanel(), dipX, dipY));
-			if (hit.action == Action::Wheel && ModesFor(window->app.model).edit)
+			// 滚轮也得过 ActionEnabled：时钟段/正计时段把轮子藏了，命中框却还在原处，
+			// 只判 edit 的话等于让人对着看不见的轮子改倒计时设定，切回去发现时长变了。
+			if (hit.action == Action::Wheel
+				&& ActionEnabled(ModesFor(window->app.model), Action::Wheel))
 			{
 				const double now = NowSeconds();
 				const int delta = GET_WHEEL_DELTA_WPARAM(wParam) > 0 ? 1 : -1;
@@ -1127,21 +1141,40 @@ namespace Inkeys::UI::Timer::Panel
 			return 0;
 		}
 		case WM_KEYDOWN:
-			window->app.model.NotifyActivity(NowSeconds());
+		{
+			const double now = NowSeconds();
+			window->app.model.NotifyActivity(now);
+			// 响铃优先：这会儿空格/Esc 是"我知道了"，不是开始、也不是退出。放到后面就会被
+			// Start 抢走——它接着上一轮的累计，下一帧立刻再响，看着像按键根本没反应。
+			if (window->app.model.State() == M::RunState::Ringing
+				&& (wParam == VK_SPACE || wParam == VK_ESCAPE))
+			{
+				window->app.showCard = false;
+				(void)window->app.model.Acknowledge(now);
+				window->app.SyncColumnsFromModel(true);
+				window->EnsureTick(true);
+				InvalidateRect(hwnd, nullptr, FALSE);
+				return 0;
+			}
 			switch (wParam)
 			{
 			case VK_ESCAPE:
-				if (window->app.stage || window->app.stageWant) window->ExitStage(NowSeconds());
+				if (window->app.stage || window->app.stageWant) window->ExitStage(now);
 				else DestroyWindow(hwnd);
 				return 0;
 			case VK_SPACE:
-				if (window->app.model.IsRunning()) (void)window->app.model.Pause(NowSeconds());
-				else (void)window->app.model.Start(NowSeconds());
+				// 时钟段把播放按钮藏了，快捷键不能还留着：按下去就跑起来、标签页跟着锁，
+				// 界面上又找不到能停的地方。跟鼠标共用同一张 ActionEnabled 表。
+				if (!ActionEnabled(ModesFor(window->app.model), Action::Play)) return 0;
+				if (window->app.model.IsRunning()) (void)window->app.model.Pause(now);
+				else (void)window->app.model.Start(now);
+				// 这一下暂停刚好撞在到点上：模型已经进响铃，卡片叫出来。
+				if (window->app.model.State() == M::RunState::Ringing) window->app.showCard = true;
 				window->EnsureTick(true);
 				InvalidateRect(hwnd, nullptr, FALSE);
 				return 0;
 			case 'R':
-				(void)window->app.model.Reset(NowSeconds());
+				(void)window->app.model.Reset(now);
 				window->app.SyncColumnsFromModel(true);
 				window->EnsureTick(true);
 				InvalidateRect(hwnd, nullptr, FALSE);
@@ -1149,6 +1182,7 @@ namespace Inkeys::UI::Timer::Panel
 			default:
 				return 0;
 			}
+		}
 		case WM_DESTROY:
 			PostQuitMessage(0);
 			return 0;
@@ -1161,7 +1195,7 @@ namespace Inkeys::UI::Timer::Panel
 
 	namespace
 	{
-		DWORD WINAPI PanelThread(void*) noexcept
+		DWORD RunPanel() noexcept
 		{
 			WNDCLASSEXW cls{};
 			cls.cbSize = sizeof(cls);
@@ -1246,6 +1280,14 @@ namespace Inkeys::UI::Timer::Panel
 			g_open = false;
 			return 0;
 		}
+
+		// 线程入口：启动标记统一在这里收，别散在四条 return 上——漏一条面板就再也开不了第二次。
+		DWORD WINAPI PanelThread(void*) noexcept
+		{
+			const DWORD code = RunPanel();
+			g_starting = false;
+			return code;
+		}
 	}
 
 	void Open(const HostServices& host) noexcept
@@ -1262,6 +1304,8 @@ namespace Inkeys::UI::Timer::Panel
 			return;
 		}
 		g_host = host;
+		// 启动中就把第二下挡掉：g_open 此刻还是 false，放过去就会开第二扇窗。
+		if (g_starting.exchange(true)) return;
 		// 上一扇是面板自己关掉的（×/Esc）：线程已经退干净，句柄得先收掉再开新的，
 		// 否则每关一次漏一个 handle。
 		if (g_thread)
@@ -1272,11 +1316,18 @@ namespace Inkeys::UI::Timer::Panel
 			g_threadId = 0;
 		}
 		g_thread = CreateThread(nullptr, 0, PanelThread, nullptr, 0, &g_threadId);
-		if (!g_thread) g_host = HostServices{};
+		if (!g_thread)
+		{
+			g_starting = false;
+			g_host = HostServices{};
+		}
 	}
 
 	void Close() noexcept
 	{
+		// 正在启动：窗口还没出来，WM_CLOSE 没处发。等它落定再关，
+		// 否则线程后面照样把窗建出来，而宿主以为已经关了。
+		for (int i = 0; i < 2000 && g_starting.load(); ++i) Sleep(1);
 		if (HWND hwnd = g_windowHandle.load()) PostMessageW(hwnd, WM_CLOSE, 0, 0);
 		if (g_thread)
 		{
