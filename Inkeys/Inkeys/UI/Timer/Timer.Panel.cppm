@@ -11,6 +11,8 @@ module;
 
 #include <atomic>
 #include <algorithm>
+#include <cmath>
+#include <cstdint>
 #include <memory>
 #include <string>
 #include <vector>
@@ -25,6 +27,7 @@ module;
 #include <dcomp.h>
 #include <dwrite.h>
 #include <dwmapi.h>
+#include <mmsystem.h>
 #include <wrl/client.h>
 
 #include "../Bar/Bar.ThemeMaterial.h"
@@ -190,6 +193,8 @@ namespace Inkeys::UI::Timer::Panel
 		M::TickResult lastTick{};
 		bool anyActive = false;
 		int lastDisplay = -1;
+		double ringAt = 0.0;        // 归零响铃那一刻
+		double lastRingAt = 0.0;    // 最近一次响（含重复响）
 
 		void Initialization()
 		{
@@ -289,12 +294,62 @@ namespace Inkeys::UI::Timer::Panel
 	// 跨进程那条路仍然靠那两个事件钩子；这里只是补上"同一进程看不见自己"的盲区。
 	export void Raise() noexcept;
 
-	// 响铃：仓库里没有音频设施，先用系统提示音。倒计时归零那一下响一次，
-	// 没人确认就每秒再响一次（模型自己维护 Ringing 状态）。
-	// 将来换主题音（打包 wav 资源、走 PlaySoundW）只改这一个函数。
+	// 响铃：不依赖系统声音方案。
+	// 上一版是 MessageBeep(MB_ICONASTERISK)，在这台机器上彻底没声——HKCU\AppEvents\Schemes
+	// 整个键都不存在，"Asterisk"这个事件压根没挂 wav，MessageBeep 就静默返回。
+	// 现在自带一段提示音：内存里现生成 44.1 kHz/16 bit 单声道 WAV，PlaySoundW(SND_MEMORY)
+	// 直接出声，跟声音方案无关。两声（880 → 1175 Hz）各 150 ms，5 ms 淡入 + 指数衰减，
+	// 是"敲一下"而不是电子"滴滴"。
 	inline void RingOnce() noexcept
 	{
-		MessageBeep(MB_ICONASTERISK);
+		static const std::vector<BYTE> wave = []() noexcept
+		{
+			constexpr std::uint32_t rate = 44100;
+			constexpr std::uint32_t perNote = rate * 15 / 100;
+			constexpr std::uint32_t pitch[2] = { 880, 1175 };
+			const std::uint32_t dataBytes = perNote * 2 * 2;
+			std::vector<BYTE> data(44 + dataBytes, 0);
+			const auto put32 = [&data](std::size_t at, std::uint32_t value) noexcept
+			{
+				for (int i = 0; i < 4; ++i) data[at + i] = static_cast<BYTE>(value >> (8 * i));
+			};
+			const auto put16 = [&data](std::size_t at, std::uint32_t value) noexcept
+			{
+				data[at] = static_cast<BYTE>(value & 0xFF);
+				data[at + 1] = static_cast<BYTE>((value >> 8) & 0xFF);
+			};
+			put32(0, 0x46464952);   // RIFF
+			put32(4, 36 + dataBytes);
+			put32(8, 0x45564157);   // WAVE
+			put32(12, 0x20746D66);  // fmt
+			put32(16, 16);
+			put16(20, 1);           // PCM
+			put16(22, 1);           // 单声道
+			put32(24, rate);
+			put32(28, rate * 2);
+			put16(32, 2);
+			put16(34, 16);
+			put32(36, 0x61746164);  // data
+			put32(40, dataBytes);
+			for (std::uint32_t note = 0; note < 2; ++note)
+			{
+				for (std::uint32_t i = 0; i < perNote; ++i)
+				{
+					const double seconds = static_cast<double>(i) / rate;
+					const double attack = std::min(1.0, seconds / 0.005);
+					const double decay = std::exp(-6.5 * seconds / 0.15);
+					const double value = std::sin(6.283185307179586 * pitch[note] * seconds)
+						* attack * decay * 0.45;
+					put16(44 + (note * perNote + i) * 2,
+						static_cast<std::uint32_t>(static_cast<std::int16_t>(value * 32767.0)) & 0xFFFF);
+				}
+			}
+			return data;
+		}();
+		// SND_MEMORY 期间缓冲必须一直活着：上面那个 static 一直到进程退出都有效。
+		if (!PlaySoundW(reinterpret_cast<LPCWSTR>(wave.data()), nullptr,
+			SND_MEMORY | SND_ASYNC | SND_NODEFAULT))
+			MessageBeep(MB_ICONASTERISK);
 	}
 
 	namespace
@@ -466,6 +521,18 @@ namespace Inkeys::UI::Timer::Panel
 		{
 			app.showCard = true;
 			RingOnce();
+			app.ringAt = now;
+			app.lastRingAt = now;
+		}
+		else if (app.model.State() == M::RunState::Ringing)
+		{
+			// 没人确认就再响：两秒一次，只响前八秒。模型那边 Ringing 能挂 90 秒，
+			// 一路响到底就成了噪音；八秒足够听见并走过来点它。
+			if (now - app.lastRingAt >= 2.0 && now - app.ringAt <= 8.0)
+			{
+				RingOnce();
+				app.lastRingAt = now;
+			}
 		}
 		bool columnsSettled = true;
 		for (const auto& column : app.columns) columnsSettled &= column.IsSettled();
