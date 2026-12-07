@@ -590,9 +590,9 @@ void DrawPanel(Frame& frame, Canvas& g, const Palette& palette)
 		// 主色圆上的图标：深色主题用近黑，浅色主题用白，否则对比不足。
 		// 这颗图标直接走 FillGeometry（不经 Canvas 那层 fade），透明度得自己乘，
 		// 否则收起过渡里圆淡没了、三角还挂在那儿。
-		auto inkColor = frame.lightWeight > 0.5
-			? ToColor(BarThemeMaterial::Rgb(255, 255, 255))
-			: ToColor(BarThemeMaterial::Rgb(16, 16, 16));
+		// 跟主题权重一起插值：写成 >0.5 三目，主题渐变的中间那一帧会啪一下换色。
+		auto inkColor = ToColor(BarThemeMaterial::MixColor(BarThemeMaterial::Rgb(16, 16, 16),
+			BarThemeMaterial::Rgb(255, 255, 255), frame.lightWeight));
 		inkColor.a *= static_cast<float>(g.fade);
 		if (SUCCEEDED(ctx->CreateSolidColorBrush(inkColor, brush.GetAddressOf())))
 		{
@@ -973,12 +973,14 @@ namespace Inkeys::UI::Timer::Scene
 		palette.secondaryText = palette.text;
 		palette.secondaryText.a = 0.55f;
 		// 浅色端不能用"白 + 低透明度"，在白底上等于没画；改成中性黑低透明度。
-		palette.subtleFill = w > 0.5
-			? detail::ToColor(BarThemeMaterial::Rgb(0, 0, 0), 0.07f)
-			: detail::ToColor(subtleLight, 0.22f);
-		palette.chipFill = w > 0.5
-			? detail::ToColor(BarThemeMaterial::Rgb(0, 0, 0), 0.05f)
-			: detail::ToColor(BarThemeMaterial::Rgb(255, 255, 255), 0.07f);
+		// 两端各自都对，中间也得连续：颜色插值、透明度线性，别用 0.5 一刀切。
+		palette.subtleFill = detail::ToColor(
+			BarThemeMaterial::MixColor(BarThemeMaterial::Rgb(0, 0, 0), subtleLight, w),
+			static_cast<float>(0.07 + (0.22 - 0.07) * w));
+		palette.chipFill = detail::ToColor(
+			BarThemeMaterial::MixColor(BarThemeMaterial::Rgb(255, 255, 255),
+				BarThemeMaterial::Rgb(0, 0, 0), w),
+			static_cast<float>(0.07 + (0.05 - 0.07) * w));
 		palette.backdrop = detail::ToColor(BarThemeMaterial::MixColor(BarThemeMaterial::Rgb(12, 12, 12),
 			BarThemeMaterial::Rgb(226, 226, 226), lightWeight));
 		palette.shadow = detail::ToColor(BarThemeMaterial::Rgb(0, 0, 0),

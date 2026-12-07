@@ -28,8 +28,12 @@ export namespace Inkeys::UI::Wheel
 	inline constexpr int SlotsPerColumn = 5;
 
 	// ---- 交互 ----
-	inline constexpr double DragProjectionSeconds = 0.10;  // 松手投射
-	inline constexpr int MaxProjectedItems = 5;            // 最多投射 5 格
+	// 松手不是"投射一个落点再弹过去"，而是带着速度滑：速度指数衰减，
+	// 滑行距离天然是 v/k，甩得狠就滑得远、轻轻推就一格。原来固定投射 0.10 s
+	// 再立刻吸附，手感是"一松手就停"，甩开也只看得出 5 格。
+	inline constexpr double FlingFrictionPerSecond = 3.4;   // 速度衰减率（1/s）
+	inline constexpr double FlingStopItemsPerSecond = 0.7;  // 低于这个速度交给弹簧吸附
+	inline constexpr double FlingMaxItems = 90.0;           // 单次滑行上限（格）
 	inline constexpr double TypingWindowSeconds = 1.5;     // 数字直输窗口
 	inline constexpr double WheelNotchItems = 1.0;         // 滚轮一格
 	inline constexpr double WheelPageItems = 10.0;         // Ctrl / PageUp 十格
@@ -134,6 +138,8 @@ export namespace Inkeys::UI::Wheel
 			springTarget_ = static_cast<double>(target_);
 			spring_ = { springTarget_, 0.0 };
 			dragging_ = false;
+			gliding_ = false;
+			glideTravel_ = 0.0;
 			typedDigits_ = 0;
 			typedDeadline_ = 0.0;
 		}
@@ -156,7 +162,8 @@ export namespace Inkeys::UI::Wheel
 
 		[[nodiscard]] bool IsSettled() const noexcept
 		{
-			return std::abs(spring_.position - springTarget_) <= SettleDistanceItems
+			return !gliding_
+				&& std::abs(spring_.position - springTarget_) <= SettleDistanceItems
 				&& std::abs(spring_.velocity) <= SettleVelocityItemsPerSecond;
 		}
 
@@ -165,6 +172,7 @@ export namespace Inkeys::UI::Wheel
 		{
 			const int clamped = std::clamp(valueT, 0, maxValue_);
 			const bool changed = clamped != value_ || clamped != target_;
+			gliding_ = false;
 			value_ = target_ = clamped;
 			// 数字首尾相接，所以"从 59 到 00"既可以退一格也可以进 59 格。
 			// 取同余里离当前位置最近的那个当落点：跨度再大也只滚几格，
@@ -184,6 +192,7 @@ export namespace Inkeys::UI::Wheel
 		[[nodiscard]] bool Step(int deltaItems, bool animate = true) noexcept
 		{
 			if (deltaItems == 0) return false;
+			gliding_ = false;
 			// 连发时以目标为基准：否则第二格还在弹簧中途，spring_.position 几乎没动，
 			// 连续滚三格只会走一格（滚轮吞步）。
 			const double base = animate && !dragging_ && IsSettled() ? spring_.position
@@ -202,6 +211,8 @@ export namespace Inkeys::UI::Wheel
 		void BeginDrag(double pointerYDip, double nowSeconds) noexcept
 		{
 			dragging_ = true;
+			gliding_ = false;
+			glideTravel_ = 0.0;
 			dragStartPointerDip_ = pointerYDip;
 			dragStartPosition_ = spring_.position;
 			lastPointerDip_ = pointerYDip;
@@ -233,25 +244,34 @@ export namespace Inkeys::UI::Wheel
 			return true;
 		}
 
-		// 松手：投射 0.10 s，最多 5 格，四舍五入吸附，目标夹在 [0,max]。
+		// 松手：速度留着，滑行交给 Advance。落点由速度自己决定（v/k 格），
+		// 所以"指针最后停在哪"不影响滑多远——手指甩出去再抬起来，也一样继续滑。
 		[[nodiscard]] bool EndDrag(bool animate = true) noexcept
 		{
 			if (!dragging_) return false;
 			dragging_ = false;
-			const double projected = spring_.position
-				+ std::clamp(spring_.velocity * DragProjectionSeconds,
-					-static_cast<double>(MaxProjectedItems),
-					static_cast<double>(MaxProjectedItems));
-			springTarget_ = std::round(projected);
-			const int nextTarget = WrapValue(static_cast<long long>(springTarget_),
+			glideTravel_ = 0.0;
+			gliding_ = animate && std::abs(spring_.velocity) > FlingStopItemsPerSecond;
+			if (gliding_)
+			{
+				// 滑行期间目标不会被弹簧拉走，位置由速度积分（见 Advance）。
+				springTarget_ = spring_.position;
+			}
+			else
+			{
+				springTarget_ = std::round(spring_.position);
+				spring_.velocity = 0.0;
+			}
+			if (!animate)
+			{
+				gliding_ = false;
+				spring_ = { springTarget_, 0.0 };
+			}
+			const int nextTarget = WrapValue(static_cast<long long>(std::lround(springTarget_)),
 				maxValue_ + 1);
 			const bool changed = nextTarget != target_;
 			target_ = nextTarget;
-			if (!animate)
-			{
-				spring_ = { springTarget_, 0.0 };
-				value_ = target_;
-			}
+			if (!animate) value_ = target_;
 			return changed;
 		}
 
@@ -259,6 +279,7 @@ export namespace Inkeys::UI::Wheel
 		{
 			if (!dragging_) return;
 			dragging_ = false;
+			gliding_ = false;
 			springTarget_ = std::round(spring_.position);
 			target_ = WrapValue(static_cast<long long>(springTarget_), maxValue_ + 1);
 		}
@@ -275,6 +296,40 @@ export namespace Inkeys::UI::Wheel
 			}
 
 			const double before = spring_.position;
+			if (gliding_ && animationsEnabled)
+			{
+				// 指数衰减滑行：v(t) = v0·e^(-k·t)。位置直接积分，
+				// 位移总量 v0/k 由松手速度决定，跟指针最后停在哪无关。
+				const double dt = std::clamp(std::isfinite(dtSeconds) ? dtSeconds : 0.0,
+					0.0, SpringMaxDtSeconds);
+				const double v0 = spring_.velocity;
+				const double decay = std::exp(-FlingFrictionPerSecond * dt);
+				const double step = v0 * (1.0 - decay) / FlingFrictionPerSecond;
+				spring_.position += step;
+				glideTravel_ = std::abs(step);
+				spring_.velocity = v0 * decay;
+				if (std::abs(spring_.velocity) <= FlingStopItemsPerSecond)
+				{
+					// 滑完了才定落点：落到最近的整数，剩下的交给弹簧收口。
+					gliding_ = false;
+					springTarget_ = std::round(spring_.position);
+				}
+				else
+				{
+					springTarget_ = spring_.position;
+				}
+				const int nextTarget = WrapValue(static_cast<long long>(std::lround(springTarget_)),
+					maxValue_ + 1);
+				if (nextTarget != target_)
+				{
+					target_ = nextTarget;
+					result.committed = target_;
+				}
+				result.changed = spring_.position != before || result.committed.has_value();
+				result.active = true;   // 滑完那一帧还得再跑一次弹簧
+				return result;
+			}
+			gliding_ = false;   // 动画被关掉时直接收敛，别卡在滑行态
 			const auto spring = AdvanceSpring(spring_, springTarget_,
 				dtSeconds, animationsEnabled);
 			result.changed = spring.position != before;
@@ -352,6 +407,8 @@ export namespace Inkeys::UI::Wheel
 		double springTarget_ = 0.0;  // 弹簧目标（连续，可以跑到 0…max 之外，显示时取模）
 		SpringState spring_{};
 		bool dragging_ = false;
+		bool gliding_ = false;      // 松手后正在惯性滑行
+		double glideTravel_ = 0.0;  // 本次滑行已经走了多远（格），用来兜住上限
 		double dragStartPointerDip_ = 0.0;
 		double dragStartPosition_ = 0.0;
 		double lastPointerDip_ = 0.0;

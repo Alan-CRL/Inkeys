@@ -48,6 +48,8 @@ namespace Inkeys::UI::Timer::Panel
 {
 	// 面板外面留给阴影/描边的空白（DIP）。窗口比面板大这么多，绘制原点也在这上面。
 	constexpr double PanelMarginDip = 28.0;
+	// 投影糊出去的余量（DIP）：窗口区域和"这一帧擦哪块"都得算进去，否则阴影被切一刀。
+	constexpr double ShadowExtentDip = 16.0;
 
 	// 命中的动作表在 Scene 里：按钮点了算不算数由绘制侧那张 Modes 决定，两处共用一份。
 	using Action = S::Action;
@@ -127,7 +129,9 @@ namespace Inkeys::UI::Timer::Panel
 		bool Composition() const noexcept { return surface.Composition(); }
 		bool Resize(HWND hwnd) { return surface.Resize(hwnd); }
 		bool RecreateTarget() { return surface.RecreateTarget(); }
-		bool Present() { return surface.Present(); }
+		bool Present(const RECT* dirtyPx = nullptr) { return surface.Present(dirtyPx); }
+		int WidthPx() const noexcept { return surface.WidthPx(); }
+		int HeightPx() const noexcept { return surface.HeightPx(); }
 		void ClearTransparent() { surface.ClearTransparent(); }
 	};
 
@@ -152,7 +156,9 @@ namespace Inkeys::UI::Timer::Panel
 		DeviceResources device;
 		M::Model model;
 		W::Column columns[L::WheelCount];
-		double lightWeight = 0.0;
+		double lightWeight = 0.0;   // 当前渲染用的权重（追着 lightTarget 走）
+		double lightTarget = 0.0;   // 宿主给的权重
+		bool lightPrimed = false;
 		bool showCard = false;
 		// 全屏：整屏铺纯色，中间摆一张放大版的收起态卡片。没有暗化层、没有大号数字，
 		// 就是"把卡片怼到脸上"这一件事。进出只有一段：换窗口的同时面板一边收成卡片、
@@ -241,12 +247,15 @@ namespace Inkeys::UI::Timer::Panel
 		L::Box regionBox{};
 		double regionScale = 0.0;
 		bool regionValid = false;
+		// 整块屏那面缓冲区什么时候是"全脏"的：刚建好、刚重建过 target。
+		bool needFullClear = true;
 		bool stageWindow = false;
 		double stageWDip = 0.0, stageHDip = 0.0;
 		HWND stageReturnFocus = nullptr;
 
 		void Render();
 		void Frame();
+		void RaiseIfCovered();
 		void EnsureTick(bool need);
 		void EnsureIdleTick(bool need);
 		// 窗口跟着表面走：尺寸逐帧跟曲线，别在动画结束时一步到位。
@@ -376,7 +385,6 @@ namespace Inkeys::UI::Timer::Panel
 	void Window::UpdateRegion(const L::Box& surface)
 	{
 		if (!hwnd) return;
-		constexpr double ShadowExtentDip = 16.0; // 10 层 × 1.5 外扩 + 竖向 0.55 偏移，留一点余量
 		if (regionValid
 			&& std::abs(surface.x - regionBox.x) < 0.01 && std::abs(surface.y - regionBox.y) < 0.01
 			&& std::abs(surface.w - regionBox.w) < 0.01 && std::abs(surface.h - regionBox.h) < 0.01
@@ -409,11 +417,26 @@ namespace Inkeys::UI::Timer::Panel
 	{
 		const double now = NowSeconds();
 		// 主题不归面板管：每帧问宿主一次，Bar 切深浅色跟着变。
-		if (g_host.lightWeight) app.lightWeight = g_host.lightWeight();
+		// 但"跟着变"不能是当场跳：宿主给的是目标，渲染权重自己追过去，
+		// 否则 Bar 一切深浅，这块背景就是啪一下换色。
+		if (g_host.lightWeight) app.lightTarget = g_host.lightWeight();
 		double dt = now - lastNow;
 		lastNow = now;
 		if (!(dt > 0.0)) dt = 0.0;
 		dt = (std::min)(dt, 0.032);
+		if (!app.lightPrimed)
+		{
+			app.lightWeight = app.lightTarget;
+			app.lightPrimed = true;
+		}
+		else if (app.lightWeight != app.lightTarget)
+		{
+			// 一阶低通，时间常数 0.14 s：够快，看不出延迟，又没有跳变。
+			app.lightWeight += (app.lightTarget - app.lightWeight)
+				* (1.0 - std::exp(-dt / 0.14));
+			if (std::abs(app.lightTarget - app.lightWeight) < 0.004)
+				app.lightWeight = app.lightTarget;
+		}
 
 		if (app.model.Segment() == M::SegmentKind::Clock)
 		{
@@ -526,11 +549,20 @@ namespace Inkeys::UI::Timer::Panel
 		bool active = collapse.active || app.model.IsRunning()
 			|| app.model.State() == M::RunState::Ringing
 			|| clockLive
-			|| sliding || Chasing(app.card, app.cardVelocity, cardTarget);
+			|| sliding || Chasing(app.card, app.cardVelocity, cardTarget)
+			|| app.lightWeight != app.lightTarget;
 		// 全屏过渡里也不能停针：第一段（等卡片落位）和第二段（stageMix 走 0↔1）都要满帧。
 		active = active || app.stageWant != app.stage
 			|| (app.stageMix > 0.0 && app.stageMix < 1.0);
-		for (auto& column : app.columns) active |= column.Advance(dt, true).active;
+		bool wheelCommitted = false;
+		for (auto& column : app.columns)
+		{
+			const auto advanced = column.Advance(dt, true);
+			active |= advanced.active;
+			wheelCommitted |= advanced.committed.has_value();
+		}
+		// 惯性滑行期间落点一直在变，得跟着写回模型，否则松手滑动那一秒模型还停在旧值。
+		if (wheelCommitted) app.SyncModelFromColumns(now);
 
 		EnsureTick(active);
 		// 只有在"展开着、又没事干"的时候才留那根 250 ms 的针；收起后彻底静止（时钟除外，它得走秒）。
@@ -767,6 +799,41 @@ namespace Inkeys::UI::Timer::Panel
 		InvalidateRect(hwnd, nullptr, FALSE);
 	}
 
+	// 计时器必须压在工具栏和画布之上。它们都是置顶窗口，置顶组里谁最后被激活谁在上面，
+	// 所以"建窗时设一次 HWND_TOPMOST"不够——点一下 Bar 就翻过去了。这里每 150 ms
+	// 看一次：真有置顶窗口压在我们身上，才把自己抬回置顶组最上面，平时不动 z 序。
+	void Window::RaiseIfCovered()
+	{
+		if (!hwnd || !IsWindowVisible(hwnd)) return;
+		RECT self{};
+		if (!GetWindowRect(hwnd, &self)) return;
+		// 只关心"面板/卡片真的占着的那块"，透明留白被盖住不算。
+		RECT hot = self;
+		if (!(app.stage && stageWindow))
+		{
+			const int left = static_cast<int>(std::lround((PanelMarginDip + shiftX) * scale));
+			const int top = static_cast<int>(std::lround((PanelMarginDip + shiftY) * scale));
+			hot.left = self.left + left;
+			hot.top = self.top + top;
+			hot.right = hot.left + static_cast<int>(std::lround(L::PanelWidthDip * scale));
+			hot.bottom = hot.top + static_cast<int>(std::lround(L::PanelHeightDip * scale));
+		}
+		for (HWND above = GetWindow(hwnd, GW_HWNDPREV); above; above = GetWindow(above, GW_HWNDPREV))
+		{
+			if (!IsWindowVisible(above)) continue;
+			const LONG_PTR ex = GetWindowLongPtrW(above, GWL_EXSTYLE);
+			// 置顶组里再往上都不是置顶的，那就盖不住我们。
+			if (!(ex & WS_EX_TOPMOST)) break;
+			RECT other{};
+			if (!GetWindowRect(above, &other)) continue;
+			RECT overlap{};
+			if (!IntersectRect(&overlap, &hot, &other)) continue;
+			SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0,
+				SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+			return;
+		}
+	}
+
 	void Window::Render()
 	{
 		if (!app.device.Resize(hwnd)) return;
@@ -774,15 +841,57 @@ namespace Inkeys::UI::Timer::Panel
 		if (!ctx) return;
 		const auto palette = S::ResolvePalette(app.lightWeight);
 
-		ctx->BeginDraw();
-		// 合成模式下整窗透明：只有面板自己那层材质有 alpha，圆角外真的透出桌面。
-		if (app.device.Composition()) ctx->Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
-		else ctx->Clear(palette.backdrop);
-
 		// 全屏那条路原来先把 fade 归 1：整屏画不吃收起过渡的那层淡出。
 		// 画什么全交给 Scene："决定画什么"只剩下面这张表。
 		const bool stage = app.stage && stageWindow;
 		if (stage) app.fade = 1.0;
+
+		// 窗口是整块屏，但这一帧真的会变的只有面板那一片。整屏 Clear + 整屏 Present
+		// 在 4K 上等于每帧白搬 800 万像素——这就是"4K 上还是不够顺"的那一半。
+		// 面板态：变的都在面板盒 + 投影余量里（收起过渡也不会跑出去）。
+		// 全屏态：底板整屏都在，不冒险，整屏。
+		const int surfaceW = app.device.WidthPx();
+		const int surfaceH = app.device.HeightPx();
+		RECT dirty{ 0, 0, surfaceW, surfaceH };
+		if (!needFullClear && !stage)
+		{
+			const double originX = (PanelMarginDip + shiftX - ShadowExtentDip) * scale;
+			const double originY = (PanelMarginDip + shiftY - ShadowExtentDip) * scale;
+			dirty.left = static_cast<LONG>(std::floor(originX));
+			dirty.top = static_cast<LONG>(std::floor(originY));
+			dirty.right = static_cast<LONG>(std::ceil((PanelMarginDip + shiftX
+				+ L::PanelWidthDip + ShadowExtentDip) * scale));
+			dirty.bottom = static_cast<LONG>(std::ceil((PanelMarginDip + shiftY
+				+ L::PanelHeightDip + ShadowExtentDip) * scale));
+			dirty.left = (std::max)(dirty.left, 0L);
+			dirty.top = (std::max)(dirty.top, 0L);
+			dirty.right = (std::min)(dirty.right, static_cast<LONG>(surfaceW));
+			dirty.bottom = (std::min)(dirty.bottom, static_cast<LONG>(surfaceH));
+			if (dirty.right <= dirty.left || dirty.bottom <= dirty.top)
+				dirty = RECT{ 0, 0, surfaceW, surfaceH };
+		}
+		// 整面脏只留一帧：缓冲刚建好时里面是上次的残影。
+		needFullClear = false;
+		const D2D1_RECT_F clip = D2D1::RectF(static_cast<float>(dirty.left),
+			static_cast<float>(dirty.top), static_cast<float>(dirty.right),
+			static_cast<float>(dirty.bottom));
+
+		ctx->BeginDraw();
+		// 合成模式下整窗透明：只有面板自己那层材质有 alpha，圆角外真的透出桌面。
+		// 只擦脏的那块，别的像素留着上一帧的原样（本来就一样）。
+		ctx->PushAxisAlignedClip(clip, D2D1_ANTIALIAS_MODE_ALIASED);
+		// Clear 只能清整面。只擦脏块就用 COPY 混合填这一块：语义与 Clear 等价，
+		// 写出去的像素个数却只有面板那么大（4K 上整面是 800 万像素）。
+		const D2D1_COLOR_F clearColor = app.device.Composition()
+			? D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f)
+			: palette.backdrop;
+		ComPtr<ID2D1SolidColorBrush> clearBrush;
+		if (SUCCEEDED(ctx->CreateSolidColorBrush(clearColor, clearBrush.GetAddressOf())))
+		{
+			ctx->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_COPY);
+			ctx->FillRectangle(clip, clearBrush.Get());
+			ctx->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
+		}
 
 		S::Frame frame{};
 		frame.surface = &app.device.surface;
@@ -807,14 +916,16 @@ namespace Inkeys::UI::Timer::Panel
 		frame.dragColumn = app.dragColumn;
 		S::Draw(frame);
 
+		ctx->PopAxisAlignedClip();
 		ctx->SetTransform(D2D1::IdentityMatrix());
 		const HRESULT hr = ctx->EndDraw();
 		if (hr == D2DERR_RECREATE_TARGET)
 		{
+			needFullClear = true;
 			(void)app.device.RecreateTarget();
 			return;
 		}
-		(void)app.device.Present();
+		(void)app.device.Present(&dirty);
 	}
 
 	LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
@@ -836,6 +947,7 @@ namespace Inkeys::UI::Timer::Panel
 		}
 		case WM_TIMER:
 			if (wParam == 1 || wParam == 2) { window->Frame(); window->Render(); }
+			else if (wParam == 3) window->RaiseIfCovered();
 			return 0;
 		case WM_LBUTTONDOWN:
 			window->OnPointer(static_cast<short>(LOWORD(lParam)), static_cast<short>(HIWORD(lParam)), true, false);
@@ -963,6 +1075,8 @@ namespace Inkeys::UI::Timer::Panel
 			window->SyncWindow();
 			window->Render();
 			ShowWindow(hwnd, SW_SHOW);
+			// 层级这件事不能只在建窗时做一次：工具栏/画布被激活就会翻到我们上面。
+			SetTimer(hwnd, 3, 150, nullptr);
 			window->EnsureTick(true);
 
 			MSG msg{};

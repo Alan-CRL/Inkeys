@@ -57,8 +57,9 @@ export namespace Inkeys::UI::Timer
 		[[nodiscard]] bool Resize(int widthPx, int heightPx) noexcept;
 		[[nodiscard]] bool Resize(HWND hwnd) noexcept;
 
-		// Present(1, 0) 之后按需 Commit；合成模式下少了 Commit 画面就冻在那一帧。
-		[[nodiscard]] bool Present() noexcept;
+		// Present(0, 0) 之后按需 Commit；合成模式下少了 Commit 画面就冻在那一帧。
+		// 传 dirtyPx 就只声明这块变了（Present1），合成器不用整面重搬。
+		[[nodiscard]] bool Present(const RECT* dirtyPx = nullptr) noexcept;
 		// 合成模式下整面清成全透明；不透明窗口忽略。
 		void ClearTransparent() noexcept;
 		// D2DERR_RECREATE_TARGET 之后重建 target（设备丢了不用重建整条链）。
@@ -215,11 +216,21 @@ export namespace Inkeys::UI::Timer
 		return Resize(client.right - client.left, client.bottom - client.top);
 	}
 
-	inline bool Surface::Present() noexcept
+	inline bool Surface::Present(const RECT* dirtyPx) noexcept
 	{
 		if (!swapChain_) return false;
-		// 同步间隔 1：面板上看不见撕裂，但白送一次节流。
-		if (FAILED(swapChain_->Present(1, 0))) return false;
+		// 同步间隔必须是 0：合成模式下画面由 DWM 在垂直回扫时取走，自己再等一次
+		// vsync 只是把 UI 线程按在 vblank 上——帧和 vblank 一错开就变成隔帧丢，
+		// 4K 上更明显（一次 Present 堵住 16 ms，下一拍必然赶不上）。
+		bool presented = false;
+		if (dirtyPx)
+		{
+			DXGI_PRESENT_PARAMETERS params{};
+			params.DirtyRectsCount = 1;
+			params.pDirtyRects = const_cast<RECT*>(dirtyPx);
+			presented = SUCCEEDED(swapChain_->Present1(0, 0, &params));
+		}
+		if (!presented && FAILED(swapChain_->Present(0, 0))) return false;
 		if (compDevice_) return SUCCEEDED(compDevice_->Commit());
 		return true;
 	}
