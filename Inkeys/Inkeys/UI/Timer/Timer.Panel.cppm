@@ -49,11 +49,12 @@ namespace Inkeys::UI::Timer::Panel
 	// 面板外面留给阴影/描边的空白（DIP）。窗口比面板大这么多，绘制原点也在这上面。
 	constexpr double PanelMarginDip = 28.0;
 	// 投影糊出去的余量（DIP）：脏矩形得按它算，不然画面被切一刀。
-	constexpr double ShadowExtentDip = 16.0;
+	// 跟 Scene 里那两段带的半径对齐（key 6 / ambient 12），改一边就得改另一边。
+	constexpr double ShadowExtentDip = 12.0;
 	// 窗口区域只比面板大这么多（DIP）。区域同时是"输入区"和"裁剪区"，
-	// 收小就等于把阴影尾巴裁掉——但尾巴已经淡到 4% 以下，裁了看不出来；
-	// 收小换回来的是那圈空白不再吃点击（原来 16 DIP ≈ 4 mm 的隐形吸收带）。
-	constexpr double RegionMarginDip = 6.0;
+	// 收小就等于把阴影尾巴裁掉——12 DIP 处的覆盖率只有 1.3%，裁了看不出来；
+	// 收小换回来的是那圈空白不再吃点击。
+	constexpr double RegionMarginDip = 8.0;
 
 	// 命中的动作表在 Scene 里：按钮点了算不算数由绘制侧那张 Modes 决定，两处共用一份。
 	using Action = S::Action;
@@ -296,6 +297,7 @@ namespace Inkeys::UI::Timer::Panel
 		// 跨线程只走这几个原子 + 一个句柄：Window 里的字段全在面板线程上，宿主不去读。
 		std::atomic<HWND> g_windowHandle{ nullptr };
 		std::atomic<bool> g_open{ false };
+		HWINEVENTHOOK g_raiseHook = nullptr;
 		HostServices g_host{};
 		HANDLE g_thread = nullptr;
 		DWORD g_threadId = 0;
@@ -809,6 +811,14 @@ namespace Inkeys::UI::Timer::Panel
 	void Window::RaiseIfCovered()
 	{
 		if (!hwnd || !IsWindowVisible(hwnd)) return;
+		// 自己被别人顺手改了置顶（SetWindowPos 不带 HWND_TOPMOST 就会掉），直接补回来：
+		// 掉出置顶组之后往上找是找不到"置顶窗口"的，那个循环会当场放弃。
+		if (!(GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST))
+		{
+			SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0,
+				SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+			return;
+		}
 		RECT self{};
 		if (!GetWindowRect(hwnd, &self)) return;
 		// 只关心"面板/卡片真的占着的那块"，透明留白被盖住不算。
@@ -932,6 +942,17 @@ namespace Inkeys::UI::Timer::Panel
 		(void)app.device.Present(&dirty);
 	}
 
+	// 别的窗口一抢到前台，立刻把"抬回来"这件事排进队列，不等定时器。
+	// 之前只有 150 ms 轮询：画布一被激活就压在上面，最多要等 150 ms 才翻回去，
+	// 那几十上百毫秒就是"仍然可能被抢占"的来源。
+	constexpr UINT kRaiseMessage = WM_APP + 7;
+
+	void CALLBACK ForegroundEventProc(HWINEVENTHOOK, DWORD event, HWND, LONG, LONG, DWORD, DWORD)
+	{
+		if (event != EVENT_SYSTEM_FOREGROUND) return;
+		if (HWND window = g_windowHandle.load()) PostMessageW(window, kRaiseMessage, 0, 0);
+	}
+
 	LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
 	{
 		auto* window = g_window;
@@ -939,6 +960,9 @@ namespace Inkeys::UI::Timer::Panel
 
 		switch (message)
 		{
+		case kRaiseMessage:
+			window->RaiseIfCovered();
+			return 0;
 		case WM_ERASEBKGND:
 			return 1;
 		case WM_PAINT:
@@ -1080,7 +1104,10 @@ namespace Inkeys::UI::Timer::Panel
 			window->Render();
 			ShowWindow(hwnd, SW_SHOW);
 			// 层级这件事不能只在建窗时做一次：工具栏/画布被激活就会翻到我们上面。
-			SetTimer(hwnd, 3, 150, nullptr);
+			// 60 ms 轮询兜住"自己抬上来的窗口"（不激活也能抬），前台事件钩子兜住"被激活"。
+			SetTimer(hwnd, 3, 60, nullptr);
+			g_raiseHook = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND,
+				nullptr, ForegroundEventProc, 0, 0, WINEVENT_OUTOFCONTEXT);
 			window->EnsureTick(true);
 
 			MSG msg{};
@@ -1088,6 +1115,11 @@ namespace Inkeys::UI::Timer::Panel
 			{
 				TranslateMessage(&msg);
 				DispatchMessageW(&msg);
+			}
+			if (g_raiseHook)
+			{
+				UnhookWinEvent(g_raiseHook);
+				g_raiseHook = nullptr;
 			}
 			g_window = nullptr;
 			g_windowHandle = nullptr;

@@ -325,6 +325,46 @@ namespace Inkeys::UI::Timer::Scene::detail
 		}
 	};
 
+	// Material 投影：跟 Bar 的 `DrawSurfaceMaterialShadows` 同一套数学——
+	// 8 段描边带、二次衰减、按 SourceOver 反解每段 alpha（(C-P)/(1-P)），
+	// 累积覆盖精确等于 alpha·(1-r/R)²。
+	// 之前那版是"叠 10 个越来越大的实心圆角矩形"：alpha 靠累乘，剖面既不是二次也不是
+	// 高斯，1.5 DIP 一档还会看出一圈圈台阶，整体就是一大坨灰。描边带从同一轮廓往外糊，
+	// 档与档之间按反解出来的 alpha 叠，出来的就是一条连续的衰减曲线。
+	// 半径也压下来了：Bar 是 10/28 DIP（它是一条横贯整屏的长条），
+	// 面板只有 400×382，照抄 28 会糊成一圈脏边。
+	void DrawMaterialShadow(Canvas& g, const D2D1_COLOR_F& color, const L::Box& box,
+		double cornerRadiusDip, double exponent, double strength)
+	{
+		if (strength <= 0.002) return;
+		auto* factory = g.D2DFactory();
+		struct Band { double radiusDip; double offsetYDip; double alpha; };
+		constexpr Band bands[2] = {
+			{ 6.0, 2.0, 0.22 },   // 贴着边的一层：紧、略深，管"贴桌面"的那点接触感
+			{ 12.0, 5.0, 0.12 },  // 拉开的一层：淡、远，管"浮起来"的高度
+		};
+		// 12 段：8 段时相邻两段的间隔是 0.75 DIP、跳变 4%，投影里能看出细台阶；
+		// 12 段把跳变压到 2.7%，代价只是每帧多画四条描边。
+		constexpr int samples = 12;
+		for (const Band& band : bands)
+		{
+			const L::Box shadowBox{ box.x, box.y + band.offsetYDip, box.w, box.h };
+			const auto path = MakeRoundedPath(factory, shadowBox, cornerRadiusDip, exponent);
+			if (!path) continue;
+			double previous = 0.0;
+			for (int sample = samples; sample > 0; --sample)
+			{
+				const double falloff = 1.0 - static_cast<double>(sample - 1) / samples;
+				const double coverage = band.alpha * strength * falloff * falloff;
+				const double bandAlpha = (coverage - previous) / (1.0 - previous);
+				previous = coverage;
+				auto paint = color;
+				paint.a = static_cast<float>(bandAlpha);
+				g.StrokePath(path.Get(), paint, 2.0 * band.radiusDip * sample / samples);
+			}
+		}
+	}
+
 	// ---- 下面这七只是同一张画的不同部分，互相调用，所以先声明 ----
 
 	void DrawCardContent(Frame& frame, Canvas& g, const Palette& palette, double dx = 0.0,
@@ -358,25 +398,14 @@ void DrawPanel(Frame& frame, Canvas& g, const Palette& palette)
 	// 面板件压缩用：进来时的变换（DIP→像素那层），做完内容要还回去。
 	D2D1_MATRIX_3X2_F prior{};
 
-	// 真投影：窗现在是透明的，投影只能自己画在留白里。10 层递增外扩 + 递减 alpha，
-	// 效果等价一次高斯模糊——以前那层"更暗的圆角矩形"在不透明窗口里还能糊弄，
-	// 放到透明窗口上就是一圈硬边。
+	// 真投影：窗是透明的，投影只能自己画在留白里；范围 12 DIP。
+	// 收起过渡里跟着淡掉，浅色底上整体减半（同样的 alpha 在白背景上会糊成一圈灰）。
 	if (eased < 0.999)
 	{
-		const int layers = 10;
-		for (int i = layers; i >= 1; --i)
-		{
-			const double spread = static_cast<double>(i) * 1.5;
-			// 浅色底上的投影要轻一档，同样的 alpha 在白背景上会糊成一圈灰
-			const double base = 0.055 * (1.0 - 0.35 * frame.lightWeight);
-			const double alpha = base * (1.0 - static_cast<double>(i) / (layers + 1.0));
-			const L::Box shadowBox{ surface.x - spread, surface.y + spread * 0.55,
-				surface.w + spread * 2.0, surface.h + spread * 2.0 };
-			auto color = palette.shadow;
-			color.a = static_cast<float>(alpha) * static_cast<float>(1.0 - eased);
-			g.FillPath(MakeRoundedPath(factory, shadowBox,
-				L::PanelCornerRadiusDip + spread, L::PanelExponent).Get(), color);
-		}
+		const double strength = (1.0 - eased) * (1.0 - 0.5 * frame.lightWeight);
+		DrawMaterialShadow(g, palette.shadow, surface,
+			L::PanelCornerRadiusDip + (L::CardCornerRadiusDip - L::PanelCornerRadiusDip) * eased,
+			L::PanelExponent, strength);
 	}
 	auto surfacePath = MakeRoundedPath(factory, surface,
 		L::PanelCornerRadiusDip + (L::CardCornerRadiusDip - L::PanelCornerRadiusDip) * eased,
@@ -798,10 +827,10 @@ void DrawCard(Frame& frame, Canvas& g, const Palette& palette, double dx, double
 	auto card = L::ComputeCard();
 	auto Shift = [dx, dy](L::Box& box) { box.x += dx; box.y += dy; };
 	Shift(card.surface);
-	auto shadowBox = card.surface;
-	shadowBox.y += 3.0;
-	g.FillPath(MakeRoundedPath(factory, shadowBox, L::CardCornerRadiusDip + 2.0,
-		L::CardExponent).Get(), palette.shadow);
+	// 全屏那张卡底下是不透明的底板，投影照样走同一套带绘制：
+	// 原来那层"偏移 3 DIP 的实心圆角矩形"在纯色底上就是一圈硬边。
+	DrawMaterialShadow(g, palette.shadow, card.surface, L::CardCornerRadiusDip,
+		L::CardExponent, 1.0);
 	auto surfacePath = MakeRoundedPath(factory, card.surface, L::CardCornerRadiusDip,
 		L::CardExponent);
 	g.FillPath(surfacePath.Get(), palette.surface);
