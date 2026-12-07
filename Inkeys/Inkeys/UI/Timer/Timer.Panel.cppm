@@ -1,5 +1,5 @@
 // 计时器面板：正式集成的那扇窗口。绘制全在 Timer.Scene.cppm，这里只剩
-// "什么时候画什么"——消息循环、排帧、状态机、命中、窗口尺寸、全屏换窗。
+// "什么时候画什么"——消息循环、排帧、状态机、命中、窗口区域（哪些像素归这扇窗）。
 //
 // 这份代码的前身是 C:\InkeysTimer 里的独立预览程序：先在预览里把动画和交互逐帧验证完，
 // 再原样搬进仓库，所以这里不是"重写一遍"，是同一份。搬动只做了三件事：
@@ -341,78 +341,33 @@ namespace Inkeys::UI::Timer::Panel
 		}
 	}
 
-	// 窗口尺寸 = 当前表面尺寸 + 2 × 投影留白，锚在窗口中心。
-	// 逐帧跟表面的动画曲线走（MorphSurface 与 DrawPanel 同一条），不等到动画结束才动窗口：
-	// 一步到位那种"缩"就是用户看到的"跳"。
+	// 窗口从建起来那一刻就是整块显示器那么大、摆在显示器原点，之后一个像素都不动。
+	// 收起 / 展开 / 进出全屏变的是"哪块像素归这扇窗"（窗口区域），不是窗口本身：
+	// 画什么由 Scene 按 app.card 逐帧决定，窗口只负责说"这块是我的、那块穿过去"。
+	//
+	// 以前是反过来的——窗口跟着表面尺寸走，每帧一次 SetWindowPos + 尺寸变了就是一次
+	// ResizeBuffers，全屏那一下更是当场把窗口撑到整屏。那几次缓冲重建就是看得见的抖动。
 	void Window::SyncWindow()
 	{
-		// 全屏：窗口就是整块显示器，留白和 shift 都不存在。
+		// 全屏：整块屏都归这扇窗（点一下就是退出），区域整个撤掉，也没有透明的边要穿透。
 		if (app.stage)
 		{
 			if (!stageWindow)
 			{
-				MONITORINFO info{};
-				info.cbSize = sizeof(info);
-				GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &info);
-				const auto& rc = info.rcMonitor;
 				stageWindow = true;
-				stageWDip = (rc.right - rc.left) / scale;
-				stageHDip = (rc.bottom - rc.top) / scale;
-				windowW = rc.right - rc.left;
-				windowH = rc.bottom - rc.top;
-				shiftX = 0.0;
-				shiftY = 0.0;
-				// 整屏都是我们的（点击用来退出），窗口区域整个撤掉。
+				stageWDip = windowW / scale;
+				stageHDip = windowH / scale;
 				SetWindowRgn(hwnd, nullptr, TRUE);
 				regionValid = false;
-				SetWindowPos(hwnd, HWND_TOPMOST, rc.left, rc.top, windowW, windowH,
-					SWP_NOACTIVATE);
 			}
 			return;
 		}
 		if (stageWindow)
 		{
 			stageWindow = false;
-			windowW = 0;
-			windowH = 0;
-			// 换回面板窗口时把位置定在进全屏前那一眼（stageFrom），不能顺手保留当前的
-			// 中心——现在那个中心是屏心，面板会掉到屏幕中间，下一帧才被拽回去。
-			const auto surface = MorphSurface(0.0);
-			const int w = static_cast<int>(
-				std::lround((surface.w + PanelMarginDip * 2.0) * scale));
-			const int h = static_cast<int>(
-				std::lround((surface.h + PanelMarginDip * 2.0) * scale));
-			windowW = w;
-			windowH = h;
-			shiftX = (surface.w - L::PanelWidthDip) / 2.0;
-			shiftY = (surface.h - L::PanelHeightDip) / 2.0;
-			SetWindowPos(hwnd, HWND_NOTOPMOST,
-				app.stageMonitorX + static_cast<int>(std::lround(app.stageFromX * scale)) - w / 2,
-				app.stageMonitorY + static_cast<int>(std::lround(app.stageFromY * scale)) - h / 2,
-				w, h, SWP_NOACTIVATE);
+			regionValid = false;
 		}
-
-		const auto surface = MorphSurface(app.card);
-		const int targetW = static_cast<int>(
-			std::lround((surface.w + PanelMarginDip * 2.0) * scale));
-		const int targetH = static_cast<int>(
-			std::lround((surface.h + PanelMarginDip * 2.0) * scale));
-		if (targetW != windowW || targetH != windowH)
-		{
-			RECT rc{};
-			GetWindowRect(hwnd, &rc);
-			const int cx = (rc.left + rc.right) / 2;
-			const int cy = (rc.top + rc.bottom) / 2;
-			windowW = targetW;
-			windowH = targetH;
-			// 表面在窗口里居中，所以面板坐标系要整体平移 (表面 - 面板)/2，
-			// 画出来的东西才跟着窗口一起缩；命中检测反着减回来。
-			shiftX = (surface.w - L::PanelWidthDip) / 2.0;
-			shiftY = (surface.h - L::PanelHeightDip) / 2.0;
-			SetWindowPos(hwnd, nullptr, cx - targetW / 2, cy - targetH / 2, targetW, targetH,
-				SWP_NOZORDER | SWP_NOACTIVATE);
-		}
-		UpdateRegion(surface);
+		UpdateRegion(MorphSurface(app.card));
 	}
 
 	// 留白里除了那圈投影，别的像素本来就不归这扇窗。用窗口区域把它裁掉：
@@ -753,7 +708,7 @@ namespace Inkeys::UI::Timer::Panel
 
 	void Window::EnterStage(double now)
 	{
-		// 一步到位：窗口当场换成整屏，面板就在原地一边收成卡片、一边放大到屏心。
+		// 一步到位：窗口不动（它就是整块屏），面板就地一边收成卡片、一边放大到屏心。
 		// 分两段（先收再飞）会看出"缩一下再长回来"，而且两段之间还要等弹簧落位。
 		app.stageWant = true;
 		app.showCard = true;
@@ -773,15 +728,32 @@ namespace Inkeys::UI::Timer::Panel
 				+ morph.CenterX();
 			app.stageFromY = (windowRect.top - monitor.top) / scale + PanelMarginDip + shiftY
 				+ morph.CenterY();
+			// 窗口要是被拖到别处（甚至拖到另一块屏上），先把它挪回这块屏：
+			// 同尺寸的纯移动，不动缓冲；shift 补上同样的量，卡片在屏幕上一动不动。
+			// 只有换了一块分辨率不同的屏，这里才会顺带重建一次缓冲——而那时看得见的
+			// 还只是那张小卡片，重建完立刻重画，眼睛看不见。
+			const int w = monitor.right - monitor.left;
+			const int h = monitor.bottom - monitor.top;
+			if (windowRect.left != monitor.left || windowRect.top != monitor.top
+				|| w != windowW || h != windowH)
+			{
+				shiftX += (windowRect.left - monitor.left) / scale;
+				shiftY += (windowRect.top - monitor.top) / scale;
+				windowW = w;
+				windowH = h;
+				SetWindowPos(hwnd, HWND_TOPMOST, monitor.left, monitor.top, w, h, SWP_NOACTIVATE);
+			}
 			app.stage = true;
 			app.stageMix = 0.0;
 		}
+		// 撤区域（整屏都归我们）并在这一帧就把 stageMix=0 画出来，下一帧就是全屏画面。
+		SyncWindow();
 		// Esc 要能退出来，所以舞台得拿键盘；退出时把焦点还回去。
 		stageReturnFocus = GetForegroundWindow();
 		SetForegroundWindow(hwnd);
 		app.model.NotifyActivity(now);
 		EnsureTick(true);
-		InvalidateRect(hwnd, nullptr, FALSE);
+		Render();
 	}
 
 	void Window::ExitStage(double now)
@@ -947,12 +919,9 @@ namespace Inkeys::UI::Timer::Panel
 			cls.lpszClassName = L"Inkeys.Timer.Panel";
 			if (!RegisterClassExW(&cls) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) return 1;
 
-			const auto panel = L::ComputePanel();
-			const double dipW = panel.surface.w + PanelMarginDip * 2.0;
-			const double dipH = panel.surface.h + PanelMarginDip * 2.0;
-
 			// 无边框 + 不出重定向位图：客户端区域整个交给 DComp。
-			// 尺寸 = 面板 + 一圈投影留白；先建窗再按这块屏的 DPI 定尺寸，125/150/175% 都落得准。
+			// 窗口一次就建成整块显示器大小、摆在显示器原点，之后再也不改几何——
+			// 面板"在哪儿"记在 shiftX/shiftY 里（窗口内 DIP），窗口不动它照样能拖。
 			HWND hwnd = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW,
 				cls.lpszClassName, L"", WS_POPUP, 0, 0, 800, 800,
 				nullptr, nullptr, cls.hInstance, nullptr);
@@ -962,16 +931,24 @@ namespace Inkeys::UI::Timer::Panel
 			g_window = window.get();
 			window->hwnd = hwnd;
 			window->scale = GetDpiForWindow(hwnd) / 96.0;
-			const int w = static_cast<int>(std::lround(dipW * window->scale));
-			const int h = static_cast<int>(std::lround(dipH * window->scale));
+			MONITORINFO monitor{};
+			monitor.cbSize = sizeof(monitor);
+			GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &monitor);
+			const RECT& screen = monitor.rcMonitor;
 			RECT work{};
 			SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
-			SetWindowPos(hwnd, HWND_TOPMOST,
-				work.left + ((work.right - work.left) - w) / 2,
-				work.top + ((work.bottom - work.top) - h) / 2,
-				w, h, SWP_SHOWWINDOW);
+			const int w = screen.right - screen.left;
+			const int h = screen.bottom - screen.top;
 			window->windowW = w;
 			window->windowH = h;
+			// 面板照旧居中摆在工作区：算的是它在窗口里的位置，不是窗口的位置。
+			window->shiftX = (work.left - screen.left) / window->scale
+				+ ((work.right - work.left) / window->scale - L::PanelWidthDip) / 2.0
+				- PanelMarginDip;
+			window->shiftY = (work.top - screen.top) / window->scale
+				+ ((work.bottom - work.top) / window->scale - L::PanelHeightDip) / 2.0
+				- PanelMarginDip;
+			SetWindowPos(hwnd, HWND_TOPMOST, screen.left, screen.top, w, h, SWP_NOACTIVATE);
 
 			if (!window->app.device.Create(hwnd, true))
 			{
@@ -982,7 +959,10 @@ namespace Inkeys::UI::Timer::Panel
 			window->lastNow = NowSeconds();
 			g_windowHandle = hwnd;
 			g_open = true;
+			// 先算好区域再露面：这么大一扇窗在设区域之前会把整块屏的点击全吃掉。
+			window->SyncWindow();
 			window->Render();
+			ShowWindow(hwnd, SW_SHOW);
 			window->EnsureTick(true);
 
 			MSG msg{};
