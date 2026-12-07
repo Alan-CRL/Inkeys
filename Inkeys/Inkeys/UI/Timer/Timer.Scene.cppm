@@ -1066,9 +1066,9 @@ namespace Inkeys::UI::Timer::Scene
 		}
 		// 设定态（Setup）= 还没开始计时，"重置"回到的就是眼前这个值，所以置灰。
 		modes.resetEnabled = modes.reset && model.CanReset();
-		// 跑着、响铃时锁 tab；暂停放开（跟模型层 SetSegment 的闸门一一对应）。
-		modes.tabs = model.State() != M::RunState::Running
-			&& model.State() != M::RunState::Ringing;
+		// 跑着、响铃、响完停在那（Finished）时锁 tab；暂停放开——跟模型层 SetSegment 的
+		// 闸门一一对应，写反了就是"点得动但换不了段"或者"点不动却很安静地换了段"。
+		modes.tabs = model.State() == M::RunState::Setup || model.State() == M::RunState::Paused;
 		return modes;
 	}
 

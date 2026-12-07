@@ -103,6 +103,7 @@ export namespace Inkeys::UI::Timer
 			clockSeconds_ = 0;
 			lastActivitySeconds_ = 0.0;
 			ringStartedSeconds_ = 0.0;
+			ringPending_ = false;
 			collapseProgress_ = 0.0;
 		}
 
@@ -162,16 +163,18 @@ export namespace Inkeys::UI::Timer
 		// ---- 设置 ----
 		[[nodiscard]] bool SetSegment(SegmentKind kind, double nowSeconds) noexcept
 		{
-			// 跑着/响铃时不许换段：换段会把 elapsed 锚点清零，等于把正在跑的倒计时
-			// 或者已经跑了两分钟的秒表静默丢掉。暂停**放开**——暂停本来就是"我要改主意"
-			// 的那一刻，锁着只剩一个死角，用户还得先重置才能选段。
+			// 跑着/响铃/响完停在那（Finished）都不许换段：换段会把 elapsed 锚点清零，等于把
+			// 正在跑的倒计时、或者已经跑了两分钟的秒表静默丢掉。暂停**放开**——暂停本来就是
+			// "我要改主意"的那一刻，锁着只剩一个死角，用户还得先重置才能选段。
+			// 只列允许的两个状态，而不是列禁止的：以后再加状态时默认是锁着的。
 			if (kind == segment_ || kind >= SegmentKind::Count
-				|| state_ == RunState::Running || state_ == RunState::Ringing)
+				|| (state_ != RunState::Setup && state_ != RunState::Paused))
 				return false;
 			segment_ = kind;
 			state_ = RunState::Setup;
 			elapsedAnchorSeconds_ = 0.0;
 			elapsedBeforeAnchorSeconds_ = 0.0;
+			ringPending_ = false;
 			NotifyActivity(nowSeconds);
 			return true;
 		}
@@ -218,6 +221,13 @@ export namespace Inkeys::UI::Timer
 		{
 			if (state_ == RunState::Running) return false;
 			nowSeconds_ = nowSeconds;
+			// 从 Finished 再按开始是"再跑一轮"，不是"接着上一轮"：上一轮的累计还留着的话，
+			// 倒计时一上来就已经到点，下一帧立刻再响一次，看着像按钮没反应。
+			if (state_ == RunState::Finished)
+			{
+				elapsedBeforeAnchorSeconds_ = 0.0;
+				ringPending_ = false;
+			}
 			elapsedAnchorSeconds_ = nowSeconds;
 			state_ = RunState::Running;
 			NotifyActivity(nowSeconds);
@@ -228,7 +238,9 @@ export namespace Inkeys::UI::Timer
 		{
 			if (state_ != RunState::Running) return false;
 			nowSeconds_ = nowSeconds;
-			elapsedBeforeAnchorSeconds_ = ElapsedSeconds();
+			// 刚好卡在到点那一下：先进响铃，不算暂停（否则停在 0 又不响，看着像坏了）。
+			if (ExpireIfDue(nowSeconds)) return false;
+			elapsedBeforeAnchorSeconds_ = ElapsedSecondsExact();
 			state_ = RunState::Paused;
 			NotifyActivity(nowSeconds);
 			return true;
@@ -245,6 +257,7 @@ export namespace Inkeys::UI::Timer
 			state_ = RunState::Setup;
 			elapsedAnchorSeconds_ = 0.0;
 			elapsedBeforeAnchorSeconds_ = 0.0;
+			ringPending_ = false;
 			presetIndex_ = MatchPreset(totalSeconds_);
 			NotifyActivity(nowSeconds);
 			return wasActive;
@@ -257,6 +270,7 @@ export namespace Inkeys::UI::Timer
 			state_ = RunState::Setup;
 			elapsedBeforeAnchorSeconds_ = 0.0;
 			elapsedAnchorSeconds_ = 0.0;
+			ringPending_ = false;
 			NotifyActivity(nowSeconds);
 			return true;
 		}
@@ -271,15 +285,8 @@ export namespace Inkeys::UI::Timer
 
 			if (state_ == RunState::Running)
 			{
-				const int elapsed = ElapsedSeconds();
-				if (segment_ == SegmentKind::Countdown && elapsed >= totalSeconds_)
-				{
-					elapsedBeforeAnchorSeconds_ = totalSeconds_;
-					state_ = RunState::Ringing;
-					ringStartedSeconds_ = nowSeconds;
-					result.ringStarted = true;
-				}
-				else if (segment_ == SegmentKind::Clock)
+				(void)ExpireIfDue(nowSeconds);
+				if (segment_ == SegmentKind::Clock)
 				{
 					// 时钟态不累计，靠宿主 SetClockSeconds 推进。
 				}
@@ -291,6 +298,12 @@ export namespace Inkeys::UI::Timer
 					state_ = RunState::Finished;
 					result.ringDegraded = true;
 				}
+			}
+			// 到点落在 Tick 之外的（暂停那一下已经进响铃了）：这一帧把信号补上。
+			if (ringPending_)
+			{
+				ringPending_ = false;
+				result.ringStarted = true;
 			}
 
 			result.changed = beforeDisplay != DisplaySeconds() || beforeState != state_;
@@ -357,12 +370,33 @@ export namespace Inkeys::UI::Timer
 
 	private:
 		// 已走过秒数 = 暂停前累计 + 运行中经过的时间；now_ 由 Tick/Start/Pause 更新。
-		[[nodiscard]] int ElapsedSeconds() const noexcept
+		// 保留小数：暂停时把 int 写回累计，每次暂停都丢掉不足一秒，暂停几次误差就攒起来了。
+		[[nodiscard]] double ElapsedSecondsExact() const noexcept
 		{
 			double elapsed = elapsedBeforeAnchorSeconds_;
 			if (state_ == RunState::Running)
 				elapsed += std::max(0.0, nowSeconds_ - elapsedAnchorSeconds_);
-			return static_cast<int>(elapsed);
+			return elapsed;
+		}
+
+		// 只给显示用：秒数是整数，误差落在这一层。
+		[[nodiscard]] int ElapsedSeconds() const noexcept
+		{
+			return static_cast<int>(ElapsedSecondsExact());
+		}
+
+		// 到点判定只有一处：Tick 每帧问一次，暂停前也要先问一次——0.99 s 那一帧还在跑、
+		// 1.01 s 用户按暂停，光把状态改成 Paused 就永远停在 0 且不再响铃。
+		[[nodiscard]] bool ExpireIfDue(double nowSeconds) noexcept
+		{
+			if (state_ != RunState::Running || segment_ != SegmentKind::Countdown) return false;
+			if (ElapsedSecondsExact() < static_cast<double>(totalSeconds_)) return false;
+			elapsedBeforeAnchorSeconds_ = totalSeconds_;
+			state_ = RunState::Ringing;
+			ringStartedSeconds_ = nowSeconds;
+			// Tick 之间撞到点的（暂停那一下）：记个待发信号，下一帧补响，别静默吞掉。
+			ringPending_ = true;
+			return true;
 		}
 
 		SegmentKind segment_ = SegmentKind::Countdown;
@@ -375,6 +409,7 @@ export namespace Inkeys::UI::Timer
 		int clockSeconds_ = 0;
 		double lastActivitySeconds_ = 0.0;
 		double ringStartedSeconds_ = 0.0;
+		bool ringPending_ = false;   // 到点发生在 Tick 之外，留给下一帧发响铃信号
 		double collapseProgress_ = 0.0;
 		double nowSeconds_ = 0.0; // 最后一次已知时间，DisplaySeconds 据此外推
 	};
