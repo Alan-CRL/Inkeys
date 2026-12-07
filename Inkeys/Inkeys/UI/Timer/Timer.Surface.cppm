@@ -161,11 +161,29 @@ export namespace Inkeys::UI::Timer
 		return CreateTarget();
 	}
 
+	// DCompositionCreateDevice 是 Windows 8 才有的导出。仓库里 Draw3 一直动态取它
+	// （Drawing/Draw3/Draw3.TransparentPresentation.cpp），这里照做：直接调用会在链接时
+	// 变成一条加载期导入，Win7 上进程连 main 都进不去，宿主别的功能全跟着陪葬——而计时器
+	// 用户可能一次都没开过。拿不到就当作"这台机器没有合成面"：面板打不开，宿主照常启动。
+	inline HRESULT CreateCompositionDevice(IDXGIDevice* device, REFIID iid, void** out) noexcept
+	{
+		using CreateDeviceFn = HRESULT(WINAPI*)(IDXGIDevice*, REFIID, void**);
+		static const CreateDeviceFn create = []() noexcept -> CreateDeviceFn
+		{
+			const HMODULE module = LoadLibraryW(L"dcomp.dll");
+			if (!module) return nullptr;
+			return reinterpret_cast<CreateDeviceFn>(
+				GetProcAddress(module, "DCompositionCreateDevice"));
+		}();
+		if (!create) return E_NOINTERFACE;
+		return create(device, iid, out);
+	}
+
 	inline bool Surface::CreateComposition(HWND hwnd) noexcept
 	{
 		ComPtr<IDXGIDevice> dxgiDevice;
 		if (FAILED(device_.As(&dxgiDevice))) return false;
-		if (FAILED(DCompositionCreateDevice(dxgiDevice.Get(), __uuidof(IDCompositionDevice),
+		if (FAILED(CreateCompositionDevice(dxgiDevice.Get(), __uuidof(IDCompositionDevice),
 			reinterpret_cast<void**>(compDevice_.GetAddressOf()))))
 			return false;
 		if (FAILED(compDevice_->CreateTargetForHwnd(hwnd, TRUE, compTarget_.GetAddressOf())))

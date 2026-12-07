@@ -75,6 +75,25 @@ namespace Inkeys::UI::Timer::Panel
 		return static_cast<double>(counter.QuadPart) / static_cast<double>(frequency.QuadPart);
 	}
 
+	// GetDpiForWindow 是 Windows 10 1607 才有的导出：直接调用就等于给进程挂一条加载期导入，
+	// Win7/8 上启动即失败——而 README 写着支持 Win7 SP1。Window.cpp 与 Setting.cpp 早就是
+	// 动态取它的，这里同一套：取不到就退回 GetDeviceCaps 那个老接口。
+	inline double DpiScaleFor(HWND hwnd) noexcept
+	{
+		using GetDpiForWindowProc = UINT(WINAPI*)(HWND);
+		static const auto getDpi = reinterpret_cast<GetDpiForWindowProc>(
+			GetProcAddress(GetModuleHandleW(L"user32.dll"), "GetDpiForWindow"));
+		if (getDpi)
+		{
+			const UINT dpi = getDpi(hwnd);
+			if (dpi) return dpi / 96.0;
+		}
+		const HDC dc = GetDC(hwnd);
+		const int dpi = dc ? GetDeviceCaps(dc, LOGPIXELSX) : 96;
+		if (dc) ReleaseDC(hwnd, dc);
+		return dpi > 0 ? dpi / 96.0 : 1.0;
+	}
+
 	// 临界阻尼追赶：不过冲，dt 抖动也不发散。omega=18 与其他动画同一档，约 250 ms 落位。
 	inline void Chase(double& value, double& velocity, double target, double dtSeconds,
 		double omega = 18.0) noexcept
@@ -1164,7 +1183,7 @@ namespace Inkeys::UI::Timer::Panel
 			auto window = std::make_unique<Window>();
 			g_window = window.get();
 			window->hwnd = hwnd;
-			window->scale = GetDpiForWindow(hwnd) / 96.0;
+			window->scale = DpiScaleFor(hwnd);
 			MONITORINFO monitor{};
 			monitor.cbSize = sizeof(monitor);
 			GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &monitor);
