@@ -1,5 +1,7 @@
 Inkeys (智绘教 Inkeys) is licensed under the GNU General Public License v3.0; the full
-license text is in ./LICENSE, and the corresponding source is this repository.
+license text is in ./LICENSE. The corresponding source code for the binary shipped in
+this package is the public repository https://github.com/Alan-CRL/Inkeys; the exact
+revision is the release tag this package was built from, and the release notes name it.
 
 The development of this software makes use of a number of excellent third-party open source libraries. We would like to express our sincere gratitude to the contributors of these projects. Below is the list of third-party code libraries that this software currently uses or has used in the past, together with their license information.
 
