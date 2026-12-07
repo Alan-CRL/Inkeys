@@ -25,7 +25,8 @@
     "12-02-step3-s4-whiteboard-window",
     "12-02-step3-s5-whiteboard-controls",
     "12-02-step3-s6-cache-budget",
-    "12-04-step3-layer-texture-size"
+    "12-04-step3-layer-texture-size",
+    "12-06-ui3-hosted-surface-parity"
   ],
   "parent": "11-16-inkeys3-midterm-refactor",
   "relatedFiles": [],

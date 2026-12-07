@@ -1,0 +1,33 @@
+{
+  "id": "ui3-hosted-surface-parity",
+  "name": "ui3-hosted-surface-parity",
+  "title": "UI3 宿主表面与桌面主栏一致：脏区、动画、光影、交互封装",
+  "description": "白板底部控件（宿主主栏）脏区与桌面主栏不一致：无变化时整块、属性面板各部分不按局部；根因是宿主路径另写了一套需求分类且交互视觉反馈未桥接。目标：把主栏帧管线（需求分类、损伤解析、交互视觉反馈）封装成任何宿主都能复用的 UI3 能力。",
+  "status": "planning",
+  "dev_type": null,
+  "scope": null,
+  "package": null,
+  "priority": "P1",
+  "creator": "codex",
+  "assignee": "codex",
+  "createdAt": "2026-12-06",
+  "completedAt": null,
+  "branch": null,
+  "base_branch": "main",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [
+    "12-06-surface-a-pipeline-core",
+    "12-06-surface-b-visual-feedback",
+    "12-06-surface-c-whiteboard-bar",
+    "12-06-surface-d-pagers",
+    "12-06-surface-e-shape-editor",
+    "12-06-surface-f-preview"
+  ],
+  "parent": "12-02-midterm-step3-whiteboard-window",
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {}
+}
