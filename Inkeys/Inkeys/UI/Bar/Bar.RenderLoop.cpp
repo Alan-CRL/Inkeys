@@ -861,8 +861,6 @@ struct BarRenderLoopState
 	std::array<bool, 5> visualPanelsRegistered{};
 	Inkeys::UI::UI3::VisualAttempt visualPanelsAttempt{};
 	bool visualPanelsPrepared = false;
-	// 面板报告了推进但像素无变化：本帧若再无其他脏区，只提交最小保活脏区维持帧节奏，不退回整窗。
-	bool visualPanelsKeepAlive = false;
 	// 本帧渲染需求是否只来自属性面板推进（且登记表无脏区）；只有这种帧才允许保活代替未分类兜底。
 	bool visualPanelsProgressOnly = false;
 	// 主栏与 More 组（V6）；按钮按「地址 + 所在区域」懒登记，只在本帧存活集合里才读取对象（按钮销毁后不会悬空读取）。
@@ -968,25 +966,20 @@ struct BarRenderLoopState
 	RECT lastPresentedContentBounds{};
 	RECT cachedVisibleContentBounds{};
 	RECT cachedBottomDockElasticBaseBounds{};
-	RECT lastPresentedDebugTextBounds{};
-	RECT lastPresentedDebugFrameBounds{};
-	RECT lastPresentedDebugWindowBounds{};
-	bool observedDebugModeEnabled = true == BarUiDebugModeEnabled;
-	bool observedDebugFrameRateEnabled = observedDebugModeEnabled
-		&& true == BarUiDebugFrameRateEnabled;
-	bool debugOverlayRefreshPending = false;
 	// 调试诊断：窗口相对可见内容异常变大时只在进入该状态的那一帧记一行日志。
 	bool debugViewportOversizeLogged = false;
 	// 调试诊断：从局部刷新转为整窗刷新的那一帧记一行日志；未分类请求的来源位（1 一次性 2 动画 4 拖动 8 光效）。
 	bool debugFullPresentLogged = false;
-	unsigned debugUnclassifiedSource = 0;
-	// 测试观察：本帧开始时只有已登记的字号修正动画在进行（只唤醒、不整幅）。
-	bool fontRegistryOnlyPending = false;
-	Inkeys::UI::UI3::DebugFrameSleepLatch debugFrameSleepLatch;
 	bool frameRateSamplePending = false;
 	// 帧率指示点：成功呈现的帧数（开关切换清零）；绘制时隐藏第 serial % 10 个点，重试帧不推进。
 	unsigned long long debugFrameIndicatorSerial = 0;
-	bool unclassifiedDamagePending = false;
+	// UI3 表面帧管线（唯一实现）：出帧需求分类、未分类整块、保活、字号需求与调试覆盖层状态。
+	// 跟踪器与需求决策仍由主栏持有，管线引用；必须声明在两者之后。
+	// 主栏是 ULW 呈现：声明保活像素能力。
+	Inkeys::UI::UI3::SurfaceFramePipeline surface{ dirtyRegionTracker, presentDecision,
+		Inkeys::UI::UI3::SurfacePresenterCaps{ true },
+		Inkeys::UI::UI3::SurfaceDebugOverlay{ {}, false, true == BarUiDebugModeEnabled,
+			true == BarUiDebugModeEnabled && true == BarUiDebugFrameRateEnabled } };
 	unsigned long long presentAttemptFrameSerial = 0;
 	Inkeys::UI::UI3::Ui3FiniteObserver* finiteObserver = nullptr;
 	Inkeys::UI::UI3::Ui3SvgProbe* finiteSvgProbe = nullptr;
@@ -2197,14 +2190,14 @@ void PrepareBarPanelVisuals(BarRenderLoopState& state, BarUISetClass& owner, dou
 	owner.eraserAttribute.PrepareVisuals();
 	owner.recallAttribute.PrepareVisuals();
 	// 调试模式也记录变化项名称，供整窗刷新诊断日志使用（最多 16 项）。
-	state.visualPanels.SetRecordChanged(static_cast<bool>(owner.visualShadowObserver) || state.observedDebugModeEnabled);
+	state.visualPanels.SetRecordChanged(static_cast<bool>(owner.visualShadowObserver) || state.surface.debug.observedEnabled);
 	{
 		// 登记表采样文字时记下本字号帧序号，绘制解析据此判断字号修正是否已交给登记表。
 		const UiFontCorrectionClass::RegistryFrameScope fontRegistryFrame(state.spec.FontFrameSerial());
 		state.visualPanelsAttempt = state.visualPanels.Prepare();
 	}
 	state.visualPanelsPrepared = true;
-	state.visualPanelsKeepAlive = false;
+	state.surface.ResetKeepAlive();
 	// 只有真实成员脏区才登记分类键；「推进但像素未变」由分类判断单独处理，不能替其他路径的未知变化签字。
 	if (state.visualPanelsAttempt.HasDamage())
 		state.dirtyRegionTracker.MarkChanged(GetBarDirtyVisualKey(BarDirtyFixedVisual::PanelMembers));
@@ -2943,8 +2936,7 @@ void BarRenderLoopCoordinator::ApplyDisplayTransition(
 			max(currentZoom, targetZoom));
 		state.barWindow.w = targetWidth;
 		state.barWindow.h = targetHeight;
-		state.unclassifiedDamagePending = true;
-		state.dirtyRegionTracker.ForceFullDamage();
+		state.surface.RequireFull(0, { false, true }); // 原：未分类 + 直接整块，出帧需求另有来源
 		state.observedDisplaySerial = serial;
 	}
 	else if (dragging)
@@ -2996,8 +2988,7 @@ void BarRenderLoopCoordinator::ApplyDisplayTransition(
 			state.barWindow.h = (std::max)(1L,
 				targetBounds.bottom - targetBounds.top);
 			if (displayChanged) state.observedDisplaySerial = serial;
-			state.unclassifiedDamagePending = true;
-			state.dirtyRegionTracker.ForceFullDamage();
+			state.surface.RequireFull(0, { false, true }); // 原：未分类 + 直接整块，出帧需求另有来源
 		}
 		if (!state.sizeScaleBlendActive && abs(currentUiBaseScale - targetUiBaseScale) > 0.000001)
 		{
@@ -3006,8 +2997,7 @@ void BarRenderLoopCoordinator::ApplyDisplayTransition(
 			state.displayCapacityZoom = max(
 				state.displayCapacityZoom,
 				max(static_cast<double>(state.barStyle.zoom), targetZoom));
-			state.unclassifiedDamagePending = true;
-			state.dirtyRegionTracker.ForceFullDamage();
+			state.surface.RequireFull(0, { false, true }); // 原：未分类 + 直接整块，出帧需求另有来源
 		}
 	}
 
@@ -3101,7 +3091,7 @@ void BarRenderLoopCoordinator::ApplyDisplayTransition(
 			state.sizeScaleBlendActive = false;
 		}
 		else state.displayUiBaseScale.SetDirect(1.0 / inverse);
-		state.unclassifiedDamagePending = true;
+		state.surface.RequireFull(0, { true, false }); // 原：未分类，开帧时才整块
 		state.presentDecision.RequireVisualRetry();
 	}
 	const double currentUiBaseScale = max(0.01,
@@ -3186,7 +3176,7 @@ void BarRenderLoopCoordinator::RefreshLocalizedText(BarRenderLoopState& state)
 			BarThicknessTooltipBodyFontSize, DWRITE_FONT_WEIGHT_NORMAL);
 		state.annotationPopupSize = Inkeys::UI::Bar::ResolveDrawAttributeHelpSize(state.annotationPopupTitleSize, state.annotationPopupBodySize);
 		state.overflowPopupSize = Inkeys::UI::Bar::ResolveDrawAttributeHelpSize(state.overflowPopupTitleSize, state.overflowPopupBodySize);
-		state.unclassifiedDamagePending = true;
+		state.surface.RequireFull(0, { true, false }); // 原：未分类，开帧时才整块
 		state.presentDecision.RequireVisualRetry();
 	}
 }
@@ -3230,8 +3220,7 @@ void BarRenderLoopCoordinator::SubmitTargetsAndLayout(
 				};
 			Refill(BarUISetShapeEnum::MorePanelDivider, ThemeColorEnum::SurfaceFrame);
 		}
-		state.unclassifiedDamagePending = true;
-		state.dirtyRegionTracker.ForceFullDamage();
+		state.surface.RequireFull();
 		// 关闭动画时主题直接到端点，静止主栏同样需要显式要求一次视觉呈现。
 		state.presentDecision.RequireVisualRetry();
 		// 分页表面在自身线程读取已应用的主题；空闲时不会自行重绘，需在主题落地后唤醒。
@@ -3247,8 +3236,7 @@ void BarRenderLoopCoordinator::SubmitTargetsAndLayout(
 			state.barStyle.backgroundOpacity = requestedBackground;
 			state.barStyle.contentOpacity = requestedContent;
 			// 透明度不经动画：静止主栏仅有损伤不会提交，必须同时要求一次视觉呈现。
-			state.unclassifiedDamagePending = true;
-			state.dirtyRegionTracker.ForceFullDamage();
+			state.surface.RequireFull();
 			state.presentDecision.RequireVisualRetry();
 		}
 	}
@@ -4288,8 +4276,7 @@ if (stateMode.StateModeSelect == StateModeSelectEnum::IdtPen)
 				state.pptDockPlacementPending = false;
 			}
 			state.initialBottomDockPlacementApplied = true;
-			state.unclassifiedDamagePending = true;
-			state.dirtyRegionTracker.ForceFullDamage();
+			state.surface.RequireFull(0, { false, true }); // 原：未分类 + 直接整块，出帧需求另有来源
 		}
 		{ /**/ }
 
@@ -6367,44 +6354,6 @@ void BarRenderLoopCoordinator::PrepareLightingAndDemand(
 	const bool debugModeEnabled = true == BarUiDebugModeEnabled;
 	const bool debugFrameRateEnabled = debugModeEnabled
 		&& true == BarUiDebugFrameRateEnabled;
-	if (debugModeEnabled != state.observedDebugModeEnabled
-		|| debugFrameRateEnabled != state.observedDebugFrameRateEnabled)
-	{
-		// FPS 子项切换时只清理旧覆盖层；文字本身不能维持 60 FPS 空转。
-		// 开启调试也必须刷新一次：静止时没有旧覆盖层可清，否则要等下一次业务变化才出现（且蓝框只画出局部）。
-		state.debugOverlayRefreshPending = state.debugOverlayRefreshPending
-			|| !DirtyRegionTracker::IsEmpty(state.lastPresentedDebugTextBounds)
-			|| !DirtyRegionTracker::IsEmpty(state.lastPresentedDebugFrameBounds)
-			|| !DirtyRegionTracker::IsEmpty(state.lastPresentedDebugWindowBounds)
-			|| debugFrameRateEnabled || debugModeEnabled;
-		state.observedDebugModeEnabled = debugModeEnabled;
-		state.observedDebugFrameRateEnabled = debugFrameRateEnabled;
-		// 开关边界重新武装最终帧锁存：没有活动时这次刷新帧就是绿色最终帧，不能停在红框。
-		(void)state.debugFrameSleepLatch.Update(false, false);
-		state.debugViewportOversizeLogged = false;
-		// 重新开启时指示点从第 1 个开始轮转。
-		state.debugFrameIndicatorSerial = 0;
-	}
-	const bool retryingNonSleepVisual = state.presentDecision.HasPendingVisual()
-		&& !state.debugFrameSleepLatch.IsPending();
-	const bool hasActiveRendering = needRendering
-		|| sustainRendering
-		|| needBorderLightingRendering
-		|| needRenderOnce
-		|| state.unclassifiedDamagePending
-		|| retryingNonSleepVisual
-		|| state.presentDecision.HasPendingLighting()
-		|| state.presentDecision.HasPendingRenderOnce();
-	if (debugFrameRateEnabled && hasActiveRendering
-		&& state.debugFrameSleepLatch.IsPresented())
-	{
-		// 从真正 idle 恢复时丢弃上一帧时刻，避免把休眠时间算作一帧间隔。
-		state.frameRate.Reset();
-	}
-	const bool finalIdleFramePending = state.debugFrameSleepLatch.Update(
-		true, hasActiveRendering);
-	const bool debugRendering = finalIdleFramePending
-		|| state.debugOverlayRefreshPending;
 	if (sustainRendering)
 	{
 		// 整栏直接拖动绕过标准动画，按四个功能组累计旧/新内容范围。
@@ -6420,35 +6369,21 @@ void BarRenderLoopCoordinator::PrepareLightingAndDemand(
 	state.visualLightChanged = needBorderLightingRendering
 		&& (owner_.lightingStateMachine.DidFramePrimaryLightChange() || owner_.lightingStateMachine.DidFrameCursorLightChange());
 	if (needBorderLightingRendering)
+		state.surface.MarkLighting(owner_.lightingStateMachine.DidFramePrimaryLightChange(),
+			owner_.lightingStateMachine.DidFrameCursorLightChange(),
+			GetBarDirtyVisualKey(BarDirtyFixedVisual::PrimaryLight), GetBarDirtyVisualKey(BarDirtyFixedVisual::CursorLight));
+	// 出帧需求分类只有 UI3 表面帧管线一份实现（ui3-layers.md §7）；视觉键须在调用前标记。
+	const auto demand = state.surface.Classify({ needRendering, sustainRendering,
+		needBorderLightingRendering, needRenderOnce, state.visualPanelsProgressOnly,
+		debugModeEnabled, debugFrameRateEnabled });
+	if (demand.debugToggled)
 	{
-		// 两个光源独立累计，鼠标光移动不能把静止主光拉进同一个大矩形。
-		if (owner_.lightingStateMachine.DidFramePrimaryLightChange())
-			state.dirtyRegionTracker.MarkChanged(GetBarDirtyVisualKey(
-				BarDirtyFixedVisual::PrimaryLight));
-		if (owner_.lightingStateMachine.DidFrameCursorLightChange())
-			state.dirtyRegionTracker.MarkChanged(GetBarDirtyVisualKey(
-				BarDirtyFixedVisual::CursorLight));
+		state.debugViewportOversizeLogged = false;
+		// 重新开启时指示点从第 1 个开始轮转。
+		state.debugFrameIndicatorSerial = 0;
 	}
-	if (needRenderOnce || ((needRendering || sustainRendering
-		|| needBorderLightingRendering)
-		&& !state.dirtyRegionTracker.HasPendingDamage()))
-	{
-		// 需求只来自属性面板推进、且登记表确认像素未变：只保活，不整窗。
-		if (!needRenderOnce && !sustainRendering && !needBorderLightingRendering && state.visualPanelsProgressOnly)
-			state.visualPanelsKeepAlive = true;
-		// 未接入视觉键的呈现请求不能冒险漏刷，保持到成功提交为止。
-		else
-		{
-			state.unclassifiedDamagePending = true;
-			state.debugUnclassifiedSource |= (needRenderOnce ? 1u : 0u) | (needRendering ? 2u : 0u)
-				| (sustainRendering ? 4u : 0u) | (needBorderLightingRendering ? 8u : 0u);
-		}
-	}
-	state.presentDecision.AddDemand({
-		needRendering || sustainRendering || debugRendering,
-		needBorderLightingRendering,
-		needRenderOnce,
-		});
+	// 从真正 idle 恢复时丢弃上一帧时刻，避免把休眠时间算作一帧间隔。
+	if (debugFrameRateEnabled && demand.resumingFromIdle) state.frameRate.Reset();
 }
 
 // 主栏内容的基础变换（布局像素 → 目标位图的平移）及其对应的光标光局部几何、字号目标。
@@ -7122,7 +7057,7 @@ void DrawBarDebugFrames(BarRenderLoopState& state, ID2D1DeviceContext* barDevice
 {
 	// 红框标记本帧最终刷新范围（业务、保活与整窗兜底）与调试文字；几何已按窗口裁剪并保证最小可见尺寸。
 	COLORREF frame = ResolveDebugFrameColor(
-		state.debugFrameSleepLatch.IsPending());
+		state.surface.debug.sleepLatch.IsPending());
 	// 脏区框比 HWND 框再内缩 2px，最终全脏帧仍能同时辨认绿框与蓝框。
 	// 帧画刷缓存按颜色取用时会改写同一支画刷：取一支、画一支，不能先取齐再画。
 	Inkeys::UI::UI3::ObserveUi3SvgUnknownWrite(barDeviceContext);
@@ -7399,7 +7334,7 @@ Inkeys::UI::RenderPipeline::FrameResult BarRenderLoopCoordinator::RenderExternal
 	const bool hostedStructural = hosted && updated && (!applied_ || inputs->layout != applied_->layout
 		|| inputs->panels != applied_->panels || inputs->layoutGeneration != applied_->layoutGeneration
 		|| inputs->zoom != applied_->zoom || inputs->dpiZoom != applied_->dpiZoom);
-	if (!hosted && !updated && !sceneChanged && !replaced && !externalRetry_ && state.debugFrameSleepLatch.IsPresented()
+	if (!hosted && !updated && !sceneChanged && !replaced && !externalRetry_ && state.surface.debug.sleepLatch.IsPresented()
 		&& context.frameTime < nextDue_) return FrameResult::Idle;
 	nextDue_ = due;
 	externalTarget_ = std::move(image);
@@ -7595,7 +7530,7 @@ Inkeys::UI::RenderPipeline::FrameResult BarRenderLoopCoordinator::RenderExternal
 	}
 	const bool lightChanged = owner_.PrepareFrameLighting(frame.animationDtSeconds, {}, lighting);
 	const bool active = updated || sceneChanged || replaced || animated || lightChanged || fontPending;
-	const bool finalFrame = state.debugFrameSleepLatch.Update(true, active && !frame.settleAnimations);
+	const bool finalFrame = state.surface.debug.sleepLatch.Update(true, active && !frame.settleAnimations);
 	if (!hosted && !active && !finalFrame && !externalRetry_)
 	{
 		nextDue_ = externalHintDeadline_;
@@ -7653,21 +7588,17 @@ Inkeys::UI::RenderPipeline::FrameResult BarRenderLoopCoordinator::RenderExternal
 			auto& tracker = state.dirtyRegionTracker;
 			if (state.visualPanelsPrepared) tracker.IncludeDamage(RECT{}, state.visualPanelsAttempt.damage);
 			if (lightChanged)
-			{
-				// 两个光源独立累计，鼠标光移动不能把静止主光拉进同一个大矩形。
-				if (owner_.lightingStateMachine.DidFramePrimaryLightChange())
-					tracker.MarkChanged(GetBarDirtyVisualKey(BarDirtyFixedVisual::PrimaryLight));
-				if (owner_.lightingStateMachine.DidFrameCursorLightChange())
-					tracker.MarkChanged(GetBarDirtyVisualKey(BarDirtyFixedVisual::CursorLight));
-			}
+				state.surface.MarkLighting(owner_.lightingStateMachine.DidFramePrimaryLightChange(),
+					owner_.lightingStateMachine.DidFrameCursorLightChange(),
+					GetBarDirtyVisualKey(BarDirtyFixedVisual::PrimaryLight), GetBarDirtyVisualKey(BarDirtyFixedVisual::CursorLight));
 			// 首帧、重试、样式或结构替换、场景投影整块；其余活动没有登记到视觉键时同桌面按未分类整块兜底。
 			if (externalRetry_ || styleChanged || hostedStructural || sceneChanged || fontPolicyChanged || frame.settleAnimations
 				|| (active && !tracker.HasPendingDamage()))
-				state.unclassifiedDamagePending = true;
-			if (state.unclassifiedDamagePending) tracker.ForceFullDamage();
+				state.surface.RequireFull(0, { false, false }); // 白板宿主：C 迁入前与原“只标未分类”一致
+			if (state.surface.FullPending()) tracker.ForceFullDamage();
 			(void)ObserveBarVisuals(state, { frame.zoom, state.shapeMap.at(BarUISetShapeEnum::MainBar),
 				&frame.moreButtons, false, {}, {} });
-			RECT business = tracker.ResolveDamage(state.unclassifiedDamagePending);
+			RECT business = tracker.ResolveDamage(state.surface.FullPending());
 			hosted->damage = {};
 			hosted->damage.full = tracker.ResolvedFullDamage();
 			OffsetRect(&business, -bounds.left, -bounds.top);
@@ -7763,7 +7694,7 @@ Inkeys::UI::RenderPipeline::FrameResult BarRenderLoopCoordinator::RenderExternal
 
 	// 没有完整登记的动画（含光照与提示）覆盖整个层块。已登记的变化复用主栏登记表的布局像素。
 	const RECT dirty = !updated && !replaced && !externalRetry_ && !lightChanged && !fontPending
-		&& state.visualPanelsAttempt.HasDamage() && !state.unclassifiedDamagePending
+		&& state.visualPanelsAttempt.HasDamage() && !state.surface.FullPending()
 		&& state.dirtyRegionTracker.HasOnlyChangedKeys(GetBarDirtyVisualKey(BarDirtyFixedVisual::PanelMembers),
 			GetBarDirtyVisualKey(BarDirtyFixedVisual::PanelMembers))
 		? IntersectBarWindowRect(state.visualPanelsAttempt.damage, block) : block;
@@ -7807,7 +7738,7 @@ Inkeys::UI::RenderPipeline::FrameResult BarRenderLoopCoordinator::CompleteExtern
 	externalRetry_ = FAILED(hr);
 	if (externalRetry_)
 	{
-		state.dirtyRegionTracker.RetainForRetry(true);
+		state.surface.Retain();
 		const bool lost = Inkeys::UI::Bar::IsBarSharedDeviceLost(hr);
 		if (lost || hr == D2DERR_RECREATE_TARGET)
 		{
@@ -7817,12 +7748,13 @@ Inkeys::UI::RenderPipeline::FrameResult BarRenderLoopCoordinator::CompleteExtern
 		if (lost) { nextDue_ = UiNoDeadline; return FrameResult::DeviceLost; }
 		return FrameResult::Retry;
 	}
+	// 白板宿主在子任务 C 迁入表面帧管线之前沿用原提交（这条路径没有管线计划与修订号）。
 	state.dirtyRegionTracker.CommitPresented();
 	if (state.visualPanelsPrepared) (void)state.visualPanels.Commit(state.visualPanelsAttempt.serial);
-	state.unclassifiedDamagePending = false;
+	state.surface.ClearFull();
 	externalDebugBounds_ = pendingDebugBounds_;
 	owner_.barMedia.formatCache->Clean();
-	if (state.debugFrameSleepLatch.CommitPresented() || hostedIdleFrame_)
+	if (state.surface.debug.sleepLatch.CommitPresented() || hostedIdleFrame_)
 	{
 		state.animationClock.SuspendForIdle();
 		nextDue_ = externalHintDeadline_;
@@ -8945,8 +8877,8 @@ BarRenderLoopStageResult BarRenderLoopCoordinator::CalculateDirtyAndDrawPresent(
 	const DirtyVisualKey dockTargetIndicatorDirtyKey = GetBarDirtyVisualKey(
 		BarDirtyFixedVisual::DockTargetIndicator);
 	// 沿用需求阶段本帧采到的开关值（不再重读全局）：两阶段之间切换开关时，不能画出框却不登记擦除。
-	const bool debugModeEnabled = state.observedDebugModeEnabled;
-	const bool debugFrameRateEnabled = state.observedDebugFrameRateEnabled;
+	const bool debugModeEnabled = state.surface.debug.observedEnabled;
+	const bool debugFrameRateEnabled = state.surface.debug.observedFrameRateEnabled;
 	const auto alphaAttempt = state.presentationAlpha.BeginAttempt();
 	const bool alphaOnlyDemand = alphaAttempt.required
 		&& !state.presentDecision.HasPendingVisual()
@@ -8968,7 +8900,7 @@ BarRenderLoopStageResult BarRenderLoopCoordinator::CalculateDirtyAndDrawPresent(
 		const bool fixedDragGeometry = frame.bottomDockDragActive && state.fixedDragSurface.Matches(
 			frame.bottomDockDragSession, state.observedDisplaySerial, frameZoom);
 		// 松手恢复结束后交回原有 idle 收窗；预留表面不能常驻，否则扩大下层绘制负担。
-		if (ShouldSettleBarWindowViewport(state.debugFrameSleepLatch.IsPending(), frame.bottomDockDragActive)
+		if (ShouldSettleBarWindowViewport(state.surface.debug.sleepLatch.IsPending(), frame.bottomDockDragActive)
 			|| !state.releasedWindowSurface.Matches(
 				state.releasedSurfaceAttemptedSession, state.observedDisplaySerial, frameZoom))
 			state.releasedWindowSurface.Reset();
@@ -9297,13 +9229,9 @@ BarRenderLoopStageResult BarRenderLoopCoordinator::CalculateDirtyAndDrawPresent(
 			UnionBarWindowRect(windowBounds, RECT{ state.capacityOrigin.x, state.capacityOrigin.y,
 				state.capacityOrigin.x + state.capacitySize.cx, state.capacityOrigin.y + state.capacitySize.cy });
 		// 存储脏区允许越屏；UI 定位仍使用真实 barWindow/工作区，二者不能混用。
-		state.dirtyRegionTracker.BeginFrame(windowBounds);
-		// 面板登记表的脏区（旧∪新）在设好窗口范围后并入；失败重试时随 tracker 待定脏区保留。
-		if (state.visualPanelsPrepared)
-			state.dirtyRegionTracker.IncludeDamage(RECT{}, state.visualPanelsAttempt.damage);
-		if ((state.presentDecision.NeedsFullDirty() && !alphaOnlyDemand)
-			|| state.unclassifiedDamagePending || state.bottomDockRootLayoutChanged)
-			state.dirtyRegionTracker.ForceFullDamage();
+		// 开帧与整块判定由 UI3 表面帧管线负责；底栏根布局变化是本表面报告的整块事实。
+		state.surface.BeginDamage(windowBounds, &state.visualPanels, state.visualPanelsPrepared ? &state.visualPanelsAttempt : nullptr,
+			alphaOnlyDemand, state.bottomDockRootLayoutChanged);
 		if (state.bottomDockIndicatorRevealDamagePending)
 		{
 			// 首次显现即擦绘完整 Back 峰值、描边和 PointLight 外扩，不能等待非零缩放帧。
@@ -9340,7 +9268,7 @@ BarRenderLoopStageResult BarRenderLoopCoordinator::CalculateDirtyAndDrawPresent(
 			|| state.bottomDockHorizontalHandoffPending
 			|| frame.bottomDockDragActive
 			|| frame.bottomDockRecoveryActive
-			|| state.debugFrameSleepLatch.IsPending();
+			|| state.surface.debug.sleepLatch.IsPending();
 		// 边界并入的实现提到 BarMainBarBoundsUnion，与主栏内容绘制共用；这里只保留同名转发。
 		const BarMainBarBoundsUnion boundsUnion{ state, frameZoom };
 		auto UnionShapeBounds = [&](RECT& bounds, const UiShapeClass* shape)
@@ -9689,7 +9617,7 @@ BarRenderLoopStageResult BarRenderLoopCoordinator::CalculateDirtyAndDrawPresent(
 			viewportTranslation.y = frameAnchor.y - state.committedAnchor.y;
 		}
 		const bool settleViewport = ShouldSettleBarWindowViewport(
-			state.debugFrameSleepLatch.IsPending(), frame.bottomDockDragActive);
+			state.surface.debug.sleepLatch.IsPending(), frame.bottomDockDragActive);
 		RECT candidateViewport{};
 		if (fixedReleaseGeometry)
 			candidateViewport = TranslateBarWindowRect(state.releasedWindowSurface.Viewport(), releasedLayoutOffset);
@@ -9759,7 +9687,7 @@ BarRenderLoopStageResult BarRenderLoopCoordinator::CalculateDirtyAndDrawPresent(
 		{
 			// 失效的越屏位移没有可提交区域；等待新的输入/显示唤醒，不能零尺寸 ULW 热重试。
 			state.presentationAlpha.CompleteAttempt(false);
-			state.dirtyRegionTracker.RetainForRetry(true);
+			state.surface.Retain();
 			state.presentDecision.RequireVisualRetry();
 			state.barMedia.formatCache->Clean();
 			state.animationClock.SuspendForIdle();
@@ -9789,7 +9717,7 @@ BarRenderLoopStageResult BarRenderLoopCoordinator::CalculateDirtyAndDrawPresent(
 			const SIZE compactSize{
 				max(requestedWidth, static_cast<LONG>(ceil(requiredCapacity.size.cx * capacityZoomRatio))), paddedHeight };
 			const bool shrinkBacking = CanShrinkIdleBarBacking(state.capacitySize, compactSize,
-				!reserveAnimationEnvelope && !state.debugFrameSleepLatch.IsPending()
+				!reserveAnimationEnvelope && !state.surface.debug.sleepLatch.IsPending()
 					&& !frame.bottomDockReleaseInputFlush);
 			const SIZE reservedSize{
 				shrinkBacking ? compactSize.cx : max(state.capacitySize.cx, compactSize.cx),
@@ -9825,7 +9753,7 @@ BarRenderLoopStageResult BarRenderLoopCoordinator::CalculateDirtyAndDrawPresent(
 		}
 		if (FAILED(ensureDeviceResourcesHr))
 		{
-			state.dirtyRegionTracker.RetainForRetry(true);
+			state.surface.Retain();
 			state.presentDecision.RequireFullDirtyRetry();
 			state.presentDecision.RecordFailure(
 				Inkeys::UI::Bar::BarPresentFailureClass::DeviceResources,
@@ -9869,10 +9797,9 @@ BarRenderLoopStageResult BarRenderLoopCoordinator::CalculateDirtyAndDrawPresent(
 			barGdiInterop);
 		barDeviceContext = barDeviceContextLease.Get();
 		barGdiInterop = barGdiInteropLease.Get();
-		state.visualFullReason = (state.unclassifiedDamagePending ? 1u : 0u)
+		state.visualFullReason = (state.surface.FullPending() ? 1u : 0u)
 			| (state.presentDecision.NeedsFullDirty() ? 2u : 0u);
-		RECT businessDirty = state.dirtyRegionTracker.ResolveDamage(
-			state.unclassifiedDamagePending);
+		RECT businessDirty = state.surface.ResolveBusiness();
 		const RECT debugResolvedBusinessDirty = businessDirty;
 		// 提交成功后 NeedsFullDirty 会被清零，诊断日志用提交前的值。
 		const bool debugNeedsFullDirty = state.presentDecision.NeedsFullDirty();
@@ -9902,7 +9829,7 @@ BarRenderLoopStageResult BarRenderLoopCoordinator::CalculateDirtyAndDrawPresent(
 				// 布局超出保留表面时重准备；attempted session 防止未成功 Up 帧反复捕获旧表面。
 				state.releasedWindowSurface.Reset();
 				state.presentationAlpha.CompleteAttempt(false);
-				state.dirtyRegionTracker.RetainForRetry(true);
+				state.surface.Retain();
 				state.presentDecision.RequireVisualRetry();
 				state.barMedia.formatCache->Clean();
 				return BarRenderLoopStageResult::Continue;
@@ -9913,7 +9840,7 @@ BarRenderLoopStageResult BarRenderLoopCoordinator::CalculateDirtyAndDrawPresent(
 				owner_.bottomDockDragSession, owner_.bottomDockDragActive);
 			// 禁止钳 source 后呈现裁剪帧；保留成功快照并沿既有资源失败退避重算。
 			state.presentationAlpha.CompleteAttempt(false);
-			state.dirtyRegionTracker.RetainForRetry(true);
+			state.surface.Retain();
 			state.presentDecision.RequireVisualRetry();
 			state.presentDecision.RecordFailure(Inkeys::UI::Bar::BarPresentFailureClass::DeviceResources,
 				epoch.generation, frameDemandGeneration, state.presentAttemptFrameSerial);
@@ -9953,27 +9880,15 @@ BarRenderLoopStageResult BarRenderLoopCoordinator::CalculateDirtyAndDrawPresent(
 		const bool forceFullWindowReplacement = mappingFullWindowReplacement
 			|| alphaAttempt.fullWindow;
 		state.visualFullReason |= (mappingFullWindowReplacement ? 4u : 0u) | (alphaAttempt.fullWindow ? 8u : 0u);
-		// 先只按业务确定本帧刷新范围（整窗替换、1px 保活、整窗兜底都在这里定），调试框再标记这一最终范围：
-		// 每次提交都有红/绿框，且框反映本帧真正重画的范围，而不是兜底之前的业务脏区。
-		const bool debugFinalIdleFrame = state.debugFrameSleepLatch.IsPending();
-		// 本帧需求均已分类（无未分类请求；整幅需求已使 ResolveDamage 返回整窗），而解析出的业务脏区为空：
-		// 被标记的键前后包络都为空（对象不可见、无旧像素），登记表也确认像素未变——没有任何像素需要重画，
-		// 只保活，不再退回整窗。
-		const bool registryOnlyNoDamage = !state.unclassifiedDamagePending
-			&& !(state.visualPanelsPrepared && state.visualPanelsAttempt.HasDamage());
-		// 调试最终空闲帧只把上一帧框重涂为绿框，没有业务像素需要保活或整窗兜底。
-		const bool debugRecolorOnly = debugModeEnabled && debugFinalIdleFrame
-			&& !IsBarWindowRectEmpty(IntersectBarWindowRect(state.lastPresentedDebugFrameBounds, candidateViewport));
-		const bool keepAliveEligible = (state.visualPanelsKeepAlive || registryOnlyNoDamage) && !alphaOnlyDemand
-			&& !forceFullWindowReplacement && !IsBarWindowRectEmpty(candidateViewport);
-		// 映射 tuple 变化会重新解释整张 HWND，本帧必须清除并替换完整候选范围（业务与刷新都扩为整窗）；
-		// alpha-only demand 只要求整窗 ULW，不虚构业务 scene dirty。
-		const auto frameDamage = Inkeys::UI::UI3::ResolveFrameDamage({ businessDirty, candidateViewport,
+		// 刷新范围（整窗替换、整窗兜底、保活资格、调试末帧重涂）由 UI3 表面帧管线解析；1 px 保活像素属于 ULW 呈现，留在下面。
+		const auto frameDamage = state.surface.ResolvePresent({ businessDirty, candidateViewport,
 			mappingFullWindowReplacement, alphaAttempt.fullWindow, alphaOnlyDemand,
-			debugRecolorOnly || keepAliveEligible });
+			state.visualPanelsPrepared && state.visualPanelsAttempt.HasDamage(), debugModeEnabled });
+		const bool debugFinalIdleFrame = frameDamage.debugFinalIdleFrame;
+		const bool registryOnlyNoDamage = frameDamage.registryOnlyNoDamage;
 		businessDirty = frameDamage.business;
 		RECT framePresent = frameDamage.present;
-		if (DirtyRegionTracker::IsEmpty(framePresent) && !debugRecolorOnly && keepAliveEligible)
+		if (frameDamage.keepAlivePixel)
 		{
 			// 面板推进但像素未变：提交 1 像素保活脏区维持帧节奏；该像素按原样重画，不改变画面。
 			framePresent = RECT{ candidateViewport.left, candidateViewport.top,
@@ -9982,41 +9897,13 @@ BarRenderLoopStageResult BarRenderLoopCoordinator::CalculateDirtyAndDrawPresent(
 		const bool debugKeepAlivePresent = !DirtyRegionTracker::IsEmpty(framePresent)
 			&& framePresent.right - framePresent.left == 1 && framePresent.bottom - framePresent.top == 1;
 		const bool debugEmptyFallback = frameDamage.fallback;
-		// 调试覆盖层在业务刷新范围确定后加入，避免红框反向污染业务 damage；
-		// 框按窗口裁剪并保证最小可见尺寸，提交区并入上一帧框与文字以擦除旧覆盖层。
-		// 整窗替换与开关刷新帧整窗重新提交，框标记整窗。
-		const RECT debugFrameMark = debugModeEnabled
-			&& (forceFullWindowReplacement || state.debugOverlayRefreshPending) ? candidateViewport : framePresent;
-		const auto debugDamage = ResolveDebugDamage(
-			debugFrameMark,
-			state.lastPresentedDebugTextBounds,
-			state.lastPresentedDebugFrameBounds,
-			currentDebugTextBounds,
-			debugModeEnabled,
-			debugFinalIdleFrame,
-			candidateViewport);
-		auto debugFrame = debugDamage.frame;
-		RECT currentDebugFrameBounds = debugModeEnabled ? debugFrame.bounds : RECT{};
-		RECT presentDirty = debugDamage.presentDamage;
-		if ((forceFullWindowReplacement || state.debugOverlayRefreshPending)
-			&& !IsBarWindowRectEmpty(state.lastPresentedDebugWindowBounds))
-			UnionBarWindowRect(presentDirty,
-				state.lastPresentedDebugWindowBounds);
-		if (debugModeEnabled && (forceFullWindowReplacement
-			|| state.debugOverlayRefreshPending))
-			UnionBarWindowRect(presentDirty, candidateViewport);
-		presentDirty = IntersectBarWindowRect(presentDirty, candidateViewport);
-		if (DirtyRegionTracker::IsEmpty(presentDirty))
-		{
-			// 防御兜底（重涂条件已要求旧框与窗口相交，正常不可达）：整窗提交，框随之标记整窗。
-			if (!alphaOnlyDemand) businessDirty = candidateViewport;
-			presentDirty = candidateViewport;
-			if (debugModeEnabled)
-			{
-				debugFrame = Inkeys::UI::UI3::ResolveDebugFrameRect(candidateViewport, candidateViewport);
-				currentDebugFrameBounds = debugFrame.bounds;
-			}
-		}
+		// 调试覆盖层（新旧框、文字、开关刷新整窗、防御兜底）并入提交范围由 UI3 表面帧管线决定。
+		const auto debugPresent = state.surface.ResolveDebugPresent({ framePresent, businessDirty, candidateViewport,
+			currentDebugTextBounds, forceFullWindowReplacement, alphaOnlyDemand, debugModeEnabled, debugFinalIdleFrame });
+		auto debugFrame = debugPresent.frame;
+		RECT currentDebugFrameBounds = debugPresent.frameBounds;
+		RECT presentDirty = debugPresent.present;
+		businessDirty = debugPresent.business;
 		D2D1_RECT_F presentDirtyRect = D2D1::RectF(
 			static_cast<FLOAT>(presentDirty.left),
 			static_cast<FLOAT>(presentDirty.top),
@@ -10110,7 +9997,7 @@ BarRenderLoopStageResult BarRenderLoopCoordinator::CalculateDirtyAndDrawPresent(
 			// 3. 创建画刷
 			ID2D1SolidColorBrush* pBrush =
 				state.spec.GetFrameSolidColorBrush(barDeviceContext,
-					ResolveDebugFrameColor(state.debugFrameSleepLatch.IsPending()), 1.0);
+					ResolveDebugFrameColor(state.surface.debug.sleepLatch.IsPending()), 1.0);
 
 			RenderingAttribute::UnionRectInPlace(state.current, currentDebugTextBounds);
 
@@ -10177,7 +10064,7 @@ BarRenderLoopStageResult BarRenderLoopCoordinator::CalculateDirtyAndDrawPresent(
 		{
 			// 更新的形态已取代此位图；EndDraw 仍成对结束，但不消费任何成功快照。
 			state.presentationAlpha.CompleteAttempt(false);
-			state.dirtyRegionTracker.RetainForRetry(true);
+			state.surface.Reject(frameDamage.revision); // 本次计划之后的失败：拒收当前计划（与 Retain 同样整块保留）
 			if (taskbarEdgePresentationDeferred || sourcePresentationDeferred) state.presentDecision.RequireVisualRetry();
 			else state.presentDecision.RequireFullDirtyRetry();
 			if (FAILED(endDrawHr))
@@ -10244,7 +10131,7 @@ BarRenderLoopStageResult BarRenderLoopCoordinator::CalculateDirtyAndDrawPresent(
 				// 实机「按下按钮瞬间整窗刷新」诊断：成功提交的帧从局部刷新转为整窗刷新（开关刷新帧除外）时记一行，
 				// 列出整窗原因位、各阶段范围、已标记键与登记表变化项，定位是哪一路把刷新范围撑满。只诊断，不改变行为；
 				// 边沿只随成功提交推进，失败/延后的帧不占用。unclassifiedSource=0 表示主题、显示、透明度等直接置位路径。
-				const bool fullPresent = !state.debugOverlayRefreshPending && Inkeys::UI::Bar::SameBarWindowRect(presentDirty, candidateViewport);
+				const bool fullPresent = !state.surface.debug.refreshPending && Inkeys::UI::Bar::SameBarWindowRect(presentDirty, candidateViewport);
 				if (fullPresent && !state.debugFullPresentLogged)
 				{
 					const auto R = [](const RECT& r) { return std::format("({},{},{},{})", r.left, r.top, r.right, r.bottom); };
@@ -10265,7 +10152,7 @@ BarRenderLoopStageResult BarRenderLoopCoordinator::CalculateDirtyAndDrawPresent(
 						"viewport={} committed={} translation=({},{}) settle={} content={} predicted={} resolvedBusiness={} business={} registry={} light={} lightChanged={} "
 						"keys[{}]={} registryChanged[{}]={}",
 						owner_.LogPrefix().data(),
-						state.visualFullReason, state.debugUnclassifiedSource, debugNeedsFullDirty,
+						state.visualFullReason, state.surface.FullSource(), debugNeedsFullDirty,
 						state.dirtyRegionTracker.ResolvedFullDamage(), mappingFullWindowReplacement, viewportMappingChanged,
 						static_cast<int>(presentMappingMode), state.bottomDockRootLayoutChanged, alphaAttempt.fullWindow, alphaOnlyDemand,
 						debugKeepAlivePresent, debugEmptyFallback, registryOnlyNoDamage,
@@ -10282,8 +10169,9 @@ BarRenderLoopStageResult BarRenderLoopCoordinator::CalculateDirtyAndDrawPresent(
 			owner_.PreparePresentedButtonHits(state.stateModeSnapshot, frameZoom);
 			owner_.candidateInstanceHits_.clip = candidateViewport;
 			// D2D/GDI/ULW 四阶段全部成功后，才推进业务与调试覆盖层快照。
-			state.dirtyRegionTracker.CommitPresented();
-			if (state.visualPanelsPrepared) (void)state.visualPanels.Commit(state.visualPanelsAttempt.serial);
+			// 跟踪器、本帧登记表候选与调试覆盖层范围在同一次受理里确认（UI3 表面帧管线）。
+			(void)state.surface.Accept(frameDamage.revision, { debugModeEnabled, currentDebugTextBounds,
+				currentDebugFrameBounds, candidateViewport });
 			if (state.visualPanelsPrepared)
 			{
 				if (owner_.visualShadowObserver)
@@ -10304,7 +10192,7 @@ BarRenderLoopStageResult BarRenderLoopCoordinator::CalculateDirtyAndDrawPresent(
 					shadowFrame.lightDamage = state.visualLightChanged ? toClient(state.visualLightDamage) : RECT{};
 					shadowFrame.panelChangedNames = state.visualPanelsAttempt.changedNames;
 					shadowFrame.fullReason = state.visualFullReason;
-					shadowFrame.fontRegistryOnly = state.fontRegistryOnlyPending;
+					shadowFrame.fontRegistryOnly = state.surface.FontRegistryOnly();
 					for (const auto& id : state.visualPanelsPurity.mismatched)
 						if (shadowFrame.purityNames.size() < 8)
 							shadowFrame.purityNames.push_back(state.visualPanels.NameOf(id));
@@ -10525,19 +10413,9 @@ BarRenderLoopStageResult BarRenderLoopCoordinator::CalculateDirtyAndDrawPresent(
 				static_cast<LONG>(lround(mainButton->y.val * frameZoom)) };
 			state.committedAnchorInitialized = true;
 			state.lastPresentedContentBounds = currentContentBounds;
-			state.lastPresentedDebugTextBounds = debugModeEnabled
-				? currentDebugTextBounds : RECT{};
-			state.lastPresentedDebugFrameBounds = debugModeEnabled
-				? currentDebugFrameBounds : RECT{};
-			state.lastPresentedDebugWindowBounds = debugModeEnabled
-				? candidateViewport : RECT{};
-			state.debugOverlayRefreshPending = false;
-			(void)state.debugFrameSleepLatch.CommitPresented();
 			state.frameRateSamplePending = debugFrameRateEnabled;
 			if (debugFrameRateEnabled)
 				++state.debugFrameIndicatorSerial;
-			state.unclassifiedDamagePending = false;
-			state.debugUnclassifiedSource = 0;
 			if (state.finiteObserver)
 			{
 				Inkeys::UI::UI3::Ui3FiniteCommitIdentity identity;
@@ -10590,7 +10468,7 @@ BarRenderLoopStageResult BarRenderLoopCoordinator::CalculateDirtyAndDrawPresent(
 			if (state.finiteObserver)
 				(void)state.finiteObserver->CompleteAttempt(state.finiteCandidate, false, false, 0);
 			// 失败日志已由帧事务闩锁（state.presentLog）在提交后记录：首次失败一条，四步结果码齐全。
-			state.dirtyRegionTracker.RetainForRetry(true);
+			state.surface.Reject(frameDamage.revision); // 本次计划之后的失败：拒收当前计划（与 Retain 同样整块保留）
 		}
 
 		// 第二宿主验证的内容重放：生产路径的帧事务已结束、像素已提交成功，本帧内容状态
@@ -10702,7 +10580,7 @@ BarRenderLoopCoordinator::RenderFrame(
 	{
 		owner_.hoverHintSource.main.reset();
 		// 仅 More 的顺序改变时主栏尺寸可以不变，仍需提交新的内容。
-		state.unclassifiedDamagePending = true;
+		state.surface.RequireFull(0, { true, false }); // 原：未分类，开帧时才整块
 		state.presentDecision.RequireVisualRetry();
 	}
 	RefreshLocalizedText(state);
@@ -10710,7 +10588,7 @@ BarRenderLoopCoordinator::RenderFrame(
 		Inkeys::config.Experimental.Inkeys3.UI3.AllowFractionalFontSize.load()))
 	{
 		// 策略变化必须产生真实视觉损伤，轻唤醒本身不足以重画静止主栏。
-		state.unclassifiedDamagePending = true;
+		state.surface.RequireFull(0, { true, false }); // 原：未分类，开帧时才整块
 		state.presentDecision.RequireVisualRetry();
 	}
 	state.finiteObserver = Inkeys::UI::UI3::ActiveUi3FiniteObserver();
@@ -10888,10 +10766,10 @@ BarRenderLoopCoordinator::RenderFrame(
 		state.dirtyRegionTracker.TranslateCommitted(layoutTranslation);
 		state.visualPanels.TranslateCommitted(layoutTranslation);
 		state.cachedVisibleContentBounds = TranslateBarWindowRect(state.cachedVisibleContentBounds, layoutTranslation);
-		state.lastPresentedDebugTextBounds = TranslateBarWindowRect(state.lastPresentedDebugTextBounds, layoutTranslation);
-		state.lastPresentedDebugFrameBounds = TranslateBarWindowRect(state.lastPresentedDebugFrameBounds, layoutTranslation);
-		state.lastPresentedDebugWindowBounds = TranslateBarWindowRect(state.lastPresentedDebugWindowBounds, layoutTranslation);
-		state.unclassifiedDamagePending = true;
+		state.surface.debug.lastPresentedTextBounds = TranslateBarWindowRect(state.surface.debug.lastPresentedTextBounds, layoutTranslation);
+		state.surface.debug.lastPresentedFrameBounds = TranslateBarWindowRect(state.surface.debug.lastPresentedFrameBounds, layoutTranslation);
+		state.surface.debug.lastPresentedWindowBounds = TranslateBarWindowRect(state.surface.debug.lastPresentedWindowBounds, layoutTranslation);
+		state.surface.RequireFull(0, { true, false }); // 原：未分类，开帧时才整块
 		state.presentDecision.RequireVisualRetry();
 
 		// ULW 可能尚未追上目标位移；保留实际 HWND 相对新布局的坐标补偿。
@@ -10996,7 +10874,7 @@ BarRenderLoopCoordinator::RenderFrame(
 			state.bottomDockCaptureBottomSpring = {};
 			state.bottomDockCenterCaptureFarEdgeSpring = {};
 			state.bottomDockProgrammaticHandoff = true;
-			state.unclassifiedDamagePending = true;
+			state.surface.RequireFull(0, { true, false }); // 原：未分类，开帧时才整块
 			state.presentDecision.RequireVisualRetry();
 		}
 		owner_.directWindowDragPhase.store(BarDirectWindowDragPhase::Idle, memory_order_release);
@@ -11107,8 +10985,7 @@ BarRenderLoopCoordinator::RenderFrame(
 			state.barButtonSet.ConsumeLayoutReload(requestedSizeMode);
 			owner_.hoverHintSource.main.reset();
 			state.sizeScaleTransitionPending = true;
-			state.unclassifiedDamagePending = true;
-			state.dirtyRegionTracker.ForceFullDamage();
+			state.surface.RequireFull();
 			state.presentDecision.RequireVisualRetry();
 			// 任务栏基准随尺寸变化：重新发布显示快照，由显示过渡平滑缩放。
 			owner_.PublishDisplaySnapshot(Inkeys::Display::GetSnapshot());
@@ -11171,8 +11048,7 @@ BarRenderLoopCoordinator::RenderFrame(
 				if (bar->rw) bar->rw->SetDirect(state.sizeMetrics.barCornerRadius);
 				if (bar->rh) bar->rh->SetDirect(state.sizeMetrics.barCornerRadius);
 			}
-			state.unclassifiedDamagePending = true;
-			state.dirtyRegionTracker.ForceFullDamage();
+			state.surface.RequireFull();
 			state.presentDecision.RequireVisualRetry();
 		}
 		(void)UiAdvanceAnimation(state.mainBodyHeight, UiAnimationAdvanceContextClass::ForFrame(
@@ -11211,7 +11087,7 @@ BarRenderLoopCoordinator::RenderFrame(
 		if (state.compactIndicatorExtraChanged)
 		{
 			state.compactIndicatorExtra = compactExtra;
-			state.unclassifiedDamagePending = true;
+			state.surface.RequireFull(0, { true, false }); // 原：未分类，开帧时才整块
 			state.presentDecision.RequireVisualRetry();
 		}
 	}
@@ -11249,15 +11125,13 @@ BarRenderLoopCoordinator::RenderFrame(
 	if (!isfinite(frame.zoom) || frame.zoom <= 0.0) frame.zoom = 1.0;
 	const bool fontPending = state.spec.FontAnimationsActive();
 	const bool fontUncoveredPending = state.spec.UncoveredFontAnimationsActive();
-	state.fontRegistryOnlyPending = fontPending && !fontUncoveredPending;
 	state.spec.SetFrameZoom(frame.zoom);
 	state.spec.BeginFontFrame(frame.frameTime,
 		{frame.animationDtSeconds,frame.animationSpeedRate,static_cast<bool>(UiAnimationEnabled),false},
 		(state.sizeScaleBlendActive?state.sizeScaleBlendTarget:static_cast<double>(state.displayUiBaseScale.tar))*static_cast<double>(state.barStyle.configZoom));
 	// 字号修正在绘制中推进。全部由登记表采样的（按钮按压时标签修正等）只唤醒下一帧，
 	// 脏区由登记表比较修正值得出；只要有未登记的修正（直接修正、吸附提示文字等）仍整幅兜底。
-	if (fontUncoveredPending) { state.unclassifiedDamagePending = true; state.presentDecision.RequireVisualRetry(); }
-	else if (fontPending) state.presentDecision.AddDemand({ true, false, false });
+	state.surface.ObserveFont(fontPending, fontUncoveredPending);
 	if (diagnostics)
 	{
 		diagnostics->zoom = frame.zoom;
@@ -11297,7 +11171,7 @@ BarRenderLoopCoordinator::RenderFrame(
 	if (state.bottomDockFrameTransitionInvalidated)
 	{
 		// 旧候选不能确认新输入的屏障，下一帧重新消费完整状态。
-		state.dirtyRegionTracker.RetainForRetry(true);
+		state.surface.Retain();
 		state.presentDecision.RequireVisualRetry();
 		if (diagnostics) diagnostics->presentDeferred = true;
 		return finiteExit.Finish(FrameResult::Retry);

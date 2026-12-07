@@ -25,6 +25,7 @@ export import Inkeys.UI.UI3.FramePacing;
 export import Inkeys.UI.UI3.DragSession;
 export import Inkeys.UI.UI3.Material;
 export import Inkeys.UI.UI3.DirtyRegion;
+export import Inkeys.UI.UI3.SurfaceFrame;
 export import Inkeys.UI.UI3.VisualDirty;
 export import Inkeys.UI.UI3.Superellipse;
 export import Inkeys.UI.UI3.LoadingIndicator;

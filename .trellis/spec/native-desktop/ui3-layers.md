@@ -6,6 +6,7 @@
 
 - 新增或修改自绘 UI（按钮、面板、列表、取色器、任何用 D2D 画进分层窗口或外部上下文的内容）时必须先读本文件，判断改动属于哪一层、该放在 `UI/UI3/` 还是产品目录。
 - 新增一个承载 UI3 内容的窗口或表面（「宿主」）时，按 §4 的帧目标 / 帧事务 / 输入接入合同接入，不得再手写 `BeginDraw → GetDC → UpdateLayeredWindowIndirect → ReleaseDC → EndDraw`。
+- 新增或修改任何 UI3 表面的帧编排（何时出帧、脏区、受理/重试、休眠、光照、悬停/按压反馈）时，必须先读 §7「表面封装硬约束」。
 
 ## 2. 四层责任与依赖方向
 
@@ -41,6 +42,7 @@ UI3 基础模块的命名空间统一为 `Inkeys::UI::UI3`。文件名 `UI3.<Nam
 | `Inkeys.UI.UI3.Material` | 颜色与透明度数学、材质解析、边缘光 |
 | `Inkeys.UI.UI3.DirtyRegion` | 脏区跟踪、调试包络与统一描边（`StrokeDebugFrames`、`ResolveDebugBoundaryRect`）；表面损伤契约 `SurfaceDamage{local, full, revision}`；帧损伤解析 `ResolveFrameDamage`（整窗替换、只扩刷新、空损伤整窗兜底；1 px 保活留在 ULW 调用方） |
 | `Inkeys.UI.UI3.VisualDirty` | 视觉脏区登记表：对象/组登记、逐帧采样比较、候选提交与淘汰、墓碑、重基准、绘制纯度检查（合同见 `rendering-and-ui.md`「UI3 自动脏区登记表合同」） |
+| `Inkeys.UI.UI3.SurfaceFrame` | 表面帧管线（2026-12-06，任务 `12-06-surface-a-pipeline-core`）：`SurfacePresentDecision`（出帧需求累计、整块重试、失败退避；失败类别由呈现适配器给出）、`SurfaceDebugOverlay`（调试开关观察、刷新待定、末帧锁存、上一帧框/文字/窗口范围）、`SurfacePresenterCaps`（呈现能力声明）、`SurfaceFramePipeline`（`RequireFull`／`Classify`／`ObserveFont`／`MarkLighting`／`BeginDamage`／`ResolveBusiness`／`ResolvePresent`／`ResolveDebugPresent`／`Accept`／`Reject`／`Retain`）。任何表面的出帧与脏区规则只此一份（§7） |
 | `Inkeys.UI.UI3.Superellipse` | 超椭圆路径 |
 | `Inkeys.UI.UI3.LoadingIndicator`、`Inkeys.UI.UI3.FrameRing` | 等待/失败动效状态；沿圆角外框的进度环 |
 | `Inkeys.UI.UI3.Interaction` | `InteractionTask`、`InteractionMailbox`、`ButtonPointerState`、`PointerGestureRecognizer` |
@@ -249,3 +251,42 @@ else RetainDamageForRetry();
 | SVG / PNG 资源提取失败（资源类型与名称）、SVG 尺寸解析失败、PNG 解码失败 | Error | 资源提取每资源每进程一次；其余在设置内容时每次发生 |
 
 宿主绑定/解绑帧目标的日志由产品层用自己的 Module 记录（`role=…`）。日志不包含用户文档内容。`RenderPipeline` 的 `[UI3Diag]` 聚合机制见 [ui3-render-diagnostics.md](ui3-render-diagnostics.md)。
+
+## 7. 表面封装硬约束（禁止自写简化实现）
+
+来源：用户裁定（2026-12-06，任务 `12-06-ui3-hosted-surface-parity`）。白板宿主主栏曾另写一套简化的“何时出帧/何时整块”规则，并且只桥接了部分悬停反馈，导致无变化时整块重画、属性面板悬停丢失。封装审计见该任务 `research/ui3-encapsulation-audit.md`。
+
+**规则：任何承载 UI3 内容的表面（桌面主栏、白板宿主主栏、翻页、形状编辑器、组件页预览、以后的插件或新窗口）一律使用 UI3 的封装实现，不得自写、复制或缩水实现以下任何一项。** 缺封装时先把完整实现抽进 UI3（或产品层的共享入口），再接入；不得为了“先跑起来”在宿主里写简化版。
+
+| 能力 | 唯一实现（迁移完成后） | 宿主允许提供的只有 |
+| --- | --- | --- |
+| 推进后的出帧需求分类（推进、光照、字号、renderOnce、sustain、结构变化、保活、未分类兜底、末帧锁存） | UI3 表面帧管线 | 推进结果与结构变化事实（输入），不写分类规则 |
+| 损伤解析（视觉键、成员登记表、整块兜底、空损伤、调试框范围） | UI3 表面帧管线 + `DirtyRegionTracker` + `VisualDirtyRegistry` | 视口/块坐标与呈现能力（是否支持局部、是否需要保活像素） |
+| 受理/重试/设备丢失/修订确认链 | UI3 表面帧管线 + `FrameTransaction` | 实际提交结果（成功、拒收、取消、设备丢失） |
+| 休眠、到期唤醒、动画时钟 | UI3（`UiDeadline`、动画时钟、活动标签） | 宿主调度器的唤醒入口 |
+| 光照（主光、点光、笔色光、共享光照域、接触抑制、光照损伤） | UI3 `:Lighting` | 光标样本、坐标换算、所属域 |
+| 悬停/按压视觉反馈 | 输入只写状态，渲染侧用 UI3 悬停/按压对账对象派生视觉 | 命中结果与状态写入 |
+| 主光锚点、笔色光等主栏规则 | 主栏共享入口（如 `ResolveMainBarFrameLightingInput`） | 沙盒或宿主的工具值 |
+
+判定方法（审查时逐条检索，命中即缺陷）：
+
+- 宿主代码里出现“`changed || active` 之类自己累计需求再决定整块/局部”的分支。
+- 宿主代码里出现对 `ForceFullDamage`、`unclassified*`、`ResolveFrameDamage` 的直接调用（帧管线内部除外）。
+- 宿主或产品层出现各自的 `appliedHover_` 对账、或交互线程直接对渲染图调用 `StartButtonHoverVisual`/`StopButtonHoverVisual`。
+- 复制主栏的工具→按钮映射、光照输入拼装、包络或面板几何公式。
+- 只给测试用的另一条帧路径（测试必须走生产路径）。
+
+呈现差异（ULW 窗口、Draw3 图层块、ImGui 纹理、离屏位图）只能体现为呈现适配器的**能力声明**与**提交实现**，不得体现为另一套分类或解析规则。迁移完成前已知的存量分叉见上述审计 §3，由该任务树（子任务 A–F）逐项删除。
+
+### 7.1 表面帧的固定调用顺序（`SurfaceFramePipeline`）
+
+每帧按以下顺序调用；表面只提供推进事实、视觉键与绘制，规则全部在管线里：
+
+1. 推进（动画、面板、属性）→ 成员登记表 `Prepare()`；有成员损伤时标记一个分类键。字号需求 `ObserveFont(pending, uncovered)`；无登记的结构变化 `RequireFull()`（默认立即让跟踪器整块并要求出帧，静止表面也会出这一帧；`SurfaceFullRequest` 的两个开关只为主栏既有调用点与搬移前逐条等价，新宿主不用；不得直接调用跟踪器的 `ForceFullDamage`）。
+2. 光照阶段 `AdvanceSurfaceLighting(machine, renderer, …)` → 变化时 `MarkLighting(primary, cursor, 主光键, 点光键)`；表面自己需要的直接驱动键（如整栏拖动）也在此前标记。
+3. `Classify(SurfaceDemandInputs)`；`SurfacePresentDecision::ShouldPresent()` 为假时本帧不出帧。
+4. `BeginDamage(表面范围, 登记表, 本帧登记表候选, alphaOnly, 根布局替换)` → 观察段（`ShouldObserve` 的键 `Observe` 当前包络）→ `ResolveBusiness()` → `ResolvePresent(SurfacePresentInputs)`（得到本次计划的 `revision`；声明了保活能力的呈现在 `keepAlivePixel` 为真时并入 1 px 保活像素）→ `ResolveDebugPresent(...)` 得到最终提交范围与调试框（开关刷新整窗、旧框擦除、防御兜底都在这里；范围为空时本帧不光栅）。
+5. 按最终提交范围裁剪绘制并提交；成功：先 `SurfacePresentDecision::CompleteAttempt(成功)`，再 `Accept(revision, SurfaceOverlayCommit{…})`（同一次调用里确认跟踪器、开帧时记下的登记表候选与调试覆盖层；出帧需求由受理做最后决定，顺序反过来会被 `CompleteAttempt` 清掉；受理失败时它自己保留损伤并要求一次整块重试帧）；失败：`Reject(revision)`（只作废当前计划，过期修订忽略）或 `Retain()`（设备丢失等无计划的失败）+ `CompleteAttempt(失败)`。事务是同步的：同一时刻只有一份计划，`BeginDamage` 开新一帧即作废未受理的旧计划，迟到或重复的受理按失败保留（整块重画）。计划从 `BeginDamage` 开始打开：本次计划的 `ResolveBusiness`／`ResolvePresent` 只看开帧时的整块状态；开帧之后、受理之前提出的 `RequireFull` 不属于本次计划（不改本次解析与跟踪器提交），留到下一帧，出帧要求保持到它被成功提交（受理时若仍有它，重新要求出帧，且不报告末帧）。登记表已淘汰开帧时记下的候选时，受理整体按失败保留。光栅与受理分离、需要多份在途计划的呈现（Draw3 图层）由任务 12-06 C 扩展本合同。
+6. 呈现能力只在构造时以 `SurfacePresenterCaps` 声明（当前只有 `keepAlivePixel`：ULW 为真，其余为假）；宿主不得自己判断何时需要保活像素。
+
+参照实现：桌面主栏 `Bar.RenderLoop.cpp`；最小示例：`Bar.Host.Test.cpp` 的 `CheckMinimalUi3Surface`（只用 UI3 公开接口与 `Inkeys.UI.RenderPipeline` 的设备入口，插件可照此接入）。管线持有表面成员的引用，不可复制或移动。

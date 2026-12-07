@@ -441,6 +441,16 @@ void UIRendering::HandleFrameEndDrawResult(HRESULT endDrawResult)
 			static_cast<unsigned int>(endDrawResult));
 	}
 }
+bool AdvanceSurfaceLighting(LightingStateMachine& machine, UIRendering& renderer,
+	double animationDtSeconds, POINT layoutScreenOrigin, const UiFrameLightingInput& input)
+{
+	machine.SetFrameZoom(renderer.GetFrameZoom());
+	const bool changed = machine.PrepareFrameLighting(animationDtSeconds, layoutScreenOrigin, input);
+	// 同一帧先推进，再交给绘制器；共享发布仍由表面紧随其后完成。
+	renderer.SetFrameLightingSnapshot(machine.SnapshotFrameLighting(), input.edgeLightingEnabled);
+	return changed;
+}
+
 UiFrameLightingSnapshot UIRendering::SnapshotFrameLighting() const noexcept
 {
 	UiFrameLightingSnapshot snapshot;

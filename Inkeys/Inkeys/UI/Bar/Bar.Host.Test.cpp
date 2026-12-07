@@ -4170,6 +4170,144 @@ namespace Inkeys::UI::Bar
 			report.Check(true, "bar.hosted.partial-damage-stats " + stats);
 		}
 
+		// 插件可用性（任务 12-06 A，R6）：只用 UI3 公开接口搭一个最小表面——两个图元、成员登记表、
+		// 表面帧管线、光照阶段与帧目标，不经过主栏。按管线给出的刷新范围局部重画，累积结果须与每帧整块重画
+		// 逐像素一致；动画与点光都停下后只补一个末帧，此后不再出帧。
+		void CheckMinimalUi3Surface(Report& report)
+		{
+			struct RestoreOptions
+			{
+				bool animation = UiAnimationEnabled;
+				~RestoreOptions() { UiAnimationEnabled = animation; }
+			} restore;
+			UiAnimationEnabled = true;
+			constexpr LONG width = 240, height = 80;
+			const RECT window{0, 0, width, height};
+			const auto epoch = Pipeline::GetDeviceEpoch();
+			UIRendering partialRenderer, fullRenderer;
+			FrameTarget partial(partialRenderer, FrameTargetKind::PlainBitmap), full(fullRenderer, FrameTargetKind::PlainBitmap);
+			if (FAILED(partial.Ensure(epoch, width, height)) || FAILED(full.Ensure(epoch, width, height)))
+			{
+				report.Check(false, "surface.minimal-host", "targets");
+				return;
+			}
+			// 一个带点光描边的底板与一个淡入的色块。
+			UiShapeClass base(10, 10, 220, 60, 12.0, 12.0, 2.0, RGB(40, 44, 52), RGB(200, 200, 200));
+			base.frameRendering = UiFrameRenderingEnum::PointLight;
+			UiShapeClass chip(150, 25, 30, 30, 6.0, 6.0, std::nullopt, RGB(0, 200, 220), std::nullopt);
+			base.enable.Initialization(true);
+			chip.enable.Initialization(true);
+			base.pct.SetDirect(1.0);
+			chip.pct.SetDirect(0.0);
+			(void)base.UpInh(UiInheritClass(base.x.val, base.y.val));
+			(void)chip.UpInh(UiInheritClass(chip.x.val, chip.y.val));
+			VisualDirtyRegistry registry;
+			VisualSamplerContext samplerContext;
+			samplerContext.zoom = [] { return 1.0; };
+			const auto group = registry.AddGroup([](VisualGroupSample& sample) { sample.visible = true; });
+			(void)registry.Add(group, MakeVisualSampler(base, samplerContext), "base");
+			(void)registry.Add(group, MakeVisualSampler(chip, samplerContext), "chip");
+			DirtyRegionTracker tracker;
+			SurfacePresentDecision decision;
+			SurfaceFramePipeline pipeline{tracker, decision};
+			LightingStateMachine lighting;
+			constexpr DirtyVisualKey registryKey = 1, primaryKey = 2, cursorKey = 3;
+			partialRenderer.SetFrameZoom(1.0);
+			fullRenderer.SetFrameZoom(1.0);
+			const auto draw = [&](FrameTarget& target, UIRendering& renderer, const RECT& area)
+			{
+				FrameTransaction transaction(target, D2D1::RectF(float(area.left), float(area.top), float(area.right), float(area.bottom)));
+				if (!transaction.Active()) return false;
+				auto* dc = transaction.DeviceContext();
+				(void)renderer.Shape(dc, base, UiInheritClass(base.inhX, base.inhY));
+				(void)renderer.Shape(dc, chip, UiInheritClass(chip.inhX, chip.inhY));
+				return transaction.Commit({}).PixelsCommitted();
+			};
+			int frames = 0, rasterFrames = 0, partialFrames = 0, idleFrames = 0, changedFrames = 0, lastPresentIndex = -1;
+			std::string mismatch;
+			Frame previous;
+			for (int index = 0; index < 110 && mismatch.empty(); ++index)
+			{
+				++frames;
+				const double dt = 1.0 / 60.0;
+				if (index == 5) chip.pct.SetTar(1.0, 0.25);
+				const auto context = UiAnimationAdvanceContextClass::ForFrame(dt, 1.0, false);
+				const bool animated = UiAdvanceAnimation(chip.pct, context).active || !chip.pct.IsSame();
+				// 推进阶段：登记表采样；有成员损伤时登记一个分类键（与主栏 PanelMembers 同理）。
+				const auto attempt = registry.Prepare();
+				if (attempt.HasDamage()) tracker.MarkChanged(registryKey);
+				// 光照阶段：点光在第 30–55 帧沿底板滑过。
+				UiFrameLightingInput input;
+				input.edgeLightingEnabled = input.dynamicEdgeLightingEnabled = true;
+				input.cursorAvailable = index >= 30 && index < 55;
+				input.cursorSerial = static_cast<unsigned long long>(index);
+				input.cursorScreenPoint = D2D1::Point2F(static_cast<float>(20 + (index - 30) * 8), 40.0F);
+				const bool lightChanged = AdvanceSurfaceLighting(lighting, partialRenderer, dt, POINT{}, input);
+				fullRenderer.SetFrameLightingSnapshot(lighting.SnapshotFrameLighting(), true);
+				if (lightChanged)
+					pipeline.MarkLighting(lighting.DidFramePrimaryLightChange(), lighting.DidFrameCursorLightChange(), primaryKey, cursorKey);
+				(void)pipeline.Classify({animated || attempt.HasDamage(), false, lightChanged});
+				// 参考图每帧都整块重画：管线若把真实变化误判为不出帧或空刷新，下面的逐帧比较会失败。
+				if (!draw(full, fullRenderer, window))
+				{
+					mismatch = "reference frame " + std::to_string(index);
+					break;
+				}
+				const auto compare = [&]
+				{
+					Frame a, b;
+					if (!ReadBitmap(partial.DeviceContext(), partial.TargetBitmap(), a) || !ReadBitmap(full.DeviceContext(), full.TargetBitmap(), b))
+						return std::string("readback");
+					if (previous.Valid() && previous.bytes != b.bytes) ++changedFrames;
+					previous = b;
+					auto difference = Difference(a, b);
+					return difference.empty() ? difference : "frame " + std::to_string(index) + ": " + difference;
+				};
+				if (!decision.ShouldPresent())
+				{
+					++idleFrames;
+					mismatch = compare();
+					continue;
+				}
+				pipeline.BeginDamage(window, &registry, &attempt, false, false);
+				if (tracker.ShouldObserve(primaryKey)) tracker.Observe(primaryKey, lighting.GetFramePrimaryLightDamageBounds());
+				if (tracker.ShouldObserve(cursorKey)) tracker.Observe(cursorKey, lighting.GetFrameCursorLightDamageBounds());
+				const RECT business = pipeline.ResolveBusiness();
+				const auto plan = pipeline.ResolvePresent({business, window, false, false, false, attempt.HasDamage(), false});
+				// 按 §7.1 再并入调试覆盖层（这里关闭调试、也不提供保活像素：空范围保持为空，本帧不光栅）。
+				const auto overlay = pipeline.ResolveDebugPresent({plan.present, plan.business, window, {}, false, false, false,
+					plan.debugFinalIdleFrame});
+				lastPresentIndex = index;
+				if (!DirtyRegionTracker::IsEmpty(overlay.present))
+				{
+					++rasterFrames;
+					const bool whole = EqualRect(&overlay.present, &window) != FALSE;
+					if (!whole) ++partialFrames;
+					if (!draw(partial, partialRenderer, overlay.present))
+					{
+						mismatch = "draw frame " + std::to_string(index);
+						break;
+					}
+				}
+				mismatch = compare();
+				// §7.1 顺序：先完成提交，再受理（受理对出帧需求做最后决定）。
+				SurfacePresentOutcome outcome;
+				outcome.acquired = outcome.complete = true;
+				outcome.presentedBounds = window;
+				(void)decision.CompleteAttempt(outcome);
+				(void)pipeline.Accept(plan.revision, {});
+			}
+			const std::string stats = "frames=" + std::to_string(frames) + " raster=" + std::to_string(rasterFrames)
+				+ " partial=" + std::to_string(partialFrames) + " idle=" + std::to_string(idleFrames)
+				+ " changed=" + std::to_string(changedFrames) + " lastPresent=" + std::to_string(lastPresentIndex) + " drawnBytes=" + std::to_string(
+					std::count_if(previous.bytes.begin(), previous.bytes.end(), [](BYTE v) { return v != 0; }));
+			// 静止段（前 5 帧之后到动画开始前、点光离开后）不出帧：空闲帧至少覆盖最后 30 帧的大部分。
+			// 静止：点光离开（第 55 帧）后光圈淡出结束即不再出帧，结尾至少 15 帧连续空闲。
+			report.Check(mismatch.empty() && partialFrames >= 10 && changedFrames >= 10 && idleFrames >= 25 && lastPresentIndex <= 94,
+				"surface.minimal-host", mismatch.empty() ? stats : mismatch + " " + stats);
+			report.Check(true, "surface.minimal-host-stats " + stats);
+		}
+
 		void CheckExternalFrames(Report& report)
 		{
 			using Result = Pipeline::FrameResult;
@@ -4914,6 +5052,7 @@ namespace Inkeys::UI::Bar
 					CheckExternalFrames(report);
 					CheckHostedFrameHandoff(report);
 					CheckHostedPartialDamage(report);
+					CheckMinimalUi3Surface(report);
 					CheckWhiteboardStateDeadlines(report);
 					report.Check(I18n::load(1, L"JSON", L"zh-CN"), "whiteboard.pixels.language");
 					for (const int mode : {ThemeModeLight, ThemeModeDark})

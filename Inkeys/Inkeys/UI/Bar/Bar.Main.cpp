@@ -99,11 +99,8 @@ UIRenderingServices MakeMainBarRenderingServices(BarUISetClass* owner)
 bool BarUISetClass::PrepareFrameLighting(double animationDtSeconds, POINT layoutScreenOrigin,
 	const UiFrameLightingInput& input)
 {
-	lightingStateMachine.SetFrameZoom(spec.GetFrameZoom());
-	const bool changed=lightingStateMachine.PrepareFrameLighting(animationDtSeconds,layoutScreenOrigin,input);
-	// 同一帧先推进，再交给绘制器；共享发布仍紧随其后。
-	spec.SetFrameLightingSnapshot(lightingStateMachine.SnapshotFrameLighting(),input.edgeLightingEnabled);
-	return changed;
+	// 光照阶段只有 UI3 一份实现；共享发布仍由调用方紧随其后。
+	return AdvanceSurfaceLighting(lightingStateMachine, spec, animationDtSeconds, layoutScreenOrigin, input);
 }
 
 BarUiMainLightingInput ReadMainBarLightingInput(BarUISetClass* owner)

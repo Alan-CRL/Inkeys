@@ -44,6 +44,7 @@ std::optional<RawCaptureReport> TakeRawCapture() noexcept;
 - 不为诊断增加退出等待；Stop 仅尝试已到期的记录。因此立刻终止进程时，仍处冷却时间内的尾部记录不保证落盘。
 - sink 在调度器内部锁外执行。产品日志桥（`IdtMain.cpp`）把聚合行交给统一日志服务的非阻塞入口 `Inkeys::Log::TryWrite`：拿不到锁或缓冲不足即丢弃并计数，不阻塞渲染；不新增日志线程，不改变统一日志的行格式与溢出策略（见 [errors-logging-and-resources.md](errors-logging-and-resources.md)）。
 - 调试框只有一份描边：Bar、PageControl、Draw3 层块都用 `UI3::StrokeDebugFrames`（红/绿框标本帧损伤，蓝框 `ResolveDebugBoundaryRect` 沿表面边界内缩半像素）。帧画刷缓存按颜色取用时会改写同一支画刷（Bar `GetFrameSolidColorBrush`），必须取一支、画一支，不能先取齐两支再画。帧损伤兜底统一用 `UI3::ResolveFrameDamage`（桌面主栏、PPT 翻页），保活与红框重涂仍由调用方判定。
+- 【2026-12-06，任务 12-06 A】调试覆盖层状态（开关观察、刷新待定、末帧锁存 `DebugFrameSleepLatch`、上一帧框/文字/窗口范围）收进 `UI3::SurfaceDebugOverlay`，由 `SurfaceFramePipeline` 的 `Classify`（开关切换刷新、末帧武装）、`ResolveDebugPresent`（新旧框、文字、开关刷新整窗、防御兜底并入提交范围）与 `Accept`（受理时记范围、关末帧）维护；保活资格、保活像素与绿框重涂判定在 `ResolvePresent`。桌面主栏已迁入；PPT 翻页在任务 12-06 D 迁入前仍持有自己的同名字段。
 - mask 的 hit/miss/create/failure 描述实际查询/创建边界；创建耗时只在 miss 时采样。`slices` 是实际 FillOpacityMask 提交次数（含 exact 烘焙和整图单次绘制），不是 Gaussian 创建数；空片/零透明度跳过不计。
 - exact fallback 原因只用于观察；拆分原因不能改变条件求值结果、缓存预算、失败 latch 或绘制质量。
 

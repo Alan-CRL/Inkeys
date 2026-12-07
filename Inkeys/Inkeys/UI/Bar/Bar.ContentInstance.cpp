@@ -3556,9 +3556,8 @@ namespace Inkeys::UI::Bar
 			lights.colorSourceCarriesHistory = s.panelSandbox.pen == PenToolSelectionEnum::Highlighter;
 			lights.historyResetSourceId = static_cast<int>(PenModeSelectEnum::IdtPenSoftPen);
 		}
-		s.owner.lightingStateMachine.SetFrameZoom(zoom);
-		frame.active |= s.owner.lightingStateMachine.PrepareFrameLighting(dt,{},lights);
-		s.owner.spec.SetFrameLightingSnapshot(s.owner.lightingStateMachine.SnapshotFrameLighting(),inputs.edgeLighting);
+		// 光照阶段与主栏同一份实现（spec 的帧缩放已在上面设为 zoom）。
+		frame.active |= AdvanceSurfaceLighting(s.owner.lightingStateMachine, s.owner.spec, dt, {}, lights);
 		s.initialized = true;
 		if (!frame.active) s.clock.SuspendForIdle(inputs.time);
 		return frame;

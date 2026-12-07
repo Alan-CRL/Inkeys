@@ -17,6 +17,7 @@
 | Input controls | `window_control.cppm`, `window_control.cpp`, `README.md` |
 | UI3 Bar 按钮行为 | `native-desktop/rendering-and-ui.md` 的 “PageControl 与 Bar 按钮单一来源合同”；Main Bar 与跨 HWND PageControl 必须调用同一运行时，独立资源不得复制行为 |
 | UI3 即时内容事务 | `ApplyImmediateContentUpdate` + `UiWordClass::SetStringImmediate`；取消旧关键帧、替换 current/target/pending 和恢复 scale/opacity 必须在同一事务 |
+| UI3 表面帧编排 | `native-desktop/ui3-layers.md` §7「表面封装硬约束」：出帧需求、脏区、受理/重试、休眠、光照、悬停/按压反馈只有 UI3 一份实现；任何宿主（含插件）不得自写或缩水实现 |
 
 ## Existing Helpers to Reuse
 
@@ -44,6 +45,7 @@
 - [ ] 所有 CPU/GPU 镜像已列出并同步。
 - [ ] 没有重新实现现有矩形、操作层或日志帮助函数。
 - [ ] 跨 HWND 复用 UI3 Bar 按钮时，Main Bar 与消费者调用同一 layout/interaction/advance/draw/hit/damage 入口，而不是只共享常量、类型或底层绘图原语。
+- [ ] 新宿主或改动的宿主没有自写出帧需求分类、脏区兜底、悬停对账或光照输入拼装；缺封装时先抽进 UI3 再接入（见 `ui3-layers.md` §7）。
 - [ ] 背景/按钮光强语义与 Immediate/Animated 内容策略没有因共享底层类型而被错误合并。
 - [ ] 抽取没有把语义不同的工具或 presenter 强行合并。
 - [ ] README、架构说明和 Spec 中的稳定规则已同步。

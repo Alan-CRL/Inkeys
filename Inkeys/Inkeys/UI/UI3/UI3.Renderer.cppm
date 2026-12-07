@@ -478,6 +478,11 @@ protected:
 
 };
 
+// 表面光照阶段（唯一实现）：按绘制器的帧缩放推进光照状态机，再把本帧快照交给绘制器。
+// 返回主光或点光本帧是否变化；变化的视觉键由表面帧管线 MarkLighting 登记。
+export bool AdvanceSurfaceLighting(LightingStateMachine& machine, UIRendering& renderer,
+	double animationDtSeconds, POINT layoutScreenOrigin, const UiFrameLightingInput& input);
+
 // 输入几何均为像素；主栏保留每层独立合成，编辑器可对整枚Thumb统一淡出。
 export struct SliderThumbStyle
 {

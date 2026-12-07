@@ -10,6 +10,7 @@
 // 主栏呈现需求、映射提交与失败重试决策。
 export module Inkeys.UI.Bar.PresentDecision;
 import Inkeys.UI.UI3.FramePacing;
+import Inkeys.UI.UI3.SurfaceFrame;
 
 export namespace Inkeys::UI::Bar
 {
@@ -91,12 +92,8 @@ export namespace Inkeys::UI::Bar
 		return Inkeys::UI::UI3::UiIsDeviceLost(hr);
 	}
 
-	struct BarPresentDemand
-	{
-		bool visual = false;
-		bool lighting = false;
-		bool renderOnce = false;
-	};
+	// 出帧需求与完成结果由 UI3 表面帧管线定义；主栏保留原名。
+	using BarPresentDemand = Inkeys::UI::UI3::SurfacePresentDemand;
 
 	enum class BarPresentFailureClass : unsigned char
 	{
@@ -181,125 +178,20 @@ export namespace Inkeys::UI::Bar
 		}
 	};
 
-	enum class BarPresentCompletionKind : unsigned char
+	using BarPresentCompletionKind = Inkeys::UI::UI3::SurfacePresentCompletionKind;
+	using BarPresentCompletion = Inkeys::UI::UI3::SurfacePresentCompletion;
+
+	// 需求累计、整块重试与失败退避的规则在 UI3::SurfacePresentDecision（唯一实现）。
+	// 主栏只把 ULW 四步结果与失败类别换算成 UI3 的提交结果。
+	class BarPresentDecision : public Inkeys::UI::UI3::SurfacePresentDecision
 	{
-		Deferred,
-		Committed,
-		Retry,
-		RecreateTarget,
-	};
-
-	struct BarPresentCompletion
-	{
-		BarPresentCompletionKind kind = BarPresentCompletionKind::Deferred;
-
-		[[nodiscard]] constexpr bool IsCommitted() const noexcept
-		{
-			return kind == BarPresentCompletionKind::Committed;
-		}
-
-		[[nodiscard]] constexpr bool NeedsTargetRecreation() const noexcept
-		{
-			return kind == BarPresentCompletionKind::RecreateTarget;
-		}
-	};
-
-	class BarPresentDecision
-	{
+		using Base = Inkeys::UI::UI3::SurfacePresentDecision;
 	public:
-		constexpr explicit BarPresentDecision(const RECT& initialPresentedBounds = {}) noexcept
-			: lastPresentedBounds(initialPresentedBounds)
-		{
-		}
-
-		constexpr void AddDemand(const BarPresentDemand& demand) noexcept
-		{
-			pendingVisual = pendingVisual || demand.visual;
-			pendingLighting = pendingLighting || demand.lighting;
-			pendingRenderOnce = pendingRenderOnce || demand.renderOnce;
-		}
-
-		[[nodiscard]] constexpr bool ShouldPresent() const noexcept
-		{
-			return pendingVisual || pendingLighting || pendingRenderOnce;
-		}
-
-		[[nodiscard]] constexpr bool NeedsInteractivePass() const noexcept
-		{
-			return pendingVisual || pendingRenderOnce;
-		}
-
-		[[nodiscard]] constexpr bool NeedsFullDirty() const noexcept
-		{
-			return fullDirtyRequired;
-		}
-
-		[[nodiscard]] constexpr RECT LastPresentedBounds() const noexcept
-		{
-			return lastPresentedBounds;
-		}
-
-		[[nodiscard]] constexpr bool HasPendingVisual() const noexcept
-		{
-			return pendingVisual;
-		}
-
-		[[nodiscard]] constexpr bool HasPendingLighting() const noexcept
-		{
-			return pendingLighting;
-		}
-
-		[[nodiscard]] constexpr bool HasPendingRenderOnce() const noexcept
-		{
-			return pendingRenderOnce;
-		}
-
-		[[nodiscard]] constexpr bool CanAttemptPresent(
-			std::uint64_t frameSerial) const noexcept
-		{
-			return activeFailureClass == BarPresentFailureClass::None
-				|| frameSerial >= nextRetryFrame;
-		}
-
-		[[nodiscard]] constexpr bool HasFailureBackoff() const noexcept
-		{
-			return activeFailureClass != BarPresentFailureClass::None;
-		}
+		using Base::Base;
 
 		[[nodiscard]] constexpr BarPresentFailureClass ActiveFailureClass() const noexcept
 		{
-			return activeFailureClass;
-		}
-
-		[[nodiscard]] constexpr unsigned int ConsecutiveFailureCount() const noexcept
-		{
-			return consecutiveFailureCount;
-		}
-
-		[[nodiscard]] constexpr std::uint64_t RetryDelayFrames() const noexcept
-		{
-			return retryDelayFrames;
-		}
-
-		[[nodiscard]] constexpr std::uint64_t NextRetryFrame() const noexcept
-		{
-			return nextRetryFrame;
-		}
-
-		constexpr void ObserveDemandGeneration(
-			std::uint64_t demandGeneration) noexcept
-		{
-			if (HasFailureBackoff()
-				&& demandGeneration != failureDemandGeneration)
-				ResetFailureRecovery();
-		}
-
-		constexpr void ObserveDeviceGeneration(
-			std::uint64_t deviceGeneration) noexcept
-		{
-			if (HasFailureBackoff()
-				&& deviceGeneration != failureDeviceGeneration)
-				ResetFailureRecovery();
+			return static_cast<BarPresentFailureClass>(Base::ActiveFailureClass());
 		}
 
 		constexpr void RecordFailure(BarPresentFailureClass failureClass,
@@ -307,49 +199,8 @@ export namespace Inkeys::UI::Bar
 			std::uint64_t demandGeneration,
 			std::uint64_t frameSerial) noexcept
 		{
-			if (failureClass == BarPresentFailureClass::None)
-			{
-				ResetFailureRecovery();
-				return;
-			}
-
-			const bool sameFailureSeries = activeFailureClass == failureClass
-				&& failureDeviceGeneration == deviceGeneration
-				&& failureDemandGeneration == demandGeneration;
-			if (!sameFailureSeries) consecutiveFailureCount = 0;
-			if (consecutiveFailureCount < MaximumBackoffFailureCount)
-				++consecutiveFailureCount;
-
-			activeFailureClass = failureClass;
-			failureDeviceGeneration = deviceGeneration;
-			failureDemandGeneration = demandGeneration;
-			retryDelayFrames = CalculateRetryDelayFrames(consecutiveFailureCount);
-			const std::uint64_t maximumFrame =
-				(std::numeric_limits<std::uint64_t>::max)();
-			nextRetryFrame = frameSerial > maximumFrame - retryDelayFrames
-				? maximumFrame : frameSerial + retryDelayFrames;
-		}
-
-		constexpr void ResetFailureRecovery() noexcept
-		{
-			activeFailureClass = BarPresentFailureClass::None;
-			failureDeviceGeneration = 0;
-			failureDemandGeneration = 0;
-			consecutiveFailureCount = 0;
-			retryDelayFrames = 0;
-			nextRetryFrame = 0;
-		}
-
-		constexpr void RequireFullDirtyRetry() noexcept
-		{
-			fullDirtyRequired = true;
-		}
-
-		constexpr void RequireVisualRetry() noexcept
-		{
-			// 候选已推进到动画终点时，脏区本身不能唤起下一次呈现。
-			AddDemand({ true, false, false });
-			RequireFullDirtyRetry();
+			Base::RecordFailure(static_cast<std::uint8_t>(failureClass),
+				deviceGeneration, demandGeneration, frameSerial);
 		}
 
 		[[nodiscard]] constexpr BarPresentCompletion CompleteAttempt(
@@ -358,56 +209,13 @@ export namespace Inkeys::UI::Bar
 			std::uint64_t demandGeneration = 0,
 			std::uint64_t frameSerial = 0) noexcept
 		{
-			if (result.lease == BarPresentLeaseOutcome::CosmeticSkipped)
-			{
-				// 装饰帧让出租约只延后提交，不能吞掉最后一次可见状态。
-				return { BarPresentCompletionKind::Deferred };
-			}
-
-			if (!result.IsComplete())
-			{
-				// 任一提交阶段失败都保留请求，并要求下一次覆盖完整目标。
-				fullDirtyRequired = true;
-				RecordFailure(result.GetFailureClass(), deviceGeneration,
-					demandGeneration, frameSerial);
-				return { result.NeedsTargetRecreation()
-					? BarPresentCompletionKind::RecreateTarget
-					: BarPresentCompletionKind::Retry };
-			}
-
-			// pending 与已呈现边界只在完整事务成功后一起推进。
-			ResetFailureRecovery();
-			lastPresentedBounds = result.presentedBounds;
-			pendingVisual = false;
-			pendingLighting = false;
-			pendingRenderOnce = false;
-			fullDirtyRequired = false;
-			return { BarPresentCompletionKind::Committed };
+			Inkeys::UI::UI3::SurfacePresentOutcome outcome;
+			outcome.acquired = result.lease == BarPresentLeaseOutcome::Acquired;
+			outcome.complete = result.IsComplete();
+			outcome.recreateTarget = result.NeedsTargetRecreation();
+			outcome.failureClass = static_cast<std::uint8_t>(result.GetFailureClass());
+			outcome.presentedBounds = result.presentedBounds;
+			return Base::CompleteAttempt(outcome, deviceGeneration, demandGeneration, frameSerial);
 		}
-
-	private:
-		[[nodiscard]] static constexpr std::uint64_t CalculateRetryDelayFrames(
-			unsigned int failureCount) noexcept
-		{
-			if (failureCount == 0) return 0;
-			const unsigned int shift = failureCount > 6 ? 6 : failureCount - 1;
-			const std::uint64_t delay = std::uint64_t{ 1 } << shift;
-			return delay < MaximumRetryDelayFrames
-				? delay : MaximumRetryDelayFrames;
-		}
-
-		static constexpr unsigned int MaximumBackoffFailureCount = 7;
-		static constexpr std::uint64_t MaximumRetryDelayFrames = 60;
-		RECT lastPresentedBounds{};
-		bool pendingVisual = false;
-		bool pendingLighting = false;
-		bool pendingRenderOnce = false;
-		bool fullDirtyRequired = false;
-		BarPresentFailureClass activeFailureClass = BarPresentFailureClass::None;
-		std::uint64_t failureDeviceGeneration = 0;
-		std::uint64_t failureDemandGeneration = 0;
-		unsigned int consecutiveFailureCount = 0;
-		std::uint64_t retryDelayFrames = 0;
-		std::uint64_t nextRetryFrame = 0;
 	};
 }

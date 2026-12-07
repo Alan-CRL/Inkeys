@@ -2180,6 +2180,9 @@
     <ClCompile Include="Inkeys\UI\UI3\UI3.SurfaceCapacity.cppm">
       <Filter>Modules\Inkeys\UI\UI3</Filter>
     </ClCompile>
+    <ClCompile Include="Inkeys\UI\UI3\UI3.SurfaceFrame.cppm">
+      <Filter>Modules\Inkeys\UI\UI3</Filter>
+    </ClCompile>
     <ClCompile Include="Inkeys\UI\UI3\UI3.AnimationRange.cppm">
       <Filter>Modules\Inkeys\UI\UI3</Filter>
     </ClCompile>
