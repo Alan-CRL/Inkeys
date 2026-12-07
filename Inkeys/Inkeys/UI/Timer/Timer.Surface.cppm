@@ -215,8 +215,11 @@ export namespace Inkeys::UI::Timer
 	{
 		if (!swapChain_ || !context_) return false;
 		if (widthPx <= 0 || heightPx <= 0) return false;
+		// 尺寸没变就别白跑一遍 ResizeBuffers；但**target 空着**（上一次 ResizeBuffers 成功、
+		// CreateBitmapFromDxgiSurface 失败）要在这里补建，否则同尺寸帧永远「成功」，
+		// 后面每帧都在没有 target 的上下文上画，画面再也回不来。
 		if (static_cast<UINT>(widthPx) == width_ && static_cast<UINT>(heightPx) == height_)
-			return true;
+			return target_.Get() ? true : CreateTarget();
 		context_->SetTarget(nullptr);
 		target_.Reset();
 		if (FAILED(swapChain_->ResizeBuffers(0, static_cast<UINT>(widthPx),
