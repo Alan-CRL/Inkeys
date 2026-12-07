@@ -284,6 +284,10 @@ namespace Inkeys::UI::Timer::Panel
 	export void Close() noexcept;
 	export [[nodiscard]] bool IsOpen() noexcept;
 	export void Toggle(const HostServices& host) noexcept;
+	// 同进程里换 z 序的窗口收不到 WinEvent（实测：同进程的置顶窗抬到面板上面之后，
+	// 面板 300 ms 都没反应），所以宿主自己动过 z 序就顺手叫一声。
+	// 跨进程那条路仍然靠那两个事件钩子；这里只是补上"同一进程看不见自己"的盲区。
+	export void Raise() noexcept;
 
 	// 响铃：仓库里没有音频设施，先用系统提示音。倒计时归零那一下响一次，
 	// 没人确认就每秒再响一次（模型自己维护 Ringing 状态）。
@@ -1208,5 +1212,10 @@ namespace Inkeys::UI::Timer::Panel
 	{
 		if (g_open) Close();
 		else Open(host);
+	}
+
+	void Raise() noexcept
+	{
+		QueueRaise();
 	}
 }

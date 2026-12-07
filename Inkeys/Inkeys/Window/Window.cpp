@@ -41,6 +41,7 @@ module;
 module Inkeys.Window;
 
 import Inkeys.Display;
+import Inkeys.UI.Timer.Panel;
 
 namespace
 {
@@ -2599,7 +2600,13 @@ namespace Inkeys::Window
 					for (std::size_t j = 4; j < 8; ++j) { if (after->windows[j] == ppt[i-1]) a = j; if (after->windows[j] == ppt[i]) b = j; }
 					ordered = after->Above(a, b);
 				}
-				if (ordered && current()) { ApplyOverlayFullscreen(root); return PlaceSelectionOverlayBelowBar(command); }
+				if (ordered && current())
+				{
+					ApplyOverlayFullscreen(root);
+					// 计时器面板不在这个 band 里，但同进程改 z 序它收不到事件，必须主动叫它抬回来。
+					Inkeys::UI::Timer::Panel::Raise();
+					return PlaceSelectionOverlayBelowBar(command);
+				}
 			}
 			SetLastError(ERROR_GEN_FAILURE);
 			return false;
@@ -4113,6 +4120,7 @@ namespace Inkeys::Window
 						succeeded = SetWindowPos(hwnd, HWND_TOP, 0, 0, 0, 0,
 							SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) != FALSE;
 						if (succeeded) succeeded = SettingAboveDrawpads(hwnd);
+						if (succeeded) Inkeys::UI::Timer::Panel::Raise();
 						if (!succeeded)
 						{
 							error = GetLastError();
@@ -4286,6 +4294,7 @@ namespace Inkeys::Window
 				SetLastError(ERROR_SUCCESS);
 				const bool succeeded = SetWindowPos(hwnd, HWND_TOP, 0, 0, 0, 0,
 					SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER) != FALSE;
+				if (succeeded) Inkeys::UI::Timer::Panel::Raise();
 				DWORD error = succeeded ? ERROR_SUCCESS : GetLastError();
 				if (!succeeded && error == ERROR_SUCCESS) error = ERROR_GEN_FAILURE;
 				ReportCommandResult(command, succeeded, error, hwnd);
