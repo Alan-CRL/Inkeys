@@ -1626,6 +1626,11 @@
         "N": "Débogage du canevas",
         "E": "Affiche sous le canevas la fréquence d'images, la charge matérielle et les informations des points d'entrée, et ajoute un bouton de débogage visuel à la barre principale."
       },
+      "ScrollFollowDebug":
+      {
+        "N": "Diagnostic du suivi du défilement",
+        "E": "Affiche la fenêtre de diagnostic du suivi de l'ajustement de la vue, avec l'image capturée et les décisions par image. Valable pour cette session uniquement ; fermer la fenêtre arrête le diagnostic."
+      },
       "PerformancePreview":
       {
         "N": "Aperçu du tableau de bord des performances",

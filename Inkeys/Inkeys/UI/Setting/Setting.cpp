@@ -41,6 +41,7 @@
 #include "Setting.FrameSubmission.h"
 #include "Setting.PointerInput.h"
 #include "Setting.Scroll.h"
+#include "../ScrollFollowDebug/ScrollFollowDebug.h"
 #include "../../../SuperTop/IdtSuperTop.h"
 #include "../../Helper/Helper.Fatal.h"
 
@@ -1032,6 +1033,8 @@ namespace
 		WriteDdb,
 		SetStartup,
 		StartAutomaticUpdate,
+		// 调试页“滚动跟随诊断窗口”开关：flag 为 true 打开，false 关闭。
+		ScrollFollowDebugWindow,
 	};
 
 	struct SettingBusinessCommand
@@ -1440,6 +1443,12 @@ namespace
 			case SettingBusinessKind::StartAutomaticUpdate:
 				thread(AutomaticUpdate).detach();
 				return true;
+			case SettingBusinessKind::ScrollFollowDebugWindow:
+				// 在业务 worker 上提交给设置线程组执行，避免在设置页绘制帧中途建窗/销毁。
+				if (command.flag)
+					return Inkeys::UI::ScrollFollowDebug::Open(LoadIconW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(IDI_ICON1)));
+				return !Inkeys::UI::ScrollFollowDebug::Handle()
+					|| Inkeys::Window::GetService().Destroy(Inkeys::Window::WindowRole::ScrollFollowDebug);
 			}
 			return false;
 		}
@@ -5655,6 +5664,18 @@ SettingSessionCoroutine RunSettingSession()
 					{
 						// 热生效且不持久化：每次启动都需要重新打开；同步 Draw3 与主栏按钮，不需要重启。
 						SetCanvasDebugEnabled(Experimental.Inkeys3.CanvasDebug);
+					}
+					{
+						// 滚动跟随诊断窗口：状态取自窗口是否存在，用户点窗口关闭后开关随之复位；不保存配置。
+						bool scrollFollowDebugOpen = Inkeys::UI::ScrollFollowDebug::Handle() != nullptr;
+						if (Design::ToggleRow("##debug-scroll-follow-window", IA(I18nKey.SettingsUI.DebugSoftware.ScrollFollowDebug.N).c_str(),
+							IA(I18nKey.SettingsUI.DebugSoftware.ScrollFollowDebug.E).c_str(), "\ue9d9", scrollFollowDebugOpen))
+						{
+							SettingBusinessCommand command;
+							command.kind = SettingBusinessKind::ScrollFollowDebugWindow;
+							command.flag = scrollFollowDebugOpen;
+							QueueBusiness(std::move(command));
+						}
 					}
 					{
 						// 性能看板预览：只替换性能页看板的显示数据，不影响记录与统计；不写配置，重启恢复“默认”。

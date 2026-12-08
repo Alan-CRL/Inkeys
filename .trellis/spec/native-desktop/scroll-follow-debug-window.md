@@ -4,6 +4,8 @@
 
 `--scroll-follow-debug-window` 仅在正常进程启动成功后、StateMonitoring 与 MagnifierThread/Pump 开始前打开一次普通 Win32/GDI 窗口；与 `--scroll-follow-console` / `--scroll-follow-verbose` 独立。关闭后本进程不自动重开，不注册快捷键，不持久化普通用户配置，不改变 ViewAdjust、画布、定格或跟随状态。公开的 Open 仅供启动与现有合同/专用夹具使用。
 
+【用户决定，2026-12-08】设置页“软件调试 → 画布”增加热生效开关“滚动跟随诊断窗口”（`SettingsUI.DebugSoftware.ScrollFollowDebug`）：开关状态每帧取 `ScrollFollowDebug::Handle() != nullptr`，用户点窗口关闭后自动复位；打开/关闭经设置业务队列 `SettingBusinessKind::ScrollFollowDebugWindow` 在业务 worker 上调用 `Open(IDI_ICON1)` / `Window::GetService().Destroy(ScrollFollowDebug)`，由设置线程组执行，不在设置页绘制帧中途建窗。不保存配置，重启后默认关闭；启动参数 `--scroll-follow-debug-window` 保持不变。诊断 Channel 随窗口创建/销毁激活与停用，关闭时无额外采集开销。
+
 新增 `WindowRole::ScrollFollowDebug` 经 Window Service 的设置 owner 线程和命令队列创建/显示/销毁。使用独立的线程路由判断，不扩大 Setting 样式和业务规则；可调整的 TOPMOST 窗口、owner=null，不进入画布 owner 链。WM_CLOSE 销毁角色，不发送进程退出消息；退出统一隐藏/销毁，释放定时器、字体、GDI 和诊断 Channel。
 
 `BuildCurrentFilterList()` 在每次 Source 更新前查询当前有效角色 HWND，加入此角色并保留所有旧排除角色；另读取 `UI::ScrollFollowDebug::ExportPickerHandle() noexcept -> HWND` 返回的当前导出选择器 HWND，沿原 IsWindow/当前进程/非 child/去重校验。选择器由本次导出 STA 通过 IOleWindow 观察，在 Show 返回/取消/清理时归零，Mag 不访问 COM。不缓存过滤列表或旧句柄，不用捕获亲和属性。列表合同通过不等于 Mag 实际像素排除通过，必须用可见窗口覆盖专用内容并核对正式 Mag 返回的底层像素。

@@ -1626,6 +1626,11 @@
         "N": "Debug kanvas",
         "E": "Tampilkan frame rate, beban perangkat keras, dan informasi titik input di bawah kanvas, serta tambahkan tombol debug visual pada bilah utama."
       },
+      "ScrollFollowDebug":
+      {
+        "N": "Diagnostik ikuti gulir",
+        "E": "Menampilkan jendela diagnostik pelacakan sesuaikan tampilan dengan gambar tangkapan dan keputusan per bingkai. Hanya berlaku untuk sesi ini; menutup jendela menghentikan diagnostik."
+      },
       "PerformancePreview":
       {
         "N": "Pratinjau dasbor performa",

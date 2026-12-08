@@ -1626,6 +1626,11 @@
         "N": "Tuval hata ayıklama",
         "E": "Tuvalin altında kare hızını, donanım yükünü ve giriş noktası bilgilerini gösterir; ana çubuğa görsel hata ayıklama düğmesi ekler."
       },
+      "ScrollFollowDebug":
+      {
+        "N": "Kaydırma takibi tanılama",
+        "E": "Görünümü ayarla izleme tanılama penceresini yakalanan görüntü ve kare başına kararlarla gösterir. Yalnızca bu oturum için geçerlidir; pencereyi kapatmak tanılamayı durdurur."
+      },
       "PerformancePreview":
       {
         "N": "Performans panosu önizlemesi",

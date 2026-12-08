@@ -1626,6 +1626,11 @@
         "N": "Debugowanie kanwy",
         "E": "Wyświetla pod kanwą liczbę klatek na sekundę, obciążenie sprzętu i informacje o punktach wejścia oraz dodaje do paska głównego przycisk debugowania wizualnego."
       },
+      "ScrollFollowDebug":
+      {
+        "N": "Diagnostyka śledzenia przewijania",
+        "E": "Pokazuje okno diagnostyki śledzenia dopasowania widoku z przechwyconym obrazem i decyzjami dla każdej klatki. Działa tylko w tej sesji; zamknięcie okna kończy diagnostykę."
+      },
       "PerformancePreview":
       {
         "N": "Podgląd panelu wydajności",

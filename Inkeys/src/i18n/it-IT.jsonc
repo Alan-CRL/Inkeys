@@ -1626,6 +1626,11 @@
         "N": "Debug della tela",
         "E": "Mostra sotto la tela frequenza dei fotogrammi, carico hardware e informazioni sui punti di input, e aggiunge un pulsante di debug visivo alla barra principale."
       },
+      "ScrollFollowDebug":
+      {
+        "N": "Diagnostica dello scorrimento seguito",
+        "E": "Mostra la finestra di diagnostica del tracciamento della regolazione vista, con l'immagine acquisita e le decisioni per fotogramma. Valida solo per questa sessione; chiudendo la finestra la diagnostica si interrompe."
+      },
       "PerformancePreview":
       {
         "N": "Anteprima della dashboard delle prestazioni",

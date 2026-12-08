@@ -1626,6 +1626,11 @@
         "N": "Depuração da tela",
         "E": "Mostra abaixo da tela a taxa de quadros, a carga do hardware e as informações dos pontos de entrada, e adiciona um botão de depuração visual à barra principal."
       },
+      "ScrollFollowDebug":
+      {
+        "N": "Diagnóstico do acompanhamento de rolagem",
+        "E": "Mostra a janela de diagnóstico do rastreamento do ajuste de visão, com a imagem capturada e as decisões por quadro. Vale apenas para esta sessão; fechar a janela interrompe o diagnóstico."
+      },
       "PerformancePreview":
       {
         "N": "Pré-visualização do painel de desempenho",

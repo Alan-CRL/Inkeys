@@ -1626,6 +1626,11 @@
         "N": "Zeichenfläche debuggen",
         "E": "Zeigt unter der Zeichenfläche Bildrate, Hardwarelast und Eingabepunkt-Informationen an und fügt der Hauptleiste eine Schaltfläche für die visuelle Fehlersuche hinzu."
       },
+      "ScrollFollowDebug":
+      {
+        "N": "Diagnose für Scroll-Verfolgung",
+        "E": "Zeigt das Diagnosefenster der Ansichtsanpassung mit Aufnahmebild und Entscheidungen pro Frame. Gilt nur für diese Sitzung; Schließen des Fensters beendet die Diagnose."
+      },
       "PerformancePreview":
       {
         "N": "Vorschau des Leistungs-Dashboards",

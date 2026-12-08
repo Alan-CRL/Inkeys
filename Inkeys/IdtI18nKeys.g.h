@@ -1629,6 +1629,11 @@ inline constexpr struct I18nKeyRoot
                 const char* N = "SettingsUI/DebugSoftware/CanvasDebug/N";
                 const char* E = "SettingsUI/DebugSoftware/CanvasDebug/E";
             } CanvasDebug{};
+            struct Node__SettingsUI__DebugSoftware__ScrollFollowDebug
+            {
+                const char* N = "SettingsUI/DebugSoftware/ScrollFollowDebug/N";
+                const char* E = "SettingsUI/DebugSoftware/ScrollFollowDebug/E";
+            } ScrollFollowDebug{};
             struct Node__SettingsUI__DebugSoftware__PerformancePreview
             {
                 const char* N = "SettingsUI/DebugSoftware/PerformancePreview/N";

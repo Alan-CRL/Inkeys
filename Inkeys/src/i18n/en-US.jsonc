@@ -1626,6 +1626,11 @@
         "N": "Canvas debugging",
         "E": "Show frame rate, hardware load and input point details beneath the canvas, and add a visual debug button to the main bar."
       },
+      "ScrollFollowDebug":
+      {
+        "N": "Scroll follow diagnostics",
+        "E": "Show the view adjustment tracking diagnostics window with the captured image and per-frame decisions. Applies to this session only; closing the window stops diagnostics."
+      },
       "PerformancePreview":
       {
         "N": "Device performance dashboard preview",

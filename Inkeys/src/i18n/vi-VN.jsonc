@@ -1626,6 +1626,11 @@
         "N": "Gỡ lỗi canvas",
         "E": "Hiển thị tốc độ khung hình, tải phần cứng và thông tin điểm nhập bên dưới canvas, đồng thời thêm nút gỡ lỗi trực quan vào thanh chính."
       },
+      "ScrollFollowDebug":
+      {
+        "N": "Chẩn đoán theo dõi cuộn",
+        "E": "Hiển thị cửa sổ chẩn đoán theo dõi của chỉnh khung nhìn, gồm ảnh chụp và quyết định từng khung hình. Chỉ áp dụng cho phiên này; đóng cửa sổ sẽ dừng chẩn đoán."
+      },
       "PerformancePreview":
       {
         "N": "Xem trước bảng hiệu năng",

@@ -1626,6 +1626,11 @@
         "N": "Depanare canvas",
         "E": "Afișează sub canvas rata de cadre, încărcarea hardware și informații despre punctele de intrare și adaugă un buton de depanare vizuală în bara principală."
       },
+      "ScrollFollowDebug":
+      {
+        "N": "Diagnosticare urmărire derulare",
+        "E": "Afișează fereastra de diagnosticare a urmăririi pentru ajustarea vizualizării, cu imaginea capturată și deciziile pe cadru. Se aplică doar în această sesiune; închiderea ferestrei oprește diagnosticarea."
+      },
       "PerformancePreview":
       {
         "N": "Previzualizare tablou de bord performanță",
