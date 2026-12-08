@@ -1,7 +1,16 @@
 ﻿module;
 
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+
+#include "Draw3.HighlighterNib.h"
+#include "Draw3.SpeedEraser.h"
+
 #include <algorithm>
+#include <atomic>
 #include <cmath>
+#include <compare>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -9,22 +18,58 @@
 #include <span>
 #include <utility>
 #include <vector>
+#include <windows.h>
+#include "../../../../inkStrokeModelerTest/draw3/shape_core.h"
 
 module Inkeys.Drawing.Draw3.ink_history;
+
+import Inkeys.Drawing.Draw3.ink_document;
+import Inkeys.Drawing.Draw3.dirty_region;
 
 namespace Inkeys::Drawing::Draw3
 {
 	namespace
 	{
 		constexpr double kFootprintAaPadding = 2.0;
-		constexpr double kHighlighterHalfWidth = 1.25;
-		constexpr double kHighlighterHalfHeight = 25.0;
 
 		struct PointD
 		{
 			double x = 0.0;
 			double y = 0.0;
 		};
+
+		double RoundDotExtension(float radius) noexcept
+		{
+			// 与 DrawStrokeOrDot 的单点胶囊右伸量一致。
+			return (std::max)(0.25f, radius * 0.05f);
+		}
+
+		template<typename Visit>
+		bool VisitHighlighterFootprintSweeps(std::span<const StoredInkPoint> points, Visit&& visit)
+		{
+			const auto sweep = [&](const StoredInkPoint& first, const StoredInkPoint& second)
+			{
+				// 绘制取两端半尺寸的平均，足迹取最大值，覆盖整段扫掠。
+				const auto half = HighlighterNib::ResolveHalfSize((std::max)(first.width, second.width) * 0.5f);
+				return visit(PointD{ first.x, first.y }, PointD{ second.x, second.y },
+					PointD{ half.x + kFootprintAaPadding, half.y + kFootprintAaPadding });
+			};
+			if (points.size() == 1) return sweep(points.front(), points.front());
+
+			size_t retained = 0;
+			for (size_t index = 1; index < points.size(); ++index)
+			{
+				const auto& current = points[index];
+				if (!sweep(points[index - 1], current)) return false;
+				const auto& previous = points[retained];
+				if (HighlighterNib::IsDuplicate(current.x - previous.x, current.y - previous.y))
+					continue;
+				// 几何会跨过近重合点，补上它所使用的扫掠段。
+				if (retained != index - 1 && !sweep(previous, current)) return false;
+				retained = index;
+			}
+			return true;
+		}
 
 		struct RectD
 		{
@@ -232,14 +277,10 @@ namespace Inkeys::Drawing::Draw3
 			const double xRadiusValue = std::ceil(expandX / tileSize) + 1.0;
 			const double yRadiusValue = std::ceil(expandY / tileSize) + 1.0;
 			if (!std::isfinite(xRadiusValue) || !std::isfinite(yRadiusValue)) return false;
-			const int64_t visibleColumns =
-				static_cast<int64_t>(visibleTiles.lastX) - visibleTiles.firstX + 1;
-			const int64_t visibleRows =
-				static_cast<int64_t>(visibleTiles.lastY) - visibleTiles.firstY + 1;
-			const int64_t xRadius = static_cast<int64_t>((std::min)(
-				xRadiusValue, static_cast<double>(visibleColumns)));
-			const int64_t yRadius = static_cast<int64_t>((std::min)(
-				yRadiusValue, static_cast<double>(visibleRows)));
+			// 中心可能在可见区外，按瓦片坐标的最大间距截断，避免漏掉伸进可见区的宽笔迹。
+			constexpr double kMaxTileDistance = (std::numeric_limits<uint32_t>::max)();
+			const int64_t xRadius = static_cast<int64_t>((std::min)(xRadiusValue, kMaxTileDistance));
+			const int64_t yRadius = static_cast<int64_t>((std::min)(yRadiusValue, kMaxTileDistance));
 			const int64_t firstY = (std::max)(static_cast<int64_t>(visibleTiles.firstY),
 				static_cast<int64_t>(centerY) - yRadius);
 			const int64_t lastY = (std::min)(static_cast<int64_t>(visibleTiles.lastY),
@@ -329,14 +370,10 @@ namespace Inkeys::Drawing::Draw3
 			const double xRadiusValue = std::ceil(expandX / tileSize) + 1.0;
 			const double yRadiusValue = std::ceil(expandY / tileSize) + 1.0;
 			if (!std::isfinite(xRadiusValue) || !std::isfinite(yRadiusValue)) return false;
-			const int64_t visibleColumns =
-				static_cast<int64_t>(visibleTiles.lastX) - visibleTiles.firstX + 1;
-			const int64_t visibleRows =
-				static_cast<int64_t>(visibleTiles.lastY) - visibleTiles.firstY + 1;
-			const int64_t xRadius = static_cast<int64_t>((std::min)(
-				xRadiusValue, static_cast<double>(visibleColumns)));
-			const int64_t yRadius = static_cast<int64_t>((std::min)(
-				yRadiusValue, static_cast<double>(visibleRows)));
+			// 中心可能在可见区外，按瓦片坐标的最大间距截断，避免漏掉伸进可见区的宽笔迹。
+			constexpr double kMaxTileDistance = (std::numeric_limits<uint32_t>::max)();
+			const int64_t xRadius = static_cast<int64_t>((std::min)(xRadiusValue, kMaxTileDistance));
+			const int64_t yRadius = static_cast<int64_t>((std::min)(yRadiusValue, kMaxTileDistance));
 
 			for (uint64_t step = 0; step <= stepEstimate + 1; ++step)
 			{
@@ -417,6 +454,34 @@ namespace Inkeys::Drawing::Draw3
 			std::vector<SignedTileCoordinate> result;
 			const std::span<const StoredInkPoint> points = stroke.Points();
 			const StoredInkType inkType = stroke.Style().inkType;
+			if (inkType == StoredInkType::Shape)
+			{
+				const auto* geometry = stroke.ShapeGeometry();
+				if (!geometry) return std::nullopt;
+				// 辅助虚线按实线保守覆盖，辅助点使用填充边界；不改变本体命中几何。
+				draw3::shapes::GeometryResult auxiliary;
+				if (!stroke.Shape() || !draw3::shapes::BuildAuxiliaryGeometry(*stroke.Shape(),auxiliary)) return std::nullopt;
+				const auto addParts = [&](const auto& parts) -> bool
+				{
+					for (const auto& part : parts)
+					{
+						if (part.style.fill && part.bounds.valid && !AddRectangleTiles(
+							{part.bounds.left, part.bounds.top, part.bounds.right, part.bounds.bottom},
+							tileSize, visible, result)) return false;
+						if (!part.style.stroke) continue;
+						const double padding = part.style.width * 0.5 + kFootprintAaPadding;
+						for (const auto& path : part.paths)
+							for (size_t i = 1; i < path.points.size(); ++i)
+								if (!AddSegmentTiles({path.points[i-1].x, path.points[i-1].y},
+									{path.points[i].x, path.points[i].y}, padding, padding,
+									tileSize, visible, visibleTiles, result)) return false;
+					}
+					return true;
+				};
+				if (!addParts(geometry->parts) || !addParts(auxiliary.parts)) return std::nullopt;
+				NormalizeTiles(result);
+				return result;
+			}
 			if (IsStoredShapeType(inkType))
 			{
 				const PointD first{ points[0].x, points[0].y };
@@ -466,19 +531,36 @@ namespace Inkeys::Drawing::Draw3
 				NormalizeTiles(result);
 				return result;
 			}
-			const bool highlighter = stroke.Style().inkType == StoredInkType::Highlighter;
+			if (inkType == StoredInkType::Highlighter)
+			{
+				if (!VisitHighlighterFootprintSweeps(points, [&](PointD first, PointD second, PointD expansion)
+				{
+					if (first.x == second.x && first.y == second.y)
+						return AddPointTiles(first, expansion.x, expansion.y,
+							tileSize, visible, visibleTiles, result);
+					return AddSegmentTiles(first, second, expansion.x, expansion.y,
+						tileSize, visible, visibleTiles, result);
+				})) return std::nullopt;
+				NormalizeTiles(result);
+				return result;
+			}
+			const bool rectangularEraser =
+				inkType == StoredInkType::Eraser && stroke.Style().eraserShape != EraserShape::Circle;
 			const auto expansionForPoint = [&](const StoredInkPoint& point)
 			{
-				if (highlighter)
-					return PointD{ kHighlighterHalfWidth + kFootprintAaPadding,
-						kHighlighterHalfHeight + kFootprintAaPadding };
+				if (rectangularEraser)
+				{
+					const auto half = ResolveEraserHalfSize(stroke.Style().eraserShape, point.width * 0.5f);
+					return PointD{ double(half.x) + kFootprintAaPadding, double(half.y) + kFootprintAaPadding };
+				}
 				const double radius = static_cast<double>(point.width) * 0.5 + kFootprintAaPadding;
 				return PointD{ radius, radius };
 			};
 
 			if (points.size() == 1)
 			{
-				const PointD expansion = expansionForPoint(points.front());
+				PointD expansion = expansionForPoint(points.front());
+				if (!rectangularEraser) expansion.x += RoundDotExtension(points.front().width * 0.5f);
 				if (!AddPointTiles({ points.front().x, points.front().y },
 					expansion.x, expansion.y, tileSize, visible, visibleTiles, result))
 					return std::nullopt;
@@ -521,6 +603,13 @@ namespace Inkeys::Drawing::Draw3
 
 		std::optional<InkPixelBounds> ComputeStrokeBounds(const InkStroke& stroke) noexcept
 		{
+			if (stroke.Style().inkType == StoredInkType::Shape)
+			{
+				const auto* geometry = stroke.ShapeGeometry();
+				if (!geometry || !geometry->bounds.valid) return std::nullopt;
+				const auto& bounds = geometry->bounds;
+				return InkPixelBounds{bounds.left, bounds.top, bounds.right, bounds.bottom};
+			}
 			const std::span<const StoredInkPoint> points = stroke.Points();
 			if (!stroke.IsValid() || points.empty()) return std::nullopt;
 			if (IsStoredShapeType(stroke.Style().inkType))
@@ -550,18 +639,39 @@ namespace Inkeys::Drawing::Draw3
 			double top = (std::numeric_limits<double>::infinity)();
 			double right = -(std::numeric_limits<double>::infinity)();
 			double bottom = -(std::numeric_limits<double>::infinity)();
-			const bool highlighter = stroke.Style().inkType == StoredInkType::Highlighter;
-			for (const StoredInkPoint& point : points)
+			const auto includePoint = [&](PointD point, PointD expansion)
 			{
-				const double expandX = highlighter
-					? kHighlighterHalfWidth + kFootprintAaPadding
-					: static_cast<double>(point.width) * 0.5 + kFootprintAaPadding;
-				const double expandY = highlighter
-					? kHighlighterHalfHeight + kFootprintAaPadding : expandX;
-				left = (std::min)(left, static_cast<double>(point.x) - expandX);
-				top = (std::min)(top, static_cast<double>(point.y) - expandY);
-				right = (std::max)(right, static_cast<double>(point.x) + expandX);
-				bottom = (std::max)(bottom, static_cast<double>(point.y) + expandY);
+				left = (std::min)(left, point.x - expansion.x);
+				top = (std::min)(top, point.y - expansion.y);
+				right = (std::max)(right, point.x + expansion.x);
+				bottom = (std::max)(bottom, point.y + expansion.y);
+			};
+			if (stroke.Style().inkType == StoredInkType::Highlighter)
+			{
+				VisitHighlighterFootprintSweeps(points, [&](PointD first, PointD second, PointD expansion)
+				{
+					includePoint(first, expansion);
+					includePoint(second, expansion);
+					return true;
+				});
+			}
+			else
+			{
+				const bool rectangularEraser = stroke.Style().inkType == StoredInkType::Eraser &&
+					stroke.Style().eraserShape != EraserShape::Circle;
+				for (const StoredInkPoint& point : points)
+				{
+					const double radius = static_cast<double>(point.width) * 0.5 + kFootprintAaPadding;
+					PointD expansion{ radius, radius };
+					if (rectangularEraser)
+					{
+						const auto half = ResolveEraserHalfSize(stroke.Style().eraserShape, point.width * 0.5f);
+						expansion = { half.x + kFootprintAaPadding, half.y + kFootprintAaPadding };
+					}
+					else if (points.size() == 1)
+						expansion.x += RoundDotExtension(point.width * 0.5f);
+					includePoint({ point.x, point.y }, expansion);
+				}
 			}
 			const double floatMaximum = (std::numeric_limits<float>::max)();
 			if (!std::isfinite(left) || !std::isfinite(top) ||
@@ -585,6 +695,7 @@ namespace Inkeys::Drawing::Draw3
 	{
 		if (!stroke.IsValid()) return std::nullopt;
 		std::optional<InkPixelBounds> pixelBounds = ComputeStrokeBounds(stroke);
+		const bool boundsLimitedToViewport = !pixelBounds;
 		if (!pixelBounds)
 		{
 			if (!visibleBounds || !IsValidBounds(*visibleBounds)) return std::nullopt;
@@ -604,10 +715,75 @@ namespace Inkeys::Drawing::Draw3
 			compositionTiles = BuildAllVisibleTiles(kCompositionTileSize, clippedBounds);
 		if (!undoTiles || !compositionTiles) return std::nullopt;
 		StrokeTileFootprint result;
+		result.boundsLimitedToViewport = boundsLimitedToViewport;
 		result.pixelBounds = *pixelBounds;
 		result.undoTiles = std::move(*undoTiles);
 		result.compositionTiles = std::move(*compositionTiles);
 		return result;
+	}
+
+	DirtyRegion BuildStrokeScreenRegion(std::span<const SignedTileCoordinate> undoTiles,
+		const InkViewport& viewport, int canvasWidth, int canvasHeight)
+	{
+		DirtyRegion region;
+		if (undoTiles.empty() || canvasWidth <= 0 || canvasHeight <= 0 || viewport.scale != 1.0f ||
+			!std::isfinite(viewport.x) || !std::isfinite(viewport.y)) return region;
+
+		std::vector<SignedTileCoordinate> tiles(undoTiles.begin(), undoTiles.end());
+		std::sort(tiles.begin(), tiles.end(), [](SignedTileCoordinate a, SignedTileCoordinate b)
+		{
+			return a.y != b.y ? a.y < b.y : a.x < b.x;
+		});
+		tiles.erase(std::unique(tiles.begin(), tiles.end()), tiles.end());
+
+		struct RowRun
+		{
+			int64_t left;
+			int64_t right;
+			int64_t row;
+
+			auto operator<=>(const RowRun&) const = default;
+		};
+		std::vector<RowRun> runs;
+		for (const SignedTileCoordinate tile : tiles)
+		{
+			if (!runs.empty() && runs.back().row == tile.y && runs.back().right == tile.x)
+				++runs.back().right;
+			else
+				runs.push_back({ tile.x, int64_t{ tile.x } + 1, tile.y });
+		}
+		// 相同横向范围排在一起，才能逐段合并连续的行。
+		std::sort(runs.begin(), runs.end());
+
+		// 瓦片边界是整数。先取整原点等价于平移后向外取整，且不会在相减时丢失极小的小数偏移。
+		const double leftOrigin = std::ceil(static_cast<double>(viewport.x));
+		const double topOrigin = std::ceil(static_cast<double>(viewport.y));
+		const double rightOrigin = std::floor(static_cast<double>(viewport.x));
+		const double bottomOrigin = std::floor(static_cast<double>(viewport.y));
+		const auto screenEdge = [](int64_t edge, double origin, int limit)
+		{
+			const double mapped = static_cast<double>(edge * kUndoTileSize) - origin;
+			return static_cast<LONG>(std::clamp(mapped, 0.0, static_cast<double>(limit)));
+		};
+
+		for (size_t i = 0; i < runs.size();)
+		{
+			const RowRun first = runs[i++];
+			int64_t bottom = first.row + 1;
+			while (i < runs.size() && runs[i].left == first.left &&
+				runs[i].right == first.right && runs[i].row == bottom)
+			{
+				++i;
+				++bottom;
+			}
+			region.Add(RECT{
+				screenEdge(first.left, leftOrigin, canvasWidth),
+				screenEdge(first.row, topOrigin, canvasHeight),
+				screenEdge(first.right, rightOrigin, canvasWidth),
+				screenEdge(bottom, bottomOrigin, canvasHeight)
+			});
+		}
+		return region;
 	}
 
 	std::optional<size_t> CountTilesCoveringPixelBounds(
@@ -631,6 +807,20 @@ namespace Inkeys::Drawing::Draw3
 		return columns * rows;
 	}
 
+	namespace
+	{
+		// 合成树 tile generation 的进程级单调时钟（C2a S0）：任何树、任何候选副本、同 GUID 重建的新树
+		// 发出的 generation 都不重复，合成缓存键因此不会命中旧内容；候选回滚后也不会复用已发出的值。
+		std::atomic<uint64_t> globalTileGenerationClock = 0;
+		// 历史内容戳的进程级单调时钟：任意内容变化都取新值，副本在分叉前共享同一戳。
+		std::atomic<uint64_t> globalContentStampClock = 0;
+
+		uint64_t NextContentStamp() noexcept
+		{
+			return globalContentStampClock.fetch_add(1, std::memory_order_relaxed) + 1;
+		}
+	}
+
 	void CompositionRangeTree::InvalidateTiles(size_t itemIndex,
 		std::span<const SignedTileCoordinate> tiles)
 	{
@@ -644,13 +834,8 @@ namespace Inkeys::Drawing::Draw3
 			{
 				const CompositionNodeId node{
 					block & ~(blockCount - 1), blockCount };
-				if (generationClock_ == (std::numeric_limits<uint64_t>::max)())
-				{
-					generationClock_ = 0;
-					for (auto& entry : tileGenerations_)
-						entry.second = ++generationClock_;
-				}
-				const uint64_t generation = ++generationClock_;
+				const uint64_t generation =
+					globalTileGenerationClock.fetch_add(1, std::memory_order_relaxed) + 1;
 				tileGenerations_.insert_or_assign({ node, tile }, generation);
 				if (blockCount == rootCapacity) break;
 				blockCount *= 2;
@@ -687,13 +872,14 @@ namespace Inkeys::Drawing::Draw3
 		if (id.index >= items_.size() || items_[id.index].id != id) return false;
 		TreeItem& item = items_[id.index];
 		if (item.visible == visible) return true;
+		// generation 写入可能分配内存，先完成它再发布可见性。
+		InvalidateTiles(id.index, item.tiles);
 		if (item.barrier)
 		{
 			if (visible) ++visibleBarrierCount_;
 			else --visibleBarrierCount_;
 		}
 		item.visible = visible;
-		InvalidateTiles(id.index, item.tiles);
 		return true;
 	}
 
@@ -915,6 +1101,7 @@ namespace Inkeys::Drawing::Draw3
 		state.renderOnlyWhenLatest = renderOnlyWhenLatest;
 		state.visible = true;
 		state.compositionBarrier = !affineOperator;
+		state.boundsLimitedToViewport = footprint.boundsLimitedToViewport;
 		state.pixelBounds = footprint.pixelBounds;
 		state.undoTiles = std::move(footprint.undoTiles);
 		state.compositionTiles = std::move(footprint.compositionTiles);
@@ -928,6 +1115,7 @@ namespace Inkeys::Drawing::Draw3
 		}
 		const RenderItemId result = items_.back().id;
 		AddVisibleCompositionTiles(items_.back().compositionTiles);
+		IndexItem(result.index);
 		if (renderOnlyWhenLatest) ++conditionalItemCount_;
 		else SetTrailingConditionalVisibility(previousActiveIndex, false);
 		lastVisibleIndex_ = result.index;
@@ -936,6 +1124,7 @@ namespace Inkeys::Drawing::Draw3
 			nextItemGeneration_ = 0;
 		else ++nextItemGeneration_;
 		if (revision_ != (std::numeric_limits<uint64_t>::max)()) ++revision_;
+		contentStamp_ = NextContentStamp();
 		return result;
 	}
 
@@ -958,25 +1147,43 @@ namespace Inkeys::Drawing::Draw3
 		RenderItemState* item = FindMutable(expected);
 		if (!item || !item->active) return false;
 		const std::optional<uint32_t> previousActiveIndex = item->previousVisibleIndex;
-		// redo push 可能分配；先完成它，失败时不得提前推进 active 游标。
+		// 先为 redo 入栈；分配失败时，撤回事务仍能按原可见性回滚 L2，且不得提前推进 active 游标。
 		redoItems_.push_back(expected);
-		if (!SetEffectiveVisibility(*item, false))
+		bool updated;
+		try { updated = SetEffectiveVisibility(*item, false); }
+		catch (...)
+		{
+			redoItems_.pop_back();
+			throw;
+		}
+		if (!updated)
 		{
 			redoItems_.pop_back();
 			return false;
 		}
-		if (!item->renderOnlyWhenLatest &&
-			!SetTrailingConditionalVisibility(previousActiveIndex, true))
+		// 撤回非条件项会让前方末尾条件组恢复显示；失败或异常时整体回到撤回前状态。
+		const auto rollback = [&]()
 		{
-			// 条件组可能已更新一部分；按旧状态整体隐藏后再恢复目标项。
 			(void)SetTrailingConditionalVisibility(previousActiveIndex, false);
 			(void)SetEffectiveVisibility(*item, true);
 			redoItems_.pop_back();
+		};
+		bool restored;
+		try { restored = item->renderOnlyWhenLatest || SetTrailingConditionalVisibility(previousActiveIndex, true); }
+		catch (...)
+		{
+			rollback();
+			throw;
+		}
+		if (!restored)
+		{
+			rollback();
 			return false;
 		}
 		item->active = false;
 		lastVisibleIndex_ = previousActiveIndex;
 		if (revision_ != (std::numeric_limits<uint64_t>::max)()) ++revision_;
+		contentStamp_ = NextContentStamp();
 		return true;
 	}
 
@@ -1012,6 +1219,7 @@ namespace Inkeys::Drawing::Draw3
 		lastVisibleIndex_ = expected.index;
 		redoItems_.pop_back();
 		if (revision_ != (std::numeric_limits<uint64_t>::max)()) ++revision_;
+		contentStamp_ = NextContentStamp();
 		return true;
 	}
 
@@ -1098,6 +1306,7 @@ namespace Inkeys::Drawing::Draw3
 			return false;
 		}
 		if (revision_ != (std::numeric_limits<uint64_t>::max)()) ++revision_;
+		contentStamp_ = NextContentStamp();
 		return true;
 	}
 
@@ -1122,6 +1331,7 @@ namespace Inkeys::Drawing::Draw3
 		}
 		conditionalItemCount_ -= cleared.size();
 		if (revision_ != (std::numeric_limits<uint64_t>::max)()) ++revision_;
+		contentStamp_ = NextContentStamp();
 		return cleared;
 	}
 
@@ -1158,6 +1368,7 @@ namespace Inkeys::Drawing::Draw3
 				if (!compositionTree_.SetItemVisibility(item.id, false)) return false;
 				RemoveVisibleCompositionTiles(item.compositionTiles);
 				item.visible = false;
+				item.active = false;
 			}
 			else lastVisibleIndex_ = static_cast<uint32_t>(index);
 		}
@@ -1170,6 +1381,7 @@ namespace Inkeys::Drawing::Draw3
 		}
 		for (auto index : redo) redoItems_.push_back(items_[index].id);
 		++revision_;
+		contentStamp_ = NextContentStamp();
 		return true;
 	}
 
@@ -1193,12 +1405,16 @@ namespace Inkeys::Drawing::Draw3
 			RemoveVisibleCompositionTiles(previousTiles);
 			AddVisibleCompositionTiles(footprint.compositionTiles);
 		}
+		UnindexItem(id.index);
+		item->boundsLimitedToViewport = footprint.boundsLimitedToViewport;
 		item->pixelBounds = footprint.pixelBounds;
 		item->undoTiles = std::move(footprint.undoTiles);
 		item->compositionTiles = std::move(footprint.compositionTiles);
+		IndexItem(id.index);
 		if (item->contentGeneration != (std::numeric_limits<uint64_t>::max)())
 			++item->contentGeneration;
 		if (revision_ != (std::numeric_limits<uint64_t>::max)()) ++revision_;
+		contentStamp_ = NextContentStamp();
 		return true;
 	}
 
@@ -1211,6 +1427,7 @@ namespace Inkeys::Drawing::Draw3
 		if (item->contentGeneration != (std::numeric_limits<uint64_t>::max)())
 			++item->contentGeneration;
 		if (revision_ != (std::numeric_limits<uint64_t>::max)()) ++revision_;
+		contentStamp_ = NextContentStamp();
 		return true;
 	}
 
@@ -1224,6 +1441,34 @@ namespace Inkeys::Drawing::Draw3
 	{
 		if (id.index >= items_.size() || items_[id.index].id != id) return nullptr;
 		return &items_[id.index];
+	}
+
+	std::optional<InkPixelBounds> CanvasRuntimeHistory::VisibleContentBounds(InkPixelBounds region) const noexcept
+	{
+		if (!IsValidBounds(region)) return std::nullopt;
+		std::optional<InkPixelBounds> bounds;
+		for (const auto& item : items_)
+		{
+			if (!item.visible) continue;
+			// 极端坐标只留下旧视口的范围，平移后保守覆盖整个查询区域。
+			if (item.boundsLimitedToViewport) return region;
+			// 逐项裁剪，避免视口两侧均不可见的笔迹合并后横跨视口。
+			const InkPixelBounds itemBounds{
+				(std::max)(region.left, item.pixelBounds.left),
+				(std::max)(region.top, item.pixelBounds.top),
+				(std::min)(region.right, item.pixelBounds.right),
+				(std::min)(region.bottom, item.pixelBounds.bottom) };
+			if (itemBounds.left >= itemBounds.right || itemBounds.top >= itemBounds.bottom) continue;
+			if (!bounds) bounds = itemBounds;
+			else
+			{
+				bounds->left = (std::min)(bounds->left, itemBounds.left);
+				bounds->top = (std::min)(bounds->top, itemBounds.top);
+				bounds->right = (std::max)(bounds->right, itemBounds.right);
+				bounds->bottom = (std::max)(bounds->bottom, itemBounds.bottom);
+			}
+		}
+		return bounds;
 	}
 
 	std::span<const RenderItemState> CanvasRuntimeHistory::Items() const noexcept
@@ -1275,9 +1520,144 @@ namespace Inkeys::Drawing::Draw3
 		return revision_;
 	}
 
+	uint64_t CanvasRuntimeHistory::ContentStamp() const noexcept
+	{
+		return contentStamp_;
+	}
+
+	void CanvasRuntimeHistory::IndexItem(uint32_t index)
+	{
+		const RenderItemState& item = items_[index];
+		// 极端坐标的足迹只覆盖当时视口，不能代表真实范围，改为总是候选。
+		if (item.boundsLimitedToViewport)
+		{
+			unboundedItems_.insert(std::lower_bound(
+				unboundedItems_.begin(), unboundedItems_.end(), index), index);
+			return;
+		}
+		for (SignedTileCoordinate tile : item.compositionTiles)
+		{
+			std::vector<uint32_t>& entries = spatialIndex_[tile];
+			// 追加时索引最大，直接放末尾；改几何时按层序插入。
+			if (entries.empty() || entries.back() < index) entries.push_back(index);
+			else entries.insert(std::lower_bound(entries.begin(), entries.end(), index), index);
+		}
+	}
+
+	void CanvasRuntimeHistory::UnindexItem(uint32_t index)
+	{
+		const RenderItemState& item = items_[index];
+		if (item.boundsLimitedToViewport)
+		{
+			const auto found = std::lower_bound(unboundedItems_.begin(), unboundedItems_.end(), index);
+			if (found != unboundedItems_.end() && *found == index) unboundedItems_.erase(found);
+			return;
+		}
+		for (SignedTileCoordinate tile : item.compositionTiles)
+		{
+			const auto entry = spatialIndex_.find(tile);
+			if (entry == spatialIndex_.end()) continue;
+			const auto found = std::lower_bound(entry->second.begin(), entry->second.end(), index);
+			if (found != entry->second.end() && *found == index) entry->second.erase(found);
+			if (entry->second.empty()) spatialIndex_.erase(entry);
+		}
+	}
+
+	std::vector<RenderItemId> CanvasRuntimeHistory::QueryItems(InkPixelBounds region,
+		SpatialQueryVisibility visibility) const
+	{
+		std::vector<RenderItemId> result;
+		TileRange range;
+		if (!TryMakeTileRange(region, kCompositionTileSize, range)) return result;
+		std::vector<uint32_t> candidates(unboundedItems_.begin(), unboundedItems_.end());
+		const auto begin = spatialIndex_.lower_bound({
+			range.firstX, (std::numeric_limits<int32_t>::min)() });
+		for (auto iterator = begin; iterator != spatialIndex_.end() &&
+			iterator->first.x <= range.lastX; ++iterator)
+		{
+			if (iterator->first.y < range.firstY || iterator->first.y > range.lastY) continue;
+			candidates.insert(candidates.end(), iterator->second.begin(), iterator->second.end());
+		}
+		std::sort(candidates.begin(), candidates.end());
+		candidates.erase(std::unique(candidates.begin(), candidates.end()), candidates.end());
+		result.reserve(candidates.size());
+		for (uint32_t index : candidates)
+		{
+			const RenderItemState& item = items_[index];
+			if (visibility == SpatialQueryVisibility::VisibleOnly && !item.visible) continue;
+			// All 只附带待重做项；被新追加丢弃的 redo 分支不再出现（C2a 审查第 8 条）。
+			// 条件隐藏的原稿仍 active，撤回其后的修正结果即可重新显示，因此同样保留。
+			if (!item.active && std::find(redoItems_.begin(), redoItems_.end(), item.id) == redoItems_.end()) continue;
+			result.push_back(item.id);
+		}
+		return result;
+	}
+
 	const CompositionRangeTree& CanvasRuntimeHistory::CompositionTree() const noexcept
 	{
 		return compositionTree_;
+	}
+
+	std::optional<RECT> IntegerRasterViewport(
+		const InkViewport& viewport, int width, int height) noexcept
+	{
+		if (!IsValidViewport(viewport) || width <= 0 || height <= 0 ||
+			std::trunc(viewport.x) != viewport.x || std::trunc(viewport.y) != viewport.y)
+			return std::nullopt;
+		const LONG left = static_cast<LONG>(viewport.x);
+		const LONG top = static_cast<LONG>(viewport.y);
+		const int64_t right = static_cast<int64_t>(left) + width;
+		const int64_t bottom = static_cast<int64_t>(top) + height;
+		if (right > (std::numeric_limits<LONG>::max)() || bottom > (std::numeric_limits<LONG>::max)())
+			return std::nullopt;
+		return RECT{ left, top, static_cast<LONG>(right), static_cast<LONG>(bottom) };
+	}
+
+	std::optional<RasterCacheBounds> ComputeRasterCacheBounds(const InkViewport& viewport, int width, int height,
+		std::optional<RasterResidencyMargins> margins) noexcept
+	{
+		const auto rect = IntegerRasterViewport(viewport, width, height);
+		if (!rect) return std::nullopt;
+		auto margin = margins.value_or(RasterResidencyMargins{ width / 4, width / 4, height / 4, height / 4 });
+		// 界限约束的是原点；右、下边缘仍须覆盖从极限原点展开的整个视口。
+		constexpr LONG limit = static_cast<LONG>(kInkCanvasViewportLimitDip);
+		margin.marginLeft = (std::min)(margin.marginLeft, static_cast<int>(rect->left + limit));
+		margin.marginRight = (std::min)(margin.marginRight, static_cast<int>(limit - rect->left));
+		margin.marginTop = (std::min)(margin.marginTop, static_cast<int>(rect->top + limit));
+		margin.marginBottom = (std::min)(margin.marginBottom, static_cast<int>(limit - rect->top));
+		const auto expand = [](LONG edge, int pixels, int direction)
+		{
+			return static_cast<LONG>(std::clamp(static_cast<int64_t>(edge) +
+				static_cast<int64_t>((std::max)(pixels, 0)) * direction,
+				static_cast<int64_t>((std::numeric_limits<LONG>::min)()),
+				static_cast<int64_t>((std::numeric_limits<LONG>::max)())));
+		};
+		// 当前直接比较设备栅格瓦片。未来的世界索引查询在这里得到设备范围后再反投影。
+		return RasterCacheBounds{ *rect, { expand(rect->left, margin.marginLeft, -1),
+			expand(rect->top, margin.marginTop, -1), expand(rect->right, margin.marginRight, 1),
+			expand(rect->bottom, margin.marginBottom, 1) } };
+	}
+
+	bool RasterTileIntersects(SignedTileCoordinate tile, uint32_t tileSize, const RECT& rect) noexcept
+	{
+		const int64_t left = static_cast<int64_t>(tile.x) * tileSize;
+		const int64_t top = static_cast<int64_t>(tile.y) * tileSize;
+		return left < rect.right && left + tileSize > rect.left &&
+			top < rect.bottom && top + tileSize > rect.top;
+	}
+
+	bool RasterCacheBounds::ContainsTile(SignedTileCoordinate tile, uint32_t tileSize) const noexcept
+	{
+		return RasterTileIntersects(tile, tileSize, residency);
+	}
+
+	double RasterTileDistanceSquared(SignedTileCoordinate tile, uint32_t tileSize, const RECT& rect) noexcept
+	{
+		const double left = static_cast<double>(tile.x) * tileSize;
+		const double top = static_cast<double>(tile.y) * tileSize;
+		const double dx = (std::max)({ rect.left - (left + tileSize), left - rect.right, 0.0 });
+		const double dy = (std::max)({ rect.top - (top + tileSize), top - rect.bottom, 0.0 });
+		return dx * dx + dy * dy;
 	}
 
 	UndoCachePlanner::UndoCachePlanner(UndoCachePolicy policy) : policy_(policy)
@@ -1334,13 +1714,22 @@ namespace Inkeys::Drawing::Draw3
 			result.status = UndoCacheReservationStatus::ReservationPending;
 			return result;
 		}
-		while (!entries_.empty() &&
-			(entries_.size() + 1 > policy_.maxEntries ||
-				tileCount > capacity - usedSlotCount_))
+		// 先收集 FIFO 淘汰名单，分配失败时 CPU 账本和 GPU 热条目仍一致。
+		size_t remainingSlots = usedSlotCount_;
+		size_t evictedCount = 0;
+		while (evictedCount < entries_.size() &&
+			(entries_.size() - evictedCount >= policy_.maxEntries ||
+				remainingSlots > capacity - tileCount))
 		{
-			result.evictedEntries.push_back(entries_.front().id);
-			usedSlotCount_ -= entries_.front().tileCount;
-			entries_.erase(entries_.begin());
+			const auto& evicted = entries_[evictedCount++];
+			result.evictedEntries.push_back(evicted.id);
+			remainingSlots -= evicted.tileCount;
+		}
+		if (evictedCount != 0)
+		{
+			// 淘汰后已有容量可插入新票据。
+			entries_.erase(entries_.begin(), entries_.begin() + evictedCount);
+			usedSlotCount_ = remainingSlots;
 		}
 		entries_.push_back({ id, tileCount, false });
 		usedSlotCount_ += tileCount;
@@ -1374,6 +1763,17 @@ namespace Inkeys::Drawing::Draw3
 		if (found == entries_.end() || !found->committed) return false;
 		usedSlotCount_ -= found->tileCount;
 		entries_.erase(found);
+		return true;
+	}
+
+	bool UndoCachePlanner::ReleaseTiles(UndoCacheEntryId id, size_t tileCount) noexcept
+	{
+		const auto found = std::find_if(entries_.begin(), entries_.end(),
+			[&](const UndoCacheEntryState& entry) { return entry.id == id; });
+		if (found == entries_.end() || !found->committed || tileCount > found->tileCount) return false;
+		// 即使槽数归零也保留条目，FIFO 顺序和撤回票据仍然有效。
+		found->tileCount -= tileCount;
+		usedSlotCount_ -= tileCount;
 		return true;
 	}
 
@@ -1430,6 +1830,7 @@ namespace Inkeys::Drawing::Draw3
 	std::vector<CompositionCacheKeyId> CompositionCachePlanner::SetPolicy(
 		CompositionCachePolicy policy)
 	{
+		deferredTrim_ = false;
 		policy_ = policy;
 		return TrimToPolicy();
 	}
@@ -1479,7 +1880,7 @@ namespace Inkeys::Drawing::Draw3
 			return { CompositionCacheAcquireStatus::Hit, existing->slot, std::nullopt };
 		}
 		const size_t capacity = SlotCapacity();
-		if (capacity == 0) return {};
+		if (capacity == 0 || (deferredTrim_ && entries_.size() > capacity)) return {};
 
 		uint32_t freeSlot = 0;
 		bool foundFreeSlot = false;
@@ -1487,9 +1888,8 @@ namespace Inkeys::Drawing::Draw3
 			static_cast<size_t>((std::numeric_limits<uint32_t>::max)()));
 		// 缩预算时高槽的 pin 仍可能保留，只计入当前可用范围内的槽。
 		const bool usableSlotsFull = entries_.size() >= representableCapacity &&
-			static_cast<size_t>(std::count_if(entries_.begin(), entries_.end(),
-				[&](const ResidentEntry& entry) { return entry.slot.value < representableCapacity; }))
-				== representableCapacity;
+			(deferredTrim_ || static_cast<size_t>(std::count_if(entries_.begin(), entries_.end(),
+				[&](const ResidentEntry& entry) { return entry.slot.value < representableCapacity; })) == representableCapacity);
 		for (size_t candidate = 0; !usableSlotsFull && candidate < representableCapacity; ++candidate)
 		{
 			const bool used = std::any_of(entries_.begin(), entries_.end(),
@@ -1508,7 +1908,7 @@ namespace Inkeys::Drawing::Draw3
 			auto victim = entries_.end();
 			for (auto entry = entries_.begin(); entry != entries_.end(); ++entry)
 			{
-				if (entry->pinCount != 0 || entry->slot.value >= representableCapacity) continue;
+				if (entry->pinCount != 0 || (!deferredTrim_ && entry->slot.value >= representableCapacity)) continue;
 				if (victim == entries_.end() || entry->lastUse < victim->lastUse)
 					victim = entry;
 			}
@@ -1522,6 +1922,21 @@ namespace Inkeys::Drawing::Draw3
 		entries_.push_back({ key, { freeSlot }, 0, 0 });
 		Touch(entries_.back());
 		return { CompositionCacheAcquireStatus::Allocated, { freeSlot }, evicted };
+	}
+
+	CompositionCacheAcquireResult CompositionCachePlanner::AcquireReplacing(
+		CompositionCacheKeyId key, CompositionCacheKeyId victim) noexcept
+	{
+		const auto found = std::find_if(entries_.begin(), entries_.end(),
+			[&](const ResidentEntry& entry) { return entry.key == victim; });
+		const auto capacity = SlotCapacity();
+		if (found == entries_.end() || found->pinCount != 0 || capacity == 0 ||
+			(deferredTrim_ ? entries_.size() > capacity : found->slot.value >= capacity))
+			return { CompositionCacheAcquireStatus::AllUsableSlotsPinned, {}, std::nullopt };
+		// 直接复用牺牲项的逻辑槽，满池时不需要再遍历全部槽查找空位。
+		found->key = key;
+		Touch(*found);
+		return { CompositionCacheAcquireStatus::Allocated, found->slot, victim };
 	}
 
 	bool CompositionCachePlanner::Pin(CompositionCacheKeyId key) noexcept
@@ -1541,7 +1956,16 @@ namespace Inkeys::Drawing::Draw3
 			[&](const ResidentEntry& entry) { return entry.key == key; });
 		if (found == entries_.end() || found->pinCount == 0) return {};
 		--found->pinCount;
+		if (deferredTrim_) return {};
 		return TrimToPolicy();
+	}
+
+	std::optional<uint64_t> CompositionCachePlanner::UnpinnedLastUse(CompositionCacheKeyId key) const noexcept
+	{
+		const auto found = std::find_if(entries_.begin(), entries_.end(),
+			[&](const ResidentEntry& entry) { return entry.key == key; });
+		if (found == entries_.end() || found->pinCount != 0) return std::nullopt;
+		return found->lastUse;
 	}
 
 	bool CompositionCachePlanner::Release(CompositionCacheKeyId key) noexcept

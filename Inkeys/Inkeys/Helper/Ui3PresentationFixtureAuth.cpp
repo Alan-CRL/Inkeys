@@ -1,7 +1,16 @@
-#ifndef NOMINMAX
+﻿#ifndef NOMINMAX
 #define NOMINMAX
 #endif
+#ifndef INKEYS_ENABLE_UI3_PRESENTATION_HARNESS
+#define INKEYS_ENABLE_UI3_PRESENTATION_HARNESS 1
+#endif
 #include "Ui3PresentationFixtureAuth.h"
+#include <Windows.h>
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <type_traits>
 #include <shellapi.h>
 #include <cwchar>
 
@@ -29,6 +38,9 @@
 #if INKEYS_ENABLE_UI3_PRESENTATION_HARNESS
 import Inkeys.UI.RenderPipeline;
 #endif
+import Inkeys.UI.UI3.PresentationProbe;
+
+using namespace Inkeys::UI::UI3;
 
 namespace Inkeys::UI::Bar
 {
@@ -204,7 +216,7 @@ namespace Inkeys::UI::Bar
 				|| input.sourceVersion != Ui3FixtureSourceVersion || !(input.nonceLo | input.nonceHi)
 				|| input.expectedSteps != Ui3FixtureExpectedSteps
 				|| input.trajectoryCount != (input.scene == 1 ? 433u : 435u)) return false;
-			const auto source = GetCompiledUi3FixtureSourceV1(static_cast<Ui3FiniteScene>(input.scene));
+			const auto source = GetCompiledUi3FixtureSourceV1(input.scene);
 			return source.sourceVersion == input.sourceVersion && source.trajectoryCount == input.trajectoryCount
 				&& source.expectedSteps == input.expectedSteps && source.sourceHash != 0 && source.sourceHash == input.sourceHash;
 		}
@@ -297,9 +309,9 @@ namespace Inkeys::UI::Bar
 				|| !LeasePath(bin, true, proof, &proof.binIdentity)
 				|| !LeasePath(copied, false, proof, &proof.copiedIdentity)
 				|| !LeasePath(child, false, proof) || !Process::SameImageFile(child, copied)) return false;
-			for (const wchar_t* sub : { L"\\Inkeys", L"\\Inkeys\\Config", L"\\opt", L"\\log" })
+			for (const wchar_t* sub : { L"\\Inkeys", L"\\Inkeys\\Config", L"\\log" })
 				if (!LeasePath(bin + sub, true, proof)) return false;
-			for (const wchar_t* sub : { L"\\Inkeys\\Config\\main.json", L"\\opt\\deploy.json" })
+			for (const wchar_t* sub : { L"\\Inkeys\\Config\\main.json" })
 				if (!OptionalFile(bin + sub, proof)) return false;
 			proof.repository = repo;
 			proof.leaf = leaf;
@@ -345,7 +357,7 @@ namespace Inkeys::UI::Bar
 			const std::wstring bin = run.leaf + L"\\bin";
 			if (!CreateDirectoryLeased(results, true, run.proof) || !CreateDirectoryLeased(evidence, true, run.proof)) return false;
 			for (const auto& path : { run.master, roundPath, run.leaf, bin, bin + L"\\Inkeys",
-				bin + L"\\Inkeys\\Config", bin + L"\\opt", bin + L"\\log" })
+				bin + L"\\Inkeys\\Config", bin + L"\\log" })
 				if (!CreateDirectoryLeased(path, false, run.proof)) return false;
 			run.copiedImage = bin + L"\\Inkeys.exe";
 			return CopyFileW(run.sourceImage.c_str(), run.copiedImage.c_str(), TRUE)
@@ -552,7 +564,7 @@ namespace Inkeys::UI::Bar
 			view.value = MapViewOfFile(mapping.value, FILE_MAP_WRITE, 0, 0, sizeof(Ui3FixturePacketV1));
 			if (!view.value) return false;
 			auto* packet = static_cast<Ui3FixturePacketV1*>(view.value);
-			const auto source = GetCompiledUi3FixtureSourceV1(static_cast<Ui3FiniteScene>(options.scene));
+			const auto source = GetCompiledUi3FixtureSourceV1(options.scene);
 			*packet = {};
 			packet->magic = Ui3FixtureMagic; packet->version = 1; packet->bytes = sizeof(*packet); packet->purpose = Ui3FixturePurpose;
 			packet->scene = options.scene; packet->capture = options.capture; packet->capacity = options.capacity; packet->round = options.round;
@@ -663,7 +675,7 @@ namespace Inkeys::UI::Bar
 			fixture.copied = bin + L"\\Inkeys.exe";
 			fixture.layers = { fixture.repository, fixture.repository + L"\\.trellis", results, evidence,
 				master, master + L"\\r1", fixture.leaf, bin, bin + L"\\Inkeys", bin + L"\\Inkeys\\Config",
-				bin + L"\\opt", bin + L"\\log", sourceDir };
+				bin + L"\\log", sourceDir };
 			if (!Within(base, owner.master) || !CreateDirectoryW(base.c_str(), nullptr)) return false;
 			for (const auto& path : fixture.layers) if (!CreateDirectoryW(path.c_str(), nullptr)) return false;
 			// 这里只测试生产filesystem validator；空ordinary文件不冒充真实进程鉴权正例。
@@ -720,7 +732,8 @@ namespace Inkeys::UI::Bar
 			const std::wstring target = owner.master + L"\\junction-target";
 			if (!CreateDirectoryW(target.c_str(), nullptr)) return false;
 			bool passed = true;
-			for (unsigned index = 0; index < 13; ++index)
+			// 层级数与 MakePathFixture 的 layers 一致（旧 opt 目录已移除）。
+			for (unsigned index = 0; index < 12; ++index)
 			{
 				PathFixture fixture;
 				if (!MakePathFixture(owner, index, fixture)) return false;

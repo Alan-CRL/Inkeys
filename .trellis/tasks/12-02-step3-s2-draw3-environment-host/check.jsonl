@@ -1,0 +1,4 @@
+{"file": ".trellis/spec/native-desktop/draw3-integration.md", "reason": "核对环境宿主、换目标、卸载口径与四态合同"}
+{"file": ".trellis/spec/native-desktop/uink-storage.md", "reason": "核对写入底线：确认落盘才卸载"}
+{"file": ".trellis/spec/native-desktop/build-and-compatibility.md", "reason": "Win7 兼容与构建要求"}
+{"file": ".trellis/spec/native/quality-and-validation.md", "reason": "验证与门禁口径"}

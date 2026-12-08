@@ -1,20 +1,25 @@
-#ifndef NOMINMAX
+﻿#ifndef NOMINMAX
 #define NOMINMAX
 #endif
 
 #include "../Inkeys/Inkeys/Drawing/Draw3/Draw3.Bridge.h"
+#include "../Inkeys/Inkeys/Drawing/Draw3/Draw3.TouchpadNavigation.h"
+#include "../Inkeys/Inkeys/Drawing/Draw3/Draw3.TouchpadInput.h"
 
 #include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstdint>
+#include <initializer_list>
 #include <iostream>
 #include <limits>
+#include <optional>
 #include <thread>
 #include <vector>
 #include <windows.h>
 
 import Inkeys.Drawing.Draw3.contact_input;
+import Inkeys.Drawing.Draw3.contact_measurement;
 import Inkeys.Drawing.Draw3.pen_cursor;
 
 namespace
@@ -40,6 +45,23 @@ namespace
 		snapshot.qpc = 1;
 		snapshot.phase = phase;
 		return snapshot;
+	}
+
+	void TestLiveTaperDevices(int& failures)
+	{
+		for (unsigned mask = 0; mask < 16; ++mask)
+		{
+			const bool enabled = (mask & 1u) != 0;
+			const bool mouse = (mask & 2u) != 0;
+			const bool touch = (mask & 4u) != 0;
+			const bool pen = (mask & 8u) != 0;
+			const LiveTaperOptions options{ enabled, mouse, touch, pen };
+			if (!Expect(options.Allows(InputDeviceType::MouseLeft) == (enabled && mouse) &&
+				options.Allows(InputDeviceType::MouseRight) == (enabled && mouse) &&
+				options.Allows(InputDeviceType::Touch) == (enabled && touch) &&
+				options.Allows(InputDeviceType::Pen) == (enabled && pen),
+				"live taper follows master and contact device")) ++failures;
+		}
 	}
 
 	void TestContactLifecycle(int& failures)
@@ -83,6 +105,42 @@ namespace
 			diagnostics.terminalPublished == 1 && diagnostics.recycled == 1 &&
 			diagnostics.occupiedSlots == 0,
 			"contact slot is recycled exactly once")) ++failures;
+	}
+
+	void TestRetiringTargetAdmissionAndDrain(int& failures)
+	{
+		ContactInputCoordinator input;
+		const auto check = [&](bool ok, const char* name) { if (!Expect(ok, name)) ++failures; };
+		const auto down = MakeSnapshot(1, 2, ContactPhase::Down);
+		check(input.PublishDown(7, 1, InputDeviceType::Pen, down), "old target accepts a contact");
+		ContactRecord* record = nullptr;
+		if (!Expect(input.TryDequeue(record) && record, "old target Down is observed")) { ++failures; return; }
+		const ContactHandle handle{record, record->Generation()};
+		check(!input.DrainRetiringTargetContacts(2), "drain requires a closed target gate");
+		ContactSnapshot snapshot{};
+		check(input.TryReadSnapshot(handle, snapshot) && snapshot.phase == ContactPhase::Down,
+			"out-of-order drain preserves the old contact");
+		input.SetTargetAdmissionBlocked(true);
+		input.SetAdmissionBlocked(false);
+		check(input.AdmissionBlocked() && !input.PublishDown(7, 2, InputDeviceType::Pen, down),
+			"workspace readiness cannot reopen target admission");
+		check(!input.DrainRetiringTargetContacts(3), "drain waits for the consumer of the old terminal");
+		check(input.TryReadSnapshot(handle, snapshot) && snapshot.phase == ContactPhase::Cancelled,
+			"remaining old contact has an irreversible terminal");
+		input.Recycle(handle);
+		check(input.DrainRetiringTargetContacts(4) && !input.PublishDown(7, 3, InputDeviceType::Pen, down),
+			"drain completes with the target gate still closed");
+		input.SetShortcutAdmissionBlocked(true);
+		input.SetTargetAdmissionBlocked(false);
+		check(input.AdmissionBlocked(), "opening target leaves the shortcut gate intact");
+		input.SetShortcutAdmissionBlocked(false);
+		check(!input.AdmissionBlocked() && input.PublishDown(7, 4, InputDeviceType::Pen, down),
+			"new target accepts the first contact after reopening");
+		while (input.TryDequeue(record) && !record) input.AcknowledgeControlWake();
+		if (!Expect(record && record->ContactId() == 4, "new target Down is dequeued")) { ++failures; return; }
+		const ContactHandle next{record, record->Generation()};
+		check(input.ContactAdmitted(next) && input.PublishUp(7, 4, down), "new target owns a normal contact");
+		input.Recycle(next);
 	}
 
 	void TestInvalidAndWakeContracts(int& failures)
@@ -1213,7 +1271,7 @@ namespace
 			"touch eraser contact remains opaque")) ++failures;
 	}
 
-	void TestProductCursorSettings(int& failures)
+	void TestPerDeviceCursorStyles(int& failures)
 	{
 		const DrawingCursorAppearance penAppearance = {
 			DrawingCursorShape::Circle, 9.0f, 9.0f, 0.2f, 0.4f, 0.8f
@@ -1230,161 +1288,368 @@ namespace
 		CursorSettings settings;
 		DrawingCursorSample pen = { .x = 30.0f, .y = 40.0f, .valid = true };
 		DrawingCursorSample mouse = { .x = 60.0f, .y = 70.0f, .valid = true };
-		auto resolve = [&](DrawingCursorPointerAuthority owner,
-			const DrawingCursorAppearance& appearance, Bridge::Tool tool = Bridge::Tool::Pen,
-			bool penIconAllowed = true, float scale = 1.0f, bool erases = false,
-			bool legacyTranslucent = false, bool penContactVisible = false)
-		{
-			const auto effective = Bridge::ResolveCursorSettingsForTool(tool, settings);
-			return ResolvePrimaryDrawingCursorVisual(pen, mouse, owner,
-				appearance, eraser, erases, penContactVisible, legacyTranslucent,
-				true, &effective, penIconAllowed, scale);
-		};
 		const auto mouseOwner = DrawingCursorPointerAuthority::Mouse;
 		const auto penOwner = DrawingCursorPointerAuthority::Pen;
-		if (!Expect(!resolve(mouseOwner, penAppearance).visible &&
-			!resolve(mouseOwner, penAppearance, Bridge::Tool::HardPen).visible &&
-			resolve(penOwner, penAppearance).appearance.shape == DrawingCursorShape::Circle &&
-			resolve(mouseOwner, highlighter, Bridge::Tool::Highlighter, false).visible,
-			"default system mouse and original pen circle leave highlighter preview enabled")) ++failures;
+		auto resolve = [&](DrawingCursorPointerAuthority owner, const DrawingCursorAppearance& appearance,
+			Bridge::Tool tool = Bridge::Tool::Pen, bool penIconAllowed = true, float scale = 1.0f,
+			bool erases = false, bool contactVisible = true)
+		{
+			const auto effective = Bridge::ResolveCursorSettingsForTool(tool, settings);
+			return ResolvePrimaryDrawingCursorVisual(pen, mouse, owner, appearance, eraser,
+				erases, contactVisible, false, effective.mouse == CursorStyle::Arrow, &effective, penIconAllowed, scale);
+		};
+		const auto highlighted = [](const DrawingCursorVisual& v) {
+			return Near(v.appearance.outlineOpacity, 1.0f) &&
+				(v.appearance.shape == DrawingCursorShape::Rectangle || Near(v.appearance.outerOutlineWidth, 1.0f));
+		};
+		const auto plain = [](const DrawingCursorVisual& v) { return Near(v.appearance.outlineWidth, 0.5f); };
+		const auto setScreen = [&] {
+			pen.source = { SpeedEraser::SourceKind::IntegratedPen, SpeedEraser::SourceRecognition::RtsCapabilities };
+		};
+		const auto setTablet = [&] {
+			pen.source = { SpeedEraser::SourceKind::ExternalPen, SpeedEraser::SourceRecognition::PointerCursor };
+		};
 
-		// 活动 contact 的实际工具可不同于新的产品选择；投影读取原始偏好，不能沿用上一工具的结果。
-		const auto retainedMarker = resolve(mouseOwner, highlighter, Bridge::Tool::Highlighter, false);
-		const auto retainedShape = resolve(mouseOwner, penAppearance, Bridge::Tool::SolidLine, false);
-		const auto restoredBrush = resolve(mouseOwner, penAppearance);
-		if (!Expect(retainedMarker.visible && retainedMarker.appearance.shape == DrawingCursorShape::Rectangle &&
-			!retainedShape.visible && !restoredBrush.visible && settings.mouseStyle == MouseCursorStyle::System,
-			"retained actual marker and shape tools do not erase the raw system brush preference")) ++failures;
-		settings.mouseStyle = MouseCursorStyle::Drawing;
+		// 默认值：鼠标=系统光标（不自绘）、屏幕笔=小圆点、数位板=高亮小圆点；荧光笔预览仍存在。
+		setScreen();
+		const auto screenDefault = resolve(penOwner, penAppearance);
+		setTablet();
+		const auto tabletDefault = resolve(penOwner, penAppearance);
+		if (!Expect(!resolve(mouseOwner, penAppearance).visible &&
+			screenDefault.visible && screenDefault.appearance.shape == DrawingCursorShape::Circle &&
+			Near(screenDefault.appearance.width, 9.0f) && plain(screenDefault) &&
+			tabletDefault.visible && tabletDefault.appearance.shape == DrawingCursorShape::Circle &&
+			highlighted(tabletDefault) &&
+			resolve(mouseOwner, highlighter, Bridge::Tool::Highlighter, false).visible,
+			"defaults: system mouse, plain screen-pen dot, highlighted tablet dot, highlighter preview unchanged")) ++failures;
+
+		// 五种样式 × 屏幕笔/数位板/Unknown/Conflict：形状、尺寸与描边只由样式和设备行决定。
+		struct StyleCase { CursorStyle style; DrawingCursorShape shape; float width; bool highlight; };
+		const StyleCase styles[] = {
+			{ CursorStyle::Arrow, DrawingCursorShape::Arrow, 13.0f, false },
+			{ CursorStyle::Pen, DrawingCursorShape::PenIcon, 24.0f, false },
+			{ CursorStyle::HighlightPen, DrawingCursorShape::PenIcon, 24.0f, true },
+			{ CursorStyle::Dot, DrawingCursorShape::Circle, 9.0f, false },
+			{ CursorStyle::HighlightDot, DrawingCursorShape::Circle, 9.0f, true } };
+		for (const auto& c : styles)
+		{
+			settings = {};
+			settings.screenPen = settings.tablet = c.style;
+			for (int row = 0; row < 4; ++row)
+			{
+				if (row == 0) setScreen();
+				else if (row == 1) setTablet();
+				else if (row == 2) pen.source = {};
+				else pen.source = { SpeedEraser::SourceKind::IntegratedPen, SpeedEraser::SourceRecognition::Conflict };
+				for (const auto tool : { Bridge::Tool::Pen, Bridge::Tool::HardPen })
+				{
+					const auto visual = resolve(penOwner, penAppearance, tool);
+					if (!Expect(visual.visible && visual.appearance.shape == c.shape &&
+						Near(visual.appearance.width, c.width) && (c.style == CursorStyle::Arrow || highlighted(visual) == c.highlight),
+						"each style renders its own shape and edge on screen pen, tablet, unknown and conflict rows")) ++failures;
+				}
+			}
+		}
+
+		setScreen();
+		settings.screenPen = CursorStyle::Pen;
+		settings.penOpacity = 75;
+		const auto plainPenOpacity = resolve(penOwner, penAppearance);
+		settings = {}; setScreen(); settings.screenPen = CursorStyle::Dot; settings.dotOpacity = 40;
+		const auto plainDotOpacity = resolve(penOwner, penAppearance);
+		settings = {}; setScreen(); settings.screenPen = CursorStyle::HighlightPen; settings.highlightPenFillOpacity = 80;
+		const auto highlightPenOpacity = resolve(penOwner, penAppearance);
+		settings = {}; setScreen(); settings.screenPen = CursorStyle::HighlightDot; settings.highlightDotFillOpacity = 35;
+		const auto highlightDotOpacity = resolve(penOwner, penAppearance);
+		if (!Expect(Near(plainPenOpacity.appearance.opacity, 0.75f) &&
+			Near(plainPenOpacity.appearance.fillAlpha, 1.0f) && Near(plainPenOpacity.appearance.outlineOpacity, 0.75f) &&
+			Near(plainDotOpacity.appearance.opacity, 0.40f) && Near(plainDotOpacity.appearance.fillAlpha, 1.0f) &&
+			Near(plainDotOpacity.appearance.outlineOpacity, 0.40f) &&
+			Near(plainDotOpacity.appearance.outerOutlineWidth, 0.0f) &&
+			Near(highlightPenOpacity.appearance.opacity, 1.0f) && Near(highlightPenOpacity.appearance.fillAlpha, 0.80f) &&
+			Near(highlightPenOpacity.appearance.outlineOpacity, 1.0f) &&
+			Near(highlightPenOpacity.appearance.outerOutlineWidth, 1.0f) &&
+			Near(highlightDotOpacity.appearance.opacity, 1.0f) && Near(highlightDotOpacity.appearance.fillAlpha, 0.35f) &&
+			Near(highlightDotOpacity.appearance.outlineOpacity, 1.0f) &&
+			Near(highlightDotOpacity.appearance.outerOutlineWidth, 1.0f),
+			"plain styles unify edge and fill opacity while highlights change only their fill")) ++failures;
+
+		struct RingCase { float diameter; float scale; float edge; };
+		for (const auto& test : { RingCase{ 3.0f, 1.0f, 1.0f }, RingCase{ 8.0f, 1.0f, 1.0f },
+			RingCase{ 10.0f, 1.0f, 1.25f }, RingCase{ 12.0f, 1.0f, 1.25f },
+			RingCase{ 16.0f, 2.0f, 2.0f }, RingCase{ 20.0f, 2.0f, 2.5f } })
+		{
+			DrawingCursorAppearance sized = penAppearance;
+			sized.width = sized.height = test.diameter;
+			settings = {}; setScreen(); settings.screenPen = CursorStyle::HighlightDot;
+			const auto ring = resolve(penOwner, sized, Bridge::Tool::Pen, true, test.scale);
+			if (!Expect(ring.visible && Near(ring.appearance.outlineWidth, test.edge) &&
+				Near(ring.appearance.outerOutlineWidth, 1.0f) && Near(ring.appearance.width, test.diameter),
+				"highlight dot ring follows diameter/8 with physical-pixel minimum and DIP maximum")) ++failures;
+		}
+
+		// 屏幕笔与数位板互相独立；未知/冲突沿用数位板行。
+		settings = {};
+		settings.screenPen = CursorStyle::Pen; settings.tablet = CursorStyle::HighlightDot;
+		setScreen();
+		const auto screenRow = resolve(penOwner, penAppearance);
+		setTablet();
+		const auto tabletRow = resolve(penOwner, penAppearance);
+		pen.source = {};
+		const auto unknownRow = resolve(penOwner, penAppearance);
+		if (!Expect(screenRow.appearance.shape == DrawingCursorShape::PenIcon &&
+			tabletRow.appearance.shape == DrawingCursorShape::Circle &&
+			unknownRow.appearance.shape == DrawingCursorShape::Circle && highlighted(unknownRow),
+			"screen pen and tablet rows are independent and unknown sources use the tablet row")) ++failures;
+
+		// 画笔热点与边界（左上尖端为输入点）、DPI 缩放不移动热点。
+		settings = {};
+		settings.mouse = CursorStyle::HighlightPen;
 		const auto icon = resolve(mouseOwner, penAppearance);
 		const RECT bounds = DrawingCursorVisualBounds(icon, 200, 200);
-		if (!Expect(icon.visible && icon.appearance.shape == DrawingCursorShape::PenIcon &&
-			Near(icon.x, 60.0f) && Near(icon.y, 70.0f) &&
-			Near(icon.appearance.width, 24.0f) && Near(icon.appearance.height, 24.0f) &&
-			Near(icon.appearance.centerOffsetX, 12.0f) && Near(icon.appearance.centerOffsetY, 12.0f) &&
-			bounds.left == 58 && bounds.top == 68 && bounds.right == 86 && bounds.bottom == 96,
-			"mouse pen icon keeps upper-left sample hotspot and bounds include the lower-right tail")) ++failures;
 		const auto scaledIcon = resolve(mouseOwner, penAppearance, Bridge::Tool::Pen, true, 2.0f);
-		if (!Expect(Near(scaledIcon.x, icon.x) && Near(scaledIcon.y, icon.y) &&
-			Near(scaledIcon.appearance.width, 48.0f) && Near(scaledIcon.appearance.centerOffsetX, 24.0f),
-			"pen icon scales in DIP without moving its input hotspot")) ++failures;
+		if (!Expect(icon.visible && icon.appearance.shape == DrawingCursorShape::PenIcon && highlighted(icon) &&
+			Near(icon.x, 60.0f) && Near(icon.y, 70.0f) &&
+			Near(icon.appearance.centerOffsetX, 12.0f) && Near(icon.appearance.centerOffsetY, 12.0f) &&
+			bounds.left == 58 && bounds.top == 68 && bounds.right == 86 && bounds.bottom == 96 &&
+			Near(scaledIcon.x, icon.x) && Near(scaledIcon.appearance.width, 48.0f),
+			"pen cursor keeps its upper-left hotspot, bounds and DPI scaling")) ++failures;
+		// 仅箭头改用细黑边；低 DPI 最少 1px，192 DPI 仍为 1px，盒尺寸和尖端不变。
+		settings = {}; settings.screenPen = CursorStyle::Arrow;
+		setScreen();
+		struct ArrowScaleCase { float scale; float edge; };
+		for (const auto& test : { ArrowScaleCase{ 0.5f, 1.0f }, { 1.0f, 1.0f }, { 1.5f, 1.0f },
+			{ 2.0f, 1.0f }, { 2.75f, 1.375f }, { 4.0f, 2.0f } })
+		{
+			const auto arrow = resolve(penOwner, penAppearance, Bridge::Tool::Pen, true, test.scale);
+			if (!Expect(arrow.visible && Near(arrow.appearance.width, 13.0f * test.scale) &&
+				Near(arrow.appearance.height, 19.5f * test.scale) && Near(arrow.appearance.outlineWidth, test.edge) &&
+				Near(arrow.x, pen.x) && Near(arrow.y, pen.y) &&
+				Near(arrow.appearance.centerOffsetX, 6.5f * test.scale) && Near(arrow.appearance.centerOffsetY, 9.75f * test.scale),
+				"arrow border stays thin with a one-physical-pixel minimum while its size and hotspot are unchanged")) ++failures;
+		}
+		settings.mouse = CursorStyle::HighlightPen;
 		mouse.x = -12.0f; mouse.y = -8.0f;
 		const RECT clipped = DrawingCursorVisualBounds(resolve(mouseOwner, penAppearance), 100, 100);
 		if (!Expect(clipped.left == 0 && clipped.top == 0 && clipped.right == 14 && clipped.bottom == 18,
-			"pen icon clips negative canvas coordinates with its actual offset bounds")) ++failures;
+			"pen cursor clips negative canvas coordinates with its actual offset bounds")) ++failures;
 		mouse.x = 60.0f; mouse.y = 70.0f;
 
-		struct SourceCase { SpeedEraser::SourceKind kind; SpeedEraser::SourceRecognition recognition; bool highlighted; };
-		const SourceCase sources[] = {
-			{ SpeedEraser::SourceKind::IntegratedPen, SpeedEraser::SourceRecognition::RtsCapabilities, false },
-			{ SpeedEraser::SourceKind::ExternalPen, SpeedEraser::SourceRecognition::RtsCapabilities, true },
-			{ SpeedEraser::SourceKind::Unknown, SpeedEraser::SourceRecognition::Unknown, true },
-			{ SpeedEraser::SourceKind::IntegratedPen, SpeedEraser::SourceRecognition::Conflict, true },
-			{ SpeedEraser::SourceKind::ExternalPen, SpeedEraser::SourceRecognition::Conflict, true }
-		};
-		for (const auto mouseStyle : { MouseCursorStyle::System, MouseCursorStyle::Drawing })
-			for (const auto penStyle : { PenCursorStyle::Circle, PenCursorStyle::PenIcon })
-				for (const auto& source : sources)
+		// 鼠标行：Arrow 为系统光标不自绘；其余样式为应用光标，接触期间仍可见。
+		for (const auto& c : styles)
+		{
+			settings = {};
+			settings.mouse = c.style;
+			mouse.inContact = true;
+			const auto visual = resolve(mouseOwner, penAppearance);
+			mouse.inContact = false;
+			if (!Expect(visual.visible == (c.style != CursorStyle::Arrow) &&
+				(!visual.visible || (visual.appearance.shape == c.shape && Near(visual.appearance.width, c.width))),
+				"mouse row draws every style except the real system arrow")) ++failures;
+		}
+
+		// 荧光笔与图形：不受任何设备样式影响；荧光笔矩形/填充/原高亮规则保持。
+		for (const auto& c : styles)
+		{
+			settings = {};
+			settings.mouse = settings.touch = settings.screenPen = settings.tablet = c.style;
+			setScreen();
+			const auto screenMarker = resolve(penOwner, highlighter, Bridge::Tool::Highlighter, false);
+			setTablet();
+			const auto tabletMarker = resolve(penOwner, highlighter, Bridge::Tool::Highlighter, false);
+			const auto mouseMarker = resolve(mouseOwner, highlighter, Bridge::Tool::Highlighter, false);
+			const auto shapeCircle = resolve(penOwner, penAppearance, Bridge::Tool::SolidLine, false);
+			const auto mouseShape = resolve(mouseOwner, penAppearance, Bridge::Tool::SolidLine, false);
+			if (!Expect(screenMarker.appearance.shape == DrawingCursorShape::Rectangle &&
+				Near(screenMarker.appearance.width, 3.75f) && Near(screenMarker.appearance.height, 30.0f) &&
+				Near(screenMarker.appearance.opacity * screenMarker.appearance.fillAlpha, 0.35f) && plain(screenMarker) &&
+				tabletMarker.appearance.shape == DrawingCursorShape::Rectangle && highlighted(tabletMarker) &&
+				mouseMarker.visible && mouseMarker.appearance.shape == DrawingCursorShape::Rectangle &&
+				highlighted(mouseMarker) &&
+				shapeCircle.appearance.shape == DrawingCursorShape::Circle && Near(shapeCircle.appearance.width, 9.0f) &&
+				!mouseShape.visible,
+				"highlighter and shape cursors ignore every device style")) ++failures;
+		}
+
+		// 橡皮、倒转笔尾、触摸主光标与激光不受设备样式影响。
+		settings = {};
+		settings.mouse = settings.screenPen = settings.tablet = CursorStyle::HighlightPen;
+		const auto mouseEraser = resolve(mouseOwner, highlighter, Bridge::Tool::ConfiguredEraser, false, 1, true);
+		pen.inverted = true;
+		const auto hoverAlpha = resolve(penOwner, highlighter).appearance.opacity;
+		pen.inContact = true;
+		const auto contactAlpha = resolve(penOwner, highlighter).appearance.opacity;
+		const bool touchPrimary = resolve(DrawingCursorPointerAuthority::Touch, highlighter).visible;
+		pen.inverted = pen.inContact = false;
+		const bool laserHover = ResolveLaserDrawingCursorVisual(pen, mouse, penOwner, penAppearance).visible &&
+			!ResolveLaserDrawingCursorVisual(pen, mouse, DrawingCursorPointerAuthority::Touch, penAppearance).visible;
+		pen.inContact = true;
+		const bool laserContact = ResolveLaserDrawingCursorVisual(pen, mouse, penOwner, penAppearance).visible;
+		pen.inContact = false;
+		if (!Expect(mouseEraser.visible && mouseEraser.appearance.shape == DrawingCursorShape::EraserGripCircle &&
+			Near(mouseEraser.appearance.opacity, 0.5f) && Near(mouseEraser.appearance.outlineOpacity, -1.0f) &&
+			Near(hoverAlpha, 0.5f) && Near(contactAlpha, 1.0f) && !touchPrimary && laserHover && !laserContact,
+			"eraser, inverted pen, touch primary and laser keep their dedicated behavior")) ++failures;
+
+		// 四态 × 五种样式 × 来源行：仅两种小圆点按设备隐藏，不再受旧统一 Contact 开关限制。
+		for (int mode = 0; mode <= 3; ++mode)
+			for (const auto& c : styles)
+				for (int row = 0; row < 6; ++row)
 				{
-					settings = { mouseStyle, penStyle };
-					pen.source.kind = source.kind;
-					pen.source.recognition = source.recognition;
-					// 两个类型交错并覆盖真实设备/未知/冲突；边缘规则没有可写偏好。
+					settings = {};
+					settings.dotHideOnContact = static_cast<DotCursorHideMode>(mode);
+					settings.mouse = settings.screenPen = settings.tablet = c.style;
+					settings.injectedMouseAsTablet = true;
+					if (row == 0) setScreen();
+					else if (row == 1) setTablet();
+					else if (row == 2) pen.source = {};
+					else if (row == 3) pen.source = { SpeedEraser::SourceKind::IntegratedPen, SpeedEraser::SourceRecognition::Conflict };
+					mouse.source = { row == 4 ? SpeedEraser::SourceKind::ExternalPen : SpeedEraser::SourceKind::Mouse };
+					const auto owner = row < 4 ? penOwner : mouseOwner;
+					const bool systemMouse = row == 5 && c.style == CursorStyle::Arrow;
+					const bool dot = c.style == CursorStyle::Dot || c.style == CursorStyle::HighlightDot;
+					const bool hidden = dot && (row == 0 ? (mode == 1 || mode == 3)
+						: row < 5 ? (mode == 2 || mode == 3) : false);
+					pen.inContact = mouse.inContact = true;
 					for (const auto tool : { Bridge::Tool::Pen, Bridge::Tool::HardPen })
 					{
-						const auto penVisual = resolve(penOwner, penAppearance, tool);
-						const auto mouseVisual = resolve(mouseOwner, penAppearance, tool);
-						if (!Expect(penVisual.visible && penVisual.appearance.shape ==
-							(penStyle == PenCursorStyle::Circle ? DrawingCursorShape::Circle : DrawingCursorShape::PenIcon) &&
-							Near(penVisual.appearance.width, penStyle == PenCursorStyle::Circle ? 9.0f : 24.0f) &&
-							Near(penVisual.appearance.outlineOpacity, source.highlighted ? 1.0f : 0.5f) &&
-							Near(penVisual.appearance.fillAlpha, 0.5f) &&
-							mouseVisual.visible == (mouseStyle == MouseCursorStyle::Drawing) &&
-							(!mouseVisual.visible || (mouseVisual.appearance.shape == DrawingCursorShape::PenIcon &&
-								Near(mouseVisual.appearance.outlineOpacity, 1.0f))),
-							"mouse and pen types stay independent with fixed source-specific brush edges")) ++failures;
+						const auto visual = resolve(owner, penAppearance, tool, true, 1.0f, false, false);
+						if (!Expect(visual.visible == (!systemMouse && !hidden),
+							"contact hiding applies only to both dot variants on the selected pen device rows")) ++failures;
 					}
-					const auto mouseMarker = resolve(mouseOwner, highlighter, Bridge::Tool::Highlighter, false);
-					const auto penMarker = resolve(penOwner, highlighter, Bridge::Tool::Highlighter, false);
-					if (!Expect(mouseMarker.visible && penMarker.visible &&
-						mouseMarker.appearance.shape == DrawingCursorShape::Rectangle &&
-						penMarker.appearance.shape == DrawingCursorShape::Rectangle &&
-						Near(mouseMarker.appearance.width, 3.75f) && Near(penMarker.appearance.height, 30.0f) &&
-						Near(mouseMarker.appearance.opacity * mouseMarker.appearance.fillAlpha, 0.35f) &&
-						Near(penMarker.appearance.opacity * penMarker.appearance.fillAlpha, 0.35f) &&
-						Near(mouseMarker.appearance.outlineOpacity, 1.0f) &&
-						Near(penMarker.appearance.outlineOpacity, source.highlighted ? 1.0f : 0.35f),
-						"both type choices preserve marker rectangles, actual width, fill alpha and fixed edges")) ++failures;
-					for (const auto tool : { Bridge::Tool::SolidLine, Bridge::Tool::DashedLine,
-						Bridge::Tool::OutlineRectangle, Bridge::Tool::FilledRectangle })
+					const auto marker = resolve(owner, highlighter, Bridge::Tool::Highlighter, false, 1.0f, false, false);
+					const auto shape = resolve(owner, penAppearance, Bridge::Tool::SolidLine, false, 1.0f, false, false);
+					if (!Expect(marker.visible && marker.appearance.shape == DrawingCursorShape::Rectangle &&
+						Near(marker.appearance.height, 30.0f) && Near(marker.appearance.opacity * marker.appearance.fillAlpha, 0.35f) &&
+						shape.visible == (row < 5) && (!shape.visible || shape.appearance.shape == DrawingCursorShape::Circle),
+						"dedicated marker and shape cursors remain visible during pen contact in every hide mode")) ++failures;
+					if (row < 4)
 					{
-						const auto penShape = resolve(penOwner, penAppearance, tool, false);
-						if (!Expect(!resolve(mouseOwner, penAppearance, tool, false).visible &&
-							penShape.visible && penShape.appearance.shape == DrawingCursorShape::Circle &&
-							Near(penShape.appearance.width, 9.0f) && Near(penShape.appearance.centerOffsetX, 0.0f),
-							"every shape keeps the system mouse cursor and the original pen circle")) ++failures;
+						pen.inverted = true;
+						const auto inverted = resolve(owner, penAppearance, Bridge::Tool::Pen, true, 1.0f, false, false);
+						pen.inverted = false;
+						if (!Expect(inverted.visible && inverted.appearance.shape == DrawingCursorShape::EraserGripCircle,
+							"inverted eraser takes precedence over dot contact hiding")) ++failures;
 					}
+					pen.inContact = mouse.inContact = false;
+					if (!Expect(resolve(owner, penAppearance).visible == !systemMouse,
+						"a real hover sample restores every selected pen cursor after contact")) ++failures;
 				}
+		pen.source = mouse.source = {};
+		settings = {};
 
-		settings = { MouseCursorStyle::System, PenCursorStyle::Circle };
-		pen.source = { SpeedEraser::SourceKind::IntegratedPen, SpeedEraser::SourceRecognition::RtsCapabilities };
-		const auto screen = resolve(penOwner, penAppearance);
-		settings.penStyle = PenCursorStyle::PenIcon;
-		const auto penIcon = resolve(penOwner, penAppearance, Bridge::Tool::Pen, true, 2.0f);
-		if (!Expect(penIcon.visible && Near(penIcon.x, pen.x) && Near(penIcon.y, pen.y) &&
-			Near(penIcon.appearance.width, 48.0f) && Near(penIcon.appearance.centerOffsetX, 24.0f) &&
-			Near(penIcon.appearance.outlineOpacity, 0.5f) &&
-			!AreDrawingCursorVisualsEquivalent(screen, penIcon) && !resolve(mouseOwner, penAppearance).visible &&
-			AreDrawingCursorVisualsEquivalent(resolve(penOwner, penAppearance),
-				resolve(penOwner, penAppearance, Bridge::Tool::Pen, true, 1, false, true)),
-			"pen-only icon switches preserve mouse selection, screen translucency, DPI and legacy API isolation")) ++failures;
-		pen.inContact = true;
-		if (!Expect(!resolve(penOwner, highlighter, Bridge::Tool::Highlighter, false).visible &&
-			resolve(penOwner, highlighter, Bridge::Tool::Highlighter, false, 1, false, false, true).visible,
-			"product settings preserve the separate pen contact visibility policy")) ++failures;
-		pen.inContact = false;
-		mouse.inContact = true;
-		if (!Expect(!resolve(mouseOwner, penAppearance).visible &&
-			resolve(mouseOwner, highlighter, Bridge::Tool::Highlighter, false).visible,
-			"system mouse brush preference leaves contact highlighter preview enabled")) ++failures;
-		settings.mouseStyle = MouseCursorStyle::Drawing;
-		if (!Expect(resolve(mouseOwner, penAppearance).visible,
-			"optional mouse brush icon remains visible during contact")) ++failures;
-		mouse.inContact = false;
-		settings.mouseStyle = MouseCursorStyle::System;
-		const auto mouseEraser = resolve(mouseOwner, highlighter, Bridge::Tool::ConfiguredEraser, false, 1, true);
-		if (!Expect(mouseEraser.visible && mouseEraser.appearance.shape == DrawingCursorShape::EraserGripCircle &&
-			Near(mouseEraser.appearance.opacity, 0.5f) && Near(mouseEraser.appearance.outlineOpacity, -1.0f),
-			"mouse and pen type choices leave the dedicated eraser cursor unchanged")) ++failures;
-		pen.inverted = true;
-		if (!Expect(Near(resolve(penOwner, highlighter).appearance.opacity, 0.5f),
-			"product appearance does not change inverted eraser hover alpha")) ++failures;
-		pen.inContact = true;
-		if (!Expect(Near(resolve(penOwner, highlighter).appearance.opacity, 1.0f),
-			"product appearance does not change inverted eraser contact alpha")) ++failures;
-		if (!Expect(!resolve(DrawingCursorPointerAuthority::Touch, highlighter).visible,
-			"product cursor types never create a touch primary cursor")) ++failures;
-		pen.inverted = pen.inContact = false;
-		if (!Expect(ResolveLaserDrawingCursorVisual(pen, mouse, penOwner, penAppearance).visible &&
-			ResolveLaserDrawingCursorVisual(pen, mouse, mouseOwner, penAppearance).visible &&
-			!ResolveLaserDrawingCursorVisual(pen, mouse, DrawingCursorPointerAuthority::Touch, penAppearance).visible,
-			"laser keeps its independent hover path and touch primary exclusion")) ++failures;
-		pen.inContact = true;
-		if (!Expect(!ResolveLaserDrawingCursorVisual(pen, mouse, penOwner, penAppearance).visible,
-			"laser contact tip remains owned by the active contact")) ++failures;
+		// 非 Windows Ink 数位板：驱动注入的鼠标按开关使用数位板行并隐藏系统箭头。
+		settings = {};
+		settings.tablet = CursorStyle::HighlightDot;
+		mouse.source = { SpeedEraser::SourceKind::ExternalPen, SpeedEraser::SourceRecognition::Unknown };
+		const bool plainMouse = !resolve(mouseOwner, penAppearance).visible;
+		settings.injectedMouseAsTablet = true;
+		const auto injected = resolve(mouseOwner, penAppearance);
+		const bool hideArrow = ShouldHideSystemDrawingCursor(mouseOwner, false, false, false, true, true, false, false, true);
+		const bool keepArrow = !ShouldHideSystemDrawingCursor(mouseOwner, false, false, false, true, true, false, false, false);
+		mouse.source = { SpeedEraser::SourceKind::Mouse, SpeedEraser::SourceRecognition::Unknown };
+		const bool realMouse = !resolve(mouseOwner, penAppearance).visible;
+		mouse.source = {};
+		if (!Expect(plainMouse && injected.visible && injected.appearance.shape == DrawingCursorShape::Circle &&
+			highlighted(injected) && hideArrow && keepArrow && realMouse,
+			"injected tablet mouse uses the tablet row only when marked and enabled")) ++failures;
 
-		auto changed = icon;
-		changed.appearance.centerOffsetX += 1.0f;
-		if (!Expect(!AreDrawingCursorVisualsEquivalent(icon, changed) &&
-			DrawingCursorVisualBounds(changed, 200, 200).right == bounds.right + 1,
-			"center offset participates in dirty equivalence and bounds")) ++failures;
-		changed = icon; changed.appearance.outlineOpacity = 0.5f;
-		if (!Expect(!AreDrawingCursorVisualsEquivalent(icon, changed),
-			"independent edge alpha participates in stationary redraw equivalence")) ++failures;
-		changed.appearance.centerOffsetY = std::numeric_limits<float>::infinity();
-		if (!Expect(!IsValidDrawingCursorAppearance(changed.appearance) &&
-			DrawingCursorVisualBounds(changed, 200, 200).right == 0,
-			"invalid hotspot offsets cannot reach the renderer or dirty conversion")) ++failures;
+		// 移动模式不依赖笔样式或残留工具；退出后立即恢复原有绘制策略。
+		for (const auto authority : { penOwner, mouseOwner, DrawingCursorPointerAuthority::Unknown })
+			for (const bool valid : { false, true })
+				for (const bool injectedTablet : { false, true })
+				{
+					if (!Expect(!ShouldHideSystemDrawingCursor(authority, true, true,
+						valid, valid, false, false, false, injectedTablet, true),
+						"whiteboard move restores the default system cursor for pen, tablet and mouse")) ++failures;
+				}
+		if (!Expect(ShouldHideSystemDrawingCursor(penOwner, false, false, true, false) &&
+			ShouldHideSystemDrawingCursor(penOwner, false, false, true, false, true, true, false, false, true) &&
+			ShouldHideSystemDrawingCursor(DrawingCursorPointerAuthority::Touch, false, false,
+				false, false, true, false, false, false, true) &&
+			!ShouldHideSystemDrawingCursor(penOwner, false, false, true, true, false, true, true, true, true),
+			"move mode preserves touch hiding, real mouse takeover and ordinary drawing pen policy")) ++failures;
+
+		// 触摸：默认无光标；逐接触生成所选软/硬笔光标，缩放按各自 DPI。
+		const auto touchVisual = [&](CursorStyle style, float scale = 1.0f)
+		{
+			return MakeTouchPenDrawingCursorVisual(15.0f, 25.0f, penAppearance, style, scale);
+		};
+		const auto touchArrow = touchVisual(CursorStyle::Arrow);
+		const auto scaledTouchArrow = touchVisual(CursorStyle::Arrow, 2.0f);
+		const auto touchPen = touchVisual(CursorStyle::Pen, 2.0f);
+		const auto touchDot = touchVisual(CursorStyle::Dot);
+		const auto touchHighDot = touchVisual(CursorStyle::HighlightDot);
+		if (!Expect(!touchVisual(CursorStyle::None).visible &&
+			touchArrow.visible && touchArrow.appearance.shape == DrawingCursorShape::Arrow &&
+			scaledTouchArrow.visible && Near(scaledTouchArrow.appearance.width, 26.0f) && Near(scaledTouchArrow.appearance.height, 39.0f) &&
+			Near(scaledTouchArrow.appearance.outlineWidth, 1.0f) &&
+			touchPen.visible && touchPen.appearance.shape == DrawingCursorShape::PenIcon &&
+			Near(touchPen.appearance.width, 48.0f) && Near(touchPen.appearance.outlineWidth, 1.0f) &&
+			touchDot.visible && Near(touchDot.x, 15.0f) && Near(touchDot.y, 25.0f) &&
+			touchDot.appearance.shape == DrawingCursorShape::Circle && Near(touchDot.appearance.width, 9.0f) && plain(touchDot) &&
+			touchHighDot.visible && highlighted(touchHighDot) &&
+			!MakeTouchPenDrawingCursorVisual(NAN, 0.0f, penAppearance, CursorStyle::Dot, 1.0f).visible,
+			"touch pen cursors follow the selected style at each contact")) ++failures;
+		settings = {};
+		settings.highlightDotFillOpacity = 85;
+		const auto touchConfigured = MakeTouchPenDrawingCursorVisual(
+			15.0f, 25.0f, penAppearance, CursorStyle::HighlightDot, 1.0f, &settings);
+		if (!Expect(touchConfigured.visible && Near(touchConfigured.appearance.fillAlpha, 0.85f) &&
+			Near(touchConfigured.appearance.opacity, 1.0f) &&
+			Near(touchConfigured.appearance.outerOutlineWidth, 1.0f),
+			"touch highlight cursor consumes the same independent fill opacity and opaque outer edge")) ++failures;
+
+		// 配置值、旧配置回落、设置页下拉索引与打包往返。
+		bool packedOk = true;
+		for (int m = 1; m <= 5; ++m) for (int t = 0; t <= 5; ++t) for (int u = 1; u <= 5; ++u)
+			for (int v = 1; v <= 5; ++v) for (int i = 0; i < 2; ++i) for (int mode = 0; mode <= 3; ++mode)
+			{
+				const CursorSettings expected{ static_cast<CursorStyle>(m), static_cast<CursorStyle>(t),
+					static_cast<CursorStyle>(u), static_cast<CursorStyle>(v), i != 0, static_cast<DotCursorHideMode>(mode) };
+				const uint64_t bits = PackCursorSettings(expected);
+				packedOk = packedOk && UnpackCursorSettings(bits) == expected && (bits & kCursorSettingsValidBit) != 0;
+			}
+		bool indexOk = true;
+		for (const auto device : { CursorDevice::Mouse, CursorDevice::Touch, CursorDevice::ScreenPen, CursorDevice::Tablet })
+			for (int index = 0; index < CursorStyleItemCount(device); ++index)
+				indexOk = indexOk && CursorStyleToItemIndex(device, CursorStyleFromItemIndex(device, index)) == index;
+		CursorSettings customOpacity;
+		customOpacity.penOpacity = 25;
+		customOpacity.highlightPenFillOpacity = 100;
+		customOpacity.dotOpacity = 75;
+		customOpacity.highlightDotFillOpacity = 50;
+		const auto unpackedCustom = UnpackCursorSettings(PackCursorSettings(customOpacity));
+		const auto unpackedEmpty = UnpackCursorSettings(0);
+		if (!Expect(unpackedCustom == customOpacity &&
+			unpackedEmpty.penOpacity == 50 && unpackedEmpty.highlightPenFillOpacity == 50 &&
+			unpackedEmpty.dotOpacity == 25 && unpackedEmpty.highlightDotFillOpacity == 50 &&
+			NormalizeCursorOpacityPercent(CursorStyle::Pen, 24) == 50 &&
+			NormalizeCursorOpacityPercent(CursorStyle::Dot, 101) == 25 &&
+			CursorOpacityPercent(customOpacity, CursorStyle::HighlightPen) == 100,
+			"cursor opacity percentages round-trip through high bits and invalid values restore style defaults")) ++failures;
+		const CursorSettings defaults;
+		if (!Expect(packedOk && indexOk && defaults.mouse == CursorStyle::Arrow && defaults.touch == CursorStyle::None &&
+			defaults.screenPen == CursorStyle::Dot && defaults.tablet == CursorStyle::HighlightDot &&
+			defaults.dotHideOnContact == DotCursorHideMode::ScreenPen &&
+			RestoreDotCursorHideMode(-1) == DotCursorHideMode::ScreenPen && RestoreDotCursorHideMode(4) == DotCursorHideMode::ScreenPen &&
+			CursorStyleItemCount(CursorDevice::Touch) == 6 && CursorStyleItemCount(CursorDevice::Mouse) == 5 &&
+			CursorStyleFromItemIndex(CursorDevice::Touch, 0) == CursorStyle::None &&
+			CursorStyleFromItemIndex(CursorDevice::Mouse, 0) == CursorStyle::Arrow,
+			"cursor styles round-trip through packing and drop-down indices; no-cursor exists only for touch")) ++failures;
+		if (!Expect(RestoreCursorStyle(CursorDevice::Mouse, 0) == CursorStyle::Arrow &&
+			RestoreCursorStyle(CursorDevice::Touch, 0) == CursorStyle::None &&
+			RestoreCursorStyle(CursorDevice::ScreenPen, 6) == CursorStyle::Dot &&
+			RestoreCursorStyle(CursorDevice::Tablet, -1) == CursorStyle::HighlightDot &&
+			RestoreDeviceCursorStyle(CursorDevice::Mouse, -1, 1, 1) == CursorStyle::HighlightPen &&
+			RestoreDeviceCursorStyle(CursorDevice::Mouse, -1, 0, 1) == CursorStyle::Arrow &&
+			RestoreDeviceCursorStyle(CursorDevice::ScreenPen, -1, 1, 1) == CursorStyle::Pen &&
+			RestoreDeviceCursorStyle(CursorDevice::ScreenPen, -1, 1, 0) == CursorStyle::Dot &&
+			RestoreDeviceCursorStyle(CursorDevice::Tablet, -1, 0, 1) == CursorStyle::HighlightPen &&
+			RestoreDeviceCursorStyle(CursorDevice::Tablet, -1, 0, 0) == CursorStyle::HighlightDot &&
+			RestoreDeviceCursorStyle(CursorDevice::Touch, -1, 1, 1) == CursorStyle::None &&
+			RestoreDeviceCursorStyle(CursorDevice::Tablet, 4, 0, 1) == CursorStyle::Dot,
+			"missing device keys inherit the legacy mouse/pen types and otherwise use per-device defaults")) ++failures;
 	}
 
 	void TestSystemTouchMoveFilter(int& failures)
@@ -1529,7 +1794,7 @@ namespace
 			{ 2000, 500, 600, true }, { 600000, 30, 40, false },
 			{ 0x70000000u, 900, 700, true }
 		};
-		for (const auto style : { MouseCursorStyle::System, MouseCursorStyle::Drawing })
+		for (const auto style : { CursorStyle::Arrow, CursorStyle::HighlightPen })
 		{
 			DrawingCursorSampleMailbox penMailbox, mouseMailbox;
 			mouseMailbox.Publish(oldMouse);
@@ -1561,13 +1826,13 @@ namespace
 				DrawingCursorSample pen, mouse;
 				penMailbox.Read(pen); mouseMailbox.Read(mouse);
 				const auto settings = Bridge::ResolveCursorSettingsForTool(
-					highlighter ? Bridge::Tool::Highlighter : Bridge::Tool::Pen, { style, PenCursorStyle::Circle });
+					highlighter ? Bridge::Tool::Highlighter : Bridge::Tool::Pen, CursorSettings{ .mouse = style });
 				return ResolvePrimaryDrawingCursorVisual(pen, mouse, owner,
 					highlighter ? marker : brush, brush, false, false, false,
-					style == MouseCursorStyle::System, &settings, !highlighter);
+					style == CursorStyle::Arrow, &settings, !highlighter);
 			};
 			// 默认系统样式不会画 Mouse 主视觉；新式会暴露同一错误接管，不能只遮掉图形。
-			if (!Expect(primaryVisual().visible == (style == MouseCursorStyle::Drawing),
+			if (!Expect(primaryVisual().visible == (style == CursorStyle::HighlightPen),
 				"only Drawing renders a valid mouse brush sample before pen ownership")) ++failures;
 			DrawingCursorSample before;
 			mouseMailbox.Read(before);
@@ -1597,7 +1862,7 @@ namespace
 			}
 			penMailbox.Clear(); // 重复终态也不能回弹仍在 mailbox 中的旧 Mouse。
 			if (!Expect(!primaryVisual().visible && !primaryVisual(true).visible &&
-				ShouldHideSystemDrawingCursor(owner, false, false, false, true, style == MouseCursorStyle::System),
+				ShouldHideSystemDrawingCursor(owner, false, false, false, true, style == CursorStyle::Arrow),
 				"both styles keep old mouse and highlighter previews hidden after pen leaves")) ++failures;
 
 			struct Takeover { UINT message; INPUT_MESSAGE_DEVICE_TYPE device; INPUT_MESSAGE_ORIGIN_ID origin;
@@ -1621,10 +1886,10 @@ namespace
 				const bool accepted = receiveMouse();
 				const auto visual = primaryVisual();
 				if (!Expect(accepted && owner == DrawingCursorPointerAuthority::Mouse &&
-					!lastDecision.systemRejected && visual.visible == (style == MouseCursorStyle::Drawing) &&
+					!lastDecision.systemRejected && visual.visible == (style == CursorStyle::HighlightPen) &&
 					(!visual.visible || visual.appearance.shape == DrawingCursorShape::PenIcon) &&
-					ShouldHideSystemDrawingCursor(owner, false, false, false, true, style == MouseCursorStyle::System) ==
-						(style == MouseCursorStyle::Drawing),
+					ShouldHideSystemDrawingCursor(owner, false, false, false, true, style == CursorStyle::Arrow) ==
+						(style == CursorStyle::HighlightPen),
 					"real input, button down and existing API fallbacks immediately recover the selected mouse style")) ++failures;
 			}
 			// 真实接管后正常系统刷新仍沿既有 Mouse 行为；新 Pen 可以再次即时接管。
@@ -1643,6 +1908,48 @@ namespace
 			penMailbox.Clear();
 			if (!Expect(!receiveMouse() && !primaryVisual().visible,
 				"the next pen leave retains protection without a time window")) ++failures;
+		}
+	}
+
+	void TestCursorPresentation(int& failures)
+	{
+		using Workspace = Bridge::Workspace;
+		using Owner = DrawingCursorPointerAuthority;
+		using Policy = CursorPresentation;
+		struct Case { Owner owner; Policy released, dragging; };
+		constexpr Case cases[] = {
+			{ Owner::Unknown, Policy::SystemHandOpen, Policy::SystemHandOpen },
+			{ Owner::Mouse, Policy::SystemHandOpen, Policy::SystemHandGrab },
+			{ Owner::Pen, Policy::SystemDefault, Policy::SystemDefault },
+			{ Owner::Touch, Policy::None, Policy::None }
+		};
+		for (const auto workspace : { Workspace::Desktop, Workspace::Presentation, Workspace::Whiteboard })
+			for (const auto& test : cases)
+				for (bool drag : { false, true })
+				{
+					if (!Expect(ResolveCursorPresentation(workspace, false, test.owner, drag) == Policy::Canvas,
+						"drawing enables canvas cursor visuals for every workspace and owner")) ++failures;
+					const auto expected = workspace == Workspace::Whiteboard
+						? (drag ? test.dragging : test.released) : Policy::None;
+					if (!Expect(ResolveCursorPresentation(workspace, true, test.owner, drag) == expected,
+						"selection cursor policy follows workspace, owner and mouse capture")) ++failures;
+				}
+
+		const DrawingCursorSample mouse{ .x = 37, .y = 51, .valid = true };
+		const DrawingCursorAppearance brush{ DrawingCursorShape::Circle, 8, 8 };
+		const CursorSettings settings;
+		for (bool penTool : { false, true })
+		{
+			const auto visual = ResolvePrimaryDrawingCursorVisual({}, mouse, Owner::Mouse, brush, {},
+				false, true, false, true, &settings, penTool, 2, true);
+			if (!Expect(visual.visible && visual.appearance.shape == DrawingCursorShape::Arrow &&
+				visual.x == mouse.x && visual.y == mouse.y &&
+				visual.appearance.width == kCursorArrowWidthDip * 2 &&
+				visual.appearance.height == kCursorArrowHeightDip * 2,
+				"whiteboard canvas renders the configured mouse arrow at the native hotspot")) ++failures;
+			if (!Expect(!ResolvePrimaryDrawingCursorVisual({}, mouse, Owner::Mouse, brush, {},
+				false, true, false, true, &settings, penTool, 2).visible,
+				"desktop keeps the real mouse arrow")) ++failures;
 		}
 	}
 
@@ -1774,6 +2081,35 @@ namespace
 
 namespace
 {
+	void TestConsumerFatalAdmissionGate(int& failures)
+	{
+		using namespace Inkeys::Drawing::Draw3;
+		ContactInputCoordinator input;
+		input.SetConsumerFatal();
+		const auto fatalRevision = input.AdmissionRevision();
+		input.SetAdmissionBlocked(false);
+		input.SetShortcutAdmissionBlocked(true);
+		input.SetShortcutAdmissionBlocked(false);
+		if (!Expect(input.ConsumerFatal() && input.AdmissionBlocked() &&
+			!input.BaseAdmissionBlocked() && input.AdmissionRevision() == fatalRevision,
+			"consumer fatal survives ordinary scene refresh and shortcut release")) ++failures;
+		input.SetConsumerFatal();
+		if (!Expect(input.AdmissionRevision() == fatalRevision,
+			"repeated fatal transition is monotonic and idempotent")) ++failures;
+		input.PublishDown(89, 1, InputDeviceType::Pen, MakeSnapshot(1, 1, ContactPhase::Down));
+		ContactRecord* record = nullptr;
+		while (input.TryDequeue(record) && !record) input.AcknowledgeControlWake();
+		const ContactHandle blocked{ record, record ? record->Generation() : 0 };
+		if (!Expect(record && !input.ContactAdmitted(blocked),
+			"real new Down cannot draw after fatal even when all ordinary gates are open")) ++failures;
+		input.PublishUp(89, 1, MakeSnapshot(1, 1, ContactPhase::Up));
+		if (record) input.Recycle(blocked);
+		input.ResetForNextRun(); // 本夹具无并发 producer/consumer，模拟真正停止的生命周期边界。
+		if (!Expect(!input.ConsumerFatal() && !input.AdmissionBlocked() &&
+			input.AdmissionRevision() > fatalRevision,
+			"only stopped lifecycle reset clears consumer fatal and advances admission generation")) ++failures;
+	}
+
 	void TestShortcutAdmissionGateComposition(int& failures)
 	{
 		using namespace Inkeys::Drawing::Draw3;
@@ -1804,13 +2140,552 @@ namespace
 		if (!Expect(!input.AdmissionBlocked() && input.AdmissionRevision() > leaseRevision,
 			"last owner release advances admission revision and allows fresh contacts")) ++failures;
 	}
+	void TestNavigationHistory(int& failures)
+	{
+		const auto check = [&](bool value, const char* message) { if (!Expect(value, message)) ++failures; };
+		for (int inputCase = 0; inputCase < 4; ++inputCase)
+		{
+			const auto device = inputCase == 0 ? InputDeviceType::Touch : inputCase == 1 ? InputDeviceType::MouseLeft : InputDeviceType::Pen;
+			const bool inverted = inputCase == 3;
+			ContactInputCoordinator input;
+			const auto sample = [inverted](float x, int64_t qpc, ContactPhase phase)
+			{ auto value = MakeSnapshot(x, 0, phase); value.qpc = qpc; value.isInvertedCursor = inverted; return value; };
+			check(input.PublishDown(71, 1, device, sample(0, 1, ContactPhase::Down)), "navigation Down published");
+			ContactRecord* first = nullptr;
+			check(input.TryDequeue(first) && first, "navigation Down dequeued");
+			if (!first) continue;
+			const ContactHandle handle{ first, first->Generation() };
+			input.PublishMove(71, 1, sample(48, 17, ContactPhase::Move));
+			input.PublishMove(71, 1, sample(96, 33, ContactPhase::Move));
+			input.PublishMove(71, 1, sample(72, 41, ContactPhase::Move));
+			input.PublishUp(71, 1, sample(48, 49, ContactPhase::Up));
+			std::vector<ContactNavigationEvent> events;
+			const auto status = input.DrainNavigationHistory(events);
+			check(events.size() == 5 && status.dropped == 0, "navigation preserves all callback samples through Up");
+			if (events.size() == 5)
+			{
+				check(events.front().snapshot.isInvertedCursor == inverted && events.back().snapshot.isInvertedCursor == inverted,
+					"navigation preserves actual tip/tail identity from Down through terminal");
+				check(events[3].snapshot.phase == ContactPhase::Move && events[3].snapshot.position.x == 72 &&
+					events[4].snapshot.phase == ContactPhase::Up && events[3].ordinal < events[4].ordinal,
+					"terminal cannot overwrite final reverse Move");
+			}
+			ContactSnapshot latest;
+			check(input.TryReadSnapshot(handle, latest) && latest.phase == ContactPhase::Up && latest.position.x == 48,
+				"drawing latest mailbox still keeps original terminal contract");
+			input.Recycle(handle);
+
+			input.PublishDown(71, 2, device, sample(0, 80, ContactPhase::Down));
+			ContactRecord* a = nullptr;
+			check(input.TryDequeue(a) && a, "watermark first Down dequeued");
+			input.DrainNavigationHistory(events);
+			input.PublishDown(71, 3, device, sample(100, 100, ContactPhase::Down));
+			input.PublishUp(71, 2, sample(30, 110, ContactPhase::Up));
+			const auto blocked = input.DrainNavigationHistory(events);
+			check(events.empty() && blocked.pending == 2, "unregistered Down fences later Up in navigation stream");
+			ContactRecord* next = nullptr;
+			check(input.TryDequeue(next) && next, "watermark second Down dequeued");
+			input.DrainNavigationHistory(events);
+			check(events.size() == 2 && events[0].snapshot.phase == ContactPhase::Down &&
+				events[1].snapshot.phase == ContactPhase::Up, "Down and Up delivered together after registration watermark");
+			if (a) input.Recycle({ a, a->Generation() });
+			input.PublishUp(71, 3, sample(100, 120, ContactPhase::Up));
+			if (next) input.Recycle({ next, next->Generation() });
+		}
+	}
+
+	void TestNavigationHistoryOverflow(int& failures)
+	{
+		ContactInputCoordinator input;
+		input.PublishDown(72, 1, InputDeviceType::Touch, MakeSnapshot(0, 0, ContactPhase::Down));
+		ContactRecord* first = nullptr;
+		if (!input.TryDequeue(first) || !first) { ++failures; return; }
+		const uint64_t downEpoch = first->NavigationEpoch();
+		for (size_t i = 0; i <= kContactNavigationHistoryCapacity; ++i)
+			input.PublishMove(72, 1, MakeSnapshot(static_cast<float>(i), 0, ContactPhase::Move));
+		const auto status = input.NavigationHistoryStatus();
+		if (!Expect(status.epoch != downEpoch && status.dropped == kContactNavigationHistoryCapacity &&
+			status.pending <= kContactNavigationHistoryCapacity, "navigation overflow is bounded and invalidates old Down epoch")) ++failures;
+		input.PublishDown(72, 2, InputDeviceType::Touch, MakeSnapshot(0, 0, ContactPhase::Down));
+		ContactRecord* next = nullptr;
+		if (!Expect(input.TryDequeue(next) && next && next->NavigationEpoch() == status.epoch,
+			"fresh Down after historical overflow owns the new complete epoch")) ++failures;
+		input.PublishUp(72, 1, MakeSnapshot(1, 0, ContactPhase::Up));
+		input.PublishUp(72, 2, MakeSnapshot(1, 0, ContactPhase::Up));
+		input.Recycle({ first, first->Generation() });
+		if (next) input.Recycle({ next, next->Generation() });
+	}
+
+	void TestNavigationUrgentFrameWake(int& failures)
+	{
+		ContactInputCoordinator input;
+		input.PublishControlWake();
+		const ULONGLONG before = GetTickCount64();
+		input.WaitForFrameDeadline(1000.0);
+		if (!Expect(GetTickCount64() - before < 500, "already-published control wake interrupts active frame budget")) ++failures;
+		ContactRecord* record = nullptr;
+		while (input.TryDequeue(record)) if (!record) input.AcknowledgeControlWake();
+		std::thread producer([&]() { Sleep(20); input.PublishControlWake(); });
+		const ULONGLONG waiting = GetTickCount64();
+		input.WaitForFrameDeadline(1000.0);
+		producer.join();
+		if (!Expect(GetTickCount64() - waiting < 500, "new control wake interrupts active frame budget")) ++failures;
+
+		ContactInputCoordinator ordinary;
+		ordinary.PublishDown(73, 1, InputDeviceType::Touch, MakeSnapshot(0, 0, ContactPhase::Down));
+		ordinary.WaitForFrameDeadline(0.0); // 消费此前 Down 的 urgent generation。
+		ordinary.ArmIdleMoveWake();
+		std::thread mover([&]() { Sleep(20); ordinary.PublishMove(73, 1, MakeSnapshot(10, 0, ContactPhase::Move)); });
+		const ULONGLONG moveWait = GetTickCount64();
+		ordinary.WaitForFrameDeadline(100.0);
+		mover.join();
+		if (!Expect(GetTickCount64() - moveWait >= 80, "ordinary Move wake does not bypass active frame budget")) ++failures;
+	}
+
+	void TestLayerWakeAndDownPriority(int& failures)
+	{
+		ContactInputCoordinator input;
+		input.PublishLayerWake(false);
+		input.PublishLayerWake();
+		input.PublishDown(7, 1, InputDeviceType::Touch, MakeSnapshot(10, 20, ContactPhase::Down));
+		ContactRecord* record = nullptr;
+		if (!Expect(input.HasPendingDown() && input.TryDequeue(record) && record && !input.HasPendingDown(),
+			"ink Down is consumed before coalesced layer work")) ++failures;
+		if (!Expect(input.TryDequeue(record) && !record && input.LastDequeuedControlWakeKind() == ControlWakeKind::Layer &&
+			!input.HasPendingWork(), "layer notifications coalesce without claiming the canvas gate")) ++failures;
+	}
+
+	// A2：节拍唤醒只唤醒空闲等待，不打断帧尾 WaitForFrameDeadline；与打断式唤醒混合不丢事件。
+	void TestPacedControlWake(int& failures)
+	{
+		ContactInputCoordinator input;
+		input.EnableDiagnostics(true);
+		input.WaitForFrameDeadline(0.0);
+		const uint64_t generation = input.CaptureWakeGeneration();
+		if (!Expect(input.PublishPacedWake() && input.CaptureWakeGeneration() != generation &&
+			input.HasPendingWork(), "paced wake enqueues a control marker and advances the idle wake generation")) ++failures;
+		const ULONGLONG pacedWait = GetTickCount64();
+		input.WaitForFrameDeadline(100.0);
+		if (!Expect(GetTickCount64() - pacedWait >= 80, "paced wake does not interrupt the active frame budget")) ++failures;
+		ContactRecord* record = nullptr;
+		if (!Expect(input.TryDequeue(record) && !record &&
+			input.LastDequeuedControlWakeKind() == ControlWakeKind::General,
+			"paced wake is dequeued as a general control marker")) ++failures;
+		input.AcknowledgeControlWake();
+
+		// 空闲阻塞等待（WaitDequeue）由节拍唤醒的队列标记唤醒。
+		std::thread pacer([&]() { Sleep(20); input.PublishPacedWake(); });
+		ContactRecord* idleRecord = reinterpret_cast<ContactRecord*>(uintptr_t{ 1 });
+		const ULONGLONG idleWait = GetTickCount64();
+		input.WaitDequeue(idleRecord);
+		pacer.join();
+		if (!Expect(!idleRecord && GetTickCount64() - idleWait < 500, "paced wake releases the idle WaitDequeue")) ++failures;
+		input.AcknowledgeControlWake();
+
+		// WaitForWake（橡皮 idle 等）依据 wakeGeneration，节拍唤醒照常让它返回。
+		const uint64_t observed = input.CaptureWakeGeneration();
+		std::thread wakeOnly([&]() { Sleep(20); input.PublishPacedWake(); });
+		if (!Expect(input.WaitForWake(observed, 1000.0), "paced wake releases WaitForWake")) ++failures;
+		wakeOnly.join();
+		while (input.TryDequeue(record)) if (!record) input.AcknowledgeControlWake();
+
+		// 已有节拍标记待处理时，打断式唤醒仍要打断帧尾等待。
+		input.WaitForFrameDeadline(0.0);
+		const uint64_t markers = input.DiagnosticsSnapshot().controlWakes;
+		input.PublishPacedWake();
+		input.PublishControlWake();
+		const ULONGLONG mixedWait = GetTickCount64();
+		input.WaitForFrameDeadline(1000.0);
+		if (!Expect(GetTickCount64() - mixedWait < 500 && input.DiagnosticsSnapshot().controlWakes == markers + 1,
+			"interrupting wake after a pending paced marker still interrupts without a second marker")) ++failures;
+	}
+
+	// A2：被拒收的触摸登记光标观察后，Move 只更新位置（仍对墨迹返回拒收）并发节拍唤醒；终态后读取为 Ended。
+	void TestObservedDiscardedContactCursor(int& failures)
+	{
+		ContactInputCoordinator input;
+		input.EnableDiagnostics(true);
+		ContactRecord* record = nullptr;
+		auto dequeueContact = [&]() -> ContactHandle
+		{
+			while (input.TryDequeue(record))
+			{
+				if (record) return { record, record->Generation() };
+				input.AcknowledgeControlWake();
+			}
+			return {};
+		};
+		input.PublishDown(7, 1, InputDeviceType::Touch, MakeSnapshot(10, 20, ContactPhase::Down));
+		const ContactHandle rejected = dequeueContact();
+		input.DiscardUntilTerminal(rejected);
+		ContactSnapshot snapshot{};
+		if (!Expect(!input.PublishMove(7, 1, MakeSnapshot(11, 21, ContactPhase::Move)),
+			"unobserved quarantined Move stays rejected")) ++failures;
+		input.ObserveDiscardedContactCursor(rejected);
+		input.WaitForFrameDeadline(0.0);
+		const uint64_t generation = input.CaptureWakeGeneration();
+		const uint64_t markers = input.DiagnosticsSnapshot().controlWakes;
+		if (!Expect(!input.PublishMove(7, 1, MakeSnapshot(40, 50, ContactPhase::Move)) &&
+			input.TryReadObservedContact(rejected, snapshot) == ObservedContactRead::Live &&
+			Near(snapshot.position.x, 40) && Near(snapshot.position.y, 50),
+			"observed rejected Move updates only the cursor position")) ++failures;
+		if (!Expect(input.CaptureWakeGeneration() != generation &&
+			input.DiagnosticsSnapshot().controlWakes == markers + 1 && input.HasPendingWork(),
+			"observed rejected Move publishes one paced control marker")) ++failures;
+		const ULONGLONG pacedWait = GetTickCount64();
+		input.WaitForFrameDeadline(100.0);
+		if (!Expect(GetTickCount64() - pacedWait >= 80, "observed rejected Move does not interrupt the frame budget")) ++failures;
+		if (!Expect(dequeueContact().record == nullptr, "observed rejected Move never produces an ink Down")) ++failures;
+		if (!Expect(input.PublishUp(7, 1, MakeSnapshot(41, 51, ContactPhase::Up)) &&
+			input.TryReadObservedContact(rejected, snapshot) == ObservedContactRead::Ended &&
+			!input.HasQuarantinedContacts(),
+			"terminal recycles the observed contact and ends its cursor")) ++failures;
+
+		// 记录被新 Down 复用后，旧 handle 的观察标记不能影响新接触。
+		input.PublishDown(7, 2, InputDeviceType::Touch, MakeSnapshot(60, 70, ContactPhase::Down));
+		const ContactHandle reused = dequeueContact();
+		input.ObserveDiscardedContactCursor(rejected);
+		if (!Expect(reused.record && input.PublishMove(7, 2, MakeSnapshot(61, 71, ContactPhase::Move)) &&
+			input.TryReadSnapshot(reused, snapshot) && Near(snapshot.position.x, 61) &&
+			input.TryReadObservedContact(rejected, snapshot) == ObservedContactRead::Ended,
+			"stale observe handle leaves a reused live contact untouched")) ++failures;
+		// 新一代被拒收并观察后，迟到的旧 handle 观察不能覆盖它。
+		input.DiscardUntilTerminal(reused);
+		input.ObserveDiscardedContactCursor(reused);
+		input.ObserveDiscardedContactCursor(rejected);
+		if (!Expect(!input.PublishMove(7, 2, MakeSnapshot(90, 91, ContactPhase::Move)) &&
+			input.TryReadObservedContact(reused, snapshot) == ObservedContactRead::Live && Near(snapshot.position.x, 90),
+			"stale observe handle cannot overwrite a newer observed quarantine")) ++failures;
+		input.PublishUp(7, 2, MakeSnapshot(61, 71, ContactPhase::Up));
+	}
+
+	void TestTouchpadIngressInputIsolation(int& failures)
+	{
+		struct Viewport
+		{
+			unsigned options = 0, configured = 0, contacts = 0;
+			HRESULT ActivateConfiguration(DIRECTMANIPULATION_CONFIGURATION) { ++configured; return S_OK; }
+			HRESULT SetViewportOptions(DIRECTMANIPULATION_VIEWPORT_OPTIONS value) { options = value; return S_OK; }
+		};
+		Viewport viewport;
+		failures += !Expect(SUCCEEDED(Detail::ConfigureTouchpadViewport(viewport)), "production touchpad setup succeeds");
+		struct InputCase { InputDeviceType device; POINTER_INPUT_TYPE pointer; bool inverted; };
+		for (const auto& source : { InputCase{InputDeviceType::MouseLeft, PT_MOUSE, false},
+			InputCase{InputDeviceType::Touch, PT_TOUCH, false}, InputCase{InputDeviceType::Pen, PT_PEN, false},
+			InputCase{InputDeviceType::Pen, PT_PEN, true} })
+		{
+			ContactInputCoordinator input;
+			bool delivered = false;
+			const auto ordinary = [&]()
+			{
+				auto down = MakeSnapshot(10, 20, ContactPhase::Down); down.qpc = 10; down.isInvertedCursor = source.inverted;
+				auto move = down; move.phase = ContactPhase::Move; move.qpc = 20; move.position.x = 50;
+				auto up = move; up.phase = ContactPhase::Up; up.qpc = 30;
+				delivered = input.PublishDown(0xAB21, 1, source.device, down) &&
+					input.PublishMove(0xAB21, 1, move) && input.PublishUp(0xAB21, 1, up);
+			};
+			const bool associated = Detail::DispatchTouchpadHitTest(true, true, source.pointer, 1,
+				[&](UINT32) { ++viewport.contacts; return true; });
+			// 负对照模拟文档定义的自动命中：缺少 explicit 时，已有 DM 手势会先关联别类 Down。
+			const auto deliverThroughPolicy = [&](unsigned options)
+			{
+				if (options & DIRECTMANIPULATION_VIEWPORT_OPTIONS_EXPLICITHITTEST)
+					if (options & DIRECTMANIPULATION_VIEWPORT_OPTIONS_INPUT) ordinary();
+			};
+			deliverThroughPolicy(DIRECTMANIPULATION_VIEWPORT_OPTIONS_MANUALUPDATE);
+			failures += !Expect(!delivered, "negative control catches automatic viewport stealing ordinary input");
+			deliverThroughPolicy(viewport.options);
+			failures += !Expect(!associated && !viewport.contacts && delivered, "configured viewport preserves ordinary input into real coordinator");
+			ContactRecord* record = nullptr;
+			if (!Expect(input.TryDequeue(record) && record, "preserved source Down is dequeued")) { ++failures; continue; }
+			const ContactHandle handle{ record, record->Generation() };
+			std::vector<ContactNavigationEvent> history;
+			const auto status = input.DrainNavigationHistory(history);
+			failures += !Expect(status.pending == 0 && record->DeviceType() == source.device && history.size() == 3 &&
+				history.front().snapshot.isInvertedCursor == source.inverted && history.back().snapshot.phase == ContactPhase::Up,
+				"mouse touch pen and tail preserve real navigation history through DM setup boundary");
+			input.Recycle(handle);
+		}
+		failures += !Expect(Detail::DispatchTouchpadHitTest(true, true, PT_TOUCHPAD, 7,
+			[&](UINT32 id) { ++viewport.contacts; return id == 7; }) && viewport.contacts == 1 && viewport.configured == 1,
+			"only explicit touchpad is associated without per-contact reconfiguration");
+		failures += !Expect(!Detail::DispatchTouchpadHitTest(false, true, PT_TOUCHPAD, 7, [](UINT32) { return true; }) &&
+			!Detail::DispatchTouchpadHitTest(true, false, PT_TOUCHPAD, 7, [](UINT32) { return true; }),
+			"closed admission and unknown source never associate native contacts");
+	}
+
+	void TestTouchpadFrontendLifecycle(int& failures)
+	{
+		Detail::TouchpadNavigationBridge bridge; bridge.enabled.store(true);
+		Detail::TouchpadNavigationFrontend frontend(bridge);
+		std::vector<TouchpadNavigationSample> samples;
+		const auto epoch = bridge.Epoch();
+		failures += !Expect(frontend.Associate(epoch, 5, 7, [](UINT32) { return true; }) &&
+			!bridge.Active() && !bridge.NeedsUpdate() && !frontend.HasConfirmedPhase() && !bridge.RunningAt(15, 5),
+			"SetContact success without recognition cannot hold other devices or subscribe frames forever");
+		failures += !Expect(!frontend.PublishStatus(TouchpadNavigationPhase::Ready, 99, 0, 10) && frontend.Accepting(),
+			"initial READY before recognition does not retire the association");
+		frontend.Interaction(true);
+		failures += !Expect(!frontend.PublishStatus(TouchpadNavigationPhase::Ready, 99, 0, 12) && frontend.Accepting(),
+			"repeated READY leaves real pending interaction alive until END or recognized motion");
+		failures += !Expect(bridge.NeedsUpdate() && !bridge.Active() && !bridge.RunningAt(15, 5),
+			"BEGIN schedules manual updates before a gesture is recognized without acquiring ownership");
+		bridge.Drain(samples);
+		failures += !Expect(samples.empty(), "pending interaction does not manufacture native Running samples");
+		frontend.Interaction(false);
+		failures += !Expect(!bridge.NeedsUpdate() && !frontend.Accepting(), "unrecognized interaction END closes pending without timeout");
+
+		frontend.Associate(epoch, 5, 7, [&](UINT32) { frontend.Interaction(true); return true; });
+		failures += !Expect(frontend.PublishStatus(TouchpadNavigationPhase::Running, 0, 0, 20) && bridge.RunningAt(21, 5),
+			"actual Running starts native interval and ownership");
+		frontend.PublishStatus(TouchpadNavigationPhase::Running, 12.5, -2.5, 22);
+		frontend.PublishStatus(TouchpadNavigationPhase::Inertia, 16.5, -3.5, 24);
+		frontend.Interaction(false);
+		failures += !Expect(bridge.NeedsUpdate() && bridge.Active() && !bridge.Running(), "END does not truncate native inertia");
+		frontend.PublishStatus(TouchpadNavigationPhase::Ready, 18.5, -4.5, 26);
+		bridge.Drain(samples);
+		failures += !Expect(samples.size() == 3 && samples.front().cumulativeX == 12.5 &&
+			samples.back().cumulativeX == 18.5 && !bridge.NeedsUpdate() && !frontend.Accepting(),
+			"confirmed lifecycle retains geometry and closes activity at READY");
+
+		const auto activeEpoch = bridge.Epoch();
+		frontend.Associate(activeEpoch, 5, 7, [&](UINT32) { frontend.Interaction(true); return true; });
+		bridge.Cancel(28); // 真实其他来源 Down 取消等待识别的 native association。
+		frontend.Interaction(true);
+		failures += !Expect(!frontend.Accepting() && !bridge.NeedsUpdate() && !bridge.RunningAt(29, 5),
+			"physical takeover cancels pending and late callbacks do not revive it");
+		const auto currentEpoch = bridge.Epoch();
+		failures += !Expect(frontend.Associate(currentEpoch, 5, 7, [&](UINT32)
+			{ frontend.Interaction(true); frontend.PublishStatus(TouchpadNavigationPhase::Running, 0, 0, 29);
+			  frontend.PublishStatus(TouchpadNavigationPhase::Ready, 0, 0, 30); return true; }) &&
+			!frontend.Accepting() && !bridge.NeedsUpdate(), "synchronous READY remains ended after SetContact returns S_OK");
+		failures += !Expect(!frontend.Associate(bridge.Epoch(), 5, 7, [&](UINT32)
+			{ bridge.Cancel(32); return true; }) && !frontend.Accepting(), "S_OK cannot overwrite synchronous epoch cancellation");
+		failures += !Expect(!frontend.Associate(bridge.Epoch(), 5, 7, [&](UINT32)
+			{ frontend.Interaction(true); return false; }) && !bridge.NeedsUpdate() && !bridge.Active(),
+			"failed association retires the interaction rather than leaving a phantom hold");
+	}
+
+	void TestTouchpadNavigationRetirement(int& failures)
+	{
+		Detail::TouchpadNavigationRetirement retirement;
+		retirement.handlerRegistered = retirement.managerActivated = true;
+		unsigned removes = 0, abandons = 0, deactivates = 0;
+		bool removeOk = false, abandonOk = false, deactivateOk = false;
+		auto complete = [&]()
+		{
+			return retirement.Complete([&]() { ++removes; return removeOk; },
+				[&]() { ++abandons; return abandonOk; }, [&]() { ++deactivates; return deactivateOk; });
+		};
+		failures += !Expect(!complete() && retirement.handlerRegistered && abandons == 0 && deactivates == 0,
+			"touchpad failed handler removal retains owner and defers later COM retirement");
+		removeOk = true;
+		failures += !Expect(!complete() && !retirement.handlerRegistered && !retirement.viewportAbandoned && deactivates == 0,
+			"touchpad failed Abandon does not prove viewport retirement");
+		abandonOk = true;
+		failures += !Expect(!complete() && retirement.viewportAbandoned && retirement.managerActivated,
+			"touchpad failed Deactivate retains remaining manager responsibility");
+		const auto previousRemoves = removes, previousAbandons = abandons;
+		deactivateOk = true;
+		failures += !Expect(complete() && !retirement.managerActivated && removes == previousRemoves && abandons == previousAbandons,
+			"touchpad retry completes only unretired COM step");
+		const auto previousDeactivates = deactivates;
+		failures += !Expect(complete() && deactivates == previousDeactivates,
+			"touchpad completed retirement is idempotent");
+	}
+
+	void TestTouchpadNavigationBridge(int& failures)
+	{
+		Detail::TouchpadNavigationBridge bridge;
+		unsigned wakes = 0;
+		bridge.SetWake(+[](void* context) { ++*static_cast<unsigned*>(context); }, &wakes);
+		const auto firstEpoch = bridge.Epoch();
+		bridge.Publish(firstEpoch, TouchpadNavigationPhase::Running, 0, 0, 10);
+		for (int i = 1; i <= 1000; ++i)
+			bridge.Publish(firstEpoch, TouchpadNavigationPhase::Running, i * 0.125, -i * 0.25, 10 + i);
+		failures += !Expect(wakes == 1 && bridge.Running() && bridge.StartQpc() == 10,
+			"touchpad cumulative moves keep first contact time and only wake on begin");
+		bridge.Publish(firstEpoch, TouchpadNavigationPhase::Inertia, 128, -252, 1011);
+		bridge.Publish(firstEpoch, TouchpadNavigationPhase::Ready, 130, -254, 1012);
+		std::vector<TouchpadNavigationSample> samples;
+		failures += !Expect(bridge.Drain(samples) == firstEpoch && samples.size() == 3 &&
+			samples[0].cumulativeX == 125 && samples[0].cumulativeY == -250 &&
+			samples[1].phase == TouchpadNavigationPhase::Inertia && samples[2].cumulativeX == 130 && !bridge.Active(),
+			"touchpad coalesces cumulative geometry but retains inertia and final ready");
+		bridge.Publish(firstEpoch, TouchpadNavigationPhase::Running, 0, 0, 1020);
+		const auto secondEpoch = bridge.Cancel();
+		const unsigned afterCancel = wakes;
+		failures += !Expect(!bridge.Publish(firstEpoch, TouchpadNavigationPhase::Inertia, 999, 999, 1021),
+			"touchpad cancelled epoch rejects delayed callback");
+		bridge.Publish(secondEpoch, TouchpadNavigationPhase::Running, 0, 0, 1022);
+		failures += !Expect(wakes == afterCancel + 1 && bridge.Running() && bridge.StartQpc() == 1022,
+			"touchpad new running after cancel wakes and starts fresh baseline");
+		bridge.Publish(secondEpoch, TouchpadNavigationPhase::Running, std::numeric_limits<double>::infinity(), 0, 1023);
+		failures += !Expect(bridge.Drain(samples) == secondEpoch && samples.size() == 1 && samples[0].cumulativeX == 0,
+			"touchpad rejects nonfinite transform without replacing valid geometry");
+		for (int i = 0; i != 65; ++i)
+			bridge.Publish(secondEpoch, i % 2 ? TouchpadNavigationPhase::Inertia : TouchpadNavigationPhase::Running, i, i, 2000 + i);
+		const auto overflowEpoch = bridge.Drain(samples);
+		failures += !Expect(overflowEpoch != secondEpoch && samples.empty() && !bridge.Active(),
+			"touchpad phase overflow cancels batch rather than losing terminal boundary");
+		const unsigned beforeRestart = wakes;
+		bridge.Publish(overflowEpoch, TouchpadNavigationPhase::Running, 0, 0, 3000);
+		failures += !Expect(wakes == beforeRestart + 1, "touchpad first begin after overflow wakes");
+		bridge.SetWake(nullptr, nullptr);
+		Detail::TouchpadNavigationBridge history;
+		const auto epoch = history.Epoch();
+		history.Publish(epoch, TouchpadNavigationPhase::Running, 0, 0, 12);
+		history.Publish(epoch, TouchpadNavigationPhase::Ready, 20, 0, 22);
+		failures += !Expect(!history.Running() && history.RunningAt(20) && history.RunningAt(22) &&
+			!history.RunningAt(11) && !history.RunningAt(23),
+			"touchpad historical running overlap includes terminal QPC after latest ready");
+		history.Publish(epoch, TouchpadNavigationPhase::Running, 0, 0, 30);
+		history.Publish(epoch, TouchpadNavigationPhase::Inertia, 10, 0, 34);
+		history.Publish(epoch, TouchpadNavigationPhase::Ready, 15, 0, 40);
+		failures += !Expect(history.RunningAt(20) && history.RunningAt(32) && history.RunningAt(34) &&
+			!history.RunningAt(28) && !history.RunningAt(35),
+			"touchpad retains multiple running intervals and excludes inertial tail");
+		history.Drain(samples);
+		Detail::TouchpadNavigationBridge revisionHistory;
+		const auto revisionEpoch = revisionHistory.Epoch();
+		revisionHistory.Publish(revisionEpoch, TouchpadNavigationPhase::Running, 0, 0, 12, 2);
+		revisionHistory.Publish(revisionEpoch, TouchpadNavigationPhase::Ready, 20, 0, 22, 4);
+		revisionHistory.Drain(samples);
+		failures += !Expect(samples.size() == 2 && samples[0].admissionRevision == 2 && samples[1].admissionRevision == 2 &&
+			revisionHistory.RunningAt(20, 2) && !revisionHistory.RunningAt(20, 4),
+			"touchpad locks begin admission revision through terminal and scopes historical ownership");
+		Detail::TouchpadNavigationBridge takeover;
+		const auto takeoverEpoch = takeover.Epoch();
+		takeover.Publish(takeoverEpoch, TouchpadNavigationPhase::Running, 0, 0, 10);
+		takeover.Publish(takeoverEpoch, TouchpadNavigationPhase::Ready, 5, 0, 14);
+		takeover.Publish(takeoverEpoch, TouchpadNavigationPhase::Running, 0, 0, 18);
+		takeover.Publish(takeoverEpoch, TouchpadNavigationPhase::Ready, 10, 0, 22);
+		const auto afterTakeover = takeover.Cancel(16);
+		failures += !Expect(takeover.RunningAt(12) && !takeover.RunningAt(20) &&
+			takeover.Publish(afterTakeover, TouchpadNavigationPhase::Running, 0, 0, 21),
+			"touchpad takeover trims future ownership but preserves earlier overlap and accepts fresh epoch");
+		for (int i = 0; i != 64; ++i)
+		{
+			const auto begin = 100 + i * 4;
+			history.Publish(epoch, TouchpadNavigationPhase::Running, 0, 0, begin);
+			history.Publish(epoch, TouchpadNavigationPhase::Ready, 1, 0, begin + 1);
+			history.Drain(samples);
+		}
+		failures += !Expect(history.RunningAt(11) && !history.RunningAt(50) && history.RunningAt(352),
+			"touchpad discarded history is conservatively unknown while retained gaps stay non-overlapping");
+	}
+
+
+	// C3d：测量读取器只消费独立协调器，给出位置、尺寸、路径与缺失值；区域、鼠标、准入与丢弃都不外泄样本。
+	void TestContactMeasurementReader(int& failures)
+	{
+		using Units = SpeedEraser::ContactAreaUnits;
+		using Path = SpeedEraser::ContactAreaPath;
+		const auto expect = [&](bool condition, const char* name) { if (!Expect(condition, name)) ++failures; };
+		const auto snapshot = [](ContactPhase phase, float x, float y, float size, Units units, Path path, float pressure = -1.0f)
+		{
+			ContactSnapshot value = MakeSnapshot(x, y, phase);
+			value.contactSize = { size, size };
+			value.rawContactSize = { size * 3.0f, size * 3.0f };
+			value.contactAreaUnits = units;
+			value.contactAreaPath = path;
+			value.pressure = pressure;
+			return value;
+		};
+		ContactInputCoordinator input;
+		ContactMeasurementReader reader(input);
+		std::vector<ContactMeasurementSample> samples;
+		constexpr uint32_t kContext = 31;
+
+		expect(input.PublishDown(kContext, 1, InputDeviceType::Touch, snapshot(ContactPhase::Down, 5, 6, 10, Units::CanvasPixels, Path::RtsPacket)),
+			"measurement publishes down");
+		expect(input.PublishMove(kContext, 1, snapshot(ContactPhase::Move, 7, 8, 11, Units::CanvasPixels, Path::RtsPacket)),
+			"measurement publishes move before the first drain");
+		expect(reader.Drain(samples) == 2 && samples[0].phase == ContactPhase::Down && Near(samples[0].position.x, 5) &&
+			samples[1].phase == ContactPhase::Move && Near(samples[1].contactSize.width, 11) &&
+			samples[1].RawUnits() == SpeedEraser::RawContactUnits::RtsPacket && reader.ActiveContacts() == 1,
+			"measurement reports down from its own snapshot and the latest move");
+		samples.clear();
+		expect(reader.Drain(samples) == 0, "measurement does not repeat an unchanged contact");
+		expect(input.PublishUp(kContext, 1, snapshot(ContactPhase::Up, 7, 8, 11, Units::Missing, Path::RtsNotReported)),
+			"measurement publishes up");
+		expect(reader.Drain(samples) == 1 && samples[0].phase == ContactPhase::Up && !samples[0].ContactSizeValid() &&
+			samples[0].contactSize.width < 0 && reader.ActiveContacts() == 0, "measurement up recycles and keeps unknown sizes unknown");
+		samples.clear();
+
+		// 笔压按报告给出；未报告不当作零。
+		expect(input.PublishDown(kContext, 2, InputDeviceType::Pen, snapshot(ContactPhase::Down, 1, 1, -1, Units::Missing, Path::Unknown, 0.75f)),
+			"measurement publishes pen");
+		expect(input.PublishCancelled(kContext, 2, snapshot(ContactPhase::Cancelled, 1, 1, -1, Units::Missing, Path::Unknown)),
+			"measurement cancels pen");
+		expect(reader.Drain(samples) == 2 && samples[0].pressure && Near(*samples[0].pressure, 0.75f) &&
+			!samples[1].pressure && samples[1].phase == ContactPhase::Cancelled, "measurement pressure is optional");
+		samples.clear();
+
+		// 区域与鼠标过滤：区外落下或未启用的鼠标直到终态都没有样本。
+		reader.SetRegion(RECT{ 0, 0, 20, 20 });
+		reader.SetIncludeMouse(false);
+		expect(input.PublishDown(kContext, 3, InputDeviceType::Touch, snapshot(ContactPhase::Down, 30, 5, 4, Units::CanvasPixels, Path::RtsPacket)),
+			"measurement publishes outside contact");
+		expect(input.PublishDown(kContext, 4, InputDeviceType::MouseLeft, snapshot(ContactPhase::Down, 5, 5, -1, Units::Missing, Path::Unknown)),
+			"measurement publishes mouse contact");
+		expect(reader.Drain(samples) == 0 && reader.RejectedOutsideRegion() == 1, "measurement filters region and mouse");
+		expect(input.PublishUp(kContext, 3, snapshot(ContactPhase::Up, 5, 5, 4, Units::CanvasPixels, Path::RtsPacket)) &&
+			input.PublishUp(kContext, 4, snapshot(ContactPhase::Up, 5, 5, -1, Units::Missing, Path::Unknown)),
+			"measurement filtered contacts still terminate");
+		expect(reader.Drain(samples) == 0, "filtered contacts stay silent to the end");
+		reader.SetRegion(std::nullopt);
+
+		// 关闭准入后到达的 Down 被拒；丢弃活动接触后不再输出。
+		input.SetAdmissionBlocked(true);
+		expect(input.PublishDown(kContext, 5, InputDeviceType::Touch, snapshot(ContactPhase::Down, 2, 2, 4, Units::CanvasPixels, Path::RtsPacket)),
+			"measurement publishes during blocked admission");
+		expect(reader.Drain(samples) == 0 && reader.RejectedByAdmission() == 1, "measurement rejects contacts without admission");
+		input.SetAdmissionBlocked(false);
+		expect(input.PublishCancelled(kContext, 5, snapshot(ContactPhase::Cancelled, 2, 2, 4, Units::CanvasPixels, Path::RtsPacket)),
+			"measurement rejected contact terminates");
+		expect(input.PublishDown(kContext, 6, InputDeviceType::Touch, snapshot(ContactPhase::Down, 3, 3, 4, Units::CanvasPixels, Path::RtsPacket)),
+			"measurement publishes contact to discard");
+		expect(reader.Drain(samples) == 1 && reader.DiscardActive() == 1 && reader.ActiveContacts() == 0, "measurement discards active contacts");
+		samples.clear();
+		expect(input.PublishUp(kContext, 6, snapshot(ContactPhase::Up, 3, 3, 4, Units::CanvasPixels, Path::RtsPacket)),
+			"measurement discarded contact terminates");
+		expect(reader.Drain(samples) == 0, "discarded contacts produce nothing more");
+		// 取消时尚未读取的落下也一并丢弃，不在之后的 Drain 中出现。
+		expect(input.PublishDown(kContext, 7, InputDeviceType::Touch, snapshot(ContactPhase::Down, 4, 4, 4, Units::CanvasPixels, Path::RtsPacket)),
+			"measurement publishes unread contact");
+		expect(reader.DiscardAll() == 1 && reader.Drain(samples) == 0, "measurement discards unread contacts");
+		expect(input.PublishUp(kContext, 7, snapshot(ContactPhase::Up, 4, 4, 4, Units::CanvasPixels, Path::RtsPacket)) &&
+			reader.Drain(samples) == 0, "measurement unread discarded contact terminates silently");
+
+		// 路径到原始单位的映射。
+		expect(SpeedEraser::RawContactUnitsOf(Path::PointerFormulaE) == SpeedEraser::RawContactUnits::HidLogical &&
+			SpeedEraser::RawContactUnitsOf(Path::PointerRawFallback) == SpeedEraser::RawContactUnits::Pixels &&
+			SpeedEraser::RawContactUnitsOf(Path::PointerNotReported) == SpeedEraser::RawContactUnits::Unknown &&
+			SpeedEraser::RawContactUnitsOf(Path::RtsNotReported) == SpeedEraser::RawContactUnits::Unknown,
+			"contact area path decides raw units");
+	}
 }
 
 int RunDraw3ContactInputTests()
 {
 	int failures = 0;
+	TestTouchpadIngressInputIsolation(failures);
+	TestTouchpadFrontendLifecycle(failures);
+	TestTouchpadNavigationRetirement(failures);
+	TestTouchpadNavigationBridge(failures);
 	TestContactLifecycle(failures);
+	TestRetiringTargetAdmissionAndDrain(failures);
+	TestContactMeasurementReader(failures);
+	TestLiveTaperDevices(failures);
+	TestNavigationHistory(failures);
+	TestNavigationHistoryOverflow(failures);
+	TestNavigationUrgentFrameWake(failures);
+	TestLayerWakeAndDownPriority(failures);
+	TestPacedControlWake(failures);
+	TestObservedDiscardedContactCursor(failures);
 	TestShortcutAdmissionGateComposition(failures);
+	TestConsumerFatalAdmissionGate(failures);
 	TestInvalidAndWakeContracts(failures);
 	TestIdleMoveWakeSubscription(failures);
 	TestConcurrentIdleMoveBurst(failures);
@@ -1835,7 +2710,8 @@ int RunDraw3ContactInputTests()
 	TestPageAdmissionAndQuarantine(failures);
 	TestClosingDiscardLiveness(failures);
 	TestCursorOpacityContracts(failures);
-	TestProductCursorSettings(failures);
+	TestPerDeviceCursorStyles(failures);
+	TestCursorPresentation(failures);
 	TestTouchCursorOwnership(failures);
 	TestSystemTouchMoveFilter(failures);
 	TestSystemTouchMoveSequence(failures);

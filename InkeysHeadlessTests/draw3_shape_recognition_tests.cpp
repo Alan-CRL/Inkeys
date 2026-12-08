@@ -839,7 +839,9 @@ namespace
 		std::vector<StoredInkPoint> unrelated = {
 			{ 200.0f, 200.0f, 5.0f }, { 240.0f, 230.0f, 5.0f } };
 		// 尾段调试与识别条件标记必须独立，避免合并后的构造参数互相覆盖。
-		InkStroke conditionalTail(style, unrelated, std::size_t{ 0 }, true);
+		// 构造参数只承载尾段诊断（第 4 参数为图形对象），条件标记经 setter 写入。
+		InkStroke conditionalTail(style, unrelated, std::size_t{ 0 });
+		conditionalTail.SetRenderOnlyWhenLatest(true);
 		if (!Expect(conditionalTail.DebugTailSegmentStart() == std::size_t{ 0 } &&
 			conditionalTail.RenderOnlyWhenLatest(),
 			"tail diagnostics coexist with conditional metadata")) ++failures;

@@ -1,21 +1,35 @@
-#include "Draw3.DiagnosticOutput.h"
+﻿#include "Draw3.DiagnosticOutput.h"
 #include "Draw3.Host.h"
+#include "Draw3.HiddenWindowTest.h"
+#include "Draw3.RecoverySession.h"
+#include "../../Helper/Helper.Fatal.h"
+#include "../../../IdtStart.h"
+#include "Draw3.PresentationState.h"
+#include "Draw3.Presentation.h"
 #include "Draw3.HapticDiagnostics.h"
+#include "Draw3.Product.h"
 #include <dxgi.h>
+#include <dwmapi.h>
+#include <system_error>
 #include "Draw3.PptTiming.h"
 #include "Draw3.SpeedEraser.h"
+#include "Draw3.DevicePerformanceLedger.h"
 
+import Inkeys.Conv.Text;
 import Inkeys.Display;
 import Inkeys.UI.PageControl;
 
 import Inkeys.Drawing.Draw3.contact_input;
+import Inkeys.Drawing.Draw3.environments;
 import Inkeys.Drawing.Draw3.pen_cursor;
-import Inkeys.Drawing.Draw3.auto_save;
+import Inkeys.Drawing.Draw3.desktop_ink_snapshots;
+import draw3.uink_store; // C1.6b 恢复读取 ReadUInkStoreFilePrefix
 import Inkeys.Drawing.Draw3.drawing_controller;
 import Inkeys.Drawing.Draw3.graphics_initialization;
 import Inkeys.Drawing.Draw3.haptic_feedback;
 import Inkeys.Drawing.Draw3.ink_prediction;
-import Inkeys.Drawing.Draw3.presentation_auto_save;
+import Inkeys.Drawing.Draw3.ink_history_gpu;
+import Inkeys.Drawing.Draw3.paged_ink_store;
 import Inkeys.Drawing.Draw3.renderer;
 import Inkeys.Drawing.Draw3.realtime_stylus;
 import Inkeys.Drawing.Draw3.runtime_metrics;
@@ -28,12 +42,12 @@ import Inkeys.Drawing.Draw3.window_control;
 #include <condition_variable>
 #include <cstdio>
 #include <exception>
-#if defined(INKEYS_ENABLE_UI3_PRESENTATION_HARNESS) && INKEYS_ENABLE_UI3_PRESENTATION_HARNESS
 #include <filesystem>
-#endif
 #include <iostream>
 #include <limits>
+#include <map>
 #include <mutex>
+#include <set>
 #include <stdexcept>
 #include <thread>
 #include <utility>
@@ -42,19 +56,173 @@ namespace Inkeys::Drawing::Draw3
 {
 	namespace
 	{
-		std::uint64_t DrainPresentationCompletions(PresentationAutoSaveService& service,
-			std::shared_ptr<const PresentationPersistenceCompletion>& pending,
-			WindowController& window) noexcept
+		// 橡皮/触摸面积诊断受 TouchArea 调试开关控制，写入日志 TouchArea 通道；标准流模式仍写 stderr。
+		constexpr DiagnosticOutput::Target kTouchAreaTarget{ DiagnosticOutput::Stream::Error,
+			Inkeys::Log::Channel::TouchArea, Inkeys::Log::Module::Input };
+
+		struct HiddenPresentationAccounting
 		{
-			std::uint64_t notFound = 0;
-			while (pending || service.TryTakeCompletion(pending))
+			HostHiddenPersistenceSnapshot counts;
+			std::set<std::uint64_t> outstandingIds;
+
+			std::uint64_t Accept() noexcept
 			{
-				if (!window.TryEnqueuePresentationCompletion(pending)) break;
-				if (pending->operation == PresentationPersistenceOperation::Load &&
-					pending->status == PresentationPersistenceStatus::NotFound) ++notFound;
-				pending.reset();
+				// 整个 Host 运行代次共用序号，即使请求跨文稿或业务身份相同也可逐笔区分。
+				const auto id = ++counts.presentationAccepted;
+				++counts.presentationOutstanding;
+				try { outstandingIds.insert(id); }
+				catch (...) { /* 诊断登记失败保留未结项，准入结果仍由服务决定。 */ }
+				return id;
 			}
-			return notFound;
+
+			void Settle(const PagedInkCompletion& completion) noexcept
+			{
+				if (outstandingIds.erase(completion.requestId) == 0)
+				{
+					++counts.presentationUnmatchedTerminals;
+					return;
+				}
+				--counts.presentationOutstanding;
+				switch (completion.result)
+				{
+				case PagedInkResult::Succeeded:
+					if (completion.identity.kind == PagedInkRequestKind::Full ||
+						completion.identity.kind == PagedInkRequestKind::Clear)
+					{
+						++counts.presentationCommitted;
+						break;
+					}
+					if (completion.identity.kind == PagedInkRequestKind::LoadLane)
+					{
+						// 批内每个失败页单计，整批只占一条失败终态。
+						const auto failures = std::count_if(completion.lanePages.begin(), completion.lanePages.end(),
+							[](const PagedInkLanePage& page) { return page.result != PagedInkResult::Succeeded; });
+						if (failures != 0)
+						{
+							counts.presentationLanePageFailures += static_cast<std::uint64_t>(failures);
+							++counts.presentationFailed;
+							break;
+						}
+						if (completion.lanePages.empty()) ++counts.presentationEmptyLane;
+					}
+					++counts.presentationLoaded;
+					break;
+				case PagedInkResult::Failed:
+				case PagedInkResult::FileFailed: ++counts.presentationFailed; break;
+				case PagedInkResult::Merged: ++counts.presentationMerged; break;
+				case PagedInkResult::Canceled: ++counts.presentationCanceled; break;
+				}
+			}
+		};
+
+		class PresentationStoreRegistry
+		{
+		public:
+			void BeginRun() noexcept
+			{
+				const std::scoped_lock lock(mutex_);
+				accepting_ = true;
+			}
+
+			PagedInkStore* Get(const Bridge::PresentationTarget& target, const std::wstring& root,
+				float dpiScale, void (*wake)(void*) noexcept, void* wakeContext,
+				PagedInkStoreTestHook testHook = {},
+				void (*decorate)(void*, PagedInkStoreOptions&) = nullptr, void* decorateContext = nullptr)
+			{
+				if (target.key.IsZero() || root.empty()) return nullptr;
+				const std::scoped_lock lock(mutex_);
+				if (!accepting_) return nullptr;
+				if (auto found = stores_.find(target.key); found != stores_.end())
+					return found->second.get();
+
+				const auto workspaceGuid = draw3::uink::CreateUInkGuid();
+				if (!workspaceGuid) return nullptr;
+				PagedInkStoreOptions options;
+				options.root = root;
+				options.naming = { PagedInkFileKind::Presentation, utf8ToUtf16(target.presentationName),
+					draw3::uink::UInkGuid(target.key.bytes) };
+				options.pageContext.workspaceGuid = *workspaceGuid;
+				options.pageContext.workspaceType = 2;
+				options.pageContext.dpiScale = dpiScale;
+				options.hostId = FormatPresentationKey(target.key);
+				options.importOptions.dpiScale = dpiScale;
+				options.wake = wake;
+				options.wakeContext = wakeContext;
+				// C2a S3：worker 预先物化 lane 页，绘制线程安装时直接接管。
+				options.preparePage = &PrepareLoadedCanvasPage;
+				// C1.6b：按文稿键接上崩溃恢复会话的写前登记钩子。
+				if (decorate) decorate(decorateContext, options);
+				auto store = std::make_unique<PagedInkStore>(std::move(options), testHook);
+				return stores_.emplace(target.key, std::move(store)).first->second.get();
+			}
+
+			std::optional<PresentationPagedCompletion> Take() noexcept
+			{
+				const std::scoped_lock lock(mutex_);
+				// 逐文稿保留服务回执顺序，轮转避免较早文稿填满终态槽而饿死其他文稿。
+				auto next = stores_.upper_bound(lastTaken_);
+				for (std::size_t i = 0; i < stores_.size(); ++i, ++next)
+				{
+					if (next == stores_.end()) next = stores_.begin();
+					if (auto completion = next->second->Take())
+					{
+						lastTaken_ = next->first;
+						return PresentationPagedCompletion{ next->first, std::move(*completion) };
+					}
+				}
+				return std::nullopt;
+			}
+
+			void Drain()
+			{
+				const std::scoped_lock lock(mutex_);
+				for (auto& entry : stores_) entry.second->Drain();
+			}
+
+			void Close()
+			{
+				const std::scoped_lock lock(mutex_);
+				accepting_ = false;
+				for (auto& entry : stores_) entry.second->Close();
+			}
+
+			void Clear() noexcept
+			{
+				const std::scoped_lock lock(mutex_);
+				stores_.clear();
+				lastTaken_ = {};
+			}
+
+		private:
+			std::mutex mutex_;
+			std::map<Bridge::PresentationKey, std::unique_ptr<PagedInkStore>> stores_;
+			Bridge::PresentationKey lastTaken_;
+			bool accepting_ = false;
+		};
+
+		template<class Observe>
+		std::size_t DrainPresentationCompletions(PresentationStoreRegistry& stores,
+			std::optional<PresentationPagedCompletion>& pending, WindowController& window,
+			Observe&& observe) noexcept
+		{
+			std::size_t delivered = 0;
+			for (;;)
+			{
+				if (!pending)
+				{
+					pending = stores.Take();
+					if (!pending) break;
+					// 无窗口自检可在 Host 核销前丢弃服务回执。
+					if (!observe(pending->completion))
+					{
+						pending.reset();
+						continue;
+					}
+				}
+				if (!window.TryEnqueuePresentationCompletion(pending)) break;
+				++delivered;
+			}
+			return delivered;
 		}
 
 		UINT QueryCompatibleWindowDpi(HWND hwnd) noexcept
@@ -130,7 +298,7 @@ namespace Inkeys::Drawing::Draw3
 		{
 			// 工程的 Debug/Release 配置共用 NDEBUG 定义，配置名由交付构建命令记录；
 			// 这里只输出不会被配置宏误判的编译身份。
-			DiagnosticOutput::Line() << "[Draw3Diag][build] id=draw3-" << __DATE__ << "T" << __TIME__
+			DiagnosticOutput::Line(DiagnosticOutput::OutInfo) << "[Draw3Diag][build] id=draw3-" << __DATE__ << "T" << __TIME__
 				<< " arch=" << Draw3BuildArchitectureName()
 				<< " msvc=" << _MSC_VER << std::endl;
 		}
@@ -211,8 +379,8 @@ namespace Inkeys::Drawing::Draw3
 		};
 		try
 		{
-			WindowController window;
 			ContactInputCoordinator input;
+			WindowController window;
 			window.SetInputCoordinator(&input);
 			const auto clearWakes = [&]
 			{
@@ -233,11 +401,18 @@ namespace Inkeys::Drawing::Draw3
 			target.totalPages = 1;
 			target.bindingRevision = 1;
 			target.targetRevision = 1;
-			auto first = std::make_shared<PresentationPersistenceCompletion>();
-			first->target = target;
-			first->slotGeneration = 1;
-			auto second = std::make_shared<PresentationPersistenceCompletion>(*first);
-			second->slotGeneration = 2;
+			const auto terminal = [&](std::uint64_t slotGeneration)
+			{
+				PresentationPagedCompletion value;
+				value.key = target.key;
+				value.completion.identity.slotGeneration = slotGeneration;
+				value.completion.identity.loadGeneration = slotGeneration + 10;
+				value.completion.identity.kind = PagedInkRequestKind::LoadLane;
+				value.completion.identity.laneBinding = 0;
+				return std::optional{ std::move(value) };
+			};
+			auto first = terminal(1);
+			auto second = terminal(2);
 			CanvasCommand clear;
 			clear.type = CanvasCommandType::Clear;
 			CanvasCommand undo;
@@ -257,13 +432,22 @@ namespace Inkeys::Drawing::Draw3
 			}
 			window.EnqueueCanvasCommand(undo);
 			CanvasCommand command;
+			const auto isTerminal = [&](std::uint64_t generation, const Bridge::PresentationKey& key)
+			{
+				if (command.type != CanvasCommandType::PresentationPersistenceCompleted ||
+					!command.presentationPersistenceCompletion || command.presentationPersistenceCompletion->key != key)
+					return false;
+				const auto& identity = command.presentationPersistenceCompletion->completion.identity;
+				return identity.slotGeneration == generation && identity.loadGeneration == generation + 10 &&
+					identity.kind == PagedInkRequestKind::LoadLane && identity.laneBinding == 0;
+			};
 			check(window.TryDequeueCanvasCommand(command) && command.type == clear.type,
 				"ordinary command before terminal keeps FIFO");
 			check(window.TryDequeueCanvasCommand(command) && command.type == scene.type &&
 				command.presentationTarget->targetRevision == 1, "target coalescing cannot cross terminal barrier");
 			clearWakes();
 			const auto beforeWake = input.CaptureWakeGeneration();
-			check(window.TryDequeueCanvasCommand(command) && command.presentationPersistenceCompletion == first,
+			check(window.TryDequeueCanvasCommand(command) && isTerminal(1, target.key) && !first,
 				"reserved terminal preserves payload identity");
 			check(input.CaptureWakeGeneration() != beforeWake, "terminal consumption wakes next retained delivery");
 			check(window.TryDequeueCanvasCommand(command) && command.type == scene.type &&
@@ -282,63 +466,161 @@ namespace Inkeys::Drawing::Draw3
 			const DWORD temporaryLength = GetTempPathW(MAX_PATH, temporary);
 			check(temporaryLength != 0 && temporaryLength < MAX_PATH, "private fixture root available");
 			if (temporaryLength == 0 || temporaryLength >= MAX_PATH) return 1;
-			const auto root = std::filesystem::path(temporary) /
-				(L"InkeysPptCompletion-" + std::to_wstring(GetCurrentProcessId()) + L"-" +
-					std::to_wstring(GetTickCount64()));
-			PresentationAutoSaveService service;
-			check(service.Start(root.wstring()), "real completion service starts");
-			target.targetRevision = 4;
-			for (std::uint64_t generation : { 11, 12, 13 })
+			struct TemporaryRoot
 			{
-				PresentationLoadRequest request{ target };
-				request.slotGeneration = generation;
-				check(service.SubmitLoad(std::move(request)) == PresentationPersistenceSubmitStatus::Accepted,
-					"real service accepts each identity-stamped request");
-			}
-			service.CloseAndDrain();
-			std::shared_ptr<const PresentationPersistenceCompletion> pending;
+				std::wstring path;
+				bool created = false;
+				~TemporaryRoot() { if (created) RemoveDirectoryW(path.c_str()); }
+			} root{ std::wstring(temporary) + L"InkeysPptCompletion-" + std::to_wstring(GetCurrentProcessId()) +
+				L"-" + std::to_wstring(GetTickCount64()) };
+			root.created = CreateDirectoryW(root.path.c_str(), nullptr) != FALSE;
+			check(root.created, "real service uses a private fixture root");
+			if (!root.created) return 1;
+			HiddenPresentationAccounting accounting;
+			PagedInkStoreTestHook hook;
+			hook.context = &accounting;
+			hook.recordAccepted = [](void* context) noexcept
+			{
+				return static_cast<HiddenPresentationAccounting*>(context)->Accept();
+			};
+			PresentationStoreRegistry stores;
+			stores.BeginRun();
+			const auto wake = [](void* context) noexcept
+			{
+				(void)static_cast<ContactInputCoordinator*>(context)->PublishControlWake();
+			};
+			const auto getStore = [&](const Bridge::PresentationTarget& storeTarget)
+			{
+				return stores.Get(storeTarget, root.path, 1.0f, wake, &input, hook);
+			};
+			auto* store = getStore(target);
+			check(store != nullptr, "real document store starts");
+			if (!store) return 1;
+			auto fallback = target;
+			fallback.bindingMode = Bridge::SlideBindingMode::PageIndexFallback;
+			check(getStore(fallback) == store, "two bindings use the same document store");
+			auto another = target;
+			another.key.bytes.back() ^= 1;
+			auto* secondStore = getStore(another);
+			check(secondStore != nullptr && secondStore != store, "document registry uses the complete key");
+			if (!secondStore) return 1;
+
+			clearWakes();
+			const auto beforeServiceWake = input.CaptureWakeGeneration();
+			for (std::uint64_t generation : { 11, 12, 13 })
+				check(store->LoadLane({ 0, generation, generation + 10 }) == PagedInkAdmission::Accepted,
+					"real service accepts each identity-stamped lane request");
+			stores.Drain();
+			check(input.CaptureWakeGeneration() != beforeServiceWake, "service publication wakes the Host pump");
+			std::optional<PresentationPagedCompletion> pending;
+			std::size_t droppedTerminals = 0;
+			const auto pump = [&](bool dropForTest = false)
+			{
+				return DrainPresentationCompletions(stores, pending, window,
+					[&](const PagedInkCompletion& completion) noexcept
+					{
+						if (dropForTest)
+						{
+							++droppedTerminals;
+							return false;
+						}
+						accounting.Settle(completion);
+						return true;
+					});
+			};
+			const auto isEmptyLane = [&]
+			{
+				const auto& completion = command.presentationPersistenceCompletion->completion;
+				return completion.result == PagedInkResult::Succeeded && completion.lanePages.empty();
+			};
 			window.EnqueueCanvasCommand(clear);
-			check(DrainPresentationCompletions(service, pending, window) == 1 && pending &&
-				pending->slotGeneration == 12, "full slot retains second terminal in Host");
+			check(pump() == 1 && pending && pending->completion.identity.slotGeneration == 12,
+				"full slot retains second terminal in Host");
 			window.EnqueueCanvasCommand(undo);
 			check(window.TryDequeueCanvasCommand(command) && command.type == clear.type,
 				"real delivery follows earlier ordinary command");
-			check(window.TryDequeueCanvasCommand(command) && command.presentationPersistenceCompletion &&
-				command.presentationPersistenceCompletion->slotGeneration == 11, "first real terminal delivered once");
-			check(DrainPresentationCompletions(service, pending, window) == 1 && pending &&
-				pending->slotGeneration == 13, "third terminal retained while second waits");
+			check(window.TryDequeueCanvasCommand(command) && isTerminal(11, target.key) && isEmptyLane(),
+				"first empty-lane success delivered once");
+			check(pump() == 1 && pending && pending->completion.identity.slotGeneration == 13,
+				"third terminal retained while second waits");
 			check(window.TryDequeueCanvasCommand(command) && command.type == undo.type,
 				"later terminal cannot overtake already queued ordinary command");
-			check(window.TryDequeueCanvasCommand(command) && command.presentationPersistenceCompletion &&
-				command.presentationPersistenceCompletion->slotGeneration == 12, "second terminal not starved");
-			check(DrainPresentationCompletions(service, pending, window) == 1 && !pending,
-				"last terminal drains without a new persistence event or user input");
-			check(window.TryDequeueCanvasCommand(command) && command.presentationPersistenceCompletion &&
-				command.presentationPersistenceCompletion->slotGeneration == 13 && !window.HasPendingCanvasCommand(),
-				"all accepted terminals delivered in order");
+			check(window.TryDequeueCanvasCommand(command) && isTerminal(12, target.key) && isEmptyLane(),
+				"second empty-lane success not starved");
+			check(pump() == 1 && !pending, "last terminal drains without a new persistence event or user input");
+			check(window.TryDequeueCanvasCommand(command) && isTerminal(13, target.key) && isEmptyLane() &&
+				!window.HasPendingCanvasCommand(), "all accepted terminals delivered in order");
+
+			check(store->LoadLane({ 0, 14, 24 }) == PagedInkAdmission::Accepted &&
+				secondStore->LoadLane({ 0, 15, 25 }) == PagedInkAdmission::Accepted,
+				"the two real stores accept concurrent lane requests");
+			stores.Close();
+			check(pump() == 1 && pending && pending->key == target.key &&
+				window.TryDequeueCanvasCommand(command) && isTerminal(15, another.key) && isEmptyLane() &&
+				pump() == 1 && !pending && window.TryDequeueCanvasCommand(command) &&
+				isTerminal(14, target.key) && isEmptyLane(),
+				"document rotation preserves routing even while the slot is occupied");
+
+			first = terminal(1);
 			check(window.TryEnqueuePresentationCompletion(first), "fixture leaves old terminal pending");
-			pending = second;
+			pending = terminal(2);
 			window.DetachExternal();
 			pending.reset(); // 与 Host Stop 的 owner-join 后清理一致。
-			check(service.Start(root.wstring()), "service restarts after drain");
-			target.targetRevision = 5;
-			check(service.SubmitLoad({ target }) == PresentationPersistenceSubmitStatus::Accepted,
-				"new generation load accepted");
-			service.CloseAndDrain();
-			check(DrainPresentationCompletions(service, pending, window) == 1 &&
-				window.TryDequeueCanvasCommand(command) && command.presentationPersistenceCompletion &&
-				command.presentationPersistenceCompletion->target.targetRevision == 5 &&
-				!window.HasPendingCanvasCommand() && !pending, "restart cannot deliver stale terminal");
+			stores.Clear();
+			stores.BeginRun();
+			window.SetInputCoordinator(&input);
+			store = getStore(target);
+			check(store != nullptr, "document store starts in the next Host run");
+			if (!store) return 1;
+			check(store->LoadLane({ 0, 16, 26 }) == PagedInkAdmission::Accepted, "new generation load accepted");
+			stores.Close();
+			check(pump() == 1 && window.TryDequeueCanvasCommand(command) &&
+				isTerminal(16, target.key) && isEmptyLane() && !window.HasPendingCanvasCommand() && !pending,
+				"restart cannot deliver stale terminal");
+			check(accounting.counts.presentationAccepted == 6 && accounting.counts.presentationLoaded == 6 &&
+				accounting.counts.presentationOutstanding == 0 && accounting.counts.presentationUnmatchedTerminals == 0,
+				"every request from the real stores settles once");
+
+			// 实际准入后丢弃一个真实终态，验证已排空的服务仍有一笔未对账。
+			stores.Clear();
+			stores.BeginRun();
+			store = getStore(target);
+			check(store && store->LoadLane({ 0, 17, 27 }) == PagedInkAdmission::Accepted &&
+				accounting.counts.presentationAccepted == 7 && accounting.counts.presentationOutstanding == 1,
+				"real admission is counted before the Host receives a terminal");
+			stores.Close();
+			check(pump(true) == 0 && droppedTerminals == 1 && !pending && !window.HasPendingCanvasCommand() &&
+				accounting.counts.presentationOutstanding == 1 && accounting.counts.presentationLoaded == 6 &&
+				accounting.counts.presentationUnmatchedTerminals == 0,
+				"a dropped terminal leaves one accepted request outstanding");
+
+			HiddenPresentationAccounting mixedAccounting;
+			auto mixed = terminal(18);
+			mixed->completion.requestId = mixedAccounting.Accept();
+			mixed->completion.result = PagedInkResult::Succeeded;
+			mixed->completion.lanePages.resize(3);
+			mixed->completion.lanePages.front().result = PagedInkResult::Succeeded;
+			mixedAccounting.Settle(mixed->completion);
+			check(mixedAccounting.counts.presentationLanePageFailures == 2 &&
+				mixedAccounting.counts.presentationFailed == 1 && mixedAccounting.counts.presentationLoaded == 0 &&
+				mixedAccounting.counts.presentationEmptyLane == 0,
+				"two failed pages count separately and their lane counts as one failure");
+			mixedAccounting.Settle(mixed->completion);
+			check(mixedAccounting.counts.presentationUnmatchedTerminals == 1 &&
+				mixedAccounting.counts.presentationOutstanding == 0 && mixedAccounting.counts.presentationFailed == 1 &&
+				mixedAccounting.counts.presentationLanePageFailures == 2,
+				"a duplicate terminal is unmatched and cannot settle a request twice");
+
 			window.SetInputCoordinator(nullptr);
-			std::error_code error;
-			std::filesystem::remove_all(root, error);
+			root.created = RemoveDirectoryW(root.path.c_str()) == FALSE;
+			check(!root.created, "empty lanes leave the fixture root empty");
 		}
 		catch (...)
 		{
 			check(false, "completion delivery fixture completes without exception");
 		}
 		if (failures == 0)
-			std::fputs("[Draw3PptCompletion] PASS: reserved FIFO terminal, real Host drain, wake and restart\n", stderr);
+			std::fputs("[Draw3PptCompletion] PASS: reserved FIFO terminal, real Host drain, wake, restart and request accounting\n", stderr);
 		return failures == 0 ? 0 : 1;
 	}
 
@@ -368,11 +650,590 @@ namespace Inkeys::Drawing::Draw3
 		static_assert(sizeof(RuntimeMetricsState) <= 4096);
 		RuntimeMetricsState runtimeMetrics;
 		Bridge::StateBridge bridge;
-		DesktopAutoSaveService autoSave;
-		PresentationAutoSaveService presentationAutoSave;
+		// 设备性能账本：声明在 drawing 之前，析构晚于 Controller；Start 早于绘制线程、Stop 晚于 join。
+		DevicePerformanceLedger devicePerformance;
 		// 只由绘制 owner 访问；槽占用时保留终态，下一次 General wake 再交付。
-		std::shared_ptr<const PresentationPersistenceCompletion> pendingPresentationCompletion;
+		std::optional<PresentationPagedCompletion> pendingPresentationCompletion;
+		std::optional<DesktopInkCompletion> pendingDesktopCompletion;
+		bool desktopPersistenceInstallationClosed = false; // 由绘制 owner 在退出 ACK 前封闭。
 		ContactInputCoordinator input;
+		// 声明在 input 之后，析构时 worker 不会唤醒已析构的协调器。
+		DesktopInkSnapshots desktopSnapshots;
+		PresentationStoreRegistry presentationStores;
+		// ---- C1.6b 崩溃恢复会话 ----
+		struct RecoveryAdapter
+		{
+			Recovery::Session* session = nullptr;
+			Recovery::Workspace slot = Recovery::Workspace::Whiteboard;
+			std::string key;
+		};
+		Recovery::Session recoverySession;
+		// 启动恢复线程：扫描被放弃的会话、弹窗、把桌面区间交给绘制线程装入。只认领最新的一份。
+		std::thread recoveryThread;
+		std::atomic<bool> recoveryStop{ false };
+		void* recoveryClaim = nullptr; // 认领锁持有到进程结束（DELETE_ON_CLOSE）
+		std::vector<void*> olderRecoveryClaims; // 较旧的被放弃会话：认领后才删除或借用，同样持有到进程结束
+		// 装入后的落盘结果（绘制线程回报）：确认写进本进程文件后才结算旧记录。
+		std::optional<bool> desktopRecoveryDurable;
+		std::optional<bool> whiteboardRecoveryDurable;
+		// 开始停止（退出屏障之前）：恢复线程不再弹窗或交接装入，绘制线程不再取待装入数据。
+		std::atomic<bool> recoveryClosing{ false };
+		std::stop_source recoveryPromptStop; // Stop 入口取消仍在显示的恢复询问，恢复线程才能及时退出
+		std::mutex recoveryMutex;
+		std::condition_variable recoveryCondition;
+		std::optional<draw3::uink::Draw3UInkCanvasSnapshot> pendingDesktopRecovery;
+		// 上一区间（desktop\ 下最近一次 Clear 的快照）：随当前区间一起交给绘制线程，恢复后可撤回到这一区间。
+		std::optional<draw3::uink::Draw3UInkCanvasSnapshot> pendingDesktopPrevious;
+		// 本次运行最近一次桌面 Clear 快照的请求 ID：其保存成功后登记为会话的上一区间。
+		std::mutex desktopClearRequestMutex;
+		std::optional<std::array<std::uint8_t, 16>> desktopClearRequestId;
+		std::atomic<bool> desktopRecoveryPending{ false };
+		std::optional<bool> desktopRecoveryResult;
+		// PPT：本次启动内识别到同一文稿时接管（键为 FormatPresentationKey）。扫描完成前识别到的文稿短暂等待。
+		struct PresentationAdopt
+		{
+			std::vector<draw3::uink::UInkCanvas> pages;
+			std::optional<draw3::uink::UInkGuid> workspaceGuid;
+		};
+		std::map<std::string, PresentationAdopt> pendingPresentationAdopt;
+		bool presentationScanDone = true;
+		// 白板：未进入白板时装入白板槽。
+		std::optional<std::vector<draw3::uink::Draw3UInkCanvasSnapshot>> pendingWhiteboardRecovery;
+		std::size_t pendingWhiteboardPage = 0;
+		std::atomic<bool> whiteboardRecoveryPending{ false };
+		std::optional<bool> whiteboardRecoveryResult;
+
+		static bool TakeWhiteboardRecovery(void* context, std::vector<draw3::uink::Draw3UInkCanvasSnapshot>& pages,
+			std::size_t& currentPage) noexcept
+		{
+			auto& self = *static_cast<Impl*>(context);
+			if (!self.whiteboardRecoveryPending.load(std::memory_order_acquire) ||
+				self.recoveryClosing.load(std::memory_order_acquire)) return false;
+			try
+			{
+				const std::scoped_lock lock(self.recoveryMutex);
+				if (!self.pendingWhiteboardRecovery) return false;
+				pages = std::move(*self.pendingWhiteboardRecovery);
+				currentPage = self.pendingWhiteboardPage;
+				self.pendingWhiteboardRecovery.reset();
+				self.whiteboardRecoveryPending.store(false, std::memory_order_release);
+				return true;
+			}
+			catch (...) { return false; }
+		}
+
+		static void WhiteboardRecoveryInstalled(void* context, bool installed) noexcept
+		{
+			auto& self = *static_cast<Impl*>(context);
+			{
+				const std::scoped_lock lock(self.recoveryMutex);
+				self.whiteboardRecoveryResult = installed;
+			}
+			self.recoveryCondition.notify_all();
+		}
+
+		static bool TakeDesktopRecovery(void* context, draw3::uink::Draw3UInkCanvasSnapshot& output,
+			std::optional<draw3::uink::Draw3UInkCanvasSnapshot>& previous) noexcept
+		{
+			auto& self = *static_cast<Impl*>(context);
+			if (!self.desktopRecoveryPending.load(std::memory_order_acquire) ||
+				self.recoveryClosing.load(std::memory_order_acquire)) return false;
+			try
+			{
+				const std::scoped_lock lock(self.recoveryMutex);
+				if (!self.pendingDesktopRecovery) return false;
+				output = std::move(*self.pendingDesktopRecovery);
+				previous = std::move(self.pendingDesktopPrevious);
+				self.pendingDesktopRecovery.reset();
+				self.pendingDesktopPrevious.reset();
+				self.desktopRecoveryPending.store(false, std::memory_order_release);
+				return true;
+			}
+			catch (...) { return false; }
+		}
+
+		static void RecoveryInkVisible(void* context) noexcept
+		{
+			auto& self = *static_cast<Impl*>(context);
+			try
+			{
+				if (self.startOptions.recoveryEnterDrawing)
+					self.startOptions.recoveryEnterDrawing(self.startOptions.recoveryPromptContext);
+			}
+			catch (...) {}
+		}
+
+		static void RecoveryDurable(void* context, std::uint8_t scene, bool durable) noexcept
+		{
+			auto& self = *static_cast<Impl*>(context);
+			{
+				const std::scoped_lock lock(self.recoveryMutex);
+				(scene == 0 ? self.desktopRecoveryDurable : self.whiteboardRecoveryDurable) = durable;
+			}
+			self.recoveryCondition.notify_all();
+		}
+
+		// 恢复线程等待落盘结果；退出或超时按未结算处理（下次启动仍可恢复）。
+		bool WaitRecoveryDurable(std::optional<bool>& result) noexcept
+		{
+			try
+			{
+				std::unique_lock lock(recoveryMutex);
+				recoveryCondition.wait_for(lock, std::chrono::minutes(2), [&]
+				{
+					return result.has_value() || recoveryStop.load(std::memory_order_acquire);
+				});
+				return result.value_or(false);
+			}
+			catch (...) { return false; }
+		}
+
+		static void DesktopRecoveryInstalled(void* context, bool installed) noexcept
+		{
+			auto& self = *static_cast<Impl*>(context);
+			{
+				const std::scoped_lock lock(self.recoveryMutex);
+				self.desktopRecoveryResult = installed;
+			}
+			self.recoveryCondition.notify_all();
+		}
+
+		// 恢复读取：FileId 与记录一致且有写前登记时截到登记起点（该次整页、搬页或图形组写入不完整），
+		// 否则读全文件；单块残缺由解码器丢弃。返回各页最新完整版本。
+		static std::optional<draw3::uink::UInkReadResult> ReadRecoveredFile(const Recovery::FileEntry& entry) noexcept
+		{
+			Recovery::FileIdentity actual;
+			if (!Recovery::QueryFileIdentity(entry.path, actual)) return std::nullopt;
+			std::uint64_t limit = (std::numeric_limits<std::uint64_t>::max)();
+			if (entry.pending && entry.identity.valid && actual == entry.identity) limit = entry.pending->start;
+			auto read = draw3::uink::ReadUInkStoreFilePrefix(entry.path, limit);
+			if (!read.document || read.document->canvases.empty()) return std::nullopt;
+			return read;
+		}
+
+		// desktop\ 下的单页 Clear 快照（隐式 Workspace、单 Canvas）。读不出或无墨迹时返回空。
+		static std::optional<draw3::uink::Draw3UInkCanvasSnapshot> ReadDesktopSnapshot(const std::wstring& path,
+			float dpiScale) noexcept
+		{
+			try
+			{
+				const auto read = draw3::uink::ReadUInkStoreFile(path);
+				if (!read.document || read.document->canvases.size() != 1) return std::nullopt;
+				draw3::uink::Draw3UInkV11ImportOptions importOptions;
+				importOptions.dpiScale = dpiScale;
+				auto imported = draw3::uink::ImportUInkV11Page(read.document->canvases.front(), importOptions);
+				if (!imported.page || imported.page->strokes.empty()) return std::nullopt;
+				return std::move(imported.page);
+			}
+			catch (...) { return std::nullopt; }
+		}
+
+		static std::uint64_t LastWriteFileTime(const std::wstring& path) noexcept
+		{
+			WIN32_FILE_ATTRIBUTE_DATA data{};
+			if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &data)) return 0;
+			return (static_cast<std::uint64_t>(data.ftLastWriteTime.dwHighDateTime) << 32) | data.ftLastWriteTime.dwLowDateTime;
+		}
+
+		// 用户决定（2026-11-27）：最后一次保存墨迹距今不超过 5 分钟直接恢复，超过才询问。
+		// 取不到时间或时间在未来（时钟回拨）时按需要询问处理。
+		static bool RecoveryNeedsPrompt(std::uint64_t lastWriteFileTime) noexcept
+		{
+			constexpr std::uint64_t kSilentWindow = 5ull * 60ull * 10'000'000ull; // FILETIME 单位 100 ns
+			if (lastWriteFileTime == 0) return true;
+			FILETIME now{};
+			GetSystemTimeAsFileTime(&now);
+			const std::uint64_t current = (static_cast<std::uint64_t>(now.dwHighDateTime) << 32) | now.dwLowDateTime;
+			return current < lastWriteFileTime || current - lastWriteFileTime > kSilentWindow;
+		}
+
+		void RunRecoveryScan(std::wstring root, HostStartOptions options, float dpiScale) noexcept
+		{
+			struct ScanDone
+			{
+				Impl& self;
+				~ScanDone()
+				{
+					{
+						const std::scoped_lock lock(self.recoveryMutex);
+						self.presentationScanDone = true;
+					}
+					self.recoveryCondition.notify_all();
+				}
+			} scanDone{ *this };
+			try
+			{
+				auto sessions = Recovery::ScanAbandonedSessions(root, recoverySession.Name());
+				if (sessions.empty()) return;
+				auto& session = sessions.front();
+				recoveryClaim = Recovery::ClaimSession(root, session.baseName);
+				if (!recoveryClaim) return; // 已被另一个实例认领
+				auto& record = session.record;
+				// 只恢复最新的一份。较旧的被放弃会话先认领：最新会话缺某个场景而旧会话该场景未结算时借用过来
+				// （双重崩溃：上一次恢复装入后、写盘确认前又崩溃），其余旧记录在最新记录持久化后删除（文件留在磁盘上）。
+				std::vector<std::wstring> olderRecords;
+				bool canDeleteOlderRecords = true;
+				enum class CandidatePath { Retained, Missing, Unknown };
+				const auto candidatePath = [&](const std::optional<Recovery::FileEntry>& entry) noexcept
+				{
+					if (!entry || entry->identity.valid || GetFileAttributesW(entry->path.c_str()) != INVALID_FILE_ATTRIBUTES)
+						return CandidatePath::Retained;
+					const auto error = GetLastError();
+					if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND) return CandidatePath::Missing;
+					// 权限或 I/O 错误无法确认候选文件是否已发布，保留条目和旧来源供下次扫描。
+					canDeleteOlderRecords = false;
+					return CandidatePath::Unknown;
+				};
+				auto desktopPath = candidatePath(record.desktop);
+				auto whiteboardPath = candidatePath(record.whiteboard);
+				if (desktopPath == CandidatePath::Missing) record.desktop.reset();
+				if (whiteboardPath == CandidatePath::Missing) record.whiteboard.reset();
+				// 桌面只看最近一个带桌面状态的会话，已清空、已结算或未能认领的状态都能挡住更旧条目。
+				bool desktopResolved = record.desktop || record.desktopCleared || record.desktopClearGeneration != 0 ||
+					(record.desktopPreviousInterval && record.desktopPreviousGeneration == record.desktopClearGeneration);
+				for (std::size_t index = 1; index < sessions.size(); ++index)
+				{
+					const auto& older = sessions[index].record;
+					const auto olderDesktopPath = candidatePath(older.desktop);
+					const auto olderWhiteboardPath = candidatePath(older.whiteboard);
+					const bool olderHasDesktopState = (older.desktop && olderDesktopPath != CandidatePath::Missing) ||
+						older.desktopCleared || older.desktopClearGeneration != 0 ||
+						(older.desktopPreviousInterval && older.desktopPreviousGeneration == older.desktopClearGeneration);
+					void* claim = Recovery::ClaimSession(root, sessions[index].baseName);
+					if (!claim)
+					{
+						canDeleteOlderRecords = false;
+						desktopResolved = desktopResolved || olderHasDesktopState;
+						continue;
+					}
+					olderRecoveryClaims.push_back(claim);
+					olderRecords.push_back(sessions[index].recordPath);
+					if (!desktopResolved && olderHasDesktopState)
+					{
+						// 已结算的桌面状态也并入最新记录，防止旧记录只删掉一部分时丢失 Clear 边界。
+						desktopResolved = true;
+						desktopPath = olderDesktopPath;
+						record.desktop = desktopPath == CandidatePath::Missing ? std::nullopt : older.desktop;
+						record.desktopCleared = older.desktopCleared;
+						record.desktopClearGeneration = older.desktopClearGeneration;
+						record.desktopPreviousInterval = older.desktopPreviousInterval;
+						record.desktopPreviousGeneration = older.desktopPreviousGeneration;
+						record.settledDesktop = older.settledDesktop;
+					}
+					if (!record.whiteboard && older.whiteboard && olderWhiteboardPath != CandidatePath::Missing && !older.settledWhiteboard)
+					{
+						whiteboardPath = olderWhiteboardPath;
+						record.whiteboard = older.whiteboard;
+						record.whiteboardPageIndex = older.whiteboardPageIndex;
+						record.whiteboardPageGuid = older.whiteboardPageGuid;
+						record.settledWhiteboard = false;
+					}
+				}
+				const bool crashSceneDesktop = record.workspace == Recovery::Workspace::Desktop;
+				// PPT 只在本次启动内待接管；先暂存读出的页，等消费标记尝试落盘后再交给绘制线程。
+				std::map<std::string, PresentationAdopt> presentationAdopt;
+				const auto settledPresentationCount = record.settledPresentations.size();
+				for (const auto& entry : record.presentations)
+				{
+					if (std::find(record.settledPresentations.begin(), record.settledPresentations.end(), entry.key)
+						!= record.settledPresentations.end()) continue;
+					if (auto read = ReadRecoveredFile(entry.file))
+					{
+						PresentationAdopt adopt;
+						if (read->document->headerExtension && !read->document->headerExtension->workspaces.empty())
+							adopt.workspaceGuid = read->document->headerExtension->workspaces.front().guid;
+						adopt.pages = std::move(read->document->canvases);
+						presentationAdopt[entry.key] = std::move(adopt);
+					}
+					record.settledPresentations.push_back(entry.key);
+				}
+				const bool mergedPersisted = Recovery::WriteSessionRecord(session.recordPath, record);
+				{
+					const std::scoped_lock lock(recoveryMutex);
+					for (auto& [key, adopt] : presentationAdopt)
+						pendingPresentationAdopt[key] = std::move(adopt);
+					presentationScanDone = true;
+				}
+				recoveryCondition.notify_all();
+				if (!mergedPersisted && record.settledPresentations.size() != settledPresentationCount)
+					DiagnosticOutput::Text(DiagnosticOutput::OutWarn, "[Draw3.Recovery] action=settle_presentations result=not_persisted\n");
+				// 合并未落盘或仍有旧来源时，保留最新记录作为桌面恢复边界。
+				bool olderRecordsDeleted = mergedPersisted && canDeleteOlderRecords;
+				if (olderRecordsDeleted)
+					for (const auto& path : olderRecords)
+						if (!DeleteFileW(path.c_str()) && GetLastError() != ERROR_FILE_NOT_FOUND) olderRecordsDeleted = false;
+				// 白板：崩溃场景且有墨迹时弹窗（静默重启档除外），否则静默恢复数据、界面留在桌面。
+				if (record.whiteboard && !record.settledWhiteboard && whiteboardPath != CandidatePath::Unknown)
+				{
+					auto read = ReadRecoveredFile(*record.whiteboard);
+					bool hasInk = false;
+					if (read)
+						for (const auto& canvas : read->document->canvases) hasInk = hasInk || !canvas.content.empty();
+					if (!read || !hasInk)
+					{
+						if (read || ++record.failedRecoveryAttempts >= 3) record.settledWhiteboard = true;
+					}
+					else
+					{
+						const bool crashSceneWhiteboard = record.workspace == Recovery::Workspace::Whiteboard;
+						auto promptResult = RecoveryPromptResult::Accepted;
+						const auto lastWrite = LastWriteFileTime(record.whiteboard->path);
+						if (crashSceneWhiteboard && !options.recoverySkipPrompt && options.recoveryPrompt &&
+							RecoveryNeedsPrompt(lastWrite) && !recoveryClosing.load(std::memory_order_acquire))
+							promptResult = options.recoveryPrompt(options.recoveryPromptContext, 1, lastWrite, recoveryPromptStop.get_token());
+						// 退出取消当前场景，仍需收尾并保留已完成的结算。
+						if (recoveryClosing.load(std::memory_order_acquire)) promptResult = RecoveryPromptResult::Unavailable;
+						if (promptResult == RecoveryPromptResult::Declined) record.settledWhiteboard = true;
+						else if (promptResult == RecoveryPromptResult::Accepted)
+						{
+							draw3::uink::Draw3UInkV11ImportOptions importOptions;
+							importOptions.dpiScale = dpiScale;
+							std::vector<draw3::uink::Draw3UInkCanvasSnapshot> pages;
+							for (const auto& canvas : read->document->canvases)
+								if (auto imported = draw3::uink::ImportUInkV11Page(canvas, importOptions); imported.page)
+									pages.push_back(std::move(*imported.page));
+							{
+								const std::scoped_lock lock(recoveryMutex);
+								pendingWhiteboardRecovery = std::move(pages);
+								pendingWhiteboardPage = record.whiteboardPageIndex.value_or(0);
+								whiteboardRecoveryResult.reset();
+								whiteboardRecoveryDurable.reset(); // 发布前清空：落盘结果可能紧跟装入结果到达
+								whiteboardRecoveryPending.store(true, std::memory_order_release);
+							}
+							(void)input.PublishControlWake();
+							std::unique_lock lock(recoveryMutex);
+							recoveryCondition.wait_for(lock, std::chrono::seconds(60), [this]
+							{
+								return whiteboardRecoveryResult.has_value() || recoveryStop.load(std::memory_order_acquire);
+							});
+							if (whiteboardRecoveryResult.value_or(false))
+							{
+								lock.unlock();
+								if (crashSceneWhiteboard && options.recoveryEnterWhiteboard)
+									options.recoveryEnterWhiteboard(options.recoveryPromptContext);
+								// 结算等装入的各页确认写进本进程的白板文件：之前再崩溃，旧记录仍可恢复。
+								if (WaitRecoveryDurable(whiteboardRecoveryDurable)) record.settledWhiteboard = true;
+								else DiagnosticOutput::Text(DiagnosticOutput::OutWarn,
+									"[Draw3.Recovery] action=whiteboard_install result=deferred reason=not_durable\n");
+							}
+							else
+							{
+								pendingWhiteboardRecovery.reset();
+								whiteboardRecoveryPending.store(false, std::memory_order_release);
+							}
+						}
+					}
+				}
+
+				// 上一区间快照与最新 Clear 同代次才有效（Clear 后崩溃、尚未落新笔时桌面条目为空，但仍可恢复后撤回）。
+				const bool previousValid = record.desktopPreviousInterval &&
+					record.desktopPreviousGeneration == record.desktopClearGeneration;
+				// 已在退出：不再弹窗装入桌面，直接写下白板的结算结果。
+				if ((record.desktop || previousValid) && !record.settledDesktop &&
+					desktopPath != CandidatePath::Unknown && !recoveryClosing.load(std::memory_order_acquire))
+				{
+					auto read = record.desktop ? ReadRecoveredFile(*record.desktop) : std::nullopt;
+					const draw3::uink::UInkCanvas* canvas = read ? &read->document->canvases.front() : nullptr;
+					const bool hasCurrent = canvas && !canvas->content.empty();
+					std::optional<draw3::uink::Draw3UInkCanvasSnapshot> previous;
+					if (previousValid) previous = ReadDesktopSnapshot(*record.desktopPreviousInterval, dpiScale);
+					// 区分“无条目 / 读到空页 / 读失败”：读失败沿用 3 次重试预算，不用另一段内容顶替后结算。
+					const bool currentFailed = record.desktop && !read;
+					const bool previousFailed = previousValid && !previous;
+					if (currentFailed || (!hasCurrent && !previous))
+					{
+						if ((currentFailed || previousFailed) ? ++record.failedRecoveryAttempts >= 3 : true)
+							record.settledDesktop = true;
+					}
+					else
+					{
+						auto promptResult = RecoveryPromptResult::Accepted;
+						const auto lastWrite = record.desktop ? LastWriteFileTime(record.desktop->path) : 0;
+						// 只有当前区间有墨迹时才询问；只剩上一区间（Clear 后崩溃）时静默装入撤回点。
+						if (hasCurrent && crashSceneDesktop && !options.recoverySkipPrompt && options.recoveryPrompt &&
+							RecoveryNeedsPrompt(lastWrite) && !recoveryClosing.load(std::memory_order_acquire))
+							promptResult = options.recoveryPrompt(options.recoveryPromptContext, 0, lastWrite, recoveryPromptStop.get_token());
+						// 退出时跳过桌面恢复，继续写回此前的白板结算。
+						if (recoveryClosing.load(std::memory_order_acquire)) promptResult = RecoveryPromptResult::Unavailable;
+						if (promptResult == RecoveryPromptResult::Declined) record.settledDesktop = true;
+						else if (promptResult == RecoveryPromptResult::Accepted)
+						{
+							draw3::uink::Draw3UInkV11ImportOptions importOptions;
+							importOptions.dpiScale = dpiScale;
+							std::optional<draw3::uink::Draw3UInkCanvasSnapshot> current;
+							if (hasCurrent) current = draw3::uink::ImportUInkV11Page(*canvas, importOptions).page;
+							else if (previous)
+							{
+								current.emplace();
+								current->pageGuid = previous->pageGuid; // 空的当前区间：只装入撤回点
+							}
+							// 交接时的 Clear 代次：装入后若用户又 Clear 过，上一区间不再属于当前区间，放弃接手。
+							const auto expectedGeneration = recoverySession.DesktopClearGeneration();
+							if (current && !recoveryClosing.load(std::memory_order_acquire))
+							{
+								{
+									const std::scoped_lock lock(recoveryMutex);
+									pendingDesktopRecovery = std::move(current);
+									pendingDesktopPrevious = std::move(previous);
+									desktopRecoveryResult.reset();
+									desktopRecoveryDurable.reset();
+									desktopRecoveryPending.store(true, std::memory_order_release);
+								}
+								(void)input.PublishControlWake();
+								std::unique_lock lock(recoveryMutex);
+								// 绘制线程在空闲时装入；恢复线程等待结果，退出时放弃（保持未结算）。
+								recoveryCondition.wait_for(lock, std::chrono::seconds(60), [this]
+								{
+									return desktopRecoveryResult.has_value() || recoveryStop.load(std::memory_order_acquire);
+								});
+								if (desktopRecoveryResult.value_or(false))
+								{
+									lock.unlock();
+									if (WaitRecoveryDurable(desktopRecoveryDurable))
+									{
+										// 本进程接手上一区间：再次崩溃时仍能撤回到它。代次已变（装入后又 Clear）时不接手；
+										// 登记失败则保留旧记录，下次启动仍可恢复。
+										bool handedOver = true;
+										if (previousValid && recoverySession.DesktopClearGeneration() == expectedGeneration)
+											handedOver = recoverySession.RegisterDesktopPreviousInterval(*record.desktopPreviousInterval,
+												expectedGeneration);
+										record.settledDesktop = handedOver;
+									}
+									else DiagnosticOutput::Text(DiagnosticOutput::OutWarn,
+										"[Draw3.Recovery] action=desktop_install result=deferred reason=not_durable\n");
+								}
+								else
+								{
+									pendingDesktopRecovery.reset();
+									pendingDesktopPrevious.reset();
+									desktopRecoveryPending.store(false, std::memory_order_release);
+									DiagnosticOutput::Text(DiagnosticOutput::OutWarn,
+										"[Draw3.Recovery] action=desktop_install result=deferred reason=not_installed\n");
+								}
+							}
+							else if (++record.failedRecoveryAttempts >= 3) record.settledDesktop = true;
+						}
+					}
+				}
+				const bool presentationsSettled = std::all_of(record.presentations.begin(), record.presentations.end(),
+					[&](const Recovery::PresentationEntry& entry)
+					{
+						return std::find(record.settledPresentations.begin(), record.settledPresentations.end(),
+							entry.key) != record.settledPresentations.end();
+					});
+				if (olderRecordsDeleted && (!(record.desktop || previousValid) || record.settledDesktop) &&
+					(!record.whiteboard || record.settledWhiteboard) && presentationsSettled &&
+					(DeleteFileW(session.recordPath.c_str()) || GetLastError() == ERROR_FILE_NOT_FOUND)) return;
+				// 删除未完成时写回最新结算，避免下次启动重复恢复。
+				(void)Recovery::WriteSessionRecord(session.recordPath, record);
+			}
+			catch (...) {}
+		}
+		RecoveryAdapter whiteboardRecovery{ &recoverySession, Recovery::Workspace::Whiteboard, {} };
+		RecoveryAdapter desktopRecovery{ &recoverySession, Recovery::Workspace::Desktop, {} };
+		std::map<std::string, std::unique_ptr<RecoveryAdapter>> presentationRecovery;
+
+		static bool RecoveryRegisterFile(void* context, const std::wstring& path) noexcept
+		{
+			auto* adapter = static_cast<RecoveryAdapter*>(context);
+			if (!adapter || !adapter->session || !adapter->session->Active()) return true;
+			if (adapter->slot == Recovery::Workspace::Desktop && !adapter->session->RecoverInk()) return true;
+			Recovery::FileIdentity identity;
+			(void)Recovery::QueryFileIdentity(path, identity);
+			bool registered = false;
+			switch (adapter->slot)
+			{
+			case Recovery::Workspace::Desktop: registered = adapter->session->RegisterDesktopFile(path, identity); break;
+			case Recovery::Workspace::Whiteboard: registered = adapter->session->RegisterWhiteboardFile(path, identity); break;
+			default: registered = adapter->session->RegisterPresentationFile(adapter->key, path, identity); break;
+			}
+			// 白板和 PPT 保持原有的预登记；开关关闭时其会话写失败不影响普通保存。
+			return registered || !adapter->session->RecoverInk();
+		}
+
+		static bool RecoveryRegisterPending(void* context, const std::wstring& path, std::uint64_t start,
+			std::uint8_t kind) noexcept
+		{
+			auto* adapter = static_cast<RecoveryAdapter*>(context);
+			if (!adapter || !adapter->session || !adapter->session->Active()) return true;
+			// 开关关闭：不做同步登记，写入开销与 C1.4 一致（清除照常，用于收掉开启期间的残留登记）。
+			if (!adapter->session->RecoverInk()) return true;
+			// 恢复只在文件身份一致时才按登记截断：查不到身份的登记形同虚设，按登记失败处理。
+			Recovery::FileIdentity identity;
+			if (!Recovery::QueryFileIdentity(path, identity)) return false;
+			Recovery::PendingWrite pending;
+			pending.kind = static_cast<Recovery::PendingKind>(kind <= 3 ? kind : 0);
+			pending.start = start;
+			return adapter->session->RegisterPending(adapter->slot, adapter->key, identity, pending);
+		}
+
+		static bool RecoveryClearPending(void* context, const std::wstring& path) noexcept
+		{
+			auto* adapter = static_cast<RecoveryAdapter*>(context);
+			if (!adapter || !adapter->session || !adapter->session->Active()) return true;
+			Recovery::FileIdentity identity;
+			(void)Recovery::QueryFileIdentity(path, identity);
+			return adapter->session->ClearPending(adapter->slot, adapter->key, identity);
+		}
+
+		static bool RecoveryClearFile(void* context, std::uint64_t clearGeneration) noexcept
+		{
+			auto* adapter = static_cast<RecoveryAdapter*>(context);
+			if (!adapter || !adapter->session || !adapter->session->Active()) return true;
+			return adapter->slot != Recovery::Workspace::Desktop || adapter->session->ClearDesktopFile(clearGeneration);
+		}
+
+		static void RecoveryDecoratePresentationStore(void* context, PagedInkStoreOptions& options)
+		{
+			auto& self = *static_cast<Impl*>(context);
+			if (!self.recoverySession.Active() || !options.hostId) return;
+			try
+			{
+				// 扫描完成前识别到的文稿：有界等待（超时按无恢复处理），保证接管先于首次 LoadLane。
+				std::unique_lock lock(self.recoveryMutex);
+				self.recoveryCondition.wait_for(lock, std::chrono::seconds(3), [&]
+				{
+					return self.presentationScanDone || self.recoveryClosing.load(std::memory_order_acquire);
+				});
+				// 退出唤醒只结束等待，保留待接管页。
+				if (const auto found = self.pendingPresentationAdopt.find(*options.hostId);
+					found != self.pendingPresentationAdopt.end() && !self.recoveryClosing.load(std::memory_order_acquire))
+				{
+					if (found->second.workspaceGuid) options.pageContext.workspaceGuid = *found->second.workspaceGuid;
+					options.adoptPages = std::move(found->second.pages);
+					self.pendingPresentationAdopt.erase(found);
+				}
+			}
+			catch (...) {}
+			auto& adapter = self.presentationRecovery[*options.hostId];
+			if (!adapter) adapter = std::make_unique<RecoveryAdapter>(RecoveryAdapter{ &self.recoverySession,
+				Recovery::Workspace::Presentation, *options.hostId });
+			options.recoveryContext = adapter.get();
+			options.registerRecoveryFile = &RecoveryRegisterFile;
+			options.registerRecoveryPending = &RecoveryRegisterPending;
+			options.clearRecoveryPending = &RecoveryClearPending;
+		}
+
+		static void RecoverySceneChanged(void* context, Bridge::Workspace workspace,
+			const std::uint8_t* pageGuid, std::size_t pageIndex) noexcept
+		{
+			auto& self = *static_cast<Impl*>(context);
+			if (!self.recoverySession.Active()) return;
+			self.recoverySession.PublishWorkspace(workspace == Bridge::Workspace::Whiteboard ? Recovery::Workspace::Whiteboard
+				: workspace == Bridge::Workspace::Presentation ? Recovery::Workspace::Presentation : Recovery::Workspace::Desktop);
+			if (pageGuid)
+			{
+				try
+				{
+					std::array<std::uint8_t, 16> bytes{};
+					std::copy(pageGuid, pageGuid + bytes.size(), bytes.begin());
+					self.recoverySession.PublishWhiteboardPage(draw3::uink::FormatUInkGuid(draw3::uink::UInkGuid(bytes)),
+						static_cast<std::uint32_t>(pageIndex));
+				}
+				catch (...) {}
+			}
+		}
+		float presentationStoreDpiScale = 1.0f;
 		WindowController window;
 		Haptics::ClickMailbox hapticClicks;
 		std::mutex commandPublishMutex;
@@ -417,18 +1278,150 @@ namespace Inkeys::Drawing::Draw3
 		Inkeys::Business::PenWidth::Context appliedPenWidthContext;
 		std::uintptr_t appliedPenWidthMonitor = 0;
 		bool penWidthContextPrepared = false;
+		// 初始化信息只在 owner 的状态边界更新；设置页不借用图形资源。
+		mutable std::mutex canvasInformationMutex;
+		std::uint64_t canvasInformationGeneration = 0;
+		std::string canvasLifecycle = "尚未初始化";
+		std::string canvasGraphics = "图形设备与交换链：尚未初始化\n";
+		std::string canvasInput = "输入后端：尚未启用\n";
+		std::string canvasInformation = "画布尚未初始化";
+		PresentationFallbackReport canvasFallback;
+
+		void UpdateCanvasInformation(const char* lifecycle = nullptr,
+			const std::string* graphicsText = nullptr, const std::string* inputText = nullptr,
+			bool beginGeneration = false, const PresentationFallbackReport* previous = nullptr) noexcept
+		{
+			try
+			{
+				std::scoped_lock lock(canvasInformationMutex);
+				if (beginGeneration)
+				{
+					++canvasInformationGeneration;
+					canvasFallback = previous ? *previous : PresentationFallbackReport{};
+					canvasGraphics = "图形设备与交换链：尚未初始化\n";
+					canvasInput = "输入后端：尚未启用\n";
+				}
+				if (lifecycle) canvasLifecycle = lifecycle;
+				if (graphicsText) canvasGraphics = *graphicsText;
+				if (inputText) canvasInput = *inputText;
+				canvasInformation = "画布状态：" + canvasLifecycle + "\n初始化代次："
+					+ std::to_string(canvasInformationGeneration) + "\n" + canvasGraphics + canvasInput;
+			}
+			catch (...) {} // 可选诊断失败不得干扰启动/退出协议。
+		}
+
+		void RecordHostStartupFailure(const char* stage, const char* detail = nullptr) noexcept
+		{
+			try
+			{
+				std::scoped_lock lock(canvasInformationMutex);
+				// 优先保留 presenter 已发布的具体失败点和 HRESULT，供新 HWND 代次继承。
+				if (!canvasFallback.lastAttemptFailure.empty()) return;
+				canvasFallback.lastAttemptFailure = stage;
+				if (detail && *detail) canvasFallback.lastAttemptFailure += std::string(": ") + detail;
+			}
+			catch (...) {} // 诊断分配失败不得中断启动清理。
+		}
+
+		static void ObserveCanvasGraphics(void* context, const std::string& information) noexcept
+		{
+			if (auto* self = static_cast<Impl*>(context))
+				self->UpdateCanvasInformation(nullptr, &information);
+		}
+
+		static void ObserveCanvasFallback(void* context, const PresentationFallbackReport& report) noexcept
+		{
+			if (auto* self = static_cast<Impl*>(context))
+			{
+				try
+				{
+					std::scoped_lock lock(self->canvasInformationMutex);
+					self->canvasFallback = report;
+				}
+				catch (...) {} // 可选诊断失败不干扰呈现恢复。
+			}
+		}
+
+		void CaptureCanvasInputInformation(HostInputMode selected, bool triedRts) noexcept
+		{
+			try
+			{
+				const char* name = selected == HostInputMode::RtsExtended ? "RealTimeStylus (RTS，扩展属性)" :
+					selected == HostInputMode::RtsBasicXY ? "RealTimeStylus (RTS，基础 X/Y)" :
+					selected == HostInputMode::Pointer ? "WM_POINTER" :
+					selected == HostInputMode::Win32Mouse ? (triedRts ? "Win32 鼠标兼容回退" : "Win32 鼠标兼容") : "不可用";
+				std::string information = std::string("输入后端：") + name;
+				if (triedRts) information += "\n" + stylus.StartupInformation();
+				UpdateCanvasInformation(nullptr, nullptr, &information);
+				// “输入报点与断触接续”：[InputTrace] point 行只带 tcid，后端在此记一次。
+				if (Inkeys::Log::ChannelEnabled(Inkeys::Log::Channel::InputTrace))
+					DiagnosticOutput::Printf({ DiagnosticOutput::Stream::Output, Inkeys::Log::Channel::InputTrace,
+						Inkeys::Log::Module::Input }, "[InputTrace] backend=%s\n",
+						selected == HostInputMode::RtsExtended ? "rts-extended" : selected == HostInputMode::RtsBasicXY ? "rts-basic-xy" :
+						selected == HostInputMode::Pointer ? "wm-pointer" : selected == HostInputMode::Win32Mouse ? "win32-mouse" : "none");
+			}
+			catch (...) {} // 诊断分配失败不使已就绪的输入后端变成失败。
+		}
+
 		GraphicsDeviceResources graphics;
 		InkRenderer renderer;
-		TransparentPresentationController presentation;
+		std::shared_ptr<TargetPresentationSessions> sessions = std::make_shared<TargetPresentationSessions>();
+		TransparentPresentationController& presentation = sessions->Active();
+		std::atomic_bool ulwMultiStepCommitEnabled = true;
+		// 启动前已有显式发布时，Start 不能再用启动选项里的旧值覆盖它。
+		std::atomic_bool ulwMultiStepCommitPublished = false;
+		std::optional<bool> appliedUlwMultiStepCommitEnabled;
 		RealTimeStylusInput stylus;
 		std::unique_ptr<DrawingController> drawing;
 		std::atomic_bool interruptedStrokeReconnectEnabled = true;
+		std::atomic_uint32_t interruptedStrokeReconnectDevices = 3; // bit0 触摸，bit1 笔尾
+		uint32_t appliedInterruptedStrokeReconnectDevices = UINT32_MAX;
+		// 一份原子快照保存通用偏好；绘制 owner 应用，不能跨线程借用 Controller。
+		std::atomic_uint32_t generalDrawingOptions = 1u | (2u << 2);
+		std::atomic<LiveTaperOptions> liveTaperOptions{ LiveTaperOptions{} };
+		std::optional<LiveTaperOptions> appliedLiveTaperOptions;
+		std::atomic_uint32_t laserOptions = LaserParticleOptions::Defaults << 1;
+		std::atomic_uint32_t multiTouchTools = kMultiTouchToolsAll;
+		uint32_t appliedMultiTouchTools = UINT32_MAX;
+		std::atomic_uint32_t canvasPanInertiaOptions = CanvasPanInertiaOptions{}.Encode();
+		uint32_t appliedCanvasPanInertiaOptions = UINT32_MAX;
+		uint32_t appliedGeneralDrawingOptions = UINT32_MAX;
+		uint32_t appliedLaserOptions = UINT32_MAX;
+		mutable std::mutex palmEraserOptionsMutex;
+		PalmEraser::Settings palmEraserOptions;
+		std::optional<PalmEraser::Settings> appliedPalmEraserOptions;
+		// 位0=画布调试开关，位1=可视化模式；绘制 owner 在 PumpBridgeState 应用。
+		std::atomic_uint32_t canvasDebugOptions = 0;
+		uint32_t appliedCanvasDebugOptions = UINT32_MAX;
+		uint32_t appliedCanvasDebugInputMode = UINT32_MAX;
 		std::atomic_bool drawingHapticsEnabled = true;
 		std::jthread drawingThread;
 		std::atomic_bool running = false;
 		std::atomic_bool firstFrameReady = false;
-		std::atomic<HWND> attachedWindow = nullptr;
-		std::atomic<HWND> attachedPresentationWindow = nullptr;
+		Bridge::EnvironmentSceneChannel environmentScenes;
+		std::optional<Bridge::EnvironmentSceneFacts> candidateSceneFacts;
+		Targets::EnvironmentTargetTable environmentTargets;
+		// 此标识属于登记期，同一白板运行期更换 HWND 时保持不变。
+		std::atomic_uint64_t whiteboardControlsRegistration = 0;
+
+		EnvironmentTarget ActiveEnvironmentTarget() const noexcept
+		{
+			std::scoped_lock lock(presentationTargetMutex);
+			return environmentTargets.Active();
+		}
+
+		bool RegisterEnvironmentTarget(const EnvironmentTarget& target) noexcept
+		{
+			std::scoped_lock lock(presentationTargetMutex);
+			return environmentTargets.Register(target);
+		}
+
+		void ClearEnvironmentTargets() noexcept
+		{
+			std::scoped_lock lock(presentationTargetMutex);
+			environmentTargets = {};
+			whiteboardControlsRegistration.store(0);
+		}
 		std::atomic<HostPresentationMode> presentationMode = HostPresentationMode::Automatic;
 		std::atomic<std::uint64_t> presentCount = 0;
 		std::atomic<std::uint64_t> successfulPresentCount = 0;
@@ -452,7 +1445,15 @@ namespace Inkeys::Drawing::Draw3
 		std::atomic<std::size_t> currentPageIndex = 0;
 		std::atomic<std::size_t> pageCount = 0;
 		std::atomic_bool currentPageHasContent = false;
+		std::atomic_bool laserVisible = false;
+		std::atomic_bool laserHoldsBar = false;
+		// C3c：当前画布内容身份，绘制线程写、快照读。
+		mutable std::mutex canvasViewMutex;
+		CanvasContentIdentity activeCanvas;
+		std::uint64_t canvasViewRevision = 0;
 		mutable std::mutex whiteboardMutex;
+		Bridge::WhiteboardStyleToken whiteboardStyle;
+		bool whiteboardStylePending = false;
 		WhiteboardTheme whiteboardTheme;
 		std::uint64_t whiteboardGeneration = 0;
 		std::atomic_bool whiteboardLoadPending = false;
@@ -473,6 +1474,15 @@ namespace Inkeys::Drawing::Draw3
 		std::optional<Bridge::PresentationReadyIdentity> uiReadyPresentationTarget;
 		std::optional<Bridge::PresentationReadyIdentity> suspendedPresentationTarget;
 		bool commandScenePending = false;
+		std::uint64_t workspaceTransitionEpoch = 0;
+		bool workspaceTransitionPending = false;
+		std::uint64_t appliedProductRevision = 0;
+		Bridge::Tool appliedTool = Bridge::Tool::Pen;
+		std::uint32_t inputGateReasons = 0;
+		CanvasRecoveryState recovery;
+		CanvasRecoveryState reportedRecovery;
+		bool recoveryReportAvailable = false;
+		std::uint64_t recoveryRevision = 0;
 		bool shortcutSelectionHandoffPending = false;
 		bool restoreLatestScene = false;
 		std::atomic<HostOutputTarget> requestedOutputTarget =
@@ -483,6 +1493,21 @@ namespace Inkeys::Drawing::Draw3
 		std::atomic<std::uint64_t> readyOutputRevision = 0;
 		std::atomic<std::uint64_t> presentedContentRevision = 0;
 		std::atomic_bool auxiliaryFullFrameClean = false;
+		std::atomic_uint64_t auxiliaryReadbackPayloadBytes = 0;
+		struct AuxiliaryReleaseRequest
+		{
+			std::uint64_t hostGeneration = 0, productRevision = 0;
+			std::uint64_t outputRevision = 0, contentRevision = 0, successfulPresents = 0;
+			HostOutputTarget target = HostOutputTarget::PrimaryDrawpad;
+			int width = 0, height = 0;
+			HWND auxiliary = nullptr;
+			std::uint64_t targetGeneration = 0;
+			bool operator==(const AuxiliaryReleaseRequest&) const = default;
+		};
+		std::mutex surfaceRequestMutex;
+		std::optional<AuxiliaryReleaseRequest> pendingAuxiliaryRelease;
+		std::shared_ptr<ShownFrameRequest> pendingShownFrame; // 由 surfaceRequestMutex 交给绘制线程。
+		std::shared_ptr<ShownFrameRequest> renderingShownFrame; // 仅绘制 owner 访问。
 		Detail::HostRuntimeRevisionSignal runtimeRevision;
 		Detail::HostDrawingActivityState drawingActivity;
 		Detail::HostAcceptedStrokeState acceptedStrokes;
@@ -495,11 +1520,15 @@ namespace Inkeys::Drawing::Draw3
 		std::uint64_t appliedBridgeRevision = (std::numeric_limits<std::uint64_t>::max)();
 		bool requestedProductPage = false;
 		std::uint32_t requestedProductPageIndex = 0;
+		// 绘制 owner 记录最后实际入队的场景，不能用尚未前进的 presented workspace 代替。
+		Bridge::Workspace requestedWorkspace = Bridge::Workspace::Desktop;
 		std::uint64_t requestedPresentationTargetRevision = 0;
 		HostStyleCallbacks styleCallbacks = {};
 		HostRuntimeCallbacks runtimeCallbacks = {};
 		HostStartOptions startOptions = {};
-		std::atomic_uint64_t hiddenPresentationNotFound = 0;
+		mutable std::mutex hiddenPersistenceMutex;
+		HiddenPresentationAccounting hiddenPersistence;
+		Bridge::AppliedCacheBudget appliedCacheBudget;
 #if defined(INKEYS_ENABLE_UI3_PRESENTATION_HARNESS) && INKEYS_ENABLE_UI3_PRESENTATION_HARNESS
 		mutable std::mutex hiddenDesktopRecoveryMutex;
 		HiddenDesktopRecoverySnapshot hiddenDesktopRecovery;
@@ -528,22 +1557,766 @@ namespace Inkeys::Drawing::Draw3
 		bool exitAutoSavePrepared = false;
 		std::atomic_bool whiteboardExitDurable = true;
 		bool graphicsReady = false;
-		std::atomic<HostInputMode> inputMode = HostInputMode::Disabled;
+		struct alignas(8) InputRun
+		{
+			InputPreference preference = InputPreference::Automatic;
+			bool largeScreen = false;
+			InputPreference resolved = InputPreference::Automatic;
+			HostInputMode actual = HostInputMode::Disabled;
+			InputFallback fallback = InputFallback::None;
+			TouchpadAvailability touchpad = TouchpadAvailability::BackendDisabled;
+		};
+		// 同一次启动的偏好、实际结果和回退原因一起发布给调试板与设置页。
+		std::atomic<InputRun> inputRun{InputRun{}};
 		std::atomic_bool inputStopping = false;
+		std::atomic_bool targetInputDrained = false;
+		Host* facade = nullptr;
+		struct InputOwnerRequest
+		{
+			std::uint64_t id, sequence;
+			bool start;
+			HWND destination;
+		};
+		enum class OwnerResult { Done, DrainPending, StopUnproven, BindFailed, StartFailed, Closing };
+		struct OwnerReceipt
+		{
+			InputOwnerRequest request;
+			OwnerResult result;
+			bool complete;
+		};
+		std::mutex ownerMutex, ownerExecutionMutex;
+		std::condition_variable ownerEvent;
+		std::optional<InputOwnerRequest> ownerRequest;
+		std::optional<OwnerReceipt> ownerReceipt;
+		bool ownerClosed = true, ownerBusy = false;
+		bool (*ownerExitRequested)() = nullptr;
+		std::atomic_bool environmentHostStopping = false;
+
+		void CloseOwnerMailbox(bool stopping = false)
+		{
+			std::scoped_lock execution(ownerExecutionMutex);
+			{
+				std::scoped_lock lock(ownerMutex);
+				ownerClosed = true;
+				if (stopping) environmentHostStopping.store(true, std::memory_order_release);
+				if (ownerRequest)
+				{
+					ownerReceipt = OwnerReceipt{ *ownerRequest, OwnerResult::Closing, ownerRequest->start };
+					ownerRequest.reset();
+				}
+			}
+			ownerEvent.notify_all();
+			if (environmentPending.load()) input.PublishControlWake();
+		}
+
+		std::optional<OwnerReceipt> PollInputOwner(bool start, HWND destination)
+		{
+			const InputOwnerRequest desired{ transaction.Id(), transaction.Sequence(), start, destination };
+			std::scoped_lock lock(ownerMutex);
+			if (ownerReceipt)
+			{
+				auto receipt = std::exchange(ownerReceipt, std::nullopt);
+				if (receipt->request.id == desired.id && receipt->request.sequence == desired.sequence)
+					return receipt;
+			}
+			// 主循环可能在两次服务之间退出。未执行的请求也须得到相同的关闭回执。
+			if (!ownerBusy && (ownerClosed || (ownerExitRequested && ownerExitRequested())))
+			{
+				ownerRequest.reset();
+				return OwnerReceipt{ desired, OwnerResult::Closing, start };
+			}
+			if (!ownerRequest)
+			{
+				ownerRequest = desired;
+				ownerEvent.notify_one();
+			}
+			return std::nullopt;
+		}
+
+		void ServiceInputOwner(std::chrono::milliseconds timeout, bool (*closing)())
+		{
+			std::unique_lock execution(ownerExecutionMutex);
+			std::unique_lock lock(ownerMutex);
+			if (inputOwnerThread != GetCurrentThreadId())
+			{
+				lock.unlock();
+				std::this_thread::sleep_for(timeout);
+				return;
+			}
+			ownerExitRequested = closing;
+			ownerEvent.wait_for(lock, timeout, [&] { return ownerRequest.has_value(); });
+			if (closing && closing()) { lock.unlock(); execution.unlock(); CloseOwnerMailbox(); return; }
+			if (!ownerRequest || ownerClosed) return;
+			const auto request = *ownerRequest;
+			ownerBusy = true;
+			lock.unlock();
+			OwnerResult result;
+			if (!request.start)
+			{
+				bool acknowledged = false;
+				const bool drained = window.DrainExternalInput(&acknowledged);
+				targetInputDrained.store(drained);
+				if (!drained) result = acknowledged ? OwnerResult::DrainPending : OwnerResult::StopUnproven;
+				else result = facade->StopTargetInputOnOwner() ? OwnerResult::Done : OwnerResult::StopUnproven;
+			}
+			else if (!window.RequestExternalRetarget(request.destination)) result = OwnerResult::BindFailed;
+			else result = facade->StartTargetInputOnOwner() ? OwnerResult::Done : OwnerResult::StartFailed;
+			lock.lock();
+			ownerBusy = false;
+			if (ownerRequest && ownerRequest->id == request.id && ownerRequest->sequence == request.sequence)
+			{
+				ownerReceipt = OwnerReceipt{ request, result, result != OwnerResult::StopUnproven };
+				ownerRequest.reset();
+			}
+			lock.unlock();
+			input.PublishControlWake();
+		}
+
+		std::atomic_bool environmentPending = false;
+		mutable std::mutex environmentMutex;
+		bool acceptingPptUpdates = false;
+		EnvironmentSwitchStatus environmentStatus;
+		std::optional<EnvironmentSwitchRequest> incomingEnvironment;
+		std::optional<std::pair<EnvironmentSwitchStatus, bool>> windowReply;
+		// 空 shared_ptr 是 PPT 结束；外层 optional 表示尚无新意图。
+		std::optional<std::shared_ptr<const Bridge::PresentationTarget>> pptUpdate;
+
+		// 绘制线程的后续阶段挂点：S3 取消控件认领，S2d 卸载已保存的场景。
+		struct EnvironmentActions
+		{
+			void (*cancelClaimedContacts)(Impl&) = [](Impl& host)
+			{
+				// T0 退休尚未发布的候选，回滚后仍从旧目标的已提交版本恢复。
+				for (auto kind : {LayerKind::ShapeEditor, LayerKind::Controls, LayerKind::Cursor})
+					host.presentation.CancelPreparedLayerWork(kind);
+				host.presentation.SceneTarget().inputRouter.CancelClaimed(host.input);
+			};
+			void (*unloadSavedScene)(Bridge::Workspace) = nullptr;
+		} environmentActions;
+		Retarget::Transaction transaction;
+		EnvironmentSwitchRequest switchRequest;
+		EnvironmentTarget previousTarget{}, nextTarget{}, reservedTarget{};
+		std::atomic<Targets::WhiteboardRoute> initialWhiteboardRoute{Targets::WhiteboardRoute::Unavailable};
+		Targets::WhiteboardRecreationRequest whiteboardRecreation;
+		bool whiteboardRebuilt = false; // 产品 Host 生命周期内记住普通链，Stop/Start 不重新尝试。
+		std::atomic_bool injectWhiteboardFailure = false, failWhiteboardCandidate = false;
+		std::optional<Targets::WhiteboardRoute> candidateWhiteboardRoute;
+		std::uint64_t displayEpoch = 0, observedDisplayEpoch = 0;
+		Bridge::Workspace previousWorkspace{};
+		std::shared_ptr<const Bridge::PresentationTarget> previousPage, requestedPage;
+		std::uint64_t phaseEntered = 0, startTick = 0, frameSequence = 0;
+		Retarget::FrameResult frameResult = Retarget::FrameResult::Pending;
+		bool sceneInstalled = false;
+		bool presenterInstalled = false;
+		bool oldRendererDetached = false;
+		bool candidateFrameFailed = false;
+		std::shared_ptr<std::atomic<int>> flushResult;
+		std::uint64_t flushSequence = 0;
+		bool frameEvidencePolled = false;
+		Retarget::FrameIdentity hiddenIdentity{};
+		EnvironmentGpuTransition environmentGpu;
+		EnvironmentDiagnostics::Scene environmentDiagnosticScene;
+		const char* environmentDiagnosticPhase = "T0";
+		std::optional<std::uint64_t> previousInkHashForTest, firstFullInkHashForTest;
+
+		std::shared_ptr<const EnvironmentInkPixelsForTest> previousPixels, firstFullPixels;
+		Retarget::FrameContent firstFullContent;
+
+		std::optional<std::uint64_t> ReadEnvironmentInkForTest(std::shared_ptr<const EnvironmentInkPixelsForTest>& pixels)
+		{
+			// 仅显式自检：读取真正用于合成的 L2，忽略不属于文档的指针与调试覆盖层。
+			pixels.reset();
+			if (!renderer.layerL2Texture || !renderer.NormalizeL2()) return std::nullopt;
+			D3D11_TEXTURE2D_DESC desc{};
+			renderer.layerL2Texture->GetDesc(&desc);
+			desc.Usage = D3D11_USAGE_STAGING;
+			desc.BindFlags = 0;
+			desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+			desc.MiscFlags = 0;
+			Microsoft::WRL::ComPtr<ID3D11Texture2D> staging;
+			if (FAILED(renderer.device->CreateTexture2D(&desc, nullptr, staging.GetAddressOf()))) return std::nullopt;
+			renderer.context->OMSetRenderTargets(0, nullptr, nullptr);
+			renderer.context->CopyResource(staging.Get(), renderer.layerL2Texture.Get());
+			std::shared_ptr<EnvironmentInkPixelsForTest> sample;
+			if (switchRequest.captureInkPixelsForTest)
+			{
+				sample = std::make_shared<EnvironmentInkPixelsForTest>();
+				sample->width = desc.Width;
+				sample->height = desc.Height;
+				sample->pixels.resize(std::size_t(desc.Width) * desc.Height);
+			}
+			D3D11_MAPPED_SUBRESOURCE mapped{};
+			if (FAILED(renderer.context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) return std::nullopt;
+			std::uint64_t hash = 14695981039346656037ull;
+			bool hasInk = false;
+			for (UINT y = 0; y < desc.Height; ++y)
+			{
+				const auto* row = static_cast<const std::uint8_t*>(mapped.pData) + std::size_t(y) * mapped.RowPitch;
+				if (sample) std::copy_n(reinterpret_cast<const std::uint32_t*>(row), desc.Width,
+					sample->pixels.data() + std::size_t(y) * desc.Width);
+				for (UINT x = 0; x < desc.Width * 4; ++x)
+				{
+					hash = (hash ^ row[x]) * 1099511628211ull;
+					if (x % 4 == 3 && row[x]) hasInk = true;
+				}
+			}
+			renderer.context->Unmap(staging.Get(), 0);
+			pixels = std::move(sample);
+			return hasInk ? std::optional{ hash } : std::nullopt;
+		}
+
+		EnvironmentGpuResources CaptureEnvironmentGpuResources(const InkHistoryGpuCache& cache) const noexcept
+		{
+			const auto residency = cache.Residency();
+			return { presentation.SurfacePayloadBytes(), renderer.SizeDependentBytes(), cache.PageOverviewBytes(),
+				{ residency.undoBytes, residency.undoPages }, { residency.compositionBytes, residency.compositionPages },
+				residency.undoLookups, residency.compositionLookups };
+		}
+
+		void ObservePreviousSurface() noexcept
+		{
+			const auto* old = sessions->Find(previousTarget);
+			environmentGpu.previousSurfaceBytes = old ? old->SurfacePayloadBytes() : 0;
+			environmentGpu.released.surface = environmentGpu.before.surface - environmentGpu.previousSurfaceBytes;
+			environmentGpu.released.pendingRetire = retirementPending;
+		}
+
+		void LogEnvironmentEnd()
+		{
+			const auto total = GetTickCount64() - startTick;
+			const auto elapsed = total - (std::min)(total, firstRtsDuration.load() - initialRtsDuration);
+			const auto confirmation = transaction.Result();
+			const auto level = elapsed > 300 || confirmation == Retarget::Confirmation::Unconfirmed ?
+				DiagnosticOutput::OutWarn : DiagnosticOutput::OutInfo;
+			if (!DiagnosticOutput::Available(level)) return;
+			auto gpu = environmentGpu;
+			if (transaction.Current() != Retarget::Step::Committed)
+				gpu.vramMiB.after = renderer.QueryVideoMemoryUsageMiB();
+			const auto text = EnvironmentDiagnostics::FormatEnvironment(transaction.Id(), environmentDiagnosticScene,
+				previousWorkspace, switchRequest.destination, true, nextTarget.kind,
+				reinterpret_cast<std::uintptr_t>(nextTarget.primary), environmentDiagnosticPhase, confirmation,
+				gpu, elapsed, transaction.Current(), transaction.RollbackPoint());
+			DiagnosticOutput::Line(level) << text.data() << std::endl;
+		}
+
+		void PublishEnvironmentStep(bool finished = false)
+		{
+			const EnvironmentSwitchStatus status{ transaction.Id(), transaction.Sequence(), transaction.Current(),
+				transaction.Result(), transaction.RollbackPoint(), switchRequest.destination, nextTarget,
+				input.TargetAdmissionBlocked(), sessions->Count(previousTarget), retirementPending,
+				transaction.Current() == Retarget::Step::WaitShown ? hiddenIdentity : transaction.Identity(), environmentGpu, previousTarget,
+				previousInkHashForTest, firstFullInkHashForTest, candidateWhiteboardRoute, previousPixels, firstFullPixels, firstFullContent };
+			{
+				std::scoped_lock lock(environmentMutex);
+				environmentStatus = status;
+				if (finished) reservedTarget = {};
+				if (finished) environmentPending.store(false, std::memory_order_release);
+			}
+			if (switchRequest.changed)
+				switchRequest.changed(status, status.step == Retarget::Step::RestoreWindowSnapshot ?
+					switchRequest.windowSnapshot : nullptr);
+			PublishRuntimeRevision();
+		}
+
+		bool SwitchScene(Bridge::Workspace destination, const std::shared_ptr<const Bridge::PresentationTarget>& page)
+		{
+			if (destination == Bridge::Workspace::Presentation && page)
+			{
+				if (!bridge.PublishPresentationTarget(*page)) return false;
+			}
+			else if (destination == Bridge::Workspace::Presentation) bridge.ClearPresentationTarget();
+			else bridge.PublishWorkspace(destination);
+			PumpBridgeState();
+			window.RequestFullPresent();
+			return bridge.Snapshot().workspace == destination;
+		}
+
+		Retarget::Backend FrameBackend() const
+		{
+			if (presentation.RequestedOutputTarget() == TransparentOutputTarget::SelectionUlw ||
+				presentation.ActiveMode() == TransparentPresentMode::UlwDirtyRect) return Retarget::Backend::Ulw;
+			if (presentation.ActiveMode() == TransparentPresentMode::DirectCompositionVisualTree)
+				return Retarget::Backend::DComp;
+			if (presentation.ActiveMode() == TransparentPresentMode::OpaqueHwndFlip) return Retarget::Backend::HwndFlip;
+			BOOL composing = FALSE;
+			return SUCCEEDED(DwmIsCompositionEnabled(&composing)) && composing ? Retarget::Backend::Win7Aero : Retarget::Backend::Win7Basic;
+		}
+
+		bool PollEnvironmentFlush()
+		{
+			// 工作线程只拥有独立结果槽，不借用 Host。卡住的一轮不会阻塞绘制或叠加 worker。
+			if (flushResult)
+			{
+				const int result = flushResult->load(std::memory_order_acquire);
+				if (!result) return false;
+				const bool belongs = flushSequence == transaction.Sequence();
+				flushResult.reset();
+				if (belongs && result > 0) return true;
+			}
+			auto result = std::make_shared<std::atomic<int>>(0);
+			try
+			{
+				std::thread([result] { result->store(SUCCEEDED(DwmFlush()) ? 1 : -1, std::memory_order_release); }).detach();
+			}
+			catch (const std::system_error&) { return false; }
+			flushResult = std::move(result);
+			flushSequence = transaction.Sequence();
+			return false;
+		}
+
+		Retarget::Step testEnvironmentFailure = Retarget::Step::Idle;
+		bool retirementPending = false;
+		std::uint64_t retryRetirementAt = 0, initialRtsDuration = 0;
+		Retarget::FrameConfirmation oldFrameBudget;
+		std::atomic_uint64_t firstRtsDuration = 0;
+		bool firstRtsAttempt = true;
+		std::function<void()> environmentLoadHook;
+
+		static bool PumpEnvironment(void* context, const EnvironmentDrawState& drawingState,
+			const std::function<void()>& save, const std::function<bool()>& redraw,
+			const std::function<void(std::uint64_t, Bridge::Workspace)>& releaseContentTextures, double& wait)
+		{
+			return static_cast<Impl*>(context)->AdvanceEnvironment(drawingState, save, redraw, releaseContentTextures, wait);
+		}
+
+		bool AdvanceEnvironment(const EnvironmentDrawState& drawingState,
+			const std::function<void()>& save, const std::function<bool()>& redraw,
+			const std::function<void(std::uint64_t, Bridge::Workspace)>& releaseContentTextures, double& wait)
+		{
+			using Step = Retarget::Step;
+			auto frame = drawingState.frame;
+			const auto now = GetTickCount64();
+			if (retirementPending && transaction.Current() == Step::Committed)
+			{
+				if (now >= retryRetirementAt)
+				{
+					retirementPending = !sessions->Remove(previousTarget);
+					ObservePreviousSurface();
+					retryRetirementAt = now + 250;
+					if (!retirementPending) { PublishEnvironmentStep(true); switchRequest = {}; }
+				}
+				wait = double(retryRetirementAt - now);
+				return false;
+			}
+			std::optional<std::pair<EnvironmentSwitchStatus, bool>> reply;
+			std::optional<std::shared_ptr<const Bridge::PresentationTarget>> pageUpdate;
+			std::optional<EnvironmentSwitchRequest> begin;
+			bool displayChanged;
+			{
+				std::scoped_lock lock(environmentMutex);
+				begin.swap(incomingEnvironment);
+				if (begin) nextTarget = reservedTarget;
+				reply.swap(windowReply);
+				pageUpdate.swap(pptUpdate);
+				displayChanged = displayEpoch != observedDisplayEpoch;
+				observedDisplayEpoch = displayEpoch;
+			}
+			if (begin)
+			{
+				switchRequest = std::move(*begin);
+				candidateWhiteboardRoute.reset();
+				transaction.Begin(switchRequest.id);
+				previousWorkspace = frame.workspace;
+				previousPage = drawingState.page ? std::make_shared<Bridge::PresentationTarget>(*drawingState.page) : nullptr;
+				previousTarget = presentation.Target();
+				environmentGpu = {};
+				environmentGpu.vramMiB.before = renderer.QueryVideoMemoryUsageMiB();
+				environmentDiagnosticScene = {0, 0, nextTarget.generation};
+				environmentDiagnosticPhase = "T0";
+				previousInkHashForTest.reset();
+				firstFullInkHashForTest.reset();
+				previousPixels.reset();
+				firstFullPixels.reset();
+				firstFullContent = {};
+				sceneInstalled = presenterInstalled = oldRendererDetached = candidateFrameFailed = false;
+				startTick = now;
+				initialRtsDuration = firstRtsDuration.load();
+				phaseEntered = frameSequence = 0;
+				requestedPage = switchRequest.presentation;
+			}
+			if (environmentHostStopping.load(std::memory_order_acquire))
+			{
+				// 正常 Stop 的最终保存仍须从命令队列消费。此时两边都会停产，无须再等窗口回执。
+				if (transaction.StopHost()) LogEnvironmentEnd();
+				PublishEnvironmentStep(true);
+				switchRequest = {};
+				if (!renderer.backBufferRTV || !renderer.context)
+				{
+					if (!SameEnvironmentTarget(presentation.Target(), previousTarget) &&
+						!sessions->Restore(previousTarget, nextTarget))
+						throw std::runtime_error("Draw3 environment stop could not restore presenter");
+					if (!presentation.RebindRenderer(window.Size().width, window.Size().height))
+						throw std::runtime_error("Draw3 environment stop could not restore renderer");
+					if (!redraw()) throw std::runtime_error("Draw3 environment stop could not restore history cache");
+				}
+				presentation.SetEnvironmentHandoff(false);
+				return false;
+			}
+			const auto before = transaction.Sequence();
+			if (pageUpdate && transaction.RollbackPoint() == Retarget::Rollback::None)
+			{
+				const bool ended = switchRequest.destination == Bridge::Workspace::Presentation && !*pageUpdate;
+				if (switchRequest.destination == Bridge::Workspace::Presentation)
+				{
+					requestedPage = std::move(*pageUpdate);
+					if (ended) switchRequest.destination = Bridge::Workspace::Desktop;
+					if (sceneInstalled && !SwitchScene(switchRequest.destination, requestedPage)) candidateFrameFailed = true;
+				}
+				transaction.Invalidate(ended || transaction.Current() == Step::WaitShown);
+				frameSequence = 0;
+			}
+			frame.transactionId = transaction.Id();
+			const bool restoring = transaction.RollbackPoint() != Retarget::Rollback::None;
+			const auto desired = bridge.Snapshot();
+			const bool desiredAuxiliary = Bridge::SelectionUsesAuxiliaryOutput(desired.selectionMode, frame.workspace,
+				presentation.Target().auxiliary && PresentModeUsesAuxiliarySelection(presentation.ActiveMode()));
+			const bool matchingScene = desiredAuxiliary == frame.auxiliary && frame.workspace == (restoring ? previousWorkspace : switchRequest.destination) &&
+				(!desired.presentationTarget || (frame.presentation && *frame.presentation ==
+					Bridge::ReadyIdentityFor(*desired.presentationTarget))) && drawingState.sceneReady;
+			const auto phase = transaction.Current();
+			if (const auto* name = EnvironmentDiagnostics::ForwardPhase(phase)) environmentDiagnosticPhase = name;
+			if (sceneInstalled && !restoring && frame.workspace == switchRequest.destination &&
+				SameEnvironmentTarget(presentation.Target(), nextTarget))
+				environmentDiagnosticScene = drawingState.diagnosticScene;
+			// T5a 已发出的回执也受身份约束。先消费场景失效，再接收窗口线程回执。
+			if ((presenterInstalled || phase == Step::RestoreOldFrame) &&
+				(presentation.RecoveryPending() || drawingState.rasterFailed)) candidateFrameFailed = true;
+			if (phase == Step::PrepareHiddenFrame && presenterInstalled && drawingState.scenePreparationFailed && !pageUpdate)
+				candidateFrameFailed = true;
+			if (candidateFrameFailed && phase == Step::PrepareHiddenFrame)
+				transaction.Complete(phase, false);
+			else if (candidateFrameFailed && (phase == Step::WaitShown || phase == Step::RequestShownFrame ||
+				phase == Step::ConfirmFrame || phase == Step::WaitWindowReady || phase == Step::Commit))
+				transaction.PresentFailed();
+			else if ((phase == Step::ConfirmFrame || phase == Step::WaitWindowReady || phase == Step::Commit) &&
+				(displayChanged || !matchingScene || frame != transaction.Identity() ||
+					(phase == Step::ConfirmFrame && frameEvidencePolled && frameResult == Retarget::FrameResult::Pending)))
+			{
+				transaction.Invalidate();
+				frameSequence = 0;
+			}
+			else if (phase == Step::WaitShown && (!matchingScene || frame != hiddenIdentity) && !pageUpdate)
+			{
+				hiddenIdentity = frame;
+				transaction.Invalidate(true);
+				frameSequence = 0;
+			}
+			if (reply && reply->first.id == transaction.Id() && reply->first.sequence == transaction.Sequence())
+			{
+				switch (reply->first.step)
+				{
+				case Step::WaitShown: transaction.Shown(reply->first.id, reply->first.sequence, reply->second); break;
+				case Step::WaitWindowReady: transaction.WindowReady(reply->first.id, reply->first.sequence, reply->second); break;
+				case Step::HideNewWindow:
+				case Step::RestoreWindowSnapshot: transaction.Complete(reply->first.step, reply->second); break;
+				default: break;
+				}
+			}
+			const auto step = transaction.Current();
+			if (const auto* name = EnvironmentDiagnostics::ForwardPhase(step)) environmentDiagnosticPhase = name;
+			const bool entering = phaseEntered != transaction.Sequence();
+			phaseEntered = transaction.Sequence();
+			wait = 100.0;
+			bool holdRenderer = false;
+			switch (step)
+			{
+			case Step::CloseAdmission:
+				// 改变 admission revision 后 Run 用正常 Up 落定旧笔。S3 控件认领的 Cancel 在此发出。
+				if (previousWorkspace == Bridge::Workspace::Whiteboard && switchRequest.destination != previousWorkspace &&
+					!drawingState.setControlsFrozen(true))
+				{
+					// Freeze 的取消动作由 UI worker 确认，等待期间绘制线程仍可消费控制唤醒。
+					wait = 1.0;
+					holdRenderer = true;
+					break;
+				}
+				if (facade->SetTargetInputAdmissionBlocked(true))
+				{
+					environmentActions.cancelClaimedContacts(*this);
+					transaction.Complete(step);
+				}
+				else transaction.Complete(step, false);
+				break;
+			case Step::SaveOldScene:
+				if (drawingState.contactsSettled) { save(); transaction.Complete(step); }
+				break;
+			case Step::StopOldInput:
+			case Step::StopNewInput:
+			case Step::StartNewInput:
+			case Step::StartOldInput:
+			{
+				const bool starting = step == Step::StartNewInput || step == Step::StartOldInput;
+				holdRenderer = true;
+				if (const auto receipt = PollInputOwner(starting,
+					step == Step::StartNewInput ? nextTarget.primary : previousTarget.primary))
+				{
+					if (receipt->result == OwnerResult::DrainPending) { input.PublishControlWake(); break; }
+					transaction.Complete(step, receipt->complete && receipt->result == OwnerResult::Done);
+					if (receipt->result != OwnerResult::Done)
+						DiagnosticOutput::Line(DiagnosticOutput::OutWarn) << "[Draw3] environment input id=" <<
+							receipt->request.id << " sequence=" << receipt->request.sequence << " reason=" <<
+							static_cast<unsigned>(receipt->result) << " complete=" << receipt->complete << std::endl;
+				}
+				break;
+			}
+			case Step::PrepareHiddenFrame:
+			case Step::RestoreOldFrame:
+			{
+				const bool forward = step == Step::PrepareHiddenFrame;
+				// 已挂起旧代无法再提供首帧。回滚只恢复其窗口和输入 owner，保持准入关闭供离开事务接手。
+				if (!forward && whiteboardRecreation.Suspended(previousTarget))
+				{
+					// 离开事务二次失败且已切到另一份文档时，不能声称已恢复旧场景。
+					transaction.Complete(step, frame.workspace == previousWorkspace);
+					holdRenderer = true;
+					break;
+				}
+				if (!forward && candidateFrameFailed) { transaction.Complete(step, false); break; }
+				const auto& target = forward ? nextTarget : previousTarget;
+				if (target.workspace == Bridge::Workspace::Whiteboard && !drawingState.setControlsFrozen(false))
+				{
+					// 逆向恢复也可能先于冻结确认到达，等交互 owner 确认后才进入重绑。
+					phaseEntered = 0;
+					wait = 1.0;
+					holdRenderer = true;
+					break;
+				}
+				if (entering && (!forward || !presenterInstalled))
+				{
+					RECT rc{};
+					bool ok = false;
+					if (forward && target.kind == TargetPresentationKind::OpaqueWindow && IsIconic(target.primary))
+					{
+						// 还原前仍保持最小化。无边框白板的正常窗口尺寸即目标客户区尺寸。
+						WINDOWPLACEMENT placement{sizeof(placement)};
+						if (GetWindowPlacement(target.primary, &placement))
+						{
+							rc.right = placement.rcNormalPosition.right - placement.rcNormalPosition.left;
+							rc.bottom = placement.rcNormalPosition.bottom - placement.rcNormalPosition.top;
+							ok = rc.right > 0 && rc.bottom > 0;
+						}
+					}
+					else ok = GetClientRect(target.primary, &rc) && rc.right > 0 && rc.bottom > 0;
+					if (forward && ok)
+					{
+						environmentGpu.before = CaptureEnvironmentGpuResources(drawingState.historyCache);
+						environmentGpu.previousSurfaceBytes = environmentGpu.before.surface;
+						if (startOptions.enableHiddenTestContactInjection) previousInkHashForTest = ReadEnvironmentInkForTest(previousPixels);
+						try { ok = CreatePresentationSession(target, { int(rc.right), int(rc.bottom) }); }
+						catch (const std::exception&) { ok = false; }
+						presenterInstalled = SameEnvironmentTarget(presentation.Target(), target);
+						if (presenterInstalled && target.kind == TargetPresentationKind::OpaqueWindow)
+							candidateWhiteboardRoute = presentation.WhiteboardRouteResult();
+						// 会话建立失败可能已经切走 renderer，回滚由 candidate 身份负责清理。
+					}
+					if (!forward && ok)
+					{
+						if (oldRendererDetached) ok = presentation.RebindRenderer(rc.right, rc.bottom);
+						else if (window.Size().width != rc.right || window.Size().height != rc.bottom)
+							ok = renderer.Resize(presentation.SwapChain(), rc.right, rc.bottom) &&
+								presentation.Resize(rc.right, rc.bottom);
+					}
+					if (!ok) { transaction.Complete(step, false); holdRenderer = true; break; }
+					WindowSize pendingSize{};
+					window.ConsumeResizeRequest(pendingSize);
+					window.CommitSize(rc.right, rc.bottom);
+					ObserveResized(this, rc.right, rc.bottom);
+					presentation.SetEnvironmentHandoff(true);
+					if (!redraw()) { transaction.Complete(step, false); holdRenderer = true; break; }
+					drawingState.historyCache.ResetResourceLookupCounts();
+					if (!SwitchScene(forward ? switchRequest.destination : previousWorkspace, forward ? requestedPage : previousPage))
+					{ transaction.Complete(step, false); holdRenderer = true; break; }
+					sceneInstalled = forward;
+					frameSequence = 0;
+					break;
+				}
+				if (!matchingScene) break;
+				if (frameSequence != transaction.Sequence() || hiddenIdentity != frame)
+				{
+					if (!forward) oldFrameBudget.Reset(FrameBackend(), now);
+					hiddenIdentity = frame;
+					frameResult = Retarget::FrameResult::Pending;
+					frameSequence = transaction.Sequence();
+					window.RequestFullPresent();
+				}
+				else if (frameResult != Retarget::FrameResult::Pending)
+				{
+					if (!forward && frameResult == Retarget::FrameResult::Occluded)
+					{
+						if (now >= oldFrameBudget.RetryAt())
+						{
+							if (oldFrameBudget.Observe({ frameResult }, now) == Retarget::Confirmation::Failed)
+								transaction.Complete(step, false);
+							else window.RequestFullPresent();
+						}
+						break;
+					}
+					transaction.Complete(step, frameResult != Retarget::FrameResult::Failed);
+					holdRenderer = frameResult == Retarget::FrameResult::Failed;
+				}
+				break;
+			}
+			case Step::RequestShownFrame:
+				if (!matchingScene) break;
+				transaction.EstablishFrame(frame, FrameBackend(), now);
+				frameSequence = transaction.Sequence();
+				frameEvidencePolled = false;
+				frameResult = Retarget::FrameResult::Pending;
+				window.RequestFullPresent();
+				break;
+			case Step::ConfirmFrame:
+			{
+				const bool firstFrame = !frameEvidencePolled && frameResult == Retarget::FrameResult::Presented;
+				const bool flushCompleted = flushResult && flushSequence == transaction.Sequence() && flushResult->load() > 0;
+				if (now < transaction.RetryAt() && !firstFrame && !flushCompleted && frameResult != Retarget::FrameResult::Failed)
+				{
+					wait = double(transaction.RetryAt() - now);
+					if (flushResult && flushResult->load() == 0) wait = (std::min)(wait, 16.0);
+					break;
+				}
+				frameEvidencePolled |= firstFrame;
+				const HWND output = reinterpret_cast<HWND>(frame.window);
+				Retarget::Evidence evidence{ frameResult, IsWindowVisible(output) != FALSE, IsIconic(output) != FALSE };
+				if (testEnvironmentFailure == Step::ConfirmFrame) evidence.frame = Retarget::FrameResult::Failed;
+				if (evidence.frame == Retarget::FrameResult::Presented && evidence.visible && !evidence.iconic &&
+					Retarget::NeedsFlush(FrameBackend())) evidence.flushed = PollEnvironmentFlush();
+				transaction.Observe(frame, evidence, now);
+				if (transaction.Current() == Step::ConfirmFrame)
+				{
+					wait = double(transaction.RetryAt() - now);
+					if (flushResult && flushResult->load() == 0) wait = (std::min)(wait, 16.0);
+					if (frameResult != Retarget::FrameResult::Presented) window.RequestFullPresent();
+				}
+				break;
+			}
+			case Step::RestorePresenter:
+				if (presenterInstalled)
+				{
+					const bool restored = sessions->Restore(previousTarget, nextTarget);
+					oldRendererDetached = restored;
+					if (restored) presenterInstalled = false;
+					candidateFrameFailed = false;
+					transaction.Complete(step, restored);
+				}
+				else transaction.Complete(step);
+				holdRenderer = true;
+				break;
+			case Step::Commit:
+			{
+				bool opened;
+				{
+					// 把最后一次 PPT 意图核对、目标准入和提交边界串行化。已接收的新页优先。
+					std::scoped_lock lock(environmentMutex, presentationTargetMutex);
+					if (pptUpdate || displayEpoch != observedDisplayEpoch) break;
+					opened = SameEnvironmentTarget(environmentTargets.Destination(nextTarget.workspace), nextTarget) &&
+						facade->SetTargetInputAdmissionBlocked(false) && environmentTargets.Activate(nextTarget);
+					if (opened)
+					{
+						acceptingPptUpdates = false;
+						if (whiteboardRecreation.Suspended(previousTarget) && candidateWhiteboardRoute == Targets::WhiteboardRoute::HwndFlip)
+						{
+							whiteboardRebuilt = true;
+							initialWhiteboardRoute.store(Targets::WhiteboardRoute::HwndFlip);
+						}
+						whiteboardRecreation = {};
+					}
+				}
+				if (opened)
+				{
+					// 目标已提交，即使鼠标停驻也让新窗口重查策略。
+					window.QueueSystemCursorRefresh();
+					if (candidateSceneFacts && candidateSceneFacts->workspace == frame.workspace)
+						(void)environmentScenes.Publish(*candidateSceneFacts);
+					presentation.SetEnvironmentHandoff(false);
+					retirementPending = !sessions->Remove(previousTarget);
+					retryRetirementAt = GetTickCount64() + 250;
+					ObservePreviousSurface();
+					releaseContentTextures(transaction.Id(), previousWorkspace);
+					environmentGpu.after = CaptureEnvironmentGpuResources(drawingState.historyCache);
+					// renderer 已在 T2 归还旧尺寸纹理；其余字节取旧目标退出前的水位。
+					environmentGpu.released.sizeBytes = environmentGpu.before.sizeBytes;
+					environmentGpu.released.overviewBytes = environmentGpu.before.overviewBytes;
+					environmentGpu.released.undoBytes = environmentGpu.before.undo.bytes;
+					environmentGpu.released.compositionBytes = environmentGpu.before.composition.bytes;
+					environmentGpu.vramMiB.after = renderer.QueryVideoMemoryUsageMiB();
+					if (previousWorkspace != frame.workspace && environmentActions.unloadSavedScene)
+						environmentActions.unloadSavedScene(previousWorkspace);
+				}
+				transaction.Complete(step, opened);
+				break;
+			}
+			case Step::OpenOldAdmission:
+				if (previousWorkspace == Bridge::Workspace::Whiteboard && !drawingState.setControlsFrozen(false))
+				{
+					wait = 1.0;
+					holdRenderer = true;
+					break;
+				}
+				presentation.SetEnvironmentHandoff(false);
+				transaction.Complete(step, whiteboardRecreation.Suspended(previousTarget) || facade->SetTargetInputAdmissionBlocked(false));
+				break;
+			case Step::HideNewWindow:
+			case Step::RestoreWindowSnapshot:
+				holdRenderer = true;
+				break;
+			default: break;
+			}
+			const auto current = transaction.Current();
+			const bool terminal = current == Step::Committed || current == Step::RolledBack || current == Step::SafeFailure;
+			if (terminal)
+			{
+				candidateSceneFacts.reset();
+				if (current != Step::Committed)
+				{
+					std::scoped_lock lock(presentationTargetMutex);
+					environmentTargets.DiscardNext(nextTarget);
+				}
+				LogEnvironmentEnd();
+			}
+			if (before != transaction.Sequence() || begin)
+			{
+				PublishEnvironmentStep(terminal && !retirementPending);
+				wait = 0.0;
+				input.PublishControlWake();
+			}
+			if (terminal)
+			{
+				if (!retirementPending) switchRequest = {};
+				if (current == Step::SafeFailure)
+				{
+					input.SetConsumerFatal();
+					if (step == Step::StopOldInput || step == Step::StopNewInput)
+					{
+						Shutdown::FailedCleanupDeadline cleanup(startOptions.failedCleanup.Publisher());
+						if (startOptions.failedCleanup.HasPublisher()) cleanup.PrepareOrFatal();
+						cleanup.Signal().BeginKnownFailure();
+						cleanup.Signal().FailUnprovenProducerStop();
+					}
+					// Run 的异常出口按 CPU 文档保存，无需访问尚未回绑的 renderer。
+					throw std::runtime_error("Draw3 environment rollback could not restore the previous target");
+				}
+			}
+			return holdRenderer || current == Step::HideNewWindow || current == Step::RestoreWindowSnapshot;
+		}
+
+		DWORD inputOwnerThread = 0;
+		bool retiringTargetHasTouchpad = false; // 仅输入 owner 读写，保证换窗不会静默丢失已有导航。
 		bool inputDecision = false;
 		bool inputSucceeded = false;
 		bool startupCompleted = false;
 		bool startupSucceeded = false;
 
-		static HostPresentationMode ToHostMode(TransparentPresentMode mode) noexcept
+		HostPresentationMode CurrentPresentationMode() const noexcept
 		{
-			switch (mode)
+			switch (presentation.ActiveMode())
 			{
 			case TransparentPresentMode::UlwDirtyRect: return HostPresentationMode::UlwDirtyRect;
 			case TransparentPresentMode::DirectCompositionVisualTree:
-				return HostPresentationMode::DirectCompositionVisualTree;
+				return presentation.Target().kind == TargetPresentationKind::OpaqueWindow ?
+					HostPresentationMode::OpaqueComposition : HostPresentationMode::DirectCompositionVisualTree;
+			case TransparentPresentMode::OpaqueHwndFlip: return HostPresentationMode::OpaqueHwndFlip;
+			case TransparentPresentMode::OpaqueWin7Sequential: return HostPresentationMode::OpaqueWin7Sequential;
 			case TransparentPresentMode::DwmBlurBehind: return HostPresentationMode::DwmBlurBehind;
-			case TransparentPresentMode::DwmBlurBehind2: return HostPresentationMode::DwmBlurBehind2;
 			default: return HostPresentationMode::Automatic;
 			}
 		}
@@ -655,7 +2428,7 @@ namespace Inkeys::Drawing::Draw3
 			value.graphicsAvailable = graphics.device && graphics.context;
 			value.driverType = value.graphicsAvailable ? static_cast<std::uint32_t>(graphics.driverType) : 0;
 			value.featureLevel = value.graphicsAvailable ? static_cast<std::uint32_t>(graphics.featureLevel) : 0;
-			value.presentationMode = ToHostMode(presentation.ActiveMode());
+			value.presentationMode = CurrentPresentationMode();
 			value.outputTarget = ToHostOutputTarget(presentation.RequestedOutputTarget());
 			value.outputRevision = presentation.RequestedOutputRevision();
 			if (copyAdapter)
@@ -767,7 +2540,6 @@ namespace Inkeys::Drawing::Draw3
 			{
 			case HostPresentationMode::UlwDirtyRect: return TransparentPresentMode::UlwDirtyRect;
 			case HostPresentationMode::DwmBlurBehind: return TransparentPresentMode::DwmBlurBehind;
-			case HostPresentationMode::DwmBlurBehind2: return TransparentPresentMode::DwmBlurBehind2;
 			case HostPresentationMode::DirectCompositionVisualTree:
 			default: return TransparentPresentMode::DirectCompositionVisualTree;
 			}
@@ -778,7 +2550,10 @@ namespace Inkeys::Drawing::Draw3
 			const auto desired = bridge.Snapshot();
 			const auto expected = desired.presentationTarget
 				? std::optional(Bridge::ReadyIdentityFor(*desired.presentationTarget)) : std::nullopt;
-			return shortcutSelectionHandoffPending || commandScenePending ||
+			return whiteboardStylePending || workspaceTransitionPending || inputStopping.load(std::memory_order_acquire) ||
+				input.ConsumerFatal() || CanvasRecoveryBlocksAdmission(recovery,
+					recoveryReportAvailable ? &reportedRecovery : nullptr) ||
+				shortcutSelectionHandoffPending || commandScenePending ||
 				(desired.workspace == Bridge::Workspace::Whiteboard && whiteboardLoadPending.load(std::memory_order_acquire)) ||
 				(desired.workspace == Bridge::Workspace::Presentation
 				? !expected || readyPresentationTarget != expected ||
@@ -802,25 +2577,86 @@ namespace Inkeys::Drawing::Draw3
 			return shortcuts.Snapshot();
 		}
 
+		void RetireRecoveryForDesiredLocked(const Bridge::ProductState& desired)
+		{
+			// Bridge 可在 owner 消费前合并 D→W→D；仅投影当前身份，不丢弃 owner 仍承担的故障报告。
+			auto next = ProjectCanvasRecovery(recoveryReportAvailable ? &reportedRecovery : nullptr,
+				desired, input.ConsumerFatal());
+			next.revision = recovery.revision;
+			if (next == recovery) return;
+			next.revision = ++recoveryRevision;
+			recovery = next;
+			PublishRuntimeRevision();
+		}
+
+		static void ObserveRecovery(void* context, const CanvasRecoveryState& value) noexcept
+		{
+			auto* self = static_cast<Impl*>(context);
+			if (!self) return;
+			std::scoped_lock lock(self->presentationTargetMutex);
+			self->reportedRecovery = value;
+			self->reportedRecovery.revision = 0;
+			self->recoveryReportAvailable = true;
+			// 旧业务报告可以保留在 owner 侧；对外只暴露与当前 Bridge 精确匹配的状态。
+			self->RefreshPresentationInputGateLocked();
+		}
+
+		static bool RecoveryRetryAllowed(void* context, std::uint64_t revision) noexcept
+		{
+			auto* self = static_cast<Impl*>(context);
+			if (!self) return false;
+			std::scoped_lock lock(self->presentationTargetMutex);
+			return revision == self->recovery.revision && CanvasRecoveryRetryMatches(self->recovery,
+				self->recovery, self->bridge.Snapshot(), self->running.load(std::memory_order_acquire),
+				self->inputStopping.load(std::memory_order_acquire), self->input.ConsumerFatal());
+		}
+
 		// 调用方持有 presentationTargetMutex；发布、ready 和 UI ack 共用这一交接门。
 		void RefreshPresentationInputGateLocked()
 		{
 			const auto desired = bridge.Snapshot();
+			RetireRecoveryForDesiredLocked(desired);
 			const auto expected = desired.presentationTarget
 				? std::optional(Bridge::ReadyIdentityFor(*desired.presentationTarget))
 				: std::nullopt;
 			if (suspendedPresentationTarget != expected) suspendedPresentationTarget.reset();
 			if (uiReadyPresentationTarget != expected) uiReadyPresentationTarget.reset();
-			const bool blocked = inputStopping.load(std::memory_order_acquire) || commandScenePending ||
-				follow->Blocked() || followActionHolds != 0 ||
-				(desired.workspace == Bridge::Workspace::Whiteboard && whiteboardLoadPending.load(std::memory_order_acquire)) ||
-				(desired.workspace == Bridge::Workspace::Presentation
-				? !expected || readyPresentationTarget != expected ||
-					suspendedPresentationTarget.has_value() ||
-					(startOptions.requirePresentationUiReady && uiReadyPresentationTarget != expected)
-				: workspace.load(std::memory_order_acquire) == Bridge::Workspace::Presentation);
+			// 原有准入条件分别记录原因，持续关闸时也能观察阻塞从加载转为 UI 等待。
+			std::uint32_t reasons = 0;
+			if (inputStopping.load(std::memory_order_acquire)) reasons |= 1u;
+			if (commandScenePending) reasons |= 2u;
+			if (workspaceTransitionPending) reasons |= 1024u;
+			if (desired.workspace == Bridge::Workspace::Whiteboard && whiteboardStylePending) reasons |= 2048u;
+			if (input.ConsumerFatal()) reasons |= 256u;
+			if (CanvasRecoveryBlocksAdmission(recovery,
+				recoveryReportAvailable ? &reportedRecovery : nullptr)) reasons |= 512u;
+			if (desired.workspace == Bridge::Workspace::Whiteboard &&
+				whiteboardLoadPending.load(std::memory_order_acquire)) reasons |= 4u;
+			if (desired.workspace == Bridge::Workspace::Presentation)
+			{
+				if (!expected) reasons |= 8u;
+				if (readyPresentationTarget != expected) reasons |= 16u;
+				if (suspendedPresentationTarget) reasons |= 32u;
+				if (startOptions.requirePresentationUiReady && uiReadyPresentationTarget != expected)
+					reasons |= 64u;
+			}
+			else if (workspace.load(std::memory_order_acquire) == Bridge::Workspace::Presentation)
+				reasons |= 128u;
+			// 视图调整会话与动作交接期间关闭新 Down。
+			if (follow->Blocked() || followActionHolds != 0) reasons |= 4096u;
+			const bool blocked = reasons != 0;
 			const bool changed = input.BaseAdmissionBlocked() != blocked;
 			input.SetAdmissionBlocked(blocked);
+			if (reasons != inputGateReasons)
+			{
+				inputGateReasons = reasons;
+				DiagnosticOutput::Printf(DiagnosticOutput::Stream::Output,
+					"[Draw3.Input] action=admission reasons=%u desired=%u actual=%u session=%llu target=%llu\n",
+					reasons, static_cast<unsigned>(desired.workspace),
+					static_cast<unsigned>(workspace.load(std::memory_order_acquire)),
+					static_cast<unsigned long long>(expected ? expected->sessionRevision : 0),
+					static_cast<unsigned long long>(expected ? expected->targetRevision : 0));
+			}
 			if (changed)
 			{
 				if (expected) TracePptTiming(blocked ? "input_closed" : "input_open",
@@ -831,7 +2667,10 @@ namespace Inkeys::Drawing::Draw3
 
 		void ResetRuntimeDiagnostics()
 		{
-			hiddenPresentationNotFound.store(0, std::memory_order_release);
+			{
+				const std::scoped_lock lock(hiddenPersistenceMutex);
+				hiddenPersistence = {};
+			}
 			presentationMode.store(HostPresentationMode::Automatic, std::memory_order_release);
 			presentCount.store(0, std::memory_order_release);
 			successfulPresentCount.store(0, std::memory_order_release);
@@ -853,6 +2692,13 @@ namespace Inkeys::Drawing::Draw3
 			currentPageIndex.store(0, std::memory_order_release);
 			pageCount.store(0, std::memory_order_release);
 			currentPageHasContent.store(false, std::memory_order_release);
+			laserVisible.store(false, std::memory_order_release);
+			laserHoldsBar.store(false, std::memory_order_release);
+			{
+				std::scoped_lock lock(canvasViewMutex);
+				activeCanvas = {};
+				canvasViewRevision = 0;
+			}
 			// 新 Host 生命周期不能沿用上次运行的撤回/重做可用性。
 			canUndo.store(false, std::memory_order_release);
 			canRedo.store(false, std::memory_order_release);
@@ -864,6 +2710,7 @@ namespace Inkeys::Drawing::Draw3
 			selectionMode.store(true, std::memory_order_release);
 			workspace.store(Bridge::Workspace::Desktop, std::memory_order_release);
 			whiteboardLoadPending.store(false, std::memory_order_release);
+			whiteboardStyle = {}; whiteboardStylePending = false;
 			{
 				std::scoped_lock lock(presentationTargetMutex);
 				readyPresentationTarget.reset();
@@ -873,6 +2720,15 @@ namespace Inkeys::Drawing::Draw3
 				input.SetShortcutAdmissionBlocked(false);
 				shortcutSelectionHandoffPending = false;
 				commandScenePending = false;
+				workspaceTransitionEpoch = 0;
+				workspaceTransitionPending = false;
+				appliedProductRevision = 0;
+				appliedTool = Bridge::Tool::Pen;
+				inputGateReasons = 0;
+				recovery = {};
+				reportedRecovery = {};
+				recoveryReportAvailable = false;
+				recovery.revision = ++recoveryRevision;
 				restoreLatestScene = false;
 			}
 			requestedOutputTarget.store(
@@ -883,6 +2739,13 @@ namespace Inkeys::Drawing::Draw3
 			readyOutputRevision.store(0, std::memory_order_release);
 			presentedContentRevision.store(0, std::memory_order_release);
 			auxiliaryFullFrameClean.store(false, std::memory_order_release);
+			auxiliaryReadbackPayloadBytes.store(0, std::memory_order_release);
+			{
+				std::scoped_lock lock(surfaceRequestMutex);
+				pendingAuxiliaryRelease.reset();
+				pendingShownFrame.reset();
+			}
+			renderingShownFrame.reset();
 			runtimeRevision.Reset();
 			drawingActivity.Reset();
 			lastDirtyLeft.store(0, std::memory_order_release);
@@ -892,6 +2755,7 @@ namespace Inkeys::Drawing::Draw3
 			appliedBridgeRevision = (std::numeric_limits<std::uint64_t>::max)();
 			requestedProductPage = false;
 			requestedProductPageIndex = 0;
+			requestedWorkspace = Bridge::Workspace::Desktop;
 			requestedPresentationTargetRevision = 0;
 			{
 				std::scoped_lock lock(exitAutoSaveMutex);
@@ -900,12 +2764,48 @@ namespace Inkeys::Drawing::Draw3
 		}
 
 		static void ObservePresented(void* context, bool succeeded, RECT dirty,
-			bool presentFull, TransparentPresentObservation observation)
+			bool presentFull, TransparentPresentObservation observation, Retarget::FrameContent content)
 		{
 			auto* self = static_cast<Impl*>(context);
 			if (!self) return;
+			if (self->environmentPending.load(std::memory_order_acquire) &&
+				(self->presenterInstalled || self->transaction.Current() == Retarget::Step::RestoreOldFrame) &&
+				(!succeeded || (presentFull && self->testEnvironmentFailure == Retarget::Step::PrepareHiddenFrame &&
+					self->transaction.Current() == Retarget::Step::PrepareHiddenFrame))) self->candidateFrameFailed = true;
+			if (self->environmentPending.load(std::memory_order_acquire) && self->frameSequence &&
+				self->frameSequence == self->transaction.Sequence())
+			{
+				const auto& key = self->transaction.Current() == Retarget::Step::ConfirmFrame ?
+					self->transaction.Identity() : self->hiddenIdentity;
+				if (!succeeded) self->frameResult = Retarget::FrameResult::Failed;
+				else if (presentFull && observation.outputRevision == key.outputRevision &&
+					(observation.outputTarget == TransparentOutputTarget::SelectionUlw) == key.auxiliary &&
+					observation.presentedContentRevision == key.contentRevision)
+				{
+					if (content.SubmittedEvidence() == Retarget::FrameResult::Pending)
+					{
+						// 整窗脏区也可能只合成了概览；等实际提交的帧拥有权威像素再给事务回执。
+						self->frameResult = Retarget::FrameResult::Pending;
+						self->window.RequestFullPresent();
+					}
+					else if (self->presentation.LastEnvironmentFullFrameSubmitted())
+					{
+						// T4 采样与本次内容回执使用同一帧；隐藏准备帧不参与返回后的像素对比。
+						if (self->startOptions.enableHiddenTestContactInjection &&
+							self->transaction.Current() == Retarget::Step::ConfirmFrame &&
+							self->frameResult != Retarget::FrameResult::Presented)
+						{
+							self->firstFullContent = content;
+							self->firstFullInkHashForTest = self->ReadEnvironmentInkForTest(self->firstFullPixels);
+						}
+						self->frameResult = Retarget::FrameResult::Presented;
+					}
+					else if (self->frameResult != Retarget::FrameResult::Presented && self->presentation.LastEnvironmentFrameOccluded())
+						self->frameResult = Retarget::FrameResult::Occluded;
+				}
+			}
 			// 运行期设备恢复可能切换透明后端，快照和窗口语义随真实 presenter 更新。
-			self->presentationMode.store(ToHostMode(self->presentation.ActiveMode()),
+			self->presentationMode.store(self->CurrentPresentationMode(),
 				std::memory_order_release);
 			self->window.SetGpuTransparentComposition(
 				self->presentation.IsGpuTransparentComposition());
@@ -917,7 +2817,9 @@ namespace Inkeys::Drawing::Draw3
 			self->lastDirtyTop.store(dirty.top, std::memory_order_relaxed);
 			self->lastDirtyRight.store(dirty.right, std::memory_order_relaxed);
 			self->lastDirtyBottom.store(dirty.bottom, std::memory_order_relaxed);
-			bool runtimeChanged = false;
+			bool runtimeChanged = self->auxiliaryReadbackPayloadBytes.exchange(
+				self->presentation.AuxiliaryReadbackPayloadBytes(), std::memory_order_acq_rel) !=
+				self->presentation.AuxiliaryReadbackPayloadBytes();
 			const HostOutputTarget outputTarget =
 				ToHostOutputTarget(observation.outputTarget);
 			const bool diagnosticTargetChanged = !self->presentDiagnosticInitialized ||
@@ -927,6 +2829,11 @@ namespace Inkeys::Drawing::Draw3
 				self->lastDiagnosticPresentSucceeded != succeeded;
 			if (diagnosticTargetChanged || diagnosticRecovery)
 			{
+				std::uint64_t canvasViewRevision = 0;
+				{
+					std::scoped_lock lock(self->canvasViewMutex);
+					canvasViewRevision = self->canvasViewRevision;
+				}
 				DiagnosticOutput::Line() << "[Draw3Diag][present] event="
 					<< (succeeded ? (diagnosticRecovery ? "recovery" : "success") : "failure")
 					<< " mode=" << TransparentPresentModeName(self->presentation.ActiveMode())
@@ -935,18 +2842,20 @@ namespace Inkeys::Drawing::Draw3
 					<< " contentRevision=" << observation.presentedContentRevision
 					<< " dirty=(" << dirty.left << "," << dirty.top << ","
 					<< dirty.right << "," << dirty.bottom << ")"
+					<< " dirtyRectCount=" << observation.dirtyRectCount
 					<< " full=" << (presentFull ? 1 : 0)
+					<< " canvasView=" << canvasViewRevision
 					<< " hwnd=0x" << std::hex
 					<< reinterpret_cast<UINT_PTR>(outputTarget == HostOutputTarget::SelectionUlw
-						? self->attachedPresentationWindow.load(std::memory_order_acquire)
-						: self->attachedWindow.load(std::memory_order_acquire))
+						? self->presentation.Target().auxiliary
+						: self->presentation.Target().primary)
 					<< " result=0x" << static_cast<unsigned long>(
 						succeeded ? S_OK : self->presentation.LastFailure())
 					<< std::dec << std::endl;
 				if (!succeeded || diagnosticTargetChanged || diagnosticRecovery)
 					LogDraw3WindowState(succeeded ? "present-success" : "present-failure",
-						self->attachedWindow.load(std::memory_order_acquire),
-						self->attachedPresentationWindow.load(std::memory_order_acquire));
+						self->presentation.Target().primary,
+						self->presentation.Target().auxiliary);
 			}
 			self->presentDiagnosticInitialized = true;
 			self->lastDiagnosticOutputTarget = outputTarget;
@@ -989,6 +2898,11 @@ namespace Inkeys::Drawing::Draw3
 				if (observation.fullFrameAllZeroAlpha)
 					self->ulwTransparentFullFrameVerified.store(true, std::memory_order_release);
 			}
+			if (self->renderingShownFrame && presentFull)
+			{
+				auto request = std::move(self->renderingShownFrame);
+				self->FinishShownFrame(*request, succeeded);
+			}
 			if (runtimeChanged) self->PublishRuntimeRevision();
 			if (self->runtimeMetrics.session)
 			{
@@ -1015,6 +2929,9 @@ namespace Inkeys::Drawing::Draw3
 			if (!self) return;
 			self->committedWidth.store(width, std::memory_order_release);
 			self->committedHeight.store(height, std::memory_order_release);
+			self->auxiliaryFullFrameClean.store(false, std::memory_order_release);
+			self->auxiliaryReadbackPayloadBytes.store(
+				self->presentation.AuxiliaryReadbackPayloadBytes(), std::memory_order_release);
 			self->resizeCount.fetch_add(1, std::memory_order_acq_rel);
 		}
 
@@ -1040,6 +2957,7 @@ namespace Inkeys::Drawing::Draw3
 			case CanvasCommandType::PreviousPage:
 				self->previousPageCommandCount.fetch_add(1, std::memory_order_acq_rel); break;
 			case CanvasCommandType::PrepareExitAutoSave:
+				self->desktopPersistenceInstallationClosed = true;
 				{
 					std::scoped_lock lock(self->exitAutoSaveMutex);
 					self->exitAutoSavePrepared = true;
@@ -1064,6 +2982,23 @@ namespace Inkeys::Drawing::Draw3
 				previousPage, previousCount, currentPage, pages);
 		}
 
+		static void ObserveEnvironmentScene(void* context, const Bridge::EnvironmentSceneFacts& facts) noexcept
+		{
+			auto& self = *static_cast<Impl*>(context);
+			{
+				std::scoped_lock lock(self.presentationTargetMutex);
+				if (!SameEnvironmentTarget(self.environmentTargets.Active(),
+					self.environmentTargets.Resolve(facts.workspace)) ||
+					(self.presenterInstalled && !SameEnvironmentTarget(self.presentation.Target(), self.environmentTargets.Active())))
+				{
+					// 隐藏候选帧不改变已提交环境。T5b 成功才把这一整份事实交给读者。
+					self.candidateSceneFacts = facts;
+					return;
+				}
+			}
+			if (self.environmentScenes.Publish(facts)) self.PublishRuntimeRevision();
+		}
+
 		static void ObserveCurrentPageContent(
 			void* context, bool hasContent, std::uint64_t revision)
 		{
@@ -1079,6 +3014,29 @@ namespace Inkeys::Drawing::Draw3
 				self->contentRevision.store(revision, std::memory_order_release);
 			}
 			self->contentCondition.notify_all();
+			self->PublishRuntimeRevision();
+		}
+
+		static void ObserveLaserVisibility(void* context, bool visible, bool holdsBar)
+		{
+			auto* self = static_cast<Impl*>(context);
+			// 激光随时间改变，只推进运行时版本，文档内容版本仍由墨迹提交维护。
+			if (!self) return;
+			const bool visibleChanged = self->laserVisible.exchange(visible, std::memory_order_acq_rel) != visible;
+			const bool holdChanged = self->laserHoldsBar.exchange(holdsBar, std::memory_order_acq_rel) != holdsBar;
+			if (visibleChanged || holdChanged) self->PublishRuntimeRevision();
+		}
+
+		static void ObserveCanvasView(void* context, const CanvasContentIdentity& identity,
+			std::uint64_t revision) noexcept
+		{
+			auto* self = static_cast<Impl*>(context);
+			if (!self) return;
+			{
+				std::scoped_lock lock(self->canvasViewMutex);
+				self->activeCanvas = identity;
+				self->canvasViewRevision = revision;
+			}
 			self->PublishRuntimeRevision();
 		}
 
@@ -1100,7 +3058,15 @@ namespace Inkeys::Drawing::Draw3
 		{
 			auto* self = static_cast<Impl*>(context);
 			{
-				std::scoped_lock lock(self->whiteboardMutex);
+				std::scoped_lock lock(self->presentationTargetMutex, self->whiteboardMutex);
+				Bridge::WhiteboardStyleToken token{ self->acceptedStrokes.HostGeneration(), generation, page, theme.backgroundRgb, self->whiteboardStyle.serial };
+				if (!pending && token != self->whiteboardStyle)
+				{
+					// 在回执对外可见前关住新Down；同页主题修改也必须有独立身份。
+					++token.serial;
+					self->whiteboardStyle = token;
+					self->whiteboardStylePending = true;
+				}
 				self->whiteboardTheme = theme;
 				self->whiteboardGeneration = generation;
 				self->whiteboardLoadPending.store(pending, std::memory_order_release);
@@ -1111,10 +3077,6 @@ namespace Inkeys::Drawing::Draw3
 				self->whiteboardContentRevision = contentVersion;
 				self->whiteboardCanUndo = self->canUndo.load(std::memory_order_acquire);
 				self->whiteboardCanRedo = self->canRedo.load(std::memory_order_acquire);
-			}
-			{
-				// 白板冷加载与 PPT、快捷键租约各自关门，恢复只更新基础准入。
-				std::scoped_lock lock(self->presentationTargetMutex);
 				self->RefreshPresentationInputGateLocked();
 			}
 			self->PublishRuntimeRevision();
@@ -1154,11 +3116,11 @@ namespace Inkeys::Drawing::Draw3
 					? std::optional<Bridge::PresentationReadyIdentity>(*presentationTarget)
 					: std::nullopt;
 				self->commandScenePending = false;
+				if (value != Bridge::Workspace::Whiteboard)
+					self->whiteboardLoadPending.store(false, std::memory_order_release);
 				self->RefreshPresentationInputGateLocked();
 			}
 			self->requestedProductPage = false;
-			self->requestedPresentationTargetRevision = presentationTarget
-				? presentationTarget->targetRevision : 0;
 			self->PublishRuntimeRevision();
 			const Bridge::ProductState desiredState = self->bridge.Snapshot();
 			const Bridge::Workspace desired = desiredState.workspace;
@@ -1168,7 +3130,10 @@ namespace Inkeys::Drawing::Draw3
 				CanvasCommand workspaceCommand;
 				workspaceCommand.type = CanvasCommandType::SetWorkspace;
 				workspaceCommand.workspace = static_cast<std::uint8_t>(desired);
+				workspaceCommand.sceneClosedAdmission = true;
 				self->window.EnqueueCanvasCommand(workspaceCommand);
+				self->requestedWorkspace = desired;
+				self->requestedPresentationTargetRevision = 0;
 			}
 			else if (desired == Bridge::Workspace::Presentation &&
 				desiredState.presentationTarget && (!presentationTarget ||
@@ -1178,57 +3143,154 @@ namespace Inkeys::Drawing::Draw3
 				CanvasCommand targetCommand;
 				targetCommand.type = CanvasCommandType::SetPresentationTarget;
 				targetCommand.presentationTarget = desiredState.presentationTarget;
+				targetCommand.sceneClosedAdmission = true;
 				self->window.EnqueueCanvasCommand(std::move(targetCommand));
+				self->requestedWorkspace = desired;
+				self->requestedPresentationTargetRevision = desiredState.presentationTarget->targetRevision;
 			}
 		}
 
+		static const char* DesktopAdmissionReason(DesktopInkAdmission status) noexcept
+		{
+			switch (status)
+			{
+			case DesktopInkAdmission::Accepted: return "accepted";
+			case DesktopInkAdmission::Closed: return "closed";
+			case DesktopInkAdmission::InvalidRequest: return "invalid_request";
+			case DesktopInkAdmission::ReservationFailed: return "reservation_failed";
+			case DesktopInkAdmission::MissingSave: return "missing_save";
+			}
+			return "unknown";
+		}
+
 		static bool ObserveDesktopAutoSave(void* context,
-			DesktopAutoSaveTrigger trigger,
-			draw3::uink::Draw3UInkExportSnapshot&& snapshot)
+			DesktopSnapshotTrigger trigger, DesktopInkSaveRequest request) noexcept
 		{
 			auto* self = static_cast<Impl*>(context);
 			if (!self) return false;
-			const DesktopAutoSaveSubmitStatus status = self->autoSave.Submit(
-				trigger, std::move(snapshot));
-			if (status == DesktopAutoSaveSubmitStatus::Accepted ||
-				status == DesktopAutoSaveSubmitStatus::Existing) return true;
-			const char* reason = status == DesktopAutoSaveSubmitStatus::Closed
-				? "closed" : "invalid";
-			DiagnosticOutput::Printf(DiagnosticOutput::Stream::Error,
-				"[Draw3.AutoSave] action=submit trigger=%s result=failed reason=%s\n",
-				trigger == DesktopAutoSaveTrigger::Exit ? "exit" : "clear", reason);
+			if (trigger == DesktopSnapshotTrigger::Clear && self->recoverySession.Active())
+			{
+				try
+				{
+					const std::scoped_lock lock(self->desktopClearRequestMutex);
+					self->desktopClearRequestId = request.identity.requestId.Bytes();
+				}
+				catch (...) {}
+			}
+			const auto status = self->desktopSnapshots.Save(std::move(request));
+			if (status == DesktopInkAdmission::Accepted) return true;
+			DiagnosticOutput::Printf(DiagnosticOutput::ErrError,
+				"[Draw3.DesktopInkSnapshots] action=submit trigger=%s result=failed reason=%s\n",
+				trigger == DesktopSnapshotTrigger::Exit ? "exit" : "clear", DesktopAdmissionReason(status));
 			return false;
 		}
 
-		static bool ObserveDesktopLoad(void* context,
-			draw3::uink::UInkGuid fileGuid)
-		{
-			auto* self = static_cast<Impl*>(context);
-			return self && self->autoSave.SubmitLoad(std::move(fileGuid)) ==
-				DesktopAutoSaveSubmitStatus::Accepted;
-		}
-
-		static bool ObservePresentationSave(void* context,
-			PresentationSaveRequest&& request)
+		static bool ObserveDesktopLoad(void* context, DesktopInkLoadRequest request) noexcept
 		{
 			auto* self = static_cast<Impl*>(context);
 			if (!self) return false;
-			const auto status = self->presentationAutoSave.SubmitSave(std::move(request));
-			if (status == PresentationPersistenceSubmitStatus::Accepted ||
-				status == PresentationPersistenceSubmitStatus::ReplacedPending) return true;
-			DiagnosticOutput::Text(DiagnosticOutput::Stream::Error, "[Draw3.Presentation] action=save_submit result=failed\n");
+			const auto status = self->desktopSnapshots.Load(std::move(request));
+			if (status == DesktopInkAdmission::Accepted) return true;
+			DiagnosticOutput::Printf(DiagnosticOutput::ErrError,
+				"[Draw3.DesktopInkSnapshots] action=load_submit result=failed reason=%s\n", DesktopAdmissionReason(status));
 			return false;
 		}
 
-		static bool ObservePresentationLoad(void* context,
-			PresentationLoadRequest&& request)
+		void StartDesktopSnapshots(float dpiScale) noexcept
+		{
+			if (startOptions.autoSaveRoot.empty()) return;
+			DesktopInkSnapshotsTestHook hook;
+			if (startOptions.enableHiddenTestContactInjection)
+			{
+				const auto& fixture = startOptions.desktopInkSnapshotsTestHook;
+				hook.context = this;
+				if (fixture.beforeSave)
+					hook.beforeWork = [](void* context, DesktopInkOperation operation, const DesktopInkIdentity&)
+					{
+						if (operation != DesktopInkOperation::Save) return;
+						const auto& hook = static_cast<Impl*>(context)->startOptions.desktopInkSnapshotsTestHook;
+						hook.beforeSave(hook.context);
+					};
+				if (fixture.afterSave)
+					hook.afterSave = [](void* context, const DesktopInkCompletion& completion) noexcept
+					{
+						if (!completion.publishedPath) return;
+						const auto& hook = static_cast<Impl*>(context)->startOptions.desktopInkSnapshotsTestHook;
+						hook.afterSave(hook.context, *completion.publishedPath);
+					};
+			}
+			try
+			{
+				if (desktopSnapshots.Start({ startOptions.autoSaveRoot, dpiScale,
+					&WakeForPresentationPersistence, this }, hook)) return;
+			}
+			catch (...) {}
+			DiagnosticOutput::Text(DiagnosticOutput::ErrError,
+				"[Draw3.DesktopInkSnapshots] action=start result=failed reason=service_start\n");
+		}
+
+		static PagedInkStore* ObservePresentationStore(void* context,
+			const Bridge::PresentationTarget& target) noexcept
 		{
 			auto* self = static_cast<Impl*>(context);
-			if (!self) return false;
-			if (self->presentationAutoSave.SubmitLoad(std::move(request)) ==
-				PresentationPersistenceSubmitStatus::Accepted) return true;
-			DiagnosticOutput::Text(DiagnosticOutput::Stream::Error, "[Draw3.Presentation] action=load_submit result=failed\n");
-			return false;
+			if (!self || self->startOptions.autoSaveRoot.empty()) return nullptr;
+			const char* failureReason = "store_unavailable";
+			try
+			{
+				PagedInkStoreTestHook hook;
+				if (self->startOptions.enableHiddenTestContactInjection)
+				{
+					hook.context = self;
+					hook.recordAccepted = [](void* owner) noexcept
+					{
+						auto& host = *static_cast<Impl*>(owner);
+						const std::scoped_lock lock(host.hiddenPersistenceMutex);
+						return host.hiddenPersistence.Accept();
+					};
+				}
+				if (self->startOptions.enableHiddenTestContactInjection)
+				{
+					hook.beforeWork = [](void* owner, const PagedInkRequestIdentity& identity)
+					{
+						auto& host = *static_cast<Impl*>(owner);
+						auto& options = host.startOptions;
+						if (identity.kind == PagedInkRequestKind::LoadLane)
+						{
+							std::function<void()> hook;
+							{ std::scoped_lock lock(host.hiddenPersistenceMutex); hook.swap(host.environmentLoadHook); }
+							if (hook) hook();
+						}
+						if (options.beforePresentationStoreWriteForTest &&
+							(identity.kind == PagedInkRequestKind::Full || identity.kind == PagedInkRequestKind::Clear))
+							options.beforePresentationStoreWriteForTest(options.presentationStoreTestContext);
+					};
+				}
+				if (auto* store = self->presentationStores.Get(target, self->startOptions.autoSaveRoot,
+					self->presentationStoreDpiScale, &WakeForPresentationPersistence, self, hook,
+					&RecoveryDecoratePresentationStore, self))
+					return store;
+			}
+			catch (...) { failureReason = "exception"; }
+			DiagnosticOutput::Printf(DiagnosticOutput::ErrError,
+				"[Draw3.Presentation] action=start result=failed reason=%s\n", failureReason);
+			return nullptr;
+		}
+
+		static void ObservePresentationDrain(void* context, void* receiver,
+			void (*settle)(void*, PresentationPagedCompletion&&))
+		{
+			auto& self = *static_cast<Impl*>(context);
+			self.presentationStores.Drain();
+			// 退出/致命故障已封闭业务，先结算已离开 worker 的终态，再取仍在服务里的终态。
+			if (auto reserved = self.window.TakePresentationCompletionForExit())
+				settle(receiver, std::move(*reserved));
+			if (auto pending = std::exchange(self.pendingPresentationCompletion, std::nullopt))
+				settle(receiver, std::move(*pending));
+			while (auto completion = self.presentationStores.Take())
+			{
+				self.ObservePresentationTerminal(completion->completion);
+				settle(receiver, std::move(*completion));
+			}
 		}
 
 		static void WakeForPresentationPersistence(void* context) noexcept
@@ -1268,7 +3330,8 @@ namespace Inkeys::Drawing::Draw3
 				value.inputSource.contextId!=0;
 			if(newlyEnabled || (touch && value.inputSource!=self->lastTouchAreaMetadataSource))
 				self->touchAreaMetadataPending=true;
-			if(self->inputMode.load(std::memory_order_acquire) != HostInputMode::Win32Mouse &&
+			const auto mode = self->inputRun.load(std::memory_order_acquire).actual;
+			if(mode != HostInputMode::Win32Mouse && mode != HostInputMode::Pointer &&
 				self->touchAreaMetadataPending && (newlyEnabled ||
 				now-self->lastTouchAreaMetadataTrace>=std::chrono::seconds(1)))
 			{
@@ -1298,7 +3361,7 @@ namespace Inkeys::Drawing::Draw3
 				!d.touchUnlocked?"waiting-startup-displacement":!a.referenceFresh?"reference-expired":
 				!a.active?"waiting-accepted-movement":"area-floor-active";
 			if(d.eraserContact || d.preview)
-				DiagnosticOutput::Printf(DiagnosticOutput::Stream::Error,"[EraserEntry] seq=%llu entry=%s kind=%s penResponse=%s debugOverride=%d inherited=%d reason=%s hoverTime=%.6f downTime=%.6f frameTime=%.6f previousShownPx=%.3f downPx=%.3f firstRadiusPx=%.3f cursorPx=%.3f currentRadiusPx=%.3f\n",
+				DiagnosticOutput::Printf(kTouchAreaTarget,"[EraserEntry] seq=%llu entry=%s kind=%s penResponse=%s debugOverride=%d inherited=%d reason=%s hoverTime=%.6f downTime=%.6f frameTime=%.6f previousShownPx=%.3f downPx=%.3f firstRadiusPx=%.3f cursorPx=%.3f currentRadiusPx=%.3f\n",
 					static_cast<unsigned long long>(sequence),SpeedEraser::InputEntryName(d.entry),
 					d.eraserKind==SpeedEraser::EraserKind::Speed?"Speed":"Fixed",SpeedEraser::PenResponseName(d.formalPenResponse),
 					d.developmentResponseOverride,d.sessionInherited,d.sessionReason,d.hoverSeconds,d.downSeconds,d.frameSeconds,d.previousShownDiameterPx,d.downDiameterPx,
@@ -1321,7 +3384,7 @@ namespace Inkeys::Drawing::Draw3
 				d.cursorVisible?d.cursorDiameterPx:-1.0f,d.eraserContact?d.nextRadiusPx*2:-1.0f,
 				d.speed,d.sweepSpeed,SpeedEraser::MotionUnitName(d.motionUnit),d.qualified,d.evidenceSeconds*1000,
 				a.sample.rawWidth,a.sample.rawHeight,a.widthDip,a.heightDip,a.active);
-			DiagnosticOutput::Text(DiagnosticOutput::Stream::Error, inputText, true);
+			DiagnosticOutput::Text(kTouchAreaTarget, inputText, true);
 			if(d.eraserContact && d.eraserKind==SpeedEraser::EraserKind::Speed &&
 				(d.response==SpeedEraser::ResponseModel::DirectTouch ||
 					d.response==SpeedEraser::ResponseModel::ScreenPenHybrid))
@@ -1336,7 +3399,7 @@ namespace Inkeys::Drawing::Draw3
 					f.motionGrowthPermitted,f.areaGrowthPermitted,f.holdRemainingSeconds*1000,f.holdReason,
 					f.decreaseProgressSeconds*1000,f.decreaseConfirmationSeconds*1000,f.decreasePending,f.shrinking,
 					d.sweeping,f.decreaseReason,static_cast<unsigned long long>(f.decreaseResetCount),f.lastDecreaseResetReason);
-				DiagnosticOutput::Text(DiagnosticOutput::Stream::Error, followText, true);
+				DiagnosticOutput::Text(kTouchAreaTarget, followText, true);
 			}
 			char text[3072]{};
 			if(!d.active)
@@ -1344,7 +3407,7 @@ namespace Inkeys::Drawing::Draw3
 				std::snprintf(text,sizeof(text),"[TouchArea] seq=%llu event=%s gate=%s contact=%d inputType=%u source=%s cursorPx=%.3f requested=%d\n",
 					static_cast<unsigned long long>(sequence),event,gate,contact,d.inputType,
 					SpeedEraser::SourceKindName(source.kind),d.cursorDiameterPx,requested);
-				DiagnosticOutput::Text(DiagnosticOutput::Stream::Error, text, true);return;
+				DiagnosticOutput::Text(kTouchAreaTarget, text, true);return;
 			}
 			std::snprintf(text,sizeof(text),
 				"[TouchArea] seq=%llu event=%s gate=%s contact=%d speedMode=%d inputType=%u source=%s recognition=%u tcid=%u cid=%u sourceGen=%llu\n"
@@ -1366,7 +3429,7 @@ namespace Inkeys::Drawing::Draw3
 				a.referenceFloorDip,a.activeFloorDip,a.active,a.areaFloorAboveStandard,
 				d.speed,d.evidenceSeconds*1000,d.targetDiameterDip,d.effectiveDiameterDip,d.cursorDiameterPx,d.nextRadiusPx,d.historyRadiusPx,
 				static_cast<unsigned long long>(d.realPointCount),d.idleSeconds*1000,d.needsAnimation);
-			DiagnosticOutput::Printf(DiagnosticOutput::Stream::Error,"[FineBand] seq=%llu speed=%.3f unit=%s held=%d enter=%.3f release=%.3f change=%.3f direction=%d targetDIP=%.3f actualDIP=%.3f areaFloorDIP=%.3f animate=%d\n",
+			DiagnosticOutput::Printf(kTouchAreaTarget,"[FineBand] seq=%llu speed=%.3f unit=%s held=%d enter=%.3f release=%.3f change=%.3f direction=%d targetDIP=%.3f actualDIP=%.3f areaFloorDIP=%.3f animate=%d\n",
 				static_cast<unsigned long long>(sequence),d.fine.speed,SpeedEraser::MotionUnitName(d.motionUnit),
 				d.fine.held,d.fine.enterProgress,d.fine.releaseProgress,d.fine.changeProgress,d.fine.direction,
 				d.targetDiameterDip,d.effectiveDiameterDip,a.activeFloorDip,d.needsAnimation);
@@ -1386,8 +3449,8 @@ namespace Inkeys::Drawing::Draw3
 				d.maximumLogGrowthPerSecond,d.largeLogGrowthPerSecond,
 				d.targetDiameterDip,d.effectiveDiameterDip,d.cursorDiameterPx,d.nextRadiusPx*2);
 			// 只在帧级诊断入口限频输出，不在 RTS packet 热路径写日志，也不持快照锁输出。
-			DiagnosticOutput::Text(DiagnosticOutput::Stream::Error, text, true);
-			DiagnosticOutput::Text(DiagnosticOutput::Stream::Error, curveText, true);
+			DiagnosticOutput::Text(kTouchAreaTarget, text, true);
+			DiagnosticOutput::Text(kTouchAreaTarget, curveText, true);
 		}
 
 		static void ObserveDrawingActivity(void* context, bool active) noexcept
@@ -1442,12 +3505,12 @@ namespace Inkeys::Drawing::Draw3
 				runtimeCallbacks.drawingActivityChanged);
 		}
 
-		static bool ApplyStyle(void* context, DWORD setMask, DWORD clearMask)
+		static bool ApplyStyle(void* context, HWND primary, DWORD setMask, DWORD clearMask)
 		{
 			const auto* callbacks = static_cast<const HostStyleCallbacks*>(context);
 			// 无产品宿主时允许隐藏测试使用既有样式；产品宿主必须提供 Window Service 回调。
 			return !callbacks || !callbacks->setExtendedStyleFlags ||
-				callbacks->setExtendedStyleFlags(callbacks->context, setMask, clearMask);
+				callbacks->setExtendedStyleFlags(callbacks->context, primary, setMask, clearMask);
 		}
 
 
@@ -1471,7 +3534,7 @@ namespace Inkeys::Drawing::Draw3
 				snapshot = pendingDisplaySnapshot;
 				development = eraserDevelopment;
 			}
-			const HWND hwnd = attachedWindow.load(std::memory_order_acquire);
+			const HWND hwnd = ActiveEnvironmentTarget().primary;
 			SpeedEraser::DisplayScale scale;
 			scale.development = development;
 			window.SetTouchContactAreaAssistance(development.touchContactAreaAssistance);
@@ -1543,7 +3606,7 @@ namespace Inkeys::Drawing::Draw3
 					edid.rawPhysicalWidthCm,edid.rawPhysicalHeightCm,physicalSize.available,
 					physicalSize.widthCm,physicalSize.heightCm,
 					edidMonitor?PhysicalReasonName(physicalSize.unavailableReason):"NoMonitor");
-				DiagnosticOutput::Text(DiagnosticOutput::Stream::Error, displayText, true);
+				DiagnosticOutput::Text(kTouchAreaTarget, displayText, true);
 			}
 			const auto previous = window.SpeedEraserDisplayScaleSnapshot();
 			scale.revision = previous.revision;
@@ -1584,13 +3647,90 @@ namespace Inkeys::Drawing::Draw3
 			}
 		}
 
+		void ApplyLaserOptions(DrawingController& controller, uint32_t general) noexcept
+		{
+			const uint32_t savedLaser = laserOptions.load(std::memory_order_acquire);
+			const uint32_t effectiveLaser = (savedLaser & ~1u) | ((general & 1u) ? savedLaser & 1u : 0u);
+			if (effectiveLaser != appliedLaserOptions)
+			{
+				controller.SetLaserMultiTouchDrawingEnabled((effectiveLaser & 1u) != 0);
+				controller.SetLaserParticleOptions(effectiveLaser >> 1);
+				appliedLaserOptions = effectiveLaser;
+			}
+		}
+
 		void PumpBridgeState()
 		{
 			// 仅绘制 owner 访问 Controller；独立配置不受 bridge revision 去重影响。
+			// 呈现器按批次取值，活动接触期间也可以更新。
+			const bool multiStepCommitEnabled = ulwMultiStepCommitEnabled.load(std::memory_order_acquire);
+			if (appliedUlwMultiStepCommitEnabled != multiStepCommitEnabled)
+			{
+				presentation.SetUlwMultiStepCommitEnabled(multiStepCommitEnabled);
+				appliedUlwMultiStepCommitEnabled = multiStepCommitEnabled;
+			}
 			const bool reconnectEnabled = interruptedStrokeReconnectEnabled.load(std::memory_order_acquire);
 			if (drawing && drawing->GetInterruptedStrokeReconnectEnabled() != reconnectEnabled)
 				drawing->SetInterruptedStrokeReconnectEnabled(reconnectEnabled);
-			if (drawing) drawing->SetDrawingHapticsEnabled(drawingHapticsEnabled.load(std::memory_order_acquire));
+			if (drawing)
+			{
+				const uint32_t reconnectDevices = interruptedStrokeReconnectDevices.load(std::memory_order_acquire);
+				if (reconnectDevices != appliedInterruptedStrokeReconnectDevices)
+				{
+					drawing->SetInterruptedStrokeReconnectDevices(reconnectDevices);
+					appliedInterruptedStrokeReconnectDevices = reconnectDevices;
+				}
+			}
+			if (drawing)
+			{
+				PalmEraser::Settings palmOptions;
+				{ std::scoped_lock lock(palmEraserOptionsMutex); palmOptions = palmEraserOptions; }
+				if (!appliedPalmEraserOptions || *appliedPalmEraserOptions != palmOptions)
+				{
+					drawing->SetPalmEraserOptions(palmOptions);
+					appliedPalmEraserOptions = palmOptions;
+				}
+				const uint32_t canvasDebug = canvasDebugOptions.load(std::memory_order_acquire);
+				if (canvasDebug != appliedCanvasDebugOptions)
+				{
+					drawing->SetCanvasDebugOptions((canvasDebug & 1u) != 0, (canvasDebug & 2u) != 0);
+					appliedCanvasDebugOptions = canvasDebug;
+				}
+				// 输入通路只在启动/回退时变化；与 HostInputMode 数值一致，仅供调试板显示。
+				const uint32_t inputPath = static_cast<uint32_t>(inputRun.load(std::memory_order_acquire).actual);
+				if (inputPath != appliedCanvasDebugInputMode)
+				{
+					drawing->SetCanvasDebugInputMode(static_cast<uint8_t>(inputPath));
+					appliedCanvasDebugInputMode = inputPath;
+				}
+				const uint32_t panInertia = canvasPanInertiaOptions.load(std::memory_order_acquire);
+				if (panInertia != appliedCanvasPanInertiaOptions)
+				{
+					drawing->SetCanvasPanInertiaOptions(CanvasPanInertiaOptions::Decode(panInertia));
+					appliedCanvasPanInertiaOptions = panInertia;
+				}
+				const auto taper = liveTaperOptions.load(std::memory_order_acquire);
+				if (!appliedLiveTaperOptions || *appliedLiveTaperOptions != taper)
+				{
+					drawing->SetLiveTaperOptions(taper);
+					appliedLiveTaperOptions = taper;
+				}
+				const uint32_t general = generalDrawingOptions.load(std::memory_order_acquire);
+				if (general != appliedGeneralDrawingOptions)
+				{
+					drawing->SetGeneralDrawingOptions((general & 1u) != 0,
+						static_cast<InkPredictionMode>((general >> 2) & 3u));
+					appliedGeneralDrawingOptions = general;
+				}
+				const uint32_t tools = multiTouchTools.load(std::memory_order_acquire);
+				if (tools != appliedMultiTouchTools)
+				{
+					drawing->SetMultiTouchToolOptions(tools);
+					appliedMultiTouchTools = tools;
+				}
+				ApplyLaserOptions(*drawing, general);
+				drawing->SetDrawingHapticsEnabled(drawingHapticsEnabled.load(std::memory_order_acquire));
+			}
 			PumpDisplayScale();
 			{
 				std::scoped_lock lock(presentationTargetMutex);
@@ -1600,6 +3740,7 @@ namespace Inkeys::Drawing::Draw3
 			// 场景替换必须排在旧页最后可信 CPU viewport 之后。
 			if (follow->Blocked() && state.workspace != Bridge::Workspace::Desktop) return;
 			if (state.revision == appliedBridgeRevision && !restoreLatestScene) return;
+			if (drawing) drawing->SetCacheBudget(state.cacheBudget);
 			appliedBridgeRevision = state.revision;
 
 			window.SetSelectionMode(state.selectionMode);
@@ -1612,6 +3753,8 @@ namespace Inkeys::Drawing::Draw3
 				}
 			}
 			window.SetAutoSaveEnabled(state.autoSaveEnabled);
+			recoverySession.PublishRecoverInk(state.crashRecoverInk);
+			window.SetCrashRecoverInkEnabled(state.crashRecoverInk);
 			const bool selectionChanged = selectionMode.exchange(state.selectionMode,
 				std::memory_order_acq_rel) != state.selectionMode;
 			DrawingTool tool = DrawingTool::Pen;
@@ -1627,6 +3770,7 @@ namespace Inkeys::Drawing::Draw3
 			case Bridge::Tool::DashedLine: tool = DrawingTool::DashedLine; break;
 			case Bridge::Tool::OutlineRectangle: tool = DrawingTool::OutlineRectangle; break;
 			case Bridge::Tool::FilledRectangle: tool = DrawingTool::FilledRectangle; break;
+			case Bridge::Tool::Shape: tool = DrawingTool::Shape; break;
 			default: break;
 			}
 			window.SetActiveTool(tool);
@@ -1637,49 +3781,86 @@ namespace Inkeys::Drawing::Draw3
 			window.SetEraserWidthMode(state.tool == Bridge::Tool::SpeedEraser
 				? EraserWidthMode::Speed : EraserWidthMode::Fixed);
 			window.SetEraserInputs(state.eraserInputs);
+			if (drawing)
+			{
+				// 仅绘制 owner 消费 Window 的整表快照；形状由 Controller 在 Down 锁存。
+				const auto eraser = window.EraserInputsSnapshot();
+				drawing->SetEraserCursorAppearance({ eraser.shape, eraser.cursorPattern, eraser.cursorTheme });
+			}
 			window.SetEraserToolPolicy(state.tool==Bridge::Tool::FixedEraser?SpeedEraser::EraserToolPolicy::Fixed:
 				state.tool==Bridge::Tool::SpeedEraser?SpeedEraser::EraserToolPolicy::Speed:SpeedEraser::EraserToolPolicy::ByEntry);
-			window.SetProductVisualStyle(state.colorRgba, state.widthDip, state.penWidthContext);
-			if (state.workspace != Bridge::Workspace::Presentation &&
-				(workspace.load(std::memory_order_acquire) != state.workspace || restoreLatestScene))
+			window.SetProductVisualStyle(state.colorRgba, state.widthDip, state.penWidthContext,
+				state.shapeTool, state.shapeStyle);
+			const bool dispatchScene = PresentationSceneNeedsDispatch(state,
+				workspace.load(std::memory_order_acquire), requestedWorkspace,
+				requestedPresentationTargetRevision, restoreLatestScene);
+			if (state.workspace != Bridge::Workspace::Presentation && dispatchScene)
 			{
 				CanvasCommand workspaceCommand;
 				workspaceCommand.type = CanvasCommandType::SetWorkspace;
 				workspaceCommand.workspace = static_cast<std::uint8_t>(state.workspace);
+				{
+					std::scoped_lock lock(presentationTargetMutex);
+					workspaceCommand.sceneClosedAdmission = PresentationSceneNeedsReady(state,
+						workspace.load(std::memory_order_acquire), readyPresentationTarget, commandScenePending);
+				}
 				window.EnqueueCanvasCommand(workspaceCommand);
+				requestedWorkspace = state.workspace;
 				requestedPresentationTargetRevision = 0;
 			}
 			if (state.workspace == Bridge::Workspace::Presentation &&
-				state.presentationTarget &&
-				(state.presentationTarget->targetRevision !=
-					requestedPresentationTargetRevision || restoreLatestScene))
+				state.presentationTarget && dispatchScene)
 			{
 				CanvasCommand targetCommand;
 				targetCommand.type = CanvasCommandType::SetPresentationTarget;
 				targetCommand.presentationTarget = state.presentationTarget;
+				{
+					std::scoped_lock lock(presentationTargetMutex);
+					targetCommand.sceneClosedAdmission = PresentationSceneNeedsReady(state,
+						workspace.load(std::memory_order_acquire), readyPresentationTarget, commandScenePending);
+				}
 				window.EnqueueCanvasCommand(std::move(targetCommand));
+				requestedWorkspace = state.workspace;
 				requestedPresentationTargetRevision =
 					state.presentationTarget->targetRevision;
 			}
 			else if (state.workspace == Bridge::Workspace::Presentation &&
-				!state.presentationTarget && (workspace.load(
-					std::memory_order_acquire) != Bridge::Workspace::Presentation ||
-					requestedPresentationTargetRevision != 0 || restoreLatestScene))
+				!state.presentationTarget && dispatchScene)
 			{
 				CanvasCommand workspaceCommand;
 				workspaceCommand.type = CanvasCommandType::SetWorkspace;
 				workspaceCommand.workspace = static_cast<std::uint8_t>(
 					Bridge::Workspace::Presentation);
+				{
+					std::scoped_lock lock(presentationTargetMutex);
+					workspaceCommand.sceneClosedAdmission = PresentationSceneNeedsReady(state,
+						workspace.load(std::memory_order_acquire), readyPresentationTarget, commandScenePending);
+				}
 				window.EnqueueCanvasCommand(workspaceCommand);
+				requestedWorkspace = state.workspace;
 				requestedPresentationTargetRevision = 0;
 			}
 			restoreLatestScene = false;
-			// 显隐线程观察到新模式前，工具、橡皮模式和样式必须已完整应用。
-			if (selectionChanged) PublishRuntimeRevision();
+			bool preferencesChanged;
+			{
+				std::scoped_lock lock(presentationTargetMutex);
+				// 只确认 owner 已完整应用的版本；Bridge 发布目标不等于实际工具已就绪。
+				preferencesChanged = appliedProductRevision != state.revision || appliedTool != state.tool;
+				appliedProductRevision = state.revision;
+				appliedTool = state.tool;
+				// 清本次样式原因不能释放其他工作区/加载/恢复门。
+				if (state.workspace != Bridge::Workspace::Whiteboard)
+					whiteboardStylePending = false;
+				else if (state.whiteboardStyle == whiteboardStyle && state.whiteboardStyle.hostGeneration != 0)
+					whiteboardStylePending = false;
+				RefreshPresentationInputGateLocked();
+			}
+			if (selectionChanged || preferencesChanged) PublishRuntimeRevision();
 		}
 
 		void EnqueueCommandScene(const Bridge::Command& command)
 		{
+			bool sceneClosedAdmission = false;
 			{
 				std::scoped_lock lock(presentationTargetMutex);
 				const auto captured = command.presentationTarget
@@ -1693,25 +3874,27 @@ namespace Inkeys::Drawing::Draw3
 					readyPresentationTarget.reset();
 					commandScenePending = true;
 					input.SetAdmissionBlocked(true);
+					sceneClosedAdmission = true;
 					PublishRuntimeRevision();
 				}
 			}
 			CanvasCommand scene;
+			scene.sceneClosedAdmission = sceneClosedAdmission;
 			if (command.workspace == Bridge::Workspace::Presentation &&
 				command.presentationTarget)
 			{
 				scene.type = CanvasCommandType::SetPresentationTarget;
 				scene.presentationTarget = command.presentationTarget;
-				requestedPresentationTargetRevision =
-					command.presentationTarget->targetRevision;
 			}
 			else
 			{
 				scene.type = CanvasCommandType::SetWorkspace;
 				scene.workspace = static_cast<std::uint8_t>(command.workspace);
-				requestedPresentationTargetRevision = 0;
 			}
 			window.EnqueueCanvasCommand(std::move(scene));
+			requestedWorkspace = command.workspace;
+			requestedPresentationTargetRevision = command.workspace == Bridge::Workspace::Presentation &&
+				command.presentationTarget ? command.presentationTarget->targetRevision : 0;
 		}
 
 		void PumpOneBridgeCommand()
@@ -1731,6 +3914,8 @@ namespace Inkeys::Drawing::Draw3
 			{
 			case Bridge::CommandType::FollowBegin: canvas.type = CanvasCommandType::FollowBegin; break;
 			case Bridge::CommandType::FollowEnd: canvas.type = CanvasCommandType::FollowEnd; break;
+			case Bridge::CommandType::ShapeInteraction:
+				canvas.type = CanvasCommandType::ShapeInteraction; canvas.shapeAction = command.shapeAction; break;
 			case Bridge::CommandType::SetWhiteboardTheme:
 				canvas.type = CanvasCommandType::SetWhiteboardTheme;
 				canvas.whiteboardTheme = command.whiteboardTheme;
@@ -1747,29 +3932,185 @@ namespace Inkeys::Drawing::Draw3
 				canvas.type = CanvasCommandType::PrepareExitAutoSave; break;
 			default: return;
 			}
+			if (command.workspace == Bridge::Workspace::Whiteboard &&
+				workspace.load(std::memory_order_acquire) == Bridge::Workspace::Whiteboard &&
+				(canvas.type == CanvasCommandType::NextPage || canvas.type == CanvasCommandType::PreviousPage))
+			{
+				std::scoped_lock lock(presentationTargetMutex);
+				// 与 PPT 页边界一致：立即关闭新 Down，并由现有 admission revision 封口旧 contact。
+				commandScenePending = true;
+				canvas.sceneClosedAdmission = true;
+				RefreshPresentationInputGateLocked();
+				PublishRuntimeRevision();
+			}
 			canvas.shortcut = std::move(command.shortcut);
 			canvas.followSession = command.followSession;
+			// Follow 命令不走场景前缀，也不参与场景匹配。
+			if (!canvas.shortcut && !followCommand && canvas.type != CanvasCommandType::PrepareExitAutoSave)
+			{
+				// 场景前缀若准备失败，业务命令必须明确失败，不能落到别的文稿。
+				canvas.requireSceneMatch = true;
+				canvas.workspace = static_cast<std::uint8_t>(command.workspace);
+				canvas.presentationTarget = std::move(command.presentationTarget);
+			}
 			window.EnqueueCanvasCommand(canvas);
+		}
+
+		void ObservePresentationTerminal(const PagedInkCompletion& completion) noexcept
+		{
+			if (!startOptions.enableHiddenTestContactInjection) return;
+			const std::scoped_lock lock(hiddenPersistenceMutex);
+			hiddenPersistence.Settle(completion);
 		}
 
 		void PumpPresentationCompletions()
 		{
-			const auto notFound = DrainPresentationCompletions(
-				presentationAutoSave, pendingPresentationCompletion, window);
-			if (startOptions.enableHiddenTestContactInjection)
-				hiddenPresentationNotFound.fetch_add(notFound, std::memory_order_acq_rel);
+			DrainPresentationCompletions(presentationStores, pendingPresentationCompletion, window,
+				[this](const PagedInkCompletion& completion) noexcept
+				{
+					ObservePresentationTerminal(completion);
+					return true;
+				});
 		}
 
-		void PumpDesktopCompletions()
+		static void LogDesktopCancellation(const DesktopInkCompletion& completion) noexcept
 		{
-			DesktopPersistenceCompletion completion;
-			while (autoSave.TryTakeCompletion(completion))
+			if (completion.result != DesktopInkResult::Canceled) return;
+			DiagnosticOutput::Printf(DiagnosticOutput::Stream::Error,
+				"[Draw3.DesktopInkSnapshots] action=%s result=canceled reason=closing generation=%llu systemError=%lu diagnostics=%zu read_diagnostics=%zu\n",
+				completion.operation == DesktopInkOperation::Save ? "save" : "load",
+				static_cast<unsigned long long>(completion.identity.clearGeneration),
+				static_cast<unsigned long>(completion.systemError), completion.diagnostics.size(),
+				completion.readDiagnostics.size());
+		}
+
+		// C1.6b：最近一次 Clear 的快照完整落盘后登记为会话的上一区间（代次与 Rotate 的 Clear 代次一致）。
+		void NoteDesktopClearSnapshotSaved(const DesktopInkCompletion& completion) noexcept
+		{
+			if (!recoverySession.Active() || completion.operation != DesktopInkOperation::Save ||
+				completion.result != DesktopInkResult::Succeeded || completion.degraded || !completion.publishedPath)
+				return;
+			try
 			{
-				CanvasCommand command;
-				command.type = CanvasCommandType::DesktopPersistenceCompleted;
-				command.desktopPersistenceCompletion = std::make_shared<
-					DesktopPersistenceCompletion>(std::move(completion));
-				window.EnqueueCanvasCommand(std::move(command));
+				{
+					const std::scoped_lock lock(desktopClearRequestMutex);
+					if (!desktopClearRequestId || *desktopClearRequestId != completion.identity.requestId.Bytes()) return;
+				}
+				// 本回调可能在绘制线程上：只记下请求，由会话 worker 写盘。开关关闭时不登记。
+				if (recoverySession.RecoverInk())
+					recoverySession.PublishDesktopPreviousInterval(*completion.publishedPath, completion.identity.clearGeneration);
+			}
+			catch (...) {}
+		}
+
+		void SettleDesktopCompletions() noexcept
+		{
+			// ACK 后或绘制线程退出后只核销终态；已取入槽的回执已记录诊断。
+			(void)window.TakeDesktopCompletionForExit();
+			pendingDesktopCompletion.reset();
+			while (auto completion = desktopSnapshots.Take()) LogDesktopCancellation(*completion);
+		}
+
+		void PumpDesktopCompletions() noexcept
+		{
+			if (desktopPersistenceInstallationClosed)
+			{
+				SettleDesktopCompletions();
+				return;
+			}
+			for (;;)
+			{
+				if (!pendingDesktopCompletion)
+				{
+					pendingDesktopCompletion = desktopSnapshots.Take();
+					if (!pendingDesktopCompletion) break;
+					LogDesktopCancellation(*pendingDesktopCompletion);
+					NoteDesktopClearSnapshotSaved(*pendingDesktopCompletion);
+				}
+				// 已有回执占槽时保留本个，消费槽后仍会发布普通 wake。
+				if (!window.TryEnqueueDesktopCompletion(pendingDesktopCompletion)) break;
+			}
+		}
+
+		bool ShownSceneCurrent(const ShownFrameKey& key) const
+		{
+			const auto& target = presentation.Target();
+			if (!key.outputWindow || key.primaryGeneration != target.generation ||
+				key.outputWindow != (key.target == HostOutputTarget::SelectionUlw ? target.auxiliary : target.primary) ||
+				!running.load() || bridge.Snapshot().revision != key.productRevision ||
+				workspace.load() != key.workspace || currentPageIndex.load() != key.pageIndex ||
+				contentRevision.load() != key.contentRevision || resizeCount.load() != key.resizeCount ||
+				CurrentPresentationMode() != key.mode) return false;
+			std::scoped_lock lock(presentationTargetMutex);
+			return !commandScenePending && recovery.revision == key.recoveryRevision && acceptedStrokes.HostGeneration() == key.hostGeneration &&
+				appliedProductRevision == key.productRevision && readyPresentationTarget == key.page;
+		}
+
+		void FinishShownFrame(ShownFrameRequest& request, bool frameSucceeded)
+		{
+			const auto& key = request.key;
+			const auto target = key.target == HostOutputTarget::SelectionUlw
+				? TransparentOutputTarget::SelectionUlw : TransparentOutputTarget::PrimaryDrawpad;
+			const bool confirmed = request.status.load() == ShownFrameStatus::Pending &&
+				frameSucceeded && ShownSceneCurrent(key) &&
+				presentation.ConfirmShownFrame(target, key.outputRevision, key.contentRevision) &&
+				ShownSceneCurrent(key) && std::chrono::steady_clock::now() < request.deadline;
+			auto pending = ShownFrameStatus::Pending;
+			if (request.status.compare_exchange_strong(pending,
+				confirmed ? ShownFrameStatus::Confirmed : ShownFrameStatus::Failed))
+				PublishRuntimeRevision();
+		}
+
+		void PumpSurfaceRequests()
+		{
+			std::optional<AuxiliaryReleaseRequest> request;
+			std::shared_ptr<ShownFrameRequest> shown;
+			{
+				std::scoped_lock lock(surfaceRequestMutex);
+				request.swap(pendingAuxiliaryRelease);
+				shown.swap(pendingShownFrame);
+			}
+			if (shown && shown->status.load() == ShownFrameStatus::Pending)
+			{
+				if (shown->key.target == HostOutputTarget::PrimaryDrawpad && ShownSceneCurrent(shown->key))
+				{
+					// 先消费显示请求，再从画布重画全帧；窗口显示消息触发的早先帧不能冒充回执。
+					renderingShownFrame = std::move(shown);
+					window.RequestFullPresent();
+				}
+				else FinishShownFrame(*shown, shown->key.target == HostOutputTarget::SelectionUlw);
+			}
+			if (!request || !running.load(std::memory_order_acquire) ||
+				!request->auxiliary || request->auxiliary != presentation.Target().auxiliary ||
+				request->targetGeneration != presentation.Target().generation || IsWindowVisible(request->auxiliary) ||
+				!lastPresentSucceeded.load(std::memory_order_acquire) ||
+				auxiliaryReadbackPayloadBytes.load(std::memory_order_acquire) == 0) return;
+			{
+				std::scoped_lock lock(presentationTargetMutex);
+				if (request->hostGeneration != acceptedStrokes.HostGeneration() ||
+					request->productRevision != appliedProductRevision) return;
+			}
+			if (bridge.Snapshot().revision != request->productRevision ||
+				requestedOutputTarget.load(std::memory_order_acquire) != request->target ||
+				readyOutputTarget.load(std::memory_order_acquire) != request->target ||
+				requestedOutputRevision.load(std::memory_order_acquire) != request->outputRevision ||
+				readyOutputRevision.load(std::memory_order_acquire) != request->outputRevision ||
+				presentedContentRevision.load(std::memory_order_acquire) != request->contentRevision ||
+				contentRevision.load(std::memory_order_acquire) != request->contentRevision ||
+				successfulPresentCount.load(std::memory_order_acquire) != request->successfulPresents ||
+				committedWidth.load(std::memory_order_acquire) != request->width ||
+				committedHeight.load(std::memory_order_acquire) != request->height ||
+				(request->target == HostOutputTarget::SelectionUlw &&
+					(currentPageHasContent.load(std::memory_order_acquire) ||
+						laserVisible.load(std::memory_order_acquire) || !auxiliaryFullFrameClean.load(std::memory_order_acquire)))) return;
+			const auto target = request->target == HostOutputTarget::SelectionUlw
+				? TransparentOutputTarget::SelectionUlw : TransparentOutputTarget::PrimaryDrawpad;
+			if (presentation.ReleaseAuxiliaryReadbackResources(target,
+				request->outputRevision, request->contentRevision))
+			{
+				// 不请求全帧：回收自己的控制 wake 不得把刚归还的空白缓冲建回来。
+				auxiliaryReadbackPayloadBytes.store(0, std::memory_order_release);
+				PublishRuntimeRevision();
 			}
 		}
 
@@ -1782,31 +4123,126 @@ namespace Inkeys::Drawing::Draw3
 			self->PumpPresentationCompletions();
 			if (kind == ControlWakeKind::Command) self->PumpOneBridgeCommand();
 			self->PumpBridgeState();
+			self->PumpSurfaceRequests();
 		}
 
-		bool Start(HWND hwnd, HWND presentationHwnd,
+		// 仅绘制线程调用；启动与后续候选窗口共用创建路径，初始失败监督只属于本次调用。
+		bool CreatePresentationSession(const EnvironmentTarget& target, WindowSize size,
+			Shutdown::FailedCleanupSignal failedCleanup = {})
+		{
+			{
+				std::scoped_lock lock(presentationTargetMutex);
+				if (!SameEnvironmentTarget(target, environmentTargets.Active()) &&
+					!SameEnvironmentTarget(target, environmentTargets.Destination(target.workspace))) return false;
+			}
+			const TransparentPresentationCallbacks presentationCallbacks{
+				&this->styleCallbacks, &ApplyStyle, this, &ObserveCanvasGraphics, &ObserveCanvasFallback
+			};
+			TransparentPresentationOptions presentationOptions{};
+			presentationOptions.requireMode =
+				IsRequiredMode(startOptions.requiredPresentationMode);
+			presentationOptions.requiredMode =
+				ToTransparentMode(startOptions.requiredPresentationMode);
+			presentationOptions.allowDirectComposition =
+				startOptions.allowDirectComposition;
+			if (IsRequiredMode(startOptions.preferredPresentationMode))
+				presentationOptions.preferredMode = ToTransparentMode(startOptions.preferredPresentationMode);
+			presentationOptions.previousAttempt = startOptions.previousAttempt;
+			presentationOptions.failedCleanup = failedCleanup;
+			presentationOptions.enableHardwareAcceleration = startOptions.enableHardwareAcceleration;
+			presentationOptions.allowWarpFallback = startOptions.allowWarpFallback;
+			presentationOptions.adapterPreference =
+				static_cast<GraphicsAdapterPreference>(startOptions.adapterPreference);
+			presentationOptions.enableZhaoxinCompatibility = startOptions.enableZhaoxinCompatibility;
+			presentationOptions.enableWaitableWait = startOptions.enableWaitableWait;
+			presentationOptions.enableUlwAsyncReadback = startOptions.enableUlwAsyncReadback;
+			presentationOptions.enableUlwCompositionAlign = startOptions.enableUlwCompositionAlign;
+			presentationOptions.enableDcompCompositionAlign = startOptions.enableDcompCompositionAlign;
+			// 仅自检强制带 NOREDIRECTIONBITMAP 的候选建链失败，普通 HWND 仍走真实回退链。
+			if (startOptions.enableHiddenTestContactInjection && target.kind == TargetPresentationKind::OpaqueWindow)
+				presentationOptions.failWhiteboardHwndFlip = failWhiteboardCandidate.exchange(false);
+			presentationOptions.failWhiteboardComposition = startOptions.enableHiddenTestContactInjection &&
+				startOptions.hiddenTestFailWhiteboardComposition;
+			presentationOptions.enableWin7DwmCompositionAlign = startOptions.enableWin7DwmCompositionAlign;
+			return sessions->Create(target, graphics, renderer,
+				static_cast<UINT>((std::max)(1, size.width)), static_cast<UINT>((std::max)(1, size.height)),
+				presentationCallbacks, presentationOptions, presentation.Target().primary && renderer.device &&
+					renderer.device.Get() == graphics.device.Get()); // 设备丢失后的换窗需重新创建整套管线。
+		}
+
+		bool PrepareRecoverySession(const HostStartOptions& options) noexcept
+		{
+			// C1.6b：先拿存活锁再发布会话记录；隐藏自检不建立会话。失败等同开关关闭（写 Warn）。
+			if (!options.autoSaveRoot.empty() && !options.enableHiddenTestContactInjection &&
+				!recoverySession.Active() && !recoverySession.Start(options.autoSaveRoot, options.crashRecoverInk))
+				DiagnosticOutput::Text(DiagnosticOutput::OutWarn, "[Draw3.Recovery] action=session_start result=failed\n");
+			return recoverySession.Active() && options.crashRecoverInk;
+		}
+
+		bool Start(const EnvironmentTarget& desktopTarget,
 			HostStyleCallbacks styleCallbacks, HostStartOptions options,
 			HostRuntimeCallbacks runtimeCallbacks)
 		{
+			const auto hwnd = desktopTarget.primary;
+			const auto presentationHwnd = desktopTarget.auxiliary;
 			const auto failedCleanup = options.failedCleanup;
 			if (running.load(std::memory_order_acquire) || drawingThread.joinable() ||
-				attachedWindow.load(std::memory_order_acquire) ||
-				attachedPresentationWindow.load(std::memory_order_acquire)) return false;
+				ActiveEnvironmentTarget().primary || desktopTarget.workspace != Bridge::Workspace::Desktop ||
+				desktopTarget.kind != TargetPresentationKind::TransparentOverlay) return false;
+			UpdateCanvasInformation("正在初始化", nullptr, nullptr, true, &options.previousAttempt);
 			LogDraw3BuildIdentity();
 			LogDraw3WindowState("start-request", hwnd, presentationHwnd);
 			BeginRuntimeMetricsRun(options);
-			// 强制 DWM 已禁用，必须在重置 bridge 或附着外部 HWND 前拒绝。
-			if (options.requiredPresentationMode == HostPresentationMode::DwmBlurBehind ||
-				options.requiredPresentationMode == HostPresentationMode::DwmBlurBehind2 ||
+			// 严格模式在附着外部 HWND 之前拒绝不可用的 Win7 玻璃路径。
+			if ((options.requiredPresentationMode == HostPresentationMode::DwmBlurBehind && !IsWin7DwmAvailable()) ||
 				!hwnd || !presentationHwnd || !IsWindow(hwnd) || !IsWindow(presentationHwnd))
 			{
+				RecordHostStartupFailure(!hwnd || !presentationHwnd || !IsWindow(hwnd) || !IsWindow(presentationHwnd)
+					? "Drawpad HWND validation" : "Required presentation mode unavailable");
+				UpdateCanvasInformation("初始化失败（窗口或呈现请求不可用）");
 				SealRuntimeMetricsRun(true);
 				return false;
 			}
 			PrepareRuntimeMetrics(options);
 			// 上一代 Stop 尾部可能留下普通唤醒；新 Bridge 不能消费旧 marker。
 			input.ResetForNextRun();
-			inputMode.store(HostInputMode::Disabled, std::memory_order_release);
+			targetInputDrained.store(false, std::memory_order_release);
+			{
+				std::scoped_lock lock(ownerMutex);
+				inputOwnerThread = GetCurrentThreadId();
+				ownerRequest.reset();
+				ownerReceipt.reset();
+				ownerClosed = ownerBusy = false;
+				ownerExitRequested = nullptr;
+
+			environmentHostStopping.store(false);
+			}
+			{
+				std::scoped_lock lock(environmentMutex);
+				transaction = {};
+				whiteboardRecreation = {};
+				injectWhiteboardFailure = failWhiteboardCandidate = false;
+				retirementPending = false;
+				flushSequence = 0; // 上次 run 的 worker 仍占用槽，但其回执永不匹配新事务。
+				reservedTarget = {};
+				firstRtsAttempt = true;
+				firstRtsDuration.store(0);
+				switchRequest = {};
+				environmentStatus = {};
+				incomingEnvironment.reset();
+				windowReply.reset();
+				pptUpdate.reset();
+				environmentPending.store(false);
+			}
+			retiringTargetHasTouchpad = false;
+			const auto version = GetWindowsVersion();
+			InputRun run{ options.inputPreference, options.largeScreenTouchMode,
+				ResolveInputBackend(options.inputPreference, options.largeScreenTouchMode,
+					version.majorVersion, version.minorVersion, version.buildNumber) };
+			if (run.preference == InputPreference::Pointer &&
+				!SupportsPointerInput(version.majorVersion, version.minorVersion))
+				run.fallback = InputFallback::PointerUnavailableOnOs;
+			inputRun.store(run, std::memory_order_release);
 			inputStopping.store(false, std::memory_order_release);
 			{
 				// 与外部会话/动作同门换代；旧shared_ptr凭据不能归还新Host的输入原因。
@@ -1826,15 +4262,17 @@ namespace Inkeys::Drawing::Draw3
 #if defined(INKEYS_ENABLE_UI3_PRESENTATION_HARNESS) && INKEYS_ENABLE_UI3_PRESENTATION_HARNESS
 			{ std::scoped_lock lock(hiddenDesktopRecoveryMutex); hiddenDesktopRecovery = {}; }
 #endif
+			if (!ulwMultiStepCommitPublished.load(std::memory_order_acquire))
+				ulwMultiStepCommitEnabled.store(options.enableUlwMultiStepCommit, std::memory_order_release);
 			hiddenTestContactInjectionEnabled = options.enableHiddenTestContactInjection;
-			attachedWindow.store(hwnd, std::memory_order_release);
-			attachedPresentationWindow.store(presentationHwnd, std::memory_order_release);
 			ExternalWindowCallbacks windowCallbacks{};
-			if (!window.AttachExternal(hwnd, windowCallbacks))
+			const bool registered = RegisterEnvironmentTarget(desktopTarget);
+			if (!registered || !window.AttachExternal(hwnd, windowCallbacks))
 			{
+				RecordHostStartupFailure(registered ? "WindowController::AttachExternal" : "RegisterEnvironmentTarget");
+				UpdateCanvasInformation("初始化失败（附着画布窗口失败）");
 				failedCleanup.BeginKnownFailure();
-				attachedWindow.store(nullptr, std::memory_order_release);
-				attachedPresentationWindow.store(nullptr, std::memory_order_release);
+				ClearEnvironmentTargets();
 				hiddenTestContactInjectionEnabled = false;
 				SealRuntimeMetricsRun(true);
 				return false;
@@ -1843,17 +4281,25 @@ namespace Inkeys::Drawing::Draw3
 				startOptions.startupMilestone(startOptions.startupContext,
 					HostStartupStage::WindowAttached);
 			LogDraw3WindowState("attached", hwnd, presentationHwnd);
-			autoSave.CloseAndDrain();
-			presentationAutoSave.CloseAndDrain();
-			if (!options.autoSaveRoot.empty() && !autoSave.Start(
-				options.autoSaveRoot, this, &WakeForPresentationPersistence))
-				DiagnosticOutput::Text(DiagnosticOutput::Stream::Error, "[Draw3.AutoSave] action=start result=failed\n");
-			if (!options.autoSaveRoot.empty() && !presentationAutoSave.Start(
-				options.autoSaveRoot, this, &WakeForPresentationPersistence))
-				DiagnosticOutput::Text(DiagnosticOutput::Stream::Error, "[Draw3.Presentation] action=start result=failed\n");
+			desktopSnapshots.Close();
+			SettleDesktopCompletions();
+			desktopPersistenceInstallationClosed = false;
+			presentationStores.BeginRun();
+			const bool scanRecovery = PrepareRecoverySession(options);
+			if (scanRecovery)
+			{
+				recoveryStop.store(false, std::memory_order_release);
+				recoveryClosing.store(false, std::memory_order_release);
+				recoveryPromptStop = std::stop_source{};
+			}
+			{
+				// 绘制线程可能先进入 Run，提前设置 PPT 存储是否等待扫描。
+				const std::scoped_lock lock(recoveryMutex);
+				presentationScanDone = !scanRecovery;
+			}
+			devicePerformance.Start(options.devicePerformancePath);
 			input.EnableDiagnostics(options.enableHiddenTestContactInjection || options.enableRuntimeMetrics);
 			if (options.enableRuntimeMetrics) runtimeMetrics.inputBaseline = input.DiagnosticsSnapshot();
-			window.canvasContactDown = [] { Inkeys::UI::PageControl::RequestWhiteboardMenuDismiss(); };
 			window.SetInputCoordinator(&input);
 			window.SetSpeedEraserDisplayScale({});
 			appliedDisplayClientBounds = {};
@@ -1862,6 +4308,7 @@ namespace Inkeys::Drawing::Draw3
 			// 启动握手保证绘制线程先拥有独立 GPU 资源，再启用唯一 RTS producer。
 			{
 				std::scoped_lock lock(startupMutex);
+				appliedCacheBudget = {};
 				graphicsReady = false;
 				inputDecision = false;
 				inputSucceeded = false;
@@ -1878,18 +4325,21 @@ namespace Inkeys::Drawing::Draw3
 				HapticDiagnostics::Log("host", "backend_initialized=%d run=%llu", hapticReady, static_cast<unsigned long long>(hapticClicks.Run()));
 				bool initialized = false;
 				bool graphicsInitialized = false;
+				const char* startupStage = "InitializeGraphicsDevice";
+				const auto target = ActiveEnvironmentTarget();
 					DiagnosticOutput::Line() << "[Draw3Diag][startup] stage=begin hwnd=0x" << std::hex
-						<< reinterpret_cast<UINT_PTR>(attachedWindow.load(std::memory_order_acquire))
+						<< reinterpret_cast<UINT_PTR>(target.primary)
 						<< " selectionHwnd=0x"
-						<< reinterpret_cast<UINT_PTR>(attachedPresentationWindow.load(std::memory_order_acquire))
+						<< reinterpret_cast<UINT_PTR>(target.auxiliary)
 						<< std::dec << std::endl;
 				try
 				{
-					const HWND windowHandle = attachedWindow.load(std::memory_order_acquire);
-					const HWND presentationWindowHandle =
-						attachedPresentationWindow.load(std::memory_order_acquire);
-					graphicsInitialized = windowHandle && InitializeGraphicsDevice(graphics,
-						startOptions.enableHardwareAcceleration);
+					const HWND windowHandle = target.primary;
+					const HWND presentationWindowHandle = target.auxiliary;
+					// 上次 Host 拆除若遇到 DComp 退休超时，先完成同一会话的退休再创建新设备。
+					graphicsInitialized = windowHandle && sessions->RemoveRetiring() && (!presentation.Target().primary || sessions->Remove(presentation.Target())) &&
+						InitializeGraphicsDevice(graphics, startOptions.enableHardwareAcceleration, startOptions.allowWarpFallback,
+							static_cast<GraphicsAdapterPreference>(startOptions.adapterPreference));
 					DiagnosticOutput::Line() << "[Draw3Diag][startup] stage=graphics result="
 						<< (graphicsInitialized ? "ready" : "failed")
 						<< " hwnd=0x" << std::hex << reinterpret_cast<UINT_PTR>(windowHandle)
@@ -1898,7 +4348,12 @@ namespace Inkeys::Drawing::Draw3
 						<< " featureLevel=0x" << std::hex << static_cast<unsigned>(graphics.featureLevel)
 						<< std::dec << std::endl;
 					// 已知失败后先激活；普通设备初始化尚未返回时不设置冷启动上限。
-					if (!graphicsInitialized) failedCleanup.BeginKnownFailure();
+					if (!graphicsInitialized)
+					{
+						failedCleanup.BeginKnownFailure();
+						const std::string failure = "图形设备：创建失败\n";
+						UpdateCanvasInformation(nullptr, &failure);
+					}
 					if (graphicsInitialized && startOptions.startupMilestone)
 						startOptions.startupMilestone(startOptions.startupContext,
 							HostStartupStage::GraphicsReady);
@@ -1907,24 +4362,11 @@ namespace Inkeys::Drawing::Draw3
 						const WindowSize size = window.Size();
 						committedWidth.store(size.width, std::memory_order_release);
 						committedHeight.store(size.height, std::memory_order_release);
-						const TransparentPresentationCallbacks presentationCallbacks{
-							&this->styleCallbacks, &ApplyStyle
-						};
-						TransparentPresentationOptions presentationOptions{};
-						presentationOptions.requireMode =
-							IsRequiredMode(startOptions.requiredPresentationMode);
-						presentationOptions.requiredMode =
-							ToTransparentMode(startOptions.requiredPresentationMode);
-						presentationOptions.allowDirectComposition =
-							startOptions.allowDirectComposition;
-						presentationOptions.failedCleanup = failedCleanup;
-						presentationOptions.enableHardwareAcceleration = startOptions.enableHardwareAcceleration;
-						presentationOptions.enableZhaoxinCompatibility = startOptions.enableZhaoxinCompatibility;
-						graphicsInitialized = presentation.Initialize(windowHandle,
-							presentationWindowHandle, graphics, renderer,
-							static_cast<UINT>((std::max)(1, size.width)),
-							static_cast<UINT>((std::max)(1, size.height)), presentationCallbacks,
-							presentationOptions);
+						// 在设备所属线程探测，窗口线程只读取选路以确定不可变的创建样式。
+						initialWhiteboardRoute.store(whiteboardRebuilt ? Targets::WhiteboardRoute::HwndFlip : ProbeWhiteboardRoute(graphics), std::memory_order_release);
+						startupStage = "TransparentPresentationController::Initialize";
+						graphicsInitialized = CreatePresentationSession(target, size, failedCleanup);
+						appliedUlwMultiStepCommitEnabled.reset();
 						DiagnosticOutput::Line() << "[Draw3Diag][startup] stage=presenter result="
 							<< (graphicsInitialized ? "ready" : "failed")
 							<< " mode=" << TransparentPresentModeName(presentation.ActiveMode())
@@ -1936,7 +4378,7 @@ namespace Inkeys::Drawing::Draw3
 							if (startOptions.startupMilestone)
 								startOptions.startupMilestone(startOptions.startupContext,
 									HostStartupStage::PresenterReady);
-							presentationMode.store(ToHostMode(presentation.ActiveMode()),
+							presentationMode.store(CurrentPresentationMode(),
 								std::memory_order_release);
 							window.SetGpuTransparentComposition(
 								presentation.IsGpuTransparentComposition());
@@ -1953,6 +4395,7 @@ namespace Inkeys::Drawing::Draw3
 					startupCondition.notify_all();
 					if (graphicsInitialized)
 					{
+						startupStage = "Draw3 input startup handshake";
 						// 输入必须在图形资源准备好后才启用，避免 producer 先于 renderer 存活。
 						bool inputApproved = false;
 						bool inputDecisionValue = false;
@@ -1973,12 +4416,18 @@ namespace Inkeys::Drawing::Draw3
 							<< " stopped=" << (token.stop_requested() ? 1 : 0) << std::endl;
 						if (inputApproved)
 						{
+							startupStage = "DrawingController initialization";
+							const auto timingProfile = startOptions.frameRate == 30 ? StrokeTimingProfileId::Fps30
+								: startOptions.frameRate == 60 ? StrokeTimingProfileId::Fps60
+								: startOptions.frameRate == 240 ? StrokeTimingProfileId::Fps240 : StrokeTimingProfileId::Fps120;
 							StrokeModelConfiguration configuration =
-								CreateStrokeModelConfiguration(QueryCompatibleWindowDpi(windowHandle));
+								CreateStrokeModelConfiguration(QueryCompatibleWindowDpi(windowHandle), timingProfile);
 							configuration.interruptedStrokeReconnectEnabled =
 								interruptedStrokeReconnectEnabled.load(std::memory_order_acquire);
 							window.SetEraserDiagnosticsEnabled(startOptions.enableEraserDiagnostics ||
 								startOptions.enableHiddenTestContactInjection);
+							StartDesktopSnapshots(configuration.dpiScale);
+							presentationStoreDpiScale = configuration.dpiScale;
 							DrawingControllerRuntimeObserver observer{
 								this, &ObservePresented, &ObserveResized,
 								&ObserveCommand, &ObserveDocument,
@@ -1986,23 +4435,70 @@ namespace Inkeys::Drawing::Draw3
 								&ObserveWorkspace, &ConsumeBridge,
 								&ObserveDesktopAutoSave,
 								&ObserveDesktopLoad,
-								&ObservePresentationSave,
-								&ObservePresentationLoad,
+								&ObservePresentationStore,
+								&ObservePresentationDrain,
 								&ObserveDrawingActivity,
 								&ObserveEraserDiagnostics,
 								startOptions.enableHiddenTestContactInjection ? &ObservePenDiagnostics : nullptr
 							};
+							observer.cacheBudgetApplied = [](void* context, Bridge::AppliedCacheBudget value) noexcept {
+								auto& self = *static_cast<Impl*>(context);
+								std::scoped_lock lock(self.startupMutex);
+								self.appliedCacheBudget = value;
+							};
+							observer.hiddenTestEditorHitGeneration = startOptions.hiddenTestEditorHitGeneration;
+							observer.hiddenTestShapeFocus = startOptions.hiddenTestShapeFocus;
+							observer.hiddenTestControls = startOptions.hiddenTestControls;
+							observer.environmentPending = &environmentPending;
+							observer.whiteboardControlsRegistration = &whiteboardControlsRegistration;
+							observer.inputTransactionId = [](void* context) noexcept { return static_cast<Impl*>(context)->transaction.Id(); };
+							observer.environmentPump = &PumpEnvironment;
+							observer.environmentStopping = &environmentHostStopping;
+							if (startOptions.enableHiddenTestContactInjection) observer.injectWhiteboardFailure = &injectWhiteboardFailure;
+							observer.requestWhiteboardRecreation = [](void* context, const EnvironmentTarget& failed)
+							{
+								auto& self = *static_cast<Impl*>(context);
+								self.facade->SetTargetInputAdmissionBlocked(true);
+								self.environmentActions.cancelClaimedContacts(self);
+								{
+									std::scoped_lock lock(self.environmentMutex);
+									self.whiteboardRecreation.Publish(failed);
+								}
+								self.PublishRuntimeRevision();
+							};
+							observer.environmentSceneChanged = &ObserveEnvironmentScene;
 							observer.historyAvailabilityChanged = &ObserveHistoryAvailability;
+							observer.laserVisibilityChanged = &ObserveLaserVisibility;
 							observer.whiteboardChanged = &ObserveWhiteboard;
 							observer.whiteboardExitSaved = &ObserveWhiteboardExit;
 							observer.whiteboardRoot = startOptions.autoSaveRoot;
+							if (recoverySession.Active())
+							{
+								observer.takeDesktopRecovery = &TakeDesktopRecovery;
+								observer.takeWhiteboardRecovery = &TakeWhiteboardRecovery;
+								observer.whiteboardRecoveryInstalled = &WhiteboardRecoveryInstalled;
+								observer.desktopRecoveryInstalled = &DesktopRecoveryInstalled;
+								observer.recoveryDurable = &RecoveryDurable;
+								observer.recoveryInkVisible = &RecoveryInkVisible;
+								observer.whiteboardRecoveryContext = &whiteboardRecovery;
+								observer.desktopRecoveryContext = &desktopRecovery;
+								observer.registerRecoveryFile = &RecoveryRegisterFile;
+								observer.registerRecoveryPending = &RecoveryRegisterPending;
+								observer.clearRecoveryPending = &RecoveryClearPending;
+								observer.clearRecoveryFile = &RecoveryClearFile;
+								observer.recoverySceneChanged = &RecoverySceneChanged;
+								observer.recoveryContext = this;
+							}
 							observer.whiteboardDefaultTheme = startOptions.whiteboardDefaultTheme;
 							observer.whiteboardThemeEdited = &ObserveWhiteboardThemeEdited;
+							observer.canvasViewChanged = &ObserveCanvasView;
 							observer.acceptedStrokeBegan = &ObserveAcceptedStroke;
 							observer.acceptedStrokeSceneChanged = &ObserveAcceptedStrokeScene;
 							observer.shortcutContextChanged = &ObserveShortcutContext;
 							observer.shortcutCommandAllowed = &AllowShortcutCommand;
 							observer.shortcutCompleted = &CompleteShortcut;
+							observer.recoveryChanged = &ObserveRecovery;
+							observer.recoveryRetryAllowed = &RecoveryRetryAllowed;
 #if defined(INKEYS_ENABLE_UI3_PRESENTATION_HARNESS) && INKEYS_ENABLE_UI3_PRESENTATION_HARNESS
 							observer.hiddenDesktopRecovery = startOptions.enableHiddenTestContactInjection
 								? &ObserveHiddenDesktopRecovery : nullptr;
@@ -2010,18 +4506,32 @@ namespace Inkeys::Drawing::Draw3
 							observer.follow = follow; observer.followRetireRequested = &RetireFollowFromOwner;
 							observer.followTestRecoveryMaximumTiles = startOptions.enableHiddenTestContactInjection ? startOptions.followTestRecoveryMaximumTiles : 0;
 							drawing = std::make_unique<DrawingController>(input, window, renderer,
-								presentation, configuration, observer, runtimeMetrics.session.get(), &haptics, &hapticClicks);
+								sessions, configuration, observer, runtimeMetrics.session.get(), &haptics, &hapticClicks,
+								&devicePerformance);
+							// 新 Controller 必须重新消费期望值，不能沿用上一代的已应用缓存。
+							appliedGeneralDrawingOptions = appliedLaserOptions = appliedCanvasPanInertiaOptions = appliedMultiTouchTools = UINT32_MAX;
+							appliedLiveTaperOptions.reset();
+							appliedPalmEraserOptions.reset();
+							appliedCanvasDebugOptions = UINT32_MAX;
+							appliedInterruptedStrokeReconnectDevices = UINT32_MAX;
+							appliedCanvasDebugInputMode = UINT32_MAX;
 							// 创建前已消费过 Bridge revision，首帧前显式补齐新 Controller 的光标偏好。
-							drawing->SetCursorSettings(bridge.Snapshot().cursorSettings);
+							const auto initialState = bridge.Snapshot();
+							drawing->SetCacheBudget(initialState.cacheBudget);
+							drawing->SetCursorSettings(initialState.cursorSettings);
+							const auto eraser = window.EraserInputsSnapshot();
+							drawing->SetEraserCursorAppearance({ eraser.shape, eraser.cursorPattern, eraser.cursorTheme });
 							DiagnosticOutput::Line() << "[Draw3Diag][startup] stage=controller result=ready renderer=0x"
 								<< std::hex << reinterpret_cast<UINT_PTR>(&renderer)
 								<< std::dec << std::endl;
 							if (startOptions.startupMilestone)
 								startOptions.startupMilestone(startOptions.startupContext,
 									HostStartupStage::ControllerReady);
+							startupStage = "Draw3 first frame";
 							// 首帧清屏和所有 Renderer 访问均发生在 Draw3 绘制线程。
 							PumpBridgeState();
-							presentation.SetOutputTarget(window.SelectionMode()
+							presentation.SetOutputTarget(target.auxiliary && window.SelectionMode() &&
+								PresentModeUsesAuxiliarySelection(presentation.ActiveMode())
 								? TransparentOutputTarget::SelectionUlw
 								: TransparentOutputTarget::PrimaryDrawpad);
 							DiagnosticOutput::Line() << "[Draw3Diag][startup] stage=first-frame attempt target="
@@ -2057,16 +4567,19 @@ namespace Inkeys::Drawing::Draw3
 				catch (const std::exception& exception)
 				{
 					failedCleanup.BeginKnownFailure();
+					RecordHostStartupFailure(startupStage, exception.what());
 					// 初始化失败也必须完成握手；保留异常原因供隐藏测试和现场诊断。
-					DiagnosticOutput::Printf(DiagnosticOutput::Stream::Error, "[Draw3] startup failed: %s\n", exception.what());
+					DiagnosticOutput::Printf(DiagnosticOutput::ErrError, "[Draw3] startup failed: %s\n", exception.what());
 					initialized = false;
 				}
 				catch (...)
 				{
 					failedCleanup.BeginKnownFailure();
-					DiagnosticOutput::Text(DiagnosticOutput::Stream::Error, "[Draw3] startup failed: unknown exception\n");
+					DiagnosticOutput::Text(DiagnosticOutput::ErrError, "[Draw3] startup failed: unknown exception\n");
 					initialized = false;
 				}
+				if (!initialized) RecordHostStartupFailure(startupStage);
+				UpdateCanvasInformation(initialized ? "就绪" : "初始化失败");
 				// Signal 由此 owner 按值持有，覆盖失败握手与随后全部 GPU 释放。
 				if (!initialized) failedCleanup.BeginKnownFailure();
 				if (!initialized && runtimeMetrics.enabled.load(std::memory_order_acquire))
@@ -2087,17 +4600,21 @@ namespace Inkeys::Drawing::Draw3
 					{
 						runtimeMetrics.runFailed.store(true, std::memory_order_release);
 						// 绘制循环异常必须收敛到宿主停止，不能穿出 jthread 触发 terminate。
-						DiagnosticOutput::Printf(DiagnosticOutput::Stream::Error, "[Draw3] drawing loop stopped: %s\n",
+						DiagnosticOutput::Printf(DiagnosticOutput::ErrError, "[Draw3] drawing loop stopped: %s\n",
 							exception.what());
 						window.RequestExit();
 					}
 					catch (...)
 					{
 						runtimeMetrics.runFailed.store(true, std::memory_order_release);
-						DiagnosticOutput::Text(DiagnosticOutput::Stream::Error, "[Draw3] drawing loop stopped: unknown exception\n");
+						DiagnosticOutput::Text(DiagnosticOutput::ErrError, "[Draw3] drawing loop stopped: unknown exception\n");
 						window.RequestExit();
 					}
 				}
+				// Run 返回后的宿主清理仍算 Draw3 槽的工作单元；清理卡住超过 15 秒由教学安全模式兜底。
+				if (initialized) Inkeys::Fatal::Beat(Inkeys::Fatal::Slot::Draw3Loop);
+				if (initialized) UpdateCanvasInformation(runtimeMetrics.runFailed.load(std::memory_order_acquire)
+					? "绘制异常，已停止" : "已停止");
 				// Run 正常、异常或 stop 返回时都补齐活动结束，再释放 controller。
 				EndDrawingActivity();
 				CaptureRuntimeMetricsMetadata(true);
@@ -2105,10 +4622,13 @@ namespace Inkeys::Drawing::Draw3
 				if (drawing) drawing.reset();
 				hapticClicks.Stop();
 				haptics.Shutdown();
-				presentation.Shutdown();
+				(void)sessions->RemoveRetiring();
+				(void)sessions->Remove(presentation.Target());
+				auxiliaryReadbackPayloadBytes.store(0, std::memory_order_release);
 				renderer.ReleaseResources();
 				graphics = {};
 				running.store(false, std::memory_order_release);
+				environmentScenes.Deactivate();
 				shortcuts.Stop();
 				contentCondition.notify_all();
 				exitAutoSaveCondition.notify_all();
@@ -2121,18 +4641,22 @@ namespace Inkeys::Drawing::Draw3
 			}
 			catch (...)
 			{
+				RecordHostStartupFailure("Draw3 drawing thread creation");
+				UpdateCanvasInformation("初始化失败（无法创建绘制线程）");
 				// owner 创建失败也先监督，再排空已建立的 worker 并解除外部窗口附着。
 				failedCleanup.BeginKnownFailure();
 				running.store(false, std::memory_order_release);
 				shortcuts.Stop();
-				autoSave.CloseAndDrain();
-				presentationAutoSave.CloseAndDrain();
+				desktopSnapshots.Close();
+				SettleDesktopCompletions();
+				presentationStores.Close();
+				presentationStores.Clear();
+				devicePerformance.Stop();
 				EndDrawingActivity();
 				window.SetInputCoordinator(nullptr);
 				window.DetachExternal();
 				pendingPresentationCompletion.reset();
-				attachedWindow.store(nullptr, std::memory_order_release);
-				attachedPresentationWindow.store(nullptr, std::memory_order_release);
+				ClearEnvironmentTargets();
 				hiddenTestContactInjectionEnabled = false;
 				firstFrameReady.store(false, std::memory_order_release);
 				runtimeCallbacks = {};
@@ -2147,14 +4671,16 @@ namespace Inkeys::Drawing::Draw3
 			failedCleanup.BeginKnownFailure();
 			lock.unlock();
 			if (drawingThread.joinable()) drawingThread.join();
-			autoSave.CloseAndDrain();
-			presentationAutoSave.CloseAndDrain();
+			desktopSnapshots.Close();
+			SettleDesktopCompletions();
+			presentationStores.Close();
+			presentationStores.Clear();
+			devicePerformance.Stop();
 			EndDrawingActivity();
 			window.SetInputCoordinator(nullptr);
 			window.DetachExternal();
 			pendingPresentationCompletion.reset();
-			attachedWindow.store(nullptr, std::memory_order_release);
-			attachedPresentationWindow.store(nullptr, std::memory_order_release);
+			ClearEnvironmentTargets();
 			hiddenTestContactInjectionEnabled = false;
 			firstFrameReady.store(false, std::memory_order_release);
 			runtimeCallbacks = {};
@@ -2162,6 +4688,10 @@ namespace Inkeys::Drawing::Draw3
 			return false;
 		}
 
+		// graphicsReady 与 inputDecision 之间 GPU owner 正等待，适配器在本次查询期间保持有效。
+		if (options.startupCacheBudget)
+			bridge.PublishCacheBudget(options.startupCacheBudget(graphics.adapter.Get(), graphics.driverType == D3D_DRIVER_TYPE_WARP,
+				version.majorVersion < 6 || (version.majorVersion == 6 && version.minorVersion <= 1)));
 		lock.unlock();
 		bool inputInitialized = false;
 		try
@@ -2171,39 +4701,33 @@ namespace Inkeys::Drawing::Draw3
 			window.SetRtsTraceEnabled(startOptions.enableRtsTrace);
 			stylus.SetRtsTraceEnabled(startOptions.enableRtsTrace);
 		#endif
-			const bool stylusInitialized = stylus.Initialize(hwnd, input, &window, failedCleanup);
-			HostInputMode selected = HostInputMode::Disabled;
-			if (stylusInitialized)
+			bool triedRts = false;
+			InitializeInputProducers(hwnd, version.majorVersion, version.minorVersion, version.buildNumber, run, triedRts, failedCleanup);
+			inputInitialized = run.actual != HostInputMode::Disabled;
+			inputRun.store(run, std::memory_order_release);
+			CaptureCanvasInputInformation(run.actual, triedRts);
+			const char* modeName = run.actual == HostInputMode::RtsExtended ? "RtsExtended" :
+				run.actual == HostInputMode::RtsBasicXY ? "RtsBasicXY" :
+				run.actual == HostInputMode::Pointer ? "Pointer" :
+				run.actual == HostInputMode::Win32Mouse ? "Win32Mouse" : "Disabled";
+			DiagnosticOutput::Line(DiagnosticOutput::OutInfo) << "[Draw3] Input initialization result="
+				<< (inputInitialized ? "ready" : "failed") << " input_mode=" << modeName
+				<< " preference=" << InputPreferenceName(run.preference)
+				<< " large_screen=" << run.largeScreen << " os=" << version.majorVersion << '.'
+				<< version.minorVersion << '.' << version.buildNumber << " resolved=" << InputPreferenceName(run.resolved)
+				<< " fallback="
+				<< (run.fallback == InputFallback::None ? "none" : "")
+				<< (HasInputFallback(run.fallback, InputFallback::PointerUnavailableOnOs) ? "[PointerUnavailableOnOs]" : "")
+				<< (HasInputFallback(run.fallback, InputFallback::PointerInitFailed) ? "[PointerInitFailed]" : "")
+				<< (HasInputFallback(run.fallback, InputFallback::RtsExtendedFailed) ? "[RtsExtendedFailed]" : "")
+				<< (HasInputFallback(run.fallback, InputFallback::RtsFailed) ? "[RtsFailed]" : "")
+				<< (HasInputFallback(run.fallback, InputFallback::MouseFailed) ? "[MouseFailed]" : "")
+				<< " touchpad=" << static_cast<unsigned>(run.touchpad) << std::endl;
+			if (!inputInitialized)
 			{
-				selected = stylus.UsesBasicPacketDescription()
-					? HostInputMode::RtsBasicXY : HostInputMode::RtsExtended;
-				stylus.EnableContactPublication();
-				inputInitialized = true;
+				RecordHostStartupFailure("Draw3 input initialization (all backends failed)");
+				failedCleanup.BeginKnownFailure();
 			}
-			else
-			{
-				// Initialize false 只表示 RTS 已完整停产；窗口 owner 确认后再打开输入门。
-				if (!window.SetMouseCompatibilityEnabled(true))
-				{
-					failedCleanup.BeginKnownFailure();
-					if (!window.SetMouseCompatibilityEnabled(false))
-						failedCleanup.FailUnprovenProducerStop();
-				}
-				else
-				{
-					selected = HostInputMode::Win32Mouse;
-					inputInitialized = true;
-					DiagnosticOutput::Text(DiagnosticOutput::Stream::Error,
-						"[Draw3] RTS unavailable; Win32 mouse compatibility input enabled\n");
-				}
-			}
-			inputMode.store(selected, std::memory_order_release);
-			const char* modeName = selected == HostInputMode::RtsExtended ? "RtsExtended" :
-				selected == HostInputMode::RtsBasicXY ? "RtsBasicXY" :
-				selected == HostInputMode::Win32Mouse ? "Win32Mouse" : "Disabled";
-			DiagnosticOutput::Line() << "[Draw3] Input initialization result="
-				<< (inputInitialized ? "ready" : "failed") << " input_mode=" << modeName << std::endl;
-			if (!inputInitialized) failedCleanup.BeginKnownFailure();
 			if (inputInitialized && startOptions.startupMilestone)
 				startOptions.startupMilestone(startOptions.startupContext,
 					HostStartupStage::InputReady);
@@ -2213,6 +4737,8 @@ namespace Inkeys::Drawing::Draw3
 			failedCleanup.BeginKnownFailure();
 			// 意外异常不降级；仍完成握手，避免绘制 owner 永久等待。
 			inputInitialized = false;
+			RecordHostStartupFailure("Draw3 input initialization exception");
+			UpdateCanvasInformation("初始化失败（输入初始化异常）");
 		}
 		{
 			std::scoped_lock startupLock(startupMutex);
@@ -2235,14 +4761,16 @@ namespace Inkeys::Drawing::Draw3
 			if (drawingThread.joinable()) drawingThread.request_stop();
 			startupCondition.notify_all();
 			if (drawingThread.joinable()) drawingThread.join();
-			autoSave.CloseAndDrain();
-			presentationAutoSave.CloseAndDrain();
+			desktopSnapshots.Close();
+			SettleDesktopCompletions();
+			presentationStores.Close();
+			presentationStores.Clear();
+			devicePerformance.Stop();
 			EndDrawingActivity();
 			window.SetInputCoordinator(nullptr);
 			window.DetachExternal();
 			pendingPresentationCompletion.reset();
-			attachedWindow.store(nullptr, std::memory_order_release);
-			attachedPresentationWindow.store(nullptr, std::memory_order_release);
+			ClearEnvironmentTargets();
 			hiddenTestContactInjectionEnabled = false;
 			firstFrameReady.store(false, std::memory_order_release);
 			runtimeCallbacks = {};
@@ -2258,7 +4786,88 @@ namespace Inkeys::Drawing::Draw3
 		// Subscribe 仍可能抛出；只有 caller 完整 Start 成功后才清失败标记。
 		if (runtimeMetrics.enabled.load(std::memory_order_acquire))
 			runtimeMetrics.startupFailed.store(false, std::memory_order_release);
+		// 启动握手成功后才认领旧会话，失败回退到 ULW 时没有恢复线程或认领锁残留。
+		if (scanRecovery)
+		{
+			// DPI 按值传入，与绘制线程启动时采用相同的窗口和算法。
+			const float scanDpiScale = (std::max)(static_cast<float>(QueryCompatibleWindowDpi(hwnd)) / 96.0f, 0.1f);
+			try { recoveryThread = std::thread(&Impl::RunRecoveryScan, this, options.autoSaveRoot, options, scanDpiScale); }
+			catch (...)
+			{
+				{
+					const std::scoped_lock lock(recoveryMutex);
+					presentationScanDone = true;
+				}
+				recoveryCondition.notify_all();
+			}
+		}
 		return true;
+		}
+
+		void InitializeInputProducers(HWND hwnd, int major, int minor, int build, InputRun& run, bool& triedRts,
+			Shutdown::FailedCleanupSignal failedCleanup)
+		{
+			const auto addFallback = [&](InputFallback reason) noexcept
+			{
+				run.fallback = static_cast<InputFallback>(static_cast<unsigned>(run.fallback) |
+					static_cast<unsigned>(reason));
+			};
+			run.actual = StartInputAndNavigation(major, minor, build,
+				run.touchpad, run.resolved, [&]
+			{
+				if (window.StartPointerInput()) return true;
+				// 窗口 owner 必须确认 Pointer 和配套鼠标已停产，再开放 RTS。
+				if (!window.StopPointerInput())
+				{
+					failedCleanup.BeginKnownFailure();
+					failedCleanup.FailUnprovenProducerStop();
+				}
+				addFallback(InputFallback::PointerInitFailed);
+				return false;
+			}, [&]
+			{
+				triedRts = true;
+				const bool first = std::exchange(firstRtsAttempt, false);
+				const auto start = first ? GetTickCount64() : 0;
+				const bool initialized = stylus.Initialize(hwnd, input, &window, failedCleanup);
+				if (first) firstRtsDuration.store(GetTickCount64() - start);
+				if (!initialized)
+				{
+					addFallback(InputFallback::RtsFailed);
+					return HostInputMode::Disabled;
+				}
+				const bool basic = stylus.UsesBasicPacketDescription();
+				if (basic) addFallback(InputFallback::RtsExtendedFailed);
+				stylus.EnableContactPublication();
+				return basic ? HostInputMode::RtsBasicXY : HostInputMode::RtsExtended;
+			}, [&]
+			{
+				if (window.SetMouseCompatibilityEnabled(true))
+				{
+					if (triedRts) DiagnosticOutput::Text(DiagnosticOutput::Stream::Error,
+						"[Draw3] RTS unavailable; Win32 mouse compatibility input enabled\n");
+					return true;
+				}
+				// 手选鼠标兼容失败后还会继续尝试 RTS/Pointer，此处不能提前启动失败截止或记录启动失败；
+				// 全部生产者都失败时由下方统一记录并 BeginKnownFailure。
+				if (!window.SetMouseCompatibilityEnabled(false))
+				{
+					failedCleanup.BeginKnownFailure();
+					failedCleanup.FailUnprovenProducerStop();
+				}
+				addFallback(InputFallback::MouseFailed);
+				return false;
+			}, [&](TouchpadEntry entry)
+			{
+				const auto result = window.StartTouchpadNavigation(entry);
+				// 超时可能发生在 owner 调用中，须确认残留入口已退休后才继续使用绘制生产者。
+				if (result != TouchpadAvailability::Ok && !window.StopTouchpadNavigation())
+				{
+					failedCleanup.BeginKnownFailure();
+					failedCleanup.FailUnprovenProducerStop();
+				}
+				return result;
+			});
 		}
 
 		void CloseInputAdmission() noexcept
@@ -2267,6 +4876,8 @@ namespace Inkeys::Drawing::Draw3
 			{
 				std::scoped_lock lock(presentationTargetMutex);
 				inputStopping.store(true, std::memory_order_release);
+				workspaceTransitionEpoch = 0;
+				workspaceTransitionPending = false;
 				RefreshPresentationInputGateLocked();
 			}
 		}
@@ -2274,30 +4885,57 @@ namespace Inkeys::Drawing::Draw3
 		void StopInputProducer() noexcept
 		{
 			CloseInputAdmission();
-			if (!window.SetMouseCompatibilityEnabled(false))
+			if (!StopAttachedInputProducers(startOptions.failedCleanup))
 			{
 				startOptions.failedCleanup.BeginKnownFailure();
 				startOptions.failedCleanup.FailUnprovenProducerStop();
 			}
-			stylus.Shutdown();
-			inputMode.store(HostInputMode::Disabled, std::memory_order_release);
+		}
+
+		bool StopAttachedInputProducers(Shutdown::FailedCleanupSignal failedCleanup) noexcept
+		{
+			// DM 对象与回调由窗口 owner 释放；未确认停产时不能继续拆除 HWND。
+			if (!window.StopTouchpadNavigation() || !window.StopPointerInput()) return false;
+			stylus.Shutdown(failedCleanup);
+			auto stopped = inputRun.load(std::memory_order_acquire);
+			stopped.actual = HostInputMode::Disabled;
+			stopped.touchpad = TouchpadAvailability::BackendDisabled;
+			inputRun.store(stopped, std::memory_order_release);
+			return true;
+		}
+
+		void CancelInkRecoveryPrompts() noexcept
+		{
+			// 主线程在报错或退出时可先关准入，绘制线程仍可在退出屏障期间报告落盘结果。
+			{
+				// 与 PPT 等待使用同一把锁，避免退出通知在进入等待前丢失。
+				const std::scoped_lock lock(recoveryMutex);
+				recoveryClosing.store(true, std::memory_order_release);
+			}
+			recoveryCondition.notify_all();
+			recoveryPromptStop.request_stop();
 		}
 
 		void Stop() noexcept
 		{
+			CloseOwnerMailbox(true);
+			CancelInkRecoveryPrompts();
 			hapticClicks.Stop();
 			displaySubscription.Reset(); // 等待回调退出后再拆除输入与窗口。
-			if (!attachedWindow.load(std::memory_order_acquire) &&
-				!attachedPresentationWindow.load(std::memory_order_acquire) &&
+			if (!ActiveEnvironmentTarget().primary &&
 				!running.load(std::memory_order_acquire) && !drawingThread.joinable())
 			{
-				autoSave.CloseAndDrain();
-				presentationAutoSave.CloseAndDrain();
+				desktopSnapshots.Close();
+				SettleDesktopCompletions();
+				presentationStores.Close();
+				presentationStores.Clear();
+				devicePerformance.Stop();
 				EndDrawingActivity();
 				runtimeCallbacks = {};
 				SealRuntimeMetricsRun();
 				return;
 			}
+			if (running.load(std::memory_order_acquire)) UpdateCanvasInformation("正在停止");
 			// 先关闭 contact 准入，仍保留业务命令通道供下面发布最终保存屏障。
 			CloseInputAdmission();
 			{
@@ -2330,26 +4968,42 @@ namespace Inkeys::Drawing::Draw3
 							!running.load(std::memory_order_acquire);
 					});
 				if (exitAutoSavePrepared && !whiteboardExitDurable.load(std::memory_order_acquire))
-					DiagnosticOutput::Text(DiagnosticOutput::Stream::Error, "[Draw3.AutoSave] action=exit_barrier result=failed reason=whiteboard_not_durable\n");
+					DiagnosticOutput::Text(DiagnosticOutput::ErrError, "[Draw3.DesktopInkSnapshots] action=exit_barrier result=failed reason=whiteboard_not_durable\n");
 				if (!exitAutoSavePrepared)
-					DiagnosticOutput::Text(DiagnosticOutput::Stream::Error, "[Draw3.AutoSave] action=exit_barrier result=failed reason=controller_stopped\n");
+					DiagnosticOutput::Text(DiagnosticOutput::ErrError, "[Draw3.DesktopInkSnapshots] action=exit_barrier result=failed reason=controller_stopped\n");
 			}
 			else
-				DiagnosticOutput::Text(DiagnosticOutput::Stream::Error, "[Draw3.AutoSave] action=exit_barrier result=failed reason=bridge_closed\n");
+				DiagnosticOutput::Text(DiagnosticOutput::ErrError, "[Draw3.DesktopInkSnapshots] action=exit_barrier result=failed reason=bridge_closed\n");
 			// worker 无超时排空后才允许绘制线程销毁 Document/Controller。
-			autoSave.CloseAndDrain();
-			presentationAutoSave.CloseAndDrain();
+			desktopSnapshots.Close();
+			presentationStores.Close();
 			window.RequestExit();
 			input.PublishControlWake();
 			if (drawingThread.joinable()) drawingThread.request_stop();
 			startupCondition.notify_all();
 			if (drawingThread.joinable()) drawingThread.join();
+			SettleDesktopCompletions();
+			// owner 退出后才能释放各槽借用的服务。
+			presentationStores.Clear();
+			// 恢复线程可能还在等弹窗或装入结果：通知退出后等待（弹窗本身由 MessageBox 自行收口）。
+			// 绘制线程退出前已按各场景的实际回执报告落盘结果（见 settleRecoveryDurable 的退出调用）。
+			{
+				// 与等待谓词使用同一把锁，避免退出通知跑在恢复线程真正入等之前。
+				const std::scoped_lock lock(recoveryMutex);
+				recoveryStop.store(true, std::memory_order_release);
+			}
+			recoveryCondition.notify_all();
+			if (recoveryThread.joinable()) recoveryThread.join();
+			// 三个存储服务都已排空关闭（白板随绘制线程退出）：写 clean 后释放存活锁。
+			// 退出屏障未完成时不写 clean，下次启动按非正常结束处理。
+			recoverySession.Stop(exitAutoSavePrepared);
+			// 绘制线程已退出（Run 退出前已移交最后一段）：账本立即落盘并停止写盘线程。
+			devicePerformance.Stop();
 			EndDrawingActivity();
 			window.SetInputCoordinator(nullptr);
 			window.DetachExternal();
 			pendingPresentationCompletion.reset();
-			attachedWindow.store(nullptr, std::memory_order_release);
-			attachedPresentationWindow.store(nullptr, std::memory_order_release);
+			ClearEnvironmentTargets();
 			hiddenTestContactInjectionEnabled = false;
 			firstFrameReady.store(false, std::memory_order_release);
 			running.store(false, std::memory_order_release);
@@ -2361,31 +5015,270 @@ namespace Inkeys::Drawing::Draw3
 		}
 	};
 
-	Host::Host() : impl_(std::make_unique<Impl>()) {}
+	Host::Host() : impl_(std::make_unique<Impl>()) { impl_->facade = this; }
+	CursorPresentation Host::QueryCursorPresentation(bool mouseDragging) const noexcept
+	{
+		const auto target = impl_->ActiveEnvironmentTarget();
+		return impl_->window.QueryCursorPresentation(target.workspace, mouseDragging);
+	}
+
+	const Bridge::EnvironmentSceneChannel& Host::SceneFacts() const noexcept
+	{
+		return impl_->environmentScenes;
+	}
 	Host::~Host() { Stop(); }
-	bool Host::Start(HWND drawpad, HWND drawpadPresentation,
+	void Host::ServiceInputOwnerRequests(std::chrono::milliseconds timeout, bool (*closing)())
+	{
+		impl_->ServiceInputOwner(timeout, closing);
+	}
+
+	bool Host::BeginEnvironmentSwitch(EnvironmentSwitchRequest request)
+	{
+		return BeginEnvironmentSwitchForTest(std::move(request), Retarget::Step::Idle);
+	}
+
+	bool Host::BeginEnvironmentSwitchForTest(EnvironmentSwitchRequest request, Retarget::Step failure)
+	{
+		if (!request.id || (request.destination != Bridge::Workspace::Desktop &&
+			request.destination != Bridge::Workspace::Whiteboard && request.destination != Bridge::Workspace::Presentation) ||
+			(request.presentation && (request.destination != Bridge::Workspace::Presentation ||
+				request.presentation->key.IsZero() || request.presentation->sourceIdentity.empty() ||
+				!Bridge::ValidPresentationPage(*request.presentation)))) return false;
+		{
+			std::scoped_lock lock(impl_->environmentMutex, impl_->presentationTargetMutex);
+			if (!Running() || impl_->environmentHostStopping.load() || impl_->inputStopping.load() || impl_->environmentPending.load() ||
+				impl_->environmentStatus.retirementPending || impl_->environmentStatus.step == Retarget::Step::SafeFailure ||
+				impl_->environmentStatus.id == request.id) return false;
+			const auto target = impl_->environmentTargets.Destination(request.destination);
+			if (!target.primary) return false;
+			if (SameEnvironmentTarget(impl_->environmentTargets.Active(), target))
+			{
+				// 共用 Drawpad 的桌面/PPT 只派发原工作区命令。
+				if (request.presentation)
+				{
+					if (!impl_->bridge.PublishPresentationTarget(*request.presentation)) return false;
+				}
+				else impl_->bridge.PublishWorkspace(request.destination);
+				impl_->RefreshPresentationInputGateLocked();
+			}
+			else
+			{
+				impl_->reservedTarget = target;
+				impl_->environmentStatus = { request.id, 0, Retarget::Step::Idle, Retarget::Confirmation::Pending,
+					Retarget::Rollback::None, request.destination, target };
+				impl_->acceptingPptUpdates = true;
+				impl_->testEnvironmentFailure = failure;
+				impl_->incomingEnvironment.emplace(std::move(request));
+				impl_->environmentPending.store(true, std::memory_order_release);
+			}
+		}
+		impl_->input.PublishControlWake();
+		return true;
+	}
+
+	bool Host::ReplyEnvironmentSwitch(const EnvironmentSwitchStatus& expected, bool succeeded)
+	{
+		using Step = Retarget::Step;
+		{
+			std::scoped_lock lock(impl_->environmentMutex);
+			const auto& s = impl_->environmentStatus;
+			if (!impl_->environmentPending.load() || impl_->windowReply || expected.id != s.id ||
+				expected.sequence != s.sequence || expected.step != s.step ||
+				(s.step != Step::WaitShown && s.step != Step::WaitWindowReady &&
+				 s.step != Step::HideNewWindow && s.step != Step::RestoreWindowSnapshot)) return false;
+			impl_->windowReply.emplace(expected, succeeded);
+		}
+		impl_->input.PublishControlWake();
+		return true;
+	}
+
+	bool Host::UpdateEnvironmentPresentation(std::uint64_t id, std::shared_ptr<const Bridge::PresentationTarget> page)
+	{
+		if (page && (page->key.IsZero() || page->sourceIdentity.empty() || !Bridge::ValidPresentationPage(*page))) return false;
+		{
+			std::scoped_lock lock(impl_->environmentMutex);
+			const auto& s = impl_->environmentStatus;
+			if (!impl_->environmentPending.load() || !impl_->acceptingPptUpdates || s.id != id ||
+				s.rollback != Retarget::Rollback::None || s.step == Retarget::Step::Committed) return false;
+			impl_->pptUpdate.emplace(std::move(page));
+		}
+		impl_->input.PublishControlWake();
+		return true;
+	}
+
+	EnvironmentSwitchStatus Host::QueryEnvironmentSwitch() const
+	{
+		std::scoped_lock lock(impl_->environmentMutex);
+		return impl_->environmentStatus;
+	}
+
+	std::optional<EnvironmentTarget> Host::TakeWhiteboardRecreationRequest() noexcept
+	{
+		std::scoped_lock lock(impl_->environmentMutex);
+		return impl_->whiteboardRecreation.Take();
+	}
+
+	void Host::InjectWhiteboardRuntimeFailureForTest(bool alsoFailCandidate) noexcept
+	{
+		impl_->failWhiteboardCandidate.store(alsoFailCandidate);
+		impl_->injectWhiteboardFailure.store(true);
+		impl_->input.PublishControlWake();
+	}
+
+	void Host::QueueEnvironmentCommandsForTest()
+	{
+		CanvasCommand command;
+		command.type = CanvasCommandType::Undo;
+		impl_->window.EnqueueCanvasCommand(command);
+		command.type = CanvasCommandType::Redo;
+		impl_->window.EnqueueCanvasCommand(command);
+	}
+
+	void Host::SetEnvironmentLoadHookForTest(std::function<void()> hook)
+	{
+		std::scoped_lock lock(impl_->hiddenPersistenceMutex);
+		impl_->environmentLoadHook = std::move(hook);
+	}
+
+	Targets::WhiteboardRoute Host::InitialWhiteboardRoute() const noexcept
+	{
+		return impl_->initialWhiteboardRoute.load(std::memory_order_acquire);
+	}
+
+	bool Host::RegisterEnvironmentTarget(const EnvironmentTarget& target) noexcept
+	{
+		std::scoped_lock lock(impl_->presentationTargetMutex, impl_->environmentMutex);
+		if (impl_->reservedTarget.primary && impl_->reservedTarget.workspace == target.workspace &&
+			!SameEnvironmentTarget(impl_->reservedTarget, target)) return false;
+		if (!Running() || !impl_->environmentTargets.Register(target)) return false;
+		if (target.kind == TargetPresentationKind::OpaqueWindow && target.workspace == Bridge::Workspace::Whiteboard && !impl_->whiteboardControlsRegistration.load())
+		{
+			impl_->whiteboardControlsRegistration.store(target.generation);
+			impl_->input.PublishLayerWake();
+		}
+		return true;
+	}
+	bool Host::UnregisterEnvironmentTarget(const EnvironmentTarget& target) noexcept
+	{
+		std::scoped_lock lock(impl_->presentationTargetMutex, impl_->environmentMutex);
+		if (!Running() || SameEnvironmentTarget(impl_->reservedTarget, target) || !impl_->environmentTargets.Unregister(target)) return false;
+		if (target.workspace == Bridge::Workspace::Whiteboard &&
+			impl_->environmentTargets.Resolve(Bridge::Workspace::Whiteboard).workspace != Bridge::Workspace::Whiteboard)
+		{
+			impl_->whiteboardControlsRegistration.store(0);
+			impl_->input.PublishLayerWake();
+		}
+		return true;
+	}
+	bool Host::Start(const EnvironmentTarget& desktopTarget,
 		HostStyleCallbacks callbacks, HostStartOptions options,
 		HostRuntimeCallbacks runtimeCallbacks)
 	{
-		return impl_->Start(drawpad, drawpadPresentation, callbacks, options,
+		return impl_->Start(desktopTarget, callbacks, options,
 			runtimeCallbacks);
 	}
 	void Host::Stop() noexcept { impl_->Stop(); }
+
+	bool Host::SetTargetInputAdmissionBlocked(bool blocked) noexcept
+	{
+		if (!Running() || impl_->inputStopping.load(std::memory_order_acquire) ||
+			(!blocked && impl_->inputRun.load(std::memory_order_acquire).actual == HostInputMode::Disabled))
+			return false;
+		if (blocked != impl_->input.TargetAdmissionBlocked())
+			impl_->targetInputDrained.store(false, std::memory_order_release);
+		impl_->input.SetTargetAdmissionBlocked(blocked);
+		return true;
+	}
+
+	bool Host::DrainRetiringTargetInput() noexcept
+	{
+		const bool drained = impl_->window.DrainExternalInput();
+		impl_->targetInputDrained.store(drained, std::memory_order_release);
+		return drained;
+	}
+
+	bool Host::StopTargetInputOnOwner() noexcept
+	{
+		if (GetCurrentThreadId() != impl_->inputOwnerThread || !impl_->input.TargetAdmissionBlocked() ||
+			!impl_->targetInputDrained.load(std::memory_order_acquire)) return false;
+		const auto oldRun = impl_->inputRun.load(std::memory_order_acquire);
+		if (oldRun.actual != HostInputMode::Disabled)
+			impl_->retiringTargetHasTouchpad = oldRun.touchpad == TouchpadAvailability::Ok;
+		Shutdown::FailedCleanupDeadline cleanup(impl_->startOptions.failedCleanup.Publisher());
+		if (impl_->startOptions.failedCleanup.HasPublisher()) cleanup.PrepareOrFatal();
+		return impl_->StopAttachedInputProducers(cleanup.Signal());
+	}
+
+	bool Host::RetargetInputWindow(HWND primary)
+	{
+		if (!impl_->input.TargetAdmissionBlocked() || !impl_->targetInputDrained.load(std::memory_order_acquire) ||
+			impl_->inputRun.load(std::memory_order_acquire).actual != HostInputMode::Disabled) return false;
+		return impl_->window.RetargetExternal(primary);
+	}
+
+	bool Host::StartTargetInputOnOwner()
+	{
+		if (GetCurrentThreadId() != impl_->inputOwnerThread || !impl_->input.TargetAdmissionBlocked() ||
+			!impl_->targetInputDrained.load(std::memory_order_acquire)) return false;
+		auto run = impl_->inputRun.load(std::memory_order_acquire);
+		if (run.actual != HostInputMode::Disabled) return false;
+		// 启动监督已经结束；复用其进程级 publisher，为本次建/拆输入准备独立监督。
+		Shutdown::FailedCleanupDeadline cleanup(impl_->startOptions.failedCleanup.Publisher());
+		if (impl_->startOptions.failedCleanup.HasPublisher()) cleanup.PrepareOrFatal();
+		const auto failedCleanup = cleanup.Signal();
+		const auto version = GetWindowsVersion();
+		bool triedRts = false;
+		try
+		{
+			impl_->InitializeInputProducers(impl_->window.Handle(), version.majorVersion, version.minorVersion,
+				version.buildNumber, run, triedRts, failedCleanup);
+		}
+		catch (...)
+		{
+			failedCleanup.BeginKnownFailure();
+			if (!impl_->StopAttachedInputProducers(failedCleanup)) failedCleanup.FailUnprovenProducerStop();
+			return false;
+		}
+		if (impl_->retiringTargetHasTouchpad && run.touchpad != TouchpadAvailability::Ok)
+		{
+			failedCleanup.BeginKnownFailure();
+			if (!impl_->StopAttachedInputProducers(failedCleanup)) failedCleanup.FailUnprovenProducerStop();
+			return false;
+		}
+		impl_->inputRun.store(run, std::memory_order_release);
+		if (run.actual == HostInputMode::Disabled) return false;
+		impl_->targetInputDrained.store(false, std::memory_order_release);
+		return true;
+	}
+	void Host::CancelInkRecoveryPrompts() noexcept { impl_->CancelInkRecoveryPrompts(); }
 	bool Host::WriteRuntimeMetrics(const wchar_t* absoluteOutputPath) const noexcept
 	{
 		return impl_->WriteRuntimeMetrics(absoluteOutputPath);
 	}
 	bool Host::Running() const noexcept { return impl_->running.load(std::memory_order_acquire); }
+	std::string Host::CanvasInformation(PresentationFallbackReport* fallback) const
+	{
+		std::scoped_lock lock(impl_->canvasInformationMutex);
+		if (fallback) *fallback = impl_->canvasFallback;
+		return impl_->canvasInformation;
+	}
+
+	PresentationFallbackReport Host::CanvasFallbackReport() const
+	{
+		std::scoped_lock lock(impl_->canvasInformationMutex);
+		return impl_->canvasFallback;
+	}
 	std::optional<HostHiddenPersistenceSnapshot> Host::HiddenPersistenceSnapshot() const noexcept
 	{
 		// startOptions 在当前 generation 不变，Stop 不改写此字段；禁止并行下一 Start。
 		if (!impl_->startOptions.enableHiddenTestContactInjection) return std::nullopt;
-		const auto desktop = impl_->autoSave.Diagnostics();
-		const auto presentation = impl_->presentationAutoSave.Diagnostics();
-		HostHiddenPersistenceSnapshot snapshot{ desktop.accepted, desktop.committed,
-			desktop.failed, desktop.pending, presentation.accepted, presentation.committed,
-			presentation.loaded, presentation.failed,
-			impl_->hiddenPresentationNotFound.load(std::memory_order_acquire) };
+		const auto desktop = impl_->desktopSnapshots.Diagnostics();
+		const std::scoped_lock lock(impl_->hiddenPersistenceMutex);
+		auto snapshot = impl_->hiddenPersistence.counts;
+		snapshot.desktopAccepted = desktop.accepted;
+		snapshot.desktopCommitted = desktop.committed;
+		snapshot.desktopFailed = desktop.failed;
+		snapshot.desktopPending = desktop.pending;
 #if defined(INKEYS_ENABLE_UI3_PRESENTATION_HARNESS) && INKEYS_ENABLE_UI3_PRESENTATION_HARNESS
 		{ std::scoped_lock lock(impl_->hiddenDesktopRecoveryMutex); snapshot.desktopRecovery = impl_->hiddenDesktopRecovery; }
 #endif
@@ -2409,7 +5302,14 @@ namespace Inkeys::Drawing::Draw3
 		snapshot.lastPresentSucceeded =
 			impl_->lastPresentSucceeded.load(std::memory_order_acquire);
 		snapshot.presentationMode = impl_->presentationMode.load(std::memory_order_acquire);
-		snapshot.inputMode = impl_->inputMode.load(std::memory_order_acquire);
+		const auto run = impl_->inputRun.load(std::memory_order_acquire);
+		snapshot.inputPreference = run.preference;
+		snapshot.largeScreenForcedRts = run.largeScreen && run.preference == InputPreference::Automatic;
+		snapshot.resolvedInputBackend = run.resolved;
+		snapshot.inputMode = run.actual;
+		snapshot.inputFallback = run.fallback;
+		snapshot.touchpadGestureAvailable = run.touchpad == TouchpadAvailability::Ok;
+		snapshot.touchpadGestureAvailability = run.touchpad;
 		snapshot.presentCount = impl_->presentCount.load(std::memory_order_acquire);
 		snapshot.successfulPresentCount =
 			impl_->successfulPresentCount.load(std::memory_order_acquire);
@@ -2445,8 +5345,16 @@ namespace Inkeys::Drawing::Draw3
 		// 再读取布尔值，避免把新 revision 与旧内容拼成不可重试的快照。
 		snapshot.currentPageHasContent =
 			impl_->currentPageHasContent.load(std::memory_order_acquire);
+		snapshot.laserVisible = impl_->laserVisible.load(std::memory_order_acquire);
+		snapshot.laserHoldsBar = impl_->laserHoldsBar.load(std::memory_order_acquire);
+		{
+			std::scoped_lock lock(impl_->canvasViewMutex);
+			snapshot.activeCanvas = impl_->activeCanvas;
+			snapshot.canvasViewRevision = impl_->canvasViewRevision;
+		}
 		{
 			std::scoped_lock lock(impl_->whiteboardMutex);
+			snapshot.whiteboardStyle = impl_->whiteboardStyle;
 			snapshot.whiteboardTheme = impl_->whiteboardTheme;
 			snapshot.whiteboardGeneration = impl_->whiteboardGeneration;
 			snapshot.whiteboardLoadPending = impl_->whiteboardLoadPending;
@@ -2465,7 +5373,8 @@ namespace Inkeys::Drawing::Draw3
 			{
 				snapshot.currentPageIndex = impl_->whiteboardPageIndex;
 				snapshot.pageCount = impl_->whiteboardPageCount;
-				snapshot.whiteboardTheme = impl_->whiteboardTheme;
+				snapshot.whiteboardStyle = impl_->whiteboardStyle;
+			snapshot.whiteboardTheme = impl_->whiteboardTheme;
 				snapshot.whiteboardGeneration = impl_->whiteboardGeneration;
 				snapshot.whiteboardLoadPending = impl_->whiteboardLoadPending;
 				snapshot.whiteboardUnsaved = impl_->whiteboardUnsaved;
@@ -2477,10 +5386,16 @@ namespace Inkeys::Drawing::Draw3
 		}
 		{
 			std::scoped_lock lock(impl_->presentationTargetMutex);
+			snapshot.environmentTarget = impl_->environmentTargets.Active();
+			snapshot.hostGeneration = impl_->acceptedStrokes.HostGeneration();
+			snapshot.appliedProductRevision = impl_->appliedProductRevision;
+			snapshot.appliedTool = impl_->appliedTool;
 			snapshot.presentationReady = impl_->readyPresentationTarget;
 			snapshot.presentationUiReady = impl_->uiReadyPresentationTarget;
 			snapshot.presentationSuspended = impl_->suspendedPresentationTarget;
 			snapshot.commandScenePending = impl_->commandScenePending;
+			snapshot.consumerFatal = impl_->input.ConsumerFatal();
+			snapshot.recovery = impl_->recovery;
 			snapshot.presentationInputReady = !impl_->input.AdmissionBlocked();
 		}
 		snapshot.requestedOutputTarget =
@@ -2495,6 +5410,8 @@ namespace Inkeys::Drawing::Draw3
 			impl_->presentedContentRevision.load(std::memory_order_acquire);
 		snapshot.auxiliaryFullFrameClean =
 			impl_->auxiliaryFullFrameClean.load(std::memory_order_acquire);
+		snapshot.auxiliaryReadbackPayloadBytes =
+			impl_->auxiliaryReadbackPayloadBytes.load(std::memory_order_acquire);
 		snapshot.lastDirtyRect.left = impl_->lastDirtyLeft.load(std::memory_order_relaxed);
 		snapshot.lastDirtyRect.top = impl_->lastDirtyTop.load(std::memory_order_relaxed);
 		snapshot.lastDirtyRect.right = impl_->lastDirtyRight.load(std::memory_order_relaxed);
@@ -2518,10 +5435,48 @@ namespace Inkeys::Drawing::Draw3
 	}
 
 	bool Host::WaitForRuntimeRevision(std::uint64_t revision,
-		std::uint32_t timeoutMilliseconds) const noexcept
+		std::uint32_t timeoutMilliseconds, bool waitWhileStopped) const noexcept
 	{
 		return impl_->runtimeRevision.WaitForChange(
-			revision, timeoutMilliseconds, impl_->running);
+			revision, timeoutMilliseconds, impl_->running, waitWhileStopped);
+	}
+
+	void Host::RequestShownFrame(std::shared_ptr<ShownFrameRequest> request)
+	{
+		{
+			std::scoped_lock lock(impl_->surfaceRequestMutex);
+			impl_->pendingShownFrame = std::move(request);
+		}
+		(void)impl_->input.PublishControlWake();
+	}
+
+	void Host::AcknowledgeAuxiliarySurfaceHidden(const HostRuntimeSnapshot& expected) noexcept
+	{
+		if (!expected.running || !expected.firstFrameReady || !expected.lastPresentSucceeded ||
+			expected.auxiliaryReadbackPayloadBytes == 0 || expected.hostGeneration == 0 ||
+			expected.requestedOutputTarget != expected.readyOutputTarget ||
+			expected.requestedOutputRevision != expected.readyOutputRevision ||
+			expected.presentedContentRevision != expected.contentRevision ||
+			(expected.readyOutputTarget == HostOutputTarget::SelectionUlw &&
+				(expected.currentPageHasContent || expected.laserVisible || !expected.auxiliaryFullFrameClean))) return;
+		const Impl::AuxiliaryReleaseRequest request{ expected.hostGeneration,
+			expected.appliedProductRevision, expected.readyOutputRevision,
+			expected.presentedContentRevision, expected.successfulPresentCount,
+			expected.readyOutputTarget, expected.committedWidth, expected.committedHeight,
+			expected.environmentTarget.auxiliary, expected.environmentTarget.generation };
+		try
+		{
+			std::scoped_lock lock(impl_->surfaceRequestMutex);
+			if (impl_->pendingAuxiliaryRelease == request) return;
+			impl_->pendingAuxiliaryRelease = request;
+		}
+		catch (...) { return; } // 优化请求失败保留缓冲，不改变显示或 ready。
+		(void)impl_->input.PublishControlWake();
+	}
+
+	void Host::NotifyWorkspaceProgress() noexcept
+	{
+		impl_->PublishRuntimeRevision();
 	}
 
 	bool Host::WaitForContentRevision(std::uint64_t revision,
@@ -2578,7 +5533,8 @@ namespace Inkeys::Drawing::Draw3
 
 		// 隐藏测试走同一个无锁 contact mailbox，不触碰 Renderer 或 RTS 内部状态。
 		constexpr std::uint32_t tabletContextId = 0xD303u;
-		const std::uint32_t contactId = snapshot.source.cursorId;
+		// 隐藏多指用例在高字传触点序号；原有单指消息均使用零。
+		const std::uint32_t contactId = snapshot.source.cursorId + (static_cast<std::uint32_t>(HIWORD(phaseValue)) << 8);
 		bool published = false;
 		switch (phase)
 		{
@@ -2627,12 +5583,134 @@ namespace Inkeys::Drawing::Draw3
 		return published;
 	}
 
+	void Host::WakeShapeEditor() noexcept
+	{
+		(void)impl_->input.PublishLayerWake();
+	}
+
 	void Host::SetInterruptedStrokeReconnectEnabled(bool enabled) noexcept
 	{
 		if (impl_->interruptedStrokeReconnectEnabled.exchange(enabled, std::memory_order_acq_rel) == enabled)
 			return;
 		// Start/Stop 不清除此期望值；空闲时也唤醒，关闭后及时正常提交等待接续的笔画。
 		(void)impl_->input.PublishControlWake();
+	}
+
+	void Host::SetInterruptedStrokeReconnectDevices(bool touch, bool penTail) noexcept
+	{
+		const uint32_t mask = (touch ? 1u : 0u) | (penTail ? 2u : 0u);
+		if (impl_->interruptedStrokeReconnectDevices.exchange(mask, std::memory_order_acq_rel) == mask)
+			return;
+		(void)impl_->input.PublishControlWake(); // 取消勾选后及时正常提交仍在等待接续的笔画。
+	}
+
+	void Host::SetGeneralDrawingOptions(bool multiTouchEnabled, int predictionMode) noexcept
+	{
+		const uint32_t mode = predictionMode >= 0 && predictionMode <= 2 ? static_cast<uint32_t>(predictionMode) : 2u;
+		const uint32_t next = (multiTouchEnabled ? 1u : 0u) | (mode << 2);
+		if (impl_->generalDrawingOptions.exchange(next, std::memory_order_acq_rel) != next)
+			(void)impl_->input.PublishControlWake();
+	}
+
+	void Host::SetMultiTouchToolOptions(bool pen, bool highlighter, bool eraser, bool shape) noexcept
+	{
+		// 四个子项同代发布；总开关不清子项，等值发布不打断帧节拍。
+		const uint32_t next = (pen ? kMultiTouchToolPen : 0u) | (highlighter ? kMultiTouchToolHighlighter : 0u) |
+			(eraser ? kMultiTouchToolEraser : 0u) | (shape ? kMultiTouchToolShape : 0u);
+		if (impl_->multiTouchTools.exchange(next, std::memory_order_acq_rel) != next)
+			(void)impl_->input.PublishControlWake();
+	}
+
+	void Host::SetLiveTaperOptions(bool enabled, bool mouse, bool touch, bool pen) noexcept
+	{
+		// 一次发布整组偏好，让落笔始终读取同一次设置变化的结果。
+		const LiveTaperOptions next{ enabled, mouse, touch, pen };
+		if (impl_->liveTaperOptions.exchange(next, std::memory_order_acq_rel) != next)
+			(void)impl_->input.PublishControlWake();
+	}
+
+	void Host::SetCanvasPanInertiaOptions(CanvasPanInertiaOptions options) noexcept
+	{
+		// 六个偏好同代交给绘制 owner；总开关不清子项，等值发布不打断帧节拍。
+		if (impl_->canvasPanInertiaOptions.exchange(options.Encode(), std::memory_order_acq_rel) != options.Encode())
+			(void)impl_->input.PublishControlWake();
+	}
+
+	void Host::SetLaserOptions(bool multiTouchEnabled, const CanvasParticleOptions& particles) noexcept
+	{
+		// 保存原始子偏好；总开关只影响 owner 计算的有效值，重新开启后可恢复。
+		const uint32_t requested = LaserParticleOptions::Pack(particles.enabled, particles.laserTrail,
+			particles.laserClickWave, particles.laserDissolve) |
+			(particles.clearDissolve ? LaserParticleOptions::ClearDissolve : 0u) |
+			(particles.windRightUp ? LaserParticleOptions::WindRightUp : 0u) |
+			LaserParticleOptions::PackLimit(particles.limit);
+		const uint32_t next = (multiTouchEnabled ? 1u : 0u) | (requested << 1);
+		if (impl_->laserOptions.exchange(next, std::memory_order_acq_rel) != next)
+			(void)impl_->input.PublishControlWake();
+	}
+
+	void Host::SetPalmEraserOptions(const PalmEraser::Settings& options)
+	{
+		const auto normalized = PalmEraser::NormalizeSettings(options);
+		{
+			std::scoped_lock lock(impl_->palmEraserOptionsMutex);
+			if (impl_->palmEraserOptions == normalized) return;
+			impl_->palmEraserOptions = normalized;
+		}
+		// 只发布期望快照，Controller 仍只由绘制 owner 访问。
+		(void)impl_->input.PublishControlWake();
+	}
+	PalmEraser::Settings Host::PalmEraserOptions() const
+	{
+		std::scoped_lock lock(impl_->palmEraserOptionsMutex);
+		return impl_->palmEraserOptions;
+	}
+
+	void Host::SetUlwMultiStepCommitEnabled(bool enabled) noexcept
+	{
+		impl_->ulwMultiStepCommitPublished.store(true, std::memory_order_release);
+		if (impl_->ulwMultiStepCommitEnabled.exchange(enabled, std::memory_order_acq_rel) != enabled)
+			(void)impl_->input.PublishControlWake();
+	}
+
+	void Host::SetCanvasDebugOptions(bool enabled, bool visual) noexcept
+	{
+		// 可视化模式只在画布调试开启时有意义；保存规范化后的期望值，Controller 由绘制 owner 应用。
+		const uint32_t next = enabled ? (1u | (visual ? 2u : 0u)) : 0u;
+		if (impl_->canvasDebugOptions.exchange(next, std::memory_order_acq_rel) != next)
+			(void)impl_->input.PublishControlWake();
+	}
+
+	void Host::InjectDebugFatalForTest() noexcept
+	{
+		Inkeys::Fatal::RequestDraw3DebugFault();
+		// 绘制线程可能正阻塞在空闲等待里，控制唤醒让它立刻进入下一轮循环消费标志。
+		(void)impl_->input.PublishControlWake();
+	}
+
+	bool Host::CanvasDebugEnabled() const noexcept
+	{
+		return (impl_->canvasDebugOptions.load(std::memory_order_acquire) & 1u) != 0;
+	}
+
+	bool Host::CanvasDebugVisual() const noexcept
+	{
+		return (impl_->canvasDebugOptions.load(std::memory_order_acquire) & 2u) != 0;
+	}
+
+	bool Host::DevicePerformanceSnapshot(std::uint64_t knownRevision, DevicePerformance::Report& out) const
+	{
+		return impl_->devicePerformance.Snapshot(knownRevision, out);
+	}
+
+	void Host::SetDevicePerformanceRecording(bool enabled) noexcept
+	{
+		impl_->devicePerformance.SetRecordingEnabled(enabled);
+	}
+
+	void Host::ClearDevicePerformance() noexcept
+	{
+		impl_->devicePerformance.Clear();
 	}
 
 	void Host::SetEraserDevelopmentOptions(const SpeedEraser::DevelopmentOptions& options)
@@ -2654,6 +5732,11 @@ namespace Inkeys::Drawing::Draw3
 		std::scoped_lock lock(impl_->displayMutex);
 		return impl_->eraserDevelopment;
 	}
+	bool Host::HiddenTestControlHit(POINT client) const noexcept
+	{
+		return impl_->hiddenTestContactInjectionEnabled && !impl_->window.ControlAllowsNavigation(client);
+	}
+
 	void Host::SetHiddenTestContactArea(const SpeedEraser::ContactAreaSample& sample)
 	{
 		if(!impl_->hiddenTestContactInjectionEnabled)return;
@@ -2668,18 +5751,53 @@ namespace Inkeys::Drawing::Draw3
 	LRESULT Host::ForwardMessage(HWND window, UINT message, WPARAM wParam, LPARAM lParam)
 	{
 		if (message == kDraw3HiddenTestContactMessage &&
-			impl_->hiddenTestContactInjectionEnabled)
+			impl_->hiddenTestContactInjectionEnabled && window == impl_->ActiveEnvironmentTarget().primary)
 			return PublishHiddenTestContact(wParam, lParam) ? 0 : -1;
-		if (window == impl_->attachedWindow.load(std::memory_order_acquire) &&
-			(message == WM_WINDOWPOSCHANGED || message == WM_DPICHANGED || message == WM_DISPLAYCHANGE || message == WM_SIZE))
+		if (message == WM_WINDOWPOSCHANGED || message == WM_DPICHANGED || message == WM_DISPLAYCHANGE || message == WM_SIZE)
 		{
+			const auto target = impl_->ActiveEnvironmentTarget();
+			bool candidate = false;
+			if (impl_->environmentPending.load(std::memory_order_acquire))
+			{
+				std::scoped_lock lock(impl_->environmentMutex);
+				candidate = window && (window == impl_->reservedTarget.primary || window == impl_->reservedTarget.auxiliary);
+				const auto* position = message == WM_WINDOWPOSCHANGED ? reinterpret_cast<const WINDOWPOS*>(lParam) : nullptr;
+				if (candidate && (message == WM_DISPLAYCHANGE || message == WM_DPICHANGED ||
+					(position && (position->flags & (SWP_HIDEWINDOW | SWP_SHOWWINDOW))))) ++impl_->displayEpoch;
+			}
+			if (!window || (!candidate && window != target.primary && window != target.auxiliary))
+				return impl_->window.HandleExternalMessage(window, message, wParam, lParam);
 			impl_->displayScaleDirty.store(true, std::memory_order_release);
 			// 只在真正几何消息撤销；Z-order 的 WINDOWPOSCHANGED 由显示快照核对。
 			if (message == WM_DPICHANGED || message == WM_DISPLAYCHANGE || message == WM_SIZE) EndFollow(Follow::Disposition::RetireScene);
+			// 旋转或分辨率变化：RTS 在下一次无活动接触的落下时重取宽高换算参数（公式 E 依赖屏幕方向）。
+			if (message == WM_DISPLAYCHANGE) NotifyRtsDisplayChanged();
 			(void)impl_->input.PublishControlWake();
 		}
 		return impl_->window.HandleExternalMessage(window, message, wParam, lParam);
 	}
+	bool Host::RetryCanvasRecovery(const CanvasRecoveryState& expected,
+		const std::function<bool()>& stillDesired) noexcept
+	{
+		std::scoped_lock lock(impl_->presentationTargetMutex);
+		const auto desired = impl_->bridge.Snapshot();
+		if ((stillDesired && !stillDesired()) || !CanvasRecoveryRetryMatches(expected, impl_->recovery, desired, Running(),
+			impl_->inputStopping.load(std::memory_order_acquire), impl_->input.ConsumerFatal())) return false;
+		CanvasCommand command;
+		command.type = desired.workspace == Bridge::Workspace::Presentation && desired.presentationTarget
+			? CanvasCommandType::SetPresentationTarget : CanvasCommandType::SetWorkspace;
+		command.workspace = static_cast<std::uint8_t>(desired.workspace);
+		command.presentationTarget = desired.presentationTarget;
+		command.sceneClosedAdmission = true;
+		command.explicitRecoveryRetry = true;
+		command.recoveryRevision = expected.revision;
+		try { impl_->window.EnqueueCanvasCommand(std::move(command)); }
+		catch (...) { return false; }
+		// 当前恢复状态已经关闸；仅成功呈现能解除，队列中的旧 token 不额外制造场景债务。
+		impl_->PublishRuntimeRevision();
+		return true;
+	}
+
 	void Host::SetActivationAllowed(bool enabled) noexcept
 	{
 		impl_->window.SetActivationAllowed(enabled);
@@ -2707,6 +5825,17 @@ namespace Inkeys::Drawing::Draw3
 		return true;
 	}
 	Bridge::StateBridge& Host::ProductBridge() noexcept { return impl_->bridge; }
+	void Host::PublishCacheBudget(Bridge::CacheBudget budget) noexcept
+	{
+		if (impl_->bridge.PublishCacheBudget(budget)) impl_->input.PublishControlWake();
+	}
+
+	Bridge::AppliedCacheBudget Host::CurrentCacheBudget() const noexcept
+	{
+		std::scoped_lock lock(impl_->startupMutex);
+		return Running() ? impl_->appliedCacheBudget : Bridge::AppliedCacheBudget{};
+	}
+
 	std::uint64_t Host::PublishState(const Bridge::ProductState& state) noexcept
 	{
 		std::uint64_t revision = 0;
@@ -2715,21 +5844,458 @@ namespace Inkeys::Drawing::Draw3
 			revision = impl_->bridge.PublishState(state);
 			impl_->RefreshPresentationInputGateLocked();
 		}
-		if (impl_->attachedWindow.load(std::memory_order_acquire))
+		if (impl_->ActiveEnvironmentTarget().primary)
 			(void)impl_->input.PublishControlWake();
 		return revision;
 	}
+	bool Host::SetWorkspaceTransitionPending(std::uint64_t epoch, bool pending,
+		std::uint64_t expectedHostGeneration) noexcept
+	{
+		if (!epoch || !expectedHostGeneration) return false;
+		{
+			std::scoped_lock lock(impl_->presentationTargetMutex);
+			if (!Running() || impl_->inputStopping.load(std::memory_order_acquire) ||
+				expectedHostGeneration != impl_->acceptedStrokes.HostGeneration() ||
+				epoch < impl_->workspaceTransitionEpoch ||
+				(!pending && epoch != impl_->workspaceTransitionEpoch) ||
+				(pending && epoch == impl_->workspaceTransitionEpoch && !impl_->workspaceTransitionPending))
+				return false;
+			if (epoch == impl_->workspaceTransitionEpoch && pending == impl_->workspaceTransitionPending)
+				return true;
+			// 新意图先同步关闸；Host 重启和同 run 的旧版本都不能覆盖当前原因。
+			impl_->workspaceTransitionEpoch = epoch;
+			impl_->workspaceTransitionPending = pending;
+			impl_->RefreshPresentationInputGateLocked();
+		}
+		// 准入只拦新 Down，目标应用、实际帧和终态仍由原 owner 主动推进。
+		(void)impl_->input.PublishControlWake();
+		impl_->PublishRuntimeRevision();
+		return true;
+	}
+
+	int RunLaserParticleOptionsProductionTest() noexcept
+	{
+		int failures = 0;
+		const auto check = [&](bool condition, const char* name)
+		{
+			if (condition) return;
+			++failures;
+			std::fprintf(stderr, "[Draw3GeneralOptions] FAIL: %s\n", name);
+		};
+		try
+		{
+			Host host;
+			auto& state = *host.impl_;
+			auto configuration = CreateStrokeModelConfiguration(96);
+			configuration.laserParticleOptions = 0u;
+			DrawingController controller(state.input, state.window, state.renderer, state.sessions, configuration);
+			state.ApplyLaserOptions(controller, 0u);
+			check(controller.GetLaserParticleOptions() == LaserParticleOptions::Defaults &&
+				LaserParticleLimitFromOptions(controller.GetLaserParticleOptions()) == LaserParticleLimit::Medium,
+				"unpublished Host particle options default to the medium tier");
+			const uint32_t effects = LaserParticleOptions::Enabled | LaserParticleOptions::Effects |
+				LaserParticleOptions::WindRightUp;
+			CanvasParticleOptions particles;
+			particles.enabled = true;
+			particles.windRightUp = true;
+			for (const auto limit : { LaserParticleLimit::Low, LaserParticleLimit::Medium,
+				LaserParticleLimit::High, LaserParticleLimit::Extreme })
+			{
+				particles.limit = static_cast<uint32_t>(limit);
+				host.SetLaserOptions(true, particles);
+				state.ApplyLaserOptions(controller, 0u); // 总多指关闭时仍下发粒子档位。
+				const auto options = controller.GetLaserParticleOptions();
+				check(LaserParticleLimitFromOptions(options) == limit &&
+					(options & ~LaserParticleOptions::LimitMask) == effects,
+					"all four tiers reach the drawing owner without changing the other option bits");
+				check(EffectiveLaserParticleEffects(options, true) == LaserParticleOptions::Effects &&
+					EffectiveLaserParticleEffects(options, false) == LaserParticleOptions::ClickWave,
+					"limit bits do not affect effective particle effects");
+			}
+		}
+		catch (...)
+		{
+			check(false, "Host particle options fixture could not be created");
+		}
+		return failures;
+	}
+
+	int RunDisabledRecoveryCrashChildTest(bool crash) noexcept
+	{
+		try
+		{
+			namespace fs = std::filesystem;
+			const fs::path root = fs::current_path();
+			if (!root.filename().wstring().starts_with(L"Inkeys-DisabledRecovery-") ||
+				!fs::equivalent(root.parent_path(), fs::temp_directory_path())) return 2;
+
+			Inkeys::Log::SessionInfo log;
+			log.rootPath = root.wstring();
+			if (!Inkeys::Log::Start(log)) return 3;
+			struct FlushLog { ~FlushLog() { Inkeys::Log::FlushAndStop(); } } flushLog;
+
+			Host host;
+			auto& state = *host.impl_;
+			HostStartOptions options;
+			options.autoSaveRoot = root.wstring();
+			options.crashRecoverInk = false;
+			// 这就是 Host::Start 启动扫描线程的门槛。关闭时不会进入含恢复询问的扫描路径。
+			if (state.PrepareRecoverySession(options) || !state.recoverySession.Active()) return 4;
+			options.recoverySkipPrompt = true;
+			if (state.PrepareRecoverySession(options)) return 4;
+
+			PagedInkStoreOptions storage;
+			storage.root = options.autoSaveRoot;
+			storage.naming.kind = PagedInkFileKind::Desktop;
+			storage.recoveryContext = &state.desktopRecovery;
+			storage.registerRecoveryFile = &Host::Impl::RecoveryRegisterFile;
+			storage.registerRecoveryPending = &Host::Impl::RecoveryRegisterPending;
+			storage.clearRecoveryPending = &Host::Impl::RecoveryClearPending;
+			PagedInkStore journal(std::move(storage));
+			const auto page = draw3::uink::CreateUInkGuid();
+			if (!page) return 5;
+			PagedInkSaveRequest full;
+			full.identity = { *page, 1, 1, 1, std::nullopt, PagedInkRequestKind::Full };
+			full.snapshot.pageGuid = *page;
+			full.snapshot.pageNumber = 1;
+			auto& stroke = full.snapshot.strokes.emplace_back();
+			stroke.undoId = 1;
+			stroke.points = { { 8, 12, 2 }, { 24, 32, 2 } };
+			if (journal.Save(std::move(full)) != PagedInkAdmission::Accepted) return 6;
+			journal.Drain();
+			const auto saved = journal.Take();
+			if (!saved || saved->result != PagedInkResult::Succeeded || saved->confirmedRevision != 1 ||
+				!fs::is_regular_file(journal.FilePath())) return 7;
+			const auto record = Recovery::ReadSessionRecord((root / L"session" /
+				(state.recoverySession.Name() + L".json")).wstring());
+			if (!record || record->recoverInk || record->desktop) return 8;
+			if (crash)
+			{
+				// 只在显式子自检入口强退。保留真实文件和未 clean 的会话，跳过 Host/worker 析构。
+				Inkeys::Log::FlushAndStop();
+				TerminateProcess(GetCurrentProcess(), kDisabledRecoveryCrashTestExit);
+				return 9;
+			}
+			journal.Close();
+			state.recoverySession.Stop(true);
+			return 0;
+		}
+		catch (...) { return 10; }
+	}
+
+	int RunHostWorkspaceTransitionInputProductionProbe() noexcept
+	{
+		int failures = 0;
+		const auto check = [&](bool condition, const char* name)
+		{
+			if (condition) return;
+			++failures;
+			std::fprintf(stderr, "[Draw3WorkspaceTransition] FAIL: %s\n", name);
+		};
+		try
+		{
+			Host host;
+			auto& state = *host.impl_;
+			check(host.CanvasInformation() == "画布尚未初始化", "canvas information begins unavailable");
+			state.UpdateCanvasInformation("正在初始化", nullptr, nullptr, true);
+			const std::string firstGraphics = "Hardware / DirectComposition / FLIP_SEQUENTIAL\n";
+			const std::string firstInput = "RTS Extended\n";
+			Host::Impl::ObserveCanvasGraphics(&state, firstGraphics);
+			state.UpdateCanvasInformation("就绪", nullptr, &firstInput);
+			check(host.CanvasInformation().find(firstGraphics + firstInput) != std::string::npos,
+				"canvas information merges actual graphics callback and input publication");
+			state.UpdateCanvasInformation("正在初始化", nullptr, nullptr, true);
+			check(host.CanvasInformation().find("Hardware") == std::string::npos &&
+				host.CanvasInformation().find("RTS Extended") == std::string::npos,
+				"new canvas generation removes old successful graphics and input");
+			// 同一代的两类提醒各自保留；新启动只继承本次重建明确传入的失败上下文。
+			const PresentationFallbackReport report{ "DComp → ULW", "CreateSwapChain 0x80070057" };
+			Host::Impl::ObserveCanvasFallback(&state, report);
+			PresentationFallbackReport snapshot;
+			host.CanvasInformation(&snapshot);
+			check(snapshot.presentationWarning == report.presentationWarning,
+				"canvas report carries the presentation warning");
+			state.RecordHostStartupFailure("Draw3 first frame");
+			const auto retry = host.CanvasFallbackReport();
+			state.UpdateCanvasInformation("正在初始化", nullptr, nullptr, true, &retry);
+			check(host.CanvasFallbackReport().lastAttemptFailure == report.lastAttemptFailure,
+				"retry generation retains failed request details");
+			state.UpdateCanvasInformation("正在初始化", nullptr, nullptr, true);
+			check(host.CanvasFallbackReport().presentationWarning.empty(),
+				"fresh generation clears stale warning strips");
+			state.RecordHostStartupFailure("DrawingController initialization", "test failure");
+			check(host.CanvasFallbackReport().lastAttemptFailure == "DrawingController initialization: test failure",
+				"host startup failure records its stage when presenter had no error");
+			const std::string fallbackGraphics = "WARP / ULW / ordinary\n";
+			const std::string fallbackInput = "Win32Mouse / RTS failed\n";
+			Host::Impl::ObserveCanvasGraphics(&state, fallbackGraphics);
+			state.UpdateCanvasInformation("就绪", nullptr, &fallbackInput);
+			state.UpdateCanvasInformation("已停止");
+			check(host.CanvasInformation().find(fallbackGraphics + fallbackInput) != std::string::npos &&
+				host.CanvasInformation().find("已停止") != std::string::npos,
+				"stopped canvas labels retained fallback facts as last generation records");
+			check(!host.SetWorkspaceTransitionPending(1, true, 1), "stopped Host refuses transition publication");
+			// 只建立准入所需运行前提；使用真实 Impl/Coordinator，不 Start、附着 HWND 或启动 owner。
+			state.input.ResetForNextRun();
+			state.bridge.Reset();
+			state.ResetRuntimeDiagnostics();
+			state.startOptions.requirePresentationUiReady = true;
+			state.running.store(true, std::memory_order_release);
+			struct RestoreStopped
+			{
+				std::atomic_bool& running;
+				~RestoreStopped() { running.store(false, std::memory_order_release); }
+			} restore{ state.running };
+			state.input.EnableDiagnostics(true);
+			const auto firstRun = host.RuntimeSnapshot();
+			Bridge::ProductState preferences;
+			preferences.tool = Bridge::Tool::HardPen; preferences.selectionMode = false;
+			host.PublishState(preferences);
+			const auto preferenceRevision = state.bridge.Snapshot().revision;
+			check(firstRun.hostGeneration != 0 && firstRun.appliedProductRevision == 0 &&
+				host.RuntimeSnapshot().appliedProductRevision == 0,
+				"Bridge publication cannot forge an applied tool acknowledgement");
+			state.PumpBridgeState();
+			const auto applied = host.RuntimeSnapshot();
+			check(applied.hostGeneration == firstRun.hostGeneration &&
+				applied.appliedProductRevision == preferenceRevision && applied.appliedTool == Bridge::Tool::HardPen &&
+				applied.runtimeRevision > firstRun.runtimeRevision &&
+				state.window.ActiveTool() == DrawingTool::HardPen && !state.window.SelectionMode(),
+				"actual owner preference application publishes its exact tool and ProductState revision");
+			int controlWakes = 0;
+			const auto takeDown = [&]() -> ContactHandle
+			{
+				ContactRecord* record = nullptr;
+				while (state.input.TryDequeue(record))
+				{
+					if (record) return { record, record->Generation() };
+					++controlWakes;
+					state.input.AcknowledgeControlWake();
+				}
+				return {};
+			};
+			ContactSnapshot sample;
+			sample.position = { 1.0f, 1.0f }; sample.qpc = 1;
+			check(state.input.PublishDown(0xF501, 1, InputDeviceType::MouseLeft, sample),
+				"source contact enters before the transition");
+			const auto source = takeDown();
+			const auto beforeTransitionWake = state.input.CaptureWakeGeneration();
+			const auto beforeTransitionRevision = state.runtimeRevision.Revision();
+			check(state.input.ContactAdmitted(source) && host.SetWorkspaceTransitionPending(1, true, firstRun.hostGeneration) &&
+				state.input.CaptureWakeGeneration() != beforeTransitionWake &&
+				state.runtimeRevision.Revision() > beforeTransitionRevision &&
+				state.input.AdmissionBlocked() && !state.input.ContactAdmitted(source),
+				"new pending synchronously closes real admission and invalidates earlier queued Down");
+			check(state.input.PublishMove(0xF501, 1, sample) && state.input.PublishUp(0xF501, 1, sample),
+				"existing producer Move and physical terminal continue while pending");
+			ContactSnapshot terminal;
+			check(state.input.TryReadSnapshot(source, terminal) && terminal.phase == ContactPhase::Up,
+				"pending keeps the source contact terminal readable for drain");
+			state.input.Recycle(source);
+			check(state.input.PublishDown(0xF501, 2, InputDeviceType::MouseRight, sample),
+				"producer may queue a Down while admission is closed");
+			const auto duringPending = takeDown();
+			check(duringPending && controlWakes != 0 && !state.input.ContactAdmitted(duringPending),
+				"control wake continues and transition Down is not admitted");
+			Bridge::PresentationTarget target;
+			target.key.bytes[0] = 0xF5;
+			target.sourceIdentity = "path:c:\\tests\\transition.pptx";
+			target.totalPages = 1; target.bindingRevision = 1; target.sessionRevision = 1;
+			check(state.bridge.PublishPresentationTarget(target).has_value(), "pending permits target publication");
+			const auto desired = state.bridge.Snapshot();
+			if (!desired.presentationTarget) return failures + 1;
+			host.PublishState(desired);
+			const auto ready = Bridge::ReadyIdentityFor(*desired.presentationTarget);
+			Host::Impl::ObserveWorkspace(&state, Bridge::Workspace::Presentation, 0, 1, &ready);
+			check(host.PublishPresentationUiReady(ready) && state.inputGateReasons == 1024u &&
+				state.input.AdmissionBlocked(), "CPU scene and UI ACK cannot retire the workspace fence");
+			check(host.SetWorkspaceTransitionPending(2, true, firstRun.hostGeneration) && host.SetWorkspaceTransitionPending(2, true, firstRun.hostGeneration) &&
+				!host.SetWorkspaceTransitionPending(1, false, firstRun.hostGeneration) && !host.SetWorkspaceTransitionPending(1, true, firstRun.hostGeneration) &&
+				!host.SetWorkspaceTransitionPending(3, false, firstRun.hostGeneration) && state.input.AdmissionBlocked(),
+				"new epoch supersedes pending and stale or unmatched retirement cannot clear it");
+			check(host.SetWorkspaceTransitionPending(2, false, firstRun.hostGeneration) && host.SetWorkspaceTransitionPending(2, false, firstRun.hostGeneration) &&
+				!host.SetWorkspaceTransitionPending(2, true, firstRun.hostGeneration) && !state.input.AdmissionBlocked() &&
+				!state.input.ContactAdmitted(duringPending),
+				"only matching retirement opens its own reason; old Down and late Begin remain rejected");
+			state.input.DiscardUntilTerminal(duringPending);
+			check(state.input.PublishUp(0xF501, 2, sample) && !state.input.HasQuarantinedContacts(),
+				"rejected transition Down still retires through its real terminal");
+			check(state.input.PublishDown(0xF501, 2, InputDeviceType::MouseRight, sample),
+				"new contact can follow matching transition retirement");
+			const auto next = takeDown();
+			check(state.input.ContactAdmitted(next) && state.input.PublishUp(0xF501, 2, sample),
+				"new generation uses the reopened admission revision");
+			state.input.Recycle(next);
+			Bridge::ProductState desktop;
+			host.PublishState(desktop);
+			state.PumpBridgeState();
+			Host::Impl::ObserveWorkspace(&state, Bridge::Workspace::Desktop, 0, 1, nullptr);
+			Shortcuts::Context inkShortcut;
+			inkShortcut.scope.pageEpoch = 1;
+			inkShortcut.available = true; inkShortcut.hasContent = true;
+			Host::Impl::ObserveShortcutContext(&state, inkShortcut);
+			const auto shortcutBefore = host.ShortcutContext();
+			const auto oldLease = host.AcquireShortcutLease(shortcutBefore, false);
+			check(shortcutBefore.available && oldLease && host.SetWorkspaceTransitionPending(3, true, firstRun.hostGeneration),
+				"ink shortcut lease can predate workspace pending");
+			host.ReleaseShortcutLease(oldLease);
+			check(!state.shortcuts.Lease() && state.input.BaseAdmissionBlocked() &&
+				!host.ShortcutContext().available && !host.AcquireShortcutLease(shortcutBefore, false),
+				"old shortcut release completes while pending prevents a new ink scope and lease");
+			check(host.SetWorkspaceTransitionPending(3, false, firstRun.hostGeneration) && host.ShortcutContext().available,
+				"matching retirement restores an otherwise eligible ink shortcut scope");
+			std::uint64_t epoch = 4;
+			for (const auto reason : { 2u, 4u, 512u })
+			{
+				Bridge::ProductState baseline;
+				baseline.workspace = reason == 4u ? Bridge::Workspace::Whiteboard : Bridge::Workspace::Desktop;
+				host.PublishState(baseline);
+				Host::Impl::ObserveWorkspace(&state, baseline.workspace, 0, 1, nullptr);
+				check(host.SetWorkspaceTransitionPending(epoch, true, firstRun.hostGeneration), "next gate fixture begins a real transition");
+				if (reason == 2u) state.commandScenePending = true;
+				if (reason == 4u) state.whiteboardLoadPending.store(true, std::memory_order_release);
+				if (reason == 512u)
+				{
+					CanvasRecoveryState recovery; recovery.status = CanvasRecoveryStatus::Retrying;
+					Host::Impl::ObserveRecovery(&state, recovery);
+				}
+				{ std::scoped_lock lock(state.presentationTargetMutex); state.RefreshPresentationInputGateLocked(); }
+				check(host.SetWorkspaceTransitionPending(epoch++, false, firstRun.hostGeneration) && state.input.AdmissionBlocked() &&
+					(state.inputGateReasons & reason) != 0,
+					"retirement preserves independent scene, whiteboard load and owner recovery reasons");
+				inkShortcut.scope.workspace = baseline.workspace;
+				Host::Impl::ObserveShortcutContext(&state, inkShortcut);
+				const auto blockedShortcut = host.ShortcutContext();
+				check(!blockedShortcut.available && !host.AcquireShortcutLease(blockedShortcut, false),
+					"scene, load and recovery still refuse new ink shortcuts after pending retires");
+				state.commandScenePending = false;
+				state.whiteboardLoadPending.store(false, std::memory_order_release);
+				Host::Impl::ObserveRecovery(&state, {});
+				check(!state.input.AdmissionBlocked(), "original owner can later clear its own reason");
+			}
+			const auto minimizedEpoch = epoch | std::uint64_t{ 1 };
+			check(host.SetWorkspaceTransitionPending(minimizedEpoch, true, firstRun.hostGeneration),
+				"minimize begins with the existing workspace admission reason");
+			Bridge::ProductState whiteboard;
+			whiteboard.workspace = Bridge::Workspace::Whiteboard; whiteboard.selectionMode = false;
+			host.PublishState(whiteboard); state.PumpBridgeState();
+			Host::Impl::ObserveWorkspace(&state, Bridge::Workspace::Whiteboard, 0, 1, nullptr);
+			// 稳定最小化只退休协调 Pending，不撤销同一个 Host 原因。
+			check(host.SetWorkspaceTransitionPending(minimizedEpoch, true, firstRun.hostGeneration) &&
+				state.input.AdmissionBlocked() && state.inputGateReasons == 1024u,
+				"ready and repeated stable-minimized publication keep Pen admission closed");
+			const auto restoreEpoch = minimizedEpoch + 2;
+			check(host.SetWorkspaceTransitionPending(restoreEpoch, true, firstRun.hostGeneration) &&
+				!host.SetWorkspaceTransitionPending(minimizedEpoch, false, firstRun.hostGeneration) &&
+				state.input.AdmissionBlocked(), "restore takes a new odd epoch and an old minimize retirement cannot open it");
+			Host::Impl::ObserveWorkspace(&state, Bridge::Workspace::Whiteboard, 0, 1, nullptr);
+			check(state.input.AdmissionBlocked() &&
+				host.SetWorkspaceTransitionPending(restoreEpoch, false, firstRun.hostGeneration) &&
+				!state.input.AdmissionBlocked(), "only matching restore retirement reopens otherwise ready Pen admission");
+			// 实际观察入口、Bridge快照和owner应用确认组成完整无窗口样式门回归。
+			Host::Impl::ObserveWhiteboard(&state, {0xffffff, WhiteboardPattern::Blank}, 41, false, false, 0, 1, false, 0);
+			check(state.whiteboardStylePending && state.input.AdmissionBlocked(), "theme closes Down before business observes it");
+			const auto lightStyle = host.RuntimeSnapshot().whiteboardStyle;
+			Host::Impl::ObserveWhiteboard(&state, {0, WhiteboardPattern::Blank}, 41, false, false, 0, 1, false, 0);
+			whiteboard.whiteboardStyle = lightStyle; host.PublishState(whiteboard); state.PumpBridgeState();
+			check(state.whiteboardStylePending && state.input.AdmissionBlocked(), "same-page old-theme ACK cannot release new style");
+			whiteboard.whiteboardStyle = host.RuntimeSnapshot().whiteboardStyle;
+			state.whiteboardLoadPending.store(true, std::memory_order_release);
+			host.PublishState(whiteboard); state.PumpBridgeState();
+			check(!state.whiteboardStylePending && state.input.AdmissionBlocked(), "style ACK preserves independent cold-load gate");
+			Host::Impl::ObserveWhiteboard(&state, {0, WhiteboardPattern::Blank}, 41, false, false, 0, 1, false, 0);
+			check(!state.whiteboardStylePending && !state.input.AdmissionBlocked(), "same-theme repeat is idempotent after matching application");
+			// 真实命令 marker 经过 Host 场景前缀和偏好重发后，普通及快捷键历史都不能封口白板手势。
+			whiteboard.selectionMode = true;
+			host.PublishState(whiteboard);
+			state.PumpBridgeState();
+			inkShortcut.scope.workspace = Bridge::Workspace::Whiteboard;
+			Host::Impl::ObserveShortcutContext(&state, inkShortcut);
+			const auto historyScope = host.ShortcutContext().scope;
+			const auto admissionBeforeHistory = state.input.AdmissionRevision();
+			const auto undo = Bridge::CommandType::Undo, redo = Bridge::CommandType::Redo;
+			check(host.PublishCommand(undo) == Bridge::CommandResult::Accepted &&
+				host.PublishCommand(redo) == Bridge::CommandResult::Accepted, "ordinary history batch accepted");
+			const auto shortcutUndo = host.PublishShortcutCommand(undo, historyScope, 0);
+			const auto shortcutRedo = host.PublishShortcutCommand(redo, historyScope, 0);
+			check(shortcutUndo && shortcutRedo, "shortcut history batch accepted without a lease");
+			ContactRecord* historyRecord = nullptr;
+			while (state.input.TryDequeue(historyRecord))
+			{
+				if (historyRecord) { check(false, "history wake unexpectedly contains a contact"); break; }
+				state.input.AcknowledgeControlWake();
+				Host::Impl::ConsumeBridge(&state, state.input.LastDequeuedControlWakeKind());
+			}
+			CanvasCommand historyCommand;
+			size_t receivedHistory = 0;
+			while (state.window.TryDequeueCanvasCommand(historyCommand))
+			{
+				if (historyCommand.type != CanvasCommandType::Undo && historyCommand.type != CanvasCommandType::Redo) continue;
+				const auto expected = receivedHistory % 2 == 0 ? CanvasCommandType::Undo : CanvasCommandType::Redo;
+				const auto request = receivedHistory == 2 ? shortcutUndo : receivedHistory == 3 ? shortcutRedo : 0;
+				check(historyCommand.type == expected && (historyCommand.shortcut ? historyCommand.shortcut->requestId : 0) == request,
+					"Host preserves ordinary and shortcut history FIFO");
+				++receivedHistory;
+			}
+			check(receivedHistory == 4 && !state.commandScenePending && state.input.AdmissionRevision() == admissionBeforeHistory,
+				"same-scene history leaves the whiteboard admission revision intact");
+			host.RetireShortcutRequest(shortcutUndo);
+			host.RetireShortcutRequest(shortcutRedo);
+			host.PublishState(desktop); state.PumpBridgeState();
+			Host::Impl::ObserveWorkspace(&state, Bridge::Workspace::Desktop, 0, 1, nullptr);
+			inkShortcut.scope.workspace = Bridge::Workspace::Desktop;
+			Host::Impl::ObserveShortcutContext(&state, inkShortcut);
+			epoch = restoreEpoch + 1;
+			check(host.SetWorkspaceTransitionPending(epoch, true, firstRun.hostGeneration), "shortcut fixture begins transition");
+			state.input.SetShortcutAdmissionBlocked(true);
+			check(host.SetWorkspaceTransitionPending(epoch++, false, firstRun.hostGeneration) && state.input.AdmissionBlocked() &&
+				!state.input.BaseAdmissionBlocked(), "transition retirement does not clear the separate shortcut OR gate");
+			state.input.SetShortcutAdmissionBlocked(false);
+			check(host.SetWorkspaceTransitionPending(epoch, true, firstRun.hostGeneration), "fatal fixture begins transition");
+			state.input.SetConsumerFatal();
+			check(host.SetWorkspaceTransitionPending(epoch, false, firstRun.hostGeneration) && state.input.ConsumerFatal() &&
+				state.input.AdmissionBlocked() && !host.ShortcutContext().available &&
+				!host.AcquireShortcutLease(host.ShortcutContext(), false),
+				"transition retirement cannot reopen a fatal consumer or its ink shortcuts");
+			// 与 Start 相同的无 producer reset；旧 pending/fatal 不泄漏到下一 run。
+			state.input.ResetForNextRun(); state.bridge.Reset(); state.ResetRuntimeDiagnostics();
+			const auto restarted = host.RuntimeSnapshot();
+			check(!state.input.AdmissionBlocked() && !state.input.ConsumerFatal() &&
+				restarted.hostGeneration != firstRun.hostGeneration && restarted.appliedProductRevision == 0 &&
+				!host.SetWorkspaceTransitionPending(1, true, firstRun.hostGeneration) && !state.input.AdmissionBlocked(),
+				"new run advances Host identity and rejects an old-run Begin without resurrecting its fence");
+			check(host.SetWorkspaceTransitionPending(1, true, restarted.hostGeneration) &&
+				!host.SetWorkspaceTransitionPending(1, false, firstRun.hostGeneration) &&
+				!host.SetWorkspaceTransitionPending(2, true, firstRun.hostGeneration) && state.input.AdmissionBlocked(),
+				"same numeric scene epoch in a new run cannot be cleared or replaced by old-run publications");
+			check(host.SetWorkspaceTransitionPending(1, false, restarted.hostGeneration) &&
+				!state.input.AdmissionBlocked() && !host.SetWorkspaceTransitionPending(2, true, firstRun.hostGeneration) &&
+				!state.input.AdmissionBlocked() && host.SetWorkspaceTransitionPending(3, true, restarted.hostGeneration),
+				"new-run owner alone retires and reopens its fence; late old Begin cannot close a stable scene");
+			inkShortcut.scope.workspace = Bridge::Workspace::Desktop;
+			Host::Impl::ObserveShortcutContext(&state, inkShortcut);
+			state.CloseInputAdmission();
+			check(state.input.AdmissionBlocked() && !state.workspaceTransitionPending &&
+				state.workspaceTransitionEpoch == 0 && state.inputGateReasons == 1u &&
+				!host.SetWorkspaceTransitionPending(3, false, restarted.hostGeneration) &&
+				!host.SetWorkspaceTransitionPending(4, true, restarted.hostGeneration) && !host.ShortcutContext().available &&
+				!host.AcquireShortcutLease(host.ShortcutContext(), false),
+				"stop retires its fence and refuses reopen or new ink shortcuts while preserving stop admission");
+			check(state.input.DiagnosticsSnapshot().occupiedSlots == 0, "all real contact routes are released");
+		}
+		catch (...) { check(false, "workspace transition production fixture completes without exception"); }
+		if (!failures) std::fputs("[Draw3WorkspaceTransition] PASS: epoch fence, owner ACK, independent reasons and real contact drain\n", stderr);
+		return failures;
+	}
+
 	bool Host::PublishPresentationUiReady(
 		const Bridge::PresentationReadyIdentity& identity) noexcept
 	{
 		if (!Running()) return false;
 		std::scoped_lock lock(impl_->presentationTargetMutex);
 		const auto state = impl_->bridge.Snapshot();
-		if (state.workspace != Bridge::Workspace::Presentation || !state.presentationTarget ||
-			Bridge::ReadyIdentityFor(*state.presentationTarget) != identity ||
-			impl_->readyPresentationTarget != identity ||
-			impl_->suspendedPresentationTarget == identity) return false;
-		impl_->uiReadyPresentationTarget = identity;
+		if (!TryLatchPresentationUiReady(state, impl_->suspendedPresentationTarget,
+			identity, impl_->uiReadyPresentationTarget)) return false;
 		TracePptTiming("page_ui_ack", identity.sessionRevision, identity.targetRevision);
 		impl_->RefreshPresentationInputGateLocked();
 		return true;
@@ -2762,6 +6328,18 @@ namespace Inkeys::Drawing::Draw3
 		if (!impl_->input.TryReserveCommandWake()) return Bridge::CommandResult::QueueFull;
 		const auto result = impl_->bridge.PublishWhiteboardTheme(theme, generation, page);
 		if (result == Bridge::CommandResult::Accepted) impl_->input.PublishReservedCommandWake();
+		else impl_->input.CancelReservedCommandWake();
+		return result;
+	}
+
+	Bridge::CommandResult Host::PublishShapeAction(const ShapeUiAction& action) noexcept
+	{
+		std::scoped_lock lock(impl_->commandPublishMutex);
+		if (!impl_->input.TryReserveCommandWake()) return Bridge::CommandResult::QueueFull;
+		bool coalesced = false;
+		const auto result = impl_->bridge.PublishShapeAction(action, &coalesced);
+		// 覆盖已排队预览时其原有唤醒仍在，预留的新唤醒必须退回，保持唤醒与命令一一对应。
+		if (result == Bridge::CommandResult::Accepted && !coalesced) impl_->input.PublishReservedCommandWake();
 		else impl_->input.CancelReservedCommandWake();
 		return result;
 	}

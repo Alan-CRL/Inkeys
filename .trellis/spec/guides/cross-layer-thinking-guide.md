@@ -33,15 +33,16 @@ Win32 window message
 - 不在窗口回调中直接操作 `InkRenderer` 或交换链。
 - RTS 多点同时检查 HWND Tablet Pen Service 属性、`WM_TABLET_QUERYSYSTEMGESTURESTATUS` 返回值和 `IRealTimeStylus3`；不能只验证 COM 初始化成功。
 - 输入被手势状态机抑制时，沿 `RTS contact -> DrawingController -> WM_POINTER cursor/haptics` 检查所有副作用；“不产生 Stored Stroke”不等于已抑制接触光标、系统光标决策和触觉预启动。跨线程抑制需锁存到对应设备终态，并覆盖 Pointer 与 RTS 任一路径缺失的设备。
-- contact Down 的队列顺序与已有 contact 的合并 snapshot 是两条时间线；处理新 Down 前检查旧单指是否已在 mailbox 发布较早的 `Up/Cancelled`，只退休手势归属，不能跳过旧笔画正常收尾。
-- 平移触点拓扑变化时同时核对几何 centroid、每指估速位置和 QPC 零点；只重建其中一项会把触点加入/移除误算成速度尖峰。
+- contact Down 的队列顺序与已有 contact 的合并 snapshot 是两条时间线；处理新 Down 前旧单指可能已在 mailbox 发布较早的 `Up/Cancelled`，不能因此跳过旧笔画的正常收尾或提前回收 contact。（旧的"出队新 Down 前先退休旧批次手势资格"机制随 180 ms 双指 FSM 一并删除，平移触点按各自终态在 `CanvasPanInput::Step` 回收。）
+- 引入系统手势引擎时先核对它是否在自有producer之前自动命中/消费输入，区分手动更新与输入可见性、关联成功与确认拖动。无窗口末端注入不能证明真实COM初始化/消息路由/interaction注册；测试需从生产前端routine进入，并单列OS/硬件未验范围。RTS与DM绑定同一HWND时还必须验证Activate/Enable级输入委托共存；本机已复现冲突及DM失败回滚后RTS异常，当前PTP路径必须保持quarantine，不得用viewport flags或独立DM HWND初始化成功替代真实接触链证据。
+- 修改平移输入时分别核对producer事件、Down准入水位、导航消费截面和逐指真实估速；不能以一帧完整focus伪造其他指新样本。Stop/overflow后旧触点不得复活，参考组件一致性不等于生产手感验收；见[平移规范](../native-desktop/canvas-pan.md)。
 
 依据：`WindowController::HandleWindowMessage`、`ConsumeResizeRequest`、`DrawingController::ProcessPendingResize`。
 
 ### Owner WndProc to render/presentation thread
 
-- owner WndProc 不得阻塞等待一个可能被渲染线程持有、且渲染线程又可能同步等待 owner 执行 Window Service 提交的锁。PageControl 直移只能 `try_lock`；每个候选先发布 latest-wins 绝对布局，锁忙或窗口移动失败时保留 pending 并显式请求 pair render，下一条输入或渲染兜底都必须收敛到最新绝对目标，不能假定一定还有后续 `WM_MOUSEMOVE`。
-- PageControl 普通拖动纯平移成功只顺序移动成对 HWND、推进内部 bounds/mailbox revision 并同步第三光源接受区；不得调用 `Scene::SetBounds`、制造 visual damage 或请求渲染；中轴吸附的短促 Y 动画中间直移仅发布过期帧屏障、不确认最终 pair，并显式请求续帧，实际几何到位后才提交。渲染帧在取得 `renderTransactionMutex` 后、进入 Configure/ULW 前必须复核直移 revision，避免旧快照在直移后把窗口拉回。
+- UI render callback 与 Window owner 之间禁止同步等待；owner WndProc 不得等待呈现锁。PageControl 直移通过 fixed candidate/receipt 与 try-only role lease；每个候选先发布 latest-wins 绝对布局，锁忙或窗口移动失败时保留 pending 并显式请求 pair render，下一条输入或渲染兜底都必须收敛到最新绝对目标，不能假定一定还有后续 `WM_MOUSEMOVE`。
+- PageControl 普通拖动由 Window owner 顺序移动成对 HWND，UI 只在当前完整 mask 回执后推进内部 bounds/mailbox revision 与第三光源接受区；不得调用 `Scene::SetBounds` 或制造 visual damage；回执消费续帧不能变成重复绘制；中轴吸附的短促 Y 动画中间直移仅发布过期帧屏障、不确认最终 pair，并显式请求续帧，实际几何到位后才提交。渲染帧在取得 `renderTransactionMutex` 后、进入 Configure/ULW 前必须复核直移 revision，避免旧快照在直移后把窗口拉回。
 - `SetCapture` 转移旧 capture 与 `ReleaseCapture` 都可能同步重入 `WM_CAPTURECHANGED`。PageControl Down 必须先在锁外完成旧 capture 清退，再在短锁内复核并建立新 gesture/tracker；不可把捕获简单挪到新 tracker 已建立之后，否则旧 Cancel 会回滚同 pair 新状态。`WM_CANCELMODE` 必须先在 `renderTransactionMutex` 内清 pointer/drag/touch 状态，释放该锁后再调用 `ReleaseCapture`；Window Service 撤销必须覆盖四个 PageControl HWND。对 `SetWindowPos`、同步 `SendMessage` 等其他可重入调用，应按实际重入消息审查其是否会再次取得调用点仍持有的非递归锁，不能用笼统的“线程安全”判断代替锁图。
 - 透明 presentation margin 与共享圆角背景之外的像素必须继续返回 `HTTRANSPARENT`。PPT 的“非按钮背景可拖动”只覆盖实际背景 shape，不等于整个矩形 HWND 都可接收输入。
 
@@ -108,8 +109,8 @@ Win32 window message
 - 窗口创建链必须按 `ShouldPreconfigureNoRedirectionBitmap -> WindowController 独立窗口线程 -> CreateWindowExW -> DComp ConfigureWindow` 检查；不能只看 presenter 初始化阶段。
 - `WS_EX_NOREDIRECTIONBITMAP` 是 DComp 的创建期窗口契约。创建后缺失时记录并回退，不用 `SetWindowLongPtr` 补设。
 - 修改窗口线程、创建样式或 `.vcxproj` 时必须比较 Debug/Release，并验证初始化事件、`GWLP_USERDATA` 路由和关闭等待都能完成。
-- 首发自动候选顺序为 DirectComposition、ULW；两种 DWM 透明模式禁用，强制请求也须拒绝。厂商、架构或 OS 标签本身不能改变顺序。
-- Windows 7 SP1 + 仅 KB2670838 的项目实测支持 `DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL`；保持 FLIP 交换链，不因公开文档描述差异自行回退到 bitblt。硬件 FL11.0 有/无及 WARP 的实际呈现须分别验证。
+- 自动候选：Win8+ 为 DirectComposition、ULW；Win7 为 DirectComposition、Win7Dwm、ULW（2026-11-21 阶段 A2）。Win7Dwm（自动或手选）只在 Win7 SP1、桌面合成及透明着色均启用时进入第一版 DWM；整窗扩展玻璃模式禁用。
+- Windows 7 SP1 + 仅 KB2670838 的项目实测支持 `DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL`；Win7Dwm 提供 FLIP 和单缓冲 SEQUENTIAL 供实机对照，回退按实际创建结果记录。硬件 FL11.0 有/无及 WARP 的实际呈现须分别验证。
 - 每次新模式尝试前清理上一模式的 presenter、renderer 和 swapchain 状态。
 - GPU 路径保留真透明 alpha；仅 ULW CPU 输出副本叠加 `1/255` alpha 命中测试底层。
 - presenter 初始化成功只证明 API/资源链可用，不证明桌面合成后的可见 alpha 正确；新增适配器或呈现路径时必须在真实桌面背景上验证透明结果。

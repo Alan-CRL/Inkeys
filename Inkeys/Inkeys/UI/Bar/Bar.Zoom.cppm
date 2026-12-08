@@ -1,15 +1,22 @@
-module;
+﻿module;
 
 #include "../../../IdtMain.h"
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <algorithm>
+#include <cmath>
 
 export module Inkeys.UI.Bar:Zoom;
 
 import :Main;
-import :Atomic;
 
 import Inkeys.Other.Config;
 import Inkeys.Display;
 import Inkeys.UI.PageControl;
+import Inkeys.UI.StartupPlacement;
+
+using namespace Inkeys::UI::UI3;
 
 namespace
 {
@@ -33,14 +40,14 @@ namespace
 		return clamp(floor(configZoom * 100.0) / 100.0, BarConfigZoomMin, BarConfigZoomMax);
 	}
 
-	shared_ptr<BarUiSuperellipseClass> GetMainButton(BarUISetClass& barUISet)
+	shared_ptr<UiSuperellipseClass> GetMainButton(BarUISetClass& barUISet)
 	{
 		auto it = barUISet.superellipseMap.find(BarUISetSuperellipseEnum::MainButton);
 		if (it == barUISet.superellipseMap.end()) return nullptr;
 		return it->second;
 	}
 
-	shared_ptr<BarUiShapeClass> GetMainBar(BarUISetClass& barUISet)
+	shared_ptr<UiShapeClass> GetMainBar(BarUISetClass& barUISet)
 	{
 		auto it = barUISet.shapeMap.find(BarUISetShapeEnum::MainBar);
 		if (it == barUISet.shapeMap.end()) return nullptr;
@@ -73,7 +80,7 @@ namespace
 		barUISet.barStyle.zoom = barUISet.barStyle.uiBaseZoom.load() * barUISet.barStyle.configZoom.load();
 	}
 
-	void SetMainButtonPosition(BarUiSuperellipseClass& mainButton, double x, double y)
+	void SetMainButtonPosition(UiSuperellipseClass& mainButton, double x, double y)
 	{
 		mainButton.x.SetDirect(x);
 		mainButton.y.SetDirect(y);
@@ -146,7 +153,7 @@ namespace
 
 		ClampMainButtonToScreen(barUISet);
 		barUISet.barState.PositionUpdate(newZoom);
-		BarAtomic::renderOnceFlag = true;
+		barUISet.frameSignals.renderOnceFlag = true;
 		barUISet.UpdateRendering();
 	}
 }
@@ -163,11 +170,13 @@ export namespace Inkeys::UI::Bar::Zoom
 		const auto* monitor = snapshot ? snapshot->Primary() : nullptr;
 		const auto scaleBaseMode = static_cast<Inkeys::Display::UiScaleBaseMode>(
 			Inkeys::config.UI.Bar.UseTaskbarHeightAsScaleBase.load());
+		const auto& sizeMetrics = ResolveBarSizeMetrics(NormalizeBarSizeMode(
+			barUISet.barStyle.appliedSizeMode.load(std::memory_order_acquire)));
 		barUISet.barStyle.uiBaseZoom = monitor
 			? Inkeys::Display::ResolveUiScaleBase(*snapshot, *monitor,
-				scaleBaseMode)
+				scaleBaseMode, sizeMetrics.barHeight, sizeMetrics.taskbarBasicQuantity)
 			: Inkeys::Display::QueryUiScaleBase(MonitorFromPoint(POINT{}, MONITOR_DEFAULTTOPRIMARY),
-				scaleBaseMode);
+				scaleBaseMode, sizeMetrics.barHeight, sizeMetrics.taskbarBasicQuantity);
 		barUISet.barStyle.configZoom = configZoom;
 		RefreshZoom(barUISet);
 		barUISet.barStyle.initialZoomFitPending = true;
@@ -177,7 +186,7 @@ export namespace Inkeys::UI::Bar::Zoom
 	{
 		if (!barUISet.barStyle.initialZoomFitPending.exchange(false)) return;
 		// 角落只显示 80 DIP 按钮，不能按尚未展开的整栏缩小启动轮廓。
-		if (barUISet.startupPlacement != Inkeys::UI::StartupPlacement::CenteredBottomBar) return;
+		if (Inkeys::UI::StartupPlacementIsFolded(barUISet.startupPlacement)) return;
 
 		auto mainButton = GetMainButton(barUISet);
 		auto mainBar = GetMainBar(barUISet);
@@ -191,7 +200,7 @@ export namespace Inkeys::UI::Bar::Zoom
 		if (ClampMainButtonToScreen(barUISet))
 		{
 			barUISet.barState.PositionUpdate(currentZoom);
-			BarAtomic::renderOnceFlag = true;
+			barUISet.frameSignals.renderOnceFlag = true;
 		}
 
 		if (abs(barUISet.barStyle.configZoom.load() - 1.0) > 0.000001) return;
@@ -221,8 +230,8 @@ export namespace Inkeys::UI::Bar
 {
 	void RefreshScaleBase()
 	{
-		barUISet.PublishDisplaySnapshot(Inkeys::Display::GetSnapshot());
-		barUISet.UpdateRendering(false);
+		DesktopBarInstance().PublishDisplaySnapshot(Inkeys::Display::GetSnapshot());
+		DesktopBarInstance().UpdateRendering(false);
 		Inkeys::UI::PageControl::NotifyLayoutChanged();
 	}
 
@@ -231,7 +240,7 @@ export namespace Inkeys::UI::Bar
 		configZoom = RoundConfigZoom(configZoom);
 
 		Inkeys::config.UI.Bar.Zoom2 = configZoom;
-		ApplyConfigZoom(barUISet, configZoom, true);
+		ApplyConfigZoom(DesktopBarInstance(), configZoom, true);
 		Inkeys::UI::PageControl::NotifyLayoutChanged();
 	}
 }

@@ -1,11 +1,14 @@
-module;
+﻿module;
 
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
 
 #include <windows.h>
+#include <d2d1_1.h>
+#include <memory>
 #include "../../Business/PptSessionToken.h"
+#include "../Ppt/Ppt.Recovery.h"
 
 #include <algorithm>
 #include <array>
@@ -14,14 +17,19 @@ module;
 #include <cstdint>
 #include <functional>
 #include <string_view>
+#include <string>
 
 export module Inkeys.UI.PageControl;
 
 import Inkeys.UI.RenderPipeline;
+import Inkeys.UI.Whiteboard;
 import Inkeys.UI.Bar.Metrics;
+
+using namespace Inkeys::UI::UI3;
 
 export namespace Inkeys::UI::PageControl
 {
+	void RegisterNativeTouchInput(std::size_t index,HWND hwnd);
 	enum class Surface : std::uint8_t
 	{
 		BottomLeft,
@@ -275,18 +283,16 @@ export namespace Inkeys::UI::PageControl
 		return vertical ? (next ? 180.0 : 0.0) : (next ? 90.0 : -90.0);
 	}
 
-	inline constexpr double PptCompactLongSideDip = BarPptCompactLongSideDip;
-	inline constexpr double PptCompactShortSideDip = BarPptCompactShortSideDip;
 	inline constexpr double PptControlLongSideDip = BarPptPaginationLongSideDip;
 	inline constexpr double PptControlShortSideDip = BarPptPaginationShortSideDip;
 	inline constexpr double PptDragHandleSlotDip = BarPaginationDragHandleSlotDip;
-	inline constexpr double PptArrowButtonSideDip = BarPptCompactPaginationEnabled ? BarButtonOneSideDip : BarButtonTwoSideDip;
-	inline constexpr double PptPageButtonLongSideDip = BarButtonTwoSideDip;
-	inline constexpr double PageControlGapDip = BarButtonGapDip;
+	inline constexpr double PptArrowButtonSideDip = ButtonTwoSideDip;
+	inline constexpr double PptPageButtonLongSideDip = ButtonTwoSideDip;
+	inline constexpr double PageControlGapDip = ButtonGapDip;
 	inline constexpr double WhiteboardWidthDip = BarWhiteboardPaginationWidthDip;
 	inline constexpr double WhiteboardLeftWidthDip = BarWhiteboardPaginationLeftWidthDip;
 	inline constexpr double WhiteboardHeightDip = BarWhiteboardPaginationHeightDip;
-	inline constexpr double WhiteboardButtonSideDip = BarButtonTwoSideDip;
+	inline constexpr double WhiteboardButtonSideDip = ButtonTwoSideDip;
 
 	enum class PptWidgetRole : std::uint8_t
 	{
@@ -368,52 +374,26 @@ export namespace Inkeys::UI::PageControl
 		bool secondaryTextNormal = false;
 	};
 
+	// 命中合同与 Scene 的单行列表布局同源；小尺寸箭头为 1×1、不显示文字，页码为 2×1（竖向 1×2）。
 	[[nodiscard]] inline std::array<PptWidgetContract, 4>
-		ResolvePptWidgetContracts(Surface surface) noexcept
+		ResolvePptWidgetContracts(Surface surface, bool compact = false) noexcept
 	{
 		const bool vertical = surface == Surface::MiddleLeft
 			|| surface == Surface::MiddleRight;
 		const bool right = surface == Surface::BottomRight;
-		DipRect drag{};
-		DipRect previous{};
-		DipRect page{};
-		DipRect next{};
-		if (!BarPptCompactPaginationEnabled)
-		{
-			const auto geometry=Inkeys::UI::Bar::ResolveBarPptStandardPaginationGeometry(vertical,right);
-			const auto rect=[](const auto& r){return DipRect{r.left,r.top,r.right,r.bottom};};
-			drag=rect(geometry.drag);previous=rect(geometry.previous);page=rect(geometry.page);next=rect(geometry.next);
-		}
-		else if (vertical)
-		{
-			drag = { 5.0, 5.0, 37.5, 15.0 };
-			previous = { 5.0, 15.0, 37.5, 47.5 };
-			page = { 5.0, 52.5, 37.5, 122.5 };
-			next = { 5.0, 127.5, 37.5, 160.0 };
-		}
-		else if (right)
-		{
-			previous = { 5.0, 5.0, 37.5, 37.5 };
-			page = { 42.5, 5.0, 112.5, 37.5 };
-			next = { 117.5, 5.0, 150.0, 37.5 };
-			drag = { 150.0, 5.0, 160.0, 37.5 };
-		}
-		else
-		{
-			drag = { 5.0, 5.0, 15.0, 37.5 };
-			previous = { 15.0, 5.0, 47.5, 37.5 };
-			page = { 52.5, 5.0, 122.5, 37.5 };
-			next = { 127.5, 5.0, 160.0, 37.5 };
-		}
+		const auto geometry=Inkeys::UI::Bar::ResolveBarPptStandardPaginationGeometry(vertical,right,
+			compact?BarSizeMode::Compact:BarSizeMode::Large);
+		const auto rect=[](const auto& r){return DipRect{r.left,r.top,r.right,r.bottom};};
+		const DipRect drag=rect(geometry.drag),previous=rect(geometry.previous),page=rect(geometry.page),next=rect(geometry.next);
 		return {
 			PptWidgetContract{ PptWidgetRole::DragHandle, drag,
 				false, false, true, false, false, false, false, false },
 			PptWidgetContract{ PptWidgetRole::Previous, previous,
-				!BarPptCompactPaginationEnabled, true, false, false, true, true, false, false },
+				!compact, true, false, false, true, true, false, false },
 			PptWidgetContract{ PptWidgetRole::Page, page,
 				true, true, true, true, true, true, true, true },
 			PptWidgetContract{ PptWidgetRole::Next, next,
-				!BarPptCompactPaginationEnabled, true, false, false, true, true, false, false },
+				!compact, true, false, false, true, true, false, false },
 		};
 	}
 
@@ -574,21 +554,175 @@ export namespace Inkeys::UI::PageControl
 		return result;
 	}
 
+	enum class PptNavigationDirection : std::uint8_t { None, Previous, Next };
+	struct PptNavigationWaiting
+	{
+		std::uint64_t session = 0;
+		std::uint64_t epoch = 0;
+		PptNavigationDirection direction = PptNavigationDirection::None;
+		bool waiting = false;
+	};
+	struct PptNavigationWaitingState
+	{
+		PptNavigationWaiting current;
+		std::uint64_t activeSession = 0;
+		std::uint64_t completedEpoch = 0;
+
+		void BeginSession(std::uint64_t session) noexcept
+		{
+			if (!session || activeSession == session) return;
+			current = {};
+			activeSession = session;
+			completedEpoch = 0;
+		}
+		bool Publish(std::uint64_t session, std::uint64_t epoch,
+			PptNavigationDirection direction) noexcept
+		{
+			if (!session || session != activeSession || !epoch || epoch <= completedEpoch
+				|| direction == PptNavigationDirection::None) return false;
+			if (current.waiting && epoch <= current.epoch) return false;
+			current = { session, epoch, direction, true };
+			return true;
+		}
+		bool Complete(std::uint64_t session, std::uint64_t epoch) noexcept
+		{
+			if (!session || session != activeSession || !epoch) return false;
+			// 完成可能先于锁外发布；即使尚无标记，也记住终态，拒绝迟到 Publish。
+			completedEpoch = (std::max)(completedEpoch, epoch);
+			if (!current.waiting || current.epoch != epoch) return false;
+			current = {};
+			return true;
+		}
+		bool Clear(std::uint64_t session = 0) noexcept
+		{
+			if (session && activeSession != session) return false;
+			const bool changed = current.waiting;
+			current = {};
+			// 退出时退休整场；没有现存标记的在途发布也不能重新建立等待。
+			activeSession = 0;
+			completedEpoch = 0;
+			return changed;
+		}
+	};
+
 	struct PptState
 	{
 		std::uint64_t publicationRevision = 0;
 		std::uint64_t targetRevision = 0;
 		std::uint64_t pageAckEpoch = 0;
+		PptRecovery::State recovery;
 		// 白板期间放映控件不可见，但场次仍存活；菜单可用性不能由可见位推断。
 		bool presentationActive = false;
 		bool presentationVisible = false;
+		bool whiteboardCovered = false;
+		// 仅表示已观测到页面仍在准备；不授权输入，也不等同最终UI/Draw3回执。
+		bool pagePreparing = false;
+		// 只供数字文本显示；业务命令、target和ACK始终使用原currentPage/totalPage。
+		bool numericPageOverride = false;
+		int displayedCurrentPage = -1, displayedTotalPage = -1;
 		bool longPressEnabled = false;
+		// 闲置淡化时长（秒），0 表示关闭；来自 PPTHelper.IdleFadeSeconds 的发布快照。
+		int idleFadeSeconds = 0;
+		bool idleFadeBottomPair = true, idleFadeMiddlePair = true, idleFadeMainBar = false;
 		int currentPage = -1;
 		int totalPage = -1;
+		PptNavigationWaiting navigationWaiting;
 		PptLayoutState layout;
 		// 帧内派生的 UI 全局尺度；不属于用户位置/控件倍率，不参与持久化。
 		float uiScale = 0.0F;
+		// 主栏已落地的小尺寸档位：翻页控件外框短边 42.5，箭头 1×1、页码 2×1。
+		bool compactSize = false;
 	};
+
+	// 闲置背景/内容在渲染通道分别取上限，显隐透明度与命中始终独立。
+	inline constexpr double PptIdleFadeOutSeconds = 0.5;
+	inline constexpr double PptIdleFadeInSeconds = 0.15;
+	inline constexpr int PptIdleFadeMaximumSeconds = 3600;
+	// 控件发起翻页后，该时长内的页码变化视为控件自身结果，不触发外部翻页淡化。
+	inline constexpr std::chrono::milliseconds PptControlNavigationGrace{ 3000 };
+
+	struct PptIdleFadeInput
+	{
+		int timeoutSeconds = 0;
+		bool eligible = false;
+		bool engaged = false;
+		bool externalTurn = false;
+		std::chrono::steady_clock::time_point activity{};
+		std::chrono::steady_clock::time_point now{};
+	};
+
+	struct PptIdleFadeDecision
+	{
+		bool dimmed = false;
+		std::chrono::steady_clock::time_point wake = std::chrono::steady_clock::time_point::max();
+	};
+
+	[[nodiscard]] constexpr PptIdleFadeDecision ResolvePptIdleFade(
+		const PptIdleFadeInput& input) noexcept
+	{
+		if (!input.eligible || input.timeoutSeconds <= 0 || input.engaged) return {};
+		if (input.externalTurn) return { true };
+		const auto deadline = input.activity + std::chrono::seconds(
+			(std::min)(input.timeoutSeconds, PptIdleFadeMaximumSeconds));
+		if (input.now >= deadline) return { true };
+		return { false, deadline };
+	}
+
+	struct PptIdleFadeSnapshot
+	{
+		std::uint64_t session = 0;
+		int timeoutSeconds = 0;
+		bool visible = false, mainBar = false;
+		bool operator==(const PptIdleFadeSnapshot&) const = default;
+	};
+	[[nodiscard]] PptIdleFadeSnapshot ReadPptIdleFadeSnapshot() noexcept;
+
+	// 主栏由渲染 owner 记生命周期/保护边沿；输入只发布活动时间，外部翻页不参与。
+	struct PptMainIdleFadeState
+	{
+		std::uint64_t session = 0;
+		bool eligible = false, protectedLastFrame = false;
+		std::chrono::steady_clock::time_point resetAt{};
+		[[nodiscard]] PptIdleFadeDecision Update(const PptIdleFadeSnapshot& snapshot,
+			bool sceneEligible, bool engaged, bool panelOpen,
+			std::chrono::steady_clock::time_point activity,
+			std::chrono::steady_clock::time_point now) noexcept
+		{
+			const bool next = sceneEligible && snapshot.visible && snapshot.mainBar
+				&& snapshot.session != 0 && snapshot.timeoutSeconds > 0;
+			const bool protectedNow = engaged || panelOpen;
+			if (!next || !eligible || session != snapshot.session
+				|| (protectedLastFrame && !protectedNow)) resetAt = now;
+			session = snapshot.session; eligible = next; protectedLastFrame = protectedNow;
+			return ResolvePptIdleFade({snapshot.timeoutSeconds, next, protectedNow, false,
+				(std::max)(resetAt, activity), now});
+		}
+	};
+
+	[[nodiscard]] constexpr bool IsPptExternalPageTurn(
+		std::uint64_t previousSession, int previousPage,
+		std::uint64_t session, int page, bool controlNavigationRecent) noexcept
+	{
+		return session != 0 && session == previousSession
+			&& previousPage >= 0 && page >= 0 && page != previousPage
+			&& !controlNavigationRecent;
+	}
+
+	[[nodiscard]] inline bool IsPptPagePreparing(const PptState& state) noexcept
+	{
+		return state.pagePreparing && state.presentationActive && state.presentationVisible
+			&& state.layout.session != 0
+			&& (state.recovery.kind == PptRecovery::Kind::None || state.recovery.kind == PptRecovery::Kind::Recovering);
+	}
+
+	[[nodiscard]] inline bool IsPptNavigationWaiting(
+		const PptState& state, bool next) noexcept
+	{
+		const auto& waiting = state.navigationWaiting;
+		return waiting.waiting && waiting.epoch != 0 && waiting.session == state.layout.session
+			&& waiting.direction == (next ? PptNavigationDirection::Next
+				: PptNavigationDirection::Previous);
+	}
 
 	[[nodiscard]] inline bool IsPptDragFrameOwned(
 		const PptDragCommitTracker& tracker, const PptState& frame,
@@ -670,6 +804,7 @@ export namespace Inkeys::UI::PageControl
 		bool acknowledged = false;
 		std::uint8_t presentedPpt = 0;
 		std::uint8_t pendingPptPresentation = 0;
+		PptRecovery::State recovery;
 
 		void BeginSurface(std::uint8_t mask) noexcept
 		{
@@ -687,7 +822,7 @@ export namespace Inkeys::UI::PageControl
 		{
 			if (session != state.layout.session || target != state.targetRevision
 				|| current != state.currentPage || total != state.totalPage
-				|| pageAckEpoch != state.pageAckEpoch)
+				|| pageAckEpoch != state.pageAckEpoch || recovery != state.recovery)
 			{
 				const auto visible = presentedPpt;
 				const auto pending = pendingPptPresentation;
@@ -695,6 +830,7 @@ export namespace Inkeys::UI::PageControl
 					state.currentPage, state.totalPage, state.pageAckEpoch };
 				presentedPpt = visible;
 				pendingPptPresentation = pending;
+				recovery = state.recovery;
 			}
 			// 隐藏目标不是 HWND 已隐藏；淡出旧数字或未完成的呈现仍须交接。
 			const auto requiredMask = static_cast<std::uint8_t>(visibleMask
@@ -707,7 +843,8 @@ export namespace Inkeys::UI::PageControl
 		{
 			if (session != state.layout.session || target != state.targetRevision
 				|| current != state.currentPage || total != state.totalPage
-				|| pageAckEpoch != state.pageAckEpoch) return false;
+				|| pageAckEpoch != state.pageAckEpoch || recovery != state.recovery
+				|| state.recovery.kind != PptRecovery::Kind::None || state.recovery.revision != 0) return false;
 			committed |= mask;
 			if (acknowledged || session == 0 || target == 0
 				|| current == 0 || current < -1 || total <= 0 ||
@@ -740,6 +877,41 @@ export namespace Inkeys::UI::PageControl
 		int menu = 0;
 	};
 
+
+	// 同一页的主题回执保留当前菜单；换页、事务锁定或代次替换会退休旧的菜单身份。
+	[[nodiscard]] inline WhiteboardState ResolveHostedPageSnapshot(const WhiteboardState& previous,
+		const Whiteboard::PageState& page, std::uint32_t rgb, int pattern, bool unsaved,
+		std::uint64_t generation) noexcept
+	{
+		WhiteboardState next;
+		next.active = next.expandedLayoutTarget = true;
+		next.currentPage = page.currentPage;
+		next.totalPage = page.totalPage;
+		next.previousEnabled = page.previousEnabled;
+		next.pageEnabled = page.pageEnabled;
+		next.nextEnabled = page.nextEnabled;
+		next.previousInteractive = page.previousInteractive;
+		next.pageInteractive = page.pageInteractive;
+		next.nextInteractive = page.nextInteractive;
+		next.nextIsAdd = page.nextIsAdd;
+		next.switching = page.switching;
+		next.generation = generation;
+		next.backgroundRgb = rgb;
+		next.pattern = pattern;
+		next.unsaved = unsaved;
+		if (!page.switching && previous.currentPage == page.currentPage && previous.generation == generation)
+			next.menu = previous.menu;
+		return next;
+	}
+	[[nodiscard]] constexpr int ResolveHostedPageMenu(unsigned side, std::uint32_t id, int current) noexcept
+	{
+		if (side != 0) return current;
+		if (id == 5) return current ? 0 : 1;
+		if (id == 8 && current) return current == 2 ? 1 : 2;
+		if (id == 6 || id == 7) return 0;
+		return current;
+	}
+
 	[[nodiscard]] inline bool ArePptStatesEquivalent(
 		const PptState& left, const PptState& right) noexcept
 	{
@@ -750,14 +922,28 @@ export namespace Inkeys::UI::PageControl
 			};
 		return left.targetRevision == right.targetRevision
 			&& left.pageAckEpoch == right.pageAckEpoch
+			&& left.recovery == right.recovery
 			&& left.layout.session == right.layout.session
 			&& left.layout.epoch == right.layout.epoch
 			&& left.layout.pairVersions == right.layout.pairVersions
 			&& left.presentationActive == right.presentationActive
 			&& left.presentationVisible == right.presentationVisible
+			&& left.whiteboardCovered == right.whiteboardCovered
+			&& left.pagePreparing == right.pagePreparing
+			&& left.numericPageOverride == right.numericPageOverride
+			&& left.displayedCurrentPage == right.displayedCurrentPage
+			&& left.displayedTotalPage == right.displayedTotalPage
 			&& left.longPressEnabled == right.longPressEnabled
+			&& left.idleFadeSeconds == right.idleFadeSeconds
+			&& left.idleFadeBottomPair == right.idleFadeBottomPair
+			&& left.idleFadeMiddlePair == right.idleFadeMiddlePair
+			&& left.idleFadeMainBar == right.idleFadeMainBar
 			&& left.currentPage == right.currentPage
 			&& left.totalPage == right.totalPage
+			&& left.navigationWaiting.session == right.navigationWaiting.session
+			&& left.navigationWaiting.epoch == right.navigationWaiting.epoch
+			&& left.navigationWaiting.direction == right.navigationWaiting.direction
+			&& left.navigationWaiting.waiting == right.navigationWaiting.waiting
 			&& SameFloat(left.layout.bottomPairWidth,
 				right.layout.bottomPairWidth)
 			&& SameFloat(left.layout.bottomPairHeight,
@@ -803,14 +989,55 @@ export namespace Inkeys::UI::PageControl
 		std::function<void()> endShow;
 		std::function<void(std::size_t, PptLayoutState)> commitPosition;
 		std::function<void(std::uint64_t, std::uint64_t, int, int, std::uint64_t)> pagePresented;
+		std::function<void(PptRecovery::State)> retryCanvas;
 	};
 
 	struct WhiteboardCallbacks
 	{
 		std::function<void()> previousPage;
 		std::function<void()> nextPage;
-		std::function<void()> closeWhiteboard;
 		std::function<void(std::uint32_t, int, std::uint64_t, int)> changeTheme;
+	};
+
+
+	// 两个分页场景与命中候选归各自白板宿主所有，只在 Draw3 绘制线程推进。
+	class WhiteboardPages
+	{
+	public:
+		using Time = std::chrono::steady_clock::time_point;
+		WhiteboardPages();
+		~WhiteboardPages();
+		void Update(int currentPage, int totalPage, bool switching, std::uint32_t rgb,
+			int pattern, bool unsaved, std::uint64_t generation);
+		void SetWake(std::function<void()> wake);
+		RECT Prepare(unsigned side, RECT body, float scale, BarSizeMode sizeMode, Time now, POINT clientOrigin = {}, bool settleAnimations = false);
+		HRESULT Draw(unsigned side, ID2D1DeviceContext*, std::uint64_t deviceGeneration, Time now, bool settleAnimations = false);
+		void DrawEnded(unsigned side, HRESULT result);
+		RECT VisitLabelsForTest(unsigned side, const std::function<void(const std::wstring&, RECT)>&) const;
+		void Accept(unsigned side);
+		void Discard(unsigned side);
+		bool HitTest(unsigned side, POINT screen) const;
+		std::function<bool(POINT)> NavigationHit(unsigned side) const;
+		bool ButtonPoint(unsigned side, unsigned id, POINT& screen) const;
+		void PointerDown(unsigned side, POINT screen);
+		void PointerMove(unsigned side, POINT screen);
+		void PointerUp(unsigned side, POINT screen, const WhiteboardCallbacks&, std::uint64_t generation, int currentPage);
+		void PointerCancel(unsigned side);
+		void PointerLeave(unsigned side);
+		void Withdraw(unsigned side);
+		[[nodiscard]] std::uint64_t AcceptedGeneration(unsigned side) const;
+		void DismissMenu();
+		void ReleaseDeviceResources();
+		[[nodiscard]] Time NextDue(unsigned side, Time now, bool settleAnimations = false) const;
+		// 相对已受理画面的待重画范围（表面局部，与 Prepare 返回的块左上角对齐）。
+		[[nodiscard]] RECT PendingDamage(unsigned side) const;
+		[[nodiscard]] std::uint64_t Revision() const;
+		[[nodiscard]] const WhiteboardState& State() const;
+		void Invoke(unsigned side, std::uint32_t button, const WhiteboardCallbacks&);
+		void Invoke(unsigned side, std::uint32_t button, const WhiteboardCallbacks&, std::uint64_t generation, int currentPage);
+	private:
+		struct Impl;
+		std::unique_ptr<Impl> impl_;
 	};
 
 	struct ResolvedSurfaceLayout
@@ -924,6 +1151,17 @@ export namespace Inkeys::UI::PageControl
 	{
 		return debugEnabled && (businessDamagePending || forceFullReplacement)
 			&& !finalFramePending;
+	}
+
+
+	// 原生四窗随放映保活和显隐；独立白板覆盖期间四窗全部退场。
+	[[nodiscard]] constexpr WorkspaceMode ResolvePptWindowMode(Surface surface, const PptState& ppt) noexcept
+	{
+		if (ppt.whiteboardCovered) return WorkspaceMode::Hidden;
+		const bool bottom = surface == Surface::BottomLeft || surface == Surface::BottomRight;
+		return (bottom ? ppt.presentationActive && ppt.layout.showBottomPair
+			: ppt.presentationVisible && ppt.layout.showMiddlePair)
+			? WorkspaceMode::PptCompact : WorkspaceMode::Hidden;
 	}
 
 	[[nodiscard]] inline WorkspaceMode ResolveWorkspaceMode(
@@ -1079,7 +1317,7 @@ export namespace Inkeys::UI::PageControl
 	[[nodiscard]] inline LONG ResolvePageControlVisibleBottomOffsetPixels(double heightDip, float scale) noexcept
 	{
 		// 公共背景的描边以轮廓线为中心；布局锚定可见外沿，不能按透明 HWND 包络留边。
-		return static_cast<LONG>(std::ceil((heightDip + BarButtonFrameThicknessDip / 2.0) * scale));
+		return static_cast<LONG>(std::ceil((heightDip + ButtonFrameThicknessDip / 2.0) * scale));
 	}
 
 	[[nodiscard]] inline ResolvedSurfaceLayout ResolveSurfaceLayout(
@@ -1095,14 +1333,17 @@ export namespace Inkeys::UI::PageControl
 			|| surface == Surface::MiddleLeft;
 		// 所有分页 UI 共用主栏全局尺度；白板只隔离 PPT 的局部倍率与位置。
 		float scale = ResolvePptUiScale(dpiScale, ppt.uiScale);
-		double widthDip = result.vertical
-			? PptControlShortSideDip : PptControlLongSideDip;
-		double heightDip = result.vertical
-			? PptControlLongSideDip : PptControlShortSideDip;
+		const auto sizeMode = ppt.compactSize ? BarSizeMode::Compact : BarSizeMode::Large;
+		const double longSide = ::BarPptPaginationLongSide(sizeMode);
+		const double shortSide = ::BarPptPaginationShortSide(sizeMode);
+		double widthDip = result.vertical ? shortSide : longSide;
+		double heightDip = result.vertical ? longSide : shortSide;
 		if (result.mode == WorkspaceMode::WhiteboardExpanded)
 		{
-			widthDip = surface == Surface::BottomLeft ? WhiteboardLeftWidthDip : WhiteboardWidthDip;
-			heightDip = WhiteboardHeightDip;
+			widthDip = surface == Surface::BottomLeft
+				? ::BarWhiteboardPaginationLeftWidth(sizeMode)
+				: ::BarWhiteboardPaginationWidth(sizeMode);
+			heightDip = ::BarWhiteboardPaginationHeight(sizeMode);
 		}
 		else if (result.vertical)
 			scale *= NormalizeRuntimeControlScale(ppt.layout.middlePairScale);
@@ -1163,8 +1404,11 @@ export namespace Inkeys::UI::PageControl
 
 	[[nodiscard]] inline PptLayoutState ClampPageControlLayout(
 		Surface moved, const RECT& monitor, float dpiScale,
-		PptLayoutState layout, float uiScale = 0.0F) noexcept
+		PptLayoutState layout, float uiScale = 0.0F, bool compact = false) noexcept
 	{
+		const auto sizeMode = compact ? BarSizeMode::Compact : BarSizeMode::Large;
+		const double longSide = ::BarPptPaginationLongSide(sizeMode);
+		const double shortSide = ::BarPptPaginationShortSide(sizeMode);
 		const float width = static_cast<float>((std::max)(1L,
 			monitor.right - monitor.left));
 		const float height = static_cast<float>((std::max)(1L,
@@ -1175,8 +1419,8 @@ export namespace Inkeys::UI::PageControl
 		{
 			const float scale = ResolvePptUiScale(dpiScale, uiScale)
 				* NormalizeRuntimeControlScale(layout.bottomPairScale);
-			const double controlWidth = PptControlLongSideDip;
-			const double controlHeight = PptControlShortSideDip;
+			const double controlWidth = longSide;
+			const double controlHeight = shortSide;
 			layout.bottomPairWidth = (std::clamp)(layout.bottomPairWidth,
 				0.0F, (std::max)(0.0F, width / 2.0F
 					- static_cast<float>((controlWidth + PageControlGapDip) * scale)));
@@ -1192,11 +1436,11 @@ export namespace Inkeys::UI::PageControl
 				* NormalizeRuntimeControlScale(layout.middlePairScale);
 			layout.middlePairWidth = (std::clamp)(layout.middlePairWidth,
 				0.0F, (std::max)(0.0F, width / 2.0F
-					- static_cast<float>((PptControlShortSideDip
+					- static_cast<float>((shortSide
 						+ PageControlGapDip) * scale)));
 			const float verticalLimit = (std::max)(0.0F,
 				height / 2.0F - static_cast<float>(
-					(PptControlLongSideDip / 2.0
+					(longSide / 2.0
 						+ PageControlGapDip) * scale));
 			layout.middlePairHeight = (std::clamp)(layout.middlePairHeight,
 				-verticalLimit, verticalLimit);
@@ -1253,7 +1497,7 @@ export namespace Inkeys::UI::PageControl
 			currentCandidate.middlePairWidth = candidate.middlePairWidth;
 			currentCandidate.middlePairHeight = candidate.middlePairHeight;
 		}
-		const auto clamped = ClampPageControlLayout(moved, monitor, dpiScale, currentCandidate, ppt.uiScale);
+		const auto clamped = ClampPageControlLayout(moved, monitor, dpiScale, currentCandidate, ppt.uiScale, ppt.compactSize);
 		result.clamped = bottom
 			? candidate.bottomPairWidth != clamped.bottomPairWidth
 				|| candidate.bottomPairHeight != clamped.bottomPairHeight
@@ -1336,7 +1580,7 @@ export namespace Inkeys::UI::PageControl
 					* normalizedDpi),
 				// 底部可见高度包含半个共享描边，并为其向外取整预留至多一像素。
 				bottom ? (std::max)(0.0F, height - static_cast<float>(ResolvePageControlBottomInsetPixels(dpiScale)) - 1.0F)
-					/ static_cast<float>((controlHeight + PageControlGapDip + BarButtonFrameThicknessDip / 2.0) * normalizedDpi)
+					/ static_cast<float>((controlHeight + PageControlGapDip + ButtonFrameThicknessDip / 2.0) * normalizedDpi)
 					: height / static_cast<float>((controlHeight + PageControlGapDip * 2.0) * normalizedDpi));
 			const float resourceMaximum = static_cast<float>((std::max)(1U, bitmapLimit) - 1U)
 				/ static_cast<float>((std::max)(controlWidth, controlHeight)
@@ -1349,16 +1593,17 @@ export namespace Inkeys::UI::PageControl
 			userScale = (std::min)({ std::clamp(NormalizeScale(userScale), 0.5F, 3.0F),
 				maximum, screenMaximum, resourceMaximum });
 		};
-		FitScale(bottomVisible, true, PptControlLongSideDip,
-			PptControlShortSideDip, ppt.layout.bottomPairScale);
-		FitScale(middleVisible, false, PptControlShortSideDip,
-			PptControlLongSideDip, ppt.layout.middlePairScale);
+		const auto fitSizeMode = ppt.compactSize ? BarSizeMode::Compact : BarSizeMode::Large;
+		FitScale(bottomVisible, true, ::BarPptPaginationLongSide(fitSizeMode),
+			::BarPptPaginationShortSide(fitSizeMode), ppt.layout.bottomPairScale);
+		FitScale(middleVisible, false, ::BarPptPaginationShortSide(fitSizeMode),
+			::BarPptPaginationLongSide(fitSizeMode), ppt.layout.middlePairScale);
 		if (bottomVisible)
 			ppt.layout = ClampPageControlLayout(Surface::BottomLeft,
-				monitor, dpiScale, ppt.layout, ppt.uiScale);
+				monitor, dpiScale, ppt.layout, ppt.uiScale, ppt.compactSize);
 		if (middleVisible)
 			ppt.layout = ClampPageControlLayout(Surface::MiddleLeft,
-				monitor, dpiScale, ppt.layout, ppt.uiScale);
+				monitor, dpiScale, ppt.layout, ppt.uiScale, ppt.compactSize);
 
 		auto TryNearest = [](float start, float minimum, float maximum,
 			auto&& invalid, float& resolved)
@@ -1391,11 +1636,11 @@ export namespace Inkeys::UI::PageControl
 			for (int attempt = 0; attempt < 24; ++attempt)
 			{
 				ppt.layout = ClampPageControlLayout(Surface::MiddleLeft,
-					monitor, dpiScale, ppt.layout, ppt.uiScale);
+					monitor, dpiScale, ppt.layout, ppt.uiScale, ppt.compactSize);
 				PptLayoutState upper = ppt.layout;
 				upper.middlePairHeight = height;
 				upper = ClampPageControlLayout(Surface::MiddleLeft,
-					monitor, dpiScale, upper, ppt.uiScale);
+					monitor, dpiScale, upper, ppt.uiScale, ppt.compactSize);
 				const float limit = upper.middlePairHeight;
 				float resolved = ppt.layout.middlePairHeight;
 				const bool found = TryNearest(ppt.layout.middlePairHeight,
@@ -1445,9 +1690,7 @@ export namespace Inkeys::UI::PageControl
 	[[nodiscard]] WNDPROC WindowProc() noexcept;
 	void SetPptCallbacks(PptCallbacks callbacks);
 	void FlushPositionCommits();
-	void SetWhiteboardCallbacks(WhiteboardCallbacks callbacks);
 	void PublishPptState(const PptState& state) noexcept;
-	void PublishWhiteboardState(const WhiteboardState& state) noexcept;
 	[[nodiscard]] bool CanAcceptPptWheel(const Business::PptSessionToken& session) noexcept;
 	void ConsumePptWheel(const Business::PptSessionToken& session,
 		std::uint64_t routeGeneration, short delta) noexcept;
@@ -1455,8 +1698,6 @@ export namespace Inkeys::UI::PageControl
 	void DrainLocalWheel() noexcept;
 	void SetDebugEnabled(bool enabled) noexcept;
 	void NotifyLayoutChanged() noexcept;
-	[[nodiscard]] std::uint64_t WhiteboardMenuEpoch() noexcept;
-	bool RequestWhiteboardMenuDismiss(std::uint64_t expectedEpoch = 0, std::uintptr_t expectedForeground = 0) noexcept;
 	void CancelPointerCapture() noexcept;
 	struct OffscreenSnapshot
 	{

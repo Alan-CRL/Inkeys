@@ -1,0 +1,5 @@
+{"file": ".trellis/spec/native-desktop/draw3-integration.md", "reason": "缓存预算、策略代次与淘汰压实"}
+{"file": ".trellis/spec/native-desktop/settings-performance-and-drawing.md", "reason": "性能相关设置的现有写法，存储页参照"}
+{"file": ".trellis/spec/native-desktop/settings-navigation.md", "reason": "新增设置页与导航测试耦合"}
+{"file": ".trellis/spec/native-desktop/configuration-i18n-and-assets.md", "reason": "新配置项与 i18n"}
+{"file": ".trellis/spec/native-desktop/canvas-pan.md", "reason": "驻留余量与平移缓存"}

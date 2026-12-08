@@ -1,8 +1,30 @@
-#pragma once
+﻿#pragma once
 
 #include <array>
 #include <cstddef>
 #include <cstdint>
+
+namespace Inkeys::Drawing::Draw3
+{
+	enum class EraserShape : uint8_t { Circle = 0, Rectangle = 1, Square = 2 };
+	enum class EraserCursorPattern : uint8_t { Grips, Inkeys, Sparkle };
+	enum class EraserCursorTheme : uint8_t { Light, Dark };
+	struct EraserHalfSize { float x = 0.0f, y = 0.0f; };
+	// r 保留等面积圆半径语义，形状仅在笔划层锁存。
+	constexpr EraserHalfSize ResolveEraserHalfSize(EraserShape shape, float r) noexcept
+	{
+		if (shape == EraserShape::Rectangle)
+			return { r * 0.7236012545582677f, r * 1.0854018818374016f };
+		if (shape == EraserShape::Square)
+			return { r * 0.8862269254527580f, r * 0.8862269254527580f };
+		return { r, r };
+	}
+	struct EraserSweepPoint { float x = 0.0f, y = 0.0f; };
+	struct EraserSweepHull { std::array<EraserSweepPoint, 6> vertices{}; std::size_t count = 0; };
+	EraserSweepHull BuildEraserRectSweepHull(EraserShape shape,
+		float x0, float y0, float r0, float x1, float y1, float r1) noexcept;
+	float EraserSweepSignedDistance(const EraserSweepHull& hull, EraserSweepPoint point) noexcept;
+}
 
 namespace Inkeys::Drawing::Draw3::SpeedEraser
 {
@@ -31,7 +53,7 @@ namespace Inkeys::Drawing::Draw3::SpeedEraser
 	};
 	SourceKind ClassifySource(uint32_t actualInputType, bool modernApiAvailable,
 		bool capabilitiesKnown, bool integrated, SourceKind pointerKind = SourceKind::Unknown,
-		bool pointerMatched = false, bool pointerAmbiguous = false) noexcept;
+		bool pointerMatched = false, bool pointerAmbiguous = false, bool pointerUnmapped = false) noexcept;
 
 	struct ManualSurfaceCalibration
 	{
@@ -77,6 +99,9 @@ namespace Inkeys::Drawing::Draw3::SpeedEraser
 		bool automaticPenSupported = true;
 		BaseSize baseSize = BaseSize::Medium;
 		Sensitivity sensitivity = Sensitivity::Medium;
+		EraserShape shape = EraserShape::Circle;
+		EraserCursorPattern cursorPattern = EraserCursorPattern::Grips;
+		EraserCursorTheme cursorTheme = EraserCursorTheme::Light;
 		friend bool operator==(const InputSettings&,const InputSettings&) = default;
 	};
 	AutomaticState GetAutomaticState(const InputSettings& settings) noexcept;
@@ -115,6 +140,9 @@ namespace Inkeys::Drawing::Draw3::SpeedEraser
 		friend bool operator==(const DisplayScale&, const DisplayScale&) = default;
 	};
 
+	// 设置页只读当前绘制输出的实际标尺；不以鼠标/数位板的正常 DIP 模型触发提醒。
+	bool DirectInputUsesDpiFallback(const DisplayScale& display) noexcept;
+
 	// 全部为直径 DIP。固定模式直接消费此属性，不实例化速度控制器。
 	struct EraserSizes
 	{
@@ -134,8 +162,29 @@ namespace Inkeys::Drawing::Draw3::SpeedEraser
 		Missing, Unverified, OutsideMetrics, CanvasPixels,
 		MissingAxis, AxisUnitsMissing, SpanUnitsMissing, UnsupportedLengthUnits,
 		InvalidAxisResolution, InvalidSpanResolution, InvalidAxisRange, InvalidSpanRange,
-		InvalidPositionScale, ConversionNonFinite
+		InvalidPositionScale, ConversionNonFinite, InvalidDigitizerScale
 	};
+	// 接触尺寸取自哪条采集路径（C3d）：决定 rawContactSize 的单位，与换算结果 ContactAreaUnits 分开记录。
+	enum class ContactAreaPath : uint32_t
+	{
+		Unknown,            // 未采集：笔、鼠标或合成快照。
+		PointerFormulaE,    // WM_POINTER：HID 宽高按公式 E 换算；raw 为 HID 逻辑计数（设备原生方向）。
+		PointerRawFallback, // WM_POINTER：设备不报 HID 宽高或读取失败，退回 rcContactRaw；raw 为像素。
+		PointerNotReported, // WM_POINTER：本帧未报告接触面积。
+		RtsPacket,          // RTS：包内报告了宽和/或高；raw 为 RTS 包原值，换算结果或无效原因见 ContactAreaUnits（只报一轴时为 Missing）。
+		RtsNotReported,     // RTS 触摸：本包宽高都未报告。
+	};
+	enum class RawContactUnits : uint8_t { Unknown, HidLogical, Pixels, RtsPacket };
+	constexpr RawContactUnits RawContactUnitsOf(ContactAreaPath path) noexcept
+	{
+		switch (path)
+		{
+		case ContactAreaPath::PointerFormulaE: return RawContactUnits::HidLogical;
+		case ContactAreaPath::PointerRawFallback: return RawContactUnits::Pixels;
+		case ContactAreaPath::RtsPacket: return RawContactUnits::RtsPacket;
+		default: return RawContactUnits::Unknown;
+		}
+	}
 	enum class ContactAreaReason { Disabled, NotScreenTouch, MappingUnknown, Missing, UnitsUnknown,
 		OutsideMetrics, NonFinite, NonPositive, TooSmall, TooLarge, AspectRatio, Outlier, WaitingForMove, Confirming, Ready, Expired,
 		MissingAxis, AxisUnitsMissing, SpanUnitsMissing, UnsupportedLengthUnits, InvalidResolution, InvalidRange, InvalidTransform };
@@ -179,13 +228,16 @@ namespace Inkeys::Drawing::Draw3::SpeedEraser
 	};
 	struct ContactLengthTransform
 	{
-		double spanToAxis = 0, spanToCanvas = 0;
+		double spanToAxis = 0, spanToCanvas = 0; // spanToAxis：位置轴逻辑跨度 ÷ 宽高逻辑跨度（公式 E）
+		double hidScale = 1; // |raw→HID|，范围检查在 HID 计数域进行
 		int32_t logicalMin = 0, logicalMax = 0;
 		ContactAreaUnits status = ContactAreaUnits::Unverified;
-		bool unitConverted = false, resolutionAdjusted = false;
 	};
+	// 公式 E：宽高逻辑满量程对应整块屏。HID = raw × hidScale（实测为原生 X 轴的 C），
+	// 再按本轴位置换算 |S / C轴| 映射到画布；不依赖声明的物理单位与分辨率。
 	ContactLengthTransform ResolveContactLengthTransform(const ContactLengthMetrics& axis,
-		const ContactLengthMetrics& span, float positionScale) noexcept;
+		const ContactLengthMetrics& span, float inkToCanvasScale, float hidScale,
+		float inkToDigitizerScale) noexcept;
 	ContactAreaSample ConvertContactArea(float rawWidth, float rawHeight,
 		const ContactLengthTransform& width, const ContactLengthTransform& height) noexcept;
 	ContactAreaReason ContactAreaMetadataReason(ContactAreaUnits units) noexcept;

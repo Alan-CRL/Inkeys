@@ -1,5 +1,7 @@
 // 只在 IdtMagnification.cpp 末尾包含：复用同 TU 已有实屏安全门，不注册另一套 Mag。
-#if defined(INKEYS_ENABLE_UI3_PRESENTATION_HARNESS) && INKEYS_ENABLE_UI3_PRESENTATION_HARNESS
+// 2026-12 合并 refactoring/draw 后，本实屏夹具仍基于旧启动流程（setlist、v10 自动保存与旧 StartProduct），
+// 需按新启动/持久化模型移植后才能启用；未定义 INKEYS_SCROLL_FOLLOW_PRODUCT_LIVE_TESTS 时各入口返回 2（不可用）。
+#if defined(INKEYS_ENABLE_UI3_PRESENTATION_HARNESS) && INKEYS_ENABLE_UI3_PRESENTATION_HARNESS && defined(INKEYS_SCROLL_FOLLOW_PRODUCT_LIVE_TESTS)
 // Draw3.Product/ScrollFollow/IdtState头须由宿主在import Window之前包含，避免退出凭据重复定义。
 
 #include <cmath>
@@ -1385,7 +1387,6 @@ static int RunScrollFollowProductLiveCase(bool ink, bool longScroll = false, boo
 	// 早于Display、COM、source和所有产品HWND；仅查询，不尝试越过安全界面。
 	if (LiveSecurityInterfacePresent()) { std::fputs("[ProductLive] blocked=security-before-initialization\n", stderr); return 4; }
 	Fixture f; f.debuggerProbe = debuggerProbe;
-	const auto oldLogger = IDTLogger;
 	const auto oldGlobalPath = globalPath;
 	std::jthread stateThread, magThread, watchdog;
 	HANDLE cleanupDone = nullptr;
@@ -1407,7 +1408,6 @@ static int RunScrollFollowProductLiveCase(bool ink, bool longScroll = false, boo
 		}
 		CreateRoot(f);
 		globalPath = f.root + L"/";
-		IDTLogger = std::make_shared<spdlog::logger>("ScrollFollowProductLive", std::make_shared<spdlog::sinks::null_sink_mt>());
 		Log(f, "[ProductLive] root=%ls pid=%lu main_tid=%lu scope=%s no_test_ports=1 no_manual_follow_target=1 no_manual_ack=1\n", f.root.c_str(), GetCurrentProcessId(), GetCurrentThreadId(), debuggerProbe ? "debugger-three-phases-noninteractive-forward-reverse-off" : externalEmpty ? "external-edge-empty-page-wheel-off" : longScroll ? "os-ink-long-2d-ten-primary-heights-off-b-exit" : ink ? "os-ink-two-wheel-off-b-exit" : "empty-page-tracking-wheel-off");
 		cleanupDone = CreateEventW(nullptr, TRUE, FALSE, nullptr);
 		if (!cleanupDone) throw std::runtime_error("cleanup-event");
@@ -1456,7 +1456,6 @@ static int RunScrollFollowProductLiveCase(bool ink, bool longScroll = false, boo
 		host.height -= 1; host.beforeCreate = PrepareMagnifierWindow; host.created = MagnifierHostCreated; host.destroyed = ShutdownMagnifierWindow;
 		auto child = make(Role::MagnifierChild, WC_MAGNIFIER, nullptr);
 		child.height -= 1; child.style = WS_CHILD | WS_VISIBLE | MS_CLIPAROUNDCURSOR; child.exStyle = WS_EX_NOACTIVATE; child.created = MagnifierChildCreated;
-		auto freeze = make(Role::Freeze, L"Inkeys.ProductLive.Freeze", DefWindowProcW); freeze.exStyle |= WS_EX_TRANSPARENT;
 		auto selection = make(Role::DrawpadPresentation, L"Inkeys.ProductLive.Selection", DefWindowProcW); selection.exStyle |= WS_EX_TRANSPARENT;
 		auto drawpad = make(Role::Drawpad, L"Inkeys.ProductLive.Drawpad", DrawpadMsgCallback); drawpad.bindMessages = true;
 		const bool preferDcomp = Inkeys::config.Experimental.Inkeys3.Draw3.EnableDirectComposition && Draw::ShouldPreconfigureNoRedirectionBitmap();
@@ -1467,7 +1466,7 @@ static int RunScrollFollowProductLiveCase(bool ink, bool longScroll = false, boo
 		auto observer = make(Role::DisplayObserver, L"Inkeys.ProductLive.Display", Inkeys::Display::WindowProc());
 		observer.width = observer.height = 1; observer.exStyle = WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
 		auto& service = Inkeys::Window::GetService();
-		if (!service.Start({ host, child, freeze, selection, drawpad, setting, observer }) || !magnificationCreateReady)
+		if (!service.Start({ host, child, selection, drawpad, setting, observer }) || !magnificationCreateReady)
 			throw std::runtime_error("original-window-service");
 		serviceStarted = true;
 		const auto filters = BuildCurrentFilterList();
@@ -1939,7 +1938,7 @@ static int RunScrollFollowProductLiveCase(bool ink, bool longScroll = false, boo
 	Log(f, "[ProductLive] cleanup state_tid=%lu state_returned=%u state_failed=%u mag_tid=%lu mag_returned=%u mag_failed=%u product_running=%u service_running=%u mag_ready=%u capture_occupied=%u own_left_held=%u log_failed=%u result=%d\n",
 		f.stateTid.load(), f.stateReturned.load(), f.stateFailed.load(), f.magTid.load(), f.magReturned.load(), f.magFailed.load(),
 		Draw::ProductRunning(), service.Running(), magnificationCreateReady.load(), LiveCapture::GetSnapshot().occupied, f.ownLeftHeld, f.logFailed.load(), result);
-	IDTLogger = oldLogger; globalPath = oldGlobalPath;
+	globalPath = oldGlobalPath;
 	if (f.log != INVALID_HANDLE_VALUE) { FlushFileBuffers(f.log); CloseHandle(f.log); }
 	if (cleanupDone) SetEvent(cleanupDone);
 	if (watchdog.joinable()) watchdog.join();

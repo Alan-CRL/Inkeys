@@ -1,12 +1,14 @@
-module;
+﻿module;
 #include <algorithm>
 #include <cmath>
 #include <optional>
 
 export module Inkeys.UI.Bar.RecallAttributeMotion;
 export import Inkeys.UI.Bar.RecallAttributeLayout;
-import Inkeys.UI.Bar.Animation;
+import Inkeys.UI.UI3.Animation;
 import Inkeys.UI.Bar.EraserAttributeMotion;
+
+using namespace Inkeys::UI::UI3;
 
 export namespace Inkeys::UI::Bar
 {
@@ -23,13 +25,13 @@ export namespace Inkeys::UI::Bar
 	inline RecallSurfacePose ResolveRecallSurfacePose(RecallAttributeRect panel, RecallAttributeRect anchor,
 		double geometry, double compactWidth) noexcept
 	{
-		const auto pose=ResolveEraserSurfacePose({panel.left,panel.top,panel.right,panel.bottom},
+		const auto pose=UiResolveSurfacePose({panel.left,panel.top,panel.right,panel.bottom},
 			{anchor.left,anchor.top,anchor.right,anchor.bottom},geometry,compactWidth);
 		return {pose.scale,pose.x,pose.y};
 	}
 	inline RecallSurfacePose FitRecallSurfacePose(RecallSurfacePose pose, RecallAttributeRect shell, RecallAttributeRect work) noexcept
 	{
-		const auto fitted=FitEraserSurfacePose({pose.scale,pose.x,pose.y},
+		const auto fitted=UiFitSurfacePose({pose.scale,pose.x,pose.y},
 			{shell.left,shell.top,shell.right,shell.bottom},{work.left,work.top,work.right,work.bottom});
 		return {fitted.scale,fitted.x,fitted.y};
 	}

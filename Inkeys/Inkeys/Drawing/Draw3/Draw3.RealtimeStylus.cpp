@@ -49,9 +49,23 @@ namespace Inkeys::Drawing::Draw3
 		constexpr ULONG kMaximumPacketPropertyCount = 256;
 		constexpr float kUnknownStylusValue = -1.0f;
 		constexpr float kPi = 3.14159265358979323846f;
-		constexpr float kHalfPi = kPi * 0.5f;
-		constexpr float kTwoPi = kPi * 2.0f;
-		constexpr float kTiltLimit = kHalfPi - 0.0001f;
+		// 触摸宽高换算需要屏幕相对原生方向。显示修订号是进程级的（显示变化影响所有实例），
+		// 由窗口线程的 WM_DISPLAYCHANGE 递增；方向按各 RTS 实例自己绑定的窗口判定（C3d：允许测量会话另建实例）。
+		std::atomic<uint64_t> rtsDisplayRevision = 0;
+
+		// 以 DMDO_DEFAULT 为设备原生方向；旋转 90°/270° 时宽高原值与屏幕轴对调。Win7 可用。
+		bool DisplayPortraitRelativeToNative(HWND window) noexcept
+		{
+			const HMONITOR monitor = MonitorFromWindow(window, MONITOR_DEFAULTTOPRIMARY);
+			MONITORINFOEXW info = {};
+			info.cbSize = sizeof(info);
+			if (!monitor || !GetMonitorInfoW(monitor, &info)) return false;
+			DEVMODEW mode = {};
+			mode.dmSize = sizeof(mode);
+			if (!EnumDisplaySettingsExW(info.szDevice, ENUM_CURRENT_SETTINGS, &mode, 0) ||
+				!(mode.dmFields & DM_DISPLAYORIENTATION)) return false;
+			return mode.dmDisplayOrientation == DMDO_90 || mode.dmDisplayOrientation == DMDO_270;
+		}
 		const std::array<GUID, 9> kExtendedPacketProperties = {
 			GUID_PACKETPROPERTY_GUID_X,
 			GUID_PACKETPROPERTY_GUID_Y,
@@ -162,29 +176,12 @@ namespace Inkeys::Drawing::Draw3
 			return std::isfinite(radians);
 		}
 
-		float WrapOrientation(float angle) noexcept
-		{
-			angle = std::fmod(angle, kTwoPi);
-			if (angle < 0.0f) angle += kTwoPi;
-			return angle;
-		}
-
 		DecodedStylusAngles DecodeStylusAngles(bool hasAzimuthAltitude,
 			float azimuth, float altitude, float xTilt, float yTilt) noexcept
 		{
-			DecodedStylusAngles result;
-			if (hasAzimuthAltitude && std::isfinite(azimuth) && std::isfinite(altitude))
-			{
-				result.tilt = kHalfPi - std::clamp(altitude, 0.0f, kHalfPi);
-				result.orientation = WrapOrientation(kTwoPi - azimuth);
-				return result;
-			}
-			if (!std::isfinite(xTilt) || !std::isfinite(yTilt)) return result;
-			const float xProjection = std::tan(std::clamp(xTilt, -kTiltLimit, kTiltLimit));
-			const float yProjection = std::tan(std::clamp(yTilt, -kTiltLimit, kTiltLimit));
-			result.tilt = std::clamp(std::atan(std::hypot(xProjection, yProjection)), 0.0f, kHalfPi);
-			result.orientation = WrapOrientation(std::atan2(-yProjection, xProjection));
-			return result;
+			const auto decoded = RtsStartup::DecodeStylusAngles(
+				hasAzimuthAltitude, azimuth, altitude, xTilt, yTilt);
+			return { decoded.tilt, decoded.orientation };
 		}
 
 		SizeF DecodeContactSize(InputDeviceType deviceType, LONG rawWidth, LONG rawHeight,
@@ -435,6 +432,30 @@ namespace Inkeys::Drawing::Draw3
 				if(!devices(&count,nullptr) || count==0 || count>64)return {};
 				std::vector<POINTER_DEVICE_INFO> list(count);
 				if(!devices(&count,list.data()) || count>list.size())return {};
+				// 仅诊断：记录系统全部指针设备（含产品名、monitor），用于核对来源分类依据。
+				if(CursorDiagnosticsEnabled())
+				{
+					for(UINT32 i=0;i<count;++i)
+					{
+						const auto& info=list[i];
+						char product[160]{};
+						WideCharToMultiByte(CP_UTF8,0,info.productString,-1,product,static_cast<int>(sizeof(product)-1),nullptr,nullptr);
+						RECT dr{},sr{};
+						const bool rectOk=rects(info.device,&dr,&sr)!=FALSE;
+						UINT32 cursorCount=0;
+						cursors(info.device,&cursorCount,nullptr);
+						const char* kindName=info.pointerDeviceType==POINTER_DEVICE_TYPE_INTEGRATED_PEN?"IntegratedPen":
+							info.pointerDeviceType==POINTER_DEVICE_TYPE_EXTERNAL_PEN?"ExternalPen":
+							info.pointerDeviceType==POINTER_DEVICE_TYPE_TOUCH?"Touch":
+							info.pointerDeviceType==POINTER_DEVICE_TYPE_TOUCH_PAD?"TouchPad":"Other";
+						RecordCursorDiagnostic("pointer-device index=%u type=%u kind=%s monitor=%p device=%p startingCursorId=%lu maxContacts=%u cursors=%u rectOk=%u deviceRect=(%ld,%ld,%ld,%ld) screenRect=(%ld,%ld,%ld,%ld) product=\"%s\"",
+							static_cast<unsigned>(i),static_cast<unsigned>(info.pointerDeviceType),kindName,
+							reinterpret_cast<void*>(info.monitor),reinterpret_cast<void*>(info.device),
+							static_cast<unsigned long>(info.startingCursorId),static_cast<unsigned>(info.maxActiveContacts),
+							static_cast<unsigned>(cursorCount),rectOk?1u:0u,
+							dr.left,dr.top,dr.right,dr.bottom,sr.left,sr.top,sr.right,sr.bottom,product);
+					}
+				}
 				auto result=std::make_shared<PointerSourceList>();
 				for(UINT32 i=0;i<count;++i)
 				{
@@ -481,11 +502,13 @@ namespace Inkeys::Drawing::Draw3
 			PacketPropertyMetadata altitude;
 			PacketPropertyMetadata width;
 			PacketPropertyMetadata height;
+			PacketPropertyMetadata timerTick, serialNumber; // 仅观察当前返回属性，正式采样时钟不变。
 			float positionScaleX = 1.0f;
 			float positionScaleY = 1.0f;
 			float contactScaleX = 1.0f;
 			float contactScaleY = 1.0f;
 			SpeedEraser::ContactLengthTransform widthTransform, heightTransform;
+			bool portrait = false; // 建 decoder 时显示相对原生方向旋转了 90°/270°
 			InputDeviceType deviceType = InputDeviceType::Pen;
 			uint64_t generation = 0;
 			bool modernSourceApi = false, sourceDeviceKnown = false, capabilitiesKnown = false, integrated = false;
@@ -501,11 +524,44 @@ namespace Inkeys::Drawing::Draw3
 
 		void PrepareAreaTransforms(RtsContextDecoder& decoder) noexcept
 		{
-			// 与该代位置使用同一线性映射；只有面积属性经物理单位/分辨率比例换算。
-			decoder.widthTransform=SpeedEraser::ResolveContactLengthTransform(
-				LengthMetrics(decoder.xAxis),LengthMetrics(decoder.width),decoder.positionScaleX);
-			decoder.heightTransform=SpeedEraser::ResolveContactLengthTransform(
-				LengthMetrics(decoder.yAxis),LengthMetrics(decoder.height),decoder.positionScaleY);
+			// 公式 E（11-26 调查定稿）：HID = raw × C原生X，宽高满量程对应整块屏。
+			// 竖屏时 context 的 X/Y、S、C 已随屏幕对调，但宽高原值与属性仍是设备原生方向：
+			// 原生宽对应屏幕竖直、原生高对应屏幕水平，原生 X 的 C 即屏幕 Cy。
+			if(!decoder.portrait)
+			{
+				decoder.widthTransform=SpeedEraser::ResolveContactLengthTransform(LengthMetrics(decoder.xAxis),
+					LengthMetrics(decoder.width),decoder.positionScaleX,decoder.contactScaleX,decoder.contactScaleX);
+				decoder.heightTransform=SpeedEraser::ResolveContactLengthTransform(LengthMetrics(decoder.yAxis),
+					LengthMetrics(decoder.height),decoder.positionScaleY,decoder.contactScaleX,decoder.contactScaleY);
+			}
+			else
+			{
+				decoder.widthTransform=SpeedEraser::ResolveContactLengthTransform(LengthMetrics(decoder.yAxis),
+					LengthMetrics(decoder.width),decoder.positionScaleY,decoder.contactScaleY,decoder.contactScaleY);
+				decoder.heightTransform=SpeedEraser::ResolveContactLengthTransform(LengthMetrics(decoder.xAxis),
+					LengthMetrics(decoder.height),decoder.positionScaleX,decoder.contactScaleY,decoder.contactScaleX);
+			}
+			// “触摸面积回报”开关：每次发布 Touch decoder 记一次 context 描述与 E 系数（低频）。
+			constexpr DiagnosticOutput::Target contactAreaTarget{ DiagnosticOutput::Stream::Output,
+				Inkeys::Log::Channel::ContactArea, Inkeys::Log::Module::Input };
+			if(decoder.deviceType!=InputDeviceType::Touch || !Inkeys::Log::ChannelEnabled(Inkeys::Log::Channel::ContactArea))return;
+			const auto metric=[](const PacketPropertyMetadata& p){return p.present;};
+			DiagnosticOutput::Printf(contactAreaTarget,
+				"[ContactArea] rts-context tcid=%u gen=%llu Sx=%.9g Sy=%.9g Cx=%.9g Cy=%.9g portrait=%d "
+				"x=[%ld,%ld] y=[%ld,%ld] w=%s[%ld,%ld] h=%s[%ld,%ld] x_unit=%u x_res=%.9g y_unit=%u y_res=%.9g "
+				"w_unit=%u w_res=%.9g h_unit=%u h_res=%.9g "
+				"e_per_raw_w=%.12g e_per_raw_h=%.12g hid_per_raw=%.9g w_status=%s h_status=%s\n",
+				static_cast<unsigned>(decoder.tabletContextId),static_cast<unsigned long long>(decoder.generation),
+				decoder.positionScaleX,decoder.positionScaleY,decoder.contactScaleX,decoder.contactScaleY,decoder.portrait?1:0,
+				decoder.xAxis.metrics.nLogicalMin,decoder.xAxis.metrics.nLogicalMax,decoder.yAxis.metrics.nLogicalMin,decoder.yAxis.metrics.nLogicalMax,
+				metric(decoder.width)?"":"missing",decoder.width.metrics.nLogicalMin,decoder.width.metrics.nLogicalMax,
+				metric(decoder.height)?"":"missing",decoder.height.metrics.nLogicalMin,decoder.height.metrics.nLogicalMax,
+				static_cast<unsigned>(decoder.xAxis.metrics.Units),decoder.xAxis.metrics.fResolution,
+				static_cast<unsigned>(decoder.yAxis.metrics.Units),decoder.yAxis.metrics.fResolution,
+				static_cast<unsigned>(decoder.width.metrics.Units),decoder.width.metrics.fResolution,
+				static_cast<unsigned>(decoder.height.metrics.Units),decoder.height.metrics.fResolution,
+				decoder.widthTransform.spanToCanvas,decoder.heightTransform.spanToCanvas,decoder.widthTransform.hidScale,
+				SpeedEraser::ContactAreaUnitsName(decoder.widthTransform.status),SpeedEraser::ContactAreaUnitsName(decoder.heightTransform.status));
 		}
 
 		struct RtsActiveContactBinding
@@ -516,6 +572,8 @@ namespace Inkeys::Drawing::Draw3
 			uint64_t decoderGeneration = 0;
 			InputDeviceType deviceType = InputDeviceType::Pen;
 			bool occupied = false;
+			uint64_t penFeedbackToken = 0;
+			int64_t penFeedbackDownQpc = 0;
 		};
 
 		enum class RtsBindingInsertResult : uint8_t
@@ -583,6 +641,21 @@ namespace Inkeys::Drawing::Draw3
 					index = NextIndex(index);
 				}
 				return nullptr;
+			}
+
+			void SetPenFeedbackIdentity(uint32_t tabletContextId, uint32_t contactId,
+				uint64_t token, int64_t downQpc) noexcept
+			{
+				const auto* binding = Find(tabletContextId, contactId);
+				if (!binding) return;
+				auto& stored = slots_[static_cast<size_t>(binding - slots_.data())];
+				stored.penFeedbackToken = token; stored.penFeedbackDownQpc = downQpc;
+			}
+			template<typename Visitor>
+			void ForEach(const Visitor& visitor) const noexcept
+			{
+				for (size_t index = 0; index < logicalCapacity_; ++index)
+					if (slots_[index].occupied) visitor(slots_[index]);
 			}
 
 			RtsBindingInsertResult Insert(const RtsActiveContactBinding& binding) noexcept
@@ -858,6 +931,8 @@ namespace Inkeys::Drawing::Draw3
 					captureProperty(decoder.width, index);
 				else if (IsEqualGUID(properties[index].guid, GUID_PACKETPROPERTY_GUID_HEIGHT))
 					captureProperty(decoder.height, index);
+				else if (IsEqualGUID(properties[index].guid, GUID_PACKETPROPERTY_GUID_TIMER_TICK)) captureProperty(decoder.timerTick, index);
+				else if (IsEqualGUID(properties[index].guid, GUID_PACKETPROPERTY_GUID_SERIAL_NUMBER)) captureProperty(decoder.serialNumber, index);
 			}
 			decoder.propertyCount = propertyCount;
 			return hasX && hasY;
@@ -877,7 +952,8 @@ namespace Inkeys::Drawing::Draw3
 				if(matched && !ambiguous)result=*it;
 			}
 			result.kind=SpeedEraser::ClassifySource(decoder.sourceDeviceKnown?static_cast<uint32_t>(decoder.deviceType):4u,
-				decoder.modernSourceApi,decoder.capabilitiesKnown,decoder.integrated,result.kind,matched,ambiguous);
+				decoder.modernSourceApi,decoder.capabilitiesKnown,decoder.integrated,result.kind,matched,ambiguous,
+				matched && !ambiguous && result.mappedWidth>0 && result.mappedMonitor==0);
 			result.recognition=ambiguous || (matched && result.kind==SpeedEraser::SourceKind::Unknown)
 				? SpeedEraser::SourceRecognition::Conflict
 				: matched ? SpeedEraser::SourceRecognition::PointerCursor
@@ -889,7 +965,7 @@ namespace Inkeys::Drawing::Draw3
 		}
 
 		bool BuildContextDecoder(IRealTimeStylus* source, TABLET_CONTEXT_ID contextId,
-			IInkTablet* suppliedTablet, RtsContextDecoder& candidate)
+			IInkTablet* suppliedTablet, RtsContextDecoder& candidate, HWND attachedWindow)
 		{
 			if (!source) return false;
 			FLOAT contactScaleX = 1.0f;
@@ -908,6 +984,20 @@ namespace Inkeys::Drawing::Draw3
 			RtsContextDecoder decoder;
 			const bool propertiesValid = PopulateContextDecoderProperties(
 				properties, propertyCount, decoder);
+			if (propertiesValid && CanvasPanDiagnosticsEnabled())
+			{
+				// 低频建decoder时只报告实际返回GUID/metrics；未请求/未返回不等于硬件不支持。
+				LogCanvasPan("rts-clock-capability context=%u properties=%lu timer-requested=0 timer-reported=%u serial-requested=0 serial-reported=%u clock-validated=0 timestamp=callback-arrival",
+					static_cast<unsigned>(contextId), static_cast<unsigned long>(propertyCount), decoder.timerTick.present ? 1u : 0u, decoder.serialNumber.present ? 1u : 0u);
+				for (ULONG index = 0; index < propertyCount; ++index)
+				{
+					const auto& guid = properties[index].guid; const auto& m = properties[index].PropertyMetrics;
+					LogCanvasPan("rts-packet-property context=%u index=%lu guid=%08lx-%04x-%04x-%02x%02x-%02x%02x%02x%02x%02x%02x minimum=%ld maximum=%ld unit=%u resolution=%.9g",
+						static_cast<unsigned>(contextId), static_cast<unsigned long>(index), static_cast<unsigned long>(guid.Data1), guid.Data2, guid.Data3,
+						guid.Data4[0], guid.Data4[1], guid.Data4[2], guid.Data4[3], guid.Data4[4], guid.Data4[5], guid.Data4[6], guid.Data4[7],
+						m.nLogicalMin, m.nLogicalMax, static_cast<unsigned>(m.Units), static_cast<double>(m.fResolution));
+				}
+			}
 			CoTaskMemFree(properties);
 			if (!propertiesValid) return false;
 
@@ -944,6 +1034,8 @@ namespace Inkeys::Drawing::Draw3
 			decoder.contactScaleX = contactScaleX;
 			decoder.contactScaleY = contactScaleY;
 			decoder.deviceType = deviceType;
+			// 按本实例 put_HWND 绑定的窗口判定方向（插件创建时记录）；产品单实例与原先进程全局窗口一致。
+			if (deviceType == InputDeviceType::Touch) decoder.portrait = DisplayPortraitRelativeToNative(attachedWindow);
 
 			candidate = decoder;
 			return true;
@@ -986,6 +1078,7 @@ namespace Inkeys::Drawing::Draw3
 			snapshot.contactSize = {};
 			snapshot.rawContactSize = {};
 			snapshot.contactAreaUnits=SpeedEraser::ContactAreaUnits::Missing;
+			snapshot.contactAreaPath = SpeedEraser::ContactAreaPath::Unknown;
 			if(decoder.width.present && decoder.width.index<propertyCount)
 				snapshot.rawContactSize.width=static_cast<float>(packet[decoder.width.index]);
 			if(decoder.height.present && decoder.height.index<propertyCount)
@@ -993,13 +1086,36 @@ namespace Inkeys::Drawing::Draw3
 			if (decoder.width.present && decoder.height.present &&
 				decoder.width.index < propertyCount && decoder.height.index < propertyCount)
 			{
+				// 原始值来自 RTS 包（任何设备）；只有触摸才换算为画布像素。
+				snapshot.contactAreaPath = SpeedEraser::ContactAreaPath::RtsPacket;
 				if(decoder.deviceType==InputDeviceType::Touch)
 				{
 					const auto area=SpeedEraser::ConvertContactArea(snapshot.rawContactSize.width,
 						snapshot.rawContactSize.height,decoder.widthTransform,decoder.heightTransform);
-					snapshot.contactSize={area.widthPx,area.heightPx};
+					// 竖屏时原生宽落在屏幕竖直方向；输出统一为屏幕水平×竖直，原始值保持原生方向。
+					snapshot.contactSize=decoder.portrait?SizeF{area.heightPx,area.widthPx}:SizeF{area.widthPx,area.heightPx};
 					snapshot.contactAreaUnits=area.units;
+					// “触摸面积回报”：逐包记录原值、还原后的 HID 与公式 E 结果（通道关闭时不格式化）。
+					if(Inkeys::Log::ChannelEnabled(Inkeys::Log::Channel::ContactArea))
+						DiagnosticOutput::Printf({ DiagnosticOutput::Stream::Output, Inkeys::Log::Channel::ContactArea,
+							Inkeys::Log::Module::Input },
+							"[ContactArea] rts-sample tcid=%u phase=%u qpc=%lld x=%.1f y=%.1f raw_w=%.0f raw_h=%.0f hid_w=%.1f hid_h=%.1f "
+							"portrait=%d w_px=%.3f h_px=%.3f units=%s\n",
+							static_cast<unsigned>(decoder.tabletContextId),static_cast<unsigned>(phase),static_cast<long long>(qpc),
+							snapshot.position.x,snapshot.position.y,snapshot.rawContactSize.width,snapshot.rawContactSize.height,
+							snapshot.rawContactSize.width*decoder.widthTransform.hidScale,
+							snapshot.rawContactSize.height*decoder.heightTransform.hidScale,decoder.portrait?1:0,
+							snapshot.contactSize.width,snapshot.contactSize.height,SpeedEraser::ContactAreaUnitsName(area.units));
 				}
+			}
+			else
+			{
+				// 只报了宽或高：已填的原始值仍是 RTS 包原值，换算结果为 Missing。按属性是否存在判断，不看数值正负。
+				const bool partial = (decoder.width.present && decoder.width.index < propertyCount) ||
+					(decoder.height.present && decoder.height.index < propertyCount);
+				if (partial) snapshot.contactAreaPath = SpeedEraser::ContactAreaPath::RtsPacket;
+				else if (decoder.deviceType == InputDeviceType::Touch)
+					snapshot.contactAreaPath = SpeedEraser::ContactAreaPath::RtsNotReported;
 			}
 			snapshot.qpc = qpc;
 			snapshot.phase = phase;
@@ -1009,7 +1125,6 @@ namespace Inkeys::Drawing::Draw3
 		void NotifyRtsStylusDownCursor(InputDeviceType deviceType,
 			DrawingCursorEventSink* drawingCursorSink) noexcept
 		{
-			if (drawingCursorSink) drawingCursorSink->NotifyCanvasContactDown();
 			if (drawingCursorSink && deviceType == InputDeviceType::Touch)
 				drawingCursorSink->NotifyTouchContactBegin();
 		}
@@ -1021,17 +1136,34 @@ namespace Inkeys::Drawing::Draw3
 				drawingCursorSink->NotifyTouchContactEnd();
 		}
 
+		uint64_t NextPenFeedbackToken() noexcept
+		{
+			// 整个进程单调，不随 RTS 重建归零；耗尽时只关闭可选反馈凭据。
+			static std::atomic<uint64_t> serial = 0;
+			uint64_t current = serial.load(std::memory_order_relaxed);
+			while (current != (std::numeric_limits<uint64_t>::max)())
+				if (serial.compare_exchange_weak(current, current + 1,
+					std::memory_order_relaxed, std::memory_order_relaxed)) return current + 1;
+			return 0;
+		}
+
 		class StylusSyncPlugin final : public IStylusSyncPlugin
 		{
 		public:
 			StylusSyncPlugin(ContactInputCoordinator& coordinator,
-				DrawingCursorEventSink* drawingCursorSink)
+				DrawingCursorEventSink* drawingCursorSink, HWND attachedWindow)
 				: coordinator_(coordinator), interruptionSimulation_(coordinator),
-				drawingCursorSink_(drawingCursorSink),
+				drawingCursorSink_(drawingCursorSink), attachedWindow_(attachedWindow),
 				activeBindings_(ComputeDefaultActiveBindingCapacity())
 			{
 				marshalerResult_ = CoCreateFreeThreadedMarshaler(
 					static_cast<IUnknown*>(this), freeThreadedMarshaler_.ReleaseAndGetAddressOf());
+			}
+
+			void ClosePenFeedbackContacts() noexcept
+			{
+				RtsStateWriterGuard stateWriter(stateWriterMutex_, stateGate_);
+				CancelPenFeedbackContacts();
 			}
 
 			HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void** object) override
@@ -1140,7 +1272,7 @@ namespace Inkeys::Drawing::Draw3
 				return S_OK;
 			}
 
-			HRESULT STDMETHODCALLTYPE StylusOutOfRange(IRealTimeStylus*, TABLET_CONTEXT_ID, STYLUS_ID) override
+			HRESULT STDMETHODCALLTYPE StylusOutOfRange(IRealTimeStylus*, TABLET_CONTEXT_ID contextId, STYLUS_ID cursorId) override
 			{
 				RtsStartup::CallbackGate::Lease callback(callbackGate_);
 				if (!callback) return S_OK;
@@ -1148,25 +1280,39 @@ namespace Inkeys::Drawing::Draw3
 				RecordCallback("StylusOutOfRange", nullptr, nullptr, 0, 0,
 					nullptr, nullptr, true, false);
 #endif
-				PublishDefaultPenCursor();
+				RtsStateWriterGuard stateWriter(stateWriterMutex_, stateGate_);
+				const auto* binding = activeBindings_.Find(contextId, cursorId);
+				NotifyPenFeedback(binding, PenFeedbackPhase::Cancelled);
+				PublishDefaultPenCursor(binding ? binding->penFeedbackToken : 0);
 				return S_OK;
 			}
 
 			HRESULT STDMETHODCALLTYPE StylusDown(IRealTimeStylus* source, const StylusInfo* stylusInfo,
 				ULONG propertyCount, LONG* packet, LONG**) override
 			{
+				// 回调入口时刻：与快照到达时间分列，衡量入口到解码/发布/消费的前段耗时。
+				const int64_t entryQpc = CursorDiagnosticsEnabled() ? QueryQpc() : 0;
 				RtsStartup::CallbackGate::Lease callback(callbackGate_);
 				if (!callback) return S_OK;
 				const auto allowContactDown = contactPublication_.CaptureDown();
 
 				// 产品构建不启用旧 RTS 宏；通过有界 Cursor 队列观察真实输入到达与发布。
-				RecordInputDiagnostic("Down", "arrival", stylusInfo, nullptr, nullptr, false, 1, propertyCount);
+				RecordInputDiagnostic("Down", "arrival", stylusInfo, nullptr, nullptr, false, 1, propertyCount, 0, entryQpc);
 				if (!source || !stylusInfo || !packet)
 				{
 					RecordInputDiagnostic("Down", "invalid-argument", stylusInfo);
 					return E_INVALIDARG;
 				}
 				RtsStateWriterGuard stateWriter(stateWriterMutex_, stateGate_);
+				// 旋转/分辨率变化后系统不及时发 UpdateMapping；没有活动接触时按 UpdateMapping 同一路径重建，
+				// 重新取 S、C、宽高属性与屏幕方向。有活动接触时等全部抬起后的下一次落下；
+				// 修订只在全量发布成功后确认（见 RebuildCurrentContextDecoders），失败时下一次无活动接触的落下重试。
+				if (observedDisplayRevision_ != rtsDisplayRevision.load(std::memory_order_acquire) &&
+					activeBindings_.ActiveBindingCount() == 0)
+				{
+					ResetDecoderLifecycleState(true);
+					RebuildCurrentContextDecoders(source);
+				}
 				size_t decoderSlotIndex = kContextDecoderCapacity;
 				const RtsContextDecoder* decoder = ResolveContextDecoder(
 					source, stylusInfo->tcid, nullptr, decoderSlotIndex);
@@ -1232,6 +1378,12 @@ namespace Inkeys::Drawing::Draw3
 				snapshot.source = SourceForCursor(*decoder,stylusInfo->cid);
 				snapshot.isInvertedCursor = decoder->deviceType == InputDeviceType::Pen &&
 					stylusInfo->bIsInvertedCursor != FALSE;
+				if (decoder->deviceType == InputDeviceType::Pen && drawingCursorSink_)
+				{
+					const uint64_t token = NextPenFeedbackToken();
+					activeBindings_.SetPenFeedbackIdentity(stylusInfo->tcid, stylusInfo->cid, token, snapshot.qpc);
+					NotifyPenFeedback(activeBindings_.Find(stylusInfo->tcid, stylusInfo->cid), PenFeedbackPhase::Down);
+				}
 				PublishPenCursor(decoder, stylusInfo, true, snapshot);
 				InputDeviceType deviceType = decoder->deviceType;
 				if (deviceType == InputDeviceType::MouseLeft)
@@ -1250,8 +1402,12 @@ namespace Inkeys::Drawing::Draw3
 						return coordinator_.PublishDown(
 							stylusInfo->tcid, stylusInfo->cid, deviceType, snapshot);
 				});
+				const int64_t publishQpc = published && CursorDiagnosticsEnabled() ? QueryQpc() : 0;
 				if (!published)
 				{
+					const auto* failedBinding = activeBindings_.Find(stylusInfo->tcid, stylusInfo->cid);
+					NotifyPenFeedback(failedBinding, PenFeedbackPhase::Cancelled);
+					PublishDefaultPenCursor(failedBinding ? failedBinding->penFeedbackToken : 0);
 					activeBindings_.Erase(stylusInfo->tcid, stylusInfo->cid);
 					NotifyRtsTouchContactEnd(decoder->deviceType, drawingCursorSink_);
 				}
@@ -1260,17 +1416,19 @@ namespace Inkeys::Drawing::Draw3
 					packet, &snapshot, true, published, S_OK, 0, deviceType, true);
 #endif
 				RecordInputDiagnostic("Down", published ? "published" : "publish-failed",
-					stylusInfo, decoder, &snapshot, published, 1, propertyCount);
+					stylusInfo, decoder, &snapshot, published, 1, propertyCount, publishQpc, entryQpc);
 				return published ? S_OK : E_OUTOFMEMORY;
 			}
 
 			HRESULT STDMETHODCALLTYPE StylusUp(IRealTimeStylus*, const StylusInfo* stylusInfo,
 				ULONG propertyCount, LONG* packet, LONG**) override
 			{
+				// 回调入口时刻：与快照到达时间分列，衡量入口到解码/发布/消费的前段耗时。
+				const int64_t entryQpc = CursorDiagnosticsEnabled() ? QueryQpc() : 0;
 				RtsStartup::CallbackGate::Lease callback(callbackGate_);
 				if (!callback) return S_OK;
 
-				RecordInputDiagnostic("Up", "arrival", stylusInfo, nullptr, nullptr, false, 1, propertyCount);
+				RecordInputDiagnostic("Up", "arrival", stylusInfo, nullptr, nullptr, false, 1, propertyCount, 0, entryQpc);
 				if (!stylusInfo)
 				{
 					RecordInputDiagnostic("Up", "invalid-argument", stylusInfo);
@@ -1284,8 +1442,9 @@ namespace Inkeys::Drawing::Draw3
 					? binding->deviceType : InputDeviceType::Pen;
 				if (!packet)
 				{
-					PublishDefaultPenCursor();
+					const uint64_t token = binding ? binding->penFeedbackToken : 0;
 					const bool published = CloseProducerContact(stylusInfo->tcid, stylusInfo->cid, QueryQpc());
+					PublishDefaultPenCursor(token);
 					RecordInputDiagnostic("Up", "no-packet-cancel", stylusInfo,
 						binding ? decoderCache_.Resolve(*binding) : nullptr, nullptr, published);
 					activeBindings_.Erase(stylusInfo->tcid, stylusInfo->cid);
@@ -1298,10 +1457,11 @@ namespace Inkeys::Drawing::Draw3
 				if (!decoder || !DecodeSnapshot(*decoder, propertyCount, packet,
 					ContactPhase::Up, QueryQpc(), snapshot))
 				{
-					PublishDefaultPenCursor();
+					const uint64_t token = binding ? binding->penFeedbackToken : 0;
 					// 坏 Up 包不能把 contact 永久留在 Producing；协调器会沿用最后有效位置闭合。
 					const bool published = CloseProducerContact(
 						stylusInfo->tcid, stylusInfo->cid, QueryQpc());
+					PublishDefaultPenCursor(token);
 					RecordInputDiagnostic("Up", decoder ? "decode-failed-cancel" : "no-decoder-cancel",
 						stylusInfo, decoder, nullptr, published, 1, propertyCount);
 					activeBindings_.Erase(stylusInfo->tcid, stylusInfo->cid);
@@ -1316,13 +1476,22 @@ namespace Inkeys::Drawing::Draw3
 				snapshot.source = SourceForCursor(*decoder,stylusInfo->cid);
 				snapshot.isInvertedCursor = decoder->deviceType == InputDeviceType::Pen &&
 					stylusInfo->bIsInvertedCursor != FALSE;
-				PublishDefaultPenCursor(); // Up 只清除接触光标，后续 InAir/Pointer 样本再恢复真实 Hover。
+				if (CanvasPanDiagnosticsEnabled())
+					LogCanvasPan("rts-terminal-raw context=%u cursor=%u packet-count=1 properties=%lu x=%ld y=%ld timer-present=%u timer-raw=%ld serial-present=%u serial-raw=%ld arrival-qpc=%lld clock-validated=0",
+						static_cast<unsigned>(stylusInfo->tcid), static_cast<unsigned>(stylusInfo->cid), static_cast<unsigned long>(propertyCount),
+						packet[decoder->xIndex], packet[decoder->yIndex], decoder->timerTick.present ? 1u : 0u,
+						decoder->timerTick.present && decoder->timerTick.index < propertyCount ? packet[decoder->timerTick.index] : 0L,
+						decoder->serialNumber.present ? 1u : 0u, decoder->serialNumber.present && decoder->serialNumber.index < propertyCount ? packet[decoder->serialNumber.index] : 0L,
+						static_cast<long long>(snapshot.qpc));
+				NotifyPenFeedback(binding, PenFeedbackPhase::Up);
+				PublishDefaultPenCursor(binding ? binding->penFeedbackToken : 0); // 不清另一笔的新 token。
 				bool published = false;
 				if constexpr (kInterruptedStrokeReconnectSimulationEnabled)
 					published = interruptionSimulation_.PublishUp(
 						stylusInfo->tcid, stylusInfo->cid, snapshot);
 				else
 					published = coordinator_.PublishUp(stylusInfo->tcid, stylusInfo->cid, snapshot);
+				const int64_t publishQpc = published && CursorDiagnosticsEnabled() ? QueryQpc() : 0;
 				activeBindings_.Erase(stylusInfo->tcid, stylusInfo->cid);
 				if (bindingKnown)
 					NotifyRtsTouchContactEnd(bindingDeviceType, drawingCursorSink_);
@@ -1331,7 +1500,7 @@ namespace Inkeys::Drawing::Draw3
 					packet, &snapshot, true, published);
 #endif
 				RecordInputDiagnostic("Up", published ? "published" : "publish-failed",
-					stylusInfo, decoder, &snapshot, published, 1, propertyCount);
+					stylusInfo, decoder, &snapshot, published, 1, propertyCount, publishQpc, entryQpc);
 				return S_OK;
 			}
 
@@ -1377,6 +1546,8 @@ namespace Inkeys::Drawing::Draw3
 			HRESULT STDMETHODCALLTYPE Packets(IRealTimeStylus*, const StylusInfo* stylusInfo,
 				ULONG packetCount, ULONG packetBufferLength, LONG* packets, ULONG*, LONG**) override
 			{
+				// 回调入口时刻：与快照到达时间分列，衡量入口到解码/发布/消费的前段耗时。
+				const int64_t entryQpc = CursorDiagnosticsEnabled() ? QueryQpc() : 0;
 				RtsStartup::CallbackGate::Lease callback(callbackGate_);
 				if (!callback) return S_OK;
 
@@ -1425,13 +1596,18 @@ namespace Inkeys::Drawing::Draw3
 						stylusInfo->tcid, stylusInfo->cid, snapshot);
 				else
 					published = coordinator_.PublishMove(stylusInfo->tcid, stylusInfo->cid, snapshot);
+				const int64_t publishQpc = published && tracePacket ? QueryQpc() : 0;
 				PublishPenCursor(decoder, stylusInfo, true, snapshot);
+				if (CanvasPanDiagnosticsEnabled() && decoder->deviceType != InputDeviceType::Pen)
+					LogCanvasPan("rts-batch context=%u cursor=%u reported=%lu retained=1 published=%u sample-qpc=%lld timestamp=callback-arrival",
+						static_cast<unsigned>(stylusInfo->tcid), static_cast<unsigned>(stylusInfo->cid),
+						static_cast<unsigned long>(packetCount), published ? 1u : 0u, static_cast<long long>(snapshot.qpc));
 #if defined(DRAW3_RTS_DIAGNOSTICS)
 				RecordCallback("Packets", stylusInfo, decoder, packetCount, propertyCount,
 					lastPacket, &snapshot, true, published);
 #endif
 				if (tracePacket) RecordInputDiagnostic("Packets", published ? "published" : "publish-failed",
-					stylusInfo, decoder, &snapshot, published, packetCount, propertyCount);
+					stylusInfo, decoder, &snapshot, published, packetCount, propertyCount, publishQpc, entryQpc);
 				return S_OK;
 			}
 
@@ -1459,7 +1635,7 @@ namespace Inkeys::Drawing::Draw3
 				if (SUCCEEDED(result))
 				{
 					RtsContextDecoder candidate;
-					published = BuildContextDecoder(source, contextId, tablet, candidate) &&
+					published = BuildContextDecoder(source, contextId, tablet, candidate, attachedWindow_) &&
 						decoderCache_.PublishIncremental(candidate);
 				}
 				if (!published)
@@ -1571,16 +1747,18 @@ namespace Inkeys::Drawing::Draw3
 			void RecordInputDiagnostic(const char* event, const char* reason,
 				const StylusInfo* stylusInfo, const RtsContextDecoder* decoder = nullptr,
 				const ContactSnapshot* snapshot = nullptr, bool published = false,
-				ULONG packetCount = 1, ULONG propertyCount = 0) noexcept
+				ULONG packetCount = 1, ULONG propertyCount = 0, int64_t publishQpc = 0, int64_t entryQpc = 0) noexcept
 			{
 				if (!CursorDiagnosticsEnabled()) return;
-				RecordCursorDiagnostic("rts-input event=%s reason=%s tcid=%u cid=%u deviceKnown=%u device=%u decoded=%u published=%u packets=%u properties=%u x=%.1f y=%.1f",
+				RecordCursorDiagnostic("rts-input event=%s reason=%s tcid=%u cid=%u deviceKnown=%u device=%u decoded=%u published=%u packets=%u properties=%u x=%.1f y=%.1f entry-qpc=%lld arrival-qpc=%lld publish-qpc=%lld",
 					event, reason, stylusInfo ? static_cast<unsigned>(stylusInfo->tcid) : 0u,
 					stylusInfo ? static_cast<unsigned>(stylusInfo->cid) : 0u,
 					decoder ? 1u : 0u, decoder ? static_cast<unsigned>(decoder->deviceType) : 0u,
 					snapshot ? 1u : 0u, published ? 1u : 0u,
 					static_cast<unsigned>(packetCount), static_cast<unsigned>(propertyCount),
-					snapshot ? snapshot->position.x : 0.0f, snapshot ? snapshot->position.y : 0.0f);
+					snapshot ? snapshot->position.x : 0.0f, snapshot ? snapshot->position.y : 0.0f,
+					static_cast<long long>(entryQpc), static_cast<long long>(snapshot ? snapshot->qpc : 0),
+					static_cast<long long>(publishQpc));
 			}
 
 			bool ShouldRecordInputPacket() noexcept
@@ -1594,12 +1772,51 @@ namespace Inkeys::Drawing::Draw3
 						previous, tick, std::memory_order_relaxed);
 			}
 
+			// 笔来源判定的输入与结果；仅在这些值变化时记录，不随逐包刷屏。
+			void RecordPenSourceDiagnostic(const RtsContextDecoder& decoder,
+				const StylusInfo& stylusInfo, const SpeedEraser::InputSource& source,
+				bool inverted) noexcept
+			{
+				if (!CursorDiagnosticsEnabled()) return;
+				size_t pointerSourceCount = 0, pointerMatchCount = 0;
+				SpeedEraser::SourceKind pointerRaw = SpeedEraser::SourceKind::Unknown;
+				if (decoder.pointerSources)
+				{
+					const auto& list = *decoder.pointerSources;
+					pointerSourceCount = list.size();
+					for (const auto& item : list)
+						if (item.cursorId == stylusInfo.cid)
+						{
+							if (pointerMatchCount++ == 0) pointerRaw = item.kind;
+						}
+				}
+				uint64_t key = 1469598103934665603ull;
+				const auto mix = [&key](uint64_t value) noexcept { key = (key ^ value) * 1099511628211ull; };
+				mix(stylusInfo.tcid); mix(stylusInfo.cid); mix(decoder.generation);
+				mix(static_cast<uint64_t>(source.kind)); mix(static_cast<uint64_t>(source.recognition));
+				mix(static_cast<uint64_t>(pointerRaw)); mix(pointerMatchCount); mix(pointerSourceCount);
+				mix((decoder.sourceDeviceKnown ? 1u : 0u) | (decoder.capabilitiesKnown ? 2u : 0u) |
+					(decoder.integrated ? 4u : 0u) | (decoder.modernSourceApi ? 8u : 0u) | (inverted ? 16u : 0u));
+				if (lastPenSourceDiagnosticKey_.exchange(key, std::memory_order_relaxed) == key) return;
+				RecordCursorDiagnostic("pen-source tcid=%u cid=%u gen=%llu source=%s recognition=%u deviceKnown=%u capsKnown=%u integrated=%u modernApi=%u pointerSources=%zu pointerMatches=%zu pointerRaw=%s inverted=%u mappedMonitor=%p mappedRect=(%d,%d,%d,%d)",
+					static_cast<unsigned>(stylusInfo.tcid), static_cast<unsigned>(stylusInfo.cid),
+					static_cast<unsigned long long>(decoder.generation),
+					SpeedEraser::SourceKindName(source.kind), static_cast<unsigned>(source.recognition),
+					decoder.sourceDeviceKnown ? 1u : 0u, decoder.capabilitiesKnown ? 1u : 0u,
+					decoder.integrated ? 1u : 0u, decoder.modernSourceApi ? 1u : 0u,
+					pointerSourceCount, pointerMatchCount, SpeedEraser::SourceKindName(pointerRaw),
+					inverted ? 1u : 0u, reinterpret_cast<void*>(source.mappedMonitor),
+					source.mappedLeft, source.mappedTop, source.mappedWidth, source.mappedHeight);
+			}
+
 			void PublishPenCursor(const RtsContextDecoder* decoder,
 				const StylusInfo* stylusInfo, bool inContact,
 				const ContactSnapshot& snapshot) noexcept
 			{
 				if (!drawingCursorSink_ || !decoder || !stylusInfo ||
 					decoder->deviceType != InputDeviceType::Pen) return;
+				RecordPenSourceDiagnostic(*decoder, *stylusInfo, snapshot.source,
+					stylusInfo->bIsInvertedCursor != FALSE);
 				DrawingCursorSample sample;
 				sample.x = snapshot.position.x;
 				sample.y = snapshot.position.y;
@@ -1608,17 +1825,33 @@ namespace Inkeys::Drawing::Draw3
 				sample.inverted = stylusInfo->bIsInvertedCursor != FALSE;
 				sample.inContact = inContact;
 				sample.source = snapshot.source;
-				drawingCursorSink_->PublishPenCursorSample(sample);
+				const auto* binding = inContact ? activeBindings_.Find(stylusInfo->tcid, stylusInfo->cid) : nullptr;
+				drawingCursorSink_->PublishPenCursorSampleForContact(sample, binding ? binding->penFeedbackToken : 0);
 			}
 
-			void PublishDefaultPenCursor() noexcept
+			void NotifyPenFeedback(const RtsActiveContactBinding* binding, PenFeedbackPhase phase) noexcept
 			{
-				if (drawingCursorSink_) drawingCursorSink_->ClearPenCursorSample();
+				if (!drawingCursorSink_ || !binding || !binding->penFeedbackToken) return;
+				drawingCursorSink_->NotifyPenFeedbackContact({ binding->penFeedbackToken,
+					binding->tabletContextId, binding->contactId, binding->decoderGeneration,
+					binding->penFeedbackDownQpc, phase });
+			}
+
+			void CancelPenFeedbackContacts() noexcept
+			{
+				activeBindings_.ForEach([&](const auto& binding)
+					{ NotifyPenFeedback(&binding, PenFeedbackPhase::Cancelled); });
+			}
+
+			void PublishDefaultPenCursor(uint64_t token = 0) noexcept
+			{
+				if (drawingCursorSink_) drawingCursorSink_->ClearPenCursorSampleForContact(token);
 			}
 
 			bool CloseProducerContact(uint32_t tabletContextId,
 				uint32_t contactId, int64_t qpc) noexcept
 			{
+				NotifyPenFeedback(activeBindings_.Find(tabletContextId, contactId), PenFeedbackPhase::Cancelled);
 				ContactSnapshot snapshot;
 				snapshot.position = { NAN, NAN };
 				snapshot.qpc = qpc;
@@ -1631,6 +1864,7 @@ namespace Inkeys::Drawing::Draw3
 
 			void ResetActiveContactState(bool closeProducerContacts) noexcept
 			{
+				CancelPenFeedbackContacts();
 				const size_t activeTouchContactCount =
 					activeBindings_.ActiveTouchBindingCount();
 				if constexpr (kInterruptedStrokeReconnectSimulationEnabled)
@@ -1722,7 +1956,7 @@ namespace Inkeys::Drawing::Draw3
 					}
 					if (duplicate) continue;
 					RtsContextDecoder candidate;
-					if (!BuildContextDecoder(source, contextIds[contextIndex], nullptr, candidate))
+					if (!BuildContextDecoder(source, contextIds[contextIndex], nullptr, candidate, attachedWindow_))
 						return false;
 					staged[stagedCount++] = candidate;
 				}
@@ -1732,6 +1966,8 @@ namespace Inkeys::Drawing::Draw3
 			bool StageAndPublishDecoders(IRealTimeStylus* source, size_t contextCount,
 				const TABLET_CONTEXT_ID* contextIds)
 			{
+				// 启用时的全量发布同样反映当前显示；成功后确认修订，避免首笔再重建一次。
+				const uint64_t displayRevision = rtsDisplayRevision.load(std::memory_order_acquire);
 				float positionScaleX = 1.0f;
 				float positionScaleY = 1.0f;
 				if (!QuerySharedPositionScale(source, positionScaleX, positionScaleY)) return false;
@@ -1739,17 +1975,24 @@ namespace Inkeys::Drawing::Draw3
 				size_t stagedCount = 0;
 				if (!BuildStagedDecoders(source, contextCount, contextIds, staged, stagedCount))
 					return false;
-				return decoderCache_.PublishStaged(
-					staged, stagedCount, positionScaleX, positionScaleY);
+				if (!decoderCache_.PublishStaged(staged, stagedCount, positionScaleX, positionScaleY)) return false;
+				observedDisplayRevision_ = displayRevision;
+				return true;
 			}
 
 			bool RebuildCurrentContextDecoders(IRealTimeStylus* source)
 			{
+				// 所有全量重建入口共用：查询前读取显示修订，发布成功后才确认，避免 Down 再清掉刚发布的有效缓存。
+				const uint64_t displayRevision = rtsDisplayRevision.load(std::memory_order_acquire);
 				decoderCache_.BeginLifecycle();
 				std::array<TABLET_CONTEXT_ID, kContextDecoderCapacity> contextIds = {};
 				size_t contextCount = 0;
 				if (!QueryCurrentContextIds(source, contextIds, contextCount)) return false;
-				if (contextCount == 0) return true;
+				if (contextCount == 0)
+				{
+					observedDisplayRevision_ = displayRevision;
+					return true;
+				}
 				float positionScaleX = 1.0f;
 				float positionScaleY = 1.0f;
 				if (!QueryPositionScaleForContext(
@@ -1758,8 +2001,9 @@ namespace Inkeys::Drawing::Draw3
 				size_t stagedCount = 0;
 				if (!BuildStagedDecoders(
 					source, contextCount, contextIds.data(), staged, stagedCount)) return false;
-				return decoderCache_.PublishStaged(
-					staged, stagedCount, positionScaleX, positionScaleY);
+				if (!decoderCache_.PublishStaged(staged, stagedCount, positionScaleX, positionScaleY)) return false;
+				observedDisplayRevision_ = displayRevision;
+				return true;
 			}
 
 			const RtsContextDecoder* EnsureContextDecoder(IRealTimeStylus* source,
@@ -1778,7 +2022,7 @@ namespace Inkeys::Drawing::Draw3
 						return nullptr;
 				}
 				RtsContextDecoder candidate;
-				if (!BuildContextDecoder(source, contextId, suppliedTablet, candidate) ||
+				if (!BuildContextDecoder(source, contextId, suppliedTablet, candidate, attachedWindow_) ||
 					!decoderCache_.PublishIncremental(candidate)) return nullptr;
 				const size_t slot = decoderCache_.FindSlot(contextId);
 				return slot == kContextDecoderCapacity ? nullptr : decoderCache_.DecoderAt(slot);
@@ -1801,14 +2045,18 @@ namespace Inkeys::Drawing::Draw3
 			[[no_unique_address]] InterruptedStrokeSimulation<
 				kInterruptedStrokeReconnectSimulationEnabled> interruptionSimulation_;
 			DrawingCursorEventSink* drawingCursorSink_ = nullptr;
+			// 本实例 put_HWND 绑定的窗口：触摸宽高的方向按它所在显示器判定。
+			HWND attachedWindow_ = nullptr;
 			Microsoft::WRL::ComPtr<IUnknown> freeThreadedMarshaler_;
 			HRESULT marshalerResult_ = E_UNEXPECTED;
 			// lifecycle/Down/Up 串行写普通数组；只有 Packets/InAir 做一次无等待只读尝试。
 			std::mutex stateWriterMutex_;
 			std::atomic<uint32_t> stateGate_ = 0;
 			std::atomic<ULONGLONG> lastInputPacketDiagnosticTick_ = 0;
+			std::atomic<uint64_t> lastPenSourceDiagnosticKey_ = 0;
 			RtsDecoderCache decoderCache_;
 			RtsActiveBindingTable activeBindings_;
+			uint64_t observedDisplayRevision_ = 0; // 状态写锁内读写
 		};
 	}
 
@@ -2228,6 +2476,16 @@ namespace Inkeys::Drawing::Draw3
 		if(pen.kind!=SourceKind::IntegratedPen || tablet.kind!=SourceKind::ExternalPen ||
 			pen.contextId!=11 || tablet.contextId!=22 || pen.generation!=5)return false;
 		if(SourceForCursor(integrated,18).kind!=SourceKind::Unknown)return false;
+		{
+			// 已映射到矩形但无显示器句柄的 Integrated 视为数位板；未映射矩形（读取失败）保持原判定。
+			auto virtualList=std::make_shared<PointerSourceList>();
+			InputSource v=a;v.cursorId=19;v.mappedMonitor=0;
+			InputSource w=a;w.cursorId=20;w.mappedMonitor=0;w.mappedWidth=0;w.mappedHeight=0;
+			virtualList->push_back(v);virtualList->push_back(w);
+			auto virtualDecoder=integrated;virtualDecoder.pointerSources=virtualList;
+			if(SourceForCursor(virtualDecoder,19).kind!=SourceKind::ExternalPen)return false;
+			if(SourceForCursor(virtualDecoder,20).kind!=SourceKind::IntegratedPen)return false;
+		}
 		integrated.modernSourceApi=false;
 		if(SourceForCursor(integrated,17).kind!=SourceKind::Unknown)return false;
 		integrated.modernSourceApi=true;integrated.pointerSources.reset();
@@ -2351,7 +2609,7 @@ namespace Inkeys::Drawing::Draw3
 		return decoder && DecodeSnapshot(*decoder, 4, packet.data(), ContactPhase::Move, 1, snapshot) &&
 			snapshot.position.x == 10.0f && snapshot.position.y == 10.0f &&
 			snapshot.contactAreaUnits == SpeedEraser::ContactAreaUnits::CanvasPixels &&
-			snapshot.contactSize.width == 1.25f && snapshot.contactSize.height == 2.0f;
+			snapshot.contactSize.width == 1.25f && std::abs(snapshot.contactSize.height - 4.0f / 3.0f) < 0.00001f; // 公式 E：宽 5×|0.25|，高 4×|0.5×2/3|
 	}
 
 	bool RtsErrorPreservesDecoderLifecycleForTesting() noexcept
@@ -2484,6 +2742,7 @@ namespace Inkeys::Drawing::Draw3
 		bool initialized = false;
 		bool basicPacketDescription = false;
 		RtsStartup::AttemptResult startupResult;
+		std::string startupInformation;
 		// 只保护诊断借用与插件释放；不把诊断锁带入 RTS callback 或 COM 调用。
 		mutable std::mutex diagnosticsMutex;
 		StylusSyncPlugin* diagnosticsPlugin = nullptr;
@@ -2514,6 +2773,7 @@ namespace Inkeys::Drawing::Draw3
 			failedCleanup.BeginKnownFailure();
 			return false;
 		}
+		impl_->startupInformation.clear();
 		const bool initialized = RtsStartup::InitializeWithFallback(failedCleanup,
 			[&](RtsStartup::PacketProfile profile, Shutdown::FailedCleanupSignal signal)
 			{
@@ -2525,7 +2785,16 @@ namespace Inkeys::Drawing::Draw3
 			[&](RtsStartup::PacketProfile profile, const RtsStartup::AttemptResult& outcome)
 			{
 				const bool basic = profile == RtsStartup::PacketProfile::BasicXY;
-				DiagnosticOutput::Printf(DiagnosticOutput::Stream::Error,
+				// 最多两次初始化尝试；记录失败阶段，不依赖控制台开关。
+				try
+				{
+					impl_->startupInformation += FormatDiagnosticRtsAttempt(RtsStartup::ProfileName(profile),
+						RtsStartup::StageName(outcome.stage), outcome.result);
+				}
+				catch (...) {} // 诊断分配失败不改变输入后端选择。
+				// 成功尝试为 Info，失败尝试按原 stderr 语义记 Warn。
+				DiagnosticOutput::Printf(outcome.Ready() ? DiagnosticOutput::ErrInfo
+					: DiagnosticOutput::Target{ DiagnosticOutput::Stream::Error },
 					"[RTS] attempt=%u profile=%s stage=%s hr=0x%08lx initialized=%d cleanup=%s\n",
 					basic ? 2u : 1u, RtsStartup::ProfileName(profile), RtsStartup::StageName(outcome.stage),
 					static_cast<unsigned long>(outcome.result), outcome.Ready(), outcome.Ready() ? "not-needed" : "complete");
@@ -2533,6 +2802,11 @@ namespace Inkeys::Drawing::Draw3
 		// 成功实例不能继续借用已取消的 attempt signal。
 		if (initialized) impl_->failedCleanup = failedCleanup;
 		return initialized;
+	}
+
+	std::string RealTimeStylusInput::StartupInformation() const
+	{
+		return impl_->startupInformation;
 	}
 
 	bool RealTimeStylusInput::InitializeAttempt(HWND window, ContactInputCoordinator& coordinator,
@@ -2700,7 +2974,7 @@ namespace Inkeys::Drawing::Draw3
 			traceState.multiTouchEnabled = multiTouchEnabled;
 #endif
 			if (SUCCEEDED(verifyResult))
-				DiagnosticOutput::Line() << "[RTS] MultiTouchEnabled=" << (multiTouchEnabled ? "true" : "false") << std::endl;
+				DiagnosticOutput::Line(DiagnosticOutput::OutInfo) << "[RTS] MultiTouchEnabled=" << (multiTouchEnabled ? "true" : "false") << std::endl;
 			else
 				LogHResult("Read RealTimeStylus multi-touch state", verifyResult);
 		}
@@ -2714,7 +2988,7 @@ namespace Inkeys::Drawing::Draw3
 			return false;
 		}
 
-		auto* plugin = new (std::nothrow) StylusSyncPlugin(coordinator, drawingCursorSink);
+		auto* plugin = new (std::nothrow) StylusSyncPlugin(coordinator, drawingCursorSink, window);
 		if (!plugin)
 		{
 			observe(RtsStartup::FailureStage::PluginAllocation, E_OUTOFMEMORY);
@@ -2786,6 +3060,13 @@ namespace Inkeys::Drawing::Draw3
 		return true;
 	}
 
+	void RealTimeStylusInput::Shutdown(Shutdown::FailedCleanupSignal failedCleanup) noexcept
+	{
+		// 换窗发生在启动监督结束之后，清理沿用本次操作的失败截止。
+		if (impl_) impl_->failedCleanup = failedCleanup;
+		Shutdown();
+	}
+
 	void RealTimeStylusInput::Shutdown() noexcept
 	{
 		if (!impl_) return;
@@ -2821,8 +3102,9 @@ namespace Inkeys::Drawing::Draw3
 			}
 		}
 		if (plugin && !plugin->DrainCallbacks()) impl_->failedCleanup.FailUnprovenProducerStop();
+		if (plugin) plugin->ClosePenFeedbackContacts();
 		if (impl_->coordinator) impl_->coordinator->CloseAllProducerContacts(QueryQpc());
-		if (impl_->drawingCursorSink) impl_->drawingCursorSink->ClearPenCursorSample();
+		if (impl_->drawingCursorSink) impl_->drawingCursorSink->ClearPenCursorSampleForContact(0);
 		impl_->stylus3.Reset();
 		impl_->stylus.Reset();
 		removedPlugin.Reset();
@@ -2853,6 +3135,9 @@ namespace Inkeys::Drawing::Draw3
 
 	bool RealTimeStylusInput::TraceTouchAreaDiagnostics(const SpeedEraser::InputSource& requested) const noexcept
 	{
+		// 仅在 TouchArea 调试开关门内调用：写入日志 TouchArea 通道，标准流模式仍写 stderr。
+		constexpr DiagnosticOutput::Target touchAreaTarget{ DiagnosticOutput::Stream::Error,
+			Inkeys::Log::Channel::TouchArea, Inkeys::Log::Module::Input };
 		std::array<RtsContextDecoder,kContextDecoderCapacity> contexts;
 		size_t count=0;bool copied=false;
 		{
@@ -2863,7 +3148,7 @@ namespace Inkeys::Drawing::Draw3
 		// 释放生命周期/缓存锁之后才格式化和输出；不依赖 DRAW3_RTS_DIAGNOSTICS。
 		if(!copied || count==0)
 		{
-			DiagnosticOutput::Printf(DiagnosticOutput::Stream::Error,"[TouchAreaDevice] cache=%s requestedTcid=%u requestedGen=%llu touchContexts=%zu (no substitute Mouse/Pen metadata)\n",
+			DiagnosticOutput::Printf(touchAreaTarget,"[TouchAreaDevice] cache=%s requestedTcid=%u requestedGen=%llu touchContexts=%zu (no substitute Mouse/Pen metadata)\n",
 				copied?"no-matching-touch":"not-ready-or-busy",requested.contextId,
 				static_cast<unsigned long long>(requested.generation),count);
 			return false;
@@ -2872,15 +3157,15 @@ namespace Inkeys::Drawing::Draw3
 		{
 			const auto& d=contexts[i];
 			const auto source=SourceForCursor(d,requested.contextId?requested.cursorId:0);
-			DiagnosticOutput::Printf(DiagnosticOutput::Stream::Error,
+			DiagnosticOutput::Printf(touchAreaTarget,
 				"[TouchAreaDevice] cache=snapshot tcid=%u gen=%llu cid=%u inputType=Touch source=%s recognition=%u kindKnown=%d capsKnown=%d integrated=%d modernAPI=%d mappedMonitor=%p mappedRect=(%d,%d,%d,%d) mapping=%s\n",
 				static_cast<unsigned>(d.tabletContextId),static_cast<unsigned long long>(d.generation),source.cursorId,
 				SpeedEraser::SourceKindName(source.kind),static_cast<unsigned>(source.recognition),d.sourceDeviceKnown,d.capabilitiesKnown,
 				d.integrated,d.modernSourceApi,reinterpret_cast<void*>(source.mappedMonitor),
 				source.mappedLeft,source.mappedTop,source.mappedWidth,source.mappedHeight,
 				requested.contextId?"same-cursor-source":"awaiting-touch-cursor");
-			DiagnosticOutput::Printf(DiagnosticOutput::Stream::Error,
-				"[TouchAreaDevice] tcid=%u gen=%llu contextScale=%.9gx%.9g contextMeaning=ink-to-digitizer positionScale=%.9gx%.9g positionMeaning=canvasPx=packetXY*sharedPositionScale lengthMeaning=span/resolution->axis-units->position-linear-part translationApplied=0 extraContextScaleApplied=0\n",
+			DiagnosticOutput::Printf(touchAreaTarget,
+				"[TouchAreaDevice] tcid=%u gen=%llu contextScale=%.9gx%.9g contextMeaning=ink-to-digitizer positionScale=%.9gx%.9g positionMeaning=canvasPx=packetXY*sharedPositionScale lengthMeaning=E:raw*Cx(native)->size-span=axis-span->position-linear-part translationApplied=0\n",
 				static_cast<unsigned>(d.tabletContextId),static_cast<unsigned long long>(d.generation),
 				d.contactScaleX,d.contactScaleY,d.positionScaleX,d.positionScaleY);
 			const std::array<const PacketPropertyMetadata*,4> properties={&d.xAxis,&d.yAxis,&d.width,&d.height};
@@ -2895,7 +3180,7 @@ namespace Inkeys::Drawing::Draw3
 					static_cast<unsigned>(g.Data4[2]),static_cast<unsigned>(g.Data4[3]),
 					static_cast<unsigned>(g.Data4[4]),static_cast<unsigned>(g.Data4[5]),
 					static_cast<unsigned>(g.Data4[6]),static_cast<unsigned>(g.Data4[7]));
-				DiagnosticOutput::Printf(DiagnosticOutput::Stream::Error,"[TouchAreaDevice] tcid=%u gen=%llu %s present=%d guid=%s index=%ld Units=%u(%s) fResolution=%.9g nLogicalMin=%ld nLogicalMax=%ld\n",
+				DiagnosticOutput::Printf(touchAreaTarget,"[TouchAreaDevice] tcid=%u gen=%llu %s present=%d guid=%s index=%ld Units=%u(%s) fResolution=%.9g nLogicalMin=%ld nLogicalMax=%ld\n",
 					static_cast<unsigned>(d.tabletContextId),static_cast<unsigned long long>(d.generation),labels[j],p.present,guid,
 					p.present?static_cast<long>(p.index):-1L,static_cast<unsigned>(p.metrics.Units),
 					SpeedEraser::ContactPropertyUnitName(p.metrics.Units),p.metrics.fResolution,p.metrics.nLogicalMin,p.metrics.nLogicalMax);
@@ -2903,14 +3188,19 @@ namespace Inkeys::Drawing::Draw3
 			for(size_t j=0;j<2;++j)
 			{
 				const auto& transform=j==0?d.widthTransform:d.heightTransform;
-				DiagnosticOutput::Printf(DiagnosticOutput::Stream::Error,"[TouchAreaDevice] tcid=%u gen=%llu %s status=%s unitConverted=%d resolutionAdjusted=%d spanToAxis=%.12g spanToCanvasPx=%.12g\n",
-					static_cast<unsigned>(d.tabletContextId),static_cast<unsigned long long>(d.generation),j==0?"WIDTH/X":"HEIGHT/Y",
-					SpeedEraser::ContactAreaUnitsName(transform.status),transform.unitConverted,transform.resolutionAdjusted,
+				DiagnosticOutput::Printf(touchAreaTarget,"[TouchAreaDevice] tcid=%u gen=%llu %s status=%s formula=E portrait=%d axisSpanPerSizeSpan=%.12g spanToCanvasPx=%.12g\n",
+					static_cast<unsigned>(d.tabletContextId),static_cast<unsigned long long>(d.generation),j==0?"WIDTH":"HEIGHT",
+					SpeedEraser::ContactAreaUnitsName(transform.status),d.portrait?1:0,
 					transform.spanToAxis,transform.spanToCanvas);
 			}
 		}
 		DiagnosticOutput::Wake();
 		return true;
+	}
+
+	void NotifyRtsDisplayChanged() noexcept
+	{
+		rtsDisplayRevision.fetch_add(1, std::memory_order_acq_rel);
 	}
 
 	bool RealTimeStylusInput::IsInitialized() const noexcept

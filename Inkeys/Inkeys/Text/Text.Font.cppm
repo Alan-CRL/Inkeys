@@ -1,4 +1,4 @@
-module;
+﻿module;
 
 #include "../../IdtMain.h"
 
@@ -383,4 +383,4 @@ export extern PrivateFontCollection fontCollection;
 export extern FontFamily HarmonyOS_fontFamily;
 export extern StringFormat stringFormat;
 export extern StringFormat stringFormat_left;
-export extern RECT words_rect, dwords_rect, pptwords_rect;
+export extern RECT words_rect, pptwords_rect;

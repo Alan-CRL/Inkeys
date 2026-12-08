@@ -1,0 +1,4 @@
+{"file": ".trellis/spec/native-desktop/settings-component-editor.md", "reason": "核对预览实例与真实主栏行为一致、预览不操作真实画布"}
+{"file": ".trellis/spec/native-desktop/ui-pointer-session.md", "reason": "核对输入归属与取消语义"}
+{"file": ".trellis/spec/native-desktop/settings-navigation.md", "reason": "删除设置项后的导航与测试耦合"}
+{"file": ".trellis/spec/native/quality-and-validation.md", "reason": "验证与门禁口径"}

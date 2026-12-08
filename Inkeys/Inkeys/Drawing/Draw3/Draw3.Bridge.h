@@ -2,6 +2,8 @@
 
 #include "Draw3.SpeedEraser.h"
 #include "Draw3.WhiteboardModel.h"
+#include "Draw3.ShapeInteraction.h"
+#include "../../../../inkStrokeModelerTest/draw3/shape_core.h"
 #include "Draw3.CursorSettings.h"
 #include "../../Business/PenWidthPolicy.hpp"
 
@@ -37,26 +39,27 @@ namespace Inkeys::Drawing::Draw3::Bridge
 		DashedLine,
 		OutlineRectangle,
 		FilledRectangle,
-		ConfiguredEraser // 普通橡皮按输入入口配置；FixedEraser/SpeedEraser仍是显式工具。
+		ConfiguredEraser, // 普通橡皮按输入入口配置；FixedEraser/SpeedEraser仍是显式工具。
+		Shape // 通用参数图形；既有工具编号不变。
 	};
 
 	// 鼠标类型只作用于软/硬笔；荧光笔预览独立开启，其余工具保留专用或系统策略。
-	constexpr MouseCursorStyle ResolveMouseCursorStyleForTool(
-		Tool tool, MouseCursorStyle selected) noexcept
+	constexpr CursorStyle ResolveMouseCursorStyleForTool(
+		Tool tool, CursorStyle selected) noexcept
 	{
 		switch (tool)
 		{
 		case Tool::Pen:
 		case Tool::HardPen: return selected;
-		case Tool::Highlighter: return MouseCursorStyle::Drawing;
-		default: return MouseCursorStyle::System;
+		case Tool::Highlighter: return CursorStyle::Pen; // 任一非 Arrow 值：荧光笔预览独立开启，形状仍为矩形。
+		default: return CursorStyle::Arrow;
 		}
 	}
 
 	// 仅生成当前实际工具的有效快照，原始鼠标/笔选择不因临时投影丢失。
 	constexpr CursorSettings ResolveCursorSettingsForTool(Tool actualTool, CursorSettings selected) noexcept
 	{
-		selected.mouseStyle = ResolveMouseCursorStyleForTool(actualTool, selected.mouseStyle);
+		selected.mouse = ResolveMouseCursorStyleForTool(actualTool, selected.mouse);
 		return selected;
 	}
 
@@ -148,6 +151,86 @@ namespace Inkeys::Drawing::Draw3::Bridge
 			target.bindingRevision, target.targetRevision, target.sessionRevision };
 	}
 
+
+	enum class SceneEnvironment : std::uint8_t { Desktop, Whiteboard };
+
+	constexpr SceneEnvironment SceneEnvironmentFor(Workspace workspace) noexcept
+	{
+		return workspace == Workspace::Whiteboard ? SceneEnvironment::Whiteboard : SceneEnvironment::Desktop;
+	}
+
+	struct EnvironmentSceneFacts
+	{
+		Workspace workspace = Workspace::Desktop;
+		std::array<std::uint8_t, 16> pageGuid{};
+		std::size_t pageIndex = 0, pageCount = 0;
+		std::optional<PresentationReadyIdentity> presentation;
+		std::uint64_t pageEpoch = 0, contentRevision = 0;
+		bool hasContent = false, laserVisible = false, laserHoldsBar = false;
+		bool canUndo = false, canRedo = false;
+		std::uint64_t whiteboardGeneration = 0;
+		bool whiteboardLoadPending = false, whiteboardUnsaved = false;
+
+		friend bool operator==(const EnvironmentSceneFacts&, const EnvironmentSceneFacts&) noexcept = default;
+	};
+
+	struct EnvironmentSceneSnapshot
+	{
+		EnvironmentSceneFacts facts;
+		std::uint64_t revision = 0;
+		std::uint64_t activationRevision = 0;
+		bool active = false;
+
+		friend bool operator==(const EnvironmentSceneSnapshot&, const EnvironmentSceneSnapshot&) noexcept = default;
+	};
+
+	struct SceneControlFacts
+	{
+		bool hasContent = false, laserHoldsBar = false, canUndo = false, canRedo = false;
+		friend bool operator==(const SceneControlFacts&, const SceneControlFacts&) noexcept = default;
+	};
+
+	constexpr SceneControlFacts ControlFactsFor(const EnvironmentSceneSnapshot& scene) noexcept
+	{
+		const auto& facts = scene.facts;
+		return {facts.hasContent,
+			facts.laserHoldsBar, facts.canUndo, facts.canRedo};
+	}
+
+	enum class SceneActionScope { Environment, Page, Revision };
+
+	constexpr bool SceneActionMatches(const EnvironmentSceneSnapshot& expected,
+		const EnvironmentSceneSnapshot& actual, SceneActionScope scope) noexcept
+	{
+		if (!expected.active || !actual.active || expected.facts.workspace != actual.facts.workspace ||
+			expected.activationRevision != actual.activationRevision) return false;
+		switch (scope)
+		{
+		case SceneActionScope::Revision: return expected.revision == actual.revision;
+		case SceneActionScope::Page:
+			return expected.facts.pageEpoch == actual.facts.pageEpoch &&
+				expected.facts.pageGuid == actual.facts.pageGuid &&
+				expected.facts.pageIndex == actual.facts.pageIndex &&
+				expected.facts.presentation == actual.facts.presentation;
+		default: return true;
+		}
+	}
+
+	// 两个槽在同一短锁内交接；读者复制完整值，锁不跨回调或渲染。
+	class EnvironmentSceneChannel
+	{
+	public:
+		bool Publish(const EnvironmentSceneFacts& facts) noexcept;
+		void Deactivate() noexcept;
+		EnvironmentSceneSnapshot Read(SceneEnvironment environment) const noexcept;
+
+	private:
+		mutable std::mutex mutex_;
+		std::array<EnvironmentSceneSnapshot, 2> scenes_{
+			EnvironmentSceneSnapshot{}, EnvironmentSceneSnapshot{EnvironmentSceneFacts{Workspace::Whiteboard}}
+		};
+	};
+
 	// 已通过实际工具覆写及初始化的起笔；完成/尾迹不会退休该场景身份。
 	struct AcceptedStrokeBegin
 	{
@@ -157,6 +240,7 @@ namespace Inkeys::Drawing::Draw3::Bridge
 		std::optional<PresentationReadyIdentity> presentation;
 		std::uint64_t sceneGeneration = 0;
 		std::uint64_t hostGeneration = 0;
+		bool shapeConstruction = false; // 绘制线程锁存，首笔通知不依赖稍后发布的构造快照。
 	};
 
 	// PPT 的总页数只含真实幻灯片；结束页固定占用同文稿的附加内部页槽。
@@ -184,10 +268,18 @@ namespace Inkeys::Drawing::Draw3::Bridge
 		return !target.slideId && target.slideIds.empty();
 	}
 
+	// auxiliaryAvailable：主呈现实际为 ULW 时为 false，选择态由 Drawpad 自身切换穿透承担，不用辅助前置窗。
 	constexpr bool SelectionUsesAuxiliaryOutput(
+		bool selectionMode, Workspace workspace, bool auxiliaryAvailable) noexcept
+	{
+		return selectionMode && workspace != Workspace::Whiteboard && auxiliaryAvailable;
+	}
+
+	// 白板的“移动”（Selection）模式才平移画布；桌面/PPT 的 Selection 仍是穿透的电脑操作。
+	constexpr bool MoveModePansCanvas(
 		bool selectionMode, Workspace workspace) noexcept
 	{
-		return selectionMode && workspace != Workspace::Whiteboard;
+		return selectionMode && workspace == Workspace::Whiteboard;
 	}
 
 	constexpr bool PresentationInputSuppressed(
@@ -216,6 +308,7 @@ namespace Inkeys::Drawing::Draw3::Bridge
 		InputTest,
 		PrepareExitAutoSave,
 		SetWhiteboardTheme,
+		ShapeInteraction,
 		ShortcutFence,
 		FollowBegin,
 		FollowEnd,
@@ -229,23 +322,52 @@ namespace Inkeys::Drawing::Draw3::Bridge
 		NotRunning
 	};
 
+	struct WhiteboardStyleToken
+	{
+		std::uint64_t hostGeneration = 0;
+		std::uint64_t generation = 0;
+		std::size_t page = 0;
+		std::uint32_t backgroundRgb = 0;
+		std::uint64_t serial = 0; // 同页 A→B→A 仍须拒绝第一份 A 的回执。
+		bool operator==(const WhiteboardStyleToken&) const = default;
+	};
+
+	struct CacheBudget
+	{
+		std::uint64_t undoBytes = 64ull << 20;
+		std::uint32_t undoMaxEntries = 20;
+		std::uint64_t compositionBytes = 192ull << 20;
+		bool operator==(const CacheBudget&) const = default;
+	};
+	struct AppliedCacheBudget
+	{
+		CacheBudget budget;
+		std::uint64_t generation = 0;
+	};
+
 	struct ProductState
 	{
+		WhiteboardStyleToken whiteboardStyle;
 		Tool tool = Tool::Pen;
 		std::uint32_t colorRgba = 0x000000FFu;
 		double widthDip = 2.0;
+		draw3::shapes::ToolSpec shapeTool;
+		draw3::shapes::ShapeStyle shapeStyle; // width 是 DIP，在 Down 时转换一次。
 		Inkeys::Business::PenWidth::Context penWidthContext;
 		int paintDevice = 1; // 0 大屏，1 笔电；沿用已有绘图设备选项。
 		SpeedEraser::InputSettings eraserInputs;
 		CursorSettings cursorSettings;
 		bool selectionMode = true;
 		bool autoSaveEnabled = false;
+		// 崩溃重启后自动恢复墨迹（C1.6b）：开启时三场景逐笔追加写入。
+		bool crashRecoverInk = false;
 		std::uint32_t page = 0;
 		bool hasPage = false;
 		Workspace workspace = Workspace::Desktop;
 		std::shared_ptr<const PresentationTarget> presentationTarget;
 		std::uint64_t revision = 0;
 		std::uint64_t shortcutIntentEpoch = 1; // 页/工作区意图独立于工具和内容修订。
+		CacheBudget cacheBudget;
 	};
 
 	struct Command
@@ -257,6 +379,7 @@ namespace Inkeys::Drawing::Draw3::Bridge
 		WhiteboardTheme whiteboardTheme;
 		std::uint64_t whiteboardGeneration = 0;
 		std::size_t whiteboardPage = 0;
+		std::shared_ptr<const ShapeUiAction> shapeAction;
 		std::shared_ptr<const Shortcuts::Request> shortcut;
 		std::uint64_t followSession = 0;
 	};
@@ -276,6 +399,7 @@ namespace Inkeys::Drawing::Draw3::Bridge
 	{
 	public:
 		explicit StateBridge(std::size_t capacity = 256) noexcept;
+		bool PublishCacheBudget(CacheBudget budget) noexcept;
 		std::uint64_t PublishState(ProductState state) noexcept;
 		// workspace 使用独立事务发布，使 Desktop/Whiteboard 能明确清除旧 PPT 页状态。
 		bool PublishWorkspace(Workspace workspace) noexcept;
@@ -286,6 +410,8 @@ namespace Inkeys::Drawing::Draw3::Bridge
 		bool ClearPresentationTarget() noexcept;
 		ProductState Snapshot() const noexcept;
 		CommandResult Publish(CommandType type, std::uint64_t followSession = 0) noexcept;
+		// PreviewEdit 对同一手势 latest-wins；coalesced=true 表示覆盖了未消费预览，调用方不得再登记新唤醒。
+		CommandResult PublishShapeAction(const ShapeUiAction&, bool* coalesced = nullptr) noexcept;
 		CommandResult PublishWhiteboardTheme(WhiteboardTheme theme, std::uint64_t generation, std::size_t page) noexcept;
 		CommandResult PublishShortcut(CommandType type,
 			std::shared_ptr<const Shortcuts::Request> request) noexcept;

@@ -1,0 +1,786 @@
+﻿#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+
+#include "Draw3.WhiteboardControlsHost.h"
+#include "Draw3.DiagnosticOutput.h"
+#include "Draw3.HiddenWindowTest.h"
+#include "../../../IdtConfiguration.h"
+#include "../../../IdtState.h"
+#include <chrono>
+#include <array>
+#include <cmath>
+#include <optional>
+#include "../../Input/UiPointerInput.h"
+#include <tuple>
+
+import Inkeys.Drawing.Draw3.environments;
+import Inkeys.Drawing.Draw3.contact_input;
+import Inkeys.Other.Config;
+import Inkeys.Display;
+import Inkeys.UI.Bar;
+import Inkeys.UI.Bar.SurfaceLayout;
+import Inkeys.UI.PageControl;
+import Inkeys.UI.RenderPipeline;
+import Inkeys.UI.UI3;
+
+namespace Inkeys::Drawing::Draw3
+{
+	namespace Bar = Inkeys::UI::Bar;
+	namespace Page = Inkeys::UI::PageControl;
+	namespace Pipeline = Inkeys::UI::RenderPipeline;
+	using Clock = std::chrono::steady_clock;
+
+	static double WhiteboardUiScale(double dpi, BarSizeMode sizeMode)
+	{
+		const auto mode = static_cast<Inkeys::Display::UiScaleBaseMode>(Inkeys::config.UI.Bar.UseTaskbarHeightAsScaleBase.load());
+		const double zoom = (std::clamp)(static_cast<double>(Inkeys::config.UI.Bar.Zoom2), 0.5, 2.0);
+		if (mode != Inkeys::Display::UiScaleBaseMode::Dpi)
+		{
+			const auto display = Inkeys::Display::GetSnapshot();
+			if (const auto* monitor = display ? display->Primary() : nullptr)
+			{
+				const auto& metrics = ResolveBarSizeMetrics(sizeMode);
+				return Inkeys::Display::ResolveUiScaleBase(*display,*monitor,mode,metrics.barHeight,metrics.taskbarBasicQuantity) * zoom;
+			}
+		}
+		return dpi * zoom;
+	}
+
+	struct WhiteboardControlsHost::State final : IInputHitProvider
+	{
+		std::shared_ptr<BarUISetClass> owner = std::make_shared<BarUISetClass>(Bar::BarInstancePolicy::Whiteboard());
+		std::shared_ptr<Bar::BarInputRegistration> input;
+		Page::WhiteboardPages pages;
+		Page::WhiteboardCallbacks callbacks;
+		Bar::HostedBarFrame frame;
+		std::vector<std::pair<std::wstring, RECT>> appearanceLabels;
+		std::array<RECT, 2> appearancePageBodies{};
+		std::function<void()> wake;
+		Bar::BarRouteLogState hitSnapshotLog, readinessLog, mailboxLog;
+		bool rasterFailureLogged = false;
+		std::shared_ptr<const Bar::BarExternalHitSnapshot> hits;
+		std::uint64_t accepted = 0, acceptedLayer = 0, pageRevision = 0;
+		SIZE client{};
+		POINT clientOrigin{};
+		double dpi = 1, zoom = 1, nowMs = 0;
+		int current = 0, total = 0, pattern = 0;
+		bool switching = false, unsaved = false, frozen = true, dirty = true, staged = false;
+		bool settleAnimations = false;
+		bool showRight = false, acceptedRight = false, debug = false;
+		SIZE committedBody{};
+		int acceptedMenu = 0, acceptedPage = 0;
+		std::uint64_t acceptedPageGeneration = 0;
+		std::uint32_t rgb = 0, acceptedPanels = 0, candidatePanels = 0;
+		std::uint64_t generation = 0;
+		Clock::time_point time{};
+		Clock::duration interval{};
+		PresentationTarget* target = nullptr;
+		std::function<bool(POINT)> lastHit;
+		POINT committedOrigin{}, committedTranslation{};
+		bool suspended = true, retiringInput = false;
+		struct Press
+		{
+			RoutedContactEvent down;
+			std::uint64_t pageGeneration;
+			int page;
+		};
+		std::array<std::optional<Press>,3> presses;
+		unsigned hoverClaim = 0;
+		std::optional<POINT> lightClient;
+		RECT committedBarBounds{};
+		std::uint64_t lightSerial = 0;
+		// 局部重画：各块上一次光栅的损伤（红框沿用），主栏本批是否判定无需光栅、外部帧是否已收尾。
+		std::array<RECT, 3> lastDamage{};
+		bool barSkipped = false, barCompleted = true;
+		Inkeys::UI::UI3::PointLightContactGate lightGate;
+		bool lightOver = false;
+		POINT cursorTranslation{}; // 本批点光样本换算到布局坐标时用的平移（上一批已受理的平移）
+
+		// 白板光照域：主栏光源（布局坐标）换算到屏幕（布局 → 客户区 → 屏幕）后发布，翻页与编辑器只订阅这一域。
+		void PublishLighting() const
+		{
+			const auto& l = frame.lighting;
+			const double x = double(clientOrigin.x) + frame.translation.x, y = double(clientOrigin.y) + frame.translation.y;
+			Inkeys::UI::UI3::SurfaceSharedLighting shared;
+			shared.primaryScreenX = x + l.primaryLight.x;
+			shared.primaryScreenY = y + l.primaryLight.y;
+			shared.primaryRadiusPixels = l.primaryRadius;
+			// 点光样本按换算时的平移还原到屏幕；平移变化的批次不能用新平移偏移鼠标点光。
+			shared.cursorScreenX = double(clientOrigin.x) + cursorTranslation.x + l.cursorScreenLight.x;
+			shared.cursorScreenY = double(clientOrigin.y) + cursorTranslation.y + l.cursorScreenLight.y;
+			shared.cursorRadiusPixels = l.cursorRadius;
+			shared.cursorIntensity = l.cursorIntensity;
+			shared.drawingPenColor = l.drawingPenColor;
+			shared.drawingPenColorBlend = l.drawingPenColorBlend;
+			shared.drawingLightOpacity = l.drawingLightOpacity;
+			shared.primaryVisible = l.primaryLightVisible;
+			shared.cursorVisible = l.cursorLightVisible;
+			shared.edgeLightingEnabled = l.edgeLightingEnabled;
+			Inkeys::UI::UI3::PublishSharedLighting(shared, Inkeys::UI::UI3::LightingDomain::Whiteboard);
+		}
+
+		// 主栏未光栅的帧没有像素待确认：受理、取消或下一批开始前按无光栅帧收尾，推进登记表与休眠。
+		void FinishSkippedBar()
+		{
+			if (barSkipped && !barCompleted) owner->CompleteExternalFrame(S_OK, false, false);
+			barSkipped = false;
+			barCompleted = true;
+		}
+
+		void ObserveRouteFault(Bar::BarRouteLogState& state, bool failed, const char* reason, std::uint64_t tx = 0) const noexcept
+		{
+			const auto edge = state.Observe(failed);
+			if (edge == Bar::BarRouteLogEdge::None) return;
+			const bool failure = edge == Bar::BarRouteLogEdge::Failed;
+			DiagnosticOutput::Printf(failure ? DiagnosticOutput::OutWarn : DiagnosticOutput::OutInfo,
+				"[WhiteboardControls][route] %s tx=%llu scene=%llu reason=%s result=%s\n",
+				owner->LogPrefix().data(), static_cast<unsigned long long>(tx),
+				static_cast<unsigned long long>(owner->ReadSceneFacts().revision), reason,
+				failure ? "failed" : "recovered");
+		}
+		bool InputReady() const { return input && !retiringInput && input->InitialSnapshotPublished(); }
+
+		static POINT Pixel(PointF p) { return {static_cast<LONG>(std::lround(p.x)), static_cast<LONG>(std::lround(p.y))}; }
+		POINT Screen(POINT p) const { return {p.x + committedOrigin.x, p.y + committedOrigin.y}; }
+		int InstanceHit(POINT p) const
+		{
+			if (owner->HitTestInstance(p) != Bar::BarHit::None) return 1;
+			if (pages.HitTest(0,Screen(p))) return 2;
+			if (pages.HitTest(1,Screen(p))) return 3;
+			return 0;
+		}
+		bool Visible() const
+		{
+			if (frozen || suspended || !target || !accepted) return false;
+			const auto& layer = target->upperLayers.Committed(Layers::LayerKind::Controls);
+			return layer.revision == acceptedLayer && !layer.tiles.empty() && layer.tiles.front().visible
+				&& layer.tiles.front().mainBarHitVersion == accepted;
+		}
+		std::optional<std::uint64_t> HitTest(PointF p, InputDeviceType, std::uint64_t revision) const override
+		{
+			if (!Visible() || revision != acceptedLayer) return {};
+			const auto hit = InstanceHit(Pixel(p));
+			return hit ? std::optional<std::uint64_t>{static_cast<std::uint64_t>(hit)} : std::nullopt;
+		}
+		bool RejectWithdrawn(PointF p) const override { return !Visible() && lastHit && lastHit(Pixel(p)); }
+		std::function<bool(POINT)> NavigationHitTest(std::uint64_t) const override { return lastHit; }
+
+		Bar::BarPointerInput BarEvent(const RoutedContactEvent& e, Inkeys::Input::UiPointer::Kind kind) const
+		{
+			namespace P = Inkeys::Input::UiPointer;
+			const auto clientPoint = Pixel(e.client);
+			const auto source = e.source == InputDeviceType::Touch ? P::Source::Touch
+				: e.source == InputDeviceType::Pen ? P::Source::Pen : P::Source::Mouse;
+			Bar::BarPointerInput result{};
+			result.layoutPoint = {clientPoint.x - committedTranslation.x, clientPoint.y - committedTranslation.y};
+			result.captureToken = e.ticket;
+			result.sample = {kind,source,Screen(clientPoint),GetTickCount64(),GetTickCount(),e.id.generation,e.id.contextId,e.id.contactId};
+			if (kind == P::Kind::Cancel) result.sample.cancelReason = P::CancelReason::Requested;
+			return result;
+		}
+		bool TryReserve(const RoutedContactEvent& event) override
+		{
+			if (event.source == InputDeviceType::MouseRight || presses[event.claim-1]) return false;
+			if (event.claim == 1)
+			{
+				if (!input) return false;
+				const bool reserved = input->Deliver(BarEvent(event,Inkeys::Input::UiPointer::Kind::Down));
+				// 只观察真实的 Down 和终态预留结果；右键、已有按压和移动包不参与。
+				if (!retiringInput) ObserveRouteFault(mailboxLog, !reserved, "mailbox-reservation");
+				if (!reserved) return false;
+			}
+			presses[event.claim-1] = Press{event,acceptedPageGeneration,acceptedPage};
+			return true;
+		}
+		void Deliver(const RoutedContactEvent& event) override
+		{
+			namespace P = Inkeys::Input::UiPointer;
+			auto& press = presses[event.claim-1];
+			if (!press) return;
+			const bool up = event.phase == ContactPhase::Up;
+			if (event.claim == 1)
+			{
+				// Down 已随票据预留原子入队。后续包不再猜测接触归属。
+				if (event.phase != ContactPhase::Down && input)
+					input->Deliver(BarEvent(event,up ? P::Kind::Up : P::Kind::Move));
+			}
+			else
+			{
+				const unsigned side = static_cast<unsigned>(event.claim - 2);
+				const auto p = Screen(Pixel(event.client));
+				if (event.phase == ContactPhase::Down) pages.PointerDown(side,p);
+				else if (up) pages.PointerUp(side,p,callbacks,press->pageGeneration,press->page);
+				else pages.PointerMove(side,p);
+			}
+			if (up) press.reset();
+		}
+		void Cancel(const RoutedContactId& id) override
+		{
+			for (auto& press : presses)
+			{
+				if (!press) continue;
+				const auto& e = press->down;
+				if (e.id.contextId != id.contextId || e.id.contactId != id.contactId || e.id.generation != id.generation) continue;
+				if (e.claim == 1 && input) input->Deliver(BarEvent(e,Inkeys::Input::UiPointer::Kind::Cancel));
+				else if (e.claim >= 2) pages.PointerCancel(static_cast<unsigned>(e.claim-2));
+				press.reset();
+				return;
+			}
+		}
+		bool AwaitCancellations(std::chrono::milliseconds timeout) override { return !input || input->AwaitCancels(timeout); }
+		void ReclaimCancelled() override
+		{
+			// 迟到 worker 已失去执行权限。保留其邮箱直到确认，再发布后继注册。
+			if (input) { input->Freeze(); retiringInput = true; }
+		}
+		void Hover(std::optional<PointF> clientPoint, std::uint64_t claim) override
+		{
+			if (hoverClaim >= 2 && hoverClaim != claim && !presses[hoverClaim-1]) pages.PointerLeave(hoverClaim-2);
+			if ((claim == 1 || hoverClaim == 1) && input)
+			{
+				RoutedContactEvent e{};
+				e.source = InputDeviceType::MouseLeft;
+				e.client = claim == 1 && clientPoint ? *clientPoint : PointF{-30000,-30000};
+				input->Deliver(BarEvent(e,Inkeys::Input::UiPointer::Kind::Move));
+			}
+			if (clientPoint && claim >= 2 && !presses[claim-1])
+				pages.PointerMove(static_cast<unsigned>(claim-2), Screen(Pixel(*clientPoint)));
+			hoverClaim = static_cast<unsigned>(claim);
+		}
+	};
+
+	WhiteboardControlsHost::WhiteboardControlsHost(std::function<void()> wake) : state_(std::make_unique<State>())
+	{
+		auto& s = *state_;
+		s.wake = std::move(wake);
+		s.pages.SetWake(s.wake);
+		s.callbacks.previousPage = RequestWhiteboardPreviousPage;
+		s.callbacks.nextPage = RequestWhiteboardNextPage;
+		s.owner->SyncHostedStyle();
+		s.owner->ConfigureLocalizedTypography();
+		Bar::InitializeUI(*s.owner);
+		s.owner->barButtonSet.PresetInitialization();
+		s.owner->barButtonSet.RegisterBuiltInComponents();
+		s.owner->barButtonSet.Load();
+		s.owner->barState.fold = false;
+		s.owner->barState.widgetPosition.mainBar = true;
+		// 首版在交给 worker 前发布，此后只有交互 owner 可生成 CPU 快照。
+		s.owner->PublishExternalRenderSnapshot({});
+		Resume();
+	}
+
+	WhiteboardControlsHost::~WhiteboardControlsHost()
+	{
+		if (!Unregister()) state_->input->WaitForUnregister();
+	}
+
+	void WhiteboardControlsHost::UpdateMouseLighting(std::optional<POINT> client)
+	{
+		auto& s = *state_;
+		// 落笔后熄灭的点光只有指针进入主栏或翻页才恢复跟随（与桌面主栏同一规则）。
+		s.lightOver = client && s.InstanceHit(*client) != 0;
+		if (client && !s.lightGate.Sample(s.lightOver)) client.reset();
+		// 点光跟随范围：已提交的全部控件块（主栏与两侧翻页）外扩光半径，翻页远离主栏时也能被照亮。
+		RECT area = s.committedBarBounds;
+		if (s.target)
+			for (const auto& tile : s.target->upperLayers.Committed(Layers::LayerKind::Controls).tiles)
+				if (tile.visible) UnionRect(&area, &area, &tile.bounds);
+		const int radius = static_cast<int>(std::ceil(Inkeys::UI::UI3::BorderCursorLightRadius * s.zoom));
+		InflateRect(&area, radius, radius);
+		if (!s.Visible() || !Bar::GetBarCursorLightingEnabled() || (client && !PtInRect(&area,*client))) client.reset();
+		if (client.has_value() == s.lightClient.has_value() && (!client ||
+			(client->x == s.lightClient->x && client->y == s.lightClient->y))) return;
+		s.lightClient = client;
+		++s.lightSerial;
+		s.dirty = true;
+		s.wake();
+	}
+
+	void WhiteboardControlsHost::CanvasContactStarted()
+	{
+		auto& s = *state_;
+		s.lightGate.ContactStarted(s.lightOver);
+		if (!s.lightClient) return;
+		s.lightClient.reset();
+		++s.lightSerial;
+		s.dirty = true;
+		s.wake();
+	}
+
+	void WhiteboardControlsHost::RegisterInput(void* presentationTarget)
+	{
+		auto& s = *state_;
+		s.target = static_cast<PresentationTarget*>(presentationTarget);
+		s.target->inputRouter.Register(Layers::LayerKind::Controls,s);
+		if (s.hitSnapshotLog.Failed() && s.Visible()) s.ObserveRouteFault(s.hitSnapshotLog, false, "hit-snapshot-missing");
+	}
+	bool WhiteboardControlsHost::UnregisterInput(void* presentationTarget, void* contactCoordinator)
+	{
+		auto& s = *state_;
+		s.target = nullptr;
+		s.suspended = true;
+		return static_cast<PresentationTarget*>(presentationTarget)->inputRouter.Unregister(s,
+			*static_cast<ContactInputCoordinator*>(contactCoordinator), s.owner->LogPrefix().data());
+	}
+
+	void WhiteboardControlsHost::ObserveRouteAvailability()
+	{
+		auto& s = *state_;
+		if (!s.target || s.frozen) return;
+		// 观察实际 Down 所见的已受理版本，候选绘制和悬停查询不产生日志。
+		s.ObserveRouteFault(s.hitSnapshotLog, !s.Visible(), "hit-snapshot-missing");
+		s.ObserveRouteFault(s.readinessLog, !s.InputReady(), "instance-not-ready");
+	}
+
+	int WhiteboardControlsHost::InstanceHit(POINT client) const { return state_->InstanceHit(client); }
+	bool WhiteboardControlsHost::TestPagePoint(unsigned button, POINT& client) const
+	{
+		if (!state_->pages.ButtonPoint(0, button, client)) return false;
+		client.x -= state_->committedOrigin.x;
+		client.y -= state_->committedOrigin.y;
+		return true;
+	}
+
+	bool WhiteboardControlsHost::Resume(std::uint64_t tx)
+	{
+		auto& s = *state_;
+		// 解冻首批使用新 worker 发布的快照，其中已经包含 T0 取消后的状态。
+		const auto observeReady = [&](bool ready) {
+			// 解冻时 worker 尚未发布首份快照是正常过渡，不记失败；失败只由实际 Down 或注册失败观察。
+			if (ready && s.InputReady() && s.readinessLog.Failed())
+				s.ObserveRouteFault(s.readinessLog, false, "instance-not-ready", tx);
+			return ready;
+		};
+		if (!s.frozen && s.input) return observeReady(!s.settleAnimations || s.input->InitialSnapshotPublished());
+		if (s.frozen && s.input && !Freeze()) return false;
+		s.input = BarUISetClass::RegisterRoutedInput(s.owner, {reinterpret_cast<std::uintptr_t>(this), 1}, s.wake, true);
+		s.frozen = false;
+		s.dirty = true;
+		s.wake();
+		return observeReady(s.input && (!s.settleAnimations || s.input->InitialSnapshotPublished()));
+	}
+
+	bool WhiteboardControlsHost::Freeze()
+	{
+		// 冻结或注销（Unregister → Freeze）同样清空白板光照域。
+		Inkeys::UI::UI3::PublishSharedLighting({}, Inkeys::UI::UI3::LightingDomain::Whiteboard);
+		auto& s = *state_;
+		if (!s.frozen)
+		{
+			Discard();
+			s.pages.DismissMenu();
+			s.frozen = true;
+			s.settleAnimations = true;
+			s.lightClient.reset();
+			s.dirty = true;
+		}
+		if (!s.input) return true;
+		s.input->Freeze();
+		if (!s.input->Unregister()) return false;
+		s.input.reset();
+		s.retiringInput = false;
+		return true;
+	}
+
+	bool WhiteboardControlsHost::Unregister() { return Freeze(); }
+
+	void WhiteboardControlsHost::Discard(bool restage)
+	{
+		auto& s = *state_;
+		if (s.frame.paint && !s.barCompleted) s.owner->CompleteExternalFrame(E_FAIL, false);
+		s.barSkipped = false;
+		s.barCompleted = true;
+		s.frame.paint = {};
+		s.hits.reset();
+		for (unsigned side = 0; side < 2; ++side) s.pages.Discard(side);
+		// 层表拒收时已保留整批重画请求，保底光栅可以直接开始，不再置脏。
+		if (restage)
+		{
+			s.dirty = true;
+			s.staged = false;
+		}
+	}
+
+	void WhiteboardControlsHost::Invalidate()
+	{
+		Discard();
+		state_->owner->DiscardHostedDevice();
+		state_->pages.ReleaseDeviceResources();
+	}
+
+	void WhiteboardControlsHost::Withdraw()
+	{
+		auto& s = *state_;
+		s.owner->WithdrawExternalHits();
+		s.pages.Withdraw(0);
+		s.pages.Withdraw(1);
+		// 白板控件撤下：清空白板光照域，编辑器与翻页不再沿用旧光源。
+		Inkeys::UI::UI3::PublishSharedLighting({}, Inkeys::UI::UI3::LightingDomain::Whiteboard);
+		s.accepted = s.acceptedLayer = s.acceptedPanels = s.acceptedMenu = 0;
+		s.showRight = s.acceptedRight = false;
+	}
+
+	bool WhiteboardControlsHost::Changed(SIZE client, double dpi, int current, int total, bool switching,
+		std::uint32_t rgb, int pattern, bool unsaved, std::uint64_t generation) const
+	{
+		const auto& s = *state_;
+		if (s.frozen) return s.dirty;
+		return s.dirty || client.cx != s.client.cx || client.cy != s.client.cy || dpi != s.dpi
+			|| s.zoom != WhiteboardUiScale(dpi, s.frame.sizeMode) || s.debug != Bar::DebugModeEnabled()
+			|| std::tie(current,total,switching,rgb,pattern,unsaved,generation)
+				!= std::tie(s.current,s.total,s.switching,s.rgb,s.pattern,s.unsaved,s.generation)
+			|| s.pageRevision != s.pages.Revision() || s.owner->ExternalNextDue() == Clock::time_point::min();
+	}
+
+	void WhiteboardControlsHost::Prepare(Layers::PresentationLayer& layer, SIZE client, double dpi,
+		int current, int total, bool switching, std::uint32_t rgb, int pattern, bool unsaved,
+		std::uint64_t generation, double nowMs, POINT clientOrigin)
+	{
+		auto& s = *state_;
+		if (!s.frozen && s.retiringInput && s.input && s.input->Unregister())
+		{
+			s.input.reset();
+			s.retiringInput = false;
+		}
+		if (!s.frozen && !s.input && Inkeys::UI::UI3::InteractionWorkerRunning())
+		{
+			s.input = BarUISetClass::RegisterRoutedInput(s.owner, {reinterpret_cast<std::uintptr_t>(this),1}, s.wake, true);
+			if (!s.input) s.ObserveRouteFault(s.readinessLog, true, "instance-not-ready");
+		}
+		if (!s.frozen && s.readinessLog.Failed() && s.InputReady())
+			s.ObserveRouteFault(s.readinessLog, false, "instance-not-ready");
+		const bool changed = Changed(client,dpi,current,total,switching,rgb,pattern,unsaved,generation)
+			|| s.clientOrigin.x != clientOrigin.x || s.clientOrigin.y != clientOrigin.y;
+		s.clientOrigin = clientOrigin;
+		if (!changed && (s.staged || !layer.clock.active || !layer.clock.Due(nowMs))) return;
+		s.nowMs = nowMs;
+		s.time = Clock::now();
+		s.interval = std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(
+			1.0 / (Inkeys::config.UI.FrameRate.load() == 30 ? 30 : 60)));
+		s.client = client;
+		s.dpi = dpi;
+		s.zoom = WhiteboardUiScale(dpi, s.frame.sizeMode);
+		s.debug = Bar::DebugModeEnabled();
+		std::tie(s.current,s.total,s.switching,s.rgb,s.pattern,s.unsaved,s.generation)
+			= std::tie(current,total,switching,rgb,pattern,unsaved,generation);
+		s.pages.Update(current,total,switching,rgb,pattern,unsaved,generation);
+		s.pageRevision = s.pages.Revision();
+		s.staged = true;
+		s.dirty = false;
+		layer.clock.active = true;
+		layer.clock.nextDue = nowMs;
+		if (s.frozen)
+		{
+			layer.withdrawingHit = !layer.tiles.empty();
+			layer.tiles.clear();
+			return;
+		}
+		// 旧布局可能有命中退出。先保留足够的预算索引，到准入后再推进并决定实际可见块。
+		s.candidatePanels = s.owner->ExternalPanelMask();
+		const bool hidesPager = s.acceptedRight && !Bar::ResolveWhiteboardControlsLayout(
+			client, s.committedBody, s.frame.sizeMode, dpi, s.zoom).showRightPager;
+		// 恢复首批是状态变化，沿用撤下命中批次的无预算延后准入。
+		layer.withdrawingHit = s.settleAnimations || s.owner->ExternalStyleChanged(s.frame) || (s.acceptedPanels & ~s.candidatePanels) != 0 || hidesPager
+			|| (s.acceptedMenu && s.acceptedMenu != s.pages.State().menu);
+		layer.tiles.resize(3);
+		for (auto& tile : layer.tiles)
+		{
+			if (IsRectEmpty(&tile.bounds)) tile.bounds = {0,0,1,1};
+			tile.redraw = true;
+		}
+	}
+
+	void WhiteboardControlsHost::CopyAppearanceForTest(WhiteboardControlsTestProbe& probe) const
+	{
+		const auto& frame = state_->frame;
+		// 样式由 worker 异步发布。只把首次消费新样式的已提交画面作为首帧，避免取到已在途的旧批。
+		const bool changedStyle = frame.style.darkStyle.load() != probe.appearanceDark ||
+			(frame.sizeMode == BarSizeMode::Compact) != probe.appearanceCompact ||
+			frame.style.backgroundOpacity.load() != probe.appearanceBg || frame.style.contentOpacity.load() != probe.appearanceFg;
+		if (probe.captureAppearance.load() && probe.firstAppearance.empty() && probe.capturedHitVersion == state_->accepted &&
+			(!probe.captureStyleChange || changedStyle)) probe.firstAppearance = probe.lastAppearance;
+		probe.appearanceClient = state_->client;
+		probe.pointHitVersion = state_->accepted;
+		probe.appearanceDpi = frame.dpiScale;
+		probe.appearanceDark = frame.style.darkStyle.load();
+		probe.appearanceCompact = frame.sizeMode == BarSizeMode::Compact;
+		probe.appearanceBg = frame.style.backgroundOpacity.load();
+		probe.appearanceFg = frame.style.contentOpacity.load();
+		probe.appearanceTool = static_cast<int>(frame.tool);
+		probe.appearanceMenu = state_->acceptedMenu;
+		probe.leftPagerSettled = state_->pages.NextDue(0, state_->time) == Clock::time_point::max();
+		probe.appearancePanels = frame.panelMask;
+		probe.appearanceUiScale = frame.uiScale;
+		probe.labelHitVersion = state_->frame.observeLabel ? state_->accepted : 0;
+		if (probe.labelHitVersion && frame.paintedHoverHint)
+		{
+			++probe.hoverSnapshots;
+			if (frame.hoverButtonFading) ++probe.hoverFadeSnapshots;
+		}
+		if (probe.appearanceHintShown && (!frame.paintedHoverHint || probe.lastHintTarget != frame.hoverTarget))
+			probe.hintLoss = !probe.labelHitVersion ? "other-unobserved" : !frame.hoverTarget ? "target-cleared" :
+				probe.lastHintTarget != frame.hoverTarget ? "target-changed" : "other";
+		probe.lastHintTarget = frame.hoverTarget;
+		if (!probe.labelHitVersion)
+		{
+			probe.appearanceLabels.clear();
+			probe.appearanceHintShown = false;
+			return;
+		}
+		probe.appearanceLabels = state_->appearanceLabels;
+		probe.appearanceHintShown = state_->frame.paintedHoverHint;
+		probe.appearancePageBodies = state_->appearancePageBodies;
+	}
+
+	bool WhiteboardControlsHost::BeginBatch(Layers::PresentationLayer& layer, WhiteboardControlsTestProbe* probe)
+	{
+		auto& s = *state_;
+		if (s.frozen) return true;
+		// 准入前可因墨迹优先顺延几十毫秒，推进和续帧均以实际开始本批的时刻为准。
+		const auto admitted = Clock::now();
+		s.nowMs += std::chrono::duration<double,std::milli>(admitted - s.time).count();
+		s.time = admitted;
+		s.staged = true;
+		const RECT client{0,0,s.client.cx,s.client.cy};
+		s.FinishSkippedBar();
+		s.frame = {};
+		if (probe && probe->captureAppearance.load())
+		{
+			s.appearanceLabels.clear();
+			s.appearancePageBodies = {};
+			s.frame.observeLabel = [&s](const std::wstring& text, RECT local) {
+				OffsetRect(&local, s.frame.translation.x, s.frame.translation.y);
+				s.appearanceLabels.emplace_back(text, local);
+			};
+		}
+		s.frame.dpiScale = s.dpi;
+		s.frame.cursorSerial = s.lightSerial;
+		s.cursorTranslation = s.committedTranslation;
+		if (s.lightClient) s.frame.cursorLayout = POINT{s.lightClient->x - s.committedTranslation.x,
+			s.lightClient->y - s.committedTranslation.y};
+		s.frame.uiScale = s.zoom;
+		s.frame.resolveUiScale = WhiteboardUiScale;
+		s.frame.settleAnimations = s.settleAnimations;
+		Pipeline::FrameContext context{};
+		context.frameTime = s.time;
+		if (s.owner->RenderExternalFrame(context, nullptr, client, s.interval, &s.frame) != Pipeline::FrameResult::Continue)
+			return false;
+		s.barCompleted = false;
+		if (probe && (s.frame.hoverTimerStarted || s.frame.hoverDeadlineReached))
+		{
+			std::scoped_lock lock(probe->mutex);
+			probe->hoverTimerStarts += s.frame.hoverTimerStarted;
+			probe->hoverDeadlineWakes += s.frame.hoverDeadlineReached;
+		}
+		s.zoom = s.frame.uiScale;
+		Inkeys::UI::UI3::ScopedThemeStyle batchStyle(s.frame.style);
+		s.hits = s.owner->PendingExternalFrameHits();
+		const RECT body = s.frame.body;
+		const auto layout = Bar::ResolveWhiteboardControlsLayout(s.client, {body.right-body.left, body.bottom-body.top},
+			s.frame.sizeMode, s.dpi, s.zoom);
+		s.frame.translation = {layout.mainBar.left-body.left, layout.mainBar.top-body.top};
+		OffsetRect(&s.frame.bounds, s.frame.translation.x, s.frame.translation.y);
+		// 极窄窗口中本体可完全越出客户区，保留非空包络，目标窗口负责裁剪。
+		s.showRight = layout.showRightPager;
+		layer.tiles.resize(s.showRight ? 3 : 2);
+		layer.tiles[0].bounds = s.frame.bounds;
+		layer.tiles[0].mainBarHitVersion = s.hits ? s.hits->version : 0;
+		IntersectRect(&layer.tiles[0].mainBarBody, &layout.mainBar, &client);
+		for (unsigned side = 0; side < 2; ++side)
+		{
+			if (side && !s.showRight && !s.frame.settleAnimations) break;
+			const RECT bounds = s.pages.Prepare(side, side ? layout.rightPager : layout.leftPager,
+				static_cast<float>(s.zoom), s.frame.sizeMode, s.time, s.clientOrigin, s.frame.settleAnimations);
+			if (!side || s.showRight) layer.tiles[side+1].bounds = bounds;
+		}
+		const bool final = s.frame.finalFrame && (s.frame.settleAnimations || (s.pages.NextDue(0,s.time) == Clock::time_point::max()
+			&& (!s.showRight || s.pages.NextDue(1,s.time) == Clock::time_point::max())));
+		for (size_t index = 0; index < layer.tiles.size(); ++index)
+		{
+			auto& tile = layer.tiles[index];
+			tile.visible = true;
+			// 翻页内容随加载与按压动画变化：不够才扩，休眠贴合。
+			tile.capacityPolicy = Layers::CapacityPolicy::Dynamic;
+			// 三块各自判断：主栏取宿主解析的损伤；翻页取自身登记，动画中没有登记的变化与整批定格时整块。
+			Inkeys::UI::UI3::SurfaceDamage damage = s.frame.damage;
+			if (index)
+			{
+				const unsigned side = static_cast<unsigned>(index - 1);
+				damage = {s.pages.PendingDamage(side), false};
+				damage.full = s.frame.settleAnimations || (IsRectEmpty(&damage.local)
+					&& s.pages.NextDue(side, s.time, s.frame.settleAnimations) <= s.time);
+			}
+			const RECT extent{0,0,tile.bounds.right-tile.bounds.left,tile.bounds.bottom-tile.bounds.top};
+			tile.partial = !damage.full;
+			tile.damage = tile.partial ? Inkeys::UI::UI3::IntersectDirtyRect(damage.local, extent) : extent;
+			tile.redraw = !tile.partial || !IsRectEmpty(&tile.damage);
+			// 红框标本批实际损伤；没有新损伤的块沿用上一次的框，末帧把它重涂为绿框。
+			if (tile.redraw) s.lastDamage[index] = tile.damage;
+			tile.debug = {Inkeys::UI::UI3::IntersectDirtyRect(s.lastDamage[index], extent),final,s.debug};
+		}
+		// 主栏块按桌面主栏视口规则：动画中按预测包络只扩，末帧收回到内容。包络只取尺寸，原点随 bounds 平移。
+		auto& bar = layer.tiles[0];
+		bar.capacityPolicy = Layers::CapacityPolicy::Viewport;
+		bar.capacityReserve = {s.frame.reserve.right-s.frame.reserve.left, s.frame.reserve.bottom-s.frame.reserve.top};
+		bar.capacityAnimating = s.frame.animating;
+		return true;
+	}
+
+	HRESULT WhiteboardControlsHost::Paint(std::size_t index, ID2D1DeviceContext* dc, std::uint64_t generation)
+	{
+		auto& s = *state_;
+		if (index == 0) return s.frame.paint ? s.frame.paint(dc,generation) : E_UNEXPECTED;
+		Inkeys::UI::UI3::ScopedThemeStyle batchStyle(s.frame.style);
+		return s.pages.Draw(static_cast<unsigned>(index-1),dc,generation,s.time,s.frame.settleAnimations);
+	}
+
+	void WhiteboardControlsHost::DrawEnded(std::size_t index, HRESULT hr)
+	{
+		if (FAILED(hr) && !state_->rasterFailureLogged)
+		{
+			state_->rasterFailureLogged = true;
+			const auto text = Bar::FormatWhiteboardBarFault("Whiteboard controls raster", static_cast<std::uint32_t>(hr));
+			DiagnosticOutput::Text(DiagnosticOutput::OutWarn, text.data());
+		}
+		if (index == 0)
+		{
+			// S_FALSE：主栏本批判定无需光栅，受理或下一批前再按无光栅帧收尾。
+			if (hr == S_FALSE) state_->barSkipped = true;
+			else
+			{
+				state_->owner->CompleteExternalFrame(hr, false);
+				state_->barCompleted = true;
+				state_->barSkipped = false;
+			}
+		}
+		else
+		{
+			auto& s = *state_;
+			const unsigned side = static_cast<unsigned>(index - 1);
+			s.pages.DrawEnded(side, hr);
+			if (hr != S_FALSE && SUCCEEDED(hr) && s.frame.observeLabel)
+			{
+				RECT body = s.pages.VisitLabelsForTest(side, [&s](const std::wstring& text, RECT screen) {
+					OffsetRect(&screen, -s.clientOrigin.x, -s.clientOrigin.y);
+					s.appearanceLabels.emplace_back(text, screen);
+				});
+				OffsetRect(&body, -s.clientOrigin.x, -s.clientOrigin.y);
+				s.appearancePageBodies[side] = body;
+			}
+		}
+	}
+
+	void WhiteboardControlsHost::Accept(Layers::PresentationLayer& layer)
+	{
+		auto& s = *state_;
+		s.staged = false;
+		s.acceptedLayer = layer.committedRevision;
+		layer.clock.active = false;
+		if (s.frozen)
+		{
+			// T0 后的空批次仅撤下可路由的像素版本。T5b 负责退休实例表，回滚也要等新批次。
+			s.accepted = 0;
+			return;
+		}
+		if (layer.tiles.empty())
+		{
+			Withdraw();
+			s.acceptedLayer = layer.committedRevision;
+			return;
+		}
+		s.FinishSkippedBar();
+		if (s.hits)
+		{
+			s.accepted = s.hits->version;
+			s.acceptedPanels = s.frame.panelMask;
+			s.acceptedMenu = s.pages.State().menu;
+			s.acceptedRight = s.showRight;
+			s.committedBody = {s.frame.body.right-s.frame.body.left,s.frame.body.bottom-s.frame.body.top};
+			s.owner->AcceptExternalHits(std::move(s.hits), s.frame.translation, s.clientOrigin, s.dpi);
+		}
+		s.frame.paint = {};
+		s.pages.Accept(0);
+		if (s.showRight) s.pages.Accept(1);
+		else s.pages.Withdraw(1);
+		// 翻页动作绑定屏幕这一批的页身份，准备中的下一页不能接管旧按钮。
+		s.acceptedPageGeneration = s.pages.State().generation;
+		s.acceptedPage = s.pages.State().currentPage;
+		s.committedOrigin = s.clientOrigin;
+		s.committedTranslation = s.frame.translation;
+		s.committedBarBounds = s.frame.bounds;
+		// 只发布已受理批次的光照：拒收或取消的候选不会被翻页与编辑器读到。
+		s.PublishLighting();
+		s.suspended = false;
+		s.rasterFailureLogged = false;
+		if (s.target) s.ObserveRouteFault(s.hitSnapshotLog, !s.Visible(), "hit-snapshot-missing");
+		// 撤下时只保留这份拒收范围；实例自身的命中表由 T5b 清空。
+		s.lastHit = [bar = s.owner->ExternalNavigationHit(), left = s.pages.NavigationHit(0),
+			right = s.pages.NavigationHit(1), origin = s.committedOrigin](POINT p) {
+			const POINT screen{p.x + origin.x, p.y + origin.y};
+			return (bar && bar(p)) || (left && left(screen)) || (right && right(screen));
+		};
+		auto due = s.owner->ExternalNextDue();
+		const auto pageDue = [&](unsigned side) {
+			auto next = s.pages.NextDue(side,s.time,s.frame.settleAnimations);
+			return next <= s.time ? s.time + s.interval : next;
+		};
+		due = (std::min)(due, pageDue(0));
+		if (s.showRight) due = (std::min)(due, pageDue(1));
+		s.settleAnimations = false;
+		if (due != Clock::time_point::max())
+		{
+			layer.clock.active = true;
+			layer.clock.nextDue = s.nowMs + (due <= s.time ? 0 : std::chrono::duration<double,std::milli>(due-s.time).count());
+		}
+	}
+
+	void WhiteboardControlsHost::RequestDrawPanel(bool open)
+	{
+		if (state_->input) state_->input->RequestDrawPanel(open);
+	}
+	std::uint32_t WhiteboardControlsHost::PublishedPanelMask() const { return state_->owner->ExternalPanelMask(); }
+	std::uint64_t WhiteboardControlsHost::AcceptedHitVersion() const { return state_->accepted; }
+	std::uint64_t WhiteboardControlsHost::AcceptedLayerRevision() const { return state_->acceptedLayer; }
+
+	std::uint64_t WhiteboardControlsHost::VisibleHitVersion(const Layers::CommittedLayer& displayed) const
+	{
+		if (displayed.tiles.empty() || !displayed.tiles.front().visible) return 0;
+		return displayed.tiles.front().mainBarHitVersion == state_->accepted ? state_->accepted : 0;
+	}
+
+	void WhiteboardControlsHost::SetThemeAction(std::function<void(std::uint32_t,int,std::uint64_t,int)> theme)
+	{
+		state_->callbacks.changeTheme = std::move(theme);
+	}
+
+	bool WhiteboardControlsHost::MenuVisible() const { return state_->pages.State().menu != 0; }
+
+	void WhiteboardControlsHost::DismissPageMenu()
+	{
+		if (MenuVisible()) state_->pages.DismissMenu();
+	}
+
+	void WhiteboardControlsHost::SetPageActionsForTest(std::function<void()> previous, std::function<void()> next)
+	{
+		state_->callbacks.previousPage = std::move(previous);
+		state_->callbacks.nextPage = std::move(next);
+	}
+
+	unsigned WhiteboardControlsHost::TestSliderState() const
+	{
+		return state_->owner->TestExternalSliderState();
+	}
+
+	bool WhiteboardControlsHost::TestBarPoint(unsigned id, POINT& client) const
+	{
+		return state_->owner->TestExternalButtonPoint(id, client);
+	}
+
+	void WhiteboardControlsHost::InvokePage(unsigned side, std::uint32_t button)
+	{
+		if (state_->frozen) return;
+		state_->pages.Invoke(side,button,state_->callbacks);
+		state_->wake();
+	}
+}

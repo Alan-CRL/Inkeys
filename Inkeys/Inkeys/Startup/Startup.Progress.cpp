@@ -1,4 +1,4 @@
-module;
+﻿module;
 
 #include <algorithm>
 #include <array>
@@ -18,8 +18,9 @@ namespace Inkeys::Startup
 
 		constexpr std::array<std::uint16_t, MilestoneCount> Weights{
 			10, 15, 20, 15, 10, 15, 30, 15, 10, 15, 35, 85, 25, 25,
-			30, 20, 40, 30, 45, 55, 25, 20, 15, 35, 30, 25, 15, 30,
-			35, 35, 15, 25, 20, 5, 20, 10, 20, 10, 10, 15, 40,
+			30, 20, 40, 30, 45, 55, 25, 20, 15, 35, 30, 25, 15, 70,
+			// 根置顶仅在成功时补报。其原权重与已移除的旧背景首帧权重都计入 Draw3 首帧。
+			35, 35, 0, 20, 5, 20, 10, 20, 10, 10, 15, 40,
 		};
 
 		[[nodiscard]] constexpr std::uint64_t Bit(Milestone milestone) noexcept

@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 
 #include <windows.h>
 
@@ -10,9 +10,18 @@ namespace Inkeys::Window::Detail
 {
 	inline constexpr wchar_t CanvasNonRudeProperty[] = L"NonRudeHWND";
 
-	[[nodiscard]] inline HANDLE CanvasNonRudeValue(bool whiteboard, HANDLE original) noexcept
+	// keepNonFullscreen：挖掉底行并声明 NonRude，让 Explorer 不把画布当全屏（自动隐藏任务栏才能升起）。
+	[[nodiscard]] inline HANDLE CanvasNonRudeValue(bool keepNonFullscreen, HANDLE original) noexcept
 	{
-		return whiteboard ? original : reinterpret_cast<HANDLE>(TRUE);
+		return keepNonFullscreen ? reinterpret_cast<HANDLE>(TRUE) : original;
+	}
+
+	// 白板恒为全屏；桌面/PPT 的辅助前置窗恒保留底行；Drawpad 默认全屏以屏蔽边缘手势，
+	// 仅在用户开启“绘制时使用非全屏窗口”时保留底行。
+	[[nodiscard]] constexpr bool ResolveCanvasKeepNonFullscreen(
+		bool whiteboard, bool presentationSurface, bool drawpadNonFullscreen) noexcept
+	{
+		return !whiteboard && (presentationSurface || drawpadNonFullscreen);
 	}
 
 	// 故障期间后到的隐藏命令优先于旧显隐快照，防止重试重新揭开已撤下的表面。
@@ -22,16 +31,50 @@ namespace Inkeys::Window::Detail
 		iconic = false;
 	}
 
+	// 由 HWND owner 串行读取实际样式；失败的 FRAMECHANGED 不能被同值重试误当成已完成。
+	template<typename Ops>
+	[[nodiscard]] bool ApplyCanvasClickThrough(bool enabled, bool& framePending, bool& applying, Ops& ops)
+	{
+		// USER32 可在实际写位之前同步重入；嵌套请求不能凭旧样式报告成功并推进白板相位。
+		if (applying) { SetLastError(ERROR_BUSY); return false; }
+		applying = true;
+		struct ApplyScope
+		{
+			bool& applying;
+			~ApplyScope() { applying = false; }
+		} scope{ applying };
+		if (!ops.StillDesired()) return false;
+		LONG_PTR actual = 0;
+		if (!ops.ReadStyle(actual)) return false;
+		const LONG_PTR desired = enabled ? actual | WS_EX_TRANSPARENT
+			: actual & ~static_cast<LONG_PTR>(WS_EX_TRANSPARENT);
+		if (!ops.StillDesired()) return false;
+		if (desired != actual)
+		{
+			// 先保留 FRAMECHANGED 责任；同步重入只能失败并在外层退栈后重试。
+			framePending = true;
+			if (!ops.WriteStyle(desired)) return false;
+		}
+		if (!ops.StillDesired()) return false;
+		if (framePending && !ops.CommitStyle()) return false;
+		if (!ops.ReadStyle(actual) || !ops.StillDesired()
+			|| ((actual & WS_EX_TRANSPARENT) != 0) != enabled) return false;
+		framePending = false;
+		return true;
+	}
+
 	struct CanvasPolicyKey
 	{
 		HWND hwnd = nullptr;
 		RECT bounds{};
 		RECT monitor{};
 		bool whiteboard = false;
+		bool keepNonFullscreen = false; // 由 ResolveCanvasKeepNonFullscreen 解析。
 
 		[[nodiscard]] bool operator==(const CanvasPolicyKey& other) const noexcept
 		{
 			return hwnd == other.hwnd && whiteboard == other.whiteboard
+				&& keepNonFullscreen == other.keepNonFullscreen
 				&& EqualRect(&bounds, &other.bounds) && EqualRect(&monitor, &other.monitor);
 		}
 	};
@@ -42,10 +85,20 @@ namespace Inkeys::Window::Detail
 		return !applied || *applied != target;
 	}
 
+	// 同一 HWND、几何与场景不变，只有全屏意图变化：可在可见窗口上原位改 region/NonRude。
+	[[nodiscard]] inline bool CanvasPolicyDiffersOnlyInFullscreen(
+		const std::optional<CanvasPolicyKey>& applied, const CanvasPolicyKey& target) noexcept
+	{
+		if (!applied || applied->keepNonFullscreen == target.keepNonFullscreen) return false;
+		auto same = *applied;
+		same.keepNonFullscreen = target.keepNonFullscreen;
+		return same == target;
+	}
+
 	// 只裁屏幕最后一物理行的交集；保留 HWND/client 尺寸及文档、RTS 标尺。
 	[[nodiscard]] inline RECT CanvasBottomExclusion(const CanvasPolicyKey& key) noexcept
 	{
-		if (key.whiteboard || key.monitor.bottom <= key.monitor.top) return {};
+		if (!key.keepNonFullscreen || key.monitor.bottom <= key.monitor.top) return {};
 		const RECT row{ key.monitor.left, key.monitor.bottom - 1,
 			key.monitor.right, key.monitor.bottom };
 		RECT intersection{};
@@ -102,6 +155,21 @@ namespace Inkeys::Window::Detail
 		CanvasRegion row(CreateRectRgnIndirect(&excluded));
 		return result.Get() && row.Get()
 			&& CombineRgn(result.Get(), result.Get(), row.Get(), RGN_DIFF) != ERROR;
+	}
+
+	// 只编排 owner 实际操作，不等待 Render；准备和完成使用同一个业务请求。
+	template<class Ops>
+	[[nodiscard]] bool PrepareWorkspacePolicy(Ops& ops)
+	{
+		return ops.Current() && ops.WithdrawFullscreen() && ops.Current()
+			&& ops.PrepareGeometry() && ops.Current() && ops.ApplyMode() && ops.Current()
+			&& ops.ApplyBand() && ops.Current() && ops.BlockInput() && ops.Current() && ops.CapturePrepared();
+	}
+	template<class Ops>
+	[[nodiscard]] bool CompleteWorkspacePolicy(Ops& ops)
+	{
+		return ops.Current() && ops.ValidatePrepared() && ops.ApplyInput() && ops.Current()
+			&& ops.ApplyVisibility() && ops.Current() && ops.PublishFullscreen() && ops.Current();
 	}
 
 	struct CanvasTransactionResult

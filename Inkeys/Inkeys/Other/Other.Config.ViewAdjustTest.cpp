@@ -101,65 +101,45 @@ namespace Inkeys::Tests
 			Inkeys::Config defaults;
 			check(RuntimeMatches(defaults, defaultEntries), "default ViewAdjust precedes Setting");
 
-			struct Fixture { const char* name; const char* source; const char* expected; bool unchanged; };
+			// 2026-12 合并后 B 区为用户可编辑布局：ViewAdjust 只进入默认布局，读取已有 B 不补缺、不改写。
+			struct Fixture { const char* name; const char* source; };
 			const Fixture fixtures[] = {
-				{ "mixed order, hidden entries and unknown plugin fields",
+				{ "mixed order, hidden entries and unknown plugin fields stay unchanged",
 					R"([{"Id":"Plugin.Uninstalled","Size":"oneOne","Visible":false,"Options":{"keep":42}},
 					{"Id":"Inkeys.Bar.MoreBoundary","Size":"oneTwo","Visible":false},
 					{"Id":"Inkeys.Bar.Setting","Size":"twoOne","Visible":false},
-					{"Id":"Plugin.Later","Size":"oneTwo","Visible":true}])",
-					R"([{"Id":"Plugin.Uninstalled","Size":"oneOne","Visible":false,"Options":{"keep":42}},
-					{"Id":"Inkeys.Bar.MoreBoundary","Size":"oneTwo","Visible":false},
-					{"Id":"Inkeys.Bar.ViewAdjust","Size":"twoTwo","Visible":true},
-					{"Id":"Inkeys.Bar.Setting","Size":"twoOne","Visible":false},
-					{"Id":"Plugin.Later","Size":"oneTwo","Visible":true}])", false },
+					{"Id":"Plugin.Later","Size":"oneTwo","Visible":true}])" },
 				{ "existing hidden ViewAdjust keeps its position, size and fields",
 					R"([{"Id":"Inkeys.Bar.Setting","Size":"twoOne","Visible":false},
 					{"Id":"Plugin.Unknown","Size":"oneTwo","Visible":true},
-					{"Id":"Inkeys.Bar.ViewAdjust","Size":"oneOne","Visible":false,"Keep":"value"}])", nullptr, true },
-				{ "missing Setting appends only ViewAdjust",
-					R"([{"Id":"Plugin.Alpha","Size":"oneOne","Visible":false}])",
-					R"([{"Id":"Plugin.Alpha","Size":"oneOne","Visible":false},
-					{"Id":"Inkeys.Bar.ViewAdjust","Size":"twoTwo","Visible":true}])", false },
-				{ "empty B gets only ViewAdjust", "[]",
-					R"([{"Id":"Inkeys.Bar.ViewAdjust","Size":"twoTwo","Visible":true}])", false },
-				{ "duplicate Setting keeps existing entries and inserts once",
+					{"Id":"Inkeys.Bar.ViewAdjust","Size":"oneOne","Visible":false,"Keep":"value"}])" },
+				{ "B without Setting is not completed", R"([{"Id":"Plugin.Alpha","Size":"oneOne","Visible":false}])" },
+				{ "empty B stays empty", "[]" },
+				{ "duplicate Setting entries stay unchanged",
 					R"([{"Id":"Inkeys.Bar.Setting","Size":"twoTwo","Visible":true},
-					{"Id":"Inkeys.Bar.Setting","Size":"oneOne","Visible":false}])",
-					R"([{"Id":"Inkeys.Bar.ViewAdjust","Size":"twoTwo","Visible":true},
-					{"Id":"Inkeys.Bar.Setting","Size":"twoTwo","Visible":true},
-					{"Id":"Inkeys.Bar.Setting","Size":"oneOne","Visible":false}])", false }
+					{"Id":"Inkeys.Bar.Setting","Size":"oneOne","Visible":false}])" }
 			};
 			for (const bool mini : { false, true })
 				for (const auto& fixture : fixtures)
 				{
 					auto source = BaseRoot();
 					source["UI"]["Bar"]["ExtensionButtons"] = Parse(fixture.source);
-					auto expected = source;
-					const auto entries = Parse(fixture.expected ? fixture.expected : fixture.source);
-					expected["UI"]["Bar"]["ExtensionButtons"] = entries;
+					const auto entries = Parse(fixture.source);
 					const auto originalBytes = WriteFixture(file, source);
 					Inkeys::Config config;
 					check(mini ? config.ReadMini({ "UI.Bar.ExtensionButtons" }) : config.ReadAll(), fixture.name);
-					check(Parse(ReadBytes(file)) == expected && RuntimeMatches(config, entries), fixture.name);
-					// 模拟启动冻结快照后没有再触发 Write；补缺必须已经真实落盘。
-					Inkeys::Config frozen;
-					frozen = config;
-					check(RuntimeMatches(frozen, entries) && Parse(ReadBytes(file)) == expected, "frozen copy cannot hide an unpersisted migration");
-					const auto migratedBytes = ReadBytes(file);
-					if (fixture.unchanged) check(migratedBytes == originalBytes, "existing ViewAdjust causes no file rewrite");
-					check(config.ReadAll() && ReadBytes(file) == migratedBytes, "repeated reads are idempotent");
+					check(ReadBytes(file) == originalBytes && RuntimeMatches(config, entries), fixture.name);
+					check(config.ReadAll() && ReadBytes(file) == originalBytes, "repeated reads keep the user layout");
 				}
 
 			auto partial = BaseRoot();
 			partial["UI"]["Bar"]["ExtensionButtons"] = Parse(fixtures[0].source);
-			WriteFixture(file, partial);
+			const auto partialBytes = WriteFixture(file, partial);
 			Inkeys::Config mini;
 			mini.UI.Bar.ExtensionButtons.Replace({ { "Runtime.Sentinel", Inkeys::BarButtonSizeKind::OneOne, false } });
 			check(mini.ReadMini({ "Config.AutoClean" }) && mini.UI.Bar.ExtensionButtons.Snapshot().front().Id == "Runtime.Sentinel",
 				"unrelated ReadMini preserves unselected runtime fields");
-			partial["UI"]["Bar"]["ExtensionButtons"] = Parse(fixtures[0].expected);
-			check(Parse(ReadBytes(file)) == partial, "unrelated ReadMini persists only the document migration");
+			check(ReadBytes(file) == partialBytes, "unrelated ReadMini does not rewrite the document");
 
 			for (const bool useMini : { false, true })
 			{
@@ -174,13 +154,12 @@ namespace Inkeys::Tests
 				expected["UI"]["Bar"]["FixedButtonsA1"] = Parse(R"([{"Id":"Inkeys.Bar.Draw","Size":"twoTwo"}])");
 				expected["UI"]["Bar"]["FixedButtonsA2"] = Parse(R"([{"Id":"Inkeys.Bar.Freeze","Size":"twoOne"}])");
 				const auto entries = Parse(R"([{"Id":"Plugin.Legacy","Size":"twoTwo","Visible":false},
-					{"Id":"Inkeys.Bar.ViewAdjust","Size":"twoTwo","Visible":true},
 					{"Id":"Inkeys.Bar.Setting","Size":"twoTwo","Visible":false}])");
 				expected["UI"]["Bar"]["ExtensionButtons"] = entries;
 				WriteFixture(file, legacy);
 				Inkeys::Config config;
 				check(useMini ? config.ReadMini({ "UI.Bar.ExtensionButtons" }) : config.ReadAll(), "legacy layout parses");
-				check(Parse(ReadBytes(file)) == expected && RuntimeMatches(config, entries), "legacy split precedes the single-entry migration");
+				check(Parse(ReadBytes(file)) == expected && RuntimeMatches(config, entries), "legacy split adds no ViewAdjust");
 			}
 
 			const auto noLayout = BaseRoot();
@@ -196,7 +175,7 @@ namespace Inkeys::Tests
 			Inkeys::Config rejected;
 			check(rejected.ReadAll() && RuntimeMatches(rejected, defaultEntries) && ReadBytes(file) == invalidBytes,
 				"invalid B retains the existing codec fallback and original document");
-			std::fprintf(stderr, "[BarViewAdjustConfig] %s: real ReadAll/ReadMini, preserved layouts, legacy split and frozen copy (%d failures)\n",
+			std::fprintf(stderr, "[BarViewAdjustConfig] %s: real ReadAll/ReadMini, default-only ViewAdjust, preserved layouts and legacy split (%d failures)\n",
 				failures ? "FAIL" : "PASS", failures);
 			return failures ? 1 : 0;
 		}

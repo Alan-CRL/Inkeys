@@ -1,0 +1,31 @@
+{
+  "id": "step3-layer-texture-size",
+  "name": "step3-layer-texture-size",
+  "title": "第3步：控件层与光标层纹理尺寸修正",
+  "description": "修正白板控件层、光标层、形状编辑层的动态纹理尺寸：去掉多余间隙、随内容收缩、消除形状编辑层尺寸上限与多纹理问题",
+  "status": "planning",
+  "dev_type": null,
+  "scope": null,
+  "package": null,
+  "priority": "P2",
+  "creator": "codex",
+  "assignee": "codex",
+  "createdAt": "2026-12-04",
+  "completedAt": null,
+  "branch": null,
+  "base_branch": "main",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [
+    "12-04-texture-a-capacity-reuse",
+    "12-04-texture-b-partial-redraw",
+    "12-04-texture-c-draw-object-cache",
+    "12-04-texture-d-ui3-animation"
+  ],
+  "parent": "12-02-midterm-step3-whiteboard-window",
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {}
+}

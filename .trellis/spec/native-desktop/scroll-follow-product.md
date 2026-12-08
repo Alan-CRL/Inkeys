@@ -23,7 +23,7 @@ Target携带session、严格递增sequence、workspace/page GUID、host/scene/de
 
 ## 视口与结束屏障
 
-owner复用ApplyCanvasContentTranslationChecked和TranslateViewport尾部：真实Canvas viewport、屏幕热前像失效、Canvas-local合成缓存、可信L2及预算内可见Tile恢复。平移不建Undo项、不清Redo，不改原点或Stroke点。钳制须报告并暂停，不能继续积算成成功跟踪。
+owner用ApplyCanvasContentTranslationChecked计算位移，再复用画布平移的beginViewportRefresh(PanShift)：同一安全点提交真实Canvas viewport、L2环形平移与就绪表、缺块预算恢复（Tile 缓存随画布保留，不清热前像）；设备恢复路径只提交CPU viewport并请求权威刷新。平移不建Undo项、不清Redo，不改原点或Stroke点。钳制须报告并暂停，不能继续积算成成功跟踪。
 
 Seal与Publish共用短锁，关闭发布并冻结最后成功提交的final；End可靠固定槽与普通命令容量独立，退出最终保存另有原final命令。Begin/End/Presented/Handoff回执都核对session，晚旧End不能改变新会话。Follow命令不走普通命令的场景重放，不能把旧Desktop重新切回来。
 
@@ -43,9 +43,9 @@ Shortcut保持原owner pending/expected scope/lease/conditional result，先等�
 
 ## 资源、诊断与测试边界
 
-官方ViewAdjust ID、More/Setting前补缺及未知插件/自定义顺序保留见configuration-i18n-and-assets.md。Win8.1+与WOW64仅限制可选功能；能力查询动态解析新增入口，不提高Win7主程序硬导入门槛。
+官方ViewAdjust ID、仅默认布局含ViewAdjust（已持久化B不补缺）及未知插件/自定义顺序保留见configuration-i18n-and-assets.md。Win8.1+与WOW64仅限制可选功能；能力查询动态解析新增入口，不提高Win7主程序硬导入门槛。
 
---scroll-follow-console和--scroll-follow-verbose复用唯一DiagnosticOutput::Session与有界异步队列。普通启动无新console，默认状态/错误与每秒摘要，verbose逐帧；摘要包含capture accepted/rejected/API/耗时/占用、Tracker reason/confidence/FB/residual/coverage/relay、owner seq/viewport/clamp。可信度为质量分数。
+--scroll-follow-console和--scroll-follow-verbose复用唯一DiagnosticOutput::Session与有界异步队列；2026-12 合并统一日志后产品进程不再分配console，诊断行随DiagnosticOutput日志模式写入日志，专测入口仍用StdStream。默认状态/错误与每秒摘要，verbose逐帧；摘要包含capture accepted/rejected/API/耗时/占用、Tracker reason/confidence/FB/residual/coverage/relay、owner seq/viewport/clamp。可信度为质量分数。
 
 纯protocol测试可纳入--no-window。新实际Host测试必须严格早退、拒坏argv、不读写用户配置/文档，所有自建HWND全程不可见/不激活、不调用真实ShowWindow或前台操作。私有持久化root显式传入；空root的owner退出测试只能证明CPU final，不能宣称落盘。实际输出ready可验证，系统窗口显隐ACK只能用明确标记的seam。名字含hidden的既有旧GUI测试可能仍ShowWindow，不能只凭名字运行。
 
@@ -93,3 +93,16 @@ OS整数光标位置与真实RTS解码Down不是同一精度层；专用native�
 visual-tracking 保留 Initialize/Process、原图像素 delta/total、绝对目标发布、Draw3 owner/GPU 缓存/UInk 保存协议。Capture LowInformation 保留标记交由 Tracker 判断，不直接作为 Capture 故障暂停。权威参考、内容锚点、支持范围和累计量只随可信结果一起提交；恢复期间 Draw3 保持最后可信绝对位置，不追补未经验证的滚轮量。短恢复不改变公开 MotionState 三态，超时 Paused 后不自动重定位。
 
 应用与成功 Present 的新增计时只观测实际 Pending 的同序号执行，不能改变原 Begin/End/Off/Freeze/drain ACK 或把结束握手 Presented 当作每帧实际呈现。历史协议/持久化和 invisible-HWND 测试仍需通过，且不替代 Edge/Word/PDF 的真实墨迹、Off 后书写、保存恢复、Freeze 和退出的可见验证。准确性通过但实际仍6–10Hz必须明确标记流畅度/端到端未通过，不由离线CV耗时推断达标。
+
+
+## 合并 refactoring/draw 后的集成边界（2026-12-08）
+
+- 正常End完成（Complete）且最终viewport相对基准有变化时，只调用一次markPresentationMutation，使崩溃恢复日志记录最终视口；跟随期间逐帧不推进保存修订。
+- 设备恢复路径提交同页最后可信CPU视口并Fail后，若视口相对基准有变化，同样登记一次修订。
+- owner按绝对目标base-total计算后用RoundCanvasViewportCoordinate取整再提交，遵守对方“视口恒为整数设备像素”；Tracker保留精确累计，Applied回执上报实际提交的整数坐标，PanShift只对整数视口复用L2。
+- 本帧先复位panShiftMayScroll再应用跟随目标，跟随的PanShift须保留到本帧Present（否则无墨迹露出条带时漏呈现位移）。
+- Desktop崩溃恢复装入保留快照视口（MaterializeCanvasPage取整），不再用新会话空画布视口覆盖；跟随后Desktop视口可非零。
+- 已知限制：识别修正的原稿是active但不visible，整页快照/冷页/崩溃恢复只保存visible，重载后撤回矩形不再露出原稿（与对方重载后丢失重做分支同类）；保留需UInk新增条件渲染字段，另行处理。
+- 结束屏障的Presented要求最终视口完整恢复后的full present，渐进翻页的概览占位帧不能满足；workspace ready沿用对方渐进放行规则。
+- Follow命令不走场景前缀，也不设置requireSceneMatch；准入原因位4096表示跟随会话或动作交接关闸。
+- 对方已移除独立Freeze窗口角色与IDTLogger，Mag排除列表不再含Freeze窗；诊断窗ScrollFollowDebug按Setting线程分组参与成组隐藏、原生快照与安全清理。

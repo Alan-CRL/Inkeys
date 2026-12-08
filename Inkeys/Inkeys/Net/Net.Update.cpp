@@ -24,7 +24,8 @@ import Inkeys.Other.Config;
 
 bool mandatoryUpdate; // 强制更新符号
 bool inconsistentArchitecture;
-AutomaticUpdateStateEnum AutomaticUpdateState;
+// 下载线程发布待更新状态，重启入口据此选择是否等待旧进程退出。
+IdtAtomic<AutomaticUpdateStateEnum> AutomaticUpdateState = AutomaticUpdateStateEnum::UpdateNotStarted;
 namespace
 {
 	constexpr unsigned long long kMaxUpdatePackageBytes = 512ull * 1024ull * 1024ull;
@@ -43,14 +44,13 @@ namespace
 
 	UpdateTargetSnapshot GetUpdateTargetSnapshot()
 	{
-		shared_lock<shared_mutex> lock(setlistUpdateMutex);
-		return { setlist.UpdateChannel, setlist.updateArchitecture, setlist.enableAutoUpdate };
+		auto target = Inkeys::config.GetUpdateTarget();
+		return { std::move(target.channel), std::move(target.architecture), target.enable };
 	}
 
 	void SetUpdateChannelSnapshot(const string& channel)
 	{
-		unique_lock<shared_mutex> lock(setlistUpdateMutex);
-		setlist.UpdateChannel = channel;
+		Inkeys::config.SetUpdateChannel(channel);
 	}
 
 	struct StagedUpdateMetadata
@@ -637,7 +637,7 @@ updateStart:
 			else if (updateTarget.channel != editionInfo.channel)
 			{
 				SetUpdateChannelSnapshot(editionInfo.channel);
-				WriteSetting();
+				(void)Inkeys::config.Write();
 			}
 		}
 
