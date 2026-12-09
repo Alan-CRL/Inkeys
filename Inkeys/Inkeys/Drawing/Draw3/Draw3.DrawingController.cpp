@@ -25049,6 +25049,14 @@ namespace Inkeys::Drawing::Draw3
 		const auto loopStallScope = [&](LoopStall::Section section) { return LoopStall::Scope(loopStallWindow, section, loopStallClock); };
 		// 退出 Run 时撤下线程指针，窗口对象随 Run 一起销毁。
 		struct LoopStallThreadReset { ~LoopStallThreadReset() { loopStallThreadWindow = nullptr; } } loopStallThreadReset;
+		// 开头墨迹消失诊断（问题三）：只在“Draw3 日志”通道开启且出现异常时各写一行——已出墨的接触被取消、
+		// 取消前后紧挨着另一个落笔、抬笔入库时起点离落笔点过远。被取消的接触整笔不入库，紧接的新接触从当前位置续画，
+		// 看起来就是“开头一截消失”。两条记录可能任一先到，所以取消与落笔各记一份最近值互相对照。
+		struct StrokeAnomalyMemo { int64_t qpc = 0; float x = 0.0f, y = 0.0f; uint32_t tcid = 0, cid = 0, device = 0; bool valid = false; };
+		StrokeAnomalyMemo lastInkCancel, lastInkDown;
+		constexpr int64_t kStrokeAnomalyPairMs = 300;
+		const DiagnosticOutput::Target strokeAnomalyTarget{ DiagnosticOutput::Stream::Output, Inkeys::Log::Channel::Draw3, Inkeys::Log::Module::Draw3 };
+		const auto strokeAnomalyEnabled = [] { return Inkeys::Log::ChannelEnabled(Inkeys::Log::Channel::Draw3); };
 		uint64_t presentationSameLaneCacheKeeps = 0; // 诊断：PPT 同 lane 纯换页保留合成缓存的次数（C2a S7）
 		double viewportTileEwmaMilliseconds = 0.5;
 		double previousCanvasFrameWorkMilliseconds = 0.0;
@@ -26319,6 +26327,20 @@ namespace Inkeys::Drawing::Draw3
 				}
 				// 慢窗口诊断：从这里开始计“落笔→首次上屏”。
 				if (loopStallWindow) loopStallWindow->NoteDown(GetQpcTimeMilliseconds());
+				// 问题三诊断：取消一笔已出墨的接触后紧接着落笔，多半是同一次按住被拆成了两个接触。
+				if (strokeAnomalyEnabled() && handle.record)
+				{
+					lastInkDown = { down.qpc, down.position.x, down.position.y, handle.record->TabletContextId(),
+						handle.record->ContactId(), static_cast<uint32_t>(deviceType), true };
+					if (lastInkCancel.valid && down.qpc >= lastInkCancel.qpc &&
+						(down.qpc - lastInkCancel.qpc) * 1000 <= kStrokeAnomalyPairMs * qpcFrequency)
+						DiagnosticOutput::Printf(strokeAnomalyTarget,
+							"[Draw3Diag][stroke-anomaly] kind=down-after-cancel device=%u tcid=%u cid=%u previous=(%u,%u,device=%u) gapMs=%.1f distPx=%.1f\n",
+							lastInkDown.device, lastInkDown.tcid, lastInkDown.cid, lastInkCancel.tcid, lastInkCancel.cid, lastInkCancel.device,
+							(down.qpc - lastInkCancel.qpc) * 1000.0 / qpcFrequency,
+							std::hypot(down.position.x - lastInkCancel.x, down.position.y - lastInkCancel.y));
+					lastInkCancel.valid = false;
+				}
 				if (deviceType == InputDeviceType::Pen ||
 					deviceType == InputDeviceType::MouseLeft ||
 					deviceType == InputDeviceType::MouseRight)
@@ -27678,6 +27700,27 @@ namespace Inkeys::Drawing::Draw3
 					if (endpointTool) CommitPenTerminalContinuation(runtime.stroke);
 					runtime.ended = true;
 					runtime.cancelled = snapshot.phase == ContactPhase::Cancelled;
+					// 问题三诊断：已出墨的接触被取消时整笔不入库；记下取消前后是否紧挨着另一个落笔。
+					if (runtime.cancelled && strokeAnomalyEnabled() && runtime.handle.record && runtime.stroke.realPoints.size() >= 2 &&
+						runtime.tool != DrawingTool::Laser && !runtime.shape.active)
+					{
+						const auto& first = runtime.stroke.realPoints.front();
+						const auto& last = runtime.stroke.realPoints.back();
+						const auto* record = runtime.handle.record;
+						lastInkCancel = { snapshot.qpc, last.x, last.y, record->TabletContextId(), record->ContactId(),
+							static_cast<uint32_t>(record->DeviceType()), true };
+						const bool downNear = lastInkDown.valid && lastInkDown.qpc > runtime.qpcOrigin &&
+							(lastInkDown.tcid != lastInkCancel.tcid || lastInkDown.cid != lastInkCancel.cid);
+						DiagnosticOutput::Printf(strokeAnomalyTarget,
+							"[Draw3Diag][stroke-anomaly] kind=cancelled-with-ink device=%u tcid=%u cid=%u generation=%llu tool=%u points=%zu "
+							"durationMs=%.1f first=(%.1f,%.1f) last=(%.1f,%.1f) downDuringMs=%.1f downDuring=(%u,%u)\n",
+							lastInkCancel.device, lastInkCancel.tcid, lastInkCancel.cid,
+							static_cast<unsigned long long>(runtime.handle.generation), static_cast<unsigned>(runtime.tool),
+							runtime.stroke.realPoints.size(), (snapshot.qpc - runtime.qpcOrigin) * 1000.0 / qpcFrequency,
+							first.x, first.y, last.x, last.y,
+							downNear ? (snapshot.qpc - lastInkDown.qpc) * 1000.0 / qpcFrequency : -1.0,
+							downNear ? lastInkDown.tcid : 0u, downNear ? lastInkDown.cid : 0u);
+					}
 				}
 				if (terminal) finishMouseSpeedEraser(runtime); // 接受 Up/Cancel 即退出，不等烘干或 Hover。
 				return palmChanged || positionMoved || stylusStateChanged || shapeRawChanged || deferUp;
@@ -35499,6 +35542,25 @@ namespace Inkeys::Drawing::Draw3
 							// 文档对象先成为真值，再从刚追加的同一 Stroke 完成首次 L2 绘制。
 							const std::span<const InkStroke> strokes = canvas->Strokes();
 							const InkStroke& storedStroke = strokes[strokeIndex];
+							// 问题三诊断：入库笔迹的起点（及书写中的首个真实点）离落笔点过远，说明开头在数据里就丢了。
+							if (strokeAnomalyEnabled() && runtime->stroke.hasInputStartPoint && !runtime->shape.active &&
+								!runtime->stroke.realPoints.empty() && !storedStroke.Points().empty())
+							{
+								const auto& start = runtime->stroke.inputStartPoint;
+								const auto& realFirst = runtime->stroke.realPoints.front();
+								const auto& storedFirst = storedStroke.Points().front();
+								const double realGap = std::hypot(realFirst.x - start.x, realFirst.y - start.y);
+								const double storedGap = std::hypot(storedFirst.x - runtime->viewport.x - start.x,
+									storedFirst.y - runtime->viewport.y - start.y);
+								const double limit = (std::max)(24.0, 4.0 * start.r);
+								if ((realGap > limit || storedGap > limit) && runtime->handle.record)
+									DiagnosticOutput::Printf(strokeAnomalyTarget,
+										"[Draw3Diag][stroke-anomaly] kind=head-gap device=%u tcid=%u cid=%u tool=%u start=(%.1f,%.1f) realFirstGap=%.1f storedFirstGap=%.1f "
+										"realPoints=%zu storedPoints=%zu limit=%.1f\n",
+										static_cast<unsigned>(runtime->handle.record->DeviceType()), runtime->handle.record->TabletContextId(),
+										runtime->handle.record->ContactId(), static_cast<unsigned>(runtime->tool), start.x, start.y, realGap, storedGap,
+										runtime->stroke.realPoints.size(), storedStroke.Points().size(), limit);
+							}
 
 							const RenderItemId renderItem = committed->renderItem;
 							HotPreimageCaptureResult preimageCapture;

@@ -1512,6 +1512,11 @@ namespace Inkeys::Drawing::Draw3
 		snapshot.qpc = qpc;
 		snapshot.phase = phase;
 		const bool cancelled = phase == ContactPhase::Cancelled;
+		// 问题三诊断：Pointer 后端取消按下中的接触（整笔不入库），只在“Draw3 日志”开启时写。
+		if (cancelled && Inkeys::Log::ChannelEnabled(Inkeys::Log::Channel::Draw3))
+			DiagnosticOutput::Printf({ DiagnosticOutput::Stream::Output, Inkeys::Log::Channel::Draw3, Inkeys::Log::Module::Input },
+				"[Draw3Diag][contact-cancel] source=pointer tcid=%u cid=%u device=%u\n",
+				static_cast<unsigned>(snapshot.source.contextId), static_cast<unsigned>(contact.pointerId), static_cast<unsigned>(contact.type));
 		if (auto* input = inputCoordinator_.load(std::memory_order_acquire))
 		{
 			const bool published = cancelled ?

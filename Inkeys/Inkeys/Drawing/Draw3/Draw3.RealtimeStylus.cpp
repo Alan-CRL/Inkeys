@@ -1236,7 +1236,7 @@ namespace Inkeys::Drawing::Draw3
 					nullptr, nullptr, true, false);
 #endif
 				RtsStateWriterGuard stateWriter(stateWriterMutex_, stateGate_);
-				ResetDecoderLifecycleState(true);
+				ResetDecoderLifecycleState(true, "rts-enabled");
 				decoderCache_.BeginLifecycle();
 				StageAndPublishDecoders(source, contextCount, contextIds);
 				// 单个 tablet 暂时无法查询时不让插件进入 Error；InRange/Down 可低频补建。
@@ -1253,7 +1253,7 @@ namespace Inkeys::Drawing::Draw3
 					nullptr, nullptr, true, false);
 #endif
 				RtsStateWriterGuard stateWriter(stateWriterMutex_, stateGate_);
-				ResetDecoderLifecycleState(true);
+				ResetDecoderLifecycleState(true, "rts-disabled");
 				PublishDefaultPenCursor();
 				return S_OK;
 			}
@@ -1310,7 +1310,7 @@ namespace Inkeys::Drawing::Draw3
 				if (observedDisplayRevision_ != rtsDisplayRevision.load(std::memory_order_acquire) &&
 					activeBindings_.ActiveBindingCount() == 0)
 				{
-					ResetDecoderLifecycleState(true);
+					ResetDecoderLifecycleState(true, "display-change");
 					RebuildCurrentContextDecoders(source);
 				}
 				size_t decoderSlotIndex = kContextDecoderCapacity;
@@ -1342,7 +1342,7 @@ namespace Inkeys::Drawing::Draw3
 				{
 					const InputDeviceType existingDeviceType = existingBinding->deviceType;
 					// duplicate Down 先关闭旧 producer，再修复 cluster 并绑定当前 contact。
-					CloseProducerContact(stylusInfo->tcid, stylusInfo->cid, QueryQpc());
+					CloseProducerContact(stylusInfo->tcid, stylusInfo->cid, QueryQpc(), "duplicate-down");
 					activeBindings_.Erase(stylusInfo->tcid, stylusInfo->cid);
 					NotifyRtsTouchContactEnd(existingDeviceType, drawingCursorSink_);
 				}
@@ -1443,7 +1443,7 @@ namespace Inkeys::Drawing::Draw3
 				if (!packet)
 				{
 					const uint64_t token = binding ? binding->penFeedbackToken : 0;
-					const bool published = CloseProducerContact(stylusInfo->tcid, stylusInfo->cid, QueryQpc());
+					const bool published = CloseProducerContact(stylusInfo->tcid, stylusInfo->cid, QueryQpc(), "up-without-packet");
 					PublishDefaultPenCursor(token);
 					RecordInputDiagnostic("Up", "no-packet-cancel", stylusInfo,
 						binding ? decoderCache_.Resolve(*binding) : nullptr, nullptr, published);
@@ -1460,7 +1460,7 @@ namespace Inkeys::Drawing::Draw3
 					const uint64_t token = binding ? binding->penFeedbackToken : 0;
 					// 坏 Up 包不能把 contact 永久留在 Producing；协调器会沿用最后有效位置闭合。
 					const bool published = CloseProducerContact(
-						stylusInfo->tcid, stylusInfo->cid, QueryQpc());
+						stylusInfo->tcid, stylusInfo->cid, QueryQpc(), decoder ? "up-decode-failed" : "up-without-decoder");
 					PublishDefaultPenCursor(token);
 					RecordInputDiagnostic("Up", decoder ? "decode-failed-cancel" : "no-decoder-cancel",
 						stylusInfo, decoder, nullptr, published, 1, propertyCount);
@@ -1641,7 +1641,7 @@ namespace Inkeys::Drawing::Draw3
 				if (!published)
 				{
 					// 增量查询失败时从空 generation 全量重建，避免新旧 context 混合发布。
-					ResetDecoderLifecycleState(true);
+					ResetDecoderLifecycleState(true, "tablet-added");
 					RebuildCurrentContextDecoders(source);
 				}
 #if defined(DRAW3_RTS_DIAGNOSTICS)
@@ -1661,7 +1661,7 @@ namespace Inkeys::Drawing::Draw3
 #endif
 				RtsStateWriterGuard stateWriter(stateWriterMutex_, stateGate_);
 				PublishDefaultPenCursor();
-				ResetDecoderLifecycleState(true);
+				ResetDecoderLifecycleState(true, "tablet-removed");
 				if (source) RebuildCurrentContextDecoders(source);
 				return S_OK;
 			}
@@ -1682,7 +1682,7 @@ namespace Inkeys::Drawing::Draw3
 				RtsStateWriterGuard stateWriter(stateWriterMutex_, stateGate_);
 				PublishDefaultPenCursor();
 				// Error 只终止当前 contact；已发布 decoder lifecycle 仍可继续解码后续输入。
-				ResetActiveContactState(true);
+				ResetActiveContactState(true, "rts-error");
 				return S_OK;
 			}
 
@@ -1693,7 +1693,7 @@ namespace Inkeys::Drawing::Draw3
 				if (!source) return E_INVALIDARG;
 				RtsStateWriterGuard stateWriter(stateWriterMutex_, stateGate_);
 				PublishDefaultPenCursor();
-				ResetDecoderLifecycleState(true);
+				ResetDecoderLifecycleState(true, "update-mapping");
 				RebuildCurrentContextDecoders(source);
 				return S_OK;
 			}
@@ -1849,8 +1849,12 @@ namespace Inkeys::Drawing::Draw3
 			}
 
 			bool CloseProducerContact(uint32_t tabletContextId,
-				uint32_t contactId, int64_t qpc) noexcept
+				uint32_t contactId, int64_t qpc, const char* reason) noexcept
 			{
+				// 问题三诊断：按下中的接触被 RTS 侧取消（整笔不入库），记下原因；取消本身罕见，只在“Draw3 日志”开启时写。
+				if (Inkeys::Log::ChannelEnabled(Inkeys::Log::Channel::Draw3))
+					DiagnosticOutput::Printf({ DiagnosticOutput::Stream::Output, Inkeys::Log::Channel::Draw3, Inkeys::Log::Module::Input },
+						"[Draw3Diag][contact-cancel] source=rts reason=%s tcid=%u cid=%u\n", reason, tabletContextId, contactId);
 				NotifyPenFeedback(activeBindings_.Find(tabletContextId, contactId), PenFeedbackPhase::Cancelled);
 				ContactSnapshot snapshot;
 				snapshot.position = { NAN, NAN };
@@ -1862,8 +1866,12 @@ namespace Inkeys::Drawing::Draw3
 					return coordinator_.PublishCancelled(tabletContextId, contactId, snapshot);
 			}
 
-			void ResetActiveContactState(bool closeProducerContacts) noexcept
+			void ResetActiveContactState(bool closeProducerContacts, const char* reason) noexcept
 			{
+				// 问题三诊断：整体复位会把仍按下的接触一并取消，记下原因与受影响的接触数。
+				if (closeProducerContacts && activeBindings_.ActiveBindingCount() != 0 && Inkeys::Log::ChannelEnabled(Inkeys::Log::Channel::Draw3))
+					DiagnosticOutput::Printf({ DiagnosticOutput::Stream::Output, Inkeys::Log::Channel::Draw3, Inkeys::Log::Module::Input },
+						"[Draw3Diag][contact-cancel] source=rts reason=%s activeContacts=%zu\n", reason, activeBindings_.ActiveBindingCount());
 				CancelPenFeedbackContacts();
 				const size_t activeTouchContactCount =
 					activeBindings_.ActiveTouchBindingCount();
@@ -1879,9 +1887,9 @@ namespace Inkeys::Drawing::Draw3
 					NotifyRtsTouchContactEnd(InputDeviceType::Touch, drawingCursorSink_);
 			}
 
-			void ResetDecoderLifecycleState(bool closeProducerContacts) noexcept
+			void ResetDecoderLifecycleState(bool closeProducerContacts, const char* reason) noexcept
 			{
-				ResetActiveContactState(closeProducerContacts);
+				ResetActiveContactState(closeProducerContacts, reason);
 				decoderCache_.Reset();
 			}
 
