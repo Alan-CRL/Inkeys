@@ -177,12 +177,12 @@ Wrong：RTS 回调栅格化，或 `Sample * opacity` 后再次乘 alpha。Correc
 ### 8. 阶段 C：配置、光标页与主栏预览（2026-11-07）
 
 - 配置：`Drawing.Eraser.Shape`（Circle/Rectangle/Square）、`Drawing.Eraser.CursorPattern`（Grips/Inkeys/Sparkle）、`Drawing.Eraser.CursorTheme`（Light/Dark），均 `NoUpload`、`IdtAtomic<int>`、默认 0，非法类型/超宽整数/越界回落默认；橡皮光标明暗与应用主题无关。沿普通橡皮偏好路径到 Draw3 owner，再调用 `SetEraserCursorAppearance`；新笔划 Down 锁存形状。
-- 设置“绘制 → 光标”页独立分类“橡皮光标”（位于“按设备设置”与“数位板识别”之间），其中“外观”卡：标题行明暗下拉；内联 `InlinePreviewSelector`（72 DIP 方块、8 DIP 圆角/间距、组间分割线、选中项 2 DIP 强调色环外扩 3 DIP、圆角 10 DIP、窄宽自动换行、标签按宽度换行），左三形状 | 右三纹样，无下拉。预览与主栏位图都只能调用 `RasterizeEraserCursor`，不得另写公式；按外观/尺寸/DPI/设备缓存。
+- 设置“绘制 → 光标”页独立分类“橡皮光标”（位于“按设备设置”与“数位板识别”之间）只放“橡皮形状”入口；“绘制 → 交互与手势”的橡皮擦分类在笔速/手掌橡皮之后也有同一入口。两者进入 `DrawingSubpage::EraserShape` 专页（`RenderEraserShapePage`，返回时回到进入前的子页），其中“外观”卡：标题行明暗下拉；内联 `InlinePreviewSelector`（72 DIP 方块、8 DIP 圆角/间距、组间分割线、选中项 2 DIP 强调色环外扩 3 DIP、圆角 10 DIP、窄宽自动换行、标签按宽度换行），左三形状 | 右三纹样，无下拉。预览与主栏位图都只能调用 `RasterizeEraserCursor`，不得另写公式；按外观/尺寸/DPI/设备缓存。
 - 主栏橡皮属性：尺寸预览、命中、选中环、焦点按形状半宽高与 6 DIP 圆角。
 - 配色：所有纹样（抓手、星光、Inkeys 图标的屏幕与橡皮）统一用描边灰（浅色 207 / 深色 110），填充浅 255 / 深 40；不再使用独立纹样色或半透明屏幕色。
 - 手掌橡皮：`Drawing.PalmEraser.Shape`（`IdtAtomic<int>`，-1 跟随默认 / 0..2 形状，非法回落 -1）→ `PalmEraser::Settings::shape`；`PromotePalmRuntime` 用 `PalmEraser::ResolveShape` 覆盖笔划形状（跟随时保留 Down 锁存），光标随笔划形状。手掌页：“适用工具”在“精细控制”内、“边擦边写”上方；末尾“橡皮光标”分类为 i 信息块（明暗/纹样跟随光标页）+ 形状卡（跟随默认 + 三形状预览，跟随项预览默认形状）。屏蔽范围随生效形状（圆形 r+max(0.15r,4px)，矩形/正方形各轴外扩 max(0.15h,4px)），手掌大小自定义见 palm-eraser.md。
 - `Draw3.EraserCursor.h` 会被包含 `<windows.h>` 的 UI 代码引用：其中一律写 `(std::min)(...)` / `(std::max)(...)`，否则 `min/max` 宏导致 C2589。
-- 测试：`--config-boundary-test`；`InkeysHeadlessTests --no-window --setting-eraser-only`（含橡皮光标卡 20 语/缩放/浅深/窄宽）；`--draw3-renderer-upload-test`；全量 `--no-window`。
+- 测试：`--config-boundary-test`；`InkeysHeadlessTests --no-window --setting-eraser-only`（含橡皮形状专页卡片 20 语/缩放/浅深/窄宽）；`--draw3-renderer-upload-test`；全量 `--no-window`。
 
 ## Scenario: 绘制时光标跟随画布帧率（2026-11-17）
 

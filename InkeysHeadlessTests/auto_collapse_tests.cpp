@@ -15,7 +15,7 @@ import Inkeys.UI.Bar.AutoCollapse;
 namespace
 {
 	constexpr const char* policyNames[]{ "Drawing", "Erasing", "Dragging", "OutsideClick" };
-	constexpr int policyDefaults[]{ 1, 0, 0, 0 };
+	constexpr int policyDefaults[]{ 0, 0, 0, 0 };
 
 	IdtAtomic<int>& Policy(Inkeys::Config& config, int field)
 	{

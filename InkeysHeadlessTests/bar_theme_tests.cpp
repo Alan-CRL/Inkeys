@@ -405,8 +405,8 @@ namespace
 		for (const int invalid : { -1, 2, 99 })
 			Check(NormalizeBarSizeMode(invalid) == BarSizeMode::Large,
 				"invalid SizeMode values fall back to Large mode 0");
-		Check(configSnapshot.UI.Bar.UseTaskbarHeightAsScaleBase == 1,
-			"scale base defaults to the taskbar basic quantity on every device");
+		Check(configSnapshot.UI.Bar.UseTaskbarHeightAsScaleBase == (Inkeys::ConfigDetail::GetDefaultLargeScreenDevice() ? 1 : 0),
+			"scale base defaults to the taskbar basic quantity only on large-screen devices");
 		const auto& large = ResolveBarSizeMetrics(BarSizeMode::Large);
 		const auto& compact = ResolveBarSizeMetrics(BarSizeMode::Compact);
 		Check(large.gap == ButtonGapDip && large.one == ButtonOneSideDip && large.two == ButtonTwoSideDip

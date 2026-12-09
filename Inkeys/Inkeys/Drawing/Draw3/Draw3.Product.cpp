@@ -167,6 +167,18 @@ namespace Inkeys::Drawing::Draw3
 			productHost.PublishCacheBudget(ConfiguredCacheBudget());
 	}
 
+	std::pair<int, int> ResolveProductCacheBudgetMB(int tier) noexcept
+	{
+		// 设置线程每帧查询；Host 启动持锁时不等待，按无设备信息解析（自动档暂按中档显示）。
+		Inkeys::CanvasCacheDeviceInfo info;
+		if (std::unique_lock lock(productMutex, std::try_to_lock); lock.owns_lock()) info = cacheDeviceInfo;
+		const auto& cache = Inkeys::config.Storage.CanvasCache;
+		const auto value = Inkeys::ResolveCanvasCacheBudget(static_cast<Inkeys::CanvasCacheTier>(tier),
+			{cache.CustomUndoMB.load(), cache.CustomCompositionMB.load()}, info);
+		constexpr std::uint64_t mib = 1024 * 1024;
+		return {static_cast<int>(value.undoBytes / mib), static_cast<int>(value.compositionBytes / mib)};
+	}
+
 	void StopProduct() noexcept
 	{
 		{

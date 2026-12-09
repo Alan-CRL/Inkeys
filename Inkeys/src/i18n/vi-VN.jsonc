@@ -372,6 +372,8 @@
       "LightingSection": "Ánh sáng",
       "ScalingSection": "Tỷ lệ",
       "ThemeSection": "Chủ đề",
+      "StyleSection": "Kiểu",
+      "InkEffectsSection": "Hiệu ứng nét mực",
       "OpacitySection": "Độ mờ đục",
       "WindowBehaviorSection": "Hành vi cửa sổ",
       "OtherOptionsSection": "Tùy chọn khác",
@@ -474,7 +476,7 @@
     "Storage":
     {
       "N": "Lưu trữ",
-      "CacheSection": "Bộ nhớ đệm trang vẽ",
+      "CacheSection": "Bộ nhớ đệm",
       "Tier":
       {
         "N": "Mức bộ nhớ đệm",
@@ -704,6 +706,11 @@
         {
           "N": "Độ mờ đục nội dung thanh",
           "E": "Điều chỉnh độ mờ đục của biểu tượng và chữ trên thanh chính, nút chính và điều khiển trang."
+        },
+        "SettingBackdropBlur":
+        {
+          "N": "Làm mờ nền động cho cửa sổ cài đặt",
+          "E": "Chỉ khả dụng trên Windows 10 trở lên."
         },
         "Theme":
         {
@@ -972,6 +979,11 @@
           "SizeWarningTitle": "Không có kích thước màn hình đáng tin cậy",
           "SizeWarningDescription": "Không có kích thước vật lý đáng tin cậy của màn hình vẽ hiện tại. Cảm ứng và bút màn hình sẽ dùng ước lượng DPI nên cỡ tẩy có thể không đúng ý định."
         },
+        "ShapeEntry":
+        {
+          "N": "Hình dạng tẩy",
+          "E": "Đặt hình dạng, họa tiết và chế độ sáng tối của tẩy."
+        },
         "PalmEraser":
         {
           "N": "Tẩy bằng lòng bàn tay",
@@ -995,7 +1007,7 @@
           "ParallelWriting": "Bật vừa viết vừa tẩy",
           "ParallelWritingDescription": "Khi bật tẩy bằng lòng bàn tay, chỉ nét viết cảm ứng ở gần bị kết thúc và các lần chạm mới quanh đó bị chặn; ở vị trí khác vẫn có thể viết tiếp. (Dành cho hai hoặc nhiều người cùng viết.)",
           "CursorNoticeTitle": "Chế độ sáng tối và họa tiết theo cài đặt con trỏ",
-          "CursorNoticeDescription": "Con trỏ tẩy bằng lòng bàn tay dùng chế độ sáng tối và họa tiết đã đặt trong “Vẽ › Con trỏ › Con trỏ tẩy”. Tại đây chỉ có thể chọn riêng hình dạng.",
+          "CursorNoticeDescription": "Con trỏ tẩy bằng lòng bàn tay dùng chế độ sáng tối và họa tiết đã đặt trong “Vẽ › Tương tác và cử chỉ › Hình dạng tẩy”. Tại đây chỉ có thể chọn riêng hình dạng.",
           "Shape": "Hình dạng tẩy bằng lòng bàn tay",
           "ShapeDescription": "Hình dạng cũng quyết định vùng thực sự bị tẩy bằng lòng bàn tay. “Theo mặc định” dùng cùng hình dạng với tẩy thông thường.",
           "FollowDefault": "Theo mặc định",

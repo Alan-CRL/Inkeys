@@ -375,6 +375,8 @@ inline constexpr struct I18nKeyRoot
             const char* LightingSection = "SettingsUI/Design/LightingSection";
             const char* ScalingSection = "SettingsUI/Design/ScalingSection";
             const char* ThemeSection = "SettingsUI/Design/ThemeSection";
+            const char* StyleSection = "SettingsUI/Design/StyleSection";
+            const char* InkEffectsSection = "SettingsUI/Design/InkEffectsSection";
             const char* OpacitySection = "SettingsUI/Design/OpacitySection";
             const char* WindowBehaviorSection = "SettingsUI/Design/WindowBehaviorSection";
             const char* OtherOptionsSection = "SettingsUI/Design/OtherOptionsSection";
@@ -708,6 +710,11 @@ inline constexpr struct I18nKeyRoot
                     const char* N = "SettingsUI/Regular/Appearance/ContentOpacity/N";
                     const char* E = "SettingsUI/Regular/Appearance/ContentOpacity/E";
                 } ContentOpacity{};
+                struct Node__SettingsUI__Regular__Appearance__SettingBackdropBlur
+                {
+                    const char* N = "SettingsUI/Regular/Appearance/SettingBackdropBlur/N";
+                    const char* E = "SettingsUI/Regular/Appearance/SettingBackdropBlur/E";
+                } SettingBackdropBlur{};
                 struct Node__SettingsUI__Regular__Appearance__Theme
                 {
                     const char* N = "SettingsUI/Regular/Appearance/Theme/N";
@@ -975,6 +982,11 @@ inline constexpr struct I18nKeyRoot
                     const char* SizeWarningTitle = "SettingsUI/Draw/Eraser/SpeedEraser/SizeWarningTitle";
                     const char* SizeWarningDescription = "SettingsUI/Draw/Eraser/SpeedEraser/SizeWarningDescription";
                 } SpeedEraser{};
+                struct Node__SettingsUI__Draw__Eraser__ShapeEntry
+                {
+                    const char* N = "SettingsUI/Draw/Eraser/ShapeEntry/N";
+                    const char* E = "SettingsUI/Draw/Eraser/ShapeEntry/E";
+                } ShapeEntry{};
                 struct Node__SettingsUI__Draw__Eraser__PalmEraser
                 {
                     const char* N = "SettingsUI/Draw/Eraser/PalmEraser/N";

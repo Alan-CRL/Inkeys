@@ -372,6 +372,8 @@
       "LightingSection": "Oświetlenie",
       "ScalingSection": "Skalowanie",
       "ThemeSection": "Motyw",
+      "StyleSection": "Styl",
+      "InkEffectsSection": "Efekty atramentu",
       "OpacitySection": "Nieprzezroczystość",
       "WindowBehaviorSection": "Zachowanie okna",
       "OtherOptionsSection": "Inne opcje",
@@ -474,7 +476,7 @@
     "Storage":
     {
       "N": "Pamięć",
-      "CacheSection": "Pamięć podręczna płótna",
+      "CacheSection": "Pamięć podręczna",
       "Tier":
       {
         "N": "Poziom pamięci podręcznej",
@@ -704,6 +706,11 @@
         {
           "N": "Nieprzezroczystość zawartości paska",
           "E": "Dostosowuje nieprzezroczystość ikon i tekstu na głównym pasku, przycisku głównym i kontrolkach stron."
+        },
+        "SettingBackdropBlur":
+        {
+          "N": "Dynamiczne rozmycie tła okna ustawień",
+          "E": "Dostępne tylko w systemie Windows 10 i nowszych."
         },
         "Theme":
         {
@@ -972,6 +979,11 @@
           "SizeWarningTitle": "Brak wiarygodnych wymiarów ekranu",
           "SizeWarningDescription": "Bieżący ekran rysowania nie ma wiarygodnych wymiarów fizycznych. Dotyk i pióra ekranowe będą korzystać z oszacowania na podstawie DPI, więc rozmiar gumki może nie odpowiadać zamiarowi wymazywania."
         },
+        "ShapeEntry":
+        {
+          "N": "Kształt gumki",
+          "E": "Ustaw kształt, wzór i motyw gumki."
+        },
         "PalmEraser":
         {
           "N": "Gumka dłonią",
@@ -995,7 +1007,7 @@
           "ParallelWriting": "Włącz pisanie podczas wymazywania",
           "ParallelWritingDescription": "Uruchomienie gumki dłonią kończy tylko pisanie dotykiem w jej pobliżu i blokuje tam nowe dotknięcia; w innych miejscach można dalej pisać. (Dla co najmniej dwóch osób piszących jednocześnie.)",
           "CursorNoticeTitle": "Motyw i wzór są zgodne z ustawieniami kursora",
-          "CursorNoticeDescription": "Kursor gumki dłonią używa motywu i wzoru ustawionych w „Rysowanie › Kursor › Kursor gumki”. Tutaj można osobno wybrać tylko kształt.",
+          "CursorNoticeDescription": "Kursor gumki dłonią używa motywu i wzoru ustawionych w „Rysowanie › Interakcja i gesty › Kształt gumki”. Tutaj można osobno wybrać tylko kształt.",
           "Shape": "Kształt gumki dłonią",
           "ShapeDescription": "Kształt określa też obszar faktycznie wymazywany dłonią. „Zgodnie z domyślnym” używa tego samego kształtu co zwykła gumka.",
           "FollowDefault": "Zgodnie z domyślnym",

@@ -372,6 +372,8 @@
       "LightingSection": "ライティング",
       "ScalingSection": "拡大率",
       "ThemeSection": "テーマ",
+      "StyleSection": "スタイル",
+      "InkEffectsSection": "インク効果",
       "OpacitySection": "不透明度",
       "WindowBehaviorSection": "ウィンドウの動作",
       "OtherOptionsSection": "その他のオプション",
@@ -474,7 +476,7 @@
     "Storage":
     {
       "N": "ストレージ",
-      "CacheSection": "キャンバスキャッシュ",
+      "CacheSection": "キャッシュ",
       "Tier":
       {
         "N": "キャッシュの段階",
@@ -704,6 +706,11 @@
         {
           "N": "メインバー内容の不透明度",
           "E": "メインバー・メインボタン・ページ操作部のアイコンと文字の不透明度を調整します。"
+        },
+        "SettingBackdropBlur":
+        {
+          "N": "設定ウィンドウの背景を動的にぼかす",
+          "E": "Windows 10 以降でのみ利用できます。"
         },
         "Theme":
         {
@@ -972,6 +979,11 @@
           "SizeWarningTitle": "信頼できる画面サイズが取得できません",
           "SizeWarningDescription": "描画先画面の正確な物理サイズが不明なため、タッチと画面用ペンではDPIから推定します。消しゴムの大きさが意図に合わない場合があります。"
         },
+        "ShapeEntry":
+        {
+          "N": "消しゴムの形",
+          "E": "消しゴムの形、模様、明暗を設定します。"
+        },
         "PalmEraser":
         {
           "N": "手のひら消しゴム",
@@ -995,7 +1007,7 @@
           "ParallelWriting": "消去と描画を同時に行う",
           "ParallelWritingDescription": "手のひら消しゴムの起動時は、その近くのタッチ書き込みだけを終了し、近くでの新しいタッチを受け付けません。他の場所では書き続けられます。2人以上で同時に書く場合に適しています。",
           "CursorNoticeTitle": "明暗と模様はカーソル設定に従います",
-          "CursorNoticeDescription": "手のひら消しゴムのカーソルの明暗と模様は「描画 › カーソル › 消しゴムカーソル」の設定と同じになります。ここでは形だけを個別に選べます。",
+          "CursorNoticeDescription": "手のひら消しゴムのカーソルの明暗と模様は「描画 › 操作とジェスチャ › 消しゴムの形」の設定と同じになります。ここでは形だけを個別に選べます。",
           "Shape": "手のひら消しゴムの形",
           "ShapeDescription": "形は手のひらで実際に消える範囲も決めます。「既定に従う」では通常の消しゴムと同じ形になります。",
           "FollowDefault": "既定に従う",

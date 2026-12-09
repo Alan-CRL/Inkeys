@@ -1330,8 +1330,8 @@ namespace
 			for (const bool largeScreen : { false, true })
 			{
 				Inkeys::ConfigDetail::SetDefaultLargeScreenDevice(largeScreen);
-				// 小尺寸模式起默认统一为基础量模式 1，不再随大屏设备变化；保留两种设备循环以确认与设备无关。
-				const int defaultMode = 1;
+				// 大屏设备默认任务栏基础量 1，其余设备默认关闭 0。
+				const int defaultMode = largeScreen ? 1 : 0;
 				Inkeys::Config scaleDefaults;
 				if (scaleDefaults.UI.Bar.UseTaskbarHeightAsScaleBase.load() != defaultMode)
 					return 1;

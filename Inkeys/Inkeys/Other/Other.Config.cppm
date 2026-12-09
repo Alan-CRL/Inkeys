@@ -534,11 +534,14 @@ GROUP(UI, \
 			GROUP(Setting, \
 				X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, DarkMode, false) \
 				X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<int>, EntryAnimation, 1) \
+				/* 设置窗口背景动态模糊（Win10 RS4+ accent 模糊）；关闭后使用不透明底色。 */ \
+				X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, BackdropBlur, true) \
 			) \
 			GROUP(Bar, \
 				X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, RightClickClose, false) \
 				X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<double>, Zoom2, 1.0) \
-				X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<int>, UseTaskbarHeightAsScaleBase, 1) \
+				/* 大屏设备默认按任务栏基础量缩放，其余设备默认关闭；界面尺寸默认统一为大尺寸。 */ \
+				X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<int>, UseTaskbarHeightAsScaleBase, ConfigDetail::GetDefaultLargeScreenDevice() ? 1 : 0) \
 				X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<int>, StartupPlacement, 0) \
 				X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<int>, SelectAndClickThroughMode, 0) \
 				X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<int>, IconOrder, 0) \
@@ -550,7 +553,7 @@ GROUP(UI, \
 					) \
 				) \
 				GROUP(AutoCollapse, \
-					X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<int>, Drawing, 1) \
+					X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<int>, Drawing, 0) \
 					X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<int>, Erasing, 0) \
 					X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<int>, Dragging, 0) \
 					X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<int>, OutsideClick, 0) \

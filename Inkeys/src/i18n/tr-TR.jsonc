@@ -372,6 +372,8 @@
       "LightingSection": "Aydınlatma",
       "ScalingSection": "Ölçek",
       "ThemeSection": "Tema",
+      "StyleSection": "Stil",
+      "InkEffectsSection": "Mürekkep efektleri",
       "OpacitySection": "Opaklık",
       "WindowBehaviorSection": "Pencere davranışı",
       "OtherOptionsSection": "Diğer seçenekler",
@@ -474,7 +476,7 @@
     "Storage":
     {
       "N": "Depolama",
-      "CacheSection": "Tuval önbelleği",
+      "CacheSection": "Önbellek",
       "Tier":
       {
         "N": "Önbellek düzeyi",
@@ -704,6 +706,11 @@
         {
           "N": "Çubuk içerik opaklığı",
           "E": "Ana araç çubuğu, ana düğme ve sayfa denetimlerindeki simge ve metinlerin opaklığını ayarlar."
+        },
+        "SettingBackdropBlur":
+        {
+          "N": "Ayarlar penceresinde dinamik arka plan bulanıklığı",
+          "E": "Yalnızca Windows 10 ve sonrasında kullanılabilir."
         },
         "Theme":
         {
@@ -972,6 +979,11 @@
           "SizeWarningTitle": "Güvenilir ekran boyutları alınamıyor",
           "SizeWarningDescription": "Geçerli çizim ekranının güvenilir fiziksel boyutları yok. Dokunma ve ekran kalemleri DPI tahminlerini kullanacağından silgi boyutu amacınıza uymayabilir."
         },
+        "ShapeEntry":
+        {
+          "N": "Silgi şekli",
+          "E": "Silginin şeklini, desenini ve temasını ayarlayın."
+        },
         "PalmEraser":
         {
           "N": "Avuç içi silgisi",
@@ -995,7 +1007,7 @@
           "ParallelWriting": "Silerken yazmayı aç",
           "ParallelWritingDescription": "Avuç içi silgisi etkinleştiğinde yalnızca yakınındaki dokunmatik yazma sonlanır ve çevresinde yeni dokunuşlar engellenir; diğer yerlerde yazmaya devam edilebilir. (Birlikte yazan iki veya daha fazla kişi için.)",
           "CursorNoticeTitle": "Tema ve desen imleç ayarlarını izler",
-          "CursorNoticeDescription": "Avuç içi silgisinin imleci, “Çizim › İmleç › Silgi imleci” bölümündeki tema ve deseni kullanır. Burada yalnızca şekil ayrıca seçilebilir.",
+          "CursorNoticeDescription": "Avuç içi silgisinin imleci, “Çizim › Etkileşim ve hareketler › Silgi şekli” bölümündeki tema ve deseni kullanır. Burada yalnızca şekil ayrıca seçilebilir.",
           "Shape": "Avuç içi silgisi şekli",
           "ShapeDescription": "Şekil, avuç içiyle gerçekten silinen alanı da belirler. “Varsayılanı izle” normal silgiyle aynı şekli kullanır.",
           "FollowDefault": "Varsayılanı izle",

@@ -372,6 +372,8 @@
       "LightingSection": "Pencahayaan",
       "ScalingSection": "Skala",
       "ThemeSection": "Tema",
+      "StyleSection": "Gaya",
+      "InkEffectsSection": "Efek tinta",
       "OpacitySection": "Opasitas",
       "WindowBehaviorSection": "Perilaku jendela",
       "OtherOptionsSection": "Opsi lainnya",
@@ -474,7 +476,7 @@
     "Storage":
     {
       "N": "Penyimpanan",
-      "CacheSection": "Cache kanvas",
+      "CacheSection": "Cache",
       "Tier":
       {
         "N": "Tingkat cache",
@@ -704,6 +706,11 @@
         {
           "N": "Opasitas konten bilah",
           "E": "Mengatur opasitas ikon dan teks pada bilah utama, tombol utama, dan kontrol halaman."
+        },
+        "SettingBackdropBlur":
+        {
+          "N": "Buram latar dinamis pada jendela pengaturan",
+          "E": "Hanya tersedia di Windows 10 dan yang lebih baru."
         },
         "Theme":
         {
@@ -972,6 +979,11 @@
           "SizeWarningTitle": "Ukuran layar yang andal tidak tersedia",
           "SizeWarningDescription": "Ukuran fisik layar gambar saat ini tidak dapat diandalkan. Sentuhan dan pena layar memakai perkiraan DPI, sehingga ukuran penghapus mungkin tidak sesuai tujuan Anda."
         },
+        "ShapeEntry":
+        {
+          "N": "Bentuk penghapus",
+          "E": "Atur bentuk, pola, dan tema penghapus."
+        },
         "PalmEraser":
         {
           "N": "Penghapus telapak tangan",
@@ -995,7 +1007,7 @@
           "ParallelWriting": "Aktifkan menulis sambil menghapus",
           "ParallelWritingDescription": "Mengaktifkan penghapus telapak tangan hanya mengakhiri tulisan sentuh di dekatnya dan memblokir sentuhan baru di sekitarnya; menulis di tempat lain tetap dapat dilanjutkan. (Untuk dua orang atau lebih yang menulis bersama.)",
           "CursorNoticeTitle": "Tema dan pola mengikuti pengaturan kursor",
-          "CursorNoticeDescription": "Kursor penghapus telapak tangan memakai tema dan pola dari “Menggambar › Kursor › Kursor penghapus”. Di sini hanya bentuknya yang dapat dipilih terpisah.",
+          "CursorNoticeDescription": "Kursor penghapus telapak tangan memakai tema dan pola dari “Menggambar › Interaksi dan gestur › Bentuk penghapus”. Di sini hanya bentuknya yang dapat dipilih terpisah.",
           "Shape": "Bentuk penghapus telapak tangan",
           "ShapeDescription": "Bentuk juga menentukan area yang benar-benar dihapus oleh telapak tangan. “Ikuti default” memakai bentuk yang sama dengan penghapus biasa.",
           "FollowDefault": "Ikuti default",

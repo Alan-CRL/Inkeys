@@ -372,6 +372,8 @@
       "LightingSection": "Éclairage",
       "ScalingSection": "Échelle",
       "ThemeSection": "Thème",
+      "StyleSection": "Style",
+      "InkEffectsSection": "Effets d'encre",
       "OpacitySection": "Opacité",
       "WindowBehaviorSection": "Comportement de la fenêtre",
       "OtherOptionsSection": "Autres options",
@@ -474,7 +476,7 @@
     "Storage":
     {
       "N": "Stockage",
-      "CacheSection": "Cache du canevas",
+      "CacheSection": "Cache",
       "Tier":
       {
         "N": "Niveau de cache",
@@ -704,6 +706,11 @@
         {
           "N": "Opacité du contenu de la barre",
           "E": "Règle l’opacité des icônes et du texte de la barre, du bouton principal et des commandes de page."
+        },
+        "SettingBackdropBlur":
+        {
+          "N": "Flou dynamique de l'arrière-plan de la fenêtre des paramètres",
+          "E": "Disponible uniquement sous Windows 10 et versions ultérieures."
         },
         "Theme":
         {
@@ -972,6 +979,11 @@
           "SizeWarningTitle": "Dimensions fiables de l’écran indisponibles",
           "SizeWarningDescription": "L’écran de dessin actuel ne fournit pas de dimensions physiques fiables. Le tactile et les stylets d’écran utiliseront des estimations DPI ; la taille de la gomme peut donc ne pas correspondre à votre intention."
         },
+        "ShapeEntry":
+        {
+          "N": "Forme de la gomme",
+          "E": "Définir la forme, le motif et le thème de la gomme."
+        },
         "PalmEraser":
         {
           "N": "Gomme avec la paume",
@@ -995,7 +1007,7 @@
           "ParallelWriting": "Autoriser le dessin pendant le gommage",
           "ParallelWritingDescription": "L’activation de la gomme avec la paume n’arrête que l’écriture tactile à proximité et bloque les nouveaux contacts autour d’elle ; ailleurs, l’écriture peut continuer. Pour écrire à plusieurs en même temps.",
           "CursorNoticeTitle": "Le thème et le motif suivent les réglages du curseur",
-          "CursorNoticeDescription": "Le curseur de la gomme avec la paume utilise le thème et le motif définis dans « Dessin › Curseur › Curseur de la gomme ». Seule la forme peut être choisie séparément ici.",
+          "CursorNoticeDescription": "Le curseur de la gomme avec la paume utilise le thème et le motif définis dans « Dessin › Interaction et gestes › Forme de la gomme ». Seule la forme peut être choisie séparément ici.",
           "Shape": "Forme de la gomme avec la paume",
           "ShapeDescription": "La forme détermine aussi la zone réellement effacée par la paume. « Suivre la valeur par défaut » utilise la même forme que la gomme normale.",
           "FollowDefault": "Suivre la valeur par défaut",

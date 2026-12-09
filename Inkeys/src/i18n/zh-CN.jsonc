@@ -372,6 +372,8 @@
       "LightingSection": "光源",
       "ScalingSection": "缩放",
       "ThemeSection": "主题",
+      "StyleSection": "样式",
+      "InkEffectsSection": "墨迹效果",
       "OpacitySection": "透明度",
       "WindowBehaviorSection": "窗口行为",
       "OtherOptionsSection": "其他选项",
@@ -474,7 +476,7 @@
     "Storage":
     {
       "N": "存储",
-      "CacheSection": "画布缓存",
+      "CacheSection": "缓存",
       "Tier":
       {
         "N": "缓存档位",
@@ -704,6 +706,11 @@
         {
           "N": "主栏内容透明度",
           "E": "调整主栏、主按钮与分页上图标和文字的不透明度。"
+        },
+        "SettingBackdropBlur":
+        {
+          "N": "设置窗口背景动态模糊",
+          "E": "仅 Windows 10 及以上可用。"
         },
         "Theme":
         {
@@ -972,6 +979,11 @@
           "SizeWarningTitle": "无法获取可靠的屏幕尺寸",
           "SizeWarningDescription": "当前绘制屏幕缺少可信的物理尺寸，触摸和屏幕笔将使用 DPI 估算，橡皮大小可能与擦除意图不符。"
         },
+        "ShapeEntry":
+        {
+          "N": "橡皮形状",
+          "E": "设置橡皮的形状、纹样与明暗。"
+        },
         "PalmEraser":
         {
           "N": "手掌橡皮",
@@ -995,7 +1007,7 @@
           "ParallelWriting": "启用边擦边写",
           "ParallelWritingDescription": "激活手掌橡皮时仅结束其附近的触摸书写，并阻止在其附近落笔；其他位置可继续书写。（适用于双人或多人书写时）",
           "CursorNoticeTitle": "明暗与纹样跟随光标设置",
-          "CursorNoticeDescription": "手掌橡皮光标的明暗和纹样与“绘制 › 光标 › 橡皮光标”中的设置保持一致，这里只能单独选择形状。",
+          "CursorNoticeDescription": "手掌橡皮光标的明暗和纹样与“绘制 › 交互与手势 › 橡皮形状”中的设置保持一致，这里只能单独选择形状。",
           "Shape": "手掌橡皮形状",
           "ShapeDescription": "形状同时决定手掌擦除的实际区域。选择“跟随默认”时与普通橡皮相同。",
           "FollowDefault": "跟随默认",

@@ -439,7 +439,8 @@ namespace
 	{
 		if (!hwnd) return Inkeys::UI::Setting::BackdropMode::Solid;
 		// Win10 RS4+ 与 Win11 统一使用 accent 动态模糊；更早系统直接 Solid，不提供 Aero 回退。
-		bool eligible = Inkeys::Window::IsSettingCompositionEnabled()
+		bool eligible = Inkeys::config.UI.Setting.BackdropBlur.load()
+			&& Inkeys::Window::IsSettingCompositionEnabled()
 			&& Inkeys::Window::QuerySettingPlatformCapabilities().acrylic;
 		HIGHCONTRASTW highContrast{ sizeof(highContrast) };
 		if (eligible && SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(highContrast), &highContrast, 0)
@@ -2803,6 +2804,8 @@ SettingSessionCoroutine RunSettingSession()
 		double componentResetArmedAt = 0.0;
 		int componentPageFrame = -2;
 		Design::DrawingSubpage drawingSubpage = Design::DrawingSubpage::Overview;
+		// 橡皮形状专页可从交互与手势页或光标页进入，返回时回到进入前的子页。
+		Design::DrawingSubpage eraserShapeReturn = Design::DrawingSubpage::Overview;
 		Inkeys::UI::Setting::Design::NavigationState navigationState;
 		Design::NavigationDestination destination;
 		Design::HomeMotionState homeMotion;
@@ -3743,6 +3746,8 @@ SettingSessionCoroutine RunSettingSession()
 						Experimental.Inkeys3.StartupPreviewPreferenceState.ConfiguredEnabled(),
 						Experimental.Inkeys3.AnimationEnable, Experimental.Inkeys3.AnimationSpeedRate,
 						Experimental.Inkeys3.DynamicEdgeLighting,
+						// 按 GeneralDraft 字段顺序位置初始化：桌面画布非全屏位于启动位置之前，缺位会让后续字段整体错位。
+						Inkeys::config.UI.DesktopCanvasNonFullscreen.load(),
 						static_cast<int>(Inkeys::UI::NormalizeStartupPlacement(Inkeys::config.UI.Bar.StartupPlacement.load())),
 						std::clamp(Inkeys::config.UI.Bar.UseTaskbarHeightAsScaleBase.load(), 0, 2) };
 					draft.settingEntryAnimation = Inkeys::config.UI.Setting.EntryAnimation;
@@ -3764,6 +3769,7 @@ SettingSessionCoroutine RunSettingSession()
 					draft.themeMode = ThemeMode - Inkeys::ThemeModeDark;
 					draft.sizeMode = SizeMode;
 					draft.settingThemeMode = Inkeys::config.UI.Setting.DarkMode ? 0 : 1;
+					draft.settingBackdropBlur = Inkeys::config.UI.Setting.BackdropBlur.load();
 					// 背景未自定义时显示当前主栏主题的默认值；内容透明度直接显示保存值。
 					draft.backgroundOpacityDefault = static_cast<float>(GetThemeDefaultResidentBackgroundOpacity(
 						Inkeys::ThemeModeUsesDarkStyle(ThemeMode)));
@@ -3918,6 +3924,14 @@ SettingSessionCoroutine RunSettingSession()
 								Inkeys::UI::RenderPipeline::Request(Inkeys::UI::RenderPipeline::Client::Settings);
 							}
 						}
+						if (events.settingBackdropBlurChanged && Inkeys::config.UI.Setting.BackdropBlur != draft.settingBackdropBlur)
+						{
+							// 走主题重应用路径：HWND 线程按新开关重设 accent，材质变化后渲染线程再统一换底色 alpha。
+							Inkeys::config.UI.Setting.BackdropBlur = draft.settingBackdropBlur;
+							QueueConfigWrite();
+							settingThemeSerial.fetch_add(1, memory_order_release);
+							Inkeys::UI::RenderPipeline::Request(Inkeys::UI::RenderPipeline::Client::Settings);
+						}
 						{
 							int nextBackground = BackgroundOpacity;
 							if (events.backgroundOpacityReset)
@@ -3984,7 +3998,7 @@ SettingSessionCoroutine RunSettingSession()
 							QueueConfigWrite();
 						}
 					}
-					if (destination.section == Design::Section::WindowLayout)
+					if (destination.section == Design::Section::AppearanceStyle)
 					{
 						if (events.sizeModeChanged)
 						{
@@ -4015,7 +4029,10 @@ SettingSessionCoroutine RunSettingSession()
 							QueueConfigWrite();
 							BarZoomSavePending = false;
 						}
-						// “其他选项”分组位于窗口页底部。
+					}
+					if (destination.section == Design::Section::WindowBehavior)
+					{
+						// 行为页顶部的“窗口行为”分组。
 						if (events.rightClickCloseChanged && Inkeys::config.UI.Bar.RightClickClose != draft.rightClickClose)
 						{
 							Inkeys::config.UI.Bar.RightClickClose = draft.rightClickClose;
@@ -4029,9 +4046,6 @@ SettingSessionCoroutine RunSettingSession()
 							// 立即生效：窗口服务按新策略重算 Drawpad 底行与 NonRude。
 							Inkeys::Window::GetService().SetDrawpadNonFullscreen(draft.desktopCanvasNonFullscreen);
 						}
-					}
-					if (destination.section == Design::Section::WindowBehavior)
-					{
 						if (events.topIntervalChanged && Inkeys::config.UI.TopSleepTime != draft.topInterval)
 						{
 							Inkeys::config.UI.TopSleepTime = draft.topInterval;
@@ -4149,18 +4163,14 @@ SettingSessionCoroutine RunSettingSession()
 							Cursor::NormalizeCursorOpacityPercent(Cursor::CursorStyle::Dot, cursor.DotOpacity.load()) / 100.0F,
 							Cursor::NormalizeCursorOpacityPercent(Cursor::CursorStyle::HighlightDot, cursor.HighlightDotFillOpacity.load()) / 100.0F };
 						draft.injectedAvailable = injectedSourceAvailable;
-						const auto eraser = EraserPreferencesSnapshot();
-						draft.eraserShape = static_cast<int>(eraser.shape);
-						draft.eraserPattern = static_cast<int>(eraser.cursorPattern);
-						draft.eraserTheme = static_cast<int>(eraser.cursorTheme);
-						const auto events = Design::RenderCursorPage(draft, [&](const Inkeys::UI::Setting::LayoutRect& bounds, Cursor::EraserCursorAppearance appearance) {
-							settingEraserCursors.Draw(bounds, appearance);
-						});
-						if (events.eraserShape || events.eraserPattern || events.eraserTheme)
-							SetEraserCursorPreference(events.eraserShape ? draft.eraserShape : -1,
-								events.eraserPattern ? draft.eraserPattern : -1, events.eraserTheme ? draft.eraserTheme : -1);
+						const auto events = Design::RenderCursorPage(draft);
 						if (events.back)
 							Design::NavigateDrawingSubpage(navigationState, drawingSubpage, Design::DrawingSubpage::Overview);
+						else if (events.eraserShapeEntry)
+						{
+							eraserShapeReturn = Design::DrawingSubpage::Cursor;
+							Design::NavigateDrawingSubpage(navigationState, drawingSubpage, Design::DrawingSubpage::EraserShape);
+						}
 						const bool deviceChanged = events.mouse || events.touch || events.screenPen || events.tablet ||
 							events.injectedMouse || events.dotHideOnContact;
 						if (deviceChanged)
@@ -4195,6 +4205,24 @@ SettingSessionCoroutine RunSettingSession()
 						else if (opacityChanged) cursorOpacitySavePending = true;
 						if (!opacityActive && cursorOpacitySavePending.exchange(false))
 							QueueConfigWrite();
+						break;
+					}
+					if (drawingSubpage == Design::DrawingSubpage::EraserShape)
+					{
+						const auto eraser = EraserPreferencesSnapshot();
+						Design::EraserShapeDraft draft;
+						draft.eraserShape = static_cast<int>(eraser.shape);
+						draft.eraserPattern = static_cast<int>(eraser.cursorPattern);
+						draft.eraserTheme = static_cast<int>(eraser.cursorTheme);
+						const auto events = Design::RenderEraserShapePage(draft, [&](const Inkeys::UI::Setting::LayoutRect& bounds,
+							Inkeys::Drawing::Draw3::EraserCursorAppearance appearance) {
+							settingEraserCursors.Draw(bounds, appearance);
+						});
+						if (events.eraserShape || events.eraserPattern || events.eraserTheme)
+							SetEraserCursorPreference(events.eraserShape ? draft.eraserShape : -1,
+								events.eraserPattern ? draft.eraserPattern : -1, events.eraserTheme ? draft.eraserTheme : -1);
+						if (events.back)
+							Design::NavigateDrawingSubpage(navigationState, drawingSubpage, eraserShapeReturn);
 						break;
 					}
 					if (drawingSubpage == Design::DrawingSubpage::PalmEraser)
@@ -4299,10 +4327,21 @@ SettingSessionCoroutine RunSettingSession()
 						if (saveEntries || events.touchAreaChanged) QueueConfigWrite();
 						break;
 					}
-					// 绘制·保存：桌面画布始终保存（“启用桌面画布自动保存”已去掉，以后提供按天数清理）；子页暂时留空。
+					// 绘制·保存：桌面画布始终保存（“启用桌面画布自动保存”已去掉，以后提供按天数清理）；原存储页的画布缓存并入此页。
 					if (destination.section == Design::Section::DrawSave)
 					{
 						Design::PageHeader(IA(I18nKey.SettingsUI.Design.DrawSave).c_str());
+						auto& cache = Inkeys::config.Storage.CanvasCache;
+						Design::CanvasCacheDraft draft{ cache.Tier.load(), cache.CustomUndoMB.load(), cache.CustomCompositionMB.load() };
+						std::tie(draft.displayUndoMB, draft.displayCompositionMB) = Inkeys::Drawing::Draw3::ResolveProductCacheBudgetMB(draft.tier);
+						if (Design::RenderCanvasCache(draft))
+						{
+							cache.Tier = draft.tier;
+							cache.CustomUndoMB = draft.customUndoMB;
+							cache.CustomCompositionMB = draft.customCompositionMB;
+							Inkeys::Drawing::Draw3::ApplyProductCacheBudget();
+							QueueConfigWrite();
+						}
 						break;
 					}
 					// 其余两个子页：绘制效果（笔迹视觉）与交互与手势（输入、橡皮、光标、白板、触觉）。
@@ -4378,6 +4417,7 @@ SettingSessionCoroutine RunSettingSession()
 					};
 					if (effectsPage)
 					{
+						Design::SectionHeader(IA(I18nKey.SettingsUI.Design.InkEffectsSection).c_str());
 						predictionChanged = Design::ComboRow("##draw-ink-prediction",
 							IA(I18nKey.SettingsUI.Draw.General.InkPrediction.N).c_str(),
 							IA(I18nKey.SettingsUI.Draw.General.InkPrediction.E).c_str(), "\ue768", predictionIndex,
@@ -4515,7 +4555,9 @@ SettingSessionCoroutine RunSettingSession()
 						}
 
 						Design::SectionHeader(IA(I18nKey.SettingsUI.Draw.Eraser.N).c_str());
-						Design::NavigateDrawingSubpage(navigationState, drawingSubpage, Design::RenderDrawingEraserEntries(drawingSubpage));
+						const auto eraserTarget = Design::RenderDrawingEraserEntries(drawingSubpage);
+						if (eraserTarget == Design::DrawingSubpage::EraserShape) eraserShapeReturn = Design::DrawingSubpage::Overview;
+						Design::NavigateDrawingSubpage(navigationState, drawingSubpage, eraserTarget);
 
 						Design::SectionHeader(IA(I18nKey.SettingsUI.Draw.Cursor.N).c_str());
 						if (Design::NavigationRow("##cursor-entry", IA(I18nKey.SettingsUI.Draw.Cursor.N).c_str(),
@@ -4850,7 +4892,7 @@ SettingSessionCoroutine RunSettingSession()
 
 					if (Design::NavigationRow("component-shortcut", IA(component.ShortcutTitle).c_str(),
 						IA(component.ShortcutDescription).c_str(), "\ue737"))
-						navigateTo({ Design::PageId::Window, Design::Section::WindowLayout });
+						navigateTo({ Design::PageId::Appearance, Design::Section::AppearanceStyle });
 					const std::string resetLabel = IA(componentResetArmed ? component.ResetConfirm : component.ResetButton);
 					if (Design::ButtonRow("component-reset", IA(component.ResetTitle).c_str(),
 						IA(component.ResetDescription).c_str(), "\ue72c", resetLabel.c_str(), componentResetArmed) && layout)
@@ -5320,20 +5362,6 @@ SettingSessionCoroutine RunSettingSession()
 							});
 						break;
 					}
-					}
-					break;
-				}
-				case settingTabEnum::tabStorage:
-				{
-					auto& cache = Inkeys::config.Storage.CanvasCache;
-					Design::CanvasCacheDraft draft{ cache.Tier.load(), cache.CustomUndoMB.load(), cache.CustomCompositionMB.load() };
-					if (Design::RenderStorage(draft))
-					{
-						cache.Tier = draft.tier;
-						cache.CustomUndoMB = draft.customUndoMB;
-						cache.CustomCompositionMB = draft.customCompositionMB;
-						Inkeys::Drawing::Draw3::ApplyProductCacheBudget();
-						QueueConfigWrite();
 					}
 					break;
 				}

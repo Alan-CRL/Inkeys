@@ -372,6 +372,8 @@
       "LightingSection": "Iluminación",
       "ScalingSection": "Escala",
       "ThemeSection": "Tema",
+      "StyleSection": "Estilo",
+      "InkEffectsSection": "Efectos de tinta",
       "OpacitySection": "Opacidad",
       "WindowBehaviorSection": "Comportamiento de la ventana",
       "OtherOptionsSection": "Otras opciones",
@@ -474,7 +476,7 @@
     "Storage":
     {
       "N": "Almacenamiento",
-      "CacheSection": "Caché del lienzo",
+      "CacheSection": "Caché",
       "Tier":
       {
         "N": "Nivel de caché",
@@ -704,6 +706,11 @@
         {
           "N": "Opacidad del contenido de la barra",
           "E": "Ajusta la opacidad de los iconos y el texto de la barra principal, el botón principal y los controles de página."
+        },
+        "SettingBackdropBlur":
+        {
+          "N": "Desenfoque dinámico del fondo de la ventana de configuración",
+          "E": "Solo disponible en Windows 10 y versiones posteriores."
         },
         "Theme":
         {
@@ -972,6 +979,11 @@
           "SizeWarningTitle": "No hay dimensiones fiables de la pantalla",
           "SizeWarningDescription": "La pantalla de dibujo actual no ofrece dimensiones físicas fiables. La entrada táctil y los lápices de pantalla usarán estimaciones de DPI, por lo que el tamaño del borrador puede no ajustarse a tu intención."
         },
+        "ShapeEntry":
+        {
+          "N": "Forma del borrador",
+          "E": "Define la forma, el patrón y el tema del borrador."
+        },
         "PalmEraser":
         {
           "N": "Borrador con la palma",
@@ -995,7 +1007,7 @@
           "ParallelWriting": "Permitir escribir mientras se borra",
           "ParallelWritingDescription": "Al activar el borrador con la palma solo se detiene la escritura táctil cercana y se bloquean nuevos toques a su alrededor; en otras zonas se puede seguir escribiendo. Para que varias personas escriban a la vez.",
           "CursorNoticeTitle": "El tema y el patrón siguen la configuración del cursor",
-          "CursorNoticeDescription": "El cursor del borrador con la palma usa el tema y el patrón definidos en “Dibujo › Cursor › Cursor del borrador”. Aquí solo se puede elegir la forma por separado.",
+          "CursorNoticeDescription": "El cursor del borrador con la palma usa el tema y el patrón definidos en “Dibujo › Interacción y gestos › Forma del borrador”. Aquí solo se puede elegir la forma por separado.",
           "Shape": "Forma del borrador con la palma",
           "ShapeDescription": "La forma también determina el área que borra realmente la palma. “Seguir el predeterminado” usa la misma forma que el borrador normal.",
           "FollowDefault": "Seguir el predeterminado",

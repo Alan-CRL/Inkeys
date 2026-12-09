@@ -372,6 +372,8 @@
       "LightingSection": "Iluminare",
       "ScalingSection": "Scalare",
       "ThemeSection": "Temă",
+      "StyleSection": "Stil",
+      "InkEffectsSection": "Efecte de cerneală",
       "OpacitySection": "Opacitate",
       "WindowBehaviorSection": "Comportamentul ferestrei",
       "OtherOptionsSection": "Alte opțiuni",
@@ -474,7 +476,7 @@
     "Storage":
     {
       "N": "Stocare",
-      "CacheSection": "Memoria cache a pânzei",
+      "CacheSection": "Memorie cache",
       "Tier":
       {
         "N": "Nivelul memoriei cache",
@@ -704,6 +706,11 @@
         {
           "N": "Opacitatea conținutului barei",
           "E": "Ajustează opacitatea pictogramelor și a textului de pe bara principală, butonul principal și comenzile de pagină."
+        },
+        "SettingBackdropBlur":
+        {
+          "N": "Estompare dinamică a fundalului ferestrei de setări",
+          "E": "Disponibil doar în Windows 10 și versiunile ulterioare."
         },
         "Theme":
         {
@@ -972,6 +979,11 @@
           "SizeWarningTitle": "Dimensiunile fizice ale ecranului nu sunt fiabile",
           "SizeWarningDescription": "Ecranul de desenare curent nu are dimensiuni fizice fiabile. Atingerile și creioanele de ecran folosesc estimări DPI, astfel că dimensiunea radierei poate să nu corespundă intenției dvs."
         },
+        "ShapeEntry":
+        {
+          "N": "Forma radierei",
+          "E": "Setează forma, modelul și tema radierei."
+        },
         "PalmEraser":
         {
           "N": "Radieră cu palma",
@@ -995,7 +1007,7 @@
           "ParallelWriting": "Activare scriere în timpul ștergerii",
           "ParallelWritingDescription": "Activarea radierei cu palma încheie doar scrierea tactilă din apropiere și blochează atingerile noi în jurul ei; în alte zone se poate scrie în continuare. (Pentru două sau mai multe persoane care scriu împreună.)",
           "CursorNoticeTitle": "Tema și modelul urmează setările cursorului",
-          "CursorNoticeDescription": "Cursorul radierei cu palma folosește tema și modelul setate în „Desen › Cursor › Cursorul radierei”. Aici se poate alege separat doar forma.",
+          "CursorNoticeDescription": "Cursorul radierei cu palma folosește tema și modelul setate în „Desen › Interacțiune și gesturi › Forma radierei”. Aici se poate alege separat doar forma.",
           "Shape": "Forma radierei cu palma",
           "ShapeDescription": "Forma stabilește și zona ștearsă efectiv cu palma. „Urmează implicitul” folosește aceeași formă ca radiera obișnuită.",
           "FollowDefault": "Urmează implicitul",

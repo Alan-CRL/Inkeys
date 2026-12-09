@@ -597,6 +597,9 @@ namespace Inkeys::UI::Setting::Design
 		if (NavigationRow("##palm-eraser-entry", IA(eraser.PalmEraser.N).c_str(),
 			IA(eraser.PalmEraser.EntryDescription).c_str(), "\ue7c9"))
 			current = DrawingSubpage::PalmEraser;
+		if (NavigationRow("##eraser-shape-entry", IA(eraser.ShapeEntry.N).c_str(),
+			IA(eraser.ShapeEntry.E).c_str(), "\ue75c"))
+			current = DrawingSubpage::EraserShape;
 		return current;
 	}
 
@@ -736,7 +739,7 @@ namespace Inkeys::UI::Setting::Design
 		}
 	}
 
-	CursorPageEvents RenderCursorPage(CursorPageDraft& draft, const EraserCursorPreviewPresenter& preview)
+	CursorPageEvents RenderCursorPage(CursorPageDraft& draft)
 	{
 		namespace Cursor = Inkeys::Drawing::Draw3;
 		using Cursor::CursorDevice;
@@ -782,37 +785,10 @@ namespace Inkeys::UI::Setting::Design
 		events.tablet = row("##cursor-tablet", IA(cursor.Tablet.N).c_str(), IA(cursor.Tablet.E).c_str(), "\ue70f",
 			CursorDevice::Tablet, draft.tablet);
 
-		// 橡皮光标为独立分类，位于“按设备设置”与“数位板识别”之间。
+		// 橡皮光标为独立分类，位于“按设备设置”与“数位板识别”之间；形状、纹样与明暗在橡皮形状专页设置。
 		SectionHeader(IA(cursor.Eraser.N).c_str());
-		{
-			const auto& eraser = cursor.Eraser;
-			draft.eraserShape = draft.eraserShape >= 0 && draft.eraserShape <= 2 ? draft.eraserShape : 0;
-			draft.eraserPattern = draft.eraserPattern >= 0 && draft.eraserPattern <= 2 ? draft.eraserPattern : 0;
-			draft.eraserTheme = draft.eraserTheme == 1 ? 1 : 0;
-			std::vector<PreviewSelectorGroup> groups(2);
-			groups[0].selectedIndex = &draft.eraserShape; groups[0].changed = &events.eraserShape;
-			groups[1].selectedIndex = &draft.eraserPattern; groups[1].changed = &events.eraserPattern;
-			groups[1].separatorBefore = true;
-			const char* shapeLabels[]{ eraser.Circle, eraser.Rectangle, eraser.Square };
-			const char* patternLabels[]{ eraser.Grips, eraser.Inkeys, eraser.Sparkle };
-			for (int index = 0; index < 3; ++index)
-			{
-				groups[0].items.push_back({ IA(shapeLabels[index]), [&, index](const LayoutRect& area) {
-					if (preview) preview(area, { static_cast<Cursor::EraserShape>(index),
-						static_cast<Cursor::EraserCursorPattern>(draft.eraserPattern), static_cast<Cursor::EraserCursorTheme>(draft.eraserTheme) }); } });
-				groups[1].items.push_back({ IA(patternLabels[index]), [&, index](const LayoutRect& area) {
-					if (preview) preview(area, { static_cast<Cursor::EraserShape>(draft.eraserShape),
-						static_cast<Cursor::EraserCursorPattern>(index), static_cast<Cursor::EraserCursorTheme>(draft.eraserTheme) }); } });
-			}
-			const auto inlineContent = InlinePreviewSelector("##eraser-cursor-options", std::move(groups));
-			const std::vector<std::string> themes{ IA(eraser.Light), IA(eraser.Dark) };
-			const float comboWidth = (std::max)(160.0F, (std::max)(ControlTextWidth(themes[0].c_str()),
-				ControlTextWidth(themes[1].c_str())) / Pixels(1) + 48.0F);
-			SettingRow("##eraser-cursor", IA(eraser.Appearance).c_str(), IA(eraser.E).c_str(), nullptr,
-				comboWidth, ControlHeight, [&](const LayoutRect&) {
-					events.eraserTheme = ComboBox("##select", &draft.eraserTheme, themes);
-				}, Card, Stroke, 0, IM_COL32_WHITE, false, nullptr, true, &inlineContent);
-		}
+		events.eraserShapeEntry = NavigationRow("##eraser-shape-entry", IA(I18nKey.SettingsUI.Draw.Eraser.ShapeEntry.N).c_str(),
+			IA(I18nKey.SettingsUI.Draw.Eraser.ShapeEntry.E).c_str(), "\ue75c");
 
 		SectionHeader(IA(cursor.PenDevices).c_str());
 		ImFluent::BeginDisabled(!draft.injectedAvailable);
@@ -852,6 +828,45 @@ namespace Inkeys::UI::Setting::Design
 		draft.dotHideOnContact = static_cast<int>(Cursor::RestoreDotCursorHideMode(draft.dotHideOnContact));
 		events.dotHideOnContact = ComboRow("##cursor-dot-hide", IA(hide.N).c_str(), IA(hide.E).c_str(), "\ue7b3",
 			draft.dotHideOnContact, { IA(hide.Off), IA(hide.ScreenPen), IA(hide.Tablet), IA(hide.Both) });
+		return events;
+	}
+
+	EraserShapeEvents RenderEraserShapePage(EraserShapeDraft& draft, const EraserCursorPreviewPresenter& preview)
+	{
+		namespace Cursor = Inkeys::Drawing::Draw3;
+		EraserShapeEvents events;
+		events.back = IconButton("##eraser-shape-back", "\ue72b");
+		PageHeader(IA(I18nKey.SettingsUI.Draw.Eraser.ShapeEntry.N).c_str());
+		PageContentStart();
+		{
+			const auto& eraser = I18nKey.SettingsUI.Draw.Cursor.Eraser;
+			draft.eraserShape = draft.eraserShape >= 0 && draft.eraserShape <= 2 ? draft.eraserShape : 0;
+			draft.eraserPattern = draft.eraserPattern >= 0 && draft.eraserPattern <= 2 ? draft.eraserPattern : 0;
+			draft.eraserTheme = draft.eraserTheme == 1 ? 1 : 0;
+			std::vector<PreviewSelectorGroup> groups(2);
+			groups[0].selectedIndex = &draft.eraserShape; groups[0].changed = &events.eraserShape;
+			groups[1].selectedIndex = &draft.eraserPattern; groups[1].changed = &events.eraserPattern;
+			groups[1].separatorBefore = true;
+			const char* shapeLabels[]{ eraser.Circle, eraser.Rectangle, eraser.Square };
+			const char* patternLabels[]{ eraser.Grips, eraser.Inkeys, eraser.Sparkle };
+			for (int index = 0; index < 3; ++index)
+			{
+				groups[0].items.push_back({ IA(shapeLabels[index]), [&, index](const LayoutRect& area) {
+					if (preview) preview(area, { static_cast<Cursor::EraserShape>(index),
+						static_cast<Cursor::EraserCursorPattern>(draft.eraserPattern), static_cast<Cursor::EraserCursorTheme>(draft.eraserTheme) }); } });
+				groups[1].items.push_back({ IA(patternLabels[index]), [&, index](const LayoutRect& area) {
+					if (preview) preview(area, { static_cast<Cursor::EraserShape>(draft.eraserShape),
+						static_cast<Cursor::EraserCursorPattern>(index), static_cast<Cursor::EraserCursorTheme>(draft.eraserTheme) }); } });
+			}
+			const auto inlineContent = InlinePreviewSelector("##eraser-cursor-options", std::move(groups));
+			const std::vector<std::string> themes{ IA(eraser.Light), IA(eraser.Dark) };
+			const float comboWidth = (std::max)(160.0F, (std::max)(ControlTextWidth(themes[0].c_str()),
+				ControlTextWidth(themes[1].c_str())) / Pixels(1) + 48.0F);
+			SettingRow("##eraser-cursor", IA(eraser.Appearance).c_str(), IA(eraser.E).c_str(), nullptr,
+				comboWidth, ControlHeight, [&](const LayoutRect&) {
+					events.eraserTheme = ComboBox("##select", &draft.eraserTheme, themes);
+				}, Card, Stroke, 0, IM_COL32_WHITE, false, nullptr, true, &inlineContent);
+		}
 		return events;
 	}
 
@@ -1428,12 +1443,9 @@ namespace Inkeys::UI::Setting::Design
 			IA(I18nKey.SettingsUI.Regular.Tentative.RecoverInk.E).c_str(), "\ue777", draft.crashRecoverInk);
 	}
 
-	// 外观·主题：主题、光源与透明度；动画相关条目位于外观·动画子页。
+	// 外观·主题：主题与光源；透明度位于外观·样式底部，动画相关条目位于外观·动画子页。
 	static void RenderAppearanceTheme(GeneralDraft& draft, GeneralEvents& events)
 	{
-		const float sliderWidth = ImGui::GetContentRegionAvail().x >= Pixels(740.0F) ? 240.0F : 196.0F;
-		const float resetSliderWidth = sliderWidth + SliderResetExtraWidthDip;
-		const std::string resetLabel = IA(I18nKey.SettingsUI.Regular.Appearance.ResetDefault);
 		const std::vector<std::string> themeOptions{ IA(I18nKey.SettingsUI.Regular.Appearance.Theme.Dark),
 			IA(I18nKey.SettingsUI.Regular.Appearance.Theme.Light) };
 
@@ -1451,7 +1463,14 @@ namespace Inkeys::UI::Setting::Design
 			events.dynamicEdgeLightingChanged = ToggleRow("dynamic-edge-lighting",
 				IA(I18nKey.SettingsUI.Regular.Appearance.DynamicEdgeLighting).c_str(),
 				IA(I18nKey.SettingsUI.Regular.Appearance.DynamicEdgeLightingE).c_str(), "\ue706", draft.dynamicEdgeLighting);
+	}
 
+	// 外观·样式底部的透明度块：主栏常驻透明度与设置窗口背景动态模糊。
+	static void RenderAppearanceOpacity(GeneralDraft& draft, GeneralEvents& events)
+	{
+		const float sliderWidth = ImGui::GetContentRegionAvail().x >= Pixels(740.0F) ? 240.0F : 196.0F;
+		const float resetSliderWidth = sliderWidth + SliderResetExtraWidthDip;
+		const std::string resetLabel = IA(I18nKey.SettingsUI.Regular.Appearance.ResetDefault);
 		SectionHeader(IA(I18nKey.SettingsUI.Design.OpacitySection).c_str());
 		// 只作用于常驻的主栏、主按钮与分页；弹出面板保持原透明度以保证可读。
 		SettingRow("bar-background-opacity", IA(I18nKey.SettingsUI.Regular.Appearance.BackgroundOpacity.N).c_str(),
@@ -1465,6 +1484,10 @@ namespace Inkeys::UI::Setting::Design
 			[&](const LayoutRect& bounds) { events.contentOpacityChanged = SliderResetAction(bounds, draft.contentOpacity,
 				0.30F, 1.00F, events.contentOpacityActive, contentOpacityReset, resetLabel.c_str()); });
 		if (contentOpacityReset) { draft.contentOpacity = 1.0F; events.contentOpacityChanged = true; }
+		// 关闭后设置窗口改用不透明底色；不支持 accent 模糊的系统上开关无效果。
+		events.settingBackdropBlurChanged = ToggleRow("setting-backdrop-blur",
+			IA(I18nKey.SettingsUI.Regular.Appearance.SettingBackdropBlur.N).c_str(),
+			IA(I18nKey.SettingsUI.Regular.Appearance.SettingBackdropBlur.E).c_str(), "\ue771", draft.settingBackdropBlur);
 	}
 
 	static void RenderAppearanceAnimation(GeneralDraft& draft, GeneralEvents& events)
@@ -1492,9 +1515,9 @@ namespace Inkeys::UI::Setting::Design
 			IA(I18nKey.SettingsUI.Regular.StartUp.SettingEntryAnimation.Always) });
 	}
 
-	static void RenderWindowLayout(GeneralDraft& draft, GeneralEvents& events)
+	static void RenderAppearanceStyle(GeneralDraft& draft, GeneralEvents& events)
 	{
-		// 缩放是窗口页最常用的调整，置于最前，随后为主栏图标排列；启动与场景位置位于场景子页。
+		// 外观·样式：主栏缩放在前，随后为主栏图标排列；启动与场景位置位于窗口与显示器·场景子页。
 		const float sliderWidth = ImGui::GetContentRegionAvail().x >= Pixels(740.0F) ? 240.0F : 196.0F;
 		const float resetSliderWidth = sliderWidth + SliderResetExtraWidthDip;
 		const std::string resetLabel = IA(I18nKey.SettingsUI.Regular.Appearance.ResetDefault);
@@ -1532,14 +1555,7 @@ namespace Inkeys::UI::Setting::Design
 			"\ue8a4", draft.iconOrder, layoutOptions[0]);
 		events.expansionDirectionChanged = ComboRow("主栏展开方向调整", layoutTitles[1].c_str(), nullptr,
 			"\ue8a4", draft.expansionDirection, layoutOptions[1]);
-
-		SectionHeader(IA(I18nKey.SettingsUI.Design.OtherOptionsSection).c_str());
-		events.rightClickCloseChanged = ToggleRow("right-click-close", IA(I18nKey.SettingsUI.Regular.Behavior.RightClickClose).c_str(),
-			IA(I18nKey.SettingsUI.Regular.Behavior.RightClickCloseE).c_str(), "\ue8b2", draft.rightClickClose);
-		events.desktopCanvasNonFullscreenChanged = ToggleRow("desktop-canvas-non-fullscreen",
-			IA(I18nKey.SettingsUI.Regular.Behavior.DesktopCanvasNonFullscreen).c_str(),
-			IA(I18nKey.SettingsUI.Regular.Behavior.DesktopCanvasNonFullscreenE).c_str(), "\ue740",
-			draft.desktopCanvasNonFullscreen);
+		RenderAppearanceOpacity(draft, events);
 	}
 
 	static void RenderWindowScene(GeneralDraft& draft, GeneralEvents& events)
@@ -1625,27 +1641,31 @@ namespace Inkeys::UI::Setting::Design
 
 	static void RenderWindowBehavior(GeneralDraft& draft, GeneralEvents& events)
 	{
-		SectionHeader(IA(I18nKey.SettingsUI.Regular.AutoCollapse.N).c_str());
-		const std::string collapseTitles[]{ IA(I18nKey.SettingsUI.Regular.AutoCollapse.Drawing),
-			IA(I18nKey.SettingsUI.Regular.AutoCollapse.Erasing), IA(I18nKey.SettingsUI.Regular.AutoCollapse.Dragging),
-			IA(I18nKey.SettingsUI.Regular.AutoCollapse.OutsideClick) };
-		const std::vector<std::string> collapseOptions{ IA(I18nKey.SettingsUI.Regular.AutoCollapse.Off),
-			IA(I18nKey.SettingsUI.Regular.AutoCollapse.NonBottom), IA(I18nKey.SettingsUI.Regular.AutoCollapse.Always) };
-		// 公共规则在分区顶部说明，四个策略行只负责各自的选择。
-		Notice("##auto-collapse-notice", IA(I18nKey.SettingsUI.Regular.AutoCollapse.N).c_str(),
-			IA(I18nKey.SettingsUI.Regular.AutoCollapse.Description).c_str());
-		const char* collapseIds[]{ "绘制自动收起", "擦除自动收起", "拖动自动收起", "栏外点击自动收起" };
-		for (int item = 0; item < 4; ++item)
-			events.autoCollapseChanged[item] = ComboRow(collapseIds[item], collapseTitles[item].c_str(),
-				nullptr, "\ue70d", draft.autoCollapse[item], collapseOptions);
-
+		// 窗口行为在最前：右键关闭、桌面画布非全屏与置顶间隔；自动收起随后。
 		SectionHeader(IA(I18nKey.SettingsUI.Design.WindowBehaviorSection).c_str());
+		events.rightClickCloseChanged = ToggleRow("right-click-close", IA(I18nKey.SettingsUI.Regular.Behavior.RightClickClose).c_str(),
+			IA(I18nKey.SettingsUI.Regular.Behavior.RightClickCloseE).c_str(), "\ue8b2", draft.rightClickClose);
+		events.desktopCanvasNonFullscreenChanged = ToggleRow("desktop-canvas-non-fullscreen",
+			IA(I18nKey.SettingsUI.Regular.Behavior.DesktopCanvasNonFullscreen).c_str(),
+			IA(I18nKey.SettingsUI.Regular.Behavior.DesktopCanvasNonFullscreenE).c_str(), "\ue740",
+			draft.desktopCanvasNonFullscreen);
 		events.topIntervalChanged = ComboRow("top-interval", IA(I18nKey.SettingsUI.Regular.Behavior.TopWindow.N).c_str(),
 			IA(I18nKey.SettingsUI.Regular.Behavior.TopWindow.E).c_str(), "\ue916", draft.topInterval,
 			{ IA(I18nKey.SettingsUI.Regular.Behavior.TopWindow.K_100ms), IA(I18nKey.SettingsUI.Regular.Behavior.TopWindow.K_500ms),
 			IA(I18nKey.SettingsUI.Regular.Behavior.TopWindow.K_1s), IA(I18nKey.SettingsUI.Regular.Behavior.TopWindow.K_3s),
 			IA(I18nKey.SettingsUI.Regular.Behavior.TopWindow.K_5s), IA(I18nKey.SettingsUI.Regular.Behavior.TopWindow.K_10s),
 			IA(I18nKey.SettingsUI.Regular.Behavior.TopWindow.K_30s) });
+
+		SectionHeader(IA(I18nKey.SettingsUI.Regular.AutoCollapse.N).c_str());
+		const std::string collapseTitles[]{ IA(I18nKey.SettingsUI.Regular.AutoCollapse.Drawing),
+			IA(I18nKey.SettingsUI.Regular.AutoCollapse.Erasing), IA(I18nKey.SettingsUI.Regular.AutoCollapse.Dragging),
+			IA(I18nKey.SettingsUI.Regular.AutoCollapse.OutsideClick) };
+		const std::vector<std::string> collapseOptions{ IA(I18nKey.SettingsUI.Regular.AutoCollapse.Off),
+			IA(I18nKey.SettingsUI.Regular.AutoCollapse.NonBottom), IA(I18nKey.SettingsUI.Regular.AutoCollapse.Always) };
+		const char* collapseIds[]{ "绘制自动收起", "擦除自动收起", "拖动自动收起", "栏外点击自动收起" };
+		for (int item = 0; item < 4; ++item)
+			events.autoCollapseChanged[item] = ComboRow(collapseIds[item], collapseTitles[item].c_str(),
+				nullptr, "\ue70d", draft.autoCollapse[item], collapseOptions);
 	}
 
 	static void RenderStatusIndicator(GeneralDraft& draft, GeneralEvents& events)
@@ -1887,56 +1907,82 @@ namespace Inkeys::UI::Setting::Design
 			IA(keys.MaxSize.CustomLabel).c_str(), 102400);
 	}
 
-	static bool CanvasCacheSizeRow(const char* id, const char* title, int& value,
-		int minimum, int maximum, bool editable)
+	// 档位行内联的一行容量：非“自定义”只显示当前档位的实际容量文字；“自定义”显示输入框，单位跟在框后。
+	static bool CanvasCacheSizeLine(const char* id, const char* title, const char* unit, int& value, int displayValue,
+		int minimum, int maximum, bool editable, const LayoutRect& bounds)
 	{
+		ImGui::PushID(id);
+		// 与 SettingRow 同一提交标记，内联项也可按稳定 ID 判断本帧是否真实提交。
+		ImGui::GetStateStorage()->SetInt(ImGui::GetID("##description-frame"), ImGui::GetFrameCount());
+		const float height = Pixels(ControlHeight);
+		const float boxWidth = Pixels(112.0F), gap = Pixels(8.0F);
+		const auto centered = [&](const char* text, float width) { return bounds.top + (height - TextHeight(text, width)) * 0.5F; };
+		const float unitWidth = TextWidth(unit);
+		const std::string valueText = std::to_string(displayValue) + " " + unit;
+		const float valueWidth = editable ? boxWidth + gap + unitWidth : TextWidth(valueText.c_str());
+		const float titleWidth = (std::max)(1.0F, bounds.Width() - valueWidth - Pixels(ControlSpacing));
+		TextAt(title, { bounds.left, centered(title, titleWidth) }, titleWidth);
 		bool changed = false;
-		SettingRow(id, title, nullptr, nullptr, 112.0F, ControlHeight, [&](const LayoutRect&)
+		if (!editable)
+			TextAt(valueText.c_str(), { bounds.right - valueWidth, centered(valueText.c_str(), valueWidth) }, valueWidth,
+				ImFluentTextStyle_Body, TextSecondary);
+		else
 		{
-			ImFluent::BeginDisabled(!editable);
+			ImGui::SetCursorScreenPos({ bounds.right - valueWidth, bounds.top });
+			ImGui::SetNextItemWidth(boxWidth);
 			// 编辑中的文本由 ImGui 持有，提交前保留上一次保存的容量。
 			auto text = std::to_string(value);
 			const bool entered = TextBox("##value", text, nullptr,
 				ImGuiInputTextFlags_CharsDecimal | ImGuiInputTextFlags_EnterReturnsTrue);
 			const bool committed = entered || ImGui::IsItemDeactivatedAfterEdit();
-			ImFluent::EndDisabled();
-			if (!editable || !committed) return;
-
+			TextAt(unit, { bounds.right - unitWidth, centered(unit, unitWidth) }, unitWidth);
 			int parsed = 0;
 			const char* end = text.data() + text.size();
-			const auto result = std::from_chars(text.data(), end, parsed);
-			if (result.ptr != end || result.ec == std::errc::invalid_argument) return;
-
-			// 粘贴超宽整数时也按方向钳制，避免窄化后写入错误容量。
-			const int next = result.ec == std::errc::result_out_of_range
-				? (text.front() == '-' ? minimum : maximum) : std::clamp(parsed, minimum, maximum);
-			changed = next != value;
-			value = next;
-		});
+			const auto result = committed ? std::from_chars(text.data(), end, parsed) : std::from_chars_result{};
+			if (committed && result.ptr == end && result.ec != std::errc::invalid_argument)
+			{
+				// 粘贴超宽整数时也按方向钳制，避免窄化后写入错误容量。
+				const int next = result.ec == std::errc::result_out_of_range
+					? (text.front() == '-' ? minimum : maximum) : std::clamp(parsed, minimum, maximum);
+				changed = next != value;
+				value = next;
+			}
+		}
+		ImGui::PopID();
 		return changed;
 	}
 
-	static bool RenderCanvasCacheSection(CanvasCacheDraft& draft)
+	bool RenderCanvasCache(CanvasCacheDraft& draft)
 	{
 		using Limits = Inkeys::CanvasCacheCustomLimits;
 		const auto& keys = I18nKey.SettingsUI.Storage;
 		SectionHeader(IA(keys.CacheSection).c_str());
-		bool changed = ComboRow("canvas-cache-tier", IA(keys.Tier.N).c_str(), IA(keys.E).c_str(), "\ueda2",
-			draft.tier, { IA(keys.Tier.Auto), IA(keys.Tier.Low), IA(keys.Tier.Medium),
-				IA(keys.Tier.High), IA(keys.Tier.Custom) });
-		const bool editable = draft.tier == static_cast<int>(Inkeys::CanvasCacheTier::Custom);
-		const auto unit = " (" + IA(keys.Unit) + ")";
-		changed |= CanvasCacheSizeRow("canvas-cache-undo", (IA(keys.Undo) + unit).c_str(),
-			draft.customUndoMB, Limits::UndoMinMB, Limits::UndoMaxMB, editable);
-		changed |= CanvasCacheSizeRow("canvas-cache-composition", (IA(keys.Composition) + unit).c_str(),
-			draft.customCompositionMB, Limits::CompositionMinMB, Limits::CompositionMaxMB, editable);
+		const std::vector<std::string> tiers{ IA(keys.Tier.Auto), IA(keys.Tier.Low), IA(keys.Tier.Medium),
+			IA(keys.Tier.High), IA(keys.Tier.Custom) };
+		const std::string unit = IA(keys.Unit), undoTitle = IA(keys.Undo), compositionTitle = IA(keys.Composition);
+		float comboWidth = 160.0F;
+		for (const auto& item : tiers)
+			comboWidth = (std::max)(comboWidth, ControlTextWidth(item.c_str()) / Pixels(1.0F) + 48.0F);
+		bool changed = false;
+		// 两行容量常驻在档位行内，切换档位只换显示方式，不改变行高。
+		InlineRowContent sizes;
+		sizes.height = [](float) { return Pixels(ControlHeight) * 2.0F + Pixels(ControlSpacing); };
+		sizes.render = [&](const LayoutRect& bounds)
+		{
+			// 档位下拉先于内联区渲染，本帧切到“自定义”即可编辑。
+			const bool editable = draft.tier == static_cast<int>(Inkeys::CanvasCacheTier::Custom);
+			const float step = Pixels(ControlHeight + ControlSpacing);
+			changed |= CanvasCacheSizeLine("canvas-cache-undo", undoTitle.c_str(), unit.c_str(), draft.customUndoMB,
+				draft.displayUndoMB, Limits::UndoMinMB, Limits::UndoMaxMB, editable,
+				{ bounds.left, bounds.top, bounds.right, bounds.top + Pixels(ControlHeight) });
+			changed |= CanvasCacheSizeLine("canvas-cache-composition", compositionTitle.c_str(), unit.c_str(), draft.customCompositionMB,
+				draft.displayCompositionMB, Limits::CompositionMinMB, Limits::CompositionMaxMB, editable,
+				{ bounds.left, bounds.top + step, bounds.right, bounds.top + step + Pixels(ControlHeight) });
+		};
+		SettingRow("canvas-cache-tier", IA(keys.Tier.N).c_str(), IA(keys.E).c_str(), "\ueda2", (std::min)(320.0F, comboWidth), ControlHeight,
+			[&](const LayoutRect&) { changed |= ComboBox("##select", &draft.tier, tiers); },
+			Card, Stroke, 0, IM_COL32_WHITE, false, nullptr, true, &sizes);
 		return changed;
-	}
-
-	bool RenderStorage(CanvasCacheDraft& draft)
-	{
-		PageHeader(IA(I18nKey.SettingsUI.Storage.N).c_str());
-		return RenderCanvasCacheSection(draft);
 	}
 
 	GeneralEvents RenderGeneral(GeneralDraft& draft, NavigationDestination destination)
@@ -1954,11 +2000,11 @@ namespace Inkeys::UI::Setting::Design
 		switch (destination.section)
 		{
 		case Section::Basic: RenderGeneralBasic(draft, events); break;
+		case Section::AppearanceStyle: RenderAppearanceStyle(draft, events); break;
 		case Section::AppearanceTheme: RenderAppearanceTheme(draft, events); break;
 		case Section::AppearanceAnimation: RenderAppearanceAnimation(draft, events); break;
 		case Section::StatusIndicator: RenderStatusIndicator(draft, events); break;
 		case Section::DesktopShortcuts: RenderDesktopShortcuts(draft, events); break;
-		case Section::WindowLayout: RenderWindowLayout(draft, events); break;
 		case Section::WindowScene: RenderWindowScene(draft, events); break;
 		case Section::WindowBehavior: RenderWindowBehavior(draft, events); break;
 		case Section::LogsLog: RenderLogs(draft, events); break;

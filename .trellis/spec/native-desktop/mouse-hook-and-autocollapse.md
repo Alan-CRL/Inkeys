@@ -11,7 +11,7 @@
 - `MouseHook::{Start,Stop,PublishRoute,TryPop,DispatchWheel,PollPptWheel}`；交互 owner 负责发布路由和消费。
 - `HookTransport::{RoutePublisher,Bridge,SpscRing,WheelAccumulator}`：无分配的生产传输及纯准入。
 - `PptSessionToken` 位于轻量头 PptSessionToken.h；typed wheel 将捕获的 token 原样传入最终业务请求。
-- `config.UI.Bar.AutoCollapse.{Drawing,Erasing,Dragging,OutsideClick}`，默认 `1/0/0/0`，均为 NoUpload。
+- `config.UI.Bar.AutoCollapse.{Drawing,Erasing,Dragging,OutsideClick}`，默认 `0/0/0/0`（2026-12-09 起四项默认均关闭），均为 NoUpload。
 - `ShouldAutoCollapse(int, BarBottomDockMode)`、`DragCollapseGate`、`OutsideCollapsePending`。
 - `Bridge::AcceptedStrokeBegin`、`HostAcceptedStrokeState`、`Host::IsAcceptedStrokeCurrent()`、`Bar::NotifyCanvasStrokeAccepted()`。
 

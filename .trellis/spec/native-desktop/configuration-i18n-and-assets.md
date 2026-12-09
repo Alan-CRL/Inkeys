@@ -812,7 +812,7 @@ main.json 新增 `Experimental.Inkeys3.Draw3.InputMode`（`IdtAtomic<int>`，默
 
 ## 界面尺寸模式（小尺寸）
 
-- `Experimental.Inkeys3.UI3.SizeMode`（0 = 大尺寸默认，1 = 小尺寸，读入时校验）与 `StartupPreview.CachedStartupBarWidthDipCompact`（默认 352.5）。`UI.Bar.UseTaskbarHeightAsScaleBase` 默认改为 1（任务栏基础量，两档统一为 48 DIP）。设置项“界面尺寸”位于窗口和显示器 → 窗口 → 缩放分区首项。
+- `Experimental.Inkeys3.UI3.SizeMode`（0 = 大尺寸默认，1 = 小尺寸，读入时校验）与 `StartupPreview.CachedStartupBarWidthDipCompact`（默认 352.5）。`UI.Bar.UseTaskbarHeightAsScaleBase` 默认按冻结的设备分类：大屏为 1（任务栏基础量，两档统一为 48 DIP），其余为 0（2026-12-09 恢复）；界面尺寸缺省对所有设备都是大尺寸 0。设置项“界面尺寸”位于外观 → 样式 → 缩放分区首项。
 
 ## 画布缓存配置合同（2026-12-04 第3步 S6）
 

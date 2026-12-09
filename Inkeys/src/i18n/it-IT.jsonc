@@ -372,6 +372,8 @@
       "LightingSection": "Illuminazione",
       "ScalingSection": "Scala",
       "ThemeSection": "Tema",
+      "StyleSection": "Stile",
+      "InkEffectsSection": "Effetti inchiostro",
       "OpacitySection": "Opacità",
       "WindowBehaviorSection": "Comportamento finestra",
       "OtherOptionsSection": "Altre opzioni",
@@ -474,7 +476,7 @@
     "Storage":
     {
       "N": "Archiviazione",
-      "CacheSection": "Cache della tela",
+      "CacheSection": "Cache",
       "Tier":
       {
         "N": "Livello della cache",
@@ -704,6 +706,11 @@
         {
           "N": "Opacità contenuto della barra",
           "E": "Regola l'opacità di icone e testo sulla barra principale, sul pulsante principale e sui controlli pagina."
+        },
+        "SettingBackdropBlur":
+        {
+          "N": "Sfocatura dinamica dello sfondo della finestra Impostazioni",
+          "E": "Disponibile solo su Windows 10 e versioni successive."
         },
         "Theme":
         {
@@ -972,6 +979,11 @@
           "SizeWarningTitle": "Dimensioni dello schermo non affidabili",
           "SizeWarningDescription": "Lo schermo usato per disegnare non fornisce dimensioni fisiche affidabili. Touch e penne su schermo useranno una stima basata sui DPI: la gomma potrebbe non corrispondere all'intenzione di cancellazione."
         },
+        "ShapeEntry":
+        {
+          "N": "Forma della gomma",
+          "E": "Imposta forma, motivo e tema della gomma."
+        },
         "PalmEraser":
         {
           "N": "Gomma con il palmo",
@@ -995,7 +1007,7 @@
           "ParallelWriting": "Consenti scrittura durante la cancellazione",
           "ParallelWritingDescription": "Attivando la gomma con il palmo si interrompe solo la scrittura touch vicina e si bloccano nuovi tocchi nei dintorni; altrove si può continuare a scrivere. (Per due o più persone che scrivono insieme.)",
           "CursorNoticeTitle": "Tema e motivo seguono le impostazioni del puntatore",
-          "CursorNoticeDescription": "Il cursore della gomma con il palmo usa il tema e il motivo impostati in «Disegno › Puntatore › Cursore della gomma». Qui è possibile scegliere separatamente solo la forma.",
+          "CursorNoticeDescription": "Il cursore della gomma con il palmo usa il tema e il motivo impostati in «Disegno › Interazione e gesti › Forma della gomma». Qui è possibile scegliere separatamente solo la forma.",
           "Shape": "Forma della gomma con il palmo",
           "ShapeDescription": "La forma determina anche l’area effettivamente cancellata dal palmo. «Segui predefinito» usa la stessa forma della gomma normale.",
           "FollowDefault": "Segui predefinito",

@@ -372,6 +372,8 @@
       "LightingSection": "Iluminação",
       "ScalingSection": "Escala",
       "ThemeSection": "Tema",
+      "StyleSection": "Estilo",
+      "InkEffectsSection": "Efeitos de tinta",
       "OpacitySection": "Opacidade",
       "WindowBehaviorSection": "Comportamento das janelas",
       "OtherOptionsSection": "Outras opções",
@@ -474,7 +476,7 @@
     "Storage":
     {
       "N": "Armazenamento",
-      "CacheSection": "Cache do desenho",
+      "CacheSection": "Cache",
       "Tier":
       {
         "N": "Nível do cache",
@@ -704,6 +706,11 @@
         {
           "N": "Opacidade do conteúdo da barra principal",
           "E": "Ajusta a opacidade dos ícones e textos da barra principal, do botão principal e dos controles de página."
+        },
+        "SettingBackdropBlur":
+        {
+          "N": "Desfoque dinâmico do fundo da janela de configurações",
+          "E": "Disponível somente no Windows 10 e posterior."
         },
         "Theme":
         {
@@ -972,6 +979,11 @@
           "SizeWarningTitle": "Não foi possível obter um tamanho de tela confiável",
           "SizeWarningDescription": "Sem dimensões físicas confiáveis da tela de desenho, o toque e a caneta na tela usam uma estimativa por DPI. O tamanho da borracha pode não corresponder à intenção."
         },
+        "ShapeEntry":
+        {
+          "N": "Forma da borracha",
+          "E": "Defina a forma, o padrão e o tema da borracha."
+        },
         "PalmEraser":
         {
           "N": "Borracha com a palma",
@@ -995,7 +1007,7 @@
           "ParallelWriting": "Permitir apagar e escrever ao mesmo tempo",
           "ParallelWritingDescription": "Ao ativar a borracha com a palma, apenas a escrita por toque próxima é encerrada e novos toques ao redor são bloqueados; em outros lugares é possível continuar escrevendo. Útil quando duas ou mais pessoas escrevem ao mesmo tempo.",
           "CursorNoticeTitle": "O tema e o padrão seguem as configurações do ponteiro",
-          "CursorNoticeDescription": "O cursor da borracha com a palma usa o tema e o padrão definidos em “Desenho › Ponteiro › Cursor da borracha”. Aqui só é possível escolher a forma separadamente.",
+          "CursorNoticeDescription": "O cursor da borracha com a palma usa o tema e o padrão definidos em “Desenho › Interação e gestos › Forma da borracha”. Aqui só é possível escolher a forma separadamente.",
           "Shape": "Forma da borracha com a palma",
           "ShapeDescription": "A forma também define a área realmente apagada pela palma. “Seguir o padrão” usa a mesma forma da borracha comum.",
           "FollowDefault": "Seguir o padrão",

@@ -3931,7 +3931,7 @@ namespace
 			checks.Expect(IA(key)!=key,"eraser cursor locale resolves every new key");
 		for(bool dark : {false,true}) for(float width : {340.0F,780.0F})
 		{
-			ApplyPalette(dark); CursorPageDraft draft;
+			ApplyPalette(dark); EraserShapeDraft draft;
 			std::array<LayoutRect,6> tiles{}; std::array<Cursor::EraserCursorAppearance,6> appearances{};
 			std::array<int,6> labelFirst{};
 			const std::array<std::string,9> textSamples{IA(keys.Appearance),IA(keys.E),IA(keys.Circle),IA(keys.Rectangle),IA(keys.Square),
@@ -3960,12 +3960,11 @@ namespace
 					}
 					ImFluent::PopFont();textVertices[sample]=visible*4;
 				}
-				const auto events=RenderCursorPage(draft,[&](const LayoutRect& bounds,Cursor::EraserCursorAppearance appearance){
+				const auto events=RenderEraserShapePage(draft,[&](const LayoutRect& bounds,Cursor::EraserCursorAppearance appearance){
 					if(count<tiles.size()){tiles[count]=bounds;appearances[count]=appearance;labelFirst[count]=host->DrawList->VtxBuffer.Size;}++count;
 				});
 				edits[0]+=events.eraserShape;edits[1]+=events.eraserPattern;edits[2]+=events.eraserTheme;
-				checks.Expect(!events.mouse&&!events.touch&&!events.screenPen&&!events.tablet&&!events.injectedMouse&&
-					!events.dotHideOnContact,"eraser selector edits only its own draft dimensions");
+				checks.Expect(!events.back,"eraser selector edits only its own draft dimensions");
 				ImFluent::PopFont();ImGui::End();ImGui::Render();CheckDrawData(checks);
 			};
 			for(int frame=0;frame<3;++frame)draw();
@@ -3973,7 +3972,7 @@ namespace
 			ImGui::FocusWindow(host);ImGui::SetNavID(comboId,ImGuiNavLayer_Main,host->NavRootFocusScopeId,ImRect{});draw();
 			// 从生产 DrawList 的连续卡片填充顶点定位真实外框，不新增产品测试挂钩。
 			auto* list=host->DrawList;
-			LayoutRect card{},followingCard{};int followingFirst=list->VtxBuffer.Size;bool foundCard=false;
+			LayoutRect card{};const int followingFirst=list->VtxBuffer.Size;bool foundCard=false;
 			const ImU32 cardRgb=GetPalette().card&~IM_COL32_A_MASK;
 			for(int first=0;first<list->VtxBuffer.Size;)
 			{
@@ -3985,12 +3984,10 @@ namespace
 					surface.left=(std::min)(surface.left,point.x);surface.right=(std::max)(surface.right,point.x);
 					surface.top=(std::min)(surface.top,point.y);surface.bottom=(std::max)(surface.bottom,point.y);
 				}
-				if(!foundCard&&Contains(surface,tiles[0])&&Contains(surface,tiles[5])){card=surface;foundCard=true;}
-				else if(foundCard&&surface.top>card.bottom+1&&surface.Width()>Pixels(72))
-				{followingCard=surface;followingFirst=first;break;}
+				if(Contains(surface,tiles[0])&&Contains(surface,tiles[5])){card=surface;foundCard=true;break;}
 				first=end;
 			}
-			checks.Expect(foundCard&&followingCard.Height()>0,"actual eraser card and following fine-control card surfaces are present");
+			checks.Expect(foundCard,"actual eraser card surface is present on the eraser shape page");
 			const auto expectedVertices=[&](const char* text,ImFluentTextStyle style)
 			{
 				for(size_t sample=0;sample<textSamples.size();++sample)
@@ -4033,13 +4030,8 @@ namespace
 				const auto tile=tiles[index];const LayoutRect label{tile.left,tile.bottom+Pixels(6),tile.right,card.bottom};
 				const auto ink=checkInk(IA(labels[index]).c_str(),ImFluentTextStyle_Caption,index==0||index==3?TextPrimary:TextSecondary,
 					labelFirst[index],index+1<tiles.size()?labelFirst[index+1]:followingFirst,label);
-				checks.Expect(Contains(card,ink)&&ink.bottom<followingCard.top,"actual preview labels stay in the card before subsequent content");
+				checks.Expect(Contains(card,ink),"actual preview labels stay in the card");
 			}
-			const LayoutRect after{card.left,tiles[5].bottom,card.right,followingCard.top};
-			const auto followingInk=checkInk(IA(I18nKey.SettingsUI.Draw.Cursor.PenDevices).c_str(),ImFluentTextStyle_BodyStrong,
-				TextPrimary,labelFirst[5],followingFirst,after);
-			checks.Expect(followingInk.top>card.bottom&&followingInk.bottom<followingCard.top,
-				"actual following tablet-recognition heading is below the complete eraser card without overlap");
 			checks.Expect(count==6 && host->ScrollMax.x==0,"all six eraser previews fit without horizontal clipping");
 			for(size_t index=0;index<tiles.size();++index)
 			{
@@ -4435,8 +4427,8 @@ namespace
 		const ImVec2 outside(-100, -100);
 		// 每个带子页的页面的各子页，加上无子页的按键页；显示器空页只渲染标题。
 		for (const auto page : { Dest(Design::Section::Basic), Dest(Design::Section::StatusIndicator),
-			Dest(Design::Section::DesktopShortcuts), Dest(Design::Section::AppearanceTheme), Dest(Design::Section::AppearanceAnimation),
-			Dest(Design::Section::WindowLayout), Dest(Design::Section::WindowScene), Dest(Design::Section::WindowBehavior),
+			Dest(Design::Section::DesktopShortcuts), Dest(Design::Section::AppearanceStyle), Dest(Design::Section::AppearanceTheme), Dest(Design::Section::AppearanceAnimation),
+			Dest(Design::Section::WindowScene), Dest(Design::Section::WindowBehavior),
 			Dest(Design::Section::WindowDisplay), Dest(Design::Section::LogsLog), keysPage })
 		{
 			const auto section = page.section;
@@ -4444,14 +4436,14 @@ namespace
 			checks.Expect(frame.vertices > 0 && noEdits(frame.events), "actual settings subpage renders without creating idle edits");
 			checks.Expect(frame.operation == (section == Design::Section::Basic)
 				&& frame.paintDevice == (section == Design::Section::Basic)
-				&& frame.layout == (section == Design::Section::WindowLayout)
+				&& frame.layout == (section == Design::Section::AppearanceStyle)
 				&& frame.collapse == (section == Design::Section::WindowBehavior)
 				&& frame.shortcuts == (page.page == Design::PageId::Keys)
 				&& frame.desktopShortcuts == (section == Design::Section::DesktopShortcuts)
 				&& frame.startupPreview == (section == Design::Section::AppearanceAnimation) && !frame.startupEffect
 				&& frame.entryAnimation == (section == Design::Section::AppearanceAnimation)
-				&& frame.uiSize == (section == Design::Section::WindowLayout)
-				&& frame.barZoom == (section == Design::Section::WindowLayout) && !frame.obsoleteSettingZoom
+				&& frame.uiSize == (section == Design::Section::AppearanceStyle)
+				&& frame.barZoom == (section == Design::Section::AppearanceStyle) && !frame.obsoleteSettingZoom
 				&& frame.allowMultipleInstances == (section == Design::Section::Basic)
 				&& frame.logs == (section == Design::Section::LogsLog),
 				"settings rows stay in their pages with the new entry-animation mode and no separate Settings zoom");
@@ -4733,25 +4725,25 @@ namespace
 			&& draft.dynamicEdgeLighting && Near(draft.animationRate, 4.7F),
 			"actual appearance page reveals dynamic lighting, keeps rate in experimental options, and preserves stored values");
 		draft.animation = false; draft.edgeLighting = false;
-		// 缩放位于窗口页最前；用滑块的真实导航矩形定位，“恢复默认”按钮紧挨在其右侧（12 DIP 间隙 + 半个 32 DIP 按钮）。
-		draw(Dest(Design::Section::WindowLayout), outside, false);
-		focus(Dest(Design::Section::WindowLayout), "bar-zoom", "##slider");
-		draw(Dest(Design::Section::WindowLayout), outside, false);
+		// 缩放位于外观·样式页最前；用滑块的真实导航矩形定位，“恢复默认”按钮紧挨在其右侧（12 DIP 间隙 + 半个 32 DIP 按钮）。
+		draw(Dest(Design::Section::AppearanceStyle), outside, false);
+		focus(Dest(Design::Section::AppearanceStyle), "bar-zoom", "##slider");
+		draw(Dest(Design::Section::AppearanceStyle), outside, false);
 		const auto sliderRect = ImGui::WindowRectRelToAbs(host, host->NavRectRel[ImGuiNavLayer_Main]);
 		checks.Expect(GImGui->NavIdIsAlive && sliderRect.GetWidth() > 0 && sliderRect.Min.y < 400 * scale,
-			"the scale slider is among the first window-page rows and exposes a real navigation rectangle");
+			"the scale slider is among the first style-page rows and exposes a real navigation rectangle");
 		const ImVec2 slider(sliderRect.Max.x - 40.0F * scale, sliderRect.GetCenter().y);
-		draw(Dest(Design::Section::WindowLayout), slider, false);
-		const auto dragging = draw(Dest(Design::Section::WindowLayout), slider, true);
-		const auto committed = draw(Dest(Design::Section::WindowLayout), slider, false);
+		draw(Dest(Design::Section::AppearanceStyle), slider, false);
+		const auto dragging = draw(Dest(Design::Section::AppearanceStyle), slider, true);
+		const auto committed = draw(Dest(Design::Section::AppearanceStyle), slider, false);
 		checks.Expect(dragging.events.barZoomActive && !committed.events.barZoomActive
 			&& draft.barZoom >= .5F && draft.barZoom <= 2 && !Near(draft.barZoom, 1.37F)
 			&& draft.settingEntryAnimation == 2,
-			"the window-layout scale slider preserves main-bar drag/release behavior");
+			"the style-page scale slider preserves main-bar drag/release behavior");
 		const ImVec2 reset(sliderRect.Max.x + 28.0F * scale, sliderRect.GetCenter().y);
-		draw(Dest(Design::Section::WindowLayout), reset, false);
-		draw(Dest(Design::Section::WindowLayout), reset, true);
-		const auto resetDone = draw(Dest(Design::Section::WindowLayout), reset, false);
+		draw(Dest(Design::Section::AppearanceStyle), reset, false);
+		draw(Dest(Design::Section::AppearanceStyle), reset, true);
+		const auto resetDone = draw(Dest(Design::Section::AppearanceStyle), reset, false);
 		checks.Expect(Near(draft.barZoom, 1.0F) && resetDone.events.barZoomChanged && !resetDone.events.barZoomActive,
 			"the scale reset button restores 100% through the normal change event");
 		// 复用真实行为与安全页，把教学安全的公共 Combo 放到客户区底部，验证跨页面生效。
@@ -4895,7 +4887,7 @@ namespace
 		io.DisplaySize = { 900 * scale, 700 * scale };
 		io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
 		io.ConfigInputTrickleEventQueue = false;
-		Design::CanvasCacheDraft draft{ static_cast<int>(CanvasCacheTier::Auto), Limits::UndoMinMB + 1, Limits::CompositionMaxMB - 1 };
+		Design::CanvasCacheDraft draft{ static_cast<int>(CanvasCacheTier::Auto), Limits::UndoMinMB + 1, Limits::CompositionMaxMB - 1, 64, 192 };
 		Design::GeneralDraft general{};
 		ImGuiWindow* host = nullptr;
 		int saves = 0;
@@ -4916,7 +4908,7 @@ namespace
 			motion.elapsed = 0;
 			motion.navigationFrame = true;
 			Design::BeginPageMotion(motion);
-			if (storage) saves += Design::RenderStorage(draft) ? 1 : 0;
+			if (storage) saves += Design::RenderCanvasCache(draft) ? 1 : 0;
 			else Design::RenderGeneral(general, Design::Section::LogsLog);
 			Design::EndPageMotion();
 			blockCount = motion.blockOccurrences.size();
@@ -4955,8 +4947,9 @@ namespace
 
 		draw(); draw();
 		const float automaticHeight = height;
-		checks.Expect(allCacheRows && sectionCount == 1 && blockCount == 5 && !logRow && saves == 0,
-			"storage renders exactly one section and all canvas cache rows in Auto without edits or log rows");
+		// 两行容量是档位行的内联区，不再是独立行块。
+		checks.Expect(allCacheRows && sectionCount == 1 && blockCount == 2 && !logRow && saves == 0,
+			"cache section renders one section with both capacities inline under the tier row in Auto without edits or log rows");
 		chooseTier(ImGuiKey_End);
 		checks.Expect(draft.tier == static_cast<int>(CanvasCacheTier::Custom) && saves == 1 && Near(height, automaticHeight),
 			"real tier selection emits one save and enables custom inputs without moving the layout");
@@ -4982,7 +4975,7 @@ namespace
 		click(compositionPoint);
 		checks.Expect(draft.tier == static_cast<int>(CanvasCacheTier::Auto) && saves == 4
 			&& allCacheRows && Near(height, automaticHeight) && undoDisabled && GImGui->ActiveId != compositionId,
-			"both visible capacity inputs reject clicks outside the custom tier");
+			"outside the custom tier the capacities are plain text and clicks cannot activate an input");
 		chooseTier(ImGuiKey_End);
 		checks.Expect(saves == 5 && draft.customUndoMB == Limits::UndoMinMB
 			&& draft.customCompositionMB == Limits::CompositionMaxMB, "switching tiers preserves the saved custom capacities");
@@ -5008,28 +5001,29 @@ namespace
 			}
 		}
 		checks.Expect(unique && labels && glyphs, "navigation table has unique pages, children owned by one page, and a label plus glyph for every item");
-		checks.Expect(NavigationMiddleItemCount == 13 && NavigationGroupCount == 5,
-			"navigation exposes thirteen middle roots of which general, appearance, drawing, window and logs own child pages");
+		checks.Expect(NavigationMiddleItemCount == 12 && NavigationGroupCount == 5,
+			"navigation exposes twelve middle roots of which general, appearance, drawing, window and logs own child pages");
 		checks.Expect(NavigationEntryIndex(PageId::General) == 0 && NavigationEntryIndex(PageId::Appearance) == 1
 			&& NavigationEntryIndex(PageId::Draw) == 2 && NavigationEntryIndex(PageId::Window) == 3
 			&& NavigationEntryIndex(PageId::Keys) == 4 && NavigationEntryIndex(PageId::LogsConfig) == 5
-			&& NavigationEntryIndex(PageId::Storage) == 6 && NavigationEntryIndex(PageId::Performance) == 7
+			&& NavigationEntryIndex(PageId::Storage) < 0 && NavigationEntryIndex(PageId::Performance) == 6
 			&& NavigationEntryIndex(PageId::Components) + 1 == NavigationEntryIndex(PageId::Plugins),
-			"navigation order puts appearance between general and drawing, storage immediately after logs and before performance, and components before plugins");
-		checks.Expect(NavigationChildren(PageId::General).size() == 3 && NavigationChildren(PageId::Appearance).size() == 2
+			"navigation order puts appearance between general and drawing, hides storage, performance follows logs, and components before plugins");
+		checks.Expect(NavigationChildren(PageId::General).size() == 3 && NavigationChildren(PageId::Appearance).size() == 3
 			&& NavigationChildren(PageId::Draw).size() == 3
-			&& NavigationChildren(PageId::Window).size() == 4 && NavigationChildren(PageId::LogsConfig).size() == 2
+			&& NavigationChildren(PageId::Window).size() == 3 && NavigationChildren(PageId::LogsConfig).size() == 2
 			&& NavigationChildren(PageId::Keys).empty() && NavigationGroupIndex(PageId::Keys) < 0,
 			"each group exposes its designed child pages and the keys page stays a plain root");
+		// 存储页已隐藏，旧路由重定向到绘制·保存（画布缓存所在页）。
 		checks.Expect(NavigationChildren(PageId::Storage).empty() && NavigationGroupIndex(PageId::Storage) < 0
-			&& DestinationForPage(static_cast<int>(PageId::Storage)) == NavigationDestination{ PageId::Storage, Section::None }
-			&& NormalizeDestination({ PageId::Storage, Section::LogsLog }) == NavigationDestination{ PageId::Storage, Section::None },
-			"storage has an independent route without child pages");
+			&& DestinationForPage(static_cast<int>(PageId::Storage)) == NavigationDestination{ PageId::Draw, Section::DrawSave }
+			&& NormalizeDestination({ PageId::Storage, Section::LogsLog }) == NavigationDestination{ PageId::Draw, Section::DrawSave },
+			"the hidden storage route redirects to the drawing save page");
 		checks.Expect(NormalizeDestination({ PageId::Configuration }) == NavigationDestination{ PageId::LogsConfig, Section::LogsConfiguration }
 			&& NormalizeDestination({ PageId::HotKeys }) == NavigationDestination{ PageId::Keys, Section::None }
-			&& DestinationForPage(static_cast<int>(PageId::Appearance)) == NavigationDestination{ PageId::Appearance, Section::AppearanceTheme }
+			&& DestinationForPage(static_cast<int>(PageId::Appearance)) == NavigationDestination{ PageId::Appearance, Section::AppearanceStyle }
 			&& DestinationForPage(static_cast<int>(PageId::Draw)) == NavigationDestination{ PageId::Draw, Section::DrawEffects }
-			&& DestinationForPage(static_cast<int>(PageId::Window)) == NavigationDestination{ PageId::Window, Section::WindowLayout }
+			&& DestinationForPage(static_cast<int>(PageId::Window)) == NavigationDestination{ PageId::Window, Section::WindowScene }
 			&& DestinationForPage(static_cast<int>(PageId::LogsConfig)) == NavigationDestination{ PageId::LogsConfig, Section::LogsLog },
 			"legacy configuration and hotkey routes redirect and child pages default to their first child");
 		checks.Expect(NormalizeDestination({ PageId::General, Section::DrawInteraction }) == NavigationDestination{ PageId::General, Section::Basic }
@@ -5288,11 +5282,6 @@ namespace
 		checks.Expect(general.parentBounds.Width() > 0 && general.chevronBounds.Width() > 0
 			&& Disjoint(general.parentBounds, general.chevronBounds),
 			"actual parent label and chevron have separate hit rectangles");
-		const int beforeStorage = navigations;
-		click(state.middleBounds[Design::NavigationEntryIndex(PageId::Storage)]); frame = idle();
-		checks.Expect(selected == Design::NavigationDestination{ PageId::Storage, Section::None }
-			&& navigations == beforeStorage + 1 && !state.IsFlyoutOpen(),
-			"storage root is reachable through the real sidebar without opening a child menu");
 		// 新性能根项追加独立路由，不能借用已退役的页面编号。
 		const int beforePerformance = navigations;
 		click(state.middleBounds[Design::NavigationEntryIndex(PageId::Performance)]); frame = idle();
@@ -5723,10 +5712,10 @@ namespace
 			&& drawGroup.lastSection == Section::DrawInteraction && general.lastSection == generalRemembered,
 			"drawing interaction child is selected and remembered only by the drawing group");
 		click(windowGroup.parentBounds); frame = idle();
-		checks.Expect(windowGroup.expanded && selected == Design::NavigationDestination{ PageId::Window, Section::WindowLayout }
-			&& windowGroup.childBounds[3].Width() > 0 && drawGroup.expanded,
-			"window group opens on its window page with three children while the drawing group stays open");
-		click(windowGroup.childBounds[3]); frame = idle();
+		checks.Expect(windowGroup.expanded && selected == Design::NavigationDestination{ PageId::Window, Section::WindowScene }
+			&& windowGroup.childBounds[2].Width() > 0 && windowGroup.childBounds[3].Width() == 0 && drawGroup.expanded,
+			"window group opens on its scene page with three children while the drawing group stays open");
+		click(windowGroup.childBounds[2]); frame = idle();
 		checks.Expect(selected == Design::NavigationDestination{ PageId::Window, Section::WindowDisplay }
 			&& windowGroup.lastSection == Section::WindowDisplay,
 			"the empty displays page is a real navigable child");

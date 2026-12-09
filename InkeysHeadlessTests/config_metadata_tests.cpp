@@ -1210,8 +1210,8 @@ int RunConfigMetadataTests()
 			"production startup classifier retains touch readiness, unknown size and inclusive area threshold");
 	for (const bool defaultLargeScreen : { false, true })
 	{
-		// 缩放基准默认值对所有设备统一为任务栏基础量 1（用户 2026-11-19 修订），不再按设备区分。
-		const int defaultMode = 1;
+		// 大屏设备默认任务栏基础量 1，其余设备默认关闭 0（用户 2026-12-09 恢复按设备区分）。
+		const int defaultMode = defaultLargeScreen ? 1 : 0;
 		Inkeys::ConfigDetail::SetDefaultLargeScreenDevice(defaultLargeScreen);
 		// 改名刻意不导入旧倍率；走真实文件和生产 schema，避免测试复制迁移逻辑。
 		Inkeys::Config scaleConfig;

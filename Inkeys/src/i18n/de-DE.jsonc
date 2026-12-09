@@ -372,6 +372,8 @@
       "LightingSection": "Beleuchtung",
       "ScalingSection": "Skalierung",
       "ThemeSection": "Design",
+      "StyleSection": "Stil",
+      "InkEffectsSection": "Tinteneffekte",
       "OpacitySection": "Deckkraft",
       "WindowBehaviorSection": "Fensterverhalten",
       "OtherOptionsSection": "Weitere Optionen",
@@ -474,7 +476,7 @@
     "Storage":
     {
       "N": "Speicher",
-      "CacheSection": "Zeichenflächen-Cache",
+      "CacheSection": "Cache",
       "Tier":
       {
         "N": "Cache-Stufe",
@@ -704,6 +706,11 @@
         {
           "N": "Inhalts-Deckkraft der Leiste",
           "E": "Passt die Deckkraft von Symbolen und Text auf Leiste, Hauptschaltfläche und Seitensteuerung an."
+        },
+        "SettingBackdropBlur":
+        {
+          "N": "Dynamische Hintergrundunschärfe im Einstellungsfenster",
+          "E": "Nur unter Windows 10 und höher verfügbar."
         },
         "Theme":
         {
@@ -972,6 +979,11 @@
           "SizeWarningTitle": "Keine verlässlichen Bildschirmmaße",
           "SizeWarningDescription": "Für den aktuellen Zeichenbildschirm fehlen verlässliche physische Maße. Touch und Bildschirmstifte verwenden DPI-Schätzungen; die Radierergröße entspricht dadurch möglicherweise nicht Ihrer Löschabsicht."
         },
+        "ShapeEntry":
+        {
+          "N": "Radiererform",
+          "E": "Form, Muster und Farbschema des Radierers festlegen."
+        },
         "PalmEraser":
         {
           "N": "Handflächenradierer",
@@ -995,7 +1007,7 @@
           "ParallelWriting": "Schreiben während des Radierens erlauben",
           "ParallelWritingDescription": "Der Handflächenradierer beendet beim Aktivieren nur Touch-Eingaben in seiner Nähe und blockiert dort neues Aufsetzen; an anderen Stellen kann weitergeschrieben werden. Für mehrere gleichzeitig schreibende Personen.",
           "CursorNoticeTitle": "Farbschema und Muster folgen den Zeigereinstellungen",
-          "CursorNoticeDescription": "Der Cursor des Handflächenradierers übernimmt Farbschema und Muster aus „Zeichnen › Zeiger › Radierer-Cursor“. Hier lässt sich nur die Form separat wählen.",
+          "CursorNoticeDescription": "Der Cursor des Handflächenradierers übernimmt Farbschema und Muster aus „Zeichnen › Interaktion und Gesten › Radiererform“. Hier lässt sich nur die Form separat wählen.",
           "Shape": "Form des Handflächenradierers",
           "ShapeDescription": "Die Form bestimmt auch den tatsächlich radierten Bereich. „Standard folgen“ verwendet dieselbe Form wie der normale Radierer.",
           "FollowDefault": "Standard folgen",

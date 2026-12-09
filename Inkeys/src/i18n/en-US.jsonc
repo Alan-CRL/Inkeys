@@ -372,6 +372,8 @@
       "LightingSection": "Lighting",
       "ScalingSection": "Scaling",
       "ThemeSection": "Theme",
+      "StyleSection": "Style",
+      "InkEffectsSection": "Ink effects",
       "OpacitySection": "Opacity",
       "WindowBehaviorSection": "Window behavior",
       "OtherOptionsSection": "Other options",
@@ -474,7 +476,7 @@
     "Storage":
     {
       "N": "Storage",
-      "CacheSection": "Canvas cache",
+      "CacheSection": "Cache",
       "Tier":
       {
         "N": "Cache tier",
@@ -704,6 +706,11 @@
         {
           "N": "Bar content opacity",
           "E": "Adjust the opacity of icons and text on the main bar, main button and page controls."
+        },
+        "SettingBackdropBlur":
+        {
+          "N": "Dynamic background blur in the Settings window",
+          "E": "Available on Windows 10 and later only."
         },
         "Theme":
         {
@@ -972,6 +979,11 @@
           "SizeWarningTitle": "Reliable screen dimensions are unavailable",
           "SizeWarningDescription": "The current drawing screen lacks reliable physical dimensions. Touch and screen pens will use DPI estimates, so eraser size may not match your erasing intent."
         },
+        "ShapeEntry":
+        {
+          "N": "Eraser shape",
+          "E": "Set the eraser's shape, pattern and theme."
+        },
         "PalmEraser":
         {
           "N": "Palm eraser",
@@ -995,7 +1007,7 @@
           "ParallelWriting": "Enable writing while erasing",
           "ParallelWritingDescription": "Activating the palm eraser only ends touch writing near it and blocks new touches there; writing elsewhere can continue. (For two or more people writing together.)",
           "CursorNoticeTitle": "Theme and pattern follow the cursor settings",
-          "CursorNoticeDescription": "The palm eraser cursor uses the theme and pattern set in “Drawing › Cursor › Eraser cursor”. Only the shape can be chosen separately here.",
+          "CursorNoticeDescription": "The palm eraser cursor uses the theme and pattern set in “Drawing › Interaction and gestures › Eraser shape”. Only the shape can be chosen separately here.",
           "Shape": "Palm eraser shape",
           "ShapeDescription": "The shape also sets the area the palm actually erases. “Follow default” uses the same shape as the regular eraser.",
           "FollowDefault": "Follow default",

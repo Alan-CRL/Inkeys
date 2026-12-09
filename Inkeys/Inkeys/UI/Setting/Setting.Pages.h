@@ -187,7 +187,7 @@ namespace Inkeys::UI::Setting::Design
 		}
 	};
 
-	enum class DrawingSubpage : int { Overview, SpeedEraser, PalmEraser, Cursor };
+	enum class DrawingSubpage : int { Overview, SpeedEraser, PalmEraser, Cursor, EraserShape };
 	DrawingSubpage RenderDrawingEraserEntries(DrawingSubpage current);
 
 	inline void NavigateDrawingSubpage(NavigationState& navigation, DrawingSubpage& current,
@@ -263,7 +263,6 @@ namespace Inkeys::UI::Setting::Design
 	{
 		int mouse = 0, touch = 0, screenPen = 0, tablet = 0;
 		int dotHideOnContact = 1;
-		int eraserShape = 0, eraserPattern = 0, eraserTheme = 0;
 		bool injectedMouse = false;
 		bool injectedAvailable = true;
 		// Pen、HighlightPen、Dot、HighlightDot 的独立不透明度。
@@ -274,10 +273,21 @@ namespace Inkeys::UI::Setting::Design
 		bool back = false;
 		bool mouse = false, touch = false, screenPen = false, tablet = false;
 		bool injectedMouse = false, dotHideOnContact = false;
-		bool eraserShape = false, eraserPattern = false, eraserTheme = false;
+		bool eraserShapeEntry = false; // “橡皮光标”分类下的“橡皮形状”入口。
 		std::array<bool, 4> opacityChanged{}, opacityActive{}, opacityReset{};
 	};
-	CursorPageEvents RenderCursorPage(CursorPageDraft& draft, const EraserCursorPreviewPresenter& preview = {});
+	CursorPageEvents RenderCursorPage(CursorPageDraft& draft);
+	// 橡皮形状专页：形状同时决定擦除区域，纹样与明暗只影响光标外观。
+	struct EraserShapeDraft
+	{
+		int eraserShape = 0, eraserPattern = 0, eraserTheme = 0;
+	};
+	struct EraserShapeEvents
+	{
+		bool back = false;
+		bool eraserShape = false, eraserPattern = false, eraserTheme = false;
+	};
+	EraserShapeEvents RenderEraserShapePage(EraserShapeDraft& draft, const EraserCursorPreviewPresenter& preview = {});
 
 	struct PptIdleFadeDraft
 	{
@@ -314,8 +324,12 @@ namespace Inkeys::UI::Setting::Design
 		int tier;
 		int customUndoMB;
 		int customCompositionMB;
+		// 非“自定义”档位显示的实际容量（MB），由调用方按当前档位解析。
+		int displayUndoMB = 0;
+		int displayCompositionMB = 0;
 	};
-	bool RenderStorage(CanvasCacheDraft& draft);
+	// 绘制·保存页的“缓存”节；返回本帧是否有提交的修改。
+	bool RenderCanvasCache(CanvasCacheDraft& draft);
 
 	struct LogLimitDraft
 	{
@@ -342,7 +356,7 @@ namespace Inkeys::UI::Setting::Design
 		int selectMode = 0, iconOrder = 0, expansionDirection = 1;
 		// 交互模式：0 大屏触控模式，1 桌面交互模式（沿用原绘图设备选项）。
 		int paintDevice = 1;
-		std::array<int, 4> autoCollapse{ 1, 0, 0, 0 };
+		std::array<int, 4> autoCollapse{ 0, 0, 0, 0 };
 		std::array<bool, 6> shortcuts{ true, true, true, true, true, true };
 		std::string shortcutGlobalStatus, shortcutHookStatus;
 		bool shortcutStatusWarning = false;
@@ -354,6 +368,7 @@ namespace Inkeys::UI::Setting::Design
 		// 常驻透明度为绝对值（0.30~1.00）；背景默认值随主栏主题变化，供显示与重置。
 		float backgroundOpacity = 0.80F, backgroundOpacityDefault = 0.80F;
 		float contentOpacity = 1.0F;
+		bool settingBackdropBlur = true; // 设置窗口背景动态模糊（Win10 RS4+ accent 模糊）。
 		DesktopShortcutDraft desktopShortcut;
 		DesktopShortcutDraft whiteboardShortcut{ Business::DesktopShortcut::Kind::Whiteboard };
 		int startupEffect = 0;
@@ -400,6 +415,7 @@ namespace Inkeys::UI::Setting::Design
 		bool settingThemeModeChanged = false;
 		bool backgroundOpacityChanged = false, backgroundOpacityActive = false, backgroundOpacityReset = false;
 		bool contentOpacityChanged = false, contentOpacityActive = false;
+		bool settingBackdropBlurChanged = false;
 		bool selectModeChanged = false, iconOrderChanged = false, expansionDirectionChanged = false;
 		bool paintDeviceChanged = false;
 		std::array<bool, 4> autoCollapseChanged{};

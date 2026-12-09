@@ -7,6 +7,7 @@
 
 #include <functional>
 #include <memory>
+#include <utility>
 
 namespace Inkeys::Drawing::Draw3
 {
@@ -52,6 +53,8 @@ namespace Inkeys::Drawing::Draw3
 		HostStartOptions options = {},
 		HostRuntimeCallbacks runtimeCallbacks = {});
 	void ApplyProductCacheBudget() noexcept;
+	// 设置页显示用：按给定档位与已保存的自定义值解析实际容量（MB），自动档使用 Host 启动时采集的设备信息。
+	std::pair<int, int> ResolveProductCacheBudgetMB(int tier) noexcept;
 	void StopProduct() noexcept;
 	void CancelInkRecoveryPrompts() noexcept;
 	bool ProductRunning() noexcept;

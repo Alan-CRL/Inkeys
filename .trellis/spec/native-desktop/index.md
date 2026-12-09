@@ -32,7 +32,7 @@
 - [settings-attention-notes.md](settings-attention-notes.md)：设置说明下的信息提示、响应式测高、文案分离与无窗口专项。
 - [settings-component-editor.md](settings-component-editor.md)：设置组件页主栏编辑器：与实栏共享的内容编排、沙盒预览、UI3 拖放及落点、预乘合成与页面动效、组件库页面。
 - [settings-navigation.md](settings-navigation.md)：设置页分类树、导航表（唯一数据源）、旧入口重定向、分组状态与空页约定。
-- [settings-storage.md](settings-storage.md)：设置“存储”页：画布缓存档位与自定义容量、写回后立即发布到 Draw3、预留节位。
+- [settings-storage.md](settings-storage.md)：画布缓存设置（绘制·保存页，原“存储”页已隐藏）：档位与自定义容量、写回后立即发布到 Draw3、预留节位。
 - [pen-haptics.md](pen-haptics.md)：笔触觉 Host 注入、设备绑定、UI3 接触凭据、失败回退与无窗口验证合同。
 - [pen-width.md](pen-width.md)：画笔DIP、设备预设身份、显示上下文、连续输出与配置迁移合同。
 - [draw3-integration.md](draw3-integration.md)：Draw3 外部 HWND、独立设备、输入所有权、生命周期和产品功能边界。

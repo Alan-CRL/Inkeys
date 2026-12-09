@@ -908,8 +908,9 @@ int RunStartupPreviewStateTests()
 	const auto legacyConfig = ReadLegacyStartupPreviewFixture();
 	if (!Expect(legacyConfig.read && !legacyConfig.enabled
 		&& legacyConfig.widthDip == DefaultCachedStartupBarWidthDip
-		&& legacyConfig.zoom == 1.0 && legacyConfig.taskbarBase == 1,
-		"legacy main.json keeps cached width and uses the taskbar basic default for every device"))
+		&& legacyConfig.zoom == 1.0
+		&& legacyConfig.taskbarBase == (Inkeys::ConfigDetail::GetDefaultLargeScreenDevice() ? 1 : 0),
+		"legacy main.json keeps cached width and uses the device-based taskbar default"))
 		++failures;
 	if (!Expect(!ShouldWriteCachedStartupBarWidthDip(470.0, 470.0)
 		&& !ShouldWriteCachedStartupBarWidthDip(470.0, 470.005)
