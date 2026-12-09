@@ -78,8 +78,17 @@
 - Commit/Cancel/Close等终结意图被QueueFull拒绝时不能静默丢失。UI在既有surface tick中只在pending期间续接重试，按场景/session/种类有界合并，跨页面/会话清理旧意图。Close可在同session对象的后续generation执行；Begin/属性/Back/Complete仍严格验证当前状态。
 - 标准按钮应先加载SVG并启用，再Configure公共布局；否则icon槽可保持0宽高。StandardOneOne默认没有文字槽，3–14边数需明确启用正常字体/尺寸的文字槽。控件使用ButtonPressScale/PressCurve/ReleaseCurve，不能另写局部按压比例。
 - Shape颜色为0xRRGGBB，UI调色组件/ContentSolidBrush使用COLORREF，跨适配层显式转换。ContentSolidBrush返回共享缓存画刷：取下一种颜色前须完成上一种绘制，不能保存两个同源指针后才Fill/Stroke。选中沿用已有colorSelect徽标而非修改共享资源。
-- 离屏fixture必须像生产一样每次呈现前Ensure当前bounds的device resources，并核ULW receipt与target像素尺寸；打开扩展区后沿用旧target会把颜色/文字裁掉。成功alpha/几何命中不证明SVG或文字可见，须检查实际内容像素并有空白/选中底块负例。固定颜色SVG的抗锯齿测试采用资源自身的真实背景，不能拿父按钮底色套混色公式。
+- 离屏fixture必须像生产一样每次呈现前Ensure当前bounds的device resources，并核块像素尺寸与读回范围（编辑器只有 Draw3 图层块一条呈现路径，fixture 用 `LayerTestShapeEditor` 走 `PlanFrame`→`DrawLayerTile`→`NotifyLayerDrawEnded`）；打开扩展区后沿用旧target会把颜色/文字裁掉。成功alpha/几何命中不证明SVG或文字可见，须检查实际内容像素并有空白/选中底块负例。固定颜色SVG的抗锯齿测试采用资源自身的真实背景，不能拿父按钮底色套混色公式。
 - 构造提示沿原pill水平锚点，按实际panelHeight定位；第八轮起与居中底栏提示同深度嵌入主栏：提示底边压入主栏可见上边 `BarBottomDockIndicatorHeightDip/2`（15DIP），上方空间不足翻到下方时顶边同样向上压入。提示在主栏窗口 `barDeviceContext` 中绘制、指针先于主栏处理，覆盖区由提示独占。小空间动作正常尺寸换行，参数扩展区可滚动。
+
+## 编辑器帧管线与局部重画（2026-12-08，12-06-surface-e-shape-editor）
+
+- 编辑器（桌面与白板）只走 Draw3 `ShapeEditor` 图层块，直接用 UI3 封装（[ui3-layers §7](ui3-layers.md)）：`Advance` 只报推进事实并 `Classify`；`ShapeEditorLayer::Update` 在 `Advance` 后调用 `ShapeEditorSurface::PlanFrame(块屏幕范围, 块坐标变化)` 开计划，块 `partial = !full`、损伤为计划范围换成块局部坐标。不得再写 `presentPending` 之类的自写出帧判定或“任何变化整块”。
+- 像素按光栅确认：计划打开且确有光栅时，`NotifyLayerDrawEnded` 成功 → `CompleteAttempt(成功)+Accept`，失败 → `Reject`；无像素计划在 `PlanFrame` 内立即受理，命中几何变化时只推进块命中版本（提交不光栅）。`SyncCommitted`→`CommitPresented` 只提交命中、面板、取色器与导航几何。设备代次变化在开计划前交给管线；画布原点或块范围变化本帧整块。调试红/绿框由 Draw3 自绘（`ownsDebugOverlay=true`，传真实调试开关）。
+- 成员登记表（屏幕像素）覆盖面板、按钮（含色块、粗细胶囊等自绘内容的输入）、分隔线、取色器、手柄、外框、连接线、胶囊与等腰提示；`Draw` 只写 D2D 缓存，对视觉对象的写入（色块 surface、旋转/移动柄图标）都在准备阶段完成，否则纯度检查失败、采样滞后一帧。
+- 光照：订阅共享光照，走 UI3 `AdvanceSubscribedSurfaceLighting`，损伤 = 可见面板 ∩ 光照影响圆（旧 ∪ 新）；点光不经过编辑器时 0 光栅，经过面板只重画受影响区，不再“经过外框带就整块”。
+- 拖动手柄、旋转、面板开合等改变块范围的帧仍整块（Draw3 块规则）；悬停、按压、样式切换与点光是局部。
+- 测试专用的非图层（ULW 形式）路径已删除：没有 `canvasLayer` 开关、输入覆盖层和 1/255 弹层屏障；golden（`RenderShapeEditorGoldenScene`）同样经图层路径整块光栅后读回。`--ui3-shape-editor-test` 含“局部光栅累积 = 整块重画”逐像素用例与点光计数断言。
 
 ## 编辑焦点层与预览合并（2026-11-05，11-05-shape-ux-edit-performance）
 

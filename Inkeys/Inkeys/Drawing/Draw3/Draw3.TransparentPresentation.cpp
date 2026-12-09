@@ -5931,7 +5931,7 @@ namespace Inkeys::Drawing::Draw3
 				shape->bounds = geometry.bounds;
 				for (size_t i = 0; i < construction.Points().size(); ++i)
 					shape->handles.push_back({static_cast<std::uint32_t>(1000+i), EditHandleKind::Vertex, construction.Points()[i]});
-				Inkeys::UI::Bar::ShapeEditorSurface editor(true);
+				Inkeys::UI::Bar::ShapeEditorSurface editor;
 				editor.Configure(shape, {0,0,1024,768}, {});
 				auto now = std::chrono::steady_clock::now();
 				for (int i = 0; i < 60; ++i) editor.Advance(now += std::chrono::milliseconds(17));

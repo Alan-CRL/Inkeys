@@ -230,13 +230,23 @@ export namespace Inkeys::UI::Bar
 	std::chrono::steady_clock::time_point RetryShapeUiIntents(std::chrono::steady_clock::time_point) noexcept;
 	void ClearShapeUiIntents() noexcept;
 	int RunShapeEditorOffscreenTest();
-	// 仅供迁移像素基线使用：0 工具栏、1 色板、2 边数、3/4 亮/暗色系取色器。
+	// 仅供迁移像素基线使用：0 工具栏、1 色板、2 边数、3/4 亮/暗色系取色器。走生产图层路径整块光栅后读回，
+	// 以 ULW 参数形态（32 位预乘 DIB，pptDst 为块屏幕原点）交给捕获端。
 	HRESULT RenderShapeEditorGoldenScene(unsigned layer,
 		const std::function<BOOL(const UPDATELAYEREDWINDOWINFO&)>& present);
+	// 编辑器一帧的管线计划（屏幕像素）。pixels 为假时计划已在 PlanFrame 内受理（本帧不光栅）；
+	// hitChanged 表示这份无像素计划的命中几何与已提交不同，宿主须让块提交一次以提交命中。
+	struct ShapeEditorFramePlan
+	{
+		RECT present{};
+		bool full = false, pixels = false, hitChanged = false;
+		std::uint64_t revision = 0;
+	};
 	class ShapeEditorSurface
 	{
 	public:
-		explicit ShapeEditorSurface(bool canvasLayer = false);
+		// 唯一呈现路径为 Draw3 ShapeEditor 图层块（DrawLayerTile）。
+		ShapeEditorSurface();
 		~ShapeEditorSurface();
 		void Configure(std::shared_ptr<const Inkeys::Drawing::Draw3::ShapeUiSnapshot>, RECT workArea, RECT barBounds);
 		// 编辑器所在环境的光照域：桌面或白板（白板窗口内取白板主栏发布的光源）。
@@ -255,8 +265,12 @@ export namespace Inkeys::UI::Bar
 		void NotifyLayerDrawEnded(HRESULT result);
 		HRESULT DrawLayerTile(ID2D1DeviceContext*, unsigned long long generation, RECT tileScreen);
 		std::function<bool(POINT)> CommittedHitTest(POINT clientOrigin) const;
+		// 层表受理后提交命中、面板与取色器几何（像素已在光栅成功时由 NotifyLayerDrawEnded 确认）。
 		void CommitPresented(bool inputEnabled = true);
-		// 自上次成功提交后输入快照、布局、动画或光照有变化才需要回读与 ULW。
+		// 帧管线（ui3-layers §7.1）：Advance 之后开本帧计划；surfaceScreen 为本块屏幕范围，
+		// blockMoved 为块坐标变化（画布原点、块范围），本帧整块。
+		ShapeEditorFramePlan PlanFrame(RECT surfaceScreen, bool blockMoved);
+		// 管线仍有出帧需求（未受理的变化、整块重试）。
 		bool NeedsPresent() const noexcept;
 		ShapeEditorHit Hit(POINT screen) const;
 		bool PreservePointerTrajectory(POINT down) const;
@@ -278,12 +292,5 @@ export namespace Inkeys::UI::Bar
 		struct Impl;
 		std::unique_ptr<Impl> impl_;
 	};
-	// 形状编辑一帧的呈现事务（清变换 → 帧事务开始 → Draw → GetDC → 提交端 → ReleaseDC → EndDraw）。
-	// 帧目标由宿主持有并已 Ensure；提交端由宿主给出（生产为 ULW，离屏测试为读回）。生产与测试共用这一份，
-	// 返回口径不变：EndDraw → GetDC → ReleaseDC 的失败码依次优先，否则按提交端是否成功返回 S_OK / E_FAIL。
-	// log 非空时把事务结果报给日志闩锁（role 为静态字符串）。
-	HRESULT PresentShapeEditorFrame(ShapeEditorSurface& content, FrameTarget& target,
-		const std::function<BOOL(const UPDATELAYEREDWINDOWINFO&)>& sink,
-		FrameTransactionLogState* log = nullptr, const char* role = nullptr);
 
 }

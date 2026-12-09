@@ -276,7 +276,7 @@ else RetainDamageForRetry();
 - 复制主栏的工具→按钮映射、光照输入拼装、包络或面板几何公式。
 - 只给测试用的另一条帧路径（测试必须走生产路径）。
 
-呈现差异（ULW 窗口、Draw3 图层块、ImGui 纹理、离屏位图）只能体现为呈现适配器的**能力声明**与**提交实现**，不得体现为另一套分类或解析规则。迁移完成前已知的存量分叉见上述审计 §3，由该任务树（子任务 A–F）逐项删除。迁移进度：桌面主栏（A）、白板宿主主栏（C）、翻页（D：PPT 翻页窗口经 `PresentPageFrame`、白板翻页块经 `WhiteboardPages::Plan`，两者共用 `BarPageSurface` 场景内置管线，场景自有损伤账本已删除）已迁；形状编辑器（E）、组件页预览（F）待迁。
+呈现差异（ULW 窗口、Draw3 图层块、ImGui 纹理、离屏位图）只能体现为呈现适配器的**能力声明**与**提交实现**，不得体现为另一套分类或解析规则。迁移完成前已知的存量分叉见上述审计 §3，由该任务树（子任务 A–F）逐项删除。迁移进度：桌面主栏（A）、白板宿主主栏（C）、翻页（D：PPT 翻页窗口经 `PresentPageFrame`、白板翻页块经 `WhiteboardPages::Plan`，两者共用 `BarPageSurface` 场景内置管线，场景自有损伤账本已删除）、形状编辑器（E：桌面与白板都只走 Draw3 `ShapeEditor` 图层块，`ShapeEditorSurface::PlanFrame` 开计划、`NotifyLayerDrawEnded` 按光栅确认，成员登记表 + 订阅者光照；`presentPending` 自写判定、整块写法与测试专用的非图层 ULW 路径 `PresentShapeEditorFrame`/`HostedShapeEditor` 已删除，golden 改走图层路径）已迁；组件页预览（F）待迁。
 
 ### 7.1 表面帧的固定调用顺序（`SurfaceFramePipeline`）
 
@@ -286,7 +286,7 @@ else RetainDamageForRetry();
 2. 光照阶段 `AdvanceSurfaceLighting(machine, renderer, …)` → 变化时 `MarkLighting(primary, cursor, 主光键, 点光键)`；订阅共享光照的表面改用 `AdvanceSubscribedSurfaceLighting`（`full` 时 `RequireFull`，局部损伤并入跟踪器并作为本帧光照事实）。表面自己需要的直接驱动键（如整栏拖动）也在此前标记。
 3. `Classify(SurfaceDemandInputs)`；`SurfacePresentDecision::ShouldPresent()` 为假时本帧不出帧。
 4. `BeginDamage(表面范围, 登记表, 本帧登记表候选, alphaOnly, 根布局替换)` → 观察段（`ShouldObserve` 的键 `Observe` 当前包络）→ `ResolveBusiness()` → `ResolvePresent(SurfacePresentInputs)`（得到本次计划的 `revision`；声明了保活能力的呈现在 `keepAlivePixel` 为真时并入 1 px 保活像素）→ `ResolveDebugPresent(...)` 得到最终提交范围与调试框（开关刷新整窗、旧框擦除、防御兜底都在这里；范围为空时本帧不光栅）。
-5. 按最终提交范围裁剪绘制并提交；成功：先 `SurfacePresentDecision::CompleteAttempt(成功)`，再 `Accept(revision, SurfaceOverlayCommit{…})`（同一次调用里确认跟踪器、开帧时记下的登记表候选与调试覆盖层；出帧需求由受理做最后决定，顺序反过来会被 `CompleteAttempt` 清掉；受理失败时它自己保留损伤并要求一次整块重试帧）；失败：`Reject(revision)`（只作废当前计划，过期修订忽略）或 `Retain()`（设备丢失等无计划的失败）+ `CompleteAttempt(失败)`。事务是同步的：同一时刻只有一份计划，`BeginDamage` 开新一帧即作废未受理的旧计划，迟到或重复的受理按失败保留（整块重画）。计划从 `BeginDamage` 开始打开：本次计划的 `ResolveBusiness`／`ResolvePresent` 只看开帧时的整块状态；开帧之后、受理之前提出的 `RequireFull` 不属于本次计划（不改本次解析与跟踪器提交），留到下一帧，出帧要求保持到它被成功提交（受理时若仍有它，重新要求出帧，且不报告末帧）。登记表已淘汰开帧时记下的候选时，受理整体按失败保留。Draw3 图层块按光栅确认（光栅成功即 Accept，层表拒收/取消由 Draw3 carry 与重建补画；命中与面板在层表受理时提交）。管线仍是同步单计划，Draw3 图层块另需满足以下五条（任务 12-06 C 白板主栏块、D 白板翻页块已落地；形状编辑器块由 E 接入时同样遵守）：
+5. 按最终提交范围裁剪绘制并提交；成功：先 `SurfacePresentDecision::CompleteAttempt(成功)`，再 `Accept(revision, SurfaceOverlayCommit{…})`（同一次调用里确认跟踪器、开帧时记下的登记表候选与调试覆盖层；出帧需求由受理做最后决定，顺序反过来会被 `CompleteAttempt` 清掉；受理失败时它自己保留损伤并要求一次整块重试帧）；失败：`Reject(revision)`（只作废当前计划，过期修订忽略）或 `Retain()`（设备丢失等无计划的失败）+ `CompleteAttempt(失败)`。事务是同步的：同一时刻只有一份计划，`BeginDamage` 开新一帧即作废未受理的旧计划，迟到或重复的受理按失败保留（整块重画）。计划从 `BeginDamage` 开始打开：本次计划的 `ResolveBusiness`／`ResolvePresent` 只看开帧时的整块状态；开帧之后、受理之前提出的 `RequireFull` 不属于本次计划（不改本次解析与跟踪器提交），留到下一帧，出帧要求保持到它被成功提交（受理时若仍有它，重新要求出帧，且不报告末帧）。登记表已淘汰开帧时记下的候选时，受理整体按失败保留。Draw3 图层块按光栅确认（光栅成功即 Accept，层表拒收/取消由 Draw3 carry 与重建补画；命中与面板在层表受理时提交）。管线仍是同步单计划，Draw3 图层块另需满足以下五条（任务 12-06 C 白板主栏块、D 白板翻页块、E 形状编辑器块已落地）：
    1. 宿主每次 `BeginBatch` 都给出能画**当前全状态**的绘制回调；管线无计划时损伤为空，但回调照给（就地重建、手动合成补画都靠它）。
    2. 取消预绘候选后生产者必须重新申请批次：`LayerTile::redraw` 与独立准入信号 `PresentationLayer::advanceRequested` 不随取消清零，只在重新成批（`BeginBatch` 首行）、冻结/最小化、隐藏取消时清除；`BeginBatch` 未成批（外部帧不可开）时保留信号。
    3. 所有终态都要收尾打开的计划：光栅成功受理、光栅失败拒收；`DrawEnded(S_FALSE)`（本批无需光栅）立即按空批次受理；容量解析失败与前块失败时经 `controlsRejected` → `Discard` 拒收（过期修订被忽略）。没有打开的计划或本帧未实际光栅时，`DrawEnded` 不产生副作用。

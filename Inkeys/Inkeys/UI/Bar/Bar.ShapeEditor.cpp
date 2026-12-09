@@ -26,6 +26,7 @@
 #include <cstring>
 #include <crtdbg.h>
 #include <cstdint>
+#include <span>
 
 module Inkeys.UI.Bar;
 import :Scene;
@@ -59,9 +60,22 @@ namespace Inkeys::UI::Bar
 		// 离屏入口也需在首帧发布前完成订阅，保持原发布端的无条件检查。
 		// 两个光照域都订阅，但只有编辑器当前所在的域会唤醒它。
 		std::atomic<LightingDomain> shapeEditorLightingDomain{LightingDomain::Desktop};
+		// 唤醒目标：已提交的可见面板（屏幕像素）。与光照损伤同口径“面板 ∩ 影响圆”（面板内按钮、色块、分隔线也有点光描边），
+		// 光照不经过编辑器面板时不唤醒。须先于下方订阅登记构造、后于它析构。
+		struct ShapeLightingWakeTarget
+		{
+			std::mutex mutex;
+			std::vector<RECT> panels;
+			double outset = 0;
+		} shapeLightingWake;
 		LightingSubscriptionTarget ShapeLightingTarget(LightingDomain domain)
 		{
-			LightingSubscriptionTarget target;target.enabled=shapeEditorLightingDomain.load()==domain;target.allChanges=true;
+			LightingSubscriptionTarget target;target.enabled=shapeEditorLightingDomain.load()==domain;
+			{
+				std::scoped_lock lock(shapeLightingWake.mutex);
+				for(const RECT& panel:shapeLightingWake.panels)target.borders.push_back({panel,panel,true});
+				target.damageOutsetPixels=shapeLightingWake.outset;
+			}
 			target.notify=[]{
 				Inkeys::Drawing::Draw3::RequestShapeEditorRefresh();
 			};
@@ -369,37 +383,6 @@ namespace Inkeys::UI::Bar
 			return preset != PresetKind::Line && preset != PresetKind::Arrow && preset != PresetKind::Rectangle;
 		}
 
-		void DrawEditorInputCoverage(UIRendering& renderer, ID2D1DeviceContext* dc,
-			const ShapeUiSnapshot& snapshot, RECT bounds, double scale)
-		{
-			// ULW输入需要非零alpha；COPY使重叠热区仍恰为1，不进入材质、阴影或内容透明度通道。
-			auto* brush = renderer.ContentSolidBrush(RGB(0, 0, 0), 1.0 / 255.0);
-			if (!brush) return;
-			const auto blend = dc->GetPrimitiveBlend();
-			const auto aa = dc->GetAntialiasMode();
-			dc->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_COPY);
-			dc->SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
-			const auto& b = snapshot.bounds;
-			// 构造期只覆盖顶点热区，空白包围盒必须让原生触摸落回画布加点。
-			if (b.valid && !snapshot.construction.active) dc->FillRectangle({static_cast<FLOAT>(snapshot.canvasOriginX+b.left-bounds.left-3*scale),
-				static_cast<FLOAT>(snapshot.canvasOriginY+b.top-bounds.top-3*scale),
-				static_cast<FLOAT>(snapshot.canvasOriginX+b.right-bounds.left+3*scale),
-				static_cast<FLOAT>(snapshot.canvasOriginY+b.bottom-bounds.top+3*scale)}, brush);
-			if (snapshot.object && !snapshot.construction.active && snapshot.frameRect.valid
-				&& EditorPreset(*snapshot.object)!=PresetKind::Line && EditorPreset(*snapshot.object)!=PresetKind::Arrow)
-			{
-				const auto& t=snapshot.object->transform; const auto& f=snapshot.frameRect;
-				D2D1_MATRIX_3X2_F original; dc->GetTransform(&original);
-				dc->SetTransform(D2D1::Matrix3x2F(t.m11,t.m12,t.m21,t.m22,
-					t.dx+snapshot.canvasOriginX-bounds.left,t.dy+snapshot.canvasOriginY-bounds.top)*original);
-				dc->FillRectangle({f.left,f.top,f.right,f.bottom},brush); dc->SetTransform(original);
-			}
-			for (const auto& h : snapshot.handles) dc->FillEllipse({{static_cast<FLOAT>(snapshot.canvasOriginX+h.position.x-bounds.left),
-				static_cast<FLOAT>(snapshot.canvasOriginY+h.position.y-bounds.top)}, static_cast<FLOAT>(22*scale), static_cast<FLOAT>(22*scale)}, brush);
-			dc->SetAntialiasMode(aa);
-			dc->SetPrimitiveBlend(blend);
-		}
-
 		std::wstring Resource(unsigned id)
 		{
 			if (id >= Style && id < Pattern) return std::array<const wchar_t*, 3>{L"barShapeOutline", L"barShapeFill", L"barShapeOutlineFill"}[id-Style];
@@ -612,7 +595,7 @@ namespace Inkeys::UI::Bar
 		// 宿主持有的帧目标（不拥有）；renderer 经 BindFrameTarget 绑定上去，宿主驱动帧生命周期。
 		FrameTarget* boundTarget = nullptr;
 		FrameTarget layerTarget{FrameTargetKind::ExternalContext};
-		bool canvasLayer = false, presentedEnabled = false;
+		bool presentedEnabled = false;
 		BarButtonListClass attributes;
 		std::array<std::shared_ptr<BarButtonClass>, Count> buttons;
 		std::array<std::shared_ptr<BarButtonClass>, GroupStarts.size()> dividers;
@@ -733,11 +716,12 @@ namespace Inkeys::UI::Bar
 		bool localPending = false;
 		std::uint64_t localUpGeneration = 0;
 		std::chrono::steady_clock::time_point localUpTime{};
-		// 渲染线程私有：本帧输入来源与是否需要重新呈现。
+		// 渲染线程私有：本帧输入来源。
 		std::shared_ptr<const ShapeUiSnapshot> sourceSnapshot, sourceLocal;
-		bool tracking = false, holdingLocal = false, presentPending = true, lightingValid = false;
+		bool tracking = false, holdingLocal = false;
 		LightingDomain lightingDomain = LightingDomain::Desktop;
-		SurfaceSharedLighting presentedLighting{};
+		// 订阅者光照（UI3 唯一实现 AdvanceSubscribedSurfaceLighting 的状态）。
+		SubscribedSurfaceLighting subscribedLighting;
 		double appliedSurfaceOpacity = -1, appliedContentOpacity = -1, appliedLightWeight = -1;
 		Microsoft::WRL::ComPtr<ID2D1Factory> geometryFactory;
 		Microsoft::WRL::ComPtr<ID2D1StrokeStyle> connectorStyle;
@@ -745,6 +729,26 @@ namespace Inkeys::UI::Bar
 		FLOAT bracketRadius = 0;
 		double bracketScale = 0;
 		std::uint64_t bracketGeometryCreations = 0; // 离屏回归计数，不参与渲染决策。
+		// 编辑器可见成员登记表（绘制线程私有）：包络统一为屏幕像素；手柄按 id 懒登记、按存活集合退休。
+		VisualDirtyRegistry visualRegistry;
+		bool visualsRegistered = false;
+		VisualGroupId visualChrome;
+		std::vector<std::pair<std::uint32_t, VisualId>> handleVisualEntries;
+		// ---- 表面帧管线（E，ui3-layers.md §7.1）：出帧需求、损伤、受理与整块重试只走 UI3 管线（绘制线程私有）。
+		// 声明顺序即构造顺序：能力、跟踪器、决策先于管线（管线引用它们，Impl 在堆上地址稳定）。
+		// Draw3 图层块：自画调试框，无保活像素。跟踪器坐标为屏幕像素（与登记表同一坐标）。
+		SurfacePresenterCaps presenterCaps{false, true};
+		DirtyRegionTracker tracker;
+		SurfacePresentDecision decision;
+		SurfaceFramePipeline pipeline{tracker, decision, presenterCaps};
+		static constexpr DirtyVisualKey MembersDirtyKey = 1; // 登记表有损伤时的分类键（只作标记，不观察）
+		VisualAttempt preparedAttempt; // 最近一次准备的登记表候选：开帧时并入，受理时只确认它
+		bool preparedAttemptValid = false;
+		bool advanceFact = false;   // 推进阶段之外的变化（快照/工作区/主栏、主题、粗细），下一次分类报推进
+		bool lightingFact = false;  // 本帧订阅光照有局部损伤
+		bool planRastered = false;  // 打开的计划已实际光栅（DrawLayerTile 被调用）
+		bool deviceChanged = false; // 设备代次变化：下一次开计划之前交给管线
+		std::uint64_t plannedRevision = 0; // 打开且有像素的计划，等待光栅结束确认
 		Impl()
 		{
 			renderer.ConfigureLocalizedTypography();
@@ -1035,7 +1039,7 @@ namespace Inkeys::UI::Bar
 				if (nextWidths != widths)
 				{
 					widths = nextWidths;
-					presentPending = true;
+					advanceFact = true; // 粗细档宽度由登记表采样，像素差异由登记表得出
 				}
 			};
 			std::shared_ptr<const ShapeUiSnapshot> local;
@@ -1071,7 +1075,7 @@ namespace Inkeys::UI::Bar
 				updateWidths();
 				return;
 			}
-			presentPending = true;
+			advanceFact = true; // 外框、手柄、面板位姿的像素差异由登记表采样得出
 			sourceSnapshot = next;
 			sourceLocal = local;
 			if (local && next && next->object && local->object)
@@ -1147,7 +1151,7 @@ namespace Inkeys::UI::Bar
 				appliedSurfaceOpacity = surfaceOpacity;
 				appliedContentOpacity = contentOpacity;
 				appliedLightWeight = lightWeight;
-				presentPending = true;
+				advanceFact = true; // 三项由登记表根组采样
 			}
 			const auto step = [&](auto& value)
 			{
@@ -1534,8 +1538,6 @@ namespace Inkeys::UI::Bar
 			if (sidesMotion.Visible()) panelVisualBounds[1]=include(poses[1].Apply({0, 0, sidesPanelWidth, sidesPanelHeight}));
 			if (paletteMotion.Visible()) panelVisualBounds[2]=include(paletteRect);
 			if (colorPicker.Visible()) panelVisualBounds[3]=include(poses[3].Apply({0, 0, 300, 209}));
-			// 同窗弹层的窗外点击也必须被消费；仅在弹层期间为工作区铺1alpha输入屏障。
-			if (!canvasLayer && (paletteMotion.Visible() || sidesMotion.Visible() || colorPicker.Visible())) UnionRect(&nextBounds, &nextBounds, &work);
 			for (const auto& h : snapshot->handles)
 			{
 				nextBounds.left = (std::min)(nextBounds.left, static_cast<LONG>(std::floor(snapshot->canvasOriginX+h.position.x-56*scale)));
@@ -1562,21 +1564,6 @@ namespace Inkeys::UI::Bar
 					nextBounds.right = (std::max)(nextBounds.right, static_cast<LONG>(std::ceil(snapshot->canvasOriginX+point.x+(2.5*scale+1))));
 					nextBounds.bottom = (std::max)(nextBounds.bottom, static_cast<LONG>(std::ceil(snapshot->canvasOriginY+point.y+(2.5*scale+1))));
 				}
-			}
-			if (!canvasLayer && tracking && initialized && !EmptyRect(bounds))
-			{
-				// 拖动期间窗口只按块外扩、不收缩，避免逐帧重建D2D target；手势结束后再按内容收回。
-				RECT grown{};
-				UnionRect(&grown, &bounds, &nextBounds);
-				if (!EqualRect(&grown, &bounds))
-				{
-					const double block = (std::max)(64., std::round(256*scale));
-					if (grown.left<bounds.left) grown.left = static_cast<LONG>(std::floor(grown.left/block)*block);
-					if (grown.top<bounds.top) grown.top = static_cast<LONG>(std::floor(grown.top/block)*block);
-					if (grown.right>bounds.right) grown.right = static_cast<LONG>(std::ceil(grown.right/block)*block);
-					if (grown.bottom>bounds.bottom) grown.bottom = static_cast<LONG>(std::ceil(grown.bottom/block)*block);
-				}
-				nextBounds = grown;
 			}
 			if (!EqualRect(&bounds, &nextBounds)) changed = true;
 			bounds = nextBounds;
@@ -1812,30 +1799,31 @@ namespace Inkeys::UI::Bar
 				for(auto& panel:panels){panel.SetExternalState(false,0,0);panel.SetCandidate(PanelFrame{});}
 				initialized = false;
 				active = false;
-				presentPending = true;
+				// 会话退场：块随之撤下（不可见不开计划）；下一次出现时整块。
+				pipeline.RequireFull();
+				PrepareVisualMembers();
 				return true;
 			}
-			const auto lighting = ReadSharedLighting(lightingDomain).lighting;
-			if (!lightingValid || !SameSharedLighting(lighting, presentedLighting))
+			// 订阅者光照（UI3 唯一实现）：受光范围 = 可见面板整体（面板内按钮、色块、分隔线也有点光描边），表面局部像素；
+			// 映射（编辑器包络）或总开关变化整块，否则只把“面板 ∩ 光照影响圆（旧 ∪ 新）”并入跟踪器。
+			std::array<RECT,4> lit{};
+			std::size_t litCount = 0;
+			for (const auto& visual : panelVisualBounds)
+				if (!EmptyRect(visual))
+				{
+					lit[litCount] = visual;
+					OffsetRect(&lit[litCount++], -bounds.left, -bounds.top);
+				}
+			const auto lightChange = AdvanceSubscribedSurfaceLighting(subscribedLighting, renderer, lightingDomain, bounds,
+				std::span<const RECT>(lit.data(), litCount), BarUiEdgeLightingEnabled);
+			if (lightChange.full) pipeline.RequireFull();
+			else if (!DirtyRegionTracker::IsEmpty(lightChange.damage))
 			{
-				// 编辑器没有脏区登记：光照只在经过面板边框时才唤醒整块重画；不经过时只记下新光照。
-				std::vector<LightingBorderBounds> borders;
-				const LONG inset = static_cast<LONG>(std::ceil(8 * scale));
-				for (const auto& visual : panelVisualBounds)
-					if (!EmptyRect(visual))
-					{
-						RECT inner = visual;
-						InflateRect(&inner, -inset, -inset);
-						borders.push_back({visual, inner});
-					}
-				const double padding = RenderingAttribute::pointLightDiffuseExtraWidth * scale + RenderingAttribute::dirtyAntialiasPadding;
-				if (!lightingValid || lighting.edgeLightingEnabled != presentedLighting.edgeLightingEnabled
-					|| !DirtyRegionTracker::IsEmpty(ResolveSharedLightBorderDamage(presentedLighting, lighting, borders, padding)))
-					presentPending = true;
-				presentedLighting = lighting;
-				lightingValid = true;
+				RECT damage = lightChange.damage;
+				OffsetRect(&damage, bounds.left, bounds.top);
+				tracker.IncludeDamage({}, damage);
+				lightingFact = true;
 			}
-			renderer.SetFrameLightingSnapshot(ResolveSurfaceFrameLightingSnapshot(lighting, bounds, 0), BarUiEdgeLightingEnabled);
 			const std::array<D2D1_RECT_F,4> panelRects{next.toolbar,next.parameters,next.colors,next.picker};
 			const std::array<bool,4> panelVisible{next.visible,next.sidesLayer,next.paletteLayer,next.pickerLayer};
 			const std::array<bool,4> panelOpen{requestedVisible&&!snapshot->construction.active&&!snapshot->drawingPreview,openSides,openColor,openPicker};
@@ -1852,10 +1840,342 @@ namespace Inkeys::UI::Bar
 			}
 			candidate = std::move(next);
 			initialized = true;
-			presentPending |= changed || active;
+			PrepareVisualMembers();
+			ClassifyFrame(changed || active);
 			// 抬手后等待权威快照期间保持续帧，Commit被拒且无新快照时也能按500ms期限回落，不残留本地候选。
 			active |= holdingLocal;
 			return changed || active;
+		}
+
+		// 管线第 1–3 步（ui3-layers §7.1）：登记表准备 → 有成员损伤时标记分类键 → 只报推进事实交给 Classify。
+		void ClassifyFrame(bool advanced)
+		{
+			preparedAttempt = visualRegistry.Prepare();
+			preparedAttemptValid = true;
+			pipeline.ResetKeepAlive();
+			const bool registryDamage = preparedAttempt.HasDamage();
+			if (registryDamage) tracker.MarkChanged(MembersDirtyKey);
+			const bool lighting = std::exchange(lightingFact, false);
+			// 推进而登记表无损伤、无光照损伤，才算只推进（编辑器全部可见成员都已登记）。
+			const bool progressOnly = !registryDamage && !lighting;
+			(void)pipeline.Classify({std::exchange(advanceFact, false) || advanced || registryDamage || tracker.HasPendingDamage(),
+				false, lighting, false, progressOnly, DebugModeEnabled(), false});
+		}
+
+		// 无像素计划不光栅：命中几何与已提交不同时宿主须让块提交一次（命中在层表受理时提交）。
+		// 位置变化都伴随像素损伤；这里比较不带像素的部分（快照、可交互性、按钮可用、面板可见）。
+		bool HitLayoutChanged() const
+		{
+			const auto& a = candidate;
+			const auto& b = presented;
+			if (a.snapshot != b.snapshot || a.visible != b.visible || a.input != b.input || a.pickerInteractive != b.pickerInteractive
+				|| a.paletteLayer != b.paletteLayer || a.sidesLayer != b.sidesLayer || a.pickerLayer != b.pickerLayer
+				|| a.visualHandles.size() != b.visualHandles.size() || !EqualRect(&a.bounds, &b.bounds)) return true;
+			for (std::size_t i = 0; i < a.buttons.size(); ++i)
+				if (a.buttons[i].visible != b.buttons[i].visible || a.buttons[i].enabled != b.buttons[i].enabled
+					|| std::memcmp(&a.buttons[i].boundsDip, &b.buttons[i].boundsDip, sizeof(D2D1_RECT_F)) != 0) return true;
+			for (std::size_t i = 0; i < a.panelFrames.size(); ++i)
+				if (a.panelFrames[i].visible != b.panelFrames[i].visible) return true;
+			return false;
+		}
+
+		COLORREF EditorAccent() const
+		{
+			return MixUiColor(GetThemeColor(ThemeModeEnum::Dark, ThemeColorEnum::Accent),
+				GetThemeColor(ThemeModeEnum::Light, ThemeColorEnum::Accent), appliedLightWeight);
+		}
+		static RECT AroundPoint(double x, double y, double radius)
+		{
+			return {static_cast<LONG>(std::floor(x-radius)), static_cast<LONG>(std::floor(y-radius)),
+				static_cast<LONG>(std::ceil(x+radius)), static_cast<LONG>(std::ceil(y+radius))};
+		}
+		// 面板成员：局部像素（DIP×scale）套面板位姿后得屏幕像素，与 Draw 的面板变换一致；外扩 1 像素吸收取整。
+		RECT MapPanelVisual(unsigned panel, const RECT& r) const
+		{
+			const auto& pose = candidate.poses[panel];
+			const double ox = bounds.left+pose.x*scale, oy = bounds.top+pose.y*scale;
+			return {static_cast<LONG>(std::floor(ox+r.left*pose.scale))-1, static_cast<LONG>(std::floor(oy+r.top*pose.scale))-1,
+				static_cast<LONG>(std::ceil(ox+r.right*pose.scale))+1, static_cast<LONG>(std::ceil(oy+r.bottom*pose.scale))+1};
+		}
+		// 与 Draw 相同的按钮绘制集合及所在面板。
+		template<class F> void ForEachDrawnButton(F&& f)
+		{
+			for (unsigned id : ToolbarItems) if (id) f(id, 0u);
+			for (unsigned id = Sides; id<Swatch; ++id) f(id, 1u);
+			for (unsigned id = Swatch; id<Tone; ++id) f(id, 2u);
+			f(Custom, 2u);
+		}
+
+		// 准备阶段（推进末尾、绘制之前）：原先在 Draw 中改写视觉对象的字段前移到这里，Draw 只读；
+		// 同时维护成员登记：固定成员首次登记一次，手柄按 id 懒登记、按存活集合退休。
+		void PrepareVisualMembers()
+		{
+			if (!visualsRegistered) { RegisterVisuals(); visualsRegistered = true; }
+			std::erase_if(handleVisualEntries, [&](const auto& entry)
+			{
+				const bool alive = std::any_of(handles.begin(), handles.end(), [&](const auto& v) { return v->id == entry.first; });
+				if (!alive) visualRegistry.Remove(entry.second);
+				return !alive;
+			});
+			for (const auto& v : handles)
+				if (std::none_of(handleVisualEntries.begin(), handleVisualEntries.end(), [&](const auto& entry) { return entry.first == v->id; }))
+					handleVisualEntries.push_back({v->id, visualRegistry.Add(visualChrome, MakeHandleVisualSampler(v->id), "shape.handle"+std::to_string(v->id))});
+			if (!candidate.visible || !snapshot || !snapshot->object) return;
+			// 按钮继承坐标：DrawButtonVisual 内以同值重写（同几何面板 PrepareVisuals），采样读到本帧绘制值。
+			ForEachDrawnButton([&](unsigned id, unsigned)
+			{
+				auto& p = *buttons[id];
+				if (!p.hide) (void)PrepareButtonVisualInheritance(p, UiInheritClass(p.button.inhX, p.button.inhY));
+			});
+			for (auto& d : dividers) (void)PrepareButtonVisualInheritance(*d, UiInheritClass(d->button.inhX, d->button.inhY));
+			// 色板色块：原 DrawButton 自绘内容中的写入（Custom 只留描边圆环，填充由核心圆另画）。
+			const auto placeSwatch = [&](unsigned id)
+			{
+				auto& surface = swatchSurfaces[id == Custom ? 11 : id-Swatch];
+				const auto& button = buttons[id]->button;
+				PlaceShape(surface, button.inhX, button.inhY, 30, 30);
+				surface.frame->SetDirect(GetThemeColor(ThemeColorEnum::SwatchFrame));
+				if (id == Custom) { surface.fill.reset(); surface.rw->SetDirect(15); surface.rh->SetDirect(15); }
+				else
+				{
+					if (!surface.fill) surface.fill.emplace(0);
+					surface.fill->SetDirect(GetPresetColor(static_cast<BarThemePresetColorEnum>(id-Swatch)));
+				}
+			};
+			for (unsigned id = Swatch; id<Tone; ++id) placeSwatch(id);
+			placeSwatch(Custom);
+			if (snapshot->drawingPreview) return;
+			const auto accent = EditorAccent();
+			const auto darkFill = MixUiColor(GetThemeColor(ThemeModeEnum::Dark, ThemeColorEnum::Surface), GetThemeColor(ThemeModeEnum::Dark, ThemeColorEnum::TextPrimary), .20);
+			const bool capsule = std::any_of(handles.begin(), handles.end(), [](const auto& h) { return h->kind == EditHandleKind::Rotate; });
+			for (const auto& h : handles)
+			{
+				const bool rotate = h->kind == EditHandleKind::Rotate;
+				const FLOAT cx = static_cast<FLOAT>(snapshot->canvasOriginX+h->position.x-bounds.left), cy = static_cast<FLOAT>(snapshot->canvasOriginY+h->position.y-bounds.top);
+				if (capsule && (rotate || h->kind == EditHandleKind::Move))
+				{
+					// 原 drawCapsule 中旋转柄底板与两枚图标的写入。
+					const auto fill = MixUiColor(darkFill, RGB(255, 255, 255), appliedLightWeight);
+					if (rotate) PlaceShape(buttons[Rotate]->button, cx/scale-10, cy/scale-10, 20, 20);
+					auto& icon = rotate ? buttons[Rotate]->icon : h->glyph; const double d = 16*h->iconScale.val*h->scale.val; const auto color = MixUiColor(fill, accent, h->accent.val);
+					icon.w.SetDirect(d); icon.h.SetDirect(d); icon.pct.SetDirect(1); if (icon.color1) icon.color1->SetDirect(color); if (icon.color2) icon.color2->SetDirect(color);
+					icon.UpInh({cx/scale-d/2, cy/scale-d/2});
+					continue;
+				}
+				const bool movePoint = h->kind == EditHandleKind::Center || h->kind == EditHandleKind::Focus || h->kind == EditHandleKind::Move;
+				if (!movePoint || h->opacity.val <= .000001) continue;
+				// DrawSliderThumb 对图标的写入（UI3 共用函数）：按其公式同值预写，绘制时的重写不改变状态。
+				const FLOAT outer = static_cast<FLOAT>(20 * scale * h->scale.val);
+				if (outer <= 0.0F || appliedContentOpacity * h->opacity.val <= 0.0) continue;
+				const COLORREF outerFill = MixUiColor(darkFill, RGB(255, 255, 255), ThemeMaterial::ClampWeight(appliedLightWeight));
+				const COLORREF iconColor = MixUiColor(outerFill, accent, ThemeMaterial::ClampWeight(h->accent.val));
+				const double diameter = 16.0 * (h->iconScale.val * h->scale.val);
+				h->glyph.w.SetDirect(diameter); h->glyph.h.SetDirect(diameter); h->glyph.pct.SetDirect(1.0);
+				if (h->glyph.color1) h->glyph.color1->SetDirect(iconColor);
+				if (h->glyph.color2) h->glyph.color2->SetDirect(iconColor);
+				h->glyph.UpInh({cx / scale - diameter / 2.0, cy / scale - diameter / 2.0});
+			}
+		}
+
+		// 普通圆柄与 Scale 角标柄：与 Draw 的手柄循环同条件；包络与状态都取屏幕像素。
+		VisualSampler MakeHandleVisualSampler(std::uint32_t id)
+		{
+			return [this, id](VisualSample& out)
+			{
+				const auto found = std::find_if(handles.begin(), handles.end(), [id](const auto& v) { return v->id == id; });
+				if (found == handles.end()) return;
+				const auto& v = **found;
+				if (v.opacity.val <= .000001) return;
+				const double x = snapshot->canvasOriginX+v.position.x, y = snapshot->canvasOriginY+v.position.y;
+				auto& s = out.state;
+				s.Int(static_cast<int>(v.kind)); s.Real(x); s.Real(y);
+				if (v.kind == EditHandleKind::Scale)
+				{
+					const auto visual = ResolveEditorFrame(*snapshot, RECT{}, scale);
+					auto inverse = visual.transform;
+					if (!inverse.Invert()) return;
+					const auto local = inverse.TransformPoint({static_cast<FLOAT>(x), static_cast<FLOAT>(y)});
+					const auto& rect = visual.rounded.rect;
+					const bool left = local.x < (rect.left + rect.right) / 2, top = local.y < (rect.top + rect.bottom) / 2;
+					const FLOAT radius = (std::min)({visual.rounded.radiusX, (rect.right-rect.left)/2, (rect.bottom-rect.top)/2});
+					const FLOAT arm = radius + static_cast<FLOAT>(12 * scale);
+					const auto m = D2D1::Matrix3x2F(left ? 1.f : -1.f, 0, 0, top ? 1.f : -1.f, left ? rect.left : rect.right, top ? rect.top : rect.bottom) * visual.transform;
+					RECT box{};
+					for (const auto point : {D2D1_POINT_2F{0, 0}, D2D1_POINT_2F{arm, 0}, D2D1_POINT_2F{0, arm}, D2D1_POINT_2F{arm, arm}})
+					{
+						const auto p = m.TransformPoint(point);
+						const RECT one = AroundPoint(p.x, p.y, v.bracketThickness.val * scale + 2);
+						if (!out.visible) { out.visible = true; box = one; } else UnionRect(&box, &box, &one);
+					}
+					out.bounds = box;
+					s.Real(m._11); s.Real(m._12); s.Real(m._21); s.Real(m._22); s.Real(m._31); s.Real(m._32);
+					s.Real(radius); s.Real(v.bracketThickness.val); s.Real(v.accent.val);
+					return;
+				}
+				// 胶囊存在时旋转柄与移动柄由胶囊成员绘制。
+				const bool capsule = std::any_of(handles.begin(), handles.end(), [](const auto& h) { return h->kind == EditHandleKind::Rotate; });
+				if (capsule && (v.kind == EditHandleKind::Rotate || v.kind == EditHandleKind::Move)) return;
+				const double outer = 20 * scale * v.scale.val, opacity = appliedContentOpacity * v.opacity.val;
+				if (!(outer > 0) || !(opacity > 0)) return;
+				const bool movePoint = v.kind == EditHandleKind::Center || v.kind == EditHandleKind::Focus || v.kind == EditHandleKind::Move;
+				out.visible = true;
+				out.bounds = AroundPoint(x, y, (std::max)(outer / 2, movePoint ? v.glyph.w.val * scale * .7072 : 0.) + 2);
+				s.Real(outer); s.Real(movePoint ? 0. : v.centerDiameter.val * scale * v.scale.val); s.Real(v.accent.val); s.Real(opacity);
+				s.Real(v.iconScale.val); s.Real(v.scale.val);
+				if (movePoint) WriteVisualState(s, v.glyph, false);
+			};
+		}
+
+		// 成员全表（e0 E-R5）：根组 → 只读预览以外的编辑外观组 → 四个面板组；登记一次，采样器按 Draw 的可见条件取值。
+		void RegisterVisuals()
+		{
+			auto& registry = visualRegistry;
+			const std::function<double()> zoom = [this] { return scale; };
+			const auto root = registry.AddGroup([this](VisualGroupSample& out)
+			{
+				out.visible = candidate.visible && snapshot && snapshot->object; if (!out.visible) return;
+				auto& s = out.state;
+				s.Real(scale); s.Real(appliedContentOpacity); s.Real(appliedLightWeight); s.Real(appliedSurfaceOpacity); s.Real(editOpacity.val);
+				s.Color(EditorAccent()); s.Color(GetThemeColor(ThemeColorEnum::TextPrimary)); s.Color(GetThemeColor(ThemeColorEnum::SwatchFrame));
+				s.Bool(static_cast<bool>(BarUiEdgeLightingEnabled));
+			});
+			// 构造中的只读预览（drawingPreview）只画等腰提示，其余成员都挂在此组下。
+			visualChrome = registry.AddGroup([this](VisualGroupSample& out) { out.visible = snapshot && !snapshot->drawingPreview; }, root);
+			(void)registry.Add(root, [this](VisualSample& out)
+			{
+				const auto& object = *snapshot->object;
+				if (!object.construction || object.construction->tool.preset != PresetKind::Triangle || object.construction->tool.constraint != PlanarConstraint::Isosceles) return;
+				std::array<Vec2,3> points{}; unsigned count = 0;
+				for (const auto& h : snapshot->handles) if (h.kind == EditHandleKind::Vertex && count<3) points[count++] = h.position;
+				if (count != 3 || !(.90*appliedContentOpacity*editOpacity.val > 0)) return;
+				const auto apex = object.construction->tool.constraintVertex%3;
+				// 两条斜杠以腰中点为中心：偏移 2.5、半长 3√2、半线宽 0.75（DIP），再外扩抗锯齿。
+				const double radius = (2.5+3*std::sqrt(2.)+.75)*scale+2;
+				for (unsigned i = 0; i<3; ++i) if (i != apex)
+				{
+					if (std::hypot(points[i].x-points[apex].x, points[i].y-points[apex].y)<1) continue;
+					const RECT leg = AroundPoint(snapshot->canvasOriginX+(points[i].x+points[apex].x)/2., snapshot->canvasOriginY+(points[i].y+points[apex].y)/2., radius);
+					if (!out.visible) { out.visible = true; out.bounds = leg; } else UnionRect(&out.bounds, &out.bounds, &leg);
+				}
+				if (!out.visible) return;
+				out.state.UInt(apex);
+				for (const auto& p : points) { out.state.Real(snapshot->canvasOriginX+p.x); out.state.Real(snapshot->canvasOriginY+p.y); }
+			}, "shape.isoscelesHint");
+			(void)registry.Add(visualChrome, [this](VisualSample& out)
+			{
+				const auto preset = EditorPreset(*snapshot->object);
+				if (!snapshot->frameRect.valid || !ShowEditorFrame(preset)) return;
+				// 零原点求外框：平移即屏幕坐标（Draw 用块局部坐标，只差块原点）。
+				const auto visual = ResolveEditorFrame(*snapshot, RECT{}, scale);
+				const auto& r = visual.rounded.rect;
+				const double pad = (std::max)(static_cast<double>(visual.thickness), 4*scale)+2;
+				for (const auto corner : {D2D1_POINT_2F{r.left, r.top}, D2D1_POINT_2F{r.right, r.top}, D2D1_POINT_2F{r.right, r.bottom}, D2D1_POINT_2F{r.left, r.bottom}})
+				{
+					const auto p = visual.transform.TransformPoint(corner);
+					const RECT one = AroundPoint(p.x, p.y, pad);
+					if (!out.visible) { out.visible = true; out.bounds = one; } else UnionRect(&out.bounds, &out.bounds, &one);
+				}
+				const bool brackets = (preset == PresetKind::Rectangle || preset == PresetKind::RoundedRectangle)
+					&& std::none_of(snapshot->handles.begin(), snapshot->handles.end(), [](const auto& h) { return h.kind == EditHandleKind::Scale; });
+				auto& s = out.state;
+				for (const FLOAT value : {visual.transform._11, visual.transform._12, visual.transform._21, visual.transform._22, visual.transform._31, visual.transform._32,
+					r.left, r.top, r.right, r.bottom, visual.rounded.radiusX, visual.rounded.radiusY, visual.thickness}) s.Real(value);
+				s.Bool(brackets);
+			}, "shape.frame");
+			(void)registry.Add(visualChrome, [this](VisualSample& out)
+			{
+				if (!snapshot->frameRect.valid) return;
+				const auto rotates = std::count_if(snapshot->handles.begin(), snapshot->handles.end(), [](const auto& h) { return h.kind == EditHandleKind::Rotate; });
+				if (!rotates) return;
+				const double ax = snapshot->canvasOriginX+handleEdge.x, ay = snapshot->canvasOriginY+handleEdge.y;
+				const double bx = snapshot->canvasOriginX+handleDock.x, by = snapshot->canvasOriginY+handleDock.y, pad = .75*scale+2;
+				out.visible = true;
+				out.bounds = {static_cast<LONG>(std::floor((std::min)(ax, bx)-pad)), static_cast<LONG>(std::floor((std::min)(ay, by)-pad)),
+					static_cast<LONG>(std::ceil((std::max)(ax, bx)+pad)), static_cast<LONG>(std::ceil((std::max)(ay, by)+pad))};
+				out.state.Real(ax); out.state.Real(ay); out.state.Real(bx); out.state.Real(by); out.state.UInt(static_cast<std::uint64_t>(rotates));
+			}, "shape.connector");
+			(void)registry.Add(visualChrome, [this](VisualSample& out)
+			{
+				const auto rotate = std::find_if(handles.begin(), handles.end(), [](const auto& h) { return h->kind == EditHandleKind::Rotate; });
+				if (rotate == handles.end()) return;
+				const auto& v = **rotate;
+				const double dockX = snapshot->canvasOriginX+handleDock.x, dockY = snapshot->canvasOriginY+handleDock.y;
+				out.visible = true; out.bounds = AroundPoint(dockX, dockY, 20*scale*v.scale.val+2);
+				auto& s = out.state;
+				s.Real(dockX); s.Real(dockY); s.Real(handleTangent.x); s.Real(handleTangent.y); s.Real(v.scale.val); s.Real(v.opacity.val);
+				for (const auto& h : handles) if (h->kind == EditHandleKind::Rotate || h->kind == EditHandleKind::Move)
+				{
+					const auto& icon = h->kind == EditHandleKind::Rotate ? buttons[Rotate]->icon : h->glyph;
+					const double x = snapshot->canvasOriginX+h->position.x, y = snapshot->canvasOriginY+h->position.y;
+					const RECT glyph = AroundPoint(x, y, icon.w.val*scale*.7072+2);
+					UnionRect(&out.bounds, &out.bounds, &glyph);
+					s.Int(static_cast<int>(h->kind)); s.Real(x); s.Real(y); WriteVisualState(s, icon, false);
+				}
+			}, "shape.capsule");
+			std::array<VisualGroupId, 4> panelGroups{};
+			for (unsigned p = 0; p<panelGroups.size(); ++p)
+				panelGroups[p] = registry.AddGroup([this, p](VisualGroupSample& out)
+				{
+					out.visible = panels[p].Opacity() > .000001; if (!out.visible) return;
+					const auto& pose = candidate.poses[p];
+					auto& s = out.state;
+					s.Real(panels[p].Opacity()); s.Real(pose.scale); s.Real(bounds.left+pose.x*scale); s.Real(bounds.top+pose.y*scale); s.Real(candidate.fontTargetScales[p]);
+				}, visualChrome);
+			const auto context = [this, zoom](unsigned p, std::function<void(VisualStateWriter&)> extra)
+			{
+				return VisualSamplerContext{zoom, [this, p](const RECT& r) { return MapPanelVisual(p, r); }, std::move(extra)};
+			};
+			(void)registry.Add(panelGroups[0], MakeVisualSampler(toolbar, context(0, {})), "shape.toolbar");
+			(void)registry.Add(panelGroups[1], MakeVisualSampler(sidesPanel, context(1, {})), "shape.sidesPanel");
+			(void)registry.Add(panelGroups[2], MakeVisualSampler(palettePanel, context(2, {})), "shape.palettePanel");
+			(void)registry.Add(panelGroups[3], colorPicker.MakeVisualSampler(context(3, {})), "shape.picker");
+			for (size_t di = 0; di<dividers.size(); ++di)
+			{
+				// 分隔线画在按样式栏宽高裁剪的透明度层内：裁剪输入作附加状态，包络取未裁剪（保守）。
+				auto inner = MakeButtonVisualSampler(*dividers[di], context(0, [this](VisualStateWriter& s)
+				{
+					s.Real(toolbarWidthValue.val); s.Real(toolbarWidthValue.tar); s.Real(toolbarHeightValue.val); s.Real(toolbarHeightValue.tar);
+				}));
+				(void)registry.Add(panelGroups[0], [this, di, inner = std::move(inner)](VisualSample& out)
+				{
+					if (dividers[di]->button.pct.val > .000001) inner(out);
+				}, "shape.divider"+std::to_string(di));
+			}
+			ForEachDrawnButton([&](unsigned id, unsigned p)
+			{
+				auto inner = MakeButtonVisualSampler(*buttons[id], context(p, {}));
+				(void)registry.Add(panelGroups[p], [this, id, p, inner = std::move(inner)](VisualSample& out)
+				{
+					auto& b = *buttons[id];
+					if (!b.hide) inner(out);
+					// 自绘内容（色块、取色入口、粗细胶囊）与三角模式圆点都画在按钮底板矩形内：以底板几何贡献可见性与包络，
+					// 并采样其输入（同几何面板粗细胶囊先例）。圆点在按钮绘制之外画，不看 hide。
+					const bool badge = (id >= Swatch && id<Tone) || id == Custom;
+					const bool content = !b.hide && (badge || ((id == Color || (id >= Thickness && id<Sides)) && b.name.pct.val > 0));
+					const bool dots = id == TriangleMode+1 && memberWanted[id] && snapshot->object->construction;
+					if (content || dots)
+					{
+						RECT rect = RenderingAttribute::GetWeigetRect(b.button, scale);
+						Inkeys::UI::UI3::Detail::GrowForPress(rect, b.pressScale.val);
+						rect = MapPanelVisual(p, rect);
+						if (!out.visible) { out.visible = true; out.bounds = rect; out.state.Real(scale); }
+						else UnionRect(&out.bounds, &out.bounds, &rect);
+						auto& s = out.state;
+						s.Bool(content); s.Bool(dots); s.Real(b.pressScale.val); WriteVisualState(s, b.button);
+						if (content) { s.Real(b.name.pct.val); s.Color(b.name.color.val); }
+						if (content && id >= Thickness && id<Sides) s.Real(widths[id-Thickness]);
+						if (content && (id == Color || id == Custom)) s.Color(candidate.pickerColor);
+						if (content && badge) { WriteVisualState(s, swatchSurfaces[id == Custom ? 11 : id-Swatch]); if (id == Custom) WriteVisualState(s, colorWheel); }
+						if (dots)
+						{
+							const auto& tool = snapshot->object->construction->tool;
+							s.UInt(tool.constraint == PlanarConstraint::Isosceles ? tool.constraintVertex%3 : 3);
+						}
+					}
+					// 样式栏退场成员先画、可见成员后画，绘制先后随 memberWanted 变化。
+					if (out.visible) out.state.Bool(memberWanted[id]);
+				}, "shape.button"+std::to_string(id));
+			});
 		}
 
 		// 内容画入宿主交来的设备上下文（即所绑定帧目标的上下文）。
@@ -1896,14 +2216,10 @@ namespace Inkeys::UI::Bar
 					{
 						const unsigned index = id == Custom ? 11 : id-Swatch;
 						auto& surface = swatchSurfaces[index];
-						PlaceShape(surface, inh.button.x, inh.button.y, 30, 30);
-						surface.frame->SetDirect(GetThemeColor(ThemeColorEnum::SwatchFrame));
-						if (!surface.fill) surface.fill.emplace(0);
-						surface.fill->SetDirect(id == Custom ? candidate.pickerColor : GetPresetColor(static_cast<BarThemePresetColorEnum>(index)));
+						// 色块的位置、描边、填充与圆角已在准备阶段（PrepareVisualMembers）写好，绘制只读。
 						if (id == Custom)
 						{
 							r.Png(dc, colorWheel, {inh.button.x, inh.button.y});
-							surface.fill.reset(); surface.rw->SetDirect(15); surface.rh->SetDirect(15);
 							r.Shape(dc, surface, {surface.inhX, surface.inhY});
 							const D2D1_ELLIPSE core{{cx, cy}, static_cast<FLOAT>(10*z), static_cast<FLOAT>(10*z)};
 							if (auto* fill = r.ContentSolidBrush(candidate.pickerColor, 1)) dc->FillEllipse(core, fill);
@@ -1956,14 +2272,6 @@ namespace Inkeys::UI::Bar
 			renderer.SetFrameZoom(scale);
 			// 每帧重置字号目标变换；仍用立即落定上下文（不引入修正动画与续帧），各层绘制前再设展开态目标。
 			renderer.BeginFontFrame(std::chrono::steady_clock::now(), {0.0, 1.0, false, true}, scale);
-			if (!canvasLayer && candidate.input && !snapshot->drawingPreview) { auto coverage = *snapshot; coverage.handles = candidate.visualHandles; DrawEditorInputCoverage(renderer, dc, coverage, bounds, scale); }
-			if (!canvasLayer && (candidate.paletteLayer || candidate.sidesLayer || candidate.pickerLayer))
-			{
-				// 弹层空白屏障同样用COPY，叠加后的热区alpha仍为1。
-				const auto blend = dc->GetPrimitiveBlend(); dc->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_COPY);
-				if (auto* brush = renderer.ContentSolidBrush(RGB(0, 0, 0), 1./255)) dc->FillRectangle({static_cast<FLOAT>(work.left-bounds.left), static_cast<FLOAT>(work.top-bounds.top), static_cast<FLOAT>(work.right-bounds.left), static_cast<FLOAT>(work.bottom-bounds.top)}, brush);
-				dc->SetPrimitiveBlend(blend);
-			}
 			const auto& object = *snapshot->object;
 			const auto accent = MixUiColor(GetThemeColor(ThemeModeEnum::Dark, ThemeColorEnum::Accent),
 				GetThemeColor(ThemeModeEnum::Light, ThemeColorEnum::Accent), appliedLightWeight);
@@ -2043,11 +2351,10 @@ namespace Inkeys::UI::Bar
 				dc->SetTransform(original);
 				for(const auto& h:handles)if(h->kind==EditHandleKind::Rotate||h->kind==EditHandleKind::Move) {
 					const bool rotate=h->kind==EditHandleKind::Rotate;const FLOAT cx=static_cast<FLOAT>(snapshot->canvasOriginX+h->position.x-bounds.left),cy=static_cast<FLOAT>(snapshot->canvasOriginY+h->position.y-bounds.top);
-					if(rotate)PlaceShape(buttons[Rotate]->button,cx/scale-10,cy/scale-10,20,20);
-					auto& icon=rotate?buttons[Rotate]->icon:h->glyph;const double d=16*h->iconScale.val*h->scale.val;const auto color=MixUiColor(fill,accent,h->accent.val);
-					icon.w.SetDirect(d);icon.h.SetDirect(d);icon.pct.SetDirect(1);if(icon.color1)icon.color1->SetDirect(color);if(icon.color2)icon.color2->SetDirect(color);
+					// 图标尺寸、颜色与继承坐标已在准备阶段写好（PrepareVisualMembers），绘制只读。
+					auto& icon=rotate?buttons[Rotate]->icon:h->glyph;
 					dc->SetTransform(D2D1::Matrix3x2F::Translation(-cx,-cy)*D2D1::Matrix3x2F(handleTangent.x,handleTangent.y,-handleTangent.y,handleTangent.x,cx,cy)*original);
-					renderer.Svg(dc,icon,icon.UpInh({cx/scale-d/2,cy/scale-d/2}));
+					renderer.Svg(dc,icon,UiInheritClass(icon.inhX,icon.inhY));
 				}
 				dc->SetTransform(original);dc->PopLayer();
 			};
@@ -2223,10 +2530,10 @@ namespace Inkeys::UI::Bar
 			Emit(a);
 		}
 	};
-	ShapeEditorSurface::ShapeEditorSurface(bool canvasLayer) : impl_(std::make_unique<Impl>())
+	// 编辑器只有 Draw3 图层一条呈现路径：内部绘制器始终绑定图层帧目标。
+	ShapeEditorSurface::ShapeEditorSurface() : impl_(std::make_unique<Impl>())
 	{
-		impl_->canvasLayer = canvasLayer;
-		if (canvasLayer) BindFrameTarget(&impl_->layerTarget);
+		BindFrameTarget(&impl_->layerTarget);
 	}
 
 	ShapeEditorSurface::~ShapeEditorSurface() = default;
@@ -2236,7 +2543,9 @@ namespace Inkeys::UI::Bar
 		shapeEditorLightingDomain.store(domain);
 		if (impl_->lightingDomain == domain) return;
 		impl_->lightingDomain = domain;
-		impl_->lightingValid = false; // 换域后按新域重新取光照并重画一次
+		// 换域后旧光照快照与影响范围不再有效：下一次刷新按映射变化整块，本帧起即要求整块。
+		impl_->subscribedLighting.Invalidate();
+		impl_->pipeline.RequireFull();
 	}
 
 	void ShapeEditorSurface::Configure(std::shared_ptr<const ShapeUiSnapshot> s, RECT work, RECT bar)
@@ -2285,6 +2594,8 @@ namespace Inkeys::UI::Bar
 			for (auto& b : p.buttons) if (b) b->icon.ResetCache();
 			p.colorWheel.ResetCache(); p.colorPicker.ResetDeviceCaches();
 			p.bracketGeometry.Reset(); p.connectorStyle.Reset(); p.geometryFactory.Reset();
+			// 换代可能发生在光栅中（计划已打开）：只记下，下一次开计划之前再交给管线（§7.1 第 5 步第 4 条）。
+			if (p.deviceGeneration) p.deviceChanged = true;
 			p.deviceGeneration = generation;
 		}
 	}
@@ -2299,6 +2610,8 @@ namespace Inkeys::UI::Bar
 		auto& target = impl_->layerTarget;
 		const LONG width = tileScreen.right - tileScreen.left, height = tileScreen.bottom - tileScreen.top;
 		PrepareDeviceGeneration(generation);
+		// 打开的计划确有光栅：光栅结束时才按结果确认或拒收（Draw3 已按请求区裁剪并清区）。
+		if (impl_->plannedRevision) impl_->planRastered = true;
 		const HRESULT attached = target.AttachExternalContext(dc,generation,width,height);
 		if (FAILED(attached)) return attached;
 		// 保留 DComp 图集的偏移；场景局部坐标在各块使用同一个屏幕原点。
@@ -2321,7 +2634,23 @@ namespace Inkeys::UI::Bar
 
 	void ShapeEditorSurface::NotifyLayerDrawEnded(HRESULT result)
 	{
-		impl_->layerTarget.NotifyExternalEndDraw(result);
+		auto& p = *impl_;
+		p.layerTarget.NotifyExternalEndDraw(result);
+		// 按光栅确认（prestart §2.1）：没有打开的计划，或本次成功回调与是否光栅无关（DComp 就地路径）时无副作用；
+		// 光栅前失败（如候选 surface 创建失败）同样要关闭打开的计划，不能留到下一次开帧才被覆盖（§7.1 失败终态）。
+		if (!p.plannedRevision || (!p.planRastered && SUCCEEDED(result))) return;
+		const auto revision = std::exchange(p.plannedRevision, 0);
+		p.planRastered = false;
+		if (FAILED(result))
+		{
+			// 先报告本次呈现失败（保留需求、下一次整块），再拒收；失败类别 0 不进入按帧序号的退避，重试节奏归 Draw3。
+			(void)p.decision.CompleteAttempt(SurfacePresentOutcome{true, false});
+			p.pipeline.Reject(revision);
+			return;
+		}
+		// 先结束这次尝试再受理（顺序反过来出帧需求会被清掉）；层表拒收或取消由 Draw3 carry 与整层重建补画。
+		(void)p.decision.CompleteAttempt(SurfacePresentOutcome{true, true});
+		(void)p.pipeline.Accept(revision, {});
 	}
 
 	std::function<bool(POINT)> ShapeEditorSurface::CommittedHitTest(POINT origin) const
@@ -2342,15 +2671,70 @@ namespace Inkeys::UI::Bar
 
 	void ShapeEditorSurface::CommitPresented(bool enabled)
 	{
-		std::scoped_lock lock(impl_->inputMutex);
-		const auto generation = impl_->presented.presentationGeneration+1;
-		impl_->presentedEnabled = enabled;
-		impl_->presented = impl_->candidate;
-		impl_->presented.presentationGeneration = generation;
-		impl_->presented.input&=enabled;
-		for(auto& panel:impl_->panels)panel.CommitPresented();
-		impl_->colorPicker.CommitPresented(impl_->presented.pickerFrame);
-		impl_->presentPending = !enabled;
+		std::vector<RECT> wakePanels;
+		double wakeOutset = 0;
+		{
+			std::scoped_lock lock(impl_->inputMutex);
+			const auto generation = impl_->presented.presentationGeneration+1;
+			impl_->presentedEnabled = enabled;
+			impl_->presented = impl_->candidate;
+			impl_->presented.presentationGeneration = generation;
+			impl_->presented.input&=enabled;
+			for(auto& panel:impl_->panels)panel.CommitPresented();
+			impl_->colorPicker.CommitPresented(impl_->presented.pickerFrame);
+			const auto& frame = impl_->presented;
+			if (enabled && frame.visible)
+				for (const auto& panel : frame.panelFrames)
+					if (panel.visible)
+					{
+						const auto& v = panel.visualBounds;
+						wakePanels.push_back({frame.bounds.left+static_cast<LONG>(v.left), frame.bounds.top+static_cast<LONG>(v.top),
+							frame.bounds.left+static_cast<LONG>(v.right), frame.bounds.top+static_cast<LONG>(v.bottom)});
+					}
+			wakeOutset = RenderingAttribute::pointLightDiffuseExtraWidth*frame.scale+RenderingAttribute::dirtyAntialiasPadding;
+		}
+		// 像素已在光栅成功时确认；这里只提交几何。块不可见（撤下或隐藏）时下一次出现整块。
+		if (!enabled) impl_->pipeline.RequireFull();
+		std::scoped_lock lock(shapeLightingWake.mutex);
+		shapeLightingWake.panels = std::move(wakePanels);
+		shapeLightingWake.outset = wakeOutset;
+	}
+
+	ShapeEditorFramePlan ShapeEditorSurface::PlanFrame(RECT surface, bool blockMoved)
+	{
+		auto& p = *impl_;
+		ShapeEditorFramePlan result;
+		// 上一份计划未光栅（本批未画、取消或被拒）：直接被新计划取代——未受理的损伤仍在跟踪器与登记表中累计，
+		// 已光栅未上屏的部分由 Draw3 carry 补画。
+		p.plannedRevision = 0;
+		p.planRastered = false;
+		// 设备代次与块坐标变化在开计划之前交给管线（§7.1 第 5 步第 4、5 条）。
+		if (std::exchange(p.deviceChanged, false)) p.pipeline.Retain();
+		if (blockMoved) p.pipeline.RequireFull();
+		if (!p.decision.ShouldPresent()) return result;
+		const bool registered = p.visualsRegistered && p.preparedAttemptValid;
+		p.pipeline.BeginDamage(surface, &p.visualRegistry, registered ? &p.preparedAttempt : nullptr, false, false);
+		const RECT business = p.pipeline.ResolveBusiness();
+		const bool debug = DebugModeEnabled();
+		const auto plan = p.pipeline.ResolvePresent({business, surface, false, false, false,
+			registered && p.preparedAttempt.HasDamage(), debug});
+		// 调试框归 Draw3（ownsDebugOverlay）：这里只得出最终提交范围。
+		const auto drawn = p.pipeline.ResolveDebugPresent({plan.present, plan.business, surface, {}, false, false, debug,
+			plan.debugFinalIdleFrame});
+		result.revision = plan.revision;
+		result.full = p.tracker.ResolvedFullDamage() || plan.fallback;
+		result.present = result.full ? surface : drawn.present;
+		result.pixels = !DirtyRegionTracker::IsEmpty(result.present);
+		if (result.pixels)
+		{
+			p.plannedRevision = plan.revision;
+			return result;
+		}
+		// 无像素计划立即受理（本帧不光栅）：推进登记表、跟踪器与末帧锁存。
+		result.hitChanged = p.HitLayoutChanged();
+		(void)p.decision.CompleteAttempt(SurfacePresentOutcome{true, true});
+		(void)p.pipeline.Accept(plan.revision, {});
+		return result;
 	}
 
 	ShapeEditorHit ShapeEditorSurface::Hit(POINT screen) const
@@ -2444,7 +2828,7 @@ namespace Inkeys::UI::Bar
 				std::uint64_t upGeneration = 0;
 				if (up)
 				{
-					const auto current = p.canvasLayer ? p.sourceSnapshot : ProductShapeUiSnapshot();
+					const auto current = p.sourceSnapshot;
 					upGeneration = current ? current->identity.generation : frame.snapshot->identity.generation;
 				}
 				ShapeUiAction a;
@@ -2618,7 +3002,7 @@ namespace Inkeys::UI::Bar
 			ShapeUiAction action; action.identity=p.gestureIdentity; action.handleId=p.handle; action.down=p.down;
 			action.point=rawPoint; action.kind=final?ShapeUiActionKind::CommitEdit:ShapeUiActionKind::PreviewEdit;
 			action.gestureTransform=transform; action.predictedGestureTransform=predicted;
-			const auto current=p.canvasLayer ? p.sourceSnapshot : ProductShapeUiSnapshot();
+			const auto current=p.sourceSnapshot;
 			p.TrackLocal(frame,rawPoint,final,current?current->identity.generation:frame.snapshot->identity.generation,
 				{},&transform,predicted?&*predicted:nullptr);
 			p.Emit(action);
@@ -2689,69 +3073,56 @@ namespace Inkeys::UI::Bar
 
 	bool ShapeEditorSurface::NeedsPresent() const noexcept
 	{
-		return impl_->presentPending;
-	}
-
-	// 原 ShapeEditorSurface::Present 的时序改由帧事务驱动；离屏像素基线使用，先后与返回口径不变。
-	HRESULT PresentShapeEditorFrame(ShapeEditorSurface& content, FrameTarget& target,
-		const std::function<BOOL(const UPDATELAYEREDWINDOWINFO&)>& sink,
-		FrameTransactionLogState* log, const char* role)
-	{
-		auto* dc = target.DeviceContext();
-		if (!dc || !target.GdiInteropRenderTarget() || !sink) return E_UNEXPECTED;
-		const RECT bounds = content.Bounds();
-		dc->SetTransform(D2D1::Matrix3x2F::Identity());
-		// 构造即 BeginDraw、整窗裁剪并透明清空；GDI interop 由事务持有到结束。
-		FrameTransaction transaction(target, {0, 0, static_cast<float>(bounds.right-bounds.left), static_cast<float>(bounds.bottom-bounds.top)});
-		content.Draw(transaction.DeviceContext());
-		transaction.FinishDrawCommands();
-		// 提交端：把源 DC 组装成 ULW 参数交给宿主 sink；错误码只供失败日志使用。
-		const auto submit = [&](const FramePresentSource& pixels) -> FramePresentOutcome
-		{
-			POINT dst{bounds.left, bounds.top}, src{};
-			SIZE size{bounds.right-bounds.left, bounds.bottom-bounds.top};
-			BLENDFUNCTION blend{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
-			UPDATELAYEREDWINDOWINFO info{sizeof(info)};
-			info.hdcSrc = pixels.sourceDc;
-			info.pptDst = &dst;
-			info.psize = &size;
-			info.pptSrc = &src;
-			info.pblend = &blend;
-			info.dwFlags = ULW_ALPHA;
-			const bool presented = sink(info) != FALSE;
-			return {presented, presented ? ERROR_SUCCESS : GetLastError()};
-		};
-		// GetDC(COPY) → 提交端 → ReleaseDC(空修改矩形) → EndDraw；std::ref 避免渲染线程逐帧堆分配。
-		const FrameTransactionResult result = transaction.Commit(std::ref(submit));
-		if (log) log->Report(role, result);
-		// 原返回优先级：EndDraw → GetDC → ReleaseDC → 是否提交成功；GetDC 成功却没有 DC 不算 GetDC 失败。
-		if (FAILED(result.endDraw)) return result.endDraw;
-		if (FAILED(result.getDc) && !result.sourceDcMissing) return result.getDc;
-		if (result.releaseDcAttempted && FAILED(result.releaseDc)) return result.releaseDc;
-		return result.presentSucceeded ? S_OK : E_FAIL;
+		return impl_->decision.ShouldPresent();
 	}
 
 	namespace
 	{
-		// 离屏测试与像素基线桥用的独立场景：帧目标由测试自持，沿用原先的调用形态。
-		struct HostedShapeEditor : ShapeEditorSurface
+		// 离屏宿主使用 Draw3 的设备和绘制入口。提交端确认后，测试才调用 CommitPresented。
+		struct LayerTestShapeEditor : ShapeEditorSurface
 		{
-			// 成员先于基类析构，即帧目标先于场景销毁。
-			FrameTarget target;
-			HostedShapeEditor() { BindFrameTarget(&target); }
-			HRESULT EnsureDeviceResources(const RenderPipeline::DeviceEpoch& epoch)
+			explicit LayerTestShapeEditor(GraphicsDeviceResources& graphics)
+				: graphics(graphics) {}
+			GraphicsDeviceResources& graphics;
+			Microsoft::WRL::ComPtr<ID2D1Bitmap1> bitmap;
+			unsigned allocations = 0;
+
+			ID2D1DeviceContext* DeviceContext() const noexcept { return graphics.d2dContext.Get(); }
+			ID2D1Bitmap1* TargetBitmap() const noexcept { return bitmap.Get(); }
+			HRESULT EnsureDeviceResources()
 			{
-				// 与 GDI 基线宿主同序：先清场景自有设备资源，再按本帧外框确保帧目标。
-				PrepareDeviceGeneration(epoch.generation);
+				PrepareDeviceGeneration(graphics.d2dGeneration);
 				const RECT bounds = Bounds();
-				return target.Ensure(epoch, (std::max)(1L, bounds.right-bounds.left), (std::max)(1L, bounds.bottom-bounds.top));
+				const auto prior = bitmap ? bitmap->GetPixelSize() : D2D1_SIZE_U{};
+				const auto capacity = ResolveSurfaceCapacity({{static_cast<LONG>(prior.width),static_cast<LONG>(prior.height)},
+					{(std::max)(1L,bounds.right-bounds.left),(std::max)(1L,bounds.bottom-bounds.top)}, {}, SurfaceCapacityPolicy::Dynamic});
+				const D2D1_SIZE_U size{static_cast<UINT32>(capacity.cx),static_cast<UINT32>(capacity.cy)};
+				if (prior.width == size.width && prior.height == size.height) return S_OK;
+				const auto properties = D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_TARGET,
+					D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
+				const HRESULT hr = DeviceContext()->CreateBitmap(size, nullptr, 0, &properties, bitmap.ReleaseAndGetAddressOf());
+				if (SUCCEEDED(hr)) ++allocations;
+				return hr;
 			}
-			[[nodiscard]] FrameTarget& Target() noexcept { return target; }
-			[[nodiscard]] UIRendering& Renderer() noexcept { return *target.BoundRenderer(); }
-			// 与生产宿主走同一份呈现事务，只是提交端换成测试 sink。
-			HRESULT Present(const std::function<BOOL(const UPDATELAYEREDWINDOWINFO&)>& sink)
+			HRESULT Present(const std::function<BOOL(SIZE)>& sink)
 			{
-				return PresentShapeEditorFrame(*this, target, sink);
+				if (!bitmap) return E_UNEXPECTED;
+				const RECT tile = Bounds();
+				// 与生产块同序先开管线计划（像素在光栅结束时确认）；本宿主每次整块重画，覆盖计划范围。
+				(void)PlanFrame(tile, false);
+				auto* dc = DeviceContext();
+				dc->SetTarget(bitmap.Get());
+				dc->SetDpi(96, 96);
+				dc->SetTransform(D2D1::Matrix3x2F::Identity());
+				dc->BeginDraw();
+				dc->Clear(D2D1::ColorF(0, 0.f));
+				const HRESULT draw = DrawLayerTile(dc, graphics.d2dGeneration, tile);
+				const HRESULT end = dc->EndDraw();
+				NotifyLayerDrawEnded(end);
+				dc->SetTarget(nullptr);
+				if (FAILED(draw)) return draw;
+				if (FAILED(end)) return end;
+				return sink({tile.right-tile.left,tile.bottom-tile.top}) ? S_OK : E_FAIL;
 			}
 		};
 	}
@@ -2780,7 +3151,14 @@ namespace Inkeys::UI::Bar
 		GeometryResult geometry;
 		if (!BuildGeometry(*object, geometry, {1})) return E_FAIL;
 		snapshot->bounds = geometry.bounds;
-		HostedShapeEditor scene;
+		// golden 走生产图层路径：在 UI 呈现管线的 D2D 设备上开独立上下文，按 Draw3 块同序整块光栅。
+		const auto epoch = RenderPipeline::GetDeviceEpoch();
+		if (!epoch.d2dDevice) return E_FAIL;
+		GraphicsDeviceResources graphics;
+		graphics.d2dDevice = epoch.d2dDevice;
+		graphics.d2dGeneration = epoch.generation;
+		if (const HRESULT context = epoch.d2dDevice->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, &graphics.d2dContext); FAILED(context)) return context;
+		LayerTestShapeEditor scene{graphics};
 		auto now = std::chrono::steady_clock::time_point{} + std::chrono::seconds(1);
 		// 不经过真实输入，不触发预览/提交期限；保留可注入的工具栏时钟为固定帧时刻。
 		scene.impl_->toolbarNow = [&] { return now; };
@@ -2797,8 +3175,7 @@ namespace Inkeys::UI::Bar
 			}
 		};
 		settle();
-		const auto epoch = RenderPipeline::GetDeviceEpoch();
-		const HRESULT initialResources = scene.EnsureDeviceResources(epoch);
+		const HRESULT initialResources = scene.EnsureDeviceResources();
 		if (FAILED(initialResources)) return initialResources;
 		scene.impl_->colorOpen = layer == 1 || layer >= 3;
 		scene.impl_->sidesOpen = layer == 2;
@@ -2806,83 +3183,68 @@ namespace Inkeys::UI::Bar
 		scene.impl_->colorPicker.colorPickerDarkTone = layer == 4;
 		settle();
 		// 设备代次可影响文字测量缓存；先让真实资源就绪，再等待布局收敛。
-		const HRESULT layerResources = scene.EnsureDeviceResources(epoch);
+		const HRESULT layerResources = scene.EnsureDeviceResources();
 		if (FAILED(layerResources)) return layerResources;
 		settle();
 		if (scene.AnimationActive()) return S_FALSE;
 		const auto& candidate = scene.impl_->candidate;
 		if (!scene.Visible() || (layer == 1 && !candidate.paletteLayer)
 			|| (layer == 2 && !candidate.sidesLayer) || (layer >= 3 && !candidate.pickerLayer)) return E_FAIL;
-		const HRESULT resources = scene.EnsureDeviceResources(epoch);
+		const HRESULT resources = scene.EnsureDeviceResources();
 		if (FAILED(resources)) return resources;
-		const HRESULT submitted = scene.Present([&](const UPDATELAYEREDWINDOWINFO& info) -> BOOL
+		const RECT tile = scene.Bounds();
+		const HRESULT submitted = scene.Present([&](SIZE size) -> BOOL
 		{
-			// 候选层标志不能证明实际绘制；在待测面板内部取样，排除空白屏障和其他层的像素。
-			const auto area = layer >= 3 ? candidate.picker : layer == 2 ? candidate.parameters
-				: layer == 1 ? candidate.colors : candidate.toolbar;
-			if (!info.hdcSrc || !info.pptSrc || area.right <= area.left || area.bottom <= area.top) return FALSE;
-			unsigned ink = 0;
-			for (unsigned y = 1; y <= 4; ++y)
-				for (unsigned x = 1; x <= 4; ++x)
-				{
-					const auto color = GetPixel(info.hdcSrc,
-						info.pptSrc->x + static_cast<int>((area.left + (area.right - area.left) * x / 5) * candidate.scale),
-						info.pptSrc->y + static_cast<int>((area.top + (area.bottom - area.top) * y / 5) * candidate.scale));
-					if (color != CLR_INVALID && (GetRValue(color) > 16 || GetGValue(color) > 16 || GetBValue(color) > 16)) ++ink;
-				}
-			return ink >= 12 ? present(info) : FALSE;
+			// 读回块像素，装进 32 位 DIB 交给基线的 ULW 形态捕获端（预乘 alpha 原样保留）。
+			const auto pixels = ReadEditorPixels(scene, size);
+			if (pixels.empty()) return FALSE;
+			BITMAPINFO bitmap{};
+			bitmap.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+			bitmap.bmiHeader.biWidth = size.cx;
+			bitmap.bmiHeader.biHeight = -size.cy;
+			bitmap.bmiHeader.biPlanes = 1;
+			bitmap.bmiHeader.biBitCount = 32;
+			bitmap.bmiHeader.biCompression = BI_RGB;
+			void* data = nullptr;
+			HDC dc = CreateCompatibleDC(nullptr);
+			HBITMAP dib = dc ? CreateDIBSection(dc, &bitmap, DIB_RGB_COLORS, &data, nullptr, 0) : nullptr;
+			HGDIOBJ previous = dib ? SelectObject(dc, dib) : nullptr;
+			BOOL presented = FALSE;
+			if (previous && previous != HGDI_ERROR && data)
+			{
+				std::memcpy(data, pixels.data(), pixels.size());
+				GdiFlush();
+				POINT dst{tile.left, tile.top}, src{};
+				BLENDFUNCTION blend{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
+				UPDATELAYEREDWINDOWINFO info{sizeof(info)};
+				info.hdcSrc = dc;
+				info.pptDst = &dst;
+				info.psize = &size;
+				info.pptSrc = &src;
+				info.pblend = &blend;
+				info.dwFlags = ULW_ALPHA;
+				// 候选层标志不能证明实际绘制；在待测面板内部取样，排除其他层的像素。
+				const auto area = layer >= 3 ? candidate.picker : layer == 2 ? candidate.parameters
+					: layer == 1 ? candidate.colors : candidate.toolbar;
+				unsigned ink = 0;
+				if (area.right > area.left && area.bottom > area.top)
+					for (unsigned y = 1; y <= 4; ++y)
+						for (unsigned x = 1; x <= 4; ++x)
+						{
+							const auto color = GetPixel(dc,
+								static_cast<int>((area.left + (area.right - area.left) * x / 5) * candidate.scale),
+								static_cast<int>((area.top + (area.bottom - area.top) * y / 5) * candidate.scale));
+							if (color != CLR_INVALID && (GetRValue(color) > 16 || GetGValue(color) > 16 || GetBValue(color) > 16)) ++ink;
+						}
+				presented = ink >= 12 ? present(info) : FALSE;
+			}
+			if (previous && previous != HGDI_ERROR) SelectObject(dc, previous);
+			if (dib) DeleteObject(dib);
+			if (dc) DeleteDC(dc);
+			return presented;
 		});
 		if (SUCCEEDED(submitted)) scene.CommitPresented();
 		return submitted;
-	}
-
-	namespace
-	{
-		// 离屏宿主使用 Draw3 的设备和绘制入口。提交端确认后，测试才调用 CommitPresented。
-		struct LayerTestShapeEditor : ShapeEditorSurface
-		{
-			explicit LayerTestShapeEditor(GraphicsDeviceResources& graphics)
-				: ShapeEditorSurface(true), graphics(graphics) {}
-			GraphicsDeviceResources& graphics;
-			Microsoft::WRL::ComPtr<ID2D1Bitmap1> bitmap;
-			unsigned allocations = 0;
-
-			ID2D1DeviceContext* DeviceContext() const noexcept { return graphics.d2dContext.Get(); }
-			ID2D1Bitmap1* TargetBitmap() const noexcept { return bitmap.Get(); }
-			HRESULT EnsureDeviceResources()
-			{
-				PrepareDeviceGeneration(graphics.d2dGeneration);
-				const RECT bounds = Bounds();
-				const auto prior = bitmap ? bitmap->GetPixelSize() : D2D1_SIZE_U{};
-				const auto capacity = ResolveSurfaceCapacity({{static_cast<LONG>(prior.width),static_cast<LONG>(prior.height)},
-					{(std::max)(1L,bounds.right-bounds.left),(std::max)(1L,bounds.bottom-bounds.top)}, {}, SurfaceCapacityPolicy::Dynamic});
-				const D2D1_SIZE_U size{static_cast<UINT32>(capacity.cx),static_cast<UINT32>(capacity.cy)};
-				if (prior.width == size.width && prior.height == size.height) return S_OK;
-				const auto properties = D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_TARGET,
-					D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
-				const HRESULT hr = DeviceContext()->CreateBitmap(size, nullptr, 0, &properties, bitmap.ReleaseAndGetAddressOf());
-				if (SUCCEEDED(hr)) ++allocations;
-				return hr;
-			}
-			HRESULT Present(const std::function<BOOL(SIZE)>& sink)
-			{
-				if (!bitmap) return E_UNEXPECTED;
-				const RECT tile = Bounds();
-				auto* dc = DeviceContext();
-				dc->SetTarget(bitmap.Get());
-				dc->SetDpi(96, 96);
-				dc->SetTransform(D2D1::Matrix3x2F::Identity());
-				dc->BeginDraw();
-				dc->Clear(D2D1::ColorF(0, 0.f));
-				const HRESULT draw = DrawLayerTile(dc, graphics.d2dGeneration, tile);
-				const HRESULT end = dc->EndDraw();
-				NotifyLayerDrawEnded(end);
-				dc->SetTarget(nullptr);
-				if (FAILED(draw)) return draw;
-				if (FAILED(end)) return end;
-				return sink({tile.right-tile.left,tile.bottom-tile.top}) ? S_OK : E_FAIL;
-			}
-		};
 	}
 
 	int RunShapeEditorOffscreenTest()
@@ -3175,52 +3537,6 @@ namespace Inkeys::UI::Bar
 			expect(identical, "complete old Thumb formula matches helper pixels including center, animated stroke, alpha and intermediate material");
 		}
 
-		// 覆盖重叠输入热区及主题/内容倍率，检查可见Thumb外环的最终alpha，不只检查brush参数。
-		for (bool dark : {false, true}) for (int background : {0, 50, 100}) for (double content : {0.0, .6, 1.0}) for (float zoom : {1.f, 2.f})
-		{
-			style.darkStyle = dark;
-			style.backgroundOpacity = background;
-			style.contentOpacity = static_cast<int>(content * 100);
-			UIRendering hitRenderer; FrameTarget hitTarget{hitRenderer};
-			expect(SUCCEEDED(hitTarget.Ensure(referenceEpoch, 128, 128)), "invisible input regression target initializes");
-			auto* dc = hitTarget.DeviceContext();
-			if (!dc) continue;
-			hitRenderer.SetFrameZoom(zoom);
-			hitRenderer.SetResidentContentOpacity(content);
-			ShapeUiSnapshot hitSnapshot;
-			hitSnapshot.handles = {{100, EditHandleKind::Center, {64, 64}}, {101, EditHandleKind::Radius, {68, 64}}};
-			hitSnapshot.bounds.valid = true;
-			hitSnapshot.bounds.left = hitSnapshot.bounds.top = 48;
-			hitSnapshot.bounds.right = hitSnapshot.bounds.bottom = 80;
-			hitTarget.BeginFrame(dc, {0, 0, 128, 128});
-			DrawEditorInputCoverage(hitRenderer, dc, hitSnapshot, {}, zoom);
-			SliderThumbStyle thumbStyle;
-			thumbStyle.centerPx = {64, 64};
-			thumbStyle.outerDiameterPx = 20 * zoom;
-			thumbStyle.centerDiameterPx = 12 * zoom;
-			thumbStyle.frameThicknessPx = zoom;
-			thumbStyle.lightWeight = GetThemeLightWeight();
-			thumbStyle.opacity = content;
-			thumbStyle.surfaceColor = GetThemeColor(ThemeColorEnum::Surface);
-			thumbStyle.accentColor = GetThemeColor(ThemeColorEnum::Accent);
-			thumbStyle.compositeOpacity = true;
-			DrawSliderThumb(hitRenderer, dc, thumbStyle);
-			hitRenderer.SetResidentContentOpacity(1);
-			hitTarget.FinishDrawCommands(dc);
-			expect(SUCCEEDED(hitTarget.EndFrame(dc)), "invisible input regression draw completes");
-			const auto pixels = ReadEditorPixels(hitTarget, {128, 128});
-			bool invisible = !pixels.empty();
-			unsigned covered = 0;
-			for (int y = 0; y < 128 && invisible; ++y) for (int x = 0; x < 128; ++x)
-			{
-				const double distance = std::hypot(x + .5 - 64, y + .5 - 64);
-				if (distance < 10 * zoom + 2 || distance > 22 * zoom - 1) continue;
-				const BYTE alpha = pixels[(static_cast<size_t>(y) * 128 + x) * 4 + 3];
-				invisible &= alpha <= 1;
-				covered += alpha == 1;
-			}
-			expect(invisible && covered > 100, "overlapping hit areas outside Thumb stay alpha <= 1 under every theme and resident opacity");
-		}
 		style.backgroundOpacity = 0;
 		style.contentOpacity = 100;
 
@@ -3350,7 +3666,12 @@ namespace Inkeys::UI::Bar
 				// 与生产层同序：布局改变块尺寸后，先重建当前target，不能读取旧目标外的零像素。
 				const HRESULT resource = scene.EnsureDeviceResources();
 				if (FAILED(resource)) return resource;
+				// 绘制只读：Draw 前后对编辑器登记表采样必须一致（纯度报告为空）。
+				(void)scene.impl_->visualRegistry.Prepare();
 				const HRESULT hr = scene.Present(sink);
+				const auto purity = scene.impl_->visualRegistry.VerifyPurity();
+				for (const auto& id : purity.mismatched) report<<"PURITY "<<scene.impl_->visualRegistry.NameOf(id)<<'\n';
+				expect(purity.Pure(), "editor visual registry stays pure across Draw");
 				if (FAILED(hr)) return hr;
 				const auto targetSize = scene.TargetBitmap()->GetPixelSize();
 				const RECT bounds = scene.Bounds();
@@ -4912,6 +5233,215 @@ namespace Inkeys::UI::Bar
 				}
 				scene.CancelPointer(); actions.clear(); send(WM_LBUTTONDOWN,{340,350},1,3); send(WM_MOUSEMOVE,{380,390},1,3.02);
 				scene.CancelPointer(); expect(!scene.impl_->contactOwner && scene.impl_->contacts.Count()==0 && actions.back().kind==ShapeUiActionKind::CancelEdit,"cancellation retires every contact and rolls back the transaction");
+			}
+		}
+		// 编辑器走生产计划接口（PlanFrame → 按计划区光栅 → NotifyLayerDrawEnded）与图层绘制：局部累积位图与同帧整块重画逐像素一致
+		// （手柄悬停/按下/拖动、样式栏按钮悬停与按压、点光扫过工具栏）；点光不经过编辑器时 0 光栅，经过时损伤只在“面板 ∩ 光照影响圆”内。
+		{
+			++scenes;
+			ToolSpec tool;
+			tool.preset = PresetKind::Rectangle;
+			tool.creationMode = DefaultCreationMode(PresetKind::Rectangle);
+			ShapeStyle shapeStyle;
+			shapeStyle.width = 4;
+			ObjectId id{};
+			id[0] = 31;
+			auto shape = MakePresetShape(tool, {480, 260}, {700, 390}, shapeStyle, id);
+			expect(shape.has_value(), "partial accumulation fixture creates a rectangle");
+			if (shape)
+			{
+				auto snapshot = std::make_shared<ShapeUiSnapshot>();
+				snapshot->object = *shape;
+				snapshot->identity.session = 31;
+				snapshot->identity.generation = 1;
+				snapshot->identity.objectId = id;
+				snapshot->identity.documentGeneration = 1;
+				snapshot->identity.displayGeneration = 1;
+				snapshot->displayScale = 1;
+				snapshot->handles = BuildEditHandles(*shape, {1}, &snapshot->frameRect);
+				GeometryResult geometry;
+				BuildGeometry(*shape, geometry, {1});
+				snapshot->bounds = geometry.bounds;
+				LayerTestShapeEditor scene{graphics};
+				scene.SetActionSink([](const ShapeUiAction&) {});
+				// 块固定为工作区：两张位图都是屏幕像素，包络移动时也能逐像素比较。
+				const RECT work{0, 0, 1200, 800};
+				const SIZE extent{work.right, work.bottom};
+				const auto properties = D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_TARGET,
+					D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
+				Microsoft::WRL::ComPtr<ID2D1Bitmap1> accumulated, reference;
+				expect(SUCCEEDED(scene.DeviceContext()->CreateBitmap({1200, 800}, nullptr, 0, &properties, &accumulated))
+					&& SUCCEEDED(scene.DeviceContext()->CreateBitmap({1200, 800}, nullptr, 0, &properties, &reference)),
+					"partial accumulation allocates accumulated and reference bitmaps");
+				struct BitmapView
+				{
+					ID2D1DeviceContext* dc;
+					ID2D1Bitmap1* bitmap;
+					ID2D1DeviceContext* DeviceContext() const noexcept { return dc; }
+					ID2D1Bitmap1* TargetBitmap() const noexcept { return bitmap; }
+				} accumulatedView{scene.DeviceContext(), accumulated.Get()}, referenceView{scene.DeviceContext(), reference.Get()};
+				// 与 Draw3 PaintLayerTile 同序：只清并重画请求区，请求区外保留旧内容。
+				const auto paint = [&](ID2D1Bitmap1* bitmap, RECT request)
+				{
+					auto* dc = scene.DeviceContext();
+					dc->SetTarget(bitmap);
+					dc->SetDpi(96, 96);
+					dc->SetTransform(D2D1::Matrix3x2F::Identity());
+					dc->BeginDraw();
+					dc->PushAxisAlignedClip(D2D1::RectF(static_cast<float>(request.left), static_cast<float>(request.top),
+						static_cast<float>(request.right), static_cast<float>(request.bottom)), D2D1_ANTIALIAS_MODE_ALIASED);
+					dc->Clear(D2D1::ColorF(0, 0.f));
+					const HRESULT draw = scene.DrawLayerTile(dc, graphics.d2dGeneration, work);
+					dc->PopAxisAlignedClip();
+					const HRESULT end = dc->EndDraw();
+					dc->SetTarget(nullptr);
+					const HRESULT result = FAILED(draw) ? draw : end;
+					scene.NotifyLayerDrawEnded(result);
+					return result;
+				};
+				unsigned rasters = 0, partialFrames = 0, mismatches = 0;
+				ShapeEditorFramePlan last;
+				const auto frame = [&](const char* label)
+				{
+					now += std::chrono::milliseconds(17);
+					scene.Configure(snapshot, work, {});
+					scene.Advance(now);
+					last = scene.PlanFrame(work, false);
+					if (last.pixels)
+					{
+						++rasters;
+						if (!last.full) ++partialFrames;
+						expect(SUCCEEDED(paint(accumulated.Get(), last.present)), "planned partial raster succeeds");
+					}
+					// 与生产同步点一致：块提交（有像素或命中变化）后层表受理，提交命中几何。
+					if (last.pixels || last.hitChanged) scene.CommitPresented();
+					// 参考帧：同一状态整块重画（此时没有打开的计划，回调无副作用）。
+					expect(SUCCEEDED(paint(reference.Get(), work)), "reference whole raster succeeds");
+					const auto a = ReadEditorPixels(accumulatedView, extent);
+					const auto b = ReadEditorPixels(referenceView, extent);
+					if (a.empty() || a != b)
+					{
+						++mismatches;
+						size_t first = 0;
+						while (first < a.size() && first < b.size() && a[first] == b[first]) ++first;
+						report<<"PARTIAL "<<label<<" x="<<(first/4)%extent.cx<<" y="<<(first/4)/extent.cx<<'\n';
+					}
+				};
+				for (int f = 0; f < 45; ++f) frame("enter");
+				expect(scene.Visible() && !scene.AnimationActive(), "partial accumulation editor settles");
+				// 手柄：悬停 → 按下 → 拖动 → 抬起，随后发布手势后的权威快照交还本地候选。
+				const EditHandle* vertex = nullptr;
+				for (const auto& h : snapshot->handles) if (h.kind == EditHandleKind::Vertex) { vertex = &h; break; }
+				expect(vertex != nullptr, "partial accumulation rectangle exposes a vertex handle");
+				if (vertex)
+				{
+					const POINT at{static_cast<LONG>(vertex->position.x), static_cast<LONG>(vertex->position.y)};
+					const unsigned hoverStart = partialFrames;
+					scene.Pointer(WM_MOUSEMOVE, at, false, scene.PresentedGeneration());
+					for (int f = 0; f < 15; ++f) frame("handle-hover");
+					expect(partialFrames > hoverStart, "handle hover rasters partially");
+					scene.Pointer(WM_LBUTTONDOWN, at, true, scene.PresentedGeneration());
+					for (int f = 0; f < 10; ++f) frame("handle-press");
+					for (int f = 1; f <= 6; ++f)
+					{
+						scene.Pointer(WM_MOUSEMOVE, {at.x+4*f, at.y+3*f}, true, scene.PresentedGeneration());
+						frame("handle-drag");
+					}
+					scene.Pointer(WM_LBUTTONUP, {at.x+24, at.y+18}, true, scene.PresentedGeneration());
+					scene.Pointer(WM_MOUSELEAVE, {}, false, scene.PresentedGeneration());
+					auto settled = std::make_shared<ShapeUiSnapshot>(*snapshot);
+					settled->identity.generation = 2;
+					snapshot = settled;
+					for (int f = 0; f < 40; ++f) frame("handle-release");
+				}
+				// 样式栏按钮：悬停 → 按下 → 移出后抬起（不触发点击）→ 离开。
+				unsigned button = 0;
+				for (unsigned item : ToolbarItems)
+					if (item && item != Color && scene.impl_->presented.buttons[item].visible && scene.impl_->presented.buttons[item].enabled)
+					{
+						button = item;
+						break;
+					}
+				expect(button != 0, "partial accumulation toolbar exposes an enabled style button");
+				if (button)
+				{
+					const auto& presented = scene.impl_->presented;
+					const auto& b = presented.buttons[button].boundsDip;
+					const POINT at{presented.bounds.left+static_cast<LONG>((b.left+b.right)/2*presented.scale),
+						presented.bounds.top+static_cast<LONG>((b.top+b.bottom)/2*presented.scale)};
+					const POINT away{work.right-8, work.bottom-8};
+					const unsigned hoverStart = partialFrames;
+					scene.Pointer(WM_MOUSEMOVE, at, false, scene.PresentedGeneration());
+					for (int f = 0; f < 15; ++f) frame("button-hover");
+					expect(partialFrames > hoverStart, "toolbar button hover rasters partially");
+					scene.Pointer(WM_LBUTTONDOWN, at, true, scene.PresentedGeneration());
+					for (int f = 0; f < 10; ++f) frame("button-press");
+					scene.Pointer(WM_MOUSEMOVE, away, true, scene.PresentedGeneration());
+					scene.Pointer(WM_LBUTTONUP, away, true, scene.PresentedGeneration());
+					scene.Pointer(WM_MOUSELEAVE, {}, false, scene.PresentedGeneration());
+					for (int f = 0; f < 25; ++f) frame("button-leave");
+				}
+				// 点光：先在编辑器之外开启边缘光（总开关变化整块一次），再在外面移动（应 0 光栅），最后扫过工具栏。
+				SurfaceSharedLighting light;
+				light.edgeLightingEnabled = true;
+				light.cursorVisible = true;
+				light.cursorIntensity = 1;
+				light.cursorRadiusPixels = 48;
+				light.cursorScreenX = 1150;
+				light.cursorScreenY = 40;
+				PublishSharedLighting(light);
+				for (int f = 0; f < 3; ++f) frame("light-enable");
+				const RECT editorBounds = scene.Bounds();
+				const double padding = RenderingAttribute::pointLightDiffuseExtraWidth*scene.impl_->scale+RenderingAttribute::dirtyAntialiasPadding;
+				const unsigned outsideStart = rasters;
+				for (int f = 1; f <= 30; ++f)
+				{
+					light.cursorScreenY = 40+f*4.;
+					RECT influence = ResolveSharedLightInfluence(light, true, padding), overlap{};
+					expect(!IntersectRect(&overlap, &influence, &editorBounds), "fixture point light stays outside the editor");
+					PublishSharedLighting(light);
+					frame("light-outside");
+				}
+				expect(rasters == outsideStart, "point light outside the editor rasterizes nothing");
+				const auto& candidate = scene.impl_->candidate;
+				const auto& tv = candidate.panelFrames[0].visualBounds;
+				const RECT toolbar{editorBounds.left+static_cast<LONG>(tv.left), editorBounds.top+static_cast<LONG>(tv.top),
+					editorBounds.left+static_cast<LONG>(tv.right), editorBounds.top+static_cast<LONG>(tv.bottom)};
+				const long long editorArea = static_cast<long long>(editorBounds.right-editorBounds.left)*(editorBounds.bottom-editorBounds.top);
+				unsigned swept = 0;
+				for (int f = 0; f <= 24; ++f)
+				{
+					const auto previous = light;
+					light.cursorScreenX = toolbar.left-40+(toolbar.right-toolbar.left+80)*f/24.;
+					light.cursorScreenY = (toolbar.top+toolbar.bottom)/2.;
+					PublishSharedLighting(light);
+					frame("light-sweep");
+					if (!last.pixels) continue;
+					++swept;
+					// 允许范围：可见面板 ∩ 旧/新影响圆（外扩 1 像素吸收绘制器局部坐标的取整）。
+					RECT allowed{};
+					for (const auto& panel : candidate.panelFrames)
+					{
+						const auto& v = panel.visualBounds;
+						const RECT screen{editorBounds.left+static_cast<LONG>(v.left), editorBounds.top+static_cast<LONG>(v.top),
+							editorBounds.left+static_cast<LONG>(v.right), editorBounds.top+static_cast<LONG>(v.bottom)};
+						for (const SurfaceSharedLighting* source : std::array<const SurfaceSharedLighting*, 2>{&previous, &light})
+						{
+							RECT circle = ResolveSharedLightInfluence(*source, true, padding), part{};
+							InflateRect(&circle, 1, 1);
+							if (IntersectRect(&part, &screen, &circle)) UnionRect(&allowed, &allowed, &part);
+						}
+					}
+					RECT inside{};
+					expect(!last.full && IntersectRect(&inside, &last.present, &allowed) && EqualRect(&inside, &last.present),
+						"point light damage stays within lit panels and the light circles");
+					expect(static_cast<long long>(last.present.right-last.present.left)*(last.present.bottom-last.present.top) < editorArea,
+						"point light damage is smaller than the editor envelope");
+				}
+				expect(swept > 0, "point light sweeping the toolbar rasterizes");
+				PublishSharedLighting(SurfaceSharedLighting{});
+				for (int f = 0; f < 3; ++f) frame("light-restore");
+				expect(mismatches == 0, "partial raster accumulation equals whole raster on every frame");
 			}
 		}
 

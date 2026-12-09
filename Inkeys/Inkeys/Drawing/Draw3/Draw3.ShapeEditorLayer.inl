@@ -200,25 +200,46 @@ public:
 		content_.Advance(now);
 		if (!content_.Visible()) { layer.tiles.clear(); return; }
 		const auto origin = target.transform.clientOriginOnScreen;
-		if (!content_.NeedsPresent() && origin.x == candidateOrigin_.x && origin.y == candidateOrigin_.y &&
-			!layer.tiles.empty()) return;
-		candidateOrigin_ = origin;
 		auto bounds = content_.Bounds();
 		OffsetRect(&bounds,-origin.x,-origin.y);
 		RECT clip{};
-		screenTiles_.clear();
-		if (IntersectRect(&clip,&bounds,&target.canvasViews.front().clipInTarget))
+		if (!IntersectRect(&clip,&bounds,&target.canvasViews.front().clipInTarget))
 		{
-			// 整个内容包络一块纹理，每次更新只绘制一遍场景；屏幕外既不分配纹理也不计入手动合成。
-			// 包络已与画布裁剪相交，尺寸不超过画布后备缓冲，也就不超过设备最大纹理边长。
-			if (layer.tiles.empty()) layer.tiles.emplace_back();
-			layer.tiles[0].bounds = clip;
-			layer.tiles[0].redraw = true;
-			layer.tiles[0].capacityPolicy = Layers::CapacityPolicy::Dynamic;
-			OffsetRect(&clip,origin.x,origin.y);
-			screenTiles_.push_back(clip);
+			// 屏幕外既不分配纹理也不计入手动合成；未受理的变化留在管线里，回到屏幕内时按块坐标变化整块。
+			screenTiles_.clear();
+			layer.tiles.clear();
+			return;
 		}
-		layer.tiles.resize(screenTiles_.size());
+		RECT screen = clip;
+		OffsetRect(&screen,origin.x,origin.y);
+		// 块坐标变化（画布原点、块范围）走整块，不能当作空计划（§7.1 第 5 步第 5 条）。
+		const bool moved = layer.tiles.empty() || origin.x != candidateOrigin_.x || origin.y != candidateOrigin_.y ||
+			!EqualRect(&layer.tiles[0].bounds,&clip);
+		const auto plan = content_.PlanFrame(screen,moved);
+		if (!moved && !plan.pixels && !plan.hitChanged) return;
+		candidateOrigin_ = origin;
+		// 整个内容包络一块纹理（单块、动态容量）。包络已与画布裁剪相交，尺寸不超过画布后备缓冲，也就不超过设备最大纹理边长。
+		if (layer.tiles.empty()) layer.tiles.emplace_back();
+		auto& tile = layer.tiles[0];
+		tile.bounds = clip;
+		tile.capacityPolicy = Layers::CapacityPolicy::Dynamic;
+		screenTiles_.assign(1,screen);
+		if (plan.pixels)
+		{
+			// 管线计划（屏幕像素）换成块局部：整块或局部损伤；未光栅的旧请求被这份更大的计划覆盖。
+			tile.partial = !plan.full;
+			tile.damage = {};
+			if (tile.partial)
+			{
+				RECT local = plan.present;
+				OffsetRect(&local,-screen.left,-screen.top);
+				const RECT extent{0,0,clip.right-clip.left,clip.bottom-clip.top};
+				IntersectRect(&tile.damage,&local,&extent);
+			}
+			tile.redraw = !tile.partial || !IsRectEmpty(&tile.damage) || tile.redraw;
+		}
+		// 无像素计划已在 PlanFrame 受理；命中变化借命中版本让块提交一次（不光栅），SyncCommitted 随之提交命中。
+		else if (plan.hitChanged) ++tile.mainBarHitVersion;
 	}
 
 	void SyncCommitted()
@@ -276,7 +297,7 @@ private:
 	int64_t frequency_;
 	CanvasContentIdentity page_;
 	std::atomic<uint64_t>* hitGenerationProbe_;
-	Inkeys::UI::Bar::ShapeEditorSurface content_{true};
+	Inkeys::UI::Bar::ShapeEditorSurface content_;
 	ShapeContactGroup group_;
 	std::vector<RECT> screenTiles_;
 	POINT candidateOrigin_{}, committedOrigin_{};
