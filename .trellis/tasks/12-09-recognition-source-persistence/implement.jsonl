@@ -1,0 +1,4 @@
+{"file":".trellis/spec/native-desktop/uink-storage.md","reason":"整页写入、逐笔续接、空闲补整页与冷读安装的现行合同；本任务改变整页快照内容与续接条件。"}
+{"file":".trellis/spec/native-desktop/draw3-integration.md","reason":"图形识别与条件渲染修正合同（原稿条件项、再识别副本、撤回语义）；本任务改其保存与重载描述。"}
+{"file":".trellis/tasks/archive/2026-11/11-24-uink-1-1-adaptation/research/uink-v11-spec.md","reason":"UInk 1.1 INK-15 末尾最新组与 SAVE-4 保留隐藏原稿的规则。"}
+{"file":".trellis/spec/native-desktop/cpp-conventions.md","reason":"源文件编码、模块与注释约定。"}
