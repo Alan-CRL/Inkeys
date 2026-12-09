@@ -10,7 +10,9 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
+#include <cstring>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -38,11 +40,96 @@ namespace Inkeys::Business::ScrollFollow
 		std::atomic_bool shutdownRequested = false;
 		struct Service;
 		std::atomic<Service*> existingService = nullptr;
+		// 显示侧运动模型：把间隔不均、频率低于显示刷新率的可信测量，变成任意时刻都能取值的连续位置。
+		// 纯数值：不持锁、不读时钟，时间（秒）全部由调用方给出；位置单位与测量相同。
+		struct MotionModel
+		{
+			// 外推提前量的上限：要盖住“采集到发布”的延迟再加一个测量间隔，否则两次测量之间会停顿，稳态下也一直落后。
+			static constexpr double MaximumLead = 0.100;
+			static constexpr double CorrectionTime = 0.040; // 纠偏按指数收敛的时间常数
+			static constexpr double VelocityBlend = 0.6;    // 新速度样本的权重
+			static constexpr double StopSpeed = 1.0;        // 低于此速度（像素/秒）视为静止
+			static constexpr double StepDistance = 24.0;    // 从静止一步走出这么远时直接到位，不做平滑过渡
+			static constexpr double GapReset = 0.25;        // 两次测量相隔超过这么久视为失测过：不跨越缺口估速，也不从旧位置平滑过渡
+			static constexpr double MinimumInterval = 0.002; // 间隔短于此不估速，避免除以接近零的时间
+			struct Point { double x = 0, y = 0; };
+			bool valid = false;
+			double time = 0, offsetTime = 0, stability = 0;
+			Point position{}, velocity{}, offset{};
+			int still = 0;
+			[[nodiscard]] Point Evaluate(double now) const noexcept
+			{
+				if (!valid) return position;
+				// 速度越稳定，敢用的提前量越多；没有新测量时最多外推到上限，之后停住，不会一直滑出去。
+				const double lead = std::min(std::max(0.0, now - time), MaximumLead * stability);
+				const double decay = std::exp(-std::max(0.0, now - offsetTime) / CorrectionTime);
+				return { position.x + velocity.x * lead + offset.x * decay, position.y + velocity.y * lead + offset.y * decay };
+			}
+			// at：这次测量对应画面的采集时刻；now：当前时刻（测量到达时已经过了采集、追踪的延迟）。
+			// 返回 false 表示这次测量没有被采用（数值非有限，或时间不晚于上一次）。
+			bool Measure(double at, double x, double y, double now) noexcept
+			{
+				if (!std::isfinite(at) || !std::isfinite(x) || !std::isfinite(y) || !std::isfinite(now)) return false;
+				// 第一次测量，或失测了一段时间之后的第一次：直接到位，速度从头估起。
+				if (!valid || at - time > GapReset) { *this = {}; valid = true; time = at; offsetTime = now; position = { x, y }; return true; }
+				if (at <= time) return false;
+				const double interval = at - time;
+				if (interval < MinimumInterval) { position = { x, y }; return true; }
+				const Point shown = Evaluate(now);
+				const Point sample{ (x - position.x) / interval, (y - position.y) / interval };
+				const double moved = std::hypot(x - position.x, y - position.y);
+				const double before = std::hypot(velocity.x, velocity.y), after = std::hypot(sample.x, sample.y);
+				still = moved < .01 ? still + 1 : 0;
+				// 从静止一步走出很远：可能是没有过渡动画的滚动（走一步就停），也可能是快速滚动的第一帧，这一刻分不出来。
+				// 两种情况都直接到位、暂不外推；速度照常记下，下一次测量若继续移动就开始外推，若停住则速度归零。
+				const bool step = before < StopSpeed && moved >= StepDistance;
+				if (still >= 2) { velocity = {}; stability = 0; }
+				else
+				{
+					// 刚起步（此前没有速度）时还不外推；速度变化越大，提前量用得越少。
+					const double change = std::hypot(sample.x - velocity.x, sample.y - velocity.y);
+					stability = before < StopSpeed ? 0 : std::clamp(1 - 2 * change / std::max(before, after), 0.0, 1.0);
+					// 起步时直接采用第一段速度，之后按权重平滑。
+					velocity = before < StopSpeed ? sample : Point{ velocity.x + VelocityBlend * (sample.x - velocity.x), velocity.y + VelocityBlend * (sample.y - velocity.y) };
+				}
+				position = { x, y }; time = at; offset = {}; offsetTime = now;
+				// 上面那种情况直接到位。其余情况记下“此刻正在显示的位置”与新估计之差，让它随时间收敛，纠偏时不来回跳。
+				if (!step) { const Point fresh = Evaluate(now); offset = { shown.x - fresh.x, shown.y - fresh.y }; }
+				return true;
+			}
+		};
+		struct QueuedFrame
+		{
+			// 采集回调里拷出的工作区裁剪：紧凑 top-down BGRA，行距为宽×4。frame.bgra 不保留。
+			Capture::Frame frame{};
+			std::vector<std::uint32_t> pixels;
+			int left = 0, top = 0, right = 0, bottom = 0; // 交付像素坐标下的工作区
+			Clock::time_point queuedAt{};
+			std::chrono::microseconds copy{};
+			std::uint64_t overwritten = 0;
+		};
 		struct Context
 		{
 			std::shared_ptr<Draw::Follow::Channel> channel;
-			CV::VisualMotionTracker tracker; // 仅原 Mag 回调串行使用。
+			CV::VisualMotionTracker tracker; // 仅追踪线程使用；测试端口下由投帧的调用线程使用。
+			// 最新帧单槽：采集线程填好 spare 后与 slot 交换，追踪线程取走时与 working 交换；来不及处理的旧帧直接被覆盖。
+			std::mutex slotMutex;
+			std::condition_variable slotReady;
+			QueuedFrame slot, spare, working; // spare 仅采集线程，working 仅追踪线程，slot 持锁访问
+			bool pending = false, closed = false, synchronous = false;
+			std::uint64_t overwritten = 0;
+			std::uint64_t trackedSequence = 0; // 仅处理帧的线程：上一次交给 Tracker 或录制的采集序号
+			// 运动模型及其发布状态：追踪线程写入测量，追踪线程与控制线程都可能发布，全部在 motionMutex 内。
+			bool modelEnabled = false;
+			std::mutex motionMutex;
+			MotionModel motion;
+			Draw::Follow::Identity motionIdentity{};
+			double trustedX = 0, trustedY = 0, publishedX = 0, publishedY = 0;
+			std::uint64_t measurementSequence = 0, publishSequence = 0, publishedMeasurement = 0;
+			Clock::time_point measuredAt{}, evaluatedAt{};
+			void Close() noexcept { { std::scoped_lock lock(slotMutex); closed = true; } slotReady.notify_all(); }
 			std::atomic_bool initialized = false, tracking = false, paused = false;
+			std::atomic_bool lost = false; // Tracker 最近一次结果处于丢失状态；仅用于业务状态显示，不停采集
 			std::atomic<Debug::PauseCause> debugPauseCause = Debug::PauseCause::None;
 			std::atomic_uint64_t captureSession = 0;
 			std::uint64_t session = 0;
@@ -60,7 +147,7 @@ namespace Inkeys::Business::ScrollFollow
 			Clock::time_point now = Clock::time_point{} + std::chrono::seconds(100);
 			std::uint64_t projection = 0, acknowledged = ~std::uint64_t{0}, acknowledgedRevision = 0, nextCapture = 11;
 			unsigned holds = 0, starts = 0, stops = 0;
-			bool available = true, beginAllowed = true;
+			bool available = true, beginAllowed = true, motionModel = false;
 			Capture::StartStatus startStatus = Capture::StartStatus::Started;
 		};
 		thread_local TestPorts* testPorts = nullptr;
@@ -192,20 +279,111 @@ namespace Inkeys::Business::ScrollFollow
 			if (diagnostics.load()) Draw::DiagnosticOutput::Printf(Draw::DiagnosticOutput::Stream::Error,
 				"[ScrollFollow] event=%s session=%llu\n", event, static_cast<unsigned long long>(session));
 		}
+		void Track(const std::shared_ptr<Context>& context, const QueuedFrame& queued) noexcept;
+		std::atomic_bool motionModel = true;
+		double Seconds(Clock::time_point time) noexcept { return std::chrono::duration<double>(time.time_since_epoch()).count(); }
+		struct Measurement { double x = 0, y = 0; std::uint64_t sequence = 0; Clock::time_point at{}; Draw::Follow::Identity identity{}; };
+		// 置暂停与发布共用 motionMutex：发布在锁内检查暂停标志，置暂停也在锁内，检查之后、发布之前不会再插进一次暂停。
+		void MarkPaused(Context& context) noexcept { std::scoped_lock lock(context.motionMutex); context.paused.store(true); }
+		// 按当前时刻从运动模型取位置并发布；measurement 非空时先把这次测量写入模型。
+		// 取时、写入、取值、发布都在同一把锁内：追踪线程与控制线程都会调用，序号更大的发布不能带着更早时刻的位置。
+		// 位置与依据的测量都没有变化时不发布，静止时不反复唤醒绘制线程。
+		bool PublishModel(const std::shared_ptr<Context>& context, const Measurement* measurement = nullptr) noexcept
+		{
+			{
+				std::scoped_lock lock(context->motionMutex);
+				// 暂停可能发生在这一帧的追踪计算期间；提交前再查一次。
+				if (context->paused.load() || shutdownRequested.load(std::memory_order_acquire)) return false;
+				const auto now = std::max(Now(), context->evaluatedAt);
+				context->evaluatedAt = now;
+				if (measurement && context->motion.Measure(Seconds(measurement->at), measurement->x, measurement->y, Seconds(now)))
+				{
+					context->trustedX = measurement->x; context->trustedY = measurement->y; context->measurementSequence = measurement->sequence;
+					context->measuredAt = measurement->at; context->motionIdentity = measurement->identity;
+				}
+				if (!context->motion.valid) return false;
+				const auto point = context->motion.Evaluate(Seconds(now));
+				if (context->publishSequence && context->publishedMeasurement == context->measurementSequence
+					&& std::abs(point.x - context->publishedX) < .01 && std::abs(point.y - context->publishedY) < .01) return false;
+				Draw::Follow::Target target{ context->session, context->publishSequence + 1, context->motionIdentity, point.x, point.y };
+				target.readCompletedAt = context->measuredAt;
+				target.trustedX = context->trustedX; target.trustedY = context->trustedY;
+				target.measurement = context->measurementSequence; target.predicted = true;
+				// 在同一把锁内发布，两条线程的发布序号才不会乱序。
+				if (!context->channel->Publish(target)) return false;
+				++context->publishSequence; context->publishedX = point.x; context->publishedY = point.y;
+				context->publishedMeasurement = context->measurementSequence;
+			}
+			WakeHost();
+			return true;
+		}
+		// 采集回调（原 MagnifierThread）：只裁剪、拷贝、入槽，不在这里运行 Tracker。
 		void Frame(const std::shared_ptr<Context>& context, const Capture::Frame& frame) noexcept
 		{
 			const auto owner = context->channel->Read();
 			if (shutdownRequested.load(std::memory_order_acquire) || !owner.publishing || owner.session != context->session ||
 				frame.session != context->captureSession.load(std::memory_order_acquire) || context->paused.load()) return;
-			const int left = std::max(0, frame.geometry.workArea.left - frame.geometry.sourceRect.left);
-			const int top = std::max(0, frame.geometry.workArea.top - frame.geometry.sourceRect.top);
-			const int right = std::min(frame.width, frame.geometry.workArea.right - frame.geometry.sourceRect.left);
-			const int bottom = std::min(frame.height, frame.geometry.workArea.bottom - frame.geometry.sourceRect.top);
-			if (right <= left || bottom <= top) { Debug::LatchPause(context->debugPauseCause, Debug::PauseCause::InvalidRoi); context->paused = true; return; }
-			const auto offset = static_cast<std::size_t>(top) * frame.strideBytes + static_cast<std::size_t>(left) * 4;
+			// 半分辨率后端交付的一个像素对应 2×2 个源像素；工作区换算到交付像素时向内取整。
+			const int scale = frame.sourcePixelsPerPixelX >= 2 ? 2 : 1;
+			const int left = std::max(0, (frame.geometry.workArea.left - frame.geometry.sourceRect.left + scale - 1) / scale);
+			const int top = std::max(0, (frame.geometry.workArea.top - frame.geometry.sourceRect.top + scale - 1) / scale);
+			const int right = std::min(frame.width, (frame.geometry.workArea.right - frame.geometry.sourceRect.left) / scale);
+			const int bottom = std::min(frame.height, (frame.geometry.workArea.bottom - frame.geometry.sourceRect.top) / scale);
+			if (right <= left || bottom <= top) { Debug::LatchPause(context->debugPauseCause, Debug::PauseCause::InvalidRoi); MarkPaused(*context); return; }
+			const auto copyBegan = Clock::now();
+			auto& spare = context->spare;
+			const std::size_t rowPixels = static_cast<std::size_t>(right - left);
+			try { spare.pixels.resize(rowPixels * static_cast<std::size_t>(bottom - top)); }
+			catch (...) { Debug::LatchPause(context->debugPauseCause, Debug::PauseCause::ControlFailure); MarkPaused(*context); return; }
+			const auto* source = reinterpret_cast<const std::uint8_t*>(frame.bgra.data());
+			for (int row = top; row < bottom; ++row)
+				std::memcpy(spare.pixels.data() + static_cast<std::size_t>(row - top) * rowPixels,
+					source + static_cast<std::size_t>(row) * frame.strideBytes + static_cast<std::size_t>(left) * 4, rowPixels * 4);
+			spare.frame = frame; spare.frame.bgra = {};
+			spare.left = left; spare.top = top; spare.right = right; spare.bottom = bottom;
+			spare.queuedAt = Clock::now();
+			spare.copy = std::chrono::duration_cast<std::chrono::microseconds>(spare.queuedAt - copyBegan);
+			if (context->synchronous) { spare.overwritten = 0; Track(context, spare); return; }
+			{
+				std::scoped_lock lock(context->slotMutex);
+				if (context->closed) return;
+				if (context->pending) ++context->overwritten;
+				spare.overwritten = context->overwritten;
+				std::swap(context->slot, spare);
+				context->pending = true;
+			}
+			context->slotReady.notify_one();
+		}
+		// 追踪线程：等槽里出现新帧，取走后处理；会话结束时由 Close 唤醒退出。
+		void TrackLoop(const std::shared_ptr<Context>& context) noexcept
+		{
+			for (;;)
+			{
+				{
+					std::unique_lock lock(context->slotMutex);
+					context->slotReady.wait(lock, [&] { return context->closed || context->pending; });
+					if (context->closed) return;
+					std::swap(context->slot, context->working);
+					context->pending = false;
+				}
+				Track(context, context->working);
+			}
+		}
+		void Track(const std::shared_ptr<Context>& context, const QueuedFrame& queued) noexcept
+		{
+			const auto& frame = queued.frame;
+			const int left = queued.left, top = queued.top, right = queued.right, bottom = queued.bottom;
+			// 排队期间会话可能已结束或暂停，处理前重新核对。
+			const auto owner = context->channel->Read();
+			if (shutdownRequested.load(std::memory_order_acquire) || !owner.publishing || owner.session != context->session ||
+				frame.session != context->captureSession.load(std::memory_order_acquire) || context->paused.load()) return;
+			const bool prescaled = frame.sourcePixelsPerPixelX >= 2;
+			const std::size_t rowBytes = static_cast<std::size_t>(right - left) * 4;
 			CV::MotionFrame input;
-			input.image = { reinterpret_cast<const std::uint8_t*>(frame.bgra.data()) + offset,
-				frame.bgra.size_bytes() - offset, frame.strideBytes, right - left, bottom - top, CV::MotionPixelFormat::Bgra32 };
+			input.image = { reinterpret_cast<const std::uint8_t*>(queued.pixels.data()),
+				queued.pixels.size() * 4, rowBytes, right - left, bottom - top, CV::MotionPixelFormat::Bgra32 };
+			// 半分辨率帧已是 Tracker 的处理分辨率；Tracker 输出仍是源像素，下面发布时不再乘比例。
+			input.image.processingResolution = prescaled;
 			input.timestampSeconds = std::chrono::duration<double>(frame.timestamp.time_since_epoch()).count();
 			input.sequence = frame.sequence;
 			input.inputLowInformation = frame.quality.status == Capture::QualityStatus::LowInformation;
@@ -224,6 +402,8 @@ namespace Inkeys::Business::ScrollFollow
 				metadata.roi = { left, top, right, bottom }; metadata.captureWidth = frame.width; metadata.captureHeight = frame.height;
 				metadata.captureStrideBytes = frame.strideBytes; metadata.sourcePixelsPerPixelX = frame.sourcePixelsPerPixelX;
 				metadata.sourcePixelsPerPixelY = frame.sourcePixelsPerPixelY; metadata.sampledAt = frame.timestamp; metadata.sampleInterval = frame.sampleInterval;
+				metadata.slotCopy = queued.copy; metadata.slotOverwritten = queued.overwritten; metadata.previousSequence = context->trackedSequence;
+				metadata.slotWait = std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - queued.queuedAt);
 				if (operation != Debug::Operation::AwaitTracking) debugLease = debugChannel->BeginFrame(metadata, input.image);
 			};
 #if INKEYS_ENABLE_UI3_PRESENTATION_HARNESS
@@ -253,15 +433,32 @@ namespace Inkeys::Business::ScrollFollow
 				if (debugChannel && debugMetadata) debugChannel->RecordInput(*debugMetadata, input, &result);
 				if (result.accepted)
 				{
-					Draw::Follow::Target target{ context->session, frame.sequence, owner.identity,
-						result.total.x * frame.sourcePixelsPerPixelX, result.total.y * frame.sourcePixelsPerPixelY };
-					target.readCompletedAt = frame.timestamp;
-					targetPublished = context->channel->Publish(target);
-					if (targetPublished) WakeHost();
+					const double x = result.total.x * (prescaled ? 1.0 : frame.sourcePixelsPerPixelX), y = result.total.y * (prescaled ? 1.0 : frame.sourcePixelsPerPixelY);
+					if (context->modelEnabled)
+					{
+						// 测量交给运动模型，并立刻按当前时刻发布一次；两次测量之间由控制线程按节拍继续发布。
+						const Measurement measurement{ x, y, frame.sequence, frame.timestamp, owner.identity };
+						targetPublished = PublishModel(context, &measurement);
+					}
+					else
+					{
+						{
+							// 与置暂停共用同一把锁，理由同 PublishModel。
+							std::scoped_lock lock(context->motionMutex);
+							if (!context->paused.load())
+							{
+								Draw::Follow::Target target{ context->session, frame.sequence, owner.identity, x, y };
+								target.readCompletedAt = frame.timestamp;
+								targetPublished = context->channel->Publish(target);
+							}
+						}
+						if (targetPublished) WakeHost();
+					}
 				}
+				context->lost.store(result.state == CV::MotionState::Lost);
 				if (result.state == CV::MotionState::Paused)
 				{
-					Debug::LatchPause(context->debugPauseCause, Debug::PauseCause::TrackerPaused); context->paused.store(true);
+					Debug::LatchPause(context->debugPauseCause, Debug::PauseCause::TrackerPaused); MarkPaused(*context);
 				}
 			}
 			else
@@ -269,6 +466,7 @@ namespace Inkeys::Business::ScrollFollow
 				prepareDebug(Debug::Operation::AwaitTracking);
 				if (debugChannel && debugMetadata) debugChannel->RecordInput(*debugMetadata, input);
 			}
+			context->trackedSequence = frame.sequence;
 			{ std::scoped_lock lock(context->resultMutex); context->result = result; }
 			// AwaitTracking 没有执行 CV：仍保留原业务 store，但不能发布成假拒绝。
 			if (debugChannel && debugMetadata && debugMetadata->operation != Debug::Operation::AwaitTracking)
@@ -293,7 +491,7 @@ namespace Inkeys::Business::ScrollFollow
 			if (auto observer = LiveTrace::observer.load(std::memory_order_acquire))
 				observer->Observe({context->session, frame.session, frame.geometry.displayGeneration,
 					frame.geometry.sourceRect.left, frame.geometry.sourceRect.top, frame.width, frame.height,
-					frame.geometry.sourceRect.left + left, frame.geometry.sourceRect.top + top,
+					frame.geometry.sourceRect.left + left * (prescaled ? 2 : 1), frame.geometry.sourceRect.top + top * (prescaled ? 2 : 1),
 					frame.geometry.sourceRect.right, frame.geometry.sourceRect.bottom,
 					frame.geometry.workArea.left, frame.geometry.workArea.top, frame.geometry.workArea.right, frame.geometry.workArea.bottom,
 					frame.sourcePixelsPerPixelX, frame.sourcePixelsPerPixelY}, operation, input, result);
@@ -316,15 +514,37 @@ namespace Inkeys::Business::ScrollFollow
 			EndReason stopReason = EndReason::Toggle;
 			bool captureStarted = false, projected = false, restoring = false, cleanupLogged = false;
 			std::jthread worker;
+			// 追踪线程不归 Context 所有：它自己持有 Context，若由 Context 析构来等待它会变成自己等自己。
+			std::jthread tracker;
 			explicit Service(bool runWorker = true) { if (runWorker) { worker = std::jthread([this](std::stop_token token) { Run(token); }); existingService.store(this, std::memory_order_release); } }
-			~Service() { if (existingService.load(std::memory_order_acquire) == this) existingService.store(nullptr, std::memory_order_release); worker.request_stop(); wake.notify_all(); }
+			~Service()
+			{
+				if (existingService.load(std::memory_order_acquire) == this) existingService.store(nullptr, std::memory_order_release);
+				worker.request_stop(); wake.notify_all();
+				// 先等控制线程退出，再关闭帧槽；tracker 随成员析构退出。
+				if (worker.joinable()) worker.join();
+				if (context) context->Close();
+			}
 			void Change(State next) noexcept
 			{
 				if (state == next) return;
+				// 会话回到 Off 后不再有帧需要处理，让追踪线程退出。
+				if (next == State::Off && context) context->Close();
 				state = next; visibleState.store(next); visibleSession.store(context ? context->session : 0);
 				Log(next == State::Off ? "off" : next == State::Initializing ? "initializing" :
-					next == State::Tracking ? "tracking" : next == State::Paused ? "paused" : "stopping", context ? context->session : 0);
+					next == State::Tracking ? "tracking" : next == State::Paused ? "paused" : next == State::Lost ? "lost" : "stopping", context ? context->session : 0);
 				RefreshUi();
+			}
+			void StartTracker() noexcept
+			{
+#if INKEYS_ENABLE_UI3_PRESENTATION_HARNESS
+				// 测试端口下投一帧就要同步出结果，不启动线程；运动模型只在用例明确要求时打开。
+				if (testPorts) { context->synchronous = true; context->modelEnabled = testPorts->motionModel; return; }
+#endif
+				context->modelEnabled = motionModel.load(std::memory_order_acquire);
+				// 上一会话的线程在回到 Off 时已被关闭，这里的赋值只是回收它。线程建不起来时退回在采集线程上直接处理。
+				try { tracker = std::jthread([context = context] { TrackLoop(context); }); }
+				catch (...) { context->synchronous = true; }
 			}
 			void Run(std::stop_token token) noexcept
 			{
@@ -371,7 +591,7 @@ namespace Inkeys::Business::ScrollFollow
 				{
 					StopCapture(Capture::StopReason::Shutdown);
 					host.EndFollow(Draw::Follow::Disposition::Shutdown, context ? context->channel : nullptr);
-					if (context) { context->tracking = false; context->paused = true; }
+					if (context) { context->tracking = false; MarkPaused(*context); }
 					toggle = false; stop = false; Change(State::Off); return;
 				}
 				if (toggle)
@@ -385,6 +605,7 @@ namespace Inkeys::Business::ScrollFollow
 						if (host.BeginFollow(candidate->session, candidate->channel))
 						{
 							context = std::move(candidate); serviceHold = host.HoldFollowAction(true, context->channel);
+							StartTracker();
 							started = now; nextStart = now; captureStarted = projected = restoring = cleanupLogged = false;
 							retired = false; stop = false; statistics = {}; Change(State::Initializing);
 						}
@@ -433,14 +654,14 @@ namespace Inkeys::Business::ScrollFollow
 					{ context->tracking = true; statistics = ownsCapture ? capture.statistics : Capture::Statistics{}; Change(State::Tracking); }
 					if (now - started > std::chrono::seconds(5)) { Debug::LatchPause(context->debugPauseCause, Debug::PauseCause::InitializationTimeout); Log("initialization-timeout", context->session); stop = true; }
 				}
-				if ((state == State::Tracking || state == State::Paused) && !stop && ownsCapture)
+				if ((state == State::Tracking || state == State::Lost || state == State::Paused) && !stop && ownsCapture)
 				{
 					// Capture 仅将无效缓冲/近黑列为质量故障；低信息及短时失配由 Tracker 独立判断与恢复。
 					if (capture.statistics.rejected != statistics.rejected)
 					{
 						Debug::LatchPause(context->debugPauseCause, capture.failureStage != Capture::FailureStage::Quality
 							&& capture.statistics.apiFailures != statistics.apiFailures ? Debug::PauseCause::CaptureApi : Debug::PauseCause::CaptureQuality);
-						context->paused = true; Log("capture-invalid", context->session);
+						MarkPaused(*context); Log("capture-invalid", context->session);
 					}
 					if (capture.statistics.apiFailures != statistics.apiFailures || !capture.publishing || owner.clamped)
 					{
@@ -449,7 +670,7 @@ namespace Inkeys::Business::ScrollFollow
 								: capture.reason == Capture::StopReason::ResultTimeout ? Debug::PauseCause::CaptureResultTimeout : Debug::PauseCause::CaptureUnavailable)
 							: Debug::PauseCause::ViewportClamped;
 						Debug::LatchPause(context->debugPauseCause, cause);
-						context->paused = true; if (state != State::Paused) Log(owner.clamped ? "viewport-clamped" : "capture-unavailable", context->session);
+						MarkPaused(*context); if (state != State::Paused) Log(owner.clamped ? "viewport-clamped" : "capture-unavailable", context->session);
 					}
 					statistics = capture.statistics;
 					if (context->paused.load())
@@ -460,7 +681,13 @@ namespace Inkeys::Business::ScrollFollow
 							PublishDebugStatus(debugOnExit.channel, &capture);
 						StopCapture(); Change(State::Paused);
 					}
+					// 丢失不是暂停：采集与追踪照常，只是没有新位移；Tracker 重新对上后回到跟踪。
+					else if (state == State::Tracking && context->lost.load()) Change(State::Lost);
+					else if (state == State::Lost && !context->lost.load()) Change(State::Tracking);
 				}
+				// 两次测量之间由这里按控制线程的节拍补帧；位置没有变化时 PublishModel 自己会跳过。
+				if (state == State::Tracking && !stop && context->modelEnabled && context->tracking.load() && !context->paused.load())
+					(void)PublishModel(context);
 				if (stop && state != State::Stopping)
 				{
 					Log(stopReason == EndReason::ToolIntent ? "end-tool-intent" : stopReason == EndReason::Freeze ? "end-freeze" : stopReason == EndReason::Workspace ? "end-workspace" : stopReason == EndReason::CanvasCommand ? "end-canvas-command" : "end-toggle", context->session);
@@ -572,6 +799,7 @@ namespace Inkeys::Business::ScrollFollow
 		StopCapture(Capture::StopReason::Shutdown);
 	}
 	void SetDiagnostics(bool enabled, bool verbose) noexcept { diagnostics = enabled; verboseFrames = enabled && verbose; }
+	void SetMotionModel(bool enabled) noexcept { motionModel.store(enabled, std::memory_order_release); }
 
 	int RunScrollFollowControlTests() noexcept
 	{
@@ -635,6 +863,82 @@ namespace Inkeys::Business::ScrollFollow
 		try
 		{
 			{
+				// 运动模型（纯数值）。测量每 1/30 秒一次，到达时已过去 40 毫秒；按 1/60 秒取值，与真实轨迹比较。
+				// worst：起步 0.5 秒之后的最大偏差；hold：同样条件下“收到测量才动”的最大偏差；beyond：越过终点的最大量；
+				// backward：相邻两次取值之间往回走的最大量（轨迹单调向前时应为零，说明纠偏没有造成来回跳）。
+				struct Outcome { double worst = 0, hold = 0, beyond = 0, last = 0, backward = 0; };
+				const auto simulate = [](const auto& truth, double duration, double silentAfter = 1e9)
+				{
+					Outcome outcome; MotionModel model; double nextMeasure = 0, held = 0;
+					const double end = truth(duration);
+					for (double now = 0; now <= duration + 1e-9; now += 1.0 / 60)
+					{
+						while (nextMeasure + .040 <= now + 1e-9 && nextMeasure <= silentAfter)
+						{ model.Measure(nextMeasure, 0, truth(nextMeasure), nextMeasure + .040); held = truth(nextMeasure); nextMeasure += 1.0 / 30; }
+						if (!model.valid) continue;
+						const double value = model.Evaluate(now).y;
+						outcome.backward = std::max(outcome.backward, outcome.last - value);
+						outcome.last = value;
+						if (now >= .5) { outcome.worst = std::max(outcome.worst, std::abs(outcome.last - truth(now))); outcome.hold = std::max(outcome.hold, std::abs(held - truth(now))); }
+						outcome.beyond = std::max(outcome.beyond, outcome.last - end);
+					}
+					return outcome;
+				};
+				const auto steady = simulate([](double t) { return 600 * t; }, 1.5);
+				check(steady.worst <= 1 && steady.hold >= 30 && steady.backward <= .01, "model follows constant speed within a pixel, never stepping back, where holding lags by tens");
+				const auto fast = simulate([](double t) { return 2400 * t; }, 1.5);
+				check(fast.worst <= 1 && fast.hold >= 120 && fast.backward <= .01, "fast scrolling that starts from rest is not mistaken for a step");
+				const auto glide = simulate([](double t) { return 900 * (1 - std::exp(-t / .5)); }, 3.0);
+				check(glide.worst <= .5 * glide.hold && glide.beyond <= 1 && std::abs(glide.last - 900 * (1 - std::exp(-3.0 / .5))) <= 1,
+					"model halves the lag of a decelerating glide and does not pass the resting position");
+				const auto halt = simulate([](double t) { return 600 * std::min(t, .75); }, 1.5);
+				check(halt.beyond <= 600 * .08 && std::abs(halt.last - 450) <= 1, "abrupt stop overshoot is bounded by the pipeline delay and settles back");
+				const auto jump = simulate([](double t) { return t < .75 ? 0.0 : 120.0; }, 1.5);
+				check(jump.beyond <= .01 && std::abs(jump.last - 120) <= .01, "a step from rest lands exactly without overshoot");
+				const auto turn = simulate([](double t) { return t < .75 ? 600 * t : 450 - 600 * (t - .75); }, 1.5);
+				check(turn.worst <= turn.hold + 600 * .08 && std::abs(turn.last) <= 1, "a full-speed reversal stays bounded and converges again");
+				// 丢失：0.5 秒之后不再有测量，位置最多外推到提前量上限就停住。
+				MotionModel lost;
+				for (double at = 0; at <= .5; at += 1.0 / 30) (void)lost.Measure(at, 0, 600 * at, at + .040);
+				const double frozen = lost.Evaluate(.8).y;
+				check(std::abs(frozen - lost.Evaluate(2.0).y) <= .01 && frozen <= lost.position.y + 600 * MotionModel::MaximumLead + 1, "without measurements the model freezes after the lead limit");
+				// 失测两秒后的第一次测量：直接到位，不带旧速度，也不从冻结的位置平滑过渡。
+				check(lost.Measure(2.5, 0, 5000, 2.54) && lost.Evaluate(2.54).y == 5000 && lost.Evaluate(2.6).y == 5000, "the first measurement after a gap lands exactly and carries no stale velocity");
+				// 非有限值、时间不晚于上一次的测量不被采用；间隔极短时不估速。
+				MotionModel guarded; (void)guarded.Measure(1, 0, 10, 1.04);
+				check(!guarded.Measure(1, 0, 20, 1.05) && !guarded.Measure(.9, 0, 20, 1.05) && !guarded.Measure(1.1, 0, std::nan(""), 1.14)
+					&& guarded.Measure(1.0005, 0, 12, 1.05) && std::isfinite(guarded.Evaluate(1.2).y) && std::abs(guarded.Evaluate(1.2).y) < 1000,
+					"non-finite, stale and near-simultaneous measurements cannot corrupt the model");
+			}
+			{
+				// 运动模型接入：发布序号由模型自己递增并注明依据的测量；会话结束的终值取可信测量，不取外推值。
+				Environment e; e.ports.motionModel = true; e.Track();
+				e.Emit(2, 4); e.service.Tick();
+				const auto first = e.ports.channel->Read().latest;
+				check(e.service.context->modelEnabled && first.predicted && first.measurement == 2 && first.sequence >= 1,
+					"model publishes with its own sequence and names the measurement");
+				e.Emit(3, 8); e.Emit(4, 12);
+				// 帧时间戳是 now 之后 50 毫秒的倍数；把时钟拨到最后一帧之后，才有真正的提前量。
+				e.ports.now += std::chrono::milliseconds(4 * 50 + 30); e.service.Tick();
+				const auto second = e.ports.channel->Read().latest;
+				check(second.predicted && second.measurement == 4 && second.sequence > first.sequence
+					&& std::hypot(second.x - second.trustedX, second.y - second.trustedY) > .5, "tick publishes an extrapolated position ahead of the last measurement");
+				// 外推出来的位置已经被应用之后再结束：终值仍取可信测量，并且带着更大的序号被重新应用。
+				e.ports.channel->Applied(second.session, second.sequence, 0, 0, false);
+				RequestStop(EndReason::Toggle);
+				const auto sealed = e.ports.channel->Read();
+				const auto final = e.ports.channel->Pending(true);
+				check(!sealed.final.predicted && sealed.final.x == second.trustedX && sealed.final.y == second.trustedY
+					&& sealed.final.sequence == sealed.latest.sequence + 1 && final && final->x == second.trustedX,
+					"session end re-applies the trusted measurement rather than the extrapolated position");
+				const auto publishedBefore = e.service.context->publishSequence;
+				e.ports.now += std::chrono::milliseconds(16);
+				check(!PublishModel(e.service.context) && e.service.context->publishSequence == publishedBefore && e.ports.channel->Read().latest.sequence == sealed.latest.sequence,
+					"a publish after the seal is refused and leaves the sequence untouched");
+				e.End();
+				check(e.service.state == State::Off, "model session ends through the existing barrier");
+			}
+			{
 				DebugScope debug; Environment e;
 				check(debug.channel != nullptr, "debug model enabled without HWND");
 				e.ports.capture.reason = Capture::StopReason::GeometryChanged; e.ports.capture.session = 9;
@@ -685,16 +989,22 @@ namespace Inkeys::Business::ScrollFollow
 				e.Emit(4,0,0x12345678u); e.service.Tick();
 				check(e.service.state == State::Tracking, "third ordinary reject remains in bounded recovery");
 				for (unsigned seq=5; seq<=25 && e.service.state==State::Tracking; ++seq) { e.Emit(seq,0,0x12345678u); e.service.Tick(); }
-				check(e.service.state == State::Paused && !e.service.context->tracking && !e.ports.capture.publishing, "recovery timeout pauses actual Business");
+				// 普通失配到期：进入丢失，采集与追踪照常，不是暂停。
+				for (unsigned seq=26; seq<=27 && e.service.state==State::Tracking; ++seq) { e.Emit(seq,0,0x12345678u); e.service.Tick(); }
+				check(e.service.state == State::Lost && e.service.context->tracking && !e.service.context->paused && e.ports.capture.publishing, "recovery timeout enters Lost and keeps capture running");
 				if (debug.channel)
 				{
 					e.service.Tick();
 					check(debug.channel->ConsumeLatest() && debug.channel->Displayed()->metadata.identity.sequence >= 20
-						&& !debug.channel->Displayed()->tracker.result.accepted && debug.channel->Displayed()->tracker.result.state == CV::MotionState::Paused
-						&& debug.channel->ReadLive().status.pauseCause == Debug::PauseCause::TrackerPaused, "actual final rejection/cause survive Requested capture stop");
+						&& !debug.channel->Displayed()->tracker.result.accepted && debug.channel->Displayed()->tracker.result.state == CV::MotionState::Lost
+						&& debug.channel->ReadLive().status.pauseCause == Debug::PauseCause::None, "lost frames reach the debug channel without a pause cause");
 				}
-				e.Emit(26,4); e.service.Tick(); check(e.service.state == State::Paused && e.ports.channel->Read().latest.sequence == 0, "Paused never auto-recovers");
-				RequestStop(); e.End(); check(e.service.state == State::Off && e.ports.holds == 0, "Paused can end and return hold");
+				// 这次会话还没有锁定过目标：新画面到来后重新开始发现，业务状态回到跟踪，随后的位移照常发布。
+				e.Emit(40,4); e.service.Tick();
+				check(e.service.state == State::Tracking && e.ports.channel->Read().latest.sequence == 0, "Lost returns to Tracking once the Tracker resumes, without publishing a guess");
+				e.Emit(41,8); e.service.Tick();
+				check(e.ports.channel->Read().latest.sequence == 41, "tracking continues after recovery");
+				RequestStop(); e.End(); check(e.service.state == State::Off && e.ports.holds == 0, "recovered session can end and return hold");
 			}
 			{
 				DebugScope debug; Environment e; check(debug.channel && debug.channel->ArmRecording(), "arm before next session");

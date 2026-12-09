@@ -38,6 +38,11 @@ namespace Inkeys::Business::ScrollFollow::Debug
 		double sourcePixelsPerPixelX = 1, sourcePixelsPerPixelY = 1;
 		Capture::TimePoint sampledAt{};
 		std::chrono::microseconds sampleInterval{};
+		// 帧槽：入槽拷贝耗时、入槽到被追踪线程取走的等待、会话内被覆盖未处理的帧数。
+		std::chrono::microseconds slotCopy{}, slotWait{};
+		std::uint64_t slotOverwritten = 0;
+		// Tracker 在本会话里处理的上一帧的采集序号；单槽会丢掉来不及处理的帧，录制据此核对没有漏录。0 表示按相邻序号核对。
+		std::uint64_t previousSequence = 0;
 	};
 	struct FramePacket
 	{

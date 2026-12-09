@@ -90,3 +90,43 @@ Frame 按值追加本次 Statistics 与真实 sampleInterval，Snapshot 追加 R
 原 FreezeCaptureBackend 每次 Begin 重置 primed；首次成功 Read 标记 BackendResult.warmup，Session 仍核对几何、质量、启动期限和发布权，但有效预热帧不回调、不加 sequence/accepted、不续活性，也不记图像故障，单独累计 warmupReads。下一轮立即 Update，沿现有未首次交付时的100ms等待 Read，才允许建立 F0。无效缓冲/近黑/API错误保留原保护。Stop、在途借用、Drain、Mag/Freeze owner 与窗口寿命不变。
 
 warmupReads 应在当前统计、帧快照和导出中明确可见。此规则由本机三次会话首两帧完整像素证据支持，不意味着 PrintWindow 已获得 compositor 时间戳，也不能替代其他系统的排除/新鲜度验收。
+
+## 2026-12-09 第二版：回调取帧、半分辨率交付与调度
+
+本节是当前合同。它取代前文三处：“正式路径不登记缩放回调”；“目标 50 ms/20 Hz、首次 Update 后等待 800 ms、稳定等待 10 ms”作为产品节拍；“Update 复用 Invalidate/Redraw”。普通定格、窗口所有权、Stop 与排空、首帧预热等其余条款保留。依据见任务 12-08-sfv2-b-capture-pipeline 的 research/。
+
+后端：
+
+- 三种：`CallbackHalf`（主路径）、`Callback`（1:1 回调）、`Readback`（PrintWindow 回读）。`Statistics::backendKind` 与 `BackendResult::kind` 如实上报本次用的是哪一种。
+- `MagSetImageScalingCallback`、`MagGetImageScalingCallback` 用 GetProcAddress 动态查找，不增加硬导入；查不到就走回读。
+- 回调在 Mag 窗口所属线程上、在 `MagSetWindowSource` 返回之前同步执行，显示窗口后的第一次设源就会触发。回调里不等待锁、不分配、不写日志；接收缓冲是静态寿命（系统自行重绘时也会触发回调）。
+- **系统传给回调的窗口句柄不是 Mag 控件本身，而是它内部的子窗口（类名 MilMagnifierHwnd，父窗口是控件）。** 核对归属时两种都要认，父窗口用 `GetAncestor(window, GA_PARENT)` 取（`GetParent` 对顶层窗口返回的是所有者）。只认控件本身的话回调永远被拒收，每次会话都会悄悄退回回读——这个错误曾经存在，定向测试查不出来，只有实屏测试能发现。
+- 回调只接收本会话子窗口、32 位格式、尺寸相符的画面；同格式同布局时按整行步长原样交还给系统（控件表面与未登记回调时一致）。
+- 首轮设源后回调没有触发：本会话改用回读，之后不再切换。
+
+半分辨率交付：
+
+- 子窗口改为半尺寸，变换设为 0.5 倍。Frame 的 width/height 是交付尺寸，`sourcePixelsPerPixelX/Y` 为 2。前文“只接受 identity 矩阵”的检查改为按后端核对。
+- 比例精确为 2，但系统的缩放核不是严格对齐的 2×2 均值：跨在颜色边界上的像素混合比例不同。逐像素核对只能比较落在同一色块内部的像素。
+- 只有工作区裁剪缩半后不小于 160×120（Tracker 的最小输入）才选半分辨率，取整方式与业务层裁剪相同。
+- 业务层把这样的帧交给 Tracker 时设置 `processingResolution`。
+
+还原：
+
+- 会话结束时撤销回调、把子窗口尺寸与变换还原。登记接口的返回值不可靠，以读回的当前值为准。
+- 没还原成功的标记保留，并且属于登记时的那个子窗口。普通定格事务开始前调用 `EnsureRestored()` 再试；仍不成功，这一次定格按失败处理，不能把半尺寸或 0.5 倍的控件交给定格。子窗口已经销毁或被替换时丢弃标记，不能把旧状态套到新窗口上。
+
+调度：
+
+- `Session::Start` 接受 `Schedule{interval, settle, minimumGap}`。默认值保持 50 ms、10 ms、0（回读与测试）。
+- 产品按主屏刷新率（限制在 30 到 120）给 interval，settle 为 0，minimumGap 为 4 ms：上一轮结束到下一轮开始之间至少留出这段空隙，让窗口所属线程处理别的消息。会话期间 `timeBeginPeriod(1)`。
+- 回调后端不再同步重绘；探针证实设源之后的画面即为最新。回读后端仍然 Invalidate。
+- 首帧预热规则不变。预热帧之后同样留出 minimumGap。
+
+实测与边界（不得外推）：
+
+- 内屏 2880×1920、60 Hz，独立探针：1:1 回调只能到 30 Hz；0.5 倍时 55 到 58 Hz，窗口所属线程的消息延迟 P95 约 12 到 19 ms。
+- 外接 1920×1080、75 Hz，产品进程实屏测试（Debug 构建，不含 Tracker）：交付 59.4 帧/秒，设源中位 6.2 ms；21 次会话结束后回调与布局都已还原；与普通定格的交接通过。
+- 实屏测试没有整体通过：20 轮启停后的资源计数一项失败（GDI 不变，USER 在 60 与 61 之间来回，无逐轮增长，原因未查清），它之后的子测试没有执行。强制回读、强制 1:1 回调两种后端没有在实屏上跑过。
+- 环境变量 `INKEYS_SCROLL_FOLLOW_CAPTURE_BACKEND`（readback 或 callback）只在内部测试构建里生效；`INKEYS_SCROLL_FOLLOW_CAPTURE_EXPECT` 让实屏测试逐帧核对后端。
+- 实屏测试夹具自己创建 Mag 窗口、不经过产品启动流程，须自行声明定格开关要求的“放大 API 可用”标志并在结束时还原。

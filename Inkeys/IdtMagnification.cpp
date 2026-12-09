@@ -17,6 +17,7 @@
 #include <filesystem>
 #include <mutex>
 #include <thread>
+#include <timeapi.h>
 
 #if INKEYS_ENABLE_UI3_PRESENTATION_HARNESS
 #include "Inkeys/Drawing/Draw3/Draw3.Product.h"
@@ -270,33 +271,144 @@ namespace
 		return { rect.left, rect.top, rect.right, rect.bottom };
 	}
 
+	// ---- 缩放回调取帧：会话期间登记，结束时恢复登记前的值 ----
+	using SetScalingCallbackFn = BOOL(WINAPI*)(HWND, MagImageScalingCallback);
+	using GetScalingCallbackFn = MagImageScalingCallback(WINAPI*)(HWND);
+	// 回调交付的 32 位像素格式（字节序 B、G、R、X）；其他格式不接收，等同于回调没有触发。
+	constexpr GUID scalingPixelFormat = { 0xf5c7ad2d, 0x6a8d, 0x43dd, { 0xa7, 0xa8, 0xa2, 0x99, 0x35, 0x26, 0x1a, 0xe9 } };
+	struct CallbackSink
+	{
+		// 静态寿命：系统自行重绘控件时也会触发回调，迟到的回调不能碰到已销毁的对象。
+		std::mutex mutex;
+		std::vector<std::uint32_t> incoming;
+		HWND window = nullptr;
+		int width = 0, height = 0;
+		std::uint64_t filled = 0;
+		std::chrono::microseconds copy{};
+		bool active = false;
+	};
+	CallbackSink callbackSink;
+
+	BOOL CALLBACK CaptureScalingCallback(HWND window, void* source, MAGIMAGEHEADER sourceHeader,
+		void* destination, MAGIMAGEHEADER destinationHeader, RECT, RECT, HRGN)
+	{
+		// 在 Mag 窗口所属线程上执行：不等待锁、不分配、不写日志。
+		const auto began = Capture::Clock::now();
+		const auto fits = [](const MAGIMAGEHEADER& header) noexcept
+		{
+			return header.width && header.height && header.stride != 0 && header.offset <= header.cbSize
+				&& header.height <= (header.cbSize - header.offset) / header.stride;
+		};
+		const bool readable = source && fits(sourceHeader);
+		// 直通：同格式同布局时按整行步长原样交还给系统，不假设每像素字节数；控件表面与未登记回调时一致。
+		const bool compatible = readable && destination && sourceHeader.stride == destinationHeader.stride
+			&& sourceHeader.width == destinationHeader.width && sourceHeader.height == destinationHeader.height
+			&& IsEqualGUID(sourceHeader.format, destinationHeader.format) && fits(destinationHeader);
+		const auto* sourceBytes = readable ? static_cast<const std::byte*>(source) + sourceHeader.offset : nullptr;
+		if (compatible)
+			for (UINT row = 0; row < sourceHeader.height; ++row)
+				memcpy(static_cast<std::byte*>(destination) + destinationHeader.offset + row * static_cast<SIZE_T>(destinationHeader.stride),
+					sourceBytes + row * static_cast<SIZE_T>(sourceHeader.stride), sourceHeader.stride);
+		// 只接收本会话子窗口的 32 位图；宽度先设上限，行字节数的乘法在 32 位进程里也不会溢出。
+		const SIZE_T rowBytes = sourceHeader.width <= 32768 ? static_cast<SIZE_T>(sourceHeader.width) * 4 : 0;
+		if (readable && rowBytes && sourceHeader.stride >= rowBytes && IsEqualGUID(sourceHeader.format, scalingPixelFormat))
+		{
+			std::unique_lock lock(callbackSink.mutex, std::try_to_lock);
+			// 系统传进来的不是 Mag 控件本身，而是它内部的子窗口（类名 MilMagnifierHwnd，父窗口是控件）；两种都认。
+			// 用 GetAncestor 取真正的父窗口：GetParent 对顶层窗口返回的是所有者。
+			if (lock && callbackSink.active && (window == callbackSink.window || GetAncestor(window, GA_PARENT) == callbackSink.window)
+				&& static_cast<int>(sourceHeader.width) == callbackSink.width
+				&& static_cast<int>(sourceHeader.height) == callbackSink.height
+				&& callbackSink.incoming.size() == static_cast<std::size_t>(sourceHeader.width) * sourceHeader.height)
+			{
+				auto* target = reinterpret_cast<std::byte*>(callbackSink.incoming.data());
+				for (UINT row = 0; row < sourceHeader.height; ++row)
+					memcpy(target + row * rowBytes, sourceBytes + row * static_cast<SIZE_T>(sourceHeader.stride), rowBytes);
+				callbackSink.copy = std::chrono::duration_cast<std::chrono::microseconds>(Capture::Clock::now() - began);
+				++callbackSink.filled;
+			}
+		}
+		return compatible ? TRUE : FALSE;
+	}
+
+	enum class BackendPreference : std::uint8_t { Default, Callback, Readback };
+	[[nodiscard]] BackendPreference CaptureBackendPreference() noexcept
+	{
+#if INKEYS_ENABLE_UI3_PRESENTATION_HARNESS
+		// 仅内部测试构建：强制回读或 1:1 回调，用来验证回退路径。
+		wchar_t value[16]{};
+		const DWORD length = GetEnvironmentVariableW(L"INKEYS_SCROLL_FOLLOW_CAPTURE_BACKEND", value, 16);
+		if (length && length < 16)
+		{
+			if (_wcsicmp(value, L"readback") == 0) return BackendPreference::Readback;
+			if (_wcsicmp(value, L"callback") == 0) return BackendPreference::Callback;
+		}
+#endif
+		return BackendPreference::Default;
+	}
+
 	class FreezeCaptureBackend final : public Capture::Backend
 	{
 	public:
 		Capture::BackendResult Begin(const Capture::Geometry& geometry) noexcept override
 		{
+			// 上一会话若留下没还原的回调或布局（同一个子窗口仍在），先还原；还原不了就不开始。
+			if (!EnsureRestored()) return {};
 			operations_ = Win32MagnifierOperations(CurrentTargets());
+			kind_ = Capture::BackendKind::Readback;
+			primed_ = confirmed_ = fresh_ = false;
 			if (const auto checked = CheckGeometry(geometry, false); !checked.succeeded) return checked;
 			Capture::BackendResult failure{};
 			// DIB/Service 包装失败没有可靠原生错误码，保持 nativeErrorValid=false。
-			primed_ = false;
-			if (!frame_.resize(geometry.width, geometry.height) || !operations_.PrepareHidden(&failure)) return failure;
-			return { true };
+			if (!operations_.PrepareHidden(&failure)) return failure;
+			// 周期与空隙都是几毫秒量级，系统默认的 15.6 ms 定时精度不够；End 中归还。
+			timerRaised_ = timeBeginPeriod(1) == TIMERR_NOERROR;
+			if (!SelectCallback(geometry)) return failure;
+			if (kind_ == Capture::BackendKind::Readback && !frame_.resize(geometry.width, geometry.height)) return failure;
+			Capture::BackendResult result{ true }; result.kind = kind_;
+			return result;
 		}
 
 		Capture::BackendResult Update(const Capture::Geometry& geometry) noexcept override
 		{
 			if (const auto checked = CheckGeometry(geometry, false); !checked.succeeded) return checked;
-			const auto& source = geometry.sourceRect;
-			const RECT sourceRect = { source.left, source.top, source.right, source.bottom };
+			Capture::BackendTimings timings;
+			const auto finish = [&](Capture::BackendResult result) noexcept
+			{
+				result.timings = timings; result.kind = kind_;
+				return result;
+			};
 			// 这些 BOOL API 没有 GetLastError 合同，不把残留错误声明为本次原生失败。
-			if (!operations_.SubmitFilter() || !operations_.SubmitSource(sourceRect)
-				|| !operations_.Invalidate()) return {};
-			Capture::TimedStage redraw;
-			const bool redrawn = operations_.Redraw(&redraw);
-			auto result = redrawn ? CheckGeometry(geometry, true) : Capture::BackendResult{};
-			result.timings.redraw = redraw;
-			return result;
+			if (!operations_.SubmitFilter()) return finish({});
+			std::uint64_t before = 0;
+			if (kind_ != Capture::BackendKind::Readback) { std::scoped_lock lock(callbackSink.mutex); before = callbackSink.filled; }
+			const auto sourceBegan = Capture::Clock::now();
+			const bool sourced = operations_.SubmitSource(SourceRect(geometry));
+			timings.source = { std::chrono::duration_cast<std::chrono::microseconds>(Capture::Clock::now() - sourceBegan), true };
+			if (!sourced) return finish({});
+			if (kind_ != Capture::BackendKind::Readback)
+			{
+				{
+					// 回调在设源返回前已同步完成；持锁把本轮画面换到只由采集线程访问的缓冲。
+					std::scoped_lock lock(callbackSink.mutex);
+					fresh_ = callbackSink.filled != before;
+					if (fresh_) { callbackSink.incoming.swap(ready_); timings.callbackCopy = { callbackSink.copy, true }; }
+				}
+				if (fresh_) confirmed_ = true;
+				else if (confirmed_) return finish({});
+				else
+				{
+					// 首轮设源后回调没有触发：本会话改用回读，之后不再切换。两步还原都要执行，不因前一步失败而跳过后一步。
+					const bool unregistered = Unregister(), restored = RestoreLayout();
+					if (!unregistered || !restored || !frame_.resize(geometry.width, geometry.height)) return finish({});
+					kind_ = Capture::BackendKind::Readback;
+					ReleaseBuffers();
+					if (!operations_.SubmitSource(SourceRect(geometry))) return finish({});
+				}
+			}
+			// 不同步重绘：探针证实设源后的画面即为最新，重绘与等待对新鲜度没有贡献。
+			if (kind_ == Capture::BackendKind::Readback && !operations_.Invalidate()) return finish({});
+			return finish(CheckGeometry(geometry, true));
 		}
 
 		Capture::BackendResult Read(const Capture::Geometry& geometry,
@@ -306,9 +418,25 @@ namespace
 			Capture::BackendTimings timings;
 			const auto finish = [&](Capture::BackendResult result) noexcept
 			{
-				result.timings = timings;
+				result.timings = timings; result.kind = kind_;
 				return result;
 			};
+			if (kind_ != Capture::BackendKind::Readback)
+			{
+				if (!fresh_) return finish({});
+				fresh_ = false;
+				const auto pixelBegan = Capture::Clock::now();
+				for (auto& pixel : ready_) pixel |= 0xFF000000;
+				timings.pixelWork = { std::chrono::duration_cast<std::chrono::microseconds>(Capture::Clock::now() - pixelBegan), true };
+				pixels = ready_;
+				// 与回读路径一致：首帧只预热，不交付。
+				Capture::BackendResult result{ true }; result.warmup = !primed_; primed_ = true;
+				const bool half = kind_ == Capture::BackendKind::CallbackHalf;
+				result.width = half ? geometry.width / 2 : geometry.width;
+				result.height = half ? geometry.height / 2 : geometry.height;
+				result.sourcePixelsPerPixel = half ? 2 : 1;
+				return finish(result);
+			}
 			auto pixelBegan = Capture::Clock::now();
 			frame_.clear();
 			timings.pixelWork = { std::chrono::duration_cast<std::chrono::microseconds>(Capture::Clock::now() - pixelBegan), true };
@@ -334,13 +462,138 @@ namespace
 
 		bool End(bool accessWindows) noexcept override
 		{
-			const bool concealed = !accessWindows || !operations_.TargetsCurrent()
-				|| (operations_.Conceal() && operations_.CleanupComplete());
+			bool cleaned = true;
+			if (accessWindows && operations_.TargetsCurrent())
+			{
+				// 先把回调与子窗口布局还给普通定格，再收起窗口；两步都执行，任一失败即视为清理未完成。
+				// 没还原成功的标记保留着，普通定格开始前由 EnsureRestored 再试。
+				const bool unregistered = Unregister(), restored = RestoreLayout();
+				cleaned = (operations_.Conceal() && operations_.CleanupComplete()) && unregistered && restored;
+			}
+			// 不允许碰窗口（关停途中）而原子窗口还在时，标记保留：之后若还有定格事务，由 EnsureRestored 还原。
+			else if (!AreCurrentTargets(CurrentTargets()) || CurrentTargets().child != layoutChild_) registered_ = resized_ = false;
+			ReleaseBuffers();
 			frame_.reset();
-			return concealed;
+			if (timerRaised_) { timeEndPeriod(1); timerRaised_ = false; }
+			kind_ = Capture::BackendKind::Readback;
+			return cleaned;
+		}
+
+		// 普通定格事务开始前调用：采集若没能把回调或子窗口布局还原，这里再试一次；仍不成功就不能把控件交给定格。
+		[[nodiscard]] bool EnsureRestored() noexcept
+		{
+			if (!registered_ && !resized_) return true;
+			// 标记属于登记时的那个子窗口；它已销毁或已被新窗口替换时，没有可还原的对象，也不能把旧状态套到新窗口上。
+			const auto targets = CurrentTargets();
+			if (targets.child != layoutChild_ || !AreCurrentTargets(targets)) { registered_ = resized_ = false; return true; }
+			operations_ = Win32MagnifierOperations(targets);
+			const bool unregistered = Unregister(), restored = RestoreLayout();
+			return unregistered && restored;
 		}
 
 	private:
+		[[nodiscard]] RECT SourceRect(const Capture::Geometry& geometry) const noexcept
+		{
+			if (kind_ == Capture::BackendKind::CallbackHalf) return { 0, 0, geometry.width / 2 * 2, geometry.height / 2 * 2 };
+			const auto& source = geometry.sourceRect;
+			return { source.left, source.top, source.right, source.bottom };
+		}
+
+		[[nodiscard]] bool SetTransform(float scale) noexcept
+		{
+			MAGTRANSFORM matrix{};
+			matrix.v[0][0] = scale; matrix.v[1][1] = scale; matrix.v[2][2] = 1.0f;
+			return MagSetWindowTransform(operations_.Child(), &matrix) != FALSE;
+		}
+
+		// 返回 false 仅表示改过的布局还原不回去；选不到回调后端不算失败，kind_ 保持回读。
+		[[nodiscard]] bool SelectCallback(const Capture::Geometry& geometry) noexcept
+		{
+			const auto preference = CaptureBackendPreference();
+			if (preference == BackendPreference::Readback) return true;
+			// 动态查找：接口已标记废弃，旧系统或后续系统缺失时直接走回读。
+			const HMODULE module = GetModuleHandleW(L"Magnification.dll");
+			setCallback_ = module ? reinterpret_cast<SetScalingCallbackFn>(GetProcAddress(module, "MagSetImageScalingCallback")) : nullptr;
+			getCallback_ = module ? reinterpret_cast<GetScalingCallbackFn>(GetProcAddress(module, "MagGetImageScalingCallback")) : nullptr;
+			if (!setCallback_ || !getCallback_) return true;
+			const HWND child = operations_.Child();
+			const int halfWidth = geometry.width / 2, halfHeight = geometry.height / 2;
+			nativeWidth_ = geometry.width; nativeHeight_ = geometry.height;
+			previous_ = getCallback_(child);
+			if (!setCallback_(child, &CaptureScalingCallback)) return true;
+			registered_ = true; layoutChild_ = child;
+			auto kind = Capture::BackendKind::Callback;
+			// Tracker 本来就先缩半再处理；让 Mag 直接给半分辨率图，设源耗时约减半。比例精确为 2，缩放核由系统决定（色块边界上不是严格的 2×2 均值）。
+			// 交给 Tracker 的是工作区裁剪，缩半后仍须不小于它的最小输入尺寸 160×120；取整方式与业务层裁剪时相同（左、上向上，右、下向下）。
+			const auto& work = geometry.workArea; const auto& source = geometry.sourceRect;
+			const int cropWidth = std::min(halfWidth, (work.right - source.left) / 2) - std::max(0, (work.left - source.left + 1) / 2);
+			const int cropHeight = std::min(halfHeight, (work.bottom - source.top) / 2) - std::max(0, (work.top - source.top + 1) / 2);
+			const bool cropLargeEnough = cropWidth >= 160 && cropHeight >= 120;
+			if (preference == BackendPreference::Default && cropLargeEnough)
+			{
+				resized_ = SetWindowPos(child, nullptr, 0, 0, halfWidth, halfHeight, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE) != FALSE;
+				if (resized_ && SetTransform(0.5f)) kind = Capture::BackendKind::CallbackHalf;
+				else if (!RestoreLayout()) { (void)Unregister(); return false; }
+			}
+			const bool half = kind == Capture::BackendKind::CallbackHalf;
+			const std::size_t pixels = static_cast<std::size_t>(half ? halfWidth : geometry.width) * (half ? halfHeight : geometry.height);
+			try
+			{
+				ready_.assign(pixels, 0);
+				std::scoped_lock lock(callbackSink.mutex);
+				callbackSink.incoming.assign(pixels, 0);
+				callbackSink.window = child;
+				callbackSink.width = half ? halfWidth : geometry.width; callbackSink.height = half ? halfHeight : geometry.height;
+				callbackSink.active = true;
+			}
+			catch (...)
+			{
+				// 缓冲分配失败：撤回登记与布局，本会话走回读。
+				ReleaseBuffers();
+				const bool unregistered = Unregister(), restored = RestoreLayout();
+				return unregistered && restored;
+			}
+			kind_ = kind;
+			return true;
+		}
+
+		[[nodiscard]] bool Unregister() noexcept
+		{
+			if (!registered_) return true;
+			const HWND child = operations_.Child();
+			(void)setCallback_(child, previous_);
+			// 登记接口的返回值不可靠，以读回的当前值为准；没还原成功就保留标记，留给后面再试并如实上报。
+			registered_ = getCallback_(child) != previous_;
+			return !registered_;
+		}
+
+		[[nodiscard]] bool RestoreLayout() noexcept
+		{
+			if (!resized_) return true;
+			const HWND child = operations_.Child();
+			RECT client{};
+			bool restored = GetClientRect(child, &client) != FALSE;
+			// 只有仍是本会话设的半尺寸才改回去；别处已经重设过尺寸时不覆盖。
+			if (restored && client.right == nativeWidth_ / 2 && client.bottom == nativeHeight_ / 2)
+				restored = SetWindowPos(child, nullptr, 0, 0, nativeWidth_, nativeHeight_, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE) != FALSE;
+			restored = SetTransform(1.0f) && restored;
+			// 没还原成功就保留标记，留给后面再试并如实上报。
+			resized_ = !restored;
+			return restored;
+		}
+
+		void ReleaseBuffers() noexcept
+		{
+			{
+				// 阻塞等待在途回调写完，再停用并释放它的缓冲。
+				std::scoped_lock lock(callbackSink.mutex);
+				callbackSink.active = false; callbackSink.window = nullptr;
+				std::vector<std::uint32_t>().swap(callbackSink.incoming);
+			}
+			std::vector<std::uint32_t>().swap(ready_);
+			fresh_ = false;
+		}
+
 		Capture::BackendResult CheckGeometry(const Capture::Geometry& geometry, bool checkSource) const noexcept
 		{
 			if (!operations_.TargetsCurrent()) return { false, Capture::StopReason::Unavailable };
@@ -355,22 +608,33 @@ namespace
 				|| GetSystemMetrics(SM_CXSCREEN) != geometry.primaryBounds.right
 				|| GetSystemMetrics(SM_CYSCREEN) != geometry.primaryBounds.bottom)
 				return { false, Capture::StopReason::GeometryChanged };
+			// 半分辨率模式下子窗口、源矩形与变换都是本会话设的值，同样逐项核对。
+			const bool half = kind_ == Capture::BackendKind::CallbackHalf;
+			const int width = half ? geometry.width / 2 : geometry.width, height = half ? geometry.height / 2 : geometry.height;
+			const RECT expected = SourceRect(geometry);
 			if (!GetClientRect(operations_.Child(), &client))
 				return { false, Capture::StopReason::GeometryChanged, GetLastError(), true };
-			if (client.left != 0 || client.top != 0 || client.right != geometry.width || client.bottom != geometry.height)
+			if (client.left != 0 || client.top != 0 || client.right != width || client.bottom != height)
 				return { false, Capture::StopReason::GeometryChanged };
 			if (checkSource && (!MagGetWindowSource(operations_.Child(), &source)
-				|| CaptureRect(source) != geometry.sourceRect)) return { false, Capture::StopReason::GeometryChanged };
+				|| CaptureRect(source) != CaptureRect(expected))) return { false, Capture::StopReason::GeometryChanged };
 			// 像素映射由 Mag transform 决定，不能从 source/client 少一像素推导出缩放。
 			if (!MagGetWindowTransform(operations_.Child(), &transform)) return {};
 			for (int row = 0; row < 3; ++row)
 				for (int column = 0; column < 3; ++column)
-					if (transform.v[row][column] != (row == column ? 1.0f : 0.0f))
+					if (transform.v[row][column] != (row != column ? 0.0f : row == 2 || !half ? 1.0f : 0.5f))
 						return { false, Capture::StopReason::GeometryChanged };
 			return { true };
 		}
 
-		bool primed_ = false;
+		Capture::BackendKind kind_ = Capture::BackendKind::Readback;
+		bool primed_ = false, confirmed_ = false, fresh_ = false, registered_ = false, resized_ = false, timerRaised_ = false;
+		int nativeWidth_ = 0, nativeHeight_ = 0;
+		SetScalingCallbackFn setCallback_ = nullptr;
+		GetScalingCallbackFn getCallback_ = nullptr;
+		MagImageScalingCallback previous_ = nullptr;
+		HWND layoutChild_ = nullptr; // registered_/resized_ 所指的那个子窗口
+		std::vector<std::uint32_t> ready_;
 		Win32MagnifierOperations operations_{ {} };
 		Inkeys::Graphics::DibSurface frame_;
 	};
@@ -430,7 +694,12 @@ namespace Inkeys::Graphics::FreezeCapture
 		const Geometry geometry = { CaptureRect(primary->bounds),
 			{ 0, 0, primary->bounds.right - 1, primary->bounds.bottom - 1 },
 			CaptureRect(primary->workArea), display->generation, client.right, client.bottom };
-		return captureSession.Start(geometry, std::move(callback));
+		// 周期取显示刷新周期（限制在 30–120 Hz），不再等待重绘；两轮设源之间留 4 ms 给窗口所属线程处理消息。
+		DEVMODEW mode{}; mode.dmSize = sizeof(mode);
+		const DWORD refresh = EnumDisplaySettingsW(nullptr, ENUM_CURRENT_SETTINGS, &mode) && mode.dmDisplayFrequency > 1 ? mode.dmDisplayFrequency : 60;
+		const Schedule schedule{ std::chrono::microseconds(1000000 / std::clamp<DWORD>(refresh, 30, 120)),
+			std::chrono::microseconds(0), std::chrono::microseconds(4000) };
+		return captureSession.Start(geometry, std::move(callback), schedule);
 	}
 
 	void Stop(StopReason reason) noexcept { captureSession.Stop(reason); }
@@ -599,6 +868,14 @@ void MagnifierThread()
 			continue;
 		}
 
+		if (!captureBackend.EnsureRestored())
+		{
+			// 采集留下的回调或半尺寸布局没能还原：按本次定格失败处理，不把错误尺寸的画面显示出来。
+			magnifierCoordinator.CompleteWithoutApply(request, operations.Conceal());
+			LogFailure(Stage::PrepareHidden, request, operations, continuousFailure);
+			(void)Inkeys::UI::Freeze::DeactivateIfRevision(request.revision);
+			continue;
+		}
 		TransactionResult result = UpdateMagWindow(request, operations);
 		if (result.stage == Stage::Applied)
 		{
@@ -1288,9 +1565,14 @@ static int RunFreezeCaptureLiveCase(bool debugExclusion)
 		std::vector<double> readMs;
 		std::atomic<DWORD> worker{};
 		std::atomic<unsigned> cancelledCallbacks{};
-		unsigned unmatched = 0, old = 0, wrongThread = 0, sequenceErrors = 0;
+		unsigned unmatched = 0, old = 0, wrongThread = 0, sequenceErrors = 0, backendMismatch = 0;
 	};
 	const auto observations = std::make_shared<Observations>();
+	// 可选：INKEYS_SCROLL_FOLLOW_CAPTURE_EXPECT 给出本次运行应当选中的后端名，交付的每一帧都按它核对。
+	char expectedBackend[24]{};
+	// 取值过长时缓冲内容不确定，按未设置处理。
+	if (const DWORD expectedLength = GetEnvironmentVariableA("INKEYS_SCROLL_FOLLOW_CAPTURE_EXPECT", expectedBackend, sizeof(expectedBackend));
+		expectedLength == 0 || expectedLength >= sizeof(expectedBackend)) expectedBackend[0] = 0;
 	std::jthread worker, deadlineWorker;
 	HANDLE cleanupDone = nullptr;
 	bool displayStarted = false, serviceStarted = false, patternRegistered = false;
@@ -1519,18 +1801,21 @@ static int RunFreezeCaptureLiveCase(bool debugExclusion)
 		{
 			std::scoped_lock lock(observations->mutex);
 			const int painted=test.painted.load(); int matched=0;
+			// 半分辨率后端的一个交付像素对应 2×2 个源像素；取样坐标按比例换算。
+			const int scale=frame.sourcePixelsPerPixelX>=2?2:1;
 			for (int phase=1;phase<=4;++phase)
 			{
 				unsigned count=0;
 				for(int row=0;row<patternRows;++row)for(int column=0;column<patternColumns;++column)
 				{
-					const int x=(2*column+1)*test.width/(2*patternColumns), y=(2*row+1)*test.height/(2*patternRows);
+					const int x=(2*column+1)*test.width/(2*patternColumns)/scale, y=(2*row+1)*test.height/(2*patternRows)/scale;
 					const auto p=frame.bgra[static_cast<std::size_t>(y)*frame.width+x]; const auto c=PatternColor(phase,column,row);
 					if(abs(int((p>>16)&255)-GetRValue(c))<=3 && abs(int((p>>8)&255)-GetGValue(c))<=3 && abs(int(p&255)-GetBValue(c))<=3)++count;
 				}
 				if(count==63){matched=phase;break;}
 			}
 			if(GetCurrentThreadId()!=observations->worker.load() || GetCurrentThreadId()==test.ownerThread)++observations->wrongThread;
+			if(expectedBackend[0] && strcmp(expectedBackend,Capture::BackendKindName(frame.statistics.backendKind))!=0)++observations->backendMismatch;
 			if(!matched)++observations->unmatched;
 			else
 			{
@@ -1538,13 +1823,36 @@ static int RunFreezeCaptureLiveCase(bool debugExclusion)
 				if(observations->crops[matched].empty())
 				{
 					std::vector<std::uint32_t> crop(256*192); bool exact=true;
-					for(int y=0;y<192;++y)for(int x=0;x<256;++x)
+					for(int y=0;y<192;y+=scale)for(int x=0;x<256;x+=scale)
 					{
 						const int sx=captureLeft+x,sy=captureTop+y;
-						const auto pixel=frame.bgra[static_cast<std::size_t>(sy)*frame.width+sx];
-						const auto c=PatternColor(matched,(std::min)(8,((sx+1)*9-1)/test.width),(std::min)(6,((sy+1)*7-1)/test.height));
-						if(abs(int((pixel>>16)&255)-GetRValue(c))>3 || abs(int((pixel>>8)&255)-GetGValue(c))>3 || abs(int(pixel&255)-GetBValue(c))>3)exact=false;
-						crop[static_cast<std::size_t>(y)*256+x]=pixel;
+						const auto pixel=frame.bgra[static_cast<std::size_t>(sy/scale)*frame.width+sx/scale];
+						// 期望值取该交付像素覆盖的全部源像素的均值。
+						const auto colorAt=[&](int px,int py){return PatternColor(matched,std::clamp(((px+1)*9-1)/test.width,0,8),std::clamp(((py+1)*7-1)/test.height,0,6));};
+						int red=0,green=0,blue=0;
+						for(int dy=0;dy<scale;++dy)for(int dx=0;dx<scale;++dx)
+						{
+							const auto c=colorAt(sx/scale*scale+dx,sy/scale*scale+dy);
+							red+=GetRValue(c);green+=GetGValue(c);blue+=GetBValue(c);
+						}
+						const int samples=scale*scale;
+						// 缩小交付时，系统的缩放核不是严格对齐的 2×2 均值：跨在色块边界上的像素混合比例不同（实测偏向一侧）。
+						// 这类像素（覆盖范围向外再放一个源像素后颜色不唯一）不作逐像素比较；色块内部的像素照常核对。
+						bool interior=true;
+						if(scale>1)
+						{
+							const auto first=colorAt(sx/scale*scale-1,sy/scale*scale-1);
+							for(int dy=-1;dy<=scale && interior;++dy)for(int dx=-1;dx<=scale && interior;++dx)
+								interior=colorAt(sx/scale*scale+dx,sy/scale*scale+dy)==first;
+						}
+						if(interior && (abs(int((pixel>>16)&255)-red/samples)>3 || abs(int((pixel>>8)&255)-green/samples)>3 || abs(int(pixel&255)-blue/samples)>3))
+						{
+							// 每个阶段只报第一处不符，供定位取样或缩放方式的差异。
+							if(exact && observations->phases[matched]==1)
+								PrintWindowTestLog("[FreezeCaptureLive] roi_mismatch phase=%d x=%d y=%d scale=%d pixel=%08X expected_rgb=%d,%d,%d\n",matched,sx,sy,scale,pixel,red/samples,green/samples,blue/samples);
+							exact=false;
+						}
+						for(int dy=0;dy<scale;++dy)for(int dx=0;dx<scale;++dx)crop[static_cast<std::size_t>(y+dy)*256+x+dx]=pixel;
 					}
 					// 只保存逐像素确认是专用内容的ROI；未知/不完整帧不写图像。
 					if(exact)observations->crops[matched]=std::move(crop);
@@ -1560,6 +1868,8 @@ static int RunFreezeCaptureLiveCase(bool debugExclusion)
 			observations->samples.push_back({frame.session,frame.sequence,matched,frame.timestamp,frame.statistics.lastReadDuration.count()/1000.0});
 			observations->readMs.push_back(frame.statistics.lastReadDuration.count()/1000.0);
 			BYTE alpha=255; DWORD flags=0; COLORREF key=0; (void)GetLayeredWindowAttributes(test.host,&key,&alpha,&flags);
+			PrintWindowTestLog("[FreezeCaptureLive] backend=%s size=%dx%d source_us=%lld callback_copy_us=%lld\n",Capture::BackendKindName(frame.statistics.backendKind),frame.width,frame.height,
+				static_cast<long long>(frame.statistics.backend.source.duration.count()),static_cast<long long>(frame.statistics.backend.callbackCopy.duration.count()));
 			PrintWindowTestLog("[FreezeCaptureLive] frame session=%llu seq=%llu tid=%lu worker=%lu owner=%lu sample_ms=%.3f read_ms=%.3f painted=%d matched=%d static_count=%u host_visible=%u child_visible=%u host_alpha=%u quality=%u variance=%.3f accepted=%llu rejected=%llu api=%llu skipped=%llu\n",
 				frame.session,frame.sequence,GetCurrentThreadId(),observations->worker.load(),test.ownerThread,
 				std::chrono::duration<double,std::milli>(frame.timestamp-began).count(),frame.statistics.lastReadDuration.count()/1000.0,
@@ -1669,10 +1979,24 @@ static int RunFreezeCaptureLiveCase(bool debugExclusion)
 				throw std::runtime_error("callback-after-drain");
 			if(snapshot.session!=session || snapshot.publishing || snapshot.inFlight || !snapshot.ready ||
 				IsWindowVisible(test.host) || IsWindowVisible(test.child))throw std::runtime_error("stopped-state-or-conceal");
+			// 会话结束后回调、子窗口尺寸与变换都必须回到登记前的状态，普通定格才不受影响。
+			RECT restoredClient{};MAGTRANSFORM restoredTransform{};
+			if((getCallback && getCallback(test.child)) || !GetClientRect(test.child,&restoredClient) || restoredClient.right!=test.width || restoredClient.bottom!=test.height-1
+				|| !MagGetWindowTransform(test.child,&restoredTransform))
+				throw std::runtime_error("callback-or-child-layout-not-restored");
+			for(int row=0;row<3;++row)for(int column=0;column<3;++column)
+				if(restoredTransform.v[row][column]!=(row==column?1.0f:0.0f))throw std::runtime_error("child-transform-not-identity");
 			PrintWindowTestLog("[FreezeCaptureLive] idle label=%s session=%llu seq=%llu callbacks=%zu publishing=0 occupied=0 inflight=0 hidden=1 no_late_callback_ms=150 attempts=%llu accepted=%llu rejected=%llu late_results=%llu reason=%u\n",
 				label,session,snapshot.sequence,count,snapshot.statistics.attempts,snapshot.statistics.accepted,snapshot.statistics.rejected,
 				snapshot.statistics.lateResults,static_cast<unsigned>(snapshot.reason));
 		};
+		// 定格开关要求“放大 API 可用”标志（由产品启动流程设置）。本夹具自行创建 Mag 窗口、不经过那段流程，在这里代为声明，结束时还原。
+		struct FreezeSupportScope
+		{
+			bool before=Inkeys::UI::Freeze::IsSupported();
+			FreezeSupportScope(){Inkeys::UI::Freeze::SetSupported(true);}
+			~FreezeSupportScope(){Inkeys::UI::Freeze::SetSupported(before);}
+		} freezeSupport;
 		const auto startSession=[&](const char* label,const Capture::FrameCallback& callback)
 		{
 			if(LiveSecurityInterfacePresent())throw std::runtime_error("security-interface-before-repeat");
@@ -1741,6 +2065,10 @@ static int RunFreezeCaptureLiveCase(bool debugExclusion)
 		verifyIdle("immediate-stop",cancelSession);
 		if(observations->cancelledCallbacks.load()!=0)throw std::runtime_error("immediate-stop-published-F0");
 		// 不加hook：观察在途不等于Stop命中；Read先提交时只记race-missed，排空后有限重试。
+		// 回调后端的 Read 只是交出缓冲，几乎不占时间，轮询看不到它在途；这一项专门验证撤销在途的 PrintWindow，临时强制回读。
+		wchar_t savedPreference[16]{};
+		const DWORD savedLength=GetEnvironmentVariableW(L"INKEYS_SCROLL_FOLLOW_CAPTURE_BACKEND",savedPreference,16);
+		SetEnvironmentVariableW(L"INKEYS_SCROLL_FOLLOW_CAPTURE_BACKEND",L"readback");
 		bool readRevoked=false;
 		for(unsigned attempt=1;attempt<=3 && !readRevoked;++attempt)
 		{
@@ -1766,6 +2094,7 @@ static int RunFreezeCaptureLiveCase(bool debugExclusion)
 				attempt,readCancelSession,readRevoked,readRevoked?"revoked":"race-missed",revokedRead.statistics.accepted,
 				endedRead.statistics.accepted,callbacks,endedRead.statistics.lateResults);
 		}
+		SetEnvironmentVariableW(L"INKEYS_SCROLL_FOLLOW_CAPTURE_BACKEND",savedLength && savedLength<16?savedPreference:nullptr);
 		if(!readRevoked)throw std::runtime_error("read-stop-uncovered-after-race-retries");
 		paint(3);const auto beforeFreeze=startSession("capture-to-freeze",receive);waitFrames(beforeFreeze,3,2);
 		freezeCycle("capture-to-freeze",beforeFreeze);
@@ -1776,6 +2105,7 @@ static int RunFreezeCaptureLiveCase(bool debugExclusion)
 		PrintWindowTestLog("[FreezeCaptureLive] matrix repeat_cycles=20 resources_no_growth=1 immediate_cancel_callbacks=0 read_stop_checked=1 freeze_cycles=2 post_freeze_frames=3 invalid_start_status=%u sequence_errors=%u\n",
 			static_cast<unsigned>(invalid.status),observations->sequenceErrors);
 		}
+		if(observations->backendMismatch)throw std::runtime_error("unexpected-capture-backend");
 		if(observations->wrongThread || observations->sequenceErrors || observations->unmatched || test.apiFailures)
 			throw std::runtime_error("formal-thread-sequence-GT-or-api-failure");
 		test.result=0;

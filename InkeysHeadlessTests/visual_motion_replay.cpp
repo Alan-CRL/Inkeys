@@ -271,7 +271,8 @@ int EvaluateRecording(const std::filesystem::path& manifest, const std::filesyst
     std::vector<double> errors, processErrors, acceptedErrors, times;
     for(Json::ArrayIndex i=0;i<frames.size();++i) {
         const auto& f=frames[i]; const auto sequence=Id(f[modern?"seq":"sequence"]); const auto time=Number(f["timestampSeconds"]);
-        Require(sequence>0 && (i==0 || (previous<std::numeric_limits<std::uint64_t>::max() && sequence==previous+1)) && time>previousTime, "input sequence/time continuity");
+        // 新录制格式记录的是 Tracker 实际处理的帧：单槽会丢掉来不及处理的采集帧，序号只要求严格递增。
+        Require(sequence>0 && (i==0 || (modern ? sequence>previous : previous<std::numeric_limits<std::uint64_t>::max() && sequence==previous+1)) && time>previousTime, "input sequence/time continuity");
         Require(f["width"].isInt() && f["height"].isInt() && f["captureValid"].isBool(),"input dimension/quality types");
         if(i==0) { startTime=lastUpdate=lastAllCorrect=time; width=f["width"].asInt(); height=f["height"].asInt(); }
         Require(width>=160 && height>=120 && width<=16384 && height<=16384 && f["width"].asInt()==width && f["height"].asInt()==height, "input geometry");
@@ -300,6 +301,8 @@ int EvaluateRecording(const std::filesystem::path& manifest, const std::filesyst
         MotionFrame input{{pixels.data(),pixels.size(),static_cast<std::size_t>(width),width,height,MotionPixelFormat::Gray8},time,sequence,f["captureValid"].asBool()};
 #ifndef INKEYS_VISUAL_REPLAY_BASELINE
         input.inputLowInformation=modern && f["inputLowInformation"].asBool();
+        // 半分辨率后端录下的帧已是处理分辨率，回放时沿用同一输入约定。
+        input.image.processingResolution=modern && f["sourcePixelsPerPixelX"].isNumeric() && f["sourcePixelsPerPixelX"].asDouble()==2;
 #endif
         const auto operation=f["operation"].asString();
         Require((i==0)==(operation=="Initialize"),"Initialize must occur exactly once at prefix start");

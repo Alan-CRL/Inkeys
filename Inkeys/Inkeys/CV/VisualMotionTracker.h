@@ -15,6 +15,8 @@ namespace Inkeys::CV
 		std::size_t sizeBytes = 0, strideBytes = 0;
 		int width = 0, height = 0;
 		MotionPixelFormat format = MotionPixelFormat::Bgra32;
+		// 输入已是处理分辨率（取帧端已按 2×2 均值缩半）：内部不再缩小，比例固定为 0.5，输出仍是源像素。
+		bool processingResolution = false;
 	};
 	struct MotionFrame
 	{
@@ -28,7 +30,9 @@ namespace Inkeys::CV
 	{
 		double x = 0, y = 0;
 	};
-	enum class MotionState : std::uint8_t { Uninitialized, Tracking, Paused };
+	// Lost：普通失配超过恢复窗。累计量保持最后可信值，Process 继续接收画面并尝试重定位，对上后回到 Tracking。
+	// Paused 只留给严重故障（无效输入、黑屏、几何或时间异常、内部异常），不会自动恢复。
+	enum class MotionState : std::uint8_t { Uninitialized, Tracking, Paused, Lost };
 	enum class MotionTargetPhase : std::uint8_t { Discovering, Locked, Recovering };
 	enum class MotionReason : std::uint8_t
 	{
@@ -37,6 +41,7 @@ namespace Inkeys::CV
 		InconsistentTranslation, InsufficientCoverage, NonTranslation, AmbiguousMotion,
 		JumpTooLarge, Paused, OpenCvException, UnexpectedException,
 		AwaitingMotion, TargetAmbiguous, MatchAmbiguous, InsufficientOverlap, RecoveryExpired,
+		Lost, // 处于丢失状态的一帧：没有对上，或刚对上还在等下一帧确认
 	};
 	struct MotionStatistics
 	{
@@ -61,6 +66,8 @@ namespace Inkeys::CV
 		int identityTiles = 0, identityContradictions = 0;
 		double identityScore = 0;
 		bool identityDisambiguated = false;
+		// usedPrior：本帧结果来自“在预测位置附近小窗搜索”的路径；priorFallback：先试了先验路径没有成功，结果来自原路径。
+		bool usedPrior = false, priorFallback = false;
 	};
 	struct MotionResult
 	{
@@ -189,6 +196,8 @@ namespace Inkeys::CV
 		MotionTargetPhase targetPhaseBefore = MotionTargetPhase::Discovering, targetPhaseAfter = MotionTargetPhase::Discovering;
 		std::uint64_t targetId = 0;
 		TrackerDebugBounds targetSupport{};
+		// 滚动区域的估计（处理图像素）：从随内容移动的小格出发、穿过空白连通扩张、遇固定内容停下。只用于报告，不参与接受判断。
+		TrackerDebugBounds targetRegion{};
 		std::array<TrackerDebugPatch, 24> patches{};
 		std::array<TrackerDebugCandidate, 3> localCandidates{};
 		std::size_t patchCount = 0, localCandidateCount = 0;

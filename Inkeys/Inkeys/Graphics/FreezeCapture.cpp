@@ -10,10 +10,8 @@ namespace Inkeys::Graphics::FreezeCapture
 	namespace
 	{
 		using namespace std::chrono_literals;
-		constexpr auto frameInterval = 50ms;
 		constexpr auto firstFrameDelay = 800ms;
 		constexpr auto retryDelay = 100ms;
-		constexpr auto steadyDelay = 10ms;
 		constexpr auto startupGrace = 5s;
 		constexpr auto resultTimeout = 1s;
 	}
@@ -26,6 +24,17 @@ namespace Inkeys::Graphics::FreezeCapture
 			INKEYS_CAPTURE_STAGE(None); INKEYS_CAPTURE_STAGE(Begin); INKEYS_CAPTURE_STAGE(Update); INKEYS_CAPTURE_STAGE(Read);
 			INKEYS_CAPTURE_STAGE(Quality); INKEYS_CAPTURE_STAGE(Callback); INKEYS_CAPTURE_STAGE(End); INKEYS_CAPTURE_STAGE(Timeout);
 #undef INKEYS_CAPTURE_STAGE
+		}
+		return "Unknown";
+	}
+	const char* BackendKindName(BackendKind kind) noexcept
+	{
+		switch (kind)
+		{
+		case BackendKind::None: return "None";
+		case BackendKind::CallbackHalf: return "CallbackHalf";
+		case BackendKind::Callback: return "Callback";
+		case BackendKind::Readback: return "Readback";
 		}
 		return "Unknown";
 	}
@@ -93,10 +102,12 @@ namespace Inkeys::Graphics::FreezeCapture
 		if (completed > nextSlot_)
 		{
 			const auto overdue = completed - nextSlot_;
-			const auto missed = overdue / frameInterval + (overdue % frameInterval > Clock::duration::zero() ? 1 : 0);
+			const auto missed = overdue / schedule_.interval + (overdue % schedule_.interval > Clock::duration::zero() ? 1 : 0);
 			state_.statistics.skipped += static_cast<std::uint64_t>(missed);
 			due_ = completed;
 		}
+		// 设源期间 Mag 窗口所属线程不处理消息，两轮之间至少留出空隙。
+		due_ = std::max(due_, completed + schedule_.minimumGap);
 	}
 
 	void Session::ObserveFailureLocked(FailureStage stage, TimePoint at, std::uint32_t error, bool valid) noexcept
@@ -141,9 +152,10 @@ namespace Inkeys::Graphics::FreezeCapture
 		WakeWorker();
 	}
 
-	StartResult Session::Start(const Geometry& geometry, FrameCallback callback) noexcept
+	StartResult Session::Start(const Geometry& geometry, FrameCallback callback, Schedule schedule) noexcept
 	{
-		if (!callback || !IsValidGeometry(geometry)) return { StartStatus::InvalidArgument };
+		if (!callback || !IsValidGeometry(geometry) || schedule.interval <= 0us || schedule.settle < 0us || schedule.minimumGap < 0us)
+			return { StartStatus::InvalidArgument };
 		StartResult result;
 		{
 			std::scoped_lock lock(mutex_);
@@ -156,6 +168,7 @@ namespace Inkeys::Graphics::FreezeCapture
 			state_.session = session;
 			state_.geometry = geometry;
 			callback_ = std::move(callback);
+			schedule_ = schedule;
 			started_ = due_ = nextSlot_ = now_();
 			lastResult_ = {};
 			phase_ = Phase::Begin;
@@ -259,8 +272,11 @@ namespace Inkeys::Graphics::FreezeCapture
 		const BackendResult result = phase == Phase::Begin ? backend.Begin(geometry)
 			: phase == Phase::Update ? backend.Update(geometry) : backend.Read(geometry, pixels);
 		const auto completed = now_();
+		// 半分辨率后端交付的尺寸小于几何；宽高为 0 表示 1:1。
+		const int frameWidth = result.width > 0 ? result.width : geometry.width;
+		const int frameHeight = result.height > 0 ? result.height : geometry.height;
 		const Quality quality = phase == Phase::Read && result.succeeded
-			? Analyze(pixels, geometry.width, geometry.height) : Quality{};
+			? Analyze(pixels, frameWidth, frameHeight) : Quality{};
 		const auto analyzed = now_();
 		Frame frame;
 		bool deliver = false;
@@ -270,7 +286,10 @@ namespace Inkeys::Graphics::FreezeCapture
 			{
 				state_.statistics.update = { std::chrono::duration_cast<std::chrono::microseconds>(completed - began), true };
 				state_.statistics.backend.redraw = result.timings.redraw;
+				state_.statistics.backend.source = result.timings.source;
+				state_.statistics.backend.callbackCopy = result.timings.callbackCopy;
 			}
+			if (result.kind != BackendKind::None) state_.statistics.backendKind = result.kind;
 			if (phase == Phase::Read)
 			{
 				state_.statistics.backend.printWindow = result.timings.printWindow;
@@ -291,7 +310,9 @@ namespace Inkeys::Graphics::FreezeCapture
 				RevokeLocked(state_.statistics.accepted ? StopReason::ResultTimeout : StopReason::StartupTimeout);
 			if (!state_.publishing || !windowAccess_)
 			{
-				if (phase == Phase::Read) ++state_.statistics.lateResults;
+				// 回调后端的画面在 Update（设源）里取得，撤销后才返回的 Update 同样是被丢弃的迟到结果。
+				if (phase == Phase::Read || (phase == Phase::Update && result.succeeded
+					&& (result.kind == BackendKind::CallbackHalf || result.kind == BackendKind::Callback))) ++state_.statistics.lateResults;
 				state_.inFlight = false;
 				return;
 			}
@@ -317,9 +338,9 @@ namespace Inkeys::Graphics::FreezeCapture
 			{
 				phase_ = Phase::Read;
 				due_ = completed + (state_.statistics.attempts == 0 ? firstFrameDelay
-					: state_.statistics.accepted == 0 ? retryDelay : steadyDelay);
+					: state_.statistics.accepted == 0 ? retryDelay : schedule_.settle);
 				// 首次暖机不记为错过的采样周期；稳态以真实 Update 起点计入全部服务时间。
-				nextSlot_ = (state_.statistics.attempts == 0 ? due_ : began) + frameInterval;
+				nextSlot_ = (state_.statistics.attempts == 0 ? due_ : began) + schedule_.interval;
 			}
 			else
 			{
@@ -339,12 +360,13 @@ namespace Inkeys::Graphics::FreezeCapture
 				}
 				else { ++state_.statistics.rejected; ObserveFailureLocked(FailureStage::Quality, completed); }
 				phase_ = Phase::Update;
-				due_ = result.warmup ? analyzed : nextSlot_;
+				// 预热帧之后立即开下一轮，但同样留出最小空隙。
+				due_ = result.warmup ? analyzed + schedule_.minimumGap : nextSlot_;
 				if (!deliver && !result.warmup) CompleteCycleLocked(analyzed);
 				if (deliver)
-					frame = { pixels, geometry.width, geometry.height,
-						static_cast<std::size_t>(geometry.width) * sizeof(std::uint32_t), geometry,
-						1.0, 1.0,
+					frame = { pixels, frameWidth, frameHeight,
+						static_cast<std::size_t>(frameWidth) * sizeof(std::uint32_t), geometry,
+						static_cast<double>(result.sourcePixelsPerPixel), static_cast<double>(result.sourcePixelsPerPixel),
 						completed, state_.session, state_.sequence, quality, state_.statistics, state_.lastSampleInterval };
 			}
 			if (!deliver) state_.inFlight = false;

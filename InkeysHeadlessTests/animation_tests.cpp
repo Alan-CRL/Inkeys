@@ -79,6 +79,7 @@ int RunMagnifierCoordinatorTests();
 int RunFreezeCaptureTests();
 int RunVisualMotionTrackerTests();
 int RunVisualTargetTests();
+int RunVisualTargetV2Tests();
 int RunVisualMotionReplay(int, char**);
 int RunScrollFollowDebugTests();
 int RunScrollFollowDebugModelTests();
@@ -1775,6 +1776,10 @@ int main(int argc, char** argv)
 	for (int index = 1; index < argc; ++index)
 		if (std::string_view(argv[index]).starts_with("--scroll-follow-only"))
 			return argc == 2 && std::string_view(argv[index]) == "--scroll-follow-only" ? Inkeys::Drawing::Draw3::RunScrollFollowProtocolTests() : 2;
+	// 第二版场景组只记录基线，不在全量里运行。
+	for (int index = 1; index < argc; ++index)
+		if (std::string_view(argv[index]).starts_with("--visual-target-v2-only"))
+			return argc == 2 && std::string_view(argv[index]) == "--visual-target-v2-only" ? RunVisualTargetV2Tests() : 2;
 	for (int index = 1; index < argc; ++index)
 		if (std::string_view(argv[index]).starts_with("--visual-target-only"))
 			return argc == 2 && std::string_view(argv[index]) == "--visual-target-only" ? RunVisualTargetTests() : 2;

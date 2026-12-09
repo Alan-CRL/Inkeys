@@ -85,13 +85,14 @@ namespace Inkeys::UI::ScrollFollowDebug
 			case Business::ScrollFollow::State::Tracking: return "Tracking";
 			case Business::ScrollFollow::State::Paused: return "Paused";
 			case Business::ScrollFollow::State::Stopping: return "Stopping";
+			case Business::ScrollFollow::State::Lost: return "Lost";
 			default: return "Unknown";
 			}
 		}
 		const char* MotionStateName(CV::MotionState state) noexcept
 		{
 			switch (state) { case CV::MotionState::Uninitialized: return "Uninitialized";
-			case CV::MotionState::Tracking: return "Tracking"; case CV::MotionState::Paused: return "Paused"; default: return "Unknown"; }
+			case CV::MotionState::Tracking: return "Tracking"; case CV::MotionState::Paused: return "Paused"; case CV::MotionState::Lost: return "Lost"; default: return "Unknown"; }
 		}
 		const char* QualityName(Capture::QualityStatus status) noexcept
 		{
@@ -213,7 +214,9 @@ namespace Inkeys::UI::ScrollFollowDebug
 			result["callbackSequence"]=Numeric(statistics.callbackSequence);
 			result["callbackNote"]="Completed callback only; a delivered Frame contains the previous callback's duration and sequence.";
 			result["backend"]["redraw"]=TimedStageJson(statistics.backend.redraw); result["backend"]["printWindow"]=TimedStageJson(statistics.backend.printWindow);
-			result["backend"]["gdiFlush"]=TimedStageJson(statistics.backend.gdiFlush); result["backend"]["pixelWork"]=TimedStageJson(statistics.backend.pixelWork); return result;
+			result["backend"]["gdiFlush"]=TimedStageJson(statistics.backend.gdiFlush); result["backend"]["pixelWork"]=TimedStageJson(statistics.backend.pixelWork);
+			result["backend"]["kind"]=Capture::BackendKindName(statistics.backendKind); result["backend"]["source"]=TimedStageJson(statistics.backend.source);
+			result["backend"]["callbackCopy"]=TimedStageJson(statistics.backend.callbackCopy); return result;
 		}
 		struct StatEntry { const char* name; Json::Value value; bool valid; };
 		std::vector<StatEntry> Statistics(const CV::MotionStatistics& statistics, const CV::TrackerDebugSnapshot* debug)
@@ -973,6 +976,7 @@ namespace Inkeys::UI::ScrollFollowDebug
 				add(L"Callback measured sequence "+Text(live.capture.statistics.callbackSequence));
 				add(L"Backend Redraw / PrintWindow "+TimedStageText(live.capture.statistics.backend.redraw)+L" / "+TimedStageText(live.capture.statistics.backend.printWindow));
 				add(L"Backend GdiFlush / pixel work "+TimedStageText(live.capture.statistics.backend.gdiFlush)+L" / "+TimedStageText(live.capture.statistics.backend.pixelWork));
+				add(L"Backend "+Wide(Capture::BackendKindName(live.capture.statistics.backendKind))+L" | SetSource / callback copy "+TimedStageText(live.capture.statistics.backend.source)+L" / "+TimedStageText(live.capture.statistics.backend.callbackCopy));
 				add(L"Read time does not prove compositor freshness.");
 				add(L"Capture session counts (not Tracker counts):");
 				add(L"attempt/accept/reject/API "+Text(live.capture.statistics.attempts)+L"/"+Text(live.capture.statistics.accepted)+L"/"+Text(live.capture.statistics.rejected)+L"/"+Text(live.capture.statistics.apiFailures));
@@ -1025,7 +1029,7 @@ namespace Inkeys::UI::ScrollFollowDebug
 			add(L"Target actually published="+Text(packet->targetPublished)+L" (not owner applied)");
 			add(L"Primary "+RectText(metadata.geometry.primaryBounds)); add(L"Capture source "+RectText(metadata.geometry.sourceRect)); add(L"Work area "+RectText(metadata.geometry.workArea));
 			add(L"ROI in capture "+RectText(metadata.roi));
-			add(L"Desktop ROI origin "+Text(metadata.geometry.sourceRect.left+metadata.roi.left)+L","+Text(metadata.geometry.sourceRect.top+metadata.roi.top));
+			add(L"Desktop ROI origin "+Text(metadata.geometry.sourceRect.left+static_cast<int>(metadata.roi.left*metadata.sourcePixelsPerPixelX))+L","+Text(metadata.geometry.sourceRect.top+static_cast<int>(metadata.roi.top*metadata.sourcePixelsPerPixelY)));
 			add(L"Capture "+Text(metadata.captureWidth)+L"x"+Text(metadata.captureHeight)+L" stride "+Text(metadata.captureStrideBytes));
 			add(L"Owned ROI "+Text(packet->width)+L"x"+Text(packet->height)+L" stride "+Text(packet->strideBytes));
 			add(L"Tracker input "+Text(frame.inputWidth)+L"x"+Text(frame.inputHeight)+L" stride/bytes "+Text(frame.inputStrideBytes)+L"/"+Text(frame.inputSizeBytes));
@@ -1040,6 +1044,8 @@ namespace Inkeys::UI::ScrollFollowDebug
 			add(L"Frame Capture low-info / skipped / late / warmup "+Text(metadata.statistics.lowInformation)+L" / "+Text(metadata.statistics.skipped)+L" / "+Text(metadata.statistics.lateResults)+L" / "+Text(metadata.statistics.warmupReads));
 			add(L"Frame Analyze "+TimedStageText(metadata.statistics.analyze)+L"; callback "+TimedStageText(metadata.statistics.callback)+L" belongs to completed seq "+Text(metadata.statistics.callbackSequence)+L" (previous callback)");
 			add(L"Frame return interval "+(metadata.sampleInterval.count()>0?NumberText(metadata.sampleInterval.count()/1000.0)+L" ms":L"N/A"));
+			add(L"Frame backend "+Wide(Capture::BackendKindName(metadata.statistics.backendKind))+L" | SetSource / callback copy "+TimedStageText(metadata.statistics.backend.source)+L" / "+TimedStageText(metadata.statistics.backend.callbackCopy));
+			add(L"Frame slot copy "+NumberText(metadata.slotCopy.count()/1000.0)+L" ms | wait "+NumberText(metadata.slotWait.count()/1000.0)+L" ms | overwritten "+Text(metadata.slotOverwritten));
 			add(L"ROI copy "+NumberText(packet->copyMs)+L" ms | total Tracker "+NumberText(packet->totalTrackerMs)+L" ms");
 			add(L"Total Tracker is measured wall time, not component sum."); add(L"");
 			add(L"ALL RETURNED MotionStatistics (N/A = not computed):");

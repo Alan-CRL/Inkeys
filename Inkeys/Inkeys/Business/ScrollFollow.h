@@ -4,7 +4,8 @@
 
 namespace Inkeys::Business::ScrollFollow
 {
-	enum class State : std::uint8_t { Off, Initializing, Tracking, Paused, Stopping };
+	// Lost：Tracker 跟丢了但会话仍在。采集与追踪继续，没有新位移发布，墨迹停在最后可信位置；重新对上后回到 Tracking。
+	enum class State : std::uint8_t { Off, Initializing, Tracking, Paused, Stopping, Lost };
 	enum class EndReason : std::uint8_t { Toggle, ToolIntent, CanvasCommand, Freeze, Workspace, Geometry, Device, Shutdown };
 	enum class ActionState : std::uint8_t { Pending, Ready, Retired, Failed };
 	struct ActionTicket { std::uint64_t id = 0; };
@@ -23,6 +24,8 @@ namespace Inkeys::Business::ScrollFollow
 	// 致命退场只发布单调标志，不初始化控制线程、不取业务锁。
 	void RequestShutdownNoWait() noexcept;
 	void SetDiagnostics(bool enabled, bool verbose) noexcept;
+	// 显示侧运动模型：打开时按显示节拍发布补帧与短时外推后的位置；关闭时每次可信测量直接发布。对下一次开始的会话生效。
+	void SetMotionModel(bool enabled) noexcept;
 }
 
 #if INKEYS_ENABLE_UI3_PRESENTATION_HARNESS

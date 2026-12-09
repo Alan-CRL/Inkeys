@@ -32,6 +32,10 @@ namespace Inkeys::Drawing::Draw3::Follow
 		Identity identity{};
 		double x = 0, y = 0; // 原图内容位移，已经且仅已经映射一次到 client px。
 		std::chrono::steady_clock::time_point readCompletedAt{}, publishedAt{};
+		// predicted：x、y 来自显示侧运动模型的补帧或外推；此时 trustedX、trustedY 是它依据的最近一次可信测量，measurement 是那次测量的采集序号。
+		double trustedX = 0, trustedY = 0;
+		std::uint64_t measurement = 0;
+		bool predicted = false;
 	};
 	struct Snapshot
 	{
@@ -85,6 +89,12 @@ namespace Inkeys::Drawing::Draw3::Follow
 			state_.publishing = false;
 			if (state_.endQueued) return false;
 			state_.final = state_.latest; state_.endQueued = true;
+			// 结束时的终值只取可信测量，不取外推出来的位置；另给一个更大的序号，保证它在已应用过外推值之后仍会被应用。
+			if (state_.final.predicted)
+			{
+				state_.final.x = state_.final.trustedX; state_.final.y = state_.final.trustedY;
+				state_.final.predicted = false; ++state_.final.sequence;
+			}
 			return true;
 		}
 		void OwnerEnd(std::uint64_t session) noexcept

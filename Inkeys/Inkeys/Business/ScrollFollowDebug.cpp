@@ -253,7 +253,9 @@ namespace Inkeys::Business::ScrollFollow::Debug
 				const auto& first=inputs.front(); const auto& previous=inputs.back();
 				if (metadata.identity.captureSession!=first.metadata.identity.captureSession || metadata.identity.displayGeneration!=first.metadata.identity.displayGeneration)
 				{ recording->Seal(RecordingStop::IdentityChanged); return; }
-				if (input.sequence!=previous.metadata.identity.sequence+1 || input.timestampSeconds<=previous.timestampSeconds || metadata.operation==Operation::Initialize)
+				const bool continuous=metadata.previousSequence ? metadata.previousSequence==previous.metadata.identity.sequence && input.sequence>metadata.previousSequence
+					: input.sequence==previous.metadata.identity.sequence+1;
+				if (!continuous || input.timestampSeconds<=previous.timestampSeconds || metadata.operation==Operation::Initialize)
 				{ recording->Seal(RecordingStop::InputGap); return; }
 				if (input.timestampSeconds-first.timestampSeconds>=RecordingInfo::MaximumSeconds) { recording->Seal(RecordingStop::TimeLimit); return; }
 			}

@@ -60,6 +60,17 @@ namespace Inkeys::Graphics::FreezeCapture
 	struct BackendTimings
 	{
 		TimedStage redraw{}, printWindow{}, gdiFlush{}, pixelWork{};
+		// source 为 MagSetWindowSource 本身；callbackCopy 为缩放回调内拷贝（在 Mag 窗口所属线程上）。
+		TimedStage source{}, callbackCopy{};
+	};
+	// 会话开始时选定，之后不切换：半分辨率回调、1:1 回调、PrintWindow 回读。
+	enum class BackendKind : std::uint8_t { None, CallbackHalf, Callback, Readback };
+	// 默认值即第一版的固定节拍；产品入口按显示刷新率另行给出。
+	struct Schedule
+	{
+		std::chrono::microseconds interval{ 50000 };   // 两轮 Update 起点的最小间隔
+		std::chrono::microseconds settle{ 10000 };     // Update 完成到 Read 的等待
+		std::chrono::microseconds minimumGap{ 0 };     // 上一轮结束到下一轮 Update 的最小空隙
 	};
 	struct Statistics
 	{
@@ -73,6 +84,7 @@ namespace Inkeys::Graphics::FreezeCapture
 		BackendTimings backend{};
 		// 回调返回后才完成计时；Frame 中保留的是此前已完成回调，须核对其序号。
 		std::uint64_t callbackSequence = 0;
+		BackendKind backendKind = BackendKind::None;
 	};
 
 	enum class FailureStage : std::uint8_t { None, Begin, Update, Read, Quality, Callback, End, Timeout };
@@ -103,7 +115,7 @@ namespace Inkeys::Graphics::FreezeCapture
 		int width = 0, height = 0;
 		std::size_t strideBytes = 0;
 		Geometry geometry{};
-		// 由已核对的 identity Mag transform 决定为 1:1，不按 client/source 宽比缩放或再乘 DPI。
+		// 由后端已核对的 Mag transform 决定：1:1 为 1，半分辨率回调为 2；不按 client/source 宽比推导或再乘 DPI。
 		double sourcePixelsPerPixelX = 1, sourcePixelsPerPixelY = 1;
 		TimePoint timestamp{}; // 后端 Read 返回时刻（之后才做 Analyze），不是 compositor 最新帧凭据。
 		std::uint64_t session = 0, sequence = 0;
@@ -122,6 +134,9 @@ namespace Inkeys::Graphics::FreezeCapture
 		bool nativeErrorValid = false;
 		BackendTimings timings{};
 		bool warmup = false; // 后端已读回但表面仍在预热；成功交付从下一轮开始。
+		BackendKind kind = BackendKind::None;
+		// Read 实际交付的尺寸与每像素对应的源像素数；宽高为 0 表示与 Geometry 相同的 1:1。
+		int width = 0, height = 0, sourcePixelsPerPixel = 1;
 	};
 
 	// 全部方法只由原 MagnifierThread 调用；实现不初始化运行库或另建 Mag HWND。
@@ -137,6 +152,7 @@ namespace Inkeys::Graphics::FreezeCapture
 	};
 
 	[[nodiscard]] const char* FailureStageName(FailureStage) noexcept;
+	[[nodiscard]] const char* BackendKindName(BackendKind) noexcept;
 	[[nodiscard]] bool IsValidGeometry(const Geometry&) noexcept;
 	[[nodiscard]] Quality Analyze(std::span<const std::uint32_t>, int width, int height) noexcept;
 
@@ -149,7 +165,7 @@ namespace Inkeys::Graphics::FreezeCapture
 		explicit Session(Wake wake = nullptr, Now now = &Clock::now) noexcept;
 		void SetReady(bool ready) noexcept;
 		void SetFreezeState(std::uint64_t revision, bool active, bool available) noexcept;
-		[[nodiscard]] StartResult Start(const Geometry&, FrameCallback) noexcept;
+		[[nodiscard]] StartResult Start(const Geometry&, FrameCallback, Schedule schedule = {}) noexcept;
 		// 立即撤销新发布；已准入的借用回调仍可能执行，调用方须保活其捕获对象。
 		void Stop(StopReason reason = StopReason::Requested) noexcept;
 		[[nodiscard]] Snapshot GetSnapshot() const noexcept;
@@ -176,6 +192,7 @@ namespace Inkeys::Graphics::FreezeCapture
 		Snapshot state_{};
 		FrameCallback callback_;
 		Phase phase_ = Phase::Begin;
+		Schedule schedule_{};
 		TimePoint started_{}, lastResult_{}, due_{}, nextSlot_{};
 		std::uint64_t freezeRevision_ = 0;
 		bool freezeBlocked_ = false, windowAccess_ = false, backendBegun_ = false;

@@ -320,9 +320,12 @@ namespace
 				Expect(result.state==MotionState::Tracking,std::string(name)+" native short rejection remains recoverable");
 			}
 			auto expired=Frame(changed,4); expired.timestampSeconds=1.10; result=tracker.Process(expired);
-			Expect(!result.accepted && result.state==MotionState::Paused && Distance(result.total)==0,std::string(name)+" native elapsed recovery budget pauses");
-			auto after=Frame(initial,5); after.timestampSeconds=1.15;
-			Expect(tracker.Process(after).reason==MotionReason::Paused,std::string(name)+" native expired pause stays latched");
+			// 普通失配到期进入丢失，累计量与参考帧不动；这次会话还没有锁定过目标，下一帧以新画面重新开始发现，不提交位移。
+			Expect(!result.accepted && result.state==MotionState::Lost && Distance(result.total)==0 && result.statistics.referenceSequence==0,
+				std::string(name)+" native elapsed recovery budget enters lost");
+			auto after=Frame(initial,5); after.timestampSeconds=1.15; const auto resumed=tracker.Process(after);
+			Expect(!resumed.accepted && resumed.state==MotionState::Tracking && resumed.reason==MotionReason::AwaitingMotion && Distance(resumed.total)==0
+				&& Distance(resumed.delta)==0,std::string(name)+" native unlocked session restarts discovery after lost");
 			std::cout<<"motion native rejection="<<name<<" reason="<<MotionReasonName(result.reason)<<" inliers="<<result.statistics.inliers
 				<<" fb_valid="<<result.statistics.fbValid<<" spatial="<<result.statistics.spatialInlierRatio<<" runner_up="<<result.statistics.runnerUpRatio<<'\n';
 		};
@@ -402,11 +405,15 @@ namespace
 				auto frame=Frame(blank,n); frame.timestampSeconds=frameLimit?n*.005:(n==1?.5:1.5); frame.inputLowInformation=true;
 				const auto result=tracker.Process(frame);
 				Expect(!result.accepted && Distance(result.total)==0 && Distance(result.delta)==0 && result.statistics.referenceSequence==0,"bounded recovery never commits low information");
-				Expect((result.state==MotionState::Paused)==(n==count),frameLimit?"24-input recovery cap":"one-second recovery cap");
+				// 普通失配到期进入丢失，不再锁存暂停。
+				Expect((result.state==MotionState::Lost)==(n==count),frameLimit?"24-input recovery cap":"one-second recovery cap");
 				if (n==count) Expect(result.reason==MotionReason::RecoveryExpired,"explicit recovery budget reason");
 			}
 			auto restored=Frame(initial,count+1); restored.timestampSeconds=2;
-			Expect(tracker.Process(restored).reason==MotionReason::Paused,"exhausted budget requires explicit restart");
+			// 还没有锁定过目标的会话：丢失后以新画面为参考重新开始发现，不提交任何位移。
+			const auto resumed=tracker.Process(restored);
+			Expect(!resumed.accepted && resumed.state==MotionState::Tracking && resumed.reason==MotionReason::AwaitingMotion && Distance(resumed.total)==0
+				&& Distance(resumed.delta)==0,"an unlocked session restarts discovery after the budget instead of pausing");
 		}
 	}
 
@@ -893,10 +900,10 @@ namespace
 		Expect(!pair.debug->mainMotion.valid && !DebugStageReached(*pair.debug,TrackerDebugStage::Forward)
 			&& !DebugCheck(*pair.debug,TrackerDebugCheckId::NonTranslation).evaluated,"no local hypothesis means no fabricated LK or affine work");
 		auto expired=Frame(flat,2); expired.timestampSeconds=1.10; const auto paused=pair.Call(expired);
-		Expect(!paused.accepted && paused.state==MotionState::Paused && DebugCheck(*pair.debug,TrackerDebugCheckId::RecoveryTimeout).condition,"actual time budget exposed");
+		Expect(!paused.accepted && paused.state==MotionState::Lost && DebugCheck(*pair.debug,TrackerDebugCheckId::RecoveryTimeout).condition,"actual time budget exposed");
 		auto after=Frame(initial,3); after.timestampSeconds=1.15; const auto latched=pair.Call(after);
-		Expect(latched.reason==MotionReason::Paused && pair.debug->reachedStages==0 && !pair.debug->mainMotion.valid
-			&& !DebugCheck(*pair.debug,TrackerDebugCheckId::BlackMaximum).evaluated,"paused has no fabricated CV stages");
+		Expect(!latched.accepted && latched.reason==MotionReason::AwaitingMotion && latched.state==MotionState::Tracking && !pair.debug->mainMotion.valid
+			&& !DebugStageReached(*pair.debug,TrackerDebugStage::Forward),"an unlocked lost session restarts discovery without fabricated LK stages");
 		DebugPair affine("debug affine safety"); (void)affine.Call(Frame(initial,0),true);
 		const auto matrix=cv::getRotationMatrix2D(cv::Point2f(Width*.5f,Height*.5f),0,1.02);
 		cv::Mat deformed; cv::warpAffine(initial,deformed,matrix,initial.size(),cv::INTER_LINEAR,cv::BORDER_REFLECT_101);
@@ -975,6 +982,33 @@ namespace
 
 }
 
+namespace
+{
+	void TestPrescaledInput(const cv::Mat& canvas)
+	{
+		// 取帧端已缩半的输入必须与原尺寸输入逐字段一致：同一灰度帧，一路原样送入，一路先 INTER_AREA 缩半再带标记送入。
+		VisualMotionTracker full, half;
+		const std::vector<MotionVector> cameras{ { 300, 400 }, { 300, 412 }, { 300, 430 }, { 300, 430 }, { 306, 418 }, { 300, 400 } };
+		cv::Mat small;
+		for (std::size_t n = 0; n < cameras.size(); ++n)
+		{
+			const auto image = Render(canvas, cameras[n]);
+			cv::resize(image, small, cv::Size(image.cols / 2, image.rows / 2), 0, 0, cv::INTER_AREA);
+			auto reduced = Frame(small, n); reduced.image.processingResolution = true;
+			const auto a = n ? full.Process(Frame(image, n)) : full.Initialize(Frame(image, n));
+			const auto b = n ? half.Process(reduced) : half.Initialize(reduced);
+			Expect(a.accepted == b.accepted && a.reason == b.reason && a.state == b.state && a.total.x == b.total.x && a.total.y == b.total.y
+				&& a.delta.x == b.delta.x && a.delta.y == b.delta.y && a.confidence == b.confidence && a.statistics.inliers == b.statistics.inliers
+				&& a.statistics.targetId == b.statistics.targetId && a.statistics.referenceSequence == b.statistics.referenceSequence,
+				"prescaled input matches full resolution at frame " + std::to_string(n));
+			if (n == 2) Expect(a.accepted && Distance(a.total, { 0, -30 }) <= 1, "prescaled fixture tracks in source pixels");
+		}
+		// 会话中途改变输入约定，按几何变化拒绝。
+		const auto mixed = half.Process(Frame(small, cameras.size()));
+		Expect(!mixed.accepted && mixed.reason == MotionReason::GeometryChanged, "input convention change mid-session rejected");
+	}
+}
+
 int RunVisualMotionTrackerTests()
 {
 	const auto outputFlags = std::cout.flags();
@@ -991,6 +1025,7 @@ int RunVisualMotionTrackerTests()
 	TestNativeRoiLargeSteps();
 	TestNativeRoiRejections();
 	TestDensityGuards(canvas);
+	TestPrescaledInput(canvas);
 	std::cout << (failures ? "FAIL" : "PASS") << " visual motion tracker failures=" << failures << '\n';
 	std::cout.flags(outputFlags);
 	return failures;

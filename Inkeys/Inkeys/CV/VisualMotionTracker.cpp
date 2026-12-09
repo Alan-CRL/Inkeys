@@ -28,6 +28,29 @@ namespace Inkeys::CV
 		constexpr double MinimumSpatialRatio = 0.65;
 		constexpr double RefinementDistanceLimit = 1.0, FbErrorLimit = 1.0, NearStationaryLimit = 0.3;
 		constexpr double ZeroModeRatioThreshold = 0.15;
+		// 运动先验：两帧间隔的上限（秒）与搜索半径的下限、上限（处理图像素）。
+		constexpr double PriorMaximumInterval = 0.25;
+		constexpr int PriorMinimumRadius = 6, PriorMaximumRadius = 48;
+		// 先验帧上的省时做法各自的上限：参与光流的成熟点数、身份图连续顶替的帧数、连续不补点的帧数。
+		constexpr std::size_t FlowSubsetLimit = 120;
+		constexpr int IdentityCarryLimit = 3, RefillSkipLimit = 3;
+		// 顶替与不补点期间累计位移的上限（处理图像素）：新滚进来的内容在这期间拿不到成员身份和新点，位移大时不能省。
+		constexpr double IdentityCarryDistance = 12, RefillSkipDistance = 24;
+		// 可用模板少于这个数时，才允许用目标范围之外的证据把范围接过去（已锁定时每帧最多取 12 个模板）。
+		constexpr std::size_t RelayTemplateLimit = 8;
+		// 发现期的否决：入选位移的平均唯一性低于前者，且存在唯一性不低于后者的模板指向别处。
+		constexpr double DissentMarginLimit = .10, DissentUniqueness = .20;
+		// 关键帧圈的张数上限，以及丢失期间缩略图相似度达到多少才值得做完整核验。
+		constexpr std::size_t KeyRingLimit = 16;
+		constexpr double KeyThumbnailScore = .60;
+		cv::Mat Thumbnail(const cv::Mat& gray)
+		{
+			const double ratio = std::min(1.0, 160.0 / std::max(gray.cols, gray.rows));
+			cv::Mat small;
+			cv::resize(gray, small, cv::Size(std::max(8, cvRound(gray.cols * ratio)), std::max(8, cvRound(gray.rows * ratio))), 0, 0, cv::INTER_AREA);
+			return small;
+		}
+		struct Economy { bool subsetFlow = false, carryIdentity = false, skipRefill = false; };
 		void Stage(TrackerDebugSnapshot* debug, TrackerDebugStage stage, bool complete = false) noexcept
 		{
 			if (!debug) return;
@@ -249,7 +272,9 @@ namespace Inkeys::CV
 			cv::Mat fullGray, gray;
 			if (image.format == MotionPixelFormat::Gray8) fullGray = borrowed;
 			else cv::cvtColor(borrowed, fullGray, cv::COLOR_BGRA2GRAY);
-			cv::resize(fullGray, gray, cv::Size(image.width / 2, image.height / 2), 0, 0, cv::INTER_AREA);
+			// 取帧端已缩半时直接使用；借用的灰度缓冲只在本次调用内有效，必须复制。
+			if (image.processingResolution) { if (image.format == MotionPixelFormat::Gray8) fullGray.copyTo(gray); else gray = fullGray; }
+			else cv::resize(fullGray, gray, cv::Size(image.width / 2, image.height / 2), 0, 0, cv::INTER_AREA);
 			return gray;
 		}
 		void RecordGeometry(TrackerDebugSnapshot* debug, const cv::Mat& gray, const MotionFrame& frame) noexcept
@@ -415,8 +440,9 @@ namespace Inkeys::CV
 		};
 		bool IdentityMember(const cv::Mat& membership, const cv::Mat& reference, cv::Rect tile);
 		std::vector<LocalPatch> GatherPatches(const cv::Mat& reference, const cv::Mat& gray,
-			const std::vector<Track>& tracks, cv::Rect support, bool locked, const cv::Mat& membership = {})
+			const std::vector<Track>& tracks, cv::Rect support, bool locked, const cv::Mat& membership = {}, int shrink = 0)
 		{
+			const cv::Rect requested = support;
 			if (locked)
 			{
 				if (membership.empty()) return {};
@@ -430,6 +456,8 @@ namespace Inkeys::CV
 				patchWidth = std::min(patchWidth, std::max(24, support.width / 3));
 				patchHeight = std::min(patchHeight, std::max(16, support.height / 3));
 			}
+			// shrink > 0：上一轮取不到三个模板，把模板边长逐次减半重取（下限 24×16）。
+			if (shrink) { patchWidth = std::max(24, patchWidth >> shrink); patchHeight = std::max(16, patchHeight >> shrink); }
 			cv::Mat difference;
 			cv::absdiff(reference, gray, difference);
 			std::vector<LocalPatch> candidates;
@@ -485,6 +513,12 @@ namespace Inkeys::CV
 				if (overlap) continue;
 				patches.push_back(patch); buckets[bucket] = true;
 			}
+			// 大面积空白上只有一小簇文字时，默认尺寸的模板互相重叠、凑不够三个。接受条件里的数量不降，改为把每块取小。
+			if (patches.size() < 3 && shrink < 2 && (patchWidth > 24 || patchHeight > 16))
+			{
+				auto smaller = GatherPatches(reference, gray, tracks, requested, locked, membership, shrink + 1);
+				if (smaller.size() > patches.size()) return smaller;
+			}
 			return patches;
 		}
 		double PeakOffset(const cv::Mat& scores, cv::Point p, bool horizontal)
@@ -510,13 +544,56 @@ namespace Inkeys::CV
 			peak.flow = { left + point.x + PeakOffset(scores, point, true) - rect.x, top + point.y + PeakOffset(scores, point, false) - rect.y };
 			return peak;
 		}
-		void MatchPatches(const cv::Mat& reference, const cv::Mat& gray, std::vector<LocalPatch>& patches, cv::Rect support, MotionStatistics& stats, TrackerDebugSnapshot* debug)
+		// 有运动先验时使用：只在预测位置周围按原分辨率匹配，返回窗内最高峰与次高峰（次高峰供唯一性判断）。
+		int WindowPeaks(const cv::Mat& reference, const cv::Mat& gray, cv::Rect rect, cv::Point2f predicted, int radius, std::array<TrackerDebugPatchPeak, 2>& peaks)
+		{
+			const int left = std::max(0, cvRound(predicted.x) - radius), top = std::max(0, cvRound(predicted.y) - radius);
+			const int right = std::min(gray.cols - rect.width, cvRound(predicted.x) + radius), bottom = std::min(gray.rows - rect.height, cvRound(predicted.y) + radius);
+			if (left > right || top > bottom) return 0;
+			cv::Mat scores;
+			cv::matchTemplate(gray(cv::Rect(left, top, right - left + rect.width, bottom - top + rect.height)), reference(rect), scores, cv::TM_CCOEFF_NORMED);
+			int count = 0;
+			for (auto& peak : peaks)
+			{
+				cv::Point point;
+				cv::minMaxLoc(scores, nullptr, &peak.score, nullptr, &point);
+				if (!std::isfinite(peak.score) || peak.score < .60) break;
+				peak.valid = true; ++count;
+				peak.flow = { left + point.x + PeakOffset(scores, point, true) - rect.x, top + point.y + PeakOffset(scores, point, false) - rect.y };
+				cv::rectangle(scores, cv::Rect(point.x - 3, point.y - 3, 7, 7) & cv::Rect(0, 0, scores.cols, scores.rows), cv::Scalar(-2), -1);
+			}
+			return count;
+		}
+		// 模板在参考帧里错开一段后仍与自己对得上，说明它本身是周期的（成行的相同文字、行线、表格）：
+		// 没有运动先验时，这样的模板定不出位移——每隔一个周期都有一个同样好的落点。整幅搜索只留三个粗峰，精查之后其中一个可能以刚过线的优势胜出
+		//（原尺寸的周期文字上实测如此，每帧错开两个周期）。
+		// 按原分辨率查（缩小后小字会糊成一片，不同的句子也显得相像），范围取上下左右各 96 像素；
+		// 更长周期的重复不在这里处理，仍由块核验与身份核验把关。
+		bool SelfAliased(const cv::Mat& reference, cv::Rect rect, double score)
+		{
+			constexpr int reach = 96;
+			const cv::Rect area = (rect + cv::Size(2 * reach, 2 * reach) - cv::Point(reach, reach)) & cv::Rect(0, 0, reference.cols, reference.rows);
+			cv::Mat scores;
+			cv::matchTemplate(reference(area), reference(rect), scores, cv::TM_CCOEFF_NORMED);
+			// 遮掉与自己重合的那一小块（上下左右各 4 像素）。
+			const cv::Point self(rect.x - area.x, rect.y - area.y);
+			cv::rectangle(scores, cv::Rect(self.x - 4, self.y - 4, 9, 9) & cv::Rect(0, 0, scores.cols, scores.rows), cv::Scalar(-2), -1);
+			double other = 0;
+			cv::minMaxLoc(scores, nullptr, &other);
+			return std::isfinite(other) && score - other < .035;
+		}
+		void MatchPatches(const cv::Mat& reference, const cv::Mat& gray, std::vector<LocalPatch>& patches, cv::Rect support, MotionStatistics& stats, TrackerDebugSnapshot* debug,
+			const MotionVector* prior = nullptr, int priorRadius = 0)
 		{
 			const double ratio = std::min(1.0, 640.0 / std::max(gray.cols, gray.rows));
 			const cv::Size coarseSize(std::max(1, cvRound(gray.cols * ratio)), std::max(1, cvRound(gray.rows * ratio)));
 			cv::Mat coarseReference, coarseCurrent;
-			cv::resize(reference, coarseReference, coarseSize, 0, 0, cv::INTER_AREA);
-			cv::resize(gray, coarseCurrent, coarseSize, 0, 0, cv::INTER_AREA);
+			// 整幅粗搜是原路径上最贵的一步；有先验时完全跳过，包括这两次整幅缩图。
+			if (!prior)
+			{
+				cv::resize(reference, coarseReference, coarseSize, 0, 0, cv::INTER_AREA);
+				cv::resize(gray, coarseCurrent, coarseSize, 0, 0, cv::INTER_AREA);
+			}
 			const double sx = static_cast<double>(coarseSize.width) / gray.cols, sy = static_cast<double>(coarseSize.height) / gray.rows;
 			cv::Rect search(0, 0, coarseSize.width, coarseSize.height);
 			if (!support.empty())
@@ -533,16 +610,25 @@ namespace Inkeys::CV
 					auto& out = debug->patches[i]; out.referenceBounds = Bounds(patch.rect);
 					out.information = patch.information; out.change = patch.change; out.targetMember = patch.member;
 				}
-				// 极端长宽比的粗图短边可能不足四像素；模板必须落在真实粗图内，预测继续用实际起点。
-				const cv::Size smallSize(std::min(coarseReference.cols, std::max(4, cvFloor(patch.rect.width * sx))),
-					std::min(coarseReference.rows, std::max(4, cvFloor(patch.rect.height * sy))));
-				const cv::Rect small(std::clamp(cvFloor(patch.rect.x * sx), 0, coarseReference.cols - smallSize.width),
-					std::clamp(cvFloor(patch.rect.y * sy), 0, coarseReference.rows - smallSize.height), smallSize.width, smallSize.height);
-				if (search.width < small.width || search.height < small.height) continue;
-				cv::Mat scores;
-				cv::matchTemplate(coarseCurrent(search), coarseReference(small), scores, cv::TM_CCOEFF_NORMED);
 				std::vector<TrackerDebugPatchPeak> peaks;
-				for (int p = 0; p < 3; ++p)
+				if (prior)
+				{
+					const auto windowBegin = Clock::now(); Stage(debug, TrackerDebugStage::PatchVerification);
+					std::array<TrackerDebugPatchPeak, 2> found{};
+					const int count = WindowPeaks(reference, gray, patch.rect,
+						cv::Point2f(static_cast<float>(patch.rect.x + prior->x), static_cast<float>(patch.rect.y + prior->y)), priorRadius, found);
+					for (int p = 0; p < count; ++p) peaks.push_back(found[p]);
+					stats.verificationMs += Milliseconds(windowBegin);
+				}
+				// 极端长宽比的粗图短边可能不足四像素；模板必须落在真实粗图内，预测继续用实际起点。
+				const cv::Size smallSize(std::min(coarseSize.width, std::max(4, cvFloor(patch.rect.width * sx))),
+					std::min(coarseSize.height, std::max(4, cvFloor(patch.rect.height * sy))));
+				const cv::Rect small(std::clamp(cvFloor(patch.rect.x * sx), 0, coarseSize.width - smallSize.width),
+					std::clamp(cvFloor(patch.rect.y * sy), 0, coarseSize.height - smallSize.height), smallSize.width, smallSize.height);
+				if (!prior && (search.width < small.width || search.height < small.height)) continue;
+				cv::Mat scores;
+				if (!prior) cv::matchTemplate(coarseCurrent(search), coarseReference(small), scores, cv::TM_CCOEFF_NORMED);
+				for (int p = 0; p < 3 && !prior; ++p)
 				{
 					double score = 0; cv::Point point;
 					cv::minMaxLoc(scores, nullptr, &score, nullptr, &point);
@@ -647,6 +733,14 @@ namespace Inkeys::CV
 			// 白底没有反证能力，不能按面积票数吞掉少量区别纹理；动画的有信息像素仍必须有历史身份。
 			return sum > 1e-8 ? cv::mean(energy, membership(tile))[0] * pixels >= .85 * sum : pixels >= tile.area() * .85;
 		}
+		// 落点在参考帧里是一片空白。稀疏文字每移动一步，落点多半就是空白：那里没有历史成员，但内容到了就是正面证据。
+		// 内容没到则什么也说明不了——空白也可能是盖在上面的固定元素——所以空白落点只加分、不算反证。
+		bool Blank(const cv::Mat& reference, cv::Rect tile)
+		{
+			if ((tile & cv::Rect(0, 0, reference.cols, reference.rows)) != tile) return false;
+			cv::Scalar mean, deviation; cv::meanStdDev(reference(tile), mean, deviation);
+			return deviation[0] < 4;
+		}
 		std::vector<IdentityPattern> IdentityPatterns(const cv::Mat& reference, cv::Rect support, const cv::Mat& membership,
 			const std::vector<Track>& tracks)
 		{
@@ -711,16 +805,20 @@ namespace Inkeys::CV
 			for (const auto& patch : patches)
 			{
 				if ((patch.rect & overlap).area() != patch.rect.area()) continue;
-				if (!IdentityMember(membership, reference, patch.rect)
-					|| !IdentityMember(membership, reference, patch.rect + cv::Point(cvRound(flow.x), cvRound(flow.y)))) continue;
+				const auto landing = patch.rect + cv::Point(cvRound(flow.x), cvRound(flow.y));
+				const bool memberLanding = IdentityMember(membership, reference, landing);
+				if (!IdentityMember(membership, reference, patch.rect) || (!memberLanding && !Blank(reference, landing))) continue;
 				// 静态同像素块不能凭周期别名成为非零目标票；新模板仍需独立的跨帧像素证据。
 				if (Length(flow.x, flow.y) > .12 && cv::norm(reference(patch.rect), gray(patch.rect), cv::NORM_INF) <= 1) continue;
-				++expected;
 				cv::Mat current, score;
 				cv::getRectSubPix(gray, patch.rect.size(), cv::Point2f(static_cast<float>(patch.rect.x + (patch.rect.width - 1) * .5 + flow.x),
 					static_cast<float>(patch.rect.y + (patch.rect.height - 1) * .5 + flow.y)), current);
 				cv::matchTemplate(current, reference(patch.rect), score, cv::TM_CCOEFF_NORMED);
-				if (score.at<float>(0, 0) >= .86) ++verified;
+				const bool matched = score.at<float>(0, 0) >= .86;
+				// 空白落点没对上时不计入应见块数。
+				if (!matched && !memberLanding) continue;
+				++expected;
+				if (matched) ++verified;
 			}
 			return expected >= 3 && verified * 4 >= expected * 3;
 		}
@@ -773,13 +871,17 @@ namespace Inkeys::CV
 				const auto& tile = pattern.rect;
 				if ((tile & overlap) != tile || pattern.information < informationThreshold) continue;
 				// 支持框内部可有固定动画孔洞；成员证据来自上次提交，不能按本次匹配好坏删除反证。
-				if (!IdentityMember(membership, reference, tile + cv::Point(cvRound(motion.flow.x), cvRound(motion.flow.y)))) continue;
+				const auto landing = tile + cv::Point(cvRound(motion.flow.x), cvRound(motion.flow.y));
+				const bool memberLanding = IdentityMember(membership, reference, landing);
+				if (!memberLanding && !Blank(reference, landing)) continue;
 				if (Length(motion.flow.x, motion.flow.y) > .12 && cv::norm(reference(tile), gray(tile), cv::NORM_INF) <= 1) continue;
 				cv::Mat current, score;
 				cv::getRectSubPix(gray, tile.size(), cv::Point2f(static_cast<float>(tile.x + (tileSize - 1) * .5 + motion.flow.x),
 					static_cast<float>(tile.y + (tileSize - 1) * .5 + motion.flow.y)), current);
 				cv::matchTemplate(current, reference(tile), score, cv::TM_CCOEFF_NORMED);
 				const double correlation = score.at<float>(0, 0);
+				// 空白落点：对上了是正面证据，没对上不算反证。
+				if (!memberLanding && !(std::isfinite(correlation) && correlation >= .86)) continue;
 				motion.identitySamples.push_back({ tile, correlation });
 				++motion.identityTiles; motion.identityScore += correlation;
 				if (!std::isfinite(correlation) || correlation < .72) ++motion.identityContradictions;
@@ -849,6 +951,23 @@ namespace Inkeys::CV
 			cv::warpAffine(sourceMembers, currentMembers, transform, gray.size(), cv::INTER_NEAREST, cv::BORDER_CONSTANT);
 			// 屏幕可见支持不随内容逐步移出窗口：已验证的源/目标位置共同认证，下次仍检查两端。
 			cv::bitwise_or(sourceMembers, currentMembers, result);
+			return result;
+		}
+		cv::Mat CarryIdentity(const cv::Mat& previous, MotionVector flow, cv::Rect support)
+		{
+			// 先验帧上的廉价顶替：不重算局部相关，只把上一帧的成员图按取整位移平移后与自身取并集，
+			// 与真实计算“源、目标两端共同认证”的形状相同。新滚进来的内容要等下一次真实计算才获得成员身份。
+			cv::Mat result = cv::Mat::zeros(previous.size(), CV_8U);
+			const auto area = support & cv::Rect(0, 0, previous.cols, previous.rows);
+			if (area.empty()) return result;
+			previous(area).copyTo(result(area));
+			const cv::Point shift(cvRound(flow.x), cvRound(flow.y));
+			const auto destination = (area + shift) & area;
+			if ((shift.x || shift.y) && !destination.empty())
+			{
+				cv::Mat target = result(destination);
+				cv::bitwise_or(target, previous(destination - shift), target);
+			}
 			return result;
 		}
 		bool IdentityDisambiguates(const cv::Mat& reference, const cv::Mat& gray, cv::Rect support, const cv::Mat& membership,
@@ -966,6 +1085,123 @@ namespace Inkeys::CV
 			// 稀疏扩展采样不能缩掉已由运动块验证的初始范围，成员身份仍由局部历史证据判定。
 			return base | certified;
 		}
+		// 在 24×24 的小格上分三类：随位移移动（支持）、含有原地不变的纹理（固定）、其余（空白、变异、两可）。
+		// 从与 base 相交的支持格出发做四邻域连通扩张，固定格不可穿过。给出两个范围：
+		// evidence 只取连通到的支持格里确实发生变化的像素的外接矩形，用作目标范围——目标范围同时是“内容滚出去就看不见”的裁剪窗，
+		// 越过真实边界哪怕几个像素都会让边上的核验落到被遮住的位置，所以不按整格取，只认变化了的像素；
+		// flooded 取连通到的全部小格的外接矩形，是滚动区域的估计，只用于报告。
+		struct GrownRegion { cv::Rect evidence, flooded; };
+		GrownRegion GrowRegion(const cv::Mat& reference, const cv::Mat& gray, MotionVector flow, cv::Rect base)
+		{
+			constexpr int cell = 24, part = 8;
+			const int columns = gray.cols / cell, rows = gray.rows / cell;
+			// 位移不足一个像素时，移动的纹理可能逐像素没有变化，固定内容与移动内容分不开，贸然扩张会漫过整幅图。
+			if (columns < 2 || rows < 2 || base.empty() || Length(flow.x, flow.y) < 1) return { base, {} };
+			// 积分图：任意矩形的亮度均值、方差与“逐像素未变”的像素数都是常数时间，不必逐格调用统计函数。
+			cv::Mat sum, squares, difference, unchanged, unchangedSum;
+			cv::integral(reference, sum, squares, CV_64F, CV_64F);
+			cv::absdiff(reference, gray, difference);
+			cv::threshold(difference, unchanged, 1, 1, cv::THRESH_BINARY_INV);
+			cv::integral(unchanged, unchangedSum, CV_32S);
+			const auto total = [](const cv::Mat& table, cv::Rect r)
+			{
+				return table.at<double>(r.y + r.height, r.x + r.width) - table.at<double>(r.y, r.x + r.width)
+					- table.at<double>(r.y + r.height, r.x) + table.at<double>(r.y, r.x);
+			};
+			const auto count = [&](cv::Rect r)
+			{
+				return unchangedSum.at<int>(r.y + r.height, r.x + r.width) - unchangedSum.at<int>(r.y, r.x + r.width)
+					- unchangedSum.at<int>(r.y + r.height, r.x) + unchangedSum.at<int>(r.y, r.x);
+			};
+			const auto mean = [&](cv::Rect r) { return total(sum, r) / r.area(); };
+			const auto textured = [&](cv::Rect r)
+			{
+				const double m = total(sum, r) / r.area();
+				return total(squares, r) / r.area() - m * m >= 16; // 标准差不低于 4
+			};
+			enum : unsigned char { Passable, Support, Fixed };
+			std::vector<unsigned char> kind(static_cast<std::size_t>(columns) * rows, Passable);
+			// 空白格的底色；有纹理的格记为 -1。
+			std::vector<float> level(kind.size(), -1.f);
+			cv::Mat current, score;
+			for (int y = 0; y < rows; ++y) for (int x = 0; x < columns; ++x)
+			{
+				const cv::Rect tile(x * cell, y * cell, cell, cell);
+				const auto index = static_cast<std::size_t>(y) * columns + x;
+				if (!textured(tile)) { level[index] = static_cast<float>(mean(tile)); continue; }
+				// 有纹理而逐像素未变：在内容确实移动了的这一帧里，它只能是固定在屏幕上的东西。
+				// 按 8×8 的小块查：跨在滚动区域边界上的格子一半在动、一半不动，同样算固定，范围不能越过它。
+				bool fixed = false;
+				for (int py = 0; py < cell && !fixed; py += part) for (int px = 0; px < cell && !fixed; px += part)
+				{
+					const cv::Rect block(tile.x + px, tile.y + py, part, part);
+					fixed = count(block) == part * part && textured(block);
+				}
+				if (fixed) { kind[index] = Fixed; continue; }
+				if (tile.x + flow.x < 0 || tile.y + flow.y < 0 || tile.x + cell + flow.x > gray.cols || tile.y + cell + flow.y > gray.rows) continue;
+				cv::getRectSubPix(gray, tile.size(), cv::Point2f(static_cast<float>(tile.x + (cell - 1) * .5 + flow.x),
+					static_cast<float>(tile.y + (cell - 1) * .5 + flow.y)), current);
+				cv::matchTemplate(current, reference(tile), score, cv::TM_CCOEFF_NORMED); const double moved = score.at<float>(0, 0);
+				cv::matchTemplate(gray(tile), reference(tile), score, cv::TM_CCOEFF_NORMED); const double stationary = score.at<float>(0, 0);
+				if (std::isfinite(moved) && std::isfinite(stationary) && moved >= .86 && moved - stationary >= .035) kind[index] = Support;
+			}
+			std::vector<unsigned char> reached(kind.size(), 0);
+			std::vector<int> queue;
+			const auto seeds = (base + cv::Size(2 * cell, 2 * cell) - cv::Point(cell, cell)) & cv::Rect(0, 0, gray.cols, gray.rows);
+			for (int y = 0; y < rows; ++y) for (int x = 0; x < columns; ++x)
+				if (kind[static_cast<std::size_t>(y) * columns + x] == Support && (cv::Rect(x * cell, y * cell, cell, cell) & seeds).area() > 0)
+				{ reached[static_cast<std::size_t>(y) * columns + x] = 1; queue.push_back(y * columns + x); }
+			if (queue.empty()) return { base, {} };
+			// 空白格只有底色与移动内容周围的空白相同才可穿过：白页上的字四周是白，页面之外的空白通常是另一种底色。
+			// 否则固定内容之间的空隙会让区域一路漫出去。底色取支持格四邻的空白格的中位亮度；四周没有空白时空白格一律不穿过。
+			std::vector<float> around;
+			for (const int seed : queue)
+			{
+				const int x = seed % columns, y = seed / columns;
+				const int neighbours[4][2] = { { x - 1, y }, { x + 1, y }, { x, y - 1 }, { x, y + 1 } };
+				for (const auto& neighbour : neighbours)
+					if (neighbour[0] >= 0 && neighbour[1] >= 0 && neighbour[0] < columns && neighbour[1] < rows)
+						if (const float value = level[static_cast<std::size_t>(neighbour[1]) * columns + neighbour[0]]; value >= 0) around.push_back(value);
+			}
+			std::sort(around.begin(), around.end());
+			const float ground = around.empty() ? -1.f : around[around.size() / 2];
+			for (std::size_t head = 0; head < queue.size(); ++head)
+			{
+				const int x = queue[head] % columns, y = queue[head] / columns;
+				const int neighbours[4][2] = { { x - 1, y }, { x + 1, y }, { x, y - 1 }, { x, y + 1 } };
+				for (const auto& neighbour : neighbours)
+				{
+					if (neighbour[0] < 0 || neighbour[1] < 0 || neighbour[0] >= columns || neighbour[1] >= rows) continue;
+					const auto index = static_cast<std::size_t>(neighbour[1]) * columns + neighbour[0];
+					if (reached[index] || kind[index] == Fixed) continue;
+					if (level[index] >= 0 && (ground < 0 || std::abs(level[index] - ground) > 6)) continue;
+					reached[index] = 1; queue.push_back(static_cast<int>(index));
+				}
+			}
+			GrownRegion result{ base, base };
+			cv::Mat changed, residual;
+			for (const int index : queue)
+			{
+				const cv::Rect tile(index % columns * cell, index / columns * cell, cell, cell);
+				result.flooded |= tile;
+				if (kind[index] != Support) continue;
+				// 格内再按 8×8 的小块各自核对：小块按同一位移对得上（比原地不动的解释好出一倍），它的变化像素才算证据。
+				// 格子跨在滚动区域与会变的区域（视频、动图）交界上时，整格的相关仍可能过线，另一侧的变化像素不能跟着算进来。
+				cv::getRectSubPix(gray, tile.size(), cv::Point2f(static_cast<float>(tile.x + (cell - 1) * .5 + flow.x),
+					static_cast<float>(tile.y + (cell - 1) * .5 + flow.y)), current);
+				cv::absdiff(current, reference(tile), residual);
+				for (int py = 0; py < cell; py += part) for (int px = 0; px < cell; px += part)
+				{
+					const cv::Rect local(px, py, part, part);
+					const cv::Rect block = local + tile.tl();
+					if (cv::mean(residual(local))[0] > std::max(3.0, .5 * cv::mean(difference(block))[0])) continue;
+					cv::threshold(difference(block), changed, 2, 255, cv::THRESH_BINARY);
+					const auto pixels = cv::boundingRect(changed);
+					if (!pixels.empty()) result.evidence |= pixels + block.tl();
+				}
+			}
+			return result;
+		}
 		bool SeparateRegions(const LocalMotion& a, const LocalMotion& b)
 		{
 			const auto& first = a.sourceBounds; const auto& second = b.sourceBounds;
@@ -988,11 +1224,44 @@ namespace Inkeys::CV
 	{
 		cv::Mat reference, keyframe, identityMask, keyframeIdentityMask;
 		std::vector<Track> tracks, keyframeTracks;
-		cv::Rect support, keyframeSupport;
+		cv::Rect support, keyframeSupport, region;
 		int width = 0, height = 0;
 		MotionPixelFormat format = MotionPixelFormat::Gray8;
+		bool prescaled = false;
 		double scaleX = 0, scaleY = 0, referenceTime = 0, keyframeTime = 0, inputTime = 0, recoveryStartTime = 0;
 		MotionVector total{}, keyframeTotal{}, identityRefreshTotal{};
+		// 运动先验：最近一次接受时的位移（处理图像素）与它跨越的时间，合起来就是当时的速度。lastInterval 为 0 表示还没有。
+		MotionVector lastFlow{};
+		double lastInterval = 0;
+		// 先验帧上的省时做法的计数：身份图已连续顶替几帧、已连续几帧没有补点、上一次补点后的点数。
+		// 关键帧圈：沿途留下的可信帧，各带自己的累计量。丢失后回到其中任何一张附近都可以重新对上。
+		struct KeyFrame
+		{
+			cv::Mat gray, identity, thumbnail;
+			std::vector<Track> tracks;
+			cv::Rect support;
+			MotionVector total{};
+			std::uint64_t sequence = 0;
+		};
+		std::vector<KeyFrame> ring;
+		// 丢失期间刚对上、等待下一帧确认的结果。source 是它对上的那一帧的序号（最后可信参考帧或圈里的一张）。
+		struct Pending
+		{
+			bool valid = false;
+			cv::Mat gray, identity;
+			std::vector<Track> tracks;
+			cv::Rect support;
+			MotionVector total{};
+			std::uint64_t source = 0;
+		};
+		Pending pending;
+		std::size_t relocateRound = 0; // 丢失期间关键帧圈第二个名额的轮换计数
+		// 确认没有通过的那个来源，下一次重新找时让出名额，别的候选才轮得到。
+		std::uint64_t relocateAvoid = 0;
+		bool relocateAvoiding = false;
+		int identityCarries = 0, refillSkips = 0;
+		std::size_t tracksAfterRefill = 0;
+		double identityCarryDistance = 0, refillSkipDistance = 0;
 		MotionState state = MotionState::Uninitialized;
 		MotionTargetPhase phase = MotionTargetPhase::Discovering;
 		std::uint64_t sequence = 0, generation = 0, keyframeSequence = 0, keyframeGeneration = 0, targetId = 0;
@@ -1005,6 +1274,8 @@ namespace Inkeys::CV
 			cv::Rect support;
 			bool locksTarget = false;
 			double confidence = 0;
+			bool carriedIdentity = false, refilled = false;
+			cv::Rect region; // 本帧算出的滚动区域估计；为空表示本帧没有重算
 		};
 
 		MotionResult Result(MotionStatistics stats = {}) const
@@ -1023,7 +1294,9 @@ namespace Inkeys::CV
 			++rejects;
 			stats.recoverySeconds = reference.empty() ? 0 : std::max(0.0, inputTime - recoveryStartTime);
 			const bool expired = !reference.empty() && (stats.recoverySeconds >= 1.0 || rejects >= 24);
-			if (severe || expired) state = MotionState::Paused;
+			// 严重故障锁存暂停；普通失配到期只是丢失，之后每帧尝试重定位。
+			if (severe) state = MotionState::Paused;
+			else if (expired) { state = MotionState::Lost; pending = {}; relocateRound = 0; relocateAvoiding = false; }
 			if (!reference.empty()) phase = MotionTargetPhase::Recovering;
 			auto result = Result(stats); result.reason = expired && !severe ? MotionReason::RecoveryExpired : reason;
 			return result;
@@ -1050,7 +1323,7 @@ namespace Inkeys::CV
 			{
 				debug->result = result; debug->referenceSequenceAfter = sequence; debug->referenceGenerationAfter = generation;
 				debug->referenceAfterValid = !reference.empty(); debug->targetPhaseAfter = phase;
-				debug->targetId = targetId; debug->targetSupport = Bounds(support);
+				debug->targetId = targetId; debug->targetSupport = Bounds(support); debug->targetRegion = Bounds(region);
 				if (result.accepted) for (std::size_t i = 0; i < debug->addedPointCount; ++i) debug->addedPoints[i].committed = true;
 			}
 			return result;
@@ -1064,7 +1337,9 @@ namespace Inkeys::CV
 			const auto begin = Clock::now(); auto gray = Gray(frame.image); stats.preprocessMs = Milliseconds(begin);
 			RecordGeometry(debug, gray, frame); Stage(debug, TrackerDebugStage::Preprocess, true);
 			if (Black(gray, debug)) return Reject(MotionReason::BlackFrame, stats, true);
-			const double sx = static_cast<double>(gray.cols) / frame.image.width, sy = static_cast<double>(gray.rows) / frame.image.height;
+			// 已缩半的输入不知道原图的奇偶尾数，比例按 0.5 计。
+			const double sx = frame.image.processingResolution ? .5 : static_cast<double>(gray.cols) / frame.image.width;
+			const double sy = frame.image.processingResolution ? .5 : static_cast<double>(gray.rows) / frame.image.height;
 			std::vector<Track> initial;
 			const auto refillBegin = Clock::now(); Stage(debug, TrackerDebugStage::Refill);
 			stats.added = Refill(gray, initial, {}, sx, sy, 0, debug); stats.refillMs = Milliseconds(refillBegin);
@@ -1082,7 +1357,7 @@ namespace Inkeys::CV
 			}
 			// 初始化只要求存在局部信息；目标在真实运动出现后才获得身份。
 			Stage(debug, TrackerDebugStage::Commit);
-			reference = std::move(gray); tracks = std::move(initial); width = frame.image.width; height = frame.image.height; format = frame.image.format;
+			reference = std::move(gray); tracks = std::move(initial); width = frame.image.width; height = frame.image.height; format = frame.image.format; prescaled = frame.image.processingResolution;
 			scaleX = sx; scaleY = sy; referenceTime = inputTime; total = {}; sequence = frame.sequence; generation = 1; rejects = 0;
 			state = MotionState::Tracking; phase = MotionTargetPhase::Discovering;
 			stats.initialSurvivors = static_cast<int>(tracks.size());
@@ -1091,7 +1366,7 @@ namespace Inkeys::CV
 		}
 		MotionReason Measure(const cv::Mat& source, const std::vector<Track>& sourceTracks, MotionVector sourceTotal,
 			cv::Rect sourceSupport, const cv::Mat& sourceIdentity, const cv::Mat& gray, int& verificationBudget, int reserve,
-			MotionStatistics& stats, TrackerDebugSnapshot* debug, Estimate& estimate)
+			MotionStatistics& stats, TrackerDebugSnapshot* debug, Estimate& estimate, const MotionVector* prior = nullptr, int priorRadius = 0, Economy economy = {})
 		{
 			const bool locked = targetId != 0;
 			// 完全相同的发现帧没有新运动证据；严格相等早退不改变参考或提交零位移。
@@ -1101,7 +1376,7 @@ namespace Inkeys::CV
 			stats.templateCount = static_cast<int>(patches.size());
 			if (RejectWhen(debug, CheckId::TemplatesLow, patches.size() < 3, static_cast<double>(patches.size()), Comparison::Less, 3))
 			{ stats.coarseMatchMs = Milliseconds(coarseBegin); return MotionReason::InsufficientOverlap; }
-			MatchPatches(source, gray, patches, locked ? sourceSupport : cv::Rect{}, stats, debug);
+			MatchPatches(source, gray, patches, locked ? sourceSupport : cv::Rect{}, stats, debug, locked ? prior : nullptr, priorRadius);
 			auto motions = FindMotions(patches);
 			if (locked)
 			{
@@ -1175,6 +1450,22 @@ namespace Inkeys::CV
 			}
 			const auto& motion = motions[selected];
 			if (!locked && Length(motion.flow.x, motion.flow.y) <= .12) return MotionReason::AwaitingMotion;
+			if (!locked && motion.margin < DissentMarginLimit)
+			{
+				// 发现期：入选位移的模板各自有几个得分相近的落点（行线、表格这类周期结构），
+				// 而另有模板只在别的、更小的非零位移上有一个明确的落点（周期结构里夹着的唯一文字）。少数明确的线索否决多数含糊的线索，不锁定。
+				// 只认位移更小的异议：发现期的位移从初始参考帧算起，两种解释并存时小的那个更可信；反过来的情况多是重复内容造成的错位落点。
+				for (const auto& patch : patches)
+				{
+					if (!patch.count) continue;
+					const auto& best = patch.peaks[0];
+					if (best.score < .90 || Length(best.flow.x, best.flow.y) <= .12 || Length(best.flow.x, best.flow.y) >= Length(motion.flow.x, motion.flow.y)
+						|| Length(best.flow.x - motion.flow.x, best.flow.y - motion.flow.y) <= 2 * ConsensusRadius) continue;
+					if (best.score - (patch.count > 1 ? patch.peaks[1].score : 0) < DissentUniqueness) continue;
+					RejectWhen(debug, CheckId::MatchUniquenessLow, true, motion.margin, Comparison::Less, DissentMarginLimit);
+					return MotionReason::MatchAmbiguous;
+				}
+			}
 			stats.matchedTemplates = stats.independentBlocks = static_cast<int>(motion.patches.size()); stats.ambiguityMargin = motion.margin;
 			stats.expectedBlocks = motion.expectedBlocks; stats.verifiedBlocks = motion.verifiedBlocks;
 			stats.identityTiles = motion.identityTiles; stats.identityContradictions = motion.identityContradictions; stats.identityScore = motion.identityScore; stats.identityDisambiguated = motion.identityDisambiguated;
@@ -1182,15 +1473,38 @@ namespace Inkeys::CV
 			// 成熟坐标也可能与重复正文别名自洽，不能豁免独立历史身份支撑。
 			if (locked && RejectWhen(debug, CheckId::IdentitySupportLow, motion.identityTiles < 3, motion.identityTiles, Comparison::Less, 3))
 				return MotionReason::InsufficientOverlap;
-			const int unresolved = motion.unique < 2 ? motion.unverifiedAlternatives : motion.unverifiedConflicts;
+			// 唯一线索的数量。已锁定而没有运动先验时（先验失败后的整幅重做、关键帧恢复、丢失后的重定位）重新数一遍：
+			// 自身周期的模板不算，数到三个为止。
+			// 有先验的帧不查：那里靠连续性在半个周期之内取解，纯周期内容（每行相同的文字、空白格线）照样跟得住。这是用户的取舍（2026-12-09）——
+			// 代价是滚动一跳、相邻两帧的速度变化接近整数个周期时，窗内的错位落点会被接受，而且事后无从察觉。
+			// 不能反过来只查先验路径：那样每一帧都被赶回整幅搜索，整幅搜索在周期内容上错得更多（实测 0 次错误提交变成 90 次）。
+			int unique = motion.unique;
+			if (locked && !prior)
+			{
+				const auto aliasBegin = Clock::now();
+				unique = 0;
+				for (const auto i : motion.patches)
+				{
+					if (unique >= 3) break;
+					const auto& patch = patches[i]; const auto* peak = MatchingPeak(patch, motion.flow);
+					if (!peak) continue;
+					double other = 0;
+					for (int j = 0; j < patch.count; ++j)
+						if (Length(patch.peaks[j].flow.x - motion.flow.x, patch.peaks[j].flow.y - motion.flow.y) > 2 * ConsensusRadius) other = std::max(other, patch.peaks[j].score);
+					if (peak->score - other < .035 || SelfAliased(source, patch.rect, peak->score)) continue;
+					++unique;
+				}
+				stats.verificationMs += Milliseconds(aliasBegin);
+			}
+			const int unresolved = unique < 2 ? motion.unverifiedAlternatives : motion.unverifiedConflicts;
 			if (RejectWhen(debug, CheckId::VerificationBudget, unresolved > 0, unresolved, Comparison::Greater, 0))
 				return MotionReason::MatchAmbiguous;
-			if (motion.unique < 2 && !motion.identityDisambiguated)
+			if (unique < 2 && !motion.identityDisambiguated)
 			{
 				if (!locked && Length(motion.flow.x, motion.flow.y) <= .12 && motion.meanScore >= .98) return MotionReason::AwaitingMotion;
-				RejectWhen(debug, CheckId::MatchUniquenessLow, true, motion.unique, Comparison::Less, 2); return MotionReason::MatchAmbiguous;
+				RejectWhen(debug, CheckId::MatchUniquenessLow, true, unique, Comparison::Less, 2); return MotionReason::MatchAmbiguous;
 			}
-			Check(debug, CheckId::MatchUniquenessLow, motion.unique < 2, motion.unique, Comparison::Less, 2);
+			Check(debug, CheckId::MatchUniquenessLow, unique < 2, unique, Comparison::Less, 2);
 			for (std::size_t i = 0; i < motions.size(); ++i)
 			{
 				if (i == selected) continue;
@@ -1219,7 +1533,15 @@ namespace Inkeys::CV
 			if (debug) debug->ambiguityComplete = true;
 			Stage(debug, TrackerDebugStage::TargetSelection, true);
 			const auto regionBegin = Clock::now();
-			const auto candidateSupport = SupportedRegion(source, gray, motion.flow, locked ? sourceSupport | support : cv::Rect{}, motion.sourceBounds | motion.currentBounds);
+			auto candidateSupport = SupportedRegion(source, gray, motion.flow, locked ? sourceSupport | support : cv::Rect{}, motion.sourceBounds | motion.currentBounds);
+			// 连通扩张与补点同一节拍：先验帧上不补点的那些帧也不重算区域，沿用已经扩张过的范围。
+			if (!economy.skipRefill)
+			{
+				const auto grown = GrowRegion(source, gray, motion.flow, candidateSupport);
+				// 线索充足时不扩大目标范围：范围一旦盖住视频之类会变的区域，身份核验就会多出矛盾。只有可用模板不足时才用别处的证据接力。
+				if (patches.size() < RelayTemplateLimit) candidateSupport = grown.evidence;
+				estimate.region = grown.flooded;
+			}
 			stats.verificationMs += Milliseconds(regionBegin);
 
 			for (const auto i : motion.patches)
@@ -1245,9 +1567,26 @@ namespace Inkeys::CV
 			{
 				p.push_back(track.point); q.emplace_back(static_cast<float>(track.point.x + motion.flow.x), static_cast<float>(track.point.y + motion.flow.y));
 			}
+			// 先验帧上只让一部分成熟点参与光流（按帧轮换），其余成熟点稍后按本帧位移原样平移保留，轮到时再核验；未成熟点全部参与。
+			std::vector<unsigned char> participates(p.size(), 1);
+			if (economy.subsetFlow && p.size() > FlowSubsetLimit)
+			{
+				const auto mature = static_cast<std::size_t>(std::count_if(sourceTracks.begin(), sourceTracks.end(), [](const auto& track) { return track.mature; }));
+				const std::size_t stride = (mature + FlowSubsetLimit - 1) / FlowSubsetLimit;
+				std::size_t order = 0;
+				if (stride > 1) for (std::size_t i = 0; i < p.size(); ++i)
+					if (sourceTracks[i].mature && (order++ + generation) % stride != 0) participates[i] = 0;
+			}
+			std::vector<cv::Point2f> selectedP, selectedQ;
+			std::vector<std::size_t> selectedIndex;
+			for (std::size_t i = 0; i < p.size(); ++i) if (participates[i]) { selectedP.push_back(p[i]); selectedQ.push_back(q[i]); selectedIndex.push_back(i); }
+			// attempted 仍是全部参考点数（调试快照按它核对），本帧没轮到的点只是没有前向结果。
 			stats.attempted = static_cast<int>(p.size());
 			const cv::TermCriteria criteria(cv::TermCriteria::COUNT | cv::TermCriteria::EPS, 30, .01);
-			if (!p.empty()) cv::calcOpticalFlowPyrLK(source, gray, p, q, forwardStatus, errors, cv::Size(21, 21), 1, criteria, cv::OPTFLOW_USE_INITIAL_FLOW, 1e-4);
+			std::vector<unsigned char> selectedStatus;
+			if (!selectedP.empty()) cv::calcOpticalFlowPyrLK(source, gray, selectedP, selectedQ, selectedStatus, errors, cv::Size(21, 21), 1, criteria, cv::OPTFLOW_USE_INITIAL_FLOW, 1e-4);
+			forwardStatus.assign(p.size(), 0);
+			for (std::size_t k = 0; k < selectedIndex.size(); ++k) { q[selectedIndex[k]] = selectedQ[k]; forwardStatus[selectedIndex[k]] = selectedStatus[k]; }
 			for (std::size_t i = 0; i < p.size(); ++i)
 			{
 				auto* point = debug && i < debug->pointCount ? &debug->points[i] : nullptr;
@@ -1356,7 +1695,7 @@ namespace Inkeys::CV
 			else
 			{
 				// 少点路径仍需三个独立、唯一的图像块；不是降低角点阈值后直接提交。
-				if (RejectWhen(debug, CheckId::IndependentBlocksLow, motion.unique < 3, motion.unique, Comparison::Less, 3)
+				if (RejectWhen(debug, CheckId::IndependentBlocksLow, unique < 3, unique, Comparison::Less, 3)
 					|| RejectWhen(debug, CheckId::MatchScoreLow, motion.meanScore < .90, motion.meanScore, Comparison::Less, .90))
 				{ stats.fitMs = Milliseconds(fitBegin); return MotionReason::InsufficientFeatures; }
 				newTotal = { sourceTotal.x + motion.flow.x / scaleX, sourceTotal.y + motion.flow.y / scaleY };
@@ -1369,7 +1708,9 @@ namespace Inkeys::CV
 			estimate.total = newTotal; estimate.locksTarget = locked || Length(flow.x, flow.y) > .12;
 			estimate.support = estimate.locksTarget ? candidateSupport : cv::Rect{};
 			const auto identityBegin = Clock::now();
-			estimate.identityMask = CertifyIdentity(source, gray, flow, estimate.support, sourceIdentity);
+			estimate.carriedIdentity = economy.carryIdentity && !sourceIdentity.empty();
+			estimate.identityMask = estimate.carriedIdentity ? CarryIdentity(sourceIdentity, flow, estimate.support)
+				: CertifyIdentity(source, gray, flow, estimate.support, sourceIdentity);
 			stats.verificationMs += Milliseconds(identityBegin);
 			Stage(debug, TrackerDebugStage::Retention);
 			for (const auto& match : allMatches)
@@ -1392,27 +1733,172 @@ namespace Inkeys::CV
 				stats.initialSurvivors += track.birth == 0 ? 1 : 0;
 				if (debug) { auto& point = debug->points[match.track]; point.retained = true; point.certified = certified; ++debug->cells[Cell(track.point, gray.size())].retained; }
 			}
+			// 本帧没有参与光流的成熟点：按共识位移平移后保留，仍须落在图像与目标范围内。
+			for (std::size_t i = 0; i < participates.size(); ++i)
+			{
+				if (participates[i]) continue;
+				auto track = sourceTracks[i];
+				const cv::Point2f moved(static_cast<float>(track.point.x + flow.x), static_cast<float>(track.point.y + flow.y));
+				if (!Inside(moved, gray.size()) || !Contains(candidateSupport, track.point) || !Contains(candidateSupport, moved)) continue;
+				track.point = moved; estimate.tracks.push_back(track);
+				stats.initialSurvivors += track.birth == 0 ? 1 : 0;
+				if (debug && i < debug->pointCount) { debug->points[i].retained = true; ++debug->cells[Cell(track.point, gray.size())].retained; }
+			}
 			if (debug) for (std::size_t i = 0; i < debug->pointCount; ++i) { debug->points[i].retentionEvaluated = true; debug->points[i].retired = !debug->points[i].retained; }
 			stats.retained = static_cast<int>(estimate.tracks.size()); stats.retired = static_cast<int>(sourceTracks.size()) - stats.retained;
 			Stage(debug, TrackerDebugStage::Retention, true); Stage(debug, TrackerDebugStage::Refill);
 			const auto refillBegin = Clock::now();
-			stats.added = Refill(gray, estimate.tracks, newTotal, scaleX, scaleY, generation, debug, estimate.support);
+			estimate.refilled = !economy.skipRefill;
+			if (estimate.refilled) stats.added = Refill(gray, estimate.tracks, newTotal, scaleX, scaleY, generation, debug, estimate.support);
 			stats.refillMs = Milliseconds(refillBegin); Stage(debug, TrackerDebugStage::Refill, true);
 			estimate.confidence = std::clamp(motion.meanScore * std::min(1.0, std::max(motion.unique / 4.0, motion.identityDisambiguated ? .75 : 0.0)) / (1 + stats.fbMedian + stats.residualMedian), 0.0, 1.0);
 			return MotionReason::None;
 		}
+		// 把刚设为关键帧的那一帧存进关键帧圈。位置与圈里已有的某张很接近时替换它，来回滚动不会让圈里堆满同一个地方。
+		void Remember()
+		{
+			KeyFrame key{ keyframe, keyframeIdentityMask, Thumbnail(keyframe), keyframeTracks, keyframeSupport, keyframeTotal, keyframeSequence };
+			const double near = .15 * std::max(24, std::min(keyframeSupport.width, keyframeSupport.height));
+			for (auto& existing : ring)
+				if (Length((existing.total.x - key.total.x) * scaleX, (existing.total.y - key.total.y) * scaleY) <= near) { existing = std::move(key); return; }
+			// 满了就丢掉除第一张之外最早拍下的一张：第一张（会话起点附近）始终保留。就地替换会打乱先后，所以按序号找，不按位置。
+			if (ring.size() >= KeyRingLimit)
+				ring.erase(std::min_element(ring.begin() + 1, ring.end(), [](const auto& a, const auto& b) { return a.sequence < b.sequence; }));
+			ring.push_back(std::move(key));
+		}
+		// 丢失期间每帧尝试重新对上：先试最后可信参考帧，再试缩略图上最像的两张关键帧，全部走无先验的整幅搜索与原有的严格条件。
+		// 对上之后不立即恢复，记为待确认；下一帧从这一帧接着往下跟，同时对原来那张帧再独立对一次，两者给出的累计量一致才恢复。
+		// 重复内容上宁可一直等，也不能接到错的位置：累计量一旦接错，墨迹会整体错位。
+		MotionResult Relocate(const MotionFrame& frame, cv::Mat gray, MotionStatistics stats, TrackerDebugSnapshot* debug)
+		{
+			stats.referenceAgeSeconds = std::max(0.0, inputTime - referenceTime);
+			stats.recoverySeconds = std::max(0.0, inputTime - recoveryStartTime);
+			if (!targetId)
+			{
+				// 还没有锁定过目标就丢失：没有需要保护的累计量，以当前帧为参考重新开始发现。
+				tracks.clear();
+				stats.added = Refill(gray, tracks, total, scaleX, scaleY, generation, debug);
+				reference = std::move(gray); referenceTime = inputTime; sequence = frame.sequence; ++generation; rejects = 0;
+				state = MotionState::Tracking; phase = MotionTargetPhase::Discovering;
+				auto result = Result(stats); result.reason = MotionReason::AwaitingMotion; return result;
+			}
+			struct Source { const cv::Mat* gray; const std::vector<Track>* tracks; MotionVector total; cv::Rect support; const cv::Mat* identity; };
+			const auto measure = [&](const Source& source, Estimate& estimate, TrackerDebugSnapshot* snapshot)
+			{
+				int budget = 3; MotionStatistics local{}; estimate = {};
+				const auto reason = Measure(*source.gray, *source.tracks, source.total, source.support, *source.identity, gray, budget, 0, local, snapshot, estimate);
+				stats.coarseMatchMs += local.coarseMatchMs; stats.verificationMs += local.verificationMs; stats.opticalFlowMs += local.opticalFlowMs;
+				stats.fitMs += local.fitMs; stats.refillMs += local.refillMs;
+				return reason == MotionReason::None;
+			};
+			const auto origin = [&](std::uint64_t source, Source& output)
+			{
+				if (source == sequence) { output = { &reference, &tracks, total, support, &identityMask }; return true; }
+				for (const auto& key : ring) if (key.sequence == source) { output = { &key.gray, &key.tracks, key.total, key.support, &key.identity }; return true; }
+				return false;
+			};
+			// 关键帧圈里哪些值得做完整核验：把关键帧目标范围中央的一块（缩略图上）放到当前画面的缩略图里找，分数够高的按高低排队。
+			// 取目标范围而不是画面中央：滚动区域偏在一侧时，画面中央可能全是固定不动的界面，每张关键帧得分都一样。
+			const auto rank = [&](std::uint64_t exclude)
+			{
+				const auto thumbnail = Thumbnail(gray);
+				std::vector<std::pair<double, const KeyFrame*>> ranked;
+				for (const auto& key : ring)
+				{
+					if (key.sequence == sequence || key.sequence == exclude || key.thumbnail.size() != thumbnail.size() || key.gray.empty()) continue;
+					const double ratio = static_cast<double>(key.thumbnail.cols) / key.gray.cols;
+					const cv::Rect whole(0, 0, key.thumbnail.cols, key.thumbnail.rows);
+					const cv::Rect scaled = cv::Rect(cvFloor(key.support.x * ratio), cvFloor(key.support.y * ratio),
+						cvCeil(key.support.width * ratio), cvCeil(key.support.height * ratio)) & whole;
+					cv::Rect probe(scaled.x + scaled.width / 4, scaled.y + scaled.height / 4, scaled.width / 2, scaled.height / 2);
+					if (probe.width < 8 || probe.height < 8) probe = scaled;
+					if (probe.width < 4 || probe.height < 4) probe = cv::Rect(whole.width / 4, whole.height / 4, whole.width / 2, whole.height / 2);
+					cv::Mat scores; double score = 0;
+					cv::matchTemplate(thumbnail, key.thumbnail(probe), scores, cv::TM_CCOEFF_NORMED);
+					cv::minMaxLoc(scores, nullptr, &score);
+					if (std::isfinite(score) && score >= KeyThumbnailScore) ranked.emplace_back(score, &key);
+				}
+				std::stable_sort(ranked.begin(), ranked.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+				return ranked;
+			};
+			const bool confirming = pending.valid;
+			if (confirming)
+			{
+				Source first; Estimate direct, again;
+				const Source carried{ &pending.gray, &pending.tracks, pending.total, pending.support, &pending.identity };
+				bool agreed = origin(pending.source, first) && measure(carried, direct, debug) && measure(first, again, nullptr)
+					&& Length((direct.total.x - again.total.x) * scaleX, (direct.total.y - again.total.y) * scaleY) <= ConsensusRadius;
+				if (agreed)
+				{
+					// 上面两次测量问的是同一件事（“当前画面是不是那一帧附近”），两处内容相似时会被同一个错位一起骗过。
+					// 再问最多两个别的来源：它们若也对得上当前画面，给出的累计量必须一样；有不一样的，说明至少两处都像，保持丢失。
+					std::vector<Source> others;
+					if (pending.source != sequence) others.push_back({ &reference, &tracks, total, support, &identityMask });
+					for (const auto& candidate : rank(pending.source))
+					{
+						if (others.size() >= 2) break;
+						const auto& key = *candidate.second;
+						others.push_back({ &key.gray, &key.tracks, key.total, key.support, &key.identity });
+					}
+					for (const auto& other : others)
+					{
+						Estimate third;
+						if (measure(other, third, nullptr)
+							&& Length((direct.total.x - third.total.x) * scaleX, (direct.total.y - third.total.y) * scaleY) > ConsensusRadius) { agreed = false; break; }
+					}
+				}
+				if (agreed)
+				{
+					// 两帧一致：恢复。累计量来自关键帧自己记录的值加上实测位移，不重设原点；相对丢失前的位置是一次性跳变。
+					const MotionVector delta{ direct.total.x - total.x, direct.total.y - total.y };
+					if (direct.locksTarget) region = (region | direct.region | direct.support) & cv::Rect(0, 0, gray.cols, gray.rows);
+					reference = std::move(gray); tracks = std::move(direct.tracks); total = direct.total; support = direct.support; identityMask = std::move(direct.identityMask);
+					sequence = frame.sequence; referenceTime = inputTime; ++generation; rejects = 0; pending = {};
+					// 丢失期间没有连续的速度，恢复后的第一帧不用先验。
+					lastInterval = 0; identityCarries = refillSkips = 0; identityCarryDistance = refillSkipDistance = 0; tracksAfterRefill = tracks.size();
+					state = MotionState::Tracking; phase = MotionTargetPhase::Locked;
+					auto result = Result(stats); result.accepted = true; result.reason = MotionReason::None; result.delta = delta; result.confidence = direct.confidence;
+					return result;
+				}
+				// 确认没有通过。本帧已经做了两到四次完整测量，不再重新找；这个来源下一次让出名额。
+				relocateAvoid = pending.source; relocateAvoiding = true;
+				pending = {};
+				auto result = Result(stats); result.reason = MotionReason::Lost; return result;
+			}
+			// 重新找：最后可信参考帧优先（用户多半是滚回丢失的地方），每帧最多三次完整测量。
+			const bool avoiding = relocateAvoiding; const std::uint64_t avoid = relocateAvoid;
+			relocateAvoiding = false;
+			Estimate estimate;
+			std::uint64_t source = sequence;
+			bool found = !(avoiding && avoid == sequence) && measure({ &reference, &tracks, total, support, &identityMask }, estimate, debug);
+			if (!found && !ring.empty())
+			{
+				// 每帧最多试两张：得分最高的一张，加上其余各张里轮到的一张。几张得分相同时，排在后面的也迟早轮得到。
+				const auto ranked = rank(avoiding ? avoid : sequence);
+				for (std::size_t i = 0; i < ranked.size() && i < 2 && !found; ++i)
+				{
+					const auto& key = *ranked[i ? 1 + relocateRound % (ranked.size() - 1) : 0].second;
+					found = measure({ &key.gray, &key.tracks, key.total, key.support, &key.identity }, estimate, nullptr);
+					if (found) { source = key.sequence; stats.usedKeyframe = true; }
+				}
+				// 游标只在轮换名额实际用过、并且没对上时推进；别处多推一次，名额数是偶数时就会一直跳过其中一半。
+				if (!found && ranked.size() >= 2) ++relocateRound;
+			}
+			if (found) pending = { true, gray, estimate.identityMask, std::move(estimate.tracks), estimate.support, estimate.total, source };
+			auto result = Result(stats); result.reason = MotionReason::Lost; return result;
+		}
 		MotionResult Process(const MotionFrame& frame, TrackerDebugSnapshot* debug)
 		{
 			MotionStatistics stats{}; stats.inputSequence = frame.sequence; inputTime = frame.timestampSeconds;
-			if (RejectWhen(debug, CheckId::TrackingState, state != MotionState::Tracking, static_cast<int>(state), Comparison::NotEqual, static_cast<int>(MotionState::Tracking)))
+			if (RejectWhen(debug, CheckId::TrackingState, state != MotionState::Tracking && state != MotionState::Lost, static_cast<int>(state), Comparison::NotEqual, static_cast<int>(MotionState::Tracking)))
 			{ auto result = Result(stats); result.reason = state == MotionState::Paused ? MotionReason::Paused : MotionReason::NotInitialized; return result; }
 			const auto valid = Validate(frame, debug);
 			if (valid != MotionReason::None) return Reject(valid, stats, true);
 			if (RejectWhen(debug, CheckId::WidthChanged, frame.image.width != width, frame.image.width, Comparison::NotEqual, width)
 				|| RejectWhen(debug, CheckId::HeightChanged, frame.image.height != height, frame.image.height, Comparison::NotEqual, height)
-				|| RejectWhen(debug, CheckId::FormatChanged, frame.image.format != format, static_cast<int>(frame.image.format), Comparison::NotEqual, static_cast<int>(format))) return Reject(MotionReason::GeometryChanged, stats, true);
+				|| RejectWhen(debug, CheckId::FormatChanged, frame.image.format != format || frame.image.processingResolution != prescaled, static_cast<int>(frame.image.format), Comparison::NotEqual, static_cast<int>(format))) return Reject(MotionReason::GeometryChanged, stats, true);
 			if (RejectWhen(debug, CheckId::TimestampReversed, inputTime < referenceTime, inputTime, Comparison::Less, referenceTime)) return Reject(MotionReason::InvalidTimestamp, stats, true);
-			if (rejects)
+			if (rejects && state == MotionState::Tracking)
 			{
 				// 恢复截止在观测之前执行；晚到的好帧不能越过既定预算再提交。
 				const double age = std::max(0.0, inputTime - recoveryStartTime);
@@ -1423,12 +1909,52 @@ namespace Inkeys::CV
 			Stage(debug, TrackerDebugStage::Preprocess); const auto begin = Clock::now(); auto gray = Gray(frame.image);
 			stats.preprocessMs = Milliseconds(begin); RecordGeometry(debug, gray, frame); Stage(debug, TrackerDebugStage::Preprocess, true);
 			if (Black(gray, debug)) return Reject(MotionReason::BlackFrame, stats, true);
+			if (state == MotionState::Lost) return Relocate(frame, std::move(gray), stats, debug);
 			stats.referenceAgeSeconds = std::max(0.0, inputTime - referenceTime);
 			Estimate estimate;
 			// 同一输入共享三次候选精查；有旧关键帧时为恢复保留一次，不能在第二参考重新开预算。
 			int verificationBudget = 3;
 			const bool canRecover = !keyframe.empty() && keyframeSequence != sequence;
-			auto reason = Measure(reference, tracks, total, support, identityMask, gray, verificationBudget, canRecover ? 1 : 0, stats, debug, estimate);
+			// 先验只缩小搜索范围：已锁定、距最近一次接受不久时，按当时的速度外推本帧相对参考帧的位移，只在预测位置附近找。
+			// 时间上限放到四分之一秒：原路径一帧就可能超过 100 毫秒，上限太小会在慢了一帧之后再也回不到快的路径。
+			// 拒绝之后参考帧不动，先验照常使用（外推时间随之变长、搜索半径随之变大）：短暂失配后优先接回连续的那个解，而不是整幅搜索里最像的那个。
+			const double interval = inputTime - referenceTime;
+			const bool usePrior = targetId && lastInterval > 0 && interval > 0 && interval <= PriorMaximumInterval;
+			MotionVector predicted{};
+			int priorRadius = 0;
+			if (usePrior)
+			{
+				predicted = { lastFlow.x * interval / lastInterval, lastFlow.y * interval / lastInterval };
+				priorRadius = std::min(PriorMaximumRadius, PriorMinimumRadius + static_cast<int>(std::ceil(.75 * Length(predicted.x, predicted.y))));
+			}
+			// 这三项只在先验帧上生效：身份图不每帧重算、光流只取一部分点、点数够时不补点。先验路径不成功而回到原路径时全部照常。
+			Economy economy;
+			if (usePrior && !rejects)
+			{
+				economy.subsetFlow = true;
+				const double step = Length(predicted.x, predicted.y);
+				economy.carryIdentity = identityCarries < IdentityCarryLimit && identityCarryDistance + step <= IdentityCarryDistance;
+				economy.skipRefill = refillSkips < RefillSkipLimit && refillSkipDistance + step <= RefillSkipDistance && tracks.size() * 10 >= tracksAfterRefill * 7;
+			}
+			auto reason = Measure(reference, tracks, total, support, identityMask, gray, verificationBudget, canRecover ? 1 : 0, stats, debug, estimate,
+				usePrior ? &predicted : nullptr, priorRadius, economy);
+			stats.usedPrior = usePrior && reason == MotionReason::None;
+			if (usePrior && reason != MotionReason::None)
+			{
+				// 先验路径没有得到接受结果：同一帧按原路径整幅重做。先验只能让一帧更快，不能让原本能接受的帧被拒绝。
+				const MotionStatistics attempted = stats;
+				stats = {}; stats.inputSequence = frame.sequence; stats.preprocessMs = attempted.preprocessMs; stats.priorFallback = true;
+				stats.referenceAgeSeconds = attempted.referenceAgeSeconds;
+				if (debug)
+				{
+					BeginDebug(frame, debug, false); RecordGeometry(debug, gray, frame);
+					Stage(debug, TrackerDebugStage::Validation, true); Stage(debug, TrackerDebugStage::Preprocess, true);
+				}
+				estimate = {}; verificationBudget = 3;
+				reason = Measure(reference, tracks, total, support, identityMask, gray, verificationBudget, canRecover ? 1 : 0, stats, debug, estimate);
+				stats.coarseMatchMs += attempted.coarseMatchMs; stats.opticalFlowMs += attempted.opticalFlowMs;
+				stats.verificationMs += attempted.verificationMs; stats.fitMs += attempted.fitMs; stats.refillMs += attempted.refillMs;
+			}
 			stats.primaryReason = reason;
 			if (reason != MotionReason::None && reason != MotionReason::AwaitingMotion && canRecover && verificationBudget > 0)
 			{
@@ -1436,6 +1962,7 @@ namespace Inkeys::CV
 				const MotionStatistics previousStats = stats;
 				const auto preprocess = stats.preprocessMs;
 				stats = {}; stats.inputSequence = frame.sequence; stats.preprocessMs = preprocess; stats.usedKeyframe = true; stats.primaryReason = reason;
+				stats.priorFallback = previousStats.priorFallback;
 				stats.referenceAgeSeconds = std::max(0.0, inputTime - keyframeTime);
 				if (debug)
 				{
@@ -1512,10 +2039,17 @@ namespace Inkeys::CV
 				if (!targetId) { targetId = 1; identityRefreshTotal = estimate.total; }
 				else if (refreshedIdentity) identityRefreshTotal = estimate.total;
 				if (keyframe.empty())
-				{ keyframe = gray; keyframeTracks = estimate.tracks; keyframeTotal = estimate.total; keyframeTime = inputTime; keyframeSequence = frame.sequence; keyframeGeneration = generation + 1; keyframeSupport = estimate.support; keyframeIdentityMask = estimate.identityMask; }
+				{ keyframe = gray; keyframeTracks = estimate.tracks; keyframeTotal = estimate.total; keyframeTime = inputTime; keyframeSequence = frame.sequence; keyframeGeneration = generation + 1; keyframeSupport = estimate.support; keyframeIdentityMask = estimate.identityMask; Remember(); }
 				else if (!stats.usedKeyframe && Length((total.x - keyframeTotal.x) * scaleX, (total.y - keyframeTotal.y) * scaleY) > .3 * std::max(24, std::min(support.width, support.height)))
-				{ keyframe = reference; keyframeTracks = tracks; keyframeTotal = total; keyframeTime = referenceTime; keyframeSequence = sequence; keyframeGeneration = generation; keyframeSupport = support; keyframeIdentityMask = identityMask; }
+				{ keyframe = reference; keyframeTracks = tracks; keyframeTotal = total; keyframeTime = referenceTime; keyframeSequence = sequence; keyframeGeneration = generation; keyframeSupport = support; keyframeIdentityMask = identityMask; Remember(); }
 			}
+			// 速度只在已锁定后记录；发现期的位移跨越的是“从初始参考帧到现在”，同样是一段有效的平均速度。
+			if (targetId && interval > 0) { lastFlow = latestFlow; lastInterval = interval; }
+			// 区域估计只增不减：没有重算的帧沿用上一次的结果，并始终包含目标范围。
+			if (estimate.locksTarget) region = (region | estimate.region | estimate.support) & cv::Rect(0, 0, gray.cols, gray.rows);
+			const double moved = Length(latestFlow.x, latestFlow.y);
+			if (estimate.carriedIdentity) { ++identityCarries; identityCarryDistance += moved; } else { identityCarries = 0; identityCarryDistance = 0; }
+			if (estimate.refilled) { refillSkips = 0; refillSkipDistance = 0; tracksAfterRefill = estimate.tracks.size(); } else { ++refillSkips; refillSkipDistance += moved; }
 			reference = std::move(gray); tracks = std::move(estimate.tracks); total = estimate.total; support = estimate.support; identityMask = std::move(estimate.identityMask);
 			sequence = frame.sequence; referenceTime = inputTime; ++generation; rejects = 0;
 			phase = targetId ? MotionTargetPhase::Locked : MotionTargetPhase::Discovering;
@@ -1637,7 +2171,7 @@ namespace Inkeys::CV
 			INKEYS_MOTION_REASON(NonTranslation); INKEYS_MOTION_REASON(AmbiguousMotion); INKEYS_MOTION_REASON(JumpTooLarge);
 			INKEYS_MOTION_REASON(Paused); INKEYS_MOTION_REASON(OpenCvException); INKEYS_MOTION_REASON(UnexpectedException);
 			INKEYS_MOTION_REASON(AwaitingMotion); INKEYS_MOTION_REASON(TargetAmbiguous); INKEYS_MOTION_REASON(MatchAmbiguous);
-			INKEYS_MOTION_REASON(InsufficientOverlap); INKEYS_MOTION_REASON(RecoveryExpired);
+			INKEYS_MOTION_REASON(InsufficientOverlap); INKEYS_MOTION_REASON(RecoveryExpired); INKEYS_MOTION_REASON(Lost);
 #undef INKEYS_MOTION_REASON
 		}
 		return "Unknown";

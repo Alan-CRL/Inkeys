@@ -5,6 +5,7 @@
 #include <atomic>
 #include <cmath>
 #include <condition_variable>
+#include <functional>
 #include <iostream>
 #include <mutex>
 #include <stdexcept>
@@ -66,6 +67,7 @@ namespace
 		int begins = 0, updates = 0, reads = 0, ends = 0;
 		int updateDelay = 0, readDelay = 0;
 		bool endAccess = false, endResult = true;
+		std::function<void()> onUpdate;
 		BackendResult Begin(const Geometry& geometry) noexcept override
 		{
 			++begins;
@@ -74,13 +76,15 @@ namespace
 				pixels[index] = 0xFF000000 | ((index * 37) & 255) * 0x010101;
 			return beginResult;
 		}
-		BackendResult Update(const Geometry&) noexcept override { ++updates; fakeMilliseconds += updateDelay; return updateResult; }
+		BackendResult Update(const Geometry&) noexcept override { ++updates; fakeMilliseconds += updateDelay; if (onUpdate) onUpdate(); return updateResult; }
 		BackendResult Read(const Geometry&, std::span<const std::uint32_t>& result) noexcept override
 		{
 			++reads;
 			if (readGate) readGate->Block();
 			fakeMilliseconds += readDelay;
 			result = pixels;
+			// 半分辨率后端只交付它声明的那一块。
+			if (readResult.width > 0) result = result.first(static_cast<std::size_t>(readResult.width) * readResult.height);
 			return readResult;
 		}
 		bool End(bool accessWindows) noexcept override
@@ -245,6 +249,74 @@ namespace
 			&& failed.statistics.apiFailures == 1 && failed.statistics.rejected == 1,
 			"unreached read stages clear old timing validity and failure does not invent a callback");
 		session.Stop(); session.Drain(backend);
+	}
+
+	void TestProductScheduleAndBackendReporting()
+	{
+		// 产品节拍：60 Hz 周期、Update 后不等待、两轮之间至少 4 ms；半分辨率后端的尺寸、比例与计时原样到达消费者。
+		fakeMilliseconds = 0;
+		Session session(&Wake, &FakeNow);
+		FakeBackend backend;
+		backend.updateDelay = 12;
+		backend.updateResult.kind = backend.readResult.kind = BackendKind::CallbackHalf;
+		backend.updateResult.timings.source = { 12ms, true };
+		backend.updateResult.timings.callbackCopy = { 600us, true };
+		backend.readResult.width = 32; backend.readResult.height = 23; backend.readResult.sourcePixelsPerPixel = 2;
+		Frame delivered{};
+		unsigned frames = 0;
+		session.SetReady(true);
+		Check(session.Start(TestGeometry(), [](const Frame&) {}, Schedule{ 0us, 0us, 0us }).status == StartStatus::InvalidArgument,
+			"zero capture interval rejected");
+		(void)session.Start(TestGeometry(), [&](const Frame& frame) { delivered = frame; ++frames; }, Schedule{ 16667us, 0us, 4000us });
+		Prepare(session, backend); Step(session, backend);
+		Check(frames == 1 && delivered.width == 32 && delivered.height == 23 && delivered.strideBytes == 128
+			&& delivered.bgra.size() == 32 * 23 && delivered.sourcePixelsPerPixelX == 2 && delivered.sourcePixelsPerPixelY == 2
+			&& delivered.geometry == TestGeometry(), "half-resolution backend delivers its own size while geometry stays in source pixels");
+		Check(delivered.statistics.backendKind == BackendKind::CallbackHalf && delivered.statistics.backend.source.observed
+			&& delivered.statistics.backend.source.duration == 12ms && delivered.statistics.backend.callbackCopy.duration == 600us
+			&& !delivered.statistics.backend.printWindow.observed && !delivered.statistics.backend.redraw.observed,
+			"backend kind and callback timings reach the consumer; unexecuted readback stages stay unobserved");
+		const auto cycleStart = FakeNow() + session.NextDelay();
+		Step(session, backend); Step(session, backend);
+		Check(frames == 2 && FakeNow() - cycleStart == 12ms && session.NextDelay() == 5ms,
+			"read follows update without settling and the next update waits for the display period");
+		backend.updateDelay = 20;
+		const auto skippedBefore = session.GetSnapshot().statistics.skipped;
+		Step(session, backend); Step(session, backend);
+		Check(frames == 3 && session.NextDelay() == 4ms && session.GetSnapshot().statistics.skipped == skippedBefore + 1,
+			"an overrun period still leaves the minimum gap before the next update");
+		// 回调后端的画面在 Update 里取得：撤销后才返回的 Update 计为迟到结果。
+		const auto lateBefore = session.GetSnapshot().statistics.lateResults;
+		backend.onUpdate = [&] { session.Stop(); };
+		Step(session, backend);
+		Check(frames == 3 && session.GetSnapshot().statistics.lateResults == lateBefore + 1,
+			"callback backend update revoked in flight is a discarded late result");
+		backend.onUpdate = {};
+		session.Drain(backend);
+		// 撤销撞上失败的 Update：没有取到画面，不算迟到结果。
+		(void)session.Start(TestGeometry(), [](const Frame&) {}, Schedule{ 16667us, 0us, 4000us });
+		session.Pump(backend);
+		backend.updateResult.succeeded = false;
+		backend.onUpdate = [&] { session.Stop(); };
+		session.Pump(backend);
+		Check(session.GetSnapshot().statistics.lateResults == 0, "a failed callback update revoked in flight is not a late result");
+		backend.onUpdate = {}; backend.updateResult.succeeded = true;
+		session.Drain(backend);
+		// 预热帧之后立即开下一轮，但同样留出最小空隙。
+		(void)session.Start(TestGeometry(), [](const Frame&) {}, Schedule{ 16667us, 0us, 4000us });
+		backend.readResult.warmup = true;
+		Prepare(session, backend); Step(session, backend);
+		Check(session.GetSnapshot().statistics.warmupReads == 1 && session.NextDelay() == 4ms, "warmup read is followed by the minimum gap");
+		backend.readResult.warmup = false;
+		session.Stop(); session.Drain(backend);
+		// 回读后端（kind 未标为回调）在 Update 阶段被撤销不计迟到结果，保持第一版语义。
+		FakeBackend readback;
+		(void)session.Start(TestGeometry(), [](const Frame&) {});
+		session.Pump(readback);
+		readback.onUpdate = [&] { session.Stop(); };
+		session.Pump(readback);
+		Check(session.GetSnapshot().statistics.lateResults == 0, "readback update revoked in flight is not a late read");
+		session.Drain(readback);
 	}
 
 	void TestLowInformationLiveness()
@@ -551,6 +623,7 @@ int RunFreezeCaptureTests()
 	TestQualityAndGeometry();
 	TestWarmupStaticFramesAndSkip();
 	TestServiceBudgetAndTimings(); TestStartupSurfaceWarmup();
+	TestProductScheduleAndBackendReporting();
 	TestLowInformationLiveness();
 	TestInvalidResultsAndDeadlines();
 	TestFreezeCancellationAndRestart();

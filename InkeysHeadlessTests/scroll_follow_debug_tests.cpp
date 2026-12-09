@@ -226,6 +226,11 @@ namespace
 		Check(channel->ReadRecording().stop==Debug::RecordingStop::TimeLimit && channel->ReadRecording().frames==1,"10-second limit stops before out-of-window input");
 		fresh(); metadata.identity.sequence=input.sequence=3; metadata.operation=Debug::Operation::Process; input.timestampSeconds=.1; motion=Motion(3); channel->RecordInput(metadata,input,&motion);
 		const auto gap=channel->TakeRecording(); Check(gap && !gap->info.completePrefix && gap->info.state==Debug::RecordingState::Failed && gap->info.stop==Debug::RecordingStop::InputGap,"missing input cannot claim replay-complete prefix");
+		// 单槽会丢掉来不及处理的采集帧：序号有缺口，但声明的“上一帧处理的序号”对得上，链条完整。
+		fresh(); metadata.identity.sequence=input.sequence=4; metadata.previousSequence=1; metadata.operation=Debug::Operation::Process; input.timestampSeconds=.1; motion=Motion(4); channel->RecordInput(metadata,input,&motion);
+		Check(channel->ReadRecording().frames==2 && channel->ReadRecording().state==Debug::RecordingState::Recording,"dropped capture frames keep the recording chain when the previous processed sequence matches");
+		metadata.identity.sequence=input.sequence=7; metadata.previousSequence=5; input.timestampSeconds=.2; motion=Motion(7); channel->RecordInput(metadata,input,&motion);
+		const auto chain=channel->TakeRecording(); Check(chain && chain->info.stop==Debug::RecordingStop::InputGap,"a processed frame missing from the recording still breaks the chain");
 		fresh(); metadata.identity.sequence=input.sequence=2; metadata.operation=Debug::Operation::Process; input.timestampSeconds=.1; input.image.height=(std::numeric_limits<int>::min)(); channel->RecordInput(metadata,input,&motion);
 		Check(channel->ReadRecording().stop==Debug::RecordingStop::InvalidInput,"invalid extreme layout fails diagnostic recording safely");
 		Check(saved && saved->inputs.size()==3 && saved->inputs[0].gray.size()==19*13,"sealed export survives explicit re-arm");

@@ -110,3 +110,13 @@ ShowFirstFailure(snapshot.firstFailure);
 严格入口 --visual-motion-replay <manifest> 保留历史精确重放，并对新 schema Inkeys.ScrollFollowRecording.v1 的全部非运行耗时统计进行审计；独立 --gt <truth> 使用 Inkeys.ScrollFollowGroundTruth.v1 的绝对采样位置。GT 报告全部输入误差/最长未更新、正确更新率与错误提交，不能仅统计 Accepted。没有有效样本、错误格式/顺序、尺寸/限额不符必须失败。旧算法与新算法的字段差异不能冒充 exact audit PASS。
 
 Draw3 Target 携带采样 Read 完成和 Publish 时刻，Applied 必须从实际消费的 Pending 副本取同序号元数据，不能混入并发发布的 latest。Present 返回时立即采样成功时间，再执行回调；ObservePresent 仅关联实际已应用序号且保留其首次成功 Present。UI 的 applied/presented 各有独立序号。Read→Present return、预览图年龄均不等于 compositor 可见滞后；20Hz/80ms目标必须另用专用源时间及可见像素证明。
+
+## 2026-12-09 第二版的调试数据
+
+- 帧元数据增加 `slotCopy`、`slotWait`、`slotOverwritten`（入槽拷贝耗时、入槽到被追踪线程取走的等待、会话内被覆盖未处理的帧数）和 `previousSequence`（Tracker 在本会话里处理的上一帧的采集序号）。
+- 单槽会丢掉来不及处理的帧，采集序号不再连续。录制按 `previousSequence` 核对链条有没有漏录，不再要求相邻序号；`--visual-motion-replay` 对新格式只要求序号严格递增。旧录制按相邻序号核对的方式保留。
+- 采集统计的 JSON 增加 `backend.kind`、`backend.source`、`backend.callbackCopy`；文字行显示后端名称与设源、回调内拷贝耗时。
+- 桌面 ROI 原点要乘 `sourcePixelsPerPixel`：半分辨率交付时 ROI 是交付像素。
+- 业务状态与 Tracker 状态的名称增加 Lost。丢失的帧照常进入调试通道，暂停原因为 None。
+- `MotionStatistics` 增加 `usedPrior`、`priorFallback`；快照增加 `targetRegion`。`attempted` 仍是全部参考点数（先验帧上没轮到光流的点只是没有前向结果）。
+- 没有做的显示：每格的类别、锚点退役原因、丢失持续时间、关键帧数量与本帧尝试了哪几张、待确认状态、运动模型的速度与提前量。已知的不一致：先验帧上没参与光流的点仍标成已计算；重定位确认用的是待确认帧的点，快照沿用最后可信帧的。
