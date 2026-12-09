@@ -1615,7 +1615,11 @@ void PPTLinkageMain()
 		Inkeys::Log::Error(Inkeys::Log::Module::Ppt, "UI3 四窗口客户端注册失败");
 	}
 
-	thread(GetPptState).detach();
+	// PPT 演示助手总开关只在启动时读取：关闭时不创建 PptCOM 监测线程，放映不会被识别。
+	if (Inkeys::config.PlugIn.PPTHelper.Enable.load())
+		thread(GetPptState).detach();
+	else
+		Inkeys::Log::Info(Inkeys::Log::Module::Ppt, "PPT 演示助手已关闭，不加载 PptCOM");
 	thread infoThread(PptInfo);
 	Inkeys::UI::Bar::SetEndShowRequestCallback([](std::uint64_t request)
 	{

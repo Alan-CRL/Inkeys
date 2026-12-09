@@ -356,7 +356,8 @@
       "GeneralAppearance": "Darstellung und Animationen",
       "NavWindowDisplay": "Fenster und Anzeigen",
       "WindowLayout": "Fenster",
-      "WindowScene": "Szenen",
+      "WindowDesktopScene": "Desktop",
+      "WindowPresentationScene": "Präsentation",
       "WindowBehavior": "Verhalten",
       "WindowDisplay": "Anzeigen",
       "NavKeysShortcuts": "Tasten und Tastenkürzel",
@@ -1064,8 +1065,7 @@
     },
     "Position":
     {
-      "DesktopSection": "Desktop",
-      "PptSection": "Präsentation",
+      "PptSection": "Hauptleiste",
       "StartupE": "Legt fest, wo die Leiste beim nächsten Start erscheint. Die zentrierte obere Leiste ist nur eine Startposition und rastet nicht ein.",
       "TypeBottomBar": "Zentrierte untere Leiste",
       "TypeTopBar": "Zentrierte obere Leiste",
@@ -1244,12 +1244,6 @@
         "ClearConfirm": "Löschen bestätigen"
       }
     },
-    "Linkage":
-    {
-      "N": "Verknüpfung",
-      "PPT": "PPT-Verknüpfung",
-      "CoreVersion": "Kernversion {}"
-    },
     "Experimental":
     {
       "N": "Labor",
@@ -1319,14 +1313,20 @@
       "PPTHelper":
       {
         "N": "PPT-Präsentationshelfer 3 Lite",
-        "E": "Während einer Präsentation Schaltflächen für Präsentation und Stifte bereitstellen. Jede Seite hat eine eigene Zeichenfläche, sodass Striche auf ihrer Seite bleiben. Vorhandene Funktionen und externe Geräte bleiben unbeeinträchtigt.",
+        "E": "Bietet Verknüpfung und Interaktion für laufende PowerPoint- und WPS-Bildschirmpräsentationen. Funktioniert auch bei beschädigter COM-Umgebung, ohne Add-in in PowerPoint oder WPS.",
         "VersionError": "Unbekannte Version (Pluginfehler)",
         "Solve": "Lösung",
         "Sync": "Änderungen synchronisieren",
         "Reset": "Zurücksetzen",
-        "Tip": "Inkeys und PowerPoint/WPS für das Plugin mit derselben Berechtigungsstufe ausführen, damit der Präsentationsprozess erkannt werden kann. Bei weiteren Problemen die Lösung ansehen.",
+        "TipTitle": "Berechtigungen",
+        "Tip": "Inkeys und PowerPoint/WPS müssen mit derselben Berechtigungsstufe laufen, um zusammenzuarbeiten. Läuft eines als Administrator und das andere nicht, wird die Bildschirmpräsentation nicht erkannt. Bei Problemen siehe Lösung.",
+        "WarnTitle": "Berechtigungswarnung",
         "Warn": "PowerPoint/WPS ist auf „Immer als Administrator ausführen“ eingestellt. Deshalb muss auch Inkeys mit Administratorrechten laufen, um den Präsentationsprozess zu erkennen und die PPT-Anbindung zu aktivieren. Wenn die Präsentationssoftware nicht immer als Administrator laufen soll, die Lösung ansehen.",
         "Error": "Das Plugin konnte nicht geladen werden. .NET Framework 4.x fehlt möglicherweise oder die COM-Umgebung ist nicht verfügbar.\nDetails: ",
+        "UseSection": "Plugin verwenden",
+        "EnableTitle": "Plugin aktivieren",
+        "EnableDescription": "Wenn deaktiviert, werden PowerPoint- und WPS-Bildschirmpräsentationen nicht mehr erkannt.",
+        "Details": "Details",
         "BasicLogic":
         {
           "N": "Grundverhalten",

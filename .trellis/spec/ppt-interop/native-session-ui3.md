@@ -408,7 +408,7 @@ Correct：保留control4+Pending，视觉override3+Page角标；只有实际read
 - `config.PlugIn.PPTHelper.IdleFadeSeconds: IdtAtomic<int>=10`，NoUpload；仅接受JSON整数0(关闭)/5/10/15/30，其他类型/数值/超宽整数读盘回退10，界面与实际时长一致。
 - `PptState.idleFadeSeconds`由`Ppt::PublishSnapshot`写入，参与`ArePptStatesEquivalent`；设置变更调用`Ppt::NotifyConfigurationChanged(ConfigGroup::IdleFade)`仅重发快照。
 - `PageControl.cppm`：`ResolvePptIdleFade`、`IsPptExternalPageTurn`、`PptIdleFadeOpacity=0.4`、`PptControlNavigationGrace=3s`。
-- 设置：`PageId::Linkage=17`/`settingTabEnum::tabLinkage`，侧栏在“性能”下；`NavigationState::middleBounds`长度必须等于`NavigationMiddleItemCount`（static_assert）。
+- 设置：原“联动”页（`PageId::Linkage=17`）已撤销并重定向到窗口与显示器·放映场景，控件设置在该页、插件介绍与总开关回到插件页（见 settings-navigation.md）；`NavigationState::middleBounds`长度必须等于`NavigationMiddleItemCount`（static_assert）。
 
 ### 3. Contracts
 - Scene透明度目标=可见?(淡化?0.4:1):0，只在`ConfigureSurface`渲染线程设置；显隐沿用工作区过渡，淡出0.5s、恢复0.15s。淡化不改变命中。

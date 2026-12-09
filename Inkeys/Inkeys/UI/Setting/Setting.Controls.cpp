@@ -721,6 +721,24 @@ namespace Inkeys::UI::Setting::Design
 			Text(description, ImFluentTextStyle_Body, TextSecondary);
 	}
 
+	bool PageHeaderWithLink(const char* title, const char* description, const char* linkLabel)
+	{
+		PageBlockScope motion("##page-header");
+		Text(title, ImFluentTextStyle_Title);
+		if (description && *description)
+		{
+			// 说明按自然宽度占位，链接用正文字号接在同一行，与主页“QQ + 号码”同一排布。
+			const float width = TextWidth(description);
+			TextAt(description, ImGui::GetCursorScreenPos(), width, ImFluentTextStyle_Body, TextSecondary);
+			ImGui::Dummy({ width, Pixels(BodyText.lineHeight) });
+			ImGui::SameLine(0.0F, Pixels(8.0F));
+		}
+		ImFluent::PushFont(ImFluentTextStyle_Body, BodyText.size);
+		const bool pressed = ImFluent::HyperlinkButton((std::string(linkLabel) + "###page-header-link").c_str());
+		ImFluent::PopFont();
+		return pressed;
+	}
+
 	void SectionHeader(const char* title)
 	{
 		PageBlockScope motion("##section-header", true);

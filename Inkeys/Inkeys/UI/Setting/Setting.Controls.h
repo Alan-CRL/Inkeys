@@ -56,6 +56,8 @@ namespace Inkeys::UI::Setting::Design
 	// 轻量注意事项，与说明同字号；蓝色信息图标及正常前景色文字自动换行。
 	void InfoText(const char* text, ImFluentTextStyle style = ImFluentTextStyle_Caption);
 	void PageHeader(const char* title, const char* description = nullptr);
+	// 说明文字后同一行跟一个超链接（间隔 8 DIP）；说明为空时链接单独占一行。返回链接是否被点击。
+	bool PageHeaderWithLink(const char* title, const char* description, const char* linkLabel);
 	void SectionHeader(const char* title);
 	void PageContentStart();
 	float ControlTextWidth(const char* text);

@@ -356,7 +356,8 @@
       "GeneralAppearance": "Apariencia y animaciones",
       "NavWindowDisplay": "Ventanas y pantallas",
       "WindowLayout": "Ventana",
-      "WindowScene": "Escenas",
+      "WindowDesktopScene": "Escritorio",
+      "WindowPresentationScene": "Presentación",
       "WindowBehavior": "Comportamiento",
       "WindowDisplay": "Pantallas",
       "NavKeysShortcuts": "Teclas y atajos",
@@ -1064,8 +1065,7 @@
     },
     "Position":
     {
-      "DesktopSection": "Escritorio",
-      "PptSection": "Presentación",
+      "PptSection": "Barra principal",
       "StartupE": "Define dónde aparece la barra en el próximo inicio. La barra superior centrada es solo una posición inicial y no se acopla.",
       "TypeBottomBar": "Barra inferior centrada",
       "TypeTopBar": "Barra superior centrada",
@@ -1244,12 +1244,6 @@
         "ClearConfirm": "Confirmar"
       }
     },
-    "Linkage":
-    {
-      "N": "Vinculación",
-      "PPT": "Vinculación con PPT",
-      "CoreVersion": "Versión del núcleo {}"
-    },
     "Experimental":
     {
       "N": "Laboratorio",
@@ -1319,14 +1313,20 @@
       "PPTHelper":
       {
         "N": "Asistente PPT 3 Lite",
-        "E": "Ofrecer controles de presentación y de lápiz durante un pase. Cada página tiene su propio lienzo para mantener los trazos en ella, sin afectar a las funciones originales ni a dispositivos externos.",
+        "E": "Ofrece vinculación e interacción con las presentaciones de PowerPoint y WPS en curso. Funciona incluso con el entorno COM dañado y sin instalar complementos en PowerPoint o WPS.",
         "VersionError": "Versión desconocida (error del complemento)",
         "Solve": "Solución",
         "Sync": "Sincronizar ajustes",
         "Reset": "Restablecer",
-        "Tip": "Para usar el complemento, ejecuta Inkeys y PowerPoint/WPS con el mismo nivel de privilegios para detectar el proceso de presentación. Si el problema persiste, consulta la solución.",
+        "TipTitle": "Permisos",
+        "Tip": "Inkeys y PowerPoint/WPS deben ejecutarse con el mismo nivel de privilegios para vincularse. Si uno se ejecuta como administrador y el otro no, no se detectará la presentación. Si hay problemas, consulta la solución.",
+        "WarnTitle": "Advertencia de permisos",
         "Warn": "PowerPoint/WPS está configurado para ejecutarse siempre como administrador. Inkeys también debe ejecutarse con privilegios de administrador para detectar el proceso de presentación y activar la integración PPT. Si prefieres no ejecutar siempre como administrador el programa de presentaciones, consulta la solución.",
         "Error": "No se pudo cargar el complemento. Puede que falte .NET Framework 4.x o que el entorno COM no esté disponible.\nDetalles: ",
+        "UseSection": "Uso del complemento",
+        "EnableTitle": "Activar complemento",
+        "EnableDescription": "Si se desactiva, ya no se detectarán las presentaciones de PowerPoint y WPS.",
+        "Details": "Más información",
         "BasicLogic":
         {
           "N": "Funcionamiento básico",

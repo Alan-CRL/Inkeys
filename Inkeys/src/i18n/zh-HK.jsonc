@@ -356,7 +356,8 @@
       "GeneralAppearance": "外觀與動畫",
       "NavWindowDisplay": "視窗與顯示器",
       "WindowLayout": "視窗",
-      "WindowScene": "場景",
+      "WindowDesktopScene": "桌面場景",
+      "WindowPresentationScene": "放映場景",
       "WindowBehavior": "行為",
       "WindowDisplay": "顯示器",
       "NavKeysShortcuts": "按鍵與快速鍵",
@@ -1064,8 +1065,7 @@
     },
     "Position":
     {
-      "DesktopSection": "桌面場景",
-      "PptSection": "PPT 場景",
+      "PptSection": "主欄",
       "StartupE": "決定下次啟動時主列出現的位置。置中頂列只是初始位置，不會吸附。",
       "TypeBottomBar": "置中底列",
       "TypeTopBar": "置中頂列",
@@ -1244,12 +1244,6 @@
         "ClearConfirm": "確認清除"
       }
     },
-    "Linkage":
-    {
-      "N": "聯動",
-      "PPT": "PPT 聯動",
-      "CoreVersion": "核心版本 {}"
-    },
     "Experimental":
     {
       "N": "實驗室",
@@ -1319,14 +1313,20 @@
       "PPTHelper":
       {
         "N": "PPT 簡報助手 3 Lite",
-        "E": "在投影片放映時提供簡報控制按鈕與畫筆控制按鈕。每頁有獨立畫布，讓筆跡固定在對應頁面上，不影響原有功能及外接裝置的使用。",
+        "E": "為正在放映的 PowerPoint 與 WPS 簡報提供連動與互動。COM 環境損壞時依然可用，無需在 PowerPoint 或 WPS 中安裝外掛程式。",
         "VersionError": "版本號未知（外掛程式發生錯誤）",
         "Solve": "解決方案",
         "Sync": "同步調節",
         "Reset": "重設",
-        "Tip": "使用外掛程式時，請確保 Inkeys 與 PowerPoint/WPS 的執行權限相同，以便正確偵測放映程序；如有問題，請參閱解決方案。",
+        "TipTitle": "權限提示",
+        "Tip": "Inkeys 必須與 PowerPoint/WPS 以相同的權限執行才能連動。如果其中一方以系統管理員身分執行而另一方沒有，將無法偵測放映。如有問題，請參閱解決方案。",
+        "WarnTitle": "權限警告",
         "Warn": "偵測到 PowerPoint/WPS 已設定為一律以系統管理員身份開啟。Inkeys 亦需使用相同權限，才能辨識放映程序並啟用 PPT 連動。如不想讓簡報軟件一律以系統管理員身份執行，請參閱解決方案。",
         "Error": "外掛程式載入失敗，可能是未安裝 .NET Framework 4.x 或 COM 環境出現異常。\n詳細資料：",
+        "UseSection": "使用外掛程式",
+        "EnableTitle": "啟用外掛程式",
+        "EnableDescription": "關閉後將不再偵測 PowerPoint 與 WPS 的放映。",
+        "Details": "詳細介紹",
         "BasicLogic":
         {
           "N": "基礎邏輯",

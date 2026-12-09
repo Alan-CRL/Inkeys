@@ -1558,10 +1558,10 @@ namespace Inkeys::UI::Setting::Design
 		RenderAppearanceOpacity(draft, events);
 	}
 
-	static void RenderWindowScene(GeneralDraft& draft, GeneralEvents& events)
+	static void RenderWindowDesktopScene(GeneralDraft& draft, GeneralEvents& events)
 	{
 		const auto& position = I18nKey.SettingsUI.Position;
-		SectionHeader(IA(position.DesktopSection).c_str());
+		SectionHeader(IA(I18nKey.SettingsUI.Design.StartupSection).c_str());
 		// 启动位置只保存下次启动的偏好，保持当前运行中的主栏位置；类型与位置是同一枚举的展示拆分。
 		const auto placement = Inkeys::UI::NormalizeStartupPlacement(draft.startupPlacement);
 		int placementType = Inkeys::UI::StartupPlacementType(placement);
@@ -1590,7 +1590,12 @@ namespace Inkeys::UI::Setting::Design
 			draft.startupPlacement = static_cast<int>(Inkeys::UI::StartupPlacementFromSelection(placementType, placementPosition));
 			events.startupPlacementChanged = true;
 		}
+	}
 
+	// 放映场景只渲染主栏进入放映时的行为；PPT 演示助手的控件设置由 Setting.cpp 紧随其后渲染。
+	static void RenderWindowPresentationScene(GeneralDraft& draft, GeneralEvents& events)
+	{
+		const auto& position = I18nKey.SettingsUI.Position;
 		// PPT 场景：复选框决定进入前的哪些主栏状态会自动变成居中底栏。
 		const auto workspaceRow = [&](const char* id, const char* title, const char* description, const char* glyph,
 			int& mask, int& direction, bool& maskChanged, bool& directionChanged)
@@ -2005,7 +2010,8 @@ namespace Inkeys::UI::Setting::Design
 		case Section::AppearanceAnimation: RenderAppearanceAnimation(draft, events); break;
 		case Section::StatusIndicator: RenderStatusIndicator(draft, events); break;
 		case Section::DesktopShortcuts: RenderDesktopShortcuts(draft, events); break;
-		case Section::WindowScene: RenderWindowScene(draft, events); break;
+		case Section::WindowDesktopScene: RenderWindowDesktopScene(draft, events); break;
+		case Section::WindowPresentationScene: RenderWindowPresentationScene(draft, events); break;
 		case Section::WindowBehavior: RenderWindowBehavior(draft, events); break;
 		case Section::LogsLog: RenderLogs(draft, events); break;
 		// 显示器仅有页标题，后续功能接入时在此补渲染。

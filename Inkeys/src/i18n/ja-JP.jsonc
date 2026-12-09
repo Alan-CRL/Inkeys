@@ -356,7 +356,8 @@
       "GeneralAppearance": "外観とアニメーション",
       "NavWindowDisplay": "ウィンドウとディスプレイ",
       "WindowLayout": "ウィンドウ",
-      "WindowScene": "シーン",
+      "WindowDesktopScene": "デスクトップ",
+      "WindowPresentationScene": "プレゼン",
       "WindowBehavior": "動作",
       "WindowDisplay": "ディスプレイ",
       "NavKeysShortcuts": "キーとショートカット",
@@ -1064,8 +1065,7 @@
     },
     "Position":
     {
-      "DesktopSection": "デスクトップ",
-      "PptSection": "プレゼン",
+      "PptSection": "メインバー",
       "StartupE": "次回起動時にツールバーが表示される位置を指定します。中央の上部バーは初期位置のみで、吸着しません。",
       "TypeBottomBar": "中央の下部バー",
       "TypeTopBar": "中央の上部バー",
@@ -1244,12 +1244,6 @@
         "ClearConfirm": "消去を確認"
       }
     },
-    "Linkage":
-    {
-      "N": "連携",
-      "PPT": "PPT 連携",
-      "CoreVersion": "コアバージョン {}"
-    },
     "Experimental":
     {
       "N": "ラボ",
@@ -1319,14 +1313,20 @@
       "PPTHelper":
       {
         "N": "PPT発表アシスタント 3 Lite",
-        "E": "スライドショー中にページ操作とペンのボタンを表示します。ページごとに独立したキャンバスがあり、書き込みをそのページに固定できます。元の機能や外部デバイスの使用には影響しません。",
+        "E": "実行中の PowerPoint と WPS のスライドショーに連携と操作を提供します。COM 環境が壊れていても使用でき、PowerPoint や WPS にアドインを入れる必要はありません。",
         "VersionError": "バージョン不明（プラグインエラー）",
         "Solve": "解決方法",
         "Sync": "連動して調整",
         "Reset": "リセット",
-        "Tip": "放映中のプロセスを正しく検出するには、InkeysとPowerPoint/WPSの実行権限をそろえてください。問題が続く場合は解決方法をご覧ください。",
+        "TipTitle": "権限について",
+        "Tip": "連携するには、Inkeys と PowerPoint/WPS を同じ権限で実行する必要があります。片方だけが管理者として実行されている場合、スライドショーを検出できません。問題が続く場合は解決方法をご覧ください。",
+        "WarnTitle": "権限の警告",
         "Warn": "PowerPoint/WPSが常に管理者として実行する設定になっています。スライドショーを検出してPPT連携を使うには、Inkeysも管理者として実行する必要があります。発表ソフトを常に管理者として実行したくない場合は解決方法をご覧ください。",
         "Error": "プラグインを読み込めませんでした。.NET Framework 4.xが未導入か、システムのCOM環境に問題がある可能性があります。\n詳細：",
+        "UseSection": "プラグインの使用",
+        "EnableTitle": "プラグインを有効化",
+        "EnableDescription": "オフにすると、PowerPoint と WPS のスライドショーを検出しなくなります。",
+        "Details": "詳細",
         "BasicLogic":
         {
           "N": "基本動作",

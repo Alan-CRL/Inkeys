@@ -4428,7 +4428,7 @@ namespace
 		// 每个带子页的页面的各子页，加上无子页的按键页；显示器空页只渲染标题。
 		for (const auto page : { Dest(Design::Section::Basic), Dest(Design::Section::StatusIndicator),
 			Dest(Design::Section::DesktopShortcuts), Dest(Design::Section::AppearanceStyle), Dest(Design::Section::AppearanceTheme), Dest(Design::Section::AppearanceAnimation),
-			Dest(Design::Section::WindowScene), Dest(Design::Section::WindowBehavior),
+			Dest(Design::Section::WindowDesktopScene), Dest(Design::Section::WindowPresentationScene), Dest(Design::Section::WindowBehavior),
 			Dest(Design::Section::WindowDisplay), Dest(Design::Section::LogsLog), keysPage })
 		{
 			const auto section = page.section;
@@ -4447,7 +4447,7 @@ namespace
 				&& frame.allowMultipleInstances == (section == Design::Section::Basic)
 				&& frame.logs == (section == Design::Section::LogsLog),
 				"settings rows stay in their pages with the new entry-animation mode and no separate Settings zoom");
-			checks.Expect(frame.pptAutoDock == (section == Design::Section::WindowScene) && !frame.whiteboardAutoDock,
+			checks.Expect(frame.pptAutoDock == (section == Design::Section::WindowPresentationScene) && !frame.whiteboardAutoDock,
 				"workspace position page retains PPT auto-dock and removes whiteboard auto-dock");
 			if (section == Design::Section::Basic)
 				checks.Expect(frame.blueVertices > 0, "actual operation-mode explanation draws the themed blue informational card");
@@ -5001,8 +5001,8 @@ namespace
 			}
 		}
 		checks.Expect(unique && labels && glyphs, "navigation table has unique pages, children owned by one page, and a label plus glyph for every item");
-		checks.Expect(NavigationMiddleItemCount == 12 && NavigationGroupCount == 5,
-			"navigation exposes twelve middle roots of which general, appearance, drawing, window and logs own child pages");
+		checks.Expect(NavigationMiddleItemCount == 11 && NavigationGroupCount == 5,
+			"navigation exposes eleven middle roots of which general, appearance, drawing, window and logs own child pages");
 		checks.Expect(NavigationEntryIndex(PageId::General) == 0 && NavigationEntryIndex(PageId::Appearance) == 1
 			&& NavigationEntryIndex(PageId::Draw) == 2 && NavigationEntryIndex(PageId::Window) == 3
 			&& NavigationEntryIndex(PageId::Keys) == 4 && NavigationEntryIndex(PageId::LogsConfig) == 5
@@ -5011,7 +5011,7 @@ namespace
 			"navigation order puts appearance between general and drawing, hides storage, performance follows logs, and components before plugins");
 		checks.Expect(NavigationChildren(PageId::General).size() == 3 && NavigationChildren(PageId::Appearance).size() == 3
 			&& NavigationChildren(PageId::Draw).size() == 3
-			&& NavigationChildren(PageId::Window).size() == 3 && NavigationChildren(PageId::LogsConfig).size() == 2
+			&& NavigationChildren(PageId::Window).size() == 4 && NavigationChildren(PageId::LogsConfig).size() == 2
 			&& NavigationChildren(PageId::Keys).empty() && NavigationGroupIndex(PageId::Keys) < 0,
 			"each group exposes its designed child pages and the keys page stays a plain root");
 		// 存储页已隐藏，旧路由重定向到绘制·保存（画布缓存所在页）。
@@ -5019,11 +5019,15 @@ namespace
 			&& DestinationForPage(static_cast<int>(PageId::Storage)) == NavigationDestination{ PageId::Draw, Section::DrawSave }
 			&& NormalizeDestination({ PageId::Storage, Section::LogsLog }) == NavigationDestination{ PageId::Draw, Section::DrawSave },
 			"the hidden storage route redirects to the drawing save page");
+		// 联动页已撤销，旧路由重定向到窗口与显示器·放映场景。
+		checks.Expect(NavigationEntryIndex(PageId::Linkage) < 0
+			&& DestinationForPage(static_cast<int>(PageId::Linkage)) == NavigationDestination{ PageId::Window, Section::WindowPresentationScene },
+			"the retired linkage route redirects to the presentation scene page");
 		checks.Expect(NormalizeDestination({ PageId::Configuration }) == NavigationDestination{ PageId::LogsConfig, Section::LogsConfiguration }
 			&& NormalizeDestination({ PageId::HotKeys }) == NavigationDestination{ PageId::Keys, Section::None }
 			&& DestinationForPage(static_cast<int>(PageId::Appearance)) == NavigationDestination{ PageId::Appearance, Section::AppearanceStyle }
 			&& DestinationForPage(static_cast<int>(PageId::Draw)) == NavigationDestination{ PageId::Draw, Section::DrawEffects }
-			&& DestinationForPage(static_cast<int>(PageId::Window)) == NavigationDestination{ PageId::Window, Section::WindowScene }
+			&& DestinationForPage(static_cast<int>(PageId::Window)) == NavigationDestination{ PageId::Window, Section::WindowBehavior }
 			&& DestinationForPage(static_cast<int>(PageId::LogsConfig)) == NavigationDestination{ PageId::LogsConfig, Section::LogsLog },
 			"legacy configuration and hotkey routes redirect and child pages default to their first child");
 		checks.Expect(NormalizeDestination({ PageId::General, Section::DrawInteraction }) == NavigationDestination{ PageId::General, Section::Basic }
@@ -5712,10 +5716,10 @@ namespace
 			&& drawGroup.lastSection == Section::DrawInteraction && general.lastSection == generalRemembered,
 			"drawing interaction child is selected and remembered only by the drawing group");
 		click(windowGroup.parentBounds); frame = idle();
-		checks.Expect(windowGroup.expanded && selected == Design::NavigationDestination{ PageId::Window, Section::WindowScene }
-			&& windowGroup.childBounds[2].Width() > 0 && windowGroup.childBounds[3].Width() == 0 && drawGroup.expanded,
-			"window group opens on its scene page with three children while the drawing group stays open");
-		click(windowGroup.childBounds[2]); frame = idle();
+		checks.Expect(windowGroup.expanded && selected == Design::NavigationDestination{ PageId::Window, Section::WindowBehavior }
+			&& windowGroup.childBounds[3].Width() > 0 && drawGroup.expanded,
+			"window group opens on its behavior page with four children while the drawing group stays open");
+		click(windowGroup.childBounds[3]); frame = idle();
 		checks.Expect(selected == Design::NavigationDestination{ PageId::Window, Section::WindowDisplay }
 			&& windowGroup.lastSection == Section::WindowDisplay,
 			"the empty displays page is a real navigable child");

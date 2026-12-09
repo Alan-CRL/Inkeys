@@ -356,7 +356,8 @@
       "GeneralAppearance": "Tampilan dan animasi",
       "NavWindowDisplay": "Jendela dan layar",
       "WindowLayout": "Jendela",
-      "WindowScene": "Skenario",
+      "WindowDesktopScene": "Desktop",
+      "WindowPresentationScene": "Presentasi",
       "WindowBehavior": "Perilaku",
       "WindowDisplay": "Layar",
       "NavKeysShortcuts": "Tombol dan pintasan",
@@ -1064,8 +1065,7 @@
     },
     "Position":
     {
-      "DesktopSection": "Desktop",
-      "PptSection": "Presentasi",
+      "PptSection": "Bilah utama",
       "StartupE": "Menentukan lokasi bilah muncul pada peluncuran berikutnya. Bilah atas di tengah hanya posisi awal dan tidak menempel.",
       "TypeBottomBar": "Bilah bawah di tengah",
       "TypeTopBar": "Bilah atas di tengah",
@@ -1244,12 +1244,6 @@
         "ClearConfirm": "Konfirmasi"
       }
     },
-    "Linkage":
-    {
-      "N": "Integrasi",
-      "PPT": "Integrasi PPT",
-      "CoreVersion": "Versi inti {}"
-    },
     "Experimental":
     {
       "N": "Laboratorium",
@@ -1319,14 +1313,20 @@
       "PPTHelper":
       {
         "N": "Asisten Presentasi PPT 3 Lite",
-        "E": "Sediakan tombol kontrol presentasi dan pena selama tayangan slide. Setiap halaman memiliki kanvas sendiri agar anotasi tinta tetap melekat pada halaman. Tidak memengaruhi fungsi asli atau perangkat eksternal.",
+        "E": "Menyediakan tautan dan interaksi untuk tayangan slide PowerPoint dan WPS yang sedang berjalan. Tetap berfungsi meski lingkungan COM rusak, tanpa perlu memasang add-in di PowerPoint atau WPS.",
         "VersionError": "Versi tidak diketahui (galat plugin)",
         "Solve": "Solusi",
         "Sync": "Penyesuaian tersinkron",
         "Reset": "Atur ulang",
-        "Tip": "Jalankan Inkeys dan PowerPoint/WPS dengan tingkat hak akses yang sama agar proses tayangan slide terdeteksi. Jika masalah berlanjut, lihat solusi.",
+        "TipTitle": "Hak akses",
+        "Tip": "Inkeys dan PowerPoint/WPS harus berjalan dengan tingkat hak akses yang sama agar dapat terhubung. Jika salah satunya berjalan sebagai administrator dan yang lain tidak, tayangan slide tidak dapat dideteksi. Jika ada masalah, lihat solusinya.",
+        "WarnTitle": "Peringatan hak akses",
         "Warn": "PowerPoint/WPS terdeteksi selalu dijalankan sebagai administrator. Inkeys juga harus dijalankan sebagai administrator untuk mendeteksi tayangan slide dan mengaktifkan integrasi PPT. Jika Anda tidak ingin aplikasi presentasi selalu dijalankan sebagai administrator, lihat solusi.",
         "Error": "Plugin gagal dimuat. .NET Framework 4.x mungkin belum terinstal atau lingkungan COM bermasalah.\nDetail: ",
+        "UseSection": "Menggunakan plugin",
+        "EnableTitle": "Aktifkan plugin",
+        "EnableDescription": "Jika dimatikan, tayangan slide PowerPoint dan WPS tidak akan dideteksi lagi.",
+        "Details": "Selengkapnya",
         "BasicLogic":
         {
           "N": "Logika dasar",

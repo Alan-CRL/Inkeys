@@ -356,7 +356,8 @@
       "GeneralAppearance": "外观与动画",
       "NavWindowDisplay": "窗口与显示器",
       "WindowLayout": "窗口",
-      "WindowScene": "场景",
+      "WindowDesktopScene": "桌面场景",
+      "WindowPresentationScene": "放映场景",
       "WindowBehavior": "行为",
       "WindowDisplay": "显示器",
       "NavKeysShortcuts": "按键与快捷键",
@@ -1064,8 +1065,7 @@
     },
     "Position":
     {
-      "DesktopSection": "桌面场景",
-      "PptSection": "PPT 场景",
+      "PptSection": "主栏",
       "StartupE": "决定下次启动时主栏出现的位置。居中顶栏只是初始位置，不会吸附。",
       "TypeBottomBar": "居中底栏",
       "TypeTopBar": "居中顶栏",
@@ -1244,12 +1244,6 @@
         "ClearConfirm": "确认清除"
       }
     },
-    "Linkage":
-    {
-      "N": "联动",
-      "PPT": "PPT 联动",
-      "CoreVersion": "核心版本 {}"
-    },
     "Experimental":
     {
       "N": "实验室",
@@ -1319,14 +1313,20 @@
       "PPTHelper":
       {
         "N": "PPT演示助手 3 Lite",
-        "E": "在幻灯片演示时提供演示控制按钮和画笔控制按钮。每页拥有独立画板，可以让笔迹固定在页面上。不影响原有功能和外接设备的使用。",
+        "E": "为正在放映的 PowerPoint 与 WPS 演示提供联动与交互。COM 环境损坏时依然可用，无需在 PowerPoint 或 WPS 中安装插件。",
         "VersionError": "版本号未知（插件发生错误）",
         "Solve": "解决方案",
         "Sync": "同步调节",
         "Reset": "重置",
-        "Tip": "使用插件时，请确保智绘教Inkeys与 PowerPoint/WPS 的运行权限相同，以便正确识别放映进程；如有问题，请参阅解决方案。",
+        "TipTitle": "权限提示",
+        "Tip": "Inkeys 必须与 PowerPoint/WPS 以相同的权限运行才能联动。如果其中一方以管理员身份运行而另一方没有，将无法识别放映。如有问题，请参阅解决方案。",
+        "WarnTitle": "权限警告",
         "Warn": "检测到您的PowerPoint/WPS已经设置为始终以管理员身份打开，这意味着程序需要以管理员身份运行才能识别到放映进程并开启PPT联动。如果您不希望放映软件始终以管理员身份运行，可以参考解决方案。",
         "Error": "插件加载发生错误，可能是未安装 .NET Framework 4.x 或 COM 环境异常。\n详细信息：",
+        "UseSection": "使用插件",
+        "EnableTitle": "启用插件",
+        "EnableDescription": "关闭后将不再识别 PowerPoint 与 WPS 的放映。",
+        "Details": "详细介绍",
         "BasicLogic":
         {
           "N": "基础逻辑",

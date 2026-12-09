@@ -830,6 +830,8 @@ GROUP(UI, \
 	) \
 	GROUP(PlugIn, \
 		GROUP(PPTHelper, \
+			/* 总开关只在启动时读取；关闭后不加载 PptCOM，不识别放映。 */ \
+			X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, Enable, true) \
 			X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, AutoTakeOver, false) \
 			X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, AutoTakeOverOnce, true) \
 			X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, AutoTakeOverExpand, true) \

@@ -2797,7 +2797,6 @@ SettingSessionCoroutine RunSettingSession()
 
 		int settingTab = 0;
 		int settingPlugInTab = 0;
-		int settingLinkageTab = 0;
 		// 组件页：组件库 Tab 与“恢复默认布局”两段式确认（3 秒内再次点击才执行，离开页面即复位）。
 		int componentLibraryTab = 0;
 		bool componentResetArmed = false;
@@ -3022,10 +3021,9 @@ SettingSessionCoroutine RunSettingSession()
 					tabPlugDDB
 				};
 
-				// 子页路由键：绘制页叠加详情层（高位为子页，低 4 位为详情）；插件、联动沿用各自标签页；其余页取导航子页。
+				// 子页路由键：绘制页叠加详情层（高位为子页，低 4 位为详情）；插件沿用自己的标签页；其余页取导航子页。
 				const auto currentSubpage = [&]() {
 					return settingTab == settingTabEnum::tab4 ? settingPlugInTab
-						: settingTab == settingTabEnum::tabLinkage ? settingLinkageTab
 						: settingTab == settingTabEnum::tab3 ? (static_cast<int>(destination.section) << 4) | static_cast<int>(drawingSubpage)
 						: static_cast<int>(destination.section);
 				};
@@ -3218,7 +3216,7 @@ SettingSessionCoroutine RunSettingSession()
 				// 内容与导航单独排布；窄窗覆盖展开不改变正文宽度及其滚动位置。
 				synchronizeDestination();
 				const auto requestedDestination = destination;
-				const int requestedTab = settingTab, requestedPlugin = settingPlugInTab, requestedLinkage = settingLinkageTab;
+				const int requestedTab = settingTab, requestedPlugin = settingPlugInTab;
 				const auto requestedDrawing = drawingSubpage;
 				const int requestedSubpage = currentSubpage();
 				const auto displayedRoute = pageTransition.Resolve({settingTab, requestedSubpage},
@@ -3232,7 +3230,6 @@ SettingSessionCoroutine RunSettingSession()
 					settingTab = displayedRoute.page;
 					destination = Design::DestinationForPage(settingTab);
 					if (destination.page == Design::PageId::Plugins) settingPlugInTab = displayedRoute.subpage;
-					else if (destination.page == Design::PageId::Linkage) settingLinkageTab = displayedRoute.subpage;
 					else if (destination.page == Design::PageId::Draw)
 					{
 						destination.section = static_cast<Design::Section>(displayedRoute.subpage >> 4);
@@ -3826,6 +3823,208 @@ SettingSessionCoroutine RunSettingSession()
 					draft.logRetention = logRetentionDraft;
 					draft.logMaxSize = logMaxSizeDraft;
 					const auto events = Inkeys::UI::Setting::Design::RenderGeneral(draft, destination);
+					// 放映场景：主栏进入放映的行为由 RenderGeneral 渲染，PPT 演示助手的控件设置沿用原写回与通知。
+					if (destination.section == Design::Section::WindowPresentationScene)
+					{
+						const auto renderToggleCard = [&](const char* id, const char* title,
+							const char* description, const char* glyph, bool& value, auto&& changed, const char* note = nullptr)
+							{
+								if (Design::ToggleRow(id, title, description, glyph, value, note))
+									changed(value);
+							};
+						Design::SectionHeader(
+							IA(I18nKey.SettingsUI.PlugIn.PPTHelper.WidgetDisplay.N).c_str());
+						bool pptShowBottomBoth = Inkeys::config.PlugIn.PPTHelper.ShowBottomBoth;
+						bool pptShowMiddleBoth = Inkeys::config.PlugIn.PPTHelper.ShowMiddleBoth;
+						renderToggleCard("##ppt-bottom-pair",
+							IA(I18nKey.SettingsUI.PlugIn.PPTHelper.WidgetDisplay.BottomBoth).c_str(),
+							nullptr, "\ue90e", pptShowBottomBoth, [&](bool value)
+							{
+								Inkeys::config.PlugIn.PPTHelper.ShowBottomBoth = value;
+								QueuePptComWriteSetting();
+								Inkeys::UI::Ppt::NotifyConfigurationChanged(
+									Inkeys::UI::Ppt::ConfigGroup::BottomPair);
+							});
+						renderToggleCard("##ppt-middle-pair",
+							IA(I18nKey.SettingsUI.PlugIn.PPTHelper.WidgetDisplay.MiddleBoth).c_str(),
+							nullptr, "\ue90c", pptShowMiddleBoth, [&](bool value)
+							{
+								Inkeys::config.PlugIn.PPTHelper.ShowMiddleBoth = value;
+								QueuePptComWriteSetting();
+								Inkeys::UI::Ppt::NotifyConfigurationChanged(
+									Inkeys::UI::Ppt::ConfigGroup::MiddlePair);
+							});
+						const int idleFadeOptions[]{ 0, 5, 10, 15, 30 };
+						const int idleFadeSeconds = Inkeys::config.PlugIn.PPTHelper.IdleFadeSeconds.load();
+						int idleFadeIndex = 2;
+						for (int option = 0; option < 5; ++option)
+							if (idleFadeOptions[option] == idleFadeSeconds) idleFadeIndex = option;
+						std::vector<std::string> idleFadeItems{
+							IA(I18nKey.SettingsUI.PlugIn.PPTHelper.WidgetDisplay.IdleFadeOff) };
+						for (int option = 1; option < 5; ++option)
+							idleFadeItems.push_back(vformat(
+								IA(I18nKey.SettingsUI.PlugIn.PPTHelper.WidgetDisplay.IdleFadeSeconds),
+								make_format_args(idleFadeOptions[option])));
+						Design::PptIdleFadeDraft idleFadeDraft{
+							Inkeys::config.PlugIn.PPTHelper.IdleFadeBottomPair.load(),
+							Inkeys::config.PlugIn.PPTHelper.IdleFadeMiddlePair.load(),
+							Inkeys::config.PlugIn.PPTHelper.IdleFadeMainBar.load(), idleFadeIndex };
+						const auto idleFadeEvents = Design::RenderPptIdleFadeRow(idleFadeDraft, idleFadeItems);
+						if (idleFadeEvents.timeout || idleFadeEvents.bottomPair || idleFadeEvents.middlePair || idleFadeEvents.mainBar)
+						{
+							// 时长与范围共用一张卡片，只写本帧改变的字段并合并一次保存/通知。
+							if (idleFadeEvents.timeout) Inkeys::config.PlugIn.PPTHelper.IdleFadeSeconds = idleFadeOptions[idleFadeDraft.timeoutIndex];
+							if (idleFadeEvents.bottomPair) Inkeys::config.PlugIn.PPTHelper.IdleFadeBottomPair = idleFadeDraft.bottomPair;
+							if (idleFadeEvents.middlePair) Inkeys::config.PlugIn.PPTHelper.IdleFadeMiddlePair = idleFadeDraft.middlePair;
+							if (idleFadeEvents.mainBar) Inkeys::config.PlugIn.PPTHelper.IdleFadeMainBar = idleFadeDraft.mainBar;
+							QueueConfigWrite();
+							Inkeys::UI::Ppt::NotifyConfigurationChanged(Inkeys::UI::Ppt::ConfigGroup::IdleFade);
+						}
+
+						Design::SectionHeader(
+							IA(I18nKey.SettingsUI.PlugIn.PPTHelper.WidgetPosition.N).c_str());
+						{
+							if (Design::ButtonRow("##ppt-reset-position",
+								IA(I18nKey.SettingsUI.PlugIn.PPTHelper.WidgetPosition.Reset).c_str(),
+								nullptr, "\ue777",
+								IA(I18nKey.SettingsUI.PlugIn.PPTHelper.Reset).c_str()))
+							{
+								Inkeys::UI::Ppt::ResetPositions();
+								QueuePptComWriteSetting();
+							}
+						}
+						bool pptMemoryWidgetPosition = Inkeys::config.PlugIn.PPTHelper.MemoryWidgetPosition;
+						renderToggleCard("##ppt-remember-position",
+							IA(I18nKey.SettingsUI.PlugIn.PPTHelper.WidgetPosition.Remember).c_str(),
+							nullptr, "\ue8f1", pptMemoryWidgetPosition, [&](bool value)
+							{
+								Inkeys::config.PlugIn.PPTHelper.MemoryWidgetPosition = value;
+								QueuePptComWriteSetting();
+							});
+
+						Design::SectionHeader(
+							IA(I18nKey.SettingsUI.PlugIn.PPTHelper.WidgetScale.N).c_str());
+						bool anyScaleActive = false;
+						bool bottomSyncEnabled = false;
+						bool middleSyncEnabled = false;
+						bool bottomEdited = false;
+						bool middleEdited = false;
+						const auto renderScaleCard = [&](const char* id, const char* title,
+							float& value, bool& unified, bool& syncEnabled, bool& edited)
+							{
+								const string resetLabel = IA(I18nKey.SettingsUI.PlugIn.PPTHelper.Reset);
+								const string syncLabel = IA(I18nKey.SettingsUI.PlugIn.PPTHelper.Sync);
+								const string indicator = vformat(
+									IA(I18nKey.SettingsUI.PlugIn.PPTHelper.WidgetScale.Ind),
+									make_format_args(value));
+								const float resetWidth = Design::ButtonWidth(resetLabel.c_str());
+								const float syncWidth = Design::ButtonWidth(syncLabel.c_str());
+								const float requestedWidth = max(240.0F, resetWidth + syncWidth + 8.0F);
+								const auto measure = Design::MeasureRow(ImGui::GetContentRegionAvail().x / Design::Pixels(1.0F),
+									requestedWidth, 72.0F);
+								const bool wrapButtons = resetWidth + syncWidth + 8.0F > measure.actionWidth;
+								Design::SettingRow(id, title, indicator.c_str(), "\ue9a6", requestedWidth,
+									wrapButtons ? 112.0F : 72.0F, [&](const Inkeys::UI::Setting::LayoutRect& bounds)
+									{
+										// 活动状态在slider提交后立刻捕获，后续按钮不能覆盖松手保存判定。
+										ImGui::SetNextItemWidth(bounds.Width());
+										edited = Design::Slider("##scale", &value, 0.5F, 3.0F, "%.2f");
+										value = round(value * 100.0F) / 100.0F;
+										anyScaleActive = anyScaleActive || ImGui::IsItemActive();
+										const float actualResetWidth = min(bounds.Width(), Design::Pixels(resetWidth));
+										const float actualSyncWidth = min(bounds.Width(), Design::Pixels(syncWidth));
+										const float resetX = wrapButtons ? bounds.right - actualResetWidth
+											: bounds.right - actualResetWidth - Design::Pixels(8.0F) - actualSyncWidth;
+										ImGui::SetCursorScreenPos({ resetX, bounds.top + Design::Pixels(40.0F) });
+										if (Design::Button((resetLabel + "###reset").c_str(), { actualResetWidth, Design::Pixels(32.0F) }))
+										{
+											value = 1.0F;
+											edited = true;
+										}
+										ImGui::SetCursorScreenPos({ bounds.right - actualSyncWidth,
+											bounds.top + Design::Pixels(wrapButtons ? 80.0F : 40.0F) });
+										const bool previousUnified = unified;
+										Design::ToggleButton((syncLabel + "###sync").c_str(), &unified,
+											{ actualSyncWidth, Design::Pixels(32.0F) });
+										syncEnabled = !previousUnified && unified;
+									});
+							};
+						renderScaleCard("##ppt-bottom-scale",
+							IA(I18nKey.SettingsUI.PlugIn.PPTHelper.WidgetScale.Page.BottomSideBoth).c_str(),
+							BottomSideBothWidgetScale, BottomSideBothWidgetScaleUnifie,
+							bottomSyncEnabled, bottomEdited);
+						renderScaleCard("##ppt-middle-scale",
+							IA(I18nKey.SettingsUI.PlugIn.PPTHelper.WidgetScale.Page.MiddleSideBoth).c_str(),
+							MiddleSideBothWidgetScale, MiddleSideBothWidgetScaleUnifie,
+							middleSyncEnabled, middleEdited);
+
+						const auto linkedScale = Inkeys::UI::Setting::ResolveLinkedPptScaleDraft(
+							{ BottomSideBothWidgetScale, MiddleSideBothWidgetScale,
+								BottomSideBothWidgetScaleUnifie, MiddleSideBothWidgetScaleUnifie },
+							bottomEdited, middleEdited, bottomSyncEnabled, middleSyncEnabled);
+						BottomSideBothWidgetScale = linkedScale.bottom;
+						MiddleSideBothWidgetScale = linkedScale.middle;
+						// 发布版拖动/重置/同步立即应用；写盘只在所有滑块松手后进入 FIFO。
+						auto& pptScaleConfig = Inkeys::config.PlugIn.PPTHelper;
+						if (static_cast<float>(pptScaleConfig.BottomSideBothWidgetScale.load()) != BottomSideBothWidgetScale)
+						{
+							pptScaleConfig.BottomSideBothWidgetScale = BottomSideBothWidgetScale;
+							Inkeys::UI::Ppt::NotifyConfigurationChanged(Inkeys::UI::Ppt::ConfigGroup::BottomPair);
+						}
+						if (static_cast<float>(pptScaleConfig.MiddleSideBothWidgetScale.load()) != MiddleSideBothWidgetScale)
+						{
+							pptScaleConfig.MiddleSideBothWidgetScale = MiddleSideBothWidgetScale;
+							Inkeys::UI::Ppt::NotifyConfigurationChanged(Inkeys::UI::Ppt::ConfigGroup::MiddlePair);
+						}
+						if (!anyScaleActive)
+						{
+							if (BottomSideBothWidgetScaleRecord != BottomSideBothWidgetScale)
+							{
+								pptScaleConfig.BottomSideBothWidgetScale = BottomSideBothWidgetScale;
+								BottomSideBothWidgetScaleRecord = BottomSideBothWidgetScale;
+								QueuePptComWriteSetting();
+								Inkeys::UI::Ppt::NotifyConfigurationChanged(Inkeys::UI::Ppt::ConfigGroup::BottomPair);
+							}
+							if (MiddleSideBothWidgetScaleRecord != MiddleSideBothWidgetScale)
+							{
+								pptScaleConfig.MiddleSideBothWidgetScale = MiddleSideBothWidgetScale;
+								MiddleSideBothWidgetScaleRecord = MiddleSideBothWidgetScale;
+								QueuePptComWriteSetting();
+								Inkeys::UI::Ppt::NotifyConfigurationChanged(Inkeys::UI::Ppt::ConfigGroup::MiddlePair);
+							}
+						}
+
+						Design::SectionHeader(
+							IA(I18nKey.SettingsUI.PlugIn.PPTHelper.Tentative.N).c_str());
+						// 接管后的两个子项内联在开关下方，开关关闭时随条件动画收起；两项各自保留选择。
+						bool autoTakeOver = Inkeys::config.PlugIn.PPTHelper.AutoTakeOver;
+						bool autoTakeOverOnce = Inkeys::config.PlugIn.PPTHelper.AutoTakeOverOnce;
+						bool autoTakeOverExpand = Inkeys::config.PlugIn.PPTHelper.AutoTakeOverExpand;
+						bool autoTakeOverOnceChanged = false, autoTakeOverExpandChanged = false;
+						const auto& takeOverKeys = I18nKey.SettingsUI.PlugIn.PPTHelper.Tentative;
+						const auto takeOverOptions = Design::InlineCheckboxes("##ppt-auto-takeover-options", {
+							{ IA(takeOverKeys.AutoTakeOverOnce), &autoTakeOverOnce, &autoTakeOverOnceChanged },
+							{ IA(takeOverKeys.AutoTakeOverExpand), &autoTakeOverExpand, &autoTakeOverExpandChanged } },
+							"##ppt-auto-takeover-options-visibility", autoTakeOver);
+						const bool autoTakeOverToggled = Design::ToggleRow("##ppt-auto-takeover", IA(takeOverKeys.AutoTakeOver).c_str(),
+							IA(takeOverKeys.AutoTakeOverE).c_str(), "\ue8f9", autoTakeOver, nullptr, &takeOverOptions);
+						if (autoTakeOverToggled || autoTakeOverOnceChanged || autoTakeOverExpandChanged)
+						{
+							Inkeys::config.PlugIn.PPTHelper.AutoTakeOver = autoTakeOver;
+							Inkeys::config.PlugIn.PPTHelper.AutoTakeOverOnce = autoTakeOverOnce;
+							Inkeys::config.PlugIn.PPTHelper.AutoTakeOverExpand = autoTakeOverExpand;
+							QueueConfigWrite();
+						}
+						bool enableLongPress =
+							Inkeys::config.PlugIn.PPTHelper.Tentative.EnablePageButtonLongPress;
+						renderToggleCard("##ppt-long-press",
+							IA(I18nKey.SettingsUI.PlugIn.PPTHelper.Tentative.EnablePageButtonLongPress).c_str(),
+							nullptr, "\ue815", enableLongPress, [&](bool value)
+							{
+								Inkeys::config.PlugIn.PPTHelper.Tentative.EnablePageButtonLongPress = value;
+								QueueConfigWrite();
+							});
+					}
 					if (destination.section == Design::Section::DesktopShortcuts)
 					{
 						desktopShortcutDraft = std::move(draft.desktopShortcut);
@@ -4615,14 +4814,20 @@ SettingSessionCoroutine RunSettingSession()
 				case settingTabEnum::tab4:
 				{
 					const auto renderPluginHeader = [&](const char* title,
-						const char* subtitle, const wchar_t* sourceUrl = nullptr)
+						const char* subtitle, const wchar_t* sourceUrl = nullptr, const char* inlineLinkLabel = nullptr)
 						{
 							if (Design::IconButton("##plugin-back", "\ue72b"))
 								settingPlugInTab = settingPlugInTabEnum::tabPlug1;
-							Design::PageHeader(title, subtitle);
-							if (sourceUrl)
+							// 给出 inlineLinkLabel 时链接与版本号同行；否则沿用标题下方单独一行的 GitHub 链接。
+							if (sourceUrl && inlineLinkLabel)
 							{
-								if (Design::HyperlinkButton("GitHub"))
+								if (Design::PageHeaderWithLink(title, subtitle, inlineLinkLabel))
+									ShellExecuteW(nullptr, nullptr, sourceUrl, nullptr, nullptr, SW_SHOW);
+							}
+							else
+							{
+								Design::PageHeader(title, subtitle);
+								if (sourceUrl && Design::HyperlinkButton("GitHub"))
 									ShellExecuteW(nullptr, nullptr, sourceUrl, nullptr, nullptr, SW_SHOW);
 							}
 							Design::PageContentStart();
@@ -4653,6 +4858,14 @@ SettingSessionCoroutine RunSettingSession()
 					{
 						Design::PageHeader(IA(I18nKey.SettingsUI.PlugIn.N).c_str());
 						Design::PageContentStart();
+						// PPT 演示助手回到插件页：概览卡沿用版本号状态行与原 PluginFlag 纹理。
+						const string pptStatus = pptComVersion.substr(0, 7) == L"Error: "
+							? IA(I18nKey.SettingsUI.PlugIn.PPTHelper.VersionError)
+							: utf16ToUtf8(pptComVersion);
+						renderPluginOverviewCard("ppt-helper",
+							IA(I18nKey.SettingsUI.PlugIn.PPTHelper.N).c_str(), pptStatus,
+							IA(I18nKey.SettingsUI.PlugIn.PPTHelper.E).c_str(), 5,
+							settingPlugInTabEnum::tabPlug2, IA(I18nKey.SettingsUI.PlugIn.PPTHelper.SupportNote).c_str());
 						renderPluginOverviewCard("super-top",
 							IA(I18nKey.SettingsUI.PlugIn.SuperTop.N).c_str(), "20260202a",
 							IA(I18nKey.SettingsUI.PlugIn.SuperTop.E).c_str(), 10,
@@ -4663,6 +4876,44 @@ SettingSessionCoroutine RunSettingSession()
 							IA(I18nKey.SettingsUI.PlugIn.DesktopDrawpadBlocker.E).c_str(), 8,
 							settingPlugInTabEnum::tabPlugDDB);
 
+						break;
+					}
+
+					case settingPlugInTabEnum::tabPlug2:
+					{
+						const auto& ppt = I18nKey.SettingsUI.PlugIn.PPTHelper;
+						const string pptVersionText = pptComVersion.substr(0, 7) == L"Error: "
+							? IA(ppt.VersionError) : utf16ToUtf8(pptComVersion);
+						// 详细介绍链接与版本号同行。
+						renderPluginHeader(IA(ppt.N).c_str(), pptVersionText.c_str(),
+							L"https://www.inkeys.top/version/introduction/pptcom3.html", IA(ppt.Details).c_str());
+						// 提示与告警放在页头下、分区之前（同 DDB 授权告警位置）：权限提示固定显示，版本异常与管理员告警按检测结果出现。
+						if (Design::Notice("##ppt-setup-notice", IA(ppt.TipTitle).c_str(), IA(ppt.Tip).c_str(),
+							ImFluentInfoSeverity_Informational, IA(ppt.Solve).c_str()))
+							ShellExecuteW(nullptr, nullptr, L"https://www.inkeys.top/tutorial/ppt-com",
+								nullptr, nullptr, SW_SHOW);
+						if (Design::ConditionalBlock block{"##ppt-version-visibility", pptComVersion.substr(0, 7) == L"Error: "}; block)
+						{
+							const string error = IA(ppt.Error) + utf16ToUtf8(pptComVersion);
+							Design::Notice("##ppt-version-error", IA(ppt.VersionError).c_str(),
+								block.RetainText("description", error.c_str()), ImFluentInfoSeverity_Warning);
+						}
+						if (Design::ConditionalBlock block{"##ppt-admin-visibility", pptRunAsAdminDetected.load()}; block)
+						{
+							if (Design::Notice("##ppt-admin-notice", IA(ppt.WarnTitle).c_str(), IA(ppt.Warn).c_str(),
+								ImFluentInfoSeverity_Warning, IA(ppt.Solve).c_str()))
+								ShellExecuteW(nullptr, nullptr, L"https://www.inkeys.top/tutorial/ppt-admin",
+									nullptr, nullptr, SW_SHOW);
+						}
+						Design::SectionHeader(IA(ppt.UseSection).c_str());
+						// 总开关只在启动时读取：关闭后不再加载 PptCOM，也就不会识别放映。
+						bool pptEnable = Inkeys::config.PlugIn.PPTHelper.Enable;
+						renderToggleCard("##ppt-enable", IA(ppt.EnableTitle).c_str(),
+							IA(ppt.EnableDescription).c_str(), "\ue71b", pptEnable, [&](bool value)
+							{
+								Inkeys::config.PlugIn.PPTHelper.Enable = value;
+								QueueConfigWrite();
+							}, IA(I18nKey.SettingsUI.Design.NextStartupRequired).c_str());
 						break;
 					}
 
@@ -5083,285 +5334,6 @@ SettingSessionCoroutine RunSettingSession()
 						auto* page = ImGui::GetCurrentWindow();
 						page->DC.CursorMaxPos.x = (std::min)(page->DC.CursorMaxPos.x, page->WorkRect.Max.x);
 						page->DC.CursorMaxPos.y = (std::min)(page->DC.CursorMaxPos.y, componentPageBottom);
-					}
-					break;
-				}
-				// 联动
-				case settingTabEnum::tabLinkage:
-				{
-					const auto renderLinkageHeader = [&](const char* title, const char* subtitle)
-						{
-							if (Design::IconButton("##linkage-back", "\ue72b"))
-								settingLinkageTab = 0;
-							Design::PageHeader(title, subtitle);
-							Design::PageContentStart();
-						};
-					const auto renderToggleCard = [&](const char* id, const char* title,
-						const char* description, const char* glyph, bool& value, auto&& changed, const char* note = nullptr)
-						{
-							if (Design::ToggleRow(id, title, description, glyph, value, note))
-								changed(value);
-						};
-
-					switch (settingLinkageTab)
-					{
-					case 0:
-					{
-						Design::PageHeader(IA(I18nKey.SettingsUI.Linkage.N).c_str());
-						Design::PageContentStart();
-						// 沿用插件概览卡片与 PluginFlag 纹理；版本号只在详情页显示。
-						if (Design::NavigationRow("ppt-linkage", IA(I18nKey.SettingsUI.Linkage.PPT).c_str(),
-							IA(I18nKey.SettingsUI.PlugIn.PPTHelper.E).c_str(), nullptr,
-							(ImTextureID)(intptr_t)TextureSettingSign[5], IM_COL32_WHITE,
-							IA(I18nKey.SettingsUI.PlugIn.PPTHelper.SupportNote).c_str()))
-							settingLinkageTab = 1;
-						break;
-					}
-
-					case 1:
-					{
-						string pptVersion = utf16ToUtf8(pptComVersion);
-						const string pptVersionText = pptComVersion.substr(0, 7) == L"Error: "
-							? IA(I18nKey.SettingsUI.PlugIn.PPTHelper.VersionError)
-							: vformat(IA(I18nKey.SettingsUI.Linkage.CoreVersion), make_format_args(pptVersion));
-						renderLinkageHeader(IA(I18nKey.SettingsUI.Linkage.PPT).c_str(),
-							pptVersionText.c_str());
-						if (Design::ConditionalBlock block{"##ppt-version-visibility", pptComVersion.substr(0, 7) == L"Error: "}; block)
-						{
-							const string error = IA(I18nKey.SettingsUI.PlugIn.PPTHelper.Error)
-								+ utf16ToUtf8(pptComVersion);
-							Design::Notice("##ppt-version-error",
-								IA(I18nKey.SettingsUI.PlugIn.PPTHelper.VersionError).c_str(),
-								block.RetainText("description", error.c_str()),
-								ImFluentInfoSeverity_Warning);
-						}
-						if (Design::Notice("##ppt-setup-notice",
-							IA(I18nKey.SettingsUI.Linkage.PPT).c_str(),
-							IA(I18nKey.SettingsUI.PlugIn.PPTHelper.Tip).c_str(),
-							ImFluentInfoSeverity_Informational,
-							IA(I18nKey.SettingsUI.PlugIn.PPTHelper.Solve).c_str()))
-							ShellExecuteW(nullptr, nullptr, L"https://www.inkeys.top/tutorial/ppt-com",
-								nullptr, nullptr, SW_SHOW);
-						if (Design::ConditionalBlock block{"##ppt-admin-visibility", pptRunAsAdminDetected.load()}; block)
-						{
-							if (Design::Notice("##ppt-admin-notice",
-								IA(I18nKey.SettingsUI.Linkage.PPT).c_str(),
-								IA(I18nKey.SettingsUI.PlugIn.PPTHelper.Warn).c_str(),
-								ImFluentInfoSeverity_Warning,
-								IA(I18nKey.SettingsUI.PlugIn.PPTHelper.Solve).c_str()))
-								ShellExecuteW(nullptr, nullptr, L"https://www.inkeys.top/tutorial/ppt-admin",
-									nullptr, nullptr, SW_SHOW);
-						}
-
-						Design::SectionHeader(
-							IA(I18nKey.SettingsUI.PlugIn.PPTHelper.BasicLogic.N).c_str());
-						// 加载页已停用，仅保留说明，不向用户提供失效的开关。
-						Design::SettingRow("##ppt-loading-screen",
-							IA(I18nKey.SettingsUI.PlugIn.PPTHelper.BasicLogic.LoadPage).c_str(),
-							IA(I18nKey.SettingsUI.PlugIn.PPTHelper.BasicLogic.LoadPageE).c_str(),
-							"\ue895", 0.0F, 0.0F, [](const auto&) {});
-
-						Design::SectionHeader(
-							IA(I18nKey.SettingsUI.PlugIn.PPTHelper.WidgetDisplay.N).c_str());
-						bool pptShowBottomBoth = Inkeys::config.PlugIn.PPTHelper.ShowBottomBoth;
-						bool pptShowMiddleBoth = Inkeys::config.PlugIn.PPTHelper.ShowMiddleBoth;
-						renderToggleCard("##ppt-bottom-pair",
-							IA(I18nKey.SettingsUI.PlugIn.PPTHelper.WidgetDisplay.BottomBoth).c_str(),
-							nullptr, "\ue90e", pptShowBottomBoth, [&](bool value)
-							{
-								Inkeys::config.PlugIn.PPTHelper.ShowBottomBoth = value;
-								QueuePptComWriteSetting();
-								Inkeys::UI::Ppt::NotifyConfigurationChanged(
-									Inkeys::UI::Ppt::ConfigGroup::BottomPair);
-							});
-						renderToggleCard("##ppt-middle-pair",
-							IA(I18nKey.SettingsUI.PlugIn.PPTHelper.WidgetDisplay.MiddleBoth).c_str(),
-							nullptr, "\ue90c", pptShowMiddleBoth, [&](bool value)
-							{
-								Inkeys::config.PlugIn.PPTHelper.ShowMiddleBoth = value;
-								QueuePptComWriteSetting();
-								Inkeys::UI::Ppt::NotifyConfigurationChanged(
-									Inkeys::UI::Ppt::ConfigGroup::MiddlePair);
-							});
-						const int idleFadeOptions[]{ 0, 5, 10, 15, 30 };
-						const int idleFadeSeconds = Inkeys::config.PlugIn.PPTHelper.IdleFadeSeconds.load();
-						int idleFadeIndex = 2;
-						for (int option = 0; option < 5; ++option)
-							if (idleFadeOptions[option] == idleFadeSeconds) idleFadeIndex = option;
-						std::vector<std::string> idleFadeItems{
-							IA(I18nKey.SettingsUI.PlugIn.PPTHelper.WidgetDisplay.IdleFadeOff) };
-						for (int option = 1; option < 5; ++option)
-							idleFadeItems.push_back(vformat(
-								IA(I18nKey.SettingsUI.PlugIn.PPTHelper.WidgetDisplay.IdleFadeSeconds),
-								make_format_args(idleFadeOptions[option])));
-						Design::PptIdleFadeDraft idleFadeDraft{
-							Inkeys::config.PlugIn.PPTHelper.IdleFadeBottomPair.load(),
-							Inkeys::config.PlugIn.PPTHelper.IdleFadeMiddlePair.load(),
-							Inkeys::config.PlugIn.PPTHelper.IdleFadeMainBar.load(), idleFadeIndex };
-						const auto idleFadeEvents = Design::RenderPptIdleFadeRow(idleFadeDraft, idleFadeItems);
-						if (idleFadeEvents.timeout || idleFadeEvents.bottomPair || idleFadeEvents.middlePair || idleFadeEvents.mainBar)
-						{
-							// 时长与范围共用一张卡片，只写本帧改变的字段并合并一次保存/通知。
-							if (idleFadeEvents.timeout) Inkeys::config.PlugIn.PPTHelper.IdleFadeSeconds = idleFadeOptions[idleFadeDraft.timeoutIndex];
-							if (idleFadeEvents.bottomPair) Inkeys::config.PlugIn.PPTHelper.IdleFadeBottomPair = idleFadeDraft.bottomPair;
-							if (idleFadeEvents.middlePair) Inkeys::config.PlugIn.PPTHelper.IdleFadeMiddlePair = idleFadeDraft.middlePair;
-							if (idleFadeEvents.mainBar) Inkeys::config.PlugIn.PPTHelper.IdleFadeMainBar = idleFadeDraft.mainBar;
-							QueueConfigWrite();
-							Inkeys::UI::Ppt::NotifyConfigurationChanged(Inkeys::UI::Ppt::ConfigGroup::IdleFade);
-						}
-
-						Design::SectionHeader(
-							IA(I18nKey.SettingsUI.PlugIn.PPTHelper.WidgetPosition.N).c_str());
-						{
-							if (Design::ButtonRow("##ppt-reset-position",
-								IA(I18nKey.SettingsUI.PlugIn.PPTHelper.WidgetPosition.Reset).c_str(),
-								nullptr, "\ue777",
-								IA(I18nKey.SettingsUI.PlugIn.PPTHelper.Reset).c_str()))
-							{
-								Inkeys::UI::Ppt::ResetPositions();
-								QueuePptComWriteSetting();
-							}
-						}
-						bool pptMemoryWidgetPosition = Inkeys::config.PlugIn.PPTHelper.MemoryWidgetPosition;
-						renderToggleCard("##ppt-remember-position",
-							IA(I18nKey.SettingsUI.PlugIn.PPTHelper.WidgetPosition.Remember).c_str(),
-							nullptr, "\ue8f1", pptMemoryWidgetPosition, [&](bool value)
-							{
-								Inkeys::config.PlugIn.PPTHelper.MemoryWidgetPosition = value;
-								QueuePptComWriteSetting();
-							});
-
-						Design::SectionHeader(
-							IA(I18nKey.SettingsUI.PlugIn.PPTHelper.WidgetScale.N).c_str());
-						bool anyScaleActive = false;
-						bool bottomSyncEnabled = false;
-						bool middleSyncEnabled = false;
-						bool bottomEdited = false;
-						bool middleEdited = false;
-						const auto renderScaleCard = [&](const char* id, const char* title,
-							float& value, bool& unified, bool& syncEnabled, bool& edited)
-							{
-								const string resetLabel = IA(I18nKey.SettingsUI.PlugIn.PPTHelper.Reset);
-								const string syncLabel = IA(I18nKey.SettingsUI.PlugIn.PPTHelper.Sync);
-								const string indicator = vformat(
-									IA(I18nKey.SettingsUI.PlugIn.PPTHelper.WidgetScale.Ind),
-									make_format_args(value));
-								const float resetWidth = Design::ButtonWidth(resetLabel.c_str());
-								const float syncWidth = Design::ButtonWidth(syncLabel.c_str());
-								const float requestedWidth = max(240.0F, resetWidth + syncWidth + 8.0F);
-								const auto measure = Design::MeasureRow(ImGui::GetContentRegionAvail().x / Design::Pixels(1.0F),
-									requestedWidth, 72.0F);
-								const bool wrapButtons = resetWidth + syncWidth + 8.0F > measure.actionWidth;
-								Design::SettingRow(id, title, indicator.c_str(), "\ue9a6", requestedWidth,
-									wrapButtons ? 112.0F : 72.0F, [&](const Inkeys::UI::Setting::LayoutRect& bounds)
-									{
-										// 活动状态在slider提交后立刻捕获，后续按钮不能覆盖松手保存判定。
-										ImGui::SetNextItemWidth(bounds.Width());
-										edited = Design::Slider("##scale", &value, 0.5F, 3.0F, "%.2f");
-										value = round(value * 100.0F) / 100.0F;
-										anyScaleActive = anyScaleActive || ImGui::IsItemActive();
-										const float actualResetWidth = min(bounds.Width(), Design::Pixels(resetWidth));
-										const float actualSyncWidth = min(bounds.Width(), Design::Pixels(syncWidth));
-										const float resetX = wrapButtons ? bounds.right - actualResetWidth
-											: bounds.right - actualResetWidth - Design::Pixels(8.0F) - actualSyncWidth;
-										ImGui::SetCursorScreenPos({ resetX, bounds.top + Design::Pixels(40.0F) });
-										if (Design::Button((resetLabel + "###reset").c_str(), { actualResetWidth, Design::Pixels(32.0F) }))
-										{
-											value = 1.0F;
-											edited = true;
-										}
-										ImGui::SetCursorScreenPos({ bounds.right - actualSyncWidth,
-											bounds.top + Design::Pixels(wrapButtons ? 80.0F : 40.0F) });
-										const bool previousUnified = unified;
-										Design::ToggleButton((syncLabel + "###sync").c_str(), &unified,
-											{ actualSyncWidth, Design::Pixels(32.0F) });
-										syncEnabled = !previousUnified && unified;
-									});
-							};
-						renderScaleCard("##ppt-bottom-scale",
-							IA(I18nKey.SettingsUI.PlugIn.PPTHelper.WidgetScale.Page.BottomSideBoth).c_str(),
-							BottomSideBothWidgetScale, BottomSideBothWidgetScaleUnifie,
-							bottomSyncEnabled, bottomEdited);
-						renderScaleCard("##ppt-middle-scale",
-							IA(I18nKey.SettingsUI.PlugIn.PPTHelper.WidgetScale.Page.MiddleSideBoth).c_str(),
-							MiddleSideBothWidgetScale, MiddleSideBothWidgetScaleUnifie,
-							middleSyncEnabled, middleEdited);
-
-						const auto linkedScale = Inkeys::UI::Setting::ResolveLinkedPptScaleDraft(
-							{ BottomSideBothWidgetScale, MiddleSideBothWidgetScale,
-								BottomSideBothWidgetScaleUnifie, MiddleSideBothWidgetScaleUnifie },
-							bottomEdited, middleEdited, bottomSyncEnabled, middleSyncEnabled);
-						BottomSideBothWidgetScale = linkedScale.bottom;
-						MiddleSideBothWidgetScale = linkedScale.middle;
-						// 发布版拖动/重置/同步立即应用；写盘只在所有滑块松手后进入 FIFO。
-						auto& pptScaleConfig = Inkeys::config.PlugIn.PPTHelper;
-						if (static_cast<float>(pptScaleConfig.BottomSideBothWidgetScale.load()) != BottomSideBothWidgetScale)
-						{
-							pptScaleConfig.BottomSideBothWidgetScale = BottomSideBothWidgetScale;
-							Inkeys::UI::Ppt::NotifyConfigurationChanged(Inkeys::UI::Ppt::ConfigGroup::BottomPair);
-						}
-						if (static_cast<float>(pptScaleConfig.MiddleSideBothWidgetScale.load()) != MiddleSideBothWidgetScale)
-						{
-							pptScaleConfig.MiddleSideBothWidgetScale = MiddleSideBothWidgetScale;
-							Inkeys::UI::Ppt::NotifyConfigurationChanged(Inkeys::UI::Ppt::ConfigGroup::MiddlePair);
-						}
-						if (!anyScaleActive)
-						{
-							if (BottomSideBothWidgetScaleRecord != BottomSideBothWidgetScale)
-							{
-								pptScaleConfig.BottomSideBothWidgetScale = BottomSideBothWidgetScale;
-								BottomSideBothWidgetScaleRecord = BottomSideBothWidgetScale;
-								QueuePptComWriteSetting();
-								Inkeys::UI::Ppt::NotifyConfigurationChanged(Inkeys::UI::Ppt::ConfigGroup::BottomPair);
-							}
-							if (MiddleSideBothWidgetScaleRecord != MiddleSideBothWidgetScale)
-							{
-								pptScaleConfig.MiddleSideBothWidgetScale = MiddleSideBothWidgetScale;
-								MiddleSideBothWidgetScaleRecord = MiddleSideBothWidgetScale;
-								QueuePptComWriteSetting();
-								Inkeys::UI::Ppt::NotifyConfigurationChanged(Inkeys::UI::Ppt::ConfigGroup::MiddlePair);
-							}
-						}
-
-						Design::SectionHeader(
-							IA(I18nKey.SettingsUI.PlugIn.PPTHelper.Tentative.N).c_str());
-						bool autoTakeOver = Inkeys::config.PlugIn.PPTHelper.AutoTakeOver;
-						renderToggleCard("##ppt-auto-takeover",
-							IA(I18nKey.SettingsUI.PlugIn.PPTHelper.Tentative.AutoTakeOver).c_str(),
-							IA(I18nKey.SettingsUI.PlugIn.PPTHelper.Tentative.AutoTakeOverE).c_str(),
-							"\ue8f9", autoTakeOver, [&](bool value)
-							{
-								Inkeys::config.PlugIn.PPTHelper.AutoTakeOver = value;
-								QueueConfigWrite();
-							});
-						bool autoTakeOverOnce = Inkeys::config.PlugIn.PPTHelper.AutoTakeOverOnce;
-						renderToggleCard("##ppt-auto-takeover-once",
-							IA(I18nKey.SettingsUI.PlugIn.PPTHelper.Tentative.AutoTakeOverOnce).c_str(),
-							IA(I18nKey.SettingsUI.PlugIn.PPTHelper.Tentative.AutoTakeOverOnceE).c_str(),
-							"\ue8ed", autoTakeOverOnce, [&](bool value)
-							{
-								Inkeys::config.PlugIn.PPTHelper.AutoTakeOverOnce = value;
-								QueueConfigWrite();
-							});
-						bool autoTakeOverExpand = Inkeys::config.PlugIn.PPTHelper.AutoTakeOverExpand;
-						renderToggleCard("##ppt-auto-takeover-expand",
-							IA(I18nKey.SettingsUI.PlugIn.PPTHelper.Tentative.AutoTakeOverExpand).c_str(),
-							nullptr, "\ue976", autoTakeOverExpand, [&](bool value)
-							{
-								Inkeys::config.PlugIn.PPTHelper.AutoTakeOverExpand = value;
-								QueueConfigWrite();
-							});
-						bool enableLongPress =
-							Inkeys::config.PlugIn.PPTHelper.Tentative.EnablePageButtonLongPress;
-						renderToggleCard("##ppt-long-press",
-							IA(I18nKey.SettingsUI.PlugIn.PPTHelper.Tentative.EnablePageButtonLongPress).c_str(),
-							nullptr, "\ue815", enableLongPress, [&](bool value)
-							{
-								Inkeys::config.PlugIn.PPTHelper.Tentative.EnablePageButtonLongPress = value;
-								QueueConfigWrite();
-							});
-						break;
-					}
 					}
 					break;
 				}
@@ -6032,7 +6004,7 @@ SettingSessionCoroutine RunSettingSession()
 				if (holdingPage)
 				{
 					settingTab = requestedTab; destination = requestedDestination;
-					settingPlugInTab = requestedPlugin; settingLinkageTab = requestedLinkage; drawingSubpage = requestedDrawing;
+					settingPlugInTab = requestedPlugin; drawingSubpage = requestedDrawing;
 				}
 				Inkeys::UI::Setting::Design::BindTextFonts(ImFontDesignMain, ImFontDesignStrong);
 				ImFluent::PushFont(ImFluentTextStyle_Body);
@@ -6052,7 +6024,6 @@ SettingSessionCoroutine RunSettingSession()
 				{
 					navigateTo(navigationAction.destination);
 					if (settingTab == settingTabEnum::tab4) settingPlugInTab = settingPlugInTabEnum::tabPlug1;
-					if (settingTab == settingTabEnum::tabLinkage) settingLinkageTab = 0;
 					if (settingTab == settingTabEnum::tab3)
 						Design::NavigateDrawingSubpage(navigationState, drawingSubpage, Design::DrawingSubpage::Overview);
 				}

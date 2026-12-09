@@ -356,7 +356,8 @@
       "GeneralAppearance": "Appearance and animations",
       "NavWindowDisplay": "Windows and displays",
       "WindowLayout": "Window",
-      "WindowScene": "Scenes",
+      "WindowDesktopScene": "Desktop",
+      "WindowPresentationScene": "Presentation",
       "WindowBehavior": "Behavior",
       "WindowDisplay": "Displays",
       "NavKeysShortcuts": "Keys and shortcuts",
@@ -1064,8 +1065,7 @@
     },
     "Position":
     {
-      "DesktopSection": "Desktop",
-      "PptSection": "Presentation",
+      "PptSection": "Main toolbar",
       "StartupE": "Sets where the toolbar appears on the next launch. The centered top bar is only an initial position and does not snap.",
       "TypeBottomBar": "Centered bottom bar",
       "TypeTopBar": "Centered top bar",
@@ -1244,12 +1244,6 @@
         "ClearConfirm": "Confirm clear"
       }
     },
-    "Linkage":
-    {
-      "N": "Linkage",
-      "PPT": "PPT Linkage",
-      "CoreVersion": "Core version {}"
-    },
     "Experimental":
     {
       "N": "Labs",
@@ -1319,14 +1313,20 @@
       "PPTHelper":
       {
         "N": "PPT Presentation Helper 3 Lite",
-        "E": "Provides presentation and brush control buttons during a slideshow. Each page has its own independent canvas, allowing ink annotations to remain fixed on the page. Does not affect original functionalities or external devices.",
+        "E": "Provides integration and interaction for PowerPoint and WPS slideshows in progress. Works even when the COM environment is damaged, with no add-in to install in PowerPoint or WPS.",
         "VersionError": "Unknown version (Plugin error)",
         "Solve": "Solution",
         "Sync": "Sync adjustments",
         "Reset": "Reset",
-        "Tip": "To use the plugin, run Inkeys and PowerPoint/WPS with the same privilege level so the slideshow process can be detected. If problems persist, see the solution.",
+        "TipTitle": "Permissions",
+        "Tip": "Inkeys and PowerPoint/WPS must run with the same privilege level to work together. If one runs as administrator and the other does not, the slideshow cannot be detected. If problems persist, see the solution.",
+        "WarnTitle": "Permission warning",
         "Warn": "Detected that your PowerPoint/WPS is set to 'Always run as administrator'. This means our application must also run with administrator privileges to detect the slideshow process and enable PPT integration. If you prefer not to run your presentation software as an administrator, please refer to the solution.",
         "Error": "The plugin could not load. .NET Framework 4.x may be missing, or the COM environment may be unavailable.\nDetails: ",
+        "UseSection": "Using the plugin",
+        "EnableTitle": "Enable plugin",
+        "EnableDescription": "When off, PowerPoint and WPS slideshows are no longer detected.",
+        "Details": "Learn more",
         "BasicLogic":
         {
           "N": "Basic Logic",

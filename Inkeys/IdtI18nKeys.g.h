@@ -359,7 +359,8 @@ inline constexpr struct I18nKeyRoot
             const char* GeneralAppearance = "SettingsUI/Design/GeneralAppearance";
             const char* NavWindowDisplay = "SettingsUI/Design/NavWindowDisplay";
             const char* WindowLayout = "SettingsUI/Design/WindowLayout";
-            const char* WindowScene = "SettingsUI/Design/WindowScene";
+            const char* WindowDesktopScene = "SettingsUI/Design/WindowDesktopScene";
+            const char* WindowPresentationScene = "SettingsUI/Design/WindowPresentationScene";
             const char* WindowBehavior = "SettingsUI/Design/WindowBehavior";
             const char* WindowDisplay = "SettingsUI/Design/WindowDisplay";
             const char* NavKeysShortcuts = "SettingsUI/Design/NavKeysShortcuts";
@@ -1067,7 +1068,6 @@ inline constexpr struct I18nKeyRoot
         } Draw{};
         struct Node__SettingsUI__Position
         {
-            const char* DesktopSection = "SettingsUI/Position/DesktopSection";
             const char* PptSection = "SettingsUI/Position/PptSection";
             const char* StartupE = "SettingsUI/Position/StartupE";
             const char* TypeBottomBar = "SettingsUI/Position/TypeBottomBar";
@@ -1247,12 +1247,6 @@ inline constexpr struct I18nKeyRoot
                 const char* ClearConfirm = "SettingsUI/Performance/Dashboard/ClearConfirm";
             } Dashboard{};
         } Performance{};
-        struct Node__SettingsUI__Linkage
-        {
-            const char* N = "SettingsUI/Linkage/N";
-            const char* PPT = "SettingsUI/Linkage/PPT";
-            const char* CoreVersion = "SettingsUI/Linkage/CoreVersion";
-        } Linkage{};
         struct Node__SettingsUI__Experimental
         {
             const char* N = "SettingsUI/Experimental/N";
@@ -1327,9 +1321,15 @@ inline constexpr struct I18nKeyRoot
                 const char* Solve = "SettingsUI/PlugIn/PPTHelper/Solve";
                 const char* Sync = "SettingsUI/PlugIn/PPTHelper/Sync";
                 const char* Reset = "SettingsUI/PlugIn/PPTHelper/Reset";
+                const char* TipTitle = "SettingsUI/PlugIn/PPTHelper/TipTitle";
                 const char* Tip = "SettingsUI/PlugIn/PPTHelper/Tip";
+                const char* WarnTitle = "SettingsUI/PlugIn/PPTHelper/WarnTitle";
                 const char* Warn = "SettingsUI/PlugIn/PPTHelper/Warn";
                 const char* Error = "SettingsUI/PlugIn/PPTHelper/Error";
+                const char* UseSection = "SettingsUI/PlugIn/PPTHelper/UseSection";
+                const char* EnableTitle = "SettingsUI/PlugIn/PPTHelper/EnableTitle";
+                const char* EnableDescription = "SettingsUI/PlugIn/PPTHelper/EnableDescription";
+                const char* Details = "SettingsUI/PlugIn/PPTHelper/Details";
                 struct Node__SettingsUI__PlugIn__PPTHelper__BasicLogic
                 {
                     const char* N = "SettingsUI/PlugIn/PPTHelper/BasicLogic/N";

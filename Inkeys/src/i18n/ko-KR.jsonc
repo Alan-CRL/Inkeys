@@ -356,7 +356,8 @@
       "GeneralAppearance": "모양 및 애니메이션",
       "NavWindowDisplay": "창 및 디스플레이",
       "WindowLayout": "창",
-      "WindowScene": "장면",
+      "WindowDesktopScene": "바탕 화면",
+      "WindowPresentationScene": "프레젠테이션",
       "WindowBehavior": "동작",
       "WindowDisplay": "디스플레이",
       "NavKeysShortcuts": "키 및 단축키",
@@ -1064,8 +1065,7 @@
     },
     "Position":
     {
-      "DesktopSection": "바탕 화면",
-      "PptSection": "프레젠테이션",
+      "PptSection": "기본 도구 모음",
       "StartupE": "다음 실행 시 도구 모음이 나타나는 위치를 정합니다. 가운데 상단 바는 초기 위치일 뿐이며 달라붙지 않습니다.",
       "TypeBottomBar": "가운데 하단 바",
       "TypeTopBar": "가운데 상단 바",
@@ -1244,12 +1244,6 @@
         "ClearConfirm": "지우기 확인"
       }
     },
-    "Linkage":
-    {
-      "N": "연동",
-      "PPT": "PPT 연동",
-      "CoreVersion": "코어 버전 {}"
-    },
     "Experimental":
     {
       "N": "실험실",
@@ -1319,14 +1313,20 @@
       "PPTHelper":
       {
         "N": "PPT 발표 도우미 3 Lite",
-        "E": "슬라이드 쇼 중 발표 및 펜 제어 단추를 표시합니다. 페이지마다 독립된 캔버스를 사용하여 필기를 해당 페이지에 고정합니다. 기존 기능과 외부 장치 사용에는 영향을 주지 않습니다.",
+        "E": "진행 중인 PowerPoint 및 WPS 슬라이드 쇼에 연동과 상호 작용을 제공합니다. COM 환경이 손상된 경우에도 사용할 수 있으며 PowerPoint나 WPS에 추가 기능을 설치할 필요가 없습니다.",
         "VersionError": "버전 알 수 없음(플러그인 오류)",
         "Solve": "해결 방법",
         "Sync": "동기화 조정",
         "Reset": "초기화",
-        "Tip": "슬라이드 쇼를 올바르게 감지하려면 Inkeys와 PowerPoint/WPS의 실행 권한을 같게 맞추세요. 문제가 계속되면 해결 방법을 참고하세요.",
+        "TipTitle": "권한 안내",
+        "Tip": "연동하려면 Inkeys와 PowerPoint/WPS가 같은 권한으로 실행되어야 합니다. 한쪽만 관리자 권한으로 실행되면 슬라이드 쇼를 감지할 수 없습니다. 문제가 계속되면 해결 방법을 참조하세요.",
+        "WarnTitle": "권한 경고",
         "Warn": "PowerPoint/WPS가 항상 관리자 권한으로 실행되도록 설정되어 있습니다. 발표 프로세스를 감지하고 PPT 연동을 사용하려면 Inkeys도 관리자 권한으로 실행해야 합니다. 발표 소프트웨어를 항상 관리자 권한으로 실행하지 않으려면 해결 방법을 참고하세요.",
         "Error": "플러그인을 불러오지 못했습니다. .NET Framework 4.x가 설치되지 않았거나 시스템 COM 환경에 문제가 있을 수 있습니다.\n세부 정보: ",
+        "UseSection": "플러그인 사용",
+        "EnableTitle": "플러그인 사용 설정",
+        "EnableDescription": "끄면 PowerPoint 및 WPS 슬라이드 쇼를 더 이상 감지하지 않습니다.",
+        "Details": "자세히 보기",
         "BasicLogic":
         {
           "N": "기본 동작",

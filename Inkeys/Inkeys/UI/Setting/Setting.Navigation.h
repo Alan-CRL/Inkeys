@@ -25,7 +25,7 @@ namespace Inkeys::UI::Setting::Design
 		Basic, StatusIndicator, DesktopShortcuts,				// 通用
 		AppearanceStyle, AppearanceTheme, AppearanceAnimation,	// 外观
 		DrawEffects, DrawInteraction, DrawSave,					// 绘制
-		WindowScene, WindowBehavior, WindowDisplay,				// 窗口与显示器
+		WindowBehavior, WindowDesktopScene, WindowPresentationScene, WindowDisplay,	// 窗口与显示器
 		LogsLog, LogsConfiguration,								// 日志与配置
 	};
 
@@ -61,8 +61,9 @@ namespace Inkeys::UI::Setting::Design
 		NavigationChild{ Section::DrawSave, I18nKey.SettingsUI.Design.DrawSave, "\ue74e" },
 	};
 	inline constexpr std::array WindowChildren{
-		NavigationChild{ Section::WindowScene, I18nKey.SettingsUI.Design.WindowScene, "\ue7b3" },
 		NavigationChild{ Section::WindowBehavior, I18nKey.SettingsUI.Design.WindowBehavior, "\uf259" },
+		NavigationChild{ Section::WindowDesktopScene, I18nKey.SettingsUI.Design.WindowDesktopScene, "\ue7c4" },
+		NavigationChild{ Section::WindowPresentationScene, I18nKey.SettingsUI.Design.WindowPresentationScene, "\ue786" },
 		NavigationChild{ Section::WindowDisplay, I18nKey.SettingsUI.Design.WindowDisplay, "\ue7f8" },
 	};
 	inline constexpr std::array LogsConfigChildren{
@@ -81,7 +82,6 @@ namespace Inkeys::UI::Setting::Design
 		NavigationEntry{ PageId::Keys, I18nKey.SettingsUI.Design.NavKeysShortcuts, "\ue765", {} },
 		NavigationEntry{ PageId::LogsConfig, I18nKey.SettingsUI.Design.NavLogsConfig, "\ue81c", LogsConfigChildren },
 		NavigationEntry{ PageId::Performance, I18nKey.SettingsUI.Performance.N, "\uec4a", {} },
-		NavigationEntry{ PageId::Linkage, I18nKey.SettingsUI.Linkage.N, "\ue71b", {} },
 		NavigationEntry{ PageId::Components, I18nKey.SettingsUI.Component.N, "\ue70b", {} },
 		NavigationEntry{ PageId::Plugins, I18nKey.SettingsUI.PlugIn.N, "\ue74c", {} },
 		NavigationEntry{ PageId::Experimental, I18nKey.SettingsUI.Design.Experimental, "\ue9d9", {} },
@@ -173,6 +173,9 @@ namespace Inkeys::UI::Setting::Design
 		// 存储页已隐藏，画布缓存并入绘制·保存。
 		else if (destination.page == PageId::Storage)
 			destination = { PageId::Draw, Section::DrawSave };
+		// 联动页已撤销，PPT 放映设置并入窗口与显示器·放映场景。
+		else if (destination.page == PageId::Linkage)
+			destination = { PageId::Window, Section::WindowPresentationScene };
 		if (NavigationChildIndex(destination.page, destination.section) < 0)
 			destination.section = DefaultSection(destination.page);
 		return destination;

@@ -356,7 +356,8 @@
       "GeneralAppearance": "Aspect și animații",
       "NavWindowDisplay": "Ferestre și ecrane",
       "WindowLayout": "Fereastră",
-      "WindowScene": "Scenarii",
+      "WindowDesktopScene": "Desktop",
+      "WindowPresentationScene": "Prezentare",
       "WindowBehavior": "Comportament",
       "WindowDisplay": "Ecrane",
       "NavKeysShortcuts": "Taste și comenzi rapide",
@@ -1064,8 +1065,7 @@
     },
     "Position":
     {
-      "DesktopSection": "Desktop",
-      "PptSection": "Prezentare",
+      "PptSection": "Bara principală",
       "StartupE": "Stabilește unde apare bara la următoarea pornire. Bara de sus centrată este doar o poziție inițială și nu se lipește.",
       "TypeBottomBar": "Bară de jos centrată",
       "TypeTopBar": "Bară de sus centrată",
@@ -1244,12 +1244,6 @@
         "ClearConfirm": "Confirmă"
       }
     },
-    "Linkage":
-    {
-      "N": "Integrare",
-      "PPT": "Integrare PPT",
-      "CoreVersion": "Versiune nucleu {}"
-    },
     "Experimental":
     {
       "N": "Laborator",
@@ -1319,14 +1313,20 @@
       "PPTHelper":
       {
         "N": "Asistent de prezentări PPT 3 Lite",
-        "E": "Oferă comenzi pentru prezentare și creion în timpul expunerii. Fiecare diapozitiv are o pânză proprie, astfel încât adnotările rămân pe pagina lor. Nu afectează funcțiile existente sau dispozitivele externe.",
+        "E": "Oferă legătură și interacțiune pentru prezentările PowerPoint și WPS în desfășurare. Funcționează chiar și cu mediul COM deteriorat, fără a instala programe de completare în PowerPoint sau WPS.",
         "VersionError": "Versiune necunoscută (eroare extensie)",
         "Solve": "Soluție",
         "Sync": "Sincronizare ajustări",
         "Reset": "Resetare",
-        "Tip": "Pentru detectarea procesului de prezentare, rulați Inkeys și PowerPoint/WPS cu același nivel de privilegii. Dacă apar probleme, consultați soluția.",
+        "TipTitle": "Permisiuni",
+        "Tip": "Inkeys și PowerPoint/WPS trebuie să ruleze cu același nivel de privilegii pentru a funcționa împreună. Dacă unul rulează ca administrator și celălalt nu, prezentarea nu poate fi detectată. Dacă apar probleme, consultați soluția.",
+        "WarnTitle": "Avertisment privind permisiunile",
         "Warn": "PowerPoint/WPS este configurat să ruleze întotdeauna ca administrator. Pentru a detecta procesul de prezentare și a activa integrarea PPT, Inkeys trebuie să ruleze tot ca administrator. Dacă nu doriți acest comportament pentru programul de prezentări, consultați soluția.",
         "Error": "Extensia nu s-a putut încărca. Este posibil să lipsească .NET Framework 4.x sau să existe o problemă cu mediul COM.\nDetalii:",
+        "UseSection": "Utilizarea extensiei",
+        "EnableTitle": "Activare extensie",
+        "EnableDescription": "Când este dezactivat, prezentările PowerPoint și WPS nu mai sunt detectate.",
+        "Details": "Detalii",
         "BasicLogic":
         {
           "N": "Logică de bază",

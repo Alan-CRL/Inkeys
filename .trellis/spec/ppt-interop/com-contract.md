@@ -110,7 +110,7 @@ try {
 
 ## `CheckCOM` 的真实作用
 
-`【直接确认】` `PptCOMServer.CheckCOM()` 当前返回常量字符串 `20261024a`。`IdtPlug-in.cpp::CheckPptCom` 会调用并保存返回值，但本轮静态搜索没有找到把它与期望版本比较、拒绝服务或选择兼容分支的代码。
+`【直接确认】` `PptCOMServer.CheckCOM()` 当前返回常量字符串 `20261209a`（改动后须把同次构建的 `PptCOM/bin/Release/PptCOM.dll` 同步到 `Inkeys/PptCOM.dll` 再构建 Inkeys，资源内嵌的才是新版本）。`IdtPlug-in.cpp::CheckPptCom` 会调用并保存返回值，但本轮静态搜索没有找到把它与期望版本比较、拒绝服务或选择兼容分支的代码。
 
 因此：
 
@@ -149,7 +149,7 @@ try {
 1. `IdtMain.cpp::wWinMain` 调用 `CoInitializeEx`，准备/激活 PptCOM manifest context 并 `LoadLibrary` DLL；
 2. `IdtPlug-in.cpp::CheckPptCom` 创建服务，调用 `CheckCOM` 与 `Initialization`，再写入受保护的服务槽；
 3. `GetPptState` 取得快照并运行 `PptComService`；
-4. `PPTLinkageMain` 通过 `Inkeys.UI.Ppt` 租用 `Inkeys.UI.PageControl` 的四个渲染客户端，并启动 `GetPptState`、`PptInfo` 与 PPT 业务队列；
+4. `PPTLinkageMain` 通过 `Inkeys.UI.Ppt` 租用 `Inkeys.UI.PageControl` 的四个渲染客户端，并启动 `GetPptState`、`PptInfo` 与 PPT 业务队列；`config.PlugIn.PPTHelper.Enable`（默认 true，只在启动时读取）为 false 时不启动 `GetPptState`，不加载 PptCOM 服务、不识别放映，插件页版本号为空；
 5. UI3 回调只向业务队列提交请求，业务线程再通过 `NextPptSlides`、`PreviousPptSlides` 等取得服务快照并执行 COM 或模态确认；
 6. 退出路径通过 `offSignal`、服务 reset、COM/activation-context/module 清理收束。
 

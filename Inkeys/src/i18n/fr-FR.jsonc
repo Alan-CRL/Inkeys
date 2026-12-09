@@ -356,7 +356,8 @@
       "GeneralAppearance": "Apparence et animations",
       "NavWindowDisplay": "Fenêtres et écrans",
       "WindowLayout": "Fenêtre",
-      "WindowScene": "Scènes",
+      "WindowDesktopScene": "Bureau",
+      "WindowPresentationScene": "Présentation",
       "WindowBehavior": "Comportement",
       "WindowDisplay": "Écrans",
       "NavKeysShortcuts": "Touches et raccourcis",
@@ -1064,8 +1065,7 @@
     },
     "Position":
     {
-      "DesktopSection": "Bureau",
-      "PptSection": "Présentation",
+      "PptSection": "Barre principale",
       "StartupE": "Définit l’emplacement de la barre au prochain lancement. La barre supérieure centrée n’est qu’une position initiale et ne s’aimante pas.",
       "TypeBottomBar": "Barre inférieure centrée",
       "TypeTopBar": "Barre supérieure centrée",
@@ -1244,12 +1244,6 @@
         "ClearConfirm": "Confirmer"
       }
     },
-    "Linkage":
-    {
-      "N": "Liaison",
-      "PPT": "Liaison PPT",
-      "CoreVersion": "Version du noyau {}"
-    },
     "Experimental":
     {
       "N": "Laboratoire",
@@ -1319,14 +1313,20 @@
       "PPTHelper":
       {
         "N": "Assistant PPT 3 Lite",
-        "E": "Fournir des commandes de présentation et de stylo pendant le diaporama. Chaque page possède son propre canevas pour y maintenir les annotations, sans affecter les fonctions existantes ni les périphériques externes.",
+        "E": "Assure la liaison et l’interaction avec les diaporamas PowerPoint et WPS en cours. Fonctionne même si l’environnement COM est endommagé, sans complément à installer dans PowerPoint ou WPS.",
         "VersionError": "Version inconnue (erreur de l’extension)",
         "Solve": "Solution",
         "Sync": "Synchroniser les réglages",
         "Reset": "Réinitialiser",
-        "Tip": "Pour utiliser l’extension, lancez Inkeys et PowerPoint/WPS avec le même niveau de privilèges afin de détecter le processus du diaporama. Si le problème persiste, consultez la solution.",
+        "TipTitle": "Autorisations",
+        "Tip": "Inkeys et PowerPoint/WPS doivent s’exécuter avec le même niveau de privilèges pour fonctionner ensemble. Si l’un s’exécute en administrateur et pas l’autre, le diaporama ne peut pas être détecté. En cas de problème, consultez la solution.",
+        "WarnTitle": "Avertissement d’autorisations",
         "Warn": "PowerPoint/WPS est configuré pour toujours s’exécuter en tant qu’administrateur. Inkeys doit donc également disposer des droits administrateur pour détecter le diaporama et activer la liaison PPT. Si vous ne souhaitez pas lancer votre logiciel de présentation en tant qu’administrateur, consultez la solution.",
         "Error": "L’extension n’a pas pu être chargée. .NET Framework 4.x peut être absent ou l’environnement COM indisponible.\nDétails : ",
+        "UseSection": "Utilisation de l’extension",
+        "EnableTitle": "Activer l’extension",
+        "EnableDescription": "Une fois désactivé, les diaporamas PowerPoint et WPS ne sont plus détectés.",
+        "Details": "En savoir plus",
         "BasicLogic":
         {
           "N": "Fonctionnement de base",

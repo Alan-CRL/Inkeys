@@ -241,7 +241,7 @@ namespace PptCOM
         }
         public string CheckCOM()
         {
-            string ret = "20261024a";
+            string ret = "20261209a";
             return ret;
         }
 

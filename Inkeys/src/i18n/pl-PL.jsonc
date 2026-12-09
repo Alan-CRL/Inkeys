@@ -356,7 +356,8 @@
       "GeneralAppearance": "Wygląd i animacje",
       "NavWindowDisplay": "Okna i wyświetlacze",
       "WindowLayout": "Okno",
-      "WindowScene": "Scenariusze",
+      "WindowDesktopScene": "Pulpit",
+      "WindowPresentationScene": "Prezentacja",
       "WindowBehavior": "Zachowanie",
       "WindowDisplay": "Wyświetlacze",
       "NavKeysShortcuts": "Klawisze i skróty",
@@ -1064,8 +1065,7 @@
     },
     "Position":
     {
-      "DesktopSection": "Pulpit",
-      "PptSection": "Prezentacja",
+      "PptSection": "Pasek główny",
       "StartupE": "Określa, gdzie pasek pojawi się przy następnym uruchomieniu. Wyśrodkowany pasek górny to tylko położenie początkowe i nie przyciąga się.",
       "TypeBottomBar": "Wyśrodkowany pasek dolny",
       "TypeTopBar": "Wyśrodkowany pasek górny",
@@ -1244,12 +1244,6 @@
         "ClearConfirm": "Potwierdź"
       }
     },
-    "Linkage":
-    {
-      "N": "Integracja",
-      "PPT": "Integracja z PPT",
-      "CoreVersion": "Wersja rdzenia {}"
-    },
     "Experimental":
     {
       "N": "Laboratorium",
@@ -1319,14 +1313,20 @@
       "PPTHelper":
       {
         "N": "Asystent prezentacji PPT 3 Lite",
-        "E": "Udostępnia przyciski sterowania prezentacją i piórem podczas pokazu slajdów. Każda strona ma osobne płótno, dzięki czemu adnotacje pozostają przypisane do strony. Nie wpływa na pierwotne funkcje ani urządzenia zewnętrzne.",
+        "E": "Zapewnia połączenie i interakcję z trwającymi pokazami slajdów PowerPoint i WPS. Działa nawet przy uszkodzonym środowisku COM, bez instalowania dodatków w PowerPoint lub WPS.",
         "VersionError": "Nieznana wersja (błąd wtyczki)",
         "Solve": "Rozwiązanie",
         "Sync": "Synchronizuj ustawienia",
         "Reset": "Resetuj",
-        "Tip": "Uruchamiaj Inkeys i PowerPoint/WPS z tym samym poziomem uprawnień, aby wykryć proces pokazu slajdów. W razie problemów zapoznaj się z rozwiązaniem.",
+        "TipTitle": "Uprawnienia",
+        "Tip": "Aby współpracować, Inkeys i PowerPoint/WPS muszą działać z tym samym poziomem uprawnień. Jeśli jeden program działa jako administrator, a drugi nie, pokaz slajdów nie zostanie wykryty. W razie problemów zobacz rozwiązanie.",
+        "WarnTitle": "Ostrzeżenie o uprawnieniach",
         "Warn": "PowerPoint/WPS ma włączoną opcję „Zawsze uruchamiaj jako administrator”. Inkeys również wymaga wtedy uprawnień administratora, aby wykryć pokaz slajdów i włączyć integrację PPT. Jeśli nie chcesz zawsze uruchamiać programu do prezentacji jako administrator, zapoznaj się z rozwiązaniem.",
         "Error": "Nie udało się załadować wtyczki. Być może brakuje .NET Framework 4.x lub środowisko COM nie działa prawidłowo.\nSzczegóły: ",
+        "UseSection": "Korzystanie z wtyczki",
+        "EnableTitle": "Włącz wtyczkę",
+        "EnableDescription": "Po wyłączeniu pokazy slajdów PowerPoint i WPS nie będą już wykrywane.",
+        "Details": "Szczegóły",
         "BasicLogic":
         {
           "N": "Podstawowe działanie",

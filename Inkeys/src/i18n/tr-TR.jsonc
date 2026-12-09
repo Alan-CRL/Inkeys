@@ -356,7 +356,8 @@
       "GeneralAppearance": "Görünüm ve animasyonlar",
       "NavWindowDisplay": "Pencereler ve ekranlar",
       "WindowLayout": "Pencere",
-      "WindowScene": "Senaryolar",
+      "WindowDesktopScene": "Masaüstü",
+      "WindowPresentationScene": "Sunu",
       "WindowBehavior": "Davranış",
       "WindowDisplay": "Ekranlar",
       "NavKeysShortcuts": "Tuşlar ve kısayollar",
@@ -1064,8 +1065,7 @@
     },
     "Position":
     {
-      "DesktopSection": "Masaüstü",
-      "PptSection": "Sunu",
+      "PptSection": "Ana araç çubuğu",
       "StartupE": "Araç çubuğunun bir sonraki açılışta nerede görüneceğini belirler. Ortalanmış üst çubuk yalnızca başlangıç konumudur ve yapışmaz.",
       "TypeBottomBar": "Ortalanmış alt çubuk",
       "TypeTopBar": "Ortalanmış üst çubuk",
@@ -1244,12 +1244,6 @@
         "ClearConfirm": "Onayla"
       }
     },
-    "Linkage":
-    {
-      "N": "Bağlantı",
-      "PPT": "PPT bağlantısı",
-      "CoreVersion": "Çekirdek sürümü {}"
-    },
     "Experimental":
     {
       "N": "Laboratuvar",
@@ -1319,14 +1313,20 @@
       "PPTHelper":
       {
         "N": "PPT Sunu Yardımcısı 3 Lite",
-        "E": "Slayt gösterisi sırasında sunu ve kalem denetim düğmeleri sunar. Her sayfanın ayrı tuvali sayesinde mürekkep açıklamaları sayfaya sabitlenir. Mevcut işlevleri veya harici cihazları etkilemez.",
+        "E": "Devam eden PowerPoint ve WPS slayt gösterileri için bağlantı ve etkileşim sağlar. COM ortamı bozuk olsa bile çalışır; PowerPoint veya WPS içine eklenti kurmak gerekmez.",
         "VersionError": "Bilinmeyen sürüm (eklenti hatası)",
         "Solve": "Çözüm",
         "Sync": "Eşzamanlı ayarla",
         "Reset": "Sıfırla",
-        "Tip": "Slayt gösterisi işleminin algılanabilmesi için Inkeys ve PowerPoint/WPS'yi aynı yetki düzeyinde çalıştırın. Sorun sürerse çözüme bakın.",
+        "TipTitle": "Yetkiler",
+        "Tip": "Birlikte çalışmaları için Inkeys ile PowerPoint/WPS aynı yetki düzeyinde çalışmalıdır. Biri yönetici olarak çalışıp diğeri çalışmıyorsa slayt gösterisi algılanamaz. Sorun yaşarsanız çözüme bakın.",
+        "WarnTitle": "Yetki uyarısı",
         "Warn": "PowerPoint/WPS'nin her zaman yönetici olarak çalıştırılacak şekilde ayarlandığı algılandı. Slayt gösterisini algılamak ve PPT bütünleştirmesini açmak için Inkeys de yönetici yetkisiyle çalışmalıdır. Sunu yazılımını her zaman yönetici olarak çalıştırmak istemiyorsanız çözüme bakın.",
         "Error": "Eklenti yüklenemedi. .NET Framework 4.x eksik veya COM ortamı kullanılamıyor olabilir.\nAyrıntılar: ",
+        "UseSection": "Eklentiyi kullanma",
+        "EnableTitle": "Eklentiyi aç",
+        "EnableDescription": "Kapatıldığında PowerPoint ve WPS slayt gösterileri artık algılanmaz.",
+        "Details": "Ayrıntılar",
         "BasicLogic":
         {
           "N": "Temel mantık",
