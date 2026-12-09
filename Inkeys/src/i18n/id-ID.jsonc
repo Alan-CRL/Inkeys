@@ -807,6 +807,11 @@
           "Touch": "Sentuhan",
           "Pen": "Pena"
         },
+        "ShapeCorrection":
+        {
+          "N": "Koreksi bentuk",
+          "E": "Mengoreksi bentuk gambar tangan secara otomatis saat menggambar."
+        },
         "InkPrediction":
         {
           "N": "Prediksi tinta",
@@ -1298,6 +1303,11 @@
         {
           "N": "Titik masukan dan penyambungan goresan",
           "E": "Tulis titik tekan, gerak, dan angkat setiap kontak, serta kandidat, hasil, dan alasan penolakan penyambungan goresan yang terputus, ke file log untuk menyelidiki masalah seperti goresan beberapa jari yang tersambung secara keliru."
+        },
+        "ShapeRecognition":
+        {
+          "N": "Log diagnostik pengenalan bentuk",
+          "E": "Tulis goresan, metrik bentuk kandidat, dan keputusan pengenalan bentuk setiap kali pena diangkat ke file log untuk menyetel ambang koreksi bentuk."
         }
       }
     },

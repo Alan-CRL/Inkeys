@@ -807,6 +807,11 @@
           "Touch": "Touch",
           "Pen": "Stift"
         },
+        "ShapeCorrection":
+        {
+          "N": "Formkorrektur",
+          "E": "Korrigiert handgezeichnete Formen beim Zeichnen automatisch."
+        },
         "InkPrediction":
         {
           "N": "Strichvorhersage",
@@ -1298,6 +1303,11 @@
         {
           "N": "Eingabepunkte und Strichverbindung",
           "E": "Schreibt die Auflege-, Bewegungs- und Abhebepunkte jedes Kontakts sowie Kandidaten, Ergebnisse und Ablehnungsgründe der Verbindung unterbrochener Striche in die Protokolldatei, um Probleme wie fälschlich verbundene Mehrfinger-Striche zu untersuchen."
+        },
+        "ShapeRecognition":
+        {
+          "N": "Diagnoseprotokoll für die Formerkennung",
+          "E": "Schreibt bei jedem Abheben des Stifts die Striche der Formerkennung, die Kennwerte der Formkandidaten und die Entscheidungen in die Protokolldatei, um die Schwellenwerte der Formkorrektur anzupassen."
         }
       }
     },

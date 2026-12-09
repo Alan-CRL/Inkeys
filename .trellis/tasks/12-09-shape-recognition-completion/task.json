@@ -1,0 +1,30 @@
+{
+  "id": "shape-recognition-completion",
+  "name": "shape-recognition-completion",
+  "title": "图形识别完善",
+  "description": "补齐识别原稿的 UInk 1.1 持久化、调整手绘识别精度与意图判别、扩展常见图形识别。",
+  "status": "planning",
+  "dev_type": null,
+  "scope": null,
+  "package": null,
+  "priority": "P1",
+  "creator": "codex",
+  "assignee": "codex",
+  "createdAt": "2026-12-09",
+  "completedAt": null,
+  "branch": null,
+  "base_branch": "main",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [
+    "12-09-recognition-source-persistence",
+    "12-09-recognition-accuracy-intent",
+    "12-09-recognition-more-shapes"
+  ],
+  "parent": null,
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {}
+}

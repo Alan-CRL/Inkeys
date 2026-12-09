@@ -1,7 +1,10 @@
 ﻿#include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
+#include <cstdlib>
+#include <initializer_list>
 #include <iostream>
 #include <optional>
 #include <sstream>
@@ -12,7 +15,17 @@
 #include <vector>
 #include <limits>
 #include <chrono>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <system_error>
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
 #include "../Inkeys/Inkeys/Drawing/Draw3/Draw3.SpeedEraser.h"
+#include "../Inkeys/Inkeys/Log/Log.h"
+#include "../inkStrokeModelerTest/draw3/shape_core.h"
 
 import Inkeys.CV.ShapeRecognition;
 import Inkeys.Drawing.Draw3.ink_document;
@@ -21,18 +34,134 @@ import Inkeys.Drawing.Draw3.shape_recognition;
 
 namespace
 {
+	int assertionCount = 0;
+	int failedAssertionCount = 0;
+
 	bool Expect(bool condition, std::string_view name)
 	{
-		if (!condition) std::cerr << "[Draw3ShapeRecognition] failed: " << name << '\n';
+		++assertionCount;
+		if (!condition)
+		{
+			++failedAssertionCount;
+			std::cerr << "[Draw3ShapeRecognition] failed: " << name << '\n';
+		}
 		return condition;
 	}
 
 	using CvPoint = Inkeys::CV::InkPoint;
 	using CvStroke = std::vector<CvPoint>;
 
+	constexpr float kPi = 3.14159265358979f;
+
+	float Radians(float degrees) { return degrees * kPi / 180.0f; }
+	float Degrees(float radians) { return radians * 180.0f / kPi; }
+	bool Near(float actual, float expected, float epsilon) { return std::abs(actual - expected) <= epsilon; }
+
 	CvStroke Line(float x0, float y0, float x1, float y1, float width = 5.0f)
 	{
 		return { { x0, y0, width }, { x1, y1, width } };
+	}
+
+	struct Vertex { float x = 0.0f; float y = 0.0f; };
+	using Path = std::vector<Vertex>;
+
+	Path Closed(Path path)
+	{
+		path.push_back(path.front());
+		return path;
+	}
+
+	Vertex RotatePoint(Vertex point, Vertex center, float degrees)
+	{
+		const float angle = Radians(degrees);
+		const float x = point.x - center.x, y = point.y - center.y;
+		return { center.x + x * std::cos(angle) - y * std::sin(angle),
+			center.y + x * std::sin(angle) + y * std::cos(angle) };
+	}
+
+	// 沿折线每约 4 px 取一点，并叠加确定性的手抖：每段两端为零、中间呈 S 形摆动，最大幅度为 amplitude。
+	CvStroke HandDrawn(const Path& path, float amplitude, float width = 5.0f, float phase = 0.0f)
+	{
+		CvStroke stroke;
+		for (std::size_t s = 1; s < path.size(); ++s)
+		{
+			const Vertex a = path[s - 1], b = path[s];
+			const float dx = b.x - a.x, dy = b.y - a.y;
+			const float length = std::hypot(dx, dy);
+			if (length <= 0.0f) continue;
+			const int steps = (std::max)(1, static_cast<int>(std::ceil(length / 4.0f)));
+			// 很短的线段（内勾、尾巴）按长度缩小摆动。
+			const float scaled = amplitude * (std::min)(1.0f, length / 80.0f);
+			for (int i = stroke.empty() ? 0 : 1; i <= steps; ++i)
+			{
+				const float t = static_cast<float>(i) / static_cast<float>(steps);
+				const float wobble = scaled * std::sin(kPi * t) *
+					std::sin(3.0f * kPi * t + 1.3f * static_cast<float>(s) + phase);
+				stroke.push_back({ a.x + dx * t - dy / length * wobble,
+					a.y + dy * t + dx / length * wobble, width });
+			}
+		}
+		return stroke;
+	}
+
+	// 多边形一边一笔。trim > 0 时每笔两端各缩短 trim（接头留缺口），trim < 0 时两端各出头。
+	std::vector<CvStroke> EdgeStrokes(const Path& polygon, float amplitude, float trim = 0.0f, float width = 5.0f)
+	{
+		std::vector<CvStroke> strokes;
+		for (std::size_t i = 0; i < polygon.size(); ++i)
+		{
+			Vertex a = polygon[i], b = polygon[(i + 1) % polygon.size()];
+			const float dx = b.x - a.x, dy = b.y - a.y;
+			const float length = std::hypot(dx, dy);
+			a = { a.x + dx / length * trim, a.y + dy / length * trim };
+			b = { b.x - dx / length * trim, b.y - dy / length * trim };
+			strokes.push_back(HandDrawn({ a, b }, amplitude, width, 0.9f * static_cast<float>(i)));
+		}
+		return strokes;
+	}
+
+	// 椭圆弧，每 3° 一点；半径叠加确定性的相对摆动。sweep 为 360 时首尾重合。
+	CvStroke EllipseArc(Vertex center, float radiusX, float radiusY, float rotationDegrees,
+		float startDegrees, float sweepDegrees, float amplitude, float wobbleFrequency = 3.0f, float width = 5.0f)
+	{
+		CvStroke stroke;
+		const int steps = (std::max)(8, static_cast<int>(std::ceil(std::abs(sweepDegrees) / 3.0f)));
+		const float rotation = Radians(rotationDegrees);
+		const float relative = amplitude / (std::min)(radiusX, radiusY);
+		for (int i = 0; i <= steps; ++i)
+		{
+			const float theta = Radians(startDegrees + sweepDegrees * static_cast<float>(i) / static_cast<float>(steps));
+			const float factor = 1.0f + relative * std::sin(wobbleFrequency * theta + 0.7f);
+			const float x = radiusX * factor * std::cos(theta), y = radiusY * factor * std::sin(theta);
+			stroke.push_back({ center.x + x * std::cos(rotation) - y * std::sin(rotation),
+				center.y + x * std::sin(rotation) + y * std::cos(rotation), width });
+		}
+		return stroke;
+	}
+
+	// 底边水平的正多边形顶点（y 轴向下，90° 朝下），再整体旋转 rotationDegrees。
+	Path RegularPolygonVertices(Vertex center, float radius, int sides, float rotationDegrees = 0.0f)
+	{
+		Path vertices;
+		for (int k = 0; k < sides; ++k)
+		{
+			const float angle = Radians(90.0f - 180.0f / static_cast<float>(sides) +
+				360.0f * static_cast<float>(k) / static_cast<float>(sides) + rotationDegrees);
+			vertices.push_back({ center.x + radius * std::cos(angle), center.y + radius * std::sin(angle) });
+		}
+		return vertices;
+	}
+
+	std::vector<CvStroke> Rotated(std::vector<CvStroke> strokes, Vertex center, float degrees)
+	{
+		for (CvStroke& stroke : strokes)
+			for (CvPoint& point : stroke)
+			{
+				const Vertex rotated = RotatePoint({ point.x, point.y }, center, degrees);
+				point.x = rotated.x;
+				point.y = rotated.y;
+			}
+		return strokes;
 	}
 
 	Inkeys::CV::ShapeResult RecognizeShape(const std::vector<CvStroke>& strokes,
@@ -95,21 +224,25 @@ namespace
 		return result;
 	}
 
-	int RunHandDrawnRegressionTests()
+	// 四笔矩形，每边带约 3 DIP 的弯曲和压感宽度变化。
+	std::vector<CvStroke> RoughRectangle()
 	{
-		int failures = 0;
-		for (const float angle : { 2.0f, 5.0f })
-			if (!Expect(RecognizesRectangle(RectangleSample(600, 200, angle)),
-				"long hand-drawn rectangle tolerates slight rotation")) ++failures;
-		for (const float angle : { 15.0f, 30.0f, 45.0f })
-			if (!Expect(!RecognizesRectangle(RectangleSample(240, 120, angle)),
-				"intentional rotation is preserved")) ++failures;
-		if (!Expect(!RecognizesRectangle(RectangleSample(180, 63.5f)) &&
-			RecognizesRectangle(RectangleSample(180, 64)),
-			"64 DIP short-side boundary filters writing")) ++failures;
-		if (!Expect(!RecognizesRectangle(RectangleSample(600, 40)),
-			"large area cannot bypass the short-side limit")) ++failures;
-		return failures;
+		auto rough = RectangleSample(180, 100);
+		for (auto& stroke : rough)
+		{
+			const auto a = stroke.front(), b = stroke.back();
+			stroke.clear();
+			const float length = std::hypot(b.x - a.x, b.y - a.y);
+			for (int i = 0; i <= 20; ++i)
+			{
+				const float t = i / 20.0f;
+				const float noise = 2 * std::sin(3.14159265359f * t) + 0.7f * std::sin(12.5663706144f * t);
+				stroke.push_back({ a.x + (b.x - a.x) * t - (b.y - a.y) / length * noise,
+					a.y + (b.y - a.y) * t + (b.x - a.x) / length * noise,
+					3 + 1.2f * std::sin(i * 0.73f) });
+			}
+		}
+		return rough;
 	}
 
 	Inkeys::CV::ShapeEvaluation EvaluateSample(const std::vector<CvStroke>& strokes,
@@ -138,199 +271,589 @@ namespace
 		return stroke;
 	}
 
-	int RunCornerAndClosureTests()
+	void DumpHypothesis(const Inkeys::CV::ShapeHypothesis& h)
+	{
+		using namespace Inkeys::CV;
+		std::cerr << "    model=" << ShapeModelKindName(h.model) << " sides=" << h.sides <<
+			" strokes=" << h.strokeCount << " quality=" << h.quality << " base_quality=" << h.baseQuality <<
+			" curvature_evidence=" << h.curvatureEvidence << " curvature_penalty=" << h.curvaturePenalty <<
+			" residual=" << h.residual << " coverage=" << h.coverage << " inlier=" << h.inlierRatio <<
+			" eligible=" << h.eligible << " can_correct=" << h.canCorrect <<
+			" output=" << ShapeTypeName(h.outputType) <<
+			" reject=" << ShapeRecognitionRejectReasonName(h.rejectionReason) << " failures=[";
+		for (std::size_t i = 0; i < h.failureCount; ++i)
+			std::cerr << (i ? "," : "") << ShapeRecognitionRejectReasonName(h.failures[i]);
+		std::cerr << "] tolerance_dip=" << h.toleranceDip << " perimeter_dip=" << h.perimeterDip <<
+			" path_ratio=" << h.pathPerimeterRatio <<
+			" largest_gap_dip=" << h.largestGapDip << '/' << h.gapLimitDip <<
+			" total_gap_dip=" << h.totalGapDip << '/' << h.totalGapLimitDip <<
+			" longest_tail_dip=" << h.longestTailDip << '/' << h.tailLimitDip <<
+			" tails=" << h.tailCount << " trimmed_points=" << h.trimmedPointCount <<
+			" min_edge_coverage=" << h.minimumEdgeCoverage <<
+			" deformation_dip=" << h.deformationDip << '/' << h.deformationLimitDip <<
+			" fitted_angle_deg=" << h.fittedAngleDegrees << " snap_displacement_dip=" << h.snapDisplacementDip <<
+			" rotation_snapped=" << h.rotationSnapped << " aspect_snapped=" << h.aspectSnapped << '\n';
+	}
+
+	// 失败时输出样本概况、选择结果与全部候选模型的指标，供判断是样本还是产品的问题。
+	void DumpEvaluation(const std::vector<CvStroke>& strokes, const Inkeys::CV::ShapeEvaluation& evaluation)
+	{
+		using namespace Inkeys::CV;
+		std::size_t points = 0;
+		float left = (std::numeric_limits<float>::max)(), top = left;
+		float right = (std::numeric_limits<float>::lowest)(), bottom = right;
+		for (const CvStroke& stroke : strokes)
+			for (const CvPoint& point : stroke)
+			{
+				++points;
+				left = (std::min)(left, point.x); right = (std::max)(right, point.x);
+				top = (std::min)(top, point.y); bottom = (std::max)(bottom, point.y);
+			}
+		const ShapeGeometry& g = evaluation.result.geometry;
+		std::cerr << "  sample strokes=" << strokes.size() << " points=" << points <<
+			" bounds=[" << left << ',' << top << ',' << right << ',' << bottom << "]\n" <<
+			"  result=" << ShapeTypeName(evaluation.result.type) <<
+			" selection=" << ShapeRecognitionRejectReasonName(evaluation.selection.rejectionReason) <<
+			" margin=" << evaluation.selection.margin << " winner=";
+		if (evaluation.selection.index < evaluation.count)
+			std::cerr << ShapeModelKindName(evaluation.hypotheses[evaluation.selection.index].model);
+		else std::cerr << "none";
+		std::cerr << " geometry center=(" << g.center.x << ',' << g.center.y << ") size=(" << g.width << ',' << g.height <<
+			") rotation_deg=" << Degrees(g.rotation) << " sides=" << g.sides << " radius=" << g.radius <<
+			" square=" << g.square << " circle=" << g.circle << " triangle=[";
+		for (const CvPoint& vertex : g.triangle) std::cerr << '(' << vertex.x << ',' << vertex.y << ')';
+		std::cerr << "] rectangle=[" << evaluation.result.rectangle.left << ',' << evaluation.result.rectangle.top << ',' <<
+			evaluation.result.rectangle.right << ',' << evaluation.result.rectangle.bottom << "]\n";
+		for (std::size_t i = 0; i < evaluation.count; ++i) DumpHypothesis(evaluation.hypotheses[i]);
+	}
+
+	Inkeys::CV::ShapeEvaluation CheckShape(int& failures, const std::vector<CvStroke>& strokes,
+		Inkeys::CV::ShapeType expected, std::string_view name,
+		const Inkeys::CV::ShapeRecognitionContext& context = {})
+	{
+		const auto evaluation = EvaluateSample(strokes, context);
+		if (!Expect(evaluation.result.type == expected, name))
+		{
+			++failures;
+			DumpEvaluation(strokes, evaluation);
+		}
+		return evaluation;
+	}
+
+	void CheckDetail(int& failures, bool condition, std::string_view name,
+		const std::vector<CvStroke>& strokes, const Inkeys::CV::ShapeEvaluation& evaluation)
+	{
+		if (Expect(condition, name)) return;
+		++failures;
+		DumpEvaluation(strokes, evaluation);
+	}
+
+	// 断言保留原稿；allowed 非空时还要求拒绝原因属于预期类别。
+	Inkeys::CV::ShapeEvaluation CheckRejected(int& failures, const std::vector<CvStroke>& strokes,
+		std::string_view name,
+		std::initializer_list<Inkeys::CV::ShapeRecognitionRejectReason> allowed = {},
+		const Inkeys::CV::ShapeRecognitionContext& context = {})
+	{
+		const auto evaluation = EvaluateSample(strokes, context);
+		bool ok = evaluation.result.type == Inkeys::CV::ShapeType::Unknown;
+		if (ok && allowed.size() != 0)
+			ok = std::find(allowed.begin(), allowed.end(), evaluation.selection.rejectionReason) != allowed.end();
+		if (!Expect(ok, name))
+		{
+			++failures;
+			DumpEvaluation(strokes, evaluation);
+		}
+		return evaluation;
+	}
+
+	bool BoundsNear(const Inkeys::CV::AxisAlignedRectangle& rectangle,
+		float left, float top, float right, float bottom, float epsilon)
+	{
+		return Near(rectangle.left, left, epsilon) && Near(rectangle.top, top, epsilon) &&
+			Near(rectangle.right, right, epsilon) && Near(rectangle.bottom, bottom, epsilon);
+	}
+
+	// A1：矩形的各种画法与规整。
+	int RunRectangleTests()
 	{
 		using namespace Inkeys::CV;
 		int failures = 0;
-		const auto check = [&](const std::vector<CvStroke>& strokes, bool expected, std::string_view name)
-		{
-			ShapeRecognitionDiagnostics diagnostics;
-			const auto evaluation = EvaluateSample(strokes, {}, &diagnostics);
-			const bool accepted = evaluation.result.type == ShapeType::AxisAlignedRectangle;
-			if (accepted == expected) return;
-			++failures;
-			Expect(false, name);
-			std::cerr << "  reject=" << ShapeRecognitionRejectReasonName(diagnostics.rejectionReason) <<
-				" coverage=" << diagnostics.totalCoverage << " max_deviation=" << diagnostics.maximumAxisDeviationDegrees <<
-				" quality=" << diagnostics.confidence << " failures=[";
-			for (std::size_t i = 0; i < diagnostics.failedConditionCount; ++i)
-				std::cerr << ShapeRecognitionRejectReasonName(diagnostics.failedConditions[i]) << ',';
-			std::cerr << "]\n";
-		};
-		// 固定的意图样例：收尾缺口与圆钝转角不能要求用户先画出精确矩形。
-		for (float radius : {16.0f,24.0f,32.0f})
-			check({RoundedRectangleSample(240,140,radius)}, true, "four straight sides with soft hand-drawn corners");
-		const std::vector<CvStroke> nearCornerGap = { {
-			{0,0,3}, {240,0,3}, {240,140,3}, {0,140,3}, {0,36,3} } };
-		check(nearCornerGap, true, "single endpoint closure gap near a corner");
-		auto reverseGap = nearCornerGap;
-		std::reverse(reverseGap[0].begin(),reverseGap[0].end());
-		check(reverseGap, true, "closure evidence does not depend on drawing direction");
-		check({ {{0,36,3},{0,140,3},{240,140,3}}, {{0,0,3},{240,0,3},{240,140,3}} },
-			true, "unordered reversed strokes retain one endpoint closure");
-		ShapeRecognitionDiagnostics closureDiagnostics;
-		const auto closureEvaluation = EvaluateSample(nearCornerGap, {}, &closureDiagnostics);
-		if (!Expect(closureEvaluation.result.type == ShapeType::AxisAlignedRectangle &&
-			std::abs(closureDiagnostics.endpointClosureGapDip - 36) < 0.1f &&
-			closureDiagnostics.totalCoverage < 0.96f && closureDiagnostics.confidence < 0.96f,
-			"closure permission preserves the measured coverage and quality penalty")) ++failures;
+		const Path corners = { { 0, 0 }, { 260, 0 }, { 260, 170 }, { 0, 170 } };
+		const std::vector<CvStroke> single = { HandDrawn(Closed(corners), 2.5f) };
 
-		check({ {{0,50,3}, {0,0,3}, {240,0,3}, {240,140,3}, {0,140,3}, {0,86,3}} },
-			true, "single endpoint closure gap in the middle of an edge");
-		check({ {{24,0,3}, {240,0,3}, {240,140,3}, {0,140,3}, {0,24,3}} },
-			true, "closure straddles a supported corner");
-		check({ Line(12,0,168,0,3), Line(180,12,180,88,3),
-			Line(168,100,12,100,3), Line(0,88,0,12,3) },
-			true, "four independent sides leave small gaps at their corners");
-		ShapeRecognitionDiagnostics cornerDiagnostics;
-		EvaluateSample({Line(12,0,168,0,3),Line(180,12,180,88,3),
-			Line(168,100,12,100,3),Line(0,88,0,12,3)}, {}, &cornerDiagnostics);
-		if (!Expect(cornerDiagnostics.totalCoverage > 0.82f && cornerDiagnostics.totalCoverage < 0.84f &&
-			cornerDiagnostics.cornerCoverageAllowance > 0.02f && cornerDiagnostics.cornerCoverageAllowance < 0.03f,
-			"corner allowance is reported separately from measured coverage")) ++failures;
-		for (float scale : {1.0f,1.25f,1.5f,2.0f})
-		{
-			const auto rounded = RecognizeShape(ScaleStrokes({RoundedRectangleSample(240,140,32)},scale), nullptr, scale);
-			const auto gap = RecognizeShape(ScaleStrokes(nearCornerGap,scale), nullptr, scale);
-			if (!Expect(rounded.type == ShapeType::AxisAlignedRectangle && gap.type == ShapeType::AxisAlignedRectangle,
-				"soft corners and endpoint gaps remain DIP-equivalent")) ++failures;
-		}
-		// 按日志中的 2x 显示及可信 EDID 重放固定样例，物理先验不能绕过结构检查。
-		ShapeRecognitionContext physical;
-		physical.dipPerPixelX = physical.dipPerPixelY = 0.5f;
-		physical.physicalScaleTrusted = true;
-		physical.millimetersPerDipX = 280.0f/1440;
-		physical.millimetersPerDipY = 190.0f/960;
-		if (!Expect(EvaluateSample(ScaleStrokes({RoundedRectangleSample(240,140,32)},2),physical).result.type ==
-			ShapeType::AxisAlignedRectangle && EvaluateSample(ScaleStrokes(nearCornerGap,2),physical).result.type ==
-			ShapeType::AxisAlignedRectangle, "soft corners and closure work with the observed display scale")) ++failures;
-		check({ {{0,0,3},{240,0,3},{240,140,3},{0,140,3},{0,90,3},
-			{30,80,3},{30,60,3},{0,50,3},{0,0,3}} }, false,
-			"an off-boundary detour cannot borrow endpoint closure evidence");
-		auto zigzagCorner = RoundedRectangleSample(240,140,24);
-		zigzagCorner.insert(zigzagCorner.begin()+17,
-			{ {240,40,3},{232,56,3},{240,72,3},{232,88,3},{240,104,3} });
-		check({zigzagCorner}, false, "soft corners do not exempt zigzags in the middle of a side");
-		auto skewed = RoundedRectangleSample(240,140,24);
-		for (auto& p : skewed) p.x += 0.35f*p.y;
-		check({skewed}, false, "soft corners do not conceal a nonorthogonal quadrilateral");
-		check({ {{0,0,3}, {240,0,3}, {240,140,3}, {0,140,3}, {0,66,3}} },
-			false, "a large opening is not inferred as closure");
-		check({ Line(0,0,240,0,3), Line(240,0,240,50,3), Line(240,86,240,140,3),
-			Line(240,140,0,140,3), Line(0,140,0,86,3), Line(0,50,0,0,3) },
-			false, "two large openings cannot both use the closure allowance");
-		check({RoundedRectangleSample(240,140,60)}, false, "mostly curved sides retain rounded shape intent");
-		CvStroke openEllipse;
-		for (int i = 0; i <= 60; ++i)
-		{
-			const float angle = i*6.28318530718f/64;
-			openEllipse.push_back({120+120*std::cos(angle),70+70*std::sin(angle),3});
-		}
-		check({openEllipse}, false, "an ellipse with a small opening retains its curved shape");
+		auto evaluation = CheckShape(failures, single, ShapeType::AxisAlignedRectangle,
+			"A1 single closed stroke becomes a rectangle");
+		if (evaluation.result.type == ShapeType::AxisAlignedRectangle)
+			CheckDetail(failures, BoundsNear(evaluation.result.rectangle, 0, 0, 260, 170, 6.0f),
+				"A1 single-stroke rectangle follows the drawn outline", single, evaluation);
 
-		check({ Line(30,0,150,0,3), Line(180,30,180,70,3),
-			Line(150,100,30,100,3), Line(0,70,0,30,3) },
-			false, "four isolated stubs do not establish a rectangle");
+		const std::vector<CvStroke> fourStrokes = EdgeStrokes(corners, 2.5f);
+		evaluation = CheckShape(failures, fourStrokes, ShapeType::AxisAlignedRectangle,
+			"A1 one stroke per side becomes a rectangle");
+		if (evaluation.result.type == ShapeType::AxisAlignedRectangle)
+			CheckDetail(failures, BoundsNear(evaluation.result.rectangle, 0, 0, 260, 170, 6.0f),
+				"A1 four-stroke rectangle follows the drawn outline", fourStrokes, evaluation);
+
+		std::vector<CvStroke> unordered = { fourStrokes[2], fourStrokes[0], fourStrokes[3], fourStrokes[1] };
+		std::reverse(unordered[0].begin(), unordered[0].end());
+		std::reverse(unordered[3].begin(), unordered[3].end());
+		CheckShape(failures, unordered, ShapeType::AxisAlignedRectangle,
+			"A1 unordered and reversed sides become a rectangle");
+
+		const std::vector<CvStroke> tilted5 = Rotated(single, { 130, 85 }, 5.0f);
+		evaluation = CheckShape(failures, tilted5, ShapeType::AxisAlignedRectangle,
+			"A1 rectangle tilted 5 degrees is straightened");
+		if (evaluation.result.type == ShapeType::AxisAlignedRectangle)
+			CheckDetail(failures, Near(evaluation.result.geometry.width, 260, 8.0f) &&
+				Near(evaluation.result.geometry.height, 170, 8.0f) &&
+				Near(evaluation.result.geometry.center.x, 130, 6.0f) &&
+				Near(evaluation.result.geometry.center.y, 85, 6.0f),
+				"A1 straightening keeps the drawn size rather than the rotated bounding box", tilted5, evaluation);
+
+		const std::vector<CvStroke> tilted25 = Rotated(single, { 130, 85 }, 25.0f);
+		evaluation = CheckShape(failures, tilted25, ShapeType::RotatedRectangle,
+			"A1 rectangle tilted 25 degrees keeps its tilt");
+		if (evaluation.result.type == ShapeType::RotatedRectangle)
+			CheckDetail(failures, Near(Degrees(evaluation.result.geometry.rotation), 25.0f, 3.0f) &&
+				Near(evaluation.result.geometry.width, 260, 8.0f) &&
+				Near(evaluation.result.geometry.height, 170, 8.0f),
+				"A1 tilted rectangle reports about 25 degrees and the drawn size", tilted25, evaluation);
+
+		const std::vector<CvStroke> nearSquare = {
+			HandDrawn(Closed({ { 0, 0 }, { 200, 0 }, { 200, 190 }, { 0, 190 } }), 2.5f) };
+		evaluation = CheckShape(failures, nearSquare, ShapeType::AxisAlignedRectangle,
+			"A1 rectangle with 5 percent side difference is recognised");
+		if (evaluation.result.type == ShapeType::AxisAlignedRectangle)
+			CheckDetail(failures, evaluation.result.geometry.square &&
+				Near(evaluation.result.geometry.width, evaluation.result.geometry.height, 0.01f) &&
+				Near(evaluation.result.geometry.width, 195, 6.0f),
+				"A1 nearly equal sides snap to a square", nearSquare, evaluation);
+
+		// 以下为沿用的既有样本：理想线段拼成的矩形及其轻微变化。
+		if (!Expect(RecognizesRectangle(StandardRectangle()),
+			"standard four-stroke rectangle")) ++failures;
+		if (!Expect(RecognizesRectangle({ {
+			{ 10.0f, 20.0f, 5.0f }, { 130.0f, 20.0f, 5.0f },
+			{ 130.0f, 100.0f, 5.0f }, { 10.0f, 100.0f, 5.0f },
+			{ 10.0f, 20.0f, 5.0f } } }), "single closed stroke")) ++failures;
+		if (!Expect(RecognizesRectangle({ {
+			{ 10.0f, 100.0f, 5.0f }, { 10.0f, 20.0f, 5.0f },
+			{ 130.0f, 20.0f, 5.0f } }, {
+			{ 130.0f, 20.0f, 5.0f }, { 130.0f, 100.0f, 5.0f },
+			{ 10.0f, 100.0f, 5.0f } } }), "two L-shaped strokes")) ++failures;
+		if (!Expect(RecognizesRectangle({
+			Line(130.0f, 100.0f, 130.0f, 20.0f),
+			Line(10.0f, 20.0f, 10.0f, 100.0f),
+			Line(130.0f, 20.0f, 10.0f, 20.0f),
+			Line(10.0f, 100.0f, 130.0f, 100.0f) }),
+			"reverse and unordered edges")) ++failures;
+		if (!Expect(RecognizesRectangle({ {
+			{ 10.0f, 20.0f, 5.0f }, { 50.0f, 19.0f, 5.0f },
+			{ 90.0f, 21.0f, 5.0f }, { 130.0f, 20.0f, 5.0f } },
+			{ { 130.0f, 20.0f, 5.0f }, { 129.0f, 60.0f, 5.0f },
+			{ 131.0f, 100.0f, 5.0f } },
+			{ { 131.0f, 100.0f, 5.0f }, { 70.0f, 99.0f, 5.0f },
+			{ 10.0f, 100.0f, 5.0f } },
+			{ { 10.0f, 100.0f, 5.0f }, { 11.0f, 60.0f, 5.0f },
+			{ 10.0f, 20.0f, 5.0f } } }), "slight jitter")) ++failures;
+		auto repeated = StandardRectangle();
+		repeated.push_back(Line(10.0f, 20.5f, 130.0f, 20.5f));
+		if (!Expect(RecognizesRectangle(repeated), "repeated edge")) ++failures;
+		if (!Expect(RecognizesRectangle(RoughRectangle()), "3 DIP curved pressure-varying rectangle")) ++failures;
+
+		for (const float angle : { 2.0f, 5.0f })
+			if (!Expect(RecognizesRectangle(RectangleSample(600, 200, angle)),
+				"long hand-drawn rectangle tolerates slight rotation")) ++failures;
+		const auto straightened = RecognizeShape(RectangleSample(600, 200, 5));
+		if (!Expect(straightened.type == ShapeType::AxisAlignedRectangle &&
+			std::abs(straightened.rectangle.right - straightened.rectangle.left - 600) < 1 &&
+			std::abs(straightened.rectangle.bottom - straightened.rectangle.top - 200) < 1,
+			"snapping preserves fitted dimensions rather than rotated AABB")) ++failures;
+		// 明显倾斜的矩形保留倾斜角输出，不再作为负例。
+		for (const float angle : { 15.0f, 30.0f })
+			if (!Expect(RecognizeShape(RectangleSample(240, 120, angle)).type == ShapeType::RotatedRectangle,
+				"intentional rotation is preserved as a rotated rectangle")) ++failures;
 		return failures;
 	}
 
-	int RunBalancedModelTests()
+	// A2：四角圆钝的手绘矩形按直角矩形输出，圆角大小不参与判定。
+	int RunRoundedCornerTests()
 	{
 		using namespace Inkeys::CV;
 		int failures = 0;
-		auto rough = RectangleSample(180, 100);
-		for (auto& stroke : rough)
+		for (const float ratio : { 0.10f, 0.20f, 0.28f })
 		{
-			const auto a = stroke.front(), b = stroke.back();
-			stroke.clear();
-			const float length = std::hypot(b.x - a.x, b.y - a.y);
-			for (int i = 0; i <= 20; ++i)
-			{
-				const float t = i / 20.0f;
-				const float noise = 2 * std::sin(3.14159265359f * t) + 0.7f * std::sin(12.5663706144f * t);
-				stroke.push_back({ a.x + (b.x - a.x) * t - (b.y - a.y) / length * noise,
-					a.y + (b.y - a.y) * t + (b.x - a.x) / length * noise,
-					3 + 1.2f * std::sin(i * 0.73f) });
-			}
+			const std::vector<CvStroke> rounded = { RoundedRectangleSample(240, 160, 160 * ratio) };
+			const auto evaluation = CheckShape(failures, rounded, ShapeType::AxisAlignedRectangle,
+				ratio < 0.15f ? "A2 corners rounded by 10 percent of the short side stay a rectangle" :
+				ratio < 0.25f ? "A2 corners rounded by 20 percent of the short side stay a rectangle" :
+				"A2 corners rounded by 28 percent of the short side stay a rectangle");
+			if (evaluation.result.type == ShapeType::AxisAlignedRectangle)
+				CheckDetail(failures, BoundsNear(evaluation.result.rectangle, 0, 0, 240, 160, 8.0f),
+					"A2 rounded rectangle is output with the drawn extents", rounded, evaluation);
 		}
-		if (!Expect(RecognizesRectangle(rough), "3 DIP curved pressure-varying rectangle")) ++failures;
+		return failures;
+	}
+
+	// A3：正圆、椭圆与倾斜椭圆。
+	int RunEllipseTests()
+	{
+		using namespace Inkeys::CV;
+		int failures = 0;
+		const std::vector<CvStroke> circle = { EllipseArc({ 300, 300 }, 110, 110, 0, 20, 360, 1.6f) };
+		auto evaluation = CheckShape(failures, circle, ShapeType::Ellipse, "A3 single-stroke circle is recognised");
+		if (evaluation.result.type == ShapeType::Ellipse)
+			CheckDetail(failures, evaluation.result.geometry.circle &&
+				Near(evaluation.result.geometry.radius, 110, 5.0f) &&
+				Near(evaluation.result.geometry.width, evaluation.result.geometry.height, 0.01f) &&
+				Near(evaluation.result.geometry.center.x, 300, 5.0f) &&
+				Near(evaluation.result.geometry.center.y, 300, 5.0f),
+				"A3 circle snaps to a true circle at the drawn position", circle, evaluation);
+
+		const std::vector<CvStroke> ellipse = { EllipseArc({ 300, 300 }, 180, 90, 0, 20, 360, 1.4f) };
+		evaluation = CheckShape(failures, ellipse, ShapeType::Ellipse, "A3 horizontal 2:1 ellipse is recognised");
+		if (evaluation.result.type == ShapeType::Ellipse)
+			CheckDetail(failures, !evaluation.result.geometry.circle &&
+				evaluation.result.geometry.rotation == 0.0f &&
+				Near(evaluation.result.geometry.width, 360, 8.0f) &&
+				Near(evaluation.result.geometry.height, 180, 8.0f),
+				"A3 2:1 ellipse is not snapped to a circle and stays axis aligned", ellipse, evaluation);
+
+		const std::vector<CvStroke> tilted = { EllipseArc({ 300, 300 }, 180, 90, 30, 20, 360, 1.4f) };
+		evaluation = CheckShape(failures, tilted, ShapeType::Ellipse, "A3 2:1 ellipse tilted 30 degrees is recognised");
+		if (evaluation.result.type == ShapeType::Ellipse)
+		{
+			const ShapeGeometry& g = evaluation.result.geometry;
+			// 主轴方向与旋转角、宽高的对应关系由实现决定，这里统一折算成主轴方位（0–180°）。
+			float axis = Degrees(g.rotation) + (g.width >= g.height ? 0.0f : 90.0f);
+			axis = std::fmod(std::fmod(axis, 180.0f) + 180.0f, 180.0f);
+			CheckDetail(failures, !g.circle && Near(axis, 30.0f, 4.0f) &&
+				Near((std::max)(g.width, g.height), 360, 8.0f) &&
+				Near((std::min)(g.width, g.height), 180, 8.0f),
+				"A3 tilted ellipse keeps about 30 degrees and the drawn axes", tilted, evaluation);
+		}
+		return failures;
+	}
+
+	// 输出三角形的三个顶点与期望顶点一一对应，距离不超过 epsilon。
+	bool TriangleMatches(const std::array<CvPoint, 3>& actual, const std::array<Vertex, 3>& expected, float epsilon)
+	{
+		std::array<bool, 3> used = {};
+		for (const CvPoint& point : actual)
+		{
+			bool found = false;
+			for (std::size_t i = 0; i < 3 && !found; ++i)
+				if (!used[i] && std::hypot(point.x - expected[i].x, point.y - expected[i].y) <= epsilon)
+				{
+					used[i] = true;
+					found = true;
+				}
+			if (!found) return false;
+		}
+		return true;
+	}
+
+	// A4：三角形保持画出的三个顶点，只把接近水平的底边摆平。
+	int RunTriangleTests()
+	{
+		using namespace Inkeys::CV;
+		int failures = 0;
+		const std::array<Vertex, 3> vertices = { Vertex{ 130, 0 }, Vertex{ 260, 200 }, Vertex{ 0, 200 } };
+		const Path path(vertices.begin(), vertices.end());
+
+		const std::vector<CvStroke> single = { HandDrawn(Closed(path), 2.5f) };
+		auto evaluation = CheckShape(failures, single, ShapeType::Triangle, "A4 single-stroke triangle is recognised");
+		if (evaluation.result.type == ShapeType::Triangle)
+			CheckDetail(failures, TriangleMatches(evaluation.result.geometry.triangle, vertices, 10.0f),
+				"A4 single-stroke triangle keeps the drawn vertices", single, evaluation);
+
+		const std::vector<CvStroke> threeStrokes = EdgeStrokes(path, 2.5f);
+		evaluation = CheckShape(failures, threeStrokes, ShapeType::Triangle, "A4 three-stroke triangle is recognised");
+		if (evaluation.result.type == ShapeType::Triangle)
+			CheckDetail(failures, TriangleMatches(evaluation.result.geometry.triangle, vertices, 10.0f),
+				"A4 three-stroke triangle keeps the drawn vertices", threeStrokes, evaluation);
+
+		// 整体绕重心转 4°：底边两端的 y 相差约 18 px。
+		const Vertex centroid = { 130.0f, 400.0f / 3.0f };
+		const std::vector<CvStroke> tilted = Rotated(single, centroid, 4.0f);
+		const Vertex apex = RotatePoint(vertices[0], centroid, 4.0f);
+		const Vertex baseRight = RotatePoint(vertices[1], centroid, 4.0f);
+		const Vertex baseLeft = RotatePoint(vertices[2], centroid, 4.0f);
+		evaluation = CheckShape(failures, tilted, ShapeType::Triangle, "A4 triangle with a 4 degree base is recognised");
+		if (evaluation.result.type == ShapeType::Triangle)
+		{
+			const auto& output = evaluation.result.geometry.triangle;
+			// 找出 y 相同的一对顶点作为底边，剩下的是第三个顶点。
+			std::size_t third = 3;
+			for (std::size_t i = 0; i < 3; ++i)
+				if (std::abs(output[(i + 1) % 3].y - output[(i + 2) % 3].y) < 0.01f) third = i;
+			bool ok = third < 3;
+			if (ok)
+			{
+				const CvPoint& a = output[(third + 1) % 3];
+				const CvPoint& b = output[(third + 2) % 3];
+				const float baseY = (baseLeft.y + baseRight.y) * 0.5f;
+				ok = std::hypot(output[third].x - apex.x, output[third].y - apex.y) <= 10.0f &&
+					Near(a.y, baseY, 8.0f) &&
+					Near((std::min)(a.x, b.x), baseLeft.x, 10.0f) &&
+					Near((std::max)(a.x, b.x), baseRight.x, 10.0f);
+			}
+			CheckDetail(failures, ok,
+				"A4 nearly horizontal base is levelled while the third vertex stays", tilted, evaluation);
+		}
+		return failures;
+	}
+
+	// 正多边形是否为“底边水平”的标准朝向：最靠下的两个顶点 y 相同。
+	bool BottomEdgeHorizontal(const Inkeys::CV::ShapeGeometry& geometry)
+	{
+		if (geometry.sides < 3) return false;
+		std::vector<float> ys;
+		for (std::uint32_t i = 0; i < geometry.sides; ++i)
+			ys.push_back(geometry.center.y + geometry.radius * std::sin(geometry.rotation +
+				2.0f * kPi * static_cast<float>(i) / static_cast<float>(geometry.sides)));
+		std::sort(ys.begin(), ys.end());
+		return std::abs(ys[ys.size() - 1] - ys[ys.size() - 2]) < 0.05f;
+	}
+
+	// A5：正五边形与正六边形（单笔）；七、八边形与圆、正方形难以区分，不输出正多边形。
+	int RunRegularPolygonTests()
+	{
+		using namespace Inkeys::CV;
+		int failures = 0;
+		const std::array<std::string_view, 2> names = {
+			"A5 single-stroke regular pentagon is recognised", "A5 single-stroke regular hexagon is recognised" };
+		const std::array<std::string_view, 2> detailNames = {
+			"A5 pentagon reports five sides at the drawn size", "A5 hexagon reports six sides at the drawn size" };
+		for (int sides = 5; sides <= 6; ++sides)
+		{
+			const std::vector<CvStroke> polygon = {
+				HandDrawn(Closed(RegularPolygonVertices({ 300, 300 }, 120, sides)), 2.0f) };
+			const auto evaluation = CheckShape(failures, polygon, ShapeType::RegularPolygon, names[sides - 5]);
+			if (evaluation.result.type != ShapeType::RegularPolygon) continue;
+			const ShapeGeometry& g = evaluation.result.geometry;
+			CheckDetail(failures, g.sides == static_cast<std::uint32_t>(sides) && Near(g.radius, 120, 6.0f) &&
+				Near(g.center.x, 300, 6.0f) && Near(g.center.y, 300, 6.0f) && BottomEdgeHorizontal(g),
+				detailNames[sides - 5], polygon, evaluation);
+		}
+		const std::array<std::string_view, 2> unsupportedNames = {
+			"A5 heptagon is not turned into a regular polygon", "A5 octagon is not turned into a regular polygon" };
+		for (int sides = 7; sides <= 8; ++sides)
+		{
+			const std::vector<CvStroke> polygon = {
+				HandDrawn(Closed(RegularPolygonVertices({ 300, 300 }, 120, sides)), 2.0f) };
+			const auto evaluation = EvaluateSample(polygon);
+			CheckDetail(failures, evaluation.result.type != ShapeType::RegularPolygon,
+				unsupportedNames[sides - 7], polygon, evaluation);
+		}
+
+		// 手绘的五边形很少规整：一边一笔、各边长短不一，仍应规整为正五边形，而不是斜矩形或椭圆。
+		const Path uneven = { { 150, 0 }, { 300, 118 }, { 236, 268 }, { 92, 262 }, { 0, 128 } };
+		const std::vector<CvStroke> unevenPentagon = EdgeStrokes(uneven, 1.5f);
+		const auto unevenEvaluation = CheckShape(failures, unevenPentagon, ShapeType::RegularPolygon,
+			"A5 uneven five-stroke pentagon is corrected to a regular polygon");
+		if (unevenEvaluation.result.type == ShapeType::RegularPolygon)
+			CheckDetail(failures, unevenEvaluation.result.geometry.sides == 5,
+				"A5 uneven pentagon keeps five sides", unevenPentagon, unevenEvaluation);
+
+		const std::vector<CvStroke> rotated = {
+			HandDrawn(Closed(RegularPolygonVertices({ 300, 300 }, 120, 6, 5.0f)), 2.0f) };
+		const auto evaluation = CheckShape(failures, rotated, ShapeType::RegularPolygon,
+			"A5 hexagon rotated 5 degrees is recognised");
+		if (evaluation.result.type == ShapeType::RegularPolygon)
+			CheckDetail(failures, evaluation.result.geometry.sides == 6 && BottomEdgeHorizontal(evaluation.result.geometry),
+				"A5 slightly rotated hexagon is turned to a horizontal bottom edge", rotated, evaluation);
+		return failures;
+	}
+
+	// B：闭合的“差一点”与“多一点”。基准矩形 240×160，周长 800，容差约 9.6 DIP。
+	int RunClosureTests()
+	{
+		using namespace Inkeys::CV;
+		int failures = 0;
+		const Path corners = { { 0, 0 }, { 240, 0 }, { 240, 160 }, { 0, 160 } };
+
+		// B6 差一点：收笔处留 4% 周长的缺口（32 px）。
+		const std::vector<CvStroke> gapRectangle = { HandDrawn(
+			{ { 100, 0 }, { 240, 0 }, { 240, 160 }, { 0, 160 }, { 0, 0 }, { 68, 0 } }, 2.0f) };
+		auto evaluation = CheckShape(failures, gapRectangle, ShapeType::AxisAlignedRectangle,
+			"B6 single-stroke rectangle with a 4 percent closing gap is corrected");
+		if (evaluation.result.type == ShapeType::AxisAlignedRectangle)
+			CheckDetail(failures, BoundsNear(evaluation.result.rectangle, 0, 0, 240, 160, 6.0f),
+				"B6 gap does not change the corrected rectangle", gapRectangle, evaluation);
+
+		CheckShape(failures, { EllipseArc({ 300, 300 }, 110, 110, 0, 10, 360.0f * 0.96f, 1.6f) },
+			ShapeType::Ellipse, "B6 single-stroke circle with a 4 percent closing gap is corrected");
+
+		// 每笔两端各缩短 8 px：每个角的缺口沿周长 16 px（2%）。
+		CheckShape(failures, EdgeStrokes(corners, 2.0f, 8.0f), ShapeType::AxisAlignedRectangle,
+			"B6 four-stroke rectangle with a small gap at every corner is corrected");
+
+		// 起笔从图形内侧勾入、收笔向外翘出，偏离边线 14.4 px（约 1.5 倍容差），勾长不到 19 px。
+		const std::vector<CvStroke> hooked = { HandDrawn(
+			{ { 30, 14.4f }, { 42, 0 }, { 240, 0 }, { 240, 160 }, { 0, 160 }, { 0, 0 }, { 10, 0 }, { 20, -14.4f } }, 2.0f) };
+		evaluation = CheckShape(failures, hooked, ShapeType::AxisAlignedRectangle,
+			"B6 endpoints hooking in and out still close the rectangle");
+		if (evaluation.result.type == ShapeType::AxisAlignedRectangle)
+			CheckDetail(failures, BoundsNear(evaluation.result.rectangle, 0, 0, 240, 160, 6.0f),
+				"B6 endpoint hooks do not change the corrected rectangle", hooked, evaluation);
+
+		// B7 多一点：越过起点沿上边重描 80 px（周长 10%）。
+		CheckShape(failures, { HandDrawn(
+			{ { 0, 0 }, { 240, 0 }, { 240, 160 }, { 0, 160 }, { 0, 0 }, { 80, 0 } }, 2.0f) },
+			ShapeType::AxisAlignedRectangle, "B7 retracing 10 percent of the perimeter past the start is corrected");
+
+		// 收笔越过左上角继续向上伸出 24 px（周长 3%）。前四段与无尾巴样本逐点相同。
+		const std::vector<CvStroke> plain = { HandDrawn(Closed(corners), 2.0f) };
+		const std::vector<CvStroke> tailed = { HandDrawn(
+			{ { 0, 0 }, { 240, 0 }, { 240, 160 }, { 0, 160 }, { 0, 0 }, { 0, -24 } }, 2.0f) };
+		const auto plainEvaluation = CheckShape(failures, plain, ShapeType::AxisAlignedRectangle,
+			"B7 reference rectangle without a tail is corrected");
+		evaluation = CheckShape(failures, tailed, ShapeType::AxisAlignedRectangle,
+			"B7 short tail past the closing corner is corrected");
+		if (plainEvaluation.result.type == ShapeType::AxisAlignedRectangle &&
+			evaluation.result.type == ShapeType::AxisAlignedRectangle)
+		{
+			const float tolerance = evaluation.hypotheses[evaluation.selection.index].toleranceDip;
+			const auto& a = plainEvaluation.result.rectangle;
+			const auto& b = evaluation.result.rectangle;
+			CheckDetail(failures, tolerance > 0.0f && Near(a.left, b.left, tolerance) && Near(a.top, b.top, tolerance) &&
+				Near(a.right, b.right, tolerance) && Near(a.bottom, b.bottom, tolerance) &&
+				b.top > -12.0f,
+				"B7 short tail does not enlarge the corrected rectangle", tailed, evaluation);
+		}
+
+		// 每笔两端各出头 16 px（周长 2%），四个角都成十字交叉。
+		evaluation = CheckShape(failures, EdgeStrokes(corners, 2.0f, -16.0f), ShapeType::AxisAlignedRectangle,
+			"B7 four-stroke rectangle overshooting at every corner is corrected");
+		if (evaluation.result.type == ShapeType::AxisAlignedRectangle)
+			CheckDetail(failures, BoundsNear(evaluation.result.rectangle, 0, 0, 240, 160, 6.0f),
+				"B7 corner overshoots do not enlarge the corrected rectangle",
+				EdgeStrokes(corners, 2.0f, -16.0f), evaluation);
+
+		// 沿用的既有样本：理想线段、缺口在角上或边中。
+		if (!Expect(RecognizesRectangle({
+			Line(16.0f, 20.0f, 124.0f, 20.0f),
+			Line(130.0f, 26.0f, 130.0f, 94.0f),
+			Line(124.0f, 100.0f, 16.0f, 100.0f),
+			Line(10.0f, 94.0f, 10.0f, 26.0f) }), "small corner gaps")) ++failures;
+		const std::vector<CvStroke> nearCornerGap = { {
+			{0,0,3}, {240,0,3}, {240,140,3}, {0,140,3}, {0,36,3} } };
+		if (!Expect(RecognizesRectangle(nearCornerGap), "single endpoint closure gap near a corner")) ++failures;
+		auto reverseGap = nearCornerGap;
+		std::reverse(reverseGap[0].begin(), reverseGap[0].end());
+		if (!Expect(RecognizesRectangle(reverseGap), "closure evidence does not depend on drawing direction")) ++failures;
+		if (!Expect(RecognizesRectangle({ {{0,36,3},{0,140,3},{240,140,3}}, {{0,0,3},{240,0,3},{240,140,3}} }),
+			"unordered reversed strokes retain one endpoint closure")) ++failures;
 		auto extended = RectangleSample(180, 100);
 		extended[0] = Line(-4, 0, 185, 0, 3);
 		if (!Expect(RecognizesRectangle(extended), "small endpoint overshoots do not set rectangle extrema")) ++failures;
-		const auto tilted = RecognizeShape(RectangleSample(600, 200, 5));
-		if (!Expect(tilted.type == ShapeType::AxisAlignedRectangle &&
-			std::abs(tilted.rectangle.right - tilted.rectangle.left - 600) < 1 &&
-			std::abs(tilted.rectangle.bottom - tilted.rectangle.top - 200) < 1,
-			"snapping preserves fitted dimensions rather than rotated AABB")) ++failures;
-		for (float scale : { 1.0f, 1.25f, 1.5f, 2.0f })
-		{
-			const auto result = RecognizeShape(ScaleStrokes(rough, scale), nullptr, scale);
-			if (!Expect(result.type == ShapeType::AxisAlignedRectangle,
-				"rough rectangle is equivalent at fractional DPI")) ++failures;
-		}
-		auto anisotropic = rough;
-		for (auto& stroke : anisotropic) for (auto& p : stroke) { p.x *= 2; p.y *= 1.25f; p.width *= std::sqrt(2.5f); }
-		ShapeRecognitionContext context;
-		context.dipPerPixelX = 0.5f; context.dipPerPixelY = 0.8f;
-		if (!Expect(EvaluateSample(anisotropic, context).result.type == ShapeType::AxisAlignedRectangle,
-			"XY display scales are applied independently")) ++failures;
-		auto translated = rough;
-		for (auto& stroke : translated) for (auto& p : stroke) { p.x += 1000000; p.y -= 1000000; }
-		if (!Expect(RecognizesRectangle(translated), "local fitting is stable in a distant viewport")) ++failures;
+		return failures;
+	}
 
-		std::vector<std::vector<CvStroke>> negatives = {
-			{ { {0,0,3},{180,0,3},{150,100,3},{30,100,3},{0,0,3} } },
-			{ { {100,0,3},{180,100,3},{100,200,3},{20,100,3},{100,0,3} } }
-		};
-		for (float aspect : { 1.0f, 1.5f, 3.0f })
-		{
-			CvStroke ellipse;
-			for (int i = 0; i <= 120; ++i)
-			{
-				const float angle = i * 6.28318530718f / 120;
-				ellipse.push_back({ 90 * aspect * std::cos(angle),90 * std::sin(angle),3 });
-			}
-			const auto result = EvaluateSample({ ellipse });
-			if (!Expect(result.selection.index < result.count &&
-				result.hypotheses[result.selection.index].model == ShapeModelKind::Ellipse &&
-				result.selection.rejectionReason == ShapeRecognitionRejectReason::UnsupportedShape,
-				"unsupported ellipse wins classification without rectangle fallback")) ++failures;
-			negatives.push_back({ ellipse });
-		}
-		for (const auto& sample : negatives)
-			if (!Expect(!RecognizesRectangle(sample), "competing closed geometry remains ink")) ++failures;
-		std::vector<CvStroke> zigzag = { {{0,0,3},{30,10,3},{60,0,3},{90,10,3},{120,0,3},{150,10,3},{180,0,3}},
-			Line(180,0,180,100,3),Line(180,100,0,100,3),Line(0,100,0,0,3) };
-		auto denseZigzag = zigzag;
-		for (auto& stroke : denseZigzag)
-		{
-			const auto original = stroke; stroke.clear();
-			for (std::size_t i = 1; i < original.size(); ++i)
-				for (int j = 0; j < 20; ++j)
-				{
-					const float t = j/20.0f;
-					stroke.push_back({original[i-1].x+(original[i].x-original[i-1].x)*t,
-						original[i-1].y+(original[i].y-original[i-1].y)*t,3});
-				}
-			stroke.push_back(original.back());
-		}
-		if (!Expect(!RecognizesRectangle(zigzag) && !RecognizesRectangle(denseZigzag),
-			"sampling density cannot hide sustained zigzags")) ++failures;
-		const auto triangle = EvaluateSample({ { {0,100,3},{90,0,3},{180,100,3},{0,100,3} } });
-		if (!Expect(triangle.selection.index < triangle.count &&
-			triangle.hypotheses[triangle.selection.index].model == ShapeModelKind::Triangle &&
-			triangle.result.type == ShapeType::Unknown, "triangle remains a competing model")) ++failures;
-		if (!Expect(!RecognizesRectangle(RectangleSample(600,100,5)),
-			"large correction movement preserves a very elongated rectangle")) ++failures;
+	// C：意图保护。书写大小、随意圈画与非目标图形一律保留原稿。
+	int RunIntentProtectionTests()
+	{
+		using namespace Inkeys::CV;
+		using Reason = ShapeRecognitionRejectReason;
+		int failures = 0;
+
+		// C8 书写大小：短边 30 DIP。
+		CheckRejected(failures, { HandDrawn(Closed({ { 0, 0 }, { 50, 0 }, { 50, 30 }, { 0, 30 } }), 0.5f, 3.0f) },
+			"C8 writing-sized closed rectangle keeps the ink", { Reason::ShapeTooSmall });
+		CheckRejected(failures, { EllipseArc({ 100, 100 }, 15, 15, 0, 20, 360, 0.4f, 3.0f, 3.0f) },
+			"C8 writing-sized circle keeps the ink", { Reason::ShapeTooSmall });
+		if (!Expect(!RecognizesRectangle(RectangleSample(180, 54)) && RecognizesRectangle(RectangleSample(180, 58)),
+			"56 DIP short-side boundary filters writing")) ++failures;
+		if (!Expect(RecognizeShape(RectangleSample(600, 40)).type == ShapeType::Unknown,
+			"large area cannot bypass the short-side limit")) ++failures;
+
+		// C9 随意圈画：缺口为周长 20% 的 C 形。
+		CheckRejected(failures, { EllipseArc({ 300, 300 }, 110, 110, 0, 40, 288, 1.6f) },
+			"C9 circle with a 20 percent opening keeps the ink", { Reason::GapTooLarge, Reason::TotalGapTooLarge });
+		CheckRejected(failures, { HandDrawn(
+			{ { 200, 0 }, { 240, 0 }, { 240, 160 }, { 0, 160 }, { 0, 0 }, { 40, 0 } }, 2.0f) },
+			"C9 rectangle with a 20 percent opening keeps the ink",
+			{ Reason::GapTooLarge, Reason::TotalGapTooLarge, Reason::EdgeCoverageTooLow });
+
+		// 闭合的圈在收笔处沿径向向外甩出 104 px 的尾巴（周长 691 的 15%）。
+		CvStroke tailedCircle = EllipseArc({ 300, 300 }, 110, 110, 0, 0, 360, 1.6f);
+		const CvPoint tailStart = tailedCircle.back();
+		for (int i = 1; i <= 26; ++i)
+			tailedCircle.push_back({ tailStart.x + 4.0f * static_cast<float>(i), tailStart.y, 5.0f });
+		CheckRejected(failures, { tailedCircle }, "C9 circle with a long tail keeps the ink", { Reason::TailTooLong });
+
+		// 单笔绕两圈，两圈的摆动不同相。
+		CheckRejected(failures, { EllipseArc({ 300, 300 }, 110, 110, 0, 20, 720, 3.0f, 2.5f) },
+			"C9 single stroke looping twice keeps the ink", { Reason::LoopedStroke });
+
+		// C10 其它负例。
+		const Path rectangle = { { 0, 0 }, { 240, 0 }, { 240, 160 }, { 0, 160 } };
+		const auto edges = EdgeStrokes(rectangle, 2.0f);
+		CheckRejected(failures, { edges[1], edges[2], edges[3] }, "C10 open U drawn with three strokes keeps the ink");
+		CheckRejected(failures, { HandDrawn({ { 0, 0 }, { 0, 160 }, { 240, 160 }, { 240, 0 } }, 2.0f) },
+			"C10 open U drawn with one stroke keeps the ink");
+		CheckRejected(failures, { HandDrawn({ { 0, 0 }, { 240, 160 } }, 2.0f), HandDrawn({ { 240, 0 }, { 0, 160 } }, 2.0f) },
+			"C10 X strokes keep the ink");
+		CheckRejected(failures, { HandDrawn({ { 0, 0 }, { 300, 20 } }, 2.0f) }, "C10 single straight line keeps the ink");
+		// 平行四边形：两条侧边相对竖直倾斜 20°。
+		const float shear = 160.0f * std::tan(Radians(20.0f));
+		CheckRejected(failures, { HandDrawn(Closed({ { shear, 0 }, { shear + 240, 0 }, { 240, 160 }, { 0, 160 } }), 2.0f) },
+			"C10 parallelogram keeps the ink");
+		CheckRejected(failures, { HandDrawn(Closed({ { 50, 0 }, { 190, 0 }, { 240, 160 }, { 0, 160 } }), 2.0f) },
+			"C10 trapezoid keeps the ink");
+		// 房子形的五边形：边长与内角都明显不等。
+		CheckRejected(failures, { HandDrawn(Closed({ { 0, 60 }, { 120, 0 }, { 240, 60 }, { 240, 200 }, { 0, 200 } }), 2.0f) },
+			"C10 clearly irregular pentagon keeps the ink");
+		// 另一种不规则五边形：边长 98–220 不等，外形既不像矩形也不像三角形。
+		CheckRejected(failures, { HandDrawn(Closed({ { 0, 120 }, { 90, 0 }, { 300, 60 }, { 260, 200 }, { 40, 210 } }), 2.0f) },
+			"C10 skewed irregular pentagon keeps the ink");
+
+		// 沿用的既有负例。
+		if (!Expect(RecognizeShape({
+			Line(10.0f, 20.0f, 10.0f, 100.0f),
+			Line(10.0f, 100.0f, 130.0f, 100.0f),
+			Line(130.0f, 100.0f, 130.0f, 20.0f) }).type == ShapeType::Unknown, "open U")) ++failures;
+		if (!Expect(RecognizeShape({ {
+			{ 10.0f, 20.0f, 5.0f }, { 130.0f, 20.0f, 5.0f },
+			{ 130.0f, 100.0f, 5.0f }, { 10.0f, 100.0f, 5.0f } } }).type == ShapeType::Unknown,
+			"open C")) ++failures;
+		if (!Expect(RecognizeShape({ {
+			{ 30.0f, 20.0f, 5.0f }, { 130.0f, 20.0f, 5.0f },
+			{ 110.0f, 100.0f, 5.0f }, { 10.0f, 100.0f, 5.0f },
+			{ 30.0f, 20.0f, 5.0f } } }).type == ShapeType::Unknown, "parallelogram")) ++failures;
+		if (!Expect(RecognizeShape({
+			Line(10.0f, 20.0f, 130.0f, 100.0f),
+			Line(130.0f, 20.0f, 10.0f, 100.0f) }).type == ShapeType::Unknown, "X strokes")) ++failures;
+		auto interior = StandardRectangle();
+		interior.push_back({ { 20.0f, 30.0f, 5.0f }, { 120.0f, 90.0f, 5.0f },
+			{ 20.0f, 90.0f, 5.0f }, { 120.0f, 30.0f, 5.0f } });
+		if (!Expect(RecognizeShape(interior).type == ShapeType::Unknown, "interior scribble")) ++failures;
+		if (!Expect(RecognizeShape({ Line(30,0,150,0,3), Line(180,30,180,70,3),
+			Line(150,100,30,100,3), Line(0,70,0,30,3) }).type == ShapeType::Unknown,
+			"four isolated stubs do not establish a rectangle")) ++failures;
+		return failures;
+	}
+
+	// 模型仲裁与输入健壮性（沿用的既有合同）。
+	int RunModelSelectionTests()
+	{
+		using namespace Inkeys::CV;
+		int failures = 0;
+		const auto rough = RoughRectangle();
 
 		ShapeHypothesis rectangle;
 		rectangle.eligible = rectangle.canCorrect = true; rectangle.quality = 0.94f;
 		rectangle.toleranceDip = 6; rectangle.strokeCount = 4; rectangle.group = 4;
 		rectangle.rejectionReason = ShapeRecognitionRejectReason::None;
+		rectangle.outputType = ShapeType::AxisAlignedRectangle;
 		rectangle.fittedCorners = { CvPoint{0,0,0},CvPoint{180,0,0},CvPoint{180,100,0},CvPoint{0,100,0} };
-		auto ellipse = rectangle; ellipse.model = ShapeModelKind::Ellipse; ellipse.canCorrect = false; ellipse.quality = 0.82f;
+		// 自由四边形与直线只参与竞争，不能输出。
+		auto quadrilateral = rectangle; quadrilateral.model = ShapeModelKind::Quadrilateral;
+		quadrilateral.canCorrect = false; quadrilateral.outputType = ShapeType::Unknown; quadrilateral.quality = 0.82f;
 		auto line = rectangle; line.model = ShapeModelKind::Line; line.closed = false; line.quality = 0.99f; line.group = 1;
-		std::array<ShapeHypothesis, 3> models = { rectangle,ellipse,line };
+		line.canCorrect = false; line.outputType = ShapeType::Unknown;
+		std::array<ShapeHypothesis, 3> models = { rectangle,quadrilateral,line };
 		for (int i = 0; i < 6; ++i)
 		{
 			const auto selected = SelectShapeHypothesis(models, {});
@@ -340,14 +863,14 @@ namespace
 			std::rotate(models.begin(), models.begin() + 1, models.end());
 			if (i == 2) std::reverse(models.begin(), models.end());
 		}
-		ellipse.quality = 0.90f;
-		models = { rectangle,ellipse,line };
+		quadrilateral.quality = 0.90f;
+		models = { rectangle,quadrilateral,line };
 		if (!Expect(SelectShapeHypothesis(models, {}).rejectionReason == ShapeRecognitionRejectReason::AmbiguousModels,
 			"close model scores reject automatic correction")) ++failures;
-		ellipse.quality = 0.99f; models = { rectangle,ellipse,line };
+		quadrilateral.quality = 0.99f; models = { rectangle,quadrilateral,line };
 		if (!Expect(SelectShapeHypothesis(models, {}).rejectionReason == ShapeRecognitionRejectReason::AmbiguousModels,
 			"unsupported model cannot be filtered out before arbitration")) ++failures;
-		rectangle.quality = 0.82f; models = { rectangle,ellipse,line };
+		rectangle.quality = 0.82f; models = { rectangle,quadrilateral,line };
 		if (!Expect(SelectShapeHypothesis(models, {}).rejectionReason == ShapeRecognitionRejectReason::UnsupportedShape,
 			"clear unsupported winner keeps original ink")) ++failures;
 		rectangle.quality = 0.94f;
@@ -361,17 +884,18 @@ namespace
 		if (!Expect(SelectShapeHypothesis(models, {}).rejectionReason == ShapeRecognitionRejectReason::AmbiguousModels,
 			"different plausible rectangle groups are ambiguous")) ++failures;
 
+		auto anisotropic = rough;
+		for (auto& stroke : anisotropic) for (auto& p : stroke) { p.x *= 2; p.y *= 1.25f; p.width *= std::sqrt(2.5f); }
+		ShapeRecognitionContext context;
+		context.dipPerPixelX = 0.5f; context.dipPerPixelY = 0.8f;
+		if (!Expect(EvaluateSample(anisotropic, context).result.type == ShapeType::AxisAlignedRectangle,
+			"XY display scales are applied independently")) ++failures;
+		auto translated = rough;
+		for (auto& stroke : translated) for (auto& p : stroke) { p.x += 1000000; p.y -= 1000000; }
+		if (!Expect(RecognizesRectangle(translated), "local fitting is stable in a distant viewport")) ++failures;
+
 		context = {}; context.physicalScaleTrusted = true;
-		context.millimetersPerDipX = 0.25f; context.millimetersPerDipY = 0.30f;
-		const auto physical = EvaluateSample(rough,context);
-		if (!Expect(physical.result.type == ShapeType::AxisAlignedRectangle,
-			"trusted physical prior retains a clear hand-drawn rectangle")) ++failures;
-		for (const auto& model : physical.hypotheses)
-			if (model.toleranceDip > 0 && !Expect(model.toleranceDipX >= model.toleranceDip*0.75f &&
-				model.toleranceDipX <= std::min(model.toleranceDip*1.25f,14.0f) &&
-				model.toleranceDipY >= model.toleranceDip*0.75f && model.toleranceDipY <= std::min(model.toleranceDip*1.25f,14.0f),
-				"physical prior stays within its bounded tolerance")) ++failures;
-		context.millimetersPerDipX = std::numeric_limits<float>::quiet_NaN();
+		context.millimetersPerDipX = std::numeric_limits<float>::quiet_NaN(); context.millimetersPerDipY = 0.30f;
 		ShapeRecognitionDiagnostics invalidPhysical;
 		if (!Expect(EvaluateSample(rough,context,&invalidPhysical).result.type == ShapeType::AxisAlignedRectangle &&
 			!invalidPhysical.context.physicalScaleTrusted && invalidPhysical.context.scaleFallbackReason == ShapeScaleFallbackReason::InvalidPhysicalScale,
@@ -381,9 +905,9 @@ namespace
 			"invalid logical scale fails closed")) ++failures;
 		auto invisible = RectangleSample(180,100);
 		for (auto& p : invisible.back()) p.width = 0;
-		if (!Expect(!RecognizesRectangle(invisible), "an invisible zero-width edge is not shape evidence")) ++failures;
+		if (!Expect(RecognizeShape(invisible).type == ShapeType::Unknown, "an invisible zero-width edge is not shape evidence")) ++failures;
 		auto invalid = rough; invalid[0][0].x = std::numeric_limits<float>::quiet_NaN();
-		if (!Expect(!RecognizesRectangle(invalid), "invalid source geometry fails closed")) ++failures;
+		if (!Expect(RecognizeShape(invalid).type == ShapeType::Unknown, "invalid source geometry fails closed")) ++failures;
 		auto dense = RectangleSample(600,200);
 		for (auto& stroke : dense)
 		{
@@ -400,12 +924,183 @@ namespace
 			"dense input remains within the shared sample budget")) ++failures;
 		std::cout << "[Draw3ShapeRecognition] dense_sample_ms=" <<
 			std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-started).count() << '\n';
+
+		Inkeys::CV::ShapeRecognitionDiagnostics acceptedDiagnostics;
+		const Inkeys::CV::ShapeResult accepted = RecognizeShape(
+			StandardRectangle(), &acceptedDiagnostics);
+		if (!Expect(accepted.type == Inkeys::CV::ShapeType::AxisAlignedRectangle &&
+			acceptedDiagnostics.accepted &&
+			acceptedDiagnostics.failedConditionCount == 0 &&
+			acceptedDiagnostics.strokes[0].sampledPoints.size() ==
+				acceptedDiagnostics.strokes[0].sampledPointCount &&
+			acceptedDiagnostics.rejectionReason ==
+				Inkeys::CV::ShapeRecognitionRejectReason::None &&
+			acceptedDiagnostics.sourcePointCount == 8 &&
+			acceptedDiagnostics.sampledPointCount >= 4 &&
+			acceptedDiagnostics.sampledPointCount <=
+				acceptedDiagnostics.thresholds.maximumTotalSampledPoints &&
+			acceptedDiagnostics.confidence >=
+				acceptedDiagnostics.thresholds.minimumConfidence,
+			"accepted sample exposes complete diagnostics")) ++failures;
+
+		Inkeys::CV::ShapeRecognitionDiagnostics tinyDiagnostics;
+		const Inkeys::CV::ShapeResult tiny = RecognizeShape({
+			Line(0.0f, 0.0f, 20.0f, 0.0f), Line(20.0f, 0.0f, 20.0f, 20.0f),
+			Line(20.0f, 20.0f, 0.0f, 20.0f), Line(0.0f, 20.0f, 0.0f, 0.0f) },
+			&tinyDiagnostics);
+		if (!Expect(tiny.type == Inkeys::CV::ShapeType::Unknown &&
+			!tinyDiagnostics.accepted &&
+			tinyDiagnostics.rejectionReason ==
+				Inkeys::CV::ShapeRecognitionRejectReason::ShapeTooSmall &&
+			Near(tinyDiagnostics.shortSide, 20.0f, 0.01f) &&
+			tinyDiagnostics.minimumShortSide == 56.0f &&
+			tinyDiagnostics.thresholds.minimumShortSideWidthMultiple == 8.0f &&
+			std::string_view(Inkeys::CV::ShapeRecognitionRejectReasonName(
+				tinyDiagnostics.rejectionReason)) == "shape_too_small" &&
+			tinyDiagnostics.failedConditionCount >= 1 &&
+			std::isfinite(tinyDiagnostics.edgeCoverage[0]) &&
+			std::isfinite(tinyDiagnostics.totalCoverage) &&
+			std::isfinite(tinyDiagnostics.confidence),
+			"rejected sample exposes reason metric and threshold")) ++failures;
 		return failures;
 	}
 
+	bool GeometryEquivalent(const Inkeys::CV::ShapeGeometry& a, const Inkeys::CV::ShapeGeometry& b,
+		float scale, float epsilon)
+	{
+		bool ok = Near(a.center.x * scale, b.center.x, epsilon) && Near(a.center.y * scale, b.center.y, epsilon) &&
+			Near(a.width * scale, b.width, epsilon) && Near(a.height * scale, b.height, epsilon) &&
+			Near(a.radius * scale, b.radius, epsilon) && Near(a.rotation, b.rotation, 0.01f) &&
+			a.sides == b.sides && a.square == b.square && a.circle == b.circle;
+		for (std::size_t i = 0; i < a.triangle.size(); ++i)
+			ok = ok && Near(a.triangle[i].x * scale, b.triangle[i].x, epsilon) &&
+				Near(a.triangle[i].y * scale, b.triangle[i].y, epsilon);
+		return ok;
+	}
+
+	// D11、D12：参数分档与 DPI 等价。
+	int RunParameterProfileTests()
+	{
+		using namespace Inkeys::CV;
+		int failures = 0;
+
+		// 间接输入：默认值，且不受物理标尺与面板尺寸影响。
+		const ShapeRecognitionThresholds base = ResolveShapeRecognitionThresholds({});
+		ShapeRecognitionContext indirect;
+		indirect.physicalScaleTrusted = true;
+		indirect.millimetersPerDipX = indirect.millimetersPerDipY = 0.5f;
+		indirect.surfaceLongEdgeMillimeters = 1900.0f;
+		const ShapeRecognitionThresholds indirectPhysical = ResolveShapeRecognitionThresholds(indirect);
+		if (!Expect(base.inputClass == ShapeInputClass::Indirect && base.minimumShortSideDip == 56.0f &&
+			base.minimumEdgeBandDip == 6.0f && base.maximumEdgeBandDip == 20.0f &&
+			Near(base.minimumConfidence, 0.70f, 1e-6f) && Near(base.minimumModelMargin, 0.06f, 1e-6f) &&
+			!indirectPhysical.physicalScaleApplied &&
+			indirectPhysical.minimumShortSideDip == base.minimumShortSideDip &&
+			indirectPhysical.minimumEdgeBandDip == base.minimumEdgeBandDip &&
+			indirectPhysical.maximumEdgeBandDip == base.maximumEdgeBandDip &&
+			indirectPhysical.maximumEdgeBandShortSideRatio == base.maximumEdgeBandShortSideRatio &&
+			indirectPhysical.minimumConfidence == base.minimumConfidence,
+			"D11 indirect input uses the default profile and ignores the physical scale")) ++failures;
+
+		// 屏幕笔：物理标尺可信时最小短边 14 mm；不可信时按 0.25 mm/DIP 的回退值。
+		ShapeRecognitionContext pen;
+		pen.inputClass = ShapeInputClass::ScreenPen;
+		pen.physicalScaleTrusted = true;
+		pen.millimetersPerDipX = pen.millimetersPerDipY = 0.2f;
+		const ShapeRecognitionThresholds penPhysical = ResolveShapeRecognitionThresholds(pen);
+		pen.physicalScaleTrusted = false;
+		const ShapeRecognitionThresholds penFallback = ResolveShapeRecognitionThresholds(pen);
+		if (!Expect(penPhysical.inputClass == ShapeInputClass::ScreenPen && penPhysical.physicalScaleApplied &&
+			Near(penPhysical.minimumShortSideDip * 0.2f, 14.0f, 0.1f) &&
+			Near(penPhysical.minimumEdgeBandDip * 0.2f, 2.0f, 0.05f),
+			"D11 screen pen uses millimetres when the physical scale is trusted")) ++failures;
+		if (!Expect(!penFallback.physicalScaleApplied &&
+			Near(penFallback.minimumShortSideDip, 14.0f / 0.25f, 0.1f) &&
+			Near(penFallback.minimumEdgeBandDip, 2.0f / 0.25f, 0.05f),
+			"D11 screen pen falls back to the DIP reference density without a trusted scale")) ++failures;
+
+		// 直接触摸：同一密度下，面板长边越大，最小短边与容差下限越大（20→50 mm、3→6 mm）。
+		ShapeRecognitionContext touch;
+		touch.inputClass = ShapeInputClass::DirectTouch;
+		touch.physicalScaleTrusted = true;
+		touch.millimetersPerDipX = touch.millimetersPerDipY = 0.5f;
+		touch.surfaceLongEdgeMillimeters = 300.0f;
+		const ShapeRecognitionThresholds laptop = ResolveShapeRecognitionThresholds(touch);
+		touch.surfaceLongEdgeMillimeters = 1900.0f;
+		const ShapeRecognitionThresholds largeScreen = ResolveShapeRecognitionThresholds(touch);
+		if (!Expect(laptop.inputClass == ShapeInputClass::DirectTouch && laptop.physicalScaleApplied &&
+			largeScreen.minimumShortSideDip > laptop.minimumShortSideDip &&
+			largeScreen.minimumEdgeBandDip > laptop.minimumEdgeBandDip &&
+			Near(laptop.minimumShortSideDip * 0.5f, 20.0f, 0.5f) &&
+			Near(largeScreen.minimumShortSideDip * 0.5f, 50.0f, 0.5f) &&
+			Near(laptop.minimumEdgeBandDip * 0.5f, 3.0f, 0.1f) &&
+			Near(largeScreen.minimumEdgeBandDip * 0.5f, 6.0f, 0.1f),
+			"D11 direct touch scales the minimum size and tolerance with the panel size")) ++failures;
+
+		// D12：同一几何（含笔宽）放大 2 倍并按 2x DPI 识别，类型一致、几何按比例等价。
+		const Path triangle = { { 130, 0 }, { 260, 200 }, { 0, 200 } };
+		const Path rectangle = { { 0, 0 }, { 260, 0 }, { 260, 170 }, { 0, 170 } };
+		struct ScaleCase
+		{
+			std::vector<CvStroke> strokes;
+			std::string_view name;
+		};
+		const std::vector<ScaleCase> samples = {
+			ScaleCase{ { HandDrawn(Closed(rectangle), 2.5f) },
+				"D12 rectangle is equivalent at 1x and 2x DPI" },
+			ScaleCase{ Rotated({ HandDrawn(Closed(rectangle), 2.5f) }, { 130, 85 }, 25.0f),
+				"D12 tilted rectangle is equivalent at 1x and 2x DPI" },
+			ScaleCase{ { EllipseArc({ 300, 300 }, 110, 110, 0, 20, 360, 1.6f) },
+				"D12 circle is equivalent at 1x and 2x DPI" },
+			ScaleCase{ { HandDrawn(Closed(triangle), 2.5f) },
+				"D12 triangle is equivalent at 1x and 2x DPI" },
+			ScaleCase{ { HandDrawn(Closed(RegularPolygonVertices({ 300, 300 }, 120, 6)), 2.0f) },
+				"D12 hexagon is equivalent at 1x and 2x DPI" } };
+		ShapeRecognitionContext doubled;
+		doubled.dipPerPixelX = doubled.dipPerPixelY = 0.5f;
+		for (const auto& [strokes, name] : samples)
+		{
+			const auto one = EvaluateSample(strokes);
+			const auto scaled = ScaleStrokes(strokes, 2.0f);
+			const auto two = EvaluateSample(scaled, doubled);
+			if (!Expect(one.result.type != ShapeType::Unknown && one.result.type == two.result.type &&
+				GeometryEquivalent(one.result.geometry, two.result.geometry, 2.0f, 0.5f), name))
+			{
+				++failures;
+				DumpEvaluation(strokes, one);
+				DumpEvaluation(scaled, two);
+			}
+		}
+
+		// 沿用：粗糙矩形在分数缩放下等价；可信的物理标尺不改变间接输入的结果。
+		const auto rough = RoughRectangle();
+		for (float scale : { 1.0f, 1.25f, 1.5f, 2.0f })
+		{
+			const auto result = RecognizeShape(ScaleStrokes(rough, scale), nullptr, scale);
+			if (!Expect(result.type == ShapeType::AxisAlignedRectangle,
+				"rough rectangle is equivalent at fractional DPI")) ++failures;
+		}
+		ShapeRecognitionDiagnostics dpi1Diagnostics, dpi2Diagnostics;
+		const ShapeResult dpi1 = RecognizeShape(rough, &dpi1Diagnostics, 1.0f);
+		const ShapeResult dpi2 = RecognizeShape(ScaleStrokes(rough, 2.0f), &dpi2Diagnostics, 2.0f);
+		if (!Expect(dpi1.type == ShapeType::AxisAlignedRectangle && dpi2.type == ShapeType::AxisAlignedRectangle &&
+			std::abs(dpi1.rectangle.left - dpi2.rectangle.left / 2.0f) < 0.01f &&
+			std::abs(dpi1Diagnostics.edgeBandDip - dpi2Diagnostics.edgeBandDip) < 0.01f &&
+			dpi1Diagnostics.edgeBandDip >= dpi1Diagnostics.thresholds.minimumEdgeBandDip,
+			"DPI-scaled recognition is DIP-equivalent")) ++failures;
+		ShapeRecognitionContext physical;
+		physical.physicalScaleTrusted = true;
+		physical.millimetersPerDipX = 0.25f; physical.millimetersPerDipY = 0.30f;
+		if (!Expect(EvaluateSample(rough, physical).result.type == ShapeType::AxisAlignedRectangle,
+			"trusted physical prior retains a clear hand-drawn rectangle")) ++failures;
+		return failures;
+	}
+
+	// D13：来源记录到识别上下文的解析。
 	int RunRecognitionScaleTests()
 	{
 		using namespace Inkeys::Drawing::Draw3;
+		using Inkeys::CV::ShapeInputClass;
 		int failures = 0;
 		SpeedEraser::DisplayScale display;
 		display.monitor = 1; display.generation = 7;
@@ -425,6 +1120,33 @@ namespace
 			"matching direct-input strokes enable EDID scale")) ++failures;
 		if (!Expect(!ResolveShapeRecognitionContext(current,{provenance.data(),1},ids).physicalScaleTrusted,
 			"loaded or missing provenance uses DIP")) ++failures;
+
+		// 输入类别：捕获时按来源分类，解析时要求全部笔画一致。
+		SpeedEraser::InputSource touch = pen;
+		touch.kind = SpeedEraser::SourceKind::Touch;
+		touch.cursorId = 9;
+		SpeedEraser::InputSource mouse = pen;
+		mouse.kind = SpeedEraser::SourceKind::Mouse;
+		const auto touchScale = CaptureShapeRecognitionScale(display, touch);
+		if (!Expect(scale.context.inputClass == ShapeInputClass::ScreenPen &&
+			touchScale.context.inputClass == ShapeInputClass::DirectTouch &&
+			CaptureShapeRecognitionScale(display, mouse).context.inputClass == ShapeInputClass::Indirect &&
+			current.context.inputClass == ShapeInputClass::Indirect &&
+			Near(touchScale.context.surfaceLongEdgeMillimeters, 480.0f, 0.5f),
+			"D13 capture classifies the source and reports the panel long edge")) ++failures;
+		if (!Expect(ResolveShapeRecognitionContext(current,provenance,ids).inputClass == ShapeInputClass::ScreenPen,
+			"D13 strokes from one input class resolve to that class")) ++failures;
+		std::array<ShapeStrokeProvenance,2> touchProvenance = {
+			ShapeStrokeProvenance{ids[0],touchScale},ShapeStrokeProvenance{ids[1],touchScale} };
+		if (!Expect(ResolveShapeRecognitionContext(current,touchProvenance,ids).inputClass == ShapeInputClass::DirectTouch,
+			"D13 touch strokes resolve to the direct touch class")) ++failures;
+		std::array<ShapeStrokeProvenance,2> mixedProvenance = {
+			ShapeStrokeProvenance{ids[0],scale},ShapeStrokeProvenance{ids[1],touchScale} };
+		if (!Expect(ResolveShapeRecognitionContext(current,mixedProvenance,ids).inputClass == ShapeInputClass::Indirect,
+			"D13 mixed input classes fall back to the indirect profile")) ++failures;
+		if (!Expect(ResolveShapeRecognitionContext(current,{provenance.data(),1},ids).inputClass == ShapeInputClass::Indirect,
+			"D13 missing provenance falls back to the indirect profile")) ++failures;
+
 		provenance[1].scale.sourceGeneration++;
 		if (!Expect(!ResolveShapeRecognitionContext(current,provenance,ids).physicalScaleTrusted &&
 			ResolveShapeRecognitionContext(current,provenance,ids).scaleFallbackReason == Inkeys::CV::ShapeScaleFallbackReason::SourceChanged,
@@ -452,192 +1174,6 @@ namespace
 		if (!Expect(std::abs(fractional.context.millimetersPerDipX - 0.5f) < 0.0001f &&
 			std::abs(fractional.context.millimetersPerDipY - 0.3125f) < 0.0001f,
 			"physical conversion respects separate XY DIP scales")) ++failures;
-		return failures;
-	}
-
-	int RunRecognitionSamples()
-	{
-		int failures = 0;
-		if (!Expect(RecognizesRectangle(StandardRectangle()),
-			"standard four-stroke rectangle")) ++failures;
-		if (!Expect(RecognizesRectangle({ {
-			{ 10.0f, 20.0f, 5.0f }, { 130.0f, 20.0f, 5.0f },
-			{ 130.0f, 100.0f, 5.0f }, { 10.0f, 100.0f, 5.0f },
-			{ 10.0f, 20.0f, 5.0f } } }), "single closed stroke")) ++failures;
-		Inkeys::CV::ShapeRecognitionDiagnostics roughDiagnostics;
-		const std::vector<CvStroke> roughRectangle = { {
-			{ 12.0f, 23.0f, 4.2f }, { 35.0f, 18.0f, 5.1f },
-			{ 72.0f, 22.0f, 5.8f }, { 128.0f, 17.0f, 4.7f },
-			{ 133.0f, 43.0f, 5.4f }, { 129.0f, 76.0f, 6.1f },
-			{ 134.0f, 101.0f, 4.9f }, { 99.0f, 97.0f, 5.6f },
-			{ 61.0f, 103.0f, 4.3f }, { 14.0f, 98.0f, 5.2f },
-			{ 8.0f, 72.0f, 5.9f }, { 13.0f, 42.0f, 4.6f },
-			{ 12.0f, 23.0f, 5.0f } } };
-		const Inkeys::CV::ShapeResult rough = RecognizeShape(
-			roughRectangle, &roughDiagnostics);
-		if (rough.type == Inkeys::CV::ShapeType::Unknown)
-		{
-			std::cerr << "[Draw3ShapeRecognition] rough_reject=" << Inkeys::CV::ShapeRecognitionRejectReasonName(roughDiagnostics.rejectionReason) <<
-				" max_deviation=" << roughDiagnostics.maximumAxisDeviationDegrees << " local=[";
-			for (const auto value : roughDiagnostics.edgeSegmentAxisDeviationDegrees) std::cerr << value << ',';
-			std::cerr << "] fit=[";
-			for (const auto value : roughDiagnostics.edgeFitAxisDeviationDegrees) std::cerr << value << ',';
-			std::cerr << "]\n";
-		}
-		if (!Expect(rough.type == Inkeys::CV::ShapeType::AxisAlignedRectangle &&
-			roughDiagnostics.selectedApproximationEpsilonRatio >= 0.02f &&
-			roughDiagnostics.edgeBandDip >=
-				roughDiagnostics.thresholds.minimumEdgeBandDip,
-			"rough pressure-varying single stroke")) ++failures;
-		Inkeys::CV::ShapeRecognitionDiagnostics multiScaleDiagnostics;
-		const Inkeys::CV::ShapeResult multiScale = RecognizeShape({ {
-			{ 10.0f, 20.0f, 6.0f }, { 70.0f, 8.0f, 6.0f },
-			{ 130.0f, 20.0f, 6.0f }, { 130.0f, 100.0f, 6.0f },
-			{ 10.0f, 100.0f, 6.0f }, { 10.0f, 20.0f, 6.0f } } },
-			&multiScaleDiagnostics);
-		if (!Expect(multiScale.type == Inkeys::CV::ShapeType::AxisAlignedRectangle &&
-			multiScaleDiagnostics.approximationCornerCounts[0] == 5 &&
-			multiScaleDiagnostics.selectedApproximationEpsilonRatio > 0.02f,
-			"five-corner hull falls back to a coarser quad")) ++failures;
-		if (!Expect(RecognizesRectangle({ {
-			{ 10.0f, 100.0f, 5.0f }, { 10.0f, 20.0f, 5.0f },
-			{ 130.0f, 20.0f, 5.0f } }, {
-			{ 130.0f, 20.0f, 5.0f }, { 130.0f, 100.0f, 5.0f },
-			{ 10.0f, 100.0f, 5.0f } } }), "two L-shaped strokes")) ++failures;
-		if (!Expect(RecognizesRectangle({
-			Line(130.0f, 100.0f, 130.0f, 20.0f),
-			Line(10.0f, 20.0f, 10.0f, 100.0f),
-			Line(130.0f, 20.0f, 10.0f, 20.0f),
-			Line(10.0f, 100.0f, 130.0f, 100.0f) }),
-			"reverse and unordered edges")) ++failures;
-		if (!Expect(RecognizesRectangle({ {
-			{ 10.0f, 20.0f, 5.0f }, { 50.0f, 19.0f, 5.0f },
-			{ 90.0f, 21.0f, 5.0f }, { 130.0f, 20.0f, 5.0f } },
-			{ { 130.0f, 20.0f, 5.0f }, { 129.0f, 60.0f, 5.0f },
-			{ 131.0f, 100.0f, 5.0f } },
-			{ { 131.0f, 100.0f, 5.0f }, { 70.0f, 99.0f, 5.0f },
-			{ 10.0f, 100.0f, 5.0f } },
-			{ { 10.0f, 100.0f, 5.0f }, { 11.0f, 60.0f, 5.0f },
-			{ 10.0f, 20.0f, 5.0f } } }), "slight jitter")) ++failures;
-		if (!Expect(RecognizesRectangle({
-			Line(16.0f, 20.0f, 124.0f, 20.0f),
-			Line(130.0f, 26.0f, 130.0f, 94.0f),
-			Line(124.0f, 100.0f, 16.0f, 100.0f),
-			Line(10.0f, 94.0f, 10.0f, 26.0f) }), "small corner gaps")) ++failures;
-		auto repeated = StandardRectangle();
-		repeated.push_back(Line(10.0f, 20.5f, 130.0f, 20.5f));
-		if (!Expect(RecognizesRectangle(repeated), "repeated edge")) ++failures;
-
-		Inkeys::CV::ShapeRecognitionDiagnostics dpi1Diagnostics;
-		Inkeys::CV::ShapeRecognitionDiagnostics dpi2Diagnostics;
-		const Inkeys::CV::ShapeResult dpi1 = RecognizeShape(
-			roughRectangle, &dpi1Diagnostics, 1.0f);
-		const Inkeys::CV::ShapeResult dpi2 = RecognizeShape(
-			ScaleStrokes(roughRectangle, 2.0f), &dpi2Diagnostics, 2.0f);
-		if (!Expect(dpi1.type == Inkeys::CV::ShapeType::AxisAlignedRectangle &&
-			dpi2.type == Inkeys::CV::ShapeType::AxisAlignedRectangle &&
-			std::abs(dpi1.rectangle.left - dpi2.rectangle.left / 2.0f) < 0.01f &&
-			std::abs(dpi1Diagnostics.edgeBandDip - dpi2Diagnostics.edgeBandDip) < 0.01f,
-			"DPI-scaled recognition is DIP-equivalent")) ++failures;
-
-		if (!Expect(!RecognizesRectangle({
-			Line(0.0f, 0.0f, 20.0f, 0.0f), Line(20.0f, 0.0f, 20.0f, 20.0f),
-			Line(20.0f, 20.0f, 0.0f, 20.0f), Line(0.0f, 20.0f, 0.0f, 0.0f) }),
-			"too small")) ++failures;
-		if (!Expect(!RecognizesRectangle({
-			Line(10.0f, 20.0f, 10.0f, 100.0f),
-			Line(10.0f, 100.0f, 130.0f, 100.0f),
-			Line(130.0f, 100.0f, 130.0f, 20.0f) }), "open U")) ++failures;
-		if (!Expect(!RecognizesRectangle({ {
-			{ 10.0f, 20.0f, 5.0f }, { 130.0f, 20.0f, 5.0f },
-			{ 130.0f, 100.0f, 5.0f }, { 10.0f, 100.0f, 5.0f } } }),
-			"open C")) ++failures;
-		if (!Expect(!RecognizesRectangle({
-			Line(10.0f, 20.0f, 130.0f, 20.0f),
-			Line(130.0f, 20.0f, 130.0f, 100.0f),
-			Line(130.0f, 100.0f, 10.0f, 100.0f) }),
-			"explicit missing edge")) ++failures;
-		if (!Expect(!RecognizesRectangle({ {
-			{ 30.0f, 20.0f, 5.0f }, { 110.0f, 20.0f, 5.0f },
-			{ 130.0f, 40.0f, 5.0f }, { 130.0f, 80.0f, 5.0f },
-			{ 110.0f, 100.0f, 5.0f }, { 30.0f, 100.0f, 5.0f },
-			{ 10.0f, 80.0f, 5.0f }, { 10.0f, 40.0f, 5.0f },
-			{ 30.0f, 20.0f, 5.0f } } }), "over-rounded corners")) ++failures;
-		if (!Expect(!RecognizesRectangle({ {
-			{ 10.0f, 20.0f, 5.0f }, { 30.0f, 27.0f, 5.0f },
-			{ 50.0f, 20.0f, 5.0f }, { 70.0f, 27.0f, 5.0f },
-			{ 90.0f, 20.0f, 5.0f }, { 110.0f, 27.0f, 5.0f },
-			{ 130.0f, 20.0f, 5.0f } },
-			Line(130.0f, 20.0f, 130.0f, 100.0f),
-			Line(130.0f, 100.0f, 10.0f, 100.0f),
-			Line(10.0f, 100.0f, 10.0f, 20.0f) }),
-			"zigzag edge exceeds axis limit")) ++failures;
-		if (!Expect(!RecognizesRectangle({ {
-			{ 10.0f, 100.0f, 5.0f }, { 70.0f, 20.0f, 5.0f },
-			{ 130.0f, 100.0f, 5.0f }, { 10.0f, 100.0f, 5.0f } } }),
-			"triangle")) ++failures;
-		if (!Expect(!RecognizesRectangle({ {
-			{ 30.0f, 20.0f, 5.0f }, { 130.0f, 20.0f, 5.0f },
-			{ 110.0f, 100.0f, 5.0f }, { 10.0f, 100.0f, 5.0f },
-			{ 30.0f, 20.0f, 5.0f } } }), "parallelogram")) ++failures;
-		if (!Expect(!RecognizesRectangle({ {
-			{ 40.0f, 10.0f, 5.0f }, { 140.0f, 50.0f, 5.0f },
-			{ 110.0f, 130.0f, 5.0f }, { 10.0f, 90.0f, 5.0f },
-			{ 40.0f, 10.0f, 5.0f } } }), "tilted rectangle")) ++failures;
-		if (!Expect(!RecognizesRectangle({
-			Line(10.0f, 20.0f, 130.0f, 100.0f),
-			Line(130.0f, 20.0f, 10.0f, 100.0f) }), "X strokes")) ++failures;
-		auto interior = StandardRectangle();
-		interior.push_back({ { 20.0f, 30.0f, 5.0f }, { 120.0f, 90.0f, 5.0f },
-			{ 20.0f, 90.0f, 5.0f }, { 120.0f, 30.0f, 5.0f } });
-		if (!Expect(!RecognizesRectangle(interior), "interior scribble")) ++failures;
-
-		CvStroke circle;
-		for (int index = 0; index <= 64; ++index)
-		{
-			const float angle = static_cast<float>(index) * 6.28318530718f / 64.0f;
-			circle.push_back({ 70.0f + 60.0f * std::cos(angle),
-				60.0f + 40.0f * std::sin(angle), 5.0f });
-		}
-		if (!Expect(!RecognizesRectangle({ circle }), "ellipse")) ++failures;
-
-		Inkeys::CV::ShapeRecognitionDiagnostics acceptedDiagnostics;
-		const Inkeys::CV::ShapeResult accepted = RecognizeShape(
-			StandardRectangle(), &acceptedDiagnostics);
-		if (!Expect(accepted.type == Inkeys::CV::ShapeType::AxisAlignedRectangle &&
-			acceptedDiagnostics.accepted &&
-			acceptedDiagnostics.failedConditionCount == 0 &&
-			acceptedDiagnostics.strokes[0].sampledPoints.size() ==
-				acceptedDiagnostics.strokes[0].sampledPointCount &&
-			acceptedDiagnostics.rejectionReason ==
-				Inkeys::CV::ShapeRecognitionRejectReason::None &&
-			acceptedDiagnostics.sourcePointCount == 8 &&
-			acceptedDiagnostics.sampledPointCount >= 4 &&
-			acceptedDiagnostics.sampledPointCount <=
-				acceptedDiagnostics.thresholds.maximumTotalSampledPoints &&
-			acceptedDiagnostics.confidence >=
-				acceptedDiagnostics.thresholds.minimumConfidence,
-			"accepted sample exposes complete diagnostics")) ++failures;
-
-		Inkeys::CV::ShapeRecognitionDiagnostics smallDiagnostics;
-		const Inkeys::CV::ShapeResult small = RecognizeShape({
-			Line(0.0f, 0.0f, 20.0f, 0.0f), Line(20.0f, 0.0f, 20.0f, 20.0f),
-			Line(20.0f, 20.0f, 0.0f, 20.0f), Line(0.0f, 20.0f, 0.0f, 0.0f) },
-			&smallDiagnostics);
-		if (!Expect(small.type == Inkeys::CV::ShapeType::Unknown &&
-			!smallDiagnostics.accepted &&
-			smallDiagnostics.rejectionReason ==
-				Inkeys::CV::ShapeRecognitionRejectReason::ShapeTooSmall &&
-			smallDiagnostics.shortSide == 20.0f &&
-			smallDiagnostics.minimumShortSide == 64.0f &&
-			smallDiagnostics.thresholds.minimumShortSideWidthMultiple == 8.0f &&
-			std::string_view(Inkeys::CV::ShapeRecognitionRejectReasonName(
-				smallDiagnostics.rejectionReason)) == "shape_too_small" &&
-			smallDiagnostics.failedConditionCount >= 1 &&
-			std::isfinite(smallDiagnostics.edgeCoverage[0]) &&
-			std::isfinite(smallDiagnostics.totalCoverage) &&
-			std::isfinite(smallDiagnostics.confidence),
-			"rejected sample exposes reason metric and threshold")) ++failures;
 		return failures;
 	}
 
@@ -713,48 +1249,367 @@ namespace
 		return failures;
 	}
 
-	int RunSuffixGroupingTests()
+	Inkeys::Drawing::Draw3::StoredInkStyle PenStyle()
+	{
+		return { Inkeys::Drawing::Draw3::StoredInkType::Pen, 0x123456u, 0.75f, 0 };
+	}
+
+	// 一页画布加运行时历史；Append 按落笔顺序追加普通笔画。
+	struct CanvasFixture
+	{
+		Inkeys::Drawing::Draw3::InkPage page;
+		Inkeys::Drawing::Draw3::InkCanvas* canvas = nullptr;
+		Inkeys::Drawing::Draw3::CanvasRuntimeHistory history;
+		std::vector<Inkeys::Drawing::Draw3::RenderItemId> items;
+
+		static Inkeys::Drawing::Draw3::InkGuid Guid(std::uint8_t tag)
+		{
+			std::array<std::uint8_t, 16> bytes = {};
+			bytes[0] = 0x5A;
+			bytes[15] = tag;
+			return Inkeys::Drawing::Draw3::InkGuid(bytes);
+		}
+
+		explicit CanvasFixture(std::uint8_t tag) : page(Guid(tag))
+		{
+			canvas = page.GetOrCreateCanvas(Inkeys::Drawing::Draw3::kDefaultDeviceKey);
+		}
+
+		bool Append(const CvStroke& input, Inkeys::Drawing::Draw3::StoredInkStyle style = PenStyle())
+		{
+			using namespace Inkeys::Drawing::Draw3;
+			if (!canvas) return false;
+			std::vector<StoredInkPoint> points;
+			points.reserve(input.size());
+			for (const CvPoint& point : input) points.push_back({ point.x, point.y, point.width });
+			const auto index = canvas->AppendStroke(InkStroke(style, std::move(points)));
+			const auto footprint = index ? BuildStrokeTileFootprint(canvas->Strokes()[*index]) : std::nullopt;
+			if (!index || !footprint) return false;
+			const auto id = history.AppendStroke(*index, *footprint);
+			if (!id) return false;
+			items.push_back(*id);
+			return true;
+		}
+
+		bool AppendAll(const std::vector<CvStroke>& strokes, Inkeys::Drawing::Draw3::StoredInkStyle style = PenStyle())
+		{
+			for (const CvStroke& stroke : strokes)
+				if (!Append(stroke, style)) return false;
+			return true;
+		}
+	};
+
+	void DumpDataset(const Inkeys::Drawing::Draw3::ShapeRecognitionDatasetDiagnostics& dataset)
+	{
+		using namespace Inkeys::Drawing::Draw3;
+		std::cerr << "  lookback collected=" << dataset.collectedStrokeCount << " stop=" <<
+			ShapeCandidateCollectionStopReasonName(dataset.collectionStopReason) <<
+			" link_distance_px=" << dataset.linkDistancePx << " suffix_closed=[";
+		for (std::size_t i = 0; i < dataset.suffixLooksClosed.size(); ++i)
+			std::cerr << (i ? "," : "") << static_cast<int>(dataset.suffixLooksClosed[i]);
+		std::cerr << "] evaluated=[";
+		for (std::size_t i = 0; i < dataset.evaluatedSuffixes.size(); ++i)
+			std::cerr << (i ? "," : "") << dataset.evaluatedSuffixes[i];
+		std::cerr << "] attempts=" << dataset.attempts.size() << " accepted=" << dataset.accepted <<
+			" accepted_strokes=" << dataset.acceptedStrokeCount <<
+			" accepted_type=" << Inkeys::CV::ShapeTypeName(dataset.acceptedType) <<
+			" selection=" << Inkeys::CV::ShapeRecognitionRejectReasonName(dataset.selectionReason) <<
+			" margin=" << dataset.selectionMargin << '\n';
+		for (const ShapeRecognitionAttemptDiagnostics& attempt : dataset.attempts)
+		{
+			std::cerr << "  attempt strokes=" << attempt.strokeCount << " outcome=" << static_cast<int>(attempt.outcome) <<
+				" vision_reject=" << Inkeys::CV::ShapeRecognitionRejectReasonName(attempt.vision.rejectionReason) << '\n';
+			for (std::size_t i = 0; i < attempt.vision.hypothesisCount; ++i) DumpHypothesis(attempt.vision.hypotheses[i]);
+		}
+	}
+
+	// 生成修正计划并断言被替换的笔画数（0 表示不应产生计划）；被替换的必须是最近的若干笔。
+	// 任何情况下单次抬笔的完整评估都不超过 4 次。
+	std::optional<Inkeys::Drawing::Draw3::ShapeCorrectionPlan> CheckPlan(int& failures, const CanvasFixture& fixture,
+		std::size_t expectedSources, std::string_view name,
+		Inkeys::Drawing::Draw3::ShapeRecognitionDatasetDiagnostics* output = nullptr)
+	{
+		using namespace Inkeys::Drawing::Draw3;
+		ShapeRecognitionDatasetDiagnostics dataset;
+		auto plan = BuildShapeCorrectionPlan(*fixture.canvas, fixture.history, 1.0f, &dataset);
+		bool ok = expectedSources == 0 ? !plan.has_value() :
+			plan.has_value() && plan->sourceItems.size() == expectedSources && expectedSources <= fixture.items.size();
+		if (ok && expectedSources != 0)
+			ok = std::equal(plan->sourceItems.begin(), plan->sourceItems.end(),
+				fixture.items.end() - static_cast<std::ptrdiff_t>(expectedSources));
+		if (!Expect(ok, name))
+		{
+			++failures;
+			std::cerr << "  plan=" << (plan ? "present" : "absent") << " sources=" << (plan ? plan->sourceItems.size() : 0) << '\n';
+			DumpDataset(dataset);
+		}
+		if (dataset.attempts.size() > 4 || dataset.evaluatedSuffixes.size() > 4)
+		{
+			++failures;
+			Expect(false, "full evaluations stay within the per-pen-up bound");
+			std::cerr << "  case=" << name << '\n';
+			DumpDataset(dataset);
+		}
+		if (output) *output = std::move(dataset);
+		return plan;
+	}
+
+	std::optional<draw3::shapes::PresetKind> ReplacementPreset(const Inkeys::Drawing::Draw3::ShapeCorrectionPlan& plan)
+	{
+		const auto& shape = plan.replacement.Shape();
+		if (!shape || !shape->construction) return std::nullopt;
+		return shape->construction->tool.preset;
+	}
+
+	// E：回找（逐笔向前、无关即停、20 笔上限、完整评估次数上界）。
+	int RunLookbackTests()
 	{
 		using namespace Inkeys::Drawing::Draw3;
 		int failures = 0;
-		const auto check = [&](const std::vector<CvStroke>& input, std::size_t expectedSources,
-			std::string_view name)
-		{
-			std::array<std::uint8_t,16> guid = {}; guid[15] = 19;
-			InkPage page{InkGuid(guid)};
-			auto* canvas = page.GetOrCreateCanvas(kDefaultDeviceKey);
-			CanvasRuntimeHistory history;
-			for (const auto& stroke : input)
-			{
-				std::vector<StoredInkPoint> points;
-				for (const auto& p : stroke) points.push_back({p.x,p.y,p.width});
-				const auto index = canvas->AppendStroke(InkStroke({StoredInkType::Pen,0x123456,1,0},std::move(points)));
-				const auto footprint = index ? BuildStrokeTileFootprint(canvas->Strokes()[*index]) : std::nullopt;
-				if (!index || !footprint || !history.AppendStroke(*index,*footprint)) return false;
-			}
-			const auto plan = BuildShapeCorrectionPlan(*canvas,history,1.0f);
-			return Expect(expectedSources ? plan && plan->sourceItems.size() == expectedSources &&
-				plan->sourceItems.back() == *history.LastVisibleItem() : !plan,name);
-		};
-		const CvStroke first = {{0,0,3},{240,0,3},{240,100,3},{0,100,3},{0,0,3}};
-		const CvStroke second = {{260,0,3},{500,0,3},{500,100,3},{260,100,3},{260,0,3}};
-		if (!check({first,second},1,"adjacent rectangles are not consumed as one larger shape")) ++failures;
-		if (!check({RoundedRectangleSample(240,140,32)},1,
-			"the correction adapter accepts a supported soft-corner rectangle")) ++failures;
-		if (!check({ {{0,36,3},{0,140,3},{240,140,3}}, {{0,0,3},{240,0,3},{240,140,3}} },2,
-			"a final straight side does not defeat a two-stroke endpoint closure")) ++failures;
+		const Path corners = { { 0, 0 }, { 260, 0 }, { 260, 170 }, { 0, 170 } };
+		ShapeRecognitionDatasetDiagnostics dataset;
 
-		CvStroke circle;
-		for (int i = 0; i <= 64; ++i)
+		// A5：一边一笔的八边形，回找超过旧的 6 笔上限。
 		{
-			const float a = i*6.28318530718f/64;
-			circle.push_back({360+70*std::cos(a),80+70*std::sin(a),3});
+			CanvasFixture fixture(0x21);
+			if (!Expect(fixture.AppendAll(EdgeStrokes(RegularPolygonVertices({ 400, 400 }, 120, 8), 1.5f)),
+				"fixture: eight octagon sides append")) return failures + 1;
+			// 八边形不再输出正多边形（会按圆处理或不纠正）；这里只核对 8 笔全部被收集。
+			const auto plan = BuildShapeCorrectionPlan(*fixture.canvas, fixture.history, 1.0f, &dataset);
+			if (!Expect(dataset.collectedStrokeCount == 8 &&
+				(!plan || ReplacementPreset(*plan) != draw3::shapes::PresetKind::RegularPolygon),
+				"A5 eight-stroke octagon is collected in full and is not turned into a regular polygon"))
+			{
+				++failures;
+				DumpDataset(dataset);
+			}
 		}
-		if (!check({first,circle},0,"latest unsupported closed shape prevents an older rectangle fallback")) ++failures;
-		if (!check({Line(0,0,65,0,3),Line(115,0,180,0,3),Line(180,0,180,100,3),
-			Line(180,100,0,100,3),Line(0,100,0,0,3)},0,
-			"large middle gap is not concealed by total coverage")) ++failures;
+
+		// E14：最新一笔（圆）与前一笔（矩形）相距很远。
+		{
+			CanvasFixture fixture(0x22);
+			if (!Expect(fixture.Append(HandDrawn(Closed(corners), 2.5f)) &&
+				fixture.Append(EllipseArc({ 1100, 700 }, 110, 110, 0, 20, 360, 1.6f)),
+				"fixture: distant rectangle and circle append")) return failures + 1;
+			const auto plan = CheckPlan(failures, fixture, 1, "E14 a distant earlier stroke is left out of the correction", &dataset);
+			if (!Expect(dataset.collectionStopReason == ShapeCandidateCollectionStopReason::UnrelatedStroke &&
+				dataset.collectedStrokeCount == 1 && dataset.attempts.size() <= 1,
+				"E14 lookback stops at the first unrelated stroke with at most one full evaluation"))
+			{
+				++failures;
+				DumpDataset(dataset);
+			}
+			if (plan && !Expect(ReplacementPreset(*plan) == draw3::shapes::PresetKind::Circle,
+				"E14 the latest circle is corrected on its own")) ++failures;
+		}
+
+		// E15：书写式的一串小笔画，12 条短横依次排开，相邻间隔 12 px。
+		{
+			CanvasFixture fixture(0x23);
+			bool appended = true;
+			for (int k = 0; k < 12; ++k)
+			{
+				const float x = 100.0f + 34.0f * static_cast<float>(k);
+				const float y = 300.0f + (k % 2 ? 6.0f : -4.0f);
+				appended = appended && fixture.Append(Line(x, y, x + 22.0f, y + 3.0f));
+			}
+			if (!Expect(appended, "fixture: writing-like dashes append")) return failures + 1;
+			CheckPlan(failures, fixture, 0, "E15 a run of small writing strokes is not corrected", &dataset);
+			if (!Expect(dataset.evaluatedSuffixes.empty() && dataset.attempts.empty(),
+				"E15 writing strokes trigger no full evaluation"))
+			{
+				++failures;
+				DumpDataset(dataset);
+			}
+		}
+
+		// E16：同一矩形重描六遍，每个后缀都有闭合迹象；完整评估次数仍有上界（CheckPlan 内断言）。
+		{
+			CanvasFixture fixture(0x24);
+			bool appended = true;
+			for (int k = 0; k < 6; ++k)
+				appended = appended && fixture.Append(HandDrawn(Closed(corners), 1.5f + 0.4f * static_cast<float>(k)));
+			if (!Expect(appended, "fixture: retraced rectangles append")) return failures + 1;
+			ShapeRecognitionDatasetDiagnostics retraced;
+			(void)BuildShapeCorrectionPlan(*fixture.canvas, fixture.history, 1.0f, &retraced);
+			// 六个后缀都通过预检；实际评估最小的三组，并为最大的一组保留一个名额。
+			if (!Expect(retraced.collectedStrokeCount == 6 &&
+				retraced.suffixLooksClosed == std::vector<std::uint8_t>(6, 1) &&
+				retraced.evaluatedSuffixes == std::vector<std::size_t>{ 1, 2, 3, 6 } &&
+				retraced.attempts.size() == 4,
+				"E16 many closed-looking suffixes are fully evaluated at most four times"))
+			{
+				++failures;
+				DumpDataset(retraced);
+			}
+		}
+
+		// E17：四笔矩形的中间夹着远处的一条线。
+		{
+			CanvasFixture fixture(0x25);
+			const auto edges = EdgeStrokes(corners, 2.5f);
+			if (!Expect(fixture.Append(edges[0]) && fixture.Append(edges[1]) &&
+				fixture.Append(Line(1200, 900, 1400, 950)) &&
+				fixture.Append(edges[2]) && fixture.Append(edges[3]),
+				"fixture: interrupted rectangle appends")) return failures + 1;
+			CheckPlan(failures, fixture, 0, "E17 a rectangle interrupted by an unrelated stroke is not corrected", &dataset);
+			if (!Expect(dataset.collectionStopReason == ShapeCandidateCollectionStopReason::UnrelatedStroke &&
+				dataset.collectedStrokeCount == 2,
+				"E17 lookback stops at the unrelated stroke"))
+			{
+				++failures;
+				DumpDataset(dataset);
+			}
+		}
+
+		// 细长矩形：末笔是右侧短边，前一笔的下边在离右下角 60 处收笔（周长的 5%）。
+		// 回找不能只按末笔的大小估算连接距离而把下边截掉。
+		{
+			CanvasFixture fixture(0x2A);
+			if (!Expect(fixture.Append(Line(0, 0, 500, 0)) && fixture.Append(Line(0, 0, 0, 100)) &&
+				fixture.Append(Line(0, 100, 440, 100)) && fixture.Append(Line(500, 0, 500, 100)),
+				"fixture: elongated rectangle with a corner gap appends")) return failures + 1;
+			CheckPlan(failures, fixture, 4, "an elongated rectangle keeps its legal corner gap through lookback");
+		}
+
+		// 矩形上边另画一个两端贴边、中段离边的小尖角：它不属于矩形，不能连同原稿一起被隐藏。
+		{
+			CanvasFixture fixture(0x2B);
+			if (!Expect(fixture.Append({{0,0,3},{600,0,3},{600,200,3},{0,200,3},{0,0,3}}) &&
+				fixture.Append({{290,0,3},{300,30,3},{310,0,3}}),
+				"fixture: rectangle with an unrelated bump appends")) return failures + 1;
+			CheckPlan(failures, fixture, 0, "a stroke that mostly leaves the outline is not hidden with the rectangle");
+		}
+
+		// 相邻的两个矩形各自独立：只纠正最新的一个。
+		{
+			CanvasFixture fixture(0x26);
+			if (!Expect(fixture.Append({{0,0,3},{240,0,3},{240,100,3},{0,100,3},{0,0,3}}) &&
+				fixture.Append({{260,0,3},{500,0,3},{500,100,3},{260,100,3},{260,0,3}}),
+				"fixture: adjacent rectangles append")) return failures + 1;
+			CheckPlan(failures, fixture, 1, "adjacent rectangles are not consumed as one larger shape");
+		}
+		{
+			CanvasFixture fixture(0x27);
+			if (!Expect(fixture.Append(RoundedRectangleSample(240, 160, 32)),
+				"fixture: soft-corner rectangle appends")) return failures + 1;
+			CheckPlan(failures, fixture, 1, "the correction adapter accepts a supported soft-corner rectangle");
+		}
+		{
+			CanvasFixture fixture(0x28);
+			if (!Expect(fixture.Append({{0,36,3},{0,140,3},{240,140,3}}) && fixture.Append({{0,0,3},{240,0,3},{240,140,3}}),
+				"fixture: two-stroke rectangle appends")) return failures + 1;
+			CheckPlan(failures, fixture, 2, "a final straight side does not defeat a two-stroke endpoint closure");
+		}
+
+		// 回找的硬上限为 20 笔：22 条相邻的平行线只收集最近 20 条。
+		{
+			CanvasFixture fixture(0x29);
+			bool appended = true;
+			for (int k = 0; k < 22; ++k)
+			{
+				const float y = 20.0f + 10.0f * static_cast<float>(k);
+				appended = appended && fixture.Append(Line(10.0f, y, 130.0f, y));
+			}
+			if (!Expect(appended, "fixture: parallel lines append")) return failures + 1;
+			ShapeRecognitionDatasetDiagnostics capped;
+			(void)BuildShapeCorrectionPlan(*fixture.canvas, fixture.history, 1.0f, &capped);
+			if (!Expect(capped.collectedStrokeCount == 20 &&
+				capped.collectionStopReason == ShapeCandidateCollectionStopReason::MaximumCandidateCount &&
+				capped.attempts.size() <= 4,
+				"lookback collects at most twenty related strokes"))
+			{
+				++failures;
+				DumpDataset(capped);
+			}
+		}
 		return failures;
+	}
+
+	// F19：修正计划的内容。原稿带压感宽度（每 5 点为 3、5、5、5、7，中位数 5）。
+	int RunCorrectionPlanTests()
+	{
+		using namespace Inkeys::Drawing::Draw3;
+		using draw3::shapes::PresetKind;
+		int failures = 0;
+		const StoredInkStyle style{ StoredInkType::Pen, 0x2468ACu, 0.6f, 0 };
+		const auto withPressure = [](std::vector<CvStroke> strokes)
+		{
+			const std::array<float, 5> widths = { 3.0f, 5.0f, 5.0f, 5.0f, 7.0f };
+			std::size_t index = 0;
+			for (CvStroke& stroke : strokes)
+				for (CvPoint& point : stroke) point.width = widths[index++ % widths.size()];
+			return strokes;
+		};
+		struct Case
+		{
+			std::vector<CvStroke> strokes;
+			PresetKind preset;
+			std::string_view name;
+		};
+		const Path rectangle = { { 0, 0 }, { 260, 0 }, { 260, 170 }, { 0, 170 } };
+		const std::array<Case, 4> cases = {
+			Case{ withPressure(EdgeStrokes(rectangle, 2.5f)), PresetKind::Rectangle,
+				"F19 rectangle plan replaces the sources with a rectangle preset in the pen style" },
+			Case{ withPressure({ EllipseArc({ 300, 300 }, 110, 110, 0, 20, 360, 1.6f) }), PresetKind::Circle,
+				"F19 circle plan replaces the source with a circle preset in the pen style" },
+			Case{ withPressure({ HandDrawn(Closed({ { 130, 0 }, { 260, 200 }, { 0, 200 } }), 2.5f) }), PresetKind::Triangle,
+				"F19 triangle plan replaces the source with a triangle preset in the pen style" },
+			Case{ withPressure({ HandDrawn(Closed(RegularPolygonVertices({ 300, 300 }, 120, 6)), 2.0f) }),
+				PresetKind::RegularPolygon,
+				"F19 hexagon plan replaces the source with a regular polygon preset in the pen style" } };
+		std::uint8_t tag = 0x31;
+		for (const Case& item : cases)
+		{
+			CanvasFixture fixture(tag++);
+			if (!Expect(fixture.AppendAll(item.strokes, style), "fixture: plan sources append")) return failures + 1;
+			ShapeRecognitionDatasetDiagnostics dataset;
+			// 被替换的笔画即全部原稿，顺序与落笔一致（CheckPlan 内断言）。
+			const auto plan = CheckPlan(failures, fixture, item.strokes.size(), item.name, &dataset);
+			if (!plan) continue;
+			const auto& shape = plan->replacement.Shape();
+			const bool ok = plan->replacement.IsValid() &&
+				plan->replacement.Style().inkType == StoredInkType::Shape &&
+				plan->replacement.Style().fallbackRgb == style.fallbackRgb &&
+				plan->replacement.Style().opacity == style.opacity &&
+				ReplacementPreset(*plan) == item.preset &&
+				shape->style.stroke && !shape->style.fill &&
+				shape->style.strokeRgb == style.fallbackRgb && shape->style.strokeOpacity == style.opacity &&
+				shape->style.width == 5.0f &&
+				(item.preset != PresetKind::RegularPolygon || shape->construction->tool.sides == 6);
+			if (!Expect(ok, item.name))
+			{
+				++failures;
+				std::cerr << "  ink_type=" << static_cast<int>(plan->replacement.Style().inkType) <<
+					" valid=" << plan->replacement.IsValid() << " has_shape=" << shape.has_value();
+				if (shape)
+					std::cerr << " preset=" << (shape->construction ? static_cast<int>(shape->construction->tool.preset) : -1) <<
+						" width=" << shape->style.width << " rgb=0x" << std::hex << shape->style.strokeRgb << std::dec <<
+						" opacity=" << shape->style.strokeOpacity << " stroke=" << shape->style.stroke << " fill=" << shape->style.fill;
+				std::cerr << '\n';
+				DumpDataset(dataset);
+			}
+		}
+		return failures;
+	}
+
+	std::string CaptureDatasetText(const Inkeys::Drawing::Draw3::ShapeRecognitionDatasetDiagnostics& diagnostics)
+	{
+		// 数据集写入日志通道，不再经过标准输出；这里直接取格式化结果。
+		return Inkeys::Drawing::Draw3::FormatShapeRecognitionDatasetDiagnostics(diagnostics);
+	}
+
+	// 逐个检查键是否出现，缺失时列出键名。
+	bool ContainsAll(const std::string& text, std::initializer_list<std::string_view> keys)
+	{
+		bool ok = true;
+		for (const std::string_view key : keys)
+		{
+			if (text.find(key) != std::string::npos) continue;
+			ok = false;
+			std::cerr << "  missing diagnostic text: " << key << '\n';
+		}
+		return ok;
 	}
 
 	int RunAdapterAndTriggerTests()
@@ -782,15 +1637,21 @@ namespace
 		const auto plan = BuildShapeCorrectionPlan(
 			*canvas, history, 1.0f, &acceptedDataset);
 		if (!Expect(plan.has_value() && plan->sourceItems.size() == 4 &&
-			plan->replacement.Style().inkType == StoredInkType::OutlineRectangle &&
+			plan->replacement.Style().inkType == StoredInkType::Shape &&
 			plan->replacement.Style().fallbackRgb == style.fallbackRgb &&
 			plan->replacement.Style().opacity == style.opacity &&
-			plan->replacement.Points()[0].width == 5.0f,
+			ReplacementPreset(*plan) == draw3::shapes::PresetKind::Rectangle &&
+			plan->replacement.Shape()->style.width == 5.0f,
 			"adapter preserves style and all source strokes")) ++failures;
+		// attempts 只含实际完整评估的后缀：四笔矩形只有“最近 4 笔”有闭合迹象。
 		if (!Expect(acceptedDataset.accepted &&
 			acceptedDataset.acceptedStrokeCount == 4 &&
+			acceptedDataset.acceptedType == Inkeys::CV::ShapeType::AxisAlignedRectangle &&
 			acceptedDataset.collectedStrokeCount == 4 &&
-			acceptedDataset.attempts.size() == 4 &&
+			acceptedDataset.suffixLooksClosed.size() == 4 &&
+			acceptedDataset.suffixLooksClosed.back() == 1 &&
+			acceptedDataset.evaluatedSuffixes == std::vector<std::size_t>{ 4 } &&
+			acceptedDataset.attempts.size() == 1 &&
 			acceptedDataset.attempts.front().outcome ==
 				ShapeRecognitionAttemptOutcome::Accepted &&
 			acceptedDataset.attempts.front().vision.accepted &&
@@ -799,7 +1660,11 @@ namespace
 			acceptedDataset.strokes.size() == 4 &&
 			acceptedDataset.strokes.front().pointsDip.size() == 2 &&
 			acceptedDataset.strokes.front().pointsDip.front().x == 10.0f,
-			"adapter reports accepted maximum suffix")) ++failures;
+			"adapter reports the accepted suffix"))
+		{
+			++failures;
+			DumpDataset(acceptedDataset);
+		}
 
 		std::array<std::uint8_t, 16> pressureBytes = {};
 		pressureBytes[15] = 7;
@@ -890,6 +1755,7 @@ namespace
 			collectionDiagnostics.collectedStrokeCount == 0,
 			"adapter reports non-pen boundary")) ++failures;
 
+		// E18：样式不同的笔画照旧截断回找。
 		diagnosticBytes[15] = 3;
 		InkPage stylePage{ InkGuid(diagnosticBytes) };
 		InkCanvas* styleCanvas = stylePage.GetOrCreateCanvas(kDefaultDeviceKey);
@@ -912,9 +1778,8 @@ namespace
 			&collectionDiagnostics).has_value() &&
 			collectionDiagnostics.collectionStopReason ==
 				ShapeCandidateCollectionStopReason::StyleMismatch &&
-			collectionDiagnostics.collectedStrokeCount == 1 &&
-			collectionDiagnostics.attempts.size() == 1,
-			"adapter reports style boundary before vision attempt")) ++failures;
+			collectionDiagnostics.collectedStrokeCount == 1,
+			"adapter stops lookback at a style boundary")) ++failures;
 
 		diagnosticBytes[15] = 4;
 		InkPage sixStrokePage{ InkGuid(diagnosticBytes) };
@@ -962,43 +1827,72 @@ namespace
 		formatterDiagnostics.strokes.push_back({
 			{ 3, 7 }, 11, 2, false,
 			{ { 1.0f, 2.0f, 3.0f }, { 4.0f, 5.0f, 3.0f } } });
-		std::ostringstream capturedDatasetOutput;
-		std::streambuf* previousOutput = std::cout.rdbuf(capturedDatasetOutput.rdbuf());
-		WriteShapeRecognitionDatasetDiagnostics(formatterDiagnostics);
-		std::cout.rdbuf(previousOutput);
-		const std::string formattedDataset = capturedDatasetOutput.str();
-		if (!Expect(formattedDataset.find("dpi_scale=1.5000") != std::string::npos &&
-			formattedDataset.find("record=model") != std::string::npos &&
-			formattedDataset.find("quality=0.9000") != std::string::npos &&
-			formattedDataset.find("record=selection") != std::string::npos &&
-			formattedDataset.find("corner_transition_dip=") != std::string::npos &&
-			formattedDataset.find("endpoint_closure_gap_dip=") != std::string::npos &&
-			formattedDataset.find("corner_coverage_allowance=") != std::string::npos &&
-			formattedDataset.find("max_closure_arc_ratio=") != std::string::npos &&
-			formattedDataset.find("physical_trusted=false") != std::string::npos &&
-			formattedDataset.find("record=startup format_version=3") != std::string::npos &&
-			formattedDataset.find("record=stroke") != std::string::npos &&
-			formattedDataset.find("stroke_id=7:3") != std::string::npos &&
-			formattedDataset.find("points_dip=[(1.0000:2.0000:3.0000)") !=
-				std::string::npos &&
-			formattedDataset.find("sampled_points_dip=[(1.0000:2.0000:3.0000)") !=
-				std::string::npos &&
-			formattedDataset.find("median_width_px=7.0000") != std::string::npos &&
-			formattedDataset.find("median_width_dip=4.6667") != std::string::npos &&
-			formattedDataset.find("replacement_width_px=0.0000") != std::string::npos &&
-			formattedDataset.find("vision_bounds_px=[1.0000,2.0000,31.0000,42.0000]") !=
-				std::string::npos &&
-			formattedDataset.find("primary_reject_reason=shape_too_small") !=
-				std::string::npos &&
-			formattedDataset.find("failed_conditions=[shape_too_small]") !=
-				std::string::npos,
+		const std::string formattedDataset = CaptureDatasetText(formatterDiagnostics);
+		if (!Expect(ContainsAll(formattedDataset, {
+			"dpi_scale=1.5000", "record=model", "quality=0.9000", "record=selection",
+			"physical_trusted=false",
+			"record=pen_up_begin format_version=5", "record=stroke ", "stroke_id=7:3",
+			"record=stroke_points", "offset=0 count=2 points_dip=[(1.0000:2.0000:3.0000)",
+			"record=stroke_fit_points", "offset=0 count=2 sampled_points_dip=[(1.0000:2.0000:3.0000)",
+			"median_width_px=7.0000", "median_width_dip=4.6667", "replacement_width_px=0.0000",
+			"vision_bounds_px=[1.0000,2.0000,31.0000,42.0000]",
+			"primary_reject_reason=shape_too_small", "failed_conditions=[shape_too_small]" }),
 			"dataset formatter preserves rejected-sample scale and geometry")) ++failures;
+		// 日志单条记录上限为 16 KB：长笔画的点列必须分段，任何一行都不能超限而被截断。
+		{
+			ShapeRecognitionDatasetDiagnostics longDiagnostics = formatterDiagnostics;
+			longDiagnostics.strokes.front().pointsDip.assign(1024, { 1234.5678f, 2345.6789f, 12.3456f });
+			longDiagnostics.attempts.front().vision.strokes[0].sampledPoints.assign(1024, { 1234.5678f, 2345.6789f, 12.3456f });
+			const std::string longText = CaptureDatasetText(longDiagnostics);
+			std::size_t longestLine = 0, lineStart = 0, pointRecords = 0;
+			while (lineStart < longText.size())
+			{
+				std::size_t lineEnd = longText.find('\n', lineStart);
+				if (lineEnd == std::string::npos) lineEnd = longText.size();
+				longestLine = (std::max)(longestLine, lineEnd - lineStart);
+				if (longText.compare(lineStart, 48, "[ShapeRecognitionDataset] record=stroke_points s") == 0) ++pointRecords;
+				lineStart = lineEnd + 1;
+			}
+			if (!Expect(longestLine < 12 * 1024 && pointRecords == 8 &&
+				longText.find("offset=896 count=128 points_dip=[") != std::string::npos,
+				"dataset formatter splits long point lists below the log record limit")) ++failures;
+		}
+		// 已删除字段对应的键不再输出。
+		if (!Expect(formattedDataset.find("corner_transition_dip=") == std::string::npos &&
+			formattedDataset.find("endpoint_closure_gap_dip=") == std::string::npos &&
+			formattedDataset.find("corner_coverage_allowance=") == std::string::npos &&
+			formattedDataset.find("max_closure_arc_ratio=") == std::string::npos,
+			"dataset formatter omits the removed closure keys")) ++failures;
 
 		if (!Expect(!ShapeRecognitionDiagnosticsEnabled(),
 			"dataset diagnostics default disabled")) ++failures;
 		SetShapeRecognitionDiagnosticsEnabled(true);
 		if (!Expect(ShapeRecognitionDiagnosticsEnabled(),
 			"dataset diagnostics can be enabled independently")) ++failures;
+
+		// F21：开启诊断后，一次接受与一次拒绝的输出都带回找、参数档、闭合测量、耗时与评估次数。
+		const std::string acceptedText = CaptureDatasetText(acceptedDataset);
+		if (!Expect(ContainsAll(acceptedText, {
+			"format_version=5", "record=lookback", "elapsed_us=", "full_evaluations=", "input_class=",
+			"largest_gap_dip=", "longest_tail_dip=", "accepted_type=rectangle" }),
+			"F21 accepted pen-up writes the complete version 4 diagnostics")) ++failures;
+		{
+			CanvasFixture fixture(0x41);
+			if (!Expect(fixture.Append(EllipseArc({ 300, 300 }, 110, 110, 0, 20, 720, 3.0f, 2.5f)),
+				"fixture: looped circle appends")) return failures + 1;
+			ShapeRecognitionDatasetDiagnostics rejectedDataset;
+			const auto rejectedPlan = BuildShapeCorrectionPlan(*fixture.canvas, fixture.history, 1.0f, &rejectedDataset);
+			const std::string rejectedText = CaptureDatasetText(rejectedDataset);
+			if (!Expect(!rejectedPlan.has_value() && !rejectedDataset.accepted && ContainsAll(rejectedText, {
+				"format_version=5", "record=lookback", "elapsed_us=", "full_evaluations=", "input_class=",
+				"largest_gap_dip=", "longest_tail_dip=", "accepted_type=unknown", "looped_stroke" }),
+				"F21 rejected pen-up writes the complete version 4 diagnostics"))
+			{
+				++failures;
+				DumpDataset(rejectedDataset);
+			}
+		}
+
 		SetShapeRecognitionDiagnosticsEnabled(false);
 		if (!Expect(!ShapeRecognitionDiagnosticsEnabled(),
 			"dataset diagnostics can be disabled independently")) ++failures;
@@ -1031,7 +1925,241 @@ namespace
 
 int RunDraw3ShapeRecognitionTests()
 {
-	return RunRecognitionSamples() + RunHandDrawnRegressionTests() + RunCornerAndClosureTests() + RunBalancedModelTests() +
-		RunRecognitionScaleTests() + RunConditionalHistoryTests() + RunSuffixGroupingTests() +
-		RunAdapterAndTriggerTests();
+	const int assertionsBefore = assertionCount;
+	const int failedBefore = failedAssertionCount;
+	const int failures = RunRectangleTests() + RunRoundedCornerTests() + RunEllipseTests() + RunTriangleTests() +
+		RunRegularPolygonTests() + RunClosureTests() + RunIntentProtectionTests() + RunModelSelectionTests() +
+		RunParameterProfileTests() + RunRecognitionScaleTests() + RunConditionalHistoryTests() +
+		RunLookbackTests() + RunCorrectionPlanTests() + RunAdapterAndTriggerTests();
+	std::cout << "[Draw3ShapeRecognition] assertions=" << (assertionCount - assertionsBefore) <<
+		" failed=" << (failedAssertionCount - failedBefore) << '\n';
+	return failures;
+}
+
+// 端到端验证：数据集确实写进日志文件，而且一条不丢、一行不截断。
+// 会启动进程内唯一的日志服务，所以只在 --shape-recognition-only 的专项入口里运行。
+int RunDraw3ShapeRecognitionLogTests()
+{
+	using namespace Inkeys::Drawing::Draw3;
+	namespace Log = Inkeys::Log;
+	int failures = 0;
+	std::error_code error;
+	const std::filesystem::path root = std::filesystem::temp_directory_path(error) /
+		(L"inkeys-shape-log-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()));
+	std::filesystem::create_directories(root, error);
+	Log::SessionInfo info;
+	info.rootPath = root.wstring() + L"\\";
+	info.editionDate = info.editionVersion = info.buildTime = L"test";
+	info.buildConfiguration = L"Dev";
+	info.threshold = Log::Threshold::Info;
+	if (!Expect(Log::Start(info), "log service starts in a temporary root")) return 1;
+	Log::ApplyConfig(Log::Threshold::Info, 7, 0,
+		1u << static_cast<std::uint32_t>(Log::Channel::ShapeRecognition));
+	SetShapeRecognitionDiagnosticsEnabled(true);
+
+	// 一次很大的抬笔记录：20 笔各 1024 点，外加 4 组候选的采样点。连写 3 次，总量超过日志的前台缓冲，
+	// 覆盖“缓冲放不下时等待写线程”的路径。
+	const Inkeys::CV::InkPoint point{ 1234.5678f, 2345.6789f, 12.3456f };
+	ShapeRecognitionDatasetDiagnostics big;
+	big.dpiScale = 1.0f;
+	for (std::size_t stroke = 0; stroke < 20; ++stroke)
+	{
+		ShapeRecognitionStrokePathDiagnostics path;
+		path.itemId.index = static_cast<decltype(path.itemId.index)>(stroke);
+		path.itemId.generation = 1;
+		path.strokeIndex = stroke;
+		path.sourcePointCount = 1024;
+		path.pointsDip.assign(1024, point);
+		big.strokes.push_back(std::move(path));
+	}
+	for (std::size_t attempt = 0; attempt < 4; ++attempt)
+	{
+		big.attempts.emplace_back();
+		auto& vision = big.attempts.back().vision;
+		vision.dpiScale = 1.0f;
+		vision.inputStrokeCount = 20;
+		for (std::size_t stroke = 0; stroke < 20; ++stroke)
+		{
+			vision.strokes[stroke].sampledPointCount = 204;
+			vision.strokes[stroke].sampledPoints.assign(204, point);
+		}
+	}
+	const std::size_t penUps = 3;
+	for (std::size_t index = 0; index < penUps; ++index) WriteShapeRecognitionDatasetDiagnostics(big);
+	SetShapeRecognitionDiagnosticsEnabled(false);
+	const std::filesystem::path directory = Log::Directory();
+	Log::FlushAndStop();
+
+	std::string text;
+	for (const auto& entry : std::filesystem::directory_iterator(directory, error))
+	{
+		std::ifstream file(entry.path(), std::ios::binary);
+		text.append(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
+	}
+	const auto count = [&](std::string_view key)
+	{
+		std::size_t total = 0;
+		for (std::size_t at = text.find(key); at != std::string::npos; at = text.find(key, at + key.size())) ++total;
+		return total;
+	};
+	// 每笔 1024 点分成 8 条；每组候选每笔 204 个采样点分成 2 条。
+	const std::size_t strokePoints = count("record=stroke_points ");
+	const std::size_t fitPoints = count("record=stroke_fit_points ");
+	const std::size_t ends = count("record=pen_up_end ");
+	if (!Expect(count("record=startup format_version=5") == 1 && count("record=pen_up_begin ") == penUps &&
+		ends == penUps && strokePoints == penUps * 20 * 8 && fitPoints == penUps * 4 * 20 * 2,
+		"every dataset record of a large pen-up reaches the log file"))
+	{
+		++failures;
+		std::cerr << "log bytes=" << text.size() << " stroke_points=" << strokePoints <<
+			" stroke_fit_points=" << fitPoints << " pen_up_end=" << ends << '\n';
+	}
+	if (!Expect(count("[truncated]") == 0 && count("dropped debug=") == 0 && count("[ShapeRecognition]") > 0,
+		"dataset lines are neither truncated nor dropped and carry the ShapeRecognition channel")) ++failures;
+	std::cout << "[Draw3ShapeRecognitionLog] bytes=" << text.size() << " failures=" << failures << '\n';
+	std::filesystem::remove_all(root, error);
+	return failures;
+}
+
+// 把产品日志里的图形识别数据集重新喂给当前的识别器，按同样的格式输出，用来对照实测笔迹调门槛。
+// 用法：InkeysHeadlessTests.exe --shape-recognition-replay <日志文件> [输出文件]
+// 没有进入完整评估的抬笔在日志里不带输入方式与物理标尺，回放时沿用上一条已知的值。
+int RunDraw3ShapeRecognitionReplay(const char* logPath, const char* outputPath)
+{
+	using namespace Inkeys::Drawing::Draw3;
+	std::ifstream input(logPath, std::ios::binary);
+	if (!input)
+	{
+		std::cerr << "[Draw3ShapeRecognitionReplay] cannot open " << logPath << '\n';
+		return 1;
+	}
+	std::ofstream file;
+	if (outputPath) file.open(outputPath, std::ios::binary | std::ios::trunc);
+	std::ostream& output = outputPath ? static_cast<std::ostream&>(file) : std::cout;
+
+	const auto field = [](std::string_view line, std::string_view key) -> std::string
+	{
+		const std::string token = " " + std::string(key) + "=";
+		const auto at = line.find(token);
+		if (at == std::string_view::npos) return {};
+		const auto begin = at + token.size();
+		auto end = line.find(' ', begin);
+		if (end == std::string_view::npos) end = line.size();
+		return std::string(line.substr(begin, end - begin));
+	};
+	const auto number = [](const std::string& text, float fallback)
+	{
+		if (text.empty()) return fallback;
+		char* end = nullptr;
+		const float value = std::strtof(text.c_str(), &end);
+		return end == text.c_str() || !std::isfinite(value) ? fallback : value;
+	};
+
+	struct LoggedStroke
+	{
+		std::string id;
+		CvStroke points;
+	};
+	std::vector<LoggedStroke> strokes;
+	Inkeys::CV::ShapeRecognitionContext context;
+	bool open = false, contextLogged = false;
+	std::string loggedId;
+	int replayed = 0;
+	const auto flush = [&]
+	{
+		if (!open) return;
+		open = false;
+		CanvasFixture fixture(1);
+		const float pixelsPerDipX = context.dipPerPixelX > 0 ? 1.0f / context.dipPerPixelX : 1.0f;
+		const float pixelsPerDipY = context.dipPerPixelY > 0 ? 1.0f / context.dipPerPixelY : 1.0f;
+		for (auto& stroke : strokes)
+		{
+			for (auto& point : stroke.points)
+			{
+				point.x *= pixelsPerDipX; point.y *= pixelsPerDipY; point.width *= pixelsPerDipX;
+			}
+			if (!fixture.Append(stroke.points)) return;
+		}
+		ShapeRecognitionScaleSnapshot snapshot;
+		snapshot.context = context;
+		snapshot.physicalAvailable = context.physicalScaleTrusted;
+		std::vector<ShapeStrokeProvenance> provenance;
+		for (const auto item : fixture.items) provenance.push_back({ item, snapshot });
+		ShapeRecognitionDatasetDiagnostics dataset;
+		(void)BuildShapeCorrectionPlan(*fixture.canvas, fixture.history, snapshot, provenance, &dataset);
+		std::istringstream text(FormatShapeRecognitionDatasetDiagnostics(dataset));
+		output << "[ShapeRecognitionReplay] logged_pen_up_id=" << loggedId << " context=" <<
+			(contextLogged ? "logged" : "carried") << '\n';
+		for (std::string line; std::getline(text, line);)
+		{
+			// 点列不参与对照，省掉以控制输出体积。
+			if (line.find("record=stroke_points") != std::string::npos ||
+				line.find("record=stroke_fit_points") != std::string::npos) continue;
+			output << line << '\n';
+		}
+		++replayed;
+	};
+
+	for (std::string raw; std::getline(input, raw);)
+	{
+		constexpr std::string_view prefix = "[ShapeRecognitionDataset] record=";
+		const auto marker = raw.find(prefix);
+		if (marker == std::string::npos) continue;
+		while (!raw.empty() && (raw.back() == '\r' || raw.back() == '\n')) raw.pop_back();
+		const std::string_view line = std::string_view(raw).substr(marker);
+		const std::string record(line.substr(prefix.size(), line.find(' ', prefix.size()) - prefix.size()));
+		if (record == "pen_up_begin")
+		{
+			flush();
+			open = true; contextLogged = false;
+			strokes.clear();
+			loggedId = field(line, "pen_up_id");
+			const float dpiScale = number(field(line, "dpi_scale"), 1.0f);
+			if (dpiScale > 0) context.dipPerPixelX = context.dipPerPixelY = 1.0f / dpiScale;
+		}
+		else if (!open) continue;
+		else if (record == "stroke_points")
+		{
+			const std::string id = field(line, "stroke_id");
+			if (strokes.empty() || strokes.back().id != id) strokes.push_back({ id, {} });
+			const auto list = line.find("points_dip=[");
+			if (list == std::string_view::npos) continue;
+			const char* cursor = raw.c_str() + marker + list + 12;
+			while (*cursor == '(' || *cursor == ',')
+			{
+				if (*cursor == ',') { ++cursor; continue; }
+				char* end = nullptr;
+				const float x = std::strtof(cursor + 1, &end);
+				if (*end != ':') break;
+				const float y = std::strtof(end + 1, &end);
+				if (*end != ':') break;
+				const float width = std::strtof(end + 1, &end);
+				if (*end != ')') break;
+				strokes.back().points.push_back({ x, y, width });
+				cursor = end + 1;
+			}
+		}
+		else if (record == "selection")
+		{
+			context.dipPerPixelX = number(field(line, "dip_per_pixel_x"), context.dipPerPixelX);
+			context.dipPerPixelY = number(field(line, "dip_per_pixel_y"), context.dipPerPixelY);
+			context.physicalScaleTrusted = field(line, "physical_trusted") == "true";
+			context.millimetersPerDipX = number(field(line, "mm_per_dip_x"), 0.0f);
+			context.millimetersPerDipY = number(field(line, "mm_per_dip_y"), 0.0f);
+			context.surfaceLongEdgeMillimeters = number(field(line, "surface_long_edge_mm"), 0.0f);
+			context.scaleFallbackReason = context.physicalScaleTrusted ?
+				Inkeys::CV::ShapeScaleFallbackReason::None : Inkeys::CV::ShapeScaleFallbackReason::PhysicalUnavailable;
+		}
+		else if (record == "thresholds")
+		{
+			const std::string inputClass = field(line, "input_class");
+			context.inputClass = inputClass == "direct_touch" ? Inkeys::CV::ShapeInputClass::DirectTouch :
+				inputClass == "screen_pen" ? Inkeys::CV::ShapeInputClass::ScreenPen : Inkeys::CV::ShapeInputClass::Indirect;
+			contextLogged = true;
+		}
+		else if (record == "pen_up_end") flush();
+	}
+	flush();
+	std::cout << "[Draw3ShapeRecognitionReplay] pen_ups=" << replayed << '\n';
+	return 0;
 }

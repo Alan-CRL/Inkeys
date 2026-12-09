@@ -46,7 +46,7 @@ export namespace Inkeys::Drawing::Draw3
 	{
 		CanvasRuntimeHistory history;
 		// 图形识别只旁挂最近六笔的来源快照，不写入文档。
-		std::array<ShapeStrokeProvenance, 6> shapeRecognitionProvenance = {};
+		std::array<ShapeStrokeProvenance, CV::kMaximumShapeStrokeCount> shapeRecognitionProvenance = {};
 		std::size_t shapeRecognitionProvenanceCount = 0;
 		draw3::shapes::RevisionAllocator shapeRevisionAllocator;
 		std::vector<CanvasOperation> operations;

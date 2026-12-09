@@ -30579,10 +30579,13 @@ namespace Inkeys::Drawing::Draw3
 			return changed;
 		};
 
-		// 识别修正：原稿设为条件项并追加修正图形；先用预演 history 写好 L2，成功后才提交 CPU 状态。
+		// 识别修正：原稿设为条件项并追加修正图形对象；先用预演 history 写好 L2，成功后才提交 CPU 状态。
 		auto applyShapeCorrection = [&](ShapeCorrectionPlan plan,
 			DirtyRegion& frameDirty, bool diagnosticsEnabled) -> bool
 		{
+			// 修正结果与数据集写入同一个日志调试通道，不写标准输出。
+			const DiagnosticOutput::Target shapeLog{ DiagnosticOutput::Stream::Output,
+				Inkeys::Log::Channel::ShapeRecognition, Inkeys::Log::Module::Draw3, Inkeys::Log::Level::Info };
 			const auto requestAuthoritativeRecovery = [&]()
 			{
 				viewportVisibleClear = false;
@@ -30591,12 +30594,13 @@ namespace Inkeys::Drawing::Draw3
 			const auto reportFailure = [&](const char* reason)
 			{
 				if (diagnosticsEnabled)
-					std::cout << "[ShapeRecognition] result=failed reason=" << reason << std::endl;
+					DiagnosticOutput::Line(shapeLog) << "[ShapeRecognition] result=failed reason=" << reason << std::endl;
 				return false;
 			};
 			if (!document_ || currentPageIndex_ >= pageRuntimeStates.size() ||
 				plan.sourceItems.empty() || !plan.replacement.IsValid() ||
-				plan.replacement.Style().inkType != StoredInkType::OutlineRectangle)
+				plan.replacement.Style().inkType != StoredInkType::Shape ||
+				!plan.replacement.Shape())
 				return false;
 			// 焦点层或运动中的写域由各自路径管理；识别只在静止且无待落定项时修正。
 			if (shapeUi.focus.Active() || canvasPan.Active()) return reportFailure("busy");
@@ -30735,7 +30739,7 @@ namespace Inkeys::Drawing::Draw3
 				if (rollback.path == CompositionRestorePath::Failed || !documentRolledBack)
 					requestAuthoritativeRecovery();
 				if (diagnosticsEnabled)
-					std::cout << "[ShapeRecognition] result=failed reason=" << reason << " rollback=" <<
+					DiagnosticOutput::Line(shapeLog) << "[ShapeRecognition] result=failed reason=" << reason << " rollback=" <<
 						CompositionRestorePathName(rollback.path) << std::endl;
 				return false;
 			};
@@ -30783,7 +30787,7 @@ namespace Inkeys::Drawing::Draw3
 				metricsState_->renderAttempt = true;
 			}
 			if (diagnosticsEnabled)
-				std::cout << "[ShapeRecognition] page=" << (currentPageIndex_ + 1) <<
+				DiagnosticOutput::Line(shapeLog) << "[ShapeRecognition] page=" << (currentPageIndex_ + 1) <<
 					" item=" << correctionId->index << " confidence=" << plan.confidence <<
 					" path=" << CompositionRestorePathName(restored.path) <<
 					" hot_captured=" << (hotCaptured ? "true" : "false") << std::endl;
@@ -32933,6 +32937,12 @@ namespace Inkeys::Drawing::Draw3
 			DirtyRegion& frameDirty) -> bool
 		{
 			if (!shapeRecognitionTrigger.Pending()) return false;
+			// 挂起之后才关闭“形状纠正”的，同样不再识别。
+			if (!window_.ShapeCorrectionEnabled())
+			{
+				shapeRecognitionTrigger.Invalidate();
+				return false;
+			}
 			if (!document_ || currentPageIndex_ >= pageRuntimeStates.size())
 			{
 				shapeRecognitionTrigger.Invalidate();
@@ -36219,7 +36229,9 @@ namespace Inkeys::Drawing::Draw3
 										(currentPageIndex_ + 1) << " item=" << strokeIndex <<
 										std::endl;
 								}
-								if (storedStroke.Style().inkType == StoredInkType::Pen)
+								// “形状纠正”关闭时不挂起识别，抬笔后不回找也不评估。
+								if (storedStroke.Style().inkType == StoredInkType::Pen &&
+									window_.ShapeCorrectionEnabled())
 									shapeRecognitionTrigger.Arm(
 										page->PageGuid(), pageRuntime.history.Revision());
 								else shapeRecognitionTrigger.Invalidate();

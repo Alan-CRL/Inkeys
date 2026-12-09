@@ -208,39 +208,6 @@ namespace
 		return found;
 	}
 
-	// 仅图形识别数据集输出使用：其写入 std::cout，需要可用的 stdout。
-	void InitializeDebugConsole()
-	{
-		static std::once_flag consoleOnce;
-		std::call_once(consoleOnce, []
-			{
-				const HANDLE outputHandle = GetStdHandle(STD_OUTPUT_HANDLE);
-				const HANDLE errorHandle = GetStdHandle(STD_ERROR_HANDLE);
-				const auto isRedirected = [](HANDLE handle)
-					{
-						if (!handle || handle == INVALID_HANDLE_VALUE) return false;
-						const DWORD type = GetFileType(handle);
-						return type == FILE_TYPE_DISK || type == FILE_TYPE_PIPE;
-					};
-				const bool outputRedirected = isRedirected(outputHandle);
-				const bool errorRedirected = isRedirected(errorHandle);
-				// 保留采集脚本的文件/管道；两路均重定向时不创建交互控制台。
-				if (!outputRedirected || !errorRedirected)
-				{
-					AllocConsole();
-					FILE* fp;
-					if (outputRedirected) SetStdHandle(STD_OUTPUT_HANDLE, outputHandle);
-					else freopen_s(&fp, "CONOUT$", "w", stdout);
-					if (errorRedirected) SetStdHandle(STD_ERROR_HANDLE, errorHandle);
-					else freopen_s(&fp, "CONOUT$", "w", stderr);
-					freopen_s(&fp, "CONIN$", "r", stdin);
-				}
-				std::ios::sync_with_stdio(true);
-				std::cout.clear();
-				std::cerr.clear();
-			});
-	}
-
 #endif
 
 	[[nodiscard]] HMODULE LoadSystemLibrary(const wchar_t* fileName) noexcept
@@ -2573,8 +2540,8 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 	Inkeys::Drawing::Draw3::DiagnosticOutput::Session draw3DiagnosticOutput;
 	bool pptComConsoleOutputEnabled = false;
 	bool draw3ConsoleOutputEnabled = false;
+	bool shapeRecognitionLogEnabled = false;
 #ifndef IDT_RELEASE
-	bool shapeRecognitionConsoleOutputEnabled = false;
 	const bool rtsTraceCommandLineEnabled = HasCommandLineSwitch(
 		L"-rts-trace", L"--rts-trace");
 #endif
@@ -3740,14 +3707,12 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 			cursorConsoleOutputEnabled =
 				config.Experimental.Inkeys3.ConsoleOutput.Cursor || win7DiagnosticsEnabled;
 			canvasPanConsoleOutputEnabled = config.Experimental.Inkeys3.ConsoleOutput.CanvasPan;
-		#ifndef IDT_RELEASE
-			shapeRecognitionConsoleOutputEnabled =
+			shapeRecognitionLogEnabled =
 				config.Experimental.Inkeys3.ConsoleOutput.ShapeRecognition;
-		#endif
 			Inkeys::Drawing::Draw3::HapticDiagnostics::SetEnabled(
 				config.Experimental.Inkeys3.ConsoleOutput.Haptics);
 			{
-				// 8 个调试开关不再分配控制台，改为日志调试通道；须在设备初始化前设置，避免遗漏显示/EDID 与 TouchAreaDevice 启动信息。
+				// 9 个调试开关都不分配控制台，改为日志调试通道；须在设备初始化前设置，避免遗漏显示/EDID 与 TouchAreaDevice 启动信息。
 				using Inkeys::Log::Channel;
 				std::uint32_t channelMask = 0;
 				const auto addChannel = [&channelMask](bool enabled, Channel channel)
@@ -3762,6 +3727,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 				addChannel(canvasPanConsoleOutputEnabled, Channel::CanvasPan);
 				addChannel(config.Experimental.Inkeys3.ConsoleOutput.ContactArea, Channel::ContactArea);
 				addChannel(config.Experimental.Inkeys3.ConsoleOutput.InputTrace, Channel::InputTrace);
+				addChannel(shapeRecognitionLogEnabled, Channel::ShapeRecognition);
 			#ifndef IDT_RELEASE
 				// --rts-trace 的 RTS 数据路径写入 InputTrace 通道，命令行开启时一并启用。
 				addChannel(rtsTraceCommandLineEnabled, Channel::InputTrace);
@@ -3772,13 +3738,9 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 					logging.RetentionDays.load(), logging.MaxSizeMB.load(), channelMask);
 			}
 			(void)draw3DiagnosticOutput.Start(Inkeys::Drawing::Draw3::DiagnosticOutput::Mode::Log);
-		#ifndef IDT_RELEASE
-			// 识别数据集直接写 stdout（其余诊断已走日志）；先保留重定向或建立控制台，再输出启动标识。
-			if (shapeRecognitionConsoleOutputEnabled)
-				InitializeDebugConsole();
+			// 识别数据集写入日志的 ShapeRecognition 通道；通道掩码已在上面生效，这里再开启采集并写启动标识。
 			Inkeys::Drawing::Draw3::SetShapeRecognitionDiagnosticsEnabled(
-				shapeRecognitionConsoleOutputEnabled);
-		#endif
+				shapeRecognitionLogEnabled);
 			if (win7DiagnosticsEnabled)
 				Inkeys::Log::Trace(Inkeys::Log::Channel::Draw3, Inkeys::Log::Module::Draw3, Inkeys::Log::Level::Info,
 					"[Draw3Win7Diagnostics] enabled=1 draw3=1 cursor=1");

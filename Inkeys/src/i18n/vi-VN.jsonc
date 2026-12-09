@@ -807,6 +807,11 @@
           "Touch": "Cảm ứng",
           "Pen": "Bút"
         },
+        "ShapeCorrection":
+        {
+          "N": "Chỉnh sửa hình",
+          "E": "Tự động chỉnh sửa các hình vẽ tay khi vẽ."
+        },
         "InkPrediction":
         {
           "N": "Dự đoán nét mực",
@@ -1298,6 +1303,11 @@
         {
           "N": "Điểm đầu vào và nối nét bị ngắt",
           "E": "Ghi các điểm chạm xuống, di chuyển, nhấc lên của mỗi tiếp xúc, cùng các ứng viên, kết quả và lý do từ chối khi nối nét bị ngắt vào tệp nhật ký để điều tra các vấn đề như nét vẽ nhiều ngón bị nối nhầm."
+        },
+        "ShapeRecognition":
+        {
+          "N": "Nhật ký chẩn đoán nhận dạng hình",
+          "E": "Ghi các nét vẽ, chỉ số của các hình ứng viên và kết quả phán định của mỗi lần nhận dạng hình khi nhấc bút vào tệp nhật ký để điều chỉnh ngưỡng chỉnh sửa hình."
         }
       }
     },

@@ -14,7 +14,21 @@ export namespace Inkeys::CV
 	enum class ShapeType : std::uint8_t
 	{
 		Unknown = 0,
-		AxisAlignedRectangle = 1
+		// 摆正后的矩形；兼容旧名称，几何同时写入 ShapeResult::rectangle。
+		AxisAlignedRectangle = 1,
+		// 保留倾斜角的矩形。
+		RotatedRectangle = 2,
+		Ellipse = 3,
+		Triangle = 4,
+		RegularPolygon = 5
+	};
+
+	// 输入方式决定手部噪声与书写尺寸的量级，参数按此分档。
+	enum class ShapeInputClass : std::uint8_t
+	{
+		Indirect = 0,   // 鼠标、触摸板、数位板
+		ScreenPen = 1,  // 屏幕笔
+		DirectTouch = 2 // 手指直接触摸
 	};
 
 	struct InkPoint
@@ -40,7 +54,27 @@ export namespace Inkeys::CV
 	// 分类模型与可输出的 ShapeType 分离，未接入渲染的形状也能参与竞争。
 	enum class ShapeModelKind : std::uint8_t
 	{
-		Rectangle, Line, Ellipse, Triangle, Quadrilateral
+		Rectangle, Line, Ellipse, Triangle, Quadrilateral, RegularPolygon
+	};
+	inline constexpr std::size_t kShapeModelKindCount = 6;
+	// 单次识别最多接收的笔画数，与 Draw3 回找上限一致。
+	inline constexpr std::size_t kMaximumShapeStrokeCount = 20;
+
+	// 修正图形的几何，全部为画布 px；角度为弧度，y 轴向下。
+	struct ShapeGeometry
+	{
+		InkPoint center = {};
+		// 矩形为两条边长；椭圆为两条完整轴长。
+		float width = 0.0f;
+		float height = 0.0f;
+		// 矩形与椭圆的倾斜角；正多边形为第一个顶点的方位角。
+		float rotation = 0.0f;
+		// 正多边形的边数与外接圆半径。
+		std::uint32_t sides = 0;
+		float radius = 0.0f;
+		std::array<InkPoint, 3> triangle = {};
+		bool square = false;
+		bool circle = false;
 	};
 
 	enum class ShapeScaleFallbackReason : std::uint8_t
@@ -57,13 +91,18 @@ export namespace Inkeys::CV
 		float millimetersPerDipX = 0.0f;
 		float millimetersPerDipY = 0.0f;
 		ShapeScaleFallbackReason scaleFallbackReason = ShapeScaleFallbackReason::PhysicalUnavailable;
+		ShapeInputClass inputClass = ShapeInputClass::Indirect;
+		// 触摸面板的物理长边；未知时为 0，按笔记本尺寸处理。
+		float surfaceLongEdgeMillimeters = 0.0f;
 	};
 
 	struct ShapeResult
 	{
 		ShapeType type = ShapeType::Unknown;
 		float confidence = 0.0f;
+		// 仅 AxisAlignedRectangle 有效。
 		AxisAlignedRectangle rectangle = {};
+		ShapeGeometry geometry = {};
 	};
 
 	enum class ShapeRecognitionRejectReason : std::uint8_t
@@ -99,49 +138,78 @@ export namespace Inkeys::CV
 		EdgeGapTooLarge,
 		SnapAngleTooLarge,
 		SnapDisplacementTooLarge,
-		EquivalentModel
+		EquivalentModel,
+		// 以下为保护“随意圈画”与规整变形的否决原因。
+		TailTooLong,
+		GapTooLarge,
+		TotalGapTooLarge,
+		LoopedStroke,
+		DeformationTooLarge,
+		IrregularPolygon,
+		// 笔迹在中途离开轮廓带过长：轮廓上另有结构（例如房子形的屋顶），不是这个图形。
+		DetourTooLong,
+		// 笔迹已确认有五个或六个真实的角，不是这个模型的角数。
+		CornerCountMismatch
 	};
 
+	// 一档参数。绝对量已按输入方式与物理标尺解析为 DIP；数值为凭经验的初值。
 	struct ShapeRecognitionThresholds
 	{
-		std::size_t maximumStrokeCount = 6;
+		ShapeInputClass inputClass = ShapeInputClass::Indirect;
+		bool physicalScaleApplied = false;
+		std::size_t maximumStrokeCount = kMaximumShapeStrokeCount;
 		std::size_t maximumPointsPerStroke = 1024;
 		std::size_t maximumTotalSampledPoints = 4096;
 		float resampleSpacingDip = 2.0f;
-		float minimumShortSideDip = 64.0f;
+		// 书写大小保护：短边低于此值不纠正。
+		float minimumShortSideDip = 56.0f;
 		float minimumShortSideWidthMultiple = 8.0f;
 		float maximumAspectRatio = 6.0f;
 		std::array<float, 4> approximationEpsilonRatios = {
 			0.02f, 0.03f, 0.04f, 0.05f
 		};
+		// 容差 = clamp(max(下限, 短边×相对量, 笔宽×倍数), 下限, 上限)。
 		float minimumEdgeBandDip = 6.0f;
-		float maximumEdgeBandDip = 14.0f;
-		float edgeBandShortSideRatio = 0.04f;
+		float maximumEdgeBandDip = 20.0f;
+		float edgeBandShortSideRatio = 0.06f;
+		// 大于 0 时上限改为 max(下限, 短边×该值)，用于物理尺度的输入方式。
+		float maximumEdgeBandShortSideRatio = 0.0f;
 		float edgeBandWidthMultiple = 0.75f;
-		float minimumLongSegmentDip = 8.0f;
-		float maximumAxisDeviationDegrees = 22.0f;
-		float maximumAverageAxisDeviationDegrees = 12.0f;
-		float minimumEdgeCoverage = 0.70f;
-		float minimumTotalCoverage = 0.85f;
-		float minimumStrokeOnEdgeRatio = 0.70f;
-		float maximumOffEdgeRatio = 0.15f;
+		// 缺边保护：每条直边实测覆盖的最低比例。
+		float minimumEdgeCoverage = 0.50f;
+		// 每一笔去尾后至少这一比例落在轮廓带内，否则它不属于这个图形。
+		float minimumStrokeOnEdgeRatio = 0.50f;
+		// 笔迹中途连续离开轮廓带的最长一段占周长的上限，另以 2×容差为下限。
+		float maximumDetourPerimeterRatio = 0.05f;
 		float minimumPathPerimeterRatio = 0.70f;
 		float maximumPathPerimeterRatio = 2.50f;
-		float minimumConfidence = 0.80f;
-		float minimumModelMargin = 0.08f;
+		// 单笔路径超过周长的该倍数视为绕圈涂画。
+		float maximumSingleStrokePathRatio = 1.50f;
+		float minimumConfidence = 0.70f;
+		float minimumModelMargin = 0.06f;
+		// 闭合：缺口与尾巴的限度，均为拟合周长的比例，另以 2×容差为下限。
+		float maximumGapPerimeterRatio = 0.08f;
+		float maximumTotalGapPerimeterRatio = 0.15f;
+		float maximumTailPerimeterRatio = 0.06f;
+		// 角区长度占相邻较短边的比例；角区内尖角与内切圆弧之间的笔迹不计残差。
+		float cornerZoneEdgeRatio = 0.30f;
+		// 规整。
 		float maximumSnapAngleDegrees = 10.0f;
 		float maximumSnapDisplacementRatio = 0.20f;
-		float maximumCornerAngleDeviationDegrees = 15.0f;
-		float maximumOppositeEdgeDeviationDegrees = 10.0f;
-		float maximumCornerGapRatio = 0.15f;
-		float maximumEdgeGapRatio = 0.20f;
-		float cornerTransitionShortSideRatio = 0.20f;
-		float maximumClosureArcRatio = 0.35f;
-		float maximumClosureDistanceRatio = 0.30f;
-		float maximumCornerCoverageAllowance = 0.05f;
-		float physicalNoiseMillimeters = 1.5f;
+		float squareAspectTolerance = 0.10f;
+		float circleAspectTolerance = 0.12f;
+		float maximumDeformationToleranceMultiple = 1.5f;
+		float maximumPolygonVertexDeviationRatio = 0.18f;
+		// 角点结构已确认（确实画了这么多个角）时放宽到此值：手绘的五、六边形很少规整。
+		float maximumConfirmedPolygonVertexDeviationRatio = 0.35f;
+		// 边中段净转向（圆弧证据）对多边形与椭圆的质量修正幅度。
+		float curvatureEvidenceWeight = 0.12f;
 		std::size_t maximumFitIterations = 6;
 	};
+
+	// 按输入方式与物理标尺解析当次生效的参数。
+	ShapeRecognitionThresholds ResolveShapeRecognitionThresholds(
+		const ShapeRecognitionContext& context) noexcept;
 
 	struct ShapeHypothesis
 	{
@@ -164,6 +232,51 @@ export namespace Inkeys::CV
 		// 拟合角点及修正矩形均为画布 px；角度、残差和容差在 DIP 中计算。
 		std::array<InkPoint, 4> fittedCorners = {};
 		AxisAlignedRectangle correction = {};
+		// 规整后的输出；canCorrect 为真时有效。
+		ShapeType outputType = ShapeType::Unknown;
+		ShapeGeometry geometry = {};
+		std::uint32_t sides = 0;
+		// 质量分的构成：quality = baseQuality - curvaturePenalty。
+		float baseQuality = 0.0f;
+		float curvaturePenalty = 0.0f;
+		// 边中段净转向占整圈的比例：圆弧接近 1，直边多边形接近 0；无法测量时为负。
+		float curvatureEvidence = -1.0f;
+		// 闭合测量，单位 DIP。
+		float perimeterDip = 0.0f;
+		float pathPerimeterRatio = 0.0f;
+		float largestGapDip = 0.0f;
+		float totalGapDip = 0.0f;
+		float gapLimitDip = 0.0f;
+		float totalGapLimitDip = 0.0f;
+		float longestTailDip = 0.0f;
+		float tailLimitDip = 0.0f;
+		std::size_t tailCount = 0;
+		std::size_t trimmedPointCount = 0;
+		// 原迹到规整后轮廓的 P90 距离及其限度。
+		float deformationDip = 0.0f;
+		float deformationLimitDip = 0.0f;
+		float minimumEdgeCoverage = 1.0f;
+		float minimumStrokeOnEdgeRatio = 1.0f;
+		// 笔迹中途连续离开轮廓带的最长一段及其限度。
+		float longestDetourDip = 0.0f;
+		float detourLimitDip = 0.0f;
+		// 各边中段转向的最大绝对值，度；仅供诊断。
+		float largestEdgeBendDegrees = 0.0f;
+		// 正多边形各顶点偏离自由拟合顶点的最大值与外接圆半径之比；其它模型为 0。
+		float vertexDeviationRatio = 0.0f;
+		// 按收紧的容差计算的残差：区分“都在宽容差内”的不同图形。
+		float strictResidual = 1.0f;
+		// 正多边形的角点结构：各边自由拟合出的多边形的严格残差、内角范围（度）、最短边与平均边长之比。
+		float structureResidual = 1.0f;
+		float structureMinimumAngleDegrees = 0.0f;
+		float structureMaximumAngleDegrees = 0.0f;
+		float structureMinimumEdgeRatio = 0.0f;
+		// 自由多边形贴合、每个角都是真实的角，且明显比矩形与椭圆贴得更紧。
+		bool structureConfirmed = false;
+		bool rotationSnapped = false;
+		bool aspectSnapped = false;
+		std::array<ShapeRecognitionRejectReason, 8> failures = {};
+		std::size_t failureCount = 0;
 	};
 
 	struct ShapeSelection
@@ -175,7 +288,7 @@ export namespace Inkeys::CV
 
 	struct ShapeEvaluation
 	{
-		std::array<ShapeHypothesis, 5> hypotheses = {};
+		std::array<ShapeHypothesis, kShapeModelKindCount> hypotheses = {};
 		std::size_t count = 0;
 		ShapeSelection selection = {};
 		ShapeResult result = {};
@@ -244,22 +357,14 @@ export namespace Inkeys::CV
 		std::array<float, 4> edgeDistanceP50 = edgeCoveredLength;
 		std::array<float, 4> edgeDistanceP90 = edgeCoveredLength;
 		std::array<float, 4> edgeDistanceP95 = edgeCoveredLength;
-		std::array<float, 4> edgeFitAxisDeviationDegrees = edgeCoveredLength;
-		std::array<float, 4> edgeSegmentAxisDeviationDegrees = edgeCoveredLength;
-		std::array<ShapeRecognitionStrokeDiagnostics, 6> strokes = {};
+		std::array<ShapeRecognitionStrokeDiagnostics, kMaximumShapeStrokeCount> strokes = {};
 		float minimumStrokeOnEdgeRatio = std::numeric_limits<float>::quiet_NaN();
 		float totalCoverage = std::numeric_limits<float>::quiet_NaN();
-		float cornerTransitionDip = 0.0f;
-		float endpointClosureGapDip = 0.0f;
-		float cornerCoverageAllowance = 0.0f;
 		float offEdgeRatio = std::numeric_limits<float>::quiet_NaN();
-		float maximumAxisDeviationDegrees = std::numeric_limits<float>::quiet_NaN();
-		float weightedAxisDeviationDegrees = std::numeric_limits<float>::quiet_NaN();
-		float worstCornerScore = std::numeric_limits<float>::quiet_NaN();
 		float confidence = std::numeric_limits<float>::quiet_NaN();
 		bool accepted = false;
 		ShapeRecognitionContext context = {};
-		std::array<ShapeHypothesis, 5> hypotheses = {};
+		std::array<ShapeHypothesis, kShapeModelKindCount> hypotheses = {};
 		std::size_t hypothesisCount = 0;
 		float modelMargin = 0.0f;
 		float fittedAngleDegrees = 0.0f;
@@ -271,6 +376,8 @@ export namespace Inkeys::CV
 
 	const char* ShapeScaleFallbackReasonName(ShapeScaleFallbackReason reason) noexcept;
 	const char* ShapeModelKindName(ShapeModelKind model) noexcept;
+	const char* ShapeTypeName(ShapeType type) noexcept;
+	const char* ShapeInputClassName(ShapeInputClass inputClass) noexcept;
 	ShapeSelection SelectShapeHypothesis(std::span<const ShapeHypothesis> hypotheses,
 		const ShapeRecognitionContext& context) noexcept;
 	ShapeEvaluation EvaluateInkShapes(std::span<const InkStrokeView> strokes,

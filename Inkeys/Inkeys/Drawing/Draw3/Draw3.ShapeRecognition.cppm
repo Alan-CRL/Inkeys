@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -98,7 +99,9 @@ export namespace Inkeys::Drawing::Draw3
 		HiddenBranch,
 		HistoryStart,
 		MaximumCandidateCount,
-		UnexpectedException
+		UnexpectedException,
+		// 与已并入的笔画在几何上明确无关，回找到此结束。
+		UnrelatedStroke
 	};
 
 	enum class ShapeRecognitionAttemptOutcome : std::uint8_t
@@ -148,14 +151,22 @@ export namespace Inkeys::Drawing::Draw3
 		CV::ShapeRecognitionContext context;
 		CV::ShapeRecognitionRejectReason selectionReason = CV::ShapeRecognitionRejectReason::NoViableModel;
 		float selectionMargin = 0.0f;
+		// 回找：判断相关性的连接距离、各后缀（最近 1 笔、2 笔……）是否有闭合迹象、实际完整评估的后缀笔数。
+		float linkDistancePx = 0.0f;
+		std::vector<std::uint8_t> suffixLooksClosed;
+		std::vector<std::size_t> evaluatedSuffixes;
+		CV::ShapeType acceptedType = CV::ShapeType::Unknown;
+		std::int64_t elapsedMicroseconds = 0;
 	};
 
 	void SetShapeRecognitionDiagnosticsEnabled(bool enabled) noexcept;
 	bool ShapeRecognitionDiagnosticsEnabled() noexcept;
-	// ShapeRecognition 与 RTS 共用单次文本写入，避免重定向文件中的记录交错。
-	void WriteShapeRecognitionConsoleText(std::string_view text) noexcept;
 	const char* ShapeCandidateCollectionStopReasonName(
 		ShapeCandidateCollectionStopReason reason) noexcept;
+	// 数据集文本：每行一条记录；点列已分段，单行不超过日志的单条上限。
+	std::string FormatShapeRecognitionDatasetDiagnostics(
+		const ShapeRecognitionDatasetDiagnostics& diagnostics);
+	// 格式化并写入日志的 ShapeRecognition 调试通道（不写标准输出、不创建控制台）。
 	void WriteShapeRecognitionDatasetDiagnostics(
 		const ShapeRecognitionDatasetDiagnostics& diagnostics) noexcept;
 

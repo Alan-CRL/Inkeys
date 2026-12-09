@@ -98,7 +98,7 @@ namespace Inkeys::Log
 			"Draw3", "Input", "Haptics", "Update", "Plugin", "State", "Shutdown", "Log", "UInk",
 		};
 		static_assert(std::size(ModuleNames) == static_cast<std::size_t>(Module::Count));
-		constexpr const char* ChannelNames[] = { "TouchArea", "PptCOM", "Draw3", "Haptics", "Cursor", "CanvasPan", "ContactArea", "InputTrace" };
+		constexpr const char* ChannelNames[] = { "TouchArea", "PptCOM", "Draw3", "Haptics", "Cursor", "CanvasPan", "ContactArea", "InputTrace", "ShapeRecognition" };
 		static_assert(std::size(ChannelNames) == static_cast<std::size_t>(Channel::Count));
 		constexpr const char* LevelNames[] = { "DEBUG", "INFO ", "WARN ", "ERROR", "CRIT " };
 		constexpr const char* ThresholdNames[] = { "Debug", "Info", "Warn", "Error", "Off" };
@@ -207,7 +207,8 @@ namespace Inkeys::Log
 #endif
 
 		// 生产者入口：时间戳/线程 ID 在锁外采集，锁内只有容量检查与 memcpy；不做 I/O、分配或格式化。
-		bool Enqueue(Level level, Module module, std::uint8_t channel, std::string_view text, bool tryOnly) noexcept
+		bool Enqueue(Level level, Module module, std::uint8_t channel, std::string_view text, bool tryOnly,
+			bool countDrops = true) noexcept
 		{
 			if (!AcceptingState(state.load(std::memory_order_acquire))) return false;
 			std::size_t textSize = (std::min)(text.size(), MaxTextBytes);
@@ -257,7 +258,8 @@ namespace Inkeys::Log
 			if (!accepting) return false;
 			if (!fits)
 			{
-				CountDrop(level);
+				// 可靠写入会在写线程交换缓冲后重试，重试期间不计入丢弃。
+				if (countDrops) CountDrop(level);
 				WakeWriter();
 				return false;
 			}
@@ -636,6 +638,26 @@ namespace Inkeys::Log
 		if (channel ? !ChannelEnabled(*channel) : !Enabled(level)) return false;
 		const LastErrorGuard lastError;
 		return Enqueue(level, module, channel ? static_cast<std::uint8_t>(*channel) : Detail::NoChannel, text, true);
+	}
+
+	bool WriteReliable(Channel channel, Module module, Level level, std::string_view text,
+		unsigned timeoutMilliseconds) noexcept
+	{
+		if (!ChannelEnabled(channel)) return false;
+		const LastErrorGuard lastError;
+		const ULONGLONG deadline = GetTickCount64() + timeoutMilliseconds;
+		for (;;)
+		{
+			if (!AcceptingState(state.load(std::memory_order_acquire))) return false;
+			if (Enqueue(level, module, static_cast<std::uint8_t>(channel), text, false, false)) return true;
+			if (GetTickCount64() >= deadline)
+			{
+				CountDrop(level);
+				return false;
+			}
+			// 放不下时 Enqueue 已唤醒写线程；让出时间片等它交换缓冲后再试。
+			Sleep(1);
+		}
 	}
 
 	void RecordDropped(Level level) noexcept

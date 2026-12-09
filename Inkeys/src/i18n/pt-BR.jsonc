@@ -807,6 +807,11 @@
           "Touch": "Toque",
           "Pen": "Caneta"
         },
+        "ShapeCorrection":
+        {
+          "N": "Correção de formas",
+          "E": "Corrige automaticamente as formas desenhadas à mão ao desenhar."
+        },
         "InkPrediction":
         {
           "N": "Previsão dos traços",
@@ -1298,6 +1303,11 @@
         {
           "N": "Pontos de entrada e reconexão de traços",
           "E": "Grava no arquivo de log os pontos de toque, movimento e liberação de cada contato, além dos candidatos, resultados e motivos de rejeição da reconexão de traços interrompidos, para investigar problemas como traços com vários dedos ligados por engano."
+        },
+        "ShapeRecognition":
+        {
+          "N": "Log de diagnóstico do reconhecimento de formas",
+          "E": "Grava no arquivo de log os traços, as métricas das formas candidatas e as decisões do reconhecimento de formas a cada vez que a caneta é levantada, para ajustar os limites da correção de formas."
         }
       }
     },

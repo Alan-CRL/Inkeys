@@ -306,6 +306,7 @@ namespace Inkeys::Drawing::Draw3
 		merged.selectionMode = state.selectionMode;
 		merged.autoSaveEnabled = state.autoSaveEnabled;
 		merged.crashRecoverInk = state.crashRecoverInk;
+		merged.shapeCorrection = state.shapeCorrection;
 		productHost.PublishState(merged);
 	}
 

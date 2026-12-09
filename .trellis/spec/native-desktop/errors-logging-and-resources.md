@@ -35,12 +35,13 @@ enum class Threshold : std::uint8_t { Debug, Info, Warn, Error, Off };
 enum class Module : std::uint8_t { Main, Launch, Config, I18n, Window, UI3, Bar, Setting, Whiteboard,
     PageControl, Magnifier, Ppt, PptCOM, Draw3, Input, Haptics, Update,
     Plugin, State, Shutdown, Logging, UInk, Count };   // UInk：2026-11-26 墨迹存储读写（见 uink-storage.md）
-enum class Channel : std::uint8_t { TouchArea, PptCOM, Draw3, Haptics, Cursor, CanvasPan, ContactArea, InputTrace, Count }; // 2026-11-30 C2.1/C2.2 新增触摸面积回报、输入报点与断触接续
+enum class Channel : std::uint8_t { TouchArea, PptCOM, Draw3, Haptics, Cursor, CanvasPan, ContactArea, InputTrace, ShapeRecognition, Count }; // 2026-11-30 C2.1/C2.2 新增触摸面积回报、输入报点与断触接续；2026-12-09 新增图形识别数据集
 
 template <class... A> void Debug/Info/Warn/Error/Critical(Module, fmt::format_string<A...>, A&&...); // 取锁只等内存拷贝
 template <class... A> void TryFormat(Level, Module, fmt::format_string<A...>, A&&...);              // 热路径非阻塞
 template <class... A> void Trace(Channel, Module, Level, fmt::format_string<A...>, A&&...);         // 通道，非阻塞，绕过阈值
 bool TryWrite(Level, Module, std::optional<Channel>, std::string_view) noexcept;
+bool WriteReliable(Channel, Module, Level, std::string_view, unsigned timeoutMs = 500) noexcept; // 不能丢的成批诊断：放不下时唤醒写线程并等待，直到入队或超时；重试期间不计丢弃；日志未在接收时立即返回 false
 void RecordDropped(Level) noexcept;                // 调用方在自身格式化失败时计入丢弃统计
 bool Start(const SessionInfo&) noexcept;          // 建目录、预留文件、写会话头、起写线程；不清理
 void ApplyConfig(Threshold, int retentionDays, int maxSizeMb, std::uint32_t channelMask) noexcept; // 读配置后调用一次
@@ -67,7 +68,7 @@ std::wstring Directory();
 - `Module::Window` 的 `[WindowSnapshot]` 只由设置调试页手动触发。五秒后设置业务线程读取 `Window::Service::CaptureDiagnosticSnapshot()` 和 Draw3 产品运行快照，成功时合写一条 Info。关闭或隐藏设置窗口不取消等待（延时用于让用户回到要记录的现场），业务队列停止或程序退出时放弃。窗口采样在 overlay owner 线程进行，使用有限回执等待，全程只读。日志字段包括 `env`、`overlayTopmost`、`whiteboardMode`、`minimized`，以及 Root、Bar、Drawpad、DrawpadPresentation、Whiteboard、MagnifierHost 各自的 HWND、代次、owner、可见、iconic、TOPMOST 和屏幕矩形。另含前台 HWND／类名／PID／是否本进程、光标屏幕坐标及有效位、命中 HWND／类名／PID／根 owner，以及 Draw3 的工作区、输入后端、运行态、选择态、放映输入就绪、Down/Move/终止发布计数。外部窗口标题既不读取也不输出。单行日志格式与 HWND 只读性分别由无窗口和真实 HWND 测试覆盖。
 - 热路径（Draw3 绘制/输入线程、RTS 回调、WndProc、窗口 owner、UI3 渲染回调、UI3 输入 owner）只能用 `TryWrite`/`TryFormat`/`Trace`/`DiagnosticOutput`：拿不到锁或空间不足即丢弃计数，下一批开头写 `dropped debug=… info=…` 行。
 - `Inkeys/Inkeys/UI/UI3/` 内的代码无法预知调用线程，一律只用 `TryFormat`/`TryWrite`，Module 固定为 `UI3`；不做逐帧日志，失败类事件经闩锁后每设备代次或每次状态边沿记录一次。事件、级别与频率表见 [ui3-layers.md](ui3-layers.md) §6。
-- 阈值：Critical 永远写入；`Off` 只关闭普通分级日志，会话头、`session.config`、Critical 与已开启通道仍写入。8 个调试开关（`Experimental.Inkeys3.ConsoleOutput.*`，需重启）与非 Release 的 `INKEYS_DRAW3_WIN7_DIAGNOSTICS` 合成通道掩码，通道记录不受阈值过滤。
+- 阈值：Critical 永远写入；`Off` 只关闭普通分级日志，会话头、`session.config`、Critical 与已开启通道仍写入。9 个调试开关（`Experimental.Inkeys3.ConsoleOutput.*`，需重启）与非 Release 的 `INKEYS_DRAW3_WIN7_DIAGNOSTICS` 合成通道掩码，通道记录不受阈值过滤。
 - 启动顺序：`Start` 早于读配置（之前的日志进入缓冲不丢）；清理必须等 `ApplyConfig` 取得真实 `Application.Logging` 参数后由写线程执行，否则用户的“永不清理”会被默认 7 天误删。
 - 清理：只匹配本规范文件名；排除当前文件；先删超过天数（0=永不）的，再按最旧优先删到目录总量不超过上限（0=无限制）；删除失败只记 Debug。
 - 退出：`FlushAndStop` 在所有业务线程 join、COM 清理之后调用；PptCOM 回调在释放 PptCOM 前撤销。`[ShutdownTrace]`（`ShutdownProgressTrace.h`）与退出时 `[PptWait]` 发生在日志停止之后且受“Arm 之前不做诊断 I/O”约束，保持直写 stderr。

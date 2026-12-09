@@ -807,6 +807,11 @@
           "Touch": "Atingere",
           "Pen": "Stilou"
         },
+        "ShapeCorrection":
+        {
+          "N": "Corectarea formelor",
+          "E": "Corectează automat formele desenate de mână în timpul desenării."
+        },
         "InkPrediction":
         {
           "N": "Predicția cernelii",
@@ -1298,6 +1303,11 @@
         {
           "N": "Puncte de intrare și reconectarea traseelor",
           "E": "Scrie în fișierul jurnal punctele de apăsare, mișcare și ridicare ale fiecărui contact, precum și candidații, rezultatele și motivele de respingere ale reconectării traseelor întrerupte, pentru a investiga probleme precum trasee cu mai multe degete unite din greșeală."
+        },
+        "ShapeRecognition":
+        {
+          "N": "Jurnal de diagnosticare pentru recunoașterea formelor",
+          "E": "Scrie în fișierul jurnal traseele, indicatorii formelor candidate și deciziile recunoașterii formelor la fiecare ridicare a stiloului, pentru a ajusta pragurile corectării formelor."
         }
       }
     },

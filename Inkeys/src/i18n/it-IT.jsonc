@@ -807,6 +807,11 @@
           "Touch": "Tocco",
           "Pen": "Penna"
         },
+        "ShapeCorrection":
+        {
+          "N": "Correzione delle forme",
+          "E": "Corregge automaticamente le forme disegnate a mano durante il disegno."
+        },
         "InkPrediction":
         {
           "N": "Previsione del tratto",
@@ -1298,6 +1303,11 @@
         {
           "N": "Punti di input e ricongiunzione dei tratti",
           "E": "Scrive nel file di registro i punti di pressione, movimento e sollevamento di ogni contatto, oltre ai candidati, ai risultati e ai motivi di rifiuto della ricongiunzione dei tratti interrotti, per analizzare problemi come tratti a più dita uniti per errore."
+        },
+        "ShapeRecognition":
+        {
+          "N": "Registro diagnostico del riconoscimento delle forme",
+          "E": "Scrive nel file di registro i tratti, le metriche delle forme candidate e le decisioni del riconoscimento delle forme a ogni sollevamento della penna, per regolare le soglie della correzione delle forme."
         }
       }
     },

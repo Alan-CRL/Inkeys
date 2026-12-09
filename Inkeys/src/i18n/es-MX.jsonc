@@ -807,6 +807,11 @@
           "Touch": "Toque",
           "Pen": "Lápiz"
         },
+        "ShapeCorrection":
+        {
+          "N": "Corrección de formas",
+          "E": "Corrige automáticamente las formas dibujadas a mano al dibujar."
+        },
         "InkPrediction":
         {
           "N": "Predicción del trazo",
@@ -1298,6 +1303,11 @@
         {
           "N": "Puntos de entrada y reconexión de trazos",
           "E": "Escribe en el archivo de registro los puntos de apoyo, movimiento y levantamiento de cada contacto, además de los candidatos, resultados y motivos de rechazo de la reconexión de trazos interrumpidos, para investigar problemas como trazos con varios dedos unidos por error."
+        },
+        "ShapeRecognition":
+        {
+          "N": "Registro de diagnóstico del reconocimiento de formas",
+          "E": "Escribe en el archivo de registro los trazos, las métricas de las formas candidatas y las decisiones del reconocimiento de formas cada vez que se levanta el lápiz, para ajustar los umbrales de la corrección de formas."
         }
       }
     },

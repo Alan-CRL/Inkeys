@@ -25,9 +25,9 @@ namespace Inkeys::Log
 		Count
 	};
 
-	// 调试通道：对应设置页 8 个调试开关；开启即写入，不受 Threshold 过滤。
-	// ContactArea：触摸面积回报（公式 E）；InputTrace：输入报点与断触接续。
-	enum class Channel : std::uint8_t { TouchArea, PptCOM, Draw3, Haptics, Cursor, CanvasPan, ContactArea, InputTrace, Count };
+	// 调试通道：对应设置页 9 个调试开关；开启即写入，不受 Threshold 过滤。
+	// ContactArea：触摸面积回报（公式 E）；InputTrace：输入报点与断触接续；ShapeRecognition：图形识别数据集。
+	enum class Channel : std::uint8_t { TouchArea, PptCOM, Draw3, Haptics, Cursor, CanvasPan, ContactArea, InputTrace, ShapeRecognition, Count };
 
 	// 会话头所需信息由调用方传入，日志服务不依赖 IdtMain 的全局变量。
 	struct SessionInfo
@@ -52,6 +52,10 @@ namespace Inkeys::Log
 
 	// 热路径：只尝试一次取锁；拿不到锁、缓冲不足或被过滤即返回 false（前两者计入丢弃计数）。
 	bool TryWrite(Level level, Module module, std::optional<Channel> channel, std::string_view text) noexcept;
+	// 不能丢的成批诊断（如图形识别数据集）：缓冲暂时放不下时唤醒写线程并等待，直到入队或超时。
+	// 只用于已开启的调试通道，且调用线程允许短暂阻塞；返回是否已入队。日志未在接收时立即返回 false。
+	bool WriteReliable(Channel channel, Module module, Level level, std::string_view text,
+		unsigned timeoutMilliseconds = 500) noexcept;
 	// 调用方在提交前格式化失败时，记入同一丢弃计数。
 	void RecordDropped(Level level) noexcept;
 

@@ -807,6 +807,11 @@
           "Touch": "Tactile",
           "Pen": "Stylet"
         },
+        "ShapeCorrection":
+        {
+          "N": "Correction des formes",
+          "E": "Corrige automatiquement les formes tracées à la main pendant le dessin."
+        },
         "InkPrediction":
         {
           "N": "Prédiction du trait",
@@ -1298,6 +1303,11 @@
         {
           "N": "Points d’entrée et reconnexion des traits",
           "E": "Écrit dans le fichier journal les points d’appui, de déplacement et de levée de chaque contact, ainsi que les candidats, résultats et motifs de refus de la reconnexion des traits interrompus, afin d’analyser des problèmes comme des traits à plusieurs doigts reliés par erreur."
+        },
+        "ShapeRecognition":
+        {
+          "N": "Journal de diagnostic de la reconnaissance des formes",
+          "E": "Écrit dans le fichier journal les traits, les mesures des formes candidates et les décisions de la reconnaissance des formes à chaque levée du stylet, afin d’ajuster les seuils de la correction des formes."
         }
       }
     },

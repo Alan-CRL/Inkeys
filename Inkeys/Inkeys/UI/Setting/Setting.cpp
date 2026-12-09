@@ -2789,10 +2789,8 @@ SettingSessionCoroutine RunSettingSession()
 				bool CanvasPanConsoleOutput = Inkeys::config.Experimental.Inkeys3.ConsoleOutput.CanvasPan;
 				bool ContactAreaConsoleOutput = Inkeys::config.Experimental.Inkeys3.ConsoleOutput.ContactArea;
 				bool InputTraceConsoleOutput = Inkeys::config.Experimental.Inkeys3.ConsoleOutput.InputTrace;
-			#ifndef IDT_RELEASE
 				bool ShapeRecognitionConsoleOutput =
 					Inkeys::config.Experimental.Inkeys3.ConsoleOutput.ShapeRecognition;
-			#endif
 			}Inkeys3;
 		}Experimental;
 
@@ -4412,6 +4410,17 @@ SettingSessionCoroutine RunSettingSession()
 							QueueConfigWrite();
 						}
 
+						// 形状纠正：写回配置后随 Draw3 状态下发，绘制线程下一次抬笔即按新开关处理。
+						bool shapeCorrection = drawingOptions.ShapeCorrection.load();
+						const auto& shapeCorrectionKeys = I18nKey.SettingsUI.Draw.General.ShapeCorrection;
+						if (Design::ToggleRow("##draw-shape-correction", IA(shapeCorrectionKeys.N).c_str(),
+							IA(shapeCorrectionKeys.E).c_str(), "\uedc6", shapeCorrection))
+						{
+							drawingOptions.ShapeCorrection = shapeCorrection;
+							SyncDraw3State();
+							QueueConfigWrite();
+						}
+
 						Design::SectionHeader(IA(I18nKey.SettingsUI.Draw.Laser.N).c_str());
 						auto& laser = drawingOptions.Laser;
 						auto& particleOptions = drawingOptions.Particles;
@@ -5723,12 +5732,9 @@ SettingSessionCoroutine RunSettingSession()
 					consoleToggle("##console-draw3", IA(I18nKey.SettingsUI.Experimental.ConsoleOutput.Draw3.N).c_str(),
 						IA(I18nKey.SettingsUI.Experimental.ConsoleOutput.Draw3.E).c_str(),
 						Experimental.Inkeys3.Draw3ConsoleOutput, Inkeys::config.Experimental.Inkeys3.ConsoleOutput.Draw3);
-#ifndef IDT_RELEASE
-					// 图形识别数据集输出仅供开发调试，Release 不显示。
-					consoleToggle("##console-shape-recognition", "图形识别数据集输出",
-						"下次启动时向控制台输出图形识别采样与判定指标。",
+					consoleToggle("##console-shape-recognition", IA(I18nKey.SettingsUI.Experimental.ConsoleOutput.ShapeRecognition.N).c_str(),
+						IA(I18nKey.SettingsUI.Experimental.ConsoleOutput.ShapeRecognition.E).c_str(),
 						Experimental.Inkeys3.ShapeRecognitionConsoleOutput, Inkeys::config.Experimental.Inkeys3.ConsoleOutput.ShapeRecognition);
-#endif
 					consoleToggle("测试触控反馈", IA(I18nKey.SettingsUI.Experimental.ConsoleOutput.Haptics.N).c_str(),
 						IA(I18nKey.SettingsUI.Experimental.ConsoleOutput.Haptics.E).c_str(),
 						Experimental.Inkeys3.HapticsConsoleOutput, Inkeys::config.Experimental.Inkeys3.ConsoleOutput.Haptics);

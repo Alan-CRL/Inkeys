@@ -203,6 +203,9 @@ export namespace Inkeys::Drawing::Draw3
 		// 绘制线程每次操作读一次，不缓存（运行中切换即时生效）。
 		bool CrashRecoverInkEnabled() const noexcept;
 		void SetCrashRecoverInkEnabled(bool enabled) noexcept;
+		// 形状纠正用户开关；绘制线程在抬笔挂起识别处读一次，不缓存（运行中切换即时生效）。
+		bool ShapeCorrectionEnabled() const noexcept;
+		void SetShapeCorrectionEnabled(bool enabled) noexcept;
 		// Presentation 保持 click-through/不激活；白板绘制面由生命周期事务显式开放激活。
 		void SetActivationAllowed(bool enabled) noexcept;
 		// 返回当前橡皮宽度模式；活动批次仍使用其 Down 时锁定值。
@@ -489,6 +492,7 @@ export namespace Inkeys::Drawing::Draw3
 		Detail::MouseSelectionModeState mouseSelectionMode_;
 		std::atomic<bool> autoSaveEnabled_ = false;
 		std::atomic<bool> crashRecoverInk_ = false;
+		std::atomic<bool> shapeCorrection_ = true;
 		std::atomic<bool> activationAllowed_ = false;
 		std::atomic<uint32_t> eraserWidthModeRevision_ = 0;
 		// 完整标尺在同一个锁内复制，不能拼接跨 generation 的独立原子字段。

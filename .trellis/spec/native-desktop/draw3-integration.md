@@ -264,30 +264,38 @@ ready = runtime.presentationTarget == expectedTarget;
 ### 2. Signatures
 
 - `Inkeys.CV.ShapeRecognition::RecognizeInkShape(std::span<const InkStrokeView>, float dpiScale) noexcept -> ShapeResult`；导出接口不得包含 `cv::` 类型，OpenCV 头文件只存在于实现单元。
-- `EvaluateInkShapes(strokes, ShapeRecognitionContext, diagnostics) noexcept -> ShapeEvaluation` 返回矩形、直线、椭圆、三角形、一般四边形候选；`SelectShapeHypothesis(...)` 统一仲裁。`RecognizeInkShape` 保留 context 与旧 float dpiScale 包装。导出接口只含自有类型，不得暴露 `cv::` 类型。
-- `ShapeRecognitionThresholds` 中绝对尺度字段使用 `*Dip` 命名；`ShapeRecognitionDiagnostics` 返回 context 的实际 X/Y DIP 标尺、基础/实际方向容差与物理标尺回退原因；多尺度候选记录角点数和 epsilon，模型记录最终拟合角点及修正边界。旧标量 `_px` 以几何平均 DPI 为参考（`scalar_px_basis=geometric_mean_dpi`），点坐标 `_px` 保持真实画布坐标。
-- `Experimental.Inkeys3.ConsoleOutput.ShapeRecognition : bool = false`；`SetShapeRecognitionDiagnosticsEnabled(bool)` 只在进程启动读取配置后设置。
-- `BuildShapeCorrectionPlan(..., ShapeRecognitionDatasetDiagnostics* diagnostics = nullptr) noexcept` 与 `WriteShapeRecognitionDatasetDiagnostics(...) noexcept` 分离采集和输出。
+- `EvaluateInkShapes(strokes, ShapeRecognitionContext, diagnostics) noexcept -> ShapeEvaluation` 返回矩形、直线、椭圆、三角形、一般四边形、正多边形六类候选（`kShapeModelKindCount`）；`SelectShapeHypothesis(...)` 统一仲裁。`ShapeResult::type` 为 `AxisAlignedRectangle / RotatedRectangle / Ellipse / Triangle / RegularPolygon`，`geometry`（中心、宽高、旋转、边数、半径、三角形顶点、`square`/`circle`）为画布 px；`rectangle` 仅在 `AxisAlignedRectangle` 时有效。
+- `ShapeRecognitionContext::{inputClass, surfaceLongEdgeMillimeters}` 给出输入类别（`Indirect / ScreenPen / DirectTouch`）与触摸面板长边；`ResolveShapeRecognitionThresholds(context) noexcept` 返回当次生效的一档 `ShapeRecognitionThresholds`，绝对尺度字段已解析为 DIP 并以 `*Dip` 命名。
+- `ShapeHypothesis` 记录每个候选的质量构成（`baseQuality`、`curvatureEvidence`、`curvaturePenalty`）、闭合测量（最大/合计缺口、最长尾巴及各自限度、`pathPerimeterRatio`）、`largestEdgeBendDegrees`、规整动作与输出几何、全部否决原因。旧标量 `_px` 以几何平均 DPI 为参考（`scalar_px_basis=geometric_mean_dpi`），点坐标 `_px` 保持真实画布坐标。
+- `Drawing.ShapeCorrection : bool = true`（设置“形状纠正”）经 `Bridge::ProductState::shapeCorrection` 下发到 `WindowController::ShapeCorrectionEnabled()`，即时生效。
+- `Experimental.Inkeys3.ConsoleOutput.ShapeRecognition : bool = false`（设置 → 软件调试 →“图形识别诊断日志”，所有构建可见，下次启动生效）对应日志调试通道 `Inkeys::Log::Channel::ShapeRecognition`；`SetShapeRecognitionDiagnosticsEnabled(bool)` 只在进程启动读取配置、通道掩码生效之后设置。
+- `BuildShapeCorrectionPlan(..., ShapeRecognitionDatasetDiagnostics* diagnostics = nullptr) noexcept` 采集；`FormatShapeRecognitionDatasetDiagnostics(...) -> std::string` 只做格式化；`WriteShapeRecognitionDatasetDiagnostics(...) noexcept` 把文本写入日志通道。`Inkeys::Log::WriteReliable(channel, module, level, text, timeoutMs)` 供这类不能丢的成批诊断使用：缓冲暂时放不下时唤醒写线程并等待，直到入队或超时。
 - `InkStroke::{RenderOnlyWhenLatest(), SetRenderOnlyWhenLatest(bool)}` 保存独立于 Undo 的内容元数据。
 - `RenderItemState::{active, renderOnlyWhenLatest, visible}` 中 `active` 表示未撤回，`visible` 表示实际参与合成。
 - `CanvasRuntimeHistory::{SetRenderOnlyWhenLatest(...), ClearLatestConditionalGroup()}` 负责条件尾组重算和新分支固化。
 
 ### 3. Contracts
 
-- 当前只输出水平/竖直矩形，但五类模型都参与竞争，未支持形状胜出也必须保留原稿。候选以最新 Stroke 结尾，由最近最多 6 条连续、同样式、active 且 effectively visible 的 Pen 构成；沿用工具/条件/隐藏/Redo/样式边界，评估全部后缀后再统一选择。闭合候选优先于其末笔的开放直线；等价矩形合并，质量差不超过 0.02 时包含有效重复描边，不同几何分差不足 0.08 时拒识。
+- 输出矩形（含正方形、保留倾斜的矩形）、椭圆（含正圆）、三角形、正五边形与正六边形（七、八边形手绘时与圆、正方形难以区分，不输出正多边形）；直线与一般四边形只参与竞争，胜出时保留原稿，用于保护平行四边形、梯形等不被套成矩形。修正结果是 `StoredInkType::Shape` 的预设图形对象（`Rectangle / Circle / Ellipse / Triangle / RegularPolygon`），倾斜由对象变换表达，仅描边，颜色、透明度取原稿画笔，线宽取原稿点宽中位数。
+- 回找：候选以最新 Stroke 结尾，逐笔向前，最多 20 条（`kMaximumShapeStrokeCount`）连续、同样式、active 且 effectively visible 的 Pen；沿用工具/条件/隐藏/Redo/样式边界。新增几何边界：把当前组包围盒外扩连接距离后仍与待并入笔画的包围盒不相交（连接距离为 `max(基础距离, 包围盒短边 30%, 包围盒周长 9%)`，包围盒取当前组与待并入笔画的并集，末笔是短边时不得截断合法接头），即“明确不符合”，回找结束（`UnrelatedStroke`），不跨过无关笔画。基础距离为 `max(3×容差下限, 最小短边 25%)`，取最新一笔所属的参数档。
+- 完整评估只对“有闭合迹象”的后缀进行：后缀包围盒短边不小于最小短边的 80%，且每个笔画端点都接到同组其它笔画上（点到抽样折线段的距离），或先远离端点（最远点 ≥ 2×连接距离）再绕回自身；每笔抽 32 个点比较。单次抬笔最多评估 4 个后缀（最小的几组，并为最大的一组保留一个名额），全部评估完再统一选择。识别在绘制线程空闲帧同步执行，正常书写不得触发完整评估之外的重计算。
+- 开关关闭时抬笔不挂起识别；已挂起的识别在消费前复查开关并作废。
+- 闭合候选优先于开放直线；同模型、同边数且特征点互在容差内的解释视为等价并合并，质量差不超过 0.02 时取笔数多的一组；胜者与次优分差不足该档 `minimumModelMargin`（初值 0.06）时拒识。
 - 只有绘制 contact、手势手指、重连候选、导航和待处理输入全部为空，且最终 Pen 已提交后才消费一次触发。识别失败不反复尝试同一 history revision。
-- 数据集诊断默认关闭且只在非 Release 实验页显示；开关文案必须说明下次启动生效。独立开启时应在 Draw3 启动前分配控制台，但不得顺带开启 Draw3 设备/驱动环境诊断。
-- 同一次最终抬笔尝试只读取一次诊断原子开关。关闭时不得构造 dataset/attempt 容器或格式化字符串，并向 CV/adapter 传 `nullptr`；开启时从最大到最小后缀记录候选停止原因、笔画/点数、DPI、样式、输入与视觉边界、实际中位笔宽、替换宽度、所有几何指标/阈值、置信度、结果和明确拒绝码。绝对量输出键必须以 `_px`/`_dip` 标明单位。
+- 数据集诊断默认关闭，与其它调试开关一样写入日志文件（`<程序根目录>\Inkeys\Logs`）的 ShapeRecognition 通道，不受日志等级过滤。**不得创建控制台，也不得写标准输出**：产品里没有 `AllocConsole`，识别相关代码不使用 `std::cout`。开启它不得顺带开启 Draw3 设备/驱动环境诊断。
+- 数据集写入必须不丢、不截断：日志单条记录上限 16 KB，原始笔迹与采样点的点列每 128 个点分成一条 `stroke_points` / `stroke_fit_points` 记录（带 `offset`、`count`）；文本按行成批（每批不超过 12 KB）经 `WriteReliable` 提交。启动标识只有真正写进日志才算写过。日志未在接收或等待超时则放弃本次剩余内容，不影响识别与绘制。
+- 同一次最终抬笔尝试只读取一次诊断原子开关。关闭时不得构造 dataset/attempt 容器或格式化字符串，并向 CV/adapter 传 `nullptr`；开启时记录候选停止原因、回找（连接距离、各后缀的闭合迹象、实际评估的后缀）、笔画/点数、DPI、样式、输入与视觉边界、实际中位笔宽、替换宽度、每个候选模型的全部指标与否决原因、当次生效的参数档、置信度、结果、识别耗时和完整评估次数。只有实际评估的后缀产生 attempt。绝对量输出键必须以 `_px`/`_dip` 标明单位。
 - `median_width_px` 必须来自视觉诊断的实际输入中位宽；`replacement_width_px` 只在生成修正结果时赋值，拒绝样本保持 0。诊断 writer 必须 `noexcept` 并在分配/控制台异常时关闭失败，不能终止绘制线程。
 - 候选样式只比较 Pen 类型、RGB、opacity 和 texture；采样点 width 受压力影响，不得用于切断跨 Stroke 候选。width 只参与最小尺寸、边带和最终替换宽度计算。
-- 识别器最多处理每笔 1024 个采样点、总计 4096 点；非法坐标/DPI、超限、OpenCV 异常或任一硬门槛失败都返回 `Unknown`。所有绝对容差先以 DIP 计算并只转换一次到画布 px；同一几何与 width 同比例缩放后，1x/2x DPI 必须得到等价分类和 DIP 容差。
-- 在局部 DIP 坐标中弧长采样；多尺度轮廓简化和 `minAreaRect` 只生成初值，最多 6 轮边归属/Huber 直线/共享正交方向拟合，包围框不再固定识别边带。短边必须达到 `max(64 DIP, 8×中位笔宽 DIP)`，长宽比最多 6；每边实测覆盖至少 0.70、常规总覆盖至少 0.85，每笔解释比例至少 0.70，整体离群弧长不超过 0.15。四角须有相邻两边支撑，并约束单边最大缺口。四角各边的实测起止缺口均在 `max(2×容差,0.15×短边)` 内，且直边中段连续（未获闭合许可的内部缺口不超过 4 DIP）时，允许至多 0.05 的角区总覆盖缺失，实测总覆盖仍不得低于 0.80；质量中的 C 始终为实测值。
-- 统一质量 `Q=0.50×(1-E)+0.30×C+0.20×I-0.01×(参数数-2)`，其中 E 是截断归一化弧长残差，C 为边界覆盖，I 为解释比例；至少 0.80 且相对其他有效解释有 0.08 优势。近似矩形的自由四边形折叠到同一家族；明显非正交且质量改善充分的四边形保留竞争资格。
-- 矩形最多一处缺口可凭两端实际笔画端点获得闭合许可：投影端点与缺口边缘相差不超过 4 DIP，实际端点间距不超过 `max(2×容差,0.30×短边)`、沿模型边界缺口不超过 `max(2×容差,0.35×短边)`；不补造笔迹、不增加实测覆盖/解释比例/质量分，也不得绕过每边覆盖要求。其余缺口继续执行原门槛，缺边或多处大开口必须拒绝。
-- 局部直线性使用固定弧长窗口并逐边检查，不随原始采样密度变化；矩形角区过渡长度为 `min(0.25×短边,max(2×容差,0.20×短边))`，转角窗口不作为直边偏轴，直边中段仍检查持续锯齿和偏轴。拟合边仍检查相邻正交和对边平行。扶正角度最多 10°，最大角点位移不超过 `max(2×容差, 0.20×短边)`，围绕拟合中心保留宽高，明显倾斜或修正过大时保留原稿。
-- 识别读取 Window 实时显示快照的 X/Y DIP 标尺。CPU 提交旁挂最近 6 笔自有数值来源记录，按 item generation 隔离，不写入 uink、不保留 contact 指针。只有全部笔画为映射匹配的可信直接输入、来源及显示代次一致且物理尺寸可用时启用 EDID；未知/间接/混合/失效来源回退 DIP，诊断明确记录 physical_unavailable/indirect_input/mapping_mismatch/missing_provenance/display_changed/source_changed 等原因。速度橡皮响应和调测覆盖不影响识别。
-- 基础容差为 `clamp(max(6,0.04×短边,0.75×中位笔宽),6,14)` DIP；物理先验 1.5 mm 按法线方向换算，仅允许基础值 75%～125% 范围且最大 14 DIP。各模型共享标尺，物理信息不增加质量分。
-- 条件可见性按 active 序列从后向前计算：`visible = active && (!renderOnlyWhenLatest || 后方不存在 active 非条件项)`。修正时原稿设为条件项，追加的 `OutlineRectangle` 保持非条件；因此矩形存在时隐藏原稿，撤回矩形后末尾条件原稿整体恢复可见。
+- 识别器最多处理每笔 1024 个采样点、总计 4096 点；非法坐标/DPI、超限、OpenCV 异常都返回 `Unknown`。所有绝对容差先以 DIP 计算并只转换一次到画布 px；同一几何与 width 同比例缩放后，1x/2x DPI 必须得到等价分类和 DIP 容差。
+- 判定为“少量硬否决 + 统一质量分 + 模型竞争”。硬否决：短边小于该档最小短边或 `8×中位笔宽`、长宽比超过 6、路径长度比不在 0.70–2.50、任一笔自身路径超过周长 1.5 倍（绕圈）、尾巴超限、单处缺口或缺口合计超限、某一笔去尾去掉过半或去尾后带内比例低于 0.50（无关笔画）、笔迹中途连续离开轮廓带的最长一段超过 `max(2×容差, 周长 5%)`（轮廓上另有结构，例如房子形的屋顶）、多边形任一边实测覆盖低于 0.50、正多边形顶点偏离超过外接圆半径 18%（角点结构已确认时为 35%）。**角点结构确认**：正多边形在规整之前先按各边自由拟合出多边形；它的每个内角都在 60°–150°、最短边不低于平均边长的 0.35、按 0.4×容差计算的严格残差不超过 0.15，且比矩形与椭圆的严格残差至少低 0.05 时，认定笔迹确实画了这么多个角——此时矩形、椭圆、三角形与一般四边形以 `corner_count_mismatch` 退出竞争（矩形靠圆角放宽、椭圆靠宽容差也能贴上手绘五边形，但解释不了这些角），顶点偏离上限放宽到 35%，变形限度不变。凸包近似得到的 5–8 个顶点先去掉内角大于 150° 的假角（笔画出头造成）再作为初值。规整后原迹到输出轮廓的 P90 距离超过 1.5×容差时不纠正。
+- 统一质量 `Q=0.50×(1-E)+0.30×C+0.20×I-0.01×(参数数-2)`，其中 E 是按容差截断归一的弧长残差，C 为轮廓覆盖，I 为解释比例；再减去圆弧证据修正：对多边形的每条边取带内笔迹在 [0.20,0.35)、[0.35,0.50)、[0.50,0.65)、[0.65,0.80] 四段的质心，前两段连线与后两段连线的夹角按顶点绕向求和，与 `0.30×外角和` 之比为 μ∈[0,1]；多边形扣 `权重×μ`，椭圆扣 `权重×(1-μ*)`，μ* 取质量不低于椭圆 0.15 的最佳合格多边形的 μ（权重初值 0.12）。Q 不低于该档接受线（初值 0.70，直接触摸 0.68）才可纠正。
+- 闭合：每笔两端连续离开轮廓带的部分是尾巴，在重拟合与计分前去掉，限度 `max(2×容差, 周长 6%)`；轮廓上未覆盖的弧段是缺口，单处限度 `max(2×容差, 周长 8%)`、合计 `max(2×容差, 周长 15%)`，多笔的每个接头各自适用；允许范围内的缺口不增加 C。初值同时取整体凸包与“每笔两端各去一小段”后的凸包，尾巴不得撑大拟合结果。
+- 角区：多边形每个顶点沿相邻较短边的 30% 为角区；位于该顶点两条邻边内侧、到顶点距离不超过 `角区长度/cos(内角/2)`、且在“尖角”与“内切圆弧”之间的笔迹距离记为 0，并把顶点到其投影之间补为已覆盖。手绘圆角矩形因此按矩形识别，圆角大小不参与判定。
+- 规整：矩形倾斜不超过 10° 且角点位移不超过 `max(2×容差, 0.20×短边)` 时摆正，否则保留倾斜输出；宽高相差不超过 10% 吸附为正方形。椭圆两轴相差不超过 12% 吸附为正圆，否则主轴按同样的角度与位移限度摆正或保留。正多边形相位与“底边水平”相差在限度内时取标准朝向。三角形保持三个顶点，只把最接近水平且在限度内的一条边摆平。矩形输出沿用名义 4 DIP 圆角。
+- 识别读取 Window 实时显示快照的 X/Y DIP 标尺。CPU 提交旁挂最近 20 笔自有数值来源记录，按 item generation 隔离，不写入 uink、不保留 contact 指针。输入类别取可靠识别的来源（屏幕笔、触摸，其余为间接输入）；一组笔画全部有来源记录且类别一致时采用该类别，否则按间接输入。只有全部笔画为映射匹配的可信直接输入、来源及显示代次一致且物理尺寸可用时启用 EDID；未知/间接/混合/失效来源回退 DIP，诊断明确记录 physical_unavailable/indirect_input/mapping_mismatch/missing_provenance/display_changed/source_changed 等原因。速度橡皮响应和调测覆盖不影响识别。
+- 参数分档：间接输入用 DIP（最小短边 56、容差 `clamp(max(6, 0.06×短边, 0.75×中位笔宽), 6, 20)`）；屏幕笔与直接触摸在物理标尺可信时按毫米换算（屏幕笔最小短边 14 mm、容差下限 2 mm；触摸随面板长边在 350–1200 mm 间由 20/3 mm 线性加权到 50/6 mm，相对量 0.07），不可信时按 0.25 mm/DIP 回退，容差上限为 `max(下限, 0.12×短边)`。数值为经验初值，集中在 `ResolveShapeRecognitionThresholds`。
+- 条件可见性按 active 序列从后向前计算：`visible = active && (!renderOnlyWhenLatest || 后方不存在 active 非条件项)`。修正时原稿设为条件项，追加的修正图形保持非条件；因此修正图形存在时隐藏原稿，撤回它之后末尾条件原稿整体恢复可见。
 - 撤回矩形仍只消耗一个历史项；之后原稿按原 Stroke 顺序逐笔撤回。Redo 先隐藏条件原稿再恢复矩形。撤回矩形后追加新内容时，必须先把当前末尾条件组固化为普通内容并同步 document sidecar，再丢弃 Redo 分支。
 - 修正、Undo 和 Redo 的 dirty rect、热前像与 composition restore 必须覆盖原稿和矩形 footprint 的 Tile 并集。先用预演 history 生成目标画面，GPU 成功后才提交 CPU history、document 元数据、raster token 和 redo 游标。
 
@@ -297,42 +305,44 @@ ready = runtime.presentationTarget == expectedTarget;
 |---|---|
 | 输入非法、OpenCV 异常、低置信度或负类冲突 | 返回 `Unknown`，原稿与 history 不变 |
 | 诊断关闭 | 仅一次 atomic load；不构造报告、不格式化、不输出 |
-| 候选在样式/工具/history 边界截断 | 输出真实 collection stop reason；恰好 6 笔不得覆盖已记录的 `history_start` 等原因 |
+| 候选在样式/工具/history/几何边界截断 | 输出真实 collection stop reason；恰好 20 笔不得覆盖已记录的 `history_start` 等原因 |
 | 同一 Pen 的不同 Stroke 压力宽度变化 | 继续收集候选；不得报 `style_mismatch` |
-| DPI 从 1x 变为 2x，坐标/width 同比例缩放 | 分类、归一化矩形和 `edgeBandDip` 等价 |
-| 2% 简化为 5 角，但 3%–5% 存在合法四角 | 继续执行覆盖/偏轴验证，不因首个 epsilon 早退 |
-| 圆、缺边或持续锯齿恰好进入自适应边带 | 分别由模型竞争/覆盖/固定弧长局部直线性拒绝 |
-| 圆钝转角、单个端点收尾缺口或四边小断角 | 有充分直边支撑时允许修正，C/Q 不因闭合许可或角区豁免增加 |
-| 内部绕行造成缺口、两处大开口或主要边为曲线 | 不得套用单个端点闭合许可，保留原稿 |
-| 诊断格式化或控制台写入异常 | 吞掉诊断异常，识别、修正与绘制线程继续正常运行 |
+| DPI 从 1x 变为 2x，坐标/width 同比例缩放 | 分类、归一化几何和 DIP 容差等价 |
+| 2% 简化得到的角数不对，但 3%–5% 存在合法角数 | 各尺度都作为初值，不因首个 epsilon 早退 |
+| 圆与正多边形在放宽容差后互相都能拟合 | 由边中段净转向（圆弧证据）决出，分差不足时保留原稿 |
+| 圆钝转角、接头留小缺口、收笔带短尾巴或沿边重描 | 在各自限度内允许修正；尾巴不进入输出几何，缺口不增加 C |
+| 缺口或尾巴超限、单笔绕圈、书写大小、组内混入无关笔画、笔迹中途离带过长 | 保留原稿，并给出对应否决原因 |
+| 诊断格式化或日志写入异常、日志未启动、缓冲等待超时 | 吞掉诊断异常并放弃本次输出，识别、修正与绘制线程继续正常运行 |
 | history/document 预演或修正 Stroke 追加失败 | 回滚暂存尾项，不设置条件标记 |
 | GPU restore 在提交前失败或可能部分写入 | 用旧 history 重放受影响 Tile；仍失败则请求权威刷新，CPU 状态保持旧值 |
 | Undo/Redo 可见性重算失败 | 不推进 active 游标或 redo 栈，并恢复旧条件可见性 |
-| 撤回修正后追加普通 Stroke | 条件标记先固化，原稿保持可见，旧矩形不可再 Redo |
+| 撤回修正后追加普通 Stroke | 条件标记先固化，原稿保持可见，旧修正图形不可再 Redo |
 
 ### 5. Good / Base / Bad Cases
 
-- Good：四笔矩形被替换为同色、同透明度、同中位笔宽的 `OutlineRectangle`；Undo 一次恢复全部原稿，Redo 再次隐藏原稿并显示矩形。
-- Good：开启数据集输出后，`format_version=3` 用 `record=startup/pen_up_begin/stroke/attempt/geometry/fit/edge/stroke_fit/thresholds/outcome/pen_up_end` 记录全部后缀，并增加 model/selection 记录各模型质量、结构拒绝码、拟合角点、修正边界、分差、扶正位移和尺度来源；fit 额外记录 `corner_transition_dip`、`endpoint_closure_gap_dip`、`corner_coverage_allowance`，与实测覆盖/最大缺口分开，thresholds 输出对应门槛；`stroke_fit.sampled_points_dip` 保留该候选实际送入识别器的弧长重采样点，拒绝样本仍保留真实 `median_width_px`/`median_width_dip`、DPI、视觉边界及 `primary_reject_reason`。
+- Good：四笔矩形被替换为同色、同透明度、同中位笔宽的预设矩形对象；圆、三角形、正六边形同理；Undo 一次恢复全部原稿，Redo 再次隐藏原稿并显示修正图形。
+- Good：开启数据集输出后，日志文件里以 `format_version=5` 用 `record=startup/pen_up_begin/lookback/stroke/stroke_points/attempt/geometry/fit/edge/stroke_fit/stroke_fit_points/model/selection/thresholds/outcome/pen_up_end` 记录；`lookback` 给出连接距离、各后缀的闭合迹象与实际评估的后缀；`model` 给出每个候选的质量构成、否决原因、缺口与尾巴及其限度、边弯折、规整动作和输出几何；`thresholds` 给出输入类别与当次参数；`pen_up_end` 给出接受的图形类型、完整评估次数与耗时。`stroke_fit_points.sampled_points_dip` 保留该候选实际送入识别器的弧长重采样点，拒绝样本仍保留真实 `median_width_px`/`median_width_dip`、DPI、视觉边界及 `primary_reject_reason`。
 - Good：粗糙单笔矩形在 2% 产生局部额外凸点时可由更大 epsilon 恢复四角证据；同样本按 1x/2x 缩放后结果一致。
-- Base：候选不是矩形或仍有活动输入时完全保持普通 Pen 流程；单笔闭合、乱序反向、允许的小断角、压力变化和重复边仍按同一合同判断。
+- Base：候选不是可输出的图形或仍有活动输入时完全保持普通 Pen 流程；单笔闭合、乱序反向、允许的缺口与尾巴、压力变化和重复边仍按同一合同判断。
 - Bad：把 `renderOnlyWhenLatest` 当作 `active=false`、只更新 document 或 history 一侧、跨过隐藏/异样式项拼候选、用 replacement width 冒充拒绝样本中位笔宽，或在 GPU restore 前提交 CPU 游标。
-- Bad：以画布 px 写死边带、用压力点 width 判断样式变化、只运行固定 2% 四角简化，或只看整边 `fitLine` 而放过局部持续锯齿。
+- Bad：以画布 px 写死容差、用压力点 width 判断样式变化、只运行固定 2% 简化、让尾巴参与拟合而撑大图形、把整笔都不在轮廓上的笔画当尾巴去掉，或对每个后缀都做完整评估。
 
 ### 6. Tests Required
 
-- 识别正例覆盖标准四笔、单笔闭合、乱序/反向、轻微抖动、小断角、粗糙多尺度四角、压力变化、鼠标低采样、重复边及 1x/2x DPI 等价；负例覆盖小图形、U/C、圆/椭圆、三角形、平行四边形、倾斜矩形、X、缺边、局部锯齿/过大转角、内部乱画和最新无关笔画。
-- 转角/闭合回归覆盖不同半径的圆钝角、边中/角区收尾缺口、乱序反向多笔、小断角总覆盖豁免，以及 1x/1.25x/1.5x/2x 和可信 EDID 等价；断言闭合许可不增加实测覆盖/Q。两处大开口、过大开口、无端点证据的内部绕行、圆角中段锯齿、非正交圆角四边形和带开口椭圆必须保留原稿。
+- 识别正例覆盖矩形（单笔、四笔、乱序反向、小角度摆正、保留倾斜、正方形吸附、不同半径的圆钝角）、正圆与椭圆（含倾斜）、三角形（含底边摆平）、正五边形与正六边形（含朝向摆正、一边一笔且各边长短不一的手绘五边形）及 1x/2x DPI 等价；七、八边形断言为不输出正多边形；负例覆盖书写大小、缺口过大的 C/U、长尾巴、单笔绕圈、X、直线、平行四边形、梯形、不规则多边形。
+- 闭合回归覆盖“差一点”（单笔收尾缺口、多笔每角小缺口、端点内勾外翘）与“多一点”（沿边重描、短尾巴且输出不被撑大、多笔每角出头）。回找覆盖几何无关即停、书写式小笔画不产生完整评估、完整评估次数上界、组内混入无关笔画不纠正（含两端贴边、中段离边的笔画）、细长图形的接头不被截断、样式边界、一边一笔的八边形。参数分档覆盖三类输入、物理标尺可信与回退、触摸面板长边加权、输入类别解析。
 - History 覆盖修正、Undo、原稿逐笔 Undo、Redo、Redo 分支丢弃、页面隔离、条件尾组 Tile 可见性及可见性操作失败回滚。
 - 触发门分别断言绘制 contact、手势、重连、导航和 pending input 阻止识别，全抬起后同一 revision 只执行一次。
-- 诊断测试覆盖默认关闭/独立切换、accepted 与明确拒绝码、无候选/非 Pen/样式边界、6 笔 history start、formatter 的 DPI/视觉边界/中位宽与替换宽度区分，以及 writer 关闭失败。
+- 诊断测试覆盖默认关闭/独立切换、accepted 与明确拒绝码、无候选/非 Pen/样式边界、formatter 的 DPI/视觉边界/中位宽与替换宽度区分、`format_version=5` 的回找/闭合/参数档/耗时字段、长点列分段后任何一行都低于日志单条上限，以及 writer 关闭失败。修正计划覆盖各图形的预设类型、样式与被替换的笔画。
+- 日志落盘端到端用例（只在 `--shape-recognition-only` 入口运行，因为它会启动进程内唯一的日志服务）：在临时目录启动日志、开启 ShapeRecognition 通道，连续写入总量超过日志前台缓冲的数据集，停止后读回日志文件，断言各类记录条数完全吻合、没有 `[truncated]` 与 `dropped` 行。
+- 调门槛用的日志回放：`InkeysHeadlessTests.exe --shape-recognition-replay <日志文件> [输出文件]` 读取产品日志里的数据集，按 `stroke_points` 重建每次抬笔收集到的笔画，连同 `selection`/`thresholds` 记录里的标尺与输入方式交给当前的 `BuildShapeCorrectionPlan`，输出同样格式的数据集（不含点列）。没有进入完整评估的抬笔在日志里不带输入方式，回放时沿用上一条已知值并标 `context=carried`。改识别规则前后各回放一次并对照，是确认“实测样例变好且其它结果不变”的依据；它不是自动化测试，不在任何测试入口里运行。
 - 构建完整 `InkeysRepo.sln Debug|ARM64`，运行 `InkeysHeadlessTests.exe --no-window`；识别可用 `--shape-recognition-only` 独立无窗口验证；只有用户授权 GUI 验证时才运行 `Inkeys.exe --draw3-hidden-test`；linker map 只允许 OpenCV core/imgproc 对象进入 EXE，PE 导入和输出目录不得出现 OpenCV/FFmpeg DLL。
 
 ### 7. Wrong vs Correct
 
-Wrong：`标记原稿 inactive -> 追加 Shape -> GPU 失败后再猜测恢复`；每层重复读取开关；或用 `abs(pointWidth-referenceWidth)` 切断候选、写死 `edgeBand=6px`、将水平包围框或固定四角简化直接当作分类器。
+Wrong：`标记原稿 inactive -> 追加 Shape -> GPU 失败后再猜测恢复`；每层重复读取开关；或用 `abs(pointWidth-referenceWidth)` 切断候选、写死 `edgeBand=6px`、将水平包围框或固定简化结果直接当作分类器、用一组全局常量对待鼠标与大屏触摸。
 
-Correct：`复制 history 预演条件可见性 -> 恢复 footprint union -> 成功后原子提交 metadata/history/raster state`；稳定样式不含压力 width，DIP 自适应边带只转换一次，多尺度四角后仍通过矩形度/覆盖/逐边偏轴竞争负类；诊断在 latch 消费后快照一次开关并关闭失败输出。
+Correct：`复制 history 预演条件可见性 -> 恢复 footprint union -> 成功后原子提交 metadata/history/raster state`；稳定样式不含压力 width，容差按输入类别与物理标尺解析且只转换一次，多尺度初值经去尾、质量分与模型竞争后才输出；诊断在 latch 消费后快照一次开关并关闭失败输出。
 
 ## Scenario: 工具光标样式与有效透明度
 

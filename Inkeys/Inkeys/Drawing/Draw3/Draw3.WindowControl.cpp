@@ -2006,6 +2006,16 @@ namespace Inkeys::Drawing::Draw3
 		crashRecoverInk_.store(enabled, std::memory_order_release);
 	}
 
+	bool WindowController::ShapeCorrectionEnabled() const noexcept
+	{
+		return shapeCorrection_.load(std::memory_order_acquire);
+	}
+
+	void WindowController::SetShapeCorrectionEnabled(bool enabled) noexcept
+	{
+		shapeCorrection_.store(enabled, std::memory_order_release);
+	}
+
 	void WindowController::SetActivationAllowed(bool enabled) noexcept
 	{
 		activationAllowed_.store(enabled, std::memory_order_release);

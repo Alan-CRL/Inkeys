@@ -4,6 +4,7 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <limits>
 #include <span>
 #include <utility>
@@ -20,16 +21,32 @@ namespace Inkeys::CV
 {
 	namespace
 	{
-		constexpr ShapeRecognitionThresholds kThresholds = {};
 		constexpr std::size_t kMaximumSourcePoints = 1024 * 1024;
+		constexpr std::size_t kMaximumPolygonEdges = 8;
 		constexpr float kPi = 3.14159265358979323846f;
+		// 边中段净转向取样的两个方向中点相距 0.30 条边长。
+		constexpr float kCurvatureSpan = 0.30f;
+		// 严格残差所用容差占常规容差的比例。
+		constexpr float kStrictToleranceRatio = 0.40f;
+		// 正多边形只做五边形与六边形：七、八边形手绘时与圆、正方形难以区分。
+		constexpr std::size_t kMaximumRegularSides = 6;
+		// 角点结构成立的条件：每个内角都是真实的角、没有过短的边、自由多边形贴得足够紧，
+		// 并且比矩形与椭圆的严格残差至少低这个量。
+		constexpr float kStructureMinimumAngleDegrees = 60.0f;
+		constexpr float kStructureMaximumAngleDegrees = 150.0f;
+		constexpr float kStructureMinimumEdgeRatio = 0.35f;
+		constexpr float kStructureMaximumResidual = 0.15f;
+		constexpr float kStructureResidualMargin = 0.05f;
 		using Reason = ShapeRecognitionRejectReason;
+		using Thresholds = ShapeRecognitionThresholds;
 
 		struct SampledStroke
 		{
 			std::vector<cv::Point2f> points;
 			std::vector<float> widths;
 			float length = 0;
+			float step = 0;
+			std::size_t offset = 0;
 		};
 
 		struct PreparedInk
@@ -39,8 +56,16 @@ namespace Inkeys::CV
 			std::vector<float> weights;
 			cv::Point2d origin;
 			ShapeRecognitionContext context;
+			Thresholds thresholds;
 			float medianWidth = 0;
 			float length = 0;
+		};
+
+		// 参与拟合的采样点子集（去尾后）。
+		struct ActivePoints
+		{
+			std::vector<cv::Point2f> points;
+			std::vector<float> weights;
 		};
 
 		struct Model
@@ -48,54 +73,77 @@ namespace Inkeys::CV
 			ShapeModelKind kind = ShapeModelKind::Rectangle;
 			std::vector<cv::Point2f> vertices;
 			std::vector<float> arc;
+			// 角区：每个顶点沿相邻边的长度、内切圆和外角；仅凸多边形使用。
+			std::vector<float> cornerZone;
+			std::vector<cv::Point2f> cornerCenter;
+			std::vector<float> cornerRadius;
+			std::vector<float> cornerReach;
+			std::vector<float> exterior;
 			float perimeter = 0;
 			float shortSide = 0;
 			float longSide = 0;
 			float angle = 0;
+			float orientation = 1;
 			bool closed = true;
 			// 椭圆按解析曲线投影，折线仅用于有界的周长参数化。
 			cv::RotatedRect ellipse;
+			// 正多边形参数：中心、外接圆半径、首顶点方位角与顶点绕向。
+			cv::Point2f center = {};
+			float radius = 0;
+			float phase = 0;
+			float winding = 1;
+			float vertexDeviation = 0;
+			// 规整为正多边形之前、各边自由拟合出的顶点。
+			std::vector<cv::Point2f> freeVertices;
 		};
 
 		struct Projection
 		{
 			float distance = (std::numeric_limits<float>::max)();
 			float arc = 0;
+			float cornerArc = 0;
 			std::size_t edge = 0;
 			cv::Point2f normal = { 0, 1 };
+			// 落在角区的尖角与内切圆弧之间，距离已按圆角放宽。
+			bool rounded = false;
 		};
 
 		struct Interval { float begin; float end; };
 
+		struct TailStats
+		{
+			float longest = 0;
+			std::size_t count = 0;
+			std::size_t trimmed = 0;
+			// 有笔画过半不在轮廓带内：它不属于这个图形，不能当作尾巴去掉。
+			bool unexplainedStroke = false;
+		};
+
 		struct Metrics
 		{
 			ShapeHypothesis hypothesis;
-			std::array<float, 4> edgeCoverage = {};
-			std::array<float, 4> edgeGap = {};
-			std::array<float, 4> edgeStartGap = {};
-			std::array<float, 4> edgeEndGap = {};
-			std::array<float, 4> localDeviation = {};
-			std::array<float, 4> fitDeviation = {};
+			std::array<float, kMaximumPolygonEdges> edgeCoverage = {};
+			std::array<float, kMaximumPolygonEdges> edgeGap = {};
+			std::array<float, kMaximumPolygonEdges> coveredLength = {};
 			std::array<std::vector<float>, 4> distances;
-			std::array<float, 6> strokeInlier = {};
-			std::array<std::array<float, 4>, 6> contribution = {};
-			std::array<float, 4> coveredLength = {};
-			std::array<Reason, 24> failures = {};
-			std::size_t failureCount = 0;
+			std::array<float, kMaximumShapeStrokeCount> strokeInlier = {};
+			std::array<std::array<float, 4>, kMaximumShapeStrokeCount> contribution = {};
 			float tolerance = 0;
 			float minimumStrokeInlier = 1;
-			float maximumDeviation = 0;
-			float averageDeviation = 0;
-			float cornerScore = 1;
-			float cornerTransition = 0;
-			float endpointClosureGap = 0;
-			float cornerCoverageAllowance = 0;
 		};
 
 		float Length(cv::Point2f p) { return std::hypot(p.x, p.y); }
 		float Dot(cv::Point2f a, cv::Point2f b) { return a.x * b.x + a.y * b.y; }
+		float Cross(cv::Point2f a, cv::Point2f b) { return a.x * b.y - a.y * b.x; }
 		float Clamp01(float x) { return std::clamp(x, 0.0f, 1.0f); }
 		bool Finite(cv::Point2f p) { return std::isfinite(p.x) && std::isfinite(p.y); }
+		float WrapAngle(float angle, float period)
+		{
+			angle = std::fmod(angle, period);
+			if (angle > period * 0.5f) angle -= period;
+			if (angle <= -period * 0.5f) angle += period;
+			return angle;
+		}
 
 		float Percentile(std::vector<float> values, float q)
 		{
@@ -133,18 +181,31 @@ namespace Inkeys::CV
 				static_cast<float>(p.y / ink.context.dipPerPixelY + ink.origin.y), 0 };
 		}
 
+		// 旋转图形的尺寸换算使用几何平均比例；x/y 标尺不同时仅轴对齐输出保持逐轴精确。
+		float PixelsPerDip(const ShapeRecognitionContext& context)
+		{
+			return 1 / std::sqrt(context.dipPerPixelX * context.dipPerPixelY);
+		}
+
+		bool PhysicalScaleValid(const ShapeRecognitionContext& context)
+		{
+			return context.physicalScaleTrusted &&
+				std::isfinite(context.millimetersPerDipX) && std::isfinite(context.millimetersPerDipY) &&
+				context.millimetersPerDipX >= 0.01f && context.millimetersPerDipY >= 0.01f &&
+				context.millimetersPerDipX <= 10 && context.millimetersPerDipY <= 10;
+		}
+
 		Reason Prepare(std::span<const InkStrokeView> input, const ShapeRecognitionContext& context,
 			PreparedInk& ink, ShapeRecognitionDiagnostics* diagnostics)
 		{
-			if (input.empty() || input.size() > kThresholds.maximumStrokeCount) return Reason::InvalidStrokeCount;
+			ink.thresholds = ResolveShapeRecognitionThresholds(context);
+			const Thresholds& t = ink.thresholds;
+			if (input.empty() || input.size() > t.maximumStrokeCount) return Reason::InvalidStrokeCount;
 			if (!std::isfinite(context.dipPerPixelX) || !std::isfinite(context.dipPerPixelY) ||
 				context.dipPerPixelX <= 0 || context.dipPerPixelY <= 0) return Reason::InvalidDpiScale;
 			if (input.front().points.empty()) return Reason::StrokeResamplingFailed;
 			ink.context = context;
-			ink.context.physicalScaleTrusted = context.physicalScaleTrusted &&
-				std::isfinite(context.millimetersPerDipX) && std::isfinite(context.millimetersPerDipY) &&
-				context.millimetersPerDipX >= 0.01f && context.millimetersPerDipY >= 0.01f &&
-				context.millimetersPerDipX <= 10 && context.millimetersPerDipY <= 10;
+			ink.context.physicalScaleTrusted = PhysicalScaleValid(context);
 			ink.context.scaleFallbackReason = ink.context.physicalScaleTrusted ? ShapeScaleFallbackReason::None :
 				context.physicalScaleTrusted ? ShapeScaleFallbackReason::InvalidPhysicalScale : context.scaleFallbackReason;
 			ink.origin = { input.front().points.front().x, input.front().points.front().y };
@@ -152,8 +213,8 @@ namespace Inkeys::CV
 			std::vector<float> widths;
 			const float widthScale = std::sqrt(context.dipPerPixelX) * std::sqrt(context.dipPerPixelY);
 			// 先给每笔保留预算，避免较长的前几笔耗尽总点数而丢掉闭合边。
-			const std::size_t budget = std::min(kThresholds.maximumPointsPerStroke,
-				kThresholds.maximumTotalSampledPoints / input.size());
+			const std::size_t budget = std::min(t.maximumPointsPerStroke,
+				t.maximumTotalSampledPoints / input.size());
 			for (const auto& source : input)
 			{
 				if (source.points.size() > kMaximumSourcePoints - sourceCount) return Reason::SourcePointLimit;
@@ -174,27 +235,28 @@ namespace Inkeys::CV
 				if (!std::isfinite(length) || length <= 0 || length > (std::numeric_limits<float>::max)())
 					return Reason::StrokeResamplingFailed;
 				const std::size_t count = static_cast<std::size_t>(std::clamp(
-					std::ceil(length / kThresholds.resampleSpacingDip) + 1, 2.0, static_cast<double>(budget)));
+					std::ceil(length / t.resampleSpacingDip) + 1, 2.0, static_cast<double>(budget)));
 				SampledStroke stroke;
 				stroke.length = static_cast<float>(length);
+				stroke.step = static_cast<float>(length / static_cast<double>(count - 1));
+				stroke.offset = ink.points.size();
 				std::size_t segment = 1;
 				for (std::size_t i = 0; i < count; ++i)
 				{
 					const double target = length * i / static_cast<double>(count - 1);
 					while (segment + 1 < arc.size() && arc[segment] < target) ++segment;
 					const double span = arc[segment] - arc[segment - 1];
-					const float t = span > 0 ? static_cast<float>(std::clamp((target - arc[segment - 1]) / span, 0.0, 1.0)) : 0;
+					const float fraction = span > 0 ? static_cast<float>(std::clamp((target - arc[segment - 1]) / span, 0.0, 1.0)) : 0;
 					const auto a = ToDip(source.points[segment - 1], ink);
 					const auto b = ToDip(source.points[segment], ink);
-					const cv::Point2f point = a + (b - a) * t;
-					const float width = (source.points[segment - 1].width * (1 - t) + source.points[segment].width * t) * widthScale;
+					const cv::Point2f point = a + (b - a) * fraction;
+					const float width = (source.points[segment - 1].width * (1 - fraction) + source.points[segment].width * fraction) * widthScale;
 					if (!Finite(point) || !std::isfinite(width)) return Reason::InvalidSampleSet;
 					stroke.points.push_back(point);
 					stroke.widths.push_back(width);
 					if (width > 0) widths.push_back(width);
 					ink.points.push_back(point);
-					const float step = static_cast<float>(length / static_cast<double>(count - 1));
-					ink.weights.push_back(step * ((i == 0 || i + 1 == count) ? 0.5f : 1.0f));
+					ink.weights.push_back(stroke.step * ((i == 0 || i + 1 == count) ? 0.5f : 1.0f));
 				}
 				ink.length += stroke.length;
 				ink.strokes.push_back(std::move(stroke));
@@ -206,6 +268,7 @@ namespace Inkeys::CV
 				diagnostics->sourcePointCount = sourceCount;
 				diagnostics->sampledPointCount = ink.points.size();
 				diagnostics->context = ink.context;
+				diagnostics->thresholds = ink.thresholds;
 				const float pixelScale = 1 / widthScale;
 				diagnostics->medianWidth = ink.medianWidth * pixelScale;
 				diagnostics->sourcePathLength = ink.length * pixelScale;
@@ -226,23 +289,79 @@ namespace Inkeys::CV
 			return Reason::None;
 		}
 
-		bool FinishModel(Model& model)
+		ActivePoints MakeActive(const PreparedInk& ink, const std::vector<std::uint8_t>* mask)
+		{
+			ActivePoints active;
+			if (!mask) { active.points = ink.points; active.weights = ink.weights; return active; }
+			active.points.reserve(ink.points.size()); active.weights.reserve(ink.points.size());
+			for (std::size_t i = 0; i < ink.points.size(); ++i)
+				if ((*mask)[i]) { active.points.push_back(ink.points[i]); active.weights.push_back(ink.weights[i]); }
+			return active;
+		}
+
+		// 每笔两端各去掉一小段后的点集：用于在有尾巴时仍能取得干净的初值。
+		std::vector<cv::Point2f> CorePoints(const PreparedInk& ink)
+		{
+			std::vector<cv::Point2f> core;
+			core.reserve(ink.points.size());
+			for (const auto& stroke : ink.strokes)
+			{
+				const float drop = std::min(ink.thresholds.maximumTailPerimeterRatio * ink.length, 0.10f * stroke.length);
+				const auto skip = static_cast<std::ptrdiff_t>(stroke.step > 0 ? drop / stroke.step : 0);
+				if (skip * 2 + 2 > static_cast<std::ptrdiff_t>(stroke.points.size())) continue;
+				core.insert(core.end(), stroke.points.begin() + skip, stroke.points.end() - skip);
+			}
+			return core;
+		}
+
+		bool FinishModel(Model& model, float cornerZoneRatio)
 		{
 			model.arc = { 0 };
 			model.perimeter = 0;
-			const std::size_t edges = model.closed ? model.vertices.size() : model.vertices.size() - 1;
+			const std::size_t count = model.vertices.size();
+			const std::size_t edges = model.closed ? count : count - 1;
 			for (std::size_t i = 0; i < edges; ++i)
 			{
-				const float length = Length(model.vertices[(i + 1) % model.vertices.size()] - model.vertices[i]);
+				const float length = Length(model.vertices[(i + 1) % count] - model.vertices[i]);
 				if (!std::isfinite(length) || length < 0.001f) return false;
 				model.perimeter += length;
 				model.arc.push_back(model.perimeter);
 			}
+			model.cornerZone.clear(); model.cornerCenter.clear(); model.cornerRadius.clear();
+			model.cornerReach.clear(); model.exterior.clear();
 			if (model.closed)
 			{
 				const auto box = cv::minAreaRect(model.vertices);
 				model.shortSide = std::min(box.size.width, box.size.height);
 				model.longSide = std::max(box.size.width, box.size.height);
+				if (model.kind != ShapeModelKind::Ellipse && count >= 3 && count <= kMaximumPolygonEdges)
+				{
+					double area = 0;
+					for (std::size_t i = 0; i < count; ++i) area += Cross(model.vertices[i], model.vertices[(i + 1) % count]);
+					model.orientation = area >= 0 ? 1.0f : -1.0f;
+					model.cornerZone.assign(count, 0); model.cornerRadius.assign(count, 0);
+					model.cornerCenter.assign(count, {}); model.exterior.assign(count, 0);
+					model.cornerReach.assign(count, 0);
+					for (std::size_t v = 0; v < count; ++v)
+					{
+						const auto previous = model.vertices[(v + count - 1) % count] - model.vertices[v];
+						const auto next = model.vertices[(v + 1) % count] - model.vertices[v];
+						const float previousLength = Length(previous), nextLength = Length(next);
+						const float cosine = std::clamp(Dot(previous, next) / (previousLength * nextLength), -1.0f, 1.0f);
+						const float interior = std::acos(cosine);
+						model.exterior[v] = kPi - interior;
+						// 过尖或接近平角的顶点不设圆角放宽。
+						if (interior < 20 * kPi / 180 || interior > 170 * kPi / 180) continue;
+						const cv::Point2f bisector = previous * (1 / previousLength) + next * (1 / nextLength);
+						const float bisectorLength = Length(bisector);
+						if (bisectorLength < 1e-4f) continue;
+						const float zone = cornerZoneRatio * std::min(previousLength, nextLength);
+						model.cornerZone[v] = zone;
+						model.cornerRadius[v] = zone * std::tan(interior * 0.5f);
+						model.cornerReach[v] = zone / std::cos(interior * 0.5f);
+						model.cornerCenter[v] = model.vertices[v] + bisector * (model.cornerReach[v] / bisectorLength);
+					}
+				}
 			}
 			else model.longSide = model.perimeter;
 			return std::isfinite(model.perimeter) && model.perimeter > 0;
@@ -271,6 +390,7 @@ namespace Inkeys::CV
 				const float ct = std::cos(theta), st = std::sin(theta);
 				result.distance = std::hypot(x - a * ct, y - b * st);
 				const float position = theta * static_cast<float>(model.vertices.size()) / (2 * kPi);
+				if (!std::isfinite(position) || !std::isfinite(result.distance)) return Projection{};
 				result.edge = std::min(static_cast<std::size_t>(position), model.vertices.size() - 1);
 				result.arc = model.arc[result.edge] + (position - static_cast<float>(result.edge)) *
 					(model.arc[result.edge + 1] - model.arc[result.edge]);
@@ -279,48 +399,114 @@ namespace Inkeys::CV
 				result.normal = { normal.x * c - normal.y * s, normal.x * s + normal.y * c };
 				return result;
 			}
+			const std::size_t count = model.vertices.size();
 			float nearestSquared = (std::numeric_limits<float>::max)();
+			float nearestAlong = 0, nearestLength = 1;
 			for (std::size_t i = 0; i + 1 < model.arc.size(); ++i)
 			{
 				const auto a = model.vertices[i];
-				const auto delta = model.vertices[(i + 1) % model.vertices.size()] - a;
+				const auto delta = model.vertices[(i + 1) % count] - a;
 				const float length = model.arc[i + 1] - model.arc[i];
-				const float t = std::clamp(Dot(point - a, delta) / (length * length), 0.0f, 1.0f);
-				const auto offset = point - a - delta * t;
-				const float squared = Dot(offset,offset);
+				const float fraction = std::clamp(Dot(point - a, delta) / (length * length), 0.0f, 1.0f);
+				const auto offset = point - a - delta * fraction;
+				const float squared = Dot(offset, offset);
 				if (squared < nearestSquared)
 				{
 					nearestSquared = squared;
 					result.edge = i;
-					result.arc = model.arc[i] + t * length;
+					nearestAlong = fraction * length; nearestLength = length;
+					result.arc = model.arc[i] + nearestAlong;
 					result.normal = { -delta.y / length, delta.x / length };
 				}
 			}
 			result.distance = std::sqrt(nearestSquared);
+			if (!model.cornerZone.empty())
+			{
+				const std::size_t edge = result.edge;
+				const bool nearStart = nearestAlong <= nearestLength - nearestAlong;
+				const std::size_t vertex = nearStart ? edge : (edge + 1) % count;
+				const float fromVertex = nearStart ? nearestAlong : nearestLength - nearestAlong;
+				const auto corner = model.vertices[vertex];
+				const auto before = model.vertices[(vertex + count - 1) % count];
+				const auto after = model.vertices[(vertex + 1) % count];
+				// 必须在该顶点两条邻边的内侧且不超出角区；只看最近边会把顶点外侧很远的点误判为在圆角内。
+				const bool inside = Cross(corner - before, point - before) * model.orientation > 0 &&
+					Cross(after - corner, point - corner) * model.orientation > 0 &&
+					Length(point - corner) <= model.cornerReach[vertex];
+				if (inside && model.cornerRadius[vertex] > 0 && fromVertex < model.cornerZone[vertex])
+				{
+					// 尖角与内切圆弧之间视为在轮廓上；越过圆弧向内的部分按到圆弧的距离计。
+					const float toArc = model.cornerRadius[vertex] - Length(point - model.cornerCenter[vertex]);
+					if (toArc <= 0) { result.distance = 0; result.rounded = true; }
+					else if (toArc < result.distance) { result.distance = toArc; result.rounded = true; }
+					if (result.rounded) result.cornerArc = nearStart ? model.arc[edge] : model.arc[edge + 1];
+				}
+			}
 			return result;
 		}
 
-		float Tolerance(float base, cv::Point2f normal, const PreparedInk& ink)
+		float ToleranceFor(const Model& model, const PreparedInk& ink)
 		{
-			if (!ink.context.physicalScaleTrusted) return base;
-			// 各方向统一使用同一个物理误差先验，且只允许有限地修正 DIP 容差。
-			const float physical = kThresholds.physicalNoiseMillimeters * std::hypot(
-				normal.x / ink.context.millimetersPerDipX, normal.y / ink.context.millimetersPerDipY);
-			return std::clamp(physical, base * 0.75f, std::min(base * 1.25f, kThresholds.maximumEdgeBandDip));
+			const Thresholds& t = ink.thresholds;
+			const float upper = t.maximumEdgeBandShortSideRatio > 0
+				? std::max(t.minimumEdgeBandDip, model.shortSide * t.maximumEdgeBandShortSideRatio)
+				: t.maximumEdgeBandDip;
+			return std::clamp(std::max({ t.minimumEdgeBandDip, model.shortSide * t.edgeBandShortSideRatio,
+				ink.medianWidth * t.edgeBandWidthMultiple }), t.minimumEdgeBandDip, std::max(t.minimumEdgeBandDip, upper));
 		}
 
-		Model Rectangle(float left, float top, float right, float bottom, float angle)
+		Model Rectangle(float left, float top, float right, float bottom, float angle, float cornerZoneRatio)
 		{
 			Model result;
 			result.angle = angle;
 			const cv::Point2f u{ std::cos(angle), std::sin(angle) }, v{ -u.y, u.x };
 			result.vertices = { u * left + v * top, u * right + v * top,
 				u * right + v * bottom, u * left + v * bottom };
-			FinishModel(result);
+			FinishModel(result, cornerZoneRatio);
 			return result;
 		}
 
-		bool FitRectangle(const std::vector<cv::Point2f>& seed, const PreparedInk& ink, Model& result)
+		Model RectangleAround(cv::Point2f center, float width, float height, float angle, float cornerZoneRatio)
+		{
+			const cv::Point2f u{ std::cos(angle), std::sin(angle) }, v{ -u.y, u.x };
+			const float cu = Dot(center, u), cvv = Dot(center, v);
+			return Rectangle(cu - width * 0.5f, cvv - height * 0.5f, cu + width * 0.5f, cvv + height * 0.5f, angle, cornerZoneRatio);
+		}
+
+		bool EllipseModel(const cv::RotatedRect& e, Model& model)
+		{
+			if (!Finite(e.center) || !std::isfinite(e.angle) || !(e.size.width > 0.01f) || !(e.size.height > 0.01f) ||
+				!std::isfinite(e.size.width) || !std::isfinite(e.size.height)) return false;
+			model = {};
+			model.kind = ShapeModelKind::Ellipse;
+			model.ellipse = e;
+			const float angle = e.angle * kPi / 180;
+			for (int i = 0; i < 128; ++i)
+			{
+				const float theta = 2 * kPi * i / 128;
+				const float x = e.size.width * 0.5f * std::cos(theta), y = e.size.height * 0.5f * std::sin(theta);
+				model.vertices.push_back(e.center + cv::Point2f{ x * std::cos(angle) - y * std::sin(angle), x * std::sin(angle) + y * std::cos(angle) });
+			}
+			return FinishModel(model, 0);
+		}
+
+		bool RegularModel(cv::Point2f center, float radius, float phase, std::size_t sides, float winding,
+			float cornerZoneRatio, Model& model)
+		{
+			if (!Finite(center) || !std::isfinite(radius) || !std::isfinite(phase) || radius <= 0.01f) return false;
+			model = {};
+			model.kind = ShapeModelKind::RegularPolygon;
+			model.center = center; model.radius = radius; model.phase = phase; model.winding = winding;
+			for (std::size_t i = 0; i < sides; ++i)
+			{
+				const float theta = phase + winding * 2 * kPi * static_cast<float>(i) / static_cast<float>(sides);
+				model.vertices.push_back(center + cv::Point2f{ std::cos(theta), std::sin(theta) } * radius);
+			}
+			return FinishModel(model, cornerZoneRatio);
+		}
+
+		bool FitRectangle(const std::vector<cv::Point2f>& seed, const ActivePoints& active,
+			const Thresholds& t, Model& result)
 		{
 			const auto delta = seed[1] - seed[0];
 			float angle = std::atan2(delta.y, delta.x);
@@ -332,15 +518,19 @@ namespace Inkeys::CV
 				left = std::min(left, Dot(p, u)); right = std::max(right, Dot(p, u));
 				top = std::min(top, Dot(p, v)); bottom = std::max(bottom, Dot(p, v));
 			}
-			result = Rectangle(left, top, right, bottom, angle);
-			for (std::size_t iteration = 0; iteration < kThresholds.maximumFitIterations; ++iteration)
+			// 初值阶段不使用圆角放宽，边归属只看最近边。
+			result = Rectangle(left, top, right, bottom, angle, 0);
+			if (result.arc.size() != 5) return false;
+			float previousAngle = angle;
+			std::array<float, 4> previousPositions = { top, right, bottom, left };
+			for (std::size_t iteration = 0; iteration < t.maximumFitIterations; ++iteration)
 			{
 				std::array<std::vector<cv::Point2f>, 4> groups;
 				std::array<std::vector<std::size_t>, 4> indices;
-				for (std::size_t i = 0; i < ink.points.size(); ++i)
+				for (std::size_t i = 0; i < active.points.size(); ++i)
 				{
-					const auto edge = Project(result, ink.points[i]).edge;
-					groups[edge].push_back(ink.points[i]); indices[edge].push_back(i);
+					const auto edge = Project(result, active.points[i]).edge;
+					groups[edge].push_back(active.points[i]); indices[edge].push_back(i);
 				}
 				double c = 0, s = 0;
 				for (std::size_t edge = 0; edge < 4; ++edge)
@@ -358,241 +548,254 @@ namespace Inkeys::CV
 				for (std::size_t edge = 0; edge < 4; ++edge)
 				{
 					std::vector<std::pair<float, float>> values;
-					for (const auto i : indices[edge]) values.emplace_back(Dot(ink.points[i], edge % 2 ? u : v), ink.weights[i]);
+					for (const auto i : indices[edge]) values.emplace_back(Dot(active.points[i], edge % 2 ? u : v), active.weights[i]);
 					positions[edge] = WeightedMedian(values);
 				}
 				if (positions[1] <= positions[3] || positions[2] <= positions[0]) return false;
-				result = Rectangle(positions[3], positions[0], positions[1], positions[2], angle);
+				result = Rectangle(positions[3], positions[0], positions[1], positions[2], angle, 0);
+				if (result.arc.size() != 5) return false;
+				// 已收敛就停：稳健直线拟合是这里的主要开销，多数样本两三轮即稳定。
+				float moved = 0;
+				for (std::size_t edge = 0; edge < 4; ++edge) moved = std::max(moved, std::abs(positions[edge] - previousPositions[edge]));
+				const bool converged = iteration > 0 && std::abs(angle - previousAngle) < 1e-3f && moved < 0.05f;
+				previousAngle = angle; previousPositions = positions;
+				if (converged) break;
 			}
-			return result.shortSide > 0.001f;
+			if (result.shortSide <= 0.001f) return false;
+			result = Rectangle(Dot(result.vertices[0], u), Dot(result.vertices[0], v),
+				Dot(result.vertices[2], u), Dot(result.vertices[2], v), angle, t.cornerZoneEdgeRatio);
+			return result.arc.size() == 5 && result.shortSide > 0.001f;
 		}
 
-		bool FitPolygon(const std::vector<cv::Point2f>& seed, const PreparedInk& ink, Model& result)
+		// 自由凸多边形：按最近边分组拟合直线，相邻直线求交得顶点。
+		bool FitPolygon(const std::vector<cv::Point2f>& seed, const ActivePoints& active,
+			const Thresholds& t, Model& result)
 		{
-			result.kind = seed.size() == 3 ? ShapeModelKind::Triangle : ShapeModelKind::Quadrilateral;
+			result = {};
+			result.kind = seed.size() == 3 ? ShapeModelKind::Triangle :
+				seed.size() == 4 ? ShapeModelKind::Quadrilateral : ShapeModelKind::RegularPolygon;
 			result.vertices = seed;
-			if (!FinishModel(result)) return false;
-			for (std::size_t iteration = 0; iteration < kThresholds.maximumFitIterations; ++iteration)
+			if (!FinishModel(result, 0)) return false;
+			for (std::size_t iteration = 0; iteration < t.maximumFitIterations; ++iteration)
 			{
 				std::vector<std::vector<cv::Point2f>> groups(seed.size());
-				for (const auto point : ink.points) groups[Project(result, point).edge].push_back(point);
+				for (const auto point : active.points) groups[Project(result, point).edge].push_back(point);
 				std::vector<cv::Vec4f> lines(seed.size());
 				for (std::size_t e = 0; e < seed.size(); ++e)
 				{
 					if (groups[e].size() < 2) return false;
 					cv::fitLine(groups[e], lines[e], cv::DIST_HUBER, 0, 0.01, 0.001);
 				}
+				float moved = 0;
 				for (std::size_t e = 0; e < seed.size(); ++e)
 				{
 					const auto a = lines[(e + seed.size() - 1) % seed.size()], b = lines[e];
 					const float det = a[0] * b[1] - a[1] * b[0];
 					if (std::abs(det) < 0.05f) return false;
-					const float t = ((b[2] - a[2]) * b[1] - (b[3] - a[3]) * b[0]) / det;
-					result.vertices[e] = { a[2] + a[0] * t, a[3] + a[1] * t };
-					if (!Finite(result.vertices[e])) return false;
+					const float along = ((b[2] - a[2]) * b[1] - (b[3] - a[3]) * b[0]) / det;
+					const cv::Point2f vertex{ a[2] + a[0] * along, a[3] + a[1] * along };
+					if (!Finite(vertex)) return false;
+					moved = std::max(moved, Length(vertex - result.vertices[e]));
+					result.vertices[e] = vertex;
 				}
-				if (!cv::isContourConvex(result.vertices) || !FinishModel(result)) return false;
+				if (!cv::isContourConvex(result.vertices) || !FinishModel(result, 0)) return false;
+				if (iteration > 0 && moved < 0.05f) break;
 			}
+			return FinishModel(result, t.cornerZoneEdgeRatio);
+		}
+
+		// 由自由拟合的各边求正多边形：先定相位，再对中心与边心距做最小二乘。
+		bool FitRegularPolygon(const std::vector<cv::Point2f>& seed, const ActivePoints& active,
+			const Thresholds& t, Model& result)
+		{
+			Model free;
+			if (!FitPolygon(seed, active, t, free)) return false;
+			const std::size_t sides = free.vertices.size();
+			cv::Point2f centroid{};
+			for (const auto v : free.vertices) centroid += v;
+			centroid *= 1.0f / static_cast<float>(sides);
+			std::vector<float> normalAngle(sides);
+			std::vector<cv::Point2f> middle(sides);
+			std::vector<float> weight(sides);
+			for (std::size_t e = 0; e < sides; ++e)
+			{
+				const auto a = free.vertices[e], b = free.vertices[(e + 1) % sides];
+				const auto delta = b - a;
+				cv::Point2f normal{ delta.y, -delta.x };
+				middle[e] = (a + b) * 0.5f;
+				if (Dot(normal, middle[e] - centroid) < 0) normal = -normal;
+				normalAngle[e] = std::atan2(normal.y, normal.x);
+				weight[e] = Length(delta);
+			}
+			const float winding = WrapAngle(normalAngle[1] - normalAngle[0], 2 * kPi) >= 0 ? 1.0f : -1.0f;
+			const float stepAngle = winding * 2 * kPi / static_cast<float>(sides);
+			double c = 0, s = 0;
+			for (std::size_t e = 0; e < sides; ++e)
+			{
+				const float base = normalAngle[e] - stepAngle * static_cast<float>(e);
+				c += std::cos(base) * weight[e]; s += std::sin(base) * weight[e];
+			}
+			const float firstNormal = static_cast<float>(std::atan2(s, c));
+			cv::Matx33d normalMatrix = cv::Matx33d::zeros();
+			cv::Vec3d right(0, 0, 0);
+			for (std::size_t e = 0; e < sides; ++e)
+			{
+				const float theta = firstNormal + stepAngle * static_cast<float>(e);
+				const cv::Vec3d row(std::cos(theta), std::sin(theta), 1.0);
+				const double offset = row[0] * middle[e].x + row[1] * middle[e].y;
+				for (int i = 0; i < 3; ++i)
+				{
+					for (int j = 0; j < 3; ++j) normalMatrix(i, j) += weight[e] * row[i] * row[j];
+					right[i] += weight[e] * row[i] * offset;
+				}
+			}
+			if (std::abs(cv::determinant(normalMatrix)) < 1e-9) return false;
+			const cv::Matx31d solution = normalMatrix.solve(cv::Matx31d(right[0], right[1], right[2]), cv::DECOMP_LU);
+			const cv::Point2f center{ static_cast<float>(solution(0)), static_cast<float>(solution(1)) };
+			const float apothem = static_cast<float>(solution(2));
+			if (!(apothem > 0.01f)) return false;
+			const float radius = apothem / std::cos(kPi / static_cast<float>(sides));
+			// 顶点 e 位于边 e-1 与边 e 之间。
+			const float phase = firstNormal - stepAngle * 0.5f;
+			if (!RegularModel(center, radius, phase, sides, winding, t.cornerZoneEdgeRatio, result)) return false;
+			float deviation = 0;
+			for (std::size_t e = 0; e < sides; ++e)
+				deviation = std::max(deviation, Length(result.vertices[e] - free.vertices[e]));
+			result.vertexDeviation = deviation / radius;
+			result.freeVertices = free.vertices;
 			return true;
 		}
 
-		float MergeCoverage(const std::vector<Interval>& intervals, float begin, float end,
-			float* gap = nullptr, float* startGap = nullptr, float* endGap = nullptr, float* interiorGap = nullptr)
+		float MergeCoverage(const std::vector<Interval>& intervals, float begin, float end, float* gap = nullptr)
 		{
 			float cursor = begin, covered = 0, largest = 0;
-			float first = end, last = begin, interior = 0;
 			for (const auto interval : intervals)
 			{
 				const float a = std::clamp(interval.begin, begin, end), b = std::clamp(interval.end, begin, end);
 				if (b <= a) continue;
-				if (last > begin) interior = std::max(interior, a - cursor);
-				first = std::min(first, a); last = std::max(last, b);
 				largest = std::max(largest, a - cursor);
 				covered += std::max(0.0f, b - std::max(cursor, a)); cursor = std::max(cursor, b);
 			}
 			largest = std::max(largest, end - cursor);
 			if (gap) *gap = largest;
-			if (startGap) *startGap = first - begin;
-			if (endGap) *endGap = end - last;
-			if (interiorGap) *interiorGap = interior;
 			return covered;
 		}
 
-		Interval FindEndpointClosureGap(const Model& model, const PreparedInk& ink,
-			const std::vector<Interval>& intervals, float tolerance)
+		// 每笔两端连续离开轮廓带的部分是尾巴：从拟合与计分中去掉，长度另行限制。
+		TailStats FindTails(const Model& model, const PreparedInk& ink, float tolerance, std::vector<std::uint8_t>& mask)
 		{
-			struct Endpoint { cv::Point2f point; Projection projection; };
-			std::array<Endpoint, 12> endpoints;
-			std::size_t count = 0;
+			TailStats stats;
+			mask.assign(ink.points.size(), 1);
 			for (const auto& stroke : ink.strokes)
-				for (const auto point : {stroke.points.front(),stroke.points.back()})
+			{
+				const std::size_t count = stroke.points.size();
+				std::size_t lead = 0, trail = 0;
+				while (lead < count && Project(model, stroke.points[lead]).distance > tolerance) ++lead;
+				if (lead < count)
+					while (trail < count - lead && Project(model, stroke.points[count - 1 - trail]).distance > tolerance) ++trail;
+				if ((lead + trail) * 2 > count) stats.unexplainedStroke = true;
+				for (std::size_t i = 0; i < lead; ++i) mask[stroke.offset + i] = 0;
+				for (std::size_t i = 0; i < trail; ++i) mask[stroke.offset + count - 1 - i] = 0;
+				for (const std::size_t run : { lead, trail })
 				{
-					const auto projection = Project(model,point);
-					if (projection.distance <= Tolerance(tolerance,projection.normal,ink))
-						endpoints[count++] = {point,projection};
+					if (!run) continue;
+					++stats.count; stats.trimmed += run;
+					stats.longest = std::max(stats.longest, static_cast<float>(run) * stroke.step);
 				}
-			Interval best = {};
-			const float maximumArc = std::max(2 * tolerance, kThresholds.maximumClosureArcRatio * model.shortSide);
-			const float maximumDistance = std::max(2 * tolerance, kThresholds.maximumClosureDistanceRatio * model.shortSide);
-			const auto nearArc = [&](float a, float b)
-			{
-				const float distance = std::fmod(std::abs(a-b),model.perimeter);
-				return std::min(distance,model.perimeter-distance) <= 2 * kThresholds.resampleSpacingDip;
-			};
-			const auto consider = [&](float begin, float end)
-			{
-				if (end-begin <= best.end-best.begin || end-begin > maximumArc) return;
-				for (std::size_t a = 0; a < count; ++a)
-				{
-					if (!nearArc(endpoints[a].projection.arc,begin)) continue;
-					for (std::size_t b = 0; b < count; ++b)
-						if (a != b && nearArc(endpoints[b].projection.arc,end) &&
-							Length(endpoints[a].point-endpoints[b].point) <= maximumDistance)
-						{
-							best = {begin,end}; return;
-						}
-				}
-			};
-			float first = model.perimeter, cursor = 0;
-			bool covered = false;
-			for (const auto interval : intervals)
-			{
-				if (interval.end <= interval.begin) continue;
-				if (!covered) first = interval.begin;
-				else if (interval.begin > cursor) consider(cursor,interval.begin);
-				cursor = std::max(cursor,interval.end); covered = true;
 			}
-			if (covered) consider(cursor,model.perimeter+first);
-			return best;
+			return stats;
 		}
 
-		void Fail(Metrics& metrics, Reason reason)
+		void Fail(ShapeHypothesis& h, Reason reason)
 		{
-			if (metrics.hypothesis.rejectionReason == Reason::None) metrics.hypothesis.rejectionReason = reason;
-			if (metrics.failureCount < metrics.failures.size()) metrics.failures[metrics.failureCount++] = reason;
+			if (h.rejectionReason == Reason::None) h.rejectionReason = reason;
+			if (h.failureCount < h.failures.size()) h.failures[h.failureCount++] = reason;
 		}
 
-		void CheckStraightness(const Model& model, const PreparedInk& ink,
-			std::span<const InkStrokeView> source, Metrics& metrics)
+		float DeformationP90(const Model& model, const PreparedInk& ink, const std::vector<std::uint8_t>& mask)
 		{
-			const std::size_t edgeCount = model.arc.size()-1;
-			std::array<double, 4> sum = {}, length = {};
-			std::array<std::vector<cv::Point2f>, 4> groups;
-			for (const auto p : ink.points)
-			{
-				const auto projection = Project(model, p);
-				if (projection.distance <= 2 * metrics.tolerance) groups[projection.edge].push_back(p);
-			}
-			const float windowLength = std::max(kThresholds.minimumLongSegmentDip, ink.length / 4096.0f);
-			std::size_t windows = 0;
-			const auto measureWindow = [&](cv::Point2f a, cv::Point2f b)
-			{
-				const auto delta = b - a;
-				const float chord = Length(delta);
-				if (chord <= 0.001f) return;
-				const auto projection = Project(model, (a + b) * 0.5f);
-				const float along = projection.arc-model.arc[projection.edge];
-				const float edgeLength = model.arc[projection.edge+1]-model.arc[projection.edge];
-				const float cornerLength = std::max(windowLength,metrics.cornerTransition);
-				if (along < cornerLength || edgeLength-along < cornerLength) return;
-				// 跨越真实拐角的窗口不属于某一条直边，不能当作局部偏轴。
-				if (Project(model,a).edge != projection.edge || Project(model,b).edge != projection.edge ||
-					projection.distance > 2 * metrics.tolerance) return;
-				const float deviation = std::asin(std::clamp(std::abs(Dot(delta,projection.normal)) / chord, 0.0f, 1.0f)) * 180 / kPi;
-				sum[projection.edge] += deviation * windowLength; length[projection.edge] += windowLength;
-				metrics.maximumDeviation = std::max(metrics.maximumDeviation,deviation);
-			};
-			// 固定弧长取窗口，同一锯齿不会因原始采样点变密而绕过直线性检查。
-			for (const auto& stroke : source)
-			{
-				auto start = ToDip(stroke.points.front(),ink), previous = start;
-				float remaining = windowLength;
-				for (std::size_t i = 1; i < stroke.points.size() && windows < 4096; ++i)
-				{
-					auto a = previous;
-					const auto b = ToDip(stroke.points[i],ink);
-					float segment = Length(b-a);
-					while (segment >= remaining && windows < 4096)
-					{
-						const auto end = a + (b-a) * (remaining/segment);
-						measureWindow(start,end); ++windows;
-						a = start = end; segment -= remaining; remaining = windowLength;
-					}
-					remaining -= segment; previous = b;
-				}
-			}
-			std::array<cv::Point2f,4> directions = {};
-			std::array<bool,4> fitted = {};
-			double total = 0, totalLength = 0;
-			for (std::size_t e = 0; e < edgeCount; ++e)
-			{
-				if (length[e] > 0) metrics.localDeviation[e] = static_cast<float>(sum[e] / length[e]);
-				if (metrics.localDeviation[e] > kThresholds.maximumAverageAxisDeviationDegrees)
-					Fail(metrics, Reason::AxisDeviationTooLarge);
-				total += sum[e]; totalLength += length[e];
-				if (groups[e].size() >= 2)
-				{
-					cv::Vec4f line;
-					cv::fitLine(groups[e], line, cv::DIST_HUBER, 0, 0.01, 0.001);
-					directions[e] = {line[0],line[1]}; fitted[e] = true;
-					const auto edge = model.vertices[(e + 1) % model.vertices.size()] - model.vertices[e];
-					metrics.fitDeviation[e] = std::asin(std::clamp(std::abs(line[0] * edge.y - line[1] * edge.x) / Length(edge), 0.0f, 1.0f)) * 180 / kPi;
-					if (metrics.fitDeviation[e] > kThresholds.maximumCornerAngleDeviationDegrees) Fail(metrics, Reason::AxisDeviationTooLarge);
-				}
-			}
-			for (std::size_t e = 0; model.kind == ShapeModelKind::Rectangle && e < 4; ++e)
-			{
-				const auto a = directions[e], b = directions[(e+1)%4], opposite = directions[(e+2)%4];
-				if (fitted[e] && fitted[(e+1)%4] && std::abs(Dot(a,b)) > std::sin(kThresholds.maximumCornerAngleDeviationDegrees*kPi/180))
-					Fail(metrics,Reason::AxisDeviationTooLarge);
-				if (fitted[e] && fitted[(e+2)%4] && std::abs(a.x*opposite.y-a.y*opposite.x) > std::sin(kThresholds.maximumOppositeEdgeDeviationDegrees*kPi/180))
-					Fail(metrics,Reason::AxisDeviationTooLarge);
-			}
-			metrics.averageDeviation = totalLength > 0 ? static_cast<float>(total / totalLength) : 0;
-			if (metrics.maximumDeviation > kThresholds.maximumAxisDeviationDegrees) Fail(metrics, Reason::AxisDeviationTooLarge);
+			std::vector<float> distances;
+			distances.reserve(ink.points.size());
+			for (std::size_t i = 0; i < ink.points.size(); ++i)
+				if (mask[i]) distances.push_back(Project(model, ink.points[i]).distance);
+			return Percentile(std::move(distances), 0.9f);
 		}
 
-		Metrics Measure(const Model& model, const PreparedInk& ink,
-			std::span<const InkStrokeView> source, bool reportDistances)
+		bool IsPolygonKind(ShapeModelKind kind)
 		{
+			return kind == ShapeModelKind::Rectangle || kind == ShapeModelKind::Triangle ||
+				kind == ShapeModelKind::Quadrilateral || kind == ShapeModelKind::RegularPolygon;
+		}
+
+		int ParameterCount(ShapeModelKind kind)
+		{
+			switch (kind)
+			{
+			case ShapeModelKind::Line: return 4;
+			case ShapeModelKind::Triangle: return 6;
+			case ShapeModelKind::Quadrilateral: return 8;
+			case ShapeModelKind::RegularPolygon: return 4;
+			default: return 5;
+			}
+		}
+
+		Metrics Measure(const Model& model, const PreparedInk& ink, const std::vector<std::uint8_t>& mask,
+			const TailStats& tails, bool reportDistances)
+		{
+			const Thresholds& t = ink.thresholds;
 			Metrics metrics;
 			auto& h = metrics.hypothesis;
 			h.model = model.kind; h.closed = model.closed; h.strokeCount = ink.strokes.size();
 			h.rejectionReason = Reason::None;
-			metrics.tolerance = std::clamp(std::max({ kThresholds.minimumEdgeBandDip,
-				model.shortSide * kThresholds.edgeBandShortSideRatio, ink.medianWidth * kThresholds.edgeBandWidthMultiple }),
-				kThresholds.minimumEdgeBandDip, kThresholds.maximumEdgeBandDip);
-			// 转角过渡区只排除拐弯窗口，直边中段继续执行原有锯齿和偏轴检查。
-			if (model.kind == ShapeModelKind::Rectangle)
-				metrics.cornerTransition = std::min(0.25f * model.shortSide,
-					std::max(2 * metrics.tolerance,kThresholds.cornerTransitionShortSideRatio * model.shortSide));
-			h.toleranceDip = metrics.tolerance;
-			h.toleranceDipX = Tolerance(metrics.tolerance,{1,0},ink);
-			h.toleranceDipY = Tolerance(metrics.tolerance,{0,1},ink);
-			for (std::size_t i = 0; i < std::min(model.vertices.size(), h.fittedCorners.size()); ++i)
-				h.fittedCorners[i] = ToPixel(model.vertices[i], ink);
+			h.sides = model.kind == ShapeModelKind::RegularPolygon ? static_cast<std::uint32_t>(model.vertices.size()) : 0;
+			metrics.tolerance = ToleranceFor(model, ink);
+			const float tolerance = metrics.tolerance;
+			h.toleranceDip = h.toleranceDipX = h.toleranceDipY = tolerance;
+			h.perimeterDip = model.perimeter;
+			const bool polygon = model.closed && IsPolygonKind(model.kind);
+			const std::size_t edgeCount = model.arc.size() - 1;
+
 			std::vector<Interval> intervals;
-			double error = 0, inlier = 0, total = 0;
+			// 边中段四个区间的点和，用于估计沿边的净转向。
+			std::array<std::array<cv::Point2f, 4>, kMaximumPolygonEdges> binSum = {};
+			std::array<std::array<float, 4>, kMaximumPolygonEdges> binWeight = {};
+			double error = 0, strictError = 0, inlier = 0, total = 0, longestStroke = 0;
+			float longestDetour = 0;
 			for (std::size_t s = 0; s < ink.strokes.size(); ++s)
 			{
-				const auto& points = ink.strokes[s].points;
+				const auto& stroke = ink.strokes[s];
+				const auto& points = stroke.points;
 				double strokeInlier = 0, strokeLength = 0;
+				// 尾巴已去掉，剩余部分里连续离开轮廓带的一段就是“中途绕出去”。
+				float detour = 0;
 				for (std::size_t i = 1; i < points.size(); ++i)
 				{
+					if (!mask[stroke.offset + i - 1] || !mask[stroke.offset + i]) continue;
 					const float length = Length(points[i] - points[i - 1]);
 					const auto a = Project(model, points[i - 1]), b = Project(model, points[i]);
-					const auto mid = Project(model, (points[i] + points[i - 1]) * 0.5f);
-					const float tolerance = Tolerance(metrics.tolerance, mid.normal, ink);
+					const auto middlePoint = (points[i] + points[i - 1]) * 0.5f;
+					const auto mid = Project(model, middlePoint);
 					const float residual = mid.distance / tolerance;
 					error += std::min(residual * residual, 1.0f) * length; total += length; strokeLength += length;
+					const float strict = residual / kStrictToleranceRatio;
+					strictError += std::min(strict * strict, 1.0f) * length;
 					if (reportDistances && mid.edge < 4) metrics.distances[mid.edge].push_back(mid.distance);
+					if (mid.distance > tolerance) { detour += length; longestDetour = std::max(longestDetour, detour); }
+					else detour = 0;
 					if (mid.distance <= tolerance)
 					{
 						inlier += length; strokeInlier += length;
-						if (mid.edge < 4) metrics.contribution[s][mid.edge] += length;
+						if (polygon && mid.edge < 4 && s < metrics.contribution.size()) metrics.contribution[s][mid.edge] += length;
+						if (polygon && mid.edge < kMaximumPolygonEdges)
+						{
+							const float edgeLength = model.arc[mid.edge + 1] - model.arc[mid.edge];
+							const float along = (mid.arc - model.arc[mid.edge]) / edgeLength;
+							const int bin = along < 0.20f ? -1 : along < 0.35f ? 0 : along < 0.50f ? 1 :
+								along < 0.65f ? 2 : along <= 0.80f ? 3 : -1;
+							if (bin >= 0) { binSum[mid.edge][bin] += middlePoint * length; binWeight[mid.edge][bin] += length; }
+						}
 					}
-					if (a.distance > Tolerance(metrics.tolerance, a.normal, ink) ||
-						b.distance > Tolerance(metrics.tolerance, b.normal, ink) || mid.distance > tolerance) continue;
+					if (a.distance > tolerance || b.distance > tolerance || mid.distance > tolerance) continue;
 					float begin = a.arc, end = b.arc;
 					if (begin > end) std::swap(begin, end);
 					if (model.closed && end - begin > model.perimeter * 0.5f)
@@ -603,95 +806,327 @@ namespace Inkeys::CV
 						}
 					}
 					else if (end - begin <= 2 * length + 0.01f) intervals.push_back({ begin, end });
+					// 沿圆角走的笔迹投影不到顶点附近，把顶点到投影之间补为已覆盖。
+					for (const auto& projection : { a, b })
+						if (projection.rounded)
+							intervals.push_back({ std::min(projection.arc, projection.cornerArc), std::max(projection.arc, projection.cornerArc) });
 				}
-				metrics.strokeInlier[s] = strokeLength > 0 ? static_cast<float>(strokeInlier / strokeLength) : 0;
-				metrics.minimumStrokeInlier = std::min(metrics.minimumStrokeInlier, metrics.strokeInlier[s]);
+				longestStroke = std::max(longestStroke, strokeLength);
+				if (s < metrics.strokeInlier.size())
+				{
+					metrics.strokeInlier[s] = strokeLength > 0 ? static_cast<float>(strokeInlier / strokeLength) : 0;
+					metrics.minimumStrokeInlier = std::min(metrics.minimumStrokeInlier, metrics.strokeInlier[s]);
+				}
 			}
 			std::sort(intervals.begin(), intervals.end(), [](const auto& a, const auto& b) { return a.begin < b.begin; });
 			h.residual = total > 0 ? static_cast<float>(error / total) : 1;
+			h.strictResidual = total > 0 ? static_cast<float>(strictError / total) : 1;
 			h.inlierRatio = total > 0 ? static_cast<float>(inlier / total) : 0;
-			h.coverage = Clamp01(MergeCoverage(intervals, 0, model.perimeter) / model.perimeter);
-			const int parameters = model.kind == ShapeModelKind::Line ? 4 :
-				model.kind == ShapeModelKind::Triangle ? 6 : model.kind == ShapeModelKind::Quadrilateral ? 8 : 5;
-			h.quality = 0.50f * (1 - h.residual) + 0.30f * h.coverage + 0.20f * h.inlierRatio - 0.01f * (parameters - 2);
-			const float minimum = std::max(kThresholds.minimumShortSideDip, kThresholds.minimumShortSideWidthMultiple * ink.medianWidth);
-			if ((model.closed ? model.shortSide : model.longSide) + 0.001f < minimum) Fail(metrics, Reason::ShapeTooSmall);
-			if (model.closed && model.longSide / model.shortSide > kThresholds.maximumAspectRatio + 0.001f) Fail(metrics, Reason::AspectRatioTooLarge);
-			const float pathRatio = ink.length / model.perimeter;
-			if (pathRatio < kThresholds.minimumPathPerimeterRatio || pathRatio > kThresholds.maximumPathPerimeterRatio) Fail(metrics, Reason::PathLengthRatioOutOfRange);
-			if (metrics.minimumStrokeInlier < kThresholds.minimumStrokeOnEdgeRatio) Fail(metrics, Reason::StrokeEdgeRatioTooLow);
-			if (1 - h.inlierRatio > kThresholds.maximumOffEdgeRatio) Fail(metrics, Reason::OffEdgeRatioTooHigh);
-			if (model.kind != ShapeModelKind::Ellipse) CheckStraightness(model,ink,source,metrics);
-			if (model.kind == ShapeModelKind::Rectangle)
+
+			// 覆盖与缺口：闭合轮廓首尾相接处的缺口合并计算。
+			float covered = 0, largestGap = 0, cursor = 0, firstBegin = model.perimeter;
+			bool any = false;
+			for (const auto interval : intervals)
 			{
-				// 最多一个真实端点间的缺口可用于闭合门槛；不计入覆盖、残差或质量分。
-				const auto closure = FindEndpointClosureGap(model,ink,intervals,metrics.tolerance);
-				metrics.endpointClosureGap = closure.end-closure.begin;
-				auto gateIntervals = intervals;
-				if (metrics.endpointClosureGap > 0)
-				{
-					gateIntervals.push_back({closure.begin,std::min(closure.end,model.perimeter)});
-					if (closure.end > model.perimeter) gateIntervals.push_back({0,closure.end-model.perimeter});
-					std::sort(gateIntervals.begin(),gateIntervals.end(),[](const auto& a,const auto& b) { return a.begin < b.begin; });
-				}
-				bool supportedCorners = true;
-				float cornerMissing = 0;
-				const float cornerTolerance = std::max(2 * metrics.tolerance, kThresholds.maximumCornerGapRatio * model.shortSide);
-				for (std::size_t e = 0; e < 4; ++e)
+				if (interval.end <= interval.begin) continue;
+				if (!any) { firstBegin = interval.begin; cursor = interval.begin; any = true; }
+				largestGap = std::max(largestGap, interval.begin - cursor);
+				covered += std::max(0.0f, interval.end - std::max(cursor, interval.begin));
+				cursor = std::max(cursor, interval.end);
+			}
+			if (!any) largestGap = model.perimeter;
+			else if (model.closed) largestGap = std::max(largestGap, model.perimeter - cursor + firstBegin);
+			else largestGap = std::max({ largestGap, firstBegin, model.perimeter - cursor });
+			h.coverage = Clamp01(covered / model.perimeter);
+			h.largestGapDip = largestGap;
+			h.totalGapDip = std::max(0.0f, model.perimeter - covered);
+			h.gapLimitDip = std::max(2 * tolerance, t.maximumGapPerimeterRatio * model.perimeter);
+			h.totalGapLimitDip = std::max(2 * tolerance, t.maximumTotalGapPerimeterRatio * model.perimeter);
+			h.longestTailDip = tails.longest; h.tailCount = tails.count; h.trimmedPointCount = tails.trimmed;
+			h.tailLimitDip = std::max(2 * tolerance, t.maximumTailPerimeterRatio * model.perimeter);
+			h.pathPerimeterRatio = static_cast<float>(total) / model.perimeter;
+			h.longestDetourDip = longestDetour;
+			h.detourLimitDip = std::max(2 * tolerance, t.maximumDetourPerimeterRatio * model.perimeter);
+			h.minimumStrokeOnEdgeRatio = metrics.minimumStrokeInlier;
+
+			h.baseQuality = 0.50f * (1 - h.residual) + 0.30f * h.coverage + 0.20f * h.inlierRatio -
+				0.01f * static_cast<float>(ParameterCount(model.kind) - 2);
+			h.quality = h.baseQuality;
+
+			const float minimum = std::max(t.minimumShortSideDip, t.minimumShortSideWidthMultiple * ink.medianWidth);
+			if ((model.closed ? model.shortSide : model.longSide) + 0.001f < minimum) Fail(h, Reason::ShapeTooSmall);
+			if (model.closed && model.longSide / model.shortSide > t.maximumAspectRatio + 0.001f) Fail(h, Reason::AspectRatioTooLarge);
+			if (h.pathPerimeterRatio < t.minimumPathPerimeterRatio || h.pathPerimeterRatio > t.maximumPathPerimeterRatio)
+				Fail(h, Reason::PathLengthRatioOutOfRange);
+			if (model.closed)
+			{
+				// 以下三项保护随意圈画：绕圈、尾巴过长、缺口过大。
+				// 绕圈按单笔判断：多笔重描允许，任何一笔自己绕过一圈半都算涂画。
+				if (longestStroke > t.maximumSingleStrokePathRatio * model.perimeter) Fail(h, Reason::LoopedStroke);
+				// 无关笔画：去尾去掉过半，或去尾后仍有一半以上不在轮廓带内。
+				if (tails.unexplainedStroke || metrics.minimumStrokeInlier < t.minimumStrokeOnEdgeRatio)
+					Fail(h, Reason::StrokeEdgeRatioTooLow);
+				if (h.longestDetourDip > h.detourLimitDip) Fail(h, Reason::DetourTooLong);
+				if (h.longestTailDip > h.tailLimitDip) Fail(h, Reason::TailTooLong);
+				if (h.largestGapDip > h.gapLimitDip) Fail(h, Reason::GapTooLarge);
+				if (h.totalGapDip > h.totalGapLimitDip) Fail(h, Reason::TotalGapTooLarge);
+			}
+			else if (h.coverage < 1 - t.maximumTotalGapPerimeterRatio) Fail(h, Reason::TotalCoverageTooLow);
+			if (polygon)
+			{
+				// 缺边保护：不能用其余边的覆盖掩盖整条边的缺失。
+				float turn = 0, expected = 0;
+				for (std::size_t e = 0; e < edgeCount && e < kMaximumPolygonEdges; ++e)
 				{
 					const float edgeLength = model.arc[e + 1] - model.arc[e];
-					metrics.coveredLength[e] = MergeCoverage(intervals, model.arc[e], model.arc[e + 1],
-						&metrics.edgeGap[e], &metrics.edgeStartGap[e], &metrics.edgeEndGap[e]);
+					metrics.coveredLength[e] = MergeCoverage(intervals, model.arc[e], model.arc[e + 1], &metrics.edgeGap[e]);
 					metrics.edgeCoverage[e] = metrics.coveredLength[e] / edgeLength;
-					if (metrics.edgeCoverage[e] < kThresholds.minimumEdgeCoverage) Fail(metrics, Reason::EdgeCoverageTooLow);
-					float gap = 0, startGap = 0, endGap = 0, interiorGap = 0;
-					MergeCoverage(gateIntervals,model.arc[e],model.arc[e+1],&gap,&startGap,&endGap,&interiorGap);
-					if (gap > std::max(2 * metrics.tolerance, kThresholds.maximumEdgeGapRatio * edgeLength)) Fail(metrics, Reason::EdgeGapTooLarge);
-					const float cornerGap = std::max(startGap,endGap);
-					metrics.cornerScore = std::min(metrics.cornerScore, Clamp01(1 - cornerGap / cornerTolerance));
-					if (cornerGap > cornerTolerance) Fail(metrics, Reason::CornerSupportTooLow);
-					supportedCorners &= std::max(metrics.edgeStartGap[e],metrics.edgeEndGap[e]) <= cornerTolerance &&
-						interiorGap <= 2 * kThresholds.resampleSpacingDip;
-					cornerMissing += metrics.edgeStartGap[e] + metrics.edgeEndGap[e];
+					h.minimumEdgeCoverage = std::min(h.minimumEdgeCoverage, metrics.edgeCoverage[e]);
+					const auto& weights = binWeight[e];
+					if (weights[0] <= 0 || weights[1] <= 0 || weights[2] <= 0 || weights[3] <= 0) continue;
+					const auto first = binSum[e][1] * (1 / weights[1]) - binSum[e][0] * (1 / weights[0]);
+					const auto second = binSum[e][3] * (1 / weights[3]) - binSum[e][2] * (1 / weights[2]);
+					if (Length(first) < 1e-3f || Length(second) < 1e-3f) continue;
+					// 圆弧向外鼓：沿顶点绕向前进时方向持续同向偏转。
+					const float edgeTurn = std::atan2(Cross(first, second), Dot(first, second));
+					h.largestEdgeBendDegrees = std::max(h.largestEdgeBendDegrees, std::abs(edgeTurn) * 180 / kPi);
+					turn += edgeTurn * model.orientation;
+					expected += kCurvatureSpan * 0.5f * (model.exterior[e] + model.exterior[(e + 1) % edgeCount]);
 				}
-				// 四边均有支撑且中段连续时，只对角区缺失放宽至多 5 个百分点；Q 仍使用真实 C。
-				if (supportedCorners)
-					metrics.cornerCoverageAllowance = std::min({kThresholds.maximumCornerCoverageAllowance,
-						cornerMissing/model.perimeter,std::max(0.0f,kThresholds.minimumTotalCoverage-h.coverage)});
-				const auto center = (model.vertices[0] + model.vertices[2]) * 0.5f;
-				const float width = model.arc[1], height = model.arc[2] - model.arc[1];
-				const auto a = ToPixel(center - cv::Point2f{ width * 0.5f, height * 0.5f }, ink);
-				const auto b = ToPixel(center + cv::Point2f{ width * 0.5f, height * 0.5f }, ink);
-				h.correction = { a.x, a.y, b.x, b.y };
-				h.fittedAngleDegrees = model.angle * 180 / kPi;
-				h.snapDisplacementDip = std::hypot(width, height) * std::sin(std::abs(model.angle) * 0.5f);
+				if (h.minimumEdgeCoverage < t.minimumEdgeCoverage) Fail(h, Reason::EdgeCoverageTooLow);
+				if (expected > 0.5f * kCurvatureSpan * 2 * kPi) h.curvatureEvidence = Clamp01(turn / expected);
 			}
-			else if (model.kind == ShapeModelKind::Triangle || model.kind == ShapeModelKind::Quadrilateral)
-			{
-				// 完整多边形需要每条边的支持，不能用其余边的覆盖掩盖缺边。
-				for (std::size_t e = 0; e + 1 < model.arc.size(); ++e)
-					if (MergeCoverage(intervals, model.arc[e], model.arc[e + 1]) /
-						(model.arc[e + 1] - model.arc[e]) < kThresholds.minimumEdgeCoverage)
-						Fail(metrics, Reason::EdgeCoverageTooLow);
-			}
-			if (h.coverage + metrics.cornerCoverageAllowance + 1e-6f < kThresholds.minimumTotalCoverage)
-				Fail(metrics, Reason::TotalCoverageTooLow);
-			h.eligible = metrics.failureCount == 0;
-			h.canCorrect = h.eligible && model.kind == ShapeModelKind::Rectangle;
-			if (h.canCorrect && std::abs(h.fittedAngleDegrees) > kThresholds.maximumSnapAngleDegrees)
-			{
-				h.canCorrect = false; h.rejectionReason = Reason::SnapAngleTooLarge;
-			}
-			if (h.canCorrect && h.snapDisplacementDip > std::max(2 * metrics.tolerance, kThresholds.maximumSnapDisplacementRatio * model.shortSide))
-			{
-				h.canCorrect = false; h.rejectionReason = Reason::SnapDisplacementTooLarge;
-			}
+			// 顶点偏离的上限取决于角点结构是否确认，在全部模型评估之后判定。
+			h.vertexDeviationRatio = model.kind == ShapeModelKind::RegularPolygon ? model.vertexDeviation : 0;
+			h.eligible = h.failureCount == 0;
 			return metrics;
 		}
 
-		bool EquivalentRectangle(const ShapeHypothesis& a, const ShapeHypothesis& b, const ShapeRecognitionContext& context)
+		// 出头的笔画会让凸包多出接近平角的顶点；逐个去掉最平的，剩下的才是笔迹真正的角。
+		void PruneFlatVertices(std::vector<cv::Point2f>& polygon)
 		{
-			if (a.model != ShapeModelKind::Rectangle || b.model != a.model) return false;
+			while (polygon.size() > 4)
+			{
+				const std::size_t count = polygon.size();
+				std::size_t flattest = count;
+				float largest = kStructureMaximumAngleDegrees * kPi / 180;
+				for (std::size_t v = 0; v < count; ++v)
+				{
+					const auto previous = polygon[(v + count - 1) % count] - polygon[v];
+					const auto next = polygon[(v + 1) % count] - polygon[v];
+					const float lengths = Length(previous) * Length(next);
+					const float interior = lengths < 1e-6f ? kPi : std::acos(std::clamp(Dot(previous, next) / lengths, -1.0f, 1.0f));
+					if (interior > largest) { largest = interior; flattest = v; }
+				}
+				if (flattest == count) break;
+				polygon.erase(polygon.begin() + static_cast<std::ptrdiff_t>(flattest));
+			}
+		}
+
+		// 角点结构：用规整之前的自由多边形衡量“笔迹是否真的画了这么多个角”。
+		void MeasureStructure(const Model& model, const PreparedInk& ink, const std::vector<std::uint8_t>& mask, ShapeHypothesis& h)
+		{
+			Model free;
+			free.kind = ShapeModelKind::RegularPolygon;
+			free.vertices = model.freeVertices;
+			if (free.vertices.size() < 3 || !FinishModel(free, ink.thresholds.cornerZoneEdgeRatio)) return;
+			const std::size_t count = free.vertices.size();
+			float minimumAngle = 180, maximumAngle = 0, minimumEdge = free.perimeter;
+			for (std::size_t v = 0; v < count; ++v)
+			{
+				const float interior = (kPi - free.exterior[v]) * 180 / kPi;
+				minimumAngle = std::min(minimumAngle, interior); maximumAngle = std::max(maximumAngle, interior);
+				minimumEdge = std::min(minimumEdge, free.arc[v + 1] - free.arc[v]);
+			}
+			h.structureMinimumAngleDegrees = minimumAngle; h.structureMaximumAngleDegrees = maximumAngle;
+			h.structureMinimumEdgeRatio = minimumEdge * static_cast<float>(count) / free.perimeter;
+			const float tolerance = ToleranceFor(model, ink) * kStrictToleranceRatio;
+			double error = 0, total = 0;
+			for (const auto& stroke : ink.strokes)
+			{
+				const auto& points = stroke.points;
+				for (std::size_t i = 1; i < points.size(); ++i)
+				{
+					if (!mask[stroke.offset + i - 1] || !mask[stroke.offset + i]) continue;
+					const float length = Length(points[i] - points[i - 1]);
+					const float residual = Project(free, (points[i] + points[i - 1]) * 0.5f).distance / tolerance;
+					error += std::min(residual * residual, 1.0f) * length; total += length;
+				}
+			}
+			if (total > 0) h.structureResidual = static_cast<float>(error / total);
+		}
+
+		bool StructureValid(const ShapeHypothesis& h)
+		{
+			return h.model == ShapeModelKind::RegularPolygon &&
+				h.structureMinimumAngleDegrees >= kStructureMinimumAngleDegrees &&
+				h.structureMaximumAngleDegrees <= kStructureMaximumAngleDegrees &&
+				h.structureMinimumEdgeRatio >= kStructureMinimumEdgeRatio &&
+				h.structureResidual <= kStructureMaximumResidual;
+		}
+
+		void SetCorners(ShapeHypothesis& h, std::span<const cv::Point2f> points, const PreparedInk& ink)
+		{
+			for (std::size_t i = 0; i < h.fittedCorners.size(); ++i)
+				h.fittedCorners[i] = ToPixel(points[std::min(i, points.size() - 1)], ink);
+		}
+
+		// 规整并生成输出几何；规整只在不明显偏离原迹时进行。
+		void Normalize(const Model& model, Metrics& metrics, const PreparedInk& ink, const std::vector<std::uint8_t>& mask)
+		{
+			const Thresholds& t = ink.thresholds;
+			auto& h = metrics.hypothesis;
+			const float tolerance = metrics.tolerance;
+			const float snapAngle = t.maximumSnapAngleDegrees * kPi / 180;
+			const float snapLimit = std::max(2 * tolerance, t.maximumSnapDisplacementRatio * model.shortSide);
+			const float scale = PixelsPerDip(ink.context);
+			h.deformationLimitDip = t.maximumDeformationToleranceMultiple * tolerance;
+			Model shaped;
+			bool built = false;
+			switch (model.kind)
+			{
+			case ShapeModelKind::Rectangle:
+			{
+				const auto center = (model.vertices[0] + model.vertices[2]) * 0.5f;
+				float width = model.arc[1], height = model.arc[2] - model.arc[1];
+				if (std::abs(width - height) <= t.squareAspectTolerance * std::max(width, height))
+				{
+					width = height = (width + height) * 0.5f;
+					h.aspectSnapped = true; h.geometry.square = true;
+				}
+				shaped = RectangleAround(center, width, height, model.angle, t.cornerZoneEdgeRatio);
+				built = shaped.arc.size() == 5;
+				h.fittedAngleDegrees = model.angle * 180 / kPi;
+				h.snapDisplacementDip = std::hypot(width, height) * std::sin(std::abs(model.angle) * 0.5f);
+				float rotation = model.angle;
+				if (std::abs(rotation) <= snapAngle && h.snapDisplacementDip <= snapLimit) { rotation = 0; h.rotationSnapped = true; }
+				const auto pixelCenter = ToPixel(center, ink);
+				h.geometry.center = pixelCenter; h.geometry.rotation = rotation;
+				if (rotation == 0)
+				{
+					// 摆正后的矩形逐轴换算，x/y 标尺不同时仍与屏幕对齐。
+					h.outputType = ShapeType::AxisAlignedRectangle;
+					h.geometry.width = width / ink.context.dipPerPixelX; h.geometry.height = height / ink.context.dipPerPixelY;
+					h.correction = { pixelCenter.x - h.geometry.width * 0.5f, pixelCenter.y - h.geometry.height * 0.5f,
+						pixelCenter.x + h.geometry.width * 0.5f, pixelCenter.y + h.geometry.height * 0.5f };
+				}
+				else
+				{
+					h.outputType = ShapeType::RotatedRectangle;
+					h.geometry.width = width * scale; h.geometry.height = height * scale;
+				}
+				break;
+			}
+			case ShapeModelKind::Ellipse:
+			{
+				auto e = model.ellipse;
+				float width = e.size.width, height = e.size.height;
+				float rotation = e.angle * kPi / 180;
+				if (std::abs(width - height) <= t.circleAspectTolerance * std::max(width, height))
+				{
+					width = height = (width + height) * 0.5f; rotation = 0;
+					h.aspectSnapped = true; h.geometry.circle = true;
+					e.size = { width, height };
+					built = EllipseModel(e, shaped);
+				}
+				else
+				{
+					built = true; shaped = model;
+					// 主轴接近水平或竖直时摆正；相差 90° 等价于交换两轴。
+					const float reduced = WrapAngle(rotation, kPi * 0.5f);
+					const float displacement = std::max(width, height) * std::sin(std::abs(reduced) * 0.5f);
+					h.fittedAngleDegrees = reduced * 180 / kPi; h.snapDisplacementDip = displacement;
+					if (std::abs(reduced) <= snapAngle && displacement <= snapLimit)
+					{
+						const int quarter = static_cast<int>(std::lround((rotation - reduced) / (kPi * 0.5f)));
+						if (quarter % 2 != 0) std::swap(width, height);
+						rotation = 0; h.rotationSnapped = true;
+					}
+					else rotation = WrapAngle(rotation, kPi);
+				}
+				h.outputType = ShapeType::Ellipse;
+				h.geometry.center = ToPixel(e.center, ink); h.geometry.rotation = rotation;
+				if (rotation == 0)
+				{
+					h.geometry.width = width / ink.context.dipPerPixelX; h.geometry.height = height / ink.context.dipPerPixelY;
+					if (h.geometry.circle) h.geometry.width = h.geometry.height = width * scale;
+				}
+				else { h.geometry.width = width * scale; h.geometry.height = height * scale; }
+				h.geometry.radius = h.geometry.width * 0.5f;
+				break;
+			}
+			case ShapeModelKind::Triangle:
+			{
+				std::array<cv::Point2f, 3> vertices = { model.vertices[0], model.vertices[1], model.vertices[2] };
+				// 只把最接近水平的一条边摆平，其余顶点不动。
+				std::size_t level = 3;
+				float smallest = snapAngle;
+				for (std::size_t e = 0; e < 3; ++e)
+				{
+					const auto delta = vertices[(e + 1) % 3] - vertices[e];
+					const float tilt = std::abs(std::atan2(delta.y, std::abs(delta.x)));
+					if (tilt <= smallest && std::abs(delta.y) * 0.5f <= snapLimit) { smallest = tilt; level = e; }
+				}
+				if (level < 3)
+				{
+					auto& a = vertices[level]; auto& b = vertices[(level + 1) % 3];
+					h.snapDisplacementDip = std::abs(a.y - b.y) * 0.5f;
+					h.fittedAngleDegrees = smallest * 180 / kPi;
+					a.y = b.y = (a.y + b.y) * 0.5f; h.rotationSnapped = true;
+				}
+				shaped = {};
+				shaped.kind = ShapeModelKind::Triangle;
+				shaped.vertices.assign(vertices.begin(), vertices.end());
+				built = FinishModel(shaped, t.cornerZoneEdgeRatio);
+				h.outputType = ShapeType::Triangle;
+				cv::Point2f center{};
+				for (std::size_t i = 0; i < 3; ++i) { h.geometry.triangle[i] = ToPixel(vertices[i], ink); center += vertices[i]; }
+				h.geometry.center = ToPixel(center * (1.0f / 3), ink);
+				break;
+			}
+			case ShapeModelKind::RegularPolygon:
+			{
+				const std::size_t sides = model.vertices.size();
+				const float sector = 2 * kPi / static_cast<float>(sides);
+				// 标准朝向为底边水平：某条边的外法线正对下方。
+				const float offset = WrapAngle(model.phase + model.winding * sector * 0.5f - kPi * 0.5f, sector);
+				const float displacement = model.radius * 2 * std::sin(std::abs(offset) * 0.5f);
+				h.fittedAngleDegrees = offset * 180 / kPi; h.snapDisplacementDip = displacement;
+				float phase = model.phase;
+				if (std::abs(offset) <= snapAngle && displacement <= snapLimit) { phase -= offset; h.rotationSnapped = true; }
+				shaped = model; built = true;
+				h.outputType = ShapeType::RegularPolygon;
+				h.geometry.center = ToPixel(model.center, ink);
+				h.geometry.sides = static_cast<std::uint32_t>(sides);
+				h.geometry.radius = model.radius * scale;
+				h.geometry.rotation = WrapAngle(phase, 2 * kPi);
+				h.geometry.width = h.geometry.height = h.geometry.radius * 2;
+				break;
+			}
+			default:
+				return;
+			}
+			if (!h.eligible) { h.outputType = ShapeType::Unknown; return; }
+			if (!built)
+			{
+				h.outputType = ShapeType::Unknown; h.rejectionReason = Reason::DeformationTooLarge;
+				return;
+			}
+			// 变形检查针对吸附后的轮廓；摆正带来的位移已由 snapLimit 单独限制。
+			h.deformationDip = DeformationP90(shaped, ink, mask);
+			if (h.deformationDip > h.deformationLimitDip)
+			{
+				h.outputType = ShapeType::Unknown; h.rejectionReason = Reason::DeformationTooLarge;
+				if (h.failureCount < h.failures.size()) h.failures[h.failureCount++] = Reason::DeformationTooLarge;
+				return;
+			}
+			h.canCorrect = true;
+		}
+
+		// 同一模型且特征点互相落在容差内，视为对同一图形的重复解释。
+		bool EquivalentHypothesis(const ShapeHypothesis& a, const ShapeHypothesis& b, const ShapeRecognitionContext& context)
+		{
+			if (a.model != b.model || a.sides != b.sides) return false;
 			const float tolerance = std::min(a.toleranceDip, b.toleranceDip);
 			for (const auto& p : a.fittedCorners)
 			{
@@ -705,25 +1140,25 @@ namespace Inkeys::CV
 
 		void ReportRectangle(const Model& model, const Metrics& metrics, const PreparedInk& ink, ShapeRecognitionDiagnostics& d)
 		{
-			const float pixels = 1 / std::sqrt(ink.context.dipPerPixelX * ink.context.dipPerPixelY);
+			const float pixels = PixelsPerDip(ink.context);
+			const Thresholds& t = ink.thresholds;
+			const auto& h = metrics.hypothesis;
 			d.shortSide = model.shortSide * pixels; d.longSide = model.longSide * pixels;
-			d.minimumShortSide = std::max(kThresholds.minimumShortSideDip, kThresholds.minimumShortSideWidthMultiple * ink.medianWidth) * pixels;
+			d.minimumShortSide = std::max(t.minimumShortSideDip, t.minimumShortSideWidthMultiple * ink.medianWidth) * pixels;
 			d.aspectRatio = model.longSide / model.shortSide;
-			d.rectanglePerimeter = model.perimeter * pixels; d.pathPerimeterRatio = ink.length / model.perimeter;
+			d.rectanglePerimeter = model.perimeter * pixels; d.pathPerimeterRatio = h.pathPerimeterRatio;
 			d.rectangularity = d.hullArea / (model.shortSide * model.longSide * pixels * pixels);
 			d.edgeBandDip = metrics.tolerance; d.edgeBand = metrics.tolerance * pixels;
-			d.edgeCoverage = metrics.edgeCoverage;
-			d.totalCoverage = metrics.hypothesis.coverage; d.offEdgeRatio = 1 - metrics.hypothesis.inlierRatio;
+			d.totalCoverage = h.coverage; d.offEdgeRatio = 1 - h.inlierRatio;
 			d.minimumStrokeOnEdgeRatio = metrics.minimumStrokeInlier;
-			d.maximumAxisDeviationDegrees = metrics.maximumDeviation; d.weightedAxisDeviationDegrees = metrics.averageDeviation;
-			d.edgeSegmentAxisDeviationDegrees = metrics.localDeviation; d.edgeFitAxisDeviationDegrees = metrics.fitDeviation;
-			d.worstCornerScore = metrics.cornerScore; d.confidence = metrics.hypothesis.quality;
-			d.cornerTransitionDip = metrics.cornerTransition; d.endpointClosureGapDip = metrics.endpointClosureGap;
-			d.cornerCoverageAllowance = metrics.cornerCoverageAllowance;
-			d.fittedAngleDegrees = metrics.hypothesis.fittedAngleDegrees; d.snapDisplacementDip = metrics.hypothesis.snapDisplacementDip;
-			d.failedConditions = metrics.failures; d.failedConditionCount = metrics.failureCount;
+			d.confidence = h.quality;
+			d.fittedAngleDegrees = h.fittedAngleDegrees; d.snapDisplacementDip = h.snapDisplacementDip;
+			d.failedConditionCount = 0;
+			for (std::size_t i = 0; i < h.failureCount && d.failedConditionCount < d.failedConditions.size(); ++i)
+				d.failedConditions[d.failedConditionCount++] = h.failures[i];
 			for (std::size_t e = 0; e < 4; ++e)
 			{
+				d.edgeCoverage[e] = metrics.edgeCoverage[e];
 				d.edgeCoveredLength[e] = metrics.coveredLength[e] * pixels; d.edgeLargestGap[e] = metrics.edgeGap[e] * pixels;
 				d.edgeDistanceP50[e] = Percentile(metrics.distances[e], 0.50f) * pixels;
 				d.edgeDistanceP90[e] = Percentile(metrics.distances[e], 0.90f) * pixels;
@@ -735,6 +1170,38 @@ namespace Inkeys::CV
 				}
 			}
 		}
+
+		float TouchSurfaceWeight(float longEdgeMillimeters)
+		{
+			// 350 mm 约为 15 英寸笔记本的长边，1200 mm 约为 55 英寸大屏。
+			if (!std::isfinite(longEdgeMillimeters) || longEdgeMillimeters <= 0) return 0;
+			return Clamp01((longEdgeMillimeters - 350.0f) / (1200.0f - 350.0f));
+		}
+	}
+
+	ShapeRecognitionThresholds ResolveShapeRecognitionThresholds(const ShapeRecognitionContext& context) noexcept
+	{
+		ShapeRecognitionThresholds t;
+		t.inputClass = context.inputClass;
+		if (context.inputClass == ShapeInputClass::Indirect) return t;
+		// 物理标尺不可用时按 0.25 mm/DIP 的参考密度回退。
+		const bool physical = PhysicalScaleValid(context);
+		const float millimetersPerDip = physical
+			? std::sqrt(context.millimetersPerDipX * context.millimetersPerDipY) : 0.25f;
+		float minimumShortSideMillimeters = 14.0f, bandFloorMillimeters = 2.0f;
+		if (context.inputClass == ShapeInputClass::DirectTouch)
+		{
+			const float weight = physical ? TouchSurfaceWeight(context.surfaceLongEdgeMillimeters) : 0;
+			minimumShortSideMillimeters = 20.0f + 30.0f * weight;
+			bandFloorMillimeters = 3.0f + 3.0f * weight;
+			t.edgeBandShortSideRatio = 0.07f;
+			t.minimumConfidence = 0.68f;
+		}
+		t.physicalScaleApplied = physical;
+		t.minimumShortSideDip = std::clamp(minimumShortSideMillimeters / millimetersPerDip, 32.0f, 480.0f);
+		t.minimumEdgeBandDip = std::clamp(bandFloorMillimeters / millimetersPerDip, 4.0f, 48.0f);
+		t.maximumEdgeBandShortSideRatio = 0.12f;
+		return t;
 	}
 
 	const char* ShapeRecognitionRejectReasonName(
@@ -773,6 +1240,14 @@ namespace Inkeys::CV
 		case ShapeRecognitionRejectReason::SnapAngleTooLarge: return "snap_angle_too_large";
 		case ShapeRecognitionRejectReason::SnapDisplacementTooLarge: return "snap_displacement_too_large";
 		case ShapeRecognitionRejectReason::EquivalentModel: return "equivalent_model";
+		case ShapeRecognitionRejectReason::TailTooLong: return "tail_too_long";
+		case ShapeRecognitionRejectReason::GapTooLarge: return "gap_too_large";
+		case ShapeRecognitionRejectReason::TotalGapTooLarge: return "total_gap_too_large";
+		case ShapeRecognitionRejectReason::LoopedStroke: return "looped_stroke";
+		case ShapeRecognitionRejectReason::DeformationTooLarge: return "deformation_too_large";
+		case ShapeRecognitionRejectReason::IrregularPolygon: return "irregular_polygon";
+		case ShapeRecognitionRejectReason::CornerCountMismatch: return "corner_count_mismatch";
+		case ShapeRecognitionRejectReason::DetourTooLong: return "detour_too_long";
 		default: return "unexpected_exception";
 		}
 	}
@@ -804,6 +1279,31 @@ namespace Inkeys::CV
 		case ShapeModelKind::Ellipse: return "ellipse";
 		case ShapeModelKind::Triangle: return "triangle";
 		case ShapeModelKind::Quadrilateral: return "quadrilateral";
+		case ShapeModelKind::RegularPolygon: return "regular_polygon";
+		default: return "unknown";
+		}
+	}
+
+	const char* ShapeTypeName(ShapeType type) noexcept
+	{
+		switch (type)
+		{
+		case ShapeType::AxisAlignedRectangle: return "rectangle";
+		case ShapeType::RotatedRectangle: return "rotated_rectangle";
+		case ShapeType::Ellipse: return "ellipse";
+		case ShapeType::Triangle: return "triangle";
+		case ShapeType::RegularPolygon: return "regular_polygon";
+		default: return "unknown";
+		}
+	}
+
+	const char* ShapeInputClassName(ShapeInputClass inputClass) noexcept
+	{
+		switch (inputClass)
+		{
+		case ShapeInputClass::Indirect: return "indirect";
+		case ShapeInputClass::ScreenPen: return "screen_pen";
+		case ShapeInputClass::DirectTouch: return "direct_touch";
 		default: return "unknown";
 		}
 	}
@@ -812,8 +1312,9 @@ namespace Inkeys::CV
 		const ShapeRecognitionContext& context) noexcept
 	{
 		ShapeSelection selection;
-		// 最多六个后缀，每组五个模型；仲裁无需分配或依赖模型注册顺序。
+		// 最多四组候选，每组六个模型；仲裁无需分配或依赖模型注册顺序。
 		if (hypotheses.size() > 30) return selection;
+		const ShapeRecognitionThresholds thresholds = ResolveShapeRecognitionThresholds(context);
 		std::array<bool, 30> hidden = {};
 		bool hasClosed = false;
 		for (const auto& h : hypotheses) hasClosed |= h.eligible && h.closed;
@@ -823,7 +1324,7 @@ namespace Inkeys::CV
 			if (!a.eligible || !std::isfinite(a.quality) || (hasClosed && !a.closed)) { hidden[i] = true; continue; }
 			for (std::size_t j = 0; j < i; ++j)
 			{
-				if (hidden[j] || !EquivalentRectangle(a, hypotheses[j], context)) continue;
+				if (hidden[j] || !EquivalentHypothesis(a, hypotheses[j], context)) continue;
 				const auto& b = hypotheses[j];
 				const bool preferA = std::abs(a.quality - b.quality) <= 0.02f
 					? a.strokeCount > b.strokeCount : a.quality > b.quality;
@@ -843,10 +1344,12 @@ namespace Inkeys::CV
 		selection.index = best;
 		selection.margin = second == hypotheses.size() ? 1.0f : hypotheses[best].quality - hypotheses[second].quality;
 		const auto& winner = hypotheses[best];
-		if (winner.quality < kThresholds.minimumConfidence) selection.rejectionReason = Reason::ConfidenceTooLow;
-		else if (selection.margin + 1e-6f < kThresholds.minimumModelMargin) selection.rejectionReason = Reason::AmbiguousModels;
-		else if (winner.model != ShapeModelKind::Rectangle) selection.rejectionReason = Reason::UnsupportedShape;
-		else if (!winner.canCorrect) selection.rejectionReason = winner.rejectionReason;
+		if (winner.quality < thresholds.minimumConfidence) selection.rejectionReason = Reason::ConfidenceTooLow;
+		else if (selection.margin + 1e-6f < thresholds.minimumModelMargin) selection.rejectionReason = Reason::AmbiguousModels;
+		else if (winner.model == ShapeModelKind::Line || winner.model == ShapeModelKind::Quadrilateral)
+			selection.rejectionReason = Reason::UnsupportedShape;
+		else if (!winner.canCorrect || winner.outputType == ShapeType::Unknown)
+			selection.rejectionReason = winner.rejectionReason != Reason::None ? winner.rejectionReason : Reason::UnsupportedShape;
 		else selection.rejectionReason = Reason::None;
 		return selection;
 	}
@@ -857,7 +1360,7 @@ namespace Inkeys::CV
 		ShapeEvaluation result;
 		if (diagnostics)
 		{
-			*diagnostics = {}; diagnostics->thresholds = kThresholds;
+			*diagnostics = {}; diagnostics->thresholds = ResolveShapeRecognitionThresholds(context);
 			diagnostics->inputStrokeCount = strokes.size(); diagnostics->context = context;
 			diagnostics->dpiScale = 1 / std::sqrt(context.dipPerPixelX * context.dipPerPixelY);
 		}
@@ -878,31 +1381,59 @@ namespace Inkeys::CV
 		{
 			PreparedInk ink;
 			if (const auto reason = Prepare(strokes, context, ink, diagnostics); reason != Reason::None) return reject(reason);
+			const Thresholds& t = ink.thresholds;
 			std::vector<cv::Point2f> hull;
 			cv::convexHull(ink.points, hull, true, true);
 			if (hull.size() < 2) return reject(Reason::InvalidHullGeometry);
 			const float perimeter = static_cast<float>(cv::arcLength(hull, true));
+			const std::vector<cv::Point2f> core = CorePoints(ink);
+			std::vector<cv::Point2f> coreHull;
+			if (core.size() >= 3) cv::convexHull(core, coreHull, true, true);
 			if (diagnostics)
 			{
 				diagnostics->hullPointCount = hull.size();
-				const float pixels = 1 / std::sqrt(context.dipPerPixelX * context.dipPerPixelY);
+				const float pixels = PixelsPerDip(context);
 				diagnostics->hullArea = static_cast<float>(std::abs(cv::contourArea(hull))) * pixels * pixels;
 				diagnostics->hullPerimeter = perimeter * pixels;
-				float l = ink.points[0].x, r = l, t = ink.points[0].y, b = t;
-				for (const auto p : ink.points) { l = std::min(l, p.x); r = std::max(r, p.x); t = std::min(t, p.y); b = std::max(b, p.y); }
-				const auto a = ToPixel({ l,t }, ink), c = ToPixel({ r,b }, ink);
+				float l = ink.points[0].x, r = l, top = ink.points[0].y, b = top;
+				for (const auto p : ink.points) { l = std::min(l, p.x); r = std::max(r, p.x); top = std::min(top, p.y); b = std::max(b, p.y); }
+				const auto a = ToPixel({ l,top }, ink), c = ToPixel({ r,b }, ink);
 				diagnostics->bounds = { a.x,a.y,c.x,c.y };
 			}
-			std::array<Model, 5> bestModels;
-			std::array<Metrics, 5> bestMetrics;
-			std::array<bool, 5> present = {};
-			auto consider = [&](const Model& model)
+			std::array<Model, kShapeModelKindCount> bestModels;
+			std::array<Metrics, kShapeModelKindCount> bestMetrics;
+			std::array<std::vector<std::uint8_t>, kShapeModelKindCount> bestMasks;
+			std::array<bool, kShapeModelKindCount> present = {};
+			const ActivePoints everything = MakeActive(ink, nullptr);
+			// 先用全部点拟合，再按该模型去掉尾巴重拟合一次，最后以去尾后的点计分。
+			auto evaluate = [&](auto&& fit, bool trimTails)
 			{
+				Model model;
+				if (!fit(everything, model)) return;
+				std::vector<std::uint8_t> mask(ink.points.size(), 1);
+				TailStats tails;
+				for (int pass = 0; trimTails && pass < 2; ++pass)
+				{
+					tails = FindTails(model, ink, ToleranceFor(model, ink), mask);
+					if (!tails.trimmed || pass == 1) break;
+					const ActivePoints trimmed = MakeActive(ink, &mask);
+					Model refit;
+					if (trimmed.points.size() < 5 || !fit(trimmed, refit)) break;
+					model = std::move(refit);
+				}
 				const auto index = static_cast<std::size_t>(model.kind);
-				Metrics metrics = Measure(model, ink, strokes, diagnostics && model.kind == ShapeModelKind::Rectangle);
-				const bool better = !present[index] || (metrics.hypothesis.eligible != bestMetrics[index].hypothesis.eligible
+				Metrics metrics = Measure(model, ink, mask, tails, diagnostics && model.kind == ShapeModelKind::Rectangle);
+				if (model.kind == ShapeModelKind::RegularPolygon) MeasureStructure(model, ink, mask, metrics.hypothesis);
+				// 正多边形的多个初值（五边、六边）里，角点结构成立的优先。
+				const bool valid = StructureValid(metrics.hypothesis);
+				const bool better = !present[index] || (valid != StructureValid(bestMetrics[index].hypothesis) ? valid :
+					metrics.hypothesis.eligible != bestMetrics[index].hypothesis.eligible
 					? metrics.hypothesis.eligible : metrics.hypothesis.quality > bestMetrics[index].hypothesis.quality);
-				if (better) { bestModels[index] = model; bestMetrics[index] = std::move(metrics); present[index] = true; }
+				if (better)
+				{
+					bestModels[index] = std::move(model); bestMetrics[index] = std::move(metrics);
+					bestMasks[index] = std::move(mask); present[index] = true;
+				}
 			};
 			std::vector<std::vector<cv::Point2f>> rectangleSeeds, polygonSeeds;
 			const auto newSeed = [](const auto& seed, auto& seen)
@@ -914,7 +1445,7 @@ namespace Inkeys::CV
 					for (const auto p : seed)
 					{
 						float nearest = (std::numeric_limits<float>::max)();
-						for (const auto q : previous) nearest = std::min(nearest,Length(p-q));
+						for (const auto q : previous) nearest = std::min(nearest, Length(p - q));
 						equivalent &= nearest <= 0.25f;
 					}
 					if (equivalent) return false;
@@ -922,66 +1453,88 @@ namespace Inkeys::CV
 				seen.push_back(seed);
 				return true;
 			};
-			if (hull.size() >= 3)
+			const auto fitRectangleFrom = [&](const std::vector<cv::Point2f>& seed)
 			{
-				const auto box = cv::minAreaRect(hull);
+				// 等价初值只拟合一次，避免多尺度简化重复消耗抬笔预算。
+				if (!newSeed(seed, rectangleSeeds)) return;
+				evaluate([&](const ActivePoints& active, Model& model) { return FitRectangle(seed, active, t, model); }, true);
+			};
+			const auto seedFromHull = [&](const std::vector<cv::Point2f>& source, bool report)
+			{
+				if (source.size() < 3) return;
+				const auto box = cv::minAreaRect(source);
 				std::array<cv::Point2f, 4> corners;
 				box.points(corners.data());
-				Model rectangle;
-				const std::vector<cv::Point2f> boxSeed(corners.begin(),corners.end());
-				rectangleSeeds.push_back(boxSeed);
-				if (FitRectangle(boxSeed, ink, rectangle)) consider(rectangle);
-				for (std::size_t e = 0; e < kThresholds.approximationEpsilonRatios.size(); ++e)
+				fitRectangleFrom(std::vector<cv::Point2f>(corners.begin(), corners.end()));
+				const float sourcePerimeter = static_cast<float>(cv::arcLength(source, true));
+				for (std::size_t e = 0; e < t.approximationEpsilonRatios.size(); ++e)
 				{
 					std::vector<cv::Point2f> polygon;
-					cv::approxPolyDP(hull, polygon, perimeter * kThresholds.approximationEpsilonRatios[e], true);
-					if (diagnostics) diagnostics->approximationCornerCounts[e] = polygon.size();
-					if ((polygon.size() != 3 && polygon.size() != 4) || !cv::isContourConvex(polygon)) continue;
-					Model fitted;
-					if (newSeed(polygon,polygonSeeds) && FitPolygon(polygon, ink, fitted)) consider(fitted);
+					cv::approxPolyDP(source, polygon, sourcePerimeter * t.approximationEpsilonRatios[e], true);
+					if (report && diagnostics) diagnostics->approximationCornerCounts[e] = polygon.size();
+					if (polygon.size() > 4 && polygon.size() <= kMaximumPolygonEdges)
+					{
+						// 去掉假角后不足五个角的，按原先的四边形近似处理即可，这里不重复。
+						PruneFlatVertices(polygon);
+						if (polygon.size() < 5) continue;
+					}
+					if (polygon.size() < 3 || polygon.size() > kMaximumRegularSides || !cv::isContourConvex(polygon)) continue;
 					if (polygon.size() == 4)
 					{
-						// 等价初值只拟合一次，避免多尺度简化重复消耗抬笔预算。
-						if (newSeed(polygon,rectangleSeeds) && FitRectangle(polygon,ink,fitted)) consider(fitted);
-						if (diagnostics && !std::isfinite(diagnostics->selectedApproximationEpsilonRatio))
+						fitRectangleFrom(polygon);
+						if (report && diagnostics && !std::isfinite(diagnostics->selectedApproximationEpsilonRatio))
 						{
-							diagnostics->selectedApproximationEpsilonRatio = kThresholds.approximationEpsilonRatios[e];
+							diagnostics->selectedApproximationEpsilonRatio = t.approximationEpsilonRatios[e];
 							diagnostics->approximatedCornerCount = 4; diagnostics->selectedQuadCornerCount = 4;
 							for (std::size_t i = 0; i < 4; ++i) diagnostics->selectedQuad[i] = ToPixel(polygon[i], ink);
 						}
 					}
+					if (!newSeed(polygon, polygonSeeds)) continue;
+					if (polygon.size() <= 4)
+						evaluate([&](const ActivePoints& active, Model& model) { return FitPolygon(polygon, active, t, model); }, true);
+					else
+						evaluate([&](const ActivePoints& active, Model& model) { return FitRegularPolygon(polygon, active, t, model); }, true);
 				}
+			};
+			// 整体凸包在多笔拼接时保留完整的角；去端凸包在有尾巴时不被撑大。两者都作为初值来源。
+			seedFromHull(hull, true);
+			// 整体凸包已经给出高质量且没有尾巴的闭合解释时，去端凸包不会带来更好的初值，省掉这一半拟合。
+			bool needCoreSeeds = true;
+			for (std::size_t i = 0; i < present.size(); ++i)
+			{
+				const auto& h = bestMetrics[i].hypothesis;
+				if (present[i] && h.closed && h.eligible && h.baseQuality >= 0.85f && h.trimmedPointCount == 0) needCoreSeeds = false;
 			}
-			Model line;
-			line.kind = ShapeModelKind::Line; line.closed = false;
-			cv::Vec4f direction;
-			cv::fitLine(ink.points, direction, cv::DIST_HUBER, 0, 0.01, 0.001);
-			const cv::Point2f u{ direction[0],direction[1] }, center{ direction[2],direction[3] };
-			float first = Dot(ink.points[0] - center, u), last = first;
-			for (const auto p : ink.points) { first = std::min(first, Dot(p - center, u)); last = std::max(last, Dot(p - center, u)); }
-			line.vertices = { center + u * first, center + u * last };
-			if (FinishModel(line)) consider(line);
+			if (needCoreSeeds) seedFromHull(coreHull, false);
+
+			evaluate([&](const ActivePoints& active, Model& model)
+			{
+				model = {};
+				model.kind = ShapeModelKind::Line; model.closed = false;
+				cv::Vec4f direction;
+				cv::fitLine(active.points, direction, cv::DIST_HUBER, 0, 0.01, 0.001);
+				const cv::Point2f u{ direction[0],direction[1] }, center{ direction[2],direction[3] };
+				float first = Dot(active.points[0] - center, u), last = first;
+				for (const auto p : active.points) { first = std::min(first, Dot(p - center, u)); last = std::max(last, Dot(p - center, u)); }
+				model.vertices = { center + u * first, center + u * last };
+				return FinishModel(model, 0);
+			}, false);
 			if (ink.points.size() >= 5 && hull.size() >= 5)
 			{
-				Model ellipse;
-				ellipse.kind = ShapeModelKind::Ellipse;
-				ellipse.ellipse = cv::fitEllipseDirect(ink.points);
-				const auto& e = ellipse.ellipse;
-				if (Finite(e.center) && std::isfinite(e.angle) && e.size.width > 0.01f && e.size.height > 0.01f &&
-					std::isfinite(e.size.width) && std::isfinite(e.size.height))
+				bool first = true;
+				evaluate([&](const ActivePoints& active, Model& model)
 				{
-					const float angle = e.angle * kPi / 180;
-					for (int i = 0; i < 128; ++i)
-					{
-						const float t = 2 * kPi * i / 128;
-						const float x = e.size.width * 0.5f * std::cos(t), y = e.size.height * 0.5f * std::sin(t);
-						ellipse.vertices.push_back(e.center + cv::Point2f{ x * std::cos(angle) - y * std::sin(angle), x * std::sin(angle) + y * std::cos(angle) });
-					}
-					if (FinishModel(ellipse)) consider(ellipse);
-				}
+					// 首次拟合用去端点集，尾巴不参与最小二乘。
+					const auto& source = first && core.size() >= 5 ? core : active.points;
+					first = false;
+					if (source.size() < 5) return false;
+					return EllipseModel(cv::fitEllipseDirect(source), model);
+				}, true);
 			}
+
 			const auto rectangleIndex = static_cast<std::size_t>(ShapeModelKind::Rectangle);
 			const auto quadIndex = static_cast<std::size_t>(ShapeModelKind::Quadrilateral);
+			const auto ellipseIndex = static_cast<std::size_t>(ShapeModelKind::Ellipse);
 			if (present[rectangleIndex] && present[quadIndex] && bestMetrics[rectangleIndex].hypothesis.eligible)
 			{
 				const auto& quad = bestModels[quadIndex];
@@ -990,23 +1543,93 @@ namespace Inkeys::CV
 				{
 					const auto a = quad.vertices[(i + 1) % 4] - quad.vertices[i];
 					const auto b = quad.vertices[(i + 2) % 4] - quad.vertices[(i + 1) % 4];
-					angleDeviation = std::max(angleDeviation, std::asin(std::clamp(std::abs(Dot(a,b)) / (Length(a)*Length(b)), 0.0f, 1.0f)) * 180 / kPi);
+					angleDeviation = std::max(angleDeviation, std::asin(std::clamp(std::abs(Dot(a, b)) / (Length(a) * Length(b)), 0.0f, 1.0f)) * 180 / kPi);
 				}
 				// 自由四边形只有明显非正交且改善充分时才是另一种解释。
 				const float improvement = bestMetrics[quadIndex].hypothesis.quality - bestMetrics[rectangleIndex].hypothesis.quality + 0.03f;
-				if (angleDeviation <= 10 || improvement < kThresholds.minimumModelMargin)
+				if (angleDeviation <= 10 || improvement < t.minimumModelMargin)
 				{
 					bestMetrics[quadIndex].hypothesis.eligible = false;
 					bestMetrics[quadIndex].hypothesis.rejectionReason = Reason::EquivalentModel;
 				}
 			}
+			// 角点结构：笔迹确实画了五个或六个角时，矩形（靠圆角放宽）与椭圆（靠宽容差）也能勉强贴上，
+			// 但它们解释不了这些角，不再参与竞争；同时放宽规整为正多边形的幅度。
+			const auto regularIndex = static_cast<std::size_t>(ShapeModelKind::RegularPolygon);
+			if (present[regularIndex])
+			{
+				auto& h = bestMetrics[regularIndex].hypothesis;
+				bool confirmed = StructureValid(h);
+				for (const auto other : { rectangleIndex, ellipseIndex })
+					if (present[other]) confirmed = confirmed &&
+						h.structureResidual + kStructureResidualMargin <= bestMetrics[other].hypothesis.strictResidual;
+				h.structureConfirmed = confirmed;
+				const float limit = confirmed ? t.maximumConfirmedPolygonVertexDeviationRatio : t.maximumPolygonVertexDeviationRatio;
+				if (h.vertexDeviationRatio > limit) { Fail(h, Reason::IrregularPolygon); h.eligible = false; }
+				if (confirmed)
+				{
+					for (std::size_t i = 0; i < present.size(); ++i)
+					{
+						if (!present[i] || i == regularIndex || !bestModels[i].closed) continue;
+						Fail(bestMetrics[i].hypothesis, Reason::CornerCountMismatch);
+						bestMetrics[i].hypothesis.eligible = false;
+					}
+				}
+			}
+			// 圆弧证据：直边多边形的边中段不转向，圆弧则均匀转向。
+			// 多边形按自身的转向扣分；椭圆按最有竞争力的多边形“不转向”的程度扣分。
+			float straightEvidence = -1;
+			float straightQuality = -1;
 			for (std::size_t i = 0; i < present.size(); ++i)
-				if (present[i]) result.hypotheses[result.count++] = bestMetrics[i].hypothesis;
+			{
+				if (!present[i] || !IsPolygonKind(bestModels[i].kind)) continue;
+				auto& h = bestMetrics[i].hypothesis;
+				if (h.curvatureEvidence < 0) continue;
+				h.curvaturePenalty = t.curvatureEvidenceWeight * h.curvatureEvidence;
+				h.quality = h.baseQuality - h.curvaturePenalty;
+				if (h.eligible && h.baseQuality > straightQuality) { straightQuality = h.baseQuality; straightEvidence = h.curvatureEvidence; }
+			}
+			if (present[ellipseIndex] && straightEvidence >= 0)
+			{
+				auto& h = bestMetrics[ellipseIndex].hypothesis;
+				if (straightQuality >= h.baseQuality - 0.15f)
+				{
+					h.curvaturePenalty = t.curvatureEvidenceWeight * (1 - straightEvidence);
+					h.quality = h.baseQuality - h.curvaturePenalty;
+				}
+				h.curvatureEvidence = straightEvidence;
+			}
+			for (std::size_t i = 0; i < present.size(); ++i)
+			{
+				if (!present[i]) continue;
+				auto& metrics = bestMetrics[i];
+				const auto& model = bestModels[i];
+				if (model.kind == ShapeModelKind::Ellipse)
+				{
+					const float angle = model.ellipse.angle * kPi / 180;
+					const cv::Point2f u{ std::cos(angle), std::sin(angle) }, v{ -u.y, u.x };
+					const std::array<cv::Point2f, 4> axes = {
+						model.ellipse.center + u * (model.ellipse.size.width * 0.5f), model.ellipse.center - u * (model.ellipse.size.width * 0.5f),
+						model.ellipse.center + v * (model.ellipse.size.height * 0.5f), model.ellipse.center - v * (model.ellipse.size.height * 0.5f) };
+					SetCorners(metrics.hypothesis, axes, ink);
+				}
+				else if (model.kind == ShapeModelKind::RegularPolygon)
+				{
+					// 相位不同的顶点集不便逐点比较，改用外接圆的四个方位点。
+					const std::array<cv::Point2f, 4> compass = {
+						model.center + cv::Point2f{ model.radius, 0 }, model.center - cv::Point2f{ model.radius, 0 },
+						model.center + cv::Point2f{ 0, model.radius }, model.center - cv::Point2f{ 0, model.radius } };
+					SetCorners(metrics.hypothesis, compass, ink);
+				}
+				else SetCorners(metrics.hypothesis, model.vertices, ink);
+				Normalize(model, metrics, ink, bestMasks[i]);
+				result.hypotheses[result.count++] = metrics.hypothesis;
+			}
 			result.selection = SelectShapeHypothesis({ result.hypotheses.data(),result.count }, ink.context);
 			if (result.selection.rejectionReason == Reason::None)
 			{
 				const auto& winner = result.hypotheses[result.selection.index];
-				result.result = { ShapeType::AxisAlignedRectangle,winner.quality,winner.correction };
+				result.result = { winner.outputType,winner.quality,winner.correction,winner.geometry };
 			}
 			if (diagnostics)
 			{
@@ -1014,8 +1637,19 @@ namespace Inkeys::CV
 				diagnostics->hypotheses = result.hypotheses; diagnostics->hypothesisCount = result.count;
 				diagnostics->modelMargin = result.selection.margin; diagnostics->accepted = result.result.type != ShapeType::Unknown;
 			}
-			if (result.selection.rejectionReason == Reason::NoViableModel && present[rectangleIndex])
-				return reject(bestMetrics[rectangleIndex].hypothesis.rejectionReason);
+			if (result.selection.rejectionReason == Reason::NoViableModel)
+			{
+				// 没有任何模型通过时，报告质量最高的闭合模型的首个否决原因。
+				const ShapeHypothesis* closest = nullptr;
+				for (std::size_t i = 0; i < result.count; ++i)
+				{
+					const auto& h = result.hypotheses[i];
+					if (h.closed && h.rejectionReason != Reason::None && (!closest || h.baseQuality > closest->baseQuality)) closest = &h;
+					// 角点结构已确认时，其它模型都是因它而退出的，报告这个多边形自己的原因。
+					if (h.structureConfirmed && h.rejectionReason != Reason::None) { closest = &h; break; }
+				}
+				if (closest) return reject(closest->rejectionReason);
+			}
 			if (result.selection.rejectionReason != Reason::None) return reject(result.selection.rejectionReason);
 			return result;
 		}

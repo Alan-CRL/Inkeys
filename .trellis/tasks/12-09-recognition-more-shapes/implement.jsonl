@@ -1,0 +1,12 @@
+{"file":".trellis/spec/native-desktop/index.md","reason":"确认产品 C++20 module、Draw3 所有权与完整 Solution 构建边界。"}
+{"file":".trellis/spec/native-desktop/draw3-integration.md","reason":"图形识别与条件渲染修正的现行合同，本任务将改写其中的候选、门槛与输出部分。"}
+{"file":".trellis/spec/native-desktop/input-and-ink.md","reason":"确认最终 Stroke、接触状态、输入来源与标尺的汇合点。"}
+{"file":".trellis/spec/native-desktop/palm-eraser.md","reason":"参考按输入来源与物理标尺分档的既有做法。"}
+{"file":".trellis/spec/native-desktop/shapes.md","reason":"修正结果改用预设图形对象，需遵守图形对象的构造与渲染合同。"}
+{"file":".trellis/spec/native-desktop/configuration-i18n-and-assets.md","reason":"新增配置项与多语言文本的流程。"}
+{"file":".trellis/spec/native-desktop/settings-performance-and-drawing.md","reason":"形状纠正开关所在设置页的结构与写法。"}
+{"file":".trellis/spec/native-desktop/settings-navigation.md","reason":"设置页改动与导航测试的耦合。"}
+{"file":".trellis/spec/native-desktop/cpp-conventions.md","reason":"模块命名、中文关键注释、编码与最小改动规则。"}
+{"file":".trellis/spec/native-desktop/build-and-compatibility.md","reason":"OpenCV 静态依赖、ARM64 原生 MSBuild 与 Win7 目标边界。"}
+{"file":".trellis/spec/native/runtime-and-rendering.md","reason":"Stored Stroke、runtime history、热前像、composition cache 与 dirty rect 合同。"}
+{"file":".trellis/spec/native/quality-and-validation.md","reason":"源码、GPU 状态与无窗口验证的质量门。"}

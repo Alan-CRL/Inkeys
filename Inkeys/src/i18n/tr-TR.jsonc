@@ -807,6 +807,11 @@
           "Touch": "Dokunma",
           "Pen": "Kalem"
         },
+        "ShapeCorrection":
+        {
+          "N": "Şekil düzeltme",
+          "E": "Çizim sırasında elle çizilen şekilleri otomatik olarak düzeltir."
+        },
         "InkPrediction":
         {
           "N": "Mürekkep tahmini",
@@ -1298,6 +1303,11 @@
         {
           "N": "Girdi noktaları ve kesik çizgi birleştirme",
           "E": "Her temasın basma, hareket ve kaldırma noktalarını, ayrıca kesik çizgi birleştirmenin adaylarını, sonuçlarını ve reddetme nedenlerini günlük dosyasına yazarak çok parmakla yazarken çizgilerin yanlışlıkla birleşmesi gibi sorunları inceler."
+        },
+        "ShapeRecognition":
+        {
+          "N": "Şekil tanıma tanılama günlüğü",
+          "E": "Kalem her kaldırıldığında şekil tanımanın çizgilerini, aday şekillerin ölçütlerini ve kararlarını günlük dosyasına yazarak şekil düzeltme eşiklerinin ayarlanmasına yardımcı olur."
         }
       }
     },

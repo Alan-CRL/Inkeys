@@ -807,6 +807,11 @@
           "Touch": "Touch",
           "Pen": "Pen"
         },
+        "ShapeCorrection":
+        {
+          "N": "Shape correction",
+          "E": "Automatically correct hand-drawn shapes while drawing."
+        },
         "InkPrediction":
         {
           "N": "Ink prediction",
@@ -1298,6 +1303,11 @@
         {
           "N": "Input points and stroke reconnection",
           "E": "Write each contact's down, move, and up points, plus stroke reconnection candidates, results, and rejection reasons, to the log file to investigate issues such as multi-finger strokes being joined."
+        },
+        "ShapeRecognition":
+        {
+          "N": "Shape recognition diagnostics log",
+          "E": "Write the strokes, candidate shape metrics, and decisions of each pen-up shape recognition to the log file, for tuning shape correction thresholds."
         }
       }
     },

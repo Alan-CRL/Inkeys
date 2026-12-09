@@ -359,6 +359,8 @@ namespace Inkeys::Drawing::Draw3::Bridge
 		bool autoSaveEnabled = false;
 		// 崩溃重启后自动恢复墨迹（C1.6b）：开启时三场景逐笔追加写入。
 		bool crashRecoverInk = false;
+		// 形状纠正用户开关：缺省开启，未发布该字段的测试与夹具保持原有识别行为。
+		bool shapeCorrection = true;
 		std::uint32_t page = 0;
 		bool hasPage = false;
 		Workspace workspace = Workspace::Desktop;

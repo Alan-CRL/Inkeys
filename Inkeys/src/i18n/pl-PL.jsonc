@@ -807,6 +807,11 @@
           "Touch": "Dotyk",
           "Pen": "Pióro"
         },
+        "ShapeCorrection":
+        {
+          "N": "Korekta kształtów",
+          "E": "Automatycznie koryguje odręcznie narysowane kształty podczas rysowania."
+        },
         "InkPrediction":
         {
           "N": "Przewidywanie śladu",
@@ -1298,6 +1303,11 @@
         {
           "N": "Punkty wejścia i łączenie przerwanych pociągnięć",
           "E": "Zapisuje w pliku dziennika punkty dotknięcia, ruchu i podniesienia każdego kontaktu oraz kandydatów, wyniki i powody odrzucenia przy łączeniu przerwanych pociągnięć, aby zbadać problemy takie jak błędnie połączone pociągnięcia kilku palców."
+        },
+        "ShapeRecognition":
+        {
+          "N": "Dziennik diagnostyki rozpoznawania kształtów",
+          "E": "Zapisuje w pliku dziennika pociągnięcia, wskaźniki kształtów kandydujących i decyzje rozpoznawania kształtów przy każdym podniesieniu pióra, aby dostroić progi korekty kształtów."
         }
       }
     },

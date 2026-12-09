@@ -82,6 +82,8 @@ int RunDraw3HapticTests();
 int RunDraw3BridgeTests();
 int RunDraw3ContactInputTests();
 int RunDraw3ShapeRecognitionTests();
+int RunDraw3ShapeRecognitionLogTests();
+int RunDraw3ShapeRecognitionReplay(const char* logPath, const char* outputPath);
 int RunDraw3RtsStartupTests();
 int RunDraw3MouseInputTests();
 int RunSpeedEraserTests();
@@ -1754,8 +1756,12 @@ int RunSettingFontBenchmarkTests();
 
 int main(int argc, char** argv)
 {
+	// 日志落盘用例会启动进程内唯一的日志服务，只在这个专项入口里运行。
 	if (argc == 2 && std::string_view(argv[1]) == "--shape-recognition-only")
-		return RunDraw3ShapeRecognitionTests();
+		return RunDraw3ShapeRecognitionTests() + RunDraw3ShapeRecognitionLogTests();
+	// 调门槛用：把产品日志里的识别数据集按当前识别器重跑一遍。
+	if ((argc == 3 || argc == 4) && std::string_view(argv[1]) == "--shape-recognition-replay")
+		return RunDraw3ShapeRecognitionReplay(argv[2], argc == 4 ? argv[3] : nullptr);
 	// 主栏/分页与设置窗口的 Pointer 路由均为无窗口测试，可单独复跑。
 	if (argc == 2 && std::string_view(argv[1]) == "--ui-pointer-only")
 		return RunUiPointerTests() + RunSettingPointerInputTests();

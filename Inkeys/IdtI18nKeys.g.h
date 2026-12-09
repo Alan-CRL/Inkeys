@@ -810,6 +810,11 @@ inline constexpr struct I18nKeyRoot
                     const char* Touch = "SettingsUI/Draw/General/LiveTaper/Touch";
                     const char* Pen = "SettingsUI/Draw/General/LiveTaper/Pen";
                 } LiveTaper{};
+                struct Node__SettingsUI__Draw__General__ShapeCorrection
+                {
+                    const char* N = "SettingsUI/Draw/General/ShapeCorrection/N";
+                    const char* E = "SettingsUI/Draw/General/ShapeCorrection/E";
+                } ShapeCorrection{};
                 struct Node__SettingsUI__Draw__General__InkPrediction
                 {
                     const char* N = "SettingsUI/Draw/General/InkPrediction/N";
@@ -1302,6 +1307,11 @@ inline constexpr struct I18nKeyRoot
                     const char* N = "SettingsUI/Experimental/ConsoleOutput/InputTrace/N";
                     const char* E = "SettingsUI/Experimental/ConsoleOutput/InputTrace/E";
                 } InputTrace{};
+                struct Node__SettingsUI__Experimental__ConsoleOutput__ShapeRecognition
+                {
+                    const char* N = "SettingsUI/Experimental/ConsoleOutput/ShapeRecognition/N";
+                    const char* E = "SettingsUI/Experimental/ConsoleOutput/ShapeRecognition/E";
+                } ShapeRecognition{};
             } ConsoleOutput{};
         } Experimental{};
         struct Node__SettingsUI__PlugIn

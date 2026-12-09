@@ -672,6 +672,8 @@ GROUP(UI, \
 			X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, Touch, true) \
 			X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, Pen, true) \
 		) \
+		/* 形状纠正：抬笔后自动纠正手绘的形状；关闭后不做识别计算，运行中切换即时生效。 */ \
+		X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, ShapeCorrection, true) \
 		/* 设备性能看板：关闭后绘制线程不累加、不写盘；数据只存本机 Inkeys/Memory，不上传。 */ \
 		X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, DevicePerformanceRecording, true) \
 		/* 画布粒子效果：总开关默认关闭；Direction 0 向左上、1 向右上；Limit 0 低、1 中、2 高、3 极致，默认中；子项保留各自选择。 */ \
