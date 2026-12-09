@@ -54,8 +54,10 @@ namespace Inkeys::Drawing::Draw3
 		Page::WhiteboardPages pages;
 		Page::WhiteboardCallbacks callbacks;
 		Bar::HostedBarFrame frame;
-		std::vector<std::pair<std::wstring, RECT>> appearanceLabels;
-		std::array<RECT, 2> appearancePageBodies{};
+		// 测试探针：主栏文字（布局坐标）。每次主栏光栅都记入 pendingLabels，光栅成功才替换 appearanceLabels；
+		// 主栏本批不光栅时沿用上一次（像素未变）。captureBatch 为本批是否处于外观采集。
+		std::vector<std::pair<std::wstring, RECT>> appearanceLabels, pendingLabels;
+		bool captureBatch = false, hintPainted = false; // hintPainted：最近一次主栏光栅是否画出悬停提示
 		std::function<void()> wake;
 		Bar::BarRouteLogState hitSnapshotLog, readinessLog, mailboxLog;
 		bool rasterFailureLogged = false;
@@ -503,13 +505,13 @@ namespace Inkeys::Drawing::Draw3
 		probe.leftPagerSettled = state_->pages.NextDue(0, state_->time) == Clock::time_point::max();
 		probe.appearancePanels = frame.panelMask;
 		probe.appearanceUiScale = frame.uiScale;
-		probe.labelHitVersion = state_->frame.observeLabel ? state_->accepted : 0;
-		if (probe.labelHitVersion && frame.paintedHoverHint)
+		probe.labelHitVersion = state_->captureBatch ? state_->accepted : 0;
+		if (probe.labelHitVersion && state_->hintPainted)
 		{
 			++probe.hoverSnapshots;
 			if (frame.hoverButtonFading) ++probe.hoverFadeSnapshots;
 		}
-		if (probe.appearanceHintShown && (!frame.paintedHoverHint || probe.lastHintTarget != frame.hoverTarget))
+		if (probe.appearanceHintShown && (!state_->hintPainted || probe.lastHintTarget != frame.hoverTarget))
 			probe.hintLoss = !probe.labelHitVersion ? "other-unobserved" : !frame.hoverTarget ? "target-cleared" :
 				probe.lastHintTarget != frame.hoverTarget ? "target-changed" : "other";
 		probe.lastHintTarget = frame.hoverTarget;
@@ -519,9 +521,25 @@ namespace Inkeys::Drawing::Draw3
 			probe.appearanceHintShown = false;
 			return;
 		}
-		probe.appearanceLabels = state_->appearanceLabels;
-		probe.appearanceHintShown = state_->frame.paintedHoverHint;
-		probe.appearancePageBodies = state_->appearancePageBodies;
+		probe.appearanceLabels.clear();
+		for (auto [text, local] : state_->appearanceLabels)
+		{
+			OffsetRect(&local, frame.translation.x, frame.translation.y);
+			probe.appearanceLabels.emplace_back(std::move(text), local);
+		}
+		probe.appearanceHintShown = state_->hintPainted;
+		// 翻页块按本块计划决定是否光栅（无变化的批次不重画），文字与位置在受理后直接读场景，不依赖本批是否光栅。
+		probe.appearancePageBodies = {};
+		for (unsigned side = 0; side < 2; ++side)
+		{
+			if (side && !state_->acceptedRight) continue;
+			RECT body = state_->pages.VisitLabelsForTest(side, [&](const std::wstring& text, RECT screen) {
+				OffsetRect(&screen, -state_->clientOrigin.x, -state_->clientOrigin.y);
+				probe.appearanceLabels.emplace_back(text, screen);
+			});
+			OffsetRect(&body, -state_->clientOrigin.x, -state_->clientOrigin.y);
+			probe.appearancePageBodies[side] = body;
+		}
 	}
 
 	bool WhiteboardControlsHost::BeginBatch(Layers::PresentationLayer& layer, WhiteboardControlsTestProbe* probe)
@@ -537,14 +555,12 @@ namespace Inkeys::Drawing::Draw3
 		s.staged = true;
 		const RECT client{0,0,s.client.cx,s.client.cy};
 		s.frame = {};
-		if (probe && probe->captureAppearance.load())
+		s.captureBatch = probe && probe->captureAppearance.load();
+		if (probe)
 		{
-			s.appearanceLabels.clear();
-			s.appearancePageBodies = {};
-			s.frame.observeLabel = [&s](const std::wstring& text, RECT local) {
-				OffsetRect(&local, s.frame.translation.x, s.frame.translation.y);
-				s.appearanceLabels.emplace_back(text, local);
-			};
+			// 主栏块无变化的批次不光栅：文字在每次光栅时都记，不只在采集期间，否则只改翻页的终帧读不到主栏文字。
+			s.pendingLabels.clear();
+			s.frame.observeLabel = [&s](const std::wstring& text, RECT local) { s.pendingLabels.emplace_back(text, local); };
 		}
 		s.frame.dpiScale = s.dpi;
 		s.frame.cursorSerial = s.lightSerial;
@@ -567,7 +583,7 @@ namespace Inkeys::Drawing::Draw3
 			layer.advanceRequested = true;
 			return false;
 		}
-		if (probe && (s.frame.hoverTimerStarted || s.frame.hoverDeadlineReached))
+		if (s.captureBatch && (s.frame.hoverTimerStarted || s.frame.hoverDeadlineReached))
 		{
 			std::scoped_lock lock(probe->mutex);
 			probe->hoverTimerStarts += s.frame.hoverTimerStarted;
@@ -650,6 +666,11 @@ namespace Inkeys::Drawing::Draw3
 		{
 			// 主栏块按光栅确认：成功受理、失败拒收；S_FALSE（本批判定无需光栅）立即按空批次收尾，推进登记表与休眠。
 			// 没有打开的计划（就地重画、重复回调）时协调器不产生副作用。
+			if (hr != S_FALSE && SUCCEEDED(hr) && state_->frame.observeLabel)
+			{
+				state_->appearanceLabels = std::move(state_->pendingLabels);
+				state_->hintPainted = state_->frame.paintedHoverHint;
+			}
 			if (hr == S_FALSE) state_->owner->CompleteExternalFrame(S_OK, false, false);
 			else state_->owner->CompleteExternalFrame(hr, false);
 			state_->barCompleted = true;
@@ -659,15 +680,6 @@ namespace Inkeys::Drawing::Draw3
 			auto& s = *state_;
 			const unsigned side = static_cast<unsigned>(index - 1);
 			s.pages.DrawEnded(side, hr);
-			if (hr != S_FALSE && SUCCEEDED(hr) && s.frame.observeLabel)
-			{
-				RECT body = s.pages.VisitLabelsForTest(side, [&s](const std::wstring& text, RECT screen) {
-					OffsetRect(&screen, -s.clientOrigin.x, -s.clientOrigin.y);
-					s.appearanceLabels.emplace_back(text, screen);
-				});
-				OffsetRect(&body, -s.clientOrigin.x, -s.clientOrigin.y);
-				s.appearancePageBodies[side] = body;
-			}
 		}
 	}
 

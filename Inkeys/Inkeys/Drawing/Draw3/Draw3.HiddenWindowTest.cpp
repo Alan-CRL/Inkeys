@@ -4931,9 +4931,12 @@ namespace Inkeys::Drawing::Draw3
 			};
 			const auto stablePagerAfterResume = [&](const RECT& closed)
 			{
+				// 恢复首批即受理关闭位置的翻页范围，之后必须休眠（不休眠即超时失败）。表面帧管线（任务 12-06 C/D）下，
+				// 定格首批之后各块按自己的推进与末帧锁存续批：推进但像素未变的批次不光栅，末帧锁存另占一批，
+				// 因此不再要求“只有一批”。
 				return waitForState([&] { return readControls([&](const auto& c) {
 					return c.firstResumedBatch && c.firstResumedBatch == c.batchesAtResume + 1 &&
-						c.batches == c.firstResumedBatch && c.hits && !c.sliderState && c.firstResumedSleeping && c.sleeping &&
+						c.hits && !c.sliderState && c.sleeping &&
 						EqualRect(&closed, &c.firstResumedPager) && EqualRect(&closed, &c.leftPager);
 				}); });
 			};
@@ -5137,7 +5140,7 @@ namespace Inkeys::Drawing::Draw3
 					"More/Minimize withdraws committed controls and hits at T5b", failures) ||
 				!exercise(Workspace::Whiteboard, false, Fault::None) ||
 				!Check(stablePagerAfterResume(closedBeforeMinimize),
-					"restore accepts the closed pager bounds and sleeps after one controls batch", failures) ||
+					"restore accepts the closed pager bounds in the first batch and then sleeps", failures) ||
 				!Check(readControls([](const auto& c) { return !c.sliderState; }),
 					"restore publishes controls without the press cancelled by the transaction", failures)) return 1;
 			// 旧根已停产；新目标可能拒绝该物理 Up。两种处理均不应触发迟到的滑轨提交。
