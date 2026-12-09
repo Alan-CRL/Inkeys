@@ -666,7 +666,8 @@ RECT ResolveSharedLightBorderDamage(const SurfaceSharedLighting& before,const Su
 	RECT damage{};
 	for(const auto& border:borders)
 		for(const RECT& light:lights)
-			DirtyRegionTracker::UnionInPlace(damage,ResolveLightBorderDamage(border.outer,border.inner,light));
+			DirtyRegionTracker::UnionInPlace(damage,border.whole?IntersectDirtyRect(border.outer,light)
+				:ResolveLightBorderDamage(border.outer,border.inner,light));
 	return damage;
 }
 

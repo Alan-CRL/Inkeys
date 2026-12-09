@@ -2720,6 +2720,9 @@ private:
 	void CloseColorPicker(bool cancelCapture)
 	{
 		owner_.CloseColorPicker(cancelCapture);
+		// 渲染线程拥有渲染树：Cancel 只写离开请求，而帧首已对账、同帧 Advance 不再读请求；
+		// 这里当场对账，悬停退场与旧版 Cancel 一样在本帧开始（交互线程路径不经此处，不直接驱动视觉）。
+		owner_.colorPicker.ReconcileHover();
 	}
 	void RefreshBorderCursorVisibleRegions()
 	{

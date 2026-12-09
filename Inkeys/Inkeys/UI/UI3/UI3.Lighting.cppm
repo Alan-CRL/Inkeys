@@ -137,6 +137,8 @@ export struct SurfaceSharedLighting
 export struct LightingBorderBounds
 {
 	RECT outer{}, inner{};
+	// 整块受光：范围内也有受光图元（如选中按钮的点光描边），按 outer ∩ 光照影响圆计入，不只取边框带。
+	bool whole = false;
 };
 export struct LightingSubscriptionTarget
 {

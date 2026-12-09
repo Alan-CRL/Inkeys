@@ -1887,30 +1887,6 @@ namespace
 		changedWhiteboard.switching = true;
 		Check(!AreWhiteboardStatesEquivalent(whiteboard, changedWhiteboard),
 			"whiteboard transition changes still publish");
-
-		const auto stableDebugWindow =
-			ResolvePageControlDebugWindowDamagePolicy(false, false, true);
-		const auto disablingDebug =
-			ResolvePageControlDebugWindowDamagePolicy(false, true, false);
-		const auto enablingDebug =
-			ResolvePageControlDebugWindowDamagePolicy(false, true, true);
-		Check(!stableDebugWindow.includePreviousWindow
-			&& !stableDebugWindow.includeCurrentWindow,
-			"stable blue window frame never expands prcDirty to the full window");
-		Check(disablingDebug.includePreviousWindow
-			&& !disablingDebug.includeCurrentWindow
-			&& enablingDebug.includePreviousWindow
-			&& enablingDebug.includeCurrentWindow,
-			"debug toggle clears the old frame and draws the new frame only when enabled");
-		Check(!ShouldTreatPageControlDamageAsActiveDebugFrame(
-			false, true, false, false)
-			&& !ShouldTreatPageControlDamageAsActiveDebugFrame(
-				false, false, true, false)
-			&& ShouldTreatPageControlDamageAsActiveDebugFrame(
-				true, true, false, false)
-			&& !ShouldTreatPageControlDamageAsActiveDebugFrame(
-				true, true, false, true),
-			"business damage schedules a final debug frame only while debug is enabled");
 	}
 
 	void TestRuntimeCollisionFallback()

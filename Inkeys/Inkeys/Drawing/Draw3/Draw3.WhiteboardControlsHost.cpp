@@ -90,8 +90,7 @@ namespace Inkeys::Drawing::Draw3
 		std::optional<POINT> lightClient;
 		RECT committedBarBounds{};
 		std::uint64_t lightSerial = 0;
-		// 局部重画：翻页两块上一次光栅的损伤（红框沿用，主栏块的框由 Draw3 按实际重画范围画）；主栏外部帧是否已收尾。
-		std::array<RECT, 3> lastDamage{};
+		// 主栏外部帧是否已收尾（三块的调试框与末帧由各自管线与已提交块给出，宿主不再自记）。
 		bool barCompleted = true;
 		Inkeys::UI::UI3::PointLightContactGate lightGate;
 		bool lightOver = false;
@@ -595,43 +594,33 @@ namespace Inkeys::Drawing::Draw3
 				static_cast<float>(s.zoom), s.frame.sizeMode, s.time, s.clientOrigin, s.frame.settleAnimations);
 			if (!side || s.showRight) layer.tiles[side+1].bounds = bounds;
 		}
-		// 翻页两块仍按联合末帧判定（任务 12-06 D 迁入管线后改为各自锁存）；主栏块的末帧只取主栏管线结果（Q-D3 A）。
-		const bool final = s.frame.finalFrame && (s.frame.settleAnimations || (s.pages.NextDue(0,s.time) == Clock::time_point::max()
-			&& (!s.showRight || s.pages.NextDue(1,s.time) == Clock::time_point::max())));
-		// 主栏块已提交的框：本批无光栅时沿用，避免调试开启时只为换框多光栅一次。
-		RECT committedBarFrame{};
+		// 三块的末帧各自取自己管线的锁存（Q-D3 A）：主栏块取主栏管线结果，翻页块由本块计划给出。
+		// 块已提交的框：本批无光栅时沿用，避免调试开启时只为换框多光栅一次。
+		std::array<RECT, 3> committedFrames{};
 		if (s.target)
-			if (const auto& committed = s.target->upperLayers.Committed(Layers::LayerKind::Controls).tiles; !committed.empty())
-				committedBarFrame = committed.front().debug.damage;
+		{
+			const auto& committed = s.target->upperLayers.Committed(Layers::LayerKind::Controls).tiles;
+			for (size_t index = 0; index < committed.size() && index < committedFrames.size(); ++index)
+				committedFrames[index] = committed[index].debug.damage;
+		}
 		for (size_t index = 0; index < layer.tiles.size(); ++index)
 		{
 			auto& tile = layer.tiles[index];
 			tile.visible = true;
 			// 翻页内容随加载与按压动画变化：不够才扩，休眠贴合。
 			tile.capacityPolicy = Layers::CapacityPolicy::Dynamic;
-			// 三块各自判断：主栏取宿主解析的损伤；翻页取自身登记，动画中没有登记的变化与整批定格时整块。
+			// 三块各自判断：主栏取宿主解析的损伤；翻页取本块管线计划（定格帧整块，其余由管线分类，不再自写整块规则）。
 			Inkeys::UI::UI3::SurfaceDamage damage = s.frame.damage;
+			bool final = s.frame.finalFrame;
 			if (index)
-			{
-				const unsigned side = static_cast<unsigned>(index - 1);
-				damage = {s.pages.PendingDamage(side), false};
-				damage.full = s.frame.settleAnimations || (IsRectEmpty(&damage.local)
-					&& s.pages.NextDue(side, s.time, s.frame.settleAnimations) <= s.time);
-			}
+				damage = s.pages.Plan(static_cast<unsigned>(index - 1), s.frame.settleAnimations, s.debug, &final);
 			const RECT extent{0,0,tile.bounds.right-tile.bounds.left,tile.bounds.bottom-tile.bounds.top};
 			tile.partial = !damage.full;
 			tile.damage = tile.partial ? Inkeys::UI::UI3::IntersectDirtyRect(damage.local, extent) : extent;
 			tile.redraw = !tile.partial || !IsRectEmpty(&tile.damage);
-			if (!index)
-			{
-				// 主栏块：框由 Draw3 按实际重画范围画，这里只报告本批损伤；末帧取主栏管线结果。
-				tile.debug = {tile.redraw ? tile.damage : Inkeys::UI::UI3::IntersectDirtyRect(committedBarFrame, extent),
-					s.frame.finalFrame, s.debug};
-				continue;
-			}
-			// 翻页块：红框标本批实际损伤；没有新损伤的块沿用上一次的框，末帧把它重涂为绿框。
-			if (tile.redraw) s.lastDamage[index] = tile.damage;
-			tile.debug = {Inkeys::UI::UI3::IntersectDirtyRect(s.lastDamage[index], extent),final,s.debug};
+			// 框由 Draw3 按实际重画范围画，这里只报告本批损伤；没有新损伤的块沿用已提交的框，末帧把它重涂为绿框。
+			tile.debug = {tile.redraw ? tile.damage : Inkeys::UI::UI3::IntersectDirtyRect(committedFrames[index], extent),
+				final, s.debug};
 		}
 		// 主栏块按桌面主栏视口规则：动画中按预测包络只扩，末帧收回到内容。包络只取尺寸，原点随 bounds 平移。
 		auto& bar = layer.tiles[0];

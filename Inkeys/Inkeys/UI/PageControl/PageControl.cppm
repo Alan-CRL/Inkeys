@@ -24,6 +24,7 @@ export module Inkeys.UI.PageControl;
 import Inkeys.UI.RenderPipeline;
 import Inkeys.UI.Whiteboard;
 import Inkeys.UI.Bar.Metrics;
+import Inkeys.UI.UI3.DirtyRegion;
 
 using namespace Inkeys::UI::UI3;
 
@@ -1029,8 +1030,10 @@ export namespace Inkeys::UI::PageControl
 		void DismissMenu();
 		void ReleaseDeviceResources();
 		[[nodiscard]] Time NextDue(unsigned side, Time now, bool settleAnimations = false) const;
-		// 相对已受理画面的待重画范围（表面局部，与 Prepare 返回的块左上角对齐）。
-		[[nodiscard]] RECT PendingDamage(unsigned side) const;
+		// 本批计划（表面帧管线，ui3-layers.md §7.1）：分类 → 开帧 → 业务与刷新解析，返回块局部损伤与修订号；
+		// 不出帧时返回空损伤（非整块）、不开计划。finalFrame 为本块自己的末帧（Q-D3 A，各块独立锁存）。
+		// 像素在 DrawEnded 光栅成功时受理；Accept 只提交命中与面板。
+		[[nodiscard]] Inkeys::UI::UI3::SurfaceDamage Plan(unsigned side, bool settleAnimations, bool debug, bool* finalFrame = nullptr);
 		[[nodiscard]] std::uint64_t Revision() const;
 		[[nodiscard]] const WhiteboardState& State() const;
 		void Invoke(unsigned side, std::uint32_t button, const WhiteboardCallbacks&);
@@ -1128,29 +1131,6 @@ export namespace Inkeys::UI::PageControl
 			|| previousBounds.right != candidateBounds.right
 			|| previousBounds.bottom != candidateBounds.bottom
 			|| previousScale != candidateScale;
-	}
-
-	struct PageControlDebugWindowDamagePolicy
-	{
-		bool includePreviousWindow = false;
-		bool includeCurrentWindow = false;
-	};
-
-	[[nodiscard]] constexpr PageControlDebugWindowDamagePolicy
-		ResolvePageControlDebugWindowDamagePolicy(
-			bool forceFullReplacement, bool overlayRefreshPending,
-			bool debugEnabled) noexcept
-	{
-		const bool replaceOverlay = forceFullReplacement || overlayRefreshPending;
-		return { replaceOverlay, debugEnabled && replaceOverlay };
-	}
-
-	[[nodiscard]] constexpr bool ShouldTreatPageControlDamageAsActiveDebugFrame(
-		bool debugEnabled, bool businessDamagePending,
-		bool forceFullReplacement, bool finalFramePending) noexcept
-	{
-		return debugEnabled && (businessDamagePending || forceFullReplacement)
-			&& !finalFramePending;
 	}
 
 

@@ -27,6 +27,7 @@
 
 #include <cstdint>
 #include <cstddef>
+#include <span>
 
 module Inkeys.UI.UI3;
 import :Renderer;
@@ -43,6 +44,7 @@ import Inkeys.Conv.Color;
 import Inkeys.UI.UI3.Material;
 import Inkeys.UI.UI3.PresentationProbe;
 import Inkeys.UI.UI3.Superellipse;
+import Inkeys.UI.UI3.DirtyRegion;
 
 using namespace std;
 using Microsoft::WRL::ComPtr;
@@ -449,6 +451,52 @@ bool AdvanceSurfaceLighting(LightingStateMachine& machine, UIRendering& renderer
 	// 同一帧先推进，再交给绘制器；共享发布仍由表面紧随其后完成。
 	renderer.SetFrameLightingSnapshot(machine.SnapshotFrameLighting(), input.edgeLightingEnabled);
 	return changed;
+}
+
+SubscribedLightingChange AdvanceSubscribedSurfaceLighting(SubscribedSurfaceLighting& state,
+	UIRendering& renderer, LightingDomain domain, const RECT& mapping,
+	std::span<const RECT> litBounds, bool edgeLightingAllowed)
+{
+	SubscribedLightingChange result;
+	const auto snapshot = ReadSharedLighting(domain);
+	const bool mappingChanged = !EqualRect(&state.appliedMapping, &mapping);
+	if (state.appliedRevision == snapshot.revision && !mappingChanged) return result;
+	const auto& light = snapshot.lighting;
+	renderer.SetFrameLightingSnapshot(ResolveSurfaceFrameLightingSnapshot(light, mapping, 0), edgeLightingAllowed);
+	// 影响圆取绘制器的同一份换算（与绘制同精度、同外扩）；不可见或关闭的光源没有影响范围。
+	const RECT primaryInfluence = light.edgeLightingEnabled && light.primaryVisible
+		? renderer.GetFramePrimaryLightDamageBounds() : RECT{};
+	const RECT cursorInfluence = light.edgeLightingEnabled && light.cursorVisible && light.cursorIntensity > 0.0001
+		? renderer.GetFrameCursorLightDamageBounds() : RECT{};
+	result.refreshed = true;
+	result.full = mappingChanged || light.edgeLightingEnabled != state.applied.edgeLightingEnabled;
+	if (!result.full)
+	{
+		// 只计入变化的光源：旧圆 ∪ 新圆，与当前受光范围逐个相交（面板内的受光图元也在范围内，不只取边框带）。
+		const auto lit = [&](const RECT& circle) {
+			if (DirtyRegionTracker::IsEmpty(circle)) return;
+			for (const RECT& bounds : litBounds)
+				DirtyRegionTracker::UnionInPlace(result.damage, IntersectDirtyRect(bounds, circle));
+		};
+		if (SharedPrimaryLightChanged(state.applied, light))
+		{
+			lit(state.previousPrimaryInfluence);
+			lit(primaryInfluence);
+		}
+		if (SharedCursorLightChanged(state.applied, light))
+		{
+			lit(state.previousCursorInfluence);
+			lit(cursorInfluence);
+		}
+		result.damage = IntersectDirtyRect(result.damage,
+			RECT{ 0, 0, mapping.right - mapping.left, mapping.bottom - mapping.top });
+	}
+	state.previousPrimaryInfluence = primaryInfluence;
+	state.previousCursorInfluence = cursorInfluence;
+	state.applied = light;
+	state.appliedRevision = snapshot.revision;
+	state.appliedMapping = mapping;
+	return result;
 }
 
 UiFrameLightingSnapshot UIRendering::SnapshotFrameLighting() const noexcept

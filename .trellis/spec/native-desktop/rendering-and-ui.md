@@ -458,7 +458,11 @@ constexpr bool IsPptDirectionActionRepeatable(
 - PPT 碰撞只包含 bottom/middle pair 与屏幕越界。手动拖动不推动另一 pair；自动纠偏 bottom 优先、middle 最近位置/极端运行时缩放回退，且不写保存配置。Bar HWND、MainButton、主栏移动和 Whiteboard 均不参与求解或唤醒。
 - 同一 PPT publication/direct-move/display/device 代的四个 PageControl surface 必须消费同一保守呈现预算：已启用 surface 的最大真实 Scene outset 与最小 bitmap limit。各自旧 Scene scale/context/backing 不能让同一 pair 得出不同最终倍率；旧 backing 超出当前设备上限应缩到上限，若目标完整包络仍超限则拒绝该帧并保留重试，不能静默裁掉左/右控件。合法 Side 屏外入场起点只在动画结束后检查最终主体是否入屏；自动适配不写用户位置/倍率偏好。
 - `ConfigureSurface` 的 Scene 配置、内容更新和 bounds 均成功后才推进 observed revision；ULW/资源/GetDC/ReleaseDC/EndDraw 失败在原调用点保存 HRESULT/`GetLastError`，同阶段重复失败限频并有界退避，恢复无需新的鼠标输入。PPT Window Service 的 Show/Hide/SetBounds 成功必须读回真实可见性/RECT；任一必需 surface 未完成呈现与窗口提交，PageControl UI-ready mask 不能提前确认半对。`INKEYS_PAGECONTROL_PRESENT_TRACE=1` 仅在排障时开启同代四窗阶段与 HWND 日志，默认关闭。
-- PageControl 继续拥有 stable backing、logical/presentation 映射、direct-move revision、ULW/Window 提交与调试覆盖层事务。共享 Bar 运行时返回 animation/damage，不直接调用 Window Service；隐藏生命周期不得被光源动画无限延长。渲染回调不得跨 Window owner 同步等待；窗口策略通过固定 candidate/receipt 交接，owner WndProc 也不得等待呈现锁。每次拖动采样必须先按原始 drag 起点计算并发布 latest-wins 绝对候选；发布本身不得请求 pair。直移目标必须分别解析上一 feasible layout 与当前 candidate layout，确认尺寸、scale、mode 仅发生平移，再由 candidate logical bounds 加减当前不变的 presentation outset 得到绝对 HWND 目标；不得依赖上一候选已成功提交，也不得为取得目标调用 `ApplySceneBounds`。
+- PageControl 继续拥有 stable backing、logical/presentation 映射、direct-move revision、ULW/Window 提交与调试框描边（框的范围与时机由帧管线给出）。共享 Bar 运行时返回 animation/damage，不直接调用 Window Service；隐藏生命周期不得被光源动画无限延长。渲染回调不得跨 Window owner 同步等待；窗口策略通过固定 candidate/receipt 交接，owner WndProc 也不得等待呈现锁。每次拖动采样必须先按原始 drag 起点计算并发布 latest-wins 绝对候选；发布本身不得请求 pair。直移目标必须分别解析上一 feasible layout 与当前 candidate layout，确认尺寸、scale、mode 仅发生平移，再由 candidate logical bounds 加减当前不变的 presentation outset 得到绝对 HWND 目标；不得依赖上一候选已成功提交，也不得为取得目标调用 `ApplySceneBounds`。
+- 帧管线（任务 12-06 D，`ui3-layers.md` §7.1）：PPT 翻页窗口与白板翻页块共用 `BarPageSurface` 场景内置的 UI3 表面帧管线（跟踪器、需求决策与管线在场景 `Impl` 内，每帧经 `Frame()`／`PresentDecision()` 重新取，不缓存）。PageControl 不写出帧需求分类、不直接调用 `ResolveFrameDamage`／`ForceFullDamage`、不保存调试框状态；场景不再有自己的损伤账本（`PendingDamage`／`ConsumeDamage` 已删除）。PPT 窗口每帧经 `PresentPageFrame`（生产 `RenderSurface` 与离屏回调共用，回调只替换提交端）：开帧前推进与 `Render` 用同一 `frameTime`，开帧期间只允许 `RequireFull`；整窗替换（尺寸、底图、设备代次、`forceFullPresentation`）在这里统一判定；场景声明保活像素（ULW）。翻页特有推进（闲置淡化、加载转圈、中键吸附）只作为推进事实输入，不写分类。
+  - 像素受理（Q-D1）：GetDC → ULW → ReleaseDC → EndDraw 四步成功即 `CompleteAttempt(成功)` + `Accept(修订)`；窗口回执只确认命中、面板、窗口修订／句柄／代次、拖动与页 ACK。回执身份失效、候选不再当前、回执拒收或候选提交失败时整窗重画（`forceFullPresentation` + `RequireFull`）。
+  - 失败退避分工（Q-D2）：提交阶段（资源、上下文、GetDC、ULW、ReleaseDC、EndDraw）走 UI3 帧计数退避（最长 60 帧；退避期内的帧报 deferred，不计失败、不写时间退避）；布局阶段（配置、backing／scene／target 上限）与 `window-receipt`、`invalid-presentation` 保留宿主时间退避（0、0、100、200、400 ms）。
+  - 白板翻页块按光栅确认（`WhiteboardPages::Plan`／`DrawEnded`），层表受理只提交命中与面板，末帧各块独立，见 [whiteboard.md](whiteboard.md) 白板控件层 §3.1。
 - 输入只发布 latest-wins 二成员窗口候选；Window owner 取得 pair 呈现租约并复核像素版本后，依次对两个 HWND 调用 `SetWindowPos`；第一窗失败直接保留 pending，第二窗失败必须把第一窗回滚到 original，并记录 first/second/rollback 阶段及 Win32 error。只有完整 mask=3 的当前原生回执确认两窗成功后，UI 才对两个 `SurfaceState.bounds` 调用 `SetBoundsDirect`、提交 mailbox/direct-move revision，并发布两个 cursor-light 接收边界；mailbox/layout/bounds payload 必须先完整写入，再以 release store 发布单调且由 `dragCommitMutex` 串行的 revision。普通完整直移热路径不得调用 `ApplySceneBounds` 或制造 Scene damage；必要的回执消费续帧不能变成重复 D2D 绘制。吸附动画的中间直移只推进 direct-move 过期帧屏障，不确认最终 pair，并显式请求 pair 续帧。普通拖动仅在锁/租约争用、非纯平移、失效像素版本或窗口移动失败时走 pair render fallback。较新的候选可以覆盖旧候选，但 fallback 必须保留最新候选，不能依赖另一条可能被合并的 `WM_MOUSEMOVE`。渲染帧以 acquire 读取 revision，取得 `renderTransactionMutex` 后、`ConfigureSurface/PresentScene` 前必须复核，窗口提交后继续第二次复核；任一过期帧均返回 `Retry`，不得先以旧 ULW 拉回 HWND。松手在合法终点采样后只 `RequestAll` 一次让 Scene/layout 吸收最终位置，并且不得在最新候选成功提交或明确回滚前清除 pending 所有权。正在拖动及 released pending 的同 pair 非吸附纯位置 fallback 必须直接落定，包含同组未设 `dragging` 的另一面；目标相同也必须结束旧位置缓动。只有明确的中轴吸附 Y 修正允许有界短动画，不能恢复普通拖动的旧位置缓动。render 只有实际 logical/presentation 像素几何与本帧拟合目标一致才推进该面 commit，不能以动画中间帧凑满两面 mask；正常显隐、倍率和工作区形变仍沿用原动画。采集 pair ownership 与快照时保持 `dragCommitMutex -> snapshotMutex`，禁止新增反向锁序。
 - 中间竖向 pair 的主体中心吸附屏幕水平中线；`middlePairHeight=0` 即居中，不另加边距/阴影补偿。复用 `BarBottomDockThresholdDip` 的20屏幕DIP，同时要求 `abs(middlePairHeight)` 与 `middlePairWidth` 均不超过阈值，含等号；后者已是主体距对应屏幕侧边扣除既有缩放间隙后的额外距离，不读取阴影/outset，也不强制 X 归零。阈值仅乘同一布局屏幕的归一化DPI，不乘控件倍率。先裁剪原候选，再尝试中心候选；中心碰撞保留可行原候选，否则上一 feasible。仅吸附 Y 修正复用现有 UI3 PageControl 曲线/RenderPipeline 做140ms过渡，两面共享起点时刻和单调采样进度，owner采样已推进后不得被较早的RenderPipeline批次frameTime回退；X及时跟随；重复 Move、页码发布和 Up 不重启，同目标完成后不重播，released pending等两面真实几何到位才提交。过渡不新增 inputLocked，离开任一阈值、真正Cancel、新gesture/session/epoch及模式/显示布局失效可打断；Up后无活动pointer的capture取消不能清掉刚释放的pending吸附。只在用户拖动/合法Up采样吸附，普通页码发布不得重写已存偏移。
 - 当前 COM→Draw3→页码提交→输入开放、session/target revision、采样/唤醒、位置持久化及有效缩放合同见 [native-session-ui3.md](../ppt-interop/native-session-ui3.md)。Ppt 生命周期不得再由 presentationVisible 派生；2026-12-03 起 PPT 放映中允许最小化白板，白板最小化按钮不再因放映而禁用，保持正常像素与 hover/press/click；仍不能把白板期间隐藏分页当作放映结束，活动会话变化须请求分页刷新；成功呈现前不发布 ready，成功页码提交前不开放新页输入。
@@ -751,7 +755,7 @@ void SetDebugOptions(bool enable, bool showFrameRate);
 - 只有 `GetDC → UpdateLayeredWindowIndirect → ReleaseDC → EndDraw` 全部成功才可推进业务 damage、viewport controller、mapping tuple、交互命中边界和调试覆盖快照；失败时保留请求并强制下一帧全脏。ULW 已成功但后续阶段失败时，真实 HWND 已经改变，但任何内部呈现快照仍不推进，下帧继续按旧成功 tuple 判定整窗替换并重新对齐。输入消息已在窗口线程入队时固化为 layout 坐标，不依赖异步 viewport 快照发布。`directWindowDragMutex` 必须覆盖 ULW、EndDraw 到成功窗口边界、direct translation 与底栏快照发布；交互侧不能在 resize 已发生但缓存仍旧时使用旧边界 `SetWindowPos`。ULW 成功而后续阶段失败时，旧成功快照保留，但其窗口位置不可用于直移，直至完整恢复呈现成功。
 - `Experimental.Inkeys3.UI3.Debug.Enable` 同时控制脏区框和 HWND 框；活动帧 damage 用红框，idle 前最后一帧将上一帧红框原位改为绿框，本次候选 HWND 包络用蓝框；蓝框属于位图内容，不能代替真实 `GetWindowRect` 证据。`Debug.ShowFrameRate` 只在前者开启时控制主栏帧率文字与刷新指示点（居中于主栏，见 `configuration-i18n-and-assets.md`「UI3 脏区调试与帧率显示配置合同」）；文字不得显示“休眠”，也不得单独形成持续呈现需求或维持 60 FPS。
 - FPS 文字与指示点只随真实 UI、光影、一次性刷新和失败重试帧进入 damage（每个成功呈现的帧都重绘，包络并入调试 damage 与红框）。真实活动结束后由 `DebugFrameSleepLatch` 请求唯一最终帧，用于收缩 viewport、把旧红框重绘为绿框，并把帧率文字与指示点改为绿色；完整呈现事务成功后关闭锁存，失败或租约跳帧继续保留，直至下一次真实活动重新武装。两项帧率均为逐帧实时值（`InstantFrameRate`，不再按 1 秒桶平均）：实际值 = 1 / 相邻两次成功呈现的帧尾间隔，idle 后恢复真实活动时丢弃上一帧时刻（首帧显示 `--`），禁止把 idle 等待算作一帧间隔；无限制值 = 1 / 该帧进入 60 FPS pacing 等待前的工作时长。指示点按成功呈现序号轮转隐藏一个，重试帧不推进，用于判断界面是否仍在刷新。
-- 红/绿框在**本帧最终业务刷新范围**确定后生成：整窗替换、1px 保活、空 damage 整窗兜底、alpha-only 整窗都先定下 `framePresent`，红框标记它（∪ 帧率文字）——每次 ULW 都有红框或绿框，且框反映本帧真正重画的范围，而不是兜底之前的业务脏区。框按 candidate viewport/窗口裁剪并保证最小可见边长 8px（保活像素、细条也可见），实际画出的 `frame.bounds` 并入本帧提交区并记为“上一帧框”，下一帧并入提交区擦除。调试关闭时提交区与业务 damage 行为不变。蓝框跟随 candidate viewport。绿框使用上次成功呈现的框边界（最终空闲帧无新范围时不保活、不整窗兜底，只重涂旧框），不重新扩大 damage。翻页宿主在调试开启且最终绿框尚未成功提交前不得走“无 damage 早退”，否则最后一帧红框会留在屏幕上。脏区调试开关在设置页运行时切换必须同时通知主栏（`Bar::SetDebugOptions`）与翻页控件（`Ppt::SetDebugEnabled`），与启动路径一致。开关切换（含开启）时两宿主都登记一次整窗覆盖层刷新并重新武装最终帧锁存：静止时这次刷新帧就是绿色最终帧，快速关开不会停在红框；整窗替换与刷新帧的框标记整窗。翻页回执按覆盖层修订号（每次切换递增）消费刷新标记与锁存，在途旧帧回执只记账实际上屏边界，不能吞掉切换后的刷新；直移确认快路在刷新未完成或绿帧未提交时不得直接休眠。调试模式下主栏还有两条只诊断、不改行为的边沿日志：`[ViewportOversize]`（窗口任一边越出可见内容 ∪ 吸附提示包络 240 DIP 以上）与 `[FullWindowPresent]`（成功提交的帧从局部转为整窗时，记整窗原因位、未分类来源位、各阶段范围、已标记键与登记表变化项；边沿只随成功提交推进）。已知限制：窗口任一边 ≤5px 时框不可见；固定手势表面越屏时保活框可能落在屏外。蓝框的旧新边界只在 viewport 或调试开关变化时进入 damage，稳定帧不得因蓝框而每帧全窗刷新。关闭任一覆盖层时，用成功呈现的旧快照清除遗留像素。
+- 红/绿框在**本帧最终业务刷新范围**确定后生成：整窗替换、1px 保活、空 damage 整窗兜底、alpha-only 整窗都先定下 `framePresent`，红框标记它（∪ 帧率文字）——每次 ULW 都有红框或绿框，且框反映本帧真正重画的范围，而不是兜底之前的业务脏区。框按 candidate viewport/窗口裁剪并保证最小可见边长 8px（保活像素、细条也可见），实际画出的 `frame.bounds` 并入本帧提交区并记为“上一帧框”，下一帧并入提交区擦除。调试关闭时提交区与业务 damage 行为不变。蓝框跟随 candidate viewport。绿框使用上次成功呈现的框边界（最终空闲帧无新范围时不保活、不整窗兜底，只重涂旧框），不重新扩大 damage。翻页宿主在调试开启且最终绿框尚未成功提交前不得走“无 damage 早退”，否则最后一帧红框会留在屏幕上。脏区调试开关在设置页运行时切换必须同时通知主栏（`Bar::SetDebugOptions`）与翻页控件（`Ppt::SetDebugEnabled`），与启动路径一致。开关切换（含开启）时两宿主都登记一次整窗覆盖层刷新并重新武装最终帧锁存：静止时这次刷新帧就是绿色最终帧，快速关开不会停在红框；整窗替换与刷新帧的框标记整窗。翻页窗口的刷新标记、末帧锁存与上一帧框由场景内的 UI3 表面帧管线在 ULW 四步成功受理时一并确认（只有切换后才开的计划能清刷新标记；窗口回执不参与，任务 12-06 D Q-D1），在途旧计划的受理过期作废，不能吞掉切换后的刷新；直移确认快路在刷新未完成或绿帧未提交时不得直接休眠。调试模式下主栏还有两条只诊断、不改行为的边沿日志：`[ViewportOversize]`（窗口任一边越出可见内容 ∪ 吸附提示包络 240 DIP 以上）与 `[FullWindowPresent]`（成功提交的帧从局部转为整窗时，记整窗原因位、未分类来源位、各阶段范围、已标记键与登记表变化项；边沿只随成功提交推进）。已知限制：窗口任一边 ≤5px 时框不可见；固定手势表面越屏时保活框可能落在屏外。蓝框的旧新边界只在 viewport 或调试开关变化时进入 damage，稳定帧不得因蓝框而每帧全窗刷新。关闭任一覆盖层时，用成功呈现的旧快照清除遗留像素。
 - 使用显式 D2D pivot/scale 变换绘制的内容，damage 必须用同一变换解析实际呈现边界；仅在绘制阶段调用 `Inherit` 的子视觉必须在 dirty 采集前同步同一继承关系。功能组不能只依赖根面板兜底：凡是动画中可能越过根边界的子视觉，都要在 `ResolveDamage()` 前按实际绘制层级同步；Main/More 注册按钮固定为 `button ← MainBar`、`icon/name ← button`。登记表采样不得读取绘制阶段才更新的继承位置：沿继承链纯计算（绘制属性、Logo、背景提示），或在准备时以绘制同算法先写入（主栏/More/翻页按钮 `PrepareButtonVisualInheritance`、绘制属性反馈底板几何、翻页拖柄矩形），绘制时以相同输入重写同值。禁止直接读取未参与本帧绘制的默认或上一帧 `inhX/inhY`；绘制后的 `state.current` 更新也不能补救已经用于 Clear/D2D/ULW 的本帧 dirty。
 
 #### 4. Validation & Error Matrix
@@ -915,7 +919,7 @@ VisualSampler ColorPicker::MakeVisualSampler(VisualSamplerContext) const;
 - 采样只读、可重复：不得写对象；绘制阶段才写入的派生值须在准备时以同一公式先写入，或在采样器内纯计算。测试打开时 `VerifyPurity()` 必须为 0。
 - 主栏：登记表在 `AdvanceAnimationsAndDeriveLayout` 全部推进之后、`PrepareLightingAndDemand` 之前准备；有 damage 时登记 `PanelMembers` 并构成呈现需求；`BeginFrame` 之后 `IncludeDamage`；成功呈现后 `Commit(attempt.serial)`；`TranslateCommitted` 与 tracker 重基准同步。失败恢复（`RetainForRetry(true)`、整窗替换、容量/设备变化）不由登记表负责，摘要相等不能取消这些重画。
 - 主栏字号修正（V10 实机：按下按钮瞬间整窗）：按钮按压会以按压目标缩放作为字号修正目标（`ButtonDrawTransform` 的 `FontTargetScope`），标签的 `UiFontCorrectionClass` 随按压播放。宿主只在 `UIRendering::UncoveredFontAnimationsActive()` 为真时整幅兜底（未分类 + `RequireVisualRetry`）；只有已登记修正在进行时只 `AddDemand({true,false,false})`，脏区由登记表比较修正值得出。「已登记」的合同：主栏在 `state.visualPanels.Prepare()` 外包 `UiFontCorrectionClass::RegistryFrameScope(state.spec.FontFrameSerial())`，`WriteVisualState(word)` 在作用域内记下本字号帧序号；`RegistryCovered(frame)` 要求本字号帧被登记**且**本字号帧确实推进了修正值——零步长帧、同序号重入时修正未动，仍按未登记整幅，避免外层按钮裁剪后修正停在中途。作用域外的采样（纯度检查、翻页准备、测试）写 0，不登记；`Reset()` 清除。`FontAnimationsActive()` 语义不变（任一修正进行中），翻页仍按它整幅。Wrong：字号修正进行中一律整幅（按压期间每帧整窗）。Wrong：采样即永久置位、绘制时消费（过期记号会让别处或未登记的修正逃过兜底）。测试：属性脏区测试的开动画自然帧步骤 `n.anim.*`（主栏按钮、几何面板指针 Down/Up）必须零未分类帧且收敛后逐字节对照，否则返回 9；离屏关闭动画的步骤测不到这条路径。
-- 翻页：每个 `BarPageSurface` 一个登记表，坐标为该场景 presentation 客户区像素。准备放在 `Advance` 末尾与同时间戳短路路径、`ConfigurePagination`、`SetBounds` 之后；`Render()` 内的推进不再准备（裁剪已按此前的准备确定）。登记表 damage（相对已确认快照）每次都裁到客户区并入场景 `damage`；`changedSincePrevious` 为真或并入使 damage 扩大时递增 `damageRevision`——已确认 A、候选 B 待回执时回到 A，旧候选也必须失效，B 的回执之后补画范围仍会出现。`CapturePresentationCandidate` 记录本次准备序号，`CommitPresentationCandidate(serial, inputEnabled, pixelsSubmitted)` 只在 `pixelsSubmitted` 时提交被捕获的那次（隐藏或无像素候选只确认窗口与输入），`CommitPresented` 提交最近一次。字号修正系数在绘制时才推进（被裁剪拒绘的按钮不推进），修正动画进行中仍整幅，待字号解析前移到裁剪之前再交给登记表。布局、缩放、原点、字号策略、常驻透明度、背景模式、设备与生命周期、presentation 变化仍走整幅；主光整幅、鼠标光边带不变。
+- 翻页：每个 `BarPageSurface` 一个登记表，坐标为该场景 presentation 客户区像素。准备放在 `Advance` 末尾与同时间戳短路路径、`ConfigurePagination`、`SetBounds` 之后；`Render()` 内的推进不再准备（裁剪已按此前的准备确定）。登记表 damage（相对已确认快照）由场景内表面帧管线在开帧时并入（准备时有损伤先 `MarkChanged(翻页成员键)`，否则分类会把有登记的动画帧判为未分类整块），受理时只确认开帧时记下的那份候选（PPT 在 ULW 四步成功时、白板翻页块在光栅成功时）；`changedSincePrevious` 为真时递增 `damageRevision`，等待窗口回执的旧候选因此不再当前。`CapturePresentationCandidate`／`CommitPresentationCandidate(serial, inputEnabled)` 与 `CommitPresented` 只提交命中与面板，不推进登记表快照。字号修正系数在绘制时才推进（被裁剪拒绘的按钮不推进），修正动画进行中仍整幅（`ObserveFont` 按未登记处理），待字号解析前移到裁剪之前再交给登记表。布局、缩放、原点、字号策略、常驻透明度、背景模式、设备与生命周期、presentation 变化仍走整幅；订阅光照按 UI3 订阅者光照阶段（可见面板 ∩ 光照影响圆，旧 ∪ 新）。
 - 候选：未确认候选最多 4 个；与最近一个未确认候选完全相同的准备复用其序号、不占新槽；被淘汰候选的包络累计保留。被淘汰的候选之后才确认时作废已提交快照，并把已提交、未确认与被淘汰候选的包络全部转为墓碑（屏幕可能停在其中任一状态），下一次准备按「全部旧包络 ∪ 当前可见包络」重画，移走或消失的对象也能擦除。
 - 光影脏区算法与输入不变；登记表只负责业务 damage。窗口尺寸/容量继续使用原范围与预测策略，不以登记表 damage 代替。
 
@@ -930,7 +934,7 @@ VisualSampler ColorPicker::MakeVisualSampler(VisualSamplerContext) const;
 | 呈现失败 | 不 Commit；下一次准备继续与旧已提交快照比较 |
 | 旧回执、重复回执 | 拒绝；不推进快照 |
 | 候选被淘汰后才确认 | 作废已提交快照，全部旧包络转墓碑，下一次准备擦除旧包络并重画全部可见对象 |
-| 已确认 A、候选 B 待回执时回到 A | 旧候选失效（`damageRevision` 递增）；B 的回执后补画范围仍在 |
+| 已确认 A、候选 B 待回执时回到 A | 旧候选失效（`damageRevision` 递增）；像素按管线受理的候选比较，回到 A 的范围照常重画 |
 | 隐藏或无像素候选的回执 | 只确认窗口与输入，不推进登记表快照 |
 | 绘制阶段写入已采样字段 | 纯度检查报告对应对象名（测试硬失败） |
 | 等待回执期间同一包络内又有变化 | `changedSincePrevious` 为真，翻页递增修订号并重画 |
@@ -971,9 +975,9 @@ ChangeValue(state.drawAttributeThicknessSliderNormalized, false, registryDirtyKe
 // Wrong：翻页回执确认时重新采样或提交最新准备，捕获后的变化被当作已呈现。
 surface.CommitPresentationCandidate(serial); visuals.Commit(visuals.Prepare().serial);
 
-// Correct：捕获时记录本次准备序号，回执只提交被捕获（实际绘制）的那一次。
-capturedVisualSerial = preparedVisualSerial;   // CapturePresentationCandidate
-visuals.Commit(capturedVisualSerial);          // CommitPresentationCandidate
+// Correct：开帧时记下本次准备的候选，提交成功（PPT 四步、白板块光栅）时由表面帧管线只确认这一份；回执只提交命中。
+pipeline.BeginDamage(surface, &visuals, &preparedAttempt, false, false); // BeginFramePlan
+decision.CompleteAttempt(succeeded); pipeline.Accept(plan.revision, overlay); // 内部 visuals.Commit(开帧时的序号)
 ~~~
 
 ### UI3 共享鼠标光照通知贡献合同
@@ -2979,7 +2983,7 @@ fontSize = currentSize * coefficient;
 - UI 发布/读取仅尝试固定槽短锁，owner 不持 mailbox 锁执行 HWND 调用。按 role/pair latest-wins 合并；slot 与所有参与 role 的 revision 同时匹配才可确认，取消/重建/重启不复用旧版本。
 - ULW 已同时提交像素与位置时，候选使用 `applyBounds=false, verifyBounds=true`。owner 核验实际矩形，不重复移动；失败补偿只恢复实际写入的字段，禁止 visibility-only 失败把旧 bounds 写回新的 ULW 像素。
 - 普通相同 bounds/Show/Hide 幂等；普通 Show 不隐式整组 Refresh 或 promote。明确 Pointer Down、workspace/topology/band/owner 改变及真实恢复才进入相应层级策略。
-- 只有完整 GetDC/ULW/ReleaseDC/EndDraw 和当前精确 native 回执都成功，才提交捕获的命中、damage、几何及页码 UI-ready。回执不得提交后来计算的命中；捕获后新 damage 保留。
+- 像素在完整 GetDC/ULW/ReleaseDC/EndDraw 成功时已由场景内表面帧管线受理（任务 12-06 D Q-D1）；只有当前精确 native 回执也成功，才提交捕获的命中、几何及页码 UI-ready。回执不得提交后来计算的命中；回执失败时整窗重画，捕获后的新损伤留在管线里。
 - 新几何或业务身份正在等待 ACK 时不接纳对应新输入；已有合法手势及相同几何/身份的旧成功快照不因每个反馈像素刷新而取消。旧快照的保留不授予新身份权限。
 - 桌面覆盖层组因白板而整体隐藏期间，显示型候选（`visibility=Show`）不被接纳，调用方保留请求并 Retry；Hide 与保持显隐的候选不受影响。
 - pair 必须完整 mask 与两个实际身份都匹配；第二窗失败回滚第一窗，未完成的恢复继续持有原责任。停机/安全 Hide 的 generation 检查必须在安全覆盖锁存之前完成。
@@ -2990,13 +2994,13 @@ fontSize = currentSize * coefficient;
 | --- | --- |
 | owner 延迟 | 当前客户端 Retry，其他 Scheduler 客户端继续推进，不提前发布 UI-ready |
 | 新 pair 覆盖旧 singleton / 连续 bounds | 只执行最新未消费候选，旧回执不确认新 role 状态 |
-| ULW 成功、原生失败或取消 | 旧成功快照与未确认 damage 保留，按原失败恢复责任重试 |
+| ULW 成功、原生失败或取消 | 旧成功命中快照保留，整窗重画，按原失败恢复责任重试 |
 | HWND generation 改变 | 迟到帧/回执拒绝，不复活 prepared |
 | pair 半完成 | mask 不完整，不能发布成对成功 |
 
 ### 5. Good / Base / Bad Cases
 
-Good：ULW 后 owner 精确核验，再提交捕获快照。Base：没有新像素且 native 未决时只续回执。Bad：入队即 ConsumeDamage、拿当前 Scene 确认旧帧，或将逐帧整组排序仅移到另一线程。
+Good：ULW 四步成功即由表面帧管线受理像素，owner 精确核验后再提交捕获的命中快照。Base：没有新像素且 native 未决时只续回执。Bad：入队即清损伤、等回执才确认像素、拿当前 Scene 确认旧帧，或将逐帧整组排序仅移到另一线程。
 
 ### 6. Tests Required
 
@@ -3004,9 +3008,9 @@ Good：ULW 后 owner 精确核验，再提交捕获快照。Base：没有新像�
 
 ### 7. Wrong vs Correct
 
-Wrong：`PresentScene(); service.Show(role); ConsumeDamage();`，共享 render callback 同步等待窗口 owner。
+Wrong：`PresentScene(); service.Show(role); scene.CommitPresented();`（回执前就提交命中），共享 render callback 同步等待窗口 owner。
 
-Correct：成功像素捕获固定帧后发布 candidate，返回 Retry/Continue；后续仅在完整匹配 receipt 时提交该捕获帧，失败保留原成功快照。
+Correct：`PresentPageFrame` 四步成功即受理像素后发布 candidate，返回 Retry/Continue；后续仅在完整匹配 receipt 时提交该捕获帧的命中，失败保留原成功命中快照并整窗重画。
 
 ## UI3 直移与工作区异步协调（2026-10-29）
 

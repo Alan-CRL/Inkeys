@@ -72,6 +72,7 @@ import Inkeys.Window;
 import Inkeys.UI.UI3.DirtyRegion;
 import Inkeys.UI.UI3.LoadingIndicator;
 import Inkeys.UI.Bar.BottomDock;
+import Inkeys.UI.Bar.PresentDecision;
 
 using namespace Inkeys::UI::UI3;
 
@@ -256,7 +257,8 @@ namespace Inkeys::UI::PageControl
 
 		struct SurfaceState
 		{
-			Scene scene;
+			// PPT 翻页窗口是 ULW 呈现：声明保活像素能力（推进但像素未变的帧提交 1 px），调试框由宿主按管线给出的范围描边。
+			Scene scene{ Inkeys::UI::UI3::SurfacePresenterCaps{ true } };
 			// 帧目标由宿主持有：放在堆上保持地址稳定，SurfaceState 整体移动/重置时与场景的绑定不失效。
 			// 声明在 scene 之后：析构时先于场景销毁（场景析构不访问它）；移动赋值按声明顺序先换 scene，
 			// 旧场景解绑时旧帧目标仍存活。
@@ -319,13 +321,8 @@ namespace Inkeys::UI::PageControl
 			bool compactTransitionPending = false;
 			bool forceFullPresentation = true;
 			bool windowCommitFailureActive = false;
-			RECT lastPresentedDebugFrameBounds{};
-			RECT lastPresentedDebugWindowBounds{};
-			Inkeys::UI::UI3::DebugFrameSleepLatch debugFrameSleepLatch;
-			bool debugOverlayRefreshPending = false;
-			// 调试开关每切换一次递增；回执只在绘制时的修订号仍是当前值时才消费刷新标记与绿帧锁存，
-			// 在途旧帧的回执不能吞掉开关之后的覆盖层刷新。
-			std::uint64_t debugOverlayRevision = 0;
+			// 提交阶段失败的帧计数退避序号（每次出帧调度递增，UI3 SurfacePresentDecision 按它判断能否重试）。
+			std::uint64_t presentAttemptFrameSerial = 0;
 			const char* lastFailureStage = nullptr;
 			HRESULT lastFailureHr = S_OK;
 			DWORD lastFailureError = ERROR_SUCCESS;
@@ -1479,25 +1476,28 @@ namespace Inkeys::UI::PageControl
 		{
 			PresentStatus status = PresentStatus::Retry;
 			bool continueRendering = false;
-			RECT debugFrameBounds{};
-			RECT debugWindowBounds{};
-			std::uint64_t debugOverlayRevision = 0;
 			const char* failureStage = "unknown";
 			HRESULT failureHr = S_OK;
 			DWORD failureError = ERROR_SUCCESS;
 			bool resourcesFailed = false;
 			bool deferred = false;
+			// 提交阶段（资源、GetDC、ULW、ReleaseDC、EndDraw）失败：由 UI3 帧计数退避负责，宿主不再叠加时间退避。
+			bool commitStage = false;
 			bool pixelsSubmitted = false;
 			std::uint64_t presentationRevision = 0;
 			// 只关联本次实际像素提交的诊断attempt；无damage复用不得冒充本次画点。
 			std::uint64_t waitingAttempt = 0;
 		};
 
-		[[nodiscard]] PresentSceneResult PresentScene(std::size_t index,
+		// 每窗一帧的像素段（生产 RenderSurface 与离屏回调共用，回调只替换提交端 offscreenSink）：
+		// 出帧分类、开帧、损伤与刷新范围、调试框范围、受理与重试全部走场景内的 UI3 表面帧管线（ui3-layers.md §7.1），
+		// 宿主只做 ULW 提交与四步结果换算。Q-D1：ULW 四步成功即同步受理像素，窗口回执只确认命中、窗口、拖动与页 ACK。
+		// forceFullReplacement 只供测试强制整窗；尺寸、底图、设备代次与 forceFullPresentation 的整窗替换在这里统一判定。
+		[[nodiscard]] PresentSceneResult PresentPageFrame(std::size_t index,
 			SurfaceState& state, HWND hwnd,
 			const FrameContext& frameContext, const RECT& presentationBounds,
 			SIZE backingCapacity, bool forceFullReplacement,
-			bool showDebugFrames, bool lifecycleRendering,
+			bool showDebugFrames, bool hostAdvanced,
 			const std::function<BOOL(const UPDATELAYEREDWINDOWINFO&)>* offscreenSink=nullptr,
 			std::uint64_t expectedDirectRevision=0,std::uint64_t expectedPublication=0) noexcept
 		{
@@ -1521,9 +1521,57 @@ namespace Inkeys::UI::PageControl
 				if (diagnostics) diagnostics->presentFailed = true;
 				return result;
 			}
+			auto& scene = state.scene;
+			auto& frame = scene.Frame();
+			auto& decision = scene.PresentDecision();
+			const SIZE presentationSize{ static_cast<LONG>(width), static_cast<LONG>(height) };
+			// 整窗替换的结构事实（d0 B1）：与上次受理的尺寸、底图、设备代次不同，或宿主要求整窗（回执失败、配置等）。
+			const bool replace = forceFullReplacement || state.forceFullPresentation
+				|| !state.committedPresentationReady
+				|| state.committedPresentationSize.cx != presentationSize.cx
+				|| state.committedPresentationSize.cy != presentationSize.cy
+				|| state.committedBackingCapacity.cx != backingCapacity.cx
+				|| state.committedBackingCapacity.cy != backingCapacity.cy
+				|| state.committedDeviceGeneration != frameContext.epoch.generation;
+			// 不变量：开帧前推进与 Render 用同一 frameTime。Render 内的 Advance(now,false) 因此走同帧早退，
+			// 开帧期间不会刷新光照或并入损伤（只可能出现字号策略的 RequireFull，管线把它留到下一帧）。
+			(void)scene.Advance(frameContext.frameTime);
+			if (replace) frame.RequireFull();
+			// Q-D2：提交阶段失败的帧计数退避；序号按每次出帧调度递增，业务修订或设备代次变化即重置。
+			if (++state.presentAttemptFrameSerial == 0)
+			{
+				state.presentAttemptFrameSerial = 1;
+				decision.ResetFailureRecovery();
+			}
+			decision.ObserveDemandGeneration(expectedPublication);
+			decision.ObserveDeviceGeneration(frameContext.epoch.generation);
+			const auto facts = scene.TakeFrameFacts(hostAdvanced);
+			(void)frame.Classify({ facts.advanced, false, facts.lighting, false, facts.progressOnly,
+				showDebugFrames, false });
+			// 续帧：宿主推进、场景动画/加载环/字号修正，或管线仍有出帧需求（整块重试、末帧）。
+			const auto continueRendering = [&]
+			{
+				return hostAdvanced || scene.AnimationActive() || scene.LoadingIndicatorAnimationActive()
+					|| scene.FontAnimationsActive() || decision.ShouldPresent();
+			};
+			if (!decision.ShouldPresent())
+			{
+				result.status = PresentStatus::Success;
+				result.continueRendering = continueRendering();
+				return result;
+			}
+			if (decision.HasFailureBackoff() && !decision.CanAttemptPresent(state.presentAttemptFrameSerial))
+			{
+				// 退避期内不尝试提交，也不计为新的失败。
+				if (diagnostics) diagnostics->backoffSkipped = true;
+				result.failureStage = "present-backoff";
+				result.deferred = true;
+				result.continueRendering = true;
+				return result;
+			}
 			const HRESULT resourceHr = hiddenTestBlockedResourceSurface.load(
 				std::memory_order_relaxed) == static_cast<int>(index)
-				? E_OUTOFMEMORY : EnsureSurfaceTarget(state.scene, *state.frameTarget,
+				? E_OUTOFMEMORY : EnsureSurfaceTarget(scene, *state.frameTarget,
 					frameContext.epoch,
 					static_cast<UINT>((std::max)(1L, backingCapacity.cx)),
 					static_cast<UINT>((std::max)(1L, backingCapacity.cy)));
@@ -1536,10 +1584,20 @@ namespace Inkeys::UI::PageControl
 					diagnostics->targetSize = { (std::max)(1L, backingCapacity.cx),
 						(std::max)(1L, backingCapacity.cy) };
 			}
+			// 开帧之前的资源失败没有计划：保留损伤整块重试，按资源失败类别进帧计数退避（同桌面主栏）。
+			const auto failResources = [&](const char* stage, HRESULT hr)
+			{
+				frame.Retain();
+				decision.RequireFullDirtyRetry();
+				decision.RecordFailure(Inkeys::UI::Bar::BarPresentFailureClass::DeviceResources,
+					frameContext.epoch.generation, expectedPublication, state.presentAttemptFrameSerial);
+				result.failureStage = stage;
+				result.failureHr = hr;
+				result.commitStage = true;
+			};
 			if (FAILED(resourceHr))
 			{
-				result.failureStage = "resources";
-				result.failureHr = resourceHr;
+				failResources("resources", resourceHr);
 				result.resourcesFailed = true;
 				result.status = Inkeys::UI::UI3::UiIsDeviceLost(resourceHr)
 					? PresentStatus::DeviceLost : PresentStatus::Retry;
@@ -1554,60 +1612,46 @@ namespace Inkeys::UI::PageControl
 					diagnostics->resourceResult = E_POINTER;
 					diagnostics->presentFailed = true;
 				}
-				result.failureStage = "context";
-				result.failureHr = E_POINTER;
+				failResources("context", E_POINTER);
 				return result;
 			}
 			// GDI interop 由帧事务在整个提交期间持有。
 			ComPtr<ID2D1DeviceContext> context(rawContext);
-			RECT businessDamage=state.scene.PendingDamage();
-			const bool businessDamagePending = forceFullReplacement
-				|| !Inkeys::UI::UI3::DirtyRegionTracker::IsEmpty(businessDamage);
-			if(!businessDamagePending&&!forceFullReplacement&&!lifecycleRendering
-				&&!state.scene.AnimationActive()&&!state.scene.LoadingIndicatorAnimationActive()&&!state.debugFrameSleepLatch.IsPending()&&!state.debugOverlayRefreshPending
-				// 调试开启且活动结束后尚未提交过最终绿框时不能早退：否则最后一帧红框留在屏幕上、绿框永远不出现。
-				&&!(showDebugFrames&&!state.debugFrameSleepLatch.IsPresented())){
-				result.status=PresentStatus::Success;return result;
-			}
-			const bool retryingNonSleepVisual =
-				ShouldTreatPageControlDamageAsActiveDebugFrame(
-					showDebugFrames, businessDamagePending, forceFullReplacement,
-					state.debugFrameSleepLatch.IsPending());
-			const bool hasActiveRendering = lifecycleRendering
-				|| state.scene.AnimationActive() || state.scene.LoadingIndicatorAnimationActive() || retryingNonSleepVisual;
-			const bool finalIdleFrame = state.debugFrameSleepLatch.Update(
-				showDebugFrames, hasActiveRendering);
-			// 最终绿框就在当前帧提交，成功后应直接休眠，不能再唤醒一帧红框。
-			result.continueRendering = hasActiveRendering;
+			// 开帧 → 业务与刷新范围（1 px 保活像素属于 ULW 呈现）→ 调试覆盖层并入；规则全部在管线里。
+			const bool registryHasDamage = scene.BeginFramePlan(false);
 			const RECT windowTarget{ 0, 0, static_cast<LONG>(width),
 				static_cast<LONG>(height) };
-			// 最终空闲帧只把上一帧框重涂为绿框（旧框须落在窗口内）；其余没有分类 damage 的帧
-			// （包括调试开关刷新与首次开启）先确定整窗兜底，框再标记这一实际重画范围。
-			const bool debugRecolorOnly = showDebugFrames && finalIdleFrame
-				&& !Inkeys::UI::UI3::DirtyRegionTracker::IsEmpty(Inkeys::UI::UI3::IntersectDirtyRect(
-					state.lastPresentedDebugFrameBounds, windowTarget));
-			// 整窗替换与非调试请求缺少分类 damage 时都安全回退整窗。
-			businessDamage = Inkeys::UI::UI3::ResolveFrameDamage({ businessDamage, windowTarget,
-				forceFullReplacement, false, false, debugRecolorOnly }).business;
-			// 框按窗口裁剪并保证最小可见尺寸；实际画出的范围记为上一帧框，下一帧擦除。
-			const auto debugDamage = Inkeys::UI::UI3::ResolveDebugDamage(
-				businessDamage, {}, state.lastPresentedDebugFrameBounds, {},
-				showDebugFrames, finalIdleFrame, windowTarget);
-			const auto debugFrame = debugDamage.frame;
-			RECT presentDirty = debugDamage.presentDamage;
-			const auto debugWindowDamage =
-				ResolvePageControlDebugWindowDamagePolicy(forceFullReplacement,
-					state.debugOverlayRefreshPending, showDebugFrames);
-			if (debugWindowDamage.includePreviousWindow)
-				Inkeys::UI::UI3::DirtyRegionTracker::UnionInPlace(
-					presentDirty, state.lastPresentedDebugWindowBounds);
-			if (debugWindowDamage.includeCurrentWindow)
-				Inkeys::UI::UI3::DirtyRegionTracker::UnionInPlace(
-					presentDirty, windowTarget);
-			presentDirty = Inkeys::UI::UI3::IntersectDirtyRect(
-				presentDirty, windowTarget);
+			const RECT business = frame.ResolveBusiness();
+			const auto plan = frame.ResolvePresent({ business, windowTarget, replace, false, false,
+				registryHasDamage, showDebugFrames });
+			RECT framePresent = plan.present;
+			if (plan.keepAlivePixel)
+			{
+				// 推进但像素未变：提交 1 像素保活脏区维持帧节奏；该像素按原样重画，不改变画面。
+				framePresent = RECT{ windowTarget.left, windowTarget.top,
+					windowTarget.left + 1, windowTarget.top + 1 };
+			}
+			const auto overlay = frame.ResolveDebugPresent({ framePresent, plan.business, windowTarget, {},
+				replace, false, showDebugFrames, plan.debugFinalIdleFrame });
+			const RECT presentDirty = overlay.present;
+			const Inkeys::UI::UI3::SurfaceOverlayCommit overlayCommit{ showDebugFrames, {}, overlay.frameBounds,
+				showDebugFrames ? windowTarget : RECT{} };
+			// 四步结果经主栏同一换算交给 UI3 决策（失败类别、帧计数退避、整块重试需求）。
+			const auto completeAttempt = [&](BOOL presented, HRESULT getDc, HRESULT releaseDc, HRESULT endDraw)
+			{
+				return decision.CompleteAttempt(Inkeys::UI::Bar::BarPresentAttemptResult::Acquired(
+					getDc, presented, releaseDc, endDraw, presentationBounds),
+					frameContext.epoch.generation, expectedPublication, state.presentAttemptFrameSerial);
+			};
 			if (Inkeys::UI::UI3::DirtyRegionTracker::IsEmpty(presentDirty))
-				presentDirty = windowTarget;
+			{
+				// 本帧不光栅（ULW 声明了保活像素，正常不可达）：空批次同样成功收尾，不留打开的计划。
+				(void)completeAttempt(TRUE, S_OK, S_OK, S_OK);
+				(void)frame.Accept(plan.revision, overlayCommit);
+				result.status = PresentStatus::Success;
+				result.continueRendering = continueRendering();
+				return result;
+			}
 			// 与主栏相同：先裁剪，再清理/绘制；保留的大位图不扩大实际工作量。
 			FrameStageTimer drawTimer(diagnostics,FrameStage::Draw);
 			context->SetTransform(D2D1::Matrix3x2F::Identity());
@@ -1616,17 +1660,15 @@ namespace Inkeys::UI::PageControl
 				static_cast<FLOAT>(presentDirty.left),static_cast<FLOAT>(presentDirty.top),
 				static_cast<FLOAT>(presentDirty.right),static_cast<FLOAT>(presentDirty.bottom)));
 			WaitTrace::DrawStarted();
-			(void)state.scene.Render(context.Get(),frameContext.frameTime);
+			(void)scene.Render(context.Get(),frameContext.frameTime);
 			WaitTrace::DrawFinished();
-			// 本帧新启动的字号修正也必须接回调度，不能等下一次外部事件。
-			result.continueRendering |= state.scene.FontAnimationsActive();
 			if (showDebugFrames)
 			{
-				// 红/绿框表示本帧 damage，蓝框直接表示当前 HWND 提交边界。
+				// 红/绿框表示本帧 damage，蓝框直接表示当前 HWND 提交边界；范围与时机只由管线给出。
 				ComPtr<ID2D1SolidColorBrush> damageBrush;
 				ComPtr<ID2D1SolidColorBrush> windowBrush;
 				const COLORREF damageColor =
-					Inkeys::UI::UI3::ResolveDebugFrameColor(finalIdleFrame);
+					Inkeys::UI::UI3::ResolveDebugFrameColor(plan.debugFinalIdleFrame);
 				(void)context->CreateSolidColorBrush(D2D1::ColorF(
 					GetRValue(damageColor) / 255.0F,
 					GetGValue(damageColor) / 255.0F,
@@ -1635,7 +1677,7 @@ namespace Inkeys::UI::PageControl
 				(void)context->CreateSolidColorBrush(D2D1::ColorF(
 					GetRValue(windowColor) / 255.0F, GetGValue(windowColor) / 255.0F,
 					GetBValue(windowColor) / 255.0F, 1.0F), &windowBrush);
-				Inkeys::UI::UI3::StrokeDebugFrames(context.Get(), damageBrush.Get(), debugFrame,
+				Inkeys::UI::UI3::StrokeDebugFrames(context.Get(), damageBrush.Get(), overlay.frame,
 					windowBrush.Get(), Inkeys::UI::UI3::ResolveDebugBoundaryRect(windowTarget));
 			}
 			transaction.FinishDrawCommands();
@@ -1648,10 +1690,18 @@ namespace Inkeys::UI::PageControl
 				|| (expectedPublication && expectedPublication != publishedRevision.load(std::memory_order_acquire)));
 			if (nativeDeferred)
 			{
-				// 延后本帧：不取 DC、不提交，只成对 EndDraw。
+				// 延后本帧：不取 DC、不提交，只成对 EndDraw。拒收当前计划并要求一次视觉重试（同桌面，不记提交失败）。
 				const FrameTransactionResult deferred = transaction.EndWithoutPresent();
 				state.presentLog.Report(SurfaceRoleName(index), deferred);
 				const auto end = deferred.endDraw;
+				frame.Reject(plan.revision);
+				decision.RequireVisualRetry();
+				if (FAILED(end))
+				{
+					decision.RecordFailure(Inkeys::UI::Bar::BarPresentFailureClass::EndDraw,
+						frameContext.epoch.generation, expectedPublication, state.presentAttemptFrameSerial);
+					result.commitStage = true;
+				}
 				result.failureStage = "native-presentation-busy"; result.failureHr = end; result.deferred = SUCCEEDED(end);
 				result.status = Inkeys::UI::UI3::UiIsDeviceLost(end) ? PresentStatus::DeviceLost : PresentStatus::Retry;
 				return result;
@@ -1673,7 +1723,7 @@ namespace Inkeys::UI::PageControl
 				info.pptSrc = &sourcePoint;
 				info.hdcSrc = pixels.sourceDc;
 				info.pblend = &blend;
-				info.prcDirty = forceFullReplacement ? nullptr : &presentDirty;
+				info.prcDirty = replace ? nullptr : &presentDirty;
 				info.dwFlags = ULW_ALPHA;
 				if (diagnostics) diagnostics->ulwAttempted = true;
 				FrameStageTimer ulwTimer(diagnostics, FrameStage::ULW);
@@ -1718,6 +1768,7 @@ namespace Inkeys::UI::PageControl
 					|| FAILED(endDrawHr) || !presented;
 				diagnostics->presentCommitted = !diagnostics->presentFailed;
 			}
+			const bool committed = completeAttempt(presented ? TRUE : FALSE, getDcHr, releaseDcHr, endDrawHr).IsCommitted();
 			if (Inkeys::UI::UI3::UiIsDeviceLost(getDcHr) || Inkeys::UI::UI3::UiIsDeviceLost(releaseDcHr)
 				|| Inkeys::UI::UI3::UiIsDeviceLost(endDrawHr))
 			{
@@ -1726,12 +1777,14 @@ namespace Inkeys::UI::PageControl
 				result.failureHr = Inkeys::UI::UI3::UiIsDeviceLost(getDcHr) ? getDcHr
 					: Inkeys::UI::UI3::UiIsDeviceLost(releaseDcHr) ? releaseDcHr : endDrawHr;
 				result.failureError = ulwError;
-				state.scene.ReleaseDeviceResources();
+				result.commitStage = true;
+				scene.ReleaseDeviceResources();
+				// 设备丢失：作废计划、保留损伤，下一次整块重画。
+				frame.Retain();
 				result.status = PresentStatus::DeviceLost;
 				return result;
 			}
-			if (FAILED(getDcHr) || FAILED(releaseDcHr)
-				|| FAILED(endDrawHr) || !presented)
+			if (!committed)
 			{
 				result.failureStage = FAILED(getDcHr) ? "getdc"
 					: FAILED(releaseDcHr) ? "releasedc"
@@ -1739,13 +1792,20 @@ namespace Inkeys::UI::PageControl
 				result.failureHr = FAILED(getDcHr) ? getDcHr
 					: FAILED(releaseDcHr) ? releaseDcHr : endDrawHr;
 				result.failureError = ulwError;
-				state.scene.ReleaseDeviceResources();
+				result.commitStage = true;
+				scene.ReleaseDeviceResources();
+				frame.Reject(plan.revision);
 				return result;
 			}
+			// Q-D1：ULW 四步全部成功时分层窗口位图已是新像素，同步受理（CompleteAttempt 之后 Accept：跟踪器、
+			// 开帧时的登记表候选与调试覆盖层一并确认）；回执只再确认命中、面板、窗口修订、拖动与页 ACK。
+			(void)frame.Accept(plan.revision, overlayCommit);
+			state.committedPresentationSize = presentationSize;
+			state.committedBackingCapacity = backingCapacity;
+			state.committedDeviceGeneration = frameContext.epoch.generation;
+			state.committedPresentationReady = true; state.forceFullPresentation = false;
 			result.status = PresentStatus::Success;result.pixelsSubmitted=true;
-			result.debugFrameBounds = showDebugFrames ? debugFrame.bounds : RECT{};
-			result.debugOverlayRevision = state.debugOverlayRevision;
-			result.debugWindowBounds = showDebugFrames ? windowTarget : RECT{};
+			result.continueRendering = continueRendering();
 			return result;
 		}
 
@@ -2197,11 +2257,13 @@ namespace Inkeys::UI::PageControl
 			return enabled;
 		}
 
+		// 失败日志与时间退避。Q-D2：时间退避只用于开帧之前的布局阶段（配置、底图上限、场景边界）与 window-receipt；
+		// 提交阶段（资源、GetDC、ULW、ReleaseDC、EndDraw）传 timeBackoff=false，只记日志，退避由 UI3 帧计数负责。
 		void TraceSurfaceStage(std::size_t index, const char* stage,
 			HRESULT hr, DWORD error, const RenderSnapshot& snapshot,
 			const RECT& monitor, float dpiScale,
 			const PageControlSurfaceBudget& budget, const RECT& target,
-			const RECT& presentation, bool recovered = false) noexcept
+			const RECT& presentation, bool recovered = false, bool timeBackoff = true) noexcept
 		{
 			auto& state = surfaces[index];
 			const auto now = std::chrono::steady_clock::now();
@@ -2222,8 +2284,8 @@ namespace Inkeys::UI::PageControl
 				state.retryPublicationRevision = snapshot.revision;
 				state.retryDeviceGeneration = groupLayoutBudget.deviceGeneration;
 				state.retryBitmapLimit = budget.bitmapLimit;
-				// 相同确定性失败不再每个 60 FPS 节拍重做资源/ULW 事务。
-				state.retryAfter = state.repeatedFailureCount < 3 ? now
+				// 相同确定性失败不再每个 60 FPS 节拍重做布局/回执（0、0、100、200、400 ms）。
+				state.retryAfter = !timeBackoff || state.repeatedFailureCount < 3 ? now
 					: now + std::chrono::milliseconds((std::min)(
 						500U, 100U << (std::min)(state.repeatedFailureCount - 3U, 2U)));
 			}
@@ -2385,18 +2447,24 @@ namespace Inkeys::UI::PageControl
 			std::unique_lock renderLock(renderTransactionMutex, std::try_to_lock);
 			if (!renderLock.owns_lock()) return false;
 			auto& state = surfaces[index];
+			// 回执拒收、过期或身份变化：像素虽已受理，窗口服务未确认这一帧，下一帧整窗替换（管线同时整块）。
+			const auto requireFullPresentation = [&state]
+			{
+				state.forceFullPresentation = true;
+				state.scene.Frame().RequireFull();
+			};
 			if (!NativeFrameIdentityCurrent(pending, snapshot, context, native, monitor, dpiScale, uiScale, directRevision))
 			{
 				receiptTrace(WaitTrace::Result::CandidateStale);
 				CancelNativeSurfaceFrame(index);
-				state.forceFullPresentation = true;
+				requireFullPresentation();
 				return false;
 			}
 			const auto receipt = Inkeys::Window::GetService().TryReadCandidateReceipt(Roles[index], pending.revision);
 			if (!receipt)
 			{
 				if (!Inkeys::Window::GetService().CandidateCurrent(Roles[index], pending.revision))
-				{ receiptTrace(WaitTrace::Result::CandidateStale);CancelNativeSurfaceFrame(index); state.forceFullPresentation = true; }
+				{ receiptTrace(WaitTrace::Result::CandidateStale);CancelNativeSurfaceFrame(index); requireFullPresentation(); }
 				return false;
 			}
 			auto receiptLease = Inkeys::Window::GetService().TryAcquirePresentationLease(Roles[index]);
@@ -2416,7 +2484,7 @@ namespace Inkeys::UI::PageControl
 				&& (!pending.shouldShow || (!latestNative->iconic && SameRect(latestNative->bounds, pending.presentation)));
 			if (!accepted)
 			{
-				state.forceFullPresentation = true;
+				requireFullPresentation();
 				state.windowCommitFailureActive = true;
 				if (auto* diagnostics = Inkeys::UI::RenderPipeline::CurrentFrameDiagnostics()) diagnostics->presentFailed = true;
 				receiptTrace(WaitTrace::Result::ReceiptRejected);
@@ -2430,27 +2498,18 @@ namespace Inkeys::UI::PageControl
 			if (pending.snapshot.revision != publishedRevision.load(std::memory_order_acquire)
 				|| pending.directRevision != directMoveRevision.load(std::memory_order_acquire)) return false;
 			std::unique_lock inputCommitLock(inputSnapshotMutex);
-			if (!state.scene.CommitPresentationCandidate(pending.sceneSerial, pending.shouldShow && !pending.inputLocked,
-				pending.pixels.pixelsSubmitted))
+			if (!state.scene.CommitPresentationCandidate(pending.sceneSerial, pending.shouldShow && !pending.inputLocked))
 			{
 				receiptTrace(WaitTrace::Result::CandidateStale);
-				CancelNativeSurfaceFrame(index); state.forceFullPresentation = true; return false;
+				CancelNativeSurfaceFrame(index); requireFullPresentation(); return false;
 			}
 			if (pending.pixels.pixelsSubmitted)
 			{
-				state.committedPresentationSize = pending.presentationSize;
-				state.committedBackingCapacity = pending.backing;
-				state.committedDeviceGeneration = pending.deviceGeneration;
-				state.committedPresentationReady = true; state.forceFullPresentation = false;
+				// 尺寸、底图、设备代次已在 ULW 成功受理时记账；这里只记窗口确认的事实（拖动直移据此复用旧像素）。
 				state.committedCompact = pending.compact;
 				state.committedCompactSettled = pending.compactSettled;
 				state.committedWindowPresentationRevision = actual.presentationRevision;
 				state.committedWindowHandle = actual.hwnd; state.committedWindowGeneration = actual.generation;
-				// 实际上屏的覆盖层边界总要记账（下一帧据此擦除）；刷新标记与绿帧锁存只由绘制时修订号仍为当前的回执消费。
-				state.lastPresentedDebugFrameBounds = pending.pixels.debugFrameBounds;
-				state.lastPresentedDebugWindowBounds = pending.pixels.debugWindowBounds;
-				if (pending.pixels.debugOverlayRevision == state.debugOverlayRevision)
-				{ state.debugOverlayRefreshPending = false; (void)state.debugFrameSleepLatch.CommitPresented(); }
 			}
 			CommitInputPresentationLocked(index, pending.mode, pending.budget,
 				pending.targetVisible, pending.inputLocked, pending.snapshot.ppt.layout.session,
@@ -2572,10 +2631,14 @@ namespace Inkeys::UI::PageControl
 			const bool requiresFrame = pending.snapMoving || pending.released;
 			if (!pending.observingMask) pending = {};
 			(void)surfaces[index].scene.Advance(context.frameTime);
-			// 调试覆盖层刷新与未提交的最终绿帧同样需要一帧，直移确认快路不能直接休眠。
+			// 是否还要出帧只读管线状态：待呈现损伤、动画、调试开关边界/刷新与未提交的末帧、整块重试等出帧需求，
+			// 直移确认快路不能直接休眠。
+			auto& surfaceFrame = surfaces[index].scene.Frame();
+			const bool debug = debugEnabled.load(std::memory_order_acquire);
 			const bool visual = requiresFrame || surfaces[index].scene.IsInvalidated() || surfaces[index].scene.AnimationActive()||surfaces[index].scene.LoadingIndicatorAnimationActive()
-				|| surfaces[index].debugOverlayRefreshPending
-				|| (debugEnabled.load(std::memory_order_acquire) && !surfaces[index].debugFrameSleepLatch.IsPresented());
+				|| surfaceFrame.debug.refreshPending || debug != surfaceFrame.debug.observedEnabled
+				|| (debug && !surfaceFrame.debug.sleepLatch.IsPresented())
+				|| surfaces[index].scene.PresentDecision().ShouldPresent();
 			if (!visual) surfaces[index].scene.SuspendForIdle(context.frameTime);
 			pairLock.unlock(); renderLock.unlock();
 			FlushCommittedDrag(pairIndex);
@@ -2752,29 +2815,16 @@ namespace Inkeys::UI::PageControl
 						if (pptFrame) pageCommit.BeginSurface(static_cast<std::uint8_t>(1U << index));
 					}
 
-					const bool presentationSizeChanged =
-						!state.committedPresentationReady
-						|| state.committedPresentationSize.cx != presentationSize.cx
-						|| state.committedPresentationSize.cy != presentationSize.cy;
-					const bool backingChanged =
-						!state.committedPresentationReady
-						|| state.committedBackingCapacity.cx != backing.size.cx
-						|| state.committedBackingCapacity.cy != backing.size.cy;
-					const bool deviceChanged =
-						state.committedDeviceGeneration
-							!= frameContext.epoch.generation;
-					const bool forceFullReplacement = state.forceFullPresentation
-						|| presentationSizeChanged || backingChanged || deviceChanged;
 					// 旧 owner 只可核验 ULW 几何，不能 SetBounds 或回滚位置覆盖下一帧。
+					// 整窗替换（尺寸、底图、设备代次、forceFullPresentation）由 PresentPageFrame 统一判定。
 					CancelNativeSurfaceFrame(index);
 					const auto presentStarted = hiddenWindowPerformanceTiming
 						? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
 					auto waitFields=WaitingFields(renderSnapshot.ppt,static_cast<int>(index),renderSnapshot.revision);
 					waitFields.mode=static_cast<unsigned>(state.configuredMode);
 					WaitTrace::DrawScope waitDraw(waitFields);
-					const auto presentResult = PresentScene(index, state, hwnd,
-						frameContext, presentation, backing.size,
-						forceFullReplacement,
+					const auto presentResult = PresentPageFrame(index, state, hwnd,
+						frameContext, presentation, backing.size, false,
 						debugEnabled.load(std::memory_order_acquire),
 						keepAnimating, nullptr, frameDirectMoveRevision, renderSnapshot.revision);
 					waitDraw.Pixels(presentResult.status==PresentStatus::Success
@@ -2812,7 +2862,7 @@ namespace Inkeys::UI::PageControl
 						if (!presentResult.deferred) TraceSurfaceStage(index, presentResult.failureStage,
 							presentResult.failureHr, presentResult.failureError,
 							renderSnapshot, monitor, dpiScale, groupBudget,
-							target.logicalBounds, presentation);
+							target.logicalBounds, presentation, false, !presentResult.commitStage);
 					}
 				}
 			}
@@ -3717,10 +3767,14 @@ namespace Inkeys::UI::PageControl
 	{
 		struct Side
 		{
-			Scene scene;
+			// 图层块自己画调试框（ownsDebugOverlay）；Draw3 不提交保活像素。
+			Scene scene{ Inkeys::UI::UI3::SurfacePresenterCaps{ false, true } };
 			FrameTarget target{FrameTargetKind::ExternalContext};
 			std::shared_ptr<const Bar::PageSurfaceHitLayout> candidate;
 			std::uint64_t configured = 0, locale = 0;
+			// 本批打开的管线计划（0 = 无）；光栅收尾（DrawEnded）或作废（Discard）后清零。
+			std::uint64_t plannedRevision = 0;
+			bool plannedPixels = false;
 			bool compact = false;
 			Side() { scene.BindFrameTarget(&target); }
 		};
@@ -3837,18 +3891,62 @@ namespace Inkeys::UI::PageControl
 
 	void WhiteboardPages::DrawEnded(unsigned side, HRESULT result)
 	{
+		auto& item = impl_->sides[side];
 		// S_FALSE：本批判定无需光栅，外部目标没有开始绘制。
-		if (result != S_FALSE) impl_->sides[side].target.NotifyExternalEndDraw(result);
+		if (result != S_FALSE) item.target.NotifyExternalEndDraw(result);
+		// 没有打开的计划（不出帧的批次、重复回调）不产生副作用。
+		const auto revision = std::exchange(item.plannedRevision, 0);
+		const bool pixels = std::exchange(item.plannedPixels, false);
+		if (!revision) return;
+		auto& frame = item.scene.Frame();
+		// 按光栅确认（prestart §2.1）：光栅成功即受理；层表拒收由 Draw3 carry 与整层重建补画。
+		// 有像素的计划却没有光栅（防御）与光栅失败同样拒收，下一次整块。
+		if (FAILED(result) || (result == S_FALSE && pixels))
+		{
+			// §7.1：先向需求决策报告本次呈现失败（保留需求、置整块重试），再拒收修订。
+			// 宿主不查询 CanAttemptPresent，不传帧序号，失败类别为 0：不进入按帧序号的退避门控。
+			(void)static_cast<Inkeys::UI::UI3::SurfacePresentDecision&>(item.scene.PresentDecision())
+				.CompleteAttempt(Inkeys::UI::UI3::SurfacePresentOutcome{ true, false });
+			frame.Reject(revision);
+			return;
+		}
+		// 先结束需求决策的这次尝试，再受理计划（顺序反过来出帧需求会被清掉）；空计划同样受理，推进登记表与末帧锁存。
+		(void)static_cast<Inkeys::UI::UI3::SurfacePresentDecision&>(item.scene.PresentDecision())
+			.CompleteAttempt(Inkeys::UI::UI3::SurfacePresentOutcome{ true, true });
+		(void)frame.Accept(revision, {});
 	}
-	RECT WhiteboardPages::PendingDamage(unsigned side) const
+	Inkeys::UI::UI3::SurfaceDamage WhiteboardPages::Plan(unsigned side, bool settleAnimations, bool debug, bool* finalFrame)
 	{
-		return impl_->sides[side].scene.PendingDamage();
+		auto& item = impl_->sides[side];
+		auto& scene = item.scene;
+		auto& frame = scene.Frame();
+		// 上一份计划未收尾（被取消的批次）：作废，迟到的受理按失败保留。
+		if (item.plannedRevision) frame.Reject(item.plannedRevision);
+		item.plannedRevision = 0;
+		item.plannedPixels = false;
+		// 定格帧整块；其余只报推进事实，分类只在管线里做（动画中无登记的变化由管线判定，不再自写整块）。
+		if (settleAnimations) frame.RequireFull();
+		const auto facts = scene.TakeFrameFacts(false, settleAnimations);
+		const auto demand = frame.Classify({ facts.advanced, false, facts.lighting, false, facts.progressOnly, debug, false });
+		// 本块末帧：定格帧、末帧锁存待呈现或本帧无活动（与主栏块同一派生）。
+		if (finalFrame) *finalFrame = settleAnimations || demand.finalIdleFramePending || !demand.hasActiveRendering;
+		if (!scene.PresentDecision().ShouldPresent()) return { RECT{}, false, 0 };
+		const bool registryHasDamage = scene.BeginFramePlan(false);
+		const RECT bounds = scene.PresentationBounds();
+		const RECT extent{ 0, 0, bounds.right - bounds.left, bounds.bottom - bounds.top };
+		const RECT business = frame.ResolveBusiness();
+		const auto plan = frame.ResolvePresent({ business, extent, false, false, false, registryHasDamage, debug });
+		Inkeys::UI::UI3::SurfaceDamage damage{ plan.present, scene.ResolvedFullDamage() || plan.fallback, plan.revision };
+		item.plannedRevision = plan.revision;
+		item.plannedPixels = !damage.Empty();
+		return damage;
 	}
 	void WhiteboardPages::Accept(unsigned side)
 	{
 		auto& item = impl_->sides[side];
 		if (!item.candidate) return;
-		item.scene.AcceptHitLayout(*item.candidate, true);
+		// 层表受理只提交命中与面板几何；像素已在 DrawEnded 按光栅确认。
+		item.scene.AcceptBatchHitLayout(*item.candidate);
 		item.candidate.reset();
 	}
 	std::uint64_t WhiteboardPages::AcceptedGeneration(unsigned side) const
@@ -3860,6 +3958,9 @@ namespace Inkeys::UI::PageControl
 		Discard(side);
 		impl_->sides[side].scene.WithdrawHitLayout();
 		impl_->sides[side].scene.SetSharedLightingSubscribed(false);
+		// 块被撤下：在途计划作废，再次出现的首帧整块（块的旧像素已不在屏上）。
+		impl_->sides[side].scene.Frame().Retain();
+		impl_->sides[side].scene.Frame().RequireFull();
 		if (impl_->delay.Pending() && impl_->delay.surface == side)
 		{
 			impl_->delay = {};
@@ -3907,7 +4008,14 @@ namespace Inkeys::UI::PageControl
 	void WhiteboardPages::PointerCancel(unsigned side) { (void)impl_->sides[side].scene.CancelPointer(); }
 	void WhiteboardPages::PointerLeave(unsigned side) { (void)impl_->sides[side].scene.PointerLeave(); }
 
-	void WhiteboardPages::Discard(unsigned side) { impl_->sides[side].candidate.reset(); }
+	void WhiteboardPages::Discard(unsigned side)
+	{
+		auto& item = impl_->sides[side];
+		item.candidate.reset();
+		// 光栅前取消、层表拒收或准备失败：打开的计划按失败收尾（过期修订的拒收被管线忽略）。
+		if (const auto revision = std::exchange(item.plannedRevision, 0)) item.scene.Frame().Reject(revision);
+		item.plannedPixels = false;
+	}
 	void WhiteboardPages::DismissMenu()
 	{
 		if (impl_->state.menu) { impl_->state.menu = 0; ++impl_->revision; }
@@ -3918,12 +4026,20 @@ namespace Inkeys::UI::PageControl
 		for (auto& item : impl_->sides)
 		{
 			item.candidate.reset();
+			// 设备重置：在途计划作废（场景随后整块）。
+			item.plannedRevision = 0;
+			item.plannedPixels = false;
+			item.scene.Frame().Retain();
 			item.scene.ReleaseDeviceResources();
 		}
 	}
 	WhiteboardPages::Time WhiteboardPages::NextDue(unsigned side, Time now, bool settleAnimations) const
 	{
-		const auto& scene = impl_->sides[side].scene;
+		auto& scene = impl_->sides[side].scene;
+		// 管线仍有出帧需求（整块重试、开帧后提出的整块、末帧）时立即申请批次。
+		// 本块末帧锁存尚未受理（最后一拍活动帧受理后锁存复位、需求已清）：末帧只在下一次 Classify 判定，
+		// 必须再申请一个批次（通常为空计划 S_FALSE）让本块受理自己的末帧（Q-D3/Q-D4）；受理后锁存已呈现，回到无期限。
+		if (scene.PresentDecision().ShouldPresent() || !scene.Frame().debug.sleepLatch.IsPresented()) return now;
 		return scene.AnimationActive() || scene.LoadingIndicatorAnimationActive(settleAnimations) ?
 			now : (std::min)(scene.LoadingIndicatorDeadline(), impl_->delay.Pending() ? impl_->delay.deadline : Time::max());
 	}
@@ -4043,19 +4159,14 @@ namespace Inkeys::UI::PageControl
 			const RECT presentation=state.scene.PresentationBounds();
 			const SIZE size{presentation.right-presentation.left,presentation.bottom-presentation.top};
 			const SIZE capacity{(std::max)(state.backingCapacity.cx,size.cx),(std::max)(state.backingCapacity.cy,size.cy)};
-			const bool full=state.forceFullPresentation||state.committedDeviceGeneration!=frame.epoch.generation
-				||state.committedPresentationSize.cx!=size.cx||state.committedPresentationSize.cy!=size.cy
-				||state.backingCapacity.cx!=capacity.cx||state.backingCapacity.cy!=capacity.cy;
 			state.backingCapacity=capacity;
-			if(!full&&!state.scene.IsInvalidated()&&!state.scene.AnimationActive()&&!state.scene.LoadingIndicatorAnimationActive()){
-				state.scene.SuspendForIdle(frame.frameTime);return FrameResult::Idle;
-			}
-			const auto result=PresentScene(index,state,nullptr,frame,presentation,capacity,full,false,state.scene.AnimationActive()||state.scene.LoadingIndicatorAnimationActive(),&sink);
+			// 与生产同一帧路径：出帧判定、整窗替换、受理与重试都在 PresentPageFrame，这里只替换提交端（sink）。
+			const auto result=PresentPageFrame(index,state,nullptr,frame,presentation,capacity,false,false,
+				state.scene.AnimationActive()||state.scene.LoadingIndicatorAnimationActive(),&sink);
 			if(result.status!=PresentStatus::Success){state.forceFullPresentation=true;
 				return result.status==PresentStatus::DeviceLost?FrameResult::DeviceLost:FrameResult::Retry;}
-			state.scene.CommitPresented(!snapshot.whiteboard.switching);(void)state.scene.ConsumeDamage();
-			state.committedPresentationSize=size;state.committedBackingCapacity=capacity;
-			state.committedDeviceGeneration=frame.epoch.generation;state.committedPresentationReady=true;state.forceFullPresentation=false;
+			// 离屏没有窗口回执：本帧提交了像素即确认命中（像素已由管线受理）。
+			if(result.pixelsSubmitted)state.scene.CommitPresented(!snapshot.whiteboard.switching);
 			if(!result.continueRendering)state.scene.SuspendForIdle(frame.frameTime);
 			return result.continueRendering?FrameResult::Continue:FrameResult::Idle;
 		};
@@ -4181,6 +4292,21 @@ namespace Inkeys::UI::PageControl
 		using Scene=HostedScene;
 		int failures=0;
 		const auto Check=[&](bool valid,const char* why){if(!valid){++failures;std::fprintf(stderr,"[PageControlUI3] FAIL %s\n",why);}};
+		// 场景级用例与生产 PresentPageFrame 同序走表面帧管线（分类 → 开帧 → 解析 → 提交成功后受理），只省去 ULW 提交。
+		struct PagePlan{std::uint64_t revision=0;RECT present{};};
+		const auto openPagePlan=[](Scene& scene){
+			auto& frame=scene.Frame();const auto facts=scene.TakeFrameFacts(false);
+			(void)frame.Classify({facts.advanced,false,facts.lighting,false,facts.progressOnly,false,false});
+			const bool registry=scene.BeginFramePlan(false);const auto bounds=scene.PresentationBounds();
+			const RECT client{0,0,bounds.right-bounds.left,bounds.bottom-bounds.top};
+			const RECT business=frame.ResolveBusiness();
+			const auto plan=frame.ResolvePresent({business,client,false,false,false,registry,false});
+			return PagePlan{plan.revision,plan.present};
+		};
+		const auto acceptPagePlan=[](Scene& scene,std::uint64_t revision){
+			(void)static_cast<SurfacePresentDecision&>(scene.PresentDecision()).CompleteAttempt(SurfacePresentOutcome{true,true});
+			return scene.Frame().Accept(revision,{});
+		};
 		Check(TestHostedPagePixels(true), "hosted page blocks match the independent hardware reference");
 		Check(TestHostedPagePixels(false), "hosted page blocks match the independent WARP reference when available");
         {
@@ -4358,13 +4484,19 @@ Check(loading.loadState==Inkeys::UI::Bar::BarPageLoadState::Loading&&loading.sta
 				"captured hit snapshot commits only after ACK");
 			Check(candidate.HitTestBackground({90,70}), "ACK commits captured hit bounds instead of newer live geometry");
 			Check(candidate.IsInvalidated(), "ACK never consumes damage created after the captured frame");
+			// Q-D1：像素在提交成功时由管线受理；回执只确认命中，不再消费损伤。
+			Check(acceptPagePlan(candidate, openPagePlan(candidate).revision) && !candidate.IsInvalidated(),
+				"successful frame acceptance consumes the planned damage before any ACK");
 			const auto second = candidate.CapturePresentationCandidate();
 			const auto third = candidate.CapturePresentationCandidate();
 			Check(!candidate.CommitPresentationCandidate(second), "superseded snapshot ACK is rejected");
-			Check(candidate.CommitPresentationCandidate(third) && !candidate.IsInvalidated() && !candidate.HitTestBackground({90,70}), "latest matching ACK consumes only its own dirty work and hit bounds");
+			Check(candidate.CommitPresentationCandidate(third) && !candidate.IsInvalidated() && !candidate.HitTestBackground({90,70}), "latest matching ACK commits only its own hit bounds");
 			Check(!candidate.CommitPresentationCandidate(third), "duplicate ACK cannot increment hit generation");
-			const auto fourth = candidate.CapturePresentationCandidate(); candidate.Invalidate();
-			Check(candidate.CommitPresentationCandidate(fourth) && candidate.IsInvalidated(), "same-layout invalidation after capture survives a matching ACK");
+			// 计划打开（开帧）之后的同布局失效不属于本次计划：受理与随后的匹配回执都不能吞掉它。
+			const auto fourthPlan = openPagePlan(candidate); candidate.Invalidate();
+			const bool fourthAccepted = acceptPagePlan(candidate, fourthPlan.revision);
+			const auto fourth = candidate.CapturePresentationCandidate();
+			Check(fourthAccepted && candidate.CommitPresentationCandidate(fourth) && candidate.IsInvalidated(), "same-layout invalidation after the plan opened survives its acceptance and a matching ACK");
 			const auto fifth = candidate.CapturePresentationCandidate(); candidate.CommitPresented();
 			Check(!candidate.CommitPresentationCandidate(fifth), "ordinary successful commit retires outstanding captured snapshots");
 		}
@@ -4416,7 +4548,7 @@ Check(loading.loadState==Inkeys::UI::Bar::BarPageLoadState::Loading&&loading.sta
 			frameTarget.BeginFrame(dc,D2D1::RectF(0,0,static_cast<FLOAT>(w),static_cast<FLOAT>(h)));
 			(void)surface.Render(dc,origin+900ms);frameTarget.FinishDrawCommands(dc);
 			Check(SUCCEEDED(frameTarget.EndFrame(dc)),"real shared draw transaction succeeds");
-			surface.CommitPresented();(void)surface.ConsumeDamage();
+			surface.CommitPresented();
 			Check(!surface.HitTestBackground({0,0}),"rounded transparent corner passes through");
 			Check(surface.HitTestBackground({static_cast<LONG>(width*scale/2),static_cast<LONG>(height*scale/2)}),"rendered root and hit geometry agree");
 			for(const auto& button:surface.Layout().buttons){if(!button.visible||!button.interactive||button.id==1)continue;
@@ -4535,13 +4667,17 @@ Check(loading.loadState==Inkeys::UI::Bar::BarPageLoadState::Loading&&loading.sta
 				result.width=result.bounds.right-result.bounds.left;result.height=result.bounds.bottom-result.bounds.top;
 				if(FAILED(scene.EnsureDeviceResources(epoch,result.width,result.height))){Check(false,"page status test owns real D2D resources");return result;}
 				auto* dc=scene.DeviceContext();auto& frameTarget=scene.Target();
-				const auto damage=full?RECT{0,0,static_cast<LONG>(result.width),static_cast<LONG>(result.height)}:scene.PendingDamage();
+				// 走表面帧管线：局部时只画管线给出的刷新范围，绘制成功后受理（与生产 PresentPageFrame 同序）。
+				const auto plan=openPagePlan(scene);
+				const auto damage=full?RECT{0,0,static_cast<LONG>(result.width),static_cast<LONG>(result.height)}:plan.present;
 				lastDrawDamage=damage;
 				frameTarget.BeginFrame(dc,D2D1::RectF(static_cast<FLOAT>(damage.left),static_cast<FLOAT>(damage.top),
 					static_cast<FLOAT>(damage.right),static_cast<FLOAT>(damage.bottom)));
 				WaitTrace::DrawStarted();
 				(void)scene.Render(dc,now);WaitTrace::DrawFinished();frameTarget.FinishDrawCommands(dc);
-				Check(SUCCEEDED(frameTarget.EndFrame(dc)),"page status test renders through the shared button transaction");
+				const bool ended=SUCCEEDED(frameTarget.EndFrame(dc));
+				Check(ended,"page status test renders through the shared button transaction");
+				if(ended)(void)acceptPagePlan(scene,plan.revision);else scene.Frame().Reject(plan.revision);
 				ComPtr<ID2D1Image> image;dc->GetTarget(&image);ComPtr<ID2D1Bitmap1> bitmap,cpu;
 				if(!image||FAILED(image.As(&bitmap))){Check(false,"page status target supports readback");return result;}
 				const auto props=D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_CPU_READ|D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
@@ -4613,11 +4749,11 @@ Check(loading.loadState==Inkeys::UI::Bar::BarPageLoadState::Loading&&loading.sta
                 Scene partialScene,fullScene;
                 for(auto* scene:{&partialScene,&fullScene}){scene->ConfigurePagination(content);scene->SetBounds({0,0,width,height},scale);scene->SetOpacity(1,0);}
                 const auto begin=origin+40s;(void)drawScene(partialScene,begin);(void)drawScene(fullScene,begin);
-                for(auto* scene:{&partialScene,&fullScene}){scene->CommitPresented();(void)scene->ConsumeDamage();}
+                for(auto* scene:{&partialScene,&fullScene}){scene->CommitPresented();}
                 const auto layout=partialScene.Layout();
                 int stamp=1,checked=0;
                 PageTestPixels previous=drawScene(fullScene,begin);
-                for(auto* scene:{&partialScene,&fullScene}){scene->CommitPresented();(void)scene->ConsumeDamage();}
+                for(auto* scene:{&partialScene,&fullScene}){scene->CommitPresented();}
                 const auto step=[&](const auto& action,const char* label){
                     action(partialScene);action(fullScene);
                     int changedFrames=0,partialFrames=0;
@@ -4632,7 +4768,7 @@ Check(loading.loadState==Inkeys::UI::Bar::BarPageLoadState::Loading&&loading.sta
                         if(full.bytes!=previous.bytes){++changedFrames;if(area>0&&area<static_cast<LONG>(full.width*full.height))++partialFrames;
                             else std::fprintf(stderr,"[PageControlUI3] DEBUG %s frame=%d damage=%ld,%ld,%ld,%ld size=%ux%u\n",label,i,partialDamage.left,partialDamage.top,partialDamage.right,partialDamage.bottom,full.width,full.height);}
                         previous=full;
-                        for(auto* scene:{&partialScene,&fullScene}){scene->CommitPresented();(void)scene->ConsumeDamage();}
+                        for(auto* scene:{&partialScene,&fullScene}){scene->CommitPresented();}
                     }
                     // 悬停与按下必有视觉变化；取消/离开可能已由前一步复原。
                     if(std::strstr(label,"hover")||std::strstr(label,"press"))Check(changedFrames>0,"page feedback step changes pixels");
@@ -4650,16 +4786,38 @@ Check(loading.loadState==Inkeys::UI::Bar::BarPageLoadState::Loading&&loading.sta
                     step([&](Scene& scene){(void)scene.PointerLeave();},"page leave partial damage equals full redraw");
                 }
                 Check(checked>0,"page feedback partial-damage check visits interactive buttons");
-                // 已确认 A、候选 B 等待回执时又回到 A：旧候选必须失效，B 的回执也不能清掉补画范围（V8）。
+                {
+                    // 订阅者光照（UI3 唯一实现）：点光横扫翻页按钮，局部累积必须等于整幅重画（面板内按钮的点光描边也要补画）。
+                    const auto savedLight=Inkeys::UI::UI3::ReadSharedLighting().lighting;
+                    Inkeys::UI::UI3::SurfaceSharedLighting light;light.edgeLightingEnabled=light.cursorVisible=true;
+                    light.cursorIntensity=1;light.cursorRadiusPixels=30;light.cursorScreenX=-200;light.cursorScreenY=height/2.0;
+                    Inkeys::UI::UI3::PublishSharedLighting(light);
+                    for(auto* scene:{&partialScene,&fullScene})scene->SetSharedLightingSubscribed(true);
+                    auto lastFull=drawScene(fullScene,begin+stamp*20ms);(void)drawScene(partialScene,begin+stamp*20ms);++stamp;
+                    for(auto* scene:{&partialScene,&fullScene}){scene->CommitPresented();}
+                    int lightFrames=0;
+                    for(LONG x=-40;x<=width+40;x+=9,++stamp){
+                        light.cursorScreenX=x;Inkeys::UI::UI3::PublishSharedLighting(light);
+                        const auto now=begin+stamp*20ms;
+                        const auto partial=drawScene(partialScene,now,false);const auto full=drawScene(fullScene,now);
+                        Check(partial==full,"point light sweeping page buttons: partial damage equals full redraw");
+                        if(full.bytes!=lastFull.bytes)++lightFrames;lastFull=full;
+                        for(auto* scene:{&partialScene,&fullScene}){scene->CommitPresented();}
+                    }
+                    if(Inkeys::UI::Bar::GetBarEdgeLightingEnabled())Check(lightFrames>0,"point light sweep changes page pixels");
+                    for(auto* scene:{&partialScene,&fullScene})scene->SetSharedLightingSubscribed(false);
+                    Inkeys::UI::UI3::PublishSharedLighting(savedLight);
+                }
+                // 已确认 A、候选 B 上屏（管线已受理）等待回执时又回到 A：旧候选必须失效，B 的回执也不能清掉补画范围（V8）。
                 const bool savedFeedbackAnimation=UiAnimationEnabled;UiAnimationEnabled=false;
                 for(const auto& button:layout.buttons){
                     if(!button.visible||!button.enabled||button.id<2)continue;
                     const POINT center{(button.localPixels.left+button.localPixels.right)/2,(button.localPixels.top+button.localPixels.bottom)/2};
-                    (void)partialScene.PointerMove(center);(void)partialScene.Advance(begin+(stamp++)*20ms);
+                    (void)partialScene.PointerMove(center);(void)drawScene(partialScene,begin+(stamp++)*20ms,false);
                     const auto pendingB=partialScene.CapturePresentationCandidate();
                     (void)partialScene.PointerLeave();(void)partialScene.Advance(begin+(stamp++)*20ms);
                     Check(!partialScene.IsPresentationCandidateCurrent(pendingB),"returning to the confirmed state invalidates the pending candidate");
-                    Check(partialScene.CommitPresentationCandidate(pendingB)&&!Inkeys::UI::UI3::DirtyRegionTracker::IsEmpty(partialScene.PendingDamage()),
+                    Check(partialScene.CommitPresentationCandidate(pendingB)&&partialScene.IsInvalidated(),
                         "the stale candidate receipt keeps the repaint range");
                     break;
                 }
@@ -4676,7 +4834,7 @@ Check(loading.loadState==Inkeys::UI::Bar::BarPageLoadState::Loading&&loading.sta
                 Scene partialScene,fullScene;
                 for(auto* scene:{&partialScene,&fullScene}){scene->ConfigurePagination(normal);scene->SetBounds({0,0,width,height},scale);scene->SetOpacity(1,0);}
                 const auto plain=drawScene(partialScene,begin);(void)drawScene(fullScene,begin);
-                partialScene.CommitPresented();(void)partialScene.ConsumeDamage();
+                partialScene.CommitPresented();
                 frame.navigationWaiting={7,11,direction,true};const auto loading=BuildPageContent(index,WorkspaceMode::PptCompact,frame,{});
                 Check(loading.loadState==Inkeys::UI::Bar::BarPageLoadState::Loading&&loading.statusSecondary==IW(I18nKey.UI.Bar.CanvasRecovery.Wait)
                     &&loading.currentPage==normal.currentPage,"page-turn wait keeps the number and carries Wait for the gate");
@@ -4690,7 +4848,7 @@ Check(loading.loadState==Inkeys::UI::Bar::BarPageLoadState::Loading&&loading.sta
                 for(int step=1;step<=40;++step){
                     const auto stamp=begin+500ms+step*20ms;
                     ring=drawScene(partialScene,stamp,false);Check(ring==drawScene(fullScene,stamp),"animated ring partial damage equals full redraw");
-                    partialScene.CommitPresented();(void)partialScene.ConsumeDamage();
+                    partialScene.CommitPresented();
                 }
                 const auto settled=begin+500ms+40*20ms;
                 Check(ring!=plain&&!partialScene.AnimationActive()&&partialScene.LoadingIndicatorAnimationActive(),"ring renders and rotates without becoming layout or exit animation");
@@ -4998,8 +5156,8 @@ Check(loading.loadState==Inkeys::UI::Bar::BarPageLoadState::Loading&&loading.sta
 				(void)state.scene.Advance(time);const auto bounds=state.scene.PresentationBounds();
 				const SIZE size{bounds.right-bounds.left,bounds.bottom-bounds.top};
 				state.backingCapacity={(std::max)(state.backingCapacity.cx,size.cx),(std::max)(state.backingCapacity.cy,size.cy)};
-				const auto result=PresentScene(0,state,nullptr,context,bounds,state.backingCapacity,full,false,state.scene.AnimationActive(),&sink);
-				if(result.status==PresentStatus::Success&&result.pixelsSubmitted){state.scene.CommitPresented();(void)state.scene.ConsumeDamage();}
+				const auto result=PresentPageFrame(0,state,nullptr,context,bounds,state.backingCapacity,full,false,state.scene.AnimationActive(),&sink);
+				if(result.status==PresentStatus::Success&&result.pixelsSubmitted)state.scene.CommitPresented();
 				return result;
 			};
 			struct TargetPixels {UINT width=0,height=0;std::vector<BYTE> bytes;};
@@ -5022,7 +5180,7 @@ Check(loading.loadState==Inkeys::UI::Bar::BarPageLoadState::Loading&&loading.sta
 			Check(present(true).status==PresentStatus::Retry,"actual final-submit failure is reported");
 			const auto afterFailure=state.scene.PresentationBounds();
 			Check(state.scene.PresentedGeneration()==committed&&state.scene.HitTest({265,40})==5,"failed present preserves the committed generation and hit");
-			Check(!Inkeys::UI::UI3::DirtyRegionTracker::IsEmpty(state.scene.PendingDamage()),"failed present retains dirty work");
+			Check(state.scene.IsInvalidated(),"failed present retains dirty work");
 			Check(EqualRect(&pose,&afterFailure),"Render after Advance does not advance the same batch twice");
 			hiddenTestBlockedResourceSurface.store(0,std::memory_order_release);time+=20ms;
 			Check(present(true).resourcesFailed&&state.scene.PresentedGeneration()==committed,"resource failure also preserves committed input");
@@ -5031,11 +5189,13 @@ Check(loading.loadState==Inkeys::UI::Bar::BarPageLoadState::Loading&&loading.sta
 			for(int i=1;i<=45;++i)(void)state.scene.Advance(time+i*20ms);time+=900ms;(void)present(true);
 			const auto beforePage=readPixels();
 			content.currentPage=L"3";state.scene.ConfigurePagination(content);state.scene.SetOpacity(1,0);
-			const auto pageDamage=state.scene.PendingDamage();const auto openBounds=state.scene.PresentationBounds();
+			const auto openBounds=state.scene.PresentationBounds();
+			time+=20ms;Check(present(false).status==PresentStatus::Success,"open panel page update uses a real partial transaction");
+			// 管线给出的实际提交范围（ULW prcDirty）只覆盖页码按钮。
+			const auto pageDamage=actualDirty;
 			Check(pageDamage.right-pageDamage.left<(openBounds.right-openBounds.left)/3
 				&&pageDamage.bottom-pageDamage.top<(openBounds.bottom-openBounds.top)/2,
 				"page-only update with both panels open keeps damage bounded to the page button");
-			time+=20ms;Check(present(false).status==PresentStatus::Success,"open panel page update uses a real partial transaction");
 			const auto afterPage=readPixels();std::size_t changedInside=0,changedOutside=0;
 			if(beforePage.width==afterPage.width&&beforePage.height==afterPage.height&&beforePage.bytes.size()==afterPage.bytes.size()){
 				for(UINT y=0;y<beforePage.height;++y)for(UINT x=0;x<beforePage.width;++x){
@@ -5119,7 +5279,7 @@ Check(loading.loadState==Inkeys::UI::Bar::BarPageLoadState::Loading&&loading.sta
 			};
 			for(const bool epochChange:{false,true}){
 				state.scene.PointerMove({190,40});time+=20ms;(void)state.scene.Advance(time);
-				Check(!Inkeys::UI::UI3::DirtyRegionTracker::IsEmpty(state.scene.PendingDamage()),"rebuild starts with only partial hover damage");
+				Check(state.scene.IsInvalidated()&&!state.scene.Frame().FullPending(),"rebuild starts with only partial hover damage");
 				if(epochChange)++testEpoch.generation;else state.backingCapacity.cx+=23;
 				Check(present(true).status==PresentStatus::Success&&pagePixels()>10,
 					"new target or epoch redraws the entire viewport despite partial preexisting damage");
@@ -5547,10 +5707,10 @@ Check(loading.loadState==Inkeys::UI::Bar::BarPageLoadState::Loading&&loading.sta
 							++submittedFrames;return info.hdcSrc&&info.psize->cx==viewport.cx&&info.psize->cy==viewport.cy
 								&&info.pptDst->x==bounds.left&&info.pptDst->y==bounds.top;};
 						FrameContext frame;frame.epoch=epoch;frame.frameTime=stamp;state.frameTarget->BoundRenderer()->SetFrameLightingSnapshot({}, Inkeys::UI::Bar::GetBarEdgeLightingEnabled());
-						const auto result=PresentScene(index,state,nullptr,frame,bounds,state.backingCapacity,true,false,active,&sink);
+						const auto result=PresentPageFrame(index,state,nullptr,frame,bounds,state.backingCapacity,true,false,active,&sink);
 						if(blockResources&&index==0)Check(result.status==PresentStatus::Retry&&result.resourcesFailed,"resource failure keeps the staged workspace transaction pending");
 						else{Check(result.status==PresentStatus::Success&&result.pixelsSubmitted,"staged workspace uses real D2D/GetDC/ReleaseDC/EndDraw presentation");
-							if(result.status==PresentStatus::Success){state.scene.CommitPresented(!state.inputLocked);(void)state.scene.ConsumeDamage();}}
+							if(result.status==PresentStatus::Success)state.scene.CommitPresented(!state.inputLocked);}
 					}
 				};
 				const auto settle=[&]{for(int frame=0;frame<60;++frame)tick();};
@@ -5685,11 +5845,11 @@ Check(loading.loadState==Inkeys::UI::Bar::BarPageLoadState::Loading&&loading.sta
 							++submissions;return TRUE;};
 						// 关闭光源扩散，只测量主体填充与共享描边；透明 backing/光晕不定义底距。
 						surfaceState.frameTarget->BoundRenderer()->SetFrameLightingSnapshot({}, Inkeys::UI::Bar::GetBarEdgeLightingEnabled());
-						const auto result=PresentScene(index,surfaceState,nullptr,context,bounds,surfaceState.backingCapacity,true,false,
+						const auto result=PresentPageFrame(index,surfaceState,nullptr,context,bounds,surfaceState.backingCapacity,true,false,
 							surfaceState.scene.AnimationActive(),&sink);
 						Check(result.status==PresentStatus::Success&&result.pixelsSubmitted&&submissions==1&&EqualRect(&submitted,&bounds),
 							"each workspace handoff submits real D2D/GetDC pixels and its screen destination");
-						if(result.status==PresentStatus::Success){surfaceState.scene.CommitPresented();(void)surfaceState.scene.ConsumeDamage();}
+						if(result.status==PresentStatus::Success)surfaceState.scene.CommitPresented();
 						const LONG expected=layoutMonitor.bottom-static_cast<LONG>(std::lround(5*dpiScale))
 							-(stage==1?0:static_cast<LONG>(savedOffset));
 						const auto paintedBottom=visibleBottomFromPixels(surfaceState,submitted,size);
@@ -6969,16 +7129,7 @@ Check(loading.loadState==Inkeys::UI::Bar::BarPageLoadState::Loading&&loading.sta
 	{
 		if (debugEnabled.exchange(enabled, std::memory_order_acq_rel) == enabled)
 			return;
-		{
-			std::unique_lock renderLock(renderTransactionMutex);
-			// 与主栏一致，只在开关边界刷新整层覆盖；稳定蓝框不扩大后续 dirty。
-			for (auto& surface : surfaces)
-			{
-				surface.debugOverlayRefreshPending = true; ++surface.debugOverlayRevision;
-				// 重新武装最终帧锁存：静止时开关刷新帧即绿色最终帧，快速关开也不会停在红框。
-				(void)surface.debugFrameSleepLatch.Update(false, false);
-			}
-		}
+		// 开关边界（整窗刷新、重新武装末帧锁存）由各窗表面帧管线在下一次分类时比较观察值处理，这里只唤醒。
 		RequestAll();
 	}
 

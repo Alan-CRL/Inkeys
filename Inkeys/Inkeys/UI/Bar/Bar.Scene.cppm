@@ -20,6 +20,7 @@ export import Inkeys.UI.Bar.Metrics;
 export import Inkeys.UI.Bar.SurfaceLayout;
 import Inkeys.UI.UI3;
 import Inkeys.UI.RenderPipeline;
+import Inkeys.UI.Bar.PresentDecision;
 
 using namespace Inkeys::UI::UI3;
 
@@ -104,8 +105,7 @@ export namespace Inkeys::UI::Bar
 	};
 	struct BarSurfaceRenderResult
 	{
-		bool rendered = false, animationActive = false, invalidated = false;
-		RECT damage{};
+		bool rendered = false, animationActive = false;
 	};
 	struct BarSurfaceHooks
 	{
@@ -114,12 +114,22 @@ export namespace Inkeys::UI::Bar
 
 	struct PageSurfaceHitLayout;
 
+	// 翻页场景报给表面帧管线的本帧推进事实（只报事实，分类只在管线里做）。
+	struct BarPageFrameFacts
+	{
+		bool advanced = false;      // 宿主推进、场景动画、加载环或成员登记表/跟踪器有待呈现变化
+		bool progressOnly = false;  // 推进了但登记表确认像素未变（背景模式未登记，恒为假）
+		bool lighting = false;      // 订阅光照本帧有局部损伤（已并入跟踪器）
+	};
+
 	// 这里只保留分页的数据适配；按钮、输入、动画和渲染事务由主栏公共函数执行。
 	// More/Theme 是两个固定属性面板，不是可递归的 UI 节点图。
 	class BarPageSurface
 	{
 	public:
 		BarPageSurface();
+		// 呈现能力随场景声明（PPT 窗口 ULW 声明保活像素，白板翻页块声明自画调试框）；Reset 时保留。
+		explicit BarPageSurface(Inkeys::UI::UI3::SurfacePresenterCaps caps);
 		~BarPageSurface();
 		BarPageSurface(const BarPageSurface&) = delete;
 		BarPageSurface& operator=(const BarPageSurface&) = delete;
@@ -144,16 +154,25 @@ export namespace Inkeys::UI::Bar
 		// 设备缓存重置：按固定先后清场景自有设备资源并丢弃所绑定的帧目标，随后整窗失效。
 		void ReleaseDeviceResources() noexcept;
 		void Invalidate() noexcept;
+		// 管线定义：跟踪器有待呈现损伤、有未提交的整块请求，或最近一次准备的登记表候选未确认且有像素损伤。
 		[[nodiscard]] bool IsInvalidated() const noexcept;
-		[[nodiscard]] RECT PendingDamage() const noexcept;
-		[[nodiscard]] RECT ConsumeDamage() noexcept;
+		// 表面帧管线（ui3-layers.md §7.1）：跟踪器、需求决策与管线在场景内，Reset 后地址变化——每帧重新取，不缓存。
+		[[nodiscard]] Inkeys::UI::UI3::SurfaceFramePipeline& Frame() noexcept;
+		[[nodiscard]] BarPresentDecision& PresentDecision() noexcept;
+		// 每帧在 Classify 之前调用一次：登记字号修正（翻页修正按未登记处理）并取走本帧推进事实。
+		[[nodiscard]] BarPageFrameFacts TakeFrameFacts(bool hostAdvanced, bool settleAnimations = false) noexcept;
+		// 开帧：表面范围为整个 presentation 客户区，并入本帧登记表候选（受理时只确认这份候选）。
+		// 返回本帧登记表候选是否有像素损伤（ResolvePresent 的 registryHasDamage）。
+		bool BeginFramePlan(bool rootReplaced = false);
+		// 本次计划的业务损伤是否解析为整块（图层块据此给整块或局部损伤）。
+		[[nodiscard]] bool ResolvedFullDamage() const noexcept;
 		[[nodiscard]] BarPageSurfaceLayout Layout() const;
 		[[nodiscard]] BarPageSurfaceGeometry Geometry() const noexcept;
 		void VisitLabelsForTest(const std::function<void(const std::wstring&, RECT)>&) const;
 		[[nodiscard]] RECT LogicalBounds() const noexcept;
 		[[nodiscard]] RECT PresentationBounds() const noexcept;
 		[[nodiscard]] LONG PresentationOutsetPixels() const noexcept;
-		// 输入仅查询上次成功提交的快照，候选帧失败不能提前移动命中区域。
+		// 输入仅查询上次成功提交的快照，候选帧失败不能提前移动命中区域。只提交命中与面板，像素由表面帧管线受理。
 		void CommitPresented(bool inputEnabled = true) noexcept;
 		// 渲染线程冻结当前候选，随批次持有到受理或作废。释放候选不会改变输入。
 		[[nodiscard]] std::shared_ptr<const PageSurfaceHitLayout> FreezeHitLayout();
@@ -163,13 +182,15 @@ export namespace Inkeys::UI::Bar
 		std::function<bool(POINT)> CommittedScreenHit() const;
 		POINT CommittedLogicalOrigin() const noexcept;
 		bool CommittedButtonPoint(BarSurfaceButtonId, POINT& screen) const noexcept;
-		void AcceptHitLayout(const PageSurfaceHitLayout&, bool acceptRenderedFrame = false) noexcept;
-		// 固定候选快照只保留最新帧；异步原生回执不能确认后来推进的命中或清除新 damage。
+		void AcceptHitLayout(const PageSurfaceHitLayout&) noexcept;
+		// 图层批次受理（白板翻页块）：命中与面板几何落到同一版；像素已在光栅成功时由表面帧管线受理。
+		void AcceptBatchHitLayout(const PageSurfaceHitLayout&) noexcept;
+		// 固定候选快照只保留最新帧；异步原生回执不能确认后来推进的命中。
 		[[nodiscard]] std::uint64_t CapturePresentationCandidate() noexcept;
 		[[nodiscard]] bool IsPresentationCandidateCurrent(std::uint64_t serial) const noexcept;
-		// pixelsSubmitted=false：隐藏或无像素候选，只确认窗口与输入，不推进脏区登记表的像素快照。
+		// 窗口回执只确认命中与面板；像素已在提交成功时由表面帧管线受理（PPT 翻页 Q-D1）。
 		[[nodiscard]] bool CommitPresentationCandidate(std::uint64_t serial,
-			bool inputEnabled = true, bool pixelsSubmitted = true) noexcept;
+			bool inputEnabled = true) noexcept;
 		[[nodiscard]] std::uint64_t PresentedGeneration() const noexcept;
 		[[nodiscard]] std::optional<POINT> PresentationToLogical(POINT) const noexcept;
 		[[nodiscard]] bool HitTestBackground(POINT) const noexcept;

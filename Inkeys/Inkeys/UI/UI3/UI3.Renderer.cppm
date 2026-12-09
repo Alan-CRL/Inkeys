@@ -13,6 +13,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <utility>
 #include <vector>
@@ -482,6 +483,29 @@ protected:
 // 返回主光或点光本帧是否变化；变化的视觉键由表面帧管线 MarkLighting 登记。
 export bool AdvanceSurfaceLighting(LightingStateMachine& machine, UIRendering& renderer,
 	double animationDtSeconds, POINT layoutScreenOrigin, const UiFrameLightingInput& input);
+
+// 订阅者光照阶段的状态（每个订阅共享光照域的表面一份：翻页、形状编辑器）。
+export struct SubscribedSurfaceLighting
+{
+	std::uint64_t appliedRevision = 0;     // 已应用的共享光照修订号；0 表示下次必然重读
+	RECT appliedMapping{};                 // 已应用时表面在屏幕上的范围；变化即整块
+	SurfaceSharedLighting applied;
+	RECT previousPrimaryInfluence{}, previousCursorInfluence{}; // 上次主光、点光的影响圆外接矩形（表面局部像素）
+	// 换域或重建：下一次按映射变化整块。
+	void Invalidate() noexcept { appliedRevision = 0; appliedMapping = {}; }
+};
+export struct SubscribedLightingChange
+{
+	bool refreshed = false;  // 读到新光照并已写入绘制器
+	bool full = false;       // 映射或总开关变化：表面整块
+	RECT damage{};           // 表面局部像素：受光范围 ∩ 光照影响圆（旧 ∪ 新），已裁剪到表面
+};
+// 订阅者光照阶段（唯一实现）：读共享光照域，按表面映射写入绘制器快照，给出光照损伤。
+// mapping 为表面在屏幕上的像素范围（局部原点 = mapping 左上）；litBounds 为表面局部像素的受光范围
+// （可见面板或受光图元的外框）。主光与点光按各自是否变化计入；映射或总开关变化时 full。
+export SubscribedLightingChange AdvanceSubscribedSurfaceLighting(SubscribedSurfaceLighting& state,
+	UIRendering& renderer, LightingDomain domain, const RECT& mapping,
+	std::span<const RECT> litBounds, bool edgeLightingAllowed);
 
 // 输入几何均为像素；主栏保留每层独立合成，编辑器可对整枚Thumb统一淡出。
 export struct SliderThumbStyle

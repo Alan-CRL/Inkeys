@@ -4010,6 +4010,104 @@ namespace Inkeys::UI::Bar
 			report.Check(frozen,"bar.hosted.deadline.freeze-withdraws-on-commit");
 		}
 
+		// 白板三块各走自己的表面帧管线（任务 12-06 D）：翻页加载转圈期间不连带重画主栏块，
+		// 主栏面板动画期间不连带重画翻页块。按块统计 BeginBatch 给出的 redraw 次数。
+		void CheckWhiteboardPagerIndependence(Report& report)
+		{
+			using namespace Inkeys::Drawing::Draw3;
+			using Clock = std::chrono::steady_clock;
+			struct Options
+			{
+				bool animation = UiAnimationEnabled, edge = BarUiEdgeLightingEnabled, dynamic = BarUiDynamicEdgeLightingEnabled;
+				~Options() { UiAnimationEnabled = animation; BarUiEdgeLightingEnabled = edge; BarUiDynamicEdgeLightingEnabled = dynamic; }
+			} options;
+			// 转圈需要动画；关闭边缘光：光源随主栏变化时翻页的受光重画属于光照合同，不在本用例范围。
+			UiAnimationEnabled = true;
+			BarUiEdgeLightingEnabled = false;
+			BarUiDynamicEdgeLightingEnabled = false;
+			auto worker = CreateOffscreenInteractionWorker();
+			if (!worker) { report.Check(false,"bar.hosted.pager-independence.worker"); return; }
+			WhiteboardControlsHost host([] {});
+			Layers::LayerTable table;
+			auto& layer = table.Ensure(Layers::LayerKind::Controls);
+			const auto epoch = Pipeline::GetDeviceEpoch();
+			constexpr SIZE wide{4096,1080};
+			double now = 0;
+			const auto stage = [&](bool switching) {
+				now += 1;
+				host.Prepare(layer,wide,1,2,4,switching,0xffffff,0,false,1,now);
+			};
+			std::array<int,3> redraws{};
+			// 与生产同序：开批次后按块计划光栅；无需光栅的块以 S_FALSE 收尾，层表受理后宿主受理命中。
+			const auto present = [&] {
+				if (!host.BeginBatch(layer)) return false;
+				for (size_t i = 0; i < layer.tiles.size() && i < redraws.size(); ++i) redraws[i] += layer.tiles[i].redraw;
+				const auto result = table.Submit([&](const auto&, bool) {
+					for (size_t i = 0; i < layer.tiles.size(); ++i)
+					{
+						if (!layer.tiles[i].redraw) { host.DrawEnded(i,S_FALSE); continue; }
+						const auto bounds = layer.tiles[i].bounds;
+						FrameTarget bitmap(FrameTargetKind::PlainBitmap);
+						if (FAILED(bitmap.Ensure(epoch,bounds.right-bounds.left,bounds.bottom-bounds.top))) return false;
+						auto* dc = bitmap.DeviceContext();
+						dc->BeginDraw();
+						dc->Clear(D2D1::ColorF(0,0.f));
+						const HRESULT drawn = host.Paint(i,dc,epoch.generation);
+						const HRESULT ended = dc->EndDraw();
+						const HRESULT hr = FAILED(drawn) ? drawn : ended;
+						host.DrawEnded(i,hr);
+						if (FAILED(hr)) return false;
+					}
+					return true;
+				}, [] { return true; });
+				if (result == Layers::SubmitResult::Accepted) host.Accept(layer);
+				return result == Layers::SubmitResult::Accepted || result == Layers::SubmitResult::Unchanged;
+			};
+			// 每约 16 ms 一批（批次按实际时刻推进动画）。
+			const auto run = [&](Clock::duration span) {
+				redraws = {};
+				const auto end = Clock::now() + span;
+				while (Clock::now() < end)
+				{
+					if (!present()) return false;
+					std::this_thread::sleep_for(std::chrono::milliseconds(16));
+				}
+				return true;
+			};
+			// 等到三块连续数批都不再重画（入场与收尾动画结束）。
+			const auto settle = [&] {
+				const auto limit = Clock::now() + std::chrono::seconds(5);
+				for (int idle = 0; idle < 3;)
+				{
+					if (Clock::now() >= limit || !run(std::chrono::milliseconds(1))) return false;
+					idle = redraws == std::array<int,3>{} ? idle + 1 : 0;
+				}
+				return true;
+			};
+			stage(false);
+			const bool ready = settle() && layer.tiles.size() == 3;
+			report.Check(ready,"bar.hosted.pager-independence.baseline");
+			if (!ready) return;
+			// 翻页加载转圈（500 ms 延迟后出现并持续旋转）：只有翻页块重画。
+			stage(true);
+			const bool spinning = run(std::chrono::milliseconds(1200));
+			report.Check(spinning && redraws[0] == 0 && redraws[1] > 0,"bar.hosted.pager-independence.loading-skips-bar",
+				"bar=" + std::to_string(redraws[0]) + " left=" + std::to_string(redraws[1]));
+			stage(false);
+			if (!settle()) { report.Check(false,"bar.hosted.pager-independence.loading-settles"); return; }
+			// 主栏面板展开动画：只有主栏块重画。
+			host.RequestDrawPanel(true);
+			const auto opened = Clock::now() + std::chrono::seconds(5);
+			while (!(host.PublishedPanelMask() & BarPanelMask(BarPanelId::DrawAttribute)) && Clock::now() < opened)
+				std::this_thread::yield();
+			stage(false);
+			const bool animated = (host.PublishedPanelMask() & BarPanelMask(BarPanelId::DrawAttribute))
+				&& run(std::chrono::milliseconds(600));
+			report.Check(animated && redraws[0] > 0 && redraws[1] == 0 && redraws[2] == 0,
+				"bar.hosted.pager-independence.panel-skips-pagers",
+				"bar=" + std::to_string(redraws[0]) + " left=" + std::to_string(redraws[1]) + " right=" + std::to_string(redraws[2]));
+		}
+
 		void CheckHostedFrameHandoff(Report& report)
 		{
 			auto owner = std::make_unique<BarUISetClass>(BarInstancePolicy::Whiteboard());
@@ -5758,6 +5856,7 @@ namespace Inkeys::UI::Bar
 					catch (...) { report.Check(false, "bar.hosted.hover.exception", "unexpected exception"); }
 					CheckMinimalUi3Surface(report);
 					CheckWhiteboardStateDeadlines(report);
+					CheckWhiteboardPagerIndependence(report);
 					report.Check(I18n::load(1, L"JSON", L"zh-CN"), "whiteboard.pixels.language");
 					for (const int mode : {ThemeModeLight, ThemeModeDark})
 					{

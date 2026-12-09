@@ -20,6 +20,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <span>
 #include "../Whiteboard/Whiteboard.Theme.h"
 
 #include <cstdint>
@@ -43,6 +44,7 @@ import Inkeys.UI.UI3.Material;
 import Inkeys.UI.UI3.LoadingIndicator;
 import Inkeys.UI.UI3.FrameRing;
 import Inkeys.UI.UI3.Interaction;
+import Inkeys.UI.Bar.PresentDecision;
 
 using namespace Inkeys::UI::UI3;
 
@@ -58,6 +60,8 @@ namespace Inkeys::UI::Bar
 		constexpr EraserAttributeRect LargeThemeBounds{345,-301,575,-5};
 		constexpr EraserAttributeRect LargeThemeAnchor{195,-42.5,335,-10};
 		constexpr auto& ThemeColors=WhiteboardVisual::ThemeColors;
+		// 翻页场景跟踪器里唯一的分类键：成员登记表本帧有像素损伤（范围由开帧时并入的候选给出）。
+		constexpr DirtyVisualKey PageMembersDirtyKey=1;
 
 		bool Empty(const RECT& r) noexcept { return r.right<=r.left || r.bottom<=r.top; }
 		RECT Pixels(EraserAttributeRect r,double scale) noexcept
@@ -163,18 +167,16 @@ namespace Inkeys::UI::Bar
 		std::wstring shownCurrent,shownTotal;bool shownStatus=false;
 		BarSurfaceBackgroundSpec background;
 		BarSurfaceHooks hooks;
-		RECT logical{0,0,1,1},presentation{0,0,1,1},damage{};
+		RECT logical{0,0,1,1},presentation{0,0,1,1};
 		float scale=1;
 		double fontTargetScale=0;
-		bool initialized=false,backgroundOnly=false,active=false,invalidated=true,subscribed=false;
+		bool initialized=false,backgroundOnly=false,active=false,subscribed=false;
 		LightingSubscriberToken lightingSubscription=0;
 		std::chrono::steady_clock::time_point previousFrame{};
 		FrameAnimationClock animationClock;
 		bool frameSeen=false;
-		std::uint64_t appliedLightingRevision=0;
-		RECT appliedLightingPresentation{};
-		SurfaceSharedLighting appliedLighting;
-		RECT previousCursorDamage{}, previousPrimaryDamage{};
+		// 订阅者光照（UI3 唯一实现 AdvanceSubscribedSurfaceLighting 的状态）。
+		SubscribedSurfaceLighting subscribedLighting;
 		LightingDomain lightingDomain = LightingDomain::Desktop;
 		int FrontPanel(const PageSurfaceHitLayout& frame,double x,double y) const noexcept
 		{
@@ -207,8 +209,17 @@ namespace Inkeys::UI::Bar
 		// 布局/缩放/原点/字号策略/常驻透明度/背景模式/设备与生命周期仍走整幅脏区。
 		VisualDirtyRegistry visuals;
 		bool visualsRegistered=false;
-		// 最近一次准备的候选与随画面捕获的候选：回执确认时只提交被捕获（实际绘制）的那一次。
-		std::uint64_t preparedVisualSerial=0,capturedVisualSerial=0;
+		// ---- 表面帧管线（D，ui3-layers.md §7.1）：损伤账本、出帧需求、整块重试与受理只走 UI3 管线；PPT 窗口与白板翻页共用。
+		// 声明顺序即构造顺序：能力、跟踪器、决策先于管线（管线引用它们，Impl 在堆上地址稳定）。
+		SurfacePresenterCaps caps;
+		DirtyRegionTracker tracker;
+		BarPresentDecision decision;
+		SurfaceFramePipeline pipeline{tracker,decision,caps};
+		// 最近一次准备的登记表候选：开帧时并入，受理时只确认它。
+		VisualAttempt preparedAttempt;
+		bool preparedAttemptValid=false;
+		// 本帧订阅光照有局部损伤（TakeFrameFacts 取走）。
+		bool lightingThisFrame=false;
 		// 与 DrawingPose 同一平移：逻辑原点 − presentation 原点 + 姿态位移（亚像素向外取整）。
 		RECT MapPose(const RECT& local,EraserSurfacePose pose) const noexcept
 		{
@@ -324,7 +335,7 @@ namespace Inkeys::UI::Bar
 				},"page.heading");
 			for(BarSurfaceButtonId id=9;id<=17;++id)buttonEntry(themeGroup,id,2,"page.preview");
 		}
-		// 准备本帧登记表：必须在最后一次布局/内容/反馈更新之后、宿主读取 PendingDamage 与判断旧候选之前。
+		// 准备本帧登记表：必须在最后一次布局/内容/反馈更新之后、宿主开帧与判断旧候选之前。
 		void PrepareVisuals()
 		{
 			if(backgroundOnly||!initialized)return;
@@ -333,20 +344,15 @@ namespace Inkeys::UI::Bar
 			// 页码按钮的总页数槽是次文字，须随按钮一起解析（与 DrawButton 传入的 options.secondary 一致）。
 			for(BarSurfaceButtonId id=2;id<=17;++id){auto& button=Button(id);(void)PrepareButtonVisualInheritance(button,Inherit(button.button),id==3?&pageTotal:nullptr);}
 			if(!content.whiteboard)SetShapeBounds(dragHandle,DragHandleRect(),0,true);
-			const auto attempt=visuals.Prepare();preparedVisualSerial=attempt.serial;
-			bool revise=attempt.changedSincePrevious;
-			if(attempt.HasDamage()){
-				// damage 相对已确认快照：每次都并入（重复并入不扩大）。例如已确认 A、B 待回执时又回到 A，
-				// B 的回执清空 damage 后，下一次准备相对 B 得出的范围仍会补进来。
-				const RECT client{0,0,presentation.right-presentation.left,presentation.bottom-presentation.top};
-				const RECT r=IntersectDirtyRect(attempt.damage,client);
-				if(!Empty(r)){const RECT before=damage;DirtyRegionTracker::UnionInPlace(damage,r);revise|=!EqualRect(&before,&damage);}
-			}
-			// 状态有任何变化（即使 damage 为空或落在已有范围内）也递增修订号：等待回执的旧候选不再代表当前画面。
-			if(revise){invalidated=true;++damageRevision;}
+			const auto attempt=visuals.Prepare();
+			// 管线账本：只保存候选（开帧时并入）；有成员损伤时登记分类键，否则分类会把有登记的动画帧判为未分类整块。
+			preparedAttempt=attempt;preparedAttemptValid=true;pipeline.ResetKeepAlive();
+			if(attempt.HasDamage())tracker.MarkChanged(PageMembersDirtyKey);
+			// 状态有任何变化（即使像素损伤为空）也递增修订号：等待回执的旧候选不再代表当前画面。
+			if(attempt.changedSincePrevious)++damageRevision;
 		}
 
-		Impl()
+		explicit Impl(SurfacePresenterCaps presenterCaps={}):caps(presenterCaps)
 		{
 			renderer.ConfigureLocalizedTypography();
 			std::vector<std::shared_ptr<BarButtonClass>> list;
@@ -420,7 +426,9 @@ namespace Inkeys::UI::Bar
 			for(const auto& panel:frame.panels)if(panel.visible){
 				const auto& r=panel.interaction.bounds;
 				RECT inner=Pixels({r.left,r.top,r.right,r.bottom},frame.scale);OffsetRect(&inner,frame.logical.left,frame.logical.top);
-				RECT outer=inner;InflateRect(&outer,outset,outset);target.borders.push_back({outer,inner});
+				RECT outer=inner;InflateRect(&outer,outset,outset);
+				// 与光照损伤同口径：面板内的按钮也有点光描边，唤醒按“面板 ∩ 影响圆”判断（ui3-layers §7 订阅者光照）。
+				target.borders.push_back({outer,inner,true});
 			}
 			// hooks 按值带出注册表锁，Reset/销毁后也不访问 Impl。
 			target.notify=[callbacks=hooks]{if(callbacks.invalidate)callbacks.invalidate();if(callbacks.wake)callbacks.wake();};
@@ -436,14 +444,17 @@ namespace Inkeys::UI::Bar
 		}
 		void FullDamage() noexcept
 		{
-			damage={0,0,presentation.right-presentation.left,presentation.bottom-presentation.top};invalidated=true;++damageRevision;
+			// 没有视觉键登记的结构变化：管线整块并要求出帧（开帧期间留到下一帧）。
+			pipeline.RequireFull();++damageRevision;
 		}
 		void Include(RECT r) noexcept
 		{
 			const LONG pad=Outset();InflateRect(&r,pad,pad);
 			OffsetRect(&r,logical.left-presentation.left,logical.top-presentation.top);
 			r=IntersectDirtyRect(r,{0,0,presentation.right-presentation.left,presentation.bottom-presentation.top});
-			if(!Empty(r)){DirtyRegionTracker::UnionInPlace(damage,r);invalidated=true;++damageRevision;}
+			// 管线账本：按上一帧表面范围裁剪；范围变化本身已整块。
+			tracker.IncludeDamage({},r);
+			if(!Empty(r))++damageRevision;
 		}
 		LONG Outset() const noexcept { return backgroundOnly?0:static_cast<LONG>(std::ceil(DamageOutsetDip*scale)); }
 		void ConfigureButtonContent(BarButtonClass& button,const std::wstring& icon,
@@ -753,41 +764,20 @@ namespace Inkeys::UI::Bar
 		void RefreshLighting()
 		{
 			if(!subscribed)return;
-			SurfaceSharedLighting light;std::uint64_t revision;
-			{const auto snapshot=ReadSharedLighting(lightingDomain);light=snapshot.lighting;revision=snapshot.revision;}
-			if(subscribed&&(appliedLightingRevision!=revision||!EqualRect(&appliedLightingPresentation,&presentation))){
-				const bool mappingChanged=!EqualRect(&appliedLightingPresentation,&presentation);
-				const bool primaryChanged=SharedPrimaryLightChanged(appliedLighting,light);
-				renderer.SetFrameLightingSnapshot(ResolveSurfaceFrameLightingSnapshot(light,presentation,0), BarUiEdgeLightingEnabled);
-				// 主光与点光各自只重画受影响的面板边框带（旧 ∪ 新）；映射或总开关变化时整块。
-				const auto borderDamage=[&](const RECT& influence){
-					RECT result{};
-					if(Empty(influence))return result;
-					for(const auto& panel:panels)if(panel.Candidate().visible){
-						const auto& r=panel.Candidate().interaction.bounds;
-						RECT contentPixels=Pixels({r.left,r.top,r.right,r.bottom},scale);
-						OffsetRect(&contentPixels,logical.left-presentation.left,logical.top-presentation.top);
-						RECT outer=contentPixels;InflateRect(&outer,Outset(),Outset());
-						DirtyRegionTracker::UnionInPlace(result,ResolveLightBorderDamage(outer,contentPixels,influence));
-					}
-					return result;
-				};
-				const RECT cursorDamage=light.edgeLightingEnabled&&light.cursorVisible&&light.cursorIntensity>0.0001
-					?borderDamage(renderer.GetFrameCursorLightDamageBounds()):RECT{};
-				const RECT primaryDamage=light.edgeLightingEnabled&&light.primaryVisible
-					?borderDamage(renderer.GetFramePrimaryLightDamageBounds()):RECT{};
-				if(mappingChanged||light.edgeLightingEnabled!=appliedLighting.edgeLightingEnabled)FullDamage();
-				else{
-					RECT changedLight=previousCursorDamage;DirtyRegionTracker::UnionInPlace(changedLight,cursorDamage);
-					if(primaryChanged){
-						DirtyRegionTracker::UnionInPlace(changedLight,previousPrimaryDamage);
-						DirtyRegionTracker::UnionInPlace(changedLight,primaryDamage);
-					}
-					changedLight=IntersectDirtyRect(changedLight,{0,0,presentation.right-presentation.left,presentation.bottom-presentation.top});
-					if(!Empty(changedLight)){DirtyRegionTracker::UnionInPlace(damage,changedLight);invalidated=true;++damageRevision;}
-				}
-				previousCursorDamage=cursorDamage;previousPrimaryDamage=primaryDamage;appliedLighting=light;
-				appliedLightingRevision=revision;appliedLightingPresentation=presentation;
+			// 受光范围：候选与已呈现的可见面板（外扩边框/点光/抗锯齿余量），表面局部像素。
+			// 面板移动或开合由登记表补画，这里只覆盖光源变化落在面板上的部分（含面板内按钮的点光描边）。
+			std::array<RECT,6> lit{};std::size_t count=0;
+			for(const auto& panel:panels)for(const auto* frame:{&panel.Candidate(),&panel.Presented()})if(frame->visible){
+				const auto& r=frame->interaction.bounds;
+				RECT outer=Pixels({r.left,r.top,r.right,r.bottom},scale);
+				OffsetRect(&outer,logical.left-presentation.left,logical.top-presentation.top);
+				InflateRect(&outer,Outset(),Outset());lit[count++]=outer;
+			}
+			const auto change=AdvanceSubscribedSurfaceLighting(subscribedLighting,renderer,lightingDomain,presentation,
+				std::span<const RECT>(lit.data(),count),BarUiEdgeLightingEnabled);
+			if(change.full)FullDamage();
+			else if(!Empty(change.damage)){
+				tracker.IncludeDamage({},change.damage);lightingThisFrame=true;++damageRevision;
 			}
 		}
 		void UpdateFeedback()
@@ -1008,6 +998,7 @@ namespace Inkeys::UI::Bar
 	};
 
 	BarPageSurface::BarPageSurface():impl_(std::make_unique<Impl>()){}
+	BarPageSurface::BarPageSurface(SurfacePresenterCaps caps):impl_(std::make_unique<Impl>(caps)){}
 	BarPageSurface::~BarPageSurface(){SetSharedLightingSubscribed(false);}
 	// 订阅捕获稳定的 Impl 地址，移动 unique_ptr 不改变注册目标。
 	BarPageSurface::BarPageSurface(BarPageSurface&& other) noexcept:impl_(std::move(other.impl_)){}
@@ -1075,7 +1066,7 @@ namespace Inkeys::UI::Bar
 			[owner=impl_.get()]{return owner->SnapshotLightingTarget();},impl_->lightingDomain);
 		else{RemoveSharedLightingSubscriber(impl_->lightingSubscription);impl_->lightingSubscription=0;}
 		// 订阅可晚于本帧 Advance/SetBounds；首帧不等待下一次光源发布。
-		if(value){impl_->appliedLightingRevision=0;impl_->RefreshLighting();}
+		if(value){impl_->subscribedLighting.appliedRevision=0;impl_->RefreshLighting();}
 	}
 	void BarPageSurface::SetSharedLightingDomain(LightingDomain domain) noexcept
 	{
@@ -1083,8 +1074,8 @@ namespace Inkeys::UI::Bar
 		const bool subscribed=impl_->subscribed;
 		if(subscribed)SetSharedLightingSubscribed(false);
 		impl_->lightingDomain=domain;
-		// 换域后旧光照的快照与边框损伤不再有效，下一次刷新按映射变化整块。
-		impl_->appliedLightingRevision=0;impl_->appliedLightingPresentation={};
+		// 换域后旧光照的快照与影响范围不再有效，下一次刷新按映射变化整块。
+		impl_->subscribedLighting.Invalidate();
 		if(subscribed)SetSharedLightingSubscribed(true);
 	}
 	void BarPageSurface::Reset() noexcept
@@ -1097,7 +1088,8 @@ namespace Inkeys::UI::Bar
 		// 重建分页场景时清空命中几何，保留版号水位，避免迟到回执恢复已退休的区域。
 		const auto nextVersion=impl_->nextHitVersion;
 		const auto acceptedVersion=impl_->acceptedHitVersion;
-		impl_=std::make_unique<Impl>();
+		// 呈现能力属于宿主窗口/块，重建场景时带过去；管线随新 Impl 重建，宿主不得缓存其引用。
+		impl_=std::make_unique<Impl>(impl_->caps);
 		impl_->nextHitVersion=nextVersion;
 		impl_->acceptedHitVersion=acceptedVersion;
 		if(target)BindFrameTarget(target);
@@ -1124,9 +1116,38 @@ namespace Inkeys::UI::Bar
 		impl_->FullDamage();
 	}
 	void BarPageSurface::Invalidate() noexcept{impl_->FullDamage();impl_->Wake();}
-	bool BarPageSurface::IsInvalidated() const noexcept{return impl_->invalidated;}
-	RECT BarPageSurface::PendingDamage() const noexcept{return impl_->damage;}
-	RECT BarPageSurface::ConsumeDamage() noexcept{const auto d=impl_->damage;impl_->damage={};impl_->invalidated=false;return d;}
+	bool BarPageSurface::IsInvalidated() const noexcept
+	{
+		// 管线定义（d0 R-04）：登记表候选只有在尚未被受理确认时才算待呈现。
+		const auto& p=*impl_;
+		return p.tracker.HasPendingDamage()||p.pipeline.FullPending()
+			||(p.preparedAttemptValid&&p.preparedAttempt.HasDamage()&&p.preparedAttempt.serial>p.visuals.CommittedSerial());
+	}
+	SurfaceFramePipeline& BarPageSurface::Frame() noexcept{return impl_->pipeline;}
+	BarPresentDecision& BarPageSurface::PresentDecision() noexcept{return impl_->decision;}
+	BarPageFrameFacts BarPageSurface::TakeFrameFacts(bool hostAdvanced,bool settleAnimations) noexcept
+	{
+		auto& p=*impl_;
+		// 字号修正系数在绘制时才推进（被裁剪拒绘的按钮不推进），登记表采样无法代表本帧结果：翻页的修正一律按未登记处理（整块兜底）。
+		const bool fontPending=!settleAnimations&&p.renderer.FontAnimationsActive();
+		p.pipeline.ObserveFont(fontPending,fontPending);
+		const bool registryDamage=p.preparedAttemptValid&&!p.backgroundOnly&&p.preparedAttempt.HasDamage();
+		BarPageFrameFacts facts;
+		facts.lighting=std::exchange(p.lightingThisFrame,false);
+		// 只报事实：宿主推进（中键吸附、边界动画等）、场景动画、加载环与待呈现的损伤都算推进；分类只在管线里做。
+		facts.advanced=hostAdvanced||p.active||LoadingIndicatorAnimationActive(settleAnimations)||registryDamage||p.tracker.HasPendingDamage();
+		facts.progressOnly=p.visualsRegistered&&!p.backgroundOnly&&!registryDamage&&!facts.lighting;
+		return facts;
+	}
+	bool BarPageSurface::BeginFramePlan(bool rootReplaced)
+	{
+		auto& p=*impl_;
+		const RECT surface{0,0,p.presentation.right-p.presentation.left,p.presentation.bottom-p.presentation.top};
+		const bool registered=p.visualsRegistered&&!p.backgroundOnly&&p.preparedAttemptValid;
+		p.pipeline.BeginDamage(surface,&p.visuals,registered?&p.preparedAttempt:nullptr,false,rootReplaced);
+		return registered&&p.preparedAttempt.HasDamage();
+	}
+	bool BarPageSurface::ResolvedFullDamage() const noexcept{return impl_->tracker.ResolvedFullDamage();}
 	BarPageSurfaceLayout BarPageSurface::Layout() const
 	{
 		BarPageSurfaceLayout result{impl_->logical,impl_->presentation,impl_->scale};
@@ -1221,20 +1242,23 @@ namespace Inkeys::UI::Bar
 		AcceptHitLayout(hidden);
 	}
 
-	void BarPageSurface::AcceptHitLayout(const PageSurfaceHitLayout& layout, bool acceptRenderedFrame) noexcept
+	void BarPageSurface::AcceptHitLayout(const PageSurfaceHitLayout& layout) noexcept
 	{
 		std::scoped_lock lock(impl_->inputMutex);
 		if(layout.version<=impl_->acceptedHitVersion)return;
 		impl_->committed=layout;
 		impl_->committed.generation=layout.version;
 		impl_->acceptedHitVersion=layout.version;
-		if (acceptRenderedFrame)
-		{
-			// WholeBatch 的渲染实例在受理前没有再次推进；面板与实际脏区同时落到同一版。
-			for (auto& panel : impl_->panels) panel.CommitPresented();
-			if (impl_->preparedVisualSerial) (void)impl_->visuals.Commit(impl_->preparedVisualSerial);
-			(void)ConsumeDamage();
-		}
+	}
+	void BarPageSurface::AcceptBatchHitLayout(const PageSurfaceHitLayout& layout) noexcept
+	{
+		std::scoped_lock lock(impl_->inputMutex);
+		if(layout.version<=impl_->acceptedHitVersion)return;
+		impl_->committed=layout;
+		impl_->committed.generation=layout.version;
+		impl_->acceptedHitVersion=layout.version;
+		// 批次的渲染实例在受理前没有再次推进：面板几何与命中落到同一版。像素（登记表、损伤）不在这里确认（§2.1 光栅确认）。
+		for (auto& panel : impl_->panels) panel.CommitPresented();
 	}
 	void BarPageSurface::CommitPresented(bool inputEnabled) noexcept
 	{
@@ -1243,13 +1267,12 @@ namespace Inkeys::UI::Bar
 		for(auto& button:impl_->committed.buttons)button.enabled&=inputEnabled;
 		impl_->committedSerial=impl_->capturedSerial;
 		for(auto& panel:impl_->panels)panel.CommitPresented();
-		if(impl_->preparedVisualSerial)(void)impl_->visuals.Commit(impl_->preparedVisualSerial);
+		// 像素（登记表快照）只由表面帧管线的受理确认，这里不再推进。
 	}
 	std::uint64_t BarPageSurface::CapturePresentationCandidate() noexcept
 	{
 		impl_->capturedCandidate=impl_->candidate;
 		impl_->capturedDamageRevision=impl_->damageRevision;
-		impl_->capturedVisualSerial=impl_->preparedVisualSerial;
 		const auto serial=++impl_->capturedSerial;
 		for(auto& panel:impl_->panels)panel.CaptureCandidate(serial);
 		return serial;
@@ -1259,7 +1282,7 @@ namespace Inkeys::UI::Bar
 		return std::all_of(impl_->panels.begin(),impl_->panels.end(),[serial](const Panel& panel){return panel.CanConfirm(serial);})
 			&&impl_->capturedDamageRevision==impl_->damageRevision;
 	}
-	bool BarPageSurface::CommitPresentationCandidate(std::uint64_t serial,bool inputEnabled,bool pixelsSubmitted) noexcept
+	bool BarPageSurface::CommitPresentationCandidate(std::uint64_t serial,bool inputEnabled) noexcept
 	{
 		if(!serial||serial!=impl_->capturedSerial||serial<=impl_->committedSerial)return false;
 		std::scoped_lock lock(impl_->inputMutex);
@@ -1269,11 +1292,7 @@ namespace Inkeys::UI::Bar
 		for(auto& button:impl_->committed.buttons)button.enabled&=inputEnabled;
 		impl_->committedSerial=serial;
 		for(auto& panel:impl_->panels)panel.ConfirmPresented(serial);
-		// 登记表只推进到被捕获（实际绘制）的那一次准备；之后的变化仍与它比较。
-		// 隐藏或无像素候选没有改变窗口像素，不推进登记表快照（下一次准备仍与上次上屏状态比较）。
-		if(pixelsSubmitted&&impl_->capturedVisualSerial)(void)impl_->visuals.Commit(impl_->capturedVisualSerial);
-		// 捕获后的反馈/光照失效仍归下一帧，旧回执只消费它实际覆盖的 damage。
-		if(impl_->capturedDamageRevision==impl_->damageRevision){impl_->damage={};impl_->invalidated=false;}
+		// Q-D1：像素已在 ULW 成功时由管线受理（登记表与跟踪器一并确认），回执不推进像素快照、不清损伤。
 		return true;
 	}
 	std::uint64_t BarPageSurface::PresentedGeneration() const noexcept
@@ -1394,6 +1413,6 @@ namespace Inkeys::UI::Bar
 		dc->SetTransform(original);p.renderer.SetFrameZoom(p.scale);p.renderer.SetFrameDiffuseMaskGeometryScale(1);
 		p.renderer.SetFontTargetScale(1.0);p.renderer.SetFontTargetZoom(p.fontTargetScale>0?p.fontTargetScale:p.scale);p.renderer.SetFrameDiffuseReferenceZoom(p.scale);
 		p.renderer.SetFrameLightingSnapshot(style.lighting,style.edgeLighting);
-		return {true,p.active||p.renderer.FontAnimationsActive(),p.invalidated,p.damage};
+		return {true,p.active||p.renderer.FontAnimationsActive()};
 	}
 }

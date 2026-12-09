@@ -3614,14 +3614,24 @@ namespace Inkeys::UI::Bar
 			expect(configured,"production PageSurface icon configures");
 			const bool savedFractional=Inkeys::config.Experimental.Inkeys3.UI3.AllowFractionalFontSize.load();
 			const auto policyTime=std::chrono::steady_clock::now();
+			// 损伤只由表面帧管线受理：走一次计划并成功受理（不光栅），作为“已消费损伤”的起点。
+			const auto acceptPagePlan=[&]{
+				auto& frame=scene.Frame();const auto facts=scene.TakeFrameFacts(false);
+				(void)frame.Classify({facts.advanced,false,facts.lighting,false,facts.progressOnly,false,false});
+				const bool registry=scene.BeginFramePlan(false);const RECT bounds=scene.PresentationBounds();
+				const RECT business=frame.ResolveBusiness();
+				const auto plan=frame.ResolvePresent({business,{0,0,bounds.right-bounds.left,bounds.bottom-bounds.top},false,false,false,registry,false});
+				(void)static_cast<Inkeys::UI::UI3::SurfacePresentDecision&>(scene.PresentDecision()).CompleteAttempt(Inkeys::UI::UI3::SurfacePresentOutcome{true,true});
+				(void)frame.Accept(plan.revision,{});
+			};
 			Inkeys::config.Experimental.Inkeys3.UI3.AllowFractionalFontSize=false;
-			(void)scene.Advance(policyTime);(void)scene.ConsumeDamage();
+			(void)scene.Advance(policyTime);acceptPagePlan();
 			expect(!scene.IsInvalidated(),"font policy fixture starts with consumed damage");
 			Inkeys::config.Experimental.Inkeys3.UI3.AllowFractionalFontSize=true;
 			(void)scene.Advance(policyTime);
 			expect(scene.IsInvalidated(),"same-time idle PageSurface invalidates on font policy change");
 			scene.SetOpacity(0,0);
-			(void)scene.Advance(policyTime+std::chrono::milliseconds(1));(void)scene.ConsumeDamage();
+			(void)scene.Advance(policyTime+std::chrono::milliseconds(1));acceptPagePlan();
 			expect(!scene.IsInvalidated(),"hidden font policy fixture starts without geometry damage");
 			Inkeys::config.Experimental.Inkeys3.UI3.AllowFractionalFontSize=false;
 			(void)scene.Advance(policyTime+std::chrono::milliseconds(1));
