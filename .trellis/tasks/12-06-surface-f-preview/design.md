@@ -14,3 +14,8 @@
 
 - 预览离屏：局部累积 = 整块逐像素；静止不出帧。
 - 变异：预览恢复自写主光锚点、恢复 `frame.active` 自累，各应被抓到。
+
+## 开工前复核裁定（2026-12-07，优先于上文）
+
+Q-F1 选 1：预览光照采用桌面主栏规则，共享入口接受工具快照（含激光映射与 Shape 取色，桌面两处调用点一并改用）；Q-F1b：预览沙盒新增图形颜色（初值取桌面默认）；Q-F2 选 1：F1a 主栏/More/形状/橡皮登记抽共享入口（加 pressed/lifted/returning/returnOpacity 等参数），F1b 绘制属性登记改按共享绘制输入采样（单独门禁与复审）。预览调试框由管线给出范围、`StrokeDebugFrames` 描边。
+权威汇总：`12-06-ui3-hosted-surface-parity/research/prestart-review.md`（§2 统一合同、§5 更正）。
