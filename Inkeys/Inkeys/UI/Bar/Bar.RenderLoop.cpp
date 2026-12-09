@@ -2462,7 +2462,7 @@ void PrepareBarPanelVisuals(BarRenderLoopState& state, BarUISetClass& owner, dou
 		display != state.wordMap.end() && display->second)
 	{
 		// 与绘制同一公式：粗细读数由已采样的粗细值派生，准备时先写入，绘制时重写同值。
-		const std::wstring text = Inkeys::UI::Bar::Detail::FormatWidthDipText(
+		const std::wstring text = Inkeys::UI::Bar::Detail::FormatWidthDipDecimalText(
 			IW(I18nKey.UI.Bar.DrawAttributes.ThicknessFormat), state.drawAttributePenThickness.val);
 		display->second->content.SetVal(text);
 		display->second->content.SetTar(text);
@@ -8393,8 +8393,10 @@ BarAnimationEnvelope BarRenderLoopCoordinator::PredictMainBarAnimationEnvelope(
 						? static_cast<double>(range.max)
 						: max(0.0, ValueRange(
 							state.drawAttributePenThickness).maximum);
-					const auto measuredThicknessText = Inkeys::UI::Bar::Detail::FormatWidthDipNumber(
+					auto measuredThicknessText = Inkeys::UI::Bar::Detail::FormatWidthDipDecimal(
 						maximumThickness);
+					// 读数带一位小数；整数最大值也按“整数位 + .8”保守预留，量程内任何小数读数都不越界。
+					if (measuredThicknessText.find(L'.') == std::wstring::npos) measuredThicknessText += L".8";
 					if (state.drawAttributeThicknessEnvelopeMeasuredText != measuredThicknessText)
 					{
 						// 缓存按实际整数文字更新，合法大值不能共用旧测量键。

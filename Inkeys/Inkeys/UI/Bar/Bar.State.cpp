@@ -67,7 +67,7 @@ void BarStateClass::ThicknessDisplayUpdate()
 }
 void BarStateClass::ThicknessDisplayUpdate(double penWidth)
 {
-	wstring tar = Inkeys::UI::Bar::Detail::FormatWidthDipText(
+	wstring tar = Inkeys::UI::Bar::Detail::FormatWidthDipDecimalText(
 		IW(I18nKey.UI.Bar.DrawAttributes.ThicknessFormat), penWidth);
 
 	owner_.wordMap[BarUISetWordEnum::DrawAttributeBar_ThicknessDisplay]->content.SetTar(tar);

@@ -95,7 +95,8 @@ extern const double BarUiDividerRadius;
 namespace
 {
 	constexpr double BarColorSwatchCursorLightIntensity = 0.50;
-	constexpr int BarThicknessFineDialVisibleTickLimit = 64;
+	// 0.1 DIP 一格，可见窗口约 40～50 格，留出余量。
+	constexpr int BarThicknessFineDialVisibleTickLimit = 128;
 }
 
 namespace Inkeys::UI::Bar
@@ -2412,24 +2413,28 @@ namespace Inkeys::UI::Bar
 					}
 						double visibleValueRadius =
 							BarThicknessFineDialThetaLimit / angularStep;
-					int firstTick = max(static_cast<int>(ceil(renderRange.min)),
-							static_cast<int>(ceil(
-								visualValue - visibleValueRadius)));
-					int lastTick = min(static_cast<int>(floor(renderRange.max)),
-							static_cast<int>(floor(
-								visualValue + visibleValueRadius)));
+					// 刻度以 0.1 DIP 为单位（整数个十分位）编号，避免浮点循环累积误差。
+					const auto toTenth = [](double dip, bool up)
+					{
+						const double scaled = std::round(dip * 1.0e6) / 1.0e5;
+						return static_cast<int>(up ? ceil(scaled) : floor(scaled));
+					};
+					int firstTick = max(toTenth(renderRange.min, true),
+							toTenth(visualValue - visibleValueRadius, true));
+					int lastTick = min(toTenth(renderRange.max, false),
+							toTenth(visualValue + visibleValueRadius, false));
 						if (lastTick - firstTick + 1
 							> BarThicknessFineDialVisibleTickLimit)
 						{
 							int centerTick = static_cast<int>(
-								lround(visualValue));
-						firstTick = max(static_cast<int>(ceil(renderRange.min)),
+								lround(visualValue * 10.0));
+						firstTick = max(toTenth(renderRange.min, true),
 								centerTick
 									- BarThicknessFineDialVisibleTickLimit / 2);
-						lastTick = min(static_cast<int>(floor(renderRange.max)),
+						lastTick = min(toTenth(renderRange.max, false),
 								firstTick
 									+ BarThicknessFineDialVisibleTickLimit - 1);
-						firstTick = max(static_cast<int>(ceil(renderRange.min)),
+						firstTick = max(toTenth(renderRange.min, true),
 								lastTick
 									- BarThicknessFineDialVisibleTickLimit + 1);
 						}
@@ -2529,11 +2534,11 @@ namespace Inkeys::UI::Bar
 							if (rangeTransitionActive)
 							{
 								oldRangeMember = tick
-									>= paint.dial.oldRange.min
-									&& tick <= paint.dial.oldRange.max;
+									>= toTenth(paint.dial.oldRange.min, true)
+									&& tick <= toTenth(paint.dial.oldRange.max, false);
 								newRangeMember = tick
-									>= paint.dial.newRange.min
-									&& tick <= paint.dial.newRange.max;
+									>= toTenth(paint.dial.newRange.min, true)
+									&& tick <= toTenth(paint.dial.newRange.max, false);
 								rangeMembershipOpacity = max(
 									oldRangeMember
 										? static_cast<double>(
@@ -2546,7 +2551,7 @@ namespace Inkeys::UI::Bar
 								if (rangeMembershipOpacity <= 0.000001)
 									continue;
 							}
-							double theta = (static_cast<double>(tick)
+							double theta = (static_cast<double>(tick) / 10.0
 								- visualValue) * angularStep;
 							if (abs(theta) > BarThicknessFineDialThetaLimit)
 								continue;
@@ -2567,16 +2572,21 @@ namespace Inkeys::UI::Bar
 							double tickOpacity = fineDialOpacity * edgeFade
 								* (0.30 + 0.70 * depth);
 							tickOpacity *= rangeMembershipOpacity;
-							bool logicalEndpoint = tick == logicalRange.min
-								|| tick == logicalRange.max;
+							// tick 为十分位编号；端点按同一换算比较，避免浮点误差。
+								const auto sameTenth = [&](double dip) { return toTenth(dip, false) == tick && toTenth(dip, true) == tick; };
+								bool logicalEndpoint = sameTenth(logicalRange.min)
+								|| sameTenth(logicalRange.max);
 							bool retiringEndpoint = rangeTransitionActive
 								&& oldRangeMember
-								&& (tick == paint.dial.oldRange.min
-									|| tick == paint.dial.oldRange.max);
+								&& (sameTenth(paint.dial.oldRange.min)
+									|| sameTenth(paint.dial.oldRange.max));
 							bool endpoint = logicalEndpoint || retiringEndpoint;
-							bool major = tick % 5 == 0 || endpoint;
+							// 整数 DIP 为长刻度并标数字，0.5 为中刻度，其余 0.1 为短刻度。
+								bool integerTick = tick % 10 == 0;
+								bool major = integerTick || endpoint;
 							// 预激活统一为短刻度，正式层再引入 major 长度和线宽。
-							double majorProgress = major ? selectionProgress : 0.0;
+							double majorProgress = major ? selectionProgress
+									: tick % 5 == 0 ? selectionProgress * 0.5 : 0.0;
 							double tickLength = (BarThicknessFineDialTickLengthDip
 								+ (BarThicknessFineDialMajorTickLengthDip
 									- BarThicknessFineDialTickLengthDip)
@@ -2605,11 +2615,11 @@ namespace Inkeys::UI::Bar
 										(1.0 + 0.4 * majorProgress)
 										* panelAnimationScale * uiZoom)));
 
-							if (major && tickOpacity > 0.000001
+							if (integerTick && tickOpacity > 0.000001
 								&& selectionProgress > 0.000001)
 							{
 								auto* label = penPreview.GetThicknessFineDialLabelLayout(
-									contentRenderer, tick, uiZoom, barDeviceContext);
+									contentRenderer, tick / 10, uiZoom, barDeviceContext);
 								if (label && label->layout
 									&& labelCandidateCount
 										< labelCandidates.size())
@@ -2634,7 +2644,7 @@ namespace Inkeys::UI::Bar
 							}
 						}
 
-						// 所有可见 5 倍数和端点都绘制，避免投影移动时交错淘汰数字。
+						// 所有可见整数刻度都绘制数字，避免投影移动时交错淘汰数字。
 						for (size_t index = 0;
 							index < labelCandidateCount; ++index)
 						{
@@ -2871,7 +2881,7 @@ namespace Inkeys::UI::Bar
 			}
 
 			wstring thicknessText =
-				Inkeys::UI::Bar::Detail::FormatWidthDipText(
+				Inkeys::UI::Bar::Detail::FormatWidthDipDecimalText(
 				paint.thicknessFormat,
 				displayedThickness);
 			thicknessDisplay->content.SetVal(thicknessText);
@@ -3216,7 +3226,7 @@ namespace Inkeys::UI::Bar
 		if (previewGeometry.valid && popupScale > 0.000001
 			&& sliderThumb->w.val > 0.0 && sliderThumb->h.val > 0.0)
 		{
-			const auto previewTextDip = Inkeys::UI::Bar::Detail::FormatWidthDipNumber(
+			const auto previewTextDip = Inkeys::UI::Bar::Detail::FormatWidthDipDecimal(
 				in.widthDip);
 			// 整数未变化时复用 DWrite 测量，稳定帧不重复创建 TextLayout。
 			if (previewTextDip != measuredText)

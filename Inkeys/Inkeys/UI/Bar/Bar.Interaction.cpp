@@ -4449,8 +4449,8 @@ public:
 			widthSnapshot.penWidthContext = { 42, 0, 264.0, 2560, 1440 };
 			widthSnapshot.Pen.Brush1.widthSelection = { Source::Preset, Preset::Medium, 3.0 };
 			const auto metrics = GetPenWidthMetrics(widthSnapshot);
-			require(abs(metrics.idealCanvasWidthPx - 5.333333333333333) < 0.000001,
-				"bar-production-continuous-1440p");
+			require(abs(metrics.idealCanvasWidthPx - 1.9 * 2.75) < 0.000001,
+				"bar-production-1440p-quantized-to-tenth-dip");
 			require(abs(GetBarCurrentPenThicknessVisualWidth(1.0, widthSnapshot)
 				- GetBarCurrentPenThicknessVisualWidth(3.0, widthSnapshot)) < 0.000001,
 				"bar-custom-layout-zoom-does-not-affect-ink");
@@ -4497,22 +4497,22 @@ public:
 				StateModeTransitionRevision());
 			require(abs(static_cast<double>(shared.thicknessSliderCandidateWidth) - fractionalWidth)
 				< 0.000001, "fine-dial-entry-keeps-origin-fraction");
-			session.thicknessFineDialRawValue = fractionalWidth + 0.5;
-			require(abs(session.PublishThicknessFineDialCandidate() - (fractionalWidth + 1.0))
+			session.thicknessFineDialRawValue = fractionalWidth + 0.06;
+			require(abs(session.PublishThicknessFineDialCandidate() - (fractionalWidth + 0.1))
 				< 0.000001, "fine-dial-positive-half-step");
-			session.thicknessFineDialRawValue = fractionalWidth - 0.5;
+			session.thicknessFineDialRawValue = fractionalWidth - 0.06;
 			// 该真实量程下限为 1 DIP；负向半步不得越过端点。
-			require(abs(session.PublishThicknessFineDialCandidate() - (std::max)(range.min, fractionalWidth - 1.0))
+			require(abs(session.PublishThicknessFineDialCandidate() - (std::max)(range.min, fractionalWidth - 0.1))
 				< 0.000001, "fine-dial-negative-half-step-boundary-clamp");
 			session.CancelThicknessFineDialSelection();
 			const double interiorOrigin = fractionalWidth + 2.0;
 			session.BeginThicknessFineDialDrag(interiorOrigin, 100.0, 4.0, range,
 				StateModeTransitionRevision());
-			session.thicknessFineDialRawValue = interiorOrigin - 0.5;
-			require(abs(session.PublishThicknessFineDialCandidate() - (interiorOrigin - 1.0))
+			session.thicknessFineDialRawValue = interiorOrigin - 0.06;
+			require(abs(session.PublishThicknessFineDialCandidate() - (interiorOrigin - 0.1))
 				< 0.000001, "fine-dial-negative-half-step-preserves-interior-fraction");
-			session.thicknessFineDialRawValue = interiorOrigin + 0.5;
-			require(abs(session.PublishThicknessFineDialCandidate() - (interiorOrigin + 1.0))
+			session.thicknessFineDialRawValue = interiorOrigin + 0.06;
+			require(abs(session.PublishThicknessFineDialCandidate() - (interiorOrigin + 0.1))
 				< 0.000001, "fine-dial-interior-half-step-symmetry");
 			session.CancelThicknessFineDialSelection();
 			session.CommitThicknessFineDialSelection();
@@ -4528,7 +4528,7 @@ public:
 				&& abs(GetPenWidthMetrics(GetStateModeSnapshot()).resolvedWidthDip
 					- (fractionalWidth + 1.0)) < 0.000001,
 				"fine-dial-real-commit-keeps-fractional-origin");
-			const double sliderAdjustedWidth = fractionalWidth + 2.25;
+			const double sliderAdjustedWidth = fractionalWidth + 2.2;
 			session.BeginThicknessFineDialDrag(sliderAdjustedWidth, 100.0, 4.0, range,
 				StateModeTransitionRevision(), true);
 			session.CommitThicknessFineDialSelection(false);
@@ -4571,7 +4571,8 @@ public:
 						const double targetDip = tool == PenToolSelectionEnum::Laser
 							? GetBarLaserThicknessPresetDip(index, snapshot)
 							: GetBarThicknessPresetMetrics(snapshot.Pen.ModeSelect, index, snapshot).resolvedWidthDip;
-						require(SetPenWidth(targetDip + 1.0, false), "bar-seed-nonpreset-width");
+						// 偏移 1.3 DIP：量化到 0.1 后不会恰好落在相邻预设上（如大屏 1.9 + 1.0 = 2.9 即粗档）。
+						require(SetPenWidth(targetDip + 1.3, false), "bar-seed-nonpreset-width");
 						selectedOnly(GetStateModeSnapshot(), -1);
 						if (tool == PenToolSelectionEnum::Laser)
 							require(SetPenWidthIfRevision(targetDip, StateModeTransitionRevision(), false),
@@ -4579,7 +4580,7 @@ public:
 						else
 						{
 							const auto dialRange = GetBarThicknessSliderRange(snapshot.Pen.ModeSelect, 1.0, snapshot);
-							session.BeginThicknessFineDialDrag(targetDip + 1.0, 100.0, 4.0,
+							session.BeginThicknessFineDialDrag(targetDip + 1.3, 100.0, 4.0,
 								dialRange, StateModeTransitionRevision());
 							session.thicknessFineDialRawValue = targetDip;
 							session.PublishThicknessFineDialCandidate();
@@ -4750,17 +4751,21 @@ public:
 					? touchRange : BarThicknessSliderRange{ 1.0, 30.0, true };
 				shared.thicknessSliderCandidateWidth = 7.0;
 				shared.thicknessPreviewDragging = true;
-				require(session.PublishThicknessSliderCandidate(12.25, candidateRange, true),
+				require(session.PublishThicknessSliderCandidate(12.26, candidateRange, true)
+					&& shared.thicknessSliderCandidateWidth == 12.3,
 					"touch-preview-real-session-publishes-candidate");
 				auto previewSnapshot = beforeTouch.state;
 				previewSnapshot.penWidthContext = { 44, 1, 144.0, 1920, 1080 };
 				UiValueClass core{ 7.0 }, outer{ 7.0 };
-				for (const double candidate : { 12.25, 11.75 })
+				for (const double candidate : { 12.3, 11.7 })
 				{
-					session.PublishThicknessSliderCandidate(candidate, candidateRange, true);
+					// 传入非网格值，验证滑块候选本身已吸附到 0.1 DIP。
+					session.PublishThicknessSliderCandidate(candidate + 0.04, candidateRange, true);
+					require(shared.thicknessSliderCandidateWidth == candidate,
+						"touch-preview-candidate-snaps-to-tenth-dip");
 					const auto live = GetBarThicknessPreviewMetrics(previewSnapshot,
 						shared.thicknessPreviewDragging, shared.thicknessSliderCandidateWidth);
-					const double expectedPx = candidate == 12.25 ? 18.375 : 17.625;
+					const double expectedPx = candidate * 1.5; // 候选已在 0.1 DIP 网格上，144 DPI 只乘一次缩放。
 					UpdateBarThicknessPreviewWidth(core,
 						previewSnapshot.laserActive ? live.appliedCanvasWidthPx / 3.0
 							: live.appliedCanvasWidthPx, shared.thicknessPreviewDragging, 0.2);
@@ -4777,7 +4782,7 @@ public:
 				}
 				shared.thicknessSliderHoldLocked = true;
 				require(!session.PublishThicknessSliderCandidate(20.0, candidateRange, true)
-					&& shared.thicknessSliderCandidateWidth == 11.75,
+					&& shared.thicknessSliderCandidateWidth == 11.7,
 					"touch-preview-hold-lock-preserves-candidate");
 				session.barUISet.CollapseAuxiliaryPanels(true);
 				session.barState.drawAttribute = true;
@@ -4792,10 +4797,10 @@ public:
 				UpdateBarThicknessPreviewWidth(outer, cancelled.appliedCanvasWidthPx, false, 0.2);
 				require(outer.tar == cancelled.appliedCanvasWidthPx && !outer.IsSame(),
 					"touch-preview-non-interaction-keeps-transition-animation");
-				require(SetPenWidthIfRevision(11.75, beforeTouch.revision, false),
+				require(SetPenWidthIfRevision(11.7, beforeTouch.revision, false),
 					"touch-preview-release-uses-existing-revision-commit");
-				require(GetPenWidthMetrics(GetStateModeSnapshot()).resolvedWidthDip == 11.75
-					&& !SetPenWidthIfRevision(12.25, beforeTouch.revision, false),
+				require(GetPenWidthMetrics(GetStateModeSnapshot()).resolvedWidthDip == 11.7
+					&& !SetPenWidthIfRevision(12.3, beforeTouch.revision, false),
 					"touch-preview-commit-keeps-fraction-and-rejects-stale-revision");
 			}
 			ChangeStateModeToPenTool(PenToolSelectionEnum::SoftPen);
@@ -5050,7 +5055,8 @@ private:
 	{
 		if (!candidateAllowed || barState.drawAttributeBar.thicknessSliderHoldLocked
 			|| !Inkeys::Business::PenWidth::IsValidDip(targetWidth)) return false;
-		const double candidate = clamp(targetWidth, range.min, range.max);
+		// 滑块按 0.1 DIP 吸附；量程端点已在同一网格上，clamp 后仍是 0.1 的整数倍。
+		const double candidate = clamp(Inkeys::Business::PenWidth::QuantizeDip(targetWidth), range.min, range.max);
 		if (abs(candidate - static_cast<double>(barState.drawAttributeBar
 			.thicknessSliderCandidateWidth)) <= 0.000001) return false;
 		barState.drawAttributeBar.thicknessSliderCandidateWidth = candidate;

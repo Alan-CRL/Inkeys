@@ -30,6 +30,10 @@ namespace
 	constexpr double BarThicknessSliderHighlighterMaxDip = 100.0;
 	constexpr double BarThicknessFineDialBlankDepthDip = 5.0;
 	constexpr double BarThicknessFineDialDragDepthDip = 12.0;
+	// 轮盘每 1 DIP 行程 = 轨道 × 3 × 倍数 ÷ 参考跨度；参考跨度取画笔基础量程 1～30 DIP，固定不变。
+	// 倍数 3.5 为 0.1 DIP 步进的手感（约为原先整数步进行程的 3.5 倍），实机可微调。
+	constexpr double BarThicknessFineDialTravelMultiplier = 3.5;
+	constexpr double BarThicknessFineDialReferenceSpanDip = 29.0;
 }
 
 export
@@ -90,7 +94,8 @@ export
 		BarThicknessSliderRange range;
 		Family family = Family::Brush;
 		if (PenModeUsesBrushThickness(mode))
-			range = { BarThicknessSliderHardPenMinCanvasPx / scale,
+			// 1 画布像素下限向上取到 0.1 DIP，量化后不低于 1 像素。
+			range = { QuantizeDipUp(BarThicknessSliderHardPenMinCanvasPx / scale),
 				BarThicknessSliderHardPenMaxDip, true };
 		else if (mode == PenModeSelectEnum::IdtPenHighlighter1)
 		{
@@ -123,15 +128,12 @@ export
 	double ResolveThicknessFineDialUnitTravel(
 		double trackTravel, double dpiZoom, const StateModeClass& snapshot)
 	{
+		(void)dpiZoom;
+		(void)snapshot;
 		if (!isfinite(trackTravel) || trackTravel <= 0.0) return 0.0;
-		const auto brushRange = GetBarThicknessSliderRange(
-			PenModeSelectEnum::IdtPenSoftPen, dpiZoom, snapshot);
-		const double brushRangeSpan = static_cast<double>(
-			brushRange.max - brushRange.min);
-		if (!brushRange.supported || brushRangeSpan <= 0.0) return 0.0;
-		// FineDial 的每单位行程统一以 Brush 当前 3x 精度为基准，笔型量程仍各自独立。
+		// 每 1 DIP 行程只由轨道长度决定：固定参考跨度，不随工具、当前值或量程扩展变化，刻度间距恒定。
 		return trackTravel * BarThicknessPreviewTouchDragTravelScale
-			/ brushRangeSpan;
+			* BarThicknessFineDialTravelMultiplier / BarThicknessFineDialReferenceSpanDip;
 	}
 
 	double ResolveThicknessFineDialUnitTravel(double trackTravel, double dpiZoom)

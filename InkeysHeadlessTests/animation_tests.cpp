@@ -235,11 +235,24 @@ namespace
 		Check(FormatWidthDipText(L"broken {", 1.9393939393939394) == L"2",
 			"malformed width translation retains integer without unit");
 		const double fineOrigin = 1.9393939393939394;
-		Check(Near(StepFineDialDip(fineOrigin, fineOrigin, 0.1, 30.0), fineOrigin),
-			"FineDial entering fractional value preserves origin");
-		Check(Near(StepFineDialDip(fineOrigin, fineOrigin + 0.5, 0.1, 30.0), fineOrigin + 1.0)
-			&& Near(StepFineDialDip(fineOrigin, fineOrigin - 0.5, 0.1, 30.0), fineOrigin - 1.0),
-			"FineDial half-step directions preserve origin fraction");
+		// 轮盘起点先落到 0.1 DIP 网格，再按 0.1 步进；半步按绝对值向上，正反对称。
+		Check(Near(StepFineDialDip(fineOrigin, fineOrigin, 0.1, 30.0), 1.9),
+			"FineDial entering fractional value snaps origin to 0.1 DIP");
+		Check(Near(StepFineDialDip(1.9, 1.96, 0.1, 30.0), 2.0)
+			&& Near(StepFineDialDip(1.9, 1.84, 0.1, 30.0), 1.8)
+			&& Near(StepFineDialDip(1.9, 1.95, 0.1, 30.0), 2.0)
+			&& Near(StepFineDialDip(1.9, 1.85, 0.1, 30.0), 1.8)
+			&& Near(StepFineDialDip(1.9, 1.94, 0.1, 30.0), 1.9)
+			&& Near(StepFineDialDip(1.9, 1.86, 0.1, 30.0), 1.9)
+			&& Near(StepFineDialDip(1.9, 2.9, 0.1, 30.0), 2.9),
+			"FineDial steps by 0.1 DIP in both directions");
+		using Inkeys::UI::Bar::Detail::FormatWidthDipDecimal;
+		using Inkeys::UI::Bar::Detail::FormatWidthDipDecimalText;
+		Check(FormatWidthDipDecimal(12.8) == L"12.8" && FormatWidthDipDecimal(16.0) == L"16"
+			&& FormatWidthDipDecimal(1.9393939393939394) == L"1.9"
+			&& FormatWidthDipDecimal(0.04) == L"0.1"
+			&& FormatWidthDipDecimalText(L"Size {}", 4.8) == L"Size 4.8",
+			"thickness reading shows one decimal and drops trailing .0");
 		Check(FormatFrameRateText(L"{:.1f}/{:.1f}", 60.0, 120.0,
 			L"Unavailable") == L"60.0/120.0",
 			"localized frame rate format");

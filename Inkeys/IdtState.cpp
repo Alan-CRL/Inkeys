@@ -2074,6 +2074,8 @@ namespace
     bool SetPenWidthSelectionImpl(Selection selection, bool setMemory,
         const std::uint64_t* expectedRevision)
     {
+        // 显式粗细写入前量化到 0.1 DIP，选择身份与解析结果保持同一网格。
+        if (selection.source == Source::ExplicitDip) selection.explicitDip = QuantizeDip(selection.explicitDip);
         if (!IsValidSelection(selection)) return false;
         std::unique_lock lock(stateModeTransitionMutex);
         if (expectedRevision && stateModeTransitionRevision.load(std::memory_order_relaxed) != *expectedRevision)
@@ -2235,6 +2237,9 @@ void RestorePenWidthSelections(Inkeys::Business::PenWidth::Selection brush,
         if (!IsValidSelection(brush)) brush = {};
         if (!IsValidSelection(highlighter)) highlighter = {};
         if (!IsValidSelection(laser)) laser = {};
+        // 恢复的显式值同样落到 0.1 DIP 网格，读数、预设高亮与再次保存保持一致。
+        for (auto* selection : { &brush, &highlighter, &laser })
+            if (selection->source == Source::ExplicitDip) selection->explicitDip = QuantizeDip(selection->explicitDip);
         stateMode.Pen.Brush1.widthSelection = brush;
         stateMode.Pen.Highlighter1.widthSelection = highlighter;
         stateMode.Pen.Laser.widthSelection = laser;
@@ -3129,8 +3134,8 @@ int RunShapeToolStateProductionTest() noexcept
 			check(caps.fill || (!bridge.shapeStyle.fill && bridge.shapeStyle.stroke), "open paths and solids remain outline only");
 			check(SetPenWidthIfRevision(7.25, snapshot.revision, false), "shape explicit DIP accepted");
 			const auto width = GetStateModeSnapshot();
-			check(GetPenWidth(width) == 7.25f && width.Pen.Brush1.width == 7.25f &&
-				width.Shape.Rectangle1.width == 7.25f && width.Shape.StraightLine1.width == 7.25f,
+			check(GetPenWidth(width) == 7.3f && width.Pen.Brush1.width == 7.3f &&
+				width.Shape.Rectangle1.width == 7.3f && width.Shape.StraightLine1.width == 7.3f,
 				"all shape presets share the brush width");
 			check(SetPenColor(RGB(19, 37, 61), false) && GetPenColor() == RGB(19, 37, 61), "shape color uses existing slot");
 		}
@@ -3846,10 +3851,10 @@ int RunStateModeProductionTest() noexcept
 			ChangeStateModeToPenTool(PenToolSelectionEnum::HardPen);
 			require(SetPenWidth(7.375, false) && SetPenColor(RGB(19,29,39), false), "shared-brush-seed");
 			fixture.Set(WorkspaceScene::Presentation); ChangeStateModeToShape();
-			require(GetPenColor() == RGB(19,29,39) && GetPenWidthMetrics(GetStateModeSnapshot()).resolvedWidthDip == 7.375, "ppt-shape-shares-primary-brush");
+			require(GetPenColor() == RGB(19,29,39) && GetPenWidthMetrics(GetStateModeSnapshot()).resolvedWidthDip == 7.4, "ppt-shape-shares-primary-brush");
 			require(SetPenColor(RGB(44,55,66),false) && SetPenWidth(8.625,false), "shape-writes-shared-brush");
 			fixture.Set(WorkspaceScene::Desktop); ChangeStateModeToPenTool(PenToolSelectionEnum::SoftPen);
-			require(GetPenColor() == RGB(44,55,66) && GetPenWidthMetrics(GetStateModeSnapshot()).resolvedWidthDip == 8.625, "desktop-sees-ppt-shape-edit");
+			require(GetPenColor() == RGB(44,55,66) && GetPenWidthMetrics(GetStateModeSnapshot()).resolvedWidthDip == 8.6, "desktop-sees-ppt-shape-edit");
 			fixture.Set(WorkspaceScene::Whiteboard); ChangeStateModeToPenTool(PenToolSelectionEnum::SoftPen);
 			HostRuntimeSnapshot theme; theme.running = true; theme.workspace = Workspace::Whiteboard;
 			theme.whiteboardTheme.backgroundRgb = 0; theme.whiteboardStyle = { 99, 1, 0, 0 }; AcceptWhiteboardStyle(theme);
@@ -3867,11 +3872,11 @@ int RunStateModeProductionTest() noexcept
 			require(SetPenColor(RGB(9,10,11),false) && SetPenWidth(5.75,false), "global-laser-seed");
 			fixture.Set(WorkspaceScene::Desktop);
 			ChangeStateModeToPenTool(PenToolSelectionEnum::Highlighter);
-			require(GetPenColor() == RGB(6,7,8) && GetPenWidthMetrics(GetStateModeSnapshot()).resolvedWidthDip == 25.25, "highlighter-global-without-merging");
+			require(GetPenColor() == RGB(6,7,8) && GetPenWidthMetrics(GetStateModeSnapshot()).resolvedWidthDip == 25.3, "highlighter-global-without-merging");
 			ChangeStateModeToPenTool(PenToolSelectionEnum::Laser);
-			require(GetPenColor() == RGB(9,10,11) && GetPenWidthMetrics(GetStateModeSnapshot()).resolvedWidthDip == 5.75, "laser-global-without-merging");
+			require(GetPenColor() == RGB(9,10,11) && GetPenWidthMetrics(GetStateModeSnapshot()).resolvedWidthDip == 5.8, "laser-global-without-merging");
 			ChangeStateModeToPenTool(PenToolSelectionEnum::HardPen);
-			require(GetPenColor() == RGB(44,55,66) && GetPenWidthMetrics(GetStateModeSnapshot()).resolvedWidthDip == 9.125, "board-width-global-primary-color-isolated");
+			require(GetPenColor() == RGB(44,55,66) && GetPenWidthMetrics(GetStateModeSnapshot()).resolvedWidthDip == 9.1, "board-width-global-primary-color-isolated");
 		}
 		stage = "workspace-tool-isolation";
 		ChangeStateModeToPenTool(PenToolSelectionEnum::HardPen);
@@ -5681,12 +5686,14 @@ int RunPenWidthStateProductionTest() noexcept
         ApplyPenWidthContext(large);
         RestorePenWidthSelections({}, {}, {});
         ChangeStateModeToPenTool(PenToolSelectionEnum::SoftPen);
-        require(std::abs(GetPenWidthMetrics(GetStateModeSnapshot()).idealCanvasWidthPx - 16.0 / 3.0) < 1e-9);
+        // 大屏中档 1.939 DIP 量化为 1.9 DIP；显式写入同样量化。
+        require(std::abs(GetPenWidthMetrics(GetStateModeSnapshot()).idealCanvasWidthPx - 1.9 * 2.75) < 1e-9);
         auto revision = StateModeTransitionRevision();
         require(SetPenWidthPresetIfRevision(1, revision, false));
         require(GetPenWidthSelection(GetStateModeSnapshot()).source == Source::Preset);
         require(!SetPenWidthIfRevision(9.0, revision, false));
         require(SetPenWidth(1.9393939393939394, false));
+        require(GetPenWidthSelection(GetStateModeSnapshot()).explicitDip == 1.9);
         const auto explicitState = GetStateModeSnapshot();
         const auto enteringDisplayRevision = StateModeTransitionRevision();
         large.effectiveDpi = 96.0;

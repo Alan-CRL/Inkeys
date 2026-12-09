@@ -20,7 +20,7 @@
 
 2026-11-02 用户批准的共享样式合同（任务 shape-style-tablet-bar）替代旧独立形状槽：硬笔/软笔/实线/虚线/矩形完全共用Brush宽色。Brush颜色分Primary（桌面+PPT）、浅白板（首次现有红色）、深白板（首次白色）三份，按当前实际页主题选色并保留各类用户改色；Highlighter/Laser各自全局一份颜色。三组各自全局一份Selection宽度，工作区只恢复工具身份，不得从旧快照反写宽色。形状细/中/粗的点击、读数、预览继续共用Brush同代Context与1/3/6DIP（大屏参考2/4/6px）策略。各槽Selection是用户真值，resolved float缓存不能取代身份。Preset换场景重解析，ExplicitDip保留。Context、Selection、width必须在同一状态锁下快照；语义上下文变化推进revision，拒绝过期手势，等价刷新不重设宽度/写盘。
 
-`idealCanvasWidthPx=resolvedWidthDip*systemScale`。Draw3原本支持连续float，`appliedCanvasWidthPx=idealCanvasWidthPx`；普通笔/荧光/形状/Laser只在`CanvasDiameterForTool -> CanvasWidthPx`转一次。Down捕获style/context，活动笔迹不被下一代状态改变。整数兼容器独立为`max(1,floor(px+0.5))`；不得先取整DIP或半径。DIP上限65536、canvas上限1048576，输入保护在转换前；不整数化每点压力、预测、模型半径或GPU几何。
+`idealCanvasWidthPx=resolvedWidthDip*systemScale`。**所有粗细精确到0.1DIP（2026-12-09）**：`PenWidth::QuantizeDip`（`round(v*10)/10`，至少0.1）是唯一量化函数，`PresetDip`与`Resolve`（含ExplicitDip）输出量化值，`SetPenWidthSelectionImpl`写入ExplicitDip前量化；下限类边界（画笔1画布像素÷systemScale）用`QuantizeDipUp`向上取。除此之外不得再取整DIP。Draw3原本支持连续float，`appliedCanvasWidthPx=idealCanvasWidthPx`；普通笔/荧光/形状/Laser只在`CanvasDiameterForTool -> CanvasWidthPx`转一次。Down捕获style/context，活动笔迹不被下一代状态改变。整数兼容器独立为`max(1,floor(px+0.5))`；不得取整半径。DIP上限65536、canvas上限1048576，输入保护在转换前；不整数化每点压力、预测、模型半径或GPU几何。
 
 Bar在96DPI D2D物理画布中使用相同目标metrics；布局zoom只能调整布局，不能作为笔宽DPI。最小可见光标、软笔变化/预览溢出、Laser光晕保留；全局激光粒子是单独瞬态视觉缓存，不修改成新多屏模拟。历史uink/撤销几何保持原物理语义，不对读取墨迹重乘DPI。橡皮策略不受本合同影响。
 
@@ -30,7 +30,7 @@ Bar在96DPI D2D物理画布中使用相同目标metrics；布局zoom只能调整
 
 memory沿用bounded parse和现成atomic writer，保存失败保留原件，不先截断；未知futureschema原样保留，AutoClean也不能丢弃或降级覆盖。坏字段各槽回退，不吞掉无关配置。
 
-Slider连续double，基础Brush范围1/systemScale～30DIP、荧光16～100DIP（不套1/systemScale下限，2026-12-09修正回归），向当前合法值/预设扩展。FineDial以精确origin+n*1DIP步进；只真实调整提交，进入/取消不改Selection。整数文字只显示四舍五入数字（不带DIP或≈），sub1最小显示1；展示值不反写状态。活动触摸/Slider/FineDial候选发布后，预览canvas宽度动画同帧SetDirect，非交互仍SetTar；不能让core/outer.val缓动追赶或逐帧提交业务。
+Slider按0.1DIP吸附（`PublishThicknessSliderCandidate`量化后clamp；像素颗粒度不足时覆盖不到全部0.1，精确值交给FineDial），基础Brush范围`QuantizeDipUp(1/systemScale)`～30DIP、荧光16～100DIP（不套1/systemScale下限，2026-12-09修正回归），向当前合法值/预设扩展。FineDial起点先量化，以origin+n*0.1DIP步进（`StepFineDialDip`），刻度每0.1一格、0.5中刻度、整数长刻度并标整数；每1DIP行程固定为“轨道×3×3.5÷29”（`ResolveThicknessFineDialUnitTravel`，不读当前值/工具/量程扩展，刻度间距恒定）；只真实调整提交，进入/取消不改Selection。“Size”读数与滑块浮窗数字一位小数、整数省`.0`（`FormatWidthDipDecimal`）；预设按钮数字仍四舍五入整数（`FormatWidthDipNumber`，sub1最小显示1）；展示值不反写状态。活动触摸/Slider/FineDial候选发布后，预览canvas宽度动画同帧SetDirect，非交互仍SetTar；不能让core/outer.val缓动追赶或逐帧提交业务。
 
 ## 4. Validation & Error Matrix
 
@@ -46,7 +46,7 @@ Slider连续double，基础Brush范围1/systemScale～30DIP、荧光16～100DIP�
 
 ## 5. Good / Base / Bad Cases
 
-- Good：1440p275%大屏中档resolved≈1.939393DIP、ideal≈5.333333px，连续Draw3保留此值；整数适配5。
+- Good：1440p275%大屏中档1.939DIP量化为1.9DIP，ideal=5.225px，Draw3按此连续绘制；整数适配5。
 - Base：新配置普通设备首笔中档3DIP，荧光24DIP；点击中档复用同一Resolve。
 - Bad：Bar返回round(px)写入widthDip；取DIP整数2再乘2.75变5.5/6；preview额外乘自定义zoom；仅保存当前屏幕resolved缓存。
 

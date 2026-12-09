@@ -9711,11 +9711,14 @@ namespace Inkeys::Drawing::Draw3
 							window.SetProductVisualStyle(0x123456FF, metrics.resolvedWidthDip, context);
 							const auto style = window.ProductVisualStyleSnapshot();
 							const auto tool = family == Family::Highlighter ? DrawingTool::Highlighter : DrawingTool::HardPen;
+							// 期望画布宽度：参考像素 ÷ 缩放后量化到 0.1 DIP，再乘回缩放（只乘一次）。
+							const auto expectedCanvas = [&](double referencePx)
+							{ return QuantizeDip(referencePx / (dpi / 96.0)) * (dpi / 96.0); };
 							check(nearlyEqual(CanvasDiameterForTool(tool, style, 1.0f), family == Family::Highlighter
-								? test.highlighter[index] : test.brush[index]), "large presets do not double DPI scale or round DIP");
+								? expectedCanvas(test.highlighter[index]) : expectedCanvas(test.brush[index])), "large presets do not double DPI scale and round once to 0.1 DIP");
 							ConfigureProductInkCursorAppearances(window, style, 1.0f);
 							if (family == Family::Highlighter)
-								check(nearlyEqual(window.CursorAppearanceForTool(tool).height, test.highlighter[index]), "highlighter cursor uses same canvas boundary");
+								check(nearlyEqual(window.CursorAppearanceForTool(tool).height, expectedCanvas(test.highlighter[index])), "highlighter cursor uses same canvas boundary");
 						}
 					}
 			Context context; context.paintDevice = 0; context.effectiveDpi = 264;
@@ -9724,18 +9727,18 @@ namespace Inkeys::Drawing::Draw3
 			std::fprintf(stderr, "[Draw3PenWidth] 1440p/275%% resolvedDip=%.12f idealPx=%.12f appliedFloatPx=%.12f integerAdapterPx=%d\n",
 				middle.resolvedWidthDip, middle.idealCanvasWidthPx, middle.appliedCanvasWidthPx,
 				RoundPositiveCanvasPx(middle.idealCanvasWidthPx));
-			check(nearlyEqual(middle.resolvedWidthDip, 1.9393939394), "1440p 275 percent preserves fractional resolved DIP");
+			check(nearlyEqual(middle.resolvedWidthDip, 1.9), "1440p 275 percent resolves once to 0.1 DIP");
 			window.SetProductVisualStyle(0x123456FF, middle.resolvedWidthDip, context);
 			RuntimeStroke active(configuration.expectedSpeed);
 			active.tool = DrawingTool::HardPen;
 			CaptureProductStrokeStyle(active, window);
 			const float diameter = CanvasDiameterForTool(active.tool, active.visualStyle, configuration.dpiScale);
 			ResetNominalStroke(active, diameter, configuration, StrokeWidthMode::Fixed);
-			check(nearlyEqual(active.stroke.widthEstimator.baseDiameter, 5.3333333333) &&
-				RoundPositiveCanvasPx(diameter) == 5, "real stroke initialization keeps ideal 5.333 rather than early-rounded 6");
+			check(nearlyEqual(active.stroke.widthEstimator.baseDiameter, 5.225) &&
+				RoundPositiveCanvasPx(diameter) == 5, "real stroke initialization keeps ideal 5.225 rather than early-rounded px");
 			context.effectiveDpi = 192; context.revision = 2;
 			window.SetProductVisualStyle(0xAABBCCFF, 3.0f, context);
-			check(nearlyEqual(active.stroke.widthEstimator.baseDiameter, 5.3333333333) &&
+			check(nearlyEqual(active.stroke.widthEstimator.baseDiameter, 5.225) &&
 				active.visualStyle.colorRgba == 0x123456FF && active.visualStyle.penWidthContext.revision == 1,
 				"active Down style remains locked across target and preference changes");
 			RuntimeStroke next(configuration.expectedSpeed); next.tool = DrawingTool::HardPen;
