@@ -1064,8 +1064,8 @@ namespace
 		SHAPE_V11_REQUIRE(stroke.shape);
 		SHAPE_V11_CHECK(imported.counts.lineCap == 1 && imported.counts.lineJoin == 1);
 		SHAPE_V11_CHECK(imported.counts.marker == 1 && imported.counts.dashArray == 1);
-		SHAPE_V11_CHECK(imported.counts.extendedColor == 1 && imported.counts.latestVisibility == 1);
-		SHAPE_V11_CHECK(stroke.shape->kind == Kind::Line && !stroke.renderOnlyWhenLatest);
+		SHAPE_V11_CHECK(imported.counts.extendedColor == 1 && imported.counts.latestVisibility == 0);
+		SHAPE_V11_CHECK(stroke.shape->kind == Kind::Line && stroke.renderOnlyWhenLatest);
 		SHAPE_V11_CHECK(stroke.shape->style.strokeRgb == line.stroke->color.fallbackRgb);
 		SHAPE_V11_CHECK(stroke.shape->style.linePattern == LinePattern::Solid);
 		SHAPE_V11_CHECK(stroke.shape->geometry.start == Vec2{ 10,15 } && stroke.shape->geometry.end == Vec2{ 40,50 });

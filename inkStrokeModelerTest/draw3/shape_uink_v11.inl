@@ -424,7 +424,6 @@ namespace
 		ShapeStyle style;
 		style.stroke = source.stroke.has_value();
 		style.fill = source.fill.has_value() && source.declaredShapeType != 0 && source.declaredShapeType != 1;
-		if (source.renderOnlyWhenLatest) ++counts.latestVisibility;
 		if (source.declaredShapeType == 3) ++counts.square;
 		if (source.stroke)
 		{

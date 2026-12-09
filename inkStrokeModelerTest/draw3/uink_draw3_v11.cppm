@@ -152,7 +152,7 @@ export namespace draw3::uink
 		uint64_t dashArray = 0;               // 部件虚线样式无法完全映射。
 		uint64_t marker = 0;                  // 忽略图形端头标记。
 		uint64_t square = 0;                  // 正方形作为等边矩形。
-		uint64_t latestVisibility = 0;        // 忽略仅在最新撤回组可见的标记。
+		uint64_t latestVisibility = 0;        // 已支持 INK-15，不再计数（保留字段以免改变统计结构）。
 		uint64_t viewport = 0;                // 视口平移或缩放超出 Draw3 支持范围。
 		uint64_t multipleClears = 0;          // 只保留最后一次 Clear 及紧邻区间。
 		uint64_t multiDevice = 0;             // 只选一个 Device 的页面。

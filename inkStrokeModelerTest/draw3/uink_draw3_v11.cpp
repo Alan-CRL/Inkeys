@@ -181,7 +181,8 @@ namespace draw3::uink
 			}
 			if (nibFallback) ++counts.nib;
 			if (EffectiveUInkCap(ink) != 0) ++counts.cap;
-			if (ink.renderOnlyWhenLatest) ++counts.latestVisibility;
+			// INK-15：标记随快照带回 Draw3，由 history 的条件项规则计算可见性。
+			result.renderOnlyWhenLatest = ink.renderOnlyWhenLatest;
 			if (ink.color.extended) ++counts.extendedColor;
 			style.opacity = std::clamp(ink.opacity, 0.0f, 1.0f);
 			style.fallbackRgb = ink.color.fallbackRgb;
@@ -643,6 +644,7 @@ namespace draw3::uink
 								{ bounds.right, bounds.bottom, style.width } };
 						}
 						stroke->shape = std::move(imported.shape);
+						if (const auto* shape = std::get_if<UInkShape>(&content)) stroke->renderOnlyWhenLatest = shape->renderOnlyWhenLatest;
 					}
 					else
 						++counts.invalidShapeSkipped;

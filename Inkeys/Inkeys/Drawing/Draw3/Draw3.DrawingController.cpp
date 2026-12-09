@@ -1727,9 +1727,11 @@ namespace Inkeys::Drawing::Draw3
 			output.viewport = { canvas->Viewport().x, canvas->Viewport().y,
 				canvas->Viewport().scale };
 			const std::span<const InkStroke> strokes = canvas->Strokes();
+			// UInk 1.1 SAVE-4/INK-15：导出全部未撤回项。被纠正隐藏的原稿是 active 而不 visible 的条件项，
+			// 带 renderOnlyWhenLatest 保存，读回后由 history 的条件规则得到同样的可见性与撤回顺序。
 			for (const RenderItemState& item : runtime.history.Items())
 			{
-				if (!item.visible) continue;
+				if (!item.active) continue;
 				if (item.strokeIndex >= strokes.size()) return std::nullopt;
 				const InkStroke& stroke = strokes[item.strokeIndex];
 				const auto kind = UInkKindForStoredType(stroke.Style().inkType);
@@ -1740,6 +1742,7 @@ namespace Inkeys::Drawing::Draw3
 					stroke.Style().fallbackRgb, stroke.Style().texture,
 					static_cast<uint8_t>(stroke.Style().eraserShape) };
 				outputStroke.undoId = static_cast<std::uint32_t>(output.strokes.size());
+				outputStroke.renderOnlyWhenLatest = item.renderOnlyWhenLatest;
 				for (const StoredInkPoint& point : stroke.Points())
 					outputStroke.points.push_back({ point.x, point.y, point.width });
 				output.strokes.push_back(std::move(outputStroke));
@@ -6266,6 +6269,9 @@ namespace Inkeys::Drawing::Draw3
 			InkRasterStateToken afterState = 0;
 			// 入口处（固化条件组与追加之前）读到的内容戳：识别记录据此判断与上一笔是否接得上。
 			uint64_t contentStampBefore = 0;
+			// 本次入库清掉了末尾条件组（撤回纠正后原稿显露、又追加新项）。盘上的原稿仍带条件标记，
+			// 只续接新项会让读回时原稿被它隐藏；此时不续接，由空闲整页写入落盘。
+			bool solidifiedConditionalGroup = false;
 		};
 
 		template<class AllocateToken>
@@ -6353,6 +6359,9 @@ namespace Inkeys::Drawing::Draw3
 			if (!strokeIndex) return reject("canvas_append");
 			// 统一 CPU 提交入口先固化识别原稿，正常抬笔和故障封口都保留新分支内容。
 			bool conditionalGroupSolidified = false;
+			const auto tailBeforeCommit = pageRuntime.history.LastVisibleItem();
+			const RenderItemState* tailItem = tailBeforeCommit ? pageRuntime.history.Find(*tailBeforeCommit) : nullptr;
+			const bool conditionalTail = tailItem && tailItem->renderOnlyWhenLatest;
 			try
 			{
 				conditionalGroupSolidified =
@@ -6403,7 +6412,7 @@ namespace Inkeys::Drawing::Draw3
 			}
 			pageRuntime.shapeRecognitionProvenance[pageRuntime.shapeRecognitionProvenanceCount++] = { *renderItem, scale };
 			return StoredStrokeCpuCommit{ *strokeIndex, *renderItem,
-				beforeState, afterState, contentStampBefore };
+				beforeState, afterState, contentStampBefore, conditionalTail };
 		}
 
 		// 多笔Complete的真实创建入口：调用方在候选Canvas上执行，GPU通过后再安装。
@@ -6417,6 +6426,9 @@ namespace Inkeys::Drawing::Draw3
 			InkCanvas candidate = canvas; CanvasPageRuntimeState candidateRuntime = runtime;
 			const auto index = candidate.AppendShape(*command); if (!index) return {};
 			auto footprint = BuildStrokeTileFootprint(candidate.Strokes()[*index]); if (!footprint) return {};
+			const auto tail = candidateRuntime.history.LastVisibleItem();
+			const RenderItemState* tailItem = tail ? candidateRuntime.history.Find(*tail) : nullptr;
+			const bool conditionalTail = tailItem && tailItem->renderOnlyWhenLatest;
 			// 与笔迹提交一致：新分支前固化识别原稿，避免追加的图形再次隐藏已恢复的原稿。
 			try { if (!SolidifyLatestConditionalGroup(candidate, candidateRuntime.history)) return {}; }
 			catch (...) { return {}; }
@@ -6428,7 +6440,7 @@ namespace Inkeys::Drawing::Draw3
 			candidateRuntime.clearRedoAvailable = false; candidateRuntime.clearRedoContinuation.reset(); candidateRuntime.intervalLoadPending = false;
 			candidateRuntime.shapeRevisionAllocator.Next(object.id,object.revision); RecordRuntimeAppend(candidateRuntime,*item);
 			canvas = std::move(candidate); runtime = std::move(candidateRuntime);
-			return StoredStrokeCpuCommit{*index,*item,before,after};
+			return StoredStrokeCpuCommit{*index,*item,before,after,0,conditionalTail};
 		}
 
 		// 旁挂表只保存 opaque 值键和自有数值，不能给已回收的 contact 延长生存期。
@@ -15998,6 +16010,98 @@ namespace Inkeys::Drawing::Draw3
 					std::equal(expected.paths.begin(), expected.paths.end(), actual.paths.begin(),
 						[](const Path& a, const Path& b) { return a.closed == b.closed && a.points == b.points; }),
 					"each compound part retains every canvas point in order");
+			}
+			{
+				// UInk 1.1 SAVE-4/INK-15：被纠正隐藏的原稿随整页保存，读回后可见性与撤回顺序与会话内相同。
+				std::array<uint8_t,16> sourceId{}; sourceId[0] = 9;
+				InkPage sourcePage{InkGuid(sourceId)};
+				auto* sourceCanvas = sourcePage.GetOrCreateCanvas(kDefaultDeviceKey);
+				CanvasPageRuntimeState sourceRuntime;
+				const auto appendItem = [&](InkStroke stroke) -> std::optional<RenderItemId>
+				{
+					auto footprint = BuildStrokeTileFootprint(stroke);
+					const auto index = sourceCanvas && footprint ? sourceCanvas->AppendStroke(std::move(stroke)) : std::nullopt;
+					const auto item = index ? sourceRuntime.history.AppendStroke(*index, std::move(*footprint)) : std::nullopt;
+					if (item)
+					{
+						sourceRuntime.beforeStates.push_back(sourceRuntime.rasterState);
+						sourceRuntime.rasterState = allocate();
+						sourceRuntime.afterStates.push_back(sourceRuntime.rasterState);
+					}
+					return item;
+				};
+				const auto pen = [](float y) { return InkStroke({StoredInkType::Pen, 0x204080, 1, 0}, {{20,y,3},{120,y+5,3},{220,y,3}}); };
+				std::vector<RenderItemId> originals;
+				for (float y : {40.0f, 80.0f, 120.0f})
+					if (const auto item = appendItem(pen(y))) originals.push_back(*item);
+				bool marked = originals.size() == 3 && sourceRuntime.history.SetRenderOnlyWhenLatest(originals, true);
+				for (RenderItemId id : originals)
+					marked = marked && sourceCanvas->SetStrokeRenderOnlyWhenLatest(sourceRuntime.history.Find(id)->strokeIndex, true);
+				auto correctionObject = MakePresetShape({PresetKind::Circle, DefaultCreationMode(PresetKind::Circle)},
+					{300,40}, {400,140}, {true, false, 0x204080, 0, 1.0f, 1.0f, 3.0f}, {9});
+				const auto correction = marked && correctionObject
+					? appendItem(InkStroke({StoredInkType::Shape, 0, 1, 0}, {}, std::nullopt, *correctionObject)) : std::nullopt;
+				check(correction.has_value() && !sourceRuntime.history.Find(originals[0])->visible, "build a corrected page fixture");
+				if (!correction) return failures + 1;
+				// 读回：导出 → 官方字段 → 导入 → 物化；返回每项（条件标记、可见）。
+				const auto coldLoad = [&](const CanvasPageRuntimeState& state)
+				{
+					std::optional<std::pair<InkPage, CanvasPageRuntimeState>> loaded;
+					const auto encoded = exportPage(sourcePage, state);
+					auto read = encoded.canvas ? ImportUInkV11Page(*encoded.canvas) : Draw3UInkV11PageImportResult{};
+					if (read.page) loaded = MaterializeCanvasPage(*read.page, false, allocate);
+					return loaded;
+				};
+				const auto flags = [](const CanvasRuntimeHistory& history)
+				{
+					std::vector<std::pair<bool, bool>> result;
+					for (const auto& item : history.Items()) result.emplace_back(item.renderOnlyWhenLatest, item.visible);
+					return result;
+				};
+				using Flags = std::vector<std::pair<bool, bool>>;
+				auto cold = coldLoad(sourceRuntime);
+				check(cold && flags(cold->second.history) ==
+					Flags{{true,false},{true,false},{true,false},{false,true}},
+					"cold load keeps hidden originals as conditional items under the correction");
+				if (cold)
+				{
+					auto& history = cold->second.history;
+					const auto* first = history.Find(history.Items().front().id);
+					check(history.UndoLastVisible().has_value() && flags(history) ==
+						Flags{{true,true},{true,true},{true,true},{false,false}} &&
+						first && cold->first.FindCanvas(kDefaultDeviceKey)->Strokes()[first->strokeIndex].RenderOnlyWhenLatest(),
+						"one undo after cold load reveals every original");
+				}
+				// 纠正之后又画一笔：原稿仍隐藏在纠正图形之下。
+				const auto later = appendItem(pen(200));
+				cold = later ? coldLoad(sourceRuntime) : std::nullopt;
+				check(cold && flags(cold->second.history) ==
+					Flags{{true,false},{true,false},{true,false},{false,true},{false,true}},
+					"a later stroke does not reveal the originals after cold load");
+				if (cold)
+				{
+					auto& history = cold->second.history;
+					check(history.UndoLastVisible() && history.UndoLastVisible() &&
+						history.Find(history.Items().front().id)->visible, "undoing the later stroke and the correction reveals the originals");
+				}
+				// 撤回纠正（原稿显露）后保存：读回时原稿是可见的条件尾组，纠正图形不保存。
+				const bool undone = sourceRuntime.history.UndoLastVisible(*later) && sourceRuntime.history.UndoLastVisible(*correction);
+				cold = undone ? coldLoad(sourceRuntime) : std::nullopt;
+				check(cold && flags(cold->second.history) == Flags{{true,true},{true,true},{true,true}},
+					"revealed originals save as the visible conditional tail");
+				// 此时追加的新项会固化条件组：入库结果要求不逐笔续接。
+				auto lineObject = MakePresetShape({PresetKind::Circle, DefaultCreationMode(PresetKind::Circle)},
+					{300,200}, {360,260}, {true, false, 0x204080, 0, 1.0f, 1.0f, 3.0f}, {10});
+				const auto solidified = lineObject && sourceCanvas
+					? AppendRuntimeConstructedShapeCpu(*sourceCanvas, sourceRuntime, *lineObject, allocate) : std::nullopt;
+				check(solidified && solidified->solidifiedConditionalGroup &&
+					!sourceRuntime.history.Find(originals[0])->renderOnlyWhenLatest,
+					"a commit that solidifies the conditional tail skips per-stroke append");
+				auto plainObject = MakePresetShape({PresetKind::Circle, DefaultCreationMode(PresetKind::Circle)},
+					{420,200}, {480,260}, {true, false, 0x204080, 0, 1.0f, 1.0f, 3.0f}, {11});
+				const auto plain = plainObject && sourceCanvas
+					? AppendRuntimeConstructedShapeCpu(*sourceCanvas, sourceRuntime, *plainObject, allocate) : std::nullopt;
+				check(plain && !plain->solidifiedConditionalGroup, "an ordinary commit keeps per-stroke append");
 			}
 			check(!canvas->AppendStroke(InkStroke({StoredInkType::Shape,0,1,0},{},std::nullopt,circle)), "duplicate identity rejected");
 			for (auto type : {StoredInkType::SolidLine,StoredInkType::DashedLine,
@@ -34268,7 +34372,7 @@ namespace Inkeys::Drawing::Draw3
 							{
 								const auto revision = currentPageRevision();
 								markPresentationMutation();
-								submitStrokeAppend(revision, committed->strokeIndex);
+								if (!committed->solidifiedConditionalGroup) submitStrokeAppend(revision, committed->strokeIndex);
 								publishCurrentPageContent();
 							}
 						}
@@ -36581,7 +36685,7 @@ namespace Inkeys::Drawing::Draw3
 								// 进入 runtime history 即成为“有内容”，GPU 呈现失败不回滚文档真值。
 								const auto appendBaseRevision = currentPageRevision();
 								markPresentationMutation();
-								submitStrokeAppend(appendBaseRevision, strokeIndex);
+								if (!committed->solidifiedConditionalGroup) submitStrokeAppend(appendBaseRevision, strokeIndex);
 								publishCurrentPageContent();
 								const InkRasterStateToken beforeState = committed->beforeState;
 								// Runtime history 先登记成功，随后才允许产生可见 L2 像素。
