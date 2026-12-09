@@ -90,9 +90,9 @@ namespace Inkeys::Drawing::Draw3
 		std::optional<POINT> lightClient;
 		RECT committedBarBounds{};
 		std::uint64_t lightSerial = 0;
-		// 局部重画：各块上一次光栅的损伤（红框沿用），主栏本批是否判定无需光栅、外部帧是否已收尾。
+		// 局部重画：翻页两块上一次光栅的损伤（红框沿用，主栏块的框由 Draw3 按实际重画范围画）；主栏外部帧是否已收尾。
 		std::array<RECT, 3> lastDamage{};
-		bool barSkipped = false, barCompleted = true;
+		bool barCompleted = true;
 		Inkeys::UI::UI3::PointLightContactGate lightGate;
 		bool lightOver = false;
 		POINT cursorTranslation{}; // 本批点光样本换算到布局坐标时用的平移（上一批已受理的平移）
@@ -118,14 +118,6 @@ namespace Inkeys::Drawing::Draw3
 			shared.cursorVisible = l.cursorLightVisible;
 			shared.edgeLightingEnabled = l.edgeLightingEnabled;
 			Inkeys::UI::UI3::PublishSharedLighting(shared, Inkeys::UI::UI3::LightingDomain::Whiteboard);
-		}
-
-		// 主栏未光栅的帧没有像素待确认：受理、取消或下一批开始前按无光栅帧收尾，推进登记表与休眠。
-		void FinishSkippedBar()
-		{
-			if (barSkipped && !barCompleted) owner->CompleteExternalFrame(S_OK, false, false);
-			barSkipped = false;
-			barCompleted = true;
 		}
 
 		void ObserveRouteFault(Bar::BarRouteLogState& state, bool failed, const char* reason, std::uint64_t tx = 0) const noexcept
@@ -266,7 +258,7 @@ namespace Inkeys::Drawing::Draw3
 		s.owner->barState.fold = false;
 		s.owner->barState.widgetPosition.mainBar = true;
 		// 首版在交给 worker 前发布，此后只有交互 owner 可生成 CPU 快照。
-		s.owner->PublishExternalRenderSnapshot({});
+		s.owner->PublishExternalRenderSnapshot();
 		Resume();
 	}
 
@@ -388,8 +380,8 @@ namespace Inkeys::Drawing::Draw3
 	void WhiteboardControlsHost::Discard(bool restage)
 	{
 		auto& s = *state_;
+		// 光栅前取消、层表拒收或准备失败：打开的主栏计划按失败收尾（拒收；已收尾或过期修订不再生效）。
 		if (s.frame.paint && !s.barCompleted) s.owner->CompleteExternalFrame(E_FAIL, false);
-		s.barSkipped = false;
 		s.barCompleted = true;
 		s.frame.paint = {};
 		s.hits.reset();
@@ -472,6 +464,7 @@ namespace Inkeys::Drawing::Draw3
 		layer.clock.nextDue = nowMs;
 		if (s.frozen)
 		{
+			layer.advanceRequested = false;
 			layer.withdrawingHit = !layer.tiles.empty();
 			layer.tiles.clear();
 			return;
@@ -485,10 +478,9 @@ namespace Inkeys::Drawing::Draw3
 			|| (s.acceptedMenu && s.acceptedMenu != s.pages.State().menu);
 		layer.tiles.resize(3);
 		for (auto& tile : layer.tiles)
-		{
 			if (IsRectEmpty(&tile.bounds)) tile.bounds = {0,0,1,1};
-			tile.redraw = true;
-		}
+		// 独立准入信号：准入后由 BeginBatch 推进，各块是否光栅由本批计划决定，不预标 redraw。
+		layer.advanceRequested = true;
 	}
 
 	void WhiteboardControlsHost::CopyAppearanceForTest(WhiteboardControlsTestProbe& probe) const
@@ -536,6 +528,8 @@ namespace Inkeys::Drawing::Draw3
 	bool WhiteboardControlsHost::BeginBatch(Layers::PresentationLayer& layer, WhiteboardControlsTestProbe* probe)
 	{
 		auto& s = *state_;
+		// 准入信号在开批次时消耗；冻结时同样清除，避免层一直判定变化而不休眠。
+		layer.advanceRequested = false;
 		if (s.frozen) return true;
 		// 准入前可因墨迹优先顺延几十毫秒，推进和续帧均以实际开始本批的时刻为准。
 		const auto admitted = Clock::now();
@@ -543,7 +537,6 @@ namespace Inkeys::Drawing::Draw3
 		s.time = admitted;
 		s.staged = true;
 		const RECT client{0,0,s.client.cx,s.client.cy};
-		s.FinishSkippedBar();
 		s.frame = {};
 		if (probe && probe->captureAppearance.load())
 		{
@@ -564,9 +557,17 @@ namespace Inkeys::Drawing::Draw3
 		s.frame.settleAnimations = s.settleAnimations;
 		Pipeline::FrameContext context{};
 		context.frameTime = s.time;
-		if (s.owner->RenderExternalFrame(context, nullptr, client, s.interval, &s.frame) != Pipeline::FrameResult::Continue)
-			return false;
+		// 调用前就把主栏计划记为未收尾：协调器在置在途之后仍可能抛异常（如命中候选分配失败），
+		// Draw3 捕获后经 Discard 拒收，才能收尾已打开的计划；否则之后每次开帧都返回 Retry。
+		// 没有打开计划时（未成批、在开计划前抛出）协调器的收尾无副作用。
 		s.barCompleted = false;
+		if (s.owner->RenderExternalFrame(context, client, s.interval, &s.frame) != Pipeline::FrameResult::Continue)
+		{
+			s.barCompleted = true;
+			// 未成批：推进需求保留到真正开批次（与原先预标 redraw 未被改写时相同，下一轮重试）。
+			layer.advanceRequested = true;
+			return false;
+		}
 		if (probe && (s.frame.hoverTimerStarted || s.frame.hoverDeadlineReached))
 		{
 			std::scoped_lock lock(probe->mutex);
@@ -594,8 +595,14 @@ namespace Inkeys::Drawing::Draw3
 				static_cast<float>(s.zoom), s.frame.sizeMode, s.time, s.clientOrigin, s.frame.settleAnimations);
 			if (!side || s.showRight) layer.tiles[side+1].bounds = bounds;
 		}
+		// 翻页两块仍按联合末帧判定（任务 12-06 D 迁入管线后改为各自锁存）；主栏块的末帧只取主栏管线结果（Q-D3 A）。
 		const bool final = s.frame.finalFrame && (s.frame.settleAnimations || (s.pages.NextDue(0,s.time) == Clock::time_point::max()
 			&& (!s.showRight || s.pages.NextDue(1,s.time) == Clock::time_point::max())));
+		// 主栏块已提交的框：本批无光栅时沿用，避免调试开启时只为换框多光栅一次。
+		RECT committedBarFrame{};
+		if (s.target)
+			if (const auto& committed = s.target->upperLayers.Committed(Layers::LayerKind::Controls).tiles; !committed.empty())
+				committedBarFrame = committed.front().debug.damage;
 		for (size_t index = 0; index < layer.tiles.size(); ++index)
 		{
 			auto& tile = layer.tiles[index];
@@ -615,7 +622,14 @@ namespace Inkeys::Drawing::Draw3
 			tile.partial = !damage.full;
 			tile.damage = tile.partial ? Inkeys::UI::UI3::IntersectDirtyRect(damage.local, extent) : extent;
 			tile.redraw = !tile.partial || !IsRectEmpty(&tile.damage);
-			// 红框标本批实际损伤；没有新损伤的块沿用上一次的框，末帧把它重涂为绿框。
+			if (!index)
+			{
+				// 主栏块：框由 Draw3 按实际重画范围画，这里只报告本批损伤；末帧取主栏管线结果。
+				tile.debug = {tile.redraw ? tile.damage : Inkeys::UI::UI3::IntersectDirtyRect(committedBarFrame, extent),
+					s.frame.finalFrame, s.debug};
+				continue;
+			}
+			// 翻页块：红框标本批实际损伤；没有新损伤的块沿用上一次的框，末帧把它重涂为绿框。
 			if (tile.redraw) s.lastDamage[index] = tile.damage;
 			tile.debug = {Inkeys::UI::UI3::IntersectDirtyRect(s.lastDamage[index], extent),final,s.debug};
 		}
@@ -645,14 +659,11 @@ namespace Inkeys::Drawing::Draw3
 		}
 		if (index == 0)
 		{
-			// S_FALSE：主栏本批判定无需光栅，受理或下一批前再按无光栅帧收尾。
-			if (hr == S_FALSE) state_->barSkipped = true;
-			else
-			{
-				state_->owner->CompleteExternalFrame(hr, false);
-				state_->barCompleted = true;
-				state_->barSkipped = false;
-			}
+			// 主栏块按光栅确认：成功受理、失败拒收；S_FALSE（本批判定无需光栅）立即按空批次收尾，推进登记表与休眠。
+			// 没有打开的计划（就地重画、重复回调）时协调器不产生副作用。
+			if (hr == S_FALSE) state_->owner->CompleteExternalFrame(S_OK, false, false);
+			else state_->owner->CompleteExternalFrame(hr, false);
+			state_->barCompleted = true;
 		}
 		else
 		{
@@ -689,7 +700,6 @@ namespace Inkeys::Drawing::Draw3
 			s.acceptedLayer = layer.committedRevision;
 			return;
 		}
-		s.FinishSkippedBar();
 		if (s.hits)
 		{
 			s.accepted = s.hits->version;

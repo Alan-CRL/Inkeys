@@ -34117,6 +34117,7 @@ namespace Inkeys::Drawing::Draw3
 				{
 					presentation_.CancelPreparedLayerWork(LayerKind::Controls);
 					layer.withdrawingHit = !prior.tiles.empty();
+					layer.advanceRequested = false; // 冻结或最小化不开批次，推进需求作废。
 					layer.tiles.clear();
 					layer.clock = {};
 					controlsTargetGeneration = 0;

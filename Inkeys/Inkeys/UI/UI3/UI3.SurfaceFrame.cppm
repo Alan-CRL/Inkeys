@@ -366,6 +366,9 @@ export namespace Inkeys::UI::UI3
 	{
 		// 需要维持帧节拍的呈现（ULW）在“推进但像素未变”的帧上提交 1 px 保活像素；其他呈现这类帧不光栅。
 		bool keepAlivePixel = false;
+		// 呈现自己画调试框（Draw3 图层块）：管线视调试为关——不做开关刷新、不重涂、不出框、覆盖层记为空；
+		// 末帧锁存与 finalCommitted 照常。宿主仍传真实的调试开关。
+		bool ownsDebugOverlay = false;
 	};
 
 	// 受理时一并确认的调试覆盖层范围（表面自己画的框与文字）。
@@ -386,6 +389,15 @@ export namespace Inkeys::UI::UI3
 			SurfacePresenterCaps caps = {}, const SurfaceDebugOverlay& initialDebug = {}) noexcept
 			: debug(initialDebug), tracker_(tracker), decision_(decision), caps_(caps)
 		{
+			// 调试框归呈现：初始观察值也按关闭记，首次分类不能误判为开关切换。
+			if (caps_.ownsDebugOverlay)
+			{
+				debug.observedEnabled = false;
+				debug.observedFrameRateEnabled = false;
+				debug.lastPresentedTextBounds = {};
+				debug.lastPresentedFrameBounds = {};
+				debug.lastPresentedWindowBounds = {};
+			}
 		}
 		// 管线引用表面持有的跟踪器与需求决策：复制或移动会让新对象指向旧表面的成员。
 		SurfaceFramePipeline(const SurfaceFramePipeline&) = delete;
@@ -442,8 +454,10 @@ export namespace Inkeys::UI::UI3
 		SurfaceDemandResult Classify(const SurfaceDemandInputs& in) noexcept
 		{
 			SurfaceDemandResult result;
-			if (in.debugEnabled != debug.observedEnabled
-				|| in.debugFrameRateEnabled != debug.observedFrameRateEnabled)
+			const bool debugEnabled = DebugEnabled(in.debugEnabled);
+			const bool debugFrameRateEnabled = DebugEnabled(in.debugFrameRateEnabled);
+			if (debugEnabled != debug.observedEnabled
+				|| debugFrameRateEnabled != debug.observedFrameRateEnabled)
 			{
 				// FPS 子项切换时只清理旧覆盖层；文字本身不能维持 60 FPS 空转。
 				// 开启调试也必须刷新一次：静止时没有旧覆盖层可清，否则要等下一次业务变化才出现（且蓝框只画出局部）。
@@ -451,9 +465,9 @@ export namespace Inkeys::UI::UI3
 					|| !DirtyRegionTracker::IsEmpty(debug.lastPresentedTextBounds)
 					|| !DirtyRegionTracker::IsEmpty(debug.lastPresentedFrameBounds)
 					|| !DirtyRegionTracker::IsEmpty(debug.lastPresentedWindowBounds)
-					|| in.debugFrameRateEnabled || in.debugEnabled;
-				debug.observedEnabled = in.debugEnabled;
-				debug.observedFrameRateEnabled = in.debugFrameRateEnabled;
+					|| debugFrameRateEnabled || debugEnabled;
+				debug.observedEnabled = debugEnabled;
+				debug.observedFrameRateEnabled = debugFrameRateEnabled;
 				// 开关边界重新武装最终帧锁存：没有活动时这次刷新帧就是绿色最终帧，不能停在红框。
 				(void)debug.sleepLatch.Update(false, false);
 				result.debugToggled = true;
@@ -540,7 +554,7 @@ export namespace Inkeys::UI::UI3
 			// 只保活，不再退回整窗。
 			result.registryOnlyNoDamage = !planFull_ && !in.registryHasDamage;
 			// 调试最终空闲帧只把上一帧框重涂为绿框，没有业务像素需要保活或整窗兜底。
-			result.debugRecolorOnly = in.debugEnabled && result.debugFinalIdleFrame
+			result.debugRecolorOnly = DebugEnabled(in.debugEnabled) && result.debugFinalIdleFrame
 				&& !DirtyRegionTracker::IsEmpty(IntersectDirtyRect(debug.lastPresentedFrameBounds, in.viewport));
 			result.keepAliveEligible = (keepAlive_ || result.registryOnlyNoDamage) && !in.alphaOnly
 				&& !forceFullWindowReplacement && !DirtyRegionTracker::IsEmpty(in.viewport);
@@ -561,8 +575,11 @@ export namespace Inkeys::UI::UI3
 		// 调试覆盖层并入提交范围（原主栏呈现段）：在业务刷新范围确定后加入，避免红框反向污染业务 damage；
 		// 框按窗口裁剪并保证最小可见尺寸，提交区并入上一帧框与文字以擦除旧覆盖层；
 		// 整窗替换与开关刷新帧整窗重新提交，框标记整窗。
-		[[nodiscard]] SurfaceDebugPresent ResolveDebugPresent(const SurfaceDebugPresentInputs& in) const noexcept
+		[[nodiscard]] SurfaceDebugPresent ResolveDebugPresent(const SurfaceDebugPresentInputs& rawIn) const noexcept
 		{
+			// 调试框归呈现时按关闭解析：不出框、不扩整窗（旧覆盖层范围恒为空）。
+			SurfaceDebugPresentInputs in = rawIn;
+			in.debugEnabled = DebugEnabled(rawIn.debugEnabled);
 			SurfaceDebugPresent result;
 			result.business = in.business;
 			const bool refreshWhole = in.fullWindowReplacement || debug.refreshPending;
@@ -619,9 +636,10 @@ export namespace Inkeys::UI::UI3
 			planOpen_ = false;
 			registry_ = nullptr;
 			tracker_.CommitPresented();
-			debug.lastPresentedTextBounds = overlay.debugEnabled ? overlay.textBounds : RECT{};
-			debug.lastPresentedFrameBounds = overlay.debugEnabled ? overlay.frameBounds : RECT{};
-			debug.lastPresentedWindowBounds = overlay.debugEnabled ? overlay.windowBounds : RECT{};
+			const bool overlayEnabled = DebugEnabled(overlay.debugEnabled);
+			debug.lastPresentedTextBounds = overlayEnabled ? overlay.textBounds : RECT{};
+			debug.lastPresentedFrameBounds = overlayEnabled ? overlay.frameBounds : RECT{};
+			debug.lastPresentedWindowBounds = overlayEnabled ? overlay.windowBounds : RECT{};
 			debug.refreshPending = false;
 			const bool final = debug.sleepLatch.CommitPresented();
 			if (fullEpoch_ == planFullEpoch_) ClearFull();
@@ -646,6 +664,12 @@ export namespace Inkeys::UI::UI3
 		}
 
 	private:
+		// 调试框归呈现自己时，管线内部一律视调试为关。
+		[[nodiscard]] bool DebugEnabled(bool enabled) const noexcept
+		{
+			return enabled && !caps_.ownsDebugOverlay;
+		}
+
 		// 受理失败：提交已报告成功（需求已被清掉），这里保留损伤并重新要求一次整块重试帧，表面不能带着待定损伤休眠。
 		void RetainAndRetry()
 		{

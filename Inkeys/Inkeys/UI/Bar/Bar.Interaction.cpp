@@ -4102,6 +4102,38 @@ void BarUISetClass::ClosePenTypeMenuState()
 	CloseAnnotationTooltip();
 }
 
+void BarUISetClass::CollapseAuxiliaryPanelsForSizeSwitch(bool renderThreadOwnsTree)
+{
+	barState.drawAttribute = false;
+	barState.eraserSensitivityOpen = false;
+	barState.eraserAttribute = false;
+	barState.geometryAttribute = false;
+	barState.moreExpanded = false;
+	if (renderThreadOwnsTree)
+	{
+		ClosePenTypeMenuState();
+		ClearPenTypeMenuHoverStages();
+	}
+	else ClosePenTypeMenu();
+	// 撤回弹窗由历史状态投影，需在源状态上收起，否则下一次投影会重新打开。
+	SettleRecallChromeForWorkspace();
+	if (!renderThreadOwnsTree)
+	{
+		// 桌面换档后同一帧的 SubmitTargetsAndLayout 会因属性栏已收起而关闭取色器、结束粗细滑块手势；
+		// worker 换档后立即发布快照，不经那段渲染图清理，这里按相同条件在内容状态上逐项收尾。
+		auto& attribute = barState.drawAttributeBar;
+		if (attribute.colorPickerOpen || colorPicker.colorPickerPointerPressed || attribute.colorPickerPointerCapture)
+			CloseColorPicker(true);
+		if (attribute.thicknessSliderHover || attribute.thicknessSliderPinned || attribute.thicknessSliderPressed
+			|| attribute.thicknessSliderDragging || attribute.thicknessPreviewDragging || attribute.thicknessFineDialDragging
+			|| attribute.thicknessFineDialPhysicsActive || attribute.thicknessFineDialActivationPreviewActive
+			|| attribute.thicknessFineDialActivationDwellActive
+			|| static_cast<float>(attribute.thicknessFineDialActivationPreviewProgress) > 0.0f
+			|| attribute.thicknessViewMode != ThicknessViewMode::Preview || attribute.thicknessSliderCapture)
+			CloseThicknessSlider(true);
+	}
+}
+
 void BarUISetClass::CloseThicknessSlider(bool cancelCapture)
 {
 	bool gestureActive =
@@ -9122,7 +9154,7 @@ namespace
 				routine_.Reset();
 				session_.reset();
 				// 冻结回执也覆盖协程退出时复位的按压/捕获；此快照不会打开控件层。
-				if (publishFrames_) owner_->PublishExternalRenderSnapshot({});
+				if (publishFrames_) owner_->PublishExternalRenderSnapshot();
 				{
 					std::lock_guard lock(retirementMutex_);
 					acknowledged_.store(true, std::memory_order_release);
@@ -9155,14 +9187,17 @@ namespace
 				if (revision != sharedRevision_)
 				{
 					// 共享配置取目标档位，桌面渲染图在白板期间可以一直停放。
+					const auto sizeBefore = owner_->AppliedSizeMode();
 					owner_->SyncHostedStyle();
+					// 换档时收起附属面板（与桌面换档同一入口）：白板内容状态归本 worker，随后发布的快照带出收起结果。
+					if (owner_->AppliedSizeMode() != sizeBefore) owner_->CollapseAuxiliaryPanelsForSizeSwitch(false);
 					owner_->barButtonSet.Load();
 					owner_->barButtonSet.StateUpdate(owner_->policy.TrimForWhiteboard() ? GetStateModeSnapshot() : GetCommittedStateModeSnapshot());
 					sharedRevision_ = revision;
 				}
 				const int panel = panelRequest_.exchange(-1);
 				if (panel >= 0) owner_->barState.drawAttribute = panel != 0;
-				owner_->PublishExternalRenderSnapshot({});
+				owner_->PublishExternalRenderSnapshot();
 				firstFrame_.store(false, std::memory_order_release);
 				mailbox_->wakeHost();
 			}

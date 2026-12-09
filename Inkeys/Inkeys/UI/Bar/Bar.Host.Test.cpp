@@ -3840,11 +3840,11 @@ namespace Inkeys::UI::Bar
 					owner->barState.fold = false;
 					owner->barState.widgetPosition.mainBar = true;
 					owner->barState.drawAttribute = scene == 1;
-					owner->PublishExternalRenderSnapshot({});
+					owner->PublishExternalRenderSnapshot();
 					Pipeline::FrameContext context{};
 					context.assets = assets;
 					context.frameTime = time;
-					if (owner->RenderExternalFrame(context, nullptr, client, std::chrono::milliseconds(16), &main)
+					if (owner->RenderExternalFrame(context, client, std::chrono::milliseconds(16), &main)
 						!= Pipeline::FrameResult::Continue || !main.paint) return false;
 					out.body = main.body;
 					IntersectRect(&main.bounds, &main.bounds, &client);
@@ -3930,9 +3930,10 @@ namespace Inkeys::UI::Bar
 				return layer.clock.Due(now);
 			};
 			const auto admit = [&](double budgetMs) {
+				// 与生产 PrepareWorkUnit 同一估算：有推进需求时按全部块，否则按待重画块。
 				std::vector<size_t> dirty;
 				for (size_t i = 0; i < layer.tiles.size(); ++i)
-					if (layer.tiles[i].redraw) dirty.push_back(i);
+					if (layer.advanceRequested || layer.tiles[i].redraw) dirty.push_back(i);
 				return Layers::AdmitLayerBatch(table.workBudget[static_cast<size_t>(Layers::LayerKind::Controls)],
 					false,layer.withdrawingHit,now,now + budgetMs,0,dirty);
 			};
@@ -4017,13 +4018,13 @@ namespace Inkeys::UI::Bar
 			owner->barButtonSet.Load();
 			owner->barState.fold = false;
 			owner->barState.widgetPosition.mainBar = true;
-			owner->PublishExternalRenderSnapshot({});
+			owner->PublishExternalRenderSnapshot();
 			const auto epoch = Pipeline::GetDeviceEpoch();
 			Pipeline::FrameContext context{epoch, Pipeline::GetSharedAssets(), std::chrono::steady_clock::now()};
 			HostedBarFrame hosted;
 			const RECT client{0,0,1920,1080};
 			const auto interval = std::chrono::milliseconds(16);
-			if (owner->RenderExternalFrame(context,nullptr,client,interval,&hosted) != Pipeline::FrameResult::Continue)
+			if (owner->RenderExternalFrame(context,client,interval,&hosted) != Pipeline::FrameResult::Continue)
 			{
 				report.Check(false,"bar.hosted.handoff.prepare");
 				return;
@@ -4040,7 +4041,7 @@ namespace Inkeys::UI::Bar
 			// 整轮像素尚未完成，交互生产者必须能独立发布下一版；当前的绘制仍使用旧图。
 			auto publication = std::async(std::launch::async,[&] {
 				owner->barState.fold = true;
-				owner->PublishExternalRenderSnapshot({});
+				owner->PublishExternalRenderSnapshot();
 			});
 			const bool independent = publication.wait_for(std::chrono::seconds(5)) == std::future_status::ready;
 			dc->Clear(D2D1::ColorF(0,0.f));
@@ -4078,7 +4079,7 @@ namespace Inkeys::UI::Bar
 			owner->barButtonSet.Load();
 			owner->barState.fold = false;
 			owner->barState.widgetPosition.mainBar = true;
-			owner->PublishExternalRenderSnapshot({});
+			owner->PublishExternalRenderSnapshot();
 			const auto epoch = Pipeline::GetDeviceEpoch();
 			const RECT client{0,0,1920,1080};
 			const auto interval = std::chrono::milliseconds(16);
@@ -4092,26 +4093,53 @@ namespace Inkeys::UI::Bar
 			std::shared_ptr<BarButtonClass> pressed;
 			for (const auto& button : owner->barButtonSet.buttonList.Snapshot())
 				if (button && button->preset != BarButtonPresetEnum::Divider && button->IsVisible()) { pressed = button; break; }
-			for (int frame = 0; frame < 56 && mismatch.empty(); ++frame)
+			// 追加四段（任务 12-06 C）：属性面板打开、面板内色块悬停、色块按压、面板打开时切小尺寸（白板 worker 同一换档入口）。
+			constexpr size_t swatch = 3;
+			auto& swatchHover = owner->independentHoverRequests[static_cast<size_t>(BarIndependentHoverTarget::DrawAttributeColorSelect1) + swatch];
+			constexpr int sizeSwitchFrame = 160, totalFrames = 200;
+			bool switchFull = false;
+			std::uint32_t switchMask = ~0u;
+			LONG largeBodyHeight = 0, compactBodyHeight = 0;
+			for (int frame = 0; frame < totalFrames && mismatch.empty(); ++frame)
 			{
 				if (pressed && (frame == 40 || frame == 46))
 				{
 					// 交互侧只写请求按下位，快照带请求、渲染图对账（B4）。
 					pressed->hoverPressRequest.Press(frame == 40);
-					owner->PublishExternalRenderSnapshot({});
+					owner->PublishExternalRenderSnapshot();
+				}
+				else if (frame == 56 || frame == 96 || frame == 116 || frame == 136 || frame == 142)
+				{
+					if (frame == 56) owner->barState.drawAttribute = true;
+					else if (frame == 96) swatchHover.Enter();
+					else if (frame == 116) swatchHover.Leave(Inkeys::UI::UI3::HoverLeave::Fade);
+					else owner->drawAttributeSwatchFeedback[swatch].pressed = frame == 136;
+					owner->PublishExternalRenderSnapshot();
+				}
+				else if (frame == sizeSwitchFrame)
+				{
+					owner->barStyle.appliedSizeMode = static_cast<int>(BarSizeMode::Compact);
+					owner->barStyle.requestedSizeMode = static_cast<int>(BarSizeMode::Compact);
+					owner->CollapseAuxiliaryPanelsForSizeSwitch(false);
+					owner->barButtonSet.Load();
+					owner->PublishExternalRenderSnapshot();
+					switchMask = owner->ExternalPanelMask();
 				}
 				HostedBarFrame hosted;
 				hosted.cursorSerial = static_cast<std::uint64_t>(frame) + 1;
 				if (frame >= 4 && frame < 40) hosted.cursorLayout = POINT{bounds.left + 20 + (frame - 4) * 40, (bounds.top + bounds.bottom) / 2};
 				time += interval;
 				Pipeline::FrameContext context{epoch, Pipeline::GetSharedAssets(), time};
-				if (owner->RenderExternalFrame(context,nullptr,client,interval,&hosted) != Pipeline::FrameResult::Continue)
+				if (owner->RenderExternalFrame(context,client,interval,&hosted) != Pipeline::FrameResult::Continue)
 				{
 					mismatch = "prepare frame " + std::to_string(frame);
 					break;
 				}
 				const bool sameMapping = EqualRect(&bounds, &hosted.bounds) != FALSE;
 				bounds = hosted.bounds;
+				if (frame == sizeSwitchFrame - 1) largeBodyHeight = hosted.body.bottom - hosted.body.top;
+				if (frame == sizeSwitchFrame) switchFull = hosted.damage.full;
+				if (frame == totalFrames - 1) compactBodyHeight = hosted.body.bottom - hosted.body.top;
 				const LONG width = bounds.right - bounds.left, height = bounds.bottom - bounds.top;
 				if (!sameMapping && (FAILED(partial.Ensure(epoch,width,height)) || FAILED(full.Ensure(epoch,width,height))))
 				{
@@ -4172,6 +4200,154 @@ namespace Inkeys::UI::Bar
 			report.Check(mismatch.empty() && compared >= 50 && smallFrames >= 10 && changedFrames >= 10 && pressed,
 				"bar.hosted.partial-damage-matches-full", mismatch.empty() ? stats : mismatch + " " + stats);
 			report.Check(true, "bar.hosted.partial-damage-stats " + stats);
+			// 换档（面板打开时切小尺寸）：首帧整块；附属面板已由换档入口收起；本体高度按小尺寸度量（缩放 1）。
+			const std::uint32_t auxiliary = BarPanelMask(BarPanelId::DrawAttribute) | BarPanelMask(BarPanelId::EraserAttribute)
+				| BarPanelMask(BarPanelId::GeometryAttribute) | BarPanelMask(BarPanelId::More);
+			const double expectedDrop = ResolveBarSizeMetrics(BarSizeMode::Large).barHeight - ResolveBarSizeMetrics(BarSizeMode::Compact).barHeight;
+			const bool heightMatches = largeBodyHeight > 0 && compactBodyHeight > 0
+				&& std::abs(static_cast<double>(largeBodyHeight - compactBodyHeight) - expectedDrop) <= 1.0;
+			report.Check(mismatch.empty() && switchFull && !(switchMask & auxiliary) && heightMatches, "bar.hosted.size-switch",
+				"full=" + std::to_string(switchFull) + " mask=" + std::to_string(switchMask) + " bodyHeight=" + std::to_string(largeBodyHeight)
+				+ "->" + std::to_string(compactBodyHeight) + " expectedDrop=" + std::to_string(expectedDrop) + (mismatch.empty() ? "" : " " + mismatch));
+		}
+
+		// 快照到达本身不是出帧需求（任务 12-06 C，用户现象 U1）：静止后重发相同快照不光栅；
+		// 光标在当前工具按钮内移动并逐帧重发快照，只重画点光影响区，局部累积与整块逐像素一致。
+		void CheckHostedRepublish(Report& report)
+		{
+			struct RestoreOptions
+			{
+				bool animation = UiAnimationEnabled, edge = BarUiEdgeLightingEnabled, dynamic = BarUiDynamicEdgeLightingEnabled;
+				~RestoreOptions()
+				{
+					UiAnimationEnabled = animation;
+					BarUiEdgeLightingEnabled = edge;
+					BarUiDynamicEdgeLightingEnabled = dynamic;
+				}
+			} restore;
+			UiAnimationEnabled = BarUiEdgeLightingEnabled = BarUiDynamicEdgeLightingEnabled = true;
+			// 与白板宿主相同的工作树初始化；按当前工具投影按钮状态，选中按钮即当前工具按钮。
+			auto owner = std::make_unique<BarUISetClass>(BarInstancePolicy::Whiteboard());
+			owner->ConfigureLocalizedTypography();
+			InitializeUI(*owner);
+			owner->barButtonSet.PresetInitialization();
+			owner->barButtonSet.RegisterBuiltInComponents();
+			owner->barButtonSet.Load();
+			owner->barButtonSet.StateUpdate(GetStateModeSnapshot());
+			owner->barState.fold = false;
+			owner->barState.widgetPosition.mainBar = true;
+			const auto epoch = Pipeline::GetDeviceEpoch();
+			const RECT client{0,0,1920,1080};
+			const auto interval = std::chrono::milliseconds(16);
+			FrameTarget partial(FrameTargetKind::PlainBitmap), full(FrameTargetKind::PlainBitmap);
+			RECT bounds{};
+			auto time = std::chrono::steady_clock::now();
+			std::shared_ptr<const BarExternalHitSnapshot> hits;
+			std::string broken;
+			struct Step { bool sameMapping = false, full = false, skip = false; RECT clip{}; } last;
+			std::uint64_t cursorSerial = 0;
+			// 一帧：整块目标每帧整块重画，局部目标只按损伤重画（空损伤不光栅），两者逐像素比较。
+			const auto frame = [&](std::optional<POINT> cursor) -> bool
+			{
+				if (!broken.empty()) return false;
+				HostedBarFrame hosted;
+				hosted.cursorSerial = ++cursorSerial;
+				hosted.cursorLayout = cursor;
+				time += interval;
+				Pipeline::FrameContext context{epoch, Pipeline::GetSharedAssets(), time};
+				if (owner->RenderExternalFrame(context,client,interval,&hosted) != Pipeline::FrameResult::Continue)
+				{
+					broken = "prepare";
+					return false;
+				}
+				if (auto pending = owner->PendingExternalFrameHits()) hits = std::move(pending);
+				Step step;
+				step.sameMapping = EqualRect(&bounds, &hosted.bounds) != FALSE;
+				bounds = hosted.bounds;
+				const LONG width = bounds.right - bounds.left, height = bounds.bottom - bounds.top;
+				if (!step.sameMapping && (FAILED(partial.Ensure(epoch,width,height)) || FAILED(full.Ensure(epoch,width,height))))
+				{
+					broken = "targets";
+					return false;
+				}
+				const RECT whole{0,0,width,height};
+				step.skip = step.sameMapping && hosted.damage.Empty();
+				step.full = !step.sameMapping || hosted.damage.full;
+				step.clip = step.full ? whole : hosted.damage.local;
+				const auto draw = [&](FrameTarget& target, RECT area)
+				{
+					auto* dc = target.DeviceContext();
+					dc->BeginDraw();
+					dc->SetTransform(D2D1::Matrix3x2F::Identity());
+					dc->PushAxisAlignedClip(D2D1::RectF(float(area.left),float(area.top),float(area.right),float(area.bottom)),
+						D2D1_ANTIALIAS_MODE_ALIASED);
+					dc->Clear(D2D1::ColorF(0,0.f));
+					const HRESULT painted = hosted.paint(dc,epoch.generation);
+					dc->PopAxisAlignedClip();
+					const HRESULT ended = dc->EndDraw();
+					return FAILED(painted) ? painted : ended;
+				};
+				HRESULT hr = draw(full, whole);
+				if (SUCCEEDED(hr) && !step.skip) hr = draw(partial, step.clip);
+				// 与 Draw3 相同：判定无需光栅的批次按未光栅收尾。
+				owner->CompleteExternalFrame(hr, true, !step.skip);
+				Frame a, b;
+				if (FAILED(hr) || !ReadBitmap(partial.DeviceContext(),partial.TargetBitmap(),a) || !ReadBitmap(full.DeviceContext(),full.TargetBitmap(),b))
+				{
+					broken = "paint or readback";
+					return false;
+				}
+				if (const auto difference = Difference(a,b); !difference.empty())
+				{
+					broken = "partial-vs-full damage=" + std::to_string(step.clip.left) + "," + std::to_string(step.clip.top) + ","
+						+ std::to_string(step.clip.right) + "," + std::to_string(step.clip.bottom) + ": " + difference;
+					return false;
+				}
+				last = step;
+				return true;
+			};
+			// 静置到空闲帧（无损伤）。
+			owner->PublishExternalRenderSnapshot();
+			bool idle = false;
+			for (int i = 0; i < 400 && !idle && frame(std::nullopt); ++i) idle = i >= 60 && last.skip;
+			// 重发相同快照：每次都是新快照对象，但没有任何推进事实，不出帧、不光栅。
+			unsigned rasters = 0;
+			for (int i = 0; i < 6 && idle; ++i)
+			{
+				owner->PublishExternalRenderSnapshot();
+				if (frame(std::nullopt) && !last.skip) ++rasters;
+			}
+			report.Check(idle && broken.empty() && rasters == 0, "bar.hosted.republish-no-raster",
+				"idle=" + std::to_string(idle) + " rasters=" + std::to_string(rasters) + " " + broken);
+
+			// 当前工具按钮（选中态）内移动光标，每帧重发快照。
+			std::optional<RECT> tool;
+			if (hits)
+				for (const auto& button : owner->barButtonSet.buttonList.Snapshot())
+					if (button && button->IsVisible() && button->state->state == WidgetState::Selected)
+						if (const auto found = hits->buttonById.find(button->id); found != hits->buttonById.end())
+						{
+							const auto& dip = found->second.boundsDip;
+							tool = RECT{static_cast<LONG>(std::ceil(dip.left * hits->zoom)), static_cast<LONG>(std::ceil(dip.top * hits->zoom)),
+								static_cast<LONG>(std::floor(dip.right * hits->zoom)), static_cast<LONG>(std::floor(dip.bottom * hits->zoom))};
+							break;
+						}
+			unsigned moved = 0, partialFrames = 0;
+			std::string why;
+			for (int i = 0; i < 24 && tool && why.empty(); ++i)
+			{
+				const POINT cursor{tool->left + 2 + (tool->right - tool->left - 4) * i / 23, (tool->top + tool->bottom) / 2};
+				owner->PublishExternalRenderSnapshot();
+				if (!frame(cursor)) break;
+				++moved;
+				const auto areaOf = [](const RECT& r) { return std::int64_t(r.right - r.left) * (r.bottom - r.top); };
+				if (last.full || 2 * areaOf(last.clip) >= areaOf(RECT{0,0,bounds.right - bounds.left,bounds.bottom - bounds.top}))
+					why = "frame " + std::to_string(i) + (last.full ? " full" : " damage too large");
+				else if (!last.skip) ++partialFrames;
+			}
+			report.Check(tool && broken.empty() && why.empty() && moved == 24 && partialFrames > 0, "bar.hosted.current-tool-cursor-partial",
+				"tool=" + std::to_string(tool.has_value()) + " moved=" + std::to_string(moved) + " partial=" + std::to_string(partialFrames)
+				+ " " + why + " " + broken);
 		}
 
 		// 白板悬停/按压反馈（任务 12-06 B4）：输入侧只写请求，快照只带请求，渲染图与桌面同一帧首对账。
@@ -4213,7 +4389,7 @@ namespace Inkeys::UI::Bar
 			owner->barState.fold = false;
 			owner->barState.widgetPosition.mainBar = true;
 			owner->barState.drawAttribute = true;
-			owner->PublishExternalRenderSnapshot({});
+			owner->PublishExternalRenderSnapshot();
 			const auto epoch = Pipeline::GetDeviceEpoch();
 			const RECT client{0,0,1920,1080};
 			const auto interval = std::chrono::milliseconds(16);
@@ -4225,16 +4401,15 @@ namespace Inkeys::UI::Bar
 				return std::to_string(r.left) + "," + std::to_string(r.top) + "," + std::to_string(r.right) + "," + std::to_string(r.bottom);
 			};
 			// 帧准备、绘制、读回失败或局部累积与整块不一致后，其余断言都没有意义。
-			std::string broken, settleMismatch, phase;
-			unsigned settleMismatches = 0;
+			std::string broken, phase;
 			struct Step { bool sameMapping = false, full = false, skip = false; RECT clip{}; Frame pixels; } last;
-			const auto frame = [&](bool strict = true) -> bool
+			const auto frame = [&]() -> bool
 			{
 				if (!broken.empty()) return false;
 				HostedBarFrame hosted;
 				time += interval;
 				Pipeline::FrameContext context{epoch, Pipeline::GetSharedAssets(), time};
-				if (owner->RenderExternalFrame(context,nullptr,client,interval,&hosted) != Pipeline::FrameResult::Continue)
+				if (owner->RenderExternalFrame(context,client,interval,&hosted) != Pipeline::FrameResult::Continue)
 				{
 					broken = "prepare";
 					return false;
@@ -4272,16 +4447,6 @@ namespace Inkeys::UI::Bar
 				const bool read = SUCCEEDED(hr) && ReadBitmap(partial.DeviceContext(),partial.TargetBitmap(),accumulated)
 					&& ReadBitmap(full.DeviceContext(),full.TargetBitmap(),step.pixels);
 				std::string difference = read ? Difference(accumulated, step.pixels) : std::string{};
-				if (!difference.empty() && !strict)
-				{
-					// 面板开合等非悬停的状态变化不在本用例断言范围（宿主损伤分类归 C）：记下首个不一致，整块重画局部目标后继续。
-					// 每个静置阶段只记首个不一致，供宿主损伤分类（C）定位。
-					if (settleMismatch.find("[" + phase + "]") == std::string::npos)
-						settleMismatch += " [" + phase + "] damage=" + text(step.clip) + ": " + difference;
-					++settleMismatches;
-					hr = draw(partial, whole);
-					difference.clear();
-				}
 				// 接受命中：方式二的路由输入按已呈现帧命中。
 				owner->CompleteExternalFrame(hr,true);
 				if (FAILED(hr))
@@ -4296,7 +4461,7 @@ namespace Inkeys::UI::Bar
 				}
 				if (!difference.empty())
 				{
-					broken = "partial-vs-full damage=" + text(step.clip) + ": " + difference;
+					broken = "[" + phase + "] partial-vs-full damage=" + text(step.clip) + ": " + difference;
 					return false;
 				}
 				last = std::move(step);
@@ -4306,8 +4471,8 @@ namespace Inkeys::UI::Bar
 			const auto settle = [&](const std::string& name)
 			{
 				phase = name;
-				owner->PublishExternalRenderSnapshot({});
-				for (int i = 0; i < 400 && frame(false); ++i)
+				owner->PublishExternalRenderSnapshot();
+				for (int i = 0; i < 400 && frame(); ++i)
 					if (i >= 60 && last.sameMapping && last.skip) return true;
 				if (broken.empty()) broken = name + " never idle";
 				return false;
@@ -4371,7 +4536,7 @@ namespace Inkeys::UI::Bar
 					return true;
 				};
 				enter();
-				owner->PublishExternalRenderSnapshot({});
+				owner->PublishExternalRenderSnapshot();
 				int first = -1;
 				for (int i = 0; i < 24 && why.empty() && frame(); ++i)
 				{
@@ -4382,7 +4547,7 @@ namespace Inkeys::UI::Bar
 				if (why.empty() && first < 0) why = "no pixel change after enter";
 				// 离开：首帧（快照到达）之后同样只许局部损伤，直到像素回到进入前并空闲。
 				leave();
-				owner->PublishExternalRenderSnapshot({});
+				owner->PublishExternalRenderSnapshot();
 				bool restored = false;
 				for (int i = 0; i < 120 && why.empty() && frame(); ++i)
 				{
@@ -4692,8 +4857,7 @@ namespace Inkeys::UI::Bar
 			const std::string stats = "probes=" + std::to_string(probes) + " partialFrames=" + std::to_string(partialFrames)
 				+ " penProbes=" + std::to_string(penProbes) + " thicknessProbes=" + std::to_string(thicknessProbes)
 				+ " forcedOverflow=" + std::to_string(overflowCount) + " tool=" + std::to_string(static_cast<int>(tool.StateModeSelect))
-				+ "/" + std::to_string(static_cast<int>(mode)) + " skipped=" + (skippedText.empty() ? "-" : skippedText)
-				+ " settleMismatches=" + std::to_string(settleMismatches) + settleMismatch;
+				+ "/" + std::to_string(static_cast<int>(mode)) + " skipped=" + (skippedText.empty() ? "-" : skippedText);
 			// 覆盖不能空转：至少有主栏、11 个色块、一个笔型与一个粗细控件被实际验证；取色器色调/关闭/内部通道三个探针必须执行。
 			report.Check(broken.empty() && probes >= 20 && penProbes > 0 && thicknessProbes > 0 && pickerProbes == 3, "bar.hosted.hover.coverage",
 				broken.empty() ? stats + " pickerProbes=" + std::to_string(pickerProbes) : broken + " " + stats);
@@ -4864,7 +5028,6 @@ namespace Inkeys::UI::Bar
 			dc->SetDpi(96, 96);
 			dc->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_DEFAULT);
 			const RECT block{0,0,1200,400};
-			const POINT anchor{600,300};
 			using namespace Inkeys::Drawing::Draw3::Bridge;
 			EnvironmentSceneChannel scenes;
 			auto whiteboard = std::make_unique<BarUISetClass>(BarInstancePolicy::Whiteboard());
@@ -4952,19 +5115,26 @@ namespace Inkeys::UI::Bar
 			HRESULT endDraw = S_OK;
 			std::optional<HRESULT> receipt;
 			decltype(whiteboard->PendingExternalFrameHits()) lastDrawnHits;
+			// 外部帧只有宿主路径（任务 12-06 C）：每帧按宿主帧整块画进块存储（块外框左上角对齐），
+			// 局部损伤与整块的逐像素比较由 bar.hosted.partial-damage-matches-full 负责。
+			HostedBarFrame hosted;
 			const auto render = [&](std::optional<HRESULT> failure = {})
 			{
 				++frameNumber;
 				context.frameTime += interval;
-				dc->BeginDraw();
-				issued = whiteboard->RenderExternalFrame(context, dc, block, interval);
-				endDraw = dc->EndDraw();
+				hosted = {};
+				issued = whiteboard->RenderExternalFrame(context, block, interval, &hosted);
 				receipt.reset();
 				completed = issued;
 				if (issued == Result::Continue)
 				{
 					lastDrawnHits = whiteboard->PendingExternalFrameHits();
-					receipt = FAILED(endDraw) ? endDraw : failure.value_or(endDraw);
+					dc->BeginDraw();
+					dc->SetTransform(D2D1::Matrix3x2F::Identity());
+					dc->Clear(D2D1::ColorF(0, 0.f));
+					const HRESULT painted = hosted.paint(dc, context.epoch.generation);
+					endDraw = dc->EndDraw();
+					receipt = FAILED(painted) ? painted : FAILED(endDraw) ? endDraw : failure.value_or(endDraw);
 					completed = whiteboard->CompleteExternalFrame(*receipt);
 					if (SUCCEEDED(*receipt)) lastPresentedFrame = frameNumber;
 				}
@@ -5003,11 +5173,12 @@ namespace Inkeys::UI::Bar
 			// 发布之后改变生产者状态，直到下一次发布才允许改变渲染图。
 			std::thread interaction([&]
 			{
-				whiteboard->PublishExternalRenderSnapshot(anchor);
+				whiteboard->PublishExternalRenderSnapshot();
 				whiteboard->barState.fold = true;
 			});
 			interaction.join();
 			const auto continued = render();
+			const bool firstFinal = hosted.finalFrame;
 			const auto borderPixel = [](const Frame& pixels, int y, COLORREF rgb)
 			{
 				if (!pixels.Valid() || pixels.width <= 100 || pixels.height <= static_cast<unsigned>(y)) return false;
@@ -5029,8 +5200,8 @@ namespace Inkeys::UI::Bar
 			const auto firstWhy = describeFrame() + describePixels(first);
 			report.Check(continued == Result::Continue && whiteboard->ExternalNextDue() == context.frameTime + interval,
 				"bar.external.continue-deadline", firstWhy);
-			report.Check(firstRead && borderPixel(first, 2, RGB(255,0,0))
-				&& borderPixel(first, 0, RGB(0,120,255)), "bar.external.active-red-and-block-blue", firstWhy);
+			// 宿主不画调试框（Draw3 在图层块里自画红/绿框）：活动帧不是末帧，静止末帧是末帧。
+			report.Check(firstRead && !firstFinal, "bar.external.active-red-and-block-blue", firstWhy);
 			const auto settle = [&]
 			{
 				for (unsigned n = 0; n < 360; ++n)
@@ -5067,10 +5238,10 @@ namespace Inkeys::UI::Bar
 				+ " nonzero=" + std::to_string(nonzero);
 			report.Check(stable && lastPresentedFrame == frameNumber && expandedRead && nonzero,
 				"bar.external.final-frame-and-sleep", expandedWhy);
-			report.Check(stable && expandedRead && borderPixel(expanded, 2, RGB(0,255,0)),
+			report.Check(stable && expandedRead && hosted.finalFrame,
 				"bar.external.final-green", expandedWhy);
 
-			whiteboard->PublishExternalRenderSnapshot(anchor);
+			whiteboard->PublishExternalRenderSnapshot();
 			const auto publishedDue = whiteboard->ExternalNextDue();
 			const bool publishWoke = publishedDue <= context.frameTime;
 			const auto retry = render(E_FAIL);
@@ -5582,6 +5753,7 @@ namespace Inkeys::UI::Bar
 					CheckExternalFrames(report);
 					CheckHostedFrameHandoff(report);
 					CheckHostedPartialDamage(report);
+					CheckHostedRepublish(report);
 					try { CheckHostedHoverFeedback(report); }
 					catch (...) { report.Check(false, "bar.hosted.hover.exception", "unexpected exception"); }
 					CheckMinimalUi3Surface(report);

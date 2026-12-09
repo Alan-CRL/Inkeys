@@ -235,7 +235,7 @@ namespace Inkeys::UI::Bar
 			HostedBarFrame hosted;
 			hosted.uiScale = scale;
 			const RECT client{0,0,size.cx,size.cy};
-			const auto issued = owner.RenderExternalFrame(context, nullptr, client, std::chrono::milliseconds(16), &hosted);
+			const auto issued = owner.RenderExternalFrame(context, client, std::chrono::milliseconds(16), &hosted);
 			if (issued != Pipeline::FrameResult::Continue) return issued;
 			IntersectRect(&hosted.bounds, &hosted.bounds, &client);
 			const LONG width = hosted.bounds.right - hosted.bounds.left, height = hosted.bounds.bottom - hosted.bounds.top;
@@ -341,7 +341,7 @@ namespace Inkeys::UI::Bar
 				if (native != Pipeline::FrameResult::Idle || parkedAttempts
 					|| DesktopBarInstance().BottomDockPresentedSnapshot().serial != parkedSerial)
 					return Pipeline::FrameResult::DeviceLost;
-				if (++externalAttempt <= TotalFrames + 1) owner.PublishExternalRenderSnapshot({});
+				if (++externalAttempt <= TotalFrames + 1) owner.PublishExternalRenderSnapshot();
 				else if (owner.ExternalNextDue() == UiNoDeadline) return Pipeline::FrameResult::Idle;
 				return PaintWhiteboardBenchmarkFrame(owner, externalStorage, context,
 					{static_cast<LONG>(owner.barWindow.w),static_cast<LONG>(owner.barWindow.h)},scale,receipts);
@@ -789,7 +789,7 @@ namespace Inkeys::UI::Bar
 				for (bool open : {true,false})
 				{
 					board->barState.drawAttribute = open;
-					board->PublishExternalRenderSnapshot({});
+					board->PublishExternalRenderSnapshot();
 					auto result = PaintWhiteboardBenchmarkFrame(*board,boardStorage,
 						{Pipeline::GetDeviceEpoch(),Pipeline::GetSharedAssets(),Clock::now()},client,scale_,receipts);
 					if (result != Pipeline::FrameResult::Continue && result != Pipeline::FrameResult::Idle)
@@ -831,7 +831,7 @@ namespace Inkeys::UI::Bar
 						{
 							// 入场后展开、退场前收起，测量全部落在仍可见的白板实例上。
 							board->barState.drawAttribute = !returning;
-							board->PublishExternalRenderSnapshot({});
+							board->PublishExternalRenderSnapshot();
 						}
 						transitions.push_back({ phase % 6, ordinal, ordinal });
 						scheduler.Request(Pipeline::PptPageMask());

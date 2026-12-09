@@ -286,8 +286,13 @@ else RetainDamageForRetry();
 2. 光照阶段 `AdvanceSurfaceLighting(machine, renderer, …)` → 变化时 `MarkLighting(primary, cursor, 主光键, 点光键)`；表面自己需要的直接驱动键（如整栏拖动）也在此前标记。
 3. `Classify(SurfaceDemandInputs)`；`SurfacePresentDecision::ShouldPresent()` 为假时本帧不出帧。
 4. `BeginDamage(表面范围, 登记表, 本帧登记表候选, alphaOnly, 根布局替换)` → 观察段（`ShouldObserve` 的键 `Observe` 当前包络）→ `ResolveBusiness()` → `ResolvePresent(SurfacePresentInputs)`（得到本次计划的 `revision`；声明了保活能力的呈现在 `keepAlivePixel` 为真时并入 1 px 保活像素）→ `ResolveDebugPresent(...)` 得到最终提交范围与调试框（开关刷新整窗、旧框擦除、防御兜底都在这里；范围为空时本帧不光栅）。
-5. 按最终提交范围裁剪绘制并提交；成功：先 `SurfacePresentDecision::CompleteAttempt(成功)`，再 `Accept(revision, SurfaceOverlayCommit{…})`（同一次调用里确认跟踪器、开帧时记下的登记表候选与调试覆盖层；出帧需求由受理做最后决定，顺序反过来会被 `CompleteAttempt` 清掉；受理失败时它自己保留损伤并要求一次整块重试帧）；失败：`Reject(revision)`（只作废当前计划，过期修订忽略）或 `Retain()`（设备丢失等无计划的失败）+ `CompleteAttempt(失败)`。事务是同步的：同一时刻只有一份计划，`BeginDamage` 开新一帧即作废未受理的旧计划，迟到或重复的受理按失败保留（整块重画）。计划从 `BeginDamage` 开始打开：本次计划的 `ResolveBusiness`／`ResolvePresent` 只看开帧时的整块状态；开帧之后、受理之前提出的 `RequireFull` 不属于本次计划（不改本次解析与跟踪器提交），留到下一帧，出帧要求保持到它被成功提交（受理时若仍有它，重新要求出帧，且不报告末帧）。登记表已淘汰开帧时记下的候选时，受理整体按失败保留。光栅与受理分离、需要多份在途计划的呈现（Draw3 图层）由任务 12-06 C 扩展本合同。
-6. 呈现能力只在构造时以 `SurfacePresenterCaps` 声明（当前只有 `keepAlivePixel`：ULW 为真，其余为假）；宿主不得自己判断何时需要保活像素。
+5. 按最终提交范围裁剪绘制并提交；成功：先 `SurfacePresentDecision::CompleteAttempt(成功)`，再 `Accept(revision, SurfaceOverlayCommit{…})`（同一次调用里确认跟踪器、开帧时记下的登记表候选与调试覆盖层；出帧需求由受理做最后决定，顺序反过来会被 `CompleteAttempt` 清掉；受理失败时它自己保留损伤并要求一次整块重试帧）；失败：`Reject(revision)`（只作废当前计划，过期修订忽略）或 `Retain()`（设备丢失等无计划的失败）+ `CompleteAttempt(失败)`。事务是同步的：同一时刻只有一份计划，`BeginDamage` 开新一帧即作废未受理的旧计划，迟到或重复的受理按失败保留（整块重画）。计划从 `BeginDamage` 开始打开：本次计划的 `ResolveBusiness`／`ResolvePresent` 只看开帧时的整块状态；开帧之后、受理之前提出的 `RequireFull` 不属于本次计划（不改本次解析与跟踪器提交），留到下一帧，出帧要求保持到它被成功提交（受理时若仍有它，重新要求出帧，且不报告末帧）。登记表已淘汰开帧时记下的候选时，受理整体按失败保留。Draw3 图层块按光栅确认（光栅成功即 Accept，层表拒收/取消由 Draw3 carry 与重建补画；命中与面板在层表受理时提交）。管线仍是同步单计划，Draw3 图层块另需满足以下五条（任务 12-06 C，白板主栏块已落地；翻页与形状编辑器块由 D、E 接入时同样遵守）：
+   1. 宿主每次 `BeginBatch` 都给出能画**当前全状态**的绘制回调；管线无计划时损伤为空，但回调照给（就地重建、手动合成补画都靠它）。
+   2. 取消预绘候选后生产者必须重新申请批次：`LayerTile::redraw` 与独立准入信号 `PresentationLayer::advanceRequested` 不随取消清零，只在重新成批（`BeginBatch` 首行）、冻结/最小化、隐藏取消时清除；`BeginBatch` 未成批（外部帧不可开）时保留信号。
+   3. 所有终态都要收尾打开的计划：光栅成功受理、光栅失败拒收；`DrawEnded(S_FALSE)`（本批无需光栅）立即按空批次受理；容量解析失败与前块失败时经 `controlsRejected` → `Discard` 拒收（过期修订被忽略）。没有打开的计划或本帧未实际光栅时，`DrawEnded` 不产生副作用。
+   4. 设备代次变化要在开计划之前交给管线（`Retain`/整块），不能在开计划后作废计划。
+   5. 局部块的未受理光栅由 carry 覆盖（`RasterCarryPending` 使下一批必然重画）；块坐标变化（如画布原点）走整块，不能当作空计划。
+6. 呈现能力只在构造时以 `SurfacePresenterCaps` 声明：`keepAlivePixel`（ULW 为真，其余为假）；`ownsDebugOverlay`（Draw3 图层块为真：呈现按实际重画范围自绘红/绿框，管线在该能力位下视调试为关——不刷新、不重涂、不出框、覆盖层记为空，但照常维护末帧锁存并给出 `finalCommitted`；宿主一律传真实的调试开关）。宿主不得自己判断何时需要保活像素或怎样画框。
 
 参照实现：桌面主栏 `Bar.RenderLoop.cpp`；最小示例：`Bar.Host.Test.cpp` 的 `CheckMinimalUi3Surface`（只用 UI3 公开接口与 `Inkeys.UI.RenderPipeline` 的设备入口，插件可照此接入）。管线持有表面成员的引用，不可复制或移动。
 

@@ -1176,7 +1176,7 @@ public:
 	[[nodiscard]] bool Rendering();
 	void StopRendering();
 	// 交互 worker 发布 CPU 状态；以下帧入口和 EndDraw 回执由外部渲染线程串行调用。
-	void PublishExternalRenderSnapshot(POINT layoutAnchor);
+	void PublishExternalRenderSnapshot();
 	void DiscardHostedDevice();
 	void VisitPanelLabelsForTest(const Inkeys::UI::Bar::HostedBarFrame&) const;
 	void WithdrawExternalHits();
@@ -1185,9 +1185,9 @@ public:
 	std::uint32_t AnimationActivityMask() const noexcept { return animationActivityMask_.load(std::memory_order_relaxed); }
 	bool ExternalStyleChanged(const Inkeys::UI::Bar::HostedBarFrame& frame) const;
 	Inkeys::UI::RenderPipeline::FrameResult RenderExternalFrame(
-		const Inkeys::UI::RenderPipeline::FrameContext& frame, ID2D1DeviceContext* dc,
+		const Inkeys::UI::RenderPipeline::FrameContext& frame,
 		const RECT& block, std::chrono::steady_clock::duration interval,
-		Inkeys::UI::Bar::HostedBarFrame* hosted = nullptr);
+		Inkeys::UI::Bar::HostedBarFrame* hosted);
 	// rasterized 为假：本帧判定无需光栅（损伤为空），只推进登记表与休眠，不结束外部绘制。
 	Inkeys::UI::RenderPipeline::FrameResult CompleteExternalFrame(HRESULT endDraw, bool acceptHits = true,
 		bool rasterized = true);
@@ -1425,6 +1425,9 @@ public:
 	Inkeys::UI::UI3::Ui3FiniteSignature ReadFiniteSignature(const StateModeVersionedSnapshot& tool);
 	// 工具或白板工作区切换时收起所有属性浮层，主栏本体保持不变。
 	void CollapseAuxiliaryPanels(bool cancelCapture = true);
+	// 尺寸档切换时收起附属面板（几何锁存来自旧尺寸）：桌面由渲染线程在换档帧调用（renderThreadOwnsTree=true，
+	// 笔型菜单当帧直接清阶段）；白板由交互 worker 在换档时调用（写清理请求，经快照到达渲染树）。
+	void CollapseAuxiliaryPanelsForSizeSwitch(bool renderThreadOwnsTree);
 	// 主栏点击展开对应 2×2；关闭只收面板，布局等 3 秒空闲后调整。
 	void OpenRecallFromUndo();
 	void OpenRecallFromRedo();

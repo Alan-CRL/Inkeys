@@ -636,6 +636,62 @@ namespace
 			Check(plan.debugRecolorOnly && !plan.keepAlivePixel, "surface: the final debug frame recolors without a keep-alive pixel");
 		}
 		{
+			// 调试框归呈现（Draw3 图层块）：开关切换不产生刷新或整窗计划、不出框、不记覆盖层；末帧锁存照常。
+			RECT window{ 0, 0, 100, 40 };
+			DirtyRegionTracker tracker;
+			tracker.BeginFrame(window); tracker.CommitPresented();
+			BarPresentDecision decision;
+			SurfaceDebugOverlay initial;
+			initial.observedEnabled = true;
+			SurfacePresenterCaps caps;
+			caps.ownsDebugOverlay = true;
+			SurfaceFramePipeline layer{ tracker, decision, caps, initial };
+			struct Frame { SurfaceDemandResult demand; SurfacePresentResolution plan; SurfaceDebugPresent overlay; };
+			const auto present = [&](SurfaceDemandInputs in, bool* final)
+			{
+				const auto demand = layer.Classify(in);
+				layer.BeginDamage(window, nullptr, nullptr, false, false);
+				SurfacePresentInputs pin;
+				pin.business = layer.ResolveBusiness();
+				pin.viewport = window;
+				pin.debugEnabled = in.debugEnabled;
+				const auto plan = layer.ResolvePresent(pin);
+				const auto overlay = layer.ResolveDebugPresent({ plan.present, plan.business, window, {}, false, false,
+					in.debugEnabled, plan.debugFinalIdleFrame });
+				SurfacePresentOutcome done;
+				done.acquired = done.complete = true;
+				done.presentedBounds = window;
+				(void)decision.SurfacePresentDecision::CompleteAttempt(done);
+				(void)layer.Accept(plan.revision, { in.debugEnabled, RECT{ 1, 2, 3, 4 }, overlay.frameBounds, window }, final);
+				return Frame{ demand, plan, overlay };
+			};
+			SurfaceDemandInputs on;
+			on.debugEnabled = on.debugFrameRateEnabled = true;
+			bool final = false;
+			const auto [first, firstPlan, firstOverlay] = present(on, &final);
+			Check(!first.debugToggled && !layer.debug.refreshPending && first.finalIdleFramePending
+				&& !firstPlan.debugRecolorOnly && DirtyRegionTracker::IsEmpty(firstOverlay.present)
+				&& DirtyRegionTracker::IsEmpty(firstOverlay.frameBounds) && final,
+				"surface: a presenter owning the debug overlay gets no overlay plan and still commits the final frame");
+			Check(DirtyRegionTracker::IsEmpty(layer.debug.lastPresentedTextBounds)
+				&& DirtyRegionTracker::IsEmpty(layer.debug.lastPresentedFrameBounds)
+				&& DirtyRegionTracker::IsEmpty(layer.debug.lastPresentedWindowBounds),
+				"surface: a presenter owning the debug overlay records no overlay bounds");
+			const auto toggled = layer.Classify({});
+			Check(!toggled.debugToggled && !toggled.finalIdleFramePending && !layer.debug.refreshPending
+				&& !decision.ShouldPresent(), "surface: toggling debug does not wake a presenter owning the overlay");
+			tracker.MarkChanged(7);
+			SurfaceDemandInputs active = on;
+			active.advanced = true;
+			const auto [busy, busyPlan, busyOverlay] = present(active, &final);
+			Check(!busy.debugToggled && !busyPlan.fallback && !final
+				&& busyOverlay.present.right - busyOverlay.present.left < 100,
+				"surface: an active frame of a presenter owning the overlay stays partial with debug on");
+			const auto [idle, idlePlan, idleOverlay] = present(on, &final);
+			Check(idle.finalIdleFramePending && final && DirtyRegionTracker::IsEmpty(idleOverlay.present),
+				"surface: the final frame latch rearms after activity for a presenter owning the overlay");
+		}
+		{
 			// 开帧之后、生成修订之前的整块请求也不属于本次计划：受理保留它，本次只按局部提交跟踪器。
 			Fixture f;
 			f.tracker.MarkChanged(7);

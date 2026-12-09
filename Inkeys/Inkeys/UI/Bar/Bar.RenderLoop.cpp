@@ -275,8 +275,6 @@ struct BarExternalSnapshot
 	int constructionPromptPress{};
 	unsigned long long mainPulse{};
 	int backgroundOpacity{};
-	double residentBackgroundOpacity{}, residentContentOpacity{};
-	ThemeModeEnum appliedTheme{};
 	std::wstring thicknessFormat;
 	int contentOpacity{};
 	bool pickerEntryPressed = false;
@@ -295,13 +293,12 @@ struct BarExternalSnapshot
 	BarUiMainLightingInput lighting;
 	std::uint64_t layoutGeneration = 0;
 	std::shared_ptr<const Inkeys::Drawing::Draw3::ShapeUiSnapshot> shape;
-	POINT anchor{};
 	double zoom = 1, dpiZoom = 1, animationSpeed = 1;
 	Inkeys::UI::Bar::BarIconOrder iconOrder{};
 	Inkeys::UI::Bar::BarExpandDirectionAdjustment directionAdjustment{};
 	Inkeys::Drawing::Draw3::SpeedEraser::InputSettings eraser;
 	bool palmEraser = false, fractionalFont = false;
-	bool dark = false, debug = false;
+	bool dark = false;
 	// 出帧信号：renderOnce 以序号传递（快照只保留最新一份，布尔会被覆盖丢失），sustain 为电平。
 	std::uint64_t renderOnceSerial = 0;
 	bool sustain = false;
@@ -315,7 +312,7 @@ struct BarExternalSnapshot
 	std::vector<Button> buttons, more, overflow;
 };
 
-void BarUISetClass::PublishExternalRenderSnapshot(POINT layoutAnchor)
+void BarUISetClass::PublishExternalRenderSnapshot()
 {
 	using namespace Inkeys::UI::Bar;
 	// 白板工作树不出帧：悬停提示来源请求在发布时应用，快照 hint* 与原即时写入相同（布局校验在锁外）。
@@ -346,7 +343,6 @@ void BarUISetClass::PublishExternalRenderSnapshot(POINT layoutAnchor)
 	next->layoutGeneration = barButtonSet.LayoutGeneration();
 	next->lighting = mainLightingInput();
 	next->shape = Inkeys::Drawing::Draw3::ProductShapeUiSnapshot();
-	next->anchor = layoutAnchor;
 	next->zoom = barStyle.zoom;
 	next->animationSpeed = UiAnimationSpeedRate;
 	next->iconOrder = NormalizeBarIconOrder(Inkeys::config.UI.Bar.IconOrder.load());
@@ -356,7 +352,6 @@ void BarUISetClass::PublishExternalRenderSnapshot(POINT layoutAnchor)
 	next->fractionalFont = Inkeys::config.Experimental.Inkeys3.UI3.AllowFractionalFontSize.load();
 	next->dpiZoom = barStyle.dpiZoom;
 	next->dark = barStyle.requestedDarkStyle.load();
-	next->debug = BarUiDebugModeEnabled;
 	next->hintMouse = hoverHintSource.mouse;
 	next->hintMore = hoverHintSource.more;
 	next->hintScreen = hoverHintSource.screen;
@@ -396,10 +391,6 @@ void BarUISetClass::PublishExternalRenderSnapshot(POINT layoutAnchor)
 	next->constructionPromptPress = constructionPrompt.pressed_.load();
 	next->mainPulse = mainButtonClickPulseSerial.load();
 	next->backgroundOpacity = barStyle.requestedBackgroundOpacity.load();
-	// 与桌面帧取同一已应用值，外部设备绘制时只读该版快照。
-	next->residentBackgroundOpacity = GetThemeResidentBackgroundOpacityOverride();
-	next->residentContentOpacity = GetThemeResidentContentOpacity();
-	next->appliedTheme = GetThemeMode(GetThemeLightWeight() == 0.0);
 	next->thicknessFormat = IW(I18nKey.UI.Bar.DrawAttributes.ThicknessFormat);
 	next->contentOpacity = barStyle.requestedContentOpacity.load();
 	{
@@ -851,7 +842,8 @@ struct BarRenderLoopState
 {
 	explicit BarRenderLoopState(
 		BarUISetClass& owner,
-		std::atomic<unsigned long long>& mainButtonPulseSerial, const StateModeClass* initialTool)
+		std::atomic<unsigned long long>& mainButtonPulseSerial, const StateModeClass* initialTool,
+		Inkeys::UI::UI3::SurfacePresenterCaps caps)
 		: barWindow(owner.barWindow),
 		barMedia(owner.barMedia),
 		barButtonSet(owner.barButtonSet),
@@ -889,6 +881,9 @@ struct BarRenderLoopState
 		stateModeSnapshot(initialTool ? *initialTool : GetStateModeSnapshot()),
 		presentDecision(),
 		presentationAlpha(PrepareInitialPresentationAlpha(owner)),
+		surface(dirtyRegionTracker, presentDecision, caps,
+			Inkeys::UI::UI3::SurfaceDebugOverlay{ {}, false, true == BarUiDebugModeEnabled,
+				true == BarUiDebugModeEnabled && true == BarUiDebugFrameRateEnabled }),
 		mainLogoPenColor(initialTool ? GetPenColor(*initialTool) : GetPenColor())
 	{
 		auto range = GetBarThicknessSliderRange(
@@ -1107,11 +1102,8 @@ struct BarRenderLoopState
 	unsigned long long debugFrameIndicatorSerial = 0;
 	// UI3 表面帧管线（唯一实现）：出帧需求分类、未分类整块、保活、字号需求与调试覆盖层状态。
 	// 跟踪器与需求决策仍由主栏持有，管线引用；必须声明在两者之后。
-	// 主栏是 ULW 呈现：声明保活像素能力。
-	Inkeys::UI::UI3::SurfaceFramePipeline surface{ dirtyRegionTracker, presentDecision,
-		Inkeys::UI::UI3::SurfacePresenterCaps{ true },
-		Inkeys::UI::UI3::SurfaceDebugOverlay{ {}, false, true == BarUiDebugModeEnabled,
-			true == BarUiDebugModeEnabled && true == BarUiDebugFrameRateEnabled } };
+	// 呈现能力按实例在构造时声明：桌面 ULW 声明保活像素，宿主图（Draw3 图层块）声明自绘调试框。
+	Inkeys::UI::UI3::SurfaceFramePipeline surface;
 	unsigned long long presentAttemptFrameSerial = 0;
 	Inkeys::UI::UI3::Ui3FiniteObserver* finiteObserver = nullptr;
 	Inkeys::UI::UI3::Ui3SvgProbe* finiteSvgProbe = nullptr;
@@ -1804,6 +1796,8 @@ void RegisterBarDrawAttributeVisuals(BarRenderLoopState& state, BarUISetClass& o
 				w.Bool(anchor.frame.has_value()); if (anchor.frame) w.Color(anchor.frame->val);
 				w.Color(GetThemeColor(ThemeColorEnum::TextPrimary)); w.Real(state.barLightMaterial.val);
 				w.Bool(current); w.Real(press);
+				// 箭头随笔型菜单开合旋转（角度在推导阶段写入，绘制循环不按槽位改写它），也是本槽位的绘制输入。
+				w.Real(state.svgMap[BarUISetSvgEnum::DrawAttributeBar_PenTypeExtensionArrow]->angle.val);
 			}, slot.name);
 	// 粗细调节区：预览、激光芯、滑块轨道、三档圆点与数字、精调拨盘、保持环与文字等大量自绘内容，
 	// 作为一个组合登记——包络取调节区相关形状的外接范围并保守外扩（拨盘抬升与柔光），状态采样全部输入。
@@ -2609,14 +2603,17 @@ class BarRenderLoopCoordinator
 public:
 	explicit BarRenderLoopCoordinator(BarUISetClass& owner,
 		std::function<BOOL(const UPDATELAYEREDWINDOWINFO&)> present = {},
-		Inkeys::UI::Bar::BarMainBarContentReplayCallback contentReplay = {}, const StateModeClass* initialTool = nullptr);
+		Inkeys::UI::Bar::BarMainBarContentReplayCallback contentReplay = {}, const StateModeClass* initialTool = nullptr,
+		Inkeys::UI::UI3::SurfacePresenterCaps caps = Inkeys::UI::UI3::SurfacePresenterCaps{ true });
 
+	// 宿主图画进 Draw3 图层块：不需要保活像素，调试框由 Draw3 自己画。
 	BarRenderLoopCoordinator(std::unique_ptr<BarUISetClass> graph, const StateModeClass& initialTool)
-		: BarRenderLoopCoordinator(*graph, {}, {}, &initialTool) { externalGraph_ = std::move(graph); }
+		: BarRenderLoopCoordinator(*graph, {}, {}, &initialTool,
+			Inkeys::UI::UI3::SurfacePresenterCaps{ .ownsDebugOverlay = true }) { externalGraph_ = std::move(graph); }
 	Inkeys::UI::RenderPipeline::FrameResult RenderExternal(
 		std::shared_ptr<const BarExternalSnapshot> inputs, std::optional<SceneControlFacts> sceneControls,
 		const Inkeys::UI::RenderPipeline::FrameContext& context,
-		ID2D1DeviceContext* dc, RECT block, std::chrono::steady_clock::duration interval,
+		RECT block, std::chrono::steady_clock::duration interval,
 		Inkeys::UI::Bar::HostedBarFrame* hosted);
 	Inkeys::UI::RenderPipeline::FrameResult CompleteExternal(HRESULT hr, bool rasterized = true);
 	std::chrono::steady_clock::time_point NextDue() const { return nextDue_; }
@@ -2636,7 +2633,6 @@ public:
 	void DiscardHostedDevice()
 	{
 		state_->specTarget.Discard();
-		externalTarget_.Reset();
 		externalRetry_ = true;
 	}
 	bool OwnsExternalGraph() const noexcept { return static_cast<bool>(externalGraph_); }
@@ -2706,6 +2702,21 @@ private:
 	{
 		owner_.CloseThicknessSlider(cancelCapture);
 	}
+	// 尺寸档的渲染图部分（桌面与白板宿主共用一个入口）：档位、度量、主按钮边长、Logo 基准与主体高度。
+	// 定格帧（白板换档即定格）直接落定；内容状态（收起附属面板）由内容状态的持有者另行处理。
+	void ApplyBarSizeMode(BarRenderLoopState& state, BarSizeMode next, bool animate)
+	{
+		const double previousSide = max(0.000001, state.mainButtonBaseSize);
+		state.sizeMode = next;
+		state.sizeMetrics = ResolveBarSizeMetrics(next);
+		state.mainButtonBaseSize = state.sizeMetrics.mainButtonSide;
+		const double logoScale = state.mainButtonBaseSize / previousSide;
+		state.mainButtonLogoBaseW *= logoScale;
+		state.mainButtonLogoBaseH *= logoScale;
+		if (animate)
+			state.mainBodyHeight.SetTar(state.mainButtonBaseSize, UiDefaultOperationDur);
+		else state.mainBodyHeight.SetDirect(state.mainButtonBaseSize);
+	}
 	void CloseColorPicker(bool cancelCapture)
 	{
 		owner_.CloseColorPicker(cancelCapture);
@@ -2734,9 +2745,11 @@ private:
 	std::uint64_t appliedRenderOnceSerial_ = 0;
 	// 没有下一次统一用 UiNoDeadline（time_point::max()）。
 	std::chrono::steady_clock::time_point nextDue_ = UiNoDeadline, externalHintDeadline_ = UiNoDeadline;
-	Microsoft::WRL::ComPtr<ID2D1Image> externalTarget_;
-	RECT externalBlock_{}, externalDebugBounds_{}, pendingDebugBounds_{};
+	RECT externalBlock_{};
 	bool externalPending_ = false, externalRetry_ = true, hostedIdleFrame_ = false;
+	// 本帧管线计划：修订号（无计划为 0）与是否有像素。主栏块按光栅确认，CompleteExternal 受理或拒收它。
+	std::uint64_t hostedRevision_ = 0;
+	bool hostedPlanHasPixels_ = false;
 	BarUISetClass& owner_;
 	unique_ptr<BarRenderLoopState> state_;
 	int frameOrdinal_ = 1;
@@ -2859,10 +2872,11 @@ namespace Inkeys::UI::Bar
 
 BarRenderLoopCoordinator::BarRenderLoopCoordinator(BarUISetClass& owner,
 	std::function<BOOL(const UPDATELAYEREDWINDOWINFO&)> present,
-	Inkeys::UI::Bar::BarMainBarContentReplayCallback contentReplay, const StateModeClass* initialTool)
+	Inkeys::UI::Bar::BarMainBarContentReplayCallback contentReplay, const StateModeClass* initialTool,
+	Inkeys::UI::UI3::SurfacePresenterCaps caps)
 	: present_(std::move(present)), contentReplay_(std::move(contentReplay)), owner_(owner),
 	state_(make_unique<BarRenderLoopState>(owner,
-		owner.mainButtonClickPulseSerial, initialTool))
+		owner.mainButtonClickPulseSerial, initialTool, caps))
 {}
 
 BarRenderLoopStageResult BarRenderLoopCoordinator::WakeAndSnapshot(
@@ -6294,8 +6308,8 @@ bool BarRenderLoopCoordinator::AdvanceAnimationsAndDeriveLayout(
 		state.bottomDockHorizontalMapping.rigidOverlayTranslationXDip,
 		state.bottomDockMapping.rigidOverlayTranslationYDip, &state.mainBarBatch.timeline,
 		frame.bottomDockDragActive, frame.settleAnimations);
-	// 状态指示器由桌面宿主发布；外部实例不能取走这条命令队列。
-	const bool statusChanged = !externalGraph_ && owner_.statusIndicator.Advance(owner_, animationDtSeconds,
+	// 状态指示器只附着主按钮（用户裁定 Q2）；没有主按钮的实例不消费共享命令队列，状态留给桌面主按钮出现时显示。
+	const bool statusChanged = owner_.policy.showMainButton && owner_.statusIndicator.Advance(owner_, animationDtSeconds,
 		currentAnimationSpeedRate, frameZoom,
 		state.stateModeSnapshot.StateModeSelect == StateModeSelectEnum::IdtPen
 			|| state.stateModeSnapshot.StateModeSelect == StateModeSelectEnum::IdtShape
@@ -7313,12 +7327,14 @@ void BarUISetClass::VisitPanelLabelsForTest(const Inkeys::UI::Bar::HostedBarFram
 }
 
 Inkeys::UI::RenderPipeline::FrameResult BarUISetClass::RenderExternalFrame(
-	const Inkeys::UI::RenderPipeline::FrameContext& context, ID2D1DeviceContext* dc,
+	const Inkeys::UI::RenderPipeline::FrameContext& context,
 	const RECT& block, std::chrono::steady_clock::duration interval,
 	Inkeys::UI::Bar::HostedBarFrame* hosted)
 {
 	using namespace Inkeys::UI::Bar;
 	using Inkeys::UI::RenderPipeline::FrameResult;
+	// 外部帧只有宿主图层块一条路径（规范 ui3-layers.md §7：测试也走生产路径）。
+	if (!hosted) return FrameResult::Retry;
 	std::shared_ptr<const BarExternalSnapshot> snapshot;
 	{
 		// 只在锁内取发布引用；布局推进、设备资源准备和绘制都在锁外。
@@ -7327,12 +7343,9 @@ Inkeys::UI::RenderPipeline::FrameResult BarUISetClass::RenderExternalFrame(
 	}
 	if (!snapshot) return FrameResult::Idle;
 	std::optional<ScopedThemeStyle> batchStyle;
-	if (hosted)
-	{
-		hosted->style = {snapshot->dark, snapshot->backgroundOpacity, snapshot->contentOpacity};
-		batchStyle.emplace(hosted->style);
-		if (hosted->resolveUiScale) hosted->uiScale = hosted->resolveUiScale(hosted->dpiScale, snapshot->layout.sizeMode);
-	}
+	hosted->style = {snapshot->dark, snapshot->backgroundOpacity, snapshot->contentOpacity};
+	batchStyle.emplace(hosted->style);
+	if (hosted->resolveUiScale) hosted->uiScale = hosted->resolveUiScale(hosted->dpiScale, snapshot->layout.sizeMode);
 	// Draw3 只需提供时钟和自己的设备代次，DirectWrite 资产可沿用 UI3 的共享字体。
 	auto assets = context.assets.dwriteFactory ? context.assets : Inkeys::UI::RenderPipeline::GetSharedAssets();
 	if (renderCoordinator && !renderCoordinator->OwnsExternalGraph()) return FrameResult::Retry;
@@ -7351,7 +7364,7 @@ Inkeys::UI::RenderPipeline::FrameResult BarUISetClass::RenderExternalFrame(
 		renderCoordinator = std::make_shared<BarRenderLoopCoordinator>(std::move(graph), snapshot->tool);
 	}
 	const auto result = renderCoordinator->RenderExternal(std::move(snapshot), ReadExternalSceneControls(*this),
-		{context.epoch, std::move(assets), context.frameTime}, dc, block, interval, hosted);
+		{context.epoch, std::move(assets), context.frameTime}, block, interval, hosted);
 	if (result == FrameResult::Continue)
 		pendingExternalHits_ = renderCoordinator->CaptureExternalHits(++externalFrameVersion_);
 	return result;
@@ -7439,48 +7452,33 @@ std::chrono::steady_clock::time_point BarUISetClass::ExternalNextDue() const
 Inkeys::UI::RenderPipeline::FrameResult BarRenderLoopCoordinator::RenderExternal(
 	std::shared_ptr<const BarExternalSnapshot> inputs, std::optional<SceneControlFacts> sceneControls,
 	const Inkeys::UI::RenderPipeline::FrameContext& context,
-	ID2D1DeviceContext* dc, RECT block, std::chrono::steady_clock::duration interval,
+	RECT block, std::chrono::steady_clock::duration interval,
 	Inkeys::UI::Bar::HostedBarFrame* hosted)
 {
 	using namespace Inkeys::UI::Bar;
 	using Inkeys::UI::RenderPipeline::FrameResult;
-	if (externalPending_) return FrameResult::Retry;
+	// 同一时刻只有一份计划：上一帧未收尾不开新帧。
+	if (externalPending_ || !hosted) return FrameResult::Retry;
 	const auto due = context.frameTime + interval;
 	auto& state = *state_;
-	auto& target = state.specTarget;
-	Microsoft::WRL::ComPtr<ID2D1Image> image;
-	if (dc) dc->GetTarget(image.GetAddressOf());
-	const bool replaced = !hosted && (externalTarget_.Get() != image.Get() || target.DeviceGeneration() != context.epoch.generation || target.DeviceContext() != dc
-		|| !EqualRect(&externalBlock_, &block));
-	ExternalContextSink sink(target);
-	const HRESULT attached = hosted ? S_OK : sink.Attach(dc, context.epoch.generation, block);
-	if (FAILED(attached) || (!hosted && !image))
-	{
-		externalRetry_ = true;
-		nextDue_ = due;
-		return FrameResult::Retry;
-	}
 
-	const bool styleChanged = hosted && applied_ && (inputs->dark != applied_->dark
+	const bool styleChanged = applied_ && (inputs->dark != applied_->dark
 		|| inputs->backgroundOpacity != applied_->backgroundOpacity || inputs->contentOpacity != applied_->contentOpacity
 		|| inputs->layout.sizeMode != applied_->layout.sizeMode);
 	if (styleChanged) hosted->settleAnimations = true;
-	whiteboardFrame_ = hosted != nullptr;
-	if (whiteboardFrame_) hostedShape_ = ReadWhiteboardShape();
+	whiteboardFrame_ = true;
+	hostedShape_ = ReadWhiteboardShape();
 	const bool updated = applied_ != inputs;
-	// 出帧信号序号：本步只并入 active（新序号必随新快照到达，像素与损伤不变），转成 SurfaceDemandInputs 由 C 接上。
+	// 出帧信号序号变化即本帧 renderOnce（作为事实交给表面帧管线分类）。
 	const bool renderOnceRequested = inputs->renderOnceSerial != appliedRenderOnceSerial_;
 	appliedRenderOnceSerial_ = inputs->renderOnceSerial;
 	const bool sceneChanged = appliedSceneControls_ != sceneControls;
-	// 宿主局部重画：布局、面板、缩放等结构性输入变化没有视觉键登记，本帧整块重画。
-	const bool hostedStructural = hosted && updated && (!applied_ || inputs->layout != applied_->layout
+	// 布局、面板、缩放等结构性输入变化没有视觉键登记：作为结构事实交给管线整块。
+	const bool hostedStructural = updated && (!applied_ || inputs->layout != applied_->layout
 		|| inputs->panels != applied_->panels || inputs->layoutGeneration != applied_->layoutGeneration
 		|| inputs->zoom != applied_->zoom || inputs->dpiZoom != applied_->dpiZoom);
-	if (!hosted && !updated && !sceneChanged && !replaced && !externalRetry_ && state.surface.debug.sleepLatch.IsPresented()
-		&& context.frameTime < nextDue_) return FrameResult::Idle;
 	nextDue_ = due;
-	externalTarget_ = std::move(image);
-	// 兼容整幅目标从帧首就使用物理像素。白板等取得该块的真实 DC 后再进入相同坐标系。
+	// 白板取得该块的真实 DC 后进入与布局相同的 DIP 坐标系，绘制结束恢复。
 	struct ExternalCoordinates
 	{
 		ID2D1DeviceContext* dc;
@@ -7501,8 +7499,6 @@ Inkeys::UI::RenderPipeline::FrameResult BarRenderLoopCoordinator::RenderExternal
 			dc->SetTransform(transform);
 		}
 	};
-	std::optional<ExternalCoordinates> coordinates;
-	if (!hosted) coordinates.emplace(dc);
 	if (updated)
 	{
 		static_cast<BarContentState&>(owner_.barState) = inputs->interaction;
@@ -7516,13 +7512,10 @@ Inkeys::UI::RenderPipeline::FrameResult BarRenderLoopCoordinator::RenderExternal
 		}
 		owner_.recallChrome = inputs->recall;
 		owner_.barStyle.appliedSizeMode = static_cast<int>(inputs->layout.sizeMode);
-		const double previousSide = state.mainButtonBaseSize;
-		state.sizeMode = inputs->layout.sizeMode;
-		state.sizeMetrics = ResolveBarSizeMetrics(state.sizeMode);
-		state.mainButtonBaseSize = state.sizeMetrics.mainButtonSide;
-		state.mainButtonLogoBaseW *= state.mainButtonBaseSize / previousSide;
-		state.mainButtonLogoBaseH *= state.mainButtonBaseSize / previousSide;
-		state.mainBodyHeight.SetDirect(state.mainButtonBaseSize);
+		// 换档与桌面共用渲染图入口；白板换档是定格帧（styleChanged），直接落定。
+		// 收起附属面板由白板内容状态的持有者（交互 worker）在换档时完成，布局重载经 worker 的 Load 随快照到达。
+		if (inputs->layout.sizeMode != state.sizeMode)
+			ApplyBarSizeMode(state, inputs->layout.sizeMode, !hosted->settleAnimations && UiAnimationEnabled);
 		if (!applied_ || inputs->layout != applied_->layout)
 		{
 			std::lock_guard lock(buttons.presentationMutex);
@@ -7531,9 +7524,9 @@ Inkeys::UI::RenderPipeline::FrameResult BarRenderLoopCoordinator::RenderExternal
 		owner_.ApplyExternalFeedback(*inputs);
 		// 与桌面 RenderFrame 帧首同一个对账：请求只随快照更新变化，故只在 updated 时对账（布局重载之后）。
 		owner_.ReconcileHoverPress();
-		state.spec.SetExternalResidentBackgroundOpacity(hosted ? inputs->backgroundOpacity / 100.0 : inputs->residentBackgroundOpacity);
-		state.spec.SetExternalResidentContentOpacity(hosted ? inputs->contentOpacity / 100.0 : inputs->residentContentOpacity);
-		state.spec.SetExternalThemeMode(hosted ? GetThemeMode(inputs->dark) : inputs->appliedTheme);
+		state.spec.SetExternalResidentBackgroundOpacity(inputs->backgroundOpacity / 100.0);
+		state.spec.SetExternalResidentContentOpacity(inputs->contentOpacity / 100.0);
+		state.spec.SetExternalThemeMode(GetThemeMode(inputs->dark));
 		state.barStyle.requestedDarkStyle = inputs->dark;
 		state.barStyle.dpiZoom = inputs->dpiZoom;
 		state.barStyle.zoom = inputs->zoom;
@@ -7567,17 +7560,14 @@ Inkeys::UI::RenderPipeline::FrameResult BarRenderLoopCoordinator::RenderExternal
 	frame.animationDtSeconds = state.animationClock.Tick(frame.frameTime);
 	frame.ordinal = frameOrdinal_;
 	frame.animationSpeedRate = inputs->animationSpeed;
-	frame.settleAnimations = hosted && hosted->settleAnimations;
+	frame.settleAnimations = hosted->settleAnimations;
 	frame.iconOrder = inputs->iconOrder;
 	frame.directionAdjustment = inputs->directionAdjustment;
-	frame.zoom = hosted ? hosted->uiScale : inputs->zoom;
-	if (hosted)
-	{
-		state.barStyle.zoom = frame.zoom;
-		state.barStyle.dpiZoom = hosted->dpiScale;
-		hosted->sizeMode = state.sizeMode;
-		hosted->tool = inputs->tool.StateModeSelect;
-	}
+	frame.zoom = hosted->uiScale;
+	state.barStyle.zoom = frame.zoom;
+	state.barStyle.dpiZoom = hosted->dpiScale;
+	hosted->sizeMode = state.sizeMode;
+	hosted->tool = inputs->tool.StateModeSelect;
 	state.stateModeSnapshot = inputs->tool;
 	frame.stateMode = inputs->tool.StateModeSelect;
 	frame.penMode = inputs->tool.Pen.ModeSelect;
@@ -7592,33 +7582,38 @@ Inkeys::UI::RenderPipeline::FrameResult BarRenderLoopCoordinator::RenderExternal
 	state.activeMonitorBounds = state.activeWorkArea = block;
 	state.barWindow.w = block.right - block.left;
 	state.barWindow.h = block.bottom - block.top;
-	state.activeDisplayDpi = static_cast<UINT>(std::lround(USER_DEFAULT_SCREEN_DPI * (hosted ? hosted->dpiScale : inputs->dpiZoom)));
+	state.activeDisplayDpi = static_cast<UINT>(std::lround(USER_DEFAULT_SCREEN_DPI * hosted->dpiScale));
 	state.initialBottomDockPlacementApplied = true;
 	// 外框与锚点由宿主给定；外部路径不执行桌面初置、吸附或窗口直移。
 	auto& root = *state.superellipseMap.at(BarUISetSuperellipseEnum::MainButton);
-	root.x.SetDirect((hosted ? block.right / 2 : inputs->anchor.x) / frame.zoom);
+	root.x.SetDirect(block.right / 2 / frame.zoom);
 	// 先按桌面底栏同一描边公式定位，保留半像素位置；随后 D10 只平移整数像素。
-	const double centerY = hosted ? ResolveBarBottomDockCenterScreenY(
+	const double centerY = ResolveBarBottomDockCenterScreenY(
 		block.bottom - std::lround(BarWhiteboardBottomInsetDip * hosted->dpiScale),
-		state.mainButtonBaseSize, ButtonFrameThicknessDip, frame.zoom) : inputs->anchor.y;
+		state.mainButtonBaseSize, ButtonFrameThicknessDip, frame.zoom);
 	root.y.SetDirect(centerY / frame.zoom);
 	RefreshLocalizedText(state);
+	// 字号需求与桌面同一入口：BeginFontFrame 之前读取登记表覆盖与未覆盖的修正。
 	const bool fontPending = state.spec.FontAnimationsActive();
-	// 字号策略影响全栏文字：变化时宿主本帧整块（同帧登记的小损伤不能代替它）。
+	const bool fontUncoveredPending = state.spec.UncoveredFontAnimationsActive();
+	// 字号策略影响全栏文字：变化时本帧整块（同帧登记的小损伤不能代替它）。
 	const bool fontPolicyChanged = state.spec.UpdateFontRenderingPolicy(inputs->fractionalFont);
+	// 结构事实（没有视觉键登记）：首帧与重试、样式、布局等结构、场景投影、字号策略、定格帧，交给管线整块并要求出帧。
+	if (externalRetry_ || styleChanged || hostedStructural || sceneChanged || fontPolicyChanged || frame.settleAnimations)
+		state.surface.RequireFull();
 	state.spec.SetFrameZoom(frame.zoom);
 	state.spec.BeginFontFrame(frame.frameTime, {frame.animationDtSeconds, frame.animationSpeedRate,
 		!frame.settleAnimations && UiAnimationEnabled, false}, frame.zoom);
-	state.dirtyRegionTracker.BeginFrame(block);
+	state.surface.ObserveFont(fontPending, fontUncoveredPending);
 	SubmitTargetsAndLayout(state, frame);
-	if (hosted && hosted->observeLabel && !state.hoverHint.text.empty() && !state.hoverHint.shown)
+	if (hosted->observeLabel && !state.hoverHint.text.empty() && !state.hoverHint.shown)
 	{
 		const auto delay = std::chrono::duration_cast<std::chrono::steady_clock::duration>(
 			std::chrono::duration<double>(BarHoverHintDelaySeconds));
 		hosted->hoverDeadlineReached = frame.frameTime >= state.hoverHint.enteredAt + delay;
 	}
 	const bool animated = AdvanceAnimationsAndDeriveLayout(state, frame);
-	if (hosted && hosted->observeLabel)
+	if (hosted->observeLabel)
 	{
 		hosted->hoverTimerStarted = !state.hoverHint.text.empty() && !state.hoverHint.shown && state.hoverHint.enteredAt == frame.frameTime;
 		if (inputs->hintMouse && inputs->hintIndex && owner_.hoverHintSource.main)
@@ -7635,7 +7630,6 @@ Inkeys::UI::RenderPipeline::FrameResult BarRenderLoopCoordinator::RenderExternal
 	auto lighting = ResolveMainBarFrameLightingInput(&owner_, static_cast<int>(frame.stateMode),
 		static_cast<int>(laser ? PenModeSelectEnum::IdtPenSoftPen : frame.penMode),
 		laser ? frame.laserColor : frame.brush1Color, frame.highlighterColor);
-	if (hosted)
 	{
 		// 白板同窗直接提供整窗鼠标样本；渲染图使用平移前的布局像素。
 		lighting.cursorSerial = hosted->cursorSerial;
@@ -7650,17 +7644,19 @@ Inkeys::UI::RenderPipeline::FrameResult BarRenderLoopCoordinator::RenderExternal
 		lighting.cursorAvailable = false;
 	}
 	const bool lightChanged = owner_.PrepareFrameLighting(frame.animationDtSeconds, {}, lighting);
-	const bool active = updated || sceneChanged || replaced || animated || lightChanged || fontPending || renderOnceRequested;
-	const bool finalFrame = state.surface.debug.sleepLatch.Update(true, active && !frame.settleAnimations);
-	if (!hosted && !active && !finalFrame && !externalRetry_)
-	{
-		nextDue_ = externalHintDeadline_;
-		state.animationClock.SuspendForIdle(frame.frameTime);
-		return FrameResult::Idle;
-	}
+	// 光照视觉键须在分类前标记（ui3-layers.md §7.1 第 2 步），否则点光移动会落入未分类整块。
+	if (lightChanged)
+		state.surface.MarkLighting(owner_.lightingStateMachine.DidFramePrimaryLightChange(),
+			owner_.lightingStateMachine.DidFrameCursorLightChange(),
+			GetBarDirtyVisualKey(BarDirtyFixedVisual::PrimaryLight), GetBarDirtyVisualKey(BarDirtyFixedVisual::CursorLight));
+	// 出帧需求分类只有表面帧管线一份实现：快照到达本身不是需求，只报推进、光照、renderOnce 等事实。
+	// sustain 取快照里 worker 发布时的电平（白板策略不可拖动，通常为假，但不在宿主写死）；
+	// 调试开关照实传入，框由 Draw3 自画（宿主图声明 ownsDebugOverlay）。
+	const bool debugEnabled = true == BarUiDebugModeEnabled;
+	const auto demand = state.surface.Classify({ animated, inputs->sustain, lightChanged, renderOnceRequested,
+		state.visualPanelsProgressOnly, debugEnabled, debugEnabled && true == BarUiDebugFrameRateEnabled });
 
-	hostedIdleFrame_ = hosted && (!active || frame.settleAnimations);
-	if (hosted)
+	hostedIdleFrame_ = !demand.hasActiveRendering || frame.settleAnimations;
 	{
 		// 与桌面一致：面板继承在测量与包络预测前同步到本帧坐标。
 		SyncMainBarPanelInheritance(state);
@@ -7704,29 +7700,43 @@ Inkeys::UI::RenderPipeline::FrameResult BarRenderLoopCoordinator::RenderExternal
 			hosted->reserve = bounds;
 			if (hosted->animating) UnionBarWindowRect(hosted->reserve, envelope.predicted);
 		}
+		// 开计划后到置在途标志之前若抛异常（如观察段或绘制回调构造时分配失败），Draw3 的拒收回调因未在途而不会收尾：
+		// 由守卫保留整块并作废本次计划，不留无人收尾的计划（§7.1 失败终态）。
+		struct OpenPlanGuard
 		{
-			// 与桌面同一份观察段与解析：固定视觉键、面板登记表与光照损伤；宿主没有吸附指示器。
-			auto& tracker = state.dirtyRegionTracker;
-			if (state.visualPanelsPrepared) tracker.IncludeDamage(RECT{}, state.visualPanelsAttempt.damage);
-			if (lightChanged)
-				state.surface.MarkLighting(owner_.lightingStateMachine.DidFramePrimaryLightChange(),
-					owner_.lightingStateMachine.DidFrameCursorLightChange(),
-					GetBarDirtyVisualKey(BarDirtyFixedVisual::PrimaryLight), GetBarDirtyVisualKey(BarDirtyFixedVisual::CursorLight));
-			// 首帧、重试、样式或结构替换、场景投影整块；其余活动没有登记到视觉键时同桌面按未分类整块兜底。
-			if (externalRetry_ || styleChanged || hostedStructural || sceneChanged || fontPolicyChanged || frame.settleAnimations
-				|| (active && !tracker.HasPendingDamage()))
-				state.surface.RequireFull(0, { false, false }); // 白板宿主：C 迁入前与原“只标未分类”一致
-			if (state.surface.FullPending()) tracker.ForceFullDamage();
-			(void)ObserveBarVisuals(state, { frame.zoom, state.shapeMap.at(BarUISetShapeEnum::MainBar),
-				&frame.moreButtons, false, {}, {} });
-			RECT business = tracker.ResolveDamage(state.surface.FullPending());
-			hosted->damage = {};
-			hosted->damage.full = tracker.ResolvedFullDamage();
-			OffsetRect(&business, -bounds.left, -bounds.top);
-			hosted->damage.local = Inkeys::UI::UI3::IntersectDirtyRect(business, RECT{ 0, 0, bounds.right - bounds.left, bounds.bottom - bounds.top });
+			Inkeys::UI::UI3::SurfaceFramePipeline* surface = nullptr;
+			~OpenPlanGuard() { if (surface) surface->Retain(); }
+		} openPlanGuard;
+		{
+			// 损伤解析与桌面同一条管线（ui3-layers.md §7.1 第 4 步）：开帧、观察段、业务与刷新解析；宿主没有吸附指示器。
+			// 视口取块的布局范围：整块兜底即整块；块平移或尺寸变化由 Draw3 的坐标比较自己退化整块。
+			// 不出帧时没有计划：损伤为空、非整块（Draw3 判定无需光栅），绘制回调照给（能画当前全状态）。
+			hosted->damage = { RECT{}, false };
+			hostedRevision_ = 0;
+			hostedPlanHasPixels_ = false;
+			if (state.presentDecision.ShouldPresent())
+			{
+				state.surface.BeginDamage(block, &state.visualPanels,
+					state.visualPanelsPrepared ? &state.visualPanelsAttempt : nullptr, false, false);
+				openPlanGuard.surface = &state.surface;
+				(void)ObserveBarVisuals(state, { frame.zoom, state.shapeMap.at(BarUISetShapeEnum::MainBar),
+					&frame.moreButtons, false, {}, {} });
+				const RECT business = state.surface.ResolveBusiness();
+				const auto plan = state.surface.ResolvePresent({ business, bounds, false, false, false,
+					state.visualPanelsPrepared && state.visualPanelsAttempt.HasDamage(), debugEnabled });
+				const auto present = state.surface.ResolveDebugPresent({ plan.present, plan.business, bounds, {},
+					false, false, debugEnabled, plan.debugFinalIdleFrame });
+				RECT local = present.present;
+				OffsetRect(&local, -bounds.left, -bounds.top);
+				hosted->damage.local = Inkeys::UI::UI3::IntersectDirtyRect(local, RECT{ 0, 0, bounds.right - bounds.left, bounds.bottom - bounds.top });
+				hosted->damage.full = state.dirtyRegionTracker.ResolvedFullDamage() || plan.fallback;
+				hosted->damage.revision = hostedRevision_ = plan.revision;
+				hostedPlanHasPixels_ = !hosted->damage.Empty();
+			}
 		}
 		hosted->lighting = state.spec.SnapshotFrameLighting();
-		hosted->finalFrame = frame.settleAnimations || finalFrame || (!active && !externalRetry_);
+		// 末帧由管线分类派生：定格帧、末帧锁存待呈现或本帧无活动。
+		hosted->finalFrame = frame.settleAnimations || demand.finalIdleFramePending || !demand.hasActiveRendering;
 		hosted->panelMask = ExternalSnapshotPanelMask(inputs->interaction);
 		externalBlock_ = bounds;
 		// 光栅化回调只能在本轮调用。实际纹理可在尺寸确定后分配，图集偏移来自宿主 DC。
@@ -7808,42 +7818,9 @@ Inkeys::UI::RenderPipeline::FrameResult BarRenderLoopCoordinator::RenderExternal
 			const auto submitted = targetSink.Submit(transaction);
 			return submitted.PixelsCommitted() ? S_OK : E_FAIL;
 		};
-		externalPending_ = true;
-		frameOrdinal_ = 2;
-		return FrameResult::Continue;
+		openPlanGuard.surface = nullptr; // 计划已交给在途收尾（CompleteExternal）；此后到返回不再有可能抛出的步骤
 	}
-
-	// 没有完整登记的动画（含光照与提示）覆盖整个层块。已登记的变化复用主栏登记表的布局像素。
-	const RECT dirty = !updated && !replaced && !externalRetry_ && !lightChanged && !fontPending
-		&& state.visualPanelsAttempt.HasDamage() && !state.surface.FullPending()
-		&& state.dirtyRegionTracker.HasOnlyChangedKeys(GetBarDirtyVisualKey(BarDirtyFixedVisual::PanelMembers),
-			GetBarDirtyVisualKey(BarDirtyFixedVisual::PanelMembers))
-		? IntersectBarWindowRect(state.visualPanelsAttempt.damage, block) : block;
-	const auto debug = ResolveDebugDamage(dirty, {}, externalDebugBounds_, {}, inputs->debug, finalFrame, block);
-	auto repaint = IntersectBarWindowRect(debug.presentDamage, block);
-	if (IsRectEmpty(&repaint)) repaint = block;
-	FrameCoordinateMapping mapping;
-	mapping.targetOrigin = {block.left, block.top};
-	mapping.layoutScale = frame.zoom;
-	ApplyMainBarBaseTransform(state.spec, dc, mapping);
-	const D2D1_RECT_F clip = D2D1::RectF(float(repaint.left), float(repaint.top), float(repaint.right), float(repaint.bottom));
-	FrameTransaction transaction(target, clip);
-	dc->Clear(D2D1::ColorF(0, 0.f));
-	BarMainBarContentFrame content;
-	content.mainButtons = &frame.mainButtons;
-	content.moreButtons = &frame.moreButtons;
-	content.penMode = frame.penMode;
-	content.fontCollection = context.assets.fontCollection.Get();
-	content.currentContentBounds = block;
-	const std::wstring dockLabel;
-	content.dockModeLabel = &dockLabel;
-	DrawMainBarContent(state, state.spec, dc, mapping, content, nullptr);
-	ApplyMainBarBaseTransform(state.spec, dc, mapping);
-	if (inputs->debug) DrawBarDebugFrames(state, dc, debug.frame, block);
-	sink.Submit(transaction);
-	pendingDebugBounds_ = inputs->debug ? debug.frame.bounds : RECT{};
 	externalPending_ = true;
-	externalBlock_ = block;
 	frameOrdinal_ = 2;
 	return FrameResult::Continue;
 }
@@ -7851,31 +7828,42 @@ Inkeys::UI::RenderPipeline::FrameResult BarRenderLoopCoordinator::RenderExternal
 Inkeys::UI::RenderPipeline::FrameResult BarRenderLoopCoordinator::CompleteExternal(HRESULT hr, bool rasterized)
 {
 	using Inkeys::UI::RenderPipeline::FrameResult;
+	// 没有打开的帧（就地重画、重复回调）不产生任何副作用。
 	if (!externalPending_) return FrameResult::Idle;
 	externalPending_ = false;
 	auto& state = *state_;
 	// 未光栅的帧没有挂上外部目标，不能结束一次并未开始的绘制。
 	if (rasterized) state.specTarget.NotifyExternalEndDraw(hr);
-	externalRetry_ = FAILED(hr);
+	// 主栏块按光栅确认（任务 12-06 C，Q-C1 甲）：光栅成功即受理本帧计划，层表拒收由 Draw3 carry 补画。
+	const auto revision = std::exchange(hostedRevision_, 0);
+	const bool planHasPixels = std::exchange(hostedPlanHasPixels_, false);
+	// 图层块不是 ULW 四步提交：直接向 UI3 需求决策报告结果（不记失败类别，不进退避）。
+	auto& decision = static_cast<Inkeys::UI::UI3::SurfacePresentDecision&>(state.presentDecision);
+	// 有像素的计划却没有光栅（防御）：不能按空批次受理，与光栅失败同样拒收。
+	externalRetry_ = FAILED(hr) || (!rasterized && planHasPixels);
 	if (externalRetry_)
 	{
-		state.surface.Retain();
+		// 拒收当前计划；没有计划（不出帧的批次）时保留损伤，下一次整块。
+		if (revision) state.surface.Reject(revision);
+		else state.surface.Retain();
 		const bool lost = Inkeys::UI::Bar::IsBarSharedDeviceLost(hr);
-		if (lost || hr == D2DERR_RECREATE_TARGET)
-		{
-			state.specTarget.Discard();
-			externalTarget_.Reset();
-		}
+		const bool recreate = lost || hr == D2DERR_RECREATE_TARGET;
+		(void)decision.CompleteAttempt({ true, false, recreate, 0, {} });
+		if (recreate) state.specTarget.Discard();
 		if (lost) { nextDue_ = UiNoDeadline; return FrameResult::DeviceLost; }
 		return FrameResult::Retry;
 	}
-	// 白板宿主在子任务 C 迁入表面帧管线之前沿用原提交（这条路径没有管线计划与修订号）。
-	state.dirtyRegionTracker.CommitPresented();
-	if (state.visualPanelsPrepared) (void)state.visualPanels.Commit(state.visualPanelsAttempt.serial);
-	state.surface.ClearFull();
-	externalDebugBounds_ = pendingDebugBounds_;
+	// 成功：先结束需求决策的这次尝试，再受理计划（顺序反过来出帧需求会被清掉，§7.1 第 5 步）。
+	// 空计划（无像素、未光栅）同样受理，推进登记表候选、末帧锁存与休眠。
+	bool final = false;
+	if (revision)
+	{
+		(void)decision.CompleteAttempt({ true, true, false, 0, externalBlock_ });
+		(void)state.surface.Accept(revision, {}, &final);
+	}
 	owner_.barMedia.formatCache->Clean();
-	if (state.surface.debug.sleepLatch.CommitPresented() || hostedIdleFrame_)
+	// 休眠：末帧已受理，或本帧没有活动（含定格帧）且受理后不再有出帧需求。
+	if ((final || hostedIdleFrame_) && !state.presentDecision.ShouldPresent())
 	{
 		state.animationClock.SuspendForIdle();
 		nextDue_ = externalHintDeadline_;
@@ -11084,25 +11072,10 @@ BarRenderLoopCoordinator::RenderFrame(
 		if (requestedSizeMode != state.sizeMode && !frame.bottomDockDragActive
 			&& owner_.directWindowDragPhase.load(memory_order_acquire) == BarDirectWindowDragPhase::Idle)
 		{
-			const double previousSide = max(0.000001, state.mainButtonBaseSize);
-			state.sizeMode = requestedSizeMode;
-			state.sizeMetrics = ResolveBarSizeMetrics(requestedSizeMode);
-			state.mainButtonBaseSize = state.sizeMetrics.mainButtonSide;
-			const double logoScale = state.mainButtonBaseSize / previousSide;
-			state.mainButtonLogoBaseW *= logoScale;
-			state.mainButtonLogoBaseH *= logoScale;
-			if (UiAnimationEnabled)
-				state.mainBodyHeight.SetTar(state.mainButtonBaseSize, UiDefaultOperationDur);
-			else state.mainBodyHeight.SetDirect(state.mainButtonBaseSize);
+			ApplyBarSizeMode(state, requestedSizeMode, !frame.settleAnimations && UiAnimationEnabled);
 			// 附属面板的几何锁存来自旧尺寸：切换时统一收起，重新打开即按新尺寸布局。
-			state.barState.drawAttribute = false;
-			state.barState.eraserSensitivityOpen = false;
-			state.barState.eraserAttribute = false;
-			state.barState.geometryAttribute = false;
-			state.barState.moreExpanded = false;
-			ClosePenTypeMenu();
-			// 撤回弹窗由历史状态投影，需在源状态上收起，否则下一次投影会重新打开。
-			owner_.SettleRecallChromeForWorkspace();
+			// 渲染线程拥有桌面当前树：笔型菜单当帧直接清阶段，不写清理请求。
+			owner_.CollapseAuxiliaryPanelsForSizeSwitch(true);
 			// 换档与 ApplyBarLayout / ApplyPanelLayout 的调用必须在同一串行渲染调度器执行。
 			// 布局提交以校验时捕获的尺寸写回；换档与提交共用命中暂停、布局代次和 Load 路径。
 			state.barButtonSet.ConsumeLayoutReload(requestedSizeMode);

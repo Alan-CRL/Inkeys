@@ -3481,6 +3481,15 @@ namespace Inkeys::Drawing::Draw3
 			{
 				// 接触帧的最新光标在 Present 内光栅，耗时由画布预留承担。
 				CancelPreparedLayerWork(kind);
+				// 隐藏时不开批次：推进需求随之作废，否则层一直判定变化而不休眠。
+				// 宿主登记批次后要等受理才结束登记（staged）并按自身期限重排；若只清信号，层已按隐藏态提交时
+				// Submit 为 Unchanged、不回调受理，宿主一直登记、控件层时钟一直到期，等待时间为 0 空转。
+				// 因此把作废的需求改为与原先预标 redraw 相同的整层提交：隐藏态照常受理一次，redraw 随受理清除。
+				if (hidden && table.layers[i] && table.layers[i]->advanceRequested)
+				{
+					table.layers[i]->advanceRequested = false;
+					for (auto& tile : table.layers[i]->tiles) tile.redraw = true;
+				}
 				continue;
 			}
 			if (!p.prepared[i].ready) PrepareWorkUnit(kind, deadlineMs, canvasReserveMs, false);
@@ -3527,9 +3536,15 @@ namespace Inkeys::Drawing::Draw3
 		};
 		auto dirty = dirtyTiles();
 		const double now = QpcMilliseconds();
+		// 推进需求在开批次前不知道哪些块会重画：准入估算按全部块（同一可见性过滤），与原先预标 redraw 时一致。
+		const bool advance = slot && slot->advanceRequested;
+		std::vector<size_t> estimate;
+		if (advance)
+			for (size_t j = 0; j < slot->tiles.size(); ++j)
+				if (slot->tiles[j].visible || dcomp) estimate.push_back(j);
 		// 退场动画的首帧同时撤下已提交命中，不能作为连续动画顺延到保底之后。
 		if (!Layers::AdmitLayerBatch(budget, guarantee, slot && slot->withdrawingHit,
-			now, deadlineMs, reserveMs, dirty)) return;
+			now, deadlineMs, reserveMs, advance ? estimate : dirty)) return;
 		if (table.diagnostics.enabled)
 			table.diagnostics.maxDelayMs = (std::max)(table.diagnostics.maxDelayMs, budget.DelayMs(now));
 		budget.Started(now);
@@ -3538,11 +3553,17 @@ namespace Inkeys::Drawing::Draw3
 		try
 		{
 			// 预算顺延时不推进动画；准入后再计算实际包络并为本轮整批分配纹理。
-			if (slot && kind == LayerKind::Controls && p.beginControlsBatch && !dirty.empty())
+			if (slot && kind == LayerKind::Controls && p.beginControlsBatch && (advance || !dirty.empty()))
 			{
 				if (!p.beginControlsBatch(*slot)) return;
 				hr = ResolveTileCapacities(table, p.MaxLayerExtent());
-				if (FAILED(hr)) { MarkRuntimeFailure(hr); return; }
+				if (FAILED(hr))
+				{
+					// 宿主已开帧：容量失败同样告知拒收，收尾打开的主栏计划（不留到设备恢复）。
+					if (p.controlsRejected) p.controlsRejected();
+					MarkRuntimeFailure(hr);
+					return;
+				}
 				dirty = dirtyTiles();
 			}
 			const size_t count = slot ? slot->tiles.size() : 0;
@@ -3591,7 +3612,7 @@ namespace Inkeys::Drawing::Draw3
 				if (kind == LayerKind::ShapeEditor && p.shapeDrawEnded) p.shapeDrawEnded(hr);
 				if (FAILED(hr)) break;
 			}
-			// 控件块可以在推进后判定无需光栅：告知宿主（S_FALSE），由它在受理时收尾。
+			// 控件块可以在推进后判定无需光栅：告知宿主（S_FALSE），由它立即按空批次收尾。
 			if (SUCCEEDED(hr) && kind == LayerKind::Controls && p.controlsDrawEnded)
 				for (size_t j = 0; j < count; ++j)
 					if (std::find(dirty.begin(), dirty.end(), j) == dirty.end()) p.controlsDrawEnded(j, S_FALSE);
@@ -6623,6 +6644,44 @@ namespace Inkeys::Drawing::Draw3
 				if (!editor.sleep.sleeping || editor.sleep.finalFramePending || presenter.HasPendingLayerFinalFrame() ||
 					table.HasChanges(false) || submit() != SubmitResult::Unchanged || presenter.LayerCommitCount() != commits)
 					return fail("final frame without debug frames advances sleep without a commit");
+			}
+			{
+				// 控件层独立准入信号：只有推进需求、块无 redraw 时也开批次；宿主给空损伤时不光栅，
+				// 主栏块以 S_FALSE 立即收尾一次，批次仍因命中版本提交受理，信号已消耗，层随末帧休眠。
+				auto& controls = table.Ensure(LayerKind::Controls);
+				auto& barTile = controls.tiles.front();
+				barTile.visible = barTile.redraw = barTile.partial = true;
+				barTile.damage = {};
+				// 基线用公共绘制器提交（inspect 按层色核对像素），之后才挂控件桩。
+				if (submit() != SubmitResult::Accepted) return fail("controls advance baseline");
+				unsigned begins = 0, controlPaints = 0, skipped = 0, otherEnds = 0;
+				presenter.SetControlsPainter([&](LayerKind, size_t, ID2D1DeviceContext*, std::uint64_t) {
+					++controlPaints;
+					return E_FAIL;
+				}, [&](PresentationLayer& candidate) {
+					// 与生产宿主同一合同：开批次首行消耗推进需求。
+					candidate.advanceRequested = false;
+					++begins;
+					auto& bar = candidate.tiles.front();
+					bar.partial = true;
+					bar.damage = {};
+					bar.redraw = false;
+					++bar.mainBarHitVersion;
+					bar.debug.finalFrame = true;
+					return true;
+				}, [&](size_t index, HRESULT hr) { ++(index == 0 && hr == S_FALSE ? skipped : otherEnds); }, [] {});
+				controls.advanceRequested = true;
+				presenter.PrepareLayerWork(QpcMilliseconds() + 1000.0, 0.0, false);
+				const auto hitVersion = barTile.mainBarHitVersion;
+				if (begins != 1 || controlPaints || skipped != 1 || otherEnds || controls.advanceRequested ||
+					!presenter.HasPreparedLayerWork(LayerKind::Controls) || submit() != SubmitResult::Accepted ||
+					table.Committed(LayerKind::Controls).tiles.front().mainBarHitVersion != hitVersion || !controls.sleep.sleeping)
+				{
+					std::fprintf(stderr, "[Draw3Layers] advance begins=%u paints=%u skipped=%u other=%u requested=%d sleeping=%d\n",
+						begins, controlPaints, skipped, otherEnds, int(controls.advanceRequested), int(controls.sleep.sleeping));
+					return fail("controls advance request without raster completes an empty batch");
+				}
+				presenter.SetControlsPainter({}, {}, {}, {});
 			}
 
 			// 阻塞真实退休 worker，验证超时后该目标仍持有旧表面，不能再向旧树提交。

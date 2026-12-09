@@ -57,6 +57,8 @@ namespace Inkeys::Drawing::Draw3::Layers
 		LayerClock clock;
 		LayerSleepLatch sleep;
 		bool withdrawingHit = false; // 退场的首批在本轮受理前不能让位给后续动画。
+		// 宿主有推进需求：准入后先开批次推进，再按各块损伤决定是否光栅（不再靠预标 redraw）。开批次、冻结与隐藏取消时清除。
+		bool advanceRequested = false;
 		std::uint64_t candidateRevision = 0, committedRevision = 0;
 	};
 
@@ -188,6 +190,7 @@ namespace Inkeys::Drawing::Draw3::Layers
 			const auto& old = committed_[i].tiles;
 			const auto& slot = layers[i];
 			if ((slot ? slot->tiles.size() : 0) != old.size()) return true;
+			if (slot && slot->advanceRequested) return true;
 			if (retry_ && !old.empty()) return true;
 			for (size_t j = 0; j < old.size(); ++j)
 				if (TileChanged(slot->tiles[j], old[j], hidden)) return true;
@@ -259,7 +262,7 @@ namespace Inkeys::Drawing::Draw3::Layers
 				auto& layer = *slot;
 				if (prepared[static_cast<size_t>(layer.kind)]) continue;
 				const auto& old = Committed(layer.kind).tiles;
-				bool active = layer.tiles.size() != old.size();
+				bool active = layer.tiles.size() != old.size() || layer.advanceRequested;
 				for (size_t i = 0; !active && i < old.size(); ++i)
 				{
 					const auto& tile = layer.tiles[i];
@@ -273,8 +276,11 @@ namespace Inkeys::Drawing::Draw3::Layers
 				{
 					auto& tile = layer.tiles[i];
 					tile.debug.showCapacity = tile.visible && !hidden && debugEnabled;
+					// 控件层各块的末帧由宿主逐块给出（主栏块与翻页块各自锁存）：层未活动时沿用已提交块自己的末帧，
+					// 不能因层级状态把仍在动画的块标成末帧，也不能把已独立到末帧的块改回活动。
+					const bool ownFinal = layer.kind == LayerKind::Controls && i < old.size() && old[i].debug.finalFrame;
 					tile.debug.finalFrame = tile.visible && !hidden && !active &&
-						((due && layer.sleep.finalFramePending) || layer.sleep.sleeping);
+						((due && layer.sleep.finalFramePending) || layer.sleep.sleeping || ownFinal);
 					if (!tile.debug.showCapacity) tile.debug.damage = {};
 					else if (tile.debug.finalFrame || (active && (i >= old.size() || TileNeedsRaster(tile, old[i]))))
 						tile.debug.damage = {0, 0, tile.bounds.right - tile.bounds.left, tile.bounds.bottom - tile.bounds.top};
@@ -400,7 +406,9 @@ namespace Inkeys::Drawing::Draw3::Layers
 				auto& sleep = layers[i]->sleep;
 				const auto& tiles = committed_[i].tiles;
 				const bool visible = std::any_of(tiles.begin(), tiles.end(), [](const LayerTile& t) { return t.visible; });
-				const bool final = visible && std::any_of(tiles.begin(), tiles.end(), [](const LayerTile& t) { return t.visible && t.debug.finalFrame; });
+				// 层级休眠要求所有可见块都到末帧：控件层的主栏块可先于翻页块独立到末帧，
+				// 不能因此把整层判为休眠（容量收回与调试末帧都按层级休眠读取）。
+				const bool final = visible && std::all_of(tiles.begin(), tiles.end(), [](const LayerTile& t) { return !t.visible || t.debug.finalFrame; });
 				if (diagnostics.enabled && final && sleep.finalFramePending) ++diagnostics.sleepFrames;
 				if (diagnostics.enabled && visible && !final && sleep.sleeping) ++diagnostics.activityWakes;
 				sleep.sleeping = !visible || final;
@@ -425,8 +433,9 @@ namespace Inkeys::Drawing::Draw3::Layers
 			auto& layer = layers[i];
 			if (!layer || deferred[i] || !layer->sleep.finalFramePending) return;
 			const auto& tiles = layer->tiles;
-			const bool final = !hidden && std::any_of(tiles.begin(), tiles.end(),
-				[](const LayerTile& t) { return t.visible && t.debug.finalFrame; });
+			// 与受理时同一规则：所有可见块都到末帧才休眠。
+			const bool final = !hidden && std::any_of(tiles.begin(), tiles.end(), [](const LayerTile& t) { return t.visible; })
+				&& std::all_of(tiles.begin(), tiles.end(), [](const LayerTile& t) { return !t.visible || t.debug.finalFrame; });
 			if (!final) return;
 			if (diagnostics.enabled) ++diagnostics.sleepFrames;
 			layer->sleep.sleeping = true;
