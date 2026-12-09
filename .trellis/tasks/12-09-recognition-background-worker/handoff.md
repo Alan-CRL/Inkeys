@@ -8,11 +8,8 @@
 - 已提交（带签名，未 push）：
   - `2572d633` 识别器重写、多图形、形状纠正开关、诊断写日志文件、日志回放入口。
   - `f8959473` 三角形与四边形子类。
-- 未提交，全是文档，没有代码改动：
-  - 本任务目录 `.trellis/tasks/12-09-recognition-background-worker/`（全部）。
-  - `.trellis/tasks/12-09-recognition-accuracy-intent/` 下的 `research/` 与 `implement.md` 末尾的两段研究记录。
-  - 父任务 `.trellis/tasks/12-09-shape-recognition-completion/` 的 `prd.md`（任务表）与 `task.json`。
-  - 这些文档随最后那一次提交一起提交。
+  - `b89e388c` 本任务的规划文档、研究记录与这份交接（只有文档）。
+- 工作区是干净的，没有未提交的代码改动。
 - 本任务状态是 planning，没有执行 `task.py start`。Trellis 的当前任务指针已指向本任务。
 - `Build/ARM64/Debug/` 下的 `Inkeys.exe` 与 `InkeysHeadlessTests.exe` 是用 `f8959473` 的代码构建的。
 - 这份交接是写给**另一个会话里的接手者**的，假定对方没有本次对话的上下文。
