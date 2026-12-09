@@ -21,7 +21,8 @@
   "children": [
     "12-09-recognition-source-persistence",
     "12-09-recognition-accuracy-intent",
-    "12-09-recognition-more-shapes"
+    "12-09-recognition-more-shapes",
+    "12-09-recognition-background-worker"
   ],
   "parent": null,
   "relatedFiles": [],
