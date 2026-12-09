@@ -724,58 +724,73 @@ void BarEraserAttributePanel::PrepareVisuals()
 
 bool BarEraserAttributePanel::RegisterVisuals(VisualDirtyRegistry& registry,const BarPanelVisualContext& context)
 {
-	if(!parts_.initialized_)return false;
+	return RegisterEraserVisuals(parts_,registry,context);
+}
+
+// 实栏与组件页预览共用的成员登记；lifted 为预览拖放抓起项（实栏不传），跳过条件与 DrawEraserVisuals 一致。
+bool Inkeys::UI::Bar::RegisterEraserVisuals(EraserVisualParts& parts,VisualDirtyRegistry& registry,const BarPanelVisualContext& context,
+	std::function<std::optional<EraserAttributeItem>()> lifted)
+{
+	if(!parts.initialized_)return false;
+	const auto isLifted=[lifted](EraserAttributeItem item){return lifted&&lifted()==item;};
 	const VisualSamplerContext sampler{context.zoom,context.map,{}};
 	const auto writeRect=[](VisualStateWriter& out,const EraserAttributeRect& r){out.Real(r.left);out.Real(r.top);out.Real(r.right);out.Real(r.bottom);};
 	// 主面板与灵敏度菜单各自整体合成（透明度层 + 裁剪），作为两个组；Draw 在主面板不可见时整体跳过。
-	const auto panel=registry.AddGroup([this,writeRect,context](VisualGroupSample& out)
+	const auto panel=registry.AddGroup([&parts,writeRect,context](VisualGroupSample& out)
 		{
-			out.visible=parts_.initialized_&&parts_.frame_.panelVisible;if(!out.visible)return;
+			out.visible=parts.initialized_&&parts.frame_.panelVisible;if(!out.visible)return;
 			if(context.mappingState)context.mappingState(out.state);
-			out.state.Real(parts_.panel_.Opacity());writeRect(out.state,parts_.frame_.geometry.panel);out.state.Real(parts_.frame_.panelPose.scale);
+			out.state.Real(parts.panel_.Opacity());writeRect(out.state,parts.frame_.geometry.panel);out.state.Real(parts.frame_.panelPose.scale);
 		});
-	const auto menu=registry.AddGroup([this,writeRect,context](VisualGroupSample& out)
+	const auto menu=registry.AddGroup([&parts,writeRect,context](VisualGroupSample& out)
 		{
-			out.visible=parts_.initialized_&&parts_.frame_.panelVisible&&parts_.frame_.menuVisible;if(!out.visible)return;
+			out.visible=parts.initialized_&&parts.frame_.panelVisible&&parts.frame_.menuVisible;if(!out.visible)return;
 			if(context.mappingState)context.mappingState(out.state);
-			out.state.Real(parts_.menuPanel_.Opacity());writeRect(out.state,parts_.frame_.geometry.menu);out.state.Real(parts_.frame_.menuPose.scale);
+			out.state.Real(parts.menuPanel_.Opacity());writeRect(out.state,parts.frame_.geometry.menu);out.state.Real(parts.frame_.menuPose.scale);
 		});
-	(void)registry.Add(panel,MakeVisualSampler(parts_.surface_,sampler),"eraser.surface");
-	for(int i:{0,4,10})(void)registry.Add(panel,MakeButtonVisualSampler(parts_.buttons_[i],sampler),"eraser.button"+std::to_string(i));
-	for(auto& d:parts_.dividers_)(void)registry.Add(panel,MakeVisualSampler(d,sampler),"eraser.divider");
+	(void)registry.Add(panel,MakeVisualSampler(parts.surface_,sampler),"eraser.surface");
+	for(int i:{0,4,10})
+		(void)registry.Add(panel,[isLifted,i,inner=MakeButtonVisualSampler(parts.buttons_[i],sampler)](VisualSample& out)
+			{if(!isLifted(static_cast<EraserAttributeItem>(i)))inner(out);},"eraser.button"+std::to_string(i));
+	// 抓起固定分割线槽（None）时只画固定分割线。
+	for(size_t i=0;i<parts.dividers_.size();++i)
+		(void)registry.Add(panel,[&parts,isLifted,i,inner=MakeVisualSampler(parts.dividers_[i],sampler)](VisualSample& out)
+			{if(!isLifted(EraserAttributeItem::None)||i==parts.frame_.geometry.fixedDividerIndex)inner(out);},"eraser.divider");
 	// 尺寸预览：像素全部裁剪在 previewClips 内，包络直接取裁剪矩形；位图在绘制时懒创建，身份写入易变段。
 	for(size_t i=0;i<3;++i)
-		(void)registry.Add(panel,[this,i,context,writeRect](VisualSample& out)
+		(void)registry.Add(panel,[&parts,i,context,writeRect,isLifted](VisualSample& out)
 			{
-				const auto& g=parts_.frame_.geometry;const double zoom=context.zoom?context.zoom():1.0;
+				if(isLifted(static_cast<EraserAttributeItem>(i+1)))return;
+				const auto& g=parts.frame_.geometry;const double zoom=context.zoom?context.zoom():1.0;
 				const RECT clip=IntegerRect(g.previewClips[i],zoom,1);
 				out.visible=clip.right>clip.left&&clip.bottom>clip.top;if(!out.visible)return;
 				out.bounds=context.map?context.map(clip):clip;
 				auto& state=out.state;state.Real(zoom);writeRect(state,g.previewClips[i]);writeRect(state,g.previews[i]);
-				state.Real(parts_.circlePress_[i].val);state.Int(static_cast<int>(g.shape));
-				state.Int(static_cast<int>(parts_.previewPattern_));state.Int(static_cast<int>(parts_.previewTheme_));
-				state.Real(parts_.previewDiametersPx_[i]);state.Real(parts_.previewDpiScale_);
-				WriteVisualState(state,parts_.circleSelectionRings_[i]);WriteVisualState(state,parts_.circles_[i]);
+				state.Real(parts.circlePress_[i].val);state.Int(static_cast<int>(g.shape));
+				state.Int(static_cast<int>(parts.previewPattern_));state.Int(static_cast<int>(parts.previewTheme_));
+				state.Real(parts.previewDiametersPx_[i]);state.Real(parts.previewDpiScale_);
+				WriteVisualState(state,parts.circleSelectionRings_[i]);WriteVisualState(state,parts.circles_[i]);
 				state.BeginVolatile();
-				state.UInt(reinterpret_cast<std::uintptr_t>(parts_.previewBitmaps_[i].Get()));state.Real(parts_.previewRasterHalfWidths_[i]);
+				state.UInt(reinterpret_cast<std::uintptr_t>(parts.previewBitmaps_[i].Get()));state.Real(parts.previewRasterHalfWidths_[i]);
 				state.EndVolatile();
 			},"eraser.preview"+std::to_string(i));
 	// 自动粗细按钮内部的分割线与箭头：随按钮 4 的按压缩放绕整个按钮中心缩放（回弹峰值约 1.005，被外扩覆盖）。
-	(void)registry.Add(panel,[this,context](VisualSample& out)
+	(void)registry.Add(panel,[&parts,context,isLifted](VisualSample& out)
 		{
+			if(isLifted(EraserAttributeItem::Automatic))return;
 			const double zoom=context.zoom?context.zoom():1.0;
 			RECT bounds{};bool visible=false;
-			if(IsVisuallyDrawn(parts_.automaticDivider_)){visible=true;RenderingAttribute::UnionRectInPlace(bounds,RenderingAttribute::GetWeigetRect(parts_.automaticDivider_,zoom));}
-			if(IsVisuallyDrawn(parts_.automaticArrow_)){visible=true;RenderingAttribute::UnionRectInPlace(bounds,RenderingAttribute::GetWeigetRect(parts_.automaticArrow_,zoom));}
+			if(IsVisuallyDrawn(parts.automaticDivider_)){visible=true;RenderingAttribute::UnionRectInPlace(bounds,RenderingAttribute::GetWeigetRect(parts.automaticDivider_,zoom));}
+			if(IsVisuallyDrawn(parts.automaticArrow_)){visible=true;RenderingAttribute::UnionRectInPlace(bounds,RenderingAttribute::GetWeigetRect(parts.automaticArrow_,zoom));}
 			out.visible=visible;if(!visible)return;
-			Inkeys::UI::UI3::Detail::GrowForPress(bounds,parts_.buttons_[4].pressScale.val);
+			Inkeys::UI::UI3::Detail::GrowForPress(bounds,parts.buttons_[4].pressScale.val);
 			out.bounds=context.map?context.map(bounds):bounds;
-			out.state.Real(zoom);out.state.Real(parts_.buttons_[4].pressScale.val);
-			WriteVisualState(out.state,parts_.automaticDivider_);WriteVisualState(out.state,parts_.automaticArrow_);
+			out.state.Real(zoom);out.state.Real(parts.buttons_[4].pressScale.val);
+			WriteVisualState(out.state,parts.automaticDivider_);WriteVisualState(out.state,parts.automaticArrow_);
 		},"eraser.automatic-decoration");
-	(void)registry.Add(menu,MakeVisualSampler(parts_.menu_,sampler),"eraser.menu");
-	(void)registry.Add(menu,MakeVisualSampler(parts_.title_,sampler),"eraser.menu-title");
-	for(int i:{6,7,8,9})(void)registry.Add(menu,MakeButtonVisualSampler(parts_.buttons_[i],sampler),"eraser.button"+std::to_string(i));
+	(void)registry.Add(menu,MakeVisualSampler(parts.menu_,sampler),"eraser.menu");
+	(void)registry.Add(menu,MakeVisualSampler(parts.title_,sampler),"eraser.menu-title");
+	for(int i:{6,7,8,9})(void)registry.Add(menu,MakeButtonVisualSampler(parts.buttons_[i],sampler),"eraser.button"+std::to_string(i));
 	return true;
 }
 

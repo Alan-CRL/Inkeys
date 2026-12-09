@@ -312,6 +312,9 @@ namespace Inkeys::UI::Bar
 		double frameZoom, bool open, bool menuOpen, const EraserVisualSelection&, const EraserVisualStyle&,
 		const UiAnimationAdvanceContextClass&, bool& changed, bool& active);
 	void PrepareEraserVisuals(EraserVisualParts&);
+	// UI3 自动脏区成员登记共享入口（实栏与组件页预览共用）；lifted 为预览拖放抓起项（实栏不传），与 DrawEraserVisuals 同义。
+	bool RegisterEraserVisuals(EraserVisualParts&, Inkeys::UI::UI3::VisualDirtyRegistry&, const BarPanelVisualContext&,
+		std::function<std::optional<EraserAttributeItem>()> lifted = {});
 	void ResetEraserVisualDeviceCaches(EraserVisualParts&);
 	void DrawEraserVisuals(EraserVisualParts&, UIRendering&, ID2D1DeviceContext*,
 		std::optional<EraserAttributeItem> lifted = {});
@@ -519,6 +522,12 @@ namespace Inkeys::UI::Bar
 	int GeometryItemForKey(PanelListId list, std::string_view key);
 
 	// 实栏和设置预览各自持有视觉部件与动画；业务和呈现回执由实栏持有。
+	// 组件页预览的拖放状态（实栏不传）：与 DrawVisuals 的 lifted/returning/returnOpacity 同义，采样时读取。
+	struct GeometryVisualDragState
+	{
+		std::function<int()> lifted, returning;
+		std::function<double()> returnOpacity;
+	};
 	class GeometryAttributeVisuals
 	{
 	protected:
@@ -534,6 +543,9 @@ namespace Inkeys::UI::Bar
 			int lifted = -1, int returning = -1, double returnOpacity = 1);
 		void DrawVisualItem(UIRendering& renderer, ID2D1DeviceContext* context, int item);
 		void PrepareVisuals();
+		// UI3 自动脏区成员登记共享入口（实栏与组件页预览共用）；pressed 与 DrawVisuals 的按下项同源。
+		bool RegisterVisuals(Inkeys::UI::UI3::VisualDirtyRegistry& registry, const BarPanelVisualContext& context,
+			const IdtAtomic<int>& pressed, const GeometryVisualDragState& drag = {});
 		void ResetVisualDeviceCaches();
 		EraserAttributeRect ExpandedPanel(const GeometryAttributeVisualInput& input, UIRendering& renderer,
 			std::uint64_t typographyRevision);
@@ -981,6 +993,24 @@ export struct BarUiMainLightingInput
 UIRenderingServices MakeBarLocalizedTypographyServices();
 UIRenderingServices MakeMainBarRenderingServices(BarUISetClass* owner);
 BarUiMainLightingInput ReadMainBarLightingInput(BarUISetClass* owner);
+// 主光锚点公式（桌面、白板、组件页预览共用）：主栏左上 + 工具按钮 (x, y + h/2)；button 返回空表示该锚点不可用。
+void ResolveMainBarToolLightAnchors(BarUiMainLightingInput& input, double barLeft, double barTop,
+	const std::function<const BarButtonClass*(BarButtonPresetEnum)>& button);
+// 光照工具快照：桌面与白板取自工具状态，组件页预览取自沙盒；激光映射与 Shape 取色只在共享规则里做。
+struct MainBarLightingTool
+{
+	StateModeSelectEnum mode = StateModeSelectEnum::IdtSelection;
+	PenModeSelectEnum penMode = PenModeSelectEnum::IdtPenSoftPen;
+	bool laserActive = false; // 激光记忆；只有 Pen 模式下才算激活
+	COLORREF brush1Color = 0, highlighterColor = 0, laserColor = 0;
+	COLORREF shapeColor = 0; // 只在 Shape 模式读取
+};
+// 主栏光照纯规则：边缘光关闭时不调用 readInput（不读按钮、不读光标快照）。
+UiFrameLightingInput ResolveMainBarFrameLightingInput(const MainBarLightingTool& tool,
+	bool edgeLighting, bool dynamicEdgeLighting, const std::function<BarUiMainLightingInput()>& readInput);
+// 主栏适配：全局边缘光开关 + owner->mainLightingInput。
+UiFrameLightingInput ResolveMainBarFrameLightingInput(BarUISetClass* owner, const MainBarLightingTool& tool);
+// 旧签名（笔型与颜色已映射好，无激光），只转调上面的规则。
 UiFrameLightingInput ResolveMainBarFrameLightingInput(BarUISetClass* owner,
 	int drawingMode, int penMode, COLORREF brush1Color, COLORREF highlighterColor);
 
@@ -1029,8 +1059,9 @@ export namespace Inkeys::UI::Bar
 	{
 	public:
 		using ExternalContextSink::ExternalContextSink;
+		// damage 为本帧计划的纹理像素范围：只清空并重画这一块，其余像素沿用（纹理跨帧保留内容）；整块时传 block。
 		HRESULT Paint(ID2D1DeviceContext* dc, ID2D1Bitmap1* bitmap, std::uint64_t generation,
-			const RECT& block, const std::function<HRESULT()>& paint, bool& discardPending);
+			const RECT& block, const RECT& damage, const std::function<HRESULT()>& paint, bool& discardPending);
 	};
 
 }

@@ -646,6 +646,8 @@ namespace Inkeys::UI::Bar
 			dc->SetTransform(transform);
 			const float dpi=ghostHint ? 96.f : 120.f;
 			dc->SetDpi(dpi,dpi);
+			// 预览帧走生产确认链（Plan → 绘制 → Complete）；夹具每次都整块绘制，像素与计划范围无关。
+			const auto plan = ghostHint ? PreviewPlan{} : instance.Plan(false,false);
 			bool ok = ghostHint ? SUCCEEDED(instance.DrawGhost(target,std::string(BarComponentId::Explorer),
 				{float(width/2),float(height/2)},ghostHint,std::nullopt)) : SUCCEEDED(instance.Draw(target,frame));
 			D2D1_MATRIX_3X2_F returned{};
@@ -660,7 +662,7 @@ namespace Inkeys::UI::Bar
 			if (failEndDraw) dc->PopAxisAlignedClip();
 			HRESULT hr = target.EndFrame(dc);
 			if (external) { hr = dc->EndDraw(); target.NotifyExternalEndDraw(hr); }
-			instance.ConfirmFrame(frame.frameId,ok && SUCCEEDED(hr));
+			if (!ghostHint) instance.Complete(plan,ok && SUCCEEDED(hr));
 			if (failEndDraw) return ok && FAILED(hr);
 			ok = ok && SUCCEEDED(hr);
 			ok = ok && ReadBitmap(dc,(external ? storage : target).TargetBitmap(),pixels);
@@ -3780,7 +3782,7 @@ namespace Inkeys::UI::Bar
 				local.width = 600;
 				moving = advance();
 				check(PaintPreview(a,moving,FrameTargetKind::ExternalContext,600,360,after,0,true),"end-draw-failed");
-				a.ConfirmFrame(confirmed,true);
+				a.Complete(PreviewPlan{confirmed},true);
 				check(a.Geometry().frameId==previous,"failed-frame");
 			}
 		}
@@ -4962,6 +4964,176 @@ namespace Inkeys::UI::Bar
 			report.Check(true, "bar.hosted.hover-stats " + stats);
 		}
 
+		// 组件页预览按管线计划局部重画（任务 12-06 F，ui3-layers §7.1）：两份同输入的预览实例，一份走生产呈现
+		// （Plan → PreviewSink::Paint 按计划损伤裁剪、纹理跨帧保留 → Complete），一份每帧整块重画，逐帧逐像素比较。
+		// 脚本覆盖悬停与点光、按压、三个面板开合、More 开合、抓起与取消；静止段不出帧。
+		void CheckPreviewSurfacePartial(Report& report)
+		{
+			struct RestoreOptions
+			{
+				bool animation = UiAnimationEnabled;
+				~RestoreOptions() { UiAnimationEnabled = animation; }
+			} restore;
+			UiAnimationEnabled = true;
+			const auto epoch = Pipeline::GetDeviceEpoch();
+			const auto assets = Pipeline::GetSharedAssets();
+			ComPtr<ID2D1DeviceContext> dc;
+			if (!epoch.d2dDevice || FAILED(epoch.d2dDevice->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, &dc)))
+			{
+				report.Check(false, "preview.surface.device");
+				return;
+			}
+			for (const auto mode : {BarSizeMode::Large, BarSizeMode::Compact})
+			{
+				const std::string name = std::string("preview.surface.") + (mode == BarSizeMode::Large ? "large" : "compact");
+				auto model = Reset(mode);
+				model[Segment::More].push_back({BarComponentId::Explorer});
+				BarContentInstance partial, full;
+				constexpr std::uint64_t revision = 1;
+				partial.SetLayout(model, revision);
+				full.SetLayout(model, revision);
+				PreviewInputs input;
+				input.time = std::chrono::steady_clock::time_point{} + std::chrono::seconds(1);
+				// 带越界区：面板可越出预览块向上绘制，清空区不与预览 extent 求交。
+				input.width = 1200; input.height = 360; input.overflowTop = 60;
+				input.sizeMode = mode;
+				input.targetHeight = ResolveBarSizeMetrics(mode).barHeight;
+				input.typography = BarContentInstance::CurrentTypography();
+				input.writeFactory = assets.dwriteFactory.Get(); input.fonts = assets.fontCollection.Get();
+				constexpr UINT width = 1200, height = 420;
+				const RECT block{0, 0, LONG(width), LONG(height)};
+				const auto properties = D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_TARGET,
+					D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
+				ComPtr<ID2D1Bitmap1> partialBitmap, fullBitmap;
+				if (FAILED(dc->CreateBitmap({width, height}, nullptr, 0, &properties, &partialBitmap))
+					|| FAILED(dc->CreateBitmap({width, height}, nullptr, 0, &properties, &fullBitmap)))
+				{
+					report.Check(false, name + ".bitmaps");
+					continue;
+				}
+				PreviewSink partialSink{partial.Target()}, fullSink{full.Target()};
+				bool discard = false, first = true;
+				int frames = 0, rasterFrames = 0, partialFrames = 0;
+				std::string mismatch;
+				// 一帧：两实例同输入推进；局部实例只按计划光栅（纹理保留其余像素），参照实例每帧整块重画。
+				auto step = [&]() -> bool
+				{
+					input.time += std::chrono::milliseconds(16);
+					const auto a = partial.Advance(input);
+					const auto b = full.Advance(input);
+					const auto plan = partial.Plan(false, first);
+					bool ok = true;
+					if (plan.raster)
+						ok = SUCCEEDED(partialSink.Paint(dc.Get(), partialBitmap.Get(), epoch.generation, block, plan.damage,
+							[&] { return partial.Draw(partial.Target(), a); }, discard));
+					partial.Complete(plan, ok);
+					const auto reference = full.Plan(false, first);
+					const bool drawn = SUCCEEDED(fullSink.Paint(dc.Get(), fullBitmap.Get(), epoch.generation, block, block,
+						[&] { return full.Draw(full.Target(), b); }, discard));
+					full.Complete(reference, drawn);
+					first = false;
+					++frames;
+					if (plan.raster)
+					{
+						++rasterFrames;
+						if (!EqualRect(&plan.damage, &block)) ++partialFrames;
+					}
+					if (mismatch.empty())
+					{
+						Frame x, y;
+						if (!ok || !drawn || !ReadBitmap(dc.Get(), partialBitmap.Get(), x) || !ReadBitmap(dc.Get(), fullBitmap.Get(), y))
+							mismatch = "frame " + std::to_string(frames) + ": paint/readback";
+						else if (auto difference = Difference(x, y); !difference.empty())
+							mismatch = "frame " + std::to_string(frames) + ": " + difference;
+					}
+					return plan.raster;
+				};
+				auto run = [&](int count)
+				{
+					int rastered = 0;
+					for (int i = 0; i < count; ++i) rastered += step() ? 1 : 0;
+					return rastered;
+				};
+				auto find = [&](BarContentInstance& instance, const char* id) -> std::optional<PreviewHit>
+				{
+					for (const auto& hit : instance.Geometry().items)
+						if (hit.kind == PreviewHitKind::Item && hit.position && model[hit.position->segment][hit.position->index].Id == id)
+							return hit;
+					return std::nullopt;
+				};
+				auto center = [](D2D1_RECT_F r) { return D2D1::Point2F((r.left + r.right) / 2, (r.top + r.bottom) / 2); };
+				auto point = [&](std::optional<D2D1_POINT_2F> at, int count)
+				{
+					input.pointer = at;
+					++input.pointerSerial;
+					return run(count);
+				};
+				// 同一点击施加到两个实例（命中各取自己已发布的几何）：按下若干帧、抬起，再执行动作。
+				auto click = [&](const char* id, int pressFrames)
+				{
+					const auto ha = find(partial, id), hb = find(full, id);
+					if (!ha || !hb || !partial.Press(*ha) || !full.Press(*hb)) return false;
+					run(pressFrames);
+					partial.ReleasePress();
+					full.ReleasePress();
+					return partial.Activate(*ha) && full.Activate(*hb);
+				};
+				bool scripted = true;
+				run(90);
+				const int idle = run(30);
+				// 悬停与点光：停在绘制按钮上，再沿主栏扫过，最后移出预览。
+				if (const auto draw = find(partial, BarButtonId::Draw))
+				{
+					point(center(draw->rect), 40);
+					const auto body = partial.Geometry().body;
+					for (int i = 0; i <= 24; ++i)
+						point(D2D1::Point2F(body.left + (body.right - body.left) * i / 24.0f, (body.top + body.bottom) / 2), 1);
+				}
+				else scripted = false;
+				point(std::nullopt, 40);
+				// 按压与三个面板开合（再次点击同一工具才开合面板）；面板打开时指针停在第一个面板项上。
+				for (const char* tool : {BarButtonId::Draw, BarButtonId::Geometry, BarButtonId::Eraser})
+				{
+					if (partial.OpenPanel() == PreviewPanel::None && tool != BarButtonId::Draw)
+					{
+						scripted = click(tool, 6) && scripted;
+						run(30);
+					}
+					scripted = click(tool, 6) && partial.OpenPanel() != PreviewPanel::None && scripted;
+					run(40);
+					const auto& items = partial.Geometry().panelItems;
+					if (!items.empty()) point(center(items.front().rect), 30);
+					point(std::nullopt, 10);
+					scripted = click(tool, 6) && partial.OpenPanel() == PreviewPanel::None && scripted;
+					run(40);
+				}
+				// More 开合。
+				partial.SetMoreExpanded(true);
+				full.SetMoreExpanded(true);
+				run(40);
+				partial.SetMoreExpanded(false);
+				full.SetMoreExpanded(false);
+				run(40);
+				// 拖放：抓起一项（收拢）再取消（放回并播放加入动画）。
+				if (const auto eraser = find(partial, BarButtonId::Eraser); eraser && eraser->position)
+				{
+					scripted = partial.Lift(*eraser->position, revision) && full.Lift(*eraser->position, revision) && scripted;
+					run(30);
+					partial.CancelLift();
+					full.CancelLift();
+				}
+				else scripted = false;
+				run(60);
+				const int tail = run(30);
+				const std::string stats = "frames=" + std::to_string(frames) + " raster=" + std::to_string(rasterFrames)
+					+ " partial=" + std::to_string(partialFrames) + " idle=" + std::to_string(idle) + " tail=" + std::to_string(tail);
+				report.Check(scripted, name + ".script", stats);
+				report.Check(mismatch.empty() && partialFrames >= 20, name + ".partial-matches-full", mismatch.empty() ? stats : mismatch + " " + stats);
+				report.Check(idle == 0 && tail == 0, name + ".idle-no-raster", stats);
+				report.Check(true, name + "-stats " + stats);
+			}
+		}
+
 		// 插件可用性（任务 12-06 A，R6）：只用 UI3 公开接口搭一个最小表面——两个图元、成员登记表、
 		// 表面帧管线、光照阶段与帧目标，不经过主栏。按管线给出的刷新范围局部重画，累积结果须与每帧整块重画
 		// 逐像素一致；动画与点光都停下后只补一个末帧，此后不再出帧。
@@ -5855,6 +6027,7 @@ namespace Inkeys::UI::Bar
 					try { CheckHostedHoverFeedback(report); }
 					catch (...) { report.Check(false, "bar.hosted.hover.exception", "unexpected exception"); }
 					CheckMinimalUi3Surface(report);
+					CheckPreviewSurfacePartial(report);
 					CheckWhiteboardStateDeadlines(report);
 					CheckWhiteboardPagerIndependence(report);
 					report.Check(I18n::load(1, L"JSON", L"zh-CN"), "whiteboard.pixels.language");

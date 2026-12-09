@@ -10,6 +10,8 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <unordered_map>
+#include <unordered_set>
 #include <vector>
 #include <variant>
 #include <string>
@@ -95,6 +97,14 @@ export namespace Inkeys::UI::Bar
 		bool active = false;
 		std::optional<std::chrono::steady_clock::time_point> hintDeadline, panelDeadline;
 	};
+	// 预览一帧的管线计划（纹理像素，ui3-layers §7.1）：raster 为假时本帧不光栅；Complete 必须对每份计划调用一次
+	// （空计划也要调用：发布命中几何、推进登记表与跟踪器）。frameId 为开计划时的推进帧。
+	struct PreviewPlan
+	{
+		std::uint64_t frameId = 0, revision = 0;
+		bool raster = false;
+		RECT damage{};
+	};
 	enum class PreviewDrawHelp { None, Annotation, Overflow };
 	struct PreviewShapeSandbox
 	{
@@ -114,6 +124,8 @@ export namespace Inkeys::UI::Bar
 	{
 		PenToolSelectionEnum pen = PenToolSelectionEnum::SoftPen;
 		std::array<std::size_t, 3> drawColors{5, 10, 5};
+		// 图形颜色（色块序号，同 drawColors）：只供 Shape 模式的主栏光照取色；5 即 ColorSelect6 = RGB(255,16,0)，与桌面默认图形色一致。
+		std::size_t shapeColor = 5;
 		bool drawSlider = false, drawMenuOpen = false;
 		PreviewDrawHelp drawHelp = PreviewDrawHelp::None;
 		// 软/硬笔、荧光笔、激光笔按各自预设槽保存。
@@ -205,9 +217,15 @@ export namespace Inkeys::UI::Bar
 		HRESULT DrawGhost(UI3::FrameTarget& target, const std::variant<Position,std::string>& source,
 			D2D1_POINT_2F point, const std::wstring& hint, std::optional<COLORREF> dangerOutline);
 		HRESULT DrawGhost(UI3::FrameTarget& target, PanelItemRef source, D2D1_POINT_2F point, const std::wstring& hint);
-		// 宿主负责 Begin/End，EndDraw 成功后才确认本帧几何。
+		// 宿主负责 Begin/End，按 Plan 给出的损伤裁剪；绘制当前全状态（含管线给出的调试框）。
 		HRESULT Draw(UI3::FrameTarget& target, const PreviewFrame& frame);
-		void ConfirmFrame(std::uint64_t frameId, bool succeeded);
+		// 表面帧管线（ui3-layers §7.1，预览纹理为局部更新的呈现）：Advance 之后开本帧计划。
+		// structuralChange 为样式等无视觉键登记的变化，textureReplaced 为纹理新建（开帧前报告，本帧整块）。
+		PreviewPlan Plan(bool structuralChange, bool textureReplaced);
+		// 提交结果：成功先完成需求再受理并发布命中几何（空计划同样发布）；失败拒收、下一帧整块。
+		void Complete(const PreviewPlan& plan, bool succeeded);
+		// 管线仍有出帧需求（失败重试、开帧之后的整块请求、调试末帧）：宿主据此唤醒。
+		bool NeedsPresent() const;
 		const PreviewGeometry& Geometry() const;
 		PreviewHit HitTest(D2D1_POINT_2F point, bool includeDragOnly = false) const;
 		bool ShouldDismissMoreOnPress(bool overPreview, D2D1_POINT_2F point) const;
@@ -270,6 +288,32 @@ namespace Inkeys::UI::Bar
 		RECT* bounds, double idleFade);
 	void DrawContentMore(UIRendering& renderer, ID2D1DeviceContext* dc, Panel& panel, MoreChrome chrome,
 		UiShapeClass& body, const BarMoreButtonSnapshotClass& buttons, RECT* bounds);
+	// UI3 自动脏区：主栏内容（主栏组、More 组、主栏底、More 底/分割线/关闭键、主栏与 More 按钮）的成员登记共享入口，
+	// 桌面主栏与组件页预览共用。部件在采样时经回调读取（返回空即本帧不画）；宿主专用读数（底栏映射、PPT 闲置淡化、
+	// 常驻内容透明度等）经 mainState/moreState 写入组状态，不在共享入口里判断宿主。
+	struct MainContentVisualSource
+	{
+		std::function<double()> zoom;
+		std::function<RECT(const RECT&)> mapBody, mapRigid;
+		std::function<void(VisualStateWriter&)> mainState, moreState;
+		std::function<UiShapeClass*()> body, morePanel, moreDivider, moreClose;
+		std::function<UiSVGClass*()> moreCloseSvg;
+		UiValueClass* closePressScale = nullptr;
+	};
+	// 登记状态：组标识与按钮按「地址 + 所在区域」懒登记的标识、本帧存活集合（采样只读存活按钮，按钮销毁后不会悬空读取）。
+	struct MainContentVisualState
+	{
+		VisualGroupId mainGroup{}, moreGroup{};
+		std::unordered_map<const void*, VisualId> mainButtons, moreButtons;
+		std::unordered_set<const void*> mainLive, moreLive;
+	};
+	// mainExtras 在主栏底之后、More 成员之前调用，供宿主登记独有成员（桌面：主按钮、Logo、背景提示），保持登记顺序。
+	void RegisterMainContentVisuals(VisualDirtyRegistry& registry, const MainContentVisualSource& source,
+		MainContentVisualState& visuals, const std::function<void(VisualGroupId main)>& mainExtras = {});
+	// 每帧调用：同步主栏 / More 按钮本帧继承位置（与绘制同算法），更新存活集合、懒登记新按钮并注销退休按钮。
+	void PrepareMainContentButtonVisuals(VisualDirtyRegistry& registry, const MainContentVisualSource& source,
+		MainContentVisualState& visuals, const std::vector<std::shared_ptr<BarButtonClass>>& mainButtons,
+		const BarMoreButtonSnapshotClass& moreButtons);
 	void DrawContentHint(UIRendering& renderer, ID2D1DeviceContext* dc, const BarHoverHintRect& r,
 		const std::wstring& text, double frameZoom, double light, std::optional<UiShapeClass>& shape,
 		FormatCache& cache, IDWriteFontCollection* fonts);

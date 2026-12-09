@@ -8830,7 +8830,6 @@ public:
 		if (desktop) Inkeys::UI::UI3::NotifyFixtureInteractionReady();
 		// Session 构造、mailbox 与交互状态全部可用后再报告 ready。
 		if (desktop) (void)Inkeys::Startup::Report(Inkeys::Startup::Milestone::BarInteractionReady);
-		std::shared_ptr<BarButtonClass> previewPress;
 		while (!offSignal && !InteractionCancelled(barUISet))
 		{
 			// 旧控件手势已退栈后，才分发快捷键的工具/画布事务。
@@ -8840,16 +8839,6 @@ public:
 			stateMode = GetStateModeSnapshot();
 			if (pollResult == BarInteractionStageResult::Shutdown) break;
 			if (pollResult == BarInteractionStageResult::Consumed) continue;
-			if (!barUISet.policy.actionsLive)
-			{
-				// 设置预览只推进实例视觉，不能进入会改写工具或画布的面板业务。
-				if (previewPress) SetButtonPressed(previewPress, false);
-				previewPress.reset();
-				if (msg.message == WM_LBUTTONDOWN)
-					for (const auto& button : barButtonSet.buttonList.Snapshot())
-						if (button && HitPresentedButton(*button, msg)) { previewPress = button; SetButtonPressed(button, true); break; }
-				continue;
-			}
 			if (Inkeys::UI::Bar::AuthorizedUi3FixtureSourceInstalled())
 			{
 				if (IsBarPointerCancelMessage(msg)) continue;
@@ -8918,7 +8907,6 @@ public:
 			if (pointerResult == BarInteractionStageResult::Shutdown) break;
 			if (pointerResult == BarInteractionStageResult::Consumed) continue;
 		}
-		if (previewPress) SetButtonPressed(previewPress, false);
 		if (desktop) barKeyboardShortcuts.Stop();
 		(void)FinishInteraction();
 		co_return true;

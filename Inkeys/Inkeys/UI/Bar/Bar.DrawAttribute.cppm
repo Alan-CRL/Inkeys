@@ -217,4 +217,44 @@ namespace Inkeys::UI::Bar
 
 	void DrawAttributeMenu(DrawAttributeParts, const DrawAttributeFeedback&,
 		UIRendering&, ID2D1DeviceContext*, RECT* bounds, UiValueClass* annotationPress = nullptr);
+
+	// ---- UI3 自动脏区：绘制属性登记共享入口（桌面主栏与组件页预览共用） ----
+	// 采样时由宿主填写：paint 与 DrawAttributeVisuals 的绘制输入同一结构（只读数值字段，回调与 probe 不参与）；
+	// 其余为粗细区绘制仍读取的交互输入、粗细预览弹窗（同 DrawAttributeWidthPopup 的输入）与拇指。
+	struct DrawAttributeVisualInput
+	{
+		DrawAttributePaint paint;
+		double sliderNormalized = 0, numberInside = 0, sliderCenterDiameter = 0;
+		double thumbOpacity = 0, thumbScale = 1;
+		double holdExchange = 0, holdGroupScale = 1, holdRingLockOpacity = 0, holdTextMix = 0, holdProgress = 0;
+		int rangePhase = 0, viewMode = 0;
+		bool sliderDragging = false, sliderPressed = false, sliderHoldLocked = false, sliderHoldHint = false;
+		bool fineDialDragging = false, fineDialPhysics = false, previewDragging = false, previewOverflow = false;
+		DrawAttributeWidthPopupGeometry popup;
+		double popupProgress = 0, popupTarget = 0;
+	};
+	struct DrawAttributeVisualHelp
+	{
+		const UiValueClass* press = nullptr;
+		const UiValueClass* progress = nullptr;
+	};
+	struct DrawAttributeVisualSource
+	{
+		DrawAttributeParts parts;
+		DrawAttributeFeedback feedback;
+		const std::array<UiValueClass, 3>* extension = nullptr;
+		std::function<COLORREF(ThemeColorEnum)> color;
+		// 面板左上（DrawAttributeVisuals 的 panelOrigin）；空表示面板不可用，整组不画。
+		std::function<std::optional<UiInheritClass>()> origin;
+		std::function<void(DrawAttributeVisualInput&)> read;
+		// 同 DrawAttributeVisuals 的 hidden（预览抓起项）；桌面不设。
+		std::function<std::optional<BarUISetShapeEnum>()> hidden;
+		// [0] 标注帮助浮窗，[1] 溢出帮助浮窗。
+		std::array<DrawAttributeVisualHelp, 2> help{};
+		// [0] 标注信息按钮，[1] 溢出信息角标的按压缩放；空为不缩放（预览）。
+		std::array<const UiValueClass*, 2> infoPress{};
+	};
+	// 登记面板组与全部成员（不含取色器，宿主自行登记）。
+	void RegisterDrawAttributeVisuals(Inkeys::UI::UI3::VisualDirtyRegistry&,
+		const DrawAttributeVisualSource&, const BarPanelVisualContext&);
 }

@@ -645,6 +645,7 @@ struct BarRenderFrameSnapshot
 	COLORREF brush1Color = RGB(0, 0, 0);
 	COLORREF highlighterColor = RGB(0, 0, 0);
 	COLORREF laserColor = RGB(0, 0, 0);
+	COLORREF shapeColor = RGB(0, 0, 0); // 图形颜色（GetPenColor 的 Shape 结果），光照共享规则只在 Shape 模式读取
 	bool laserActive = false;
 	unsigned long long demandGeneration = 0;
 	double zoom = 1.0;
@@ -991,9 +992,7 @@ struct BarRenderLoopState
 	// 本帧渲染需求是否只来自属性面板推进（且登记表无脏区）；只有这种帧才允许保活代替未分类兜底。
 	bool visualPanelsProgressOnly = false;
 	// 主栏与 More 组（V6）；按钮按「地址 + 所在区域」懒登记，只在本帧存活集合里才读取对象（按钮销毁后不会悬空读取）。
-	Inkeys::UI::UI3::VisualGroupId visualMainGroup{}, visualMoreGroup{};
-	std::unordered_map<const void*, Inkeys::UI::UI3::VisualId> visualMainButtons, visualMoreButtons;
-	std::unordered_set<const void*> visualMainLive, visualMoreLive;
+	Inkeys::UI::Bar::MainContentVisualState visualMainContent;
 	RECT current = RECT(0, 0, 0, 0);
 	Inkeys::UI::Bar::BarPresentDecision presentDecision;
 	Inkeys::UI::Bar::PresentationAlphaState presentationAlpha;
@@ -1594,48 +1593,64 @@ struct BarPanelCompositeAccumulator
 	}
 };
 
-void RegisterBarDrawAttributeVisuals(BarRenderLoopState& state, BarUISetClass& owner, const BarPanelVisualContext& context)
+// 共享登记的面板继承：来源给出面板左上（桌面为继承链纯计算，预览为自身 origin），尺寸取面板形状。
+BarDrawAttributeChain ResolveDrawAttributeVisualChain(const Inkeys::UI::Bar::DrawAttributeVisualSource& source)
+{
+	BarDrawAttributeChain chain;
+	const auto origin = source.origin ? source.origin() : std::nullopt;
+	if (!origin) return chain;
+	const auto panel = source.parts.shapes.find(BarUISetShapeEnum::DrawAttributeBar);
+	if (panel == source.parts.shapes.end() || !panel->second) return chain;
+	chain.panel = *origin; chain.panelW = panel->second->w.val; chain.panelH = panel->second->h.val; chain.valid = true;
+	return chain;
+}
+
+// 绘制属性登记（共享入口）：只读 DrawAttributeVisuals 的部件、反馈与扩展进度，以及来源在采样时填写的绘制输入。
+void Inkeys::UI::Bar::RegisterDrawAttributeVisuals(Inkeys::UI::UI3::VisualDirtyRegistry& registry,
+	const DrawAttributeVisualSource& source, const BarPanelVisualContext& context)
 {
 	using enum UiInheritEnum;
 	using Inkeys::UI::UI3::VisualSample;
 	using Inkeys::UI::UI3::VisualStateWriter;
-	auto& registry = state.visualPanels;
 	auto writeAt = [](VisualStateWriter& out, const UiInheritClass& at) { out.Real(at.x); out.Real(at.y); };
+	// 与 DrawAttributeVisuals 的 DrawItem 一致：被隐藏（抓起）的项不画。
+	auto hidden = [](const DrawAttributeVisualSource& from, BarUISetShapeEnum key) { return from.hidden && from.hidden() == key; };
+	auto pressOf = [](const DrawAttributeControl& control) { return control.scale ? static_cast<double>(control.scale->val) : 1.0; };
 	// 组：绘制属性面板整体（Rigid 映射、面板位置与尺寸、等比收拢时的柔光遮罩缩放）。
-	const auto group = registry.AddGroup([&state, context, writeAt](Inkeys::UI::UI3::VisualGroupSample& out)
+	const auto group = registry.AddGroup([source, context, writeAt](Inkeys::UI::UI3::VisualGroupSample& out)
 		{
-			const auto panel = state.shapeMap.find(BarUISetShapeEnum::DrawAttributeBar);
-			const auto chain = ResolveBarDrawAttributeChain(state);
-			out.visible = chain.valid && panel != state.shapeMap.end() && panel->second
-				&& Inkeys::UI::UI3::IsVisuallyDrawn(*panel->second);
+			const auto chain = ResolveDrawAttributeVisualChain(source);
+			out.visible = chain.valid
+				&& Inkeys::UI::UI3::IsVisuallyDrawn(*source.parts.shapes.find(BarUISetShapeEnum::DrawAttributeBar)->second);
 			if (!out.visible) return;
 			if (context.mappingState) context.mappingState(out.state);
 			writeAt(out.state, chain.panel); out.state.Real(chain.panelW); out.state.Real(chain.panelH);
 			out.state.Real(chain.panelW / BarDrawAttributeExpandedWidth);
 		});
 	// 面板底。
-	(void)registry.Add(group, [&state, context, writeAt](VisualSample& out)
+	(void)registry.Add(group, [source, context, writeAt](VisualSample& out)
 		{
-			const auto chain = ResolveBarDrawAttributeChain(state);
-			const auto& panel = *state.shapeMap[BarUISetShapeEnum::DrawAttributeBar];
-			if (!chain.valid || !Inkeys::UI::UI3::IsVisuallyDrawn(panel)) return;
+			const auto chain = ResolveDrawAttributeVisualChain(source);
+			if (!chain.valid) return;
+			const auto& panel = *source.parts.shapes[BarUISetShapeEnum::DrawAttributeBar];
+			if (!Inkeys::UI::UI3::IsVisuallyDrawn(panel)) return;
 			const double zoom = context.zoom();
 			out.visible = true; out.bounds = context.map(BarShapeRectAt(panel, chain.panel, zoom));
 			out.state.Real(zoom); writeAt(out.state, chain.panel); Inkeys::UI::UI3::WriteVisualState(out.state, panel, false);
 		}, "draw.surface");
 	// 预设色块：反馈底板 + 色块 + 勾在同一按压变换内绘制（DrawFeedbackButton 的 underlay）。
-	for (size_t i = 0; i < owner.drawAttributeSwatchFeedback.size(); ++i)
+	for (size_t i = 0; i < source.feedback.swatches.size(); ++i)
 	{
 		const auto swatchKey = static_cast<BarUISetShapeEnum>(static_cast<int>(BarUISetShapeEnum::DrawAttributeBar_ColorSelect1) + i);
 		const auto checkKey = static_cast<BarUISetSvgEnum>(static_cast<int>(BarUISetSvgEnum::DrawAttributeBar_ColorSelect1) + i);
 		const auto feedbackKey = static_cast<BarUISetShapeEnum>(static_cast<int>(BarUISetShapeEnum::DrawAttributeBar_ColorSelect1Feedback) + i);
-		(void)registry.Add(group, [&state, &owner, context, writeAt, i, swatchKey, checkKey, feedbackKey](VisualSample& out)
+		(void)registry.Add(group, [source, context, writeAt, hidden, pressOf, i, swatchKey, checkKey, feedbackKey](VisualSample& out)
 			{
-				const auto chain = ResolveBarDrawAttributeChain(state);
-				if (!chain.valid) return;
-				const auto& swatch = *state.shapeMap[swatchKey];
-				const auto& check = *state.svgMap[checkKey];
-				const auto& feedback = *state.shapeMap[feedbackKey];
+				const auto chain = ResolveDrawAttributeVisualChain(source);
+				if (!chain.valid || hidden(source, swatchKey)) return;
+				const auto& swatch = *source.parts.shapes[swatchKey];
+				const auto& check = *source.parts.svgs[checkKey];
+				const auto& feedback = *source.parts.shapes[feedbackKey];
 				const double zoom = context.zoom();
 				const auto swatchAt = BarInheritFrom(TopLeft, swatch, chain.panel, chain.panelW, chain.panelH);
 				const auto checkAt = BarInheritFrom(Center, check, swatchAt, swatch.w.val, swatch.h.val);
@@ -1647,7 +1662,7 @@ void RegisterBarDrawAttributeVisuals(BarRenderLoopState& state, BarUISetClass& o
 				include(Inkeys::UI::UI3::IsVisuallyDrawn(check), RenderingAttribute::GetRotatedImageRect(checkAt.x, checkAt.y,
 					check.w.val, check.h.val, check.angle.val, zoom, check.contentScale));
 				out.visible = visible; if (!visible) return;
-				const double press = owner.drawAttributeSwatchFeedback[i].pressScale.val;
+				const double press = pressOf(source.feedback.swatches[i]);
 				Inkeys::UI::UI3::Detail::GrowForPress(bounds, press);
 				out.bounds = context.map(bounds);
 				auto& w = out.state;
@@ -1658,15 +1673,15 @@ void RegisterBarDrawAttributeVisuals(BarRenderLoopState& state, BarUISetClass& o
 			}, "draw.swatch" + std::to_string(i + 1));
 	}
 	// 自定义色块：反馈 + 色盘 PNG + 外框 + 色芯 + 勾，同一按压变换。
-	(void)registry.Add(group, [&state, context, writeAt](VisualSample& out)
+	(void)registry.Add(group, [source, context, writeAt, hidden, pressOf](VisualSample& out)
 		{
-			const auto chain = ResolveBarDrawAttributeChain(state);
-			if (!chain.valid) return;
-			const auto& swatch = *state.shapeMap[BarUISetShapeEnum::DrawAttributeBar_ColorSelect12];
-			const auto& inner = *state.shapeMap[BarUISetShapeEnum::DrawAttributeBar_ColorSelect12Inner];
-			const auto& feedback = *state.shapeMap[BarUISetShapeEnum::DrawAttributeBar_ColorSelect12Feedback];
-			const auto& wheel = *state.pngMap[BarUISetPngEnum::DrawAttributeBar_ColorSelect12Wheel];
-			const auto& check = *state.svgMap[BarUISetSvgEnum::DrawAttributeBar_ColorSelect12Check];
+			const auto chain = ResolveDrawAttributeVisualChain(source);
+			if (!chain.valid || hidden(source, BarUISetShapeEnum::DrawAttributeBar_ColorSelect12)) return;
+			const auto& swatch = *source.parts.shapes[BarUISetShapeEnum::DrawAttributeBar_ColorSelect12];
+			const auto& inner = *source.parts.shapes[BarUISetShapeEnum::DrawAttributeBar_ColorSelect12Inner];
+			const auto& feedback = *source.parts.shapes[BarUISetShapeEnum::DrawAttributeBar_ColorSelect12Feedback];
+			const auto& wheel = *source.parts.pngs[BarUISetPngEnum::DrawAttributeBar_ColorSelect12Wheel];
+			const auto& check = *source.parts.svgs[BarUISetSvgEnum::DrawAttributeBar_ColorSelect12Check];
 			const double zoom = context.zoom();
 			const auto swatchAt = BarInheritFrom(TopLeft, swatch, chain.panel, chain.panelW, chain.panelH);
 			const auto innerAt = BarInheritFrom(TopLeft, inner, swatchAt, swatch.w.val, swatch.h.val);
@@ -1683,7 +1698,7 @@ void RegisterBarDrawAttributeVisuals(BarRenderLoopState& state, BarUISetClass& o
 			include(Inkeys::UI::UI3::IsVisuallyDrawn(check), RenderingAttribute::GetRotatedImageRect(checkAt.x, checkAt.y,
 				check.w.val, check.h.val, check.angle.val, zoom, check.contentScale));
 			out.visible = visible; if (!visible) return;
-			const double press = state.drawAttributeColorPickerEntryPressScale.val;
+			const double press = pressOf(source.feedback[DrawAttributeControlId::ColorPickerEntry]);
 			Inkeys::UI::UI3::Detail::GrowForPress(bounds, press);
 			out.bounds = context.map(bounds);
 			auto& w = out.state;
@@ -1695,27 +1710,27 @@ void RegisterBarDrawAttributeVisuals(BarRenderLoopState& state, BarUISetClass& o
 		}, "draw.swatch-custom");
 	// 笔型按钮：底板（面板 TopLeft）、图标（底板 Left）、文字（底板 TopLeft）在同一按压变换内绘制（DrawFixedButtonVisual）；
 	// 与绘制列表 penTypeButtons 逐项一致（含无按压缩放的 Brush2）。
-	struct PenType { BarUISetShapeEnum shape; BarUISetSvgEnum svg; BarUISetWordEnum word; UiValueClass* press; const char* name; };
+	struct PenType { BarUISetShapeEnum shape; BarUISetSvgEnum svg; BarUISetWordEnum word; const UiValueClass* press; const char* name; };
 	const PenType penTypes[] = {
 		{ BarUISetShapeEnum::DrawAttributeBar_Brush2, BarUISetSvgEnum::DrawAttributeBar_Brush2, BarUISetWordEnum::DrawAttributeBar_Brush2,
 			nullptr, "draw.pen-brush2" },
 		{ BarUISetShapeEnum::DrawAttributeBar_Laser, BarUISetSvgEnum::DrawAttributeBar_Laser, BarUISetWordEnum::DrawAttributeBar_Laser,
-			&state.drawAttributeLaserPressScale, "draw.pen-laser" },
+			source.feedback[DrawAttributeControlId::Laser].scale, "draw.pen-laser" },
 		{ BarUISetShapeEnum::DrawAttributeBar_Highlight1, BarUISetSvgEnum::DrawAttributeBar_Highlight1, BarUISetWordEnum::DrawAttributeBar_Highlight1,
-			&state.drawAttributeHighlightPressScale, "draw.pen-highlighter" },
+			source.feedback[DrawAttributeControlId::Highlight].scale, "draw.pen-highlighter" },
 		{ BarUISetShapeEnum::DrawAttributeBar_Brush1, BarUISetSvgEnum::DrawAttributeBar_Brush1, BarUISetWordEnum::DrawAttributeBar_Brush1,
-			&state.drawAttributeBrushPressScale, "draw.pen-brush" },
+			source.feedback[DrawAttributeControlId::Brush].scale, "draw.pen-brush" },
 		{ BarUISetShapeEnum::DrawAttributeBar_SoftPen, BarUISetSvgEnum::DrawAttributeBar_SoftPen, BarUISetWordEnum::DrawAttributeBar_SoftPen,
-			&state.drawAttributeSoftPenPressScale, "draw.pen-softpen" },
+			source.feedback[DrawAttributeControlId::SoftPen].scale, "draw.pen-softpen" },
 	};
 	for (const auto& pen : penTypes)
-		(void)registry.Add(group, [&state, context, writeAt, pen](VisualSample& out)
+		(void)registry.Add(group, [source, context, writeAt, hidden, pen](VisualSample& out)
 			{
-				const auto chain = ResolveBarDrawAttributeChain(state);
-				if (!chain.valid) return;
-				const auto& shape = *state.shapeMap[pen.shape];
-				const auto& icon = *state.svgMap[pen.svg];
-				const auto& word = *state.wordMap[pen.word];
+				const auto chain = ResolveDrawAttributeVisualChain(source);
+				if (!chain.valid || hidden(source, pen.shape)) return;
+				const auto& shape = *source.parts.shapes[pen.shape];
+				const auto& icon = *source.parts.svgs[pen.svg];
+				const auto& word = *source.parts.words[pen.word];
 				const double zoom = context.zoom();
 				const auto shapeAt = BarInheritFrom(TopLeft, shape, chain.panel, chain.panelW, chain.panelH);
 				const auto iconAt = BarInheritFrom(Left, icon, shapeAt, shape.w.val, shape.h.val);
@@ -1740,16 +1755,16 @@ void RegisterBarDrawAttributeVisuals(BarRenderLoopState& state, BarUISetClass& o
 				Inkeys::UI::UI3::WriteVisualState(w, word, false);
 			}, pen.name);
 	// 扩展入口底板（命中形状兼反馈底板），独立按压。
-	(void)registry.Add(group, [&state, context, writeAt](VisualSample& out)
+	(void)registry.Add(group, [source, context, writeAt, pressOf](VisualSample& out)
 		{
-			const auto chain = ResolveBarDrawAttributeChain(state);
+			const auto chain = ResolveDrawAttributeVisualChain(source);
 			if (!chain.valid) return;
-			const auto& hit = *state.shapeMap[BarUISetShapeEnum::DrawAttributeBar_PenTypeExtensionHit];
+			const auto& hit = *source.parts.shapes[BarUISetShapeEnum::DrawAttributeBar_PenTypeExtensionHit];
 			if (!Inkeys::UI::UI3::IsVisuallyDrawn(hit)) return;
 			const double zoom = context.zoom();
 			const auto hitAt = BarInheritFrom(TopLeft, hit, chain.panel, chain.panelW, chain.panelH);
 			RECT bounds = BarShapeRectAt(hit, hitAt, zoom);
-			const double press = state.drawAttributePenTypeExtensionPressScale.val;
+			const double press = pressOf(source.feedback[DrawAttributeControlId::PenTypeExtension]);
 			Inkeys::UI::UI3::Detail::GrowForPress(bounds, press);
 			out.visible = true; out.bounds = context.map(bounds);
 			out.state.Real(zoom); out.state.Real(press); writeAt(out.state, hitAt);
@@ -1767,15 +1782,16 @@ void RegisterBarDrawAttributeVisuals(BarRenderLoopState& state, BarUISetClass& o
 			BarPenTypeExtensionSlot::Highlighter, "draw.extension-highlighter" },
 	};
 	for (const auto& slot : slots)
-		(void)registry.Add(group, [&state, context, writeAt, slot](VisualSample& out)
+		(void)registry.Add(group, [source, context, writeAt, pressOf, slot](VisualSample& out)
 			{
-				const auto chain = ResolveBarDrawAttributeChain(state);
+				const auto chain = ResolveDrawAttributeVisualChain(source);
 				if (!chain.valid) return;
 				const double progress = clamp(static_cast<double>(
-					state.drawAttributePenTypeExtensionProgress[static_cast<size_t>(slot.slot)].val), 0.0, 1.0);
+					(*source.extension)[static_cast<size_t>(slot.slot)].val), 0.0, 1.0);
 				if (progress <= 0.000001) return;
-				const auto& anchor = *state.shapeMap[slot.shape];
-				const auto& word = *state.wordMap[slot.word];
+				DrawAttributeVisualInput in; source.read(in);
+				const auto& anchor = *source.parts.shapes[slot.shape];
+				const auto& word = *source.parts.words[slot.word];
 				double scale = chain.panelW / BarDrawAttributeExpandedWidth;
 				if (!isfinite(scale) || scale <= 0.000001) scale = 1.0;
 				const double x = chain.panel.x + anchor.x.val + BarDrawAttributePenTypeExtensionDividerX * scale;
@@ -1783,8 +1799,8 @@ void RegisterBarDrawAttributeVisuals(BarRenderLoopState& state, BarUISetClass& o
 				const double width = BarDrawAttributePenTypeExtensionWidth * scale;
 				const double height = BarDrawAttributePenTypeButtonHeight * scale;
 				const double zoom = context.zoom();
-				const bool current = slot.mode == state.stateModeSnapshot.Pen.ModeSelect && !state.stateModeSnapshot.laserActive;
-				const double press = current ? static_cast<double>(state.drawAttributePenTypeExtensionPressScale.val) : 1.0;
+				const bool current = slot.mode == in.paint.pen && !in.paint.laser;
+				const double press = current ? pressOf(source.feedback[DrawAttributeControlId::PenTypeExtension]) : 1.0;
 				const LONG outset = static_cast<LONG>(ceil((ButtonFrameThicknessDip + RenderingAttribute::pointLightDiffuseExtraWidth) * zoom))
 					+ RenderingAttribute::dirtyAntialiasPadding;
 				RECT bounds{ static_cast<LONG>(floor(x * zoom)) - outset, static_cast<LONG>(floor(y * zoom)) - outset,
@@ -1794,22 +1810,22 @@ void RegisterBarDrawAttributeVisuals(BarRenderLoopState& state, BarUISetClass& o
 				auto& w = out.state;
 				w.Real(zoom); w.Real(progress); w.Real(word.pct.val); w.Real(scale); w.Real(x); w.Real(y);
 				w.Bool(anchor.frame.has_value()); if (anchor.frame) w.Color(anchor.frame->val);
-				w.Color(GetThemeColor(ThemeColorEnum::TextPrimary)); w.Real(state.barLightMaterial.val);
+				w.Color(source.color(ThemeColorEnum::TextPrimary)); w.Real(in.paint.lightMaterial);
 				w.Bool(current); w.Real(press);
 				// 箭头随笔型菜单开合旋转（角度在推导阶段写入，绘制循环不按槽位改写它），也是本槽位的绘制输入。
-				w.Real(state.svgMap[BarUISetSvgEnum::DrawAttributeBar_PenTypeExtensionArrow]->angle.val);
+				w.Real(source.parts.svgs[BarUISetSvgEnum::DrawAttributeBar_PenTypeExtensionArrow]->angle.val);
 			}, slot.name);
 	// 粗细调节区：预览、激光芯、滑块轨道、三档圆点与数字、精调拨盘、保持环与文字等大量自绘内容，
 	// 作为一个组合登记——包络取调节区相关形状的外接范围并保守外扩（拨盘抬升与柔光），状态采样全部输入。
-	(void)registry.Add(group, [&state, context, writeAt](VisualSample& out)
+	(void)registry.Add(group, [source, context, writeAt, pressOf](VisualSample& out)
 		{
-			const auto chain = ResolveBarDrawAttributeChain(state);
+			const auto chain = ResolveDrawAttributeVisualChain(source);
 			if (!chain.valid) return;
-			const auto& region = *state.shapeMap[BarUISetShapeEnum::DrawAttributeBar_ThicknessSelect];
-			const auto& divider = *state.shapeMap[BarUISetShapeEnum::DrawAttributeBar_ThicknessDivider];
-			const auto& adjust = *state.shapeMap[BarUISetShapeEnum::DrawAttributeBar_ThicknessAdjust];
-			const auto& display = *state.wordMap[BarUISetWordEnum::DrawAttributeBar_ThicknessDisplay];
-			const auto& holdLabel = *state.wordMap[BarUISetWordEnum::DrawAttributeBar_ThicknessHoldLockLabel];
+			const auto& region = *source.parts.shapes[BarUISetShapeEnum::DrawAttributeBar_ThicknessSelect];
+			const auto& divider = *source.parts.shapes[BarUISetShapeEnum::DrawAttributeBar_ThicknessDivider];
+			const auto& adjust = *source.parts.shapes[BarUISetShapeEnum::DrawAttributeBar_ThicknessAdjust];
+			const auto& display = *source.parts.words[BarUISetWordEnum::DrawAttributeBar_ThicknessDisplay];
+			const auto& holdLabel = *source.parts.words[BarUISetWordEnum::DrawAttributeBar_ThicknessHoldLockLabel];
 			const double zoom = context.zoom();
 			const auto regionAt = BarInheritFrom(TopLeft, region, chain.panel, chain.panelW, chain.panelH);
 			const auto dividerAt = BarInheritFrom(TopLeft, divider, chain.panel, chain.panelW, chain.panelH);
@@ -1827,22 +1843,22 @@ void RegisterBarDrawAttributeVisuals(BarRenderLoopState& state, BarUISetClass& o
 				BarUISetShapeEnum::DrawAttributeBar_ThicknessMedium, BarUISetShapeEnum::DrawAttributeBar_ThicknessCoarse };
 			const BarUISetWordEnum presetWords[] = { BarUISetWordEnum::DrawAttributeBar_ThicknessFineNumber,
 				BarUISetWordEnum::DrawAttributeBar_ThicknessMediumNumber, BarUISetWordEnum::DrawAttributeBar_ThicknessCoarseNumber };
-			const UiValueClass* presetPress[] = { &state.drawAttributeThicknessFinePressScale,
-				&state.drawAttributeThicknessMediumPressScale, &state.drawAttributeThicknessCoarsePressScale };
+			const DrawAttributeControlId presetControls[] = { DrawAttributeControlId::ThicknessFine,
+				DrawAttributeControlId::ThicknessMedium, DrawAttributeControlId::ThicknessCoarse };
 			const auto presetAt = [&](size_t i)
 				{
-					return BarInheritFrom(TopLeft, *state.shapeMap[presetShapes[i]], chain.panel, chain.panelW, chain.panelH);
+					return BarInheritFrom(TopLeft, *source.parts.shapes[presetShapes[i]], chain.panel, chain.panelW, chain.panelH);
 				};
 			for (size_t i = 0; i < 3; ++i)
 			{
-				const auto& preset = *state.shapeMap[presetShapes[i]];
+				const auto& preset = *source.parts.shapes[presetShapes[i]];
 				RECT presetBounds = BarShapeRectAt(preset, presetAt(i), zoom);
-				Inkeys::UI::UI3::Detail::GrowForPress(presetBounds, presetPress[i]->val);
+				Inkeys::UI::UI3::Detail::GrowForPress(presetBounds, pressOf(source.feedback[presetControls[i]]));
 				RenderingAttribute::UnionRectInPlace(bounds, presetBounds);
 			}
 			{
 				RECT adjustBounds = BarShapeRectAt(adjust, adjustAt, zoom);
-				Inkeys::UI::UI3::Detail::GrowForPress(adjustBounds, state.drawAttributeThicknessAdjustPressScale.val);
+				Inkeys::UI::UI3::Detail::GrowForPress(adjustBounds, pressOf(source.feedback[DrawAttributeControlId::ThicknessAdjust]));
 				RenderingAttribute::UnionRectInPlace(bounds, adjustBounds);
 			}
 			if (bounds.right <= bounds.left || bounds.bottom <= bounds.top) return;
@@ -1850,6 +1866,8 @@ void RegisterBarDrawAttributeVisuals(BarRenderLoopState& state, BarUISetClass& o
 			const LONG outset = static_cast<LONG>(ceil(8.0 * zoom));
 			bounds.left -= outset; bounds.top -= outset; bounds.right += outset; bounds.bottom += outset;
 			out.visible = true; out.bounds = context.map(bounds);
+			DrawAttributeVisualInput in; source.read(in);
+			const auto& paint = in.paint;
 			auto& w = out.state;
 			w.Real(zoom);
 			writeAt(w, regionAt); writeAt(w, dividerAt); writeAt(w, adjustAt); writeAt(w, displayAt); writeAt(w, holdAt);
@@ -1859,87 +1877,90 @@ void RegisterBarDrawAttributeVisuals(BarRenderLoopState& state, BarUISetClass& o
 			for (size_t i = 0; i < 3; ++i)
 			{
 				writeAt(w, presetAt(i));
-				Inkeys::UI::UI3::WriteVisualState(w, *state.shapeMap[presetShapes[i]], false);
+				Inkeys::UI::UI3::WriteVisualState(w, *source.parts.shapes[presetShapes[i]], false);
 				// 数字的内容与颜色在绘制中按锁存值写入（易变），这里只采样决定绘制结果的输入。
-				const auto& number = *state.wordMap[presetWords[i]];
+				const auto& number = *source.parts.words[presetWords[i]];
 				w.Real(number.pct.val); w.Real(number.x.val); w.Real(number.y.val);
 				w.Real(number.w.val); w.Real(number.h.val); w.Real(number.size.val);
 			}
 			// 三角图标颜色在 Preview 与展开态之间渐变，透明度随粗细区交接；位置由三角按钮决定。
 			Inkeys::UI::UI3::WriteVisualState(w,
-				*state.svgMap[BarUISetSvgEnum::DrawAttributeBar_ThicknessAdjust], false);
-				w.Real(state.drawAttributePenThickness.val);
-				w.Real(state.drawAttributePenPreviewMorph.val);
-				w.Real(state.drawAttributeLaserShellProgress.val);
-				w.Real(state.drawAttributeLaserOuterThickness.val);
-				w.Real(state.drawAttributeLaserCoreThickness.val);
-				w.Real(state.drawAttributeLaserCoreWhiteMix.val);
-				w.Real(state.drawAttributeThicknessPresetNumberProgress.val);
-				w.Real(state.drawAttributeThicknessSliderNormalized.val);
-				w.Real(state.drawAttributeThicknessSliderProgress.val);
-				w.Real(state.drawAttributeThicknessSliderAccentOpacity.val);
-				w.Real(state.drawAttributeThicknessSliderThumbOpacity.val);
-				w.Real(state.drawAttributeThicknessSliderThumbScale.val);
-				w.Real(state.drawAttributeThicknessSliderTrackOpacity.val);
-				w.Real(state.drawAttributeThicknessPreviewNumberInsideProgress.val);
-				w.Real(state.drawAttributeThicknessFineDialProgress.val);
-				w.Real(state.drawAttributeThicknessFineDialDwellProgress.val);
-				w.Real(state.drawAttributeThicknessFineDialRecognitionVisibility.val);
-				w.Real(state.drawAttributeThicknessFineDialSelectionProgress.val);
-				w.Real(state.drawAttributeThicknessHoldExchangeProgress.val);
-				w.Real(state.drawAttributeThicknessHoldGroupScale.val);
-				w.Real(state.drawAttributeThicknessHoldRingLockOpacity.val);
-				w.Real(state.drawAttributeThicknessHoldTextMix.val);
-				w.Real(state.drawAttributeThicknessFinePressScale.val);
-				w.Real(state.drawAttributeThicknessMediumPressScale.val);
-				w.Real(state.drawAttributeThicknessCoarsePressScale.val);
-				w.Real(state.drawAttributeThicknessAdjustPressScale.val);
-				w.Real(state.thicknessFineDialNewRangeOpacity.val);
-				w.Real(state.thicknessFineDialOldRangeOpacity.val);
-			for (const auto& diameter : state.drawAttributeThicknessPresetCircleDiameter) w.Real(diameter.val);
-			for (const auto& value : state.drawAttributeThicknessPresetNumberValues) w.Real(static_cast<double>(value));
-			for (const auto& extension : state.drawAttributePenTypeExtensionProgress) w.Real(extension.val);
-			w.Real(state.drawAttributeThicknessSliderCenterDiameter.val);
-			w.Int(static_cast<int>(state.thicknessFineDialOldRenderRange.min)); w.Int(static_cast<int>(state.thicknessFineDialOldRenderRange.max));
-			w.Int(static_cast<int>(state.thicknessFineDialNewRenderRange.min)); w.Int(static_cast<int>(state.thicknessFineDialNewRenderRange.max));
-			w.Int(static_cast<int>(state.thicknessFineDialRangeTransitionPhase));
-			const auto& bar = state.barState.drawAttributeBar;
-			w.Int(static_cast<int>(static_cast<ThicknessViewMode>(bar.thicknessViewMode)));
-			w.Bool(state.drawAttributeThicknessFineDialCandidateFrame);
-			w.Real(state.drawAttributeThicknessFineDialValueFrame);
-			w.Bool(bar.thicknessSliderDragging); w.Bool(bar.thicknessSliderPressed); w.Bool(bar.thicknessSliderHoldLocked);
-			w.Bool(bar.thicknessSliderHoldHintActive); w.Bool(bar.thicknessFineDialDragging); w.Bool(bar.thicknessFineDialPhysicsActive);
-			w.Bool(bar.thicknessPreviewDragging); w.Bool(bar.thicknessPreviewOverflow);
-			w.Real(static_cast<double>(state.drawAttributeThicknessHoldProgressFrame));
-			w.Bool(bar.thicknessFinePress); w.Bool(bar.thicknessMediumPress); w.Bool(bar.thicknessCoarsePress); w.Bool(bar.thicknessAdjustPress);
-			w.Int(static_cast<int>(state.stateModeSnapshot.Pen.ModeSelect)); w.Bool(state.stateModeSnapshot.laserActive);
+				*source.parts.svgs[BarUISetSvgEnum::DrawAttributeBar_ThicknessAdjust], false);
+				w.Real(paint.thicknessDip);
+				w.Real(paint.morph);
+				w.Real(paint.shell);
+				w.Real(paint.outer);
+				w.Real(paint.core);
+				w.Real(paint.whiteMix);
+				w.Real(paint.numberProgress);
+				w.Real(in.sliderNormalized);
+				w.Real(paint.slider);
+				w.Real(paint.trackAccent);
+				w.Real(in.thumbOpacity);
+				w.Real(in.thumbScale);
+				w.Real(paint.trackOpacity);
+				w.Real(in.numberInside);
+				w.Real(paint.dial.progress);
+				w.Real(paint.dial.dwell);
+				w.Real(paint.dial.recognition);
+				w.Real(paint.dial.selection);
+				w.Real(in.holdExchange);
+				w.Real(in.holdGroupScale);
+				w.Real(in.holdRingLockOpacity);
+				w.Real(in.holdTextMix);
+				for (const auto control : presetControls) w.Real(pressOf(source.feedback[control]));
+				w.Real(pressOf(source.feedback[DrawAttributeControlId::ThicknessAdjust]));
+				w.Real(paint.dial.newOpacity);
+				w.Real(paint.dial.oldOpacity);
+			for (const double diameter : paint.circlePx) w.Real(diameter);
+			for (const double value : paint.numberDip) w.Real(value);
+			for (const auto& extension : *source.extension) w.Real(extension.val);
+			w.Real(in.sliderCenterDiameter);
+			w.Int(static_cast<int>(paint.dial.oldRange.min)); w.Int(static_cast<int>(paint.dial.oldRange.max));
+			w.Int(static_cast<int>(paint.dial.newRange.min)); w.Int(static_cast<int>(paint.dial.newRange.max));
+			w.Int(in.rangePhase);
+			w.Int(in.viewMode);
+			w.Bool(paint.dial.candidate);
+			w.Real(paint.dial.visualValue);
+			w.Bool(in.sliderDragging); w.Bool(in.sliderPressed); w.Bool(in.sliderHoldLocked);
+			w.Bool(in.sliderHoldHint); w.Bool(in.fineDialDragging); w.Bool(in.fineDialPhysics);
+			w.Bool(in.previewDragging); w.Bool(in.previewOverflow);
+			w.Real(in.holdProgress);
+			for (const auto control : presetControls) w.Bool(source.feedback[control].Pressed());
+			w.Bool(source.feedback[DrawAttributeControlId::ThicknessAdjust].Pressed());
+			w.Int(static_cast<int>(paint.pen)); w.Bool(paint.laser);
 			// 绘制中直接读取的其余输入：激光外壳颜色、拨盘激活交接标志与预览锚点、
 			// 大圆填满时的高对比数字（实时预设粗细，仅在数字/圆点交叉进度静止时绘制）。
-			w.Color(state.stateModeSnapshot.Pen.Laser.color);
-			w.Bool(state.drawAttributeThicknessFineDialActivationGeometryTransition);
-			w.Real(state.drawAttributeThicknessFineDialActivationAnchorFrame);
-			w.Bool(state.drawAttributeThicknessPresetNumberProgress.IsSame());
-			for (size_t i = 0; i < 3; ++i)
-				w.Real(state.stateModeSnapshot.laserActive
-					? GetBarLaserThicknessPresetDip(i, state.stateModeSnapshot)
-					: GetBarThicknessPresetMetrics(state.stateModeSnapshot.Pen.ModeSelect, i, state.stateModeSnapshot).resolvedWidthDip);
-			w.Real(state.barLightMaterial.val);
+			w.Color(paint.laserColor);
+			w.Bool(paint.dial.activationTransition);
+			w.Real(paint.dial.activationAnchor);
+			w.Bool(paint.numberStable);
+			for (const double dip : paint.presetDip) w.Real(dip);
+			w.Real(paint.lightMaterial);
+			// 预览抓起的粗细项不画（DrawItem）；桌面不设 hidden，不写入。
+			if (source.hidden)
+			{
+				const auto lifted = source.hidden();
+				w.Int(lifted ? static_cast<int>(*lifted) : -1);
+			}
 		}, "draw.thickness");
 	// 粗细预览弹窗：画在面板内容之后、可越出面板；数字围绕锚点整体缩放（与观察段 ResolveScaledDirtyBounds 同算法）。
-	(void)registry.Add(group, [&state, context, writeAt](VisualSample& out)
+	(void)registry.Add(group, [source, context, writeAt](VisualSample& out)
 		{
-			if (!state.drawAttributeThicknessPreviewPopupGeometryValid) return;
-			const auto chain = ResolveBarDrawAttributeChain(state);
+			DrawAttributeVisualInput in; source.read(in);
+			if (!in.popup.valid) return;
+			const auto chain = ResolveDrawAttributeVisualChain(source);
 			if (!chain.valid) return;
-			const auto& surface = *state.shapeMap[BarUISetShapeEnum::DrawAttributeBar_ThicknessPreviewPopupSurface];
-			const auto& circle = *state.shapeMap[BarUISetShapeEnum::DrawAttributeBar_ThicknessPreviewPopupCircle];
-			const auto& number = *state.wordMap[BarUISetWordEnum::DrawAttributeBar_ThicknessPreviewPopupNumber];
+			const auto& surface = *source.parts.shapes[BarUISetShapeEnum::DrawAttributeBar_ThicknessPreviewPopupSurface];
+			const auto& circle = *source.parts.shapes[BarUISetShapeEnum::DrawAttributeBar_ThicknessPreviewPopupCircle];
+			const auto& number = *source.parts.words[BarUISetWordEnum::DrawAttributeBar_ThicknessPreviewPopupNumber];
 			const double zoom = context.zoom();
 			const auto surfaceAt = BarInheritFrom(TopLeft, surface, chain.panel, chain.panelW, chain.panelH);
 			const auto circleAt = BarInheritFrom(TopLeft, circle, chain.panel, chain.panelW, chain.panelH);
-			const double scale = (std::max)(0.000001, static_cast<double>(state.drawAttributeThicknessPreviewPopupScale));
-			const auto& numberRect = state.drawAttributeThicknessPreviewNumberRect;
-			const auto& anchor = state.drawAttributeThicknessPreviewPopupAnchor;
+			const double scale = (std::max)(0.000001, static_cast<double>(in.popup.scale));
+			const auto& numberRect = in.popup.numberRect;
+			// 锚点即 DrawAttributeWidthPopup 的缩放枢轴。
+			const auto& anchor = in.popup.pivot;
 			RECT bounds{}; bool visible = false;
 			auto include = [&](bool drawn, const RECT& rect) { if (drawn) { visible = true; RenderingAttribute::UnionRectInPlace(bounds, rect); } };
 			include(Inkeys::UI::UI3::IsVisuallyDrawn(surface), BarShapeRectAt(surface, surfaceAt, zoom));
@@ -1951,70 +1972,73 @@ void RegisterBarDrawAttributeVisuals(BarRenderLoopState& state, BarUISetClass& o
 			auto& w = out.state;
 			w.Real(zoom); w.Real(scale); w.Real(anchor.x); w.Real(anchor.y);
 			w.Real(numberRect.left); w.Real(numberRect.top); w.Real(numberRect.right); w.Real(numberRect.bottom);
-			w.Real(state.drawAttributeThicknessPreviewPopupProgress.val); w.Real(state.drawAttributeThicknessPreviewPopupProgress.tar);
+			w.Real(in.popupProgress); w.Real(in.popupTarget);
 			writeAt(w, surfaceAt); writeAt(w, circleAt);
 			Inkeys::UI::UI3::WriteVisualState(w, surface, false); Inkeys::UI::UI3::WriteVisualState(w, circle, false);
 			Inkeys::UI::UI3::WriteVisualState(w, number, false);
 		}, "draw.preview-popup");
 	// 滑块 thumb：最后一层自绘（DrawSliderThumb），带阴影与描边，包络外扩 8 DIP。
-	(void)registry.Add(group, [&state, context, writeAt](VisualSample& out)
+	(void)registry.Add(group, [source, context, writeAt](VisualSample& out)
 		{
-			const auto chain = ResolveBarDrawAttributeChain(state);
+			const auto chain = ResolveDrawAttributeVisualChain(source);
 			if (!chain.valid) return;
-			const auto& thumb = *state.shapeMap[BarUISetShapeEnum::DrawAttributeBar_ThicknessSliderThumb];
+			const auto& thumb = *source.parts.shapes[BarUISetShapeEnum::DrawAttributeBar_ThicknessSliderThumb];
 			const double opacity = clamp(static_cast<double>(thumb.pct.val), 0.0, 1.0);
 			if (!(opacity > 0.000001) || thumb.w.val <= 0.0 || thumb.h.val <= 0.0) return;
+			DrawAttributeVisualInput in; source.read(in);
 			const double zoom = context.zoom();
 			const auto thumbAt = BarInheritFrom(TopLeft, thumb, chain.panel, chain.panelW, chain.panelH);
 			const LONG outset = static_cast<LONG>(ceil(8.0 * zoom)) + RenderingAttribute::dirtyAntialiasPadding;
 			RECT bounds{ static_cast<LONG>(floor(thumbAt.x * zoom)) - outset, static_cast<LONG>(floor(thumbAt.y * zoom)) - outset,
 				static_cast<LONG>(ceil((thumbAt.x + thumb.w.val) * zoom)) + outset, static_cast<LONG>(ceil((thumbAt.y + thumb.h.val) * zoom)) + outset };
-			Inkeys::UI::UI3::Detail::GrowForPress(bounds, state.drawAttributeThicknessSliderThumbScale.val);
+			Inkeys::UI::UI3::Detail::GrowForPress(bounds, in.thumbScale);
 			out.visible = true; out.bounds = context.map(bounds);
 			auto& w = out.state;
 			w.Real(zoom); writeAt(w, thumbAt); Inkeys::UI::UI3::WriteVisualState(w, thumb, false);
-			w.Real(state.drawAttributeThicknessSliderThumbOpacity.val); w.Real(state.drawAttributeThicknessSliderThumbScale.val);
-			w.Real(state.drawAttributeThicknessSliderAccentOpacity.val); w.Real(state.drawAttributeThicknessSliderCenterDiameter.val);
-			w.Real(chain.panelW / BarDrawAttributeExpandedWidth); w.Real(state.barLightMaterial.val);
-			w.Color(GetThemeColor(ThemeColorEnum::Surface)); w.Color(GetThemeColor(ThemeColorEnum::Accent));
+			w.Real(in.thumbOpacity); w.Real(in.thumbScale);
+			w.Real(in.paint.trackAccent); w.Real(in.sliderCenterDiameter);
+			w.Real(chain.panelW / BarDrawAttributeExpandedWidth); w.Real(in.paint.lightMaterial);
+			w.Color(source.color(ThemeColorEnum::Surface)); w.Color(source.color(ThemeColorEnum::Accent));
 		}, "draw.thumb");
 	// 标注/溢出提示弹窗（DrawThicknessPopup）：弹窗底 TopLeft 自面板；标题、正文、关闭按钮围绕锚点角标中心
 	// 按弹窗缩放比例变换，均在弹窗范围内。包络取弹窗底 + 关闭按钮按压回弹；状态含全部部件与锚点。
 	struct TooltipPopup
 	{
 		BarUISetShapeEnum popup; BarUISetWordEnum title, body; BarUISetShapeEnum closeHit; BarUISetSvgEnum closeSvg;
-		BarUISetShapeEnum anchor; UiValueClass* press; UiValueClass* progress; const char* name;
+		BarUISetShapeEnum anchor; DrawAttributeVisualHelp help; const char* name;
 	};
 	const TooltipPopup tooltips[] = {
 		{ BarUISetShapeEnum::DrawAttributeBar_ThicknessAnnotationPopup, BarUISetWordEnum::DrawAttributeBar_ThicknessAnnotationPopupText,
 			BarUISetWordEnum::DrawAttributeBar_ThicknessAnnotationPopupBody, BarUISetShapeEnum::DrawAttributeBar_ThicknessAnnotationPopupCloseHit,
 			BarUISetSvgEnum::DrawAttributeBar_ThicknessAnnotationPopupClose, BarUISetShapeEnum::DrawAttributeBar_ThicknessAnnotationInfoHit,
-			&state.drawAttributeAnnotationClosePressScale, &state.drawAttributeAnnotationPopupProgress, "draw.annotation-popup" },
+			source.help[0], "draw.annotation-popup" },
 		{ BarUISetShapeEnum::DrawAttributeBar_ThicknessOverflowPopup, BarUISetWordEnum::DrawAttributeBar_ThicknessOverflowPopupText,
 			BarUISetWordEnum::DrawAttributeBar_ThicknessOverflowPopupBody, BarUISetShapeEnum::DrawAttributeBar_ThicknessOverflowPopupCloseHit,
 			BarUISetSvgEnum::DrawAttributeBar_ThicknessOverflowPopupClose, BarUISetShapeEnum::DrawAttributeBar_ThicknessOverflowBadge,
-			&state.drawAttributeOverflowClosePressScale, &state.drawAttributeOverflowPopupProgress, "draw.overflow-popup" },
+			source.help[1], "draw.overflow-popup" },
 	};
 	for (const auto& tip : tooltips)
-		(void)registry.Add(group, [&state, context, writeAt, tip](VisualSample& out)
+		(void)registry.Add(group, [source, context, writeAt, tip](VisualSample& out)
 			{
-				const auto chain = ResolveBarDrawAttributeChain(state);
+				const auto chain = ResolveDrawAttributeVisualChain(source);
 				if (!chain.valid) return;
-				const auto& popup = *state.shapeMap[tip.popup];
+				const auto& popup = *source.parts.shapes[tip.popup];
 				if (!Inkeys::UI::UI3::IsVisuallyDrawn(popup)) return;
-				const auto& title = *state.wordMap[tip.title];
-				const auto& body = *state.wordMap[tip.body];
-				const auto& closeHit = *state.shapeMap[tip.closeHit];
-				const auto& closeSvg = *state.svgMap[tip.closeSvg];
-				const auto& anchor = *state.shapeMap[tip.anchor];
+				const auto& title = *source.parts.words[tip.title];
+				const auto& body = *source.parts.words[tip.body];
+				const auto& closeHit = *source.parts.shapes[tip.closeHit];
+				const auto& closeSvg = *source.parts.svgs[tip.closeSvg];
+				const auto& anchor = *source.parts.shapes[tip.anchor];
 				const double zoom = context.zoom();
 				const auto popupAt = BarInheritFrom(TopLeft, popup, chain.panel, chain.panelW, chain.panelH);
 				const auto anchorAt = BarInheritFrom(TopLeft, anchor, chain.panel, chain.panelW, chain.panelH);
+				const double press = tip.help.press ? static_cast<double>(tip.help.press->val) : 1.0;
+				const double progress = tip.help.progress ? static_cast<double>(tip.help.progress->val) : 0.0;
 				RECT bounds = BarShapeRectAt(popup, popupAt, zoom);
-				Inkeys::UI::UI3::Detail::GrowForPress(bounds, tip.press->val);
+				Inkeys::UI::UI3::Detail::GrowForPress(bounds, press);
 				out.visible = true; out.bounds = context.map(bounds);
 				auto& w = out.state;
-				w.Real(zoom); w.Real(tip.press->val); w.Real(tip.progress->val);
+				w.Real(zoom); w.Real(press); w.Real(progress);
 				writeAt(w, popupAt); writeAt(w, anchorAt); w.Real(anchor.w.val); w.Real(anchor.h.val);
 				Inkeys::UI::UI3::WriteVisualState(w, popup, false);
 				for (const auto* word : { &title, &body })
@@ -2028,54 +2052,141 @@ void RegisterBarDrawAttributeVisuals(BarRenderLoopState& state, BarUISetClass& o
 				Inkeys::UI::UI3::WriteVisualState(w, closeSvg, false);
 			}, tip.name);
 	// 溢出信息：反馈底板 + 信息图标 + 角标（underlay），同一按压变换。
-	(void)registry.Add(group, [&state, &owner, context](VisualSample& out)
+	(void)registry.Add(group, [source, context](VisualSample& out)
 		{
-			const auto chain = ResolveBarDrawAttributeChain(state);
+			const auto chain = ResolveDrawAttributeVisualChain(source);
 			if (!chain.valid) return;
 			BarPanelCompositeAccumulator acc{ out.state, chain, context.zoom() };
-			acc.Shape(*state.shapeMap[BarUISetShapeEnum::DrawAttributeBar_ThicknessOverflowInfoFeedback]);
-			acc.Svg(*state.svgMap[BarUISetSvgEnum::DrawAttributeBar_ThicknessOverflowInfo]);
-			acc.Shape(*state.shapeMap[BarUISetShapeEnum::DrawAttributeBar_ThicknessOverflowBadge]);
-			acc.Finish(out, context, owner.drawAttributeInfoFeedback[1].pressScale.val);
+			acc.Shape(*source.parts.shapes[BarUISetShapeEnum::DrawAttributeBar_ThicknessOverflowInfoFeedback]);
+			acc.Svg(*source.parts.svgs[BarUISetSvgEnum::DrawAttributeBar_ThicknessOverflowInfo]);
+			acc.Shape(*source.parts.shapes[BarUISetShapeEnum::DrawAttributeBar_ThicknessOverflowBadge]);
+			acc.Finish(out, context, source.infoPress[1] ? static_cast<double>(source.infoPress[1]->val) : 1.0);
 		}, "draw.overflow-info");
 	// 笔型菜单底（菜单柔光遮罩按 rw/4 归一）。
-	(void)registry.Add(group, [&state, context](VisualSample& out)
+	(void)registry.Add(group, [source, context](VisualSample& out)
 		{
-			const auto chain = ResolveBarDrawAttributeChain(state);
+			const auto chain = ResolveDrawAttributeVisualChain(source);
 			if (!chain.valid) return;
 			BarPanelCompositeAccumulator acc{ out.state, chain, context.zoom() };
-			acc.Shape(*state.shapeMap[BarUISetShapeEnum::DrawAttributeBar_PenTypeMenu]);
+			acc.Shape(*source.parts.shapes[BarUISetShapeEnum::DrawAttributeBar_PenTypeMenu]);
 			acc.Finish(out, context, 1.0);
 		}, "draw.pen-type-menu");
 	// 菜单「自由线」行：行底 + 勾 + 文字，同一按压变换。
-	(void)registry.Add(group, [&state, context](VisualSample& out)
+	(void)registry.Add(group, [source, context, pressOf](VisualSample& out)
 		{
-			const auto chain = ResolveBarDrawAttributeChain(state);
+			const auto chain = ResolveDrawAttributeVisualChain(source);
 			if (!chain.valid) return;
 			BarPanelCompositeAccumulator acc{ out.state, chain, context.zoom() };
-			acc.Shape(*state.shapeMap[BarUISetShapeEnum::DrawAttributeBar_PenTypeMenuFreeLine]);
-			acc.Svg(*state.svgMap[BarUISetSvgEnum::DrawAttributeBar_PenTypeMenuCheck]);
-			acc.Word(*state.wordMap[BarUISetWordEnum::DrawAttributeBar_PenTypeMenuFreeLine]);
-			acc.Finish(out, context, state.drawAttributePenTypeFreeLinePressScale.val);
+			acc.Shape(*source.parts.shapes[BarUISetShapeEnum::DrawAttributeBar_PenTypeMenuFreeLine]);
+			acc.Svg(*source.parts.svgs[BarUISetSvgEnum::DrawAttributeBar_PenTypeMenuCheck]);
+			acc.Word(*source.parts.words[BarUISetWordEnum::DrawAttributeBar_PenTypeMenuFreeLine]);
+			acc.Finish(out, context, pressOf(source.feedback[DrawAttributeControlId::PenTypeFreeLine]));
 		}, "draw.pen-type-free-line");
 	// 菜单「标注线」文字与信息按钮（反馈 + 图标，同一按压变换）。
-	(void)registry.Add(group, [&state, context](VisualSample& out)
+	(void)registry.Add(group, [source, context](VisualSample& out)
 		{
-			const auto chain = ResolveBarDrawAttributeChain(state);
+			const auto chain = ResolveDrawAttributeVisualChain(source);
 			if (!chain.valid) return;
 			BarPanelCompositeAccumulator acc{ out.state, chain, context.zoom() };
-			acc.Word(*state.wordMap[BarUISetWordEnum::DrawAttributeBar_ThicknessAnnotationLabel]);
+			acc.Word(*source.parts.words[BarUISetWordEnum::DrawAttributeBar_ThicknessAnnotationLabel]);
 			acc.Finish(out, context, 1.0);
 		}, "draw.annotation-label");
-	(void)registry.Add(group, [&state, &owner, context](VisualSample& out)
+	(void)registry.Add(group, [source, context](VisualSample& out)
 		{
-			const auto chain = ResolveBarDrawAttributeChain(state);
+			const auto chain = ResolveDrawAttributeVisualChain(source);
 			if (!chain.valid) return;
 			BarPanelCompositeAccumulator acc{ out.state, chain, context.zoom() };
-			acc.Shape(*state.shapeMap[BarUISetShapeEnum::DrawAttributeBar_ThicknessAnnotationInfoFeedback]);
-			acc.Svg(*state.svgMap[BarUISetSvgEnum::DrawAttributeBar_ThicknessAnnotationInfo]);
-			acc.Finish(out, context, owner.drawAttributeInfoFeedback[0].pressScale.val);
+			acc.Shape(*source.parts.shapes[BarUISetShapeEnum::DrawAttributeBar_ThicknessAnnotationInfoFeedback]);
+			acc.Svg(*source.parts.svgs[BarUISetSvgEnum::DrawAttributeBar_ThicknessAnnotationInfo]);
+			acc.Finish(out, context, source.infoPress[0] ? static_cast<double>(source.infoPress[0]->val) : 1.0);
 		}, "draw.annotation-info");
+}
+
+// 桌面绘制属性的采样来源：部件、反馈与扩展进度与绘制调用相同（DrawParts/DrawFeedback），
+// 面板左上按继承链纯计算；read 逐项读取原登记采样的本帧状态（只填采样用到的字段）。
+Inkeys::UI::Bar::DrawAttributeVisualSource MakeBarDrawAttributeVisualSource(BarRenderLoopState& state, BarUISetClass& owner)
+{
+	Inkeys::UI::Bar::DrawAttributeVisualSource source{ DrawParts(state),
+		DrawFeedback(state, owner.drawAttributeSwatchFeedback, owner.drawAttributeColorPickerEntryHoverStage) };
+	source.extension = &state.drawAttributePenTypeExtensionProgress;
+	source.color = DrawStyle(state).color;
+	source.origin = [&state]() -> std::optional<UiInheritClass>
+		{
+			const auto chain = ResolveBarDrawAttributeChain(state);
+			if (!chain.valid) return std::nullopt;
+			return chain.panel;
+		};
+	source.read = [&state](Inkeys::UI::Bar::DrawAttributeVisualInput& in)
+		{
+			const auto& mode = state.stateModeSnapshot;
+			auto& paint = in.paint;
+			paint.pen = mode.Pen.ModeSelect;
+			paint.laser = mode.laserActive;
+			paint.laserColor = mode.Pen.Laser.color;
+			paint.lightMaterial = state.barLightMaterial.val;
+			paint.morph = state.drawAttributePenPreviewMorph.val;
+			paint.shell = state.drawAttributeLaserShellProgress.val;
+			paint.core = state.drawAttributeLaserCoreThickness.val;
+			paint.outer = state.drawAttributeLaserOuterThickness.val;
+			paint.whiteMix = state.drawAttributeLaserCoreWhiteMix.val;
+			paint.slider = state.drawAttributeThicknessSliderProgress.val;
+			paint.trackOpacity = state.drawAttributeThicknessSliderTrackOpacity.val;
+			paint.trackAccent = state.drawAttributeThicknessSliderAccentOpacity.val;
+			paint.thicknessDip = state.drawAttributePenThickness.val;
+			paint.numberProgress = state.drawAttributeThicknessPresetNumberProgress.val;
+			paint.numberStable = state.drawAttributeThicknessPresetNumberProgress.IsSame();
+			paint.numberDip = state.drawAttributeThicknessPresetNumberValues;
+			for (std::size_t i = 0; i < paint.circlePx.size(); ++i)
+			{
+				paint.circlePx[i] = state.drawAttributeThicknessPresetCircleDiameter[i].val;
+				paint.presetDip[i] = DrawPresetDip(mode, i);
+			}
+			auto& dial = paint.dial;
+			dial.progress = state.drawAttributeThicknessFineDialProgress.val;
+			dial.dwell = state.drawAttributeThicknessFineDialDwellProgress.val;
+			dial.recognition = state.drawAttributeThicknessFineDialRecognitionVisibility.val;
+			dial.selection = state.drawAttributeThicknessFineDialSelectionProgress.val;
+			dial.oldRange = state.thicknessFineDialOldRenderRange;
+			dial.newRange = state.thicknessFineDialNewRenderRange;
+			dial.oldOpacity = state.thicknessFineDialOldRangeOpacity.val;
+			dial.newOpacity = state.thicknessFineDialNewRangeOpacity.val;
+			dial.candidate = state.drawAttributeThicknessFineDialCandidateFrame;
+			dial.visualValue = state.drawAttributeThicknessFineDialValueFrame;
+			dial.activationAnchor = state.drawAttributeThicknessFineDialActivationAnchorFrame;
+			dial.activationTransition = state.drawAttributeThicknessFineDialActivationGeometryTransition;
+			const auto& bar = state.barState.drawAttributeBar;
+			in.sliderNormalized = state.drawAttributeThicknessSliderNormalized.val;
+			in.numberInside = state.drawAttributeThicknessPreviewNumberInsideProgress.val;
+			in.sliderCenterDiameter = state.drawAttributeThicknessSliderCenterDiameter.val;
+			in.thumbOpacity = state.drawAttributeThicknessSliderThumbOpacity.val;
+			in.thumbScale = state.drawAttributeThicknessSliderThumbScale.val;
+			in.holdExchange = state.drawAttributeThicknessHoldExchangeProgress.val;
+			in.holdGroupScale = state.drawAttributeThicknessHoldGroupScale.val;
+			in.holdRingLockOpacity = state.drawAttributeThicknessHoldRingLockOpacity.val;
+			in.holdTextMix = state.drawAttributeThicknessHoldTextMix.val;
+			in.holdProgress = static_cast<double>(state.drawAttributeThicknessHoldProgressFrame);
+			in.rangePhase = static_cast<int>(state.thicknessFineDialRangeTransitionPhase);
+			in.viewMode = static_cast<int>(static_cast<ThicknessViewMode>(bar.thicknessViewMode));
+			in.sliderDragging = bar.thicknessSliderDragging; in.sliderPressed = bar.thicknessSliderPressed;
+			in.sliderHoldLocked = bar.thicknessSliderHoldLocked; in.sliderHoldHint = bar.thicknessSliderHoldHintActive;
+			in.fineDialDragging = bar.thicknessFineDialDragging; in.fineDialPhysics = bar.thicknessFineDialPhysicsActive;
+			in.previewDragging = bar.thicknessPreviewDragging; in.previewOverflow = bar.thicknessPreviewOverflow;
+			// 粗细预览弹窗：与绘制调用 DrawAttributeWidthPopup 的几何输入相同。
+			in.popup = { state.drawAttributeThicknessPreviewNumberRect, state.drawAttributeThicknessPreviewPopupAnchor, {},
+				state.drawAttributeThicknessPreviewPopupScale, state.drawAttributeThicknessPreviewPopupGeometryValid };
+			in.popupProgress = state.drawAttributeThicknessPreviewPopupProgress.val;
+			in.popupTarget = state.drawAttributeThicknessPreviewPopupProgress.tar;
+		};
+	source.help = { { { &state.drawAttributeAnnotationClosePressScale, &state.drawAttributeAnnotationPopupProgress },
+		{ &state.drawAttributeOverflowClosePressScale, &state.drawAttributeOverflowPopupProgress } } };
+	source.infoPress = { &owner.drawAttributeInfoFeedback[0].pressScale, &owner.drawAttributeInfoFeedback[1].pressScale };
+	return source;
+}
+
+void RegisterBarDrawAttributeVisuals(BarRenderLoopState& state, BarUISetClass& owner, const BarPanelVisualContext& context)
+{
+	auto& registry = state.visualPanels;
+	Inkeys::UI::Bar::RegisterDrawAttributeVisuals(registry, MakeBarDrawAttributeVisualSource(state, owner), context);
 	// 取色器（UI3 组件自供采样器）；不挂绘制属性组，收起动画期间独立判定可见性。
 	{
 		Inkeys::UI::UI3::VisualSamplerContext pickerContext;
@@ -2087,18 +2198,66 @@ void RegisterBarDrawAttributeVisuals(BarRenderLoopState& state, BarUISetClass& o
 }
 
 // 面板推进之后调用：同步面板成员的绘制继承（与 Draw 同算法、幂等），准备面板登记表并完成分类。
-// ---- UI3 自动脏区：主栏、主按钮、Logo 与 More 登记（V6） ----
+// ---- UI3 自动脏区：主栏内容登记共享入口（桌面主栏与组件页预览共用，V6） ----
 // 主栏底与主按钮的继承在 AdvanceAnimationsAndDeriveLayout 中已按本帧值写入（UpInh/Inherit，绘制时以相同输入重写同值）；
-// More 面板几何在布局阶段直接写入继承位置；Logo 与背景提示在绘制时才继承，这里按同一公式纯计算，不写对象。
-void RegisterBarMainVisuals(BarRenderLoopState& state, const BarPanelVisualContext& context)
+// More 面板几何在布局阶段直接写入继承位置。
+void Inkeys::UI::Bar::RegisterMainContentVisuals(Inkeys::UI::UI3::VisualDirtyRegistry& registry, const MainContentVisualSource& source,
+	MainContentVisualState& visuals, const std::function<void(Inkeys::UI::UI3::VisualGroupId main)>& mainExtras)
 {
 	using Inkeys::UI::UI3::VisualSample;
-	auto& registry = state.visualPanels;
-	// 主栏组：Body/Grip 映射的全部参数（底栏果冻形变改变像素而包络不一定变化）、PPT 闲置淡化、常驻内容透明度。
-	state.visualMainGroup = registry.AddGroup([&state](Inkeys::UI::UI3::VisualGroupSample& out)
+	// 主栏组：宿主写入映射的全部参数（桌面底栏果冻形变改变像素而包络不一定变化）与常驻内容读数。
+	visuals.mainGroup = registry.AddGroup([source](Inkeys::UI::UI3::VisualGroupSample& out)
 		{
 			out.visible = true;
-			auto& w = out.state;
+			if (source.mainState) source.mainState(out.state);
+		});
+	// More 组：Rigid 映射；与绘制一致，面板不可见时整组（底、分割线、按钮、关闭键）都不画。
+	visuals.moreGroup = registry.AddGroup([source](Inkeys::UI::UI3::VisualGroupSample& out)
+		{
+			const UiShapeClass* panel = source.morePanel ? source.morePanel() : nullptr;
+			out.visible = panel && panel->pct.val > 0.000001;
+			if (out.visible && source.moreState) source.moreState(out.state);
+		});
+	auto shapeEntry = [&](Inkeys::UI::UI3::VisualGroupId group, const std::function<UiShapeClass*()>& shape, bool rigid, const char* name)
+		{
+			(void)registry.Add(group, [source, shape, rigid](VisualSample& out)
+				{
+					const UiShapeClass* found = shape ? shape() : nullptr;
+					if (!found || !Inkeys::UI::UI3::IsVisuallyDrawn(*found)) return;
+					const double zoom = source.zoom();
+					out.visible = true;
+					out.bounds = (rigid ? source.mapRigid : source.mapBody)(RenderingAttribute::GetWeigetRect(*found, zoom));
+					out.state.Real(zoom);
+					Inkeys::UI::UI3::WriteVisualState(out.state, *found);
+				}, name);
+		};
+	shapeEntry(visuals.mainGroup, source.body, false, "main.bar");
+	if (mainExtras) mainExtras(visuals.mainGroup);
+	shapeEntry(visuals.moreGroup, source.morePanel, true, "more.panel");
+	shapeEntry(visuals.moreGroup, source.moreDivider, true, "more.divider");
+	// More 关闭键：固定按钮（底板 + 图标 + 按压缩放），继承位置由布局写入。
+	(void)registry.Add(visuals.moreGroup, [source](VisualSample& out)
+		{
+			UiShapeClass* close = source.moreClose ? source.moreClose() : nullptr;
+			UiSVGClass* svg = source.moreCloseSvg ? source.moreCloseSvg() : nullptr;
+			if (!close || !svg) return;
+			Inkeys::UI::UI3::VisualSamplerContext fixed;
+			fixed.zoom = source.zoom;
+			fixed.map = source.mapRigid;
+			Inkeys::UI::UI3::MakeFixedButtonVisualSampler({ *close, svg, nullptr, source.closePressScale },
+				std::move(fixed))(out);
+		}, "more.close");
+}
+
+// 桌面主栏内容的采样来源：部件取自形状表，映射按底栏 Body/Rigid，主栏组状态含底栏映射、PPT 闲置淡化与常驻内容透明度。
+Inkeys::UI::Bar::MainContentVisualSource MakeBarMainContentVisualSource(BarRenderLoopState& state, const BarPanelVisualContext& context)
+{
+	Inkeys::UI::Bar::MainContentVisualSource source;
+	source.zoom = [&state] { return state.visualFrameZoom; };
+	source.mapBody = [&state](const RECT& bounds) { return MapBarVisualBounds(state, BarVisualMapping::Body, bounds); };
+	source.mapRigid = [&state](const RECT& bounds) { return MapBarVisualBounds(state, BarVisualMapping::Rigid, bounds); };
+	source.mainState = [&state](Inkeys::UI::UI3::VisualStateWriter& w)
+		{
 			w.Real(state.visualFrameZoom);
 			const auto& v = state.bottomDockMapping;
 			for (const double value : { v.baseTopDip, v.baseBottomDip, v.visualTopDip, v.visualBottomDip,
@@ -2108,28 +2267,38 @@ void RegisterBarMainVisuals(BarRenderLoopState& state, const BarPanelVisualConte
 				h.scaleX, h.rigidGripTranslationXDip, h.rigidOverlayTranslationXDip }) w.Real(value);
 			w.Real(state.pptIdleFade.val);
 			w.Real(state.spec.ResidentContentOpacity());
-		});
-	// More 组：Rigid 映射；与绘制一致，面板不可见时整组（底、分割线、按钮、关闭键）都不画。
-	state.visualMoreGroup = registry.AddGroup([&state, context](Inkeys::UI::UI3::VisualGroupSample& out)
+		};
+	source.moreState = context.mappingState;
+	auto shape = [&state](BarUISetShapeEnum key)
 		{
-			const auto panel = state.shapeMap.find(BarUISetShapeEnum::MorePanel);
-			out.visible = panel != state.shapeMap.end() && panel->second && panel->second->pct.val > 0.000001;
-			if (out.visible && context.mappingState) context.mappingState(out.state);
-		});
-	auto shapeEntry = [&](Inkeys::UI::UI3::VisualGroupId group, BarUISetShapeEnum key, BarVisualMapping mapping, const char* name)
-		{
-			(void)registry.Add(group, [&state, key, mapping](VisualSample& out)
+			return [&state, key]() -> UiShapeClass*
 				{
 					const auto found = state.shapeMap.find(key);
-					if (found == state.shapeMap.end() || !found->second || !Inkeys::UI::UI3::IsVisuallyDrawn(*found->second)) return;
-					out.visible = true;
-					out.bounds = MapBarVisualBounds(state, mapping, RenderingAttribute::GetWeigetRect(*found->second, state.visualFrameZoom));
-					out.state.Real(state.visualFrameZoom);
-					Inkeys::UI::UI3::WriteVisualState(out.state, *found->second);
-				}, name);
+					return found == state.shapeMap.end() ? nullptr : found->second.get();
+				};
 		};
-	shapeEntry(state.visualMainGroup, BarUISetShapeEnum::MainBar, BarVisualMapping::Body, "main.bar");
-	(void)registry.Add(state.visualMainGroup, [&state](VisualSample& out)
+	source.body = shape(BarUISetShapeEnum::MainBar);
+	source.morePanel = shape(BarUISetShapeEnum::MorePanel);
+	source.moreDivider = shape(BarUISetShapeEnum::MorePanelDivider);
+	source.moreClose = shape(BarUISetShapeEnum::MorePanelCloseHit);
+	source.moreCloseSvg = [&state]() -> UiSVGClass*
+		{
+			const auto found = state.svgMap.find(BarUISetSvgEnum::MorePanelClose);
+			return found == state.svgMap.end() ? nullptr : found->second.get();
+		};
+	source.closePressScale = &state.moreClosePressScale;
+	return source;
+}
+
+// 桌面：共享主栏内容登记 + 桌面独有的主按钮、Logo 与背景提示（Logo 与背景提示在绘制时才继承，这里按同一公式纯计算，不写对象）。
+void RegisterBarMainVisuals(BarRenderLoopState& state, const Inkeys::UI::Bar::MainContentVisualSource& source)
+{
+	using Inkeys::UI::UI3::VisualSample;
+	Inkeys::UI::Bar::RegisterMainContentVisuals(state.visualPanels, source, state.visualMainContent,
+		[&state](Inkeys::UI::UI3::VisualGroupId mainGroup)
+	{
+	auto& registry = state.visualPanels;
+	(void)registry.Add(mainGroup, [&state](VisualSample& out)
 		{
 			const auto found = state.superellipseMap.find(BarUISetSuperellipseEnum::MainButton);
 			if (found == state.superellipseMap.end() || !found->second || !Inkeys::UI::UI3::IsVisuallyDrawn(*found->second)) return;
@@ -2139,7 +2308,7 @@ void RegisterBarMainVisuals(BarRenderLoopState& state, const BarPanelVisualConte
 			Inkeys::UI::UI3::WriteVisualState(out.state, *found->second);
 		}, "main.button");
 	// Logo：绘制时 Inherit(Center, 主按钮)。
-	(void)registry.Add(state.visualMainGroup, [&state](VisualSample& out)
+	(void)registry.Add(mainGroup, [&state](VisualSample& out)
 		{
 			const auto found = state.superellipseMap.find(BarUISetSuperellipseEnum::MainButton);
 			if (found == state.superellipseMap.end() || !found->second || !state.mainButtonLogo) return;
@@ -2153,7 +2322,7 @@ void RegisterBarMainVisuals(BarRenderLoopState& state, const BarPanelVisualConte
 			Inkeys::UI::UI3::WriteVisualState(out.state, logo, false);
 		}, "main.logo");
 	// 背景提示文字：绘制时 Inherit()（按目标宽高居中），不经底栏变换。
-	(void)registry.Add(state.visualMainGroup, [&state](VisualSample& out)
+	(void)registry.Add(mainGroup, [&state](VisualSample& out)
 		{
 			const auto found = state.wordMap.find(BarUISetWordEnum::BackgroundWarning);
 			if (found == state.wordMap.end() || !found->second || !Inkeys::UI::UI3::IsVisuallyDrawn(*found->second)) return;
@@ -2164,20 +2333,7 @@ void RegisterBarMainVisuals(BarRenderLoopState& state, const BarPanelVisualConte
 			out.state.Real(state.visualFrameZoom); out.state.Real(at.x); out.state.Real(at.y);
 			Inkeys::UI::UI3::WriteVisualState(out.state, word, false);
 		}, "main.background-warning");
-	shapeEntry(state.visualMoreGroup, BarUISetShapeEnum::MorePanel, BarVisualMapping::Rigid, "more.panel");
-	shapeEntry(state.visualMoreGroup, BarUISetShapeEnum::MorePanelDivider, BarVisualMapping::Rigid, "more.divider");
-	// More 关闭键：固定按钮（底板 + 图标 + 按压缩放），继承位置由布局写入。
-	(void)registry.Add(state.visualMoreGroup, [&state, context](VisualSample& out)
-		{
-			const auto close = state.shapeMap.find(BarUISetShapeEnum::MorePanelCloseHit);
-			const auto svg = state.svgMap.find(BarUISetSvgEnum::MorePanelClose);
-			if (close == state.shapeMap.end() || !close->second || svg == state.svgMap.end() || !svg->second) return;
-			Inkeys::UI::UI3::VisualSamplerContext fixed;
-			fixed.zoom = context.zoom;
-			fixed.map = context.map;
-			Inkeys::UI::UI3::MakeFixedButtonVisualSampler({ *close->second, svg->second.get(), nullptr, &state.moreClosePressScale },
-				std::move(fixed))(out);
-		}, "more.close");
+	});
 }
 
 // 绘制属性反馈底板的几何在呈现阶段才从色块/信息图标复制（SyncFeedbackGeometry），
@@ -2214,35 +2370,33 @@ void SyncBarDrawAttributeFeedbackGeometry(BarRenderLoopState& state, std::size_t
 		copy(BarUISetShapeEnum::DrawAttributeBar_ThicknessOverflowInfoFeedback, badge, badge->rw->val, badge->rh->val, badge->ft->val);
 }
 
-// 主栏 / More 按钮：同步本帧继承位置（与绘制同算法），更新存活集合并懒登记。
-void PrepareBarMainButtonVisuals(BarRenderLoopState& state,
-	const std::vector<std::shared_ptr<BarButtonClass>>& mainButtons, const BarMoreButtonSnapshotClass& moreButtons)
+// 主栏 / More 按钮（共享入口）：同步本帧继承位置（与绘制同算法），更新存活集合并懒登记。
+void Inkeys::UI::Bar::PrepareMainContentButtonVisuals(Inkeys::UI::UI3::VisualDirtyRegistry& registry, const MainContentVisualSource& source,
+	MainContentVisualState& visuals, const std::vector<std::shared_ptr<BarButtonClass>>& mainButtons,
+	const BarMoreButtonSnapshotClass& moreButtons)
 {
-	state.visualMainLive.clear();
-	state.visualMoreLive.clear();
-	const auto mainBar = state.shapeMap.find(BarUISetShapeEnum::MainBar);
-	if (mainBar == state.shapeMap.end() || !mainBar->second) return;
+	visuals.mainLive.clear();
+	visuals.moreLive.clear();
+	UiShapeClass* mainBar = source.body ? source.body() : nullptr;
+	if (!mainBar) return;
 	auto live = [&](const std::shared_ptr<BarButtonClass>& button, bool moreItem)
 		{
 			if (!button) return;
 			(void)Inkeys::UI::UI3::PrepareButtonVisualInheritance(*button,
-				button->button.Inherit(UiInheritEnum::CenterFromTopLeft, *mainBar->second));
+				button->button.Inherit(UiInheritEnum::CenterFromTopLeft, *mainBar));
 			const void* key = button.get();
-			(moreItem ? state.visualMoreLive : state.visualMainLive).insert(key);
-			auto& ids = moreItem ? state.visualMoreButtons : state.visualMainButtons;
+			(moreItem ? visuals.moreLive : visuals.mainLive).insert(key);
+			auto& ids = moreItem ? visuals.moreButtons : visuals.mainButtons;
 			if (ids.contains(key)) return;
 			Inkeys::UI::UI3::VisualSamplerContext context;
-			context.zoom = [&state] { return state.visualFrameZoom; };
-			context.map = [&state, moreItem](const RECT& bounds)
-				{
-					return MapBarVisualBounds(state, moreItem ? BarVisualMapping::Rigid : BarVisualMapping::Body, bounds);
-				};
+			context.zoom = source.zoom;
+			context.map = moreItem ? source.mapRigid : source.mapBody;
 			auto inner = Inkeys::UI::UI3::MakeButtonVisualSampler(*button, std::move(context));
 			const std::string name = std::string(moreItem ? "more.item#" : "main.item#") + std::to_string(ids.size());
-			ids.emplace(key, state.visualPanels.Add(moreItem ? state.visualMoreGroup : state.visualMainGroup,
-				[&state, key, button, moreItem, inner = std::move(inner)](Inkeys::UI::UI3::VisualSample& sample)
+			ids.emplace(key, registry.Add(moreItem ? visuals.moreGroup : visuals.mainGroup,
+				[&visuals, key, button, moreItem, inner = std::move(inner)](Inkeys::UI::UI3::VisualSample& sample)
 				{
-					if (!(moreItem ? state.visualMoreLive : state.visualMainLive).contains(key)) return;
+					if (!(moreItem ? visuals.moreLive : visuals.mainLive).contains(key)) return;
 					// More 按钮在图标透明度为 0 时整体不画（DrawMoreButton）。
 					if (moreItem && button->icon.pct.val <= 0.000001) return;
 					inner(sample);
@@ -2258,12 +2412,12 @@ void PrepareBarMainButtonVisuals(BarRenderLoopState& state,
 		std::erase_if(registered, [&](const auto& entry)
 		{
 			if (active.contains(entry.first)) return false;
-			state.visualPanels.Remove(entry.second);
+			registry.Remove(entry.second);
 			return true;
 		});
 	};
-	retire(state.visualMainButtons, state.visualMainLive);
-	retire(state.visualMoreButtons, state.visualMoreLive);
+	retire(visuals.mainButtons, visuals.mainLive);
+	retire(visuals.moreButtons, visuals.moreLive);
 }
 
 void PrepareBarPanelVisuals(BarRenderLoopState& state, BarUISetClass& owner, double frameZoom,
@@ -2288,12 +2442,13 @@ void PrepareBarPanelVisuals(BarRenderLoopState& state, BarUISetClass& owner, dou
 		RegisterBarDrawAttributeVisuals(state, owner, context);
 		state.visualPanelsRegistered[3] = true;
 	}
+	const auto mainContent = MakeBarMainContentVisualSource(state, context);
 	if (!state.visualPanelsRegistered[4])
 	{
-		RegisterBarMainVisuals(state, context);
+		RegisterBarMainVisuals(state, mainContent);
 		state.visualPanelsRegistered[4] = true;
 	}
-	PrepareBarMainButtonVisuals(state, mainButtons, moreButtons);
+	Inkeys::UI::Bar::PrepareMainContentButtonVisuals(state.visualPanels, mainContent, state.visualMainContent, mainButtons, moreButtons);
 	SyncBarDrawAttributeFeedbackGeometry(state, owner.drawAttributeSwatchFeedback.size());
 	state.drawAttributeThicknessHoldProgressFrame = (std::clamp)(
 		static_cast<float>(state.barState.drawAttributeBar.thicknessSliderHoldProgress), 0.0f, 1.0f);
@@ -2939,9 +3094,9 @@ BarRenderLoopStageResult BarRenderLoopCoordinator::WakeAndSnapshot(
 	const auto& stateMode = state.stateModeSnapshot;
 	frame.stateMode = stateMode.StateModeSelect;
 	frame.penMode = stateMode.Pen.ModeSelect;
-	// Shape 使用当前图形颜色驱动既有主光源，独立颜色槽不借用已记忆的画笔色。
-	frame.brush1Color = stateMode.StateModeSelect == StateModeSelectEnum::IdtShape
-		? GetPenColor(stateMode) : stateMode.Pen.Brush1.color;
+	// Shape 使用当前图形颜色驱动既有主光源（取色规则在光照共享入口内），独立颜色槽不借用已记忆的画笔色。
+	frame.brush1Color = stateMode.Pen.Brush1.color;
+	frame.shapeColor = GetPenColor(stateMode);
 	frame.highlighterColor = stateMode.Pen.Highlighter1.color;
 	frame.laserColor = stateMode.Pen.Laser.color;
 	frame.laserActive = stateMode.laserActive;
@@ -3451,7 +3606,9 @@ void BarRenderLoopCoordinator::SubmitTargetsAndLayout(
 		const COLORREF penColor = slot == Inkeys::Business::PenColorStateSlot::Laser
 			? frameDrawingState.laserColor
 			: (slot == Inkeys::Business::PenColorStateSlot::Highlighter
-				? frameDrawingState.highlighterColor : frameDrawingState.brush1Color);
+				? frameDrawingState.highlighterColor
+				// 图形取独立的图形颜色（frame.brush1Color 只存画笔 Brush1）。
+				: geometry ? frameDrawingState.shapeColor : frameDrawingState.brush1Color);
 		const bool geometryTakingOver = geometry && state.mainLogoCarriesNonBrushColor;
 		// 保留普通换色的 current 接续；图形接管时清掉非 Brush 历史，避免串色。
 		if (!state.mainLogoColorInitialized || geometryTakingOver)
@@ -6362,12 +6519,7 @@ bool BarRenderLoopCoordinator::AdvanceAnimationsAndDeriveLayout(
 			const double hintScale = Inkeys::UI::Bar::ResolveBarHoverHintScale(state.activeDisplayDpi);
 			state.hoverHintRect = Inkeys::UI::Bar::PositionMainBarHoverHint(state.spec, state.hoverHint.text,
 				hintScale, source.screen, origin, state.activeWorkArea, state.barWindow.w, state.barWindow.h);
-			const LONG outset = static_cast<LONG>(ceil(ThemeMaterial::SurfaceShadowOutsetDip * hintScale))
-				+ RenderingAttribute::dirtyAntialiasPadding;
-			hintBounds = RECT{ static_cast<LONG>(floor(state.hoverHintRect.left)) - outset,
-				static_cast<LONG>(floor(state.hoverHintRect.top)) - outset,
-				static_cast<LONG>(ceil(state.hoverHintRect.right)) + outset,
-				static_cast<LONG>(ceil(state.hoverHintRect.bottom)) + outset };
+			hintBounds = Inkeys::UI::Bar::ResolveMainBarHoverHintBounds(state.hoverHintRect, hintScale);
 		}
 		if (hint.changed || !EqualRect(&hintBounds, &state.hoverHintBounds))
 		{
@@ -6464,21 +6616,16 @@ void BarRenderLoopCoordinator::PrepareLightingAndDemand(
 			frame.bottomDockDragSession, state.observedDisplaySerial, frame.zoom));
 	bool needBorderLightingRendering = false;
 	{
-		// Laser 记忆在离开 Pen 后仍保留，图形光效不能把它误当作活动笔色。
-		const bool drawingLaser = Inkeys::Business::IsLaserToolActive(
-			frameDrawingState.stateMode == StateModeSelectEnum::IdtPen,
-			frameDrawingState.laserActive);
 		// 光源与本帧几何消费同一稳定 tuple，不拼接 live 或旧成功呈现的位移。
 		const POINT layoutScreenOrigin{
 			state.monitorOrigin.x + state.bottomDockFrameTransitionTranslation.x,
 			state.monitorOrigin.y + state.bottomDockFrameTransitionTranslation.y };
+		// 激光映射（Laser 记忆离开 Pen 后不算活动笔色）与 Shape 取色都在共享入口内。
 		needBorderLightingRendering = owner_.PrepareFrameLighting(
 			animationDtSeconds, layoutScreenOrigin, ResolveMainBarFrameLightingInput(&owner_,
-			static_cast<int>(frameDrawingState.stateMode),
-			static_cast<int>(drawingLaser
-				? PenModeSelectEnum::IdtPenSoftPen : frameDrawingState.penMode),
-			drawingLaser ? frameDrawingState.laserColor : frameDrawingState.brush1Color,
-			frameDrawingState.highlighterColor));
+			MainBarLightingTool{frameDrawingState.stateMode, frameDrawingState.penMode, frameDrawingState.laserActive,
+				frameDrawingState.brush1Color, frameDrawingState.highlighterColor, frameDrawingState.laserColor,
+				frameDrawingState.shapeColor}));
 	}
 	// 主栏独占两路光源状态机；跨 HWND Surface 只消费最终屏幕坐标快照。
 	{
@@ -7575,7 +7722,8 @@ Inkeys::UI::RenderPipeline::FrameResult BarRenderLoopCoordinator::RenderExternal
 	frame.stateMode = inputs->tool.StateModeSelect;
 	frame.penMode = inputs->tool.Pen.ModeSelect;
 	frame.laserActive = inputs->tool.laserActive;
-	frame.brush1Color = frame.stateMode == StateModeSelectEnum::IdtShape ? GetPenColor(inputs->tool) : inputs->tool.Pen.Brush1.color;
+	frame.brush1Color = inputs->tool.Pen.Brush1.color;
+	frame.shapeColor = GetPenColor(inputs->tool);
 	frame.highlighterColor = inputs->tool.Pen.Highlighter1.color;
 	frame.laserColor = inputs->tool.Pen.Laser.color;
 	frame.bottomDockMode = BarBottomDockMode::Floating;
@@ -7629,10 +7777,9 @@ Inkeys::UI::RenderPipeline::FrameResult BarRenderLoopCoordinator::RenderExternal
 	bool carouselDue = false;
 	const auto carousel = owner_.geometryAttribute.ConsumeCarouselWake(frame.frameTime, carouselDue);
 	externalHintDeadline_ = UiEarliest(externalHintDeadline_, carousel);
-	const bool laser = frame.stateMode == StateModeSelectEnum::IdtPen && frame.laserActive;
-	auto lighting = ResolveMainBarFrameLightingInput(&owner_, static_cast<int>(frame.stateMode),
-		static_cast<int>(laser ? PenModeSelectEnum::IdtPenSoftPen : frame.penMode),
-		laser ? frame.laserColor : frame.brush1Color, frame.highlighterColor);
+	// 与桌面同一共享入口（激光映射与 Shape 取色在入口内）。
+	auto lighting = ResolveMainBarFrameLightingInput(&owner_, MainBarLightingTool{frame.stateMode, frame.penMode,
+		frame.laserActive, frame.brush1Color, frame.highlighterColor, frame.laserColor, frame.shapeColor});
 	{
 		// 白板同窗直接提供整窗鼠标样本；渲染图使用平移前的布局像素。
 		lighting.cursorSerial = hosted->cursorSerial;

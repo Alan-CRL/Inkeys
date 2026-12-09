@@ -448,6 +448,18 @@ namespace Inkeys::UI::Bar
 			scale.SetTar(pressed ? ButtonPressScale : 1.0, UiDefaultOperationDur, std::nullopt, false,
 				pressed ? ButtonPressCurve() : ButtonReleaseCurve());
 		}
+		// 预览按钮的对账操作集：与 UI3::ButtonHoverOps 相同，另按按下位重设按压倍率（原 Press/ReleasePress 的直接写法）。
+		struct PreviewButtonHoverOps
+		{
+			BarButtonClass& button;
+			bool Enter() const noexcept { return UI3::StartButtonHoverVisual(button); }
+			bool Leave(UI3::HoverLeave mode) const noexcept { return UI3::ApplyHoverLeave(button, mode); }
+			void Press(bool pressed) const
+			{
+				UI3::SetButtonPressedVisual(button, pressed);
+				RetargetPressScale(button.pressScale, pressed);
+			}
+		};
 		D2D1_RECT_F Pixels(const UiShapeClass& shape, double scale)
 		{
 			return D2D1::RectF(static_cast<float>(shape.inhX * scale), static_cast<float>(shape.inhY * scale),
@@ -621,6 +633,7 @@ namespace Inkeys::UI::Bar
 			D2D1_RECT_F lastBody{}, lastAnchor{};
 			std::optional<PanelLayoutValues> order;
 			std::optional<Shape> lifted, pressed, hovered;
+			UI3::HoverTargetReconciler<int> hoverVisual{-1}; // 已施加悬停的面板项（Shape 序号，-1 为无）
 			// 抓起项的列表身份；放下或回位后由 joining 在新槽直接出现并播放加入动画。
 			std::optional<PanelItemRef> liftedRef;
 			std::optional<Shape> joining;
@@ -639,6 +652,34 @@ namespace Inkeys::UI::Bar
 				for (std::size_t i = 0; i < swatches.size(); ++i) view.swatches[i] = swatches[i].View();
 				for (std::size_t i = 0; i < buttons.size(); ++i) view.controls[i] = buttons[i].View();
 				return view;
+			}
+			// UI3 自动脏区：与实栏同一登记入口的采样来源（部件、反馈与绘制输入均取本面板，与 hooks.draw/drawOverlay 同源）。
+			// 预览没有保持提示、拖动标志与拨盘相位，这些输入保留默认值；没有取色器，不登记。
+			DrawAttributeVisualSource VisualSource()
+			{
+				DrawAttributeVisualSource source{Parts(), Feedback()};
+				source.extension = &extension;
+				source.color = [this](ThemeColorEnum role) { return style.color(role); };
+				source.origin = [this]() -> std::optional<UiInheritClass>
+				{
+					if (!initialized) return std::nullopt;
+					return origin;
+				};
+				source.read = [this](DrawAttributeVisualInput& in)
+				{
+					in.paint = paint;
+					in.sliderNormalized = tool.normalized.val;
+					in.numberInside = numberInside.val;
+					in.sliderCenterDiameter = BarThicknessSliderThumbCenterDiameter;
+					in.thumbOpacity = thumbOpacity.val;
+					in.thumbScale = thumbScale.val;
+					in.popup = widthPopupGeometry;
+					in.popupProgress = widthPopup.val;
+					in.popupTarget = widthPopup.tar;
+				};
+				source.hidden = [this] { return lifted; };
+				source.help = {{{&annotationHelp.closeScale, &annotationHelp.progress}, {&overflowHelp.closeScale, &overflowHelp.progress}}};
+				return source;
 			}
 			static PenModeSelectEnum Pen(PenToolSelectionEnum tool)
 			{
@@ -989,21 +1030,25 @@ namespace Inkeys::UI::Bar
 						break;
 					}
 				}
-				const auto change = [&](Shape key, bool enter)
+				// hovered 是请求目标；视觉由 B 的列表对账对象经部件操作集施加（先离开旧项、再进入新项）。
+				struct Ops
 				{
-					if (auto* button = ControlFor(key))
+					PreviewDrawPanel& panel;
+					void Apply(int key, bool enter) const
 					{
-						auto& shape = FeedbackShape(key);
-						if (enter) StartButtonHoverVisual(&shape.pct, &shape.fill.value(), &button->hover);
-						else StopButtonHoverVisual(&shape.pct, &shape.fill.value(), &button->hover, false);
+						const auto shapeKey = static_cast<Shape>(key);
+						if (auto* button = panel.ControlFor(shapeKey))
+						{
+							auto& shape = panel.FeedbackShape(shapeKey);
+							const UI3::PartsHoverOps ops{{&shape.pct, &shape.fill.value(), &button->hover}};
+							if (enter) ops.Enter(); else ops.Leave(UI3::HoverLeave::Fade);
+						}
 					}
+					void Enter(int key) const { Apply(key, true); }
+					void Leave(int key) const { Apply(key, false); }
 				};
-				if (next != hovered)
-				{
-					if (hovered) change(*hovered, false);
-					if (next) change(*next, true);
-					hovered = next;
-				}
+				hovered = next;
+				hoverVisual.Reconcile(hovered ? static_cast<int>(*hovered) : -1, Ops{*this});
 			}
 
 			bool Advance(bool open, const PreviewPanelLayoutContext& context, const PreviewFrame& frame,
@@ -1190,8 +1235,13 @@ namespace Inkeys::UI::Bar
 				const auto update = [&](Shape key, bool visible, bool allowed)
 				{
 					auto& shape = FeedbackShape(key);
-					changed |= UpdateButtonHoverVisual(shape.pct, &shape.fill.value(), ControlFor(key)->hover,
+					auto& stage = ControlFor(key)->hover;
+					const bool idle = stage == ButtonHoverStageEnum::None;
+					const bool updated = UpdateButtonHoverVisual(shape.pct, &shape.fill.value(), stage,
 						visible, allowed, BarButtonHoverFadeDur);
+					// 不可见或不许悬停时该函数恒返回 true；阶段本来就是 None 时没有任何变化，不计活动，
+					// 否则隐藏行（如笔型菜单关闭时的自由线）让静止的预览每帧空转。
+					changed |= updated && ((visible && allowed) || !idle);
 				};
 				for (std::size_t i = 0; i <= 11; ++i) update(Swatch(i), open, !ControlFor(Swatch(i))->pressed);
 				for (std::size_t i = 1; i < buttonShapes.size(); ++i)
@@ -1793,6 +1843,14 @@ namespace Inkeys::UI::Bar
 			}
 
 			std::wstring Icon(int item) const { return resourceTargets_[item]; }
+
+			// UI3 自动脏区：与实栏同一登记入口，按下项与拖放状态（抓起、放回、放回淡入）在采样时读取。
+			bool RegisterPreviewVisuals(VisualDirtyRegistry& registry, const BarPanelVisualContext& context)
+			{
+				return RegisterVisuals(registry, context, pressed, {[this] { return lifted; }, [this] { return returning; },
+					[this] { return static_cast<double>(returnOpacity.val); }});
+			}
+			void PreparePreviewVisuals() { PrepareVisuals(); }
 		};
 
 		struct PreviewEraserPanel
@@ -2164,6 +2222,28 @@ namespace Inkeys::UI::Bar
 		// 按压中的实例（或 X）；松开后悬停暂停到下一次指针移动，与真实主栏一致。
 		ButtonPtr pressed;
 		std::optional<std::uint64_t> hoverSuppressedSerial;
+		// ---- 表面帧管线（F，ui3-layers.md §7.1）：出帧需求、损伤、受理与重试只走 UI3 管线；预览纹理是局部更新的呈现。
+		// 声明顺序即构造顺序：跟踪器、决策先于管线（管线引用它们，State 在堆上地址稳定）。
+		// 能力取默认：不需要保活像素；调试框由本表面按管线给出的范围描边。坐标均为纹理像素。
+		DirtyRegionTracker tracker;
+		SurfacePresentDecision decision;
+		SurfaceFramePipeline pipeline{tracker, decision};
+		static constexpr DirtyVisualKey MembersDirtyKey = 1;  // 登记表有损伤时的分类键（只作标记，不观察）
+		static constexpr DirtyVisualKey PrimaryLightKey = 2, CursorLightKey = 3, HoverHintKey = 4;
+		// 成员登记表：主栏内容、绘制/形状/橡皮面板都用与实栏同一套共享入口登记。
+		VisualDirtyRegistry visuals;
+		MainContentVisualState mainVisuals;
+		bool mainVisualsRegistered = false;
+		std::array<bool, 3> panelVisualsRegistered{};  // 绘制、形状、橡皮
+		VisualAttempt preparedAttempt;  // 最近一次准备的登记表候选：开帧时并入，受理时只确认它
+		double visualZoom = 1;          // 采样缩放（本帧预览缩放；纹理像素 = DIP × 缩放，映射为恒等）
+		bool advanceFact = false, lightingFact = false;  // 自上次开计划以来的推进与光照事实（多次推进取或）
+		RECT hintBounds{};              // 悬停提示（含阴影）的纹理像素范围
+		// 本次计划的调试框（Draw 按它描边）：debugFrame 为红/绿框，debugFinal 为末帧（绿），debugSurface 为纹理范围，
+		// debugShown 为设置页实际贴出的范围（蓝框按它描边；调试关闭时清空）。
+		bool debugEnabled = false, debugFinal = false;
+		DebugFrameRect debugFrame{};
+		RECT debugFrameBounds{}, debugSurface{}, debugShown{};
 		// 编辑器只持有拖放、相机与沙盒；绘制器、面板、光照和 More 开合属于主栏实例。
 		BarUISetClass owner;
 		State() : owner(BarInstancePolicy::Preview(), UIRenderingServices{
@@ -2207,6 +2287,21 @@ namespace Inkeys::UI::Bar
 			owner.barState.eraserAttribute = panel == PreviewPanel::Eraser;
 		}
 		MoreChrome Chrome() { return {&panel,&divider,&close,&closeSvg,press}; }
+		// 悬停/按压对账（规范 §7）：输入只写各按钮的请求字与 X 的按下状态，推进时在这里施加视觉。
+		// 预览的输入与推进在设置页渲染线程同一调用栈，推进开头对账即同帧生效。遍历全部持有的按钮：
+		// 移出布局期间写入的请求（如松开后的 Press(false)）也在本帧施加，重复对账是幂等的。
+		void ReconcileHoverPress()
+		{
+			const auto reconcile = [](const ButtonPtr& b)
+			{
+				if (b) b->hoverPressApplied.Reconcile(b->hoverPressRequest, PreviewButtonHoverOps{*b});
+			};
+			for (const auto& zone : entries) for (const auto& b : zone) reconcile(b);
+			for (const auto& [id, b] : singletons) reconcile(b);
+			for (const auto* b : {&boundary[0], &boundary[1], &more, &redo, &pierce}) reconcile(*b);
+			// More 的 X 只有按下：按压倍率由 moreClosePress 派生（同实栏固定控件）。
+			RetargetPressScale(press, owner.barState.moreClosePress);
+		}
 		void ResetPanelCaches()
 		{
 			for (auto& hooks : panelHooks)
@@ -2477,6 +2572,46 @@ namespace Inkeys::UI::Bar
 			const auto index = static_cast<std::size_t>(panel);
 			return index > 0 && index <= panelHooks.size() ? &panelHooks[index - 1] : nullptr;
 		}
+		// 管线第 1 步（ui3-layers §7.1）：各共享入口懒登记一次 → 同步本帧按钮继承 → 准备登记表候选，有成员损伤时标记分类键。
+		// 采样上下文：缩放取本帧预览缩放，映射为恒等（预览绘制坐标即纹理像素，主栏底的继承已含 overflowTop）。
+		void PrepareVisualMembers()
+		{
+			visualZoom = frame.scale;
+			BarPanelVisualContext context;
+			context.zoom = [this] { return visualZoom; };
+			context.map = [](const RECT& bounds) { return bounds; };
+			context.mappingState = [this](VisualStateWriter& out) { out.Real(visualZoom); };
+			if (!panelVisualsRegistered[0] && drawPanel.initialized)
+			{
+				RegisterDrawAttributeVisuals(visuals, drawPanel.VisualSource(), context);
+				panelVisualsRegistered[0] = true;
+			}
+			if (!panelVisualsRegistered[1]) panelVisualsRegistered[1] = geometryPanel.RegisterPreviewVisuals(visuals, context);
+			if (!panelVisualsRegistered[2])
+				panelVisualsRegistered[2] = RegisterEraserVisuals(eraserPanel.parts, visuals, context, [this] { return eraserPanel.lifted; });
+			MainContentVisualSource source;
+			source.zoom = context.zoom;
+			source.mapBody = source.mapRigid = context.map;
+			source.mainState = source.moreState = context.mappingState;
+			source.body = [this] { return &body; };
+			source.morePanel = [this] { return &panel; };
+			source.moreDivider = [this] { return &divider; };
+			source.moreClose = [this] { return &close; };
+			source.moreCloseSvg = [this] { return &closeSvg; };
+			source.closePressScale = &press;
+			if (!mainVisualsRegistered)
+			{
+				RegisterMainContentVisuals(visuals, source, mainVisuals);
+				mainVisualsRegistered = true;
+			}
+			PrepareMainContentButtonVisuals(visuals, source, mainVisuals, main, panelButtons);
+			geometryPanel.PreparePreviewVisuals();
+			PrepareEraserVisuals(eraserPanel.parts);
+			// 登记表采样文字时记下本字号帧序号，字号修正是否已交给登记表据此判断（同桌面）。
+			const UiFontCorrectionClass::RegistryFrameScope fontRegistryFrame(owner.spec.FontFrameSerial());
+			preparedAttempt = visuals.Prepare();
+			if (preparedAttempt.HasDamage()) tracker.MarkChanged(MembersDirtyKey);
+		}
 		void BuildGeometry();
 	};
 
@@ -2583,10 +2718,11 @@ namespace Inkeys::UI::Bar
 
 	double PreviewTestAccess::PressTarget(const BarContentInstance& instance, const PreviewHit& hit)
 	{
+		// 输入只写请求（规范 §7），按压倍率在下一次推进开头对账时才重定目标：这里读请求派生的目标。
 		const auto& state = *instance.state_;
-		if (hit.kind == PreviewHitKind::Close) return state.press.tar;
+		if (hit.kind == PreviewHitKind::Close) return state.owner.barState.moreClosePress ? ButtonPressScale : 1.0;
 		const auto button = state.ButtonAt(hit);
-		return button ? static_cast<double>(button->pressScale.tar) : 0.0;
+		return button ? (button->hoverPressRequest.Read().pressed ? ButtonPressScale : 1.0) : 0.0;
 	}
 	double PreviewTestAccess::PressScale(const BarContentInstance& instance, const PreviewHit& hit)
 	{
@@ -2829,6 +2965,8 @@ namespace Inkeys::UI::Bar
 			}
 			*entry = std::move(hooks);
 			s.Invalidate();
+			// 换钩子即换绘制实现（无视觉键登记）：下一帧整块并要求出帧；构造时也由此保证首帧整块。
+			s.pipeline.RequireFull();
 		}
 	}
 	PreviewPanel BarContentInstance::OpenPanel() const { return state_->OpenPanel(); }
@@ -2891,9 +3029,8 @@ namespace Inkeys::UI::Bar
 		else if (auto b = s.ButtonAt(hit))
 		{
 			// 与真实主栏按下一致：保留当前底色交给按压态续接，不清零（否则选中底/悬停底瞬间消失，表现为闪黑）。
-			UI3::StopButtonHoverVisual(*b,true,true);
-			UI3::SetButtonPressedVisual(*b,true);
-			RetargetPressScale(b->pressScale, true);
+			// 只写请求（离开与按下一次写入），视觉在下一次推进开头对账。
+			b->hoverPressRequest.LeaveAndPress(UI3::HoverLeave::PressContinue, true);
 			s.pressed = std::move(b);
 		}
 		else if (IsPanelHit(hit.kind))
@@ -2903,7 +3040,7 @@ namespace Inkeys::UI::Bar
 			s.pressedPanel = s.OpenPanel();
 		}
 		else return false;
-		if (s.hovered && s.hovered != s.pressed) UI3::StopButtonHoverVisual(*s.hovered,true);
+		if (s.hovered && s.hovered != s.pressed) s.hovered->hoverPressRequest.Leave(UI3::HoverLeave::Immediate);
 		s.hovered.reset();
 		// 按下不是“未按键的鼠标移动”：作废提示来源，抬起后须重新移动才计时。
 		s.hintSource = {};
@@ -2913,8 +3050,8 @@ namespace Inkeys::UI::Bar
 	{
 		auto& s = *state_;
 		if (pressed == s.owner.barState.moreClosePress) return false;
+		// 只写状态；按压倍率在推进开头由对账派生。
 		s.owner.barState.moreClosePress = pressed;
-		RetargetPressScale(s.press, pressed);
 		return true;
 	}
 	void BarContentInstance::ReleasePress()
@@ -2924,8 +3061,7 @@ namespace Inkeys::UI::Bar
 		auto* hooks = s.Hooks(std::exchange(s.pressedPanel, PreviewPanel::None));
 		if (s.pressed)
 		{
-			UI3::SetButtonPressedVisual(*s.pressed,false);
-			RetargetPressScale(s.pressed->pressScale, false);
+			s.pressed->hoverPressRequest.Press(false);
 			s.pressed.reset();
 		}
 		SetClosePressed(false);
@@ -2999,10 +3135,13 @@ namespace Inkeys::UI::Bar
 		s.ResetPanelCaches();
 		s.lifted.reset();
 		if (s.liftedPanelItem) CancelLift();
-		if (s.hovered) UI3::StopButtonHoverVisual(*s.hovered,true);
+		// 只写请求；下一次推进开头对账施加。
+		if (s.hovered) s.hovered->hoverPressRequest.Leave(UI3::HoverLeave::Immediate);
 		s.hovered.reset();
 		s.ClearHint();
 		s.Invalidate();
+		// 挂起会清面板设备缓存并撤下命中几何：恢复后的第一帧整块重画（不靠视觉键）。
+		s.pipeline.RequireFull();
 	}
 	void BarContentInstance::ResetCamera()
 	{
@@ -3010,19 +3149,26 @@ namespace Inkeys::UI::Bar
 		s.cameraWidth = s.cameraTopReserve = 0;
 		s.cameraSnap = true;
 		s.Invalidate();
+		s.pipeline.RequireFull();
 	}
 	UIRendering& BarContentInstance::Renderer() { return state_->owner.spec; }
 	FrameTarget& BarContentInstance::Target() { return state_->owner.specTarget; }
 
 	HRESULT PreviewSink::Paint(ID2D1DeviceContext* dc, ID2D1Bitmap1* bitmap, std::uint64_t generation,
-		const RECT& block, const std::function<HRESULT()>& paint, bool& discardPending)
+		const RECT& block, const RECT& damage, const std::function<HRESULT()>& paint, bool& discardPending)
 	{
 		if (const HRESULT hr = Attach(dc, generation, block); FAILED(hr)) return hr;
 		dc->SetTarget(bitmap);
 		dc->SetDpi(96, 96);
 		dc->BeginDraw();
+		// 局部更新：只清空损伤区再重画（纹理跨帧保留其余像素）。清空区不与预览 extent 求交，
+		// 退出 extent 的旧像素当帧就被擦除，之后 extent 变大也不会露出残影。
+		const auto area = D2D1::RectF(float(damage.left - block.left), float(damage.top - block.top),
+			float(damage.right - block.left), float(damage.bottom - block.top));
+		dc->PushAxisAlignedClip(area, D2D1_ANTIALIAS_MODE_ALIASED);
 		dc->Clear(D2D1::ColorF(0, 0.f));
-		FrameTransaction transaction(target_, D2D1::RectF(0, 0, float(block.right-block.left), float(block.bottom-block.top)));
+		dc->PopAxisAlignedClip();
+		FrameTransaction transaction(target_, area);
 		const HRESULT commands = paint();
 		Submit(transaction);
 		const HRESULT hr = dc->EndDraw();
@@ -3269,6 +3415,8 @@ namespace Inkeys::UI::Bar
 			Suspend();
 			return s.frame;
 		}
+		// 推进开头对账：施加输入（按下、松开、挂起）写入的悬停/按压请求。
+		s.ReconcileHoverPress();
 		s.Project();
 		if (s.OpenPanel() != PreviewPanel::None)
 		{
@@ -3395,8 +3543,12 @@ namespace Inkeys::UI::Bar
 		const double overflowTop = (std::max)(0.0, inputs.overflowTop);
 		s.owner.spec.UpdateFontRenderingPolicy(inputs.fractionalFont);
 		s.owner.spec.SetFrameZoom(zoom);
-		frame.active |= s.owner.spec.FontAnimationsActive();
+		// 字号需求与桌面同一入口：BeginFontFrame 之前读取登记表覆盖与未覆盖的修正，交给管线分类。
+		const bool fontPending = s.owner.spec.FontAnimationsActive();
+		const bool fontUncovered = s.owner.spec.UncoveredFontAnimationsActive();
+		frame.active |= fontPending;
 		s.owner.spec.BeginFontFrame(inputs.time,tick,zoomTarget);
+		s.pipeline.ObserveFont(fontPending, fontUncovered);
 		s.owner.spec.SetFontTargetScale(1.0);
 
 		// 与真实主栏同一编排：批次决策 → 按钮目标（含隐藏锚定）→ 底板目标；预览无主按钮、无折叠、无换边，底板居中。
@@ -3486,9 +3638,11 @@ namespace Inkeys::UI::Bar
 			hovered = s.ButtonAt(HitGeometry(s.pending,*inputs.pointer));
 		if (s.hovered != hovered)
 		{
-			if (s.hovered) UI3::StopButtonHoverVisual(*s.hovered,false);
-			if (hovered) UI3::StartButtonHoverVisual(*hovered);
+			// 悬停目标只写请求（旧目标淡出离开、新目标进入），随即对账：与原直接调用同一时刻生效。
+			if (s.hovered) s.hovered->hoverPressRequest.Leave(UI3::HoverLeave::Fade);
+			if (hovered) hovered->hoverPressRequest.Enter();
 			s.hovered = hovered;
+			s.ReconcileHoverPress();
 			frame.active = true;
 		}
 		// 提示来源只随新的指针移动登记（与真实主栏输入线程一致）；门禁与延时由共享层判定，只在小尺寸显示。
@@ -3510,6 +3664,7 @@ namespace Inkeys::UI::Bar
 			}, [open] { return open; }, inputs.time});
 		frame.active |= hint.changed;
 		frame.hintDeadline = hint.deadline;
+		RECT hintBounds{};
 		if (s.hint.shown)
 		{
 			// 提示按宿主系统 DIP 缩放（未提供时沿用预览缩放），留边同样按提示自身阴影换算。
@@ -3518,46 +3673,50 @@ namespace Inkeys::UI::Bar
 			s.hintRect = PositionMainBarHoverHint(s.owner.spec, s.hint.text, hintScale, s.hintSource.screen, POINT{},
 				RECT{inset, static_cast<LONG>(overflowTop) + inset, static_cast<LONG>(inputs.width) - inset,
 					static_cast<LONG>(frame.bounds.bottom) - inset}, inputs.width, frame.bounds.bottom);
+			hintBounds = ResolveMainBarHoverHintBounds(s.hintRect, hintScale);
 		}
-		UiFrameLightingInput lights;
-		// 预览没有主按钮：主光落在沙盒当前工具对应的按钮上（与白板主栏一致）；工具按钮恒在主栏上，不另设回退。
-		const BarButtonPresetEnum toolPreset = [&] {
-			switch (s.mode)
+		// 提示是视觉键（同桌面 HoverHint 键）：显隐或范围变化时登记旧 ∪ 新。
+		if (hint.changed || !EqualRect(&hintBounds, &s.hintBounds))
+		{
+			s.hintBounds = hintBounds;
+			s.tracker.MarkChanged(State::HoverHintKey);
+			s.advanceFact = true;
+		}
+		// 光照规则只有主栏共享入口一份：预览以沙盒工具值调用（Q-F1 选 1），不另写主光锚点与笔色光规则。
+		const auto& sandbox = s.panelSandbox;
+		MainBarLightingTool tool;
+		tool.mode = s.mode;
+		tool.penMode = PreviewDrawPanel::Pen(sandbox.pen);
+		tool.laserActive = sandbox.pen == PenToolSelectionEnum::Laser;
+		tool.brush1Color = PreviewDrawPanel::SwatchColor(sandbox.drawColors[0]);
+		tool.highlighterColor = PreviewDrawPanel::SwatchColor(sandbox.drawColors[1]);
+		tool.laserColor = PreviewDrawPanel::SwatchColor(sandbox.drawColors[2]);
+		tool.shapeColor = PreviewDrawPanel::SwatchColor(sandbox.shapeColor);
+		const auto lights = ResolveMainBarFrameLightingInput(tool, inputs.edgeLighting, inputs.dynamicLighting, [&]
+		{
+			// 预览没有主按钮（同白板，0 号锚点不可用）：锚点按预览实际可见的工具按钮、以同一公式供值；
+			// 光标光来源由宿主指针覆盖（预览接受触摸与笔）。
+			BarUiMainLightingInput input;
+			ResolveMainBarToolLightAnchors(input, s.body.inhX, s.body.inhY, [&](BarButtonPresetEnum id) -> const BarButtonClass*
 			{
-			case StateModeSelectEnum::IdtPen: return BarButtonPresetEnum::Draw;
-			case StateModeSelectEnum::IdtEraser: return BarButtonPresetEnum::Eraser;
-			case StateModeSelectEnum::IdtShape: return BarButtonPresetEnum::Geometry;
-			case StateModeSelectEnum::IdtClickThrough: return BarButtonPresetEnum::Pierce;
-			default: return BarButtonPresetEnum::Select;
-			}
-		}();
-		for (auto& b : s.main)
+				const auto* button = s.Preset(id);
+				return button && button->IsVisible() ? button : nullptr;
+			});
+			input.cursorAvailable = inputs.pointer.has_value();
+			input.cursorScreenPoint = inputs.pointer.value_or(D2D1_POINT_2F{});
+			input.cursorSerial = inputs.pointerSerial;
+			return input;
+		});
+		// 推进事实（多次推进未开计划时取或）：光照另作事实，不计入推进。
+		s.advanceFact = s.advanceFact || frame.active;
+		// 光照阶段与主栏同一份实现（spec 的帧缩放已在上面设为 zoom）；变化的光源由管线登记视觉键。
+		if (AdvanceSurfaceLighting(s.owner.lightingStateMachine, s.owner.spec, dt, {}, lights))
 		{
-			if (b->preset != toolPreset || !b->IsVisible()) continue;
-			lights.primaryAnchor = D2D1::Point2F(static_cast<float>(b->button.inhX+b->button.w.val/2),
-				static_cast<float>(b->button.inhY+b->button.h.val/2));
-			lights.primaryAnchorAvailable = true;
-			lights.primaryAnchorId = static_cast<int>(b->preset.load());
-			break;
+			frame.active = true;
+			s.lightingFact = true;
+			s.pipeline.MarkLighting(s.owner.lightingStateMachine.DidFramePrimaryLightChange(),
+				s.owner.lightingStateMachine.DidFrameCursorLightChange(), State::PrimaryLightKey, State::CursorLightKey);
 		}
-		lights.edgeLightingEnabled = inputs.edgeLighting;
-		lights.dynamicEdgeLightingEnabled = inputs.dynamicLighting;
-		lights.cursorAvailable = inputs.pointer.has_value();
-		lights.cursorScreenPoint = inputs.pointer.value_or(D2D1_POINT_2F{});
-		lights.cursorSerial = inputs.pointerSerial;
-		lights.initialAccentColor = lights.accentColor = GetThemeColor(ThemeColorEnum::Accent);
-		if (s.OpenPanel() == PreviewPanel::Draw)
-		{
-			// 绘制属性的描边沿用笔色光，颜色来源仍为沙盒笔族。
-			lights.initialAccentColor = lights.accentColor = PreviewDrawPanel::SandboxColor(s.panelSandbox) & 0x00FFFFFF;
-			lights.usesAccentColor = true;
-			lights.modeId = static_cast<int>(StateModeSelectEnum::IdtPen);
-			lights.colorSourceId = static_cast<int>(PreviewDrawPanel::Pen(s.panelSandbox.pen));
-			lights.colorSourceCarriesHistory = s.panelSandbox.pen == PenToolSelectionEnum::Highlighter;
-			lights.historyResetSourceId = static_cast<int>(PenModeSelectEnum::IdtPenSoftPen);
-		}
-		// 光照阶段与主栏同一份实现（spec 的帧缩放已在上面设为 zoom）。
-		frame.active |= AdvanceSurfaceLighting(s.owner.lightingStateMachine, s.owner.spec, dt, {}, lights);
 		s.initialized = true;
 		if (!frame.active) s.clock.SuspendForIdle(inputs.time);
 		return frame;
@@ -3612,6 +3771,14 @@ namespace Inkeys::UI::Bar
 			DrawContentHint(s.owner.spec,dc,s.hintRect,s.hint.text,
 				s.inputs.hintScale > 0 ? s.inputs.hintScale : s.frame.scale,s.body.lightMaterial,
 				s.hintShape,*s.owner.barMedia.formatCache,s.inputs.fonts);
+		// 调试框（ui3-layers §2.2）：范围与时机只由本次计划给出，这里只描边——红/绿框为本帧刷新范围，蓝框为纹理边界。
+		if (s.debugEnabled)
+		{
+			StrokeDebugFrames(dc, s.owner.spec.GetFrameSolidColorBrush(dc, ResolveDebugFrameColor(s.debugFinal), 1.0),
+				s.debugFrame, nullptr, {});
+			StrokeDebugFrames(dc, nullptr, {}, s.owner.spec.GetFrameSolidColorBrush(dc, DebugTextureBoundaryColor, 1.0),
+				ResolveDebugBoundaryRect(s.debugShown));
+		}
 
 		s.drawn = frame.frameId;
 		return S_OK;
@@ -3734,15 +3901,87 @@ namespace Inkeys::UI::Bar
 		}
 		return S_OK;
 	}
-	void BarContentInstance::ConfirmFrame(std::uint64_t id, bool succeeded)
+	PreviewPlan BarContentInstance::Plan(bool structuralChange, bool textureReplaced)
 	{
 		auto& s = *state_;
-		if (succeeded && id && id == s.drawn && id == s.frame.frameId)
+		PreviewPlan plan;
+		plan.frameId = s.frame.frameId;
+		s.debugEnabled = false;
+		if (!plan.frameId) return plan;
+		const bool debug = BarUiDebugModeEnabled.load();
+		// 表面范围即纹理（宽 × 越界区 + 预览高，与宿主建纹理同一算式）。
+		const RECT surface{0, 0, static_cast<LONG>(s.inputs.width), static_cast<LONG>(std::ceil(s.inputs.overflowTop + s.inputs.height))};
+		// 设置页只贴出纹理上沿到预览块底（相机高度可小于纹理预留高度）：调试框按贴出范围描边，否则底边落在贴图外。
+		// 贴出范围变化时整块一帧，擦掉蓝框在旧位置的残线。底边向下取整：预览高度可带半像素，向上取整会让描边越出贴图。
+		const RECT shown = IntersectDirtyRect(surface,
+			RECT{0, 0, static_cast<LONG>(s.inputs.width), static_cast<LONG>(std::floor(s.frame.bounds.bottom))});
+		const bool shownChanged = debug && !EqualRect(&shown, &s.debugShown);
+		// 无视觉键登记的变化（样式、纹理新建）交给管线：整块并要求出帧（§7.1 第 1 步）。
+		if (structuralChange || textureReplaced || shownChanged) s.pipeline.RequireFull();
+		s.PrepareVisualMembers();
+		const bool registryDamage = s.preparedAttempt.HasDamage();
+		const bool lighting = std::exchange(s.lightingFact, false);
+		s.pipeline.ResetKeepAlive();
+		// 推进而登记表、光照都无损伤才算只推进（预览可见成员都经共享入口登记，提示与光照另有视觉键）。
+		(void)s.pipeline.Classify({std::exchange(s.advanceFact, false) || registryDamage, false, lighting, false,
+			!registryDamage && !lighting, debug, false});
+		if (!debug) s.debugShown = {};
+		if (!s.decision.ShouldPresent()) return plan;
+		s.pipeline.BeginDamage(surface, &s.visuals, &s.preparedAttempt, false, textureReplaced);
+		// 观察段：光照影响圆与悬停提示（跟踪器给出已提交 ∪ 本帧）。
+		const auto& lights = s.owner.lightingStateMachine;
+		if (s.tracker.ShouldObserve(State::PrimaryLightKey)) s.tracker.Observe(State::PrimaryLightKey, lights.GetFramePrimaryLightDamageBounds());
+		if (s.tracker.ShouldObserve(State::CursorLightKey)) s.tracker.Observe(State::CursorLightKey, lights.GetFrameCursorLightDamageBounds());
+		if (s.tracker.ShouldObserve(State::HoverHintKey)) s.tracker.Observe(State::HoverHintKey, s.hintBounds);
+		const RECT business = s.pipeline.ResolveBusiness();
+		const auto resolved = s.pipeline.ResolvePresent({business, surface, false, false, false, registryDamage, debug});
+		const auto overlay = s.pipeline.ResolveDebugPresent({resolved.present, resolved.business, surface, {}, false, false, debug,
+			resolved.debugFinalIdleFrame});
+		plan.revision = resolved.revision;
+		plan.damage = overlay.present;
+		plan.raster = !DirtyRegionTracker::IsEmpty(overlay.present);
+		s.debugEnabled = debug;
+		s.debugFinal = resolved.debugFinalIdleFrame;
+		// 红/绿框再按贴出范围裁一次；记录的框范围取并集，下一帧擦除覆盖实际画过的像素。
+		s.debugFrame = ResolveDebugFrameRect(overlay.frame.bounds, shown);
+		s.debugFrameBounds = overlay.frameBounds;
+		if (debug) DirtyRegionTracker::UnionInPlace(s.debugFrameBounds, s.debugFrame.bounds);
+		s.debugSurface = surface;
+		if (debug) s.debugShown = shown;
+		return plan;
+	}
+	void BarContentInstance::Complete(const PreviewPlan& plan, bool succeeded)
+	{
+		auto& s = *state_;
+		// 像素已对应本帧：光栅成功（Draw 画完本帧），或本帧无需光栅（纹理像素与候选一致）。
+		const bool presented = succeeded && plan.frameId && plan.frameId == s.frame.frameId
+			&& (!plan.raster || s.drawn == plan.frameId);
+		if (plan.revision)
+		{
+			SurfacePresentOutcome outcome;
+			outcome.acquired = true;
+			outcome.complete = presented;
+			outcome.presentedBounds = s.debugSurface;
+			if (presented)
+			{
+				// §7.1：先完成提交，再受理（受理对出帧需求做最后决定）。
+				(void)s.decision.CompleteAttempt(outcome);
+				(void)s.pipeline.Accept(plan.revision, {s.debugEnabled, {}, s.debugFrameBounds, s.debugEnabled ? s.debugSurface : RECT{}});
+			}
+			else
+			{
+				s.pipeline.Reject(plan.revision);
+				(void)s.decision.CompleteAttempt(outcome);
+			}
+		}
+		// 命中几何只在像素确认后发布（空计划同样发布，只改命中不改像素的帧也不会落后）。
+		if (presented)
 		{
 			s.presented = s.pending;
 			s.eraserPanel.presented = s.eraserPanel.parts.frame_;
 		}
-		if (id == s.drawn) s.drawn = 0;
+		if (plan.frameId && plan.frameId == s.drawn) s.drawn = 0;
 	}
+	bool BarContentInstance::NeedsPresent() const { return state_->decision.ShouldPresent(); }
 
 }

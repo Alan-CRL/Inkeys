@@ -47,8 +47,10 @@ namespace Inkeys::UI::Setting::ComponentEditor
 			ComPtr<ID2D1Bitmap1> bitmap;
 			ComPtr<ID3D11ShaderResourceView> view;
 			UINT width = 0, height = 0;
-			bool Ensure(const Pipeline::DeviceEpoch &epoch, ID2D1DeviceContext *dc, UINT w, UINT h)
+			// created 报告本次是否新建了纹理（新纹理没有旧像素，预览须在开帧前把它当作根布局替换整块重画）。
+			bool Ensure(const Pipeline::DeviceEpoch &epoch, ID2D1DeviceContext *dc, UINT w, UINT h, bool *created = nullptr)
 			{
+				if (created) *created = false;
 				if (view && width == w && height == h) return true;
 				D3D11_TEXTURE2D_DESC desc{};
 				desc.Width = w;
@@ -71,6 +73,7 @@ namespace Inkeys::UI::Setting::ComponentEditor
 				next.width = w;
 				next.height = h;
 				*this = std::move(next);
+				if (created) *created = true;
 				return true;
 			}
 			void Image(ImDrawList *list, ImVec2 offset, D2D1_RECT_F clip) const
@@ -94,7 +97,6 @@ namespace Inkeys::UI::Setting::ComponentEditor
 			std::optional<BarLayoutModel> model;
 			std::optional<PanelLayoutValues> panelLayout, panelAtPress;
 			PreviewFrame visible;
-			std::optional<D2D1_POINT_2F> drawnPointer;
 			PreviewPressInput<BarContentInstance, PreviewHit> input;
 			std::variant<Position, std::string> source;
 			int lastFrame = -1;
@@ -196,8 +198,23 @@ namespace Inkeys::UI::Setting::ComponentEditor
 			HRESULT Render(Texture &texture, const Pipeline::DeviceEpoch &epoch, UINT w, UINT h, Paint paint)
 			{
 				if (!texture.Ensure(epoch, dc.Get(), w, h)) return E_FAIL;
-				return sink.Paint(dc.Get(), texture.bitmap.Get(), generation,
-					{0, 0, static_cast<LONG>(w), static_cast<LONG>(h)}, std::ref(paint), discardPending);
+				const RECT block{0, 0, static_cast<LONG>(w), static_cast<LONG>(h)};
+				return sink.Paint(dc.Get(), texture.bitmap.Get(), generation, block, block, std::ref(paint), discardPending);
+			}
+			// 预览按表面帧管线的计划光栅（ui3-layers §7.1）：纹理新建在开帧前报告；只清空并重画计划给出的范围，
+			// 静止帧不光栅。是否出帧、刷新哪里只由管线决定，宿主只报告样式变化与提交结果。
+			bool Present(const Pipeline::DeviceEpoch &epoch, const PreviewFrame &frame, UINT w, UINT h, bool structuralChange)
+			{
+				bool created = false;
+				const bool ensured = preview.Ensure(epoch, dc.Get(), w, h, &created);
+				const auto plan = instance.Plan(structuralChange, created);
+				bool ok = ensured;
+				if (ok && plan.raster)
+					ok = SUCCEEDED(sink.Paint(dc.Get(), preview.bitmap.Get(), generation,
+						{0, 0, static_cast<LONG>(w), static_cast<LONG>(h)}, plan.damage,
+						[&] { return instance.Draw(target, frame); }, discardPending));
+				instance.Complete(plan, ok);
+				return ok;
 			}
 		};
 		std::unique_ptr<Editor> editor;
@@ -290,9 +307,7 @@ namespace Inkeys::UI::Setting::ComponentEditor
 		{
 			in.time += std::chrono::milliseconds(16);
 			const auto frame = e.instance.Advance(in);
-			const bool painted = SUCCEEDED(e.Render(e.preview, epoch, 1000, 620, [&] { return e.instance.Draw(e.target, frame); }));
-			e.instance.ConfirmFrame(frame.frameId, painted);
-			return painted;
+			return e.Present(epoch, frame, 1000, 620, false);
 		};
 		const auto panel = geometry ? PreviewPanel::Geometry : PreviewPanel::Draw;
 		e.instance.SetToolMode(geometry ? StateModeSelectEnum::IdtShape : StateModeSelectEnum::IdtPen);
@@ -535,25 +550,17 @@ namespace Inkeys::UI::Setting::ComponentEditor
 							GetThemeResidentBackgroundOpacityOverride(),
 							UiAnimationEnabled,
 							UiAnimationSpeedRate};
-		const bool due = (e.visible.hintDeadline && in.time >= *e.visible.hintDeadline)
-			|| (e.visible.panelDeadline && in.time >= *e.visible.panelDeadline);
-		const bool pointerChanged =
-			in.pointer.has_value() != e.drawnPointer.has_value() ||
-			(in.pointer && (in.pointer->x != e.drawnPointer->x || in.pointer->y != e.drawnPointer->y));
 		auto frame = e.instance.Advance(in);
-		// 静止时复用已确认的像素；动画结束的最后一帧也必须提交。
-		if (e.dirty || !e.style || *e.style != style || frame.active || e.visible.active || due || pointerChanged ||
-			frame.panelDeadline != e.visible.panelDeadline || !e.instance.Geometry().frameId)
+		// 是否光栅、光栅哪里只由预览的表面帧管线决定（ui3-layers §7）；宿主只报告样式变化（无视觉键登记的结构变化）。
+		// 静止时纹理保留已确认的像素，不再重画。
 		{
-			const bool ok = SUCCEEDED(e.Render(e.preview, epoch, UINT(in.width), UINT(std::ceil(in.overflowTop + in.height)),
-									 [&] { return e.instance.Draw(e.target, frame); }));
-			e.instance.ConfirmFrame(frame.frameId, ok);
+			const bool ok = e.Present(epoch, frame, UINT(in.width), UINT(std::ceil(in.overflowTop + in.height)),
+				!e.style || *e.style != style);
 			e.dirty = !ok;
 			if (ok)
 			{
 				e.visible = frame;
 				e.style = style;
-				e.drawnPointer = in.pointer;
 			}
 			else
 			{
@@ -786,6 +793,8 @@ namespace Inkeys::UI::Setting::ComponentEditor
 			Wake();
 		}
 		FinishPreviewBlock(previewBlock, *list, imageBegin, imageEnd, pageOpacity);
-		if (e.dirty || dragging || e.trashAmount > 0 || frame.active || frame.hintDeadline || frame.panelDeadline) Wake();
+		// 唤醒仍归宿主（输入、拖动、垃圾桶、推进与两个期限）；管线尚有出帧需求（失败重试、调试末帧等）时同样唤醒。
+		if (e.dirty || dragging || e.trashAmount > 0 || frame.active || frame.hintDeadline || frame.panelDeadline
+			|| e.instance.NeedsPresent()) Wake();
 	}
 }

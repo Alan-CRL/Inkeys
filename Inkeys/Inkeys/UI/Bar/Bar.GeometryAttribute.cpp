@@ -1340,8 +1340,16 @@ void GeometryAttributeVisuals::PrepareVisuals()
 
 bool BarGeometryAttributePanel::RegisterVisuals(VisualDirtyRegistry& registry, const BarPanelVisualContext& context)
 {
+	return GeometryAttributeVisuals::RegisterVisuals(registry, context, pressed_);
+}
+
+// 实栏与组件页预览共用的成员登记：pressed 与 DrawVisuals 的按下项同源；drag 为预览拖放状态（实栏不传）。
+bool GeometryAttributeVisuals::RegisterVisuals(VisualDirtyRegistry& registry, const BarPanelVisualContext& context,
+	const IdtAtomic<int>& pressed, const GeometryVisualDragState& drag)
+{
 	if (!initialized_) return false;
 	const VisualSamplerContext sampler{context.zoom, context.map, {}};
+	const IdtAtomic<int>* pressedState = &pressed;
 	const auto writeRect = [](VisualStateWriter& out, const EraserAttributeRect& r)
 		{ out.Real(r.left); out.Real(r.top); out.Real(r.right); out.Real(r.bottom); };
 	// 绘制作用域：面板整体（透明度层 + 裁剪）→ 类别区（裁剪）与参数行区（透明度层 + 裁剪）。
@@ -1364,12 +1372,12 @@ bool BarGeometryAttributePanel::RegisterVisuals(VisualDirtyRegistry& registry, c
 		{
 			if (!button) return;
 			VisualSamplerContext buttonContext = sampler;
-			buttonContext.extra = [this, index](VisualStateWriter& out)
+			buttonContext.extra = [this, index, pressedState](VisualStateWriter& out)
 				{
 					if (index >= ThicknessBegin && index < ThicknessBegin + ThicknessCount)
 					{
 						out.Real(thicknessPreviewWidths_[index - ThicknessBegin]);
-						out.Bool(pressed_ == index); out.Real(frame_.pose.scale);
+						out.Bool(*pressedState == index); out.Real(frame_.pose.scale);
 					}
 					if (index >= 0 && index < CategoryCount)
 					{
@@ -1381,9 +1389,11 @@ bool BarGeometryAttributePanel::RegisterVisuals(VisualDirtyRegistry& registry, c
 					}
 				};
 			auto inner = MakeButtonVisualSampler(*button, std::move(buttonContext));
-			(void)registry.Add(group, [this, button, index, clip, context, inner = std::move(inner)](VisualSample& out)
+			(void)registry.Add(group, [this, button, index, clip, context, pressedState, drag, inner = std::move(inner)](VisualSample& out)
 				{
 					if (!button->IsVisible()) return;
+					// 预览拖放：抓起项不画（DrawVisuals 跳过 lifted；附加分割线 index 为 -1，不受影响）。
+					if (index >= 0 && drag.lifted && drag.lifted() == index) return;
 					if (clip == Clip::Category && Intersection(frame_.items[index], frame_.categoryClip).Width() <= 0) return;
 					inner(out);
 					// 粗细三档的斜向胶囊经扩展内容绘制，未选中且无悬停时底板、图标、文字都可能不可见而胶囊仍可见：
@@ -1399,8 +1409,11 @@ bool BarGeometryAttributePanel::RegisterVisuals(VisualDirtyRegistry& registry, c
 						out.state.Color(button->name.color.val); out.state.Real(button->name.pct.val);
 						out.state.Real(button->pressScale.val); WriteVisualState(out.state, button->button);
 						out.state.Real(thicknessPreviewWidths_[index - ThicknessBegin]);
-						out.state.Bool(pressed_ == index); out.state.Real(frame_.pose.scale);
+						out.state.Bool(*pressedState == index); out.state.Real(frame_.pose.scale);
 					}
+					// 预览拖放：放回项淡入期间整体套透明度层，与 DrawVisuals 的 fading 同一条件。
+					if (out.visible && index >= 0 && drag.returning && drag.returning() == index)
+						if (const double opacity = drag.returnOpacity ? drag.returnOpacity() : 1.0; opacity < 1) out.state.Real(opacity);
 					if (!out.visible || clip == Clip::None) return;
 					const double zoom = context.zoom ? context.zoom() : 1.0;
 					RECT clipRect = IntegerRect(clip == Clip::Category ? frame_.categoryPaintClip : frame_.parameterClip, zoom, 1);

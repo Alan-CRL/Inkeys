@@ -9,6 +9,7 @@
 #include <dwrite_1.h>
 #include "../../../IdtDraw.h"
 #include "../../Business/LegacyDrawState.hpp"
+#include "../../Business/PenToolState.hpp"
 #include "../../../IdtState.h"
 #include "../../Drawing/Draw3/Draw3.Product.h"
 #include "../../Window/Window.Legacy.hpp"
@@ -116,22 +117,12 @@ BarUiMainLightingInput ReadMainBarLightingInput(BarUISetClass* owner)
 			static_cast<FLOAT>(main.y.val + main.h.val / 2.0));
 		// 白板主栏没有主按钮（只保留隐藏的布局锚点）：主光只落在当前工具按钮上，不借隐藏主按钮。
 		input.anchorAvailable[0] = owner->policy.showMainButton;
-		constexpr BarButtonPresetEnum presets[] = {BarButtonPresetEnum::Select,
-			BarButtonPresetEnum::Draw, BarButtonPresetEnum::Eraser,
-			BarButtonPresetEnum::Geometry, BarButtonPresetEnum::Pierce};
 		if (barIt != owner->shapeMap.end() && barIt->second)
 		{
 			const auto& bar = *barIt->second;
-			const double left = main.x.val + bar.x.val - bar.w.val / 2.0;
-			const double top = main.y.val + bar.y.val - bar.h.val / 2.0;
-			for (size_t index = 0; index < std::size(presets); ++index)
-				if (const auto* button = owner->barButtonSet.preset[static_cast<int>(presets[index])])
-				{
-					input.anchors[index + 1] = D2D1::Point2F(
-						static_cast<FLOAT>(left + button->button.x.val),
-						static_cast<FLOAT>(top + button->button.y.val + button->button.h.val / 2.0));
-					input.anchorAvailable[index + 1] = true;
-				}
+			ResolveMainBarToolLightAnchors(input, main.x.val + bar.x.val - bar.w.val / 2.0,
+				main.y.val + bar.y.val - bar.h.val / 2.0, [owner](BarButtonPresetEnum preset)
+				{ return static_cast<const BarButtonClass*>(owner->barButtonSet.preset[static_cast<int>(preset)]); });
 		}
 	}
 	{
@@ -143,19 +134,42 @@ BarUiMainLightingInput ReadMainBarLightingInput(BarUISetClass* owner)
 	return input;
 }
 
-UiFrameLightingInput ResolveMainBarFrameLightingInput(BarUISetClass* owner,
-	int drawingMode, int penMode, COLORREF brush1Color, COLORREF highlighterColor)
+void ResolveMainBarToolLightAnchors(BarUiMainLightingInput& input, double barLeft, double barTop,
+	const std::function<const BarButtonClass*(BarButtonPresetEnum)>& button)
 {
+	constexpr BarButtonPresetEnum presets[] = {BarButtonPresetEnum::Select,
+		BarButtonPresetEnum::Draw, BarButtonPresetEnum::Eraser,
+		BarButtonPresetEnum::Geometry, BarButtonPresetEnum::Pierce};
+	for (size_t index = 0; index < std::size(presets); ++index)
+		if (const auto* found = button(presets[index]))
+		{
+			input.anchors[index + 1] = D2D1::Point2F(
+				static_cast<FLOAT>(barLeft + found->button.x.val),
+				static_cast<FLOAT>(barTop + found->button.y.val + found->button.h.val / 2.0));
+			input.anchorAvailable[index + 1] = true;
+		}
+}
+
+UiFrameLightingInput ResolveMainBarFrameLightingInput(const MainBarLightingTool& tool,
+	bool edgeLighting, bool dynamicEdgeLighting, const std::function<BarUiMainLightingInput()>& readInput)
+{
+	const int drawingMode = static_cast<int>(tool.mode);
+	// 激光只在 Pen 模式下激活：颜色源按软笔、颜色取激光色；Shape 取独立的图形颜色，不借已记忆的画笔色。
+	const bool laser = Inkeys::Business::IsLaserToolActive(
+		tool.mode == StateModeSelectEnum::IdtPen, tool.laserActive);
+	const int penMode = static_cast<int>(laser ? PenModeSelectEnum::IdtPenSoftPen : tool.penMode);
+	const COLORREF brush1Color = laser ? tool.laserColor
+		: tool.mode == StateModeSelectEnum::IdtShape ? tool.shapeColor : tool.brush1Color;
+	const COLORREF highlighterColor = tool.highlighterColor;
 	UiFrameLightingInput result;
 	result.initialAccentColor = (penMode
 		== static_cast<int>(PenModeSelectEnum::IdtPenHighlighter1)
 		? highlighterColor : brush1Color) & 0x00FFFFFF;
 	// 与原读取顺序一致：先检查总开关，关闭时不读取按钮和加锁光标快照。
-	result.edgeLightingEnabled = BarUiEdgeLightingEnabled;
-	result.dynamicEdgeLightingEnabled = result.edgeLightingEnabled && BarUiDynamicEdgeLightingEnabled;
+	result.edgeLightingEnabled = edgeLighting;
+	result.dynamicEdgeLightingEnabled = result.edgeLightingEnabled && dynamicEdgeLighting;
 	if (!result.edgeLightingEnabled) return result;
-	const auto input = owner && owner->mainLightingInput
-		? owner->mainLightingInput() : BarUiMainLightingInput{};
+	const auto input = readInput ? readInput() : BarUiMainLightingInput{};
 	result.accentColor = result.initialAccentColor;
 	if (drawingMode == static_cast<int>(StateModeSelectEnum::IdtShape))
 		result.accentColor = brush1Color & 0x00FFFFFF;
@@ -190,6 +204,23 @@ UiFrameLightingInput ResolveMainBarFrameLightingInput(BarUISetClass* owner,
 	result.takeOverAccentColor = drawingMode == static_cast<int>(StateModeSelectEnum::IdtShape);
 	result.historyResetSourceId = static_cast<int>(PenModeSelectEnum::IdtPenSoftPen);
 	return result;
+}
+
+UiFrameLightingInput ResolveMainBarFrameLightingInput(BarUISetClass* owner, const MainBarLightingTool& tool)
+{
+	return ResolveMainBarFrameLightingInput(tool, BarUiEdgeLightingEnabled, BarUiDynamicEdgeLightingEnabled,
+		[owner] { return owner && owner->mainLightingInput ? owner->mainLightingInput() : BarUiMainLightingInput{}; });
+}
+
+UiFrameLightingInput ResolveMainBarFrameLightingInput(BarUISetClass* owner,
+	int drawingMode, int penMode, COLORREF brush1Color, COLORREF highlighterColor)
+{
+	MainBarLightingTool tool;
+	tool.mode = static_cast<StateModeSelectEnum>(drawingMode);
+	tool.penMode = static_cast<PenModeSelectEnum>(penMode);
+	tool.brush1Color = tool.shapeColor = brush1Color;
+	tool.highlighterColor = highlighterColor;
+	return ResolveMainBarFrameLightingInput(owner, tool);
 }
 
 // Interaction 实现单元独占窗口消息状态；协调器仅通过窄接口读取或投递。

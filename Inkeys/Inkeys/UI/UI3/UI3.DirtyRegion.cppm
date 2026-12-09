@@ -430,8 +430,10 @@ export namespace Inkeys::UI::UI3
 		result.frameTarget = businessDamage;
 		if (debugEnabled)
 		{
-			if (finalIdleFrame && DirtyRegionTracker::IsEmpty(
-				result.frameTarget))
+			// 本帧没有新范围时沿用上一帧框：最终空闲帧照旧；没有调试文字的表面在只推进、无像素变化的帧上也沿用，
+			// 否则旧框被并入提交区擦掉却没有新框可画，受理后框记录清空，随后的空闲帧也画不出绿框。
+			if ((finalIdleFrame || DirtyRegionTracker::IsEmpty(currentTextBounds))
+				&& DirtyRegionTracker::IsEmpty(result.frameTarget))
 				result.frameTarget = previousFrameBounds;
 			DirtyRegionTracker::UnionInPlace(
 				result.frameTarget, currentTextBounds);

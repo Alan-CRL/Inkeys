@@ -584,4 +584,12 @@ namespace Inkeys::UI::Bar
 			static_cast<double>(screen.x - origin.x), static_cast<double>(screen.y - origin.y), width, height,
 			BarHoverHintCursorOffsetDip * zoom, { workLeft, workTop, workRight, workBottom });
 	}
+
+	RECT ResolveMainBarHoverHintBounds(const BarHoverHintRect& rect, double hintScale)
+	{
+		const LONG outset = static_cast<LONG>(ceil(ThemeMaterial::SurfaceShadowOutsetDip * hintScale))
+			+ RenderingAttribute::dirtyAntialiasPadding;
+		return RECT{ static_cast<LONG>(floor(rect.left)) - outset, static_cast<LONG>(floor(rect.top)) - outset,
+			static_cast<LONG>(ceil(rect.right)) + outset, static_cast<LONG>(ceil(rect.bottom)) + outset };
+	}
 }

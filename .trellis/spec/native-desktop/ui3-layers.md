@@ -276,7 +276,7 @@ else RetainDamageForRetry();
 - 复制主栏的工具→按钮映射、光照输入拼装、包络或面板几何公式。
 - 只给测试用的另一条帧路径（测试必须走生产路径）。
 
-呈现差异（ULW 窗口、Draw3 图层块、ImGui 纹理、离屏位图）只能体现为呈现适配器的**能力声明**与**提交实现**，不得体现为另一套分类或解析规则。迁移完成前已知的存量分叉见上述审计 §3，由该任务树（子任务 A–F）逐项删除。迁移进度：桌面主栏（A）、白板宿主主栏（C）、翻页（D：PPT 翻页窗口经 `PresentPageFrame`、白板翻页块经 `WhiteboardPages::Plan`，两者共用 `BarPageSurface` 场景内置管线，场景自有损伤账本已删除）、形状编辑器（E：桌面与白板都只走 Draw3 `ShapeEditor` 图层块，`ShapeEditorSurface::PlanFrame` 开计划、`NotifyLayerDrawEnded` 按光栅确认，成员登记表 + 订阅者光照；`presentPending` 自写判定、整块写法与测试专用的非图层 ULW 路径 `PresentShapeEditorFrame`/`HostedShapeEditor` 已删除，golden 改走图层路径）已迁；组件页预览（F）待迁。
+呈现差异（ULW 窗口、Draw3 图层块、ImGui 纹理、离屏位图）只能体现为呈现适配器的**能力声明**与**提交实现**，不得体现为另一套分类或解析规则。迁移完成前已知的存量分叉见上述审计 §3，由该任务树（子任务 A–F）逐项删除。迁移进度：桌面主栏（A）、白板宿主主栏（C）、翻页（D：PPT 翻页窗口经 `PresentPageFrame`、白板翻页块经 `WhiteboardPages::Plan`，两者共用 `BarPageSurface` 场景内置管线，场景自有损伤账本已删除）、形状编辑器（E：桌面与白板都只走 Draw3 `ShapeEditor` 图层块，`ShapeEditorSurface::PlanFrame` 开计划、`NotifyLayerDrawEnded` 按光栅确认，成员登记表 + 订阅者光照；`presentPending` 自写判定、整块写法与测试专用的非图层 ULW 路径 `PresentShapeEditorFrame`/`HostedShapeEditor` 已删除，golden 改走图层路径）、组件页预览（F：`BarContentInstance` 内置管线，`Plan`/`Complete` 为生产入口，成员用主栏/面板共享登记入口，纹理按计划局部更新、调试框由管线给范围后 `StrokeDebugFrames` 描边；设置宿主自累重画判定已删除）已迁，全部表面迁移完成，存量分叉表清空。
 
 ### 7.1 表面帧的固定调用顺序（`SurfaceFramePipeline`）
 
@@ -301,4 +301,4 @@ else RetainDamageForRetry();
 - 请求：`HoverPressRequest` 一个原子字打包进程级单调序号、离开方式（`HoverLeave::Fade/Immediate/PressContinue`，对应 `StopButtonHoverVisual(immediate, preserveVisual)`）、hovered、pressed；`Enter/Leave/Press/LeaveAndPress` 由输入侧调用，`Read/Assign` 供渲染侧与白板快照。
 - 对账：逐控件 `HoverPressReconciler`（序号变化只重放最后一条进入/离开，按下位变化才 Press，复刻旧“按身份合并、每身份最后一条”队列）；列表+目标 `HoverTargetReconciler<Key>`（`Prepare/Commit` 保持站点原有循环内顺序，`Hoverable` 门控，`ReconcilePress` 含序号重载）。取色器内部悬停按部位各一个 `HoverPressRequest`（色调、关闭；切换部位时旧部位 `Leave(Fade)`、新部位 `Enter`），渲染侧每部位一个 `HoverPressReconciler`，经过另一个按钮再返回时两部位各自重放最后一条。视觉翻译只在 `:Button` 的 `ApplyHoverLeave`/`ButtonHoverOps`/`PartsHoverOps`。
 - 合同：同一宿主的所有请求写入与渲染侧读取共用一把锁，渲染一次读出全部快照后再施加，保证读到的是请求写入序列的前缀（与旧 drain 同语义；面板自有的按下字段如色块 `pressed` 不在请求通道内，与悬停请求的先后沿用原写入顺序，同旧闭包一样可能单帧交错）；对账在帧首、一切早退之前；每帧只读一次取色器内部请求（`ReconcileHover` 后同帧 `Advance` 不再对账）。
-- 判定（检索即缺陷）：产品层出现 `appliedHover_`、交互线程调用 `Start/StopButtonHoverVisual` 或直接写视觉阶段（如笔型菜单关闭改为写阶段清理请求、帧首施加）、闭包式视觉投递（`QueueInteractionVisualFeedback` 已删除）。组件页预览的自写悬停由任务 12-06 F 迁移。
+- 判定（检索即缺陷）：产品层出现 `appliedHover_`、交互线程调用 `Start/StopButtonHoverVisual` 或直接写视觉阶段（如笔型菜单关闭改为写阶段清理请求、帧首施加）、闭包式视觉投递（`QueueInteractionVisualFeedback` 已删除）。组件页预览的悬停/按压已由任务 12-06 F 迁入同一对账（输入只写请求，推进开头施加）。

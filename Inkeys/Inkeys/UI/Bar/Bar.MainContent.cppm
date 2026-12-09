@@ -163,4 +163,6 @@ export namespace Inkeys::UI::Bar
 		MainBarHoverSource& source, const MainBarHoverInput& input);
 	BarHoverHintRect PositionMainBarHoverHint(UIRendering& renderer, const std::wstring& text,
 		double zoom, POINT screen, POINT origin, RECT workArea, double windowWidth, double windowHeight);
+	// 悬停提示的像素包络（含提示自身阴影与抗锯齿留边）：桌面与组件页预览的 HoverHint 视觉键共用。
+	RECT ResolveMainBarHoverHintBounds(const BarHoverHintRect& rect, double hintScale);
 }
