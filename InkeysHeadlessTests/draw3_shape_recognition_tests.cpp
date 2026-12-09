@@ -558,7 +558,8 @@ namespace
 	{
 		using namespace Inkeys::CV;
 		int failures = 0;
-		const std::array<Vertex, 3> vertices = { Vertex{ 130, 0 }, Vertex{ 260, 200 }, Vertex{ 0, 200 } };
+		// 三边约 250、290、200，既不等腰也不带直角：规整只摆平底边。
+		const std::array<Vertex, 3> vertices = { Vertex{ 106, 30 }, Vertex{ 290, 200 }, Vertex{ 0, 200 } };
 		const Path path(vertices.begin(), vertices.end());
 
 		const std::vector<CvStroke> single = { HandDrawn(Closed(path), 2.5f) };
@@ -574,7 +575,7 @@ namespace
 				"A4 three-stroke triangle keeps the drawn vertices", threeStrokes, evaluation);
 
 		// 整体绕重心转 4°：底边两端的 y 相差约 18 px。
-		const Vertex centroid = { 130.0f, 400.0f / 3.0f };
+		const Vertex centroid = { 132.0f, 430.0f / 3.0f };
 		const std::vector<CvStroke> tilted = Rotated(single, centroid, 4.0f);
 		const Vertex apex = RotatePoint(vertices[0], centroid, 4.0f);
 		const Vertex baseRight = RotatePoint(vertices[1], centroid, 4.0f);
@@ -796,12 +797,6 @@ namespace
 		CheckRejected(failures, { HandDrawn({ { 0, 0 }, { 240, 160 } }, 2.0f), HandDrawn({ { 240, 0 }, { 0, 160 } }, 2.0f) },
 			"C10 X strokes keep the ink");
 		CheckRejected(failures, { HandDrawn({ { 0, 0 }, { 300, 20 } }, 2.0f) }, "C10 single straight line keeps the ink");
-		// 平行四边形：两条侧边相对竖直倾斜 20°。
-		const float shear = 160.0f * std::tan(Radians(20.0f));
-		CheckRejected(failures, { HandDrawn(Closed({ { shear, 0 }, { shear + 240, 0 }, { 240, 160 }, { 0, 160 } }), 2.0f) },
-			"C10 parallelogram keeps the ink");
-		CheckRejected(failures, { HandDrawn(Closed({ { 50, 0 }, { 190, 0 }, { 240, 160 }, { 0, 160 } }), 2.0f) },
-			"C10 trapezoid keeps the ink");
 		// 房子形的五边形：边长与内角都明显不等。
 		CheckRejected(failures, { HandDrawn(Closed({ { 0, 60 }, { 120, 0 }, { 240, 60 }, { 240, 200 }, { 0, 200 } }), 2.0f) },
 			"C10 clearly irregular pentagon keeps the ink");
@@ -821,7 +816,7 @@ namespace
 		if (!Expect(RecognizeShape({ {
 			{ 30.0f, 20.0f, 5.0f }, { 130.0f, 20.0f, 5.0f },
 			{ 110.0f, 100.0f, 5.0f }, { 10.0f, 100.0f, 5.0f },
-			{ 30.0f, 20.0f, 5.0f } } }).type == ShapeType::Unknown, "parallelogram")) ++failures;
+			{ 30.0f, 20.0f, 5.0f } } }).type == ShapeType::Quadrilateral, "parallelogram")) ++failures;
 		if (!Expect(RecognizeShape({
 			Line(10.0f, 20.0f, 130.0f, 100.0f),
 			Line(130.0f, 20.0f, 10.0f, 100.0f) }).type == ShapeType::Unknown, "X strokes")) ++failures;
@@ -1359,6 +1354,157 @@ namespace
 		const auto& shape = plan.replacement.Shape();
 		if (!shape || !shape->construction) return std::nullopt;
 		return shape->construction->tool.preset;
+	}
+
+	// A6：三角形与四边形的子类。先看识别器给出的子类与规整后的几何，再看它们能构造成对应的图形对象。
+	int RunVariantTests()
+	{
+		using namespace Inkeys::CV;
+		using draw3::shapes::PresetKind;
+		using draw3::shapes::PlanarConstraint;
+		int failures = 0;
+		const auto distance = [](const CvPoint& a, const CvPoint& b) { return std::hypot(a.x - b.x, a.y - b.y); };
+		// 以 b 为顶点的夹角与 90° 的偏差，度。
+		const auto offRight = [](const CvPoint& a, const CvPoint& b, const CvPoint& c)
+		{
+			const float ux = a.x - b.x, uy = a.y - b.y, vx = c.x - b.x, vy = c.y - b.y;
+			return std::abs(90.0f - Degrees(std::acos((ux * vx + uy * vy) / (std::hypot(ux, uy) * std::hypot(vx, vy)))));
+		};
+		// 两条线段方向的夹角，度（不分正反）。
+		const auto offParallel = [](const CvPoint& a, const CvPoint& b, const CvPoint& c, const CvPoint& d)
+		{
+			const float ux = b.x - a.x, uy = b.y - a.y, vx = d.x - c.x, vy = d.y - c.y;
+			return Degrees(std::asin((std::min)(1.0f, std::abs(ux * vy - uy * vx) / (std::hypot(ux, uy) * std::hypot(vx, vy)))));
+		};
+
+		struct Case
+		{
+			std::string_view name;
+			Path path;
+			ShapeType type;
+			ShapeVariant variant;
+			PresetKind preset;
+			PlanarConstraint constraint;
+		};
+		const float shear = 160.0f * std::tan(Radians(20.0f));
+		const std::array<Case, 11> cases = { {
+			{ "equilateral triangle", { { 150, 0 }, { 300, 260 }, { 0, 260 } },
+				ShapeType::Triangle, ShapeVariant::EquilateralTriangle, PresetKind::Triangle, PlanarConstraint::Equilateral },
+			{ "isosceles triangle", { { 130, 0 }, { 220, 220 }, { 40, 220 } },
+				ShapeType::Triangle, ShapeVariant::IsoscelesTriangle, PresetKind::Triangle, PlanarConstraint::Isosceles },
+			{ "right triangle", { { 0, 0 }, { 300, 200 }, { 0, 200 } },
+				ShapeType::Triangle, ShapeVariant::RightTriangle, PresetKind::Triangle, PlanarConstraint::Free },
+			{ "isosceles right triangle", { { 0, 0 }, { 220, 220 }, { 0, 220 } },
+				ShapeType::Triangle, ShapeVariant::IsoscelesRightTriangle, PresetKind::Triangle, PlanarConstraint::Isosceles },
+			{ "scalene triangle", { { 106, 30 }, { 290, 200 }, { 0, 200 } },
+				ShapeType::Triangle, ShapeVariant::None, PresetKind::Triangle, PlanarConstraint::Free },
+			{ "parallelogram", { { shear, 0 }, { shear + 240, 0 }, { 240, 160 }, { 0, 160 } },
+				ShapeType::Quadrilateral, ShapeVariant::Parallelogram, PresetKind::Parallelogram, PlanarConstraint::Free },
+			{ "rhombus", { { 150, 0 }, { 300, 90 }, { 150, 180 }, { 0, 90 } },
+				ShapeType::Quadrilateral, ShapeVariant::Rhombus, PresetKind::Rhombus, PlanarConstraint::Free },
+			{ "isosceles trapezoid", { { 50, 0 }, { 190, 0 }, { 240, 160 }, { 0, 160 } },
+				ShapeType::Quadrilateral, ShapeVariant::IsoscelesTrapezoid, PresetKind::Trapezoid, PlanarConstraint::Isosceles },
+			{ "right trapezoid", { { 0, 0 }, { 160, 0 }, { 260, 160 }, { 0, 160 } },
+				ShapeType::Quadrilateral, ShapeVariant::RightTrapezoid, PresetKind::Trapezoid, PlanarConstraint::Free },
+			{ "scalene trapezoid", { { 30, 0 }, { 170, 0 }, { 280, 160 }, { 0, 160 } },
+				ShapeType::Quadrilateral, ShapeVariant::Trapezoid, PresetKind::Trapezoid, PlanarConstraint::Free },
+			{ "general quadrilateral", { { 0, 30 }, { 200, 0 }, { 270, 170 }, { 10, 150 } },
+				ShapeType::Quadrilateral, ShapeVariant::None, PresetKind::Polygon, PlanarConstraint::Free },
+		} };
+		std::uint8_t tag = 0x60;
+		for (const Case& item : cases)
+		{
+			const std::vector<CvStroke> strokes = { HandDrawn(Closed(item.path), 2.0f) };
+			const auto evaluation = EvaluateSample(strokes);
+			const ShapeGeometry& g = evaluation.result.geometry;
+			if (!Expect(evaluation.result.type == item.type && g.variant == item.variant, item.name))
+			{
+				++failures;
+				std::cerr << "  variant=" << ShapeVariantName(g.variant) << '\n';
+				DumpEvaluation(strokes, evaluation);
+				continue;
+			}
+			// 规整后的几何满足该子类的约束。
+			bool exact = true;
+			const auto& tri = g.triangle;
+			const auto& quad = g.quad;
+			switch (item.variant)
+			{
+			case ShapeVariant::EquilateralTriangle:
+				exact = Near(distance(tri[0], tri[1]), distance(tri[1], tri[2]), 0.05f) &&
+					Near(distance(tri[1], tri[2]), distance(tri[2], tri[0]), 0.05f);
+				break;
+			case ShapeVariant::IsoscelesTriangle:
+				exact = Near(distance(tri[0], tri[1]), distance(tri[0], tri[2]), 0.05f);
+				break;
+			case ShapeVariant::RightTriangle:
+				exact = offRight(tri[1], tri[0], tri[2]) < 0.05f;
+				break;
+			case ShapeVariant::IsoscelesRightTriangle:
+				exact = offRight(tri[1], tri[0], tri[2]) < 0.05f && Near(distance(tri[0], tri[1]), distance(tri[0], tri[2]), 0.05f);
+				break;
+			case ShapeVariant::Parallelogram:
+				exact = offParallel(quad[0], quad[1], quad[3], quad[2]) < 0.05f && offParallel(quad[1], quad[2], quad[0], quad[3]) < 0.05f;
+				break;
+			case ShapeVariant::Rhombus:
+				exact = Near(distance(quad[0], quad[1]), distance(quad[1], quad[2]), 0.05f) &&
+					Near(distance(quad[1], quad[2]), distance(quad[2], quad[3]), 0.05f) &&
+					Near(distance(quad[2], quad[3]), distance(quad[3], quad[0]), 0.05f);
+				break;
+			case ShapeVariant::IsoscelesTrapezoid:
+				exact = offParallel(quad[0], quad[1], quad[3], quad[2]) < 0.05f &&
+					Near(distance(quad[0], quad[3]), distance(quad[1], quad[2]), 0.05f);
+				break;
+			case ShapeVariant::RightTrapezoid:
+				exact = offParallel(quad[0], quad[1], quad[3], quad[2]) < 0.05f &&
+					(std::min)(offRight(quad[1], quad[0], quad[3]), offRight(quad[0], quad[1], quad[2])) < 0.05f;
+				break;
+			case ShapeVariant::Trapezoid:
+				exact = offParallel(quad[0], quad[1], quad[3], quad[2]) < 0.05f;
+				break;
+			default:
+				break;
+			}
+			CheckDetail(failures, exact, item.name, strokes, evaluation);
+
+			// 同一笔迹走完整的修正计划，得到对应预设与约束的图形对象。
+			CanvasFixture fixture(tag++);
+			if (!Expect(fixture.AppendAll(strokes), "fixture: variant strokes append")) return failures + 1;
+			const auto plan = CheckPlan(failures, fixture, 1, item.name);
+			if (!plan) continue;
+			const auto& shape = plan->replacement.Shape();
+			if (!Expect(shape && shape->construction && shape->construction->tool.preset == item.preset &&
+				shape->construction->tool.constraint == item.constraint, item.name))
+			{
+				++failures;
+				continue;
+			}
+			// 图形对象的实际轮廓（局部顶点经对象变换）与识别器规整出的顶点逐个对得上：
+			// 预设与约束都对、但对象转错了方向或镜像了的情况在这里暴露。
+			const std::size_t count = item.type == ShapeType::Triangle ? 3 : 4;
+			bool sameOutline = shape->geometry.vertices.size() == count;
+			for (std::size_t i = 0; sameOutline && i < count; ++i)
+			{
+				const CvPoint& expected = item.type == ShapeType::Triangle ? tri[i] : quad[i];
+				float nearest = (std::numeric_limits<float>::max)();
+				for (const auto& local : shape->geometry.vertices)
+				{
+					const auto placed = draw3::shapes::ApplyTransform(shape->transform, local);
+					nearest = (std::min)(nearest, std::hypot(placed.x - expected.x, placed.y - expected.y));
+				}
+				sameOutline = nearest <= 0.05f;
+			}
+			if (!Expect(sameOutline, item.name))
+			{
+				++failures;
+				std::cerr << "  replacement outline differs from the recognised vertices: " << item.name << '\n';
+			}
+		}
+
+		// 四个角都接近直角的四边形仍然是矩形：一条边倾斜 5°。
+		const std::vector<CvStroke> nearRectangle = { HandDrawn(Closed({ { 0, 0 }, { 240, 0 }, { 240, 160 }, { 14, 160 } }), 2.0f) };
+		CheckShape(failures, nearRectangle, ShapeType::AxisAlignedRectangle, "A6 quadrilateral with near-right angles stays a rectangle");
+		return failures;
 	}
 
 	// E：回找（逐笔向前、无关即停、20 笔上限、完整评估次数上界）。
@@ -1930,7 +2076,7 @@ int RunDraw3ShapeRecognitionTests()
 	const int failures = RunRectangleTests() + RunRoundedCornerTests() + RunEllipseTests() + RunTriangleTests() +
 		RunRegularPolygonTests() + RunClosureTests() + RunIntentProtectionTests() + RunModelSelectionTests() +
 		RunParameterProfileTests() + RunRecognitionScaleTests() + RunConditionalHistoryTests() +
-		RunLookbackTests() + RunCorrectionPlanTests() + RunAdapterAndTriggerTests();
+		RunVariantTests() + RunLookbackTests() + RunCorrectionPlanTests() + RunAdapterAndTriggerTests();
 	std::cout << "[Draw3ShapeRecognition] assertions=" << (assertionCount - assertionsBefore) <<
 		" failed=" << (failedAssertionCount - failedBefore) << '\n';
 	return failures;

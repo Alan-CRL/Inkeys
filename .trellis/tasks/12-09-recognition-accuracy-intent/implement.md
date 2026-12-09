@@ -139,3 +139,24 @@
 - `Inkeys;InkeysHeadlessTests` Debug|ARM64 构建通过。
 - `--shape-recognition-only`：`assertions=219 failed=0`，日志落盘用例通过。
 - 回放对照见上。
+
+### 2026-12-09（新增三角形与四边形子类）
+
+**授权**：用户要求先提交此前的改动（`2572d633`，已签名），再“按照建议开始做”，Codex 负责独立审核。
+
+**修改**
+- 识别器：`ShapeType::Quadrilateral`、`ShapeVariant`；三角形与四边形的规整阶梯；矩形与四边形的仲裁；否决原因 `CornerCountMismatch` 改名 `StructureMismatch`。规则见 `12-09-recognition-more-shapes/design.md` §6 与 §6.1。
+- 适配层：按子类构造 `Triangle / Parallelogram / Rhombus / Trapezoid / Polygon` 预设对象；诊断 `model` 记录新增 `variant`、`geometry_vertices_px`，`thresholds` 新增六个子类门槛。
+- 测试：新增每个子类一例（识别出的子类、规整后的几何约束、修正计划的预设与约束、替换对象的实际轮廓与识别结果一致）；一般三角形的用例换成不等边三角形；平行四边形、梯形由负例改为正例。
+
+**Codex 复审（gpt-6.2-sol，High，默认服务等级，只读，一轮）**
+- 采纳并修正：各档互斥导致合格的回退档没有被尝试；菱形资格用了规整后的边长；五、六边形的角点确认可以压过贴合更好的四边形；带约束的档把摆平后的轮廓拿去做变形检查，大图形会被误拒；测试只核对预设与约束、轮廓转错方向也能通过。
+- 以更小的办法处理：x/y 标尺不同时带约束的预设会在像素空间被重新规整而偏离识别结果——改为此时只输出顶点，不做“局部坐标带分轴缩放的变换并补偿笔宽”。
+- 不采纳：正多边形按摆平后的轮廓做变形检查（此前已定：摆正位移由摆正限度单独限制）；一条边外鼓 19% 的方形触发五边形确认后不纠正（保留原稿可以接受）；151° 的浅角被当作假角去掉（七边形本就不支持，且有结构残差上限把关）。后两条 Codex 自己标为未验证。
+- 修正后没有再做第二轮复审；修正项都由新增断言或回放覆盖。
+
+**验证**
+- `Inkeys;InkeysHeadlessTests` Debug|ARM64 构建通过。
+- `--shape-recognition-only`：`assertions=284 failed=0`，日志落盘用例通过。
+- 用户日志回放：见 more-shapes design §6.1。
+- 未跑 `--no-window` 全量，未实机。

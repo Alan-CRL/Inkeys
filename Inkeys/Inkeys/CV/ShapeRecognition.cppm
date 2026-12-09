@@ -20,7 +20,17 @@ export namespace Inkeys::CV
 		RotatedRectangle = 2,
 		Ellipse = 3,
 		Triangle = 4,
-		RegularPolygon = 5
+		RegularPolygon = 5,
+		// 凸四边形：菱形、平行四边形、梯形与一般四边形，子类见 ShapeGeometry::variant。
+		Quadrilateral = 6
+	};
+
+	// 三角形与四边形的子类。规整从约束最多的一档开始试，改动超过变形限度就退到下一档。
+	enum class ShapeVariant : std::uint8_t
+	{
+		None = 0, // 一般三角形、一般四边形，或不分子类的图形
+		EquilateralTriangle, IsoscelesTriangle, RightTriangle, IsoscelesRightTriangle,
+		Rhombus, Parallelogram, IsoscelesTrapezoid, RightTrapezoid, Trapezoid
 	};
 
 	// 输入方式决定手部噪声与书写尺寸的量级，参数按此分档。
@@ -72,7 +82,11 @@ export namespace Inkeys::CV
 		// 正多边形的边数与外接圆半径。
 		std::uint32_t sides = 0;
 		float radius = 0.0f;
+		// 等腰（含等腰直角）三角形的 triangle[0] 是顶角，直角三角形的 triangle[0] 是直角顶点。
 		std::array<InkPoint, 3> triangle = {};
+		// 四边形的顶点，按轮廓顺序；梯形的两底是 quad[0]→quad[1] 与 quad[3]→quad[2]。
+		std::array<InkPoint, 4> quad = {};
+		ShapeVariant variant = ShapeVariant::None;
 		bool square = false;
 		bool circle = false;
 	};
@@ -148,8 +162,8 @@ export namespace Inkeys::CV
 		IrregularPolygon,
 		// 笔迹在中途离开轮廓带过长：轮廓上另有结构（例如房子形的屋顶），不是这个图形。
 		DetourTooLong,
-		// 笔迹已确认有五个或六个真实的角，不是这个模型的角数。
-		CornerCountMismatch
+		// 笔迹的角点结构已确认为另一种图形：确实有五、六个角，或是明显不带直角的四边形。
+		StructureMismatch
 	};
 
 	// 一档参数。绝对量已按输入方式与物理标尺解析为 DIP；数值为凭经验的初值。
@@ -202,6 +216,13 @@ export namespace Inkeys::CV
 		float maximumPolygonVertexDeviationRatio = 0.18f;
 		// 角点结构已确认（确实画了这么多个角）时放宽到此值：手绘的五、六边形很少规整。
 		float maximumConfirmedPolygonVertexDeviationRatio = 0.35f;
+		// 子类判定。边长为相对差，角度为度。
+		float equilateralSideTolerance = 0.12f;
+		float isoscelesSideTolerance = 0.10f;
+		float rightAngleToleranceDegrees = 8.0f;
+		float parallelToleranceDegrees = 8.0f;
+		float rhombusSideTolerance = 0.10f;
+		float trapezoidBaseAngleToleranceDegrees = 8.0f;
 		// 边中段净转向（圆弧证据）对多边形与椭圆的质量修正幅度。
 		float curvatureEvidenceWeight = 0.12f;
 		std::size_t maximumFitIterations = 6;
@@ -377,6 +398,7 @@ export namespace Inkeys::CV
 	const char* ShapeScaleFallbackReasonName(ShapeScaleFallbackReason reason) noexcept;
 	const char* ShapeModelKindName(ShapeModelKind model) noexcept;
 	const char* ShapeTypeName(ShapeType type) noexcept;
+	const char* ShapeVariantName(ShapeVariant variant) noexcept;
 	const char* ShapeInputClassName(ShapeInputClass inputClass) noexcept;
 	ShapeSelection SelectShapeHypothesis(std::span<const ShapeHypothesis> hypotheses,
 		const ShapeRecognitionContext& context) noexcept;

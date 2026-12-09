@@ -356,6 +356,33 @@ namespace Inkeys::Drawing::Draw3
 				const float cosine = std::cos(geometry.rotation), sine = std::sin(geometry.rotation);
 				target->transform = Transform{ cosine, sine, -sine, cosine, center.x, center.y };
 			};
+			// 带约束的图形在局部坐标里构造，使约束在浮点下精确成立；位置与朝向放在对象变换上。
+			const auto place = [](std::optional<ShapeObject>& target, float angle, Vec2 origin)
+			{
+				if (!target) return;
+				const float cosine = std::cos(angle), sine = std::sin(angle);
+				target->transform = Transform{ cosine, sine, -sine, cosine, origin.x, origin.y };
+			};
+			const auto toLocal = [](Vec2 point, float angle, Vec2 origin)
+			{
+				const float cosine = std::cos(angle), sine = std::sin(angle);
+				const float x = point.x - origin.x, y = point.y - origin.y;
+				return Vec2{ x * cosine + y * sine, -x * sine + y * cosine };
+			};
+			// 以顶点为真值的预设；起止点取顶点的包围盒。
+			const auto construct = [&](const ToolSpec& tool, std::vector<Vec2> points)
+			{
+				Construction construction;
+				construction.tool = tool;
+				construction.start = construction.end = points.front();
+				for (const Vec2 point : points)
+				{
+					construction.start = { std::min(construction.start.x, point.x), std::min(construction.start.y, point.y) };
+					construction.end = { std::max(construction.end.x, point.x), std::max(construction.end.y, point.y) };
+				}
+				construction.parameters = VertexConstruction{ std::move(points) };
+				return MakeConstructedShape(construction, style, id);
+			};
 			switch (winner.outputType)
 			{
 			case CV::ShapeType::AxisAlignedRectangle:
@@ -392,19 +419,87 @@ namespace Inkeys::Drawing::Draw3
 			}
 			case CV::ShapeType::Triangle:
 			{
-				Construction construction;
-				construction.tool = ToolSpec{ PresetKind::Triangle, CreationMode::Drag };
-				VertexConstruction vertices;
-				construction.start = { geometry.triangle[0].x, geometry.triangle[0].y };
-				construction.end = construction.start;
-				for (const CV::InkPoint& vertex : geometry.triangle)
+				const auto vertex = [&](std::size_t index) { return Vec2{ geometry.triangle[index].x, geometry.triangle[index].y }; };
+				if (geometry.variant == CV::ShapeVariant::EquilateralTriangle)
 				{
-					vertices.vertices.push_back({ vertex.x, vertex.y });
-					construction.start = { std::min(construction.start.x, vertex.x), std::min(construction.start.y, vertex.y) };
-					construction.end = { std::max(construction.end.x, vertex.x), std::max(construction.end.y, vertex.y) };
+					// 等边三角形由中心与一个顶点确定。
+					ToolSpec tool{ PresetKind::Triangle, CreationMode::CenterRadius };
+					tool.constraint = PlanarConstraint::Equilateral;
+					object = MakePresetShape(tool, center, vertex(0), style, id);
+					break;
 				}
-				construction.parameters = std::move(vertices);
-				object = MakeConstructedShape(construction, style, id);
+				if (geometry.variant == CV::ShapeVariant::IsoscelesTriangle ||
+					geometry.variant == CV::ShapeVariant::IsoscelesRightTriangle)
+				{
+					// 底边放在局部 x 轴上、顶角放在局部 y 轴上，等腰约束精确成立。
+					const Vec2 b = vertex(1), d = vertex(2), middle{ (b.x + d.x) * 0.5f, (b.y + d.y) * 0.5f };
+					const float angle = std::atan2(d.y - b.y, d.x - b.x);
+					const float half = std::hypot(d.x - b.x, d.y - b.y) * 0.5f;
+					ToolSpec tool{ PresetKind::Triangle, CreationMode::Drag };
+					tool.constraint = PlanarConstraint::Isosceles;
+					tool.constraintVertex = 0;
+					object = construct(tool, { { 0, toLocal(vertex(0), angle, middle).y }, { -half, 0 }, { half, 0 } });
+					place(object, angle, middle);
+					break;
+				}
+				object = construct(ToolSpec{ PresetKind::Triangle, CreationMode::Drag }, { vertex(0), vertex(1), vertex(2) });
+				break;
+			}
+			case CV::ShapeType::Quadrilateral:
+			{
+				const auto vertex = [&](std::size_t index) { return Vec2{ geometry.quad[index].x, geometry.quad[index].y }; };
+				switch (geometry.variant)
+				{
+				case CV::ShapeVariant::Parallelogram:
+				{
+					// 以中心为原点，对角顶点互为相反数，平行四边形约束精确成立。
+					const Vec2 a{ vertex(0).x - center.x, vertex(0).y - center.y }, b{ vertex(1).x - center.x, vertex(1).y - center.y };
+					object = construct(ToolSpec{ PresetKind::Parallelogram, CreationMode::Drag }, { a, b, { -a.x, -a.y }, { -b.x, -b.y } });
+					place(object, 0.0f, center);
+					break;
+				}
+				case CV::ShapeVariant::Rhombus:
+				{
+					// 两条对角线放在局部坐标轴上，四边等长精确成立。
+					const Vec2 first{ vertex(1).x - vertex(3).x, vertex(1).y - vertex(3).y }, second{ vertex(0).x - vertex(2).x, vertex(0).y - vertex(2).y };
+					const float a = std::hypot(first.x, first.y) * 0.5f, b = std::hypot(second.x, second.y) * 0.5f;
+					object = construct(ToolSpec{ PresetKind::Rhombus, CreationMode::Drag }, { { 0, -b }, { a, 0 }, { 0, b }, { -a, 0 } });
+					place(object, std::atan2(first.y, first.x), center);
+					break;
+				}
+				case CV::ShapeVariant::IsoscelesTrapezoid:
+				case CV::ShapeVariant::RightTrapezoid:
+				case CV::ShapeVariant::Trapezoid:
+				{
+					// 两底沿局部 x 轴；等腰梯形再以下底中点为原点，使两底中点对齐。
+					const bool isosceles = geometry.variant == CV::ShapeVariant::IsoscelesTrapezoid;
+					const float angle = std::atan2(vertex(2).y - vertex(3).y, vertex(2).x - vertex(3).x);
+					const Vec2 origin = isosceles ? Vec2{ (vertex(2).x + vertex(3).x) * 0.5f, (vertex(2).y + vertex(3).y) * 0.5f } : center;
+					const std::array<Vec2, 4> local = { toLocal(vertex(0), angle, origin), toLocal(vertex(1), angle, origin),
+						toLocal(vertex(2), angle, origin), toLocal(vertex(3), angle, origin) };
+					const float top = (local[0].y + local[1].y) * 0.5f, bottom = (local[2].y + local[3].y) * 0.5f;
+					ToolSpec tool{ PresetKind::Trapezoid, CreationMode::Drag };
+					if (isosceles)
+					{
+						const float halfTop = (local[1].x - local[0].x) * 0.5f, halfBase = (local[2].x - local[3].x) * 0.5f;
+						tool.constraint = PlanarConstraint::Isosceles;
+						object = construct(tool, { { -halfTop, top }, { halfTop, top }, { halfBase, bottom }, { -halfBase, bottom } });
+					}
+					else object = construct(tool, { { local[0].x, top }, { local[1].x, top }, { local[2].x, bottom }, { local[3].x, bottom } });
+					place(object, angle, origin);
+					break;
+				}
+				default:
+				{
+					// 一般四边形没有可保持的约束，按多边形保存四个顶点。
+					Construction construction;
+					construction.tool = ToolSpec{ PresetKind::Polygon, CreationMode::Points };
+					construction.start = vertex(0); construction.end = vertex(3);
+					construction.parameters = VertexConstruction{ { vertex(0), vertex(1), vertex(2), vertex(3) } };
+					object = MakeConstructedShape(construction, style, id);
+					break;
+				}
+				}
 				break;
 			}
 			case CV::ShapeType::RegularPolygon:
@@ -696,6 +791,7 @@ namespace Inkeys::Drawing::Draw3
 						" residual=" << model.residual << " coverage=" << model.coverage << " inlier_ratio=" << model.inlierRatio <<
 						" eligible=" << model.eligible << " can_correct=" << model.canCorrect <<
 						" output=" << CV::ShapeTypeName(model.outputType) <<
+						" variant=" << CV::ShapeVariantName(model.geometry.variant) <<
 						" reject_reason=" << CV::ShapeRecognitionRejectReasonName(model.rejectionReason) <<
 						" failed_conditions=[";
 					for (std::size_t failure = 0; failure < model.failureCount; ++failure)
@@ -729,7 +825,16 @@ namespace Inkeys::Drawing::Draw3
 						") geometry_rotation_deg=" << model.geometry.rotation * 57.29578f <<
 						" geometry_radius_px=" << model.geometry.radius <<
 						" square=" << model.geometry.square << " circle=" << model.geometry.circle <<
-						" fitted_corners_px=[";
+						" geometry_vertices_px=[";
+					// 三角形与四边形规整后的顶点；其它图形为空。
+					const std::size_t outputVertices = model.outputType == CV::ShapeType::Triangle ? 3 :
+						model.outputType == CV::ShapeType::Quadrilateral ? 4 : 0;
+					for (std::size_t v = 0; v < outputVertices; ++v)
+					{
+						const CV::InkPoint& point = outputVertices == 3 ? model.geometry.triangle[v] : model.geometry.quad[v];
+						output << (v ? "," : "") << '(' << point.x << ':' << point.y << ')';
+					}
+					output << "] fitted_corners_px=[";
 					for (std::size_t c = 0; c < model.fittedCorners.size(); ++c)
 					{
 						if (c) output << ',';
@@ -781,6 +886,12 @@ namespace Inkeys::Drawing::Draw3
 					" max_deformation_tolerance_multiple=" << threshold.maximumDeformationToleranceMultiple <<
 					" max_polygon_vertex_deviation_ratio=" << threshold.maximumPolygonVertexDeviationRatio <<
 					" max_confirmed_polygon_vertex_deviation_ratio=" << threshold.maximumConfirmedPolygonVertexDeviationRatio <<
+					" equilateral_side_tolerance=" << threshold.equilateralSideTolerance <<
+					" isosceles_side_tolerance=" << threshold.isoscelesSideTolerance <<
+					" right_angle_tolerance_deg=" << threshold.rightAngleToleranceDegrees <<
+					" parallel_tolerance_deg=" << threshold.parallelToleranceDegrees <<
+					" rhombus_side_tolerance=" << threshold.rhombusSideTolerance <<
+					" trapezoid_base_angle_tolerance_deg=" << threshold.trapezoidBaseAngleToleranceDegrees <<
 					" curvature_evidence_weight=" << threshold.curvatureEvidenceWeight <<
 					" min_stroke_on_edge=" << threshold.minimumStrokeOnEdgeRatio <<
 					" max_detour_perimeter_ratio=" << threshold.maximumDetourPerimeterRatio << '\n';

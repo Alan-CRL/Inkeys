@@ -37,6 +37,11 @@ namespace Inkeys::CV
 		constexpr float kStructureMinimumEdgeRatio = 0.35f;
 		constexpr float kStructureMaximumResidual = 0.15f;
 		constexpr float kStructureResidualMargin = 0.05f;
+		// 四边形的最短边不低于平均边长的这个比例，内角不小于这个角度。
+		constexpr float kQuadrilateralMinimumEdgeRatio = 0.25f;
+		constexpr float kQuadrilateralMinimumAngleDegrees = 30.0f;
+		// 四个角与直角的偏差都不超过这个值的四边形归矩形处理。
+		constexpr float kRectangleAngleToleranceDegrees = 10.0f;
 		using Reason = ShapeRecognitionRejectReason;
 		using Thresholds = ShapeRecognitionThresholds;
 
@@ -130,6 +135,8 @@ namespace Inkeys::CV
 			std::array<std::array<float, 4>, kMaximumShapeStrokeCount> contribution = {};
 			float tolerance = 0;
 			float minimumStrokeInlier = 1;
+			// 不为 None 时，这个模型只参与竞争（保护原稿不被别的模型顶替），不用它来纠正。
+			Reason correctionBlock = Reason::None;
 		};
 
 		float Length(cv::Point2f p) { return std::hypot(p.x, p.y); }
@@ -902,6 +909,202 @@ namespace Inkeys::CV
 			return metrics;
 		}
 
+		float SideDifference(float a, float b) { return std::abs(a - b) / std::max({ a, b, 1e-6f }); }
+
+		float InteriorAngle(cv::Point2f previous, cv::Point2f vertex, cv::Point2f next)
+		{
+			const auto a = previous - vertex, b = next - vertex;
+			const float lengths = Length(a) * Length(b);
+			return lengths < 1e-6f ? 0.0f : std::acos(std::clamp(Dot(a, b) / lengths, -1.0f, 1.0f));
+		}
+
+		cv::Point2f Rotated(cv::Point2f vector, float angle)
+		{
+			const float c = std::cos(angle), s = std::sin(angle);
+			return { vector.x * c - vector.y * s, vector.x * s + vector.y * c };
+		}
+
+		cv::Point2f Unit(cv::Point2f vector)
+		{
+			const float length = Length(vector);
+			return length < 1e-6f ? cv::Point2f{ 1, 0 } : vector * (1 / length);
+		}
+
+		// 把最接近水平的一条边转到水平。整体刚性旋转，不破坏已经吸附好的等长、平行、直角。
+		template <std::size_t N>
+		void LevelRigid(std::array<cv::Point2f, N>& vertices, float snapAngle, float snapLimit, ShapeHypothesis& h)
+		{
+			cv::Point2f center{};
+			for (const auto v : vertices) center += v;
+			center *= 1.0f / static_cast<float>(N);
+			float smallest = snapAngle, rotation = 0;
+			bool found = false;
+			for (std::size_t e = 0; e < N; ++e)
+			{
+				const auto delta = vertices[(e + 1) % N] - vertices[e];
+				const float tilt = WrapAngle(std::atan2(delta.y, delta.x), kPi);
+				if (std::abs(tilt) <= smallest) { smallest = std::abs(tilt); rotation = -tilt; found = true; }
+			}
+			if (!found) return;
+			float reach = 0;
+			for (const auto v : vertices) reach = std::max(reach, Length(v - center));
+			const float displacement = reach * 2 * std::sin(std::abs(rotation) * 0.5f);
+			if (displacement > snapLimit) return;
+			for (auto& v : vertices) v = center + Rotated(v - center, rotation);
+			h.fittedAngleDegrees = -rotation * 180 / kPi; h.snapDisplacementDip = displacement; h.rotationSnapped = true;
+		}
+
+		struct TriangleCandidate { ShapeVariant variant; std::array<cv::Point2f, 3> vertices; };
+		struct QuadCandidate { ShapeVariant variant; std::array<cv::Point2f, 4> vertices; };
+
+		// 三角形的规整阶梯：等边 → 等腰，等腰直角 → 直角，最后是不改形状的一般三角形。
+		std::vector<TriangleCandidate> TriangleLadder(const std::array<cv::Point2f, 3>& v, const Thresholds& t)
+		{
+			std::vector<TriangleCandidate> ladder;
+			// side[i] 是顶点 i 的对边；顶点 i 的两条邻边是 side[(i+1)%3] 与 side[(i+2)%3]。
+			std::array<float, 3> side = {}, angle = {};
+			for (std::size_t i = 0; i < 3; ++i)
+			{
+				side[i] = Length(v[(i + 1) % 3] - v[(i + 2) % 3]);
+				angle[i] = InteriorAngle(v[(i + 2) % 3], v[i], v[(i + 1) % 3]);
+			}
+			const float longest = std::max({ side[0], side[1], side[2] }), shortest = std::min({ side[0], side[1], side[2] });
+			std::size_t apex = 0, corner = 0;
+			for (std::size_t i = 1; i < 3; ++i)
+			{
+				if (SideDifference(side[(i + 1) % 3], side[(i + 2) % 3]) < SideDifference(side[(apex + 1) % 3], side[(apex + 2) % 3])) apex = i;
+				if (std::abs(angle[i] - kPi * 0.5f) < std::abs(angle[corner] - kPi * 0.5f)) corner = i;
+			}
+			const auto legsEqual = [&](std::size_t i) { return SideDifference(side[(i + 1) % 3], side[(i + 2) % 3]) <= t.isoscelesSideTolerance; };
+			const bool right = std::abs(angle[corner] - kPi * 0.5f) <= t.rightAngleToleranceDegrees * kPi / 180;
+			// 以顶点 i 为顶角：底边不动，顶角移到底边的中垂线上。
+			const auto isosceles = [&](std::size_t i) -> std::array<cv::Point2f, 3>
+			{
+				const auto b = v[(i + 1) % 3], d = v[(i + 2) % 3], middle = (b + d) * 0.5f;
+				const auto along = Unit(d - b);
+				const cv::Point2f normal{ -along.y, along.x };
+				return { middle + normal * Dot(v[i] - middle, normal), b, d };
+			};
+			// 以顶点 i 为直角：斜边不动，直角顶点移到以斜边为直径的圆上；等腰直角再移到中垂线上。
+			const auto rightAngled = [&](std::size_t i, bool equalLegs) -> std::array<cv::Point2f, 3>
+			{
+				const auto q = v[(i + 1) % 3], r = v[(i + 2) % 3], middle = (q + r) * 0.5f;
+				const float radius = Length(r - q) * 0.5f;
+				cv::Point2f direction = Unit(v[i] - middle);
+				if (equalLegs)
+				{
+					const auto along = Unit(r - q);
+					const cv::Point2f normal{ -along.y, along.x };
+					direction = Dot(v[i] - middle, normal) >= 0 ? normal : -normal;
+				}
+				return { middle + direction * radius, q, r };
+			};
+			if (longest > 0 && (longest - shortest) / longest <= t.equilateralSideTolerance)
+			{
+				cv::Point2f center = (v[0] + v[1] + v[2]) * (1.0f / 3);
+				const float radius = (Length(v[0] - center) + Length(v[1] - center) + Length(v[2] - center)) / 3;
+				const float step = (Cross(v[1] - v[0], v[2] - v[0]) >= 0 ? 1.0f : -1.0f) * 2 * kPi / 3;
+				double c = 0, s = 0;
+				for (std::size_t i = 0; i < 3; ++i)
+				{
+					const auto delta = v[i] - center;
+					const float base = std::atan2(delta.y, delta.x) - step * static_cast<float>(i);
+					c += std::cos(base); s += std::sin(base);
+				}
+				const float phase = static_cast<float>(std::atan2(s, c));
+				std::array<cv::Point2f, 3> regular;
+				for (std::size_t i = 0; i < 3; ++i)
+				{
+					const float theta = phase + step * static_cast<float>(i);
+					regular[i] = center + cv::Point2f{ std::cos(theta), std::sin(theta) } * radius;
+				}
+				ladder.push_back({ ShapeVariant::EquilateralTriangle, regular });
+			}
+			// 各档独立判定：前一档因改动过大被放弃时，后面符合条件的档仍有机会。
+			if (right && legsEqual(corner)) ladder.push_back({ ShapeVariant::IsoscelesRightTriangle, rightAngled(corner, true) });
+			if (legsEqual(apex)) ladder.push_back({ ShapeVariant::IsoscelesTriangle, isosceles(apex) });
+			if (right) ladder.push_back({ ShapeVariant::RightTriangle, rightAngled(corner, false) });
+			ladder.push_back({ ShapeVariant::None, v });
+			return ladder;
+		}
+
+		// 四边形的规整阶梯：菱形 → 平行四边形，等腰梯形或直角梯形 → 梯形，最后是不改形状的一般四边形。
+		std::vector<QuadCandidate> QuadrilateralLadder(const std::array<cv::Point2f, 4>& q, const Thresholds& t)
+		{
+			std::vector<QuadCandidate> ladder;
+			// 对边方向相反，偏差取一条边与另一条反向之间的夹角。
+			const auto deviation = [&](std::size_t e)
+			{
+				const auto a = q[(e + 1) % 4] - q[e], b = q[(e + 2) % 4] - q[(e + 3) % 4];
+				const float lengths = Length(a) * Length(b);
+				return lengths < 1e-6f ? kPi : std::acos(std::clamp(Dot(a, b) / lengths, -1.0f, 1.0f));
+			};
+			const float parallel = t.parallelToleranceDegrees * kPi / 180;
+			const bool first = deviation(0) <= parallel, second = deviation(1) <= parallel;
+			if (first && second)
+			{
+				// 最小二乘的平行四边形：中心不动，两条半对角线各取对角顶点差的一半。
+				const auto center = (q[0] + q[1] + q[2] + q[3]) * 0.25f;
+				const auto d1 = (q[0] - q[2]) * 0.5f, d2 = (q[1] - q[3]) * 0.5f;
+				float longest = 0, shortest = (std::numeric_limits<float>::max)();
+				for (std::size_t e = 0; e < 4; ++e)
+				{
+					const float length = Length(q[(e + 1) % 4] - q[e]);
+					longest = std::max(longest, length); shortest = std::min(shortest, length);
+				}
+				// 是否菱形看拟合出的四条边：规整成平行四边形之后对边已被平均，会把不等的边抹平。
+				if (SideDifference(longest, shortest) <= t.rhombusSideTolerance)
+				{
+					// 菱形的对角线互相垂直：两条半对角线各转一半的偏差。
+					const float between = std::atan2(Cross(d1, d2), Dot(d1, d2));
+					const float half = ((between >= 0 ? kPi * 0.5f : -kPi * 0.5f) - between) * 0.5f;
+					const auto r1 = Rotated(d1, -half), r2 = Rotated(d2, half);
+					ladder.push_back({ ShapeVariant::Rhombus, { center + r1, center + r2, center - r1, center - r2 } });
+				}
+				ladder.push_back({ ShapeVariant::Parallelogram, { center + d1, center + d2, center - d1, center - d2 } });
+			}
+			else if (first || second)
+			{
+				// 调整顶点顺序，使 v0→v1 与 v3→v2 是同向的两底。
+				const std::size_t shift = first ? 0 : 1;
+				const std::array<cv::Point2f, 4> v = { q[shift], q[(shift + 1) % 4], q[(shift + 2) % 4], q[(shift + 3) % 4] };
+				const auto along = Unit((v[1] - v[0]) + (v[2] - v[3]));
+				const auto topMiddle = (v[0] + v[1]) * 0.5f, baseMiddle = (v[3] + v[2]) * 0.5f;
+				const auto onLine = [&](cv::Point2f middle, cv::Point2f point) { return middle + along * Dot(point - middle, along); };
+				std::array<cv::Point2f, 4> trapezoid = { onLine(topMiddle, v[0]), onLine(topMiddle, v[1]), onLine(baseMiddle, v[2]), onLine(baseMiddle, v[3]) };
+				const auto offset = baseMiddle - topMiddle;
+				const float height = Length(offset - along * Dot(offset, along));
+				if (height > 1e-3f)
+				{
+					// 两腰相对于“垂直于底”的倾斜量；等腰时一正一负、大小相等。
+					const float leftSkew = Dot(trapezoid[3] - trapezoid[0], along), rightSkew = Dot(trapezoid[2] - trapezoid[1], along);
+					const float leftAngle = std::atan2(leftSkew, height), rightAngle = std::atan2(rightSkew, height);
+					const float rightTolerance = t.rightAngleToleranceDegrees * kPi / 180;
+					if (std::abs(leftAngle + rightAngle) <= t.trapezoidBaseAngleToleranceDegrees * kPi / 180)
+					{
+						// 两底中点对齐：上底与下底各移一半。
+						auto shaped = trapezoid;
+						const auto move = along * (Dot(topMiddle - baseMiddle, along) * 0.5f);
+						shaped[0] -= move; shaped[1] -= move; shaped[2] += move; shaped[3] += move;
+						ladder.push_back({ ShapeVariant::IsoscelesTrapezoid, shaped });
+					}
+					if (std::min(std::abs(leftAngle), std::abs(rightAngle)) <= rightTolerance)
+					{
+						// 让更接近垂直的那条腰垂直于两底：它的两个端点沿底边方向各移一半。
+						auto shaped = trapezoid;
+						if (std::abs(leftAngle) <= std::abs(rightAngle))
+						{ shaped[0] += along * (leftSkew * 0.5f); shaped[3] -= along * (leftSkew * 0.5f); }
+						else
+						{ shaped[1] += along * (rightSkew * 0.5f); shaped[2] -= along * (rightSkew * 0.5f); }
+						ladder.push_back({ ShapeVariant::RightTrapezoid, shaped });
+					}
+					ladder.push_back({ ShapeVariant::Trapezoid, trapezoid });
+				}
+			}
+			ladder.push_back({ ShapeVariant::None, q });
+			return ladder;
+		}
+
 		// 出头的笔画会让凸包多出接近平角的顶点；逐个去掉最平的，剩下的才是笔迹真正的角。
 		void PruneFlatVertices(std::vector<cv::Point2f>& polygon)
 		{
@@ -981,6 +1184,10 @@ namespace Inkeys::CV
 			const float snapLimit = std::max(2 * tolerance, t.maximumSnapDisplacementRatio * model.shortSide);
 			const float scale = PixelsPerDip(ink.context);
 			h.deformationLimitDip = t.maximumDeformationToleranceMultiple * tolerance;
+			// x/y 标尺不同时，DIP 里等长、垂直的图形换算到画布像素后不再等长、垂直，无法按带约束的预设构造；
+			// 这时仍按子类规整，但只把顶点交出去。
+			const bool constrainable = std::abs(ink.context.dipPerPixelX - ink.context.dipPerPixelY) <=
+				1e-4f * std::max(ink.context.dipPerPixelX, ink.context.dipPerPixelY);
 			Model shaped;
 			bool built = false;
 			switch (model.kind)
@@ -1057,31 +1264,73 @@ namespace Inkeys::CV
 			}
 			case ShapeModelKind::Triangle:
 			{
-				std::array<cv::Point2f, 3> vertices = { model.vertices[0], model.vertices[1], model.vertices[2] };
-				// 只把最接近水平的一条边摆平，其余顶点不动。
-				std::size_t level = 3;
-				float smallest = snapAngle;
-				for (std::size_t e = 0; e < 3; ++e)
+				const std::array<cv::Point2f, 3> fitted = { model.vertices[0], model.vertices[1], model.vertices[2] };
+				// 从约束最多的一档开始试，规整后的改动超过变形限度就退到下一档。
+				for (const auto& candidate : TriangleLadder(fitted, t))
 				{
-					const auto delta = vertices[(e + 1) % 3] - vertices[e];
-					const float tilt = std::abs(std::atan2(delta.y, std::abs(delta.x)));
-					if (tilt <= smallest && std::abs(delta.y) * 0.5f <= snapLimit) { smallest = tilt; level = e; }
+					auto vertices = candidate.vertices;
+					h.rotationSnapped = false; h.fittedAngleDegrees = 0; h.snapDisplacementDip = 0;
+					if (candidate.variant != ShapeVariant::None) LevelRigid(vertices, snapAngle, snapLimit, h);
+					else
+					{
+						// 一般三角形只把最接近水平的一条边摆平，其余顶点不动。
+						std::size_t level = 3;
+						float smallest = snapAngle;
+						for (std::size_t e = 0; e < 3; ++e)
+						{
+							const auto delta = vertices[(e + 1) % 3] - vertices[e];
+							const float tilt = std::abs(std::atan2(delta.y, std::abs(delta.x)));
+							if (tilt <= smallest && std::abs(delta.y) * 0.5f <= snapLimit) { smallest = tilt; level = e; }
+						}
+						if (level < 3)
+						{
+							auto& a = vertices[level]; auto& b = vertices[(level + 1) % 3];
+							h.snapDisplacementDip = std::abs(a.y - b.y) * 0.5f;
+							h.fittedAngleDegrees = smallest * 180 / kPi;
+							a.y = b.y = (a.y + b.y) * 0.5f; h.rotationSnapped = true;
+						}
+					}
+					// 带约束的档按摆平之前的轮廓检查变形，与矩形、正多边形一致：摆平带来的位移已由摆正限度单独限制。
+					const auto& outline = candidate.variant != ShapeVariant::None ? candidate.vertices : vertices;
+					shaped = {};
+					shaped.kind = ShapeModelKind::Triangle;
+					shaped.vertices.assign(outline.begin(), outline.end());
+					built = FinishModel(shaped, t.cornerZoneEdgeRatio);
+					h.geometry.variant = constrainable ? candidate.variant : ShapeVariant::None;
+					cv::Point2f center{};
+					for (std::size_t i = 0; i < 3; ++i) { h.geometry.triangle[i] = ToPixel(vertices[i], ink); center += vertices[i]; }
+					h.geometry.center = ToPixel(center * (1.0f / 3), ink);
+					if (candidate.variant == ShapeVariant::None) break;
+					if (built && DeformationP90(shaped, ink, mask) <= h.deformationLimitDip) break;
 				}
-				if (level < 3)
-				{
-					auto& a = vertices[level]; auto& b = vertices[(level + 1) % 3];
-					h.snapDisplacementDip = std::abs(a.y - b.y) * 0.5f;
-					h.fittedAngleDegrees = smallest * 180 / kPi;
-					a.y = b.y = (a.y + b.y) * 0.5f; h.rotationSnapped = true;
-				}
-				shaped = {};
-				shaped.kind = ShapeModelKind::Triangle;
-				shaped.vertices.assign(vertices.begin(), vertices.end());
-				built = FinishModel(shaped, t.cornerZoneEdgeRatio);
 				h.outputType = ShapeType::Triangle;
-				cv::Point2f center{};
-				for (std::size_t i = 0; i < 3; ++i) { h.geometry.triangle[i] = ToPixel(vertices[i], ink); center += vertices[i]; }
-				h.geometry.center = ToPixel(center * (1.0f / 3), ink);
+				break;
+			}
+			case ShapeModelKind::Quadrilateral:
+			{
+				if (metrics.correctionBlock != Reason::None)
+				{
+					h.outputType = ShapeType::Unknown; h.rejectionReason = metrics.correctionBlock;
+					return;
+				}
+				const std::array<cv::Point2f, 4> fitted = { model.vertices[0], model.vertices[1], model.vertices[2], model.vertices[3] };
+				for (const auto& candidate : QuadrilateralLadder(fitted, t))
+				{
+					auto vertices = candidate.vertices;
+					h.rotationSnapped = false; h.fittedAngleDegrees = 0; h.snapDisplacementDip = 0;
+					LevelRigid(vertices, snapAngle, snapLimit, h);
+					shaped = {};
+					shaped.kind = ShapeModelKind::Quadrilateral;
+					shaped.vertices.assign(candidate.vertices.begin(), candidate.vertices.end());
+					built = FinishModel(shaped, t.cornerZoneEdgeRatio) && cv::isContourConvex(shaped.vertices);
+					h.geometry.variant = constrainable ? candidate.variant : ShapeVariant::None;
+					cv::Point2f center{};
+					for (std::size_t i = 0; i < 4; ++i) { h.geometry.quad[i] = ToPixel(vertices[i], ink); center += vertices[i]; }
+					h.geometry.center = ToPixel(center * 0.25f, ink);
+					if (candidate.variant == ShapeVariant::None) break;
+					if (built && DeformationP90(shaped, ink, mask) <= h.deformationLimitDip) break;
+				}
+				h.outputType = ShapeType::Quadrilateral;
 				break;
 			}
 			case ShapeModelKind::RegularPolygon:
@@ -1246,7 +1495,7 @@ namespace Inkeys::CV
 		case ShapeRecognitionRejectReason::LoopedStroke: return "looped_stroke";
 		case ShapeRecognitionRejectReason::DeformationTooLarge: return "deformation_too_large";
 		case ShapeRecognitionRejectReason::IrregularPolygon: return "irregular_polygon";
-		case ShapeRecognitionRejectReason::CornerCountMismatch: return "corner_count_mismatch";
+		case ShapeRecognitionRejectReason::StructureMismatch: return "structure_mismatch";
 		case ShapeRecognitionRejectReason::DetourTooLong: return "detour_too_long";
 		default: return "unexpected_exception";
 		}
@@ -1293,7 +1542,25 @@ namespace Inkeys::CV
 		case ShapeType::Ellipse: return "ellipse";
 		case ShapeType::Triangle: return "triangle";
 		case ShapeType::RegularPolygon: return "regular_polygon";
+		case ShapeType::Quadrilateral: return "quadrilateral";
 		default: return "unknown";
+		}
+	}
+
+	const char* ShapeVariantName(ShapeVariant variant) noexcept
+	{
+		switch (variant)
+		{
+		case ShapeVariant::EquilateralTriangle: return "equilateral_triangle";
+		case ShapeVariant::IsoscelesTriangle: return "isosceles_triangle";
+		case ShapeVariant::RightTriangle: return "right_triangle";
+		case ShapeVariant::IsoscelesRightTriangle: return "isosceles_right_triangle";
+		case ShapeVariant::Rhombus: return "rhombus";
+		case ShapeVariant::Parallelogram: return "parallelogram";
+		case ShapeVariant::IsoscelesTrapezoid: return "isosceles_trapezoid";
+		case ShapeVariant::RightTrapezoid: return "right_trapezoid";
+		case ShapeVariant::Trapezoid: return "trapezoid";
+		default: return "none";
 		}
 	}
 
@@ -1346,7 +1613,7 @@ namespace Inkeys::CV
 		const auto& winner = hypotheses[best];
 		if (winner.quality < thresholds.minimumConfidence) selection.rejectionReason = Reason::ConfidenceTooLow;
 		else if (selection.margin + 1e-6f < thresholds.minimumModelMargin) selection.rejectionReason = Reason::AmbiguousModels;
-		else if (winner.model == ShapeModelKind::Line || winner.model == ShapeModelKind::Quadrilateral)
+		else if (winner.model == ShapeModelKind::Line)
 			selection.rejectionReason = Reason::UnsupportedShape;
 		else if (!winner.canCorrect || winner.outputType == ShapeType::Unknown)
 			selection.rejectionReason = winner.rejectionReason != Reason::None ? winner.rejectionReason : Reason::UnsupportedShape;
@@ -1535,7 +1802,25 @@ namespace Inkeys::CV
 			const auto rectangleIndex = static_cast<std::size_t>(ShapeModelKind::Rectangle);
 			const auto quadIndex = static_cast<std::size_t>(ShapeModelKind::Quadrilateral);
 			const auto ellipseIndex = static_cast<std::size_t>(ShapeModelKind::Ellipse);
-			if (present[rectangleIndex] && present[quadIndex] && bestMetrics[rectangleIndex].hypothesis.eligible)
+			if (present[quadIndex] && bestMetrics[quadIndex].hypothesis.eligible)
+			{
+				// 有过短的边或接近平角、过尖的角的四边形，多半是三角形切了一个角或矩形某条边鼓了一下。
+				const auto& quad = bestModels[quadIndex];
+				float minimumEdge = quad.perimeter, minimumAngle = kPi, maximumAngle = 0;
+				for (std::size_t i = 0; i < 4; ++i)
+				{
+					minimumEdge = std::min(minimumEdge, quad.arc[i + 1] - quad.arc[i]);
+					const float interior = kPi - quad.exterior[i];
+					minimumAngle = std::min(minimumAngle, interior); maximumAngle = std::max(maximumAngle, interior);
+				}
+				if (minimumEdge * 4 < kQuadrilateralMinimumEdgeRatio * quad.perimeter ||
+					minimumAngle < kQuadrilateralMinimumAngleDegrees * kPi / 180 || maximumAngle > kStructureMaximumAngleDegrees * kPi / 180)
+				{
+					Fail(bestMetrics[quadIndex].hypothesis, Reason::IrregularPolygon);
+					bestMetrics[quadIndex].hypothesis.eligible = false;
+				}
+			}
+			if (present[quadIndex])
 			{
 				const auto& quad = bestModels[quadIndex];
 				float angleDeviation = 0;
@@ -1545,12 +1830,39 @@ namespace Inkeys::CV
 					const auto b = quad.vertices[(i + 2) % 4] - quad.vertices[(i + 1) % 4];
 					angleDeviation = std::max(angleDeviation, std::asin(std::clamp(std::abs(Dot(a, b)) / (Length(a) * Length(b)), 0.0f, 1.0f)) * 180 / kPi);
 				}
-				// 自由四边形只有明显非正交且改善充分时才是另一种解释。
-				const float improvement = bestMetrics[quadIndex].hypothesis.quality - bestMetrics[rectangleIndex].hypothesis.quality + 0.03f;
-				if (angleDeviation <= 10 || improvement < t.minimumModelMargin)
+				auto& quadHypothesis = bestMetrics[quadIndex].hypothesis;
+				if (angleDeviation <= kRectangleAngleToleranceDegrees)
 				{
-					bestMetrics[quadIndex].hypothesis.eligible = false;
-					bestMetrics[quadIndex].hypothesis.rejectionReason = Reason::EquivalentModel;
+					// 四个角都接近直角：这是矩形的事。
+					if (present[rectangleIndex] && bestMetrics[rectangleIndex].hypothesis.eligible)
+					{
+						quadHypothesis.eligible = false;
+						quadHypothesis.rejectionReason = Reason::EquivalentModel;
+					}
+					else
+					{
+						// 矩形自己没有通过（例如低于书写大小）：四边形留在竞争里，免得被椭圆之类顶替，但不用它来纠正。
+						const Reason rectangleReason = present[rectangleIndex] ? bestMetrics[rectangleIndex].hypothesis.rejectionReason : Reason::None;
+						bestMetrics[quadIndex].correctionBlock = rectangleReason != Reason::None ? rectangleReason : Reason::UnsupportedShape;
+					}
+				}
+				else if (present[rectangleIndex] && bestMetrics[rectangleIndex].hypothesis.eligible)
+				{
+					// 明显不带直角、并且自由四边形在收紧的容差下贴得更紧时，矩形只是靠圆角放宽勉强贴上，退出竞争；
+					// 否则沿用“改善充分才算另一种解释”。
+					auto& rectangleHypothesis = bestMetrics[rectangleIndex].hypothesis;
+					const float improvement = quadHypothesis.quality - rectangleHypothesis.quality + 0.03f;
+					if (quadHypothesis.eligible &&
+						quadHypothesis.strictResidual + kStructureResidualMargin <= rectangleHypothesis.strictResidual)
+					{
+						quadHypothesis.structureConfirmed = true;
+						Fail(rectangleHypothesis, Reason::StructureMismatch); rectangleHypothesis.eligible = false;
+					}
+					else if (improvement < t.minimumModelMargin)
+					{
+						quadHypothesis.eligible = false;
+						quadHypothesis.rejectionReason = Reason::EquivalentModel;
+					}
 				}
 			}
 			// 角点结构：笔迹确实画了五个或六个角时，矩形（靠圆角放宽）与椭圆（靠宽容差）也能勉强贴上，
@@ -1563,6 +1875,8 @@ namespace Inkeys::CV
 				for (const auto other : { rectangleIndex, ellipseIndex })
 					if (present[other]) confirmed = confirmed &&
 						h.structureResidual + kStructureResidualMargin <= bestMetrics[other].hypothesis.strictResidual;
+				// 自由四边形贴得不比它差时，多出来的角没有依据（四边形可能正替一个没通过的矩形保护着原稿）。
+				if (present[quadIndex]) confirmed = confirmed && h.structureResidual <= bestMetrics[quadIndex].hypothesis.strictResidual;
 				h.structureConfirmed = confirmed;
 				const float limit = confirmed ? t.maximumConfirmedPolygonVertexDeviationRatio : t.maximumPolygonVertexDeviationRatio;
 				if (h.vertexDeviationRatio > limit) { Fail(h, Reason::IrregularPolygon); h.eligible = false; }
@@ -1571,7 +1885,7 @@ namespace Inkeys::CV
 					for (std::size_t i = 0; i < present.size(); ++i)
 					{
 						if (!present[i] || i == regularIndex || !bestModels[i].closed) continue;
-						Fail(bestMetrics[i].hypothesis, Reason::CornerCountMismatch);
+						Fail(bestMetrics[i].hypothesis, Reason::StructureMismatch);
 						bestMetrics[i].hypothesis.eligible = false;
 					}
 				}
