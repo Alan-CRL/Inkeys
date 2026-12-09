@@ -183,6 +183,9 @@ void ColorPicker::Retarget(bool open, COLORREF color, double opacityPercent, dou
 ButtonAnimationResult ColorPicker::Advance(const ButtonAnimationContext& animation, bool deferButtons)
 {
  ButtonAnimationResult result;
+ // 悬停对账必须早于下方按钮视觉推进，Start/Stop 才能与旧路径一样在本帧开始推进。
+ // 宿主已在帧首按一致快照对账时本帧不再读请求（消费标志）；没有宿主帧首调用的使用者（形状编辑器）仍在此对账。
+ if (!std::exchange(hoverReconciledThisFrame_, false)) ApplyHover(RequestedHover());
  buttonsDeferred_ = deferButtons; buttonAnimation_ = animation;
  const UiAnimationAdvanceContextClass context{animation.dtSeconds, animation.speedRate, animation.animationEnabled, animation.forceReplace};
  for (auto* value : {&progress, &toneMix, &holdOpacity, &holdRingOpacity, &holdTextMix, &display_[0], &display_[1], &display_[2], &display_[3]})
@@ -324,12 +327,48 @@ ButtonPointerResult ColorPicker::ButtonInput(ButtonPointerEvent event, ColorPick
 void ColorPicker::SetHover(ColorPickerPart part)
 {
  lock_guard lock(gestureMutex_);
- // 同一目标的连续 Move 不重启悬停/淡出；只有离开原目标才安排一次退场。
+ // 交互侧只写请求；视觉由渲染侧 ReconcileHover 派生（同一目标的连续 Move 不重启悬停/淡出）。
+ // 与旧实现逐条对应：旧部位 Stop(淡出) → Leave(Fade)，新部位 Start → Enter；每次写都取新序号，
+ // 两帧之间经过另一个按钮再返回（色调→关闭→色调）时两个部位各自重放最后一条，关闭键的淡出照旧从当前值重启。
  if (part == hoverPart_) return;
- for (auto pair : {std::pair{&tone_, ColorPickerPart::Tone}, std::pair{&close_, ColorPickerPart::Close}})
-  if (pair.second == part) StartButtonHoverVisual(*pair.first);
-  else if (pair.second == hoverPart_) StopButtonHoverVisual(*pair.first, false);
+ {
+  lock_guard requests(hoverRequestMutex_);
+  for (auto pair : {std::pair{&toneHoverRequest_, ColorPickerPart::Tone}, std::pair{&closeHoverRequest_, ColorPickerPart::Close}})
+   if (pair.second == hoverPart_) pair.first->Leave(HoverLeave::Fade);
+  for (auto pair : {std::pair{&toneHoverRequest_, ColorPickerPart::Tone}, std::pair{&closeHoverRequest_, ColorPickerPart::Close}})
+   if (pair.second == part) pair.first->Enter();
+ }
  hoverPart_ = part;
+}
+ColorPickerHoverRequest ColorPicker::RequestedHover() const
+{
+ lock_guard requests(hoverRequestMutex_);
+ return {toneHoverRequest_.Read(), closeHoverRequest_.Read()};
+}
+void ColorPicker::AssignRequestedHover(const ColorPickerHoverRequest& request)
+{
+ lock_guard requests(hoverRequestMutex_);
+ toneHoverRequest_.Assign(request.tone);
+ closeHoverRequest_.Assign(request.close);
+}
+void ColorPicker::ReconcileHover() { ReconcileHover(RequestedHover()); }
+void ColorPicker::ReconcileHover(const ColorPickerHoverRequest& request)
+{
+ hoverReconciledThisFrame_ = true;
+ ApplyHover(request);
+}
+void ColorPicker::ApplyHover(const ColorPickerHoverRequest& request)
+{
+ // 每个有悬停视觉的部位各自对账：序号变化重放该部位最后一条进入/离开。按下由 colorPicker*Press 派生，Press 不动视觉。
+ struct Ops
+ {
+  ButtonClass& button;
+  void Enter() const { StartButtonHoverVisual(button); }
+  void Leave(HoverLeave mode) const { ApplyHoverLeave(button, mode); }
+  void Press(bool) const noexcept {}
+ };
+ (void)toneHoverApplied_.Reconcile(request.tone, Ops{tone_});
+ (void)closeHoverApplied_.Reconcile(request.close, Ops{close_});
 }
 VisualSampler ColorPicker::MakeVisualSampler(VisualSamplerContext context) const
 {

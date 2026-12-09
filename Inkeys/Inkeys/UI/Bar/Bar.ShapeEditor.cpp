@@ -690,7 +690,8 @@ namespace Inkeys::UI::Bar
 		}
 		ButtonPointerState pointer;
 		ShapeUiIdentity buttonIdentity; // 按钮按下时冻结场景，后续纯视觉呈现不能取消本次点击。
-		unsigned hover = 0, pressed = 0, appliedHover = 0, appliedPressed = 0;
+		unsigned hover = 0, pressed = 0, appliedPressed = 0;
+		Inkeys::UI::UI3::HoverTargetReconciler<unsigned> hoverVisual{0u}; // 仅渲染侧：已施加的悬停按钮
 		bool constructionGesture = false;
 		bool gesture = false, paletteGesture = false, dismissGesture = false;
 		ShapeStyle pickerBaseStyle;
@@ -1604,6 +1605,8 @@ namespace Inkeys::UI::Bar
 			buttons[SidesEntry]->name.SetStringImmediate(std::to_wstring(object.construction ? object.construction->tool.sides : 3));
 			const COLORREF currentColor = ShapeRgbToUiColor(object.style.stroke ? object.style.strokeRgb : object.style.fillRgb);
 			bool rowStable = toolbarWidthValue.IsSame() && toolbarHeightValue.IsSame();
+			// 悬停计划在 Retarget 之后逐按钮执行（保持原顺序），循环后提交；跳过的按钮不施加。
+			const auto hoverPlan = hoverVisual.Prepare(hoverId);
 			for (unsigned id = 1; id<Count; ++id) if (id != Rotate && id != Tone && id != PickerClose)
 			{
 				auto& p = *buttons[id]; const unsigned panel = EditorPanel(id);
@@ -1621,8 +1624,8 @@ namespace Inkeys::UI::Bar
 				Inkeys::UI::UI3::RetargetButtonInteractionVisual(DesktopBarInstance().barStyle.darkStyle, p, wanted[id], true, selected, panel ? .12 : batchDuration,
 					badge ? std::optional<COLORREF>(GetThemeColor(ThemeColorEnum::TextPrimary)) : std::nullopt, badge ? selected : !Resource(id).empty());
 				if (!panel && layoutChanged) { p.icon.pct.SetTar(p.icon.pct.tar, batchDuration, std::nullopt, true, batchCurve); p.name.pct.SetTar(p.name.pct.tar, batchDuration, std::nullopt, true, batchCurve); }
-				if (id == hoverId && id != appliedHover) StartButtonHoverVisual(p);
-				if (id == appliedHover && id != hoverId) StopButtonHoverVisual(p, false);
+				if (hoverPlan.Enters(id)) StartButtonHoverVisual(p);
+				if (hoverPlan.Leaves(id)) StopButtonHoverVisual(p, false);
 				if (id == pressedId || id == appliedPressed) SetButtonPressedVisual(p, id == pressedId);
 				if (!panel) { layoutValue(x[id], targetX[id]); layoutValue(y[id], targetY[id]); }
 				else { x[id].SetDirect(targetX[id]); y[id].SetDirect(targetY[id]); }
@@ -1656,7 +1659,7 @@ namespace Inkeys::UI::Bar
 				d.button.frame->SetDirect(GetThemeColor(ThemeColorEnum::Divider));
 			}
 			if (static_cast<bool>(UiAnimationEnabled)) memberBatch.Advance(dt, speed); else memberBatch.Restart(0);
-			active |= memberBatch.IsActive(); appliedHover = hoverId; appliedPressed = pressedId;
+			active |= memberBatch.IsActive(); hoverVisual.Commit(hoverId); appliedPressed = pressedId;
 			// 子控件与面板逐帧共用同一材质权重，避免浅色按钮仍解析为深色点光。
 			for (auto& p : buttons) if (p) p->button.lightMaterial = lightWeight;
 			for (auto& p : dividers) p->button.lightMaterial = lightWeight;
@@ -2922,26 +2925,81 @@ namespace Inkeys::UI::Bar
 			ColorPicker picker;
 			auto& background = picker.Button(ColorPickerPart::Tone).button.pct;
 			const UiAnimationAdvanceContextClass animation{.05, 1, true, false};
+			// 输入只写悬停请求，视觉由渲染侧对账派生；ReconcileHover 即 Advance 开头的同一步，
+			// 此处单独调用以保留下面手动推进背景动画的断言口径。
 			picker.ButtonInput(ButtonPointerEvent::Move, ColorPickerPart::Tone);
+			expect(background.tar == 0, "picker input only writes the hover request");
+			picker.ReconcileHover();
 			(void)UiAdvanceAnimation(background, animation);
 			const double hoverProgress = background.progress;
 			picker.ButtonInput(ButtonPointerEvent::Move, ColorPickerPart::Tone);
+			picker.ReconcileHover();
 			expect(hoverProgress > 0 && background.progress == hoverProgress
 				&& background.tar == ButtonHoverOpacity && picker.CloseHoverStage() == ButtonHoverStageEnum::None,
 				"picker repeated hover preserves progress and leaves untouched buttons idle");
 			picker.SetHover(ColorPickerPart::Outside);
+			picker.ReconcileHover();
 			(void)UiAdvanceAnimation(background, animation);
 			const double fadeProgress = background.progress;
 			picker.SetHover(ColorPickerPart::Outside);
+			picker.ReconcileHover();
 			expect(fadeProgress > 0 && background.progress == fadeProgress && background.tar == 0,
 				"picker repeated outside moves preserve the running fade");
 			picker.ButtonInput(ButtonPointerEvent::Move, ColorPickerPart::Tone);
+			picker.ReconcileHover();
 			expect(background.tar == ButtonHoverOpacity && background.progress == 0,
 				"picker reentry restarts hover after the host cleared its target");
 			picker.Cancel();
+			picker.ReconcileHover();
 			expect(background.tar == 0, "picker cancellation retires its hovered target");
 			picker.ButtonInput(ButtonPointerEvent::Move, ColorPickerPart::Tone);
+			picker.ReconcileHover();
 			expect(background.tar == ButtonHoverOpacity, "picker can hover again after cancellation");
+		}
+		{
+			// 只经 Advance 接线（与形状编辑器生产调用相同，不手动 ReconcileHover）：每帧 Advance 开头读一次请求并对账。
+			ColorPicker picker;
+			auto& tone = picker.Button(ColorPickerPart::Tone).button.pct;
+			auto& close = picker.Button(ColorPickerPart::Close).button.pct;
+			const UiAnimationAdvanceContextClass animation{.05, 1, true, false};
+			const auto advance = [&] { (void)picker.Advance({.05, 1, true, false, true, true}, true); };
+			picker.SetHover(ColorPickerPart::Tone);
+			expect(tone.tar == 0, "picker advance wiring: input only writes the request");
+			advance();
+			expect(tone.tar == ButtonHoverOpacity && close.tar == 0, "picker advance wiring: advance applies hover");
+			picker.SetHover(ColorPickerPart::Close);
+			advance();
+			expect(tone.tar == 0 && close.tar == ButtonHoverOpacity, "picker advance wiring: advance switches hover");
+			// 同一帧内离开又回到同一部位：序号变化重放进入（旧实现 Stop 后 Start），关闭键保持悬停目标。
+			(void)UiAdvanceAnimation(close, animation);
+			const double before = close.progress;
+			picker.SetHover(ColorPickerPart::Outside);
+			picker.SetHover(ColorPickerPart::Close);
+			advance();
+			expect(before > 0 && close.tar == ButtonHoverOpacity && close.progress == 0,
+				"picker advance wiring: leave and return within a frame restarts hover");
+			// 两帧之间经过另一个有悬停视觉的按钮再返回（色调→关闭→色调）：旧实现即时执行 Start(关闭)/Stop(色调)、Start(色调)/Stop(关闭)，
+			// 关闭键的淡出从当前值重启、色调键的悬停从当前值重启；逐部位请求各自重放最后一条，结果相同。
+			picker.SetHover(ColorPickerPart::Tone);
+			advance();
+			(void)UiAdvanceAnimation(close, animation); (void)UiAdvanceAnimation(tone, animation);
+			const double closeFade = close.progress, toneHover = tone.progress;
+			picker.SetHover(ColorPickerPart::Close);
+			picker.SetHover(ColorPickerPart::Tone);
+			advance();
+			expect(closeFade > 0 && toneHover > 0 && close.tar == 0 && close.progress == 0
+				&& tone.tar == ButtonHoverOpacity && tone.progress == 0,
+				"picker advance wiring: passing through another hover button restarts both buttons");
+			picker.SetHover(ColorPickerPart::Outside);
+			advance();
+			expect(close.tar == 0 && tone.tar == 0, "picker advance wiring: advance clears hover");
+			// 宿主帧首已对账：同帧 Advance 不再读第二次，其间的新请求留到下一帧。
+			picker.ReconcileHover();
+			picker.SetHover(ColorPickerPart::Tone);
+			advance();
+			expect(tone.tar == 0, "picker advance after host reconcile does not read the request again");
+			advance();
+			expect(tone.tar == ButtonHoverOpacity, "picker next advance applies the deferred request");
 		}
 		{
 			ShapeContactGesture gesture;

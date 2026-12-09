@@ -205,11 +205,14 @@ bool BarRecallAttributePanel::Advance(BarUISetClass& owner, const RecallChromeVi
 	const bool presented = frame_.panelVisible;
 	const double scale = frame_.panelPose.scale;
 	const int requestedHover=hovered_.load();
-	if(appliedHover_!=requestedHover){
-		if(appliedHover_>=0)StopButtonHoverVisual(redoButton_,false);
-		if(requestedHover>=0)StartButtonHoverVisual(redoButton_);
-		appliedHover_=requestedHover;changed_=true;
-	}
+	// 单按钮面板：目标只有 0 号，进入/离开都作用于同一按钮。
+	struct HoverOps
+	{
+		BarButtonClass& button;
+		void Enter(int) const {StartButtonHoverVisual(button);}
+		void Leave(int) const {StopButtonHoverVisual(button,false);}
+	};
+	if(hoverVisual_.Reconcile(requestedHover,HoverOps{redoButton_}))changed_=true;
 	b.state->state = WidgetState::None;
 	SetButtonPressedVisual(b, commandEnabled && pressed_ == 0);
 	// 与主栏清空/定格共用禁用透明度，仍由现有命令策略处理灰色重复点击。

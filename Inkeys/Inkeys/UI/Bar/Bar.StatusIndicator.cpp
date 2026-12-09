@@ -195,18 +195,20 @@ bool BarStatusIndicatorPanel::Advance(BarUISetClass& owner,double dt,double spee
 	const bool orientationChanged=orientation_.Advance(belowTarget_?1.0:0.0,dt*speed,UiAnimationEnabled,StatusIndicatorSprings::Orientation);
 	changed_|=orientationChanged;
 	feedbackActive_=orientationChanged;
+	// 悬停目标按条目键对账：已施加键的条目已消失时（其悬停状态随后擦除）不调用操作直接复位；
+	// 请求键没有对应条目时不施加。计划在各条目循环内执行（保持原顺序），循环后提交。
+	if(hoverVisual_.Applied()!=hoverVisual_.None()&&!model_.Find(hoverVisual_.Applied()))hoverVisual_.Reset();
+	const std::uint64_t requestedHover=hovered_&&model_.Find(hovered_)?hovered_:hoverVisual_.None();
+	const auto hoverPlan=hoverVisual_.Prepare(requestedHover);
 	for(const auto& entry:model_.Entries())
 	{
 		auto [h,inserted]=hover_.try_emplace(entry.spec.key);
 		auto [p,insertedPress]=press_.try_emplace(entry.spec.key,1.0);
 		auto& hover=h->second;
-		const bool over=hovered_==entry.spec.key,pressed=pressed_==entry.spec.key;
-		if(hover.entered!=over)
-		{
-			if(over)Inkeys::UI::UI3::StartButtonHoverVisual(&hover.pct,&hover.fill,&hover.stage);
-			else Inkeys::UI::UI3::StopButtonHoverVisual(&hover.pct,&hover.fill,&hover.stage,pressed,false);
-			hover.entered=over;changed_=true;
-		}
+		const bool pressed=pressed_==entry.spec.key;
+		if(hoverPlan.Enters(entry.spec.key)){Inkeys::UI::UI3::StartButtonHoverVisual(&hover.pct,&hover.fill,&hover.stage);changed_=true;}
+		// 离开方式：按下中的条目立即清零（immediate=pressed），否则淡出。
+		if(hoverPlan.Leaves(entry.spec.key)){Inkeys::UI::UI3::StopButtonHoverVisual(&hover.pct,&hover.fill,&hover.stage,pressed,false);changed_=true;}
 		if(hover.stage!=ButtonHoverStageEnum::None)changed_|=UpdateButtonHoverVisual(hover.pct,&hover.fill,hover.stage,true,!pressed,ButtonHoverFadeDurationSeconds);
 		p->second.SetTar(pressed?ButtonPressScale:1,UiDefaultOperationDur,std::nullopt,false,pressed?ButtonPressCurve():ButtonReleaseCurve());
 		const auto context=UiAnimationAdvanceContextClass::ForFrame(dt,speed);
@@ -215,6 +217,7 @@ bool BarStatusIndicatorPanel::Advance(BarUISetClass& owner,double dt,double spee
 		changed_|=hAdvance.changed||pAdvance.changed||fillAdvance.changed;
 		feedbackActive_|=hAdvance.active||pAdvance.active||fillAdvance.active;
 	}
+	hoverVisual_.Commit(requestedHover);
 	std::erase_if(hover_,[&](const auto& p){return !model_.Find(p.first);});
 	std::erase_if(press_,[&](const auto& p){return !model_.Find(p.first);});
 	std::erase_if(words_,[&](const auto& p){return !model_.Find(p.first);});
@@ -838,7 +841,7 @@ int BarStatusIndicatorPanel::RunOffscreenTest(BarUISetClass& owner)
 	model_.Retire(first.key,model_.Now());layout();CommitPresented();
 	{std::lock_guard lock(presentedMutex_);check(std::none_of(presented_.entries.begin(),presented_.entries.end(),[&](const auto& hit){return hit.key==first.key&&hit.role!=StatusIndicatorRole::None;}));}
 	// 清理测试发布，后续离屏用例沿用原始主栏状态和动画偏好。
-	model_=StatusIndicatorModel{};layout_={};simulated_.clear();hover_.clear();press_.clear();words_.clear();pointer_.Reset();
+	model_=StatusIndicatorModel{};layout_={};simulated_.clear();hover_.clear();hoverVisual_.Reset();press_.clear();words_.clear();pointer_.Reset();
 	{std::lock_guard lock(presentedMutex_);presented_={};}
 	{std::lock_guard lock(commandsMutex);commands.clear();}
 	countSnapshot.store(0);debugCountSnapshot.store(0);deadlineTicks_.store(0);

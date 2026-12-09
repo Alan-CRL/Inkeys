@@ -91,9 +91,6 @@ using namespace Inkeys::UI::UI3;
 
 namespace UiDiag = Inkeys::Input::UiPointer::Diagnostics;
 using Inkeys::UI::Bar::BarToggleChannel;
-using Inkeys::UI::UI3::SetButtonPressedVisual;
-using Inkeys::UI::Bar::StartButtonHoverVisual;
-using Inkeys::UI::Bar::StopButtonHoverVisual;
 
 namespace
 {
@@ -307,12 +304,6 @@ namespace
 		InteractionBusinessKind kind = InteractionBusinessKind::Persistence;
 		std::optional<BarActionIdentity> identity;
 	};
-	struct InteractionVisualFeedback
-	{
-		const void* identity = nullptr;
-		unsigned slot = 0;
-		std::function<void()> apply;
-	};
 }
 
 // 窗口生产者、交互 worker 与渲染反馈沿用各自的锁和原子，只改变状态的归属。
@@ -392,11 +383,6 @@ struct BarInteractionState
 	std::stop_source interactionBusinessStop;
 	std::atomic_bool interactionMemorySaveRequested = false;
 	std::atomic_bool interactionMemorySaveScheduled = false;
-	std::mutex interactionVisualMutex;
-	std::vector<InteractionVisualFeedback> interactionVisualFeedback;
-	bool interactionVisualDrainPosted = false;
-	// 小尺寸悬停提示来源：经交互反馈队列投递到渲染线程（同一身份只保留最后一次，高频 Move 不堆积）。
-	const char barHoverHintFeedbackIdentity = 0;
 	std::mutex mainInteractionHandlerMutex;
 	unsigned mainInteractionHandlerUsers = 0;
 	bool voluntaryBarCaptureRelease = false;
@@ -2155,51 +2141,11 @@ bool TryReadBarPointerMessage(BarUISetClass& barOwner, ExMessage& message, BYTE 
 			}
 		})) barOwner.interaction->interactionMemorySaveScheduled.store(false, std::memory_order_release);
 	}
-	void QueueInteractionVisualFeedback(BarUISetClass& barOwner, const void* identity, unsigned slot, std::function<void()> apply)
-	{
-		if (barOwner.interaction->routed.load())
-		{
-			// 外部宿主由 worker 写交互树，光栅线程只读发布出去的副本。
-			apply();
-			return;
-		}
-		{
-			std::lock_guard lock(barOwner.interaction->interactionVisualMutex);
-			auto previous = std::find_if(barOwner.interaction->interactionVisualFeedback.begin(), barOwner.interaction->interactionVisualFeedback.end(),
-				[&](const auto& value) { return value.identity == identity && value.slot == slot; });
-			if (previous != barOwner.interaction->interactionVisualFeedback.end()) previous->apply = std::move(apply);
-			else if (barOwner.interaction->interactionVisualFeedback.size() < 1024)
-				barOwner.interaction->interactionVisualFeedback.push_back({ identity, slot, std::move(apply) });
-			else return;
-			if (barOwner.interaction->interactionVisualDrainPosted) return;
-			barOwner.interaction->interactionVisualDrainPosted = true;
-		}
-		// 高频 Move 只更新同一条反馈，RenderPipeline 中至多保留一个 drain 请求。
-		if (!Inkeys::UI::RenderPipeline::PostControl([&barOwner]
-		{
-			std::vector<InteractionVisualFeedback> feedback;
-			{
-				std::lock_guard lock(barOwner.interaction->interactionVisualMutex);
-				feedback.swap(barOwner.interaction->interactionVisualFeedback);
-				barOwner.interaction->interactionVisualDrainPosted = false;
-			}
-			for (auto& value : feedback) value.apply();
-			Inkeys::UI::RenderPipeline::Request(Inkeys::UI::RenderPipeline::Client::Bar);
-		}))
-		{
-			std::lock_guard lock(barOwner.interaction->interactionVisualMutex);
-			barOwner.interaction->interactionVisualDrainPosted = false;
-			barOwner.interaction->interactionVisualFeedback.clear();
-		}
-	}
 	void PublishBarHoverHintSource(BarUISetClass& barOwner, bool mouse, POINT screen, std::shared_ptr<BarButtonClass> main, bool more)
 	{
-		QueueInteractionVisualFeedback(barOwner, &barOwner.interaction->barHoverHintFeedbackIdentity, 0, [&barOwner, mouse, screen, more, main = std::move(main)]() mutable
-		{
-			auto& source = barOwner.hoverHintSource;
-			if (main && !barOwner.barButtonSet.IsActiveLayoutButton(main, more)) main.reset();
-			source.mouse = mouse; source.more = more; source.screen = screen; source.main = std::move(main);
-		});
+		// 只写请求槽（同一槽只保留最后一次）：桌面在渲染帧首应用，白板工作树在发布快照时应用。
+		barOwner.RequestHoverHintSource(mouse, screen, std::move(main), more);
+		if (!barOwner.interaction->routed.load()) Inkeys::UI::RenderPipeline::Request(Inkeys::UI::RenderPipeline::Client::Bar);
 	}
 
 	bool SetInteractionPenColor(BarUISetClass& barOwner, COLORREF color, bool save = true, std::uint64_t revision = 0)
@@ -2769,7 +2715,8 @@ namespace Inkeys::UI::Bar
 				event.sample.kind = kind;
 				return inputs[i] && inputs[i]->Deliver(event);
 			};
-			const auto pressed = [&](unsigned i) { return buttons[i]->state->emph == WidgetEmphasize::Pressed; };
+			// 交互侧只写请求，渲染树另行对账；断言读请求按下位。
+			const auto pressed = [&](unsigned i) { return buttons[i]->hoverPressRequest.Read().pressed; };
 			check(send(0, Pointer::Kind::Down) && send(1, Pointer::Kind::Down) && send(2, Pointer::Kind::Down), "three-routed-bars-admit-same-contact");
 			pump();
 			check(pressed(0) && pressed(1) && pressed(2), "three-independent-running-presses");
@@ -2831,6 +2778,68 @@ namespace Inkeys::UI::Bar
 			pump();
 			for (const auto& input : inputs) check(input && input->Unregister(), "retire-acknowledged-instance");
 			check(!pressed(2) && !oldActions && (*wakes)[0] && (*wakes)[1] && (*wakes)[2], "retire-discards-queued-action-and-wakes-owners");
+		}
+		{
+			// 生产交互入口写出的悬停/按压请求字（真实投递 → 交互会话 → 请求，不经测试写入）：
+			// 悬停进入、换按钮时旧按钮淡出离开且新按钮进入、悬停按钮上按下续接、松开、结束交互立即离开。
+			using Inkeys::UI::UI3::HoverLeave;
+			Inkeys::Testing::WorkspaceSceneScope scene(WorkspaceScene::Whiteboard);
+			check(static_cast<bool>(scene), "hover-request-workspace");
+			auto owner = std::make_shared<BarUISetClass>(BarInstancePolicy::Whiteboard(), FrameTargetKind::ExternalContext);
+			InitializeUI(*owner);
+			owner->barState.fold = false;
+			std::array<std::shared_ptr<BarButtonClass>, 2> buttons;
+			for (unsigned i = 0; i < buttons.size(); ++i)
+			{
+				auto& button = buttons[i] = std::make_shared<BarButtonClass>();
+				button->hide = false;
+				button->button.Initialization(0., 0., 60., 40., 4., 4., std::nullopt, RGB(30,30,30), std::nullopt);
+				button->button.enable.Initialization(true);
+				button->button.inhX = 3000 + 100 * static_cast<int>(i); button->button.inhY = 2000;
+				button->clickFunc = [](BarUISetClass&) {};
+			}
+			owner->barButtonSet.buttonList.Replace({buttons[0], buttons[1]});
+			owner->PreparePresentedButtonHits(GetStateModeSnapshot(), 1);
+			owner->PublishPresentedButtonHits();
+			auto input = BarUISetClass::RegisterRoutedInput(owner, {72, 1}, [] {});
+			check(static_cast<bool>(input), "hover-request-registers");
+			const auto pump = [] { for (int i = 0; i < 4; ++i) (void)PumpInteractionWorker(nullptr, InteractionClock::now()); };
+			BarPointerInput event{};
+			event.sample.source = Pointer::Source::Mouse;
+			event.sample.generation = 5;
+			const auto send = [&](POINT point, Pointer::Kind kind, std::uint64_t captureToken)
+			{
+				event.layoutPoint = point; event.sample.screen = point;
+				event.sample.kind = kind; event.captureToken = captureToken;
+				const bool delivered = input && input->Deliver(event);
+				pump();
+				return delivered;
+			};
+			const auto request = [&](unsigned i) { return buttons[i]->hoverPressRequest.Read(); };
+			const POINT overA{3030, 2020}, overB{3130, 2020};
+			check(send(overA, Pointer::Kind::Move, 0), "hover-request-move-a");
+			const auto a1 = request(0);
+			check(a1.hovered && a1.serial != 0 && !request(1).hovered, "hover-request-enter");
+			check(send(overB, Pointer::Kind::Move, 0), "hover-request-move-b");
+			const auto a2 = request(0), b2 = request(1);
+			check(!a2.hovered && a2.leave == HoverLeave::Fade && a2.serial > a1.serial && b2.hovered && b2.serial > a2.serial,
+				"hover-request-switch-fades-old-then-enters-new");
+			check(send(overB, Pointer::Kind::Down, 0x61), "hover-request-down");
+			const auto b3 = request(1);
+			check(!b3.hovered && b3.leave == HoverLeave::PressContinue && b3.pressed && b3.serial > b2.serial,
+				"hover-request-press-continues-hover");
+			check(send(overB, Pointer::Kind::Up, 0x61), "hover-request-up");
+			check(!request(1).pressed, "hover-request-release-clears-press");
+			check(send(overA, Pointer::Kind::Move, 0) && request(0).hovered, "hover-request-rehover-before-finish");
+			// 结束交互（冻结 → 会话收尾 FinishInteraction）：悬停按钮立即离开。
+			bool unregistered = !input;
+			if (input)
+			{
+				input->Freeze();
+				for (int i = 0; i < 50 && !(unregistered = input->Unregister()); ++i) pump();
+			}
+			const auto a4 = request(0);
+			check(unregistered && !a4.hovered && a4.leave == HoverLeave::Immediate, "hover-request-finish-leaves-immediately");
 		}
 		{
 			// 两个完整主栏均不绑定窗口。用生产按压发布与唤醒入口检查实例边界。
@@ -4079,11 +4088,16 @@ void BarUISetClass::CloseDrawAttributeTooltips()
 
 void BarUISetClass::ClosePenTypeMenu()
 {
+	ClosePenTypeMenuState();
+	// 悬停阶段不在调用线程直接置 None：写阶段清理请求（进程级新序号），由帧首对账施加，白板渲染树经快照同样收到。
+	WriteHoverPressRequest([this] { penTypeMenuStageClearSerial = Inkeys::UI::UI3::HoverPressRequest::NextSerial(); });
+}
+
+void BarUISetClass::ClosePenTypeMenuState()
+{
 	barState.drawAttributeBar.penTypeMenuOpen = false;
 	barState.drawAttributeBar.penTypeExtensionPress = false;
 	barState.drawAttributeBar.penTypeFreeLinePress = false;
-	drawAttributePenTypeExtensionHoverStage = ButtonHoverStageEnum::None;
-	drawAttributePenTypeFreeLineHoverStage = ButtonHoverStageEnum::None;
 	// 菜单退场时同步清除问号的宽限期、固定态和命中区域状态。
 	CloseAnnotationTooltip();
 }
@@ -4235,52 +4249,8 @@ enum class BarInteractionStageResult : int
 class BarInteractionSession final
 {
 private:
-	enum class IndependentHoverTargetEnum
-	{
-		None,
-		DrawAttributeBrush,
-		DrawAttributeSoftPen,
-		DrawAttributeLaser,
-		DrawAttributeHighlight,
-		DrawAttributePenTypeExtension,
-		DrawAttributePenTypeFreeLine,
-		DrawAttributeThicknessFine,
-		DrawAttributeThicknessMedium,
-		DrawAttributeThicknessCoarse,
-		DrawAttributeThicknessAdjust,
-		DrawAttributeAnnotationClose,
-		DrawAttributeOverflowClose,
-		DrawAttributeColorPickerTone,
-		DrawAttributeColorPickerClose,
-		DrawAttributeColorSelect1,
-		DrawAttributeColorSelect2,
-		DrawAttributeColorSelect3,
-		DrawAttributeColorSelect4,
-		DrawAttributeColorSelect5,
-		DrawAttributeColorSelect6,
-		DrawAttributeColorSelect7,
-		DrawAttributeColorSelect8,
-		DrawAttributeColorSelect9,
-		DrawAttributeColorSelect10,
-		DrawAttributeColorSelect11,
-		DrawAttributeColorPickerEntry,
-		DrawAttributeAnnotationInfo,
-		DrawAttributeOverflowInfo,
-		MoreClose,
-		GeometryStraightLine,
-		GeometryRectangle,
-		GeometryThicknessFine,
-		GeometryThicknessMedium,
-		GeometryThicknessCoarse,
-		GeometryClose,
-	};
-
-	struct HoverVisualRef
-	{
-		UiPctClass* pct = nullptr;
-		UiColorClass* fill = nullptr;
-		IdtAtomic<ButtonHoverStageEnum>* stage = nullptr;
-	};
+	// 枚举移到 Bar.Main.cppm，渲染侧按同一目标对账；会话内保留原名以免改动调用点。
+	using IndependentHoverTargetEnum = BarIndependentHoverTarget;
 
 	enum class ThicknessFineDialPhase : int
 	{
@@ -4306,37 +4276,6 @@ public:
 		barStyle(owner.barStyle),
 		shapeMap(owner.shapeMap),
 		superellipseMap(owner.superellipseMap),
-		drawAttributeBrushHoverStage(owner.drawAttributeBrushHoverStage),
-		drawAttributeSoftPenHoverStage(owner.drawAttributeSoftPenHoverStage),
-		drawAttributeLaserHoverStage(owner.drawAttributeLaserHoverStage),
-		drawAttributeHighlightHoverStage(owner.drawAttributeHighlightHoverStage),
-		drawAttributePenTypeExtensionHoverStage(
-			owner.drawAttributePenTypeExtensionHoverStage),
-		drawAttributePenTypeFreeLineHoverStage(
-			owner.drawAttributePenTypeFreeLineHoverStage),
-		drawAttributeThicknessFineHoverStage(
-			owner.drawAttributeThicknessFineHoverStage),
-		drawAttributeThicknessMediumHoverStage(
-			owner.drawAttributeThicknessMediumHoverStage),
-		drawAttributeThicknessCoarseHoverStage(
-			owner.drawAttributeThicknessCoarseHoverStage),
-		drawAttributeThicknessAdjustHoverStage(
-			owner.drawAttributeThicknessAdjustHoverStage),
-		drawAttributeAnnotationCloseHoverStage(
-			owner.drawAttributeAnnotationCloseHoverStage),
-		drawAttributeOverflowCloseHoverStage(
-			owner.drawAttributeOverflowCloseHoverStage),
-		drawAttributeColorPickerToneHoverStage(
-			owner.colorPicker.ToneHoverStage()),
-		drawAttributeColorPickerCloseHoverStage(
-			owner.colorPicker.CloseHoverStage()),
-		moreCloseHoverStage(owner.moreCloseHoverStage),
-		geometryStraightLineHoverStage(owner.geometryStraightLineHoverStage),
-		geometryRectangleHoverStage(owner.geometryRectangleHoverStage),
-		geometryThicknessFineHoverStage(owner.geometryThicknessFineHoverStage),
-		geometryThicknessMediumHoverStage(owner.geometryThicknessMediumHoverStage),
-		geometryThicknessCoarseHoverStage(owner.geometryThicknessCoarseHoverStage),
-		geometryCloseHoverStage(owner.geometryCloseHoverStage),
 		mainButtonClickPulseSerial(clickPulseSerial),
 		memberAccess(access)
 	{
@@ -4894,146 +4833,6 @@ public:
 	}
 
 private:
-	HoverVisualRef GetIndependentHoverVisual(IndependentHoverTargetEnum target)
-		{
-			if (target >= IndependentHoverTargetEnum::DrawAttributeColorSelect1
-				&& target <= IndependentHoverTargetEnum::DrawAttributeColorSelect11)
-			{
-				const size_t index = static_cast<size_t>(target)
-					- static_cast<size_t>(IndependentHoverTargetEnum::DrawAttributeColorSelect1);
-				auto shape = shapeMap[static_cast<BarUISetShapeEnum>(
-					static_cast<int>(BarUISetShapeEnum::DrawAttributeBar_ColorSelect1Feedback) + index)];
-				return {&shape->pct, &*shape->fill, &barUISet.drawAttributeSwatchFeedback[index].hoverStage};
-			}
-			switch (target)
-			{
-		case IndependentHoverTargetEnum::DrawAttributeBrush:
-				return { &shapeMap[BarUISetShapeEnum::DrawAttributeBar_Brush1]->pct,
-					&shapeMap[BarUISetShapeEnum::DrawAttributeBar_Brush1]->fill.value(),
-					&drawAttributeBrushHoverStage };
-			case IndependentHoverTargetEnum::DrawAttributeSoftPen:
-				return { &shapeMap[BarUISetShapeEnum::DrawAttributeBar_SoftPen]->pct,
-					&shapeMap[BarUISetShapeEnum::DrawAttributeBar_SoftPen]->fill.value(),
-					&drawAttributeSoftPenHoverStage };
-			case IndependentHoverTargetEnum::DrawAttributeLaser:
-				return { &shapeMap[BarUISetShapeEnum::DrawAttributeBar_Laser]->pct,
-					&shapeMap[BarUISetShapeEnum::DrawAttributeBar_Laser]->fill.value(),
-					&drawAttributeLaserHoverStage };
-			case IndependentHoverTargetEnum::DrawAttributeHighlight:
-				return { &shapeMap[BarUISetShapeEnum::DrawAttributeBar_Highlight1]->pct,
-					&shapeMap[BarUISetShapeEnum::DrawAttributeBar_Highlight1]->fill.value(),
-					&drawAttributeHighlightHoverStage };
-			case IndependentHoverTargetEnum::DrawAttributePenTypeExtension:
-				return { &shapeMap[
-						BarUISetShapeEnum::DrawAttributeBar_PenTypeExtensionHit]->pct,
-					&shapeMap[
-						BarUISetShapeEnum::DrawAttributeBar_PenTypeExtensionHit]
-						->fill.value(),
-					&drawAttributePenTypeExtensionHoverStage };
-			case IndependentHoverTargetEnum::DrawAttributePenTypeFreeLine:
-				return { &shapeMap[
-						BarUISetShapeEnum::DrawAttributeBar_PenTypeMenuFreeLine]->pct,
-					&shapeMap[
-						BarUISetShapeEnum::DrawAttributeBar_PenTypeMenuFreeLine]
-						->fill.value(),
-					&drawAttributePenTypeFreeLineHoverStage };
-			case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
-				return { &shapeMap[BarUISetShapeEnum::DrawAttributeBar_ThicknessFine]->pct,
-					&shapeMap[BarUISetShapeEnum::DrawAttributeBar_ThicknessFine]->fill.value(),
-					&drawAttributeThicknessFineHoverStage };
-			case IndependentHoverTargetEnum::DrawAttributeThicknessMedium:
-				return { &shapeMap[BarUISetShapeEnum::DrawAttributeBar_ThicknessMedium]->pct,
-					&shapeMap[BarUISetShapeEnum::DrawAttributeBar_ThicknessMedium]->fill.value(),
-					&drawAttributeThicknessMediumHoverStage };
-			case IndependentHoverTargetEnum::DrawAttributeThicknessCoarse:
-				return { &shapeMap[BarUISetShapeEnum::DrawAttributeBar_ThicknessCoarse]->pct,
-					&shapeMap[BarUISetShapeEnum::DrawAttributeBar_ThicknessCoarse]->fill.value(),
-					&drawAttributeThicknessCoarseHoverStage };
-			case IndependentHoverTargetEnum::DrawAttributeThicknessAdjust:
-				return { &shapeMap[BarUISetShapeEnum::DrawAttributeBar_ThicknessAdjust]->pct,
-					&shapeMap[BarUISetShapeEnum::DrawAttributeBar_ThicknessAdjust]->fill.value(),
-					&drawAttributeThicknessAdjustHoverStage };
-			case IndependentHoverTargetEnum::DrawAttributeColorPickerEntry:
-				return {&shapeMap[BarUISetShapeEnum::DrawAttributeBar_ColorSelect12Feedback]->pct,
-					&*shapeMap[BarUISetShapeEnum::DrawAttributeBar_ColorSelect12Feedback]->fill,
-					&barUISet.drawAttributeColorPickerEntryHoverStage};
-			case IndependentHoverTargetEnum::DrawAttributeAnnotationInfo:
-			case IndependentHoverTargetEnum::DrawAttributeOverflowInfo:
-			{
-				const size_t index = target == IndependentHoverTargetEnum::DrawAttributeAnnotationInfo ? 0 : 1;
-				auto shape = shapeMap[static_cast<BarUISetShapeEnum>(
-					static_cast<int>(BarUISetShapeEnum::DrawAttributeBar_ThicknessAnnotationInfoFeedback) + index)];
-				return {&shape->pct, &*shape->fill, &barUISet.drawAttributeInfoFeedback[index].hoverStage};
-			}
-			case IndependentHoverTargetEnum::DrawAttributeAnnotationClose:
-				return { &shapeMap[
-						BarUISetShapeEnum::DrawAttributeBar_ThicknessAnnotationPopupCloseHit]->pct,
-					&shapeMap[
-						BarUISetShapeEnum::DrawAttributeBar_ThicknessAnnotationPopupCloseHit]
-						->fill.value(),
-					&drawAttributeAnnotationCloseHoverStage };
-			case IndependentHoverTargetEnum::DrawAttributeOverflowClose:
-				return { &shapeMap[
-						BarUISetShapeEnum::DrawAttributeBar_ThicknessOverflowPopupCloseHit]->pct,
-					&shapeMap[
-						BarUISetShapeEnum::DrawAttributeBar_ThicknessOverflowPopupCloseHit]
-						->fill.value(),
-					&drawAttributeOverflowCloseHoverStage };
-			case IndependentHoverTargetEnum::DrawAttributeColorPickerTone:
-				return { &barUISet.colorPicker.Shape(ColorPickerPart::Tone)->pct,
-					&barUISet.colorPicker.Shape(ColorPickerPart::Tone)
-						->fill.value(),
-					&drawAttributeColorPickerToneHoverStage };
-			case IndependentHoverTargetEnum::DrawAttributeColorPickerClose:
-				return { &barUISet.colorPicker.Shape(ColorPickerPart::Close)->pct,
-					&barUISet.colorPicker.Shape(ColorPickerPart::Close)
-							->fill.value(),
-					&drawAttributeColorPickerCloseHoverStage };
-			case IndependentHoverTargetEnum::MoreClose:
-				return { &shapeMap[BarUISetShapeEnum::MorePanelCloseHit]->pct,
-					&shapeMap[BarUISetShapeEnum::MorePanelCloseHit]->fill.value(),
-					&moreCloseHoverStage };
-			case IndependentHoverTargetEnum::GeometryStraightLine:
-				return { &shapeMap[
-						BarUISetShapeEnum::GeometryAttributeBar_StraightLine]->pct,
-					&shapeMap[
-						BarUISetShapeEnum::GeometryAttributeBar_StraightLine]->fill.value(),
-					&geometryStraightLineHoverStage };
-			case IndependentHoverTargetEnum::GeometryRectangle:
-				return { &shapeMap[
-						BarUISetShapeEnum::GeometryAttributeBar_Rectangle]->pct,
-					&shapeMap[
-						BarUISetShapeEnum::GeometryAttributeBar_Rectangle]->fill.value(),
-					&geometryRectangleHoverStage };
-			case IndependentHoverTargetEnum::GeometryThicknessFine:
-				return { &shapeMap[
-						BarUISetShapeEnum::GeometryAttributeBar_ThicknessFine]->pct,
-					&shapeMap[
-						BarUISetShapeEnum::GeometryAttributeBar_ThicknessFine]->fill.value(),
-					&geometryThicknessFineHoverStage };
-			case IndependentHoverTargetEnum::GeometryThicknessMedium:
-				return { &shapeMap[
-						BarUISetShapeEnum::GeometryAttributeBar_ThicknessMedium]->pct,
-					&shapeMap[
-						BarUISetShapeEnum::GeometryAttributeBar_ThicknessMedium]->fill.value(),
-					&geometryThicknessMediumHoverStage };
-			case IndependentHoverTargetEnum::GeometryThicknessCoarse:
-				return { &shapeMap[
-						BarUISetShapeEnum::GeometryAttributeBar_ThicknessCoarse]->pct,
-					&shapeMap[
-						BarUISetShapeEnum::GeometryAttributeBar_ThicknessCoarse]->fill.value(),
-					&geometryThicknessCoarseHoverStage };
-			case IndependentHoverTargetEnum::GeometryClose:
-				return { &shapeMap[
-						BarUISetShapeEnum::GeometryAttributeBar_Close]->pct,
-					&shapeMap[
-						BarUISetShapeEnum::GeometryAttributeBar_Close]->fill.value(),
-					&geometryCloseHoverStage };
-			default:
-				return {};
-			}
-		}
-
 	std::shared_ptr<BarButtonClass> RetainButton(BarButtonClass* button)
 	{
 		if (!button) return {};
@@ -5059,66 +4858,68 @@ private:
 			return context->currentLayoutGeneration;
 		return barUISet.barButtonSet.LayoutGeneration();
 	}
+	// 悬停/按压只写请求，渲染当前树的线程在帧首对账；桌面写后唤醒（等价于原反馈 drain 后的 Request）。
+	// 每次写都经 WriteHoverPressRequest 在请求锁内完成，渲染侧一次读出的请求是写入序列的前缀。
+	void RequestFeedbackFrame()
+	{
+		if (!barUISet.interaction->routed.load()) Inkeys::UI::RenderPipeline::Request(Inkeys::UI::RenderPipeline::Client::Bar);
+	}
 	void SetButtonPressed(const shared_ptr<BarButtonClass>& retained, bool pressed)
 	{
 		if (!retained) return;
-		QueueInteractionVisualFeedback(barUISet, retained.get(), 1, [owner = &barUISet, retained, pressed]
-		{
-			SetButtonPressedVisual(*retained, pressed);
-			if (!owner->interaction->routed.load()) Inkeys::UI::RenderPipeline::Request(Inkeys::UI::RenderPipeline::Client::Bar);
-		});
-	}
-	void StartHover(UiPctClass* pct, UiColorClass* fill,
-		IdtAtomic<ButtonHoverStageEnum>* stage)
-	{
-		QueueInteractionVisualFeedback(barUISet, pct, 0, [owner = &barUISet, pct, fill, stage]
-		{
-			if (Inkeys::UI::UI3::StartButtonHoverVisual(pct, fill, stage))
-				if (!owner->interaction->routed.load()) Inkeys::UI::RenderPipeline::Request(Inkeys::UI::RenderPipeline::Client::Bar);
-		});
-	}
-	void StopHover(UiPctClass* pct, UiColorClass* fill,
-		IdtAtomic<ButtonHoverStageEnum>* stage, bool immediate, bool preserveVisual = false)
-	{
-		QueueInteractionVisualFeedback(barUISet, pct, 0, [owner = &barUISet, pct, fill, stage, immediate, preserveVisual]
-		{
-			if (Inkeys::UI::UI3::StopButtonHoverVisual(pct, fill, stage, immediate, preserveVisual))
-				if (!owner->interaction->routed.load()) Inkeys::UI::RenderPipeline::Request(Inkeys::UI::RenderPipeline::Client::Bar);
-		});
+		barUISet.WriteHoverPressRequest([&] { retained->hoverPressRequest.Press(pressed); });
+		RequestFeedbackFrame();
 	}
 	void StartMainBarButtonHover(BarButtonClass* button)
 	{
 		auto retained = RetainButton(button);
 		if (!retained) return;
-		QueueInteractionVisualFeedback(barUISet, button, 0, [owner = &barUISet, retained = std::move(retained)]
-		{
-			if (StartButtonHoverVisual(*retained))
-				if (!owner->interaction->routed.load()) Inkeys::UI::RenderPipeline::Request(Inkeys::UI::RenderPipeline::Client::Bar);
-		});
+		barUISet.WriteHoverPressRequest([&] { retained->hoverPressRequest.Enter(); });
+		RequestFeedbackFrame();
 	}
 	void StopMainBarButtonHover(BarButtonClass* button, bool immediate, bool preserveVisual = false)
 	{
 		auto retained = button == hoveredMainBarButton.get() ? hoveredMainBarButton : RetainButton(button);
 		if (!retained) return;
-		QueueInteractionVisualFeedback(barUISet, button, 0, [owner = &barUISet, retained = std::move(retained), immediate, preserveVisual]
+		barUISet.WriteHoverPressRequest([&] { retained->hoverPressRequest.Leave(ToHoverLeave(immediate, preserveVisual)); });
+		RequestFeedbackFrame();
+	}
+	// 原 SetButtonPressed(true) + StopMainBarButtonHover(悬停, 立即, 保留视觉)。
+	// 按下的就是当前悬停按钮时一次写入离开与按下，渲染侧不会读到“已离开未按下”的中间态。
+	void PressMainBarButtonContinuingHover(const shared_ptr<BarButtonClass>& retained)
+	{
+		if (retained && retained == hoveredMainBarButton)
 		{
-			if (StopButtonHoverVisual(*retained, immediate, preserveVisual))
-				if (!owner->interaction->routed.load()) Inkeys::UI::RenderPipeline::Request(Inkeys::UI::RenderPipeline::Client::Bar);
-		});
+			barUISet.WriteHoverPressRequest([&]
+				{ retained->hoverPressRequest.LeaveAndPress(Inkeys::UI::UI3::HoverLeave::PressContinue, true); });
+			RequestFeedbackFrame();
+			return;
+		}
+		SetButtonPressed(retained, true);
+		StopMainBarButtonHover(hoveredMainBarButton.get(), true, true);
+	}
+	static Inkeys::UI::UI3::HoverLeave ToHoverLeave(bool immediate, bool preserveVisual) noexcept
+	{
+		using Inkeys::UI::UI3::HoverLeave;
+		return !immediate ? HoverLeave::Fade : preserveVisual ? HoverLeave::PressContinue : HoverLeave::Immediate;
 	}
 
 	void StartIndependentHover(IndependentHoverTargetEnum target)
 		{
-			auto hover = GetIndependentHoverVisual(target);
-			StartHover(hover.pct, hover.fill, hover.stage);
+			if (target == IndependentHoverTargetEnum::None) return;
+			auto& request = barUISet.independentHoverRequests[static_cast<size_t>(target)];
+			barUISet.WriteHoverPressRequest([&] { request.Enter(); });
+			RequestFeedbackFrame();
 		}
 
 	void StopIndependentHover(IndependentHoverTargetEnum target, bool immediate,
 		bool preserveVisual = false)
 		{
-			auto hover = GetIndependentHoverVisual(target);
+			if (target == IndependentHoverTargetEnum::None) return;
 			// 与主栏一致：移出快速退出，按下时从当前悬停视觉连续衔接。
-			StopHover(hover.pct, hover.fill, hover.stage, immediate, preserveVisual);
+			auto& request = barUISet.independentHoverRequests[static_cast<size_t>(target)];
+			barUISet.WriteHoverPressRequest([&] { request.Leave(ToHoverLeave(immediate, preserveVisual)); });
+			RequestFeedbackFrame();
 		}
 
 	void SuppressHoverUntilPointerMove()
@@ -5511,36 +5312,6 @@ private:
 			if (target == IndependentHoverTargetEnum::MoreClose)
 				return barState.moreExpanded && !barState.fold
 					&& !barState.moreClosePress;
-			if (target >= IndependentHoverTargetEnum::GeometryStraightLine
-				&& target <= IndependentHoverTargetEnum::GeometryClose)
-			{
-				if (!barState.geometryAttribute || barState.fold
-					|| stateMode.StateModeSelect != StateModeSelectEnum::IdtShape)
-					return false;
-				switch (target)
-				{
-				case IndependentHoverTargetEnum::GeometryStraightLine:
-					return stateMode.Shape.ModeSelect
-						!= ShapeModeSelectEnum::IdtShapeStraightLine1;
-				case IndependentHoverTargetEnum::GeometryRectangle:
-					return stateMode.Shape.ModeSelect
-						!= ShapeModeSelectEnum::IdtShapeRectangle1;
-				case IndependentHoverTargetEnum::GeometryThicknessFine:
-				case IndependentHoverTargetEnum::GeometryThicknessMedium:
-				case IndependentHoverTargetEnum::GeometryThicknessCoarse:
-				{
-					size_t index = static_cast<size_t>(target)
-						- static_cast<size_t>(
-							IndependentHoverTargetEnum::GeometryThicknessFine);
-					return !IsBarThicknessPresetSelected(PenModeSelectEnum::IdtPenSoftPen,
-						index, barStyle.dpiZoom, stateMode);
-				}
-				case IndependentHoverTargetEnum::GeometryClose:
-					return true;
-				default:
-					return false;
-				}
-			}
 			if (!barState.drawAttribute) return false;
 			if (target >= IndependentHoverTargetEnum::DrawAttributeColorSelect1
 				&& target <= IndependentHoverTargetEnum::DrawAttributeColorSelect11)
@@ -5937,8 +5708,8 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 		for (const auto& retainedButton : barButtonSet.buttonList.Snapshot())
 		{
 			auto button = retainedButton.get();
-			if (button && button->state
-				&& button->state->emph == WidgetEmphasize::Pressed)
+			// 读交互侧请求的按下位：渲染视觉 emph 可能尚未对账。
+			if (button && button->hoverPressRequest.Read().pressed)
 				SetButtonPressed(retainedButton, false);
 		}
 		lastClickedMainBarButton.reset();
@@ -6257,33 +6028,6 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 					{
 						currentIndependentButton =
 							IndependentHoverTargetEnum::DrawAttributeColorPickerTone;
-					}
-				}
-				if (currentIndependentButton == IndependentHoverTargetEnum::None
-					&& !penTypeMenuOccludes
-					&& barState.geometryAttribute && !barState.fold)
-				{
-					const BarUISetShapeEnum geometryShapes[] =
-					{
-						BarUISetShapeEnum::GeometryAttributeBar_StraightLine,
-						BarUISetShapeEnum::GeometryAttributeBar_Rectangle,
-						BarUISetShapeEnum::GeometryAttributeBar_ThicknessFine,
-						BarUISetShapeEnum::GeometryAttributeBar_ThicknessMedium,
-						BarUISetShapeEnum::GeometryAttributeBar_ThicknessCoarse,
-						BarUISetShapeEnum::GeometryAttributeBar_Close,
-					};
-					for (size_t index = 0; index < size(geometryShapes); ++index)
-					{
-						auto target = static_cast<IndependentHoverTargetEnum>(
-							static_cast<int>(IndependentHoverTargetEnum::GeometryStraightLine)
-							+ static_cast<int>(index));
-						auto shape = shapeMap[geometryShapes[index]];
-						if (IsIndependentHoverAllowed(target) && shape
-							&& IsPresentedBarVisualHit(barUISet, shape, msg.x, msg.y))
-						{
-							currentIndependentButton = target;
-							break;
-						}
 					}
 				}
 				if (currentIndependentButton == IndependentHoverTargetEnum::None
@@ -6814,8 +6558,7 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 							PointerGestureRecognizer pointerGesture;
 							const auto pointerIdentity = reinterpret_cast<std::uintptr_t>(button.get());
 							(void)pointerGesture.Update({ButtonPointerEvent::Down, InteractionClock::now(), 0, 0, pointerIdentity});
-							SetButtonPressed(button, true);
-							StopMainBarButtonHover(hoveredMainBarButton.get(), true, true);
+							PressMainBarButtonContinuingHover(button);
 							hoveredMainBarButton = nullptr;
 							UpdateRendering(false);
 							while (true)
@@ -7021,8 +6764,7 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 							const auto pointerIdentity = reinterpret_cast<std::uintptr_t>(temp);
 							(void)mainButtonGesture.Update({ButtonPointerEvent::Down, InteractionClock::now(), 0, 0,
 								pointerIdentity, GestureButton::Primary, doubleClickContinuation});
-							SetButtonPressed(retainedButton, true);
-							StopMainBarButtonHover(hoveredMainBarButton.get(), true, true);
+							PressMainBarButtonContinuingHover(retainedButton);
 							hoveredMainBarButton = nullptr;
 							UpdateRendering(false);
 							while (true)
@@ -9216,27 +8958,6 @@ private:
 		shared_ptr<UiShapeClass>>& shapeMap;
 	ankerl::unordered_dense::map<BarUISetSuperellipseEnum,
 		shared_ptr<UiSuperellipseClass>>& superellipseMap;
-	IdtAtomic<ButtonHoverStageEnum>& drawAttributeBrushHoverStage;
-	IdtAtomic<ButtonHoverStageEnum>& drawAttributeSoftPenHoverStage;
-	IdtAtomic<ButtonHoverStageEnum>& drawAttributeLaserHoverStage;
-	IdtAtomic<ButtonHoverStageEnum>& drawAttributeHighlightHoverStage;
-	IdtAtomic<ButtonHoverStageEnum>& drawAttributePenTypeExtensionHoverStage;
-	IdtAtomic<ButtonHoverStageEnum>& drawAttributePenTypeFreeLineHoverStage;
-	IdtAtomic<ButtonHoverStageEnum>& drawAttributeThicknessFineHoverStage;
-	IdtAtomic<ButtonHoverStageEnum>& drawAttributeThicknessMediumHoverStage;
-	IdtAtomic<ButtonHoverStageEnum>& drawAttributeThicknessCoarseHoverStage;
-	IdtAtomic<ButtonHoverStageEnum>& drawAttributeThicknessAdjustHoverStage;
-	IdtAtomic<ButtonHoverStageEnum>& drawAttributeAnnotationCloseHoverStage;
-	IdtAtomic<ButtonHoverStageEnum>& drawAttributeOverflowCloseHoverStage;
-	IdtAtomic<ButtonHoverStageEnum>& drawAttributeColorPickerToneHoverStage;
-	IdtAtomic<ButtonHoverStageEnum>& drawAttributeColorPickerCloseHoverStage;
-	IdtAtomic<ButtonHoverStageEnum>& moreCloseHoverStage;
-	IdtAtomic<ButtonHoverStageEnum>& geometryStraightLineHoverStage;
-	IdtAtomic<ButtonHoverStageEnum>& geometryRectangleHoverStage;
-	IdtAtomic<ButtonHoverStageEnum>& geometryThicknessFineHoverStage;
-	IdtAtomic<ButtonHoverStageEnum>& geometryThicknessMediumHoverStage;
-	IdtAtomic<ButtonHoverStageEnum>& geometryThicknessCoarseHoverStage;
-	IdtAtomic<ButtonHoverStageEnum>& geometryCloseHoverStage;
 	std::atomic<unsigned long long>& mainButtonClickPulseSerial;
 	BarInteractionMemberAccess memberAccess;
 	BarTouchScreenSample currentTouchScreenSample{};

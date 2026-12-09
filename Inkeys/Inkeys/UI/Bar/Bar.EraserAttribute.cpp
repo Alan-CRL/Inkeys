@@ -335,11 +335,13 @@ void Inkeys::UI::Bar::AdvanceEraserVisuals(EraserVisualParts& parts,const Eraser
 	ConfigureSurface(parts.surface_,g.panel,parts.frame_.panelPose.scale,style);ConfigureSurface(parts.menu_,g.menu,parts.frame_.menuPose.scale,style);
 	const auto metrics=ResolveButtonVisualMetrics(ButtonVisualLayoutKind::StandardTwoTwo);
 	const int requestedHover=ButtonVisual(selection.hovered);
-	if(parts.appliedHover_!=requestedHover){
-		if(parts.appliedHover_>=0)StopButtonHoverVisual(parts.buttons_[parts.appliedHover_],false);
-		if(requestedHover>=0)StartButtonHoverVisual(parts.buttons_[requestedHover]);
-		parts.appliedHover_=requestedHover;changed=true;
-	}
+	struct HoverOps
+	{
+		EraserVisualParts& parts;
+		void Enter(int i) const {StartButtonHoverVisual(parts.buttons_[i]);}
+		void Leave(int i) const {StopButtonHoverVisual(parts.buttons_[i],false);}
+	};
+	if(parts.hoverVisual_.Reconcile(requestedHover,HoverOps{parts}))changed=true;
 	for(int i:buttonVisuals)
 	{
 		auto& b=parts.buttons_[i];changed|=b.name.SetStringImmediate(style.labels[i]);

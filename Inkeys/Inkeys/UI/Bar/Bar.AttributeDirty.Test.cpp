@@ -18,6 +18,7 @@
 #include <sstream>
 #include <string>
 #include <vector>
+#include <wincodec.h>
 
 // UI3 自动脏区离屏验证（--ui3-attribute-dirty-test）。
 // 在完整主栏场景里逐项改变视觉状态，每帧核对「实际变化像素 ⊆ 影子登记表脏区」，并记录影子与生产脏区面积。
@@ -30,6 +31,7 @@ import :Main;
 import :Layout;
 import :State;
 import Inkeys.UI.Bar.PanelLayoutModel;
+import Inkeys.UI.Bar.LayoutModel;
 import :Theme;
 import Inkeys.UI.RenderPipeline;
 import Inkeys.Text.Font;
@@ -99,6 +101,33 @@ namespace
 		text << '[' << rect.left << ',' << rect.top << ',' << rect.right << ',' << rect.bottom << ']';
 		return text.str();
 	}
+
+	// 读回字节另存 PNG（32bpp 预乘 BGRA，行距 = 宽×4），仅供逐帧差异排查。
+	void SaveCapturePng(SIZE size, const std::vector<BYTE>& bytes, const std::filesystem::path& path)
+	{
+		if (size.cx <= 0 || size.cy <= 0 || bytes.size() < static_cast<size_t>(size.cx) * size.cy * 4) return;
+		IWICImagingFactory* factory = nullptr; IWICStream* stream = nullptr; IWICBitmapEncoder* encoder = nullptr;
+		IWICBitmapFrameEncode* frame = nullptr; IPropertyBag2* options = nullptr;
+		HRESULT hr = CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory));
+		if (SUCCEEDED(hr)) hr = factory->CreateStream(&stream);
+		if (SUCCEEDED(hr)) hr = stream->InitializeFromFilename(path.c_str(), GENERIC_WRITE);
+		if (SUCCEEDED(hr)) hr = factory->CreateEncoder(GUID_ContainerFormatPng, nullptr, &encoder);
+		if (SUCCEEDED(hr)) hr = encoder->Initialize(stream, WICBitmapEncoderNoCache);
+		if (SUCCEEDED(hr)) hr = encoder->CreateNewFrame(&frame, &options);
+		if (SUCCEEDED(hr)) hr = frame->Initialize(options);
+		if (SUCCEEDED(hr)) hr = frame->SetSize(static_cast<UINT>(size.cx), static_cast<UINT>(size.cy));
+		WICPixelFormatGUID format = GUID_WICPixelFormat32bppPBGRA;
+		if (SUCCEEDED(hr)) hr = frame->SetPixelFormat(&format);
+		const UINT stride = static_cast<UINT>(size.cx) * 4;
+		if (SUCCEEDED(hr)) hr = frame->WritePixels(static_cast<UINT>(size.cy), stride, stride * static_cast<UINT>(size.cy), const_cast<BYTE*>(bytes.data()));
+		if (SUCCEEDED(hr)) hr = frame->Commit();
+		if (SUCCEEDED(hr)) hr = encoder->Commit();
+		if (options) options->Release();
+		if (frame) frame->Release();
+		if (encoder) encoder->Release();
+		if (stream) stream->Release();
+		if (factory) factory->Release();
+	}
 }
 
 namespace Inkeys::UI::Bar
@@ -156,6 +185,8 @@ namespace Inkeys::UI::Bar
 		// 自然帧对照（动画关闭）：每个交互先跑自然帧（生产局部提交，读回保留画面 R），再强制整幅（参考 F），
 		// 状态不变时 R 必须逐字节等于 F；自然帧未呈现而前后参考不同，说明变化未触发呈现。两类都是硬失败。
 		unsigned naturalChecks = 0, naturalMismatches = 0, naturalMissed = 0, naturalPartial = 0, naturalUnsettled = 0, naturalTransient = 0;
+		// hover.equivalence（B3）：完成的遍数、逐帧比较帧数、O 路径呈现帧数与不等帧数。
+		unsigned hoverEqPasses = 0, hoverEqFrames = 0, hoverEqPresented = 0, hoverEqDiffs = 0;
 		// 开动画按压步骤中带「未分类」整窗位的自然帧数（按钮标签字号修正已由登记表采样，不得再整窗）。
 		unsigned naturalAnimFrames = 0, naturalAnimUnclassified = 0, naturalAnimUnsettled = 0;
 		double naturalDirtyArea = 0, naturalWindowArea = 0;
@@ -247,40 +278,42 @@ namespace Inkeys::UI::Bar
 						step = nullptr;
 						return true;
 					};
-				// 悬停握手与产品交互端一致：进入时由交互端启动淡入并置 Showing，离开时交给渲染端淡出。
-				auto hoverStage = [&](IdtAtomic<ButtonHoverStageEnum>& stage, BarUISetShapeEnum key, const char* name) -> bool
+				// 悬停握手与产品交互端一致：交互端只写请求（进入/淡出离开），渲染帧首对账启动淡入或淡出。
+				auto hoverStage = [&](BarIndependentHoverTarget target, BarUISetShapeEnum key, const char* name) -> bool
 					{
 						const auto shape = owner.shapeMap[key];
 						if (!shape || !shape->fill) return true;
 						const std::string enter = std::string(name) + ".hover";
 						const std::string leave = std::string(name) + ".leave";
-						return run(enter.c_str(), [&] { (void)StartButtonHoverVisual(&shape->pct, &*shape->fill, &stage); })
-							&& run(leave.c_str(), [&] { (void)StopButtonHoverVisual(&shape->pct, &*shape->fill, &stage, false); });
+						auto& request = owner.independentHoverRequests[static_cast<size_t>(target)];
+						return run(enter.c_str(), [&] { request.Enter(); })
+							&& run(leave.c_str(), [&] { request.Leave(HoverLeave::Fade); });
 					};
 				// 基线两帧不计入统计，建立影子已提交快照与上一帧读回。
 				if (!frame() || !frame()) return false;
 				bool ok = run("static", [] {});
-				ok = ok && hoverStage(owner.drawAttributeBrushHoverStage, BarUISetShapeEnum::DrawAttributeBar_Brush1, "draw.brush");
-				ok = ok && hoverStage(owner.drawAttributeHighlightHoverStage, BarUISetShapeEnum::DrawAttributeBar_Highlight1, "draw.highlighter");
-				ok = ok && hoverStage(owner.drawAttributeLaserHoverStage, BarUISetShapeEnum::DrawAttributeBar_Laser, "draw.laser");
-				ok = ok && hoverStage(owner.drawAttributeColorPickerEntryHoverStage,
+				ok = ok && hoverStage(BarIndependentHoverTarget::DrawAttributeBrush, BarUISetShapeEnum::DrawAttributeBar_Brush1, "draw.brush");
+				ok = ok && hoverStage(BarIndependentHoverTarget::DrawAttributeHighlight, BarUISetShapeEnum::DrawAttributeBar_Highlight1, "draw.highlighter");
+				ok = ok && hoverStage(BarIndependentHoverTarget::DrawAttributeLaser, BarUISetShapeEnum::DrawAttributeBar_Laser, "draw.laser");
+				ok = ok && hoverStage(BarIndependentHoverTarget::DrawAttributeColorPickerEntry,
 					BarUISetShapeEnum::DrawAttributeBar_ColorSelect12Feedback, "draw.picker-entry");
 				// 粗细区按组合登记，三档预设与三角按钮的悬停底板必须进入组合采样（V10 实机回归）。
-				ok = ok && hoverStage(owner.drawAttributeThicknessFineHoverStage, BarUISetShapeEnum::DrawAttributeBar_ThicknessFine, "draw.thickness-fine");
-				ok = ok && hoverStage(owner.drawAttributeThicknessCoarseHoverStage, BarUISetShapeEnum::DrawAttributeBar_ThicknessCoarse, "draw.thickness-coarse");
-				ok = ok && hoverStage(owner.drawAttributeThicknessAdjustHoverStage, BarUISetShapeEnum::DrawAttributeBar_ThicknessAdjust, "draw.thickness-adjust");
+				ok = ok && hoverStage(BarIndependentHoverTarget::DrawAttributeThicknessFine, BarUISetShapeEnum::DrawAttributeBar_ThicknessFine, "draw.thickness-fine");
+				ok = ok && hoverStage(BarIndependentHoverTarget::DrawAttributeThicknessCoarse, BarUISetShapeEnum::DrawAttributeBar_ThicknessCoarse, "draw.thickness-coarse");
+				ok = ok && hoverStage(BarIndependentHoverTarget::DrawAttributeThicknessAdjust, BarUISetShapeEnum::DrawAttributeBar_ThicknessAdjust, "draw.thickness-adjust");
 				for (size_t i = 0; i < owner.drawAttributeSwatchFeedback.size() && i < 2; ++i)
 				{
 					const auto key = static_cast<BarUISetShapeEnum>(static_cast<int>(BarUISetShapeEnum::DrawAttributeBar_ColorSelect1Feedback) + i);
 					const std::string name = "draw.swatch" + std::to_string(i + 1);
-					ok = ok && hoverStage(owner.drawAttributeSwatchFeedback[i].hoverStage, key, name.c_str());
+					ok = ok && hoverStage(static_cast<BarIndependentHoverTarget>(
+						static_cast<int>(BarIndependentHoverTarget::DrawAttributeColorSelect1) + static_cast<int>(i)), key, name.c_str());
 				}
 				if (auto* select = owner.barButtonSet.preset[static_cast<int>(BarButtonPresetEnum::Select)])
 				{
-					ok = ok && run("main.select.hover", [&] { (void)StartButtonHoverVisual(*select); });
-					ok = ok && run("main.select.leave", [&] { (void)StopButtonHoverVisual(*select, false); });
-					ok = ok && run("main.select.press", [&] { SetButtonPressedVisual(*select, true); });
-					ok = ok && run("main.select.release", [&] { SetButtonPressedVisual(*select, false); });
+					ok = ok && run("main.select.hover", [&] { select->hoverPressRequest.Enter(); });
+					ok = ok && run("main.select.leave", [&] { select->hoverPressRequest.Leave(HoverLeave::Fade); });
+					ok = ok && run("main.select.press", [&] { select->hoverPressRequest.Press(true); });
+					ok = ok && run("main.select.release", [&] { select->hoverPressRequest.Press(false); });
 				}
 				ok = ok && run("picker.open", [&] { owner.barState.drawAttributeBar.colorPickerOpen = true; }, 60);
 				ok = ok && run("picker.tone", [&] { owner.colorPicker.colorPickerDarkTone = !owner.colorPicker.colorPickerDarkTone; }, 40);
@@ -548,34 +581,37 @@ namespace Inkeys::UI::Bar
 					{
 						(void)ChangeStateModeToPen(); owner.barState.drawAttribute = true; owner.barButtonSet.StateUpdate();
 					});
-				auto drawHover = [&](IdtAtomic<ButtonHoverStageEnum>& stage, BarUISetShapeEnum key, const std::string& name) -> bool
+				auto drawHover = [&](BarIndependentHoverTarget target, BarUISetShapeEnum key, const std::string& name) -> bool
 					{
 						const auto shape = owner.shapeMap[key];
 						if (!shape || !shape->fill) return true;
-						return natural(name + ".hover", [&] { (void)StartButtonHoverVisual(&shape->pct, &*shape->fill, &stage); })
-							&& natural(name + ".leave", [&] { (void)StopButtonHoverVisual(&shape->pct, &*shape->fill, &stage, false); });
+						auto& request = owner.independentHoverRequests[static_cast<size_t>(target)];
+						return natural(name + ".hover", [&] { request.Enter(); })
+							&& natural(name + ".leave", [&] { request.Leave(HoverLeave::Fade); });
 					};
-				nat = nat && drawHover(owner.drawAttributeHighlightHoverStage, BarUISetShapeEnum::DrawAttributeBar_Highlight1, "n.draw.highlighter");
+				nat = nat && drawHover(BarIndependentHoverTarget::DrawAttributeHighlight, BarUISetShapeEnum::DrawAttributeBar_Highlight1, "n.draw.highlighter");
 				// 激光按钮独立绘制，须单独登记（Codex 终审 #1）。
-				nat = nat && drawHover(owner.drawAttributeLaserHoverStage, BarUISetShapeEnum::DrawAttributeBar_Laser, "n.draw.laser");
-				nat = nat && drawHover(owner.drawAttributeColorPickerEntryHoverStage, BarUISetShapeEnum::DrawAttributeBar_ColorSelect12Feedback, "n.draw.picker-entry");
+				nat = nat && drawHover(BarIndependentHoverTarget::DrawAttributeLaser, BarUISetShapeEnum::DrawAttributeBar_Laser, "n.draw.laser");
+				nat = nat && drawHover(BarIndependentHoverTarget::DrawAttributeColorPickerEntry, BarUISetShapeEnum::DrawAttributeBar_ColorSelect12Feedback, "n.draw.picker-entry");
 				// 粗细区悬停：动画关闭时悬停淡入/淡出仍按真实时长推进，放宽帧数推进到稳定后再与整幅参考逐字节比较；
 				// 选中档的悬停会被渲染端清除，这里只测未选中的中、粗两档与三角按钮。
-				auto thicknessHover = [&](IdtAtomic<ButtonHoverStageEnum>& stage, BarUISetShapeEnum key, const std::string& name) -> bool
+				auto thicknessHover = [&](BarIndependentHoverTarget target, BarUISetShapeEnum key, const std::string& name) -> bool
 					{
 						const auto shape = owner.shapeMap[key];
 						if (!shape || !shape->fill) return true;
-						return natural(name + ".hover", [&] { (void)StartButtonHoverVisual(&shape->pct, &*shape->fill, &stage); }, 400)
-							&& natural(name + ".leave", [&] { (void)StopButtonHoverVisual(&shape->pct, &*shape->fill, &stage, false); }, 400);
+						auto& request = owner.independentHoverRequests[static_cast<size_t>(target)];
+						return natural(name + ".hover", [&] { request.Enter(); }, 400)
+							&& natural(name + ".leave", [&] { request.Leave(HoverLeave::Fade); }, 400);
 					};
-				nat = nat && thicknessHover(owner.drawAttributeThicknessMediumHoverStage, BarUISetShapeEnum::DrawAttributeBar_ThicknessMedium, "n.draw.thickness-medium");
-				nat = nat && thicknessHover(owner.drawAttributeThicknessCoarseHoverStage, BarUISetShapeEnum::DrawAttributeBar_ThicknessCoarse, "n.draw.thickness-coarse");
-				nat = nat && thicknessHover(owner.drawAttributeThicknessAdjustHoverStage, BarUISetShapeEnum::DrawAttributeBar_ThicknessAdjust, "n.draw.thickness-adjust");
+				nat = nat && thicknessHover(BarIndependentHoverTarget::DrawAttributeThicknessMedium, BarUISetShapeEnum::DrawAttributeBar_ThicknessMedium, "n.draw.thickness-medium");
+				nat = nat && thicknessHover(BarIndependentHoverTarget::DrawAttributeThicknessCoarse, BarUISetShapeEnum::DrawAttributeBar_ThicknessCoarse, "n.draw.thickness-coarse");
+				nat = nat && thicknessHover(BarIndependentHoverTarget::DrawAttributeThicknessAdjust, BarUISetShapeEnum::DrawAttributeBar_ThicknessAdjust, "n.draw.thickness-adjust");
 				for (size_t i = 0; i < 3 && i < owner.drawAttributeSwatchFeedback.size(); ++i)
 				{
 					const auto key = static_cast<BarUISetShapeEnum>(static_cast<int>(BarUISetShapeEnum::DrawAttributeBar_ColorSelect1Feedback) + i);
 					const std::string name = "n.draw.swatch" + std::to_string(i + 1);
-					nat = nat && drawHover(owner.drawAttributeSwatchFeedback[i].hoverStage, key, name);
+					nat = nat && drawHover(static_cast<BarIndependentHoverTarget>(
+						static_cast<int>(BarIndependentHoverTarget::DrawAttributeColorSelect1) + static_cast<int>(i)), key, name);
 					nat = nat && natural(name + ".press", [&] { owner.drawAttributeSwatchFeedback[i].pressScale.SetTar(ButtonPressScale); });
 					nat = nat && natural(name + ".release", [&] { owner.drawAttributeSwatchFeedback[i].pressScale.SetTar(1.0); });
 				}
@@ -589,10 +625,10 @@ namespace Inkeys::UI::Bar
 					auto* button = owner.barButtonSet.preset[static_cast<int>(preset)];
 					if (!button) continue;
 					const std::string base = "n.main.preset" + std::to_string(static_cast<int>(preset));
-					nat = nat && natural(base + ".hover", [&] { (void)StartButtonHoverVisual(*button); });
-					nat = nat && natural(base + ".press", [&] { SetButtonPressedVisual(*button, true); });
-					nat = nat && natural(base + ".release", [&] { SetButtonPressedVisual(*button, false); });
-					nat = nat && natural(base + ".leave", [&] { (void)StopButtonHoverVisual(*button, false); });
+					nat = nat && natural(base + ".hover", [&] { button->hoverPressRequest.Enter(); });
+					nat = nat && natural(base + ".press", [&] { button->hoverPressRequest.Press(true); });
+					nat = nat && natural(base + ".release", [&] { button->hoverPressRequest.Press(false); });
+					nat = nat && natural(base + ".leave", [&] { button->hoverPressRequest.Leave(HoverLeave::Fade); });
 				}
 				// 打开属性面板的主栏按钮（V10 实机：按下瞬间整窗刷新）：按真实 Down 的视觉写入顺序模拟——
 				// 结束悬停、置按压态、唤醒渲染；分别在面板关闭与已打开时测，记录整窗原因与刷新面积。
@@ -602,9 +638,9 @@ namespace Inkeys::UI::Bar
 						auto* button = preset == BarButtonPresetEnum::More ? owner.barButtonSet.GetMoreButton()
 							: owner.barButtonSet.preset[static_cast<int>(preset)];
 						if (!button) return true;
-						return natural(base + ".hover", [&] { (void)StartButtonHoverVisual(*button); })
-							&& natural(base + ".press", [&] { (void)StopButtonHoverVisual(*button, true); SetButtonPressedVisual(*button, true); })
-							&& natural(base + ".release", [&] { SetButtonPressedVisual(*button, false); });
+						return natural(base + ".hover", [&] { button->hoverPressRequest.Enter(); })
+							&& natural(base + ".press", [&] { button->hoverPressRequest.LeaveAndPress(HoverLeave::Immediate, true); })
+							&& natural(base + ".release", [&] { button->hoverPressRequest.Press(false); });
 					};
 				for (const auto preset : { BarButtonPresetEnum::Draw, BarButtonPresetEnum::Eraser, BarButtonPresetEnum::Geometry, BarButtonPresetEnum::More })
 					nat = nat && pressMain(preset, "n.main.open" + std::to_string(static_cast<int>(preset)));
@@ -654,10 +690,10 @@ namespace Inkeys::UI::Bar
 						: (!more.forcedOverflow.empty() ? more.forcedOverflow.front().get() : nullptr);
 					if (item)
 					{
-						nat = nat && natural("n.more.item.hover", [&] { (void)StartButtonHoverVisual(*item); });
-						nat = nat && natural("n.more.item.press", [&] { SetButtonPressedVisual(*item, true); });
-						nat = nat && natural("n.more.item.release", [&] { SetButtonPressedVisual(*item, false); });
-						nat = nat && natural("n.more.item.leave", [&] { (void)StopButtonHoverVisual(*item, false); });
+						nat = nat && natural("n.more.item.hover", [&] { item->hoverPressRequest.Enter(); });
+						nat = nat && natural("n.more.item.press", [&] { item->hoverPressRequest.Press(true); });
+						nat = nat && natural("n.more.item.release", [&] { item->hoverPressRequest.Press(false); });
+						nat = nat && natural("n.more.item.leave", [&] { item->hoverPressRequest.Leave(HoverLeave::Fade); });
 					}
 				}
 				nat = nat && natural("n.more.close.press", [&] { owner.barState.moreClosePress = true; });
@@ -678,8 +714,8 @@ namespace Inkeys::UI::Bar
 					auto* button = owner.barButtonSet.preset[static_cast<int>(preset)];
 					if (!button) continue;
 					const std::string base = "n.anim.main" + std::to_string(static_cast<int>(preset));
-					nat = nat && natural(base + ".press", [&] { (void)StopButtonHoverVisual(*button, true); SetButtonPressedVisual(*button, true); }, 120);
-					nat = nat && natural(base + ".release", [&] { SetButtonPressedVisual(*button, false); }, 120);
+					nat = nat && natural(base + ".press", [&] { button->hoverPressRequest.LeaveAndPress(HoverLeave::Immediate, true); }, 120);
+					nat = nat && natural(base + ".release", [&] { button->hoverPressRequest.Press(false); }, 120);
 				}
 				// 面板内按钮（实机日志的 geometry.button*）：按真实指针 Down/Up 驱动。
 				nat = nat && natural("n.anim.geometry.open", [&]
@@ -799,6 +835,448 @@ namespace Inkeys::UI::Bar
 					return result;
 				};
 				nat = nat && reorderedDraw();
+				// —— hover.equivalence（B3）：同一次运行比较旧交互反馈队列与生产请求入口的逐帧输出。
+				// O：测试内模拟旧队列——按 (身份,槽) 合并、只留最后一条，在帧前按入队顺序执行，闭包体与旧代码逐字相同；
+				// N：生产请求入口（交互侧只写请求，RenderFrame 顶部对账）。两遍起点像素相同，逐帧比较读回字节与 presentDirty。
+				auto hoverEquivalence = [&](bool animation, const char* pass, bool reload) -> bool
+					{
+						struct OldQueue
+						{
+							struct Item { const void* identity; unsigned slot; std::function<void()> apply; };
+							std::vector<Item> items;
+							void Put(const void* identity, unsigned slot, std::function<void()> apply)
+							{
+								for (auto& item : items)
+									if (item.identity == identity && item.slot == slot) { item.apply = std::move(apply); return; }
+								items.push_back({ identity, slot, std::move(apply) });
+							}
+							void Drain()
+							{
+								auto pending = std::move(items);
+								items.clear();
+								for (auto& item : pending) item.apply();
+							}
+						};
+						struct Op { std::function<void(OldQueue&)> old; std::function<void()> request; };
+						struct Step { std::string name; std::vector<Op> ops; int frames; };
+						// 旧 Stop 参数：Fade=(false,false)、Immediate=(true,false)、PressContinue=(true,true)。
+						const auto immediateOf = [](HoverLeave mode) { return mode != HoverLeave::Fade; };
+						const auto preserveOf = [](HoverLeave mode) { return mode == HoverLeave::PressContinue; };
+						// 主栏按钮：旧 StartMainBarButtonHover/StopMainBarButtonHover/SetButtonPressed 闭包体（身份 = 按钮，槽 0/1）。
+						const auto enter = [](BarButtonClass* b) -> Op
+							{
+								return { [b](OldQueue& q) { q.Put(b, 0, [b] { (void)StartButtonHoverVisual(*b); }); },
+									[b] { b->hoverPressRequest.Enter(); } };
+							};
+						const auto leave = [&](BarButtonClass* b, HoverLeave mode) -> Op
+							{
+								const bool immediate = immediateOf(mode), preserve = preserveOf(mode);
+								return { [=](OldQueue& q) { q.Put(b, 0, [=] { (void)StopButtonHoverVisual(*b, immediate, preserve); }); },
+									[=] { b->hoverPressRequest.Leave(mode); } };
+							};
+						const auto press = [](BarButtonClass* b, bool pressed) -> Op
+							{
+								return { [=](OldQueue& q) { q.Put(b, 1, [=] { SetButtonPressedVisual(*b, pressed); }); },
+									[=] { b->hoverPressRequest.Press(pressed); } };
+							};
+						// 旧按下续接：SetButtonPressed(true) 后 StopMainBarButtonHover(立即, 保留视觉)；新入口一次写入。
+						const auto pressContinue = [](BarButtonClass* b) -> Op
+							{
+								return { [b](OldQueue& q)
+									{
+										q.Put(b, 1, [b] { SetButtonPressedVisual(*b, true); });
+										q.Put(b, 0, [b] { (void)StopButtonHoverVisual(*b, true, true); });
+									},
+									[b] { b->hoverPressRequest.LeaveAndPress(HoverLeave::PressContinue, true); } };
+							};
+						// 独立目标：旧 StartHover/StopHover 闭包体（身份 = pct，槽 0）。
+						const auto targetEnter = [&](BarIndependentHoverTarget t) -> Op
+							{
+								return { [&owner, t](OldQueue& q)
+									{
+										const auto p = owner.IndependentHoverVisual(t);
+										q.Put(p.pct, 0, [p] { (void)StartButtonHoverVisual(p.pct, p.fill, p.stage); });
+									},
+									[&owner, t] { owner.independentHoverRequests[static_cast<size_t>(t)].Enter(); } };
+							};
+						const auto targetLeave = [&](BarIndependentHoverTarget t, HoverLeave mode) -> Op
+							{
+								const bool immediate = immediateOf(mode), preserve = preserveOf(mode);
+								return { [&owner, t, immediate, preserve](OldQueue& q)
+									{
+										const auto p = owner.IndependentHoverVisual(t);
+										q.Put(p.pct, 0, [p, immediate, preserve] { (void)StopButtonHoverVisual(p.pct, p.fill, p.stage, immediate, preserve); });
+									},
+									[&owner, t, mode] { owner.independentHoverRequests[static_cast<size_t>(t)].Leave(mode); } };
+							};
+						// 两条路径相同的状态变化（开合面板、改布局）。
+						const auto state = [](std::function<void()> action) -> Op
+							{
+								return { [action](OldQueue&) { action(); }, action };
+							};
+						// 取色器内部通道：O 为旧 SetHover 闭包体（交互线程即时执行、不经队列：同目标早退、Start 新、Stop(淡出) 旧），
+						// N 为生产 SetHover（只写部位+序号请求，帧首对账）。
+						auto oldPickerPart = std::make_shared<ColorPickerPart>(ColorPickerPart::Outside);
+						const auto pickerHover = [&owner, oldPickerPart](ColorPickerPart part) -> Op
+							{
+								return { [&owner, oldPickerPart, part](OldQueue&)
+									{
+										if (part == *oldPickerPart) return;
+										for (const auto key : { ColorPickerPart::Tone, ColorPickerPart::Close })
+											if (key == part) (void)Inkeys::UI::UI3::StartButtonHoverVisual(owner.colorPicker.Button(key));
+											else if (key == *oldPickerPart) (void)Inkeys::UI::UI3::StopButtonHoverVisual(owner.colorPicker.Button(key), false);
+										*oldPickerPart = part;
+									},
+									[&owner, part] { owner.colorPicker.SetHover(part); } };
+							};
+						// 布局中只有一个实例的组件经真实布局重载路径隐藏/重显（ApplyBarLayout → 帧首对账 → ConsumeLayoutReload，重显帧先对账后重载）。
+						// 扩展组件是多份项（默认都在 More）：放到 B1 后各组只有一份，隐藏/重显时 LoadLayoutLocked 复用同一实例对象。
+						// 用两个同尺寸组件 A/B 互换显隐，重载不改变主栏宽度（宽度变化的重载会留下与历史有关的亚像素状态，
+						// 实测使两遍起点或后续步骤相差 1 个色阶/1 像素）。两遍起点前先切到 passLayout（A 隐、B 显），调用结束恢复原布局。
+						auto layoutApplyFailures = std::make_shared<unsigned>(0);
+						const auto applyLayout = [&owner, layoutApplyFailures](BarLayoutModel next) -> Op
+							{
+								const auto apply = [&owner, layoutApplyFailures, next]
+									{
+										const auto current = owner.barButtonSet.ReadBarLayout();
+										if (!current || owner.barButtonSet.ApplyBarLayout(*current, next) != BarButtonSetClass::ApplyResult::Applied)
+											++*layoutApplyFailures;
+									};
+								return { [apply](OldQueue&) { apply(); }, apply };
+							};
+						std::string extensionId;
+						std::vector<std::string> extensionIds;
+						const auto baseLayout = owner.barButtonSet.ReadBarLayout();
+						std::optional<BarLayoutModel> passLayout, showLayout;
+						if (baseLayout && !(*baseLayout)[Segment::A1].empty())
+						{
+							const auto catalog = owner.barButtonSet.GetLayoutCatalog();
+							const auto inMainBar = [&](const std::string& id)
+								{
+									for (const auto& entry : (*baseLayout)[Segment::B1]) if (entry.Id == id) return true;
+									return false;
+								};
+							for (const auto& registration : owner.barButtonSet.GetExtensionRegistrations())
+							{
+								const auto descriptor = catalog.find(registration.id);
+								// 只取多份项组件（Setting 等单例强制可见，不能隐藏；用户分割线没有悬停）；两者尺寸相同。
+								if (!registration.button || !registration.allowMultiple || registration.button->preset == BarButtonPresetEnum::Divider
+									|| registration.kind != BarButtonRegistrationKindEnum::EntityButton
+									|| descriptor == catalog.end() || descriptor->second.zone != Segment::B1 || inMainBar(registration.id)) continue;
+								if (!extensionIds.empty() && catalog.at(extensionIds.front()).size != descriptor->second.size) continue;
+								extensionIds.push_back(registration.id);
+								if (extensionIds.size() == 2) break;
+							}
+							if (extensionIds.size() == 2)
+							{
+								extensionId = extensionIds[0];
+								const auto make = [&](bool showA)
+									{
+										auto model = *baseLayout;
+										auto& b1 = model[Segment::B1];
+										for (size_t i = 0; i < 2; ++i)
+										{
+											std::erase_if(model[Segment::More], [&](const auto& e) { return e.Id == extensionIds[i]; });
+											auto entry = (*baseLayout)[Segment::A1].front(); // 复制现有条目只为取类型；Id/可见性改写，尺寸由提交归一
+											entry.Id = extensionIds[i];
+											entry.Visible = (i == 0) == showA;
+											b1.insert(b1.begin() + static_cast<std::ptrdiff_t>(i), entry);
+										}
+										return model;
+									};
+								passLayout = make(false);
+								showLayout = make(true);
+							}
+						}
+						if (extensionId.empty())
+						{
+							report << "HOVER-EQ " << pass << " no extension component pair available layout=" << baseLayout.has_value()
+								<< " b1=" << (baseLayout ? (*baseLayout)[Segment::B1].size() : 0)
+								<< " registrations=" << owner.barButtonSet.GetExtensionRegistrations().size() << '\n';
+							return false;
+						}
+						auto extension = std::make_shared<std::shared_ptr<BarButtonClass>>();
+						const auto resolveExtension = [&owner, extension, extensionId]
+							{
+								extension->reset();
+								for (const auto& button : owner.barButtonSet.buttonList.Snapshot())
+									if (button && button->id == extensionId) { *extension = button; break; }
+							};
+						// 操作作用于本遍取得的实例（两遍的实例对象不同）。
+						const auto onExtension = [extension](std::function<Op(BarButtonClass*)> make) -> Op
+							{
+								return { [extension, make](OldQueue& q) { if (*extension) make(extension->get()).old(q); },
+									[extension, make] { if (*extension) make(extension->get()).request(); } };
+							};
+						auto* select = owner.barButtonSet.preset[static_cast<int>(BarButtonPresetEnum::Select)];
+						if (!select) { report << "HOVER-EQ " << pass << " missing Select preset\n"; return false; }
+						auto removed = std::make_shared<std::vector<std::shared_ptr<BarButtonClass>>>();
+						using T = BarIndependentHoverTarget;
+						std::vector<Step> script{
+							{ "main.enter", { enter(select) }, 24 },
+							{ "main.leave", { leave(select, HoverLeave::Fade) }, 30 },
+							{ "main.enter2", { enter(select) }, 20 },
+							{ "main.press-continue", { pressContinue(select) }, 20 },
+							{ "main.release", { press(select, false) }, 30 },
+							{ "main.enter3", { enter(select) }, 20 },
+							{ "main.leave-enter-same-frame", { leave(select, HoverLeave::Fade), enter(select) }, 20 },
+							{ "main.fade", { leave(select, HoverLeave::Fade) }, 3 },
+							{ "main.immediate-after-fade", { leave(select, HoverLeave::Immediate) }, 20 },
+							{ "main.enter4", { enter(select) }, 20 },
+							// 当前悬停按钮被移出布局后收到立即离开（旧路径仍作用于该对象），稍后加回。
+							{ "main.remove-and-leave", { state([&owner, removed, select]
+								{
+									*removed = owner.barButtonSet.buttonList.Snapshot();
+									auto next = *removed;
+									std::erase_if(next, [select](const auto& b) { return b.get() == select; });
+									owner.barButtonSet.buttonList.Replace(std::move(next));
+								}), leave(select, HoverLeave::Immediate) }, 12 },
+							{ "main.readd", { state([&owner, removed] { owner.barButtonSet.buttonList.Replace(*removed); }) }, 60 },
+							{ "draw.open", { state([&owner]
+								{
+									(void)ChangeStateModeToPen(); owner.barState.drawAttribute = true; owner.barButtonSet.StateUpdate();
+								}) }, 90 },
+						};
+						for (const auto target : { T::DrawAttributeColorSelect1, T::DrawAttributeSoftPen, T::DrawAttributeThicknessMedium,
+							T::DrawAttributeThicknessAdjust, T::DrawAttributeColorPickerEntry })
+						{
+							const std::string base = "target" + std::to_string(static_cast<int>(target));
+							script.push_back({ base + ".enter", { targetEnter(target) }, 20 });
+							script.push_back({ base + ".leave", { targetLeave(target, HoverLeave::Fade) }, 30 });
+						}
+						script.push_back({ "swatch1.enter", { targetEnter(T::DrawAttributeColorSelect1) }, 20 });
+						script.push_back({ "swatch1.leave-enter-same-frame",
+							{ targetLeave(T::DrawAttributeColorSelect1, HoverLeave::Fade), targetEnter(T::DrawAttributeColorSelect1) }, 20 });
+						script.push_back({ "swatch1.fade", { targetLeave(T::DrawAttributeColorSelect1, HoverLeave::Fade) }, 3 });
+						script.push_back({ "swatch1.immediate-after-fade", { targetLeave(T::DrawAttributeColorSelect1, HoverLeave::Immediate) }, 20 });
+						script.push_back({ "softpen.enter", { targetEnter(T::DrawAttributeSoftPen) }, 20 });
+						script.push_back({ "softpen.press-continue", { targetLeave(T::DrawAttributeSoftPen, HoverLeave::PressContinue) }, 30 });
+						script.push_back({ "picker.open", { state([&owner] { owner.barState.drawAttributeBar.colorPickerOpen = true; }) }, 60 });
+						// 取色器内部通道：色调 → 关闭 → 外部，再验证同帧离开又回到色调（序号重放进入）。
+						script.push_back({ "picker.internal.tone", { pickerHover(ColorPickerPart::Tone) }, 20 });
+						script.push_back({ "picker.internal.close", { pickerHover(ColorPickerPart::Close) }, 20 });
+						script.push_back({ "picker.internal.outside", { pickerHover(ColorPickerPart::Outside) }, 30 });
+						script.push_back({ "picker.internal.tone2", { pickerHover(ColorPickerPart::Tone) }, 20 });
+						script.push_back({ "picker.internal.leave-return-same-frame",
+							{ pickerHover(ColorPickerPart::Outside), pickerHover(ColorPickerPart::Tone) }, 20 });
+						script.push_back({ "picker.internal.outside2", { pickerHover(ColorPickerPart::Outside) }, 30 });
+						script.push_back({ "picker.tone.enter", { targetEnter(T::DrawAttributeColorPickerTone) }, 20 });
+						script.push_back({ "picker.tone.leave", { targetLeave(T::DrawAttributeColorPickerTone, HoverLeave::Fade) }, 30 });
+						script.push_back({ "picker.close", { state([&owner] { owner.barState.drawAttributeBar.colorPickerOpen = false; }) }, 60 });
+						script.push_back({ "draw.close", { state([&owner] { owner.barState.drawAttribute = false; }) }, 90 });
+						script.push_back({ "more.expand", { state([&owner] { owner.barState.moreExpanded = true; }) }, 60 });
+						script.push_back({ "more.close.enter", { targetEnter(T::MoreClose) }, 20 });
+						script.push_back({ "more.close.leave", { targetLeave(T::MoreClose, HoverLeave::Fade) }, 30 });
+						script.push_back({ "more.collapse", { state([&owner] { owner.barState.moreExpanded = false; }) }, 60 });
+						// 按住布局中只有一个实例的组件 → 布局重载隐藏 → 松开 → 重新显示：重显首帧不得沿用旧按下（见 ext.reshow 首帧断言）。
+						// A/B 互换显隐，主栏宽度不变。布局重载会留下与历史有关的亚像素/损伤登记差异（实测与悬停无关），
+						// 所以单独成一组 O/N（reload=true）：两遍前各从原布局重载到 passLayout，脚本只含本序列，最后回到 passLayout。
+						if (reload)
+						{
+							script.clear();
+							script.push_back({ "ext.show", { applyLayout(*showLayout) }, 60 });
+							script.push_back({ "ext.enter", { state(resolveExtension), onExtension([&](BarButtonClass* b) { return enter(b); }) }, 20 });
+							script.push_back({ "ext.press-continue", { onExtension([&](BarButtonClass* b) { return pressContinue(b); }) }, 20 });
+							script.push_back({ "ext.hide", { applyLayout(*passLayout) }, 30 });
+							script.push_back({ "ext.release", { onExtension([&](BarButtonClass* b) { return press(b, false); }) }, 20 });
+							script.push_back({ "ext.reshow", { applyLayout(*showLayout) }, 60 });
+							script.push_back({ "ext.restore", { applyLayout(*passLayout) }, 60 });
+						}
+						script.push_back({ "settle", {}, 120 });
+						// 夹具帧时钟为 frame/60 s 截断到 100ns，时间期限（毫秒级）落在哪一帧按 3 帧循环；两遍起点相差的帧数
+						// （本遍脚本帧 + 起点准备的自然帧 + settle 的 8 个强制帧）不是 3 的倍数时，同一期限会在两遍错开一帧
+						// （实测：把取色器步骤换成等长空步骤也出现同样的损伤登记差异）。补齐末步帧数使两遍相位一致。
+						{
+							int total = 0;
+							for (const auto& step : script) total += step.frames;
+							const int between = (reload ? 900 : 300) + 8;
+							script.back().frames += (60 - (total + between) % 60) % 60;
+						}
+
+						// O 遍只存相对上一呈现帧变化的行（整幅首帧或尺寸变化时存整幅），N 遍边重放边比较。
+						struct Record
+						{
+							bool presented = false;
+							SIZE size{};
+							RECT dirty{};
+							std::vector<BYTE> full;
+							std::vector<std::pair<LONG, std::vector<BYTE>>> rows;
+							size_t step = 0;
+						};
+						const auto settle = [&](Capture& start) -> bool
+							{
+								for (int i = 0; i < 8; ++i) if (!renderFrame()) return false;
+								start = current;
+								return true;
+							};
+						// 每遍（O=0、N=1）：扩展组件在 ext.enter 首帧确实可见于主栏；ext.reshow 首帧（先对账、后重载）没有按下视觉。
+						std::array<unsigned, 2> extensionHidden{}, reshowPressed{};
+						const auto play = [&](bool old, const std::function<void(size_t, bool)>& onFrame) -> bool
+							{
+								OldQueue queue;
+								for (size_t s = 0; s < script.size(); ++s)
+								{
+									for (auto& op : script[s].ops) old ? op.old(queue) : op.request();
+									for (int i = 0; i < script[s].frames; ++i)
+									{
+										if (old) queue.Drain(); // 旧时序：控制任务在本批 RenderFrame 之前执行
+										onFrame(s, naturalFrameRef());
+										if (i != 0) continue;
+										if (script[s].name == "ext.enter")
+										{
+											const auto list = owner.barButtonSet.buttonList.Snapshot();
+											if (!*extension || !(*extension)->IsVisible() || std::find(list.begin(), list.end(), *extension) == list.end())
+												++extensionHidden[old ? 0 : 1];
+										}
+										// 重显帧复用的必须是同一实例对象（否则不是本用例要测的复用路径）。
+										if (script[s].name == "ext.reshow")
+										{
+											const auto list = owner.barButtonSet.buttonList.Snapshot();
+											if (!*extension || std::find(list.begin(), list.end(), *extension) == list.end()
+												|| (*extension)->state->emph == WidgetEmphasize::Pressed)
+												++reshowPressed[old ? 0 : 1];
+										}
+									}
+								}
+								return true;
+							};
+						const bool savedAnimationEq = UiAnimationEnabled;
+						const bool savedEdge = BarUiEdgeLightingEnabled, savedDynamic = BarUiDynamicEdgeLightingEnabled;
+						UiAnimationEnabled = animation;
+						BarUiEdgeLightingEnabled = false;
+						BarUiDynamicEdgeLightingEnabled = false;
+						bool result = true;
+						Capture startOld, startNew;
+						std::vector<Record> records;
+						std::vector<BYTE> base;
+						SIZE baseSize{};
+						// 起点：S0 = 主栏、无面板、无 More；动画/光照切换后整帧静置。
+						owner.barState.drawAttribute = false; owner.barState.moreExpanded = false;
+						owner.barState.drawAttributeBar.colorPickerOpen = false;
+						owner.colorPicker.SetHover(ColorPickerPart::Outside); // 取色器内部请求起点为外部，两遍的 SetHover 序列从同一状态开始
+						(void)ChangeStateModeToPen(); owner.barButtonSet.StateUpdate();
+						// 起点准备（两遍相同）：重载组在关动画下重载到 passLayout（A 隐、B 显）——开动画时改变宽度的重载会留下与历史有关的
+						// 亚像素位置残差；取色器两键的悬停视觉立即归零——上一遍淡出可能留下 1e-9 级残差，实测会改变后续一帧的损伤登记。
+						// 两者都只是夹具状态，与悬停/按压路径无关。
+						const auto prepare = [&](bool fromBase)
+							{
+								if (reload)
+								{
+									const bool savedAnimationPrep = UiAnimationEnabled;
+									UiAnimationEnabled = false;
+									if (fromBase)
+									{
+										applyLayout(*baseLayout).request();
+										for (int i = 0; i < 300; ++i) (void)naturalFrameRef();
+									}
+									applyLayout(*passLayout).request();
+									for (int i = 0; i < 300; ++i) (void)naturalFrameRef();
+									UiAnimationEnabled = savedAnimationPrep;
+								}
+								for (const auto key : { ColorPickerPart::Tone, ColorPickerPart::Close })
+									(void)Inkeys::UI::UI3::StopButtonHoverVisual(owner.colorPicker.Button(key), true, false);
+								// 实测：前序场景遗留的窗口尺寸收回在强制整帧下不发生、要到自然帧才完成，故先跑 300 个自然帧静置，两遍起点一致。
+								for (int i = 0; i < 300; ++i) (void)naturalFrameRef();
+							};
+						// 预跑：O 遍之前先按 N 方式完整跑一遍同一脚本（不记录、不计数），使 O 遍与 N 遍的起点都紧跟“同一脚本跑完一遍”。
+						// 否则脚本自身留下的动画残差（如面板开合、按钮淡出的 1e-9 级终值）只出现在 N 遍起点，实测会改变某一帧的损伤登记。
+						prepare(false);
+						(void)play(false, [](size_t, bool) {});
+						extensionHidden = {}; reshowPressed = {};
+						prepare(true);
+						result = result && settle(startOld) && play(true, [&](size_t s, bool presented)
+							{
+								Record record{ presented };
+								record.step = s;
+								if (presented)
+								{
+									record.size = current.size; record.dirty = shadow.presentDirty;
+									const size_t pitch = static_cast<size_t>(current.size.cx) * 4;
+									if (base.empty() || baseSize.cx != current.size.cx || baseSize.cy != current.size.cy || base.size() != current.bytes.size())
+										record.full = current.bytes;
+									else
+										for (LONG y = 0; y < current.size.cy; ++y)
+											if (std::memcmp(base.data() + y * pitch, current.bytes.data() + y * pitch, pitch) != 0)
+												record.rows.emplace_back(y, std::vector<BYTE>(current.bytes.begin() + y * pitch, current.bytes.begin() + (y + 1) * pitch));
+									base = current.bytes; baseSize = current.size;
+								}
+								records.push_back(std::move(record));
+							});
+						prepare(true);
+						result = result && settle(startNew);
+						if (result && (startOld.size.cx != startNew.size.cx || startOld.size.cy != startNew.size.cy || startOld.bytes != startNew.bytes))
+						{
+							report << "HOVER-EQ " << pass << " start pixels differ diff=" << Text(DifferenceBounds(startOld, startNew)) << '\n';
+							SaveCapturePng(startOld.size, startOld.bytes, directory / (std::string("hover-eq-") + pass + "-start-O.png"));
+							SaveCapturePng(startNew.size, startNew.bytes, directory / (std::string("hover-eq-") + pass + "-start-N.png"));
+							++hoverEqDiffs;
+						}
+						size_t index = 0;
+						unsigned passDiffs = 0, passPresented = 0;
+						Capture replay;
+						result = result && play(false, [&](size_t s, bool presented)
+							{
+								if (index >= records.size()) { ++passDiffs; ++index; return; }
+								const Record& record = records[index];
+								if (record.presented)
+								{
+									++passPresented;
+									if (!record.full.empty()) { replay.size = record.size; replay.bytes = record.full; }
+									else
+									{
+										const size_t pitch = static_cast<size_t>(replay.size.cx) * 4;
+										for (const auto& [y, row] : record.rows) std::memcpy(replay.bytes.data() + y * pitch, row.data(), pitch);
+									}
+								}
+								bool same = record.presented == presented && record.step == s;
+								if (same && presented)
+									same = replay.size.cx == current.size.cx && replay.size.cy == current.size.cy && replay.bytes == current.bytes
+										&& EqualRect(&record.dirty, &shadow.presentDirty);
+								if (!same)
+								{
+									++passDiffs;
+									report << "HOVER-EQ-DIFF " << pass << " frame=" << index << " step=" << script[s].name
+										<< " presentedO=" << record.presented << " presentedN=" << presented;
+									if (record.presented && presented)
+									{
+										report << " dirtyO=" << Text(record.dirty) << " dirtyN=" << Text(shadow.presentDirty);
+										if (replay.size.cx == current.size.cx && replay.size.cy == current.size.cy && replay.bytes.size() == current.bytes.size())
+											report << " diff=" << Text(DifferenceBounds(replay, current));
+									}
+									report << '\n';
+									if (passDiffs <= 4 && record.presented && presented)
+									{
+										const std::string stem = std::string("hover-eq-") + pass + "-" + std::to_string(index);
+										SaveCapturePng(replay.size, replay.bytes, directory / (stem + "-O.png"));
+										SaveCapturePng(current.size, current.bytes, directory / (stem + "-N.png"));
+									}
+								}
+								++index;
+							});
+						if (result && index != records.size()) { report << "HOVER-EQ " << pass << " frame count differs\n"; ++passDiffs; }
+						// 恢复原布局（下一次调用从原布局重新取起点）。
+						if (reload)
+						{
+							applyLayout(*baseLayout).request();
+							for (int i = 0; i < 300; ++i) (void)naturalFrameRef();
+						}
+						report << "HOVER-EQ " << pass << " extension=" << extensionId << " layoutApplyFailures=" << *layoutApplyFailures
+							<< " extensionHidden=" << extensionHidden[0] << "/" << extensionHidden[1]
+							<< " reshowPressed=" << reshowPressed[0] << "/" << reshowPressed[1] << '\n';
+						if (*layoutApplyFailures || extensionHidden[0] || extensionHidden[1] || reshowPressed[0] || reshowPressed[1]) ++passDiffs;
+						report << "HOVER-EQ " << pass << " frames=" << records.size() << " presented=" << passPresented << " diffs=" << passDiffs << '\n';
+						hoverEqFrames += static_cast<unsigned>(records.size());
+						hoverEqPresented += passPresented;
+						hoverEqDiffs += passDiffs;
+						if (result) ++hoverEqPasses;
+						UiAnimationEnabled = savedAnimationEq;
+						BarUiEdgeLightingEnabled = savedEdge;
+						BarUiDynamicEdgeLightingEnabled = savedDynamic;
+						return result;
+					};
+				// 动画开、光照关；再跑一遍动画关。布局重载序列单独一组（见 reload 说明）。
+				nat = nat && hoverEquivalence(true, "anim-on", false) && hoverEquivalence(false, "anim-off", false)
+					&& hoverEquivalence(true, "reload-anim-on", true) && hoverEquivalence(false, "reload-anim-off", true);
 				UiAnimationEnabled = savedAnimation;
 				return nat;
 			};
@@ -821,13 +1299,17 @@ namespace Inkeys::UI::Bar
 			<< " partial=" << naturalPartial << " meanArea=" << (naturalWindowArea > 0 ? naturalDirtyArea / naturalWindowArea : 0.0)
 			<< " animFrames=" << naturalAnimFrames << " animUnclassified=" << naturalAnimUnclassified
 			<< " animUnsettled=" << naturalAnimUnsettled << '\n';
+		report << "HOVER-EQ-SUMMARY passes=" << hoverEqPasses << " frames=" << hoverEqFrames << " presented=" << hoverEqPresented
+			<< " diffs=" << hoverEqDiffs << '\n';
 		report << "SUMMARY hr=0x" << std::hex << static_cast<unsigned>(hr) << std::dec << " steps=" << steps.size()
 			<< " frames=" << totalFrames << " compared=" << totalCompared << " violations=" << totalViolations
 			<< " prodViolations=" << totalProduction << " purity=" << totalPurity << " shadowFrames=" << shadowFrames << '\n';
 		std::cout << "[AttributeDirty] hr=0x" << std::hex << static_cast<unsigned>(hr) << std::dec << " steps=" << steps.size()
 			<< " frames=" << totalFrames << " compared=" << totalCompared << " violations=" << totalViolations
 			<< " prodViolations=" << totalProduction << " purity=" << totalPurity << " shadowFrames=" << shadowFrames
-			<< " natural=" << naturalChecks << " naturalMismatches=" << naturalMismatches << " naturalMissed=" << naturalMissed << std::endl;
+			<< " natural=" << naturalChecks << " naturalMismatches=" << naturalMismatches << " naturalMissed=" << naturalMissed
+			<< " hoverEqPasses=" << hoverEqPasses << " hoverEqFrames=" << hoverEqFrames << " hoverEqPresented=" << hoverEqPresented
+			<< " hoverEqDiffs=" << hoverEqDiffs << std::endl;
 		// V3 影子模式只诊断：基础设施失败（场景未搭起、没有影子帧）才返回非 0。
 		if (hr != S_OK || shadowFrames == 0 || totalCompared == 0) return 1;
 		// 自然帧对照是生产路径的硬断言：局部保留画面必须等于整幅重画，变化必须触发呈现。
@@ -838,6 +1320,8 @@ namespace Inkeys::UI::Bar
 		if (totalPurity != 0) return 8;
 		// 开动画按压：按钮标签字号修正交给登记表，不得出现未分类整窗帧，且必须在预算内收敛后逐字节对照。
 		if (naturalAnimFrames == 0 || naturalAnimUnclassified != 0 || naturalAnimUnsettled != 0) return 9;
+		// B3：旧反馈队列与请求对账两条路径（动画开/关各一遍）逐帧读回与呈现脏区必须相同。
+		if (hoverEqPasses != 4 || hoverEqPresented == 0 || hoverEqDiffs != 0) return 10;
 		return 0;
 	}
 }

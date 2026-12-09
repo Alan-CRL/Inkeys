@@ -18,6 +18,7 @@ import :Renderer;
 import :Envelope;
 import :Theme;
 import Inkeys.UI.UI3.Animation;
+import Inkeys.UI.UI3.Interaction;
 import Inkeys.UI.UI3.Metrics;
 import Inkeys.UI.UI3.Material;
 
@@ -152,6 +153,18 @@ namespace Inkeys::UI::UI3
 	{
 		button.state->emph = pressed
 			? WidgetEmphasize::Pressed : WidgetEmphasize::None;
+	}
+
+	bool ApplyHoverLeave(const HoverVisualParts& parts, HoverLeave mode) noexcept
+	{
+		return StopButtonHoverVisual(parts.pct, parts.fill, parts.stage,
+			mode != HoverLeave::Fade, mode == HoverLeave::PressContinue);
+	}
+
+	bool ApplyHoverLeave(ButtonClass& button, HoverLeave mode, bool separator) noexcept
+	{
+		return StopButtonHoverVisual(button, mode != HoverLeave::Fade,
+			mode == HoverLeave::PressContinue, separator);
 	}
 
 	void RetargetFixedButtonVisual(bool dark, const ButtonVisualParts& parts,

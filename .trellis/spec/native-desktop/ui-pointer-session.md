@@ -27,6 +27,7 @@
 - Raw Down 只建立补充身份，不再次执行业务 Down。接受的 Raw 样本通过 `Latest()` 保留原生业务代次/设备/触点身份。客户端必须依据接受后的 Kind、坐标与时间执行业务，Cancel 不得沿用原消息的 WM_LBUTTONUP 提交；实际拖动中比最近移动更旧的 Up 仍结束会话，但位置与时间不回退。
 - 实际拖动的有效原生 Up 与 Raw Up 只能结束一次；结束后忽略迟到终态。旧按压的原生代次和 Raw 身份不得完成下一次按下。结束只退休本会话，不全局 Clear 后续消息。
 - `SourceReplaced()` 独立于 Raw claim，捕获跨窗口 Touch/Pen 租约版本；接管即使在两条鼠标消息之间已经开始并结束，旧会话仍失效。活动轮询显式取消业务/反馈。非鼠标租约期间不允许新物理 Mouse Begin；旧 End 不能释放新租约。`AcceptNative` 不能把被接管的普通 Up 当成功终态。
+- 交互线程不得直接驱动渲染图视觉（2026-12-08）：悬停/按压只写 UI3 `HoverPressRequest`（进入、三种离开方式、按下、按下续接 `LeaveAndPress`）或面板的悬停/按下序号，由渲染侧对账对象施加；白板路由与桌面同一入口，白板经快照抄请求状态。详见 [ui3-layers.md](ui3-layers.md) §7.2 与 [rendering-and-ui.md](rendering-and-ui.md)「主栏按钮统一状态派生合同」。
 
 ### Raw 传输与失败
 

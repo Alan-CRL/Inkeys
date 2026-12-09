@@ -13,6 +13,7 @@ export module Inkeys.UI.UI3:Button;
 import :Primitive;
 import :Renderer;
 export import Inkeys.UI.UI3.Metrics;
+import Inkeys.UI.UI3.Interaction;
 
 using namespace std;
 
@@ -141,6 +142,34 @@ public:
 	bool UpdateButtonHoverVisual(ButtonClass& button, bool visible,
 		bool hoverAllowed, double fadeDurationSeconds) noexcept;
 	void SetButtonPressedVisual(ButtonClass& button, bool pressed) noexcept;
+
+	// 对账适配：只把 HoverLeave 翻译成上面的既有视觉函数，曲线与时长不变。
+	// Fade→Stop(false,false)、Immediate→Stop(true,false)、PressContinue→Stop(true,true)。
+	struct HoverVisualParts
+	{
+		UiPctClass* pct = nullptr;
+		UiColorClass* fill = nullptr;
+		IdtAtomic<ButtonHoverStageEnum>* stage = nullptr;
+	};
+	bool ApplyHoverLeave(const HoverVisualParts& parts, HoverLeave mode) noexcept;
+	bool ApplyHoverLeave(ButtonClass& button, HoverLeave mode, bool separator = false) noexcept;
+	// HoverPressReconciler 的操作集：整按钮（separator 由调用方显式门控）。
+	struct ButtonHoverOps
+	{
+		ButtonClass& button;
+		bool separator = false;
+		bool Enter() const noexcept { return StartButtonHoverVisual(button, separator); }
+		bool Leave(HoverLeave mode) const noexcept { return ApplyHoverLeave(button, mode, separator); }
+		void Press(bool pressed) const noexcept { SetButtonPressedVisual(button, pressed); }
+	};
+	// 固定控件只有悬停部件；按下状态另由其 pressed 字段派生，Press 不动视觉。
+	struct PartsHoverOps
+	{
+		HoverVisualParts parts;
+		bool Enter() const noexcept { return StartButtonHoverVisual(parts.pct, parts.fill, parts.stage); }
+		bool Leave(HoverLeave mode) const noexcept { return ApplyHoverLeave(parts, mode); }
+		void Press(bool) const noexcept {}
+	};
 	// 显式深浅值放在首参，避免配色参数隐式转 bool 时产生重载二义。
 	void RetargetButtonInteractionVisual(bool dark, ButtonClass& button,
 		bool visible, bool enabled, bool selected,

@@ -4,8 +4,10 @@
 #define NOMINMAX
 #endif
 #include <Windows.h>
+#include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <optional>
 
 module Inkeys.UI.UI3.Interaction;
@@ -136,5 +138,31 @@ namespace Inkeys::UI::UI3
 			}
 		}
 		result.nextWake = NextWake(); return result;
+	}
+
+	std::uint64_t HoverPressRequest::NextSerial() noexcept
+	{
+		// 进程级计数，从 1 开始；0 保留为“从未请求”。60 位实际不会耗尽。
+		static std::atomic<std::uint64_t> counter{0};
+		return (counter.fetch_add(1, std::memory_order_relaxed) + 1) & ((std::uint64_t{1} << 60) - 1);
+	}
+	void HoverPressRequest::Write(bool hovered, HoverLeave mode, std::optional<bool> pressed) noexcept
+	{
+		auto expected = word_.load(std::memory_order_acquire);
+		for (;;)
+		{
+			// 序号在读出旧值之后取：CAS 失败即重取，保证同一请求字内序号单调。
+			const auto old = Unpack(expected);
+			const HoverPressState next{ NextSerial(), hovered, mode, pressed.value_or(old.pressed) };
+			if (word_.compare_exchange_weak(expected, Pack(next), std::memory_order_acq_rel, std::memory_order_acquire)) return;
+		}
+	}
+	void HoverPressRequest::Enter() noexcept { Write(true, HoverLeave::Fade, std::nullopt); }
+	void HoverPressRequest::Leave(HoverLeave mode) noexcept { Write(false, mode, std::nullopt); }
+	void HoverPressRequest::LeaveAndPress(HoverLeave mode, bool pressed) noexcept { Write(false, mode, pressed); }
+	void HoverPressRequest::Press(bool pressed) noexcept
+	{
+		if (pressed) word_.fetch_or(1u, std::memory_order_acq_rel);
+		else word_.fetch_and(~std::uint64_t{1}, std::memory_order_acq_rel);
 	}
 }

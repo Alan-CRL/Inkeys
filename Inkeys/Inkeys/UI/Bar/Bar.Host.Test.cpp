@@ -47,9 +47,12 @@
 #include <vector>
 #include "../Setting/Setting.Motion.h"
 #include "imgui/imgui_impl_dx11.h"
+#include "Bar.RoutedInput.h"
+#include <tuple>
 
 module Inkeys.UI.Bar;
 import :Main;
+import :Layout;
 import Inkeys.Drawing.Draw3.graphics_initialization;
 import Inkeys.UI.PageControl;
 import :Scene;
@@ -4093,7 +4096,8 @@ namespace Inkeys::UI::Bar
 			{
 				if (pressed && (frame == 40 || frame == 46))
 				{
-					pressed->state->emph = frame == 40 ? WidgetEmphasize::Pressed : WidgetEmphasize::None;
+					// 交互侧只写请求按下位，快照带请求、渲染图对账（B4）。
+					pressed->hoverPressRequest.Press(frame == 40);
 					owner->PublishExternalRenderSnapshot({});
 				}
 				HostedBarFrame hosted;
@@ -4168,6 +4172,532 @@ namespace Inkeys::UI::Bar
 			report.Check(mismatch.empty() && compared >= 50 && smallFrames >= 10 && changedFrames >= 10 && pressed,
 				"bar.hosted.partial-damage-matches-full", mismatch.empty() ? stats : mismatch + " " + stats);
 			report.Check(true, "bar.hosted.partial-damage-stats " + stats);
+		}
+
+		// 白板悬停/按压反馈（任务 12-06 B4）：输入侧只写请求，快照只带请求，渲染图与桌面同一帧首对账。
+		// 方式一：对当前可见的旧模式控件逐个写请求，只发布一次快照后逐帧推进（不重发快照，避开 R1 整块兜底）：
+		// 进入后像素变化；首个变化帧之后只有局部损伤，局部累积与整块逐像素一致，且落在该控件命中矩形外扩范围内；
+		// 离开后复原。主栏按压的局部损伤宽高与桌面同操作同一量级。方式二：路由输入端到端悬停一个色块。
+		void CheckHostedHoverFeedback(Report& report)
+		{
+			using Target = BarIndependentHoverTarget;
+			using Inkeys::UI::UI3::HoverLeave;
+			struct RestoreOptions
+			{
+				bool animation = UiAnimationEnabled, edge = BarUiEdgeLightingEnabled, dynamic = BarUiDynamicEdgeLightingEnabled;
+				~RestoreOptions()
+				{
+					UiAnimationEnabled = animation;
+					BarUiEdgeLightingEnabled = edge;
+					BarUiDynamicEdgeLightingEnabled = dynamic;
+				}
+			} restore;
+			// 取色器段切到笔工具时登记恢复动作，用例结束（含提前返回）时恢复原工具。
+			struct ToolGuard
+			{
+				std::function<void()> restore;
+				~ToolGuard() { if (restore) restore(); }
+			} toolGuard;
+			// 动画开、光照关：排除点光带来的像素变化与损伤。
+			UiAnimationEnabled = true;
+			BarUiEdgeLightingEnabled = BarUiDynamicEdgeLightingEnabled = false;
+			// 与白板宿主相同的工作树初始化（路由会话按形状表做命中，需要 InitializeUI）。
+			auto owner = std::make_shared<BarUISetClass>(BarInstancePolicy::Whiteboard());
+			owner->ConfigureLocalizedTypography();
+			InitializeUI(*owner);
+			owner->barButtonSet.PresetInitialization();
+			owner->barButtonSet.RegisterBuiltInComponents();
+			owner->barButtonSet.Load();
+			const auto tool = GetStateModeSnapshot();
+			owner->barButtonSet.StateUpdate(tool);
+			owner->barState.fold = false;
+			owner->barState.widgetPosition.mainBar = true;
+			owner->barState.drawAttribute = true;
+			owner->PublishExternalRenderSnapshot({});
+			const auto epoch = Pipeline::GetDeviceEpoch();
+			const RECT client{0,0,1920,1080};
+			const auto interval = std::chrono::milliseconds(16);
+			FrameTarget partial(FrameTargetKind::PlainBitmap), full(FrameTargetKind::PlainBitmap);
+			RECT bounds{};
+			auto time = std::chrono::steady_clock::now();
+			std::shared_ptr<const BarExternalHitSnapshot> hits;
+			const auto text = [](const RECT& r) {
+				return std::to_string(r.left) + "," + std::to_string(r.top) + "," + std::to_string(r.right) + "," + std::to_string(r.bottom);
+			};
+			// 帧准备、绘制、读回失败或局部累积与整块不一致后，其余断言都没有意义。
+			std::string broken, settleMismatch, phase;
+			unsigned settleMismatches = 0;
+			struct Step { bool sameMapping = false, full = false, skip = false; RECT clip{}; Frame pixels; } last;
+			const auto frame = [&](bool strict = true) -> bool
+			{
+				if (!broken.empty()) return false;
+				HostedBarFrame hosted;
+				time += interval;
+				Pipeline::FrameContext context{epoch, Pipeline::GetSharedAssets(), time};
+				if (owner->RenderExternalFrame(context,nullptr,client,interval,&hosted) != Pipeline::FrameResult::Continue)
+				{
+					broken = "prepare";
+					return false;
+				}
+				if (auto pending = owner->PendingExternalFrameHits()) hits = std::move(pending);
+				Step step;
+				step.sameMapping = EqualRect(&bounds, &hosted.bounds) != FALSE;
+				bounds = hosted.bounds;
+				const LONG width = bounds.right - bounds.left, height = bounds.bottom - bounds.top;
+				if (!step.sameMapping && (FAILED(partial.Ensure(epoch,width,height)) || FAILED(full.Ensure(epoch,width,height))))
+				{
+					broken = "targets";
+					return false;
+				}
+				const RECT whole{0,0,width,height};
+				step.skip = step.sameMapping && !hosted.damage.full && IsRectEmpty(&hosted.damage.local);
+				step.full = !step.sameMapping || hosted.damage.full;
+				step.clip = step.full ? whole : hosted.damage.local;
+				const auto draw = [&](FrameTarget& target, RECT area)
+				{
+					auto* dc = target.DeviceContext();
+					dc->BeginDraw();
+					dc->SetTransform(D2D1::Matrix3x2F::Identity());
+					dc->PushAxisAlignedClip(D2D1::RectF(float(area.left),float(area.top),float(area.right),float(area.bottom)),
+						D2D1_ANTIALIAS_MODE_ALIASED);
+					dc->Clear(D2D1::ColorF(0,0.f));
+					const HRESULT painted = hosted.paint(dc,epoch.generation);
+					dc->PopAxisAlignedClip();
+					const HRESULT ended = dc->EndDraw();
+					return FAILED(painted) ? painted : ended;
+				};
+				HRESULT hr = draw(full, whole);
+				if (SUCCEEDED(hr) && !step.skip) hr = draw(partial, step.clip);
+				Frame accumulated;
+				const bool read = SUCCEEDED(hr) && ReadBitmap(partial.DeviceContext(),partial.TargetBitmap(),accumulated)
+					&& ReadBitmap(full.DeviceContext(),full.TargetBitmap(),step.pixels);
+				std::string difference = read ? Difference(accumulated, step.pixels) : std::string{};
+				if (!difference.empty() && !strict)
+				{
+					// 面板开合等非悬停的状态变化不在本用例断言范围（宿主损伤分类归 C）：记下首个不一致，整块重画局部目标后继续。
+					// 每个静置阶段只记首个不一致，供宿主损伤分类（C）定位。
+					if (settleMismatch.find("[" + phase + "]") == std::string::npos)
+						settleMismatch += " [" + phase + "] damage=" + text(step.clip) + ": " + difference;
+					++settleMismatches;
+					hr = draw(partial, whole);
+					difference.clear();
+				}
+				// 接受命中：方式二的路由输入按已呈现帧命中。
+				owner->CompleteExternalFrame(hr,true);
+				if (FAILED(hr))
+				{
+					broken = "paint";
+					return false;
+				}
+				if (!read)
+				{
+					broken = "readback";
+					return false;
+				}
+				if (!difference.empty())
+				{
+					broken = "partial-vs-full damage=" + text(step.clip) + ": " + difference;
+					return false;
+				}
+				last = std::move(step);
+				return true;
+			};
+			// 静置到空闲帧（无损伤）：之后的像素才是可比较的基线。
+			const auto settle = [&](const std::string& name)
+			{
+				phase = name;
+				owner->PublishExternalRenderSnapshot({});
+				for (int i = 0; i < 400 && frame(false); ++i)
+					if (i >= 60 && last.sameMapping && last.skip) return true;
+				if (broken.empty()) broken = name + " never idle";
+				return false;
+			};
+			const auto area = [&](const ButtonHitSnapshot* hit, LONG margin = 16) -> std::optional<RECT>
+			{
+				if (!hit || !hits || hit->boundsDip.right <= hit->boundsDip.left || hit->boundsDip.bottom <= hit->boundsDip.top) return std::nullopt;
+				// 命中矩形换成块内像素，外扩抗锯齿、描边与按压缩放的余量。
+				const double z = hits->zoom;
+				return RECT{static_cast<LONG>(std::floor(hit->boundsDip.left * z)) - bounds.left - margin,
+					static_cast<LONG>(std::floor(hit->boundsDip.top * z)) - bounds.top - margin,
+					static_cast<LONG>(std::ceil(hit->boundsDip.right * z)) - bounds.left + margin,
+					static_cast<LONG>(std::ceil(hit->boundsDip.bottom * z)) - bounds.top + margin};
+			};
+			const auto shapeArea = [&](BarUISetShapeEnum id, LONG margin = 16) -> std::optional<RECT>
+			{
+				if (!hits) return std::nullopt;
+				const auto found = hits->shapeMembers.find(id);
+				return found == hits->shapeMembers.end() ? std::nullopt : area(&found->second, margin);
+			};
+			const auto buttonArea = [&](const std::string& id) -> std::optional<RECT>
+			{
+				if (!hits) return std::nullopt;
+				const auto found = hits->buttonById.find(id);
+				return found == hits->buttonById.end() ? std::nullopt : area(&found->second);
+			};
+			unsigned probes = 0, partialFrames = 0, thicknessProbes = 0, penProbes = 0;
+			std::vector<std::string> skipped;
+			const auto probe = [&](const std::string& name, std::optional<RECT> expected, const std::function<void()>& enter,
+				const std::function<void()>& leave, SIZE* extent = nullptr)
+			{
+				if (!broken.empty()) return;
+				++probes;
+				const std::string check = "bar.hosted.hover." + name;
+				if (!expected)
+				{
+					report.Check(false, check, "no presented hit rect");
+					return;
+				}
+				const Frame before = last.pixels;
+				std::string why;
+				SIZE largest{};
+				// 首个变化帧之后：只许局部（或空）损伤，面积不超过块的一半，且落在控件命中矩形外扩范围内。
+				const auto local = [&](int i)
+				{
+					if (!last.sameMapping) { why = "mapping changed at frame " + std::to_string(i); return false; }
+					if (last.skip) return true;
+					if (last.full) { why = "full damage at frame " + std::to_string(i); return false; }
+					const RECT whole{0,0,bounds.right - bounds.left,bounds.bottom - bounds.top};
+					const auto areaOf = [](const RECT& r) { return std::int64_t(r.right - r.left) * (r.bottom - r.top); };
+					RECT inside{};
+					IntersectRect(&inside, &last.clip, &*expected);
+					if (!EqualRect(&inside, &last.clip) || 2 * areaOf(last.clip) > areaOf(whole))
+					{
+						why = "damage " + text(last.clip) + " outside " + text(*expected) + " at frame " + std::to_string(i);
+						return false;
+					}
+					largest.cx = (std::max)(largest.cx, last.clip.right - last.clip.left);
+					largest.cy = (std::max)(largest.cy, last.clip.bottom - last.clip.top);
+					++partialFrames;
+					return true;
+				};
+				enter();
+				owner->PublishExternalRenderSnapshot({});
+				int first = -1;
+				for (int i = 0; i < 24 && why.empty() && frame(); ++i)
+				{
+					if (first >= 0) (void)local(i);
+					else if (!last.sameMapping) why = "mapping changed at frame " + std::to_string(i);
+					else if (last.pixels.bytes != before.bytes) first = i;
+				}
+				if (why.empty() && first < 0) why = "no pixel change after enter";
+				// 离开：首帧（快照到达）之后同样只许局部损伤，直到像素回到进入前并空闲。
+				leave();
+				owner->PublishExternalRenderSnapshot({});
+				bool restored = false;
+				for (int i = 0; i < 120 && why.empty() && frame(); ++i)
+				{
+					if (i > 0 && !local(i)) break;
+					if (last.skip && last.pixels.bytes == before.bytes) { restored = true; break; }
+				}
+				if (why.empty() && !restored) why = "pixels not restored after leave";
+				report.Check(broken.empty() && why.empty(), check, broken.empty() ? why : broken);
+				if (extent) *extent = largest;
+			};
+			const auto independent = [&](const std::string& name, Target target, BarUISetShapeEnum hit, bool expected,
+				std::optional<BarUISetShapeEnum> group = std::nullopt)
+			{
+				if (!expected)
+				{
+					// 当前工具下渲染侧不允许该控件悬停，交互侧也不会写进入请求。
+					skipped.push_back(name);
+					return;
+				}
+				auto expectedArea = shapeArea(hit);
+				if (group)
+				{
+					// 粗细档与桌面同操作一样按整组登记损伤（桌面 n.draw.thickness-*.hover 为 276x136）；
+					// 整组登记含按钮外框阴影与抗锯齿外扩（实测约 18px），组矩形外扩 24px。
+					const auto container = shapeArea(*group, 24);
+					if (expectedArea && container) UnionRect(&*expectedArea, &*expectedArea, &*container);
+					else expectedArea.reset();
+				}
+				auto& request = owner->independentHoverRequests[static_cast<size_t>(target)];
+				probe(name, expectedArea, [&request] { request.Enter(); }, [&request] { request.Leave(HoverLeave::Fade); });
+			};
+			const auto hoverable = [](const std::shared_ptr<BarButtonClass>& button)
+			{
+				return button && button->preset != BarButtonPresetEnum::Divider && button->IsVisible()
+					&& button->state->state != WidgetState::Disable && button->state->state != WidgetState::Selected;
+			};
+
+			// 主栏 + 绘制属性面板。
+			bool ready = settle("draw-attribute");
+			report.Check(ready, "bar.hosted.hover.baseline", broken);
+			if (!ready) return;
+			std::shared_ptr<BarButtonClass> pressTarget;
+			unsigned index = 0;
+			for (const auto& button : owner->barButtonSet.buttonList.Snapshot())
+			{
+				++index;
+				if (!hoverable(button)) continue;
+				if (!pressTarget) pressTarget = button;
+				probe("main." + button->id + "#" + std::to_string(index), buttonArea(button->id),
+					[button] { button->hoverPressRequest.Enter(); }, [button] { button->hoverPressRequest.Leave(HoverLeave::Fade); });
+			}
+			SIZE pressExtent{};
+			if (pressTarget)
+				probe("main.press." + pressTarget->id, buttonArea(pressTarget->id), [pressTarget] { pressTarget->hoverPressRequest.Press(true); },
+					[pressTarget] { pressTarget->hoverPressRequest.Press(false); }, &pressExtent);
+			// 桌面同操作（--ui3-attribute-dirty-test 的 n.main.preset2.press）呈现损伤为 90x86，只比较宽高量级。
+			constexpr SIZE desktopPress{90, 86};
+			report.Check(broken.empty() && pressTarget && pressExtent.cx * 2 >= desktopPress.cx && pressExtent.cx <= desktopPress.cx * 2
+				&& pressExtent.cy * 2 >= desktopPress.cy && pressExtent.cy <= desktopPress.cy * 2, "bar.hosted.hover.main-press-extent",
+				"hosted=" + std::to_string(pressExtent.cx) + "x" + std::to_string(pressExtent.cy) + " desktop=90x86");
+			for (size_t i = 0; i < owner->drawAttributeSwatchFeedback.size(); ++i)
+				independent("swatch" + std::to_string(i + 1), static_cast<Target>(static_cast<int>(Target::DrawAttributeColorSelect1) + i),
+					static_cast<BarUISetShapeEnum>(static_cast<int>(BarUISetShapeEnum::DrawAttributeBar_ColorSelect1) + i), true);
+			independent("picker-entry", Target::DrawAttributeColorPickerEntry, BarUISetShapeEnum::DrawAttributeBar_ColorSelect12, true);
+			// 允许条件与渲染侧 UpdateHoverAnimation 相同（按当前工具）。
+			const auto mode = tool.Pen.ModeSelect;
+			const auto pen = [&](const std::string& name, Target target, BarUISetShapeEnum hit, bool expected)
+			{
+				if (expected) ++penProbes;
+				independent(name, target, hit, expected);
+			};
+			pen("brush", Target::DrawAttributeBrush, BarUISetShapeEnum::DrawAttributeBar_Brush1, mode != PenModeSelectEnum::IdtPenHardPen);
+			pen("soft-pen", Target::DrawAttributeSoftPen, BarUISetShapeEnum::DrawAttributeBar_SoftPen, mode != PenModeSelectEnum::IdtPenSoftPen);
+			pen("laser", Target::DrawAttributeLaser, BarUISetShapeEnum::DrawAttributeBar_Laser, true);
+			pen("highlight", Target::DrawAttributeHighlight, BarUISetShapeEnum::DrawAttributeBar_Highlight1,
+				mode != PenModeSelectEnum::IdtPenHighlighter1);
+			const bool annotation = !tool.laserActive && PenModeSupportsAnnotationLine(mode);
+			pen("pen-type-extension", Target::DrawAttributePenTypeExtension, BarUISetShapeEnum::DrawAttributeBar_PenTypeExtensionHit, annotation);
+			const bool presetMode = PenModeUsesThicknessPresets(mode, tool) || IsLaserThicknessPresetMode(tool);
+			const std::array<std::pair<Target, BarUISetShapeEnum>, 3> presets{{
+				{Target::DrawAttributeThicknessFine, BarUISetShapeEnum::DrawAttributeBar_ThicknessFine},
+				{Target::DrawAttributeThicknessMedium, BarUISetShapeEnum::DrawAttributeBar_ThicknessMedium},
+				{Target::DrawAttributeThicknessCoarse, BarUISetShapeEnum::DrawAttributeBar_ThicknessCoarse}}};
+			for (size_t i = 0; i < presets.size(); ++i)
+			{
+				const bool expected = presetMode && !IsBarThicknessPresetSelected(mode, i, owner->barStyle.dpiZoom, tool);
+				if (expected) ++thicknessProbes;
+				independent("thickness" + std::to_string(i), presets[i].first, presets[i].second, expected,
+					BarUISetShapeEnum::DrawAttributeBar_ThicknessSelect);
+			}
+			const bool adjust = presetMode && !tool.laserActive
+				&& owner->barState.drawAttributeBar.thicknessViewMode == ThicknessViewMode::Preview;
+			if (adjust) ++thicknessProbes;
+			independent("thickness-adjust", Target::DrawAttributeThicknessAdjust, BarUISetShapeEnum::DrawAttributeBar_ThicknessAdjust, adjust,
+				BarUISetShapeEnum::DrawAttributeBar_ThicknessSelect);
+
+			// 笔型菜单：自由线与批注信息角标。
+			if (annotation && broken.empty())
+			{
+				owner->barState.drawAttributeBar.penTypeMenuOpen = true;
+				if (settle("pen-type-menu"))
+				{
+					independent("pen-type-free-line", Target::DrawAttributePenTypeFreeLine, BarUISetShapeEnum::DrawAttributeBar_PenTypeMenuFreeLine, true);
+					independent("annotation-info", Target::DrawAttributeAnnotationInfo, BarUISetShapeEnum::DrawAttributeBar_ThicknessAnnotationInfoHit, true);
+				}
+				owner->barState.drawAttributeBar.penTypeMenuOpen = false;
+				(void)settle("pen-type-menu-close");
+			}
+			else skipped.push_back("pen-type-menu");
+
+			// 取色器：独立目标（色调、关闭）与取色器内部通道（SetHover → RequestedHover 进快照）。
+			// 渲染侧只在笔工具下提供取色器（colorPickerAvailable）：与 --ui3-attribute-dirty-test 相同，显式切到笔工具；
+			// 本段与之后的路由段都在笔工具下执行，用例结束（toolGuard 析构）恢复原工具。
+			unsigned pickerProbes = 0;
+			if (broken.empty() && tool.StateModeSelect != StateModeSelectEnum::IdtPen)
+			{
+				(void)ChangeStateModeToPen();
+				toolGuard.restore = [mode = tool.StateModeSelect]
+				{
+					switch (mode)
+					{
+					case StateModeSelectEnum::IdtEraser: (void)ChangeStateModeToEraser(); break;
+					case StateModeSelectEnum::IdtShape: (void)ChangeStateModeToShape(); break;
+					case StateModeSelectEnum::IdtClickThrough: (void)ChangeStateModeToClickThrough(); break;
+					default: (void)ChangeStateModeToSelection(); break;
+					}
+				};
+				owner->barButtonSet.StateUpdate(GetStateModeSnapshot());
+				(void)settle("pen-tool");
+			}
+			if (broken.empty())
+			{
+				owner->barState.drawAttributeBar.colorPickerOpen = true;
+				if (settle("color-picker"))
+				{
+					// 取色器按钮悬停与桌面一样按整块取色器面板登记损伤（桌面 n.draw.picker.tone 为 [67,2,389,234]，322x232）：
+					// 容纳矩形取按钮命中矩形与面板视觉范围外扩 24px 的并集。
+					const auto pickerArea = [&](ColorPickerPart part) -> std::optional<RECT>
+					{
+						if (!hits || !hits->picker) return std::nullopt;
+						auto button = area(part == ColorPickerPart::Tone ? &hits->picker->tone : &hits->picker->close);
+						const auto& panel = hits->panels[static_cast<size_t>(BarPanelId::ColorPicker)].visualBounds;
+						if (!button || panel.right <= panel.left || panel.bottom <= panel.top) return std::nullopt;
+						const RECT container{static_cast<LONG>(std::floor(panel.left)) - bounds.left - 24,
+							static_cast<LONG>(std::floor(panel.top)) - bounds.top - 24,
+							static_cast<LONG>(std::ceil(panel.right)) - bounds.left + 24,
+							static_cast<LONG>(std::ceil(panel.bottom)) - bounds.top + 24};
+						UnionRect(&*button, &*button, &container);
+						return button;
+					};
+					for (const auto [name, target, part] : {std::tuple{"picker-tone", Target::DrawAttributeColorPickerTone, ColorPickerPart::Tone},
+						std::tuple{"picker-close", Target::DrawAttributeColorPickerClose, ColorPickerPart::Close}})
+					{
+						auto& request = owner->independentHoverRequests[static_cast<size_t>(target)];
+						++pickerProbes;
+						probe(name, pickerArea(part), [&request] { request.Enter(); }, [&request] { request.Leave(HoverLeave::Fade); });
+					}
+					++pickerProbes;
+					probe("picker-internal-tone", pickerArea(ColorPickerPart::Tone), [&] { owner->colorPicker.SetHover(ColorPickerPart::Tone); },
+						[&] { owner->colorPicker.SetHover(ColorPickerPart::Outside); });
+				}
+				owner->barState.drawAttributeBar.colorPickerOpen = false;
+				(void)settle("color-picker-close");
+			}
+
+			// More 面板：显式 More 项、forcedOverflow 项与关闭按钮。
+			const auto moreButtons = owner->barButtonSet.GetMoreButtonSnapshot();
+			const size_t overflowCount = moreButtons.forcedOverflow.size();
+			if (broken.empty())
+			{
+				owner->barState.drawAttribute = false;
+				owner->barState.moreExpanded = true;
+				if (settle("more"))
+				{
+					index = 0;
+					for (const auto* list : {&moreButtons.explicitMore, &moreButtons.forcedOverflow})
+						for (const auto& button : *list)
+						{
+							++index;
+							if (!hoverable(button)) continue;
+							probe("more." + button->id + "#" + std::to_string(index), buttonArea(button->id),
+								[button] { button->hoverPressRequest.Enter(); }, [button] { button->hoverPressRequest.Leave(HoverLeave::Fade); });
+						}
+					independent("more-close", Target::MoreClose, BarUISetShapeEnum::MorePanelCloseHit, !owner->barState.moreClosePress);
+				}
+				owner->barState.moreExpanded = false;
+				owner->barState.drawAttribute = true;
+				(void)settle("more-close");
+			}
+
+			// 方式二：路由输入端到端，走生产发布路径（Deliver → worker 会话写请求 → worker 发布快照 → 渲染图对账）。
+			// 离屏 worker 线程运行生产 Poll；publishFrames=true 时快照只由 worker 发布，测试不再手动发布。
+			bool routed = false;
+			std::string routedWhy;
+			// 路由按下要绑定白板场景的动作身份（与 --ui3-input-worker-test 相同），否则 Down 被取消并整体收尾。
+			std::optional<Inkeys::Testing::WorkspaceSceneScope> routedScene;
+			if (broken.empty())
+			{
+				routedScene.emplace(WorkspaceScene::Whiteboard);
+				if (!*routedScene) routedWhy = "workspace scene";
+				(void)settle("routed");
+			}
+			if (broken.empty() && routedWhy.empty())
+			{
+				constexpr size_t swatch = 3;
+				const auto key = static_cast<BarUISetShapeEnum>(static_cast<int>(BarUISetShapeEnum::DrawAttributeBar_ColorSelect1) + swatch);
+				const auto target = static_cast<Target>(static_cast<int>(Target::DrawAttributeColorSelect1) + swatch);
+				// 工作树不出帧（inhX 为 0）：在块内扫描网格，用与会话相同的已呈现命中求命中点（worker 启动前完成）。
+				const double zoom = (std::max)(0.000001, owner->BottomDockPresentedSnapshot().zoom);
+				const auto hitPoint = [&](const auto& shape) -> std::optional<POINT>
+				{
+					const auto hitAt = [&](LONG x, LONG y) { return shape && owner->HitTestPresentedShape(*shape, x / zoom, y / zoom); };
+					std::int64_t sumX = 0, sumY = 0, count = 0;
+					for (LONG y = bounds.top; y < bounds.bottom; y += 2)
+						for (LONG x = bounds.left; x < bounds.right; x += 2)
+							if (hitAt(x, y)) { sumX += x; sumY += y; ++count; }
+					if (!count) return std::nullopt;
+					const POINT point{static_cast<LONG>(sumX / count), static_cast<LONG>(sumY / count)};
+					return hitAt(point.x, point.y) ? std::optional<POINT>(point) : std::nullopt;
+				};
+				const auto swatchPoint = hitPoint(owner->shapeMap[key]);
+				// 取色入口（独立目标，笔工具下可用）：按下续接断言用，松开在入口外，不打开取色器。
+				const auto entryPoint = hitPoint(owner->shapeMap[BarUISetShapeEnum::DrawAttributeBar_ColorSelect12]);
+				auto& request = owner->independentHoverRequests[static_cast<size_t>(target)];
+				auto& entryRequest = owner->independentHoverRequests[static_cast<size_t>(Target::DrawAttributeColorPickerEntry)];
+				auto worker = CreateOffscreenInteractionWorker();
+				auto input = worker ? BarUISetClass::RegisterRoutedInput(owner, {0xB4B4, 1}, [] {}, true) : nullptr;
+				const bool registered = worker && input;
+				const auto await = [](const auto& condition)
+				{
+					const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+					while (!condition())
+					{
+						if (std::chrono::steady_clock::now() >= limit) return false;
+						std::this_thread::sleep_for(std::chrono::milliseconds(1));
+					}
+					return true;
+				};
+				// 渲染帧与 worker 发布并发：逐帧推进直到条件成立（快照何时到达由 worker 决定）。
+				const auto framesUntil = [&](const auto& condition, int limit)
+				{
+					for (int i = 0; i < limit && frame(); ++i)
+					{
+						if (condition()) return true;
+						std::this_thread::sleep_for(std::chrono::milliseconds(1));
+					}
+					return false;
+				};
+				Inkeys::UI::Bar::Input::BarPointerInput event{};
+				event.sample.source = Inkeys::Input::UiPointer::Source::Mouse;
+				event.sample.generation = 1;
+				const auto send = [&](POINT p, Inkeys::Input::UiPointer::Kind kind, std::uint64_t captureToken)
+				{
+					event.layoutPoint = p;
+					event.sample.kind = kind;
+					event.sample.screen = p;
+					event.captureToken = captureToken;
+					return input && input->Deliver(event);
+				};
+				const POINT away{-30000, -30000};
+				using Kind = Inkeys::Input::UiPointer::Kind;
+				const Frame before = last.pixels;
+				// 悬停色块 → worker 发布 → 像素变化；移出 → 淡出离开 → 复原。
+				const bool delivered = swatchPoint && send(*swatchPoint, Kind::Move, 0);
+				const bool enteredSeen = delivered && await([&] { return request.Read().hovered; });
+				const auto entered = request.Read();
+				const bool changed = enteredSeen && framesUntil([&] { return last.pixels.bytes != before.bytes; }, 400);
+				const bool departed = send(away, Kind::Move, 0);
+				const bool leftSeen = departed && await([&] { return !request.Read().hovered; });
+				const auto left = request.Read();
+				const bool restored = leftSeen && framesUntil([&] { return last.skip && last.pixels.bytes == before.bytes; }, 600);
+				// 独立目标按下：悬停取色入口后按下，请求为 PressContinue 离开；在入口外松开不激活。
+				const bool entryHovered = entryPoint && send(*entryPoint, Kind::Move, 0)
+					&& await([&] { return entryRequest.Read().hovered; });
+				const bool entryDown = entryHovered && send(*entryPoint, Kind::Down, 0x51);
+				const bool entryPressSeen = entryDown && await([&] { return !entryRequest.Read().hovered; });
+				const auto entryPress = entryRequest.Read();
+				const bool entryUp = entryDown && send(away, Kind::Up, 0x51);
+				// 结束交互：悬停色块后冻结注册，worker 收尾（FinishInteraction）立即离开悬停目标。
+				const bool rehovered = entryUp && swatchPoint && send(*swatchPoint, Kind::Move, 0)
+					&& await([&] { return request.Read().hovered; });
+				bool unregistered = !input;
+				if (input)
+				{
+					input->Freeze();
+					unregistered = await([&] { return input->Unregister(); });
+				}
+				const auto finished = request.Read();
+				input.reset();
+				worker.reset();
+				routed = registered && unregistered && enteredSeen && entered.hovered && changed && !left.hovered
+					&& left.leave == HoverLeave::Fade && left.serial > entered.serial && restored
+					&& entryPressSeen && entryPress.leave == HoverLeave::PressContinue && rehovered
+					&& !finished.hovered && finished.leave == HoverLeave::Immediate;
+				routedWhy = "registered=" + std::to_string(registered) + " points=" + std::to_string(swatchPoint.has_value()) + "/" + std::to_string(entryPoint.has_value())
+					+ " delivered=" + std::to_string(delivered) + " entered=" + std::to_string(enteredSeen)
+					+ " changed=" + std::to_string(changed) + " left=" + std::to_string(leftSeen && !left.hovered)
+					+ "/" + std::to_string(static_cast<int>(left.leave)) + " restored=" + std::to_string(restored)
+					+ " entryHovered=" + std::to_string(entryHovered) + " entryPress=" + std::to_string(entryPressSeen)
+					+ "/" + std::to_string(static_cast<int>(entryPress.leave)) + " entryUp=" + std::to_string(entryUp)
+					+ " rehovered=" + std::to_string(rehovered) + " finished=" + std::to_string(finished.hovered)
+					+ "/" + std::to_string(static_cast<int>(finished.leave)) + " unregistered=" + std::to_string(unregistered);
+			}
+			report.Check(broken.empty() && routed, "bar.hosted.hover.routed-swatch", broken.empty() ? routedWhy : broken);
+			std::string skippedText;
+			for (const auto& name : skipped) skippedText += (skippedText.empty() ? "" : "/") + name;
+			const std::string stats = "probes=" + std::to_string(probes) + " partialFrames=" + std::to_string(partialFrames)
+				+ " penProbes=" + std::to_string(penProbes) + " thicknessProbes=" + std::to_string(thicknessProbes)
+				+ " forcedOverflow=" + std::to_string(overflowCount) + " tool=" + std::to_string(static_cast<int>(tool.StateModeSelect))
+				+ "/" + std::to_string(static_cast<int>(mode)) + " skipped=" + (skippedText.empty() ? "-" : skippedText)
+				+ " settleMismatches=" + std::to_string(settleMismatches) + settleMismatch;
+			// 覆盖不能空转：至少有主栏、11 个色块、一个笔型与一个粗细控件被实际验证；取色器色调/关闭/内部通道三个探针必须执行。
+			report.Check(broken.empty() && probes >= 20 && penProbes > 0 && thicknessProbes > 0 && pickerProbes == 3, "bar.hosted.hover.coverage",
+				broken.empty() ? stats + " pickerProbes=" + std::to_string(pickerProbes) : broken + " " + stats);
+			report.Check(true, "bar.hosted.hover-stats " + stats);
 		}
 
 		// 插件可用性（任务 12-06 A，R6）：只用 UI3 公开接口搭一个最小表面——两个图元、成员登记表、
@@ -5052,6 +5582,8 @@ namespace Inkeys::UI::Bar
 					CheckExternalFrames(report);
 					CheckHostedFrameHandoff(report);
 					CheckHostedPartialDamage(report);
+					try { CheckHostedHoverFeedback(report); }
+					catch (...) { report.Check(false, "bar.hosted.hover.exception", "unexpected exception"); }
 					CheckMinimalUi3Surface(report);
 					CheckWhiteboardStateDeadlines(report);
 					report.Check(I18n::load(1, L"JSON", L"zh-CN"), "whiteboard.pixels.language");

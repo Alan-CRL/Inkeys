@@ -34,6 +34,13 @@ export namespace Inkeys::UI::UI3
  bool ProjectColorPickerColor(COLORREF color, bool darkTone, bool openBelowSwatch, double& x, double& y, bool& exact);
 
  enum class ColorPickerPart { Outside, Panel, Palette, Tone, Close, Preview, HoldHint };
+ // 内部悬停请求：只有色调、关闭两个部位有悬停视觉，各带一份请求状态（序号、进入/离开方式），两部位总是成对读写（可进白板快照）。
+ // 与旧 SetHover 逐条等价：切换部位时旧部位 Leave(Fade)、新部位 Enter；渲染侧每部位一个 HoverPressReconciler 重放各自最后一条。
+ struct ColorPickerHoverRequest
+ {
+  HoverPressState tone{}, close{};
+  friend bool operator==(const ColorPickerHoverRequest&, const ColorPickerHoverRequest&) = default;
+ };
  // 取色器面板的基准尺寸（DIP），宿主摆放面板时使用同一组值。
  // 高度：5 顶距 + 30 顶栏 + 5 间隔 + 132 色板 + 32 读数（含底部 10px 额外间隙）+ 5 底距 = 209。
  inline constexpr double ColorPickerPanelWidth = 300.0, ColorPickerPanelHeight = 209.0;
@@ -95,6 +102,12 @@ export namespace Inkeys::UI::UI3
   void SampleHold(HoldProgressState::Time now);
   void Activate(ColorPickerPart part);
   void SetHover(ColorPickerPart part);
+  // 悬停只写请求（交互线程）；渲染当前树的线程在 Advance 开头对账，宿主也可在帧首提前调用。
+  // 宿主帧首调用后，同帧 Advance 不再读第二次请求（每帧只读一次，避免两次读取之间的新请求在独立目标之后改写同组视觉）。
+  void ReconcileHover();
+  void ReconcileHover(const ColorPickerHoverRequest& request); // 宿主按一致快照读出的请求对账
+  [[nodiscard]] ColorPickerHoverRequest RequestedHover() const; // 两部位成对读出
+  void AssignRequestedHover(const ColorPickerHoverRequest& request); // 白板快照抄入渲染图（两部位成对写入）
   void SetCloseRequest(std::function<void()> close) { closeRequest_ = std::move(close); }
   void CommitPresented(const ColorPickerSnapshot& frame);
   [[nodiscard]] ColorPickerSnapshot Presented() const;
@@ -146,7 +159,13 @@ export namespace Inkeys::UI::UI3
   POINT stablePoint_{};
   ColorPickerCallbacks callbacks_;
   ButtonPointerState buttonPointer_;
-  ColorPickerPart hoverPart_ = ColorPickerPart::Outside;
+  ColorPickerPart hoverPart_ = ColorPickerPart::Outside; // 交互侧当前部位（gestureMutex_ 保护），只用于同部位早退与选出要离开的旧部位
+  void ApplyHover(const ColorPickerHoverRequest& request);
+  // 交互侧：色调、关闭各一个请求字。hoverRequestMutex_ 只保证两部位成对写、成对读（叶子锁：持有时不调用视觉函数、不取其他锁）。
+  HoverPressRequest toneHoverRequest_, closeHoverRequest_;
+  mutable std::mutex hoverRequestMutex_;
+  HoverPressReconciler toneHoverApplied_, closeHoverApplied_; // 仅渲染侧使用
+  bool hoverReconciledThisFrame_ = false; // 仅渲染侧：宿主已在帧首对账，本帧 Advance 跳过
   std::function<void()> closeRequest_;
   ColorPickerSnapshot presented_;
   mutable std::mutex presentedMutex_;

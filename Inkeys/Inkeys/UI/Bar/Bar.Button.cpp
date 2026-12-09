@@ -228,6 +228,29 @@ BarMoreButtonSnapshotClass BarButtonSetClass::GetMoreButtonSnapshot() const
 	return moreSnapshot;
 }
 
+vector<shared_ptr<BarButtonClass>> BarButtonSetClass::GetReusableButtons() const
+{
+	vector<shared_ptr<BarButtonClass>> result;
+	{
+		shared_lock lock(registrationMutex);
+		result.reserve(registrations.size() + 3);
+		// 多份项的注册对象只是复制模板，布局中的副本见下方实例组。
+		for (const auto& [id, registration] : registrations)
+			if (registration.button && !registration.allowMultiple) result.push_back(registration.button);
+	}
+	{
+		// 多份项（扩展组件、用户分割线）的布局实例：隐藏项仍留在实例组中，下次重载按位置复用同一对象。
+		lock_guard lock(presentationMutex);
+		for (const auto& segment : instances)
+			for (const auto& [id, group] : segment)
+				for (const auto& instance : group)
+					if (instance.button) result.push_back(instance.button);
+	}
+	for (const auto* runtime : { &moreButton, &mainPierceButton, &mainCanvasDebugButton })
+		if (*runtime) result.push_back(*runtime);
+	return result;
+}
+
 void BarButtonSetClass::PresetInitialization()
 {
 	const COLORREF defaultButtonFill = GetThemeColor(ThemeColorEnum::Surface);

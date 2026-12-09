@@ -197,7 +197,10 @@ namespace Inkeys::UI::Bar
 		std::uint64_t damageRevision=0,capturedDamageRevision=0,capturedSerial=0,committedSerial=0;
 		mutable std::mutex inputMutex;
 		ButtonPointerState pointer;
-		BarSurfaceButtonId hover=0,pressed=0,appliedHover=0,appliedPressed=0;
+		BarSurfaceButtonId hover=0,pressed=0;
+		// 仅渲染侧：已施加的悬停/按下目标；feedbackConsumed 为反馈消费序号（按下续接用序号语义）。
+		Inkeys::UI::UI3::HoverTargetReconciler<BarSurfaceButtonId> feedbackVisual{0};
+		std::uint64_t feedbackConsumed=0;
 		bool feedbackDirty=false;
 		// ---- UI3 自动脏区（V7）：每个分页场景（每个目标窗口）一个登记表，坐标为本场景 presentation 客户区像素。
 		// 按钮、浮层、文字、加载环的像素变化由登记表按条目比较「本帧绘制状态」与「已确认呈现状态」得出；
@@ -791,11 +794,17 @@ namespace Inkeys::UI::Bar
 		{
 			BarSurfaceButtonId newHover,newPressed;
 			{std::scoped_lock lock(inputMutex);if(!feedbackDirty)return;newHover=hover;newPressed=pressed;feedbackDirty=false;}
-			if(appliedHover&&appliedHover!=newHover)StopButtonHoverVisual(Button(appliedHover),false);
-			if(newHover&&newHover!=appliedHover)StartButtonHoverVisual(Button(newHover));
-			if(appliedPressed&&appliedPressed!=newPressed)SetButtonPressedVisual(Button(appliedPressed),false);
-			if(newPressed) {StopButtonHoverVisual(Button(newPressed),true,true);SetButtonPressedVisual(Button(newPressed),true);}
-			appliedHover=newHover;appliedPressed=newPressed;
+			struct Ops
+			{
+				Impl& self;
+				void Enter(BarSurfaceButtonId id) const {StartButtonHoverVisual(self.Button(id));}
+				void Leave(BarSurfaceButtonId id) const {StopButtonHoverVisual(self.Button(id),false);}
+				void PressBegin(BarSurfaceButtonId id) const {StopButtonHoverVisual(self.Button(id),true,true);}
+				void Press(BarSurfaceButtonId id,bool value) const {SetButtonPressedVisual(self.Button(id),value);}
+			} ops{*this};
+			(void)feedbackVisual.Reconcile(newHover,ops);
+			// 每次消费反馈都取新序号：仍有按下目标时与原实现一样重放按下续接（含同一目标抬起再按下被同帧消费）。
+			(void)feedbackVisual.ReconcilePress(newPressed,++feedbackConsumed,ops);
 		}
 		// prepareVisuals=false 仅供 Render：裁剪已按此前的准备确定，绘制期间不得再产生新的候选。
 		bool Advance(std::chrono::steady_clock::time_point now,bool prepareVisuals=true,bool settleAnimations=false)

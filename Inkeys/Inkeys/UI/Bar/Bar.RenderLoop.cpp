@@ -93,8 +93,6 @@ using namespace Inkeys::UI::UI3;
 using Inkeys::UI::UI3::ButtonVisualLayoutKind;
 using Inkeys::UI::Bar::DrawButtonVisual;
 using Inkeys::UI::UI3::ResolveButtonVisualMetrics;
-using Inkeys::UI::UI3::SetButtonPressedVisual;
-using Inkeys::UI::Bar::StopButtonHoverVisual;
 using Inkeys::UI::UI3::UpdateButtonHoverVisual;
 using Inkeys::UI::RenderPipeline::FrameStage;
 using Inkeys::UI::RenderPipeline::FrameStageTimer;
@@ -245,30 +243,11 @@ namespace
 
 struct BarExternalSnapshot
 {
-	static constexpr std::array hoverMembers{
-		&BarUISetClass::drawAttributeColorPickerEntryHoverStage,
-		&BarUISetClass::drawAttributeBrushHoverStage,
-		&BarUISetClass::drawAttributeSoftPenHoverStage,
-		&BarUISetClass::drawAttributeLaserHoverStage,
-		&BarUISetClass::drawAttributeHighlightHoverStage,
-		&BarUISetClass::drawAttributePenTypeExtensionHoverStage,
-		&BarUISetClass::drawAttributePenTypeFreeLineHoverStage,
-		&BarUISetClass::drawAttributeThicknessFineHoverStage,
-		&BarUISetClass::drawAttributeThicknessMediumHoverStage,
-		&BarUISetClass::drawAttributeThicknessCoarseHoverStage,
-		&BarUISetClass::drawAttributeThicknessAdjustHoverStage,
-		&BarUISetClass::drawAttributeAnnotationCloseHoverStage,
-		&BarUISetClass::drawAttributeOverflowCloseHoverStage,
-		&BarUISetClass::moreCloseHoverStage,
-		&BarUISetClass::geometryStraightLineHoverStage,
-		&BarUISetClass::geometryRectangleHoverStage,
-		&BarUISetClass::geometryThicknessFineHoverStage,
-		&BarUISetClass::geometryThicknessMediumHoverStage,
-		&BarUISetClass::geometryThicknessCoarseHoverStage,
-		&BarUISetClass::geometryCloseHoverStage
-	};
-	std::array<ButtonHoverStageEnum, hoverMembers.size()> hover{};
-	struct PressFeedback { bool pressed; ButtonHoverStageEnum hover; };
+	// 悬停/按压只带输入侧请求（序号、离开方式、按下位），渲染图按请求自行对账，不再抄阶段。
+	std::array<Inkeys::UI::UI3::HoverPressState, BarIndependentHoverTargetCount> independent{};
+	ColorPickerHoverRequest colorPickerHover; // 取色器内部通道的请求（色调、关闭各自的请求状态）
+	std::uint64_t penTypeMenuStageClear = 0; // 笔型菜单关闭的阶段清理请求序号
+	struct PressFeedback { bool pressed; };
 	std::array<PressFeedback, 11> swatches;
 	std::array<PressFeedback, 2> info;
 	bool colorPickerDarkTone{};
@@ -300,7 +279,6 @@ struct BarExternalSnapshot
 	ThemeModeEnum appliedTheme{};
 	std::wstring thicknessFormat;
 	int contentOpacity{};
-	ButtonHoverStageEnum toneHover{}, closeHover{};
 	bool pickerEntryPressed = false;
 	bool hintMouse = false, hintMore = false;
 	POINT hintScreen{};
@@ -324,18 +302,24 @@ struct BarExternalSnapshot
 	Inkeys::Drawing::Draw3::SpeedEraser::InputSettings eraser;
 	bool palmEraser = false, fractionalFont = false;
 	bool dark = false, debug = false;
+	// 出帧信号：renderOnce 以序号传递（快照只保留最新一份，布尔会被覆盖丢失），sustain 为电平。
+	std::uint64_t renderOnceSerial = 0;
+	bool sustain = false;
+	// 三个按钮列表按 (列表, 下标, id) 与渲染图对齐；forcedOverflow 单列，列表标识不再是布尔。
+	enum class ButtonList : std::uint8_t { Main, More, Overflow };
 	struct Button
 	{
 		std::string id;
-		WidgetEmphasize emphasis;
-		ButtonHoverStageEnum hover;
+		Inkeys::UI::UI3::HoverPressState request;
 	};
-	std::vector<Button> buttons, more;
+	std::vector<Button> buttons, more, overflow;
 };
 
 void BarUISetClass::PublishExternalRenderSnapshot(POINT layoutAnchor)
 {
 	using namespace Inkeys::UI::Bar;
+	// 白板工作树不出帧：悬停提示来源请求在发布时应用，快照 hint* 与原即时写入相同（布局校验在锁外）。
+	ApplyHoverHintRequest();
 	// 只复制逻辑值和配置，不能把 UI3 图元、闭包或缓存传给设备线程。
 	std::lock_guard publication(externalSnapshotMutex);
 	std::lock_guard layoutLock(barButtonSet.presentationMutex);
@@ -377,16 +361,16 @@ void BarUISetClass::PublishExternalRenderSnapshot(POINT layoutAnchor)
 	next->hintMore = hoverHintSource.more;
 	next->hintScreen = hoverHintSource.screen;
 	next->pickerEntryPressed = ReadColorPickerEntryPressed(*this);
-	for (size_t i = 0; i < next->hover.size(); ++i)
-		next->hover[i] = (this->*BarExternalSnapshot::hoverMembers[i]).load();
 	const auto capturePress = [](const auto& from, auto& to)
 	{
-		for (size_t i = 0; i < to.size(); ++i) to[i] = {from[i].pressed.load(), from[i].hoverStage.load()};
+		for (size_t i = 0; i < to.size(); ++i) to[i] = {from[i].pressed.load()};
 	};
 	capturePress(drawAttributeSwatchFeedback, next->swatches);
 	capturePress(drawAttributeInfoFeedback, next->info);
-	next->toneHover = colorPicker.ToneHoverStage();
-	next->closeHover = colorPicker.CloseHoverStage();
+	// 工作树不出帧，renderOnceFlag 只在发布时消费成序号（发布锁内递增）；sustain 抄当前电平。
+	if (frameSignals.renderOnceFlag.exchange(false)) ++externalRenderOnceSerial;
+	next->renderOnceSerial = externalRenderOnceSerial;
+	next->sustain = frameSignals.sustainFlag.load();
 	next->colorPickerDarkTone = colorPicker.colorPickerDarkTone.load();
 	next->colorPickerTonePress = colorPicker.colorPickerTonePress.load();
 	next->colorPickerClosePress = colorPicker.colorPickerClosePress.load();
@@ -426,36 +410,57 @@ void BarUISetClass::PublishExternalRenderSnapshot(POINT layoutAnchor)
 		next->holdCommitted = geometryAttribute.holdCommitted_;
 		next->holdAccepted = geometryAttribute.holdAccepted_;
 	}
-	const auto capture = [&](const auto& buttons, auto& values, bool more)
+	using ButtonList = BarExternalSnapshot::ButtonList;
+	const auto capture = [&](const auto& buttons, auto& values, ButtonList list)
 	{
+		// 悬停提示只能指向主栏或显式 More（hintMore 仍为布尔）；forcedOverflow 的提示缺陷按 Q-B2 只记录。
+		const bool hintList = list == (next->hintMore ? ButtonList::More : ButtonList::Main);
 		for (const auto& button : buttons)
 			if (button)
 			{
-				if (more == next->hintMore && button == hoverHintSource.main) next->hintIndex = values.size();
-				values.push_back({button->id, button->state->emph.load(), button->hoverStage.load()});
+				if (hintList && button == hoverHintSource.main) next->hintIndex = values.size();
+				values.push_back({button->id, button->hoverPressRequest.Read()});
 			}
 	};
-	capture(barButtonSet.buttonList.Snapshot(), next->buttons, false);
-	capture(barButtonSet.GetMoreButtonSnapshot().explicitMore, next->more, true);
+	const auto mainButtons = barButtonSet.buttonList.Snapshot();
+	const auto moreButtons = barButtonSet.GetMoreButtonSnapshot();
+	{
+		// 与渲染侧帧首相同：独立目标、取色器内部与三列表按钮的请求在请求锁内一次读出（叶子锁，最内层；列表快照已在锁外取得）。
+		std::lock_guard requests(hoverPressRequestMutex);
+		for (size_t i = 0; i < next->independent.size(); ++i) next->independent[i] = independentHoverRequests[i].Read();
+		next->colorPickerHover = colorPicker.RequestedHover();
+		next->penTypeMenuStageClear = penTypeMenuStageClearSerial;
+		capture(mainButtons, next->buttons, ButtonList::Main);
+		capture(moreButtons.explicitMore, next->more, ButtonList::More);
+		capture(moreButtons.forcedOverflow, next->overflow, ButtonList::Overflow);
+	}
 	externalSnapshot = std::move(next);
 }
 
 void BarUISetClass::ApplyExternalFeedback(const BarExternalSnapshot& inputs)
 {
-	for (size_t i = 0; i < inputs.hover.size(); ++i)
-		(this->*BarExternalSnapshot::hoverMembers[i]) = inputs.hover[i];
+	// 只把请求值抄进渲染图自身的请求字段；视觉由随后的 ReconcileHoverPress 与桌面同一对账派生。
+	for (size_t i = 0; i < inputs.independent.size(); ++i) independentHoverRequests[i].Assign(inputs.independent[i]);
 	const auto applyPress = [](const auto& from, auto& to)
 	{
-		for (size_t i = 0; i < from.size(); ++i)
-		{
-			to[i].pressed = from[i].pressed;
-			to[i].hoverStage = from[i].hover;
-		}
+		for (size_t i = 0; i < from.size(); ++i) to[i].pressed = from[i].pressed;
 	};
 	applyPress(inputs.swatches, drawAttributeSwatchFeedback);
 	applyPress(inputs.info, drawAttributeInfoFeedback);
-	colorPicker.ToneHoverStage() = inputs.toneHover;
-	colorPicker.CloseHoverStage() = inputs.closeHover;
+	colorPicker.AssignRequestedHover(inputs.colorPickerHover);
+	// 阶段清理序号为进程级唯一值，渲染树按与已施加值是否相同判断，不会把工作树序号误判为已施加。
+	WriteHoverPressRequest([&] { penTypeMenuStageClearSerial = inputs.penTypeMenuStageClear; });
+	// 按 (列表, 下标) 对齐，id 不符（两树布局暂不一致）时跳过，与原反馈桥相同。
+	const auto assign = [](const auto& list, const auto& values)
+	{
+		for (size_t i = 0; i < (std::min)(list.size(), values.size()); ++i)
+			if (const auto& button = list[i]; button && button->id == values[i].id)
+				button->hoverPressRequest.Assign(values[i].request);
+	};
+	assign(barButtonSet.buttonList.Snapshot(), inputs.buttons);
+	const auto moreButtons = barButtonSet.GetMoreButtonSnapshot();
+	assign(moreButtons.explicitMore, inputs.more);
+	assign(moreButtons.forcedOverflow, inputs.overflow);
 	colorPicker.colorPickerDarkTone = inputs.colorPickerDarkTone;
 	colorPicker.colorPickerTonePress = inputs.colorPickerTonePress;
 	colorPicker.colorPickerClosePress = inputs.colorPickerClosePress;
@@ -494,6 +499,149 @@ void BarUISetClass::ApplyExternalFeedback(const BarExternalSnapshot& inputs)
 		const auto buttons = inputs.hintMore ? barButtonSet.GetMoreButtonSnapshot().explicitMore : barButtonSet.buttonList.Snapshot();
 		if (*inputs.hintIndex < buttons.size()) hoverHintSource.main = buttons[*inputs.hintIndex];
 	}
+}
+
+Inkeys::UI::UI3::HoverVisualParts BarUISetClass::IndependentHoverVisual(BarIndependentHoverTarget target)
+{
+	using Target = BarIndependentHoverTarget;
+	if (target >= Target::DrawAttributeColorSelect1 && target <= Target::DrawAttributeColorSelect11)
+	{
+		const size_t index = static_cast<size_t>(target) - static_cast<size_t>(Target::DrawAttributeColorSelect1);
+		auto shape = shapeMap[static_cast<BarUISetShapeEnum>(
+			static_cast<int>(BarUISetShapeEnum::DrawAttributeBar_ColorSelect1Feedback) + index)];
+		return {&shape->pct, &*shape->fill, &drawAttributeSwatchFeedback[index].hoverStage};
+	}
+	const auto fixed = [&](BarUISetShapeEnum key, IdtAtomic<ButtonHoverStageEnum>& stage) -> Inkeys::UI::UI3::HoverVisualParts
+	{
+		return {&shapeMap[key]->pct, &shapeMap[key]->fill.value(), &stage};
+	};
+	switch (target)
+	{
+	case Target::DrawAttributeBrush: return fixed(BarUISetShapeEnum::DrawAttributeBar_Brush1, drawAttributeBrushHoverStage);
+	case Target::DrawAttributeSoftPen: return fixed(BarUISetShapeEnum::DrawAttributeBar_SoftPen, drawAttributeSoftPenHoverStage);
+	case Target::DrawAttributeLaser: return fixed(BarUISetShapeEnum::DrawAttributeBar_Laser, drawAttributeLaserHoverStage);
+	case Target::DrawAttributeHighlight: return fixed(BarUISetShapeEnum::DrawAttributeBar_Highlight1, drawAttributeHighlightHoverStage);
+	case Target::DrawAttributePenTypeExtension:
+		return fixed(BarUISetShapeEnum::DrawAttributeBar_PenTypeExtensionHit, drawAttributePenTypeExtensionHoverStage);
+	case Target::DrawAttributePenTypeFreeLine:
+		return fixed(BarUISetShapeEnum::DrawAttributeBar_PenTypeMenuFreeLine, drawAttributePenTypeFreeLineHoverStage);
+	case Target::DrawAttributeThicknessFine:
+		return fixed(BarUISetShapeEnum::DrawAttributeBar_ThicknessFine, drawAttributeThicknessFineHoverStage);
+	case Target::DrawAttributeThicknessMedium:
+		return fixed(BarUISetShapeEnum::DrawAttributeBar_ThicknessMedium, drawAttributeThicknessMediumHoverStage);
+	case Target::DrawAttributeThicknessCoarse:
+		return fixed(BarUISetShapeEnum::DrawAttributeBar_ThicknessCoarse, drawAttributeThicknessCoarseHoverStage);
+	case Target::DrawAttributeThicknessAdjust:
+		return fixed(BarUISetShapeEnum::DrawAttributeBar_ThicknessAdjust, drawAttributeThicknessAdjustHoverStage);
+	case Target::DrawAttributeColorPickerEntry:
+	{
+		auto shape = shapeMap[BarUISetShapeEnum::DrawAttributeBar_ColorSelect12Feedback];
+		return {&shape->pct, &*shape->fill, &drawAttributeColorPickerEntryHoverStage};
+	}
+	case Target::DrawAttributeAnnotationInfo:
+	case Target::DrawAttributeOverflowInfo:
+	{
+		const size_t index = target == Target::DrawAttributeAnnotationInfo ? 0 : 1;
+		auto shape = shapeMap[static_cast<BarUISetShapeEnum>(
+			static_cast<int>(BarUISetShapeEnum::DrawAttributeBar_ThicknessAnnotationInfoFeedback) + index)];
+		return {&shape->pct, &*shape->fill, &drawAttributeInfoFeedback[index].hoverStage};
+	}
+	case Target::DrawAttributeAnnotationClose:
+		return fixed(BarUISetShapeEnum::DrawAttributeBar_ThicknessAnnotationPopupCloseHit, drawAttributeAnnotationCloseHoverStage);
+	case Target::DrawAttributeOverflowClose:
+		return fixed(BarUISetShapeEnum::DrawAttributeBar_ThicknessOverflowPopupCloseHit, drawAttributeOverflowCloseHoverStage);
+	case Target::DrawAttributeColorPickerTone:
+		return {&colorPicker.Shape(ColorPickerPart::Tone)->pct, &colorPicker.Shape(ColorPickerPart::Tone)->fill.value(),
+			&colorPicker.ToneHoverStage()};
+	case Target::DrawAttributeColorPickerClose:
+		return {&colorPicker.Shape(ColorPickerPart::Close)->pct, &colorPicker.Shape(ColorPickerPart::Close)->fill.value(),
+			&colorPicker.CloseHoverStage()};
+	case Target::MoreClose: return fixed(BarUISetShapeEnum::MorePanelCloseHit, moreCloseHoverStage);
+	default: return {};
+	}
+}
+
+void BarUISetClass::RequestHoverHintSource(bool mouse, POINT screen, std::shared_ptr<BarButtonClass> main, bool more)
+{
+	std::lock_guard lock(hoverPressRequestMutex);
+	++hoverHintRequest.serial;
+	hoverHintRequest.source = {mouse, more, screen, std::move(main)};
+}
+
+void BarUISetClass::ApplyHoverHintRequest()
+{
+	HoverHintRequest request;
+	{
+		std::lock_guard lock(hoverPressRequestMutex);
+		if (hoverHintRequest.serial == hoverHintAppliedSerial) return;
+		request = hoverHintRequest;
+	}
+	ApplyHoverHintSource(std::move(request));
+}
+
+void BarUISetClass::ApplyHoverHintSource(HoverHintRequest request)
+{
+	hoverHintAppliedSerial = request.serial;
+	auto& source = request.source;
+	// 与原投递闭包相同：命中按钮已不在当前布局时只保留坐标来源。布局校验在请求锁外进行。
+	if (source.main && !barButtonSet.IsActiveLayoutButton(source.main, source.more)) source.main.reset();
+	hoverHintSource = std::move(source);
+}
+
+void BarUISetClass::ReconcileHoverPress()
+{
+	using namespace Inkeys::UI::UI3;
+	// 按钮对象在请求锁外收集（列表快照、注册表与布局实例组各自取锁）。当前三个列表之外再加布局可复用的对象
+	// （注册表单实例按钮、多份项实例含当前隐藏的、运行时按钮）：隐藏或移出布局期间写入的请求（如松开后的 Press(false)）
+	// 也在本帧施加，与旧闭包持有对象、无论是否在布局都施加等价；复用对象重新显示的首帧（先对账、后重载布局）
+	// 因此不会沿用旧按下。重复对账同一对象是幂等的，这里按对象去重。
+	auto buttons = barButtonSet.buttonList.Snapshot();
+	const auto more = barButtonSet.GetMoreButtonSnapshot();
+	const auto append = [&buttons](const auto& list)
+	{
+		for (const auto& button : list)
+			if (button && std::find(buttons.begin(), buttons.end(), button) == buttons.end()) buttons.push_back(button);
+	};
+	append(more.explicitMore);
+	append(more.forcedOverflow);
+	append(barButtonSet.GetReusableButtons());
+	// 一次读出全部请求：写入方每次写都持同一把锁，这里读到的总是写入序列的前缀（与旧队列整体取出同语义）。
+	// 取色器内部两部位请求由同一交互线程在其叶子锁内成对写，这里在请求锁内成对读出，同样得到前缀。锁内不调用视觉函数。
+	HoverHintRequest hint;
+	ColorPickerHoverRequest picker;
+	std::uint64_t penTypeStageClear = 0;
+	std::array<HoverPressState, BarIndependentHoverTargetCount> independent{};
+	std::vector<HoverPressState> requests(buttons.size());
+	{
+		std::lock_guard lock(hoverPressRequestMutex);
+		if (hoverHintRequest.serial != hoverHintAppliedSerial) hint = hoverHintRequest;
+		penTypeStageClear = penTypeMenuStageClearSerial;
+		picker = colorPicker.RequestedHover();
+		for (size_t i = 0; i < independent.size(); ++i) independent[i] = independentHoverRequests[i].Read();
+		for (size_t i = 0; i < buttons.size(); ++i)
+			if (buttons[i]) requests[i] = buttons[i]->hoverPressRequest.Read();
+	}
+	if (hint.serial != 0) ApplyHoverHintSource(std::move(hint));
+	// 笔型菜单关闭的阶段清理：只置 None、不调 Start/Stop，先于独立目标（原交互线程直接写在排队闭包之前生效）。
+	if (penTypeStageClear != penTypeMenuStageClearApplied)
+	{
+		penTypeMenuStageClearApplied = penTypeStageClear;
+		ClearPenTypeMenuHoverStages();
+	}
+	// 取色器内部通道先于独立目标，复刻原“内部即时、独立闭包随后”的先后；本帧 Advance 不再读第二次。
+	colorPicker.ReconcileHover(picker);
+	for (size_t i = 1; i < independent.size(); ++i)
+	{
+		const auto& request = independent[i];
+		auto& applied = independentHoverApplied[i];
+		// 无新请求时不解析部件：形状表可能尚未初始化，解析也只在原闭包入队时发生。
+		if (request.serial == applied.AppliedSerial() && request.pressed == applied.AppliedPressed()) continue;
+		const auto parts = IndependentHoverVisual(static_cast<BarIndependentHoverTarget>(i));
+		applied.Reconcile(request, PartsHoverOps{parts});
+	}
+	for (size_t i = 0; i < buttons.size(); ++i)
+		if (const auto& button = buttons[i]) button->hoverPressApplied.Reconcile(requests[i],
+			ButtonHoverOps{*button, button->preset == BarButtonPresetEnum::Divider});
 }
 
 struct BarRenderFrameSnapshot
@@ -737,12 +885,6 @@ struct BarRenderLoopState
 		drawAttributeOverflowCloseHoverStage(
 			owner.drawAttributeOverflowCloseHoverStage),
 		moreCloseHoverStage(owner.moreCloseHoverStage),
-		geometryStraightLineHoverStage(owner.geometryStraightLineHoverStage),
-		geometryRectangleHoverStage(owner.geometryRectangleHoverStage),
-		geometryThicknessFineHoverStage(owner.geometryThicknessFineHoverStage),
-		geometryThicknessMediumHoverStage(owner.geometryThicknessMediumHoverStage),
-		geometryThicknessCoarseHoverStage(owner.geometryThicknessCoarseHoverStage),
-		geometryCloseHoverStage(owner.geometryCloseHoverStage),
 		mainButtonClickPulseSerial(mainButtonPulseSerial),
 		stateModeSnapshot(initialTool ? *initialTool : GetStateModeSnapshot()),
 		presentDecision(),
@@ -817,16 +959,6 @@ struct BarRenderLoopState
 	decltype(BarUISetClass::drawAttributeOverflowCloseHoverStage)&
 		drawAttributeOverflowCloseHoverStage;
 	decltype(BarUISetClass::moreCloseHoverStage)& moreCloseHoverStage;
-	decltype(BarUISetClass::geometryStraightLineHoverStage)&
-		geometryStraightLineHoverStage;
-	decltype(BarUISetClass::geometryRectangleHoverStage)& geometryRectangleHoverStage;
-	decltype(BarUISetClass::geometryThicknessFineHoverStage)&
-		geometryThicknessFineHoverStage;
-	decltype(BarUISetClass::geometryThicknessMediumHoverStage)&
-		geometryThicknessMediumHoverStage;
-	decltype(BarUISetClass::geometryThicknessCoarseHoverStage)&
-		geometryThicknessCoarseHoverStage;
-	decltype(BarUISetClass::geometryCloseHoverStage)& geometryCloseHoverStage;
 	std::atomic<unsigned long long>& mainButtonClickPulseSerial;
 	// 初始化和逐帧更新均从模式锁内复制，绘制阶段只读本帧值。
 	StateModeClass stateModeSnapshot;
@@ -2563,7 +2695,13 @@ private:
 
 	void CloseAnnotationTooltip() { owner_.CloseAnnotationTooltip(); }
 	void CloseThicknessOverflowTooltip() { owner_.CloseThicknessOverflowTooltip(); }
-	void ClosePenTypeMenu() { owner_.ClosePenTypeMenu(); }
+	void ClosePenTypeMenu()
+	{
+		// 渲染线程拥有当前树：与原函数体相同，业务状态之外当帧直接清除阶段，不写清理请求
+		// （本线程不经请求通道；资格失效时每帧都会走到这里）。
+		owner_.ClosePenTypeMenuState();
+		owner_.ClearPenTypeMenuHoverStages();
+	}
 	void CloseThicknessSlider(bool cancelCapture)
 	{
 		owner_.CloseThicknessSlider(cancelCapture);
@@ -2593,6 +2731,7 @@ private:
 	bool whiteboardFrame_ = false;
 	std::shared_ptr<const Inkeys::Drawing::Draw3::ShapeUiSnapshot> hostedShape_;
 	std::shared_ptr<const BarExternalSnapshot> applied_;
+	std::uint64_t appliedRenderOnceSerial_ = 0;
 	// 没有下一次统一用 UiNoDeadline（time_point::max()）。
 	std::chrono::steady_clock::time_point nextDue_ = UiNoDeadline, externalHintDeadline_ = UiNoDeadline;
 	Microsoft::WRL::ComPtr<ID2D1Image> externalTarget_;
@@ -7329,6 +7468,9 @@ Inkeys::UI::RenderPipeline::FrameResult BarRenderLoopCoordinator::RenderExternal
 	whiteboardFrame_ = hosted != nullptr;
 	if (whiteboardFrame_) hostedShape_ = ReadWhiteboardShape();
 	const bool updated = applied_ != inputs;
+	// 出帧信号序号：本步只并入 active（新序号必随新快照到达，像素与损伤不变），转成 SurfaceDemandInputs 由 C 接上。
+	const bool renderOnceRequested = inputs->renderOnceSerial != appliedRenderOnceSerial_;
+	appliedRenderOnceSerial_ = inputs->renderOnceSerial;
 	const bool sceneChanged = appliedSceneControls_ != sceneControls;
 	// 宿主局部重画：布局、面板、缩放等结构性输入变化没有视觉键登记，本帧整块重画。
 	const bool hostedStructural = hosted && updated && (!applied_ || inputs->layout != applied_->layout
@@ -7386,30 +7528,9 @@ Inkeys::UI::RenderPipeline::FrameResult BarRenderLoopCoordinator::RenderExternal
 			std::lock_guard lock(buttons.presentationMutex);
 			buttons.LoadLayoutLocked(inputs->layout);
 		}
-		const auto feedback = [&](const auto& list, const auto& values, const auto* previous)
-		{
-			for (size_t i = 0; i < (std::min)(list.size(), values.size()); ++i)
-			{
-				const auto& button = list[i];
-				if (!button || button->id != values[i].id) continue;
-				SetButtonPressedVisual(*button, values[i].emphasis == WidgetEmphasize::Pressed);
-				// worker 保留 Showing；渲染图会自行淡出。相同输入快照不能重新点亮同一按钮。
-				if (hosted && previous && i < previous->size() && (*previous)[i].id == values[i].id
-					&& (*previous)[i].hover == values[i].hover) continue;
-				// worker 刚离开（上一快照仍是 Showing）：渲染图可能已自行转入 5 秒慢淡，同样改为快速收起，与桌面直接收起一致。
-				const bool workerLeft = hosted && previous && i < previous->size() && (*previous)[i].id == values[i].id
-					&& (*previous)[i].hover == ButtonHoverStageEnum::Showing;
-				if (values[i].hover == ButtonHoverStageEnum::Showing && button->hoverStage != values[i].hover)
-					StartButtonHoverVisual(*button);
-				else if (values[i].hover != ButtonHoverStageEnum::Showing && (button->hoverStage == ButtonHoverStageEnum::Showing
-					|| (workerLeft && button->hoverStage == ButtonHoverStageEnum::Fading)))
-					StopButtonHoverVisual(*button, false);
-			}
-		};
-		const bool sameLayout = applied_ && inputs->layout == applied_->layout;
-		feedback(buttons.buttonList.Snapshot(), inputs->buttons, sameLayout ? &applied_->buttons : nullptr);
-		feedback(buttons.GetMoreButtonSnapshot().explicitMore, inputs->more, sameLayout ? &applied_->more : nullptr);
 		owner_.ApplyExternalFeedback(*inputs);
+		// 与桌面 RenderFrame 帧首同一个对账：请求只随快照更新变化，故只在 updated 时对账（布局重载之后）。
+		owner_.ReconcileHoverPress();
 		state.spec.SetExternalResidentBackgroundOpacity(hosted ? inputs->backgroundOpacity / 100.0 : inputs->residentBackgroundOpacity);
 		state.spec.SetExternalResidentContentOpacity(hosted ? inputs->contentOpacity / 100.0 : inputs->residentContentOpacity);
 		state.spec.SetExternalThemeMode(hosted ? GetThemeMode(inputs->dark) : inputs->appliedTheme);
@@ -7529,7 +7650,7 @@ Inkeys::UI::RenderPipeline::FrameResult BarRenderLoopCoordinator::RenderExternal
 		lighting.cursorAvailable = false;
 	}
 	const bool lightChanged = owner_.PrepareFrameLighting(frame.animationDtSeconds, {}, lighting);
-	const bool active = updated || sceneChanged || replaced || animated || lightChanged || fontPending;
+	const bool active = updated || sceneChanged || replaced || animated || lightChanged || fontPending || renderOnceRequested;
 	const bool finalFrame = state.surface.debug.sleepLatch.Update(true, active && !frame.settleAnimations);
 	if (!hosted && !active && !finalFrame && !externalRetry_)
 	{
@@ -10569,6 +10690,8 @@ BarRenderLoopCoordinator::RenderFrame(
 	// 进程退出由主线程在客户端同步注销后统一停管线，Bar 不能抢先终止共享线程。
 	if (offSignal) return FrameResult::Idle;
 	auto& state = *state_;
+	// 悬停/按压在一切早退与推进之前对账，与原帧前执行的反馈闭包同一时机（停放图同样生效）。
+	owner_.ReconcileHoverPress();
 	// 白板拥有独立主栏。停放桌面图元及动画时钟，返回时从离开前的可见帧续播。
 	if (owner_.policy.workspaceTrim == Inkeys::UI::Bar::BarWorkspaceTrim::Workspace
 		&& Inkeys::UI::Bar::WhiteboardActive())

@@ -219,6 +219,10 @@ bool BarConstructionPrompt::Advance(BarUISetClass& owner,std::shared_ptr<const S
 	next.accessibleNames={IW(keys.BackName),IW(keys.ForwardName),IW(keys.CompleteName),IW(keys.CancelName)};
 	next.tooltips={IW(keys.BackTooltip),IW(keys.ForwardTooltip),IW(keys.CompleteTooltip),IW(keys.CancelTooltip)};
 	int visibleIndex=0;const int hoverTarget=static_cast<int>(hovered_);
+	// 已施加目标只认已启用按钮（不看 wanted）；不可见按钮作为已施加目标时每帧离开、恢复后不补进入。
+	// 计划在各按钮 Retarget 之后执行，循环后提交，保持原顺序。
+	const int requestedHover=hoverTarget>=0&&enabled[hoverTarget]?hoverTarget:-1;
+	const auto hoverPlan=hoverVisual_.Prepare(requestedHover,[&](int i){return static_cast<bool>(wanted[i]);});
 	for(int order=0;order<4;++order)
 	{
 		const int i=PromptOrder[order];
@@ -240,10 +244,9 @@ bool BarConstructionPrompt::Advance(BarUISetClass& owner,std::shared_ptr<const S
 			else b.icon.pct.SetTar(targetOpacity,duration,std::nullopt,layoutChanged,layoutCurve);
 		}
 		b.button.lightMaterial=surface_.lightMaterial;
-		const bool hover=enabled[i]&&wanted[i]&&hoverTarget==i;
 		if(hidden)StopButtonHoverVisual(b,true);
-		if(hover&&appliedHover_!=i)StartButtonHoverVisual(b);
-		if(appliedHover_==i&&!hover)StopButtonHoverVisual(b,!enabled[i]);
+		if(hoverPlan.Enters(i))StartButtonHoverVisual(b);
+		if(hoverPlan.Leaves(i))StopButtonHoverVisual(b,!enabled[i]);
 		SetButtonPressedVisual(b,enabled[i]&&pressed_==i);
 		join(AdvanceButtonVisual(b,{dt,speed,anim.animationEnabled,false,wanted[i]||b.icon.pct.val>.000001,enabled[i]}));
 		b.hide=!wanted[i]&&b.icon.pct.val<=.000001;b.button.x.SetDirect(left_.val+x_[i].val+(stacked?0.:textLeft+textWidth_.val+5));b.button.y.SetDirect(top_.val+y_[i].val);
@@ -254,7 +257,7 @@ bool BarConstructionPrompt::Advance(BarUISetClass& owner,std::shared_ptr<const S
 	divider_->hide=stacked;divider_->button.fill->SetTar(GetThemeColor(ThemeColorEnum::Divider));divider_->button.frame->SetTar(GetThemeColor(ThemeColorEnum::Divider));divider_->button.lightMaterial=surface_.lightMaterial;
 	divider_->button.UpInh({left_.val+textLeft+textWidth_.val+10,top_.val+(42.5-(ButtonOneSideDip-4))/2});
 	join(AdvanceButtonVisual(*divider_,{dt,speed,anim.animationEnabled,false,!stacked,false}));
-	appliedHover_=hoverTarget>=0&&enabled[hoverTarget]?hoverTarget:-1;
+	hoverVisual_.Commit(requestedHover);
 	buttonState_=state;if(!anim.animationEnabled)layoutTimeline_.Restart(0);else layoutTimeline_.Advance(dt,speed);
 	changed_|=frame_.panel!=next.panel||frame_.scale!=next.scale||frame_.identity!=next.identity;frame_=next;visible_=next.visible;UpdatePanelFrame(open);return changed_||active||textTransition_;
 }

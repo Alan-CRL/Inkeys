@@ -958,12 +958,13 @@ bool GeometryAttributeVisuals::AdvanceVisuals(const GeometryAttributeVisualInput
 	next.scrollTrack = scrollTrack; next.scrollThumb = scrollThumb; parameterOpacity_ = parameterOpacity;
 	for (int i = CircleCenter; i < StyleBegin; ++i) parameterAnchors_[i-CircleCenter] = slots[i];
 	const int requestedHover = !next.categoriesAcceptInput && hovered < CategoryCount ? -1 : hovered.load();
-	if (requestedHover != appliedHover_)
+	struct HoverOps
 	{
-		if (appliedHover_ >= 0) StopButtonHoverVisual(*buttons_[appliedHover_], false);
-		if (requestedHover >= 0) StartButtonHoverVisual(*buttons_[requestedHover]);
-		appliedHover_ = requestedHover; changed_ = true;
-	}
+		GeometryAttributeVisuals& panel;
+		void Enter(int i) const { StartButtonHoverVisual(*panel.buttons_[i]); }
+		void Leave(int i) const { StopButtonHoverVisual(*panel.buttons_[i], false); }
+	};
+	if (hoverVisual_.Reconcile(requestedHover, HoverOps{*this})) changed_ = true;
 
 	const unsigned carouselSides = sampleFeedback ? sampleFeedback() : 3;
 	const bool shapePinned = input.pinned;
@@ -1661,8 +1662,9 @@ bool BarGeometryAttributePanel::Pointer(BarUISetClass& owner, const ExMessage& m
 // 小尺寸悬停提示：取渲染线程已应用的悬停按钮名称；分割线与颜色块不提示。
 std::wstring BarGeometryAttributePanel::HoverHintText() const
 {
-	if (!motion_.Visible() || appliedHover_ < 0 || appliedHover_ >= static_cast<int>(buttons_.size())) return {};
-	const auto& button = buttons_[appliedHover_];
+	const int appliedHover = hoverVisual_.Applied();
+	if (!motion_.Visible() || appliedHover < 0 || appliedHover >= static_cast<int>(buttons_.size())) return {};
+	const auto& button = buttons_[appliedHover];
 	if (!button || !button->IsVisible() || button->preset == BarButtonPresetEnum::Divider) return {};
 	auto text = button->name.content.GetTar();
 	return text.starts_with(L"__color") ? std::wstring{} : text;

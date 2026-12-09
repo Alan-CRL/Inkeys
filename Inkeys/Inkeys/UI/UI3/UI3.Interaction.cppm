@@ -4,7 +4,9 @@
 #define NOMINMAX
 #endif
 #include <Windows.h>
+#include <atomic>
 #include <chrono>
+#include <concepts>
 #include <condition_variable>
 #include <coroutine>
 #include <cstddef>
@@ -254,5 +256,163 @@ export namespace Inkeys::UI::UI3
 		double stableX_ = 0, stableY_ = 0;
 		bool contact_ = false, clickAllowed_ = false, holdActive_ = false;
 		bool holdStarted_ = false, holdCompleted_ = false, secondClick_ = false, nativeContinuation_ = false;
+	};
+
+	// 悬停/按压对账：交互线程只写请求，渲染当前树的线程经对账对象派生视觉（规范 §7）。
+	// 离开方式与 StopButtonHoverVisual(immediate, preserveVisual) 一一对应：
+	// Fade=(false,false)、Immediate=(true,false)、PressContinue=(true,true)。
+	enum class HoverLeave : std::uint8_t { Fade, Immediate, PressContinue };
+
+	// 单控件请求快照：可平凡复制，可进入白板快照。serial==0 表示从未请求进入/离开。
+	struct HoverPressState
+	{
+		std::uint64_t serial = 0;
+		bool hovered = false;
+		HoverLeave leave = HoverLeave::Fade;
+		bool pressed = false;
+		friend bool operator==(const HoverPressState&, const HoverPressState&) = default;
+	};
+
+	// 输入侧请求字：一个原子字打包 [serial:60][leave:2][hovered:1][pressed:1]，同一控件内四项总是一致读出。
+	// 序号取进程级单调计数，工作树与渲染树之间、对象替换前后都不会误判“相同”。
+	class HoverPressRequest
+	{
+	public:
+		HoverPressRequest() = default;
+		// 复制即按值快照，副本与源此后各自独立。
+		HoverPressRequest(const HoverPressRequest& other) noexcept : word_(other.word_.load(std::memory_order_acquire)) {}
+		HoverPressRequest& operator=(const HoverPressRequest& other) noexcept
+		{
+			if (this != &other) word_.store(other.word_.load(std::memory_order_acquire), std::memory_order_release);
+			return *this;
+		}
+		void Enter() noexcept;                   // 旧 Start*Hover：新序号，按下位不变
+		void Leave(HoverLeave mode) noexcept;    // 旧 Stop*Hover(immediate, preserve)：新序号，按下位不变
+		void Press(bool pressed) noexcept;       // 旧 SetButtonPressed：只改按下位，不改序号
+		// 按下续接一次写入离开与按下，渲染侧不会读到“已离开未按下”的中间态。
+		void LeaveAndPress(HoverLeave mode, bool pressed) noexcept;
+		[[nodiscard]] HoverPressState Read() const noexcept { return Unpack(word_.load(std::memory_order_acquire)); }
+		void Assign(const HoverPressState& value) noexcept { word_.store(Pack(value), std::memory_order_release); } // 白板抄入渲染图
+		[[nodiscard]] static std::uint64_t NextSerial() noexcept;
+		[[nodiscard]] static constexpr std::uint64_t Pack(const HoverPressState& value) noexcept
+		{
+			return (value.serial << 4) | (static_cast<std::uint64_t>(value.leave) & 3u) << 2
+				| (value.hovered ? 2u : 0u) | (value.pressed ? 1u : 0u);
+		}
+		[[nodiscard]] static constexpr HoverPressState Unpack(std::uint64_t word) noexcept
+		{
+			return { word >> 4, (word & 2u) != 0, static_cast<HoverLeave>((word >> 2) & 3u), (word & 1u) != 0 };
+		}
+	private:
+		void Write(bool hovered, HoverLeave mode, std::optional<bool> pressed) noexcept;
+		std::atomic<std::uint64_t> word_{0};
+	};
+
+	// 形态一：逐控件，复刻旧闭包队列“每身份最后一条”。
+	// ops：Enter()、Leave(HoverLeave)、Press(bool)；返回值忽略。
+	class HoverPressReconciler
+	{
+	public:
+		// 序号变化时只重放最后一条进入/离开；按下位变化时 Press。返回是否执行了操作。
+		template<class Ops> bool Reconcile(const HoverPressState& request, Ops&& ops)
+		{
+			bool applied = false;
+			if (request.serial != appliedSerial_)
+			{
+				appliedSerial_ = request.serial;
+				if (request.serial != 0)
+				{
+					if (request.hovered) ops.Enter(); else ops.Leave(request.leave);
+					applied = true;
+				}
+			}
+			if (request.pressed != appliedPressed_)
+			{
+				appliedPressed_ = request.pressed;
+				ops.Press(request.pressed);
+				applied = true;
+			}
+			return applied;
+		}
+		template<class Ops> bool Reconcile(const HoverPressRequest& request, Ops&& ops) { return Reconcile(request.Read(), ops); }
+		// 渲染对象被替换：丢弃已施加记录、不调用操作；下次对账重放当前请求。
+		void Forget() noexcept { appliedSerial_ = 0; appliedPressed_ = false; }
+		[[nodiscard]] std::uint64_t AppliedSerial() const noexcept { return appliedSerial_; }
+		[[nodiscard]] bool AppliedPressed() const noexcept { return appliedPressed_; }
+	private:
+		std::uint64_t appliedSerial_ = 0;
+		bool appliedPressed_ = false;
+	};
+
+	// 形态二：列表 + 目标（面板 appliedHover_ 的唯一实现）。Key 须可比较、可复制。
+	// 规则：A≠None 且 (R≠A 或 !Hoverable(A)) → Leave(A)；R≠None、R≠A 且 Hoverable(R) → Enter(R)；A=R。
+	// 已施加值不看 Hoverable：不可悬停期间每帧离开，恢复后不补进入（构造提示原语义）。
+	template<class Key> class HoverTargetReconciler
+	{
+	public:
+		explicit HoverTargetReconciler(Key none = Key{}) noexcept : none_(none), applied_(none), appliedPressed_(none) {}
+		struct Plan
+		{
+			Key none{}, leave{}, enter{};
+			[[nodiscard]] bool Leaves(const Key& key) const noexcept { return leave != none && key == leave; }
+			[[nodiscard]] bool Enters(const Key& key) const noexcept { return enter != none && key == enter; }
+		};
+		// 分步：站点在各自循环位置执行 Leaves/Enters，循环后 Commit，保持原有“Retarget 之后”的顺序。
+		template<class Hoverable> [[nodiscard]] Plan Prepare(const Key& requested, Hoverable&& hoverable) const
+		{
+			Plan plan{ none_, none_, none_ };
+			if (applied_ != none_ && (requested != applied_ || !hoverable(applied_))) plan.leave = applied_;
+			if (requested != none_ && requested != applied_ && hoverable(requested)) plan.enter = requested;
+			return plan;
+		}
+		[[nodiscard]] Plan Prepare(const Key& requested) const { return Prepare(requested, [](const Key&) noexcept { return true; }); }
+		void Commit(const Key& requested) noexcept { applied_ = requested; }
+		// ops：Enter(Key)、Leave(Key)，可选 Hoverable(Key)。先离开后进入。返回是否执行了操作。
+		template<class Ops> bool Reconcile(const Key& requested, Ops&& ops)
+		{
+			Plan plan;
+			if constexpr (requires { { ops.Hoverable(requested) } -> std::convertible_to<bool>; })
+				plan = Prepare(requested, [&](const Key& key) { return static_cast<bool>(ops.Hoverable(key)); });
+			else plan = Prepare(requested);
+			if (plan.leave != none_) ops.Leave(plan.leave);
+			if (plan.enter != none_) ops.Enter(plan.enter);
+			Commit(requested);
+			return plan.leave != none_ || plan.enter != none_;
+		}
+		// 按下只在目标变化时执行：旧目标 Press(old,false)，新目标先可选 PressBegin(new) 再 Press(new,true)。
+		template<class Ops> bool ReconcilePress(const Key& requested, Ops&& ops)
+		{
+			if (requested == appliedPressed_) return false;
+			ApplyPress(requested, ops);
+			return true;
+		}
+		// 序号语义：同一目标抬起再按下被同一帧消费时，序号变化仍重放 PressBegin/Press(true)，不先释放。
+		template<class Ops> bool ReconcilePress(const Key& requested, std::uint64_t pressSerial, Ops&& ops)
+		{
+			const bool repeat = requested != none_ && requested == appliedPressed_ && pressSerial != appliedPressSerial_;
+			appliedPressSerial_ = pressSerial;
+			if (requested == appliedPressed_ && !repeat) return false;
+			ApplyPress(requested, ops);
+			return true;
+		}
+		// Reset()：悬停与按下的已施加记录全部回到 None；Reset(key)：只改悬停已施加值。均不调用操作。
+		void Reset() noexcept { applied_ = appliedPressed_ = none_; appliedPressSerial_ = 0; }
+		void Reset(const Key& applied) noexcept { applied_ = applied; }
+		[[nodiscard]] const Key& Applied() const noexcept { return applied_; }
+		[[nodiscard]] const Key& AppliedPressed() const noexcept { return appliedPressed_; }
+		[[nodiscard]] const Key& None() const noexcept { return none_; }
+	private:
+		template<class Ops> void ApplyPress(const Key& requested, Ops& ops)
+		{
+			if (appliedPressed_ != none_ && appliedPressed_ != requested) ops.Press(appliedPressed_, false);
+			if (requested != none_)
+			{
+				if constexpr (requires { ops.PressBegin(requested); }) ops.PressBegin(requested);
+				ops.Press(requested, true);
+			}
+			appliedPressed_ = requested;
+		}
+		Key none_, applied_, appliedPressed_;
+		std::uint64_t appliedPressSerial_ = 0;
 	};
 }

@@ -115,6 +115,43 @@ protected:
 export class BarUISetClass;
 class BarRenderLoopCoordinator;
 
+// 绘制属性等独立悬停目标：交互线程按目标写请求，渲染当前树的线程在帧首对账（规范 §7）。
+enum class BarIndependentHoverTarget
+{
+	None,
+	DrawAttributeBrush,
+	DrawAttributeSoftPen,
+	DrawAttributeLaser,
+	DrawAttributeHighlight,
+	DrawAttributePenTypeExtension,
+	DrawAttributePenTypeFreeLine,
+	DrawAttributeThicknessFine,
+	DrawAttributeThicknessMedium,
+	DrawAttributeThicknessCoarse,
+	DrawAttributeThicknessAdjust,
+	DrawAttributeAnnotationClose,
+	DrawAttributeOverflowClose,
+	DrawAttributeColorPickerTone,
+	DrawAttributeColorPickerClose,
+	DrawAttributeColorSelect1,
+	DrawAttributeColorSelect2,
+	DrawAttributeColorSelect3,
+	DrawAttributeColorSelect4,
+	DrawAttributeColorSelect5,
+	DrawAttributeColorSelect6,
+	DrawAttributeColorSelect7,
+	DrawAttributeColorSelect8,
+	DrawAttributeColorSelect9,
+	DrawAttributeColorSelect10,
+	DrawAttributeColorSelect11,
+	DrawAttributeColorPickerEntry,
+	DrawAttributeAnnotationInfo,
+	DrawAttributeOverflowInfo,
+	MoreClose,
+};
+// 请求数组按枚举值索引，0（None）槽不用。
+inline constexpr size_t BarIndependentHoverTargetCount = static_cast<size_t>(BarIndependentHoverTarget::MoreClose) + 1;
+
 // 渲染线程唯一持有模型；交互线程只读已呈现几何并发布命令。
 class BarStatusIndicatorPanel
 {
@@ -159,9 +196,9 @@ private:
 	{
 		UiPctClass pct{0};UiColorClass fill{RGB(127,127,127)};
 		IdtAtomic<ButtonHoverStageEnum> stage=ButtonHoverStageEnum::None;
-		bool entered=false;
 	};
 	std::map<std::uint64_t,HoverVisual> hover_;
+	Inkeys::UI::UI3::HoverTargetReconciler<std::uint64_t> hoverVisual_{0}; // 已施加悬停的条目键（0 为无）
 	std::map<std::uint64_t,UiValueClass> press_;
 	std::array<UiSVGClass,7> icons_;
 	std::map<std::uint64_t,UiWordClass> words_;
@@ -231,7 +268,7 @@ namespace Inkeys::UI::Bar
 		EraserAttributePresentation frame_;
 		double zoom_ = 1;
 		bool initialized_ = false;
-		int appliedHover_ = -1;
+		Inkeys::UI::UI3::HoverTargetReconciler<int> hoverVisual_{-1}; // 仅渲染侧：已施加的悬停按钮
 		std::array<BarButtonClass,11> buttons_;
 		std::array<UiShapeClass,2> dividers_;
 		UiShapeClass automaticDivider_;
@@ -371,7 +408,7 @@ private:
 	bool releaseSwitchLayoutLocked_ = false;
 	UiSideSwitchPlan sideSwitch_;
 	bool previousBelow_ = false;
-	int appliedHover_ = -1; // 仅渲染线程消费输入反馈并操作按钮动画。
+	Inkeys::UI::UI3::HoverTargetReconciler<int> hoverVisual_{-1}; // 仅渲染线程消费输入反馈并操作按钮动画。
 	IdtAtomic<int> hovered_ = -1, pressed_ = -1;
 	Inkeys::UI::Bar::RecallSurfaceMotion panelMotion_;
 	BarButtonClass redoButton_;
@@ -549,7 +586,7 @@ namespace Inkeys::UI::Bar
 		UiValueClass width_{0}, height_{0}, viewportHeight_{0}, scroll_{0};
 		bool initialized_ = false, changed_ = false, active_ = false, previousBelow_ = false;
 		bool sideSwitch_ = false, hadOpen_ = false, requestedOpen_ = false;
-		int appliedHover_ = -1;
+		Inkeys::UI::UI3::HoverTargetReconciler<int> hoverVisual_{-1}; // 仅渲染侧：已施加的悬停按钮
 		double parameterOpacity_ = 0;
 		bool rowsAcceptInput_ = false;
 		std::array<double,3> thicknessPreviewWidths_{};
@@ -613,7 +650,7 @@ private:
 	unsigned buttonState_ = ~0u;
 	Inkeys::Drawing::Draw3::ShapeUiIdentity pressedIdentity_;
 	IdtAtomic<int> hovered_ = -1, pressed_ = -1;
-	int appliedHover_ = -1;
+	Inkeys::UI::UI3::HoverTargetReconciler<int> hoverVisual_{-1}; // 仅渲染侧：已施加的悬停按钮
 	IdtAtomic<bool> visible_ = false;
 	draw3::shapes::ConstructionStatus status_;
 	bool initialized_ = false, changed_ = false, textTransition_ = false;
@@ -1096,6 +1133,7 @@ export class BarUISetClass
 	std::mutex updateRenderingMutex;
 	mutable std::mutex externalSnapshotMutex;
 	std::shared_ptr<const BarExternalSnapshot> externalSnapshot;
+	std::uint64_t externalRenderOnceSerial = 0; // 发布时消费 renderOnceFlag 的序号（externalSnapshotMutex 内）
 	void ApplyExternalFeedback(const BarExternalSnapshot& inputs);
 	using ExternalHits = Inkeys::UI::Bar::BarExternalHitSnapshot;
 	std::shared_ptr<const ExternalHits> CaptureExternalHits(std::uint64_t version, std::uint64_t layoutGeneration, const RECT& clip, double zoom,
@@ -1248,9 +1286,23 @@ public:
 	BarConstructionPrompt constructionPrompt;
 	BarEraserAttributePanel eraserAttribute;
 	BarStatusIndicatorPanel statusIndicator;
-	// 小尺寸悬停提示的输入来源：输入线程经交互反馈队列投递，仅渲染线程读写。
+	// 小尺寸悬停提示的输入来源：输入线程写 hoverHintRequest，渲染帧首按序号应用到这里，仅渲染线程读写。
 	// mouse=最近一条消息是未按键的真实鼠标移动；screen=光标屏幕坐标；main=命中的主栏/More 按钮（可空），more=来自 More。
 	Inkeys::UI::Bar::MainBarHoverSource hoverHintSource;
+	// 悬停提示来源请求：同一槽只保留最后一次（高频 Move 不堆积）；serial 变化才应用。
+	struct HoverHintRequest
+	{
+		std::uint64_t serial = 0;
+		Inkeys::UI::Bar::MainBarHoverSource source;
+	};
+	// 悬停/按压请求锁：统一覆盖悬停提示来源、独立目标与各按钮的请求字（取色器内部两部位请求在其自身叶子锁内成对写）。
+	// 交互侧每次写都在锁内（WriteHoverPressRequest / RequestHoverHintSource）；渲染侧帧首与白板发布在锁内一次读出全部请求，
+	// 读到的总是写入序列的前缀，不会出现“B 已进入、A 尚未离开”这类旧队列不可能的跨控件顺序。
+	// 叶子锁：持有时不调用视觉函数，除取色器的请求叶子锁（ColorPicker::RequestedHover，持有时不取任何锁）外不取其他锁
+	// （registrationMutex、moreSnapshotMutex、presentationMutex、externalSnapshotMutex 等均在其外层或锁外取得），因此与这些锁不存在反向等待。
+	std::mutex hoverPressRequestMutex;
+	HoverHintRequest hoverHintRequest;
+	std::uint64_t hoverHintAppliedSerial = 0; // 仅应用请求的线程（渲染帧首或白板快照发布）
 	BarRecallAttributePanel recallAttribute;
 	Panel mainPanel{"Main"}, morePanel{"More"}, colorPickerPanel{"MainColorPicker"};
 	Panel annotationTooltipPanel{"AnnotationTooltip"}, overflowTooltipPanel{"OverflowTooltip"};
@@ -1338,12 +1390,34 @@ public:
 	IdtAtomic<ButtonHoverStageEnum> drawAttributeOverflowCloseHoverStage = ButtonHoverStageEnum::None;
 	ColorPicker colorPicker;
 	IdtAtomic<ButtonHoverStageEnum> moreCloseHoverStage = ButtonHoverStageEnum::None;
-	IdtAtomic<ButtonHoverStageEnum> geometryStraightLineHoverStage = ButtonHoverStageEnum::None;
-	IdtAtomic<ButtonHoverStageEnum> geometryRectangleHoverStage = ButtonHoverStageEnum::None;
-	IdtAtomic<ButtonHoverStageEnum> geometryThicknessFineHoverStage = ButtonHoverStageEnum::None;
-	IdtAtomic<ButtonHoverStageEnum> geometryThicknessMediumHoverStage = ButtonHoverStageEnum::None;
-	IdtAtomic<ButtonHoverStageEnum> geometryThicknessCoarseHoverStage = ButtonHoverStageEnum::None;
-	IdtAtomic<ButtonHoverStageEnum> geometryCloseHoverStage = ButtonHoverStageEnum::None;
+	// 独立悬停目标：交互线程只写请求；已施加记录仅由渲染当前树的线程在帧首对账时读写。
+	std::array<Inkeys::UI::UI3::HoverPressRequest, BarIndependentHoverTargetCount> independentHoverRequests;
+	std::array<Inkeys::UI::UI3::HoverPressReconciler, BarIndependentHoverTargetCount> independentHoverApplied;
+	// 笔型菜单关闭的阶段清理请求：ClosePenTypeMenu 在请求锁内写进程级新序号（原先直接把扩展入口/自由线阶段置 None）。
+	// 帧首对账在独立目标之前按序号只把两个阶段置 None、不调 Start/Stop，与原“直接置 None、排队闭包随后执行”的先后相同；
+	// 白板快照抄该序号，渲染树同样施加。渲染线程上的关闭另由协调器直接清除（与原即时写入相同）。
+	std::uint64_t penTypeMenuStageClearSerial = 0; // hoverPressRequestMutex 保护
+	std::uint64_t penTypeMenuStageClearApplied = 0; // 仅渲染当前树的线程
+	void ClearPenTypeMenuHoverStages() noexcept
+	{
+		drawAttributePenTypeExtensionHoverStage = ButtonHoverStageEnum::None;
+		drawAttributePenTypeFreeLineHoverStage = ButtonHoverStageEnum::None;
+	}
+	// 独立目标 → 视觉部件（None 返回空部件）。仅渲染当前树的线程调用。
+	Inkeys::UI::UI3::HoverVisualParts IndependentHoverVisual(BarIndependentHoverTarget target);
+	// 交互侧写悬停提示来源请求；渲染侧应用（保留按当前布局校验按钮）。
+	void RequestHoverHintSource(bool mouse, POINT screen, std::shared_ptr<BarButtonClass> main, bool more);
+	void ApplyHoverHintRequest();
+	void ApplyHoverHintSource(HoverHintRequest request); // 已在请求锁内读出、序号已变的请求（布局校验在锁外）
+	// 交互侧写悬停/按压请求的唯一入口：在请求锁内执行 write（只写请求字，不做其他事）。
+	template<class Write> void WriteHoverPressRequest(Write&& write)
+	{
+		std::lock_guard lock(hoverPressRequestMutex);
+		write();
+	}
+	// 帧首悬停/按压对账（桌面 RenderFrame 顶部；白板渲染树共用）：
+	// 悬停提示来源 → 笔型菜单阶段清理 → 取色器内部 → 独立目标 → 主栏/More/强制溢出按钮及布局可复用按钮（请求在请求锁内一次读出）。
+	void ReconcileHoverPress();
 
 public:
 	// 渲染更新：状态更新 + 通知计算并渲染
@@ -1834,6 +1908,8 @@ protected:
 	void CloseThicknessOverflowTooltip();
 	void CloseDrawAttributeTooltips();
 	void ClosePenTypeMenu();
+	// 只做关闭的业务状态部分（不动悬停阶段、不写清理请求）；渲染线程上的关闭用它并当帧直接清阶段。
+	void ClosePenTypeMenuState();
 	void CloseThicknessSlider(bool cancelCapture);
 	void CloseColorPicker(bool cancelCapture);
 	void ShutdownWindowInput(HWND hWnd);

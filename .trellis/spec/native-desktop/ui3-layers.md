@@ -290,3 +290,10 @@ else RetainDamageForRetry();
 6. 呈现能力只在构造时以 `SurfacePresenterCaps` 声明（当前只有 `keepAlivePixel`：ULW 为真，其余为假）；宿主不得自己判断何时需要保活像素。
 
 参照实现：桌面主栏 `Bar.RenderLoop.cpp`；最小示例：`Bar.Host.Test.cpp` 的 `CheckMinimalUi3Surface`（只用 UI3 公开接口与 `Inkeys.UI.RenderPipeline` 的设备入口，插件可照此接入）。管线持有表面成员的引用，不可复制或移动。
+
+### 7.2 悬停/按压对账（`Inkeys.UI.UI3.Interaction`，任务 12-06 B）
+
+- 请求：`HoverPressRequest` 一个原子字打包进程级单调序号、离开方式（`HoverLeave::Fade/Immediate/PressContinue`，对应 `StopButtonHoverVisual(immediate, preserveVisual)`）、hovered、pressed；`Enter/Leave/Press/LeaveAndPress` 由输入侧调用，`Read/Assign` 供渲染侧与白板快照。
+- 对账：逐控件 `HoverPressReconciler`（序号变化只重放最后一条进入/离开，按下位变化才 Press，复刻旧“按身份合并、每身份最后一条”队列）；列表+目标 `HoverTargetReconciler<Key>`（`Prepare/Commit` 保持站点原有循环内顺序，`Hoverable` 门控，`ReconcilePress` 含序号重载）。取色器内部悬停按部位各一个 `HoverPressRequest`（色调、关闭；切换部位时旧部位 `Leave(Fade)`、新部位 `Enter`），渲染侧每部位一个 `HoverPressReconciler`，经过另一个按钮再返回时两部位各自重放最后一条。视觉翻译只在 `:Button` 的 `ApplyHoverLeave`/`ButtonHoverOps`/`PartsHoverOps`。
+- 合同：同一宿主的所有请求写入与渲染侧读取共用一把锁，渲染一次读出全部快照后再施加，保证读到的是请求写入序列的前缀（与旧 drain 同语义；面板自有的按下字段如色块 `pressed` 不在请求通道内，与悬停请求的先后沿用原写入顺序，同旧闭包一样可能单帧交错）；对账在帧首、一切早退之前；每帧只读一次取色器内部请求（`ReconcileHover` 后同帧 `Advance` 不再对账）。
+- 判定（检索即缺陷）：产品层出现 `appliedHover_`、交互线程调用 `Start/StopButtonHoverVisual` 或直接写视觉阶段（如笔型菜单关闭改为写阶段清理请求、帧首施加）、闭包式视觉投递（`QueueInteractionVisualFeedback` 已删除）。组件页预览的自写悬停由任务 12-06 F 迁移。

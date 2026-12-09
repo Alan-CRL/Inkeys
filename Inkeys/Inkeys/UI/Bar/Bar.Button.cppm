@@ -99,6 +99,11 @@ public:
 	// 默认动作完成后关闭更多浮层；需要连续操作的按钮可显式保留浮层。
 	bool closeMoreAfterAction = true;
 
+	// 悬停/按压：交互线程只写请求，渲染当前树的线程在帧首对账派生视觉。
+	// 拷贝构造不复制这两项，副本从“无请求”开始。
+	Inkeys::UI::UI3::HoverPressRequest hoverPressRequest;
+	Inkeys::UI::UI3::HoverPressReconciler hoverPressApplied;
+
 };
 
 enum class BarButtonLayoutZoneEnum : int
@@ -197,6 +202,9 @@ bool RegisterButton(
 		bool TryGetRegistration(const std::string& id, BarButtonRegistrationClass& outRegistration) const;
 		vector<BarButtonRegistrationClass> GetExtensionRegistrations() const;
 		BarMoreButtonSnapshotClass GetMoreButtonSnapshot() const;
+		// 布局可复用的按钮对象：注册表单实例对象、各段多份项实例（含当前隐藏、下次重载按位置复用的）与运行时 More/依附/调试按钮。
+		// 这些对象移出当前列表期间也须对账其悬停/按压请求（重新显示复用同一对象）。
+		vector<shared_ptr<BarButtonClass>> GetReusableButtons() const;
 		BarButtonClass* GetMoreButton() const { return moreButton.get(); }
 		void PresetInitialization();
 		void RefreshLocalizedText();

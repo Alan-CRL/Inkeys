@@ -79,6 +79,7 @@
 - Freeze 在 PPT/Whiteboard 不可用时仅设置 hide，保留同一 List 身份/顺序；收窄时复用 `AnchorHiddenBarButton` 按本帧前一可见成员的目标加入现有布局批次，不保留旧右侧坐标或另写动画。退场成员先绘制，可见成员随后覆盖，使用表现锁内取得的本帧显隐指纹决定 Z 序，不能在两次绘制遍历之间重新读取实时 hide。
 - `Inkeys.UI.Bar:MainContent` 是真实主栏与设置预览共用的内容编排层，负责投影、内容样式、批次（含 CanJoin 与后半程重开）、按钮/底板/More 目标写入、隐藏锚点和悬停提示策略。它由宿主显式传入数据、动画状态与服务，除主题读取外不得依赖 `BarUISetClass`、`BarRenderLoopState` 或全局主栏状态。实栏继续在原帧阶段调用并持有命中、脏区、主按钮、停靠、换边与属性面板。统一业务入口不得 SetDirect 跳过动画。改动涉及实栏内容编排时在共享层实现，运行 `--ui3-trace-dump <dir>` 并对 `Build/ui3-trace/base` 逐帧逐值比较，连同 golden 逐字节门禁一起验证。预览合同见 [settings-component-editor.md](settings-component-editor.md)。
 - 真实Bar无窗口回归须调用RegisterBuiltInComponents/SyncLegacyExtensionButtons/Load/UpdateRendering与生产timer/state入口：相同业务styleKey下Separate绘制增删组件仍为Pierce上2×1/Freeze下2×1；覆盖0/1/2/3+组件及overflow、模式/内容/PPT/Whiteboard、历史期限与精简态、等宽转换/动画中途/重复刷新。源码合同只作补充，不以复制逻辑或字符串替代真实生产调用；未启动Draw3 Host/HWND时不能声称验证Accepted命令或系统WM_TIMER投递。
+- 悬停/按压只经对账（2026-12-08，任务 12-06 B）：交互侧只写请求（按钮对象上的 `hoverPressRequest`、独立目标请求数组、取色器内部请求、悬停提示请求），在 `BarUISetClass` 的同一把请求锁内写；渲染当前树的线程在帧首 `ReconcileHoverPress()`（桌面 `RenderFrame` 顶部、停放与一切早退之前；白板 `RenderExternal` 的 `updated` 块内）锁内一次读出全部请求快照、锁外经 UI3 对账对象派生视觉，顺序为悬停提示 → 取色器内部 → 独立目标 → 全部可复用按钮（`GetReusableButtons()`，含已移出布局的复用对象）。禁止交互线程直接调用 `Start/StopButtonHoverVisual`/`SetButtonPressedVisual`，禁止新增闭包式视觉投递或各自的 `appliedHover_` 对账。交互逻辑判断“谁被按下”读请求按下位，不读渲染视觉字段 `emph`。
 
 ### Undo/Redo 属性与 3 秒布局保护合同
 
