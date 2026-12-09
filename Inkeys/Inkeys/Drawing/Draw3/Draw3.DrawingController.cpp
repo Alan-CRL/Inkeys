@@ -28318,15 +28318,29 @@ namespace Inkeys::Drawing::Draw3
 			// 主指针在控件登记范围内时由 Windows 显示真实光标，光标层不画主光标（逐接触触摸光标不受影响）。
 			const bool primaryOnControls = primaryUsesPen ? window_.PointerOnControls(penSample, true)
 				: primaryUsesMouse && window_.PointerOnControls(mouseSample, false);
+			// 自绘光标在接触中落在本帧可见笔迹末端（预测尖端；本帧无预测点时为最后真实点），
+			// 与桌面系统光标“贴在笔尖”的观感一致。未开启预测（橡皮恒不预测）、已结束或等待接续时为空，沿用输入最后点。
+			const auto liveCursorTip = [](const RuntimeStroke& runtime) -> std::optional<DirectX::XMFLOAT2>
+			{
+				if (runtime.ended || runtime.awaitingReconnect || runtime.palmObservationOnly || runtime.shape.active ||
+					runtime.stroke.predictionMode == InkPredictionMode::Disabled) return std::nullopt;
+				const auto& stroke = runtime.stroke;
+				if (!stroke.predictedPoints.empty()) return DirectX::XMFLOAT2{ stroke.predictedPoints.back().x, stroke.predictedPoints.back().y };
+				if (!stroke.realPoints.empty()) return DirectX::XMFLOAT2{ stroke.realPoints.back().x, stroke.realPoints.back().y };
+				return std::nullopt;
+			};
+			const bool primaryInContact = primaryUsesPen ? penSample.inContact : primaryUsesMouse && mouseSample.inContact;
+			const auto primaryTip = primaryRuntime && primaryInContact ? liveCursorTip(*primaryRuntime) : std::nullopt;
 #if defined(DRAW3_RTS_DIAGNOSTICS)
 			bool primaryCursorSourceVisible = false;
 			size_t runtimeCursorSourceCount = 0;
 #endif
 			if (cursorTool == DrawingTool::Laser && window_.ActiveTool() == DrawingTool::Laser)
 			{
-				const DrawingCursorVisual primary = ResolveLaserDrawingCursorVisual(
+				DrawingCursorVisual primary = ResolveLaserDrawingCursorVisual(
 					penSample, mouseSample, window_.CursorOwner(),
 					window_.CursorAppearanceForTool(DrawingTool::Laser));
+				if (primaryTip) { primary.x = primaryTip->x; primary.y = primaryTip->y; }
 				if (primary.visible && !primaryOnControls)
 				{
 #if defined(DRAW3_RTS_DIAGNOSTICS)
@@ -28355,6 +28369,7 @@ namespace Inkeys::Drawing::Draw3
 					cursorSettingsValid ? &cursorSettings : nullptr,
 					cursorTool == DrawingTool::Pen || cursorTool == DrawingTool::HardPen,
 					ProductTargetScale(currentProductVisualStyle), presentation_.Target().workspace == Bridge::Workspace::Whiteboard);
+				if (primary.visible && primaryTip) { primary.x = primaryTip->x; primary.y = primaryTip->y; }
 				if (primary.visible &&
 					primary.appearance.shape == DrawingCursorShape::EraserSprite)
 				{
@@ -28408,15 +28423,16 @@ namespace Inkeys::Drawing::Draw3
 					runtime->tool == DrawingTool::Laser && window_.ActiveTool() == DrawingTool::Laser)
 				{
 					const ContactSnapshot& snapshot = runtime->lastModelSnapshot;
+					const auto tip = liveCursorTip(*runtime).value_or(DirectX::XMFLOAT2{ snapshot.position.x, snapshot.position.y });
 					// Touch 笔尖沿用各自 Down 样式，避免多 contact 调色后互相串色。
 					laserTipVisuals.push_back({
-						.dot = { snapshot.position.x, snapshot.position.y,
+						.dot = { tip.x, tip.y,
 							LaserSolidRadius(ProductTargetScale(runtime->visualStyle)), 1.0f },
 						.visualStyle = runtime->visualStyle });
 					if (CursorDiagnosticsEnabled())
 						RecordCursorDiagnostic("laser-dot frameQpc=%lld layer=%llu source=touch inputQpc=%lld x=%.3f y=%.3f",
 							static_cast<long long>(frameStartQpc), static_cast<unsigned long long>(runtime->laserLayerId),
-							static_cast<long long>(snapshot.qpc), snapshot.position.x, snapshot.position.y);
+							static_cast<long long>(snapshot.qpc), tip.x, tip.y);
 #if defined(DRAW3_RTS_DIAGNOSTICS)
 					++runtimeCursorSourceCount;
 #endif
@@ -28429,8 +28445,9 @@ namespace Inkeys::Drawing::Draw3
 					(runtime->tool == DrawingTool::Pen || runtime->tool == DrawingTool::HardPen))
 				{
 					const ContactSnapshot& snapshot = runtime->lastModelSnapshot;
+					const auto tip = liveCursorTip(*runtime).value_or(DirectX::XMFLOAT2{ snapshot.position.x, snapshot.position.y });
 					const DrawingCursorVisual touchPenVisual = MakeTouchPenDrawingCursorVisual(
-						snapshot.position.x, snapshot.position.y,
+						tip.x, tip.y,
 						window_.CursorAppearanceForTool(runtime->tool), cursorSettings.touch,
 						ProductTargetScale(runtime->visualStyle), &cursorSettings);
 					if (touchPenVisual.visible) currentCursorVisuals.push_back(touchPenVisual);
@@ -28566,7 +28583,8 @@ namespace Inkeys::Drawing::Draw3
 					{
 						if (!runtime || runtime->ended || runtime->awaitingReconnect) continue;
 						const auto* record = runtime->handle.record;
-						RecordCursorDiagnostic("runtime device=%u tool=%u selected=%u tcid=%u cid=%u generation=%llu x=%.1f y=%.1f qpc=%lld",
+						const auto tip = liveCursorTip(*runtime);
+						RecordCursorDiagnostic("runtime device=%u tool=%u selected=%u tcid=%u cid=%u generation=%llu x=%.1f y=%.1f qpc=%lld tip=%s(%.1f,%.1f)",
 							static_cast<unsigned>(runtime->metricDeviceType),
 							static_cast<unsigned>(runtime->tool),
 							static_cast<unsigned>(runtime->selectedTool),
@@ -28575,7 +28593,8 @@ namespace Inkeys::Drawing::Draw3
 							static_cast<unsigned long long>(runtime->handle.generation),
 							runtime->lastModelSnapshot.position.x,
 							runtime->lastModelSnapshot.position.y,
-							static_cast<long long>(runtime->lastModelSnapshot.qpc));
+							static_cast<long long>(runtime->lastModelSnapshot.qpc),
+							tip ? "stroke" : "input", tip ? tip->x : 0.0f, tip ? tip->y : 0.0f);
 					}
 				}
 			}
