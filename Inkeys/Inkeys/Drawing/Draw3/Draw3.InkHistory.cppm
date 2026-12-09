@@ -9,8 +9,14 @@
 #include <utility>
 #include <vector>
 
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+
 export module Inkeys.Drawing.Draw3.ink_history;
 
+import Inkeys.Drawing.Draw3.dirty_region;
 import Inkeys.Drawing.Draw3.ink_document;
 
 export namespace Inkeys::Drawing::Draw3
@@ -55,17 +61,40 @@ export namespace Inkeys::Drawing::Draw3
 		float bottom = 0.0f;
 	};
 
+	// 中期第 3 步后按白板虚拟边界调整四向余量，单位为设备像素。
+	struct RasterResidencyMargins
+	{
+		int marginLeft = 0, marginRight = 0, marginTop = 0, marginBottom = 0;
+	};
+
+	struct RasterCacheBounds
+	{
+		RECT viewport = {};
+		RECT residency = {};
+		bool ContainsTile(SignedTileCoordinate tile, uint32_t tileSize) const noexcept;
+	};
+
+	std::optional<RECT> IntegerRasterViewport(const InkViewport& viewport, int width, int height) noexcept;
+	std::optional<RasterCacheBounds> ComputeRasterCacheBounds(const InkViewport& viewport, int width, int height,
+		std::optional<RasterResidencyMargins> margins = std::nullopt) noexcept;
+	bool RasterTileIntersects(SignedTileCoordinate tile, uint32_t tileSize, const RECT& rect) noexcept;
+	double RasterTileDistanceSquared(SignedTileCoordinate tile, uint32_t tileSize, const RECT& rect) noexcept;
+
 	struct StrokeTileFootprint
 	{
 		InkPixelBounds pixelBounds = {};
 		std::vector<SignedTileCoordinate> undoTiles;
 		std::vector<SignedTileCoordinate> compositionTiles;
+		bool boundsLimitedToViewport = false;
 	};
 
 	// 只枚举与当前可见区域相交的稀疏 Tile；无法安全量化坐标时返回空。
 	std::optional<StrokeTileFootprint> BuildStrokeTileFootprint(
 		const InkStroke& stroke,
 		std::optional<InkPixelBounds> visibleBounds = std::nullopt);
+	// 将撤回瓦片合并并裁成屏幕脏区，交由调用方按自身代价规整。
+	DirtyRegion BuildStrokeScreenRegion(std::span<const SignedTileCoordinate> undoTiles,
+		const InkViewport& viewport, int canvasWidth, int canvasHeight);
 	std::optional<size_t> CountTilesCoveringPixelBounds(
 		InkPixelBounds bounds, uint32_t tileSize) noexcept;
 
@@ -92,6 +121,7 @@ export namespace Inkeys::Drawing::Draw3
 		std::vector<SignedTileCoordinate> compositionTiles;
 		uint64_t contentGeneration = 1;
 		std::optional<uint32_t> previousVisibleIndex;
+		bool boundsLimitedToViewport = false;
 	};
 
 	struct CompositionNodeId
@@ -174,11 +204,23 @@ export namespace Inkeys::Drawing::Draw3
 		std::vector<TreeItem> items_;
 		std::map<NodeTileKey, uint64_t> tileGenerations_;
 		std::map<SignedTileCoordinate, std::vector<uint32_t>> tileBlocks_;
-		uint64_t generationClock_ = 0;
 		size_t visibleBarrierCount_ = 0;
 	};
 
-	// Runtime sidecar 分离撤回 active 与条件渲染后的有效 visible。
+	// 页面级空间索引的可见性过滤（C2a）。All 额外包含已撤回待重做的项；被丢弃的 redo 分支始终不返回。
+	enum class SpatialQueryVisibility : uint8_t { VisibleOnly, All };
+
+	// 操作顺序与绘制层序分离；追加不复制笔迹，编辑才保存语义前后快照。
+	enum class CanvasOperationKind : uint8_t { Append, Replace };
+	struct CanvasOperation
+	{
+		CanvasOperationKind kind = CanvasOperationKind::Append;
+		RenderItemId item;
+		std::optional<InkStroke> before, after;
+		uint64_t operationSequence = 0;
+	};
+
+	// Render sidecar 管理绘制项可见性与 Tile，并分离撤回 active 与条件渲染后的有效 visible；文档操作 journal 由页面 runtime 统一持有。
 	class CanvasRuntimeHistory
 	{
 	public:
@@ -205,10 +247,19 @@ export namespace Inkeys::Drawing::Draw3
 
 		const RenderItemState* Find(RenderItemId id) const noexcept;
 		std::span<const RenderItemState> Items() const noexcept;
+		// 查询给定页面像素区域内的可见内容范围，C2 的页面级空间索引可接管此查询。
+		std::optional<InkPixelBounds> VisibleContentBounds(InkPixelBounds region) const noexcept;
 		// 由可见项引用计数维护稀疏索引，只枚举与查询范围相交的 Canvas Tile。
 		std::vector<SignedTileCoordinate> VisibleCompositionTiles(
 			InkPixelBounds bounds) const;
+		// 页面级空间索引粗筛（C2a）：返回足迹与世界区域相交的项，按层序（历史索引）升序。
+		// 世界 256 网格与倍率无关；足迹被限制在当时视口的极端项总是作为候选。几何精筛留给调用方。
+		std::vector<RenderItemId> QueryItems(InkPixelBounds region,
+			SpatialQueryVisibility visibility = SpatialQueryVisibility::VisibleOnly) const;
 		uint64_t Revision() const noexcept;
+		// 进程内全局唯一的内容戳（C2a）：任意可见性、几何或追加变化都换新值；不同历史对象不会撞值，
+		// 用作低分辨率概览等派生缓存的新鲜度键。空历史为 0。
+		uint64_t ContentStamp() const noexcept;
 		const CompositionRangeTree& CompositionTree() const noexcept;
 
 	private:
@@ -221,11 +272,17 @@ export namespace Inkeys::Drawing::Draw3
 			std::span<const SignedTileCoordinate> tiles);
 		void RemoveVisibleCompositionTiles(
 			std::span<const SignedTileCoordinate> tiles);
+		void IndexItem(uint32_t index);
+		void UnindexItem(uint32_t index);
 
 		std::vector<RenderItemState> items_;
 		CompositionRangeTree compositionTree_;
 		std::map<SignedTileCoordinate, uint32_t> visibleCompositionTileReferences_;
+		// 空间索引随历史区间一起复制、交换与销毁；含隐藏项，查询时按可见性过滤。
+		std::map<SignedTileCoordinate, std::vector<uint32_t>> spatialIndex_;
+		std::vector<uint32_t> unboundedItems_;
 		uint64_t revision_ = 0;
+		uint64_t contentStamp_ = 0;
 		uint32_t nextItemGeneration_ = 1;
 		std::optional<uint32_t> lastVisibleIndex_;
 		std::vector<RenderItemId> redoItems_;
@@ -269,11 +326,13 @@ export namespace Inkeys::Drawing::Draw3
 	public:
 		explicit UndoCachePlanner(UndoCachePolicy policy = {});
 
+		void SetTarget(UndoCachePolicy policy) noexcept { policy_ = policy; }
 		std::vector<UndoCacheEntryId> SetPolicy(UndoCachePolicy policy);
 		UndoCacheReservation Reserve(UndoCacheEntryId id, size_t tileCount);
 		bool Commit(UndoCacheEntryId id) noexcept;
 		bool Cancel(UndoCacheEntryId id) noexcept;
 		bool Consume(UndoCacheEntryId id) noexcept;
+		bool ReleaseTiles(UndoCacheEntryId id, size_t tileCount) noexcept;
 		bool Contains(UndoCacheEntryId id) const noexcept;
 
 		const UndoCachePolicy& Policy() const noexcept;
@@ -325,10 +384,13 @@ export namespace Inkeys::Drawing::Draw3
 	public:
 		explicit CompositionCachePlanner(CompositionCachePolicy policy = {});
 
+		void SetTarget(CompositionCachePolicy policy) noexcept { policy_ = policy; deferredTrim_ = true; }
 		std::vector<CompositionCacheKeyId> SetPolicy(CompositionCachePolicy policy);
 		CompositionCacheAcquireResult Acquire(CompositionCacheKeyId key);
+		CompositionCacheAcquireResult AcquireReplacing(CompositionCacheKeyId key, CompositionCacheKeyId victim) noexcept;
 		bool Pin(CompositionCacheKeyId key) noexcept;
 		std::vector<CompositionCacheKeyId> Unpin(CompositionCacheKeyId key);
+		std::optional<uint64_t> UnpinnedLastUse(CompositionCacheKeyId key) const noexcept;
 		bool Release(CompositionCacheKeyId key) noexcept;
 		bool Contains(CompositionCacheKeyId key) const noexcept;
 		std::optional<CompositionCacheSlotId> SlotFor(
@@ -352,6 +414,7 @@ export namespace Inkeys::Drawing::Draw3
 		std::vector<CompositionCacheKeyId> TrimToPolicy();
 		void Touch(ResidentEntry& entry) noexcept;
 
+		bool deferredTrim_ = false;
 		CompositionCachePolicy policy_ = {};
 		std::vector<ResidentEntry> entries_;
 		uint64_t useClock_ = 0;

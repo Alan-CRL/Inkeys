@@ -2,6 +2,7 @@
 
 #include "IdtConfiguration.h"
 import Inkeys.Display;
+import Inkeys.Other.Config;
 
 BrushColorChooseStruct BrushColorChoose = { 0,0,-1,-1 };
 Inkeys::Graphics::DibSurface ColorPaletteImg;
@@ -11,7 +12,6 @@ penetrateStruct penetrate; //窗口穿透
 testStruct test; //调测
 
 plug_in_RandomRollCallStruct plug_in_RandomRollCall;
-FreezeFrameStruct FreezeFrame;
 
 // 将标准的 sRGB 值转换为线性 RGB 值
 double sRGBToLinear(double s) {
@@ -380,7 +380,7 @@ int GetStopTimingError()
 {
 	const auto snapshot = Inkeys::Display::GetSnapshot();
 	const auto* monitor = snapshot ? snapshot->Primary() : nullptr;
-	if (!monitor || setlist.paintDevice == 1 || !monitor->physicalSize.available) return 5;
+	if (!monitor || Inkeys::config.Drawing.PaintDevice == 1 || !monitor->physicalSize.available) return 5;
 	return min(0.3f * static_cast<float>(monitor->pixelWidth) /
 		static_cast<float>(monitor->physicalSize.widthCm),
 		0.5f * static_cast<float>(monitor->pixelHeight) /

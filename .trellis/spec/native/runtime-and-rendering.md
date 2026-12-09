@@ -196,7 +196,7 @@ Correct：`Down 固定起点 -> Update/Predict 只消费末点 scratch -> 全 Sh
 - 多 contact 完整路径只把稳定 delta 与旧/新 live bounds 加入最终 `frameDirty`；每层只清理 `layer.bounds ∩ frameDirty`，scissor 资源可用时在同一 scissor 内仍上传和绘制完整 layer 几何，再按原 Down 顺序 resolve。scissor 创建失败只失去像素裁剪优化，由矩形 quad 保持相同输出范围；draw 结束必须恢复普通 rasterizer state，不能影响粒子、其他工具或 presenter。
 - 96 DPI 默认实体总直径为 5px，白芯直径约 1.67px，实体外壳 RGB 必须等于该 layer 锁定的 Laser 颜色，轮廓外每侧固定扩散 5px，因此完整视觉直径为 15px；漫反射 coverage 在实体边界为 1，使用平方曲线向外单调衰减并在 5px 外缘为 0，外缘高光由同一颜色派生且只混合 RGB，不额外增加 alpha。`LaserDot`、Touch 笔尖和固定宽度轨迹复用同一尺寸/颜色契约。Pen 使用 `0.65 + 0.75 * clamp(p, 0, 1)` 缩放实体、白芯和内侧散射，外部 5px 漫反射只随 DPI 缩放；无效压力保持上一宽度，prediction 继承最后真实实体半径，Mouse/Touch 固定基准宽度。
 - 多支 Laser 按 Down 顺序分层，后 Down 的整支轨迹位于上层；较早结束的 contact 保留最终 CPU 几何直到同批最后一支抬起，同一笔自交仍以 coverage 并集避免重复加深。
-- 粒子默认关闭，外部可通过设置接口按需开启；启用后只使用 FL11_0+ 的 D3D11 Compute Shader 固定池：`2048` 个 `80 bytes` 的 `LaserGpuParticle` 槽（总计 `163840 bytes`），以及同一缓冲的 `u0` UAV/VS `t8` SRV。创建 buffer 时不分配 CPU 零数组，必须用 GPU `resetAll` 初始化；失败只降级为无粒子。没有路径点/路径头资源、Append/Consume、间接绘制或 GPU 回读；整笔逐帧重绘和 Resize 都不得重建 GPU 粒子。
+- 画布粒子（行进、激光飘散、清空飘散）的池、档位、生成与闲时归还合同见 `.trellis/spec/shaders/cpu-gpu-contracts.md` 的“D3D11 Laser Particle Pools and Clear Spawn”一节：行进池固定 8192 槽、飘散池按数量上限档位 32768–1048576 槽（每槽 64 bytes），出生时由 CPU 直写或清空时由 `laserParticleSpawnCS` 一次生成，之后只由 `laserParticleVS` 按出生参数 + 时钟求值；没有每帧计算着色器。
 - 出生位置直接取当前 `l0DrawPoints.back()`；切线从 L0 尾部反向查找最后一个非退化段，重复点沿用上一有效切线。真实首次移动前没有方向时不发射，也不累计会在之后补出的 Down 余量。prediction 只影响新粒子的出生位置/切线，不影响密度。
 - 发射 `dt <= 1/30s`，速率为 `min(72, 6 + filteredRealInputSpeedDipPerSecond / 2.5)` 粒/秒：静止每 contact 每秒 6 粒，移动约每 `2.5 DIP` 一粒，全局每帧最多 `96` 粒；预算超额和卡顿的整数部分不积压。运行中关闭会在下一帧 reset；重新开启后仍须已有或重新取得有效 L0 切线。
 - 每粒以 50/50 概率选择正/负法线，并在对应法线附近均匀偏转 `±25°`。尺寸层级为 `lerp(0.28, 1.15, pow(random, 2.8)) DIP`；出生速度以 70% 独立随机与 30% 反向尺寸层级混合后映射到 `10–17 DIP/s`，寿命独立均匀随机为 `0.7–1.0s`，标称行程为 `3.5–8.5 DIP`。粒子不继承画笔前向速度。
@@ -402,7 +402,9 @@ Correct：`mouseUsesSystemCursor -> WindowController 原子单一真值 -> 同�
 ### 2. Signatures
 
 - `IsModeledTipSettled(span<Result>, rawEndpoint, frameIntervalSeconds) -> bool`。
-- `ShouldStartEndpointSettling(sampleAgeSeconds, frameIntervalSeconds) -> bool`、`BeginEndpointAdmission`、`AppendEndpointBoundedModeledPoints`。
+- `ShouldStartEndpointSettling(sampleAgeSeconds, frameIntervalSeconds, holdSeconds = 0) -> bool`、`BeginEndpointAdmission`、`AppendEndpointBoundedModeledPoints`。
+- `RecordPenMovementInterval(ActiveStroke&, intervalSeconds)` / `ResolveEndpointSettlingHoldSeconds(const ActiveStroke&, frameIntervalSeconds)`：本笔近期真实移动间隔（固定 16 个样本环）决定停笔保持门槛。
+- `FilterSettlingPredictedResults(ActiveStroke&, rawEndpoint)`：收敛/恢复期 prediction 过滤。
 - `AppendRecoveryModeledPoints(ActiveStroke&, span<Result>, rawEndpoint, inputSpeed)`：固定 `EndpointAdmissionState::recoveryOrigin`，安全模型后缀解除恢复。
 - `ResolvePenModelInputTime(ActiveStroke&, realTime, lastModelTime, frameIntervalSeconds) -> double`；`ActiveStroke::{logicalInputTime,lastMovementInputTime}` 使用真实显示时间，`modelTimeOffset/modelClockStopped` 仅服务模型时间压缩，`useDisplayTime` 仅对普通笔开启。
 - `UpdateIdleFreezeState(ActiveStroke&, rawMoved, modelSettled, liveTipDurationSeconds)`。
@@ -416,12 +418,34 @@ Correct：`mouseUsesSystemCursor -> WindowController 原子单一真值 -> 同�
 
 - `StrokeModeler::Predict` 不改变模型内部状态，不能单独证明 modeled tip 已追到 raw endpoint。活动普通笔在本帧没有 model input、未结束、未 reconnect、未 frozen 且尚未收敛时，必须以最近接受进入模型路径的 `lastModelSnapshot` 位置和最后有效 stylus 状态补送一次同点 `kMove`。
 - 合成输入时间由本帧 QPC 扣除已收敛静止偏移映射到模型时间，并且至少为 `lastModelInputTime + 1us`；转换 modeled point 时传 `inputSpeed=-1`。不得写入 `lastSpeedSnapshot`、滤波速度、真实 snapshot QPC 或压力/角度采样基线。宽度估算器内部时间仍使用模型轴，不能被显示时间覆盖。
-- 单个空帧的 sample age 不超过一个目标帧间隔时仍是 Tracking，保留 Kalman prediction；超过该门槛才进入 settling。stationary/terminal `Update` 复用有界 scratch，并只保留最新内部 `Result` 作为收敛证据，不得累计进正常 `modeledResults`。
+- 空帧的 sample age 不超过 `max(目标帧, 保持门槛)` 时仍是 Tracking：不补同点、不进门禁、Kalman prediction 照常；超过才进入 settling。保持门槛 = `clamp(2.5 × 近期真实移动间隔中位数, 目标帧, 40ms)`，样本不足 4 个时取 `min(2.5 × 目标帧, 40ms)`；只有真实位置变化（非终态）记录间隔，≥50ms 的停顿/冻结/断档不入样本。2026-11-30 C2.3：120Hz 触摸配 120Hz 帧时报点间隔一半以上超过一帧，原一帧门槛会在正常移动中频繁误判停笔（关预测回缩、钉点直线与恢复丢点造成向心 V）。
+- settling 期间普通笔继续显示 prediction（同点推进让 Kalman 自然收短），但 prediction 必须经终点门禁同一判据的只读副本截断：距离单调接近停点、不越过停止平面 `0.05px`；visual-pinned 且未恢复时不显示 prediction。恢复期只显示沿“旧停点→新原始点”方向逐点前进的 prediction。真停笔时 prediction 超前段在一帧内收回（Kalman 自然行为，不做显示层平滑）。
+- `BeginEndpointAdmission` 开始新片段时，在清空 Tracking prediction 前锁存 `settlingTaperReferenceTime = max(lastMovementInputTime, 最后 Tracking prediction 末点时间)`；同一片段内重建门禁不前移它。停住阶段（门禁开启且尚未恢复）的 prediction 点时间夹到该值，`ApplyLiveTipTaper` 在停住阶段固定以它作为笔锋参考时间，并且即使显示年龄仍为 0（参考时间在未来）也按上一帧有效长度封顶，收敛期预测长度变化不得让笔锋变长；恢复期已有真实移动，按正常 Tracking 时间规则。
+- 每个停笔片段在 InputTrace 通道结束时输出一行 `[StopSettle] tcid cid reason=<resumed|terminal> age_ms hold_ms samples settled pinned pin_jump_px recovery_dropped frames`；被取消、手掌中断等其他结束方式不输出。stationary/terminal `Update` 复用有界 scratch，并只保留最新内部 `Result` 作为收敛证据，不得累计进正常 `modeledResults`。
 - settling 与 physical Up 对 scratch 使用停止边界：可见中心线到 raw endpoint 的距离单调接近，不越过 endpoint plane `0.05px`。首次触边、越界或不再接近时至多钉住一个精确 raw endpoint；其后的内部回摆继续用于收敛，但不得增长 `realPoints`、L0/L1、shader 输入或 Stored 候选。physical Up 的整批输出也不得只检查最后一点。
 - visual-pinned 后恢复 Move/reconnect 必须固定旧停点作为衔接起点，按新的真实方向过滤残余回摆前缀，再接纳安全模型后缀并解除恢复。不得对每份新 raw 重新钉住 endpoint，不能要求原始整批全通过才恢复 prediction/L1；空帧沿用相同恢复状态，真正反向运动不沿用旧方向。
 - 模拟笔锋只改变显示半径，基础 `realPoints.r` 与压感/真实速度独立。显示时间持续推进，不依赖最后一个几何点的时间；同点模型推进与 kUp 的未来样本不得重置笔锋年龄。停笔恢复基础半径不追加重复点；活动、完成和 Stored 使用相同规则，同位 Up 不重新收尖。
 - 上述持续老化仅适用于仍按住的笔。物理 Up 首次锁定真实事件 QPC 对应显示时间；Mouse/Touch/Pen 完成、候选等待和 Stored 均使用此时间，不用帧/超时/模型时间继续养粗。成功续接解除，重新进入实时显示；prediction 仍不持久化，硬件压感不叠加模拟笔锋。
-- 高速大曲率转弯时运动阶段的建模轨迹可能偏向物理轨迹外侧，Up连接真实终点仍会产生拐动；此问题尚待研究。不得将局部终态cubic重建或“末点到位”的测试视为已解决运动阶段偏差；未经验证不要重新引入尾段曲率/半径补偿。
+- 抬笔折线的成因已确认（2026-12-01，C2.4）：书写中模型笔尖落后于输入并走弯道内侧；`kUp` 让带着速度的笔尖去追静止的抬笔点，笔尖甩到弯道外侧并停在离抬笔点最近处，再硬接真实抬笔点形成折线。它不是运动阶段的外偏。
+
+#### 普通笔抬笔收尾合同（C2.4，覆盖本节及断触修正一节中关于普通笔/硬笔 `kUp` 的旧表述）
+
+- 范围：`DrawingTool::Pen`、`HardPen` 的非图形书写。荧光笔、橡皮、激光笔、图形仍发 `kUp`，行为不变。
+- 普通笔抬笔（含 Cancel、切工具与页边界的合成终态、断触等待到期）一律只向 modeler 发抬笔点的 `kMove`，不发 `kUp`。
+- 收尾由 `AppendPenTerminalMovePoints` 判定，结果记在 `ActiveStroke::terminalDecision`：
+  - `Settled`：停笔判定已激活且抬笔点与停点相距不超过 0.5px。用同点 `kMove` 原地继续收敛（最多 12 帧，经终点门禁过滤，`Save/Restore` 还原 modeler），再钉一个精确的真实抬笔点。
+  - 停笔判定已激活但抬笔点在别处：先清门禁，按运动中抬笔处理。报点间隙也会触发停笔判定，不能据此从落后的笔尖钉长直线。
+  - `Continued`（运动中抬笔）：抬笔点 `kMove` 的输出按普通移动并入，不过门禁、不钉点；再补“模型笔尖到抬笔点”的追赶段。预测模式为 Kalman 且 `Predict` 有结果时直接采用预测结果，在“过抬笔点、垂直于运动方向”的终点线处截断；否则（关闭预测、StrokeEnd 模式、预测为空、估计方向不可靠）用三次追赶曲线：起点为模型笔尖并沿用其速度方向，终点为真实抬笔点并对齐抬笔运动方向，两端切向量长度取弦长。
+- StrokeEnd 模式不得采用其预测结果收尾：它就是 `ModelEndOfStroke` 的模拟，会重现外甩。
+- 追赶段先放 `ActiveStroke::terminalContinuation`，不进 `realPoints`。断触等待期只作为临时尾段显示；确认不会被接续时由 `CommitPenTerminalContinuation` 并入一次；接续成功由 `ClearPenTerminalState` 丢弃。任何时刻 modeler 都不带虚拟输入。
+- 笔迹末点不要求等于真实抬笔点：追赶曲线精确到达，预测追赶段允许差一两像素。`terminalRawUp` 仍记录真实抬笔点，但不代表笔迹最后一点。不得新增“末点等于真实 Up”的断言。
+- 运动估计取尾段原始输入缓存：同一位置的连续报点取最早时间；速度与方向至少回看 12ms（抬笔包与前一包可能只差不到 1ms，最后一段常是一两像素的抖动）。
+- 抬笔回跳：需要掉头（笔尖速度方向与指向抬笔点方向夹角余弦小于 -0.5）且距离不超过基础笔宽时不追，否则末端多出小回钩。
+- 收尾没有用户开关（2026-12-01）：原“抬笔笔锋修正”设置项、`Drawing.PenTailCorrectionEnabled` 配置条目、`ActiveStroke::penTailCorrectionEnabled` 与“关闭时停在落后笔尖”的分支均已删除，不得恢复。旧配置文件里残留的该键按未知键处理，不读不写。
+- 追赶段各点的显示时间夹到最后一次真实移动时间，笔宽沿用最后真实点，不更新速度估计；笔锋长度不因追赶段变化。
+- 完成态 `FinalizeStoredStroke` 不再重算尾段。旧的 `FitCompletedPenGeometry` 与 `terminal_tail_reconstructor` 以“接回真实抬笔点”为目标，与本合同冲突，产品不得调用；源码暂留待清理。
+- 调试：`kDebugCompletedTailVisibility` 打开时反色标出追赶段，带标记的笔走整笔重画路径；提交时必须为 `false`。`INKEYS_DRAW3_TAIL_TRACE=1` 的记录含 `decision` 与 `continuation` 行。
+- 验证入口：`Inkeys.exe --draw3-pen-taper-test` 含两种预测模式的圆弧抬笔、直线、慢速、停住、停笔判定后远处抬笔、末段抖动、抬笔回跳、接续丢弃、modeler 状态还原用例。控制器接线（延迟抬笔并入、等待期显示、直接收尾）没有自动用例，改动后须实机确认断触接续。
 - 已完全收敛的长静止区间不进入后续模型积分时间差；真实 QPC 和显示时间不压缩。恢复输入必须有界、单调且遵守 `max_outputs_per_call`，不能靠 Reset、巨量重复样本或改库预算掩盖。
 - modeled tip 只有在末端位置误差不超过 `0.05px`，并且 `|velocity| * targetFrameInterval` 不超过 `0.05px` 时才算收敛；endpoint、frame interval、position、velocity 任一缺失、非有限或非正时间均不得报告收敛。
 - 一旦模型收敛，立即停止 stationary `Update`，但继续重算尚未消退的模拟笔锋。只有可见端点到位、笔锋老化完成，且 L0 position/radius 连续三帧稳定后才冻结。L1 保护可变尾部，不能提前提交仍会改变半径的点。禁止用固定额外延迟代替位置/速度证据。
@@ -445,7 +469,7 @@ Correct：`mouseUsesSystemCursor -> WindowController 原子单一真值 -> 同�
 | 长停后同位 Up | 形状/半径与停稳时一致，不重新强制收尖 |
 | 长停后 Move / Up | 压缩已收敛的模型时间，保留真实显示/速度时间，输出仍有界 |
 | 快速 Up 后断触等待/延迟完成 | 锁定同一物理 Up 显示时间，不能继续消锋变粗 |
-| 高速大曲率末端拐动 | 保留有界观测与已有端点安全，当前暂缓修复，不套用局部曲线补偿 |
+| 高速大曲率末端拐动 | 已由普通笔抬笔收尾合同（C2.4）在源头消除：不发 `kUp`，补追赶段；不在完成态做局部曲线补偿 |
 
 ### 5. Good / Base / Bad Cases
 
@@ -706,6 +730,8 @@ Correct：`runtime.selectedTool` 保留批次选择，`runtime.tool` 只保存�
 - `L1`：共享临时操作层，合并全部活动 contact 已稳定的前缀操作。
 - `L0`：共享临时操作层，合并全部活动 contact 当前帧仍会变化的真实尾部、预测与笔锋；每帧只恢复一次单位操作再重画。
 
+白板底色与点阵/网格不属于上述画布层：2026-12-03 起它们作为页的背景栈由 Draw3 绘制线程在 backbuffer 做 under pass（原 Freeze 窗口用 D2D 重画背景的路径与 `kWhiteboardPatternOwner` 归属开关已删除），仍不进入 L2/L1/L0、历史或快照。归属与合成顺序见 [whiteboard.md](../native-desktop/whiteboard.md) 的“白板背景栈与同帧合成”，着色器合成/裁剪见 [cpu-gpu-contracts.md](../shaders/cpu-gpu-contracts.md#scenario-whiteboard-background-under-pass)。
+
 应用绘制 cursor 虽属于 L0 帧的瞬态视觉层级，但只在 backbuffer 最终合成阶段绘制；它不是 `layerL0` operator 的内容，也不得参与任何 L0→L2 resolve。
 
 临时操作层表示：
@@ -849,42 +875,70 @@ Correct：`Error 只清 active contact state；decoder/binding 通过 rare-write
 
 ### 1. Scope / Trigger
 
-修改 Canvas 坐标变换、`CanvasCommand::TranslateViewport`、Touch 批次归属、平移/惯性、Pen 接管、分页视口、composition tile 恢复或可信 L2 快照时，必须同步应用本节与 [CPU/GPU Contracts](../shaders/cpu-gpu-contracts.md)。当前 `scale` 固定为 `1`；本契约不包含缩放、旋转、EDID 物理距离、边缘拉伸或回弹。
+修改 Canvas 坐标变换、白板移动模式的 Selection Down 分流、平移触点与设备互斥、`CanvasPanDynamics` 产品手势/fling 与速度估计、Win32 鼠标兜底的移动模式隔离、Pen 接管、每页视角、composition tile 恢复或可信 L2 快照时，必须同步应用本节与 [CPU/GPU Contracts](../shaders/cpu-gpu-contracts.md)。当前 `scale` 固定为 `1`；本契约接入可信EDID物理距离及设备profile；不包含缩放、旋转、边界阻力/拉伸/回弹、桌面/PPT 平移，以及绘制模式下的任何手势。2026-11-06 起平移只属于"白板工作区 + 移动（Selection）模式"，整体替代此前"普通 Touch 双指 180 ms 窗口 + 不叠加惯性"的契约；任务依据见 `.trellis/tasks/archive/2026-11/11-06-whiteboard-canvas-pan-inertia/`。
 
 ### 2. Signatures
 
 - `InkViewport { float x, y, scale }`，`InkCanvas::SetViewport(InkViewport) -> bool`
-- `CanvasCommand { CanvasCommandType type; float deltaX; float deltaY; }`，其中 `TranslateViewport` 的 delta 是可见内容屏幕位移 DIP
-- `ScreenToCanvas(screen, viewport)` / `CanvasToScreen(canvas, viewport)` / `ApplyCanvasContentTranslation(viewport, contentDelta)`
-- `CanvasTouchGestureState::OnTouchDown/OnTouchUp/Update/InterruptForPenOrMouse`
-- `BeginCanvasPan/UpdateCanvasPan/CanvasPanReleaseAgeSeconds(releaseQpc, lastInputQpc, qpcFrequency, cancelled)/EndCanvasPan(motion, secondsSinceLastInput)/StepCanvasPanInertia/StopCanvasPan/ShouldPrioritizeDrawingContact`
-- `PlanCanvasRenderTiles` / `ComputeCanvasRenderBudget` / `ComputeCanvasSnapshotScreenIntersection`
+- `CanvasCommand` 不再携带平移位移：原 `TranslateViewport` 及 `deltaX/deltaY` 已删除（2026-11-29 删除：该命令在产品中无发送方，用户决定画布与白板不接受原有快捷键以外的任何键盘操作，命令与其处理分支、测试一并移除。）
+- `ScreenToCanvas(screen, viewport)` / `CanvasToScreen(canvas, viewport)` / `ApplyCanvasContentTranslation(viewport, contentDelta)` / `ApplyCanvasContentTranslationChecked`
+- 门禁与路由：`Bridge::MoveModePansCanvas(selectionMode, workspace)`；`RouteSelectionDown(selectionMode, workspace, device, latchedClass) -> SelectionDownRoute{Stroke, Pan, Discard}` 与 `HandleSelectionDown`；`CanvasPanDeviceClass{None, Touch, Mouse, Pen, PenTail}` / `CanvasPanClassOf`；`WindowController::{CanvasPanMode, SetCanvasPanWorkspace}`、`Detail::MouseSelectionIsolates(selectionMode, canvasPanMode)`、`PublishCanvasPanMode`
+- 输入侧：`CanvasPanInput::{Register, Step, Stop, Reset, ObserveMoveMode, ApplyToCanvas, OwnerClass, HasContacts, Active, TouchPanHeld, VelocityDip, VelocityPixels}`；`Run()` 内统一终止入口 `stopCanvasNavigation(reason)`；`SelectionReleasesTimerPeriod(selectionMode, canvasPanActive)`；`CanvasPanScaleFromSnapshot`/`ObserveDisplay`
+- 动力学（模块 `Inkeys.Drawing.Draw3.canvas_navigation`，纯 CPU，无窗口/D3D 依赖）：`CanvasPanDynamics::{Step, Stop, StopFling, ClearAxis, Phase, Active, ContentVelocity, HeldContactCount}`、`CanvasPanPhase{Idle, Coasting, Locked}`；`CanvasPanFrameInput` 保留 QPC/contacts/penHover/penContact 并增加 `viewportSizeDip`；`CanvasPanFrameOutput` 保留位移/速度/释放诊断，增加 `focus/span/pointerCount/scaleDelta=1`、各指样本数/估速、booster 起滑/当前速度与cutoff、fling累计offset。
+- 产品组件：`CanvasPanReleaseVelocityTracker`逐指维护可靠尾段；`CanvasPanGestureDetector::{Down, Move, Up}`仅负责几何/门限/拓扑，Up显式接受可靠释放估计；`CanvasPanFlingBooster`只续接当前残余正投影；`CanvasPanFlingCurve::{Start, Advance, Duration, Distance}`只保留向量摩擦闭式；`CanvasPanFlingController::{Start, Progress, Cancel, StopFling}`负责动画生命周期。2026-11-13收尾移除旧LSQ2、PhysicsBased/Legacy、贝塞尔、未接产品的history seed与曲线选择开关；该次清理参数未变；随后11-13尺度任务改为MotionContext参数化，当前合同见native-desktop/canvas-pan.md。
+- 每页视角：`WhiteboardViewportMemory::{Remember, Recall, Restore}`（`Run()` 内与 `whiteboardPages` 并列）
+- `PlanCanvasRenderTiles` / `ComputeCanvasRenderBudget` / `ComputeCanvasSnapshotScreenIntersection` / `ComputeCanvasPredictionOffset` / `CanvasPanFallbackBlurDip`
 - `CompositionRestoreRequest::{tiles, viewportX, viewportY, canvasWidth, canvasHeight}`
 - `ContactInputCoordinator::HasPendingWork()` 与窗口线程 Pen cursor mailbox
 
 ### 3. Contracts
 
-- `InkViewport.x/y` 是屏幕左上角对应的 Canvas 世界坐标，固定映射为 `screen = canvas - viewportOrigin`。Pen、Highlighter、Eraser、Shape 和 Laser 在进入模型/文档前都反变换为 Canvas-local；瞬态 L0/L1/Laser/粒子/cursor 在当前视口下重建。Viewport 必须 finite、`scale == 1` 且 `x/y` 在 `[-1048576, 1048576] DIP`；触限轴速度立即归零。
-- 方向键只在非自动重复 Down 时发布一次 `TranslateViewport`，内容移动 `64 DIP`，不启动惯性。Viewport 不进入 Undo，也不进入 `InkHistoryRasterKey`；视口变化丢弃依赖屏幕坐标的热前像，但保留 Canvas-local composition cache。
-- `kCanvasNavigationProductIntegrationEnabled` 是临时产品接入门禁，当前固定为 `false`：普通 Touch 继续绘制，但双指 Pan 与方向键 `TranslateViewport` 不进入运行时；接入 Inkeys 白板后只改该常量即可恢复。`LogCanvasPan` 仅随显式 RTS diagnostics 开启，正常模式不得输出滑动日志。
-- 只有零 Touch 开始的批次可识别平移。首指静止时立即按工具绘制；第二指的输入时间戳与首指相差 `<= 180ms` 时，即使绘制线程稍晚执行 `Update`，仍取消该批全部 Touch 临时内容、清 Laser/笔尖/粒子并从剩余 Pen/Mouse contact 重建 L1/L0 后进入平移。新加入 Pan 的第二/后续 Touch 必须以自身 `DownSnapshot` 为 anchor，使排队期间的 Move 在首帧补齐；原 drawing 首指以 handoff 当前 snapshot 为 anchor，不能把第二指出现前的单指位移算入 Pan。超时后该批直到全部 Up 都不可再识别平移。
-- 平移中新增 Touch 只加入手势、不绘制；拓扑变化重设中心，剩一指仍可拖动。QPC 是唯一时间源；固定容量 `24` 的 Move 样本在约 `100ms` 窗口内对累计中心位移做线性拟合。零位移包、Up 终态和渲染空帧不得进入估速；最后 Up 只补齐最终中心位移，并以 `releaseQpc - lastVelocitySampleQpc` 判断时效。Cancelled、反向时间或无有效 Move 样本禁止惯性。
-- 惯性中首个 Touch 进入特殊 180ms 候选期：惯性继续且该指不绘制。及时第二指接续旧速度；候选超时后首指整段生命周期都不补画，并请求加速制动，迟到 Touch 可绘制但不能与首指组成平移。
-- 接续惯性时应用层旧速度只保存为独立 `releaseVelocityCandidate`，并立即停止旧惯性积分。位置输出严格等于当前 centroid delta；active `velocity` 只等于统一 `24000 DIP/s` 上限裁剪后的 `directVelocity`。新手势尚无有效 Move 就释放时可一次性选用 residual candidate；首条有效 Move 立即清空 candidate，之后必须满足 `selectedReleaseVelocity == directVelocity`。`EndCanvasPan` 先固化该选择结果，再以 `100ms` 输入时效决定实际惯性 `velocity` 是否清零，诊断不能把 stale gate 误报成 inherited mismatch。触点拓扑 reset 同理：reset 前 direct velocity 只作为无后续 Move 的 topology candidate，不能与新拓扑速度叠加。
-- Windows Tablet/RTS 在活动多 Touch 批次中不保证交付后来加入的 Pen contact；本机 Windows 11 ARM64 实测双 Touch 均持续收到 RTS Packets，但随后 Pen 没有任何 RTS `StylusDown/Packets/StylusUp`，只有独立 `WM_POINTER` 触觉/光标事件。活动 Touch 跟手平移期间的 Pen contact 因此锁存为 suppressed-until-up：不刹停、不绘制、不发布接触光标、不预启动触觉，也不能在 Touch 抬起后的惯性阶段补画。Pen 抬起后，惯性阶段重新产生的新 Pen Down 才可抢占；Pen hover 仍只在惯性中提高减速度。Mouse contact 仍可立即抢占。
+#### 3.1 坐标、视口与门禁
+
+- `InkViewport.x/y` 是屏幕左上角对应的 Canvas 世界坐标，固定映射为 `screen = canvas - viewportOrigin`。Pen、Highlighter、Eraser、Shape 和 Laser 在进入模型/文档前都反变换为 Canvas-local；瞬态 L0/L1/Laser/粒子/cursor 在当前视口下重建。Viewport 必须 finite、`scale == 1` 且 `x/y` 在既有画布世界坐标的 `[-1048576, 1048576]` 保护范围；不随物理标尺缩放，触限轴速度立即归零。
+- 画布与白板不接受原有快捷键体系（`Ctrl+Z`、`Ctrl+Y`、`Ctrl+Shift+Z`、`Ctrl+Delete`、`Ctrl+Q`、`Ctrl+Alt+X`）以外的任何键盘操作；视口只由白板移动模式的手势改变（2026-11-29 删除无发送方的 `TranslateViewport`）。Viewport 不进入 Undo，也不进入 `InkHistoryRasterKey`；视口变化丢弃依赖屏幕坐标的热前像，但保留 Canvas-local composition cache。
+- **门禁**：平移只在 `Bridge::MoveModePansCanvas(selectionMode, workspace)`（`selectionMode && workspace == Whiteboard`）为真时存在。桌面/PPT 的 Selection 仍是穿透的电脑操作，所有 Down 丢弃到终态；任何绘制工具（含白板内的 Pen/Highlighter/Eraser/Laser/Shape）都不识别平移，也没有绘制模式下的双指/长按/手势触发——绘制模式的 Touch 只按工具绘制，或被多指书写开关拒绝。白板"选择"按钮已显示为"移动"，不新增 UI；白板 Selection 的输出仍是 `PrimaryDrawpad`（`SelectionUsesAuxiliaryOutput` 对白板恒为 false），所以 RTS 的触摸/鼠标 Down 照常到达绘制线程。
+- **已移除机制（不得恢复）**：临时门禁 `kCanvasNavigationProductIntegrationEnabled`；180 ms 双指窗口及"只有零 Touch 批次可识别平移、超时后整批不可再平移"的批次资格；`CanvasTouchGestureState` 双指 FSM、惯性中的首指候选期（`PanCandidate`）与候选超时加速制动（`InertiaBrakeRequested`）；"绝不叠加旧速度"以及 `releaseVelocityCandidate`/`selectedReleaseVelocity`/拓扑候选等一次性残余速度机制；绘制中 Touch 因第二指到达被取消并转为平移的 handoff（`cancelTouchDrawingForPan`）与旧单指批次退休（`retireEndedTouchBeforeDown`）；`CanvasPanMotionState` 的 24 样本/100 ms 线性拟合、梯形积分、`6000/12000 DIP/s²` 常减速与 `24000 DIP/s` 上限。
+- **Selection Down分流**：非Selection继续建笔，非白板/非法设备仍按静态RouteSelectionDown丢弃，白板移动的Touch/MouseLeft/Pen/PenTail登记Pending。native Running历史门禁保留，动态类别/metric只在Dynamics已有有序Down裁决，不能按publication或Pending退休其它候选。Pan不受多指书写/Laser限制。
+- **设备互斥**：owner/held/Active只认有序内核已接纳的同类别兼容metric触点，Pending/Suppressed只记物理生命周期，不混focus或提前挡笔。同QPC Down先于Up仍重叠；实际Touch期间拒收Pen直到真实终态，不可凭Move复活。HasContacts包括待终态者以保证Stop/失效回收；它不等于导航owner。
+- **Win32 鼠标兜底**：`WindowController::SetCanvasPanWorkspace` 发布已确认工作区，`Detail::MouseSelectionModeState` 由 Selection 与白板位直接派生 `CanvasPan()`/`Isolates()`；白板已确认时切入移动模式的首个 Down 即可接受，不等待下一帧发布。`WindowController::AttachExternal` / `DetachExternal` 都必须调用 `ResetWorkspace()`，新窗口/Host 代次重新确认工作区，防止旧白板门禁泄漏到桌面/PPT。`Detail::MouseSelectionIsolates(selectionMode, canvasPanMode)` 的隔离规则仍为 `selectionMode && !canvasPanMode`。该路径把触摸及笔提升的兼容鼠标消息当单点 `MouseLeft`（该分支既有降级，真实笔设备未验证）；右键保持 `MouseRight`，由控制器丢弃。RTS 的 Pen 隔离不能当作此路径的保证。
+
+#### 3.2 白板产品手势与惯性（2026-11-08 手感修复）
+
+当前产品合同见 [白板可靠输入、释放与诊断](../native-desktop/canvas-pan.md)。统一导航事件历史、逐指真实尾段线性估速、反向失效、30–70ms年龄衰减、向量摩擦与当前残余投影替代阶段1的快照/共享LSQ2/逐轴Physics曲线/历史初速boost。2026-11-13收尾已移除这些旧参考实现与专属黄金值测试；当前只保留产品算法及几何/多指/释放/摩擦/boost回归。允许的真实Down立即停旧动画、首次径向扣本profile slop及多指几何基线保持；本阶段新增笔/笔尾导航，移动模式取消hover急停，五类惯性开关以该规范为准。2026-11-12起PTP双指因DM/RTS同HWND输入委托冲突暂时停用，保留的DM/Bridge实现不代表当前能力。
+
+#### 3.3 终止、计时器与预测
+
+- **终止原因**：`stopCanvasNavigation(reason)`（`CanvasPanInput::Stop` → `CanvasPanDynamics::Stop` + 既有笔/鼠标中断清理）在这些时刻立即清零手势与惯性，翻页/切换后不遗留速度或残余位移：离开移动模式（`ObserveMoveMode` 每帧观察 `SetSelectionMode` 真→假或工作区变化，`leave-move-mode`）、工作区切换（`workspace`）、PPT 目标切换（`presentation-target`）、任一画布命令（`canvas-command`：翻页/`SetPage`/Undo/Redo/Clear 等，命令以固定视口为起点）、窗口 Resize（`resize`）。移动模式允许接管的笔尖/笔尾真实Down取消旧coast并开始新导航，持续inContact不每帧Stop；绘制路径的`drawing-contact`停止仍保持。准入封口（`AdmissionRevision` 变化：页边界、白板冷页加载、最小化与工作区转换挂起等）在 `sealPresentationContacts` 中先 `Stop()` 再 `Reset()`，所以白板加载和最小化走准入路径终止。`Stop` 之后，已登记触点只被跟踪到终态（`Suppressed`），"作废批次"一直保持到所有平移触点终态，期间新 Down 同样只跟踪不平移——离开移动模式后仍按着的手指既不会画线，也不会重新进入平移。
+- **计时器与活动帧**：`SelectionReleasesTimerPeriod(selectionMode, canvasPanActive) = selectionMode && !canvasPanActive`；`CanvasPanInput::Active()`包括动力学非`Idle`、原生触控板Running/Inertia或仍有`panManaged && disposition == CanvasTouchDisposition::Pan`触点；`Suppressed` 与只忽略到终态的触点仍须记账回收，但不算导航活动，不得单独维持活动帧或 1 ms 计时器。平移/惯性活动期间必须保持 `timeBeginPeriod(1)` 与活动帧节拍（不得进入阻塞 idle），空闲的 Selection 仍整段释放 1 ms 计时器；否则逐帧平移会在默认计时器分辨率下抖动。
+- **tile 预测与快照方向**：`ComputeCanvasPredictionOffset`、覆盖范围与 `PlanCanvasRenderTiles` 读取 `contentVelocity`（换算为像素/秒），预测 `150 ms`、距离不超过 `1.5` 个视口对角线；速度来源为产品逐指尾段/向量摩擦曲线，内部按profile的mm/DIP模长cap，出口恢复为系统DIP/s再换像素；`ComputeCanvasPredictionOffset` 与tile规划公式不变。可信快照的模糊方向与强度读取 `CanvasPanInput::VelocityDip()`（DIP/s）。
+
+#### 3.4 窗口层、光标与 Pen
+
+- Windows Tablet/RTS 在活动多 Touch 批次中不保证交付后来加入的 Pen contact；本机 Windows 11 ARM64 实测双 Touch 均持续收到 RTS Packets，但随后 Pen 没有任何 RTS `StylusDown/Packets/StylusUp`，只有独立 `WM_POINTER` 触觉/光标事件。活动 Touch 跟手平移（`CanvasPanInput::TouchPanHeld()`：持有者为 Touch 且仍有手按住）期间的 Pen contact 因此锁存为 suppressed-until-up：不刹停、不绘制、不发布接触光标、不预启动触觉。白板移动模式的Pen/PenTail Down可导航，合法panManaged Pen不算suppressed，持续mailbox contact不自我Stop；所有来源的运动均不因Pen hover急停，真实允许接管的Down取消旧coast。有手按住时保留来源互斥及吞到真实终态规则。鼠标左键不再是"抢占者"：在移动模式它是平移触点，可以抓住惯性中的画布。
+- **Pen仲裁必须按事件时间**：动态权限由唯一有序Down决定，辅助TouchPanHeld只认已接纳事实；Pending或被metric拒收的Touch不能先永久抑制后来合法Pen。真实Touch持有期间拒收的Pen仍锁到终态；后来Touch不追溯抑制，严格晚于Touch Up的新Pen可接手，同QPC仍算重叠。RTS每Down稳定token及窗口配对反馈合同见[平移规范](../native-desktop/canvas-pan.md)。
 - Pointer event 类型、持久 cursor owner 与 Touch Pan 状态必须分离：Touch `ENTER/UPDATE/DOWN/UP/LEAVE` 只更新诊断，不得把 owner 固定为 Touch。Touch Pan 开始后、确认真实 Mouse 接管前，系统 cursor 必须始终隐藏；开始时隐藏应用 Pen cursor 并保留 Pen presence，结束时从有效 Pen/Mouse sample 解析 owner、请求应用 cursor 重画并刷新系统 cursor。部分 Pen/Windows 输入栈在活动 Touch Pan 中既不交付 Pen `WM_POINTERDOWN`，又产生缺少 promoted signature 的兼容 `WM_MOUSE*`；窗口层依据不超过 `100ms` 的有效 Pen presence、Mouse contact 和不超过 `8 DIP` 的位置差锁存兼容消息，不依赖当前 owner，并吞到 terminal。普通非 promoted 真实鼠标显式设置本轮 takeover 后恢复正常系统 cursor 策略；该 takeover 在 Pan stop 后仍用于恢复 Mouse owner，只由下一轮 `SetTouchPanActive(true)` 清零，期间的 Touch/Pen 反馈不得反向夺回 owner。
-- 窗口 Pen/Mouse mailbox 必须在导航推进和 viewport tile 恢复前读取。活动 Touch 跟手时 Pen mailbox 只开始/维持 suppression；惯性阶段确认可抢占 contact 后，先排空已发布 Down、创建 runtime 并固定 viewport，再执行本帧导航/恢复。若 RTS Pen Down 曾到达，轻量 contact 消费 Up/Cancelled 后记录终态 QPC，并忽略 `sample.qpc <= terminal.qpc` 的陈旧 Pointer contact；更晚的新 Down 可正常抢占。完全没有 RTS Pen contact 的 Pointer-only 情况只能等待 mailbox 变为非 contact 或离屏后解除，防止旧样本在惯性中误刹停。
-- `CanvasPanMotionState` 是手势、估速和惯性的唯一权威；生产路径不得再引入 `IManipulationProcessor`、`IInertiaProcessor` 或与应用状态机并行的系统速度真值。惯性按真实绘制帧 QPC 间隔、`DIP/s^2` 线性减速度和梯形积分推进：普通滑行为 `6000`，Pen hover 或惯性候选超时为 `12000`；单步时间限制为 `50ms`，避免调度长停顿产生位移尖峰。
-- 新 Touch Down 出队时，旧首指可能已在合并 mailbox 中发布 `Up/Cancelled`，但导航循环尚未消费。若当前不是活动 Pan，且旧终态 QPC 不晚于新 Down，必须先只调用 `CanvasTouchGestureState::OnTouchUp` 退休旧批次资格；不得提前回收 contact、跳过 Stored 收尾或让新批次取消旧笔画。若第二指 Down 已经触发 Pan 后，原 drawing 首指才在 promotion 前终止，则 handoff 必须同步消费/退休终态并禁止该 Touch drawing 提交；不能因“物理已结束”跳过 ownership transfer。
-- Pan 开始、额外触点加入以及触点移除后，都必须从同一组 snapshot 重建 `previousPanCentroid` 与每个剩余触点的 `velocityPosition`；anchor snapshot 与 `lastConsumedSequence` 必须一致，handoff 时已观察到的终态需以显式 pending 或同步 retirement 保证消费。`ResetCanvasPanVelocitySamples` 的 QPC 不得早于 `CanvasPanMotionState::lastUpdateQpc`。只重建几何中心会把拓扑跳变误算成速度尖峰。首指 Down 开始的新零 Touch 批次必须显式重置旧批次的中断和超时资格。`PanActive` 时至少一个实际 navigation runtime 必须持有 Pan contact，FSM/runtime/terminal-pending 数量由 lifecycle diagnostic 核对；最后一个真实 contact Up 后只调用一次 `EndCanvasPan`，并同时清除 centroid 与窗口 Touch Pan 状态。
-- 视口硬限位以 `double` 候选原点直接比较 `+/-1048576 DIP`；只有候选真实越界才报告 clamp 并清零该轴速度。禁止通过 float 应用前后差值反推 clamp，远端 viewport 的量化误差不是撞边。
-- Pen mailbox 仍用于活动 Touch 平移中的 suppression 和惯性 hover 制动。Mouse mailbox 不得作为导航抢占真值，因为系统可能把 Touch 提升为 Mouse；只有从 contact coordinator 出队的真实 Mouse Down 才可抢占。
-- 页面切换、Undo、Resize 和键盘平移先终止手势/惯性。每个 Page/Device Canvas 保存自己的 viewport；切页恢复目标 viewport，只保存位置不保存速度。Undo 只改变当前页 RenderItem visibility，不能移动当前 viewport，离屏内容仍按 Canvas-local tile 恢复。
+- `SetTouchPanActive` 只在 Touch 持有的平移且仍有手按住时置位；鼠标拖动保持系统箭头光标，不进入 Touch Pan 状态，也不触发笔反馈抑制。移动模式沿用既有光标/触觉：不绘制应用光标，鼠标显示系统箭头，Touch/Pen 隐藏，连续触觉禁用，不新增抓手光标。
+- 窗口 Pen mailbox presence可在 `CanvasPanInput::Step` 与viewport恢复前读取，但不能把provisional反馈作为最终准入；核心决策应用后发布权威held/抑制，实际光标/橡皮用组合snapshot读取样本及对应抑制状态。原有读取顺序为（`updateCanvasNavigation` 的顺序：发布移动模式 → 读 Pen mailbox → suppression/刹停 → `Step` → 视口应用）。若 RTS Pen Down 曾到达，轻量 contact 消费 Up/Cancelled 后记录终态 QPC（`suppressedPenTerminalQpc`），并忽略 `sample.qpc <= terminal.qpc` 的陈旧 Pointer contact（`IsPenContactSampleFresh`）；更晚的新 Down 才可刹停。完全没有 RTS Pen contact 的 Pointer-only 情况只能等待 mailbox 变为非 contact 或离屏后解除 suppression，防止旧样本误刹停。
+- Mouse mailbox（`WM_MOUSE*` 光标样本）不得作为导航真值，因为系统可能把 Touch 提升为 Mouse；鼠标平移触点只来自 contact coordinator 出队的 `MouseLeft` Down（RTS）或 Win32 兜底发布的 contact。Pen mailbox保留活动Touch中的suppression与绘制路径仲裁；移动模式不作hover刹停或持续接触反复Stop。
+
+#### 3.5 每页视角
+
+- 白板每页保存自己的视角：`WhiteboardViewportMemory` 是 `Run()` 内的会话侧表（按页索引，新页默认 `(0,0)`，不继承上一页），在视口应用块、白板离页前、工作区切换与 PPT 目标切换前 `Remember`；白板冷页被 `EvictWhiteboardPage` 重建为空 `InkPage` 后，冷页加载完成并 `ReplacePage` 成功时立即 `Restore` 到新 canvas，侧表优先于文件内保存的视口，`SetViewport` 拒绝（非有限等）时回退 `(0,0)`。暖页因 canvas 常驻而自然保持。
+- 视角只在会话内有效（新进程是新白板），不写 UInk、不推进页 `revision`、不使页变脏、不触发保存，也不改变笔迹或 history；UInk 导出仍带保存时刻的视口。只保存位置，不保存速度。Undo 只改变当前页 RenderItem visibility，不能移动当前 viewport，离屏内容仍按 Canvas-local tile 恢复。
+
+#### 3.6 L2 tile 恢复与可信快照
+
 - L2 是当前 viewport 的清晰稳定层；每次 viewport 变化从 Canvas-local 有符号 `256x256` tile 恢复。规划优先级固定为可见缺失区、运动前缘、150ms 预测扫掠区、后缘维护，预测距离不超过 `1.5` 个视口对角线并带一圈 tile 余量。
 - 每帧恢复预算使用目标帧间隔、上一帧工作/Present 耗时和 tile EWMA，预留 `1ms` 且上限 `4ms`；允许预算为零。每个 tile 前检查 `HasPendingWork()` 和 wake generation，输入到达必须让出。可见 tile 失败保留当前游标并重试，不能把 L2 标记为清晰；仅全部可见 tile 清晰后刷新可信快照。
 - `CanvasRuntimeHistory` 用可见 composition tile 引用计数维护稀疏索引；Append、Undo 和可见项 geometry update 必须同步加减引用。平移规划先计算当前/预测/后缘带一圈 tile 余量的查询范围，再从索引枚举内容，禁止每帧遍历所有 RenderItem。footprint 是 Canvas-local 真值，窗口 Resize 只更新 raster generation 并恢复当前可见 tile，不重算全页 footprint。
 - Stored Pen/Highlighter/Eraser 的 tile restore 只上传与目标 Canvas 区域相交的连续点段；每段保留相邻连接点，胶囊、擦除和荧光 sweep 在 tile 边缘必须连续。Shape 继续使用解析外框筛选并只提交两个端点。
 - 可信快照只含最后一次完整清晰 L2。平移时按两个世界视口的真实交集重投影到 backbuffer；低于 `300 DIP/s` 不模糊，之后沿运动方向增加并钳制到 `12 DIP`。清晰 tile 后画并覆盖兜底；超出快照覆盖的区域保持真实透明。兜底像素不得写回 L2、文档、history、热前像或 composition cache。
+
+#### 3.7 诊断与范围外
+
+- `ConsoleOutput.CanvasPan`独立控制生产日志，无旧RTS编译宏依赖；配置与有界异步输出合同见[平移规范](../native-desktop/canvas-pan.md)。
+- 可信EDID毫米、分设备profile及无EDID模式回退已接入；重复/逆frame在Drain前no-op保留排队终态，Pending毫米候选也在物理依据变化时取消。范围外：RTS批内硬件时间、缩放旋转、普通滚轮/键盘平移、触控板按压拖动独立分类、绘制模式漫游、边界回弹与存储格式。移动模式Pen/PenTail已进入范围；PTP双指自2026-11-12起因DM/RTS同HWND冲突暂停，保留的owner/epoch/Running历史与最终停止确认只供未来替代前端参考，见[平移规范](../native-desktop/canvas-pan.md)。
 
 ### 4. Validation & Error Matrix
 
@@ -892,49 +946,81 @@ Correct：`Error 只清 active contact state；decoder/binding 通过 rare-write
 |---|---|
 | viewport 非有限、scale 不为 1 或越界 | `SetViewport` 返回 false，原 viewport 不变 |
 | 内容位移触及单轴保护值 | 应用可表示部分并把该轴速度清零，另一轴继续 |
-| 第二 Touch 时间戳恰好 180ms | 允许平移；判定不能依赖绘制线程实际处理延迟 |
-| 首 Touch 已在 L0/L1 产生内容后及时第二指 | 丢弃该批 Touch 内容并从仍有效 Pen/Mouse 重建全部瞬态层 |
-| 惯性首指超时 | 不补画该指；加强制动；迟到 Touch 不得重新组成手势 |
-| Pen/Mouse 已 contact | 阻止新双指手势；活动 Touch 跟手中的新 Pen 抑制到 Up，Mouse 仍可抢占；惯性中的新 Pen/Mouse Down 先于导航和 tile 恢复消费并立即刹停 |
-| 无新 Touch Move 的渲染帧 | 保持最后有效速度；不得用零中心位移覆盖 |
-| 最后 Touch Up | 先应用最终 centroid 位移但不把 Up 写入估速；按 `Up QPC - last Move sample QPC` 判断，最近样本不超过 `100ms` 时用拟合速度启动惯性，处理线程晚到不影响 |
-| 触点数量变化 | 重建 centroid 和 Move 样本零点；刚结束拓扑的有效直接速度只作为无新 Move 的一次性候选，首个新 Move 立即作废；首个拓扑帧不得制造速度尖峰 |
-| 惯性中双指重新抓取 | 旧惯性不再产生位置增量或混入 active velocity；输出严格等于触点 centroid delta；有新 Move 时 release 只等于 direct velocity，无 Move 时才允许 residual fallback |
+| 桌面/PPT Selection下Touch/MouseLeft/Pen/PenTail Down | 丢弃到终态（Quarantined），不平移、不建笔；绘制工具下同样不识别平移 |
+| 白板Selection下Pen/PenTail Down | 空闲/同类且准入时导航；允许接管的Down停旧coast，持续contact不自我Stop |
+| 白板Selection下MouseRight Down | 丢弃到终态，不移动画布 |
+| 白板移动模式Touch（任意指数）或MouseLeft Down | 先Pending，有序接纳时取消fling；门限内contentDelta=0，不建笔，不受多指书写/Laser限制 |
+| Touch 持有时 `MouseLeft` Down（或反之） | 另一类设备丢弃到终态，位置不混入质心；全部平移触点终态后才可换类 |
+| Win32 鼠标兜底 + 白板移动模式 | 白板工作区确认后首个左键 Down 即接受；桌面/PPT Selection 仍隔离；兼容触摸/笔均退化为单点 MouseLeft |
+| 惯性中静止按住 | Down立即取消fling、保留booster；不再进入Slipping或继续积分旧速度 |
+| 惯性中同向加速滑动 | 可靠新速度叠加当前残余正投影，boost后按本profile cap，50ms按合格滚动续期 |
+| 惯性中反向滑动 | Down先停fling；反向ScrollUpdate重置booster，之后按新手势起滑 |
+| 旧Slipping/手摩擦 | 已删除，不得按旧耦合规则恢复 |
+| 最后一指UP | 取该指可靠尾段速度，30–70ms年龄软衰减，无证据/取消不fling |
+| Cancelled / 异常终态 | 已知身份可靠取消闭合，即使坏时间/坐标或异常排序在同key Down前也不留held/拒收屏障，不造速度；不凭迟到事件复活 |
+| 触点数量变化 | 重算focus并重置位移基线，不产生拓扑位移；反向POINTER_UP清全部tracker；静止时contentDelta=0且视口不变，focus按质心重算，速度绝对容差<0.01 DIP/s |
+| 估速样本不足/非法输入 | 产品至少3点/20ms，异常Move时间/非有限坐标拒绝，坏终态仍闭合，最终模长按profile cap；没有旧LSQ2降阶回退 |
+| 无新Move的渲染帧（有手） | 内容位移为0；释放时按真实最后样本年龄衰减 |
+| 移动模式任意来源coast遇笔hover | 不急停；持续hover不吞Pen刚释放的惯性 |
+| 笔尖/笔尾真实Down | 允许接管时停旧coast并开始新导航；活动Touch/native Running中的后来笔按互斥保护跟踪到终态 |
+| 离开移动模式 / 工作区或 PPT 目标切换 / 翻页与其它画布命令 / Resize / 准入封口（加载、最小化） | 立即 `Stop`，速度与残余位移为 `0`；仍按着的手只跟踪终态，不重新平移也不建笔 |
+| 平移或惯性活动 | 保持 1 ms 计时器与活动帧；空闲 Selection 释放计时器；阻塞 idle 只在无活动后进入 |
+| 翻页再回 / 冷页被驱逐后重载 | 视角恢复；新页 `(0,0)`；不改 `revision`、dirty 与保存 |
+| 触点超过 `16` 个 | 超出部分不参与动力学，只跟踪到终态 |
+| 无Move轻点排队至稍后的消费帧 | Down取消fling，不凭接触时长恢复旧速度；没有越slop的Move就不产生新的scroll/fling |
+| 多触点终态乱序或同 QPC | 适配器稳定按 QPC 排序，同刻 Down 先于 Up；全部旧触点终态后的新按下按下一手势处理 |
+| Touch Up 与 Pen contact 同帧到达 | 按 Pen 开始时间裁决是否重叠，重叠则抑制到终态 |
+| 仅剩 Suppressed / 忽略到终态触点 | 继续跟踪回收，不单独维持导航活动帧/1 ms 计时器 |
+| HWND 控制器附着/解绑 | 重置已确认白板门禁，旧 Host 不影响新工作区 |
+| `--draw3-canvas-pan-feel-test` | 必须运行当前生产路径并记录退出码；收尾清理还需与清理前全量scenario记录对比，不能只检查历史PASS或末行计数 |
+| `--draw3-hidden-test` 的 S8 增量 | `CheckCompatibilityMouseWindow` 验证真实 WndProc；`CheckHiddenControllerMousePan` 验证隐藏控制器，保留后端/归属条件导致的 SKIP |
+| `--draw3-whiteboard-window-test`（2026-12-03 取代原 `--page-control-hidden-test` 的 S8 Freeze 跟随增量，该增量已随 Freeze 窗口删除） | 验证拖动、惯性、停稳与翻页中白板网格和墨迹同帧不相滑；检查项见 [whiteboard.md](../native-desktop/whiteboard.md) 的“白板背景栈与同帧合成” |
+| 正常模式（未开 CanvasPan diagnostics） | 不输出 `LogCanvasPan` |
 | 活动 Touch Pan + 无 promoted 标记的同位置 Pen 兼容 Mouse contact | 依据新鲜 Pen presence 锁存并抑制 Pen 光标/触觉到终态，不依赖 cursor owner；位置或时间不匹配时按真实鼠标处理并显式 takeover |
 | 远端有限 viewport 发生小位移 | 按 double 候选值判断未越界，不得因 float 量化差异报告 `viewport-clamp` |
-| Mouse mailbox 显示 contact 但没有真实 Mouse contact 出队 | 不打断平移或惯性；避免 Touch-to-Mouse 提升污染导航状态 |
+| Mouse mailbox 显示 contact 但没有真实 `MouseLeft` contact 出队 | 不打断也不驱动平移；避免 Touch-to-Mouse 提升污染导航状态 |
 | 可见 tile 恢复失败或有新输入 | 不推进失败 tile；保持恢复 pending，下一帧重试 |
 | 快照/当前视口无交集 | 不采样、不拉伸边缘，区域保持透明背景 |
 | Undo/page/Resize | 快照签名失效；Resize 不重算 Canvas-local footprint；失败的权威恢复继续排队，不能把兜底提交为文档内容 |
 
 ### 5. Good / Base / Bad Cases
 
-- Good：普通 `3200 DIP/s` 甩动按 `6000 DIP/s^2` 约滑行 `0.53s / 853 DIP`；重新抓取后无 Move 直接释放可继续 residual，但任意同向/反向新 Move 都完全改用新 direct velocity；活动跟手中的 Pen 不打断且不会留下接触起点光标，Touch 不生成系统箭头，抬笔后惯性中的新 Pen 靠近时按 `12000 DIP/s^2` 快速减弱并在落笔前固定 viewport。
-- Base：方向键一次移动内容 64 DIP；切到另一页恢复该页上次 viewport；负坐标 Stroke 由有符号 tile 正确显示和撤回。
-- Bad：用处理时刻而非 contact QPC 判定 180ms 或释放速度时效、用单个 `delta/dt` 或 Up 终态估速、跨触点拓扑拟合、每个渲染帧用零位移刷新速度、用 float 应用差值反推 clamp、只用 mailbox 刹停却把真实 Down 留到 tile 恢复之后、把 viewport 写入 raster key，或用模糊快照覆盖未知区域。
+运动/输入Good、Base、Bad用例见[平移规范](../native-desktop/canvas-pan.md)；页面与渲染仍以Canvas-local文档、会话viewport、清晰tile与backbuffer-only兜底为准。
 
 ### 6. Tests Required
 
-- 单元测试覆盖 180ms 内/等于/超时和绘制线程迟到、第二指 Down anchor 补齐排队 Move、终态首指 handoff retirement/FSM-runtime 数量、静止首指撤销、惯性首指抑制、迟到 Touch、额外 Touch、residual 无 Move fallback、同向/反向首 Move 完全切断 residual、拓扑候选/新 Move 作废且位置严格跟手、Touch 不接管 cursor owner、Touch Pan 系统 cursor 隐藏/真实 Mouse takeover、owner 非 Pen 时仍识别新鲜同位置 Pen compatibility Mouse、Pan 结束 Pen owner 恢复、活动跟手 Pen suppression、惯性 Pen hover/Down、导航 contact 优先判定、速度上限、Move-only 多样本拟合、零位移保持、Up 尖峰排除、`100ms` 旧样本淘汰、新批次资格复位、Cancelled、远端 float viewport 和真实单轴范围保护；静态检查生产源码不包含 Windows manipulation/inertia 接口。
-- 坐标/文档测试覆盖 Pen、Highlighter、Eraser、四种 Shape 的 Canvas-local 完成态，Laser 瞬态变换，负/远端坐标、有符号 tile、每页独立 viewport、离屏 Undo 和 viewport 不进入 history raster key。
-- 渲染规划测试覆盖双方向预测、`1.5` 对角线上限、优先级、0/4ms 预算、pending input 让出、失败 tile 不推进、可见完成、快照交集、300 DIP/s 清晰阈值和 12 DIP 模糊上限。
-- ARM64 Debug/Release 完整 solution 构建并运行两套测试。实体 Touch/Pen、快速反复滑动手感、视觉重投影/模糊、窗口 Resize、翻页、D3D Debug Layer 和 Windows 7 未执行时必须明确标记。
+- 当前运动/输入/诊断回归与构建命令见[平移规范](../native-desktop/canvas-pan.md)。旧阶段1 PASS/数值黄金值不能替代本轮产品路径验证。
+- 保留坐标、每页视角、tile规划、未写入dirty/history的既有测试；原 Freeze 跟随测试已随 Freeze 窗口删除，背景与墨迹的同帧对齐由 `--draw3-whiteboard-window-test` 覆盖。
+- 隐藏窗口/GUI测试按用户明确授权执行，不因本节存在历史入口就自动启动。
 
 ### 7. Wrong vs Correct
 
-Wrong：`screen point 直接写文档 -> viewport 进入 history key -> 平移时整页缓存失效 -> 模糊图写回 L2。`
+Wrong：只对照Chromium公式，仍用单槽/整帧合并向估速器交付残缺轨迹。
+Correct：真实发布/消费链保留事件，独立验证方向与释放不变量；无可靠证据时停止，程序性Stop后旧触点不得复活。
 
-Correct：`真实 Touch Move + QPC 进入固定窗口线性拟合 -> Up 只补最终位移并以 Up QPC 检查 100ms -> 应用层线性惯性；旧惯性/拓扑速度只作为无新 Move 的一次性 release candidate，首个 Move 后 active/release velocity 都只等于 direct velocity；重新抓取期间位置严格跟随 centroid。screen -> Canvas-local 文档真值；viewport 仅决定目标矩形；Canvas tile 清晰恢复写 L2，可信快照只在 backbuffer 下方作视觉兜底。`
+Wrong：把screen点直接写入文档，把viewport写入history key，或把模糊兜底写回L2。
+Correct：文档保存Canvas-local真值，viewport只影响呈现，可信快照只用于backbuffer视觉兜底。
 
-Wrong：`活动 Touch 跟手时只凭 Pointer 触觉假设 RTS Pen contact 存在并清零速度；或惯性中 Pen mailbox 清零速度 -> 本帧继续 tile 恢复 -> 帧后段才出队 Pen Down。`
+### 8. Common Mistakes
 
-Correct：`活动 Touch 跟手 + Pen mailbox -> suppression 锁存到 Up；惯性 + 新 Pen/Mouse contact -> 导航/恢复前优先出队真实 Down -> 固定 viewport -> 同帧创建绘制 runtime。`
+- 不把物理像素当DIP；不把显示器EDID当间接输入设备物理标尺。
+- 不能用Mouse光标mailbox作为导航真值，Touch可能被提升为Mouse。
+- 不以参考组件的两点估速/初速累加合同否定当前产品的尾段资格/残余投影。
+- 不在Stop/overflow后用旧Move补Down，不跨设备/导航epoch继承速度。
+- 不为白板视口变化调用markPresentationMutation或改变页revision。
+
+### 9. 已知限制与未验证项
+
+- RTS仍只解码回调批末包，时间是arrival QPC；本轮修回调间保留和消费顺序，不宣称硬件全样本保真。真实手感待用户实机验收。
+- Mouse/RTS拖出窗口、真实contactId及交换鼠标键行为需设备实测；Win32兜底Touch仍降为单点。
+- 生产CPU探针不覆盖完整Run渲染/呈现；不能证明重页面tile恢复无卡顿。历史hidden-test曾有负载敏感3s超时，不得将重跑通过掩盖该记录。
+- 本轮不自动启动GUI，窗口样式/光标/触觉/Resize与最小化的真机观感需单独授权验证。
 
 ## Scenario: Ink Document Persistence
 
 ### 1. Scope / Trigger
 
-修改完成态 Stroke、Canvas/Page/Collection、首次 L2 提交、新建页、未来保存/导出/同步/回放时，必须应用本契约。
+修改完成态 Stroke、Canvas/Page/Collection、首次 L2 提交、新建页、保存/导出/同步/回放时，必须应用本契约。运行时模型到 UInk 1.1 的映射（笔尖换算、页元数据、图形对象层）、文件布局与读取容错见 [uink-storage.md](../native-desktop/uink-storage.md)。
 
 ### 2. Signatures
 
@@ -1004,17 +1090,17 @@ Correct：`只用确认真实点生成最终 Stroke；先 Append，再从该对�
 
 - `CanvasRuntimeHistory::AppendStroke / LastVisibleItem / UndoLastVisible / LastRedoItem / RedoLastUndone / DiscardRedoBranch / RedoDepth`
 - `CanvasPageRuntimeState { history, rasterState, beforeStates, afterStates, undoFloor, intervalOrdinal, intervalLoadPending, previousClearUndoAvailable, clearRedoAvailable, boundaryFallback, clearRedoContinuation }`
-- `UInkClear { type=6, contentId, undoId, extra? }`
+- `UInkClear { type=6, contentId, undoId }`（UInk 1.1；读取时 `extra` 只跳过、不进入模型）
 - `UndoCachePolicy { byteBudget=64 MiB, maxEntries=20 }`
 - `CompositionCachePolicy { byteBudget=192 MiB }`
 - `InkHistoryGpuCache::CapturePreimage / RestorePreimage / RestoreComposition`
 - `CompositionRestoreRequest { canvas, rasterKey, documentCanvas, history, tiles, rangeEnd, canvasWidth, canvasHeight, clearTargetTiles, excludedItem }`
-- `CanvasCommandType { Undo, NextPage, PreviousPage, TranslateViewport, Redo }`
+- `CanvasCommandType` 不含平移命令（`TranslateViewport` 已于 2026-11-29 删除）
 
 ### 3. Contracts
 
 - Stored Stroke 不保存 visibility 或缓存；每个 Page/Device Canvas 使用绘制线程独占的 `CanvasRuntimeHistory` sidecar。runtime history 只表示当前 Clear 区间内的 Stroke，成功撤回把隐藏项压入该 Canvas 的 LIFO redo 栈；成功重做恢复 visibility、previous-visible 链、可见 Tile 引用和 composition generation。
-- Clear 不是 RenderItem/GPU operator。有效 Clear 先把当前可见 tail 封存为 UInk Type 6 边界，再执行 `InkCanvas::ClearStrokes + fresh CanvasRuntimeHistory + 全量透明 GPU/瞬态重置`；空内容不创建边界。这样 durable 后 controller 不再保留 Clear 前 Stroke/history。
+- Clear 不是 RenderItem/GPU operator。有效 Clear 先把当前可见 tail 截取为 `boundaryFallback`，再执行 `InkCanvas::ClearStrokes + fresh CanvasRuntimeHistory + 全量透明 GPU/瞬态重置`；空内容不创建边界。白板/PPT 随后追加该页“上一区间 + Type 6 Clear”，Desktop 写被清空区间的快照；写入确认落盘后 controller 才释放 `boundaryFallback`，之后跨 Clear 撤回从文件读回（每页文件最多一个 Clear）。
 - `LastVisibleItem()` 表示当前区间最后一条可见 Stroke。`undoFloor` 只密封普通持久化导入根；Clear Undo 恢复的最近画布以 `undoFloor=0、intervalOrdinal=0` 物化，全部 Stroke 可逐笔 Undo，后续持久化将它写成 canonical 新根并截断更早 Clear。`previousClearUndoAvailable` 独立限制跨 Clear：当前区间到 floor 时最多恢复一次最近画布，成功后消费，恢复画布撤空后不得继续进入更早区间。Eraser Stroke 即使视觉为空仍算内容。
 - 新 Stored Stroke 一旦成功追加到 `InkCanvas`，必须在 footprint、RenderItem 和 GPU 提交前调用 `DiscardRedoBranch()`；之后任一步失败也不能复活旧分支。同时清 `clearRedoAvailable/clearRedoContinuation` 并取消本页旧 interval load；Desktop迟到恢复还须验请求history revision，新增后再撤空也不能复活旧请求。Laser、Cancelled、翻页、Resize 和 viewport 移动不清空 redo。
 - 热前像使用 `128x128 BGRA8` screen-local block。Canvas `128x128` undo tile 只确定受影响屏幕范围；小数 viewport 下一个 Canvas tile 可覆盖 129 个屏幕像素，必须拆成相邻 screen block，不能直接写入单个 slice。默认 `64 MiB / 20 entries` 对应 1024 槽；顺序固定为 `Raster L1 -> Capture unchanged L2 -> Resolve L2 -> Commit ticket`。Capture/restore 要求 page、item、raster state、viewport float 值和窗口尺寸完全一致；viewport 只需有限，不要求整数。Copy 只在绘制线程提交，不 Map/readback/wait。
@@ -1039,7 +1125,7 @@ Correct：`只用确认真实点生成最终 Stroke；先 Append，再从该对�
 | Redo expected 或 raster state 不匹配 | 不改变 visibility/redo 栈；请求权威刷新处理不可信 L2 |
 | Redo raster/resolve/visibility 失败 | 取消未提交热前像，恢复当前隐藏 history；候选仍可重试 |
 | Undo 后成功追加新 Stored Stroke | 立即清空该页 redo；后续 RenderItem/GPU 失败也不恢复旧分支 |
-| 当前区间 Undo 到 `undoFloor` | 有跨 Clear 资格时，Desktop 消费最近恢复点，PPT 最多请求一次 `intervalOrdinal-1`；恢复画布以 floor 0 逐笔撤空 |
+| 当前区间 Undo 到 `undoFloor` | 有跨 Clear 资格时，Desktop 消费最近恢复点（内存或快照文件），白板/PPT 依次用 `clearUndoHistory`、`boundaryFallback`、单页 `LoadPreviousInterval`（读该页最后版本中 Clear 之前的部分）最多恢复一次；恢复画布以 floor 0 逐笔撤空 |
 | `A -> Clear -> B -> Clear -> C` | 当前只合成 C；撤空 C 后最多加载 B，B 可继续逐笔撤空，但不得加载 A |
 | 空内容 Clear | no-op，不写 UInk Clear、不替换 runtime、不改变 raster state 或 revision |
 | 翻页、Resize、viewport 移动 | 保留各 Canvas redo 栈；只失效不兼容的显示缓存或热前像 |
@@ -1105,3 +1191,44 @@ Correct：`封存 UInk Type 6 -> fresh runtime + 全量透明 Present -> durable
 - 所有适配器统一按 DirectComposition、DWM extended frame、ULW 的顺序尝试；厂商、架构或 OS 标签本身不能作为提前降级依据。
 - 若要增加设备或驱动专用兼容路径，必须记录 OS、VendorId、DeviceId、SubSysId、Revision、UMD driver version 和真实桌面背景视觉结果；首选模式失败时仍按既有清理和回退协议继续。
 - ULW 的 `1/255` alpha 只存在于 CPU 输出副本以维持窗口命中，不能写回 L0/L1/L2 或改变墨迹 alpha。
+
+## Scenario: 画布调试背景板与可视化标记（2026-11-05）
+
+### 1. Scope / Trigger
+- 触发：设置“画布调试”开启后，Draw3 绘制线程在合成阶段多画一块调试板，并在可视化模式下画触摸标记；会改动合成路径、脏区与 idle 等待。任务：`11-05-canvas-debug-overlay`。
+
+### 2. Signatures
+- `Host::SetCanvasDebugOptions({enabled, visual})` → `DrawingController::canvasDebugOptions_`（原子，bit0=enabled，bit1=visual；`==3` 才是可视化探测）。
+- 采样/板子/标记 CPU 侧：`Draw3.CanvasDebug.cppm/.cpp`；GPU 侧：`Draw3.RendererDebugOverlay.cpp`（复用 shape-20 pass，“under”混合）。
+- 合成：`CompositeLayersToBackBuffer` 与平移回退路径均为 `CopyResource(L2) → ApplyOperatorLayers(L1/L0) → DrawDebugPlateUnder`。
+
+### 3. Contracts
+- 板子在**全部笔迹层（L2/L1/L0）之下**，只在板子矩形内用 under 混合；矩形外沿用原 `CopyResource` 快路径。不得把板子画进 L0/L1/L2（否则实时橡皮会擦掉板子）。
+- 关闭时合成结果必须与基线逐字节一致；关闭路径只允许一次原子读取/布尔判断，不创建资源、不加脏区、idle 仍走原阻塞 `WaitDequeue`。
+- 脏区：板子“旧∪新”、每个标记（含文字）“上一帧∪当前帧”并入 `frameDirty`，最终提交脏区取并集；DPI 变化重建图集前必须先取 `VisibleBounds()` 并入脏区，关闭/设备重建/ClearCanvas 同理清理旧区域。
+- 热路径无格式化/分配：文字只在 0.5s 快照或行变化时生成；板子缓存纹理仅在内容变化时重绘。
+- 开启时 idle 用带超时（≤0.5s）的 `WaitForWake`，唤醒代数在 `tryConsumeOneIngress` 之前捕获，避免丢唤醒。
+
+### 4. Validation & Error Matrix
+- 调试开启且板子可见 → `auxiliaryCleanVerificationPending` 不得触发每轮强制全量 ULW present，否则 Selection 模式空页面会忙循环；条件需包含 `!(overlay && overlay->PlateVisible())`。
+- 设备丢失恢复 → `ReleaseResources` 释放调试 GPU 资源，`Ensure…` 报告 `recreated` 后重传并整板置脏。
+
+### 5. Good/Base/Bad Cases
+- Good：写字/擦除/翻页经过板子区域，已提交笔迹压在板子上，擦除处露出板子。
+- Base：调试关闭，合成与脏区与未引入功能前一致。
+- Bad：板子尺寸或 DPI 变化后旧区域残留；Selection 空页面 CPU 满载。
+
+### 6. Tests Required
+- `Inkeys.exe --draw3-canvas-debug-test`：关闭时合成 == L2 逐字节；板子矩形外像素与基线一致；透明 L2 处显示板色、不透明 L2 在上、半透明正确混合；局部脏区只改自身像素；擦除处露板。
+- `InkeysHeadlessTests.exe --no-window --canvas-debug-only`：板子几何/脏区、FPS/无限制 FPS/帧负载、行生命周期、列对齐、DPI 变化旧新脏区。
+
+### 7. Wrong vs Correct
+- Wrong：把板子画进 L2 纹理，或每帧 `CopyResource` 整个脏区后再整块重画板。
+- Correct：矩形内 under 混合、矩形外原快路径、板子缓存纹理按需重绘。
+
+## Scenario: 可视化探测接触（2026-11-05）
+
+- 可视化模式（`canvasDebugOptions_ == 3`）下，Down 在 `initializeStroke` 前走 `registerCanvasDebugProbe(handle)`：接触照常经 `ContactInputCoordinator` 入队，但**不创建 `RuntimeStroke`**，因此无笔画/擦除/手掌橡皮动作/撤销历史/触感/触摸平移。
+- 不复用 `HandleSelectionDown` 的 `Discard` 路径（原 `DiscardSelectionDown`）：被隔离的接触读不到后续 Move/压力/面积。
+- 每帧 `pumpCanvasDebugProbes()` 刷新快照，Up/Cancel 回收句柄，`sealPresentationContacts` 清空。
+- 手掌橡皮红框实/虚：仅 Touch 接触、手掌橡皮总开关开、`area >= ThresholdAreaPixels()` 且长宽比 ≤ 3.5（同 `PalmEraser::State::Observe`）；cm 文字仅 `DisplayScale.physicalAvailable`。

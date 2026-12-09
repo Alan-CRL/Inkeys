@@ -7,9 +7,9 @@
 ## Current Status
 
 <!-- @@@auto:current-status -->
-- **Active File**: `journal-2.md`
-- **Total Sessions**: 116
-- **Last Active**: 2026-10-19
+- **Active File**: `journal-3.md`
+- **Total Sessions**: 200
+- **Last Active**: 2026-12-02
 <!-- @@@/auto:current-status -->
 
 ---
@@ -19,8 +19,9 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-2.md` | ~857 | Active |
-| `journal-1.md` | ~2205 | Archived |
+| `journal-3.md` | ~848 | Active |
+| `journal-2.md` | ~2054 | Archived |
+| `journal-1.md` | ~2615 | Archived |
 <!-- @@@/auto:active-documents -->
 
 ---
@@ -30,6 +31,81 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 200 | 2026-12-02 | 合并 refactoring/drawpad-ui 到 refactoring/draw | `10db0ee2`, `639bf2a5` | `refactoring/draw` |
+| 199 | 2026-11-27 | C1.6 教学安全模式与崩溃自动恢复墨迹 | `8def29db`, `de49be90`, `f56a4962`, `1fa8d721` | `refactoring/draw` |
+| 198 | 2026-11-20 | UI3 小尺寸界面模式实机反馈修正与收尾 | `de0f5e5b`, `b177ddc8` | `refactoring/drawpad-ui` |
+| 197 | 2026-11-19 | 修复主栏宽度意外拉伸/压缩 | `83e41105`, `c2470ae3` | `refactoring/drawpad-ui` |
+| 196 | 2026-11-19 | 阶段 E：桌面合成时机对齐 | `4b95186c` | `refactoring/draw` |
+| 195 | 2026-11-19 | 脏区调试帧率显示改造 | `72a430db`, `11c5212d` | `refactoring/drawpad-ui` |
+| 194 | 2026-11-19 | 阶段 D：Win7Dwm 手动呈现与回退诊断 | `4a7c4680` | `refactoring/draw` |
+| 193 | 2026-11-19 | UI3 自动脏区提交与任务归档 | `24f7eee7`, `dbd3b850` | `refactoring/drawpad-ui` |
+| 192 | 2026-11-16 | Inkeys3 中期重构第0步：统一日志系统重构 | `cfe8329d`, `f8990ad6` | `refactoring/drawpad-ui` |
+| 191 | 2026-11-16 | PR #274 审阅修正：去除旧配置兼容与统一保存入口 | `6e6fa6ef`, `a0bfb1f5`, `6da5b204`, `0cedeb8a`, `a6c3c87e`, `3518132b` | `chore/setting-item` |
+| 190 | 2026-11-16 | Legacy config migration and project cleanup | `65c67655`, `326f6410`, `78e95172` | `chore/setting-item` |
+| 189 | 2026-11-16 | 白板工作区切换超时放宽与进展归零 | `a2af6815` | `fix/workspace-transition-timeout` |
+| 188 | 2026-11-16 | 设置项分类树重构 | `6206e499`, `0fea77e4` | `chore/setting-item` |
+| 187 | 2026-11-15 | 形状第十一轮收尾与合并 dev 前审阅 | `b0f96e29`, `3375f115` | `feature/shape` |
+| 186 | 2026-11-14 | Close whiteboard input inertia task | `b861d464` | `feature/whiteboard3` |
+| 185 | 2026-11-14 | PptCOM联动阻塞调查、回退与归档 | `10c8be73`, `533c95fc` | `bugfix/pptcom` |
+| 184 | 2026-11-13 | 白板拖动收尾：移除旧曲线并保留当前手感 | `4706ec0e1226aaaf3549b5aaa719eeaf749aa293` | `feature/whiteboard3` |
+| 183 | 2026-11-06 | 手掌橡皮第一阶段：RTS坐标、面积与定尺修复 | - | `bugfix/hand-erase` |
+| 182 | 2026-11-06 | 位置设置页与 PPT/白板进入自动居中底栏 | `b10c5858`, `fa57e5f5` | `chore/ui` |
+| 181 | 2026-11-06 | Canvas debug overlay, visual mode and per-device stroke reconnect | `e0711662`, `1565cb61`, `0df57184` | `debug/drawpad` |
+| 180 | 2026-11-06 | 完善设置绘制光标样式与透明度 | `c7f3f353` | `chore/ui` |
+| 179 | 2026-11-05 | Unify whiteboard/PPT page-turn loading animation | `9ddb5365`, `ad7d1302`, `70d5ca9a`, `97321dc2` | `debug/wait` |
+| 178 | 2026-11-05 | 图形整改：规划、编辑性能与图标（检查点） | `238f3afb`, `a58400aa`, `e2f33d86`, `4d00bf11` | `feature/shape` |
+| 177 | 2026-11-05 | 重启与设置退出修复验收归档 | `1b0db5fc56a55610677a6838eef7670b1fc06daa`, `407f91951f91c35fdbf35c627a8f8af48d399faf` | `chore/ui` |
+| 176 | 2026-11-05 | 调试等待操作延迟开关 | - | `debug/wait` |
+| 175 | 2026-11-05 | 内存优化任务完成归档 | `e225c210` | `diagnostic/memery` |
+| 174 | 2026-11-05 | 候选1保存快照释放调查 | - | `diagnostic/memery` |
+| 173 | 2026-11-05 | 静止内存第二批2–5资源回收 | - | `diagnostic/memery` |
+| 172 | 2026-11-05 | 内存采样与首批低风险优化 | - | `diagnostic/memery` |
+| 170 | 2026-11-04 | 光标细边与共享下拉边界修复收尾 | `15200e7b`, `2d3eb582` | `temp/state` |
+| 169 | 2026-11-04 | PPT闲置淡化、底栏主栏与设置内联动画收尾 | `f485146eab917aec5706d74482dfbdf8740d7636`, `c208677aa58bba98fef0b09007baa3b80f4c93e5` | `temp/state` |
+| 169 | 2026-11-04 | 启动动画多效果与主题透明度适配完成 | - | `bugfix/theme` |
+| 168 | 2026-11-04 | 白板桌面快捷方式与启动转发验收收尾 | `40ba6efec7767d64b2206079bc157640c062b3c9` | `temp/state` |
+| 167 | 2026-11-03 | UI3 pointer-source arbitration for tablet pen and touch input | `f9aeefbd`, `25749d67` | `bugfix/color` |
+| 166 | 2026-11-03 | Touch注册与Pointer来源诊断补齐 | - | `bugfix/color` |
+| 165 | 2026-11-03 | 五窗独立Touch与数位板跨窗修复 | - | `bugfix/color` |
+| 164 | 2026-11-02 | M6主栏与翻页详细输入诊断 | - | `bugfix/color` |
+| 163 | 2026-11-03 | 回收无关测试预览图 | - | `temp/state` |
+| 162 | 2026-11-03 | 快捷方式设置与保障整合 | - | `temp/state` |
+| 161 | 2026-11-02 | 二十语言扩展验收提交与归档 | `100fda717084aeac1e3b377c24b141d9412a118a`, `ef05d1b6d8d74f7c8996174520fbc31ddbec313b` | `feature/i18n` |
+| 160 | 2026-11-02 | 共享画笔样式与跨场景颜色粗细 | - | `bugfix/color` |
+| 159 | 2026-11-02 | 验收并归档设置字体与语言热切换 | `6a8fd4ea` | `feature/i18n` |
+| 158 | 2026-11-02 | Setting FreeType、动态图集与语言热切换 | - | `feature/i18n` |
+| 157 | 2026-11-02 | 白板快捷键、分页过渡与动画速率设置收尾 | `7f37a527` | `bugfix/mode` |
+| 156 | 2026-11-02 | 国际化任务验收归档 | `e5f0574e`, `f6194712` | `feature/i18n` |
+| 155 | 2026-11-02 | 日韩Noto设置字体校准完成 | - | `feature/i18n` |
+| 154 | 2026-11-02 | 十一语言国际化扩展与翻译修正完成 | - | `feature/i18n` |
+| 153 | 2026-11-01 | Setting translucent shell: WinUI 3 single-layer material | `1922b699`, `652f4409`, `f99e94f8` | `bugfix/settingui` |
+| 152 | 2026-11-01 | 环形加载指示器验收提交与归档 | `47dd6314` | `bugfix/mode` |
+| 151 | 2026-11-01 | 按人工反馈放大细线环并改为半秒显示 | - | `bugfix/mode` |
+| 150 | 2026-11-01 | 实现延迟一秒显示的页码环形加载指示器 | - | `bugfix/mode` |
+| 149 | 2026-11-01 | 手掌橡皮人工验收与任务收尾 | `4a9caa11`, `b5dd13bb` | `feature/erase` |
+| 148 | 2026-11-01 | 按用户决定结束并归档PPT调查任务 | `7e649000` | `bugfix/mode` |
+| 147 | 2026-11-01 | 页码右上角进度角标与数字即时更新实机通过 | - | `bugfix/mode` |
+| 146 | 2026-11-01 | 恢复进度三点移至页码右上并修复正常数字动画 | - | `bugfix/mode` |
+| 145 | 2026-11-01 | 现场确认正常页面准备误走文字状态动画 | - | `bugfix/mode` |
+| 144 | 2026-11-01 | 复现页码短状态动画并准备窄策略取证 | - | `bugfix/mode` |
+| 143 | 2026-11-01 | 调查PPT数字页码偶发文字过渡 | - | `bugfix/mode` |
+| 142 | 2026-11-01 | 提交PPT等待反馈修复与诊断阶段成果 | `555ba5ce` | `bugfix/mode` |
+| 141 | 2026-11-01 | 页面准备三点提示实机验收通过 | - | `bugfix/mode` |
+| 140 | 2026-11-01 | 修复命令完成后页面准备阶段三点提前消失 | - | `bugfix/mode` |
+| 139 | 2026-11-01 | 复核正常退出并准备等待可见性链路诊断 | - | `bugfix/mode` |
+| 138 | 2026-11-01 | 记录正常退出超时并准备分阶段定位 | - | `bugfix/mode` |
+| 137 | 2026-11-01 | 实现 ROT 导航让出与确定性清理修复 | - | `bugfix/mode` |
+| 136 | 2026-11-01 | 细分 Observe 读取与释放并准备安全调度定位 | - | `bugfix/mode` |
+| 135 | 2026-11-01 | 准备 PPT 导航分段诊断与人工采集入口 | - | `bugfix/mode` |
+| 135 | 2026-11-01 | 设置性能、绘图控制与画布诊断完成归档 | `ead40db9` | `setting/performance` |
+| 134 | 2026-10-31 | 修复分支审阅发现的 PPT 身份与等待及白板恢复问题 | - | `bugfix/mode` |
+| 133 | 2026-10-31 | 修复重连接触身份残留并完成人工验收 | `74b8d3cb` | `bugfix/ink` |
+| 132 | 2026-10-30 | 统一分页状态动画与白板立即翻页 | `192ff6d5` | `bugfix/mode` |
+| 131 | 2026-10-30 | 修复白板形状选择窗口无法展开 | `3e0df72b` | `bugfix/mode` |
+| 130 | 2026-10-27 | UI3 吸附释放交接与最终收窗收尾归档 | `48dda087`, `b7f237f0` | `bugfix/cut` |
+| 129 | 2026-10-25 | Draw3 DComp 交接与激光过期修复 | `dffdd2ac` | `bugfix/cut` |
+| 128 | 2026-10-25 | 设置视觉重建与笔速橡皮精修验收归档 | `bc494cd384d783b39156aba77dbbf8f5f2f769cc`, `e4beb2ca8cf83bb1fad12ae466daec812add58cf` | `fluent` |
+| 127 | 2026-10-24 | 界面字体整数目标与连续动画收尾 | `aeb178bc`, `3d9d04d5` | `bugfix/font` |
 | 116 | 2026-10-19 | 键盘快捷键与批注往返完成验收 | `97fbe299` | `feature/hook` |
 | 115 | 2026-10-19 | UI3 taskbar docking and canvas policy completed | `3e5bb005`, `277b4956`, `91f36824` | `featrue/zoom` |
 | 114 | 2026-10-19 | 鼠标钩子、PPT滚轮与主栏自动收起完成验收 | `11e45053` | `feature/hook` |
@@ -39,6 +115,7 @@
 | 110 | 2026-10-18 | PptCOM 修复提交归档与覆盖层置顶调查 | `0eb1c7c5`, `184cf86e` | `bugfix/pptcom` |
 | 109 | 2026-10-18 | 提交画布卡死修复并归档五个相关任务 | `6b8bc1d73c8b7307528520c28fc952004ee3d8f1`, `83d08514142211ba6ed5ca9c669c42ca9b139f55` | `bugfix/draw3` |
 | 108 | 2026-10-18 | 画布卡死后续修复与最终GUI验收 | - | `bugfix/draw3` |
+| 107 | 2026-10-17 | P2 基础图形 UI3 与预测交付 | - | `feature/shape` |
 | 106 | 2026-10-17 | UI 指针会话与窗口外拖动验收结案 | `f2494f4e5537d4742f8c4c77a30b2442269ea4f5` | `feature/hook` |
 | 104 | 2026-10-15 | 画布 F1–F4 解锁后完整产品 GUI 验收 | - | `bugfix/draw3` |
 | 102 | 2026-10-15 | 画布 F1–F4 修复与生产回归 | - | `bugfix/draw3` |
@@ -80,6 +157,19 @@
 | 53 | 2026-10-08 | Win7完整guarded shader同EXE原版候选验证包 | - | `chore/publish` |
 | 52 | 2026-10-08 | Win7全面87项回传定位DefaultInk代码群 | - | `chore/publish` |
 | 51 | 2026-10-07 | Win7 flip与双源诊断公开证据交叉核验 | - | `chore/publish` |
+| 105 | 2026-10-16 | Complete native material surface adaptation | `0b6c1d23` | `fluent` |
+| 101 | 2026-10-14 | 设置开屏缓存任务完成与归档 | `8a4bdd89`, `c7effa54` | `fluent` |
+| 100 | 2026-10-14 | 设置开屏缓存滚动条与终态布局连续性修复 | - | `fluent` |
+| 99 | 2026-10-14 | 设置静止帧跳过提交与WARP组件消融 | - | `fluent` |
+| 98 | 2026-10-14 | 设置开屏 GPU 页面缓存与无限制离屏性能 | - | `fluent` |
+| 58 | 2026-10-09 | 结束并归档滚动条与内容拖动子任务 | `4df1f0b6`, `c45bcd64` | `fluent` |
+| 57 | 2026-10-09 | 设置滚动条动画与内容拖动同帧响应 | `b8beea0b` | `fluent` |
+| 56 | 2026-10-09 | 侧栏统一滚动条与旧内容拖动复用 | - | `fluent` |
+| 55 | 2026-10-09 | 提交版本同色与汉堡反馈增量 | `636c93d5` | `fluent` |
+| 54 | 2026-10-09 | 标题栏版本同色与汉堡反馈 | - | `fluent` |
+| 53 | 2026-10-09 | 调试入口与内容任务验收收尾 | `926db4d0`, `76e33791` | `fluent` |
+| 52 | 2026-10-09 | 动态多行说明卡片人工验收与归档 | `5aaf7690`, `f5c71da9` | `fluent` |
+| 51 | 2026-10-08 | Fluent 分层侧栏与通用四页 | - | `fluent` |
 | 50 | 2026-10-07 | 首发工程任务提交并归档完成 | `79521e64` | `chore/publish` |
 | 49 | 2026-10-07 | 首发工程任务完成，签名阻塞提交 | - | `chore/publish` |
 | 48 | 2026-10-06 | 0811自动窗口对照与有限证据收尾 | - | `chore/publish` |
@@ -118,6 +208,8 @@
 | 15 | 2026-09-22 | UI3 i18n 格式串异常防护 | `0409256f` | `feature/ui3-i18n` |
 | 14 | 2026-09-22 | 收敛桌面定格 Magnification 链路 | `ba14ddd6`, `7df93730` | `bugfix/settingui` |
 | 13 | 2026-09-17 | Archive completed August and September tasks | `43d59ec3`, `fafa7009`, `9266a4ab`, `d272f888`, `3308faec` | `feature/eraser` |
+| 12 | 2026-09-11 | 修正主按钮统一 SVG 与绘制态指示 | - | `theme` |
+| 11 | 2026-09-11 | Bar 浅色主题与完整收展材质 | - | `theme` |
 | 10 | 2026-09-10 | 采用用户认可的底栏基线并结案 | `24efcde4` | `draw` |
 | 9 | 2026-09-09 | 底栏捕获旧帧误确认与果冻起点修复 | - | `draw` |
 | 8 | 2026-09-09 | 主栏底栏显示续修与回归验证 | - | `draw` |

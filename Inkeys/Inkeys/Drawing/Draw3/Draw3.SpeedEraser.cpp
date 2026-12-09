@@ -1,8 +1,66 @@
-#include "Draw3.SpeedEraser.h"
+﻿#include "Draw3.SpeedEraser.h"
 
 #include <algorithm>
 #include <cmath>
 #include <limits>
+
+namespace Inkeys::Drawing::Draw3
+{
+	EraserSweepHull BuildEraserRectSweepHull(EraserShape shape,
+		float x0, float y0, float r0, float x1, float y1, float r1) noexcept
+	{
+		EraserSweepHull hull;
+		if (shape == EraserShape::Circle || !std::isfinite(x0) || !std::isfinite(y0) ||
+			!std::isfinite(x1) || !std::isfinite(y1) || !std::isfinite(r0) ||
+			!std::isfinite(r1) || r0 <= 0.0f || r1 <= 0.0f) return hull;
+		const auto a = ResolveEraserHalfSize(shape, r0), b = ResolveEraserHalfSize(shape, r1);
+		const std::array<EraserSweepPoint, 8> corners = {{
+			{ x0-a.x, y0-a.y }, { x0+a.x, y0-a.y }, { x0+a.x, y0+a.y }, { x0-a.x, y0+a.y },
+			{ x1-b.x, y1-b.y }, { x1+b.x, y1-b.y }, { x1+b.x, y1+b.y }, { x1-b.x, y1+b.y } }};
+		size_t start = 0;
+		for (size_t i = 1; i < corners.size(); ++i)
+			if (corners[i].x < corners[start].x ||
+				(corners[i].x == corners[start].x && corners[i].y < corners[start].y)) start = i;
+		size_t current = start;
+		// 两个同宽高比矩形的凸包最多六边，gift-wrap 同时处理同心包含和重复角点。
+		do
+		{
+			hull.vertices[hull.count++] = corners[current];
+			size_t next = current;
+			for (size_t i = 0; i < corners.size(); ++i)
+			{
+				const double ax = double(corners[next].x)-corners[current].x;
+				const double ay = double(corners[next].y)-corners[current].y;
+				const double bx = double(corners[i].x)-corners[current].x;
+				const double by = double(corners[i].y)-corners[current].y;
+				const double cross = ax*by-ay*bx;
+				if (next == current || cross < 0.0 ||
+					(cross == 0.0 && bx*bx+by*by > ax*ax+ay*ay)) next = i;
+			}
+			current = next;
+		} while ((corners[current].x != corners[start].x || corners[current].y != corners[start].y) &&
+			hull.count < hull.vertices.size());
+		return hull;
+	}
+
+	float EraserSweepSignedDistance(const EraserSweepHull& hull, EraserSweepPoint point) noexcept
+	{
+		if (hull.count < 3) return (std::numeric_limits<float>::infinity)();
+		double distanceSquared = (std::numeric_limits<double>::infinity)();
+		bool inside = true;
+		for (size_t i = 0; i < hull.count; ++i)
+		{
+			const auto a = hull.vertices[i], b = hull.vertices[(i+1)%hull.count];
+			const double dx = double(b.x)-a.x, dy = double(b.y)-a.y;
+			const double px = double(point.x)-a.x, py = double(point.y)-a.y;
+			inside &= dx*py-dy*px >= 0.0;
+			const double lengthSquared = dx*dx+dy*dy;
+			const double t = lengthSquared > 0.0 ? std::clamp((px*dx+py*dy)/lengthSquared, 0.0, 1.0) : 0.0;
+			distanceSquared = std::min(distanceSquared, (px-t*dx)*(px-t*dx)+(py-t*dy)*(py-t*dy));
+		}
+		return static_cast<float>((inside ? -1.0 : 1.0)*std::sqrt(distanceSquared));
+	}
+}
 
 namespace Inkeys::Drawing::Draw3::SpeedEraser
 {
@@ -83,7 +141,7 @@ namespace Inkeys::Drawing::Draw3::SpeedEraser
 
 	SourceKind ClassifySource(uint32_t actualInputType, bool modernApiAvailable,
 		bool capabilitiesKnown, bool integrated, SourceKind pointerKind,
-		bool pointerMatched, bool pointerAmbiguous) noexcept
+		bool pointerMatched, bool pointerAmbiguous, bool pointerUnmapped) noexcept
 	{
 		if (actualInputType == 2 || actualInputType == 3) return SourceKind::Mouse;
 		// Win7 不扩展自动物理识别；能力存在也不等于当前来源/表面已被确认。
@@ -96,6 +154,8 @@ namespace Inkeys::Drawing::Draw3::SpeedEraser
 					return SourceKind::Unknown;
 				if (capabilitiesKnown && integrated != (pointerKind == SourceKind::IntegratedPen))
 					return SourceKind::Unknown;
+				// 数位板驱动的虚拟 HID 设备被系统报告为 Integrated，但不会映射到任何显示器；真正的屏幕笔总有显示器句柄。
+				if (pointerKind == SourceKind::IntegratedPen && pointerUnmapped) return SourceKind::ExternalPen;
 				return pointerKind;
 			}
 			return capabilitiesKnown ? (integrated ? SourceKind::IntegratedPen : SourceKind::ExternalPen)
@@ -381,6 +441,28 @@ namespace Inkeys::Drawing::Draw3::SpeedEraser
 		return config;
 	}
 
+	bool DirectInputUsesDpiFallback(const DisplayScale& display) noexcept
+	{
+		// Host 尚未发布绘制输出时不推测；逻辑映射未知的真实输出仍须按解析器提示退化。
+		if (display.monitor == 0) return false;
+		InputSource source;
+		source.mappedMonitor = display.monitor;
+		source.mappedLeft = display.desktopLeft;
+		source.mappedTop = display.desktopTop;
+		source.mappedWidth = display.pixelWidth;
+		source.mappedHeight = display.pixelHeight;
+		// 仅探测该屏幕的直接输入能力，不写入真实设备身份，也不重复标定/旋转/密度校验。
+		for (const auto kind : { SourceKind::Touch, SourceKind::IntegratedPen })
+		{
+			source.kind = kind;
+			const auto config = ResolveConfig(display, DeviceMode::Automatic, source);
+			if (config.response != ResponseModel::IndirectDip &&
+				(config.motionSource == ScaleSource::DipOnly || config.motionSource == ScaleSource::ResolutionDpiHeuristic))
+				return true;
+		}
+		return false;
+	}
+
 	ResolvedInput ResolveInput(const DisplayScale& display,DeviceMode mode,const InputSource& source,
 		InputEntry entry,const InputSettings& settings,EraserToolPolicy policy) noexcept
 	{
@@ -475,33 +557,30 @@ namespace Inkeys::Drawing::Draw3::SpeedEraser
 	}
 
 	ContactLengthTransform ResolveContactLengthTransform(const ContactLengthMetrics& axis,
-		const ContactLengthMetrics& span, float positionScale) noexcept
+		const ContactLengthMetrics& span, float inkToCanvasScale, float hidScale,
+		float inkToDigitizerScale) noexcept
 	{
 		ContactLengthTransform result;
 		result.logicalMin=span.logicalMin;result.logicalMax=span.logicalMax;
 		const auto fail=[&](ContactAreaUnits status){result.status=status;return result;};
 		if(!span.present)return fail(ContactAreaUnits::Missing);
 		if(!axis.present)return fail(ContactAreaUnits::MissingAxis);
-		if(axis.units==0)return fail(ContactAreaUnits::AxisUnitsMissing);
-		if(span.units==0)return fail(ContactAreaUnits::SpanUnitsMissing);
-		// 只接受文档明确的长度单位；SI/English 扩展枚举的额外语义不在此猜测。
-		const auto centimeters=[](uint32_t units){return units==1?2.54:units==2?1.0:0.0;};
-		const double axisCm=centimeters(axis.units),spanCm=centimeters(span.units);
-		if(axisCm==0 || spanCm==0)return fail(ContactAreaUnits::UnsupportedLengthUnits);
-		if(!std::isfinite(axis.resolution) || axis.resolution<=0)return fail(ContactAreaUnits::InvalidAxisResolution);
-		if(!std::isfinite(span.resolution) || span.resolution<=0)return fail(ContactAreaUnits::InvalidSpanResolution);
 		if(axis.logicalMax<=axis.logicalMin)return fail(ContactAreaUnits::InvalidAxisRange);
 		if(span.logicalMin<0 || span.logicalMax<=span.logicalMin)return fail(ContactAreaUnits::InvalidSpanRange);
-		if(!std::isfinite(positionScale) || positionScale==0)return fail(ContactAreaUnits::InvalidPositionScale);
-		// 相对长度只经过现有位置变换的线性部分：不减逻辑原点、不用平移、不再乘 contextScale。
-		// rawSpan / spanResolution * (spanCm / axisCm) * axisResolution * abs(positionScale)
-		result.spanToAxis=static_cast<double>(axis.resolution)/span.resolution*(spanCm/axisCm);
-		result.spanToCanvas=result.spanToAxis*std::abs(static_cast<double>(positionScale));
+		if(!std::isfinite(inkToCanvasScale) || inkToCanvasScale==0)return fail(ContactAreaUnits::InvalidPositionScale);
+		if(!std::isfinite(hidScale) || hidScale==0 ||
+			!std::isfinite(inkToDigitizerScale) || inkToDigitizerScale==0)
+			return fail(ContactAreaUnits::InvalidDigitizerScale);
+		// 公式 E（11-26 调查定稿）：宽高满量程等于位置轴满量程，只用逻辑范围；
+		// 声明的物理范围多为固件占位值，有的设备宽高 usage 甚至没有单位，不参与换算。
+		// 宽高是相对长度，不减逻辑原点、不应用位置平移；反向轴仍取正长度。
+		result.spanToAxis=(static_cast<double>(axis.logicalMax)-axis.logicalMin)/
+			(static_cast<double>(span.logicalMax)-span.logicalMin);
+		result.spanToCanvas=result.spanToAxis*std::abs(static_cast<double>(inkToCanvasScale)*hidScale/inkToDigitizerScale);
+		result.hidScale=std::abs(static_cast<double>(hidScale));
 		if(!std::isfinite(result.spanToCanvas) || result.spanToCanvas<=0 ||
 			result.spanToCanvas>std::numeric_limits<float>::max())
 			return fail(ContactAreaUnits::ConversionNonFinite);
-		result.unitConverted=axis.units!=span.units;
-		result.resolutionAdjusted=axis.resolution!=span.resolution;
 		result.status=ContactAreaUnits::CanvasPixels;
 		return result;
 	}
@@ -516,8 +595,12 @@ namespace Inkeys::Drawing::Draw3::SpeedEraser
 		if(!std::isfinite(rawWidth) || !std::isfinite(rawHeight) || !std::isfinite(w) || !std::isfinite(h) ||
 			w>std::numeric_limits<float>::max() || h>std::numeric_limits<float>::max())
 		{result.units=ContactAreaUnits::ConversionNonFinite;return result;}
-		if(static_cast<double>(rawWidth)<width.logicalMin || static_cast<double>(rawWidth)>width.logicalMax ||
-			static_cast<double>(rawHeight)<height.logicalMin || static_cast<double>(rawHeight)>height.logicalMax)
+		// 声明范围是 HID 计数域；RTS 包原值已除以 C原生X，先还原为 HID 再比较。
+		// 包原值是整数，满量程 HID 取整后还原可能略超上限，允许半个原值计数的余量。
+		const double hidWidth=rawWidth*width.hidScale,hidHeight=rawHeight*height.hidScale;
+		const double slackWidth=0.5*width.hidScale,slackHeight=0.5*height.hidScale;
+		if(hidWidth<width.logicalMin-slackWidth || hidWidth>width.logicalMax+slackWidth ||
+			hidHeight<height.logicalMin-slackHeight || hidHeight>height.logicalMax+slackHeight)
 		{result.units=ContactAreaUnits::OutsideMetrics;return result;}
 		result.widthPx=static_cast<float>(w);result.heightPx=static_cast<float>(h);
 		return result;
@@ -535,7 +618,7 @@ namespace Inkeys::Drawing::Draw3::SpeedEraser
 		case ContactAreaUnits::UnsupportedLengthUnits:return ContactAreaReason::UnsupportedLengthUnits;
 		case ContactAreaUnits::InvalidAxisResolution:case ContactAreaUnits::InvalidSpanResolution:return ContactAreaReason::InvalidResolution;
 		case ContactAreaUnits::InvalidAxisRange:case ContactAreaUnits::InvalidSpanRange:return ContactAreaReason::InvalidRange;
-		case ContactAreaUnits::InvalidPositionScale:return ContactAreaReason::InvalidTransform;
+		case ContactAreaUnits::InvalidPositionScale:case ContactAreaUnits::InvalidDigitizerScale:return ContactAreaReason::InvalidTransform;
 		case ContactAreaUnits::ConversionNonFinite:return ContactAreaReason::NonFinite;
 		default:return ContactAreaReason::UnitsUnknown;
 		}
@@ -564,6 +647,7 @@ namespace Inkeys::Drawing::Draw3::SpeedEraser
 		case ContactAreaUnits::InvalidAxisRange:return "unverified-invalid-axis-range";
 		case ContactAreaUnits::InvalidSpanRange:return "unverified-invalid-span-range";
 		case ContactAreaUnits::InvalidPositionScale:return "unverified-invalid-position-scale";
+		case ContactAreaUnits::InvalidDigitizerScale:return "unverified-invalid-digitizer-scale";
 		case ContactAreaUnits::ConversionNonFinite:return "unverified-nonfinite-conversion";
 		default:return "missing";
 		}

@@ -1,0 +1,5 @@
+{"file": ".trellis/spec/native-desktop/input-and-ink.md", "reason": "输入后端与接触快照约定"}
+{"file": ".trellis/spec/native-desktop/errors-logging-and-resources.md", "reason": "日志通道与诊断输出约定"}
+{"file": ".trellis/spec/native-desktop/configuration-i18n-and-assets.md", "reason": "新增配置项与调试页 i18n"}
+{"file": ".trellis/spec/native-desktop/cpp-conventions.md", "reason": "C++ 约定（BOM+CRLF）"}
+{"file": ".trellis/spec/native-desktop/build-and-compatibility.md", "reason": "Win7 动态加载与构建"}

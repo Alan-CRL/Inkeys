@@ -1,11 +1,15 @@
-import Inkeys.Helper.CrashHandler;
+﻿import Inkeys.Helper.CrashHandler;
 
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
 #include "ShutdownSupervisor.h"
+#include "../../../Launch/IdtSingleInstance.h"
 #include "FailedCleanupDeadline.h"
 #include "FailedCleanupRealCases.h"
+#include "Helper.Fatal.h"
+#include <crtdbg.h>
+#include <stdexcept>
 
 #include <shellapi.h>
 #include <objbase.h>
@@ -377,13 +381,18 @@ namespace Inkeys::Shutdown
 				&& trellis != INVALID_FILE_ATTRIBUTES && (trellis & FILE_ATTRIBUTE_DIRECTORY);
 		}
 
+		std::wstring RestartTestEventName(const std::wstring& directory, const wchar_t* suffix)
+		{
+			return L"Local\\" + Launch::PresenceName(directory) + suffix;
+		}
+
 		[[nodiscard]] ArmResult ArmCore(Intent intent, DWORD deadlineMilliseconds,
 			const wchar_t* testDirectory, bool invalidPidForTest = false,
 			bool simulateCreateFailureForTest = false,
 			bool simulateEarlyExitForTest = false,
 			bool simulateLateDeathForTest = false,
 			bool simulateFallbackCreateFailureForTest = false,
-			DWORD simulateFailureDelayForTest = 0) noexcept
+			DWORD simulateFailureDelayForTest = 0, bool waitForHideTest = false) noexcept
 		{
 			int expected = 0;
 			if (!g_armState.compare_exchange_strong(expected, 1, std::memory_order_acq_rel))
@@ -398,10 +407,10 @@ namespace Inkeys::Shutdown
 			{
 				if (deadlineMilliseconds == 0 || deadlineMilliseconds > 60000
 					|| (intent != Intent::Close && intent != Intent::Restart
-						&& intent != Intent::CrashRestart)
+						&& intent != Intent::UpdateRestart && intent != Intent::CrashRestart)
 					|| ((invalidPidForTest || simulateCreateFailureForTest
 						|| simulateEarlyExitForTest || simulateLateDeathForTest
-						|| simulateFallbackCreateFailureForTest || simulateFailureDelayForTest) && !testDirectory)
+						|| simulateFallbackCreateFailureForTest || simulateFailureDelayForTest || waitForHideTest) && !testDirectory)
 					|| simulateFailureDelayForTest > 17000
 					|| (simulateFailureDelayForTest && (!simulateFallbackCreateFailureForTest
 						|| !simulateCreateFailureForTest))
@@ -445,9 +454,14 @@ namespace Inkeys::Shutdown
 									if (InitializeProcThreadAttributeList(startup.lpAttributeList, 1, 0, &attributeBytes))
 									{
 										attributes.initialized = true;
-										HANDLE inherited[] = { parent.value, childAcknowledge.value };
-										if (UpdateProcThreadAttribute(startup.lpAttributeList, 0,
-											PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inherited, sizeof(inherited), nullptr, nullptr))
+										// 重启监督器连续持有原实例占位；测试隔离分支不接触产品目录。
+										const bool relayLease = intent != Intent::Close && Launch::presence.Get();
+										Handle childLease;
+										const bool leaseReady = !relayLease || DuplicateHandle(GetCurrentProcess(), Launch::presence.Get(),
+											GetCurrentProcess(), &childLease.value, SYNCHRONIZE, TRUE, 0);
+										HANDLE inherited[] = { parent.value, childAcknowledge.value, childLease.value };
+										if (leaseReady && UpdateProcThreadAttribute(startup.lpAttributeList, 0,
+											PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inherited, sizeof(HANDLE) * (relayLease ? 3 : 2), nullptr, nullptr))
 										{
 											std::wstring arguments = std::wstring(kSupervisorMode)
 												+ L" " + std::to_wstring(GetCurrentProcessId()
@@ -456,8 +470,12 @@ namespace Inkeys::Shutdown
 												+ L" " + std::to_wstring(reinterpret_cast<uintptr_t>(childAcknowledge.value))
 												+ L" " + std::to_wstring(deadline)
 												+ (intent == Intent::CrashRestart ? L" X"
-													: (intent == Intent::Restart ? L" R" : L" C"));
+													: (intent == Intent::Restart ? L" R" : (intent == Intent::UpdateRestart ? L" U" : L" C")));
+											if (relayLease)
+												arguments += L" --instance-lease=" + std::to_wstring(reinterpret_cast<uintptr_t>(childLease.value))
+													+ L" " + Quote(Launch::logicalRoot);
 											if (testDirectory) arguments += L" " + Quote(testDirectory);
+											if (waitForHideTest) arguments += L" --test-windows-hidden";
 											if (simulateEarlyExitForTest) arguments += L" --test-ack-exit";
 											if (simulateLateDeathForTest) arguments += L" --test-delayed-parent-exit";
 											PROCESS_INFORMATION process{};
@@ -509,9 +527,35 @@ namespace Inkeys::Shutdown
 			return fallbackArmed ? ArmResult::FallbackArmed : ArmResult::Failed;
 		}
 
+		struct VisibleParentWindows
+		{
+			DWORD processId;
+			bool found = false;
+		};
+
+		BOOL CALLBACK FindVisibleParentWindow(HWND window, LPARAM parameter)
+		{
+			auto& search = *reinterpret_cast<VisibleParentWindows*>(parameter);
+			DWORD processId = 0;
+			if (GetWindowThreadProcessId(window, &processId) && processId == search.processId
+				&& IsWindowVisible(window))
+			{
+				search.found = true;
+				return FALSE;
+			}
+			return TRUE;
+		}
+
+		[[nodiscard]] bool ParentWindowsHidden(DWORD processId) noexcept
+		{
+			// 包括启动占位及 owned popup；枚举失败不能误当成所有界面已隐藏。
+			VisibleParentWindows search{ processId };
+			return EnumWindows(FindVisibleParentWindow, reinterpret_cast<LPARAM>(&search)) && !search.found;
+		}
+
 		[[nodiscard]] int RunSupervisorChild(int argc, wchar_t* const argv[])
 		{
-			if (argc != 7 && argc != 8 && argc != 9) return 21;
+			if (argc != 7 && argc != 8 && argc != 9 && argc != 10 && argc != 11) return 21;
 			unsigned long long pidValue = 0, parentValue = 0, acknowledgeValue = 0, deadlineValue = 0;
 			if (!ParseUnsigned(argv[2], pidValue) || pidValue == 0 || pidValue > MAXDWORD
 				|| !ParseUnsigned(argv[3], parentValue) || parentValue == 0
@@ -520,13 +564,18 @@ namespace Inkeys::Shutdown
 				|| acknowledgeValue > std::numeric_limits<uintptr_t>::max()
 				|| !ParseUnsigned(argv[5], deadlineValue) || deadlineValue == 0
 				|| (wcscmp(argv[6], L"C") != 0 && wcscmp(argv[6], L"R") != 0
-					&& wcscmp(argv[6], L"X") != 0)) return 22;
-			const std::wstring testDirectory = argc >= 8 ? argv[7] : L"";
+					&& wcscmp(argv[6], L"U") != 0 && wcscmp(argv[6], L"X") != 0)) return 22;
+			constexpr wchar_t leasePrefix[] = L"--instance-lease=";
+			const bool relayLease = argc >= 9 && wcsncmp(argv[7], leasePrefix, ARRAYSIZE(leasePrefix) - 1) == 0;
+			const std::wstring testDirectory = relayLease ? (argc >= 10 ? argv[9] : L"") : (argc >= 8 ? argv[7] : L"");
+			if (argc >= 10 && !relayLease) return 23;
+			const bool waitForHideTest = argc == 11;
+			if (waitForHideTest && (wcscmp(argv[10], L"--test-windows-hidden") != 0 || wcscmp(argv[6], L"R") != 0)) return 23;
 			if (!testDirectory.empty() && !IsTestDirectory(testDirectory)) return 23;
-			if (argc == 9 && (testDirectory.empty()
+			if (argc == 9 && !relayLease && (testDirectory.empty()
 				|| (wcscmp(argv[8], L"--test-ack-exit") != 0
 					&& wcscmp(argv[8], L"--test-delayed-parent-exit") != 0))) return 23;
-			const bool delayedParentExitTest = argc == 9
+			const bool delayedParentExitTest = argc == 9 && !relayLease
 				&& wcscmp(argv[8], L"--test-delayed-parent-exit") == 0;
 			const ULONGLONG now = GetTickCount64();
 			if (deadlineValue > now && deadlineValue - now > 60000) return 22;
@@ -541,13 +590,88 @@ namespace Inkeys::Shutdown
 			std::wstring ownImage, parentImage;
 			if (!CurrentImagePath(ownImage) || !ProcessImagePath(parent, parentImage)
 				|| !SameExecutableFile(ownImage, parentImage)) return 25;
+			if (relayLease)
+			{
+				unsigned long long leaseValue = 0;
+				if (wcscmp(argv[6], L"C") == 0 || !ParseUnsigned(argv[7] + ARRAYSIZE(leasePrefix) - 1, leaseValue)
+					|| !leaseValue || leaseValue > std::numeric_limits<uintptr_t>::max()) return 24;
+				const HANDLE lease = reinterpret_cast<HANDLE>(static_cast<uintptr_t>(leaseValue));
+				DWORD leaseFlags = 0;
+				const std::wstring root = argv[8];
+				if (!GetHandleInformation(lease, &leaseFlags) || !(leaseFlags & HANDLE_FLAG_INHERIT)
+					|| !Launch::WithinRoot(ownImage, root) || !Launch::WithinRoot(parentImage, root)
+					|| !Launch::IsPresence(lease, Launch::PresenceName(root))) return 24;
+				Launch::presence.Reset(lease); Launch::logicalRoot = root;
+			}
+			Handle hiddenForTest;
+			if (waitForHideTest)
+			{
+				// 仅私有 copied EXE 可延迟“已隐藏”回执，正式路径始终检查真实 HWND。
+				if (!Launch::Equal(ImageDirectory(ownImage), testDirectory)) return 24;
+				hiddenForTest.value = OpenEventW(SYNCHRONIZE, FALSE,
+					RestartTestEventName(testDirectory, L".TestWindowsHidden").c_str());
+				if (!hiddenForTest.Valid()) return 24;
+			}
 			if (!SetEvent(acknowledge)) return 26;
-			if (argc == 9 && !delayedParentExitTest)
+			if (argc == 9 && !relayLease && !delayedParentExitTest)
 				{ Sleep(500); return 31; } // 仅测试：握手后 supervisor 自己提前退出。
-			const ULONGLONG waitStart = GetTickCount64();
-			const DWORD waitMilliseconds = deadlineValue <= waitStart ? 0 :
-				static_cast<DWORD>(deadlineValue - waitStart);
-			DWORD wait = WaitForSingleObject(parent, waitMilliseconds);
+			const bool ordinaryRestart = wcscmp(argv[6], L"R") == 0;
+			// 带租约时 v2 提前交接要求本进程物理目录等于逻辑根（同 Handoff::Publish）；否则改走旧进程退出后的 v1。
+			const bool earlyHandoff = ordinaryRestart && (!relayLease
+				|| Launch::PresenceName(Launch::Directory(Launch::Image())) == Launch::PresenceName(Launch::logicalRoot));
+			bool launchAttempted = false;
+			int restartResult = 0;
+			const auto launchReplacement = [&](bool beforeParentExit) -> int
+			{
+				const bool crashRestart = wcscmp(argv[6], L"X") == 0;
+				std::wstring arguments = crashRestart ? L"-CrashTry" : L"-Restart";
+				if (!testDirectory.empty())
+				{
+					arguments = std::wstring(kTestRestartedMode) + L" " + Quote(testDirectory)
+						+ L" " + std::to_wstring(static_cast<DWORD>(pidValue));
+					if (crashRestart) arguments += L" -CrashTry";
+				}
+				// 只改变普通重启的接任门；更新/提权/崩溃仍使用原 v1 父退出合同。
+				Launch::Handoff handoff(GetCurrentProcess(), beforeParentExit
+					? Launch::HandoffMode::RestartHidden : Launch::HandoffMode::ParentExit);
+				if (relayLease && !handoff.Valid()) return 30;
+				if (relayLease) arguments += L" " + handoff.Arguments();
+				PROCESS_INFORMATION restarted{};
+				if (!StartSameExecutable(ownImage, arguments, false, relayLease ? CREATE_SUSPENDED : 0, nullptr, restarted)) return 30;
+				Handle restartedProcess(restarted.hProcess), restartedThread(restarted.hThread);
+				const ULONGLONG handshakeStart = GetTickCount64();
+				const DWORD handshakeBudget = !beforeParentExit ? 10000u : deadlineValue <= handshakeStart
+					? 0u : static_cast<DWORD>((std::min)(deadlineValue - handshakeStart, 10000ull));
+				if (relayLease && (!handoff.Publish(restartedProcess.value)
+					|| ResumeThread(restartedThread.value) == static_cast<DWORD>(-1)
+					|| !handoff.Wait(restartedProcess.value, handshakeBudget)))
+				{
+					TerminateProcess(restartedProcess.value, ERROR_CANCELLED);
+					// 提前启动失败也先守住旧进程原截止，不能为了等 child 死亡再额外阻塞5秒。
+					if (!beforeParentExit) (void)WaitForSingleObject(restartedProcess.value, kDeathWaitMilliseconds);
+					return 30;
+				}
+				return 0;
+			};
+			DWORD wait = WAIT_TIMEOUT;
+			for (;;)
+			{
+				wait = WaitForSingleObject(parent, 0);
+				if (wait != WAIT_TIMEOUT) break;
+				const ULONGLONG current = GetTickCount64();
+				if (current >= deadlineValue) break;
+				if (earlyHandoff && !launchAttempted && ParentWindowsHidden(static_cast<DWORD>(pidValue))
+					&& (!hiddenForTest.Valid() || WaitForSingleObject(hiddenForTest.value, 0) == WAIT_OBJECT_0))
+				{
+					launchAttempted = true;
+					restartResult = launchReplacement(true);
+					continue;
+				}
+				// 轮询的对象始终是已握手的精确父句柄；隐藏后立即交接，后台清理仍受原截止监督。
+				const DWORD remaining = static_cast<DWORD>(deadlineValue - current);
+				wait = WaitForSingleObject(parent, earlyHandoff && !launchAttempted ? (std::min<DWORD>)(remaining, 20) : remaining);
+				if (wait != WAIT_TIMEOUT || GetTickCount64() >= deadlineValue) break;
+			}
 			if (wait == WAIT_TIMEOUT)
 			{
 				if (WaitForSingleObject(parent, 0) != WAIT_OBJECT_0)
@@ -568,20 +692,8 @@ namespace Inkeys::Shutdown
 			}
 			else if (wait != WAIT_OBJECT_0) return 29;
 			if (wcscmp(argv[6], L"C") == 0) return 0;
-			// 新实例在旧进程真正终止后由此唯一 launcher 创建，不继承任何旧句柄。
-			const bool crashRestart = wcscmp(argv[6], L"X") == 0;
-			std::wstring arguments = crashRestart ? L"-CrashTry" : L"-Restart";
-			if (!testDirectory.empty())
-			{
-				arguments = std::wstring(kTestRestartedMode) + L" " + Quote(testDirectory)
-					+ L" " + std::to_wstring(static_cast<DWORD>(pidValue));
-				if (crashRestart) arguments += L" -CrashTry";
-			}
-			PROCESS_INFORMATION restarted{};
-			if (!StartSameExecutable(ownImage, arguments, false, 0, nullptr, restarted)) return 30;
-			CloseHandle(restarted.hThread);
-			CloseHandle(restarted.hProcess);
-			return 0;
+			// 提前交接成功后不在旧进程死亡时再拉起第二份；失败也只尝试一次。
+			return launchAttempted ? restartResult : launchReplacement(false);
 		}
 
 		[[nodiscard]] std::wstring MarkerPath(const std::wstring& directory,
@@ -640,6 +752,14 @@ namespace Inkeys::Shutdown
 		{
 			if (argc != 4 || !IsTestDirectory(argv[3])) return 41;
 			const wchar_t* scenario = argv[2];
+			const bool earlyRestart = EqualNoCase(scenario, L"restart-hidden-natural")
+				|| EqualNoCase(scenario, L"restart-hidden-forced") || EqualNoCase(scenario, L"restart-hidden-handshake");
+			if (EqualNoCase(scenario, L"restart-lease") || earlyRestart)
+			{
+				std::wstring image;
+				if (!CurrentImagePath(image) || !IsTestDirectory(ImageDirectory(image))
+					|| Launch::Acquire(ImageDirectory(image), true) != Launch::Admission::Accepted) return 47;
+			}
 			if (EqualNoCase(scenario, L"manual-pending-close"))
 			{
 				LONG intentSlot = 0;
@@ -664,8 +784,10 @@ namespace Inkeys::Shutdown
 			bool natural = false;
 			bool duplicate = false;
 			if (EqualNoCase(scenario, L"close-natural")) natural = true;
-			else if (EqualNoCase(scenario, L"restart-natural")) { intent = Intent::Restart; natural = true; }
-			else if (EqualNoCase(scenario, L"crash-natural")) { intent = Intent::CrashRestart; natural = true; }
+			else if (EqualNoCase(scenario, L"restart-natural") || EqualNoCase(scenario, L"restart-lease")) { intent = Intent::Restart; natural = true; }
+			else if (earlyRestart) { intent = Intent::Restart; deadline = 3000; natural = EqualNoCase(scenario, L"restart-hidden-natural"); }
+			else if (EqualNoCase(scenario, L"update-held")) { intent = Intent::UpdateRestart; natural = true; }
+			else if ((EqualNoCase(scenario, L"crash-natural") || EqualNoCase(scenario, L"crash-held"))) { intent = Intent::CrashRestart; natural = true; }
 			else if (EqualNoCase(scenario, L"close-hung15")) {}
 			else if (EqualNoCase(scenario, L"restart-hung-short")) { intent = Intent::Restart; deadline = 3000; }
 			else if (EqualNoCase(scenario, L"crash-hung-short")) { intent = Intent::CrashRestart; deadline = 3000; }
@@ -675,7 +797,7 @@ namespace Inkeys::Shutdown
 			else if (EqualNoCase(scenario, L"create-fail-close")) { deadline = 3000; }
 			else if (EqualNoCase(scenario, L"create-fail-restart")) { intent = Intent::Restart; deadline = 3000; }
 			else if (EqualNoCase(scenario, L"helper-early-exit")) { intent = Intent::Restart; deadline = 3000; }
-			else if (EqualNoCase(scenario, L"late-death-restart")) { intent = Intent::Restart; deadline = 3000; }
+			else if (EqualNoCase(scenario, L"late-death-restart")) { intent = Intent::UpdateRestart; deadline = 3000; }
 			else return 42;
 			const bool badPid = EqualNoCase(scenario, L"bad-pid")
 				|| EqualNoCase(scenario, L"bad-pid-hung");
@@ -684,7 +806,7 @@ namespace Inkeys::Shutdown
 			const bool earlyExit = EqualNoCase(scenario, L"helper-early-exit");
 			const bool lateDeath = EqualNoCase(scenario, L"late-death-restart");
 			const ArmResult first = ArmCore(intent, deadline, argv[3], badPid,
-				createFailure, earlyExit, lateDeath);
+				createFailure, earlyExit, lateDeath, earlyRestart, 0, earlyRestart);
 			const ArmResult second = duplicate ? ArmCore(Intent::Restart, deadline, argv[3]) : ArmResult::Armed;
 			if (!WriteMarker(MarkerPath(argv[3], L"parent", GetCurrentProcessId()),
 				static_cast<DWORD>(first), static_cast<DWORD>(second))) return 43;
@@ -703,7 +825,14 @@ namespace Inkeys::Shutdown
 			}
 			if (first != ArmResult::Armed || second != (duplicate ? ArmResult::AlreadyArmed : ArmResult::Armed))
 				return 44;
-			if (natural) { Sleep(100); return 77; }
+			if (earlyRestart && natural)
+			{
+				Handle release(OpenEventW(SYNCHRONIZE, FALSE,
+					RestartTestEventName(argv[3], L".TestParentRelease").c_str()));
+				if (!release.Valid() || WaitForSingleObject(release.value, INFINITE) != WAIT_OBJECT_0) return 48;
+				return 77;
+			}
+			if (natural) { Sleep(EqualNoCase(scenario, L"update-held") || EqualNoCase(scenario, L"crash-held") ? 600 : 100); return 77; }
 			Sleep(INFINITE); // 只在本次测试刚创建的进程内等待，交给精确 HANDLE 超时处理。
 			return 45;
 		}
@@ -711,15 +840,29 @@ namespace Inkeys::Shutdown
 		[[nodiscard]] int RunTestRestarted(int argc, wchar_t* const argv[])
 		{
 			unsigned long long oldPid = 0;
-			if ((argc != 4 && argc != 5) || !IsTestDirectory(argv[2])
+			if ((argc != 4 && argc != 5 && argc != 6) || !IsTestDirectory(argv[2])
 				|| !ParseUnsigned(argv[3], oldPid) || oldPid == 0 || oldPid > MAXDWORD)
 				return 51;
+			// 接力fixture同样运行生产验真与Ready/父退出握手，不进入产品GUI。
+			const bool handoff = argc > 4 && wcsncmp(argv[argc-1], Launch::HandoffPrefix,
+				ARRAYSIZE(Launch::HandoffPrefix)-1) == 0;
+			if (!handoff && argc == 6) return 51;
+			Handle stall(OpenEventW(SYNCHRONIZE, FALSE, RestartTestEventName(argv[2], L".TestStallHandoff").c_str()));
+			if (stall.Valid())
+			{
+				if (!WriteMarker(MarkerPath(argv[2], L"handoff", static_cast<DWORD>(oldPid)), GetCurrentProcessId(), 0)) return 55;
+				(void)WaitForSingleObject(stall.value, INFINITE); // 只在 copied/exact-parent 无窗口截止测试内阻塞。
+			}
+			if (handoff && Launch::Adopt() != 1) return 54;
+			if (handoff) --argc;
 			// 测试子进程把 helper 真正选出的启动参数写入 marker。
 			const int argumentKind = argc == 4 ? 1
 				: (wcscmp(argv[4], L"-CrashTry") == 0 ? 2 : 0);
 			if (!argumentKind) return 53;
-			return WriteMarker(MarkerPath(argv[2], L"restart", GetCurrentProcessId()),
-				GetCurrentProcessId(), static_cast<DWORD>(oldPid), argumentKind) ? 0 : 52;
+			if (!WriteMarker(MarkerPath(argv[2], L"restart", GetCurrentProcessId()),
+				GetCurrentProcessId(), static_cast<DWORD>(oldPid), argumentKind)) return 52;
+			Handle release(OpenEventW(SYNCHRONIZE, FALSE, RestartTestEventName(argv[2], L".TestRestartRelease").c_str()));
+			return !release.Valid() || WaitForSingleObject(release.value, 15000) == WAIT_OBJECT_0 ? 0 : 56;
 		}
 
 		void PrintTestResult(const char* name, bool passed) noexcept
@@ -810,10 +953,14 @@ namespace Inkeys::Shutdown
 		{
 			std::wstring directory;
 			if (!MakeTestDirectory(scenario, directory)) return false;
+			const bool leaseCase = EqualNoCase(scenario, L"restart-lease");
+			const std::wstring copiedImage = directory + L"\\Inkeys.exe";
+			if (leaseCase && !CopyFileW(image.c_str(), copiedImage.c_str(), TRUE))
+			{ RemoveTestDirectory(directory, 0); return false; }
 			const std::wstring arguments = std::wstring(kTestParentMode) + L" " + scenario
 				+ L" " + Quote(directory);
 			PROCESS_INFORMATION process{};
-			if (!StartSameExecutable(image, arguments, false, CREATE_NO_WINDOW, nullptr, process))
+			if (!StartSameExecutable(leaseCase ? copiedImage : image, arguments, false, CREATE_NO_WINDOW, nullptr, process))
 			{
 				RemoveTestDirectory(directory, 0);
 				return false;
@@ -839,6 +986,17 @@ namespace Inkeys::Shutdown
 			bool passed = first == static_cast<DWORD>(fallbackArm ? ArmResult::FallbackArmed : ArmResult::Armed)
 				&& second == static_cast<DWORD>(EqualNoCase(scenario, L"duplicate")
 					? ArmResult::AlreadyArmed : ArmResult::Armed);
+			// 另一份允许模式实例仍持presence时，合法替换也必须完成。
+			Handle otherInstance(leaseCase ? OpenMutexW(SYNCHRONIZE, FALSE,
+				(L"Local\\" + Launch::PresenceName(directory)).c_str()) : nullptr);
+			if (leaseCase && !otherInstance.Valid()) passed = false;
+			if (EqualNoCase(scenario, L"update-held") || EqualNoCase(scenario, L"crash-held"))
+			{
+				Sleep(150);
+				bool identity = true;
+				passed = WaitForSingleObject(child.value, 0) == WAIT_TIMEOUT
+					&& CountRestartMarkers(directory, process.dwProcessId, EqualNoCase(scenario, L"crash-held") ? 2 : 1, identity) == 0 && passed;
+			}
 			const ULONGLONG armedObserved = GetTickCount64();
 			const DWORD wait = WaitForSingleObject(child.value,
 				deadline + (EqualNoCase(scenario, L"late-death-restart") ? 10000 : 5000));
@@ -862,7 +1020,7 @@ namespace Inkeys::Shutdown
 			bool identityCorrect = true;
 			DWORD restartCount = 0;
 			const DWORD expectedArgumentKind = EqualNoCase(scenario, L"crash-natural")
-				|| EqualNoCase(scenario, L"crash-hung-short") ? 2 : 1;
+				|| EqualNoCase(scenario, L"crash-hung-short") || EqualNoCase(scenario, L"crash-held") ? 2 : 1;
 			if (restart)
 			{
 				const ULONGLONG restartWaitStart = GetTickCount64();
@@ -885,7 +1043,86 @@ namespace Inkeys::Shutdown
 				passed = passed && restartCount == 0;
 			}
 			PrintCaseObservation(process.dwProcessId, exitCode, elapsed, restartCount);
+			if (leaseCase) DeleteFileW(copiedImage.c_str());
 			RemoveTestDirectory(directory, process.dwProcessId);
+			return passed;
+		}
+
+		[[nodiscard]] bool RunEarlyRestartCase(const std::wstring& image, const wchar_t* scenario)
+		{
+			std::wstring directory;
+			if (!MakeTestDirectory(scenario, directory)) return false;
+			const std::wstring copiedImage = directory + L"\\Inkeys.exe";
+			if (!CopyFileW(image.c_str(), copiedImage.c_str(), TRUE)) return false;
+			Handle hidden(CreateEventW(nullptr, TRUE, FALSE, RestartTestEventName(directory, L".TestWindowsHidden").c_str()));
+			Handle parentRelease(CreateEventW(nullptr, TRUE, FALSE, RestartTestEventName(directory, L".TestParentRelease").c_str()));
+			Handle restartRelease(CreateEventW(nullptr, TRUE, FALSE, RestartTestEventName(directory, L".TestRestartRelease").c_str()));
+			const bool stalled = EqualNoCase(scenario, L"restart-hidden-handshake");
+			Handle stall(stalled ? CreateEventW(nullptr, TRUE, FALSE, RestartTestEventName(directory, L".TestStallHandoff").c_str()) : nullptr);
+			if (!hidden.Valid() || !parentRelease.Valid() || !restartRelease.Valid() || (stalled && !stall.Valid())) return false;
+			PROCESS_INFORMATION created{};
+			const auto arguments = std::wstring(kTestParentMode) + L" " + scenario + L" " + Quote(directory);
+			if (!StartSameExecutable(copiedImage, arguments, false, CREATE_NO_WINDOW, nullptr, created)) return false;
+			Handle parent(created.hProcess), thread(created.hThread);
+			TestChildGuard parentGuard(parent.value);
+			DWORD first = MAXDWORD, second = MAXDWORD;
+			const ULONGLONG started = GetTickCount64();
+			while (!ReadMarker(MarkerPath(directory, L"parent", created.dwProcessId), first, second)
+				&& WaitForSingleObject(parent.value, 0) == WAIT_TIMEOUT && GetTickCount64() - started < 2000) Sleep(10);
+			bool identity = true;
+			bool passed = first == static_cast<DWORD>(ArmResult::Armed);
+			// 真实 helper 已握手，但隐藏回执未放行，不允许凭“父仍活着/无可见窗”抢跑。
+			Sleep(150);
+			passed = CountRestartMarkers(directory, created.dwProcessId, 1, identity) == 0
+				&& WaitForSingleObject(parent.value, 0) == WAIT_TIMEOUT && passed;
+			SetEvent(hidden.value);
+			DWORD count = 0, replacementPid = 0, ignored = 0;
+			const ULONGLONG hiddenTick = GetTickCount64();
+			if (stalled)
+			{
+				while (!ReadMarker(MarkerPath(directory, L"handoff", created.dwProcessId), replacementPid, ignored)
+					&& WaitForSingleObject(parent.value, 0) == WAIT_TIMEOUT && GetTickCount64() - hiddenTick < 2000) Sleep(10);
+				passed = replacementPid != 0 && passed;
+			}
+			else
+			{
+				while (!(count = CountRestartMarkers(directory, created.dwProcessId, 1, identity))
+					&& WaitForSingleObject(parent.value, 0) == WAIT_TIMEOUT && GetTickCount64() - hiddenTick < 2000) Sleep(10);
+				passed = count == 1 && identity && WaitForSingleObject(parent.value, 0) == WAIT_TIMEOUT && passed;
+				// 旧实例与 helper 仍活着时，新 child 已完成真正 Adopt 并进入业务 marker。
+				WIN32_FIND_DATAW found{};
+				const HANDLE find = FindFirstFileW((directory + L"\\restart-*.txt").c_str(), &found);
+				if (find != INVALID_HANDLE_VALUE)
+				{
+					DWORD kind = 0;
+					(void)ReadMarker(directory + L"\\" + found.cFileName, replacementPid, ignored, &kind);
+					FindClose(find);
+				}
+			}
+			Handle replacement(replacementPid ? OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, replacementPid) : nullptr);
+			if (EqualNoCase(scenario, L"restart-hidden-natural")) SetEvent(parentRelease.value);
+			const bool oldDead = WaitForSingleObject(parent.value, 5000) == WAIT_OBJECT_0;
+			DWORD oldExit = 0;
+			passed = oldDead && GetExitCodeProcess(parent.value, &oldExit) && passed;
+			const bool natural = EqualNoCase(scenario, L"restart-hidden-natural");
+			passed = (natural ? oldExit == 77 : oldExit == kForcedExitCode) && passed;
+			if (!natural) passed = GetTickCount64() - started >= 2500 && GetTickCount64() - started < 4500 && passed;
+			if (stalled)
+				passed = replacement.Valid() && WaitForSingleObject(replacement.value, 2000) == WAIT_OBJECT_0 && passed;
+			else
+			{
+				passed = replacement.Valid() && WaitForSingleObject(replacement.value, 0) == WAIT_TIMEOUT && passed;
+				SetEvent(restartRelease.value);
+				passed = replacement.Valid() && WaitForSingleObject(replacement.value, 2000) == WAIT_OBJECT_0 && passed;
+			}
+			SetEvent(parentRelease.value); SetEvent(restartRelease.value); SetEvent(hidden.value);
+			Sleep(100);
+			count = CountRestartMarkers(directory, created.dwProcessId, 1, identity);
+			passed = count == (stalled ? 0u : 1u) && identity && passed;
+			PrintCaseObservation(created.dwProcessId, oldExit, GetTickCount64() - started, count);
+			DeleteFileW(MarkerPath(directory, L"handoff", created.dwProcessId).c_str());
+			DeleteFileW(copiedImage.c_str());
+			RemoveTestDirectory(directory, created.dwProcessId);
 			return passed;
 		}
 
@@ -992,7 +1229,8 @@ namespace Inkeys::Shutdown
 				&& read == sizeof(signature) && memcmp(signature, "MDMP", sizeof(signature)) == 0;
 		}
 
-		[[nodiscard]] bool ValidateCrashReport(const std::wstring& path, DWORD pid)
+		[[nodiscard]] bool ValidateCrashReport(const std::wstring& path, DWORD pid,
+			const char* expectedCode = "ExceptionCode: 0xE143C001", const char* expectedReason = nullptr)
 		{
 			Handle file(CreateFileW(path.c_str(), GENERIC_READ,
 				FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
@@ -1006,7 +1244,8 @@ namespace Inkeys::Shutdown
 			if (!ReadFile(file.value, content.data(), static_cast<DWORD>(content.size()), &read, nullptr)
 				|| read != static_cast<DWORD>(content.size())) return false;
 			return content.find("ProcessId: " + std::to_string(pid) + "\r\n") != std::string::npos
-				&& content.find("ExceptionCode: 0xE143C001") != std::string::npos
+				&& content.find(expectedCode) != std::string::npos
+				&& (!expectedReason || content.find(expectedReason) != std::string::npos)
 				&& content.find("DumpGenerated: true\r\n") != std::string::npos
 				&& content.find("DumpFallbackAttempted: ") != std::string::npos
 				&& content.find("DumpPrimaryError: ") != std::string::npos;
@@ -1015,6 +1254,113 @@ namespace Inkeys::Shutdown
 		LONG WINAPI SuppressTestWer(EXCEPTION_POINTERS*) noexcept
 		{
 			return EXCEPTION_EXECUTE_HANDLER;
+		}
+
+		// 教学安全模式：各致命入口在隔离 child 中真实触发，验证都进入生产处理核心并自动重启。
+		enum class FatalEntryTrigger : unsigned char
+		{
+			None, RaiseMain, WatchdogReport, WatchdogHang, Abort, TerminateWorker, NoexceptViolation,
+			InvalidParameter, PureCall
+		};
+
+		struct FatalEntryCase
+		{
+			FatalEntryTrigger trigger;
+			const wchar_t* option;
+			const char* name;
+			const char* reason;
+		};
+
+		constexpr FatalEntryCase kFatalEntryCases[] = {
+			{ FatalEntryTrigger::RaiseMain, L"--fatal-entry-raise-main", "fatal-entry-raise-main", "InkeysFatalReason: DebugInjected" },
+			{ FatalEntryTrigger::WatchdogReport, L"--fatal-entry-watchdog-report", "fatal-entry-watchdog-report", "InkeysFatalReason: DebugInjected" },
+			{ FatalEntryTrigger::WatchdogHang, L"--fatal-entry-watchdog-hang", "fatal-entry-watchdog-hang", "InkeysFatalReason: ThreadHang" },
+			{ FatalEntryTrigger::Abort, L"--fatal-entry-abort", "fatal-entry-abort", "InkeysFatalReason: CrtAbort" },
+			{ FatalEntryTrigger::TerminateWorker, L"--fatal-entry-terminate-worker", "fatal-entry-terminate-worker", "InkeysFatalReason: CrtAbort" },
+			{ FatalEntryTrigger::NoexceptViolation, L"--fatal-entry-noexcept", "fatal-entry-noexcept", "InkeysFatalReason: CrtAbort" },
+			{ FatalEntryTrigger::InvalidParameter, L"--fatal-entry-invalid-parameter", "fatal-entry-invalid-parameter", "InkeysFatalReason: CrtInvalidParameter" },
+			{ FatalEntryTrigger::PureCall, L"--fatal-entry-purecall", "fatal-entry-purecall", "InkeysFatalReason: CrtPureCall" },
+		};
+
+		[[nodiscard]] const FatalEntryCase* FindFatalEntryCase(const wchar_t* option) noexcept
+		{
+			if (!option) return nullptr;
+			for (const auto& entry : kFatalEntryCases)
+				if (wcscmp(option, entry.option) == 0) return &entry;
+			return nullptr;
+		}
+
+		__declspec(noinline) void ThrowForFatalEntryTest()
+		{
+			throw std::runtime_error("fatal-entry-test");
+		}
+
+		__declspec(noinline) void CallThrowingFromNoexcept() noexcept
+		{
+			// 经 volatile 函数指针调用，编译期看不出会抛出；运行期穿过 noexcept 边界触发 terminate。
+			void (*volatile target)() = &ThrowForFatalEntryTest;
+			target();
+		}
+
+		struct PureCallBase
+		{
+			PureCallBase() { CallVirtualDuringConstruction(); }
+			virtual ~PureCallBase() = default;
+			virtual void Pure() = 0;
+			__declspec(noinline) void CallVirtualDuringConstruction() { Pure(); }
+		};
+		struct PureCallDerived final : PureCallBase
+		{
+			void Pure() override {}
+		};
+
+		[[noreturn]] void FireFatalEntryTrigger(FatalEntryTrigger trigger)
+		{
+#ifdef _DEBUG
+			// Debug CRT 的参数校验会先弹断言框；隔离 child 只输出到调试器，再进入处理器。
+			_CrtSetReportMode(_CRT_ASSERT, _CRTDBG_MODE_DEBUG);
+			_CrtSetReportMode(_CRT_ERROR, _CRTDBG_MODE_DEBUG);
+#endif
+			switch (trigger)
+			{
+			case FatalEntryTrigger::RaiseMain:
+				Inkeys::Fatal::RaiseNow(Inkeys::Fatal::Reason::DebugInjected, 1);
+			case FatalEntryTrigger::WatchdogReport:
+				Inkeys::Fatal::Report(Inkeys::Fatal::Reason::DebugInjected, 2);
+				(void)Inkeys::Fatal::StartWatchdog();
+				break;
+			case FatalEntryTrigger::WatchdogHang:
+				// 模拟工作单元卡住：Beat 后不再推进，看门狗 15 秒后在自己的线程触发。
+				Inkeys::Fatal::Beat(Inkeys::Fatal::Slot::UiScheduler);
+				(void)Inkeys::Fatal::StartWatchdog();
+				break;
+			case FatalEntryTrigger::Abort:
+				abort();
+			case FatalEntryTrigger::TerminateWorker:
+			{
+				std::thread worker([] { ThrowForFatalEntryTest(); });
+				worker.join();
+				break;
+			}
+			case FatalEntryTrigger::NoexceptViolation:
+				CallThrowingFromNoexcept();
+				break;
+			case FatalEntryTrigger::InvalidParameter:
+			{
+				char* volatile destination = nullptr;
+				(void)strcpy_s(destination, 1, "x");
+				break;
+			}
+			case FatalEntryTrigger::PureCall:
+			{
+				PureCallDerived object;
+				object.Pure();
+				break;
+			}
+			default:
+				break;
+			}
+			for (;;) Sleep(INFINITE);
 		}
 
 		[[nodiscard]] FailedArmTestScenario ParseFailedArmTest(const wchar_t* option) noexcept
@@ -1155,8 +1501,9 @@ namespace Inkeys::Shutdown
 				&& wcscmp(argv[6], L"--report-disk-full-once") == 0;
 			const bool autoLostIntentStall = argc == 7
 				&& wcscmp(argv[6], L"--auto-lost-intent-report-stall") == 0;
+			const FatalEntryCase* fatalEntry = argc == 7 ? FindFatalEntryCase(argv[6]) : nullptr;
 			if (argc == 7 && !manualReportStall && !manualHold
-				&& !noRestartStall && !reportDiskFullOnce && !autoLostIntentStall) return 81;
+				&& !noRestartStall && !reportDiskFullOnce && !autoLostIntentStall && !fatalEntry) return 81;
 			unsigned long long pidValue = 0, parentValue = 0, acknowledgeValue = 0;
 			if (!ParseUnsigned(argv[2], pidValue) || pidValue == 0 || pidValue > MAXDWORD
 				|| !ParseUnsigned(argv[3], parentValue) || parentValue == 0
@@ -1234,6 +1581,7 @@ namespace Inkeys::Shutdown
 					CrashHandler::IsolatedUefTestMode::ReportDiskFullOnce);
 			CrashHandler::Initialize();
 			if (!SetEvent(acknowledge)) return 85;
+			if (fatalEntry) FireFatalEntryTrigger(fatalEntry->trigger);
 			// 已授权的测试 child 使用真实生产 UEF，异常不得在正常 C++ catch 中吞掉。
 			RaiseException(0xE143C001, EXCEPTION_NONCONTINUABLE, 0, nullptr);
 			return 86;
@@ -1261,7 +1609,7 @@ namespace Inkeys::Shutdown
 		}
 
 		[[nodiscard]] bool RunRealUefProcessTest(RealUefScenario scenario = RealUefScenario::Auto,
-			bool wrongParentIdentityForTest = false)
+			bool wrongParentIdentityForTest = false, const FatalEntryCase* fatalEntry = nullptr)
 		{
 			const wchar_t* failedArmOption = FailedArmOption(scenario);
 			const bool manualReportStall = scenario == RealUefScenario::ManualStall;
@@ -1323,6 +1671,7 @@ namespace Inkeys::Shutdown
 			if (noRestartStall) arguments += L" --no-restart-report-stall";
 			if (reportDiskFullOnce) arguments += L" --report-disk-full-once";
 			if (autoLostIntentStall) arguments += L" --auto-lost-intent-report-stall";
+			if (fatalEntry) arguments += L" " + std::wstring(fatalEntry->option);
 			if (failedArmOption)
 			{
 				std::wstring launcherImage;
@@ -1421,7 +1770,9 @@ namespace Inkeys::Shutdown
 				L".dmp", dumpPath, dumpBytes) && dumpBytes >= 32 && ValidateDumpFile(dumpPath);
 			const bool report = FindCrashArtifact(crashDirectory, process.dwProcessId,
 				L".txt", reportPath, reportBytes)
-				&& ValidateCrashReport(reportPath, process.dwProcessId);
+				&& ValidateCrashReport(reportPath, process.dwProcessId,
+					fatalEntry ? "ExceptionCode: 0xE1430100" : "ExceptionCode: 0xE143C001",
+					fatalEntry ? fatalEntry->reason : nullptr);
 			WIN32_FIND_DATAW partialFound{};
 			HANDLE partialSearch = FindFirstFileW((crashDirectory + L"\\*_"
 				+ std::to_wstring(process.dwProcessId) + L".dm_").c_str(),
@@ -2057,7 +2408,7 @@ namespace Inkeys::Shutdown
 			{ CleanupRealCase::NaturalClose, L"C11-natural-close" },
 			{ CleanupRealCase::ReadDesktopCommitted, L"C09-read-committed" },
 			{ CleanupRealCase::ReadPptCommitted, L"C10-read-committed" },
-			{ CleanupRealCase::ReadPptForeignSession, L"C10-read-foreign-session" }
+			{ CleanupRealCase::ReadPptFreshStore, L"C10-read-fresh-store" }
 		};
 
 		CleanupRealCase ParseCleanupRealCase(const wchar_t* option) noexcept
@@ -2077,7 +2428,7 @@ namespace Inkeys::Shutdown
 		bool IsCleanupRealReader(CleanupRealCase scenario) noexcept
 		{
 			return scenario >= CleanupRealCase::ReadDesktopCommitted
-				&& scenario <= CleanupRealCase::ReadPptForeignSession;
+				&& scenario <= CleanupRealCase::ReadPptFreshStore;
 		}
 
 		bool AllZeroCleanupBytes(const void* data, size_t size) noexcept
@@ -2090,7 +2441,7 @@ namespace Inkeys::Shutdown
 		bool ValidCleanupReceipt(const CleanupRealReceipt& receipt, bool desktop) noexcept
 		{
 			if (AllZeroCleanupBytes(receipt.fileGuid, 16)
-				|| AllZeroCleanupBytes(receipt.workspaceGuid, 16)
+				|| AllZeroCleanupBytes(receipt.workspaceGuid, 16) != desktop
 				|| AllZeroCleanupBytes(receipt.pageGuid, 16)
 				|| !AllZeroCleanupBytes(receipt.reserved, sizeof(receipt.reserved))
 				|| !receipt.uinkLength || receipt.uinkLength > 8u * 1024u * 1024u
@@ -2099,67 +2450,34 @@ namespace Inkeys::Shutdown
 				|| receipt.retainedCanvasCount > 16 || receipt.deviceCount > 4
 				|| receipt.totalPages == 0 || receipt.totalPages > 3
 				|| receipt.pageIndex > receipt.totalPages || receipt.bindingMode > 4
-				|| receipt.pageKind > 4 || receipt.processLocalIdentity > 1 || receipt.desktopTrigger > 1
-				|| AllZeroCleanupBytes(receipt.indexSha256, 32)
+				|| receipt.pageKind > 4 || receipt.processLocalIdentity > 1
 				|| AllZeroCleanupBytes(receipt.uinkSha256, 32)
 				|| AllZeroCleanupBytes(receipt.geometrySha256, 32)) return false;
-			// 日期与session都是固定ASCII字段；禁止截断、非canonical尾部和隐藏附加路径。
-			const auto canonical = [](const char* text, size_t capacity, size_t length) noexcept
-			{
-				if (length >= capacity || text[length] != '\0') return false;
-				for (size_t i = length; i != capacity; ++i) if (text[i]) return false;
-				return true;
-			};
-			if (!canonical(receipt.storageSession, 40, 36)) return false;
-			bool nonzeroSession = false;
-			for (size_t i = 0; i != 36; ++i)
-			{
-				const char value = receipt.storageSession[i];
-				if (i == 8 || i == 13 || i == 18 || i == 23) { if (value != '-') return false; }
-				else
-				{
-					if (!((value >= '0' && value <= '9') || (value >= 'a' && value <= 'f'))) return false;
-					if (value != '0') nonzeroSession = true;
-				}
-			}
-			if (!nonzeroSession) return false;
-			if (!AllZeroCleanupBytes(receipt.localDate, 16))
-			{
-				if (!canonical(receipt.localDate, 16, 10)) return false;
-				for (size_t i = 0; i != 10; ++i)
-					if (i == 4 || i == 7) { if (receipt.localDate[i] != '-') return false; }
-					else if (receipt.localDate[i] < '0' || receipt.localDate[i] > '9') return false;
-			}
-			else if (!AllZeroCleanupBytes(receipt.localDate, 16)) return false;
 			if (desktop)
 			{
-				if (receipt.workspaceType != 0 || receipt.pageIndex != 0 || receipt.totalPages != 1
-					|| receipt.bindingMode || receipt.pageKind || receipt.processLocalIdentity
-					|| receipt.mutationRevision || receipt.bindingRevision || receipt.targetRevision || receipt.sessionRevision
-					|| !receipt.sequenceInSession || !receipt.dailySequence || receipt.activeCanvasCount != 1
-					|| receipt.retainedCanvasCount || !AllZeroCleanupBytes(receipt.presentationKey, 16)
-					|| !AllZeroCleanupBytes(receipt.slideIds, sizeof(receipt.slideIds))
-					|| !canonical(receipt.localDate, 16, 10)) return false;
-				const auto digit = [&](size_t index) noexcept { return static_cast<unsigned>(receipt.localDate[index] - '0'); };
-				const unsigned year = digit(0) * 1000 + digit(1) * 100 + digit(2) * 10 + digit(3);
-				const unsigned month = digit(5) * 10 + digit(6), day = digit(8) * 10 + digit(9);
-				if (!year || month < 1 || month > 12 || !day) return false;
-				constexpr unsigned days[]{ 31,28,31,30,31,30,31,31,30,31,30,31 };
-				const bool leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
-				if (day > days[month - 1] + (month == 2 && leap ? 1u : 0u)) return false;
+				const auto* end = static_cast<const char*>(memchr(receipt.desktopRelativePath, '\0', sizeof(receipt.desktopRelativePath)));
+				if (!end || !AllZeroCleanupBytes(end, sizeof(receipt.desktopRelativePath) - (end - receipt.desktopRelativePath)) ||
+					!ValidCleanupDesktopPath({ receipt.desktopRelativePath, static_cast<size_t>(end - receipt.desktopRelativePath) }))
+					return false;
+				return receipt.workspaceType == 0 && receipt.pageIndex == 0 && receipt.totalPages == 1
+					&& !receipt.bindingMode && !receipt.pageKind && !receipt.processLocalIdentity
+					&& !receipt.mutationRevision && !receipt.bindingRevision && !receipt.targetRevision && !receipt.sessionRevision
+					&& receipt.activeCanvasCount == 1 && !receipt.retainedCanvasCount && !receipt.deviceCount
+					&& !receipt.intervalOrdinal && receipt.strokeCount == 1
+					&& receipt.desktopTopology == (kCleanupDesktopImplicitDevice | kCleanupDesktopImplicitWorkspace)
+					&& (receipt.desktopInkSample == CleanupDesktopInkSample::A || receipt.desktopInkSample == CleanupDesktopInkSample::B)
+					&& AllZeroCleanupBytes(receipt.presentationKey, 16)
+					&& AllZeroCleanupBytes(receipt.slideIds, sizeof(receipt.slideIds));
 			}
-			else
-			{
-				// 首批仅两张固定StableSlideId和独立EndScreen，拒绝未知enum/另一页拓扑。
-				if (receipt.workspaceType != 2 || receipt.bindingMode != 0 || receipt.pageKind > 1
-					|| receipt.processLocalIdentity || receipt.totalPages != 2 || receipt.activeCanvasCount != 3
-					|| receipt.retainedCanvasCount || !receipt.mutationRevision || receipt.bindingRevision != 1
-					|| !receipt.targetRevision || receipt.dailySequence || receipt.sequenceInSession || receipt.desktopTrigger
-					|| receipt.slideIds[0] != 601 || receipt.slideIds[1] != 602 || receipt.slideIds[2] || receipt.slideIds[3]
-					|| AllZeroCleanupBytes(receipt.presentationKey, 16) || !AllZeroCleanupBytes(receipt.localDate, 16)
-					|| (receipt.pageKind == 0 ? receipt.pageIndex >= receipt.totalPages : receipt.pageIndex != receipt.totalPages)) return false;
-			}
-			return true;
+			// 拓扑含两张幻灯片和结束页；夹具只给第 1 张写墨，只有该页登记。
+			return receipt.workspaceType == 2 && receipt.bindingMode == 0 && receipt.pageKind == 0
+				&& !receipt.processLocalIdentity && receipt.totalPages == 2 && receipt.activeCanvasCount == 1
+				&& !receipt.retainedCanvasCount && !receipt.mutationRevision && receipt.bindingRevision == 1
+				&& receipt.targetRevision && !receipt.desktopTopology && receipt.desktopInkSample == CleanupDesktopInkSample::None
+				&& receipt.slideIds[0] == 601 && receipt.slideIds[1] == 602 && !receipt.slideIds[2] && !receipt.slideIds[3]
+				&& !AllZeroCleanupBytes(receipt.presentationKey, 16)
+				&& AllZeroCleanupBytes(receipt.desktopRelativePath, sizeof(receipt.desktopRelativePath))
+				&& receipt.pageIndex == 0 && receipt.intervalOrdinal == 0;
 		}
 
 		struct CleanupRealPathLeases
@@ -2238,7 +2556,7 @@ namespace Inkeys::Shutdown
 			if (!view.value) return 83;
 			auto* packet = static_cast<CleanupRealPacket*>(view.value);
 			const auto& header = packet->header;
-			const bool pptReader = scenario == CleanupRealCase::ReadPptCommitted || scenario == CleanupRealCase::ReadPptForeignSession;
+			const bool pptReader = scenario == CleanupRealCase::ReadPptCommitted || scenario == CleanupRealCase::ReadPptFreshStore;
 			CleanupRealTrace initialTrace{};
 			memcpy(&initialTrace, &packet->trace, sizeof(initialTrace));
 			// 旧HWND仅用于重构bindingToken，绝不赋予对已死进程窗口的操作权。
@@ -2306,7 +2624,7 @@ namespace Inkeys::Shutdown
 			packet->header.expectedIntent = 1;
 			memcpy(packet->header.nonce, &run.nonce, 16);
 			if (expected) packet->expected = *expected;
-			if (scenario == CleanupRealCase::ReadPptCommitted || scenario == CleanupRealCase::ReadPptForeignSession)
+			if (scenario == CleanupRealCase::ReadPptCommitted || scenario == CleanupRealCase::ReadPptFreshStore)
 				packet->trace.oldDrawpad = originDrawpad;
 			if (!DuplicateHandle(GetCurrentProcess(), mapping.value, GetCurrentProcess(),
 				&childMapping.value, FILE_MAP_WRITE, TRUE, 0)) return false;
@@ -2406,9 +2724,9 @@ namespace Inkeys::Shutdown
 					&& (trace.armState == 2 || trace.armState == 4) && trace.gateSuccessPresents > trace.baselineSuccessPresents;
 			if (exitCode != 0 || packet->header.result != 1 || stage != static_cast<LONG>(CleanupRealStage::Finished)) return false;
 			if (IsCleanupRealReader(scenario))
-				return trace.readerSucceeded == 1 && (scenario == CleanupRealCase::ReadPptForeignSession
-					|| (ValidCleanupReceipt(packet->observed, scenario == CleanupRealCase::ReadDesktopCommitted) && expected
-						&& memcmp(&packet->observed, expected, sizeof(*expected)) == 0));
+				return trace.readerSucceeded == 1 && expected &&
+					ValidCleanupReceipt(packet->observed, scenario == CleanupRealCase::ReadDesktopCommitted) &&
+					memcmp(&packet->observed, expected, sizeof(*expected)) == 0;
 			if (scenario == CleanupRealCase::PresenterRelease || scenario == CleanupRealCase::WindowBeforeRelease
 				|| scenario == CleanupRealCase::WindowCreatedRelease)
 				return trace.startReturned == 1 && trace.stopReturned == 1 && trace.oldSignalCancelled == 1
@@ -2421,6 +2739,59 @@ namespace Inkeys::Shutdown
 					&& trace.afterGraceSuccessPresents > trace.baselineSuccessPresents && trace.stopReturned == 1;
 			return trace.startReturned == 1 && trace.stopReturned == 1 && trace.intentObserved == 1
 				&& (trace.armState == 2 || trace.armState == 4) && trace.ordinaryDeadline > trace.closeRequestTick;
+		}
+
+		bool RemoveCleanupPptStorage(const std::wstring& runDirectory)
+		{
+			// 仅清理当前 C10 子进程创建的文稿文件，保留监督器证据并禁止跨重解析点。
+			const auto artifacts = runDirectory + L"\\artifacts";
+			const auto scenario = artifacts + L"\\C10";
+			const auto save = scenario + L"\\Save";
+			const auto root = save + L"\\Ink";
+			const auto presentation = root + L"\\presentation";
+			for (const auto* directory : { &runDirectory, &artifacts, &scenario, &save, &root, &presentation })
+			{
+				const DWORD attributes = GetFileAttributesW(directory->c_str());
+				if (attributes == INVALID_FILE_ATTRIBUTES) return true;
+				if (!(attributes & FILE_ATTRIBUTE_DIRECTORY) || (attributes & FILE_ATTRIBUTE_REPARSE_POINT)) return false;
+			}
+			WIN32_FIND_DATAW entry{};
+			const HANDLE search = FindFirstFileW((presentation + L"\\fixture-source.pptx_*").c_str(), &entry);
+			bool succeeded = true;
+			if (search != INVALID_HANDLE_VALUE)
+			{
+				do
+				{
+					if (!(entry.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ||
+						(entry.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT))
+					{
+						succeeded = false;
+						continue;
+					}
+					const auto document = presentation + L"\\" + entry.cFileName;
+					WIN32_FIND_DATAW file{};
+					const HANDLE files = FindFirstFileW((document + L"\\*.uink").c_str(), &file);
+					if (files != INVALID_HANDLE_VALUE)
+					{
+						do
+						{
+							if ((file.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) ||
+								!DeleteFileW((document + L"\\" + file.cFileName).c_str())) succeeded = false;
+						} while (FindNextFileW(files, &file));
+						if (GetLastError() != ERROR_NO_MORE_FILES) succeeded = false;
+						FindClose(files);
+					}
+					succeeded = RemoveDirectoryW(document.c_str()) && succeeded;
+				} while (FindNextFileW(search, &entry));
+				if (GetLastError() != ERROR_NO_MORE_FILES) succeeded = false;
+				FindClose(search);
+			}
+			for (const auto* directory : { &presentation, &root, &save, &scenario, &artifacts })
+			{
+				// artifacts 里可能还有普通监督证据，只在它为空时一并移除。
+				if (!RemoveDirectoryW(directory->c_str()) && directory != &artifacts) succeeded = false;
+			}
+			return succeeded;
 		}
 
 		int RunCleanupRealTests(CleanupRealCase scenario)
@@ -2452,7 +2823,10 @@ namespace Inkeys::Shutdown
 			const bool ppt = scenario == CleanupRealCase::PptHold || scenario == CleanupRealCase::PptRelease;
 			if (passed && (desktop || ppt))
 			{
-				const bool receiptValid = ValidCleanupReceipt(observed, desktop);
+				const auto expectedSample = scenario == CleanupRealCase::DesktopHold
+					? CleanupDesktopInkSample::A : CleanupDesktopInkSample::B;
+				const bool receiptValid = ValidCleanupReceipt(observed, desktop)
+					&& (!desktop || observed.desktopInkSample == expectedSample);
 				const bool readable = receiptValid && RunCleanupRealProcess(run,
 					desktop ? CleanupRealCase::ReadDesktopCommitted : CleanupRealCase::ReadPptCommitted,
 					nullptr, nullptr, &observed, producerPid, 0, producerDrawpad);
@@ -2460,13 +2834,19 @@ namespace Inkeys::Shutdown
 				passed = passed && readable;
 				if (ppt)
 				{
-					const bool foreign = receiptValid && RunCleanupRealProcess(run, CleanupRealCase::ReadPptForeignSession,
+					const bool independent = receiptValid && RunCleanupRealProcess(run, CleanupRealCase::ReadPptFreshStore,
 						nullptr, nullptr, &observed, producerPid, 0, producerDrawpad);
-					PrintTestResult("cleanup-real-foreign-session-rejected", foreign);
-					passed = passed && foreign;
+					PrintTestResult("cleanup-real-fresh-store-keeps-existing-bytes", independent);
+					passed = passed && independent;
 				}
 			}
-			DeleteFileW(run.copiedImage.c_str()); // reader阶段完毕；仅本次copy，不清孤儿版本或未知数据。
+			if (ppt)
+			{
+				const bool cleaned = RemoveCleanupPptStorage(run.directory);
+				PrintTestResult("cleanup-real-ppt-storage-cleaned", cleaned);
+				passed = passed && cleaned;
+			}
+			DeleteFileW(run.copiedImage.c_str()); // reader阶段完毕，释放本次镜像副本。
 			return passed ? 0 : 65;
 		}
 
@@ -2509,6 +2889,7 @@ namespace Inkeys::Shutdown
 				passed = passed && outcome;
 			};
 			check("natural-close", RunProcessCase(image, L"close-natural", 15000, true, false));
+			check("restart-continuous-lease", RunProcessCase(image, L"restart-lease", 15000, true, true));
 			check("natural-restart", RunProcessCase(image, L"restart-natural", 15000, true, true));
 			check("crash-restart-natural", RunProcessCase(image, L"crash-natural", 15000, true, true));
 			check("forced-restart", RunProcessCase(image, L"restart-hung-short", 3000, false, true));
@@ -2680,7 +3061,7 @@ namespace Inkeys::Shutdown
 			if (now >= deadline) break; // 已耗/已过期都沿用原始截止，不重新加15秒。
 			Sleep(static_cast<DWORD>(deadline - now));
 		}
-		const DWORD exitCode = intent == Intent::Restart
+		const DWORD exitCode = (intent == Intent::Restart || intent == Intent::UpdateRestart)
 			? kFailedArmRestartForcedExitCode : kFailedArmCloseForcedExitCode;
 		for (;;)
 		{
@@ -2788,7 +3169,43 @@ namespace Inkeys::Shutdown
 				{
 					if (argc == 2) exitCode = RunNoGuiTests();
 					else if (argc == 3 && EqualNoCase(argv[2], L"--failed-arm-only")) exitCode = RunNoGuiTests(true);
+					else if (argc == 3 && EqualNoCase(argv[2], L"--instance-lease-only"))
+					{
+						std::wstring image;
+						exitCode = CurrentImagePath(image) && RunProcessCase(image, L"restart-lease", 15000, true, true) ? 0 : 62;
+					}
+					else if (argc == 3 && EqualNoCase(argv[2], L"--ordinary-restart-only"))
+					{
+						std::wstring image;
+						bool passed = CurrentImagePath(image);
+						for (const wchar_t* scenario : { L"restart-hidden-natural", L"restart-hidden-forced", L"restart-hidden-handshake" })
+						{
+							const bool result = RunEarlyRestartCase(image, scenario);
+							PrintTestResult(EqualNoCase(scenario, L"restart-hidden-natural") ? "early-restart-natural"
+								: EqualNoCase(scenario, L"restart-hidden-forced") ? "early-restart-deadline" : "early-restart-handshake-deadline", result);
+							passed = result && passed;
+						}
+						const bool update = RunProcessCase(image, L"update-held", 15000, true, true);
+						PrintTestResult("known-update-restart", update);
+						const bool crash = RunProcessCase(image, L"crash-held", 15000, true, true);
+						PrintTestResult("crash-restart-still-after-exit", crash);
+						exitCode = passed && update && crash ? 0 : 62;
+					}
 					else if (argc == 3 && EqualNoCase(argv[2], L"--startup-failure-only")) exitCode = RunStartupFailureTests();
+					else if ((argc == 3 || argc == 4) && EqualNoCase(argv[2], L"--fatal-entry-only"))
+					{
+						// 教学安全模式：逐个入口在隔离 child 中触发，确认进入生产处理核心、写出原因并自动重启一次。
+						bool passed = true, matched = false;
+						for (const auto& entry : kFatalEntryCases)
+						{
+							if (argc == 4 && !EqualNoCase(argv[3], entry.option + 2)) continue;
+							matched = true;
+							const bool result = RunRealUefProcessTest(RealUefScenario::Auto, false, &entry);
+							PrintTestResult(entry.name, result);
+							passed = result && passed;
+						}
+						exitCode = matched && passed ? 0 : 62;
+					}
 					else if (argc == 4 && EqualNoCase(argv[2], L"--startup-failure-only")
 						&& ParseStartupFailureSite(argv[3]) != StartupFailureSite::None)
 						exitCode = RunStartupFailureTests(ParseStartupFailureSite(argv[3]));

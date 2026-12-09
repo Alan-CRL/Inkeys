@@ -1,4 +1,4 @@
-module;
+﻿module;
 
 #include <windows.h>
 
@@ -27,7 +27,11 @@ module;
 #include <thread>
 #include <utility>
 
+#include "../../Helper/Helper.Fatal.h"
+
 module Inkeys.UI.RenderPipeline;
+
+import Inkeys.UI.UI3.FramePacing;
 
 #include "RenderPipeline.Diagnostics.h"
 
@@ -49,7 +53,6 @@ namespace Inkeys::UI::RenderPipeline
 		};
 
 		constexpr auto ClientCount = static_cast<std::size_t>(Client::Count);
-		constexpr auto FrameInterval = std::chrono::nanoseconds(16'666'667);
 		constexpr std::array<Client, ClientCount> DispatchOrder{
 			Client::Bar,
 			Client::StartupPreview,
@@ -58,7 +61,6 @@ namespace Inkeys::UI::RenderPipeline
 			Client::PptMiddleLeft,
 			Client::PptMiddleRight,
 			Client::Settings,
-			Client::WhiteboardFreeze,
 		};
 
 		[[nodiscard]] constexpr std::size_t Index(Client client) noexcept
@@ -104,7 +106,7 @@ namespace Inkeys::UI::RenderPipeline
 		std::string FormatDiagnostics(const DiagnosticsDetail::DiagnosticsAccumulator& diagnostics)
 		{
 			static constexpr const char* clientNames[]{ "Bar", "StartupPreview", "PptBottomLeft",
-				"PptBottomRight", "PptMiddleLeft", "PptMiddleRight", "Settings", "WhiteboardFreeze" };
+				"PptBottomRight", "PptMiddleLeft", "PptMiddleRight", "Settings" };
 			static constexpr const char* resultNames[]{ "idle", "continue", "retry", "deviceLost", "stop" };
 			static constexpr const char* stageNames[]{ "presentLockWait", "draw", "getDC", "ULW", "releaseDC", "endDraw",
 				"wakeAndSnapshot", "displayTransition", "submitTargetsAndLayout",
@@ -176,7 +178,13 @@ namespace Inkeys::UI::RenderPipeline
 		DeviceEpoch currentEpoch;
 		std::optional<DeviceEpoch> preparedEpoch;
 		std::optional<DeviceEpoch> pendingEpoch;
-		std::uint64_t nextGeneration = 1;
+		std::uint64_t NextDeviceGeneration() noexcept
+		{
+			// 0 表示无缓存，最高位由 Draw3 使用。初始化和恢复沿用原有的分配顺序。
+			static std::uint64_t generation = 0;
+			if (++generation == (1ull << 63)) generation = 1;
+			return generation;
+		}
 		std::atomic_bool initialized = false;
 
 		HRESULT CreateRenderDevice(
@@ -256,7 +264,7 @@ namespace Inkeys::UI::RenderPipeline
 			{
 				std::scoped_lock lock(assetMutex);
 				backend = currentEpoch.backend;
-				generation = nextGeneration++;
+				generation = NextDeviceGeneration();
 			}
 
 			DeviceEpoch recovered;
@@ -604,6 +612,7 @@ namespace Inkeys::UI::RenderPipeline
 		std::atomic_bool stopRequested = false;
 		std::atomic_bool controlRequested = false;
 		std::atomic_bool running = false;
+		std::atomic_int frameRate = 60;
 	};
 
 	Scheduler::Scheduler() : impl_(new Impl) {}
@@ -612,6 +621,11 @@ namespace Inkeys::UI::RenderPipeline
 	{
 		delete impl_;
 		impl_ = nullptr;
+	}
+
+	void Scheduler::SetFrameRate(int framesPerSecond) noexcept
+	{
+		if (impl_) impl_->frameRate.store(framesPerSecond == 30 ? 30 : 60, std::memory_order_release);
 	}
 
 	bool Scheduler::Start(ContextProvider contextProvider,
@@ -673,6 +687,7 @@ namespace Inkeys::UI::RenderPipeline
 						// 生命周期控制始终先于设备恢复重试，且与渲染回调同线程串行。
 						for (auto& task : tasks)
 						{
+							Inkeys::Fatal::Beat(Inkeys::Fatal::Slot::UiScheduler);
 							try { task(); }
 							catch (...) {}
 						}
@@ -701,9 +716,11 @@ namespace Inkeys::UI::RenderPipeline
 					};
 				ClientMask pending = takeRequested();
 				bool recoveryPending = false;
-				auto nextDeadline = std::chrono::steady_clock::now();
+				auto previousFrame = std::chrono::steady_clock::time_point{};
 				while (!impl_->stopRequested.load(std::memory_order_acquire))
 				{
+					// 教学安全模式卡死检测：每个工作单元开始时 Beat，只在真正空闲等待前 Idle。
+					Inkeys::Fatal::Beat(Inkeys::Fatal::Slot::UiScheduler);
 					pending |= takeControl();
 					impl_->EmitDiagnostics();
 					if (pending == 0)
@@ -725,7 +742,9 @@ namespace Inkeys::UI::RenderPipeline
 									waitMs = static_cast<DWORD>(delay.count());
 							}
 							// 异常转 idle 后只等到诊断期限；超时不制造任何渲染请求。
+							Inkeys::Fatal::Idle(Inkeys::Fatal::Slot::UiScheduler);
 							WaitForSingleObject(impl_->wakeEvent, waitMs);
+							Inkeys::Fatal::Beat(Inkeys::Fatal::Slot::UiScheduler);
 							pending = takeRequested();
 							pending |= takeControl();
 						}
@@ -733,10 +752,22 @@ namespace Inkeys::UI::RenderPipeline
 						if (pending == 0) continue;
 					}
 
+					// 每批读取同一共享节拍；切档从上批时间重算，不改变各客户端的续帧/休眠语义。
+					const int frameRate = impl_->frameRate.load(std::memory_order_acquire);
+					const auto interval = std::chrono::nanoseconds((1'000'000'000LL + frameRate - 1) / frameRate);
+					const auto nextDeadline = previousFrame + interval;
 					const auto now = std::chrono::steady_clock::now();
-					if (now < nextDeadline) std::this_thread::sleep_until(nextDeadline);
+					if (now < nextDeadline)
+					{
+						// 不依赖Draw3绘制态的系统timer period，避免粗粒度sleep把60Hz节拍拖成约30Hz。
+						// 复用现有高分辨率/兼容timer；失败才回退原等待，不设置自旋尾段。
+						const double remainingMs = std::chrono::duration<double, std::milli>(nextDeadline - now).count();
+						if (!Inkeys::UI::UI3::TryWaitForRemainingFrameTime(remainingMs))
+							std::this_thread::sleep_until(nextDeadline);
+						Inkeys::Fatal::Beat(Inkeys::Fatal::Slot::UiScheduler);
+					}
 					const auto frameTime = std::chrono::steady_clock::now();
-					nextDeadline = frameTime + FrameInterval;
+					previousFrame = frameTime;
 					pending |= takeRequested();
 
 					ContextProvider contextProvider;
@@ -762,6 +793,9 @@ namespace Inkeys::UI::RenderPipeline
 						const auto recoveryStart = frameSampleActive
 							? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
 						const bool recovered = deviceRecovery && deviceRecovery();
+						// 共享设备恢复失败只记到 UiDeviceRecovery；持续 10 秒交给教学安全模式。
+						if (recovered) Inkeys::Fatal::RecordSuccess(Inkeys::Fatal::FailureSlot::UiDeviceRecovery);
+						else Inkeys::Fatal::RecordFailure(Inkeys::Fatal::FailureSlot::UiDeviceRecovery);
 						const auto recoveryEnd = frameSampleActive
 							? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
 						if (rawActive)
@@ -830,6 +864,7 @@ namespace Inkeys::UI::RenderPipeline
 							sample->epoch = context.epoch.generation;
 							sample->backend = context.epoch.backend;
 						}
+						Inkeys::Fatal::Beat(Inkeys::Fatal::Slot::UiScheduler);
 						const auto callbackStart = frameSampleActive
 							? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
 						{
@@ -893,6 +928,7 @@ namespace Inkeys::UI::RenderPipeline
 						retried |= registered;
 					}
 				}
+				Inkeys::Fatal::Idle(Inkeys::Fatal::Slot::UiScheduler);
 				// 退出只投递已经到期的记录，不为诊断延迟进程关闭。
 				impl_->EmitDiagnostics();
 				std::deque<ControlTask> finalTasks;
@@ -1130,7 +1166,7 @@ namespace Inkeys::UI::RenderPipeline
 		}
 
 		DeviceEpoch initialEpoch;
-		hr = CreateRenderDevice(Backend::Warp, nextGeneration++, initialEpoch);
+		hr = CreateRenderDevice(Backend::Warp, NextDeviceGeneration(), initialEpoch);
 		if (FAILED(hr))
 		{
 			std::scoped_lock lock(assetMutex);
@@ -1221,7 +1257,7 @@ namespace Inkeys::UI::RenderPipeline
 				return S_FALSE;
 			}
 			preparedEpoch.reset();
-			generation = nextGeneration++;
+			generation = NextDeviceGeneration();
 		}
 		DeviceEpoch prepared;
 		const HRESULT hr = CreateRenderDevice(backend, generation, prepared);
@@ -1255,6 +1291,7 @@ namespace Inkeys::UI::RenderPipeline
 	void Request(ClientMask mask) noexcept { scheduler.Request(mask); }
 	bool PostControl(ControlTask task) { return scheduler.PostControl(std::move(task)); }
 	void WakeForStop() noexcept { scheduler.WakeForStop(); }
+	void SetFrameRate(int framesPerSecond) noexcept { scheduler.SetFrameRate(framesPerSecond); }
 	bool ConfigureRawCapture(std::size_t capacity) { return scheduler.ConfigureRawCapture(capacity); }
 	std::optional<RawCaptureReport> TakeRawCapture() noexcept { return scheduler.TakeRawCapture(); }
 	bool SetDiagnosticsSink(DiagnosticsSink sink) { return scheduler.SetDiagnosticsSink(std::move(sink)); }

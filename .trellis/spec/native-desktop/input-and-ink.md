@@ -36,7 +36,9 @@ Draw3 Host 在图形资源准备后才选择 RTS 或 Win32Mouse 输入，退出�
 
 ### 3. Contracts
 - Touch Down 临时接管视觉归属为 Touch，隐藏系统箭头与旧 Pen/Mouse 主光标；持久 `cursorOwner_` 不写 Touch。Touch Up/Cancel 不恢复旧 Hover，直到可确认的新 Pen 样本或真实 Mouse/TouchPad 消息接管。各活动 Touch 橡皮圆环仍按自己的 runtime 生成，Up 后随 runtime 清除。
-- Touch Pan 已由真实 Mouse 接管时，后续 Touch 指头不清 Mouse 样本；Pan 结束后若 Mouse 样本仍有效，保留 Mouse 归属。Pen 新 Hover/Contact 解除 Touch 抑制，Win7 不依赖新 Pointer API 才能恢复笔光标。
+- Touch Pan 已由真实 Mouse 接管时，后续 Touch 指头不清 Mouse 样本；Pan 结束后若 Mouse 样本仍有效，保留 Mouse 归属。Pen 新 Hover/Contact 解除 Touch 抑制，Win7 不依赖新 Pointer API 才能恢复笔光标。2026-11-06 起 Touch Pan 只指白板移动模式下由 Touch 持有且仍有手按住的画布平移（`SetTouchPanActive` 由 `CanvasPanInput::TouchPanHeld()` 驱动）；鼠标左键拖动平移不进入该状态，保持系统箭头，平移合同见 [runtime-and-rendering.md](../native/runtime-and-rendering.md#scenario-free-canvas-navigation-and-predictive-recovery)。
+- 2026-11-08多设备续接：移动模式加入Pen/PenTail真实导航，IsNavigationDevice同一producer predicate接受Pen Down/Move/终态，绘制latest保持；合法Pen不被suppressed误计或持续mailbox自我Stop，hover不急停。Touch持有互斥/笔suppression与可靠尾段保持。2026-11-12确认DM与RTS同HWND Activate/Enable冲突可破坏原接触链，故曾停用PTP双指扩展（RTS 同 HWND 至今仍禁止 DM owner 进入 COM/Activate）；不得把INPUT/EXPLICITHITTEST、SetContact或独立DM HWND初始化成功当作RTS共存证明。Mouse/Touch/Pen/PenTail继续使用既有RTS producer；设置及保留数值协议见[平移规范](canvas-pan.md)。2026-11-20第4步起该停用改为按实际后端：DM只在实际后端为WM_POINTER时创建，Win11+RTS改走窗口级触控板注册+Interaction Context，详见下文“输入后端选择（第4步）”与[平移规范](canvas-pan.md)。
+- 2026-11-13尺度与身份续接：MotionContext在有序Down选择，可信直接Touch/屏幕Pen用mm，其它或失效用DIP，回退仍考虑桌面/大屏模式。producer完整contact发布与绘制latest保持；RTS binding新增每Down稳定PenFeedbackContact token旁路，失败/取消/终态独立闭合。窗口RTS权威结果不借lastKnownSource清Pointer-local latch，样本/身份/抑制发布与组合读取同短锁，UI/触觉在锁外；具体API、fallback和测试合同集中在[平移规范](canvas-pan.md)。
 - Touch/Pen 提升的 `WM_MOUSE*` 先用 promoted 签名、消息时间屏障与可用的 `INPUT_MESSAGE_SOURCE.deviceType` 过滤；`IMDT_MOUSE/IMDT_TOUCHPAD` 可立即接管。Win7 来源不可用时保留 RTS Touch 与旧过滤链，不使用固定延时压制真实鼠标。
 - API 成功返回 `device=IMDT_UNAVAILABLE + origin=IMO_SYSTEM` 的 `WM_MOUSEMOVE` 在触摸抑制仍有效或持久owner为Pen时必须拒绝；Pen清样本后仍受保护。不论按键位、触点坐标是否一致或距离 Touch/Pen终态多久，均不创建 Mouse 样本、不改变 owner。明确 Mouse/TouchPad 来源继续走既有接管策略。
 - 来源 API 缺失/失败或其它未知来源仍保留已有位置回退；API 查询失败不能被当成已确认的系统注入。Win7 的真实设备行为仍需单独实测。
@@ -118,7 +120,7 @@ Headless 覆盖有效视觉归属、Touch 系统箭头显隐、兼容 Mouse 消�
 ### 2. Signatures
 
 - `RealTimeStylusInput::Initialize / UsesBasicPacketDescription / EnableContactPublication / Shutdown`；生产共享编排和 callback lease 位于 `Draw3.RtsStartup.h`。
-- `HostInputMode::{Disabled,RtsExtended,RtsBasicXY,Win32Mouse}`；`HostStartupStage::InputReady` 对应 `Milestone::Draw3InputReady`，保持原进度槽/权重。
+- `HostInputMode::{Disabled,RtsExtended,RtsBasicXY,Win32Mouse,Pointer}`（数值 0–4，定义移至 `Draw3.RtsStartup.h`，与 `CanvasDebug::InputPath` 同值）；`HostStartupStage::InputReady` 对应 `Milestone::Draw3InputReady`，保持原进度槽/权重。
 - `WindowController::SetMouseCompatibilityEnabled / CloseMouseInputAdmission` 和 `Draw3.MouseInput.h` 的生产鼠标状态；只向现有 ContactInputCoordinator 发布。
 
 ### 3. Contracts
@@ -154,6 +156,25 @@ Good：扩展Enable失败→X/Y成功；或两档失败→鼠标就绪并经原C
 ### 7. Wrong vs Correct
 
 Wrong：依赖旧Facade转发或把RTS false改为true放行。Correct：选择真实输入后端、完成旧producer停产，并通过同一Contact/Controller/历史保存链。通用进程自动重启不是本合同的替代。
+
+
+## 输入后端选择（第4步，2026-11-20）
+
+任务：`.trellis/tasks/11-19-draw3-input-backends`。真机验收（Win8.1 PTP 命中链、Win10 Pointer+DM、Win11 RTS 同窗共存、延迟对比）尚未执行，下列合同只由代码与无窗口测试证明。
+
+- 解析：`ResolveInputBackend(preference, largeScreen, major, minor, build)`（`Draw3.RtsStartup.h`）只在 Host 启动时调用一次。手动选择优先并直接尝试（2026-11-20 用户纠正：大屏触控模式不再覆盖手选）；手选 Pointer 在 6.2 以下系统解析为 RTS 并记 `PointerUnavailableOnOs`（设置页不置灰，只显示警告 ⓘ）。自动：大屏触控模式→RTS；桌面交互模式在 Win8.1/10（build<22000）选 Pointer，其余（Win7/8.0/11）选 RTS。运行期改偏好或大屏模式只影响下次启动。
+- 启动链：`StartInputAndNavigation` → `StartInputBackend`：先试解析结果，失败（停产已证明）后按固定链 RTS 扩展→基础 XY→WM_POINTER→鼠标兼容回退并跳过已试项；系统不支持 WM_POINTER 时不调用 Pointer。鼠标兼容回调失败只证明停产并记 `MouseFailed`，不在链中途 `BeginKnownFailure`/`RecordHostStartupFailure`（否则后续 RTS 初始化会落入失败截止）；全部失败后统一记录并启动失败截止。停产无法证明走 `[[noreturn]] FailUnprovenProducerStop`。Host 以 `InputRun`（偏好、大屏、解析结果、实际模式、`InputFallback` 位标志、触控板可用性）原子发布快照，启动日志一行记录全部字段（含 `touchpad=` 可用性枚举值）。
+- RTS 姿态：纯公式 `RtsStartup::DecodeStylusAngles`。双轴分支方位 `wrap(atan2(+tan(y), tan(x)))`（RTS 正 Y 远离用户）；直接角分支倾角 `π/2 − |altitude|`（倒置笔负仰角得到正确幅度，倒置标志独立）；两轴均 0 时倾角 0、方位 0（不传 −1，避免 Modeler 整笔方位未知）；`WrapStylusOrientation` 把 float 舍入到 2π 的值归 0。
+- Pointer producer（`WindowController`，`pointerInputSelected_`）：所有 WM_POINTER API 经 `GetProcAddress`，不调用 `EnableMouseInPointer`。PT_PEN/PT_TOUCH 只读当前消息（不回放历史）；`ptPixelLocationRaw` 减客户区原点，笔另用 HIMETRIC + `GetPointerDeviceRects` 浮点映射并以 1 px 偏差校验，失败退回像素。压力 mask 有效 /1024（合法 0 保留），缺失 −1；双轴 mask 都有效才算姿态（Pointer 正 Y 朝向用户，方位 `atan2(−y,x)`），缺任一轴两项 −1；触摸宽高按公式 E 取本帧 HID 原值换算（raw 记 HID），不可用时退回 `rcContactRaw`（见下文“Touch contact size — formula E”）。`PEN_FLAG_INVERTED|ERASER` → `isInvertedCursor`。Up/取消/捕获变化/设备变化/销毁/停止均只发布一次终态。已接管的笔/触摸序列（含 `WM_POINTERCAPTURECHANGED`、类型查询失败但已登记的 `WM_POINTERLEAVE`）一律返回 0，不交默认处理；鼠标 Down/Up 的唯一生产者是 `WindowController::HandleCompatibilityMouse`，只按提升签名与 `IMDT_TOUCH/IMDT_PEN` 剔除提升消息，不用触摸时间屏障（否则吞掉同 tick 的真实鼠标 Up）。模型时间仍用到达 QPC；`PerformanceCount`、到达、发布、消费 QPC 只进诊断。
+- 诊断时间：RTS 的 `entry-qpc` 是回调入口时刻（Down/Up 的 arrival 行与三类回调的发布结果行都带；高频 Packets 只在抽样的发布结果行记录，不另写 arrival 行），`arrival-qpc` 是快照（模型）时间，`publish-qpc` 是发布调用返回后的时刻、可能晚于消费。入口至消费：RTS 用 `entry-qpc → consume-qpc`，Pointer 用 `pointer-input` 行的 `arrival`（消息到达 QPC）→ `consume-qpc`，`PerformanceCount` 另列。
+- 触控板入口（`SelectTouchpadEntry`）：Win8.1+ 实际 Pointer → 现有 DM owner（`Initialize(window, pointerReady)` 在任何 COM 前拒绝非 Pointer）；Win11 实际 RTS → `TouchpadInteractionOwner`（`RegisterTouchpadCapableWindow`、`GetPointerFrameTouchpadInfoHistory`、ninput 序号 2507 的 `ProcessPointerFramesInteractionContext2`，均手写声明并动态解析）；其余无入口。入口只在生产者就绪、回退结束后初始化。IC 是唯一惯性源；`WM_STOPINERTIA/WM_ENDINERTIA`（0x023B/0x023C）先 `bridge.Cancel()` 作废已排队位移再停止；设备变化只停识别、已接管序列继续消费到终态，新 Down 前清除已不存在的指针 ID。
+- 目标路由在输入闸门和页面加载检查之后、墨迹或手势建笔之前执行。
+  - **Signatures**　`TargetInputRouter::RouteDown(target, input, handle)` 返回 `Canvas`、`Claimed` 或 `Rejected`。
+  - **Contracts**　认领成功的 Down 通过 `MarkRouted` 锁定提供者、触点代次及已提交版本，原生产者继续发布 Move 与唯一终态。只有 Canvas 结果继续进入画布准入。
+  - **Validation & Error Matrix**　预约失败的接触隔离至终态。取消先于终态时交付 Cancel；注销邮箱型提供者等待确认的预算为 250 ms，超时回收已取消票据。
+  - **Tests Required**　`RoutedShortTapAndDrag` 验证认领后 ContactAdmitted 为假，`RoutedMouseAndTouchpadArbitration` 验证单一 Down 及空白回到画布，`RoutedMailboxReservationAndRetirement` 覆盖预约失败和注销超时。
+- 多指准入（2026-11-20）：已有活动 Touch 时，新独立 Touch 只在 `通用多指总开关 && ToolAllowsMultiTouch(batchTool, multiTouchTools_, multiStageShape)` 时准入。Pen/HardPen、Highlighter、Eraser、形状工具各查自己的子项位；Laser 在此放行，仍由 `IgnoreAdditionalLaserTouch` 按原时机用“总开关 && 激光子项”拒收；本次图形预设或任一活动触摸构造为多步（`GetToolCapabilities().multiStage`）时一律单指，在建笔前拒收，构造会话的“只接受一根物理接触”保留为兜底。
+- 实时笔锋：普通笔 Down 锁存 `LiveTaperOptions::Allows(device)`（左右键→Mouse，笔尾→Pen）。`HardwarePressure` 笔恢复 55 ms 时窗，逐点倍率 `1 − 0.50 × (1 − M)` 乘在已限幅的局部压感半径上（充分展开保留 65%）；其余宽度模式沿用原曲线；关闭即倍率 1。实时尾长缓存与定稿沿用原 `liveTipLength` 语义，不另设“真实尾长”。
 
 ## 历史 Draw2 笔画生命周期
 
@@ -292,54 +313,53 @@ if (targetIsStable && abs(current - target) < tolerance) current = target;
 if (!snapshot.eraser.needsAnimation) CheckFrameSequenceStops();
 ~~~
 
-## Scenario: RTS Touch contact-area metadata and relative-length conversion
+## Scenario: Touch contact size — formula E for RTS and WM_POINTER (2026-11-30)
 
 ### 1. Scope / Trigger
-Applies when reading RTS WIDTH/HEIGHT, interpreting PROPERTY_METRICS or logging TouchArea diagnostics. In this 2026-09-14 metadata scope, speed response, size curves, DIP defaults, area multiplier/ceiling, input position collection and EDID semantics were frozen. The 2026-09-23 Touch physical-scene curve above supersedes only that historical speed-response freeze.
+Applies when reading RTS WIDTH/HEIGHT or WM_POINTER touch contact size, interpreting PROPERTY_METRICS / POINTER_DEVICE_PROPERTY, or logging contact-size diagnostics. The 2026-11-30 C2.1 task (`11-30-rts-pointer-contact-area-e`) replaces the 2026-09-14 physical-unit formula and the 2026-11-06 palm phase-1 `÷C` formula. Evidence: `.trellis/tasks/archive/2026-11/11-26-rts-contact-probe-v3/findings.md` (14 device classes, 23 logs in `probe-logs.zip`). Packet position source (shared scale from `GetAllTabletContextIds()[0]`), speed curves, EDID semantics and auxiliary floor policy are unchanged.
 
 ### 2. Signatures
-- `ResolveContactLengthTransform(axis, span, positionScale)` returns per-axis status, span-to-axis and span-to-canvas factors.
+- `SpeedEraser::ResolveContactLengthTransform(axis, span, inkToCanvasScale, hidScale, inkToDigitizerScale)` returns per-axis status, `spanToAxis` (= axis logical span / size logical span) and `spanToCanvas`.
 - `ConvertContactArea(rawWidth, rawHeight, widthTransform, heightTransform)` preserves raw values; unknown/invalid metadata leaves pixel values unknown.
-- `RealTimeStylusInput::TraceTouchAreaDiagnostics(source)` reads cached contexts only; an empty source lists Touch contexts, a supplied source requires matching context and generation.
+- `PointerInput::ResolveContactAreaScale(widthSpan, heightSpan, displayWidth, displayHeight, portrait)` and `PointerInput::ContactAreaE(scale, hidWidth, hidHeight)` (`Draw3.MouseInput.h`).
+- `NotifyRtsDisplayChanged()` (exported by `Draw3.RealtimeStylus.cppm`) is called by Host on `WM_DISPLAYCHANGE`.
 
 ### 3. Contracts
-- Actual returned packet properties determine GUID, index, units, resolution and declared range. Requested properties are not proof of returned support.
-- For supported inch/centimeter units: `spanToAxis = axisResolution / spanResolution * spanUnitCm / axisUnitCm`; `spanToCanvas = spanToAxis * abs(positionScale)`. PositionScale is the existing packet-XY-to-canvas linear mapping.
-- Different resolutions and convertible length units are valid relationships, not failures. DEFAULT is unknown; angular or undocumented extended unit semantics are not guessed.
-- Width/height are lengths, never translated positions. Do not subtract logical minima or multiply the context ink-to-digitizer factor again. The existing position path is untouched.
-- CanvasPixels is set only for an explained conversion and in-range finite packet values. DIP conversion occurs once in the existing controller. Bounds/aspect/outlier/startup/idle/history policies remain unchanged.
-- Conversion status crosses the existing contact snapshot with raw/converted values. Unknown units, invalid resolutions, invalid declared ranges, unsupported units and bad transforms have separate diagnostic reasons.
-- Runtime tracing copies the existing bounded RTS cache under its reader gate and a short plugin-lifetime guard, then formats outside both locks. No per-packet hardware query or log. Enabling diagnostics replays cached Touch metadata; source/generation changes refresh it at most once a second.
-- A metadata dump without a known cursor explicitly says mapping is pending. It must not substitute Mouse/Pen metadata or the primary display for the active Touch source.
-
+- **Formula E**: the size property's logical full range corresponds to the whole screen, i.e. to the position axis' logical full range. `spanToCanvas = (axisMax − axisMin)/(sizeMax − sizeMin) × |S × hidScale / C|`. Declared units, resolution and physical ranges are not used (firmware often fills placeholders such as 86871×49831 or 8×6 inch; some devices declare no unit at all).
+- **RTS**: RTS divides the HID value by the native-X context factor on both axes, so `HID = raw × C(nativeX)`. Landscape: width uses (X, Sx, Cx, Cx), height uses (Y, Sy, Cx, Cy). Portrait (display rotated 90°/270° from DMDO_DEFAULT): the context's X/Y, S and C are already screen-oriented but WIDTH/HEIGHT stay native, so width uses (Y, Sy, Cy, Cy), height uses (X, Sx, Cy, Cx), and `DecodeSnapshot` swaps the output to screen horizontal × vertical. Raw values stay native. Verified against log 06 (SP11 portrait).
+- **Display changes**: RTS does not send `UpdateMapping` after rotation. Host bumps a display revision on `WM_DISPLAYCHANGE`; the RTS plugin compares it once per `StylusDown` (atomic load, not per packet) and, only when it changed and no binding is active, rebuilds decoders through the same path as `UpdateMapping`. Every full publication (`RealTimeStylusEnabled`, `UpdateMapping`, tablet add/remove, this Down rebuild) reads the revision before querying and acknowledges it only after success; a failed rebuild retries at the next idle Down. Orientation is queried with `EnumDisplaySettingsExW` only while building a Touch decoder. No window-mapping refresh or per-packet query is added.
+- **WM_POINTER**: `rcContactRaw` is HID scaled by the position axis range and is wrong when the size range differs (infrared panels). Each touch device caches usages page 0x0D 0x48/0x49 and `scale = display extent / size logical span` (portrait when `POINTER_DEVICE_INFO.displayOrientation`, a DISPLAYCONFIG_ROTATION value, is ROTATE90 or ROTATE270; native width maps to screen vertical). Each message with `TOUCH_MASK_CONTACTAREA` reads the latest frame's HID via `GetRawPointerDeviceData` (the producer only processes the latest frame). Missing mask, API missing (Win7), no size usages, call failure or non-positive HID fall back to the existing `rcContactRaw` path. `WM_DISPLAYCHANGE` marks cached devices stale; the next packet re-describes the device in place (same handle), so `WM_POINTERDEVICECHANGE` still cancels per device. Active contacts keep their own snapshot/source.
+- Width/height are lengths: never subtract logical minima or apply translation; reflected axes stay positive. The declared size range is in HID counts, so RTS checks `raw × hidScale` against it (raw packet values are HID ÷ C and may exceed the declared maximum), with half a raw count of slack for the integer encoding of the endpoint.
+- CanvasPixels is set only for an explained conversion and in-range finite packet values. DIP conversion occurs once in the existing controller. Placeholder minima (IR 30/70, 15; fixed-value devices) and landing filters are out of scope until after the midterm refactor.
+- Diagnostics: `[TouchAreaDevice]` (TouchArea channel) prints `formula=E portrait axisSpanPerSizeSpan spanToCanvasPx`. The ContactArea channel ("触摸面积回报") prints `[ContactArea] rts-context` per Touch decoder publication, `pointer-device` once per device description, and backend per-packet `rts-sample` (raw, restored HID, px) / `pointer-sample` (path `hid-e|rcContactRaw|missing`, HID, `rcContactRaw`, px). The InputTrace channel prints `[InputTrace] backend=` once, `[InputTrace] point` per consumed snapshot (`synthetic=1` for tool-switch terminals) and `[StrokeReconnect] awaiting/candidate/linked/rejected/not-awaiting/expired`. All of them are gated by `Log::ChannelEnabled` (not `DiagnosticOutput::Available`), so StdStream test mode stays silent and nothing formats while a channel is off.
 - 20261007-233715 全面现场：WARP87终态完整、matrix69绑定全PASS；CursorWithDefaultInk(mask0/15)全零，而FullWithoutDefaultInk(mask0/15)恢复848像素，末尾原PS仍零/CursorOnly恢复。此双向分界定位DefaultInk源码群触发共享PS执行异常，不等于唯一opcode已证；其未guard的导数/discard尾部、薄线helper和SV_Position声明仍关联。已测“非默认类型提前返回”仍失败，正向包裹输出块须核实际DXBC；去薄线只作诊断，不作降画质修复。Fields读取/校验SV_Position.xyzw成功，不能称Win7没有该语义。修复验收须另测真实type0/3、非零Destination上的Retain/擦除及全工具。
 
 ### 4. Validation / Error Matrix
 | Case | Required result |
 | --- | --- |
-| Same units, different positive resolutions | Apply resolution ratio |
-| Inch/centimeter units | Apply one physical-unit ratio |
-| Missing property/unit | Retain raw values; explicit missing status |
-| Invalid resolution/range or unsupported units | No usable canvas dimensions; exact metadata reason |
-| Packet outside declared range or nonfinite | Reject, not clamp into an acceptable finger |
-| Nonzero logical origin / reflected position axis | Relative length ignores translation and uses absolute linear scale |
-| 96/144/192 DPI / anisotropic axes | One per-axis DIP conversion; unchanged auxiliary floor formula |
-| Diagnostic enabled after context creation | Dump cached Touch properties without rebuilding/querying hardware |
-| Source context/generation no longer cached | Report no matching Touch, not another device |
+| Size range equals position range (Surface, IS-222GE) | E equals `rcContactRaw` within rounding |
+| Size range differs (IR panel 18950×10660 vs 32767) | E uses the logical ratio; old formula was ~2.2× off |
+| Declared physical range differs, logical equal (device 9) | Declared range ignored; E unchanged |
+| Size usage without unit (device 11) | E still defined |
+| Missing size property/usage | Retain raw values; explicit missing status / `rcContactRaw` fallback |
+| Invalid range, zero/nonfinite S, C or HID scale | No CanvasPixels; exact status |
+| Packet outside declared range or nonfinite | Reject, not clamp |
+| Portrait | Native width maps to screen vertical on both backends |
+| Rotation without UpdateMapping | Rebuild at the next Down with no active binding |
 
 ### 5. Good / Base / Bad Cases
-- Good: an explicitly declared tenfold resolution difference produces a tenfold ratio, independently of observed sample magnitude.
-- Base: metadata remains unknown, so area assistance stays off while speed erasing and raw diagnostics still work.
-- Bad: divide by 10/100 because a value looks too large, assume all packet properties share the context scaling factor, or relabel unverified numbers as pixels.
+- Good: SP11 1693×1674 → 128.0×126.5 px; IR 1270×2059 → 249.0×403.7 px; WM_POINTER IR HID 1464×2033 → 296.7×411.9 px.
+- Base: metadata unknown, area assistance stays off while speed erasing and raw diagnostics still work.
+- Bad: convert with declared resolution/units (A'), keep `÷C` on width, use Cy to restore HID on height, or keep `rcContactRaw` on devices whose size range differs.
 
 ### 6. Tests Required
-Use the production converter in headless tests for unit/resolution/range/DPI cases and pass its synthetic output through the existing hidden eraser ingress tests. Preserve no-Move expiry, point erasing, old radii, new geometry, undo/redo and persistence checks. Synthetic success is not Surface packet acceptance.
+Headless: `draw3_mouse_input_tests.cpp` `TestContactAreaFormulaE` (device values from the investigation demo self-test, portrait pairing, fallbacks) and `speed_eraser_tests.cpp` synthetic metadata cases (relative length, reflected axes, HID/digitizer factors, full-range invariance, invalid metadata, overflow). Real-device acceptance of IR panels, portrait, Win7 RTS and Zhaoxin is deferred to final integration.
 
 ### 7. Wrong vs Correct
-- Wrong: `rawWidth * contextScaleX` followed by an equality-only metrics check.
-- Correct: resolve the width-to-X length relationship from returned metrics, then apply the cached position linear mapping exactly once.
+- Wrong: `raw × spanToAxis(declared resolution) × |S/C|`, or `rcContactRaw` as the canvas size on all devices.
+- Correct: `raw × (axisSpan/sizeSpan) × |S × C(nativeX) / C(axis)|` for RTS, `HID × displayExtent / sizeSpan` for WM_POINTER, with portrait pairing.
 
-References: [PROPERTY_METRICS](https://learn.microsoft.com/en-us/windows/win32/api/tpcshrd/ns-tpcshrd-property_metrics), [PROPERTY_UNITS](https://learn.microsoft.com/en-us/windows/win32/api/tpcshrd/ne-tpcshrd-property_units), [GetPacketDescriptionData](https://learn.microsoft.com/en-us/windows/win32/api/rtscom/nf-rtscom-irealtimestylus-getpacketdescriptiondata).
+References: [PROPERTY_METRICS](https://learn.microsoft.com/en-us/windows/win32/api/tpcshrd/ns-tpcshrd-property_metrics), [GetPacketDescriptionData](https://learn.microsoft.com/en-us/windows/win32/api/rtscom/nf-rtscom-irealtimestylus-getpacketdescriptiondata), [GetRawPointerDeviceData](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getrawpointerdevicedata).
 
 ## Scenario: 精细区平台、迟滞与双向确认（2026-09-15）
 
@@ -406,7 +426,7 @@ headless先在旧代码运行红灯用例，再验证平台/迟滞/单跳/双向
 
 ### 3. Contracts
 - 正式配置键：`Drawing.Eraser.MouseLeft/MouseRight/Touch/PenTip/PenTail`，以及`PenTipResponse/PenTailResponse`。-1只作缺失迁移哨兵，不是UI枚举。
-- 缺失宽度默认Speed。旧磁盘EraserSetting.EraserMode明确等于2时，仅在新键缺失时把左键/Touch/笔尖迁为Fixed；右键/笔尾的旧隐式Fixed不迁移。已有0/1选择不被重置。
+- 缺失宽度默认Speed；不读取 Inkeys2 的 `EraserSetting.EraserMode`（2026-11-16 起完全不兼容旧配置）。已有0/1选择不被重置。
 - Win8+默认Auto；Win7缺失笔响应默认Tablet，已有Auto或未知值运行时回退Tablet。UI隐藏Auto但保存1/2稳定值，不使用删除选项后的下标。能力探测复用GetProcAddress，不静态依赖GetPointerType。
 - 手选ScreenPen只改变响应，不伪造IntegratedPen、映射或EDID。调测显式强制优先，诊断报告debugOverride。
 - 面积辅助移到正式块下方，兼容键不改；Touch为Fixed时无效但保留保存值。两处可达开关共用状态，控制台开关独立。
@@ -515,6 +535,58 @@ input.PublishCancelled(tabletId, contactId, cancelled);
 input.Recycle(oldHandle);
 // Correct：consumer拒收只修改旧A的地址+代次，物理terminal负责回收。
 input.DiscardUntilTerminal(oldHandle);
+~~~
+
+## Scenario: 节拍唤醒与被观察的拒收接触（2026-11-17）
+
+### 1. Scope / Trigger
+
+修改 `ContactInputCoordinator` 的控制唤醒、`SignalWake`、Quarantined 记录上的 Move，或让被拒收接触继续提供位置时适用。来源任务 `11-17-cursor-frame-pacing`（提交 `696cc4f1`）；产品行为见 `draw3-cursors.md`“绘制时光标跟随画布帧率”。
+
+### 2. Signatures
+
+- `PublishControlWake(bool interruptFrame = true)`（Impl）；公开 `bool PublishPacedWake() noexcept` = `PublishControlWake(false)`。
+- `void ObserveDiscardedContactCursor(ContactHandle) noexcept`；`ObservedContactRead TryReadObservedContact(ContactHandle, ContactSnapshot&) const noexcept`，`ObservedContactRead { Live, Retry, Ended }`。
+- `ContactRecord::cursorObservedGeneration_`（`IdtAtomic<uint64_t>`），经 `ContactRecordAccess::{CursorObservedGeneration,SetCursorObservedGeneration}` 访问；setter 为只前进的 CAS。
+
+### 3. Contracts
+
+- **两种唤醒**：打断式（默认）递增 `frameWakeGeneration`，让进行中的 `WaitForFrameDeadline` 提前返回；节拍式不递增它。两者都递增 `wakeGeneration`（`WaitForWake`、橡皮 F3 idle 等待依赖它）、`SetEvent`，并经 `controlWakePending` 去重入队一个控制标记（唤醒空闲 `WaitDequeue`）。已有待处理标记时打断式唤醒仍照常打断，不丢事件。控制标记在活动帧中按稳定态记账处理，无墨迹提交或 GPU 工作。
+- **观察通道**：拒收方在 `DiscardUntilTerminal` 之后对需要显示光标的接触调用 `ObserveDiscardedContactCursor`，把当前 generation 写入观察标记。Quarantined 且观察代次匹配的 `PublishMove` 只更新快照、**仍返回 false**（不进墨迹、不计为生产 Move），并发节拍唤醒。未被观察的 Quarantined Move 行为不变。
+- **写入期间被认领**（S5e-fix9，2026-12-04）：`PublishMove` 入闩时 route 为 `Producing`、出闩时已被绘制线程改为同一代的 `Routed`（控件认领），样本已发布，按已路由 Move 发节拍唤醒并**返回 true**；出闩时 route 既不是同代 `Producing` 也不是同代 `Routed`（终态、隔离、换代）仍返回 false 并计 `moveContended`，曾被认领的照旧唤醒消费者收尾。此前这一竞态返回 false，会让调用方把已交付的 Move 当作拒收（白板翻页按住后移出的偶发失败）。
+- `TryReadObservedContact`：route 不是 `MakeProducerRoute(generation, Quarantined)` → Ended（终态、Free、同址新代次都算）；读快照失败或读取期间 route 变化 → Retry；否则 Live。`TryReadSnapshot` 继续拒绝 Quarantined，观察读取只能走这个接口。
+- 观察标记只前进：旧 handle 的迟到 observe 不能覆盖较新的观察，也不能让同址新代次的活记录被当作观察记录。终态回收沿用 Contact Closing 合同，观察不延长记录生命周期。
+
+### 4. Validation & Error Matrix
+
+| 条件 | 必需结果 |
+|---|---|
+| 节拍唤醒时帧尾正在 `WaitForFrameDeadline` | 不提前返回；空闲 `WaitDequeue`/`WaitForWake` 被唤醒 |
+| 节拍与打断唤醒混合 | 打断照常生效，标记仍只有一个 |
+| 1000 次节拍唤醒未消费 | 合并为 1 个控制标记 |
+| 被观察 Quarantined 的 Move | 快照更新，返回 false，节拍唤醒 |
+| 未被观察的 Quarantined Move | 返回 false，快照不变 |
+| 物理 Up/Cancel 后读取 | Ended，记录按原合同回收 |
+| 旧 handle 对复用的活记录/较新观察调用 observe | 无效，不影响新代次 |
+
+### 5. Good / Base / Bad Cases
+
+- Good：拒收触摸 → Discard → Observe → 每帧 `TryReadObservedContact` 取位置画光标 → 终态后 Ended 移除。
+- Base：不调用 Observe 的拒收路径与改动前完全一致。
+- Bad：为显示光标让 Quarantined Move 返回 true、或让 `TryReadSnapshot` 接受 Quarantined；用打断式唤醒发布被观察的 Move。
+
+### 6. Tests Required
+
+- `InkeysHeadlessTests/draw3_contact_tests.cpp`：`TestPacedControlWake`（节拍不打断帧尾等待但唤醒空闲等待、混合唤醒、标记去重）与 `TestObservedDiscardedContactCursor`（被观察 Move 只更新位置、单个节拍标记、不打断帧预算、不产生墨迹 Down、终态后 Ended、未观察不变、旧 handle 对复用活记录与较新观察无效；Retry 分支只有代码审查，无确定性单测）。
+- `Inkeys.exe --draw3-control-fence-test` 的窗口侧节拍唤醒检查；完整 `InkeysHeadlessTests.exe --no-window`。
+
+### 7. Wrong vs Correct
+
+~~~cpp
+// Wrong：被拒收的接触要显示光标，就把它当作仍在生产的笔画。
+if (quarantined) { PublishSnapshot(...); return true; }
+// Correct：只对显式观察的代次更新快照，返回 false，只发节拍唤醒。
+if (observedQuarantine) { PublishSnapshot(...); UnlockWriter(); (void)PublishControlWake(false); return false; }
 ~~~
 
 ## Scenario: Win7 GPU 透明读回分界诊断
@@ -681,10 +753,10 @@ Win7 输入已发布并被 controller 消费，而连续笔/橡皮操作的 ULW 
 - L0 包含完整笔锋和 prediction；100% 起点沿用末端时间回看 configured live-tip duration 的原有计算。不得把 L0 最早点当成收锋起点，也不得改变 prediction 长度或 L1 保护窗口/提交游标。
 - 原候选笔锋内以中心线弧长和未收锋最大笔身直径 D 计算有效长度 L；`S(x)=u*u*(3-2*u), u=clamp(x,0,1)`，端头比例 `1-0.7*S(L/(2D))`。L>=2D 为30%，L=D为65%，L=0.5D约89%，L=0为100%。有效区间内再按归一化弧长SmoothStep从100%连接到端头比例。
 - 每帧从未经模拟收锋的真实/预测半径重新生成；不把上一帧已收锋半径作为基础输入。保留胶囊公切线安全约束，L1共享连接点和真实中心线路径不改。
-- 停笔的显示年龄以最近真实运动和既有预测时间参考计算，合成model输出不能刷新年龄。有效长度按现有T平滑压缩并以上一帧长度封顶；真实Move/新Down/Reset解除旧限制。实际位置变化及成功重连须明确清除长度缓存，不能只比较时间值，因为不同真实Move可具有相同QPC时间戳。前段恢复笔身宽度，剩余过渡整体重算，不能以恢复为粗半径的圆头直接覆盖旧细尾。
+- 停笔的显示年龄以最近真实运动和既有预测时间参考计算，合成model输出不能刷新年龄。停笔收敛的停住阶段（尚未恢复）显示的 prediction 只提供位置：其时间夹到进入收敛时锁存的参考时间（`settlingTaperReferenceTime`），笔锋年龄与 100% 起点回看窗口不随它前移，且年龄为 0 时也按上一帧长度封顶（C2.3，2026-11-30）。有效长度按现有T平滑压缩并以上一帧长度封顶；真实Move/新Down/Reset解除旧限制。实际位置变化及成功重连须明确清除长度缓存，不能只比较时间值，因为不同真实Move可具有相同QPC时间戳。前段恢复笔身宽度，剩余过渡整体重算，不能以恢复为粗半径的圆头直接覆盖旧细尾。
 - 压缩边界在段内时只对派生几何加入插值连接点，不改`realPoints`、基础压感/速度估算、L1前缀或CPU/GPU结构布局。旧/新L0 bounds共同进入dirty。
 - 活动态、完成尾段及Stored使用同一形状求解；缓存的长度/时间须与运动及显示时间兼容。较晚live帧的缓存不得污染较早物理Up；Up锁定后延迟处理不继续老化，长停同位Up不重新收尖。
-- 硬件压感、HardPen及禁用taper的工具沿用现有行为；没有新配置或UInk格式迁移。
+- HardPen及禁用taper的工具沿用现有行为；没有UInk格式迁移。硬件压感普通笔自2026-11-20起按“输入后端选择（第4步）”叠加半强度笔锋，并受 `Drawing.LiveTaper` 每笔锁存开关控制。
 
 ### 4. Validation & Error Matrix
 | 条件 | 必需行为 |
@@ -707,3 +779,90 @@ Win7 输入已发布并被 controller 消费，而连续笔/橡皮操作的 ULW 
 ### 7. Wrong vs Correct
 - Wrong：`pointAge -> radius立即回到base -> 粗端帽覆盖旧细尾`；或`ApplyTaper(previousL0DrawPoints)`累计缩放。
 - Correct：`原笔锋范围 -> 原始半径 + 弧长 -> 压缩有效长度 -> 整段SmoothStep -> 公切线安全 -> 新/旧L0 dirty`。
+
+
+## Scenario: 重连接管的输入与手势身份同步（2026-10-31）
+
+### 1. Scope / Trigger
+成功断笔重连会复用 RuntimeStroke；修改接管、Touch 终态或 contact ID 复用路径时适用。现场 v4 的四次重连均在同一 contact ID 下一次复用时出现整笔 gesture_suppressed。
+
+### 2. Signatures
+- Controller 内部 `AdoptReconnectedContact(RuntimeStroke&, ContactHandle) noexcept` 是成功重连的身份赋值接缝。
+- `CanvasTouchKey(handle)` 使用 tablet context/contact ID；`CanvasTouchGestureState::OnTouchUp(key)` 必须收到当前物理接触的 key。2026-11-06 注：180 ms 双指手势 FSM 已随平移重构删除，平移触点改由 `CanvasPanInput` 以单调唯一的 `panKey` 跟踪；本节"手势 key"条款只适用于绘制模式 Touch 仍保留的 `touchGestureKey` 簿记（如 `RejectIndependentTouch` 退休被拒触点），该簿记若随后也被删除，接管只需更新 `runtime.handle`。
+
+### 3. Contracts
+- 新 Down 在匹配重连前已登记自己的手势身份；接管必须同时更新 runtime.handle 和 runtime.touchGestureKey，Touch 取新 handle 的 key，非 Touch 保持0。
+- 旧接触的 Up 已退休其手势 key；保留原先旧 slot Recycle、模型续接和样本赋值顺序。新 Up 只清理新 key，不能 Reset 整个 FSM 或误删其它活动触点。
+- 不放宽重复 key 防护，不改变80ms重连判据，也不以 generation 全局改造手势身份来掩盖缺失的终态清理。
+
+### 4. Validation & Error Matrix
+| 条件 | 必须结果 |
+| --- | --- |
+| 普通独立 Touch | Draw，Up 退休自身 key |
+| A.Up 后 B 成功接管 | B.Up 清理 B；B 的 ID 再次复用仍 Draw |
+| 连续重连与循环 ID | 各段 Up 均无身份残留 |
+| 存在另一活动 Touch | 只退休当前接触，另一触点仍登记且可绘制 |
+| 倒置笔橡皮续接 | 接管输入 handle，手势 key 仍为0 |
+
+### 5. Good / Base / Bad Cases
+Good：输入 handle 与手势 key 一起迁移。Base：普通笔画和模型/重连匹配不变。Bad：只换 handle 导致 Up 清旧 key，或清空 FSM 影响其它手指。
+
+### 6. Tests Required
+现有 `Inkeys.exe --draw3-control-fence-test` 通过真实 coordinator/FSM 与生产共用接管接缝覆盖 ID2/10/4/6、slot generation复用、连续续接、多指隔离和倒置笔橡皮。回归必须在旧行为下失败，再验证修复后通过；完整 `InkeysRepo.sln Debug|ARM64`。现场触屏和可见GUI结果另行验证。
+
+### 7. Wrong vs Correct
+Wrong：`runtime.handle = next`，保留旧 touchGestureKey。
+Correct：成功接管调用 `AdoptReconnectedContact`，将当前物理接触的输入和手势身份一并更新。
+
+## Scenario: C3d 接触尺寸路径与可脱离绘制会话的测量（2026-12-01）
+
+### 1. Scope / Trigger
+
+新增或修改接触尺寸的采集路径、`ContactSnapshot` 字段、RTS 实例状态，或需要在 Draw3 画布之外（OOBE、手掌橡皮设置等）测量触摸位置与接触尺寸时适用。
+
+### 2. Signatures
+
+- `Draw3.SpeedEraser.h`：`ContactAreaPath{Unknown, PointerFormulaE, PointerRawFallback, PointerNotReported, RtsPacket, RtsNotReported}`、`RawContactUnits{Unknown, HidLogical, Pixels, RtsPacket}`、`RawContactUnitsOf(path)`。RTS 报告了宽或高（任何设备）即为 `RtsPacket`，只有触摸会换算为画布像素。
+- `ContactSnapshot::contactAreaPath`（经 `ContactRecord::contactAreaPath_` 发布与读取）。
+- 模块 `Inkeys.Drawing.Draw3.contact_measurement`：`ContactMeasurementSample`、`ContactMeasurementReader`（只依赖协调器，headless 可编译）、`ContactMeasurementOptions{preference, largeScreen, region, includeMouse}`、`ContactMeasurementSession{Start, Stop, Cancel, Drain, SetRegion, HandleMessage}`、`RunContactMeasurementSelfTest`。
+- 产品自检 `Inkeys.exe --draw3-contact-measurement-test`；日志 `[Draw3.Measure] action=start|stop`。
+
+### 3. Contracts
+
+- **路径决定原始值单位，换算结果仍看 `ContactAreaUnits`**：公式 E 的 raw 是 HID 逻辑计数（设备原生方向），`rcContactRaw` 回退的 raw 是像素，RTS 的 raw 是包原值（HID/Cx）。只有 `contactAreaUnits == CanvasPixels` 的 `contactSize` 才是有效像素；其他情况一律视为未知，不能当作零，也不能把像素面积标成物理面积。现有消费者（手掌、速度橡皮、画布调试）不读路径，行为不变。红外等占位小值判无效不在此合同内（沿用 C2.1 决定）。
+- **RTS 方向按实例判定**：同步插件在创建时记录 `Initialize` 传入并已 `put_HWND` 的窗口，竖屏判定按该窗口所在显示器，不再用进程全局窗口；显示修订号仍是进程级，`WM_DISPLAYCHANGE` 时 `NotifyRtsDisplayChanged()`。产品单实例行为不变，测量会话可另建实例。
+- **测量是消费者，不是简化的绘图**：会话自建 `ContactInputCoordinator`、`WindowController`、`RealTimeStylusInput`，绑定调用方窗口；不启动 Draw3 绘制线程、不建墨迹、不写历史、不改产品工具，也不接触产品 Host 的协调器。后端用与产品相同的 `ResolveInputBackend` + `StartInputBackend` 回退链，不启用触控板导航；要与产品当前实际后端一致，调用方须传入产品配置的输入偏好与大屏模式（默认 `Automatic`、非大屏）。
+- 样本坐标是绑定窗口的客户区物理像素（进程 PerMonitorHighDPIAware）；笔压为 `std::optional`，未报告为空。每个接触依次给出 Down（取 Down 快照）、序号变化时的最新 Move（中间点可能合并）、Up/Cancelled 后回收。区域外落下或未启用的鼠标接触直接丢弃到终态，不产生样本。
+- **停止顺序**：关准入 → 停鼠标/指针与 RTS 生产者 → 生产者均证明停产后 `CloseAllProducerContacts` → 排空（在途接触得到 Cancelled）→ 丢弃仍未终态者（含尚未读取的落下）→ 解除附着 → 开准入并 `ResetForNextRun`。窗口 owner 未证明停产时 `Stop` 返回 `complete=false`，保持附着与关闭的准入，不重置协调器，可再次 `Stop` 重试；`Start` 回退链在任一后端停产未证明后不再尝试下一个。目标窗口 `WM_DESTROY` 时会话自动 `Stop`。`Cancel()`（宿主在失焦、关闭测量区时调用）把尚未读取的落下与活动接触一并丢弃到终态，后端保留，之后的新接触照常测量。会话的构造、`Start`、`Stop` 与析构都在目标窗口 owner 线程（RTS 的 COM 初始化与反初始化须同线程）。
+- **消息转发**：宿主窗口过程先调 `HandleMessage`。鼠标兼容启停握手消息按控制器身份（`lParam`）核对后交给会话；单个指针的客户区消息（`WM_POINTERUPDATE/DOWN/UP/ENTER/LEAVE/CAPTURECHANGED`）在会话活动时只对非鼠标指针转发，笔与触摸时消费，类型未知时只借给输入层观察；鼠标类型指针、`WM_NCPOINTER*`、`WM_POINTERACTIVATE`、滚轮与路由消息留给宿主。`WM_TABLET_QUERYSYSTEMGESTURESTATUS` 在测量期间由会话回答（关闭按住与轻拂，与产品画布一致）。鼠标消息只有 `includeMouse` 时才转发并消费，否则宿主（如 ImGui）照常收到。`WM_CANCELMODE`/`WM_KILLFOCUS`/`WM_CAPTURECHANGED`/`WM_DISPLAYCHANGE` 与指针设备消息只借给输入层观察，宿主仍自行处理。窗口管理消息（`WM_SETCURSOR`、`WM_SIZE` 等）不转发。
+- **附着的副作用**：附着期间会话在宿主窗口上安装 tablet 输入属性（解除附着时按原值恢复）；WM_POINTER 后端停止时把指针反馈恢复为系统默认，停止或鼠标兼容取消时若该窗口持有鼠标捕获会释放它（不区分是否由宿主取得）。只借给输入层观察的通知消息可能已在会话内做过一次默认处理，这些默认处理是幂等的。宿主宜为测量区使用专用窗口或在测量期间接受这些状态。`includeMouse` 为真时，宿主不得在会话转发的鼠标处理内部同步销毁窗口，否则 owner 无法证明停产，`WM_DESTROY` 触发的 `Stop` 只能返回 `complete=false`。
+- 所有会话调用都在目标窗口的 owner 线程进行；`Drain` 与宿主 UI 帧同频即可。
+
+### 4. Validation / Error Matrix
+
+| 情况 | 期望 |
+| --- | --- |
+| 后端全部启动失败 | `Start` 返回 false；已证明停产时解除附着，写 `[Draw3.Measure] action=start result=failed` |
+| 读快照时生产者正在写 | 本次跳过，下一次 `Drain` 再读，终态不丢 |
+| 首次 `Drain` 前已 Down+Up | 先给 Down（Down 快照），再给 Up |
+| 停止时仍有已读取的在途接触 | 生产者关闭为 Cancelled，`drained` 与 `cancelled` 计入；不向任何其它协调器发布 |
+| 停止时有尚未读取的在途落下 | 准入已关，丢弃到终态，计入 `discarded`，不产生样本 |
+| `Cancel` 之后 | 旧接触（已读与未读）不再产生样本，由会话协调器保留到终态；新接触照常测量 |
+| 关闭准入后到达的 Down | 计入 `admissionRejected`，丢弃到终态 |
+
+### 5. Good / Base / Bad Cases
+
+- Good：设置页在指针进入测量区时把消息交给会话，按帧 `Drain` 并用 ImGui 画接触框，尺寸无效时显示“未报告”。
+- Base：OOBE 只测位置，不读尺寸。
+- Bad：为测量临时启动 Draw3 Host 或画布调试模式；把 `contactSize = -1` 当作 0 参与阈值；从速度橡皮最终直径反推手掌面积。
+
+### 6. Tests Required
+
+- headless：`draw3_contact_tests.cpp` 的 `TestContactMeasurementReader`（Down/Move/Up、首读前已终态、笔压可选、区域与鼠标过滤、准入拒绝、丢弃、路径到原始单位）。
+- 产品自检：`--draw3-contact-measurement-test`（隐藏窗口上真实启动 RTS 与 WM_POINTER 两种后端，自动解析为 RTS 时必须启动 RTS；合成接触验证样本、缺失值、区域、取消未读与已读接触、停止排空与重启；另一窗口上同时运行一个产品式 RTS 实例与协调器，测量停止后它仍在运行且零事件）。真实叠窗下的系统命中路由需实机验证。
+- 回归：`InkeysHeadlessTests --no-window`（含公式 E、接续、手掌）、`--draw3-palm-eraser-test`、`--draw3-control-fence-test`、`--draw3-hidden-test`。
+
+### 7. Wrong vs Correct
+
+- Wrong：在测量会话里复用产品 Host 的协调器，再靠消费者拒收区分。Correct：独立协调器与生产者，结构上不会串到真实画布。
+- Wrong：测量会话把所有窗口消息都交给 `WindowController`。Correct：只转发白名单内的输入消息，其余留给宿主。

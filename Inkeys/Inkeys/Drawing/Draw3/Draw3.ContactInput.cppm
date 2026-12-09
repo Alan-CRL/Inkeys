@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <memory>
 #include <type_traits>
+#include <vector>
 
 export module Inkeys.Drawing.Draw3.contact_input;
 
@@ -29,6 +30,17 @@ export namespace Inkeys::Drawing::Draw3
 		Pen = 1,
 		MouseLeft = 2,
 		MouseRight = 3
+	};
+
+	struct LiveTaperOptions
+	{
+		bool enabled = true;
+		bool mouse = true;
+		bool touch = true;
+		bool pen = true;
+
+		bool operator==(const LiveTaperOptions&) const noexcept = default;
+		bool Allows(InputDeviceType device) const noexcept;
 	};
 
 	// 标识 contact 最新的一致生命周期快照。
@@ -63,9 +75,12 @@ export namespace Inkeys::Drawing::Draw3
 		SizeF contactSize = {}; // 仅元数据可解释时为画布像素；失败保留未知值。
 		SizeF rawContactSize = {};
 		SpeedEraser::ContactAreaUnits contactAreaUnits = SpeedEraser::ContactAreaUnits::Missing;
+		// C3d：尺寸的采集路径，决定 rawContactSize 的单位；现有消费者不读取。
+		SpeedEraser::ContactAreaPath contactAreaPath = SpeedEraser::ContactAreaPath::Unknown;
 		int64_t qpc = 0;
 		ContactPhase phase = ContactPhase::Down;
 		uint64_t sequence = 0;
+		uint64_t routedCancelEpoch = 0;
 		uint64_t admissionRevision = 0; // Down 在入口锁存页边界代次，Move 不改变归属。
 		SpeedEraser::InputSource source;
 	};
@@ -118,6 +133,8 @@ export namespace Inkeys::Drawing::Draw3
 		InputDeviceType DeviceType() const noexcept;
 		const ContactSnapshot& DownSnapshot() const noexcept;
 		uint64_t Generation() const noexcept;
+		uint64_t NavigationEpoch() const noexcept;
+		uint64_t NavigationSequence() const noexcept;
 
 	private:
 		friend struct ContactRecordAccess;
@@ -126,6 +143,10 @@ export namespace Inkeys::Drawing::Draw3
 		IdtAtomic<uint32_t> contactId_;
 		IdtAtomic<uint32_t> deviceType_;
 		ContactSnapshot downSnapshot_ = {};
+		uint64_t terminalRoutedCancelEpoch_ = 0;
+		ContactSnapshot moveBeforeTerminal_ = {}; // Close 独占写，ConsumerOwned 后才允许读取。
+		IdtAtomic<uint64_t> routedGeneration_, routedTrajectoryGeneration_;
+		uint64_t navigationEpoch_ = 0, navigationSequence_ = 0; // Down 发布前锁存，生命周期内不变。
 		IdtAtomic<float> x_;
 		IdtAtomic<float> y_;
 		IdtAtomic<float> pressure_;
@@ -135,12 +156,15 @@ export namespace Inkeys::Drawing::Draw3
 		IdtAtomic<float> rawContactWidth_;
 		IdtAtomic<float> rawContactHeight_;
 		IdtAtomic<uint32_t> contactAreaUnits_;
+		IdtAtomic<uint32_t> contactAreaPath_;
 		IdtAtomic<float> width_;
 		IdtAtomic<float> height_;
 		IdtAtomic<int64_t> qpc_;
 		IdtAtomic<uint32_t> phase_;
 		IdtAtomic<uint64_t> sequence_;
 		IdtAtomic<uint64_t> producerRoute_;
+		// 被拒收但需显示光标的接触：记录观察的 generation，带代次避免旧 handle 误标复用后的记录。
+		IdtAtomic<uint64_t> cursorObservedGeneration_;
 		std::atomic_flag writerLatch_ = ATOMIC_FLAG_INIT;
 		void* ownerBlock_ = nullptr;
 		uint32_t ownerBit_ = 0;
@@ -152,6 +176,20 @@ export namespace Inkeys::Drawing::Draw3
 		uint64_t generation = 0;
 
 		explicit operator bool() const noexcept { return record != nullptr; }
+	};
+
+	// 导航独立历史保留回调级真样本，绘制仍消费原 latest mailbox。
+	inline constexpr size_t kContactNavigationHistoryCapacity = 2048;
+	struct ContactNavigationEvent
+	{
+		ContactHandle handle;
+		ContactSnapshot snapshot;
+		uint64_t ordinal = 0, downWatermark = 0;
+	};
+	struct ContactNavigationHistoryStatus
+	{
+		uint64_t epoch = 1, published = 0, dropped = 0;
+		size_t pending = 0;
 	};
 
 	// 仅供无窗口测试：在 route 真正进入 Closing 后由测试线程显式放行。
@@ -191,6 +229,15 @@ export namespace Inkeys::Drawing::Draw3
 	{
 		General,
 		Command,
+		Layer,
+	};
+
+	// 读取被拒收接触的光标位置：Live 已读到最新位置；Retry 本次写入争用；Ended 已终态或记录已复用。
+	enum class ObservedContactRead : uint8_t
+	{
+		Live,
+		Retry,
+		Ended,
 	};
 
 	// 协调 RTS 生产者与唯一绘制消费者，并在完全空闲时提供内核等待。
@@ -221,13 +268,36 @@ export namespace Inkeys::Drawing::Draw3
 
 		// 读取 generation 匹配的跨字段一致快照。
 		bool TryReadSnapshot(ContactHandle handle, ContactSnapshot& snapshot) const noexcept;
+		// Down 已出队后由绘制线程认领；Closing/ConsumerOwned 仍保留不可变 Down 与终态。
+		void MarkRouted(ContactHandle handle, bool preserveTrajectory) noexcept;
+		// 只读导航环的独立游标，不消费平移记录；缺口由控件取消手势。
+		bool ReadRoutedTrajectory(ContactHandle handle, uint64_t& ordinal, std::vector<ContactNavigationEvent>& events,
+			uint64_t beforeOrdinal) const;
+		bool ReadMoveBeforeTerminal(ContactHandle handle, ContactSnapshot& snapshot) const noexcept;
+		bool RoutedCancelPrecedesTerminal(ContactHandle handle) const noexcept;
+		void RequestRoutedCancel(bool mouseOnly = false) noexcept;
+		uint64_t RoutedCancelEpoch() const noexcept;
+		// 仅取 Down 已被唯一消费者出队的连续前缀，不能越过尚未登记的拓扑。
+		ContactNavigationHistoryStatus DrainNavigationHistory(std::vector<ContactNavigationEvent>& events);
+		ContactNavigationHistoryStatus NavigationHistoryStatus() const noexcept;
 		// 绘制线程归还已完成 slot；若 producer 仍在 Closing，则交出 handle 由其终态回收。
 		void Recycle(ContactHandle handle) noexcept;
 		// 被拒收或收尾的 contact 保留物理 route 到终态；Closing 竞态由 producer 延后回收。
 		void DiscardUntilTerminal(ContactHandle handle) noexcept;
+		// 在 DiscardUntilTerminal 之后调用：该接触的后续 Move 仍更新位置（不进入墨迹）并发节拍唤醒，
+		// 供绘制线程按画布帧率显示拒收光标。旧 handle 调用是安全的空操作。
+		void ObserveDiscardedContactCursor(ContactHandle handle) noexcept;
+		ObservedContactRead TryReadObservedContact(ContactHandle handle, ContactSnapshot& snapshot) const noexcept;
 		void SetAdmissionBlocked(bool blocked) noexcept;
+		// 换窗独立关闸；仅此门直接拒绝新 Down，旧接触继续按原路到终态。
+		void SetTargetAdmissionBlocked(bool blocked) noexcept;
+		bool TargetAdmissionBlocked() const noexcept;
+		bool DrainRetiringTargetContacts(int64_t qpc) noexcept;
 		// 快捷键租约独立拥有一位门禁，释放不能打开 PPT/load/fatal 的基础门禁。
 		void SetShortcutAdmissionBlocked(bool blocked) noexcept;
+		// 绘制消费者致命停止后只能在真实停止的下一生命周期重置。
+		void SetConsumerFatal() noexcept;
+		bool ConsumerFatal() const noexcept;
 		// 仅用于检测基础门变化；快捷键租约仍通过合并门阻止新输入。
 		bool BaseAdmissionBlocked() const noexcept;
 		bool AdmissionBlocked() const noexcept;
@@ -244,6 +314,10 @@ export namespace Inkeys::Drawing::Draw3
 		bool HasPendingWork() const noexcept;
 		// 窗口请求已经原子发布后，合并投递一次控制唤醒。
 		bool PublishControlWake() noexcept;
+		// 同 PublishControlWake，但不打断帧尾 WaitForFrameDeadline；接触中只需跟随帧率的光标刷新使用。
+		bool PublishPacedWake() noexcept;
+		bool PublishLayerWake(bool interruptFrame = true) noexcept;
+		bool HasPendingDown() const noexcept;
 		// Bridge 业务命令须先预约，再接受命令，最后发布独立的输入顺序屏障。
 		bool TryReserveCommandWake() noexcept;
 		void CancelReservedCommandWake() noexcept;
@@ -271,8 +345,9 @@ export namespace Inkeys::Drawing::Draw3
 		uint64_t CaptureWakeGeneration() const noexcept;
 		// 等待 generation 变化或帧预算到期；返回 true 表示被输入/控制请求打断。
 		bool WaitForWake(uint64_t observedGeneration, double timeoutMilliseconds) noexcept;
-		// 等到活动帧预算耗尽；期间的输入/控制唤醒只合并状态，不能突破锁帧上限。
-		void WaitForFrameDeadline(double timeoutMilliseconds) noexcept;
+		// 普通 Move 保持锁帧；Down/终态/控制请求提前返回，供消费者及时停止/切换导航。
+		// 到期返回 true，输入或控制事件打断时返回 false。
+		bool WaitForFrameDeadline(double timeoutMilliseconds) noexcept;
 		// 指标会话显式启用/关闭输入计数。
 		void EnableDiagnostics(bool enabled) noexcept;
 		ContactInputDiagnosticsSnapshot DiagnosticsSnapshot() const noexcept;

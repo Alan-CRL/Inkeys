@@ -1,19 +1,41 @@
 module;
 
 #include "Setting.Wrap.h"
+#include "Setting.Layout.h"
+#include "Setting.SessionState.h"
 
 export module Inkeys.UI.Setting:Base;
 
 import Inkeys.UI.RenderPipeline;
 
 ImFont* ImFontMain = nullptr;
+ImFont* ImFontStrong = nullptr;
+// 新页面使用独立校准字体；旧页保留原字号/行步长直至逐页迁移。
+ImFont* ImFontDesignMain = nullptr;
+ImFont* ImFontDesignStrong = nullptr;
+ImFont* ImFontDesignIcons = nullptr;
 struct SettingSignStruct
 {
 	int width;
 	int height;
 };
-SettingSignStruct settingSign[11];
-ID3D11ShaderResourceView* TextureSettingSign[11];
+SettingSignStruct settingSign[14];
+ID3D11ShaderResourceView* TextureSettingSign[14];
+// 仅运行时窗口图标保留小幅原始像素；PNG 资源只记录可重建配方。
+std::array<std::vector<unsigned char>, 14> settingTexturePixels;
+enum class SettingTextureConversion { StraightBgra, WhiteAlphaMask };
+struct SettingTextureRecipe
+{
+	LPCWSTR resourceName = nullptr;
+	int requestedWidth = 0, requestedHeight = 0;
+	int expectedWidth = 0, expectedHeight = 0;
+	SettingTextureConversion conversion = SettingTextureConversion::StraightBgra;
+};
+std::array<SettingTextureRecipe, 14> settingTextureRecipes;
+#if INKEYS_ENABLE_UI3_PRESENTATION_HARNESS
+int settingTextureTestFailSlot = -1;
+bool settingTextureTestFailView = false;
+#endif
 
 export float settingGlobalScale = 1.0f;
 
@@ -25,6 +47,7 @@ Microsoft::WRL::ComPtr<ID3D11DeviceContext> g_settingContextLease;
 IDXGISwapChain* g_pSwapChain = nullptr;
 ID3D11RenderTargetView* g_mainRenderTargetView = nullptr;
 bool g_SwapChainOccluded = false;
+UINT g_settingPresentationWidth = 0, g_settingPresentationHeight = 0;
 
 // Forward declarations of helper functions
 void CleanupDeviceD3D();
@@ -37,6 +60,13 @@ bool CreateRenderTarget()
 
 	// RTV 仅持有交换链后缓冲，resize 前必须先释放。
 	const HRESULT hr = g_pd3dDevice->CreateRenderTargetView(backBuffer, nullptr, &g_mainRenderTargetView);
+	if (SUCCEEDED(hr))
+	{
+		D3D11_TEXTURE2D_DESC description{};
+		backBuffer->GetDesc(&description);
+		g_settingPresentationWidth = description.Width;
+		g_settingPresentationHeight = description.Height;
+	}
 	backBuffer->Release();
 	return SUCCEEDED(hr);
 }
@@ -52,10 +82,21 @@ void CleanupRenderTarget()
 	}
 }
 
-bool CreateDeviceD3D(HWND hWnd,
+bool AcquireDeviceLease(const Inkeys::UI::RenderPipeline::DeviceEpoch& epoch)
+{
+	if (!epoch.d3dDevice || !epoch.immediateContext)
+		return false;
+	g_settingDeviceLease = epoch.d3dDevice;
+	g_settingContextLease = epoch.immediateContext;
+	g_pd3dDevice = g_settingDeviceLease.Get();
+	g_pd3dDeviceContext = g_settingContextLease.Get();
+	return true;
+}
+
+bool CreatePresentation(HWND hWnd,
 	const Inkeys::UI::RenderPipeline::DeviceEpoch& epoch)
 {
-	if (!hWnd || !epoch.d3dDevice || !epoch.immediateContext || !epoch.dxgiFactory)
+	if (!hWnd || !g_pd3dDevice || !epoch.dxgiFactory || g_pSwapChain)
 		return false;
 
 	DXGI_SWAP_CHAIN_DESC swapChainDesc = {};
@@ -68,47 +109,45 @@ bool CreateDeviceD3D(HWND hWnd,
 	swapChainDesc.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
 
 	// Setting 只创建独立呈现资源，device/context 由唯一渲染管线借用。
-	g_settingDeviceLease = epoch.d3dDevice;
-	g_settingContextLease = epoch.immediateContext;
-	g_pd3dDevice = g_settingDeviceLease.Get();
-	g_pd3dDeviceContext = g_settingContextLease.Get();
 	const HRESULT hr = epoch.dxgiFactory->CreateSwapChain(
-		epoch.d3dDevice.Get(), &swapChainDesc, &g_pSwapChain);
+		g_pd3dDevice, &swapChainDesc, &g_pSwapChain);
 	if (FAILED(hr))
-	{
-		g_pd3dDevice = nullptr;
-		g_pd3dDeviceContext = nullptr;
-		g_settingContextLease.Reset();
-		g_settingDeviceLease.Reset();
 		return false;
-	}
 
 	if (!CreateRenderTarget())
 	{
-		CleanupDeviceD3D();
+		if (g_pSwapChain) { g_pSwapChain->Release(); g_pSwapChain = nullptr; }
 		return false;
 	}
 	return true;
 }
 
-void CleanupDeviceD3D()
+void CleanupPresentation()
 {
 	CleanupRenderTarget();
 	if (g_pSwapChain) { g_pSwapChain->Release(); g_pSwapChain = nullptr; }
+	g_SwapChainOccluded = false;
+	g_settingPresentationWidth = g_settingPresentationHeight = 0;
+}
+
+void CleanupDeviceD3D()
+{
+	CleanupPresentation();
 	g_pd3dDeviceContext = nullptr;
 	g_pd3dDevice = nullptr;
 	g_settingContextLease.Reset();
 	g_settingDeviceLease.Reset();
-	g_SwapChainOccluded = false;
 }
 
 HRESULT ResizeSwapChain(UINT width, UINT height)
 {
-	CleanupRenderTarget();
-	const HRESULT resizeResult = g_pSwapChain->ResizeBuffers(
-		0, width, height, DXGI_FORMAT_UNKNOWN, 0);
-	if (FAILED(resizeResult)) return resizeResult;
-	return CreateRenderTarget() ? S_OK : E_FAIL;
+	// 自动匹配 HWND 的首次交换链可能已是目标尺寸；保留 RTV 可避免无意义的同步重建。
+	// RTV 缺失时不能跳过，失败后的同尺寸请求仍须执行原恢复路径。
+	return Inkeys::UI::Setting::ResizeSettingPresentation(width, height,
+		g_settingPresentationWidth, g_settingPresentationHeight, g_mainRenderTargetView != nullptr,
+		[] { CleanupRenderTarget(); },
+		[=] { return g_pSwapChain->ResizeBuffers(0, width, height, DXGI_FORMAT_UNKNOWN, 0); },
+		[] { return CreateRenderTarget(); });
 }
 
 void CleanupSettingTextures()
@@ -124,64 +163,24 @@ void CleanupSettingTextures()
 	}
 }
 
-// 基础封装（历史遗留）
-void HelpMarker(const char* desc, ImVec4 tmp)
-{
-	if (!ImFontMain) return;
-	ImFontMain->Scale = 0.45f;
-	ImGui::PushFont(ImFontMain);
-	ImGui::TextColored(ImVec4(13 / 255.0f, 83 / 255.0f, 255 / 255.0f, 1.0f), "\ue90a");
-	ImGui::PopFont();
-
-	ImFontMain->Scale = 0.7f;
-	ImGui::PushFont(ImFontMain);
-	if (ImGui::IsItemHovered())
-	{
-		ImGui::PushStyleColor(ImGuiCol_PopupBg, IM_COL32(236, 241, 255, 200));
-		ImGui::PushStyleColor(ImGuiCol_Border, IM_COL32(175, 197, 255, 255));
-		ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(13, 83, 255, 255));
-		ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 10.0f);
-
-		ImGui::BeginTooltip();
-		ImGui::PushTextWrapPos(ImGui::GetFontSize() * 35.0f);
-		ImGui::TextUnformatted(desc);
-		ImGui::PopTextWrapPos();
-		ImGui::EndTooltip();
-
-		ImGui::PopStyleColor(3);
-		ImGui::PopStyleVar(1);
-	}
-	ImGui::PopFont();
-}
-void CenteredText(const char* desc, float displacement)
-{
-	float temp = ImGui::GetCursorPosY();
-	ImGui::SetCursorPosY(temp + displacement);
-	ImGui::TextUnformatted(desc);
-	ImGui::SetCursorPosY(temp);
-}
-void ScrollWhenDraggingOnVoid(const ImVec2& delta, ImGuiMouseButton mouse_button)
-{
-	ImGuiContext& g = *ImGui::GetCurrentContext();
-	ImGuiWindow* window = g.CurrentWindow;
-	bool hovered = false;
-	bool held = false;
-	ImGuiID id = window->GetID("##scrolldraggingoverlay");
-	ImGui::KeepAliveID(id);
-
-	ImGui::ButtonBehavior(window->Rect(), id, &hovered, &held, mouse_button);
-	if (!held && ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows) && ImGui::IsMouseDown(mouse_button))
-		held = true;
-
-	if (held && delta.x != 0.0f) ImGui::SetScrollX(window, window->Scroll.x + delta.x);
-	if (held && delta.y != 0.0f) ImGui::SetScrollY(window, window->Scroll.y + delta.y);
-}
 bool LoadTextureFromMemory(const unsigned char* image_data, int width, int height, ID3D11ShaderResourceView** out_texture)
 {
 	if (!image_data || width <= 0 || height <= 0 || !out_texture || !g_pd3dDevice)
 		return false;
 
-	*out_texture = nullptr;
+	std::size_t textureIndex = std::size(TextureSettingSign);
+	for (std::size_t index = 0; index < std::size(TextureSettingSign); ++index)
+		if (out_texture == &TextureSettingSign[index]) { textureIndex = index; break; }
+	std::vector<unsigned char> iconPixels;
+	if (textureIndex == 0 && settingTexturePixels[0].data() != image_data)
+	{
+		try { iconPixels.assign(image_data, image_data + static_cast<std::size_t>(width) * height * 4); }
+		catch (...) { return false; }
+	}
+#if INKEYS_ENABLE_UI3_PRESENTATION_HARNESS
+	if (settingTextureTestFailSlot == static_cast<int>(textureIndex) && !settingTextureTestFailView)
+		return false;
+#endif
 	D3D11_TEXTURE2D_DESC textureDesc = {};
 	textureDesc.Width = static_cast<UINT>(width);
 	textureDesc.Height = static_cast<UINT>(height);
@@ -205,13 +204,31 @@ bool LoadTextureFromMemory(const unsigned char* image_data, int width, int heigh
 	viewDesc.Format = textureDesc.Format;
 	viewDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
 	viewDesc.Texture2D.MipLevels = 1;
-	const HRESULT hr = g_pd3dDevice->CreateShaderResourceView(texture, &viewDesc, out_texture);
-	// SRV 成功后会持有 texture 引用，临时 texture 可立即释放。
+	ID3D11ShaderResourceView* candidate = nullptr;
+#if INKEYS_ENABLE_UI3_PRESENTATION_HARNESS
+	const HRESULT hr = settingTextureTestFailSlot == static_cast<int>(textureIndex) && settingTextureTestFailView
+		? E_OUTOFMEMORY : g_pd3dDevice->CreateShaderResourceView(texture, &viewDesc, &candidate);
+#else
+	const HRESULT hr = g_pd3dDevice->CreateShaderResourceView(texture, &viewDesc, &candidate);
+#endif
+	// 两阶段成功后才发布 SRV、尺寸和图标备份，失败不留下半套恢复状态。
 	texture->Release();
-	if (FAILED(hr))
+	if (FAILED(hr)) return false;
+	if (*out_texture) (*out_texture)->Release();
+	*out_texture = candidate;
+	if (textureIndex < std::size(TextureSettingSign))
 	{
-		*out_texture = nullptr;
-		return false;
+		settingSign[textureIndex] = { width, height };
+		if (textureIndex == 0 && !iconPixels.empty()) settingTexturePixels[0].swap(iconPixels);
+		else if (textureIndex != 0) std::vector<unsigned char>().swap(settingTexturePixels[textureIndex]);
 	}
 	return true;
+}
+
+bool RecreateSettingTextures();
+
+void CleanupSettingTextureCache()
+{
+	for (auto& pixels : settingTexturePixels) std::vector<unsigned char>().swap(pixels);
+	settingTextureRecipes = {};
 }

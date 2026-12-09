@@ -32,14 +32,6 @@ struct plug_in_RandomRollCallStruct
 	int select;
 };
 extern plug_in_RandomRollCallStruct plug_in_RandomRollCall;
-struct FreezeFrameStruct
-{
-	bool select;
-	int mode;
-
-	bool update;
-};
-extern FreezeFrameStruct FreezeFrame;
 
 // 将标准的 sRGB 值转换为线性 RGB 值
 double sRGBToLinear(double s);

@@ -1,0 +1,5 @@
+{"file": ".trellis/spec/native/runtime-and-rendering.md", "reason": "普通笔停笔模型收敛与冻结合同（417-439 行），本任务修改其中门槛与预测规则"}
+{"file": ".trellis/spec/native-desktop/input-and-ink.md", "reason": "笔锋长度约束与停笔重平滑：收敛期预测不得刷新笔锋年龄"}
+{"file": ".trellis/spec/native-desktop/errors-logging-and-resources.md", "reason": "InputTrace 日志通道与诊断输出约定"}
+{"file": ".trellis/tasks/11-30-digitizer-turn-artifacts/research/stop-convergence-options-20261130.md", "reason": "S1 方案依据与回放数据"}
+{"file": ".trellis/tasks/09-19-draw3-low-speed-stop-convergence/design.md", "reason": "09-19 停笔收敛原设计与必须保留的合同"}

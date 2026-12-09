@@ -1,6 +1,21 @@
-module;
+﻿module;
 
-#include "Bar.Presentation.Source.h"
+#ifndef INKEYS_ENABLE_UI3_PRESENTATION_HARNESS
+#define INKEYS_ENABLE_UI3_PRESENTATION_HARNESS 1
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include "../../Helper/Ui3PresentationFixtureAuth.h"
+#include <Windows.h>
+#include <array>
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <span>
+#include <string>
+#include <type_traits>
 
 #if INKEYS_ENABLE_UI3_PRESENTATION_HARNESS
 
@@ -27,6 +42,8 @@ module;
 #endif
 
 module Inkeys.UI.Bar;
+import Inkeys.UI.UI3.PresentationProbe;
+import Inkeys.UI.Bar.PresentationSource;
 #if INKEYS_ENABLE_UI3_PRESENTATION_HARNESS
 import :Main;
 import :Theme;
@@ -37,6 +54,12 @@ import Inkeys.Window;
 import Inkeys.Message;
 import Inkeys.Display;
 import Inkeys.UI.RenderPipeline;
+
+#endif
+
+using namespace Inkeys::UI::UI3;
+
+#if INKEYS_ENABLE_UI3_PRESENTATION_HARNESS
 
 namespace Inkeys::UI::Bar
 {
@@ -96,7 +119,7 @@ namespace Inkeys::UI::Bar
 			Ui3SvgProbe svg{ runSerial };
 			std::array<SourceEntry, Ui3FixtureMaxInputs> entries{};
 			std::array<Ui3FiniteAccepted, Ui3FixtureExpectedSteps> completedGoals{};
-		std::array<HANDLE, 4> directoryLeases{};
+		std::array<HANDLE, 3> directoryLeases{};
 			OwnerJob job;
 			Ui3FiniteTargetRecord warmEnd, measuredEnd;
 			Ui3FixtureReadyValue bootstrap;
@@ -335,6 +358,9 @@ namespace Inkeys::UI::Bar
 		}
 	}
 
+	// 与夹具协议声明保持普通 C++ 链接，跨模块调用同一实体。
+	extern "C++"
+	{
 	bool AuthorizedUi3FixtureSourceInstalled() noexcept { return installed.load(std::memory_order_acquire) != nullptr; }
 	bool AuthorizedFixtureEquivalenceReady(const Ui3FixtureAuthorization& cap) noexcept
 	{
@@ -522,7 +548,7 @@ namespace Inkeys::UI::Bar
 			return false;
 		}
 		Ui3FiniteSignature signature;
-		try { signature = barUISet.ReadFiniteSignature(GetStateModeVersionedSnapshot()); }
+		try { signature = DesktopBarInstance().ReadFiniteSignature(GetStateModeVersionedSnapshot()); }
 		catch (...) { RejectAuthorizedFixtureSource(Ui3FixtureSourceFailure::UnsupportedState); return false; }
 		const auto actionFlag = point == Ui3FixtureActionPoint::Down ? DownAllowed : point == Ui3FixtureActionPoint::Commit ? CommitAllowed : CallbackAllowed;
 		const auto flags = state->entries[currentConsumed].flags.load(std::memory_order_acquire);
@@ -578,6 +604,7 @@ namespace Inkeys::UI::Bar
 		if (!state || !state->stopping.load(std::memory_order_acquire)) RejectAuthorizedFixtureSource(Ui3FixtureSourceFailure::UnexpectedSource);
 		return true;
 	}
+	}
 
 	namespace
 	{
@@ -599,7 +626,7 @@ namespace Inkeys::UI::Bar
 		bool LeasePrivateDirectories(FixtureState& state)
 		{
 			const auto& bin = state.authorization->BinaryDirectory();
-			const std::array<std::wstring, 4> paths{ bin, bin + L"\\Inkeys", bin + L"\\Inkeys\\Config", bin + L"\\opt" };
+			const std::array<std::wstring, 3> paths{ bin, bin + L"\\Inkeys", bin + L"\\Inkeys\\Config" };
 			for (std::size_t index = 0; index < paths.size(); ++index)
 			{
 				auto& lease = state.directoryLeases[index];
@@ -614,42 +641,33 @@ namespace Inkeys::UI::Bar
 		void SeedLegacyDefaults()
 		{
 			// 与 Main 的合法默认消费者一致；只在本次 private child、所有 owner 开始前赋值。
-			setlist.enableAutoUpdate = true; setlist.UpdateChannel = "LTS";
+			auto& config = Inkeys::config;
+			config.Application.Update.Enable = true; config.SetUpdateChannel("LTS");
 			#if defined(_M_ARM64) || defined(_M_ARM64EC)
-			setlist.updateArchitecture = "arm64";
+			config.SetUpdateArchitecture("arm64");
 			#elif defined(_M_X64)
-			setlist.updateArchitecture = "win64";
+			config.SetUpdateArchitecture("win64");
 			#else
-			setlist.updateArchitecture = "win32";
+			config.SetUpdateArchitecture("win32");
 			#endif
-			setlist.selectLanguage = 1; setlist.startUp = false;
-			setlist.SetSkinMode = 0; setlist.SkinMode = 1; setlist.settingGlobalScale = 1.0f;
-			setlist.topSleepTime = 3; setlist.RightClickClose = false;
-			setlist.BrushRecover = true; setlist.RubberRecover = false;
-			setlist.regularSetting.moveRecover = false; setlist.regularSetting.clickRecover = false;
-			setlist.regularSetting.avoidFullScreen = false; setlist.regularSetting.teachingSafetyMode = 0;
-			setlist.paintDevice = 1; setlist.disableRTS = false;
-			setlist.liftStraighten = false; setlist.waitStraighten = true; setlist.pointAdsorption = true; setlist.smoothWriting = true;
-			setlist.eraserSetting.eraserMode = 1; setlist.eraserSetting.eraserSize = 60; setlist.eraserSetting.savedFixedChoice = false;
-			setlist.hideTouchPointer = false; setlist.saveSetting.enable = true; setlist.saveSetting.saveDays = 2;
-			setlist.performanceSetting.preparationQuantity = 2; setlist.performanceSetting.drawpadFps = 72; setlist.performanceSetting.superDraw = false;
-			setlist.presetSetting.memoryWidth = true; setlist.presetSetting.memoryColor = false; setlist.presetSetting.autoDefaultWidth = true;
-			setlist.presetSetting.defaultBrush1Width = 3.0f; setlist.presetSetting.defaultHighlighter1Width = 35.0f;
-			setlist.shortcutAssistant.correctLnk = true; setlist.shortcutAssistant.createLnk = false;
-			setlist.plugInSetting.superTop.enable = false; setlist.plugInSetting.superTop.indicator = true;
-			auto& shortcuts = setlist.component.shortcutButton;
-			shortcuts.appliance.explorer = false; shortcuts.appliance.taskmgr = false; shortcuts.appliance.control = false;
-			shortcuts.system.desktop = false; shortcuts.system.lockWorkStation = false;
-			shortcuts.keyboard.keyboardesc = false; shortcuts.keyboard.keyboardAltF4 = false;
-			shortcuts.rollCall.IslandCaller1 = false; shortcuts.rollCall.IslandCaller2 = false;
-			shortcuts.rollCall.SecRandom1 = false; shortcuts.rollCall.SecRandom2 = false;
-			shortcuts.rollCall.SecRandom2Compat = false; shortcuts.rollCall.NamePicker = false;
-			shortcuts.linkage.classislandSettings = false; shortcuts.linkage.classislandProfile = false; shortcuts.linkage.classislandClassswap = false;
+			config.Application.Language = 1; config.Application.StartUp = false;
+			config.UI.TopSleepTime = 3; config.UI.Bar.RightClickClose = false;
+			config.Application.TeachingSafetyMode = 0;
+			config.Drawing.PaintDevice = 1;
+			config.PlugIn.SuperTop.Enable = false;
+			auto& shortcuts = config.UI.Bar.ShortcutButton;
+			shortcuts.Appliance.Explorer = false; shortcuts.Appliance.Taskmgr = false; shortcuts.Appliance.Control = false;
+			shortcuts.System.Desktop = false; shortcuts.System.LockWorkStation = false;
+			shortcuts.Keyboard.Keyboardesc = false; shortcuts.Keyboard.KeyboardAltF4 = false;
+			shortcuts.RollCall.IslandCaller1 = false; shortcuts.RollCall.IslandCaller2 = false;
+			shortcuts.RollCall.SecRandom1 = false; shortcuts.RollCall.SecRandom2 = false;
+			shortcuts.RollCall.SecRandom2Compat = false; shortcuts.RollCall.NamePicker = false;
+			shortcuts.Linkage.ClassislandSettings = false; shortcuts.Linkage.ClassislandProfile = false; shortcuts.Linkage.ClassislandClassswap = false;
 		}
 		bool PrepareStorageAndDefaults(FixtureState& state)
 		{
 			const auto& input = state.authorization->Input();
-			const auto descriptor = GetCompiledUi3FixtureSourceV1(static_cast<Ui3FiniteScene>(input.scene));
+			const auto descriptor = GetCompiledUi3FixtureSourceV1(input.scene);
 			if (descriptor.sourceHash != input.sourceHash || descriptor.trajectoryCount != input.trajectoryCount
 				|| descriptor.expectedSteps != input.expectedSteps || descriptor.sourceVersion != input.sourceVersion
 				|| state.table.empty() || installed.load(std::memory_order_acquire) || offSignal
@@ -683,17 +701,15 @@ namespace Inkeys::UI::Bar
 			globalPath = state.authorization->BinaryDirectory() + L"\\";
 			pluginPath = globalPath;
 			const auto mainPath = state.authorization->BinaryDirectory() + L"\\Inkeys\\Config\\main.json";
-			const auto deployPath = state.authorization->BinaryDirectory() + L"\\opt\\deploy.json";
-			if (!SamePrivatePath(config.GetFilePath(), mainPath) || !OrdinaryFileOrAbsent(mainPath) || !OrdinaryFileOrAbsent(deployPath)) return false;
-			SeedLegacyDefaults();
+			if (!SamePrivatePath(config.GetFilePath(), mainPath) || !OrdinaryFileOrAbsent(mainPath)) return false;
+			// 先恢复默认，再写入夹具默认值。
 			config.ResetToDefaults();
+			SeedLegacyDefaults();
 			config.Experimental.Inkeys3.UI3.EdgeLighting.Enable = true;
 			config.Experimental.Inkeys3.UI3.EdgeLighting.Dynamic = true;
 			if (!config.Write()) return false;
-			const auto deploy = CaptureSettingJson();
-			if (deploy.size() > 64 * 1024 || !OrdinaryFileOrAbsent(deployPath) || !WriteSettingJson(deploy)) return false;
-			// 需要日志调用者时使用无 sink 的本 child logger，不创建额外线程或外部文件。
-			IDTLogger = std::make_shared<spdlog::logger>("ui3_fixture");
+			// 夹具 child 的日志只接受调用、不缓存不写文件，不创建额外线程或外部文件。
+			Inkeys::Log::EnterDiscardMode();
 			SetAnimationOptions(config.Experimental.Inkeys3.UI3.Animation.Enable, config.Experimental.Inkeys3.UI3.Animation.SpeedRate);
 			SetEdgeLightingOptions(true, true);
 			SetDebugOptions(config.Experimental.Inkeys3.UI3.Debug.Enable, config.Experimental.Inkeys3.UI3.Debug.ShowFrameRate);
@@ -704,9 +720,9 @@ namespace Inkeys::UI::Bar
 		}
 		bool BindRealSvgObjects(FixtureState& state)
 		{
-			std::array<BarUiSVGClass*, Ui3SvgCapacity> bound{};
+			std::array<UiSVGClass*, Ui3SvgCapacity> bound{};
 			std::size_t count = 0;
-			auto bind = [&](BarUiSVGClass& object, std::uint32_t tag, const char* source,
+			auto bind = [&](UiSVGClass& object, std::uint32_t tag, const char* source,
 				int id, int preset, int iconKind)
 			{
 				if (std::find(bound.begin(), bound.begin() + count, &object) != bound.begin() + count) return true;
@@ -716,25 +732,25 @@ namespace Inkeys::UI::Bar
 					state.svgBindings[state.svgBindingCount++] = { tag, source, id, preset, iconKind };
 				return true;
 			};
-			for (const auto& [id, object] : barUISet.svgMap)
+			for (const auto& [id, object] : DesktopBarInstance().svgMap)
 				if (!object || !bind(*object, 0x10000u + static_cast<std::uint32_t>(id), "svg_map",
 					static_cast<int>(id), -1, -1)) return false;
 			std::uint32_t ordinal = 0;
-			for (std::size_t preset = 0; preset < std::size(barUISet.barButtonSet.preset); ++preset)
+			for (std::size_t preset = 0; preset < std::size(DesktopBarInstance().barButtonSet.preset); ++preset)
 			{
-				auto* button = barUISet.barButtonSet.preset[preset];
-				if (button && button->iconKind == BarButtonIconKindEnum::Svg
+				auto* button = DesktopBarInstance().barButtonSet.preset[preset];
+				if (button && button->iconKind == ButtonIconKindEnum::Svg
 					&& !bind(button->icon, 0x20000u + ordinal++, "preset", static_cast<int>(preset),
 						static_cast<int>(button->preset.load()), static_cast<int>(button->iconKind.load()))) return false;
 			}
-			auto extensions = barUISet.barButtonSet.GetExtensionRegistrations();
+			auto extensions = DesktopBarInstance().barButtonSet.GetExtensionRegistrations();
 			if (extensions.size() > Ui3SvgCapacity) return false;
 			std::sort(extensions.begin(), extensions.end(), [](const auto& a, const auto& b) { return a.id < b.id; });
 			for (const auto& registration : extensions)
-				if (registration.button && registration.button->iconKind == BarButtonIconKindEnum::Svg
+				if (registration.button && registration.button->iconKind == ButtonIconKindEnum::Svg
 					&& !bind(registration.button->icon, 0x20000u + ordinal++, "extension", -1,
 						static_cast<int>(registration.button->preset.load()), static_cast<int>(registration.button->iconKind.load()))) return false;
-			if (auto* button = barUISet.barButtonSet.GetMoreButton(); button
+			if (auto* button = DesktopBarInstance().barButtonSet.GetMoreButton(); button
 				&& !bind(button->icon, 0x20000u + ordinal, "more", -1,
 					static_cast<int>(button->preset.load()), static_cast<int>(button->iconKind.load()))) return false;
 			return count != 0;
@@ -805,24 +821,24 @@ namespace Inkeys::UI::Bar
 				cleanup.CompleteOrFatal();
 				if (!started || HasFailed(state)) return false;
 			}
-			if (!ChangeStateModeToPen() || !InitializeWindow(barUISet)) return false;
+			if (!ChangeStateModeToPen() || !InitializeWindow(DesktopBarInstance())) return false;
 			{
 				SvgObservationScope initialization(&state.svg, state.clocks, true);
-				barUISet.spec.ConfigureLocalizedTypography();
-				InitializeUI(barUISet);
+				DesktopBarInstance().ConfigureLocalizedTypography();
+				InitializeUI(DesktopBarInstance());
 				state.displayTrackingAttempted = true;
-				barUISet.StartDisplayTracking();
-				barUISet.barMedia.LoadFormat();
-				barUISet.barButtonSet.PresetInitialization();
-				barUISet.barButtonSet.RegisterBuiltInComponents();
+				DesktopBarInstance().StartDisplayTracking();
+				DesktopBarInstance().barMedia.LoadFormat();
+				DesktopBarInstance().barButtonSet.PresetInitialization();
+				DesktopBarInstance().barButtonSet.RegisterBuiltInComponents();
 				if (!OrdinaryFileOrAbsent(config.GetFilePath())) return false;
-				barUISet.barButtonSet.Load();
-				barUISet.barButtonSet.StateUpdate();
+				DesktopBarInstance().barButtonSet.Load();
+				DesktopBarInstance().barButtonSet.StateUpdate();
 				SetContentStateUpdatesReady(true);
-				barUISet.barState.PositionUpdate(barUISet.barStyle.zoom);
+				DesktopBarInstance().barState.PositionUpdate(DesktopBarInstance().barStyle.zoom);
 				if (!BindRealSvgObjects(state)) return false;
 			}
-			const auto initial = barUISet.ReadFiniteSignature(GetStateModeVersionedSnapshot());
+			const auto initial = DesktopBarInstance().ReadFiniteSignature(GetStateModeVersionedSnapshot());
 			state.publication.emplace(state.runSerial, initial);
 			state.observer.emplace(*state.publication);
 			if (!state.observer->EnableBootstrapBaselineBeforeOwnersStart()) return false;
@@ -831,11 +847,11 @@ namespace Inkeys::UI::Bar
 				{ state.goalDiagnostics.get(), Ui3FiniteCapacity })) return false;
 			if (SetActiveUi3FiniteObserver(&*state.observer) != nullptr) return false;
 			state.renderingAttempted = true;
-			if (!barUISet.Rendering() || !WaitBootstrap(state, false)) return false;
+			if (!DesktopBarInstance().Rendering() || !WaitBootstrap(state, false)) return false;
 			// acquire 初始真 Fit/成功帧后才创建 Interact，plain frozen baseline 不再改写。
 			state.interaction = std::thread([&state]() noexcept
 			{
-				try { barUISet.Interact(); }
+				try { DesktopBarInstance().Interact(); }
 				catch (...) { Fail(state, Ui3FixtureSourceFailure::UnsupportedState); }
 			});
 			if (!WaitBootstrap(state, true)) return false;
@@ -875,8 +891,8 @@ namespace Inkeys::UI::Bar
 			// Unregister 只 drain 帧 callback；单个 control job 已真实结算才可 Seal/reset。
 			if (!state.job.done.load(std::memory_order_acquire)) KeepFailedOwnersAlive();
 			SetContentStateUpdatesReady(false);
-			if (state.displayTrackingAttempted) barUISet.StopDisplayTracking();
-			if (state.renderingAttempted) barUISet.StopRendering();
+			if (state.displayTrackingAttempted) DesktopBarInstance().StopDisplayTracking();
+			if (state.renderingAttempted) DesktopBarInstance().StopRendering();
 			if (state.windowAttempted) Window::GetService().StopAndJoin(); // overlay + empty-setting 两个 owner。
 			if (state.displayStarted) Display::Shutdown();
 			if (state.pipelineAttempted || state.clocks) RenderPipeline::Shutdown();
@@ -885,7 +901,7 @@ namespace Inkeys::UI::Bar
 				state.observer->SealAfterRenderStopped();
 				state.publication->AbsorbAfterOwnersStopped(state.observer->RecordsAfterRenderStopped());
 			}
-			state.finalSignature = barUISet.ReadFiniteSignature(GetStateModeVersionedSnapshot());
+			state.finalSignature = DesktopBarInstance().ReadFiniteSignature(GetStateModeVersionedSnapshot());
 			(void)SetActiveUi3FiniteObserver(nullptr);
 			if (state.bindingInstalled) installed.store(nullptr, std::memory_order_release);
 			floating_window = nullptr;
@@ -1308,9 +1324,9 @@ namespace Inkeys::UI::Bar
 			if (state.clocks) keep(WriteOutput(state, L"button-layout.csv", [&](std::ostream& out)
 			{
 				out << "index,preset,icon_kind,button_x,button_y,button_w,button_h,button_pct,icon_x,icon_y,icon_w,icon_h,icon_pct\n";
-				for (int index = 0; index < barUISet.barButtonSet.tot; ++index)
+				for (int index = 0; index < DesktopBarInstance().barButtonSet.tot; ++index)
 				{
-					auto* button = barUISet.barButtonSet.buttonList.Get(index);
+					auto* button = DesktopBarInstance().barButtonSet.buttonList.Get(index);
 					if (!button) continue;
 					out << index << ',' << static_cast<int>(button->preset.load()) << ',' << static_cast<int>(button->iconKind.load())
 						<< ',' << button->button.x.val << ',' << button->button.y.val << ',' << button->button.w.val << ',' << button->button.h.val
@@ -1420,6 +1436,8 @@ namespace Inkeys::UI::Bar
 		}
 	}
 
+	extern "C++"
+	{
 	int RunAuthorizedPresentationFixture(const Ui3FixtureAuthorization& cap) noexcept
 	{
 		if (!IsAuthorizedUi3Fixture(cap)) return 91;
@@ -1466,8 +1484,11 @@ namespace Inkeys::UI::Bar
 		PublishStage(*state, Ui3FixtureStage::Sealed);
 		return passed ? 0 : 90;
 	}
+	}
 }
 #else
+extern "C++"
+{
 namespace Inkeys::UI::Bar
 {
 	// 产品连接保持“未安装 fixture”分支；不提供 runner 或虚假的测试成功结果。
@@ -1487,5 +1508,6 @@ namespace Inkeys::UI::Bar
 	bool PermitAuthorizedFixtureAction(Ui3FiniteScene, Ui3FixtureActionPoint) noexcept { return true; }
 	bool PermitAuthorizedFixturePointerStages(const Ui3FiniteSignature&) noexcept { return true; }
 	bool AuthorizedFixtureWindowMessageMustBeHandled(HWND, UINT, WPARAM, LPARAM, LRESULT&) noexcept { return false; }
+}
 }
 #endif

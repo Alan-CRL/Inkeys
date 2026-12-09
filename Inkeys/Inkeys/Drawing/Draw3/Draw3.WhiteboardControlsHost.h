@@ -1,0 +1,57 @@
+﻿#pragma once
+
+#include "Draw3.PresentationLayers.h"
+#include <d2d1_1.h>
+#include <functional>
+#include <memory>
+#include <optional>
+
+namespace Inkeys::Drawing::Draw3
+{
+	struct WhiteboardControlsTestProbe;
+	class WhiteboardControlsHost
+	{
+	public:
+		explicit WhiteboardControlsHost(std::function<void()> wake);
+		~WhiteboardControlsHost();
+		void UpdateMouseLighting(std::optional<POINT> client);
+		// 画布开始接触（笔、触摸或鼠标落笔）：点光按桌面同一规则熄灭，指针进入控件才恢复。
+		void CanvasContactStarted();
+		void RegisterInput(void* presentationTarget);
+		bool UnregisterInput(void* presentationTarget, void* contactCoordinator);
+		void ObserveRouteAvailability();
+		int InstanceHit(POINT client) const;
+		bool TestPagePoint(unsigned button, POINT& client) const;
+		bool Freeze();
+		bool Resume(std::uint64_t tx = 0);
+		bool Unregister();
+		void Invalidate();
+		void Withdraw();
+		bool Changed(SIZE client, double dpiScale, int currentPage, int totalPage, bool switching,
+			std::uint32_t rgb, int pattern, bool unsaved, std::uint64_t generation) const;
+		void Prepare(Layers::PresentationLayer&, SIZE client, double dpiScale, int currentPage, int totalPage,
+			bool switching, std::uint32_t rgb, int pattern, bool unsaved, std::uint64_t generation, double nowMs, POINT clientOrigin = {});
+		bool BeginBatch(Layers::PresentationLayer&, WhiteboardControlsTestProbe* probe = nullptr);
+		void CopyAppearanceForTest(WhiteboardControlsTestProbe&) const;
+		HRESULT Paint(std::size_t index, ID2D1DeviceContext*, std::uint64_t generation);
+		void DrawEnded(std::size_t index, HRESULT result);
+		void Accept(Layers::PresentationLayer&);
+		void Discard(bool restage = true);
+		void RequestDrawPanel(bool open);
+		std::uint32_t PublishedPanelMask() const;
+		// 图层序号随目标重建，交互命中序号随实例递增。两者只在同一整批提交时配对。
+		std::uint64_t AcceptedHitVersion() const;
+		std::uint64_t AcceptedLayerRevision() const;
+		std::uint64_t VisibleHitVersion(const Layers::CommittedLayer& displayed) const;
+		void SetPageActionsForTest(std::function<void()> previous, std::function<void()> next);
+		unsigned TestSliderState() const;
+		bool TestBarPoint(unsigned id, POINT& client) const;
+		bool MenuVisible() const;
+		void DismissPageMenu();
+		void InvokePage(unsigned side, std::uint32_t button);
+		void SetThemeAction(std::function<void(std::uint32_t,int,std::uint64_t,int)> theme);
+	private:
+		struct State;
+		std::unique_ptr<State> state_;
+	};
+}
