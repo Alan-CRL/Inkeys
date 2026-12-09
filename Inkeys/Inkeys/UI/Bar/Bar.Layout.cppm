@@ -95,7 +95,8 @@ export
 		else if (mode == PenModeSelectEnum::IdtPenHighlighter1)
 		{
 			family = Family::Highlighter;
-			range = { min(BarThicknessSliderHighlighterMinDip, 1.0 / scale),
+			// 荧光基础下限固定 16 DIP（细档）；大屏更小的预设与旧值由下方 include 扩展，不再套 1 物理像素下限。
+			range = { BarThicknessSliderHighlighterMinDip,
 				BarThicknessSliderHighlighterMaxDip, true };
 		}
 		if (!range.supported) return range;
