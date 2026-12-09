@@ -4388,7 +4388,7 @@ namespace Inkeys::Drawing::Draw3
 				const auto freezes = readControls([](const auto& c) { return c.freezes; });
 				boardGenerations.clear();
 				std::uint64_t actualId = 0;
-				bool injected = false, gap = false, rejectedFault = false, updatedPage = false;
+				bool injected = false, overlap = false, rejectedFault = false, updatedPage = false;
 				HWND candidate = nullptr;
 				const bool entering = destination == Workspace::Whiteboard;
 				const bool restoring = entering && oldBoard && IsIconic(oldBoard);
@@ -4472,15 +4472,16 @@ namespace Inkeys::Drawing::Draw3
 					const bool desk = IsWindowVisible(desktop.primary) || IsWindowVisible(desktop.auxiliary);
 					const auto board = service.Handle(Role::Whiteboard);
 					const bool white = IsWindowVisible(board) && !IsIconic(board);
-					gap |= !desk && !white;
+					// 先撤旧组再显示新组：正向交接允许两组之间的短暂空档，但两组不得同时可见；回滚恢复不在此列。
+					overlap |= desk && white;
 					result = coordinator->Tick();
 					return rejectedFault || result != Result::Pending;
 				}, 60s);
 				terminal = QueryEnvironmentSwitch();
-				if (!Check(finished && !rejectedFault && !gap && (!minimize || destination != Workspace::Presentation || updatedPage) &&
+				if (!Check(finished && !rejectedFault && (fault != Fault::None || !overlap) && (!minimize || destination != Workspace::Presentation || updatedPage) &&
 					actualId && terminal.id == actualId &&
 					result == (fault == Fault::None ? Result::Committed : Result::Failed),
-					"coordinator reaches expected terminal state and retains at least one visible environment", failures)) return false;
+					"coordinator reaches expected terminal state without showing both environments", failures)) return false;
 				RECT after{};
 				if (!Check(IsWindowVisible(setting) && GetWindowRect(setting, &after) && EqualRect(&settingBounds, &after),
 					"setting stays visible at its original position", failures)) return false;
@@ -4715,10 +4716,11 @@ namespace Inkeys::Drawing::Draw3
 				"committed toolbar buttons change tools without depositing ink", failures)) return 1;
 			const POINT drawButton = inputPoint(false, 0);
 			// 直接投递的 Move 不会移动真实鼠标，TrackMouseEvent 可能立即投递离窗并清空样本。
+			// 控件登记范围内交还 Windows 真实光标，光标层不画画布光标（12-09 控件区系统光标任务）。
 			if (!Check(drawButton.x >= 0 && sendContact(Contact::Hover, drawButton, kHiddenTestMouseFlag) && waitForState([&] {
-				return QueryProductCursorPresentation(false) == CursorPresentation::Canvas &&
-					readControls([&](const auto& c) { return c.cursorTiles == 1 && PtInRect(&c.cursorBounds, drawButton); });
-			}), "drawing cursor remains visible above a committed toolbar button", failures)) return 1;
+				return QueryProductCursorPresentation(false) == CursorPresentation::SystemDefault &&
+					readControls([&](const auto& c) { return c.cursorTiles == 0; });
+			}), "system cursor replaces the drawing cursor above a committed toolbar button", failures)) return 1;
 			if (!Check(waitForState(adoptStyle) && sendContact(Contact::Down, {30,25}, kHiddenTestExternalPenFlag) &&
 				waitForState([] { return ProductRuntimeSnapshot().pen.active; }),
 				"admit real ink before opening the toolbar panel", failures)) return 1;
@@ -4980,9 +4982,9 @@ namespace Inkeys::Drawing::Draw3
 			}), "gesture client fits the left pager and accepts fresh sleeping hits with the right pager hidden", failures)) return 1;
 			auto more = inputPoint(true, 5);
 			if (!Check(more.x >= 0 && sendContact(Contact::Hover, more, kHiddenTestMouseFlag) && waitForState([&] {
-				return QueryProductCursorPresentation(false) == CursorPresentation::SystemHandOpen &&
+				return QueryProductCursorPresentation(false) == CursorPresentation::SystemDefault &&
 					readControls([](const auto& c) { return c.cursorTiles == 0; });
-			}), "movement mode retains the system hand over a pager and clears the canvas cursor", failures)) return 1;
+			}), "movement mode shows the system arrow over a pager and clears the canvas cursor", failures)) return 1;
 			const auto beforeTouchPan = *canvasOrigin();
 			const auto panRecycled = ProductRuntimeSnapshot().inputRecycled;
 			// 先按住左翻页再落第二指；平移器只收到画布上的第二指，不应跟着翻页控件上的手指走。
@@ -5205,16 +5207,20 @@ namespace Inkeys::Drawing::Draw3
 				}, reinterpret_cast<LPARAM>(&count));
 				return count.visible;
 			};
-			const auto waitResult = [&](Result expected)
+			// 换窗重建在同一白板环境内换候选，任何时刻须有可见窗口；普通离开先撤旧组再显示新组，只要求两组不同时可见。
+			const auto waitResult = [&](Result expected, bool environmentHandoff = false)
 			{
 				Result result = Result::Pending;
-				bool gap = false;
+				bool gap = false, overlap = false;
 				return waitForState([&] {
 					ServiceInputOwnerRequests(2ms);
 					result = coordinator->Tick();
-					gap |= !IsWindowVisible(desktop.primary) && !IsWindowVisible(desktop.auxiliary) && !visibleBoardButtons();
+					const bool desk = IsWindowVisible(desktop.primary) || IsWindowVisible(desktop.auxiliary);
+					const bool board = visibleBoardButtons() != 0;
+					gap |= !desk && !board;
+					overlap |= desk && board;
 					return result != Result::Pending;
-				}, 60s) && result == expected && !gap;
+				}, 60s) && result == expected && (environmentHandoff ? !overlap : !gap);
 			};
 			const auto inject = [&](bool failCandidate)
 			{
@@ -5241,7 +5247,7 @@ namespace Inkeys::Drawing::Draw3
 			EnvironmentSwitchRequest fallback;
 			fallback.id = leave.revision;
 			fallback.destination = Workspace::Desktop;
-			if (!Check(coordinator->Begin(std::move(fallback)) && waitResult(Result::Committed) &&
+			if (!Check(coordinator->Begin(std::move(fallback)) && waitResult(Result::Committed, true) &&
 				ProductRuntimeSnapshot().workspace == Workspace::Desktop && IsWindowVisible(desktop.primary) &&
 				WorkspaceTransitionFailureRevision() == failed.id && !IsWindow(failedOld) && !visibleBoardButtons() && !service.Handle(Role::Whiteboard) && GetWindow(setting, GW_OWNER) == desktop.primary,
 				"failed recreation returns to a visible desktop with no whiteboard taskbar entry", failures)) return 1;

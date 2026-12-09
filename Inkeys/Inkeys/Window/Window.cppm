@@ -239,12 +239,17 @@ export namespace Inkeys::Window
 		WhiteboardHandoffPhase phase, bool entering)
 	{
 		using enum WhiteboardWindowOperation;
+		// 先撤旧组再显示新组，同一批紧接执行，避免两组长时间叠在一起；上屏确认在这之后。
+		// 离开时设置窗口必须先改挂，否则会随白板最小化被系统藏起；T5a 再按最终目的地核定一次。
 		if (phase == WhiteboardHandoffPhase::ShowDestination)
-			return { entering ? ApplyBoard : ShowDesktop };
+		{
+			if (entering) return { HideDesktop, ApplyBoard };
+			return { MoveSetting, ApplyBoard, ShowDesktop };
+		}
 		if (phase == WhiteboardHandoffPhase::PrepareCommit)
 		{
-			if (entering) return { MoveSetting, HideDesktop };
-			return { MoveSetting, RaiseDesktop, ApplyBoard };
+			if (entering) return { MoveSetting };
+			return { MoveSetting, RaiseDesktop };
 		}
 		// 恢复时先让旧画布可见，再改挂设置，最后退下新组。
 		if (entering) return { RestoreDesktop, RestoreSetting, RestoreBoard };

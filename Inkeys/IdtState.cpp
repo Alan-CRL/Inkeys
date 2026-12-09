@@ -4605,6 +4605,9 @@ int RunStateModeProductionTest() noexcept
 				"rollback-to-iconic-board-never-requests-show");
 			require(restoreDesktop == std::vector{RestoreDesktop, RestoreSetting, RestoreBoard},
 				"restore-old-desktop-and-owner-before-retiring-board");
+			require(PlanWhiteboardWindowOperations(WhiteboardHandoffPhase::ShowDestination, true) == std::vector{HideDesktop, ApplyBoard} &&
+				PlanWhiteboardWindowOperations(WhiteboardHandoffPhase::ShowDestination, false) == std::vector{MoveSetting, ApplyBoard, ShowDesktop},
+				"handoff-hides-old-group-right-before-showing-new-group");
 
 			HostRuntimeSnapshot progress;
 			progress.readyOutputRevision = 4;
@@ -5145,54 +5148,63 @@ namespace Inkeys::Drawing::Draw3
 				waitingForTool = false;
 				Prepare();
 			}
-			if (!finished) { if (hostStarted && !finalizing) PollHost(); return result; }
-			if (settleWindows)
+			if (!finished)
 			{
-				// T5b 后不能再回滚，T0 恢复也不能在中间一项失败时提前宣布结算。
-				if (offSignal || !service.Running())
-				{
-					logRollback = Retarget::Rollback::None;
-					logRejection = "rejected:window-settlement-stopped";
-					Complete(false);
-					return result;
-				}
-				if (std::chrono::steady_clock::now() < retryWindowAt) return result;
+				if (hostStarted && !finalizing) PollHost();
+				// PollHost 新派发的窗口动作本轮直接提交，不等下一次唤醒。
+				if (!finished) return result;
 			}
-			bool ok = true;
-			while (index < operations.size())
+			for (;;)
 			{
-				if (!receipt && windowStep)
+				if (settleWindows)
 				{
-					const auto current = QueryEnvironmentSwitch();
-					if (current.id != windowStep->id || current.sequence != windowStep->sequence)
+					// T5b 后不能再回滚，T0 恢复也不能在中间一项失败时提前宣布结算。
+					if (offSignal || !service.Running())
 					{
-						// PPT 更新或停止会撤销 T5a 的旧回执；已派发的 owner 操作先退休。
-						ok = false;
-						break;
+						logRollback = Retarget::Rollback::None;
+						logRejection = "rejected:window-settlement-stopped";
+						Complete(false);
+						return result;
 					}
+					if (std::chrono::steady_clock::now() < retryWindowAt) return result;
 				}
-				if (!receipt) receipt = operations[index]();
-				const auto phase = receipt->Phase();
-				if (WorkspaceNativePending(phase)) return result;
-				receipt.reset();
-				// 根置顶是尽力操作，失败已经由 S1 记录。
-				ok = phase == CommandPhase::Committed || optionalRootRaise == index;
-				if (!ok && settleWindows)
+				bool ok = true;
+				while (index < operations.size())
 				{
-					if (retryWindowAt == std::chrono::steady_clock::time_point{} && !(recreate && finalizing))
-						Log::Warn(Log::Module::Window, "[WhiteboardWindow] retry window settlement tx={} step={}", request.id, index);
-					retryWindowAt = std::chrono::steady_clock::now() + WorkspaceRetryBackoffCap;
-					return result;
+					if (!receipt && windowStep)
+					{
+						const auto current = QueryEnvironmentSwitch();
+						if (current.id != windowStep->id || current.sequence != windowStep->sequence)
+						{
+							// PPT 更新或停止会撤销 T5a 的旧回执；已派发的 owner 操作先退休。
+							ok = false;
+							break;
+						}
+					}
+					if (!receipt) receipt = operations[index]();
+					const auto phase = receipt->Phase();
+					if (WorkspaceNativePending(phase)) return result;
+					receipt.reset();
+					// 根置顶是尽力操作，失败已经由 S1 记录。
+					ok = phase == CommandPhase::Committed || optionalRootRaise == index;
+					if (!ok && settleWindows)
+					{
+						if (retryWindowAt == std::chrono::steady_clock::time_point{} && !(recreate && finalizing))
+							Log::Warn(Log::Module::Window, "[WhiteboardWindow] retry window settlement tx={} step={}", request.id, index);
+						retryWindowAt = std::chrono::steady_clock::now() + WorkspaceRetryBackoffCap;
+						return result;
+					}
+					if (!ok) break;
+					retryWindowAt = {};
+					++index;
 				}
-				if (!ok) break;
-				retryWindowAt = {};
-				++index;
+				auto done = std::move(finished);
+				finished = {};
+				operations.clear();
+				done(ok);
+				// 回调又派发了下一批时本轮继续提交；只回复 Host 时交还主循环，避免回复被拒时空转。
+				if (result != Result::Pending || !finished) return result;
 			}
-			auto done = std::move(finished);
-			finished = {};
-			operations.clear();
-			done(ok);
-			return result;
 		}
 	};
 
@@ -5284,10 +5296,11 @@ void StateMonitoring()
 	bool requestedPreviousPage = false;
 	std::size_t requestedPageIndex = 0;
 	std::uint64_t pageCommandCountBeforeRequest = 0;
+	bool tickNow = false; // 刚开始白板事务时立即推进第一步，不等一轮唤醒。
 	while (!offSignal)
 	{
 		// 同一通知版本覆盖 Host、背景与原生回执，停止态安全退场也能被真实完成即时唤醒。
-		(void)WaitForProductRuntimeRevision(runtimeRevision, 250, true);
+		if (!std::exchange(tickNow, false)) (void)WaitForProductRuntimeRevision(runtimeRevision, 250, true);
 		if (offSignal) break;
 		if (!ReadWorkspaceHandoff().pending) ReconcileSettingOwnerDesiredState();
 		snapshot = ProductRuntimeSnapshot();
@@ -5443,7 +5456,10 @@ void StateMonitoring()
 			sentPage = switchRequest.presentation;
 			pptEnded = false;
 			if (whiteboardSwitch.Begin(std::move(switchRequest), request.minimized))
+			{
 				whiteboardOperation = request;
+				tickNow = true;
+			}
 			else FailWorkspaceRequest(request.revision, WorkspaceFailureKind::NativePrepare);
 			continue;
 		}
@@ -5453,6 +5469,7 @@ void StateMonitoring()
 			if (request.committed == Workspace::Whiteboard && whiteboardSwitch.BeginRecreationIfRequested())
 			{
 				rebuildingBoard = true;
+				tickNow = true;
 				continue;
 			}
 			if (runtimeChanged || draw3PresentationRetryPending.load(std::memory_order_acquire))

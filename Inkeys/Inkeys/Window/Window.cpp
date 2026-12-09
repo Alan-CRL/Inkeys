@@ -2231,6 +2231,28 @@ namespace Inkeys::Window
 			workspaceProgressPending_ = false;
 			NotifyWorkspaceProgress();
 		}
+		// 白板交接协调器逐个等待这些回执；终态必须唤醒它，否则每一步都要等满一次轮询。
+		[[nodiscard]] static bool ReportsWorkspaceProgress(const Command& command) noexcept
+		{
+			switch (command.type)
+			{
+			case CommandType::WhiteboardTransition:
+			case CommandType::WhiteboardCandidate:
+			case CommandType::DesktopGroupVisibility:
+			case CommandType::WorkspaceRootRaise:
+			case CommandType::DestroyWhiteboard:
+			case CommandType::SetSettingOwnedByDrawpad: return true;
+			case CommandType::CaptureEnvironmentSnapshot: return command.environmentSnapshot != nullptr;
+			case CommandType::Create: return command.role == WindowRole::Whiteboard || command.workspaceRequest;
+			default: return command.workspaceRequest != nullptr;
+			}
+		}
+		// Settings 线程不碰 owner 线程的待通知标记，直接通知；观察者执行标记是 thread_local。
+		void NoteWorkspaceProgress(const Command& command)
+		{
+			if (IsSetting(command.role)) NotifyWorkspaceProgress();
+			else workspaceProgressPending_ = true;
+		}
 		[[nodiscard]] bool TouchesWorkspaceTruth(const Command& command) const noexcept
 		{
 			if (command.type == CommandType::PrepareWorkspacePolicy || command.type == CommandType::CompleteWorkspacePolicy
@@ -3678,9 +3700,15 @@ namespace Inkeys::Window
 					}
 				}
 				catch (...) {}
-				if (completion->Commit(captured)) return captured;
-				completion->Retired();
-				return false;
+				const bool committed = completion->Commit(captured);
+				if (!committed) completion->Retired();
+				if (command.environmentSnapshot)
+				{
+					// 环境快照是白板交接 T0 的回执，完成即唤醒协调器。
+					workspaceProgressPending_ = true;
+					if (!commandApplying_[0]) DrainWorkspaceProgress();
+				}
+				return committed && captured;
 			}
 			// 旧命令连缓存失效权也没有；先退休自身，不能伤及后来已提交的窗口凭据。
 			if (!CommandCurrent(command))
@@ -3688,10 +3716,10 @@ namespace Inkeys::Window
 				if (command.completion) { command.completion->Cancel(); command.completion->Retired(); }
 				if (command.type == CommandType::RefreshTopmost)
 					(void)RaiseEnvironmentRoot(CurrentRootRaiseEnvironment(), command.trigger, {}, &command);
-				if (command.workspaceRequest || command.type == CommandType::WhiteboardTransition || command.type == CommandType::WhiteboardCandidate)
+				if (ReportsWorkspaceProgress(command))
 				{
-					workspaceProgressPending_ = true;
-					if (!commandApplying_[0]) DrainWorkspaceProgress();
+					NoteWorkspaceProgress(command);
+					if (!IsSetting(command.role) && !commandApplying_[0]) DrainWorkspaceProgress();
 				}
 				SetLastError(Detail::CommandExpired(command.deadline) ? ERROR_TIMEOUT : ERROR_CANCELLED);
 				return false;
@@ -3747,9 +3775,9 @@ namespace Inkeys::Window
 				if (command.candidate) PublishCandidateSnapshots(command.candidate->candidate.value);
 				else PublishNativeSnapshots(IsSetting(command.role));
 			}
-			if ((command.workspaceRequest || command.type == CommandType::WhiteboardTransition || command.type == CommandType::WhiteboardCandidate)
+			if (ReportsWorkspaceProgress(command) && command.completion
 				&& command.completion->Phase() != Detail::CommandPhase::Executing
-				&& command.completion->Phase() != Detail::CommandPhase::Queued) workspaceProgressPending_ = true;
+				&& command.completion->Phase() != Detail::CommandPhase::Queued) NoteWorkspaceProgress(command);
 			if (!IsSetting(command.role)) DrainWorkspaceProgress();
 			if (result && command.notifyTopmost) NotifyTopmostRefresh();
 			return result;

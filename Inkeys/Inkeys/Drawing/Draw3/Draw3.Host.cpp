@@ -2736,6 +2736,7 @@ namespace Inkeys::Drawing::Draw3
 			{
 				const auto& key = self->transaction.Current() == Retarget::Step::ConfirmFrame ?
 					self->transaction.Identity() : self->hiddenIdentity;
+				const auto previousFrameResult = self->frameResult;
 				if (!succeeded) self->frameResult = Retarget::FrameResult::Failed;
 				else if (presentFull && observation.outputRevision == key.outputRevision &&
 					(observation.outputTarget == TransparentOutputTarget::SelectionUlw) == key.auxiliary &&
@@ -2762,6 +2763,9 @@ namespace Inkeys::Drawing::Draw3
 					else if (self->frameResult != Retarget::FrameResult::Presented && self->presentation.LastEnvironmentFrameOccluded())
 						self->frameResult = Retarget::FrameResult::Occluded;
 				}
+				// 帧证据到手就让事务立即复查，不按上次观察留下的重试间隔空等。
+				if (self->frameResult != previousFrameResult && self->frameResult != Retarget::FrameResult::Pending)
+					self->input.PublishControlWake();
 			}
 			// 运行期设备恢复可能切换透明后端，快照和窗口语义随真实 presenter 更新。
 			self->presentationMode.store(self->CurrentPresentationMode(),

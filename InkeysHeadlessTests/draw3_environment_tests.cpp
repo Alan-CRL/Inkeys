@@ -1369,9 +1369,9 @@ namespace
 						case RestoreBoard: board = !entering; break;
 						case RestoreSetting: boardOwnsSetting = !entering; break;
 						}
-						// 中间阶段允许双组可见，但不能把设置留在已隐藏的 owner 上。
-						if (!(boardOwnsSetting ? board : desk) || (!entering && phase == Phase::PrepareCommit && !board && !raised))
-							return false;
+						// 先撤旧组再显示新组。owned 窗口不随 owner 隐藏，设置可暂挂在已隐藏的桌面组上；
+						// 但白板离开时可能最小化，会连带藏起 owned 窗口，设置必须先离开白板。
+						if (boardOwnsSetting && !board) return false;
 					}
 					return true;
 				};
@@ -1379,7 +1379,7 @@ namespace
 					!f.Execute(Step::PrepareHiddenFrame, failure != rt::Rollback::A)) return false;
 				if (failure != rt::Rollback::A)
 				{
-					if (!apply(Phase::ShowDestination) || !desk || !board || !f.tx.Shown(f.tx.Id(), f.tx.Sequence()) ||
+					if (!apply(Phase::ShowDestination) || desk == entering || board != entering || !f.tx.Shown(f.tx.Id(), f.tx.Sequence()) ||
 						!f.tx.EstablishFrame(f.key, rt::Backend::Ulw, 0)) return false;
 					if (!f.tx.Observe(f.key, {failure == rt::Rollback::B ? rt::FrameResult::Failed :
 						rt::FrameResult::Presented, true}, 1)) return false;
@@ -1399,7 +1399,7 @@ namespace
 				}
 				if (failure == rt::Rollback::None)
 				{
-					if (!f.Execute(Step::Commit) || desk == board || board != entering || boardOwnsSetting != board) return false;
+					if (!f.Execute(Step::Commit) || desk == board || board != entering || boardOwnsSetting != board || raised == entering) return false;
 				}
 				else
 				{

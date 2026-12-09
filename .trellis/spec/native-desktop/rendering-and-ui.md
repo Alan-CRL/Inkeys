@@ -1974,7 +1974,7 @@ RequestWhiteboardWindowView(bool minimized) noexcept -> bool;
 - 白板主栏 A2 按钮恢复；有效放映存在时为“返回放映”，否则为“关闭白板”，后台 PPT 结束会同步文案；白板最小化时主栏优先显示 `barWhiteboard` 和“返回白板”/`Resume`，点击发起还原（重新进入白板的环境切换事务），最小化/还原边沿立即刷新图标和文字；主栏非最小化关闭与菜单关闭共用 `RequestWhiteboardActive(false)`。
 - 每页主题及笔迹/历史自动保存到进程会话下的多页 `.uink`，不受桌面自动保存开关影响。新页继承当前主题，主题修改不进墨迹撤销栈。色板、纹理、冷页加载和页级内存合同见 [whiteboard.md](whiteboard.md) 与 [draw3-integration.md](draw3-integration.md#whiteboard-页级-uink-与编辑历史合同)。本次替代此前无保存、固定墨绿的初始范围；2026-11-06 起白板"移动（Selection）"模式支持画布平移与每页视角（会话内，不改页 revision、不使页变脏，合同见 [whiteboard.md](whiteboard.md#移动模式的画布平移与每页视角2026-11-06) 与 [runtime-and-rendering.md](../native/runtime-and-rendering.md#scenario-free-canvas-navigation-and-predictive-recovery)），仍不支持缩放、旋转和历史浏览。白板底色与点阵/网格由 Draw3 背景栈与墨迹同帧绘制，合同见 [whiteboard.md](whiteboard.md#场景白板背景栈与同帧合成2026-12-03)。
 - 独立白板窗口是白板环境唯一的 `WS_EX_APPWINDOW`、任务栏按钮和可激活窗口；Drawpad、DrawpadPresentation 与其余辅助窗口始终是 `WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW`，不进入任务栏。白板窗口无 owner、非 TOPMOST；白板显示期间不对桌面根做置顶调用。进入白板要等事务确认真实上屏后才提交；显示时尝试一次前台激活，失败不阻止进入，不周期抢焦点。白板被切到后台仍是白板；只有最小化和关闭离开白板。
-- 退出白板时有有效 PPT 则返回放映，没有则回桌面；最终回桌面恢复首次进入前的主栏基线，不再强制 `fold=true`。窗口交接由离开白板的环境切换事务完成：显示桌面覆盖层组并确认上屏后，改挂设置窗口、按目的环境抬桌面根、最小化或隐藏白板窗口，提交后在关闭的情形下销毁白板窗口。它不经过工作区政策的 Prepare/Complete。
+- 退出白板时有有效 PPT 则返回放映，没有则回桌面；最终回桌面恢复首次进入前的主栏基线，不再强制 `fold=true`。窗口交接由离开白板的环境切换事务完成：先改挂设置窗口，最小化或隐藏白板窗口后紧接着显示桌面覆盖层组，确认上屏后按目的环境核定设置 owner、抬桌面根，提交后在关闭的情形下销毁白板窗口。它不经过工作区政策的 Prepare/Complete。
 
 ### 4. Validation & Error Matrix
 
