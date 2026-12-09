@@ -4859,6 +4859,7 @@ SettingSessionCoroutine RunSettingSession()
 						Design::PageHeader(IA(I18nKey.SettingsUI.PlugIn.N).c_str());
 						Design::PageContentStart();
 						// PPT 演示助手回到插件页：概览卡沿用版本号状态行与原 PluginFlag 纹理。
+						const wstring pptComVersion = GetPptComVersion();
 						const string pptStatus = pptComVersion.substr(0, 7) == L"Error: "
 							? IA(I18nKey.SettingsUI.PlugIn.PPTHelper.VersionError)
 							: utf16ToUtf8(pptComVersion);
@@ -4882,6 +4883,8 @@ SettingSessionCoroutine RunSettingSession()
 					case settingPlugInTabEnum::tabPlug2:
 					{
 						const auto& ppt = I18nKey.SettingsUI.PlugIn.PPTHelper;
+						// 本帧只取一次版本快照，判断错误与生成文案都用同一份。
+						const wstring pptComVersion = GetPptComVersion();
 						const string pptVersionText = pptComVersion.substr(0, 7) == L"Error: "
 							? IA(ppt.VersionError) : utf16ToUtf8(pptComVersion);
 						// 详细介绍链接与版本号同行。

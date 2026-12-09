@@ -420,7 +420,19 @@ PptInfoStateStruct PptInfoStateBuffer = { -1, -1 }; // PptInfoState 的缓冲变
 HWND ppt_show;
 wstring ppt_software;
 
-wstring pptComVersion;
+// 版本串由 PPT 监测线程写、设置渲染线程读，统一经锁拷贝，避免读到正在改写的 wstring。
+static std::mutex pptComVersionMutex;
+static wstring pptComVersion;
+static void SetPptComVersion(wstring value)
+{
+	std::scoped_lock lock(pptComVersionMutex);
+	pptComVersion = std::move(value);
+}
+wstring GetPptComVersion()
+{
+	std::scoped_lock lock(pptComVersionMutex);
+	return pptComVersion;
+}
 wstring pptComExtraWarning;
 
 // _com_error 的 HRESULT 以真实 8 位十六进制显示（原写法只是在十进制数前拼接 0x）。
@@ -455,9 +467,9 @@ bool CheckPptCom()
 	}
 	catch (_com_error err)
 	{
-		pptComVersion = L"Error: 初始化异常1(C++) " + std::wstring(err.ErrorMessage()) +
+		SetPptComVersion(L"Error: 初始化异常1(C++) " + std::wstring(err.ErrorMessage()) +
 			L" (0x" + FormatHresultHex(err.Error()) + L") " +
-			std::wstring((wchar_t*)err.Description() ? (wchar_t*)err.Description() : L"");
+			std::wstring((wchar_t*)err.Description() ? (wchar_t*)err.Description() : L""));
 
 		return false;
 	}
@@ -476,9 +488,9 @@ bool CheckPptCom()
 	}
 	catch (_com_error err)
 	{
-		pptComVersion = L"Error: 初始化异常2(C++) " + std::wstring(err.ErrorMessage()) +
+		SetPptComVersion(L"Error: 初始化异常2(C++) " + std::wstring(err.ErrorMessage()) +
 			L" (0x" + FormatHresultHex(err.Error()) + L") " +
-			std::wstring((wchar_t*)err.Description() ? (wchar_t*)err.Description() : L"");
+			std::wstring((wchar_t*)err.Description() ? (wchar_t*)err.Description() : L""));
 
 		return false;
 	}
@@ -502,20 +514,20 @@ bool CheckPptCom()
 	}
 	catch (_com_error err)
 	{
-		pptComVersion = L"Error: 初始化异常3(C++) " + std::wstring(err.ErrorMessage()) +
+		SetPptComVersion(L"Error: 初始化异常3(C++) " + std::wstring(err.ErrorMessage()) +
 			L" (0x" + FormatHresultHex(err.Error()) + L") " +
-			std::wstring((wchar_t*)err.Description() ? (wchar_t*)err.Description() : L"");
+			std::wstring((wchar_t*)err.Description() ? (wchar_t*)err.Description() : L""));
 
 		return false;
 	}
 
 	if (!rel)
 	{
-		pptComVersion = L"Error: 初始化异常3(C++) Initialization returned false";
+		SetPptComVersion(L"Error: 初始化异常3(C++) Initialization returned false");
 		return false;
 	}
 
-	pptComVersion = version;
+	SetPptComVersion(version);
 	pptComExtraWarning = extraWarning;
 	logCallbackScope.keep = true;
 	SetPptComSnapshot(pptCom);
@@ -623,9 +635,9 @@ void GetPptState()
 		}
 		catch (_com_error err)
 		{
-			pptComVersion = L"Error: 监测异常(C++) " + std::wstring(err.ErrorMessage()) +
+			SetPptComVersion(L"Error: 监测异常(C++) " + std::wstring(err.ErrorMessage()) +
 				L" (0x" + FormatHresultHex(err.Error()) + L") " +
-				std::wstring((wchar_t*)err.Description() ? (wchar_t*)err.Description() : L"");
+				std::wstring((wchar_t*)err.Description() ? (wchar_t*)err.Description() : L""));
 		}
 
 		PptInfoState.TotalPage = PptInfoState.CurrentPage = -1;

@@ -169,9 +169,11 @@ namespace Inkeys::Drawing::Draw3
 
 	std::pair<int, int> ResolveProductCacheBudgetMB(int tier) noexcept
 	{
-		// 设置线程每帧查询；Host 启动持锁时不等待，按无设备信息解析（自动档暂按中档显示）。
-		Inkeys::CanvasCacheDeviceInfo info;
-		if (std::unique_lock lock(productMutex, std::try_to_lock); lock.owns_lock()) info = cacheDeviceInfo;
+		// 设置线程每帧查询；Host 持锁时不等待，沿用上一次取到的设备信息，避免自动档在锁竞争的帧里回落到中档显示。
+		// 只由设置渲染线程调用，静态缓存无需额外同步。
+		static Inkeys::CanvasCacheDeviceInfo lastInfo;
+		if (std::unique_lock lock(productMutex, std::try_to_lock); lock.owns_lock()) lastInfo = cacheDeviceInfo;
+		const auto& info = lastInfo;
 		const auto& cache = Inkeys::config.Storage.CanvasCache;
 		const auto value = Inkeys::ResolveCanvasCacheBudget(static_cast<Inkeys::CanvasCacheTier>(tier),
 			{cache.CustomUndoMB.load(), cache.CustomCompositionMB.load()}, info);
