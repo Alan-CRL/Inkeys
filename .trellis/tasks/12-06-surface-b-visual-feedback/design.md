@@ -39,3 +39,8 @@ export namespace Inkeys::UI::UI3
 - 宿主离屏用例：属性面板悬停像素变化 + 局部损伤 = 桌面同操作（把父任务 `research/exp-hosted-dirty.patch` 里的场景改成正式用例，按钮坐标用命中点而非 `inhX`）。
 - 桌面：悬停进入/离开/按下续接读回逐帧比对改动前快照。
 - 变异：对账不调 Stop、按下不保留视觉、白板快照漏一个控件，各应被抓到。
+
+## 开工前复核裁定（2026-12-07，优先于上文）
+
+Q-B1 A：帧首对账（RenderFrame 顶部、白板 RenderExternal 的 updated 块），悬停提示来源同样并入帧首读取，`QueueInteractionVisualFeedback` 整体删除；Q-B2：forcedOverflow 悬停提示缺陷只记录。设计细节按 `research/b0-feedback-inventory.md` 与复核更正（序号+离开方式+按下位的原子请求、`LeaveAndPress`、ColorPicker 内部对账、快照补 forcedOverflow 且列表标识三值、`--ui3-input-worker-test` 入门禁、Scene 按下续接用序号语义）。
+权威汇总：`12-06-ui3-hosted-surface-parity/research/prestart-review.md`（§2 统一合同、§5 更正）。

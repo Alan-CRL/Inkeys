@@ -19,3 +19,8 @@
 - [ ] 白板离屏：属性面板色块/软笔/粗细悬停读回像素有变化（实验基线为 0），损伤为该按钮局部，与桌面同操作范围一致。
 - [ ] 桌面：悬停/按压读回与改动前逐帧一致（或差异列表经用户裁定）；`--ui3-attribute-dirty-test` 不回退。
 - [ ] 检索：无交互线程对渲染图的 Start/Stop 悬停调用；无 `appliedHover_` 自写对账；`feedback` lambda 已删。
+
+## 开工前复核裁定（2026-12-07，优先于上文）
+
+Q-B1 A：帧首对账（RenderFrame 顶部、白板 RenderExternal 的 updated 块），悬停提示来源同样并入帧首读取，`QueueInteractionVisualFeedback` 整体删除；Q-B2：forcedOverflow 悬停提示缺陷只记录。设计细节按 `research/b0-feedback-inventory.md` 与复核更正（序号+离开方式+按下位的原子请求、`LeaveAndPress`、ColorPicker 内部对账、快照补 forcedOverflow 且列表标识三值、`--ui3-input-worker-test` 入门禁、Scene 按下续接用序号语义）。
+权威汇总：`12-06-ui3-hosted-surface-parity/research/prestart-review.md`（§2 统一合同、§5 更正）。
