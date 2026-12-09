@@ -4942,7 +4942,8 @@ namespace Inkeys::Drawing::Draw3
 	CursorPresentation Host::QueryCursorPresentation(bool mouseDragging) const noexcept
 	{
 		const auto target = impl_->ActiveEnvironmentTarget();
-		return impl_->window.QueryCursorPresentation(target.workspace, mouseDragging);
+		// 白板窗口的 WM_SETCURSOR 入口：控件范围内返回系统默认光标；画布光标层自行按主指针隐藏。
+		return impl_->window.QueryCursorPresentation(target.workspace, mouseDragging, true);
 	}
 
 	const Bridge::EnvironmentSceneChannel& Host::SceneFacts() const noexcept

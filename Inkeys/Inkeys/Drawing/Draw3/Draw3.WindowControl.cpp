@@ -2264,9 +2264,41 @@ namespace Inkeys::Drawing::Draw3
 			realMouseTakeoverDuringTouchPan_.load(std::memory_order_acquire));
 	}
 
-	CursorPresentation WindowController::QueryCursorPresentation(Bridge::Workspace workspace, bool mouseDragging) const noexcept
+	CursorPresentation WindowController::QueryCursorPresentation(Bridge::Workspace workspace, bool mouseDragging,
+		bool includeControls) const noexcept
 	{
-		return ResolveCursorPresentation(workspace, SelectionMode(), CursorOwner(), mouseDragging);
+		return ResolveCursorPresentation(workspace, SelectionMode(), CursorOwner(), mouseDragging,
+			includeControls && PrimaryPointerOnControls());
+	}
+
+	bool WindowController::ControlHit(const DrawingCursorSample& sample) const noexcept
+	{
+		const auto hit = controlNavigationHitTest_.load();
+		return sample.valid && hit && (*hit)(POINT{ static_cast<LONG>(std::lround(sample.x)),
+			static_cast<LONG>(std::lround(sample.y)) });
+	}
+
+	bool WindowController::PointerOnControls(const DrawingCursorSample& sample, bool pen) const noexcept
+	{
+		if (!sample.valid) return false;
+		if (sample.inContact) return (pen ? penContactOnControls_ : mouseContactOnControls_).load(std::memory_order_acquire);
+		return ControlHit(sample);
+	}
+
+	bool WindowController::PrimaryPointerOnControls() const noexcept
+	{
+		DrawingCursorSample pen;
+		DrawingCursorSample mouse;
+		penCursorSample_.Read(pen);
+		mouseCursorSample_.Read(mouse);
+		// 与画布主光标的样本选择一致：Touch 无光标，Unknown 时笔优先。
+		switch (CursorOwner())
+		{
+		case DrawingCursorPointerAuthority::Pen: return PointerOnControls(pen, true);
+		case DrawingCursorPointerAuthority::Mouse: return PointerOnControls(mouse, false);
+		case DrawingCursorPointerAuthority::Touch: return false;
+		default: return pen.valid ? PointerOnControls(pen, true) : PointerOnControls(mouse, false);
+		}
 	}
 
 	bool WindowController::ReadPenCursorSample(DrawingCursorSample& sample, bool* suppressed) const noexcept
@@ -2572,6 +2604,7 @@ namespace Inkeys::Drawing::Draw3
 		DrawingCursorSample sample = inputSample;
 		DrawingCursorSample previous;
 		bool suppressed = false, suppressionChanged = false, changed = false;
+		bool controlsBefore = false, controlsChanged = false;
 		{
 			std::scoped_lock lock(penFeedbackMutex_);
 			if (fromRts && token)
@@ -2616,8 +2649,13 @@ namespace Inkeys::Drawing::Draw3
 			penCursorFeedbackToken_ = fromRts ? token : 0;
 			penRtsFeedbackSuppressed_ = fromRts && suppressed;
 			penCursorSample_.Read(previous);
+			controlsBefore = PointerOnControls(previous, true);
+			// 落笔瞬间锁存起点是否在控件上，与样本发布同锁，抬笔前不随位置改变。
+			if (sample.valid && sample.inContact && !(previous.valid && previous.inContact))
+				penContactOnControls_.store(ControlHit(sample), std::memory_order_release);
 			// 身份/抑制投影与样本发布同锁；Mutex 内不执行窗口、触觉或唤醒。
 			changed = penCursorSample_.Publish(sample);
+			controlsChanged = controlsBefore != PointerOnControls(sample, true);
 		}
 		if (sample.valid) SetTouchCursorSuppressed(false);
 		const bool touchPanActive = touchPanActive_.load(std::memory_order_acquire);
@@ -2649,7 +2687,7 @@ namespace Inkeys::Drawing::Draw3
 		// 接触中只发节拍唤醒：正常书写时不改变帧节奏，拒收（无活动笔画）时光标仍按帧率跟随。
 		else if (!CanvasPanMode()) RequestDrawingCursorRenderPaced();
 		if (previous.valid != sample.valid || previous.inContact != sample.inContact ||
-			previous.inverted != sample.inverted) QueueSystemCursorRefresh();
+			previous.inverted != sample.inverted || controlsChanged) QueueSystemCursorRefresh();
 	}
 
 	void WindowController::ClearPenCursorSample() noexcept
@@ -2697,6 +2735,10 @@ namespace Inkeys::Drawing::Draw3
 		if (isolatedHoverProbe && !AcceptIsolatedHover({static_cast<LONG>(sample.x), static_cast<LONG>(sample.y)}, testInjected)) return;
 		DrawingCursorSample previous;
 		mouseCursorSample_.Read(previous);
+		const bool controlsBefore = PointerOnControls(previous, false);
+		// 按下瞬间锁存起点是否在控件上，拖动跨界时光标归属保持到抬起。
+		if (sample.valid && sample.inContact && !(previous.valid && previous.inContact))
+			mouseContactOnControls_.store(ControlHit(sample), std::memory_order_release);
 		if (!mouseCursorSample_.Publish(sample)) return;
 		RecordCursorDiagnostic("mouse-sample contact=%u x=%.1f y=%.1f qpc=%lld owner=%u",
 			sample.inContact ? 1u : 0u, sample.x, sample.y,
@@ -2720,7 +2762,8 @@ namespace Inkeys::Drawing::Draw3
 			// 移动态只唤醒控件悬停，不请求画布光标帧或打断书写节拍。
 			if (auto* input = inputCoordinator_.load(std::memory_order_acquire)) input->PublishLayerWake(false);
 		}
-		if (stateChanged) QueueSystemCursorRefresh();
+		// 悬停跨过控件边界时立即重应用系统光标，不等下一次 WM_SETCURSOR。
+		if (stateChanged || controlsBefore != PointerOnControls(sample, false)) QueueSystemCursorRefresh();
 	}
 
 	void WindowController::ClearMouseCursorSample() noexcept
@@ -3000,7 +3043,8 @@ namespace Inkeys::Drawing::Draw3
 		const bool touchPanActive = touchPanActive_.load(std::memory_order_acquire);
 		const bool realMouseTakeover = realMouseTakeoverDuringTouchPan_.load(
 			std::memory_order_acquire);
-		const bool hide = ShouldHideSystemDrawingCursor(
+		// 主指针在控件登记范围内时显示 Windows 真实箭头，不隐藏、不交给光标层自绘。
+		const bool hide = !PrimaryPointerOnControls() && ShouldHideSystemDrawingCursor(
 			authority,
 			!selectionMode && tool == DrawingTool::Eraser,
 			!selectionMode && tool == DrawingTool::Laser,

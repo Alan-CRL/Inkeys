@@ -256,7 +256,11 @@ export namespace Inkeys::Drawing::Draw3
 		DrawingTool EffectiveDrawingCursorTool() const noexcept;
 		// 返回当前视觉归属；Touch 只暂时覆盖，不写入持久 Pen/Mouse owner。
 		DrawingCursorPointerAuthority CursorOwner() const noexcept;
-		CursorPresentation QueryCursorPresentation(Bridge::Workspace workspace, bool mouseDragging) const noexcept;
+		CursorPresentation QueryCursorPresentation(Bridge::Workspace workspace, bool mouseDragging,
+			bool includeControls = false) const noexcept;
+		// 控件登记范围（与导航拦截同一份已上屏命中）：悬停按当前位置，按下后锁定起点结果到抬起。
+		bool PointerOnControls(const DrawingCursorSample& sample, bool pen) const noexcept;
+		bool PrimaryPointerOnControls() const noexcept;
 		void QueueSystemCursorRefresh() noexcept;
 		bool ReadPenCursorSample(DrawingCursorSample& sample, bool* suppressed = nullptr) const noexcept;
 		bool ReadMouseCursorSample(DrawingCursorSample& sample) const noexcept;
@@ -369,6 +373,7 @@ export namespace Inkeys::Drawing::Draw3
 			uint32_t mouseMessageTick, uint32_t touchBarrierTick,
 			INPUT_MESSAGE_DEVICE_TYPE inputSource) const noexcept;
 		void ApplyWindowCursor(const char* trigger, bool forceDiagnostic = false) noexcept;
+		bool ControlHit(const DrawingCursorSample& sample) const noexcept;
 		void RecordMouseCursorDiagnosticState(uint64_t eventId, const char* phase) const noexcept;
 #if defined(DRAW3_RTS_DIAGNOSTICS)
 		void TraceCursorState(const char* eventName, uint32_t pointerId,
@@ -504,6 +509,9 @@ export namespace Inkeys::Drawing::Draw3
 		std::atomic<bool> touchCursorSuppressed_ = false;
 		std::atomic<bool> systemCursorRefreshPosted_ = false;
 		std::atomic<bool> mouseUsesSystemCursor_ = true;
+		// 接触起点是否在控件上；只在样本进入接触时写入，接触期间据此保持光标归属。
+		std::atomic<bool> mouseContactOnControls_ = false;
+		std::atomic<bool> penContactOnControls_ = false;
 		std::atomic<bool> injectedMouseAsTablet_ = false;
 		// 最近一次带来源的 Pen 样本，仅用于补全无来源的 Pointer 路径样本。
 		DrawingCursorSampleMailbox lastKnownPenSource_;

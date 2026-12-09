@@ -28312,6 +28312,9 @@ namespace Inkeys::Drawing::Draw3
 				window_.SetMouseUsesSystemCursor(cursorSettings.mouse == CursorStyle::Arrow);
 			}
 			const bool mouseUsesSystemCursor = window_.GetMouseUsesSystemCursor();
+			// 主指针在控件登记范围内时由 Windows 显示真实光标，光标层不画主光标（逐接触触摸光标不受影响）。
+			const bool primaryOnControls = primaryUsesPen ? window_.PointerOnControls(penSample, true)
+				: primaryUsesMouse && window_.PointerOnControls(mouseSample, false);
 #if defined(DRAW3_RTS_DIAGNOSTICS)
 			bool primaryCursorSourceVisible = false;
 			size_t runtimeCursorSourceCount = 0;
@@ -28321,7 +28324,7 @@ namespace Inkeys::Drawing::Draw3
 				const DrawingCursorVisual primary = ResolveLaserDrawingCursorVisual(
 					penSample, mouseSample, window_.CursorOwner(),
 					window_.CursorAppearanceForTool(DrawingTool::Laser));
-				if (primary.visible)
+				if (primary.visible && !primaryOnControls)
 				{
 #if defined(DRAW3_RTS_DIAGNOSTICS)
 					primaryCursorSourceVisible = true;
@@ -28384,7 +28387,7 @@ namespace Inkeys::Drawing::Draw3
 						dynamicDiameter=primaryRuntime->stroke.widthEstimator.baseDiameter;
 					ApplySpeedEraserCursorDiameter(primary.appearance, dynamicDiameter);
 				}
-				if (primary.visible)
+				if (primary.visible && !primaryOnControls)
 				{
 #if defined(DRAW3_RTS_DIAGNOSTICS)
 					primaryCursorSourceVisible = true;

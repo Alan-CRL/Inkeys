@@ -1933,6 +1933,15 @@ namespace
 						? (drag ? test.dragging : test.released) : Policy::None;
 					if (!Expect(ResolveCursorPresentation(workspace, true, test.owner, drag) == expected,
 						"selection cursor policy follows workspace, owner and mouse capture")) ++failures;
+					// 控件范围内：Pen/Mouse/Unknown 交还系统默认光标，Touch 保持原策略。
+					for (bool selection : { false, true })
+					{
+						const auto onControls = test.owner == Owner::Touch
+							? ResolveCursorPresentation(workspace, selection, test.owner, drag)
+							: Policy::SystemDefault;
+						if (!Expect(ResolveCursorPresentation(workspace, selection, test.owner, drag, true) == onControls,
+							"pointer on controls uses the real system cursor except for touch")) ++failures;
+					}
 				}
 
 		const DrawingCursorSample mouse{ .x = 37, .y = 51, .valid = true };

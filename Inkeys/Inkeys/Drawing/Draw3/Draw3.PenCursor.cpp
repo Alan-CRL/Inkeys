@@ -330,8 +330,10 @@ namespace Inkeys::Drawing::Draw3
 	}
 
 	CursorPresentation ResolveCursorPresentation(Bridge::Workspace workspace, bool selectionMode,
-		DrawingCursorPointerAuthority owner, bool mouseDragging) noexcept
+		DrawingCursorPointerAuthority owner, bool mouseDragging, bool pointerOnControls) noexcept
 	{
+		// 主指针在控件登记范围内：交还 Windows 真实光标（鼠标箭头、笔指示器），绘制态与移动模式相同；触摸仍无光标。
+		if (pointerOnControls && owner != DrawingCursorPointerAuthority::Touch) return CursorPresentation::SystemDefault;
 		if (!selectionMode) return CursorPresentation::Canvas;
 		if (workspace != Bridge::Workspace::Whiteboard) return CursorPresentation::None;
 		if (owner == DrawingCursorPointerAuthority::Pen) return CursorPresentation::SystemDefault;

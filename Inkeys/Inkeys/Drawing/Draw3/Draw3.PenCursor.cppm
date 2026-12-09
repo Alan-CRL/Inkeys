@@ -64,7 +64,7 @@ export namespace Inkeys::Drawing::Draw3
 	};
 
 	CursorPresentation ResolveCursorPresentation(Bridge::Workspace workspace, bool selectionMode,
-		DrawingCursorPointerAuthority owner, bool mouseDragging) noexcept;
+		DrawingCursorPointerAuthority owner, bool mouseDragging, bool pointerOnControls = false) noexcept;
 
 	// RTS 或窗口线程发布的单个指针最新状态。
 	struct DrawingCursorSample
