@@ -1,5 +1,6 @@
 ﻿#include "../Inkeys/Inkeys/Drawing/Draw3/Draw3.CompositionClock.h"
 #include "../Inkeys/Inkeys/Drawing/Draw3/Draw3.PresentationLayers.h"
+#include "../Inkeys/Inkeys/Drawing/Draw3/Draw3.LoopStallTrace.h"
 
 #include <array>
 #include <cmath>
@@ -510,6 +511,48 @@ int RunDraw3CompositionClockTests()
 		clock.Invalidate();
 		expect(clock.NeedsRefresh(start) && Near(DcompPhaseAdjustMs(start, kPeriod60, workMs, clock), 0.0),
 			"resize or composition change drops the old DComp timing sample");
+	}
+
+	{
+		// 绘制循环慢窗口诊断：独占嵌套计时、阈值、关注条件与落笔重开窗口。
+		using namespace LoopStall;
+		static double fakeNow = 0.0;
+		const Scope::Clock clock = [] { return fakeNow; };
+		Window window;
+		fakeNow = 100.0;
+		window.Reset(fakeNow);
+		{
+			fakeNow = 110.0;
+			Scope outer(&window, Section::Raster, clock);
+			fakeNow = 115.0;
+			{
+				Scope inner(&window, Section::Commands, clock);
+				fakeNow = 125.0;
+			}
+			fakeNow = 130.0;
+		}
+		expect(Near(window.TotalMs(Section::Raster), 10.0) && Near(window.TotalMs(Section::Commands), 10.0) &&
+			Near(window.TotalMs(Section::Other), 10.0), "nested sections are credited exclusively");
+		expect(Near(window.MaxMs(Section::Raster), 20.0) && window.Calls(Section::Raster) == 1 &&
+			window.Calls(Section::Commands) == 1 && window.Current() == Section::Other,
+			"section maximum is inclusive and the caller section is restored");
+		expect(!window.ShouldReport(1000.0), "a slow window without interest is not reported");
+		window.NoteInterest();
+		expect(!window.ShouldReport(150.0) && window.ShouldReport(150.5), "exactly 50 ms is not slow");
+		Scope disabled(nullptr, Section::IdleWait, clock);
+		disabled.End();
+		expect(window.Calls(Section::IdleWait) == 0, "a disabled scope records nothing");
+
+		Window down;
+		fakeNow = 0.0;
+		down.Reset(fakeNow);
+		down.NoteDown(400.0);
+		expect(!down.ShouldReport(440.0) && down.ShouldReport(460.0) && down.FirstFrameSlow(460.0),
+			"Down restarts an idle window and arms the first-frame check");
+		const std::string line = down.Format(460.0, {3, 2, 1});
+		expect(line.find("trigger=first-frame") != std::string::npos && line.find("gapMs=60.0") != std::string::npos &&
+			line.find("maintQueue=3") != std::string::npos && line.find("other=60.0") != std::string::npos &&
+			line.find("raster=") == std::string::npos, "format lists only used sections");
 	}
 
 	std::cout << "[CompositionClock] failures=" << failures << '\n';

@@ -1,6 +1,7 @@
 ﻿module;
 #include "Draw3.DiagnosticOutput.h"
 #include "Draw3.CompositionClock.h"
+#include "Draw3.LoopStallTrace.h"
 #include "../../Helper/Helper.Fatal.h"
 #include "Assets/EraserGripVisual.h"
 
@@ -23638,6 +23639,13 @@ namespace Inkeys::Drawing::Draw3
 		return view;
 	}
 
+	namespace
+	{
+		// 慢窗口诊断在帧循环外的成员函数里也要计时：由绘制线程在每圈开头设置，诊断关闭时为空。
+		thread_local LoopStall::Window* loopStallThreadWindow = nullptr;
+		double LoopStallClock() { return GetQpcTimeMilliseconds(); }
+	}
+
 	bool DrawingController::PresentFrame(std::span<const RECT> dirtyRects, bool presentFull, int64_t* presentReturnQpc,
 		DCompScrollRect* scroll, DCompPresentDiagnostics* diagnostics, const FrameOverlaySet* overlays, Retarget::FrameContent content)
 	{
@@ -23695,6 +23703,7 @@ namespace Inkeys::Drawing::Draw3
 		}
 		if (observer_.presented)
 		{
+			const LoopStall::Scope stallObserver(loopStallThreadWindow, LoopStall::Section::PresentObserver, &LoopStallClock);
 			// 观察方只需要一个矩形：取本次提交各矩形的外接矩形，与原先传入的单个脏矩形含义相同。
 			RECT dirty = {};
 			for (const RECT& rect : dirtyRects) UnionRectInPlace(dirty, rect);
@@ -25031,6 +25040,15 @@ namespace Inkeys::Drawing::Draw3
 		// 落笔区优先恢复的瓦片（Down 时登记，预算恢复先处理）。
 		std::vector<SignedTileCoordinate> priorityRecoveryTiles;
 		uint64_t ensureReadySyncTiles = 0; // 诊断：写前同步补齐的块数
+		// 绘制循环慢窗口诊断：只在“Draw3 日志”通道开启时计时（关闭时窗口指针为空，各段直接短路）。
+		// 两次画布上屏之间的时间按段独占累计，超过 50 ms 且有书写、形状手势或新落笔时写一行。
+		LoopStall::Window loopStall;
+		LoopStall::Window* loopStallWindow = nullptr;
+		uint64_t loopStallPresents = 0;
+		const LoopStall::Scope::Clock loopStallClock = [] { return GetQpcTimeMilliseconds(); };
+		const auto loopStallScope = [&](LoopStall::Section section) { return LoopStall::Scope(loopStallWindow, section, loopStallClock); };
+		// 退出 Run 时撤下线程指针，窗口对象随 Run 一起销毁。
+		struct LoopStallThreadReset { ~LoopStallThreadReset() { loopStallThreadWindow = nullptr; } } loopStallThreadReset;
 		uint64_t presentationSameLaneCacheKeeps = 0; // 诊断：PPT 同 lane 纯换页保留合成缓存的次数（C2a S7）
 		double viewportTileEwmaMilliseconds = 0.5;
 		double previousCanvasFrameWorkMilliseconds = 0.0;
@@ -26299,6 +26317,8 @@ namespace Inkeys::Drawing::Draw3
 						if (!priorityRecoveryTiles.empty()) viewportRecoveryPending = true;
 					}
 				}
+				// 慢窗口诊断：从这里开始计“落笔→首次上屏”。
+				if (loopStallWindow) loopStallWindow->NoteDown(GetQpcTimeMilliseconds());
 				if (deviceType == InputDeviceType::Pen ||
 					deviceType == InputDeviceType::MouseLeft ||
 					deviceType == InputDeviceType::MouseRight)
@@ -27858,6 +27878,7 @@ namespace Inkeys::Drawing::Draw3
 				MetricsStageScope ingress(metricsState_ ? metricsState_->CurrentCosts() : nullptr,
 					RuntimeMetricsCostStage::Ingress, metricsState_ ? metricsState_->metricFrequency : 0,
 					metricsState_ ? &metricsState_->ingressDepth : nullptr);
+				const auto stallIngress = loopStallScope(LoopStall::Section::Ingress);
 				const auto previousTouchRevision = presentation_.SceneTarget().inputRouter.TouchRevision();
 				if (record)
 				{
@@ -27878,6 +27899,7 @@ namespace Inkeys::Drawing::Draw3
 				MetricsStageScope ingress(metricsState_ ? metricsState_->CurrentCosts() : nullptr,
 					RuntimeMetricsCostStage::Ingress, metricsState_ ? metricsState_->metricFrequency : 0,
 					metricsState_ ? &metricsState_->ingressDepth : nullptr);
+				const auto stallIngress = loopStallScope(LoopStall::Section::Ingress);
 				DrainIngressBatch(input_, window_, commandBoundaryPending,
 					processCommandAndReconcile);
 			};
@@ -27886,6 +27908,7 @@ namespace Inkeys::Drawing::Draw3
 				MetricsStageScope ingress(metricsState_ ? metricsState_->CurrentCosts() : nullptr,
 					RuntimeMetricsCostStage::Ingress, metricsState_ ? metricsState_->metricFrequency : 0,
 					metricsState_ ? &metricsState_->ingressDepth : nullptr);
+				const auto stallIngress = loopStallScope(LoopStall::Section::Ingress);
 				if (commandBoundaryPending || !input_.TryDequeue(record)) return false;
 				processCommandAndReconcile(record);
 				return true;
@@ -29436,6 +29459,7 @@ namespace Inkeys::Drawing::Draw3
 		std::uint64_t idleRecoverySaveRevision = 0;
 		auto serviceIdleRecoverySave = [&]()
 		{
+			const auto stallSave = loopStallScope(LoopStall::Section::IdleSave);
 			if (!document_) return;
 			// Clear 后的换文件失败：空闲时有界重试（Clear 后不再落笔、或已切到白板/PPT 时也要清掉会话里的清前文件）。
 			if (desktopJournalStore && desktopJournal.rotatePending && !desktopJournal.rotateInFlight &&
@@ -30073,6 +30097,7 @@ namespace Inkeys::Drawing::Draw3
 		};
 		const auto servicePostStopCache = [&](double budgetMs, bool rasterFailed)
 		{
+			const auto stallPostStop = loopStallScope(LoopStall::Section::IdlePostStop);
 			const uint64_t wake = input_.CaptureWakeGeneration();
 			bool newInteraction = false;
 			const auto shouldYield = [&]
@@ -30138,6 +30163,7 @@ namespace Inkeys::Drawing::Draw3
 		};
 		const auto serviceResidencyEviction = [&](bool rasterFailed)
 		{
+			const auto stallResidency = loopStallScope(LoopStall::Section::IdleResidency);
 			// 预算回收优先占用本切片，普通驻留维护保留游标，完成后再继续。
 			if (!pendingResidencyEviction || budgetDiagnostics.Pending()) return false;
 			const auto view = resolveCanvasFrameView();
@@ -30301,6 +30327,7 @@ namespace Inkeys::Drawing::Draw3
 		};
 		const auto shapePageChanged = [&] { return shapeLayer && !shapeLayer->OnCurrentPage(); };
 		const auto stageShapeEditor = [&](bool hide) {
+			const auto stallStage = loopStallScope(LoopStall::Section::LayerStage);
 			// 新页不继承上一页的退场动画，旧块随新画布提交一起清除。
 			hide |= shapePageChanged();
 			const bool hasObject = shapeUi.published && shapeUi.published->object;
@@ -30973,6 +31000,7 @@ namespace Inkeys::Drawing::Draw3
 			LaserParticleDirtySnapshot& particleSnapshot,
 			bool& forceFullPresent, int width, int height, bool rasterNeedsRecovery)
 		{
+			const auto stallCommands = loopStallScope(LoopStall::Section::Commands);
 			const auto shapeDocumentBeforeCommands = shapeUi.documentGeneration;
 			const auto addShapeActionDirty = [&](const ShapeUiAction& action)
 			{
@@ -32754,6 +32782,33 @@ namespace Inkeys::Drawing::Draw3
 		{
 			// 教学安全模式卡死检测：每个循环（工作单元）开始时 Beat；只在真正的空闲等待前 Idle。
 			Inkeys::Fatal::Beat(Inkeys::Fatal::Slot::Draw3Loop);
+			// 慢窗口诊断：以画布上屏计数为窗口边界，每圈开头（没有打开的段）结算上一窗口。
+			if (Inkeys::Log::ChannelEnabled(Inkeys::Log::Channel::Draw3))
+			{
+				const double stallNow = GetQpcTimeMilliseconds();
+				const auto presents = presentation_.CommittedPresentCount();
+				if (!loopStallWindow)
+				{
+					loopStallWindow = &loopStall;
+					loopStall.Reset(stallNow);
+				}
+				else if (presents != loopStallPresents)
+				{
+					if (loopStall.ShouldReport(stallNow))
+					{
+						const std::string line = loopStall.Format(stallNow, { compositionMaintenance.size(),
+							postStopTiles.size() - (std::min)(postStopNext, postStopTiles.size()), tileReadiness.missing.size() });
+						DiagnosticOutput::Line({ DiagnosticOutput::Stream::Output, Inkeys::Log::Channel::Draw3,
+							Inkeys::Log::Module::Draw3 }) << line << std::endl;
+					}
+					loopStall.Reset(stallNow);
+				}
+				loopStallPresents = presents;
+				loopStall.NoteIteration();
+				if (!active.empty() || shapeUi.editor.gestureActive) loopStall.NoteInterest();
+			}
+			else loopStallWindow = nullptr;
+			loopStallThreadWindow = loopStallWindow;
 			// 调试页“模拟绘制致命错误”：与真实故障一样经 Run 的异常出口收敛到 Host 停止。
 			if (Inkeys::Fatal::ConsumeDraw3DebugFault())
 				throw std::runtime_error("Draw3 debug fatal injected from settings");
@@ -32807,6 +32862,7 @@ namespace Inkeys::Drawing::Draw3
 			}
 			if (environmentInProgress() && observer_.environmentPump && !window_.ExitRequested())
 			{
+				const auto stallEnvironment = loopStallScope(LoopStall::Section::EnvPump);
 				// 在会话对象可能移动前解绑旧目标，回滚也从自己的首帧重新建立命中。
 				removeControlsInput();
 				if (shapeLayer)
@@ -33507,6 +33563,7 @@ namespace Inkeys::Drawing::Draw3
 			double postStopBudgetMs = recoveryBudget.milliseconds;
 			if (navigationRefreshed || viewportRefreshPending || viewportRecoveryPending)
 			{
+				const auto stallRecovery = loopStallScope(LoopStall::Section::Recovery);
 				const double recoveryStartMilliseconds = tracePanRender ? GetQpcTimeMilliseconds() : 0.0;
 				const WindowSize size = window_.Size();
 				if (viewportRefreshPending) beginViewportRefresh(forceFullPresent, ViewportRefreshMode::FullClear);
@@ -34131,6 +34188,7 @@ namespace Inkeys::Drawing::Draw3
 			};
 			const auto stageControls = [&](double nowMs) {
 				if (!boardControls) return;
+				const auto stallStage = loopStallScope(LoopStall::Section::LayerStage);
 				if (controlsParked)
 				{
 					if (environmentInProgress() || !setControlsFrozen(false)) return;
@@ -34286,8 +34344,11 @@ namespace Inkeys::Drawing::Draw3
 			{
 				if (idleForCache && (!completeUlwBeforeIdle() || tryConsumeOneIngress(record))) continue;
 				// 笔移动可持续产生唤醒；活动帧只为优先到达的 Down 或画布命令让步。
-				const bool progressed = !input_.HasPendingDown() && !window_.HasPendingCanvasCommand() &&
-					historyGpuCache.ReclaimOneBudgetSlot();
+				const bool progressed = [&] {
+					const auto stallBudget = loopStallScope(LoopStall::Section::IdleBudget);
+					return !input_.HasPendingDown() && !window_.HasPendingCanvasCommand() &&
+						historyGpuCache.ReclaimOneBudgetSlot();
+				}();
 				budgetDiagnostics.AfterStep(historyGpuCache, progressed);
 				// 每轮只做一个槽。静止时回到循环入口重新检查输入，活动帧继续正常提交。
 				if (idleForCache && progressed && !postStopFrame)
@@ -34321,6 +34382,7 @@ namespace Inkeys::Drawing::Draw3
 						? page->FindCanvas(kDefaultDeviceKey) : nullptr;
 					if (canvas && maintenance.canvas == HistoryCanvasIdentity{ page->PageGuid(), kDefaultDeviceKey })
 					{
+						const auto stallMaintenance = loopStallScope(LoopStall::Section::IdleMaintenance);
 						const WindowSize size = window_.Size();
 						historyGpuCache.PrimeCompositionNode(
 							maintenance.canvas, maintenance.rasterKey,
@@ -34353,6 +34415,7 @@ namespace Inkeys::Drawing::Draw3
 							finishPanBeforeIdle();
 							if (tryConsumeOneIngress(record)) continue;
 							idleOverviewAttempt = key;
+							const auto stallOverview = loopStallScope(LoopStall::Section::IdleOverview);
 							const WindowSize size = window_.Size();
 							historyGpuCache.EnsurePageOverview(MakePageOverviewRequest(identity, *canvas, history, size.width, size.height));
 							continue;
@@ -34398,6 +34461,7 @@ namespace Inkeys::Drawing::Draw3
 						if (metrics_) metrics_->EndIdle(GetQpcTimeMilliseconds());
 						continue;
 					}
+					const auto stallHoldWait = loopStallScope(LoopStall::Section::IdleWait);
 					const uint64_t waitGeneration = input_.CaptureWakeGeneration();
 					const double holdSeconds = EffectiveLaserHoldDurationSeconds(
 						laserLifecycle,
@@ -34440,6 +34504,7 @@ namespace Inkeys::Drawing::Draw3
 					continue;
 				}
 				// 画布调试开启时，静止画布也要每 0.5s 醒来结算快照；关闭时保持原有零唤醒阻塞。
+				const auto stallIdleWait = loopStallScope(LoopStall::Section::IdleWait);
 				const double canvasDebugWaitMs = canvasDebugOverlay
 					? canvasDebugOverlay->MillisecondsUntilNextUpdate(GetQpcTimeMilliseconds()) : -1.0;
 				if (const auto retryWait = currentLoadRetryWait())
@@ -34459,6 +34524,9 @@ namespace Inkeys::Drawing::Draw3
 			}
 
 			const bool frameHadActiveContact = HasPhysicalContact(active);
+			// 慢窗口诊断：帧路径先记为光栅，光栅提交结束后其余部分记为上屏（内层段独占计时）。
+			std::optional<LoopStall::Scope> stallRaster, stallPresent;
+			if (loopStallWindow) stallRaster.emplace(loopStallWindow, LoopStall::Section::Raster, loopStallClock);
 			if (metricsState_) metricsState_->renderAttempt = true;
 			const uint64_t frameWakeGeneration = input_.CaptureWakeGeneration();
 			LARGE_INTEGER frameQpc = {};
@@ -36081,6 +36149,8 @@ namespace Inkeys::Drawing::Draw3
 				}
 			}
 			geometryCost.Finish();
+			stallRaster.reset();
+			if (loopStallWindow) stallPresent.emplace(loopStallWindow, LoopStall::Section::Present, loopStallClock);
 			bool presentSucceeded = false, upperPresented = false;
 			bool panPresentAttempted = false;
 			DCompPresentDiagnostics presentDiagnostics;
@@ -36090,6 +36160,7 @@ namespace Inkeys::Drawing::Draw3
 			const bool hasLayerWork = cursorLayerChanged || manualChanges;
 			const auto prepareLayerSubmit = [&](double roundStart, bool withCanvas, double composedMs, double latestDeadline)
 			{
+				const auto stallLayerPrepare = loopStallScope(LoopStall::Section::LayerPrepare);
 				// cleanCanvas 已完成的部分只扣一次；随画布直接绘制的光标计入提交耗时。
 				const double reserve = canvasSubmitCost.EstimateMs(kCommitEstimateDefaultMs);
 				const double submitMs = outputSubmitCost.EstimateMs(kCommitEstimateDefaultMs);
@@ -36110,7 +36181,11 @@ namespace Inkeys::Drawing::Draw3
 				if (phase && *phase <= latestDeadline)
 				{
 					const double waitMs = *phase - submitMs - GetQpcTimeMilliseconds();
-					if (waitMs > 0.0) input_.WaitForWake(frameWakeGeneration, waitMs);
+					if (waitMs > 0.0)
+					{
+						const auto stallLayerWait = loopStallScope(LoopStall::Section::LayerWait);
+						input_.WaitForWake(frameWakeGeneration, waitMs);
+					}
 				}
 			};
 			const auto roundDeadline = [&](double start, bool withCanvas) {
@@ -36181,7 +36256,11 @@ namespace Inkeys::Drawing::Draw3
 					return true;
 				};
 				const double composeStart = hasLayerWork ? GetQpcTimeMilliseconds() : 0.0;
-				if (!presentation_.DrawCanvas(forceFullPresent, composeFrame)) rasterSubmissionFailed = true;
+				std::optional<LoopStall::Scope> stallCompose;
+				if (loopStallWindow) stallCompose.emplace(loopStallWindow, LoopStall::Section::CanvasCompose, loopStallClock);
+				const bool canvasDrawn = presentation_.DrawCanvas(forceFullPresent, composeFrame);
+				stallCompose.reset();
+				if (!canvasDrawn) rasterSubmissionFailed = true;
 				else
 				{
 					if (const InkCanvas* metricsCanvas = scrollCanvas;
@@ -36211,6 +36290,8 @@ namespace Inkeys::Drawing::Draw3
 					if (tracePanRender) panGpu.Finish();
 					const double composedMs = hasLayerWork ? GetQpcTimeMilliseconds() - composeStart : 0.0;
 					if (hasLayerWork) prepareLayerSubmit(frameStartMs, true, composedMs, roundDeadline(frameStartMs, true));
+					std::optional<LoopStall::Scope> stallCanvasPresent;
+					if (loopStallWindow) stallCanvasPresent.emplace(loopStallWindow, LoopStall::Section::CanvasPresent, loopStallClock);
 					presentSucceeded = SubmitWithScrollRetry(scrolling ? &scroll : nullptr,
 						[&](DCompScrollRect* parameters) {
 							Retarget::FrameContent content;
@@ -36229,6 +36310,7 @@ namespace Inkeys::Drawing::Draw3
 							rasterSubmissionFailed = !presentation_.DrawCanvas(forceFullPresent, composeFrame);
 							return !rasterSubmissionFailed;
 						});
+					stallCanvasPresent.reset();
 					if (hasLayerWork && lastPresentSucceeded_)
 					{
 						canvasSubmitCost.Add(composedMs + lastPresentDurationMs_);
@@ -36261,7 +36343,10 @@ namespace Inkeys::Drawing::Draw3
 			{
 				// 仅上层的提交不能推进页面、选择态或内容 ready 回执。
 				prepareLayerSubmit(frameStartMs, false, 0.0, roundDeadline(frameStartMs, false));
+				std::optional<LoopStall::Scope> stallLayerSubmit;
+				if (loopStallWindow) stallLayerSubmit.emplace(loopStallWindow, LoopStall::Section::LayerSubmit, loopStallClock);
 				const auto result = presentation_.SubmitLayers();
+				stallLayerSubmit.reset();
 				upperPresented = result == SubmitResult::Accepted;
 				graphicsRecoveryPending_ |= result == SubmitResult::Recover && presentation_.RecoveryPending();
 			}
@@ -36276,8 +36361,11 @@ namespace Inkeys::Drawing::Draw3
 					clock.active = true;
 				}
 			};
-			syncEditorCommit();
-			syncControlsCommit(presentSucceeded, upperPresented);
+			{
+				const auto stallCommitSync = loopStallScope(LoopStall::Section::CommitSync);
+				syncEditorCommit();
+				syncControlsCommit(presentSucceeded, upperPresented);
+			}
 			if (hasLayerWork && !rasterSubmissionFailed && !presentation_.RecoveryPending())
 				presentation_.PrepareOverdueLayerWork();
 			if (shapeLayer && (hideShapeLayer || shapePageChanged() || ((!shapeUi.published || !shapeUi.published->object) &&
@@ -36694,7 +36782,14 @@ namespace Inkeys::Drawing::Draw3
 			{
 				// 没有墨迹帧时，拒收接触也只按显示周期更新；急迫的按下／抬起仍打断等待。
 				if (!rasterSubmissionFailed) serviceUlwBeforeFrameWait(); // 光栅失败帧的最终纹理不可读回
-				if (const auto delay = layerWait()) input_.WaitForFrameDeadline(*delay);
+				// 这段等待不被 Move 打断：最多等一个画布帧周期，主栏等上层的远期定时不能拖住按住中的接触（如拖动形状），
+				// 到期后统一处理这一帧累积的移动。
+				if (const auto delay = layerWait())
+				{
+					const double targetFps = configuration_.timingProfile.target_fps;
+					const auto stallPacing = loopStallScope(LoopStall::Section::ContactPacingWait);
+					input_.WaitForFrameDeadline((std::min)(*delay, 1000.0 / (targetFps > 0.0 ? targetFps : 60.0)));
+				}
 				lastActiveFrameStartMs = 0.0;
 			}
 			else if (!active.empty())

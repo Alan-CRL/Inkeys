@@ -556,6 +556,7 @@ input.DiscardUntilTerminal(oldHandle);
 - **写入期间被认领**（S5e-fix9，2026-12-04）：`PublishMove` 入闩时 route 为 `Producing`、出闩时已被绘制线程改为同一代的 `Routed`（控件认领），样本已发布，按已路由 Move 发节拍唤醒并**返回 true**；出闩时 route 既不是同代 `Producing` 也不是同代 `Routed`（终态、隔离、换代）仍返回 false 并计 `moveContended`，曾被认领的照旧唤醒消费者收尾。此前这一竞态返回 false，会让调用方把已交付的 Move 当作拒收（白板翻页按住后移出的偶发失败）。
 - `TryReadObservedContact`：route 不是 `MakeProducerRoute(generation, Quarantined)` → Ended（终态、Free、同址新代次都算）；读快照失败或读取期间 route 变化 → Retry；否则 Live。`TryReadSnapshot` 继续拒绝 Quarantined，观察读取只能走这个接口。
 - 观察标记只前进：旧 handle 的迟到 observe 不能覆盖较新的观察，也不能让同址新代次的活记录被当作观察记录。终态回收沿用 Contact Closing 合同，观察不延长记录生命周期。
+- **无墨迹帧的节拍等待封顶**（2026-12-09，任务 `12-09-draw-loop-stall-diagnostics`）：帧尾“没有墨迹帧时拒收/认领接触只按显示周期更新”分支（`active` 为空且 `cursorContactPacingActive()`）的 `WaitForFrameDeadline(layerWait())` 必须封顶 `1000 / target_fps`。这段等待不被 Move 打断，而 `layerWait()` 取上层最早期限，可来自白板主栏的远期定时（秒级）；不封顶时，按住拖动形状的 Move 会被积压到期限才处理一次（实测背景有内容时每 0.7–1.4 s 才出一帧预览）。不改为按 Move 打断：报点频率远高于帧率，逐包唤醒只会空转。
 
 ### 4. Validation & Error Matrix
 

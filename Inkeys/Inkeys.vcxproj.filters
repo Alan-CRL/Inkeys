@@ -654,6 +654,9 @@
     <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.CompositionClock.h">
       <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
     </ClInclude>
+    <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.LoopStallTrace.h">
+      <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
+    </ClInclude>
     <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.DevicePerformanceModel.h">
       <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
     </ClInclude>

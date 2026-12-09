@@ -604,6 +604,7 @@ auto forwardShapeConstruction = [&](RECT& dirty)
 };
 auto processShapeUiAction = [&](const ShapeUiAction& action,RECT& dirty)
 {
+	const auto stallShape = loopStallScope(LoopStall::Section::ShapeActions);
 	const auto scene = shapeScene();
 	if (!shapeUi.published || !SameShapeUiScene(action.identity,scene.identity)) return;
 	if (action.kind == ShapeUiActionKind::CloseEditor && shapeUi.construction &&
@@ -720,6 +721,7 @@ auto processShapeUiAction = [&](const ShapeUiAction& action,RECT& dirty)
 				metrics.legacyExecuted.fetch_add(1,std::memory_order_relaxed); ++shapeGestureStats.legacy;
 			}
 			metrics.executed.fetch_add(1,std::memory_order_relaxed); ++shapeGestureStats.previews;
+			if (loopStallWindow) loopStallWindow->NotePreview();
 			RaiseShapePreviewMaximum(metrics.maxPerFrame,++shapePreviewSlot.executedThisFrame);
 			if (applied && action.enqueueMicroseconds &&
 				(!shapePreviewLatencyStart || action.enqueueMicroseconds < shapePreviewLatencyStart))
