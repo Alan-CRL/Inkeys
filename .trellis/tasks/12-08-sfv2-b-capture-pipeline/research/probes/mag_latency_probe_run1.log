@@ -1,0 +1,10 @@
+screen=2880x1920 refresh=60 input_desktop=Default
+owner tid=3444 MagInitialize=1 windows=1
+export=1 register=1
+rate=0 calls/s=0.0 callbacks/s=0.0 failures=0 set_p50=-1.00 set_p95=-1.00 copy_p50=-1.00 | pings=866 latency_p50=0.04 p95=0.21 p99=0.56 max=2.09 ms
+rate=30 calls/s=29.4 callbacks/s=29.4 failures=0 set_p50=26.62 set_p95=32.31 copy_p50=2.16 | pings=878 latency_p50=8.86 p95=25.66 p99=30.13 max=52.39 ms
+rate=45 calls/s=30.0 callbacks/s=30.0 failures=0 set_p50=29.30 set_p95=32.32 copy_p50=2.35 | pings=869 latency_p50=12.42 p95=27.51 p99=30.13 max=32.68 ms
+rate=60 calls/s=30.0 callbacks/s=30.0 failures=0 set_p50=29.15 set_p95=31.78 copy_p50=2.30 | pings=882 latency_p50=12.59 p95=27.66 p99=29.70 max=31.96 ms
+rate=max0 calls/s=29.8 callbacks/s=29.8 failures=0 set_p50=29.39 set_p95=33.61 copy_p50=2.29 | pings=885 latency_p50=12.47 p95=27.80 p99=31.31 max=41.56 ms
+MagUninitialize=1
+done

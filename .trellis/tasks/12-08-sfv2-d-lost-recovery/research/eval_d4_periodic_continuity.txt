@@ -1,0 +1,22 @@
+28: cases=28 failures=0 []
+sparse_white_hz10          | s1   7/33  ok=  7 w=  0 track lost= 16 mark=  0/0   first= 0 iou=0.90 pr=  2.3 p95=   9.4 | s3   7/33  ok=  7 w=  0 track lost= 16 mark=  0/0   first= 0 iou=0.97 pr= 12.0 p95=  41.3
+video_fixed_hz10           | s1  31/33  ok= 31 w=  0 track lost=  0 mark=  0/0   first= 0 iou=0.93 pr= 10.3 p95= 107.7 | s3  30/33  ok= 30 w=  0 track lost=  0 mark=  0/0   first= 0 iou=0.95 pr= 66.5 p95= 151.3
+video_content_hz10         | s1  33/33  ok= 33 w=  0 track lost=  0 mark=  0/0   first= 0 iou=0.93 pr= 11.6 p95=  17.9 | s3  26/33  ok= 26 w=  0 track lost=  0 mark=  0/0   first= 0 iou=0.92 pr= 68.4 p95= 184.9
+fixed_many_hz10            | s1  33/33  ok= 33 w=  0 track lost=  0 mark=  0/0   first= 0 iou=0.88 pr= 10.7 p95=  15.3 | s3  33/33  ok= 33 w=  0 track lost=  0 mark=  0/0   first= 0 iou=0.95 pr= 51.9 p95=  60.1
+sparse_white_hz60          | s1  48/200 ok= 48 w=  0 track lost=106 mark=  0/0   first= 0 iou=0.90 pr=  2.9 p95=  21.2 | s3 200/200 ok=200 w=  0 track lost=  0 mark=  0/0   first= 0 iou=0.97 pr= 24.3 p95=  46.7
+video_fixed_hz60           | s1 197/200 ok=197 w=  0 track lost=  0 mark=  0/0   first= 0 iou=0.93 pr=  9.5 p95=  43.8 | s3 198/200 ok=198 w=  0 track lost=  0 mark=  0/0   first= 0 iou=0.95 pr= 28.3 p95=  64.1
+video_content_hz60         | s1 195/200 ok=195 w=  0 track lost=  0 mark=  0/0   first= 0 iou=0.93 pr= 10.1 p95=  19.0 | s3 192/200 ok=192 w=  0 track lost=  0 mark=  0/0   first= 0 iou=0.92 pr= 29.5 p95=  68.9
+fixed_many_hz60            | s1 200/200 ok=200 w=  0 track lost=  0 mark=  0/0   first= 0 iou=0.88 pr=  9.3 p95=  44.0 | s3 198/200 ok=198 w=  0 track lost=  0 mark=  0/0   first= 0 iou=0.92 pr= 24.6 p95=  48.6
+fast_return_hz20           | s1  47/88  ok= 47 w=  0 track lost= 20 mark= 35/36  first= 2 iou=0.98 pr=  9.0 p95=  40.3 | s3  47/88  ok= 47 w=  0 track lost= 20 mark= 35/36  first= 2 iou=0.94 pr= 26.8 p95=  82.8
+fast_return_hz60           | s1 143/264 ok=143 w=  0 track lost= 98 mark=107/108 first= 2 iou=0.98 pr=  8.9 p95=  38.5 | s3 143/264 ok=143 w=  0 track lost= 98 mark=107/108 first= 2 iou=0.94 pr= 35.9 p95= 107.8
+fast_return_repeating_hz20 | s1  46/88  ok= 12 w= 34 track lost=  2 mark=  0/36  first= 0 iou=0.98 pr= 10.9 p95=  41.1 | s3  57/88  ok= 12 w= 45 track lost=  0 mark=  0/36  first= 0 iou=0.94 pr= 51.4 p95= 372.6
+keyframe_return_hz20       | s1  95/136 ok= 95 w=  0 track lost= 21 mark= 35/36  first= 2 iou=0.98 pr=  9.6 p95=  55.6 | s3  95/136 ok= 95 w=  0 track lost= 21 mark= 35/36  first= 2 iou=0.94 pr= 53.9 p95= 305.3
+keyframe_return_hz60       | s1 287/408 ok=287 w=  0 track lost= 98 mark=107/108 first= 2 iou=0.98 pr=  9.4 p95=  55.5 | s3 287/408 ok=287 w=  0 track lost= 98 mark=107/108 first= 2 iou=0.94 pr= 50.0 p95= 190.0
+twin_return_hz20           | s1  75/146 ok= 75 w=  0 track lost= 51 mark=  5/36  first=32 iou=0.98 pr=  9.3 p95=  91.0 | s3  73/146 ok= 73 w=  0 track lost= 53 mark=  3/36  first=34 iou=0.94 pr= 52.6 p95= 333.1
+hz60_speed25               | s1 200/200 ok=200 w=  0 track lost=  0 mark=  0/0   first= 0 iou=0.98 pr= 10.2 p95=  35.9 | s3 200/200 ok=200 w=  0 track lost=  0 mark=  0/0   first= 0 iou=0.94 pr= 19.4 p95=  54.1
+hz60_speed100              | s1 200/200 ok=200 w=  0 track lost=  0 mark=  0/0   first= 0 iou=0.98 pr=  9.5 p95=  14.2 | s3 200/200 ok=200 w=  0 track lost=  0 mark=  0/0   first= 0 iou=0.94 pr= 25.0 p95=  47.6
+hz60_speed300              | s1 200/200 ok=200 w=  0 track lost=  0 mark=  0/0   first= 0 iou=0.98 pr=  9.4 p95=  13.5 | s3 200/200 ok=200 w=  0 track lost=  0 mark=  0/0   first= 0 iou=0.94 pr= 33.1 p95=  61.1
+hz60_subpixel              | s1 259/260 ok=259 w=  0 track lost=  0 mark=  0/0   first= 0 iou=0.77 pr=  8.7 p95=  12.3 | s3 260/260 ok=260 w=  0 track lost=  0 mark=  0/0   first= 0 iou=0.77 pr= 23.9 p95=  45.3
+hz60_flick                 | s1 200/200 ok=200 w=  0 track lost=  0 mark=  0/0   first= 0 iou=0.98 pr= 10.0 p95=  13.9 | s3 200/200 ok=200 w=  0 track lost=  0 mark=  0/0   first= 0 iou=0.94 pr= 26.8 p95=  51.2
+hz60_periodic              | s1 140/140 ok=140 w=  0 track lost=  0 mark=  0/0   first= 0 iou=0.98 pr=  9.7 p95=  13.7 | s3 120/140 ok=120 w=  0 track lost=  0 mark=  0/0   first= 0 iou=0.94 pr= 18.7 p95= 156.4
+hz60_ruled                 | s1  30/140 ok= 30 w=  0 track lost= 55 mark=  0/0   first= 0 iou=0.98 pr=  6.6 p95=  64.0 | s3   1/140 ok=  1 w=  0 lost  lost=105 mark=  0/0   first= 0 iou=0.02 pr=  0.0 p95=  56.4

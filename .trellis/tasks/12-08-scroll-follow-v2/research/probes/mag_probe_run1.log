@@ -1,0 +1,43 @@
+screen=1920x1080 MagInitialize=1
+MagSetWindowFilterList=1
+  resize window=1920x1079 scale=1.00 MagSetWindowTransform=1
+screen truth: marker=(255,0,255) beacon=(200,40,90) expected beacon=(200,40,90)
+== PrintWindow ==
+[PW] full 1:1 redraw settle10           setSource=15.77 redraw=11.24 printWindow=14.95 (p95 32.24) ms | fresh=13/13 excluded=0/13 nonblack=13/13
+[PW] full 1:1 redraw settle0            setSource=15.77 redraw=13.69 printWindow=22.31 (p95 24.62) ms | fresh=13/13 excluded=0/13 nonblack=13/13
+[PW] full 1:1 no-redraw settle0         setSource=15.56 redraw=0.01 printWindow=22.40 (p95 26.33) ms | fresh=13/13 excluded=0/13 nonblack=13/13
+[PW] full 1:1 no-redraw settle20        setSource=15.75 redraw=0.01 printWindow=14.28 (p95 16.75) ms | fresh=13/13 excluded=0/13 nonblack=13/13
+  resize window=960x539 scale=1.00 MagSetWindowTransform=1
+[PW] 1/4 area ROI 1:1 redraw settle10   setSource=13.57 redraw=13.17 printWindow=17.09 (p95 18.52) ms | fresh=13/13 excluded=0/13 nonblack=13/13
+  resize window=640x359 scale=1.00 MagSetWindowTransform=1
+[PW] 1/9 area ROI 1:1 redraw settle10   setSource=13.46 redraw=13.52 printWindow=16.00 (p95 17.46) ms | fresh=13/13 excluded=0/13 nonblack=13/13
+  resize window=960x539 scale=0.50 MagSetWindowTransform=1
+[PW] full source scale 0.5 settle10     setSource=15.73 redraw=11.69 printWindow=15.90 (p95 17.73) ms | fresh=13/13 excluded=0/13 nonblack=13/13
+  resize window=480x269 scale=0.25 MagSetWindowTransform=1
+[PW] full source scale 0.25 settle10    setSource=15.68 redraw=11.55 printWindow=16.06 (p95 16.72) ms | fresh=13/13 excluded=0/13 nonblack=13/13
+== BitBlt from child DC ==
+  resize window=1920x1079 scale=1.00 MagSetWindowTransform=1
+[BitBlt] child DC full: 1.43 ms | fresh=0/8 excluded=8/8 nonblack=8/8
+== MagSetImageScalingCallback ==
+register=1
+[CB] full 1:1                           setSource=19.62 redraw=13.49 copyInCallback=0.45 ms | callbacks: inSetSource=13 inRedraw=13 later=0 of 13 | src=1920x1079 stride=7680 fmt=F5C7AD2D dst=1920x1079 tid=14296(main 14296)
+     layout=top-down/BGR fresh=13/13 excluded(of fresh)=0
+[PW] full 1:1 WITH callback settle10    setSource=19.57 redraw=13.29 printWindow=19.96 (p95 22.65) ms | fresh=13/13 excluded=0/13 nonblack=13/13
+  resize window=960x539 scale=1.00 MagSetWindowTransform=1
+[CB] 1/4 area ROI 1:1                   setSource=14.93 redraw=13.73 copyInCallback=0.11 ms | callbacks: inSetSource=13 inRedraw=13 later=0 of 13 | src=960x539 stride=3840 fmt=F5C7AD2D dst=960x539 tid=14296(main 14296)
+     layout=top-down/BGR fresh=13/13 excluded(of fresh)=0
+  resize window=960x539 scale=0.50 MagSetWindowTransform=1
+[CB] full source scale 0.5              setSource=18.04 redraw=10.87 copyInCallback=0.13 ms | callbacks: inSetSource=13 inRedraw=13 later=0 of 13 | src=960x539 stride=3840 fmt=F5C7AD2D dst=960x539 tid=14296(main 14296)
+     layout=top-down/BGR fresh=0/13 excluded(of fresh)=0
+unregister=1
+  resize window=1920x1079 scale=1.00 MagSetWindowTransform=1
+== DwmGetDxSharedSurface (undocumented, observation only) ==
+  host: export=1 ok=1 handle=0000000080001802 format=87
+    OpenSharedResource hr=0x00000000 size=1920x1079 format=87
+  child: export=1 ok=1 handle=0000000080001802 format=87
+    OpenSharedResource hr=0x00000000 size=1920x1079 format=87
+== Windows.Graphics.Capture on Mag host ==
+  item=1920x1079 cursorOff=1 borderOff=1
+[WGC] sync redraw            update=28.21 ms | fresh within 400ms=13/13 excluded=0 latency(update start→fresh pixels in memory) median=30.86 p95=33.71 ms readback=1.25 ms staleFramesSkipped=12 frames=30 borderColorHits=0
+[WGC] invalidate only        update=15.04 ms | fresh within 400ms=13/13 excluded=0 latency(update start→fresh pixels in memory) median=31.54 p95=33.44 ms readback=1.32 ms staleFramesSkipped=10 frames=29 borderColorHits=0
+MagUninitialize=1 done

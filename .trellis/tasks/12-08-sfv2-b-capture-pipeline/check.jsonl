@@ -1,0 +1,11 @@
+{"file": ".trellis/spec/native-desktop/index.md", "reason": "桌面端规范索引"}
+{"file": ".trellis/spec/native-desktop/cpp-conventions.md", "reason": "代码约定、BOM 与换行"}
+{"file": ".trellis/spec/native-desktop/build-and-compatibility.md", "reason": "构建方式与 Win7 兼容约束"}
+{"file": ".trellis/tasks/12-08-scroll-follow-v2/design.md", "reason": "第二版整体设计"}
+{"file": ".trellis/tasks/12-08-scroll-follow-v2/implement.md", "reason": "跨子任务的门与验证方式"}
+{"file": ".trellis/spec/native-desktop/scroll-follow-capture.md", "reason": "取帧现有合同，本任务会改动其中的回调、重绘与等待条款"}
+{"file": ".trellis/spec/native-desktop/scroll-follow-product.md", "reason": "业务状态机与 Draw3 跟随协议"}
+{"file": ".trellis/spec/native-desktop/scroll-follow-debug-window.md", "reason": "调试窗口与录制的合同"}
+{"file": ".trellis/tasks/12-08-scroll-follow-v2/research/01-current-pipeline-cost.md", "reason": "现状耗时与瓶颈位置"}
+{"file": ".trellis/tasks/12-08-scroll-follow-v2/research/04-mag-capture-probe.md", "reason": "Mag 取像素方式的实测结论与约束"}
+{"file": ".trellis/tasks/12-08-scroll-follow-v2/handoff.md", "reason": "交接说明：已裁定事项、代码位置、探针事实、环境上的坑"}

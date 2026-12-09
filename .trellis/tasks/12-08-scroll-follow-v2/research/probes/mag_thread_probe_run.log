@@ -1,0 +1,20 @@
+owner tid=2716 MagInitialize=1 windows=1
+screen=1920x1080 worker tid=964 export=1
+== register from worker thread: result=1 error=0
+   setSource median=18.37 ms | callback done when setSource returns=13, late=0, never=0 of 13 | on owner thread=13 | fresh=13 excluded=13
+   throughput: 75.0 calls/s, 75.0 callbacks/s
+   full-frame vs PrintWindow #0: different=0 of 2071680 (0.0000%) maxChannelDiff=0
+   full-frame vs PrintWindow #1: different=0 of 2071680 (0.0000%) maxChannelDiff=0
+   full-frame vs PrintWindow #2: different=0 of 2071680 (0.0000%) maxChannelDiff=0
+   full-frame vs PrintWindow #3: different=0 of 2071680 (0.0000%) maxChannelDiff=0
+   unregister=1, callbacks after unregister=0
+== register on owner thread: result=1 error=0
+   setSource median=18.90 ms | callback done when setSource returns=13, late=0, never=0 of 13 | on owner thread=13 | fresh=13 excluded=13
+   throughput: 74.3 calls/s, 74.3 callbacks/s
+   full-frame vs PrintWindow #0: different=0 of 2071680 (0.0000%) maxChannelDiff=0
+   full-frame vs PrintWindow #1: different=0 of 2071680 (0.0000%) maxChannelDiff=0
+   full-frame vs PrintWindow #2: different=0 of 2071680 (0.0000%) maxChannelDiff=0
+   full-frame vs PrintWindow #3: different=0 of 2071680 (0.0000%) maxChannelDiff=0
+   unregister=1, callbacks after unregister=0
+MagUninitialize=1
+done

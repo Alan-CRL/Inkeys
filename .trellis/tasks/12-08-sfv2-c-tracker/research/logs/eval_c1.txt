@@ -1,0 +1,19 @@
+28: cases=28 failures=0 []
+sparse_white_hz10          | s1   0/33  w=  0 P iou=0.00 pr=  0.0 fb=  0 | s3   2/33  w=  0 P iou=0.04 pr= 20.3 fb=  2
+video_fixed_hz10           | s1  31/33  w=  0   iou=0.53 pr= 10.4 fb=  1 | s3  30/33  w=  0   iou=0.51 pr= 35.9 fb=  1
+video_content_hz10         | s1  33/33  w=  0   iou=0.66 pr= 10.7 fb=  1 | s3  26/33  w=  0   iou=0.56 pr= 81.7 fb=  3
+fixed_many_hz10            | s1  33/33  w=  0   iou=0.46 pr= 10.3 fb=  1 | s3  33/33  w=  0   iou=0.45 pr= 65.3 fb=  1
+sparse_white_hz60          | s1   0/200 w=  0 P iou=0.00 pr=  0.0 fb=  0 | s3  62/200 w=  0 P iou=0.08 pr= 23.5 fb= 15
+video_fixed_hz60           | s1 197/200 w=  0   iou=0.53 pr= 16.4 fb=  8 | s3 198/200 w=  0   iou=0.52 pr= 43.6 fb=  0
+video_content_hz60         | s1 195/200 w=  0   iou=0.85 pr= 17.0 fb=  9 | s3 192/200 w=  0   iou=0.64 pr= 44.1 fb=  5
+fixed_many_hz60            | s1 200/200 w=  0   iou=0.46 pr= 16.8 fb= 15 | s3 198/200 w=  0   iou=0.45 pr= 48.1 fb=  2
+fast_return_hz20           | s1  12/88  w=  0 P iou=0.77 pr= 14.7 fb=  5 | s3  12/88  w=  0 P iou=0.77 pr= 49.4 fb=  5
+fast_return_hz60           | s1  36/264 w=  0 P iou=0.77 pr= 16.3 fb= 15 | s3  36/264 w=  0 P iou=0.77 pr= 42.2 fb= 15
+fast_return_repeating_hz20 | s1  33/88  w= 21 P iou=0.64 pr= 20.4 fb= 16 | s3  57/88  w= 45   iou=0.63 pr= 41.0 fb= 31
+hz60_speed25               | s1 200/200 w=  0   iou=0.77 pr= 17.4 fb= 12 | s3 200/200 w=  0   iou=0.77 pr= 33.3 fb=  0
+hz60_speed100              | s1 200/200 w=  0   iou=0.78 pr= 16.7 fb=  0 | s3 200/200 w=  0   iou=0.78 pr= 43.5 fb=  1
+hz60_speed300              | s1 200/200 w=  0   iou=0.83 pr= 17.9 fb=  1 | s3 200/200 w=  0   iou=0.78 pr= 59.9 fb=  1
+hz60_subpixel              | s1 259/260 w=  0   iou=0.77 pr= 15.8 fb=  0 | s3 260/260 w=  0   iou=0.77 pr= 46.0 fb=  0
+hz60_flick                 | s1 200/200 w=  0   iou=0.78 pr= 18.1 fb=  1 | s3 200/200 w=  0   iou=0.78 pr= 53.3 fb=  1
+hz60_periodic              | s1 140/140 w=  0   iou=0.59 pr= 17.1 fb=  0 | s3 120/140 w=  0   iou=0.59 pr= 34.3 fb=  0
+hz60_ruled                 | s1   5/140 w=  5 P iou=0.97 pr= 15.6 fb= 26 | s3  61/140 w= 61 P iou=0.93 pr= 62.7 fb= 24

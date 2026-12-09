@@ -1,0 +1,10 @@
+screen=2880x1920 register=1
+1:1 source=2880x1919 set_p50=28.24 ms
+0.5 configure=1 source=1440x959 client=1440x959 mag_source=0,0,2880,1918 set_p50(child half, host full)=12.24 ms
+   vs box 2x2       mean_abs=0.068 over8=0.101%
+   vs nearest(0,0)  mean_abs=2.617 over8=5.193%
+   vs nearest(1,0)  mean_abs=2.524 over8=5.144%
+   vs nearest(0,1)  mean_abs=2.522 over8=5.149%
+   vs nearest(1,1)  mean_abs=2.610 over8=5.189%
+restore=1 source=2880x1919 set_p50=28.66 ms | pixels changed vs first 1:1 frame (screen noise floor)=0.030%
+done
