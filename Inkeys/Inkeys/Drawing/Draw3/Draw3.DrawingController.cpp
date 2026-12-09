@@ -4337,6 +4337,11 @@ namespace Inkeys::Drawing::Draw3
 			float palmDefaultDiameterPx = 32.0f;
 			bool palmObservationOnly = false;
 			SpeedEraser::DeviceMode speedEraserDeviceMode = SpeedEraser::DeviceMode::Laptop;
+			// 形状识别：这一笔真实结束边界处（处理决定它结束的那次抬起时）的画布交互代次与结束原因。
+			// 续接成功后由真正结束的那次抬起覆盖；记录入队时带走，提案据此判断“下一笔已落下”。
+			uint64_t recognitionEndInteraction = 0;
+			bool recognitionEndBoundaryKnown = false;
+			RecognitionStrokeEndReason recognitionEndReason = RecognitionStrokeEndReason::Unknown;
 			SpeedEraserOcController speedEraserOc;
 			SpeedEraser::ContactSizeState eraserSize;
 			bool touchContactAreaAssistance = false;
@@ -6259,6 +6264,8 @@ namespace Inkeys::Drawing::Draw3
 			RenderItemId renderItem = {};
 			InkRasterStateToken beforeState = 0;
 			InkRasterStateToken afterState = 0;
+			// 入口处（固化条件组与追加之前）读到的内容戳：识别记录据此判断与上一笔是否接得上。
+			uint64_t contentStampBefore = 0;
 		};
 
 		template<class AllocateToken>
@@ -6289,6 +6296,7 @@ namespace Inkeys::Drawing::Draw3
 			if (pageRuntime.history.Items().size() != pageRuntime.beforeStates.size() ||
 				pageRuntime.beforeStates.size() != pageRuntime.afterStates.size())
 				return reject("history_state");
+			const uint64_t contentStampBefore = pageRuntime.history.ContentStamp();
 			if (mode == StoredStrokeCommitMode::Fatal)
 			{
 				const ContactSnapshot& terminal = runtime.awaitingReconnect
@@ -6395,7 +6403,7 @@ namespace Inkeys::Drawing::Draw3
 			}
 			pageRuntime.shapeRecognitionProvenance[pageRuntime.shapeRecognitionProvenanceCount++] = { *renderItem, scale };
 			return StoredStrokeCpuCommit{ *strokeIndex, *renderItem,
-				beforeState, afterState };
+				beforeState, afterState, contentStampBefore };
 		}
 
 		// 多笔Complete的真实创建入口：调用方在候选Canvas上执行，GPU通过后再安装。
@@ -24054,6 +24062,29 @@ namespace Inkeys::Drawing::Draw3
 			ContactInputCoordinator* input;
 			std::atomic_bool ready = false;
 		} whiteboardWake{ &input_ }, desktopJournalWake{ &input_ };
+		// 识别线程交付提案时只写 ready 并唤醒输入；声明在识别线程之前，活得比它久。
+		WhiteboardWake recognitionWake{ &input_ };
+		// 识别线程随 Run 启停：析构时置停止标志并汇合，覆盖正常返回、测试的提前返回与异常的全部离开路径。
+		std::optional<ShapeRecognitionWorker> recognitionWorker;
+		try
+		{
+			ShapeRecognitionWorker::Options recognitionOptions;
+			recognitionOptions.wake = [](void* context) noexcept
+			{
+				auto& wake = *static_cast<WhiteboardWake*>(context);
+				wake.ready.store(true, std::memory_order_release);
+				(void)wake.input->PublishControlWake();
+			};
+			recognitionOptions.wakeContext = &recognitionWake;
+			// 纠正落地后保留原稿并记下代表关系，供基于原始笔迹的再识别使用。
+			recognitionOptions.reRecognition = true;
+			recognitionWorker.emplace(recognitionOptions);
+		}
+		catch (...)
+		{
+			// 线程起不来时不识别，绘制照常。
+			recognitionWorker.reset();
+		}
 		struct SlotsExit
 		{
 			DrawingEnvironments& environments;
@@ -24358,6 +24389,42 @@ namespace Inkeys::Drawing::Draw3
 			return wait;
 		};
 		std::uint64_t acceptedStrokeSceneGeneration = 1;
+		// 形状识别：画布交互代次。成功接受一次独立的画布操作（落到画布上的落下、平移与惯性）、非持久化画布命令、
+		// 加载与回读完成、图形进入编辑焦点、退出保存屏障与致命保存开始时加一；提案上记录的值与它不等即作废。
+		std::uint64_t canvasInteractionGeneration = 1;
+		// 每次推进对应事件的时刻（落下取设备时刻，其余取处理时刻），只保留最近 64 次。
+		std::array<int64_t, 64> canvasInteractionEventQpc = {};
+		const auto advanceCanvasInteraction = [&](int64_t eventQpc = 0) noexcept
+		{
+			if (eventQpc <= 0)
+			{
+				LARGE_INTEGER now = {};
+				QueryPerformanceCounter(&now);
+				eventQpc = now.QuadPart;
+			}
+			++canvasInteractionGeneration;
+			canvasInteractionEventQpc[canvasInteractionGeneration % canvasInteractionEventQpc.size()] = eventQpc;
+		};
+		// 某一时刻的交互代次：同一帧里后来的落下先被处理、抬起后被读到时，抬起的结束边界不能含那次落下。
+		// 按事件时刻计数而不是沿处理顺序回看：不同生产者的事件可能乱序到达，晚于 eventQpc 的推进一律不计入。
+		// 结果只会偏小（更早处理、但时刻晚于抬起的推进也被排除），偏小时提案作废，不会误落地。
+		const auto canvasInteractionAt = [&](int64_t eventQpc) noexcept
+		{
+			uint64_t later = 0;
+			const uint64_t recent = (std::min<uint64_t>)(canvasInteractionGeneration - 1, canvasInteractionEventQpc.size());
+			for (uint64_t back = 0; back < recent; ++back)
+				if (canvasInteractionEventQpc[(canvasInteractionGeneration - back) % canvasInteractionEventQpc.size()] > eventQpc)
+					++later;
+			return canvasInteractionGeneration - later;
+		};
+		// 退出保存屏障或致命保存开始之后，不再采集识别记录、不再落地提案；线程的汇合在 Run 结束时做。
+		bool recognitionStopped = false;
+		const auto stopShapeRecognition = [&]() noexcept
+		{
+			recognitionStopped = true;
+			advanceCanvasInteraction();
+			if (recognitionWorker) recognitionWorker->RequestStop();
+		};
 		auto acceptedStrokeScene = [&]() noexcept
 		{
 			Bridge::AcceptedStrokeBegin scene;
@@ -25050,7 +25117,6 @@ namespace Inkeys::Drawing::Draw3
 		// 可视化调试探测接触；调试关闭时始终为空，不产生任何开销。
 		std::vector<CanvasDebugProbeContact> debugProbeContacts;
 		debugProbeContacts.reserve(kPreheatedStrokeCount);
-		ShapeRecognitionTriggerLatch shapeRecognitionTrigger;
 		bool suppressPenUntilRelease = false;
 		int64_t lastTouchPanEndQpc = 0;
 		int64_t suppressedPenTerminalQpc = 0;
@@ -26526,8 +26592,6 @@ namespace Inkeys::Drawing::Draw3
 					selectedToolSupportsOverride);
 				const bool rightEraser=deviceType==InputDeviceType::MouseRight && selectedToolSupportsOverride && !window_.SelectionMode();
 				const DrawingTool tool = (invertedEraser || rightEraser) ? DrawingTool::Eraser : batchTool;
-				if (tool != DrawingTool::Pen && tool != DrawingTool::HardPen)
-					shapeRecognitionTrigger.Invalidate();
 				if (tool == DrawingTool::Laser && (downTool != DrawingTool::Laser ||
 					window_.SelectionMode() || !prepareLaserSelectionResources()))
 				{
@@ -26830,6 +26894,8 @@ namespace Inkeys::Drawing::Draw3
 						reconnectRuntime->lastTilt = lastTilt;
 						reconnectRuntime->lastOrientation = lastOrientation;
 						reconnectRuntime->awaitingReconnect = false;
+						reconnectRuntime->recognitionEndBoundaryKnown = false;
+						reconnectRuntime->recognitionEndReason = RecognitionStrokeEndReason::Unknown;
 						ClearPenTerminalState(reconnectRuntime->stroke);
 						if(reconnectRuntime->metricDeviceType!=InputDeviceType::Touch &&
 							reconnectRuntime->stroke.widthMode==StrokeWidthMode::SpeedEraser)
@@ -27454,6 +27520,13 @@ namespace Inkeys::Drawing::Draw3
 				NoteTailInputSnapshot(runtime, snapshot); // 必须先保存 Up 之前的已消费位置。
 				runtime.lastConsumedSequence = snapshot.sequence;
 				runtime.lastInputSnapshot = snapshot;
+				// 形状识别：在一笔真实结束的边界（处理这次抬起的时刻）记下画布交互代次；续接成功后由下一次抬起覆盖。
+				if (snapshot.phase == ContactPhase::Up || snapshot.phase == ContactPhase::Cancelled)
+				{
+					runtime.recognitionEndInteraction = canvasInteractionAt(snapshot.qpc);
+					runtime.recognitionEndBoundaryKnown = true;
+					runtime.recognitionEndReason = RecognitionStrokeEndReason::PenUp;
+				}
 				// 切工具的合成 Up 只闭合模型，不登记真实输入终态。
 				if (metricsState_ && !syntheticTerminal)
 				{
@@ -27824,6 +27897,12 @@ namespace Inkeys::Drawing::Draw3
 				ContactSnapshot terminal = runtime->awaitingReconnect
 					? runtime->deferredUpSnapshot : runtime->lastInputSnapshot;
 				if (metricsState_) metricsState_->Invalidate(MetricKey(runtime->handle), ContentMetricInvalidationReason::SceneSuperseded);
+				if (!runtime->recognitionEndBoundaryKnown)
+				{
+					runtime->recognitionEndInteraction = canvasInteractionGeneration;
+					runtime->recognitionEndBoundaryKnown = true;
+				}
+				runtime->recognitionEndReason = RecognitionStrokeEndReason::AdmissionSeal;
 				terminal.phase = ContactPhase::Up;
 				completeModelUp(*runtime, terminal, runtime->tool == DrawingTool::Laser);
 				finishMouseSpeedEraser(*runtime);
@@ -27963,6 +28042,8 @@ namespace Inkeys::Drawing::Draw3
 					return;
 				}
 				traceRoute("canvas-hit", routeId);
+				// 一次独立的画布操作（笔画、手势、选择模式拖动）：等待中的识别结果作废。按落下的设备时刻记录。
+				advanceCanvasInteraction(record->DownSnapshot().qpc);
 				if (controlsInputRegistered && controlsHost->MenuVisible()) controlsHost->DismissPageMenu();
 				// Selection：白板移动模式的 Touch/鼠标左键成为平移触点（不经建笔、不受多指书写开关限制）；
 				// 笔、鼠标右键、另一类设备及桌面/PPT 的 Selection 丢弃到终态。
@@ -29903,6 +29984,7 @@ namespace Inkeys::Drawing::Draw3
 			if (fatalCaptureAttempted) return;
 			fatalCaptureAttempted = true;
 			StopFatalInputConsumer(input_);
+			stopShapeRecognition();
 			publishRecoveryProgress(CanvasRecoveryStatus::Failed, CanvasRecoveryReason::ConsumerFatal);
 			if (metricsState_)
 			{
@@ -30581,7 +30663,8 @@ namespace Inkeys::Drawing::Draw3
 
 		// 识别修正：原稿设为条件项并追加修正图形对象；先用预演 history 写好 L2，成功后才提交 CPU 状态。
 		auto applyShapeCorrection = [&](ShapeCorrectionPlan plan,
-			DirtyRegion& frameDirty, bool diagnosticsEnabled) -> bool
+			DirtyRegion& frameDirty, bool diagnosticsEnabled,
+			const std::function<bool()>& commitStillValid = {}) -> bool
 		{
 			// 修正结果与数据集写入同一个日志调试通道，不写标准输出。
 			const DiagnosticOutput::Target shapeLog{ DiagnosticOutput::Stream::Output,
@@ -30651,6 +30734,8 @@ namespace Inkeys::Drawing::Draw3
 				else runtime.appendOperationSequences.reserve(replacementItemIndex + 1);
 			}
 			catch (...) { return reportFailure("preview_allocation"); }
+			// 提交排序点：预演准备期间发布的输入、命令或开关变化先结算，这次不写。
+			if (commitStillValid && !commitStillValid()) return reportFailure("superseded_before_commit");
 
 			const HistoryCanvasIdentity canvasIdentity = {
 				page->PageGuid(), kDefaultDeviceKey };
@@ -30794,6 +30879,27 @@ namespace Inkeys::Drawing::Draw3
 			return true;
 		};
 
+		// 诊断：识别相关的撤回/重做核对用，记下末尾若干历史项（活动、可见、条件标记、前驱）。只写形状识别通道。
+		const auto logHistoryTail = [&](const char* stage)
+		{
+			if (!ShapeRecognitionDiagnosticsEnabled() || currentPageIndex_ >= pageRuntimeStates.size()) return;
+			const CanvasPageRuntimeState& runtime = pageRuntimeStates[currentPageIndex_];
+			const auto items = runtime.history.Items();
+			const auto last = runtime.history.LastVisibleItem();
+			DiagnosticOutput::Line line(DiagnosticOutput::Target{ DiagnosticOutput::Stream::Output,
+				Inkeys::Log::Channel::ShapeRecognition, Inkeys::Log::Module::Draw3, Inkeys::Log::Level::Info });
+			line << "[ShapeRecognition] history=" << stage << " page=" << (currentPageIndex_ + 1) << " items=" << items.size() <<
+				" last=" << (last ? static_cast<int64_t>(last->index) : -1) << " cursor=" << runtime.operationCursor <<
+				" journal=" << (runtime.operationsInitialized ? 1 : 0) << " redo=" << runtime.history.RedoDepth() << " tail=";
+			for (size_t index = items.size() > 8 ? items.size() - 8 : 0; index < items.size(); ++index)
+			{
+				const RenderItemState& item = items[index];
+				line << index << ":" << (item.active ? "a" : "-") << (item.visible ? "v" : "-") <<
+					(item.renderOnlyWhenLatest ? "c" : "-") << "p" <<
+					(item.previousVisibleIndex ? static_cast<int64_t>(*item.previousVisibleIndex) : -1) << " ";
+			}
+			line << std::endl;
+		};
 		auto undoCurrentPage = [&](DirtyRegion& frameDirty, const HistoryCommandTrace& trace) -> bool
 		{
 			const auto requestAuthoritativeRecovery = [&]()
@@ -31948,8 +32054,8 @@ namespace Inkeys::Drawing::Draw3
 						else desktopReturnFailed = true;
 						continue;
 					}
-					// 回读会替换画布内容，取消待识别抬笔。
-					shapeRecognitionTrigger.Invalidate();
+					// 回读会替换画布内容：等待中的识别结果作废。
+					advanceCanvasInteraction();
 					const InkPage* page = environments_.ActivePage();
 					const CanvasPageRuntimeState* runtime = currentPageIndex_ < pageRuntimeStates.size()
 						? &pageRuntimeStates[currentPageIndex_] : nullptr;
@@ -32023,8 +32129,8 @@ namespace Inkeys::Drawing::Draw3
 					}
 					if (identity.kind == PagedInkRequestKind::Load)
 					{
-						// 加载会替换页面内容；异步保存完成不修改画布。
-						shapeRecognitionTrigger.Invalidate();
+						// 加载会替换页面内容：等待中的识别结果作废；异步保存完成不修改画布。
+						advanceCanvasInteraction();
 						if (identity.presentationSession)
 						{
 							(void)topologyReads.Settle(std::move(envelope.completion));
@@ -32116,8 +32222,8 @@ namespace Inkeys::Drawing::Draw3
 					}
 					continue;
 				}
-				// 异步保存完成不修改画布；仅加载或用户命令取消待识别抬笔。
-				shapeRecognitionTrigger.Invalidate();
+				// 异步保存完成不修改画布；仅加载或用户命令使等待中的识别结果作废。
+				advanceCanvasInteraction();
 				if (command.type == CanvasCommandType::SetPresentationTarget)
 				{
 					if (!command.presentationTarget) continue;
@@ -32586,6 +32692,8 @@ namespace Inkeys::Drawing::Draw3
 					sceneApplyRetry.Cancel();
 					publishRecoveryProgress(CanvasRecoveryStatus::None, CanvasRecoveryReason::None);
 					// PPT 与白板在回执前结算最终写入，桌面 worker 仍由 Host 排空。
+					// 退出保存开始：停止采集识别记录与落地提案，不等识别线程。
+					stopShapeRecognition();
 					ProcessPresentationExitBarrier(currentLoadRetry,
 						[&] { captureExitAutoSave(false, "normal_exit"); },
 						[&] { reportCommand(command.type); });
@@ -32631,7 +32739,9 @@ namespace Inkeys::Drawing::Draw3
 						reportCommand(command.type);
 						continue;
 					}
+					logHistoryTail("undo_before");
 					bool changed = undoCurrentPage(frameDirty, historyTrace);
+					logHistoryTail(changed ? "undo_after" : "undo_unchanged");
 					bool restoredBoundary = false;
 					if (!changed && document_ && currentPageIndex_ < pageRuntimeStates.size())
 					{
@@ -32723,7 +32833,9 @@ namespace Inkeys::Drawing::Draw3
 				}
 				if (command.type == CanvasCommandType::Redo)
 				{
+					logHistoryTail("redo_before");
 					const bool redone = redoCurrentPage(frameDirty, historyTrace);
+					logHistoryTail(redone ? "redo_after" : "redo_unchanged");
 					if (redone)
 					{
 						RestampRedoneDocumentOperation(pageRuntimeStates[currentPageIndex_], allocateRasterStateToken());
@@ -32933,56 +33045,549 @@ namespace Inkeys::Drawing::Draw3
 			}
 		};
 
-		auto attemptPendingShapeRecognition = [&](bool navigationActive,
-			DirtyRegion& frameDirty) -> bool
+		// 形状识别（后台）：绘制线程只做两件事——入库时复制一份记录交给识别线程；空闲时取提案、校验并落地。
+		std::optional<RecognitionProposal> pendingRecognitionProposal;
+		std::uint64_t observedShapeCorrection = window_.ShapeCorrectionSnapshot();
+		std::uint64_t observedRecognitionScene = acceptedStrokeSceneGeneration;
+		std::uint64_t recognitionOriginCounter = 0;
+		const DiagnosticOutput::Target recognitionLog{ DiagnosticOutput::Stream::Output,
+			Inkeys::Log::Channel::ShapeRecognition, Inkeys::Log::Module::Draw3, Inkeys::Log::Level::Info };
+		const auto recognitionQpc = []() noexcept
 		{
-			if (!shapeRecognitionTrigger.Pending()) return false;
-			// 挂起之后才关闭“形状纠正”的，同样不再识别。
-			if (!window_.ShapeCorrectionEnabled())
-			{
-				shapeRecognitionTrigger.Invalidate();
-				return false;
-			}
-			if (!document_ || currentPageIndex_ >= pageRuntimeStates.size())
-			{
-				shapeRecognitionTrigger.Invalidate();
-				return false;
-			}
-			InkPage* page = environments_.ActivePage();
-			InkCanvas* canvas = page
-				? page->FindCanvas(kDefaultDeviceKey) : nullptr;
-			if (!page || !canvas)
-			{
-				shapeRecognitionTrigger.Invalidate();
-				return false;
-			}
-			const bool reconnectPending = std::any_of(active.begin(), active.end(),
-				[](const RuntimeStroke* runtime)
-				{
-					return runtime && runtime->awaitingReconnect;
-				});
-			const ShapeRecognitionIdleState idleState = {
-				HasPhysicalContact(active), !gestureContacts.empty(), reconnectPending,
-				navigationActive, input_.HasPendingWork()
-			};
-			CanvasPageRuntimeState& runtime = pageRuntimeStates[currentPageIndex_];
-			if (!shapeRecognitionTrigger.ConsumeIfReady(
-				page->PageGuid(), runtime.history.Revision(), idleState)) return false;
+			LARGE_INTEGER value = {};
+			QueryPerformanceCounter(&value);
+			return static_cast<int64_t>(value.QuadPart);
+		};
+		const auto recognitionMicroseconds = [](int64_t from, int64_t to) noexcept -> int64_t
+		{
+			LARGE_INTEGER frequency = {};
+			if (!from || !to || !QueryPerformanceFrequency(&frequency) || frequency.QuadPart <= 0) return -1;
+			return (to - from) * 1000000 / frequency.QuadPart;
+		};
+		// 提案的去向写进识别诊断通道，用提案编号与识别线程写的数据集关联。
+		const auto reportRecognitionOutcome = [&](const RecognitionProposal& proposal, const char* outcome, int64_t applyMicroseconds)
+		{
+			if (!ShapeRecognitionDiagnosticsEnabled()) return;
+			const int64_t now = recognitionQpc();
+			DiagnosticOutput::Line(recognitionLog) << "[ShapeRecognition] proposal_id=" << proposal.id <<
+				" outcome=" << outcome << " kind=" << (proposal.represented ? "rerecognition" : "normal") <<
+				" strokes=" << proposal.sourceOrigins.size() <<
+				" queue_us=" << recognitionMicroseconds(proposal.enqueueQpc, proposal.startQpc) <<
+				" compute_us=" << recognitionMicroseconds(proposal.startQpc, proposal.completeQpc) <<
+				" wait_us=" << recognitionMicroseconds(proposal.completeQpc, now) <<
+				" commit_to_outcome_us=" << recognitionMicroseconds(proposal.enqueueQpc, now) <<
+				" apply_us=" << applyMicroseconds << std::endl;
+		};
 
+		// 开关的值或版本、场景代次变化：在途识别作废，窗口从头开始。采集记录前与取提案前都先同步。
+		const auto synchronizeRecognitionEpoch = [&]() -> std::uint64_t
+		{
+			const std::uint64_t correction = window_.ShapeCorrectionSnapshot();
+			if (correction != observedShapeCorrection || acceptedStrokeSceneGeneration != observedRecognitionScene)
+			{
+				observedShapeCorrection = correction;
+				observedRecognitionScene = acceptedStrokeSceneGeneration;
+				if (recognitionWorker) recognitionWorker->Reset();
+			}
+			return correction;
+		};
+		// 提交排序点：第一次写画面之前再复查一次，在此之前已经发布的落下、命令或开关变化先结算。
+		const auto recognitionCommitStillValid = [&](const RecognitionProposal& proposal) -> bool
+		{
+			return !recognitionStopped && window_.ShapeCorrectionSnapshot() == proposal.correctionVersion &&
+				(proposal.correctionVersion & 1u) != 0 && proposal.interactionGeneration == canvasInteractionGeneration &&
+				!input_.HasPendingWork() && !window_.HasPendingCanvasCommand() && !commandBoundaryPending;
+		};
+
+		auto submitRecognitionRecord = [&](const RuntimeStroke& runtime, const InkPage& page,
+			const CanvasPageRuntimeState& pageRuntime, const InkStroke& stored, const StoredStrokeCpuCommit& committed)
+		{
+			if (!recognitionWorker || recognitionStopped) return;
+			const std::uint64_t correction = synchronizeRecognitionEpoch();
+			if ((correction & 1u) == 0) return;
+			// 超长笔画不复制：它入库后内容戳已变，下一笔接不上，窗口自然隔断。
+			constexpr size_t kMaximumRecognitionPoints = 16384;
+			if (stored.Points().size() > kMaximumRecognitionPoints) return;
+			const int64_t startQpc = recognitionQpc();
+			std::uint64_t origin = 0;
+			try
+			{
+				auto record = std::make_shared<RecognitionStroke>();
+				record->originId = origin = ++recognitionOriginCounter;
+				record->item = committed.renderItem;
+				record->strokeIndex = committed.strokeIndex;
+				if (const RenderItemState* item = pageRuntime.history.Find(committed.renderItem))
+					record->itemBounds = item->pixelBounds;
+				record->pageGuid = page.PageGuid();
+				record->sceneGeneration = acceptedStrokeSceneGeneration;
+				// 真实结束边界处的交互代次；没有经过抬起处理（例如致命封笔）时取当前值。
+				record->interactionGeneration = runtime.recognitionEndBoundaryKnown
+					? runtime.recognitionEndInteraction : canvasInteractionGeneration;
+				record->contentStampBefore = committed.contentStampBefore;
+				record->contentStampAfter = pageRuntime.history.ContentStamp();
+				record->correctionVersion = correction;
+				record->style = stored.Style();
+				record->points.assign(stored.Points().begin(), stored.Points().end());
+				// 来源与标尺：提交处刚写下的那一条；找不到时只带显示快照，输入方式按间接输入处理。
+				for (size_t index = pageRuntime.shapeRecognitionProvenanceCount; index-- > 0;)
+				{
+					const ShapeStrokeProvenance& entry = pageRuntime.shapeRecognitionProvenance[index];
+					if (!(entry.item == committed.renderItem)) continue;
+					record->hasProvenance = true;
+					record->scale = entry.scale;
+					break;
+				}
+				if (!record->hasProvenance)
+					record->scale = CaptureShapeRecognitionScale(runtime.speedEraserDisplayScale, {});
+				// 设备模式与屏幕尺寸取落笔时锁存的快照。
+				record->deviceMode = runtime.speedEraserDeviceMode == SpeedEraser::DeviceMode::LargeScreen
+					? CV::ShapeDeviceMode::LargeTouch : CV::ShapeDeviceMode::Desktop;
+				const SpeedEraser::DisplayScale& display = runtime.speedEraserDisplayScale;
+				if (display.pixelWidth > 0 && display.pixelHeight > 0 && std::isfinite(display.dipPerPixelX) &&
+					std::isfinite(display.dipPerPixelY) && display.dipPerPixelX > 0 && display.dipPerPixelY > 0)
+					record->screenShortSideDip = (std::min)(static_cast<float>(display.pixelWidth) * display.dipPerPixelX,
+						static_cast<float>(display.pixelHeight) * display.dipPerPixelY);
+				// 运动数据块：本任务只带过去、不使用；提交时已缺段，标记为“部分、未分段”。
+				const auto& modeled = runtime.stroke.modeledResults;
+				if (modeled.size() <= kMaximumRecognitionPoints)
+				{
+					record->motion.modeled.reserve(modeled.size());
+					for (const auto& result : modeled)
+						record->motion.modeled.push_back({ result.position.x, result.position.y,
+							result.velocity.x, result.velocity.y, result.acceleration.x, result.acceleration.y,
+							result.pressure, result.time.Value() });
+				}
+				if (runtime.stroke.hasInputStartPoint)
+				{
+					record->motion.hasStartPoint = true;
+					record->motion.startX = runtime.stroke.inputStartPoint.x;
+					record->motion.startY = runtime.stroke.inputStartPoint.y;
+					record->motion.startTime = runtime.stroke.inputStartPoint.time;
+				}
+				const ContactSnapshot& terminal = runtime.lastInputSnapshot;
+				if (std::isfinite(terminal.position.x) && std::isfinite(terminal.position.y))
+				{
+					record->motion.hasEndPoint = true;
+					record->motion.endX = terminal.position.x;
+					record->motion.endY = terminal.position.y;
+					record->motion.endQpc = terminal.qpc;
+				}
+				record->endReason = runtime.recognitionEndReason;
+				record->commitQpc = startQpc;
+				if (!FinalizeRecognitionStrokeBounds(*record)) return;
+				recognitionWorker->Submit(std::move(record));
+			}
+			catch (...)
+			{
+				// 复制失败不影响笔画提交：这一组不参与识别。
+				recognitionWorker->Reset();
+				return;
+			}
+			if (ShapeRecognitionDiagnosticsEnabled())
+				DiagnosticOutput::Line(recognitionLog) << "[ShapeRecognition] record origin=" << origin <<
+					" points=" << stored.Points().size() << " modeled=" << runtime.stroke.modeledResults.size() <<
+					" end_reason=" << RecognitionStrokeEndReasonName(runtime.recognitionEndReason) <<
+					" copy_us=" << recognitionMicroseconds(startQpc, recognitionQpc()) << std::endl;
+		};
+
+		// 基于原始笔迹的再识别（阶段 C）：o1..oK 已被纠正成 Q，之后又画了 s1..sM。识别线程用原稿与后来各笔识别出 P，
+		// 画面由“Q + s1..sM”变成 P；之后撤回一次显示全部原稿与各笔，再撤回逐笔少掉后来的笔，Q 不可达。
+		// 做法：在候选画布与候选运行态上撤回到原稿、把后来各笔按原样带条件标记重新追加、再追加 P，只做一次合成重建；
+		// 成功才整体换入，失败用原画布与原历史重建，真实状态没有动过。
+		auto applyShapeReRecognition = [&](RecognitionProposal& proposal, DirtyRegion& frameDirty) -> bool
+		{
 			const bool diagnosticsEnabled = ShapeRecognitionDiagnosticsEnabled();
-			std::optional<ShapeRecognitionDatasetDiagnostics> diagnostics;
-			if (diagnosticsEnabled) diagnostics.emplace();
-			// 识别消费实时显示尺度；物理标尺再逐笔核对来源及显示代次。
-			const auto recognitionScale = CaptureShapeRecognitionScale(window_.SpeedEraserDisplayScaleSnapshot(), {});
-			std::optional<ShapeCorrectionPlan> plan = BuildShapeCorrectionPlan(
-				*canvas, runtime.history, recognitionScale,
-				{ runtime.shapeRecognitionProvenance.data(), runtime.shapeRecognitionProvenanceCount },
-				diagnostics ? &*diagnostics : nullptr);
-			if (diagnostics)
-				WriteShapeRecognitionDatasetDiagnostics(*diagnostics);
-			if (!plan) return false;
-			return applyShapeCorrection(
-				std::move(*plan), frameDirty, diagnosticsEnabled);
+			const auto fail = [&](const char* reason)
+			{
+				if (diagnosticsEnabled)
+					DiagnosticOutput::Line(recognitionLog) << "[ShapeRecognition] rerecognition=failed proposal_id=" <<
+						proposal.id << " reason=" << reason << std::endl;
+				return false;
+			};
+			if (!proposal.represented || !proposal.result || !document_ || currentPageIndex_ >= pageRuntimeStates.size())
+				return fail("invalid");
+			const RecognitionRepresentedGroupProposal& group = *proposal.represented;
+			if (group.originals.empty() || group.followers.empty() ||
+				proposal.sourceOrigins.size() != group.originals.size() + group.followers.size()) return fail("invalid");
+			// 没有任何图形编辑会话、待落定的焦点项指向 Q 或后来各笔；只查“焦点是否活动”不够。
+			if (shapeUi.focus.Active() || !shapeUi.focus.pending.empty() || canvasPan.Active()) return fail("busy");
+			InkPage* page = environments_.ActivePage();
+			InkCanvas* canvas = page ? page->FindCanvas(kDefaultDeviceKey) : nullptr;
+			if (!canvas) return fail("no_canvas");
+			CanvasPageRuntimeState& runtime = pageRuntimeStates[currentPageIndex_];
+			if (runtime.history.Items().size() != runtime.beforeStates.size() ||
+				runtime.beforeStates.size() != runtime.afterStates.size()) return fail("history_state");
+			const std::span<const InkStroke> strokes = canvas->Strokes();
+			// 前提：从末尾可见项沿前驱链往回，依次正好是后来各笔（活动、可见、普通笔迹、不带条件标记）、
+			// Q（活动、可见、图形），再往前是 Q 的原稿（活动、带条件标记、不可见），与提案逐一相符且彼此相邻。
+			// 前驱沿活动链走：同一个组第二次再识别时，副本与原稿之间夹着已废弃的旧 Q 与旧笔（不活动、不在重做栈里），
+			// 可以跳过；夹着活动项或重做栈里的项则不是连续的末尾。
+			std::vector<uint32_t> redoIndices;
+			try { redoIndices = runtime.history.RedoIndices(); }
+			catch (...) { return fail("redo_allocation"); }
+			const auto stepBack = [&](const RenderItemState* item) -> const RenderItemState*
+			{
+				if (!item->previousVisibleIndex) return nullptr;
+				const auto items = runtime.history.Items();
+				for (uint32_t gap = *item->previousVisibleIndex + 1; gap < item->id.index; ++gap)
+					if (items[gap].active || std::find(redoIndices.begin(), redoIndices.end(), gap) != redoIndices.end())
+						return nullptr;
+				return &items[*item->previousVisibleIndex];
+			};
+			const std::optional<RenderItemId> lastVisible = runtime.history.LastVisibleItem();
+			const RenderItemState* cursor = lastVisible ? runtime.history.Find(*lastVisible) : nullptr;
+			std::vector<const RenderItemState*> followerStates(group.followers.size(), nullptr);
+			for (size_t index = group.followers.size(); index-- > 0;)
+			{
+				if (!cursor || !(cursor->id == group.followers[index]) || !cursor->active || !cursor->visible ||
+					cursor->renderOnlyWhenLatest || cursor->strokeIndex >= strokes.size() ||
+					strokes[cursor->strokeIndex].Style().inkType != StoredInkType::Pen ||
+					strokes[cursor->strokeIndex].RenderOnlyWhenLatest()) return fail("followers_mismatch");
+				followerStates[index] = cursor;
+				cursor = stepBack(cursor);
+			}
+			const RenderItemState* representative = cursor;
+			if (!representative || !(representative->id == group.representative) || !representative->active ||
+				!representative->visible || representative->renderOnlyWhenLatest || representative->strokeIndex >= strokes.size() ||
+				strokes[representative->strokeIndex].Style().inkType != StoredInkType::Shape) return fail("representative_mismatch");
+			cursor = stepBack(representative);
+			std::vector<const RenderItemState*> originalStates(group.originals.size(), nullptr);
+			for (size_t index = group.originals.size(); index-- > 0;)
+			{
+				if (!cursor || !(cursor->id == group.originals[index]) || !cursor->active || cursor->visible ||
+					!cursor->renderOnlyWhenLatest || cursor->strokeIndex >= strokes.size() ||
+					!strokes[cursor->strokeIndex].RenderOnlyWhenLatest()) return fail("originals_mismatch");
+				originalStates[index] = cursor;
+				if (index) cursor = stepBack(cursor);
+			}
+			if (originalStates.front()->id.index < runtime.undoFloor) return fail("undo_floor");
+			// 登记已初始化时：游标之前的最后 N 条正好是 Q 与后来各笔的追加；对 Q 做过图形编辑会留下 Replace，拒绝。
+			const size_t undone = group.followers.size() + 1;
+			if (runtime.operationsInitialized)
+			{
+				if (runtime.operationCursor < undone || runtime.operationCursor - undone < runtime.operationFloor)
+					return fail("journal_floor");
+				for (size_t index = 0; index < undone; ++index)
+				{
+					const CanvasOperation& operation = runtime.operations[runtime.operationCursor - undone + index];
+					const RenderItemId expected = index == 0 ? group.representative : group.followers[index - 1];
+					if (operation.kind != CanvasOperationKind::Append || !(operation.item == expected)) return fail("journal_mismatch");
+				}
+			}
+			// 副本沿用各自原笔的操作顺序号，夹在原笔之间的激光笔画在撤回顺序里的位置不变。
+			const auto sequenceOf = [&](RenderItemId item) -> uint64_t
+			{
+				if (runtime.operationsInitialized)
+				{
+					for (size_t index = runtime.operationCursor; index-- > 0;)
+						if (runtime.operations[index].item == item) return runtime.operations[index].operationSequence;
+					return runtime.afterStates[item.index];
+				}
+				return item.index < runtime.appendOperationSequences.size()
+					? runtime.appendOperationSequences[item.index] : runtime.afterStates[item.index];
+			};
+
+			std::optional<InkCanvas> candidateCanvas;
+			std::optional<CanvasPageRuntimeState> candidateRuntime;
+			std::vector<std::pair<std::uint64_t, RenderItemId>> reappended;
+			RenderItemId correctionId = {};
+			std::vector<SignedTileCoordinate> affectedTiles;
+			try
+			{
+				candidateCanvas.emplace(*canvas);
+				candidateRuntime.emplace(runtime);
+				CanvasRuntimeHistory& history = candidateRuntime->history;
+				// 1. 候选历史：从后到前撤回后来各笔与 Q，原稿重新成为可见的条件尾部。
+				for (size_t index = group.followers.size(); index-- > 0;)
+					if (!history.UndoLastVisible(group.followers[index])) return fail("undo_followers");
+				if (!history.UndoLastVisible(group.representative)) return fail("undo_representative");
+				// 栅格状态令牌：第一份副本的前状态取 Q 的前状态（那时只有原稿可见），其后逐项相接。
+				InkRasterStateToken before = runtime.beforeStates[group.representative.index];
+				const size_t followerOriginBase = proposal.sourceOrigins.size() - group.followers.size();
+				StrokeTileFootprint correctionFootprint = proposal.result->replacementFootprint;
+				const auto includeFootprint = [&](const RenderItemState& item)
+				{
+					correctionFootprint.pixelBounds.left = (std::min)(correctionFootprint.pixelBounds.left, item.pixelBounds.left);
+					correctionFootprint.pixelBounds.top = (std::min)(correctionFootprint.pixelBounds.top, item.pixelBounds.top);
+					correctionFootprint.pixelBounds.right = (std::max)(correctionFootprint.pixelBounds.right, item.pixelBounds.right);
+					correctionFootprint.pixelBounds.bottom = (std::max)(correctionFootprint.pixelBounds.bottom, item.pixelBounds.bottom);
+					correctionFootprint.undoTiles.insert(correctionFootprint.undoTiles.end(), item.undoTiles.begin(), item.undoTiles.end());
+					correctionFootprint.compositionTiles.insert(correctionFootprint.compositionTiles.end(),
+						item.compositionTiles.begin(), item.compositionTiles.end());
+				};
+				for (const RenderItemState* original : originalStates) includeFootprint(*original);
+				// 2. 后来各笔的副本取自画布里现存的那一笔（完整复制），带条件标记追加：不隐藏原稿，并清空重做栈，
+				//    Q 与旧的各笔从此不可达。不能走普通的笔画提交，它会先固化条件组。
+				for (size_t index = 0; index < followerStates.size(); ++index)
+				{
+					InkStroke copy = strokes[followerStates[index]->strokeIndex];
+					const std::optional<size_t> copyIndex = candidateCanvas->AppendStroke(std::move(copy));
+					if (!copyIndex || !candidateCanvas->SetStrokeRenderOnlyWhenLatest(*copyIndex, true)) return fail("copy_append");
+					std::optional<StrokeTileFootprint> footprint = BuildStrokeTileFootprint(candidateCanvas->Strokes()[*copyIndex]);
+					if (!footprint) return fail("copy_footprint");
+					const std::optional<RenderItemId> copyItem = history.AppendStroke(*copyIndex, std::move(*footprint), true, true);
+					if (!copyItem || copyItem->index != candidateRuntime->beforeStates.size()) return fail("copy_history");
+					const InkRasterStateToken after = allocateRasterStateToken();
+					candidateRuntime->beforeStates.push_back(before);
+					candidateRuntime->afterStates.push_back(after);
+					before = after;
+					reappended.emplace_back(proposal.sourceOrigins[followerOriginBase + index], *copyItem);
+					includeFootprint(*history.Find(*copyItem));
+				}
+				for (auto* tiles : { &correctionFootprint.undoTiles, &correctionFootprint.compositionTiles })
+				{
+					std::sort(tiles->begin(), tiles->end());
+					tiles->erase(std::unique(tiles->begin(), tiles->end()), tiles->end());
+				}
+				// 3. P：新的图形对象（新编号），不带标记追加，隐藏整条条件链。
+				const std::optional<size_t> correctionIndex = candidateCanvas->AppendStroke(std::move(proposal.result->replacement));
+				if (!correctionIndex) return fail("correction_append");
+				const std::optional<RenderItemId> appended = history.AppendStroke(*correctionIndex, correctionFootprint, true, false);
+				if (!appended || appended->index != candidateRuntime->beforeStates.size()) return fail("correction_history");
+				correctionId = *appended;
+				const InkRasterStateToken correctionAfter = allocateRasterStateToken();
+				candidateRuntime->beforeStates.push_back(before);
+				candidateRuntime->afterStates.push_back(correctionAfter);
+				candidateRuntime->rasterState = correctionAfter;
+				// 4. 登记：已初始化时游标回退 N 再依次登记（登记从游标处截断，旧的 Q 与各笔随之消失）；未初始化时只写新下标的顺序号。
+				if (candidateRuntime->operationsInitialized) candidateRuntime->operationCursor -= undone;
+				for (size_t index = 0; index < reappended.size(); ++index)
+					RecordDocumentOperation(*candidateRuntime, sequenceOf(group.followers[index]),
+						CanvasOperation{ CanvasOperationKind::Append, reappended[index].second, {}, {} });
+				RecordRuntimeAppend(*candidateRuntime, correctionId);
+				// 5. 与普通入库一样取消 Clear 重做与区间加载标记；更早的清空恢复边界不动。
+				candidateRuntime->clearRedoAvailable = false;
+				candidateRuntime->clearRedoContinuation.reset();
+				candidateRuntime->intervalLoadPending = false;
+				// 旧各笔的来源记录转给对应的副本。
+				for (size_t entry = 0; entry < candidateRuntime->shapeRecognitionProvenanceCount; ++entry)
+					for (size_t index = 0; index < group.followers.size(); ++index)
+						if (candidateRuntime->shapeRecognitionProvenance[entry].item == group.followers[index])
+							candidateRuntime->shapeRecognitionProvenance[entry].item = reappended[index].second;
+				// 受影响的瓦片：当前历史与候选历史的可见性差异（旧 Q、旧各笔）并上 P 的合成瓦片。
+				affectedTiles = CollectVisibilityDeltaTiles(runtime.history, history, history.Find(correctionId)->compositionTiles);
+			}
+			catch (...) { return fail("prepare_allocation"); }
+
+			// 提交排序点：准备候选期间发布的输入、命令或开关变化先结算。
+			if (!recognitionCommitStillValid(proposal)) return fail("superseded_before_commit");
+			const HistoryCanvasIdentity identity = { page->PageGuid(), kDefaultDeviceKey };
+			const InkHistoryRasterKey rasterKey = currentRasterKey();
+			const WindowSize size = window_.Size();
+			const InkViewport viewport = canvas->Viewport();
+			if (!tileReadiness.AllReadyFor(rasterKey))
+			{
+				// 写前补齐：受影响块先成为当前画面的权威 L2，缺块不能混入新画面。
+				RECT ensureDirty = {};
+				const bool ready = ensureTilesReady(affectedTiles, settledRangeEnd(runtime), ensureDirty);
+				frameDirty.Add(ensureDirty);
+				if (!ready)
+				{
+					viewportVisibleClear = false;
+					viewportRefreshPending = true;
+					return fail("base_restore");
+				}
+			}
+			const auto metricsBefore = metricsState_ ? metricsSignature(size.width, size.height) : ContentMetricRasterSignature{};
+			if (metricsState_) metricsState_->BeginLocalWrite(metricsBefore);
+			// 用候选画布与候选历史做一次合成重建；不截取热前像，真实画布此时仍未改动。
+			const CompositionRestoreRequest request = {
+				identity, rasterKey, &*candidateCanvas, &candidateRuntime->history,
+				affectedTiles, candidateRuntime->history.Items().size(),
+				viewport.x, viewport.y, size.width, size.height, true
+			};
+			const bool metricsAttempt = metricsState_ ? metricsState_->BeginRasterAttempt() : false;
+			CompositionRestoreResult restored;
+			try { restored = historyGpuCache.RestoreComposition(request); }
+			catch (...) { restored.path = CompositionRestorePath::Failed; }
+			if (metricsState_) metricsState_->RasterReturned(metricsAttempt,
+				restored.path != CompositionRestorePath::Failed, !restored.region.Empty());
+			frameDirty.Add(restored.region);
+			if (restored.path == CompositionRestorePath::Failed)
+			{
+				// 失败回滚：候选可能留下了合成缓存节点，先丢弃，再用原画布与原历史重建全部尝试写入的范围。
+				historyGpuCache.DiscardCompositionCache();
+				renderer_.ClearShapeRenderCache();
+				const CompositionRestoreRequest rollbackRequest = {
+					identity, rasterKey, canvas, &runtime.history,
+					affectedTiles, runtime.history.Items().size(),
+					viewport.x, viewport.y, size.width, size.height, true
+				};
+				const bool rollbackAttempt = metricsState_ ? metricsState_->BeginRasterAttempt() : false;
+				CompositionRestoreResult rollback;
+				try { rollback = historyGpuCache.RestoreComposition(rollbackRequest); }
+				catch (...) { rollback.path = CompositionRestorePath::Failed; }
+				if (metricsState_) metricsState_->RasterReturned(rollbackAttempt,
+					rollback.path != CompositionRestorePath::Failed, !rollback.region.Empty());
+				frameDirty.Add(rollback.region);
+				renderer_.ClearOperatorLayerContent(renderer_.layerL1);
+				renderer_.ClearOperatorLayerContent(renderer_.layerL0);
+				if (rollback.path == CompositionRestorePath::Failed)
+				{
+					// 旧态重建也失败：清掉被污染的范围、标记缺失、请求权威恢复。
+					ClearFailedHistoryTiles(renderer_, historyGpuCache, tileReadiness, rollbackRequest, frameDirty);
+					viewportVisibleClear = false;
+					viewportRefreshPending = true;
+				}
+				return fail("restore");
+			}
+			// 成功边界：换入候选画布、候选历史与各状态；热前像对应的状态已不可达，全部丢弃。
+			*canvas = std::move(*candidateCanvas);
+			runtime = std::move(*candidateRuntime);
+			historyGpuCache.DiscardHotPreimages();
+			markPresentationMutation();
+			publishCurrentPageContent();
+			renderer_.ClearOperatorLayerContent(renderer_.layerL1);
+			renderer_.ClearOperatorLayerContent(renderer_.layerL0);
+			viewportVisibleClear = CanvasVisibleClarityAfterAuthoritativeWrite(viewportVisibleClear, true);
+			if (metricsState_)
+			{
+				metricsState_->PruneStored(*canvas, runtime);
+				metricsState_->CompleteLocalWrite(metricsBefore, metricsSignature(size.width, size.height), true);
+				metricsState_->InvalidateLiveRasters();
+				metricsState_->renderAttempt = true;
+			}
+			// 回执：原稿与重新追加的各笔现在由 P 代表。
+			RecognitionAppliedNotice notice;
+			notice.proposalId = proposal.id;
+			notice.pageGuid = proposal.pageGuid;
+			notice.sceneGeneration = proposal.sceneGeneration;
+			notice.baseContentStamp = proposal.contentStamp;
+			notice.contentStampAfter = runtime.history.ContentStamp();
+			notice.representative = correctionId;
+			try
+			{
+				notice.origins = proposal.sourceOrigins;
+				notice.reappended = std::move(reappended);
+			}
+			catch (...) { notice.origins.clear(); }
+			recognitionWorker->SubmitApplied(std::move(notice));
+			if (diagnosticsEnabled)
+				DiagnosticOutput::Line(recognitionLog) << "[ShapeRecognition] rerecognition=applied proposal_id=" << proposal.id <<
+					" page=" << (currentPageIndex_ + 1) << " item=" << correctionId.index <<
+					" originals=" << group.originals.size() << " followers=" << group.followers.size() <<
+					" path=" << CompositionRestorePathName(restored.path) << std::endl;
+			logHistoryTail("rerecognition_applied");
+			return true;
+		};
+
+		auto serviceRecognitionProposal = [&](bool navigationActive, DirtyRegion& frameDirty)
+		{
+			if (!recognitionWorker) return;
+			const std::uint64_t correction = synchronizeRecognitionEpoch();
+			// 平移、惯性与图形编辑焦点都是独立的画布操作（含触控板的原生平移）：等待中的结果作废。
+			if (canvasPan.Active() || shapeUi.focus.Active()) advanceCanvasInteraction();
+			if (recognitionWake.ready.exchange(false, std::memory_order_acq_rel))
+				if (std::optional<RecognitionProposal> latest = recognitionWorker->TakeProposal())
+				{
+					if (pendingRecognitionProposal) reportRecognitionOutcome(*pendingRecognitionProposal, "superseded", -1);
+					pendingRecognitionProposal = std::move(latest);
+				}
+			if (!pendingRecognitionProposal) return;
+			RecognitionProposal& proposal = *pendingRecognitionProposal;
+			const auto discard = [&](const char* reason)
+			{
+				reportRecognitionOutcome(proposal, reason, -1);
+				pendingRecognitionProposal.reset();
+			};
+			// 五项校验与开关：全部相符才可能落地，否则作废。
+			InkPage* page = document_ ? environments_.ActivePage() : nullptr;
+			InkCanvas* canvas = page ? page->FindCanvas(kDefaultDeviceKey) : nullptr;
+			if (recognitionStopped) return discard("exiting");
+			if (!canvas || currentPageIndex_ >= pageRuntimeStates.size() || page->PageGuid() != proposal.pageGuid ||
+				proposal.sceneGeneration != acceptedStrokeSceneGeneration) return discard("scene_changed");
+			CanvasPageRuntimeState& runtime = pageRuntimeStates[currentPageIndex_];
+			if (runtime.history.ContentStamp() != proposal.contentStamp) return discard("content_changed");
+			if (proposal.interactionGeneration != canvasInteractionGeneration) return discard("new_interaction");
+			if (proposal.correctionVersion != correction || (correction & 1u) == 0) return discard("switch_changed");
+			if (!proposal.result) return discard("invalid");
+			// 暂缓：接触、续接候选、导航与加载、编辑焦点、待结算的命令、队列里还有待处理的输入。
+			// 使暂缓条件消失的事件本身会让循环再转一轮，届时重新判定。
+			const bool reconnectPending = std::any_of(active.begin(), active.end(),
+				[](const RuntimeStroke* contact) { return contact && contact->awaitingReconnect; });
+			if (HasPhysicalContact(active) || !gestureContacts.empty() || reconnectPending || navigationActive ||
+				shapeUi.focus.Active() || commandBoundaryPending || window_.HasPendingCanvasCommand() ||
+				input_.HasPendingWork()) return;
+			if (proposal.represented)
+			{
+				const int64_t applyStart = recognitionQpc();
+				const bool applied = applyShapeReRecognition(proposal, frameDirty);
+				reportRecognitionOutcome(proposal, applied ? "applied" : "apply_failed",
+					recognitionMicroseconds(applyStart, recognitionQpc()));
+				pendingRecognitionProposal.reset();
+				return;
+			}
+			// 来源须正好是可见末尾的完整、有序序列，都是活动、可见、不带条件标记的普通笔迹。
+			const std::vector<RenderItemId>& expected = proposal.expectedVisibleItems;
+			// 来源最多 20 笔：固定容量，核对过程不分配。
+			std::array<const RenderItemState*, CV::kMaximumShapeStrokeCount> sources = {};
+			size_t sourceCount = 0;
+			std::optional<RenderItemId> cursor = runtime.history.LastVisibleItem();
+			const std::span<const InkStroke> strokes = canvas->Strokes();
+			bool sourcesValid = !expected.empty() && expected.size() <= sources.size();
+			for (size_t index = expected.size(); sourcesValid && index-- > 0;)
+			{
+				const RenderItemState* item = cursor ? runtime.history.Find(*cursor) : nullptr;
+				sourcesValid = item && item->id == expected[index] && item->active && item->visible &&
+					!item->renderOnlyWhenLatest && item->strokeIndex < strokes.size() &&
+					strokes[item->strokeIndex].Style().inkType == StoredInkType::Pen &&
+					!strokes[item->strokeIndex].RenderOnlyWhenLatest();
+				if (!sourcesValid) break;
+				sources[sourceCount++] = item;
+				if (index == 0) break;
+				// 前驱必须紧挨着：中间夹着隐藏的重做分支时不是连续的末尾。
+				sourcesValid = item->previousVisibleIndex && *item->previousVisibleIndex + 1 == item->id.index;
+				if (sourcesValid) cursor = runtime.history.Items()[*item->previousVisibleIndex].id;
+			}
+			if (!sourcesValid) return discard("sources_not_tail");
+			std::optional<ShapeCorrectionPlan> plan;
+			try
+			{
+				// 替换图形与它自身的足迹在识别线程上已构造好；这里并入来源项的足迹。
+				StrokeTileFootprint footprint = proposal.result->replacementFootprint;
+				for (size_t sourceIndex = 0; sourceIndex < sourceCount; ++sourceIndex)
+				{
+					const RenderItemState* item = sources[sourceIndex];
+					footprint.pixelBounds.left = (std::min)(footprint.pixelBounds.left, item->pixelBounds.left);
+					footprint.pixelBounds.top = (std::min)(footprint.pixelBounds.top, item->pixelBounds.top);
+					footprint.pixelBounds.right = (std::max)(footprint.pixelBounds.right, item->pixelBounds.right);
+					footprint.pixelBounds.bottom = (std::max)(footprint.pixelBounds.bottom, item->pixelBounds.bottom);
+					footprint.undoTiles.insert(footprint.undoTiles.end(), item->undoTiles.begin(), item->undoTiles.end());
+					footprint.compositionTiles.insert(footprint.compositionTiles.end(),
+						item->compositionTiles.begin(), item->compositionTiles.end());
+				}
+				for (auto* tiles : { &footprint.undoTiles, &footprint.compositionTiles })
+				{
+					std::sort(tiles->begin(), tiles->end());
+					tiles->erase(std::unique(tiles->begin(), tiles->end()), tiles->end());
+				}
+				plan.emplace(expected, std::move(proposal.result->replacement), std::move(footprint), proposal.result->quality);
+			}
+			catch (...) { return discard("plan_allocation"); }
+			// 构造计划期间发布的输入、命令或开关变化先结算：这次不落地，提案作废。
+			if (!recognitionCommitStillValid(proposal)) return discard("superseded_before_commit");
+			const int64_t applyStart = recognitionQpc();
+			const bool applied = applyShapeCorrection(std::move(*plan), frameDirty, ShapeRecognitionDiagnosticsEnabled(),
+				[&] { return recognitionCommitStillValid(proposal); });
+			const int64_t applyMicroseconds = recognitionMicroseconds(applyStart, recognitionQpc());
+			if (applied)
+			{
+				// 回执：线程据此接上内容戳，并记下这几条原稿由纠正图形代表。
+				RecognitionAppliedNotice notice;
+				notice.proposalId = proposal.id;
+				notice.pageGuid = proposal.pageGuid;
+				notice.sceneGeneration = proposal.sceneGeneration;
+				notice.baseContentStamp = proposal.contentStamp;
+				notice.contentStampAfter = runtime.history.ContentStamp();
+				if (const std::optional<RenderItemId> correctionItem = runtime.history.LastVisibleItem())
+					notice.representative = *correctionItem;
+				try { notice.origins = proposal.sourceOrigins; }
+				catch (...) { notice.origins.clear(); }
+				recognitionWorker->SubmitApplied(std::move(notice));
+				logHistoryTail("correction_applied");
+			}
+			reportRecognitionOutcome(proposal, applied ? "applied" : "apply_failed", applyMicroseconds);
+			pendingRecognitionProposal.reset();
 		};
 		if (panHistoryCommandTest)
 		{
@@ -33243,6 +33848,9 @@ namespace Inkeys::Drawing::Draw3
 					runtime->ownerPageGuid = {};
 					runtime->ownerPageIndex = 0;
 					runtime->cpuCommitAttempted = false;
+					runtime->recognitionEndInteraction = 0;
+					runtime->recognitionEndBoundaryKnown = false;
+					runtime->recognitionEndReason = RecognitionStrokeEndReason::Unknown;
 					runtime->laserParticleSeed = 0;
 					runtime->laserLayerId = 0;
 					ResetLaserParticleEmitterState(*runtime);
@@ -34508,8 +35116,8 @@ namespace Inkeys::Drawing::Draw3
 				!debugProbeContacts.empty() ||
 				viewportRefreshPending || viewportRecoveryPending || pageOverviewDisplay.progressive ||
 				!panOverviewDisplay.fading.empty();
-			// 识别只在绘制、手势接触、导航和待处理输入全部静止后消费一次抬笔触发。
-			(void)attemptPendingShapeRecognition(navigationActive || canvasPan.HasContacts() ||
+			// 识别在后台线程进行；这里只取提案、校验，并在绘制、手势、导航与待处理输入全部静止时落地。
+			serviceRecognitionProposal(navigationActive || canvasPan.HasContacts() ||
 				touchContacts.Count() != 0, frameRegion);
 			const bool postStopFrame = panCachePhase == PanCachePhase::AtRest;
 			// Stop/终态可能发生在帧初计时器判定之后，进入等待前同步释放。
@@ -34851,7 +35459,7 @@ namespace Inkeys::Drawing::Draw3
 
 			// 槽内仍有留到下一帧的预览时不能进入 idle，否则其唤醒已被消费，需等下一次输入才执行。
 			const bool canIdle = idleForCache && !shapePreviewSlot.held && !whiteboardWake.ready.load(std::memory_order_acquire) &&
-				!desktopJournalWake.ready.load(std::memory_order_acquire);
+				!desktopJournalWake.ready.load(std::memory_order_acquire) && !recognitionWake.ready.load(std::memory_order_acquire);
 			if (canIdle && idleCacheWork != IdleCacheWork::PostStop)
 			{
 				if (!completeUlwBeforeIdle()) continue; // idle/Hold 等待前 ULW 最后一帧必须上屏。
@@ -34906,17 +35514,18 @@ namespace Inkeys::Drawing::Draw3
 				if (laserLifecycle.phase == LaserTrailPhase::Hold)
 				{
 					if (metricsState_ && metricsState_->phase.boundaries.enabled) ++metricsState_->phase.terminal.holdWaits;
+					// 先取唤醒代次，再试取输入、复查命令与识别唤醒：其间到达的落下、命令或识别结果不会被睡过去。
+					const uint64_t waitGeneration = input_.CaptureWakeGeneration();
 					if (tryConsumeOneIngress(record))
 					{
 						if (metrics_) metrics_->EndIdle(GetQpcTimeMilliseconds());
 						continue;
 					}
-					if (commandBoundaryPending)
+					if (commandBoundaryPending || recognitionWake.ready.load(std::memory_order_acquire))
 					{
 						if (metrics_) metrics_->EndIdle(GetQpcTimeMilliseconds());
 						continue;
 					}
-					const uint64_t waitGeneration = input_.CaptureWakeGeneration();
 					const double holdSeconds = EffectiveLaserHoldDurationSeconds(
 						laserLifecycle,
 						laserHoldDurationSeconds_.load(std::memory_order_acquire));
@@ -34952,7 +35561,7 @@ namespace Inkeys::Drawing::Draw3
 					if (metrics_) metrics_->EndIdle(GetQpcTimeMilliseconds());
 					continue;
 				}
-				if (commandBoundaryPending)
+				if (commandBoundaryPending || recognitionWake.ready.load(std::memory_order_acquire))
 				{
 					if (metrics_) metrics_->EndIdle(GetQpcTimeMilliseconds());
 					continue;
@@ -35030,6 +35639,7 @@ namespace Inkeys::Drawing::Draw3
 						oldest = runtime;
 				}
 				if (!oldest) break;
+				oldest->recognitionEndReason = RecognitionStrokeEndReason::Evicted;
 				completeModelUp(*oldest, oldest->deferredUpSnapshot, false,
 					frameQpc.QuadPart);
 				hasEndedStroke = true;
@@ -35055,6 +35665,12 @@ namespace Inkeys::Drawing::Draw3
 			{
 				// 等待续接的笔划在物理 Up 时已退休手势；再次退休会误伤复用同一 key 的新手指。
 				const bool gestureAlreadyRetired = runtime.awaitingReconnect;
+				if (!runtime.recognitionEndBoundaryKnown)
+				{
+					runtime.recognitionEndInteraction = canvasInteractionGeneration;
+					runtime.recognitionEndBoundaryKnown = true;
+				}
+				runtime.recognitionEndReason = RecognitionStrokeEndReason::PalmInterrupt;
 				ContactSnapshot terminal = runtime.awaitingReconnect ? runtime.deferredUpSnapshot : runtime.lastModelSnapshot;
 				terminal.phase = ContactPhase::Up;
 				runtime.stroke.predictedResults.clear();
@@ -35097,6 +35713,7 @@ namespace Inkeys::Drawing::Draw3
 						runtime->handle.record->TabletContextId(), runtime->handle.record->ContactId(),
 						runtime->deferredUpSnapshot.position.x, runtime->deferredUpSnapshot.position.y,
 						static_cast<long long>(frameQpc.QuadPart));
+				runtime->recognitionEndReason = RecognitionStrokeEndReason::ReconnectExpired;
 				completeModelUp(*runtime, runtime->deferredUpSnapshot, false,
 					frameQpc.QuadPart);
 				hasEndedStroke = true;
@@ -36162,6 +36779,7 @@ namespace Inkeys::Drawing::Draw3
 									renderer_.NormalizeL2();
 									shapeUi.focus.pending = {{ renderItem, storedStroke.Shape()->id, page->PageGuid(),
 										currentPageIndex_, committed->beforeState, afterState, overviewPreviousStamp }};
+									advanceCanvasInteraction();
 									runtime->metricVisible = true;
 								}
 								else if (submitted && !IsEmptyRect(completedStrokeDirty))
@@ -36229,17 +36847,15 @@ namespace Inkeys::Drawing::Draw3
 										(currentPageIndex_ + 1) << " item=" << strokeIndex <<
 										std::endl;
 								}
-								// “形状纠正”关闭时不挂起识别，抬笔后不回找也不评估。
-								if (storedStroke.Style().inkType == StoredInkType::Pen &&
-									window_.ShapeCorrectionEnabled())
-									shapeRecognitionTrigger.Arm(
-										page->PageGuid(), pageRuntime.history.Revision());
-								else shapeRecognitionTrigger.Invalidate();
+								// 形状识别：入库成功的普通笔迹复制一份记录交给识别线程；“形状纠正”关闭时不采集。
+								if (storedStroke.Style().inkType == StoredInkType::Pen)
+									submitRecognitionRecord(*runtime, *page, pageRuntime, storedStroke, *committed);
 							}
 						}
 						else
 						{
-							shapeRecognitionTrigger.Invalidate();
+							// 入库失败：历史可能已在中途改变而没有记录，识别窗口从头开始。
+							if (recognitionWorker) recognitionWorker->Reset();
 							if (metricsState_) metricsState_->Invalidate(MetricKey(runtime->handle), ContentMetricInvalidationReason::ContentSuperseded);
 							DiagnosticOutput::Line(DiagnosticOutput::OutError) << "Failed to append completed stroke to the current ink canvas."
 								<< std::endl;

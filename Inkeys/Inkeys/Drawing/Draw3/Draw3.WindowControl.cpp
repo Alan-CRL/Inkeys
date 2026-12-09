@@ -2014,6 +2014,16 @@ namespace Inkeys::Drawing::Draw3
 	void WindowController::SetShapeCorrectionEnabled(bool enabled) noexcept
 	{
 		shapeCorrection_.store(enabled, std::memory_order_release);
+		std::uint64_t snapshot = shapeCorrectionSnapshot_.load(std::memory_order_acquire);
+		// 只在值变化时推进版本；绘制线程据此作废已经在后台的识别。
+		while ((snapshot & 1u) != (enabled ? 1u : 0u) &&
+			!shapeCorrectionSnapshot_.compare_exchange_weak(snapshot,
+				(((snapshot >> 1) + 1) << 1) | (enabled ? 1u : 0u), std::memory_order_acq_rel)) {}
+	}
+
+	std::uint64_t WindowController::ShapeCorrectionSnapshot() const noexcept
+	{
+		return shapeCorrectionSnapshot_.load(std::memory_order_acquire);
 	}
 
 	void WindowController::SetActivationAllowed(bool enabled) noexcept

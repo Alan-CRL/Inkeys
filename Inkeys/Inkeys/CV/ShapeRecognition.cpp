@@ -42,6 +42,14 @@ namespace Inkeys::CV
 		constexpr float kQuadrilateralMinimumAngleDegrees = 30.0f;
 		// 四个角与直角的偏差都不超过这个值的四边形归矩形处理。
 		constexpr float kRectangleAngleToleranceDegrees = 10.0f;
+		// 贴边比例过滤：离凸包边界超过 max(2×容差, 该比例×凸包短边) 的笔迹长度，占比超过上限即不是单个闭合图形。
+		// 用三份实测日志标定：已识别出的图形占比均为 0，手写段约一半被滤掉；距离放宽到短边的 25%，
+		// 使笔画在角上冲出头（不超过短边一半）的矩形不被误伤。
+		constexpr float kOffHullShortSideRatio = 0.25f;
+		constexpr float kMaximumOffHullRatio = 0.25f;
+		// 角点结构确认的正多边形，边中段的圆弧证据达到此值即视为“歪圆”，整组不纠正。
+		// 实测识别正确的五、六边形都不超过 0.28；被误纠正成多边形的手绘圆为 0.34、0.63。
+		constexpr float kArcLikeStructureEvidence = 0.30f;
 		using Reason = ShapeRecognitionRejectReason;
 		using Thresholds = ShapeRecognitionThresholds;
 
@@ -137,6 +145,8 @@ namespace Inkeys::CV
 			float minimumStrokeInlier = 1;
 			// 不为 None 时，这个模型只参与竞争（保护原稿不被别的模型顶替），不用它来纠正。
 			Reason correctionBlock = Reason::None;
+			// 只因尺寸被否决，且规整与变形检查都能通过：去掉尺寸限制后本来可以纠正。
+			bool sizeOnlyRejection = false;
 		};
 
 		float Length(cv::Point2f p) { return std::hypot(p.x, p.y); }
@@ -717,6 +727,13 @@ namespace Inkeys::CV
 		{
 			if (h.rejectionReason == Reason::None) h.rejectionReason = reason;
 			if (h.failureCount < h.failures.size()) h.failures[h.failureCount++] = reason;
+		}
+
+		// 唯一的否决原因是“太小”。
+		bool OnlyTooSmall(const ShapeHypothesis& h)
+		{
+			return !h.eligible && h.failureCount == 1 && h.failures[0] == Reason::ShapeTooSmall &&
+				h.rejectionReason == Reason::ShapeTooSmall;
 		}
 
 		float DeformationP90(const Model& model, const PreparedInk& ink, const std::vector<std::uint8_t>& mask)
@@ -1355,6 +1372,9 @@ namespace Inkeys::CV
 			default:
 				return;
 			}
+			// 只因尺寸被否决的模型：把规整后的变形检查也跑完，“去掉尺寸限制后本来可以通过”才算数。
+			if (OnlyTooSmall(h) && metrics.correctionBlock == Reason::None)
+				metrics.sizeOnlyRejection = built && DeformationP90(shaped, ink, mask) <= h.deformationLimitDip;
 			if (!h.eligible) { h.outputType = ShapeType::Unknown; return; }
 			if (!built)
 			{
@@ -1420,11 +1440,12 @@ namespace Inkeys::CV
 			}
 		}
 
-		float TouchSurfaceWeight(float longEdgeMillimeters)
+		// 大屏触摸的场景权重，与笔速橡皮同源：长边 320 mm 起、1200 mm 满，平滑过渡；被设成大屏模式的小面板不低于 0.25。
+		float LargeTouchSceneWeight(float longEdgeMillimeters)
 		{
-			// 350 mm 约为 15 英寸笔记本的长边，1200 mm 约为 55 英寸大屏。
-			if (!std::isfinite(longEdgeMillimeters) || longEdgeMillimeters <= 0) return 0;
-			return Clamp01((longEdgeMillimeters - 350.0f) / (1200.0f - 350.0f));
+			float value = std::isfinite(longEdgeMillimeters) ? (longEdgeMillimeters - 320.0f) / (1200.0f - 320.0f) : 0.0f;
+			value = Clamp01(value);
+			return std::max(0.25f, value * value * (3.0f - 2.0f * value));
 		}
 	}
 
@@ -1432,24 +1453,41 @@ namespace Inkeys::CV
 	{
 		ShapeRecognitionThresholds t;
 		t.inputClass = context.inputClass;
+		// 鼠标、触摸板、外接数位板：两种设备模式都按 DIP 的默认档（56 DIP、6 DIP）。
 		if (context.inputClass == ShapeInputClass::Indirect) return t;
-		// 物理标尺不可用时按 0.25 mm/DIP 的参考密度回退。
-		const bool physical = PhysicalScaleValid(context);
-		const float millimetersPerDip = physical
-			? std::sqrt(context.millimetersPerDipX * context.millimetersPerDipY) : 0.25f;
-		float minimumShortSideMillimeters = 14.0f, bandFloorMillimeters = 2.0f;
-		if (context.inputClass == ShapeInputClass::DirectTouch)
+		const bool touch = context.inputClass == ShapeInputClass::DirectTouch;
+		if (touch)
 		{
-			const float weight = physical ? TouchSurfaceWeight(context.surfaceLongEdgeMillimeters) : 0;
-			minimumShortSideMillimeters = 20.0f + 30.0f * weight;
-			bandFloorMillimeters = 3.0f + 3.0f * weight;
 			t.edgeBandShortSideRatio = 0.07f;
 			t.minimumConfidence = 0.68f;
 		}
-		t.physicalScaleApplied = physical;
-		t.minimumShortSideDip = std::clamp(minimumShortSideMillimeters / millimetersPerDip, 32.0f, 480.0f);
-		t.minimumEdgeBandDip = std::clamp(bandFloorMillimeters / millimetersPerDip, 4.0f, 48.0f);
 		t.maximumEdgeBandShortSideRatio = 0.12f;
+		if (context.deviceMode != ShapeDeviceMode::LargeTouch)
+		{
+			// 桌面绘制：屏幕笔与手指都按 DIP，不使用物理尺寸。
+			t.minimumShortSideDip = touch ? 80.0f : 72.0f;
+			t.minimumEdgeBandDip = touch ? 12.0f : 10.0f;
+			return t;
+		}
+		// 大屏触摸：屏幕笔与手指同一档。EDID 可信时按物理尺寸随屏幕长边增长（52–150 mm）；
+		// 不可信时按屏幕短边的比例，屏幕尺寸也未知时取 1080 DIP 屏幕的对应值。
+		float minimumShortSide = 151.0f, bandFloor = 6.0f;
+		if (PhysicalScaleValid(context))
+		{
+			const float millimetersPerDip = std::sqrt(context.millimetersPerDipX * context.millimetersPerDipY);
+			const float weight = LargeTouchSceneWeight(context.surfaceLongEdgeMillimeters);
+			minimumShortSide = (20.0f + 130.0f * weight) / millimetersPerDip;
+			bandFloor = (3.0f + 3.0f * weight) / millimetersPerDip;
+			t.physicalScaleApplied = true;
+		}
+		else if (std::isfinite(context.screenShortSideDip) && context.screenShortSideDip > 0.0f)
+		{
+			minimumShortSide = 0.14f * context.screenShortSideDip;
+			bandFloor = 0.0055f * context.screenShortSideDip;
+		}
+		// 大屏档只保留 32 DIP 的下限，不套用 480 DIP 的上限：高密度大屏要能达到 150 mm。
+		t.minimumShortSideDip = std::max(32.0f, minimumShortSide);
+		t.minimumEdgeBandDip = std::clamp(bandFloor, 4.0f, 48.0f);
 		return t;
 	}
 
@@ -1497,6 +1535,7 @@ namespace Inkeys::CV
 		case ShapeRecognitionRejectReason::IrregularPolygon: return "irregular_polygon";
 		case ShapeRecognitionRejectReason::StructureMismatch: return "structure_mismatch";
 		case ShapeRecognitionRejectReason::DetourTooLong: return "detour_too_long";
+		case ShapeRecognitionRejectReason::Cancelled: return "cancelled";
 		default: return "unexpected_exception";
 		}
 	}
@@ -1579,10 +1618,10 @@ namespace Inkeys::CV
 		const ShapeRecognitionContext& context) noexcept
 	{
 		ShapeSelection selection;
-		// 最多四组候选，每组六个模型；仲裁无需分配或依赖模型注册顺序。
-		if (hypotheses.size() > 30) return selection;
+		// 每个后缀笔数一组、每组每个模型一个假设；仲裁无需分配或依赖模型注册顺序。
+		if (hypotheses.size() > kMaximumShapeHypothesisCount) return selection;
 		const ShapeRecognitionThresholds thresholds = ResolveShapeRecognitionThresholds(context);
-		std::array<bool, 30> hidden = {};
+		std::array<bool, kMaximumShapeHypothesisCount> hidden = {};
 		bool hasClosed = false;
 		for (const auto& h : hypotheses) hasClosed |= h.eligible && h.closed;
 		for (std::size_t i = 0; i < hypotheses.size(); ++i)
@@ -1622,9 +1661,16 @@ namespace Inkeys::CV
 	}
 
 	ShapeEvaluation EvaluateInkShapes(std::span<const InkStrokeView> strokes,
-		const ShapeRecognitionContext& context, ShapeRecognitionDiagnostics* diagnostics) noexcept
+		const ShapeRecognitionContext& context, ShapeRecognitionDiagnostics* diagnostics,
+		const ShapeRecognitionCancellation* cancellation) noexcept
 	{
 		ShapeEvaluation result;
+		// 取消只在拟合初值、模型之间检查；一次正在执行的 OpenCV 调用不能中断。
+		struct CancelledSignal {};
+		const auto checkCancelled = [cancellation]
+		{
+			if (cancellation && cancellation->Requested()) throw CancelledSignal{};
+		};
 		if (diagnostics)
 		{
 			*diagnostics = {}; diagnostics->thresholds = ResolveShapeRecognitionThresholds(context);
@@ -1648,6 +1694,7 @@ namespace Inkeys::CV
 		{
 			PreparedInk ink;
 			if (const auto reason = Prepare(strokes, context, ink, diagnostics); reason != Reason::None) return reject(reason);
+			checkCancelled();
 			const Thresholds& t = ink.thresholds;
 			std::vector<cv::Point2f> hull;
 			cv::convexHull(ink.points, hull, true, true);
@@ -1667,6 +1714,45 @@ namespace Inkeys::CV
 				const auto a = ToPixel({ l,top }, ink), c = ToPixel({ r,b }, ink);
 				diagnostics->bounds = { a.x,a.y,c.x,c.y };
 			}
+			// 闭合图形的前置过滤，都在任何拟合之前；只看重采样后的全部点（去尾之前），带尾巴的笔迹凸包偏大，只会放行。
+			{
+				const cv::RotatedRect box = cv::minAreaRect(hull);
+				const float hullShortSide = std::min(box.size.width, box.size.height);
+				if (diagnostics) diagnostics->hullShortSideDip = hullShortSide;
+				// 一：凸包的最小外接矩形短边低于书写大小保护，任何闭合模型都不可能通过。
+				const float minimumSize = std::max(t.minimumShortSideDip, t.minimumShortSideWidthMultiple * ink.medianWidth);
+				if (hullShortSide + 0.001f < minimumSize)
+				{
+					if (diagnostics)
+					{
+						// 没有拟合：短边与门槛按凸包报告。
+						const float pixels = PixelsPerDip(context);
+						diagnostics->shortSide = hullShortSide * pixels;
+						diagnostics->minimumShortSide = minimumSize * pixels;
+					}
+					return reject(Reason::ShapeTooSmall);
+				}
+				// 二：贴边比例。单个凸图形的笔迹都贴着自己的凸包；一行手写有大量笔迹在凸包内部远离边界。
+				// 容差按凸包短边套用与模型相同的公式，限度另以凸包短边的一定比例为下限。
+				const float upper = t.maximumEdgeBandShortSideRatio > 0
+					? std::max(t.minimumEdgeBandDip, hullShortSide * t.maximumEdgeBandShortSideRatio) : t.maximumEdgeBandDip;
+				const float tolerance = std::clamp(std::max({ t.minimumEdgeBandDip, hullShortSide * t.edgeBandShortSideRatio,
+					ink.medianWidth * t.edgeBandWidthMultiple }), t.minimumEdgeBandDip, std::max(t.minimumEdgeBandDip, upper));
+				const float limit = std::max(2 * tolerance, kOffHullShortSideRatio * hullShortSide);
+				double off = 0, total = 0;
+				for (const auto& stroke : ink.strokes)
+					for (std::size_t i = 1; i < stroke.points.size(); ++i)
+					{
+						const float length = Length(stroke.points[i] - stroke.points[i - 1]);
+						total += length;
+						const cv::Point2f middle = (stroke.points[i] + stroke.points[i - 1]) * 0.5f;
+						if (std::abs(cv::pointPolygonTest(hull, middle, true)) > limit) off += length;
+					}
+				const float offRatio = total > 0 ? static_cast<float>(off / total) : 0.0f;
+				if (diagnostics) diagnostics->hullOffEdgeRatio = offRatio;
+				if (offRatio > kMaximumOffHullRatio) return reject(Reason::OffEdgeRatioTooHigh);
+			}
+			checkCancelled();
 			std::array<Model, kShapeModelKindCount> bestModels;
 			std::array<Metrics, kShapeModelKindCount> bestMetrics;
 			std::array<std::vector<std::uint8_t>, kShapeModelKindCount> bestMasks;
@@ -1675,6 +1761,7 @@ namespace Inkeys::CV
 			// 先用全部点拟合，再按该模型去掉尾巴重拟合一次，最后以去尾后的点计分。
 			auto evaluate = [&](auto&& fit, bool trimTails)
 			{
+				checkCancelled();
 				Model model;
 				if (!fit(everything, model)) return;
 				std::vector<std::uint8_t> mask(ink.points.size(), 1);
@@ -1802,9 +1889,10 @@ namespace Inkeys::CV
 			const auto rectangleIndex = static_cast<std::size_t>(ShapeModelKind::Rectangle);
 			const auto quadIndex = static_cast<std::size_t>(ShapeModelKind::Quadrilateral);
 			const auto ellipseIndex = static_cast<std::size_t>(ShapeModelKind::Ellipse);
-			if (present[quadIndex] && bestMetrics[quadIndex].hypothesis.eligible)
+			if (present[quadIndex] && (bestMetrics[quadIndex].hypothesis.eligible || OnlyTooSmall(bestMetrics[quadIndex].hypothesis)))
 			{
 				// 有过短的边或接近平角、过尖的角的四边形，多半是三角形切了一个角或矩形某条边鼓了一下。
+				// 只因尺寸被否决的四边形同样检查：它要据此判断“去掉尺寸限制后本来可以通过”。
 				const auto& quad = bestModels[quadIndex];
 				float minimumEdge = quad.perimeter, minimumAngle = kPi, maximumAngle = 0;
 				for (std::size_t i = 0; i < 4; ++i)
@@ -1848,17 +1936,16 @@ namespace Inkeys::CV
 				}
 				else if (present[rectangleIndex] && bestMetrics[rectangleIndex].hypothesis.eligible)
 				{
-					// 明显不带直角、并且自由四边形在收紧的容差下贴得更紧时，矩形只是靠圆角放宽勉强贴上，退出竞争；
-					// 否则沿用“改善充分才算另一种解释”。
+					// 矩形合格时保持优先：四边形的质量分须比矩形高出足够多，才算另一种解释。
+					// 不再凭“严格残差更低”让矩形退出——手绘矩形的四边形自由拟合总能贴得更紧。
+					// 门槛与仲裁的最小差距一致，并且用仲裁时的最终质量分（多边形按自身的圆弧证据扣分）比较：
+					// 领先不足这个差距时，仲裁本来也只能判为“难以区分”，矩形优先。
 					auto& rectangleHypothesis = bestMetrics[rectangleIndex].hypothesis;
-					const float improvement = quadHypothesis.quality - rectangleHypothesis.quality + 0.03f;
-					if (quadHypothesis.eligible &&
-						quadHypothesis.strictResidual + kStructureResidualMargin <= rectangleHypothesis.strictResidual)
+					const auto finalQuality = [&](const ShapeHypothesis& h)
 					{
-						quadHypothesis.structureConfirmed = true;
-						Fail(rectangleHypothesis, Reason::StructureMismatch); rectangleHypothesis.eligible = false;
-					}
-					else if (improvement < t.minimumModelMargin)
+						return h.curvatureEvidence >= 0 ? h.baseQuality - t.curvatureEvidenceWeight * h.curvatureEvidence : h.baseQuality;
+					};
+					if (finalQuality(quadHypothesis) - finalQuality(rectangleHypothesis) < t.minimumModelMargin)
 					{
 						quadHypothesis.eligible = false;
 						quadHypothesis.rejectionReason = Reason::EquivalentModel;
@@ -1868,6 +1955,7 @@ namespace Inkeys::CV
 			// 角点结构：笔迹确实画了五个或六个角时，矩形（靠圆角放宽）与椭圆（靠宽容差）也能勉强贴上，
 			// 但它们解释不了这些角，不再参与竞争；同时放宽规整为正多边形的幅度。
 			const auto regularIndex = static_cast<std::size_t>(ShapeModelKind::RegularPolygon);
+			Reason groupVeto = Reason::None;
 			if (present[regularIndex])
 			{
 				auto& h = bestMetrics[regularIndex].hypothesis;
@@ -1878,6 +1966,9 @@ namespace Inkeys::CV
 				// 自由四边形贴得不比它差时，多出来的角没有依据（四边形可能正替一个没通过的矩形保护着原稿）。
 				if (present[quadIndex]) confirmed = confirmed && h.structureResidual <= bestMetrics[quadIndex].hypothesis.strictResidual;
 				h.structureConfirmed = confirmed;
+				// 角点结构虽然成立，但“边”明显是圆弧：介于圆与多边形之间，画得不标准。整组不纠正，
+				// 不给多边形，也不把椭圆放回来顶替。
+				if (confirmed && h.curvatureEvidence >= kArcLikeStructureEvidence) groupVeto = Reason::AmbiguousModels;
 				const float limit = confirmed ? t.maximumConfirmedPolygonVertexDeviationRatio : t.maximumPolygonVertexDeviationRatio;
 				if (h.vertexDeviationRatio > limit) { Fail(h, Reason::IrregularPolygon); h.eligible = false; }
 				if (confirmed)
@@ -1939,7 +2030,27 @@ namespace Inkeys::CV
 				Normalize(model, metrics, ink, bestMasks[i]);
 				result.hypotheses[result.count++] = metrics.hypothesis;
 			}
+			// 尺寸判定以贴合最好的闭合模型为准：它只因太小被否决时，整组不纠正，别的模型不得顶替
+			// （例如矩形太小被否决、椭圆量出来刚好够大）。
+			std::size_t bestClosed = present.size();
+			for (std::size_t i = 0; i < present.size(); ++i)
+				if (present[i] && bestModels[i].closed && (bestClosed == present.size() ||
+					bestMetrics[i].hypothesis.baseQuality > bestMetrics[bestClosed].hypothesis.baseQuality)) bestClosed = i;
+			Reason veto = bestClosed < present.size() && bestMetrics[bestClosed].sizeOnlyRejection ? Reason::ShapeTooSmall : groupVeto;
+			// 椭圆贴合最好、却只因闭合检查（尾巴、缺口、中途绕出）被否决：这是一个没画好的圆，
+			// 多边形靠角区与更宽的容差吸收了起笔回钩，但它解释不了圆弧，不得顶替。宁可不纠正。
+			if (veto == Reason::None && bestClosed == ellipseIndex && !bestMetrics[ellipseIndex].hypothesis.eligible)
+			{
+				const auto& ellipse = bestMetrics[ellipseIndex].hypothesis;
+				bool closureOnly = ellipse.failureCount > 0;
+				for (std::size_t i = 0; i < ellipse.failureCount; ++i)
+					closureOnly = closureOnly && (ellipse.failures[i] == Reason::TailTooLong || ellipse.failures[i] == Reason::GapTooLarge ||
+						ellipse.failures[i] == Reason::TotalGapTooLarge || ellipse.failures[i] == Reason::DetourTooLong);
+				if (closureOnly) veto = ellipse.rejectionReason;
+			}
+			result.vetoed = veto != Reason::None;
 			result.selection = SelectShapeHypothesis({ result.hypotheses.data(),result.count }, ink.context);
+			if (result.vetoed) result.selection.rejectionReason = veto;
 			if (result.selection.rejectionReason == Reason::None)
 			{
 				const auto& winner = result.hypotheses[result.selection.index];
@@ -1967,6 +2078,7 @@ namespace Inkeys::CV
 			if (result.selection.rejectionReason != Reason::None) return reject(result.selection.rejectionReason);
 			return result;
 		}
+		catch (const CancelledSignal&) { result = {}; return reject(Reason::Cancelled); }
 		catch (const cv::Exception&) { result = {}; return reject(Reason::OpenCvException); }
 		catch (...) { result = {}; return reject(Reason::UnexpectedException); }
 	}

@@ -4,17 +4,22 @@
 #include <array>
 #include <atomic>
 #include <cmath>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <deque>
 #include <iomanip>
 #include <iostream>
 #include <limits>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <sstream>
 #include <span>
 #include <string>
+#include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 #ifndef NOMINMAX
@@ -34,8 +39,6 @@ namespace Inkeys::Drawing::Draw3
 	namespace
 	{
 		constexpr std::size_t kMaximumCandidateStrokeCount = CV::kMaximumShapeStrokeCount;
-		// 单次抬笔最多完整评估的后缀组数，限定绘制线程上的最坏耗时。
-		constexpr std::size_t kMaximumFullEvaluations = 4;
 		constexpr std::size_t kLookbackSamplesPerStroke = 32;
 		constexpr std::size_t kMaximumLoggedPathPointsPerStroke = 1024;
 		// 日志单条记录上限为 16 KB：点列按此数量分段成多条记录，成批提交时每批不超过下面的字节数。
@@ -109,7 +112,7 @@ namespace Inkeys::Drawing::Draw3
 					timestamp.LowPart = fileTime.dwLowDateTime;
 					timestamp.HighPart = fileTime.dwHighDateTime;
 					std::ostringstream output;
-					output << "[ShapeRecognitionDataset] record=startup format_version=5 session_id="
+					output << "[ShapeRecognitionDataset] record=startup format_version=6 session_id="
 						<< ShapeRecognitionSessionId() << " pid=" << GetCurrentProcessId()
 						<< " start_filetime_utc=" << timestamp.QuadPart
 						<< " qpc=" << CurrentQpc() << "\n";
@@ -134,11 +137,11 @@ namespace Inkeys::Drawing::Draw3
 			return true;
 		}
 
-		float MedianStrokeWidth(const InkStroke& stroke)
+		float MedianStrokeWidth(std::span<const StoredInkPoint> points)
 		{
 			std::vector<float> widths;
-			widths.reserve(stroke.Points().size());
-			for (const StoredInkPoint& point : stroke.Points())
+			widths.reserve(points.size());
+			for (const StoredInkPoint& point : points)
 			{
 				if (std::isfinite(point.width) && point.width > 0.0f)
 					widths.push_back(point.width);
@@ -149,10 +152,8 @@ namespace Inkeys::Drawing::Draw3
 			return *median;
 		}
 
-		bool StylesMatch(const InkStroke& left, const InkStroke& right) noexcept
+		bool StylesMatch(const StoredInkStyle& leftStyle, const StoredInkStyle& rightStyle) noexcept
 		{
-			const StoredInkStyle& leftStyle = left.Style();
-			const StoredInkStyle& rightStyle = right.Style();
 			return leftStyle.inkType == StoredInkType::Pen &&
 				rightStyle.inkType == StoredInkType::Pen &&
 				leftStyle.fallbackRgb == rightStyle.fallbackRgb &&
@@ -184,21 +185,22 @@ namespace Inkeys::Drawing::Draw3
 		}
 
 		ShapeRecognitionStrokePathDiagnostics BuildLoggedStrokePath(
-			const RenderItemState& item, const InkStroke& stroke, const CV::ShapeRecognitionContext& context)
+			const RecognitionStroke& record, const CV::ShapeRecognitionContext& context)
 		{
+			const std::span<const StoredInkPoint> points = record.points;
 			ShapeRecognitionStrokePathDiagnostics result;
-			result.itemId = item.id;
-			result.strokeIndex = item.strokeIndex;
-			result.sourcePointCount = stroke.Points().size();
+			result.itemId = record.item;
+			result.strokeIndex = record.strokeIndex;
+			result.sourcePointCount = points.size();
 			const std::size_t loggedCount = std::min(
-				stroke.Points().size(), kMaximumLoggedPathPointsPerStroke);
-			result.pathTruncated = loggedCount != stroke.Points().size();
+				points.size(), kMaximumLoggedPathPointsPerStroke);
+			result.pathTruncated = loggedCount != points.size();
 			result.pointsDip.reserve(loggedCount);
 			for (std::size_t index = 0; index < loggedCount; ++index)
 			{
 				const std::size_t sourceIndex = loggedCount > 1
-					? index * (stroke.Points().size() - 1) / (loggedCount - 1) : 0;
-				const StoredInkPoint& point = stroke.Points()[sourceIndex];
+					? index * (points.size() - 1) / (loggedCount - 1) : 0;
+				const StoredInkPoint& point = points[sourceIndex];
 				result.pointsDip.push_back({
 					point.x * context.dipPerPixelX, point.y * context.dipPerPixelY,
 					point.width * std::sqrt(context.dipPerPixelX * context.dipPerPixelY) });
@@ -216,17 +218,17 @@ namespace Inkeys::Drawing::Draw3
 		// 回找用的轻量表示：等间隔抽取的少量点与包围盒，画布 px。
 		struct LookbackStroke
 		{
-			const RenderItemState* item = nullptr;
+			const RecognitionStroke* record = nullptr;
 			std::array<StoredInkPoint, kLookbackSamplesPerStroke> samples = {};
 			std::size_t sampleCount = 0;
 			InkPixelBounds bounds = {};
 		};
 
-		LookbackStroke MakeLookbackStroke(const RenderItemState& item, const InkStroke& stroke) noexcept
+		LookbackStroke MakeLookbackStroke(const RecognitionStroke& record) noexcept
 		{
 			LookbackStroke result;
-			result.item = &item;
-			const auto points = stroke.Points();
+			result.record = &record;
+			const std::span<const StoredInkPoint> points = record.points;
 			result.sampleCount = std::min(points.size(), kLookbackSamplesPerStroke);
 			for (std::size_t index = 0; index < result.sampleCount; ++index)
 			{
@@ -234,14 +236,7 @@ namespace Inkeys::Drawing::Draw3
 					? index * (points.size() - 1) / (result.sampleCount - 1) : 0;
 				result.samples[index] = points[source];
 			}
-			if (!points.empty()) result.bounds = { points[0].x, points[0].y, points[0].x, points[0].y };
-			for (const StoredInkPoint& point : points)
-			{
-				result.bounds.left = std::min(result.bounds.left, point.x);
-				result.bounds.top = std::min(result.bounds.top, point.y);
-				result.bounds.right = std::max(result.bounds.right, point.x);
-				result.bounds.bottom = std::max(result.bounds.bottom, point.y);
-			}
+			result.bounds = record.bounds;
 			return result;
 		}
 
@@ -581,7 +576,7 @@ namespace Inkeys::Drawing::Draw3
 			const std::int64_t qpc = CurrentQpc();
 			std::ostringstream output;
 			output << std::fixed << std::setprecision(4) << std::boolalpha;
-			output << "[ShapeRecognitionDataset] record=pen_up_begin format_version=5 session_id=" <<
+			output << "[ShapeRecognitionDataset] record=pen_up_begin format_version=6 session_id=" <<
 				sessionId << " pen_up_id=" << penUpId << " qpc=" << qpc <<
 				" dpi_scale=" << diagnostics.dpiScale << " collected_strokes=" <<
 				diagnostics.collectedStrokeCount << " collected_points=" <<
@@ -591,7 +586,7 @@ namespace Inkeys::Drawing::Draw3
 			// suffix_closed 第 k 项表示“最近 k 笔”是否有闭合迹象，evaluated 为实际完整评估的后缀笔数。
 			output << "[ShapeRecognitionDataset] record=lookback session_id=" << sessionId <<
 				" pen_up_id=" << penUpId << " max_strokes=" << kMaximumCandidateStrokeCount <<
-				" max_evaluations=" << kMaximumFullEvaluations << " link_distance_px=" <<
+				" max_evaluations=" << diagnostics.maximumFullEvaluations << " link_distance_px=" <<
 				diagnostics.linkDistancePx << " suffix_closed=[";
 			for (std::size_t index = 0; index < diagnostics.suffixLooksClosed.size(); ++index)
 			{
@@ -719,7 +714,8 @@ namespace Inkeys::Drawing::Draw3
 					" rectangle_perimeter_px=" << vision.rectanglePerimeter <<
 					" rectangle_perimeter_dip=" << toDip(vision.rectanglePerimeter) << " path_ratio=" <<
 					vision.pathPerimeterRatio << " edge_band_px=" << vision.edgeBand <<
-					" edge_band_dip=" << vision.edgeBandDip << '\n';
+					" edge_band_dip=" << vision.edgeBandDip << " hull_short_side_dip=" << vision.hullShortSideDip <<
+					" hull_off_edge_ratio=" << vision.hullOffEdgeRatio << '\n';
 				output << "[ShapeRecognitionDataset] record=fit session_id=" << sessionId <<
 					" pen_up_id=" << penUpId << " candidate_id=" << index <<
 					" edge_coverage=[" <<
@@ -849,7 +845,10 @@ namespace Inkeys::Drawing::Draw3
 					" physical_trusted=" << vision.context.physicalScaleTrusted <<
 					" scale_fallback=" << CV::ShapeScaleFallbackReasonName(vision.context.scaleFallbackReason) <<
 					" mm_per_dip_x=" << vision.context.millimetersPerDipX << " mm_per_dip_y=" << vision.context.millimetersPerDipY <<
-					" surface_long_edge_mm=" << vision.context.surfaceLongEdgeMillimeters << '\n';
+					" surface_long_edge_mm=" << vision.context.surfaceLongEdgeMillimeters <<
+					" device_mode=" << (vision.context.deviceMode == CV::ShapeDeviceMode::LargeTouch ? "large_touch" : "desktop") <<
+					" context_input_class=" << CV::ShapeInputClassName(vision.context.inputClass) <<
+					" screen_short_side_dip=" << vision.context.screenShortSideDip << '\n';
 				// 当次生效的参数档：按输入类别与物理标尺解析后的全部数值。
 				output << "[ShapeRecognitionDataset] record=thresholds session_id=" << sessionId <<
 					" pen_up_id=" << penUpId << " candidate_id=" << index <<
@@ -916,8 +915,14 @@ namespace Inkeys::Drawing::Draw3
 				" selection_reason=" << CV::ShapeRecognitionRejectReasonName(diagnostics.selectionReason) <<
 				" selection_margin=" << diagnostics.selectionMargin <<
 				" full_evaluations=" << diagnostics.attempts.size() <<
-				" elapsed_us=" << diagnostics.elapsedMicroseconds << '\n';
-			return output.str();
+				" elapsed_us=" << diagnostics.elapsedMicroseconds <<
+				" proposal_id=" << diagnostics.proposalId << " queue_us=" << diagnostics.queueMicroseconds <<
+				" compute_us=" << diagnostics.computeMicroseconds;
+			// 块的行数（含本行）：回放据此识别被截断的块。
+			std::string text = output.str();
+			const std::size_t lines = static_cast<std::size_t>(std::count(text.begin(), text.end(), '\n')) + 1;
+			text += " lines=" + std::to_string(lines) + "\n";
+			return text;
 		}
 	}
 
@@ -926,48 +931,6 @@ namespace Inkeys::Drawing::Draw3
 		float score) noexcept
 		: sourceItems(std::move(sources)), replacement(std::move(stroke)),
 		footprint(std::move(replacementFootprint)), confidence(score) {}
-
-	bool CanAttemptShapeRecognition(ShapeRecognitionIdleState state) noexcept
-	{
-		return !state.hasDrawingContact && !state.hasGestureContact &&
-			!state.hasReconnectCandidate && !state.navigationActive &&
-			!state.inputPending;
-	}
-
-	void ShapeRecognitionTriggerLatch::Arm(
-		InkGuid pageGuid, std::uint64_t historyRevision) noexcept
-	{
-		pageGuid_ = pageGuid;
-		historyRevision_ = historyRevision;
-		pending_ = !pageGuid.IsZero();
-	}
-
-	void ShapeRecognitionTriggerLatch::Invalidate() noexcept
-	{
-		pending_ = false;
-		pageGuid_ = {};
-		historyRevision_ = 0;
-	}
-
-	bool ShapeRecognitionTriggerLatch::Pending() const noexcept
-	{
-		return pending_;
-	}
-
-	bool ShapeRecognitionTriggerLatch::ConsumeIfReady(
-		InkGuid pageGuid, std::uint64_t historyRevision,
-		ShapeRecognitionIdleState state) noexcept
-	{
-		if (!pending_) return false;
-		if (!SameInkGuid(pageGuid_, pageGuid) || historyRevision_ != historyRevision)
-		{
-			Invalidate();
-			return false;
-		}
-		if (!CanAttemptShapeRecognition(state)) return false;
-		pending_ = false;
-		return true;
-	}
 
 	ShapeRecognitionScaleSnapshot CaptureShapeRecognitionScale(
 		const SpeedEraser::DisplayScale& display, const SpeedEraser::InputSource& source) noexcept
@@ -1051,8 +1014,8 @@ namespace Inkeys::Drawing::Draw3
 				result.scaleFallbackReason = CV::ShapeScaleFallbackReason::DisplayChanged;
 				return result;
 			}
-			if (first && (scale.sourceGeneration != first->sourceGeneration || scale.sourceContext != first->sourceContext ||
-				scale.sourceCursor != first->sourceCursor || scale.sourceKind != first->sourceKind))
+			// 手指多笔：每次接触的编号与代次本来就不同，只比较来源种类。
+			if (first && scale.sourceKind != first->sourceKind)
 			{
 				result.scaleFallbackReason = CV::ShapeScaleFallbackReason::SourceChanged;
 				return result;
@@ -1064,17 +1027,169 @@ namespace Inkeys::Drawing::Draw3
 		return result;
 	}
 
-	std::optional<ShapeCorrectionPlan> BuildShapeCorrectionPlan(
+	const char* RecognitionStrokeEndReasonName(RecognitionStrokeEndReason reason) noexcept
+	{
+		switch (reason)
+		{
+		case RecognitionStrokeEndReason::PenUp: return "pen_up";
+		case RecognitionStrokeEndReason::ReconnectExpired: return "reconnect_expired";
+		case RecognitionStrokeEndReason::Evicted: return "evicted";
+		case RecognitionStrokeEndReason::AdmissionSeal: return "admission_seal";
+		case RecognitionStrokeEndReason::PalmInterrupt: return "palm_interrupt";
+		default: return "unknown";
+		}
+	}
+
+	bool FinalizeRecognitionStrokeBounds(RecognitionStroke& stroke) noexcept
+	{
+		if (stroke.points.empty()) return false;
+		const StoredInkPoint& first = stroke.points.front();
+		stroke.bounds = { first.x, first.y, first.x, first.y };
+		for (const StoredInkPoint& point : stroke.points)
+		{
+			stroke.bounds.left = std::min(stroke.bounds.left, point.x);
+			stroke.bounds.top = std::min(stroke.bounds.top, point.y);
+			stroke.bounds.right = std::max(stroke.bounds.right, point.x);
+			stroke.bounds.bottom = std::max(stroke.bounds.bottom, point.y);
+		}
+		return true;
+	}
+
+	CV::ShapeRecognitionContext ResolveRecognitionGroupContext(
+		std::span<const RecognitionStroke* const> group) noexcept
+	{
+		if (group.empty()) return {};
+		const RecognitionStroke& newest = *group.back();
+		// 显示快照与设备模式取最新一笔。
+		auto result = newest.scale.context;
+		result.deviceMode = newest.deviceMode;
+		result.screenShortSideDip = newest.screenShortSideDip;
+		result.physicalScaleTrusted = false;
+		// 全部笔画都有来源记录且类别一致时才采用该类别，否则按间接输入的档。
+		bool classKnown = true;
+		const CV::ShapeInputClass firstClass = group.front()->scale.context.inputClass;
+		for (const RecognitionStroke* stroke : group)
+			classKnown = classKnown && stroke->hasProvenance && stroke->scale.context.inputClass == firstClass;
+		result.inputClass = classKnown ? firstClass : CV::ShapeInputClass::Indirect;
+		if (!newest.scale.physicalAvailable) return result;
+		result.scaleFallbackReason = CV::ShapeScaleFallbackReason::MissingProvenance;
+		for (const RecognitionStroke* stroke : group)
+		{
+			const ShapeRecognitionScaleSnapshot& scale = stroke->scale;
+			if (!stroke->hasProvenance)
+			{
+				result.scaleFallbackReason = CV::ShapeScaleFallbackReason::MissingProvenance;
+				return result;
+			}
+			if (!scale.context.physicalScaleTrusted)
+			{
+				result.scaleFallbackReason = scale.context.scaleFallbackReason;
+				return result;
+			}
+			if (scale.monitor != newest.scale.monitor ||
+				scale.displayGeneration != newest.scale.displayGeneration ||
+				scale.context.dipPerPixelX != newest.scale.context.dipPerPixelX ||
+				scale.context.dipPerPixelY != newest.scale.context.dipPerPixelY ||
+				scale.context.millimetersPerDipX != newest.scale.context.millimetersPerDipX ||
+				scale.context.millimetersPerDipY != newest.scale.context.millimetersPerDipY)
+			{
+				result.scaleFallbackReason = CV::ShapeScaleFallbackReason::DisplayChanged;
+				return result;
+			}
+			// 手指多笔：每次接触的编号与代次本来就不同，只比较来源种类。
+			if (scale.sourceKind != newest.scale.sourceKind)
+			{
+				result.scaleFallbackReason = CV::ShapeScaleFallbackReason::SourceChanged;
+				return result;
+			}
+		}
+		result.physicalScaleTrusted = true;
+		result.scaleFallbackReason = CV::ShapeScaleFallbackReason::None;
+		return result;
+	}
+
+	ShapeGroupRecognition::ShapeGroupRecognition(std::size_t count, const CV::ShapeHypothesis& winner,
+		InkStroke stroke, StrokeTileFootprint footprint) noexcept
+		: strokeCount(count), type(winner.outputType), variant(winner.geometry.variant),
+		quality(winner.quality), replacement(std::move(stroke)), replacementFootprint(std::move(footprint)) {}
+
+	std::vector<RecognitionStroke> CollectRecognitionStrokes(
 		const InkCanvas& canvas, const CanvasRuntimeHistory& history,
 		const ShapeRecognitionScaleSnapshot& current,
-		std::span<const ShapeStrokeProvenance> provenance, ShapeRecognitionDatasetDiagnostics* diagnostics) noexcept
+		std::span<const ShapeStrokeProvenance> provenance,
+		ShapeCandidateCollectionStopReason& chainStop)
 	{
-		const float dpiScale = 1 / std::sqrt(current.context.dipPerPixelX * current.context.dipPerPixelY);
+		chainStop = ShapeCandidateCollectionStopReason::None;
+		std::vector<RecognitionStroke> records;
+		const std::span<const InkStroke> strokes = canvas.Strokes();
+		std::optional<RenderItemId> currentId = history.LastVisibleItem();
+		if (!currentId)
+		{
+			chainStop = ShapeCandidateCollectionStopReason::NoActiveItem;
+			return records;
+		}
+		// 从最新一笔沿可见前驱链向前；历史条件不满足处即链条的终点。样式与几何相关性由识别本身判断。
+		while (currentId && records.size() < kMaximumCandidateStrokeCount)
+		{
+			const RenderItemState* item = history.Find(*currentId);
+			if (!item) { chainStop = ShapeCandidateCollectionStopReason::MissingHistoryItem; break; }
+			if (!item->active) { chainStop = ShapeCandidateCollectionStopReason::InactiveItem; break; }
+			if (!item->visible) { chainStop = ShapeCandidateCollectionStopReason::EffectivelyHiddenItem; break; }
+			if (item->renderOnlyWhenLatest) { chainStop = ShapeCandidateCollectionStopReason::ConditionalItem; break; }
+			if (item->strokeIndex >= strokes.size()) { chainStop = ShapeCandidateCollectionStopReason::StrokeIndexOutOfRange; break; }
+			const InkStroke& stroke = strokes[item->strokeIndex];
+			if (stroke.Style().inkType != StoredInkType::Pen || stroke.RenderOnlyWhenLatest())
+			{
+				chainStop = stroke.RenderOnlyWhenLatest()
+					? ShapeCandidateCollectionStopReason::ConditionalItem
+					: ShapeCandidateCollectionStopReason::NonPenStroke;
+				break;
+			}
+			RecognitionStroke& record = records.emplace_back();
+			record.item = item->id;
+			record.strokeIndex = item->strokeIndex;
+			record.itemBounds = item->pixelBounds;
+			record.style = stroke.Style();
+			record.points.assign(stroke.Points().begin(), stroke.Points().end());
+			const auto entry = std::find_if(provenance.begin(), provenance.end(),
+				[&](const ShapeStrokeProvenance& value) { return value.item == item->id; });
+			record.hasProvenance = entry != provenance.end();
+			record.scale = record.hasProvenance ? entry->scale : current;
+			// 适配入口的设备模式与屏幕尺寸随标尺快照的上下文带入（回放据此还原大屏档）。
+			record.deviceMode = record.scale.context.deviceMode;
+			record.screenShortSideDip = record.scale.context.screenShortSideDip;
+			if (!record.hasProvenance)
+			{
+				// 只有显示快照可用：不带来源的笔不能证明物理标尺可信。
+				record.scale.context.physicalScaleTrusted = false;
+			}
+			(void)FinalizeRecognitionStrokeBounds(record);
+			if (!item->previousVisibleIndex) { chainStop = ShapeCandidateCollectionStopReason::HistoryStart; break; }
+			// inactive redo 项位于中间时属于隐藏分支，不能跨过它拼接候选。
+			if (*item->previousVisibleIndex + 1 != item->id.index) { chainStop = ShapeCandidateCollectionStopReason::HiddenBranch; break; }
+			currentId = history.Items()[*item->previousVisibleIndex].id;
+		}
+		if (chainStop == ShapeCandidateCollectionStopReason::None &&
+			records.size() == kMaximumCandidateStrokeCount && currentId)
+			chainStop = ShapeCandidateCollectionStopReason::MaximumCandidateCount;
+		std::reverse(records.begin(), records.end());
+		return records;
+	}
+
+	std::optional<ShapeGroupRecognition> RecognizeShapeGroup(
+		std::span<const RecognitionStroke* const> window,
+		const ShapeGroupRecognitionOptions& options,
+		ShapeRecognitionDatasetDiagnostics* diagnostics) noexcept
+	{
+		const RecognitionStroke* newest = window.empty() ? nullptr : window.back();
+		const CV::ShapeRecognitionContext baseContext = newest ? newest->scale.context : CV::ShapeRecognitionContext{};
+		const float dpiScale = 1 / std::sqrt(baseContext.dipPerPixelX * baseContext.dipPerPixelY);
 		if (diagnostics)
 		{
 			*diagnostics = {};
 			diagnostics->dpiScale = dpiScale;
-			diagnostics->context = current.context;
+			diagnostics->context = baseContext;
+			diagnostics->maximumFullEvaluations = options.maximumFullEvaluations;
 		}
 		// 仅诊断开启时计时；任何返回路径都记录本次识别耗时。
 		struct ElapsedRecorder
@@ -1086,84 +1201,50 @@ namespace Inkeys::Drawing::Draw3
 				if (diagnostics) diagnostics->elapsedMicroseconds = ElapsedMicroseconds(startQpc);
 			}
 		} elapsedRecorder{ diagnostics, diagnostics ? CurrentQpc() : 0 };
+		const auto cancelled = [&] { return options.cancellation && options.cancellation->Requested(); };
 		try
 		{
-			if (!std::isfinite(current.context.dipPerPixelX) || !std::isfinite(current.context.dipPerPixelY) ||
-				current.context.dipPerPixelX <= 0 || current.context.dipPerPixelY <= 0)
+			if (!newest)
+			{
+				if (diagnostics) diagnostics->collectionStopReason = options.chainStop;
+				return std::nullopt;
+			}
+			if (!std::isfinite(baseContext.dipPerPixelX) || !std::isfinite(baseContext.dipPerPixelY) ||
+				baseContext.dipPerPixelX <= 0 || baseContext.dipPerPixelY <= 0)
 			{
 				if (diagnostics) diagnostics->collectionStopReason =
 					ShapeCandidateCollectionStopReason::InvalidDpiScale;
 				return std::nullopt;
 			}
-			const std::span<const InkStroke> strokes = canvas.Strokes();
 			// 回找：从最新一笔逐笔向前，样式一致且几何相关才并入；先按从新到旧收集。
 			std::vector<LookbackStroke> candidates;
 			candidates.reserve(kMaximumCandidateStrokeCount);
-			std::optional<RenderItemId> currentId = history.LastVisibleItem();
-			float referenceWidth = 0.0f;
-			const InkStroke* referenceStroke = nullptr;
-			CV::ShapeRecognitionContext referenceContext = current.context;
+			const RecognitionStroke* reference = nullptr;
 			float linkDistancePx = 0.0f, minimumShortSidePx = 0.0f;
 			InkPixelBounds groupBounds = {};
-			if (!currentId && diagnostics) diagnostics->collectionStopReason =
-				ShapeCandidateCollectionStopReason::NoActiveItem;
-			while (currentId && candidates.size() < kMaximumCandidateStrokeCount)
+			CV::ShapeRecognitionContext referenceContext = baseContext;
+			ShapeCandidateCollectionStopReason stop = ShapeCandidateCollectionStopReason::None;
+			for (std::size_t offset = 0; offset < window.size(); ++offset)
 			{
-				const RenderItemState* item = history.Find(*currentId);
-				if (!item)
+				if (candidates.size() == kMaximumCandidateStrokeCount)
 				{
-					if (diagnostics) diagnostics->collectionStopReason =
-						ShapeCandidateCollectionStopReason::MissingHistoryItem;
+					stop = ShapeCandidateCollectionStopReason::MaximumCandidateCount;
 					break;
 				}
-				if (!item->active)
+				const RecognitionStroke& record = *window[window.size() - 1 - offset];
+				const LookbackStroke lookback = MakeLookbackStroke(record);
+				if (!reference)
 				{
-					if (diagnostics) diagnostics->collectionStopReason =
-						ShapeCandidateCollectionStopReason::InactiveItem;
-					break;
-				}
-				if (!item->visible)
-				{
-					if (diagnostics) diagnostics->collectionStopReason =
-						ShapeCandidateCollectionStopReason::EffectivelyHiddenItem;
-					break;
-				}
-				if (item->renderOnlyWhenLatest)
-				{
-					if (diagnostics) diagnostics->collectionStopReason =
-						ShapeCandidateCollectionStopReason::ConditionalItem;
-					break;
-				}
-				if (item->strokeIndex >= strokes.size())
-				{
-					if (diagnostics) diagnostics->collectionStopReason =
-						ShapeCandidateCollectionStopReason::StrokeIndexOutOfRange;
-					break;
-				}
-				const InkStroke& stroke = strokes[item->strokeIndex];
-				if (stroke.Style().inkType != StoredInkType::Pen ||
-					stroke.RenderOnlyWhenLatest())
-				{
-					if (diagnostics) diagnostics->collectionStopReason =
-						stroke.RenderOnlyWhenLatest()
-						? ShapeCandidateCollectionStopReason::ConditionalItem
-						: ShapeCandidateCollectionStopReason::NonPenStroke;
-					break;
-				}
-				const LookbackStroke lookback = MakeLookbackStroke(*item, stroke);
-				if (!referenceStroke)
-				{
-					referenceStroke = &stroke;
-					referenceWidth = MedianStrokeWidth(stroke);
+					reference = &record;
+					const float referenceWidth = MedianStrokeWidth(record.points);
 					if (!std::isfinite(referenceWidth) || referenceWidth <= 0.0f)
 					{
-						if (diagnostics) diagnostics->collectionStopReason =
-							ShapeCandidateCollectionStopReason::InvalidWidth;
+						stop = ShapeCandidateCollectionStopReason::InvalidWidth;
 						break;
 					}
 					// 连接距离与尺寸下限取最新一笔所属的参数档。
-					referenceContext = ResolveShapeRecognitionContext(current, provenance,
-						std::span<const RenderItemId>(&item->id, 1));
+					const RecognitionStroke* single[] = { &record };
+					referenceContext = ResolveRecognitionGroupContext(single);
 					const CV::ShapeRecognitionThresholds thresholds =
 						CV::ResolveShapeRecognitionThresholds(referenceContext);
 					linkDistancePx = std::max(3.0f * thresholds.minimumEdgeBandDip,
@@ -1171,10 +1252,9 @@ namespace Inkeys::Drawing::Draw3
 					minimumShortSidePx = thresholds.minimumShortSideDip * dpiScale;
 					groupBounds = lookback.bounds;
 				}
-				else if (!StylesMatch(stroke, *referenceStroke))
+				else if (!StylesMatch(record.style, reference->style))
 				{
-					if (diagnostics) diagnostics->collectionStopReason =
-						ShapeCandidateCollectionStopReason::StyleMismatch;
+					stop = ShapeCandidateCollectionStopReason::StyleMismatch;
 					break;
 				}
 				else
@@ -1185,8 +1265,7 @@ namespace Inkeys::Drawing::Draw3
 					if (!BoundsRelated(groupBounds, lookback.bounds, JoinDistance(combined, linkDistancePx)))
 					{
 						// 明确不符合：到此结束，不再处理更早的笔画。
-						if (diagnostics) diagnostics->collectionStopReason =
-							ShapeCandidateCollectionStopReason::UnrelatedStroke;
+						stop = ShapeCandidateCollectionStopReason::UnrelatedStroke;
 						break;
 					}
 					groupBounds = combined;
@@ -1195,29 +1274,12 @@ namespace Inkeys::Drawing::Draw3
 				if (diagnostics)
 				{
 					++diagnostics->collectedStrokeCount;
-					diagnostics->collectedPointCount += stroke.Points().size();
+					diagnostics->collectedPointCount += record.points.size();
 				}
-				if (!item->previousVisibleIndex)
-				{
-					if (diagnostics) diagnostics->collectionStopReason =
-						ShapeCandidateCollectionStopReason::HistoryStart;
-					break;
-				}
-				// inactive redo 项位于中间时属于隐藏分支，不能跨过它拼接候选。
-				if (*item->previousVisibleIndex + 1 != item->id.index)
-				{
-					if (diagnostics) diagnostics->collectionStopReason =
-						ShapeCandidateCollectionStopReason::HiddenBranch;
-					break;
-				}
-				currentId = history.Items()[*item->previousVisibleIndex].id;
 			}
-			if (diagnostics && diagnostics->collectionStopReason ==
-				ShapeCandidateCollectionStopReason::None &&
-				candidates.size() == kMaximumCandidateStrokeCount && currentId)
-				diagnostics->collectionStopReason =
-					ShapeCandidateCollectionStopReason::MaximumCandidateCount;
-			if (candidates.empty() || !referenceStroke) return std::nullopt;
+			if (stop == ShapeCandidateCollectionStopReason::None) stop = options.chainStop;
+			if (diagnostics) diagnostics->collectionStopReason = stop;
+			if (candidates.empty() || !reference) return std::nullopt;
 			std::reverse(candidates.begin(), candidates.end());
 			if (diagnostics)
 			{
@@ -1225,31 +1287,34 @@ namespace Inkeys::Drawing::Draw3
 				diagnostics->suffixLooksClosed.assign(candidates.size(), 0);
 				diagnostics->strokes.reserve(candidates.size());
 				for (const LookbackStroke& candidate : candidates)
-					diagnostics->strokes.push_back(BuildLoggedStrokePath(
-						*candidate.item, strokes[candidate.item->strokeIndex], current.context));
+					diagnostics->strokes.push_back(BuildLoggedStrokePath(*candidate.record, baseContext));
 			}
 
-			// 只对有闭合迹象的后缀做完整评估，次数有上限：取最近的几组，并为最大的一组留一个名额，
+			// 只对有闭合迹象的后缀做完整评估。有上限时取最近的几组，并为最大的一组留一个名额，
 			// 避免前面几组都被拒时，更大的合法组排不上评估。
-			std::array<std::size_t, kMaximumFullEvaluations> scheduled = {};
-			std::size_t scheduledCount = 0, largestClosed = 0;
+			const std::size_t limit = options.maximumFullEvaluations;
+			const bool constrained = options.suffixStartAllowed.size() == window.size();
+			std::vector<std::size_t> scheduled;
+			std::size_t largestClosed = 0;
 			for (std::size_t count = 1; count <= candidates.size(); ++count)
 			{
+				// 被代表的组整体进入或整体不进入：后缀只能从允许的位置开始。
+				if (constrained && !options.suffixStartAllowed[window.size() - count]) continue;
 				const std::span<const LookbackStroke> suffix(candidates.data() + (candidates.size() - count), count);
 				if (!SuffixLooksClosed(suffix, linkDistancePx, minimumShortSidePx)) continue;
 				if (diagnostics) diagnostics->suffixLooksClosed[count - 1] = 1;
-				if (scheduledCount < kMaximumFullEvaluations) scheduled[scheduledCount++] = count;
+				if (limit == 0 || scheduled.size() < limit) scheduled.push_back(count);
 				largestClosed = count;
 			}
-			if (scheduledCount == kMaximumFullEvaluations) scheduled[scheduledCount - 1] = largestClosed;
-			if (diagnostics)
-				diagnostics->evaluatedSuffixes.assign(scheduled.begin(), scheduled.begin() + scheduledCount);
-			if (!scheduledCount) return std::nullopt;
+			if (limit != 0 && scheduled.size() == limit) scheduled.back() = largestClosed;
+			if (diagnostics) diagnostics->evaluatedSuffixes = scheduled;
+			if (scheduled.empty()) return std::nullopt;
 
-			std::array<CV::ShapeHypothesis, 30> hypotheses;
-			std::size_t hypothesisCount = 0;
-			for (std::size_t slot = 0; slot < scheduledCount; ++slot)
+			std::vector<CV::ShapeHypothesis> hypotheses;
+			hypotheses.reserve(std::min(CV::kMaximumShapeHypothesisCount, scheduled.size() * CV::kShapeModelKindCount));
+			for (std::size_t slot = 0; slot < scheduled.size(); ++slot)
 			{
+				if (cancelled()) return std::nullopt;
 				const std::size_t candidateCount = scheduled[slot];
 				const auto beginIndex = candidates.size() - candidateCount;
 				ShapeRecognitionAttemptDiagnostics* attempt = nullptr;
@@ -1257,30 +1322,31 @@ namespace Inkeys::Drawing::Draw3
 				{
 					diagnostics->attempts.emplace_back(); attempt = &diagnostics->attempts.back();
 					attempt->strokeCount = candidateCount;
-					attempt->style = strokes[candidates.back().item->strokeIndex].Style();
-					attempt->bounds = candidates[beginIndex].item->pixelBounds;
+					attempt->style = candidates.back().record->style;
+					attempt->bounds = candidates[beginIndex].record->itemBounds;
 				}
-				std::array<RenderItemId, kMaximumCandidateStrokeCount> items;
+				std::vector<const RecognitionStroke*> group;
 				std::vector<std::vector<CV::InkPoint>> owned(candidateCount);
 				std::vector<CV::InkStrokeView> views;
+				group.reserve(candidateCount); views.reserve(candidateCount);
 				std::size_t pointCount = 0;
 				bool overBudget = false;
 				for (std::size_t i = 0; i < candidateCount; ++i)
 				{
-					const auto& item = *candidates[beginIndex + i].item; items[i] = item.id;
-					const auto& stroke = strokes[item.strokeIndex];
-					if (stroke.Points().size() > 1024 * 1024 - pointCount) { overBudget = true; break; }
-					pointCount += stroke.Points().size();
-					owned[i].reserve(stroke.Points().size());
-					for (const auto& p : stroke.Points()) owned[i].push_back({ p.x,p.y,p.width });
+					const RecognitionStroke& record = *candidates[beginIndex + i].record;
+					group.push_back(&record);
+					if (record.points.size() > 1024 * 1024 - pointCount) { overBudget = true; break; }
+					pointCount += record.points.size();
+					owned[i].reserve(record.points.size());
+					for (const auto& p : record.points) owned[i].push_back({ p.x,p.y,p.width });
 					views.push_back({ owned[i] });
 					if (attempt)
 					{
-						attempt->sourceItems.push_back(item.id); attempt->sourcePointCount += stroke.Points().size();
-						attempt->bounds.left = std::min(attempt->bounds.left, item.pixelBounds.left);
-						attempt->bounds.top = std::min(attempt->bounds.top, item.pixelBounds.top);
-						attempt->bounds.right = std::max(attempt->bounds.right, item.pixelBounds.right);
-						attempt->bounds.bottom = std::max(attempt->bounds.bottom, item.pixelBounds.bottom);
+						attempt->sourceItems.push_back(record.item); attempt->sourcePointCount += record.points.size();
+						attempt->bounds.left = std::min(attempt->bounds.left, record.itemBounds.left);
+						attempt->bounds.top = std::min(attempt->bounds.top, record.itemBounds.top);
+						attempt->bounds.right = std::max(attempt->bounds.right, record.itemBounds.right);
+						attempt->bounds.bottom = std::max(attempt->bounds.bottom, record.itemBounds.bottom);
 					}
 				}
 				if (overBudget)
@@ -1288,33 +1354,33 @@ namespace Inkeys::Drawing::Draw3
 					if (attempt) attempt->vision.rejectionReason = CV::ShapeRecognitionRejectReason::SourcePointLimit;
 					continue;
 				}
-				const auto context = ResolveShapeRecognitionContext(current, provenance, { items.data(),candidateCount });
-				auto evaluation = CV::EvaluateInkShapes(views, context, attempt ? &attempt->vision : nullptr);
-				for (std::size_t i = 0; i < evaluation.count && hypothesisCount < hypotheses.size(); ++i)
-				{
-					auto h = evaluation.hypotheses[i]; h.group = candidateCount;
-					hypotheses[hypothesisCount++] = h;
-				}
+				const auto context = ResolveRecognitionGroupContext(group);
+				auto evaluation = CV::EvaluateInkShapes(views, context, attempt ? &attempt->vision : nullptr, options.cancellation);
+				if (evaluation.selection.rejectionReason == CV::ShapeRecognitionRejectReason::Cancelled) return std::nullopt;
+				// 整组因尺寸否决时，它的假设只留作诊断，不进入跨后缀的仲裁。
+				if (!evaluation.vetoed)
+					for (std::size_t i = 0; i < evaluation.count && hypotheses.size() < CV::kMaximumShapeHypothesisCount; ++i)
+					{
+						auto h = evaluation.hypotheses[i]; h.group = candidateCount;
+						hypotheses.push_back(h);
+					}
 				if (attempt && evaluation.result.type != CV::ShapeType::Unknown)
 					attempt->outcome = ShapeRecognitionAttemptOutcome::NotSelected;
 			}
+			if (cancelled()) return std::nullopt;
 			// 全部候选组评估完才选结果；未支持输出的闭合模型同样保留竞争资格。
-			const auto selection = CV::SelectShapeHypothesis({ hypotheses.data(),hypothesisCount }, referenceContext);
+			const auto selection = CV::SelectShapeHypothesis(hypotheses, referenceContext);
 			if (diagnostics) { diagnostics->selectionReason = selection.rejectionReason; diagnostics->selectionMargin = selection.margin; }
 			if (selection.rejectionReason != CV::ShapeRecognitionRejectReason::None) return std::nullopt;
 			const auto& winner = hypotheses[selection.index];
 			const auto beginIndex = candidates.size() - winner.group;
 			ShapeRecognitionAttemptDiagnostics* attempt = nullptr;
 			if (diagnostics)
-				for (std::size_t slot = 0; slot < scheduledCount && slot < diagnostics->attempts.size(); ++slot)
+				for (std::size_t slot = 0; slot < scheduled.size() && slot < diagnostics->attempts.size(); ++slot)
 					if (scheduled[slot] == winner.group) attempt = &diagnostics->attempts[slot];
 			std::vector<float> widths;
-			std::vector<RenderItemId> sourceItems;
 			for (std::size_t i = beginIndex; i < candidates.size(); ++i)
-			{
-				sourceItems.push_back(candidates[i].item->id);
-				for (const auto& point : strokes[candidates[i].item->strokeIndex].Points()) if (point.width > 0) widths.push_back(point.width);
-			}
+				for (const auto& point : candidates[i].record->points) if (point.width > 0) widths.push_back(point.width);
 			if (widths.empty())
 			{
 				if (attempt) attempt->outcome = ShapeRecognitionAttemptOutcome::MissingReplacementWidth;
@@ -1325,7 +1391,7 @@ namespace Inkeys::Drawing::Draw3
 			const float width = *median;
 			if (attempt) attempt->representativeWidth = width;
 			std::optional<InkStroke> replacement = BuildCorrectionStroke(winner,
-				strokes[candidates.back().item->strokeIndex].Style(), width, dpiScale);
+				candidates.back().record->style, width, dpiScale);
 			if (!replacement)
 			{
 				if (attempt) attempt->outcome = ShapeRecognitionAttemptOutcome::InvalidReplacement;
@@ -1337,15 +1403,13 @@ namespace Inkeys::Drawing::Draw3
 				if (attempt) attempt->outcome = ShapeRecognitionAttemptOutcome::FootprintFailed;
 				return std::nullopt;
 			}
-			for (std::size_t i = beginIndex; i < candidates.size(); ++i) IncludeFootprint(*footprint, *candidates[i].item);
-			NormalizeTiles(footprint->undoTiles); NormalizeTiles(footprint->compositionTiles);
 			if (attempt)
 			{
 				attempt->outcome = ShapeRecognitionAttemptOutcome::Accepted;
 				diagnostics->accepted = true; diagnostics->acceptedStrokeCount = winner.group;
 				diagnostics->acceptedType = winner.outputType;
 			}
-			return ShapeCorrectionPlan(std::move(sourceItems), std::move(*replacement), std::move(*footprint), winner.quality);
+			return ShapeGroupRecognition(winner.group, winner, std::move(*replacement), std::move(*footprint));
 		}
 		catch (...)
 		{
@@ -1361,6 +1425,66 @@ namespace Inkeys::Drawing::Draw3
 			return std::nullopt;
 		}
 	}
+
+	std::optional<ShapeCorrectionPlan> BuildShapeCorrectionPlan(
+		const InkCanvas& canvas, const CanvasRuntimeHistory& history,
+		const ShapeRecognitionScaleSnapshot& current,
+		std::span<const ShapeStrokeProvenance> provenance, ShapeRecognitionDatasetDiagnostics* diagnostics) noexcept
+	{
+		if (diagnostics)
+		{
+			*diagnostics = {};
+			diagnostics->dpiScale = 1 / std::sqrt(current.context.dipPerPixelX * current.context.dipPerPixelY);
+			diagnostics->context = current.context;
+		}
+		try
+		{
+			if (!std::isfinite(current.context.dipPerPixelX) || !std::isfinite(current.context.dipPerPixelY) ||
+				current.context.dipPerPixelX <= 0 || current.context.dipPerPixelY <= 0)
+			{
+				if (diagnostics) diagnostics->collectionStopReason =
+					ShapeCandidateCollectionStopReason::InvalidDpiScale;
+				return std::nullopt;
+			}
+			ShapeCandidateCollectionStopReason chainStop = ShapeCandidateCollectionStopReason::None;
+			const std::vector<RecognitionStroke> records =
+				CollectRecognitionStrokes(canvas, history, current, provenance, chainStop);
+			if (records.empty())
+			{
+				if (diagnostics) diagnostics->collectionStopReason = chainStop;
+				return std::nullopt;
+			}
+			std::vector<const RecognitionStroke*> window;
+			window.reserve(records.size());
+			for (const RecognitionStroke& record : records) window.push_back(&record);
+			ShapeGroupRecognitionOptions options;
+			options.chainStop = chainStop;
+			// 与识别线程一致：不限完整评估的次数（识别不再占用绘制线程）。
+			options.maximumFullEvaluations = 0;
+			std::optional<ShapeGroupRecognition> recognized = RecognizeShapeGroup(window, options, diagnostics);
+			if (!recognized) return std::nullopt;
+			// 来源是窗口末尾的若干笔；足迹并上来源项在历史里的足迹。
+			std::vector<RenderItemId> sourceItems;
+			StrokeTileFootprint footprint = std::move(recognized->replacementFootprint);
+			for (std::size_t i = records.size() - recognized->strokeCount; i < records.size(); ++i)
+			{
+				const RenderItemState* item = history.Find(records[i].item);
+				if (!item) return std::nullopt;
+				sourceItems.push_back(item->id);
+				IncludeFootprint(footprint, *item);
+			}
+			NormalizeTiles(footprint.undoTiles); NormalizeTiles(footprint.compositionTiles);
+			return ShapeCorrectionPlan(std::move(sourceItems), std::move(recognized->replacement),
+				std::move(footprint), recognized->quality);
+		}
+		catch (...)
+		{
+			if (diagnostics && diagnostics->attempts.empty())
+				diagnostics->collectionStopReason = ShapeCandidateCollectionStopReason::UnexpectedException;
+			return std::nullopt;
+		}
+	}
+
 	std::optional<ShapeCorrectionPlan> BuildShapeCorrectionPlan(
 		const InkCanvas& canvas, const CanvasRuntimeHistory& history, float dpiScale,
 		ShapeRecognitionDatasetDiagnostics* diagnostics) noexcept
@@ -1370,4 +1494,607 @@ namespace Inkeys::Drawing::Draw3
 		return BuildShapeCorrectionPlan(canvas, history, current, {}, diagnostics);
 	}
 
+	namespace
+	{
+		std::atomic<std::uint64_t> nextRecognitionProposalId = 1;
+
+		std::size_t RecognitionRecordBytes(const RecognitionStroke& record) noexcept
+		{
+			return sizeof(RecognitionStroke) + record.points.size() * sizeof(StoredInkPoint) +
+				record.motion.modeled.size() * sizeof(RecognitionMotionSample);
+		}
+
+		std::int64_t QpcMicroseconds(std::int64_t from, std::int64_t to) noexcept
+		{
+			LARGE_INTEGER frequency = {};
+			if (!from || !to || !QueryPerformanceFrequency(&frequency) || frequency.QuadPart <= 0) return -1;
+			return (to - from) * 1000000 / frequency.QuadPart;
+		}
+
+		// 取消轮询：任务代次变了或已请求停止。只读原子量，不取锁。
+		struct RecognitionCancelState
+		{
+			const std::atomic<std::uint64_t>* taskGeneration = nullptr;
+			const std::atomic<bool>* stop = nullptr;
+			std::uint64_t expected = 0;
+		};
+
+		bool PollRecognitionCancel(const void* state) noexcept
+		{
+			const auto* cancel = static_cast<const RecognitionCancelState*>(state);
+			return cancel->stop->load(std::memory_order_acquire) ||
+				cancel->taskGeneration->load(std::memory_order_acquire) != cancel->expected;
+		}
+	}
+
+	struct ShapeRecognitionWorker::State
+	{
+		struct Message
+		{
+			std::uint64_t resetGeneration = 0;
+			RecognitionStrokeRef record;
+			std::optional<RecognitionAppliedNotice> applied;
+			std::size_t bytes = 0;
+			std::int64_t enqueueQpc = 0;
+		};
+		struct Entry
+		{
+			RecognitionStrokeRef record;
+			// 0 表示普通笔画；否则是所属“被代表的组”的编号。
+			std::uint32_t group = 0;
+			std::int64_t enqueueQpc = 0;
+		};
+		struct Group
+		{
+			std::uint32_t id = 0;
+			RenderItemId representative = {};
+		};
+		// 按“页面 GUID + 场景代次”的最近 20 条记录；连续性靠内容戳衔接。
+		struct Window
+		{
+			bool valid = false;
+			InkGuid pageGuid = {};
+			std::uint64_t sceneGeneration = 0;
+			std::uint64_t lastStamp = 0;
+			std::vector<Entry> entries;
+			std::vector<Group> groups;
+			std::uint32_t nextGroup = 1;
+
+			void Restart(const InkGuid& page, std::uint64_t scene) noexcept
+			{
+				valid = true; pageGuid = page; sceneGeneration = scene; lastStamp = 0;
+				entries.clear(); groups.clear();
+			}
+		};
+
+		Options options;
+		mutable std::mutex mutex;
+		std::condition_variable changed;
+		std::deque<Message> queue;
+		std::size_t queuedBytes = 0;
+		// 以下控制信号都在 mutex 之下修改；taskGeneration 与 stop 另供取消轮询无锁读取。
+		std::uint64_t resetGeneration = 1;
+		std::atomic<std::uint64_t> taskGeneration = 1;
+		std::atomic<bool> stop = false;
+		bool failed = false;
+		std::optional<RecognitionProposal> mailbox;
+		// 待写的诊断文本：整块为单位，frontOffset 是首块已写出的字节数。
+		std::deque<std::string> pendingLog;
+		std::size_t pendingLogBytes = 0;
+		std::size_t frontOffset = 0;
+		std::size_t logWriteFailures = 0;
+		std::size_t droppedLogBlocks = 0;
+		// 每次写入最多等 50 ms，同一批最多试 20 次：新任务与停止不会被一次长时间的写入拖住。
+		static constexpr unsigned kLogWriteTimeoutMilliseconds = 50;
+		static constexpr std::size_t kMaximumLogWriteAttempts = 20;
+		std::thread thread;
+
+		// 线程私有。
+		Window window;
+		std::uint64_t windowResetGeneration = 0;
+
+		explicit State(Options value) : options(value) {}
+
+		void ResetLocked() noexcept
+		{
+			++resetGeneration;
+			taskGeneration.fetch_add(1, std::memory_order_acq_rel);
+			mailbox.reset();
+		}
+
+		void QueueLogLocked(std::string text) noexcept
+		{
+			try
+			{
+				pendingLogBytes += text.size();
+				pendingLog.push_back(std::move(text));
+				std::size_t dropped = 0;
+				// 超限时丢弃最旧的整块；写了一半的块也整块丢弃（回放按缺少结尾跳过它）。
+				while (pendingLogBytes > options.maximumPendingLogBytes && pendingLog.size() > 1)
+				{
+					pendingLogBytes -= pendingLog.front().size();
+					pendingLog.pop_front();
+					frontOffset = 0;
+					logWriteFailures = 0;
+					++dropped;
+				}
+				if (dropped)
+				{
+					std::string note = "[ShapeRecognition] dataset_dropped blocks=" + std::to_string(dropped) + "\n";
+					pendingLogBytes += note.size();
+					pendingLog.push_front(std::move(note));
+				}
+			}
+			catch (...)
+			{
+				// 诊断文本分配失败只丢这一块。
+			}
+		}
+
+		// 取下一批要写的文本（行边界，不超过一批），不推进位置；调用方持锁。
+		// 待写队列只由识别线程自己改动，写入期间不会被别人改。
+		std::string PeekLogChunkLocked()
+		{
+			std::string& front = pendingLog.front();
+			std::string_view rest = std::string_view(front).substr(frontOffset);
+			std::size_t length = (std::min)(rest.size(), kLogBatchBytes);
+			if (length < rest.size())
+			{
+				const std::size_t lineEnd = rest.rfind('\n', length);
+				if (lineEnd != std::string_view::npos && lineEnd > 0) length = lineEnd + 1;
+				else
+				{
+					const std::size_t next = rest.find('\n', length);
+					length = next == std::string_view::npos ? rest.size() : next + 1;
+				}
+			}
+			return std::string(rest.substr(0, length));
+		}
+
+		void FinishLogChunkLocked(std::size_t length, bool written)
+		{
+			if (!written && ++logWriteFailures < kMaximumLogWriteAttempts) return;
+			if (!written)
+			{
+				// 日志一直写不进去：放弃这一块的剩余部分（回放按缺少结尾跳过它），等之后有写入成功时再报告丢了几块。
+				pendingLogBytes -= pendingLog.front().size();
+				pendingLog.pop_front();
+				frontOffset = 0;
+				logWriteFailures = 0;
+				++droppedLogBlocks;
+				return;
+			}
+			logWriteFailures = 0;
+			if (droppedLogBlocks)
+			{
+				const std::size_t dropped = droppedLogBlocks;
+				droppedLogBlocks = 0;
+				try
+				{
+					std::string note = "[ShapeRecognition] dataset_dropped reason=log_write_failed blocks=" + std::to_string(dropped) + "\n";
+					pendingLogBytes += note.size();
+					pendingLog.push_back(std::move(note));
+				}
+				catch (...) {}
+			}
+			frontOffset += length;
+			if (frontOffset >= pendingLog.front().size())
+			{
+				pendingLogBytes -= pendingLog.front().size();
+				pendingLog.pop_front();
+				frontOffset = 0;
+			}
+		}
+
+		void Evict()
+		{
+			while (window.entries.size() > kMaximumCandidateStrokeCount)
+			{
+				const std::uint32_t group = window.entries.front().group;
+				if (group == 0) { window.entries.erase(window.entries.begin()); continue; }
+				// 被代表的组整体淘汰，不拆开。
+				std::erase_if(window.entries, [&](const Entry& entry) { return entry.group == group; });
+				std::erase_if(window.groups, [&](const Group& value) { return value.id == group; });
+			}
+		}
+
+		void AcceptRecord(const RecognitionStrokeRef& record, std::int64_t enqueueQpc)
+		{
+			const RecognitionStroke& value = *record;
+			// 追加前内容戳接不上（中间有撤回、擦除、别的提交等），或换了场景：先清空再放入。
+			const bool continuous = window.valid && SameInkGuid(window.pageGuid, value.pageGuid) &&
+				window.sceneGeneration == value.sceneGeneration && window.lastStamp == value.contentStampBefore;
+			if (!continuous) window.Restart(value.pageGuid, value.sceneGeneration);
+			window.entries.push_back({ record, 0, enqueueQpc });
+			window.lastStamp = value.contentStampAfter;
+			Evict();
+		}
+
+		void AcceptApplied(const RecognitionAppliedNotice& notice, std::uint64_t baseStamp)
+		{
+			const auto restartAfter = [&]
+			{
+				window.Restart(notice.pageGuid, notice.sceneGeneration);
+				window.lastStamp = notice.contentStampAfter;
+			};
+			const bool continuous = window.valid && SameInkGuid(window.pageGuid, notice.pageGuid) &&
+				window.sceneGeneration == notice.sceneGeneration && window.lastStamp == baseStamp;
+			const std::size_t count = notice.origins.size();
+			// 不做再识别时，纠正落地后窗口从头开始（只接上内容戳）。
+			if (!options.reRecognition || !continuous || count == 0 || count > window.entries.size()) { restartAfter(); return; }
+			// 回执的来源须正好是窗口末尾的若干条。
+			const std::size_t begin = window.entries.size() - count;
+			for (std::size_t i = 0; i < count; ++i)
+				if (window.entries[begin + i].record->originId != notice.origins[i]) { restartAfter(); return; }
+			// 再识别落地时，后来各笔被重新追加，换上新的历史项。
+			for (const auto& [origin, item] : notice.reappended)
+			{
+				for (std::size_t i = begin; i < window.entries.size(); ++i)
+				{
+					Entry& entry = window.entries[i];
+					if (entry.record->originId != origin) continue;
+					auto copy = std::make_shared<RecognitionStroke>(*entry.record);
+					copy->item = item;
+					entry.record = std::move(copy);
+				}
+			}
+			// 这些原稿合成一个新组，由纠正图形代表；被吸收的旧组随之消失。
+			for (std::size_t i = begin; i < window.entries.size(); ++i)
+			{
+				const std::uint32_t old = window.entries[i].group;
+				if (old) std::erase_if(window.groups, [&](const Group& value) { return value.id == old; });
+			}
+			const std::uint32_t id = window.nextGroup++;
+			for (std::size_t i = begin; i < window.entries.size(); ++i) window.entries[i].group = id;
+			window.groups.push_back({ id, notice.representative });
+			window.lastStamp = notice.contentStampAfter;
+		}
+
+		const Group* FindGroup(std::uint32_t id) const noexcept
+		{
+			for (const Group& group : window.groups) if (group.id == id) return &group;
+			return nullptr;
+		}
+
+		// 对窗口末尾识别一次；被取消时 cancelled 为真。
+		std::optional<RecognitionProposal> Recognize(std::uint64_t task, bool& cancelled, std::string& dataset,
+			std::optional<ShapeRecognitionDatasetDiagnostics>& diagnostics)
+		{
+			const std::size_t count = window.entries.size();
+			std::vector<const RecognitionStroke*> view(count);
+			for (std::size_t i = 0; i < count; ++i) view[i] = window.entries[i].record.get();
+			// 允许的后缀起点：普通笔画且其后没有组（普通提案）；或一个组的首条、其后没有别的组且至少跟着一笔（再识别）。
+			std::vector<std::uint8_t> allowed(count, 0);
+			// 从末尾往前扫：离末尾最近的组之后的普通笔画可作起点；那个组的首条在其后有笔画时也可作起点；
+			// 更早的位置都不行（多个组交错不做再识别）。
+			std::uint32_t nearestGroup = 0;
+			bool olderGroupSeen = false;
+			for (std::size_t i = count; i-- > 0 && !olderGroupSeen;)
+			{
+				const std::uint32_t group = window.entries[i].group;
+				if (group == 0) { allowed[i] = nearestGroup == 0; continue; }
+				if (nearestGroup == 0) nearestGroup = group;
+				else if (group != nearestGroup) { olderGroupSeen = true; break; }
+				const bool first = i == 0 || window.entries[i - 1].group != group;
+				const bool followed = window.entries.back().group != group;
+				allowed[i] = options.reRecognition && first && followed && FindGroup(group) != nullptr;
+			}
+			const bool diagnosticsEnabled = ShapeRecognitionDiagnosticsEnabled();
+			diagnostics.reset();
+			if (diagnosticsEnabled) diagnostics.emplace();
+			RecognitionCancelState cancelState{ &taskGeneration, &stop, task };
+			const CV::ShapeRecognitionCancellation cancellation{ &PollRecognitionCancel, &cancelState };
+			ShapeGroupRecognitionOptions recognitionOptions;
+			recognitionOptions.maximumFullEvaluations = 0;
+			recognitionOptions.suffixStartAllowed = allowed;
+			recognitionOptions.cancellation = &cancellation;
+			const std::int64_t startQpc = CurrentQpc();
+			std::optional<ShapeGroupRecognition> result = RecognizeShapeGroup(view, recognitionOptions,
+				diagnostics ? &*diagnostics : nullptr);
+			const std::int64_t completeQpc = CurrentQpc();
+			if (PollRecognitionCancel(&cancelState))
+			{
+				// 被取消的识别不写完整数据集，只记一行。
+				cancelled = true;
+				diagnostics.reset();
+				if (diagnosticsEnabled)
+					dataset = "[ShapeRecognition] recognition=cancelled strokes=" + std::to_string(count) +
+						" compute_us=" + std::to_string(QpcMicroseconds(startQpc, completeQpc)) + "\n";
+				return std::nullopt;
+			}
+			const Entry& newest = window.entries.back();
+			std::optional<RecognitionProposal> proposal;
+			if (result)
+			{
+				proposal.emplace();
+				RecognitionProposal& value = *proposal;
+				value.id = nextRecognitionProposalId.fetch_add(1, std::memory_order_relaxed);
+				value.pageGuid = newest.record->pageGuid;
+				value.sceneGeneration = newest.record->sceneGeneration;
+				value.interactionGeneration = newest.record->interactionGeneration;
+				value.contentStamp = newest.record->contentStampAfter;
+				value.correctionVersion = newest.record->correctionVersion;
+				const std::size_t begin = count - result->strokeCount;
+				for (std::size_t i = begin; i < count; ++i) value.sourceOrigins.push_back(window.entries[i].record->originId);
+				const std::uint32_t group = window.entries[begin].group;
+				if (group != 0)
+				{
+					RecognitionRepresentedGroupProposal represented;
+					represented.representative = FindGroup(group)->representative;
+					for (std::size_t i = begin; i < count; ++i)
+						(window.entries[i].group == group ? represented.originals : represented.followers)
+							.push_back(window.entries[i].record->item);
+					value.expectedVisibleItems.push_back(represented.representative);
+					value.expectedVisibleItems.insert(value.expectedVisibleItems.end(),
+						represented.followers.begin(), represented.followers.end());
+					value.represented = std::move(represented);
+				}
+				else
+					for (std::size_t i = begin; i < count; ++i) value.expectedVisibleItems.push_back(window.entries[i].record->item);
+				value.result = std::move(result);
+				value.enqueueQpc = newest.enqueueQpc;
+				value.startQpc = startQpc;
+				value.completeQpc = completeQpc;
+			}
+			if (diagnostics)
+			{
+				diagnostics->proposalId = proposal ? proposal->id : 0;
+				diagnostics->queueMicroseconds = QpcMicroseconds(newest.enqueueQpc, startQpc);
+				diagnostics->computeMicroseconds = QpcMicroseconds(startQpc, completeQpc);
+			}
+			return proposal;
+		}
+
+		void Run() noexcept
+		{
+			try
+			{
+				std::unique_lock lock(mutex);
+				for (;;)
+				{
+					changed.wait(lock, [&]
+					{
+						return stop.load(std::memory_order_acquire) || !queue.empty() || !pendingLog.empty();
+					});
+					if (stop.load(std::memory_order_acquire)) break;
+					if (queue.empty())
+					{
+						// 没有待识别任务时才写诊断，一次一批；批与批之间回来检查新任务与停止。
+						std::string chunk = PeekLogChunkLocked();
+						lock.unlock();
+						WriteShapeRecognitionStartupMarker();
+						const bool written = ::Inkeys::Log::WriteReliable(::Inkeys::Log::Channel::ShapeRecognition,
+							::Inkeys::Log::Module::Draw3, ::Inkeys::Log::Level::Info, chunk, kLogWriteTimeoutMilliseconds);
+						lock.lock();
+						FinishLogChunkLocked(chunk.size(), written);
+						continue;
+					}
+					std::deque<Message> messages;
+					messages.swap(queue);
+					queuedBytes = 0;
+					const std::uint64_t reset = resetGeneration;
+					const std::uint64_t task = taskGeneration.load(std::memory_order_acquire);
+					lock.unlock();
+					std::optional<RecognitionProposal> proposal;
+					std::optional<ShapeRecognitionDatasetDiagnostics> datasetDiagnostics;
+					std::string dataset;
+					bool cancelled = false;
+					try
+					{
+						bool recognize = false;
+						for (Message& message : messages)
+						{
+							// 旧重置代次的记录与回执一律丢弃：旧回执不得恢复代表关系。
+							if (message.resetGeneration < reset) continue;
+							if (windowResetGeneration < message.resetGeneration)
+							{
+								window = {};
+								windowResetGeneration = message.resetGeneration;
+							}
+							if (message.record)
+							{
+								AcceptRecord(message.record, message.enqueueQpc);
+								recognize = true;
+							}
+							else if (message.applied)
+							{
+								AcceptApplied(*message.applied, message.applied->baseContentStamp);
+								recognize = false;
+							}
+						}
+						if (windowResetGeneration < reset)
+						{
+							window = {};
+							windowResetGeneration = reset;
+						}
+						if (recognize && !window.entries.empty())
+							proposal = Recognize(task, cancelled, dataset, datasetDiagnostics);
+					}
+					catch (...)
+					{
+						// 单个任务失败只丢弃该任务，窗口从头开始。
+						window = {};
+						proposal.reset();
+					}
+					lock.lock();
+					bool publish = false;
+					// 发布前在同一把锁下复查停止、重置代次与任务代次。
+					if (proposal && !stop.load(std::memory_order_acquire) && resetGeneration == reset &&
+						taskGeneration.load(std::memory_order_acquire) == task)
+					{
+						mailbox = std::move(proposal);
+						publish = true;
+					}
+					lock.unlock();
+					if (publish && options.wake) options.wake(options.wakeContext);
+					// 数据集排在提案交付之后格式化与排队，不拖延交付。
+					if (datasetDiagnostics)
+					{
+						try { dataset = FormatShapeRecognitionDatasetDiagnostics(*datasetDiagnostics); }
+						catch (...) { dataset.clear(); }
+						datasetDiagnostics.reset();
+					}
+					lock.lock();
+					if (!dataset.empty()) QueueLogLocked(std::move(dataset));
+				}
+			}
+			catch (...)
+			{
+				// 线程本身无法继续：停用识别，绘制不受影响。
+				try
+				{
+					std::scoped_lock lock(mutex);
+					failed = true;
+					mailbox.reset();
+				}
+				catch (...) {}
+				(void)WriteShapeRecognitionLogText("[ShapeRecognition] worker=failed\n");
+			}
+		}
+	};
+
+	ShapeRecognitionWorker::ShapeRecognitionWorker(Options options)
+		: state_(std::make_unique<State>(options))
+	{
+		if (!options.startThread) return;
+		try
+		{
+			state_->thread = std::thread([state = state_.get()] { state->Run(); });
+		}
+		catch (...)
+		{
+			state_->failed = true;
+		}
+	}
+
+	ShapeRecognitionWorker::~ShapeRecognitionWorker()
+	{
+		RequestStop();
+		if (state_->thread.joinable()) state_->thread.join();
+	}
+
+	bool ShapeRecognitionWorker::Running() const noexcept
+	{
+		try
+		{
+			std::scoped_lock lock(state_->mutex);
+			return state_->thread.joinable() && !state_->failed && !state_->stop.load(std::memory_order_acquire);
+		}
+		catch (...) { return false; }
+	}
+
+	void ShapeRecognitionWorker::Submit(RecognitionStrokeRef record) noexcept
+	{
+		if (!record) return;
+		State& state = *state_;
+		std::unique_lock<std::mutex> lock;
+		try { lock = std::unique_lock<std::mutex>(state.mutex); }
+		catch (...) { return; }
+		if (state.stop.load(std::memory_order_acquire) || state.failed) return;
+		const std::size_t bytes = RecognitionRecordBytes(*record);
+		// 放不下时不排队：这一组笔画不参与识别，窗口从头开始。
+		if (state.queue.size() >= state.options.maximumQueuedMessages ||
+			state.queuedBytes + bytes > state.options.maximumQueuedBytes)
+		{
+			state.ResetLocked();
+			state.changed.notify_one();
+			return;
+		}
+		try
+		{
+			state.queue.push_back({ state.resetGeneration, std::move(record), std::nullopt, bytes, CurrentQpc() });
+		}
+		catch (...)
+		{
+			state.ResetLocked();
+			state.changed.notify_one();
+			return;
+		}
+		state.queuedBytes += bytes;
+		state.taskGeneration.fetch_add(1, std::memory_order_acq_rel);
+		state.changed.notify_one();
+	}
+
+	void ShapeRecognitionWorker::SubmitApplied(RecognitionAppliedNotice notice) noexcept
+	{
+		State& state = *state_;
+		std::unique_lock<std::mutex> lock;
+		try { lock = std::unique_lock<std::mutex>(state.mutex); }
+		catch (...) { return; }
+		if (state.stop.load(std::memory_order_acquire) || state.failed) return;
+		try
+		{
+			State::Message message;
+			message.resetGeneration = state.resetGeneration;
+			message.applied = std::move(notice);
+			message.enqueueQpc = CurrentQpc();
+			state.queue.push_back(std::move(message));
+		}
+		catch (...)
+		{
+			state.ResetLocked();
+		}
+		state.changed.notify_one();
+	}
+
+	void ShapeRecognitionWorker::Reset() noexcept
+	{
+		try
+		{
+			std::scoped_lock lock(state_->mutex);
+			state_->ResetLocked();
+			state_->changed.notify_one();
+		}
+		catch (...)
+		{
+			// 取不到锁时至少作废在途任务：发布前的复查会看到任务代次变化。
+			state_->taskGeneration.fetch_add(1, std::memory_order_acq_rel);
+		}
+	}
+
+	void ShapeRecognitionWorker::RequestStop() noexcept
+	{
+		// 停止标志先置上：即使取锁失败，线程在下一次轮询或等待复查时也会退出。
+		state_->stop.store(true, std::memory_order_release);
+		state_->taskGeneration.fetch_add(1, std::memory_order_acq_rel);
+		try
+		{
+			std::scoped_lock lock(state_->mutex);
+			state_->mailbox.reset();
+		}
+		catch (...) {}
+		state_->changed.notify_all();
+	}
+
+	std::optional<RecognitionProposal> ShapeRecognitionWorker::TakeProposal() noexcept
+	{
+		try
+		{
+			std::scoped_lock lock(state_->mutex);
+			std::optional<RecognitionProposal> proposal = std::move(state_->mailbox);
+			state_->mailbox.reset();
+			return proposal;
+		}
+		catch (...) { return std::nullopt; }
+	}
+
+	std::uint64_t ShapeRecognitionWorker::ResetGeneration() const noexcept
+	{
+		try
+		{
+			std::scoped_lock lock(state_->mutex);
+			return state_->resetGeneration;
+		}
+		catch (...) { return 0; }
+	}
+
+	std::size_t ShapeRecognitionWorker::QueuedMessageCount() const noexcept
+	{
+		try
+		{
+			std::scoped_lock lock(state_->mutex);
+			return state_->queue.size();
+		}
+		catch (...) { return 0; }
+	}
 }

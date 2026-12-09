@@ -1,6 +1,10 @@
 ﻿#include <algorithm>
 #include <array>
 #include <cmath>
+#include <condition_variable>
+#include <memory>
+#include <mutex>
+#include <thread>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -827,6 +831,78 @@ namespace
 		if (!Expect(RecognizeShape({ Line(30,0,150,0,3), Line(180,30,180,70,3),
 			Line(150,100,30,100,3), Line(0,70,0,30,3) }).type == ShapeType::Unknown,
 			"four isolated stubs do not establish a rectangle")) ++failures;
+
+		// 前置过滤：在任何拟合之前否决，不产生任何模型假设。
+		ShapeRecognitionContext screenPen;
+		screenPen.inputClass = ShapeInputClass::ScreenPen;
+		{
+			// 一行连笔手写：高 90 DIP、宽 420 DIP 的锯齿，凸包够大，但大部分笔迹在凸包内部。
+			CvStroke cursive;
+			for (int i = 0; i <= 14; ++i)
+				cursive.push_back({ 30.0f * static_cast<float>(i), (i % 2) ? 90.0f : 0.0f, 3.0f });
+			ShapeRecognitionDiagnostics diagnostics;
+			const auto evaluation = EvaluateSample({ cursive }, screenPen, &diagnostics);
+			if (!Expect(evaluation.result.type == ShapeType::Unknown && evaluation.count == 0 &&
+				diagnostics.rejectionReason == Reason::OffEdgeRatioTooHigh,
+				"a row of handwriting is rejected before any fitting")) ++failures;
+		}
+		{
+			// 凸包短边低于书写大小保护（屏幕笔桌面档 72 DIP）的小方块。
+			ShapeRecognitionDiagnostics diagnostics;
+			const auto evaluation = EvaluateSample({ HandDrawn(Closed({ { 0, 0 }, { 64, 0 }, { 64, 64 }, { 0, 64 } }), 0.5f, 3.0f) },
+				screenPen, &diagnostics);
+			if (!Expect(evaluation.result.type == ShapeType::Unknown && evaluation.count == 0 &&
+				diagnostics.rejectionReason == Reason::ShapeTooSmall,
+				"a shape whose hull is below the writing size is rejected before any fitting")) ++failures;
+		}
+		{
+			// 尺寸判定以贴合最好的模型为准：一边一笔、四角各冲出 10 DIP 的 66×110 矩形，凸包 86×130 过了门槛，
+			// 去掉出头后矩形短边 66 DIP 低于屏幕笔桌面档的 72 DIP。矩形只因太小被否决，整组不纠正。
+			ShapeRecognitionDiagnostics diagnostics;
+			const auto evaluation = EvaluateSample(EdgeStrokes({ { 0, 0 }, { 66, 0 }, { 66, 110 }, { 0, 110 } }, 0.5f, -10.0f, 3.0f),
+				screenPen, &diagnostics);
+			if (!Expect(evaluation.result.type == ShapeType::Unknown && evaluation.vetoed &&
+				diagnostics.rejectionReason == Reason::ShapeTooSmall && evaluation.count > 0,
+				"when the best-fitting model is only too small, no other model replaces it")) ++failures;
+		}
+		{
+			// 笔画在角上冲出头（短边的 20%）的矩形不被贴边比例过滤误伤。
+			const auto overshoot = EvaluateSample(EdgeStrokes({ { 0, 0 }, { 300, 0 }, { 300, 120 }, { 0, 120 } }, 2.0f, -24.0f), screenPen);
+			if (!Expect(overshoot.result.type == ShapeType::AxisAlignedRectangle,
+				"a rectangle whose strokes overshoot the corners passes the off-hull filter")) ++failures;
+		}
+		{
+			// 实测（2026-12-09 20:46 日志第 134、137、141、146 次抬笔）：想画圆，却被纠正成斜矩形、四边形、正六边形、正五边形。
+			// 前两个起笔带回钩，椭圆只因尾巴或缺口被否决，多边形靠角区吸收了回钩；后两个画得不圆，“角”是圆弧。
+			// 宁可不纠正，也不能纠正成错误的图形：整组否决、保留原稿。点列取自日志（DIP），按每笔约 120 点抽样。
+			const std::vector<CvStroke> circles = {
+				{ { 512.1f, 435.7f, 1.3f }, { 512.1f, 435.8f, 1.3f }, { 512.2f, 435.9f, 1.3f }, { 512.5f, 436.2f, 1.3f }, { 513.0f, 436.6f, 1.3f }, { 513.8f, 437.4f, 1.4f }, { 515.0f, 438.4f, 1.4f }, { 516.4f, 439.6f, 1.4f }, { 518.0f, 441.0f, 1.5f }, { 520.2f, 442.9f, 1.5f }, { 523.2f, 445.3f, 1.5f }, { 526.6f, 447.9f, 1.6f }, { 530.1f, 450.6f, 1.6f }, { 533.5f, 453.3f, 1.7f }, { 537.8f, 456.4f, 1.7f }, { 542.0f, 459.3f, 1.8f }, { 546.1f, 462.0f, 1.8f }, { 550.3f, 464.8f, 1.9f }, { 554.3f, 467.3f, 1.9f }, { 558.3f, 469.6f, 1.9f }, { 561.9f, 471.7f, 2.0f }, { 565.5f, 473.5f, 2.0f }, { 569.0f, 475.1f, 2.0f }, { 571.9f, 476.4f, 2.0f }, { 575.0f, 477.5f, 2.0f }, { 578.7f, 478.7f, 1.9f }, { 582.6f, 479.8f, 1.9f }, { 586.7f, 480.6f, 1.9f }, { 590.1f, 481.1f, 1.8f }, { 593.7f, 481.5f, 1.8f }, { 597.6f, 481.7f, 1.8f }, { 601.4f, 481.8f, 1.7f }, { 605.4f, 481.6f, 1.7f }, { 609.4f, 481.1f, 1.6f }, { 613.6f, 480.4f, 1.6f }, { 617.3f, 479.6f, 1.6f }, { 620.6f, 478.6f, 1.6f }, { 623.6f, 477.6f, 1.7f }, { 626.4f, 476.4f, 1.7f }, { 629.6f, 474.8f, 1.8f }, { 632.8f, 472.9f, 1.8f }, { 635.8f, 470.9f, 1.8f }, { 638.5f, 468.8f, 1.9f }, { 641.2f, 466.6f, 1.9f }, { 644.1f, 463.8f, 2.0f }, { 646.8f, 461.0f, 2.0f }, { 649.2f, 458.0f, 2.0f }, { 651.4f, 455.2f, 2.0f }, { 653.4f, 452.5f, 2.0f }, { 655.8f, 448.6f, 2.0f }, { 658.1f, 444.8f, 2.0f }, { 660.0f, 441.1f, 2.0f }, { 661.8f, 437.4f, 2.1f }, { 663.5f, 433.7f, 2.1f }, { 665.2f, 429.3f, 2.1f }, { 666.8f, 424.7f, 2.1f }, { 668.2f, 419.9f, 2.2f }, { 669.5f, 414.9f, 2.2f }, { 670.6f, 409.9f, 2.3f }, { 671.5f, 404.8f, 2.3f }, { 672.1f, 399.9f, 2.3f }, { 672.7f, 394.8f, 2.4f }, { 673.0f, 389.5f, 2.4f }, { 673.1f, 384.6f, 2.5f }, { 673.0f, 379.9f, 2.5f }, { 672.8f, 375.6f, 2.6f }, { 672.4f, 371.5f, 2.6f }, { 671.8f, 367.7f, 2.6f }, { 670.9f, 363.0f, 2.7f }, { 669.6f, 358.6f, 2.7f }, { 668.2f, 354.4f, 2.7f }, { 666.5f, 350.4f, 2.8f }, { 664.7f, 346.6f, 2.8f }, { 662.7f, 343.0f, 2.8f }, { 660.3f, 339.1f, 2.8f }, { 657.8f, 335.5f, 2.8f }, { 655.1f, 332.1f, 2.8f }, { 652.0f, 328.4f, 2.8f }, { 648.7f, 324.9f, 2.8f }, { 645.4f, 321.6f, 2.8f }, { 641.9f, 318.4f, 2.7f }, { 638.2f, 315.2f, 2.7f }, { 634.3f, 312.2f, 2.7f }, { 630.5f, 309.5f, 2.6f }, { 626.3f, 306.8f, 2.6f }, { 621.8f, 304.1f, 2.6f }, { 617.5f, 301.8f, 2.6f }, { 613.1f, 299.7f, 2.6f }, { 608.7f, 297.9f, 2.6f }, { 604.1f, 296.2f, 2.6f }, { 599.4f, 294.9f, 2.6f }, { 594.6f, 293.8f, 2.6f }, { 589.5f, 292.9f, 2.7f }, { 584.6f, 292.4f, 2.7f }, { 579.9f, 292.1f, 2.7f }, { 575.6f, 292.2f, 2.7f }, { 571.3f, 292.5f, 2.7f }, { 567.0f, 293.0f, 2.7f }, { 562.2f, 294.0f, 2.7f }, { 556.9f, 295.6f, 2.7f }, { 551.9f, 297.4f, 2.6f }, { 546.8f, 299.7f, 2.6f }, { 541.6f, 302.6f, 2.6f }, { 536.5f, 306.0f, 2.7f }, { 531.1f, 310.0f, 2.7f }, { 525.6f, 314.8f, 2.7f }, { 520.8f, 319.4f, 2.8f }, { 516.4f, 324.2f, 2.8f }, { 512.5f, 328.8f, 2.8f }, { 508.8f, 333.8f, 2.9f }, { 505.2f, 339.1f, 2.9f }, { 501.2f, 346.0f, 2.9f }, { 497.8f, 352.5f, 2.9f }, { 495.0f, 358.8f, 2.9f }, { 492.1f, 366.6f, 2.9f }, { 489.8f, 374.1f, 2.9f }, { 488.0f, 381.2f, 2.8f }, { 486.5f, 390.0f, 2.7f }, { 485.4f, 398.9f, 2.5f }, { 484.9f, 407.5f, 2.4f }, { 484.9f, 415.7f, 2.2f }, { 485.3f, 423.5f, 2.1f }, { 486.1f, 430.4f, 2.0f }, { 487.0f, 436.5f, 1.9f }, { 488.6f, 443.6f, 1.8f }, { 490.8f, 450.5f, 1.7f }, { 493.0f, 456.0f, 1.7f }, { 493.5f, 456.8f, 1.7f } },
+				{ { 985.1f, 252.7f, 1.0f }, { 985.1f, 252.7f, 1.0f }, { 985.0f, 253.0f, 1.0f }, { 985.0f, 253.3f, 1.0f }, { 985.0f, 253.8f, 1.0f }, { 984.9f, 254.4f, 1.0f }, { 984.9f, 255.3f, 1.0f }, { 984.8f, 256.6f, 1.1f }, { 984.8f, 258.5f, 1.1f }, { 984.7f, 260.8f, 1.1f }, { 984.7f, 263.6f, 1.1f }, { 984.6f, 267.3f, 1.2f }, { 984.7f, 271.3f, 1.2f }, { 984.8f, 275.9f, 1.3f }, { 985.1f, 280.9f, 1.3f }, { 985.4f, 285.5f, 1.4f }, { 985.9f, 290.1f, 1.4f }, { 986.5f, 294.8f, 1.5f }, { 987.1f, 299.2f, 1.5f }, { 988.0f, 303.9f, 1.5f }, { 988.9f, 308.7f, 1.6f }, { 989.9f, 313.1f, 1.6f }, { 991.0f, 317.4f, 1.7f }, { 992.2f, 321.4f, 1.7f }, { 993.4f, 325.3f, 1.7f }, { 994.6f, 328.9f, 1.8f }, { 995.9f, 332.3f, 1.8f }, { 997.5f, 336.0f, 1.9f }, { 999.5f, 340.1f, 1.9f }, { 1001.4f, 343.6f, 2.0f }, { 1003.6f, 347.2f, 2.0f }, { 1006.1f, 350.7f, 2.0f }, { 1008.5f, 353.8f, 2.1f }, { 1011.1f, 356.8f, 2.1f }, { 1013.9f, 359.8f, 2.2f }, { 1016.7f, 362.4f, 2.2f }, { 1019.6f, 364.6f, 2.3f }, { 1022.3f, 366.6f, 2.3f }, { 1025.6f, 368.6f, 2.4f }, { 1029.0f, 370.3f, 2.4f }, { 1032.4f, 371.7f, 2.4f }, { 1035.8f, 372.9f, 2.4f }, { 1038.9f, 373.8f, 2.4f }, { 1042.2f, 374.5f, 2.4f }, { 1045.8f, 375.0f, 2.4f }, { 1048.8f, 375.3f, 2.4f }, { 1052.0f, 375.5f, 2.4f }, { 1054.8f, 375.6f, 2.5f }, { 1057.8f, 375.5f, 2.5f }, { 1061.0f, 375.4f, 2.5f }, { 1064.2f, 375.2f, 2.5f }, { 1067.4f, 374.9f, 2.5f }, { 1071.5f, 374.3f, 2.5f }, { 1075.4f, 373.6f, 2.5f }, { 1078.9f, 372.8f, 2.5f }, { 1082.3f, 371.9f, 2.5f }, { 1085.6f, 370.9f, 2.6f }, { 1088.8f, 369.8f, 2.6f }, { 1092.1f, 368.5f, 2.6f }, { 1095.0f, 367.2f, 2.7f }, { 1097.5f, 365.9f, 2.7f }, { 1100.2f, 364.4f, 2.7f }, { 1102.9f, 362.7f, 2.7f }, { 1105.3f, 361.0f, 2.8f }, { 1107.7f, 359.2f, 2.8f }, { 1109.8f, 357.4f, 2.8f }, { 1112.1f, 355.2f, 2.9f }, { 1114.5f, 352.5f, 2.9f }, { 1116.4f, 350.0f, 3.0f }, { 1118.2f, 347.4f, 3.0f }, { 1119.8f, 344.7f, 3.0f }, { 1121.2f, 341.9f, 3.0f }, { 1122.4f, 339.0f, 3.1f }, { 1123.4f, 335.8f, 3.1f }, { 1124.3f, 332.5f, 3.1f }, { 1124.9f, 329.4f, 3.1f }, { 1125.4f, 326.6f, 3.1f }, { 1125.7f, 323.6f, 3.1f }, { 1125.9f, 320.4f, 3.1f }, { 1126.0f, 316.3f, 3.1f }, { 1125.9f, 312.5f, 3.2f }, { 1125.7f, 309.0f, 3.2f }, { 1125.4f, 305.6f, 3.2f }, { 1125.0f, 302.2f, 3.2f }, { 1124.5f, 298.8f, 3.2f }, { 1123.9f, 295.3f, 3.2f }, { 1123.1f, 291.7f, 3.3f }, { 1122.2f, 288.2f, 3.3f }, { 1121.1f, 284.7f, 3.3f }, { 1119.7f, 280.9f, 3.3f }, { 1118.0f, 277.1f, 3.3f }, { 1116.1f, 273.4f, 3.3f }, { 1114.0f, 269.8f, 3.3f }, { 1111.6f, 266.2f, 3.3f }, { 1109.1f, 262.8f, 3.3f }, { 1106.2f, 259.5f, 3.3f }, { 1103.3f, 256.4f, 3.3f }, { 1100.5f, 253.6f, 3.3f }, { 1097.3f, 250.6f, 3.3f }, { 1093.9f, 247.7f, 3.3f }, { 1090.5f, 244.8f, 3.3f }, { 1086.6f, 241.6f, 3.3f }, { 1082.6f, 238.5f, 3.3f }, { 1078.8f, 235.5f, 3.3f }, { 1074.7f, 232.4f, 3.3f }, { 1070.6f, 229.4f, 3.3f }, { 1066.5f, 226.5f, 3.3f }, { 1062.4f, 223.9f, 3.3f }, { 1058.7f, 221.5f, 3.3f }, { 1054.8f, 219.2f, 3.3f }, { 1050.7f, 217.1f, 3.3f }, { 1047.0f, 215.3f, 3.3f }, { 1043.2f, 213.6f, 3.3f }, { 1039.3f, 212.2f, 3.3f }, { 1035.3f, 211.0f, 3.3f }, { 1031.5f, 210.1f, 3.3f }, { 1027.8f, 209.4f, 3.3f }, { 1024.2f, 209.0f, 3.3f }, { 1020.5f, 208.8f, 3.3f }, { 1016.9f, 208.8f, 3.3f }, { 1013.3f, 209.0f, 3.3f }, { 1009.6f, 209.4f, 3.3f }, { 1005.8f, 210.0f, 3.3f }, { 1002.5f, 210.6f, 3.3f }, { 999.0f, 211.3f, 3.3f }, { 995.5f, 212.2f, 3.3f }, { 992.1f, 213.2f, 3.3f }, { 989.1f, 214.2f, 3.3f }, { 986.4f, 215.1f, 3.3f }, { 983.6f, 216.1f, 3.3f }, { 981.1f, 217.1f, 3.3f }, { 978.9f, 218.1f, 3.3f }, { 976.7f, 219.2f, 3.3f }, { 974.7f, 220.3f, 3.2f }, { 972.9f, 221.4f, 3.2f }, { 971.2f, 222.6f, 3.2f }, { 969.8f, 223.7f, 3.2f }, { 968.5f, 224.8f, 3.2f }, { 967.3f, 226.0f, 3.2f }, { 966.1f, 227.3f, 3.2f }, { 965.1f, 228.7f, 3.2f }, { 964.2f, 230.1f, 3.3f }, { 963.5f, 231.5f, 3.3f }, { 962.8f, 233.0f, 3.3f }, { 962.4f, 234.4f, 3.3f }, { 962.1f, 235.6f, 3.3f }, { 961.8f, 237.1f, 3.3f }, { 961.7f, 238.6f, 3.3f }, { 961.6f, 240.1f, 3.3f }, { 961.6f, 241.5f, 3.4f }, { 961.7f, 242.9f, 3.4f }, { 961.9f, 244.3f, 3.4f }, { 962.1f, 245.5f, 3.4f }, { 962.3f, 246.9f, 3.4f }, { 962.7f, 248.2f, 3.4f }, { 963.2f, 249.6f, 3.4f }, { 963.7f, 250.8f, 3.4f }, { 964.2f, 251.9f, 3.4f }, { 964.8f, 252.9f, 3.4f }, { 965.5f, 253.9f, 3.4f }, { 966.2f, 254.9f, 3.4f }, { 967.0f, 255.8f, 3.4f }, { 967.7f, 256.6f, 3.4f }, { 968.5f, 257.3f, 3.3f }, { 969.2f, 258.0f, 3.3f }, { 969.9f, 258.6f, 3.2f }, { 970.5f, 259.2f, 3.1f }, { 971.1f, 259.7f, 2.9f }, { 971.7f, 260.2f, 2.8f }, { 972.3f, 260.6f, 2.7f }, { 973.0f, 261.2f, 2.6f }, { 973.7f, 261.7f, 2.4f }, { 974.3f, 262.1f, 2.3f }, { 974.9f, 262.5f, 2.2f }, { 975.6f, 263.0f, 2.1f }, { 976.3f, 263.4f, 2.0f }, { 976.7f, 263.5f, 2.0f } },
+				{ { 416.8f, 564.8f, 1.3f }, { 416.8f, 564.8f, 1.3f }, { 416.7f, 564.9f, 1.4f }, { 416.5f, 565.0f, 1.4f }, { 416.1f, 565.4f, 1.5f }, { 415.7f, 566.1f, 1.6f }, { 415.3f, 567.1f, 1.7f }, { 414.9f, 568.3f, 1.8f }, { 414.7f, 569.9f, 1.9f }, { 414.6f, 572.0f, 2.0f }, { 414.6f, 574.3f, 2.1f }, { 414.6f, 576.8f, 2.2f }, { 414.7f, 579.1f, 2.3f }, { 414.8f, 581.0f, 2.3f }, { 415.1f, 582.9f, 2.4f }, { 415.4f, 584.6f, 2.5f }, { 416.0f, 586.7f, 2.6f }, { 416.8f, 588.7f, 2.7f }, { 417.6f, 590.7f, 2.7f }, { 418.6f, 592.8f, 2.7f }, { 419.5f, 594.8f, 2.7f }, { 420.7f, 597.0f, 2.6f }, { 421.7f, 598.9f, 2.6f }, { 422.7f, 600.6f, 2.6f }, { 423.8f, 602.0f, 2.6f }, { 424.8f, 603.2f, 2.6f }, { 426.1f, 604.3f, 2.6f }, { 427.3f, 605.3f, 2.6f }, { 428.4f, 606.1f, 2.6f }, { 429.9f, 607.0f, 2.6f }, { 431.3f, 607.9f, 2.6f }, { 432.8f, 608.8f, 2.6f }, { 434.2f, 609.7f, 2.6f }, { 435.7f, 610.6f, 2.6f }, { 437.0f, 611.4f, 2.6f }, { 438.3f, 612.2f, 2.6f }, { 439.6f, 612.8f, 2.6f }, { 440.9f, 613.5f, 2.6f }, { 442.3f, 614.1f, 2.6f }, { 443.9f, 614.7f, 2.6f }, { 445.9f, 615.2f, 2.6f }, { 447.9f, 615.5f, 2.6f }, { 449.9f, 615.7f, 2.6f }, { 452.1f, 615.8f, 2.6f }, { 453.8f, 615.8f, 2.6f }, { 456.1f, 615.7f, 2.6f }, { 458.2f, 615.6f, 2.6f }, { 460.5f, 615.5f, 2.6f }, { 462.8f, 615.4f, 2.6f }, { 465.0f, 615.4f, 2.6f }, { 467.1f, 615.4f, 2.6f }, { 469.3f, 615.5f, 2.6f }, { 471.2f, 615.6f, 2.7f }, { 473.3f, 615.7f, 2.7f }, { 475.2f, 615.9f, 2.7f }, { 476.8f, 615.9f, 2.7f }, { 478.8f, 615.7f, 2.8f }, { 480.7f, 615.3f, 2.8f }, { 482.5f, 614.9f, 2.8f }, { 484.5f, 614.2f, 2.8f }, { 486.6f, 613.4f, 2.8f }, { 488.8f, 612.5f, 2.8f }, { 491.3f, 611.4f, 2.8f }, { 493.5f, 610.2f, 2.8f }, { 495.7f, 608.8f, 2.8f }, { 497.6f, 607.3f, 2.8f }, { 499.2f, 605.7f, 2.8f }, { 500.7f, 603.7f, 2.8f }, { 502.3f, 601.0f, 2.8f }, { 503.8f, 598.3f, 2.8f }, { 505.2f, 595.4f, 2.8f }, { 506.3f, 592.9f, 2.9f }, { 507.3f, 590.2f, 2.9f }, { 508.1f, 587.6f, 2.9f }, { 508.6f, 585.1f, 2.9f }, { 508.9f, 582.4f, 2.9f }, { 509.0f, 579.6f, 2.9f }, { 508.8f, 577.0f, 3.0f }, { 508.4f, 574.4f, 3.0f }, { 507.6f, 571.7f, 3.0f }, { 506.7f, 569.2f, 3.0f }, { 505.6f, 566.6f, 3.1f }, { 504.4f, 564.1f, 3.1f }, { 502.9f, 561.4f, 3.2f }, { 501.4f, 558.8f, 3.2f }, { 499.8f, 556.3f, 3.1f }, { 497.9f, 554.0f, 3.2f }, { 495.9f, 551.9f, 3.2f }, { 493.7f, 550.0f, 3.1f }, { 491.6f, 548.4f, 3.2f }, { 489.2f, 546.7f, 3.2f }, { 486.9f, 544.9f, 3.1f }, { 484.6f, 543.1f, 3.2f }, { 482.8f, 541.7f, 3.2f }, { 481.0f, 540.3f, 3.2f }, { 479.4f, 539.0f, 3.2f }, { 477.5f, 537.7f, 3.2f }, { 475.9f, 536.7f, 3.2f }, { 474.7f, 536.1f, 3.2f }, { 473.3f, 535.7f, 3.2f }, { 471.0f, 535.4f, 3.2f }, { 468.2f, 535.2f, 3.2f }, { 465.0f, 535.2f, 3.2f }, { 462.3f, 535.3f, 3.2f }, { 459.9f, 535.6f, 3.2f }, { 457.4f, 536.0f, 3.2f }, { 454.9f, 536.5f, 3.2f }, { 452.4f, 536.9f, 3.2f }, { 450.1f, 537.3f, 3.2f }, { 447.6f, 537.8f, 3.2f }, { 445.4f, 538.3f, 3.2f }, { 443.4f, 538.9f, 3.2f }, { 441.4f, 539.6f, 3.2f }, { 440.0f, 540.3f, 3.2f }, { 438.2f, 541.2f, 3.2f }, { 436.8f, 542.1f, 3.2f }, { 435.0f, 543.4f, 3.2f }, { 433.3f, 544.9f, 3.2f }, { 431.7f, 546.5f, 3.2f }, { 430.0f, 548.4f, 3.2f }, { 428.5f, 550.1f, 3.2f }, { 427.2f, 551.8f, 3.2f }, { 426.1f, 553.3f, 3.2f }, { 425.0f, 554.9f, 3.2f }, { 424.0f, 556.4f, 3.2f }, { 423.0f, 557.9f, 3.2f }, { 422.3f, 559.0f, 3.2f }, { 421.7f, 560.1f, 3.2f }, { 421.2f, 561.2f, 3.2f }, { 420.6f, 562.4f, 3.2f }, { 420.1f, 563.4f, 3.2f }, { 419.6f, 564.6f, 3.2f }, { 418.9f, 565.9f, 3.2f }, { 418.1f, 567.2f, 3.2f }, { 417.5f, 568.3f, 3.2f }, { 416.8f, 569.3f, 3.2f }, { 416.0f, 570.2f, 3.2f }, { 415.3f, 571.1f, 3.2f }, { 414.5f, 571.9f, 3.2f }, { 413.9f, 572.6f, 3.2f }, { 413.4f, 573.2f, 3.1f }, { 413.0f, 573.7f, 3.1f }, { 412.8f, 573.9f, 3.1f }, { 412.7f, 574.0f, 3.1f }, { 412.8f, 573.9f, 3.0f }, { 413.2f, 573.6f, 2.8f }, { 413.6f, 573.2f, 2.6f }, { 414.1f, 572.7f, 2.3f }, { 414.6f, 572.1f, 2.2f }, { 414.7f, 572.0f, 2.2f } },
+				{ { 1235.1f, 406.0f, 1.8f }, { 1235.0f, 406.0f, 1.8f }, { 1234.8f, 406.0f, 1.8f }, { 1234.3f, 406.0f, 1.9f }, { 1233.4f, 406.1f, 2.0f }, { 1231.6f, 406.3f, 2.1f }, { 1229.2f, 406.9f, 2.1f }, { 1226.3f, 407.7f, 2.2f }, { 1223.3f, 408.9f, 2.3f }, { 1220.5f, 410.1f, 2.4f }, { 1218.1f, 411.4f, 2.5f }, { 1216.1f, 412.7f, 2.6f }, { 1213.9f, 414.5f, 2.7f }, { 1211.6f, 417.0f, 2.8f }, { 1209.5f, 420.0f, 2.8f }, { 1207.5f, 423.8f, 2.9f }, { 1205.8f, 427.8f, 3.0f }, { 1204.5f, 431.8f, 3.1f }, { 1203.4f, 435.8f, 3.1f }, { 1202.8f, 439.1f, 3.1f }, { 1202.4f, 442.3f, 3.1f }, { 1202.3f, 445.6f, 3.1f }, { 1202.5f, 449.2f, 3.1f }, { 1202.9f, 452.3f, 3.1f }, { 1203.8f, 455.8f, 3.1f }, { 1204.8f, 459.2f, 3.1f }, { 1206.2f, 462.7f, 3.1f }, { 1207.7f, 466.0f, 3.1f }, { 1209.2f, 469.2f, 3.0f }, { 1210.9f, 472.1f, 3.0f }, { 1212.4f, 474.6f, 3.0f }, { 1214.0f, 476.6f, 3.0f }, { 1216.1f, 478.9f, 3.0f }, { 1218.0f, 480.7f, 3.1f }, { 1219.9f, 482.1f, 3.2f }, { 1222.1f, 483.6f, 3.3f }, { 1224.8f, 485.2f, 3.3f }, { 1227.3f, 486.4f, 3.2f }, { 1229.6f, 487.3f, 3.1f }, { 1231.9f, 487.8f, 3.1f }, { 1234.7f, 487.7f, 3.1f }, { 1237.5f, 487.3f, 3.1f }, { 1240.5f, 486.7f, 3.1f }, { 1243.7f, 485.9f, 3.1f }, { 1246.6f, 484.9f, 3.1f }, { 1249.4f, 483.7f, 3.1f }, { 1252.0f, 482.2f, 3.0f }, { 1254.6f, 480.3f, 3.0f }, { 1257.4f, 477.9f, 3.0f }, { 1260.5f, 475.0f, 2.9f }, { 1263.4f, 472.0f, 2.8f }, { 1266.4f, 468.8f, 2.7f }, { 1269.4f, 465.8f, 2.6f }, { 1272.7f, 462.8f, 2.6f }, { 1276.0f, 460.2f, 2.6f }, { 1279.5f, 457.8f, 2.7f }, { 1282.4f, 455.7f, 2.7f }, { 1284.6f, 453.9f, 2.8f }, { 1286.0f, 451.9f, 2.9f }, { 1286.6f, 450.0f, 3.0f }, { 1286.4f, 447.7f, 3.1f }, { 1285.6f, 445.6f, 3.2f }, { 1284.2f, 443.2f, 3.3f }, { 1282.2f, 440.6f, 3.4f }, { 1279.8f, 437.9f, 3.4f }, { 1277.3f, 435.2f, 3.4f }, { 1274.6f, 432.5f, 3.4f }, { 1272.0f, 429.7f, 3.4f }, { 1269.5f, 426.9f, 3.4f }, { 1266.8f, 423.7f, 3.4f }, { 1264.2f, 420.5f, 3.4f }, { 1261.6f, 417.3f, 3.4f }, { 1259.0f, 414.2f, 3.4f }, { 1256.4f, 411.2f, 3.3f }, { 1254.5f, 409.1f, 3.3f }, { 1252.6f, 407.1f, 3.3f }, { 1250.9f, 405.3f, 3.3f }, { 1249.0f, 403.6f, 3.3f }, { 1247.5f, 402.3f, 3.3f }, { 1246.0f, 401.3f, 3.3f }, { 1244.9f, 400.7f, 3.3f }, { 1244.0f, 400.5f, 3.3f }, { 1243.2f, 400.5f, 3.3f }, { 1242.6f, 400.7f, 3.2f }, { 1242.1f, 401.1f, 3.2f }, { 1241.6f, 401.5f, 3.2f }, { 1241.0f, 402.0f, 3.2f }, { 1240.5f, 402.5f, 3.2f }, { 1240.0f, 403.1f, 3.2f }, { 1239.4f, 403.6f, 3.2f }, { 1239.0f, 404.1f, 3.2f }, { 1238.5f, 404.6f, 3.2f }, { 1238.1f, 405.1f, 3.2f }, { 1237.8f, 405.4f, 3.2f }, { 1237.6f, 405.6f, 3.2f }, { 1237.3f, 405.8f, 3.2f }, { 1237.2f, 405.8f, 3.2f }, { 1237.0f, 405.9f, 3.2f }, { 1237.0f, 405.9f, 3.2f }, { 1236.9f, 405.9f, 3.2f }, { 1236.8f, 405.9f, 3.2f }, { 1236.7f, 405.9f, 3.2f }, { 1236.5f, 405.8f, 3.2f }, { 1236.3f, 405.8f, 3.2f }, { 1236.1f, 405.7f, 3.2f }, { 1236.0f, 405.7f, 3.2f }, { 1235.9f, 405.7f, 3.2f }, { 1235.8f, 405.7f, 3.2f }, { 1235.7f, 405.7f, 3.2f }, { 1235.7f, 405.7f, 3.2f }, { 1235.7f, 405.6f, 3.2f }, { 1235.8f, 405.4f, 3.2f }, { 1235.9f, 405.2f, 3.2f }, { 1236.0f, 405.1f, 3.2f }, { 1236.0f, 404.9f, 3.2f }, { 1236.1f, 404.9f, 3.2f }, { 1236.1f, 404.8f, 3.2f }, { 1236.1f, 404.8f, 3.2f }, { 1236.1f, 404.9f, 3.2f }, { 1236.3f, 405.0f, 3.1f }, { 1236.5f, 405.3f, 3.1f }, { 1237.0f, 405.8f, 2.9f }, { 1237.0f, 405.8f, 2.9f } },
+			};
+			for (std::size_t i = 0; i < circles.size(); ++i)
+			{
+				const auto evaluation = EvaluateSample({ circles[i] }, screenPen);
+				if (!Expect(evaluation.result.type == ShapeType::Unknown && evaluation.vetoed,
+					"a badly drawn circle is left as ink instead of becoming a polygon"))
+				{
+					++failures;
+					std::cerr << "  sample=" << i << '\n';
+					DumpEvaluation({ circles[i] }, evaluation);
+				}
+			}
+		}
+		{
+			// 矩形优先：左边向内斜了约 11° 的手绘矩形（对应 14:56 第 7 次抬笔）仍纠正成矩形，不让四边形以细小的领先顶替。
+			const auto skewed = EvaluateSample({ HandDrawn(Closed({ { 36, 0 }, { 300, 0 }, { 300, 180 }, { 0, 180 } }), 1.5f) });
+			if (!Expect(skewed.result.type == ShapeType::AxisAlignedRectangle || skewed.result.type == ShapeType::RotatedRectangle,
+				"a hand-drawn rectangle with one skewed edge stays a rectangle"))
+			{
+				++failures;
+				DumpEvaluation({ HandDrawn(Closed({ { 36, 0 }, { 300, 0 }, { 300, 180 }, { 0, 180 } }), 1.5f) }, skewed);
+			}
+		}
 		return failures;
 	}
 
@@ -943,6 +1019,7 @@ namespace
 			Line(0.0f, 0.0f, 20.0f, 0.0f), Line(20.0f, 0.0f, 20.0f, 20.0f),
 			Line(20.0f, 20.0f, 0.0f, 20.0f), Line(0.0f, 20.0f, 0.0f, 0.0f) },
 			&tinyDiagnostics);
+		// 凸包已低于书写大小保护：在任何拟合之前否决，短边与门槛按凸包报告。
 		if (!Expect(tiny.type == Inkeys::CV::ShapeType::Unknown &&
 			!tinyDiagnostics.accepted &&
 			tinyDiagnostics.rejectionReason ==
@@ -952,10 +1029,8 @@ namespace
 			tinyDiagnostics.thresholds.minimumShortSideWidthMultiple == 8.0f &&
 			std::string_view(Inkeys::CV::ShapeRecognitionRejectReasonName(
 				tinyDiagnostics.rejectionReason)) == "shape_too_small" &&
-			tinyDiagnostics.failedConditionCount >= 1 &&
-			std::isfinite(tinyDiagnostics.edgeCoverage[0]) &&
-			std::isfinite(tinyDiagnostics.totalCoverage) &&
-			std::isfinite(tinyDiagnostics.confidence),
+			tinyDiagnostics.failedConditionCount >= 1 && tinyDiagnostics.hypothesisCount == 0 &&
+			Near(tinyDiagnostics.hullShortSideDip, 20.0f, 0.01f),
 			"rejected sample exposes reason metric and threshold")) ++failures;
 		return failures;
 	}
@@ -997,40 +1072,67 @@ namespace
 			indirectPhysical.minimumConfidence == base.minimumConfidence,
 			"D11 indirect input uses the default profile and ignores the physical scale")) ++failures;
 
-		// 屏幕笔：物理标尺可信时最小短边 14 mm；不可信时按 0.25 mm/DIP 的回退值。
+		// 桌面绘制：屏幕笔 72/10 DIP、手指 80/12 DIP，不受物理标尺影响。
 		ShapeRecognitionContext pen;
 		pen.inputClass = ShapeInputClass::ScreenPen;
 		pen.physicalScaleTrusted = true;
 		pen.millimetersPerDipX = pen.millimetersPerDipY = 0.2f;
-		const ShapeRecognitionThresholds penPhysical = ResolveShapeRecognitionThresholds(pen);
+		const ShapeRecognitionThresholds penDesktop = ResolveShapeRecognitionThresholds(pen);
 		pen.physicalScaleTrusted = false;
-		const ShapeRecognitionThresholds penFallback = ResolveShapeRecognitionThresholds(pen);
-		if (!Expect(penPhysical.inputClass == ShapeInputClass::ScreenPen && penPhysical.physicalScaleApplied &&
-			Near(penPhysical.minimumShortSideDip * 0.2f, 14.0f, 0.1f) &&
-			Near(penPhysical.minimumEdgeBandDip * 0.2f, 2.0f, 0.05f),
-			"D11 screen pen uses millimetres when the physical scale is trusted")) ++failures;
-		if (!Expect(!penFallback.physicalScaleApplied &&
-			Near(penFallback.minimumShortSideDip, 14.0f / 0.25f, 0.1f) &&
-			Near(penFallback.minimumEdgeBandDip, 2.0f / 0.25f, 0.05f),
-			"D11 screen pen falls back to the DIP reference density without a trusted scale")) ++failures;
-
-		// 直接触摸：同一密度下，面板长边越大，最小短边与容差下限越大（20→50 mm、3→6 mm）。
+		const ShapeRecognitionThresholds penDesktopNoScale = ResolveShapeRecognitionThresholds(pen);
+		if (!Expect(penDesktop.inputClass == ShapeInputClass::ScreenPen && !penDesktop.physicalScaleApplied &&
+			penDesktop.minimumShortSideDip == 72.0f && penDesktop.minimumEdgeBandDip == 10.0f &&
+			penDesktopNoScale.minimumShortSideDip == 72.0f && penDesktopNoScale.minimumEdgeBandDip == 10.0f,
+			"desktop mode screen pen uses 72/10 DIP regardless of the physical scale")) ++failures;
 		ShapeRecognitionContext touch;
 		touch.inputClass = ShapeInputClass::DirectTouch;
 		touch.physicalScaleTrusted = true;
 		touch.millimetersPerDipX = touch.millimetersPerDipY = 0.5f;
-		touch.surfaceLongEdgeMillimeters = 300.0f;
-		const ShapeRecognitionThresholds laptop = ResolveShapeRecognitionThresholds(touch);
 		touch.surfaceLongEdgeMillimeters = 1900.0f;
-		const ShapeRecognitionThresholds largeScreen = ResolveShapeRecognitionThresholds(touch);
-		if (!Expect(laptop.inputClass == ShapeInputClass::DirectTouch && laptop.physicalScaleApplied &&
-			largeScreen.minimumShortSideDip > laptop.minimumShortSideDip &&
-			largeScreen.minimumEdgeBandDip > laptop.minimumEdgeBandDip &&
-			Near(laptop.minimumShortSideDip * 0.5f, 20.0f, 0.5f) &&
-			Near(largeScreen.minimumShortSideDip * 0.5f, 50.0f, 0.5f) &&
-			Near(laptop.minimumEdgeBandDip * 0.5f, 3.0f, 0.1f) &&
-			Near(largeScreen.minimumEdgeBandDip * 0.5f, 6.0f, 0.1f),
-			"D11 direct touch scales the minimum size and tolerance with the panel size")) ++failures;
+		const ShapeRecognitionThresholds touchDesktop = ResolveShapeRecognitionThresholds(touch);
+		if (!Expect(touchDesktop.inputClass == ShapeInputClass::DirectTouch && !touchDesktop.physicalScaleApplied &&
+			touchDesktop.minimumShortSideDip == 80.0f && touchDesktop.minimumEdgeBandDip == 12.0f,
+			"desktop mode touch uses 80/12 DIP regardless of the panel size")) ++failures;
+		ShapeRecognitionContext desktopMouse = indirect;
+		desktopMouse.deviceMode = ShapeDeviceMode::LargeTouch;
+		const ShapeRecognitionThresholds largeMouse = ResolveShapeRecognitionThresholds(desktopMouse);
+		if (!Expect(largeMouse.minimumShortSideDip == 56.0f && largeMouse.minimumEdgeBandDip == 6.0f && !largeMouse.physicalScaleApplied,
+			"large-touch mode mouse input keeps the 56/6 DIP profile")) ++failures;
+
+		// 大屏触摸、EDID 可信：最小短边 20 mm + 130 mm×w、容差下限 3 mm + 3 mm×w；w 随长边 320→1200 mm 平滑增长，不低于 0.25。
+		touch.deviceMode = ShapeDeviceMode::LargeTouch;
+		touch.surfaceLongEdgeMillimeters = 1200.0f;
+		const ShapeRecognitionThresholds largeTouch = ResolveShapeRecognitionThresholds(touch);
+		ShapeRecognitionContext largePen = touch;
+		largePen.inputClass = ShapeInputClass::ScreenPen;
+		const ShapeRecognitionThresholds largePenThresholds = ResolveShapeRecognitionThresholds(largePen);
+		touch.surfaceLongEdgeMillimeters = 280.0f;
+		const ShapeRecognitionThresholds smallPanel = ResolveShapeRecognitionThresholds(touch);
+		touch.surfaceLongEdgeMillimeters = 760.0f;
+		const ShapeRecognitionThresholds middlePanel = ResolveShapeRecognitionThresholds(touch);
+		if (!Expect(largeTouch.physicalScaleApplied &&
+			Near(largeTouch.minimumShortSideDip * 0.5f, 150.0f, 0.5f) && Near(largeTouch.minimumEdgeBandDip * 0.5f, 6.0f, 0.1f) &&
+			largePenThresholds.minimumShortSideDip == largeTouch.minimumShortSideDip &&
+			largePenThresholds.minimumEdgeBandDip == largeTouch.minimumEdgeBandDip &&
+			Near(smallPanel.minimumShortSideDip * 0.5f, 52.5f, 0.5f) &&
+			Near(middlePanel.minimumShortSideDip * 0.5f, 20.0f + 130.0f * 0.5f, 0.5f),
+			"large-touch mode with EDID scales from 52 mm to 150 mm, pen and touch alike")) ++failures;
+		// 高密度大屏：150 mm 换算超过 480 DIP 也不截断。
+		touch.surfaceLongEdgeMillimeters = 1900.0f;
+		touch.millimetersPerDipX = touch.millimetersPerDipY = 0.25f;
+		if (!Expect(Near(ResolveShapeRecognitionThresholds(touch).minimumShortSideDip, 600.0f, 0.5f),
+			"large-touch mode does not cap the minimum size at 480 DIP")) ++failures;
+
+		// 大屏触摸、EDID 不可信：按屏幕短边的 14% 与 0.55%；屏幕尺寸也未知时 151/6 DIP。
+		touch.physicalScaleTrusted = false;
+		touch.screenShortSideDip = 2160.0f;
+		const ShapeRecognitionThresholds noEdid = ResolveShapeRecognitionThresholds(touch);
+		touch.screenShortSideDip = 0.0f;
+		const ShapeRecognitionThresholds unknownScreen = ResolveShapeRecognitionThresholds(touch);
+		if (!Expect(!noEdid.physicalScaleApplied && Near(noEdid.minimumShortSideDip, 302.4f, 0.1f) &&
+			Near(noEdid.minimumEdgeBandDip, 11.88f, 0.05f) &&
+			unknownScreen.minimumShortSideDip == 151.0f && unknownScreen.minimumEdgeBandDip == 6.0f,
+			"large-touch mode without EDID falls back to the screen size, not to the desktop profile")) ++failures;
 
 		// D12：同一几何（含笔宽）放大 2 倍并按 2x DPI 识别，类型一致、几何按比例等价。
 		const Path triangle = { { 130, 0 }, { 260, 200 }, { 0, 200 } };
@@ -1142,10 +1244,38 @@ namespace
 		if (!Expect(ResolveShapeRecognitionContext(current,{provenance.data(),1},ids).inputClass == ShapeInputClass::Indirect,
 			"D13 missing provenance falls back to the indirect profile")) ++failures;
 
-		provenance[1].scale.sourceGeneration++;
+		// 手指多笔：每次接触的代次、上下文与光标号本来就不同，物理标尺仍可信；只有来源种类变化才退回。
+		provenance[1].scale.sourceGeneration++; provenance[1].scale.sourceContext++; provenance[1].scale.sourceCursor++;
+		if (!Expect(ResolveShapeRecognitionContext(current,provenance,ids).physicalScaleTrusted,
+			"D7 separate contacts of one source kind keep the physical scale")) ++failures;
+		provenance[1].scale.sourceKind++;
 		if (!Expect(!ResolveShapeRecognitionContext(current,provenance,ids).physicalScaleTrusted &&
 			ResolveShapeRecognitionContext(current,provenance,ids).scaleFallbackReason == Inkeys::CV::ShapeScaleFallbackReason::SourceChanged,
-			"mixed source epochs use DIP")) ++failures;
+			"mixed source kinds use DIP")) ++failures;
+		{
+			// 识别记录：手指多笔与单笔同档；上下文的设备模式与屏幕取最新一笔。
+			std::array<RecognitionStroke, 2> fingers;
+			for (std::size_t i = 0; i < fingers.size(); ++i)
+			{
+				fingers[i].hasProvenance = true;
+				fingers[i].scale = touchScale;
+				fingers[i].scale.sourceCursor = static_cast<std::uint32_t>(10 + i);
+				fingers[i].scale.sourceGeneration = 20 + i;
+				fingers[i].deviceMode = i == 0 ? Inkeys::CV::ShapeDeviceMode::Desktop : Inkeys::CV::ShapeDeviceMode::LargeTouch;
+				fingers[i].screenShortSideDip = 1080.0f;
+			}
+			const RecognitionStroke* both[] = { &fingers[0], &fingers[1] };
+			const RecognitionStroke* single[] = { &fingers[1] };
+			const auto multi = ResolveRecognitionGroupContext(both);
+			const auto one = ResolveRecognitionGroupContext(single);
+			const auto multiThresholds = Inkeys::CV::ResolveShapeRecognitionThresholds(multi);
+			const auto oneThresholds = Inkeys::CV::ResolveShapeRecognitionThresholds(one);
+			if (!Expect(multi.physicalScaleTrusted && multi.inputClass == ShapeInputClass::DirectTouch &&
+				multi.deviceMode == Inkeys::CV::ShapeDeviceMode::LargeTouch &&
+				multiThresholds.minimumShortSideDip == oneThresholds.minimumShortSideDip &&
+				multiThresholds.minimumEdgeBandDip == oneThresholds.minimumEdgeBandDip,
+				"D7 a multi-stroke finger group resolves to the single-stroke tier")) ++failures;
+		}
 		provenance[1].scale = scale;
 		display.generation++;
 		if (!Expect(!ResolveShapeRecognitionContext(CaptureShapeRecognitionScale(display,{}),provenance,ids).physicalScaleTrusted,
@@ -1319,7 +1449,7 @@ namespace
 	}
 
 	// 生成修正计划并断言被替换的笔画数（0 表示不应产生计划）；被替换的必须是最近的若干笔。
-	// 任何情况下单次抬笔的完整评估都不超过 4 次。
+	// 每个后缀至多完整评估一次（不再限 4 次）。
 	std::optional<Inkeys::Drawing::Draw3::ShapeCorrectionPlan> CheckPlan(int& failures, const CanvasFixture& fixture,
 		std::size_t expectedSources, std::string_view name,
 		Inkeys::Drawing::Draw3::ShapeRecognitionDatasetDiagnostics* output = nullptr)
@@ -1338,10 +1468,11 @@ namespace
 			std::cerr << "  plan=" << (plan ? "present" : "absent") << " sources=" << (plan ? plan->sourceItems.size() : 0) << '\n';
 			DumpDataset(dataset);
 		}
-		if (dataset.attempts.size() > 4 || dataset.evaluatedSuffixes.size() > 4)
+		// 完整评估不再限 4 次，但每个后缀至多评估一次。
+		if (dataset.attempts.size() > dataset.collectedStrokeCount || dataset.evaluatedSuffixes.size() > dataset.collectedStrokeCount)
 		{
 			++failures;
-			Expect(false, "full evaluations stay within the per-pen-up bound");
+			Expect(false, "each suffix is fully evaluated at most once");
 			std::cerr << "  case=" << name << '\n';
 			DumpDataset(dataset);
 		}
@@ -1569,7 +1700,7 @@ namespace
 			}
 		}
 
-		// E16：同一矩形重描六遍，每个后缀都有闭合迹象；完整评估次数仍有上界（CheckPlan 内断言）。
+		// E16：同一矩形重描六遍，每个后缀都有闭合迹象；后台识别不再限 4 次，每个后缀各评估一次。
 		{
 			CanvasFixture fixture(0x24);
 			bool appended = true;
@@ -1578,12 +1709,12 @@ namespace
 			if (!Expect(appended, "fixture: retraced rectangles append")) return failures + 1;
 			ShapeRecognitionDatasetDiagnostics retraced;
 			(void)BuildShapeCorrectionPlan(*fixture.canvas, fixture.history, 1.0f, &retraced);
-			// 六个后缀都通过预检；实际评估最小的三组，并为最大的一组保留一个名额。
+			// 六个后缀都通过预检，全部各评估一次。
 			if (!Expect(retraced.collectedStrokeCount == 6 &&
 				retraced.suffixLooksClosed == std::vector<std::uint8_t>(6, 1) &&
-				retraced.evaluatedSuffixes == std::vector<std::size_t>{ 1, 2, 3, 6 } &&
-				retraced.attempts.size() == 4,
-				"E16 many closed-looking suffixes are fully evaluated at most four times"))
+				retraced.evaluatedSuffixes == std::vector<std::size_t>{ 1, 2, 3, 4, 5, 6 } &&
+				retraced.attempts.size() == 6,
+				"E16 every closed-looking suffix is fully evaluated exactly once"))
 			{
 				++failures;
 				DumpDataset(retraced);
@@ -1662,7 +1793,7 @@ namespace
 			(void)BuildShapeCorrectionPlan(*fixture.canvas, fixture.history, 1.0f, &capped);
 			if (!Expect(capped.collectedStrokeCount == 20 &&
 				capped.collectionStopReason == ShapeCandidateCollectionStopReason::MaximumCandidateCount &&
-				capped.attempts.size() <= 4,
+				capped.attempts.size() <= 20,
 				"lookback collects at most twenty related strokes"))
 			{
 				++failures;
@@ -1977,7 +2108,7 @@ namespace
 		if (!Expect(ContainsAll(formattedDataset, {
 			"dpi_scale=1.5000", "record=model", "quality=0.9000", "record=selection",
 			"physical_trusted=false",
-			"record=pen_up_begin format_version=5", "record=stroke ", "stroke_id=7:3",
+			"record=pen_up_begin format_version=6", "record=stroke ", "stroke_id=7:3",
 			"record=stroke_points", "offset=0 count=2 points_dip=[(1.0000:2.0000:3.0000)",
 			"record=stroke_fit_points", "offset=0 count=2 sampled_points_dip=[(1.0000:2.0000:3.0000)",
 			"median_width_px=7.0000", "median_width_dip=4.6667", "replacement_width_px=0.0000",
@@ -2019,7 +2150,7 @@ namespace
 		// F21：开启诊断后，一次接受与一次拒绝的输出都带回找、参数档、闭合测量、耗时与评估次数。
 		const std::string acceptedText = CaptureDatasetText(acceptedDataset);
 		if (!Expect(ContainsAll(acceptedText, {
-			"format_version=5", "record=lookback", "elapsed_us=", "full_evaluations=", "input_class=",
+			"format_version=6", "record=lookback", "elapsed_us=", "full_evaluations=", "input_class=",
 			"largest_gap_dip=", "longest_tail_dip=", "accepted_type=rectangle" }),
 			"F21 accepted pen-up writes the complete version 4 diagnostics")) ++failures;
 		{
@@ -2030,7 +2161,7 @@ namespace
 			const auto rejectedPlan = BuildShapeCorrectionPlan(*fixture.canvas, fixture.history, 1.0f, &rejectedDataset);
 			const std::string rejectedText = CaptureDatasetText(rejectedDataset);
 			if (!Expect(!rejectedPlan.has_value() && !rejectedDataset.accepted && ContainsAll(rejectedText, {
-				"format_version=5", "record=lookback", "elapsed_us=", "full_evaluations=", "input_class=",
+				"format_version=6", "record=lookback", "elapsed_us=", "full_evaluations=", "input_class=",
 				"largest_gap_dip=", "longest_tail_dip=", "accepted_type=unknown", "looped_stroke" }),
 				"F21 rejected pen-up writes the complete version 4 diagnostics"))
 			{
@@ -2042,29 +2173,235 @@ namespace
 		SetShapeRecognitionDiagnosticsEnabled(false);
 		if (!Expect(!ShapeRecognitionDiagnosticsEnabled(),
 			"dataset diagnostics can be disabled independently")) ++failures;
+		// 触发锁存器已随同步识别一起删除：落地时机与有效性由识别线程的提案校验负责（见 RunWorkerTests）。
+		return failures;
+	}
 
-		if (!Expect(CanAttemptShapeRecognition({}), "idle trigger accepts once ready")) ++failures;
-		if (!Expect(!CanAttemptShapeRecognition({ true, false, false, false, false }) &&
-			!CanAttemptShapeRecognition({ false, true, false, false, false }) &&
-			!CanAttemptShapeRecognition({ false, false, true, false, false }) &&
-			!CanAttemptShapeRecognition({ false, false, false, true, false }) &&
-			!CanAttemptShapeRecognition({ false, false, false, false, true }),
-			"trigger rejects every active gate")) ++failures;
+	// 识别线程的合同：只产出最新一组的提案；内容戳接不上时隔断窗口；重置后不产出旧提案；
+	// 队列放不下按断点处理；纠正回执记下代表关系后，再识别的提案带上原稿与后来各笔；停止不遗留线程。
+	int RunWorkerTests()
+	{
+		using namespace Inkeys::Drawing::Draw3;
+		int failures = 0;
+		struct WakeCounter
+		{
+			std::mutex mutex;
+			std::condition_variable changed;
+			int count = 0;
+		} wake;
+		ShapeRecognitionWorker::Options options;
+		options.wake = [](void* context) noexcept
+		{
+			auto& counter = *static_cast<WakeCounter*>(context);
+			{
+				std::scoped_lock lock(counter.mutex);
+				++counter.count;
+			}
+			counter.changed.notify_all();
+		};
+		options.wakeContext = &wake;
+		const auto waitWake = [&](int target)
+		{
+			std::unique_lock lock(wake.mutex);
+			return wake.changed.wait_for(lock, std::chrono::seconds(20), [&] { return wake.count >= target; });
+		};
+		const InkGuid page = CanvasFixture::Guid(41);
+		std::uint64_t nextOrigin = 100;
+		std::uint32_t nextIndex = 0;
+		const auto record = [&](const CvStroke& points, std::uint64_t before, std::uint64_t after)
+		{
+			auto value = std::make_shared<RecognitionStroke>();
+			value->originId = nextOrigin++;
+			value->item = RenderItemId{ nextIndex++, 1 };
+			value->pageGuid = page;
+			value->sceneGeneration = 3;
+			value->interactionGeneration = 9;
+			value->contentStampBefore = before;
+			value->contentStampAfter = after;
+			value->style = PenStyle();
+			for (const CvPoint& point : points) value->points.push_back({ point.x, point.y, point.width });
+			(void)FinalizeRecognitionStrokeBounds(*value);
+			return value;
+		};
+		const Path square = { { 0, 0 }, { 240, 0 }, { 240, 160 }, { 0, 160 } };
+		const auto edges = EdgeStrokes(square, 1.5f);
 
-		ShapeRecognitionTriggerLatch latch;
-		latch.Arm(page.PageGuid(), history.Revision());
-		if (!Expect(latch.Pending() &&
-			!latch.ConsumeIfReady(page.PageGuid(), history.Revision(),
-				{ true, false, false, false, false }) && latch.Pending(),
-			"trigger remains armed while a gate is active")) ++failures;
-		if (!Expect(latch.ConsumeIfReady(page.PageGuid(), history.Revision(), {}) &&
-			!latch.Pending() &&
-			!latch.ConsumeIfReady(page.PageGuid(), history.Revision(), {}),
-			"one pen commit is consumed exactly once")) ++failures;
-		latch.Arm(page.PageGuid(), history.Revision());
-		if (!Expect(!latch.ConsumeIfReady(
-			page.PageGuid(), history.Revision() + 1, {}) && !latch.Pending(),
-			"history change invalidates a pending commit")) ++failures;
+		{
+			// 四边各一笔连续入库：提案来自最新一组（四笔），基准是最后一笔的内容戳。
+			ShapeRecognitionWorker worker(options);
+			const int before = wake.count;
+			for (std::size_t i = 0; i < edges.size(); ++i)
+				worker.Submit(record(edges[i], 10 + i, 11 + i));
+			bool got = waitWake(before + 1);
+			std::optional<RecognitionProposal> proposal = worker.TakeProposal();
+			// 提案可能先就前几笔发布、再被后来的记录作废；等到基于最后一笔的那一份。
+			for (int attempt = 0; got && proposal && proposal->contentStamp != 14 && attempt < 4; ++attempt)
+			{
+				got = waitWake(wake.count + 1);
+				if (auto next = worker.TakeProposal()) proposal = std::move(next);
+			}
+			if (!Expect(got && proposal && proposal->result && proposal->contentStamp == 14 &&
+				proposal->sourceOrigins.size() == 4 && proposal->expectedVisibleItems.size() == 4 &&
+				!proposal->represented && proposal->result->type == Inkeys::CV::ShapeType::AxisAlignedRectangle,
+				"worker proposes the latest four-stroke group")) ++failures;
+		}
+		{
+			// A、B，撤回 B，再画 C：C 的追加前内容戳接不上，窗口清空，C 不与 A 成组。
+			ShapeRecognitionWorker worker(options);
+			const int before = wake.count;
+			worker.Submit(record(edges[0], 20, 21));
+			worker.Submit(record(edges[1], 21, 22));
+			worker.Submit(record(edges[2], 23, 24));
+			worker.Submit(record(edges[3], 24, 25));
+			// 只剩 C、D 两笔（矩形缺两边）：不应产生任何提案。
+			(void)before;
+			std::this_thread::sleep_for(std::chrono::milliseconds(800));
+			if (!Expect(!worker.TakeProposal().has_value(),
+				"a content stamp gap breaks the window so earlier strokes do not join")) ++failures;
+		}
+		{
+			// 重置之后不交付旧任务的提案，信箱也被清空。
+			ShapeRecognitionWorker worker(options);
+			for (std::size_t i = 0; i < edges.size(); ++i)
+				worker.Submit(record(edges[i], 30 + i, 31 + i));
+			worker.Reset();
+			std::this_thread::sleep_for(std::chrono::milliseconds(500));
+			if (!Expect(!worker.TakeProposal().has_value(), "reset discards in-flight work and the mailbox")) ++failures;
+		}
+		{
+			// 不启动线程：队列放不下时丢弃并推进重置代次，之前排队的消息随之作废。
+			ShapeRecognitionWorker::Options paused = options;
+			paused.startThread = false;
+			paused.maximumQueuedMessages = 2;
+			ShapeRecognitionWorker worker(paused);
+			const std::uint64_t reset = worker.ResetGeneration();
+			worker.Submit(record(edges[0], 40, 41));
+			worker.Submit(record(edges[1], 41, 42));
+			worker.Submit(record(edges[2], 42, 43));
+			if (!Expect(worker.ResetGeneration() == reset + 1 && worker.QueuedMessageCount() == 2,
+				"queue overflow drops the record and advances the reset generation")) ++failures;
+		}
+		{
+			// 纠正回执：前四笔由代表项 Q 代表；第五笔到达后，后缀只能整体包含这个组，再识别的提案带上 Q 与后来各笔。
+			ShapeRecognitionWorker worker(options);
+			int target = wake.count + 1;
+			std::vector<std::uint64_t> origins;
+			for (std::size_t i = 0; i < edges.size(); ++i)
+			{
+				auto value = record(edges[i], 50 + i, 51 + i);
+				origins.push_back(value->originId);
+				worker.Submit(value);
+			}
+			bool got = waitWake(target);
+			std::optional<RecognitionProposal> first = worker.TakeProposal();
+			for (int attempt = 0; got && first && first->contentStamp != 54 && attempt < 4; ++attempt)
+			{
+				got = waitWake(wake.count + 1);
+				if (auto next = worker.TakeProposal()) first = std::move(next);
+			}
+			RecognitionAppliedNotice notice;
+			notice.proposalId = first ? first->id : 0;
+			notice.pageGuid = page;
+			notice.sceneGeneration = 3;
+			notice.baseContentStamp = 54;
+			notice.contentStampAfter = 60;
+			notice.representative = RenderItemId{ 900, 1 };
+			notice.origins = origins;
+			worker.SubmitApplied(notice);
+			// 第五笔：沿上边再描一遍，接在回执的内容戳之后。
+			target = wake.count + 1;
+			worker.Submit(record(HandDrawn({ { 10, 2 }, { 230, 2 } }, 1.0f), 60, 61));
+			got = waitWake(target);
+			const std::optional<RecognitionProposal> second = worker.TakeProposal();
+			if (!Expect(first.has_value() && got && second && second->represented &&
+				second->represented->representative == RenderItemId{ 900, 1 } &&
+				second->represented->originals.size() == 4 && second->represented->followers.size() == 1 &&
+				second->expectedVisibleItems.size() == 2 && second->expectedVisibleItems.front() == RenderItemId{ 900, 1 } &&
+				second->sourceOrigins.size() == 5,
+				"after a correction, a new stroke is recognised together with the represented originals")) ++failures;
+		}
+		{
+			// 跨后缀仲裁不再限 30 个假设：最佳结果排在第 30 个之后时仍能选中。
+			std::vector<Inkeys::CV::ShapeHypothesis> hypotheses(36);
+			for (std::size_t i = 0; i < hypotheses.size(); ++i)
+			{
+				auto& h = hypotheses[i];
+				h.model = Inkeys::CV::ShapeModelKind::Triangle; h.closed = true; h.eligible = true; h.canCorrect = true;
+				h.outputType = Inkeys::CV::ShapeType::Triangle; h.quality = h.baseQuality = 0.5f; h.toleranceDip = 4.0f;
+				h.rejectionReason = Inkeys::CV::ShapeRecognitionRejectReason::None;
+				h.group = 1 + i / Inkeys::CV::kShapeModelKindCount;
+			}
+			auto& best = hypotheses.back();
+			best.model = Inkeys::CV::ShapeModelKind::Rectangle; best.outputType = Inkeys::CV::ShapeType::AxisAlignedRectangle;
+			best.quality = best.baseQuality = 0.95f;
+			const auto selection = Inkeys::CV::SelectShapeHypothesis(hypotheses, {});
+			if (!Expect(selection.index == hypotheses.size() - 1 &&
+				selection.rejectionReason == Inkeys::CV::ShapeRecognitionRejectReason::None,
+				"arbitration accepts more than thirty hypotheses and picks the best from a long suffix")) ++failures;
+		}
+		{
+			// 再识别事务依赖的历史语义：o1..o4（条件、隐藏）→ Q → s5。候选副本上撤回 s5 与 Q，带条件标记追加 s5′，
+			// 再追加 P：只显示 P。撤回一次显示原稿与 s5′，再撤回只少掉 s5′；连续重做两次回到 P。Q 始终不出现。
+			CanvasRuntimeHistory history;
+			std::vector<RenderItemId> originals;
+			bool built = true;
+			for (int i = 0; i < 4; ++i)
+			{
+				const auto id = history.AppendStroke(static_cast<size_t>(i), Footprint(i));
+				built = built && id.has_value();
+				if (id) originals.push_back(*id);
+			}
+			built = built && history.SetRenderOnlyWhenLatest(originals, true);
+			const auto q = history.AppendStroke(4, Footprint(4), true, false);
+			const auto s5 = history.AppendStroke(5, Footprint(5));
+			CanvasRuntimeHistory candidate = history;
+			built = built && q && s5 && candidate.UndoLastVisible(*s5) && candidate.UndoLastVisible(*q);
+			const auto copy = built ? candidate.AppendStroke(6, Footprint(5), true, true) : std::nullopt;
+			const auto p = copy ? candidate.AppendStroke(7, Footprint(6), true, false) : std::nullopt;
+			const auto shown = [&](RenderItemId id) { const auto* item = candidate.Find(id); return item && item->active && item->visible; };
+			const auto originalsShown = [&] { return std::all_of(originals.begin(), originals.end(), shown); };
+			const auto originalsHidden = [&] { return std::none_of(originals.begin(), originals.end(), shown); };
+			bool ok = built && p && shown(*p) && !shown(*copy) && originalsHidden() && !shown(*q) && !shown(*s5) &&
+				candidate.RedoDepth() == 0 && candidate.LastVisibleItem() == *p;
+			ok = ok && candidate.UndoLastVisible(*p) && originalsShown() && shown(*copy) && !shown(*q) &&
+				candidate.LastVisibleItem() == *copy;
+			ok = ok && candidate.UndoLastVisible(*copy) && originalsShown() && !shown(*copy) && !shown(*q);
+			ok = ok && candidate.RedoLastUndone(*copy) && originalsShown() && shown(*copy) && !shown(*q);
+			ok = ok && candidate.RedoLastUndone(*p) && shown(*p) && originalsHidden() && !shown(*copy) && !shown(*q);
+			if (!Expect(ok, "re-recognition history: undo twice and redo twice never shows the old correction")) ++failures;
+		}
+		{
+			// 汇合的最坏等待：20 笔各自闭合的密集圆（每个后缀都要完整评估），识别进行中请求停止，测析构耗时。
+			auto worker = std::make_unique<ShapeRecognitionWorker>(options);
+			for (int k = 0; k < 20; ++k)
+			{
+				CvStroke circle = EllipseArc({ 400, 400 }, 200.0f + static_cast<float>(k), 150.0f, 0, 0, 360, 1.5f);
+				CvStroke dense;
+				for (std::size_t i = 1; i < circle.size(); ++i)
+					for (int j = 0; j < 4; ++j)
+					{
+						const float t = static_cast<float>(j) / 4.0f;
+						dense.push_back({ circle[i - 1].x + (circle[i].x - circle[i - 1].x) * t,
+							circle[i - 1].y + (circle[i].y - circle[i - 1].y) * t, circle[i].width });
+					}
+				worker->Submit(record(dense, 200 + static_cast<std::uint64_t>(k), 201 + static_cast<std::uint64_t>(k)));
+			}
+			std::this_thread::sleep_for(std::chrono::milliseconds(50));
+			const auto stopStart = std::chrono::steady_clock::now();
+			worker.reset();
+			const double joinMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - stopStart).count();
+			std::cout << "[Draw3ShapeRecognition] worker_join_ms=" << joinMs << '\n';
+			if (!Expect(joinMs < 3000.0, "stopping mid-recognition joins within a bounded wait")) ++failures;
+		}
+		{
+			// 停止：析构汇合，不遗留线程（走到这里即通过）。
+			auto worker = std::make_unique<ShapeRecognitionWorker>(options);
+			for (std::size_t i = 0; i < edges.size(); ++i)
+				worker->Submit(record(edges[i], 70 + i, 71 + i));
+			worker->RequestStop();
+			worker.reset();
+			if (!Expect(true, "stopping joins the worker thread")) ++failures;
+		}
 		return failures;
 	}
 }
@@ -2076,7 +2413,8 @@ int RunDraw3ShapeRecognitionTests()
 	const int failures = RunRectangleTests() + RunRoundedCornerTests() + RunEllipseTests() + RunTriangleTests() +
 		RunRegularPolygonTests() + RunClosureTests() + RunIntentProtectionTests() + RunModelSelectionTests() +
 		RunParameterProfileTests() + RunRecognitionScaleTests() + RunConditionalHistoryTests() +
-		RunVariantTests() + RunLookbackTests() + RunCorrectionPlanTests() + RunAdapterAndTriggerTests();
+		RunVariantTests() + RunLookbackTests() + RunCorrectionPlanTests() + RunAdapterAndTriggerTests() +
+		RunWorkerTests();
 	std::cout << "[Draw3ShapeRecognition] assertions=" << (assertionCount - assertionsBefore) <<
 		" failed=" << (failedAssertionCount - failedBefore) << '\n';
 	return failures;
@@ -2152,7 +2490,7 @@ int RunDraw3ShapeRecognitionLogTests()
 	const std::size_t strokePoints = count("record=stroke_points ");
 	const std::size_t fitPoints = count("record=stroke_fit_points ");
 	const std::size_t ends = count("record=pen_up_end ");
-	if (!Expect(count("record=startup format_version=5") == 1 && count("record=pen_up_begin ") == penUps &&
+	if (!Expect(count("record=startup format_version=6") == 1 && count("record=pen_up_begin ") == penUps &&
 		ends == penUps && strokePoints == penUps * 20 * 8 && fitPoints == penUps * 4 * 20 * 2,
 		"every dataset record of a large pen-up reaches the log file"))
 	{
@@ -2210,7 +2548,11 @@ int RunDraw3ShapeRecognitionReplay(const char* logPath, const char* outputPath)
 	Inkeys::CV::ShapeRecognitionContext context;
 	bool open = false, contextLogged = false;
 	std::string loggedId;
-	int replayed = 0;
+	int replayed = 0, skipped = 0;
+	// 版本 6 的块以 pen_up_end 的行数自证完整；版本 5 没有设备模式，按桌面绘制处理。
+	int formatVersion = 5;
+	std::size_t blockLines = 0, attemptCount = 0, selectionCount = 0;
+	std::vector<std::string> attemptIds, selectionIds;
 	const auto flush = [&]
 	{
 		if (!open) return;
@@ -2256,14 +2598,29 @@ int RunDraw3ShapeRecognitionReplay(const char* logPath, const char* outputPath)
 		const std::string record(line.substr(prefix.size(), line.find(' ', prefix.size()) - prefix.size()));
 		if (record == "pen_up_begin")
 		{
+			// 版本 6 的块没有结尾就开始了下一块：残缺，跳过。
+			if (open && formatVersion >= 6) { open = false; ++skipped; }
 			flush();
 			open = true; contextLogged = false;
+			formatVersion = static_cast<int>(number(field(line, "format_version"), 5.0f));
+			blockLines = 1; attemptCount = selectionCount = 0;
+			attemptIds.clear(); selectionIds.clear();
+			if (formatVersion >= 6)
+			{
+				context.deviceMode = Inkeys::CV::ShapeDeviceMode::Desktop;
+				context.screenShortSideDip = 0.0f;
+			}
 			strokes.clear();
 			loggedId = field(line, "pen_up_id");
 			const float dpiScale = number(field(line, "dpi_scale"), 1.0f);
 			if (dpiScale > 0) context.dipPerPixelX = context.dipPerPixelY = 1.0f / dpiScale;
 		}
 		else if (!open) continue;
+		else if (++blockLines; record == "attempt")
+		{
+			++attemptCount;
+			attemptIds.push_back(field(line, "candidate_id"));
+		}
 		else if (record == "stroke_points")
 		{
 			const std::string id = field(line, "stroke_id");
@@ -2287,6 +2644,15 @@ int RunDraw3ShapeRecognitionReplay(const char* logPath, const char* outputPath)
 		}
 		else if (record == "selection")
 		{
+			// 版本 6 每个候选各带一份上下文；块的上下文取最新一笔单独成组的候选（candidate_id=0），与“取最新一笔”一致。
+			// 每个候选都必须带设备模式，否则视为残缺。
+			if (formatVersion >= 6)
+			{
+				if (field(line, "device_mode").empty()) continue;
+				++selectionCount;
+				selectionIds.push_back(field(line, "candidate_id"));
+				if (field(line, "candidate_id") != "0") continue;
+			}
 			context.dipPerPixelX = number(field(line, "dip_per_pixel_x"), context.dipPerPixelX);
 			context.dipPerPixelY = number(field(line, "dip_per_pixel_y"), context.dipPerPixelY);
 			context.physicalScaleTrusted = field(line, "physical_trusted") == "true";
@@ -2295,17 +2661,37 @@ int RunDraw3ShapeRecognitionReplay(const char* logPath, const char* outputPath)
 			context.surfaceLongEdgeMillimeters = number(field(line, "surface_long_edge_mm"), 0.0f);
 			context.scaleFallbackReason = context.physicalScaleTrusted ?
 				Inkeys::CV::ShapeScaleFallbackReason::None : Inkeys::CV::ShapeScaleFallbackReason::PhysicalUnavailable;
+			if (formatVersion >= 6)
+			{
+				context.deviceMode = field(line, "device_mode") == "large_touch"
+					? Inkeys::CV::ShapeDeviceMode::LargeTouch : Inkeys::CV::ShapeDeviceMode::Desktop;
+				context.screenShortSideDip = number(field(line, "screen_short_side_dip"), 0.0f);
+			}
 		}
 		else if (record == "thresholds")
 		{
+			if (formatVersion >= 6 && field(line, "candidate_id") != "0") continue;
 			const std::string inputClass = field(line, "input_class");
 			context.inputClass = inputClass == "direct_touch" ? Inkeys::CV::ShapeInputClass::DirectTouch :
 				inputClass == "screen_pen" ? Inkeys::CV::ShapeInputClass::ScreenPen : Inkeys::CV::ShapeInputClass::Indirect;
 			contextLogged = true;
 		}
-		else if (record == "pen_up_end") flush();
+		else if (record == "pen_up_end")
+		{
+			// 版本 6：行数对不上或有候选缺少上下文时跳过整块，不拿残缺的块去跑。
+			std::sort(attemptIds.begin(), attemptIds.end());
+			std::sort(selectionIds.begin(), selectionIds.end());
+			if (formatVersion >= 6 && (static_cast<std::size_t>(number(field(line, "lines"), 0.0f)) != blockLines ||
+				selectionCount != attemptCount || attemptIds != selectionIds))
+			{
+				open = false;
+				++skipped;
+			}
+			flush();
+		}
 	}
+	if (open && formatVersion >= 6) { open = false; ++skipped; }
 	flush();
-	std::cout << "[Draw3ShapeRecognitionReplay] pen_ups=" << replayed << '\n';
+	std::cout << "[Draw3ShapeRecognitionReplay] pen_ups=" << replayed << " skipped=" << skipped << '\n';
 	return 0;
 }

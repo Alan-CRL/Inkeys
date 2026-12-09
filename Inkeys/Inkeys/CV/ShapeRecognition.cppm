@@ -41,6 +41,21 @@ export namespace Inkeys::CV
 		DirectTouch = 2 // 手指直接触摸
 	};
 
+	// 设备模式：桌面绘制按 DIP 定尺寸门槛，大屏触摸按物理尺寸。
+	enum class ShapeDeviceMode : std::uint8_t
+	{
+		Desktop = 0,
+		LargeTouch = 1
+	};
+
+	// 识别的取消：在后缀、模型与拟合初值之间轮询；为空表示不可取消。
+	struct ShapeRecognitionCancellation
+	{
+		bool (*poll)(const void* state) noexcept = nullptr;
+		const void* state = nullptr;
+		bool Requested() const noexcept { return poll && poll(state); }
+	};
+
 	struct InkPoint
 	{
 		float x = 0.0f;
@@ -69,6 +84,8 @@ export namespace Inkeys::CV
 	inline constexpr std::size_t kShapeModelKindCount = 6;
 	// 单次识别最多接收的笔画数，与 Draw3 回找上限一致。
 	inline constexpr std::size_t kMaximumShapeStrokeCount = 20;
+	// 跨后缀仲裁最多接收的假设数：每个后缀笔数一组，每组每个模型一个。
+	inline constexpr std::size_t kMaximumShapeHypothesisCount = kMaximumShapeStrokeCount * kShapeModelKindCount;
 
 	// 修正图形的几何，全部为画布 px；角度为弧度，y 轴向下。
 	struct ShapeGeometry
@@ -108,6 +125,10 @@ export namespace Inkeys::CV
 		ShapeInputClass inputClass = ShapeInputClass::Indirect;
 		// 触摸面板的物理长边；未知时为 0，按笔记本尺寸处理。
 		float surfaceLongEdgeMillimeters = 0.0f;
+		// 设置里的“大屏触摸 / 普通设备”；尺寸门槛先按它分档。
+		ShapeDeviceMode deviceMode = ShapeDeviceMode::Desktop;
+		// 屏幕短边（DIP）；大屏模式下没有可信 EDID 时据此定门槛，未知为 0。
+		float screenShortSideDip = 0.0f;
 	};
 
 	struct ShapeResult
@@ -163,7 +184,9 @@ export namespace Inkeys::CV
 		// 笔迹在中途离开轮廓带过长：轮廓上另有结构（例如房子形的屋顶），不是这个图形。
 		DetourTooLong,
 		// 笔迹的角点结构已确认为另一种图形：确实有五、六个角，或是明显不带直角的四边形。
-		StructureMismatch
+		StructureMismatch,
+		// 识别被取消（有更新的笔画到达）。
+		Cancelled
 	};
 
 	// 一档参数。绝对量已按输入方式与物理标尺解析为 DIP；数值为凭经验的初值。
@@ -313,6 +336,9 @@ export namespace Inkeys::CV
 		std::size_t count = 0;
 		ShapeSelection selection = {};
 		ShapeResult result = {};
+		// 整组否决：贴合最好的闭合模型只因太小、或椭圆只因闭合检查被否决，或角点结构的边是圆弧。
+		// 此时全部假设只留作诊断，不得进入跨后缀的仲裁；否决原因见 selection.rejectionReason。
+		bool vetoed = false;
 	};
 
 	struct ShapeRecognitionStrokeDiagnostics
@@ -382,6 +408,9 @@ export namespace Inkeys::CV
 		float minimumStrokeOnEdgeRatio = std::numeric_limits<float>::quiet_NaN();
 		float totalCoverage = std::numeric_limits<float>::quiet_NaN();
 		float offEdgeRatio = std::numeric_limits<float>::quiet_NaN();
+		// 前置过滤：凸包最小外接矩形的短边（DIP），以及离凸包边界过远的笔迹长度占比。
+		float hullShortSideDip = std::numeric_limits<float>::quiet_NaN();
+		float hullOffEdgeRatio = std::numeric_limits<float>::quiet_NaN();
 		float confidence = std::numeric_limits<float>::quiet_NaN();
 		bool accepted = false;
 		ShapeRecognitionContext context = {};
@@ -404,7 +433,8 @@ export namespace Inkeys::CV
 		const ShapeRecognitionContext& context) noexcept;
 	ShapeEvaluation EvaluateInkShapes(std::span<const InkStrokeView> strokes,
 		const ShapeRecognitionContext& context,
-		ShapeRecognitionDiagnostics* diagnostics = nullptr) noexcept;
+		ShapeRecognitionDiagnostics* diagnostics = nullptr,
+		const ShapeRecognitionCancellation* cancellation = nullptr) noexcept;
 	ShapeResult RecognizeInkShape(std::span<const InkStrokeView> strokes,
 		const ShapeRecognitionContext& context,
 		ShapeRecognitionDiagnostics* diagnostics = nullptr) noexcept;
