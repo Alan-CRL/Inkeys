@@ -361,6 +361,8 @@ namespace Inkeys::Drawing::Draw3::Bridge
 		bool crashRecoverInk = false;
 		// 形状纠正用户开关：缺省开启，未发布该字段的测试与夹具保持原有识别行为。
 		bool shapeCorrection = true;
+		// 直线拉直用户开关：缺省开启；与形状纠正互相独立。
+		bool lineStraightening = true;
 		std::uint32_t page = 0;
 		bool hasPage = false;
 		Workspace workspace = Workspace::Desktop;

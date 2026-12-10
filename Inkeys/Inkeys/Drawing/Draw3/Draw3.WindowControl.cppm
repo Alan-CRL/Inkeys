@@ -203,12 +203,16 @@ export namespace Inkeys::Drawing::Draw3
 		// 绘制线程每次操作读一次，不缓存（运行中切换即时生效）。
 		bool CrashRecoverInkEnabled() const noexcept;
 		void SetCrashRecoverInkEnabled(bool enabled) noexcept;
-		// 形状纠正用户开关；绘制线程在抬笔挂起识别处读一次，不缓存（运行中切换即时生效）。
+		// 形状纠正与直线拉直两个用户开关；绘制线程在采集、仲裁与落地前读快照，不缓存（运行中切换即时生效）。
 		bool ShapeCorrectionEnabled() const noexcept;
-		void SetShapeCorrectionEnabled(bool enabled) noexcept;
-		// 开关值与单调版本合成的快照：最低位是开关，其余位是版本。值发生变化时版本加一，
+		bool LineStraighteningEnabled() const noexcept;
+		// 两个开关一次原子发布；任一值变化时版本加一，并唤醒绘制线程。
+		void SetRecognitionSwitches(bool shapeCorrection, bool lineStraightening) noexcept;
+		// 开关值与单调版本合成的快照：位 0 是形状纠正，位 1 是直线拉直，其余位是版本。
 		// 关了又开即使落在同一帧，版本也不同。
-		std::uint64_t ShapeCorrectionSnapshot() const noexcept;
+		static constexpr std::uint64_t kShapeCorrectionBit = 1u;
+		static constexpr std::uint64_t kLineStraighteningBit = 2u;
+		std::uint64_t RecognitionSwitchSnapshot() const noexcept;
 		// Presentation 保持 click-through/不激活；白板绘制面由生命周期事务显式开放激活。
 		void SetActivationAllowed(bool enabled) noexcept;
 		// 返回当前橡皮宽度模式；活动批次仍使用其 Down 时锁定值。
@@ -495,8 +499,7 @@ export namespace Inkeys::Drawing::Draw3
 		Detail::MouseSelectionModeState mouseSelectionMode_;
 		std::atomic<bool> autoSaveEnabled_ = false;
 		std::atomic<bool> crashRecoverInk_ = false;
-		std::atomic<bool> shapeCorrection_ = true;
-		std::atomic<std::uint64_t> shapeCorrectionSnapshot_ = 1;
+		std::atomic<std::uint64_t> recognitionSwitchSnapshot_ = kShapeCorrectionBit | kLineStraighteningBit;
 		std::atomic<bool> activationAllowed_ = false;
 		std::atomic<uint32_t> eraserWidthModeRevision_ = 0;
 		// 完整标尺在同一个锁内复制，不能拼接跨 generation 的独立原子字段。

@@ -1582,6 +1582,7 @@ namespace Inkeys::CV
 		case ShapeType::Triangle: return "triangle";
 		case ShapeType::RegularPolygon: return "regular_polygon";
 		case ShapeType::Quadrilateral: return "quadrilateral";
+		case ShapeType::Line: return "line";
 		default: return "unknown";
 		}
 	}

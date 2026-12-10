@@ -22,7 +22,9 @@ export namespace Inkeys::CV
 		Triangle = 4,
 		RegularPolygon = 5,
 		// 凸四边形：菱形、平行四边形、梯形与一般四边形，子类见 ShapeGeometry::variant。
-		Quadrilateral = 6
+		Quadrilateral = 6,
+		// 直线拉直的输出（由 Inkeys.CV.LineRecognition 判定，不参与闭合图形的模型竞争）。
+		Line = 7
 	};
 
 	// 三角形与四边形的子类。规整从约束最多的一档开始试，改动超过变形限度就退到下一档。

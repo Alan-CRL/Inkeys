@@ -812,6 +812,11 @@
           "N": "Şekil düzeltme",
           "E": "Çizim sırasında elle çizilen şekilleri otomatik olarak düzeltir."
         },
+        "LineStraightening":
+        {
+          "N": "Çizgi düzeltme",
+          "E": "Kalem kaldırıldığında elle çizilen çizgileri otomatik olarak düzeltir."
+        },
         "InkPrediction":
         {
           "N": "Mürekkep tahmini",

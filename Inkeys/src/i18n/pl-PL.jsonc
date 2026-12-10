@@ -812,6 +812,11 @@
           "N": "Korekta kształtów",
           "E": "Automatycznie koryguje odręcznie narysowane kształty podczas rysowania."
         },
+        "LineStraightening":
+        {
+          "N": "Prostowanie linii",
+          "E": "Automatycznie prostuje odręcznie rysowane linie po podniesieniu pióra."
+        },
         "InkPrediction":
         {
           "N": "Przewidywanie śladu",

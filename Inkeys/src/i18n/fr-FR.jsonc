@@ -812,6 +812,11 @@
           "N": "Correction des formes",
           "E": "Corrige automatiquement les formes tracées à la main pendant le dessin."
         },
+        "LineStraightening":
+        {
+          "N": "Redressement des lignes",
+          "E": "Redresse automatiquement les lignes tracées à main levée lorsque vous levez le stylet."
+        },
         "InkPrediction":
         {
           "N": "Prédiction du trait",

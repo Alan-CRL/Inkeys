@@ -812,6 +812,11 @@
           "N": "Chỉnh sửa hình",
           "E": "Tự động chỉnh sửa các hình vẽ tay khi vẽ."
         },
+        "LineStraightening":
+        {
+          "N": "Làm thẳng đường",
+          "E": "Tự động làm thẳng các đường vẽ tay sau khi nhấc bút."
+        },
         "InkPrediction":
         {
           "N": "Dự đoán nét mực",

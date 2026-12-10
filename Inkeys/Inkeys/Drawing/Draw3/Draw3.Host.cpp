@@ -3706,7 +3706,7 @@ namespace Inkeys::Drawing::Draw3
 			window.SetAutoSaveEnabled(state.autoSaveEnabled);
 			recoverySession.PublishRecoverInk(state.crashRecoverInk);
 			window.SetCrashRecoverInkEnabled(state.crashRecoverInk);
-			window.SetShapeCorrectionEnabled(state.shapeCorrection);
+			window.SetRecognitionSwitches(state.shapeCorrection, state.lineStraightening);
 			const bool selectionChanged = selectionMode.exchange(state.selectionMode,
 				std::memory_order_acq_rel) != state.selectionMode;
 			DrawingTool tool = DrawingTool::Pen;

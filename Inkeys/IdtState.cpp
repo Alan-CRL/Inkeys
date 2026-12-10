@@ -741,6 +741,7 @@ namespace
 		state.autoSaveEnabled = true;
 		state.crashRecoverInk = Inkeys::config.Application.CrashRecoverInk;
 		state.shapeCorrection = Inkeys::config.Drawing.ShapeCorrection;
+		state.lineStraightening = Inkeys::config.Drawing.LineStraightening;
 		Inkeys::Drawing::Draw3::PublishProductState(state);
 		Inkeys::Drawing::Draw3::ProductHost().SetUlwMultiStepCommitEnabled(
 			Inkeys::config.Experimental.Inkeys3.Draw3.EnableUlwMultiStepCommit.load());
@@ -3440,6 +3441,7 @@ int RunStateModeProductionTest() noexcept
 				a.paintDevice == b.paintDevice && a.eraserInputs == b.eraserInputs && a.cursorSettings == b.cursorSettings &&
 				a.selectionMode == b.selectionMode && a.autoSaveEnabled == b.autoSaveEnabled &&
 				a.crashRecoverInk == b.crashRecoverInk && a.shapeCorrection == b.shapeCorrection &&
+				a.lineStraightening == b.lineStraightening &&
 				a.page == b.page && a.hasPage == b.hasPage && a.workspace == b.workspace &&
 				a.presentationTarget == b.presentationTarget;
 		};

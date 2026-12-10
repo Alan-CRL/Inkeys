@@ -20,6 +20,7 @@
 #include <limits>
 #include <chrono>
 #include <filesystem>
+#include <functional>
 #include <fstream>
 #include <iterator>
 #include <system_error>
@@ -35,6 +36,8 @@ import Inkeys.CV.ShapeRecognition;
 import Inkeys.Drawing.Draw3.ink_document;
 import Inkeys.Drawing.Draw3.ink_history;
 import Inkeys.Drawing.Draw3.shape_recognition;
+
+int RunDraw3ShapeRecognitionReplay(const char* logPath, const char* outputPath);
 
 namespace
 {
@@ -2108,7 +2111,7 @@ namespace
 		if (!Expect(ContainsAll(formattedDataset, {
 			"dpi_scale=1.5000", "record=model", "quality=0.9000", "record=selection",
 			"physical_trusted=false",
-			"record=pen_up_begin format_version=6", "record=stroke ", "stroke_id=7:3",
+			"record=pen_up_begin format_version=7", "record=stroke ", "stroke_id=7:3",
 			"record=stroke_points", "offset=0 count=2 points_dip=[(1.0000:2.0000:3.0000)",
 			"record=stroke_fit_points", "offset=0 count=2 sampled_points_dip=[(1.0000:2.0000:3.0000)",
 			"median_width_px=7.0000", "median_width_dip=4.6667", "replacement_width_px=0.0000",
@@ -2150,7 +2153,7 @@ namespace
 		// F21：开启诊断后，一次接受与一次拒绝的输出都带回找、参数档、闭合测量、耗时与评估次数。
 		const std::string acceptedText = CaptureDatasetText(acceptedDataset);
 		if (!Expect(ContainsAll(acceptedText, {
-			"format_version=6", "record=lookback", "elapsed_us=", "full_evaluations=", "input_class=",
+			"format_version=7", "record=lookback", "elapsed_us=", "full_evaluations=", "input_class=",
 			"largest_gap_dip=", "longest_tail_dip=", "accepted_type=rectangle" }),
 			"F21 accepted pen-up writes the complete version 4 diagnostics")) ++failures;
 		{
@@ -2161,7 +2164,7 @@ namespace
 			const auto rejectedPlan = BuildShapeCorrectionPlan(*fixture.canvas, fixture.history, 1.0f, &rejectedDataset);
 			const std::string rejectedText = CaptureDatasetText(rejectedDataset);
 			if (!Expect(!rejectedPlan.has_value() && !rejectedDataset.accepted && ContainsAll(rejectedText, {
-				"format_version=6", "record=lookback", "elapsed_us=", "full_evaluations=", "input_class=",
+				"format_version=7", "record=lookback", "elapsed_us=", "full_evaluations=", "input_class=",
 				"largest_gap_dip=", "longest_tail_dip=", "accepted_type=unknown", "looped_stroke" }),
 				"F21 rejected pen-up writes the complete version 4 diagnostics"))
 			{
@@ -2177,8 +2180,290 @@ namespace
 		return failures;
 	}
 
-	// 识别线程的合同：只产出最新一组的提案；内容戳接不上时隔断窗口；重置后不产出旧提案；
-	// 队列放不下按断点处理；纠正回执记下代表关系后，再识别的提案带上原稿与后来各笔；停止不遗留线程。
+	// 直线判定：合成轨迹同时给出点列、物理事件流与建模流（速度、加速度由轨迹差分得到）。
+	// 速度剖面：0 最小加加速度（钟形，奔向终点）、1 匀速（抬笔时仍在高速）、2 梯形（描弧式的平台速度，末端减速）。
+	struct SyntheticMove
+	{
+		double from = 0.0, to = 1.0, duration = 0.5;
+		int profile = 0;
+	};
+	struct SyntheticStroke
+	{
+		CvStroke points;
+		std::vector<Inkeys::CV::LineModelSample> modeled;
+		std::vector<Inkeys::CV::LineInputSample> input;
+	};
+
+	SyntheticStroke Synthesize(const std::function<CvPoint(double)>& path, const std::vector<SyntheticMove>& moves,
+		double holdSeconds = 0.0, CvPoint liftJitter = { 0, 0, 0 })
+	{
+		constexpr double rate = 120.0;
+		const auto shape = [](int profile, double u)
+		{
+			if (profile == 1) return u;
+			if (profile == 2)
+			{
+				// 梯形速度：10% 加速、80% 匀速、10% 减速。
+				constexpr double ramp = 0.1, top = 1.0 / (1.0 - ramp);
+				if (u < ramp) return 0.5 * top * u * u / ramp;
+				if (u > 1.0 - ramp) { const double r = 1.0 - u; return 1.0 - 0.5 * top * r * r / ramp; }
+				return 0.5 * top * ramp + top * (u - ramp);
+			}
+			return 10 * u * u * u - 15 * u * u * u * u + 6 * u * u * u * u * u;
+		};
+		std::vector<std::pair<double, CvPoint>> track;
+		double base = 0.0;
+		for (const SyntheticMove& move : moves)
+		{
+			const int steps = (std::max)(2, static_cast<int>(move.duration * rate));
+			for (int i = track.empty() ? 0 : 1; i <= steps; ++i)
+			{
+				const double u = static_cast<double>(i) / steps;
+				track.push_back({ base + u * move.duration, path(move.from + (move.to - move.from) * shape(move.profile, u)) });
+			}
+			base += move.duration;
+		}
+		for (int i = 1; i <= static_cast<int>(holdSeconds * rate); ++i)
+			track.push_back({ base + i / rate, track.back().second });
+		base = track.back().first;
+		if (liftJitter.x != 0 || liftJitter.y != 0)
+		{
+			const CvPoint last = track.back().second;
+			track.push_back({ base + 1.0 / rate, { last.x + liftJitter.x * 0.5f, last.y + liftJitter.y * 0.5f, 3.0f } });
+			track.push_back({ base + 2.0 / rate, { last.x + liftJitter.x, last.y + liftJitter.y, 3.0f } });
+		}
+		SyntheticStroke stroke;
+		for (std::size_t i = 0; i < track.size(); ++i)
+		{
+			const auto& [time, point] = track[i];
+			if (stroke.points.empty() || stroke.points.back().x != point.x || stroke.points.back().y != point.y)
+				stroke.points.push_back({ point.x, point.y, 3.0f });
+			stroke.input.push_back({ point.x, point.y, time, static_cast<std::uint8_t>(i == 0 ? 0 : 1), false, 0 });
+			const std::size_t prev = i ? i - 1 : 0, next = (std::min)(track.size() - 1, i + 1);
+			const double dt = track[next].first - track[prev].first;
+			const float vx = dt > 0 ? static_cast<float>((track[next].second.x - track[prev].second.x) / dt) : 0.0f;
+			const float vy = dt > 0 ? static_cast<float>((track[next].second.y - track[prev].second.y) / dt) : 0.0f;
+			stroke.modeled.push_back({ point.x, point.y, vx, vy, 0, 0, time, static_cast<std::uint8_t>(i == 0 ? 0 : 1), 0 });
+		}
+		for (std::size_t i = 0; i < stroke.modeled.size(); ++i)
+		{
+			const std::size_t prev = i ? i - 1 : 0, next = (std::min)(stroke.modeled.size() - 1, i + 1);
+			const double dt = stroke.modeled[next].time - stroke.modeled[prev].time;
+			if (dt <= 0) continue;
+			stroke.modeled[i].accelerationX = static_cast<float>((stroke.modeled[next].velocityX - stroke.modeled[prev].velocityX) / dt);
+			stroke.modeled[i].accelerationY = static_cast<float>((stroke.modeled[next].velocityY - stroke.modeled[prev].velocityY) / dt);
+		}
+		// 抬起在最后一个位置、晚一帧到达。
+		const auto& last = stroke.input.back();
+		stroke.input.push_back({ last.x, last.y, last.time + 1.0 / rate, 2, false, 0 });
+		return stroke;
+	}
+
+	Inkeys::CV::LineRecognitionResult Judge(const SyntheticStroke& stroke,
+		std::span<const Inkeys::CV::LineContextStroke> previous = {}, bool motionComplete = true, double startTime = 100.0)
+	{
+		Inkeys::CV::LineRecognitionInput input;
+		input.points = stroke.points;
+		input.modeled = stroke.modeled;
+		input.input = stroke.input;
+		input.motionComplete = motionComplete;
+		input.startTime = startTime;
+		input.previous = previous;
+		return Inkeys::CV::RecognizeLine(input);
+	}
+
+	int RunLineRecognitionTests()
+	{
+		using Inkeys::CV::LineRejectReason;
+		int failures = 0;
+		const auto segment = [](CvPoint a, CvPoint b)
+		{
+			return [a, b](double s) { return CvPoint{ static_cast<float>(a.x + (b.x - a.x) * s), static_cast<float>(a.y + (b.y - a.y) * s), 3.0f }; };
+		};
+		const auto expectReason = [&](const Inkeys::CV::LineRecognitionResult& result, LineRejectReason reason, std::string_view name)
+		{
+			if (!Expect(!result.accepted && result.reason == reason, name))
+			{
+				std::cout << "  got accepted=" << result.accepted << " reason=" << Inkeys::CV::LineRejectReasonName(result.reason) << '\n';
+				++failures;
+			}
+		};
+		{
+			// 正常直线（钟形速度）：拉直，两端就是真实落笔点与抬起点。
+			const auto result = Judge(Synthesize(segment({ 100, 300 }, { 500, 380 }), { { 0, 1, 0.6, 0 } }));
+			if (!Expect(result.accepted && result.start.x == 100.0f && result.start.y == 300.0f &&
+				result.end.x == 500.0f && result.end.y == 380.0f, "a straight bell-shaped line is straightened between its real endpoints"))
+			{
+				std::cout << "  reason=" << Inkeys::CV::LineRejectReasonName(result.reason) << '\n';
+				++failures;
+			}
+		}
+		// 直笔出锋：同样的几何，抬笔时仍在高速。
+		expectReason(Judge(Synthesize(segment({ 100, 300 }, { 500, 300 }), { { 0, 1, 0.4, 1 } })),
+			LineRejectReason::Flick, "a flick that lifts at full speed is not straightened");
+		// 太短。
+		expectReason(Judge(Synthesize(segment({ 100, 300 }, { 200, 300 }), { { 0, 1, 0.3, 0 } })),
+			LineRejectReason::TooShort, "a stroke shorter than the minimum length is not straightened");
+		// 运动数据不完整。
+		expectReason(Judge(Synthesize(segment({ 100, 300 }, { 500, 300 }), { { 0, 1, 0.6, 0 } }), {}, false),
+			LineRejectReason::MotionIncomplete, "incomplete motion data keeps the original ink");
+		{
+			// 浅弧：同样 4.5% 的单侧弯曲，钟形速度（奔向终点）可以拉直；平台速度（描弧）不拉直。
+			const auto bow = [](double s) { return CvPoint{ static_cast<float>(100 + 400 * s), static_cast<float>(300 - 72 * s * (1 - s)), 3.0f }; };
+			const auto natural = Judge(Synthesize(bow, { { 0, 1, 0.7, 0 } }));
+			if (!Expect(natural.accepted, "a shallow bow drawn with a target-directed bell profile is straightened"))
+			{
+				std::cout << "  reason=" << Inkeys::CV::LineRejectReasonName(natural.reason) << " bell=" << natural.features.bell <<
+					" threshold=" << natural.features.bellThreshold << '\n';
+				++failures;
+			}
+			expectReason(Judge(Synthesize(bow, { { 0, 1, 0.9, 2 } })), LineRejectReason::Arc,
+				"the same bow traced at a plateau speed is treated as an arc");
+		}
+		{
+			// 30° 折线。
+			const auto bent = [](double s)
+			{
+				const double t = std::tan(15.0 * 3.14159265358979 / 180.0);
+				if (s < 0.5) return CvPoint{ static_cast<float>(100 + 400 * s), static_cast<float>(300 - 400 * s * t), 3.0f };
+				return CvPoint{ static_cast<float>(100 + 400 * s), static_cast<float>(300 - 400 * (1 - s) * t), 3.0f };
+			};
+			expectReason(Judge(Synthesize(bent, { { 0, 1, 0.7, 0 } })), LineRejectReason::Corner, "a 30 degree polyline is not straightened");
+		}
+		{
+			// 末端小钩：直线最后 8% 折向一侧。
+			const auto hooked = [](double s)
+			{
+				if (s < 0.92) return CvPoint{ static_cast<float>(100 + 400 * s), 300.0f, 3.0f };
+				return CvPoint{ static_cast<float>(468 + 100 * (s - 0.92)), static_cast<float>(300 + 300 * (s - 0.92)), 3.0f };
+			};
+			expectReason(Judge(Synthesize(hooked, { { 0, 1, 0.7, 0 } })), LineRejectReason::Corner, "a hook at the end is not straightened");
+		}
+		// 低振幅多周期波浪。
+		expectReason(Judge(Synthesize([](double s) { return CvPoint{ static_cast<float>(100 + 400 * s),
+			static_cast<float>(300 + 9 * std::sin(2 * 3.14159265358979 * 3 * s)), 3.0f }; }, { { 0, 1, 0.8, 0 } })),
+			LineRejectReason::Wave, "a low-amplitude wave is not straightened");
+		// 过冲后回退。
+		expectReason(Judge(Synthesize([](double s) { const double d = 480 * s;
+			return CvPoint{ static_cast<float>(d <= 440 ? 100 + d : 540 - (d - 440)), 300.0f, 3.0f }; }, { { 0, 1, 0.7, 0 } })),
+			LineRejectReason::Backtrack, "overshooting and pulling back is not straightened");
+		{
+			// 书写语境：紧接在一个字迹大小的笔画之后、挨得近的短横视为书写；同样的线放远或隔久则可以拉直。
+			const auto stroke = Synthesize(segment({ 100, 300 }, { 230, 300 }), { { 0, 1, 0.4, 0 } });
+			const Inkeys::CV::LineContextStroke character{ 120, 250, 180, 320, 3.0f, 99.5, 99.8 };
+			expectReason(Judge(stroke, std::span(&character, 1)), LineRejectReason::Writing, "a short stroke right after handwriting is treated as writing");
+			const Inkeys::CV::LineContextStroke earlier{ 120, 250, 180, 320, 3.0f, 98.0, 98.5 };
+			if (!Expect(Judge(stroke, std::span(&earlier, 1)).accepted, "the same stroke after a pause is straightened")) ++failures;
+			const Inkeys::CV::LineContextStroke dot{ 120, 250, 124, 254, 3.0f, 99.5, 99.8 };
+			if (!Expect(Judge(stroke, std::span(&dot, 1)).accepted, "a dot does not count as handwriting")) ++failures;
+		}
+		{
+			// 抬笔抖动：停住 100 ms 后侧向 4 px 再抬起，终点改回停住的位置。
+			const auto result = Judge(Synthesize(segment({ 100, 300 }, { 500, 300 }), { { 0, 1, 0.6, 0 } }, 0.1, { 0, 4, 0 }));
+			if (!Expect(result.accepted && result.end.x == 500.0f && result.end.y == 300.0f && result.features.endShift > 0.0f,
+				"a lift jitter after stopping is trimmed back to the stop point")) ++failures;
+		}
+		{
+			// 目标修正：先以 4.5° 偏向奔去（75% 处偏离 59 DIP，超过 1000 DIP 时的容差 45），减速后转向终点。
+			// 同样的几何若是一次连贯运动（没有速度谷与修正），按偏离过大不拉直。
+			const double t = std::tan(4.5 * 3.14159265358979 / 180.0);
+			const auto drift = [t](double s)
+			{
+				if (s <= 0.75) return CvPoint{ static_cast<float>(100 + 1000 * s), static_cast<float>(300 + 1000 * s * t), 3.0f };
+				const double k = (s - 0.75) / 0.25;
+				return CvPoint{ static_cast<float>(850 + 250 * k), static_cast<float>(300 + 750 * t * (1 - k)), 3.0f };
+			};
+			const auto corrected = Judge(Synthesize(drift, { { 0, 0.75, 0.6, 0 }, { 0.75, 1, 0.3, 0 } }));
+			if (!Expect(corrected.accepted && corrected.features.correction > 0.5f,
+				"a target-directed line corrected near the end is straightened with relaxed tolerance"))
+			{
+				std::cout << "  reason=" << Inkeys::CV::LineRejectReasonName(corrected.reason) << " correction=" <<
+					corrected.features.correction << " max_dev=" << corrected.features.maxDeviation << " tolerance=" <<
+					corrected.features.relaxedTolerance << " corner=" << corrected.features.cornerAngleDegrees << '\n';
+				++failures;
+			}
+			const auto single = Judge(Synthesize(drift, { { 0, 1, 0.9, 0 } }));
+			if (!Expect(!single.accepted, "the same geometry without a corrective submovement is not straightened")) ++failures;
+		}
+		{
+			// 大屏档：间接输入在大屏模式下仍按桌面档；屏幕笔按虚拟毫米。
+			Inkeys::CV::LineRecognitionInput input;
+			const auto stroke = Synthesize(segment({ 100, 300 }, { 500, 300 }), { { 0, 1, 0.6, 0 } });
+			input.points = stroke.points; input.modeled = stroke.modeled; input.input = stroke.input;
+			input.motionComplete = true;
+			input.context.deviceMode = Inkeys::CV::ShapeDeviceMode::LargeTouch;
+			input.context.inputClass = Inkeys::CV::ShapeInputClass::Indirect;
+			const auto indirect = Inkeys::CV::RecognizeLine(input);
+			input.context.inputClass = Inkeys::CV::ShapeInputClass::ScreenPen;
+			input.context.screenShortSideDip = 4000.0f;
+			const auto pen = Inkeys::CV::RecognizeLine(input);
+			if (!Expect(indirect.features.tier == Inkeys::CV::LineTier::DesktopPen && indirect.accepted &&
+				pen.features.tier == Inkeys::CV::LineTier::LargeScreen && !pen.accepted && pen.reason == LineRejectReason::TooShort,
+				"indirect input stays on the desktop tier in large-screen mode; screen pen uses virtual millimetres")) ++failures;
+		}
+		{
+			// 端到端：带运动块的记录经识别任务得到直线提案（只开直线时）；只开形状纠正时不出直线提案。
+			using namespace Inkeys::Drawing::Draw3;
+			const auto stroke = Synthesize(segment({ 100, 300 }, { 500, 300 }), { { 0, 1, 0.6, 0 } });
+			auto value = std::make_shared<RecognitionStroke>();
+			value->originId = 7;
+			value->item = RenderItemId{ 3, 1 };
+			value->pageGuid = CanvasFixture::Guid(42);
+			value->sceneGeneration = 1;
+			value->contentStampBefore = 1;
+			value->contentStampAfter = 2;
+			value->style = PenStyle();
+			value->endReason = RecognitionStrokeEndReason::PenUp;
+			for (const CvPoint& point : stroke.points) value->points.push_back({ point.x, point.y, point.width });
+			(void)FinalizeRecognitionStrokeBounds(*value);
+			value->motion.captured = true;
+			value->motion.qpcFrequency = 10000000;
+			value->motion.qpcOrigin = 1000000000;
+			for (const auto& s : stroke.modeled)
+				value->motion.modeled.push_back({ s.x, s.y, s.velocityX, s.velocityY, s.accelerationX, s.accelerationY, s.time, 0.0f, s.phase, s.segment });
+			for (const auto& s : stroke.input)
+				value->motion.input.push_back({ s.x, s.y, value->motion.qpcOrigin + static_cast<std::int64_t>(s.time * 1e7), s.phase, s.synthetic, s.segment });
+			const auto run = [&](std::uint64_t switches) -> std::optional<RecognitionProposal>
+			{
+				RecognitionScheduler scheduler;
+				scheduler.AcceptRecord(value, 0);
+				std::optional<RecognitionJob> job = scheduler.NextJob(switches, true, 0);
+				bool cancelled = false;
+				return job ? RecognizeJob(*job, nullptr, cancelled, nullptr) : std::nullopt;
+			};
+			const auto lineOnly = run(2u), shapeOnly = run(1u);
+			if (!Expect(lineOnly && lineOnly->kind == RecognitionProposalKind::Line && lineOnly->result &&
+				lineOnly->result->type == Inkeys::CV::ShapeType::Line && lineOnly->sourceOrigins.size() == 1 &&
+				lineOnly->expectedVisibleItems.size() == 1 && !shapeOnly,
+				"a job with line straightening on proposes a line; shape correction alone does not")) ++failures;
+			// 往返：带诊断的识别写出格式 7 数据集，回放读回点列、运动样本与判定上下文后重跑，结论一致。
+			RecognitionScheduler scheduler;
+			scheduler.AcceptRecord(value, 0);
+			std::optional<RecognitionJob> job = scheduler.NextJob(2u, true, 0);
+			ShapeRecognitionDatasetDiagnostics dataset;
+			bool cancelled = false;
+			if (job) (void)RecognizeJob(*job, nullptr, cancelled, &dataset);
+			const std::filesystem::path folder = std::filesystem::temp_directory_path() / "inkeys-line-replay-test";
+			std::error_code error;
+			std::filesystem::create_directories(folder, error);
+			const std::filesystem::path logFile = folder / "dataset.log", outFile = folder / "replay.log";
+			{
+				std::ofstream log(logFile, std::ios::binary | std::ios::trunc);
+				log << FormatShapeRecognitionDatasetDiagnostics(dataset);
+			}
+			const int replayExit = RunDraw3ShapeRecognitionReplay(logFile.string().c_str(), outFile.string().c_str());
+			std::ifstream replayed(outFile, std::ios::binary);
+			const std::string replayText((std::istreambuf_iterator<char>(replayed)), std::istreambuf_iterator<char>());
+			if (!Expect(replayExit == 0 && dataset.line && dataset.line->accepted &&
+				ContainsAll(replayText, { "[LineRecognitionReplay]", "record=line ", "accepted=true", "reason=none" }),
+				"a format 7 dataset replays the line judgement with the same result")) ++failures;
+			std::filesystem::remove_all(folder, error);
+		}
+		return failures;
+	}
+
+	// 识别调度与识别线程的合同（调度权在绘制线程）：每笔依次作为末尾识别；内容戳接不上时窗口隔断；
+	// 落地改写窗口后，新笔与被代表的原稿一起再识别；识别线程对每个任务都交回终态；停止不遗留线程。
 	int RunWorkerTests()
 	{
 		using namespace Inkeys::Drawing::Draw3;
@@ -2200,11 +2485,6 @@ namespace
 			counter.changed.notify_all();
 		};
 		options.wakeContext = &wake;
-		const auto waitWake = [&](int target)
-		{
-			std::unique_lock lock(wake.mutex);
-			return wake.changed.wait_for(lock, std::chrono::seconds(20), [&] { return wake.count >= target; });
-		};
 		const InkGuid page = CanvasFixture::Guid(41);
 		std::uint64_t nextOrigin = 100;
 		std::uint32_t nextIndex = 0;
@@ -2223,102 +2503,188 @@ namespace
 			(void)FinalizeRecognitionStrokeBounds(*value);
 			return value;
 		};
+		// 绘制线程的做法：逐个发任务、同步识别、结算；返回最后一个提案。
+		constexpr std::uint64_t kShapeOnly = 1u;
+		const auto drain = [&](RecognitionScheduler& scheduler) -> std::optional<RecognitionProposal>
+		{
+			std::optional<RecognitionProposal> last;
+			while (std::optional<RecognitionJob> job = scheduler.NextJob(kShapeOnly, true, 0))
+			{
+				bool cancelled = false;
+				std::optional<RecognitionProposal> proposal = RecognizeJob(*job, nullptr, cancelled, nullptr);
+				scheduler.Settle(job->id);
+				if (proposal) last = std::move(proposal);
+			}
+			return last;
+		};
 		const Path square = { { 0, 0 }, { 240, 0 }, { 240, 160 }, { 0, 160 } };
 		const auto edges = EdgeStrokes(square, 1.5f);
 
 		{
-			// 四边各一笔连续入库：提案来自最新一组（四笔），基准是最后一笔的内容戳。
-			ShapeRecognitionWorker worker(options);
-			const int before = wake.count;
-			for (std::size_t i = 0; i < edges.size(); ++i)
-				worker.Submit(record(edges[i], 10 + i, 11 + i));
-			bool got = waitWake(before + 1);
-			std::optional<RecognitionProposal> proposal = worker.TakeProposal();
-			// 提案可能先就前几笔发布、再被后来的记录作废；等到基于最后一笔的那一份。
-			for (int attempt = 0; got && proposal && proposal->contentStamp != 14 && attempt < 4; ++attempt)
-			{
-				got = waitWake(wake.count + 1);
-				if (auto next = worker.TakeProposal()) proposal = std::move(next);
-			}
-			if (!Expect(got && proposal && proposal->result && proposal->contentStamp == 14 &&
+			// 四边各一笔连续入库：每笔依次作为末尾识别，最后一个提案来自四笔，基准是最后一笔的内容戳。
+			RecognitionScheduler scheduler;
+			for (std::size_t i = 0; i < edges.size(); ++i) scheduler.AcceptRecord(record(edges[i], 10 + i, 11 + i), 0);
+			const std::optional<RecognitionProposal> proposal = drain(scheduler);
+			if (!Expect(proposal && proposal->result && proposal->contentStamp == 14 &&
 				proposal->sourceOrigins.size() == 4 && proposal->expectedVisibleItems.size() == 4 &&
-				!proposal->represented && proposal->result->type == Inkeys::CV::ShapeType::AxisAlignedRectangle,
-				"worker proposes the latest four-stroke group")) ++failures;
+				!proposal->HasGroups() && proposal->result->type == Inkeys::CV::ShapeType::AxisAlignedRectangle &&
+				!scheduler.NextJob(kShapeOnly, true, 0),
+				"scheduler recognises each stroke as the tail and the last proposal covers four strokes")) ++failures;
 		}
 		{
 			// A、B，撤回 B，再画 C：C 的追加前内容戳接不上，窗口清空，C 不与 A 成组。
-			ShapeRecognitionWorker worker(options);
-			const int before = wake.count;
-			worker.Submit(record(edges[0], 20, 21));
-			worker.Submit(record(edges[1], 21, 22));
-			worker.Submit(record(edges[2], 23, 24));
-			worker.Submit(record(edges[3], 24, 25));
-			// 只剩 C、D 两笔（矩形缺两边）：不应产生任何提案。
-			(void)before;
-			std::this_thread::sleep_for(std::chrono::milliseconds(800));
-			if (!Expect(!worker.TakeProposal().has_value(),
+			RecognitionScheduler scheduler;
+			scheduler.AcceptRecord(record(edges[0], 20, 21), 0);
+			scheduler.AcceptRecord(record(edges[1], 21, 22), 0);
+			scheduler.AcceptRecord(record(edges[2], 23, 24), 0);
+			scheduler.AcceptRecord(record(edges[3], 24, 25), 0);
+			if (!Expect(scheduler.EntryCount() == 2 && !drain(scheduler).has_value(),
 				"a content stamp gap breaks the window so earlier strokes do not join")) ++failures;
 		}
 		{
-			// 重置之后不交付旧任务的提案，信箱也被清空。
-			ShapeRecognitionWorker worker(options);
-			for (std::size_t i = 0; i < edges.size(); ++i)
-				worker.Submit(record(edges[i], 30 + i, 31 + i));
-			worker.Reset();
-			std::this_thread::sleep_for(std::chrono::milliseconds(500));
-			if (!Expect(!worker.TakeProposal().has_value(), "reset discards in-flight work and the mailbox")) ++failures;
-		}
-		{
-			// 不启动线程：队列放不下时丢弃并推进重置代次，之前排队的消息随之作废。
-			ShapeRecognitionWorker::Options paused = options;
-			paused.startThread = false;
-			paused.maximumQueuedMessages = 2;
-			ShapeRecognitionWorker worker(paused);
-			const std::uint64_t reset = worker.ResetGeneration();
-			worker.Submit(record(edges[0], 40, 41));
-			worker.Submit(record(edges[1], 41, 42));
-			worker.Submit(record(edges[2], 42, 43));
-			if (!Expect(worker.ResetGeneration() == reset + 1 && worker.QueuedMessageCount() == 2,
-				"queue overflow drops the record and advances the reset generation")) ++failures;
-		}
-		{
-			// 纠正回执：前四笔由代表项 Q 代表；第五笔到达后，后缀只能整体包含这个组，再识别的提案带上 Q 与后来各笔。
-			ShapeRecognitionWorker worker(options);
-			int target = wake.count + 1;
+			// 纠正落地改写窗口：前四笔由代表项 Q 代表；第五笔到达后，后缀只能整体包含这个组，再识别的提案带上 Q 与后来各笔。
+			RecognitionScheduler scheduler;
 			std::vector<std::uint64_t> origins;
 			for (std::size_t i = 0; i < edges.size(); ++i)
 			{
 				auto value = record(edges[i], 50 + i, 51 + i);
 				origins.push_back(value->originId);
-				worker.Submit(value);
+				scheduler.AcceptRecord(value, 0);
 			}
-			bool got = waitWake(target);
-			std::optional<RecognitionProposal> first = worker.TakeProposal();
-			for (int attempt = 0; got && first && first->contentStamp != 54 && attempt < 4; ++attempt)
+			// 前三笔没有提案，结算；第四笔得到矩形并落地。
+			std::optional<RecognitionProposal> first;
+			while (std::optional<RecognitionJob> job = scheduler.NextJob(kShapeOnly, true, 0))
 			{
-				got = waitWake(wake.count + 1);
-				if (auto next = worker.TakeProposal()) first = std::move(next);
+				bool cancelled = false;
+				first = RecognizeJob(*job, nullptr, cancelled, nullptr);
+				if (first) break;
+				scheduler.Settle(job->id);
 			}
-			RecognitionAppliedNotice notice;
-			notice.proposalId = first ? first->id : 0;
-			notice.pageGuid = page;
-			notice.sceneGeneration = 3;
-			notice.baseContentStamp = 54;
-			notice.contentStampAfter = 60;
-			notice.representative = RenderItemId{ 900, 1 };
-			notice.origins = origins;
-			worker.SubmitApplied(notice);
-			// 第五笔：沿上边再描一遍，接在回执的内容戳之后。
-			target = wake.count + 1;
-			worker.Submit(record(HandDrawn({ { 10, 2 }, { 230, 2 } }, 1.0f), 60, 61));
-			got = waitWake(target);
-			const std::optional<RecognitionProposal> second = worker.TakeProposal();
-			if (!Expect(first.has_value() && got && second && second->represented &&
-				second->represented->representative == RenderItemId{ 900, 1 } &&
-				second->represented->originals.size() == 4 && second->represented->followers.size() == 1 &&
+			const std::uint64_t versionBefore = scheduler.RewriteVersion();
+			RecognitionLanding landing;
+			landing.jobId = first ? first->jobId : 0;
+			landing.baseContentStamp = 54;
+			landing.contentStampAfter = 60;
+			landing.representative = RenderItemId{ 900, 1 };
+			landing.origins = origins;
+			scheduler.ApplyLanding(landing);
+			// 第五笔：沿上边再描一遍，接在落地后的内容戳之后。
+			scheduler.AcceptRecord(record(HandDrawn({ { 10, 2 }, { 230, 2 } }, 1.0f), 60, 61), 0);
+			const std::optional<RecognitionProposal> second = drain(scheduler);
+			if (!Expect(first.has_value() && scheduler.RewriteVersion() == versionBefore + 1 && scheduler.GroupCount() == 1 &&
+				second && second->HasGroups() && second->segments.size() == 2 &&
+				second->segments.front().group && second->segments.front().representative == RenderItemId{ 900, 1 } &&
+				second->segments.front().items.size() == 4 && !second->segments.back().group &&
 				second->expectedVisibleItems.size() == 2 && second->expectedVisibleItems.front() == RenderItemId{ 900, 1 } &&
 				second->sourceOrigins.size() == 5,
-				"after a correction, a new stroke is recognised together with the represented originals")) ++failures;
+				"after a landing, a new stroke is recognised together with the represented originals")) ++failures;
+		}
+		{
+			// 多组再识别：前三条边各自被拉直（各成一组），第四笔到达后，后缀可以跨过三个组，提案按段给出三个组与一笔普通笔画。
+			RecognitionScheduler scheduler;
+			std::uint64_t stamp = 400;
+			std::uint32_t representativeIndex = 950;
+			for (std::size_t i = 0; i < 3; ++i)
+			{
+				auto value = record(edges[i], stamp, stamp + 1);
+				scheduler.AcceptRecord(value, 0);
+				std::optional<RecognitionJob> job = scheduler.NextJob(kShapeOnly, true, 0);
+				RecognitionLanding landing;
+				landing.jobId = job ? job->id : 0;
+				landing.baseContentStamp = stamp + 1;
+				landing.contentStampAfter = stamp + 2;
+				landing.representative = RenderItemId{ representativeIndex++, 1 };
+				landing.origins = { value->originId };
+				scheduler.ApplyLanding(landing);
+				stamp += 2;
+			}
+			scheduler.AcceptRecord(record(edges[3], stamp, stamp + 1), 0);
+			const std::optional<RecognitionProposal> proposal = drain(scheduler);
+			if (!Expect(scheduler.GroupCount() == 3 && proposal && proposal->result &&
+				proposal->result->type == Inkeys::CV::ShapeType::AxisAlignedRectangle && proposal->segments.size() == 4 &&
+				proposal->segments[0].group && proposal->segments[1].group && proposal->segments[2].group &&
+				!proposal->segments[3].group && proposal->expectedVisibleItems.size() == 4 && proposal->sourceOrigins.size() == 4,
+				"three straightened edges and a fourth stroke are re-recognised together across three groups")) ++failures;
+		}
+		{
+			// 延后落地：提案在途时又入库两笔，取后来各笔要求末尾仍在、内容戳一直接到现在；落地恢复后游标回到第一笔被恢复的笔。
+			RecognitionScheduler scheduler;
+			auto first = record(edges[0], 500, 501);
+			scheduler.AcceptRecord(first, 0);
+			std::optional<RecognitionJob> job = scheduler.NextJob(kShapeOnly, true, 0);
+			auto second = record(edges[1], 501, 502), third = record(edges[2], 502, 503);
+			scheduler.AcceptRecord(second, 0);
+			scheduler.AcceptRecord(third, 0);
+			std::vector<RecognitionFollower> followers;
+			const std::uint64_t sources[] = { first->originId };
+			const bool collected = scheduler.CollectFollowers(sources, 503, followers);
+			std::vector<RecognitionFollower> stale;
+			const bool staleRejected = !scheduler.CollectFollowers(sources, 504, stale);
+			// 来源已被挤出窗口（这里用一个不在窗口里的身份模拟）时不延后。
+			const std::uint64_t evicted[] = { first->originId - 1, first->originId };
+			const bool evictedRejected = !scheduler.CollectFollowers(evicted, 503, stale);
+			RecognitionLanding landing;
+			landing.jobId = job ? job->id : 0;
+			landing.baseContentStamp = 503;
+			landing.contentStampAfter = 520;
+			landing.representative = RenderItemId{ 990, 1 };
+			landing.origins = { first->originId };
+			landing.reappended = { { first->originId, RenderItemId{ 991, 1 } } };
+			landing.restored = { { second->originId, RenderItemId{ 992, 1 }, 517, 518 }, { third->originId, RenderItemId{ 993, 1 }, 518, 520 } };
+			scheduler.ApplyLanding(landing);
+			const std::optional<RecognitionJob> next = scheduler.NextJob(kShapeOnly, true, 0);
+			if (!Expect(job && collected && followers.size() == 2 && followers[0].origin == second->originId && staleRejected && evictedRejected &&
+				scheduler.CursorOrigin() == second->originId && next && next->entries.back().record->originId == second->originId &&
+				next->entries.back().item == RenderItemId{ 992, 1 } && next->entries.front().group != 0,
+				"deferred landing restores later strokes and resumes recognition from the first restored stroke")) ++failures;
+		}
+		{
+			// 在途任务期间被淘汰出窗口：结算后游标跳到仍在窗口里的下一笔，不会卡住。
+			RecognitionScheduler scheduler;
+			scheduler.AcceptRecord(record(edges[0], 80, 81), 0);
+			const std::optional<RecognitionJob> job = scheduler.NextJob(kShapeOnly, true, 0);
+			for (std::uint64_t i = 0; i < 25; ++i) scheduler.AcceptRecord(record(edges[i % 4], 81 + i, 82 + i), 0);
+			const bool blocked = !scheduler.NextJob(kShapeOnly, true, 0).has_value();
+			if (job) scheduler.Settle(job->id);
+			const std::optional<RecognitionJob> next = scheduler.NextJob(kShapeOnly, true, 0);
+			if (!Expect(job && blocked && scheduler.EntryCount() == 20 && next &&
+				next->entries.back().record->originId == next->entries.front().record->originId,
+				"after eviction the cursor moves to the oldest stroke still in the window")) ++failures;
+		}
+		const auto waitResult = [&](ShapeRecognitionWorker& worker) -> std::optional<RecognitionJobResult>
+		{
+			const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+			for (;;)
+			{
+				const int seen = [&] { std::scoped_lock lock(wake.mutex); return wake.count; }();
+				if (std::optional<RecognitionJobResult> result = worker.TakeResult()) return result;
+				std::unique_lock lock(wake.mutex);
+				if (!wake.changed.wait_until(lock, deadline, [&] { return wake.count != seen; })) return std::nullopt;
+			}
+		};
+		{
+			// 识别线程：每个任务都交回终态——有提案、无提案各一例；未交回前拒收第二个任务。
+			RecognitionScheduler scheduler;
+			for (std::size_t i = 0; i < edges.size(); ++i) scheduler.AcceptRecord(record(edges[i], 90 + i, 91 + i), 0);
+			ShapeRecognitionWorker worker(options);
+			std::optional<RecognitionJob> job = scheduler.NextJob(kShapeOnly, true, 0);
+			RecognitionJob copy = *job;
+			const bool accepted = worker.SubmitJob(std::move(*job));
+			const bool refused = !worker.SubmitJob(copy);
+			const std::optional<RecognitionJobResult> miss = waitResult(worker);
+			bool sawProposal = false;
+			if (miss) scheduler.Settle(miss->jobId);
+			while (std::optional<RecognitionJob> next = scheduler.NextJob(kShapeOnly, true, 0))
+			{
+				const std::uint64_t id = next->id;
+				if (!worker.SubmitJob(std::move(*next))) break;
+				const std::optional<RecognitionJobResult> result = waitResult(worker);
+				if (!result || result->jobId != id) break;
+				sawProposal = sawProposal || (result->outcome == RecognitionJobOutcome::Proposal && result->proposal);
+				scheduler.Settle(id);
+			}
+			if (!Expect(accepted && refused && miss && miss->outcome == RecognitionJobOutcome::NoProposal && sawProposal,
+				"the worker returns a terminal result for every job and accepts one job at a time")) ++failures;
 		}
 		{
 			// 跨后缀仲裁不再限 30 个假设：最佳结果排在第 30 个之后时仍能选中。
@@ -2338,6 +2704,61 @@ namespace
 			if (!Expect(selection.index == hypotheses.size() - 1 &&
 				selection.rejectionReason == Inkeys::CV::ShapeRecognitionRejectReason::None,
 				"arbitration accepts more than thirty hypotheses and picks the best from a long suffix")) ++failures;
+		}
+		{
+			// 延后落地的历史语义：o → s 已入库，纠正 o 时 s 已落下。候选副本上撤回 s 与 o，带条件标记追加 o′、追加 R、原样追加 s′：
+			// 显示 R 与 s′。撤回一次只少掉 s′，再撤回显露原手绘 o′；连续重做两次回到 R 与 s′。
+			CanvasRuntimeHistory history;
+			const auto o = history.AppendStroke(0, Footprint(0));
+			const auto s = history.AppendStroke(1, Footprint(1));
+			CanvasRuntimeHistory candidate = history;
+			bool built = o && s && candidate.UndoLastVisible(*s) && candidate.UndoLastVisible(*o);
+			const auto copy = built ? candidate.AppendStroke(2, Footprint(0), true, true) : std::nullopt;
+			const auto r = copy ? candidate.AppendStroke(3, Footprint(2), true, false) : std::nullopt;
+			const auto restored = r ? candidate.AppendStroke(4, Footprint(1), true, false) : std::nullopt;
+			const auto shown = [&](RenderItemId id) { const auto* item = candidate.Find(id); return item && item->active && item->visible; };
+			bool ok = restored && shown(*r) && shown(*restored) && !shown(*copy) && !shown(*o) && !shown(*s) && candidate.RedoDepth() == 0;
+			ok = ok && candidate.UndoLastVisible(*restored) && shown(*r) && !shown(*copy);
+			ok = ok && candidate.UndoLastVisible(*r) && shown(*copy) && !shown(*r);
+			ok = ok && candidate.RedoLastUndone(*r) && shown(*r) && !shown(*copy);
+			ok = ok && candidate.RedoLastUndone(*restored) && shown(*r) && shown(*restored) && !shown(*copy);
+			if (!Expect(ok, "deferred landing history: the later stroke is undone first, then the correction reveals the original")) ++failures;
+		}
+		{
+			// 多组再识别的历史语义：o1ᶜ L1 o2ᶜ L2 o3ᶜ L3 o4。保留第一组的原稿，撤回 o4、L3、o3、L2、o2、L1，
+			// 带条件标记追加 o2′ o3′ o4′，再追加 R：只显示 R。撤回一次显示四笔原稿，拉直线始终不出现。
+			CanvasRuntimeHistory history;
+			std::vector<RenderItemId> lines, originals;
+			bool built = true;
+			for (int i = 0; i < 3; ++i)
+			{
+				const auto original = history.AppendStroke(static_cast<size_t>(2 * i), Footprint(i));
+				built = built && original && history.SetRenderOnlyWhenLatest(std::span<const RenderItemId>(&*original, 1), true);
+				const auto line = built ? history.AppendStroke(static_cast<size_t>(2 * i + 1), Footprint(i), true, false) : std::nullopt;
+				built = built && line.has_value();
+				if (original) originals.push_back(*original);
+				if (line) lines.push_back(*line);
+			}
+			const auto o4 = history.AppendStroke(6, Footprint(3));
+			CanvasRuntimeHistory candidate = history;
+			built = built && o4 && candidate.UndoLastVisible(*o4) && candidate.UndoLastVisible(lines[2]) &&
+				candidate.UndoLastVisible(originals[2]) && candidate.UndoLastVisible(lines[1]) &&
+				candidate.UndoLastVisible(originals[1]) && candidate.UndoLastVisible(lines[0]);
+			std::vector<RenderItemId> copies;
+			for (int i = 0; built && i < 3; ++i)
+			{
+				const auto copy = candidate.AppendStroke(static_cast<size_t>(7 + i), Footprint(i + 1), true, true);
+				built = copy.has_value();
+				if (copy) copies.push_back(*copy);
+			}
+			const auto r = built ? candidate.AppendStroke(10, Footprint(4), true, false) : std::nullopt;
+			const auto shown = [&](RenderItemId id) { const auto* item = candidate.Find(id); return item && item->active && item->visible; };
+			const auto noLines = [&] { return std::none_of(lines.begin(), lines.end(), shown); };
+			bool ok = r && shown(*r) && !shown(originals[0]) && std::none_of(copies.begin(), copies.end(), shown) && noLines();
+			ok = ok && candidate.UndoLastVisible(*r) && shown(originals[0]) && std::all_of(copies.begin(), copies.end(), shown) && noLines();
+			ok = ok && candidate.UndoLastVisible(copies.back()) && shown(originals[0]) && !shown(copies.back()) && noLines();
+			ok = ok && candidate.RedoLastUndone(copies.back()) && candidate.RedoLastUndone(*r) && shown(*r) && noLines();
+			if (!Expect(ok, "multi-group re-recognition history: one undo shows every original and straightened lines never reappear")) ++failures;
 		}
 		{
 			// 再识别事务依赖的历史语义：o1..o4（条件、隐藏）→ Q → s5。候选副本上撤回 s5 与 Q，带条件标记追加 s5′，
@@ -2373,6 +2794,7 @@ namespace
 		{
 			// 汇合的最坏等待：20 笔各自闭合的密集圆（每个后缀都要完整评估），识别进行中请求停止，测析构耗时。
 			auto worker = std::make_unique<ShapeRecognitionWorker>(options);
+			RecognitionScheduler scheduler;
 			for (int k = 0; k < 20; ++k)
 			{
 				CvStroke circle = EllipseArc({ 400, 400 }, 200.0f + static_cast<float>(k), 150.0f, 0, 0, 360, 1.5f);
@@ -2384,20 +2806,45 @@ namespace
 						dense.push_back({ circle[i - 1].x + (circle[i].x - circle[i - 1].x) * t,
 							circle[i - 1].y + (circle[i].y - circle[i - 1].y) * t, circle[i].width });
 					}
-				worker->Submit(record(dense, 200 + static_cast<std::uint64_t>(k), 201 + static_cast<std::uint64_t>(k)));
+				scheduler.AcceptRecord(record(dense, 200 + static_cast<std::uint64_t>(k), 201 + static_cast<std::uint64_t>(k)), 0);
 			}
+			// 跳到最后一笔作末尾：前 19 笔逐个结算掉（不计算），最后一个任务带着全部 20 笔。
+			std::optional<RecognitionJob> heavy;
+			while (std::optional<RecognitionJob> job = scheduler.NextJob(kShapeOnly, true, 0))
+			{
+				if (job->entries.size() == 20) { heavy = std::move(job); break; }
+				scheduler.Settle(job->id);
+			}
+			const bool submitted = heavy && worker->SubmitJob(std::move(*heavy));
 			std::this_thread::sleep_for(std::chrono::milliseconds(50));
 			const auto stopStart = std::chrono::steady_clock::now();
 			worker.reset();
 			const double joinMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - stopStart).count();
 			std::cout << "[Draw3ShapeRecognition] worker_join_ms=" << joinMs << '\n';
-			if (!Expect(joinMs < 3000.0, "stopping mid-recognition joins within a bounded wait")) ++failures;
+			if (!Expect(submitted && joinMs < 3000.0, "stopping mid-recognition joins within a bounded wait")) ++failures;
+		}
+		{
+			// 取消：在途任务被取消后仍交回终态（取消或已经算完），之后可以接下一个任务。
+			ShapeRecognitionWorker worker(options);
+			RecognitionScheduler scheduler;
+			for (std::size_t i = 0; i < edges.size(); ++i) scheduler.AcceptRecord(record(edges[i], 300 + i, 301 + i), 0);
+			std::optional<RecognitionJob> job = scheduler.NextJob(kShapeOnly, true, 0);
+			const std::uint64_t id = job ? job->id : 0;
+			const bool submitted = job && worker.SubmitJob(std::move(*job));
+			worker.CancelJob(id);
+			const std::optional<RecognitionJobResult> result = waitResult(worker);
+			if (result) scheduler.Settle(result->jobId);
+			std::optional<RecognitionJob> next = scheduler.NextJob(kShapeOnly, true, 0);
+			const bool resubmitted = next && worker.SubmitJob(std::move(*next));
+			if (!Expect(submitted && result && result->jobId == id && resubmitted,
+				"a cancelled job still returns a terminal result and the worker accepts the next job")) ++failures;
 		}
 		{
 			// 停止：析构汇合，不遗留线程（走到这里即通过）。
 			auto worker = std::make_unique<ShapeRecognitionWorker>(options);
-			for (std::size_t i = 0; i < edges.size(); ++i)
-				worker->Submit(record(edges[i], 70 + i, 71 + i));
+			RecognitionScheduler scheduler;
+			for (std::size_t i = 0; i < edges.size(); ++i) scheduler.AcceptRecord(record(edges[i], 70 + i, 71 + i), 0);
+			if (std::optional<RecognitionJob> job = scheduler.NextJob(kShapeOnly, true, 0)) (void)worker->SubmitJob(std::move(*job));
 			worker->RequestStop();
 			worker.reset();
 			if (!Expect(true, "stopping joins the worker thread")) ++failures;
@@ -2414,7 +2861,7 @@ int RunDraw3ShapeRecognitionTests()
 		RunRegularPolygonTests() + RunClosureTests() + RunIntentProtectionTests() + RunModelSelectionTests() +
 		RunParameterProfileTests() + RunRecognitionScaleTests() + RunConditionalHistoryTests() +
 		RunVariantTests() + RunLookbackTests() + RunCorrectionPlanTests() + RunAdapterAndTriggerTests() +
-		RunWorkerTests();
+		RunWorkerTests() + RunLineRecognitionTests();
 	std::cout << "[Draw3ShapeRecognition] assertions=" << (assertionCount - assertionsBefore) <<
 		" failed=" << (failedAssertionCount - failedBefore) << '\n';
 	return failures;
@@ -2490,7 +2937,7 @@ int RunDraw3ShapeRecognitionLogTests()
 	const std::size_t strokePoints = count("record=stroke_points ");
 	const std::size_t fitPoints = count("record=stroke_fit_points ");
 	const std::size_t ends = count("record=pen_up_end ");
-	if (!Expect(count("record=startup format_version=6") == 1 && count("record=pen_up_begin ") == penUps &&
+	if (!Expect(count("record=startup format_version=7") == 1 && count("record=pen_up_begin ") == penUps &&
 		ends == penUps && strokePoints == penUps * 20 * 8 && fitPoints == penUps * 4 * 20 * 2,
 		"every dataset record of a large pen-up reaches the log file"))
 	{
@@ -2553,10 +3000,76 @@ int RunDraw3ShapeRecognitionReplay(const char* logPath, const char* outputPath)
 	int formatVersion = 5;
 	std::size_t blockLines = 0, attemptCount = 0, selectionCount = 0;
 	std::vector<std::string> attemptIds, selectionIds;
+	// 直线判定的回放（格式 7）：末尾那笔的完整点列（画布 px）、两份运动样本与判定上下文。
+	struct LoggedLine
+	{
+		bool motion = false, context = false, truncated = false;
+		double frequency = 0.0, qpcOrigin = 0.0;
+		CvStroke points;
+		std::vector<Inkeys::CV::LineModelSample> modeled;
+		std::vector<Inkeys::CV::LineInputSample> input;
+		Inkeys::CV::ShapeRecognitionContext lineContext;
+		double startTime = 0.0;
+		std::vector<Inkeys::CV::LineContextStroke> previous;
+	} logged;
+	int lineReplayed = 0;
+	// 解析 key=[(a:b:...),(…)] 形式的列表。
+	const auto tuples = [](const std::string& raw, std::string_view key)
+	{
+		std::vector<std::vector<double>> result;
+		const std::string token = std::string(key) + "=[";
+		const auto at = raw.find(token);
+		if (at == std::string::npos) return result;
+		const char* cursor = raw.c_str() + at + token.size();
+		while (*cursor == '(' || *cursor == ',')
+		{
+			if (*cursor == ',') { ++cursor; continue; }
+			++cursor;
+			std::vector<double> values;
+			for (;;)
+			{
+				char* end = nullptr;
+				const double value = std::strtod(cursor, &end);
+				if (end == cursor) return result;
+				values.push_back(value);
+				cursor = end;
+				if (*cursor == ':') { ++cursor; continue; }
+				if (*cursor == ')') { ++cursor; break; }
+				return result;
+			}
+			result.push_back(std::move(values));
+		}
+		return result;
+	};
+	// 日志里的小整数字段：必须是有限的整数且在 0–255 内。
+	const auto smallInteger = [](double value, std::uint8_t& out)
+	{
+		if (!std::isfinite(value) || value < 0.0 || value > 255.0 || value != std::floor(value)) return false;
+		out = static_cast<std::uint8_t>(value);
+		return true;
+	};
 	const auto flush = [&]
 	{
 		if (!open) return;
 		open = false;
+		if (logged.motion && logged.context && !logged.points.empty())
+		{
+			Inkeys::CV::LineRecognitionInput lineInput;
+			lineInput.points = logged.points;
+			lineInput.modeled = logged.modeled;
+			lineInput.input = logged.input;
+			lineInput.motionComplete = !logged.truncated && logged.frequency > 0.0;
+			lineInput.context = logged.lineContext;
+			lineInput.startTime = logged.startTime;
+			lineInput.previous = logged.previous;
+			ShapeRecognitionDatasetDiagnostics lineDataset;
+			lineDataset.line = Inkeys::CV::RecognizeLine(lineInput);
+			std::istringstream lineText(FormatShapeRecognitionDatasetDiagnostics(lineDataset));
+			output << "[LineRecognitionReplay] logged_pen_up_id=" << loggedId << '\n';
+			for (std::string line; std::getline(lineText, line);)
+				if (line.find("record=line ") != std::string::npos) output << line << '\n';
+			++lineReplayed;
+		}
 		CanvasFixture fixture(1);
 		const float pixelsPerDipX = context.dipPerPixelX > 0 ? 1.0f / context.dipPerPixelX : 1.0f;
 		const float pixelsPerDipY = context.dipPerPixelY > 0 ? 1.0f / context.dipPerPixelY : 1.0f;
@@ -2611,6 +3124,7 @@ int RunDraw3ShapeRecognitionReplay(const char* logPath, const char* outputPath)
 				context.screenShortSideDip = 0.0f;
 			}
 			strokes.clear();
+			logged = {};
 			loggedId = field(line, "pen_up_id");
 			const float dpiScale = number(field(line, "dpi_scale"), 1.0f);
 			if (dpiScale > 0) context.dipPerPixelX = context.dipPerPixelY = 1.0f / dpiScale;
@@ -2641,6 +3155,61 @@ int RunDraw3ShapeRecognitionReplay(const char* logPath, const char* outputPath)
 				strokes.back().points.push_back({ x, y, width });
 				cursor = end + 1;
 			}
+		}
+		else if (record == "motion_meta")
+		{
+			logged.motion = true;
+			logged.truncated = field(line, "truncated") == "true";
+			logged.qpcOrigin = std::strtod(field(line, "qpc_origin").c_str(), nullptr);
+			logged.frequency = std::strtod(field(line, "qpc_frequency").c_str(), nullptr);
+		}
+		else if (record == "motion_modeled")
+		{
+			// (x:y:vx:vy:ax:ay:模型时间:偏移:阶段:段)
+			for (const auto& v : tuples(raw, "samples"))
+			{
+				std::uint8_t phase = 0, segment = 0;
+				if (v.size() == 10 && smallInteger(v[8], phase) && smallInteger(v[9], segment))
+					logged.modeled.push_back({ static_cast<float>(v[0]), static_cast<float>(v[1]), static_cast<float>(v[2]),
+						static_cast<float>(v[3]), static_cast<float>(v[4]), static_cast<float>(v[5]), v[6] + v[7], phase, segment });
+			}
+		}
+		else if (record == "motion_input")
+		{
+			// (x:y:qpc:阶段:合成:段)
+			for (const auto& v : tuples(raw, "samples"))
+			{
+				std::uint8_t phase = 0, synthetic = 0, segment = 0;
+				if (v.size() == 6 && smallInteger(v[3], phase) && smallInteger(v[4], synthetic) && smallInteger(v[5], segment))
+					logged.input.push_back({ static_cast<float>(v[0]), static_cast<float>(v[1]),
+						logged.frequency > 0.0 ? (v[2] - logged.qpcOrigin) / logged.frequency : 0.0, phase, synthetic != 0, segment });
+			}
+		}
+		else if (record == "motion_points")
+		{
+			for (const auto& v : tuples(raw, "points_px"))
+				if (v.size() == 3) logged.points.push_back({ static_cast<float>(v[0]), static_cast<float>(v[1]), static_cast<float>(v[2]) });
+		}
+		else if (record == "line_context")
+		{
+			logged.context = true;
+			Inkeys::CV::ShapeRecognitionContext& c = logged.lineContext;
+			c.deviceMode = field(line, "device_mode") == "large_touch"
+				? Inkeys::CV::ShapeDeviceMode::LargeTouch : Inkeys::CV::ShapeDeviceMode::Desktop;
+			const std::string inputClass = field(line, "input_class");
+			c.inputClass = inputClass == "direct_touch" ? Inkeys::CV::ShapeInputClass::DirectTouch :
+				inputClass == "screen_pen" ? Inkeys::CV::ShapeInputClass::ScreenPen : Inkeys::CV::ShapeInputClass::Indirect;
+			c.dipPerPixelX = number(field(line, "dip_per_pixel_x"), 1.0f);
+			c.dipPerPixelY = number(field(line, "dip_per_pixel_y"), 1.0f);
+			c.physicalScaleTrusted = field(line, "physical_trusted") == "true";
+			c.millimetersPerDipX = number(field(line, "mm_per_dip_x"), 0.0f);
+			c.millimetersPerDipY = number(field(line, "mm_per_dip_y"), 0.0f);
+			c.screenShortSideDip = number(field(line, "screen_short_side_dip"), 0.0f);
+			logged.startTime = std::strtod(field(line, "start_time").c_str(), nullptr);
+			for (const auto& v : tuples(raw, "previous"))
+				if (v.size() == 7)
+					logged.previous.push_back({ static_cast<float>(v[0]), static_cast<float>(v[1]), static_cast<float>(v[2]),
+						static_cast<float>(v[3]), static_cast<float>(v[4]), v[5], v[6] });
 		}
 		else if (record == "selection")
 		{
@@ -2692,6 +3261,7 @@ int RunDraw3ShapeRecognitionReplay(const char* logPath, const char* outputPath)
 	}
 	if (open && formatVersion >= 6) { open = false; ++skipped; }
 	flush();
-	std::cout << "[Draw3ShapeRecognitionReplay] pen_ups=" << replayed << " skipped=" << skipped << '\n';
+	std::cout << "[Draw3ShapeRecognitionReplay] pen_ups=" << replayed << " skipped=" << skipped <<
+		" line_pen_ups=" << lineReplayed << '\n';
 	return 0;
 }

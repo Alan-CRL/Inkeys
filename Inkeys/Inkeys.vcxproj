@@ -1235,6 +1235,10 @@
     <ClCompile Include="Inkeys\CV\ShapeRecognition.cppm">
       <CompileAs>CompileAsCppModule</CompileAs>
     </ClCompile>
+    <ClCompile Include="Inkeys\CV\LineRecognition.cpp" />
+    <ClCompile Include="Inkeys\CV\LineRecognition.cppm">
+      <CompileAs>CompileAsCppModule</CompileAs>
+    </ClCompile>
     <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.GraphicsInitialization.cpp" />
     <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.GraphicsInitialization.cppm">
       <CompileAs>CompileAsCppModule</CompileAs>

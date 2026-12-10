@@ -2552,6 +2552,12 @@
     <ClCompile Include="Inkeys\CV\ShapeRecognition.cppm">
       <Filter>Modules\Inkeys\CV</Filter>
     </ClCompile>
+    <ClCompile Include="Inkeys\CV\LineRecognition.cpp">
+      <Filter>Modules\Inkeys\CV</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\CV\LineRecognition.cppm">
+      <Filter>Modules\Inkeys\CV</Filter>
+    </ClCompile>
     <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.CanvasNavigation.cpp">
       <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
     </ClCompile>

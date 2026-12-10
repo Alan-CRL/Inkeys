@@ -812,6 +812,11 @@
           "N": "Koreksi bentuk",
           "E": "Mengoreksi bentuk gambar tangan secara otomatis saat menggambar."
         },
+        "LineStraightening":
+        {
+          "N": "Luruskan garis",
+          "E": "Luruskan garis yang digambar tangan secara otomatis setelah pena diangkat."
+        },
         "InkPrediction":
         {
           "N": "Prediksi tinta",

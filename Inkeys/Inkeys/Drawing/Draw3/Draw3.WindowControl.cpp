@@ -2008,22 +2008,36 @@ namespace Inkeys::Drawing::Draw3
 
 	bool WindowController::ShapeCorrectionEnabled() const noexcept
 	{
-		return shapeCorrection_.load(std::memory_order_acquire);
+		return (recognitionSwitchSnapshot_.load(std::memory_order_acquire) & kShapeCorrectionBit) != 0;
 	}
 
-	void WindowController::SetShapeCorrectionEnabled(bool enabled) noexcept
+	bool WindowController::LineStraighteningEnabled() const noexcept
 	{
-		shapeCorrection_.store(enabled, std::memory_order_release);
-		std::uint64_t snapshot = shapeCorrectionSnapshot_.load(std::memory_order_acquire);
-		// 只在值变化时推进版本；绘制线程据此作废已经在后台的识别。
-		while ((snapshot & 1u) != (enabled ? 1u : 0u) &&
-			!shapeCorrectionSnapshot_.compare_exchange_weak(snapshot,
-				(((snapshot >> 1) + 1) << 1) | (enabled ? 1u : 0u), std::memory_order_acq_rel)) {}
+		return (recognitionSwitchSnapshot_.load(std::memory_order_acquire) & kLineStraighteningBit) != 0;
 	}
 
-	std::uint64_t WindowController::ShapeCorrectionSnapshot() const noexcept
+	void WindowController::SetRecognitionSwitches(bool shapeCorrection, bool lineStraightening) noexcept
 	{
-		return shapeCorrectionSnapshot_.load(std::memory_order_acquire);
+		const std::uint64_t bits = (shapeCorrection ? kShapeCorrectionBit : 0u) |
+			(lineStraightening ? kLineStraighteningBit : 0u);
+		std::uint64_t snapshot = recognitionSwitchSnapshot_.load(std::memory_order_acquire);
+		// 只在值变化时推进版本；两位一次发布，绘制线程据此作废已经在后台的识别。
+		bool changed = false;
+		while ((snapshot & 3u) != bits)
+		{
+			if (recognitionSwitchSnapshot_.compare_exchange_weak(snapshot,
+				(((snapshot >> 2) + 1) << 2) | bits, std::memory_order_acq_rel))
+			{
+				changed = true;
+				break;
+			}
+		}
+		if (changed) RequestControlWake();
+	}
+
+	std::uint64_t WindowController::RecognitionSwitchSnapshot() const noexcept
+	{
+		return recognitionSwitchSnapshot_.load(std::memory_order_acquire);
 	}
 
 	void WindowController::SetActivationAllowed(bool enabled) noexcept

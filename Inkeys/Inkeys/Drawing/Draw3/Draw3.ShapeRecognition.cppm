@@ -17,6 +17,7 @@
 export module Inkeys.Drawing.Draw3.shape_recognition;
 
 export import Inkeys.CV.ShapeRecognition;
+export import Inkeys.CV.LineRecognition;
 
 import Inkeys.Drawing.Draw3.ink_document;
 import Inkeys.Drawing.Draw3.ink_history;
@@ -59,30 +60,46 @@ export namespace Inkeys::Drawing::Draw3
 	};
 	const char* RecognitionStrokeEndReasonName(RecognitionStrokeEndReason reason) noexcept;
 
-	// 建模器的一个输出；画布 px，时间为建模时间（秒）。
+	// 建模流的一个样本：真正交给 Modeler 的那次更新产生的输出。画布 px（已加落笔时锁存的视口），
+	// 速度 px/s、加速度 px/s²；modelTime + timeOffset 是段内的真实相对时间（秒）。
+	// phase 与 Draw3 的 MotionCapturePhase 取值一致：0 落笔、1 移动、2 终态、3 续接插值、4 停笔推进。
 	struct RecognitionMotionSample
 	{
 		float x = 0.0f, y = 0.0f;
 		float velocityX = 0.0f, velocityY = 0.0f;
 		float accelerationX = 0.0f, accelerationY = 0.0f;
-		float pressure = -1.0f;
-		double time = 0.0;
+		double modelTime = 0.0;
+		float timeOffset = 0.0f;
+		std::uint8_t phase = 1;
+		std::uint8_t segment = 0;
 	};
 
-	// 运动数据块：本任务只负责带过去，不解释、不使用。
-	// 提交时能取到的建模结果已经缺段（终点更新、停笔恢复与部分续接走临时区，会被清空），因此标记为“部分、未分段”。
+	// 物理事件流的一个样本：每帧消费到的真实快照。画布 px，QPC 原值。
+	// phase 与 Draw3 的 InputCapturePhase 取值一致：0 落笔、1 移动、2 抬起、3 取消、4 续接落下。
+	struct RecognitionInputSample
+	{
+		float x = 0.0f, y = 0.0f;
+		std::int64_t qpc = 0;
+		std::uint8_t phase = 1;
+		// 切工具等合成的终态，不是真实抬起。
+		bool synthetic = false;
+		std::uint8_t segment = 0;
+	};
+
+	// 运动数据块（格式 2）：只在直线拉直开启、工具是普通笔或硬笔时采集；否则 captured 为假、两个序列为空。
 	struct RecognitionMotionBlock
 	{
-		static constexpr std::uint32_t kFormatVersion = 1;
+		static constexpr std::uint32_t kFormatVersion = 2;
 		std::uint32_t formatVersion = kFormatVersion;
-		bool partial = true;
-		bool segmented = false;
+		bool captured = false;
+		// 超过上限或分配失败时停止追加；直线识别遇到截断一律不拉直。
+		bool truncated = false;
+		std::int64_t qpcOrigin = 0;
+		std::int64_t qpcFrequency = 0;
+		// 落笔时锁存的视口；样本已经加过它，这里只供诊断。
+		float viewportX = 0.0f, viewportY = 0.0f;
 		std::vector<RecognitionMotionSample> modeled;
-		bool hasStartPoint = false;
-		float startX = 0.0f, startY = 0.0f, startTime = 0.0f;
-		bool hasEndPoint = false;
-		float endX = 0.0f, endY = 0.0f;
-		std::int64_t endQpc = 0;
+		std::vector<RecognitionInputSample> input;
 	};
 
 	// 识别用的笔画记录：入库时从画布复制一份，之后不可变；识别线程只读它，不读画布与历史。
@@ -219,6 +236,18 @@ export namespace Inkeys::Drawing::Draw3
 		std::uint64_t proposalId = 0;
 		std::int64_t queueMicroseconds = -1;
 		std::int64_t computeMicroseconds = -1;
+		// 末尾那笔的记录：带运动块时数据集写出 motion_* 行（格式 7），供直线识别回放与标定。
+		RecognitionStrokeRef motionRecord;
+		// 末尾那笔的直线判定（闭合图形未胜出且直线拉直开启时才有）。
+		std::optional<CV::LineRecognitionResult> line;
+		// 直线判定实际用到的上下文与书写语境（前几笔的包围盒、笔宽与起止时刻）：回放据此精确重跑。
+		struct LineTrace
+		{
+			CV::ShapeRecognitionContext context;
+			double startTime = 0.0;
+			std::vector<CV::LineContextStroke> previous;
+		};
+		std::optional<LineTrace> lineTrace;
 	};
 
 	void SetShapeRecognitionDiagnosticsEnabled(bool enabled) noexcept;
@@ -283,21 +312,31 @@ export namespace Inkeys::Drawing::Draw3
 		float dpiScale,
 		ShapeRecognitionDatasetDiagnostics* diagnostics = nullptr) noexcept;
 
-	// 基于原始笔迹的再识别（阶段 C）：提案里含一个已纠正的组时附带的信息。
-	struct RecognitionRepresentedGroupProposal
+	// 提案里参与识别的一段（入库顺序）：普通笔画（items 只有一项）或被代表的组（representative 是已落地的纠正图形，
+	// items 是它代表的原稿）。基于原始笔迹的再识别可以含多个组，与普通笔画交错。
+	struct RecognitionProposalSegment
 	{
-		// 组的代表项（已落地的纠正图形）与它所代表的原稿（入库顺序）。
+		bool group = false;
 		RenderItemId representative = {};
-		std::vector<RenderItemId> originals;
-		// 代表项之后、参与这次识别的后来各笔（入库顺序）。
-		std::vector<RenderItemId> followers;
+		std::vector<RenderItemId> items;
+		std::vector<std::uint64_t> origins;
+	};
+
+	enum class RecognitionProposalKind : std::uint8_t
+	{
+		Shape = 0,
+		Line
 	};
 
 	// 识别线程交给绘制线程的结果。绘制线程只做比较与布尔检查，全部相符才落地。
 	struct RecognitionProposal
 	{
 		std::uint64_t id = 0;
-		// 依据的最后一条记录上的场景键、内容戳、交互代次与开关版本。
+		// 产生它的识别任务与任务发出时的改写版本：绘制线程只接受当前在途任务、当前版本的结果。
+		std::uint64_t jobId = 0;
+		std::uint64_t rewriteVersion = 0;
+		RecognitionProposalKind kind = RecognitionProposalKind::Shape;
+		// 依据的最后一条记录上的场景键、内容戳、交互代次与开关快照。
 		InkGuid pageGuid = {};
 		std::uint64_t sceneGeneration = 0;
 		std::uint64_t interactionGeneration = 0;
@@ -306,28 +345,150 @@ export namespace Inkeys::Drawing::Draw3
 		// 参与识别的原稿身份，与落地时预期在可见末尾看到的历史项（都按入库顺序）。
 		std::vector<std::uint64_t> sourceOrigins;
 		std::vector<RenderItemId> expectedVisibleItems;
-		std::optional<RecognitionRepresentedGroupProposal> represented;
+		// 参与识别的各段；含组时落地走候选事务（再识别），否则是普通纠正。
+		std::vector<RecognitionProposalSegment> segments;
 		std::optional<ShapeGroupRecognition> result;
+		bool HasGroups() const noexcept
+		{
+			for (const RecognitionProposalSegment& segment : segments) if (segment.group) return true;
+			return false;
+		}
 		std::int64_t enqueueQpc = 0, startQpc = 0, completeQpc = 0;
 	};
 
-	// 纠正落地后的回执：线程据此接上内容戳，并记下“这几条原稿由代表项代表”（阶段 C）。
-	struct RecognitionAppliedNotice
+	// 识别窗口里的一条：不可变的记录，加上会被纠正落地改写的历史元数据。
+	struct RecognitionWindowEntry
 	{
-		std::uint64_t proposalId = 0;
-		InkGuid pageGuid = {};
-		std::uint64_t sceneGeneration = 0;
-		// 提案依据的内容戳（落地前）与落地后的内容戳。
-		std::uint64_t baseContentStamp = 0;
+		RecognitionStrokeRef record;
+		RenderItemId item = {};
+		std::uint64_t contentStampBefore = 0;
 		std::uint64_t contentStampAfter = 0;
-		RenderItemId representative = {};
-		std::vector<std::uint64_t> origins;
-		// 再识别落地时重新追加的各笔：原稿身份与新的历史项。
-		std::vector<std::pair<std::uint64_t, RenderItemId>> reappended;
+		// 0 表示普通笔画；否则是所属“被代表的组”的编号。
+		std::uint32_t group = 0;
+		std::int64_t enqueueQpc = 0;
 	};
 
-	// 专用识别线程：输入队列（互斥量 + 条件变量）、按场景的最近 20 条记录窗口、最新提案信箱。
-	// 控制信号（重置代次、任务代次、停止）在队列的同一把互斥量下修改；取消按任务代次轮询。
+	struct RecognitionWindowGroup
+	{
+		std::uint32_t id = 0;
+		RenderItemId representative = {};
+	};
+
+	// 识别任务：绘制线程发出、识别线程只读。窗口快照按入库顺序，末尾就是要作为“末尾”识别的那一笔。
+	struct RecognitionJob
+	{
+		std::uint64_t id = 0;
+		std::uint64_t rewriteVersion = 0;
+		std::uint64_t switches = 0;
+		// 纠正落地后保留原稿并记下代表关系（再识别）；关闭时组不参与后缀。
+		bool reRecognition = true;
+		std::vector<RecognitionWindowEntry> entries;
+		std::vector<RecognitionWindowGroup> groups;
+		std::int64_t issueQpc = 0;
+	};
+
+	enum class RecognitionJobOutcome : std::uint8_t
+	{
+		Proposal = 0,
+		NoProposal,
+		Cancelled,
+		Failed
+	};
+
+	// 每个任务恰好交回一个终态。
+	struct RecognitionJobResult
+	{
+		std::uint64_t jobId = 0;
+		RecognitionJobOutcome outcome = RecognitionJobOutcome::NoProposal;
+		std::optional<RecognitionProposal> proposal;
+	};
+
+	// 对任务窗口的末尾识别一次：被代表的组整体进出，闭合图形优先。纯函数，可在任意线程调用。
+	// 被取消时 cancelled 为真并返回空。
+	std::optional<RecognitionProposal> RecognizeJob(const RecognitionJob& job,
+		const CV::ShapeRecognitionCancellation* cancellation, bool& cancelled,
+		ShapeRecognitionDatasetDiagnostics* diagnostics) noexcept;
+
+	// 一次纠正落地（含再识别）对窗口的改写：按原稿身份匹配，不要求来源贴着窗口末尾。
+	struct RecognitionLanding
+	{
+		std::uint64_t jobId = 0;
+		// 落地前，历史末尾（含后来各笔）的内容戳；与窗口末尾不符时窗口从头开始。
+		std::uint64_t baseContentStamp = 0;
+		std::uint64_t contentStampAfter = 0;
+		// 参与识别的原稿（入库顺序），落地后由代表项代表。
+		std::vector<std::uint64_t> origins;
+		RenderItemId representative = {};
+		// 换了历史项的原稿（再识别时重新追加的副本）。
+		std::vector<std::pair<std::uint64_t, RenderItemId>> reappended;
+		// 原样恢复为普通笔画的后来各笔（延后落地）：新的历史项与前后内容戳。
+		struct Restored
+		{
+			std::uint64_t origin = 0;
+			RenderItemId item = {};
+			std::uint64_t contentStampBefore = 0;
+			std::uint64_t contentStampAfter = 0;
+		};
+		std::vector<Restored> restored;
+	};
+
+	// 延后落地时，提案末尾之后入库的笔画（入库顺序）。
+	struct RecognitionFollower
+	{
+		std::uint64_t origin = 0;
+		RenderItemId item = {};
+	};
+
+	// 绘制线程独占的识别调度：窗口、组、处理游标与在途任务。不加锁、不读画布与历史。
+	// 同一时刻最多一个在途任务；每个任务都要结算（Settle 或 ApplyLanding）之后才发下一个。
+	class RecognitionScheduler
+	{
+	public:
+		static constexpr std::size_t kMaximumRecordBytes = 32u * 1024u * 1024u;
+
+		// 清空窗口与在途任务；游标指向之后入库的记录。
+		void Reset() noexcept;
+		// 追加一条刚入库的记录：追加前内容戳接不上或换了场景时窗口从头开始；分配失败时 Reset。
+		void AcceptRecord(RecognitionStrokeRef record, std::int64_t enqueueQpc) noexcept;
+		// 没有在途任务、游标处有记录时构造下一个任务并记为在途；构造失败时跳过这一笔。
+		std::optional<RecognitionJob> NextJob(std::uint64_t switches, bool reRecognition, std::int64_t nowQpc) noexcept;
+		std::uint64_t InFlightJob() const noexcept;
+		// 结算在途任务（没有提案、提案作废、取消或失败）：游标移到这次任务末尾之后的那一笔。
+		void Settle(std::uint64_t jobId) noexcept;
+		// 纠正落地：改写窗口并推进改写版本；同时结算在途任务。游标移到第一笔被恢复的笔，没有则移到任务末尾之后。
+		void ApplyLanding(const RecognitionLanding& landing) noexcept;
+		std::uint64_t RewriteVersion() const noexcept;
+		// 延后落地：窗口里提案末尾之后的笔画。要求提案的全部来源仍在窗口里、窗口的内容戳一直接到 currentStamp
+		// （其间只有带记录的普通笔画提交），且这些笔画都是普通笔画；否则返回假。
+		bool CollectFollowers(std::span<const std::uint64_t> sourceOrigins, std::uint64_t currentStamp,
+			std::vector<RecognitionFollower>& followers) const noexcept;
+
+		// 测试观察。
+		std::size_t EntryCount() const noexcept;
+		std::size_t GroupCount() const noexcept;
+		std::uint64_t CursorOrigin() const noexcept;
+
+	private:
+		void Restart(const InkGuid& page, std::uint64_t scene) noexcept;
+		void Evict() noexcept;
+		InkGuid pageGuid_ = {};
+		std::uint64_t sceneGeneration_ = 0;
+		std::uint64_t lastStamp_ = 0;
+		bool valid_ = false;
+		std::vector<RecognitionWindowEntry> entries_;
+		std::vector<RecognitionWindowGroup> groups_;
+		std::uint32_t nextGroup_ = 1;
+		std::size_t recordBytes_ = 0;
+		// 下一笔要作为末尾识别的记录的原稿身份（原稿身份按入库顺序递增）。
+		std::uint64_t cursorOrigin_ = 0;
+		std::uint64_t inFlightJob_ = 0;
+		std::uint64_t inFlightTailOrigin_ = 0;
+		std::uint64_t nextJob_ = 1;
+		std::uint64_t rewriteVersion_ = 1;
+	};
+
+	// 识别线程：无状态的计算服务。一次只接一个任务，每个任务都交回终态并唤醒绘制线程；
+	// 数据集的格式化与写日志也在这个线程上，排在终态交付之后。
 	class ShapeRecognitionWorker
 	{
 	public:
@@ -336,12 +497,8 @@ export namespace Inkeys::Drawing::Draw3
 		{
 			WakeCallback wake = nullptr;
 			void* wakeContext = nullptr;
-			std::size_t maximumQueuedMessages = 64;
-			std::size_t maximumQueuedBytes = 8u * 1024u * 1024u;
 			std::size_t maximumPendingLogBytes = 16u * 1024u * 1024u;
-			// 基于原始笔迹的再识别：纠正落地后保留原稿并记下代表关系。关闭时落地后窗口从头开始。
-			bool reRecognition = true;
-			// 测试用：不启动线程，只观察入队与控制信号。
+			// 测试用：不启动线程。
 			bool startThread = true;
 		};
 
@@ -350,20 +507,15 @@ export namespace Inkeys::Drawing::Draw3
 		ShapeRecognitionWorker(const ShapeRecognitionWorker&) = delete;
 		ShapeRecognitionWorker& operator=(const ShapeRecognitionWorker&) = delete;
 
-		// 线程已启动且未停用。
+		// 线程已启动且未停用、未故障。
 		bool Running() const noexcept;
-		// 放不下（队列满、超出字节上限、分配失败、已停止）时丢弃并推进重置代次；不影响调用方。
-		void Submit(RecognitionStrokeRef record) noexcept;
-		void SubmitApplied(RecognitionAppliedNotice notice) noexcept;
-		// 清空全部窗口、作废在途任务与信箱里的提案。
-		void Reset() noexcept;
+		// 接收返回真；已有任务未交回、线程已停止或故障、分配失败时拒收（调用方当场结算）。
+		bool SubmitJob(RecognitionJob job) noexcept;
+		// 取消指定任务：计算在下一次轮询时退出，仍交回 Cancelled 终态。
+		void CancelJob(std::uint64_t jobId) noexcept;
 		// 置停止标志并唤醒；汇合只在析构时做。
 		void RequestStop() noexcept;
-		std::optional<RecognitionProposal> TakeProposal() noexcept;
-
-		// 测试观察。
-		std::uint64_t ResetGeneration() const noexcept;
-		std::size_t QueuedMessageCount() const noexcept;
+		std::optional<RecognitionJobResult> TakeResult() noexcept;
 
 	private:
 		struct State;

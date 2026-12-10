@@ -33,6 +33,7 @@
 module Inkeys.Drawing.Draw3.shape_recognition;
 
 import Inkeys.CV.ShapeRecognition;
+import Inkeys.CV.LineRecognition;
 
 namespace Inkeys::Drawing::Draw3
 {
@@ -112,7 +113,7 @@ namespace Inkeys::Drawing::Draw3
 					timestamp.LowPart = fileTime.dwLowDateTime;
 					timestamp.HighPart = fileTime.dwHighDateTime;
 					std::ostringstream output;
-					output << "[ShapeRecognitionDataset] record=startup format_version=6 session_id="
+					output << "[ShapeRecognitionDataset] record=startup format_version=7 session_id="
 						<< ShapeRecognitionSessionId() << " pid=" << GetCurrentProcessId()
 						<< " start_filetime_utc=" << timestamp.QuadPart
 						<< " qpc=" << CurrentQpc() << "\n";
@@ -515,6 +516,29 @@ namespace Inkeys::Drawing::Draw3
 			if (!stroke.IsValid()) return std::nullopt;
 			return stroke;
 		}
+
+		// 直线拉直的替换：与形状工具画出的直线同类（PresetKind::Line），两端是判定给出的端点，样式与笔宽取法同其它纠正图形。
+		std::optional<InkStroke> BuildLineCorrectionStroke(CV::InkPoint start, CV::InkPoint end,
+			const StoredInkStyle& penStyle, float width)
+		{
+			using namespace draw3::shapes;
+			GUID guid{};
+			if (FAILED(CoCreateGuid(&guid))) return std::nullopt;
+			ObjectId id{};
+			std::memcpy(id.data(), &guid, id.size());
+			ShapeStyle style;
+			style.stroke = true; style.fill = false;
+			style.strokeRgb = penStyle.fallbackRgb; style.strokeOpacity = penStyle.opacity;
+			style.width = width; style.linePattern = LinePattern::Solid;
+			std::optional<ShapeObject> object = MakePresetShape({ PresetKind::Line, CreationMode::Drag },
+				{ start.x, start.y }, { end.x, end.y }, style, id);
+			if (!object) return std::nullopt;
+			const std::uint32_t rgb = object->style.strokeRgb;
+			const float opacity = object->style.strokeOpacity;
+			InkStroke stroke({ StoredInkType::Shape, rgb, opacity, 0 }, {}, std::nullopt, std::move(object));
+			if (!stroke.IsValid()) return std::nullopt;
+			return stroke;
+		}
 	}
 
 	void SetShapeRecognitionDiagnosticsEnabled(bool enabled) noexcept
@@ -576,7 +600,7 @@ namespace Inkeys::Drawing::Draw3
 			const std::int64_t qpc = CurrentQpc();
 			std::ostringstream output;
 			output << std::fixed << std::setprecision(4) << std::boolalpha;
-			output << "[ShapeRecognitionDataset] record=pen_up_begin format_version=6 session_id=" <<
+			output << "[ShapeRecognitionDataset] record=pen_up_begin format_version=7 session_id=" <<
 				sessionId << " pen_up_id=" << penUpId << " qpc=" << qpc <<
 				" dpi_scale=" << diagnostics.dpiScale << " collected_strokes=" <<
 				diagnostics.collectedStrokeCount << " collected_points=" <<
@@ -622,6 +646,128 @@ namespace Inkeys::Drawing::Draw3
 					}
 					output << "]\n";
 				}
+			}
+			// 格式 7：末尾那笔的运动块。坐标为画布 px（已加视口），回放按 dip_per_px 换算；分段写出，单行不超过日志上限。
+			if (const RecognitionStroke* motionRecord = diagnostics.motionRecord.get();
+				motionRecord && motionRecord->motion.captured)
+			{
+				const RecognitionMotionBlock& motion = motionRecord->motion;
+				const auto strokeId = [&](std::ostringstream& line)
+				{
+					line << " stroke_id=" << motionRecord->item.generation << ':' << motionRecord->item.index;
+				};
+				output << "[ShapeRecognitionDataset] record=motion_meta session_id=" << sessionId <<
+					" pen_up_id=" << penUpId;
+				strokeId(output);
+				output << " origin=" << motionRecord->originId << " block_version=" << motion.formatVersion <<
+					" truncated=" << motion.truncated << " qpc_origin=" << motion.qpcOrigin <<
+					" qpc_frequency=" << motion.qpcFrequency << " viewport_x=" << motion.viewportX <<
+					" viewport_y=" << motion.viewportY << " dip_per_px_x=" << motionRecord->scale.context.dipPerPixelX <<
+					" dip_per_px_y=" << motionRecord->scale.context.dipPerPixelY <<
+					" end_reason=" << RecognitionStrokeEndReasonName(motionRecord->endReason) <<
+					" modeled=" << motion.modeled.size() << " input=" << motion.input.size() << '\n';
+				constexpr std::size_t kModeledPerRecord = 48, kInputPerRecord = 96;
+				for (std::size_t offset = 0; offset < motion.modeled.size(); offset += kModeledPerRecord)
+				{
+					const std::size_t count = (std::min)(kModeledPerRecord, motion.modeled.size() - offset);
+					output << "[ShapeRecognitionDataset] record=motion_modeled session_id=" << sessionId <<
+						" pen_up_id=" << penUpId;
+					strokeId(output);
+					output << " offset=" << offset << " count=" << count << " samples=[";
+					for (std::size_t i = 0; i < count; ++i)
+					{
+						const RecognitionMotionSample& sample = motion.modeled[offset + i];
+						if (i != 0) output << ',';
+						// (x:y:vx:vy:ax:ay:模型时间:偏移:阶段:段)
+						output << '(' << sample.x << ':' << sample.y << ':' << sample.velocityX << ':' <<
+							sample.velocityY << ':' << sample.accelerationX << ':' << sample.accelerationY << ':' <<
+							std::setprecision(6) << sample.modelTime << ':' << sample.timeOffset << std::setprecision(4) <<
+							':' << static_cast<int>(sample.phase) << ':' << static_cast<int>(sample.segment) << ')';
+					}
+					output << "]\n";
+				}
+				for (std::size_t offset = 0; offset < motion.input.size(); offset += kInputPerRecord)
+				{
+					const std::size_t count = (std::min)(kInputPerRecord, motion.input.size() - offset);
+					output << "[ShapeRecognitionDataset] record=motion_input session_id=" << sessionId <<
+						" pen_up_id=" << penUpId;
+					strokeId(output);
+					output << " offset=" << offset << " count=" << count << " samples=[";
+					for (std::size_t i = 0; i < count; ++i)
+					{
+						const RecognitionInputSample& sample = motion.input[offset + i];
+						if (i != 0) output << ',';
+						// (x:y:qpc:阶段:合成:段)
+						output << '(' << sample.x << ':' << sample.y << ':' << sample.qpc << ':' <<
+							static_cast<int>(sample.phase) << ':' << (sample.synthetic ? 1 : 0) << ':' <<
+							static_cast<int>(sample.segment) << ')';
+					}
+					output << "]\n";
+				}
+				for (std::size_t offset = 0; offset < motionRecord->points.size(); offset += kLoggedPointsPerRecord)
+				{
+					const std::size_t count = (std::min)(kLoggedPointsPerRecord, motionRecord->points.size() - offset);
+					output << "[ShapeRecognitionDataset] record=motion_points session_id=" << sessionId <<
+						" pen_up_id=" << penUpId;
+					strokeId(output);
+					output << " offset=" << offset << " count=" << count << " points_px=[";
+					for (std::size_t i = 0; i < count; ++i)
+					{
+						const StoredInkPoint& point = motionRecord->points[offset + i];
+						if (i != 0) output << ',';
+						output << '(' << point.x << ':' << point.y << ':' << point.width << ')';
+					}
+					output << "]\n";
+				}
+			}
+			// 直线判定的上下文：设备模式、输入方式、标尺，以及书写语境用到的前几笔（画布 px 包围盒、笔宽、起止秒）。
+			if (diagnostics.lineTrace)
+			{
+				const ShapeRecognitionDatasetDiagnostics::LineTrace& trace = *diagnostics.lineTrace;
+				const CV::ShapeRecognitionContext& c = trace.context;
+				output << "[ShapeRecognitionDataset] record=line_context session_id=" << sessionId << " pen_up_id=" << penUpId <<
+					" device_mode=" << (c.deviceMode == CV::ShapeDeviceMode::LargeTouch ? "large_touch" : "desktop") <<
+					" input_class=" << (c.inputClass == CV::ShapeInputClass::DirectTouch ? "direct_touch" :
+						c.inputClass == CV::ShapeInputClass::ScreenPen ? "screen_pen" : "indirect") <<
+					" dip_per_pixel_x=" << c.dipPerPixelX << " dip_per_pixel_y=" << c.dipPerPixelY <<
+					" physical_trusted=" << c.physicalScaleTrusted << " mm_per_dip_x=" << c.millimetersPerDipX <<
+					" mm_per_dip_y=" << c.millimetersPerDipY << " screen_short_side_dip=" << c.screenShortSideDip <<
+					std::setprecision(6) << " start_time=" << trace.startTime << " previous=[";
+				for (std::size_t i = 0; i < trace.previous.size(); ++i)
+				{
+					const CV::LineContextStroke& s = trace.previous[i];
+					if (i != 0) output << ',';
+					output << '(' << s.left << ':' << s.top << ':' << s.right << ':' << s.bottom << ':' << s.width << ':' <<
+						s.startTime << ':' << s.endTime << ')';
+				}
+				output << "]\n" << std::setprecision(4);
+			}
+			// 直线判定：档位、全部特征、容差与修正证据、端点修正量、结果与否决原因。
+			if (diagnostics.line)
+			{
+				const CV::LineRecognitionResult& line = *diagnostics.line;
+				const CV::LineRecognitionFeatures& f = line.features;
+				output << "[ShapeRecognitionDataset] record=line session_id=" << sessionId << " pen_up_id=" << penUpId <<
+					" accepted=" << line.accepted << " reason=" << CV::LineRejectReasonName(line.reason) <<
+					" tier=" << CV::LineTierName(f.tier) << " physical_unit=" << f.physicalUnit <<
+					" unit_per_px_x=" << f.unitPerPixelX << " unit_per_px_y=" << f.unitPerPixelY <<
+					" chord=" << f.chord << " path=" << f.pathLength << " min_length=" << f.minimumLength <<
+					" writing_chain=" << f.writingChain << " writing_size=" << f.writingSize <<
+					" max_dev=" << f.maxDeviation << " mean_dev=" << f.meanDeviation <<
+					" tolerance=" << f.tolerance << " relaxed_tolerance=" << f.relaxedTolerance <<
+					" backtrack_ratio=" << f.backtrackRatio << " backtrack_max=" << f.backtrackMax <<
+					" wave_extrema=" << f.waveExtrema << " corner_deg=" << f.cornerAngleDegrees <<
+					" corner_pos=" << f.cornerPosition << " corner_concentration=" << f.cornerConcentration <<
+					" corner_speed_valley=" << f.cornerSpeedValley << " bow_coverage=" << f.bowCoverage <<
+					" bow_peak_pos=" << f.bowPeakPosition << " bow_one_sided=" << f.bowOneSided <<
+					" peak_speed=" << f.peakSpeed << " lift_speed=" << f.liftSpeed << " lift_ratio=" << f.liftSpeedRatio <<
+					" lift_low_confidence=" << f.liftLowConfidence << " bell=" << f.bell << " bell_threshold=" << f.bellThreshold <<
+					" speed_peaks=" << f.speedPeaks << " curvature_spread=" << f.curvatureSpread <<
+					" total_turn_deg=" << f.totalTurnDegrees << " net_turn_deg=" << f.netTurnDegrees <<
+					" correction=" << f.correction << " correction_pos=" << f.correctionPosition <<
+					" miss_before=" << f.missBefore << " miss_after=" << f.missAfter <<
+					" start_shift=" << f.startShift << " end_shift=" << f.endShift << " quality=" << line.quality <<
+					" start_px=(" << line.start.x << ':' << line.start.y << ") end_px=(" << line.end.x << ':' << line.end.y << ")\n";
 			}
 			for (std::size_t index = 0; index < diagnostics.attempts.size(); ++index)
 			{
@@ -1501,7 +1647,8 @@ namespace Inkeys::Drawing::Draw3
 		std::size_t RecognitionRecordBytes(const RecognitionStroke& record) noexcept
 		{
 			return sizeof(RecognitionStroke) + record.points.size() * sizeof(StoredInkPoint) +
-				record.motion.modeled.size() * sizeof(RecognitionMotionSample);
+				record.motion.modeled.size() * sizeof(RecognitionMotionSample) +
+				record.motion.input.size() * sizeof(RecognitionInputSample);
 		}
 
 		std::int64_t QpcMicroseconds(std::int64_t from, std::int64_t to) noexcept
@@ -1511,73 +1658,459 @@ namespace Inkeys::Drawing::Draw3
 			return (to - from) * 1000000 / frequency.QuadPart;
 		}
 
-		// 取消轮询：任务代次变了或已请求停止。只读原子量，不取锁。
+		// 取消轮询：指定任务被取消或已请求停止。只读原子量，不取锁。
 		struct RecognitionCancelState
 		{
-			const std::atomic<std::uint64_t>* taskGeneration = nullptr;
+			const std::atomic<std::uint64_t>* cancelledJob = nullptr;
 			const std::atomic<bool>* stop = nullptr;
-			std::uint64_t expected = 0;
+			std::uint64_t job = 0;
 		};
 
 		bool PollRecognitionCancel(const void* state) noexcept
 		{
 			const auto* cancel = static_cast<const RecognitionCancelState*>(state);
 			return cancel->stop->load(std::memory_order_acquire) ||
-				cancel->taskGeneration->load(std::memory_order_acquire) != cancel->expected;
+				cancel->cancelledJob->load(std::memory_order_acquire) == cancel->job;
 		}
+
+		// 对任务窗口末尾那一笔做直线判定：点列与运动样本换算成判定输入；窗口里更早的笔画提供书写语境。
+		// 时间轴统一为“QPC ÷ 频率”的秒；运动样本的时间是相对落笔的真实时间（模型时间 + 偏移、QPC − 落笔 QPC）。
+		CV::LineRecognitionResult RecognizeTailLine(const RecognitionJob& job,
+			const CV::ShapeRecognitionCancellation* cancellation, ShapeRecognitionDatasetDiagnostics::LineTrace* trace)
+		{
+			const RecognitionStroke& tail = *job.entries.back().record;
+			const RecognitionMotionBlock& motion = tail.motion;
+			const double frequency = motion.qpcFrequency > 0 ? static_cast<double>(motion.qpcFrequency) : 0.0;
+			const auto seconds = [&](std::int64_t qpc) { return frequency > 0.0 ? static_cast<double>(qpc) / frequency : 0.0; };
+			std::vector<CV::InkPoint> points;
+			points.reserve(tail.points.size());
+			for (const StoredInkPoint& point : tail.points) points.push_back({ point.x, point.y, point.width });
+			std::vector<CV::LineModelSample> modeled;
+			modeled.reserve(motion.modeled.size());
+			for (const RecognitionMotionSample& sample : motion.modeled)
+				modeled.push_back({ sample.x, sample.y, sample.velocityX, sample.velocityY, sample.accelerationX, sample.accelerationY,
+					sample.modelTime + static_cast<double>(sample.timeOffset), sample.phase, sample.segment });
+			std::vector<CV::LineInputSample> input;
+			input.reserve(motion.input.size());
+			for (const RecognitionInputSample& sample : motion.input)
+				input.push_back({ sample.x, sample.y, frequency > 0.0 ? static_cast<double>(sample.qpc - motion.qpcOrigin) / frequency : 0.0,
+					sample.phase, sample.synthetic, sample.segment });
+			std::vector<CV::LineContextStroke> previous;
+			previous.reserve(job.entries.size());
+			for (std::size_t i = 0; i + 1 < job.entries.size(); ++i)
+			{
+				const RecognitionStroke& record = *job.entries[i].record;
+				CV::LineContextStroke stroke;
+				stroke.left = record.bounds.left; stroke.top = record.bounds.top;
+				stroke.right = record.bounds.right; stroke.bottom = record.bounds.bottom;
+				double width = 0.0;
+				for (const StoredInkPoint& point : record.points) width += point.width;
+				stroke.width = record.points.empty() ? 0.0f : static_cast<float>(width / static_cast<double>(record.points.size()));
+				stroke.startTime = seconds(record.motion.captured ? record.motion.qpcOrigin : record.commitQpc);
+				stroke.endTime = seconds(record.motion.input.empty() ? record.commitQpc : record.motion.input.back().qpc);
+				previous.push_back(stroke);
+			}
+			const RecognitionStroke* group[] = { &tail };
+			CV::LineRecognitionInput value;
+			value.points = points;
+			value.modeled = modeled;
+			value.input = input;
+			value.motionComplete = motion.captured && !motion.truncated && frequency > 0.0;
+			value.context = ResolveRecognitionGroupContext(group);
+			value.startTime = seconds(motion.qpcOrigin);
+			value.previous = previous;
+			value.cancellation = cancellation;
+			if (trace)
+			{
+				trace->context = value.context;
+				trace->startTime = value.startTime;
+				trace->previous = previous;
+			}
+			return CV::RecognizeLine(value);
+		}
+	}
+
+	std::optional<RecognitionProposal> RecognizeJob(const RecognitionJob& job,
+		const CV::ShapeRecognitionCancellation* cancellation, bool& cancelled,
+		ShapeRecognitionDatasetDiagnostics* diagnostics) noexcept
+	{
+		cancelled = false;
+		try
+		{
+			const std::size_t count = job.entries.size();
+			if (count == 0 || !job.entries.back().record || job.entries.back().group != 0) return std::nullopt;
+			const auto findGroup = [&](std::uint32_t id) -> const RecognitionWindowGroup*
+			{
+				for (const RecognitionWindowGroup& group : job.groups) if (group.id == id) return &group;
+				return nullptr;
+			};
+			std::vector<const RecognitionStroke*> view(count);
+			for (std::size_t i = 0; i < count; ++i) view[i] = job.entries[i].record.get();
+			// 允许的后缀起点：任何普通笔画；或任何被代表的组的首条（组在窗口里连续，后缀因此只会整组进出）。
+			// 末尾总是新入库的普通笔画，所以从组首开始的后缀至少跟着一笔。多个组与普通笔画交错时同样可以一起再识别。
+			std::vector<std::uint8_t> allowed(count, 0);
+			for (std::size_t i = 0; i < count; ++i)
+			{
+				const std::uint32_t group = job.entries[i].group;
+				if (group == 0) { allowed[i] = 1; continue; }
+				const bool first = i == 0 || job.entries[i - 1].group != group;
+				allowed[i] = job.reRecognition && first && findGroup(group) != nullptr;
+			}
+			const RecognitionWindowEntry& newest = job.entries.back();
+			const bool shapeEnabled = (job.switches & 1u) != 0;
+			const std::int64_t startQpc = CurrentQpc();
+			std::optional<ShapeGroupRecognition> result;
+			if (shapeEnabled)
+			{
+				ShapeGroupRecognitionOptions options;
+				options.maximumFullEvaluations = 0;
+				options.suffixStartAllowed = allowed;
+				options.cancellation = cancellation;
+				result = RecognizeShapeGroup(view, options, diagnostics);
+			}
+			// 闭合图形没有胜出时，对末尾这一笔做直线判定：直线拉直开启、普通笔迹（普通笔与硬笔都存成 Pen）、
+			// 真实抬笔或续接到期结束的笔。替换图形与它的瓦片足迹在这里构造，落地仍走普通纠正。
+			std::optional<CV::LineRecognitionResult> line;
+			bool lineResult = false;
+			const RecognitionStroke& tail = *newest.record;
+			if (!result && (job.switches & 2u) != 0 && tail.style.inkType == StoredInkType::Pen &&
+				(tail.endReason == RecognitionStrokeEndReason::PenUp || tail.endReason == RecognitionStrokeEndReason::ReconnectExpired) &&
+				!(cancellation && cancellation->Requested()))
+			{
+				if (diagnostics) diagnostics->lineTrace.emplace();
+				line = RecognizeTailLine(job, cancellation, diagnostics ? &*diagnostics->lineTrace : nullptr);
+				if (line->accepted)
+				{
+					std::vector<float> widths;
+					widths.reserve(tail.points.size());
+					for (const StoredInkPoint& point : tail.points) if (point.width > 0) widths.push_back(point.width);
+					if (!widths.empty())
+					{
+						auto median = widths.begin() + static_cast<std::ptrdiff_t>(widths.size() / 2);
+						std::nth_element(widths.begin(), median, widths.end());
+						std::optional<InkStroke> replacement = BuildLineCorrectionStroke(line->start, line->end, tail.style, *median);
+						std::optional<StrokeTileFootprint> footprint = replacement ? BuildStrokeTileFootprint(*replacement) : std::nullopt;
+						if (footprint)
+						{
+							CV::ShapeHypothesis winner;
+							winner.outputType = CV::ShapeType::Line;
+							winner.quality = line->quality;
+							result.emplace(1, winner, std::move(*replacement), std::move(*footprint));
+							lineResult = true;
+						}
+					}
+				}
+			}
+			const std::int64_t completeQpc = CurrentQpc();
+			if (cancellation && cancellation->Requested())
+			{
+				cancelled = true;
+				return std::nullopt;
+			}
+			std::optional<RecognitionProposal> proposal;
+			if (result)
+			{
+				proposal.emplace();
+				RecognitionProposal& value = *proposal;
+				value.id = nextRecognitionProposalId.fetch_add(1, std::memory_order_relaxed);
+				value.jobId = job.id;
+				value.rewriteVersion = job.rewriteVersion;
+				value.kind = lineResult ? RecognitionProposalKind::Line : RecognitionProposalKind::Shape;
+				value.pageGuid = newest.record->pageGuid;
+				value.sceneGeneration = newest.record->sceneGeneration;
+				value.interactionGeneration = newest.record->interactionGeneration;
+				value.contentStamp = newest.contentStampAfter;
+				value.correctionVersion = job.switches;
+				const std::size_t begin = count - result->strokeCount;
+				// 按入库顺序分段：连续属于同一个组的原稿合成一段，普通笔画各自一段；预期的可见末尾按段给出（组给代表项）。
+				for (std::size_t i = begin; i < count; ++i)
+				{
+					const RecognitionWindowEntry& entry = job.entries[i];
+					value.sourceOrigins.push_back(entry.record->originId);
+					if (entry.group == 0)
+					{
+						value.segments.push_back({ false, {}, { entry.item }, { entry.record->originId } });
+						value.expectedVisibleItems.push_back(entry.item);
+						continue;
+					}
+					if (i == begin || job.entries[i - 1].group != entry.group)
+					{
+						const RecognitionWindowGroup* found = findGroup(entry.group);
+						if (!found) return std::nullopt;
+						value.segments.push_back({ true, found->representative, {}, {} });
+						value.expectedVisibleItems.push_back(found->representative);
+					}
+					value.segments.back().items.push_back(entry.item);
+					value.segments.back().origins.push_back(entry.record->originId);
+				}
+				value.result = std::move(result);
+				value.enqueueQpc = newest.enqueueQpc;
+				value.startQpc = startQpc;
+				value.completeQpc = completeQpc;
+			}
+			if (diagnostics)
+			{
+				diagnostics->proposalId = proposal ? proposal->id : 0;
+				diagnostics->queueMicroseconds = QpcMicroseconds(newest.enqueueQpc, startQpc);
+				diagnostics->computeMicroseconds = QpcMicroseconds(startQpc, completeQpc);
+				diagnostics->motionRecord = newest.record;
+				diagnostics->line = std::move(line);
+				if (lineResult)
+				{
+					diagnostics->accepted = true;
+					diagnostics->acceptedStrokeCount = 1;
+					diagnostics->acceptedType = CV::ShapeType::Line;
+				}
+			}
+			return proposal;
+		}
+		catch (...)
+		{
+			return std::nullopt;
+		}
+	}
+
+	void RecognitionScheduler::Restart(const InkGuid& page, std::uint64_t scene) noexcept
+	{
+		valid_ = true;
+		pageGuid_ = page;
+		sceneGeneration_ = scene;
+		lastStamp_ = 0;
+		entries_.clear();
+		groups_.clear();
+		recordBytes_ = 0;
+	}
+
+	void RecognitionScheduler::Reset() noexcept
+	{
+		valid_ = false;
+		lastStamp_ = 0;
+		entries_.clear();
+		groups_.clear();
+		recordBytes_ = 0;
+		// 在途任务的结果之后按编号被拒收；游标不回退，之后入库的记录原稿身份更大，照常处理。
+		if (inFlightJob_) cursorOrigin_ = (std::max)(cursorOrigin_, inFlightTailOrigin_ + 1);
+		inFlightJob_ = 0;
+		inFlightTailOrigin_ = 0;
+		++rewriteVersion_;
+	}
+
+	void RecognitionScheduler::Evict() noexcept
+	{
+		// 超过 20 条或记录总量超限时从最旧的一端淘汰；被代表的组整体淘汰，不拆开。
+		while (entries_.size() > kMaximumCandidateStrokeCount ||
+			(recordBytes_ > kMaximumRecordBytes && entries_.size() > 1))
+		{
+			const std::uint32_t group = entries_.front().group;
+			const auto remove = [&](const RecognitionWindowEntry& entry)
+			{
+				const bool hit = group == 0 ? &entry == &entries_.front() : entry.group == group;
+				if (hit && entry.record) recordBytes_ -= (std::min)(recordBytes_, RecognitionRecordBytes(*entry.record));
+				return hit;
+			};
+			if (group == 0)
+			{
+				(void)remove(entries_.front());
+				entries_.erase(entries_.begin());
+				continue;
+			}
+			std::erase_if(entries_, remove);
+			std::erase_if(groups_, [&](const RecognitionWindowGroup& value) { return value.id == group; });
+		}
+	}
+
+	void RecognitionScheduler::AcceptRecord(RecognitionStrokeRef record, std::int64_t enqueueQpc) noexcept
+	{
+		if (!record) return;
+		try
+		{
+			const RecognitionStroke& value = *record;
+			// 追加前内容戳接不上（中间有撤回、擦除、别的提交等），或换了场景：先清空再放入。
+			const bool continuous = valid_ && SameInkGuid(pageGuid_, value.pageGuid) &&
+				sceneGeneration_ == value.sceneGeneration && lastStamp_ == value.contentStampBefore;
+			if (!continuous) Restart(value.pageGuid, value.sceneGeneration);
+			const std::size_t bytes = RecognitionRecordBytes(value);
+			entries_.push_back({ record, value.item, value.contentStampBefore, value.contentStampAfter, 0, enqueueQpc });
+			recordBytes_ += bytes;
+			lastStamp_ = value.contentStampAfter;
+			Evict();
+		}
+		catch (...)
+		{
+			Reset();
+		}
+	}
+
+	std::optional<RecognitionJob> RecognitionScheduler::NextJob(std::uint64_t switches, bool reRecognition,
+		std::int64_t nowQpc) noexcept
+	{
+		if (inFlightJob_ || entries_.empty()) return std::nullopt;
+		// 游标处（原稿身份不小于游标的第一条普通笔画）；被代表的原稿不再作为末尾。
+		std::size_t tail = entries_.size();
+		for (std::size_t i = 0; i < entries_.size(); ++i)
+		{
+			const RecognitionWindowEntry& entry = entries_[i];
+			if (entry.record && entry.record->originId >= cursorOrigin_ && entry.group == 0) { tail = i; break; }
+		}
+		if (tail == entries_.size()) return std::nullopt;
+		const std::uint64_t origin = entries_[tail].record->originId;
+		try
+		{
+			RecognitionJob job;
+			job.id = nextJob_++;
+			job.rewriteVersion = rewriteVersion_;
+			job.switches = switches;
+			job.reRecognition = reRecognition;
+			job.entries.assign(entries_.begin(), entries_.begin() + static_cast<std::ptrdiff_t>(tail + 1));
+			job.groups = groups_;
+			job.issueQpc = nowQpc;
+			inFlightJob_ = job.id;
+			inFlightTailOrigin_ = origin;
+			return job;
+		}
+		catch (...)
+		{
+			// 构造失败只跳过这一笔。
+			cursorOrigin_ = origin + 1;
+			return std::nullopt;
+		}
+	}
+
+	std::uint64_t RecognitionScheduler::InFlightJob() const noexcept
+	{
+		return inFlightJob_;
+	}
+
+	void RecognitionScheduler::Settle(std::uint64_t jobId) noexcept
+	{
+		if (!jobId || jobId != inFlightJob_) return;
+		cursorOrigin_ = (std::max)(cursorOrigin_, inFlightTailOrigin_ + 1);
+		inFlightJob_ = 0;
+		inFlightTailOrigin_ = 0;
+	}
+
+	void RecognitionScheduler::ApplyLanding(const RecognitionLanding& landing) noexcept
+	{
+		const std::uint64_t tailOrigin = inFlightJob_ == landing.jobId ? inFlightTailOrigin_ : 0;
+		Settle(landing.jobId);
+		++rewriteVersion_;
+		const auto restartAfter = [&]() noexcept
+		{
+			// 窗口接不上时从头开始，只接上内容戳；之后入库的笔照常识别。
+			const InkGuid page = pageGuid_;
+			const std::uint64_t scene = sceneGeneration_;
+			const bool wasValid = valid_;
+			Restart(page, scene);
+			valid_ = wasValid;
+			lastStamp_ = landing.contentStampAfter;
+		};
+		if (!valid_ || lastStamp_ != landing.baseContentStamp || landing.origins.empty()) { restartAfter(); return; }
+		try
+		{
+			const auto find = [&](std::uint64_t origin) -> RecognitionWindowEntry*
+			{
+				for (RecognitionWindowEntry& entry : entries_)
+					if (entry.record && entry.record->originId == origin) return &entry;
+				return nullptr;
+			};
+			for (const std::uint64_t origin : landing.origins) if (!find(origin)) { restartAfter(); return; }
+			for (const auto& restored : landing.restored) if (!find(restored.origin)) { restartAfter(); return; }
+			// 参与识别的原稿合成一个新组，由纠正图形代表；被吸收的旧组随之消失。
+			for (const std::uint64_t origin : landing.origins)
+			{
+				const std::uint32_t old = find(origin)->group;
+				if (old) std::erase_if(groups_, [&](const RecognitionWindowGroup& value) { return value.id == old; });
+			}
+			const std::uint32_t id = nextGroup_++;
+			for (const std::uint64_t origin : landing.origins) find(origin)->group = id;
+			for (const auto& [origin, item] : landing.reappended)
+				if (RecognitionWindowEntry* entry = find(origin)) entry->item = item;
+			groups_.push_back({ id, landing.representative });
+			// 原样恢复的后来各笔：仍是普通笔画，换上新的历史项与内容戳。
+			for (const auto& restored : landing.restored)
+			{
+				RecognitionWindowEntry& entry = *find(restored.origin);
+				entry.item = restored.item;
+				entry.contentStampBefore = restored.contentStampBefore;
+				entry.contentStampAfter = restored.contentStampAfter;
+				entry.group = 0;
+			}
+			lastStamp_ = landing.contentStampAfter;
+			// 被恢复的笔要按新窗口重新识别：游标回到第一笔被恢复的笔（严格晚于本次任务末尾）。
+			if (!landing.restored.empty() && landing.restored.front().origin > tailOrigin)
+				cursorOrigin_ = landing.restored.front().origin;
+			Evict();
+		}
+		catch (...)
+		{
+			restartAfter();
+		}
+	}
+
+	std::uint64_t RecognitionScheduler::RewriteVersion() const noexcept
+	{
+		return rewriteVersion_;
+	}
+
+	bool RecognitionScheduler::CollectFollowers(std::span<const std::uint64_t> sourceOrigins, std::uint64_t currentStamp,
+		std::vector<RecognitionFollower>& followers) const noexcept
+	{
+		followers.clear();
+		// 窗口的内容戳一直接到现在：其间每次历史变化都是一笔带记录的普通提交（撤回、擦除、图形工具等都会打断这条链）。
+		if (!valid_ || lastStamp_ != currentStamp || sourceOrigins.empty()) return false;
+		const auto find = [&](std::uint64_t origin)
+		{
+			for (std::size_t i = 0; i < entries_.size(); ++i)
+				if (entries_[i].record && entries_[i].record->originId == origin) return i;
+			return entries_.size();
+		};
+		// 提案的全部来源都还在窗口里：后来的笔太多、把来源挤出窗口时不延后（否则落地后窗口接不上，恢复的笔会漏识别）。
+		for (const std::uint64_t origin : sourceOrigins) if (find(origin) == entries_.size()) return false;
+		const std::size_t tail = find(sourceOrigins.back());
+		try
+		{
+			for (std::size_t i = tail + 1; i < entries_.size(); ++i)
+			{
+				if (entries_[i].group != 0 || !entries_[i].record) return false;
+				followers.push_back({ entries_[i].record->originId, entries_[i].item });
+			}
+		}
+		catch (...)
+		{
+			followers.clear();
+			return false;
+		}
+		return true;
+	}
+
+	std::size_t RecognitionScheduler::EntryCount() const noexcept
+	{
+		return entries_.size();
+	}
+
+	std::size_t RecognitionScheduler::GroupCount() const noexcept
+	{
+		return groups_.size();
+	}
+
+	std::uint64_t RecognitionScheduler::CursorOrigin() const noexcept
+	{
+		return cursorOrigin_;
 	}
 
 	struct ShapeRecognitionWorker::State
 	{
-		struct Message
-		{
-			std::uint64_t resetGeneration = 0;
-			RecognitionStrokeRef record;
-			std::optional<RecognitionAppliedNotice> applied;
-			std::size_t bytes = 0;
-			std::int64_t enqueueQpc = 0;
-		};
-		struct Entry
-		{
-			RecognitionStrokeRef record;
-			// 0 表示普通笔画；否则是所属“被代表的组”的编号。
-			std::uint32_t group = 0;
-			std::int64_t enqueueQpc = 0;
-		};
-		struct Group
-		{
-			std::uint32_t id = 0;
-			RenderItemId representative = {};
-		};
-		// 按“页面 GUID + 场景代次”的最近 20 条记录；连续性靠内容戳衔接。
-		struct Window
-		{
-			bool valid = false;
-			InkGuid pageGuid = {};
-			std::uint64_t sceneGeneration = 0;
-			std::uint64_t lastStamp = 0;
-			std::vector<Entry> entries;
-			std::vector<Group> groups;
-			std::uint32_t nextGroup = 1;
-
-			void Restart(const InkGuid& page, std::uint64_t scene) noexcept
-			{
-				valid = true; pageGuid = page; sceneGeneration = scene; lastStamp = 0;
-				entries.clear(); groups.clear();
-			}
-		};
-
 		Options options;
 		mutable std::mutex mutex;
 		std::condition_variable changed;
-		std::deque<Message> queue;
-		std::size_t queuedBytes = 0;
-		// 以下控制信号都在 mutex 之下修改；taskGeneration 与 stop 另供取消轮询无锁读取。
-		std::uint64_t resetGeneration = 1;
-		std::atomic<std::uint64_t> taskGeneration = 1;
+		// 已接收、尚未开始计算的任务；同一时刻最多一个任务未交回（busy）。
+		std::optional<RecognitionJob> job;
+		bool busy = false;
+		std::deque<RecognitionJobResult> results;
+		// 以下控制信号：stop 与 cancelledJob 另供取消轮询无锁读取。
+		std::atomic<std::uint64_t> cancelledJob = 0;
 		std::atomic<bool> stop = false;
 		bool failed = false;
-		std::optional<RecognitionProposal> mailbox;
 		// 待写的诊断文本：整块为单位，frontOffset 是首块已写出的字节数。
 		std::deque<std::string> pendingLog;
 		std::size_t pendingLogBytes = 0;
@@ -1589,18 +2122,7 @@ namespace Inkeys::Drawing::Draw3
 		static constexpr std::size_t kMaximumLogWriteAttempts = 20;
 		std::thread thread;
 
-		// 线程私有。
-		Window window;
-		std::uint64_t windowResetGeneration = 0;
-
 		explicit State(Options value) : options(value) {}
-
-		void ResetLocked() noexcept
-		{
-			++resetGeneration;
-			taskGeneration.fetch_add(1, std::memory_order_acq_rel);
-			mailbox.reset();
-		}
 
 		void QueueLogLocked(std::string text) noexcept
 		{
@@ -1686,167 +2208,22 @@ namespace Inkeys::Drawing::Draw3
 			}
 		}
 
-		void Evict()
+		// 交回一个终态并唤醒绘制线程；结果放不下时仍要清掉 busy，绘制线程靠 Running() 与在途编号发现异常。
+		void PostLocked(RecognitionJobResult result) noexcept
 		{
-			while (window.entries.size() > kMaximumCandidateStrokeCount)
-			{
-				const std::uint32_t group = window.entries.front().group;
-				if (group == 0) { window.entries.erase(window.entries.begin()); continue; }
-				// 被代表的组整体淘汰，不拆开。
-				std::erase_if(window.entries, [&](const Entry& entry) { return entry.group == group; });
-				std::erase_if(window.groups, [&](const Group& value) { return value.id == group; });
-			}
+			busy = false;
+			try { results.push_back(std::move(result)); }
+			catch (...) { failed = true; }
 		}
 
-		void AcceptRecord(const RecognitionStrokeRef& record, std::int64_t enqueueQpc)
+		void Wake() noexcept
 		{
-			const RecognitionStroke& value = *record;
-			// 追加前内容戳接不上（中间有撤回、擦除、别的提交等），或换了场景：先清空再放入。
-			const bool continuous = window.valid && SameInkGuid(window.pageGuid, value.pageGuid) &&
-				window.sceneGeneration == value.sceneGeneration && window.lastStamp == value.contentStampBefore;
-			if (!continuous) window.Restart(value.pageGuid, value.sceneGeneration);
-			window.entries.push_back({ record, 0, enqueueQpc });
-			window.lastStamp = value.contentStampAfter;
-			Evict();
-		}
-
-		void AcceptApplied(const RecognitionAppliedNotice& notice, std::uint64_t baseStamp)
-		{
-			const auto restartAfter = [&]
-			{
-				window.Restart(notice.pageGuid, notice.sceneGeneration);
-				window.lastStamp = notice.contentStampAfter;
-			};
-			const bool continuous = window.valid && SameInkGuid(window.pageGuid, notice.pageGuid) &&
-				window.sceneGeneration == notice.sceneGeneration && window.lastStamp == baseStamp;
-			const std::size_t count = notice.origins.size();
-			// 不做再识别时，纠正落地后窗口从头开始（只接上内容戳）。
-			if (!options.reRecognition || !continuous || count == 0 || count > window.entries.size()) { restartAfter(); return; }
-			// 回执的来源须正好是窗口末尾的若干条。
-			const std::size_t begin = window.entries.size() - count;
-			for (std::size_t i = 0; i < count; ++i)
-				if (window.entries[begin + i].record->originId != notice.origins[i]) { restartAfter(); return; }
-			// 再识别落地时，后来各笔被重新追加，换上新的历史项。
-			for (const auto& [origin, item] : notice.reappended)
-			{
-				for (std::size_t i = begin; i < window.entries.size(); ++i)
-				{
-					Entry& entry = window.entries[i];
-					if (entry.record->originId != origin) continue;
-					auto copy = std::make_shared<RecognitionStroke>(*entry.record);
-					copy->item = item;
-					entry.record = std::move(copy);
-				}
-			}
-			// 这些原稿合成一个新组，由纠正图形代表；被吸收的旧组随之消失。
-			for (std::size_t i = begin; i < window.entries.size(); ++i)
-			{
-				const std::uint32_t old = window.entries[i].group;
-				if (old) std::erase_if(window.groups, [&](const Group& value) { return value.id == old; });
-			}
-			const std::uint32_t id = window.nextGroup++;
-			for (std::size_t i = begin; i < window.entries.size(); ++i) window.entries[i].group = id;
-			window.groups.push_back({ id, notice.representative });
-			window.lastStamp = notice.contentStampAfter;
-		}
-
-		const Group* FindGroup(std::uint32_t id) const noexcept
-		{
-			for (const Group& group : window.groups) if (group.id == id) return &group;
-			return nullptr;
-		}
-
-		// 对窗口末尾识别一次；被取消时 cancelled 为真。
-		std::optional<RecognitionProposal> Recognize(std::uint64_t task, bool& cancelled, std::string& dataset,
-			std::optional<ShapeRecognitionDatasetDiagnostics>& diagnostics)
-		{
-			const std::size_t count = window.entries.size();
-			std::vector<const RecognitionStroke*> view(count);
-			for (std::size_t i = 0; i < count; ++i) view[i] = window.entries[i].record.get();
-			// 允许的后缀起点：普通笔画且其后没有组（普通提案）；或一个组的首条、其后没有别的组且至少跟着一笔（再识别）。
-			std::vector<std::uint8_t> allowed(count, 0);
-			// 从末尾往前扫：离末尾最近的组之后的普通笔画可作起点；那个组的首条在其后有笔画时也可作起点；
-			// 更早的位置都不行（多个组交错不做再识别）。
-			std::uint32_t nearestGroup = 0;
-			bool olderGroupSeen = false;
-			for (std::size_t i = count; i-- > 0 && !olderGroupSeen;)
-			{
-				const std::uint32_t group = window.entries[i].group;
-				if (group == 0) { allowed[i] = nearestGroup == 0; continue; }
-				if (nearestGroup == 0) nearestGroup = group;
-				else if (group != nearestGroup) { olderGroupSeen = true; break; }
-				const bool first = i == 0 || window.entries[i - 1].group != group;
-				const bool followed = window.entries.back().group != group;
-				allowed[i] = options.reRecognition && first && followed && FindGroup(group) != nullptr;
-			}
-			const bool diagnosticsEnabled = ShapeRecognitionDiagnosticsEnabled();
-			diagnostics.reset();
-			if (diagnosticsEnabled) diagnostics.emplace();
-			RecognitionCancelState cancelState{ &taskGeneration, &stop, task };
-			const CV::ShapeRecognitionCancellation cancellation{ &PollRecognitionCancel, &cancelState };
-			ShapeGroupRecognitionOptions recognitionOptions;
-			recognitionOptions.maximumFullEvaluations = 0;
-			recognitionOptions.suffixStartAllowed = allowed;
-			recognitionOptions.cancellation = &cancellation;
-			const std::int64_t startQpc = CurrentQpc();
-			std::optional<ShapeGroupRecognition> result = RecognizeShapeGroup(view, recognitionOptions,
-				diagnostics ? &*diagnostics : nullptr);
-			const std::int64_t completeQpc = CurrentQpc();
-			if (PollRecognitionCancel(&cancelState))
-			{
-				// 被取消的识别不写完整数据集，只记一行。
-				cancelled = true;
-				diagnostics.reset();
-				if (diagnosticsEnabled)
-					dataset = "[ShapeRecognition] recognition=cancelled strokes=" + std::to_string(count) +
-						" compute_us=" + std::to_string(QpcMicroseconds(startQpc, completeQpc)) + "\n";
-				return std::nullopt;
-			}
-			const Entry& newest = window.entries.back();
-			std::optional<RecognitionProposal> proposal;
-			if (result)
-			{
-				proposal.emplace();
-				RecognitionProposal& value = *proposal;
-				value.id = nextRecognitionProposalId.fetch_add(1, std::memory_order_relaxed);
-				value.pageGuid = newest.record->pageGuid;
-				value.sceneGeneration = newest.record->sceneGeneration;
-				value.interactionGeneration = newest.record->interactionGeneration;
-				value.contentStamp = newest.record->contentStampAfter;
-				value.correctionVersion = newest.record->correctionVersion;
-				const std::size_t begin = count - result->strokeCount;
-				for (std::size_t i = begin; i < count; ++i) value.sourceOrigins.push_back(window.entries[i].record->originId);
-				const std::uint32_t group = window.entries[begin].group;
-				if (group != 0)
-				{
-					RecognitionRepresentedGroupProposal represented;
-					represented.representative = FindGroup(group)->representative;
-					for (std::size_t i = begin; i < count; ++i)
-						(window.entries[i].group == group ? represented.originals : represented.followers)
-							.push_back(window.entries[i].record->item);
-					value.expectedVisibleItems.push_back(represented.representative);
-					value.expectedVisibleItems.insert(value.expectedVisibleItems.end(),
-						represented.followers.begin(), represented.followers.end());
-					value.represented = std::move(represented);
-				}
-				else
-					for (std::size_t i = begin; i < count; ++i) value.expectedVisibleItems.push_back(window.entries[i].record->item);
-				value.result = std::move(result);
-				value.enqueueQpc = newest.enqueueQpc;
-				value.startQpc = startQpc;
-				value.completeQpc = completeQpc;
-			}
-			if (diagnostics)
-			{
-				diagnostics->proposalId = proposal ? proposal->id : 0;
-				diagnostics->queueMicroseconds = QpcMicroseconds(newest.enqueueQpc, startQpc);
-				diagnostics->computeMicroseconds = QpcMicroseconds(startQpc, completeQpc);
-			}
-			return proposal;
+			if (options.wake) options.wake(options.wakeContext);
 		}
 
 		void Run() noexcept
 		{
+			std::uint64_t currentJob = 0;
 			try
 			{
 				std::unique_lock lock(mutex);
@@ -1854,10 +2231,19 @@ namespace Inkeys::Drawing::Draw3
 				{
 					changed.wait(lock, [&]
 					{
-						return stop.load(std::memory_order_acquire) || !queue.empty() || !pendingLog.empty();
+						return stop.load(std::memory_order_acquire) || job.has_value() || !pendingLog.empty();
 					});
-					if (stop.load(std::memory_order_acquire)) break;
-					if (queue.empty())
+					if (stop.load(std::memory_order_acquire))
+					{
+						// 已接收、尚未开始的任务也交回终态（取消）。
+						if (job)
+						{
+							PostLocked({ job->id, RecognitionJobOutcome::Cancelled, std::nullopt });
+							job.reset();
+						}
+						break;
+					}
+					if (!job)
 					{
 						// 没有待识别任务时才写诊断，一次一批；批与批之间回来检查新任务与停止。
 						std::string chunk = PeekLogChunkLocked();
@@ -1869,65 +2255,36 @@ namespace Inkeys::Drawing::Draw3
 						FinishLogChunkLocked(chunk.size(), written);
 						continue;
 					}
-					std::deque<Message> messages;
-					messages.swap(queue);
-					queuedBytes = 0;
-					const std::uint64_t reset = resetGeneration;
-					const std::uint64_t task = taskGeneration.load(std::memory_order_acquire);
+					RecognitionJob task = std::move(*job);
+					job.reset();
+					currentJob = task.id;
 					lock.unlock();
-					std::optional<RecognitionProposal> proposal;
+					RecognitionJobResult result;
+					result.jobId = task.id;
 					std::optional<ShapeRecognitionDatasetDiagnostics> datasetDiagnostics;
-					std::string dataset;
+					if (ShapeRecognitionDiagnosticsEnabled()) datasetDiagnostics.emplace();
+					RecognitionCancelState cancelState{ &cancelledJob, &stop, task.id };
+					const CV::ShapeRecognitionCancellation cancellation{ &PollRecognitionCancel, &cancelState };
 					bool cancelled = false;
-					try
+					result.proposal = RecognizeJob(task, &cancellation, cancelled,
+						datasetDiagnostics ? &*datasetDiagnostics : nullptr);
+					result.outcome = cancelled ? RecognitionJobOutcome::Cancelled :
+						result.proposal ? RecognitionJobOutcome::Proposal : RecognitionJobOutcome::NoProposal;
+					std::string dataset;
+					if (cancelled)
 					{
-						bool recognize = false;
-						for (Message& message : messages)
-						{
-							// 旧重置代次的记录与回执一律丢弃：旧回执不得恢复代表关系。
-							if (message.resetGeneration < reset) continue;
-							if (windowResetGeneration < message.resetGeneration)
-							{
-								window = {};
-								windowResetGeneration = message.resetGeneration;
-							}
-							if (message.record)
-							{
-								AcceptRecord(message.record, message.enqueueQpc);
-								recognize = true;
-							}
-							else if (message.applied)
-							{
-								AcceptApplied(*message.applied, message.applied->baseContentStamp);
-								recognize = false;
-							}
-						}
-						if (windowResetGeneration < reset)
-						{
-							window = {};
-							windowResetGeneration = reset;
-						}
-						if (recognize && !window.entries.empty())
-							proposal = Recognize(task, cancelled, dataset, datasetDiagnostics);
-					}
-					catch (...)
-					{
-						// 单个任务失败只丢弃该任务，窗口从头开始。
-						window = {};
-						proposal.reset();
+						// 被取消的识别不写完整数据集，只记一行。
+						datasetDiagnostics.reset();
+						if (ShapeRecognitionDiagnosticsEnabled())
+							dataset = "[ShapeRecognition] recognition=cancelled job=" + std::to_string(task.id) +
+								" strokes=" + std::to_string(task.entries.size()) + "\n";
 					}
 					lock.lock();
-					bool publish = false;
-					// 发布前在同一把锁下复查停止、重置代次与任务代次。
-					if (proposal && !stop.load(std::memory_order_acquire) && resetGeneration == reset &&
-						taskGeneration.load(std::memory_order_acquire) == task)
-					{
-						mailbox = std::move(proposal);
-						publish = true;
-					}
+					PostLocked(std::move(result));
+					currentJob = 0;
 					lock.unlock();
-					if (publish && options.wake) options.wake(options.wakeContext);
-					// 数据集排在提案交付之后格式化与排队，不拖延交付。
+					Wake();
+					// 数据集排在终态交付之后格式化与排队，不拖延交付。
 					if (datasetDiagnostics)
 					{
 						try { dataset = FormatShapeRecognitionDatasetDiagnostics(*datasetDiagnostics); }
@@ -1940,14 +2297,17 @@ namespace Inkeys::Drawing::Draw3
 			}
 			catch (...)
 			{
-				// 线程本身无法继续：停用识别，绘制不受影响。
+				// 线程本身无法继续：停用识别，在途任务交回失败终态，绘制不受影响。
 				try
 				{
 					std::scoped_lock lock(mutex);
 					failed = true;
-					mailbox.reset();
+					if (currentJob || job)
+						PostLocked({ currentJob ? currentJob : job->id, RecognitionJobOutcome::Failed, std::nullopt });
+					job.reset();
 				}
 				catch (...) {}
+				Wake();
 				(void)WriteShapeRecognitionLogText("[ShapeRecognition] worker=failed\n");
 			}
 		}
@@ -1983,118 +2343,46 @@ namespace Inkeys::Drawing::Draw3
 		catch (...) { return false; }
 	}
 
-	void ShapeRecognitionWorker::Submit(RecognitionStrokeRef record) noexcept
-	{
-		if (!record) return;
-		State& state = *state_;
-		std::unique_lock<std::mutex> lock;
-		try { lock = std::unique_lock<std::mutex>(state.mutex); }
-		catch (...) { return; }
-		if (state.stop.load(std::memory_order_acquire) || state.failed) return;
-		const std::size_t bytes = RecognitionRecordBytes(*record);
-		// 放不下时不排队：这一组笔画不参与识别，窗口从头开始。
-		if (state.queue.size() >= state.options.maximumQueuedMessages ||
-			state.queuedBytes + bytes > state.options.maximumQueuedBytes)
-		{
-			state.ResetLocked();
-			state.changed.notify_one();
-			return;
-		}
-		try
-		{
-			state.queue.push_back({ state.resetGeneration, std::move(record), std::nullopt, bytes, CurrentQpc() });
-		}
-		catch (...)
-		{
-			state.ResetLocked();
-			state.changed.notify_one();
-			return;
-		}
-		state.queuedBytes += bytes;
-		state.taskGeneration.fetch_add(1, std::memory_order_acq_rel);
-		state.changed.notify_one();
-	}
-
-	void ShapeRecognitionWorker::SubmitApplied(RecognitionAppliedNotice notice) noexcept
+	bool ShapeRecognitionWorker::SubmitJob(RecognitionJob job) noexcept
 	{
 		State& state = *state_;
 		std::unique_lock<std::mutex> lock;
 		try { lock = std::unique_lock<std::mutex>(state.mutex); }
-		catch (...) { return; }
-		if (state.stop.load(std::memory_order_acquire) || state.failed) return;
-		try
-		{
-			State::Message message;
-			message.resetGeneration = state.resetGeneration;
-			message.applied = std::move(notice);
-			message.enqueueQpc = CurrentQpc();
-			state.queue.push_back(std::move(message));
-		}
-		catch (...)
-		{
-			state.ResetLocked();
-		}
+		catch (...) { return false; }
+		if (state.stop.load(std::memory_order_acquire) || state.failed || state.busy || !state.thread.joinable())
+			return false;
+		try { state.job = std::move(job); }
+		catch (...) { return false; }
+		state.busy = true;
 		state.changed.notify_one();
+		return true;
 	}
 
-	void ShapeRecognitionWorker::Reset() noexcept
+	void ShapeRecognitionWorker::CancelJob(std::uint64_t jobId) noexcept
 	{
-		try
-		{
-			std::scoped_lock lock(state_->mutex);
-			state_->ResetLocked();
-			state_->changed.notify_one();
-		}
-		catch (...)
-		{
-			// 取不到锁时至少作废在途任务：发布前的复查会看到任务代次变化。
-			state_->taskGeneration.fetch_add(1, std::memory_order_acq_rel);
-		}
+		if (jobId) state_->cancelledJob.store(jobId, std::memory_order_release);
 	}
 
 	void ShapeRecognitionWorker::RequestStop() noexcept
 	{
-		// 停止标志先置上：即使取锁失败，线程在下一次轮询或等待复查时也会退出。
+		// 停止标志先置上（计算中的取消轮询立刻看到），再在等待用的同一把锁下同步一次后通知：
+		// 线程要么还没检查谓词（会看到停止），要么已经在等待（会被唤醒），不会丢失这次通知。
 		state_->stop.store(true, std::memory_order_release);
-		state_->taskGeneration.fetch_add(1, std::memory_order_acq_rel);
-		try
-		{
-			std::scoped_lock lock(state_->mutex);
-			state_->mailbox.reset();
-		}
+		try { std::scoped_lock lock(state_->mutex); }
 		catch (...) {}
 		state_->changed.notify_all();
 	}
 
-	std::optional<RecognitionProposal> ShapeRecognitionWorker::TakeProposal() noexcept
+	std::optional<RecognitionJobResult> ShapeRecognitionWorker::TakeResult() noexcept
 	{
 		try
 		{
 			std::scoped_lock lock(state_->mutex);
-			std::optional<RecognitionProposal> proposal = std::move(state_->mailbox);
-			state_->mailbox.reset();
-			return proposal;
+			if (state_->results.empty()) return std::nullopt;
+			RecognitionJobResult result = std::move(state_->results.front());
+			state_->results.pop_front();
+			return result;
 		}
 		catch (...) { return std::nullopt; }
-	}
-
-	std::uint64_t ShapeRecognitionWorker::ResetGeneration() const noexcept
-	{
-		try
-		{
-			std::scoped_lock lock(state_->mutex);
-			return state_->resetGeneration;
-		}
-		catch (...) { return 0; }
-	}
-
-	std::size_t ShapeRecognitionWorker::QueuedMessageCount() const noexcept
-	{
-		try
-		{
-			std::scoped_lock lock(state_->mutex);
-			return state_->queue.size();
-		}
-		catch (...) { return 0; }
 	}
 }

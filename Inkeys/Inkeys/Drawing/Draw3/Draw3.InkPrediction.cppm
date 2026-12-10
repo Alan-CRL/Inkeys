@@ -493,6 +493,55 @@ export namespace Inkeys::Drawing::Draw3
 	};
 
 	// 仅显式诊断启用时由消费者写入；固定数值状态不延长 contact 生命周期。
+	// 直线识别用的运动采集。建模流记录真正交给 Modeler 的那次更新产生的输出；物理事件流记录每帧消费到的真实快照。
+	// 抬笔补帧（Save/Restore 之间）与预测结果不采集；合成的终态快照只做标记，不当作真实抬起。
+	enum class MotionCapturePhase : uint8_t
+	{
+		Down = 0,
+		Move,
+		// 抬起（普通笔发 Move）或终点门禁下的更新。
+		Terminal,
+		// 断触续接：这次更新的输出含 Modeler 对空档的插值，不是人手运动。
+		ReconnectBridge,
+		// 停笔推进：以停住的位置重复喂入，模型在收敛。
+		Settle
+	};
+
+	struct MotionCaptureSample
+	{
+		float x = 0.0f, y = 0.0f;
+		float velocityX = 0.0f, velocityY = 0.0f;
+		float accelerationX = 0.0f, accelerationY = 0.0f;
+		// 模型时间（秒）与生成时的 modelTimeOffset；段内真实相对时间 = modelTime + timeOffset。
+		double modelTime = 0.0;
+		float timeOffset = 0.0f;
+		MotionCapturePhase phase = MotionCapturePhase::Move;
+		// 物理接触段：断触续接后加一，禁止跨段积分或差分。
+		uint8_t segment = 0;
+	};
+
+	enum class InputCapturePhase : uint8_t
+	{
+		Down = 0,
+		Move,
+		Up,
+		Cancelled,
+		// 断触续接后新接触的落下。
+		Reconnect
+	};
+
+	struct InputCaptureSample
+	{
+		float x = 0.0f, y = 0.0f; // 客户区 px
+		int64_t qpc = 0;
+		InputCapturePhase phase = InputCapturePhase::Move;
+		// 切工具等合成的终态：只闭合模型，不是真实抬起。
+		bool synthetic = false;
+		uint8_t segment = 0;
+	};
+
+	inline constexpr size_t kMotionCaptureLimit = 16384;
+
 	struct TailInputDiagnostic
 	{
 		bool enabled = false;
@@ -627,6 +676,12 @@ export namespace Inkeys::Drawing::Draw3
 			uint32_t recoveryDropped = 0;
 			uint32_t frames = 0;
 		} settleEpisode;
+		// 直线识别的运动采集：落笔时按“直线拉直开启且是普通笔/硬笔”打开；关闭时两个向量保持为空。
+		bool motionCaptureEnabled = false;
+		bool motionCaptureTruncated = false;
+		uint8_t motionCaptureSegment = 0;
+		std::vector<MotionCaptureSample> motionCapture;
+		std::vector<InputCaptureSample> inputCapture;
 
 		ActiveStroke(float baseDiameter, float expectedSpeed,
 			StrokeWidthMode widthModeValue = StrokeWidthMode::SimulatedPressure,
@@ -636,6 +691,58 @@ export namespace Inkeys::Drawing::Draw3
 			StrokeWidthMode widthModeValue = StrokeWidthMode::SimulatedPressure,
 			bool highlighterValue = false);
 	};
+
+	// 落笔时打开运动采集并预留容量，避免短笔反复扩容；预留失败只是不预留。
+	inline void BeginMotionCapture(ActiveStroke& stroke, bool enabled) noexcept
+	{
+		stroke.motionCaptureEnabled = enabled;
+		stroke.motionCaptureTruncated = false;
+		stroke.motionCaptureSegment = 0;
+		stroke.motionCapture.clear();
+		stroke.inputCapture.clear();
+		if (!enabled) return;
+		try
+		{
+			stroke.motionCapture.reserve(512);
+			stroke.inputCapture.reserve(256);
+		}
+		catch (...) {}
+	}
+
+	// 一次成功的 Modeler 更新之后调用：outputs 是这次更新新产生的输出。超限或分配失败时停止追加并标记截断。
+	inline void CaptureModelOutputs(ActiveStroke& stroke,
+		std::span<const ink::stroke_model::Result> outputs, MotionCapturePhase phase) noexcept
+	{
+		if (!stroke.motionCaptureEnabled || stroke.motionCaptureTruncated) return;
+		try
+		{
+			for (const auto& result : outputs)
+			{
+				if (stroke.motionCapture.size() >= kMotionCaptureLimit)
+				{
+					stroke.motionCaptureTruncated = true;
+					return;
+				}
+				stroke.motionCapture.push_back({ result.position.x, result.position.y,
+					result.velocity.x, result.velocity.y, result.acceleration.x, result.acceleration.y,
+					result.time.Value(), static_cast<float>(stroke.modelTimeOffset), phase, stroke.motionCaptureSegment });
+			}
+		}
+		catch (...) { stroke.motionCaptureTruncated = true; }
+	}
+
+	inline void CaptureInputSample(ActiveStroke& stroke, float x, float y, int64_t qpc,
+		InputCapturePhase phase, bool synthetic) noexcept
+	{
+		if (!stroke.motionCaptureEnabled || stroke.motionCaptureTruncated) return;
+		if (stroke.inputCapture.size() >= kMotionCaptureLimit)
+		{
+			stroke.motionCaptureTruncated = true;
+			return;
+		}
+		try { stroke.inputCapture.push_back({ x, y, qpc, phase, synthetic, stroke.motionCaptureSegment }); }
+		catch (...) { stroke.motionCaptureTruncated = true; }
+	}
 
 	// 将中心线转换为固定竖直矩形沿路径扫掠的几何；单点生成一个点击矩形。
 	HighlighterGeometry BuildHighlighterGeometry(const std::vector<InkPoint>& points);

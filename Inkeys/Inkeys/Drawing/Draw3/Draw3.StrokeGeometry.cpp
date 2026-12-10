@@ -2482,6 +2482,12 @@ namespace Inkeys::Drawing::Draw3
 		modelScratch.clear();
 		predictedResults.clear();
 		realPoints.clear();
+		// 运动采集由控制器在落笔时重新打开；复用对象时不得带着上一笔的样本。
+		motionCaptureEnabled = false;
+		motionCaptureTruncated = false;
+		motionCaptureSegment = 0;
+		motionCapture.clear();
+		inputCapture.clear();
 		tailRawCount = 0;
 		tailModelBoundaryCount = 0;
 		predictedPoints.clear();

@@ -812,6 +812,11 @@
           "N": "Formkorrektur",
           "E": "Korrigiert handgezeichnete Formen beim Zeichnen automatisch."
         },
+        "LineStraightening":
+        {
+          "N": "Linien begradigen",
+          "E": "Freihändig gezeichnete Linien nach dem Anheben des Stifts automatisch begradigen."
+        },
         "InkPrediction":
         {
           "N": "Strichvorhersage",

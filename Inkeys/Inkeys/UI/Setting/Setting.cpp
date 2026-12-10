@@ -4421,6 +4421,17 @@ SettingSessionCoroutine RunSettingSession()
 							QueueConfigWrite();
 						}
 
+						// 直线拉直：与形状纠正互相独立，同样随 Draw3 状态下发、下一次抬笔即按新开关处理。
+						bool lineStraightening = drawingOptions.LineStraightening.load();
+						const auto& lineStraighteningKeys = I18nKey.SettingsUI.Draw.General.LineStraightening;
+						if (Design::ToggleRow("##draw-line-straightening", IA(lineStraighteningKeys.N).c_str(),
+							IA(lineStraighteningKeys.E).c_str(), "\uedc6", lineStraightening))
+						{
+							drawingOptions.LineStraightening = lineStraightening;
+							SyncDraw3State();
+							QueueConfigWrite();
+						}
+
 						Design::SectionHeader(IA(I18nKey.SettingsUI.Draw.Laser.N).c_str());
 						auto& laser = drawingOptions.Laser;
 						auto& particleOptions = drawingOptions.Particles;

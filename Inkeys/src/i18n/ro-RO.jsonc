@@ -812,6 +812,11 @@
           "N": "Corectarea formelor",
           "E": "Corectează automat formele desenate de mână în timpul desenării."
         },
+        "LineStraightening":
+        {
+          "N": "Îndreptarea liniilor",
+          "E": "Îndreaptă automat liniile desenate de mână după ridicarea stiloului."
+        },
         "InkPrediction":
         {
           "N": "Predicția cernelii",

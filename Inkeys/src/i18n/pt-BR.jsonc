@@ -812,6 +812,11 @@
           "N": "Correção de formas",
           "E": "Corrige automaticamente as formas desenhadas à mão ao desenhar."
         },
+        "LineStraightening":
+        {
+          "N": "Endireitar linhas",
+          "E": "Endireita automaticamente as linhas desenhadas à mão ao levantar a caneta."
+        },
         "InkPrediction":
         {
           "N": "Previsão dos traços",

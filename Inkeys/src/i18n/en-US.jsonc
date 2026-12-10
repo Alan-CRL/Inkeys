@@ -812,6 +812,11 @@
           "N": "Shape correction",
           "E": "Automatically correct hand-drawn shapes while drawing."
         },
+        "LineStraightening":
+        {
+          "N": "Line straightening",
+          "E": "Automatically straighten hand-drawn lines after lifting the pen."
+        },
         "InkPrediction":
         {
           "N": "Ink prediction",

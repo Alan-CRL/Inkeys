@@ -215,6 +215,8 @@
 	<ClCompile Include="..\Inkeys\Inkeys\Drawing\Draw3\Draw3.PenCursor.cppm" />
 	<ClCompile Include="..\Inkeys\Inkeys\CV\ShapeRecognition.cpp" />
 	<ClCompile Include="..\Inkeys\Inkeys\CV\ShapeRecognition.cppm" />
+	<ClCompile Include="..\Inkeys\Inkeys\CV\LineRecognition.cpp" />
+	<ClCompile Include="..\Inkeys\Inkeys\CV\LineRecognition.cppm" />
 	<ClCompile Include="..\Inkeys\Inkeys\Drawing\Draw3\Draw3.ShapeRecognition.cpp" />
 	<ClCompile Include="..\Inkeys\Inkeys\Drawing\Draw3\Draw3.ShapeRecognition.cppm" />
     <ClCompile Include="..\Inkeys\Inkeys\Graphics\Surface.cpp" />

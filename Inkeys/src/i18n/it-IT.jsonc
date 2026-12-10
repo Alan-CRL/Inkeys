@@ -812,6 +812,11 @@
           "N": "Correzione delle forme",
           "E": "Corregge automaticamente le forme disegnate a mano durante il disegno."
         },
+        "LineStraightening":
+        {
+          "N": "Raddrizzamento linee",
+          "E": "Raddrizza automaticamente le linee disegnate a mano quando si solleva la penna."
+        },
         "InkPrediction":
         {
           "N": "Previsione del tratto",

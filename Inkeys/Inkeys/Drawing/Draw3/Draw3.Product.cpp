@@ -307,6 +307,7 @@ namespace Inkeys::Drawing::Draw3
 		merged.autoSaveEnabled = state.autoSaveEnabled;
 		merged.crashRecoverInk = state.crashRecoverInk;
 		merged.shapeCorrection = state.shapeCorrection;
+		merged.lineStraightening = state.lineStraightening;
 		productHost.PublishState(merged);
 	}
 
