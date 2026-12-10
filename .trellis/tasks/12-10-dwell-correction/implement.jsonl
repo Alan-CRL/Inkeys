@@ -1,0 +1,10 @@
+{"file":".trellis/spec/native-desktop/index.md","reason":"产品 C++ module、Draw3 所有权与完整 Solution 构建边界。"}
+{"file":".trellis/spec/native-desktop/draw3-integration.md","reason":"识别调度、识别线程协议、开关下发与落地的现行合同。"}
+{"file":".trellis/spec/native-desktop/shapes.md","reason":"形状运行时、编辑会话、控制点与进入编辑的合同。"}
+{"file":".trellis/spec/native-desktop/pen-haptics.md","reason":"笔触觉身份绑定、离散 Click 强度与线程归属。"}
+{"file":".trellis/spec/native-desktop/input-and-ink.md","reason":"RTS 接触生命周期、预测与笔迹层。"}
+{"file":".trellis/spec/native-desktop/cpp-conventions.md","reason":"模块命名、中文关键注释、BOM+CRLF 与最小改动规则。"}
+{"file":".trellis/spec/native-desktop/configuration-i18n-and-assets.md","reason":"配置项与 20 种语言文案、i18n 键生成流程。"}
+{"file":".trellis/spec/native-desktop/settings-performance-and-drawing.md","reason":"设置页绘制分区写法与测试耦合。"}
+{"file":".trellis/tasks/12-10-dwell-correction/research/inkeys2-dwell.md","reason":"Inkeys2 停留拉直行为与不沿用的缺陷。"}
+{"file":".trellis/tasks/12-10-dwell-correction/research/draw3-entry-points.md","reason":"震动、形状构造/编辑、识别落地的入口行号。"}
