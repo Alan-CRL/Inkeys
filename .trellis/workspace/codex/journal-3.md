@@ -892,3 +892,39 @@ Migrated live deploy.json/pptcom_configuration.json fields into Inkeys::Config w
 ### Status
 
 [OK] **Completed**
+
+
+## Session 203: 停留纠正
+<!-- trellis-session: v=2 fp=fa229781aa10562d -->
+
+**Date**: 2026-12-10
+**Task**: 停留纠正
+**Branch**: `feature/recognition`
+
+### Summary
+
+笔停留 1 s 就地拉直直线或纠正形状，可继续拖终点/顶点/半径/轴点，抬笔进入编辑；独立停留识别线程；停留与抬笔纠正落地按钮力度震动。Codex Sol 三轮复审（1 阻断 + 7 条已修），实机基本满意。
+
+### Main Changes
+
+- 设置“停留纠正”（默认开，与两开关独立）、Draw3.DwellDetector.h、Draw3.DwellCorrection.inl、直线/形状停留模式、纠正震动、规范三处
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `c6d23a1b` | feat(draw3): add dwell correction with in-place line/shape conversion and correction haptics |
+| `7cd7f340` | chore(task): record dwell correction planning, implementation, reviews and device tests |
+| `1c6846ca` | chore(task): archive 12-10-dwell-correction |
+
+### Testing
+
+- [OK] 识别断言 347/347；三份基线与 10:50 日志回放逐条一致；全量 --no-window 通过；用户实机基本满意
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- 阈值按实机日志再微调（可选）；均未 push
