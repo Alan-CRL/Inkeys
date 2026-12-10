@@ -136,6 +136,40 @@ export namespace Inkeys::UI::UI3
 		bool overflowed_ = false;
 	};
 
+	// 激活反馈：宿主分派某次接触期间以线程局部作用域绑定接收者，按钮在动作开始执行的瞬间通知。
+	// UI3 不认识笔、凭据或 Draw3；接收者必须 noexcept、只做内存与入队。未绑定时为空操作。
+	struct ActivationFeedbackSink
+	{
+		void* context = nullptr;
+		void (*activated)(void* context) noexcept = nullptr;
+	};
+	class ActivationFeedbackScope
+	{
+	public:
+		explicit ActivationFeedbackScope(ActivationFeedbackSink sink) noexcept;
+		~ActivationFeedbackScope();
+		ActivationFeedbackScope(const ActivationFeedbackScope&) = delete;
+		ActivationFeedbackScope& operator=(const ActivationFeedbackScope&) = delete;
+	private:
+		ActivationFeedbackSink previous_;
+	};
+	// 同一接触多次通知由宿主侧去重吸收，这里不做去重。
+	void NotifyActivation() noexcept;
+	// 持 UI 锁调用原语时使用：须在取锁之前构造。期间的通知只记标记，析构（锁已释放后）恢复外层接收者并补通知一次，
+	// 发布与诊断日志不进入 UI 锁。
+	class DeferredActivation
+	{
+	public:
+		DeferredActivation() noexcept;
+		~DeferredActivation();
+		DeferredActivation(const DeferredActivation&) = delete;
+		DeferredActivation& operator=(const DeferredActivation&) = delete;
+	private:
+		static void Mark(void* context) noexcept;
+		bool activated_ = false;
+		ActivationFeedbackSink previous_;
+	};
+
 	enum class ButtonPointerEvent { Move, Down, Up, Leave, Cancel };
 	struct ButtonPointerResult
 	{
@@ -168,7 +202,7 @@ export namespace Inkeys::UI::UI3
 				if (pressed_ && hit != pressed_) pressed_ = 0;
 				hover_ = pressed_ ? 0 : hit; break;
 			case ButtonPointerEvent::Up:
-				if (pressed_ && hit == pressed_) result.activate = pressed_;
+				if (pressed_ && hit == pressed_) { result.activate = pressed_; NotifyActivation(); }
 				pressed_ = 0; hover_ = 0;
 				suppressHoverUntilPointerMove_ = screenPoint.has_value();
 				if (screenPoint) hoverSuppressionScreenPoint_ = *screenPoint;

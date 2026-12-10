@@ -2483,7 +2483,7 @@
     <ClCompile Include="Inkeys\UI\Bar\Bar.Haptics.cppm">
       <Filter>Modules\Inkeys\UI\Bar</Filter>
     </ClCompile>
-    <ClCompile Include="Inkeys\UI\Bar\Bar.Haptics.cpp">
+    <ClCompile Include="Inkeys\UI\Bar\Bar.Haptics.Pointer.cpp">
       <Filter>Modules\Inkeys\UI\Bar</Filter>
     </ClCompile>
     <ClCompile Include="Inkeys\UI\Bar\Bar.ShapeGesture.cppm">

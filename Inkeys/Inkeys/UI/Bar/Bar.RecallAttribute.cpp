@@ -347,7 +347,8 @@ bool BarRecallAttributePanel::Pointer(BarUISetClass& owner, const ExMessage& mes
 		const int pressed = pressed_;
 		pressed_ = -1;
 		const int action = ResolveRecallAttributeRelease(pressed, hit, inside, cancelled);
-		if (action >= 0 && owner.barState.recallAttribute) { const bool performed = Execute(owner, action); if (accepted) *accepted = performed; }
+		// 认定点击即激活反馈；灰色历史按钮仍可交互（延期保护），命令是否发布不影响反馈。
+		if (action >= 0 && owner.barState.recallAttribute) { Inkeys::UI::UI3::NotifyActivation(); const bool performed = Execute(owner, action); if (accepted) *accepted = performed; }
 		if (contactPointer) ResetPointerFeedback();
 		if (pressed >= 0 || contactPointer) owner.UpdateRendering(false); return inside || pressed >= 0;
 	}

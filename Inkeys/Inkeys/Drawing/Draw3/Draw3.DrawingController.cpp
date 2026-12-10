@@ -85,6 +85,7 @@
 module Inkeys.Drawing.Draw3.drawing_controller;
 
 import Inkeys.UI.Bar;
+import Inkeys.UI.Bar.Haptics;
 import Inkeys.UI.UI3.Animation;
 import Inkeys.UI.UI3;
 import Inkeys.Other.Config;
@@ -24038,6 +24039,18 @@ namespace Inkeys::Drawing::Draw3
 		double environmentWait = 0.0;
 		bool environmentRasterFailed = false;
 		std::uint64_t environmentDeviceGeneration = 1;
+		// 绘制线程上的按钮激活（白板翻页、形状编辑浮条）直接发布到本 Host 的按钮邮箱（与 Host::PublishHapticClick 同一校验），
+		// 不经产品生命周期锁；同线程稍后的触觉段消费，唤醒避免本轮后休眠。
+		const auto publishDrawThreadClick = [this](const Haptics::Click& click, const char* surface) {
+			if (!hapticClicks_) return false;
+			const char* rejection = nullptr;
+			const bool accepted = hapticClicks_->Publish(click, Haptics::ButtonContext(hapticClicks_->Run()),
+				GetTickCount64(), &rejection);
+			if (accepted) (void)input_.PublishControlWake();
+			else HapticDiagnostics::Log("host_click", "reason=%s pointer=%u surface=%s",
+				rejection ? rejection : "none", click ? click->pointerId : 0, surface);
+			return accepted;
+		};
 		ShapeEditorLayer::ActionQueue localShapeActions;
 		std::unique_ptr<ShapeEditorLayer> shapeLayer;
 		std::shared_ptr<WhiteboardControlsHost> controlsHost;
@@ -27865,7 +27878,23 @@ namespace Inkeys::Drawing::Draw3
 				const bool whiteboardTouch = activeWorkspace == Bridge::Workspace::Whiteboard &&
 					record->DeviceType() == InputDeviceType::Touch && !window_.SelectionMode();
 				if (controlsInputRegistered) controlsHost->ObserveRouteAvailability();
-				const auto route = target.inputRouter.RouteDown(target, input_, handle, observer_.hiddenTestShapeFocus != nullptr, observer_.hiddenTestControls);
+				// 上层控件（白板控件、形状编辑浮条）按钮凭据：仅 cursor 已核对 Pointer 设备列表的 Pen，按 tablet cursorId 唯一对照按钮笔范围表；
+				// 不用最近笔或 RTS 接触号猜设备。只有提供者认领时凭据才随事件交出，画布路径随即释放；不影响路由判定。
+				Haptics::Click buttonClick;
+				const char* buttonClickReason = nullptr;
+				if ((controlsInputRegistered || shapeLayer) && hapticClicks_ && record->DeviceType() == InputDeviceType::Pen)
+				{
+					const auto& penDown = record->DownSnapshot();
+					buttonClick = Haptics::RoutedButtonClick(window_.ButtonPens(), true, penDown.source.cursorId,
+						penDown.source.recognition == SpeedEraser::SourceRecognition::PointerCursor, record->ContactId(),
+						window_.PointerBackendSelected(), Haptics::ButtonContext(hapticClicks_->Run()), GetTickCount64(), &buttonClickReason);
+				}
+				const bool buttonClickCreated = static_cast<bool>(buttonClick);
+				const auto route = target.inputRouter.RouteDown(target, input_, handle, observer_.hiddenTestShapeFocus != nullptr, observer_.hiddenTestControls,
+					std::move(buttonClick));
+				if (buttonClickReason && route == ContactRoute::Claimed)
+					HapticDiagnostics::Log("whiteboard_button_source", "cid=%u generation=%llu created=%d reason=%s",
+						routeId.contactId, static_cast<unsigned long long>(routeId.generation), buttonClickCreated, buttonClickReason);
 				if (whiteboardTouch && route == ContactRoute::Claimed)
 				{
 					const auto tool = window_.ActiveTool();
@@ -30378,6 +30407,9 @@ namespace Inkeys::Drawing::Draw3
 			{
 				if (hide || !hasObject || shapeUi.published->identity.documentGeneration != shapeUi.documentGeneration) return;
 				shapeLayer = std::make_unique<ShapeEditorLayer>(presentation_,input_,window_,shapeUi,localShapeActions,qpcFrequency,observer_.hiddenTestEditorHitGeneration);
+				shapeLayer->SetHapticClickPublisher([publishDrawThreadClick](const Haptics::Click& click) {
+					return publishDrawThreadClick(click, "shape_editor");
+				});
 				shapeLayer->Attach();
 			}
 			shapeLayer->Stage(shapeUi.published, hide, GetQpcTimeMilliseconds());
@@ -32898,6 +32930,10 @@ namespace Inkeys::Drawing::Draw3
 									command.requireSceneMatch = true;
 									window_.EnqueueCanvasCommand(command);
 								});
+							// 白板翻页激活在绘制线程，直接发布到本 Host 的按钮邮箱。
+							controlsHost->SetHapticClickPublisher([publishDrawThreadClick](const Haptics::Click& click) {
+								return publishDrawThreadClick(click, "whiteboard_page");
+							});
 						}
 						controlsRegistration = registration;
 					}

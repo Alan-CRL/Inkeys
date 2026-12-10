@@ -998,6 +998,7 @@ namespace Inkeys::Drawing::Draw3
 		touchpadNavigationAllowed_.store(true, std::memory_order_release);
 		hapticSurfaceVisible_.store(IsWindowVisible(window) != FALSE, std::memory_order_release);
 		RequestHapticPointerLeave();
+		buttonPens_.Clear(); // 附着/换绑：旧 HWND 的按钮笔范围不带到新窗口。
 		if (!retarget) exitRequested_.store(false, std::memory_order_release);
 		resizeRequested_.store(false, std::memory_order_release);
 		fullPresentRequested_.store(false, std::memory_order_release);
@@ -1049,6 +1050,7 @@ namespace Inkeys::Drawing::Draw3
 		const bool wasAttached = externalWindow_.exchange(false, std::memory_order_acq_rel);
 		mouseSelectionMode_.ResetWorkspace();
 		RequestHapticPointerLeave();
+		buttonPens_.Clear();
 		{
 			const std::scoped_lock lock(canvasCommandMutex_);
 			canvasCommands_.clear();
@@ -3184,6 +3186,14 @@ namespace Inkeys::Drawing::Draw3
 
 	LRESULT WindowController::HandleWindowMessage(HWND window, UINT message, WPARAM wParam, LPARAM lParam)
 	{
+		// 按钮笔范围的移除先于下方任何早退（Pointer 取消分支、触控板、鼠标兼容、销毁），只看 wParam 标志，不查询也不改返回。
+		// Update/Up 的取消与离开范围同此处理；Pointer 查询得到的取消仍在下方观察点移除。
+		if (message == WM_POINTERCAPTURECHANGED || message == WM_POINTERLEAVE ||
+			((message == WM_POINTERENTER || message == WM_POINTERDOWN || message == WM_POINTERUPDATE || message == WM_POINTERUP) &&
+				(IS_POINTER_CANCELED_WPARAM(wParam) ||
+					((message == WM_POINTERUPDATE || message == WM_POINTERUP) && !IS_POINTER_INRANGE_WPARAM(wParam)))))
+			buttonPens_.Remove(static_cast<uint32_t>(GET_POINTERID_WPARAM(wParam)));
+		else if (message == WM_CANCELMODE || message == WM_DESTROY) buttonPens_.Clear();
 		if (message && message == kRetargetWindowMessage && lParam == reinterpret_cast<LPARAM>(this))
 		{
 			std::scoped_lock lock(retargetMutex_);
@@ -3196,6 +3206,8 @@ namespace Inkeys::Drawing::Draw3
 			if (lParam != reinterpret_cast<LPARAM>(this) ||
 				(wParam != Detail::kMouseInputStart && wParam != Detail::kMouseInputStop &&
 				 wParam != Detail::kMouseInputDrain)) return 0;
+			// 输入后端启停与排空：旧后端期间的按钮笔范围不跨到新生产者。
+			buttonPens_.Clear();
 			bool succeeded = false;
 			if (mouseDispatchDepth_ == 0 && wParam == Detail::kMouseInputStart)
 			{
@@ -3626,6 +3638,15 @@ namespace Inkeys::Drawing::Draw3
 			if (pointerInputSelected_) QueryPerformanceCounter(&arrival);
 			const uint32_t pointerId = static_cast<uint32_t>(LOWORD(wParam));
 			const PointerDetails details = QueryPointerDetails(pointerId, pointerInputSelected_ ? &penInfo : nullptr);
+			// 按钮笔范围：独立于画布触觉门禁，只被动记录在范围内的真实笔，供上层控件按 tablet cursorId 唯一对照。
+			// 按 wParam 的取消/离开范围已在函数入口移除；这里补查询得到的取消。
+			if (details.typeKnown && details.type == PT_PEN)
+			{
+				if (details.cancelled || IS_POINTER_CANCELED_WPARAM(wParam) ||
+					((message == WM_POINTERUPDATE || message == WM_POINTERUP) && !IS_POINTER_INRANGE_WPARAM(wParam)))
+					buttonPens_.Remove(pointerId);
+				else if (message != WM_POINTERUP) buttonPens_.Observe(pointerId, details.cursorId);
+			}
 			if (pointerInputSelected_ && details.type == PT_TOUCH)
 				touchKnown = DrawingPointerApi().touch(pointerId, &touchInfo) &&
 					touchInfo.pointerInfo.pointerType == PT_TOUCH;

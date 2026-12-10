@@ -347,6 +347,7 @@ std::chrono::steady_clock::time_point BarGeometryAttributePanel::ConsumeHoldWake
 	if (item < 0) { if (requestRing) owner.UpdateRendering(false); return next; }
 	if (!owner.CanExecuteInputAction("geometry-hold")) return UiNoDeadline;
 	const auto preset = ShapeCategoryCatalog()[item].preset;
+	bool activated = false;
 	{
 		// 与成功帧发布、列表提交互斥，校验后到固定动作之间不能换序。
 		std::scoped_lock lock(presentationMutex_, owner.barButtonSet.layoutCommitMutex);
@@ -357,6 +358,7 @@ std::chrono::steady_clock::time_point BarGeometryAttributePanel::ConsumeHoldWake
 			&& ShapeCategoryCatalog()[item].category == presented_.category
 			&& categoryRequest_ == static_cast<int>(presented_.category))
 		{
+			activated = true;
 			// 保留按下时 revision 守卫；直线重复长按无状态差异，但仍推进一次 revision。
 			const bool current = StateModeTransitionRevision() == pressRevision_;
 			const bool changed = ToggleShapeToolPinIfRevision(*preset, pressRevision_);
@@ -364,6 +366,8 @@ std::chrono::steady_clock::time_point BarGeometryAttributePanel::ConsumeHoldWake
 			holdAccepted_ = changed || (current && StateModeTransitionRevision() == pressRevision_ + 1);
 		}
 	}
+	// 长按固定成功即动作执行，锁外激活反馈；固定是否被接受不影响反馈。
+	if (activated) Inkeys::UI::UI3::NotifyActivation();
 	owner.UpdateRendering();
 	return UiNoDeadline;
 }
@@ -1650,7 +1654,7 @@ bool BarGeometryAttributePanel::Pointer(BarUISetClass& owner, const ExMessage& m
 		const bool actionCurrent = owner.CanExecuteInputAction("geometry-release");
 		if (actionCurrent) (void)ConsumeHoldWake(owner, std::chrono::steady_clock::now());
 		int pressed;
-		bool executed = false;
+		bool executed = false, activated = false;
 		{
 			std::scoped_lock lock(presentationMutex_, owner.barButtonSet.layoutCommitMutex);
 			pressed = pressed_; pressed_ = -1;
@@ -1663,8 +1667,13 @@ bool BarGeometryAttributePanel::Pointer(BarUISetClass& owner, const ExMessage& m
 			}
 			if (actionCurrent && !holdConsumed && pressed >= 0 && hit == pressed && !pressCancelled_ && owner.barState.geometryAttribute
 				&& PressOrderIsCurrent(owner.barButtonSet, pressed))
+			{
+				activated = true;
 				executed = Execute(owner, pressed, pressRevision_, presented_.category, accepted);
+			}
 		}
+		// 认定短按点击即激活反馈（锁外通知）；Execute 的业务结果不影响反馈。
+		if (activated) Inkeys::UI::UI3::NotifyActivation();
 		// 接触输入和鼠标都等待新的 Move 恢复悬停，释放回弹不被 hover 抢占。
 		hovered_ = -1;
 		if (pressed >= 0) owner.UpdateRendering(executed);

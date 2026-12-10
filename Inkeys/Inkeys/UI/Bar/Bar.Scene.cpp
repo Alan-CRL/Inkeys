@@ -923,6 +923,7 @@ namespace Inkeys::UI::Bar
 		}
 		BarSurfacePointerResult Pointer(ButtonPointerEvent event,POINT logicalPoint)
 		{
+			Inkeys::UI::UI3::DeferredActivation deferred; // 激活反馈在 inputMutex 释放后才发布。
 			std::scoped_lock lock(inputMutex);
 			const auto hit=HitButton(committed,logicalPoint);
 			const auto result=pointer.Update(event,hit);
@@ -1335,7 +1336,8 @@ namespace Inkeys::UI::Bar
 		std::optional<POINT> screenPoint) noexcept
 	{
 		BarSurfacePointerResult result;
-		{std::scoped_lock lock(impl_->inputMutex);
+		{Inkeys::UI::UI3::DeferredActivation deferred; // 激活反馈在 inputMutex 释放后才发布。
+			std::scoped_lock lock(impl_->inputMutex);
 			const auto state=impl_->pointer.Update(static_cast<ButtonPointerEvent>(kind),hit,screenPoint);
 			impl_->hover=static_cast<BarSurfaceButtonId>(state.hover);impl_->pressed=static_cast<BarSurfaceButtonId>(state.pressed);
 			impl_->feedbackDirty|=state.previousHover!=state.hover||state.previousPressed!=state.pressed;

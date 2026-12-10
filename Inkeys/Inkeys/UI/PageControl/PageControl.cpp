@@ -24,6 +24,7 @@
 #include "../Ppt/Ppt.Recovery.h"
 #include "../../../PptWaitingDiagnostics.h"
 #include "../../Drawing/Draw3/Draw3.PptTiming.h"
+#include "../../Drawing/Draw3/Draw3.Product.h"
 #include "../../Input/UiPointerInput.h"
 #include "../../Input/UiTouchRouting.h"
 #include "../../Input/UiPointerDiagnostics.h"
@@ -73,10 +74,12 @@ import Inkeys.UI.UI3.DirtyRegion;
 import Inkeys.UI.UI3.LoadingIndicator;
 import Inkeys.UI.Bar.BottomDock;
 import Inkeys.UI.Bar.PresentDecision;
+import Inkeys.UI.Bar.Haptics;
 
 using namespace Inkeys::UI::UI3;
 
 namespace UiDiag = Inkeys::Input::UiPointer::Diagnostics;
+namespace PageHaptics = Inkeys::UI::Bar::Haptics;
 
 namespace Inkeys::UI::PageControl
 {
@@ -410,6 +413,11 @@ namespace Inkeys::UI::PageControl
 			POINT dragStartScreen{};
 			bool dragCandidate = false;
 			bool draining = false;
+			// 笔按钮震动：WndProc 被动旁观本窗 Pointer 生成凭据，Touch Down 精确绑定后随本接触的输入事件交给 worker。
+			std::mutex hapticMutex;
+			PageHaptics::ContactTokens hapticTokens;
+			unsigned hapticToken = 0;
+			PageHaptics::Click haptic;
 		};
 
 		// 会话仅在 HWND owner 上推进；渲染线程只读 SurfaceState 中的有效性。
@@ -2970,8 +2978,20 @@ namespace Inkeys::UI::PageControl
             return (std::min)({deadline,idleDeadline,DebugNavigationTick(now,registration->index),PageControlLongPressTick(now,context)});
         }
 		void PageControlInputCancel(const Inkeys::UI::UI3::SurfaceInputEvent& cancellation,void* context);
+		// PPT 翻页激活反馈接收者：只对当前事件携带的本接触笔凭据发布，业务结果不影响；鼠标/手指/取消/长按重复无凭据或不通知。
+		void PageActivated(void* opaque) noexcept
+		{
+			const auto* event=static_cast<const Inkeys::UI::UI3::SurfaceInputEvent*>(opaque);
+			const auto source=event?std::static_pointer_cast<Inkeys::Drawing::Draw3::Haptics::ClickSource>(event->feedback):PageHaptics::Click{};
+			const bool valid=source&&PageHaptics::Activate(source,GetTickCount64());
+			const bool accepted=valid&&Inkeys::Drawing::Draw3::PublishProductHapticClick(source);
+			Inkeys::Drawing::Draw3::HapticDiagnostics::Log("page_click","accepted=%d pointer=%u message=%u reason=%s",accepted,
+				source?source->pointerId:0,event?event->message:0,!source?"no_pen_session":!valid?"invalid_source":accepted?"queued":"host_rejected");
+		}
 		void PageControlInputEvent(const Inkeys::UI::UI3::SurfaceInputEvent& event,void* context)
 		{
+			// 本事件分派期间绑定接收者：按钮原语与方向键按下在此作用域内通知；取消重入时内层覆盖、析构恢复外层。
+			Inkeys::UI::UI3::ActivationFeedbackScope feedbackScope({const_cast<Inkeys::UI::UI3::SurfaceInputEvent*>(&event),&PageActivated});
 			const HWND hwnd=event.window;const auto message=event.message;
 			const auto lParam=event.lParam;
 			const auto* registration=static_cast<InputRegistrationContext*>(context);
@@ -3160,7 +3180,9 @@ namespace Inkeys::UI::PageControl
 				// Z 序和业务回调都可能同步进入 Window Service，必须位于 Scene 锁外。
 				if (promotePpt)
 					(void)Inkeys::Window::GetService().RequestPromotePptWindow(Roles[index]);
-				if (invokeDirectionOnDown) { UiDiag::Log(SurfaceName(index),hwnd,"action_trigger","direction_on_down",message,&diagnosticSample,"next=%d mode=%u",invokeNext,static_cast<unsigned>(committed.mode)); InvokeDirection(index,invokeNext,committed.mode); }
+				if (invokeDirectionOnDown) { UiDiag::Log(SurfaceName(index),hwnd,"action_trigger","direction_on_down",message,&diagnosticSample,"next=%d mode=%u",invokeNext,static_cast<unsigned>(committed.mode));
+					// 方向键按下即翻页即震；长按重复翻页（PageControlLongPressTick）不通知，同键 Up 的再次激活由同接触去重吸收。
+					Inkeys::UI::UI3::NotifyActivation(); InvokeDirection(index,invokeNext,committed.mode); }
 				return;
 			}
 			if (message == WM_LBUTTONUP)
@@ -3424,7 +3446,8 @@ namespace Inkeys::UI::PageControl
 
 		// Native Mouse 与按值转交的 Touch 复用准入/入队段，不递归调用目标 WndProc。
 		bool ProcessNativePointer(HWND hwnd,std::size_t index,UINT message,WPARAM wParam,LPARAM lParam,
-			const PointerInput::Sample& pointer,bool normalized,PointerInput::Touch::Identity route={})
+			const PointerInput::Sample& pointer,bool normalized,PointerInput::Touch::Identity route={},
+			const PageHaptics::Click& feedback={})
 		{
 			auto& client=pointerClients[index];
 			// 真实 WM_MOUSELEAVE 是此前悬停追踪的延迟投递，会撞上刚建立的 Touch/Pen 按下；仍排入队列（边缘光效需要离开通知），
@@ -3496,6 +3519,8 @@ namespace Inkeys::UI::PageControl
 			event.captureOwned=GetCapture()==hwnd;
 			event.captureTicket=client.captureTicket?client.captureTicket:nativeCaptureTickets[index];
 			event.nativeCaptureReleased=event.message==WM_CANCELMODE||event.message==WM_CAPTURECHANGED;
+			// 不透明笔凭据：只有 Touch 接触的 Down/Move/Up 由 DeliverTouch 传入，worker 侧接收者还原后核对。
+			event.feedback=feedback;
 			const bool accepted=Inkeys::UI::UI3::SubmitSurfaceInput(event);
 			UiDiag::Log(SurfaceName(index),hwnd,"queue",accepted?"accepted":"mailbox_or_registration_rejected",event.message,&pointer,"ticket=%llu generation=%llu semantic=%llu hit=%u",static_cast<unsigned long long>(event.captureTicket),static_cast<unsigned long long>(event.generation),static_cast<unsigned long long>(event.semanticRevision),static_cast<unsigned>(event.hitButtonId));
 			if(!accepted&&(message==WM_LBUTTONDOWN||client.session.Active()))ResetNativePointer(hwnd,index);
@@ -3526,28 +3551,51 @@ namespace Inkeys::UI::PageControl
 			PointerInput::Sample sample;sample.source=PointerInput::Source::Touch;sample.kind=packet.kind;
 			sample.screen=packet.screen;sample.messageTime=packet.messageTime;sample.tick=packet.tick;
 			sample.device=reinterpret_cast<std::uintptr_t>(packet.input.hSource);sample.contact=packet.input.dwID;
+			// 笔凭据与主栏 DeliverBarTouch 同规则：Down 按 device/time/原始点精确绑定本窗旁观到的 Pointer Down，后续包逐个核对，Up 须匹配 Pointer Up。
+			const POINT hapticPoint{static_cast<LONG>(std::lround(packet.input.x/100.0)),static_cast<LONG>(std::lround(packet.input.y/100.0))};
+			const bool hapticDiagnostic=Inkeys::Drawing::Draw3::HapticDiagnostics::Enabled();
+			const char* hapticReason="none";const auto hapticBefore=client.hapticToken;
 			if(packet.kind==PointerInput::Kind::Down){
 				if(client.session.Active()){
 					auto cancel=client.session.Latest();cancel.kind=PointerInput::Kind::Cancel;
+					if(client.haptic)client.haptic->valid.store(false,std::memory_order_release);
 					(void)ProcessNativePointer(hwnd,index,WM_CANCELMODE,0,0,cancel,true,client.touchRoute);
 				}
 				if(!client.touchContext.Current(route))return false;
 				sample.generation=++client.touchGeneration;client.touchRoute=route;
 				if(!client.mouse.BeginTouch(sample.generation))return false;
 				client.touchDevice=sample.device;
+				{
+					std::lock_guard lock(client.hapticMutex);
+					client.hapticToken=client.hapticTokens.BindDown(packet.input,hapticPoint,GetTickCount64(),hapticDiagnostic?&hapticReason:nullptr);
+					client.haptic=client.hapticTokens.Hold(client.hapticToken);
+				}
 			}else{
 				if(client.touchRoute!=route||!NativePointerCurrent(index))return false;
 				sample.generation=client.touchGeneration;
 				if(!client.session.Accept(sample))return false;
+				std::lock_guard lock(client.hapticMutex);
+				client.hapticToken=client.hapticTokens.Touch(hapticBefore,packet.input,hapticPoint,packet.kind==PointerInput::Kind::Up,hapticDiagnostic?&hapticReason:nullptr);
 			}
+			if(hapticDiagnostic&&(packet.kind!=PointerInput::Kind::Move||(hapticBefore&&!client.hapticToken)))
+				Inkeys::Drawing::Draw3::HapticDiagnostics::Log("page_touch","surface=%s phase=%s touch=%u flags=0x%lx source=%p time=%lu point=%ld,%ld token_before=%u token=%u match=%s",SurfaceName(index),
+					packet.kind==PointerInput::Kind::Down?"down":packet.kind==PointerInput::Kind::Up?"up":"move",packet.input.dwID,packet.input.dwFlags,packet.input.hSource,packet.input.dwTime,hapticPoint.x,hapticPoint.y,hapticBefore,client.hapticToken,hapticReason);
 			const UINT message=packet.kind==PointerInput::Kind::Down?WM_LBUTTONDOWN:packet.kind==PointerInput::Kind::Up?WM_LBUTTONUP:WM_MOUSEMOVE;
-			return ProcessNativePointer(hwnd,index,message,message==WM_LBUTTONUP?0:MK_LBUTTON,0,sample,true,route);
+			// 只有关联仍成立（token 非零）的事件才携带凭据；失配的 Up/Move 传空，生产侧保留原引用供取消失效。
+			const bool accepted=ProcessNativePointer(hwnd,index,message,message==WM_LBUTTONUP?0:MK_LBUTTON,0,sample,true,route,
+				client.hapticToken?client.haptic:decltype(client.haptic){});
+			// 抬起后本接触结束；事件已按值携带凭据，生产侧不再持有，避免推迟 token 槽复用。
+			if(packet.kind==PointerInput::Kind::Up){client.haptic={};client.hapticToken=0;}
+			return accepted;
 		}
 		void CancelTouch(void* opaque,PointerInput::Touch::Identity route)
 		{
 			auto& client=*static_cast<PointerClient*>(opaque);if(client.touchRoute!=route)return;
 			const auto index=&client-pointerClients.data();auto sample=client.session.Latest();
 			sample.source=PointerInput::Source::Touch;sample.kind=PointerInput::Kind::Cancel;
+			// 取消不发：先使本接触凭据失效，已排队的 Down/Up 事件即使仍携带凭据也不会发布。
+			if(client.haptic)client.haptic->valid.store(false,std::memory_order_release);
+			client.haptic={};client.hapticToken=0;
 			(void)ProcessNativePointer(route.window,index,WM_CANCELMODE,0,0,sample,true,route);
 		}
 
@@ -3600,6 +3648,8 @@ namespace Inkeys::UI::PageControl
 				releasingPageCapture=true;if(GetCapture()==hwnd)ReleaseCapture();releasingPageCapture=false;return 0;
 			}
 			if(message==WM_CAPTURECHANGED){nativeCaptureTickets[index]=0;if(releasingPageCapture)return 0;}
+			// 笔按钮震动：与主栏相同，在 HandlePointer 之前被动旁观本窗 Pointer 生成/失效凭据；不消费消息、不改返回值与后续处理。
+			PageHaptics::ObservePenHapticPointer(client.hapticMutex,client.hapticTokens,message,wParam,"page");
 			// 阶段1探针（INKEYS_POINTER_PROBE=1）：接触阶段 Pointer 不交 DefWindowProc；默认关闭。
 			if(!dispatchedPointer&&UiDiag::Probe::Swallow(SurfaceName(index),hwnd,message,wParam))return 0;
 			// 手指/笔接触直接由 Pointer 进入业务（PointerMode）；返回 0 使系统不再派生 WM_TOUCH/兼容 Mouse。
@@ -5574,6 +5624,41 @@ Check(loading.loadState==Inkeys::UI::Bar::BarPageLoadState::Loading&&loading.sta
 			PageControlInputEvent(event,context);Check(pptNext==2,"queued Down is rejected when the live PPT session already changed");
 			{std::scoped_lock lock(inputSnapshotMutex);CommitInputPresentationLocked(0,WorkspaceMode::PptCompact,{},true,false,publishedPpt.layout.session);}
 			PageControlInputEvent(event,context);Check(pptNext==2,"queued Down is rejected after the replacement PPT frame commits");
+			{
+				// 笔按钮震动（12-10 C）：真实 worker handler 绑定的接收者按本事件凭据激活。产品 Host 未运行时发布被拒，
+				// 这里核对激活时刻与作用域外通知；同接触重复发布由 ClickMailbox submitted 去重（draw3_haptic_tests 覆盖）。
+				unsigned outerNotifications=0,previous=0,previews=0;
+				Inkeys::UI::UI3::ActivationFeedbackScope outer({&outerNotifications,+[](void* count) noexcept{++*static_cast<unsigned*>(count);}});
+				pptCallbacks.previousPage=[&]{++previous;};pptCallbacks.viewShow=[&]{++previews;};
+				const auto pen=[]{auto source=std::make_shared<Inkeys::Drawing::Draw3::Haptics::ClickSource>();source->pointerId=7;source->downAt=GetTickCount64();return source;};
+				event.message=WM_CANCELMODE;event.feedback={};PageControlInputEvent(event,context);
+				event.semanticRevision=InputSnapshot(0).semanticRevision;event.backgroundHit=false;
+				const auto direction=pen();
+				event.message=WM_LBUTTONDOWN;event.hitButtonId=PreviousWidget;event.feedback=direction;PageControlInputEvent(event,context);
+				const auto downActivated=direction->activatedAt.load();
+				Check(previous==1&&downActivated!=0,"pen PPT direction Down activates its credential as the page turns");
+				(void)PageControlInputTick(surfaces[0].pressStarted+surfaces[0].repeatTiming.initialDelay,context);
+				Check(previous==2&&outerNotifications==0,"PPT long-press repeat turns the page without an activation notification");
+				event.message=WM_LBUTTONUP;PageControlInputEvent(event,context);
+				Check(direction->activatedAt.load()==downActivated&&outerNotifications==0,"direction Up keeps the Down activation and does not leak outside the scope");
+				const auto page=pen();
+				event.message=WM_LBUTTONDOWN;event.hitButtonId=PageWidget;event.feedback=page;PageControlInputEvent(event,context);
+				Check(page->activatedAt.load()==0,"page button Down does not activate before its click");
+				event.message=WM_LBUTTONUP;PageControlInputEvent(event,context);
+				Check(previews==1&&page->activatedAt.load()!=0,"page button activates its pen credential at the Up click");
+				const auto cancelled=pen();
+				event.message=WM_LBUTTONDOWN;event.feedback=cancelled;PageControlInputEvent(event,context);
+				event.message=WM_CANCELMODE;PageControlInputEvent(event,context);
+				Check(previews==1&&cancelled->activatedAt.load()==0,"cancelled page button never activates");
+				const auto missed=pen();
+				event.message=WM_LBUTTONDOWN;event.hitButtonId=0;event.feedback=missed;PageControlInputEvent(event,context);
+				event.message=WM_LBUTTONUP;PageControlInputEvent(event,context);
+				Check(previews==1&&missed->activatedAt.load()==0,"disabled (unhit) button never activates");
+				event.message=WM_LBUTTONDOWN;event.hitButtonId=PreviousWidget;event.feedback={};PageControlInputEvent(event,context);
+				event.message=WM_LBUTTONUP;PageControlInputEvent(event,context);
+				Check(previous==3&&outerNotifications==0,"mouse/finger direction press turns the page without a credential");
+				event.feedback={};
+			}
 			publishedPpt=oldPpt;pptCallbacks=oldPptCallbacks;
 			publishedRevision.store(oldRevision,std::memory_order_release);
 			{std::scoped_lock lock(dragCommitMutex);dragCommitTrackers=oldDragTrackers;}

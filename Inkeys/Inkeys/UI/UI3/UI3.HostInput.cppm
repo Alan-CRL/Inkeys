@@ -42,6 +42,8 @@ export namespace Inkeys::UI::UI3
 		bool preserveMoveSamples = false; // 角度手势逐点累计，仍受有界邮箱的溢出取消保护。
 		// 同一 HWND 内的内容实例；默认内容沿用 0。
 		std::uint64_t contentInstance = 0;
+		// 宿主的不透明激活反馈凭据（如笔接触凭据）；UI3 只按值搬运，不解释、不依赖 Draw3。
+		std::shared_ptr<void> feedback;
 	};
 	using SurfaceInputHandler = void(*)(const SurfaceInputEvent&, void*);
 	using SurfaceInputTick = std::chrono::steady_clock::time_point(*)(std::chrono::steady_clock::time_point, void*);

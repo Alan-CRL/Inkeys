@@ -1,5 +1,6 @@
-#pragma once
+﻿#pragma once
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cstdint>
@@ -22,20 +23,22 @@ namespace Inkeys::Drawing::Draw3::Haptics
 	inline Context ButtonContext(std::uint64_t run) noexcept { return { run, 0 }; }
 
 	// 同一接触的消息、按下上下文和绘制请求共用凭据，取消不依赖队列空位。
+	// 有效期从按钮激活时刻起算：按下激活、长按成功时接触仍按下也可发布；upAt 仅供 Up 精确匹配与诊断。
 	struct ClickSource
 	{
 		Context context;
 		std::uint32_t pointerId = 0;
 		std::uint64_t downAt = 0;
 		std::atomic<std::uint64_t> upAt = 0;
+		std::atomic<std::uint64_t> activatedAt = 0;
 		std::atomic_bool valid = true;
 		std::atomic_bool submitted = false;
 
 		bool Current(Context current, std::uint64_t now) const noexcept
 		{
-			const auto up = upAt.load(std::memory_order_acquire);
-			return current.run && context == current && pointerId && up && now >= up &&
-				now - up <= ClickLifetimeMs && now >= downAt &&
+			const auto activated = activatedAt.load(std::memory_order_acquire);
+			return current.run && context == current && pointerId && activated && now >= activated &&
+				now - activated <= ClickLifetimeMs && now >= downAt &&
 				now - downAt <= ContactLifetimeMs && valid.load(std::memory_order_acquire);
 		}
 	};
@@ -158,6 +161,100 @@ namespace Inkeys::Drawing::Draw3::Haptics
 		std::uint64_t generation_ = 0, sourceGeneration_ = 0, contactRangeRevision_ = 0;
 		bool leave_ = false, contactValid_ = false;
 	};
+	// 按钮笔范围表：白板窗口 WndProc 线程记录在范围内的真实笔 Pointer，绘制线程按 tablet cursorId 精确且唯一对照取 pointerId。
+	// 与画布范围（CanvasPointerMailbox）分开：不受 Pan/抑制门禁与 ResetHapticPointer 影响，只服务按钮单次反馈。
+	class ButtonPenRange
+	{
+	public:
+		// Enter/Down/Update 记录；cursor 未知时只移除该 pointer 的旧记录，不猜设备。
+		// 满槽时新笔记不下，置溢出态使 Find 一律拒绝，不能在可能缺记录时报“唯一”。
+		void Observe(std::uint32_t pointerId, std::uint32_t cursorId) noexcept
+		{
+			if (!pointerId) return;
+			std::lock_guard lock(mutex_);
+			Entry* free = nullptr;
+			for (auto& entry : entries_)
+			{
+				if (entry.pointerId == pointerId)
+				{
+					entry = cursorId ? Entry{ pointerId, cursorId } : Entry{};
+					// cursor 未知而清掉的若是最后一条，与 Remove 一样在表空时解除溢出。
+					if (!cursorId && std::all_of(entries_.begin(), entries_.end(), [](const Entry& e) { return !e.pointerId; }))
+						overflow_ = false;
+					return;
+				}
+				if (!entry.pointerId && !free) free = &entry;
+			}
+			if (!cursorId) return;
+			if (free) *free = { pointerId, cursorId };
+			else overflow_ = true;
+		}
+		// Leave / 取消 / 失去捕获 / 离开范围。溢出态只在表完全空时解除：漏记的笔可能仍在范围内，
+		// 腾出一个槽位不能证明它已离开。
+		void Remove(std::uint32_t pointerId) noexcept
+		{
+			std::lock_guard lock(mutex_);
+			bool empty = true;
+			for (auto& entry : entries_)
+			{
+				if (entry.pointerId == pointerId) entry = {};
+				empty = empty && !entry.pointerId;
+			}
+			if (empty) overflow_ = false;
+		}
+		// 取消模式、销毁、后端启停、窗口换绑：全部范围失效。
+		void Clear() noexcept
+		{
+			std::lock_guard lock(mutex_);
+			entries_ = {};
+			overflow_ = false;
+		}
+		// 只接受同 cursorId 的唯一在范围笔；多笔歧义不回退“最近笔”。
+		// pointerBackend 由调用方按当前接触的来源后端给出（不读记录）：Pointer 后端的接触号即 pointerId，须一致。
+		std::uint32_t Find(std::uint32_t cursorId, std::uint32_t contactId, bool pointerBackend,
+			const char** reason = nullptr) const noexcept
+		{
+			if (!cursorId) { if (reason) *reason = "unknown_cursor"; return 0; }
+			std::lock_guard lock(mutex_);
+			if (overflow_) { if (reason) *reason = "range_overflow"; return 0; }
+			const Entry* match = nullptr;
+			for (const auto& entry : entries_)
+			{
+				if (!entry.pointerId || entry.cursorId != cursorId) continue;
+				if (match) { if (reason) *reason = "multiple_pens"; return 0; }
+				match = &entry;
+			}
+			if (!match) { if (reason) *reason = "not_in_range"; return 0; }
+			if (pointerBackend && match->pointerId != contactId) { if (reason) *reason = "pointer_mismatch"; return 0; }
+			if (reason) *reason = "matched";
+			return match->pointerId;
+		}
+	private:
+		struct Entry
+		{
+			std::uint32_t pointerId = 0, cursorId = 0;
+		};
+		mutable std::mutex mutex_;
+		std::array<Entry, 8> entries_{};
+		bool overflow_ = false;
+	};
+	// 上层控件路由 Down 的按钮凭据：仅 cursor 已核对 Pointer 设备列表的 Pen 且范围表唯一命中；鼠标/手指/冲突/多笔无凭据。
+	inline Click RoutedButtonClick(const ButtonPenRange& range, bool pen, std::uint32_t cursorId, bool cursorVerified,
+		std::uint32_t contactId, bool pointerBackend, Context context, std::uint64_t now, const char** reason = nullptr) noexcept
+	{
+		if (reason) *reason = !pen ? "non_pen" : !cursorId ? "unknown_cursor" : !cursorVerified ? "unverified_cursor"
+			: !context.run ? "host_stopped" : "none";
+		if (!pen || !cursorId || !cursorVerified || !context.run) return {};
+		const auto pointerId = range.Find(cursorId, contactId, pointerBackend, reason);
+		if (!pointerId) return {};
+		Click source;
+		try { source = std::make_shared<ClickSource>(); }
+		catch (...) { if (reason) *reason = "allocation_failed"; return {}; }
+		source->context = context;
+		source->pointerId = pointerId;
+		source->downAt = now;
+		return source;
+	}
 	// 只返回丢弃信息；由调用方在 mailbox 锁外输出诊断日志。
 	struct ClickTakeDiagnostics
 	{
@@ -172,10 +269,10 @@ namespace Inkeys::Drawing::Draw3::Haptics
 		if (source.context != current) return "context_changed";
 		if (!source.pointerId) return "missing_pointer";
 		if (!source.valid.load(std::memory_order_acquire)) return "cancelled";
-		const auto up = source.upAt.load(std::memory_order_acquire);
-		if (!up) return "not_released";
-		if (now < up || now < source.downAt) return "clock_order";
-		if (now - up > ClickLifetimeMs || now - source.downAt > ContactLifetimeMs)
+		const auto activated = source.activatedAt.load(std::memory_order_acquire);
+		if (!activated) return "not_activated";
+		if (now < activated || now < source.downAt) return "clock_order";
+		if (now - activated > ClickLifetimeMs || now - source.downAt > ContactLifetimeMs)
 			return "expired";
 		return "not_current";
 	}

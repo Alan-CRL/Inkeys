@@ -161,7 +161,7 @@ Correct：批次到达/一次读取/逐点选择和lease结果分层观测；纯
 
 ### 1. Scope / Trigger
 
-触笔持续in-range跨Bar和四Page窗，原Touch接收HWND可能保持旧窗；Page逐条Pen/Touch分类又曾丢Up留下capture/lease。用户批准五个窗口状态独立、处理规则共用、薄层转交。此合同覆盖旧Page Pen兼容鼠标业务入口；不新增分页触觉、并发多指业务或全桌面输入路由。
+触笔持续in-range跨Bar和四Page窗，原Touch接收HWND可能保持旧窗；Page逐条Pen/Touch分类又曾丢Up留下capture/lease。用户批准五个窗口状态独立、处理规则共用、薄层转交。此合同覆盖旧Page Pen兼容鼠标业务入口；不新增并发多指业务或全桌面输入路由（分页触觉另见 pen-haptics.md）。
 **当前覆盖限制（同日追加日志确认）**：另一份旧版日志有87组主栏Pen兼容Mouse Down/Up与原生Pointer，却没有可见WM_TOUCH；旧版左右分页通过同签名Mouse成功。当前HandleMessage只处理WM_TOUCH，Pointer只旁观触觉，统一过滤后该流无业务入口，分页有条件性回归风险。详见当前任务research/additional-log-coverage.md。不能将本合同或headless PASS解释为Pointer-only场景已支持；也不能仅凭缺失日志断言驱动绝不生成Touch，须结合掉样/版本/注册结果。补充接入设计尚未实施。
 追查Touch缺失时，必须区分“调用过RegisterTouchWindow”与返回成功/IsTouchWindow实际读回；调查时IdtMain未保存注册BOOL的证据盲点，已由下文注册诊断补齐接线；现场结果仍待新日志。不能从WM_TOUCH缺失反推厂商Windows Ink复选框，也不能把PT_PEN反推为该开关必开。Microsoft TOUCHINPUT定义TOUCHEVENTF_PEN=0x40，已有设备flags0x5a验证了Pen Touch可存在；这种支持不等于每次Pen Pointer都保证另发Touch。原生Pointer/窗口注册/驱动应用级配置须分别取证，详见当前任务research/no-touch-cause-investigation.md。
 

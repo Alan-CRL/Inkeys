@@ -344,7 +344,8 @@ bool BarStatusIndicatorPanel::Pointer(BarUISetClass& owner,const ExMessage& mess
 	else if(message.message==WM_LBUTTONUP)event=ButtonPointerEvent::Up;
 	else return false;
 	ButtonPointerResult result;
-	{std::lock_guard lock(presentedMutex_);result=pointer_.Update(event,hit,POINT{message.x,message.y});}
+	{Inkeys::UI::UI3::DeferredActivation deferred; // 激活反馈在 presentedMutex_ 释放后才发布。
+		std::lock_guard lock(presentedMutex_);result=pointer_.Update(event,hit,POINT{message.x,message.y});}
 	// 悬停/按压只用于方块；胶囊没有按钮式反馈。
 	const auto feedback=[&](std::uint64_t key){ return key&&key==hit&&role==StatusIndicatorRole::Capsule?0:key; };
 	if(result.previousHover!=result.hover||result.previousPressed!=result.pressed)

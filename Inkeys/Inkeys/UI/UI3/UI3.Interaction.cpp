@@ -14,9 +14,39 @@ module Inkeys.UI.UI3.Interaction;
 
 namespace Inkeys::UI::UI3
 {
+	namespace
+	{
+		// 每个分派线程各自绑定；嵌套作用域析构时恢复外层，不跨线程泄漏宿主接收者。
+		thread_local ActivationFeedbackSink activationFeedbackSink;
+	}
+	ActivationFeedbackScope::ActivationFeedbackScope(ActivationFeedbackSink sink) noexcept
+		: previous_(activationFeedbackSink)
+	{
+		activationFeedbackSink = sink;
+	}
+	ActivationFeedbackScope::~ActivationFeedbackScope() { activationFeedbackSink = previous_; }
+	void NotifyActivation() noexcept
+	{
+		const auto sink = activationFeedbackSink;
+		if (sink.activated) sink.activated(sink.context);
+	}
+	DeferredActivation::DeferredActivation() noexcept : previous_(activationFeedbackSink)
+	{
+		activationFeedbackSink = {this, &DeferredActivation::Mark};
+	}
+	DeferredActivation::~DeferredActivation()
+	{
+		activationFeedbackSink = previous_;
+		if (activated_) NotifyActivation();
+	}
+	void DeferredActivation::Mark(void* context) noexcept { static_cast<DeferredActivation*>(context)->activated_ = true; }
+
 	void PointerGestureRecognizer::Emit(GestureUpdate& result, GestureKind kind, Time time) const noexcept
 	{
 		result.events[result.count++] = {kind, target_, button_, time};
+		// 只有主键点击/双击自动视为动作执行；长按成功与否由控件判定后显式通知。
+		if (button_ == GestureButton::Primary && (kind == GestureKind::Click || kind == GestureKind::DoubleClick))
+			NotifyActivation();
 	}
 	void PointerGestureRecognizer::EndContact() noexcept
 	{

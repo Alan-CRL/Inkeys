@@ -132,12 +132,17 @@ public:
 		if (it == group_.contacts.end() || it->ticket != event.ticket) return;
 		const UINT message = event.phase == ContactPhase::Down ? WM_LBUTTONDOWN :
 			event.phase == ContactPhase::Up ? WM_LBUTTONUP : WM_MOUSEMOVE;
+		// 浮条按钮在绘制线程激活：绑定路由 Down 生成的本接触笔凭据；鼠标/手指/无凭据时接收者不发布。
+		ClickFeedback feedback{&event.click, &publishClick_};
+		Inkeys::UI::UI3::ActivationFeedbackScope feedbackScope({&feedback, &ClickActivated});
 		// 捕获归属由路由冻结；接触轨迹的时间来自输入包，与原有预测器使用同一秒制。
 		content_.Contact(message,Screen(event.client),event.id.contextId,event.id.contactId,
 			event.source == InputDeviceType::Touch,event.source == InputDeviceType::Pen,
 			static_cast<double>(event.qpc)/frequency_,true,content_.PresentedGeneration());
 		if (event.phase == ContactPhase::Up) group_.End(event);
 	}
+
+	void SetHapticClickPublisher(std::function<bool(const Haptics::Click&)> publish) { publishClick_ = std::move(publish); }
 
 	void Cancel(const RoutedContactId& id) override
 	{
@@ -285,6 +290,20 @@ static RECT BarObstacleOnScreen(TransparentPresentationController& presenter)
 		return bar;
 	}
 private:
+	struct ClickFeedback
+	{
+		const Haptics::Click* click;
+		const std::function<bool(const Haptics::Click&)>* publish;
+	};
+	static void ClickActivated(void* opaque) noexcept
+	{
+		const auto& feedback = *static_cast<const ClickFeedback*>(opaque);
+		const auto& source = *feedback.click;
+		const bool valid = source && Inkeys::UI::Bar::Haptics::Activate(source, GetTickCount64());
+		const bool accepted = valid && *feedback.publish && (*feedback.publish)(source);
+		HapticDiagnostics::Log("shape_editor_click", "accepted=%d pointer=%u reason=%s", accepted,
+			source ? source->pointerId : 0, !source ? "no_pen_session" : !valid ? "invalid_source" : accepted ? "queued" : "host_rejected");
+	}
 	POINT Screen(PointF p) const noexcept
 	{
 		return {committedOrigin_.x+static_cast<LONG>(std::lround(p.x)),committedOrigin_.y+static_cast<LONG>(std::lround(p.y))};
@@ -297,6 +316,7 @@ private:
 	int64_t frequency_;
 	CanvasContentIdentity page_;
 	std::atomic<uint64_t>* hitGenerationProbe_;
+	std::function<bool(const Haptics::Click&)> publishClick_;
 	Inkeys::UI::Bar::ShapeEditorSurface content_;
 	ShapeContactGroup group_;
 	std::vector<RECT> screenTiles_;

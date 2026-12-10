@@ -308,6 +308,10 @@ export namespace Inkeys::Drawing::Draw3
 		bool EndHapticContact(uint32_t contact, uint64_t generation, bool cancelled, uint32_t context) noexcept
 		{ return hapticPointers_.End(contact, generation, cancelled, context); }
 		bool HapticSurfaceVisible() const noexcept { return hapticSurfaceVisible_.load(std::memory_order_acquire); }
+		// 白板控件按钮凭据的笔范围表：窗口线程写、绘制线程只读查询（内部短锁）。
+		const Haptics::ButtonPenRange& ButtonPens() const noexcept { return buttonPens_; }
+		// 当前接触来源后端是否为 WM_POINTER（Pointer 与 RTS/鼠标兼容互斥，启停经 owner 握手）；绘制线程据此决定 pointerId 核对。
+		bool PointerBackendSelected() const noexcept { return pointerStartRequested_.load(std::memory_order_acquire); }
 		// 返回主循环是否应该退出。
 		bool ExitRequested() const;
 
@@ -442,6 +446,7 @@ export namespace Inkeys::Drawing::Draw3
 		std::atomic<int> pendingResizeHeight_ = 0;
 		void RequestHapticPointerLeave() noexcept;
 		Haptics::CanvasPointerMailbox hapticPointers_;
+		Haptics::ButtonPenRange buttonPens_; // 与画布范围分开，不受 Pan/抑制门禁与 ResetHapticPointer 影响。
 		// 仅窗口线程在诊断启用时更新；重复拒绝的 Update 不逐帧输出。
 		struct HapticIngressDiagnostic
 		{

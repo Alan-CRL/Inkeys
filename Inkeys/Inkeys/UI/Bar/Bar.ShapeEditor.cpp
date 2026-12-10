@@ -42,6 +42,7 @@ import Inkeys.Drawing.Draw3.ink_prediction;
 import Inkeys.Drawing.Draw3.graphics_initialization;
 import Inkeys.UI.UI3.Material;
 import Inkeys.UI.Bar.ShapeGesture;
+import Inkeys.UI.Bar.Haptics;
 import Inkeys.UI.UI3.Interaction;
 import Inkeys.UI.UI3.Progress;
 
@@ -677,6 +678,7 @@ namespace Inkeys::UI::Bar
 		Inkeys::UI::UI3::HoverTargetReconciler<unsigned> hoverVisual{0u}; // 仅渲染侧：已施加的悬停按钮
 		bool constructionGesture = false;
 		bool gesture = false, paletteGesture = false, dismissGesture = false;
+		Inkeys::UI::Bar::Haptics::ButtonMotionGate paletteTap; // 与主栏选色板同规则：未超出拖动门限的完整抬起才算轻点。
 		ShapeStyle pickerBaseStyle;
 		ShapeUiIdentity pickerIdentity;
 		ShapeUiIdentity gestureIdentity;
@@ -2851,11 +2853,13 @@ namespace Inkeys::UI::Bar
 		{
 			if (!frame.snapshot || frame.snapshot->identity.session != p.pickerIdentity.session
 				|| frame.snapshot->identity.objectId != p.pickerIdentity.objectId || !p.pickerOpen.load()) { CancelPointer(); return true; }
-			if (message == WM_MOUSEMOVE || message == WM_LBUTTONUP) { p.HoldToolbar(frame,message != WM_LBUTTONUP); p.UpdatePickerPoint(frame, point); }
+			if (message == WM_MOUSEMOVE || message == WM_LBUTTONUP) { p.HoldToolbar(frame,message != WM_LBUTTONUP); p.UpdatePickerPoint(frame, point); p.paletteTap.Observe(point); }
 			if (message == WM_LBUTTONUP)
 			{
 				p.paletteGesture = false;
 				p.colorPicker.PointerUp(captureOwned);
+				// 合法轻点提交（已拥有捕获、未移动）才激活反馈；拖动选色或取消不激活。此处不持 inputMutex。
+				if (captureOwned && p.paletteTap.IsClick()) Inkeys::UI::UI3::NotifyActivation();
 			}
 			return true;
 		}
@@ -2893,6 +2897,7 @@ namespace Inkeys::UI::Bar
 		{
 			p.HoldToolbar(frame,true);
 			p.paletteGesture = true;
+			p.paletteTap.Begin(point, GetSystemMetrics(SM_CXDRAG), GetSystemMetrics(SM_CYDRAG));
 			p.pickerIdentity = frame.snapshot->identity; p.pickerBaseStyle = frame.snapshot->object->style;
 			ColorPickerCallbacks callbacks;
 			callbacks.commit = [&p](COLORREF color) {
@@ -2913,6 +2918,7 @@ namespace Inkeys::UI::Bar
 		ButtonPointerEvent event = message == WM_LBUTTONDOWN ? ButtonPointerEvent::Down : message == WM_LBUTTONUP ? ButtonPointerEvent::Up : message == WM_MOUSELEAVE ? ButtonPointerEvent::Leave : ButtonPointerEvent::Move;
 		unsigned activate = 0;
 		{
+			Inkeys::UI::UI3::DeferredActivation deferred; // 激活反馈在 inputMutex 释放后才发布。
 			std::scoped_lock lock(p.inputMutex);
 			const auto part = hit.button == Tone ? ColorPickerPart::Tone : hit.button == PickerClose ? ColorPickerPart::Close : ColorPickerPart::Outside;
    ButtonPointerResult r;

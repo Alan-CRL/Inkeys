@@ -308,6 +308,37 @@ namespace
 	namespace BarInput = Inkeys::UI::Bar::Input;
 	namespace UiPointer = Inkeys::Input::UiPointer;
 
+	// 白板控件按钮凭据只随认领的接触交出：各阶段共用同一凭据，Up 记录抬起时刻，取消使其失效，画布路径不保留。
+	bool RoutedButtonClickFollowsClaimedContact()
+	{
+		RouteRecorder provider;
+		RouteFixture f(provider);
+		auto& router = f.target.inputRouter;
+		const auto credential = [] { auto click = std::make_shared<Haptics::ClickSource>(); click->pointerId = 41; return click; };
+		auto tap = credential();
+		auto down = f.Down(31, 4, InputDeviceType::Pen);
+		if (!down || router.RouteDown(f.target, f.input, down, false, nullptr, tap) != ContactRoute::Claimed ||
+			!f.Move(31, 6) || !f.Up(31, 7)) return false;
+		f.Drain();
+		const auto& e = provider.events;
+		if (e.size() != 3 || e[0].click != tap || e[1].click != tap || e[2].click != tap || !tap->upAt.load() || !tap->valid.load())
+			return false;
+		auto cancelled = credential();
+		auto held = f.Down(31, 5, InputDeviceType::Pen);
+		if (!held || router.RouteDown(f.target, f.input, held, false, nullptr, cancelled) != ContactRoute::Claimed) return false;
+		router.CancelClaimed(f.input);
+		if (cancelled->valid.load() || cancelled->upAt.load() || provider.cancels.size() != 1 || !f.Up(31, 5)) return false;
+		auto canvas = credential();
+		auto miss = f.Down(32, 80, InputDeviceType::Pen);
+		if (!miss || router.RouteDown(f.target, f.input, miss, false, nullptr, canvas) != ContactRoute::Canvas ||
+			canvas.use_count() != 1 || !f.Up(32, 81)) return false;
+		f.input.Recycle(miss);
+		auto mouse = f.Down(33, 4, InputDeviceType::MouseLeft);
+		if (!mouse || f.Route(mouse) != ContactRoute::Claimed || provider.events.back().click || !f.Up(33, 4)) return false;
+		f.Drain();
+		return !router.ActiveClaimedCount() && f.input.DiagnosticsSnapshot().occupiedSlots == 0;
+	}
+
 	// 测试提供者真正使用 S5c 的定容邮箱；Down 的 Push 就是原子预留，不在 Deliver 再次投递。
 	struct MailboxRoute final : RouteRecorder
 	{
@@ -1688,6 +1719,7 @@ int RunDraw3EnvironmentTests()
 	int failures = 0;
 	if (!RoutedHoverAndWithdrawnContacts()) { std::fputs("FAIL RoutedHoverAndWithdrawnContacts\n", stderr); ++failures; }
 	if (!RoutedShortTapAndDrag()) { std::fputs("FAIL RoutedShortTapAndDrag\n", stderr); ++failures; }
+	if (!RoutedButtonClickFollowsClaimedContact()) { std::fputs("FAIL RoutedButtonClickFollowsClaimedContact\n", stderr); ++failures; }
 	if (!RoutedControlAndCanvasContactsKeepTheirDownOwner()) { std::fputs("FAIL RoutedControlAndCanvasContactsKeepTheirDownOwner\n", stderr); ++failures; }
 	if (!RoutedEarlyUpBeforeDequeue()) { std::fputs("FAIL RoutedEarlyUpBeforeDequeue\n", stderr); ++failures; }
 	if (!RoutedTrajectoryRetainsInterleavedMoves()) { std::fputs("FAIL RoutedTrajectoryRetainsInterleavedMoves\n", stderr); ++failures; }

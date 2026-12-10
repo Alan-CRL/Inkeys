@@ -108,7 +108,6 @@
     <ClCompile Include="..\Inkeys\Inkeys\UI\Bar\Bar.A2.cppm" />
     <ClCompile Include="..\Inkeys\Inkeys\UI\Bar\Bar.I18nFormat.cppm" />
     <ClCompile Include="..\Inkeys\Inkeys\UI\Bar\Bar.Haptics.cppm" />
-    <ClCompile Include="..\Inkeys\Inkeys\UI\Bar\Bar.Haptics.cpp" />
     <ClCompile Include="..\Inkeys\Inkeys\UI\Bar\Bar.StatusIndicatorModel.cppm" />
     <ClCompile Include="..\Inkeys\Inkeys\UI\StartupPlacement.cppm" />
     <ClCompile Include="..\Inkeys\Inkeys\UI\UI3\UI3.Metrics.cppm" />

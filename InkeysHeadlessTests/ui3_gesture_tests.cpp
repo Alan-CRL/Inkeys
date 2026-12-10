@@ -177,6 +177,79 @@ namespace
 		native.Update(Input(ButtonPointerEvent::Down, 20000, 0, 0, 0, GestureButton::Primary, true));
 		Check(Has(native.Update(Input(ButtonPointerEvent::Up, 20001, 0)), GestureKind::DoubleClick), "native flag alone continues last accepted button");
 	}
+	void TestActivationFeedback()
+	{
+		// 激活反馈：线程局部作用域可嵌套、析构恢复外层；未绑定（含其他线程）为空操作。
+		struct Counter { int count = 0; };
+		const auto sink = [](Counter& counter)
+		{ return ActivationFeedbackSink{ &counter, [](void* context) noexcept { ++static_cast<Counter*>(context)->count; } }; };
+		Counter outer, inner;
+		NotifyActivation();
+		{
+			ActivationFeedbackScope outerScope(sink(outer));
+			NotifyActivation();
+			{ ActivationFeedbackScope innerScope(sink(inner)); NotifyActivation(); }
+			NotifyActivation();
+			std::thread([] { NotifyActivation(); }).join();
+		}
+		NotifyActivation();
+		Check(outer.count == 2 && inner.count == 1, "activation scope nests, restores outer sink and stays thread local");
+
+		Counter hits;
+		ActivationFeedbackScope scope(sink(hits));
+		ButtonPointerState button;
+		button.Update(ButtonPointerEvent::Down, 7);
+		Check(hits.count == 0 && button.Update(ButtonPointerEvent::Up, 7).activate == 7 && hits.count == 1,
+			"button state notifies once on same-hit Up");
+		button.Update(ButtonPointerEvent::Down, 7); button.Update(ButtonPointerEvent::Move, 8); button.Update(ButtonPointerEvent::Up, 7);
+		button.Update(ButtonPointerEvent::Down, 7); button.Update(ButtonPointerEvent::Up, 8);
+		button.Update(ButtonPointerEvent::Down, 7); button.Update(ButtonPointerEvent::Cancel, 7); button.Update(ButtonPointerEvent::Up, 7);
+		button.Update(ButtonPointerEvent::Down, 7); button.Update(ButtonPointerEvent::Leave, 7); button.Update(ButtonPointerEvent::Up, 7);
+		Check(hits.count == 1, "button drag-out, cancel and leave do not notify");
+
+		hits.count = 0;
+		PointerGestureRecognizer release;
+		release.Update(Input(ButtonPointerEvent::Down, 0));
+		Check(hits.count == 0, "release activation does not notify on Down");
+		release.Update(Input(ButtonPointerEvent::Up, 1));
+		Check(hits.count == 1, "release activation notifies on Up");
+		GestureConfig config; config.activation = GestureActivation::OnPress;
+		PointerGestureRecognizer press(config);
+		press.Update(Input(ButtonPointerEvent::Down, 0));
+		Check(hits.count == 2, "press activation notifies on Down");
+		press.Update(Input(ButtonPointerEvent::Up, 1));
+		Check(hits.count == 2, "press activation Up does not notify again");
+		config = {}; config.doubleClick = GestureDoubleClick::Interval;
+		PointerGestureRecognizer twice(config);
+		twice.Update(Input(ButtonPointerEvent::Down, 0)); twice.Update(Input(ButtonPointerEvent::Up, 1));
+		twice.Update(Input(ButtonPointerEvent::Down, 2));
+		Check(Has(twice.Update(Input(ButtonPointerEvent::Up, 3)), GestureKind::DoubleClick) && hits.count == 4,
+			"primary double click notifies");
+
+		hits.count = 0;
+		config = {}; config.holdEnabled = true;
+		PointerGestureRecognizer hold(config);
+		hold.Update(Input(ButtonPointerEvent::Down, 0));
+		const auto held = hold.Advance(At(1000));
+		hold.Update(Input(ButtonPointerEvent::Up, 1001));
+		Check(Has(held, GestureKind::LongPressStarted) && Has(held, GestureKind::LongPressCompleted) && hits.count == 0,
+			"long press start and completion do not notify automatically");
+		PointerGestureRecognizer secondary;
+		secondary.Update(Input(ButtonPointerEvent::Down, 0, 7, 0, 0, GestureButton::Secondary));
+		secondary.Update(Input(ButtonPointerEvent::Up, 1, 7, 0, 0, GestureButton::Secondary));
+		config.secondaryActivation = GestureActivation::OnRelease;
+		PointerGestureRecognizer secondaryRelease(config);
+		secondaryRelease.Update(Input(ButtonPointerEvent::Down, 0, 7, 0, 0, GestureButton::Secondary));
+		secondaryRelease.Update(Input(ButtonPointerEvent::Up, 1, 7, 0, 0, GestureButton::Secondary));
+		Check(hits.count == 0, "secondary clicks do not notify");
+		for (const auto kind : {ButtonPointerEvent::Cancel, ButtonPointerEvent::Leave})
+		{
+			PointerGestureRecognizer cancelled;
+			cancelled.Update(Input(ButtonPointerEvent::Down, 0)); cancelled.Update(Input(kind, 1));
+			cancelled.Update(Input(ButtonPointerEvent::Up, 2));
+		}
+		Check(hits.count == 0, "cancelled or left gestures do not notify");
+	}
 
 	// ---- 悬停/按压对账（B1）----
 	const char* LeaveName(HoverLeave mode)
@@ -473,7 +546,7 @@ namespace
 
 int RunUi3GestureTests()
 {
-	TestActivation(); TestDoubleClick(); TestHold(); TestCancelAndLeave(); TestCoroutineButtonMapping();
+	TestActivation(); TestDoubleClick(); TestHold(); TestCancelAndLeave(); TestCoroutineButtonMapping(); TestActivationFeedback();
 	TestHoverPressRequestWord(); TestHoverPressReconciler(); TestHoverTargetReconciler(); TestHoverTargetPress();
 	return failures;
 }

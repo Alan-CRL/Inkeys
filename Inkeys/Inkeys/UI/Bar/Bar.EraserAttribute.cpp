@@ -944,6 +944,8 @@ bool BarEraserAttributePanel::Pointer(BarUISetClass& owner,const ExMessage& mess
 		lock.unlock();
 		if(action>=0)
 		{
+			// 认定点击即激活反馈；Execute 是否执行成功不影响反馈。
+			Inkeys::UI::UI3::NotifyActivation();
 			if(beforeDispatchForTest_)beforeDispatchForTest_();
 			const bool performed=Execute(owner,action,generation);if(accepted)*accepted=performed;
 		}

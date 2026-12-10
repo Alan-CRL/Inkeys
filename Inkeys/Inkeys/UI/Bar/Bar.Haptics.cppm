@@ -5,6 +5,7 @@
 #endif
 #include "../../Drawing/Draw3/Draw3.HapticRequest.h"
 #include <windows.h>
+#include <mutex>
 #include <utility>
 
 export module Inkeys.UI.Bar.Haptics;
@@ -48,10 +49,12 @@ export namespace Inkeys::UI::Bar::Haptics
 		unsigned Invalidate(UINT pointer = 0, bool keepCompleted = false) noexcept
 		{
 			unsigned invalidated = 0;
-			// 普通 Leave 可晚于 Up、早于业务消费；完成凭据仍受 Up 匹配和有效期约束。
+			// 普通 Leave 可晚于 Up、早于业务消费；完成或已激活（按下即执行、长按成功）的凭据保留，
+			// 仍受 Up 匹配、有效期与去重约束。真实取消（keepCompleted=false）一律失效。
 			for (auto& slot : slots_)
 				if (slot.source && (!pointer || slot.source->pointerId == pointer) &&
-					!(keepCompleted && slot.source->upAt.load(std::memory_order_acquire)))
+					!(keepCompleted && (slot.source->upAt.load(std::memory_order_acquire) ||
+						slot.source->activatedAt.load(std::memory_order_acquire))))
 					invalidated += slot.source->valid.exchange(false, std::memory_order_acq_rel) ? 1u : 0u;
 			return invalidated;
 		}
@@ -150,7 +153,9 @@ export namespace Inkeys::UI::Bar::Haptics
 					: !slot.source->upAt ? "no_pointer_up"
 					: slot.up.device != touch.hSource ? "up_source_mismatch"
 					: slot.up.time != touch.dwTime ? "up_time_mismatch" : "up_point_mismatch";
-				slot.source->valid.store(false, std::memory_order_release);
+				// 普通终态关联失败只拒绝本次 Up 凭据；已激活（已执行、可能已入队）的反馈不撤销，真实取消另走 Cancel/Invalidate。
+				if (!slot.source->activatedAt.load(std::memory_order_acquire))
+					slot.source->valid.store(false, std::memory_order_release);
 				return 0;
 			}
 			if (reason) *reason = up ? "matched_up" : "held";
@@ -192,6 +197,11 @@ export namespace Inkeys::UI::Bar::Haptics
 		};
 		std::array<Slot, SlotCount> slots_{};
 	};
+	// 主栏与 PPT 翻页窗口共用：在本窗 WndProc 内被动旁观笔 Pointer，按本窗锁与 token 表生成/失效接触凭据。
+	// 不消费消息、不改 capture/光标/默认处理，保留 LastError；surface 只用于诊断事件名前缀。
+	// 定义在仅产品工程编译的 Bar.Haptics.Pointer.cpp（需要 Draw3 产品 Host 的按钮代际）。
+	void ObservePenHapticPointer(std::mutex& mutex, ContactTokens& tokens, UINT message, WPARAM wParam,
+		const char* surface) noexcept;
 
 	// 仅用于连续选色板的轻点反馈；普通按钮必须沿用业务点击判定，不能额外按像素否决。
 	class ButtonMotionGate
@@ -211,19 +221,12 @@ export namespace Inkeys::UI::Bar::Haptics
 		LONG x_ = 1, y_ = 1;
 		bool click_ = false;
 	};
-	inline Click AcceptedClick(const Click& down, const Click& up, UINT message, bool cancel) noexcept
+	// 按钮激活瞬间记录首个激活时刻；同一接触再次激活不推迟有效期，去重仍由 submitted 负责。
+	inline bool Activate(const Click& source, std::uint64_t now) noexcept
 	{
-		return message == WM_LBUTTONUP && !cancel && down && down == up ? down : Click{};
+		if (!source) return false;
+		std::uint64_t expected = 0;
+		source->activatedAt.compare_exchange_strong(expected, now, std::memory_order_acq_rel, std::memory_order_acquire);
+		return source->valid.load(std::memory_order_acquire);
 	}
-	// 状态由实现单元按线程保存；程序化按钮回调没有凭据。
-	[[nodiscard]] const Click& GetAcceptedClick() noexcept;
-	[[nodiscard]] bool IsButtonActionAccepted() noexcept;
-	void RejectButtonAction() noexcept;
-	struct AcceptedClickScope
-	{
-		Click previous;
-		bool previousAccepted;
-		explicit AcceptedClickScope(Click source);
-		~AcceptedClickScope();
-	};
 }

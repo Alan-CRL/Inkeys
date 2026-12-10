@@ -737,53 +737,11 @@ bool IsBarThicknessPrecisionDragHit(
 namespace
 {
 
+	// 旁观实现已抽到 Bar.Haptics 与 PPT 翻页共用；主栏仍用自己的锁与 token 表，诊断事件名保持 bar_*。
 	void ObserveBarHapticPointer(BarUISetClass& barOwner, UINT message, WPARAM wParam) noexcept
 	{
-		struct LastErrorScope { DWORD value = GetLastError(); ~LastErrorScope() { SetLastError(value); } } preserveError;
-		const UINT id = LOWORD(wParam);
-		if (message == WM_DESTROY || message == WM_CANCELMODE ||
-			(message == WM_SHOWWINDOW && !wParam) ||
-			message == WM_POINTERLEAVE || message == WM_POINTERCAPTURECHANGED)
-		{
-			unsigned invalidated = 0;
-			{
-				std::lock_guard lock(barOwner.interaction->barHapticMutex);
-				invalidated = barOwner.interaction->barHapticTokens.Invalidate(
-					message == WM_POINTERLEAVE || message == WM_POINTERCAPTURECHANGED ? id : 0,
-					message == WM_POINTERLEAVE);
-			}
-			// 仅在有效凭据首次失效时输出，且必须离开 token 锁。
-			if (invalidated)
-				Inkeys::Drawing::Draw3::HapticDiagnostics::Log("bar_invalidate", "pointer=%u count=%u reason=%s", id, invalidated,
-					message == WM_POINTERLEAVE ? "leave" : message == WM_POINTERCAPTURECHANGED ? "capture_changed"
-					: message == WM_DESTROY ? "destroy" : message == WM_CANCELMODE ? "cancel_mode" : "hidden");
-			return;
-		}
-		if (message != WM_POINTERENTER && message != WM_POINTERDOWN &&
-			message != WM_POINTERUPDATE && message != WM_POINTERUP) return;
-		using Info = BOOL(WINAPI*)(UINT32, POINTER_INFO*);
-		using Cursor = BOOL(WINAPI*)(UINT32, UINT32*);
-		static const auto getInfo = reinterpret_cast<Info>(GetProcAddress(GetModuleHandleW(L"user32.dll"), "GetPointerInfo"));
-		static const auto getCursor = reinterpret_cast<Cursor>(GetProcAddress(GetModuleHandleW(L"user32.dll"), "GetPointerCursorId"));
-		POINTER_INFO info{};
-		UINT32 cursor = 0;
-		const bool valid = getInfo && getCursor && getInfo(id, &info) && info.pointerType == PT_PEN &&
-			getCursor(id, &cursor) && !(info.pointerFlags & POINTER_FLAG_CANCELED) &&
-			(info.pointerFlags & POINTER_FLAG_INRANGE);
-		const auto context = valid && message == WM_POINTERDOWN
-			? Inkeys::Drawing::Draw3::ProductHapticContext() : BarHaptics::Context{};
-		unsigned invalidated = 0;
-		{
-			std::lock_guard lock(barOwner.interaction->barHapticMutex);
-			// 笔抬起后紧接着离开感应范围的 UPDATE 不得作废已完成、尚待消费的点击凭据（与 Leave 分支一致）。
-			if (!valid) invalidated = barOwner.interaction->barHapticTokens.Invalidate(id, true);
-			else barOwner.interaction->barHapticTokens.Observe(message,
-				{ id, cursor, info.sourceDevice, info.ptPixelLocationRaw, info.dwTime }, context, GetTickCount64());
-		}
-		if (invalidated)
-			Inkeys::Drawing::Draw3::HapticDiagnostics::Log("bar_invalidate", "pointer=%u count=%u reason=invalid_pointer phase=%u type=%u flags=0x%x cursor=%u", id, invalidated, message, info.pointerType, info.pointerFlags, cursor);
-		if (message == WM_POINTERDOWN || message == WM_POINTERUP)
-			Inkeys::Drawing::Draw3::HapticDiagnostics::Log("bar_pointer", "phase=%u pointer=%u type=%u valid=%d flags=0x%x cursor=%u source=%p time=%lu point=%ld,%ld run=%llu", message, id, info.pointerType, valid, info.pointerFlags, cursor, info.sourceDevice, info.dwTime, info.ptPixelLocationRaw.x, info.ptPixelLocationRaw.y, static_cast<unsigned long long>(context.run));
+		BarHaptics::ObservePenHapticPointer(barOwner.interaction->barHapticMutex,
+			barOwner.interaction->barHapticTokens, message, wParam, "bar");
 	}
 }
 
@@ -984,23 +942,27 @@ namespace
 		return barOwner.interaction->barPointerSession.Active() || barOwner.interaction->barMouseGesture.Active();
 	}
 
-	// 所有按钮在业务接受点调用；不能以消息被消费、悬停或回调被程序化执行作为凭据。
-	void AcceptBarButtonFeedback(BarUISetClass& barOwner)
+	// UI3 激活反馈接收者：按钮在动作开始执行的瞬间通知；只对本接触的笔凭据发布，业务结果不影响。
+	// 按下激活（色块改色、长按成功）与抬起激活都可，按下与抬起消息均携带同一凭据。
+	void BarActivated(void* opaque) noexcept
 	{
-		auto& inputState = *barOwner.interaction;
-		// 点击/拖动由控件业务判定；不能用系统鼠标拖动阈值否决已接受的笔点击。
-		UiDiag::Log("bar",floating_window,"action","business_accepted",WM_LBUTTONUP,&inputState.barPointerLatest,"haptic_is_separate=1");
-		const auto* context = CurrentWorkerContext(barOwner);
-		const auto message = context ? context->currentHapticMessage : BarHaptics::Click{};
-		const auto click = BarHaptics::AcceptedClick(inputState.barPointerHapticSession, message,
-			inputState.barPointerLatest.kind == Pointer::Kind::Up ? WM_LBUTTONUP : 0,
-			false);
-		const bool accepted = click && Inkeys::Drawing::Draw3::PublishProductHapticClick(click);
+		const auto* context = static_cast<const MainInteractionAwaitContext*>(opaque);
+		if (!context || !context->owner) return;
+		auto& inputState = *context->owner->interaction;
+		UiDiag::Log("bar",floating_window,"action","activated",0,&inputState.barPointerLatest,"haptic_is_separate=1");
+		const auto& session = inputState.barPointerHapticSession;
+		const auto& message = context->currentHapticMessage;
+		const bool sameContact = session && message && session == message;
+		const bool accepted = sameContact && BarHaptics::Activate(session, GetTickCount64())
+			&& Inkeys::Drawing::Draw3::PublishProductHapticClick(session);
 		Inkeys::Drawing::Draw3::HapticDiagnostics::Log("bar_click", "accepted=%d pointer=%u reason=%s", accepted,
-			click ? click->pointerId : 0, click ? (accepted ? "queued" : "host_rejected")
-			: !inputState.barPointerHapticSession ? "no_pen_session"
-			: !message ? "no_pen_message"
-			: inputState.barPointerLatest.kind != Pointer::Kind::Up ? "not_pointer_up" : "contact_mismatch");
+			sameContact ? session->pointerId : 0, sameContact ? (accepted ? "queued" : "host_rejected")
+			: !session ? "no_pen_session" : !message ? "no_pen_message" : "contact_mismatch");
+	}
+	// 主栏 worker 续接协程或推进长按期限时绑定本接收者；routed owner 未写凭据时自然无反馈。
+	Inkeys::UI::UI3::ActivationFeedbackSink BarActivationSink(MainInteractionAwaitContext* context) noexcept
+	{
+		return { context, context ? &BarActivated : nullptr };
 	}
 	void PrepareBarMouseDragTracking(BarUISetClass& barOwner)
 	{
@@ -1657,6 +1619,8 @@ bool TryReadBarPointerMessage(BarUISetClass& barOwner, ExMessage& message, BYTE 
 			next.action->cancelled = std::move(next.cancelled);
 			BindBarAction(barOwner, context, *next.action);
 			(void)inputState.barPointerSession.Begin(sample);
+			// 白板宿主凭据与桌面路径同一写法：Down 建会话，每条消息绑定本接触凭据，B 的接收者据此核对。
+			inputState.barPointerHapticSession = input.haptic;
 			barOwner.pointerCancellation.activeOrdinal.store(++inputState.barPointerNextOrdinal);
 			inputState.barPointerModeRevision = GetStateModeVersionedSnapshot().revision;
 			inputState.barPointerFoldAtDown = barOwner.barState.fold;
@@ -1672,6 +1636,7 @@ bool TryReadBarPointerMessage(BarUISetClass& barOwner, ExMessage& message, BYTE 
 			return true;
 		}
 		if (sample.kind == Pointer::Kind::Up) barOwner.pointerCancellation.activeOrdinal.store(0);
+		context.currentHapticMessage = input.haptic;
 		inputState.barPointerLatest = sample;
 		inputState.barPointerSampleReady = true;
 		if (sample.source != Pointer::Source::Mouse)
@@ -1925,8 +1890,11 @@ bool TryReadBarPointerMessage(BarUISetClass& barOwner, ExMessage& message, BYTE 
 		bool received = false;
 		if (!offSignal && !context.cancelled && context.output)
 		{
+			// 读取会先清空凭据；本轮没有新消息（长按期限续接）时恢复，按住期间的长按成功仍能核对同一接触。
+			auto retainedHaptic = context.currentHapticMessage;
 			received = TryReadBarPointerMessage(barOwner, *context.output, context.filter, floating_window,
 				context.preserveScreenCoordinates, context.screenSample);
+			if (!received && !context.currentHapticMessage) context.currentHapticMessage = std::move(retainedHaptic);
 			if (received && consumedInput) *consumedInput = true;
 			ready = ready || received;
 		}
@@ -1940,6 +1908,8 @@ bool TryReadBarPointerMessage(BarUISetClass& barOwner, ExMessage& message, BYTE 
 		if (context.received) *context.received = received;
 		auto continuation = std::exchange(context.continuation, {});
 		context.deadline = InteractionClock::time_point::max();
+		// 续接期间按钮原语或控件在动作执行瞬间通知激活，由本接收者核对同一接触的笔凭据。
+		Inkeys::UI::UI3::ActivationFeedbackScope activationFeedback(BarActivationSink(&context));
 		continuation.resume();
 		return true;
 	}
@@ -2009,7 +1979,11 @@ bool TryReadBarPointerMessage(BarUISetClass& barOwner, ExMessage& message, BYTE 
 		bool carouselDue = false;
 		deadline = UiEarliest(deadline, barOwner.geometryAttribute.ConsumeCarouselWake(now,carouselDue));
 		if (carouselDue) wake();
-		deadline = UiEarliest(deadline, barOwner.geometryAttribute.ConsumeHoldWake(barOwner, now));
+		{
+			// 图形类别长按固定由期限推进提交，不经协程续接，需同样绑定激活接收者。
+			Inkeys::UI::UI3::ActivationFeedbackScope activationFeedback(BarActivationSink(CurrentWorkerContext(barOwner)));
+			deadline = UiEarliest(deadline, barOwner.geometryAttribute.ConsumeHoldWake(barOwner, now));
+		}
 		return deadline;
 	}
 	InteractionClock::time_point MainInteractionInputDeadline(void* opaque)
@@ -2559,6 +2533,9 @@ namespace Inkeys::UI::Bar
 		} restore{previous};
 		FinishBarPointerSession(desktop);
 		unsigned consumed = 0, activations = 0;
+		// 计数接收者代替主栏接收者：按钮须在 Up 认定点击时恰好激活一次，Down 不激活。
+		Inkeys::UI::UI3::ActivationFeedbackScope feedback({&activations,
+			[](void* count) noexcept { ++*static_cast<unsigned*>(count); }});
 		for (unsigned phase = 0; phase < 3; ++phase)
 		{
 			Pointer::Sample sample;
@@ -2578,11 +2555,12 @@ namespace Inkeys::UI::Bar
 				continue; // 同一触摸的迟到 Up 必须在来源会话层丢弃。
 			}
 			bool accepted = false;
+			const unsigned activationsBefore = activations;
 			if (!IsBarTouchPointerMessage(message) || IsBarPointerCancelMessage(message)
 				|| !desktop.constructionPrompt.Pointer(desktop, message, false, &accepted)) return false;
 			++consumed;
-			if (accepted) { ++activations; AcceptBarButtonFeedback(desktop); }
-			if ((phase == 0 && accepted) || (phase == 1 && !accepted)) return false;
+			const bool activated = activations != activationsBefore;
+			if ((phase == 0 && (accepted || activated)) || (phase == 1 && (!accepted || !activated))) return false;
 		}
 		return consumed == 2 && activations == 1;
 	}
@@ -3277,12 +3255,14 @@ namespace Inkeys::UI::Bar
 					BarHaptics::ContactTokens tokens;
 					const POINT point{ 10, 20 };
 					const auto device = reinterpret_cast<HANDLE>(9);
-					tokens.Observe(WM_POINTERDOWN, { 19, 29, device, point, 3000 }, feedbackContext, 3000);
+					// 生产接收者以 GetTickCount64 记录激活时刻，凭据时间与之同一时钟才能核对有效期。
+					const std::uint64_t base = GetTickCount64();
+					tokens.Observe(WM_POINTERDOWN, { 19, 29, device, point, 3000 }, feedbackContext, base);
 					TOUCHINPUT pen{}; pen.dwID = 39; pen.hSource = device; pen.dwTime = 3000;
 					pen.dwFlags = TOUCHEVENTF_DOWN | TOUCHEVENTF_PEN; pen.dwMask = 0x4;
-					const auto token = tokens.BindDown(pen, point, 3000);
+					const auto token = tokens.BindDown(pen, point, base);
 					const auto credential = tokens.Hold(token);
-					tokens.Observe(WM_POINTERUP, { 19, 29, device, point, 3001 }, {}, 3001);
+					tokens.Observe(WM_POINTERUP, { 19, 29, device, point, 3001 }, {}, base + 1);
 					pen.dwFlags = TOUCHEVENTF_UP | TOUCHEVENTF_PEN; pen.dwTime = 3001;
 					check(token && tokens.Touch(token, pen, point, true) == token,
 						"pen-feedback-retains-exact-pointer-touch-terminal");
@@ -3291,19 +3271,50 @@ namespace Inkeys::UI::Bar
 					auto down = packet(Pointer::Kind::Down, 3000, 507, point);
 					down.source = Pointer::Source::Touch; down.device = 9; down.contact = pen.dwID;
 					auto up = down; up.kind = Pointer::Kind::Up; up.messageTime = 3001; up.tick = 3001;
-					auto penClick = readGesture(false, false); penClick.Start();
+					// 真实按钮原语：同命中 Up 激活，经 ResumeMainInteraction 绑定的主栏接收者核对同一接触凭据。
+					std::uint64_t buttonHit = 1;
+					const auto pressButton = [&]() -> InteractionTask<bool>
+					{
+						ExMessage input{};
+						ButtonPointerState button;
+						for (;;)
+						{
+							if (!(co_await NextBarInteractionMessage(desktop, input, EM_MOUSE, nullptr))) co_return false;
+							if (IsBarPointerCancelMessage(input)) co_return false;
+							if (input.message == WM_LBUTTONDOWN) BeginMainGestureCapture(desktop);
+							const auto kind = input.message == WM_LBUTTONDOWN ? ButtonPointerEvent::Down
+								: input.message == WM_LBUTTONUP ? ButtonPointerEvent::Up : ButtonPointerEvent::Move;
+							(void)button.Update(kind, buttonHit);
+							if (kind == ButtonPointerEvent::Up) co_return true;
+						}
+					};
+					auto penClick = pressButton(); penClick.Start();
 					check(enqueue(down, 77, credential) && enqueue(up, 77, credential),
 						"pen-feedback-input-enqueues-value-and-capture-together");
 					(void)PumpSharedInteraction(context, InteractionClock::now());
-					const auto accepted = BarHaptics::AcceptedClick(inputState.barPointerHapticSession,
-						context.currentHapticMessage, inputState.barPointerLatest.kind == Pointer::Kind::Up ? WM_LBUTTONUP : 0, false);
-					check(penClick.Done() && accepted == credential && accepted
-						&& feedback.Publish(accepted, feedbackContext, 3002),
-						"pen-feedback-worker-consumes-same-down-up-credential-once");
+					const auto activatedAt = credential ? credential->activatedAt.load() : 0;
+					check(penClick.Done() && inputState.barPointerHapticSession == credential
+						&& context.currentHapticMessage == credential && activatedAt >= base
+						&& feedback.Publish(credential, feedbackContext, activatedAt),
+						"pen-feedback-worker-activates-same-down-up-credential-at-click");
 					ClearBarInteractionMessages(desktop, EM_MOUSE, nullptr);
-					check(feedback.Take(feedbackContext, 3003) == credential
-						&& !feedback.Publish(credential, feedbackContext, 3003),
-						"pen-feedback-normal-up-cleanup-keeps-accepted-click-and-deduplicates");
+					check(feedback.Take(feedbackContext, activatedAt) == credential
+						&& !feedback.Publish(credential, feedbackContext, activatedAt),
+						"pen-feedback-normal-up-cleanup-keeps-activated-click-and-deduplicates");
+					// 拖出后在按钮外抬起：原语不激活，凭据保持未激活。
+					FinishBarPointerSession(desktop); context.ResetWait();
+					auto dragOutSource = std::make_shared<Inkeys::Drawing::Draw3::Haptics::ClickSource>();
+					dragOutSource->context = feedbackContext; dragOutSource->pointerId = 19; dragOutSource->downAt = base;
+					auto dragOut = pressButton(); dragOut.Start(); ++down.generation; up.generation = down.generation;
+					buttonHit = 1;
+					check(enqueue(down, 80, dragOutSource), "pen-drag-out-down-enqueues");
+					(void)PumpSharedInteraction(context, InteractionClock::now());
+					buttonHit = 0;
+					check(enqueue(up, 80, dragOutSource), "pen-drag-out-up-enqueues");
+					(void)PumpSharedInteraction(context, InteractionClock::now());
+					check(dragOut.Done() && dragOutSource->activatedAt.load() == 0 && !dragOutSource->submitted,
+						"pen-drag-out-release-does-not-activate");
+					FinishBarPointerSession(desktop);
 					context.ResetWait(); samples.clear(); tickets.clear();
 					auto ordinary = readGesture(false, false); ordinary.Start();
 					++down.generation; up.generation = down.generation;
@@ -3777,7 +3788,10 @@ namespace
 		sample.generation=inputState.barTouchProducer.generation;sample.device=reinterpret_cast<std::uintptr_t>(packet.input.hSource);sample.contact=packet.input.dwID;
 		ExMessage translated{};translated.message=packet.kind==Pointer::Kind::Down?WM_LBUTTONDOWN:packet.kind==Pointer::Kind::Up?WM_LBUTTONUP:WM_MOUSEMOVE;
 		translated.x=static_cast<short>(clamp<LONG>(sample.screen.x,SHRT_MIN,SHRT_MAX));translated.y=static_cast<short>(clamp<LONG>(sample.screen.y,SHRT_MIN,SHRT_MAX));translated.lbutton=packet.kind!=Pointer::Kind::Up;
-		const bool accepted=EnqueueBarPointerSample(barOwner, hwnd,translated,sample,ticket,inputState.barTouchProducer.haptic);
+		// 只有关联仍成立（token 非零：Down 已精确绑定、Move/Up 逐包匹配）的样本才携带凭据；失配的 Up/Move 传空，
+		// 抬起激活不会借失配的 Up 发布。生产侧保留原引用，后续取消仍可使其失效。
+		const auto sampleHaptic=inputState.barTouchProducer.hapticToken?inputState.barTouchProducer.haptic:decltype(inputState.barTouchProducer.haptic){};
+		const bool accepted=EnqueueBarPointerSample(barOwner, hwnd,translated,sample,ticket,sampleHaptic);
 		UiDiag::Log("bar",hwnd,"touch_enqueue",accepted?"accepted":"queue_rejected",translated.message,&sample,"origin=%p registration=%llu route_generation=%llu ticket=%llu haptic_token=%u",packet.origin,static_cast<unsigned long long>(route.registration),static_cast<unsigned long long>(route.generation),static_cast<unsigned long long>(ticket),inputState.barTouchProducer.hapticToken);
 		if(packet.kind==Pointer::Kind::Up){RetireBarTouchProducer(barOwner, route);ReleaseBarNativeCapture(barOwner, hwnd,ticket);}
 		return accepted;
@@ -5565,10 +5579,9 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
    point.thresholdScale = static_cast<double>(barStyle.dpiZoom); point.quantizeMarker = true; point.holdCurve = HoldProgressCurve::EaseInOutCubic;
    return point;
   };
-  bool accepted = false;
   ColorPickerCallbacks callbacks;
   callbacks.preview = [&](COLORREF color) { SetInteractionPenColor(barUISet, Inkeys::Color::SetAlphaR(color, 255), false); return GetPenColor(); };
-  callbacks.commit = [&](COLORREF color) { accepted = SetInteractionPenColor(barUISet, Inkeys::Color::SetAlphaR(color, 255), true); };
+  callbacks.commit = [&](COLORREF color) { (void)SetInteractionPenColor(barUISet, Inkeys::Color::SetAlphaR(color, 255), true); };
   component.PointerDown(input(), std::move(callbacks));
   component.colorPickerPointerY = static_cast<float>(gestureMessage.y/(std::max)(.000001, static_cast<double>(barStyle.zoom)));
   ApplyMainAttributeCapture(barUISet, floating_window, BarColorPickerCaptureMessage, BarColorPickerCaptureStart, static_cast<LPARAM>(MainGestureCaptureTicket(barUISet)));
@@ -5597,9 +5610,9 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
   if (captured) ApplyMainAttributeCapture(barUISet, floating_window, BarColorPickerCaptureMessage, BarColorPickerCaptureStop, static_cast<LPARAM>(MainGestureCaptureTicket(barUISet)));
   const bool completed = captured && !offSignal && !IsBarPointerCancelMessage(gestureMessage)
    && gestureMessage.message == WM_LBUTTONUP && !gestureMessage.lbutton && ColorPickerAvailable() && barState.drawAttributeBar.colorPickerOpen;
-  // 主栏不在 Up 再应用选点；保持原有最终色记忆与轻点反馈时机。
+  // 主栏不在 Up 再应用选点；完整抬起且未移动才认定为轻点并激活反馈，移动或取消不激活。
   component.PointerUp(completed);
-  if (accepted && paletteTap.IsClick()) AcceptBarButtonFeedback(barUISet);
+  if (completed && paletteTap.IsClick()) Inkeys::UI::UI3::NotifyActivation();
   UpdateRendering(); SuppressHoverUntilPointerMove(); ClearBarInteractionMessages(barUISet, EM_MOUSE, floating_window);
   co_return true;
  }
@@ -6213,7 +6226,6 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
        const bool inside = IsPresentedBarVisualHit(barUISet, visual, msg.x, msg.y);
        const auto result = barUISet.colorPicker.ButtonInput(!msg.lbutton ? ButtonPointerEvent::Up : ButtonPointerEvent::Move, inside ? part : ColorPickerPart::Outside);
        if (result.activate) {
-        AcceptBarButtonFeedback(barUISet);
         barUISet.colorPicker.Activate(part);
         if (part == ColorPickerPart::Tone) ProjectCurrentColorPickerPoint();
        }
@@ -6264,7 +6276,6 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 							if (!result.pressed && !result.activate) break;
 							if (result.activate)
 							{
-								AcceptBarButtonFeedback(barUISet);
 								if (barState.drawAttributeBar.colorPickerOpen)
 									CloseColorPicker(false);
 								else
@@ -6369,7 +6380,6 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 						*tooltip.pressed = result.pressed != 0;
 						if (result.activate)
 						{
-							AcceptBarButtonFeedback(barUISet);
 							*tooltip.pinned = false;
 							*tooltip.hover = false;
 							break;
@@ -6417,7 +6427,6 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 						{
 							if (result.activate)
 							{
-								AcceptBarButtonFeedback(barUISet);
 								*tooltip.pinned = true;
 								// 悬停浮窗已经稳定时没有进度动画，固定后强制补一帧显示关闭按钮。
 								barUISet.frameSignals.renderOnceFlag = true;
@@ -6498,7 +6507,6 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 							barState.drawAttributeBar.penTypeFreeLinePress = result.pressed != 0;
 							if (result.activate)
 							{
-								AcceptBarButtonFeedback(barUISet);
 								clickCompleted = true;
 								ClosePenTypeMenu();
 								break;
@@ -6563,7 +6571,6 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 							barState.moreClosePress = result.pressed != 0;
 							if (result.activate)
 							{
-								AcceptBarButtonFeedback(barUISet);
 								barState.moreExpanded = false;
 								break;
 							}
@@ -6621,10 +6628,7 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 									if (button->closeMoreAfterAction)
 										barState.moreExpanded = false;
 									if (button->clickFunc)
-									{
-										BarHaptics::AcceptedClickScope hapticClick(CurrentWorkerContext(barUISet)->currentHapticMessage);
-										if (barUISet.DispatchButtonAction(*button) && BarHaptics::IsButtonActionAccepted()) AcceptBarButtonFeedback(barUISet);
-									}
+										(void)barUISet.DispatchButtonAction(*button);
 									break;
 								}
 							}
@@ -6694,10 +6698,13 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 						visualMessageY, static_cast<int>(SHRT_MIN),
 						static_cast<int>(SHRT_MAX)));
 					const BarSeekResult seekResult = co_await Seek(seekMessage);
+					// 认定为点击即激活反馈（不可拖布局下 Seek 于按下即返回，按下即认定）；拖动不激活。
+					if (seekResult.allowClick) Inkeys::UI::UI3::NotifyActivation();
 					// 小尺寸状态文字展示中：点击变宽的主按钮即收起该状态，不折叠主栏；拖动不受影响。
 					if (seekResult.allowClick && !barUISet.interaction->routed.load()
 						&& barUISet.statusIndicator.ConsumeCompactMainClick(barUISet))
-						AcceptBarButtonFeedback(barUISet);
+					{
+					}
 					else if (seekResult.allowClick)
 					{
 						if (!Inkeys::UI::Bar::PermitAuthorizedFixtureAction(Inkeys::UI::UI3::Ui3FiniteScene::MainFold,
@@ -6707,7 +6714,6 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 						if (barUISet.TryBeginToggle(BarToggleChannel::Main))
 						{
 							finiteMutation.MarkBusinessAccepted();
-							AcceptBarButtonFeedback(barUISet);
 							mainButtonClickPulseSerial.fetch_add(
 								1, std::memory_order_relaxed);
 							finiteMutation.ObserveBusinessWrite();
@@ -6843,7 +6849,6 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 												bool opening = !static_cast<bool>(
 													barState.moreExpanded);
 												barState.moreExpanded = opening;
-												AcceptBarButtonFeedback(barUISet);
 												if (opening)
 												{
 													CloseDrawAttributeTooltips();
@@ -6855,17 +6860,11 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 											}
 										}
 										else if (temp->preset == BarButtonPresetEnum::Clean)
-										{
-											BarHaptics::AcceptedClickScope hapticClick(CurrentWorkerContext(barUISet)->currentHapticMessage);
 											barButtonSet.ExecuteClearClick(doubleClick);
-											if (BarHaptics::IsButtonActionAccepted()) AcceptBarButtonFeedback(barUISet);
-										}
 										else if (temp->clickFunc)
 										{
-											BarHaptics::AcceptedClickScope hapticClick(CurrentWorkerContext(barUISet)->currentHapticMessage);
 											const bool dispatched = barUISet.DispatchButtonAction(*temp);
-											UiDiag::Log("bar",floating_window,"action",BarHaptics::IsButtonActionAccepted()?"callback_accepted":"callback_not_accepted",msg.message,&barUISet.interaction->barPointerLatest,"button=%p preset=%d",temp,static_cast<int>(temp->preset.load()));
-											if (dispatched && BarHaptics::IsButtonActionAccepted()) AcceptBarButtonFeedback(barUISet);
+											UiDiag::Log("bar",floating_window,"action",dispatched?"callback_dispatched":"callback_not_dispatched",msg.message,&barUISet.interaction->barPointerLatest,"button=%p preset=%d",temp,static_cast<int>(temp->preset.load()));
 										}
 										if (!barUISet.policy.actionsLive) break;
 										// 仅业务动作交还焦点；打开设置/颜色等编辑入口不抢走输入。
@@ -7298,6 +7297,8 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 													// 锁定后不再跟踪静止位移，避免误清锁。
 													holdStillTracking = false;
 													needRender = true;
+													// 长按锁定成功即动作执行，激活一次反馈。
+													Inkeys::UI::UI3::NotifyActivation();
 												}
 											}
 											else if (barState.drawAttributeBar
@@ -8208,8 +8209,9 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 												? ThicknessViewMode::Slider
 												: ThicknessViewMode::Preview;
 									}
+								// 滑块 / 预览 / FineDial 浮窗只在认定为轻点时激活反馈，拖动不激活。
 								if (gestureCompleted && !gestureDragged && !fineDialGesture && !fineDragActivationArmed)
-									AcceptBarButtonFeedback(barUISet);
+									Inkeys::UI::UI3::NotifyActivation();
 								if (gestureCompleted
 									&& !fineDialGesture && !fineDragActivationArmed)
 								{
@@ -8297,6 +8299,8 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 	{
 		auto SelectPenTool = [&](PenToolSelectionEnum tool)
 			{
+				// 硬笔 / 软笔 / 荧光笔按钮自行判定抬起点击后进入此处，认定即激活反馈。
+				Inkeys::UI::UI3::NotifyActivation();
 				if (!barUISet.CanExecuteInputAction("pen-tool")) return;
 				const bool expectedChange = PenToolSelectionWouldChange(tool);
 				if (expectedChange)
@@ -8307,7 +8311,6 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 						CancelThicknessFineDialSelection();
 				}
 				const bool changed = ChangeStateModeToPenTool(tool);
-				AcceptBarButtonFeedback(barUISet);
 				if (changed && !expectedChange)
 				{
 					// PPT 在预检与提交间接管时，仍收尾旧面板；最终工具由锁内事务决定。
@@ -8353,7 +8356,6 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 						PointerGestureRecognizer gesture(config);
 						ButtonPointerState pointer;
 						std::uint64_t pressedSwatch = 0, activeSwatch = initialHit;
-						bool swatchDragged = false;
 						auto ApplySwatch = [&](std::uint64_t hit)
 						{
 							auto swatch = shapeMap[static_cast<BarUISetShapeEnum>(
@@ -8373,10 +8375,10 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 							const auto update = gesture.Update({event, InteractionClock::now(),
 								static_cast<double>(msg.x), static_cast<double>(msg.y), hit});
 							bool activated = false;
+							// 识别器 OnPress 发出的 Click 即按下改色，由原语自动激活；跨块拖选的后续 Click 由同接触去重吸收。
 							for (size_t i = 0; i < update.count; ++i)
 								if (update.events[i].kind == GestureKind::Click)
 								{
-									swatchDragged |= activeSwatch != update.events[i].target;
 									activeSwatch = update.events[i].target;
 									ApplySwatch(activeSwatch);
 									activated = true;
@@ -8399,10 +8401,6 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 							UpdateSwatch(event, HitSwatch(activeSwatch));
 							if (event == ButtonPointerEvent::Cancel || event == ButtonPointerEvent::Up) break;
 						}
-						auto swatch = shapeMap[static_cast<BarUISetShapeEnum>(
-							static_cast<int>(BarUISetShapeEnum::DrawAttributeBar_ColorSelect1) + activeSwatch - 1)];
-						// 保留原来的收尾触觉判定；抬起不再提交颜色。
-						if (!swatchDragged && swatch->IsClick(msg.x, msg.y, barStyle.zoom)) AcceptBarButtonFeedback(barUISet);
 						SuppressHoverUntilPointerMove();
 						ClearBarInteractionMessages(barUISet, EM_MOUSE, floating_window);
 					}
@@ -8496,7 +8494,7 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 											{
 												if (fineDialAtPress)
 													CancelThicknessFineDialSelection();
-												if (SetInteractionPenWidthPresetIfRevision(barUISet, button.presetIndex, toolRevisionAtPress)) AcceptBarButtonFeedback(barUISet);
+												(void)SetInteractionPenWidthPresetIfRevision(barUISet, button.presetIndex, toolRevisionAtPress);
 											}
 											else
 											{
@@ -8514,7 +8512,6 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 													{
 														// 抬手时仍是有效 FineDial，才提交并允许 Popup 原地收尾。
 														CommitThicknessFineDialSelection();
-														AcceptBarButtonFeedback(barUISet);
 														CloseThicknessSlider(false);
 														barState.drawAttributeBar
 															.thicknessFineDialPopupExitLatchRequested = true;
@@ -8529,7 +8526,6 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 												else if (barUISet.TryBeginToggle(
 													BarToggleChannel::ThicknessAdjust))
 												{
-													AcceptBarButtonFeedback(barUISet);
 													barState.drawAttributeBar
 														.thicknessSliderPinned = !sliderPinnedAtPress;
 													barState.drawAttributeBar.thicknessViewMode =
@@ -8600,10 +8596,7 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 									{
 										if (barUISet.TryBeginToggle(
 											BarToggleChannel::PenTypeMenu))
-										{
 											ClosePenTypeMenu();
-											AcceptBarButtonFeedback(barUISet);
-										}
 									}
 									else
 									{
@@ -8638,7 +8631,6 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 											}
 											// 同方向快速反向时从当前进度续接。
 											barState.drawAttributeBar.penTypeMenuOpen = true;
-											AcceptBarButtonFeedback(barUISet);
 										}
 									}
 									break;
@@ -8672,11 +8664,12 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 							if (IsPresentedBarVisualHit(barUISet, obj, msg.x, msg.y) && !msg.lbutton)
 							{
 								clickCompleted = true;
+								// 激光按钮自行判定抬起点击，认定即激活反馈，不因随后动作被拒取消。
+								Inkeys::UI::UI3::NotifyActivation();
 								ClosePenTypeMenu();
 								CloseThicknessSlider(true);
 								if (!barUISet.CanExecuteInputAction("laser")) break;
 								ChangeStateModeToPenTool(PenToolSelectionEnum::Laser);
-								AcceptBarButtonFeedback(barUISet);
 								UpdateRendering();
 								break;
 							}
@@ -8860,10 +8853,9 @@ public:
 			if (dockIndicatorResult == BarInteractionStageResult::Shutdown) break;
 			if (dockIndicatorResult == BarInteractionStageResult::Consumed) continue;
 
-			bool promptAccepted = false;
-			if (barUISet.constructionPrompt.Pointer(barUISet, msg, IsBarPointerCancelMessage(msg), &promptAccepted))
+			// 各面板在自身点击/长按认定处激活反馈（原语自动或显式通知），这里不再按业务结果补发。
+			if (barUISet.constructionPrompt.Pointer(barUISet, msg, IsBarPointerCancelMessage(msg)))
 			{
-				if (promptAccepted) AcceptBarButtonFeedback(barUISet);
 				if (hoveredMainBarButton) { StopMainBarButtonHover(hoveredMainBarButton.get(), true); hoveredMainBarButton = nullptr; }
 				if (hoveredIndependentButton != IndependentHoverTargetEnum::None)
 				{ StopIndependentHover(hoveredIndependentButton, true); hoveredIndependentButton = IndependentHoverTargetEnum::None; }
@@ -8872,34 +8864,30 @@ public:
 			bool statusAccepted=false;
 			if(desktop && barUISet.statusIndicator.Pointer(barUISet,msg,IsBarPointerCancelMessage(msg),IsBarTouchPointerMessage(msg),&statusAccepted))
 			{
-				if(statusAccepted){AcceptBarButtonFeedback(barUISet);SuppressHoverUntilPointerMove();}
+				if(statusAccepted)SuppressHoverUntilPointerMove();
 				if(hoveredMainBarButton){StopMainBarButtonHover(hoveredMainBarButton.get(),true);hoveredMainBarButton=nullptr;}
 				if(hoveredIndependentButton!=IndependentHoverTargetEnum::None)
 				{StopIndependentHover(hoveredIndependentButton,true);hoveredIndependentButton=IndependentHoverTargetEnum::None;}
 				continue;
 			}
-			bool auxiliaryButtonAccepted = false;
-			if (barUISet.geometryAttribute.Pointer(barUISet, msg, IsBarPointerCancelMessage(msg), IsBarTouchPointerMessage(msg), &auxiliaryButtonAccepted))
+			if (barUISet.geometryAttribute.Pointer(barUISet, msg, IsBarPointerCancelMessage(msg), IsBarTouchPointerMessage(msg)))
 			{
-				if (auxiliaryButtonAccepted) AcceptBarButtonFeedback(barUISet);
 				if (hoveredMainBarButton) { StopMainBarButtonHover(hoveredMainBarButton.get(), true); hoveredMainBarButton = nullptr; }
 				if (hoveredIndependentButton != IndependentHoverTargetEnum::None)
 				{ StopIndependentHover(hoveredIndependentButton, true); hoveredIndependentButton = IndependentHoverTargetEnum::None; }
 				continue;
 			}
 
-			if (barUISet.eraserAttribute.Pointer(barUISet, msg, IsBarPointerCancelMessage(msg), IsBarTouchPointerMessage(msg), &auxiliaryButtonAccepted))
+			if (barUISet.eraserAttribute.Pointer(barUISet, msg, IsBarPointerCancelMessage(msg), IsBarTouchPointerMessage(msg)))
 			{
-				if (auxiliaryButtonAccepted) AcceptBarButtonFeedback(barUISet);
 				if (hoveredMainBarButton) { StopMainBarButtonHover(hoveredMainBarButton.get(), true); hoveredMainBarButton = nullptr; }
 				if (hoveredIndependentButton != IndependentHoverTargetEnum::None)
 				{ StopIndependentHover(hoveredIndependentButton, true); hoveredIndependentButton = IndependentHoverTargetEnum::None; }
 				continue;
 			}
 			// 撤回属性与橡皮同级早处理；二者互斥，同时最多一个展开。
-			if (barUISet.recallAttribute.Pointer(barUISet, msg, IsBarPointerCancelMessage(msg), IsBarTouchPointerMessage(msg), &auxiliaryButtonAccepted))
+			if (barUISet.recallAttribute.Pointer(barUISet, msg, IsBarPointerCancelMessage(msg), IsBarTouchPointerMessage(msg)))
 			{
-				if (auxiliaryButtonAccepted) AcceptBarButtonFeedback(barUISet);
 				if (hoveredMainBarButton) { StopMainBarButtonHover(hoveredMainBarButton.get(), true); hoveredMainBarButton = nullptr; }
 				if (hoveredIndependentButton != IndependentHoverTargetEnum::None)
 				{ StopIndependentHover(hoveredIndependentButton, true); hoveredIndependentButton = IndependentHoverTargetEnum::None; }

@@ -8,6 +8,7 @@
 
 namespace Inkeys::Drawing::Draw3
 {
+	namespace Haptics { struct ClickSource; }
 	struct WhiteboardControlsTestProbe;
 	class WhiteboardControlsHost
 	{
@@ -50,6 +51,8 @@ namespace Inkeys::Drawing::Draw3
 		void DismissPageMenu();
 		void InvokePage(unsigned side, std::uint32_t button);
 		void SetThemeAction(std::function<void(std::uint32_t,int,std::uint64_t,int)> theme);
+		// 白板翻页在绘制线程激活时发布按钮震动；由所有者注入绘制线程可直接调用的发布入口（不经产品生命周期锁）。
+		void SetHapticClickPublisher(std::function<bool(const std::shared_ptr<Haptics::ClickSource>&)> publish);
 	private:
 		struct State;
 		std::unique_ptr<State> state_;

@@ -22,6 +22,7 @@
 #include "Draw3.CanvasFrameView.h"
 #include "Draw3.DiagnosticOutput.h"
 #include "Draw3.EnvironmentTarget.h"
+#include "Draw3.HapticRequest.h"
 #include "Draw3.HiddenWindowTest.h"
 #include "Draw3.PresentationLayers.h"
 #include "Draw3.SpeedEraser.h"
@@ -702,6 +703,8 @@ export namespace Inkeys::Drawing::Draw3
 		PointF client{}, world{};
 		uint64_t revision = 0, claim = 0, ticket = 0;
 		int64_t qpc = 0;
+		// 白板控件按钮凭据：路由 Down 时按 tablet cursorId 唯一对照生成，同接触各阶段共用；无凭据为空。
+		Haptics::Click click;
 	};
 
 	class IInputHitProvider
@@ -763,7 +766,7 @@ export namespace Inkeys::Drawing::Draw3
 		std::optional<ContactRoute> LastRoute() const noexcept { return lastRoute_; }
 		std::optional<Layers::LayerKind> LastProviderLayer() const noexcept { return lastProviderLayer_; }
 		ContactRoute RouteDown(const PresentationTarget& target, ContactInputCoordinator& input, ContactHandle handle, bool observe = false,
-			WhiteboardControlsTestProbe* probe = nullptr);
+			WhiteboardControlsTestProbe* probe = nullptr, Haptics::Click click = {});
 		void Drain(ContactInputCoordinator& input, uint64_t beforeOrdinal = UINT64_MAX)
 		{
 			if (active_.empty()) return;
@@ -834,6 +837,8 @@ export namespace Inkeys::Drawing::Draw3
 		}
 		static void Cancel(Owner& owner, const char* reason)
 		{
+			// 取消使本接触按钮凭据原子失效，已排队的激活也不再发布。
+			if (owner.event.click) owner.event.click->valid.store(false, std::memory_order_release);
 			owner.provider->Cancel(owner.event.id);
 			NoteTerminal(owner, reason);
 		}
@@ -841,6 +846,8 @@ export namespace Inkeys::Drawing::Draw3
 		{
 			if (owner.event.source == InputDeviceType::Touch && (owner.event.client.x != sample.position.x ||
 				owner.event.client.y != sample.position.y)) ++touchRevision_;
+			if (sample.phase == ContactPhase::Up && owner.event.click)
+				owner.event.click->upAt.store(GetTickCount64(), std::memory_order_release);
 			owner.event.phase = sample.phase;
 			owner.event.client = sample.position;
 			owner.event.world = { sample.position.x + owner.worldOffset.x, sample.position.y + owner.worldOffset.y };
@@ -990,7 +997,7 @@ export namespace Inkeys::Drawing::Draw3
 	}
 
 	inline ContactRoute TargetInputRouter::RouteDown(const PresentationTarget& target, ContactInputCoordinator& input, ContactHandle handle, bool observe,
-		WhiteboardControlsTestProbe* probe)
+		WhiteboardControlsTestProbe* probe, Haptics::Click click)
 	{
 		const auto result = [&](ContactRoute route, std::optional<Layers::LayerKind> provider) {
 			if (observe) { lastRoute_ = route; lastProviderLayer_ = provider; }
@@ -1026,6 +1033,8 @@ export namespace Inkeys::Drawing::Draw3
 				RoutedContactEvent event{id,
 					source, ContactPhase::Down, down.position, {down.position.x + offset.x, down.position.y + offset.y},
 					committed.revision, *ticket, handle.generation, down.qpc};
+				// 凭据只交给认领本接触的提供者；画布、拒收路径随本函数退出释放。
+				event.click = std::move(click);
 				// 旧窗口、失焦前排队的 Down 即使命中也不得穿透到墨迹。
 				if (input.RoutedCancelPrecedesTerminal(handle))
 				{

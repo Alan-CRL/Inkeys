@@ -316,6 +316,7 @@ void ColorPicker::Activate(ColorPickerPart part)
 }
 ButtonPointerResult ColorPicker::ButtonInput(ButtonPointerEvent event, ColorPickerPart part)
 {
+ DeferredActivation deferred; // 激活反馈在 gestureMutex_ 释放后才发布。
  lock_guard lock(gestureMutex_);
  const auto hit = part == ColorPickerPart::Tone || part == ColorPickerPart::Close ? static_cast<uint64_t>(part) : 0;
  const auto result = buttonPointer_.Update(event, hit);

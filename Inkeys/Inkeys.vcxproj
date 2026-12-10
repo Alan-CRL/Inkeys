@@ -1145,7 +1145,7 @@
     <ClCompile Include="Inkeys\UI\Bar\Bar.A2.cppm" />
     <ClCompile Include="Inkeys\UI\Bar\Bar.I18nFormat.cppm" />
     <ClCompile Include="Inkeys\UI\Bar\Bar.Haptics.cppm" />
-    <ClCompile Include="Inkeys\UI\Bar\Bar.Haptics.cpp" />
+    <ClCompile Include="Inkeys\UI\Bar\Bar.Haptics.Pointer.cpp" />
     <ClCompile Include="Inkeys\UI\Bar\Bar.ShapeGesture.cppm" />
     <ClCompile Include="Inkeys\UI\Bar\Bar.StatusIndicatorModel.cppm" />
     <ClCompile Include="Inkeys\UI\Bar\Bar.KeyboardShortcuts.cppm">

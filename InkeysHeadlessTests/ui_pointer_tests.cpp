@@ -1779,24 +1779,6 @@ int RunUiPointerTests()
         motion.Begin({ 100, 100 }, 4, 4);
         motion.Cancel();
         check(!motion.IsClick(), "Haptic cancelled palette gesture cannot tap");
-        auto pen = std::make_shared<Inkeys::Drawing::Draw3::Haptics::ClickSource>();
-        check(!Haptic::AcceptedClick(pen, {}, WM_LBUTTONUP, false), "Haptic mouse Up cannot inherit pen Down");
-        check(!Haptic::AcceptedClick(pen, pen, WM_MOUSEMOVE, false), "Haptic lost button Move is not accepted Up");
-        check(!Haptic::AcceptedClick(pen, pen, WM_LBUTTONUP, true), "Haptic dragged or cancelled release rejected");
-        check(Haptic::AcceptedClick(pen, pen, WM_LBUTTONUP, false) == pen, "Haptic accepted button retains exact contact");
-        // 普通按钮由业务命中接受，不能被选色板轻点的移动门限再次否决。
-        motion.Begin({ 100, 100 }, 4, 4);
-        motion.Observe({ 115, 110 });
-        check(!motion.IsClick() && Haptic::AcceptedClick(pen, pen, WM_LBUTTONUP, false) == pen,
-            "Haptic accepted ordinary button survives pen motion beyond mouse drag threshold");
-        {
-            Haptic::AcceptedClickScope callback(pen);
-            Haptic::RejectButtonAction();
-            check(!Haptic::IsButtonActionAccepted(), "Haptic business rejection suppresses callback feedback");
-            { Haptic::AcceptedClickScope nested({}); check(Haptic::IsButtonActionAccepted(), "Haptic callback has fresh decision"); }
-            check(!Haptic::IsButtonActionAccepted(), "Haptic nested callback restores outer rejection");
-        }
-        check(!Haptic::GetAcceptedClick() && Haptic::IsButtonActionAccepted(), "Haptic scope does not leak into programmatic callback");
     }
     {
         namespace Diag=Inkeys::Input::UiPointer::Diagnostics;

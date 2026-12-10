@@ -4,6 +4,8 @@
 
 #include "Draw3.WhiteboardControlsHost.h"
 #include "Draw3.DiagnosticOutput.h"
+#include "Draw3.HapticDiagnostics.h"
+#include "Draw3.HapticRequest.h"
 #include "Draw3.HiddenWindowTest.h"
 #include "../../../IdtConfiguration.h"
 #include "../../../IdtState.h"
@@ -19,6 +21,7 @@ import Inkeys.Drawing.Draw3.contact_input;
 import Inkeys.Other.Config;
 import Inkeys.Display;
 import Inkeys.UI.Bar;
+import Inkeys.UI.Bar.Haptics;
 import Inkeys.UI.Bar.SurfaceLayout;
 import Inkeys.UI.PageControl;
 import Inkeys.UI.RenderPipeline;
@@ -53,6 +56,22 @@ namespace Inkeys::Drawing::Draw3
 		std::shared_ptr<Bar::BarInputRegistration> input;
 		Page::WhiteboardPages pages;
 		Page::WhiteboardCallbacks callbacks;
+		std::function<bool(const Haptics::Click&)> publishClick;
+		// 白板翻页激活反馈接收者（绘制线程）：只对本接触的笔凭据激活后发布；鼠标/手指无凭据，业务结果不影响。
+		struct PageFeedback
+		{
+			const Haptics::Click* click;
+			const std::function<bool(const Haptics::Click&)>* publish;
+		};
+		static void PageActivated(void* opaque) noexcept
+		{
+			const auto& feedback = *static_cast<const PageFeedback*>(opaque);
+			const auto& source = *feedback.click;
+			const bool valid = source && Bar::Haptics::Activate(source, GetTickCount64());
+			const bool accepted = valid && *feedback.publish && (*feedback.publish)(source);
+			HapticDiagnostics::Log("whiteboard_page_click", "accepted=%d pointer=%u reason=%s", accepted,
+				source ? source->pointerId : 0, !source ? "no_pen_session" : !valid ? "invalid_source" : accepted ? "queued" : "host_rejected");
+		}
 		Bar::HostedBarFrame frame;
 		// 测试探针：主栏文字（布局坐标）。每次主栏光栅都记入 pendingLabels，光栅成功才替换 appearanceLabels；
 		// 主栏本批不光栅时沿用上一次（像素未变）。captureBatch 为本批是否处于外观采集。
@@ -170,6 +189,7 @@ namespace Inkeys::Drawing::Draw3
 			result.captureToken = e.ticket;
 			result.sample = {kind,source,Screen(clientPoint),GetTickCount64(),GetTickCount(),e.id.generation,e.id.contextId,e.id.contactId};
 			if (kind == P::Kind::Cancel) result.sample.cancelReason = P::CancelReason::Requested;
+			result.haptic = e.click; // 同接触 Down/Move/Up/Cancel 共用凭据，worker 按桌面路径写入会话与消息。
 			return result;
 		}
 		bool TryReserve(const RoutedContactEvent& event) override
@@ -202,6 +222,9 @@ namespace Inkeys::Drawing::Draw3
 			{
 				const unsigned side = static_cast<unsigned>(event.claim - 2);
 				const auto p = Screen(Pixel(event.client));
+				// 翻页在绘制线程分派：绑定 Press 保存的本接触凭据，场景同命中 Up 由 ButtonPointerState 自动通知激活。
+				PageFeedback feedback{&press->down.click, &publishClick};
+				Inkeys::UI::UI3::ActivationFeedbackScope feedbackScope({&feedback, &PageActivated});
 				if (event.phase == ContactPhase::Down) pages.PointerDown(side,p);
 				else if (up) pages.PointerUp(side,p,callbacks,press->pageGeneration,press->page);
 				else pages.PointerMove(side,p);
@@ -763,6 +786,11 @@ namespace Inkeys::Drawing::Draw3
 	void WhiteboardControlsHost::SetThemeAction(std::function<void(std::uint32_t,int,std::uint64_t,int)> theme)
 	{
 		state_->callbacks.changeTheme = std::move(theme);
+	}
+
+	void WhiteboardControlsHost::SetHapticClickPublisher(std::function<bool(const std::shared_ptr<Haptics::ClickSource>&)> publish)
+	{
+		state_->publishClick = std::move(publish);
 	}
 
 	bool WhiteboardControlsHost::MenuVisible() const { return state_->pages.State().menu != 0; }

@@ -316,9 +316,11 @@ bool BarConstructionPrompt::Pointer(BarUISetClass& owner,const ExMessage& messag
 		const int pressed=pressed_;pressed_=hovered_=-1;
 		if(pressed>=0&&pressed==hit&&pressedIdentity_==f.identity)
 		{
+			// 认定点击即激活反馈；随后动作是否被接受不影响反馈。
+			Inkeys::UI::UI3::NotifyActivation();
 			ShapeUiAction action;action.identity=pressedIdentity_;action.kind=PromptActions[hit];
 			const bool submitted=owner.CanExecuteInputAction("construction-prompt", Inkeys::Drawing::Draw3::Bridge::SceneActionScope::Revision) && Submit(action);
-			// 消费留白、禁用或取消与真正接受动作分开，只有接受成功才触发公共反馈。
+			// 消费留白、禁用或取消与真正接受动作分开。
 			if(accepted)*accepted=submitted;
 		}
 	}

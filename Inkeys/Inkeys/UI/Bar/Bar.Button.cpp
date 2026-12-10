@@ -54,7 +54,6 @@ import Inkeys.UI.UI3.Material;
 import Inkeys.UI.Bar.BottomDock;
 import Inkeys.UI.Bar.WindowGeometry;
 import Inkeys.UI.Bar.A2;
-import Inkeys.UI.Bar.Haptics;
 import Inkeys.UI.Bar.PresentationSource;
 
 using namespace Inkeys::UI::UI3;
@@ -108,7 +107,6 @@ void BarButtonSetClass::ExecuteClearClick(bool doubleClickContinuation)
 	}
 	if (action != BarClearClickAction::PublishClear)
 	{
-		Inkeys::UI::Bar::Haptics::RejectButtonAction();
 		clearAttemptedForDoubleClick = false;
 		clearAcceptedForDoubleClick = false;
 		return;
@@ -120,7 +118,6 @@ void BarButtonSetClass::ExecuteClearClick(bool doubleClickContinuation)
 	clearAttemptedForDoubleClick = true;
 	clearAcceptedForDoubleClick =
 		result == Inkeys::Drawing::Draw3::Bridge::CommandResult::Accepted;
-	if (!clearAcceptedForDoubleClick) Inkeys::UI::Bar::Haptics::RejectButtonAction();
 }
 
 bool BarButtonSetClass::RegisterButton(
@@ -357,7 +354,7 @@ void BarButtonSetClass::PresetInitialization()
 				{
 					// 真 Draw callback 第一业务写前再核当前 Up 和同一个 Pen baseline。
 					if (!Inkeys::UI::Bar::PermitAuthorizedFixtureAction(Inkeys::UI::UI3::Ui3FiniteScene::DrawAttribute,
-						Inkeys::UI::Bar::Ui3FixtureActionPoint::Callback)) { Inkeys::UI::Bar::Haptics::RejectButtonAction(); return; }
+						Inkeys::UI::Bar::Ui3FixtureActionPoint::Callback)) return;
 					// 可视化期间底层借用的工具身份不算已选中：点击必须真正切换工具才能退出可视化。
 					if (stateMode.StateModeSelect != StateModeSelectEnum::IdtPen || IsCanvasDebugVisualActive())
 					{
@@ -367,7 +364,6 @@ void BarButtonSetClass::PresetInitialization()
 							barOwner.barState.drawAttribute = false;
 							barOwner.barState.geometryAttribute = false;
 						}
-						else Inkeys::UI::Bar::Haptics::RejectButtonAction();
 					}
 					else
 					{
@@ -375,7 +371,6 @@ void BarButtonSetClass::PresetInitialization()
 							BarToggleChannel::DrawAttribute))
 						{
 							Inkeys::UI::UI3::RejectCurrentUi3FiniteBusiness(Inkeys::UI::UI3::Ui3FiniteStatus::RejectedByBusiness);
-							Inkeys::UI::Bar::Haptics::RejectButtonAction();
 							return;
 						}
 						// 只在真实toggle接受点标记，之后仍走原决策与StateUpdate规范化。
@@ -438,7 +433,6 @@ void BarButtonSetClass::PresetInitialization()
 						barOwner.CollapseAuxiliaryPanels();
 						barOwner.barState.eraserAttribute = open;
 					}
-					else Inkeys::UI::Bar::Haptics::RejectButtonAction();
 				};
 		}
 
@@ -483,12 +477,11 @@ void BarButtonSetClass::PresetInitialization()
 							barOwner.barState.drawAttribute = false;
 							barOwner.barState.geometryAttribute = false;
 						}
-						else Inkeys::UI::Bar::Haptics::RejectButtonAction();
 					}
 					else
 					{
 						if (!barOwner.TryBeginToggle(
-							BarToggleChannel::GeometryAttribute)) { Inkeys::UI::Bar::Haptics::RejectButtonAction(); return; }
+							BarToggleChannel::GeometryAttribute)) return;
 						bool open = !static_cast<bool>(barOwner.barState.geometryAttribute);
 						if (open)
 						{
@@ -631,7 +624,7 @@ void BarButtonSetClass::PresetInitialization()
 					// 回滚后活动环境已恢复，按钮仍按失败请求的工作区版本处理取消。
 					Inkeys::UI::Bar::DispatchBarWhiteboardButtonAction(failure ? (failure & 1U) != 0 : WhiteboardRequested(),
 						service.WhiteboardWindowMinimized(), failure,
-						[] { if (!RequestWhiteboardWindowView(false)) Inkeys::UI::Bar::Haptics::RejectButtonAction(); },
+						[] { (void)RequestWhiteboardWindowView(false); },
 						[](bool active) { RequestWhiteboardActive(active); },
 						[](std::uint64_t failure) { (void)CancelFailedWhiteboardTransitionIfRevision(failure); });
 				};
@@ -679,7 +672,7 @@ void BarButtonSetClass::PresetInitialization()
 		obj->icon.enable.Initialization(true);
 		obj->clickFunc = [](BarUISetClass&)
 			{
-				if (!ToggleCanvasDebugVisualFromButton()) Inkeys::UI::Bar::Haptics::RejectButtonAction();
+				(void)ToggleCanvasDebugVisualFromButton();
 			};
 		obj->state = &barButtonState[(int)BarButtonPresetEnum::CanvasDebug];
 		preset[(int)BarButtonPresetEnum::CanvasDebug] = obj;
@@ -712,7 +705,7 @@ void BarButtonSetClass::PresetInitialization()
 		{
 			obj->clickFunc = [](BarUISetClass&) -> void
 				{
-					if (!ToggleFreezeFromButton()) Inkeys::UI::Bar::Haptics::RejectButtonAction();
+					(void)ToggleFreezeFromButton();
 				};
 		}
 
@@ -885,8 +878,7 @@ void BarButtonSetClass::RegisterBuiltInComponents()
 				break;
 			default:
 				// 组件 Shell/COM/URI 与 quickDraw join 交给有序业务队列，不阻塞 UI3 worker。
-				if (!owner.QueueComponentAction([action] { ExecuteBuiltInComponentAction(action); }))
-					Inkeys::UI::Bar::Haptics::RejectButtonAction();
+				(void)owner.QueueComponentAction([action] { ExecuteBuiltInComponentAction(action); });
 				break;
 			}
 		};
@@ -1787,12 +1779,12 @@ void BarUISetClass::ArmRecallChromeIdleDeadline()
 
 void BarUISetClass::OpenRecallFromUndo()
 {
-	if (!EngageRecallCommand(*this, false)) Inkeys::UI::Bar::Haptics::RejectButtonAction();
+	(void)EngageRecallCommand(*this, false);
 }
 
 void BarUISetClass::OpenRecallFromRedo()
 {
-	if (!EngageRecallCommand(*this, true)) Inkeys::UI::Bar::Haptics::RejectButtonAction();
+	(void)EngageRecallCommand(*this, true);
 }
 
 void BarUISetClass::NoteRecallPopupRedo()
