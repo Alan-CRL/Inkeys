@@ -1,0 +1,31 @@
+{
+  "id": "whiteboard-pager-pen-haptics",
+  "name": "whiteboard-pager-pen-haptics",
+  "title": "白板主栏与 PPT/白板翻页的按钮笔震动",
+  "description": "为白板主栏、白板翻页和 PPT 放映翻页接入笔按钮震动，且不回归数位板/屏幕笔点击",
+  "status": "planning",
+  "dev_type": null,
+  "scope": null,
+  "package": null,
+  "priority": "P2",
+  "creator": "codex",
+  "assignee": "codex",
+  "createdAt": "2026-12-09",
+  "completedAt": null,
+  "branch": null,
+  "base_branch": "main",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [
+    "12-10-haptic-a-ui3-activation-core",
+    "12-10-haptic-b-bar-migration",
+    "12-10-haptic-c-ppt-pager",
+    "12-10-haptic-d-whiteboard-window"
+  ],
+  "parent": "12-02-midterm-step3-whiteboard-window",
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {}
+}
