@@ -815,8 +815,8 @@
         },
         "LineStraightening":
         {
-          "N": "Prostowanie linii",
-          "E": "Inteligentnie prostuje linie zgodnie z intencją rysowania po podniesieniu pióra."
+          "N": "Korekta linii",
+          "E": "Koryguje linie zgodnie z intencją rysowania po podniesieniu pióra. Obsługuje linie proste, linie przerywane i strzałki."
         },
         "DwellCorrection":
         {
@@ -826,7 +826,7 @@
         "RecognitionPriority":
         {
           "N": "Priorytet rozpoznawania w tle",
-          "E": "Priorytet obliczeń w tle dla prostowania linii i korekty kształtów.",
+          "E": "Priorytet obliczeń w tle dla korekty linii i korekty kształtów.",
           "Low": "Niski",
           "Standard": "Standardowy"
         },

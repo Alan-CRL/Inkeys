@@ -815,8 +815,8 @@
         },
         "LineStraightening":
         {
-          "N": "Làm thẳng đường",
-          "E": "Khi nhấc bút, tự động làm thẳng đường một cách thông minh theo ý định vẽ."
+          "N": "Chỉnh đường",
+          "E": "Khi nhấc bút, chỉnh đường theo ý định vẽ. Hỗ trợ đường thẳng, đường nét đứt và mũi tên."
         },
         "DwellCorrection":
         {
@@ -826,7 +826,7 @@
         "RecognitionPriority":
         {
           "N": "Mức ưu tiên nhận dạng nền",
-          "E": "Mức ưu tiên của phép tính nền cho làm thẳng đường và chỉnh sửa hình.",
+          "E": "Mức ưu tiên của phép tính nền cho chỉnh đường và chỉnh sửa hình.",
           "Low": "Thấp",
           "Standard": "Tiêu chuẩn"
         },

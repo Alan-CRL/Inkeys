@@ -816,7 +816,7 @@
         "LineStraightening":
         {
           "N": "Çizgi düzeltme",
-          "E": "Kalem kaldırıldığında çizim amacına göre çizgileri akıllıca düzeltir."
+          "E": "Kalem kaldırıldığında çizim amacına göre çizgileri düzeltir. Düz çizgileri, kesikli çizgileri ve okları destekler."
         },
         "DwellCorrection":
         {

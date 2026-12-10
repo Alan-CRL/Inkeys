@@ -815,8 +815,8 @@
         },
         "LineStraightening":
         {
-          "N": "Enderezar líneas",
-          "E": "Endereza las líneas de forma inteligente según la intención del trazo al levantar el lápiz."
+          "N": "Corrección de líneas",
+          "E": "Corrige las líneas según la intención del trazo al levantar el lápiz. Admite líneas rectas, líneas discontinuas y flechas."
         },
         "DwellCorrection":
         {
@@ -826,7 +826,7 @@
         "RecognitionPriority":
         {
           "N": "Prioridad del reconocimiento en segundo plano",
-          "E": "Prioridad del cálculo en segundo plano para el enderezado de líneas y la corrección de formas.",
+          "E": "Prioridad del cálculo en segundo plano para la corrección de líneas y la corrección de formas.",
           "Low": "Baja",
           "Standard": "Estándar"
         },

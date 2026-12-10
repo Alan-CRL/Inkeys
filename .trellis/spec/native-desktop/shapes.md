@@ -525,3 +525,9 @@ Wrong：所有控件等待浮条动画完毕，所有拖动 preserveMoveSamples=
 ## 界面尺寸模式（小尺寸）
 
 - 小尺寸（`SizeMode=1`）：形状步骤栏与主栏分离，间距同附属面板（5 DIP）；形状类别为 1×1 网格，最多 12 列，类别不显示文字。详见 rendering-and-ui.md「UI3 界面尺寸模式」。
+
+### 线形纠正产生的直线（2026-12-10，12-10-dashed-line-correction）
+
+- 虚线纠正输出 `PresetKind::Line` + `LinePattern::Dashed`（`dashOffset = 0`），与形状工具画的虚线同类，密度由着色器预设决定，不匹配手绘。
+- 多笔直线、延伸与相邻拼接都输出 `PresetKind::Line`；拼接只改两端（`RebuildLineReplacement` 保留对象身份与样式）。
+- 相邻拼接读前一条直线用 `ReadLineShapeEndpoints`：`Kind::Line`、`parts` 为空（箭头带 parts，不算）、有构造信息时构造预设必须是 Line；端点 = `ApplyTransform(transform, geometry.start/end)`。

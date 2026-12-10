@@ -815,8 +815,8 @@
         },
         "LineStraightening":
         {
-          "N": "Linien begradigen",
-          "E": "Begradigt Linien beim Anheben des Stifts intelligent anhand der Zeichenabsicht."
+          "N": "Linienkorrektur",
+          "E": "Korrigiert Linien beim Anheben des Stifts anhand der Zeichenabsicht. Unterstützt gerade Linien, gestrichelte Linien und Pfeile."
         },
         "DwellCorrection":
         {
@@ -826,7 +826,7 @@
         "RecognitionPriority":
         {
           "N": "Priorität der Hintergrunderkennung",
-          "E": "Priorität der Hintergrundberechnung für Linienbegradigung und Formkorrektur.",
+          "E": "Priorität der Hintergrundberechnung für Linienkorrektur und Formkorrektur.",
           "Low": "Niedrig",
           "Standard": "Standard"
         },

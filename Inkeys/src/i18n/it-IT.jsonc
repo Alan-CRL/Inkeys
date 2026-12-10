@@ -815,8 +815,8 @@
         },
         "LineStraightening":
         {
-          "N": "Raddrizzamento linee",
-          "E": "Raddrizza in modo intelligente le linee in base all’intenzione del tratto quando si solleva la penna."
+          "N": "Correzione linee",
+          "E": "Corregge le linee in base all’intenzione del tratto quando si solleva la penna. Supporta linee rette, linee tratteggiate e frecce."
         },
         "DwellCorrection":
         {
@@ -826,7 +826,7 @@
         "RecognitionPriority":
         {
           "N": "Priorità del riconoscimento in background",
-          "E": "Priorità del calcolo in background per il raddrizzamento delle linee e la correzione delle forme.",
+          "E": "Priorità del calcolo in background per la correzione delle linee e la correzione delle forme.",
           "Low": "Bassa",
           "Standard": "Standard"
         },

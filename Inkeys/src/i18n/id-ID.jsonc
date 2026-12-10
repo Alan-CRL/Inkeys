@@ -815,8 +815,8 @@
         },
         "LineStraightening":
         {
-          "N": "Luruskan garis",
-          "E": "Meluruskan garis secara cerdas sesuai maksud gambar saat pena diangkat."
+          "N": "Koreksi garis",
+          "E": "Mengoreksi garis sesuai maksud gambar saat pena diangkat. Mendukung garis lurus, garis putus-putus, dan panah."
         },
         "DwellCorrection":
         {
@@ -826,7 +826,7 @@
         "RecognitionPriority":
         {
           "N": "Prioritas pengenalan latar belakang",
-          "E": "Prioritas perhitungan latar belakang untuk pelurusan garis dan koreksi bentuk.",
+          "E": "Prioritas perhitungan latar belakang untuk koreksi garis dan koreksi bentuk.",
           "Low": "Rendah",
           "Standard": "Standar"
         },

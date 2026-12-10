@@ -815,8 +815,8 @@
         },
         "LineStraightening":
         {
-          "N": "Line straightening",
-          "E": "Intelligently straightens lines based on your drawing intent when you lift the pen."
+          "N": "Line correction",
+          "E": "Corrects lines based on your drawing intent when you lift the pen. Supports straight lines, dashed lines and arrows."
         },
         "DwellCorrection":
         {
@@ -826,7 +826,7 @@
         "RecognitionPriority":
         {
           "N": "Background recognition priority",
-          "E": "Priority of the background work for line straightening and shape correction.",
+          "E": "Priority of the background work for line correction and shape correction.",
           "Low": "Low",
           "Standard": "Standard"
         },

@@ -62,6 +62,9 @@ export namespace Inkeys::CV
 		// 弧线与拐角的速度证据、目标修正证据），偏离容差放宽；几何判定照常。
 		bool dwell = false;
 		InkPoint holdPoint = {};
+		// 多笔直线的逐笔运动判定：只做出锋、单笔往复与速度剖面（含单峰度、修正证据等特征），
+		// 不看最短长度、书写语境与几何偏离（这些在整体上判定）。
+		bool motionPiece = false;
 	};
 
 	enum class LineRejectReason : std::uint8_t
@@ -138,4 +141,126 @@ export namespace Inkeys::CV
 	};
 
 	LineRecognitionResult RecognizeLine(const LineRecognitionInput& input) noexcept;
+
+	// 多笔线形（虚线、多笔直线、延伸）的一笔：点列与运动数据（画布 px），落笔与抬笔时刻（与 previous 同一时间轴，秒）。
+	struct LinePiece
+	{
+		std::span<const InkPoint> points;
+		std::span<const LineModelSample> modeled;
+		std::span<const LineInputSample> input;
+		bool motionComplete = false;
+		double startTime = 0.0;
+		double endTime = 0.0;
+	};
+
+	enum class LineGroupRejectReason : std::uint8_t
+	{
+		None = 0,
+		InvalidInput,
+		TooFewPieces,
+		// 节太短（点虚线）。
+		Dot,
+		SegmentTooLong,
+		SegmentNotStraight,
+		Direction,
+		NotCollinear,
+		Polyline,
+		Order,
+		GapTooSmall,
+		GapTooLarge,
+		GapIrregular,
+		TimeGap,
+		TooShort,
+		Writing,
+		Backtrack,
+		Motion,
+		MotionUnmeasured,
+		Arc,
+		Deviation,
+		Disconnected,
+		NoExtension,
+		// 多笔直线：某一笔几乎是在重描其余的笔（没有贡献新的长度）。
+		Retrace,
+		// 多笔直线：短节之间隔着虚线间隔，留给虚线判定。
+		DashLike,
+		Cancelled
+	};
+	const char* LineGroupRejectReasonName(LineGroupRejectReason reason) noexcept;
+
+	// 判定单位下的特征（诊断用）。
+	struct LineGroupFeatures
+	{
+		LineTier tier = LineTier::DesktopPen;
+		float unitPerPixelX = 1.0f, unitPerPixelY = 1.0f;
+		std::uint32_t pieceCount = 0;
+		float length = 0.0f, tolerance = 0.0f;
+		float maxDeviation = 0.0f, meanDeviation = 0.0f;
+		float maxAngleDegrees = 0.0f, polylineDegrees = 0.0f;
+		float medianPiece = 0.0f, maxPiece = 0.0f, minPiece = 0.0f;
+		float minGap = 0.0f, maxGap = 0.0f, medianGap = 0.0f;
+		float maxTimeGap = 0.0f;
+		float width = 0.0f;
+		// 多笔直线：可测笔数；第一笔没通过运动判定的笔（序号）与原因。
+		std::uint32_t measured = 0;
+		std::int32_t failedPiece = -1;
+		LineRejectReason pieceReason = LineRejectReason::None;
+		float extension = 0.0f;
+	};
+
+	struct LineGroupResult
+	{
+		bool accepted = false;
+		// 两端与线宽（画布 px）。
+		InkPoint start = {}, end = {};
+		float width = 0.0f;
+		float quality = 0.0f;
+		LineGroupRejectReason reason = LineGroupRejectReason::InvalidInput;
+		LineGroupFeatures features;
+	};
+
+	// 直线虚线：三节以上，按入库顺序。只看几何，不看速度与加速度。
+	struct DashedLineInput
+	{
+		std::span<const LinePiece> pieces;
+		// 前几节属于一条已落地的虚线（延长）：它们之间以及与下一节之间不检查节间时间。
+		std::size_t leadingGroupCount = 0;
+		ShapeRecognitionContext context;
+		const ShapeRecognitionCancellation* cancellation = nullptr;
+	};
+	LineGroupResult RecognizeDashedLine(const DashedLineInput& input) noexcept;
+
+	// 多笔直线：几笔原始手绘合成一条直线（逐笔运动判定 + 整体几何）；或者延伸一条已纠正的直线（hasAnchor，
+	// 新笔不做运动判定，方向固定为原线方向）。衔接处允许重合，不限长度。
+	struct MultiStrokeLineInput
+	{
+		std::span<const LinePiece> pieces;
+		bool hasAnchor = false;
+		InkPoint anchorStart = {}, anchorEnd = {};
+		float anchorWidth = 0.0f;
+		ShapeRecognitionContext context;
+		// 后缀之前的笔画（书写语境，最旧在前）。
+		std::span<const LineContextStroke> previous;
+		const ShapeRecognitionCancellation* cancellation = nullptr;
+	};
+	LineGroupResult RecognizeMultiStrokeLine(const MultiStrokeLineInput& input) noexcept;
+
+	// 判定单位与分档：与直线拉直同一规则。
+	struct LineUnits
+	{
+		LineTier tier = LineTier::DesktopPen;
+		float unitPerPixelX = 1.0f, unitPerPixelY = 1.0f;
+	};
+	LineUnits ResolveLineUnits(const ShapeRecognitionContext& context) noexcept;
+
+	// 相邻拼接：新线的一端靠近前一条直线的一端、方向相近、另一端偏离前一条延长线不超过容差时，
+	// 把新线放到延长线上，近端与前一条的端点重合。不满足时 snapped 为假，端点不变。
+	struct LineSnapResult
+	{
+		bool snapped = false;
+		// 新线哪一端被拼到前一条上：0 起点、1 终点。
+		std::uint8_t nearEnd = 0;
+		InkPoint start = {}, end = {};
+	};
+	LineSnapResult SnapLineToNeighbor(InkPoint start, InkPoint end, InkPoint previousStart, InkPoint previousEnd,
+		const LineUnits& units) noexcept;
 }

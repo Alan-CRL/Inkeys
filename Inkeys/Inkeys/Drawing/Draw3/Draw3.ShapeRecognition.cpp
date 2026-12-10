@@ -518,8 +518,9 @@ namespace Inkeys::Drawing::Draw3
 		}
 
 		// 直线拉直的替换：与形状工具画出的直线同类（PresetKind::Line），两端是判定给出的端点，样式与笔宽取法同其它纠正图形。
+		// 虚线纠正用同一构造，线型取预设虚线（不匹配手绘的节长与间隔）。
 		std::optional<InkStroke> BuildLineCorrectionStroke(CV::InkPoint start, CV::InkPoint end,
-			const StoredInkStyle& penStyle, float width)
+			const StoredInkStyle& penStyle, float width, draw3::shapes::LinePattern pattern = draw3::shapes::LinePattern::Solid)
 		{
 			using namespace draw3::shapes;
 			GUID guid{};
@@ -529,7 +530,7 @@ namespace Inkeys::Drawing::Draw3
 			ShapeStyle style;
 			style.stroke = true; style.fill = false;
 			style.strokeRgb = penStyle.fallbackRgb; style.strokeOpacity = penStyle.opacity;
-			style.width = width; style.linePattern = LinePattern::Solid;
+			style.width = width; style.linePattern = pattern;
 			std::optional<ShapeObject> object = MakePresetShape({ PresetKind::Line, CreationMode::Drag },
 				{ start.x, start.y }, { end.x, end.y }, style, id);
 			if (!object) return std::nullopt;
@@ -539,6 +540,48 @@ namespace Inkeys::Drawing::Draw3
 			if (!stroke.IsValid()) return std::nullopt;
 			return stroke;
 		}
+	}
+
+	bool RebuildLineReplacement(ShapeGroupRecognition& result, CV::InkPoint start, CV::InkPoint end) noexcept
+	{
+		using namespace draw3::shapes;
+		try
+		{
+			const std::optional<ShapeObject>& current = result.replacement.Shape();
+			if (!current) return false;
+			std::optional<ShapeObject> object = MakePresetShape({ PresetKind::Line, CreationMode::Drag },
+				{ start.x, start.y }, { end.x, end.y }, current->style, current->id);
+			if (!object) return false;
+			const std::uint32_t rgb = object->style.strokeRgb;
+			const float opacity = object->style.strokeOpacity;
+			InkStroke stroke({ StoredInkType::Shape, rgb, opacity, 0 }, {}, std::nullopt, std::move(object));
+			if (!stroke.IsValid()) return false;
+			std::optional<StrokeTileFootprint> footprint = BuildStrokeTileFootprint(stroke);
+			if (!footprint) return false;
+			result.replacement = std::move(stroke);
+			result.replacementFootprint = std::move(*footprint);
+			return true;
+		}
+		catch (...)
+		{
+			return false;
+		}
+	}
+
+	bool ReadLineShapeEndpoints(const InkStroke& stroke, CV::InkPoint& start, CV::InkPoint& end) noexcept
+	{
+		using namespace draw3::shapes;
+		const std::optional<ShapeObject>& object = stroke.Shape();
+		if (stroke.Style().inkType != StoredInkType::Shape || !object || object->kind != Kind::Line || !object->parts.empty())
+			return false;
+		// 构造信息存在时必须是直线预设（箭头的主干也是线，但带 parts，上面已排除）。
+		if (object->construction && object->construction->tool.preset != PresetKind::Line) return false;
+		const Vec2 a = ApplyTransform(object->transform, object->geometry.start);
+		const Vec2 b = ApplyTransform(object->transform, object->geometry.end);
+		if (!std::isfinite(a.x) || !std::isfinite(a.y) || !std::isfinite(b.x) || !std::isfinite(b.y)) return false;
+		start = { a.x, a.y, 0.0f };
+		end = { b.x, b.y, 0.0f };
+		return true;
 	}
 
 	void SetShapeRecognitionDiagnosticsEnabled(bool enabled) noexcept
@@ -768,6 +811,23 @@ namespace Inkeys::Drawing::Draw3
 					" miss_before=" << f.missBefore << " miss_after=" << f.missAfter <<
 					" start_shift=" << f.startShift << " end_shift=" << f.endShift << " quality=" << line.quality <<
 					" start_px=(" << line.start.x << ':' << line.start.y << ") end_px=(" << line.end.x << ':' << line.end.y << ")\n";
+			}
+			// 多笔线形：种类、笔数、结果与主要特征（判定单位）。
+			for (const ShapeRecognitionDatasetDiagnostics::LineGroupTrace& trace : diagnostics.lineGroups)
+			{
+				const CV::LineGroupResult& group = trace.result;
+				const CV::LineGroupFeatures& f = group.features;
+				output << "[ShapeRecognitionDataset] record=line_group session_id=" << sessionId << " pen_up_id=" << penUpId <<
+					" kind=" << trace.kind << " pieces=" << trace.pieces << " accepted=" << group.accepted <<
+					" reason=" << CV::LineGroupRejectReasonName(group.reason) << " tier=" << CV::LineTierName(f.tier) <<
+					" length=" << f.length << " tolerance=" << f.tolerance << " max_dev=" << f.maxDeviation <<
+					" mean_dev=" << f.meanDeviation << " max_angle_deg=" << f.maxAngleDegrees << " polyline_deg=" << f.polylineDegrees <<
+					" min_piece=" << f.minPiece << " median_piece=" << f.medianPiece << " max_piece=" << f.maxPiece <<
+					" min_gap=" << f.minGap << " median_gap=" << f.medianGap << " max_gap=" << f.maxGap <<
+					" max_time_gap=" << f.maxTimeGap << " width=" << f.width << " measured=" << f.measured <<
+					" failed_piece=" << f.failedPiece << " piece_reason=" << CV::LineRejectReasonName(f.pieceReason) <<
+					" extension=" << f.extension << " quality=" << group.quality <<
+					" start_px=(" << group.start.x << ':' << group.start.y << ") end_px=(" << group.end.x << ':' << group.end.y << ")\n";
 			}
 			for (std::size_t index = 0; index < diagnostics.attempts.size(); ++index)
 			{
@@ -1703,6 +1763,56 @@ namespace Inkeys::Drawing::Draw3
 			return requested();
 		}
 
+		// 多笔线形的一笔：持有换算后的点列与运动样本，piece 引用它们（不可复制，避免悬空）。
+		struct LinePieceData
+		{
+			std::vector<CV::InkPoint> points;
+			std::vector<CV::LineModelSample> modeled;
+			std::vector<CV::LineInputSample> input;
+			CV::LinePiece piece;
+			LinePieceData() = default;
+			LinePieceData(const LinePieceData&) = delete;
+			LinePieceData& operator=(const LinePieceData&) = delete;
+		};
+
+		void FillLinePiece(const RecognitionStroke& record, double fallbackFrequency, LinePieceData& data)
+		{
+			const RecognitionMotionBlock& motion = record.motion;
+			const double frequency = motion.qpcFrequency > 0 ? static_cast<double>(motion.qpcFrequency) : fallbackFrequency;
+			const auto seconds = [&](std::int64_t qpc) { return frequency > 0.0 ? static_cast<double>(qpc) / frequency : 0.0; };
+			data.points.reserve(record.points.size());
+			for (const StoredInkPoint& point : record.points) data.points.push_back({ point.x, point.y, point.width });
+			data.modeled.reserve(motion.modeled.size());
+			for (const RecognitionMotionSample& sample : motion.modeled)
+				data.modeled.push_back({ sample.x, sample.y, sample.velocityX, sample.velocityY, sample.accelerationX, sample.accelerationY,
+					sample.modelTime + static_cast<double>(sample.timeOffset), sample.phase, sample.segment });
+			data.input.reserve(motion.input.size());
+			for (const RecognitionInputSample& sample : motion.input)
+				data.input.push_back({ sample.x, sample.y, frequency > 0.0 ? static_cast<double>(sample.qpc - motion.qpcOrigin) / frequency : 0.0,
+					sample.phase, sample.synthetic, sample.segment });
+			data.piece.points = data.points;
+			data.piece.modeled = data.modeled;
+			data.piece.input = data.input;
+			data.piece.motionComplete = motion.captured && !motion.truncated && frequency > 0.0;
+			data.piece.startTime = seconds(motion.captured ? motion.qpcOrigin : record.commitQpc);
+			data.piece.endTime = seconds(motion.input.empty() ? record.commitQpc : motion.input.back().qpc);
+		}
+
+		// 书写语境用的一笔（画布 px 包围盒、平均笔宽、起止秒）：与末尾单笔直线判定同一取法。
+		CV::LineContextStroke LineContextOf(const RecognitionStroke& record, double frequency)
+		{
+			const auto seconds = [&](std::int64_t qpc) { return frequency > 0.0 ? static_cast<double>(qpc) / frequency : 0.0; };
+			CV::LineContextStroke stroke;
+			stroke.left = record.bounds.left; stroke.top = record.bounds.top;
+			stroke.right = record.bounds.right; stroke.bottom = record.bounds.bottom;
+			double width = 0.0;
+			for (const StoredInkPoint& point : record.points) width += point.width;
+			stroke.width = record.points.empty() ? 0.0f : static_cast<float>(width / static_cast<double>(record.points.size()));
+			stroke.startTime = seconds(record.motion.captured ? record.motion.qpcOrigin : record.commitQpc);
+			stroke.endTime = seconds(record.motion.input.empty() ? record.commitQpc : record.motion.input.back().qpc);
+			return stroke;
+		}
+
 		// 对任务窗口末尾那一笔做直线判定：点列与运动样本换算成判定输入；窗口里更早的笔画提供书写语境。
 		// 时间轴统一为“QPC ÷ 频率”的秒；运动样本的时间是相对落笔的真实时间（模型时间 + 偏移、QPC − 落笔 QPC）。
 		CV::LineRecognitionResult RecognizeTailLine(const RecognitionJob& job,
@@ -1790,6 +1900,14 @@ namespace Inkeys::Drawing::Draw3
 			}
 			// 停留纠正只纠正笔仍按着的这一笔：更早的笔只作直线判定的书写语境，不参与图形组合。
 			if (job.dwell) for (std::size_t i = 0; i + 1 < count; ++i) allowed[i] = 0;
+			// 虚线组的原稿是一串短节，不参与图形后缀：它与它之前的位置都不能作为图形后缀的起点。
+			std::vector<std::uint8_t> shapeAllowed = allowed;
+			for (std::size_t i = 0; i < count; ++i)
+			{
+				const RecognitionWindowGroup* group = job.entries[i].group ? findGroup(job.entries[i].group) : nullptr;
+				if (group && group->kind == RecognitionGroupKind::DashedLine)
+					for (std::size_t k = 0; k <= i; ++k) shapeAllowed[k] = 0;
+			}
 			const RecognitionWindowEntry& newest = job.entries.back();
 			const bool shapeEnabled = (job.switches & 1u) != 0;
 			const std::int64_t startQpc = CurrentQpc();
@@ -1798,16 +1916,169 @@ namespace Inkeys::Drawing::Draw3
 			{
 				ShapeGroupRecognitionOptions options;
 				options.maximumFullEvaluations = 0;
-				options.suffixStartAllowed = allowed;
+				options.suffixStartAllowed = shapeAllowed;
 				options.cancellation = cancellation;
 				options.dwell = job.dwell;
 				result = RecognizeShapeGroup(view, options, diagnostics);
 			}
-			// 闭合图形没有胜出时，对末尾这一笔做直线判定：直线拉直开启、普通笔迹（普通笔与硬笔都存成 Pen）、
-			// 真实抬笔或续接到期结束的笔。替换图形与它的瓦片足迹在这里构造，落地仍走普通纠正。
+			// 线形纠正（直线拉直位）：闭合图形没有胜出时，先看虚线，再看多笔直线与延伸，最后才是末尾单笔的直线判定。
+			// 都只对普通笔迹（普通笔与硬笔都存成 Pen）、真实抬笔或续接到期结束的末尾；停留任务只做末尾单笔。
 			std::optional<CV::LineRecognitionResult> line;
 			bool lineResult = false;
+			RecognitionProposalKind lineKind = RecognitionProposalKind::Line;
+			CV::InkPoint lineStart = {}, lineEnd = {};
+			float lineWidth = 0.0f;
+			CV::LineUnits lineUnits = {};
 			const RecognitionStroke& tail = *newest.record;
+			const bool lineTail = (job.switches & 2u) != 0 && tail.style.inkType == StoredInkType::Pen &&
+				(tail.endReason == RecognitionStrokeEndReason::PenUp || tail.endReason == RecognitionStrokeEndReason::ReconnectExpired);
+			// 被接受的多笔线形：构造替换（虚线用预设虚线）并作为结果，胜出的是窗口末尾的 strokeCount 笔。
+			const auto acceptLineGroup = [&](std::size_t strokeCount, const CV::LineGroupResult& group, RecognitionProposalKind kind)
+			{
+				std::optional<InkStroke> replacement = BuildLineCorrectionStroke(group.start, group.end, tail.style, group.width,
+					kind == RecognitionProposalKind::DashedLine ? draw3::shapes::LinePattern::Dashed : draw3::shapes::LinePattern::Solid);
+				std::optional<StrokeTileFootprint> footprint = replacement ? BuildStrokeTileFootprint(*replacement) : std::nullopt;
+				if (!footprint) return false;
+				CV::ShapeHypothesis winner;
+				winner.outputType = CV::ShapeType::Line;
+				winner.quality = group.quality;
+				result.emplace(strokeCount, winner, std::move(*replacement), std::move(*footprint));
+				lineResult = true;
+				lineKind = kind;
+				lineStart = group.start;
+				lineEnd = group.end;
+				lineWidth = group.width;
+				lineUnits = { group.features.tier, group.features.unitPerPixelX, group.features.unitPerPixelY };
+				return true;
+			};
+			if (!result && lineTail && !job.dwell && !(cancellation && cancellation->Requested()))
+			{
+				// 末尾向前连续、样式相同的普通笔画；紧挨在它们前面的一个组（虚线组或直线组）可以整组带上（延长、延伸）。
+				std::size_t runStart = count - 1;
+				while (runStart > 0 && job.entries[runStart - 1].group == 0 && job.entries[runStart - 1].record &&
+					StylesMatch(job.entries[runStart - 1].record->style, tail.style)) --runStart;
+				const RecognitionWindowGroup* leading = nullptr;
+				std::size_t groupBegin = runStart;
+				if (runStart > 0 && job.entries[runStart - 1].group != 0)
+				{
+					const std::uint32_t id = job.entries[runStart - 1].group;
+					const RecognitionWindowGroup* found = findGroup(id);
+					groupBegin = runStart - 1;
+					while (groupBegin > 0 && job.entries[groupBegin - 1].group == id) --groupBegin;
+					bool styled = found != nullptr && allowed[groupBegin] != 0;
+					for (std::size_t i = groupBegin; styled && i < runStart; ++i)
+						styled = job.entries[i].record && StylesMatch(job.entries[i].record->style, tail.style);
+					if (styled) leading = found;
+				}
+				const std::size_t first = leading ? groupBegin : runStart;
+				const double fallbackFrequency = tail.motion.qpcFrequency > 0 ? static_cast<double>(tail.motion.qpcFrequency) : 0.0;
+				std::vector<LinePieceData> data(count - first);
+				std::vector<CV::LinePiece> pieces;
+				pieces.reserve(data.size());
+				for (std::size_t i = 0; i < data.size(); ++i)
+				{
+					FillLinePiece(*job.entries[first + i].record, fallbackFrequency, data[i]);
+					pieces.push_back(data[i].piece);
+				}
+				// 续画已落地的虚线：组的原稿映射到落地时的那条线上（落地可能经过相邻拼接，有横移、沿线移动或旋转）——
+				// 先投影到那条线，再沿线线性伸缩使原稿两端与落地两端重合，组内节长与间隔的比例不变；
+				// 新节与组的接缝因此按看得见的端点量。只改判定用的副本，原稿不改，撤回仍显示原稿。
+				if (leading && leading->kind == RecognitionGroupKind::DashedLine && leading->lineWidth > 0.0f)
+				{
+					const double ax = leading->lineStart.x, ay = leading->lineStart.y;
+					const double dx = leading->lineEnd.x - ax, dy = leading->lineEnd.y - ay;
+					const double length2 = dx * dx + dy * dy;
+					double low = std::numeric_limits<double>::infinity(), high = -std::numeric_limits<double>::infinity();
+					const auto along = [&](const CV::InkPoint& point) { return ((point.x - ax) * dx + (point.y - ay) * dy) / length2; };
+					if (length2 > 0.0)
+						for (std::size_t i = groupBegin; i < runStart; ++i)
+							for (const CV::InkPoint& point : data[i - first].points)
+							{
+								low = (std::min)(low, along(point));
+								high = (std::max)(high, along(point));
+							}
+					if (length2 > 0.0 && high - low > 1e-6)
+						for (std::size_t i = groupBegin; i < runStart; ++i)
+							for (CV::InkPoint& point : data[i - first].points)
+							{
+								const double t = (along(point) - low) / (high - low);
+								point.x = static_cast<float>(ax + t * dx);
+								point.y = static_cast<float>(ay + t * dy);
+							}
+				}
+				const auto piecesFrom = [&](std::size_t from) { return std::span<const CV::LinePiece>(pieces).subspan(from - first); };
+				const auto contextFrom = [&](std::size_t from)
+				{
+					return ResolveRecognitionGroupContext(std::span<const RecognitionStroke* const>(view).subspan(from));
+				};
+				std::optional<ShapeRecognitionDatasetDiagnostics::LineGroupTrace> dashedTrace, multiTrace;
+				const auto trace = [&](std::optional<ShapeRecognitionDatasetDiagnostics::LineGroupTrace>& slot, const char* kind,
+					std::size_t from, const CV::LineGroupResult& value)
+				{
+					if (diagnostics && (!slot || value.accepted)) slot = ShapeRecognitionDatasetDiagnostics::LineGroupTrace{ kind, count - from, value };
+				};
+				// 虚线：续画延长已落地的虚线（组整体带上），否则末尾若干节从长到短找第一条成立的。
+				if (leading && leading->kind == RecognitionGroupKind::DashedLine)
+				{
+					CV::DashedLineInput input;
+					input.pieces = piecesFrom(groupBegin);
+					input.leadingGroupCount = runStart - groupBegin;
+					input.context = contextFrom(groupBegin);
+					input.cancellation = cancellation;
+					const CV::LineGroupResult value = CV::RecognizeDashedLine(input);
+					trace(dashedTrace, "dashed_extend", groupBegin, value);
+					if (value.accepted) (void)acceptLineGroup(count - groupBegin, value, RecognitionProposalKind::DashedLine);
+				}
+				for (std::size_t from = runStart; !result && from + 3 <= count; ++from)
+				{
+					CV::DashedLineInput input;
+					input.pieces = piecesFrom(from);
+					input.context = contextFrom(from);
+					input.cancellation = cancellation;
+					const CV::LineGroupResult value = CV::RecognizeDashedLine(input);
+					trace(dashedTrace, "dashed", from, value);
+					if (value.accepted) (void)acceptLineGroup(count - from, value, RecognitionProposalKind::DashedLine);
+					if (value.reason == CV::LineGroupRejectReason::Cancelled) break;
+				}
+				// 多笔直线：先延伸紧挨着的已纠正直线（新笔不做运动判定），再看末尾若干笔原始手绘合成一条。
+				if (!result && leading && leading->kind == RecognitionGroupKind::Line && leading->lineWidth > 0.0f && runStart < count)
+				{
+					CV::MultiStrokeLineInput input;
+					input.pieces = piecesFrom(runStart);
+					input.hasAnchor = true;
+					input.anchorStart = leading->lineStart;
+					input.anchorEnd = leading->lineEnd;
+					input.anchorWidth = leading->lineWidth;
+					input.context = contextFrom(runStart);
+					input.cancellation = cancellation;
+					const CV::LineGroupResult value = CV::RecognizeMultiStrokeLine(input);
+					trace(multiTrace, "line_extend", groupBegin, value);
+					if (value.accepted) (void)acceptLineGroup(count - groupBegin, value, RecognitionProposalKind::Line);
+				}
+				if (!result && runStart + 2 <= count)
+				{
+					std::vector<CV::LineContextStroke> previous;
+					previous.reserve(count);
+					for (std::size_t i = 0; i < count; ++i) previous.push_back(LineContextOf(*job.entries[i].record, fallbackFrequency));
+					for (std::size_t from = runStart; !result && from + 2 <= count; ++from)
+					{
+						CV::MultiStrokeLineInput input;
+						input.pieces = piecesFrom(from);
+						input.context = contextFrom(from);
+						input.previous = std::span<const CV::LineContextStroke>(previous).first(from);
+						input.cancellation = cancellation;
+						const CV::LineGroupResult value = CV::RecognizeMultiStrokeLine(input);
+						trace(multiTrace, "multi", from, value);
+						if (value.accepted) (void)acceptLineGroup(count - from, value, RecognitionProposalKind::Line);
+						if (value.reason == CV::LineGroupRejectReason::Cancelled) break;
+					}
+				}
+				if (diagnostics)
+				{
+					if (dashedTrace) diagnostics->lineGroups.push_back(*dashedTrace);
+					if (multiTrace) diagnostics->lineGroups.push_back(*multiTrace);
+				}
+			}
 			if (!result && (job.switches & 2u) != 0 && tail.style.inkType == StoredInkType::Pen &&
 				(job.dwell || tail.endReason == RecognitionStrokeEndReason::PenUp || tail.endReason == RecognitionStrokeEndReason::ReconnectExpired) &&
 				!(cancellation && cancellation->Requested()))
@@ -1832,6 +2103,11 @@ namespace Inkeys::Drawing::Draw3
 							winner.quality = line->quality;
 							result.emplace(1, winner, std::move(*replacement), std::move(*footprint));
 							lineResult = true;
+							lineKind = RecognitionProposalKind::Line;
+							lineStart = line->start;
+							lineEnd = line->end;
+							lineWidth = *median;
+							lineUnits = { line->features.tier, line->features.unitPerPixelX, line->features.unitPerPixelY };
 						}
 					}
 				}
@@ -1850,7 +2126,21 @@ namespace Inkeys::Drawing::Draw3
 				value.id = nextRecognitionProposalId.fetch_add(1, std::memory_order_relaxed);
 				value.jobId = job.id;
 				value.rewriteVersion = job.rewriteVersion;
-				value.kind = lineResult ? RecognitionProposalKind::Line : RecognitionProposalKind::Shape;
+				value.kind = lineResult ? lineKind : RecognitionProposalKind::Shape;
+				if (lineResult)
+				{
+					value.hasLineGeometry = true;
+					value.lineStart = value.lineFinalStart = lineStart;
+					value.lineEnd = value.lineFinalEnd = lineEnd;
+					value.lineWidth = lineWidth;
+					value.lineUnits = lineUnits;
+				}
+				// 暂扣从最后一节的真实抬起算起（续接到期结束的笔，提交比抬起晚一个续接窗口）。
+				// 运动采集被截断时最后的抬起可能没进数组，改用提交时刻。
+				value.tailLiftQpc = newest.record->commitQpc;
+				if (!newest.record->motion.truncated)
+					for (auto it = newest.record->motion.input.rbegin(); it != newest.record->motion.input.rend(); ++it)
+						if (it->phase == 2 && !it->synthetic) { value.tailLiftQpc = it->qpc; break; }
 				value.pageGuid = newest.record->pageGuid;
 				value.sceneGeneration = newest.record->sceneGeneration;
 				value.interactionGeneration = newest.record->interactionGeneration;
@@ -1894,7 +2184,7 @@ namespace Inkeys::Drawing::Draw3
 				if (lineResult)
 				{
 					diagnostics->accepted = true;
-					diagnostics->acceptedStrokeCount = 1;
+					diagnostics->acceptedStrokeCount = result ? result->strokeCount : 1;
 					diagnostics->acceptedType = CV::ShapeType::Line;
 				}
 			}
@@ -2017,6 +2307,18 @@ namespace Inkeys::Drawing::Draw3
 		return inFlightJob_;
 	}
 
+	void RecognitionScheduler::RewindCursor(std::uint64_t origin) noexcept
+	{
+		if (!inFlightJob_) cursorOrigin_ = (std::min)(cursorOrigin_, origin);
+	}
+
+	bool RecognitionScheduler::HasPendingRecord() const noexcept
+	{
+		for (const RecognitionWindowEntry& entry : entries_)
+			if (entry.record && entry.record->originId >= cursorOrigin_ && entry.group == 0) return true;
+		return false;
+	}
+
 	void RecognitionScheduler::Settle(std::uint64_t jobId) noexcept
 	{
 		if (!jobId || jobId != inFlightJob_) return;
@@ -2061,7 +2363,7 @@ namespace Inkeys::Drawing::Draw3
 			for (const std::uint64_t origin : landing.origins) find(origin)->group = id;
 			for (const auto& [origin, item] : landing.reappended)
 				if (RecognitionWindowEntry* entry = find(origin)) entry->item = item;
-			groups_.push_back({ id, landing.representative });
+			groups_.push_back({ id, landing.representative, landing.kind, landing.lineStart, landing.lineEnd, landing.lineWidth });
 			// 原样恢复的后来各笔：仍是普通笔画，换上新的历史项与内容戳。
 			for (const auto& restored : landing.restored)
 			{

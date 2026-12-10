@@ -175,6 +175,83 @@ namespace Inkeys::CV
 		{
 			return (std::max)(stroke.right - stroke.left, stroke.bottom - stroke.top);
 		}
+
+		// 判定单位：桌面档与间接输入用 DIP；大屏档（屏幕笔与手指）标尺可信时用毫米，否则用虚拟毫米
+		// （DIP × 1000 / 屏幕短边 DIP，屏幕尺寸未知时短边按 1080 DIP）。长度、速度、加速度都用同一单位。
+		struct Units
+		{
+			LineTier tier = LineTier::DesktopPen;
+			double ux = 1.0, uy = 1.0;
+			bool physical = false;
+		};
+
+		Units ResolveUnits(const ShapeRecognitionContext& context) noexcept
+		{
+			Units result;
+			const double dipX = context.dipPerPixelX > 0.0f && std::isfinite(context.dipPerPixelX) ? context.dipPerPixelX : 1.0;
+			const double dipY = context.dipPerPixelY > 0.0f && std::isfinite(context.dipPerPixelY) ? context.dipPerPixelY : 1.0;
+			const bool large = context.deviceMode == ShapeDeviceMode::LargeTouch && context.inputClass != ShapeInputClass::Indirect;
+			result.ux = dipX;
+			result.uy = dipY;
+			if (!large) result.tier = context.inputClass == ShapeInputClass::DirectTouch ? LineTier::DesktopTouch : LineTier::DesktopPen;
+			else
+			{
+				result.tier = LineTier::LargeScreen;
+				if (context.physicalScaleTrusted && context.millimetersPerDipX > 0.0f && context.millimetersPerDipY > 0.0f)
+				{
+					result.ux = dipX * context.millimetersPerDipX;
+					result.uy = dipY * context.millimetersPerDipY;
+					result.physical = true;
+				}
+				else
+				{
+					const double shortSide = context.screenShortSideDip > 0.0f ? context.screenShortSideDip : 1080.0;
+					result.ux = dipX * 1000.0 / shortSide;
+					result.uy = dipY * 1000.0 / shortSide;
+				}
+			}
+			return result;
+		}
+
+		// 直线拉直的容差 T(L)。
+		double Tolerance(const TierParameters& p, double length) noexcept
+		{
+			return std::clamp(p.toleranceBase + p.toleranceSlope * length,
+				static_cast<double>(p.toleranceFloor), static_cast<double>(p.toleranceCap));
+		}
+
+		// 书写语境：与上一笔间隔短、挨得近，且长度不到周围字迹的 2.5 倍时视为书写。
+		// current 已换算到判定单位；previous 是画布 px（这里逐笔换算），最旧在前。
+		bool IsWriting(std::span<const LineContextStroke> previous, const LineContextStroke& current, double chord,
+			const TierParameters& p, double ux, double uy, std::uint32_t& chainCount, float& writingSize)
+		{
+			std::vector<LineContextStroke> chain;
+			const std::size_t first = previous.size() > kWritingChain ? previous.size() - kWritingChain : 0;
+			const LineContextStroke* later = &current;
+			for (std::size_t i = previous.size(); i-- > first;)
+			{
+				LineContextStroke stroke = previous[i];
+				stroke.left = static_cast<float>(stroke.left * ux); stroke.right = static_cast<float>(stroke.right * ux);
+				stroke.top = static_cast<float>(stroke.top * uy); stroke.bottom = static_cast<float>(stroke.bottom * uy);
+				stroke.width = static_cast<float>(stroke.width * std::sqrt(ux * uy));
+				const double gapSeconds = later->startTime - stroke.endTime;
+				const float reach = later == &current
+					? static_cast<float>((std::max)(0.5 * chord, static_cast<double>(LongSide(stroke))))
+					: (std::max)(LongSide(*later), LongSide(stroke));
+				if (!(gapSeconds <= kWritingGapSeconds && gapSeconds >= -0.05) || RectangleGap(*later, stroke) > reach) break;
+				if (LongSide(stroke) >= p.minimumLength) break; // 线条尺度的笔画不是字迹
+				chain.push_back(stroke);
+				later = &chain.back();
+			}
+			std::vector<float> sizes;
+			for (const LineContextStroke& stroke : chain)
+				if (LongSide(stroke) >= 2.0f * stroke.width) sizes.push_back(LongSide(stroke)); // 点不计入
+			chainCount = static_cast<std::uint32_t>(chain.size());
+			if (sizes.empty()) return false;
+			std::nth_element(sizes.begin(), sizes.begin() + static_cast<std::ptrdiff_t>(sizes.size() / 2), sizes.end());
+			writingSize = sizes[sizes.size() / 2];
+			return chord < kWritingSizeRatio * writingSize;
+		}
 	}
 
 	const char* LineRejectReasonName(LineRejectReason reason) noexcept
@@ -224,30 +301,10 @@ namespace Inkeys::CV
 		const auto cancelled = [&] { return input.cancellation && input.cancellation->Requested(); };
 		try
 		{
-			// 判定单位：桌面档与间接输入用 DIP；大屏档（屏幕笔与手指）标尺可信时用毫米，否则用虚拟毫米
-			// （DIP × 1000 / 屏幕短边 DIP，屏幕尺寸未知时短边按 1080 DIP）。长度、速度、加速度都用同一单位。
-			const ShapeRecognitionContext& context = input.context;
-			const double dipX = context.dipPerPixelX > 0.0f && std::isfinite(context.dipPerPixelX) ? context.dipPerPixelX : 1.0;
-			const double dipY = context.dipPerPixelY > 0.0f && std::isfinite(context.dipPerPixelY) ? context.dipPerPixelY : 1.0;
-			const bool large = context.deviceMode == ShapeDeviceMode::LargeTouch && context.inputClass != ShapeInputClass::Indirect;
-			double ux = dipX, uy = dipY;
-			if (!large) f.tier = context.inputClass == ShapeInputClass::DirectTouch ? LineTier::DesktopTouch : LineTier::DesktopPen;
-			else
-			{
-				f.tier = LineTier::LargeScreen;
-				if (context.physicalScaleTrusted && context.millimetersPerDipX > 0.0f && context.millimetersPerDipY > 0.0f)
-				{
-					ux = dipX * context.millimetersPerDipX;
-					uy = dipY * context.millimetersPerDipY;
-					f.physicalUnit = true;
-				}
-				else
-				{
-					const double shortSide = context.screenShortSideDip > 0.0f ? context.screenShortSideDip : 1080.0;
-					ux = dipX * 1000.0 / shortSide;
-					uy = dipY * 1000.0 / shortSide;
-				}
-			}
+			const Units units = ResolveUnits(input.context);
+			const double ux = units.ux, uy = units.uy;
+			f.tier = units.tier;
+			f.physicalUnit = units.physical;
 			f.unitPerPixelX = static_cast<float>(ux);
 			f.unitPerPixelY = static_cast<float>(uy);
 			const TierParameters& p = kTiers[static_cast<std::size_t>(f.tier)];
@@ -369,11 +426,13 @@ namespace Inkeys::CV
 			const Vec chordVector = Sub(b, a);
 			const double chord = Length(chordVector);
 			f.chord = static_cast<float>(chord);
-			if (!std::isfinite(chord) || chord < p.minimumLength) return reject(LineRejectReason::TooShort);
+			if (!std::isfinite(chord) || chord <= 0.0 || (!input.motionPiece && chord < p.minimumLength))
+				return reject(LineRejectReason::TooShort);
 			const Vec u = Scale(chordVector, 1.0 / chord), n{ -u.y, u.x };
 			const auto frame = [&](Vec point) { const Vec d = Sub(point, a); return Vec{ Dot(d, u), Dot(d, n) }; };
 
-			// 书写语境：与上一笔间隔短、挨得近，且长度不到周围字迹的 2.5 倍时视为书写。
+			// 书写语境：与上一笔间隔短、挨得近，且长度不到周围字迹的 2.5 倍时视为书写（逐笔运动模式在整体上判定）。
+			if (!input.motionPiece)
 			{
 				LineContextStroke current;
 				const auto bounds = [&](Vec point)
@@ -387,34 +446,8 @@ namespace Inkeys::CV
 				current.top = current.bottom = static_cast<float>(path.front().y);
 				for (const Vec& point : path) bounds(point);
 				current.startTime = input.startTime;
-				std::vector<LineContextStroke> chain;
-				const std::size_t first = input.previous.size() > kWritingChain ? input.previous.size() - kWritingChain : 0;
-				const LineContextStroke* later = &current;
-				for (std::size_t i = input.previous.size(); i-- > first;)
-				{
-					LineContextStroke stroke = input.previous[i];
-					stroke.left = static_cast<float>(stroke.left * ux); stroke.right = static_cast<float>(stroke.right * ux);
-					stroke.top = static_cast<float>(stroke.top * uy); stroke.bottom = static_cast<float>(stroke.bottom * uy);
-					stroke.width = static_cast<float>(stroke.width * std::sqrt(ux * uy));
-					const double gapSeconds = later->startTime - stroke.endTime;
-					const float reach = later == &current
-						? static_cast<float>((std::max)(0.5 * chord, static_cast<double>(LongSide(stroke))))
-						: (std::max)(LongSide(*later), LongSide(stroke));
-					if (!(gapSeconds <= kWritingGapSeconds && gapSeconds >= -0.05) || RectangleGap(*later, stroke) > reach) break;
-					if (LongSide(stroke) >= p.minimumLength) break; // 线条尺度的笔画不是字迹
-					chain.push_back(stroke);
-					later = &chain.back();
-				}
-				std::vector<float> sizes;
-				for (const LineContextStroke& stroke : chain)
-					if (LongSide(stroke) >= 2.0f * stroke.width) sizes.push_back(LongSide(stroke)); // 点不计入
-				f.writingChain = static_cast<std::uint32_t>(chain.size());
-				if (!sizes.empty())
-				{
-					std::nth_element(sizes.begin(), sizes.begin() + static_cast<std::ptrdiff_t>(sizes.size() / 2), sizes.end());
-					f.writingSize = sizes[sizes.size() / 2];
-					if (chord < kWritingSizeRatio * f.writingSize) return reject(LineRejectReason::Writing);
-				}
+				if (IsWriting(input.previous, current, chord, p, ux, uy, f.writingChain, f.writingSize))
+					return reject(LineRejectReason::Writing);
 			}
 			if (cancelled()) return reject(LineRejectReason::Cancelled);
 
@@ -541,6 +574,7 @@ namespace Inkeys::CV
 			f.tolerance = static_cast<float>(tolerance);
 
 			// 波浪：平滑后的横向偏离按局部幅度的滞回计数显著的转折。
+			if (!input.motionPiece)
 			{
 				const std::size_t window = (std::max)(std::size_t{ 1 }, local.size() / 32);
 				std::vector<double> y(local.size(), 0.0);
@@ -736,7 +770,8 @@ namespace Inkeys::CV
 			f.relaxedTolerance = static_cast<float>(relaxed);
 
 			// 折角：窗口内的方向变化（窗口为弦长的 8%）；附近有速度谷且没有修正证据时用较小门槛。
-			// 端部另看末端/起端小钩：端部一小段与主体方向的夹角。
+			// 端部另看末端/起端小钩：端部一小段与主体方向的夹角。（逐笔运动模式在整体上判定几何。）
+			if (!input.motionPiece)
 			{
 				const std::size_t w = (std::max)(std::size_t{ 3 }, static_cast<std::size_t>(0.08 * chord / (std::max)(step, 1e-9)));
 				double best = 0.0;
@@ -802,14 +837,16 @@ namespace Inkeys::CV
 				const bool bellShaped = (f.speedPeaks <= 1 && f.bell >= f.bellThreshold) ||
 					(f.speedPeaks == 2 && f.correction > 0.0f);
 				// 停留模式不看速度：弧线只由放宽后的偏离判定。
-				if (!input.dwell && f.bowOneSided && maxDeviation / chord > p.straightRatio && !(bellShaped || f.correction > 0.0f))
+				if (!input.dwell && !input.motionPiece && f.bowOneSided && maxDeviation / chord > p.straightRatio &&
+					!(bellShaped || f.correction > 0.0f))
 					return reject(LineRejectReason::Arc);
 				// 有目标的直线是一次奔向终点的运动；速度剖面接近匀速（峰均比低）且没有修正证据的笔画不拉直。
 				// 只看“平不平”，不看峰的个数：慢而仔细地画线常有好几次子运动。
 				if (!input.dwell && f.bell < f.bellThreshold && f.correction <= 0.0f) return reject(LineRejectReason::SpeedProfile);
 			}
 
-			if (maxDeviation > relaxed || area / chord > p.meanRatio * relaxed) return reject(LineRejectReason::Deviation);
+			if (!input.motionPiece && (maxDeviation > relaxed || area / chord > p.meanRatio * relaxed))
+				return reject(LineRejectReason::Deviation);
 			result.accepted = true;
 			result.reason = LineRejectReason::None;
 			result.start = startPixel;
@@ -821,5 +858,732 @@ namespace Inkeys::CV
 		{
 			return reject(LineRejectReason::InvalidInput);
 		}
+	}
+
+	namespace
+	{
+		// 多笔线形的分档参数（初值，靠实机日志标定；单位同直线拉直：桌面 DIP，大屏毫米或虚拟毫米）。
+		struct GroupParameters
+		{
+			// 虚线：单节最长、单节最短的绝对下限、总长下限。
+			float dashMaximum, dashMinimumFloor, dashSpanMinimum;
+			// 方向：每笔与整体拟合线的夹角；折线：前后半各自拟合的夹角（度）。
+			float pieceAngleDegrees, polylineDegrees;
+			// 间隙：虚线间隔的下限 G0 与实线接续的上限 G_join 的绝对下限。
+			float gapMinimumFloor, joinFloor;
+			// 相邻拼接：近端距离、方向夹角（度）。
+			float snapDistance, snapDegrees;
+		};
+		constexpr std::array<GroupParameters, 3> kGroupTiers = { {
+			{ 72.0f, 6.0f, 60.0f, 15.0f, 10.0f, 6.0f, 12.0f, 24.0f, 10.0f },
+			{ 96.0f, 8.0f, 80.0f, 18.0f, 12.0f, 8.0f, 16.0f, 32.0f, 12.0f },
+			{ 72.0f, 4.0f, 60.0f, 18.0f, 12.0f, 3.0f, 6.0f, 20.0f, 12.0f },
+		} };
+		// 虚线：单节相对最长（相对其余各节中位数）、单节直度（偏离 / 节长、路径 / 弦长）、间隙上限（相对节长与间隙的中位数）。
+		constexpr double kDashRelativeLength = 2.5;
+		constexpr double kDashStraightRatio = 0.2;
+		constexpr double kDashPathRatio = 1.3;
+		constexpr double kDashGapToPiece = 3.0;
+		constexpr double kDashGapToGap = 2.5;
+		constexpr double kDashTimeGapSeconds = 1.0;
+		constexpr double kDashCollinearRatio = 0.6;
+		// 多笔直线：可测笔的最短长度（相对最短可拉直长度）。
+		constexpr double kMotionPieceRatio = 0.5;
+		// 多笔直线与延伸：每笔在其余笔（与原线）之外至少要贡献的新长度（相对自身长度）；重描同一段不算接续。
+		constexpr double kContributionRatio = 0.1;
+
+		// 区间 [lo, hi] 减去若干区间的并集后剩下的长度。
+		double UncoveredLength(double lo, double hi, std::vector<std::pair<double, double>> others)
+		{
+			std::sort(others.begin(), others.end());
+			double uncovered = 0.0, cursor = lo;
+			for (const auto& [a, b] : others)
+			{
+				if (b <= cursor) continue;
+				if (a >= hi) break;
+				if (a > cursor) uncovered += (std::min)(a, hi) - cursor;
+				cursor = (std::max)(cursor, b);
+				if (cursor >= hi) break;
+			}
+			if (cursor < hi) uncovered += hi - cursor;
+			return uncovered;
+		}
+
+		double Median(std::vector<double> values)
+		{
+			if (values.empty()) return 0.0;
+			const std::size_t middle = values.size() / 2;
+			std::nth_element(values.begin(), values.begin() + static_cast<std::ptrdiff_t>(middle), values.end());
+			if (values.size() % 2 == 1) return values[middle];
+			const double upper = values[middle];
+			const double lower = *std::max_element(values.begin(), values.begin() + static_cast<std::ptrdiff_t>(middle));
+			return 0.5 * (lower + upper);
+		}
+
+		// 一笔在判定单位下的几何：去重后的点列、弦、路径长、笔宽中位数（单位与画布 px）。
+		struct Piece
+		{
+			std::vector<Vec> path;
+			Vec a, b;
+			double chord = 0.0, pathLength = 0.0;
+			double width = 0.0, widthPixels = 0.0;
+			double startTime = 0.0, endTime = 0.0;
+			// 投影区间（沿整体方向）。
+			double lo = 0.0, hi = 0.0;
+		};
+
+		bool PreparePiece(const LinePiece& source, double ux, double uy, Piece& piece)
+		{
+			std::vector<double> widths;
+			for (const InkPoint& point : source.points)
+			{
+				const Vec value{ point.x * ux, point.y * uy };
+				if (!Finite(value)) return false;
+				if (piece.path.empty() || Length(Sub(value, piece.path.back())) > 1e-6) piece.path.push_back(value);
+				if (std::isfinite(point.width) && point.width > 0.0f) widths.push_back(point.width);
+			}
+			if (piece.path.empty()) return false;
+			piece.a = piece.path.front();
+			piece.b = piece.path.back();
+			piece.chord = Length(Sub(piece.b, piece.a));
+			for (std::size_t i = 1; i < piece.path.size(); ++i) piece.pathLength += Length(Sub(piece.path[i], piece.path[i - 1]));
+			piece.widthPixels = Median(widths);
+			piece.width = piece.widthPixels * std::sqrt(ux * uy);
+			piece.startTime = source.startTime;
+			piece.endTime = source.endTime;
+			return true;
+		}
+
+		// 按弧长均匀取样（每笔至少两点），使长笔与短笔按长度计权。
+		void SamplePieces(const std::vector<Piece>& pieces, std::vector<Vec>& samples, std::vector<std::size_t>* owner = nullptr)
+		{
+			double total = 0.0;
+			for (const Piece& piece : pieces) total += piece.pathLength;
+			const double step = total > 0.0 ? total / 512.0 : 1.0;
+			for (std::size_t index = 0; index < pieces.size(); ++index)
+			{
+				const Piece& piece = pieces[index];
+				const std::size_t count = std::clamp<std::size_t>(static_cast<std::size_t>(piece.pathLength / step) + 2, 2, 256);
+				double length = 0.0;
+				const std::vector<Vec> resampled = piece.path.size() >= 2 ? Resample(piece.path, count, length)
+					: std::vector<Vec>(2, piece.path.front());
+				for (const Vec& point : resampled)
+				{
+					samples.push_back(point);
+					if (owner) owner->push_back(index);
+				}
+			}
+		}
+
+		// 总体最小二乘拟合：返回质心与主方向（单位向量）。点退化时返回假。
+		bool FitLine(const std::vector<Vec>& points, Vec& center, Vec& direction)
+		{
+			if (points.size() < 2) return false;
+			for (const Vec& point : points) center = Add(center, point);
+			center = Scale(center, 1.0 / static_cast<double>(points.size()));
+			double xx = 0.0, xy = 0.0, yy = 0.0;
+			for (const Vec& point : points)
+			{
+				const Vec d = Sub(point, center);
+				xx += d.x * d.x; xy += d.x * d.y; yy += d.y * d.y;
+			}
+			if (xx + yy <= 1e-12) return false;
+			const double angle = 0.5 * std::atan2(2.0 * xy, xx - yy);
+			direction = { std::cos(angle), std::sin(angle) };
+			return true;
+		}
+
+		// 两个方向的不分正反的夹角（度）。
+		double LineAngleDegrees(Vec a, Vec b) noexcept
+		{
+			const double la = Length(a), lb = Length(b);
+			if (la <= 0.0 || lb <= 0.0) return 0.0;
+			const double cosine = std::clamp(std::abs(Dot(a, b)) / (la * lb), 0.0, 1.0);
+			return std::acos(cosine) * 180.0 / kPi;
+		}
+
+		// 单笔往复（沿该笔自身的弦方向）：与直线拉直的往复判定同一规则。
+		bool PieceBacktracks(const Piece& piece, double noise)
+		{
+			if (piece.chord < 3.0 * noise || piece.path.size() < 3) return false;
+			const Vec u = Scale(Sub(piece.b, piece.a), 1.0 / piece.chord);
+			double runMax = -std::numeric_limits<double>::infinity(), depth = 0.0, total = 0.0, worst = 0.0;
+			for (const Vec& point : piece.path)
+			{
+				const double x = Dot(Sub(point, piece.a), u);
+				if (x >= runMax)
+				{
+					if (depth > noise) total += depth;
+					depth = 0.0;
+					runMax = x;
+					continue;
+				}
+				depth = (std::max)(depth, runMax - x);
+				worst = (std::max)(worst, runMax - x);
+			}
+			if (depth > noise) total += depth;
+			return worst > (std::max)(noise, kBacktrackChordRatio * piece.chord) || total / piece.chord > kBacktrackRatio;
+		}
+
+		InkPoint ToPixel(Vec point, double ux, double uy) noexcept
+		{
+			return { static_cast<float>(point.x / ux), static_cast<float>(point.y / uy), 0.0f };
+		}
+
+		// 一组笔各自拟合后的夹角（折线判定）；任一组点不足以定方向时返回 0。
+		double HalvesAngle(const std::vector<Piece>& pieces, std::size_t firstEnd, std::size_t secondBegin)
+		{
+			const std::vector<Piece> first(pieces.begin(), pieces.begin() + static_cast<std::ptrdiff_t>(firstEnd));
+			const std::vector<Piece> second(pieces.begin() + static_cast<std::ptrdiff_t>(secondBegin), pieces.end());
+			std::vector<Vec> a, b;
+			SamplePieces(first, a);
+			SamplePieces(second, b);
+			Vec ca, da, cb, db;
+			if (!FitLine(a, ca, da) || !FitLine(b, cb, db)) return 0.0;
+			return LineAngleDegrees(da, db);
+		}
+	}
+
+	const char* LineGroupRejectReasonName(LineGroupRejectReason reason) noexcept
+	{
+		switch (reason)
+		{
+		case LineGroupRejectReason::None: return "none";
+		case LineGroupRejectReason::InvalidInput: return "invalid_input";
+		case LineGroupRejectReason::TooFewPieces: return "too_few_pieces";
+		case LineGroupRejectReason::Dot: return "dot";
+		case LineGroupRejectReason::SegmentTooLong: return "segment_too_long";
+		case LineGroupRejectReason::SegmentNotStraight: return "segment_not_straight";
+		case LineGroupRejectReason::Direction: return "direction";
+		case LineGroupRejectReason::NotCollinear: return "not_collinear";
+		case LineGroupRejectReason::Polyline: return "polyline";
+		case LineGroupRejectReason::Order: return "order";
+		case LineGroupRejectReason::GapTooSmall: return "gap_too_small";
+		case LineGroupRejectReason::GapTooLarge: return "gap_too_large";
+		case LineGroupRejectReason::GapIrregular: return "gap_irregular";
+		case LineGroupRejectReason::TimeGap: return "time_gap";
+		case LineGroupRejectReason::TooShort: return "too_short";
+		case LineGroupRejectReason::Writing: return "writing";
+		case LineGroupRejectReason::Backtrack: return "backtrack";
+		case LineGroupRejectReason::Motion: return "motion";
+		case LineGroupRejectReason::MotionUnmeasured: return "motion_unmeasured";
+		case LineGroupRejectReason::Arc: return "arc";
+		case LineGroupRejectReason::Deviation: return "deviation";
+		case LineGroupRejectReason::Disconnected: return "disconnected";
+		case LineGroupRejectReason::NoExtension: return "no_extension";
+		case LineGroupRejectReason::Retrace: return "retrace";
+		case LineGroupRejectReason::DashLike: return "dash_like";
+		case LineGroupRejectReason::Cancelled: return "cancelled";
+		}
+		return "unknown";
+	}
+
+	LineUnits ResolveLineUnits(const ShapeRecognitionContext& context) noexcept
+	{
+		const Units units = ResolveUnits(context);
+		return { units.tier, static_cast<float>(units.ux), static_cast<float>(units.uy) };
+	}
+
+	LineGroupResult RecognizeDashedLine(const DashedLineInput& input) noexcept
+	{
+		LineGroupResult result;
+		LineGroupFeatures& f = result.features;
+		const auto reject = [&](LineGroupRejectReason reason)
+		{
+			result.accepted = false;
+			result.reason = reason;
+			return result;
+		};
+		const auto cancelled = [&] { return input.cancellation && input.cancellation->Requested(); };
+		try
+		{
+			const Units units = ResolveUnits(input.context);
+			const double ux = units.ux, uy = units.uy;
+			f.tier = units.tier;
+			f.unitPerPixelX = static_cast<float>(ux);
+			f.unitPerPixelY = static_cast<float>(uy);
+			const TierParameters& p = kTiers[static_cast<std::size_t>(units.tier)];
+			const GroupParameters& g = kGroupTiers[static_cast<std::size_t>(units.tier)];
+			f.pieceCount = static_cast<std::uint32_t>(input.pieces.size());
+			if (input.pieces.size() < 3) return reject(LineGroupRejectReason::TooFewPieces);
+			std::vector<Piece> pieces(input.pieces.size());
+			for (std::size_t i = 0; i < pieces.size(); ++i)
+				if (!PreparePiece(input.pieces[i], ux, uy, pieces[i])) return reject(LineGroupRejectReason::InvalidInput);
+			std::vector<double> widths, lengths;
+			for (const Piece& piece : pieces) { widths.push_back(piece.width); lengths.push_back(piece.chord); }
+			const double width = Median(widths);
+			f.width = static_cast<float>(width);
+
+			// 逐节：太短是点（点虚线），太长不是一节；每节自身要近似直线。
+			const double dashMinimum = (std::max)(3.0 * width, static_cast<double>(g.dashMinimumFloor));
+			f.minPiece = static_cast<float>(*std::min_element(lengths.begin(), lengths.end()));
+			f.maxPiece = static_cast<float>(*std::max_element(lengths.begin(), lengths.end()));
+			f.medianPiece = static_cast<float>(Median(lengths));
+			for (const Piece& piece : pieces)
+			{
+				if (piece.chord < dashMinimum) return reject(LineGroupRejectReason::Dot);
+				if (piece.chord > g.dashMaximum) return reject(LineGroupRejectReason::SegmentTooLong);
+				const Vec u = Scale(Sub(piece.b, piece.a), 1.0 / piece.chord);
+				double deviation = 0.0;
+				for (const Vec& point : piece.path) deviation = (std::max)(deviation, std::abs(Cross(u, Sub(point, piece.a))));
+				if (piece.pathLength > kDashPathRatio * piece.chord ||
+					deviation > (std::max)(static_cast<double>(p.noise), kDashStraightRatio * piece.chord))
+					return reject(LineGroupRejectReason::SegmentNotStraight);
+			}
+			// 相对最长：中途没耐心拉出的一长截。
+			for (std::size_t i = 0; i < pieces.size(); ++i)
+			{
+				std::vector<double> others;
+				for (std::size_t k = 0; k < pieces.size(); ++k) if (k != i) others.push_back(pieces[k].chord);
+				if (pieces[i].chord > kDashRelativeLength * Median(others)) return reject(LineGroupRejectReason::SegmentTooLong);
+			}
+			if (cancelled()) return reject(LineGroupRejectReason::Cancelled);
+
+			// 整体拟合；方向朝向“首节 → 末节”。
+			std::vector<Vec> samples;
+			SamplePieces(pieces, samples);
+			Vec center, u;
+			if (!FitLine(samples, center, u)) return reject(LineGroupRejectReason::InvalidInput);
+			const auto mid = [](const Piece& piece) { return Scale(Add(piece.a, piece.b), 0.5); };
+			if (Dot(Sub(mid(pieces.back()), mid(pieces.front())), u) < 0.0) u = Scale(u, -1.0);
+			const Vec n{ -u.y, u.x };
+			for (const Piece& piece : pieces)
+			{
+				const double angle = LineAngleDegrees(Sub(piece.b, piece.a), u);
+				f.maxAngleDegrees = (std::max)(f.maxAngleDegrees, static_cast<float>(angle));
+				if (angle > g.pieceAngleDegrees) return reject(LineGroupRejectReason::Direction);
+			}
+			// 折线：前半与后半各自拟合（奇数时中间一节两边都算）。
+			const std::size_t half = pieces.size() / 2;
+			const double bend = HalvesAngle(pieces, pieces.size() - half, half);
+			f.polylineDegrees = static_cast<float>(bend);
+			if (bend > g.polylineDegrees) return reject(LineGroupRejectReason::Polyline);
+			// 投影区间与总长。
+			for (Piece& piece : pieces)
+			{
+				piece.lo = std::numeric_limits<double>::infinity();
+				piece.hi = -std::numeric_limits<double>::infinity();
+				for (const Vec& point : piece.path)
+				{
+					const double along = Dot(Sub(point, center), u);
+					piece.lo = (std::min)(piece.lo, along);
+					piece.hi = (std::max)(piece.hi, along);
+				}
+			}
+			const double span = pieces.back().hi - pieces.front().lo;
+			f.length = static_cast<float>(span);
+			const double tolerance = kDashCollinearRatio * Tolerance(p, span);
+			f.tolerance = static_cast<float>(tolerance);
+			// 平均偏离用等弧长样本；最大偏离用原始点（重采样会漏掉尖峰）。
+			double maxDeviation = 0.0, sumDeviation = 0.0;
+			for (const Vec& point : samples) sumDeviation += std::abs(Dot(Sub(point, center), n));
+			for (const Piece& piece : pieces)
+				for (const Vec& point : piece.path) maxDeviation = (std::max)(maxDeviation, std::abs(Dot(Sub(point, center), n)));
+			f.maxDeviation = static_cast<float>(maxDeviation);
+			f.meanDeviation = static_cast<float>(sumDeviation / static_cast<double>(samples.size()));
+			if (maxDeviation > tolerance) return reject(LineGroupRejectReason::NotCollinear);
+			// 顺序与间隙：按入库顺序沿线单调前进，节与节之间有间隔（相连的分段直线不是虚线）、间隔不过大也不过于不均。
+			std::vector<double> gaps;
+			for (std::size_t i = 1; i < pieces.size(); ++i)
+			{
+				if (pieces[i].lo < pieces[i - 1].hi - p.noise) return reject(LineGroupRejectReason::Order);
+				gaps.push_back(pieces[i].lo - pieces[i - 1].hi);
+			}
+			const double gapMinimum = (std::max)(1.5 * width, static_cast<double>(g.gapMinimumFloor));
+			const double medianGap = Median(gaps), medianPiece = Median(lengths);
+			f.minGap = static_cast<float>(*std::min_element(gaps.begin(), gaps.end()));
+			f.maxGap = static_cast<float>(*std::max_element(gaps.begin(), gaps.end()));
+			f.medianGap = static_cast<float>(medianGap);
+			for (const double gap : gaps)
+			{
+				if (gap < gapMinimum) return reject(LineGroupRejectReason::GapTooSmall);
+				if (gap > kDashGapToPiece * medianPiece) return reject(LineGroupRejectReason::GapTooLarge);
+				if (gap > kDashGapToGap * medianGap + p.noise) return reject(LineGroupRejectReason::GapIrregular);
+			}
+			// 节间时间：上一节抬笔到下一节落笔。已落地虚线组内部、以及组到第一条新节之间不查。
+			for (std::size_t i = 1; i < pieces.size(); ++i)
+			{
+				if (i <= input.leadingGroupCount) continue;
+				const double seconds = pieces[i].startTime - pieces[i - 1].endTime;
+				f.maxTimeGap = (std::max)(f.maxTimeGap, static_cast<float>(seconds));
+				if (seconds > kDashTimeGapSeconds) return reject(LineGroupRejectReason::TimeGap);
+			}
+			if (span < g.dashSpanMinimum) return reject(LineGroupRejectReason::TooShort);
+
+			std::vector<double> pixelWidths;
+			for (const Piece& piece : pieces) pixelWidths.push_back(piece.widthPixels);
+			result.accepted = true;
+			result.reason = LineGroupRejectReason::None;
+			result.start = ToPixel(Add(center, Scale(u, pieces.front().lo)), ux, uy);
+			result.end = ToPixel(Add(center, Scale(u, pieces.back().hi)), ux, uy);
+			result.width = static_cast<float>(Median(pixelWidths));
+			result.quality = static_cast<float>(std::clamp(1.0 - maxDeviation / (std::max)(tolerance, 1e-9), 0.0, 1.0));
+			return result;
+		}
+		catch (...)
+		{
+			return reject(LineGroupRejectReason::InvalidInput);
+		}
+	}
+
+	LineGroupResult RecognizeMultiStrokeLine(const MultiStrokeLineInput& input) noexcept
+	{
+		LineGroupResult result;
+		LineGroupFeatures& f = result.features;
+		const auto reject = [&](LineGroupRejectReason reason)
+		{
+			result.accepted = false;
+			result.reason = reason;
+			return result;
+		};
+		const auto cancelled = [&] { return input.cancellation && input.cancellation->Requested(); };
+		try
+		{
+			const Units units = ResolveUnits(input.context);
+			const double ux = units.ux, uy = units.uy;
+			f.tier = units.tier;
+			f.unitPerPixelX = static_cast<float>(ux);
+			f.unitPerPixelY = static_cast<float>(uy);
+			const TierParameters& p = kTiers[static_cast<std::size_t>(units.tier)];
+			const GroupParameters& g = kGroupTiers[static_cast<std::size_t>(units.tier)];
+			f.pieceCount = static_cast<std::uint32_t>(input.pieces.size());
+			if (input.pieces.empty() || (!input.hasAnchor && input.pieces.size() < 2)) return reject(LineGroupRejectReason::TooFewPieces);
+			std::vector<Piece> pieces(input.pieces.size());
+			for (std::size_t i = 0; i < pieces.size(); ++i)
+				if (!PreparePiece(input.pieces[i], ux, uy, pieces[i])) return reject(LineGroupRejectReason::InvalidInput);
+			std::vector<double> widths;
+			for (const Piece& piece : pieces) widths.push_back(piece.width);
+			const double width = Median(widths);
+			f.width = static_cast<float>(width);
+			// 太短（与笔宽、噪声同量级）的笔没有可靠方向，不判方向。
+			const double directionMinimum = (std::max)(3.0 * width, 3.0 * static_cast<double>(p.noise));
+			// 单笔内部不允许超过阈值的折返（衔接处的重合不算）。
+			for (const Piece& piece : pieces)
+				if (PieceBacktracks(piece, p.noise)) return reject(LineGroupRejectReason::Backtrack);
+			const double joinMaximum = (std::max)(3.0 * width, static_cast<double>(g.joinFloor));
+
+			// 方向与原点：延伸时固定为原线方向（原线不旋转）；原始多笔时整体拟合。
+			Vec origin, u;
+			std::vector<Vec> samples;
+			SamplePieces(pieces, samples);
+			double anchorLength = 0.0;
+			if (input.hasAnchor)
+			{
+				origin = { input.anchorStart.x * ux, input.anchorStart.y * uy };
+				const Vec end{ input.anchorEnd.x * ux, input.anchorEnd.y * uy };
+				anchorLength = Length(Sub(end, origin));
+				if (!Finite(origin) || !Finite(end) || !(anchorLength > 0.0)) return reject(LineGroupRejectReason::InvalidInput);
+				u = Scale(Sub(end, origin), 1.0 / anchorLength);
+			}
+			else
+			{
+				if (!FitLine(samples, origin, u)) return reject(LineGroupRejectReason::InvalidInput);
+				const auto mid = [](const Piece& piece) { return Scale(Add(piece.a, piece.b), 0.5); };
+				if (Dot(Sub(mid(pieces.back()), mid(pieces.front())), u) < 0.0) u = Scale(u, -1.0);
+			}
+			const Vec n{ -u.y, u.x };
+			for (const Piece& piece : pieces)
+			{
+				if (piece.chord < directionMinimum) continue;
+				const double angle = LineAngleDegrees(Sub(piece.b, piece.a), u);
+				f.maxAngleDegrees = (std::max)(f.maxAngleDegrees, static_cast<float>(angle));
+				if (angle > g.pieceAngleDegrees) return reject(LineGroupRejectReason::Direction);
+			}
+			// 投影区间的并集必须连通：相邻区间的空隙不超过实线接续上限，重合不限。
+			std::vector<std::pair<double, double>> intervals;
+			for (Piece& piece : pieces)
+			{
+				piece.lo = std::numeric_limits<double>::infinity();
+				piece.hi = -std::numeric_limits<double>::infinity();
+				for (const Vec& point : piece.path)
+				{
+					const double along = Dot(Sub(point, origin), u);
+					piece.lo = (std::min)(piece.lo, along);
+					piece.hi = (std::max)(piece.hi, along);
+				}
+				intervals.push_back({ piece.lo, piece.hi });
+			}
+			// 单笔沿整体方向的来回（弦长接近零的来回笔，按弦方向的往复判定抓不到）：正反两个方向各算最大回退，
+			// 取较小的那个；横向弯曲不算回退。
+			for (const Piece& piece : pieces)
+			{
+				double worst[2] = { 0.0, 0.0 };
+				for (int side = 0; side < 2; ++side)
+				{
+					double runMax = -std::numeric_limits<double>::infinity();
+					for (const Vec& point : piece.path)
+					{
+						const double x = (side == 0 ? 1.0 : -1.0) * Dot(Sub(point, origin), u);
+						runMax = (std::max)(runMax, x);
+						worst[side] = (std::max)(worst[side], runMax - x);
+					}
+				}
+				if ((std::min)(worst[0], worst[1]) > (std::max)(static_cast<double>(p.noise), kBacktrackChordRatio * (piece.hi - piece.lo)))
+					return reject(LineGroupRejectReason::Backtrack);
+			}
+			// 原始多笔：这组笔仍可能成为虚线（每笔都在虚线节长以内、按入库顺序节间都不超过 1 s）且某个接头空隙
+			// 已达虚线间隔下限时，留给虚线判定（第三节还没画时不能先合成实线，否则之后凑不成虚线）。
+			// 有一笔超出节长或节间超时，就不可能再成虚线，照常按实线判定。
+			bool dashEligible = !input.hasAnchor;
+			for (std::size_t i = 0; dashEligible && i < pieces.size(); ++i)
+				dashEligible = pieces[i].chord <= g.dashMaximum &&
+					(i == 0 || pieces[i].startTime - pieces[i - 1].endTime <= kDashTimeGapSeconds);
+			// 只有每个接头都隔着虚线间隔时才可能成虚线（有相接或重合的接头，虚线判定必然否决）。
+			if (dashEligible)
+			{
+				const double dashGap = (std::max)(1.5 * width, static_cast<double>(g.gapMinimumFloor));
+				std::vector<const Piece*> ordered;
+				for (const Piece& piece : pieces) ordered.push_back(&piece);
+				std::sort(ordered.begin(), ordered.end(), [](const Piece* x, const Piece* y) { return x->lo < y->lo; });
+				double reachHi = ordered.front()->hi;
+				bool allGapped = true;
+				for (std::size_t i = 1; i < ordered.size(); ++i)
+				{
+					allGapped = allGapped && ordered[i]->lo - reachHi >= dashGap;
+					reachHi = (std::max)(reachHi, ordered[i]->hi);
+				}
+				if (allGapped) return reject(LineGroupRejectReason::DashLike);
+			}
+			if (input.hasAnchor) intervals.push_back({ 0.0, anchorLength });
+			std::sort(intervals.begin(), intervals.end());
+			double reach = intervals.front().second, maxGap = 0.0;
+			for (std::size_t i = 1; i < intervals.size(); ++i)
+			{
+				maxGap = (std::max)(maxGap, intervals[i].first - reach);
+				reach = (std::max)(reach, intervals[i].second);
+			}
+			f.maxGap = static_cast<float>(maxGap);
+			if (maxGap > joinMaximum) return reject(LineGroupRejectReason::Disconnected);
+			// 衔接处的横向错位：沿线相邻的两笔，各自靠近对方的那一端到对方所在直线的距离不超过实线接续上限
+			// （平行错开的两笔整体拟合后可能仍在容差内）。延伸时看新笔近端到原线的距离。
+			{
+				const auto lineDistance = [](const Piece& line, Vec point)
+				{
+					const Vec d = Sub(line.b, line.a);
+					return std::abs(Cross(d, Sub(point, line.a))) / Length(d);
+				};
+				std::vector<const Piece*> ordered;
+				for (const Piece& piece : pieces) ordered.push_back(&piece);
+				std::sort(ordered.begin(), ordered.end(), [](const Piece* x, const Piece* y) { return x->lo < y->lo; });
+				const auto nearEndpoint = [&](const Piece& piece, bool low)
+				{
+					const double along = Dot(Sub(piece.a, origin), u), other = Dot(Sub(piece.b, origin), u);
+					return (along < other) == low ? piece.a : piece.b;
+				};
+				double offset = 0.0;
+				if (input.hasAnchor)
+				{
+					for (const Piece& piece : pieces)
+					{
+						// 新笔靠近原线的一端：投影落在原线区间内或离它最近的一端。
+						const Vec a = piece.a, b = piece.b;
+						const auto outside = [&](Vec point)
+						{
+							const double along = Dot(Sub(point, origin), u);
+							return along < 0.0 ? -along : along > anchorLength ? along - anchorLength : 0.0;
+						};
+						const Vec nearPoint = outside(a) <= outside(b) ? a : b;
+						offset = (std::max)(offset, std::abs(Dot(Sub(nearPoint, origin), n)));
+					}
+				}
+				else
+				{
+					for (std::size_t i = 1; i < ordered.size(); ++i)
+					{
+						const Piece& before = *ordered[i - 1];
+						const Piece& after = *ordered[i];
+						if (before.chord < directionMinimum || after.chord < directionMinimum) continue;
+						offset = (std::max)({ offset, lineDistance(before, nearEndpoint(after, true)),
+							lineDistance(after, nearEndpoint(before, false)) });
+					}
+				}
+				if (offset > joinMaximum) return reject(LineGroupRejectReason::NotCollinear);
+			}
+			// 接续而不是重描：每笔都要在其余笔（延伸时含原线）之外贡献足够的新长度；衔接处的重合不限长度。
+			for (std::size_t i = 0; i < pieces.size(); ++i)
+			{
+				std::vector<std::pair<double, double>> others;
+				for (std::size_t k = 0; k < pieces.size(); ++k) if (k != i) others.push_back({ pieces[k].lo, pieces[k].hi });
+				if (input.hasAnchor) others.push_back({ 0.0, anchorLength });
+				const double contribution = UncoveredLength(pieces[i].lo, pieces[i].hi, std::move(others));
+				// 延伸时短补笔（不到任何长度门槛）也可以：只要求超出噪声；原始多笔用较大的下限防重描。
+				const double floor = input.hasAnchor ? static_cast<double>(p.noise) : 2.0 * joinMaximum;
+				const double required = (std::max)(floor, kContributionRatio * (pieces[i].hi - pieces[i].lo));
+				if (contribution < required)
+					return reject(input.hasAnchor ? LineGroupRejectReason::NoExtension : LineGroupRejectReason::Retrace);
+			}
+			const double lo = intervals.front().first;
+			double hi = intervals.front().second;
+			for (const auto& interval : intervals) hi = (std::max)(hi, interval.second);
+			const double length = hi - lo;
+			f.length = static_cast<float>(length);
+			const double tolerance = Tolerance(p, length);
+			f.tolerance = static_cast<float>(tolerance);
+			// 平均偏离用等弧长样本；最大偏离用原始点（重采样会漏掉尖峰）。
+			double maxDeviation = 0.0, sumDeviation = 0.0;
+			for (const Vec& point : samples) sumDeviation += std::abs(Dot(Sub(point, origin), n));
+			for (const Piece& piece : pieces)
+				for (const Vec& point : piece.path) maxDeviation = (std::max)(maxDeviation, std::abs(Dot(Sub(point, origin), n)));
+			f.maxDeviation = static_cast<float>(maxDeviation);
+			f.meanDeviation = static_cast<float>(sumDeviation / static_cast<double>(samples.size()));
+			if (cancelled()) return reject(LineGroupRejectReason::Cancelled);
+
+			if (input.hasAnchor)
+			{
+				// 延伸：新笔不做运动判定；必须真正延伸出去（完全画在原线上的笔不吞掉）。
+				const double extension = (std::max)(-lo, hi - anchorLength);
+				f.extension = static_cast<float>(extension);
+				if (maxDeviation > tolerance) return reject(LineGroupRejectReason::Deviation);
+				if (!(extension > p.noise)) return reject(LineGroupRejectReason::NoExtension);
+				result.accepted = true;
+				result.reason = LineGroupRejectReason::None;
+				result.start = ToPixel(Add(origin, Scale(u, lo)), ux, uy);
+				result.end = ToPixel(Add(origin, Scale(u, hi)), ux, uy);
+				result.width = input.anchorWidth;
+				result.quality = static_cast<float>(std::clamp(1.0 - maxDeviation / (std::max)(tolerance, 1e-9), 0.0, 1.0));
+				return result;
+			}
+
+			// 原始多笔：折线（按笔分前后半）、长度、偏离、书写语境，然后逐笔运动判定。
+			if (pieces.size() >= 2 && pieces.front().chord >= directionMinimum && pieces.back().chord >= directionMinimum)
+			{
+				const std::size_t half = pieces.size() / 2;
+				const double bend = HalvesAngle(pieces, pieces.size() - half, half);
+				f.polylineDegrees = static_cast<float>(bend);
+				if (bend > g.polylineDegrees) return reject(LineGroupRejectReason::Polyline);
+			}
+			if (length < p.minimumLength) return reject(LineGroupRejectReason::TooShort);
+			if (maxDeviation > tolerance || f.meanDeviation > p.meanRatio * tolerance) return reject(LineGroupRejectReason::Deviation);
+			{
+				LineContextStroke current;
+				current.left = current.right = static_cast<float>(samples.front().x);
+				current.top = current.bottom = static_cast<float>(samples.front().y);
+				for (const Vec& point : samples)
+				{
+					current.left = (std::min)(current.left, static_cast<float>(point.x));
+					current.top = (std::min)(current.top, static_cast<float>(point.y));
+					current.right = (std::max)(current.right, static_cast<float>(point.x));
+					current.bottom = (std::max)(current.bottom, static_cast<float>(point.y));
+				}
+				current.startTime = pieces.front().startTime;
+				std::uint32_t chain = 0;
+				float size = 0.0f;
+				if (IsWriting(input.previous, current, length, p, ux, uy, chain, size)) return reject(LineGroupRejectReason::Writing);
+			}
+			// 逐笔运动判定：够长、运动数据完整的笔各自做出锋与速度剖面；太短的免检，但至少要有一笔可测。
+			const LineRecognitionResult* longest = nullptr;
+			std::vector<LineRecognitionResult> motions(pieces.size());
+			double longestChord = 0.0;
+			for (std::size_t i = 0; i < pieces.size(); ++i)
+			{
+				const LinePiece& source = input.pieces[i];
+				if (pieces[i].chord < kMotionPieceRatio * p.minimumLength || !source.motionComplete) continue;
+				LineRecognitionInput value;
+				value.points = source.points;
+				value.modeled = source.modeled;
+				value.input = source.input;
+				value.motionComplete = source.motionComplete;
+				value.context = input.context;
+				value.startTime = source.startTime;
+				value.cancellation = input.cancellation;
+				value.motionPiece = true;
+				motions[i] = RecognizeLine(value);
+				if (motions[i].reason == LineRejectReason::Cancelled) return reject(LineGroupRejectReason::Cancelled);
+				// 运动数据不足（太稀疏）时这一笔视为不可测。
+				if (motions[i].reason == LineRejectReason::MotionIncomplete || motions[i].reason == LineRejectReason::MissingEndpoint ||
+					motions[i].reason == LineRejectReason::InvalidInput) continue;
+				++f.measured;
+				if (!motions[i].accepted)
+				{
+					f.failedPiece = static_cast<std::int32_t>(i);
+					f.pieceReason = motions[i].reason;
+					return reject(LineGroupRejectReason::Motion);
+				}
+				if (pieces[i].chord > longestChord) { longestChord = pieces[i].chord; longest = &motions[i]; }
+			}
+			if (f.measured == 0 || !longest) return reject(LineGroupRejectReason::MotionUnmeasured);
+			// 圆弧：整体偏离主要在一侧、峰在中段、超出直区时，取最长可测笔的目标运动证据（与单笔同一规则）。
+			{
+				double oneSide = 0.0, beyond = 0.0, peakAlong = 0.0, peakY = 0.0;
+				for (const Vec& point : samples)
+				{
+					const double y = Dot(Sub(point, origin), n);
+					if (std::abs(y) > std::abs(peakY)) { peakY = y; peakAlong = Dot(Sub(point, origin), u); }
+				}
+				for (const Vec& point : samples)
+				{
+					const double y = Dot(Sub(point, origin), n);
+					if (std::abs(y) <= p.noise) continue;
+					beyond += 1.0;
+					if (y * peakY > 0.0) oneSide += 1.0;
+				}
+				const double position = length > 0.0 ? (peakAlong - lo) / length : 0.0;
+				const bool oneSided = beyond >= 0.5 * static_cast<double>(samples.size()) && beyond > 0.0 &&
+					oneSide / beyond >= kBowCoverage && position >= 0.25 && position <= 0.75;
+				const LineRecognitionFeatures& m = longest->features;
+				const bool aimed = (m.speedPeaks <= 1 && m.bell >= m.bellThreshold) || m.correction > 0.0f;
+				if (oneSided && maxDeviation / length > p.straightRatio && !aimed) return reject(LineGroupRejectReason::Arc);
+			}
+			std::vector<double> pixelWidths;
+			for (const Piece& piece : pieces) pixelWidths.push_back(piece.widthPixels);
+			result.accepted = true;
+			result.reason = LineGroupRejectReason::None;
+			result.start = ToPixel(Add(origin, Scale(u, lo)), ux, uy);
+			result.end = ToPixel(Add(origin, Scale(u, hi)), ux, uy);
+			result.width = static_cast<float>(Median(pixelWidths));
+			result.quality = static_cast<float>(std::clamp(1.0 - maxDeviation / (std::max)(tolerance, 1e-9), 0.0, 1.0));
+			return result;
+		}
+		catch (...)
+		{
+			return reject(LineGroupRejectReason::InvalidInput);
+		}
+	}
+
+	LineSnapResult SnapLineToNeighbor(InkPoint start, InkPoint end, InkPoint previousStart, InkPoint previousEnd,
+		const LineUnits& units) noexcept
+	{
+		LineSnapResult result;
+		result.start = start;
+		result.end = end;
+		const double ux = units.unitPerPixelX > 0.0f && std::isfinite(units.unitPerPixelX) ? units.unitPerPixelX : 1.0;
+		const double uy = units.unitPerPixelY > 0.0f && std::isfinite(units.unitPerPixelY) ? units.unitPerPixelY : 1.0;
+		const std::size_t tier = (std::min)(static_cast<std::size_t>(units.tier), kTiers.size() - 1);
+		const TierParameters& p = kTiers[tier];
+		const GroupParameters& g = kGroupTiers[tier];
+		const Vec ends[2] = { { start.x * ux, start.y * uy }, { end.x * ux, end.y * uy } };
+		const Vec previous[2] = { { previousStart.x * ux, previousStart.y * uy }, { previousEnd.x * ux, previousEnd.y * uy } };
+		for (const Vec& point : ends) if (!Finite(point)) return result;
+		for (const Vec& point : previous) if (!Finite(point)) return result;
+		const double newLength = Length(Sub(ends[1], ends[0]));
+		const double previousLength = Length(Sub(previous[1], previous[0]));
+		if (!(newLength > 0.0) || !(previousLength > 0.0)) return result;
+		if (LineAngleDegrees(Sub(ends[1], ends[0]), Sub(previous[1], previous[0])) > g.snapDegrees) return result;
+		const double lateralLimit = Tolerance(p, newLength);
+		double best = std::numeric_limits<double>::infinity();
+		for (std::uint8_t nearIndex = 0; nearIndex < 2; ++nearIndex)
+			for (std::uint8_t jointIndex = 0; jointIndex < 2; ++jointIndex)
+			{
+				const Vec q = previous[jointIndex];
+				const double distance = Length(Sub(ends[nearIndex], q));
+				if (distance > g.snapDistance || distance >= best) continue;
+				// 外向方向：从前一条的另一端指向这一端。远端必须真正延伸出去，不折回压在前一条上。
+				const Vec outward = Scale(Sub(q, previous[1 - jointIndex]), 1.0 / previousLength);
+				const Vec remote = Sub(ends[1 - nearIndex], q);
+				const double along = Dot(remote, outward);
+				const double lateral = std::abs(Cross(outward, remote));
+				if (along <= g.snapDistance || lateral > lateralLimit) continue;
+				best = distance;
+				const InkPoint joined = ToPixel(q, ux, uy);
+				const InkPoint projected = ToPixel(Add(q, Scale(outward, along)), ux, uy);
+				result.snapped = true;
+				result.nearEnd = nearIndex;
+				result.start = nearIndex == 0 ? joined : projected;
+				result.end = nearIndex == 0 ? projected : joined;
+			}
+		// 线宽（InkPoint.width）不在这里决定。
+		result.start.width = start.width;
+		result.end.width = end.width;
+		return result;
 	}
 }

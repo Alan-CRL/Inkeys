@@ -33409,6 +33409,9 @@ namespace Inkeys::Drawing::Draw3
 		// 同一时刻最多一个在途任务；提案落地、作废或任务无结果时结算，之后才发下一个。
 		RecognitionScheduler recognitionScheduler;
 		std::optional<RecognitionProposal> pendingRecognitionProposal;
+		// 虚线纠正的暂扣：识别成立的虚线先不落地（任务已结算，后面的笔照常识别），等最后一节抬笔满 1 秒、
+		// 或下一笔的结果表明它不属于这条虚线时，才转入 pendingRecognitionProposal 走正式校验与落地。
+		std::optional<RecognitionProposal> heldDashedProposal;
 		// 重置时被取消、终态尚未交回的任务：交回之前识别线程仍占着，不发新任务（否则会被拒收而跳过一笔）。
 		std::uint64_t recognitionDrainingJob = 0;
 		// 上一次服务时的画布视口：视口变化记为阻断（延后落地据此作废）。
@@ -33438,13 +33441,91 @@ namespace Inkeys::Drawing::Draw3
 			const int64_t now = recognitionQpc();
 			DiagnosticOutput::Line(recognitionLog) << "[ShapeRecognition] proposal_id=" << proposal.id <<
 				" outcome=" << outcome << " kind=" << (proposal.HasGroups() ? "rerecognition" :
-					proposal.kind == RecognitionProposalKind::Line ? "line" : "normal") <<
+					proposal.kind == RecognitionProposalKind::Line ? "line" :
+					proposal.kind == RecognitionProposalKind::DashedLine ? "dashed" : "normal") <<
+				" type=" << (proposal.kind == RecognitionProposalKind::DashedLine ? "dashed" :
+					proposal.kind == RecognitionProposalKind::Line ? "line" : "shape") <<
 				" strokes=" << proposal.sourceOrigins.size() <<
 				" queue_us=" << recognitionMicroseconds(proposal.enqueueQpc, proposal.startQpc) <<
 				" compute_us=" << recognitionMicroseconds(proposal.startQpc, proposal.completeQpc) <<
 				" wait_us=" << recognitionMicroseconds(proposal.completeQpc, now) <<
 				" commit_to_outcome_us=" << recognitionMicroseconds(proposal.enqueueQpc, now) <<
 				" apply_us=" << applyMicroseconds << " pause_us=" << proposal.pausedMicroseconds << std::endl;
+		};
+		// 落地回执里新组的种类与线形几何（已含相邻拼接）：之后的延伸、续画延长与后缀规则据此判断。
+		const auto describeLandingGroup = [](RecognitionLanding& landing, const RecognitionProposal& proposal) noexcept
+		{
+			landing.kind = proposal.kind == RecognitionProposalKind::DashedLine ? RecognitionGroupKind::DashedLine :
+				proposal.kind == RecognitionProposalKind::Line ? RecognitionGroupKind::Line : RecognitionGroupKind::Shape;
+			if (!proposal.hasLineGeometry) return;
+			landing.lineStart = proposal.lineFinalStart;
+			landing.lineEnd = proposal.lineFinalEnd;
+			landing.lineWidth = proposal.lineWidth;
+		};
+		// 相邻拼接：线形提案落地前，前一个可见历史项若是直线图形（纠正产生的或形状工具画的，实线或虚线），
+		// 且新线一端靠近它的一端、方向相近、另一端不偏离它的延长线，就把新线放到延长线上（近端与它的端点重合）。
+		// 每次准备落地都从识别给出的两端重新计算（复查没过下一帧重试时结果一致）；重建失败就按原结果落地。
+		const auto snapLineProposal = [&](RecognitionProposal& proposal, const CanvasPageRuntimeState& runtime, const InkCanvas& canvas)
+		{
+			if (!proposal.IsLineKind() || !proposal.hasLineGeometry || !proposal.result || proposal.expectedVisibleItems.empty()) return;
+			CV::InkPoint start = proposal.lineStart, end = proposal.lineEnd;
+			const char* snap = "none";
+			const RenderItemState* first = runtime.history.Find(proposal.expectedVisibleItems.front());
+			const std::span<const InkStroke> strokes = canvas.Strokes();
+			const auto items = runtime.history.Items();
+			// 前驱链记的是追加时的上一个活动项：首段是组的代表项时，它的前驱是被隐藏的条件原稿，要跳过它们找第一个可见项。
+			const RenderItemState* previousItem = nullptr;
+			std::optional<uint32_t> walk = first ? first->previousVisibleIndex : std::nullopt;
+			for (int step = 0; walk && *walk < items.size() && step < 64; ++step)
+			{
+				const RenderItemState& item = items[*walk];
+				if (item.active && item.visible) { previousItem = &item; break; }
+				if (!(item.active && item.renderOnlyWhenLatest)) break;
+				walk = item.previousVisibleIndex;
+			}
+			if (previousItem)
+			{
+				const RenderItemState& previous = *previousItem;
+				CV::InkPoint previousStart = {}, previousEnd = {};
+				if (previous.active && previous.visible && !previous.renderOnlyWhenLatest && previous.strokeIndex < strokes.size() &&
+					!strokes[previous.strokeIndex].RenderOnlyWhenLatest() &&
+					ReadLineShapeEndpoints(strokes[previous.strokeIndex], previousStart, previousEnd))
+				{
+					const CV::LineSnapResult snapped = CV::SnapLineToNeighbor(start, end, previousStart, previousEnd, proposal.lineUnits);
+					if (snapped.snapped)
+					{
+						start = snapped.start;
+						end = snapped.end;
+						snap = snapped.nearEnd == 0 ? "start" : "end";
+					}
+				}
+			}
+			const auto same = [](CV::InkPoint a, CV::InkPoint b) { return a.x == b.x && a.y == b.y; };
+			if (same(start, proposal.lineFinalStart) && same(end, proposal.lineFinalEnd)) return;
+			if (!RebuildLineReplacement(*proposal.result, start, end)) return;
+			proposal.lineFinalStart = start;
+			proposal.lineFinalEnd = end;
+			if (ShapeRecognitionDiagnosticsEnabled())
+				DiagnosticOutput::Line(recognitionLog) << "[ShapeRecognition] line_snap proposal_id=" << proposal.id << " snap=" << snap <<
+					" start_px=(" << start.x << ':' << start.y << ") end_px=(" << end.x << ':' << end.y << ") shift_px=" <<
+					(std::max)(std::hypot(start.x - proposal.lineStart.x, start.y - proposal.lineStart.y),
+						std::hypot(end.x - proposal.lineEnd.x, end.y - proposal.lineEnd.y)) << std::endl;
+		};
+		// 暂扣的虚线除时间以外的放行条件：没有在途任务与待识别记录、没有任何运行中的接触（含续接候选、
+		// 已结束还没入库的笔）与手势、也没有排队待处理的输入（到期前已发布的落下要先被识别，看它是否续画）。
+		// 不满足时由任务终态、新记录、输入或接触结束的事件唤醒，到期与否都不需要计时。
+		const auto heldDashedReady = [&]() noexcept
+		{
+			return heldDashedProposal && !recognitionScheduler.InFlightJob() && !recognitionScheduler.HasPendingRecord() &&
+				active.empty() && gestureContacts.empty() && !input_.HasPendingWork();
+		};
+		// 空闲等待的封顶（毫秒；-1 表示不需要计时）：只差时间时等到到期（已过期也至少 1 ms，避免
+		// 识别服务在到期前检查、随后才进入等待而一直睡下去）。
+		const auto heldDashedWaitMilliseconds = [&]() noexcept -> double
+		{
+			if (!heldDashedReady() || qpcFrequency <= 0) return -1.0;
+			const int64_t remaining = heldDashedProposal->tailLiftQpc + qpcFrequency - recognitionQpc();
+			return (std::max)(1.0, static_cast<double>(remaining) * 1000.0 / static_cast<double>(qpcFrequency));
 		};
 		// 清空窗口、取消在途任务、作废手里的提案（之后到达的结果按任务编号被拒收）。
 		const auto resetRecognition = [&](const char* reason) noexcept
@@ -33457,6 +33538,11 @@ namespace Inkeys::Drawing::Draw3
 			{
 				reportRecognitionOutcome(*pendingRecognitionProposal, reason, -1);
 				pendingRecognitionProposal.reset();
+			}
+			if (heldDashedProposal)
+			{
+				reportRecognitionOutcome(*heldDashedProposal, reason, -1);
+				heldDashedProposal.reset();
 			}
 			recognitionScheduler.Reset();
 		};
@@ -33477,7 +33563,7 @@ namespace Inkeys::Drawing::Draw3
 		// 提交排序点的复查：返回拦住落地的条件，全部满足时返回空。
 		const auto recognitionCommitBlocker = [&](const RecognitionProposal& proposal, std::uint64_t expectedInteraction) -> const char*
 		{
-			const std::uint64_t kindBit = proposal.kind == RecognitionProposalKind::Line
+			const std::uint64_t kindBit = proposal.IsLineKind()
 				? WindowController::kLineStraighteningBit : WindowController::kShapeCorrectionBit;
 			if (recognitionStopped) return "stopped";
 			if (window_.RecognitionSwitchSnapshot() != proposal.correctionVersion || (proposal.correctionVersion & kindBit) == 0)
@@ -33962,6 +34048,7 @@ namespace Inkeys::Drawing::Draw3
 			landing.baseContentStamp = baseContentStamp;
 			landing.contentStampAfter = runtime.history.ContentStamp();
 			landing.representative = correctionId;
+			describeLandingGroup(landing, proposal);
 			try
 			{
 				landing.origins = proposal.sourceOrigins;
@@ -34011,7 +34098,7 @@ namespace Inkeys::Drawing::Draw3
 			// 识别线程故障或已停止：在途任务不会再回来，窗口清空、不再发任务。
 			if (recognitionStopped || !recognitionWorker->Running())
 			{
-				if (recognitionScheduler.InFlightJob() || pendingRecognitionProposal) resetRecognition("worker_stopped");
+				if (recognitionScheduler.InFlightJob() || pendingRecognitionProposal || heldDashedProposal) resetRecognition("worker_stopped");
 				recognitionDrainingJob = 0;
 				return;
 			}
@@ -34021,11 +34108,52 @@ namespace Inkeys::Drawing::Draw3
 				{
 					if (result->jobId != 0 && result->jobId == recognitionDrainingJob) { recognitionDrainingJob = 0; continue; }
 					if (result->jobId == 0 || result->jobId != recognitionScheduler.InFlightJob()) continue;
-					if (result->outcome == RecognitionJobOutcome::Proposal && result->proposal &&
-						result->proposal->rewriteVersion == recognitionScheduler.RewriteVersion())
-						pendingRecognitionProposal = std::move(result->proposal);
+					const bool current = result->outcome == RecognitionJobOutcome::Proposal && result->proposal &&
+						result->proposal->rewriteVersion == recognitionScheduler.RewriteVersion();
+					// 虚线：先结算任务（游标前移，后面的笔照常识别）并暂扣；之前暂扣的虚线被它完整包含（续画了一节）时由它替换。
+					if (current && result->proposal->kind == RecognitionProposalKind::DashedLine)
+					{
+						bool extends = true;
+						if (heldDashedProposal)
+							for (const std::uint64_t origin : heldDashedProposal->sourceOrigins)
+								if (std::find(result->proposal->sourceOrigins.begin(), result->proposal->sourceOrigins.end(), origin) ==
+									result->proposal->sourceOrigins.end()) { extends = false; break; }
+						if (extends)
+						{
+							recognitionScheduler.Settle(result->jobId);
+							if (heldDashedProposal) reportRecognitionOutcome(*heldDashedProposal, "superseded", -1);
+							heldDashedProposal = std::move(result->proposal);
+							reportRecognitionOutcome(*heldDashedProposal, "held", -1);
+							continue;
+						}
+					}
+					// 暂扣期间来了别的结果：下一笔不属于这条虚线（普通内容、形状、直线、过长的一截或什么都不是）。
+					// 这次结果丢掉，虚线立即转入待落地；新笔随后按延后落地（撤回、纠正、恢复）重新识别。
+					if (heldDashedProposal)
+					{
+						if (current) reportRecognitionOutcome(*result->proposal, "after_dashed", -1);
+						recognitionScheduler.Settle(result->jobId);
+						// 这一笔（及之后的笔）要在虚线落地或作废之后重新识别：游标退回到虚线末节之后。
+						if (!heldDashedProposal->sourceOrigins.empty())
+							recognitionScheduler.RewindCursor(heldDashedProposal->sourceOrigins.back() + 1);
+						reportRecognitionOutcome(*heldDashedProposal, "released_next", -1);
+						pendingRecognitionProposal = std::move(heldDashedProposal);
+						heldDashedProposal.reset();
+						continue;
+					}
+					if (current) pendingRecognitionProposal = std::move(result->proposal);
 					else recognitionScheduler.Settle(result->jobId);
 				}
+			// 暂扣的虚线到期（最后一节抬笔满 1 秒）：没有接触与续接候选、没有在途任务、也没有待识别的新笔时转入待落地。
+			// 期间落下的笔会先被识别（续画并入，否则立即落地），所以这里只处理“之后什么也没画”的情况。
+			// 先确认到期再查放行条件：到期之前入队的落下一定能在这里被看到。
+			if (!pendingRecognitionProposal && heldDashedProposal &&
+				recognitionQpc() - heldDashedProposal->tailLiftQpc >= qpcFrequency && heldDashedReady())
+			{
+				reportRecognitionOutcome(*heldDashedProposal, "released_timeout", -1);
+				pendingRecognitionProposal = std::move(heldDashedProposal);
+				heldDashedProposal.reset();
+			}
 			// 没有在途任务也没有待落地的提案时，发出下一笔的识别任务。
 			const auto issueNextJob = [&]()
 			{
@@ -34074,7 +34202,7 @@ namespace Inkeys::Drawing::Draw3
 			// 通过上面的判定后，其间的接触都没有阻断（没留下笔画的接触不影响落地）：以现在的交互代次作为这次落地的预期，
 			// 之后再有任何推进（新的落下、平移、命令）都会在提交排序点拦住这次落地，下一帧重新走正式校验。
 			const std::uint64_t landingInteraction = canvasInteractionGeneration;
-			if (proposal.correctionVersion != correction || (correction & (proposal.kind == RecognitionProposalKind::Line
+			if (proposal.correctionVersion != correction || (correction & (proposal.IsLineKind()
 				? WindowController::kLineStraighteningBit : WindowController::kShapeCorrectionBit)) == 0) return discard("switch_changed");
 			if (!proposal.result) return discard("invalid");
 			// 暂缓：接触、续接候选、导航与加载、编辑焦点、待结算的命令、队列里还有待处理的输入。
@@ -34084,6 +34212,7 @@ namespace Inkeys::Drawing::Draw3
 			if (HasPhysicalContact(active) || !gestureContacts.empty() || reconnectPending || navigationActive ||
 				shapeUi.focus.Active() || commandBoundaryPending || window_.HasPendingCanvasCommand() ||
 				input_.HasPendingWork()) return;
+			snapLineProposal(proposal, runtime, *canvas);
 			if (proposal.HasGroups() || !followers.empty())
 			{
 				const int64_t applyStart = recognitionQpc();
@@ -34171,6 +34300,7 @@ namespace Inkeys::Drawing::Draw3
 				landing.jobId = proposal.jobId;
 				landing.baseContentStamp = proposal.contentStamp;
 				landing.contentStampAfter = runtime.history.ContentStamp();
+				describeLandingGroup(landing, proposal);
 				if (const std::optional<RenderItemId> correctionItem = runtime.history.LastVisibleItem())
 					landing.representative = *correctionItem;
 				try { landing.origins = proposal.sourceOrigins; }
@@ -36151,6 +36281,8 @@ namespace Inkeys::Drawing::Draw3
 						holdDeadlineQpc, waitStartQpc.QuadPart, qpcFrequency) * 1000.0;
 					if (const auto retryWait = currentLoadRetryWait())
 						timeoutMilliseconds = (std::min)(timeoutMilliseconds, *retryWait);
+					if (const double heldWait = heldDashedWaitMilliseconds(); heldWait > 0.0)
+						timeoutMilliseconds = (std::min)(timeoutMilliseconds, heldWait);
 					input_.WaitForWake(waitGeneration, timeoutMilliseconds);
 					if (metrics_) metrics_->EndIdle(GetQpcTimeMilliseconds());
 					continue; // Hold 静止期只等 deadline 或设置/Input wake，不持续 Present。
@@ -36169,8 +36301,11 @@ namespace Inkeys::Drawing::Draw3
 					continue;
 				}
 				// 画布调试开启时，静止画布也要每 0.5s 醒来结算快照；关闭时保持原有零唤醒阻塞。
-				const double canvasDebugWaitMs = canvasDebugOverlay
+				double canvasDebugWaitMs = canvasDebugOverlay
 					? canvasDebugOverlay->MillisecondsUntilNextUpdate(GetQpcTimeMilliseconds()) : -1.0;
+				// 暂扣的虚线到期时要醒来落地（到期前没有任何事件也一样）。
+				if (const double heldWait = heldDashedWaitMilliseconds(); heldWait > 0.0)
+					canvasDebugWaitMs = canvasDebugWaitMs > 0.0 ? (std::min)(canvasDebugWaitMs, heldWait) : heldWait;
 				if (const auto retryWait = currentLoadRetryWait())
 					input_.WaitForWake(idleWakeGeneration, canvasDebugWaitMs > 0.0
 						? (std::min)(*retryWait, canvasDebugWaitMs) : *retryWait);

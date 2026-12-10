@@ -815,8 +815,8 @@
         },
         "LineStraightening":
         {
-          "N": "Îndreptarea liniilor",
-          "E": "Îndreaptă inteligent liniile în funcție de intenția desenului la ridicarea stiloului."
+          "N": "Corectarea liniilor",
+          "E": "Corectează liniile în funcție de intenția desenului la ridicarea stiloului. Acceptă linii drepte, linii întrerupte și săgeți."
         },
         "DwellCorrection":
         {
@@ -826,7 +826,7 @@
         "RecognitionPriority":
         {
           "N": "Prioritatea recunoașterii în fundal",
-          "E": "Prioritatea calculului în fundal pentru îndreptarea liniilor și corectarea formelor.",
+          "E": "Prioritatea calculului în fundal pentru corectarea liniilor și corectarea formelor.",
           "Low": "Scăzută",
           "Standard": "Standard"
         },

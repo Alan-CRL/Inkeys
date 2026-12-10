@@ -252,6 +252,14 @@ export namespace Inkeys::Drawing::Draw3
 			std::vector<CV::LineContextStroke> previous;
 		};
 		std::optional<LineTrace> lineTrace;
+		// 多笔线形的判定（虚线、多笔直线、延伸）：每种取被接受的那一次，否则取最长后缀的那一次。
+		struct LineGroupTrace
+		{
+			const char* kind = "";
+			std::size_t pieces = 0;
+			CV::LineGroupResult result;
+		};
+		std::vector<LineGroupTrace> lineGroups;
 	};
 
 	void SetShapeRecognitionDiagnosticsEnabled(bool enabled) noexcept;
@@ -331,7 +339,17 @@ export namespace Inkeys::Drawing::Draw3
 	enum class RecognitionProposalKind : std::uint8_t
 	{
 		Shape = 0,
-		Line
+		// 线形纠正：直线（单笔、多笔、延伸）与虚线；都受“线形纠正”（直线拉直位）控制。
+		Line,
+		DashedLine
+	};
+
+	// 落地后窗口里“被代表的组”的种类：直线组可被延伸，虚线组可被续画延长；虚线组不参与图形与直线的后缀。
+	enum class RecognitionGroupKind : std::uint8_t
+	{
+		Shape = 0,
+		Line,
+		DashedLine
 	};
 
 	// 识别线程交给绘制线程的结果。绘制线程只做比较与布尔检查，全部相符才落地。
@@ -364,6 +382,19 @@ export namespace Inkeys::Drawing::Draw3
 		std::int64_t pausedMicroseconds = 0;
 		// 末尾那条记录的笔震动身份（见 RecognitionStroke::hapticCursorId）。
 		std::uint32_t hapticCursorId = 0;
+		// 线形提案：识别给出的两端与线宽（画布 px）。落地前相邻拼接从这两端重新计算，替换图形随之重建。
+		bool hasLineGeometry = false;
+		CV::InkPoint lineStart = {}, lineEnd = {};
+		float lineWidth = 0.0f;
+		CV::LineUnits lineUnits = {};
+		// 替换图形当前的两端：初始等于识别结果，相邻拼接后改写；落地时写进窗口里的组。
+		CV::InkPoint lineFinalStart = {}, lineFinalEnd = {};
+		// 末尾那条记录最后一次真实抬起的时刻（没有时取提交时刻）：虚线提案从这里起算暂扣时长。
+		std::int64_t tailLiftQpc = 0;
+		bool IsLineKind() const noexcept
+		{
+			return kind == RecognitionProposalKind::Line || kind == RecognitionProposalKind::DashedLine;
+		}
 	};
 
 	// 识别窗口里的一条：不可变的记录，加上会被纠正落地改写的历史元数据。
@@ -382,6 +413,10 @@ export namespace Inkeys::Drawing::Draw3
 	{
 		std::uint32_t id = 0;
 		RenderItemId representative = {};
+		RecognitionGroupKind kind = RecognitionGroupKind::Shape;
+		// 直线组与虚线组：落地时的两端与线宽（画布 px，已含相邻拼接）。
+		CV::InkPoint lineStart = {}, lineEnd = {};
+		float lineWidth = 0.0f;
 	};
 
 	// 识别任务：绘制线程发出、识别线程只读。窗口快照按入库顺序，末尾就是要作为“末尾”识别的那一笔。
@@ -431,6 +466,11 @@ export namespace Inkeys::Drawing::Draw3
 		const CV::ShapeRecognitionCancellation* cancellation, bool& cancelled,
 		ShapeRecognitionDatasetDiagnostics* diagnostics) noexcept;
 
+	// 相邻拼接后重建线形替换：保留原对象的身份与样式（含线型），换成新的两端，并重算瓦片足迹。
+	bool RebuildLineReplacement(ShapeGroupRecognition& result, CV::InkPoint start, CV::InkPoint end) noexcept;
+	// 存储笔画是否是一条直线图形（直线预设或旧直线，不含箭头），是则给出两端（画布 px）。
+	bool ReadLineShapeEndpoints(const InkStroke& stroke, CV::InkPoint& start, CV::InkPoint& end) noexcept;
+
 	// 一次纠正落地（含再识别）对窗口的改写：按原稿身份匹配，不要求来源贴着窗口末尾。
 	struct RecognitionLanding
 	{
@@ -441,6 +481,10 @@ export namespace Inkeys::Drawing::Draw3
 		// 参与识别的原稿（入库顺序），落地后由代表项代表。
 		std::vector<std::uint64_t> origins;
 		RenderItemId representative = {};
+		// 新组的种类与线形几何（见 RecognitionWindowGroup）。
+		RecognitionGroupKind kind = RecognitionGroupKind::Shape;
+		CV::InkPoint lineStart = {}, lineEnd = {};
+		float lineWidth = 0.0f;
 		// 换了历史项的原稿（再识别时重新追加的副本）。
 		std::vector<std::pair<std::uint64_t, RenderItemId>> reappended;
 		// 原样恢复为普通笔画的后来各笔（延后落地）：新的历史项与前后内容戳。
@@ -475,9 +519,15 @@ export namespace Inkeys::Drawing::Draw3
 		// 没有在途任务、游标处有记录时构造下一个任务并记为在途；构造失败时跳过这一笔。
 		std::optional<RecognitionJob> NextJob(std::uint64_t switches, bool reRecognition, std::int64_t nowQpc) noexcept;
 		std::uint64_t InFlightJob() const noexcept;
+		// 游标处有还没识别的记录（NextJob 会发出任务）。
+		bool HasPendingRecord() const noexcept;
+		// 没有在途任务时把游标退回到 origin（原稿身份不小于它的普通笔画会再作为末尾识别）。
+		// 暂扣的虚线被下一笔放行时用：那一笔的任务已结算，虚线落地会把游标移回它，作废或落地失败时靠这里保证它仍被识别。
+		void RewindCursor(std::uint64_t origin) noexcept;
 		// 结算在途任务（没有提案、提案作废、取消或失败）：游标移到这次任务末尾之后的那一笔。
 		void Settle(std::uint64_t jobId) noexcept;
 		// 纠正落地：改写窗口并推进改写版本；同时结算在途任务。游标移到第一笔被恢复的笔，没有则移到任务末尾之后。
+		// 落地的任务可以已经结算（暂扣的虚线）：这时只改写窗口，游标同样回到第一笔被恢复的笔。
 		void ApplyLanding(const RecognitionLanding& landing) noexcept;
 		std::uint64_t RewriteVersion() const noexcept;
 		// 延后落地：窗口里提案末尾之后的笔画。要求提案的全部来源仍在窗口里、窗口的内容戳一直接到 currentStamp

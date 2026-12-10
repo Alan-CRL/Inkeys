@@ -815,8 +815,8 @@
         },
         "LineStraightening":
         {
-          "N": "Endireitar linhas",
-          "E": "Endireita as linhas de forma inteligente conforme a intenção do traço ao levantar a caneta."
+          "N": "Correção de linhas",
+          "E": "Corrige as linhas conforme a intenção do traço ao levantar a caneta. Suporta linhas retas, linhas tracejadas e setas."
         },
         "DwellCorrection":
         {
@@ -826,7 +826,7 @@
         "RecognitionPriority":
         {
           "N": "Prioridade do reconhecimento em segundo plano",
-          "E": "Prioridade do cálculo em segundo plano para endireitamento de linhas e correção de formas.",
+          "E": "Prioridade do cálculo em segundo plano para correção de linhas e correção de formas.",
           "Low": "Baixa",
           "Standard": "Padrão"
         },

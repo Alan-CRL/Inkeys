@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <deque>
 #include <initializer_list>
 #include <iostream>
 #include <optional>
@@ -3061,6 +3062,456 @@ namespace
 		}
 		return failures;
 	}
+
+	// 多笔线形：虚线、多笔直线、延伸与相邻拼接（默认上下文：桌面·间接档，单位 DIP = px）。
+	int RunLineGroupTests()
+	{
+		using Inkeys::CV::LineGroupRejectReason;
+		int failures = 0;
+		const auto check = [&](bool condition, std::string_view name, const Inkeys::CV::LineGroupResult* result = nullptr)
+		{
+			if (Expect(condition, name)) return;
+			++failures;
+			if (result)
+				std::cout << "  accepted=" << result->accepted << " reason=" << Inkeys::CV::LineGroupRejectReasonName(result->reason) <<
+					" piece_reason=" << Inkeys::CV::LineRejectReasonName(result->features.pieceReason) <<
+					" start=(" << result->start.x << "," << result->start.y << ") end=(" << result->end.x << "," << result->end.y << ")\n";
+		};
+		const auto segment = [](CvPoint a, CvPoint b)
+		{
+			return [a, b](double s) { return CvPoint{ static_cast<float>(a.x + (b.x - a.x) * s), static_cast<float>(a.y + (b.y - a.y) * s), 3.0f }; };
+		};
+		const auto approx = [](float a, float b, float tolerance = 1.5f) { return std::abs(a - b) <= tolerance; };
+		// 一组笔：每笔一段直线（钟形或指定剖面），起点时刻依次排开；strokes 保存数据，pieces 引用它。
+		struct Group
+		{
+			std::vector<SyntheticStroke> strokes;
+			std::vector<Inkeys::CV::LinePiece> pieces;
+		};
+		const auto build = [&](const std::vector<std::pair<CvPoint, CvPoint>>& lines, double duration = 0.15, double pause = 0.2,
+			int profile = 0)
+		{
+			Group group;
+			group.strokes.reserve(lines.size());
+			for (const auto& [a, b] : lines) group.strokes.push_back(Synthesize(segment(a, b), { { 0, 1, duration, profile } }));
+			double time = 100.0;
+			for (const SyntheticStroke& stroke : group.strokes)
+			{
+				Inkeys::CV::LinePiece piece;
+				piece.points = stroke.points;
+				piece.modeled = stroke.modeled;
+				piece.input = stroke.input;
+				piece.motionComplete = true;
+				piece.startTime = time;
+				piece.endTime = time + stroke.input.back().time;
+				group.pieces.push_back(piece);
+				time = piece.endTime + pause;
+			}
+			return group;
+		};
+		const auto dashes = [&](CvPoint origin, double angleDegrees, const std::vector<double>& lengths, const std::vector<double>& gaps,
+			bool reverse = false, double pause = 0.2)
+		{
+			const double angle = angleDegrees * 3.14159265358979 / 180.0;
+			const double cx = std::cos(angle), cy = std::sin(angle);
+			std::vector<std::pair<CvPoint, CvPoint>> lines;
+			double at = 0.0;
+			for (std::size_t i = 0; i < lengths.size(); ++i)
+			{
+				const CvPoint a{ static_cast<float>(origin.x + cx * at), static_cast<float>(origin.y + cy * at), 3.0f };
+				at += lengths[i];
+				const CvPoint b{ static_cast<float>(origin.x + cx * at), static_cast<float>(origin.y + cy * at), 3.0f };
+				lines.push_back(reverse ? std::pair{ b, a } : std::pair{ a, b });
+				if (i < gaps.size()) at += gaps[i];
+			}
+			if (reverse) std::reverse(lines.begin(), lines.end());
+			return build(lines, 0.15, pause);
+		};
+		const auto dashed = [&](const Group& group, std::size_t leading = 0)
+		{
+			Inkeys::CV::DashedLineInput input;
+			input.pieces = group.pieces;
+			input.leadingGroupCount = leading;
+			return Inkeys::CV::RecognizeDashedLine(input);
+		};
+		{
+			const Group group = dashes({ 100, 300 }, 0, { 30, 30, 30, 30, 30 }, { 15, 15, 15, 15 });
+			const auto result = dashed(group);
+			check(result.accepted && approx(result.start.x, 100) && approx(result.start.y, 300) && approx(result.end.x, 310) && approx(result.end.y, 300),
+				"five evenly spaced dashes become one dashed line between the outer ends", &result);
+		}
+		{
+			const auto result = dashed(dashes({ 100, 300 }, 0, { 30, 30, 30 }, { 15, 15 }, true));
+			check(result.accepted && approx(result.start.x, 220) && approx(result.end.x, 100), "dashes drawn right to left keep the drawing direction", &result);
+		}
+		{
+			const auto result = dashed(dashes({ 100, 300 }, 30, { 25, 32, 28, 30 }, { 14, 18, 15 }));
+			check(result.accepted, "slanted dashes with natural length variation are a dashed line", &result);
+		}
+		{
+			const auto result = dashed(dashes({ 100, 300 }, 0, { 4, 4, 4, 4, 4 }, { 10, 10, 10, 10 }));
+			check(!result.accepted && result.reason == LineGroupRejectReason::Dot, "a dotted line is not a dashed line", &result);
+		}
+		{
+			const auto result = dashed(dashes({ 100, 300 }, 0, { 30, 30, 30, 100 }, { 15, 15, 15 }));
+			check(!result.accepted && result.reason == LineGroupRejectReason::SegmentTooLong, "a piece above the dash maximum is not a dash", &result);
+		}
+		{
+			const auto result = dashed(dashes({ 100, 300 }, 0, { 20, 20, 20, 60 }, { 12, 12, 12 }));
+			check(!result.accepted && result.reason == LineGroupRejectReason::SegmentTooLong,
+				"an impatient long piece among short dashes is rejected", &result);
+		}
+		{
+			// 折线：前三节水平，后三节转 20°。
+			const Group group = dashes({ 100, 300 }, 0, { 30, 30, 30 }, { 15, 15 });
+			const Group tail = dashes({ 250, 300 }, 20, { 30, 30, 30 }, { 15, 15 });
+			std::vector<std::pair<CvPoint, CvPoint>> lines;
+			for (const Group* part : { &group, &tail })
+				for (const SyntheticStroke& stroke : part->strokes) lines.push_back({ stroke.points.front(), stroke.points.back() });
+			const auto result = dashed(build(lines));
+			check(!result.accepted, "dashes along a polyline are not a dashed line", &result);
+		}
+		{
+			const auto result = dashed(dashes({ 100, 300 }, 0, { 30, 30, 30, 30 }, { 2, 2, 2 }));
+			check(!result.accepted && result.reason == LineGroupRejectReason::GapTooSmall,
+				"a line drawn in touching pieces is not a dashed line", &result);
+		}
+		{
+			const auto result = dashed(build({ { { 100, 300 }, { 130, 300 } }, { { 190, 300 }, { 220, 300 } }, { { 145, 300 }, { 175, 300 } } }));
+			check(!result.accepted && result.reason == LineGroupRejectReason::Order, "dashes drawn out of order are rejected", &result);
+		}
+		{
+			// “三”：三条平行的横。
+			const auto result = dashed(build({ { { 100, 300 }, { 160, 300 } }, { { 100, 320 }, { 160, 320 } }, { { 100, 340 }, { 160, 340 } } }));
+			check(!result.accepted, "parallel strokes stacked like a character are not a dashed line", &result);
+		}
+		{
+			const auto result = dashed(dashes({ 100, 300 }, 0, { 30, 30, 30, 30 }, { 15, 15, 120 }));
+			check(!result.accepted && result.reason == LineGroupRejectReason::GapTooLarge, "a gap far larger than the dashes ends the line", &result);
+		}
+		{
+			const auto result = dashed(dashes({ 100, 300 }, 0, { 30, 30, 30, 30 }, { 10, 10, 40 }));
+			check(!result.accepted && result.reason == LineGroupRejectReason::GapIrregular, "an irregular gap is rejected", &result);
+		}
+		{
+			const Group slowGroup = dashes({ 100, 300 }, 0, { 30, 30, 30 }, { 15, 15 }, false, 1.5);
+			const auto slow = dashed(slowGroup);
+			check(!slow.accepted && slow.reason == LineGroupRejectReason::TimeGap, "pieces more than one second apart are not one dashed line", &slow);
+			// 前三节正常（已落地的虚线组），只有第四节之前停了很久：组到第一条新节不查时间，新节之间照查。
+			Group group = dashes({ 100, 300 }, 0, { 30, 30, 30, 30 }, { 15, 15, 15 });
+			for (std::size_t i = 3; i < group.pieces.size(); ++i) { group.pieces[i].startTime += 5.0; group.pieces[i].endTime += 5.0; }
+			const auto plain = dashed(group);
+			check(!plain.accepted && plain.reason == LineGroupRejectReason::TimeGap, "a long pause before the fourth dash breaks a fresh dashed line", &plain);
+			const auto extended = dashed(group, 3);
+			check(extended.accepted, "the pause after a landed dashed line does not count when extending it", &extended);
+		}
+		{
+			const auto result = dashed(dashes({ 100, 300 }, 0, { 10, 10, 10 }, { 8, 8 }));
+			check(!result.accepted && result.reason == LineGroupRejectReason::TooShort, "a tiny dashed group below the minimum span is rejected", &result);
+		}
+
+		const auto multi = [&](const Group& group, bool anchor = false, CvPoint anchorStart = {}, CvPoint anchorEnd = {})
+		{
+			Inkeys::CV::MultiStrokeLineInput input;
+			input.pieces = group.pieces;
+			input.hasAnchor = anchor;
+			input.anchorStart = anchorStart;
+			input.anchorEnd = anchorEnd;
+			input.anchorWidth = 3.0f;
+			return Inkeys::CV::RecognizeMultiStrokeLine(input);
+		};
+		{
+			const auto result = multi(build({ { { 100, 300 }, { 250, 300 } }, { { 255, 300 }, { 405, 300 } } }, 0.5));
+			check(result.accepted && approx(result.start.x, 100) && approx(result.end.x, 405), "two collinear touching strokes become one line", &result);
+		}
+		{
+			const auto result = multi(build({ { { 100, 300 }, { 250, 300 } }, { { 200, 301 }, { 420, 301 } } }, 0.5));
+			check(result.accepted && approx(result.end.x, 420, 2.0f), "an overlapping continuation extends the line", &result);
+		}
+		{
+			const auto result = multi(build({ { { 100, 300 }, { 300, 300 } }, { { 303, 300 }, { 330, 300 } } }, 0.5));
+			check(result.accepted && result.features.measured == 1, "a short piece is exempt from the motion checks", &result);
+		}
+		{
+			const auto result = multi(build({ { { 100, 300 }, { 150, 300 } }, { { 152, 300 }, { 202, 300 } }, { { 204, 300 }, { 254, 300 } } }, 0.3));
+			check(!result.accepted && result.reason == LineGroupRejectReason::MotionUnmeasured,
+				"a line made only of short pieces has no motion evidence", &result);
+		}
+		{
+			Group group = build({ { { 100, 300 }, { 250, 300 } } }, 0.3, 0.2, 1);
+			const Group second = build({ { { 255, 300 }, { 405, 300 } } }, 0.5);
+			group.strokes.push_back(second.strokes.front());
+			group.pieces.clear();
+			double time = 100.0;
+			for (const SyntheticStroke& stroke : group.strokes)
+			{
+				Inkeys::CV::LinePiece piece{ stroke.points, stroke.modeled, stroke.input, true, time, time + stroke.input.back().time };
+				group.pieces.push_back(piece);
+				time = piece.endTime + 0.2;
+			}
+			const auto result = multi(group);
+			check(!result.accepted && result.reason == LineGroupRejectReason::Motion && result.features.failedPiece == 0,
+				"a flick piece still fails the per-piece motion checks", &result);
+		}
+		{
+			const auto result = multi(build({ { { 100, 300 }, { 250, 300 } }, { { 250, 300 }, { 380, 225 } } }, 0.5));
+			check(!result.accepted, "two strokes meeting at a corner are not one line", &result);
+		}
+		{
+			// 两段短节隔着虚线间隔：第三节还没画，先不合成实线。
+			const auto result = multi(build({ { { 100, 300 }, { 170, 300 } }, { { 180, 300 }, { 250, 300 } } }, 0.3));
+			check(!result.accepted && result.reason == LineGroupRejectReason::DashLike, "two short pieces at a dash gap are left for the dashed judgement", &result);
+		}
+		{
+			// 沿线来回的一笔（弦长接近零）不能当延伸。
+			const SyntheticStroke back = Synthesize(segment({ 310, 300 }, { 350, 300 }), { { 0, 1, 0.15, 0 }, { 1, 0, 0.15, 0 } });
+			Group group;
+			group.strokes.push_back(back);
+			group.pieces.push_back({ group.strokes.back().points, group.strokes.back().modeled, group.strokes.back().input, true, 100.0, 100.4 });
+			const auto result = multi(group, true, { 0, 300 }, { 300, 300 });
+			check(!result.accepted && result.reason == LineGroupRejectReason::Backtrack, "a back-and-forth stroke at the line end is not an extension", &result);
+		}
+		{
+			// 三段短笔，其中一个接头相接：不可能成虚线，三笔合成实线。
+			const auto result = multi(build({ { { 100, 300 }, { 170, 300 } }, { { 180, 300 }, { 250, 300 } }, { { 250, 300 }, { 320, 300 } } }, 0.3));
+			check(result.accepted && result.features.pieceCount == 3, "short pieces with a touching joint cannot be dashed and merge into one line", &result);
+		}
+		{
+			// 第三笔超出节长：这组不可能再成虚线，三笔照常合成实线。
+			const auto result = multi(build({ { { 100, 300 }, { 170, 300 } }, { { 180, 300 }, { 250, 300 } }, { { 250, 300 }, { 400, 300 } } }, 0.3));
+			check(result.accepted, "a long third piece rules out a dashed line, so the pieces merge into a solid line", &result);
+		}
+		{
+			const auto result = multi(build({ { { 301, 300 }, { 309, 300 } } }, 0.05), true, { 0, 300 }, { 300, 300 });
+			check(result.accepted && approx(result.end.x, 309), "a tiny stroke at the end extends the straightened line", &result);
+		}
+		{
+			const auto bend = [](double s) { return CvPoint{ static_cast<float>(305 + 26 * s), static_cast<float>(300 - 36 * s * (1 - s)), 3.0f }; };
+			Group group;
+			group.strokes.push_back(Synthesize(bend, { { 0, 1, 0.15, 0 } }));
+			group.pieces.push_back({ group.strokes.back().points, group.strokes.back().modeled, group.strokes.back().input, true, 100.0, 100.2 });
+			const auto result = multi(group, true, { 0, 300 }, { 300, 300 });
+			check(result.reason != LineGroupRejectReason::Backtrack, "a sideways bend that keeps moving forward is not a backtrack", &result);
+		}
+		{
+			const auto result = multi(build({ { { 100, 300 }, { 250, 300 } }, { { 290, 300 }, { 440, 300 } } }, 0.5));
+			check(!result.accepted && result.reason == LineGroupRejectReason::Disconnected, "a gap beyond the join limit keeps strokes apart", &result);
+		}
+		{
+			const auto result = multi(build({ { { 100, 300 }, { 250, 300 } }, { { 240, 330 }, { 400, 330 } } }, 0.5));
+			check(!result.accepted, "parallel offset strokes are not one line", &result);
+		}
+		{
+			const SyntheticStroke back = Synthesize(segment({ 100, 300 }, { 250, 300 }), { { 0, 1, 0.4, 0 }, { 1, 0.7, 0.2, 0 } });
+			Group group = build({ { { 245, 300 }, { 395, 300 } } }, 0.5);
+			group.strokes.insert(group.strokes.begin(), back);
+			group.pieces.clear();
+			double time = 100.0;
+			for (const SyntheticStroke& stroke : group.strokes)
+			{
+				Inkeys::CV::LinePiece piece{ stroke.points, stroke.modeled, stroke.input, true, time, time + stroke.input.back().time };
+				group.pieces.push_back(piece);
+				time = piece.endTime + 0.2;
+			}
+			const auto result = multi(group);
+			check(!result.accepted && result.reason == LineGroupRejectReason::Backtrack, "a piece that doubles back on itself is rejected", &result);
+		}
+		{
+			const auto result = multi(build({ { { 405, 300 }, { 440, 301 } } }, 0.1), true, { 100, 300 }, { 400, 300 });
+			check(result.accepted && approx(result.start.x, 100) && approx(result.start.y, 300) && approx(result.end.x, 440) && approx(result.end.y, 300),
+				"a short stroke after a straightened line extends it along its own direction", &result);
+		}
+		{
+			const auto result = multi(build({ { { 95, 300 }, { 60, 299 } } }, 0.1), true, { 100, 300 }, { 400, 300 });
+			check(result.accepted && approx(result.start.x, 60) && approx(result.end.x, 400), "the line can also be extended at its start", &result);
+		}
+		{
+			const auto result = multi(build({ { { 200, 300 }, { 300, 300 } } }, 0.2), true, { 100, 300 }, { 400, 300 });
+			check(!result.accepted && result.reason == LineGroupRejectReason::NoExtension, "a stroke drawn over the line does not extend it", &result);
+		}
+		{
+			const auto result = multi(build({ { { 95, 301 }, { 410, 301 } } }, 0.5), true, { 100, 300 }, { 400, 300 });
+			check(!result.accepted && result.reason == LineGroupRejectReason::NoExtension,
+				"redrawing the same line slightly longer does not swallow it into the original", &result);
+		}
+		{
+			const auto result = multi(build({ { { 100, 300 }, { 400, 300 } }, { { 395, 302 }, { 102, 302 } } }, 0.5));
+			check(!result.accepted && result.reason == LineGroupRejectReason::Retrace, "retracing a stroke is not a continuation", &result);
+		}
+		{
+			const auto result = multi(build({ { { 405, 300 }, { 440, 330 } } }, 0.1), true, { 100, 300 }, { 400, 300 });
+			check(!result.accepted && result.reason == LineGroupRejectReason::Direction, "a stroke leaving at an angle does not extend the line", &result);
+		}
+
+		const Inkeys::CV::LineUnits units{};
+		{
+			const auto result = Inkeys::CV::SnapLineToNeighbor({ 305, 302 }, { 500, 310 }, { 100, 300 }, { 300, 300 }, units);
+			if (!Expect(result.snapped && result.nearEnd == 0 && approx(result.start.x, 300) && approx(result.start.y, 300) &&
+				approx(result.end.x, 500) && approx(result.end.y, 300), "a new line next to the previous end is snapped onto its extension")) ++failures;
+		}
+		{
+			const auto result = Inkeys::CV::SnapLineToNeighbor({ 500, 310 }, { 305, 302 }, { 100, 300 }, { 300, 300 }, units);
+			if (!Expect(result.snapped && result.nearEnd == 1 && approx(result.end.x, 300) && approx(result.start.x, 500) && approx(result.start.y, 300),
+				"snapping keeps the new line's own direction")) ++failures;
+		}
+		{
+			const auto result = Inkeys::CV::SnapLineToNeighbor({ 95, 300 }, { -100, 302 }, { 100, 300 }, { 300, 300 }, units);
+			if (!Expect(result.snapped && approx(result.start.x, 100) && approx(result.end.x, -100) && approx(result.end.y, 300),
+				"a line can be snapped to the previous line's start")) ++failures;
+		}
+		{
+			const auto result = Inkeys::CV::SnapLineToNeighbor({ -100, 302 }, { 95, 300 }, { 100, 300 }, { 300, 300 }, units);
+			if (!Expect(result.snapped && result.nearEnd == 1 && approx(result.end.x, 100) && approx(result.start.x, -100) &&
+				approx(result.start.y, 300), "a new line ending at the previous line's start is snapped")) ++failures;
+		}
+		if (!Expect(!Inkeys::CV::SnapLineToNeighbor({ 305, 300 }, { 500, 380 }, { 100, 300 }, { 300, 300 }, units).snapped,
+			"a line at a different angle is not snapped")) ++failures;
+		if (!Expect(!Inkeys::CV::SnapLineToNeighbor({ 305, 300 }, { 500, 330 }, { 100, 300 }, { 300, 300 }, units).snapped,
+			"a far end too far from the extension is not snapped")) ++failures;
+		if (!Expect(!Inkeys::CV::SnapLineToNeighbor({ 305, 300 }, { 200, 300 }, { 100, 300 }, { 300, 300 }, units).snapped,
+			"a line folding back over the previous one is not snapped")) ++failures;
+		if (!Expect(!Inkeys::CV::SnapLineToNeighbor({ 340, 300 }, { 500, 300 }, { 100, 300 }, { 300, 300 }, units).snapped,
+			"a line starting away from the previous end is not snapped")) ++failures;
+		{
+			// 任务级：记录经调度与识别任务得到线形提案；落地后续画走延长/延伸（再识别）。
+			using namespace Inkeys::Drawing::Draw3;
+			std::uint64_t origin = 500;
+			std::uint32_t index = 0;
+			std::uint64_t stamp = 1;
+			const auto makeRecord = [&](const SyntheticStroke& stroke, double startSeconds)
+			{
+				auto value = std::make_shared<RecognitionStroke>();
+				value->originId = origin++;
+				value->item = RenderItemId{ index++, 1 };
+				value->pageGuid = CanvasFixture::Guid(77);
+				value->sceneGeneration = 1;
+				value->contentStampBefore = stamp;
+				value->contentStampAfter = ++stamp;
+				value->style = PenStyle();
+				value->endReason = RecognitionStrokeEndReason::PenUp;
+				for (const CvPoint& point : stroke.points) value->points.push_back({ point.x, point.y, point.width });
+				(void)FinalizeRecognitionStrokeBounds(*value);
+				value->motion.captured = true;
+				value->motion.qpcFrequency = 10000000;
+				value->motion.qpcOrigin = 1000000000 + static_cast<std::int64_t>(startSeconds * 1e7);
+				for (const auto& s : stroke.modeled)
+					value->motion.modeled.push_back({ s.x, s.y, s.velocityX, s.velocityY, s.accelerationX, s.accelerationY, s.time, 0.0f, s.phase, s.segment });
+				for (const auto& s : stroke.input)
+					value->motion.input.push_back({ s.x, s.y, value->motion.qpcOrigin + static_cast<std::int64_t>(s.time * 1e7), s.phase, s.synthetic, s.segment });
+				value->commitQpc = value->motion.input.back().qpc;
+				return value;
+			};
+			const auto runJob = [&](RecognitionScheduler& scheduler) -> std::optional<RecognitionProposal>
+			{
+				std::optional<RecognitionProposal> last;
+				while (std::optional<RecognitionJob> job = scheduler.NextJob(3u, true, 0))
+				{
+					bool cancelled = false;
+					last = RecognizeJob(*job, nullptr, cancelled, nullptr);
+					scheduler.Settle(job->id);
+				}
+				return last;
+			};
+			const auto land = [&](RecognitionScheduler& scheduler, const RecognitionProposal& proposal, RecognitionGroupKind kind)
+			{
+				RecognitionLanding landing;
+				landing.jobId = proposal.jobId;
+				landing.baseContentStamp = proposal.contentStamp;
+				landing.contentStampAfter = ++stamp;
+				landing.origins = proposal.sourceOrigins;
+				landing.representative = RenderItemId{ index++, 1 };
+				landing.kind = kind;
+				landing.lineStart = proposal.lineFinalStart;
+				landing.lineEnd = proposal.lineFinalEnd;
+				landing.lineWidth = proposal.lineWidth;
+				scheduler.ApplyLanding(landing);
+			};
+			const auto pattern = [](const RecognitionProposal& proposal)
+			{
+				const auto& shape = proposal.result ? proposal.result->replacement.Shape() : std::nullopt;
+				return shape ? shape->style.linePattern : draw3::shapes::LinePattern::DashDot;
+			};
+			{
+				RecognitionScheduler scheduler;
+				double time = 0.0;
+				for (int i = 0; i < 3; ++i)
+				{
+					const float x = static_cast<float>(100 + 45 * i);
+					scheduler.AcceptRecord(makeRecord(Synthesize(segment({ x, 300 }, { x + 30, 300 }), { { 0, 1, 0.15, 1 } }), time), 0);
+					time += 0.4;
+				}
+				const auto proposal = runJob(scheduler);
+				if (!Expect(proposal && proposal->kind == RecognitionProposalKind::DashedLine && proposal->sourceOrigins.size() == 3 &&
+					!proposal->HasGroups() && proposal->hasLineGeometry && pattern(*proposal) == draw3::shapes::LinePattern::Dashed &&
+					proposal->tailLiftQpc > 0, "three dashes produce a dashed-line proposal with the preset dashed pattern")) ++failures;
+				if (proposal)
+				{
+					// 落地时经过相邻拼接，整条线下移 14 px、末端沿线外移 20 px；之后沿看得见的那条线、
+					// 从看得见的末端留出正常间隔续画一节，仍能延长。
+					RecognitionProposal snapped = *proposal;
+					snapped.lineFinalStart.y += 14.0f;
+					snapped.lineFinalEnd.y += 14.0f;
+					snapped.lineFinalEnd.x += 20.0f;
+					land(scheduler, snapped, RecognitionGroupKind::DashedLine);
+					const float visibleEnd = snapped.lineFinalEnd.x;
+					scheduler.AcceptRecord(makeRecord(Synthesize(segment({ visibleEnd + 15.0f, 314 }, { visibleEnd + 45.0f, 314 }), { { 0, 1, 0.15, 1 } }), time + 3.0), 0);
+					const auto extended = runJob(scheduler);
+					if (!Expect(extended && extended->kind == RecognitionProposalKind::DashedLine && extended->HasGroups() &&
+						extended->sourceOrigins.size() == 4 && extended->lineFinalEnd.x > 270.0f && std::abs(extended->lineFinalEnd.y - 314.0f) < 1.0f,
+						"a dash drawn along the visible (snapped) dashed line extends it through re-recognition")) ++failures;
+				}
+			}
+			{
+				RecognitionScheduler scheduler;
+				scheduler.AcceptRecord(makeRecord(Synthesize(segment({ 100, 300 }, { 400, 300 }), { { 0, 1, 0.6, 0 } }), 0.0), 0);
+				const auto straight = runJob(scheduler);
+				if (!Expect(straight && straight->kind == RecognitionProposalKind::Line && straight->hasLineGeometry &&
+					std::abs(straight->lineFinalEnd.x - 400.0f) < 1.0f, "a single straight stroke still proposes a line with its geometry")) ++failures;
+				if (straight)
+				{
+					land(scheduler, *straight, RecognitionGroupKind::Line);
+					scheduler.AcceptRecord(makeRecord(Synthesize(segment({ 404, 300 }, { 440, 301 }), { { 0, 1, 0.1, 1 } }), 2.0), 0);
+					const auto extended = runJob(scheduler);
+					if (!Expect(extended && extended->kind == RecognitionProposalKind::Line && extended->HasGroups() &&
+						extended->sourceOrigins.size() == 2 && std::abs(extended->lineFinalEnd.x - 440.0f) < 1.5f &&
+						std::abs(extended->lineFinalEnd.y - 300.0f) < 0.5f && pattern(*extended) == draw3::shapes::LinePattern::Solid,
+						"a short stroke after a straightened line extends it along the original direction")) ++failures;
+				}
+			}
+			{
+				RecognitionScheduler scheduler;
+				scheduler.AcceptRecord(makeRecord(Synthesize(segment({ 100, 300 }, { 250, 300 }), { { 0, 1, 0.5, 0 } }), 0.0), 0);
+				scheduler.AcceptRecord(makeRecord(Synthesize(segment({ 254, 301 }, { 404, 301 }), { { 0, 1, 0.5, 0 } }), 1.0), 0);
+				const auto merged = runJob(scheduler);
+				if (!Expect(merged && merged->kind == RecognitionProposalKind::Line && !merged->HasGroups() &&
+					merged->sourceOrigins.size() == 2, "two collinear raw strokes are proposed as one line")) ++failures;
+				// 游标退回：结算过的笔在退回后会再作为末尾识别；有在途任务时不退回。
+				const std::uint64_t firstOrigin = origin - 2;
+				scheduler.RewindCursor(firstOrigin + 1);
+				const bool pending = scheduler.HasPendingRecord();
+				std::optional<RecognitionJob> again = scheduler.NextJob(3u, true, 0);
+				const bool sameTail = again && again->entries.back().record->originId == firstOrigin + 1;
+				scheduler.RewindCursor(firstOrigin);
+				const bool heldWhileInFlight = scheduler.CursorOrigin() == firstOrigin + 1;
+				if (again) scheduler.Settle(again->id);
+				if (!Expect(pending && sameTail && heldWhileInFlight && !scheduler.HasPendingRecord(),
+					"rewinding the cursor re-recognizes settled strokes but never while a job is in flight")) ++failures;
+				if (merged && merged->result)
+				{
+					// 拼接后重建：身份与样式不变，端点换成新的；读回的端点一致。
+					const auto id = merged->result->replacement.Shape()->id;
+					ShapeGroupRecognition copy = *merged->result;
+					Inkeys::CV::InkPoint start{}, end{};
+					const bool rebuilt = RebuildLineReplacement(copy, { 90, 310, 0 }, { 420, 310, 0 }) &&
+						ReadLineShapeEndpoints(copy.replacement, start, end);
+					if (!Expect(rebuilt && copy.replacement.Shape()->id == id && std::abs(start.x - 90.0f) < 0.01f &&
+						std::abs(end.x - 420.0f) < 0.01f && std::abs(end.y - 310.0f) < 0.01f,
+						"a snapped line keeps its identity and reads back the new endpoints")) ++failures;
+				}
+			}
+		}
+		return failures;
+	}
 }
 
 int RunDraw3ShapeRecognitionTests()
@@ -3071,7 +3522,7 @@ int RunDraw3ShapeRecognitionTests()
 		RunRegularPolygonTests() + RunClosureTests() + RunIntentProtectionTests() + RunModelSelectionTests() +
 		RunParameterProfileTests() + RunRecognitionScaleTests() + RunConditionalHistoryTests() +
 		RunVariantTests() + RunLookbackTests() + RunCorrectionPlanTests() + RunAdapterAndTriggerTests() +
-		RunWorkerTests() + RunLineRecognitionTests() + RunDwellTests();
+		RunWorkerTests() + RunLineRecognitionTests() + RunDwellTests() + RunLineGroupTests();
 	std::cout << "[Draw3ShapeRecognition] assertions=" << (assertionCount - assertionsBefore) <<
 		" failed=" << (failedAssertionCount - failedBefore) << '\n';
 	return failures;
@@ -3223,6 +3674,10 @@ int RunDraw3ShapeRecognitionReplay(const char* logPath, const char* outputPath)
 		std::vector<Inkeys::CV::LineContextStroke> previous;
 	} logged;
 	int lineReplayed = 0;
+	// 多笔线形的误识别检查：按日志顺序保留最近 20 笔（同一时间轴），对以每一笔为末尾的后缀跑虚线与多笔直线判定，
+	// 被接受的写到标准输出（不进回放日志，回放对照不受影响）。日志不带内容戳，相邻笔画一律按窗口连续处理（偏保守）。
+	std::deque<LoggedLine> groupHistory;
+	int dashedAccepted = 0, multiAccepted = 0;
 	// 解析 key=[(a:b:...),(…)] 形式的列表。
 	const auto tuples = [](const std::string& raw, std::string_view key)
 	{
@@ -3279,6 +3734,39 @@ int RunDraw3ShapeRecognitionReplay(const char* logPath, const char* outputPath)
 			for (std::string line; std::getline(lineText, line);)
 				if (line.find("record=line ") != std::string::npos) output << line << '\n';
 			++lineReplayed;
+			groupHistory.push_back(logged);
+			if (groupHistory.size() > 20) groupHistory.pop_front();
+			std::vector<Inkeys::CV::LinePiece> pieces;
+			for (const LoggedLine& stroke : groupHistory)
+				pieces.push_back({ stroke.points, stroke.modeled, stroke.input, !stroke.truncated && stroke.frequency > 0.0,
+					stroke.startTime, stroke.startTime + (stroke.input.empty() ? 0.0 : stroke.input.back().time) });
+			const std::span<const Inkeys::CV::LinePiece> all(pieces);
+			for (std::size_t from = 0; from + 3 <= pieces.size(); ++from)
+			{
+				Inkeys::CV::DashedLineInput dashedInput;
+				dashedInput.pieces = all.subspan(from);
+				dashedInput.context = logged.lineContext;
+				const auto value = Inkeys::CV::RecognizeDashedLine(dashedInput);
+				if (!value.accepted) continue;
+				++dashedAccepted;
+				std::cout << "[LineGroupReplay] logged_pen_up_id=" << loggedId << " kind=dashed pieces=" << (pieces.size() - from) <<
+					" length=" << value.features.length << " start=(" << value.start.x << "," << value.start.y << ") end=(" <<
+					value.end.x << "," << value.end.y << ")\n";
+				break;
+			}
+			for (std::size_t from = 0; from + 2 <= pieces.size(); ++from)
+			{
+				Inkeys::CV::MultiStrokeLineInput multiInput;
+				multiInput.pieces = all.subspan(from);
+				multiInput.context = logged.lineContext;
+				const auto value = Inkeys::CV::RecognizeMultiStrokeLine(multiInput);
+				if (!value.accepted) continue;
+				++multiAccepted;
+				std::cout << "[LineGroupReplay] logged_pen_up_id=" << loggedId << " kind=multi pieces=" << (pieces.size() - from) <<
+					" length=" << value.features.length << " start=(" << value.start.x << "," << value.start.y << ") end=(" <<
+					value.end.x << "," << value.end.y << ")\n";
+				break;
+			}
 		}
 		CanvasFixture fixture(1);
 		const float pixelsPerDipX = context.dipPerPixelX > 0 ? 1.0f / context.dipPerPixelX : 1.0f;
@@ -3473,5 +3961,6 @@ int RunDraw3ShapeRecognitionReplay(const char* logPath, const char* outputPath)
 	flush();
 	std::cout << "[Draw3ShapeRecognitionReplay] pen_ups=" << replayed << " skipped=" << skipped <<
 		" line_pen_ups=" << lineReplayed << '\n';
+	std::cout << "[LineGroupReplay] dashed_accepted=" << dashedAccepted << " multi_accepted=" << multiAccepted << '\n';
 	return 0;
 }
