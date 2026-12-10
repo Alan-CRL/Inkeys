@@ -2840,6 +2840,61 @@ namespace
 				"a cancelled job still returns a terminal result and the worker accepts the next job")) ++failures;
 		}
 		{
+			// 暂停（后台识别优先级“低”时画布有接触）：计算停在检查点不交回，恢复后交回，结果与不暂停时相同。
+			RecognitionScheduler scheduler;
+			for (std::size_t i = 0; i < edges.size(); ++i) scheduler.AcceptRecord(record(edges[i], 400 + i, 401 + i), 0);
+			std::optional<RecognitionJob> job;
+			while ((job = scheduler.NextJob(kShapeOnly, true, 0)) && job->entries.size() < edges.size()) scheduler.Settle(job->id);
+			bool referenceCancelled = false;
+			const std::optional<RecognitionProposal> reference = job ? RecognizeJob(*job, nullptr, referenceCancelled, nullptr) : std::nullopt;
+			ShapeRecognitionWorker worker(options);
+			worker.SetPaused(true);
+			const std::uint64_t id = job ? job->id : 0;
+			const bool submitted = job && worker.SubmitJob(std::move(*job));
+			std::this_thread::sleep_for(std::chrono::milliseconds(200));
+			const bool heldWhilePaused = !worker.TakeResult().has_value();
+			worker.SetPaused(false);
+			const std::optional<RecognitionJobResult> result = waitResult(worker);
+			const bool same = result && result->jobId == id && result->outcome == RecognitionJobOutcome::Proposal &&
+				result->proposal && reference && result->proposal->result && reference->result &&
+				result->proposal->result->type == reference->result->type &&
+				result->proposal->result->quality == reference->result->quality &&
+				result->proposal->sourceOrigins == reference->sourceOrigins;
+			if (!Expect(submitted && heldWhilePaused && same && result->proposal->pausedMicroseconds >= 100000,
+				"a paused job waits at a checkpoint and resumes with the same proposal")) ++failures;
+		}
+		{
+			// 暂停中取消：被取消的任务醒来交回终态。
+			RecognitionScheduler scheduler;
+			for (std::size_t i = 0; i < edges.size(); ++i) scheduler.AcceptRecord(record(edges[i], 500 + i, 501 + i), 0);
+			std::optional<RecognitionJob> job;
+			while ((job = scheduler.NextJob(kShapeOnly, true, 0)) && job->entries.size() < edges.size()) scheduler.Settle(job->id);
+			ShapeRecognitionWorker worker(options);
+			worker.SetPaused(true);
+			const std::uint64_t id = job ? job->id : 0;
+			const bool submitted = job && worker.SubmitJob(std::move(*job));
+			std::this_thread::sleep_for(std::chrono::milliseconds(50));
+			worker.CancelJob(id);
+			const std::optional<RecognitionJobResult> result = waitResult(worker);
+			if (!Expect(submitted && result && result->jobId == id && result->outcome == RecognitionJobOutcome::Cancelled,
+				"cancelling a paused job wakes it and returns a cancelled terminal result")) ++failures;
+		}
+		{
+			// 暂停中停止：析构汇合不被暂停卡住。
+			auto worker = std::make_unique<ShapeRecognitionWorker>(options);
+			RecognitionScheduler scheduler;
+			for (std::size_t i = 0; i < edges.size(); ++i) scheduler.AcceptRecord(record(edges[i], 600 + i, 601 + i), 0);
+			std::optional<RecognitionJob> job;
+			while ((job = scheduler.NextJob(kShapeOnly, true, 0)) && job->entries.size() < edges.size()) scheduler.Settle(job->id);
+			worker->SetPaused(true);
+			const bool submitted = job && worker->SubmitJob(std::move(*job));
+			std::this_thread::sleep_for(std::chrono::milliseconds(50));
+			const auto stopStart = std::chrono::steady_clock::now();
+			worker.reset();
+			const double joinMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - stopStart).count();
+			if (!Expect(submitted && joinMs < 1000.0, "stopping a paused worker joins promptly")) ++failures;
+		}
+		{
 			// 停止：析构汇合，不遗留线程（走到这里即通过）。
 			auto worker = std::make_unique<ShapeRecognitionWorker>(options);
 			RecognitionScheduler scheduler;

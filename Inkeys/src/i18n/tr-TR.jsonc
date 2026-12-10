@@ -787,6 +787,7 @@
     {
       "N": "Çizim",
       "WhiteboardSection": "Beyaz tahta",
+      "ShapeRecognitionSection": "Şekil tanıma",
       "General":
       {
         "MultiTouch":
@@ -815,7 +816,14 @@
         "LineStraightening":
         {
           "N": "Çizgi düzeltme",
-          "E": "Kalem kaldırıldığında elle çizilen çizgileri otomatik olarak düzeltir."
+          "E": "Kalem kaldırıldığında çizim amacına göre çizgileri akıllıca düzeltir."
+        },
+        "RecognitionPriority":
+        {
+          "N": "Arka plan tanıma önceliği",
+          "E": "Çizgi düzeltme ve şekil düzeltme için arka plan hesaplamasının önceliği.",
+          "Low": "Düşük",
+          "Standard": "Standart"
         },
         "InkPrediction":
         {

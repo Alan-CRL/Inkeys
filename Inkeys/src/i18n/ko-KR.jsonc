@@ -787,6 +787,7 @@
     {
       "N": "그리기",
       "WhiteboardSection": "화이트보드",
+      "ShapeRecognitionSection": "도형 인식",
       "General":
       {
         "MultiTouch":
@@ -815,7 +816,14 @@
         "LineStraightening":
         {
           "N": "직선 보정",
-          "E": "펜을 떼면 손으로 그린 직선을 자동으로 곧게 폅니다."
+          "E": "펜을 뗄 때 그리기 의도에 따라 직선을 똑똑하게 곧게 폅니다."
+        },
+        "RecognitionPriority":
+        {
+          "N": "백그라운드 인식 우선순위",
+          "E": "직선 보정과 도형 보정을 백그라운드에서 계산할 때의 우선순위입니다.",
+          "Low": "낮음",
+          "Standard": "표준"
         },
         "InkPrediction":
         {

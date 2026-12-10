@@ -787,6 +787,7 @@
     {
       "N": "Disegno",
       "WhiteboardSection": "Lavagna",
+      "ShapeRecognitionSection": "Riconoscimento delle forme",
       "General":
       {
         "MultiTouch":
@@ -815,7 +816,14 @@
         "LineStraightening":
         {
           "N": "Raddrizzamento linee",
-          "E": "Raddrizza automaticamente le linee disegnate a mano quando si solleva la penna."
+          "E": "Raddrizza in modo intelligente le linee in base all’intenzione del tratto quando si solleva la penna."
+        },
+        "RecognitionPriority":
+        {
+          "N": "Priorità del riconoscimento in background",
+          "E": "Priorità del calcolo in background per il raddrizzamento delle linee e la correzione delle forme.",
+          "Low": "Bassa",
+          "Standard": "Standard"
         },
         "InkPrediction":
         {

@@ -787,6 +787,7 @@
     {
       "N": "Rysowanie",
       "WhiteboardSection": "Tablica",
+      "ShapeRecognitionSection": "Rozpoznawanie kształtów",
       "General":
       {
         "MultiTouch":
@@ -815,7 +816,14 @@
         "LineStraightening":
         {
           "N": "Prostowanie linii",
-          "E": "Automatycznie prostuje odręcznie rysowane linie po podniesieniu pióra."
+          "E": "Inteligentnie prostuje linie zgodnie z intencją rysowania po podniesieniu pióra."
+        },
+        "RecognitionPriority":
+        {
+          "N": "Priorytet rozpoznawania w tle",
+          "E": "Priorytet obliczeń w tle dla prostowania linii i korekty kształtów.",
+          "Low": "Niski",
+          "Standard": "Standardowy"
         },
         "InkPrediction":
         {

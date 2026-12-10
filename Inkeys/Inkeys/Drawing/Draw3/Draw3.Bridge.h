@@ -363,6 +363,8 @@ namespace Inkeys::Drawing::Draw3::Bridge
 		bool shapeCorrection = true;
 		// 直线拉直用户开关：缺省开启；与形状纠正互相独立。
 		bool lineStraightening = true;
+		// 后台识别优先级：0 低（缺省）、1 标准；越界按低处理。
+		int recognitionPriority = 0;
 		std::uint32_t page = 0;
 		bool hasPage = false;
 		Workspace workspace = Workspace::Desktop;

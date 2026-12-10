@@ -787,6 +787,7 @@
     {
       "N": "描画",
       "WhiteboardSection": "ホワイトボード",
+      "ShapeRecognitionSection": "図形認識",
       "General":
       {
         "MultiTouch":
@@ -815,7 +816,14 @@
         "LineStraightening":
         {
           "N": "直線の補正",
-          "E": "ペンを離したときに手描きの直線を自動的にまっすぐにします。"
+          "E": "ペンを離したときに、描画の意図に応じて直線を賢くまっすぐにします。"
+        },
+        "RecognitionPriority":
+        {
+          "N": "バックグラウンド認識の優先度",
+          "E": "直線補正と図形補正をバックグラウンドで計算するときの優先度です。",
+          "Low": "低",
+          "Standard": "標準"
         },
         "InkPrediction":
         {

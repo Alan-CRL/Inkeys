@@ -787,6 +787,7 @@
     {
       "N": "Desen",
       "WhiteboardSection": "Tablă albă",
+      "ShapeRecognitionSection": "Recunoașterea formelor",
       "General":
       {
         "MultiTouch":
@@ -815,7 +816,14 @@
         "LineStraightening":
         {
           "N": "Îndreptarea liniilor",
-          "E": "Îndreaptă automat liniile desenate de mână după ridicarea stiloului."
+          "E": "Îndreaptă inteligent liniile în funcție de intenția desenului la ridicarea stiloului."
+        },
+        "RecognitionPriority":
+        {
+          "N": "Prioritatea recunoașterii în fundal",
+          "E": "Prioritatea calculului în fundal pentru îndreptarea liniilor și corectarea formelor.",
+          "Low": "Scăzută",
+          "Standard": "Standard"
         },
         "InkPrediction":
         {

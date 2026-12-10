@@ -1063,7 +1063,7 @@ namespace Inkeys::Drawing::Draw3
 				" full_evaluations=" << diagnostics.attempts.size() <<
 				" elapsed_us=" << diagnostics.elapsedMicroseconds <<
 				" proposal_id=" << diagnostics.proposalId << " queue_us=" << diagnostics.queueMicroseconds <<
-				" compute_us=" << diagnostics.computeMicroseconds;
+				" compute_us=" << diagnostics.computeMicroseconds << " pause_us=" << diagnostics.pausedMicroseconds;
 			// 块的行数（含本行）：回放据此识别被截断的块。
 			std::string text = output.str();
 			const std::size_t lines = static_cast<std::size_t>(std::count(text.begin(), text.end(), '\n')) + 1;
@@ -1664,13 +1664,42 @@ namespace Inkeys::Drawing::Draw3
 			const std::atomic<std::uint64_t>* cancelledJob = nullptr;
 			const std::atomic<bool>* stop = nullptr;
 			std::uint64_t job = 0;
+			// 暂停：绘制线程置位后，计算在轮询处于这把锁上等待；恢复、取消与停止都在同一把锁下同步后通知。
+			const std::atomic<bool>* paused = nullptr;
+			std::mutex* mutex = nullptr;
+			std::condition_variable* changed = nullptr;
+			std::int64_t* pausedMicroseconds = nullptr;
 		};
 
 		bool PollRecognitionCancel(const void* state) noexcept
 		{
 			const auto* cancel = static_cast<const RecognitionCancelState*>(state);
-			return cancel->stop->load(std::memory_order_acquire) ||
-				cancel->cancelledJob->load(std::memory_order_acquire) == cancel->job;
+			const auto requested = [cancel]
+			{
+				return cancel->stop->load(std::memory_order_acquire) ||
+					cancel->cancelledJob->load(std::memory_order_acquire) == cancel->job;
+			};
+			if (requested()) return true;
+			// 取消轮询兼作暂停点：计算是对任务快照的纯函数，在这里停住再继续不改变结果。
+			if (cancel->paused && cancel->paused->load(std::memory_order_acquire))
+			{
+				const std::int64_t start = CurrentQpc();
+				try
+				{
+					std::unique_lock lock(*cancel->mutex);
+					cancel->changed->wait(lock, [&]
+					{
+						return !cancel->paused->load(std::memory_order_acquire) || requested();
+					});
+				}
+				catch (...)
+				{
+					// 等待本身失败：不暂停，继续计算。
+				}
+				const std::int64_t waited = QpcMicroseconds(start, CurrentQpc());
+				if (cancel->pausedMicroseconds && waited > 0) *cancel->pausedMicroseconds += waited;
+			}
+			return requested();
 		}
 
 		// 对任务窗口末尾那一笔做直线判定：点列与运动样本换算成判定输入；窗口里更早的笔画提供书写语境。
@@ -2110,6 +2139,8 @@ namespace Inkeys::Drawing::Draw3
 		// 以下控制信号：stop 与 cancelledJob 另供取消轮询无锁读取。
 		std::atomic<std::uint64_t> cancelledJob = 0;
 		std::atomic<bool> stop = false;
+		// 绘制线程发布的暂停请求（后台识别优先级为“低”且画布有接触或平移时为真）。
+		std::atomic<bool> paused = false;
 		bool failed = false;
 		// 待写的诊断文本：整块为单位，frontOffset 是首块已写出的字节数。
 		std::deque<std::string> pendingLog;
@@ -2224,6 +2255,9 @@ namespace Inkeys::Drawing::Draw3
 		void Run() noexcept
 		{
 			std::uint64_t currentJob = 0;
+			// 线程优先级随任务档位切换；默认档“低”，诊断日志也在这个优先级上写。
+			int appliedPriority = THREAD_PRIORITY_BELOW_NORMAL;
+			if (!SetThreadPriority(GetCurrentThread(), appliedPriority)) appliedPriority = THREAD_PRIORITY_NORMAL;
 			try
 			{
 				std::unique_lock lock(mutex);
@@ -2259,15 +2293,22 @@ namespace Inkeys::Drawing::Draw3
 					job.reset();
 					currentJob = task.id;
 					lock.unlock();
+					const int desiredPriority = task.priority == RecognitionPriority::Standard
+						? THREAD_PRIORITY_NORMAL : THREAD_PRIORITY_BELOW_NORMAL;
+					if (desiredPriority != appliedPriority && SetThreadPriority(GetCurrentThread(), desiredPriority))
+						appliedPriority = desiredPriority;
 					RecognitionJobResult result;
 					result.jobId = task.id;
 					std::optional<ShapeRecognitionDatasetDiagnostics> datasetDiagnostics;
 					if (ShapeRecognitionDiagnosticsEnabled()) datasetDiagnostics.emplace();
-					RecognitionCancelState cancelState{ &cancelledJob, &stop, task.id };
+					std::int64_t pausedMicroseconds = 0;
+					RecognitionCancelState cancelState{ &cancelledJob, &stop, task.id, &paused, &mutex, &changed, &pausedMicroseconds };
 					const CV::ShapeRecognitionCancellation cancellation{ &PollRecognitionCancel, &cancelState };
 					bool cancelled = false;
 					result.proposal = RecognizeJob(task, &cancellation, cancelled,
 						datasetDiagnostics ? &*datasetDiagnostics : nullptr);
+					if (result.proposal) result.proposal->pausedMicroseconds = pausedMicroseconds;
+					if (datasetDiagnostics) datasetDiagnostics->pausedMicroseconds = pausedMicroseconds;
 					result.outcome = cancelled ? RecognitionJobOutcome::Cancelled :
 						result.proposal ? RecognitionJobOutcome::Proposal : RecognitionJobOutcome::NoProposal;
 					std::string dataset;
@@ -2360,7 +2401,22 @@ namespace Inkeys::Drawing::Draw3
 
 	void ShapeRecognitionWorker::CancelJob(std::uint64_t jobId) noexcept
 	{
-		if (jobId) state_->cancelledJob.store(jobId, std::memory_order_release);
+		if (!jobId) return;
+		state_->cancelledJob.store(jobId, std::memory_order_release);
+		// 暂停中的计算在等待用的锁上：同步一次后通知，被取消的任务立即醒来交回终态。
+		try { std::scoped_lock lock(state_->mutex); }
+		catch (...) {}
+		state_->changed.notify_all();
+	}
+
+	void ShapeRecognitionWorker::SetPaused(bool paused) noexcept
+	{
+		// 只有绘制线程写：值不变时不打扰识别线程。写入后在同一把锁下同步再通知，与 RequestStop 同样不会丢失唤醒。
+		if (state_->paused.load(std::memory_order_relaxed) == paused) return;
+		state_->paused.store(paused, std::memory_order_release);
+		try { std::scoped_lock lock(state_->mutex); }
+		catch (...) {}
+		state_->changed.notify_all();
 	}
 
 	void ShapeRecognitionWorker::RequestStop() noexcept

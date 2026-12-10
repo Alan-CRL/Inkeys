@@ -236,6 +236,8 @@ export namespace Inkeys::Drawing::Draw3
 		std::uint64_t proposalId = 0;
 		std::int64_t queueMicroseconds = -1;
 		std::int64_t computeMicroseconds = -1;
+		// 计算期间因画布接触暂停的时间（计在 elapsed 与 compute 之内；纯计算 = compute − pause）。
+		std::int64_t pausedMicroseconds = 0;
 		// 末尾那笔的记录：带运动块时数据集写出 motion_* 行（格式 7），供直线识别回放与标定。
 		RecognitionStrokeRef motionRecord;
 		// 末尾那笔的直线判定（闭合图形未胜出且直线拉直开启时才有）。
@@ -354,6 +356,8 @@ export namespace Inkeys::Drawing::Draw3
 			return false;
 		}
 		std::int64_t enqueueQpc = 0, startQpc = 0, completeQpc = 0;
+		// 计算期间因画布接触暂停的时间（计在 start 到 complete 之内）。
+		std::int64_t pausedMicroseconds = 0;
 	};
 
 	// 识别窗口里的一条：不可变的记录，加上会被纠正落地改写的历史元数据。
@@ -375,9 +379,18 @@ export namespace Inkeys::Drawing::Draw3
 	};
 
 	// 识别任务：绘制线程发出、识别线程只读。窗口快照按入库顺序，末尾就是要作为“末尾”识别的那一笔。
+	// 后台识别优先级（设置“后台识别优先级”，配置 Drawing.RecognitionPriority 的值）。
+	// 低：识别线程 BELOW_NORMAL，画布有接触或平移时不发新任务、在途计算在检查点暂停；标准：普通优先级、照常计算。
+	enum class RecognitionPriority : std::uint8_t
+	{
+		Low = 0,
+		Standard = 1
+	};
+
 	struct RecognitionJob
 	{
 		std::uint64_t id = 0;
+		RecognitionPriority priority = RecognitionPriority::Low;
 		std::uint64_t rewriteVersion = 0;
 		std::uint64_t switches = 0;
 		// 纠正落地后保留原稿并记下代表关系（再识别）；关闭时组不参与后缀。
@@ -511,8 +524,11 @@ export namespace Inkeys::Drawing::Draw3
 		bool Running() const noexcept;
 		// 接收返回真；已有任务未交回、线程已停止或故障、分配失败时拒收（调用方当场结算）。
 		bool SubmitJob(RecognitionJob job) noexcept;
-		// 取消指定任务：计算在下一次轮询时退出，仍交回 Cancelled 终态。
+		// 取消指定任务：计算在下一次轮询时退出，仍交回 Cancelled 终态（暂停中也会被唤醒）。
 		void CancelJob(std::uint64_t jobId) noexcept;
+		// 暂停或恢复计算：暂停时在途计算停在下一个取消检查点，恢复、取消或停止时继续；只由绘制线程调用。
+		// 计算是对任务快照的纯函数，暂停不改变结果。
+		void SetPaused(bool paused) noexcept;
 		// 置停止标志并唤醒；汇合只在析构时做。
 		void RequestStop() noexcept;
 		std::optional<RecognitionJobResult> TakeResult() noexcept;

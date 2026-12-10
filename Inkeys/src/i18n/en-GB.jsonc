@@ -787,6 +787,7 @@
     {
       "N": "Drawing",
       "WhiteboardSection": "Whiteboard",
+      "ShapeRecognitionSection": "Shape recognition",
       "General":
       {
         "MultiTouch":
@@ -815,7 +816,14 @@
         "LineStraightening":
         {
           "N": "Line straightening",
-          "E": "Automatically straighten hand-drawn lines after lifting the pen."
+          "E": "Intelligently straightens lines based on your drawing intent when you lift the pen."
+        },
+        "RecognitionPriority":
+        {
+          "N": "Background recognition priority",
+          "E": "Priority of the background work for line straightening and shape correction.",
+          "Low": "Low",
+          "Standard": "Standard"
         },
         "InkPrediction":
         {

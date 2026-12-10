@@ -24492,13 +24492,18 @@ namespace Inkeys::Drawing::Draw3
 		};
 		std::uint64_t acceptedStrokeSceneGeneration = 1;
 		// 形状识别：画布交互代次。成功接受一次独立的画布操作（落到画布上的落下、平移与惯性）、非持久化画布命令、
-		// 加载与回读完成、图形进入编辑焦点、退出保存屏障与致命保存开始时加一；提案上记录的值与它不等即作废。
+		// 加载与回读完成、图形进入编辑焦点、退出保存屏障与致命保存开始时加一；提案上记录的值与它不等时，
+		// 其间有阻断即作废，只有留下笔画的接触与平移时按延后落地或平移停下后落地处理。
 		std::uint64_t canvasInteractionGeneration = 1;
 		// 每次推进对应事件的时刻（落下取设备时刻，其余取处理时刻），只保留最近 64 次。
 		std::array<int64_t, 64> canvasInteractionEventQpc = {};
-		// 识别的延后落地：最近一次“非笔画接触”的交互代次推进（平移、图形编辑焦点、回读、加载、命令、退出等）。
+		// 识别的延后落地：最近一次阻断的交互代次推进（图形编辑焦点、回读、加载、命令、退出、激光等；平移不算）。
 		uint64_t recognitionBlockingInteraction = 0;
-		const auto advanceCanvasInteraction = [&](int64_t eventQpc = 0, bool strokeContact = false) noexcept
+		// 后台识别优先级为“低”且画布有接触或在平移、导航时，识别线程在检查点暂停、不发新任务（已发布给识别线程的值）。
+		bool recognitionPaused = false;
+		// nonBlocking：不使等待中的识别结果作废的推进——留下笔画的接触（延后落地）与平移、视口变化（只改视口，
+		// 停下后照常落地）。其余推进（图形焦点、命令、加载、回读、退出、栅格失败、激光）都是阻断。
+		const auto advanceCanvasInteraction = [&](int64_t eventQpc = 0, bool nonBlocking = false) noexcept
 		{
 			if (eventQpc <= 0)
 			{
@@ -24508,7 +24513,7 @@ namespace Inkeys::Drawing::Draw3
 			}
 			++canvasInteractionGeneration;
 			canvasInteractionEventQpc[canvasInteractionGeneration % canvasInteractionEventQpc.size()] = eventQpc;
-			if (!strokeContact) recognitionBlockingInteraction = canvasInteractionGeneration;
+			if (!nonBlocking) recognitionBlockingInteraction = canvasInteractionGeneration;
 		};
 		// 某一时刻的交互代次：同一帧里后来的落下先被处理、抬起后被读到时，抬起的结束边界不能含那次落下。
 		// 按事件时刻计数而不是沿处理顺序回看：不同生产者的事件可能乱序到达，晚于 eventQpc 的推进一律不计入。
@@ -33226,7 +33231,7 @@ namespace Inkeys::Drawing::Draw3
 				" compute_us=" << recognitionMicroseconds(proposal.startQpc, proposal.completeQpc) <<
 				" wait_us=" << recognitionMicroseconds(proposal.completeQpc, now) <<
 				" commit_to_outcome_us=" << recognitionMicroseconds(proposal.enqueueQpc, now) <<
-				" apply_us=" << applyMicroseconds << std::endl;
+				" apply_us=" << applyMicroseconds << " pause_us=" << proposal.pausedMicroseconds << std::endl;
 		};
 		// 清空窗口、取消在途任务、作废手里的提案（之后到达的结果按任务编号被拒收）。
 		const auto resetRecognition = [&](const char* reason) noexcept
@@ -33723,18 +33728,31 @@ namespace Inkeys::Drawing::Draw3
 		{
 			if (!recognitionWorker) return;
 			const std::uint64_t correction = synchronizeRecognitionEpoch();
-			// 平移、惯性与图形编辑焦点都是独立的画布操作（含触控板的原生平移）：等待中的结果作废。
-			if (canvasPan.Active() || shapeUi.focus.Active()) advanceCanvasInteraction();
-			// 视口变了（平移可能在同一帧里开始又结束，看不到 Active）：同样作废等待中的结果。
+			// 图形编辑焦点是独立的画布操作：等待中的结果作废。
+			if (shapeUi.focus.Active()) advanceCanvasInteraction();
+			// 平移、惯性（含触控板的原生平移）只改视口，不改笔迹的画布坐标：推进交互代次但不作废（用户 2026-12-10 裁定）。
+			// 平移进行中按导航暂缓，停下后的第一帧落地；落地准备期间开始平移由提交前复查拦住，停下后再落。
+			if (canvasPan.Active()) advanceCanvasInteraction(0, true);
+			// 视口变了（平移可能在同一帧里开始又结束，看不到 Active）：同样只推进、不作废。
 			if (InkPage* viewPage = document_ ? environments_.ActivePage() : nullptr)
 				if (const InkCanvas* viewCanvas = viewPage->FindCanvas(kDefaultDeviceKey))
 				{
 					const InkViewport viewport = viewCanvas->Viewport();
 					if (recognitionViewportKnown && (viewport.x != recognitionViewport.x || viewport.y != recognitionViewport.y ||
-						viewport.scale != recognitionViewport.scale)) advanceCanvasInteraction();
+						viewport.scale != recognitionViewport.scale)) advanceCanvasInteraction(0, true);
 					recognitionViewport = viewport;
 					recognitionViewportKnown = true;
 				}
+			// 后台识别优先级“低”：画布有接触（任何工具、手势）或在平移、导航时暂停识别计算，结束后继续；“标准”照常计算。
+			// 暂停不改变结果（计算是任务快照的纯函数），反正有接触时结果也只能等着，只是抬起后要把剩下的部分算完。
+			const int recognitionPriorityLevel = window_.RecognitionPriorityLevel();
+			const bool pauseRecognition = recognitionPriorityLevel == 0 &&
+				(HasPhysicalContact(active) || !gestureContacts.empty() || navigationActive);
+			if (pauseRecognition != recognitionPaused)
+			{
+				recognitionPaused = pauseRecognition;
+				recognitionWorker->SetPaused(pauseRecognition);
+			}
 			// 识别线程故障或已停止：在途任务不会再回来，窗口清空、不再发任务。
 			if (recognitionStopped || !recognitionWorker->Running())
 			{
@@ -33756,9 +33774,11 @@ namespace Inkeys::Drawing::Draw3
 			// 没有在途任务也没有待落地的提案时，发出下一笔的识别任务。
 			const auto issueNextJob = [&]()
 			{
-				if (pendingRecognitionProposal || recognitionScheduler.InFlightJob() || recognitionDrainingJob) return;
+				// 暂停期间不发新任务：接触或平移结束的那一轮再发。
+				if (pendingRecognitionProposal || recognitionScheduler.InFlightJob() || recognitionDrainingJob || recognitionPaused) return;
 				std::optional<RecognitionJob> job = recognitionScheduler.NextJob(correction, true, recognitionQpc());
 				if (!job) return;
+				job->priority = recognitionPriorityLevel == 1 ? RecognitionPriority::Standard : RecognitionPriority::Low;
 				const std::uint64_t jobId = job->id;
 				// 拒收（线程刚停或分配失败）当场结算，跳过这一笔。
 				if (!recognitionWorker->SubmitJob(std::move(*job))) recognitionScheduler.Settle(jobId);
@@ -33785,7 +33805,7 @@ namespace Inkeys::Drawing::Draw3
 				proposal.sceneGeneration != acceptedStrokeSceneGeneration) return discard("scene_changed");
 			CanvasPageRuntimeState& runtime = pageRuntimeStates[currentPageIndex_];
 			// 延后落地：结果算好之后又落下了笔画。只要其间只有带记录的普通笔画提交（窗口的内容戳一直接到现在）、
-			// 没有平移、编辑焦点、加载、命令等阻断，就先撤回这些笔、落地纠正、再原样恢复，然后它们按顺序重新进入识别。
+			// 没有编辑焦点、加载、命令等阻断（平移不算），就先撤回这些笔、落地纠正、再原样恢复，然后它们按顺序重新进入识别。
 			std::vector<RecognitionFollower> followers;
 			if (runtime.history.ContentStamp() != proposal.contentStamp || proposal.interactionGeneration != canvasInteractionGeneration)
 			{
@@ -33797,7 +33817,7 @@ namespace Inkeys::Drawing::Draw3
 					runtime.history.ContentStamp() != proposal.contentStamp) return discard("content_changed");
 			}
 			// 通过上面的判定后，其间的接触都没有阻断（没留下笔画的接触不影响落地）：以现在的交互代次作为这次落地的预期，
-			// 之后再有任何推进（新的落下、平移、命令）都会在提交排序点使这次落地作废。
+			// 之后再有任何推进（新的落下、平移、命令）都会在提交排序点拦住这次落地，下一帧重新走正式校验。
 			const std::uint64_t landingInteraction = canvasInteractionGeneration;
 			if (proposal.correctionVersion != correction || (correction & (proposal.kind == RecognitionProposalKind::Line
 				? WindowController::kLineStraighteningBit : WindowController::kShapeCorrectionBit)) == 0) return discard("switch_changed");

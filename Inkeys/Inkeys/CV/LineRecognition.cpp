@@ -672,6 +672,8 @@ namespace Inkeys::CV
 				}
 			}
 
+			if (cancelled()) return reject(LineRejectReason::Cancelled);
+
 			// 目标修正证据：取弦向 0.45–0.95 内最后一个显著速度谷。谷前大致朝终点前进但偏离；谷处转向使偏离减小；
 			// 在同一位置比较修正前后的外推脱靶距离；谷后近似直线趋近终点。
 			const Vec bLocal = frame(b);

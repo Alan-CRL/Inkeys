@@ -53,6 +53,14 @@ namespace Inkeys::CV
 		using Reason = ShapeRecognitionRejectReason;
 		using Thresholds = ShapeRecognitionThresholds;
 
+		// 取消信号：识别被取消时从任何检查点抛出，由 EvaluateInkShapes 统一接住。
+		// 取消轮询同时是后台识别的暂停点，检查点越密，暂停与取消的反应越快；一次正在执行的 OpenCV 调用不能中断。
+		struct CancelledSignal {};
+		void ThrowIfCancelled(const ShapeRecognitionCancellation* cancellation)
+		{
+			if (cancellation && cancellation->Requested()) throw CancelledSignal{};
+		}
+
 		struct SampledStroke
 		{
 			std::vector<cv::Point2f> points;
@@ -523,7 +531,7 @@ namespace Inkeys::CV
 		}
 
 		bool FitRectangle(const std::vector<cv::Point2f>& seed, const ActivePoints& active,
-			const Thresholds& t, Model& result)
+			const Thresholds& t, Model& result, const ShapeRecognitionCancellation* cancellation)
 		{
 			const auto delta = seed[1] - seed[0];
 			float angle = std::atan2(delta.y, delta.x);
@@ -542,6 +550,8 @@ namespace Inkeys::CV
 			std::array<float, 4> previousPositions = { top, right, bottom, left };
 			for (std::size_t iteration = 0; iteration < t.maximumFitIterations; ++iteration)
 			{
+				// 每轮四次稳健直线拟合，是拟合里最重的部分：每轮开始前检查一次。
+				ThrowIfCancelled(cancellation);
 				std::array<std::vector<cv::Point2f>, 4> groups;
 				std::array<std::vector<std::size_t>, 4> indices;
 				for (std::size_t i = 0; i < active.points.size(); ++i)
@@ -586,7 +596,7 @@ namespace Inkeys::CV
 
 		// 自由凸多边形：按最近边分组拟合直线，相邻直线求交得顶点。
 		bool FitPolygon(const std::vector<cv::Point2f>& seed, const ActivePoints& active,
-			const Thresholds& t, Model& result)
+			const Thresholds& t, Model& result, const ShapeRecognitionCancellation* cancellation)
 		{
 			result = {};
 			result.kind = seed.size() == 3 ? ShapeModelKind::Triangle :
@@ -595,6 +605,7 @@ namespace Inkeys::CV
 			if (!FinishModel(result, 0)) return false;
 			for (std::size_t iteration = 0; iteration < t.maximumFitIterations; ++iteration)
 			{
+				ThrowIfCancelled(cancellation);
 				std::vector<std::vector<cv::Point2f>> groups(seed.size());
 				for (const auto point : active.points) groups[Project(result, point).edge].push_back(point);
 				std::vector<cv::Vec4f> lines(seed.size());
@@ -623,10 +634,10 @@ namespace Inkeys::CV
 
 		// 由自由拟合的各边求正多边形：先定相位，再对中心与边心距做最小二乘。
 		bool FitRegularPolygon(const std::vector<cv::Point2f>& seed, const ActivePoints& active,
-			const Thresholds& t, Model& result)
+			const Thresholds& t, Model& result, const ShapeRecognitionCancellation* cancellation)
 		{
 			Model free;
-			if (!FitPolygon(seed, active, t, free)) return false;
+			if (!FitPolygon(seed, active, t, free, cancellation)) return false;
 			const std::size_t sides = free.vertices.size();
 			cv::Point2f centroid{};
 			for (const auto v : free.vertices) centroid += v;
@@ -1666,12 +1677,8 @@ namespace Inkeys::CV
 		const ShapeRecognitionCancellation* cancellation) noexcept
 	{
 		ShapeEvaluation result;
-		// 取消只在拟合初值、模型之间检查；一次正在执行的 OpenCV 调用不能中断。
-		struct CancelledSignal {};
-		const auto checkCancelled = [cancellation]
-		{
-			if (cancellation && cancellation->Requested()) throw CancelledSignal{};
-		};
+		// 取消在准备与过滤之后、每个拟合初值与每轮拟合迭代之前、去尾重拟合与计分之前检查（也是暂停点）。
+		const auto checkCancelled = [cancellation] { ThrowIfCancelled(cancellation); };
 		if (diagnostics)
 		{
 			*diagnostics = {}; diagnostics->thresholds = ResolveShapeRecognitionThresholds(context);
@@ -1741,9 +1748,12 @@ namespace Inkeys::CV
 					ink.medianWidth * t.edgeBandWidthMultiple }), t.minimumEdgeBandDip, std::max(t.minimumEdgeBandDip, upper));
 				const float limit = std::max(2 * tolerance, kOffHullShortSideRatio * hullShortSide);
 				double off = 0, total = 0;
+				std::size_t polled = 0;
 				for (const auto& stroke : ink.strokes)
 					for (std::size_t i = 1; i < stroke.points.size(); ++i)
 					{
+						// 每段一次点到凸包的距离测试，最多几千段：每 256 段检查一次。
+						if ((++polled & 255u) == 0) checkCancelled();
 						const float length = Length(stroke.points[i] - stroke.points[i - 1]);
 						total += length;
 						const cv::Point2f middle = (stroke.points[i] + stroke.points[i - 1]) * 0.5f;
@@ -1771,12 +1781,14 @@ namespace Inkeys::CV
 				{
 					tails = FindTails(model, ink, ToleranceFor(model, ink), mask);
 					if (!tails.trimmed || pass == 1) break;
+					checkCancelled();
 					const ActivePoints trimmed = MakeActive(ink, &mask);
 					Model refit;
 					if (trimmed.points.size() < 5 || !fit(trimmed, refit)) break;
 					model = std::move(refit);
 				}
 				const auto index = static_cast<std::size_t>(model.kind);
+				checkCancelled();
 				Metrics metrics = Measure(model, ink, mask, tails, diagnostics && model.kind == ShapeModelKind::Rectangle);
 				if (model.kind == ShapeModelKind::RegularPolygon) MeasureStructure(model, ink, mask, metrics.hypothesis);
 				// 正多边形的多个初值（五边、六边）里，角点结构成立的优先。
@@ -1812,7 +1824,7 @@ namespace Inkeys::CV
 			{
 				// 等价初值只拟合一次，避免多尺度简化重复消耗抬笔预算。
 				if (!newSeed(seed, rectangleSeeds)) return;
-				evaluate([&](const ActivePoints& active, Model& model) { return FitRectangle(seed, active, t, model); }, true);
+				evaluate([&](const ActivePoints& active, Model& model) { return FitRectangle(seed, active, t, model, cancellation); }, true);
 			};
 			const auto seedFromHull = [&](const std::vector<cv::Point2f>& source, bool report)
 			{
@@ -1846,9 +1858,9 @@ namespace Inkeys::CV
 					}
 					if (!newSeed(polygon, polygonSeeds)) continue;
 					if (polygon.size() <= 4)
-						evaluate([&](const ActivePoints& active, Model& model) { return FitPolygon(polygon, active, t, model); }, true);
+						evaluate([&](const ActivePoints& active, Model& model) { return FitPolygon(polygon, active, t, model, cancellation); }, true);
 					else
-						evaluate([&](const ActivePoints& active, Model& model) { return FitRegularPolygon(polygon, active, t, model); }, true);
+						evaluate([&](const ActivePoints& active, Model& model) { return FitRegularPolygon(polygon, active, t, model, cancellation); }, true);
 				}
 			};
 			// 整体凸包在多笔拼接时保留完整的角；去端凸包在有尾巴时不被撑大。两者都作为初值来源。

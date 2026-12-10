@@ -787,6 +787,7 @@
     {
       "N": "繪圖",
       "WhiteboardSection": "白板",
+      "ShapeRecognitionSection": "形狀辨識",
       "General":
       {
         "MultiTouch":
@@ -815,7 +816,14 @@
         "LineStraightening":
         {
           "N": "直線拉直",
-          "E": "抬筆後自動將手繪的直線拉直。"
+          "E": "抬筆時依據繪製意圖智慧拉直直線。"
+        },
+        "RecognitionPriority":
+        {
+          "N": "背景辨識優先順序",
+          "E": "直線拉直與形狀修正在背景計算時的優先順序。",
+          "Low": "低",
+          "Standard": "標準"
         },
         "InkPrediction":
         {

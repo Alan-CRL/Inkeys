@@ -787,6 +787,7 @@
     {
       "N": "Zeichnen",
       "WhiteboardSection": "Whiteboard",
+      "ShapeRecognitionSection": "Formerkennung",
       "General":
       {
         "MultiTouch":
@@ -815,7 +816,14 @@
         "LineStraightening":
         {
           "N": "Linien begradigen",
-          "E": "Freihändig gezeichnete Linien nach dem Anheben des Stifts automatisch begradigen."
+          "E": "Begradigt Linien beim Anheben des Stifts intelligent anhand der Zeichenabsicht."
+        },
+        "RecognitionPriority":
+        {
+          "N": "Priorität der Hintergrunderkennung",
+          "E": "Priorität der Hintergrundberechnung für Linienbegradigung und Formkorrektur.",
+          "Low": "Niedrig",
+          "Standard": "Standard"
         },
         "InkPrediction":
         {

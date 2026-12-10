@@ -787,6 +787,7 @@
     {
       "N": "Vẽ",
       "WhiteboardSection": "Bảng trắng",
+      "ShapeRecognitionSection": "Nhận dạng hình",
       "General":
       {
         "MultiTouch":
@@ -815,7 +816,14 @@
         "LineStraightening":
         {
           "N": "Làm thẳng đường",
-          "E": "Tự động làm thẳng các đường vẽ tay sau khi nhấc bút."
+          "E": "Khi nhấc bút, tự động làm thẳng đường một cách thông minh theo ý định vẽ."
+        },
+        "RecognitionPriority":
+        {
+          "N": "Mức ưu tiên nhận dạng nền",
+          "E": "Mức ưu tiên của phép tính nền cho làm thẳng đường và chỉnh sửa hình.",
+          "Low": "Thấp",
+          "Standard": "Tiêu chuẩn"
         },
         "InkPrediction":
         {

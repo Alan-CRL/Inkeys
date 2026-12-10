@@ -787,6 +787,7 @@
     {
       "N": "Menggambar",
       "WhiteboardSection": "Papan tulis",
+      "ShapeRecognitionSection": "Pengenalan bentuk",
       "General":
       {
         "MultiTouch":
@@ -815,7 +816,14 @@
         "LineStraightening":
         {
           "N": "Luruskan garis",
-          "E": "Luruskan garis yang digambar tangan secara otomatis setelah pena diangkat."
+          "E": "Meluruskan garis secara cerdas sesuai maksud gambar saat pena diangkat."
+        },
+        "RecognitionPriority":
+        {
+          "N": "Prioritas pengenalan latar belakang",
+          "E": "Prioritas perhitungan latar belakang untuk pelurusan garis dan koreksi bentuk.",
+          "Low": "Rendah",
+          "Standard": "Standar"
         },
         "InkPrediction":
         {

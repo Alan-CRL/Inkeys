@@ -4410,28 +4410,6 @@ SettingSessionCoroutine RunSettingSession()
 							QueueConfigWrite();
 						}
 
-						// 形状纠正：写回配置后随 Draw3 状态下发，绘制线程下一次抬笔即按新开关处理。
-						bool shapeCorrection = drawingOptions.ShapeCorrection.load();
-						const auto& shapeCorrectionKeys = I18nKey.SettingsUI.Draw.General.ShapeCorrection;
-						if (Design::ToggleRow("##draw-shape-correction", IA(shapeCorrectionKeys.N).c_str(),
-							IA(shapeCorrectionKeys.E).c_str(), "\uedc6", shapeCorrection))
-						{
-							drawingOptions.ShapeCorrection = shapeCorrection;
-							SyncDraw3State();
-							QueueConfigWrite();
-						}
-
-						// 直线拉直：与形状纠正互相独立，同样随 Draw3 状态下发、下一次抬笔即按新开关处理。
-						bool lineStraightening = drawingOptions.LineStraightening.load();
-						const auto& lineStraighteningKeys = I18nKey.SettingsUI.Draw.General.LineStraightening;
-						if (Design::ToggleRow("##draw-line-straightening", IA(lineStraighteningKeys.N).c_str(),
-							IA(lineStraighteningKeys.E).c_str(), "\uedc6", lineStraightening))
-						{
-							drawingOptions.LineStraightening = lineStraightening;
-							SyncDraw3State();
-							QueueConfigWrite();
-						}
-
 						Design::SectionHeader(IA(I18nKey.SettingsUI.Draw.Laser.N).c_str());
 						auto& laser = drawingOptions.Laser;
 						auto& particleOptions = drawingOptions.Particles;
@@ -4535,6 +4513,43 @@ SettingSessionCoroutine RunSettingSession()
 							reconnectConfig.InterruptedStrokeReconnectPenTail = reconnectPenTail;
 							Inkeys::Drawing::Draw3::ProductHost().SetInterruptedStrokeReconnectEnabled(reconnectEnabled);
 							Inkeys::Drawing::Draw3::ProductHost().SetInterruptedStrokeReconnectDevices(reconnectTouch, reconnectPenTail);
+							QueueConfigWrite();
+						}
+
+						// 形状识别分组（交互和手势页，触摸与橡皮擦之间）：直线拉直、形状纠正、后台识别优先级。
+						Design::SectionHeader(IA(I18nKey.SettingsUI.Draw.ShapeRecognitionSection).c_str());
+						// 直线拉直：与形状纠正互相独立，同样随 Draw3 状态下发、下一次抬笔即按新开关处理。
+						bool lineStraightening = drawingOptions.LineStraightening.load();
+						const auto& lineStraighteningKeys = I18nKey.SettingsUI.Draw.General.LineStraightening;
+						if (Design::ToggleRow("##draw-line-straightening", IA(lineStraighteningKeys.N).c_str(),
+							IA(lineStraighteningKeys.E).c_str(), "\uedc6", lineStraightening))
+						{
+							drawingOptions.LineStraightening = lineStraightening;
+							SyncDraw3State();
+							QueueConfigWrite();
+						}
+
+						// 形状纠正：写回配置后随 Draw3 状态下发，绘制线程下一次抬笔即按新开关处理。
+						bool shapeCorrection = drawingOptions.ShapeCorrection.load();
+						const auto& shapeCorrectionKeys = I18nKey.SettingsUI.Draw.General.ShapeCorrection;
+						if (Design::ToggleRow("##draw-shape-correction", IA(shapeCorrectionKeys.N).c_str(),
+							IA(shapeCorrectionKeys.E).c_str(), "\uedc6", shapeCorrection))
+						{
+							drawingOptions.ShapeCorrection = shapeCorrection;
+							SyncDraw3State();
+							QueueConfigWrite();
+						}
+
+						// 后台识别优先级：“低”在书写与平移时暂停识别计算、识别线程低于普通优先级；随 Draw3 状态下发，从下一个识别任务起生效。
+						int recognitionPriority = drawingOptions.RecognitionPriority.load() == 1 ? 1 : 0;
+						const auto& recognitionPriorityKeys = I18nKey.SettingsUI.Draw.General.RecognitionPriority;
+						if (Design::ComboRow("##draw-recognition-priority", IA(recognitionPriorityKeys.N).c_str(),
+							IA(recognitionPriorityKeys.E).c_str(), "\ue9d9", recognitionPriority,
+							{ IA(recognitionPriorityKeys.Low) + IA(I18nKey.SettingsUI.Design.RecommendedSuffix),
+								IA(recognitionPriorityKeys.Standard) }))
+						{
+							drawingOptions.RecognitionPriority = recognitionPriority;
+							SyncDraw3State();
 							QueueConfigWrite();
 						}
 

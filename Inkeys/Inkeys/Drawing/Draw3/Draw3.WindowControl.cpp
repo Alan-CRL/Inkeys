@@ -2016,6 +2016,18 @@ namespace Inkeys::Drawing::Draw3
 		return (recognitionSwitchSnapshot_.load(std::memory_order_acquire) & kLineStraighteningBit) != 0;
 	}
 
+	int WindowController::RecognitionPriorityLevel() const noexcept
+	{
+		return recognitionPriorityLevel_.load(std::memory_order_acquire) == 1 ? 1 : 0;
+	}
+
+	void WindowController::SetRecognitionPriorityLevel(int level) noexcept
+	{
+		// 变化时唤醒绘制线程：暂停状态按新档位重新发布。
+		if (recognitionPriorityLevel_.exchange(level == 1 ? 1 : 0, std::memory_order_acq_rel) != (level == 1 ? 1 : 0))
+			RequestControlWake();
+	}
+
 	void WindowController::SetRecognitionSwitches(bool shapeCorrection, bool lineStraightening) noexcept
 	{
 		const std::uint64_t bits = (shapeCorrection ? kShapeCorrectionBit : 0u) |

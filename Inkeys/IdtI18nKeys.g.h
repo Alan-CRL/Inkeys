@@ -790,6 +790,7 @@ inline constexpr struct I18nKeyRoot
         {
             const char* N = "SettingsUI/Draw/N";
             const char* WhiteboardSection = "SettingsUI/Draw/WhiteboardSection";
+            const char* ShapeRecognitionSection = "SettingsUI/Draw/ShapeRecognitionSection";
             struct Node__SettingsUI__Draw__General
             {
                 struct Node__SettingsUI__Draw__General__MultiTouch
@@ -820,6 +821,13 @@ inline constexpr struct I18nKeyRoot
                     const char* N = "SettingsUI/Draw/General/LineStraightening/N";
                     const char* E = "SettingsUI/Draw/General/LineStraightening/E";
                 } LineStraightening{};
+                struct Node__SettingsUI__Draw__General__RecognitionPriority
+                {
+                    const char* N = "SettingsUI/Draw/General/RecognitionPriority/N";
+                    const char* E = "SettingsUI/Draw/General/RecognitionPriority/E";
+                    const char* Low = "SettingsUI/Draw/General/RecognitionPriority/Low";
+                    const char* Standard = "SettingsUI/Draw/General/RecognitionPriority/Standard";
+                } RecognitionPriority{};
                 struct Node__SettingsUI__Draw__General__InkPrediction
                 {
                     const char* N = "SettingsUI/Draw/General/InkPrediction/N";

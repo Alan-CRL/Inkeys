@@ -787,6 +787,7 @@
     {
       "N": "Dibujo",
       "WhiteboardSection": "Pizarra",
+      "ShapeRecognitionSection": "Reconocimiento de formas",
       "General":
       {
         "MultiTouch":
@@ -815,7 +816,14 @@
         "LineStraightening":
         {
           "N": "Enderezar líneas",
-          "E": "Endereza automáticamente las líneas dibujadas a mano al levantar el lápiz."
+          "E": "Endereza las líneas de forma inteligente según la intención del trazo al levantar el lápiz."
+        },
+        "RecognitionPriority":
+        {
+          "N": "Prioridad del reconocimiento en segundo plano",
+          "E": "Prioridad del cálculo en segundo plano para el enderezado de líneas y la corrección de formas.",
+          "Low": "Baja",
+          "Standard": "Estándar"
         },
         "InkPrediction":
         {

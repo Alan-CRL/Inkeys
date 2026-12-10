@@ -787,6 +787,7 @@
     {
       "N": "Desenho",
       "WhiteboardSection": "Quadro branco",
+      "ShapeRecognitionSection": "Reconhecimento de formas",
       "General":
       {
         "MultiTouch":
@@ -815,7 +816,14 @@
         "LineStraightening":
         {
           "N": "Endireitar linhas",
-          "E": "Endireita automaticamente as linhas desenhadas à mão ao levantar a caneta."
+          "E": "Endireita as linhas de forma inteligente conforme a intenção do traço ao levantar a caneta."
+        },
+        "RecognitionPriority":
+        {
+          "N": "Prioridade do reconhecimento em segundo plano",
+          "E": "Prioridade do cálculo em segundo plano para endireitamento de linhas e correção de formas.",
+          "Low": "Baixa",
+          "Standard": "Padrão"
         },
         "InkPrediction":
         {
