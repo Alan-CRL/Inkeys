@@ -869,3 +869,26 @@ Migrated live deploy.json/pptcom_configuration.json fields into Inkeys::Config w
 ### Status
 
 [OK] **Completed**
+
+
+## Session 202: 识别线程优先级、接触暂停与平移不作废
+<!-- trellis-session: v=2 fp=897b1c1589c3e7f2 -->
+
+**Date**: 2026-12-10
+**Task**: 识别线程优先级、接触暂停与平移不作废
+**Branch**: `feature/recognition`
+
+### Summary
+
+后台识别优先级（低：BELOW_NORMAL 且接触/平移时暂停；标准：现行行为），检查点加密，平移停下后照常落地，设置页“交互和手势”新增“形状识别”分组；识别断言 329/329、回放一致、全量 --no-window 通过；两份实机日志核对，用户确认基本通过并归档。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `7f4e0821` | feat(draw3): pause background recognition during contact and keep results across pans |
+| `34ba42de` | chore(task): record recognition priority planning, implementation and device tests |
+
+### Status
+
+[OK] **Completed**
