@@ -1,0 +1,5 @@
+{"file":".trellis/spec/native-desktop/draw3-integration.md","reason":"识别与条件渲染合同的一致性检查。"}
+{"file":".trellis/spec/native/quality-and-validation.md","reason":"源码与无窗口验证的质量门。"}
+{"file":".trellis/spec/native-desktop/cpp-conventions.md","reason":"编码、注释与最小改动检查。"}
+{"file":".trellis/tasks/12-09-line-straightening/research/motion-data-lifecycle.md","reason":"核对采集挂接点是否覆盖全部 Update 路径、是否误采回滚补帧。"}
+{"file":".trellis/tasks/archive/2026-12/12-09-recognition-background-worker/design.md","reason":"单组再识别行为必须保持不变。"}
