@@ -846,3 +846,26 @@ Migrated live deploy.json/pptcom_configuration.json fields into Inkeys::Config w
 ### Status
 
 [OK] **Completed**
+
+
+## Session 201: 直线拉直：实现、审核、实机与归档
+<!-- trellis-session: v=2 fp=d7918626444254a3 -->
+
+**Date**: 2026-12-10
+**Task**: 直线拉直：实现、审核、实机与归档
+**Branch**: `feature/recognition`
+
+### Summary
+
+实现直线拉直（运动采集、调度权移到绘制线程、直线判定、延后落地与多组再识别、开关与 20 种语言文案），三轮 Codex 设计审核与三轮代码审核，两轮实机修正；规范更新后签名提交并归档。讨论了识别性能，下一步新建识别线程优先级与接触暂停任务。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `5f273131` | feat(draw3): straighten intended lines with motion-aware recognition |
+| `95cb96d2` | chore(task): record line straightening planning, reviews and device tests |
+
+### Status
+
+[OK] **Completed**
