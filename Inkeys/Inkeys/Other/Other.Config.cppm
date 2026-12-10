@@ -676,6 +676,8 @@ GROUP(UI, \
 		X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, ShapeCorrection, true) \
 		/* 直线拉直：抬笔后把意图为直线的单笔普通笔迹换成直线；与形状纠正互相独立，运行中切换即时生效。 */ \
 		X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, LineStraightening, true) \
+		/* 停留纠正：书写中停笔约 1 秒就地拉直直线或纠正形状，可继续拖动、抬笔进入编辑；与上面两项完全独立，运行中切换即时生效。 */ \
+		X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, DwellCorrection, true) \
 		/* 后台识别优先级：0 低（默认，书写与平移时暂停识别计算、识别线程低于普通优先级）、1 标准（普通优先级、照常计算）；只影响纠正出现的快慢。 */ \
 		X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<int>, RecognitionPriority, 0) \
 		/* 设备性能看板：关闭后绘制线程不累加、不写盘；数据只存本机 Inkeys/Memory，不上传。 */ \

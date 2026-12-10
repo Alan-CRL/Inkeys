@@ -818,6 +818,11 @@
           "N": "Endireitar linhas",
           "E": "Endireita as linhas de forma inteligente conforme a intenção do traço ao levantar a caneta."
         },
+        "DwellCorrection":
+        {
+          "N": "Segurar para corrigir",
+          "E": "Mantenha a caneta parada por cerca de 1 segundo enquanto desenha para endireitar a linha ou corrigir a forma no lugar; depois continue arrastando para ajustá-la."
+        },
         "RecognitionPriority":
         {
           "N": "Prioridade do reconhecimento em segundo plano",

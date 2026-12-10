@@ -818,6 +818,11 @@
           "N": "Line straightening",
           "E": "Intelligently straightens lines based on your drawing intent when you lift the pen."
         },
+        "DwellCorrection":
+        {
+          "N": "Hold to correct",
+          "E": "Hold the pen still for about 1 second while drawing to straighten the line or correct the shape in place, then keep dragging to adjust it."
+        },
         "RecognitionPriority":
         {
           "N": "Background recognition priority",

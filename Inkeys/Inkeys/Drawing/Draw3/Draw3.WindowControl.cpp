@@ -2028,6 +2028,17 @@ namespace Inkeys::Drawing::Draw3
 			RequestControlWake();
 	}
 
+	bool WindowController::DwellCorrectionEnabled() const noexcept
+	{
+		return dwellCorrection_.load(std::memory_order_acquire);
+	}
+
+	void WindowController::SetDwellCorrectionEnabled(bool enabled) noexcept
+	{
+		// 变化时唤醒绘制线程：关闭时由它丢弃进行中的停留判定与停留识别。
+		if (dwellCorrection_.exchange(enabled, std::memory_order_acq_rel) != enabled) RequestControlWake();
+	}
+
 	void WindowController::SetRecognitionSwitches(bool shapeCorrection, bool lineStraightening) noexcept
 	{
 		const std::uint64_t bits = (shapeCorrection ? kShapeCorrectionBit : 0u) |

@@ -58,6 +58,10 @@ export namespace Inkeys::CV
 		// 窗口里本笔之前的笔画，最旧在前（只用最近 8 笔）。
 		std::span<const LineContextStroke> previous;
 		const ShapeRecognitionCancellation* cancellation = nullptr;
+		// 停留纠正：笔仍按着、停在 holdPoint。终点取停留点；不看速度与加速度趋势（出锋、速度剖面、
+		// 弧线与拐角的速度证据、目标修正证据），偏离容差放宽；几何判定照常。
+		bool dwell = false;
+		InkPoint holdPoint = {};
 	};
 
 	enum class LineRejectReason : std::uint8_t

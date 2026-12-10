@@ -818,6 +818,11 @@
           "N": "Luruskan garis",
           "E": "Meluruskan garis secara cerdas sesuai maksud gambar saat pena diangkat."
         },
+        "DwellCorrection":
+        {
+          "N": "Tahan untuk mengoreksi",
+          "E": "Tahan pena diam sekitar 1 detik saat menggambar untuk meluruskan garis atau mengoreksi bentuk di tempat, lalu terus seret untuk menyesuaikannya."
+        },
         "RecognitionPriority":
         {
           "N": "Prioritas pengenalan latar belakang",

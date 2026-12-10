@@ -818,6 +818,11 @@
           "N": "Çizgi düzeltme",
           "E": "Kalem kaldırıldığında çizim amacına göre çizgileri akıllıca düzeltir."
         },
+        "DwellCorrection":
+        {
+          "N": "Tutarak düzelt",
+          "E": "Çizerken kalemi yaklaşık 1 saniye sabit tutarak çizgiyi yerinde düzeltin veya şekli düzeltin; ardından ayarlamak için sürüklemeye devam edin."
+        },
         "RecognitionPriority":
         {
           "N": "Arka plan tanıma önceliği",

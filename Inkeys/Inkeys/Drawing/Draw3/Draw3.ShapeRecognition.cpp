@@ -1500,7 +1500,8 @@ namespace Inkeys::Drawing::Draw3
 					if (attempt) attempt->vision.rejectionReason = CV::ShapeRecognitionRejectReason::SourcePointLimit;
 					continue;
 				}
-				const auto context = ResolveRecognitionGroupContext(group);
+				auto context = ResolveRecognitionGroupContext(group);
+				context.dwell = options.dwell;
 				auto evaluation = CV::EvaluateInkShapes(views, context, attempt ? &attempt->vision : nullptr, options.cancellation);
 				if (evaluation.selection.rejectionReason == CV::ShapeRecognitionRejectReason::Cancelled) return std::nullopt;
 				// 整组因尺寸否决时，它的假设只留作诊断，不进入跨后缀的仲裁。
@@ -1749,6 +1750,8 @@ namespace Inkeys::Drawing::Draw3
 			value.startTime = seconds(motion.qpcOrigin);
 			value.previous = previous;
 			value.cancellation = cancellation;
+			value.dwell = job.dwell;
+			value.holdPoint = job.holdPoint;
 			if (trace)
 			{
 				trace->context = value.context;
@@ -1785,6 +1788,8 @@ namespace Inkeys::Drawing::Draw3
 				const bool first = i == 0 || job.entries[i - 1].group != group;
 				allowed[i] = job.reRecognition && first && findGroup(group) != nullptr;
 			}
+			// 停留纠正只纠正笔仍按着的这一笔：更早的笔只作直线判定的书写语境，不参与图形组合。
+			if (job.dwell) for (std::size_t i = 0; i + 1 < count; ++i) allowed[i] = 0;
 			const RecognitionWindowEntry& newest = job.entries.back();
 			const bool shapeEnabled = (job.switches & 1u) != 0;
 			const std::int64_t startQpc = CurrentQpc();
@@ -1795,6 +1800,7 @@ namespace Inkeys::Drawing::Draw3
 				options.maximumFullEvaluations = 0;
 				options.suffixStartAllowed = allowed;
 				options.cancellation = cancellation;
+				options.dwell = job.dwell;
 				result = RecognizeShapeGroup(view, options, diagnostics);
 			}
 			// 闭合图形没有胜出时，对末尾这一笔做直线判定：直线拉直开启、普通笔迹（普通笔与硬笔都存成 Pen）、
@@ -1803,7 +1809,7 @@ namespace Inkeys::Drawing::Draw3
 			bool lineResult = false;
 			const RecognitionStroke& tail = *newest.record;
 			if (!result && (job.switches & 2u) != 0 && tail.style.inkType == StoredInkType::Pen &&
-				(tail.endReason == RecognitionStrokeEndReason::PenUp || tail.endReason == RecognitionStrokeEndReason::ReconnectExpired) &&
+				(job.dwell || tail.endReason == RecognitionStrokeEndReason::PenUp || tail.endReason == RecognitionStrokeEndReason::ReconnectExpired) &&
 				!(cancellation && cancellation->Requested()))
 			{
 				if (diagnostics) diagnostics->lineTrace.emplace();
@@ -1850,6 +1856,7 @@ namespace Inkeys::Drawing::Draw3
 				value.interactionGeneration = newest.record->interactionGeneration;
 				value.contentStamp = newest.contentStampAfter;
 				value.correctionVersion = job.switches;
+				value.hapticCursorId = newest.record->hapticCursorId;
 				const std::size_t begin = count - result->strokeCount;
 				// 按入库顺序分段：连续属于同一个组的原稿合成一段，普通笔画各自一段；预期的可见末尾按段给出（组给代表项）。
 				for (std::size_t i = begin; i < count; ++i)
@@ -2312,6 +2319,22 @@ namespace Inkeys::Drawing::Draw3
 					result.outcome = cancelled ? RecognitionJobOutcome::Cancelled :
 						result.proposal ? RecognitionJobOutcome::Proposal : RecognitionJobOutcome::NoProposal;
 					std::string dataset;
+					if (task.dwell && datasetDiagnostics)
+					{
+						const auto& d = *datasetDiagnostics;
+						dataset = "[ShapeRecognition] dwell_job job=" + std::to_string(task.id) +
+							" outcome=" + (cancelled ? "cancelled" : result.proposal ? "proposal" : "none") +
+							" type=" + (result.proposal && result.proposal->kind == RecognitionProposalKind::Line ? "line" :
+								result.proposal ? "shape" : "none") +
+							" shape_reason=" + CV::ShapeRecognitionRejectReasonName(d.selectionReason) +
+							" line_reason=" + (d.line ? CV::LineRejectReasonName(d.line->reason) : "none") +
+							" line_dev=" + std::to_string(d.line ? d.line->features.maxDeviation : 0.0f) +
+							" line_tol=" + std::to_string(d.line ? d.line->features.tolerance : 0.0f) +
+							" line_chord=" + std::to_string(d.line ? d.line->features.chord : 0.0f) +
+							" compute_us=" + std::to_string(d.computeMicroseconds) +
+							" context_strokes=" + std::to_string(task.entries.size() - 1) + "\n";
+						datasetDiagnostics.reset();
+					}
 					if (cancelled)
 					{
 						// 被取消的识别不写完整数据集，只记一行。

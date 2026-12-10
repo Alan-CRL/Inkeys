@@ -133,6 +133,8 @@ export namespace Inkeys::Drawing::Draw3
 		RecognitionMotionBlock motion;
 		RecognitionStrokeEndReason endReason = RecognitionStrokeEndReason::Unknown;
 		std::int64_t commitQpc = 0;
+		// 纠正落地时的笔震动：这一笔由笔绘制、笔身份可确认时为它的 tablet cursor id，否则为 0（不震）。
+		std::uint32_t hapticCursorId = 0;
 	};
 	using RecognitionStrokeRef = std::shared_ptr<const RecognitionStroke>;
 
@@ -272,6 +274,8 @@ export namespace Inkeys::Drawing::Draw3
 		// 与窗口等长时，只有非零位置可以作为后缀的起点（被代表的组整体进出）；为空表示任意。
 		std::span<const std::uint8_t> suffixStartAllowed;
 		const CV::ShapeRecognitionCancellation* cancellation = nullptr;
+		// 停留纠正：评估时的判定语境带上停留标志（误差门槛放宽）。
+		bool dwell = false;
 	};
 
 	// 纯识别的结果：胜出的是窗口末尾的 strokeCount 笔；替换图形与它自身的瓦片足迹已构造好，
@@ -358,6 +362,8 @@ export namespace Inkeys::Drawing::Draw3
 		std::int64_t enqueueQpc = 0, startQpc = 0, completeQpc = 0;
 		// 计算期间因画布接触暂停的时间（计在 start 到 complete 之内）。
 		std::int64_t pausedMicroseconds = 0;
+		// 末尾那条记录的笔震动身份（见 RecognitionStroke::hapticCursorId）。
+		std::uint32_t hapticCursorId = 0;
 	};
 
 	// 识别窗口里的一条：不可变的记录，加上会被纠正落地改写的历史元数据。
@@ -398,6 +404,9 @@ export namespace Inkeys::Drawing::Draw3
 		std::vector<RecognitionWindowEntry> entries;
 		std::vector<RecognitionWindowGroup> groups;
 		std::int64_t issueQpc = 0;
+		// 停留纠正：窗口只有笔仍按着的这一笔，终点取停留点；形状与直线都按停留模式放宽，不要求真实抬笔。
+		bool dwell = false;
+		CV::InkPoint holdPoint = {};
 	};
 
 	enum class RecognitionJobOutcome : std::uint8_t

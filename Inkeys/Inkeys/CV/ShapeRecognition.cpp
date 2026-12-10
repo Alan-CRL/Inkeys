@@ -1460,7 +1460,8 @@ namespace Inkeys::CV
 		}
 	}
 
-	ShapeRecognitionThresholds ResolveShapeRecognitionThresholds(const ShapeRecognitionContext& context) noexcept
+	// 抬笔档的门槛；停留放宽在 ResolveShapeRecognitionThresholds 里统一叠加。
+	ShapeRecognitionThresholds ResolveLiftShapeRecognitionThresholds(const ShapeRecognitionContext& context) noexcept
 	{
 		ShapeRecognitionThresholds t;
 		t.inputClass = context.inputClass;
@@ -1499,6 +1500,22 @@ namespace Inkeys::CV
 		// 大屏档只保留 32 DIP 的下限，不套用 480 DIP 的上限：高密度大屏要能达到 150 mm。
 		t.minimumShortSideDip = std::max(32.0f, minimumShortSide);
 		t.minimumEdgeBandDip = std::clamp(bandFloor, 4.0f, 48.0f);
+		return t;
+	}
+
+	ShapeRecognitionThresholds ResolveShapeRecognitionThresholds(const ShapeRecognitionContext& context) noexcept
+	{
+		ShapeRecognitionThresholds t = ResolveLiftShapeRecognitionThresholds(context);
+		if (context.dwell)
+		{
+			// 停留纠正放宽（初值，靠实机标定）：轮廓带容差 ×1.3、最低置信度 −0.08；尺寸、长宽比、闭合门槛不变。
+			constexpr float kDwellBandScale = 1.3f, kDwellConfidenceDrop = 0.08f;
+			t.minimumEdgeBandDip *= kDwellBandScale;
+			t.maximumEdgeBandDip *= kDwellBandScale;
+			t.edgeBandShortSideRatio *= kDwellBandScale;
+			t.maximumEdgeBandShortSideRatio *= kDwellBandScale;
+			t.minimumConfidence -= kDwellConfidenceDrop;
+		}
 		return t;
 	}
 

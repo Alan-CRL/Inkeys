@@ -821,6 +821,11 @@ inline constexpr struct I18nKeyRoot
                     const char* N = "SettingsUI/Draw/General/LineStraightening/N";
                     const char* E = "SettingsUI/Draw/General/LineStraightening/E";
                 } LineStraightening{};
+                struct Node__SettingsUI__Draw__General__DwellCorrection
+                {
+                    const char* N = "SettingsUI/Draw/General/DwellCorrection/N";
+                    const char* E = "SettingsUI/Draw/General/DwellCorrection/E";
+                } DwellCorrection{};
                 struct Node__SettingsUI__Draw__General__RecognitionPriority
                 {
                     const char* N = "SettingsUI/Draw/General/RecognitionPriority/N";

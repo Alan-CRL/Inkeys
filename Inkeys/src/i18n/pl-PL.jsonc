@@ -818,6 +818,11 @@
           "N": "Prostowanie linii",
           "E": "Inteligentnie prostuje linie zgodnie z intencją rysowania po podniesieniu pióra."
         },
+        "DwellCorrection":
+        {
+          "N": "Przytrzymaj, aby poprawić",
+          "E": "Zatrzymaj pióro na około 1 sekundę podczas rysowania, aby wyprostować linię lub poprawić kształt w miejscu, a następnie przeciągaj dalej, aby go dopasować."
+        },
         "RecognitionPriority":
         {
           "N": "Priorytet rozpoznawania w tle",

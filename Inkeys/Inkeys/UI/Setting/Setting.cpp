@@ -4540,6 +4540,17 @@ SettingSessionCoroutine RunSettingSession()
 							QueueConfigWrite();
 						}
 
+						// 停留纠正：与上面两项完全独立；随 Draw3 状态下发，下一次停留即按新开关处理。
+						bool dwellCorrection = drawingOptions.DwellCorrection.load();
+						const auto& dwellCorrectionKeys = I18nKey.SettingsUI.Draw.General.DwellCorrection;
+						if (Design::ToggleRow("##draw-dwell-correction", IA(dwellCorrectionKeys.N).c_str(),
+							IA(dwellCorrectionKeys.E).c_str(), "\uedc6", dwellCorrection))
+						{
+							drawingOptions.DwellCorrection = dwellCorrection;
+							SyncDraw3State();
+							QueueConfigWrite();
+						}
+
 						// 后台识别优先级：“低”在书写与平移时暂停识别计算、识别线程低于普通优先级；随 Draw3 状态下发，从下一个识别任务起生效。
 						int recognitionPriority = drawingOptions.RecognitionPriority.load() == 1 ? 1 : 0;
 						const auto& recognitionPriorityKeys = I18nKey.SettingsUI.Draw.General.RecognitionPriority;

@@ -818,6 +818,11 @@
           "N": "Raddrizzamento linee",
           "E": "Raddrizza in modo intelligente le linee in base all’intenzione del tratto quando si solleva la penna."
         },
+        "DwellCorrection":
+        {
+          "N": "Tieni fermo per correggere",
+          "E": "Tieni fermo lo stilo per circa 1 secondo mentre disegni per raddrizzare la linea o correggere la forma sul posto, poi continua a trascinare per regolarla."
+        },
         "RecognitionPriority":
         {
           "N": "Priorità del riconoscimento in background",

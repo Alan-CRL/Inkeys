@@ -131,6 +131,8 @@ export namespace Inkeys::CV
 		ShapeDeviceMode deviceMode = ShapeDeviceMode::Desktop;
 		// 屏幕短边（DIP）；大屏模式下没有可信 EDID 时据此定门槛，未知为 0。
 		float screenShortSideDip = 0.0f;
+		// 停留纠正：误差门槛（轮廓带容差、最低置信度）比抬笔放宽，其余门槛不变。
+		bool dwell = false;
 	};
 
 	struct ShapeResult

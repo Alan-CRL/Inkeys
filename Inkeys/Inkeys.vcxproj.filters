@@ -705,6 +705,9 @@
     <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.HapticRequest.h">
       <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
     </ClInclude>
+    <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.DwellDetector.h">
+      <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
+    </ClInclude>
     <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.RtsStartup.h">
       <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
     </ClInclude>

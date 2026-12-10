@@ -818,6 +818,11 @@
           "N": "Làm thẳng đường",
           "E": "Khi nhấc bút, tự động làm thẳng đường một cách thông minh theo ý định vẽ."
         },
+        "DwellCorrection":
+        {
+          "N": "Giữ để chỉnh",
+          "E": "Giữ yên bút khoảng 1 giây khi vẽ để làm thẳng đường hoặc chỉnh hình ngay tại chỗ, sau đó tiếp tục kéo để điều chỉnh."
+        },
         "RecognitionPriority":
         {
           "N": "Mức ưu tiên nhận dạng nền",

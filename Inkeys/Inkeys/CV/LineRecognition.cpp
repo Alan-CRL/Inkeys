@@ -50,6 +50,8 @@ namespace Inkeys::CV
 		constexpr std::uint32_t kWaveExtrema = 3;
 		constexpr float kBowCoverage = 0.85f;
 		constexpr std::size_t kResampleCount = 256;
+		// 停留纠正的偏离容差倍数（Inkeys2 的停留为抬笔的 2 倍；初值，靠实机标定）。
+		constexpr double kDwellToleranceScale = 1.5;
 
 		struct Vec { double x = 0.0, y = 0.0; };
 		Vec Sub(Vec a, Vec b) noexcept { return { a.x - b.x, a.y - b.y }; }
@@ -263,9 +265,10 @@ namespace Inkeys::CV
 			}
 			if (path.size() < 8) return reject(LineRejectReason::InvalidInput);
 
-			// 运动数据必须完整：截断、缺物理事件流或建模流时不拉直。
-			if (!input.motionComplete || input.modeled.size() < 4 || input.input.size() < 3)
+			// 运动数据必须完整：截断、缺物理事件流或建模流时不拉直。停留模式不用建模流，只要物理事件流。
+			if (input.input.size() < 3 || (!input.dwell && (!input.motionComplete || input.modeled.size() < 4)))
 				return reject(LineRejectReason::MotionIncomplete);
+			if (input.dwell && !Finite(toUnit(input.holdPoint.x, input.holdPoint.y))) return reject(LineRejectReason::InvalidInput);
 
 			// 物理事件流：按段算真实速度（不跨段）。
 			std::uint8_t lastSegment = 0;
@@ -294,9 +297,11 @@ namespace Inkeys::CV
 			const LineInputSample* up = nullptr;
 			for (auto it = input.input.rbegin(); it != input.input.rend(); ++it)
 				if (it->phase == 2 && !it->synthetic && it->segment == lastSegment) { up = &*it; break; }
-			if (downIt == input.input.end() || !up || raw.size() < 3) return reject(LineRejectReason::MissingEndpoint);
-			Vec a = toUnit(downIt->x, downIt->y), b = toUnit(up->x, up->y);
-			InkPoint startPixel{ downIt->x, downIt->y, 0.0f }, endPixel{ up->x, up->y, 0.0f };
+			if (downIt == input.input.end() || (!up && !input.dwell) || raw.size() < 3) return reject(LineRejectReason::MissingEndpoint);
+			// 停留模式还没有抬起：终点取停留点（停留窗口内样本的均值）。
+			Vec a = toUnit(downIt->x, downIt->y), b = input.dwell ? toUnit(input.holdPoint.x, input.holdPoint.y) : toUnit(up->x, up->y);
+			InkPoint startPixel{ downIt->x, downIt->y, 0.0f },
+				endPixel = input.dwell ? InkPoint{ input.holdPoint.x, input.holdPoint.y, 0.0f } : InkPoint{ up->x, up->y, 0.0f };
 
 			// 5 点中值（不跨段）的真实速度：输入时间戳抖动会造成孤立的单帧速度尖刺，均值平滑去不掉，会把峰值抬高、
 			// 让抬笔速度比与单峰度都失真。
@@ -323,7 +328,7 @@ namespace Inkeys::CV
 				};
 				std::size_t stop = raw.size();
 				double tail = 0.0;
-				for (std::size_t i = raw.size() - 1; i > 1 && raw[i].segment == lastSegment; --i)
+				for (std::size_t i = raw.size() - 1; !input.dwell && i > 1 && raw[i].segment == lastSegment; --i)
 				{
 					tail += Length(Sub(raw[i].position, raw[i - 1].position));
 					if (tail > p.endJitter) break;
@@ -415,6 +420,8 @@ namespace Inkeys::CV
 
 			// 出锋：抬笔时仍在高速。抬起前 16–50 ms、至少 2 个间隔的窗口按“路径长度 ÷ 时间”；
 			// 与上一个样本同位置的抬起点不计（它只表示抬起到达，不是减速）。覆盖不足时改用 Modeler 的同源速度，并收紧门槛。
+			// 停留模式没有抬起，不判出锋。
+			if (!input.dwell)
 			{
 				std::size_t end = raw.size() - 1;
 				// 帧间隔的中位数（最后一段）：判断同位置的抬起是“随最后一帧到达”还是“停住之后才抬起”。
@@ -529,7 +536,8 @@ namespace Inkeys::CV
 			f.maxDeviation = static_cast<float>(maxDeviation);
 			f.meanDeviation = static_cast<float>(area / chord);
 			const double tolerance = std::clamp(p.toleranceBase + p.toleranceSlope * chord,
-				static_cast<double>(p.toleranceFloor), static_cast<double>(p.toleranceCap));
+				static_cast<double>(p.toleranceFloor), static_cast<double>(p.toleranceCap)) *
+				(input.dwell ? kDwellToleranceScale : 1.0);
 			f.tolerance = static_cast<float>(tolerance);
 
 			// 波浪：平滑后的横向偏离按局部幅度的滞回计数显著的转折。
@@ -571,7 +579,12 @@ namespace Inkeys::CV
 			if (cancelled()) return reject(LineRejectReason::Cancelled);
 
 			// Modeler 速度剖面：单峰度与显著峰谷（只取真实驱动的阶段；续接插值与停笔推进不作证据，也不跨段）。
+			// 停留模式不看速度：不建速度剖面，没有峰谷与修正证据，折角只按几何门槛。
 			std::vector<SpeedSample> model;
+			std::vector<std::size_t> peaks, valleys;
+			double modelPeak = 0.0;
+			if (!input.dwell)
+			{
 			model.reserve(input.modeled.size());
 			for (const LineModelSample& sample : input.modeled)
 			{
@@ -597,7 +610,7 @@ namespace Inkeys::CV
 				std::nth_element(window.begin(), window.begin() + static_cast<std::ptrdiff_t>(count / 2), window.begin() + static_cast<std::ptrdiff_t>(count));
 				speeds[i] = window[count / 2];
 			}
-			const double modelPeak = *std::max_element(speeds.begin(), speeds.end());
+			modelPeak = *std::max_element(speeds.begin(), speeds.end());
 			{
 				// 去掉首尾低于峰值 5% 的静止时间，按时间加权求平均速度。
 				std::size_t first = 0, last = model.size() - 1;
@@ -625,7 +638,6 @@ namespace Inkeys::CV
 					if (model[k].segment == model[i].segment) { sum += speeds[k]; ++count; }
 				smoothSpeeds[i] = sum / static_cast<double>(count);
 			}
-			std::vector<std::size_t> peaks, valleys;
 			SignificantPeaks(smoothSpeeds, peaks, valleys);
 			// 断触续接的前后两段不是同一次运动：前段收笔、后段起速不能拼成一个速度谷。
 			{
@@ -671,6 +683,7 @@ namespace Inkeys::CV
 					f.curvatureSpread = static_cast<float>(covered * sameSign / static_cast<double>(signs.size()));
 				}
 			}
+			} // !input.dwell：速度剖面到此为止（块内保持原缩进，减少改动）
 
 			if (cancelled()) return reject(LineRejectReason::Cancelled);
 
@@ -788,11 +801,12 @@ namespace Inkeys::CV
 					f.bowPeakPosition >= 0.25f && f.bowPeakPosition <= 0.75f;
 				const bool bellShaped = (f.speedPeaks <= 1 && f.bell >= f.bellThreshold) ||
 					(f.speedPeaks == 2 && f.correction > 0.0f);
-				if (f.bowOneSided && maxDeviation / chord > p.straightRatio && !(bellShaped || f.correction > 0.0f))
+				// 停留模式不看速度：弧线只由放宽后的偏离判定。
+				if (!input.dwell && f.bowOneSided && maxDeviation / chord > p.straightRatio && !(bellShaped || f.correction > 0.0f))
 					return reject(LineRejectReason::Arc);
 				// 有目标的直线是一次奔向终点的运动；速度剖面接近匀速（峰均比低）且没有修正证据的笔画不拉直。
 				// 只看“平不平”，不看峰的个数：慢而仔细地画线常有好几次子运动。
-				if (f.bell < f.bellThreshold && f.correction <= 0.0f) return reject(LineRejectReason::SpeedProfile);
+				if (!input.dwell && f.bell < f.bellThreshold && f.correction <= 0.0f) return reject(LineRejectReason::SpeedProfile);
 			}
 
 			if (maxDeviation > relaxed || area / chord > p.meanRatio * relaxed) return reject(LineRejectReason::Deviation);

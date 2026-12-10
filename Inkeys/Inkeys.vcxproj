@@ -555,6 +555,7 @@
     <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.HistoryProbe.h" />
     <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.Host.h" />
     <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.HapticRequest.h" />
+    <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.DwellDetector.h" />
     <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.RtsStartup.h" />
     <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.MouseInput.h" />
     <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.Presentation.h" />

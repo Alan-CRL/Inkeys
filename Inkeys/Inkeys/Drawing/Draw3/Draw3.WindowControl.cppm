@@ -216,6 +216,9 @@ export namespace Inkeys::Drawing::Draw3
 		// 后台识别优先级（0 低、1 标准，越界按低）：不并入开关快照，切换不作废识别，只影响之后的任务与暂停判定。
 		int RecognitionPriorityLevel() const noexcept;
 		void SetRecognitionPriorityLevel(int level) noexcept;
+		// 停留纠正开关：与上面两个开关完全独立，不并入开关快照（切换不作废抬笔识别）；绘制线程每次停留判定前读取。
+		bool DwellCorrectionEnabled() const noexcept;
+		void SetDwellCorrectionEnabled(bool enabled) noexcept;
 		// Presentation 保持 click-through/不激活；白板绘制面由生命周期事务显式开放激活。
 		void SetActivationAllowed(bool enabled) noexcept;
 		// 返回当前橡皮宽度模式；活动批次仍使用其 Down 时锁定值。
@@ -504,6 +507,7 @@ export namespace Inkeys::Drawing::Draw3
 		std::atomic<bool> crashRecoverInk_ = false;
 		std::atomic<std::uint64_t> recognitionSwitchSnapshot_ = kShapeCorrectionBit | kLineStraighteningBit;
 		std::atomic<int> recognitionPriorityLevel_ = 0;
+		std::atomic<bool> dwellCorrection_ = true;
 		std::atomic<bool> activationAllowed_ = false;
 		std::atomic<uint32_t> eraserWidthModeRevision_ = 0;
 		// 完整标尺在同一个锁内复制，不能拼接跨 generation 的独立原子字段。

@@ -29,6 +29,7 @@
 #endif
 #include <windows.h>
 #include "../Inkeys/Inkeys/Drawing/Draw3/Draw3.SpeedEraser.h"
+#include "../Inkeys/Inkeys/Drawing/Draw3/Draw3.DwellDetector.h"
 #include "../Inkeys/Inkeys/Log/Log.h"
 #include "../inkStrokeModelerTest/draw3/shape_core.h"
 
@@ -2908,6 +2909,160 @@ namespace
 	}
 }
 
+namespace
+{
+	// 停留纠正：停留判定（动态窗口、重新武装、设备档阈值）与识别的停留模式。
+	int RunDwellTests()
+	{
+		namespace Dwell = Inkeys::Drawing::Draw3::Dwell;
+		using Inkeys::CV::LineRejectReason;
+		int failures = 0;
+		const auto check = [&](bool condition, std::string_view name) { if (!Expect(condition, name)) ++failures; };
+		constexpr double rate = 120.0;
+		{
+			// 先画 200 px，再停住：不足 1 秒不触发，满 1 秒触发一次并锁存。
+			Dwell::Detector detector;
+			detector.Reset(6.0f, 64.0f);
+			double t = 0.0;
+			for (int i = 0; i <= 60; ++i, t += 1.0 / rate) detector.Observe(100.0f + i * 200.0f / 60.0f, 100.0f, t);
+			const double stop = t;
+			for (; t < stop + 0.9; t += 1.0 / rate) detector.Observe(300.0f, 100.0f, t);
+			check(!detector.Poll(t), "dwell does not trigger before the hold time");
+			for (; t < stop + 1.05; t += 1.0 / rate) detector.Observe(300.0f, 100.0f, t);
+			check(detector.Poll(t), "dwell triggers after holding still for one second");
+			check(!detector.Poll(t + 0.5), "dwell triggers only once per still period");
+			float x = 0.0f, y = 0.0f;
+			check(detector.HoldPoint(x, y) && std::abs(x - 300.0f) < 0.5f && std::abs(y - 100.0f) < 0.5f, "the hold point is the still position");
+			// 离开停留范围后重新武装，再次停留可以再触发。
+			const std::uint64_t epoch = detector.Epoch();
+			for (int i = 1; i <= 30; ++i, t += 1.0 / rate) detector.Observe(300.0f + i * 2.0f, 100.0f, t);
+			check(detector.Epoch() != epoch && !detector.Triggered(), "leaving the hold area re-arms the detector");
+			const double again = t;
+			for (; t < again + 1.05; t += 1.0 / rate) detector.Observe(360.0f, 100.0f, t);
+			check(detector.Poll(t), "a second hold in the same stroke triggers again");
+		}
+		{
+			// 停住时窗口内抖动不超过阈值：照样触发；静止到数位板不再上报时，靠每帧的时间检查触发。
+			Dwell::Detector detector;
+			detector.Reset(6.0f, 64.0f);
+			double t = 0.0;
+			for (int i = 0; i <= 60; ++i, t += 1.0 / rate) detector.Observe(100.0f + i * 2.0f, 100.0f, t);
+			const double stop = t;
+			int k = 0;
+			for (; t < stop + 0.5; t += 1.0 / rate, ++k)
+				detector.Observe(220.0f + ((k * 7) % 5 - 2) * 0.9f, 100.0f + ((k * 3) % 5 - 2) * 0.9f, t);
+			check(!detector.Poll(t), "jitter within the threshold does not trigger early");
+			check(detector.Poll(stop + 1.1), "jitter within the threshold still counts as holding (polled without new samples)");
+		}
+		{
+			// 缓慢移动：1 秒内位移超过阈值，不算停留（动态窗口）。
+			Dwell::Detector detector;
+			detector.Reset(6.0f, 64.0f);
+			double t = 0.0;
+			bool triggered = false;
+			for (int i = 0; i <= 60; ++i, t += 1.0 / rate) detector.Observe(100.0f + i * 2.0f, 100.0f, t);
+			const float base = 220.0f;
+			for (int i = 0; i < static_cast<int>(3.0 * rate); ++i, t += 1.0 / rate)
+			{
+				detector.Observe(base + static_cast<float>(i) * 10.0f / static_cast<float>(rate), 100.0f, t);
+				triggered = triggered || detector.Poll(t);
+			}
+			check(!triggered, "slow drift beyond the threshold within one second is not a hold");
+		}
+		{
+			// 断触续接：旧窗口作废、重新武装，新接触要重新停满 1 秒；整笔路径长度保留。
+			Dwell::Detector detector;
+			detector.Reset(6.0f, 64.0f);
+			double t = 0.0;
+			for (int i = 0; i <= 60; ++i, t += 1.0 / rate) detector.Observe(100.0f + i * 2.0f, 100.0f, t);
+			const double stop = t;
+			for (; t < stop + 0.95; t += 1.0 / rate) detector.Observe(220.0f, 100.0f, t);
+			const std::uint64_t epoch = detector.Epoch();
+			const double path = detector.PathLength();
+			detector.Restart();
+			const double resumed = t + 0.05;
+			detector.Observe(221.0f, 100.0f, resumed);
+			check(detector.Epoch() != epoch && detector.PathLength() == path && !detector.Poll(resumed + 0.2),
+				"a reconnected contact restarts the hold window but keeps the stroke path");
+			check(detector.Poll(resumed + 1.05), "the reconnected contact triggers after its own full hold");
+		}
+		{
+			// 路径太短（刚落笔就按住）：不触发。
+			Dwell::Detector detector;
+			detector.Reset(6.0f, 64.0f);
+			double t = 0.0;
+			for (; t < 1.5; t += 1.0 / rate) detector.Observe(100.0f, 100.0f, t);
+			check(!detector.Poll(t), "holding right after pen-down does not trigger");
+		}
+		{
+			// 设备档阈值（DIP）。
+			check(std::abs(Dwell::ResolveDiameterDip(Dwell::DeviceClass::ScreenPen, true, 0.25f, 0.0f) - 6.0f) < 1e-4f &&
+				Dwell::ResolveDiameterDip(Dwell::DeviceClass::ScreenPen, false, 0.0f, 0.0f) == 6.0f &&
+				Dwell::ResolveDiameterDip(Dwell::DeviceClass::DirectTouch, false, 0.0f, 0.0f) == 12.0f &&
+				Dwell::ResolveDiameterDip(Dwell::DeviceClass::Indirect, true, 0.25f, 0.0f) == 4.0f &&
+				std::abs(Dwell::ResolveDiameterDip(Dwell::DeviceClass::LargeScreen, true, 1.0f, 0.0f) - 4.0f) < 1e-4f &&
+				std::abs(Dwell::ResolveDiameterDip(Dwell::DeviceClass::LargeScreen, false, 0.0f, 2160.0f) - 7.992f) < 1e-3f &&
+				Dwell::ResolveDiameterDip(Dwell::DeviceClass::DirectTouch, true, 0.01f, 0.0f) == 48.0f,
+				"dwell diameter thresholds follow the device class and clamp");
+		}
+		{
+			// 停留模式的直线判定：去掉抬起样本，终点取停留点；不看速度，偏离放宽，几何判定照常。
+			const auto judgeDwell = [](SyntheticStroke stroke)
+			{
+				stroke.input.pop_back(); // 还没有抬起
+				Inkeys::CV::LineRecognitionInput input;
+				input.points = stroke.points;
+				input.input = stroke.input;
+				input.motionComplete = false;
+				input.startTime = 100.0;
+				input.dwell = true;
+				input.holdPoint = { stroke.points.back().x, stroke.points.back().y, 0.0f };
+				return Inkeys::CV::RecognizeLine(input);
+			};
+			const auto segment = [](CvPoint a, CvPoint b)
+			{
+				return [a, b](double s) { return CvPoint{ static_cast<float>(a.x + (b.x - a.x) * s), static_cast<float>(a.y + (b.y - a.y) * s), 3.0f }; };
+			};
+			const auto flat = judgeDwell(Synthesize(segment({ 100, 300 }, { 500, 300 }), { { 0, 1, 0.4, 1 } }, 1.0));
+			check(flat.accepted && flat.end.x == 500.0f && flat.end.y == 300.0f,
+				"a dwell line drawn at constant speed is straightened to the hold point");
+			const auto bow = [](double s) { return CvPoint{ static_cast<float>(100 + 400 * s), static_cast<float>(300 - 72 * s * (1 - s)), 3.0f }; };
+			check(judgeDwell(Synthesize(bow, { { 0, 1, 0.9, 2 } }, 1.0)).accepted,
+				"a shallow bow traced at plateau speed is straightened on dwell (speed is not considered)");
+			const auto bent = [](double s)
+			{
+				const double t = std::tan(15.0 * 3.14159265358979 / 180.0);
+				if (s < 0.5) return CvPoint{ static_cast<float>(100 + 400 * s), static_cast<float>(300 - 400 * s * t), 3.0f };
+				return CvPoint{ static_cast<float>(100 + 400 * s), static_cast<float>(300 - 400 * (1 - s) * t), 3.0f };
+			};
+			const auto corner = judgeDwell(Synthesize(bent, { { 0, 1, 0.6, 0 } }, 1.0));
+			check(!corner.accepted && corner.reason == LineRejectReason::Corner, "a bent stroke is not straightened on dwell");
+			const auto deep = [](double s) { return CvPoint{ static_cast<float>(100 + 400 * s), static_cast<float>(300 - 240 * s * (1 - s)), 3.0f }; };
+			const auto arc = judgeDwell(Synthesize(deep, { { 0, 1, 0.6, 0 } }, 1.0));
+			if (!Expect(!arc.accepted, "a clear arc is not straightened on dwell"))
+			{
+				std::cout << "  reason=" << Inkeys::CV::LineRejectReasonName(arc.reason) << " dev=" << arc.features.maxDeviation <<
+					" tol=" << arc.features.tolerance << '\n';
+				++failures;
+			}
+		}
+		{
+			// 形状门槛：停留模式放宽轮廓带与最低置信度，其余不变。
+			Inkeys::CV::ShapeRecognitionContext lift;
+			lift.inputClass = Inkeys::CV::ShapeInputClass::ScreenPen;
+			Inkeys::CV::ShapeRecognitionContext dwell = lift;
+			dwell.dwell = true;
+			const auto a = Inkeys::CV::ResolveShapeRecognitionThresholds(lift);
+			const auto b = Inkeys::CV::ResolveShapeRecognitionThresholds(dwell);
+			check(b.minimumEdgeBandDip > a.minimumEdgeBandDip && b.maximumEdgeBandDip > a.maximumEdgeBandDip &&
+				b.edgeBandShortSideRatio > a.edgeBandShortSideRatio && b.minimumConfidence < a.minimumConfidence &&
+				b.minimumShortSideDip == a.minimumShortSideDip && b.maximumGapPerimeterRatio == a.maximumGapPerimeterRatio,
+				"dwell relaxes only the shape error thresholds");
+		}
+		return failures;
+	}
+}
+
 int RunDraw3ShapeRecognitionTests()
 {
 	const int assertionsBefore = assertionCount;
@@ -2916,7 +3071,7 @@ int RunDraw3ShapeRecognitionTests()
 		RunRegularPolygonTests() + RunClosureTests() + RunIntentProtectionTests() + RunModelSelectionTests() +
 		RunParameterProfileTests() + RunRecognitionScaleTests() + RunConditionalHistoryTests() +
 		RunVariantTests() + RunLookbackTests() + RunCorrectionPlanTests() + RunAdapterAndTriggerTests() +
-		RunWorkerTests() + RunLineRecognitionTests();
+		RunWorkerTests() + RunLineRecognitionTests() + RunDwellTests();
 	std::cout << "[Draw3ShapeRecognition] assertions=" << (assertionCount - assertionsBefore) <<
 		" failed=" << (failedAssertionCount - failedBefore) << '\n';
 	return failures;

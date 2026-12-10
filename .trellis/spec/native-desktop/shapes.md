@@ -61,6 +61,10 @@
 - 控制点模型（11-05 edit-interaction）：`BuildEditHandles(shape, options, &frameRect)` 由 `shape_interaction.inl` 的预设表驱动（布局、是否旋转钮、外框是否有角点、等比与否），取消8点框与边中点。`frameRect` 为本地坐标中含描边包围盒外扩8 DIP（按 displayScale 和对象轴向缩放换算），UI 只绘制、不自算。只有立体图形的外框四角有缩放点（id 10/12/14/16）；旋转钮（id 1）仅矩形、椭圆、三角形、平行四边形、菱形、梯形、折线、多边形和立体图形。id 约定：0 本体移动，100 中心（整体移动），101 半径，102/103 轴或角，104 深度，105 高度，106/107 椭圆焦点 F1/F2（仅对象带 Foci 辅助位时出现），1000+ 端点/顶点/角点。无效拖动在预览中钳制到最近有效状态，`EditSession::Commit` 对仍无效的释放返回空，不写历史和 journal。圆弧/扇形角度编辑按轨迹累计（`EditSession` 保存累计角，UI 意图携带 `angleDelta`，跨 latest-wins 合并保留）；外接框模式的圆首次拖半径点时转为 CenterRadius。立方体/长方体深度手势在开始时锁定后角；旧非方形 Cube 按可见正方形角点规范化。
 - 新增10模板依次追加枚举，21工具启用。Angle/Parallel/Perpendicular、坐标工具与函数15项仍禁用。圆弧扫角由真实轨迹连续展开，预测不得累积转角；空间图形只描边，可见边所选线型、隐藏边虚线，同材质段求覆盖并集。P4仍有后置条目，不能整阶段提前完成。
 
+## 停留纠正转成的活动形状（2026-12-10，12-10-dwell-correction）
+- 普通画笔/硬笔笔画可在笔按着时被停留纠正换成 generic 活动形状（`runtime.tool` 仍是画笔）：直线走 `PresetKind::Line` 的预设构造与预测端点；其它形状保存在 `RuntimeShapeState::{dwellEdit, dwellMap, dwellBase, dwellFixed}`，以 `EditSession` 拖抓住的控制点（预测只作用于副本、提交取 `Commit()`），或定住不动。
+- 提交与形状工具同一路径（`FinalizeRuntimeShape` → `CreationTransaction` → `AppendShape`），入库后照常设置 `pendingObject` 进入编辑；入库类型是 Shape，不进抬笔识别。
+
 ## 编辑历史、修订与持久化补充
 
 - `InkCanvas::ReplaceStroke/ReplaceShape`在同索引替换，稳定对象ID、层序不变。页面统一operation journal/cursor管理Append与Replace，替换项保存语义before/after，不另建Shape专用撤销栈。普通笔追加不因编辑机制增加全页扫描。

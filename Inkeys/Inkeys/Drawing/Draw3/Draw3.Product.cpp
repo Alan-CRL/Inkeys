@@ -308,6 +308,7 @@ namespace Inkeys::Drawing::Draw3
 		merged.crashRecoverInk = state.crashRecoverInk;
 		merged.shapeCorrection = state.shapeCorrection;
 		merged.lineStraightening = state.lineStraightening;
+		merged.dwellCorrection = state.dwellCorrection;
 		merged.recognitionPriority = state.recognitionPriority;
 		productHost.PublishState(merged);
 	}

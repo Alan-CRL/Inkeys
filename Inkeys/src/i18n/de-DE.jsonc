@@ -818,6 +818,11 @@
           "N": "Linien begradigen",
           "E": "Begradigt Linien beim Anheben des Stifts intelligent anhand der Zeichenabsicht."
         },
+        "DwellCorrection":
+        {
+          "N": "Korrektur durch Halten",
+          "E": "Halten Sie den Stift beim Zeichnen etwa 1 Sekunde still, um die Linie an Ort und Stelle zu begradigen oder die Form zu korrigieren; danach können Sie weiterziehen, um sie anzupassen."
+        },
         "RecognitionPriority":
         {
           "N": "Priorität der Hintergrunderkennung",

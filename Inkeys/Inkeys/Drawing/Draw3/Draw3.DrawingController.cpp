@@ -61,6 +61,7 @@
 #include "Draw3.Recovery.h"
 #include "Draw3.HapticRequest.h"
 #include "Draw3.HapticDiagnostics.h"
+#include "Draw3.DwellDetector.h"
 #include "Draw3.Shortcut.h"
 #include "Draw3.PptTiming.h"
 #include "Draw3.Presentation.h"
@@ -4261,6 +4262,18 @@ namespace Inkeys::Drawing::Draw3
 			return true;
 		}
 
+		// 停留纠正抓取控制点时，笔尖到控制点的换算：p' = center + M·(p − center)。
+		struct DwellPointMap
+		{
+			float m11 = 1.0f, m12 = 0.0f, m21 = 0.0f, m22 = 1.0f;
+			draw3::shapes::Vec2 center;
+			draw3::shapes::Vec2 Apply(draw3::shapes::Vec2 point) const noexcept
+			{
+				const float x = point.x - center.x, y = point.y - center.y;
+				return { center.x + m11 * x + m12 * y, center.y + m21 * x + m22 * y };
+			}
+		};
+
 		struct RuntimeShapeState
 		{
 			ShapePrimitive primitive = {};
@@ -4283,6 +4296,15 @@ namespace Inkeys::Drawing::Draw3
 			bool hasModeledEndpoint = false;
 			bool rawFallbackRequired = false;
 			bool visualChanged = false;
+			// 停留纠正转成的形状（笔仍按着）：dwellFixed 时形状定住、不随笔移动；dwellEdit 时以编辑会话拖抓住的控制点，
+			// dwellMap 把笔尖换算到该控制点（正多边形其它顶点绕中心旋转、椭圆另一侧轴端点中心对称），dwellBase 是纠正结果本身。
+			bool dwellFixed = false;
+			std::optional<draw3::shapes::EditSession> dwellEdit;
+			DwellPointMap dwellMap;
+			std::optional<draw3::shapes::ShapeObject> dwellBase;
+			// 编辑会话最近一次推进用的真实端点：预测端点可能恰好等于后来的真实 Up，不能因显示端点未变而漏推进。
+			bool dwellRawPreviewed = false;
+			DirectX::XMFLOAT2 dwellRawEndpoint = {};
 
 			void Reset() noexcept
 			{
@@ -4389,6 +4411,10 @@ namespace Inkeys::Drawing::Draw3
 			float laserParticleTangentX = 0.0f;
 			float laserParticleTangentY = 0.0f;
 			bool hasLaserParticleTangent = false;
+			// 停留纠正：落笔时按开关与工具锁存资格；停留判定用目标 px 与相对落笔的秒。转换后由 shape 接管。
+			Dwell::Detector dwell;
+			Dwell::DeviceClass dwellDevice = Dwell::DeviceClass::Indirect;
+			bool dwellEligible = false;
 		};
 
 
@@ -6040,10 +6066,129 @@ namespace Inkeys::Drawing::Draw3
 			return true;
 		}
 
+		// 停留纠正的落笔锁存：只对画笔与硬笔；位移阈值按落笔时的输入来源与显示快照分档，换算成目标 px。
+		void ArmRuntimeDwell(RuntimeStroke& runtime, const ContactSnapshot& down, bool enabled) noexcept
+		{
+			runtime.dwellEligible = false;
+			if (!enabled || (runtime.tool != DrawingTool::Pen && runtime.tool != DrawingTool::HardPen)) return;
+			const ShapeRecognitionScaleSnapshot scale = CaptureShapeRecognitionScale(runtime.speedEraserDisplayScale, down.source);
+			const CV::ShapeRecognitionContext& context = scale.context;
+			const bool large = runtime.speedEraserDeviceMode == SpeedEraser::DeviceMode::LargeScreen &&
+				context.inputClass != CV::ShapeInputClass::Indirect;
+			runtime.dwellDevice = large ? Dwell::DeviceClass::LargeScreen :
+				context.inputClass == CV::ShapeInputClass::ScreenPen ? Dwell::DeviceClass::ScreenPen :
+				context.inputClass == CV::ShapeInputClass::DirectTouch ? Dwell::DeviceClass::DirectTouch : Dwell::DeviceClass::Indirect;
+			const SpeedEraser::DisplayScale& display = runtime.speedEraserDisplayScale;
+			float shortSideDip = 0.0f;
+			if (display.pixelWidth > 0 && display.pixelHeight > 0 && std::isfinite(display.dipPerPixelX) &&
+				std::isfinite(display.dipPerPixelY) && display.dipPerPixelX > 0 && display.dipPerPixelY > 0)
+				shortSideDip = (std::min)(static_cast<float>(display.pixelWidth) * display.dipPerPixelX,
+					static_cast<float>(display.pixelHeight) * display.dipPerPixelY);
+			const float millimetersPerDip = std::sqrt(context.millimetersPerDipX * context.millimetersPerDipY);
+			const float diameterDip = Dwell::ResolveDiameterDip(runtime.dwellDevice, context.physicalScaleTrusted,
+				millimetersPerDip, shortSideDip);
+			const float dipPerPixel = std::sqrt(context.dipPerPixelX * context.dipPerPixelY);
+			const float pixelPerDip = std::isfinite(dipPerPixel) && dipPerPixel > 0.0f ? 1.0f / dipPerPixel : 1.0f;
+			// 路径下限：太短的笔画直线与形状都不会成立，免得白算（直线最短 120 DIP、形状短边 56 DIP 起）。
+			constexpr float kMinimumPathDip = 64.0f;
+			runtime.dwell.Reset(diameterDip * pixelPerDip, kMinimumPathDip * pixelPerDip);
+			runtime.dwell.Observe(down.position.x, down.position.y, 0.0);
+			runtime.dwellEligible = true;
+		}
+
+		// 停留纠正成形状后笔尖抓哪个控制点：顶点类控制点；正多边形任一顶点（绕中心旋转换算到唯一的顶点控制点）；
+		// 正圆圆周上任意位置抓半径点；椭圆长短轴四个端点抓对应的轴点（另一侧中心对称换算）。未命中返回空。
+		struct DwellGrab
+		{
+			uint32_t handleId = 0;
+			DwellPointMap map;
+		};
+		std::optional<DwellGrab> ResolveDwellGrab(const draw3::shapes::ShapeObject& object, draw3::shapes::Vec2 pen,
+			float hitRadius, float displayScale)
+		{
+			using namespace draw3::shapes;
+			const std::vector<EditHandle> handles = BuildEditHandles(object, { displayScale, 0.25f });
+			const auto find = [&](uint32_t id) -> const EditHandle*
+			{
+				for (const EditHandle& handle : handles) if (handle.id == id) return &handle;
+				return nullptr;
+			};
+			const auto distance = [](Vec2 a, Vec2 b) { return std::hypot(a.x - b.x, a.y - b.y); };
+			std::optional<DwellGrab> best;
+			float bestDistance = hitRadius;
+			const auto consider = [&](uint32_t id, const DwellPointMap& map, float measured)
+			{
+				if (!(measured <= bestDistance)) return;
+				bestDistance = measured;
+				best = DwellGrab{ id, map };
+			};
+			const EditHandle* center = find(EditHandleId::Center);
+			const PresetKind preset = object.construction ? object.construction->tool.preset :
+				object.kind == Kind::Circle ? PresetKind::Circle : object.kind == Kind::Ellipse ? PresetKind::Ellipse : PresetKind::Polygon;
+			if (preset == PresetKind::Circle)
+			{
+				const EditHandle* radius = find(EditHandleId::Radius);
+				const float r = center && radius ? distance(radius->position, center->position) : 0.0f;
+				const float reach = center ? distance(pen, center->position) : 0.0f;
+				if (r > 0.0f && reach > 0.0f)
+				{
+					// 编辑按“半径点 + 指针位移”计算：把笔尖绕圆心转到半径点方向、再按 r / |笔尖−圆心| 缩放，
+					// 抓住的瞬间换算点正好是半径点，径向外拖即放大（笔在圆的任意一侧都一样）。
+					const float turn = std::atan2(radius->position.y - center->position.y, radius->position.x - center->position.x) -
+						std::atan2(pen.y - center->position.y, pen.x - center->position.x);
+					const float k = r / reach, cosine = std::cos(turn), sine = std::sin(turn);
+					DwellPointMap rotate;
+					rotate.m11 = k * cosine; rotate.m12 = -k * sine; rotate.m21 = k * sine; rotate.m22 = k * cosine;
+					rotate.center = center->position;
+					consider(radius->id, rotate, std::abs(reach - r));
+				}
+				return best;
+			}
+			if (preset == PresetKind::Ellipse)
+			{
+				if (!center) return best;
+				DwellPointMap mirror;
+				mirror.m11 = mirror.m22 = -1.0f;
+				mirror.center = center->position;
+				for (const uint32_t id : { EditHandleId::Axis1, EditHandleId::Axis2 })
+					if (const EditHandle* axis = find(id))
+					{
+						consider(id, {}, distance(pen, axis->position));
+						consider(id, mirror, distance(pen, mirror.Apply(axis->position)));
+					}
+				return best;
+			}
+			if (preset == PresetKind::RegularPolygon && object.construction)
+			{
+				const EditHandle* vertex = find(EditHandleId::VertexBase);
+				const uint32_t sides = object.construction->tool.sides;
+				if (!center || !vertex || sides < kMinRegularSides) return best;
+				constexpr float kTau = 6.28318530717958647692f;
+				for (uint32_t k = 0; k < sides; ++k)
+				{
+					const float angle = kTau * static_cast<float>(k) / static_cast<float>(sides);
+					const float cosine = std::cos(angle), sine = std::sin(angle);
+					const float x = vertex->position.x - center->position.x, y = vertex->position.y - center->position.y;
+					const Vec2 position{ center->position.x + cosine * x - sine * y, center->position.y + sine * x + cosine * y };
+					// 第 k 个顶点在笔下：把笔尖绕中心转回 −angle，就是顶点控制点的位置。
+					DwellPointMap back;
+					back.m11 = cosine; back.m12 = sine; back.m21 = -sine; back.m22 = cosine;
+					back.center = center->position;
+					consider(EditHandleId::VertexBase, back, distance(pen, position));
+				}
+				return best;
+			}
+			for (const EditHandle& handle : handles)
+				if ((handle.kind == EditHandleKind::Vertex || handle.kind == EditHandleKind::Endpoint) && handle.id >= EditHandleId::VertexBase)
+					consider(handle.id, {}, distance(pen, handle.position));
+			return best;
+		}
+
 		void AdoptReconnectedContact(RuntimeStroke& runtime, ContactHandle handle) noexcept
 		{
 			// 同步新接触的手势归属，避免抬笔清理旧 key 后残留可复用的 contact ID。
 			runtime.palm.End(); // 只转交旧逻辑笔划，接续 Down 不能开启新的面积窗口。
+			runtime.dwell.Restart(); // 停留窗口从新接触重新累计，旧窗口作废（保留整笔路径长度）。
 			runtime.handle = handle;
 			runtime.touchGestureKey = runtime.metricDeviceType == InputDeviceType::Touch
 				? CanvasTouchKey(handle) : 0;
@@ -6053,6 +6198,31 @@ namespace Inkeys::Drawing::Draw3
 			RuntimeShapeState& shape, DirectX::XMFLOAT2 endpoint)
 		{
 			if (!std::isfinite(endpoint.x) || !std::isfinite(endpoint.y)) return false;
+			// 停留纠正转成的形状：定住时只记端点；抓住控制点时真实端点推进编辑会话，预测端点只作用于副本。
+			if (shape.dwellFixed || shape.dwellEdit)
+			{
+				const bool displayMoved = shape.primitive.end.x != endpoint.x || shape.primitive.end.y != endpoint.y;
+				shape.primitive.end.x = endpoint.x;
+				shape.primitive.end.y = endpoint.y;
+				if (shape.dwellFixed) return false;
+				const bool rawMoved = !shape.dwellRawPreviewed || shape.dwellRawEndpoint.x != shape.rawEndpoint.x ||
+					shape.dwellRawEndpoint.y != shape.rawEndpoint.y;
+				if (!displayMoved && !rawMoved) return false;
+				const uint64_t revision = shape.revision + 1;
+				shape.dwellEdit->Preview(shape.dwellMap.Apply({ shape.rawEndpoint.x, shape.rawEndpoint.y }), revision);
+				shape.dwellRawPreviewed = true;
+				shape.dwellRawEndpoint = shape.rawEndpoint;
+				auto predicted = *shape.dwellEdit;
+				predicted.Preview(shape.dwellMap.Apply({ endpoint.x, endpoint.y }), revision);
+				const auto& candidate = predicted.Candidate();
+				draw3::shapes::RenderData data;
+				if (!candidate || !draw3::shapes::BuildRenderData(*candidate, data)) return false;
+				shape.object = *candidate;
+				shape.renderData = std::move(data);
+				shape.revision = revision;
+				shape.visualChanged = true;
+				return true;
+			}
 			if (shape.constructionStepDiscarded && shape.construction)
 			{
 				if (shape.object == shape.construction->preview) return false;
@@ -6250,6 +6420,13 @@ namespace Inkeys::Drawing::Draw3
 			if (shape.primitive.end.x != shape.rawEndpoint.x ||
 				shape.primitive.end.y != shape.rawEndpoint.y) return std::nullopt;
 			if (!shape.generic) return FinalizeStoredShape(shape.primitive, style, viewport.x, viewport.y);
+			// 停留纠正拖控制点：只有编辑会话可提交的对象才写入历史；无效拖动退回纠正结果本身。
+			if (shape.dwellEdit)
+			{
+				std::optional<draw3::shapes::ShapeObject> committed = shape.dwellEdit->Commit();
+				shape.object = committed ? std::move(committed) : shape.dwellBase;
+				shape.dwellEdit.reset();
+			}
 			if (!shape.object) return std::nullopt;
 			auto object = *shape.object;
 			// 保留局部构造参数，通过对象变换进入文档坐标；重放时仅扣当前 viewport。
@@ -6333,9 +6510,16 @@ namespace Inkeys::Drawing::Draw3
 						terminal.position.x, terminal.position.y, radius, time });
 				}
 			}
-			const std::optional<StoredInkStyle> style =
+			std::optional<StoredInkStyle> style =
 				StoredStyleForTool(runtime.tool, runtime.visualStyle);
 			if (!style) return reject("transient_tool"); // Laser 永远是瞬态视觉。
+			// 停留纠正转成的形状仍挂在画笔工具上：按形状自身的样式以 Shape 类型入库（画笔样式的形状笔画无效）。
+			if (runtime.shape.active && runtime.shape.generic && runtime.tool != DrawingTool::Shape)
+			{
+				style->inkType = StoredInkType::Shape;
+				style->fallbackRgb = runtime.shape.style.strokeRgb;
+				style->opacity = runtime.shape.style.strokeOpacity;
+			}
 			CaptureTailRuntimeProvenance(runtime);
 			std::optional<InkStroke> finalizedStroke = runtime.shape.active
 				? FinalizeRuntimeShape(runtime.shape, *style, runtime.viewport)
@@ -24187,6 +24371,25 @@ namespace Inkeys::Drawing::Draw3
 			// 线程起不来时不识别，绘制照常。
 			recognitionWorker.reset();
 		}
+		// 停留纠正的识别线程：与后台识别分开，普通优先级、从不暂停（笔按着时也要及时完成）；有接触时循环逐帧运转，取结果不靠唤醒。
+		WhiteboardWake dwellWake{ &input_ };
+		std::optional<ShapeRecognitionWorker> dwellWorker;
+		try
+		{
+			ShapeRecognitionWorker::Options dwellOptions;
+			dwellOptions.wake = [](void* context) noexcept
+			{
+				auto& wake = *static_cast<WhiteboardWake*>(context);
+				wake.ready.store(true, std::memory_order_release);
+				(void)wake.input->PublishControlWake();
+			};
+			dwellOptions.wakeContext = &dwellWake;
+			dwellWorker.emplace(dwellOptions);
+		}
+		catch (...)
+		{
+			dwellWorker.reset();
+		}
 		struct SlotsExit
 		{
 			DrawingEnvironments& environments;
@@ -24534,6 +24737,7 @@ namespace Inkeys::Drawing::Draw3
 			recognitionStopped = true;
 			advanceCanvasInteraction();
 			if (recognitionWorker) recognitionWorker->RequestStop();
+			if (dwellWorker) dwellWorker->RequestStop();
 		};
 		auto acceptedStrokeScene = [&]() noexcept
 		{
@@ -27003,6 +27207,10 @@ namespace Inkeys::Drawing::Draw3
 						}
 						input_.Recycle(reconnectRuntime->handle); // 新 contact 接管前释放已经 ConsumerOwned 的旧 slot。
 						AdoptReconnectedContact(*reconnectRuntime, handle);
+						// 续接落下是新停留窗口的第一个样本：续接后静止不再报点时也能停满触发。
+						if (reconnectRuntime->dwellEligible && !reconnectRuntime->shape.active)
+							reconnectRuntime->dwell.Observe(down.position.x, down.position.y,
+								QpcDeltaSeconds(down.qpc, reconnectRuntime->qpcOrigin, qpcFrequency));
 						reconnectRuntime->debugPreviousContactId = reconnectPreviousContactId;
 						BeginTailInputDiagnostic(*reconnectRuntime, down, true,
 							reconnectRuntime->stroke.tailInputDiagnostic.enabled);
@@ -27297,9 +27505,10 @@ namespace Inkeys::Drawing::Draw3
 				stroke.inputStartPoint = {
 					down.position.x, down.position.y, initialDiameter * 0.5f, 0.0f };
 				stroke.hasInputStartPoint = true;
-				// 直线识别的运动采集：落笔时按开关与工具锁存，本笔之内不随开关变化。
+				// 直线识别的运动采集：落笔时按开关与工具锁存，本笔之内不随开关变化；停留纠正同样需要（与直线拉直开关独立）。
 				BeginMotionCapture(stroke, (runtime->tool == DrawingTool::Pen || runtime->tool == DrawingTool::HardPen) &&
-					window_.LineStraighteningEnabled());
+					(window_.LineStraighteningEnabled() || window_.DwellCorrectionEnabled()));
+				ArmRuntimeDwell(*runtime, down, window_.DwellCorrectionEnabled());
 				CaptureInputSample(stroke, down.position.x, down.position.y, down.qpc, InputCapturePhase::Down, false);
 				if ((IsShapeDrawingTool(runtime->tool) && !InitializeRuntimeShape(*runtime))
 					|| (beginShapeContact && !beginShapeContact(*runtime)))
@@ -27659,6 +27868,10 @@ namespace Inkeys::Drawing::Draw3
 						snapshot.phase == ContactPhase::Up ? InputCapturePhase::Up :
 						snapshot.phase == ContactPhase::Cancelled ? InputCapturePhase::Cancelled : InputCapturePhase::Move,
 						syntheticTerminal);
+				// 停留判定只看真实移动样本；转成形状后不再判定。
+				if (runtime.dwellEligible && !runtime.shape.active && !syntheticTerminal && snapshot.phase == ContactPhase::Move)
+					runtime.dwell.Observe(snapshot.position.x, snapshot.position.y,
+						QpcDeltaSeconds(snapshot.qpc, runtime.qpcOrigin, qpcFrequency));
 				// 形状识别：在一笔真实结束的边界（处理这次抬起的时刻）记下画布交互代次；续接成功后由下一次抬起覆盖。
 				if (snapshot.phase == ContactPhase::Up || snapshot.phase == ContactPhase::Cancelled)
 				{
@@ -33281,12 +33494,47 @@ namespace Inkeys::Drawing::Draw3
 		};
 
 
+		// 纠正震动的笔身份：这一笔由笔绘制、来源可识别时取它的 tablet cursor id；手指、鼠标与身份不明时为 0（不震）。
+		const auto strokeHapticCursor = [](const RuntimeStroke& runtime) noexcept -> std::uint32_t
+		{
+			const auto& source = runtime.lastInputSnapshot.source;
+			if (runtime.metricDeviceType != InputDeviceType::Pen || !runtime.hapticEligible ||
+				source.recognition == SpeedEraser::SourceRecognition::Unknown ||
+				source.recognition == SpeedEraser::SourceRecognition::Conflict) return 0;
+			return source.cursorId;
+		};
+		// 拉直/纠正成功的一次确认震动：与按钮点击同波形、同力度；只发给当前画布绑定且身份一致的那支笔，不猜设备
+		// （笔已离开感应范围时绑定已清除，不震）。接触中先停连续反馈，留一小段再由逐帧逻辑恢复，免得把 Click 截断。
+		uint64_t correctionHapticHoldUntil = 0;
+		// 停留纠正的书写语境：最近入库的普通笔迹记录（不可变，按页面与场景代次在使用时过滤）。
+		std::deque<RecognitionStrokeRef> dwellContextRecords;
+		const auto playCorrectionHaptic = [&](std::uint32_t cursorId, bool inContact, const char* reason)
+		{
+			constexpr uint64_t kCorrectionHapticHoldMs = 60;
+			bool sent = false;
+			const bool eligible = haptics_ && drawingHapticsEnabled_ && cursorId != 0 && hapticCanvasBound &&
+				hapticCanvasPointer.cursorId == cursorId && hapticCanvasRevision == window_.HapticPointerRevision();
+			if (eligible)
+			{
+				if (inContact) haptics_->StopFeedback();
+				sent = haptics_->PlayDiscrete(HapticDiscreteFeedback::Click, kButtonHapticIntensity);
+				if (inContact) correctionHapticHoldUntil = GetTickCount64() + kCorrectionHapticHoldMs;
+			}
+			HapticDiagnostics::Log("correction_click", "reason=%s cursor=%u eligible=%d sent=%d", reason, cursorId, eligible, sent);
+			if (ShapeRecognitionDiagnosticsEnabled())
+				DiagnosticOutput::Line(recognitionLog) << "[ShapeRecognition] correction_haptic reason=" << reason <<
+					" cursor=" << cursorId << " eligible=" << (eligible ? 1 : 0) << " sent=" << (sent ? 1 : 0) << std::endl;
+		};
+
 		auto submitRecognitionRecord = [&](const RuntimeStroke& runtime, const InkPage& page,
 			const CanvasPageRuntimeState& pageRuntime, const InkStroke& stored, const StoredStrokeCpuCommit& committed)
 		{
 			if (!recognitionWorker || recognitionStopped) return;
 			const std::uint64_t correction = synchronizeRecognitionEpoch();
-			if ((correction & (WindowController::kShapeCorrectionBit | WindowController::kLineStraighteningBit)) == 0) return;
+			const bool liftRecognition = (correction & (WindowController::kShapeCorrectionBit | WindowController::kLineStraighteningBit)) != 0;
+			// 停留纠正（与两个抬笔开关独立）也要近期笔画作直线判定的书写语境：两个开关都关时仍复制记录，只是不进调度器。
+			const bool dwellContext = window_.DwellCorrectionEnabled();
+			if (!liftRecognition && !dwellContext) return;
 			// 超长笔画不复制：它入库后内容戳已变，下一笔接不上，窗口自然隔断。
 			constexpr size_t kMaximumRecognitionPoints = 16384;
 			if (stored.Points().size() > kMaximumRecognitionPoints) return;
@@ -33351,9 +33599,16 @@ namespace Inkeys::Drawing::Draw3
 							static_cast<std::uint8_t>(sample.phase), sample.synthetic, sample.segment });
 				}
 				record->endReason = runtime.recognitionEndReason;
+				record->hapticCursorId = strokeHapticCursor(runtime);
 				record->commitQpc = startQpc;
 				if (!FinalizeRecognitionStrokeBounds(*record)) return;
-				recognitionScheduler.AcceptRecord(std::move(record), startQpc);
+				if (dwellContext)
+				{
+					constexpr std::size_t kDwellContextRecords = 8;
+					dwellContextRecords.push_back(record);
+					if (dwellContextRecords.size() > kDwellContextRecords) dwellContextRecords.pop_front();
+				}
+				if (liftRecognition) recognitionScheduler.AcceptRecord(std::move(record), startQpc);
 			}
 			catch (...)
 			{
@@ -33839,6 +34094,7 @@ namespace Inkeys::Drawing::Draw3
 				const bool applied = status == 1;
 				reportRecognitionOutcome(proposal, applied ? (followers.empty() ? "applied" : "applied_deferred") : "apply_failed",
 					recognitionMicroseconds(applyStart, recognitionQpc()));
+				if (applied) playCorrectionHaptic(proposal.hapticCursorId, false, "landing");
 				// 成功时事务已经改写窗口并结算；失败时在这里结算。
 				if (!applied) recognitionScheduler.Settle(proposal.jobId);
 				pendingRecognitionProposal.reset();
@@ -33924,9 +34180,11 @@ namespace Inkeys::Drawing::Draw3
 			}
 			else recognitionScheduler.Settle(proposal.jobId);
 			reportRecognitionOutcome(proposal, applied ? "applied" : "apply_failed", applyMicroseconds);
+			if (applied) playCorrectionHaptic(proposal.hapticCursorId, false, "landing");
 			pendingRecognitionProposal.reset();
 			issueNextJob();
 		};
+#include "Draw3.DwellCorrection.inl"
 		if (panHistoryCommandTest)
 		{
 			// 此自检从真实桌面 Run 进入，已提供有效存储根，脚本尚未发出第一条白板命令。
@@ -35220,7 +35478,10 @@ namespace Inkeys::Drawing::Draw3
 							const auto& source = runtime->lastInputSnapshot.source;
 							if (runtime->hapticEligible && source.cursorId == hapticCanvasPointer.cursorId &&
 								source.recognition != SpeedEraser::SourceRecognition::Unknown && source.recognition != SpeedEraser::SourceRecognition::Conflict)
-								haptics_->TickContinuous(HapticFeedbackForRuntime(*runtime));
+							{
+								// 纠正确认震动刚发出：留一小段再恢复连续反馈。
+								if (GetTickCount64() >= correctionHapticHoldUntil) haptics_->TickContinuous(HapticFeedbackForRuntime(*runtime));
+							}
 							else
 							{
 								window_.ResetHapticPointer(); haptics_->DetachPointer(); hapticCanvasBound = false;
@@ -35797,7 +36058,8 @@ namespace Inkeys::Drawing::Draw3
 
 			// 槽内仍有留到下一帧的预览时不能进入 idle，否则其唤醒已被消费，需等下一次输入才执行。
 			const bool canIdle = idleForCache && !shapePreviewSlot.held && !whiteboardWake.ready.load(std::memory_order_acquire) &&
-				!desktopJournalWake.ready.load(std::memory_order_acquire) && !recognitionWake.ready.load(std::memory_order_acquire);
+				!desktopJournalWake.ready.load(std::memory_order_acquire) && !recognitionWake.ready.load(std::memory_order_acquire) &&
+				!dwellWake.ready.load(std::memory_order_acquire);
 			if (canIdle && idleCacheWork != IdleCacheWork::PostStop)
 			{
 				if (!completeUlwBeforeIdle()) continue; // idle/Hold 等待前 ULW 最后一帧必须上屏。
@@ -35859,7 +36121,8 @@ namespace Inkeys::Drawing::Draw3
 						if (metrics_) metrics_->EndIdle(GetQpcTimeMilliseconds());
 						continue;
 					}
-					if (commandBoundaryPending || recognitionWake.ready.load(std::memory_order_acquire))
+					if (commandBoundaryPending || recognitionWake.ready.load(std::memory_order_acquire) ||
+						dwellWake.ready.load(std::memory_order_acquire))
 					{
 						if (metrics_) metrics_->EndIdle(GetQpcTimeMilliseconds());
 						continue;
@@ -35899,7 +36162,8 @@ namespace Inkeys::Drawing::Draw3
 					if (metrics_) metrics_->EndIdle(GetQpcTimeMilliseconds());
 					continue;
 				}
-				if (commandBoundaryPending || recognitionWake.ready.load(std::memory_order_acquire))
+				if (commandBoundaryPending || recognitionWake.ready.load(std::memory_order_acquire) ||
+					dwellWake.ready.load(std::memory_order_acquire))
 				{
 					if (metrics_) metrics_->EndIdle(GetQpcTimeMilliseconds());
 					continue;
@@ -36044,6 +36308,8 @@ namespace Inkeys::Drawing::Draw3
 			palmInterruptQpc = 0;
 			hasEndedStroke = hasEndedStroke || std::any_of(active.begin(), active.end(),
 				[](const RuntimeStroke* runtime) { return runtime && runtime->ended; });
+			// 停留纠正：在本帧输入（抬起、移开、手掌仲裁）都消费之后再判定停留与应用结果，已到达的终态与移开不会输给识别结果。
+			serviceDwellCorrection();
 			for (RuntimeStroke* runtime : active)
 			{
 				if (!runtime || !runtime->awaitingReconnect ||
@@ -36081,7 +36347,7 @@ namespace Inkeys::Drawing::Draw3
 			for (RuntimeStroke* runtime : active)
 			{
 				if (!runtime || runtime->ended || runtime->awaitingReconnect || runtime->palmObservationOnly ||
-					(runtime->tool != DrawingTool::Pen && runtime->tool != DrawingTool::HardPen) ||
+					(runtime->tool != DrawingTool::Pen && runtime->tool != DrawingTool::HardPen) || runtime->shape.active ||
 					runtime->stroke.idleFrozen || runtime->modelInputThisFrame ||
 					runtime->stationaryModelAdvanceBlocked) continue;
 				const DirectX::XMFLOAT2 rawEndpoint = {

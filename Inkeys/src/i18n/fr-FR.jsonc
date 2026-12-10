@@ -818,6 +818,11 @@
           "N": "Redressement des lignes",
           "E": "Redresse intelligemment les lignes selon l’intention du tracé lorsque vous levez le stylet."
         },
+        "DwellCorrection":
+        {
+          "N": "Maintenir pour corriger",
+          "E": "Immobilisez le stylet environ 1 seconde pendant le tracé pour redresser la ligne ou corriger la forme sur place, puis continuez à faire glisser pour l’ajuster."
+        },
         "RecognitionPriority":
         {
           "N": "Priorité de la reconnaissance en arrière-plan",

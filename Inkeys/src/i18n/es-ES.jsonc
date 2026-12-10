@@ -818,6 +818,11 @@
           "N": "Enderezar líneas",
           "E": "Endereza las líneas de forma inteligente según la intención del trazo al levantar el lápiz."
         },
+        "DwellCorrection":
+        {
+          "N": "Mantener para corregir",
+          "E": "Mantén el lápiz quieto durante aproximadamente 1 segundo mientras dibujas para enderezar la línea o corregir la forma en el sitio; después puedes seguir arrastrando para ajustarla."
+        },
         "RecognitionPriority":
         {
           "N": "Prioridad del reconocimiento en segundo plano",
