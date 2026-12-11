@@ -2321,6 +2321,18 @@ namespace
 			}
 			expectReason(Judge(Synthesize(bow, { { 0, 1, 0.9, 2 } })), LineRejectReason::Arc,
 				"the same bow traced at a plateau speed is treated as an arc");
+			// 明显的弧（8% 单侧弯曲，弦长 200，偏离 16 在容差 17.7 以内）：钟形速度也不拉直。
+			const auto arc = [](double s) { return CvPoint{ static_cast<float>(100 + 200 * s), static_cast<float>(300 - 64 * s * (1 - s)), 3.0f }; };
+			expectReason(Judge(Synthesize(arc, { { 0, 1, 0.7, 0 } })), LineRejectReason::Arc,
+				"an 8% bow is an arc even with a target-directed bell profile");
+			// 同样的弧分两段画、中间减速（末段像修正）：修正证据不豁免。
+			const auto arcCorrected = Judge(Synthesize(arc, { { 0, 0.8, 0.6, 0 }, { 0.8, 1, 0.3, 0 } }));
+			expectReason(arcCorrected, LineRejectReason::Arc, "an 8% bow with a slow-down near the end is still an arc");
+			if (!Expect(arcCorrected.features.correction > 0.0f, "the slowed-down bow does produce correction evidence (which no longer exempts it)"))
+			{
+				std::cout << "  correction=" << arcCorrected.features.correction << '\n';
+				++failures;
+			}
 		}
 		{
 			// 30° 折线。

@@ -32,11 +32,14 @@ namespace Inkeys::CV
 			float cornerDegrees, cornerValleyDegrees;
 			// 设备噪声死区；端点抖动修正上限。
 			float noise, endJitter;
+			// 单侧弯曲的上限（矢高 / 弦长）：超过即按圆弧否决，运动形态不豁免。
+			// 实测弧线 ≥ 0.071、有意画的直线 ≤ 0.042；触摸放宽以保住多指测试里 0.058–0.061 的直线，大屏无样本取同值。
+			float bowLimit;
 		};
 		constexpr std::array<TierParameters, 3> kTiers = { {
-			{ 120.0f, 10.9f, 0.0341f, 15.0f, 60.0f, 0.015f, 0.6f, 0.7f, 20.0f, 12.0f, 2.0f, 5.0f },
-			{ 160.0f, 13.0f, 0.041f, 18.0f, 72.0f, 0.02f, 0.8f, 0.75f, 24.0f, 15.0f, 3.0f, 6.0f },
-			{ 120.0f, 10.9f, 0.0341f, 15.0f, 60.0f, 0.02f, 1.0f, 0.75f, 24.0f, 15.0f, 2.0f, 2.5f },
+			{ 120.0f, 10.9f, 0.0341f, 15.0f, 60.0f, 0.015f, 0.6f, 0.7f, 20.0f, 12.0f, 2.0f, 5.0f, 0.05f },
+			{ 160.0f, 13.0f, 0.041f, 18.0f, 72.0f, 0.02f, 0.8f, 0.75f, 24.0f, 15.0f, 3.0f, 6.0f, 0.065f },
+			{ 120.0f, 10.9f, 0.0341f, 15.0f, 60.0f, 0.02f, 1.0f, 0.75f, 24.0f, 15.0f, 2.0f, 2.5f, 0.065f },
 		} };
 		constexpr float kLiftRatio = 0.35f;
 		constexpr float kLiftRatioLowConfidence = 0.25f;
@@ -834,6 +837,11 @@ namespace Inkeys::CV
 				f.bowPeakPosition = static_cast<float>(peakX / chord);
 				f.bowOneSided = interior > 0.0 && beyond >= 0.5 * interior && f.bowCoverage >= kBowCoverage &&
 					f.bowPeakPosition >= 0.25f && f.bowPeakPosition <= 0.75f;
+				// 明显的单侧弧线直接否决：钟形速度与修正证据都不豁免（弧线末段自然弯向终点，常被误认为修正）。
+				// 只看峰在中段（0.3–0.7）的弯曲：实测弧线的峰在 0.38–0.59；先偏后修正的直线，偏离最大处在修正点（偏后）。
+				if (!input.dwell && !input.motionPiece && f.bowOneSided && f.bowPeakPosition >= 0.3f && f.bowPeakPosition <= 0.7f &&
+					maxDeviation / chord > p.bowLimit)
+					return reject(LineRejectReason::Arc);
 				const bool bellShaped = (f.speedPeaks <= 1 && f.bell >= f.bellThreshold) ||
 					(f.speedPeaks == 2 && f.correction > 0.0f);
 				// 停留模式不看速度：弧线只由放宽后的偏离判定。
