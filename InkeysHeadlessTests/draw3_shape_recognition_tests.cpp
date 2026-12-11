@@ -2319,8 +2319,10 @@ namespace
 					" threshold=" << natural.features.bellThreshold << '\n';
 				++failures;
 			}
-			expectReason(Judge(Synthesize(bow, { { 0, 1, 0.9, 2 } })), LineRejectReason::Arc,
-				"the same bow traced at a plateau speed is treated as an arc");
+			// 4.5% 在直区以内；直区与上限之间（5.5%）以平台速度描出的弯曲按描弧否决。
+			const auto bowWide = [](double s) { return CvPoint{ static_cast<float>(100 + 400 * s), static_cast<float>(300 - 88 * s * (1 - s)), 3.0f }; };
+			expectReason(Judge(Synthesize(bowWide, { { 0, 1, 0.9, 2 } })), LineRejectReason::Arc,
+				"a 5.5% bow traced at a plateau speed is treated as an arc");
 			// 明显的弧（8% 单侧弯曲，弦长 200，偏离 16 在容差 17.7 以内）：钟形速度也不拉直。
 			const auto arc = [](double s) { return CvPoint{ static_cast<float>(100 + 200 * s), static_cast<float>(300 - 64 * s * (1 - s)), 3.0f }; };
 			expectReason(Judge(Synthesize(arc, { { 0, 1, 0.7, 0 } })), LineRejectReason::Arc,
@@ -2331,6 +2333,57 @@ namespace
 			if (!Expect(arcCorrected.features.correction > 0.0f, "the slowed-down bow does produce correction evidence (which no longer exempts it)"))
 			{
 				std::cout << "  correction=" << arcCorrected.features.correction << '\n';
+				++failures;
+			}
+			// 同样超过上限、偏在一侧，但中间凹下去一截（两个峰，向心方向反复）：不是圆弧，不受圆弧专用规则限制。
+			const auto humps = [](double s)
+			{
+				const double notch = 1.0 - 0.3 * std::exp(-((s - 0.5) / 0.1) * ((s - 0.5) / 0.1));
+				return CvPoint{ static_cast<float>(100 + 200 * s), static_cast<float>(300 - 18.5 * std::sin(3.14159265358979 * s) * notch), 3.0f };
+			};
+			const auto twoHumps = Judge(Synthesize(humps, { { 0, 1, 0.7, 0 } }));
+			if (!Expect(twoHumps.accepted && twoHumps.features.bowOneSided && twoHumps.features.bowHumps >= 2 &&
+				twoHumps.features.maxDeviation / twoHumps.features.chord > 0.07f,
+				"a one-sided stroke with two humps is not vetoed by the arc rules"))
+			{
+				std::cout << "  reason=" << Inkeys::CV::LineRejectReasonName(twoHumps.reason) << " humps=" << twoHumps.features.bowHumps <<
+					" ratio=" << twoHumps.features.maxDeviation / twoHumps.features.chord << " one_sided=" << twoHumps.features.bowOneSided <<
+					" peak_pos=" << twoHumps.features.bowPeakPosition << " corner=" << twoHumps.features.cornerAngleDegrees <<
+					" wave=" << twoHumps.features.waveExtrema << '\n';
+				++failures;
+			}
+			// 偏在一侧、只有一个峰，但下降段中途反向弯了一下（肩形，中段向心方向相反）：同样不受圆弧专用规则限制。
+			const auto bump = [](double s)
+			{
+				const double dent = 6.0 * std::exp(-((s - 0.62) / 0.1) * ((s - 0.62) / 0.1));
+				return CvPoint{ static_cast<float>(100 + 200 * s), static_cast<float>(300 - (17.0 * std::sin(3.14159265358979 * s) - dent)), 3.0f };
+			};
+			const auto bumped = Judge(Synthesize(bump, { { 0, 1, 0.7, 0 } }));
+			if (!Expect(bumped.accepted && bumped.features.bowOneSided && bumped.features.bowHumps <= 1 && bumped.features.bowReversals >= 1 &&
+				bumped.features.maxDeviation / bumped.features.chord > 0.07f,
+				"a one-sided stroke whose curvature reverses mid-way is not vetoed by the arc rules"))
+			{
+				std::cout << "  reason=" << Inkeys::CV::LineRejectReasonName(bumped.reason) << " humps=" << bumped.features.bowHumps <<
+					" reversals=" << bumped.features.bowReversals << " ratio=" << bumped.features.maxDeviation / bumped.features.chord <<
+					" one_sided=" << bumped.features.bowOneSided << " corner=" << bumped.features.cornerAngleDegrees << '\n';
+				++failures;
+			}
+			// 直区：没有单峰钟形也没有修正证据（三段子运动）时，4% 的单侧弯曲仍拉直；5.5% 按描弧否决。
+			const auto bowOf = [](double ratio)
+			{
+				return [ratio](double s) { return CvPoint{ static_cast<float>(100 + 400 * s), static_cast<float>(300 - 1600 * ratio * s * (1 - s)), 3.0f }; };
+			};
+			// 速度谷都在弦向 0.45 之前，不构成修正证据。
+			const std::vector<SyntheticMove> threeMoves = { { 0, 0.2, 0.25, 0 }, { 0.2, 0.42, 0.25, 0 }, { 0.42, 1, 0.5, 0 } };
+			const auto freeBow = Judge(Synthesize(bowOf(0.04), threeMoves));
+			const auto overBow = Judge(Synthesize(bowOf(0.055), threeMoves));
+			if (!Expect(freeBow.accepted && freeBow.features.speedPeaks >= 3 && freeBow.features.correction <= 0.0f &&
+				!overBow.accepted && overBow.reason == LineRejectReason::Arc && overBow.features.correction <= 0.0f,
+				"without bell or correction evidence a 4% bow is straightened and a 5.5% bow is an arc"))
+			{
+				std::cout << "  free: reason=" << Inkeys::CV::LineRejectReasonName(freeBow.reason) << " peaks=" << freeBow.features.speedPeaks <<
+					" correction=" << freeBow.features.correction << " over: reason=" << Inkeys::CV::LineRejectReasonName(overBow.reason) <<
+					" correction=" << overBow.features.correction << '\n';
 				++failures;
 			}
 		}

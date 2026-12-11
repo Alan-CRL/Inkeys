@@ -116,6 +116,8 @@ export namespace Inkeys::CV
 		bool cornerSpeedValley = false;
 		float bowCoverage = 0.0f, bowPeakPosition = 0.0f;
 		bool bowOneSided = false;
+		// 平滑后横向偏离的峰转折数（圆弧为 1）与前进方向的显著反转数（圆弧为 0）：多峰或有反转都不按圆弧否决。
+		std::uint32_t bowHumps = 0, bowReversals = 0;
 		// 速度（判定单位 / 秒）。
 		float peakSpeed = 0.0f, liftSpeed = 0.0f, liftSpeedRatio = 0.0f;
 		bool liftLowConfidence = false;

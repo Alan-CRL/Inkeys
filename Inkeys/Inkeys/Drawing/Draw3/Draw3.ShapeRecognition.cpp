@@ -907,7 +907,7 @@ namespace Inkeys::Drawing::Draw3
 					" wave_extrema=" << f.waveExtrema << " corner_deg=" << f.cornerAngleDegrees <<
 					" corner_pos=" << f.cornerPosition << " corner_concentration=" << f.cornerConcentration <<
 					" corner_speed_valley=" << f.cornerSpeedValley << " bow_coverage=" << f.bowCoverage <<
-					" bow_peak_pos=" << f.bowPeakPosition << " bow_one_sided=" << f.bowOneSided <<
+					" bow_peak_pos=" << f.bowPeakPosition << " bow_one_sided=" << f.bowOneSided << " bow_humps=" << f.bowHumps << " bow_reversals=" << f.bowReversals <<
 					" peak_speed=" << f.peakSpeed << " lift_speed=" << f.liftSpeed << " lift_ratio=" << f.liftSpeedRatio <<
 					" lift_low_confidence=" << f.liftLowConfidence << " bell=" << f.bell << " bell_threshold=" << f.bellThreshold <<
 					" speed_peaks=" << f.speedPeaks << " curvature_spread=" << f.curvatureSpread <<

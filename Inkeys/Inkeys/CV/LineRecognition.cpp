@@ -32,15 +32,21 @@ namespace Inkeys::CV
 			float cornerDegrees, cornerValleyDegrees;
 			// 设备噪声死区；端点抖动修正上限。
 			float noise, endJitter;
-			// 单侧弯曲的上限（矢高 / 弦长）：超过即按圆弧否决，运动形态不豁免。
-			// 实测弧线 ≥ 0.071、有意画的直线 ≤ 0.042；触摸放宽以保住多指测试里 0.058–0.061 的直线，大屏无样本取同值。
-			float bowLimit;
 		};
 		constexpr std::array<TierParameters, 3> kTiers = { {
-			{ 120.0f, 10.9f, 0.0341f, 15.0f, 60.0f, 0.015f, 0.6f, 0.7f, 20.0f, 12.0f, 2.0f, 5.0f, 0.05f },
-			{ 160.0f, 13.0f, 0.041f, 18.0f, 72.0f, 0.02f, 0.8f, 0.75f, 24.0f, 15.0f, 3.0f, 6.0f, 0.065f },
-			{ 120.0f, 10.9f, 0.0341f, 15.0f, 60.0f, 0.02f, 1.0f, 0.75f, 24.0f, 15.0f, 2.0f, 2.5f, 0.065f },
+			{ 120.0f, 10.9f, 0.0341f, 15.0f, 60.0f, 0.015f, 0.6f, 0.7f, 20.0f, 12.0f, 2.0f, 5.0f },
+			{ 160.0f, 13.0f, 0.041f, 18.0f, 72.0f, 0.02f, 0.8f, 0.75f, 24.0f, 15.0f, 3.0f, 6.0f },
+			{ 120.0f, 10.9f, 0.0341f, 15.0f, 60.0f, 0.02f, 1.0f, 0.75f, 24.0f, 15.0f, 2.0f, 2.5f },
 		} };
+		// 单笔的圆弧判定（矢高 / 弦长，各档相同）：直区内的单侧弯曲不需要运动形态佐证；超过上限按圆弧否决，运动形态不豁免。
+		// 实测弧线 ≥ 0.071，有意画的直线大多 ≤ 0.062（慢速仔细画时个别到 0.076，与弧线重叠）。多笔线形仍用 straightRatio。
+		constexpr double kBowFreeRatio = 0.045;
+		constexpr double kBowLimit = 0.07;
+		// 像不像圆弧：峰数的滞回取峰值偏离的 15%（至少一个噪声死区）；曲率换向的滞回取 max(8°, 50% 净转角)。
+		// 实测 22 笔弧线 21 笔都是单峰、无换向；有意画的直线常有两个以上的峰或明显换向。
+		constexpr double kBowHumpHysteresis = 0.15;
+		constexpr double kBowReversalFloorDegrees = 8.0;
+		constexpr double kBowReversalRatio = 0.5;
 		constexpr float kLiftRatio = 0.35f;
 		constexpr float kLiftRatioLowConfidence = 0.25f;
 		// 单峰度门槛按“钩形剖面的 1.5 / 1.875”换算到同一裁剪口径的参考值上。
@@ -837,15 +843,82 @@ namespace Inkeys::CV
 				f.bowPeakPosition = static_cast<float>(peakX / chord);
 				f.bowOneSided = interior > 0.0 && beyond >= 0.5 * interior && f.bowCoverage >= kBowCoverage &&
 					f.bowPeakPosition >= 0.25f && f.bowPeakPosition <= 0.75f;
+				// 像不像圆弧（两侧波动已由同侧覆盖排除）：在平滑后的轨迹上（窗口同波浪，平滑也只取所看区间内的样本，端点抖动段不参与）计两样：
+				// 峰数——去掉首尾 5%，横向偏离按峰值 15% 的滞回计转折，单峰圆弧升转降一次记 1；
+				// 曲率换向——去掉首尾 15%（起笔、收笔的小钩常反向弯，不算），前进方向（步长为样本数的 1/16）按 max(8°, 50% 净转角)
+				// 的滞回计反转，圆弧一路同向转，记 0。多峰或中段有明显换向（多段弯曲、向心方向相反）都不按圆弧否决。
+				{
+					const std::size_t window = (std::max)(std::size_t{ 1 }, local.size() / 32);
+					const auto smoothed = [&](std::size_t from, std::size_t to)
+					{
+						std::vector<Vec> out;
+						for (std::size_t i = from; i < to; ++i)
+						{
+							const std::size_t lo = (std::max)(from, i >= window ? i - window : 0), hi = (std::min)(to - 1, i + window);
+							Vec sum;
+							for (std::size_t k = lo; k <= hi; ++k) sum = Add(sum, local[k]);
+							out.push_back(Scale(sum, 1.0 / static_cast<double>(hi - lo + 1)));
+						}
+						return out;
+					};
+					// 显著转折计数：方向未定时同时记最高与最低点，跨度超过滞回后按后出现的极值定方向；之后每次反向超过滞回记一次。
+					const auto turnsOf = [](const std::vector<double>& values, double hysteresis)
+					{
+						int direction = 0;
+						double extreme = 0.0, low = values.empty() ? 0.0 : values.front(), high = low;
+						std::size_t lowAt = 0, highAt = 0;
+						std::uint32_t turns = 0;
+						for (std::size_t i = 0; i < values.size(); ++i)
+						{
+							const double value = values[i];
+							if (direction == 0)
+							{
+								if (value < low) { low = value; lowAt = i; }
+								if (value > high) { high = value; highAt = i; }
+								if (high - low > hysteresis)
+								{
+									direction = highAt > lowAt ? 1 : -1;
+									extreme = direction > 0 ? high : low;
+								}
+								continue;
+							}
+							if (direction > 0 && value < extreme - hysteresis) { ++turns; direction = -1; extreme = value; }
+							else if (direction < 0 && value > extreme + hysteresis) { ++turns; direction = 1; extreme = value; }
+							else if ((direction > 0 && value > extreme) || (direction < 0 && value < extreme)) extreme = value;
+						}
+						return turns;
+					};
+					const std::size_t edge = local.size() / 20, turnEdge = local.size() * 15 / 100;
+					std::vector<double> lateral;
+					double top = 0.0;
+					for (const Vec& point : smoothed((std::max)(validBegin, edge), (std::min)(validEnd, local.size() - edge)))
+					{
+						lateral.push_back(point.y);
+						if (std::abs(point.y) > std::abs(top)) top = point.y;
+					}
+					f.bowHumps = turnsOf(lateral, (std::max)(static_cast<double>(p.noise), kBowHumpHysteresis * std::abs(top)));
+					const std::vector<Vec> track = smoothed((std::max)(validBegin, turnEdge), (std::min)(validEnd, local.size() - turnEdge));
+					const std::size_t stride = (std::max)(std::size_t{ 1 }, local.size() / 16);
+					std::vector<double> heading;
+					for (std::size_t i = 0; i + stride < track.size(); ++i)
+					{
+						const Vec d = Sub(track[i + stride], track[i]);
+						heading.push_back(std::atan2(d.y, d.x) * 180.0 / kPi);
+					}
+					const double net = heading.size() > 1 ? heading.back() - heading.front() : 0.0;
+					f.bowReversals = turnsOf(heading, (std::max)(kBowReversalFloorDegrees, kBowReversalRatio * std::abs(net)));
+				}
+				const bool arcLike = f.bowOneSided && f.bowHumps <= 1 && f.bowReversals == 0;
+				const double bowRatio = maxDeviation / chord;
 				// 明显的单侧弧线直接否决：钟形速度与修正证据都不豁免（弧线末段自然弯向终点，常被误认为修正）。
 				// 只看峰在中段（0.3–0.7）的弯曲：实测弧线的峰在 0.38–0.59；先偏后修正的直线，偏离最大处在修正点（偏后）。
-				if (!input.dwell && !input.motionPiece && f.bowOneSided && f.bowPeakPosition >= 0.3f && f.bowPeakPosition <= 0.7f &&
-					maxDeviation / chord > p.bowLimit)
+				if (!input.dwell && !input.motionPiece && arcLike && f.bowPeakPosition >= 0.3f && f.bowPeakPosition <= 0.7f &&
+					bowRatio > kBowLimit)
 					return reject(LineRejectReason::Arc);
 				const bool bellShaped = (f.speedPeaks <= 1 && f.bell >= f.bellThreshold) ||
 					(f.speedPeaks == 2 && f.correction > 0.0f);
 				// 停留模式不看速度：弧线只由放宽后的偏离判定。
-				if (!input.dwell && !input.motionPiece && f.bowOneSided && maxDeviation / chord > p.straightRatio &&
+				if (!input.dwell && !input.motionPiece && arcLike && bowRatio > kBowFreeRatio &&
 					!(bellShaped || f.correction > 0.0f))
 					return reject(LineRejectReason::Arc);
 				// 有目标的直线是一次奔向终点的运动；速度剖面接近匀速（峰均比低）且没有修正证据的笔画不拉直。
