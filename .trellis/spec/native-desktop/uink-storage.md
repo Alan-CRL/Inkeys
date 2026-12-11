@@ -22,7 +22,9 @@
 
 ### 3. Contracts
 
-- **只写 1.1**：Header 固定 `array(7)`、`version = 11`；精确类型与位宽（TYPE-1）；不写任何私有 `extra`。读 `version` 10–19，10 按 1.1 规则尽力读（VER-5）。
+- **线形纠正的私有参数**（2026-12-11，用户裁定 1.1 放私有字段、UInk 1.2 再登记官方字段）：自定义虚线节长与箭头头部（`ShapeStyle::dashLength/dashGap`、`arrowHeadLength/arrowHeadWidth`，线宽单位）不在 1.1 的 style 表里，按 TYPE-4 写进 `object.style.extra`，键为 `x-inkeys-dashLength`、`x-inkeys-dashGap`、`x-inkeys-arrowHeadLength`、`x-inkeys-arrowHeadWidth`，只在自定义时写（预设图形不写 `extra`，字节不变）。部件照常写最终几何（杆的 `dashArray`、头部三点 Polyline），任何读取器按部件都能画出，按 PRESET-9 重建时头部回到预设（SHAPE-15）。读取由 `V11ReadStylePair` 先读 `extra`、没有时兼容 `bb9520fd` 写在顶层的 `dashLength/dashGap`；只出现一个键、类型不对或 `extra` 不是 Map 时回落预设并计回退（虚线计 `dashArray`，箭头头部计 `invalidShapeConstruction`）。
+
+- **只写 1.1**：Header 固定 `array(7)`、`version = 11`；精确类型与位宽（TYPE-1）；不写任何私有 `extra`，唯一例外是图形对象样式 `object.style.extra`（见下文“线形纠正的私有参数”）。读 `version` 10–19，10 按 1.1 规则尽力读（VER-5）。
 - **编号**：每个 Canvas 版本 `contentId` 从 0 连续；`undoId` 从 0 单调；Inkeys 自产每笔一组（图形对象的全部部件同组），Clear 独占一组（INK-2/3、CLEAR-4）。每页最多一个 Clear。
 - **Canvas 字段**：
 
@@ -109,7 +111,7 @@ ink.points.push_back({x, y, static_cast<float>(h)});
 - **逐块解码，不做跨块全局复核**：首块不是有效 Header → 整文件失败；结尾截断 → 丢弃最后不完整对象（FILE-16）；中间无法解码 → 保留之前的完整对象并停止（FILE-17）；未知 Type/键/枚举 → 跳过或取缺省；字段无效的已知块 → 跳过该块并计数；坏 Canvas → 跳到下一个有效 Canvas；有回退规则的字段按规则回退（坏 `viewport` 取缺省、坏 `background` 按无背景）；同一 Map 重复已知键 → 整块无效（TYPE-7）；`shape.object` 内部重复键只丢对象层、保留可绘制 Shape（SHAPE-14 优先）。
 - 单遍流式解析，点直接解到目标数组；`extra` 只做有界 wire 遍历跳过：不构造值树、不复制、不计模型费用（只有根块与真正 Header Extension 注册表条目的 `extra` 免计费；其他对象里同名未知字段照常计费）。
 - **页读取的成败**：页段可解码但有跳过块 → 照常安装可显示内容，标记“读取降级”并 Warn；只有页身份或结构错误（GUID/绑定/`pageIndex`/稳定页 `slideId` 与确认记录不符、页段无 Canvas 或多于一个、范围越界、临时身份、Clear 与确认边界不符）才整页失败，此时页保持冷/未安装，**不得**用空白页替代有确认记录的页。
-- **外来内容就近回退**：HDR 用 `fallback`；`opacity` 钳制；非 Inkeys 笔尖：Pen 按圆、Highlighter 保持 Draw3 1:8、Erase 取最近形状；非 Round `cap` 按 Round；Advanced Highlighter 按 Highlighter；未知 `inkType` 按 Pen；任意 `dashArray` 映射到四种线型或实线（自产自定义虚线例外：对象样式带 `dashLength/dashGap` 且部件 `dashArray` 与之按部件线宽一致时，读回同一自定义 Dashed，不计回退）、Marker 不画；`viewport` 平移超出 ±1048576 或 `scale ≠ 1` 回退缺省视口；Media 跳过；多 Device 取第一个注册 Device；多图层按 `layerIndex` 叠一层且 `layerIndex > 0` 的 Erase 跳过；页内多个 Clear 只保留最后一个 Clear 及其之前一个区间；外来多笔同组读成逐笔撤回。每类回退计入 `Draw3UInkV11FallbackCounts` 并在日志汇总。
+- **外来内容就近回退**：HDR 用 `fallback`；`opacity` 钳制；非 Inkeys 笔尖：Pen 按圆、Highlighter 保持 Draw3 1:8、Erase 取最近形状；非 Round `cap` 按 Round；Advanced Highlighter 按 Highlighter；未知 `inkType` 按 Pen；任意 `dashArray` 映射到四种线型或实线（自产自定义虚线例外：对象样式带自定义节长且部件 `dashArray` 与之按部件线宽一致时，读回同一自定义 Dashed，不计回退）、Marker 不画；`viewport` 平移超出 ±1048576 或 `scale ≠ 1` 回退缺省视口；Media 跳过；多 Device 取第一个注册 Device；多图层按 `layerIndex` 叠一层且 `layerIndex > 0` 的 Erase 跳过；页内多个 Clear 只保留最后一个 Clear 及其之前一个区间；外来多笔同组读成逐笔撤回。每类回退计入 `Draw3UInkV11FallbackCounts` 并在日志汇总。
 - **足迹预算**（L3，worker 线程，防止绘制线程安装时产生海量瓦片）：对每个笔画/图形按 `BuildStrokeTileFootprint` 的保守上界估算（逐点/逐段宽度扩张 + AA padding、DDA 跨格 + 3、整笔包围盒回退一次、填充矩形、辅助部件，撤回与合成两次枚举）。四重上限：每页访问 2^28、单项访问 2^25、单项包围盒 2^18 块、每页包围盒合计 2^23 块。超限单项跳过（不扣额度，后续较小项仍可接受），计 `footprintBudget`。Clear 前缀与当前区间共用额度。访问次数约束枚举耗时，包围盒约束驻留瓦片与索引。
 - **保存侧冷读预检**：分页与桌面保存时对最终导出结果调用同一 `ImportUInkV11Page`；会被跳过、降级或预检本身失败的页，磁盘提交照常，但回执标记降级，页及 Clear 前缀保留在内存不驱逐，日志带 `stage=cold_preflight reason=…`。
 - **日志**：L1–L3 只返回结构化数据；L4 worker 在每次**实际读盘**终态、在服务锁外输出一行 `[UInkRead]`（冷读、`load_previous`、PPT lane 每个实际读页、`splice_prefix`、桌面回读；空 lane 不输出），先查 `Enabled`、限制单行长度、只记文件名。判级：完整 Debug；有跳过块、L3 回退、拆撤回组或历史降级（`storedDegraded=1`）Warn；失败 Error。写入失败/降级输出 `[UInkWrite]`（含阶段、系统错误码、`sealed`、`tailUnconfirmed`、回滚阶段与错误码）；已接纳但读盘前失败输出 `[UInkQueue]`。计数用 L1 `summary.diagnosticCounts`（不受诊断明细上限影响），偏移区分 L1 文件偏移 `stop=l1_file`、L2 页范围起点 `stop_l2=range_start`、L3 `l3Offset=unknown`。格式化异常计入 `Log::RecordDropped`。

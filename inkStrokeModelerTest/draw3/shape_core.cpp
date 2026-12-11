@@ -52,6 +52,9 @@ namespace
 			// 自定义虚线：两者都为 0（预设），或者都是正的有限数。
 			((s.dashLength == 0 && s.dashGap == 0) ||
 				(Finite(s.dashLength) && Finite(s.dashGap) && s.dashLength > 0 && s.dashGap > 0)) &&
+			// 自定义箭头头部：同样两者都为 0，或者都是正的有限数。
+			((s.arrowHeadLength == 0 && s.arrowHeadWidth == 0) ||
+				(Finite(s.arrowHeadLength) && Finite(s.arrowHeadWidth) && s.arrowHeadLength > 0 && s.arrowHeadWidth > 0)) &&
 			static_cast<uint32_t>(s.linePattern) <= static_cast<uint32_t>(LinePattern::DashDot) &&
 			static_cast<uint8_t>(s.auxiliary) <= 7;
 	}
@@ -98,14 +101,15 @@ namespace
 			out.kind = Kind::Compound;
 			ShapePart shaft; shaft.id = 1; shaft.kind = Kind::Line;
 			shaft.geometry.start = start; shaft.geometry.end = end;
-			// 箭头头部只随线宽改变。
-			const float head = style.width * 3;
+			// 箭头头部只随线宽改变：预设头长与总宽都是 3 倍线宽；纠正得到的箭头按手绘取自定义倍数。
+			const auto headUnits = ArrowHeadUnits(style);
+			const float head = style.width * headUnits[0], half = style.width * headUnits[1] * .5f;
 			const Vec2 direction{ (end.x - start.x) / length, (end.y - start.y) / length };
 			const Vec2 base{ end.x - direction.x * head, end.y - direction.y * head };
 			ShapePart tip; tip.id = 2; tip.kind = Kind::Polyline; tip.style = style;
 			tip.style->linePattern = LinePattern::Solid;
-			tip.geometry.vertices = { { base.x - direction.y * head * .5f, base.y + direction.x * head * .5f },
-				end, { base.x + direction.y * head * .5f, base.y - direction.x * head * .5f } };
+			tip.geometry.vertices = { { base.x - direction.y * half, base.y + direction.x * half },
+				end, { base.x + direction.y * half, base.y - direction.x * half } };
 			out.parts = { std::move(shaft), std::move(tip) }; break;
 		}
 		case PresetKind::Rectangle:
@@ -576,6 +580,7 @@ bool BuildAuxiliaryGeometry(const ShapeObject& object, GeometryResult& result, c
 		{
 			style.stroke = true; style.fill = false; style.linePattern = LinePattern::Dashed; style.dashOffset = 0;
 			style.dashLength = style.dashGap = 0; // 辅助对角线始终用预设虚线。
+			style.arrowHeadLength = style.arrowHeadWidth = 0;
 			for (size_t i = 0; i < 2; ++i)
 			{
 				Geometry line; line.start = corners[i]; line.end = corners[i + 2];

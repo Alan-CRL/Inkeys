@@ -533,3 +533,5 @@ Wrong：所有控件等待浮条动画完毕，所有拖动 preserveMoveSamples=
 - 线形纠正的线宽取原稿点宽中位数，但不低于笔的设定宽度（`RecognitionStroke::nominalWidth`，即笔宽估计器的 `baseDiameter`）；延伸沿用落地线宽。形状纠正仍取中位数。
 - 多笔直线、延伸与相邻拼接都输出 `PresetKind::Line`；拼接只改两端（`RebuildLineReplacement` 保留对象身份与样式）。
 - 相邻拼接读前一条直线用 `ReadLineShapeEndpoints`：`Kind::Line`、`parts` 为空（箭头带 parts，不算）、有构造信息时构造预设必须是 Line；端点 = `ApplyTransform(transform, geometry.start/end)`。
+- 箭头纠正（2026-12-11，12-11-arrow-correction）输出 `PresetKind::Arrow`，由 `RebuildArrowReplacement` 以杆的直线图形为底在画布空间重建：两端取变换后的位置，线宽乘 √|det T|，变换为单位矩阵；颜色、线型、自定义虚线与偏移照抄；箭尖在起点时把 `dashOffset` 镜像为 2c − L − 原偏移（mod 周期，c 为首个实段/点的中心：Dashed 半个实段、Dotted 0、DashDot 2w），各处可见性不变。头部尺寸跟随手绘：`ShapeStyle::arrowHeadLength/arrowHeadWidth`（头长与总宽，线宽单位，两者都为 0 表示 PRESET-9 预设 3、3；合法值为同为 0 或同为正的有限数），`ArrowHeadUnits` 统一取值，随线宽等比缩放；辅助部件清零。形状工具从不设置这两个值，形状编辑只改样式，保留它们。箭头不参与相邻拼接、延伸或再加头部。
+- `InkCanvas::ReplaceStroke`（同一图形换新修订：编辑提交、操作登记的撤回/重做重放、编辑预览）保留原笔画的 `RenderOnlyWhenLatest`：标志属于历史位置而不是图形内容。箭头纠正后形状杆是条件原稿，撤回箭头后它可见、可编辑，替换不得只清文档侧标志。

@@ -276,4 +276,63 @@ export namespace Inkeys::CV
 		float dashUnits = 0.0f, gapUnits = 0.0f;
 	};
 	DashFitResult FitDashPattern(double length, double dash, double gap, double width) noexcept;
+
+	// 箭头头部：杆（一条已有的直线或虚线）一端补画的“>”。只看几何，不看速度。
+	enum class ArrowRejectReason : std::uint8_t
+	{
+		None = 0,
+		InvalidInput,
+		TooManyPieces,
+		// 头部顶点离杆端太远。
+		ApexFar,
+		// 只有一侧有翼（多笔头部只画了一翼）。
+		OneWing,
+		WingShort,
+		WingLong,
+		WingNotStraight,
+		// 单翼与杆反方向的夹角不在范围内（沿杆描回去、横着或开口朝外）。
+		WingAngle,
+		OpeningWide,
+		WingUnbalanced,
+		// 混入不属于头部的笔。
+		StrayStroke,
+		Cancelled
+	};
+	const char* ArrowRejectReasonName(ArrowRejectReason reason) noexcept;
+
+	struct ArrowHeadFeatures
+	{
+		LineTier tier = LineTier::DesktopPen;
+		float unitPerPixelX = 1.0f, unitPerPixelY = 1.0f;
+		std::uint32_t pieceCount = 0;
+		// 判定单位：杆长、杆宽、顶点到杆端的距离、翼长上限、两翼长度与夹角（度）、总张角（度）。
+		float shaftLength = 0.0f, shaftWidth = 0.0f;
+		float apexDistance = 0.0f, wingLimit = 0.0f;
+		float wingLength[2] = {}, wingAngle[2] = {};
+		float opening = 0.0f;
+	};
+
+	struct ArrowHeadInput
+	{
+		InkPoint shaftStart = {}, shaftEnd = {};
+		// 杆线宽（画布 px）。
+		float shaftWidth = 0.0f;
+		// 头部各笔，按入库顺序（1–4 笔）。
+		std::span<const LinePiece> pieces;
+		ShapeRecognitionContext context;
+		const ShapeRecognitionCancellation* cancellation = nullptr;
+	};
+
+	struct ArrowHeadResult
+	{
+		bool accepted = false;
+		// 箭尖在 shaftEnd 一端为真，在 shaftStart 一端为假。
+		bool tipAtEnd = true;
+		// 头长与总宽（以杆线宽为单位），取手绘两翼的平均；供 ShapeStyle::arrowHeadLength/arrowHeadWidth 使用。
+		float headLength = 0.0f, headWidth = 0.0f;
+		float quality = 0.0f;
+		ArrowRejectReason reason = ArrowRejectReason::InvalidInput;
+		ArrowHeadFeatures features;
+	};
+	ArrowHeadResult RecognizeArrowHead(const ArrowHeadInput& input) noexcept;
 }

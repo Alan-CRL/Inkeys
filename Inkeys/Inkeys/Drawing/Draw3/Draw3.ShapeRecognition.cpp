@@ -527,6 +527,32 @@ namespace Inkeys::Drawing::Draw3
 			style.dashGap = fit.valid ? fit.gapUnits : 0.0f;
 		}
 
+		// 箭头纠正的暂定替换（识别线程）：杆两端与线宽取识别时的杆，箭尖在 tipAtEnd 一端，头部取手绘尺寸（线宽单位）。
+		// 落地前绘制线程按杆的真实直线图形重建（RebuildArrowReplacement），这里只用于结果与诊断。
+		std::optional<InkStroke> BuildArrowCorrectionStroke(CV::InkPoint start, CV::InkPoint end, bool tipAtEnd,
+			const StoredInkStyle& penStyle, float width, draw3::shapes::LinePattern pattern, float headLength, float headWidth)
+		{
+			using namespace draw3::shapes;
+			GUID guid{};
+			if (FAILED(CoCreateGuid(&guid))) return std::nullopt;
+			ObjectId id{};
+			std::memcpy(id.data(), &guid, id.size());
+			ShapeStyle style;
+			style.stroke = true; style.fill = false;
+			style.strokeRgb = penStyle.fallbackRgb; style.strokeOpacity = penStyle.opacity;
+			style.width = width; style.linePattern = pattern;
+			style.arrowHeadLength = headLength; style.arrowHeadWidth = headWidth;
+			if (!tipAtEnd) std::swap(start, end);
+			std::optional<ShapeObject> object = MakePresetShape({ PresetKind::Arrow, CreationMode::Drag },
+				{ start.x, start.y }, { end.x, end.y }, style, id);
+			if (!object) return std::nullopt;
+			const std::uint32_t rgb = object->style.strokeRgb;
+			const float opacity = object->style.strokeOpacity;
+			InkStroke stroke({ StoredInkType::Shape, rgb, opacity, 0 }, {}, std::nullopt, std::move(object));
+			if (!stroke.IsValid()) return std::nullopt;
+			return stroke;
+		}
+
 		// 直线拉直的替换：与形状工具画出的直线同类（PresetKind::Line），两端是判定给出的端点，样式与笔宽取法同其它纠正图形。
 		// 虚线纠正用同一构造：dash/gap 是手绘各节的平均节长与间隔（画布 px），按它们铺满线长；为 0 时用预设节长。
 		std::optional<InkStroke> BuildLineCorrectionStroke(CV::InkPoint start, CV::InkPoint end,
@@ -556,6 +582,10 @@ namespace Inkeys::Drawing::Draw3
 
 	bool RebuildLineReplacement(ShapeGroupRecognition& result, CV::InkPoint start, CV::InkPoint end) noexcept
 	{
+		using namespace draw3::shapes;
+		// 箭头不按直线重建（相邻拼接不处理箭头）。
+		if (const std::optional<ShapeObject>& current = result.replacement.Shape();
+			current && current->construction && current->construction->tool.preset == PresetKind::Arrow) return false;
 		using namespace draw3::shapes;
 		try
 		{
@@ -599,6 +629,63 @@ namespace Inkeys::Drawing::Draw3
 		start = { a.x, a.y, 0.0f };
 		end = { b.x, b.y, 0.0f };
 		return true;
+	}
+
+	bool RebuildArrowReplacement(ShapeGroupRecognition& result, const InkStroke& shaft, bool tipAtEnd,
+		float headLength, float headWidth) noexcept
+	{
+		using namespace draw3::shapes;
+		try
+		{
+			const std::optional<ShapeObject>& line = shaft.Shape();
+			const std::optional<ShapeObject>& current = result.replacement.Shape();
+			CV::InkPoint start = {}, end = {};
+			if (!line || !current || !ReadLineShapeEndpoints(shaft, start, end)) return false;
+			// 杆的样式照抄（颜色、线型、自定义虚线、偏移），只加头部尺寸。在画布空间重建（两端取变换后的位置、
+			// 线宽乘变换的等效比例、变换为单位矩阵）：头部尺寸是按画布量的，杆带非等比变换时也不会被再次拉伸。
+			const Transform& t = line->transform;
+			// 与几何层同样用 double 求行列式，避免大系数矩阵相减时的舍入。
+			const float scale = static_cast<float>(std::sqrt(std::abs(double(t.m11) * t.m22 - double(t.m12) * t.m21)));
+			ShapeStyle style = line->style;
+			style.width *= scale;
+			style.arrowHeadLength = headLength;
+			style.arrowHeadWidth = headWidth;
+			if (!tipAtEnd)
+			{
+				// 箭尖在起点：杆的起终点对调后线型从另一端起算。各线型的可见性关于首个实段（点）的中心 c 对称，
+				// 新偏移取 2c − L − 原偏移，可见段的位置因此不变（纠正得到的虚线首尾都是整节，结果恰好不变）。
+				std::swap(start, end);
+				const float w = style.width;
+				const auto dashed = DashedPatternUnits(style);
+				const float period = (style.linePattern == LinePattern::Dashed ? dashed[0] + dashed[1] :
+					style.linePattern == LinePattern::Dotted ? 3.0f : 14.0f) * w;
+				const float center = style.linePattern == LinePattern::Dashed ? dashed[0] * w * 0.5f :
+					style.linePattern == LinePattern::Dotted ? 0.0f : 2.0f * w;
+				const float length = std::hypot(end.x - start.x, end.y - start.y);
+				if (style.linePattern != LinePattern::Solid && period > 0.0f && std::isfinite(period))
+				{
+					float offset = std::fmod(2.0f * center - length - style.dashOffset, period);
+					if (offset < 0.0f) offset += period;
+					style.dashOffset = offset;
+				}
+			}
+			std::optional<ShapeObject> object = MakePresetShape({ PresetKind::Arrow, CreationMode::Drag },
+				{ start.x, start.y }, { end.x, end.y }, style, current->id);
+			if (!object || !Validate(*object)) return false;
+			const std::uint32_t rgb = object->style.strokeRgb;
+			const float opacity = object->style.strokeOpacity;
+			InkStroke stroke({ StoredInkType::Shape, rgb, opacity, 0 }, {}, std::nullopt, std::move(object));
+			if (!stroke.IsValid()) return false;
+			std::optional<StrokeTileFootprint> footprint = BuildStrokeTileFootprint(stroke);
+			if (!footprint) return false;
+			result.replacement = std::move(stroke);
+			result.replacementFootprint = std::move(*footprint);
+			return true;
+		}
+		catch (...)
+		{
+			return false;
+		}
 	}
 
 	void SetShapeRecognitionDiagnosticsEnabled(bool enabled) noexcept
@@ -846,6 +933,20 @@ namespace Inkeys::Drawing::Draw3
 					" failed_piece=" << f.failedPiece << " piece_reason=" << CV::LineRejectReasonName(f.pieceReason) <<
 					" extension=" << f.extension << " quality=" << group.quality <<
 					" start_px=(" << group.start.x << ':' << group.start.y << ") end_px=(" << group.end.x << ':' << group.end.y << ")\n";
+			}
+			// 箭头：杆来源、头部笔数、结果与主要特征（判定单位，角度为度）。
+			if (diagnostics.arrowTrace)
+			{
+				const CV::ArrowHeadResult& arrow = diagnostics.arrowTrace->result;
+				const CV::ArrowHeadFeatures& f = arrow.features;
+				output << "[ShapeRecognitionDataset] record=arrow session_id=" << sessionId << " pen_up_id=" << penUpId <<
+					" source=" << diagnostics.arrowTrace->source << " pieces=" << diagnostics.arrowTrace->pieces <<
+					" accepted=" << arrow.accepted << " reason=" << CV::ArrowRejectReasonName(arrow.reason) <<
+					" tier=" << CV::LineTierName(f.tier) << " tip=" << (arrow.tipAtEnd ? "end" : "start") <<
+					" shaft_length=" << f.shaftLength << " shaft_width=" << f.shaftWidth << " apex_distance=" << f.apexDistance <<
+					" wing_limit=" << f.wingLimit << " wing_length=(" << f.wingLength[0] << ':' << f.wingLength[1] <<
+					") wing_deg=(" << f.wingAngle[0] << ':' << f.wingAngle[1] << ") opening_deg=" << f.opening <<
+					" head_length=" << arrow.headLength << " head_width=" << arrow.headWidth << " quality=" << arrow.quality << "\n";
 			}
 			for (std::size_t index = 0; index < diagnostics.attempts.size(); ++index)
 			{
@@ -1923,7 +2024,8 @@ namespace Inkeys::Drawing::Draw3
 			for (std::size_t i = 0; i < count; ++i)
 			{
 				const RecognitionWindowGroup* group = job.entries[i].group ? findGroup(job.entries[i].group) : nullptr;
-				if (group && group->kind == RecognitionGroupKind::DashedLine)
+				// 箭头组同样不参与图形后缀。
+				if (group && (group->kind == RecognitionGroupKind::DashedLine || group->kind == RecognitionGroupKind::Arrow))
 					for (std::size_t k = 0; k <= i; ++k) shapeAllowed[k] = 0;
 			}
 			const RecognitionWindowEntry& newest = job.entries.back();
@@ -1947,6 +2049,10 @@ namespace Inkeys::Drawing::Draw3
 			CV::InkPoint lineStart = {}, lineEnd = {};
 			float lineWidth = 0.0f;
 			CV::LineUnits lineUnits = {};
+			// 箭头结果：箭尖端、头部尺寸（线宽单位）、窗口之外的杆锚点。
+			bool arrowTipAtEnd = true;
+			float arrowHeadLength = 0.0f, arrowHeadWidth = 0.0f;
+			std::optional<RenderItemId> arrowAnchor;
 			const RecognitionStroke& tail = *newest.record;
 			const bool lineTail = (job.switches & 2u) != 0 && tail.style.inkType == StoredInkType::Pen &&
 				(tail.endReason == RecognitionStrokeEndReason::PenUp || tail.endReason == RecognitionStrokeEndReason::ReconnectExpired);
@@ -2049,8 +2155,57 @@ namespace Inkeys::Drawing::Draw3
 				{
 					if (diagnostics && (!slot || value.accepted)) slot = ShapeRecognitionDatasetDiagnostics::LineGroupTrace{ kind, count - from, value };
 				};
+				// 箭头：杆是紧挨着的直线组或虚线组；或者窗口从头部第一笔开始、这笔记录带着前一条形状直线的锚点。
+				// 头部是杆之后的 1–4 笔普通笔画，颜色与杆一致（组杆由上面的样式检查保证）。成立时优先于虚线与多笔直线。
+				{
+					const std::size_t headCount = count - runStart;
+					const RecognitionLineAnchor& anchor = job.entries[runStart].record->lineAnchor;
+					const bool groupShaft = leading && leading->lineWidth > 0.0f &&
+						(leading->kind == RecognitionGroupKind::Line || leading->kind == RecognitionGroupKind::DashedLine);
+					const bool anchorShaft = !groupShaft && runStart == 0 && anchor.valid && anchor.width > 0.0f &&
+						anchor.rgb == tail.style.fallbackRgb && anchor.opacity == tail.style.opacity;
+					if ((groupShaft || anchorShaft) && headCount >= 1 && headCount <= 4)
+					{
+						CV::ArrowHeadInput input;
+						input.shaftStart = groupShaft ? leading->lineStart : anchor.start;
+						input.shaftEnd = groupShaft ? leading->lineEnd : anchor.end;
+						input.shaftWidth = groupShaft ? leading->lineWidth : anchor.width;
+						input.pieces = piecesFrom(runStart);
+						input.context = contextFrom(runStart);
+						input.cancellation = cancellation;
+						const CV::ArrowHeadResult value = CV::RecognizeArrowHead(input);
+						if (diagnostics) diagnostics->arrowTrace = ShapeRecognitionDatasetDiagnostics::ArrowTrace{
+							groupShaft ? "group" : "anchor", headCount, value };
+						if (value.accepted)
+						{
+							const bool dashedShaft = groupShaft && leading->kind == RecognitionGroupKind::DashedLine;
+							std::optional<InkStroke> replacement = BuildArrowCorrectionStroke(input.shaftStart, input.shaftEnd,
+								value.tipAtEnd, tail.style, input.shaftWidth,
+								dashedShaft ? draw3::shapes::LinePattern::Dashed : draw3::shapes::LinePattern::Solid,
+								value.headLength, value.headWidth);
+							std::optional<StrokeTileFootprint> footprint = replacement ? BuildStrokeTileFootprint(*replacement) : std::nullopt;
+							if (footprint)
+							{
+								CV::ShapeHypothesis winner;
+								winner.outputType = CV::ShapeType::Line;
+								winner.quality = value.quality;
+								result.emplace(groupShaft ? count - groupBegin : count, winner, std::move(*replacement), std::move(*footprint));
+								lineResult = true;
+								lineKind = RecognitionProposalKind::Arrow;
+								lineStart = input.shaftStart;
+								lineEnd = input.shaftEnd;
+								lineWidth = input.shaftWidth;
+								lineUnits = { value.features.tier, value.features.unitPerPixelX, value.features.unitPerPixelY };
+								arrowTipAtEnd = value.tipAtEnd;
+								arrowHeadLength = value.headLength;
+								arrowHeadWidth = value.headWidth;
+								if (anchorShaft) arrowAnchor = anchor.item;
+							}
+						}
+					}
+				}
 				// 虚线：续画延长已落地的虚线（组整体带上），否则末尾若干节从长到短找第一条成立的。
-				if (leading && leading->kind == RecognitionGroupKind::DashedLine)
+				if (!result && leading && leading->kind == RecognitionGroupKind::DashedLine)
 				{
 					CV::DashedLineInput input;
 					input.pieces = piecesFrom(groupBegin);
@@ -2168,6 +2323,10 @@ namespace Inkeys::Drawing::Draw3
 					value.lineEnd = value.lineFinalEnd = lineEnd;
 					value.lineWidth = lineWidth;
 					value.lineUnits = lineUnits;
+					value.arrowTipAtEnd = arrowTipAtEnd;
+					value.arrowHeadLength = arrowHeadLength;
+					value.arrowHeadWidth = arrowHeadWidth;
+					value.anchorItem = arrowAnchor;
 				}
 				// 暂扣从最后一节的真实抬起算起（续接到期结束的笔，提交比抬起晚一个续接窗口）。
 				// 运动采集被截断时最后的抬起可能没进数组，改用提交时刻。
@@ -2203,6 +2362,8 @@ namespace Inkeys::Drawing::Draw3
 					value.segments.back().items.push_back(entry.item);
 					value.segments.back().origins.push_back(entry.record->originId);
 				}
+				// 窗口之外的杆：排在预期可见末尾的最前面，落地时与头部各笔一起原地标为条件原稿（不进入原稿身份）。
+				if (value.anchorItem) value.expectedVisibleItems.insert(value.expectedVisibleItems.begin(), *value.anchorItem);
 				value.result = std::move(result);
 				value.enqueueQpc = newest.enqueueQpc;
 				value.startQpc = startQpc;

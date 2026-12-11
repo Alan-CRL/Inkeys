@@ -228,6 +228,9 @@ namespace Inkeys::Drawing::Draw3
 	{
 		if (index >= strokes_.size() || !replacement.IsValid() || !replacement.Shape() ||
 			!strokes_[index].Shape() || strokes_[index].Shape()->id != replacement.Shape()->id) return false;
+		// 同一图形换新修订时保留条件标志：它属于历史位置，不属于图形内容。箭头纠正撤回后，
+		// 作为条件原稿的形状杆仍可编辑，编辑提交与重放都不能把文档侧标志清掉（历史侧保持不变）。
+		replacement.SetRenderOnlyWhenLatest(strokes_[index].RenderOnlyWhenLatest());
 		strokes_[index] = std::move(replacement);
 		return true;
 	}

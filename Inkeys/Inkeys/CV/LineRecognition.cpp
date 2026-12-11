@@ -889,6 +889,29 @@ namespace Inkeys::CV
 		constexpr double kDashCollinearRatio = 0.6;
 		// 多笔直线：可测笔的最短长度（相对最短可拉直长度）。
 		constexpr double kMotionPieceRatio = 0.5;
+
+		// 箭头头部（初值，按实机日志标定；用户 2026-12-11 裁定翼长上限为 64 / 80 DIP、50 mm 与杆长的 1/4）。
+		struct ArrowParameters
+		{
+			// 顶点到杆端距离的绝对下限、翼长下限的绝对下限、翼长的绝对上限。
+			float tipFloor, wingMinimumFloor, wingMaximum;
+		};
+		constexpr std::array<ArrowParameters, 3> kArrowTiers = { {
+			{ 24.0f, 8.0f, 64.0f },
+			{ 32.0f, 10.0f, 80.0f },
+			{ 20.0f, 4.0f, 50.0f },
+		} };
+		constexpr double kArrowTipWidthRatio = 4.0;
+		constexpr double kArrowWingMinimumWidthRatio = 2.5;
+		constexpr double kArrowWingShaftRatio = 0.25;
+		constexpr double kArrowWingStraightRatio = 0.25;
+		constexpr double kArrowWingMinimumDegrees = 10.0;
+		constexpr double kArrowWingMaximumDegrees = 70.0;
+		constexpr double kArrowOpeningMaximumDegrees = 140.0;
+		constexpr double kArrowWingBalance = 2.5;
+		// 输出头长的下限（线宽单位），避免缩成一个点。
+		constexpr double kArrowHeadMinimumUnits = 2.0;
+		constexpr std::size_t kArrowMaximumPieces = 4;
 		// 多笔直线与延伸：每笔在其余笔（与原线）之外至少要贡献的新长度（相对自身长度）；重描同一段不算接续。
 		constexpr double kContributionRatio = 0.1;
 
@@ -1565,6 +1588,189 @@ namespace Inkeys::CV
 		result.valid = std::isfinite(result.dashUnits) && std::isfinite(result.gapUnits) &&
 			result.dashUnits > 0.0f && result.gapUnits > 0.0f;
 		return result;
+	}
+
+	const char* ArrowRejectReasonName(ArrowRejectReason reason) noexcept
+	{
+		switch (reason)
+		{
+		case ArrowRejectReason::None: return "none";
+		case ArrowRejectReason::InvalidInput: return "invalid_input";
+		case ArrowRejectReason::TooManyPieces: return "too_many_pieces";
+		case ArrowRejectReason::ApexFar: return "apex_far";
+		case ArrowRejectReason::OneWing: return "one_wing";
+		case ArrowRejectReason::WingShort: return "wing_short";
+		case ArrowRejectReason::WingLong: return "wing_long";
+		case ArrowRejectReason::WingNotStraight: return "wing_not_straight";
+		case ArrowRejectReason::WingAngle: return "wing_angle";
+		case ArrowRejectReason::OpeningWide: return "opening_wide";
+		case ArrowRejectReason::WingUnbalanced: return "wing_unbalanced";
+		case ArrowRejectReason::StrayStroke: return "stray_stroke";
+		case ArrowRejectReason::Cancelled: return "cancelled";
+		}
+		return "unknown";
+	}
+
+	ArrowHeadResult RecognizeArrowHead(const ArrowHeadInput& input) noexcept
+	{
+		ArrowHeadResult result;
+		ArrowHeadFeatures& f = result.features;
+		const auto reject = [&](ArrowRejectReason reason)
+		{
+			result.accepted = false;
+			result.reason = reason;
+			return result;
+		};
+		const auto cancelled = [&] { return input.cancellation && input.cancellation->Requested(); };
+		try
+		{
+			const Units units = ResolveUnits(input.context);
+			const double ux = units.ux, uy = units.uy;
+			f.tier = units.tier;
+			f.unitPerPixelX = static_cast<float>(ux);
+			f.unitPerPixelY = static_cast<float>(uy);
+			const TierParameters& p = kTiers[static_cast<std::size_t>(units.tier)];
+			const ArrowParameters& a = kArrowTiers[static_cast<std::size_t>(units.tier)];
+			f.pieceCount = static_cast<std::uint32_t>(input.pieces.size());
+			if (input.pieces.empty()) return reject(ArrowRejectReason::InvalidInput);
+			if (input.pieces.size() > kArrowMaximumPieces) return reject(ArrowRejectReason::TooManyPieces);
+			const Vec shaft[2] = { { input.shaftStart.x * ux, input.shaftStart.y * uy }, { input.shaftEnd.x * ux, input.shaftEnd.y * uy } };
+			if (!Finite(shaft[0]) || !Finite(shaft[1])) return reject(ArrowRejectReason::InvalidInput);
+			const double shaftLength = Length(Sub(shaft[1], shaft[0]));
+			const double width = static_cast<double>(input.shaftWidth) * std::sqrt(ux * uy);
+			if (!(shaftLength > 0.0) || !(width > 0.0) || !std::isfinite(width)) return reject(ArrowRejectReason::InvalidInput);
+			f.shaftLength = static_cast<float>(shaftLength);
+			f.shaftWidth = static_cast<float>(width);
+			std::vector<Piece> pieces(input.pieces.size());
+			for (std::size_t i = 0; i < pieces.size(); ++i)
+				if (!PreparePiece(input.pieces[i], ux, uy, pieces[i])) return reject(ArrowRejectReason::InvalidInput);
+			std::vector<Vec> samples;
+			std::vector<std::size_t> owner;
+			SamplePieces(pieces, samples, &owner);
+			if (samples.empty()) return reject(ArrowRejectReason::InvalidInput);
+			if (cancelled()) return reject(ArrowRejectReason::Cancelled);
+
+			const double noise = p.noise;
+			const double tipLimit = (std::max)(kArrowTipWidthRatio * width, static_cast<double>(a.tipFloor));
+			const double wingMinimum = (std::max)(kArrowWingMinimumWidthRatio * width, static_cast<double>(a.wingMinimumFloor));
+			const double wingMaximum = (std::min)(static_cast<double>(a.wingMaximum), kArrowWingShaftRatio * shaftLength);
+			f.wingLimit = static_cast<float>(wingMaximum);
+
+			// 对杆的一端尝试：顶点是头部沿外向方向最远的点；以过顶点、沿杆的轴把点分成两翼。
+			struct Attempt
+			{
+				ArrowRejectReason reason = ArrowRejectReason::InvalidInput;
+				double apexDistance = std::numeric_limits<double>::infinity();
+				double quality = 0.0, headLength = 0.0, headWidth = 0.0;
+				double wingLength[2] = {}, wingAngle[2] = {}, opening = 0.0;
+			};
+			const auto attempt = [&](int tip) -> Attempt
+			{
+				Attempt out;
+				const Vec e = shaft[tip];
+				const Vec d = Scale(Sub(e, shaft[1 - tip]), 1.0 / shaftLength);
+				const Vec back = Scale(d, -1.0);
+				std::size_t apexIndex = 0;
+				for (std::size_t i = 1; i < samples.size(); ++i)
+					if (Dot(samples[i], d) > Dot(samples[apexIndex], d)) apexIndex = i;
+				const Vec apex = samples[apexIndex];
+				out.apexDistance = Length(Sub(apex, e));
+				if (out.apexDistance > tipLimit) { out.reason = ArrowRejectReason::ApexFar; return out; }
+				// 每笔至少有一点离顶点不超过翼长上限：整笔都在远处的不属于头部（翼本身过长由下面的翼长检查否决）。
+				std::vector<double> nearest(pieces.size(), std::numeric_limits<double>::infinity());
+				for (std::size_t i = 0; i < samples.size(); ++i)
+					nearest[owner[i]] = (std::min)(nearest[owner[i]], Length(Sub(samples[i], apex)));
+				for (const double distance : nearest)
+					if (distance > wingMaximum + noise) { out.reason = ArrowRejectReason::StrayStroke; return out; }
+				// 分翼：离顶点太近的点不分侧。
+				std::vector<Vec> sides[2];
+				for (const Vec& point : samples)
+				{
+					const Vec v = Sub(point, apex);
+					if (Length(v) < 2.0 * noise) continue;
+					const double lateral = Cross(d, v);
+					if (lateral == 0.0) continue;
+					sides[lateral > 0.0 ? 0 : 1].push_back(v);
+				}
+				if (sides[0].empty() || sides[1].empty()) { out.reason = ArrowRejectReason::OneWing; return out; }
+				double straightRatio = 0.0, angleRatio = 0.0;
+				for (int s = 0; s < 2; ++s)
+				{
+					// 过顶点的方向：∑ v vᵀ 的主方向，朝向该侧点的平均方向。
+					double xx = 0.0, xy = 0.0, yy = 0.0;
+					Vec mean;
+					for (const Vec& v : sides[s]) { xx += v.x * v.x; xy += v.x * v.y; yy += v.y * v.y; mean = Add(mean, v); }
+					const double angle = 0.5 * std::atan2(2.0 * xy, xx - yy);
+					Vec u{ std::cos(angle), std::sin(angle) };
+					if (Dot(u, mean) < 0.0) u = Scale(u, -1.0);
+					double length = 0.0, reach = 0.0, deviation = 0.0;
+					for (const Vec& v : sides[s])
+					{
+						length = (std::max)(length, Dot(v, u));
+						reach = (std::max)(reach, Length(v));
+						deviation = (std::max)(deviation, std::abs(Cross(u, v)));
+					}
+					out.wingLength[s] = length;
+					out.wingAngle[s] = std::acos(std::clamp(Dot(u, back), -1.0, 1.0)) * 180.0 / kPi;
+					if (length < wingMinimum) { out.reason = ArrowRejectReason::WingShort; return out; }
+					// 上限按点到顶点的实际距离：沿翼线的投影会少算侧偏，略长的翼也能混过。
+					if (reach > wingMaximum) { out.reason = ArrowRejectReason::WingLong; return out; }
+					const double straightLimit = (std::max)(noise, kArrowWingStraightRatio * length);
+					if (deviation > straightLimit) { out.reason = ArrowRejectReason::WingNotStraight; return out; }
+					if (out.wingAngle[s] < kArrowWingMinimumDegrees || out.wingAngle[s] > kArrowWingMaximumDegrees)
+					{ out.reason = ArrowRejectReason::WingAngle; return out; }
+					straightRatio = (std::max)(straightRatio, deviation / straightLimit);
+					angleRatio = (std::max)(angleRatio, out.wingAngle[s] / kArrowWingMaximumDegrees);
+				}
+				out.opening = out.wingAngle[0] + out.wingAngle[1];
+				if (out.opening > kArrowOpeningMaximumDegrees) { out.reason = ArrowRejectReason::OpeningWide; return out; }
+				const double longer = (std::max)(out.wingLength[0], out.wingLength[1]);
+				const double shorter = (std::min)(out.wingLength[0], out.wingLength[1]);
+				if (longer > kArrowWingBalance * shorter) { out.reason = ArrowRejectReason::WingUnbalanced; return out; }
+				// 头部尺寸：两翼沿杆方向的投影长与横向半宽各取平均，换成线宽单位。
+				double along = 0.0, half = 0.0;
+				for (int s = 0; s < 2; ++s)
+				{
+					const double radians = out.wingAngle[s] * kPi / 180.0;
+					along += 0.5 * out.wingLength[s] * std::cos(radians);
+					half += 0.5 * out.wingLength[s] * std::sin(radians);
+				}
+				out.headLength = (std::max)(along / width, kArrowHeadMinimumUnits);
+				out.headWidth = 2.0 * half / width;
+				out.quality = 1.0 - (std::max)({ out.apexDistance / tipLimit, longer / wingMaximum, straightRatio, angleRatio,
+					out.opening / kArrowOpeningMaximumDegrees, longer / (kArrowWingBalance * shorter) });
+				out.reason = ArrowRejectReason::None;
+				return out;
+			};
+			const Attempt atStart = attempt(0);
+			const Attempt atEnd = attempt(1);
+			const bool startOk = atStart.reason == ArrowRejectReason::None;
+			const bool endOk = atEnd.reason == ArrowRejectReason::None;
+			// 两端都成立时取质量高的一端；都不成立时报告顶点更近的那一端的原因。
+			const bool useEnd = endOk && startOk ? atEnd.quality >= atStart.quality :
+				endOk ? true : startOk ? false : atEnd.apexDistance <= atStart.apexDistance;
+			const Attempt& chosen = useEnd ? atEnd : atStart;
+			f.apexDistance = static_cast<float>(chosen.apexDistance);
+			for (int s = 0; s < 2; ++s)
+			{
+				f.wingLength[s] = static_cast<float>(chosen.wingLength[s]);
+				f.wingAngle[s] = static_cast<float>(chosen.wingAngle[s]);
+			}
+			f.opening = static_cast<float>(chosen.opening);
+			result.tipAtEnd = useEnd;
+			if (chosen.reason != ArrowRejectReason::None) return reject(chosen.reason);
+			if (cancelled()) return reject(ArrowRejectReason::Cancelled);
+			result.accepted = true;
+			result.reason = ArrowRejectReason::None;
+			result.headLength = static_cast<float>(chosen.headLength);
+			result.headWidth = static_cast<float>(chosen.headWidth);
+			result.quality = static_cast<float>(std::clamp(chosen.quality, 0.0, 1.0));
+			return result;
+		}
+		catch (...)
+		{
+			return reject(ArrowRejectReason::InvalidInput);
+		}
 	}
 
 	LineSnapResult SnapLineToNeighbor(InkPoint start, InkPoint end, InkPoint previousStart, InkPoint previousEnd,

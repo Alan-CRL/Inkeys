@@ -31068,9 +31068,11 @@ namespace Inkeys::Drawing::Draw3
 				for (RenderItemId id : plan.sourceItems)
 				{
 					const RenderItemState* item = runtime.history.Find(id);
+					const StoredInkType sourceType = plan.firstIsShapeAnchor && id == plan.sourceItems.front()
+						? StoredInkType::Shape : StoredInkType::Pen;
 					if (!item || !item->active || !item->visible ||
 						item->renderOnlyWhenLatest || item->strokeIndex >= strokes.size() ||
-						strokes[item->strokeIndex].Style().inkType != StoredInkType::Pen ||
+						strokes[item->strokeIndex].Style().inkType != sourceType ||
 						strokes[item->strokeIndex].RenderOnlyWhenLatest()) return false;
 					sourceStrokeIndices.push_back(item->strokeIndex);
 				}
@@ -33442,9 +33444,11 @@ namespace Inkeys::Drawing::Draw3
 			DiagnosticOutput::Line(recognitionLog) << "[ShapeRecognition] proposal_id=" << proposal.id <<
 				" outcome=" << outcome << " kind=" << (proposal.HasGroups() ? "rerecognition" :
 					proposal.kind == RecognitionProposalKind::Line ? "line" :
-					proposal.kind == RecognitionProposalKind::DashedLine ? "dashed" : "normal") <<
+					proposal.kind == RecognitionProposalKind::DashedLine ? "dashed" :
+					proposal.kind == RecognitionProposalKind::Arrow ? (proposal.anchorItem ? "arrow_anchor" : "arrow") : "normal") <<
 				" type=" << (proposal.kind == RecognitionProposalKind::DashedLine ? "dashed" :
-					proposal.kind == RecognitionProposalKind::Line ? "line" : "shape") <<
+					proposal.kind == RecognitionProposalKind::Line ? "line" :
+					proposal.kind == RecognitionProposalKind::Arrow ? "arrow" : "shape") <<
 				" strokes=" << proposal.sourceOrigins.size() <<
 				" queue_us=" << recognitionMicroseconds(proposal.enqueueQpc, proposal.startQpc) <<
 				" compute_us=" << recognitionMicroseconds(proposal.startQpc, proposal.completeQpc) <<
@@ -33456,7 +33460,8 @@ namespace Inkeys::Drawing::Draw3
 		const auto describeLandingGroup = [](RecognitionLanding& landing, const RecognitionProposal& proposal) noexcept
 		{
 			landing.kind = proposal.kind == RecognitionProposalKind::DashedLine ? RecognitionGroupKind::DashedLine :
-				proposal.kind == RecognitionProposalKind::Line ? RecognitionGroupKind::Line : RecognitionGroupKind::Shape;
+				proposal.kind == RecognitionProposalKind::Line ? RecognitionGroupKind::Line :
+				proposal.kind == RecognitionProposalKind::Arrow ? RecognitionGroupKind::Arrow : RecognitionGroupKind::Shape;
 			if (!proposal.hasLineGeometry) return;
 			landing.lineStart = proposal.lineFinalStart;
 			landing.lineEnd = proposal.lineFinalEnd;
@@ -33467,7 +33472,8 @@ namespace Inkeys::Drawing::Draw3
 		// 每次准备落地都从识别给出的两端重新计算（复查没过下一帧重试时结果一致）；重建失败就按原结果落地。
 		const auto snapLineProposal = [&](RecognitionProposal& proposal, const CanvasPageRuntimeState& runtime, const InkCanvas& canvas)
 		{
-			if (!proposal.IsLineKind() || !proposal.hasLineGeometry || !proposal.result || proposal.expectedVisibleItems.empty()) return;
+			if (!proposal.IsLineKind() || proposal.kind == RecognitionProposalKind::Arrow || !proposal.hasLineGeometry ||
+				!proposal.result || proposal.expectedVisibleItems.empty()) return;
 			CV::InkPoint start = proposal.lineStart, end = proposal.lineEnd;
 			const char* snap = "none";
 			const RenderItemState* first = runtime.history.Find(proposal.expectedVisibleItems.front());
@@ -33510,6 +33516,25 @@ namespace Inkeys::Drawing::Draw3
 					" start_px=(" << start.x << ':' << start.y << ") end_px=(" << end.x << ':' << end.y << ") shift_px=" <<
 					(std::max)(std::hypot(start.x - proposal.lineStart.x, start.y - proposal.lineStart.y),
 						std::hypot(end.x - proposal.lineEnd.x, end.y - proposal.lineEnd.y)) << std::endl;
+		};
+		// 箭头落地前按杆的真实直线图形重建替换（样式、线型、自定义虚线、变换照抄，只加头部）。杆是预期可见末尾的第一项：
+		// 组杆是组的代表项，锚点杆是窗口之外的形状直线。它须仍是活动、可见、不带条件标记的直线图形，两端与识别时一致。
+		// 每次准备落地都重建（复查没过下一帧重试时结果一致）；不成立时提案作废。
+		const auto prepareArrowProposal = [&](RecognitionProposal& proposal, const CanvasPageRuntimeState& runtime, const InkCanvas& canvas)
+		{
+			if (!proposal.result || proposal.expectedVisibleItems.empty()) return false;
+			const RenderItemState* item = runtime.history.Find(proposal.expectedVisibleItems.front());
+			const std::span<const InkStroke> strokes = canvas.Strokes();
+			if (!item || !item->active || !item->visible || item->renderOnlyWhenLatest || item->strokeIndex >= strokes.size())
+				return false;
+			const InkStroke& shaft = strokes[item->strokeIndex];
+			CV::InkPoint start = {}, end = {};
+			if (shaft.RenderOnlyWhenLatest() || !ReadLineShapeEndpoints(shaft, start, end)) return false;
+			constexpr float kShaftTolerancePixels = 0.5f;
+			if (std::hypot(start.x - proposal.lineStart.x, start.y - proposal.lineStart.y) > kShaftTolerancePixels ||
+				std::hypot(end.x - proposal.lineEnd.x, end.y - proposal.lineEnd.y) > kShaftTolerancePixels) return false;
+			return RebuildArrowReplacement(*proposal.result, shaft, proposal.arrowTipAtEnd,
+				proposal.arrowHeadLength, proposal.arrowHeadWidth);
 		};
 		// 暂扣的虚线除时间以外的放行条件：没有在途任务与待识别记录、没有任何运行中的接触（含续接候选、
 		// 已结束还没入库的笔）与手势、也没有排队待处理的输入（到期前已发布的落下要先被识别，看它是否续画）。
@@ -33645,6 +33670,33 @@ namespace Inkeys::Drawing::Draw3
 				record->style = stored.Style();
 				record->points.assign(stored.Points().begin(), stored.Points().end());
 				record->nominalWidth = runtime.stroke.widthEstimator.baseDiameter;
+				// 箭头的杆锚点：紧挨着的前一个活动项是可见的形状直线。它前面若是条件原稿（窗口之外的纠正直线），
+				// 原地标条件后撤回会连带显露那些原稿，所以不作锚点。
+				if (const RenderItemState* item = pageRuntime.history.Find(committed.renderItem); item && item->previousVisibleIndex)
+				{
+					const auto items = pageRuntime.history.Items();
+					const InkCanvas* anchorCanvas = page.FindCanvas(kDefaultDeviceKey);
+					if (anchorCanvas && *item->previousVisibleIndex < items.size())
+					{
+						const RenderItemState& previous = items[*item->previousVisibleIndex];
+						const RenderItemState* before = previous.previousVisibleIndex && *previous.previousVisibleIndex < items.size()
+							? &items[*previous.previousVisibleIndex] : nullptr;
+						const std::span<const InkStroke> strokes = anchorCanvas->Strokes();
+						CV::InkPoint start = {}, end = {};
+						if (previous.active && previous.visible && !previous.renderOnlyWhenLatest && previous.strokeIndex < strokes.size() &&
+							!strokes[previous.strokeIndex].RenderOnlyWhenLatest() && !(before && before->active && before->renderOnlyWhenLatest) &&
+							ReadLineShapeEndpoints(strokes[previous.strokeIndex], start, end))
+						{
+							const draw3::shapes::ShapeObject& line = *strokes[previous.strokeIndex].Shape();
+							const draw3::shapes::Transform& t = line.transform;
+							// 与几何层同样用 double 求行列式，避免大系数矩阵相减时的舍入。
+							const float scale = static_cast<float>(std::sqrt(std::abs(double(t.m11) * t.m22 - double(t.m12) * t.m21)));
+							const float width = line.style.width * scale;
+							if (std::isfinite(width) && width > 0.0f)
+								record->lineAnchor = { true, previous.id, start, end, width, line.style.strokeRgb, line.style.strokeOpacity };
+						}
+					}
+				}
 				// 来源与标尺：提交处刚写下的那一条；找不到时只带显示快照，输入方式按间接输入处理。
 				for (size_t index = pageRuntime.shapeRecognitionProvenanceCount; index-- > 0;)
 				{
@@ -34213,7 +34265,13 @@ namespace Inkeys::Drawing::Draw3
 			if (HasPhysicalContact(active) || !gestureContacts.empty() || reconnectPending || navigationActive ||
 				shapeUi.focus.Active() || commandBoundaryPending || window_.HasPendingCanvasCommand() ||
 				input_.HasPendingWork()) return;
-			snapLineProposal(proposal, runtime, *canvas);
+			if (proposal.kind == RecognitionProposalKind::Arrow)
+			{
+				// 锚点杆只走普通纠正：有后来各笔时事务要撤回后复制追加，形状项不能重复追加，这次作废。
+				if (proposal.anchorItem && !followers.empty()) return discard("anchor_followers");
+				if (!prepareArrowProposal(proposal, runtime, *canvas)) return discard("anchor_changed");
+			}
+			else snapLineProposal(proposal, runtime, *canvas);
 			if (proposal.HasGroups() || !followers.empty())
 			{
 				const int64_t applyStart = recognitionQpc();
@@ -34242,15 +34300,27 @@ namespace Inkeys::Drawing::Draw3
 			for (size_t index = expected.size(); sourcesValid && index-- > 0;)
 			{
 				const RenderItemState* item = cursor ? runtime.history.Find(*cursor) : nullptr;
+				// 箭头的锚点杆（第一项）是形状直线，其余都是普通笔迹。
+				const StoredInkType sourceType = index == 0 && proposal.anchorItem && *proposal.anchorItem == expected[0]
+					? StoredInkType::Shape : StoredInkType::Pen;
 				sourcesValid = item && item->id == expected[index] && item->active && item->visible &&
 					!item->renderOnlyWhenLatest && item->strokeIndex < strokes.size() &&
-					strokes[item->strokeIndex].Style().inkType == StoredInkType::Pen &&
+					strokes[item->strokeIndex].Style().inkType == sourceType &&
 					!strokes[item->strokeIndex].RenderOnlyWhenLatest();
 				if (!sourcesValid) break;
 				sources[sourceCount++] = item;
 				if (index == 0) break;
 				// 前驱必须紧挨着：中间夹着隐藏的重做分支时不是连续的末尾。
 				sourcesValid = item->previousVisibleIndex && *item->previousVisibleIndex + 1 == item->id.index;
+				// 锚点杆与第一笔头部之间可以夹着撤回后被新笔清出重做的项（不活动），它们不影响可见末尾。
+				if (!sourcesValid && index == 1 && proposal.anchorItem && item->previousVisibleIndex &&
+					*item->previousVisibleIndex < item->id.index)
+				{
+					const auto items = runtime.history.Items();
+					sourcesValid = item->id.index <= items.size();
+					for (uint32_t between = *item->previousVisibleIndex + 1; sourcesValid && between < item->id.index; ++between)
+						sourcesValid = !items[between].active;
+				}
 				if (sourcesValid) cursor = runtime.history.Items()[*item->previousVisibleIndex].id;
 			}
 			if (!sourcesValid) return discard("sources_not_tail");
@@ -34276,6 +34346,7 @@ namespace Inkeys::Drawing::Draw3
 					tiles->erase(std::unique(tiles->begin(), tiles->end()), tiles->end());
 				}
 				plan.emplace(expected, proposal.result->replacement, std::move(footprint), proposal.result->quality);
+				plan->firstIsShapeAnchor = proposal.anchorItem.has_value();
 			}
 			catch (...) { return discard("plan_allocation"); }
 			// 构造计划期间发布的输入、命令或开关变化先结算：这次不落地，提案作废。

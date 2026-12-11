@@ -102,6 +102,19 @@ export namespace Inkeys::Drawing::Draw3
 		std::vector<RecognitionInputSample> input;
 	};
 
+	// 箭头纠正的杆锚点：提交记录时，前一个可见历史项若是形状直线（形状工具画的，或窗口之外的纠正直线），
+	// 由绘制线程把它的身份、两端、线宽与颜色拷进记录。识别线程只在这条记录是窗口首条时使用。
+	struct RecognitionLineAnchor
+	{
+		bool valid = false;
+		RenderItemId item = {};
+		CV::InkPoint start = {}, end = {};
+		// 描边线宽（画布 px，已含图形变换）与颜色。
+		float width = 0.0f;
+		std::uint32_t rgb = 0;
+		float opacity = 1.0f;
+	};
+
 	// 识别用的笔画记录：入库时从画布复制一份，之后不可变；识别线程只读它，不读画布与历史。
 	struct RecognitionStroke
 	{
@@ -137,6 +150,7 @@ export namespace Inkeys::Drawing::Draw3
 		std::int64_t commitQpc = 0;
 		// 纠正落地时的笔震动：这一笔由笔绘制、笔身份可确认时为它的 tablet cursor id，否则为 0（不震）。
 		std::uint32_t hapticCursorId = 0;
+		RecognitionLineAnchor lineAnchor;
 	};
 	using RecognitionStrokeRef = std::shared_ptr<const RecognitionStroke>;
 
@@ -154,6 +168,8 @@ export namespace Inkeys::Drawing::Draw3
 		InkStroke replacement;
 		StrokeTileFootprint footprint;
 		float confidence = 0.0f;
+		// 箭头纠正的锚点杆：第一项是窗口之外的形状直线，与头部各笔一起原地标为条件原稿（其余来源仍须是普通笔迹）。
+		bool firstIsShapeAnchor = false;
 
 		ShapeCorrectionPlan(std::vector<RenderItemId> sources,
 			InkStroke stroke, StrokeTileFootprint replacementFootprint,
@@ -262,6 +278,14 @@ export namespace Inkeys::Drawing::Draw3
 			CV::LineGroupResult result;
 		};
 		std::vector<LineGroupTrace> lineGroups;
+		// 箭头判定：杆来源（group / anchor）、头部笔数与结果。
+		struct ArrowTrace
+		{
+			const char* source = "";
+			std::size_t pieces = 0;
+			CV::ArrowHeadResult result;
+		};
+		std::optional<ArrowTrace> arrowTrace;
 	};
 
 	void SetShapeRecognitionDiagnosticsEnabled(bool enabled) noexcept;
@@ -341,17 +365,20 @@ export namespace Inkeys::Drawing::Draw3
 	enum class RecognitionProposalKind : std::uint8_t
 	{
 		Shape = 0,
-		// 线形纠正：直线（单笔、多笔、延伸）与虚线；都受“线形纠正”（直线拉直位）控制。
+		// 线形纠正：直线（单笔、多笔、延伸）、虚线与箭头；都受“线形纠正”（直线拉直位）控制。
 		Line,
-		DashedLine
+		DashedLine,
+		Arrow
 	};
 
 	// 落地后窗口里“被代表的组”的种类：直线组可被延伸，虚线组可被续画延长；虚线组不参与图形与直线的后缀。
+	// 箭头组既不参与图形后缀，也不作为延伸、延长或箭头的杆。
 	enum class RecognitionGroupKind : std::uint8_t
 	{
 		Shape = 0,
 		Line,
-		DashedLine
+		DashedLine,
+		Arrow
 	};
 
 	// 识别线程交给绘制线程的结果。绘制线程只做比较与布尔检查，全部相符才落地。
@@ -393,9 +420,15 @@ export namespace Inkeys::Drawing::Draw3
 		CV::InkPoint lineFinalStart = {}, lineFinalEnd = {};
 		// 末尾那条记录最后一次真实抬起的时刻（没有时取提交时刻）：虚线提案从这里起算暂扣时长。
 		std::int64_t tailLiftQpc = 0;
+		// 箭头提案：lineStart/lineEnd/lineWidth 是识别时的杆；箭尖在哪一端与头部尺寸（线宽单位）。
+		// 杆来自窗口之外的形状直线时 anchorItem 是它的历史项，并排在预期可见末尾的最前面（落地时原地标为条件原稿）。
+		bool arrowTipAtEnd = true;
+		float arrowHeadLength = 0.0f, arrowHeadWidth = 0.0f;
+		std::optional<RenderItemId> anchorItem;
 		bool IsLineKind() const noexcept
 		{
-			return kind == RecognitionProposalKind::Line || kind == RecognitionProposalKind::DashedLine;
+			return kind == RecognitionProposalKind::Line || kind == RecognitionProposalKind::DashedLine ||
+				kind == RecognitionProposalKind::Arrow;
 		}
 	};
 
@@ -472,6 +505,10 @@ export namespace Inkeys::Drawing::Draw3
 	bool RebuildLineReplacement(ShapeGroupRecognition& result, CV::InkPoint start, CV::InkPoint end) noexcept;
 	// 存储笔画是否是一条直线图形（直线预设或旧直线，不含箭头），是则给出两端（画布 px）。
 	bool ReadLineShapeEndpoints(const InkStroke& stroke, CV::InkPoint& start, CV::InkPoint& end) noexcept;
+	// 箭头替换：以杆的直线图形为底（样式含线型与自定义虚线、变换、身份以外的一切照抄），换成箭头预设，
+	// 箭尖在 tipAtEnd 指定的一端，头部取自定义尺寸（线宽单位），并重算瓦片足迹。杆不是直线图形时返回假。
+	bool RebuildArrowReplacement(ShapeGroupRecognition& result, const InkStroke& shaft, bool tipAtEnd,
+		float headLength, float headWidth) noexcept;
 
 	// 一次纠正落地（含再识别）对窗口的改写：按原稿身份匹配，不要求来源贴着窗口末尾。
 	struct RecognitionLanding

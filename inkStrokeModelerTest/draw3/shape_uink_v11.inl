@@ -142,12 +142,20 @@ namespace
 		ShapeField(fields, "width", ShapeValue(style.width));
 		ShapeField(fields, "linePattern", ShapeValue(int64_t(style.linePattern)));
 		ShapeField(fields, "dashOffset", ShapeValue(style.dashOffset));
-		// 自定义虚线才写；预设图形的字节与以前相同。
+		// 线形纠正的自定义参数（线宽单位）不在 1.1 的 style 表里：按 TYPE-4 写进 style.extra，键带厂商前缀；
+		// 只在自定义时写，预设图形的字节与以前相同。UInk 1.2 再登记为官方字段。
+		ShapeMap extra;
 		if (style.dashLength > 0 && style.dashGap > 0)
 		{
-			ShapeField(fields, "dashLength", ShapeValue(style.dashLength));
-			ShapeField(fields, "dashGap", ShapeValue(style.dashGap));
+			ShapeField(extra, "x-inkeys-dashLength", ShapeValue(style.dashLength));
+			ShapeField(extra, "x-inkeys-dashGap", ShapeValue(style.dashGap));
 		}
+		if (style.arrowHeadLength > 0 && style.arrowHeadWidth > 0)
+		{
+			ShapeField(extra, "x-inkeys-arrowHeadLength", ShapeValue(style.arrowHeadLength));
+			ShapeField(extra, "x-inkeys-arrowHeadWidth", ShapeValue(style.arrowHeadWidth));
+		}
+		if (!extra.empty()) ShapeField(fields, "extra", ShapeValue(std::move(extra)));
 		return fields;
 	}
 
@@ -368,6 +376,34 @@ namespace
 		return color.valid;
 	}
 
+	// 读 style.extra 里成对的自定义参数（线宽单位）；没有时读 legacy 顶层键（bb9520fd 曾把虚线节长写在顶层）。
+	// 只出现一个、类型不对或结构不对时返回假；都没有时 a、b 为 0。
+	bool V11ReadStylePair(const ShapeMap& style, std::string_view first, std::string_view second,
+		std::string_view legacyFirst, std::string_view legacySecond, float& a, float& b)
+	{
+		a = b = 0;
+		V11ShapeFields fields(style);
+		if (const auto* extra = fields.Find("extra"))
+		{
+			const auto* map = std::get_if<ShapeMap>(&extra->value);
+			if (!map) return false;
+			V11ShapeFields custom(*map);
+			const auto* x = custom.Find(first);
+			const auto* y = custom.Find(second);
+			if (x || y) return custom.valid && x && y && V11Read(*x, a) && V11Read(*y, b);
+		}
+		if (legacyFirst.empty()) return fields.valid;
+		const auto* x = fields.Find(legacyFirst);
+		const auto* y = fields.Find(legacySecond);
+		if (!x && !y) return fields.valid;
+		return fields.valid && x && y && V11Read(*x, a) && V11Read(*y, b);
+	}
+
+	bool V11PositivePair(float a, float b) noexcept
+	{
+		return (a == 0 && b == 0) || (std::isfinite(a) && std::isfinite(b) && a > 0 && b > 0);
+	}
+
 	bool V11ReadObjectStyle(const UInkShapeObject& root, ShapeStyle& style,
 		Draw3UInkV11FallbackCounts& counts)
 	{
@@ -392,15 +428,19 @@ namespace
 			++counts.dashArray;
 			linePattern = 0;
 		}
-		// 自定义虚线（线宽单位）：缺省为预设；类型或取值不合法时回落预设并计回退。
+		// 自定义虚线与箭头头部（线宽单位）：缺省为预设；类型或取值不合法时回落预设并计回退。
 		float dashLength = 0, dashGap = 0;
-		const bool dashRead = V11ReadField(fields, "dashLength", dashLength) && V11ReadField(fields, "dashGap", dashGap);
-		if (!fields.valid) return false;
-		const bool dashValid = dashRead && ((dashLength == 0 && dashGap == 0) ||
-			(std::isfinite(dashLength) && std::isfinite(dashGap) && dashLength > 0 && dashGap > 0));
+		const bool dashValid = V11ReadStylePair(*root.style, "x-inkeys-dashLength", "x-inkeys-dashGap", "dashLength", "dashGap",
+			dashLength, dashGap) && V11PositivePair(dashLength, dashGap);
 		if (!dashValid) ++counts.dashArray;
 		style.dashLength = dashValid ? dashLength : 0;
 		style.dashGap = dashValid ? dashGap : 0;
+		float headLength = 0, headWidth = 0;
+		const bool headValid = V11ReadStylePair(*root.style, "x-inkeys-arrowHeadLength", "x-inkeys-arrowHeadWidth", {}, {},
+			headLength, headWidth) && V11PositivePair(headLength, headWidth);
+		if (!headValid) ++counts.invalidShapeConstruction;
+		style.arrowHeadLength = headValid ? headLength : 0;
+		style.arrowHeadWidth = headValid ? headWidth : 0;
 		style.linePattern = static_cast<LinePattern>(linePattern);
 		style.strokeOpacity = V11Opacity(style.strokeOpacity, counts);
 		style.fillOpacity = V11Opacity(style.fillOpacity, counts);
@@ -411,9 +451,8 @@ namespace
 	std::optional<std::array<float, 2>> V11CustomDashUnits(const UInkShapeObject& root)
 	{
 		if (!root.style) return std::nullopt;
-		V11ShapeFields fields(*root.style);
 		float length = 0, gap = 0;
-		if (!V11ReadField(fields, "dashLength", length) || !V11ReadField(fields, "dashGap", gap) || !fields.valid ||
+		if (!V11ReadStylePair(*root.style, "x-inkeys-dashLength", "x-inkeys-dashGap", "dashLength", "dashGap", length, gap) ||
 			!std::isfinite(length) || !std::isfinite(gap) || !(length > 0) || !(gap > 0)) return std::nullopt;
 		return std::array<float, 2>{ length, gap };
 	}

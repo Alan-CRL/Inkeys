@@ -3389,6 +3389,129 @@ namespace
 		if (!Expect(!Inkeys::CV::SnapLineToNeighbor({ 340, 300 }, { 500, 300 }, { 100, 300 }, { 300, 300 }, units).snapped,
 			"a line starting away from the previous end is not snapped")) ++failures;
 		{
+			// 箭头头部：杆默认 100→400（y = 300，线宽 3），头部各笔是折线（每 1 px 取一点，笔宽 3）。
+			using Inkeys::CV::ArrowRejectReason;
+			const auto polyline = [](std::initializer_list<CvPoint> corners)
+			{
+				std::vector<CvPoint> points;
+				const std::vector<CvPoint> c(corners);
+				for (std::size_t i = 0; i + 1 < c.size(); ++i)
+				{
+					const double length = std::hypot(c[i + 1].x - c[i].x, c[i + 1].y - c[i].y);
+					const int steps = (std::max)(1, static_cast<int>(length));
+					for (int k = 0; k < steps; ++k)
+					{
+						const double s = static_cast<double>(k) / steps;
+						points.push_back({ static_cast<float>(c[i].x + (c[i + 1].x - c[i].x) * s),
+							static_cast<float>(c[i].y + (c[i + 1].y - c[i].y) * s), 3.0f });
+					}
+				}
+				points.push_back({ c.back().x, c.back().y, 3.0f });
+				return points;
+			};
+			const auto arrow = [&](const std::vector<std::vector<CvPoint>>& strokes, CvPoint start = { 100, 300 }, CvPoint end = { 400, 300 })
+			{
+				std::vector<Inkeys::CV::LinePiece> pieces;
+				for (const auto& stroke : strokes)
+				{
+					Inkeys::CV::LinePiece piece;
+					piece.points = stroke;
+					pieces.push_back(piece);
+				}
+				Inkeys::CV::ArrowHeadInput input;
+				input.shaftStart = start;
+				input.shaftEnd = end;
+				input.shaftWidth = 3.0f;
+				input.pieces = pieces;
+				return Inkeys::CV::RecognizeArrowHead(input);
+			};
+			// 以 tip 为顶点、朝 angle 方向（度）的杆端，画半张角 half、翼长 length 的一翼端点。
+			const auto wingEnd = [](CvPoint tip, double angleDegrees, double halfDegrees, double length, int side)
+			{
+				const double back = (angleDegrees + 180.0 + side * halfDegrees) * 3.14159265358979 / 180.0;
+				return CvPoint{ static_cast<float>(tip.x + length * std::cos(back)), static_cast<float>(tip.y + length * std::sin(back)), 3.0f };
+			};
+			const CvPoint tip{ 400, 300, 3.0f };
+			const CvPoint left = wingEnd(tip, 0, 30, 30, 1), right = wingEnd(tip, 0, 30, 30, -1);
+			const auto report = [&](bool condition, std::string_view name, const Inkeys::CV::ArrowHeadResult& result)
+			{
+				if (Expect(condition, name)) return;
+				++failures;
+				std::cout << "  accepted=" << result.accepted << " reason=" << Inkeys::CV::ArrowRejectReasonName(result.reason) <<
+					" apex=" << result.features.apexDistance << " wings=(" << result.features.wingLength[0] << "," << result.features.wingLength[1] <<
+					") deg=(" << result.features.wingAngle[0] << "," << result.features.wingAngle[1] << ")\n";
+			};
+			{
+				const auto result = arrow({ polyline({ left, tip, right }) });
+				report(result.accepted && result.tipAtEnd, "a one-stroke head at the end of a line makes an arrow", result);
+				// 翼长 30、半张角 30°：头长 30·cos30 ≈ 26、总宽 30，以线宽 3 为单位。
+				report(result.accepted && std::abs(result.headLength - 26.0f / 3.0f) < 0.6f && std::abs(result.headWidth - 10.0f) < 0.6f,
+					"the arrow head follows the drawn length and opening", result);
+			}
+			report(arrow({ polyline({ left, tip }), polyline({ tip, right }) }).accepted, "a head drawn as two wings makes an arrow",
+				arrow({ polyline({ left, tip }), polyline({ tip, right }) }));
+			{
+				const auto result = arrow({ polyline({ left, tip }), polyline({ { 401, 301, 3 }, right }), polyline({ { 397, 302, 3 }, { 382, 311, 3 } }) });
+				report(result.accepted, "a head with a retouching stroke makes an arrow", result);
+			}
+			{
+				const CvPoint start{ 100, 300, 3.0f };
+				const auto result = arrow({ polyline({ wingEnd(start, 180, 30, 30, 1), start, wingEnd(start, 180, 30, 30, -1) }) });
+				report(result.accepted && !result.tipAtEnd, "a head at the start of a line puts the tip at the start", result);
+			}
+			{
+				const CvPoint slantEnd{ static_cast<float>(100 + 300 * std::cos(0.5235987756)), static_cast<float>(300 + 300 * std::sin(0.5235987756)), 3.0f };
+				const auto result = arrow({ polyline({ wingEnd(slantEnd, 30, 25, 28, 1), slantEnd, wingEnd(slantEnd, 30, 25, 28, -1) }) },
+					{ 100, 300 }, slantEnd);
+				report(result.accepted && result.tipAtEnd, "a head on a slanted line makes an arrow", result);
+			}
+			{
+				const auto result = arrow({ polyline({ left, tip }) });
+				report(!result.accepted && result.reason == ArrowRejectReason::OneWing, "a single wing waits for the other one", result);
+			}
+			{
+				const auto result = arrow({ polyline({ wingEnd(tip, 0, 30, 70, 1), tip, wingEnd(tip, 0, 30, 70, -1) }) });
+				report(!result.accepted && result.reason == ArrowRejectReason::WingLong, "wings longer than the absolute limit are not a head", result);
+			}
+			{
+				const CvPoint shortEnd{ 200, 300, 3.0f };
+				const auto result = arrow({ polyline({ wingEnd(shortEnd, 0, 30, 30, 1), shortEnd, wingEnd(shortEnd, 0, 30, 30, -1) }) },
+					{ 100, 300 }, shortEnd);
+				report(!result.accepted && result.reason == ArrowRejectReason::WingLong, "wings longer than a quarter of the line are not a head", result);
+			}
+			{
+				const auto result = arrow({ polyline({ wingEnd(tip, 0, 80, 25, 1), tip, wingEnd(tip, 0, 80, 25, -1) }) });
+				report(!result.accepted && result.reason == ArrowRejectReason::WingAngle, "a head opened close to a straight angle is not an arrow", result);
+			}
+			{
+				const CvPoint out{ 400, 300, 3.0f };
+				const auto result = arrow({ polyline({ wingEnd(out, 180, 30, 30, 1), out, wingEnd(out, 180, 30, 30, -1) }) });
+				report(!result.accepted, "a head opening away from the line is not an arrow", result);
+			}
+			{
+				const CvPoint away{ 460, 300, 3.0f };
+				const auto result = arrow({ polyline({ wingEnd(away, 0, 30, 30, 1), away, wingEnd(away, 0, 30, 30, -1) }) });
+				report(!result.accepted && result.reason == ArrowRejectReason::ApexFar, "a head far from the line end is not an arrow", result);
+			}
+			{
+				const auto result = arrow({ polyline({ left, tip }), polyline({ { 400, 301, 3 }, { 370, 302, 3 } }) });
+				report(!result.accepted && result.reason == ArrowRejectReason::WingAngle, "a stroke retracing the line is not a wing", result);
+			}
+			{
+				const auto result = arrow({ polyline({ wingEnd(tip, 0, 30, 40, 1), tip, wingEnd(tip, 0, 30, 10, -1) }) });
+				report(!result.accepted && result.reason == ArrowRejectReason::WingUnbalanced, "very unequal wings are not a head", result);
+			}
+			{
+				const auto result = arrow({ polyline({ left, tip, right }), polyline({ { 300, 250, 3 }, { 320, 250, 3 } }) });
+				report(!result.accepted && result.reason == ArrowRejectReason::StrayStroke, "a stroke away from the head is not part of it", result);
+			}
+			{
+				const auto stroke = polyline({ left, tip });
+				const auto result = arrow({ stroke, stroke, stroke, stroke, polyline({ tip, right }) });
+				report(!result.accepted && result.reason == ArrowRejectReason::TooManyPieces, "a head has at most four strokes", result);
+			}
+		}
+		{
 			// 任务级：记录经调度与识别任务得到线形提案；落地后续画走延长/延伸（再识别）。
 			using namespace Inkeys::Drawing::Draw3;
 			std::uint64_t origin = 500;
@@ -3534,6 +3657,96 @@ namespace
 						std::abs(end.x - 420.0f) < 0.01f && std::abs(end.y - 310.0f) < 0.01f,
 						"a snapped line keeps its identity and reads back the new endpoints")) ++failures;
 				}
+			}
+			const auto preset = [](const RecognitionProposal& proposal)
+			{
+				const auto& shape = proposal.result ? proposal.result->replacement.Shape() : std::nullopt;
+				return shape && shape->construction ? shape->construction->tool.preset : draw3::shapes::PresetKind::Polygon;
+			};
+			{
+				// 箭头（组杆）：拉直落地后先画一翼不成立；补上另一翼后成为箭头提案，带着直线组再识别，预期首项是组的代表项。
+				RecognitionScheduler scheduler;
+				scheduler.AcceptRecord(makeRecord(Synthesize(segment({ 100, 300 }, { 400, 300 }), { { 0, 1, 0.6, 0 } }), 0.0), 0);
+				const auto straight = runJob(scheduler);
+				if (!Expect(straight && straight->kind == RecognitionProposalKind::Line, "a straight shaft is proposed first")) ++failures;
+				if (straight)
+				{
+					land(scheduler, *straight, RecognitionGroupKind::Line);
+					const RenderItemId representative{ index - 1, 1 };
+					scheduler.AcceptRecord(makeRecord(Synthesize(segment({ 374, 285 }, { 400, 300 }), { { 0, 1, 0.1, 1 } }), 2.0), 0);
+					const auto half = runJob(scheduler);
+					if (!Expect(!half, "one wing after a straightened line is left as drawn")) ++failures;
+					scheduler.AcceptRecord(makeRecord(Synthesize(segment({ 400, 300 }, { 374, 315 }), { { 0, 1, 0.1, 1 } }), 2.5), 0);
+					const auto head = runJob(scheduler);
+					if (!Expect(head && head->kind == RecognitionProposalKind::Arrow && head->HasGroups() && !head->anchorItem &&
+						head->sourceOrigins.size() == 3 && head->expectedVisibleItems.size() == 3 &&
+						head->expectedVisibleItems.front() == representative && head->arrowTipAtEnd && head->arrowHeadLength > 0.0f &&
+						preset(*head) == draw3::shapes::PresetKind::Arrow && head->IsLineKind(),
+						"the second wing turns the straightened line into an arrow through re-recognition")) ++failures;
+					if (head && head->result)
+					{
+						// 落地前按杆的直线图形重建：箭尖可换到起点一端，样式与线宽照抄、身份不变；箭头不按直线重建。
+						ShapeGroupRecognition copy = *head->result;
+						const auto id = copy.replacement.Shape()->id;
+						const bool rebuilt = straight->result && RebuildArrowReplacement(copy, straight->result->replacement, false, 4.0f, 3.0f);
+						const auto& arrow = copy.replacement.Shape();
+						const auto& line = straight->result->replacement.Shape();
+						if (!Expect(rebuilt && arrow && line && arrow->id == id && arrow->construction &&
+							arrow->construction->tool.preset == draw3::shapes::PresetKind::Arrow &&
+							arrow->construction->end == line->geometry.start && arrow->style.width == line->style.width &&
+							arrow->style.arrowHeadLength == 4.0f && arrow->style.arrowHeadWidth == 3.0f,
+							"an arrow is rebuilt from the shaft line with the tip at the chosen end")) ++failures;
+						if (!Expect(!RebuildLineReplacement(copy, { 90, 300, 0 }, { 420, 300, 0 }), "an arrow is never rebuilt as a line")) ++failures;
+						using namespace draw3::shapes;
+						const auto lineStroke = [](Vec2 a, Vec2 b, const ShapeStyle& style, const Transform& transform)
+						{
+							auto object = MakePresetShape({ PresetKind::Line, CreationMode::Drag }, a, b, style, ObjectId{ 7 });
+							if (object) object->transform = transform;
+							return InkStroke({ StoredInkType::Shape, style.strokeRgb, style.strokeOpacity, 0 }, {}, std::nullopt, std::move(object));
+						};
+						{
+							// 箭尖放在形状工具虚线（预设节长，长度不是整周期）的起点：杆反向后各处的可见性不变。
+							ShapeStyle dashedStyle; dashedStyle.width = 2.0f; dashedStyle.linePattern = LinePattern::Dashed; dashedStyle.dashOffset = 1.5f;
+							const InkStroke shaft = lineStroke({ 100, 300 }, { 291, 300 }, dashedStyle, {});
+							ShapeGroupRecognition reversed = *head->result;
+							const bool ok = RebuildArrowReplacement(reversed, shaft, false, 4.0f, 3.0f) && reversed.replacement.Shape();
+							bool same = ok;
+							for (float s = 0.0f; same && s <= 191.0f; s += 0.5f)
+								same = IsDashVisible(s, dashedStyle) == IsDashVisible(191.0f - s, reversed.replacement.Shape()->style);
+							if (!Expect(same, "a tip at the start of a dashed line keeps every dash where it was")) ++failures;
+						}
+						{
+							// 杆带缩放变换：箭头在画布空间重建，两端取变换后的位置，线宽乘等效比例，变换为单位矩阵。
+							ShapeStyle solid; solid.width = 2.0f;
+							const InkStroke shaft = lineStroke({ 10, 20 }, { 110, 20 }, solid, { 2, 0, 0, 2, 5, 7 });
+							ShapeGroupRecognition scaled = *head->result;
+							const bool ok = RebuildArrowReplacement(scaled, shaft, true, 4.0f, 3.0f);
+							const auto& arrow = scaled.replacement.Shape();
+							if (!Expect(ok && arrow && arrow->transform == Transform{} && arrow->style.width == 4.0f && arrow->construction &&
+								arrow->construction->start == (Vec2{ 25, 47 }) && arrow->construction->end == (Vec2{ 225, 47 }),
+								"an arrow on a transformed line is rebuilt in canvas space")) ++failures;
+						}
+					}
+				}
+			}
+			{
+				// 箭头（锚点杆）：窗口从头部第一笔开始，记录带着前一条形状直线的锚点；锚点排在预期可见末尾最前面。
+				const RenderItemId anchorItem{ 900, 1 };
+				const auto anchored = [&](std::uint32_t rgb)
+				{
+					RecognitionScheduler scheduler;
+					auto first = makeRecord(Synthesize(segment({ 374, 285 }, { 400, 300 }), { { 0, 1, 0.1, 1 } }), 0.0);
+					first->lineAnchor = { true, anchorItem, { 100, 300, 0 }, { 400, 300, 0 }, 3.0f, rgb, PenStyle().opacity };
+					scheduler.AcceptRecord(first, 0);
+					scheduler.AcceptRecord(makeRecord(Synthesize(segment({ 400, 300 }, { 374, 315 }), { { 0, 1, 0.1, 1 } }), 0.5), 0);
+					return runJob(scheduler);
+				};
+				const auto head = anchored(PenStyle().fallbackRgb);
+				if (!Expect(head && head->kind == RecognitionProposalKind::Arrow && !head->HasGroups() && head->anchorItem &&
+					*head->anchorItem == anchorItem && head->expectedVisibleItems.size() == 3 && head->expectedVisibleItems.front() == anchorItem &&
+					head->sourceOrigins.size() == 2, "a head after a shape-tool line becomes an arrow anchored on that line")) ++failures;
+				const auto other = anchored(PenStyle().fallbackRgb ^ 0x00FFFFu);
+				if (!Expect(!other || other->kind != RecognitionProposalKind::Arrow, "a head in another color does not make an arrow")) ++failures;
 			}
 		}
 		return failures;

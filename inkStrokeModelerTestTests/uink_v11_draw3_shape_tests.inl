@@ -1099,7 +1099,16 @@ namespace
 		}
 	}
 
-	// 线形纠正的自定义虚线：对象样式写节长与间隔，部件写最终 dashArray；读回样式不变、不计回退。预设虚线不写这两个字段。
+	// 对象样式 style.extra 里的私有字段（TYPE-4）；没有 extra 或没有该键时为空。
+	const UInkMessagePackValue* ShapeV11StyleExtra(const UInkMessagePackValue::Map& style, std::string_view key)
+	{
+		const auto* extra = ShapeV11Field(style, "extra");
+		const auto* map = extra ? std::get_if<UInkMessagePackValue::Map>(&extra->value) : nullptr;
+		return map ? ShapeV11Field(*map, key) : nullptr;
+	}
+
+	// 线形纠正的自定义虚线：节长与间隔写在对象样式的 extra（x-inkeys- 前缀），部件写最终 dashArray；读回样式不变、不计回退。
+	// 预设虚线不写 extra；不再写顶层 dashLength/dashGap，但仍能读回上一版写在顶层的文件。
 	void TestShapeV11CustomDash(ShapeV11Test& test)
 	{
 		for (const bool custom : { true, false })
@@ -1123,13 +1132,79 @@ namespace
 				std::abs(part.stroke->dashArray[0] - dash * w) <= 1e-4f * w && std::abs(part.stroke->dashArray[1] - gap * w) <= 1e-4f * w);
 			const auto* root = std::get_if<UInkShapeObject>(&*part.object);
 			SHAPE_V11_REQUIRE(root && root->style);
-			SHAPE_V11_CHECK((ShapeV11Field(*root->style, "dashLength") != nullptr) == custom &&
-				(ShapeV11Field(*root->style, "dashGap") != nullptr) == custom);
+			SHAPE_V11_CHECK(ShapeV11Field(*root->style, "dashLength") == nullptr && ShapeV11Field(*root->style, "dashGap") == nullptr);
+			SHAPE_V11_CHECK((ShapeV11Field(*root->style, "extra") != nullptr) == custom);
+			SHAPE_V11_CHECK((ShapeV11StyleExtra(*root->style, "x-inkeys-dashLength") != nullptr) == custom &&
+				(ShapeV11StyleExtra(*root->style, "x-inkeys-dashGap") != nullptr) == custom);
 			const auto imported = ImportUInkV11Page(*decoded, {});
 			SHAPE_V11_REQUIRE(imported.status == Draw3UInkV11ImportStatus::Success && imported.page);
 			SHAPE_V11_REQUIRE(imported.page->strokes.size() == 1 && imported.page->strokes.front().shape);
 			SHAPE_V11_CHECK(imported.page->strokes.front().shape->style == source->style);
 			SHAPE_V11_CHECK(imported.counts.dashArray == 0);
+			if (!custom) continue;
+			// 兼容读取：上一版把节长写在对象样式顶层。
+			auto legacy = *decoded;
+			auto& legacyPart = std::get<UInkShape>(legacy.content.front());
+			auto* legacyRoot = std::get_if<UInkShapeObject>(&*legacyPart.object);
+			SHAPE_V11_REQUIRE(legacyRoot && legacyRoot->style);
+			auto& map = *legacyRoot->style;
+			std::erase_if(map, [](const auto& entry)
+			{
+				const auto* key = std::get_if<std::string>(&entry.first.value);
+				return key && *key == "extra";
+			});
+			map.emplace_back(UInkMessagePackValue{ std::string("dashLength") }, UInkMessagePackValue{ 2.5f });
+			map.emplace_back(UInkMessagePackValue{ std::string("dashGap") }, UInkMessagePackValue{ 3.75f });
+			const auto legacyImported = ImportUInkV11Page(legacy, {});
+			SHAPE_V11_REQUIRE(legacyImported.status == Draw3UInkV11ImportStatus::Success && legacyImported.page);
+			SHAPE_V11_REQUIRE(legacyImported.page->strokes.size() == 1 && legacyImported.page->strokes.front().shape);
+			SHAPE_V11_CHECK(legacyImported.page->strokes.front().shape->style == source->style);
+			SHAPE_V11_CHECK(legacyImported.counts.dashArray == 0);
+		}
+	}
+
+	// 纠正得到的箭头：头部尺寸跟随手绘，写在对象样式的 extra；头部部件就是自定义后的最终几何，读回样式不变、不计回退。
+	// 预设头部不写 extra。杆用自定义虚线时两组私有字段同时写入。
+	void TestShapeV11CustomArrowHead(ShapeV11Test& test)
+	{
+		for (const bool custom : { true, false })
+		{
+			auto style = ShapeV11Style(PresetKind::Arrow);
+			style.linePattern = LinePattern::Dashed;
+			style.dashLength = custom ? 2.5f : 0.0f;
+			style.dashGap = custom ? 3.75f : 0.0f;
+			style.arrowHeadLength = custom ? 5.5f : 0.0f;
+			style.arrowHeadWidth = custom ? 4.25f : 0.0f;
+			auto source = MakeConstructedShape(ShapeV11Construction(PresetKind::Arrow), style, ShapeV11Guid(0x0d).Bytes(), 1);
+			SHAPE_V11_REQUIRE(source);
+			source->transform = { 1.25f,0,0,1.25f,9.5f,-12.25f };
+			const auto canvas = ExportShapeV11Page(test, *source);
+			SHAPE_V11_REQUIRE(canvas);
+			const auto decoded = DecodeShapeV11Page(test, *canvas);
+			SHAPE_V11_REQUIRE(decoded && decoded->content.size() == 2);
+			const auto& shaft = std::get<UInkShape>(decoded->content[0]);
+			const auto& head = std::get<UInkShape>(decoded->content[1]);
+			SHAPE_V11_REQUIRE(shaft.stroke && shaft.object && head.stroke);
+			const auto* points = std::get_if<UInkLineGeometry>(&head.geometry);
+			SHAPE_V11_REQUIRE(points && points->points.size() == 3);
+			const float w = head.stroke->width;
+			const float length = custom ? 5.5f : 3.0f, width = custom ? 4.25f : 3.0f;
+			const auto& p = points->points;
+			const float baseX = (p[0].x + p[2].x) * .5f, baseY = (p[0].y + p[2].y) * .5f;
+			SHAPE_V11_CHECK(std::abs(std::hypot(p[2].x - p[0].x, p[2].y - p[0].y) - width * w) <= 1e-3f * w);
+			SHAPE_V11_CHECK(std::abs(std::hypot(p[1].x - baseX, p[1].y - baseY) - length * w) <= 1e-3f * w);
+			SHAPE_V11_CHECK(head.stroke->dashArray.empty());
+			const auto* root = std::get_if<UInkShapeObject>(&*shaft.object);
+			SHAPE_V11_REQUIRE(root && root->style);
+			SHAPE_V11_CHECK((ShapeV11StyleExtra(*root->style, "x-inkeys-arrowHeadLength") != nullptr) == custom &&
+				(ShapeV11StyleExtra(*root->style, "x-inkeys-arrowHeadWidth") != nullptr) == custom &&
+				(ShapeV11StyleExtra(*root->style, "x-inkeys-dashLength") != nullptr) == custom);
+			SHAPE_V11_CHECK((ShapeV11Field(*root->style, "extra") != nullptr) == custom);
+			const auto imported = ImportUInkV11Page(*decoded, {});
+			SHAPE_V11_REQUIRE(imported.status == Draw3UInkV11ImportStatus::Success && imported.page);
+			SHAPE_V11_REQUIRE(imported.page->strokes.size() == 1 && imported.page->strokes.front().shape);
+			SHAPE_V11_CHECK(imported.page->strokes.front().shape->style == source->style);
+			SHAPE_V11_CHECK(imported.counts.dashArray == 0 && imported.counts.invalidShapeConstruction == 0);
 		}
 	}
 
@@ -1502,6 +1577,8 @@ void RunUInkV11Draw3ShapeTests(int& failures)
 	TestShapeV11DashMapping(dashes);
 	ShapeV11Test customDash{ "custom dash round trip",failures };
 	TestShapeV11CustomDash(customDash);
+	ShapeV11Test customArrowHead{ "custom arrow head round trip",failures };
+	TestShapeV11CustomArrowHead(customArrowHead);
 	ShapeV11Test square{ "square and opacity",failures };
 	TestShapeV11SquareAndOpacity(square);
 	ShapeV11Test arcLimit{ "arc segment limit",failures };

@@ -907,6 +907,18 @@ int RunShapeCoreTests()
 		ShapeStyle wide = shortArrow->style; wide.width = 5; auto wider = RestyleShape(*shortArrow, wide, 2);
 		SHAPE_CHECK(wider && wider->parts[1].geometry.vertices[0] == (Vec2{ -13,7.5f }));
 	}
+	// 自定义箭头头部（线宽单位）：头长 5w、总宽 2w；随线宽等比缩放；两者须同为 0 或同为正数。
+	ShapeStyle customHead; customHead.width = 2; customHead.arrowHeadLength = 5; customHead.arrowHeadWidth = 2;
+	const auto customArrow = MakePresetShape({ PresetKind::Arrow,CreationMode::Drag }, { 0,0 }, { 100,0 }, customHead, Id(14));
+	SHAPE_CHECK(customArrow && customArrow->parts[1].geometry.vertices[0] == (Vec2{ 90,2 }) &&
+		customArrow->parts[1].geometry.vertices[2] == (Vec2{ 90,-2 }));
+	if (customArrow)
+	{
+		ShapeStyle wide = customArrow->style; wide.width = 4; auto wider = RestyleShape(*customArrow, wide, 2);
+		SHAPE_CHECK(wider && wider->parts[1].geometry.vertices[0] == (Vec2{ 80,4 }));
+	}
+	customHead.arrowHeadWidth = 0;
+	SHAPE_CHECK(!MakePresetShape({ PresetKind::Arrow,CreationMode::Drag }, { 0,0 }, { 100,0 }, customHead, Id(15)));
 	ConstructionSession session;
 	SHAPE_CHECK(session.Begin({ PresetKind::Polygon,CreationMode::Points }, {}, Id(13)));
 	SHAPE_CHECK(session.ConfirmDrag({ 0,0 }, { 0,0 }) && !session.CanComplete());
