@@ -114,3 +114,7 @@
 - `inkStrokeModelerTestTests`：新增“custom dash round trip”通过；唯一失败是 `highlighter_geometry_tests.cpp:663`（荧光笔点宽），与本批改动无关，未在基线上复核。
 - 全量 `InkeysHeadlessTests --no-window`：`NOWINDOW_EXIT=0`、0 FAIL。
 - 未验证：实机外观（虚线密度、首尾、线宽），待用户实测。
+
+## 实机结论（2026-12-11）
+
+用户实机测试第三批（含前两批的暂扣、续画并入、相邻拼接等运行时行为），结论“基本没有问题”，同意提交并归档。箭头纠正留到下一轮另开任务。
