@@ -96,3 +96,21 @@
 - 全量 `--no-window`：c7、c11、c13 三轮均为 `NOWINDOW_EXIT=0`、0 FAIL。
 - 检查：`git diff --check` 通过；改动的源文件都保持 BOM + CRLF（仓库存 LF，`core.autocrlf=true`）。
 - 未验证：暂扣、到期、续画并入、放行与相邻拼接的运行时行为（无头测试不走真实绘制线程），待实机确认。
+
+## 第三批实施记录（2026-12-11）
+
+**范围**：design §14，虚线按平均密度铺满、首尾完整一节；线形纠正线宽以笔的设定宽度为下限。
+
+- 样式与格式：`ShapeStyle` 加 `dashLength/dashGap`（线宽单位，0 为预设），`DashedPatternUnits` 统一取值；`ValidStyle`、`DashDistance`、`ClosedDashCoordinate`、shape 着色器（常量缓冲 64→80 字节）、`ShapeDashArray` 同步。UInk 1.1 对象样式只在自定义时写两个可选字段；读取时部件按对象样式的自定义节长匹配，不计回退；外来文件行为不变。辅助对角线强制预设；形状编辑换线型清零。
+- 判定：`RecognizeDashedLine` 输出各节中心线平均长度与平均间隔（px）；新增纯函数 `FitDashPattern`（节数取整、同比例伸缩、实段 ≥ 0.5w、中心间隔先限到 ≥ 1.5w 再伸缩）。
+- 组装：`BuildLineCorrectionStroke` 按密度拟合；`RebuildLineReplacement`（相邻拼接）按原密度重拟合；`dashed_extend`、`line_extend` 沿用落地线宽；单笔直线、原始多笔与虚线取 max(中位数, 设定宽度)。`RecognitionStroke::nominalWidth` 在入库与停留纠正两处取 `baseDiameter`，`motion_meta` 记 `nominal_width_px`。
+- 依据：23:02 实机日志，形状纠正点宽中位数约 5.5–6 px，虚线每节只有 2–4 px（短节笔宽没升上来）。
+
+**验证**：
+
+- 构建：`InkeysRepo.sln` Debug|ARM64（`Inkeys;InkeysHeadlessTests`）通过；停留纠正补设定宽度后 Inkeys 单独重编。
+- 识别断言 405/405；5 份日志回放与基线逐行一致（回放只调判定函数，线宽与密度不影响判定）。
+- `Inkeys.exe --draw3-shape-core-test`：0 失败（含自定义虚线可见性与非法组合）；`--draw3-shape-renderer-test` 退出 0（闭合虚线 GPU/CPU 一致等）。
+- `inkStrokeModelerTestTests`：新增“custom dash round trip”通过；唯一失败是 `highlighter_geometry_tests.cpp:663`（荧光笔点宽），与本批改动无关，未在基线上复核。
+- 全量 `InkeysHeadlessTests --no-window`：`NOWINDOW_EXIT=0`、0 FAIL。
+- 未验证：实机外观（虚线密度、首尾、线宽），待用户实测。
