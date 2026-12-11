@@ -1,0 +1,9 @@
+{"file":".trellis/spec/native-desktop/index.md","reason":"产品 C++ module、Draw3 所有权与完整 Solution 构建边界。"}
+{"file":".trellis/spec/native-desktop/draw3-integration.md","reason":"识别调度、识别线程协议、开关快照、延后落地与再识别的现行合同。"}
+{"file":".trellis/spec/native-desktop/shapes.md","reason":"直线图形、线型与纠正图形的合同。"}
+{"file":".trellis/spec/native-desktop/pen-haptics.md","reason":"纠正落地震动的规则。"}
+{"file":".trellis/spec/native-desktop/cpp-conventions.md","reason":"模块命名、中文关键注释、BOM+CRLF 与最小改动规则。"}
+{"file":".trellis/tasks/archive/2026-12/12-09-line-straightening/design.md","reason":"直线判定的分档、单位与容差函数；延后落地（§4.4）、多组再识别（§5）、绘制线程调度（§12–§14）。"}
+{"file":".trellis/tasks/archive/2026-12/12-09-recognition-background-worker/design.md","reason":"记录、窗口、内容戳连续性与提案校验的基础设计。"}
+{"file": ".trellis/tasks/archive/2026-12/12-10-dashed-line-correction/design.md", "reason": "线形纠正的仲裁、组种类、延伸与再识别事务、相邻拼接、虚线密度与线宽下限。"}
+{"file": ".trellis/tasks/12-11-arrow-correction/research/landing-mechanics.md", "reason": "组杆与形状工具杆的落地机制、锚点方案与风险（带代码行号）。"}
