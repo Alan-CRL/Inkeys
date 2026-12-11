@@ -2501,7 +2501,12 @@ namespace Inkeys::UI::Bar
 			}
 			else if (id == FlipHorizontal || id == FlipVertical) a.kind = id == FlipHorizontal ? ShapeUiActionKind::FlipHorizontal : ShapeUiActionKind::FlipVertical;
 			else if (id == Rotate45 || id == Rotate90) a.kind = id == Rotate45 ? ShapeUiActionKind::Rotate45Clockwise : ShapeUiActionKind::Rotate90Clockwise;
-			else if (id >= Pattern && id<Thickness) a.style.linePattern = static_cast<LinePattern>(id-Pattern);
+			else if (id >= Pattern && id<Thickness)
+			{
+				// 换线型回到预设节长；纠正得到的自定义虚线只在不换线型时保留。
+				if (a.style.linePattern != static_cast<LinePattern>(id-Pattern)) a.style.dashLength = a.style.dashGap = 0;
+				a.style.linePattern = static_cast<LinePattern>(id-Pattern);
+			}
 			else if (id >= Thickness && id<Sides) a.style.width = static_cast<float>(frame.widths[id-Thickness]/ShapeWidthScale(*frame.snapshot->object));
 			else if (id >= Sides && id<Swatch)
 			{

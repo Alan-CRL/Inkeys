@@ -3139,6 +3139,22 @@ namespace
 			const auto result = dashed(group);
 			check(result.accepted && approx(result.start.x, 100) && approx(result.start.y, 300) && approx(result.end.x, 310) && approx(result.end.y, 300),
 				"five evenly spaced dashes become one dashed line between the outer ends", &result);
+			check(result.accepted && approx(result.dashLength, 30) && approx(result.dashGap, 15),
+				"a dashed line reports the average drawn dash length and gap", &result);
+		}
+		{
+			// 节长拟合：线长正好是 3 节 2 隔时原样保留；线长变了按平均密度取整、同比例伸缩，首尾仍是完整一节。
+			const auto same = Inkeys::CV::FitDashPattern(120.0, 30.0, 15.0, 3.0);
+			check(same.valid && same.count == 3 && approx(same.dashUnits, 10.0f, 1e-4f) && approx(same.gapUnits, 5.0f, 1e-4f),
+				"a dashed line keeps the drawn dash count and lengths when its length is unchanged");
+			const auto longer = Inkeys::CV::FitDashPattern(200.0, 30.0, 15.0, 3.0);
+			const double filled = longer.count * longer.dashUnits * 3.0 + (longer.count - 1) * longer.gapUnits * 3.0;
+			check(longer.valid && longer.count == 5 && std::abs(filled - 200.0) < 1e-3,
+				"a lengthened dashed line still starts and ends with a whole dash");
+			const auto thick = Inkeys::CV::FitDashPattern(120.0, 30.0, 2.0, 3.0);
+			// 中心间隔大于一个线宽，圆头之间仍留出可见间隔。
+			check(thick.valid && thick.gapUnits > 1.0f, "a dash gap narrower than the round caps is widened");
+			check(!Inkeys::CV::FitDashPattern(100.0, 0.0, 15.0, 3.0).valid, "a dash fit without a dash length is invalid");
 		}
 		{
 			const auto result = dashed(dashes({ 100, 300 }, 0, { 30, 30, 30 }, { 15, 15 }, true));
@@ -3437,13 +3453,23 @@ namespace
 				for (int i = 0; i < 3; ++i)
 				{
 					const float x = static_cast<float>(100 + 45 * i);
-					scheduler.AcceptRecord(makeRecord(Synthesize(segment({ x, 300 }, { x + 30, 300 }), { { 0, 1, 0.15, 1 } }), time), 0);
+					auto record = makeRecord(Synthesize(segment({ x, 300 }, { x + 30, 300 }), { { 0, 1, 0.15, 1 } }), time);
+					// 笔的设定宽度 6 px 大于点宽 3 px：线宽取设定宽度。
+					record->nominalWidth = 6.0f;
+					scheduler.AcceptRecord(record, 0);
 					time += 0.4;
 				}
 				const auto proposal = runJob(scheduler);
 				if (!Expect(proposal && proposal->kind == RecognitionProposalKind::DashedLine && proposal->sourceOrigins.size() == 3 &&
 					!proposal->HasGroups() && proposal->hasLineGeometry && pattern(*proposal) == draw3::shapes::LinePattern::Dashed &&
-					proposal->tailLiftQpc > 0, "three dashes produce a dashed-line proposal with the preset dashed pattern")) ++failures;
+					proposal->tailLiftQpc > 0, "three dashes produce a dashed-line proposal")) ++failures;
+				{
+					// 平均密度：节长 30、间隔 15（中心线），线宽 6 → 5w 与 2.5w；线宽不低于笔的设定宽度。
+					const auto& shape = proposal && proposal->result ? proposal->result->replacement.Shape() : std::nullopt;
+					if (!Expect(shape && shape->style.width == 6.0f && std::abs(shape->style.dashLength - 5.0f) < 0.1f &&
+						std::abs(shape->style.dashGap - 2.5f) < 0.1f && proposal->lineWidth == 6.0f,
+						"a dashed correction matches the drawn density and is no thinner than the pen width")) ++failures;
+				}
 				if (proposal)
 				{
 					// 落地时经过相邻拼接，整条线下移 14 px、末端沿线外移 20 px；之后沿看得见的那条线、

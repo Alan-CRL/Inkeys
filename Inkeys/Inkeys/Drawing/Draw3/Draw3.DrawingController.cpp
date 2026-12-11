@@ -33644,6 +33644,7 @@ namespace Inkeys::Drawing::Draw3
 				record->correctionVersion = correction;
 				record->style = stored.Style();
 				record->points.assign(stored.Points().begin(), stored.Points().end());
+				record->nominalWidth = runtime.stroke.widthEstimator.baseDiameter;
 				// 来源与标尺：提交处刚写下的那一条；找不到时只带显示快照，输入方式按间接输入处理。
 				for (size_t index = pageRuntime.shapeRecognitionProvenanceCount; index-- > 0;)
 				{

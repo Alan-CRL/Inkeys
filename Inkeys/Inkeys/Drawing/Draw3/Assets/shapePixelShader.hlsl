@@ -7,10 +7,10 @@ float DashDistance(float path, float width)
 {
     if (shapeDashKind == 0) return 0;
     float unit = max(width, 0.0001);
-    float period = shapeDashKind == 1 ? 10 : (shapeDashKind == 2 ? 3 : 14);
+    float period = shapeDashKind == 1 ? shapeDash.x + shapeDash.y : (shapeDashKind == 2 ? 3 : 14);
     float x = (path + shapeDashOffset) / unit;
     x -= floor(x / period) * period;
-    float end = shapeDashKind == 2 ? 0 : 4;
+    float end = shapeDashKind == 2 ? 0 : (shapeDashKind == 1 ? shapeDash.x : 4);
     float gap = min(max(x - end, 0), period - x);
     if (shapeDashKind == 3) gap = min(gap, abs(x - 9));
     return gap * unit;
@@ -64,7 +64,7 @@ ShapeOutput main(ShapePixelInput input)
         {
             float quarter = input.d.z * .25;
             along = abs(along - quarter * floor(along / quarter + .5));
-            if (shapeDashKind != 2) along += halfWidth * 4;
+            if (shapeDashKind != 2) along += halfWidth * (shapeDashKind == 1 ? shapeDash.x : 4);
         }
         float gap = (flags & 16) != 0 ? 0 : DashDistance(along, halfWidth * 2);
         distance = length(float2(max(endpoint, gap), crossDistance)) - halfWidth;

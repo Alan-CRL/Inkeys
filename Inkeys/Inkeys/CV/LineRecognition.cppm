@@ -214,6 +214,8 @@ export namespace Inkeys::CV
 		InkPoint start = {}, end = {};
 		float width = 0.0f;
 		float quality = 0.0f;
+		// 虚线：各节中心线的平均长度与平均间隔（画布 px，沿拟合线投影）。其他种类为 0。
+		float dashLength = 0.0f, dashGap = 0.0f;
 		LineGroupRejectReason reason = LineGroupRejectReason::InvalidInput;
 		LineGroupFeatures features;
 	};
@@ -263,4 +265,15 @@ export namespace Inkeys::CV
 	};
 	LineSnapResult SnapLineToNeighbor(InkPoint start, InkPoint end, InkPoint previousStart, InkPoint previousEnd,
 		const LineUnits& units) noexcept;
+
+	// 虚线落地的节长拟合：输入线长、平均节长、平均间隔、线宽（画布 px，中心线口径），
+	// 按平均密度取整节数（至少 2），节长与间隔同比例伸缩，使首节从起点开始、末节结束在终点。
+	// 输出以线宽为单位，供 ShapeStyle::dashLength/dashGap 使用；输入无效时 valid 为假。
+	struct DashFitResult
+	{
+		bool valid = false;
+		int count = 0;
+		float dashUnits = 0.0f, gapUnits = 0.0f;
+	};
+	DashFitResult FitDashPattern(double length, double dash, double gap, double width) noexcept;
 }

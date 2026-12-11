@@ -654,6 +654,11 @@ int RunShapeCoreTests()
 	path.style.linePattern = LinePattern::DashDot;
 	SHAPE_CHECK(IsDashVisible(18, path.style) && !IsDashVisible(13, path.style));
 	path.style.dashOffset = 4; SHAPE_CHECK(IsDashVisible(-4, path.style));
+	// 自定义虚线（线宽单位）：实段 3w、间隔 2w，周期 10 px；两者须同为 0 或同为正数。
+	path.style.dashOffset = 0; path.style.linePattern = LinePattern::Dashed; path.style.dashLength = 3; path.style.dashGap = 2;
+	SHAPE_CHECK(IsDashVisible(5, path.style) && !IsDashVisible(8, path.style) && IsDashVisible(11, path.style));
+	path.style.dashGap = 0; SHAPE_CHECK(!IsDashVisible(5, path.style));
+	path.style.dashLength = path.style.dashGap = 0;
 
 	ShapeObject compound = Shape(Kind::Compound);
 	compound.parts = { { 10, Kind::Rectangle, rounded.geometry, {}, rounded.style },

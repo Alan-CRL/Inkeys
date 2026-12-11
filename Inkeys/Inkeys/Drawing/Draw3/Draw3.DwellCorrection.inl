@@ -35,6 +35,7 @@ auto buildDwellJob = [&](RuntimeStroke& runtime, int64_t nowQpc) -> std::optiona
 		record->points.reserve(runtime.stroke.realPoints.size());
 		for (const InkPoint& point : runtime.stroke.realPoints)
 			record->points.push_back({ point.x + viewportX, point.y + viewportY, point.r * 2.0f });
+		record->nominalWidth = runtime.stroke.widthEstimator.baseDiameter;
 		record->hasProvenance = true;
 		record->scale = CaptureShapeRecognitionScale(runtime.speedEraserDisplayScale, runtime.handle.record->DownSnapshot().source);
 		record->deviceMode = runtime.speedEraserDeviceMode == SpeedEraser::DeviceMode::LargeScreen

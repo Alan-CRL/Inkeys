@@ -528,6 +528,8 @@ Wrong：所有控件等待浮条动画完毕，所有拖动 preserveMoveSamples=
 
 ### 线形纠正产生的直线（2026-12-10，12-10-dashed-line-correction）
 
-- 虚线纠正输出 `PresetKind::Line` + `LinePattern::Dashed`（`dashOffset = 0`），与形状工具画的虚线同类，密度由着色器预设决定，不匹配手绘。
+- 虚线纠正输出 `PresetKind::Line` + `LinePattern::Dashed`（`dashOffset = 0`），与形状工具画的虚线同类。2026-12-11 起按手绘的平均密度画：`ShapeStyle::dashLength/dashGap` 是中心线上的实段与间隔（线宽单位，两者都为 0 表示预设 4、6；合法值为同为 0 或同为正的有限数），由 `CV::FitDashPattern` 按线长取整节数、同比例伸缩，首节从起点开始、末节结束在终点；相邻拼接改变线长时 `RebuildLineReplacement` 按原密度重新拟合。
+- 自定义节长的消费方：`DashDistance`、`ClosedDashCoordinate`（锚点为半个实段，预设仍 2w）、shape 着色器（`ShapeBuffer.shapeDash`，常量缓冲 80 字节）、标准导出 `ShapeDashArray`（Dashed → `[a·w, b·w]`）。辅助对角线强制预设；形状编辑切换线型时清零，改线宽不清零（节长随线宽等比缩放）。
+- 线形纠正的线宽取原稿点宽中位数，但不低于笔的设定宽度（`RecognitionStroke::nominalWidth`，即笔宽估计器的 `baseDiameter`）；延伸沿用落地线宽。形状纠正仍取中位数。
 - 多笔直线、延伸与相邻拼接都输出 `PresetKind::Line`；拼接只改两端（`RebuildLineReplacement` 保留对象身份与样式）。
 - 相邻拼接读前一条直线用 `ReadLineShapeEndpoints`：`Kind::Line`、`parts` 为空（箭头带 parts，不算）、有构造信息时构造预设必须是 Line；端点 = `ApplyTransform(transform, geometry.start/end)`。

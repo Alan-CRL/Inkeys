@@ -1212,11 +1212,18 @@ namespace Inkeys::CV
 
 			std::vector<double> pixelWidths;
 			for (const Piece& piece : pieces) pixelWidths.push_back(piece.widthPixels);
+			// 平均密度：各节中心线投影长与相邻间隙的均值（判定单位），按拟合方向上的 px/单位 换回画布 px。
+			double sumPiece = 0.0, sumGap = 0.0;
+			for (const Piece& piece : pieces) sumPiece += piece.hi - piece.lo;
+			for (const double gap : gaps) sumGap += gap;
+			const double pixelPerUnit = std::hypot(u.x / ux, u.y / uy);
 			result.accepted = true;
 			result.reason = LineGroupRejectReason::None;
 			result.start = ToPixel(Add(center, Scale(u, pieces.front().lo)), ux, uy);
 			result.end = ToPixel(Add(center, Scale(u, pieces.back().hi)), ux, uy);
 			result.width = static_cast<float>(Median(pixelWidths));
+			result.dashLength = static_cast<float>(sumPiece / static_cast<double>(pieces.size()) * pixelPerUnit);
+			result.dashGap = static_cast<float>(sumGap / static_cast<double>(gaps.size()) * pixelPerUnit);
 			result.quality = static_cast<float>(std::clamp(1.0 - maxDeviation / (std::max)(tolerance, 1e-9), 0.0, 1.0));
 			return result;
 		}
@@ -1538,6 +1545,26 @@ namespace Inkeys::CV
 		{
 			return reject(LineGroupRejectReason::InvalidInput);
 		}
+	}
+
+	DashFitResult FitDashPattern(double length, double dash, double gap, double width) noexcept
+	{
+		DashFitResult result;
+		if (!std::isfinite(length) || !std::isfinite(dash) || !std::isfinite(gap) || !std::isfinite(width) ||
+			length <= 0.0 || dash <= 0.0 || gap <= 0.0 || width <= 0.0) return result;
+		// 线宽变粗（取设定宽度为下限）后，圆头会吃掉间隔：实段至少半个线宽，中心间隔至少 1.5 线宽（可见间隔 ≥ 0.5w）。
+		dash = (std::max)(dash, 0.5 * width);
+		gap = (std::max)(gap, 1.5 * width);
+		// n 节、n−1 个间隔正好铺满线长；没有延长与拼接时 n 即手绘节数、k = 1。
+		const double count = (std::max)(2.0, std::round((length + gap) / (dash + gap)));
+		if (count > 100000.0) return result;
+		const double k = length / (count * dash + (count - 1.0) * gap);
+		result.count = static_cast<int>(count);
+		result.dashUnits = static_cast<float>(k * dash / width);
+		result.gapUnits = static_cast<float>(k * gap / width);
+		result.valid = std::isfinite(result.dashUnits) && std::isfinite(result.gapUnits) &&
+			result.dashUnits > 0.0f && result.gapUnits > 0.0f;
+		return result;
 	}
 
 	LineSnapResult SnapLineToNeighbor(InkPoint start, InkPoint end, InkPoint previousStart, InkPoint previousEnd,

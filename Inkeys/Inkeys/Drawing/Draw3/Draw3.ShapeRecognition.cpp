@@ -517,10 +517,21 @@ namespace Inkeys::Drawing::Draw3
 			return stroke;
 		}
 
+		// 虚线按平均密度铺满线长：节数取整、节长与间隔同比例伸缩，首节从起点开始、末节结束在终点（结果写进样式，线宽单位）。
+		// 拟合失败时保持预设节长。
+		void FitDashedStyle(draw3::shapes::ShapeStyle& style, CV::InkPoint start, CV::InkPoint end, double dash, double gap)
+		{
+			const CV::DashFitResult fit = CV::FitDashPattern(
+				std::hypot(static_cast<double>(end.x) - start.x, static_cast<double>(end.y) - start.y), dash, gap, style.width);
+			style.dashLength = fit.valid ? fit.dashUnits : 0.0f;
+			style.dashGap = fit.valid ? fit.gapUnits : 0.0f;
+		}
+
 		// 直线拉直的替换：与形状工具画出的直线同类（PresetKind::Line），两端是判定给出的端点，样式与笔宽取法同其它纠正图形。
-		// 虚线纠正用同一构造，线型取预设虚线（不匹配手绘的节长与间隔）。
+		// 虚线纠正用同一构造：dash/gap 是手绘各节的平均节长与间隔（画布 px），按它们铺满线长；为 0 时用预设节长。
 		std::optional<InkStroke> BuildLineCorrectionStroke(CV::InkPoint start, CV::InkPoint end,
-			const StoredInkStyle& penStyle, float width, draw3::shapes::LinePattern pattern = draw3::shapes::LinePattern::Solid)
+			const StoredInkStyle& penStyle, float width, draw3::shapes::LinePattern pattern = draw3::shapes::LinePattern::Solid,
+			float dash = 0.0f, float gap = 0.0f)
 		{
 			using namespace draw3::shapes;
 			GUID guid{};
@@ -531,6 +542,7 @@ namespace Inkeys::Drawing::Draw3
 			style.stroke = true; style.fill = false;
 			style.strokeRgb = penStyle.fallbackRgb; style.strokeOpacity = penStyle.opacity;
 			style.width = width; style.linePattern = pattern;
+			if (pattern == LinePattern::Dashed && dash > 0.0f && gap > 0.0f) FitDashedStyle(style, start, end, dash, gap);
 			std::optional<ShapeObject> object = MakePresetShape({ PresetKind::Line, CreationMode::Drag },
 				{ start.x, start.y }, { end.x, end.y }, style, id);
 			if (!object) return std::nullopt;
@@ -549,8 +561,13 @@ namespace Inkeys::Drawing::Draw3
 		{
 			const std::optional<ShapeObject>& current = result.replacement.Shape();
 			if (!current) return false;
+			ShapeStyle style = current->style;
+			// 自定义虚线：线长变了（相邻拼接），按原来的密度重新铺满，首尾仍是完整一节。
+			if (style.linePattern == LinePattern::Dashed && style.dashLength > 0.0f && style.dashGap > 0.0f)
+				FitDashedStyle(style, start, end, static_cast<double>(style.dashLength) * style.width,
+					static_cast<double>(style.dashGap) * style.width);
 			std::optional<ShapeObject> object = MakePresetShape({ PresetKind::Line, CreationMode::Drag },
-				{ start.x, start.y }, { end.x, end.y }, current->style, current->id);
+				{ start.x, start.y }, { end.x, end.y }, style, current->id);
 			if (!object) return false;
 			const std::uint32_t rgb = object->style.strokeRgb;
 			const float opacity = object->style.strokeOpacity;
@@ -708,7 +725,8 @@ namespace Inkeys::Drawing::Draw3
 					" viewport_y=" << motion.viewportY << " dip_per_px_x=" << motionRecord->scale.context.dipPerPixelX <<
 					" dip_per_px_y=" << motionRecord->scale.context.dipPerPixelY <<
 					" end_reason=" << RecognitionStrokeEndReasonName(motionRecord->endReason) <<
-					" modeled=" << motion.modeled.size() << " input=" << motion.input.size() << '\n';
+					" modeled=" << motion.modeled.size() << " input=" << motion.input.size() <<
+					" nominal_width_px=" << motionRecord->nominalWidth << '\n';
 				constexpr std::size_t kModeledPerRecord = 48, kInputPerRecord = 96;
 				for (std::size_t offset = 0; offset < motion.modeled.size(); offset += kModeledPerRecord)
 				{
@@ -1932,11 +1950,25 @@ namespace Inkeys::Drawing::Draw3
 			const RecognitionStroke& tail = *newest.record;
 			const bool lineTail = (job.switches & 2u) != 0 && tail.style.inkType == StoredInkType::Pen &&
 				(tail.endReason == RecognitionStrokeEndReason::PenUp || tail.endReason == RecognitionStrokeEndReason::ReconnectExpired);
-			// 被接受的多笔线形：构造替换（虚线用预设虚线）并作为结果，胜出的是窗口末尾的 strokeCount 笔。
-			const auto acceptLineGroup = [&](std::size_t strokeCount, const CV::LineGroupResult& group, RecognitionProposalKind kind)
+			// 线宽下限：参与笔画里最大的笔设定宽度（旧日志回放没有，为 0）。
+			const auto nominalFloor = [&](std::size_t from)
 			{
-				std::optional<InkStroke> replacement = BuildLineCorrectionStroke(group.start, group.end, tail.style, group.width,
-					kind == RecognitionProposalKind::DashedLine ? draw3::shapes::LinePattern::Dashed : draw3::shapes::LinePattern::Solid);
+				float floor = 0.0f;
+				for (std::size_t i = from; i < count; ++i)
+					if (job.entries[i].record && std::isfinite(job.entries[i].record->nominalWidth))
+						floor = (std::max)(floor, job.entries[i].record->nominalWidth);
+				return floor;
+			};
+			// 被接受的多笔线形：构造替换并作为结果，胜出的是窗口末尾的 strokeCount 笔。
+			// 线宽取判定给出的中位数，不低于笔的设定宽度；fixedWidth 非 0 时沿用落地线宽（延长、延伸）。虚线按平均密度铺满。
+			const auto acceptLineGroup = [&](std::size_t strokeCount, const CV::LineGroupResult& group, RecognitionProposalKind kind,
+				float fixedWidth = 0.0f)
+			{
+				const float width = fixedWidth > 0.0f ? fixedWidth : (std::max)(group.width, nominalFloor(count - strokeCount));
+				const bool dashed = kind == RecognitionProposalKind::DashedLine;
+				std::optional<InkStroke> replacement = BuildLineCorrectionStroke(group.start, group.end, tail.style, width,
+					dashed ? draw3::shapes::LinePattern::Dashed : draw3::shapes::LinePattern::Solid,
+					dashed ? group.dashLength : 0.0f, dashed ? group.dashGap : 0.0f);
 				std::optional<StrokeTileFootprint> footprint = replacement ? BuildStrokeTileFootprint(*replacement) : std::nullopt;
 				if (!footprint) return false;
 				CV::ShapeHypothesis winner;
@@ -1947,7 +1979,7 @@ namespace Inkeys::Drawing::Draw3
 				lineKind = kind;
 				lineStart = group.start;
 				lineEnd = group.end;
-				lineWidth = group.width;
+				lineWidth = width;
 				lineUnits = { group.features.tier, group.features.unitPerPixelX, group.features.unitPerPixelY };
 				return true;
 			};
@@ -2027,7 +2059,7 @@ namespace Inkeys::Drawing::Draw3
 					input.cancellation = cancellation;
 					const CV::LineGroupResult value = CV::RecognizeDashedLine(input);
 					trace(dashedTrace, "dashed_extend", groupBegin, value);
-					if (value.accepted) (void)acceptLineGroup(count - groupBegin, value, RecognitionProposalKind::DashedLine);
+					if (value.accepted) (void)acceptLineGroup(count - groupBegin, value, RecognitionProposalKind::DashedLine, leading->lineWidth);
 				}
 				for (std::size_t from = runStart; !result && from + 3 <= count; ++from)
 				{
@@ -2053,7 +2085,7 @@ namespace Inkeys::Drawing::Draw3
 					input.cancellation = cancellation;
 					const CV::LineGroupResult value = CV::RecognizeMultiStrokeLine(input);
 					trace(multiTrace, "line_extend", groupBegin, value);
-					if (value.accepted) (void)acceptLineGroup(count - groupBegin, value, RecognitionProposalKind::Line);
+					if (value.accepted) (void)acceptLineGroup(count - groupBegin, value, RecognitionProposalKind::Line, leading->lineWidth);
 				}
 				if (!result && runStart + 2 <= count)
 				{
@@ -2094,6 +2126,8 @@ namespace Inkeys::Drawing::Draw3
 					{
 						auto median = widths.begin() + static_cast<std::ptrdiff_t>(widths.size() / 2);
 						std::nth_element(widths.begin(), median, widths.end());
+						// 不低于笔的设定宽度：快画时笔宽随速度变细，中位数会偏细。
+						if (std::isfinite(tail.nominalWidth) && tail.nominalWidth > *median) *median = tail.nominalWidth;
 						std::optional<InkStroke> replacement = BuildLineCorrectionStroke(line->start, line->end, tail.style, *median);
 						std::optional<StrokeTileFootprint> footprint = replacement ? BuildStrokeTileFootprint(*replacement) : std::nullopt;
 						if (footprint)

@@ -123,6 +123,8 @@ export namespace Inkeys::Drawing::Draw3
 		// 由点列计算的包围盒（画布 px）。
 		InkPixelBounds bounds = {};
 		std::vector<StoredInkPoint> points;
+		// 笔的设定宽度（画布 px，即笔宽估计器的基准直径）：线形纠正的线宽下限。0 表示未知（旧日志回放）。
+		float nominalWidth = 0.0f;
 		// 来源与标尺；hasProvenance 为假时只有显示快照可用，输入方式按间接输入处理。
 		bool hasProvenance = false;
 		ShapeRecognitionScaleSnapshot scale = {};

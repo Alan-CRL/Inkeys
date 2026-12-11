@@ -4,7 +4,12 @@
 	{
 		switch (style.linePattern)
 		{
-		case shapes::LinePattern::Dashed: return { 4 * style.width, 6 * style.width };
+		case shapes::LinePattern::Dashed:
+		{
+			// 自定义虚线写最终可见长度（SHAPE-6）；预设仍是 [4w, 6w]。
+			const auto units = shapes::DashedPatternUnits(style);
+			return { units[0] * style.width, units[1] * style.width };
+		}
 		case shapes::LinePattern::Dotted: return { 0, 3 * style.width };
 		case shapes::LinePattern::DashDot: return { 4 * style.width, 5 * style.width, 0, 5 * style.width };
 		default: return {};
