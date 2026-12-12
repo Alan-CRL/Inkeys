@@ -14,7 +14,8 @@
 ## 3. Contracts
 - Host 创建、初始化、注入后端；局部对象析构保证正常退出、启动失败和异常路径配对清理 COM。可选初始化失败不能阻止画布启动。
 - 动态加载系统目录 combase.dll/导出并探测 factory、property、controller。生产不从后台线程创建泛设备 InputHapticsManager；无法明确绑定当前笔时无反馈。
-- Pen/HardPen/Shape 使用 InkContinuous，Highlighter 使用 ChiselMarkerContinuous，Eraser 使用 EraserContinuous，倒转笔尾沿用 InkContinuous 特殊处理；Laser 无连续反馈，默认强度遵从系统。
+- Pen/HardPen/Shape/Laser 使用 InkContinuous（Laser 自 2026-12-12 起与其他书写工具同样合格，门禁 `ContinuousAllowed` 不再有 laser 参数），Highlighter 使用 ChiselMarkerContinuous，Eraser 使用 EraserContinuous，倒转笔尾沿用 InkContinuous 特殊处理；可选波形统一回退 InkContinuous；默认强度遵从系统。
+- 形状编辑拖动（2026-12-12）：形状编辑层认领、按在画布控制点或主体上（`ShapeEditorSurface::Hit` 非按钮且 handle/body）的 Pen 接触期间，仲裁器 `ServiceShapeDrag` 以 InkContinuous 播放（要求该笔已绑定画布范围、画布门禁开、非 Click 保护期、无未结束合格笔划）；接触结束停止并登记屏蔽，回到画布悬停由 ApplyHoverLayer 恢复预设。浮条按钮、面板仍只发 Click。
 - Pointer 范围身份与 RTS 笔划生命周期分开维护：动态 GetPointerCursorId 成功取得 tablet cursor 后核对 RTS 来源；不把 RTS contactId 当 pointerId。匹配的普通 Down/Up 可复用仍有效的同笔范围，Up 停止本笔反馈；离开、取消、来源冲突/歧义和失效代际清理绑定，Selection、隐藏、Laser、Pan/隔离禁止连续反馈。
 - Bar 保持 Pointer（PointerMode）/WM_TOUCH（LegacyTouchMode）翻译、Pointer 来源会话及兼容鼠标去重；PointerMode 下接触包由同一条 Pointer 消息合成（`hSource=sourceDevice`、`dwTime`、`ptPixelLocationRaw*100`），凭据绑定与旧路径同一套 `BindDown/Touch`；Click 凭据随共享有界输入 FIFO 的按值样本传递，不恢复旧 metadata token 环，也不另占 wheel token。仅被动观察 Pointer，不修改 capture、cursor 或默认消息处理，不调用画布 ForwardProductMessage。
 - 按钮反馈 = UI3 激活即震（2026-12-10 起）：宿主在分派某次接触输入期间以 `ActivationFeedbackScope` 绑定接收者；`ButtonPointerState` 同命中 Up 产生 `activate`、`PointerGestureRecognizer` 发出主键 `Click`/`DoubleClick` 时自动 `NotifyActivation()`；`SecondaryClick`、`LongPressStarted/Completed`、`Cancelled` 不自动通知，自行判定点击、按下即执行或长按成功的控件在动作开始执行的瞬间显式调用。接收者只对本接触有效的笔凭据 `Activate` 后发布，必须 noexcept、只做内存与短锁入队。
@@ -114,9 +115,9 @@
 
 ### 新控件接入规则（2026-12-10 改为 UI3 激活即震）
 - 震动时机是按钮动作开始执行的瞬间：使用 `ButtonPointerState`/`PointerGestureRecognizer` 主键点击的控件由原语自动通知，不能在 callback 里再发一次；自行判定的控件在认定点击、按下即执行（如色块按下改色、PPT 方向键按下翻页）或长按成功（如粗细滑块长按锁定、图形类别长按固定）时显式调用 `NotifyActivation()`。命中、悬停、未执行动作的按下不通知。
-- 主栏现有显式点（2026-12-10 子任务 B）：主按钮 `Seek` 返回 `allowClick`（不可拖布局按下即认定）；粗细滑块/预览/FineDial 浮窗 `gestureCompleted && !gestureDragged` 轻点；选色板完整抬起且 `ButtonMotionGate::IsClick()`；粗细滑块长按锁定成功；图形类别长按固定（`ConsumeHoldWake` 提交）与图形面板短按；激光/硬笔/软笔/荧光笔抬起点击；构造提示、橡皮面板、撤回面板认定点击。色块由 OnPress 识别器自动通知。通知必须发生在主栏 worker 已绑定接收者的路径内（协程续接或 `TickMainInteractionInput`），面板自身锁内只记标记、锁外通知；业务队列/STA 线程上不绑定，不得把通知推迟到业务回调。
+- 主栏现有显式点（2026-12-10 子任务 B；2026-12-12 主按钮与粗细滑块改为抬笔即震）：主按钮不可拖布局 `Seek` 按下即返回 `allowClick`（按下即认定）；可拖布局 `Seek` 返回 `released`（真实抬起、未取消、直接移动未失败）即激活，点击与拖动都震；粗细滑块/预览/FineDial 浮窗 `gestureCompleted`（真实抬起）即激活，轻点与拖动都震（判定在分支前取，Slider 浮窗轻点进入 FineDial 也震）；从 Slider/Preview 切换进入 FineDial 的瞬间（`ActivateFineDialDrag` 且原视图非 FineDial）激活一次，FineDial 拨盘本身拖动与 Drag Zone 手势抬笔不震；选色板完整抬起且 `ButtonMotionGate::IsClick()`；粗细滑块长按锁定成功（随后抬笔由同接触去重吸收）；图形类别长按固定（`ConsumeHoldWake` 提交）与图形面板短按；激光/硬笔/软笔/荧光笔抬起点击；构造提示、橡皮面板、撤回面板认定点击。色块由 OnPress 识别器自动通知。拖动超过接触有效期（`ContactLifetimeMs` 5000 ms）后抬笔不震。通知必须发生在主栏 worker 已绑定接收者的路径内（协程续接或 `TickMainInteractionInput`），面板自身锁内只记标记、锁外通知；业务队列/STA 线程上不绑定，不得把通知推迟到业务回调。
 - 只接受同一真实 Pen 的接触凭据；不能根据全局最近笔、RTS contactId、TOUCHINPUT.dwID 或键盘/程序化更新猜测设备。
-- 取消、拖出、禁用项、拖动及连续 Move 不激活；业务被拒不取消已激活按钮的震动。颜色快捷按钮跨色块拖选不再震（同接触 submitted 去重），连续选色板/粗细滑块/预览/FineDial 仅轻点震、发生移动不震；长按连续翻页只首次震。同一接触的 submitted 原子去重保留。
+- 取消、拖出、禁用项、拖动及连续 Move 不激活（主按钮与粗细滑块/预览/FineDial 浮窗例外：抬笔即震，见上条）；业务被拒不取消已激活按钮的震动。颜色快捷按钮跨色块拖选不再震（同接触 submitted 去重），连续选色板仅轻点震、发生移动不震；长按连续翻页只首次震。同一接触的 submitted 原子去重保留。
 - UI 消息仅传递凭据与激活通知；设备绑定/发送/Stop 仍只在 Draw3 owner。失败只省略可选反馈，业务动作、光标、capture 和默认消息处理照常。
 - 新增按钮时至少检查：真实 Pen 一次激活反馈、Mouse/Touch/键盘无反馈、取消/拖出不发、禁用不发、重复通知不重发；影响画布模式/可见性的按钮还须检查动作自身不会使其合法点击被错误丢弃。
 

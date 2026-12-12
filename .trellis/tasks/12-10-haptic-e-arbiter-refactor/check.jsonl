@@ -1,0 +1,11 @@
+{"file": ".trellis/tasks/12-10-haptic-e-arbiter-refactor/research/haptic-callsite-inventory.md", "reason": "全部触觉调用点、状态、循环顺序、40 场景矩阵与测试覆盖，重构核对基线"}
+{"file": ".trellis/tasks/12-09-whiteboard-pager-pen-haptics/research/realdevice-issues.md", "reason": "两项实机问题根因"}
+{"file": ".trellis/tasks/12-09-whiteboard-pager-pen-haptics/research/codex-fixplan-review.md", "reason": "Codex 对修复方案与架构的审查"}
+{"file": ".trellis/tasks/12-09-whiteboard-pager-pen-haptics/prd.md", "reason": "用户决策 D1–D4"}
+{"file": ".trellis/spec/native-desktop/pen-haptics.md", "reason": "笔触觉合同"}
+{"file": ".trellis/spec/native-desktop/cpp-conventions.md", "reason": "C++ 约定、BOM/CRLF"}
+{"file": ".trellis/spec/native-desktop/ui3-layers.md", "reason": "上层路由与 IInputHitProvider"}
+{"file": ".trellis/spec/native-desktop/draw3-integration.md", "reason": "Draw3 线程边界"}
+{"file": ".trellis/spec/native-desktop/whiteboard.md", "reason": "白板控件宿主"}
+{"file": ".trellis/tasks/12-10-haptic-e-arbiter-refactor/research/codex-plan-review-r1.md", "reason": "Codex 计划审查 r1"}
+{"file": ".trellis/tasks/12-10-haptic-e-arbiter-refactor/research/codex-plan-review-r2.md", "reason": "Codex 计划审查 r2（design §10 补充契约来源）"}

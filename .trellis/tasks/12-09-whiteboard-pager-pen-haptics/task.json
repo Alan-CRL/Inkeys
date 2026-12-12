@@ -22,7 +22,8 @@
     "12-10-haptic-a-ui3-activation-core",
     "12-10-haptic-b-bar-migration",
     "12-10-haptic-c-ppt-pager",
-    "12-10-haptic-d-whiteboard-window"
+    "12-10-haptic-d-whiteboard-window",
+    "12-10-haptic-e-arbiter-refactor"
   ],
   "parent": "12-02-midterm-step3-whiteboard-window",
   "relatedFiles": [],
