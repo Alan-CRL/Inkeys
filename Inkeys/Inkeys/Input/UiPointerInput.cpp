@@ -1056,8 +1056,10 @@ namespace Inkeys::Input::UiPointer::Touch
         POINTER_INFO info{};
         if(!query||!query(out.id,&info))return PointerDecode::QueryFailed;
         if(info.pointerType!=PT_TOUCH&&info.pointerType!=PT_PEN)return PointerDecode::NotHandled;
-        // 悬停（未接触）保持原路径，由 DefWindowProc 处理。
-        if(message==WM_POINTERUPDATE&&!(info.pointerFlags&POINTER_FLAG_INCONTACT))return PointerDecode::NotHandled;
+        // 取消标志可能只在 wParam 或只在查询结果中，任一成立都是取消。
+        const bool canceled=IS_POINTER_CANCELED_WPARAM(wParam)||(info.pointerFlags&POINTER_FLAG_CANCELED)!=0;
+        // 悬停（未接触）保持原路径，由 DefWindowProc 处理；已离开接触的取消 Update 不是悬停，仍须撤销路由。
+        if(message==WM_POINTERUPDATE&&!(info.pointerFlags&POINTER_FLAG_INCONTACT)&&!canceled)return PointerDecode::NotHandled;
         // 以值型 TOUCHINPUT 承载 Pointer 接触：device=sourceDevice、id=pointerId、时间/坐标与触觉观察同源。
         auto& input=out.input;
         input.hSource=info.sourceDevice;input.dwID=out.id;input.dwTime=info.dwTime;
@@ -1071,7 +1073,7 @@ namespace Inkeys::Input::UiPointer::Touch
         sample.screen=info.ptPixelLocationRaw;sample.messageTime=info.dwTime;sample.device=reinterpret_cast<std::uintptr_t>(info.sourceDevice);sample.contact=out.id;
         out.pointerFlags=info.pointerFlags;out.performanceCount=info.PerformanceCount;
         // 异常终止：撤销该接触，不生成成功 Up。
-        if(info.pointerFlags&POINTER_FLAG_CANCELED)return PointerDecode::Canceled;
+        if(canceled)return PointerDecode::Canceled;
         if(message==WM_POINTERDOWN){
             constexpr UINT32 otherButtons=POINTER_FLAG_SECONDBUTTON|POINTER_FLAG_THIRDBUTTON|POINTER_FLAG_FOURTHBUTTON|POINTER_FLAG_FIFTHBUTTON;
             // 第二键/笔桶键等价于右键类输入：吞掉但不进业务。

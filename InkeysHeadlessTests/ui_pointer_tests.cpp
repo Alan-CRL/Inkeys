@@ -681,6 +681,25 @@ namespace
             const auto upsBefore = fixture.targets[0].Count(Kind::Up);
             check(RoutedTouch::HandlePointer(window(0), WM_POINTERUP, wp(77)) && fixture.targets[0].Count(Kind::Up) == upsBefore && !fixture.locals[0].active,
                 "Canceled Pointer cancels the route without a successful Up");
+            // 取消标志只在 wParam：Up 也不能当成功抬起。
+            const auto wpCanceled = [](UINT32 id) { return static_cast<WPARAM>(MAKEWPARAM(id, POINTER_MESSAGE_FLAG_CANCELED)); };
+            fake.Set(PT_PEN, PenDownFlags, { 124, 244 }, 3060);
+            (void)RoutedTouch::HandlePointer(window(0), WM_POINTERDOWN, wp(77));
+            const auto upsWParam = fixture.targets[0].Count(Kind::Up);
+            const auto cancelsWParam = fixture.targets[0].cancellations.size();
+            fake.Set(PT_PEN, PenUpFlags, { 124, 244 }, 3070);
+            check(RoutedTouch::HandlePointer(window(0), WM_POINTERUP, wpCanceled(77)) && fixture.targets[0].Count(Kind::Up) == upsWParam
+                && fixture.targets[0].cancellations.size() == cancelsWParam + 1 && !fixture.locals[0].active,
+                "A cancel flag carried only by wParam cancels the route without a successful Up");
+            // 已离开接触的取消 Update 不是悬停：撤销活动路由。
+            fake.Set(PT_PEN, PenDownFlags, { 125, 245 }, 3080);
+            (void)RoutedTouch::HandlePointer(window(0), WM_POINTERDOWN, wp(77));
+            const auto movesHover = fixture.targets[0].Count(Kind::Move);
+            const auto cancelsHover = fixture.targets[0].cancellations.size();
+            fake.Set(PT_PEN, (PenMoveFlags & ~POINTER_FLAG_INCONTACT) | POINTER_FLAG_CANCELED, { 126, 246 }, 3090);
+            check(RoutedTouch::HandlePointer(window(0), WM_POINTERUPDATE, wp(77)) && fixture.targets[0].Count(Kind::Move) == movesHover
+                && fixture.targets[0].cancellations.size() == cancelsHover + 1 && !fixture.locals[0].active,
+                "A canceled Update that already left contact cancels the route instead of passing as hover");
             // 第二键/笔桶键：吞掉但不进业务。
             const auto downsBefore = fixture.targets[0].Count(Kind::Down);
             fake.Set(PT_PEN, PenDownFlags | POINTER_FLAG_SECONDBUTTON, { 123, 243 }, 4000);
