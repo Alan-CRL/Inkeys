@@ -4,6 +4,9 @@
 
 ## 1. 当前状态
 
+> **12-12 晚（收尾完成、归档）**：收尾三项完成（门禁见 `implement.md` 收尾段；Codex 终审无阻塞无重要 `research/codex-final-review.md`；规范 `pen-haptics.md` 补仲裁器架构）。`--draw3-whiteboard-window-test` 锁屏时遮挡假失败，解锁后重跑 PASS。父任务与 A–E 已归档。后续两项（DecodePointer、锁屏切换卡 T2）按用户裁定在形状纠正分支合入后再做。
+>
+
 > **12-12 晚（第四轮实机基本通过，日志 `2026-12-12T17-47-49.log`）**：A–E 全部代码已签名提交 `b79a4769`（未 push），任务记录随后单独提交。形状编辑拖动在该日志中未出现（未实测到）。待办：任务树归档（A–D、E、父任务）、后续登记（DecodePointer 路由缺口、锁屏后 PPT→白板切换卡 T2 的事务诊断）。
 >
 

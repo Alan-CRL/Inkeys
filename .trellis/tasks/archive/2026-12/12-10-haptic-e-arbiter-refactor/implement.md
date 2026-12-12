@@ -51,10 +51,10 @@
 
 ## 收尾
 
-- [ ] 完整门禁：构建、headless、无窗口自检（`--ui3-input-worker-test`、`--bar-eraser-offscreen-test`、`--ui3-geometry-attribute-test`、`--ui3-shape-editor-test`、`--shape-editor-native-input-test`、`--draw3-haptic-trace-test`）、开窗自检（清空桌面后：`--draw3-whiteboard-window-test`、`--page-control-hidden-test`、`--draw3-shape-focus-hidden-test`、`--draw3-hidden-test`）。
-- [ ] Codex 最终全局复审（全量 diff + 门禁结果）。
-- [ ] 规范 `pen-haptics.md` 更新：仲裁器所有权、优先级、期限、悬停层、原因令牌、trace 自检要求。
-- [ ] 用户 Surface 实机：问题 1、2；首笔与第二笔反馈；换工具；橡皮 / 荧光笔 / 笔尾；Pan / Selection / Laser；PPT 翻页与桌面主栏按钮；静止笔遇控件上屏 / 撤下；密集点击；接缝短震；开启“测试触控反馈”日志对照。
+- [x] 完整门禁（12-12 晚）：构建、headless、六项无窗口自检、轨迹 117/117 均 PASS；开窗 `--page-control-hidden-test`、`--draw3-shape-focus-hidden-test`、`--draw3-hidden-test` PASS；`--draw3-whiteboard-window-test` 锁屏时两次 `sentinel remained occluded`（LogonUI 运行、DXGI 报遮挡，环境假失败），解锁后重跑 PASS。原清单：构建、headless、无窗口自检（`--ui3-input-worker-test`、`--bar-eraser-offscreen-test`、`--ui3-geometry-attribute-test`、`--ui3-shape-editor-test`、`--shape-editor-native-input-test`、`--draw3-haptic-trace-test`）、开窗自检（清空桌面后：`--draw3-whiteboard-window-test`、`--page-control-hidden-test`、`--draw3-shape-focus-hidden-test`、`--draw3-hidden-test`）。
+- [x] Codex 最终全局复审（Sol High，`research/codex-final-review.md`：无阻塞、无重要）（全量 diff + 门禁结果）。
+- [x] 规范 `pen-haptics.md` 更新：仲裁器所有权、优先级、期限、悬停层、原因令牌、trace 自检要求。
+- [x] 用户 Surface 实机（四轮，12-12 第四轮基本通过；形状编辑拖动未在日志中出现）：问题 1、2；首笔与第二笔反馈；换工具；橡皮 / 荧光笔 / 笔尾；Pan / Selection / Laser；PPT 翻页与桌面主栏按钮；静止笔遇控件上屏 / 撤下；密集点击；接缝短震；开启“测试触控反馈”日志对照。
 
 ## 构建与运行
 
