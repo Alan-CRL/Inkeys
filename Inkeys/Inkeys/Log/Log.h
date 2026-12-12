@@ -54,8 +54,9 @@ namespace Inkeys::Log
 	bool TryWrite(Level level, Module module, std::optional<Channel> channel, std::string_view text) noexcept;
 	// 不能丢的成批诊断（如图形识别数据集）：缓冲暂时放不下时唤醒写线程并等待，直到入队或超时。
 	// 只用于已开启的调试通道，且调用线程允许短暂阻塞；返回是否已入队。日志未在接收时立即返回 false。
+	// countDropOnTimeout 为 false 时超时不计丢弃（调用方保留数据重试，最终放弃时自行 RecordDropped）。
 	bool WriteReliable(Channel channel, Module module, Level level, std::string_view text,
-		unsigned timeoutMilliseconds = 500) noexcept;
+		unsigned timeoutMilliseconds = 500, bool countDropOnTimeout = true) noexcept;
 	// 调用方在提交前格式化失败时，记入同一丢弃计数。
 	void RecordDropped(Level level) noexcept;
 

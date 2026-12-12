@@ -61,6 +61,8 @@ namespace Inkeys::CV
 		constexpr std::size_t kResampleCount = 256;
 		// 停留纠正的偏离容差倍数（Inkeys2 的停留为抬笔的 2 倍；初值，靠实机标定）。
 		constexpr double kDwellToleranceScale = 1.5;
+		// 停留纠正的最短弦长倍数（各档减半）。
+		constexpr double kDwellMinimumLengthScale = 0.5;
 
 		struct Vec { double x = 0.0, y = 0.0; };
 		Vec Sub(Vec a, Vec b) noexcept { return { a.x - b.x, a.y - b.y }; }
@@ -70,6 +72,13 @@ namespace Inkeys::CV
 		double Cross(Vec a, Vec b) noexcept { return a.x * b.y - a.y * b.x; }
 		double Length(Vec a) noexcept { return std::hypot(a.x, a.y); }
 		bool Finite(Vec a) noexcept { return std::isfinite(a.x) && std::isfinite(a.y); }
+
+		// 样本数先在浮点域封顶再转整数：极端但有限的输入（例如远处的停留点）直接转换会越出 size_t（未定义行为）。
+		std::size_t ClampedCount(double value, std::size_t limit) noexcept
+		{
+			if (!(value > 0.0)) return 0;
+			return value >= static_cast<double>(limit) ? limit : static_cast<std::size_t>(value);
+		}
 
 		double SignedAngle(Vec a, Vec b) noexcept
 		{
@@ -206,7 +215,10 @@ namespace Inkeys::CV
 			else
 			{
 				result.tier = LineTier::LargeScreen;
-				if (context.physicalScaleTrusted && context.millimetersPerDipX > 0.0f && context.millimetersPerDipY > 0.0f)
+				// 物理标尺的有效范围与闭合图形一致（ShapeRecognition 的 PhysicalScaleValid）；无效时按虚拟毫米。
+				if (context.physicalScaleTrusted && std::isfinite(context.millimetersPerDipX) && std::isfinite(context.millimetersPerDipY) &&
+					context.millimetersPerDipX >= 0.01f && context.millimetersPerDipY >= 0.01f &&
+					context.millimetersPerDipX <= 10.0f && context.millimetersPerDipY <= 10.0f)
 				{
 					result.ux = dipX * context.millimetersPerDipX;
 					result.uy = dipY * context.millimetersPerDipY;
@@ -214,7 +226,8 @@ namespace Inkeys::CV
 				}
 				else
 				{
-					const double shortSide = context.screenShortSideDip > 0.0f ? context.screenShortSideDip : 1080.0;
+					const double shortSide = std::isfinite(context.screenShortSideDip) && context.screenShortSideDip > 0.0f
+						? context.screenShortSideDip : 1080.0;
 					result.ux = dipX * 1000.0 / shortSide;
 					result.uy = dipY * 1000.0 / shortSide;
 				}
@@ -317,7 +330,8 @@ namespace Inkeys::CV
 			f.unitPerPixelX = static_cast<float>(ux);
 			f.unitPerPixelY = static_cast<float>(uy);
 			const TierParameters& p = kTiers[static_cast<std::size_t>(f.tier)];
-			f.minimumLength = p.minimumLength;
+			// 停留纠正是用户主动停住请求的，最短弦长放宽到各档的一半；书写判定仍按原最短长度区分线条与字迹。
+			f.minimumLength = static_cast<float>(p.minimumLength * (input.dwell ? kDwellMinimumLengthScale : 1.0));
 			const auto toUnit = [&](double x, double y) { return Vec{ x * ux, y * uy }; };
 
 			// 几何。
@@ -435,7 +449,7 @@ namespace Inkeys::CV
 			const Vec chordVector = Sub(b, a);
 			const double chord = Length(chordVector);
 			f.chord = static_cast<float>(chord);
-			if (!std::isfinite(chord) || chord <= 0.0 || (!input.motionPiece && chord < p.minimumLength))
+			if (!std::isfinite(chord) || chord <= 0.0 || (!input.motionPiece && chord < f.minimumLength))
 				return reject(LineRejectReason::TooShort);
 			const Vec u = Scale(chordVector, 1.0 / chord), n{ -u.y, u.x };
 			const auto frame = [&](Vec point) { const Vec d = Sub(point, a); return Vec{ Dot(d, u), Dot(d, n) }; };
@@ -528,8 +542,8 @@ namespace Inkeys::CV
 			for (std::size_t i = 0; i < samples.size(); ++i) local[i] = frame(samples[i]);
 			const double step = pathLength / static_cast<double>(samples.size() - 1);
 			// 端点抖动修正过的一端，抖动段不参与往复判定。
-			const std::size_t trimHead = f.startShift > 0.0f && step > 0.0 ? static_cast<std::size_t>(2.0 * p.endJitter / step) : 0;
-			const std::size_t trimTail = f.endShift > 0.0f && step > 0.0 ? static_cast<std::size_t>(2.0 * p.endJitter / step) : 0;
+			const std::size_t trimHead = f.startShift > 0.0f && step > 0.0 ? ClampedCount(2.0 * p.endJitter / step, samples.size()) : 0;
+			const std::size_t trimTail = f.endShift > 0.0f && step > 0.0 ? ClampedCount(2.0 * p.endJitter / step, samples.size()) : 0;
 
 			// 往复：超出死区的回退段累计（相对弦长）与最大回撤。
 			{
@@ -624,7 +638,7 @@ namespace Inkeys::CV
 			// Modeler 速度剖面：单峰度与显著峰谷（只取真实驱动的阶段；续接插值与停笔推进不作证据，也不跨段）。
 			// 停留模式不看速度：不建速度剖面，没有峰谷与修正证据，折角只按几何门槛。
 			std::vector<SpeedSample> model;
-			std::vector<std::size_t> peaks, valleys;
+			std::vector<std::size_t> peaks, valleys, valleyPeaks;
 			double modelPeak = 0.0;
 			if (!input.dwell)
 			{
@@ -683,11 +697,17 @@ namespace Inkeys::CV
 			}
 			SignificantPeaks(smoothSpeeds, peaks, valleys);
 			// 断触续接的前后两段不是同一次运动：前段收笔、后段起速不能拼成一个速度谷。
+			// 谷前的峰随谷一起保留：过滤后下标不再与 peaks 对应，修正证据要从这个谷自己的前峰算起。
 			{
-				std::vector<std::size_t> sameSegment;
+				std::vector<std::size_t> sameSegment, sameSegmentPeaks;
 				for (std::size_t k = 0; k < valleys.size(); ++k)
-					if (model[peaks[k]].segment == model[peaks[k + 1]].segment) sameSegment.push_back(valleys[k]);
+					if (model[peaks[k]].segment == model[peaks[k + 1]].segment)
+					{
+						sameSegment.push_back(valleys[k]);
+						sameSegmentPeaks.push_back(peaks[k]);
+					}
 				valleys.swap(sameSegment);
+				valleyPeaks.swap(sameSegmentPeaks);
 			}
 			f.speedPeaks = static_cast<std::uint32_t>(peaks.size());
 
@@ -753,7 +773,7 @@ namespace Inkeys::CV
 					const double length = Length(sum);
 					return length > 0.0 ? Scale(sum, 1.0 / length) : Vec{};
 				};
-				const Vec before = direction(peaks[k], valley), after = direction(valley, model.size() - 1);
+				const Vec before = direction(valleyPeaks[k], valley), after = direction(valley, model.size() - 1);
 				const Vec g = Sub(bLocal, at);
 				if (Length(before) == 0.0 || Length(after) == 0.0 || Length(g) < 2.0 * p.noise) break;
 				const double missBefore = std::abs(Cross(before, g)), missAfter = std::abs(Cross(after, g));
@@ -782,7 +802,7 @@ namespace Inkeys::CV
 			// 端部另看末端/起端小钩：端部一小段与主体方向的夹角。（逐笔运动模式在整体上判定几何。）
 			if (!input.motionPiece)
 			{
-				const std::size_t w = (std::max)(std::size_t{ 3 }, static_cast<std::size_t>(0.08 * chord / (std::max)(step, 1e-9)));
+				const std::size_t w = (std::max)(std::size_t{ 3 }, ClampedCount(0.08 * chord / (std::max)(step, 1e-9), samples.size()));
 				double best = 0.0;
 				std::size_t at = 0;
 				// 显著速度谷沿弦的位置；修正证据所在的谷不算（那是修正转向）。
@@ -809,7 +829,7 @@ namespace Inkeys::CV
 				if (cornerFound) return reject(LineRejectReason::Corner);
 				// 端部小钩：端部一段（弦长 6%，至少 3 倍抖动上限）与主体方向的夹角。
 				const double hookLength = (std::max)(0.06 * chord, 3.0 * p.endJitter);
-				const std::size_t hook = (std::min)(samples.size() / 4, static_cast<std::size_t>(hookLength / (std::max)(step, 1e-9)));
+				const std::size_t hook = (std::min)(samples.size() / 4, ClampedCount(hookLength / (std::max)(step, 1e-9), samples.size()));
 				if (hook >= 1 && samples.size() > 2 * hook + 2)
 				{
 					const Vec headBody = Sub(samples[samples.size() - 1 - hook], samples[hook]);
@@ -1769,6 +1789,8 @@ namespace Inkeys::CV
 				{
 					const Vec v = Sub(point, apex);
 					if (Length(v) < 2.0 * noise) continue;
+					// 翼长上限对所有点都成立：恰好落在杆轴线上的点不分侧，但沿杆远远重描的笔画也不能算进头部。
+					if (Length(v) > wingMaximum) { out.reason = ArrowRejectReason::WingLong; return out; }
 					const double lateral = Cross(d, v);
 					if (lateral == 0.0) continue;
 					sides[lateral > 0.0 ? 0 : 1].push_back(v);

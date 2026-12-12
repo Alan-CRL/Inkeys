@@ -641,7 +641,7 @@ namespace Inkeys::Log
 	}
 
 	bool WriteReliable(Channel channel, Module module, Level level, std::string_view text,
-		unsigned timeoutMilliseconds) noexcept
+		unsigned timeoutMilliseconds, bool countDropOnTimeout) noexcept
 	{
 		if (!ChannelEnabled(channel)) return false;
 		const LastErrorGuard lastError;
@@ -652,7 +652,8 @@ namespace Inkeys::Log
 			if (Enqueue(level, module, static_cast<std::uint8_t>(channel), text, false, false)) return true;
 			if (GetTickCount64() >= deadline)
 			{
-				CountDrop(level);
+				// 调用方会保留数据重试时，由它在最终放弃时计入丢弃。
+				if (countDropOnTimeout) CountDrop(level);
 				return false;
 			}
 			// 放不下时 Enqueue 已唤醒写线程；让出时间片等它交换缓冲后再试。

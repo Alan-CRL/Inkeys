@@ -6089,8 +6089,8 @@ namespace Inkeys::Drawing::Draw3
 				millimetersPerDip, shortSideDip);
 			const float dipPerPixel = std::sqrt(context.dipPerPixelX * context.dipPerPixelY);
 			const float pixelPerDip = std::isfinite(dipPerPixel) && dipPerPixel > 0.0f ? 1.0f / dipPerPixel : 1.0f;
-			// 路径下限：太短的笔画直线与形状都不会成立，免得白算（直线最短 120 DIP、形状短边 56 DIP 起）。
-			constexpr float kMinimumPathDip = 64.0f;
+			// 路径下限：太短的笔画直线与形状都不会成立，免得白算（停留时直线最短 60 DIP、形状短边 28 DIP 起，均为抬笔档的一半）。
+			constexpr float kMinimumPathDip = 32.0f;
 			runtime.dwell.Reset(diameterDip * pixelPerDip, kMinimumPathDip * pixelPerDip);
 			runtime.dwell.Observe(down.position.x, down.position.y, 0.0);
 			runtime.dwellEligible = true;

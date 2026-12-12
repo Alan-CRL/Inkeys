@@ -404,6 +404,12 @@ namespace
 		return (a == 0 && b == 0) || (std::isfinite(a) && std::isfinite(b) && a > 0 && b > 0);
 	}
 
+	// 线宽单位的参数还要换算成画布长度可表示：写出时按 units × width 编码，溢出会让整页无法保存。
+	bool V11PositivePairAtWidth(float a, float b, float width) noexcept
+	{
+		return V11PositivePair(a, b) && std::isfinite(a * width) && std::isfinite(b * width) && std::isfinite((a + b) * width);
+	}
+
 	bool V11ReadObjectStyle(const UInkShapeObject& root, ShapeStyle& style,
 		Draw3UInkV11FallbackCounts& counts)
 	{
@@ -431,13 +437,13 @@ namespace
 		// 自定义虚线与箭头头部（线宽单位）：缺省为预设；类型或取值不合法时回落预设并计回退。
 		float dashLength = 0, dashGap = 0;
 		const bool dashValid = V11ReadStylePair(*root.style, "x-inkeys-dashLength", "x-inkeys-dashGap", "dashLength", "dashGap",
-			dashLength, dashGap) && V11PositivePair(dashLength, dashGap);
+			dashLength, dashGap) && V11PositivePairAtWidth(dashLength, dashGap, style.width);
 		if (!dashValid) ++counts.dashArray;
 		style.dashLength = dashValid ? dashLength : 0;
 		style.dashGap = dashValid ? dashGap : 0;
 		float headLength = 0, headWidth = 0;
 		const bool headValid = V11ReadStylePair(*root.style, "x-inkeys-arrowHeadLength", "x-inkeys-arrowHeadWidth", {}, {},
-			headLength, headWidth) && V11PositivePair(headLength, headWidth);
+			headLength, headWidth) && V11PositivePairAtWidth(headLength, headWidth, style.width);
 		if (!headValid) ++counts.invalidShapeConstruction;
 		style.arrowHeadLength = headValid ? headLength : 0;
 		style.arrowHeadWidth = headValid ? headWidth : 0;

@@ -201,7 +201,8 @@ auto serviceDwellCorrection = [&]()
 		}
 		RuntimeStroke* runtime = findRuntime(flight);
 		// 校验：同一接触仍按着、仍在这次停留里（没离开停留范围）、开关开着、工具与视口没变、没有图形编辑焦点。
-		const char* reason = !enabled ? "disabled" : !runtime ? "contact_gone" :
+		// 已请求取消的任务一律丢弃：识别线程可能在取消前已算完，开关随后又被打开时不能再生效。
+		const char* reason = flight.cancelRequested ? "cancelled" : !enabled ? "disabled" : !runtime ? "contact_gone" :
 			runtime->ended || runtime->cancelled || runtime->awaitingReconnect ? "lifted" :
 			runtime->dwell.Epoch() != flight.epoch ? "moved_away" : runtime->shape.active ? "already_shape" :
 			runtime->tool != flight.tool ? "tool_changed" : runtime->palm.active || runtime->palmObservationOnly ? "palm" :

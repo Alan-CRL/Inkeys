@@ -231,12 +231,38 @@ namespace Inkeys::Drawing::Draw3
 			result.record = &record;
 			const std::span<const StoredInkPoint> points = record.points;
 			result.sampleCount = std::min(points.size(), kLookbackSamplesPerStroke);
-			for (std::size_t index = 0; index < result.sampleCount; ++index)
+			// 点多于样本数时按弧长等距取样：点密度随笔速变化，按序号取样会让慢速段（起收笔、停留）占满样本，漏掉图形主体。
+			double total = 0.0;
+			if (points.size() > kLookbackSamplesPerStroke)
+				for (std::size_t index = 1; index < points.size(); ++index)
+					total += std::hypot(static_cast<double>(points[index].x) - points[index - 1].x,
+						static_cast<double>(points[index].y) - points[index - 1].y);
+			if (total > 0.0 && std::isfinite(total))
 			{
-				const std::size_t source = result.sampleCount > 1
-					? index * (points.size() - 1) / (result.sampleCount - 1) : 0;
-				result.samples[index] = points[source];
+				std::size_t source = 0;
+				double walked = 0.0;
+				for (std::size_t index = 0; index < result.sampleCount; ++index)
+				{
+					const double target = total * static_cast<double>(index) / static_cast<double>(result.sampleCount - 1);
+					while (source + 1 < points.size())
+					{
+						const double next = walked + std::hypot(static_cast<double>(points[source + 1].x) - points[source].x,
+							static_cast<double>(points[source + 1].y) - points[source].y);
+						if (next > target) break;
+						walked = next;
+						++source;
+					}
+					result.samples[index] = points[source];
+				}
+				result.samples[result.sampleCount - 1] = points.back();
 			}
+			else
+				for (std::size_t index = 0; index < result.sampleCount; ++index)
+				{
+					const std::size_t source = result.sampleCount > 1
+						? index * (points.size() - 1) / (result.sampleCount - 1) : 0;
+					result.samples[index] = points[source];
+				}
 			result.bounds = record.bounds;
 			return result;
 		}
@@ -262,23 +288,64 @@ namespace Inkeys::Drawing::Draw3
 			return std::max({ linkDistancePx, 0.3f * std::min(width, height), 0.18f * (width + height) });
 		}
 
-		// 包围盒外扩连接距离后仍不相交，即“明确不符合”。
-		bool BoundsRelated(const InkPixelBounds& group, const InkPixelBounds& stroke, float distance) noexcept
-		{
-			return stroke.left <= group.right + distance && stroke.right >= group.left - distance &&
-				stroke.top <= group.bottom + distance && stroke.bottom >= group.top - distance;
-		}
-
-		// 轻量的闭合迹象：每个笔画端点都接到同组其它笔画上，或接回自身较远处。
-		// 只用于决定是否值得做完整评估，判定从宽；精确的缺口与尾巴限度由识别器执行。
+		// 轻量的闭合迹象：每个笔画端点都接到同组其它笔画上，或接回自身较远处；并且整组笔画连成一体
+		// （端点接到哪一笔就与它相连，整组只有一个连通分量）。夹着无关笔画、两个互不相接的图形都不成立，
+		// 所以回找不必按笔顺提前结束。只用于决定是否值得做完整评估，判定从宽；精确的缺口与尾巴限度由识别器执行。
 		bool SuffixLooksClosed(std::span<const LookbackStroke> suffix, float linkDistancePx,
 			float minimumShortSidePx) noexcept
 		{
+			if (suffix.empty() || suffix.size() > kMaximumCandidateStrokeCount) return false;
 			InkPixelBounds bounds = suffix.front().bounds;
 			for (const LookbackStroke& stroke : suffix) IncludeBounds(bounds, stroke.bounds);
 			if (ShortSide(bounds) < 0.8f * minimumShortSidePx) return false;
 			const float join = JoinDistance(bounds, linkDistancePx);
 			const float joinSquared = join * join;
+			// “先远离端点再绕回”的距离要求另按笔迹主方向上的尺寸估算：斜放的细长图形，轴对齐包围盒会把连接距离估大，
+			// 笔迹离端点最远也达不到两倍。取两者中较小的，只放宽、不比按包围盒估算更严。
+			float awaySquared = 4.0f * joinSquared;
+			{
+				double count = 0.0, meanX = 0.0, meanY = 0.0;
+				for (const LookbackStroke& stroke : suffix)
+					for (std::size_t index = 0; index < stroke.sampleCount; ++index)
+					{
+						meanX += stroke.samples[index].x; meanY += stroke.samples[index].y; count += 1.0;
+					}
+				if (count >= 2.0)
+				{
+					meanX /= count; meanY /= count;
+					double xx = 0.0, xy = 0.0, yy = 0.0;
+					for (const LookbackStroke& stroke : suffix)
+						for (std::size_t index = 0; index < stroke.sampleCount; ++index)
+						{
+							const double dx = stroke.samples[index].x - meanX, dy = stroke.samples[index].y - meanY;
+							xx += dx * dx; xy += dx * dy; yy += dy * dy;
+						}
+					const double angle = 0.5 * std::atan2(2.0 * xy, xx - yy);
+					const double ux = std::cos(angle), uy = std::sin(angle);
+					double alongLow = std::numeric_limits<double>::infinity(), alongHigh = -alongLow, acrossLow = alongLow, acrossHigh = -alongLow;
+					for (const LookbackStroke& stroke : suffix)
+						for (std::size_t index = 0; index < stroke.sampleCount; ++index)
+						{
+							const double dx = stroke.samples[index].x - meanX, dy = stroke.samples[index].y - meanY;
+							const double along = dx * ux + dy * uy, across = -dx * uy + dy * ux;
+							alongLow = (std::min)(alongLow, along); alongHigh = (std::max)(alongHigh, along);
+							acrossLow = (std::min)(acrossLow, across); acrossHigh = (std::max)(acrossHigh, across);
+						}
+					InkPixelBounds oriented = {};
+					oriented.right = static_cast<float>(alongHigh - alongLow);
+					oriented.bottom = static_cast<float>(acrossHigh - acrossLow);
+					const float orientedJoin = JoinDistance(oriented, linkDistancePx);
+					if (std::isfinite(orientedJoin)) awaySquared = (std::min)(awaySquared, 4.0f * orientedJoin * orientedJoin);
+				}
+			}
+			// 连通分量（并查集）：笔画数不超过回找上限。
+			std::array<std::size_t, kMaximumCandidateStrokeCount> parent{};
+			for (std::size_t s = 0; s < suffix.size(); ++s) parent[s] = s;
+			const auto rootOf = [&](std::size_t s)
+			{
+				while (parent[s] != s) s = parent[s] = parent[parent[s]];
+				return s;
+			};
 			// 注意 windows.h 把 near 定义成了宏，不能用作标识符。
 			const auto withinJoin = [&](const StoredInkPoint& a, const StoredInkPoint& b)
 			{
@@ -302,15 +369,17 @@ namespace Inkeys::Drawing::Draw3
 					}
 					// 只看沿路径相隔至少四成的部分，并且不与端点自身比较。
 					const std::size_t skip = std::max<std::size_t>(1, stroke.sampleCount * 2 / 5);
-					if (farthestSquared >= 4.0f * joinSquared)
+					if (farthestSquared >= awaySquared)
 						for (std::size_t index = skip; index < stroke.sampleCount && !joined; ++index)
 							joined = withinJoin(endpoint, atStart ? stroke.samples[index] : stroke.samples[stroke.sampleCount - 1 - index]);
-					for (std::size_t other = 0; other < suffix.size() && !joined; ++other)
+					// 其它笔画：即使已接回自身也逐一检查，接到的笔画与它连成一体。
+					for (std::size_t other = 0; other < suffix.size(); ++other)
 					{
 						if (other == s) continue;
 						// 与其它笔画比较用点到线段的距离：采样点稀疏时端点可能落在两个采样点之间。
 						const LookbackStroke& target = suffix[other];
-						for (std::size_t index = 0; index + 1 < target.sampleCount && !joined; ++index)
+						bool touches = false;
+						for (std::size_t index = 0; index + 1 < target.sampleCount && !touches; ++index)
 						{
 							const StoredInkPoint& a = target.samples[index];
 							const StoredInkPoint& b = target.samples[index + 1];
@@ -319,12 +388,18 @@ namespace Inkeys::Drawing::Draw3
 							const float along = lengthSquared > 0.0f
 								? std::clamp(((endpoint.x - a.x) * ax + (endpoint.y - a.y) * ay) / lengthSquared, 0.0f, 1.0f) : 0.0f;
 							const float dx = endpoint.x - (a.x + ax * along), dy = endpoint.y - (a.y + ay * along);
-							joined = dx * dx + dy * dy <= joinSquared;
+							touches = dx * dx + dy * dy <= joinSquared;
 						}
+						if (!touches) continue;
+						joined = true;
+						parent[rootOf(s)] = rootOf(other);
 					}
 					if (!joined) return false;
 				}
 			}
+			const std::size_t root = rootOf(0);
+			for (std::size_t s = 1; s < suffix.size(); ++s)
+				if (rootOf(s) != root) return false;
 			return true;
 		}
 
@@ -1541,12 +1616,11 @@ namespace Inkeys::Drawing::Draw3
 					ShapeCandidateCollectionStopReason::InvalidDpiScale;
 				return std::nullopt;
 			}
-			// 回找：从最新一笔逐笔向前，样式一致且几何相关才并入；先按从新到旧收集。
+			// 回找：从最新一笔逐笔向前收集连续、样式一致的笔画；先按从新到旧收集。
 			std::vector<LookbackStroke> candidates;
 			candidates.reserve(kMaximumCandidateStrokeCount);
 			const RecognitionStroke* reference = nullptr;
 			float linkDistancePx = 0.0f, minimumShortSidePx = 0.0f;
-			InkPixelBounds groupBounds = {};
 			CV::ShapeRecognitionContext referenceContext = baseContext;
 			ShapeCandidateCollectionStopReason stop = ShapeCandidateCollectionStopReason::None;
 			for (std::size_t offset = 0; offset < window.size(); ++offset)
@@ -1574,27 +1648,32 @@ namespace Inkeys::Drawing::Draw3
 						CV::ResolveShapeRecognitionThresholds(referenceContext);
 					linkDistancePx = std::max(3.0f * thresholds.minimumEdgeBandDip,
 						0.25f * thresholds.minimumShortSideDip) * dpiScale;
-					minimumShortSidePx = thresholds.minimumShortSideDip * dpiScale;
-					groupBounds = lookback.bounds;
+					// 闭合预筛的尺寸下限要与完整评估一致：停留时取停留档（最小短边减半）。
+					// 闭合迹象要求笔迹离端点至少两倍连接距离：低于抬笔下限的小图形按“短边 / 抬笔下限”缩小连接距离（不低于停留下限的比例），
+					// 不缩小时停留档允许的小图形永远过不了预筛；不小于抬笔下限时沿用原值，不比抬笔时更严。
+					CV::ShapeRecognitionContext sizeContext = referenceContext;
+					sizeContext.dwell = options.dwell;
+					const float sizeMinimumDip = CV::ResolveShapeRecognitionThresholds(sizeContext).minimumShortSideDip;
+					if (thresholds.minimumShortSideDip > 0.0f && sizeMinimumDip < thresholds.minimumShortSideDip)
+						linkDistancePx *= std::clamp(ShortSide(lookback.bounds) / (thresholds.minimumShortSideDip * dpiScale),
+							sizeMinimumDip / thresholds.minimumShortSideDip, 1.0f);
+					// 尺寸下限还不得严于整组的档：多笔来源不一致时完整评估按间接输入档，标尺不一致时按屏幕比例档，取其中最宽松的。
+					float prefilterMinimumDip = sizeMinimumDip;
+					CV::ShapeRecognitionContext fallback = sizeContext;
+					fallback.inputClass = CV::ShapeInputClass::Indirect;
+					prefilterMinimumDip = (std::min)(prefilterMinimumDip, CV::ResolveShapeRecognitionThresholds(fallback).minimumShortSideDip);
+					fallback = sizeContext;
+					fallback.physicalScaleTrusted = false;
+					prefilterMinimumDip = (std::min)(prefilterMinimumDip, CV::ResolveShapeRecognitionThresholds(fallback).minimumShortSideDip);
+					minimumShortSidePx = prefilterMinimumDip * dpiScale;
 				}
 				else if (!StylesMatch(record.style, reference->style))
 				{
 					stop = ShapeCandidateCollectionStopReason::StyleMismatch;
 					break;
 				}
-				else
-				{
-					// 连接距离按“当前组与待并入笔画的并集”估算：末笔是一条短边时，只看当前组会把合法的接头截断。
-					InkPixelBounds combined = groupBounds;
-					IncludeBounds(combined, lookback.bounds);
-					if (!BoundsRelated(groupBounds, lookback.bounds, JoinDistance(combined, linkDistancePx)))
-					{
-						// 明确不符合：到此结束，不再处理更早的笔画。
-						stop = ShapeCandidateCollectionStopReason::UnrelatedStroke;
-						break;
-					}
-					groupBounds = combined;
-				}
+				// 不按“与已并入的笔是否相邻”提前结束：图形的笔画只要求是连续的一段，与笔顺无关
+				// （先画两条对边时，它们要靠更早的笔才连得上）。夹着无关笔画的后缀由下面的连通判断排除。
 				candidates.push_back(lookback);
 				if (diagnostics)
 				{
@@ -1695,7 +1774,10 @@ namespace Inkeys::Drawing::Draw3
 			}
 			if (cancelled()) return std::nullopt;
 			// 全部候选组评估完才选结果；未支持输出的闭合模型同样保留竞争资格。
-			const auto selection = CV::SelectShapeHypothesis(hypotheses, referenceContext);
+			// 最终仲裁按本次任务的档位：停留时最低置信度与组内评估一样放宽，不能退回抬笔档。
+			CV::ShapeRecognitionContext selectionContext = referenceContext;
+			selectionContext.dwell = options.dwell;
+			const auto selection = CV::SelectShapeHypothesis(hypotheses, selectionContext);
 			if (diagnostics) { diagnostics->selectionReason = selection.rejectionReason; diagnostics->selectionMargin = selection.margin; }
 			if (selection.rejectionReason != CV::ShapeRecognitionRejectReason::None) return std::nullopt;
 			const auto& winner = hypotheses[selection.index];
@@ -2719,6 +2801,8 @@ namespace Inkeys::Drawing::Draw3
 				frontOffset = 0;
 				logWriteFailures = 0;
 				++droppedLogBlocks;
+				// 重试期间的超时不计丢弃，最终放弃时计一次。
+				::Inkeys::Log::RecordDropped(::Inkeys::Log::Level::Info);
 				return;
 			}
 			logWriteFailures = 0;
@@ -2788,7 +2872,7 @@ namespace Inkeys::Drawing::Draw3
 						lock.unlock();
 						WriteShapeRecognitionStartupMarker();
 						const bool written = ::Inkeys::Log::WriteReliable(::Inkeys::Log::Channel::ShapeRecognition,
-							::Inkeys::Log::Module::Draw3, ::Inkeys::Log::Level::Info, chunk, kLogWriteTimeoutMilliseconds);
+							::Inkeys::Log::Module::Draw3, ::Inkeys::Log::Level::Info, chunk, kLogWriteTimeoutMilliseconds, false);
 						lock.lock();
 						FinishLogChunkLocked(chunk.size(), written);
 						continue;

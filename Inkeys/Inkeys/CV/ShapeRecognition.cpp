@@ -1508,13 +1508,15 @@ namespace Inkeys::CV
 		ShapeRecognitionThresholds t = ResolveLiftShapeRecognitionThresholds(context);
 		if (context.dwell)
 		{
-			// 停留纠正放宽（初值，靠实机标定）：轮廓带容差 ×1.3、最低置信度 −0.08；尺寸、长宽比、闭合门槛不变。
-			constexpr float kDwellBandScale = 1.3f, kDwellConfidenceDrop = 0.08f;
+			// 停留纠正放宽（初值，靠实机标定）：轮廓带容差 ×1.3、最低置信度 −0.08、最小短边各档减半；长宽比、闭合门槛不变。
+			constexpr float kDwellBandScale = 1.3f, kDwellConfidenceDrop = 0.08f, kDwellShortSideScale = 0.5f;
 			t.minimumEdgeBandDip *= kDwellBandScale;
 			t.maximumEdgeBandDip *= kDwellBandScale;
 			t.edgeBandShortSideRatio *= kDwellBandScale;
 			t.maximumEdgeBandShortSideRatio *= kDwellBandScale;
 			t.minimumConfidence -= kDwellConfidenceDrop;
+			// 只缩绝对短边；“短边不低于 8 倍笔宽”保留，粗笔仍挡住过小的图形。
+			t.minimumShortSideDip *= kDwellShortSideScale;
 		}
 		return t;
 	}

@@ -1674,9 +1674,10 @@ namespace
 				fixture.Append(EllipseArc({ 1100, 700 }, 110, 110, 0, 20, 360, 1.6f)),
 				"fixture: distant rectangle and circle append")) return failures + 1;
 			const auto plan = CheckPlan(failures, fixture, 1, "E14 a distant earlier stroke is left out of the correction", &dataset);
-			if (!Expect(dataset.collectionStopReason == ShapeCandidateCollectionStopReason::UnrelatedStroke &&
-				dataset.collectedStrokeCount == 1 && dataset.attempts.size() <= 1,
-				"E14 lookback stops at the first unrelated stroke with at most one full evaluation"))
+			// 回找不再按几何提前结束：远处的旧图形会被收集，但它与圆不连通，只评估圆自己这一组。
+			if (!Expect(dataset.collectedStrokeCount == 2 && dataset.evaluatedSuffixes == std::vector<std::size_t>{ 1 } &&
+				dataset.attempts.size() <= 1,
+				"E14 the distant stroke is never evaluated together with the circle"))
 			{
 				++failures;
 				DumpDataset(dataset);
@@ -1735,12 +1736,68 @@ namespace
 				fixture.Append(edges[2]) && fixture.Append(edges[3]),
 				"fixture: interrupted rectangle appends")) return failures + 1;
 			CheckPlan(failures, fixture, 0, "E17 a rectangle interrupted by an unrelated stroke is not corrected", &dataset);
-			if (!Expect(dataset.collectionStopReason == ShapeCandidateCollectionStopReason::UnrelatedStroke &&
-				dataset.collectedStrokeCount == 2,
-				"E17 lookback stops at the unrelated stroke"))
+			// 回找按笔顺不再提前结束；夹着无关线的后缀都不连通，一个也不评估。
+			if (!Expect(dataset.collectedStrokeCount == 5 && dataset.evaluatedSuffixes.empty(),
+				"E17 no suffix spanning the unrelated stroke is evaluated"))
 			{
 				++failures;
 				DumpDataset(dataset);
+			}
+		}
+
+		// E18：四笔矩形最后两笔是对边（左、右、上、下；细长矩形上、下、左、右），与笔顺无关都要纠正。
+		{
+			const Path square = { { 0, 0 }, { 200, 0 }, { 200, 200 }, { 0, 200 } };
+			const auto edges = EdgeStrokes(square, 2.0f); // 上、右、下、左
+			CanvasFixture fixture(0x2C);
+			if (!Expect(fixture.Append(edges[3]) && fixture.Append(edges[1]) &&
+				fixture.Append(edges[0]) && fixture.Append(edges[2]),
+				"fixture: left-right-top-bottom square appends")) return failures + 1;
+			const auto plan = CheckPlan(failures, fixture, 4, "E18 a square drawn left, right, top, bottom is corrected", &dataset);
+			if (plan && !Expect(ReplacementPreset(*plan) == draw3::shapes::PresetKind::Rectangle,
+				"E18 the left-right-top-bottom square becomes a rectangle")) ++failures;
+
+			const Path slim = { { 0, 0 }, { 400, 0 }, { 400, 100 }, { 0, 100 } };
+			const auto slimEdges = EdgeStrokes(slim, 2.0f);
+			CanvasFixture slimFixture(0x2D);
+			if (!Expect(slimFixture.Append(slimEdges[0]) && slimFixture.Append(slimEdges[2]) &&
+				slimFixture.Append(slimEdges[3]) && slimFixture.Append(slimEdges[1]),
+				"fixture: top-bottom-left-right slim rectangle appends")) return failures + 1;
+			const auto slimPlan = CheckPlan(failures, slimFixture, 4,
+				"E18 a 4:1 rectangle drawn top, bottom, left, right is corrected", &dataset);
+			if (slimPlan && !Expect(ReplacementPreset(*slimPlan) == draw3::shapes::PresetKind::Rectangle,
+				"E18 the slim rectangle becomes a rectangle")) ++failures;
+		}
+
+		// E19：连续画两个互不相接的圆，不作为一组评估；最新的圆单独纠正。
+		{
+			CanvasFixture fixture(0x2E);
+			if (!Expect(fixture.Append(EllipseArc({ 300, 300 }, 80, 80, 0, 20, 360, 1.2f)) &&
+				fixture.Append(EllipseArc({ 700, 300 }, 80, 80, 0, 20, 360, 1.2f)),
+				"fixture: two separate circles append")) return failures + 1;
+			const auto plan = CheckPlan(failures, fixture, 1, "E19 the latest of two separate circles is corrected on its own", &dataset);
+			if (!Expect(dataset.collectedStrokeCount == 2 && dataset.evaluatedSuffixes == std::vector<std::size_t>{ 1 },
+				"E19 two disconnected circles are never evaluated as one group"))
+			{
+				++failures;
+				DumpDataset(dataset);
+			}
+			if (plan && !Expect(ReplacementPreset(*plan) == draw3::shapes::PresetKind::Circle,
+				"E19 the latest circle becomes a circle")) ++failures;
+		}
+
+		// E20：45° 斜放的 200×44 单笔椭圆（从短轴端点起笔）。按轴对齐包围盒估算的“远离端点”要求过严，不能挡在完整评估之外。
+		{
+			CanvasFixture fixture(0x2F);
+			if (!Expect(fixture.Append(EllipseArc({ 500, 500 }, 100, 22, 45, 90, 360, 0.5f)),
+				"fixture: rotated slim ellipse appends")) return failures + 1;
+			ShapeRecognitionDatasetDiagnostics slimEllipse;
+			(void)BuildShapeCorrectionPlan(*fixture.canvas, fixture.history, 1.0f, &slimEllipse);
+			if (!Expect(slimEllipse.evaluatedSuffixes == std::vector<std::size_t>{ 1 },
+				"E20 a rotated slim single-stroke ellipse reaches full evaluation"))
+			{
+				++failures;
+				DumpDataset(slimEllipse);
 			}
 		}
 
@@ -2526,6 +2583,43 @@ namespace
 				"a format 7 dataset replays the line judgement with the same result")) ++failures;
 			std::filesystem::remove_all(folder, error);
 		}
+		{
+			// 停留纠正的小图形：直径 32 DIP 的单笔圆低于抬笔下限（间接输入 56），但不低于停留下限（28）。
+			// 闭合预筛的连接距离须随停留下限一起缩小，否则“离端点至少两倍连接距离”永远不成立。
+			using namespace Inkeys::Drawing::Draw3;
+			auto value = std::make_shared<RecognitionStroke>();
+			value->originId = 8;
+			value->item = RenderItemId{ 4, 1 };
+			value->pageGuid = CanvasFixture::Guid(43);
+			value->sceneGeneration = 1;
+			value->contentStampBefore = 1;
+			value->contentStampAfter = 2;
+			value->style = PenStyle();
+			value->endReason = RecognitionStrokeEndReason::PenUp;
+			constexpr int kSteps = 220;
+			for (int i = 0; i <= kSteps; ++i)
+			{
+				const double angle = 2.0 * 3.14159265358979323846 * 1.03 * i / kSteps;
+				value->points.push_back({ static_cast<float>(300.0 + 16.0 * std::cos(angle)),
+					static_cast<float>(300.0 + 16.0 * std::sin(angle)), 3.0f });
+			}
+			(void)FinalizeRecognitionStrokeBounds(*value);
+			const auto run = [&](bool dwell) -> std::optional<RecognitionProposal>
+			{
+				RecognitionScheduler scheduler;
+				scheduler.AcceptRecord(value, 0);
+				std::optional<RecognitionJob> job = scheduler.NextJob(1u, true, 0);
+				if (!job) return std::nullopt;
+				job->dwell = dwell;
+				job->holdPoint = { value->points.back().x, value->points.back().y, 0.0f };
+				bool cancelled = false;
+				return RecognizeJob(*job, nullptr, cancelled, nullptr);
+			};
+			const auto lift = run(false), dwell = run(true);
+			if (!Expect(!lift && dwell && dwell->result && dwell->result->type == Inkeys::CV::ShapeType::Ellipse,
+				"a 32 DIP circle is corrected on dwell but not on lift-up"))
+				++failures;
+		}
 		return failures;
 	}
 
@@ -3113,7 +3207,7 @@ namespace
 			}
 		}
 		{
-			// 形状门槛：停留模式放宽轮廓带与最低置信度，其余不变。
+			// 形状门槛：停留模式放宽轮廓带与最低置信度，最小短边减半，其余不变。
 			Inkeys::CV::ShapeRecognitionContext lift;
 			lift.inputClass = Inkeys::CV::ShapeInputClass::ScreenPen;
 			Inkeys::CV::ShapeRecognitionContext dwell = lift;
@@ -3122,8 +3216,10 @@ namespace
 			const auto b = Inkeys::CV::ResolveShapeRecognitionThresholds(dwell);
 			check(b.minimumEdgeBandDip > a.minimumEdgeBandDip && b.maximumEdgeBandDip > a.maximumEdgeBandDip &&
 				b.edgeBandShortSideRatio > a.edgeBandShortSideRatio && b.minimumConfidence < a.minimumConfidence &&
-				b.minimumShortSideDip == a.minimumShortSideDip && b.maximumGapPerimeterRatio == a.maximumGapPerimeterRatio,
-				"dwell relaxes only the shape error thresholds");
+				b.minimumShortSideDip == 0.5f * a.minimumShortSideDip &&
+				b.minimumShortSideWidthMultiple == a.minimumShortSideWidthMultiple &&
+				b.maximumGapPerimeterRatio == a.maximumGapPerimeterRatio,
+				"dwell relaxes the shape error thresholds and halves the minimum short side");
 		}
 		return failures;
 	}
@@ -3930,7 +4026,22 @@ int RunDraw3ShapeRecognitionReplay(const char* logPath, const char* outputPath)
 		return 1;
 	}
 	std::ofstream file;
-	if (outputPath) file.open(outputPath, std::ios::binary | std::ios::trunc);
+	if (outputPath)
+	{
+		// 输出与输入是同一文件时，按截断方式打开会先清空原始日志（实测数据无法恢复）。
+		std::error_code sameError;
+		if (std::filesystem::equivalent(logPath, outputPath, sameError))
+		{
+			std::cerr << "[Draw3ShapeRecognitionReplay] output is the input log: " << outputPath << '\n';
+			return 1;
+		}
+		file.open(outputPath, std::ios::binary | std::ios::trunc);
+		if (!file)
+		{
+			std::cerr << "[Draw3ShapeRecognitionReplay] cannot open " << outputPath << '\n';
+			return 1;
+		}
+	}
 	std::ostream& output = outputPath ? static_cast<std::ostream&>(file) : std::cout;
 
 	const auto field = [](std::string_view line, std::string_view key) -> std::string
