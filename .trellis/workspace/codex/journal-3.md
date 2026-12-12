@@ -928,3 +928,25 @@ Migrated live deploy.json/pptcom_configuration.json fields into Inkeys::Config w
 ### Next Steps
 
 - 阈值按实机日志再微调（可选）；均未 push
+
+
+## Session 204: 形状纠正收尾：停留门槛减半、全分支审查与回找连通性
+<!-- trellis-session: v=2 fp=5dd65fd890290c7c -->
+
+**Date**: 2026-12-12
+**Task**: 形状纠正收尾：停留门槛减半、全分支审查与回找连通性
+**Branch**: `feature/recognition`
+
+### Summary
+
+停留纠正的直线/图形最小门槛在各设备档减半，闭合连接距离随尺寸缩放；Codex Astra 全分支审查修正 11 项；形状回找改为按整段连通判断（任意笔顺的四笔矩形可纠正），斜放细长椭圆可进入完整评估；实机通过，任务已归档。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `bcacff07` | feat(draw3): halve dwell thresholds, group lookback by connectivity, fix review findings |
+
+### Status
+
+[OK] **Completed**
