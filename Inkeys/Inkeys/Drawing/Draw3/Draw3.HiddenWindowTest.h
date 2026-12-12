@@ -168,4 +168,7 @@ namespace Inkeys::Drawing::Draw3
 	int RunLaserRasterFailureTest() noexcept;
 	// 真实隐藏 ULW/Host：辅助读回按需、owner 隐藏回执回收及重入完整帧。
 	int RunAuxiliaryPresentationResourceLifecycleTest() noexcept;
+	// 隐藏 ULW 夹具 + 录制后端：在真实绘制循环下录制 / 比对触觉命令轨迹（E0 基线）。
+	// 环境变量 INKEYS_HAPTIC_TRACE_UPDATE=1 重写基线，INKEYS_HAPTIC_TRACE_ONLY=<ID> 只跑一个场景。
+	int RunHapticTraceTest() noexcept;
 }

@@ -101,6 +101,10 @@ import Inkeys.Drawing.Draw3.pen_cursor;
 import Inkeys.Drawing.Draw3.canvas_debug;
 import Inkeys.Drawing.Draw3.dirty_region;
 
+// 触觉轨迹自检接缝（E0）：trace_ 为空（生产）时不执行；参数只读已有值，不改变求值顺序。
+#define HAPTIC_TRACE(...) do { if (trace_) trace_->Mark(::Inkeys::Drawing::Draw3::Haptics::TraceEvent{ __VA_ARGS__ }); } while (false)
+#define HAPTIC_TRACE_SITE(site) HAPTIC_TRACE(.point = ::Inkeys::Drawing::Draw3::Haptics::TracePoint::Site, .a = (site))
+
 namespace Inkeys::Drawing::Draw3
 {
 	namespace
@@ -8079,7 +8083,7 @@ namespace Inkeys::Drawing::Draw3
 				return HapticToolFeedback::Highlighter;
 			case DrawingTool::Eraser:
 				return HapticToolFeedback::Eraser;
-			default:
+			default: // 激光笔与软笔 / 硬笔同用 InkContinuous（实机 12-12 用户裁定）
 				return HapticToolFeedback::Pen;
 			}
 		}
@@ -23272,10 +23276,12 @@ namespace Inkeys::Drawing::Draw3
 			metricsFailures == 0 && contentProofFailures == 0 && desktopSnapshotFailures == 0 ? 0 : 1;
 	}
 
+	#include "Draw3.HapticArbiter.inl"
+
 	DrawingController::DrawingController(ContactInputCoordinator& input, WindowController& window, InkRenderer& renderer,
 		std::shared_ptr<TargetPresentationSessions> sessions, StrokeModelConfiguration configuration,
 		DrawingControllerRuntimeObserver observer,
-		RuntimeMetricsSession* metrics, PenHapticFeedback* haptics, Haptics::ClickMailbox* hapticClicks,
+		RuntimeMetricsSession* metrics, IHapticBackend* haptics, Haptics::ClickMailbox* hapticClicks,
 		DevicePerformanceLedger* devicePerformance)
 		: input_(input), window_(window), renderer_(renderer),
 		sessions_(std::move(sessions)), presentation_(sessions_->Active()), configuration_(std::move(configuration)), observer_(observer),
@@ -23289,7 +23295,7 @@ namespace Inkeys::Drawing::Draw3
 		laserHoldDurationSeconds_(std::isfinite(configuration_.laserHoldDurationSeconds) &&
 			configuration_.laserHoldDurationSeconds >= 0.0
 			? configuration_.laserHoldDurationSeconds : 1.0), metrics_(metrics),
-			metricsState_(DrawingControllerMetricsState::Prepare(metrics)), haptics_(haptics), hapticClicks_(hapticClicks),
+			metricsState_(DrawingControllerMetricsState::Prepare(metrics)), hapticArbiter_(std::make_unique<HapticArbiter>(haptics, hapticClicks)), hapticClicks_(hapticClicks),
 			devicePerformance_(devicePerformance)
 	{
 		// 指标预备失败仅关闭诊断，不能影响正常输入/模型/画质或启动。
@@ -23323,7 +23329,9 @@ namespace Inkeys::Drawing::Draw3
 			configuration_.dpiScale);
 		renderer_.ConfigureShapePrimitives(configuration_.dpiScale);
 		renderer_.ConfigureLaserParticles(configuration_.laserParticleConfig);
-		if (haptics_) haptics_->SetEnabled(configuration_.hapticFeedbackEnabled);
+		trace_ = observer_.hapticTrace; // 触觉轨迹自检接缝；生产为空。
+		hapticArbiter_->SetTrace(trace_);
+		hapticArbiter_->Configure(configuration_.hapticFeedbackEnabled);
 	}
 
 	DrawingController::~DrawingController() = default;
@@ -23853,12 +23861,9 @@ namespace Inkeys::Drawing::Draw3
 	void DrawingController::Run()
 	{
 		lastBoundViewRevision_ = 0;
-		bool hapticCanvasBound = false;
-		bool previousDrawingHapticsEnabled = drawingHapticsEnabled_;
-		uint64_t hapticCanvasRevision = 0;
-		Haptics::CanvasPointerRequest hapticCanvasPointer;
-		DrawingTool hapticPresetTool = DrawingTool::Pen;
-		Haptics::Click hapticUiSource;
+		hapticArbiter_->OnRunStart(drawingHapticsEnabled_);
+		// 原 Run 局部触觉状态（含 Click 凭据）在 Run 退出时析构；仲裁器在同一作用域结束时释放。
+		struct HapticRunScope { HapticArbiter& arbiter; ~HapticRunScope() { arbiter.OnRunScopeEnd(); } } hapticRunScope{ *hapticArbiter_ };
 		if (metricsState_) metricsState_->BeginPrewarm();
 		struct MetricsRunExit
 		{
@@ -24045,7 +24050,7 @@ namespace Inkeys::Drawing::Draw3
 			if (!hapticClicks_) return false;
 			const char* rejection = nullptr;
 			const bool accepted = hapticClicks_->Publish(click, Haptics::ButtonContext(hapticClicks_->Run()),
-				GetTickCount64(), &rejection);
+				hapticNow(), &rejection);
 			if (accepted) (void)input_.PublishControlWake();
 			else HapticDiagnostics::Log("host_click", "reason=%s pointer=%u surface=%s",
 				rejection ? rejection : "none", click ? click->pointerId : 0, surface);
@@ -24053,6 +24058,8 @@ namespace Inkeys::Drawing::Draw3
 		};
 		ShapeEditorLayer::ActionQueue localShapeActions;
 		std::unique_ptr<ShapeEditorLayer> shapeLayer;
+		// 形状编辑层认领、按在画布控制点 / 主体上的笔接触与其 tablet cursor（触觉书写波形，实机 12-12）。
+		struct ShapeHapticDrag { RoutedContactId id{}; std::uint32_t cursor = 0; } shapeHapticDrag;
 		std::shared_ptr<WhiteboardControlsHost> controlsHost;
 		std::uint64_t controlsRegistration = 0, controlsTargetGeneration = 0, controlsRevision = 0;
 		bool controlsFrozen = false, controlsTransitionPending = false;
@@ -24849,13 +24856,6 @@ namespace Inkeys::Drawing::Draw3
 			return static_cast<unsigned>(std::count_if(active.begin(), active.end(), [](const RuntimeStroke* runtime)
 				{ return runtime && runtime->metricDeviceType == InputDeviceType::Pen && !runtime->ended && !runtime->awaitingReconnect; }));
 		};
-		const auto canvasHapticsAvailable = [&]() noexcept
-		{
-			return drawingHapticsEnabled_ && hapticCanvasBound && hapticCanvasRevision == window_.HapticPointerRevision() && (hapticPenContacts() <= 1) &&
-				Haptics::ContinuousAllowed(window_.SelectionMode(), window_.HapticSurfaceVisible(),
-					window_.ActiveTool() == DrawingTool::Laser, input_.AdmissionBlocked(),
-					input_.HasQuarantinedContacts(), window_.TouchPanActive(), window_.PenContactSuppressedForTouchPan());
-		};
 		uint64_t nextDiagnosticStrokeId = 0;
 		auto publishPenDiagnostics = [&](const RuntimeStroke& runtime,
 			std::span<const InkPoint> visible)
@@ -24932,6 +24932,135 @@ namespace Inkeys::Drawing::Draw3
 		std::vector<CanvasDebugProbeContact> debugProbeContacts;
 		debugProbeContacts.reserve(kPreheatedStrokeCount);
 		bool suppressPenUntilRelease = false;
+		// 触觉仲裁器的环境适配（E1）：成员与原变量同名，门禁与诊断表达式逐字承接原代码（G4）；均在绘制线程原位置读取。
+		struct HapticEnvironmentAdapter final : IHapticEnvironment
+		{
+			WindowController& window_;
+			ContactInputCoordinator& input_;
+			const bool& drawingHapticsEnabled_;
+			std::vector<RuntimeStroke*>& active;
+			CanvasPanInput& canvasPan;
+			const bool& suppressPenUntilRelease;
+			const decltype(hapticPenContacts)& hapticPenContacts;
+			TransparentPresentationController& presentation;
+			Haptics::ITraceSink* trace;
+			const std::unique_ptr<ShapeEditorLayer>& shapeLayer;
+			const ShapeHapticDrag& shapeDrag;
+			HapticEnvironmentAdapter(WindowController& window, ContactInputCoordinator& input, const bool& drawingEnabled,
+				std::vector<RuntimeStroke*>& strokes, CanvasPanInput& pan, const bool& suppressed, const decltype(hapticPenContacts)& penContacts,
+				TransparentPresentationController& scene, Haptics::ITraceSink* traceSink, const std::unique_ptr<ShapeEditorLayer>& shapes,
+				const ShapeHapticDrag& drag) noexcept
+				: window_(window), input_(input), drawingHapticsEnabled_(drawingEnabled), active(strokes), canvasPan(pan),
+				suppressPenUntilRelease(suppressed), hapticPenContacts(penContacts), presentation(scene), trace(traceSink),
+				shapeLayer(shapes), shapeDrag(drag) {}
+			bool DrawingHapticsEnabled() override { return drawingHapticsEnabled_; }
+			std::uint64_t PointerRevision() override { return window_.HapticPointerRevision(); }
+			bool FrameContinuousAllowed() override
+			{
+				return (hapticPenContacts() <= 1) && Haptics::ContinuousAllowed(window_.SelectionMode(),
+					window_.HapticSurfaceVisible(),
+					input_.AdmissionBlocked(), input_.HasQuarantinedContacts(), canvasPan.TouchPanHeld(),
+					suppressPenUntilRelease || window_.PenContactSuppressedForTouchPan());
+			}
+			bool CanvasGateOpen() override
+			{
+				return (hapticPenContacts() <= 1) &&
+					Haptics::ContinuousAllowed(window_.SelectionMode(), window_.HapticSurfaceVisible(),
+					input_.AdmissionBlocked(),
+					input_.HasQuarantinedContacts(), window_.TouchPanActive(), window_.PenContactSuppressedForTouchPan());
+			}
+			bool TakePointerLeave() override { return window_.ConsumeHapticPointerLeave(); }
+			std::int64_t PointerLeaveQpc() override { return window_.HapticPointerLeaveQpc(); }
+			bool TakePointer(Haptics::CanvasPointerRequest& pointer) override { return window_.ConsumeHapticPointer(pointer); }
+			void ResetPointer() override { window_.ResetHapticPointer(); }
+			DrawingTool ActiveTool() override { return window_.ActiveTool(); }
+			unsigned PenContacts() override { return hapticPenContacts(); }
+			std::size_t ActiveCount() override { return active.size(); }
+			bool ActiveStrokeSkipped(std::size_t index) override
+			{
+				const auto* runtime = active[index];
+				return !runtime || runtime->metricDeviceType != InputDeviceType::Pen || runtime->ended || runtime->awaitingReconnect;
+			}
+			const SpeedEraser::InputSource& ActiveStrokeSource(std::size_t index) override { return active[index]->lastInputSnapshot.source; }
+			bool ActiveStrokeEligible(std::size_t index) override { return active[index]->hapticEligible; }
+			HapticContinuousFeedback ActiveStrokeFeedback(std::size_t index) override { return HapticFeedbackForRuntime(*active[index]); }
+			bool UnfinishedEligiblePen() override
+			{
+				for (const auto* runtime : active)
+					if (runtime && !runtime->ended && runtime->hapticEligible) return true;
+				return false;
+			}
+			// W4：只有未结束（含续接等待）的合格笔划、Pan 接触与隔离接触阻挡 Click；Touch、Laser 与已结束未退休的笔划不阻挡。
+			bool ClickGateClosed() override { return UnfinishedEligiblePen() || canvasPan.HasContacts() || input_.HasQuarantinedContacts(); }
+			void LogCanvasPointer(const Haptics::CanvasPointerRequest& pointer, bool continuousAllowed) override
+			{
+				HapticDiagnostics::Log("canvas_pointer", "pointer=%u contact=%d revision=%llu allowed=%d pen_contacts=%u tick=%llu selection=%d visible=%d laser=%d admission=%d quarantine=%d pan=%d suppressed=%d", pointer.pointerId, pointer.inContact, static_cast<unsigned long long>(pointer.revision), continuousAllowed, hapticPenContacts(), static_cast<unsigned long long>(GetTickCount64()), window_.SelectionMode(), window_.HapticSurfaceVisible(), window_.ActiveTool() == DrawingTool::Laser, input_.AdmissionBlocked(), input_.HasQuarantinedContacts(), canvasPan.TouchPanHeld(), suppressPenUntilRelease || window_.PenContactSuppressedForTouchPan());
+			}
+			// 悬停层（E2b）：可信悬停样本只读窗口的可信通道；层命中与提交键在样本锁外、绘制线程读取场景目标。
+			bool TrustedHoverSample(DrawingCursorSample& sample) override { return window_.ReadTrustedPenHover(sample); }
+			void WantFreshHoverSample(std::uint64_t seenSequence) override { window_.RequestTrustedHoverWake(seenSequence); }
+			std::uint64_t UpperLayerKey() override
+			{
+				std::uint64_t key = 0;
+				if (trace && trace->HoverLayersForTest(key)) return key;
+				// 只含有命中提供者的层（光标层不参与命中，随指针重绘不应触发重查）。
+				key = 1469598103934665603ull;
+				const auto mix = [&key](std::uint64_t value) noexcept { key = (key ^ value) * 1099511628211ull; };
+				const auto& target = presentation.SceneTarget();
+				// 目标窗口身份、各提供者内部命中状态（可见、撤下、受理代际）与有提供者的层的已提交代际、可见性。
+				mix(reinterpret_cast<uintptr_t>(target.window.primary));
+				mix(static_cast<std::uint64_t>(target.window.workspace));
+				mix(target.window.generation);
+				mix(target.inputRouter.HitStateKey());
+				for (const auto layer : Layers::order)
+				{
+					if (layer == LayerKind::Cursor) continue;
+					const auto& committed = target.upperLayers.Committed(layer);
+					mix(committed.revision);
+					mix(std::any_of(committed.tiles.begin(), committed.tiles.end(), [](const auto& tile) { return tile.visible; }) ? 1 : 0);
+				}
+				return key;
+			}
+			bool HoverHitsControl(float x, float y) override
+			{
+				bool control = false;
+				if (trace && trace->HoverHitForTest(x, y, control)) return control;
+				const auto& target = presentation.SceneTarget();
+				return target.inputRouter.HitLayerReadOnly(target, PointF{ x, y }, InputDeviceType::Pen) != ReadOnlyLayerHit::Canvas;
+			}
+			void ResetPointerForGate() override { window_.ResetHapticPointerForGate(); }
+			// 补登记候选须属当前绘制目标窗口（场景目标的主窗口）。
+			int RearmPointer() override { return window_.RearmHapticPointer(reinterpret_cast<std::uintptr_t>(presentation.SceneTarget().window.primary)); }
+			std::uint32_t ShapeDragCursor() override
+			{
+				return shapeDrag.cursor && shapeLayer && shapeLayer->PenCanvasDragActive(shapeDrag.id) ? shapeDrag.cursor : 0;
+			}
+		} hapticEnvironment(window_, input_, drawingHapticsEnabled_, active, canvasPan, suppressPenUntilRelease, hapticPenContacts, presentation_, trace_,
+			shapeLayer, shapeHapticDrag);
+		// E2a 服务点（W3，转移表 §3、§6.5）：跳过触觉段或进入等待之前服务 Click 生命周期与待发项；
+		// 有限等待以仲裁器最近期限为上限，无限等待在有期限时改为定时等待。
+		const auto serviceHapticClicks = [&] { if (hapticArbiter_->Available()) hapticArbiter_->ServiceClicksAndLifecycle(hapticEnvironment); };
+		const auto hapticDeadlineMs = [&]() -> std::optional<double> { return hapticArbiter_->Available() ? hapticArbiter_->NextDeadlineMs() : std::nullopt; };
+		const auto capHapticWait = [&](double timeoutMilliseconds)
+		{
+			const auto limit = hapticDeadlineMs();
+			return limit ? (std::min)(timeoutMilliseconds, *limit) : timeoutMilliseconds;
+		};
+		// 原无限 WaitDequeue（转移表 §6.8）：仲裁器无期限时照原阻塞并返回 true；有期限时“捕获 → 尝试出队 → 定时等待 → 再出队”，
+		// 取到记录返回 true（调用方在原位置处理一次），纯触觉超时返回 false（回到下一轮服务）。
+		const auto waitDequeueOrHapticDeadline = [&](ContactRecord*& record) -> bool
+		{
+			const auto limit = hapticDeadlineMs();
+			if (!limit)
+			{
+				input_.WaitDequeue(record);
+				return true;
+			}
+			const uint64_t generation = input_.CaptureWakeGeneration();
+			if (input_.TryDequeue(record)) return true;
+			input_.WaitForWake(generation, *limit);
+			return input_.TryDequeue(record);
+		};
 		int64_t lastTouchPanEndQpc = 0;
 		int64_t suppressedPenTerminalQpc = 0;
 		LaserTrailLifecycle laserLifecycle;
@@ -26237,6 +26366,7 @@ namespace Inkeys::Drawing::Draw3
 
 		const auto traceRoute = [&](const char* decision, RoutedContactId id)
 		{
+			HAPTIC_TRACE(.point = Haptics::TracePoint::Route, .a = id.contactId, .c = id.generation, .text = decision);
 			if (!Inkeys::Log::ChannelEnabled(Inkeys::Log::Channel::InputTrace)) return;
 			const auto scene = diagnosticScene();
 			const auto tx = observer_.inputTransactionId ? observer_.inputTransactionId(observer_.context) : 0;
@@ -26275,7 +26405,7 @@ namespace Inkeys::Drawing::Draw3
 					if (!palmReconnectPending && IgnoreAdditionalLaserTouch(input_, handle, touchBatchTool, deviceType,
 						hasActiveLaserTouch, laserMultiTouchDrawingEnabled_.load(std::memory_order_acquire))) return false;
 				}
-				if (deviceType == InputDeviceType::Pen && haptics_)
+				if (deviceType == InputDeviceType::Pen && hapticArbiter_->Available())
 				{
 					// RTS 和 Pointer 共用 tablet cursor 身份；不依赖 RTS 接管期间缺席的 Pointer Down。
 					if (HapticDiagnostics::Enabled())
@@ -26288,7 +26418,7 @@ namespace Inkeys::Drawing::Draw3
 							static_cast<unsigned long long>(down.source.generation), down.position.x, down.position.y,
 							down.isInvertedCursor, static_cast<long long>(down.qpc));
 						HapticDiagnostics::Log("canvas_contact", "reason=rts_down cid=%u generation=%llu bound=%d revision=%llu tick=%llu",
-							handle.record->ContactId(), static_cast<unsigned long long>(handle.generation), hapticCanvasBound,
+							handle.record->ContactId(), static_cast<unsigned long long>(handle.generation), hapticArbiter_->CanvasBound(),
 							static_cast<unsigned long long>(window_.HapticPointerRevision()), static_cast<unsigned long long>(GetTickCount64()));
 					}
 					const char* reason = nullptr;
@@ -26298,8 +26428,8 @@ namespace Inkeys::Drawing::Draw3
 						handle.generation, trusted, hapticPenContacts() != 0, &reason, handle.record->TabletContextId(), down.source.generation);
 					HapticDiagnostics::Log("canvas_identity", "cursor=%u recognition=%u matched=%d reason=%s",
 						down.source.cursorId, static_cast<unsigned>(down.source.recognition), matched, reason);
-					if (!matched) { haptics_->DetachPointer(); hapticCanvasBound = false; }
-					hapticUiSource.reset();
+					HAPTIC_TRACE(.point = Haptics::TracePoint::PointerBegin, .a = down.source.cursorId, .b = matched, .c = handle.record->ContactId(), .text = reason);
+					hapticArbiter_->OnCanvasContactBegin(matched);
 				}
 				const bool penBeganDuringTouchPan = deviceType == InputDeviceType::Pen &&
 					penDownBelongsToTouchPan(down.qpc);
@@ -26920,8 +27050,7 @@ namespace Inkeys::Drawing::Draw3
 				runtime->visibleDirty = {};
 				runtime->metricDeviceType = deviceType;
 				runtime->invertedCursor = down.isInvertedCursor;
-				runtime->hapticEligible = deviceType == InputDeviceType::Pen &&
-					tool != DrawingTool::Laser;
+				runtime->hapticEligible = deviceType == InputDeviceType::Pen;
 				runtime->awaitingReconnect = false;
 				runtime->reconnectVisualRefresh = false;
 				runtime->deferredUpSnapshot = {};
@@ -27365,6 +27494,7 @@ namespace Inkeys::Drawing::Draw3
 				NoteTailInputSnapshot(runtime, snapshot); // 必须先保存 Up 之前的已消费位置。
 				runtime.lastConsumedSequence = snapshot.sequence;
 				runtime.lastInputSnapshot = snapshot;
+				HAPTIC_TRACE(.point = Haptics::TracePoint::Consume, .a = runtime.handle.record->ContactId(), .b = static_cast<std::uint32_t>(snapshot.phase), .c = runtime.handle.generation, .value = syntheticTerminal);
 				// 切工具的合成 Up 只闭合模型，不登记真实输入终态。
 				if (metricsState_ && !syntheticTerminal)
 				{
@@ -27412,7 +27542,7 @@ namespace Inkeys::Drawing::Draw3
 				const float distanceSquared = deltaX * deltaX + deltaY * deltaY;
 				const bool terminal = snapshot.phase == ContactPhase::Up ||
 					snapshot.phase == ContactPhase::Cancelled;
-				if (terminal && runtime.metricDeviceType == InputDeviceType::Pen && haptics_)
+				if (terminal && runtime.metricDeviceType == InputDeviceType::Pen && hapticArbiter_->Available())
 				{
 					// 普通 Up 停止本笔但保留范围；取消和身份失效仍完全解绑。
 					if (HapticDiagnostics::Enabled())
@@ -27424,16 +27554,17 @@ namespace Inkeys::Drawing::Draw3
 							snapshot.source.contextId, snapshot.source.cursorId, static_cast<unsigned long long>(snapshot.source.generation),
 							snapshot.position.x, snapshot.position.y, snapshot.isInvertedCursor, static_cast<long long>(snapshot.qpc));
 						HapticDiagnostics::Log("canvas_contact", "reason=rts_terminal cid=%u generation=%llu bound=%d revision=%llu tick=%llu",
-							runtime.handle.record->ContactId(), static_cast<unsigned long long>(runtime.handle.generation), hapticCanvasBound,
+							runtime.handle.record->ContactId(), static_cast<unsigned long long>(runtime.handle.generation), hapticArbiter_->CanvasBound(),
 							static_cast<unsigned long long>(window_.HapticPointerRevision()), static_cast<unsigned long long>(GetTickCount64()));
 					}
+					HAPTIC_TRACE(.point = Haptics::TracePoint::PointerEnd, .a = runtime.handle.record->ContactId(), .b = snapshot.phase == ContactPhase::Cancelled);
 					if (window_.EndHapticContact(runtime.handle.record->ContactId(), runtime.handle.generation,
 						snapshot.phase == ContactPhase::Cancelled, runtime.handle.record->TabletContextId()))
 					{
-						haptics_->StopFeedback();
-						if (snapshot.phase == ContactPhase::Cancelled) { haptics_->DetachPointer(); hapticCanvasBound = false; }
-					hapticUiSource.reset();
+						HAPTIC_TRACE(.point = Haptics::TracePoint::PointerEndResult, .b = 1);
+						hapticArbiter_->OnCanvasContactEnd(snapshot.phase == ContactPhase::Cancelled);
 				}
+				else HAPTIC_TRACE(.point = Haptics::TracePoint::PointerEndResult, .b = 0);
 				}
 				if (terminal && runtime.metricDeviceType == InputDeviceType::Touch &&
 					runtime.touchGestureKey != 0)
@@ -27748,6 +27879,7 @@ namespace Inkeys::Drawing::Draw3
 			if (canvasPan.Active()) canvasPan.Stop("admission-revision-changed");
 			if (!input_.AdmissionBlocked() && active.empty() && gestureContacts.empty() &&
 				debugProbeContacts.empty()) return;
+			HAPTIC_TRACE(.point = Haptics::TracePoint::Seal, .a = force);
 			// 页边界只收尾已经被绘制线程接受的最后位置，不消费边界后的 Move。
 			// 持久笔迹继续走同一 Stored/L2/保存事务；物理路由在提交后隔离到 Up。
 			for (RuntimeStroke* runtime : active)
@@ -27773,13 +27905,14 @@ namespace Inkeys::Drawing::Draw3
 			rightMouseSpeedEraser.CancelVisual();
 			penEraserHoverLane.Invalidate();
 			invertedPenEraserHoverLane.Invalidate();
-			if (haptics_)
+			if (hapticArbiter_->Available())
 			{
-				window_.ResetHapticPointer();
-				haptics_->DetachPointer();
+				HAPTIC_TRACE(.point = Haptics::TracePoint::PointerReset, .text = "seal");
+				// 准入封口（白板翻页、切换）保留同一窗口的悬停候选（实机 12-11，Codex r4）：笔不离开范围时门禁恢复后补登记；
+				// 换窗由候选窗口核对排除，Leave / 取消仍清除。
+				window_.ResetHapticPointerForGate();
 			}
-			hapticCanvasBound = false;
-			hapticUiSource.reset();
+			hapticArbiter_->OnSeal();
 			clearLaserTrail();
 			window_.RequestFullPresent();
 			if (activePresentationTarget) TracePptTiming("contacts_sealed",
@@ -27836,7 +27969,9 @@ namespace Inkeys::Drawing::Draw3
 			{
 				if (!record)
 				{
+					HAPTIC_TRACE(.point = Haptics::TracePoint::Route, .text = "control");
 					input_.AcknowledgeControlWake(); // 先清 pending，随后复查窗口的全部原子请求。
+					HAPTIC_TRACE(.point = Haptics::TracePoint::Route, .a = 1, .text = "control-acked");
 					const auto kind = observeControlWake();
 					if (kind == ControlWakeKind::General) presentationEvictionWake = true;
 					if (window_.HasPendingCanvasCommand()) commandBoundaryPending = true;
@@ -27887,11 +28022,30 @@ namespace Inkeys::Drawing::Draw3
 					const auto& penDown = record->DownSnapshot();
 					buttonClick = Haptics::RoutedButtonClick(window_.ButtonPens(), true, penDown.source.cursorId,
 						penDown.source.recognition == SpeedEraser::SourceRecognition::PointerCursor, record->ContactId(),
-						window_.PointerBackendSelected(), Haptics::ButtonContext(hapticClicks_->Run()), GetTickCount64(), &buttonClickReason);
+						window_.PointerBackendSelected(), Haptics::ButtonContext(hapticClicks_->Run()), hapticNow(), &buttonClickReason);
 				}
 				const bool buttonClickCreated = static_cast<bool>(buttonClick);
+				// 悬停层（E2b，W8）：路由后记录可能已回收，笔身份在路由前读取；只采信已识别的来源（同画布范围的身份核对）。
+				std::uint32_t routedPenCursor = 0;
+				std::int64_t routedPenQpc = 0;
+				if (record->DeviceType() == InputDeviceType::Pen)
+				{
+					const auto& penDown = record->DownSnapshot();
+					if (penDown.source.recognition != SpeedEraser::SourceRecognition::Unknown && penDown.source.recognition != SpeedEraser::SourceRecognition::Conflict)
+					{
+						routedPenCursor = penDown.source.cursorId;
+						routedPenQpc = penDown.qpc;
+					}
+				}
 				const auto route = target.inputRouter.RouteDown(target, input_, handle, observer_.hiddenTestShapeFocus != nullptr, observer_.hiddenTestControls,
 					std::move(buttonClick));
+				// Claimed 且为当前绑定笔时停止预设；Rejected（撤下拒收、取消抢先、预约失败）不视为控件接触，不通知。
+				// 轨迹自检可把本次通知标为 Claimed（只影响触觉通知，不改路由；真实认领由 S16/S38 覆盖）。
+				if (routedPenCursor && route != ContactRoute::Rejected && hapticArbiter_->Available())
+					hapticArbiter_->OnRouteResult(hapticEnvironment, route == ContactRoute::Claimed || (trace_ && trace_->RouteClaimedForTest()),
+						routedPenCursor, routedPenQpc);
+				if (routedPenCursor && route == ContactRoute::Claimed && shapeLayer && shapeLayer->PenCanvasDragActive(routeId))
+					shapeHapticDrag = { routeId, routedPenCursor };
 				if (buttonClickReason && route == ContactRoute::Claimed)
 					HapticDiagnostics::Log("whiteboard_button_source", "cid=%u generation=%llu created=%d reason=%s",
 						routeId.contactId, static_cast<unsigned long long>(routeId.generation), buttonClickCreated, buttonClickReason);
@@ -27922,6 +28076,7 @@ namespace Inkeys::Drawing::Draw3
 				if (canvasDebugOptions_.load(std::memory_order_acquire) == 3u)
 				{
 					// 画布调试可视化模式：接触照常出队，但只登记为探测接触，不建笔/擦除/手掌橡皮/历史。
+					HAPTIC_TRACE(.point = Haptics::TracePoint::Route, .a = handle.record->ContactId(), .text = "debug-probe");
 					registerCanvasDebugProbe(handle);
 					return;
 				}
@@ -32788,6 +32943,7 @@ namespace Inkeys::Drawing::Draw3
 			std::erase_if(active, [&](RuntimeStroke* runtime)
 				{
 					if (!runtime->ended) return false;
+					HAPTIC_TRACE(.point = Haptics::TracePoint::Retire, .a = runtime->handle.record ? runtime->handle.record->ContactId() : 0u, .c = runtime->handle.generation);
 					if (!runtime->cancelled && !runtime->shape.constructionStepOnly && observer_.strokeCompleted)
 						observer_.strokeCompleted(observer_.context,
 							CompletedStrokeKindForTool(runtime->tool));
@@ -32855,6 +33011,7 @@ namespace Inkeys::Drawing::Draw3
 		{
 		while (true)
 		{
+			if (trace_) trace_->Park(); // 触觉轨迹自检步进锁：循环顶部不持锁；生产为空不执行。
 			// 教学安全模式卡死检测：每个循环（工作单元）开始时 Beat；只在真正的空闲等待前 Idle。
 			Inkeys::Fatal::Beat(Inkeys::Fatal::Slot::Draw3Loop);
 			// 慢窗口诊断：以画布上屏计数为窗口边界，每圈开头（没有打开的段）结算上一窗口。
@@ -33046,12 +33203,13 @@ namespace Inkeys::Drawing::Draw3
 					} };
 				if (observer_.environmentPump(observer_.context, drawState, saveOldScene, redraw, releaseContentTextures, environmentWait))
 				{
+					serviceHapticClicks();
 					// 输入迁移或逆向恢复时 renderer 尚未重新绑定，仍消费控制唤醒及旧代终态。
 					const auto wake = input_.CaptureWakeGeneration();
 					ContactRecord* record = nullptr;
 					if (!input_.TryDequeue(record))
 					{
-						if (environmentWait > 0) input_.WaitForWake(wake, environmentWait);
+						if (environmentWait > 0) input_.WaitForWake(wake, capHapticWait(environmentWait));
 					}
 					else if (record) input_.DiscardUntilTerminal({ record, record->Generation() });
 					else
@@ -33060,6 +33218,7 @@ namespace Inkeys::Drawing::Draw3
 						observeControlWake();
 						commandBoundaryPending |= window_.HasPendingCanvasCommand();
 					}
+					HAPTIC_TRACE(.point = Haptics::TracePoint::Skip, .text = "pump");
 					continue;
 				}
 				sealPresentationContacts();
@@ -33067,6 +33226,7 @@ namespace Inkeys::Drawing::Draw3
 			if (suspendedWhiteboard.primary && SameEnvironmentTarget(suspendedWhiteboard, presentation_.Target()))
 			{
 				if (window_.ExitRequested()) break;
+				serviceHapticClicks();
 				const auto wake = input_.CaptureWakeGeneration();
 				ContactRecord* record = nullptr;
 				if (input_.TryDequeue(record))
@@ -33077,7 +33237,7 @@ namespace Inkeys::Drawing::Draw3
 				else if (!environmentInProgress())
 				{
 					Inkeys::Fatal::Idle(Inkeys::Fatal::Slot::Draw3Loop);
-					input_.WaitForWake(wake, 250.0);
+					input_.WaitForWake(wake, capHapticWait(250.0));
 				}
 				// Stop 的保存屏障仍由绘制线程按原队列顺序消费。挂起期间无呈现。
 				if (observer_.environmentStopping && observer_.environmentStopping->load() && window_.HasPendingCanvasCommand())
@@ -33086,6 +33246,7 @@ namespace Inkeys::Drawing::Draw3
 					bool full = false;
 					processCanvasCommands(ignored, laserParticleSnapshot, full, window_.Size().width, window_.Size().height, true);
 				}
+				HAPTIC_TRACE(.point = Haptics::TracePoint::Skip, .text = "suspended");
 				continue;
 			}
 			if (observer_.hiddenTestControls && observer_.hiddenTestControls->loseDevice.exchange(false))
@@ -33223,6 +33384,7 @@ namespace Inkeys::Drawing::Draw3
 			DirtyRegion recoveredPanRegions;
 			if (graphicsRecoveryPending_)
 			{
+				HAPTIC_TRACE(.point = Haptics::TracePoint::Skip, .value = 1, .text = "recovering");
 				if (panDiagnostics)
 				{
 					if (panGesture)
@@ -33285,6 +33447,8 @@ namespace Inkeys::Drawing::Draw3
 							}
 						}
 						retireEndedContacts();
+						serviceHapticClicks();
+						HAPTIC_TRACE(.point = Haptics::TracePoint::Skip, .text = "rebuild");
 						continue;
 					}
 					{
@@ -33420,10 +33584,12 @@ namespace Inkeys::Drawing::Draw3
 			{
 				performanceHeavyFrame = true;
 				if (metricsState_) metricsState_->Mark(RuntimeMetricsFrameReason::Recovery);
-				if (!presentation_.RefreshAfterCompositionChanged())
+				if (!((trace_ && trace_->Inject(Haptics::TraceInject::CompositionChange)) ? false : presentation_.RefreshAfterCompositionChanged()))
 				{
 					if (metricsState_) metricsState_->Mark(RuntimeMetricsFrameReason::RasterFailed);
 					graphicsRecoveryPending_ = presentation_.RecoveryPending();
+					serviceHapticClicks();
+					HAPTIC_TRACE(.point = Haptics::TracePoint::Skip, .text = "composition");
 					continue;
 				}
 				window_.RequestFullPresent();
@@ -33483,10 +33649,13 @@ namespace Inkeys::Drawing::Draw3
 				laserCoverageMode = resizedCoverageMode;
 				forceFullPresent = true; // Resize 保留 L2，并从 CPU 状态恢复共享 L1/L0。
 			}
-			if (graphicsRecoveryPending_) continue;
-			if (!presentation_.PrepareManualCanvas(selectionMode, forceFullPresent))
+			HAPTIC_TRACE(.point = Haptics::TracePoint::Skip, .value = graphicsRecoveryPending_, .text = "recovery");
+			if (graphicsRecoveryPending_) { serviceHapticClicks(); continue; }
+			if (!((trace_ && trace_->Inject(Haptics::TraceInject::ManualCanvas)) ? false : presentation_.PrepareManualCanvas(selectionMode, forceFullPresent)))
 			{
 				graphicsRecoveryPending_ = presentation_.RecoveryPending();
+				serviceHapticClicks();
+				HAPTIC_TRACE(.point = Haptics::TracePoint::Skip, .text = "manual");
 				continue;
 			}
 			// 编辑层／控件可能认领队列里的 Down，先路由；若判定为墨迹，Present 前会按原门控补等。
@@ -33514,7 +33683,7 @@ namespace Inkeys::Drawing::Draw3
 				}
 				frameLatencyWaitMs_ += latencyWait.waitedMs;
 				framePacingWaitMs_ += latencyWait.pacingWaitMs;
-				const bool latencyTripped = latencyWait.state == FrameLatencyWaitState::Tripped;
+				const bool latencyTripped = (trace_ && trace_->Inject(Haptics::TraceInject::LatencyTripped)) || latencyWait.state == FrameLatencyWaitState::Tripped;
 				if (metricsState_)
 				{
 					metricsState_->frame.latencyWaitMs += latencyWait.waitedMs;
@@ -33526,6 +33695,8 @@ namespace Inkeys::Drawing::Draw3
 				{
 					// 熔断已安排恢复：下一轮在帧开头重建为不带 waitable 标志的交换链并整帧重放。
 					graphicsRecoveryPending_ = presentation_.RecoveryPending();
+					serviceHapticClicks();
+					HAPTIC_TRACE(.point = Haptics::TracePoint::Skip, .text = "latency");
 					continue;
 				}
 			}
@@ -33543,11 +33714,13 @@ namespace Inkeys::Drawing::Draw3
 					if (panDiagnostics) recordPanCommit(presentation_.LastCommittedPresentMs(), ulwFrame.committedPlaceholderPct);
 					Inkeys::Fatal::RecordSuccess(Inkeys::Fatal::FailureSlot::Draw3Present);
 				}
-				if (ulwFrame.failed)
+				if ((trace_ && trace_->Inject(Haptics::TraceInject::UlwFailed)) || ulwFrame.failed)
 				{
 					Inkeys::Fatal::RecordFailure(Inkeys::Fatal::FailureSlot::Draw3Present);
 					graphicsRecoveryPending_ = presentation_.RecoveryPending();
 					window_.RequestFullPresent();
+					serviceHapticClicks();
+					HAPTIC_TRACE(.point = Haptics::TracePoint::Skip, .text = "ulw");
 					continue;
 				}
 			}
@@ -33829,113 +34002,7 @@ namespace Inkeys::Drawing::Draw3
 					viewportTilePlanIndex = 0;
 				}
 			}
-			if (haptics_)
-			{
-					haptics_->LogDiagnosticsSnapshot();
-				const auto context = Haptics::ButtonContext(hapticClicks_ ? hapticClicks_->Run() : 0);
-				const auto canvasRevision = window_.HapticPointerRevision();
-				const bool continuousAllowed = (hapticPenContacts() <= 1) && Haptics::ContinuousAllowed(window_.SelectionMode(),
-					window_.HapticSurfaceVisible(), window_.ActiveTool() == DrawingTool::Laser,
-					input_.AdmissionBlocked(), input_.HasQuarantinedContacts(), canvasPan.TouchPanHeld(),
-					suppressPenUntilRelease || window_.PenContactSuppressedForTouchPan());
-				// 绘制开关不作废范围身份，也不停止独立按钮反馈；恢复时允许重设悬停波形。
-				const bool drawingReenabled = drawingHapticsEnabled_ && !previousDrawingHapticsEnabled;
-				if (!drawingHapticsEnabled_ && previousDrawingHapticsEnabled && hapticCanvasBound)
-					haptics_->StopFeedback();
-				previousDrawingHapticsEnabled = drawingHapticsEnabled_;
-				const bool leave = window_.ConsumeHapticPointerLeave();
-					bool sourceCurrent = true;
-				// Hover 预设也属于连续反馈；Selection/隐藏/Laser/Pan 无需等第一笔才停止。
-				if (Haptics::CanvasBindingInvalid(hapticCanvasBound, leave, continuousAllowed,
-						hapticCanvasRevision == canvasRevision) ||
-						(hapticUiSource && !(sourceCurrent = hapticUiSource->Current(context, GetTickCount64()))))
-				{
-						HapticDiagnostics::Log("canvas_detach", "leave=%d allowed=%d bound=%d revision_match=%d tool_match=%d source_current=%d", leave, continuousAllowed, hapticCanvasBound, hapticCanvasRevision == canvasRevision, hapticPresetTool == window_.ActiveTool(), sourceCurrent);
-					haptics_->DetachPointer();
-					hapticCanvasBound = false;
-					hapticUiSource.reset();
-				}
-				Haptics::CanvasPointerRequest pointer;
-				if (window_.ConsumeHapticPointer(pointer))
-				{
-						if (HapticDiagnostics::Enabled()) HapticDiagnostics::Log("canvas_pointer", "pointer=%u contact=%d revision=%llu allowed=%d pen_contacts=%u tick=%llu selection=%d visible=%d laser=%d admission=%d quarantine=%d pan=%d suppressed=%d", pointer.pointerId, pointer.inContact, static_cast<unsigned long long>(pointer.revision), continuousAllowed, hapticPenContacts(), static_cast<unsigned long long>(GetTickCount64()), window_.SelectionMode(), window_.HapticSurfaceVisible(), window_.ActiveTool() == DrawingTool::Laser, input_.AdmissionBlocked(), input_.HasQuarantinedContacts(), canvasPan.TouchPanHeld(), suppressPenUntilRelease || window_.PenContactSuppressedForTouchPan());
-						// 同范围 RTS Down 保留悬停时取得的控制器；仅新范围或失败重试重新解析设备。
-						const bool reuseBinding = hapticCanvasBound && Haptics::SameCanvasBinding(hapticCanvasPointer, pointer);
-						if (!reuseBinding) { haptics_->DetachPointer(); hapticCanvasBound = false; }
-					hapticUiSource.reset();
-					hapticPresetTool = window_.ActiveTool();
-						auto feedback = pointer.eraserHint ? HapticContinuousFeedback::InkContinuous :
-						ResolveContinuousHapticFeedback(HapticToolForDrawingTool(hapticPresetTool));
-						bool identityMatches = true;
-						for (const auto* runtime : active)
-						{
-							if (!runtime || runtime->metricDeviceType != InputDeviceType::Pen || runtime->ended || runtime->awaitingReconnect) continue;
-							const auto& source = runtime->lastInputSnapshot.source;
-							identityMatches = identityMatches && runtime->hapticEligible && source.cursorId == pointer.cursorId &&
-								source.recognition != SpeedEraser::SourceRecognition::Unknown && source.recognition != SpeedEraser::SourceRecognition::Conflict;
-							feedback = HapticFeedbackForRuntime(*runtime);
-						}
-						const bool candidate = continuousAllowed && pointer.cursorId && identityMatches &&
-							pointer.revision == window_.HapticPointerRevision();
-						if (HapticDiagnostics::Enabled()) HapticDiagnostics::Log("canvas_gate", "pointer=%u cursor=%u candidate=%d identity_match=%d contacts=%u revision_match=%d", pointer.pointerId, pointer.cursorId, candidate, identityMatches, hapticPenContacts(), pointer.revision == window_.HapticPointerRevision());
-						if (!candidate && reuseBinding) { haptics_->DetachPointer(); hapticCanvasBound = false; }
-						if (candidate && (reuseBinding || haptics_->AttachPointerId(pointer.pointerId)))
-						{
-							hapticCanvasPointer = pointer;
-						hapticCanvasRevision = pointer.revision;
-						hapticCanvasBound = true;
-						if (canvasHapticsAvailable()) haptics_->TickContinuous(feedback);
-					}
-				}
-					if (canvasHapticsAvailable())
-					{
-						for (const auto* runtime : active)
-						{
-							if (!runtime || runtime->metricDeviceType != InputDeviceType::Pen || runtime->ended || runtime->awaitingReconnect) continue;
-							const auto& source = runtime->lastInputSnapshot.source;
-							if (runtime->hapticEligible && source.cursorId == hapticCanvasPointer.cursorId &&
-								source.recognition != SpeedEraser::SourceRecognition::Unknown && source.recognition != SpeedEraser::SourceRecognition::Conflict)
-								haptics_->TickContinuous(HapticFeedbackForRuntime(*runtime));
-							else
-							{
-								window_.ResetHapticPointer(); haptics_->DetachPointer(); hapticCanvasBound = false;
-							}
-						}
-					}
-					// Up 已停止后，下次匹配的 RTS Down 会重排范围请求；工具变化无需再次等待 Enter。
-					if (canvasHapticsAvailable() && (drawingReenabled || hapticPresetTool != window_.ActiveTool()) && hapticPenContacts() == 0)
-					{
-						hapticPresetTool = window_.ActiveTool();
-						haptics_->TickContinuous(hapticCanvasPointer.eraserHint ? HapticContinuousFeedback::InkContinuous :
-							ResolveContinuousHapticFeedback(HapticToolForDrawingTool(hapticPresetTool)));
-					}
-					// 门禁失效时范围也作废，之后不能仅凭 RTS Down 复活跨场景旧身份。
-					if (!continuousAllowed) window_.ResetHapticPointer();
-				if (hapticClicks_)
-				{
-						for (;;)
-					{
-							Haptics::ClickTakeDiagnostics dropped;
-							auto click = hapticClicks_->Take(context, GetTickCount64(),
-								HapticDiagnostics::Enabled() ? &dropped : nullptr);
-							if (dropped.dropped)
-								HapticDiagnostics::Log("click_drop", "count=%u last_pointer=%u reason=%s",
-									dropped.dropped, dropped.lastPointerId, dropped.lastReason);
-							if (!click) break;
-						// UI 操作不能抢占正在书写的笔或 Pan；独立凭据不成为 RTS 的连续绑定。
-							if (!active.empty() || canvasPan.HasContacts() || input_.HasQuarantinedContacts()) { HapticDiagnostics::Log("click_gate", "pointer=%u reason=active_or_pan_or_quarantine", click->pointerId); continue; }
-						haptics_->DetachPointer();
-						hapticCanvasBound = false;
-						hapticUiSource.reset();
-							const bool attached = haptics_->AttachPointerId(click->pointerId);
-							const bool current = attached && click->Current(Haptics::ButtonContext(hapticClicks_->Run()), GetTickCount64());
-							const bool sent = current && haptics_->PlayDiscrete(HapticDiscreteFeedback::Click, kButtonHapticIntensity);
-							HapticDiagnostics::Log("click_consume", "pointer=%u attached=%d current=%d sent=%d", click->pointerId, attached, current, sent);
-							if (sent) hapticUiSource = std::move(click);
-						else haptics_->DetachPointer();
-					}
-				}
-			}
+			if (hapticArbiter_->Available()) hapticArbiter_->ServiceFrame(hapticEnvironment);
 			if (window_.ExitRequested())
 			{
 				currentLoadRetry.Cancel();
@@ -34551,10 +34618,9 @@ namespace Inkeys::Drawing::Draw3
 					{
 						// 内部状态异常时退回可靠阻塞，避免溢出后忙循环。
 						if (const auto retryWait = currentLoadRetryWait())
-							input_.WaitForWake(waitGeneration, *retryWait);
-						else
+							input_.WaitForWake(waitGeneration, capHapticWait(*retryWait));
+						else if (waitDequeueOrHapticDeadline(record))
 					{
-							input_.WaitDequeue(record);
 							processCommandAndReconcile(record);
 						}
 						if (metrics_) metrics_->EndIdle(GetQpcTimeMilliseconds());
@@ -34566,12 +34632,15 @@ namespace Inkeys::Drawing::Draw3
 						holdDeadlineQpc, waitStartQpc.QuadPart, qpcFrequency) * 1000.0;
 					if (const auto retryWait = currentLoadRetryWait())
 						timeoutMilliseconds = (std::min)(timeoutMilliseconds, *retryWait);
+					timeoutMilliseconds = capHapticWait(timeoutMilliseconds);
+					HAPTIC_TRACE(.point = Haptics::TracePoint::IdleWait, .a = 2);
 					input_.WaitForWake(waitGeneration, timeoutMilliseconds);
 					if (metrics_) metrics_->EndIdle(GetQpcTimeMilliseconds());
 					continue; // Hold 静止期只等 deadline 或设置/Input wake，不持续 Present。
 				}
 				// 二次排空后才等待；提前捕获代次避免计时唤醒吞掉并发命令。
 				const uint64_t idleWakeGeneration = input_.CaptureWakeGeneration();
+				HAPTIC_TRACE(.point = Haptics::TracePoint::IdleWait, .a = 3);
 				if (tryConsumeOneIngress(record))
 				{
 					if (metrics_) metrics_->EndIdle(GetQpcTimeMilliseconds());
@@ -34586,17 +34655,19 @@ namespace Inkeys::Drawing::Draw3
 				const auto stallIdleWait = loopStallScope(LoopStall::Section::IdleWait);
 				const double canvasDebugWaitMs = canvasDebugOverlay
 					? canvasDebugOverlay->MillisecondsUntilNextUpdate(GetQpcTimeMilliseconds()) : -1.0;
+				HAPTIC_TRACE(.point = Haptics::TracePoint::IdleWait, .a = 0);
 				if (const auto retryWait = currentLoadRetryWait())
-					input_.WaitForWake(idleWakeGeneration, canvasDebugWaitMs > 0.0
-						? (std::min)(*retryWait, canvasDebugWaitMs) : *retryWait);
+					input_.WaitForWake(idleWakeGeneration, capHapticWait(canvasDebugWaitMs > 0.0
+						? (std::min)(*retryWait, canvasDebugWaitMs) : *retryWait));
 				else if (canvasDebugWaitMs > 0.0)
-					input_.WaitForWake(idleWakeGeneration, canvasDebugWaitMs);
+					input_.WaitForWake(idleWakeGeneration, capHapticWait(canvasDebugWaitMs));
 				else
 				{
 					if (cursorProbe && cursorProbe->idleWait) cursorProbe->idleWait(true);
-					input_.WaitDequeue(record);
+					HAPTIC_TRACE(.point = Haptics::TracePoint::IdleWait, .a = 5);
+					const bool dequeued = waitDequeueOrHapticDeadline(record);
 					if (cursorProbe && cursorProbe->idleWait) cursorProbe->idleWait(false);
-					processCommandAndReconcile(record);
+					if (dequeued) processCommandAndReconcile(record);
 				}
 				if (metrics_) metrics_->EndIdle(GetQpcTimeMilliseconds());
 				continue;
@@ -34694,9 +34765,12 @@ namespace Inkeys::Drawing::Draw3
 				runtime.lastInputSnapshot = terminal;
 				finishMouseSpeedEraser(runtime);
 				if (runtime.touchGestureKey && !gestureAlreadyRetired) touchContacts.Release(runtime.touchGestureKey);
-				if (runtime.metricDeviceType == InputDeviceType::Pen && haptics_ &&
+				HAPTIC_TRACE(.point = Haptics::TracePoint::PointerEnd, .a = runtime.handle.record ? runtime.handle.record->ContactId() : 0u, .value = runtime.metricDeviceType == InputDeviceType::Pen ? 0 : -1, .text = "palm");
+				HAPTIC_TRACE_SITE(20);
+				if (runtime.metricDeviceType == InputDeviceType::Pen && hapticArbiter_->Available() &&
 					window_.EndHapticContact(runtime.handle.record->ContactId(), runtime.handle.generation, false,
-						runtime.handle.record->TabletContextId())) haptics_->StopFeedback();
+						runtime.handle.record->TabletContextId())) hapticArbiter_->OnPalmInterrupt();
+				else HAPTIC_TRACE(.point = Haptics::TracePoint::PointerEndResult, .b = 0);
 			};
 			const bool blockingPalm = hasBlockingPalm();
 			if (blockingPalm || palmInterruptQpc > 0)
@@ -36839,7 +36913,7 @@ namespace Inkeys::Drawing::Draw3
 				const uint64_t wakeGeneration = input_.CaptureWakeGeneration();
 				// 设备已移除时下一帧尽快重建，普通反复 Map 错误才用较长退避。
 				if (!input_.HasPendingWork())
-					input_.WaitForWake(wakeGeneration, graphicsRecoveryPending_ ? 16.0 : 250.0);
+					input_.WaitForWake(wakeGeneration, capHapticWait(graphicsRecoveryPending_ ? 16.0 : 250.0));
 			}
 			else if (hasPhysicalContactAfterFrame && !eraserIdle)
 			{
@@ -36886,7 +36960,7 @@ namespace Inkeys::Drawing::Draw3
 				{
 					const double targetFps = configuration_.timingProfile.target_fps;
 					const auto stallPacing = loopStallScope(LoopStall::Section::ContactPacingWait);
-					input_.WaitForFrameDeadline((std::min)(*delay, 1000.0 / (targetFps > 0.0 ? targetFps : 60.0)));
+					input_.WaitForFrameDeadline(capHapticWait((std::min)(*delay, 1000.0 / (targetFps > 0.0 ? targetFps : 60.0))));
 				}
 				lastActiveFrameStartMs = 0.0;
 			}
@@ -36925,16 +36999,19 @@ namespace Inkeys::Drawing::Draw3
 					if (TryAddQpcDuration(waitStartQpc.QuadPart, qpcFrequency, *release / 1000.0, releaseQpc))
 						nearestDeadlineQpc = (std::min)(nearestDeadlineQpc, releaseQpc);
 				}
-				const double timeoutMilliseconds = nearestDeadlineQpc ==
-					(std::numeric_limits<int64_t>::max)()
-					? 0.0
-					: QpcDeltaSeconds(nearestDeadlineQpc,
-						waitStartQpc.QuadPart, qpcFrequency) * 1000.0;
+				const bool hasWaitDeadline = nearestDeadlineQpc != (std::numeric_limits<int64_t>::max)();
+				const auto hapticLimit = hapticDeadlineMs();
+				// 无期限时原为零超时（橡皮空闲为无限等待）：橡皮空闲以触觉期限为上限，其余保持立即返回。
+				const double timeoutMilliseconds = !hasWaitDeadline
+					? (eraserIdle && hapticLimit ? *hapticLimit : 0.0)
+					: capHapticWait(QpcDeltaSeconds(nearestDeadlineQpc,
+						waitStartQpc.QuadPart, qpcFrequency) * 1000.0);
 				if (metrics_) metrics_->BeginIdle(GetQpcTimeMilliseconds());
 				Inkeys::Fatal::Idle(Inkeys::Fatal::Slot::Draw3Loop);
+				HAPTIC_TRACE(.point = Haptics::TracePoint::IdleWait, .a = 4);
 				if (eraserIdle)
 					WaitForEraserIdle(input_, active, frameWakeGeneration, timeoutMilliseconds,
-						nearestDeadlineQpc != (std::numeric_limits<int64_t>::max)(),
+						hasWaitDeadline || hapticLimit.has_value(),
 						[&] { return window_.ExitRequested(); });
 				else input_.WaitForWake(frameWakeGeneration, timeoutMilliseconds);
 				if (metrics_) metrics_->EndIdle(GetQpcTimeMilliseconds());
@@ -36943,7 +37020,7 @@ namespace Inkeys::Drawing::Draw3
 			{
 				// 纯上层也按下一次到期或保底时刻重试，不在空画布上反复探测预算。
 				if (const auto delay = layerWait(); delay && *delay > 0.0)
-					input_.WaitForFrameDeadline(*delay);
+					input_.WaitForFrameDeadline(capHapticWait(*delay));
 			}
 		}
 		}
@@ -36999,7 +37076,7 @@ namespace Inkeys::Drawing::Draw3
 		settlePendingFrame(GetQpcTimeMilliseconds(), presentation_.CommittedPresentCount());
 		submitPerformanceTally();
 		FlushCursorDiagnostics();
-		if (haptics_) haptics_->StopFeedback();
+		hapticArbiter_->OnRunExit();
 		if (drawingPriorityRaised)
 			SetThreadPriority(GetCurrentThread(), originalThreadPriority);
 	}

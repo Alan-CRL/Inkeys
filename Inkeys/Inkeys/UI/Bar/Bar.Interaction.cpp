@@ -907,7 +907,8 @@ namespace
 
 	void PublishBarPointerCancellation(BarUISetClass& barOwner)
 	{
-		{ std::lock_guard lock(barOwner.interaction->barHapticMutex); barOwner.interaction->barHapticTokens.Invalidate(); }
+		// 整窗取消是窗口级批量清理：只撤销未激活凭据，已激活（动作已执行）的反馈保留（E3，design §10.6）。
+		{ std::lock_guard lock(barOwner.interaction->barHapticMutex); barOwner.interaction->barHapticTokens.InvalidatePending(); }
 		barOwner.interaction->barPointerCancelSerial.fetch_add(1, std::memory_order_release);
 		barOwner.interaction->barPointerMouse.Cancel();
 	}
@@ -919,7 +920,7 @@ namespace
 	}
 
 	bool EnqueueBarPointerSample(BarUISetClass& barOwner, HWND window, ExMessage message,
-		const Pointer::Sample& sample, std::uint64_t captureTicket, const BarHaptics::Click& haptic = {});
+		const Pointer::Sample& sample, std::uint64_t captureTicket, const BarHaptics::Click& haptic = {}, bool hapticPendingOnly = false);
 
 	void RequestCurrentBarTouchCancellation(BarUISetClass& owner) noexcept;
 
@@ -977,11 +978,12 @@ namespace
 		(void)barOwner.interaction->barMouseGesture.BeginDrag();
 	}
 
-	void MakeBarPointerCancel(BarUISetClass& barOwner, ExMessage& message)
+	// pendingOnly：窗口级取消（窗口取消序号）只撤销未激活的会话凭据；其余为接触级 Hard（E3，design §10.6）。
+	void MakeBarPointerCancel(BarUISetClass& barOwner, ExMessage& message, bool pendingOnly = false)
 	{
 		RequestCurrentBarTouchCancellation(barOwner);
 		UiDiag::Log("bar",floating_window,"session_cancel","cancel_requested",message.message,&barOwner.interaction->barPointerLatest,"tool_revision=%llu current_revision=%llu ordinal=%llu",static_cast<unsigned long long>(barOwner.interaction->barPointerModeRevision),static_cast<unsigned long long>(StateModeTransitionRevision()),static_cast<unsigned long long>(barOwner.pointerCancellation.activeOrdinal.load(std::memory_order_relaxed)));
-		if (barOwner.interaction->barPointerHapticSession) barOwner.interaction->barPointerHapticSession->valid.store(false, std::memory_order_release);
+		if (auto& session = barOwner.interaction->barPointerHapticSession) { if (pendingOnly) session->RevokePending(); else session->RevokeHard(); }
 		if (auto* context = CurrentWorkerContext(barOwner)) context->currentHapticMessage.reset();
 		FinishBarPointerSession(barOwner);
 		Inkeys::UI::Bar::ResetPptIdleInput(barOwner);
@@ -1494,13 +1496,14 @@ namespace
 	}
 
 	bool EnqueueBarPointerSample(BarUISetClass& barOwner, HWND window, ExMessage message,
-		const Pointer::Sample& sample, std::uint64_t captureTicket, const BarHaptics::Click& haptic)
+		const Pointer::Sample& sample, std::uint64_t captureTicket, const BarHaptics::Click& haptic, bool hapticPendingOnly)
 	{
 		auto& inputState = *barOwner.interaction;
 		if (sample.kind == Pointer::Kind::Down && sample.source == Pointer::Source::Touch)
 			inputState.BarAutoCollapseNativeDownSerial.fetch_add(1, std::memory_order_acq_rel);
 		BarQueuedPointerSample queued;
 		queued.sample = sample;
+		queued.hapticPendingOnly = hapticPendingOnly;
 		queued.captureToken = captureTicket;
 		queued.layoutPoint = {message.x, message.y};
 		if (sample.source == Pointer::Source::Touch)
@@ -1518,7 +1521,8 @@ namespace
 			MarkBarTouchPointerMessage(message, sample.kind == Pointer::Kind::Cancel, true);
 		message.category = EM_MOUSE;
 		if (EnqueueMainInteractionMessage(barOwner, window, message, captureTicket, &queued)) return true;
-		if (haptic) haptic->valid.store(false, std::memory_order_release);
+		// 入队失败：动作未执行的凭据 Hard 撤销；窗口级取消样本只撤销未激活凭据（已激活即动作已执行，E3）。
+		if (haptic) { if (hapticPendingOnly) haptic->RevokePending(); else haptic->RevokeHard(); }
 		PublishBarPointerCancellation(barOwner);
 		return false;
 	}
@@ -1628,7 +1632,7 @@ bool TryReadBarPointerMessage(BarUISetClass& barOwner, ExMessage& message, BYTE 
 		else if (!inputState.barPointerSession.Accept(sample) || sample.kind == Pointer::Kind::Cancel)
 		{
 			{ std::lock_guard lock(inputState.actionMutex); inputState.consumedAction.reset(); }
-			MakeBarPointerCancel(barOwner, message);
+			MakeBarPointerCancel(barOwner, message, sample.kind == Pointer::Kind::Cancel && input.hapticPendingOnly);
 			// 单个接触的取消交给当前手势收尾；冻结和失效会话仍须退出整个协程。
 			if (barOwner.colorPicker.colorPickerPointerPressed && sample.kind == Pointer::Kind::Cancel && !routed->Frozen() &&
 				sample.cancelReason == Pointer::CancelReason::Requested) context.action.reset();
@@ -1677,8 +1681,12 @@ bool TryReadBarPointerMessage(BarUISetClass& barOwner, ExMessage& message, BYTE 
 		{
 			if(UiDiag::Enabled()) { UiDiag::ErrorScope diagnosticError; UiDiag::Log("bar",window,"consumer_cancel",!desktopAvailable?"input_desktop_unavailable":inputState.barMouseGesture.SourceReplaced()?"source_replaced":GetStateModeVersionedSnapshot().revision!=inputState.barPointerModeRevision?"tool_revision_changed":"fold_changed",WM_CANCELMODE,&inputState.barPointerLatest,"down_revision=%llu fold_at_down=%d",static_cast<unsigned long long>(inputState.barPointerModeRevision),inputState.barPointerFoldAtDown); }
 			// 系统桌面失效在 owner 上撤销触摸租约；工具/折叠切换只取消当前交互。
+			// 桌面失效是凭据级失效：先 Hard 撤销全部凭据（含已激活），随后的窗口取消只是收尾（E3，design §10.6）。
 			if (!desktopAvailable)
+			{
+				{ std::lock_guard lock(inputState.barHapticMutex); inputState.barHapticTokens.Invalidate(); }
 				PostMessageW(window, WM_CANCELMODE, 0, 0);
+			}
 			MakeBarPointerCancel(barOwner, message);
 			return true;
 		}
@@ -1688,7 +1696,7 @@ bool TryReadBarPointerMessage(BarUISetClass& barOwner, ExMessage& message, BYTE 
 			inputState.barPointerObservedCancel = cancelSerial;
 			if (BarPointerSessionActive(barOwner))
 			{
-				MakeBarPointerCancel(barOwner, message);
+				MakeBarPointerCancel(barOwner, message, true); // 取消序号来自窗口级 PublishBarPointerCancellation
 				return true;
 			}
 		}
@@ -1749,7 +1757,7 @@ bool TryReadBarPointerMessage(BarUISetClass& barOwner, ExMessage& message, BYTE 
 			if (hasMetadata && queued.sample.kind == Pointer::Kind::Cancel
 				&& queued.sample.source == Pointer::Source::Touch
 				&& !inputState.barPointerSession.Accept(queued.sample)) continue;
-			MakeBarPointerCancel(barOwner, message);
+			MakeBarPointerCancel(barOwner, message, hasMetadata && queued.hapticPendingOnly);
 			return true;
 		}
 		const bool touch = IsBarTouchPointerMessage(message);
@@ -1836,7 +1844,7 @@ bool TryReadBarPointerMessage(BarUISetClass& barOwner, ExMessage& message, BYTE 
 			}
 			if (sample.kind == Pointer::Kind::Cancel)
 			{
-				MakeBarPointerCancel(barOwner, message);
+				MakeBarPointerCancel(barOwner, message, hasMetadata && queued.hapticPendingOnly);
 				return true;
 			}
 		}
@@ -3266,7 +3274,7 @@ namespace Inkeys::UI::Bar
 					pen.dwFlags = TOUCHEVENTF_UP | TOUCHEVENTF_PEN; pen.dwTime = 3001;
 					check(token && tokens.Touch(token, pen, point, true) == token,
 						"pen-feedback-retains-exact-pointer-touch-terminal");
-					check(tokens.Invalidate(19, true) == 0 && credential && credential->valid,
+					check(tokens.Invalidate(19, true) == 0 && credential && credential->Valid(),
 						"pen-feedback-completed-pointer-leave-keeps-queued-click");
 					auto down = packet(Pointer::Kind::Down, 3000, 507, point);
 					down.source = Pointer::Source::Touch; down.device = 9; down.contact = pen.dwID;
@@ -3292,7 +3300,7 @@ namespace Inkeys::UI::Bar
 					check(enqueue(down, 77, credential) && enqueue(up, 77, credential),
 						"pen-feedback-input-enqueues-value-and-capture-together");
 					(void)PumpSharedInteraction(context, InteractionClock::now());
-					const auto activatedAt = credential ? credential->activatedAt.load() : 0;
+					const auto activatedAt = credential ? credential->ActivatedAt() : 0;
 					check(penClick.Done() && inputState.barPointerHapticSession == credential
 						&& context.currentHapticMessage == credential && activatedAt >= base
 						&& feedback.Publish(credential, feedbackContext, activatedAt),
@@ -3312,7 +3320,7 @@ namespace Inkeys::UI::Bar
 					buttonHit = 0;
 					check(enqueue(up, 80, dragOutSource), "pen-drag-out-up-enqueues");
 					(void)PumpSharedInteraction(context, InteractionClock::now());
-					check(dragOut.Done() && dragOutSource->activatedAt.load() == 0 && !dragOutSource->submitted,
+					check(dragOut.Done() && dragOutSource->ActivatedAt() == 0 && !dragOutSource->submitted,
 						"pen-drag-out-release-does-not-activate");
 					FinishBarPointerSession(desktop);
 					context.ResetWait(); samples.clear(); tickets.clear();
@@ -3328,7 +3336,7 @@ namespace Inkeys::UI::Bar
 					check(enqueue(down, 79, cancelledSource), "pen-feedback-cancellable-down-enqueues");
 					(void)PumpSharedInteraction(context, InteractionClock::now());
 					ExMessage cancellation{}; MakeBarPointerCancel(desktop, cancellation);
-					check(!cancelledSource->valid && !inputState.barPointerHapticSession && !context.currentHapticMessage,
+					check(!cancelledSource->Valid() && !inputState.barPointerHapticSession && !context.currentHapticMessage,
 						"pen-feedback-worker-cancel-invalidates-in-flight-credential");
 				}
 				FinishBarPointerSession(desktop); samples.clear(); tickets.clear(); context.ResetWait();
@@ -3507,9 +3515,9 @@ namespace Inkeys::UI::Bar
 void ClearBarInteractionMessages(BarUISetClass& barOwner, BYTE filter, HWND)
 {
 	Inkeys::UI::Bar::ObserveAuthorizedFixtureClear(filter, 0);
-	// 正常 Up 后的清理不撤销已接受、等待 owner 消费的反馈。
+	// 正常 Up 后的清理不撤销已接受、等待 owner 消费的反馈；其余清理是批量清理，只撤销未激活凭据（E3）。
 	if (barOwner.interaction->barPointerLatest.kind != Pointer::Kind::Up && barOwner.interaction->barPointerHapticSession)
-		barOwner.interaction->barPointerHapticSession->valid.store(false, std::memory_order_release);
+		barOwner.interaction->barPointerHapticSession->RevokePending();
 	if (auto* context = CurrentWorkerContext(barOwner)) context->currentHapticMessage.reset();
 	// 只退休本次会话；不能清掉 mailbox 中下一次 Down 或另一来源的输入。
 	FinishBarPointerSession(barOwner);
@@ -3796,7 +3804,7 @@ namespace
 		if(packet.kind==Pointer::Kind::Up){RetireBarTouchProducer(barOwner, route);ReleaseBarNativeCapture(barOwner, hwnd,ticket);}
 		return accepted;
 	}
-	void CancelBarTouch(void* opaque,Pointer::Touch::Identity route)
+	void CancelBarTouch(void* opaque,Pointer::Touch::Identity route,bool windowCleanup)
 	{
 		auto& barOwner = *static_cast<BarUISetClass*>(opaque);
 		auto& inputState = *barOwner.interaction;
@@ -3805,10 +3813,11 @@ namespace
 		sample.screen=inputState.barTouchProducer.point;sample.messageTime=inputState.barTouchContext.latest.messageTime;
 		sample.tick=Inkeys::Window::MessageDispatch::PostedTick(sample.messageTime);sample.generation=inputState.barTouchProducer.generation;
 		sample.device=reinterpret_cast<std::uintptr_t>(inputState.barTouchProducer.source);sample.contact=inputState.barTouchProducer.id;
-		if(inputState.barTouchProducer.haptic)inputState.barTouchProducer.haptic->valid.store(false,std::memory_order_release);
+		// 整窗清理只撤销未激活凭据，排队的取消也标记为窗口级；其余触摸路由取消为接触级 Hard（E3，design §10.6）。
+		if(inputState.barTouchProducer.haptic){if(windowCleanup)inputState.barTouchProducer.haptic->RevokePending();else inputState.barTouchProducer.haptic->RevokeHard();}
 		ExMessage cancel{};cancel.message=WM_LBUTTONUP;cancel.x=static_cast<short>(clamp<LONG>(sample.screen.x,SHRT_MIN,SHRT_MAX));cancel.y=static_cast<short>(clamp<LONG>(sample.screen.y,SHRT_MIN,SHRT_MAX));
 		const auto ticket=inputState.mainNativeCaptureOwnership.Current(route.window);
-		(void)EnqueueBarPointerSample(barOwner, route.window,cancel,sample,ticket,inputState.barTouchProducer.haptic);
+		(void)EnqueueBarPointerSample(barOwner, route.window,cancel,sample,ticket,inputState.barTouchProducer.haptic,windowCleanup);
 		RetireBarTouchProducer(barOwner, route);ReleaseBarNativeCapture(barOwner, route.window,ticket);
 	}
 
@@ -6698,8 +6707,8 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 						visualMessageY, static_cast<int>(SHRT_MIN),
 						static_cast<int>(SHRT_MAX)));
 					const BarSeekResult seekResult = co_await Seek(seekMessage);
-					// 认定为点击即激活反馈（不可拖布局下 Seek 于按下即返回，按下即认定）；拖动不激活。
-					if (seekResult.allowClick) Inkeys::UI::UI3::NotifyActivation();
+					// 不可拖布局下 Seek 于按下即返回，点击按下即激活；可拖布局在抬笔时激活，点击与拖动都震，取消不震。
+					if (seekResult.allowClick || seekResult.released) Inkeys::UI::UI3::NotifyActivation();
 					// 小尺寸状态文字展示中：点击变宽的主按钮即收起该状态，不折叠主栏；拖动不受影响。
 					if (seekResult.allowClick && !barUISet.interaction->routed.load()
 						&& barUISet.statusIndicator.ConsumeCompactMainClick(barUISet))
@@ -7373,6 +7382,9 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 										double startValue,
 										bool preserveActivationPreview)
 										{
+											// 从 Slider / Preview 切换进入 FineDial 的瞬间激活一次反馈；已在 FineDial 中拖动拨盘不激活。
+											const bool enteringFineDial = barState.drawAttributeBar.thicknessViewMode
+												!= ThicknessViewMode::FineDial;
 											ResetHoldLockState();
 											if (!fineDialPopupReturnGesture
 												&& barState.drawAttributeBar.thicknessViewMode
@@ -7420,6 +7432,7 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 											candidateChanged = abs(static_cast<double>(
 												finalWidth - initialWidth)) > 0.000001;
 											UpdateRendering(false);
+											if (enteringFineDial) Inkeys::UI::UI3::NotifyActivation();
 										};
 									auto PopupDragThresholdExceeded = [&](double screenX,
 										double screenY)
@@ -8090,6 +8103,9 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 											== StateModeSelectEnum::IdtPen
 										&& stateMode.Pen.ModeSelect
 											== gesturePenMode;
+									// 抬笔反馈按松手前的手势类型判定：Slider 浮窗轻点随后会进入 FineDial（改写 fineDialGesture），不能因此漏震。
+									const bool releaseActivation = gestureCompleted
+										&& !fineDialGesture && !fineDragActivationArmed;
 									bool activationPreviewHandoffPending = fineDialGesture
 										&& barState.drawAttributeBar.thicknessViewMode
 											== ThicknessViewMode::FineDial
@@ -8209,8 +8225,8 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 												? ThicknessViewMode::Slider
 												: ThicknessViewMode::Preview;
 									}
-								// 滑块 / 预览 / FineDial 浮窗只在认定为轻点时激活反馈，拖动不激活。
-								if (gestureCompleted && !gestureDragged && !fineDialGesture && !fineDragActivationArmed)
+								// 滑块 / 预览 / FineDial 浮窗在真实抬笔时激活反馈，轻点与拖动都震；取消不震（长按锁定已震的由同接触去重吸收）。
+								if (releaseActivation)
 									Inkeys::UI::UI3::NotifyActivation();
 								if (gestureCompleted
 									&& !fineDialGesture && !fineDragActivationArmed)
@@ -10773,6 +10789,8 @@ InteractionTask<BarSeekResult> BarUISetClass::Seek(const ExMessage& msg)
 		directMoveFailed, gestureCancelled, result.modeChanged,
 		result.rawPathLength, maximumElasticTravelScreen,
 		maximumInteractionZoom);
+	result.released = !gestureCancelled && !directMoveFailed
+		&& pointerMessage.message == WM_LBUTTONUP;
 	POINT releasePoint = BarPointerScreenPoint(*this, pointerMessage);
 	if (result.allowClick && BarScreenToLayout(*this, releasePoint)
 		&& IsBottomDockIndicatorPresentedAt(releasePoint.x, releasePoint.y))

@@ -38,14 +38,14 @@ namespace Inkeys::UI::Bar::Haptics
 			(message == WM_SHOWWINDOW && !wParam) ||
 			message == WM_POINTERLEAVE || message == WM_POINTERCAPTURECHANGED)
 		{
-			// 只有普通（未取消）Leave 保留已完成/已激活凭据；带取消标志的 Leave 是真实取消。
+			// 只有普通（未取消）Leave 保留已完成/已激活凭据；带取消标志的 Leave 是真实取消（接触级，Hard）。
+			// 取消模式、隐藏、销毁、捕获变化是窗口级批量清理：只撤销未激活凭据（E3，design §10.6）。
 			const bool cancelledLeave = message == WM_POINTERLEAVE && IS_POINTER_CANCELED_WPARAM(wParam);
 			unsigned invalidated = 0;
 			{
 				std::lock_guard lock(mutex);
-				invalidated = tokens.Invalidate(
-					message == WM_POINTERLEAVE || message == WM_POINTERCAPTURECHANGED ? id : 0,
-					message == WM_POINTERLEAVE && !cancelledLeave);
+				if (message == WM_POINTERLEAVE) invalidated = tokens.Invalidate(id, !cancelledLeave);
+				else invalidated = tokens.InvalidatePending(message == WM_POINTERCAPTURECHANGED ? id : 0);
 			}
 			// 仅在有效凭据首次失效时输出，且必须离开 token 锁。
 			if (invalidated && Diagnostics::Enabled())
@@ -73,7 +73,8 @@ namespace Inkeys::UI::Bar::Haptics
 		{
 			std::lock_guard lock(mutex);
 			// 笔抬起后紧接着离开感应范围的 UPDATE 不得作废已完成、尚待消费的点击凭据（与普通 Leave 一致）。
-			if (!valid) invalidated = tokens.Invalidate(id, !cancelled);
+			// 取消标志无论来自 wParam 还是查询结果都是同一接触的真实取消，即使查询仍有效也 Hard 撤销（E3，design §10.6）。
+			if (!valid || cancelled) invalidated = tokens.Invalidate(id, !cancelled);
 			else tokens.Observe(message,
 				{ id, cursor, info.sourceDevice, info.ptPixelLocationRaw, info.dwTime }, context, GetTickCount64());
 		}

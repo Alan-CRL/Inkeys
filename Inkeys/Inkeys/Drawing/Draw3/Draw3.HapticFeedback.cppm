@@ -67,28 +67,46 @@ export namespace Inkeys::Drawing::Draw3
 
 	struct PenHapticFeedbackImpl;
 
+	// 触觉后端接口：生产为 PenHapticFeedback；轨迹自检注入录制后端，按同一签名记录命令。
+	class IHapticBackend
+	{
+	public:
+		virtual ~IHapticBackend() = default;
+		virtual bool Initialize() noexcept = 0;
+		virtual void Shutdown() noexcept = 0;
+		virtual void SetEnabled(bool enabled) noexcept = 0;
+		virtual void LogDiagnosticsSnapshot() noexcept = 0;
+		virtual bool AttachPointerId(uint32_t pointerId) noexcept = 0;
+		virtual void DetachPointer() noexcept = 0;
+		virtual bool PlayDiscrete(HapticDiscreteFeedback feedback,
+			double intensity = kSystemDefaultHapticIntensity) noexcept = 0;
+		virtual bool TickContinuous(HapticContinuousFeedback feedback,
+			double intensity = kSystemDefaultHapticIntensity) noexcept = 0;
+		virtual void StopFeedback() noexcept = 0;
+	};
+
 	// 动态探测 WinRT 触觉能力；不可用时所有公开方法都是 no-op。
-	class PenHapticFeedback
+	class PenHapticFeedback final : public IHapticBackend
 	{
 	public:
 		explicit PenHapticFeedback(bool allowInputManagerFallback = true) noexcept;
-		~PenHapticFeedback();
+		~PenHapticFeedback() override;
 		PenHapticFeedback(const PenHapticFeedback&) = delete;
 		PenHapticFeedback& operator=(const PenHapticFeedback&) = delete;
 
-		bool Initialize() noexcept;
-		void Shutdown() noexcept;
-		void SetEnabled(bool enabled) noexcept;
+		bool Initialize() noexcept override;
+		void Shutdown() noexcept override;
+		void SetEnabled(bool enabled) noexcept override;
 		bool IsEnabled() const noexcept;
 		bool IsAvailable() const noexcept;
-		void LogDiagnosticsSnapshot() noexcept;
-		bool AttachPointerId(uint32_t pointerId) noexcept;
-		void DetachPointer() noexcept;
+		void LogDiagnosticsSnapshot() noexcept override;
+		bool AttachPointerId(uint32_t pointerId) noexcept override;
+		void DetachPointer() noexcept override;
 		bool PlayDiscrete(HapticDiscreteFeedback feedback,
-			double intensity = kSystemDefaultHapticIntensity) noexcept;
+			double intensity = kSystemDefaultHapticIntensity) noexcept override;
 		bool TickContinuous(HapticContinuousFeedback feedback,
-			double intensity = kSystemDefaultHapticIntensity) noexcept;
-		void StopFeedback() noexcept;
+			double intensity = kSystemDefaultHapticIntensity) noexcept override;
+		void StopFeedback() noexcept override;
 
 	private:
 		std::unique_ptr<PenHapticFeedbackImpl> impl_;

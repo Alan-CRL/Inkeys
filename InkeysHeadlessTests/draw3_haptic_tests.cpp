@@ -5,6 +5,7 @@
 #include "../Inkeys/Inkeys/Drawing/Draw3/Draw3.HapticRequest.h"
 #include <iostream>
 #include <string_view>
+#include <thread>
 
 import Inkeys.Drawing.Draw3.haptic_feedback;
 import Inkeys.UI.Bar.Haptics;
@@ -20,12 +21,12 @@ int RunDraw3HapticTests()
 		ResolveContinuousHapticFeedback(HapticToolFeedback::Highlighter) == HapticContinuousFeedback::ChiselMarkerContinuous &&
 		ResolveContinuousHapticFeedback(HapticToolFeedback::Eraser) == HapticContinuousFeedback::EraserContinuous,
 		"production tool waveforms");
-	check(Haptics::ContinuousAllowed(false, true, false, false, false, false, false), "eligible continuous pen");
-	for (unsigned boundary = 0; boundary < 7; ++boundary)
+	check(Haptics::ContinuousAllowed(false, true, false, false, false, false), "eligible continuous pen");
+	for (unsigned boundary = 0; boundary < 6; ++boundary)
 	{
-		check(!Haptics::ContinuousAllowed(boundary == 0, boundary != 1, boundary == 2,
-			boundary == 3, boundary == 4, boundary == 5, boundary == 6),
-			"selection/hidden/laser/admission/quarantine/pan/suppression stops preset");
+		check(!Haptics::ContinuousAllowed(boundary == 0, boundary != 1,
+			boundary == 2, boundary == 3, boundary == 4, boundary == 5),
+			"selection/hidden/admission/quarantine/pan/suppression stops preset");
 	}
 	check(!Haptics::CanvasBindingInvalid(false, true, false, false),
 		"canvas leave/selection/reset does not detach independent UI feedback");
@@ -275,7 +276,7 @@ int RunDraw3HapticTests()
 	auto source = [&](std::uint64_t now)
 	{
 		auto value = std::make_shared<Haptics::ClickSource>();
-		value->context = context; value->pointerId = 11; value->downAt = now; value->activatedAt = now + 1;
+		value->context = context; value->pointerId = 11; value->downAt = now; value->ActivateAt(now + 1);
 		return value;
 	};
 	{
@@ -287,7 +288,7 @@ int RunDraw3HapticTests()
 		press->context = current; press->pointerId = 11; press->downAt = 7000;
 		check(!clicks.Publish(press, current, 7001, &rejection) && std::string_view(rejection) == "not_activated",
 			"unactivated held contact is rejected");
-		check(BH::Activate(press, 7001) && BH::Activate(press, 7100) && press->activatedAt == 7001,
+		check(BH::Activate(press, 7001) && BH::Activate(press, 7100) && press->ActivatedAt() == 7001,
 			"first activation time is kept");
 		check(clicks.Publish(press, current, 7002) && clicks.Take(current, 7003) == press,
 			"activated contact publishes and is taken before release");
@@ -317,7 +318,7 @@ int RunDraw3HapticTests()
 	for (auto& item : pending) { item = source(4000); check(mailbox.Publish(item, context, 4002), "bounded mailbox accepts free slot"); }
 	check(!mailbox.Publish(source(4000), context, 4002, &rejection) &&
 		std::string_view(rejection) == "mailbox_full", "full mailbox reports optional feedback rejection");
-	pending[0]->valid = false;
+	pending[0]->RevokeHard();
 	Haptics::ClickTakeDiagnostics dropped;
 	check(mailbox.Take(context, 4003, &dropped) == pending[1] && dropped.dropped == 1 &&
 		dropped.lastPointerId == pending[0]->pointerId &&
@@ -350,7 +351,7 @@ int RunDraw3HapticTests()
 	check(mailbox.Publish(takenBeforeDisable, context, 6002) && mailbox.Take(context, 6002) == takenBeforeDisable &&
 		mailbox.Publish(queuedBeforeDisable, context, 6002), "prepare queued and in-flight preference requests");
 	mailbox.SetEnabled(false);
-	check(mailbox.Run() == 0 && !mailbox.Take(context, 6003) && !queuedBeforeDisable->valid &&
+	check(mailbox.Run() == 0 && !mailbox.Take(context, 6003) && !queuedBeforeDisable->Valid() &&
 		!takenBeforeDisable->Current({mailbox.Run(), context.canvas}, 6003) &&
 		!mailbox.Publish(source(6000), context, 6003, &rejection) && std::string_view(rejection) == "disabled",
 		"disabled buttons reject publication and invalidate queued and in-flight clicks");
@@ -380,8 +381,8 @@ int RunDraw3HapticTests()
 		check(range.Find(5, 77, false, &reason) == 41 && std::string_view(reason) == "matched" && !range.Find(6, 77, false) && !range.Find(0, 41, false),
 			"RTS contact maps its verified cursor to the unique in-range pen");
 		auto rts = Haptics::RoutedButtonClick(range, true, 5, true, 77, false, button, 9000, &reason);
-		check(rts && rts->pointerId == 41 && rts->downAt == 9000 && rts->context == button && rts->valid &&
-			!rts->activatedAt && !rts->upAt, "RTS pen Down creates an unactivated button credential");
+		check(rts && rts->pointerId == 41 && rts->downAt == 9000 && rts->context == button && rts->Valid() &&
+			!rts->ActivatedAt() && !rts->upAt, "RTS pen Down creates an unactivated button credential");
 		check(!Haptics::RoutedButtonClick(range, false, 5, true, 77, false, button, 9000, &reason) && std::string_view(reason) == "non_pen" &&
 			!Haptics::RoutedButtonClick(range, true, 0, true, 77, false, button, 9000, &reason) && std::string_view(reason) == "unknown_cursor" &&
 			!Haptics::RoutedButtonClick(range, true, 5, false, 77, false, button, 9000, &reason) && std::string_view(reason) == "unverified_cursor" &&
@@ -425,9 +426,93 @@ int RunDraw3HapticTests()
 		check(BH::Activate(activated, 9010) && mailbox.Publish(activated, button, 9011) && mailbox.Take(button, 9011) == activated,
 			"routed credential activates and publishes once");
 		auto cancelled = Haptics::RoutedButtonClick(range, true, 5, true, 77, false, button, 9100);
-		cancelled->valid.store(false);
+		cancelled->RevokeHard();
 		check(!BH::Activate(cancelled, 9110) && !mailbox.Publish(cancelled, button, 9111, &reason) && std::string_view(reason) == "cancelled",
 			"cancelled routed contact never publishes");
+	}
+	// E3：凭据状态单次原子提交（Pending / Activated / Revoked）与 W10 撤销唤醒。
+	{
+		Haptics::ClickSource source;
+		check(source.Valid() && !source.ActivatedAt() && source.ActivateAt(100) && source.ActivatedAt() == 100 &&
+			source.ActivateAt(200) && source.ActivatedAt() == 100, "first activation time is kept");
+		check(!source.RevokePending() && source.Valid(), "pending-only revocation keeps an activated credential");
+		check(source.RevokeHard() && !source.Valid() && source.ActivatedAt() == 100 && !source.RevokeHard(),
+			"hard revocation is unconditional, keeps the activation time and reports only the first transition");
+		Haptics::ClickSource pending;
+		check(pending.RevokePending() && !pending.Valid() && !pending.ActivateAt(300) && !pending.ActivatedAt(),
+			"a revoked pending credential never publishes an activation");
+		// 并发：激活与“只撤销未激活”竞争，结果只能是“激活保留”或“撤销且从未激活”。
+		unsigned activatedWins = 0, revokedWins = 0, broken = 0;
+		for (unsigned round = 0; round < 2000; ++round)
+		{
+			Haptics::ClickSource raced;
+			std::atomic_bool go = false;
+			bool revoked = false;
+			std::thread revoker([&] { while (!go.load(std::memory_order_acquire)) {} revoked = raced.RevokePending(); });
+			go.store(true, std::memory_order_release);
+			const bool activated = raced.ActivateAt(1000 + round);
+			revoker.join();
+			const auto snapshot = raced.Load();
+			if (activated && !revoked && snapshot.state == Haptics::ClickSource::State::Activated && snapshot.activatedAt == 1000 + round) ++activatedWins;
+			else if (!activated && revoked && snapshot.state == Haptics::ClickSource::State::Revoked && !snapshot.activatedAt) ++revokedWins;
+			else ++broken;
+		}
+		check(!broken && activatedWins + revokedWins == 2000, "activation and pending-only revocation are linearizable");
+		// W10：已发布的凭据被 Hard 撤销时唤醒一次；Stop 后不再回调；只撤销未激活不唤醒。
+		Haptics::ClickMailbox wakeBox;
+		wakeBox.Start();
+		unsigned wakes = 0;
+		wakeBox.SetWake([&] { ++wakes; });
+		const Haptics::Context wakeContext{ wakeBox.Run(), 0 };
+		auto published = std::make_shared<Haptics::ClickSource>();
+		published->context = wakeContext; published->pointerId = 5; published->downAt = 500;
+		check(published->ActivateAt(510) && wakeBox.Publish(published, wakeContext, 511), "wake test credential publishes");
+		check(published->RevokeHard() && wakes == 1 && !published->RevokeHard() && wakes == 1, "hard revocation of a published credential wakes once");
+		auto unpublished = std::make_shared<Haptics::ClickSource>();
+		check(unpublished->RevokeHard() && wakes == 1, "a credential never handed to the mailbox does not wake");
+		auto second = std::make_shared<Haptics::ClickSource>();
+		second->context = wakeContext; second->pointerId = 6; second->downAt = 520;
+		check(second->ActivateAt(530) && wakeBox.Publish(second, wakeContext, 531), "second wake credential publishes");
+		wakeBox.Stop();
+		check(wakes == 1, "stopping the mailbox clears the wake before revoking queued credentials");
+	}
+	// E3（design §10.6）：窗口级批量清理只撤销未激活凭据。
+	{
+		BH::ContactTokens tokens;
+		const Haptics::Context windowContext{ 3, 0 };
+		const BH::PointerSample first{ 71, 5, reinterpret_cast<HANDLE>(1), { 1, 1 }, 100 };
+		const BH::PointerSample second{ 72, 6, reinterpret_cast<HANDLE>(2), { 2, 2 }, 100 };
+		tokens.Observe(WM_POINTERDOWN, first, windowContext, 1000);
+		tokens.Observe(WM_POINTERDOWN, second, windowContext, 1000);
+		auto activated = tokens.Hold(1), pendingClick = tokens.Hold(2);
+		check(activated && pendingClick && BH::Activate(activated, 1005), "window-level test credentials exist");
+		check(tokens.InvalidatePending() == 1 && activated->Valid() && !pendingClick->Valid(),
+			"window-level cleanup keeps the activated credential and revokes the pending one");
+		check(tokens.Invalidate() == 1 && !activated->Valid(), "credential-level invalidation still revokes activated credentials");
+	}
+	// 门禁恢复补登记（实机 12-11）：关门时保留悬停范围为候选；接触未结束时保留并返回 -1，接触结束后在同一窗口重建一次；
+	// 异笔落笔、取消、Leave、窗口不符都作废候选。
+	{
+		Haptics::CanvasPointerMailbox canvas;
+		Haptics::CanvasPointerRequest request;
+		check(canvas.Observe(21, false, true, false, 7, nullptr, 0x100) && canvas.Take(request), "hover range from a window");
+		canvas.ResetForGate();
+		check(canvas.Begin(7, 1, 1, true, false) == false && canvas.Rearm(0x100) == -1, "same pen contact keeps the candidate until it ends");
+		check(canvas.End(1, 1, false) && canvas.Rearm(0x100) == 1 && canvas.Take(request) && request.pointerId == 21 && request.rearmed &&
+			!request.inContact && canvas.Rearm(0x100) == 0, "candidate rebuilds one range after the contact ends");
+		canvas.ResetForGate();
+		check(canvas.Begin(9, 2, 1, true, false) == false && canvas.End(2, 1, false) && canvas.Rearm(0x100) == 0,
+			"another pen's contact discards the candidate");
+		check(canvas.Observe(22, false, true, false, 7, nullptr, 0x100), "second hover range");
+		canvas.ResetForGate();
+		check(canvas.Rearm(0x200) == 0 && canvas.Rearm(0x100) == 0, "candidate from another window is discarded");
+		check(canvas.Observe(23, false, true, false, 7, nullptr, 0x100), "third hover range");
+		canvas.ResetForGate();
+		canvas.Reset();
+		check(canvas.Rearm(0x100) == 0, "leave discards the candidate");
+		check(canvas.Observe(24, false, true, true, 7, nullptr, 0x100), "range created by a contact message");
+		canvas.ResetForGate();
+		check(canvas.Rearm(0x100) == 0, "a range created by a contact message is not a candidate");
 	}
 	return failures;
 }

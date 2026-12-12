@@ -108,6 +108,8 @@ public:
 			content_.PreservePointerTrajectory(Screen(down.client));
 	}
 
+	uint64_t HitStateKey() const override { return committedRevision_ ^ (committedSession_ * 1099511628211ull); }
+
 	std::function<bool(POINT)> NavigationHitTest(uint64_t revision) const override
 	{
 		return committedSession_ && revision == committedRevision_ ? content_.CommittedHitTest(committedOrigin_) : std::function<bool(POINT)>{};
@@ -132,6 +134,12 @@ public:
 		if (it == group_.contacts.end() || it->ticket != event.ticket) return;
 		const UINT message = event.phase == ContactPhase::Down ? WM_LBUTTONDOWN :
 			event.phase == ContactPhase::Up ? WM_LBUTTONUP : WM_MOUSEMOVE;
+		// 笔在画布上的控制点或主体上按下（不是浮条按钮 / 面板）：记下本接触，接触期间由触觉仲裁器播书写波形（实机 12-12）。
+		if (event.phase == ContactPhase::Down && event.source == InputDeviceType::Pen)
+		{
+			const auto hit = content_.Hit(Screen(event.client));
+			penCanvasDrag_ = !hit.button && (hit.handle || hit.body) ? std::optional<RoutedContactId>(event.id) : std::nullopt;
+		}
 		// 浮条按钮在绘制线程激活：绑定路由 Down 生成的本接触笔凭据；鼠标/手指/无凭据时接收者不发布。
 		ClickFeedback feedback{&event.click, &publishClick_};
 		Inkeys::UI::UI3::ActivationFeedbackScope feedbackScope({&feedback, &ClickActivated});
@@ -143,6 +151,16 @@ public:
 	}
 
 	void SetHapticClickPublisher(std::function<bool(const Haptics::Click&)> publish) { publishClick_ = std::move(publish); }
+
+	// 该笔接触仍由本层持有、且按下在画布控制点 / 主体上（触觉仲裁器据此播书写波形）。
+	bool PenCanvasDragActive(const RoutedContactId& id) const
+	{
+		const auto same = [&](const RoutedContactId& other) {
+			return other.contextId == id.contextId && other.contactId == id.contactId && other.generation == id.generation;
+		};
+		return penCanvasDrag_ && same(*penCanvasDrag_) &&
+			std::any_of(group_.contacts.begin(), group_.contacts.end(), [&](const ShapeContactGroup::Member& c) { return same(c.id); });
+	}
 
 	void Cancel(const RoutedContactId& id) override
 	{
@@ -319,6 +337,7 @@ private:
 	std::function<bool(const Haptics::Click&)> publishClick_;
 	Inkeys::UI::Bar::ShapeEditorSurface content_;
 	ShapeContactGroup group_;
+	std::optional<RoutedContactId> penCanvasDrag_;
 	std::vector<RECT> screenTiles_;
 	POINT candidateOrigin_{}, committedOrigin_{};
 	RECT stagedWhiteboardBar_{};

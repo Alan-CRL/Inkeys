@@ -51,11 +51,26 @@ export namespace Inkeys::UI::Bar::Haptics
 			unsigned invalidated = 0;
 			// 普通 Leave 可晚于 Up、早于业务消费；完成或已激活（按下即执行、长按成功）的凭据保留，
 			// 仍受 Up 匹配、有效期与去重约束。真实取消（keepCompleted=false）一律失效。
+			// 保留判定与撤销须原子（E3）：已 Up 的直接保留，其余只撤销未激活（与激活竞争时由状态 CAS 裁决）。
 			for (auto& slot : slots_)
-				if (slot.source && (!pointer || slot.source->pointerId == pointer) &&
-					!(keepCompleted && (slot.source->upAt.load(std::memory_order_acquire) ||
-						slot.source->activatedAt.load(std::memory_order_acquire))))
-					invalidated += slot.source->valid.exchange(false, std::memory_order_acq_rel) ? 1u : 0u;
+			{
+				if (!slot.source || (pointer && slot.source->pointerId != pointer)) continue;
+				if (keepCompleted)
+				{
+					if (!slot.source->upAt.load(std::memory_order_acquire)) invalidated += slot.source->RevokePending() ? 1u : 0u;
+				}
+				else invalidated += slot.source->RevokeHard() ? 1u : 0u;
+			}
+			return invalidated;
+		}
+		// 窗口级批量清理（取消模式、隐藏、销毁、捕获变化、整窗关闭输入）：只撤销未激活凭据（E3，design §10.6）。
+		// 已激活意味着按钮动作已执行，其反馈保留，仍受有效期与去重约束。
+		unsigned InvalidatePending(UINT pointer = 0) noexcept
+		{
+			unsigned invalidated = 0;
+			for (auto& slot : slots_)
+				if (slot.source && (!pointer || slot.source->pointerId == pointer))
+					invalidated += slot.source->RevokePending() ? 1u : 0u;
 			return invalidated;
 		}
 		void Observe(UINT phase, const PointerSample& sample, Context context,
@@ -65,13 +80,13 @@ export namespace Inkeys::UI::Bar::Haptics
 			{
 				Invalidate(sample.id);
 				for (auto& slot : slots_)
-					if (slot.source && slot.down.time != sample.time) slot.source->valid.store(false, std::memory_order_release);
+					if (slot.source && slot.down.time != sample.time) slot.source->RevokeHard();
 				if (!context.run || !sample.id || !sample.device || !sample.cursor) return;
 				for (auto& slot : slots_)
 				{
 					// wire token 仅在队列、按下 session 与 Host 都不再引用后复用。
 					if (slot.queued || (slot.source && (slot.source.use_count() != 1 ||
-						(slot.source->valid && now - slot.source->downAt <= Drawing::Draw3::Haptics::ContactLifetimeMs)))) continue;
+						(slot.source->Valid() && now - slot.source->downAt <= Drawing::Draw3::Haptics::ContactLifetimeMs)))) continue;
 					try { slot.source = std::make_shared<Drawing::Draw3::Haptics::ClickSource>(); }
 					catch (...) { return; }
 					slot.source->context = context;
@@ -87,9 +102,9 @@ export namespace Inkeys::UI::Bar::Haptics
 			}
 			for (auto& slot : slots_)
 			{
-				if (!slot.source || slot.source->pointerId != sample.id || !slot.source->valid) continue;
+				if (!slot.source || slot.source->pointerId != sample.id || !slot.source->Valid()) continue;
 				if (sample.device != slot.down.device || sample.cursor != slot.down.cursor)
-					slot.source->valid.store(false, std::memory_order_release);
+					slot.source->RevokeHard();
 				else if (phase == WM_POINTERUP)
 				{
 					slot.up = sample;
@@ -107,7 +122,7 @@ export namespace Inkeys::UI::Bar::Haptics
 			for (unsigned i = 0; i < slots_.size(); ++i)
 			{
 				auto& slot = slots_[i];
-				if (!slot.source || !slot.source->valid || slot.bound || now < slot.source->downAt ||
+				if (!slot.source || !slot.source->Valid() || slot.bound || now < slot.source->downAt ||
 					now - slot.source->downAt > 100) continue;
 				if (diagnostics) ++diagnostics->recent;
 				if (slot.down.device != touch.hSource) { if (reason) *reason = "source_mismatch"; continue; }
@@ -135,9 +150,9 @@ export namespace Inkeys::UI::Bar::Haptics
 			if (reason) *reason = "no_token";
 			if (!token || token > SlotCount) return 0;
 			auto& slot = slots_[token - 1];
-			if (!slot.source || !slot.source->valid || !slot.bound)
+			if (!slot.source || !slot.source->Valid() || !slot.bound)
 			{
-				if (reason) *reason = !slot.source ? "missing_source" : !slot.source->valid
+				if (reason) *reason = !slot.source ? "missing_source" : !slot.source->Valid()
 					? "invalid_source" : "unbound";
 				return 0;
 			}
@@ -154,8 +169,10 @@ export namespace Inkeys::UI::Bar::Haptics
 					: slot.up.device != touch.hSource ? "up_source_mismatch"
 					: slot.up.time != touch.dwTime ? "up_time_mismatch" : "up_point_mismatch";
 				// 普通终态关联失败只拒绝本次 Up 凭据；已激活（已执行、可能已入队）的反馈不撤销，真实取消另走 Cancel/Invalidate。
-				if (!slot.source->activatedAt.load(std::memory_order_acquire))
-					slot.source->valid.store(false, std::memory_order_release);
+				// 设备身份不符（非笔、触摸 ID 或来源设备不同）是凭据级失效，一律 Hard（E3，design §10.6）。
+				const bool identityMismatch = !(touch.dwFlags & TOUCHEVENTF_PEN) || slot.touch != touch.dwID || slot.down.device != touch.hSource;
+				if (identityMismatch) slot.source->RevokeHard();
+				else slot.source->RevokePending();
 				return 0;
 			}
 			if (reason) *reason = up ? "matched_up" : "held";
@@ -164,7 +181,7 @@ export namespace Inkeys::UI::Bar::Haptics
 		void Cancel(unsigned token) noexcept
 		{
 			if (token && token <= SlotCount && slots_[token - 1].source)
-				slots_[token - 1].source->valid.store(false, std::memory_order_release);
+				slots_[token - 1].source->RevokeHard();
 		}
 		Click Hold(unsigned token) noexcept { return token && token <= SlotCount ? slots_[token - 1].source : Click{}; }
 		void Enqueued(unsigned token) noexcept { if (token && token <= SlotCount) ++slots_[token - 1].queued; }
@@ -224,9 +241,6 @@ export namespace Inkeys::UI::Bar::Haptics
 	// 按钮激活瞬间记录首个激活时刻；同一接触再次激活不推迟有效期，去重仍由 submitted 负责。
 	inline bool Activate(const Click& source, std::uint64_t now) noexcept
 	{
-		if (!source) return false;
-		std::uint64_t expected = 0;
-		source->activatedAt.compare_exchange_strong(expected, now, std::memory_order_acq_rel, std::memory_order_acquire);
-		return source->valid.load(std::memory_order_acquire);
+		return source && source->ActivateAt(now);
 	}
 }

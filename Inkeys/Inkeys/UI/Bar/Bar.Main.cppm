@@ -917,6 +917,8 @@ struct BarSeekResult
 	bool detached = false;
 	bool modeChanged = false;
 	bool allowClick = true;
+	// 可拖布局下本次手势以真实抬起结束（未取消、直接移动未失败），点击与拖动都算。
+	bool released = false;
 };
 
 struct BarPendingDisplaySnapshot

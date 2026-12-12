@@ -50,6 +50,7 @@ import Inkeys.Drawing.Draw3.window_control;
 namespace Inkeys::Drawing::Draw3
 {
 	struct DrawingControllerMetricsState;
+	class HapticArbiter; // 绘制线程触觉仲裁器（定义在 Draw3.HapticArbiter.inl，唯一持有触觉后端）
 }
 
 export namespace Inkeys::Drawing::Draw3
@@ -216,6 +217,8 @@ export namespace Inkeys::Drawing::Draw3
 		void (*cacheBudgetFrame)(void*, const InkHistoryGpuResidency&, std::uint64_t, bool) = nullptr;
 		WhiteboardControlsTestProbe* hiddenTestControls = nullptr;
 		void (*cacheBudgetApplied)(void*, Bridge::AppliedCacheBudget) noexcept = nullptr;
+		// 仅触觉轨迹自检安装；生产为空。
+		Haptics::ITraceSink* hapticTrace = nullptr;
 	};
 
 	// 协调窗口请求、三层画布和多 contact 实时绘制循环。
@@ -229,7 +232,7 @@ export namespace Inkeys::Drawing::Draw3
 		DrawingController(ContactInputCoordinator& input, WindowController& window, InkRenderer& renderer,
 			std::shared_ptr<TargetPresentationSessions> sessions, StrokeModelConfiguration configuration,
 			DrawingControllerRuntimeObserver observer = {},
-			RuntimeMetricsSession* metrics = nullptr, PenHapticFeedback* haptics = nullptr,
+			RuntimeMetricsSession* metrics = nullptr, IHapticBackend* haptics = nullptr,
 			Haptics::ClickMailbox* hapticClicks = nullptr,
 			DevicePerformanceLedger* devicePerformance = nullptr);
 		~DrawingController();
@@ -352,8 +355,11 @@ export namespace Inkeys::Drawing::Draw3
 		std::unique_ptr<DrawingControllerMetricsState> metricsState_;
 		bool metricsUnavailable_ = false;
 		bool drawingHapticsEnabled_ = true; // 仅绘制 owner 读写。
-		PenHapticFeedback* haptics_ = nullptr;
+		std::unique_ptr<HapticArbiter> hapticArbiter_; // 唯一持有触觉后端；DrawingController 不直接调用后端（G1）
 		Haptics::ClickMailbox* hapticClicks_ = nullptr;
+		// 触觉轨迹自检接缝（取自 observer_.hapticTrace）；为空时触觉时钟即 GetTickCount64。
+		Haptics::ITraceSink* trace_ = nullptr;
+		std::uint64_t hapticNow() const noexcept { return trace_ ? trace_->Now() : GetTickCount64(); }
 		// 设备性能账本（Host 持有，生命周期长于本对象）；为空时不统计。
 		DevicePerformanceLedger* devicePerformance_ = nullptr;
 		double lastPresentDurationMs_ = 0.0;

@@ -24,6 +24,8 @@ namespace Inkeys::UI::Bar::Input
 		std::uint64_t captureToken = 0;
 		// 白板宿主在绘制线程为真实笔生成的同接触凭据；鼠标/手指/悬停为空。
 		Inkeys::Drawing::Draw3::Haptics::Click haptic;
+		// 本条取消来自窗口级批量清理：consumer 只撤销未激活的会话凭据（E3，design §10.6）。
+		bool hapticPendingOnly = false;
 	};
 	struct IBarCapture
 	{

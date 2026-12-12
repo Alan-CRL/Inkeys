@@ -2505,6 +2505,9 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 	if (lpCmdLine && CompareStringOrdinal(lpCmdLine, -1,
 		L"--draw3-hidden-test", -1, TRUE) == CSTR_EQUAL)
 		return runDraw3SelfTest([] { return Inkeys::Drawing::Draw3::RunHiddenWindowIntegrationTest(); });
+	if (lpCmdLine && CompareStringOrdinal(lpCmdLine, -1,
+		L"--draw3-haptic-trace-test", -1, TRUE) == CSTR_EQUAL)
+		return runDraw3SelfTest([] { return Inkeys::Drawing::Draw3::RunHapticTraceTest(); });
 
 	int singleInstanceTestResult = 0;
 	if (Inkeys::Launch::CommandPipe::TryRunTests(singleInstanceTestResult)) return singleInstanceTestResult;

@@ -1,0 +1,17 @@
+; S36 haptic trace baseline (E0, generated from current behavior)
+#setup
+s- B1 SetEnabled 0
+#1 enter
+s1 mb Take p1 cursor=7 rev=1 hint=0
+s1 B9 Detach
+s1 B11 Attach p1 -> 0
+  sections=1 b6=1 leave0=1 click0=1
+#2 click c1
+s1 click take c1
+s1 B16 Detach
+s1 B17 Attach p201 -> 0
+s1 B19 Detach
+  sections=1 b6=1 leave0=1 click0=1
+#exit
+s1 B21 Stop
+  sections=1 b6=1 leave0=1 click0=1

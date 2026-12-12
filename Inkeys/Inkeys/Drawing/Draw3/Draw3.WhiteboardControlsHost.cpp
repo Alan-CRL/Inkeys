@@ -176,6 +176,11 @@ namespace Inkeys::Drawing::Draw3
 			return hit ? std::optional<std::uint64_t>{static_cast<std::uint64_t>(hit)} : std::nullopt;
 		}
 		bool RejectWithdrawn(PointF p) const override { return !Visible() && lastHit && lastHit(Pixel(p)); }
+		// 触觉悬停层去重（E2b）：可见性、撤下命中是否存在、已受理代际与翻页代际。
+		std::uint64_t HitStateKey() const override
+		{
+			return ((acceptedLayer * 1099511628211ull) ^ (accepted << 3) ^ (pageRevision << 17)) | (Visible() ? 1u : 0u) | (lastHit ? 2u : 0u);
+		}
 		std::function<bool(POINT)> NavigationHitTest(std::uint64_t) const override { return lastHit; }
 
 		Bar::BarPointerInput BarEvent(const RoutedContactEvent& e, Inkeys::Input::UiPointer::Kind kind) const
@@ -231,14 +236,22 @@ namespace Inkeys::Drawing::Draw3
 			}
 			if (up) press.reset();
 		}
-		void Cancel(const RoutedContactId& id) override
+		void Cancel(const RoutedContactId& id) override { CancelPress(id, false); }
+		// 窗口级取消：主栏 worker 只撤销未激活的会话凭据（E3，design §10.6）。
+		void CancelWindowCleanup(const RoutedContactId& id) override { CancelPress(id, true); }
+		void CancelPress(const RoutedContactId& id, bool windowCleanup)
 		{
 			for (auto& press : presses)
 			{
 				if (!press) continue;
 				const auto& e = press->down;
 				if (e.id.contextId != id.contextId || e.id.contactId != id.contactId || e.id.generation != id.generation) continue;
-				if (e.claim == 1 && input) input->Deliver(BarEvent(e,Inkeys::Input::UiPointer::Kind::Cancel));
+				if (e.claim == 1 && input)
+				{
+					auto cancel = BarEvent(e,Inkeys::Input::UiPointer::Kind::Cancel);
+					cancel.hapticPendingOnly = windowCleanup;
+					input->Deliver(cancel);
+				}
 				else if (e.claim >= 2) pages.PointerCancel(static_cast<unsigned>(e.claim-2));
 				press.reset();
 				return;

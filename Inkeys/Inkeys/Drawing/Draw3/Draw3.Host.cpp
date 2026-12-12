@@ -4255,6 +4255,8 @@ namespace Inkeys::Drawing::Draw3
 				startupSucceeded = false;
 			}
 			hapticClicks.Start();
+			// W10：已交给绘制线程的 Click 被 Hard 撤销时唤醒绘制线程复核（Stop 时清空）。
+			hapticClicks.SetWake([this] { (void)input.PublishControlWake(); });
 			running.store(true, std::memory_order_release);
 			auto runDrawing = [this, failedCleanup](std::stop_token token)
 			{

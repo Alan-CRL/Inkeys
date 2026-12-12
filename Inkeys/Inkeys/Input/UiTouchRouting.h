@@ -56,7 +56,8 @@ namespace Inkeys::Input::UiPointer::Touch
     {
         Probe (*probe)(void*, const Packet&) = nullptr;
         bool (*deliver)(void*, const Packet&, Identity) = nullptr;
-        void (*cancel)(void*, Identity) = nullptr;
+        // windowCleanup：取消来自整窗清理（CancelWindow / RetireTarget / CancelTargetWindow），客户端据此只撤销未激活的触觉凭据。
+        void (*cancel)(void*, Identity, bool windowCleanup) = nullptr;
     };
     // scope仅改变本进程Touch查询的纯命中资格，不改变物理Mouse消息策略。
     inline thread_local unsigned queryDepth = 0;

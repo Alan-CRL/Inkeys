@@ -109,7 +109,7 @@ namespace
             if (callback) callback(packet, identity);
             return target.accepted;
         }
-        static void Cancel(void* user, RoutedTouch::Identity identity)
+        static void Cancel(void* user, RoutedTouch::Identity identity, bool)
         {
             auto& target = *static_cast<TouchTargetProbe*>(user);
             target.cancellations.push_back(identity);

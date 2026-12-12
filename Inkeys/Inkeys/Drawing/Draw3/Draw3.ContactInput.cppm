@@ -83,6 +83,8 @@ export namespace Inkeys::Drawing::Draw3
 		uint64_t routedCancelEpoch = 0;
 		uint64_t admissionRevision = 0; // Down 在入口锁存页边界代次，Move 不改变归属。
 		SpeedEraser::InputSource source;
+		// 取消终态来自窗口级清理（Pointer 后端在取消模式 / 销毁 / 关闭时整体取消），路由器据此只撤销未激活凭据（E3）。
+		bool windowCancel = false;
 	};
 
 	// 仅允许使用所有目标架构上始终无锁的平凡标量。
@@ -157,6 +159,7 @@ export namespace Inkeys::Drawing::Draw3
 		IdtAtomic<float> rawContactHeight_;
 		IdtAtomic<uint32_t> contactAreaUnits_;
 		IdtAtomic<uint32_t> contactAreaPath_;
+		IdtAtomic<uint32_t> windowCancel_; // 取消终态来自窗口级清理（E3）
 		IdtAtomic<float> width_;
 		IdtAtomic<float> height_;
 		IdtAtomic<int64_t> qpc_;

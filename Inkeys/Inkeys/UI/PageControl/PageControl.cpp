@@ -3558,7 +3558,7 @@ namespace Inkeys::UI::PageControl
 			if(packet.kind==PointerInput::Kind::Down){
 				if(client.session.Active()){
 					auto cancel=client.session.Latest();cancel.kind=PointerInput::Kind::Cancel;
-					if(client.haptic)client.haptic->valid.store(false,std::memory_order_release);
+					if(client.haptic)client.haptic->RevokeHard();
 					(void)ProcessNativePointer(hwnd,index,WM_CANCELMODE,0,0,cancel,true,client.touchRoute);
 				}
 				if(!client.touchContext.Current(route))return false;
@@ -3588,13 +3588,14 @@ namespace Inkeys::UI::PageControl
 			if(packet.kind==PointerInput::Kind::Up){client.haptic={};client.hapticToken=0;}
 			return accepted;
 		}
-		void CancelTouch(void* opaque,PointerInput::Touch::Identity route)
+		void CancelTouch(void* opaque,PointerInput::Touch::Identity route,bool windowCleanup)
 		{
 			auto& client=*static_cast<PointerClient*>(opaque);if(client.touchRoute!=route)return;
 			const auto index=&client-pointerClients.data();auto sample=client.session.Latest();
 			sample.source=PointerInput::Source::Touch;sample.kind=PointerInput::Kind::Cancel;
 			// 取消不发：先使本接触凭据失效，已排队的 Down/Up 事件即使仍携带凭据也不会发布。
-			if(client.haptic)client.haptic->valid.store(false,std::memory_order_release);
+			// 整窗清理只撤销未激活凭据（方向键按下即激活，动作已执行）；其余触摸路由取消为接触级 Hard（E3，design §10.6）。
+			if(client.haptic){if(windowCleanup)client.haptic->RevokePending();else client.haptic->RevokeHard();}
 			client.haptic={};client.hapticToken=0;
 			(void)ProcessNativePointer(route.window,index,WM_CANCELMODE,0,0,sample,true,route);
 		}
@@ -3675,6 +3676,9 @@ namespace Inkeys::UI::PageControl
 				// 仅按住期间轮询桌面有效性并补 drain，处理安全桌面和通知投递失败。
 				if (!PointerInput::CheckInputDesktop())
 				{
+					// 桌面失效是凭据级失效：先 Hard 撤销本窗全部凭据（含已激活），再走取消（E3，design §10.6）。
+					{std::lock_guard lock(client.hapticMutex);client.hapticTokens.Invalidate();}
+					if(client.haptic)client.haptic->RevokeHard();
 					(void)PageControlWindowProc(hwnd, WM_CANCELMODE, 0, 0);
 					return 0;
 				}
@@ -5635,25 +5639,25 @@ Check(loading.loadState==Inkeys::UI::Bar::BarPageLoadState::Loading&&loading.sta
 				event.semanticRevision=InputSnapshot(0).semanticRevision;event.backgroundHit=false;
 				const auto direction=pen();
 				event.message=WM_LBUTTONDOWN;event.hitButtonId=PreviousWidget;event.feedback=direction;PageControlInputEvent(event,context);
-				const auto downActivated=direction->activatedAt.load();
+				const auto downActivated=direction->ActivatedAt();
 				Check(previous==1&&downActivated!=0,"pen PPT direction Down activates its credential as the page turns");
 				(void)PageControlInputTick(surfaces[0].pressStarted+surfaces[0].repeatTiming.initialDelay,context);
 				Check(previous==2&&outerNotifications==0,"PPT long-press repeat turns the page without an activation notification");
 				event.message=WM_LBUTTONUP;PageControlInputEvent(event,context);
-				Check(direction->activatedAt.load()==downActivated&&outerNotifications==0,"direction Up keeps the Down activation and does not leak outside the scope");
+				Check(direction->ActivatedAt()==downActivated&&outerNotifications==0,"direction Up keeps the Down activation and does not leak outside the scope");
 				const auto page=pen();
 				event.message=WM_LBUTTONDOWN;event.hitButtonId=PageWidget;event.feedback=page;PageControlInputEvent(event,context);
-				Check(page->activatedAt.load()==0,"page button Down does not activate before its click");
+				Check(page->ActivatedAt()==0,"page button Down does not activate before its click");
 				event.message=WM_LBUTTONUP;PageControlInputEvent(event,context);
-				Check(previews==1&&page->activatedAt.load()!=0,"page button activates its pen credential at the Up click");
+				Check(previews==1&&page->ActivatedAt()!=0,"page button activates its pen credential at the Up click");
 				const auto cancelled=pen();
 				event.message=WM_LBUTTONDOWN;event.feedback=cancelled;PageControlInputEvent(event,context);
 				event.message=WM_CANCELMODE;PageControlInputEvent(event,context);
-				Check(previews==1&&cancelled->activatedAt.load()==0,"cancelled page button never activates");
+				Check(previews==1&&cancelled->ActivatedAt()==0,"cancelled page button never activates");
 				const auto missed=pen();
 				event.message=WM_LBUTTONDOWN;event.hitButtonId=0;event.feedback=missed;PageControlInputEvent(event,context);
 				event.message=WM_LBUTTONUP;PageControlInputEvent(event,context);
-				Check(previews==1&&missed->activatedAt.load()==0,"disabled (unhit) button never activates");
+				Check(previews==1&&missed->ActivatedAt()==0,"disabled (unhit) button never activates");
 				event.message=WM_LBUTTONDOWN;event.hitButtonId=PreviousWidget;event.feedback={};PageControlInputEvent(event,context);
 				event.message=WM_LBUTTONUP;PageControlInputEvent(event,context);
 				Check(previous==3&&outerNotifications==0,"mouse/finger direction press turns the page without a credential");

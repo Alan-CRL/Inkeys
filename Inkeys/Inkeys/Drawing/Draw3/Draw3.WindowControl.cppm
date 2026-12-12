@@ -44,6 +44,23 @@ export namespace Inkeys::Drawing::Draw3
 	int RunTouchpadOwnerNotificationProductionProbe() noexcept;
 	int RunTouchpadIngressProductionProbe() noexcept;
 	int RunCursorPresentationTakeoverProbe() noexcept;
+
+	// 触觉轨迹自检专用：伪造 Pointer 查询结果。只应答保留区间内的 pointerId，其余落回系统 API；
+	// 默认未安装（生产不变）。由测试在创建夹具窗口前安装、销毁后卸载。
+	inline constexpr uint32_t kTestPointerIdBase = 0xF000u;
+	struct PointerDetailsForTest
+	{
+		POINTER_INPUT_TYPE type = PT_PEN;
+		bool penInfoKnown = true;
+		uint32_t cursorId = 0;
+		POINT screenPosition = {};
+		bool primary = true;
+		bool eraserHint = false;
+		bool inContact = false;
+		bool cancelled = false;
+	};
+	using PointerDetailsProviderForTest = bool (*)(void* context, uint32_t pointerId, PointerDetailsForTest& details) noexcept;
+	void SetPointerDetailsProviderForTest(PointerDetailsProviderForTest provider, void* context) noexcept;
 	// 表示当前选择或活动 contact 锁定的绘制工具。
 	enum class DrawingTool
 	{
@@ -114,6 +131,14 @@ export namespace Inkeys::Drawing::Draw3
 		void* context = nullptr;
 		SetExtendedStyleFlagsCallback setExtendedStyleFlags = nullptr;
 	};
+
+	// 画布范围邮箱的 Leave 时钟（与悬停样本同为 QPC 时间域，E2b）。
+	inline std::int64_t QueryHapticLeaveQpc() noexcept
+	{
+		LARGE_INTEGER value{};
+		QueryPerformanceCounter(&value);
+		return value.QuadPart;
+	}
 
 	// 适配外部窗口消息、系统光标和跨线程瞬态光标请求。
 	class WindowController : public DrawingCursorEventSink
@@ -263,6 +288,18 @@ export namespace Inkeys::Drawing::Draw3
 		bool PrimaryPointerOnControls() const noexcept;
 		void QueueSystemCursorRefresh() noexcept;
 		bool ReadPenCursorSample(DrawingCursorSample& sample, bool* suppressed = nullptr) const noexcept;
+		// 可信悬停样本（触觉悬停层，E2b）：只含 RTS 空中包与 Pointer 后端已核验 cursorId 的空中样本。
+		bool ReadTrustedPenHover(DrawingCursorSample& sample) const noexcept { return trustedPenHover_.Read(sample); }
+		// 绘制线程请求：下一次可信悬停样本发布时唤醒一次（即使坐标未变）。seenSequence 为本段读到的样本序号：
+		// 置标志后（seq_cst 栅栏）复查通道，期间已有新样本发布则立即唤醒，与发布方“发布 → 栅栏 → 交换标志”配对，不丢唤醒。
+		void RequestTrustedHoverWake(std::uint64_t seenSequence) noexcept
+		{
+			trustedHoverWake_.store(true, std::memory_order_relaxed);
+			std::atomic_thread_fence(std::memory_order_seq_cst);
+			DrawingCursorSample latest;
+			if (trustedPenHover_.Read(latest) && latest.sequence > seenSequence &&
+				trustedHoverWake_.exchange(false, std::memory_order_acq_rel)) RequestControlWake();
+		}
 		bool ReadMouseCursorSample(DrawingCursorSample& sample) const noexcept;
 		// 仅由Host隐藏注入门调用；复用正常光标发布，不安装真实鼠标离窗跟踪。
 		void PublishHiddenTestMouseCursor(const DrawingCursorSample& sample) noexcept;
@@ -301,8 +338,12 @@ export namespace Inkeys::Drawing::Draw3
 		// 消费最近一次 Pointer 消息中的 pointerId 和笔尾提示；仅用于触觉预启动。
 		bool ConsumeHapticPointer(Haptics::CanvasPointerRequest& request);
 		bool ConsumeHapticPointerLeave();
+		std::int64_t HapticPointerLeaveQpc() const noexcept { return hapticPointers_.LeaveQpc(); }
 		std::uint64_t HapticPointerRevision() const noexcept { return hapticPointers_.Revision(); }
 		void ResetHapticPointer() noexcept { hapticPointers_.Reset(); }
+		// 门禁关闭重置与恢复补登记（实机 12-11，绘制线程）：关闭时保留悬停范围为候选，恢复时仅对同一窗口重建一次。
+		void ResetHapticPointerForGate() noexcept { hapticPointers_.ResetForGate(); }
+		int RearmHapticPointer(std::uintptr_t window) noexcept { return hapticPointers_.Rearm(window); }
 		bool BeginHapticContact(uint32_t cursor, uint32_t contact, uint64_t generation, bool trusted, bool anotherPen, const char** reason, uint32_t context, uint64_t sourceGeneration) noexcept
 		{ return hapticPointers_.Begin(cursor, contact, generation, trusted, anotherPen, reason, context, sourceGeneration); }
 		bool EndHapticContact(uint32_t contact, uint64_t generation, bool cancelled, uint32_t context) noexcept
@@ -342,8 +383,9 @@ export namespace Inkeys::Drawing::Draw3
 		PointerDevice& PointerDeviceFor(HANDLE handle, InputDeviceType type);
 		void DescribePointerContactArea(PointerDevice& item, const POINTER_DEVICE_INFO& info);
 		void FinishPointerContact(std::size_t index, ContactPhase phase, int64_t qpc,
-			uint64_t performance = 0, UINT32 mask = 0) noexcept;
-		void CancelPointerContacts(HANDLE device = nullptr) noexcept;
+			uint64_t performance = 0, UINT32 mask = 0, bool windowCancel = false) noexcept;
+		// windowCleanup：窗口消息（取消模式 / 销毁 / 关闭）导致的整体取消，终态标记为窗口级（E3）。
+		void CancelPointerContacts(HANDLE device = nullptr, bool windowCleanup = false) noexcept;
 		bool HandlePointerContact(HWND window, UINT message, UINT32 id, bool cancelled,
 			const POINTER_PEN_INFO* pen, const POINTER_TOUCH_INFO* touch, UINT32 cursorId, int64_t qpc);
 		bool pointerInputSelected_ = false; // 仅 HWND owner 在鼠标启停屏障中切换。
@@ -367,7 +409,7 @@ export namespace Inkeys::Drawing::Draw3
 		void SetPointerPenContactSuppressed(bool suppressed) noexcept;
 		void FinishPenCursorClear(bool changed) noexcept;
 		void PublishPenCursorSampleImpl(const DrawingCursorSample& sample,
-			uint64_t token, bool fromRts, uint32_t pointerContactId = 0) noexcept;
+			uint64_t token, bool fromRts, uint32_t pointerContactId = 0, bool trustedPointer = false) noexcept;
 		void NotifyTouchContactBegin(bool trackActiveContact,
 			uint32_t touchBarrierTick) noexcept;
 		void PublishMouseCursorSample(const DrawingCursorSample& sample, bool testInjected = false) noexcept;
@@ -445,7 +487,7 @@ export namespace Inkeys::Drawing::Draw3
 		std::atomic<int> pendingResizeWidth_ = 0;
 		std::atomic<int> pendingResizeHeight_ = 0;
 		void RequestHapticPointerLeave() noexcept;
-		Haptics::CanvasPointerMailbox hapticPointers_;
+		Haptics::CanvasPointerMailbox hapticPointers_{ &QueryHapticLeaveQpc };
 		Haptics::ButtonPenRange buttonPens_; // 与画布范围分开，不受 Pan/抑制门禁与 ResetHapticPointer 影响。
 		// 仅窗口线程在诊断启用时更新；重复拒绝的 Update 不逐帧输出。
 		struct HapticIngressDiagnostic
@@ -534,6 +576,9 @@ export namespace Inkeys::Drawing::Draw3
 		std::atomic<ContactInputCoordinator*> inputCoordinator_ = nullptr;
 		std::atomic_bool watchCanvasContactDown_{false}, canvasContactDownPending_{false};
 		DrawingCursorSampleMailbox penCursorSample_;
+		// 沿用身份（lastKnownPenSource_）的样本不写入，不能覆盖可信样本；只在窗口替换 / 销毁时清空（E2b）。
+		DrawingCursorSampleMailbox trustedPenHover_;
+		std::atomic_bool trustedHoverWake_ = false;
 		DrawingCursorSampleMailbox mouseCursorSample_;
 		DrawingCursorAppearance penCursorAppearance_ = {};
 		DrawingCursorAppearance highlighterCursorAppearance_ = {};

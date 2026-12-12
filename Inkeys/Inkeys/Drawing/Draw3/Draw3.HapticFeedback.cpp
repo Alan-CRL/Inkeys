@@ -343,6 +343,7 @@ namespace Inkeys::Drawing::Draw3
 		HRESULT penFactoryResult = E_PENDING;
 		uint64_t lastDiagnosticGeneration = 0;
 		bool continuousFeedbackStarted = false;
+		bool continuousStopFailed = false; // 连续波形的停止命令失败过：解绑时仍需再试一次 Stop
 		bool inputHapticsSupported = false;
 		bool pointerIntensitySupported = false;
 		bool pointerPlayCountSupported = false;
@@ -425,6 +426,7 @@ namespace Inkeys::Drawing::Draw3
 			pointerPlayCountSupported = false;
 			pointerDurationSupported = false;
 			lastContinuousTickMs = 0;
+			continuousStopFailed = false;
 		}
 
 		bool IsAvailable() const noexcept
@@ -491,7 +493,10 @@ namespace Inkeys::Drawing::Draw3
 
 		void DetachPointer() noexcept
 		{
-			StopFeedback();
+			// 离散交互波形（Click 等）播完自行结束、无需配对 Stop，而 Stop 会截断仍在播放的波形（微软 Pen haptics 文档）。
+			// 解绑只在配置过连续波形（悬停预设 / 书写）或其停止失败过时停止，否则只释放引用，避免截断刚发出的 Click。
+			if (continuousFeedbackStarted || continuousStopFailed) StopFeedback();
+			continuousStopFailed = false; // 旧 controller 随后释放，无法再重试
 			pointerController.Reset();
 			pointerFeedback = {};
 			attachedPointerId = lastAttachAttemptPointerId = 0;
@@ -554,12 +559,15 @@ namespace Inkeys::Drawing::Draw3
 			lastContinuousTickMs = 0;
 			activeContinuousWaveform = 0;
 			activeContinuousFallback = 0;
+			const bool hadContinuous = continuousFeedbackStarted || continuousStopFailed;
 			continuousFeedbackStarted = false;
+			continuousStopFailed = false;
 			hasContinuousDebugState = false;
 			if (pointerController)
 			{
 				const HRESULT result = pointerController->StopFeedback();
 				HapticDiagnostics::Log("send", "kind=stop hr=0x%08x", static_cast<unsigned>(result));
+				continuousStopFailed = hadContinuous && FAILED(result);
 			}
 			if (inputHapticsManager)
 			{
@@ -705,7 +713,20 @@ namespace Inkeys::Drawing::Draw3
 					<< " waveforms=";
 				for (const FeedbackEntry& entry : pointerFeedback)
 					if (entry.feedback) line << "0x" << std::hex << entry.waveform << " ";
-				line << std::dec << std::endl;
+				// 设备声明的波形时长（ms，连续波形为 0），用于判断 Click 是否可能被后续 Stop 截断；仅诊断开启时查询。
+				line << std::dec << " durations_ms=";
+				for (const FeedbackEntry& entry : pointerFeedback)
+				{
+					if (!entry.feedback) continue;
+					TimeSpanAbi duration{};
+					line << "0x" << std::hex << entry.waveform << std::dec << ":";
+					if (SUCCEEDED(entry.feedback->get_Duration(&duration)))
+						line << static_cast<double>(duration.Duration) / 10000.0;
+					else
+						line << "?";
+					line << " ";
+				}
+				line << std::endl;
 			}
 		}
 

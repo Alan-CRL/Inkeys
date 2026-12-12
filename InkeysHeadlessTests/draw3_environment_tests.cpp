@@ -321,13 +321,13 @@ namespace
 			!f.Move(31, 6) || !f.Up(31, 7)) return false;
 		f.Drain();
 		const auto& e = provider.events;
-		if (e.size() != 3 || e[0].click != tap || e[1].click != tap || e[2].click != tap || !tap->upAt.load() || !tap->valid.load())
+		if (e.size() != 3 || e[0].click != tap || e[1].click != tap || e[2].click != tap || !tap->upAt.load() || !tap->Valid())
 			return false;
 		auto cancelled = credential();
 		auto held = f.Down(31, 5, InputDeviceType::Pen);
 		if (!held || router.RouteDown(f.target, f.input, held, false, nullptr, cancelled) != ContactRoute::Claimed) return false;
 		router.CancelClaimed(f.input);
-		if (cancelled->valid.load() || cancelled->upAt.load() || provider.cancels.size() != 1 || !f.Up(31, 5)) return false;
+		if (cancelled->Valid() || cancelled->upAt.load() || provider.cancels.size() != 1 || !f.Up(31, 5)) return false;
 		auto canvas = credential();
 		auto miss = f.Down(32, 80, InputDeviceType::Pen);
 		if (!miss || router.RouteDown(f.target, f.input, miss, false, nullptr, canvas) != ContactRoute::Canvas ||
@@ -336,7 +336,24 @@ namespace
 		auto mouse = f.Down(33, 4, InputDeviceType::MouseLeft);
 		if (!mouse || f.Route(mouse) != ContactRoute::Claimed || provider.events.back().click || !f.Up(33, 4)) return false;
 		f.Drain();
-		return !router.ActiveClaimedCount() && f.input.DiagnosticsSnapshot().occupiedSlots == 0;
+		if (router.ActiveClaimedCount() || f.input.DiagnosticsSnapshot().occupiedSlots != 0) return false;
+		// E3（design §10.6）：窗口级取消（整体取消认领）保留已激活（按下即执行）的凭据；接触级源取消照常撤销。
+		auto pressed = credential();
+		auto press = f.Down(34, 5, InputDeviceType::Pen);
+		if (!press || router.RouteDown(f.target, f.input, press, false, nullptr, pressed) != ContactRoute::Claimed ||
+			!pressed->ActivateAt(100)) return false;
+		router.CancelClaimed(f.input);
+		if (!pressed->Valid() || !f.Up(34, 5)) return false;
+		auto sourceCancelled = credential();
+		auto source = f.Down(35, 5, InputDeviceType::Pen);
+		if (!source || router.RouteDown(f.target, f.input, source, false, nullptr, sourceCancelled) != ContactRoute::Claimed ||
+			!sourceCancelled->ActivateAt(200)) return false;
+		ContactSnapshot cancel;
+		cancel.position = {5, 30};
+		if (!f.input.PublishCancelled(11, 35, cancel)) return false;
+		f.Drain();
+		return sourceCancelled->ActivatedAt() == 200 && !sourceCancelled->Valid() && !router.ActiveClaimedCount() &&
+			f.input.DiagnosticsSnapshot().occupiedSlots == 0;
 	}
 
 	// 测试提供者真正使用 S5c 的定容邮箱；Down 的 Push 就是原子预留，不在 Deliver 再次投递。

@@ -289,9 +289,43 @@ namespace Inkeys::Drawing::Draw3
 			bool cancelled = false;
 		};
 
+		// 触觉轨迹自检的伪造 Pointer 查询；默认空，生产不进入（见 SetPointerDetailsProviderForTest）。
+		std::atomic<PointerDetailsProviderForTest> pointerDetailsTestProvider{ nullptr };
+		std::atomic<void*> pointerDetailsTestContext{ nullptr };
+
 		PointerDetails QueryPointerDetails(uint32_t pointerId, POINTER_PEN_INFO* drawingPen = nullptr) noexcept
 		{
 			PointerDetails details;
+			if (pointerId >= kTestPointerIdBase)
+				if (const auto provider = pointerDetailsTestProvider.load(std::memory_order_acquire))
+				{
+					// 只应答测试保留区间的伪造 ID，字段语义与下方系统查询一致。
+					PointerDetailsForTest test;
+					if (!provider(pointerDetailsTestContext.load(std::memory_order_acquire), pointerId, test)) return details;
+					details.typeKnown = true;
+					details.type = test.type;
+					details.positionKnown = true;
+					details.screenPosition = test.screenPosition;
+					details.primaryKnown = true;
+					details.primary = test.primary;
+					details.cancelled = test.cancelled;
+					if (test.type != PT_PEN || !test.penInfoKnown) return details;
+					details.penInfoKnown = true;
+					details.cursorId = test.cursorId;
+					details.eraserHint = test.eraserHint;
+					details.inContact = test.inContact;
+					if (drawingPen)
+					{
+						*drawingPen = {};
+						drawingPen->pointerInfo.pointerType = PT_PEN;
+						drawingPen->pointerInfo.pointerId = pointerId;
+						drawingPen->pointerInfo.ptPixelLocation = test.screenPosition;
+						drawingPen->pointerInfo.pointerFlags = (test.inContact ? POINTER_FLAG_INCONTACT : 0) |
+							(test.cancelled ? POINTER_FLAG_CANCELED : 0) | POINTER_FLAG_INRANGE;
+						drawingPen->penFlags = test.eraserHint ? PEN_FLAG_INVERTED : 0;
+					}
+					return details;
+				}
 			// Win7 没有 Pointer Pen API，必须动态解析，缺失时继续使用当前工具。
 			const auto getPointerPenInfo = ResolveGetPointerPenInfo();
 			const GetPointerTypeFunction getPointerType = ResolveGetPointerType();
@@ -905,6 +939,14 @@ namespace Inkeys::Drawing::Draw3
 		DetachExternal();
 	}
 
+	void SetPointerDetailsProviderForTest(PointerDetailsProviderForTest provider, void* context) noexcept
+	{
+		// 先写上下文再发布函数指针；卸载时先撤函数指针。
+		if (!provider) pointerDetailsTestProvider.store(nullptr, std::memory_order_release);
+		pointerDetailsTestContext.store(context, std::memory_order_release);
+		if (provider) pointerDetailsTestProvider.store(provider, std::memory_order_release);
+	}
+
 	bool WindowController::AttachExternal(HWND window, ExternalWindowCallbacks callbacks)
 	{
 		(void)callbacks; // 产品样式由 HostStyleCallbacks/Window Service 负责。
@@ -959,6 +1001,7 @@ namespace Inkeys::Drawing::Draw3
 			externalWindow_.store(false, std::memory_order_release);
 			RestoreTabletInputProperty(oldWindow);
 			penCursorSample_.Clear();
+			trustedPenHover_.Clear(); // 目标窗口替换 / 销毁：悬停层回到 Unknown（E2b）
 			mouseCursorSample_.Clear();
 			cursorOwner_.store(DrawingCursorPointerAuthority::Unknown, std::memory_order_release);
 			touchCursorSuppressed_.store(false, std::memory_order_release);
@@ -1067,6 +1110,7 @@ namespace Inkeys::Drawing::Draw3
 		inputCoordinator_.store(nullptr, std::memory_order_release);
 		activationAllowed_.store(false, std::memory_order_release);
 		penCursorSample_.Clear();
+		trustedPenHover_.Clear(); // 目标窗口替换 / 销毁：悬停层回到 Unknown（E2b）
 		mouseCursorSample_.Clear();
 		cursorOwner_.store(DrawingCursorPointerAuthority::Unknown,
 			std::memory_order_release);
@@ -1506,13 +1550,14 @@ namespace Inkeys::Drawing::Draw3
 	}
 
 	void WindowController::FinishPointerContact(std::size_t index, ContactPhase phase, int64_t qpc,
-		uint64_t performance, UINT32 mask) noexcept
+		uint64_t performance, UINT32 mask, bool windowCancel) noexcept
 	{
 		auto contact = pointerContacts_[index];
 		pointerContacts_.erase(pointerContacts_.begin() + index);
 		auto& snapshot = contact.last;
 		snapshot.qpc = qpc;
 		snapshot.phase = phase;
+		snapshot.windowCancel = windowCancel && phase == ContactPhase::Cancelled;
 		const bool cancelled = phase == ContactPhase::Cancelled;
 		// 问题三诊断：Pointer 后端取消按下中的接触（整笔不入库），只在“Draw3 日志”开启时写。
 		if (cancelled && Inkeys::Log::ChannelEnabled(Inkeys::Log::Channel::Draw3))
@@ -1548,13 +1593,13 @@ namespace Inkeys::Drawing::Draw3
 		}
 	}
 
-	void WindowController::CancelPointerContacts(HANDLE device) noexcept
+	void WindowController::CancelPointerContacts(HANDLE device, bool windowCleanup) noexcept
 	{
 		LARGE_INTEGER now{};
 		QueryPerformanceCounter(&now);
 		for (auto i = pointerContacts_.size(); i > 0; --i)
 			if (!device || pointerContacts_[i - 1].device == device)
-				FinishPointerContact(i - 1, ContactPhase::Cancelled, now.QuadPart);
+				FinishPointerContact(i - 1, ContactPhase::Cancelled, now.QuadPart, 0, 0, windowCleanup);
 	}
 
 	bool WindowController::HandlePointerContact(HWND window, UINT message, UINT32 id, bool cancelled,
@@ -2606,12 +2651,12 @@ namespace Inkeys::Drawing::Draw3
 	}
 
 	void WindowController::PublishPenCursorSampleImpl(const DrawingCursorSample& inputSample,
-		uint64_t token, bool fromRts, uint32_t pointerContactId) noexcept
+		uint64_t token, bool fromRts, uint32_t pointerContactId, bool trustedPointer) noexcept
 	{
 		DrawingCursorSample sample = inputSample;
 		DrawingCursorSample previous;
 		bool suppressed = false, suppressionChanged = false, changed = false;
-		bool controlsBefore = false, controlsChanged = false;
+		bool controlsBefore = false, controlsChanged = false, trustedWake = false;
 		{
 			std::scoped_lock lock(penFeedbackMutex_);
 			if (fromRts && token)
@@ -2639,6 +2684,18 @@ namespace Inkeys::Drawing::Draw3
 				// 沿用来源只供视觉策略，不能作为 RTS/Pointer 同笔身份凭据。
 				const bool sourceKnown = sample.source.kind != SpeedEraser::SourceKind::Unknown ||
 					sample.source.recognition != SpeedEraser::SourceRecognition::Unknown;
+				// 可信悬停样本（E2b，design §10.3）：RTS 空中包、Pointer 后端已核验 cursorId 的空中样本；在沿用来源替换之前判定。
+				// 冲突来源一律不收；RTS 须已识别来源（Unknown 的 cid 未与 Pointer cursor 对照）。
+				if (sourceKnown && !sample.inContact && sample.source.cursorId &&
+					sample.source.recognition != SpeedEraser::SourceRecognition::Conflict &&
+					(fromRts ? sample.source.recognition != SpeedEraser::SourceRecognition::Unknown : trustedPointer))
+				{
+					trustedPenHover_.Publish(sample);
+					// 仲裁器在等新的可信样本（层未知或可能过期）：同坐标样本不触发光标唤醒，在此唤醒一次（Codex E2b r11）。
+					// 发布 → seq_cst 栅栏 → 交换标志，与 RequestTrustedHoverWake 的“置标志 → 栅栏 → 复查”配对（r12）。
+					std::atomic_thread_fence(std::memory_order_seq_cst);
+					trustedWake = trustedHoverWake_.exchange(false, std::memory_order_acq_rel);
+				}
 				DrawingCursorSample known;
 				const bool hasKnown = lastKnownPenSource_.Read(known) && known.valid;
 				if (sourceKnown)
@@ -2664,6 +2721,7 @@ namespace Inkeys::Drawing::Draw3
 			changed = penCursorSample_.Publish(sample);
 			controlsChanged = controlsBefore != PointerOnControls(sample, true);
 		}
+		if (trustedWake) RequestControlWake();
 		if (sample.valid) SetTouchCursorSuppressed(false);
 		const bool touchPanActive = touchPanActive_.load(std::memory_order_acquire);
 		const bool realMouseTakeover = realMouseTakeoverDuringTouchPan_.load(std::memory_order_acquire);
@@ -3396,7 +3454,9 @@ namespace Inkeys::Drawing::Draw3
 				{
 					LARGE_INTEGER now{};
 					QueryPerformanceCounter(&now);
-					FinishPointerContact(it - pointerContacts_.begin(), ContactPhase::Cancelled, now.QuadPart);
+					// 捕获变化是窗口级清理（终态标记 windowCancel）；带取消标志的 Leave / Enter 是接触级取消（E3，design §10.6）。
+					FinishPointerContact(it - pointerContacts_.begin(), ContactPhase::Cancelled, now.QuadPart, 0, 0,
+						message == WM_POINTERCAPTURECHANGED);
 					return 0;
 				}
 				if (message == WM_POINTERCAPTURECHANGED)
@@ -3406,7 +3466,7 @@ namespace Inkeys::Drawing::Draw3
 				}
 			}
 			if (message == WM_CANCELMODE || message == WM_DESTROY || message == WM_CLOSE)
-				CancelPointerContacts();
+				CancelPointerContacts(nullptr, true); // 窗口级批量清理（E3，design §10.6）
 			if (message == WM_DESTROY)
 			{
 				// 下方已有的 DM 销毁分支会提前返回，先在 owner 确认两条输入均已停止。
@@ -3742,7 +3802,8 @@ namespace Inkeys::Drawing::Draw3
 					LARGE_INTEGER qpc = {};
 					QueryPerformanceCounter(&qpc);
 					sample.qpc = qpc.QuadPart;
-					PublishPenCursorSample(sample);
+					// Pointer 模式且取得笔信息时 cursorId 已核验，可作可信悬停样本（E2b）；RTS 模式的 WndProc 样本只沿用来源。
+					PublishPenCursorSampleImpl(sample, 0, false, 0, pointerInputSelected_ && details.penInfoKnown);
 				}
 			}
 			if (!pointerInputSelected_ && penPointer && details.cancelled)
@@ -3764,7 +3825,7 @@ namespace Inkeys::Drawing::Draw3
 				const auto previousHapticRevision = hapticPointers_.Revision();
 				hapticObserved = hapticPointers_.Observe(pointerId, details.eraserHint,
 					message == WM_POINTERENTER || message == WM_POINTERDOWN, penInContact, details.cursorId,
-					hapticDiagnostic ? &hapticReason : nullptr);
+					hapticDiagnostic ? &hapticReason : nullptr, reinterpret_cast<std::uintptr_t>(window));
 				if (hapticObserved || previousHapticRevision != hapticPointers_.Revision()) RequestControlWake();
 			}
 			if (hapticDiagnostic)
@@ -3859,6 +3920,7 @@ namespace Inkeys::Drawing::Draw3
 		case WM_DESTROY:
 		{
 			penCursorSample_.Clear();
+			trustedPenHover_.Clear(); // 目标窗口替换 / 销毁：悬停层回到 Unknown（E2b）
 			mouseCursorSample_.Clear();
 			cursorOwner_.store(
 				DrawingCursorPointerAuthority::Unknown, std::memory_order_release);

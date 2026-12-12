@@ -1,0 +1,15 @@
+; X6b haptic trace baseline (E2a W3: expected change from the E0 baseline)
+#setup
+s- B1 SetEnabled 1
+#1 manual canvas failure with click
+s0 click take c1
+s0 B16 Detach
+s0 B17 Attach p201 -> 1
+s0 B18 Play Click 0.50 -> 1
+s0 skip manual
+  sections=0 b6=0 leave0=0 click0=0
+#2 next
+  sections=1 b6=1 leave0=1 click0=1
+#exit
+s1 B21 Stop
+  sections=1 b6=1 leave0=1 click0=1

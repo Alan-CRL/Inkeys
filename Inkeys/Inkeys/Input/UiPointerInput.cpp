@@ -873,14 +873,14 @@ namespace Inkeys::Input::UiPointer::Touch
                 packet.messageTime,target&&target->local&&target->local->preparing,
                 static_cast<unsigned long long>(target&&target->local?target->local->semantic:0));
         }
-        void CancelTarget(Target target,Identity expected) noexcept
+        void CancelTarget(Target target,Identity expected,bool windowCleanup=false) noexcept
         {
             if(!target.local||expected.registration!=target.registration||!target.local->Current(expected))return;
             // 先退休这一窗的代次，再执行可能同步重入的客户端清理。
             target.local->retired=target.local->latest;target.local->hasRetired=true;
             target.local->active=false;target.local->preparing=false;++target.local->mutation;
             Diagnostics::Log("touch_route",target.window,"route_cancel","retired",WM_CANCELMODE,nullptr,"registration=%llu route_generation=%llu",static_cast<unsigned long long>(expected.registration),static_cast<unsigned long long>(expected.generation));
-            if(target.adapter.cancel)target.adapter.cancel(target.user,expected);
+            if(target.adapter.cancel)target.adapter.cancel(target.user,expected,windowCleanup);
         }
         void Continue(Target target,Packet packet) noexcept
         {
@@ -914,8 +914,11 @@ namespace Inkeys::Input::UiPointer::Touch
     void Cancel(Context& local,Identity expected) noexcept
     {if(auto* target=Find(expected.window);target&&target->local==&local)CancelTarget(*target,expected);}
     void CancelTargetWindow(HWND window) noexcept
-    {if(auto* target=Find(window);target&&target->local)CancelTarget(*target,target->local->identity);}
-    void CancelWindow(HWND window) noexcept
+    {if(auto* target=Find(window);target&&target->local)CancelTarget(*target,target->local->identity,true);}
+    void CancelWindowRoutes(HWND window,bool windowCleanup) noexcept;
+    void CancelWindow(HWND window) noexcept { CancelWindowRoutes(window,true); }
+    // windowCleanup=false：读包失败 / 解码异常复用整窗撤销，但属输入失败，客户端按 Hard 处理（E3）。
+    void CancelWindowRoutes(HWND window,bool windowCleanup) noexcept
     {
         // 即使源窗尚无活动接触，也要退休WindowFromPoint/probe中的旧事务。
         if(auto* source=Find(window);source&&source->local)++source->local->sourceEpoch;
@@ -923,7 +926,7 @@ namespace Inkeys::Input::UiPointer::Touch
         std::array<Identity,TargetCount> identities{};
         for(std::size_t i=0;i<snapshot.size();++i)if(snapshot[i].local)identities[i]=snapshot[i].local->identity;
         for(std::size_t i=0;i<snapshot.size();++i){const auto& target=snapshot[i];
-            if(target.local&&(target.window==window||target.local->downOrigin==window))CancelTarget(target,identities[i]);}
+            if(target.local&&(target.window==window||target.local->downOrigin==window))CancelTarget(target,identities[i],windowCleanup);}
     }
     void RetireTarget(HWND window) noexcept
     {
@@ -937,7 +940,7 @@ namespace Inkeys::Input::UiPointer::Touch
             target={};
         }
         for(std::size_t i=0;i<snapshot.size();++i){const auto& target=snapshot[i];
-            if(target.local&&(target.window==window||target.local->downOrigin==window))CancelTarget(target,identities[i]);}
+            if(target.local&&(target.window==window||target.local->downOrigin==window))CancelTarget(target,identities[i],true);}
     }
     void RequestCancel(Identity identity) noexcept
     {
@@ -1085,10 +1088,11 @@ namespace Inkeys::Input::UiPointer::Touch
         DecodedPointer decoded;
         const auto result=DecodePointer(message,wParam,decoded);
         const UINT32 id=decoded.id;
-        const auto cancelId=[id]()noexcept{
+        // windowCleanup：捕获变化属窗口级清理（客户端只撤销未激活触觉凭据）；查询失败为输入失败，Hard（E3，design §10.6）。
+        const auto cancelId=[id](bool windowCleanup)noexcept{
             const auto snapshot=targets;
             for(const auto& target:snapshot)
-                if(target.local&&target.local->active&&target.local->latest.input.dwID==id)CancelTarget(target,target.local->identity);
+                if(target.local&&target.local->active&&target.local->latest.input.dwID==id)CancelTarget(target,target.local->identity,windowCleanup);
         };
         auto input=decoded.input;auto sample=decoded.sample;
         switch(result)
@@ -1097,11 +1101,11 @@ namespace Inkeys::Input::UiPointer::Touch
         case PointerDecode::CaptureChanged:
             // 系统手势或其他窗口接管捕获后不会再有该 id 的 Up：撤销其路由并释放业务状态；仍交给旁观者与 DefWindowProc。
             Diagnostics::Log("pointer_route",origin,"pointer_capture_changed","cancel_contact",message,nullptr,"pointer=%u",id);
-            cancelId();
+            cancelId(true);
             return false;
         case PointerDecode::QueryFailed:
             // 抬起/移动的查询失败时无法确认接触状态：撤销按该 id 持有的路由，避免残留活动接触挡住后续 Down。
-            if(message!=WM_POINTERDOWN)cancelId();
+            if(message!=WM_POINTERDOWN)cancelId(false);
             return false;
         case PointerDecode::Canceled:
             if(auto* owner=Owner(input))CancelTarget(*owner,owner->local->identity);
@@ -1148,11 +1152,11 @@ namespace Inkeys::Input::UiPointer::Touch
             std::vector<TOUCHINPUT> inputs(count);
             if(!count||!GetTouchInputInfo(close.handle,count,inputs.data(),sizeof(TOUCHINPUT))){
                 const auto error=GetLastError();Diagnostics::Log("touch_route",origin,"touch_read",count?"GetTouchInputInfo_failed":"empty_batch",WM_TOUCH,nullptr,"count=%u error=%lu",count,error);
-                CancelWindow(origin);return 0;}
+                CancelWindowRoutes(origin,false);return 0;}
             Sample batch;batch.source=Source::Touch;batch.kind=Kind::Move;
             Diagnostics::Log("touch_route",origin,"touch_read","success",WM_TOUCH,&batch,"count=%u batch=%llu",count,static_cast<unsigned long long>(Diagnostics::rawSequence));
             DispatchDecoded(origin,inputs,static_cast<DWORD>(GetMessageTime()));
-        } catch(...) {Diagnostics::Log("touch_route",origin,"touch_read","decode_exception",WM_TOUCH,nullptr,"count=%u",count);CancelWindow(origin);}
+        } catch(...) {Diagnostics::Log("touch_route",origin,"touch_read","decode_exception",WM_TOUCH,nullptr,"count=%u",count);CancelWindowRoutes(origin,false);}
         return 0;
     }
 #ifdef DRAW3_CONTACT_TESTING

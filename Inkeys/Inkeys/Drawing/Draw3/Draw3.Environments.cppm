@@ -718,15 +718,20 @@ export namespace Inkeys::Drawing::Draw3
 		virtual std::function<bool(POINT)> NavigationHitTest(uint64_t) const { return {}; }
 		// 旧控件已撤下、替代帧尚未受理时，只拦截原范围，不交付输入。
 		virtual bool RejectWithdrawn(PointF) const { return false; }
+		// 命中所依赖的内部状态摘要（触觉悬停层去重，E2b）：可见、撤下、已受理代际等任一变化时须改变。
+		virtual uint64_t HitStateKey() const { return 0; }
 		virtual void Hover(std::optional<PointF>, uint64_t) {}
 		virtual void Deliver(const RoutedContactEvent& event) = 0;
 		virtual void Cancel(const RoutedContactId& id) = 0;
+		// 窗口级批量取消（取消代际、整体取消认领、提供者注销、窗口消息导致的源取消）：提供者的下游只撤销未激活的触觉凭据（E3）。
+		virtual void CancelWindowCleanup(const RoutedContactId& id) { Cancel(id); }
 		virtual bool AwaitCancellations(std::chrono::milliseconds) { return true; }
 		virtual void ReclaimCancelled() {}
 	};
 
 	struct PresentationTarget;
 	enum class ContactRoute { Canvas, Claimed, Rejected };
+	enum class ReadOnlyLayerHit { Canvas, Control, Withdrawn };
 
 	class TargetInputRouter
 	{
@@ -753,6 +758,20 @@ export namespace Inkeys::Drawing::Draw3
 		}
 		std::function<bool(POINT)> NavigationHitTest(const PresentationTarget& target) const;
 		void Hover(const PresentationTarget& target, std::optional<PointF> client);
+		// 只读层命中（触觉悬停层，E2b）：与 Hover / RouteDown 同一扫描，不写 hover_、不调 provider->Hover、不预约。仅绘制线程调用。
+		ReadOnlyLayerHit HitLayerReadOnly(const PresentationTarget& target, PointF client, InputDeviceType source) const;
+		// 全部提供者的命中状态摘要（含注册顺序）；与已提交代际一起作为只读命中的去重键。
+		uint64_t HitStateKey() const noexcept
+		{
+			uint64_t key = 1469598103934665603ull;
+			const auto mix = [&key](uint64_t value) noexcept { key = (key ^ value) * 1099511628211ull; };
+			for (const auto& list : providers_)
+			{
+				mix(list.size());
+				for (const auto* provider : list) { mix(reinterpret_cast<uintptr_t>(provider)); mix(provider->HitStateKey()); }
+			}
+			return key;
+		}
 		// 光标只读已交付的位置。终态或注销后 owner 移除，绝不读取已回收的 contact slot。
 		std::optional<PointF> ClaimedTouchPosition(uint64_t generation) const noexcept
 		{
@@ -775,13 +794,13 @@ export namespace Inkeys::Drawing::Draw3
 			{
 				if (input.RoutedCancelPrecedesTerminal(it->handle))
 				{
-					Cancel(*it, "cancel-epoch");
+					Cancel(*it, "cancel-epoch", true);
 					input.DiscardUntilTerminal(it->handle);
 				}
 				else if (it->trajectoryOrdinal)
 				{
 					if (input.ReadRoutedTrajectory(it->handle, it->trajectoryOrdinal, trajectory_, beforeOrdinal)) { ++it; continue; }
-					Cancel(*it, "trajectory-gap"); // 环已覆盖或采样缺口，沿用形状拖动失效时的取消语义。
+					Cancel(*it, "trajectory-gap", false); // 环已覆盖或采样缺口，沿用形状拖动失效时的取消语义。
 					input.DiscardUntilTerminal(it->handle);
 				}
 				else if (!Advance(*it, input)) { ++it; continue; }
@@ -798,7 +817,10 @@ export namespace Inkeys::Drawing::Draw3
 				if (it == active_.end()) continue;
 				if (event.snapshot.phase == ContactPhase::Move) { Deliver(*it, event.snapshot); continue; }
 				if (event.snapshot.phase == ContactPhase::Cancelled || input.RoutedCancelPrecedesTerminal(it->handle))
-					Cancel(*it, event.snapshot.phase == ContactPhase::Cancelled ? "source-cancel" : "cancel-epoch");
+				{
+					const bool source = event.snapshot.phase == ContactPhase::Cancelled;
+					Cancel(*it, source ? "source-cancel" : "cancel-epoch", !source || event.snapshot.windowCancel);
+				}
 				else Deliver(*it, event.snapshot);
 				input.Recycle(it->handle);
 				if (it->event.source == InputDeviceType::Touch) ++touchRevision_;
@@ -810,7 +832,7 @@ export namespace Inkeys::Drawing::Draw3
 			for (auto it = active_.begin(); it != active_.end();)
 			{
 				if (only && it->provider != only) { ++it; continue; }
-				Cancel(*it, only ? "provider-unregistered" : "cancel-all-claimed");
+				Cancel(*it, only ? "provider-unregistered" : "cancel-all-claimed", true);
 				input.DiscardUntilTerminal(it->handle);
 				if (it->event.source == InputDeviceType::Touch) ++touchRevision_;
 				it = active_.erase(it);
@@ -818,6 +840,15 @@ export namespace Inkeys::Drawing::Draw3
 		}
 
 	private:
+		// 自顶层扫描：首个撤下拦截或首个命中即停止；无副作用。
+		struct LayerScanHit
+		{
+			IInputHitProvider* provider = nullptr;
+			size_t layer = 0;
+			uint64_t revision = 0, ticket = 0;
+			bool withdrawn = false;
+		};
+		std::optional<LayerScanHit> ScanLayers(const PresentationTarget& target, PointF client, InputDeviceType source) const;
 		struct Owner
 		{
 			IInputHitProvider* provider;
@@ -835,11 +866,13 @@ export namespace Inkeys::Drawing::Draw3
 				owner.probe->ObserveContact(id.contextId, id.contactId, id.generation, "ended", nullptr, terminal);
 			}
 		}
-		static void Cancel(Owner& owner, const char* reason)
+		// windowCleanup：窗口级取消（取消代际、整体取消认领、提供者注销、窗口消息导致的源取消）只撤销未激活凭据，
+		// 已激活意味着动作已执行；接触级取消（真实源取消、轨迹缺口）使本接触凭据原子失效（E3，design §10.6）。
+		static void Cancel(Owner& owner, const char* reason, bool windowCleanup)
 		{
-			// 取消使本接触按钮凭据原子失效，已排队的激活也不再发布。
-			if (owner.event.click) owner.event.click->valid.store(false, std::memory_order_release);
-			owner.provider->Cancel(owner.event.id);
+			if (owner.event.click) { if (windowCleanup) owner.event.click->RevokePending(); else owner.event.click->RevokeHard(); }
+			if (windowCleanup) owner.provider->CancelWindowCleanup(owner.event.id);
+			else owner.provider->Cancel(owner.event.id);
 			NoteTerminal(owner, reason);
 		}
 		void Deliver(Owner& owner, const ContactSnapshot& sample)
@@ -864,13 +897,13 @@ export namespace Inkeys::Drawing::Draw3
 			if (latest.phase != ContactPhase::Up && latest.phase != ContactPhase::Cancelled) return false;
 			if (input.RoutedCancelPrecedesTerminal(owner.handle))
 			{
-				Cancel(owner, "cancel-epoch");
+				Cancel(owner, "cancel-epoch", true);
 				input.Recycle(owner.handle);
 				return true;
 			}
 			ContactSnapshot move;
 			if (input.ReadMoveBeforeTerminal(owner.handle, move) && move.sequence != owner.sequence) Deliver(owner, move);
-			if (latest.phase == ContactPhase::Cancelled) Cancel(owner, "source-cancel");
+			if (latest.phase == ContactPhase::Cancelled) Cancel(owner, "source-cancel", latest.windowCancel);
 			else Deliver(owner, latest);
 			input.Recycle(owner.handle);
 			return true;
@@ -969,28 +1002,43 @@ export namespace Inkeys::Drawing::Draw3
 		};
 	}
 
-	inline void TargetInputRouter::Hover(const PresentationTarget& target, std::optional<PointF> client)
+	inline std::optional<TargetInputRouter::LayerScanHit> TargetInputRouter::ScanLayers(const PresentationTarget& target, PointF client,
+		InputDeviceType source) const
 	{
-		IInputHitProvider* next = nullptr;
-		uint64_t claim = 0;
-		bool blocked = false;
-		for (size_t layer = providers_.size(); client && layer-- > 0 && !next && !blocked;)
+		for (size_t layer = providers_.size(); layer-- > 0;)
 		{
 			const auto& committed = target.upperLayers.Committed(static_cast<Layers::LayerKind>(layer));
+			if (providers_[layer].empty()) continue;
 			const bool visible = committed.revision && std::any_of(committed.tiles.begin(), committed.tiles.end(),
 				[](const auto& tile) { return tile.visible; });
 			for (auto it = providers_[layer].rbegin(); it != providers_[layer].rend(); ++it)
 			{
-				if ((*it)->RejectWithdrawn(*client)) { blocked = true; break; }
+				if ((*it)->RejectWithdrawn(client)) return LayerScanHit{*it, layer, committed.revision, 0, true};
 				if (!visible) continue;
-				if (const auto hit = (*it)->HitTest(*client, InputDeviceType::MouseLeft, committed.revision))
-				{
-					next = *it;
-					claim = *hit;
-					break;
-				}
+				if (const auto hit = (*it)->HitTest(client, source, committed.revision))
+					return LayerScanHit{*it, layer, committed.revision, *hit, false};
 			}
 		}
+		return {};
+	}
+
+	inline ReadOnlyLayerHit TargetInputRouter::HitLayerReadOnly(const PresentationTarget& target, PointF client, InputDeviceType source) const
+	{
+		const auto hit = ScanLayers(target, client, source);
+		return !hit ? ReadOnlyLayerHit::Canvas : hit->withdrawn ? ReadOnlyLayerHit::Withdrawn : ReadOnlyLayerHit::Control;
+	}
+
+	inline void TargetInputRouter::Hover(const PresentationTarget& target, std::optional<PointF> client)
+	{
+		IInputHitProvider* next = nullptr;
+		uint64_t claim = 0;
+		// 撤下拦截时不悬停任何提供者。
+		if (client)
+			if (const auto hit = ScanLayers(target, *client, InputDeviceType::MouseLeft); hit && !hit->withdrawn)
+			{
+				next = hit->provider;
+				claim = hit->ticket;
+			}
 		if (hover_ && hover_ != next) hover_->Hover(std::nullopt, 0);
 		hover_ = next;
 		if (hover_) hover_->Hover(client, claim);
@@ -1010,60 +1058,52 @@ export namespace Inkeys::Drawing::Draw3
 		};
 		const auto& down = handle.record->DownSnapshot();
 		const auto source = handle.record->DeviceType();
-		for (size_t layer = providers_.size(); layer-- > 0;)
+		if (const auto hit = ScanLayers(target, down.position, source))
 		{
-			const auto& committed = target.upperLayers.Committed(static_cast<Layers::LayerKind>(layer));
-			if (providers_[layer].empty()) continue;
-			const bool visible = committed.revision && std::any_of(committed.tiles.begin(), committed.tiles.end(),
-				[](const auto& tile) { return tile.visible; });
-			for (auto it = providers_[layer].rbegin(); it != providers_[layer].rend(); ++it)
+			auto& provider = *hit->provider;
+			const auto layer = hit->layer;
+			if (hit->withdrawn)
 			{
-				auto& provider = **it;
-				if (provider.RejectWithdrawn(down.position))
-				{
-					note("hits-withdrawn");
-					input.DiscardUntilTerminal(handle);
-					return result(ContactRoute::Rejected, static_cast<Layers::LayerKind>(layer));
-				}
-				if (!visible) continue;
-				const auto ticket = provider.HitTest(down.position, source, committed.revision);
-				if (!ticket) continue;
-				const auto& view = HitCanvasView(target, {down.position.x, down.position.y});
-				const auto offset = TargetPointToContent(target, view, {});
-				RoutedContactEvent event{id,
-					source, ContactPhase::Down, down.position, {down.position.x + offset.x, down.position.y + offset.y},
-					committed.revision, *ticket, handle.generation, down.qpc};
-				// 凭据只交给认领本接触的提供者；画布、拒收路径随本函数退出释放。
-				event.click = std::move(click);
-				// 旧窗口、失焦前排队的 Down 即使命中也不得穿透到墨迹。
-				if (input.RoutedCancelPrecedesTerminal(handle))
-				{
-					note("cancel-before-reserve");
-					input.DiscardUntilTerminal(handle);
-					return result(ContactRoute::Rejected, static_cast<Layers::LayerKind>(layer));
-				}
-				active_.reserve(active_.size() + 1); // 在邮箱预约前完成可能失败的存储分配。
-				if (!provider.TryReserve(event))
-				{
-					note("reservation-rejected");
-					input.DiscardUntilTerminal(handle);
-					return result(ContactRoute::Rejected, static_cast<Layers::LayerKind>(layer));
-				}
-				const bool preserve = source != InputDeviceType::MouseRight && provider.PreserveTrajectory(event);
-				input.MarkRouted(handle, preserve);
-				auto& owner = active_.emplace_back(Owner{&provider, handle, event, {offset.x, offset.y}, down.sequence,
-					preserve ? handle.record->NavigationSequence() : 0, probe});
-				if (probe)
-				{
-					const bool controls = layer == static_cast<size_t>(Layers::LayerKind::Controls);
-					note("claimed", controls ? (*ticket == 1 ? "main-bar" : *ticket == 2 ? "left-pager" : "right-pager") : "shape-editor");
-				}
-				if (source == InputDeviceType::Touch) ++touchRevision_;
-				provider.Deliver(event);
-				if (preserve) Drain(input);
-				else if (Advance(owner, input)) active_.pop_back();
-				return result(ContactRoute::Claimed, static_cast<Layers::LayerKind>(layer));
+				note("hits-withdrawn");
+				input.DiscardUntilTerminal(handle);
+				return result(ContactRoute::Rejected, static_cast<Layers::LayerKind>(layer));
 			}
+			const auto ticket = hit->ticket;
+			const auto& view = HitCanvasView(target, {down.position.x, down.position.y});
+			const auto offset = TargetPointToContent(target, view, {});
+			RoutedContactEvent event{id,
+				source, ContactPhase::Down, down.position, {down.position.x + offset.x, down.position.y + offset.y},
+				hit->revision, ticket, handle.generation, down.qpc};
+			// 凭据只交给认领本接触的提供者；画布、拒收路径随本函数退出释放。
+			event.click = std::move(click);
+			// 旧窗口、失焦前排队的 Down 即使命中也不得穿透到墨迹。
+			if (input.RoutedCancelPrecedesTerminal(handle))
+			{
+				note("cancel-before-reserve");
+				input.DiscardUntilTerminal(handle);
+				return result(ContactRoute::Rejected, static_cast<Layers::LayerKind>(layer));
+			}
+			active_.reserve(active_.size() + 1); // 在邮箱预约前完成可能失败的存储分配。
+			if (!provider.TryReserve(event))
+			{
+				note("reservation-rejected");
+				input.DiscardUntilTerminal(handle);
+				return result(ContactRoute::Rejected, static_cast<Layers::LayerKind>(layer));
+			}
+			const bool preserve = source != InputDeviceType::MouseRight && provider.PreserveTrajectory(event);
+			input.MarkRouted(handle, preserve);
+			auto& owner = active_.emplace_back(Owner{&provider, handle, event, {offset.x, offset.y}, down.sequence,
+				preserve ? handle.record->NavigationSequence() : 0, probe});
+			if (probe)
+			{
+				const bool controls = layer == static_cast<size_t>(Layers::LayerKind::Controls);
+				note("claimed", controls ? (ticket == 1 ? "main-bar" : ticket == 2 ? "left-pager" : "right-pager") : "shape-editor");
+			}
+			if (source == InputDeviceType::Touch) ++touchRevision_;
+			provider.Deliver(event);
+			if (preserve) Drain(input);
+			else if (Advance(owner, input)) active_.pop_back();
+			return result(ContactRoute::Claimed, static_cast<Layers::LayerKind>(layer));
 		}
 		note("canvas-hit", "canvas");
 		return result(ContactRoute::Canvas, std::nullopt);

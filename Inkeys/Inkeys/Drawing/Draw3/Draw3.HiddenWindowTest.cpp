@@ -9,6 +9,9 @@
 #include "Draw3.FrameOverlay.h"
 #include "Draw3.Win7GuardedShader.h"
 #include "Draw3.ShaderCompatibility.h"
+#include "Draw3.HapticRequest.h"
+#include "Draw3.PalmEraser.h"
+#include "../../Helper/Helper.Fatal.h"
 #include "../../Log/Log.h"
 
 import Inkeys.Window;
@@ -20,6 +23,7 @@ import Inkeys.Drawing.Draw3.transparent_presentation;
 import Inkeys.Drawing.Draw3.pen_cursor;
 import Inkeys.Drawing.Draw3.diagnostics;
 import Inkeys.Drawing.Draw3.drawing_controller;
+import Inkeys.Drawing.Draw3.haptic_feedback;
 import Inkeys.Drawing.Draw3.runtime_metrics;
 import Inkeys.Drawing.Draw3.ink_document;
 import Inkeys.Drawing.Draw3.ink_prediction;
@@ -9336,4 +9340,7 @@ namespace Inkeys::Drawing::Draw3
 		if (failures == 0) Report("PASS", "SF shape focus layer production wiring and focus-loss triggers");
 		return failures == 0 ? 0 : 1;
 	}
+
+	// 触觉轨迹自检（E0）：隐藏 ULW 夹具 + 录制后端，详见该文件头。
+	#include "Draw3.HapticTraceTests.inl"
 }
