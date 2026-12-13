@@ -24,6 +24,35 @@ namespace Inkeys::Plugin
 		constexpr std::size_t MaxRelativePathLength = 240;
 		constexpr std::uint32_t MaxVersionPart = 999999;
 
+		// 是否为合法的 UTF-8（拒绝过长编码、代理区与超出 U+10FFFF 的码点）。
+		// 清单里的路径之后会按 UTF-8 转成宽字符路径，非法字节在那一步会抛异常，所以在入口就挡掉。
+		bool IsWellFormedUtf8(std::string_view text) noexcept
+		{
+			std::size_t i = 0;
+			while (i < text.size())
+			{
+				const auto lead = static_cast<unsigned char>(text[i]);
+				std::size_t length = 0;
+				std::uint32_t code = 0;
+				if (lead < 0x80) { ++i; continue; }
+				else if ((lead & 0xE0) == 0xC0) { length = 2; code = lead & 0x1F; }
+				else if ((lead & 0xF0) == 0xE0) { length = 3; code = lead & 0x0F; }
+				else if ((lead & 0xF8) == 0xF0) { length = 4; code = lead & 0x07; }
+				else return false;
+				if (i + length > text.size()) return false;
+				for (std::size_t k = 1; k < length; ++k)
+				{
+					const auto next = static_cast<unsigned char>(text[i + k]);
+					if ((next & 0xC0) != 0x80) return false;
+					code = (code << 6) | (next & 0x3F);
+				}
+				if ((length == 2 && code < 0x80) || (length == 3 && code < 0x800) || (length == 4 && code < 0x10000)) return false;
+				if (code > 0x10FFFF || (code >= 0xD800 && code <= 0xDFFF)) return false;
+				i += length;
+			}
+			return true;
+		}
+
 		char Lower(char c) noexcept
 		{
 			return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c;
@@ -83,6 +112,15 @@ namespace Inkeys::Plugin
 			return true;
 		}
 
+		// UTF-8 文本的字符数（码点数）：后续字节不计。
+		std::size_t CharacterCount(std::string_view text) noexcept
+		{
+			std::size_t count = 0;
+			for (const char c : text)
+				if ((static_cast<unsigned char>(c) & 0xC0) != 0x80) ++count;
+			return count;
+		}
+
 		// 依赖里的版本要求：">=x.y.z" 或 "x.y.z"，两者含义相同（不低于该版本）。
 		bool ParseMinimumVersion(std::string_view text, std::optional<Version>& minimum)
 		{
@@ -131,6 +169,9 @@ namespace Inkeys::Plugin
 			for (const char c : segment)
 				if (!IsAlphaNumeric(c) && c != '-' && c != '_') return false;
 			if (segments == 0 && IsReservedDeviceName(segment)) return false;
+			// 第一段 Component 留给宿主的内置扩展组件（Component.ShortcutButton.<组>.<名>）：
+			// 插件组件的完整 ID 是“插件 ID.本地 ID”，不保留的话，插件能拼出与内置组件相同的 ID。
+			if (segments == 0 && EqualsIgnoreCase(segment, "component")) return false;
 			++segments;
 			if (end == std::string_view::npos) break;
 			begin = end + 1;
@@ -141,6 +182,7 @@ namespace Inkeys::Plugin
 	bool IsSafeRelativePath(std::string_view path)
 	{
 		if (path.empty() || path.size() > MaxRelativePathLength) return false;
+		if (!IsWellFormedUtf8(path)) return false;
 		std::size_t begin = 0;
 		while (true)
 		{
@@ -166,14 +208,24 @@ namespace Inkeys::Plugin
 	{
 		if (jsonUtf8.size() >= 3 && jsonUtf8.substr(0, 3) == "\xEF\xBB\xBF") jsonUtf8.remove_prefix(3);
 
+		// jsoncpp 不校验字符串里的字节；清单里的文字与路径之后都按 UTF-8 使用，这里先整体确认。
+		if (!IsWellFormedUtf8(jsonUtf8)) return Fail(ManifestError::NotJson, {});
+
 		Json::Value root;
+		try
 		{
 			Json::CharReaderBuilder builder;
 			builder["collectComments"] = false;
+			// 清单是不可信输入：嵌套过深时 jsoncpp 会抛异常而不是返回失败，这里收紧上限并接住。
+			builder["stackLimit"] = 64;
 			std::string errors;
 			const std::unique_ptr<Json::CharReader> reader(builder.newCharReader());
 			if (!reader->parse(jsonUtf8.data(), jsonUtf8.data() + jsonUtf8.size(), &root, &errors) || !root.isObject())
 				return Fail(ManifestError::NotJson, {});
+		}
+		catch (...)
+		{
+			return Fail(ManifestError::NotJson, {});
 		}
 
 		Manifest manifest;
@@ -210,10 +262,28 @@ namespace Inkeys::Plugin
 		}
 
 		if (!ReadOptionalString(root, "description", manifest.description)) return Fail(ManifestError::InvalidField, "description");
-		if (!ReadOptionalString(root, "author", manifest.author)) return Fail(ManifestError::InvalidField, "author");
+		// 作者：数组，1–8 项，每项必有 name，email 选填。旧写法的 author（字符串）按未知字段忽略。
+		if (root.isMember("authors") && !root["authors"].isNull())
+		{
+			const Json::Value& authors = root["authors"];
+			if (!authors.isArray() || authors.empty() || authors.size() > MaxAuthors) return Fail(ManifestError::InvalidField, "authors");
+			for (const Json::Value& item : authors)
+			{
+				Author author;
+				if (!item.isObject() || !item.isMember("name") || !item["name"].isString() || item["name"].asString().empty())
+					return Fail(ManifestError::InvalidField, "authors.name");
+				author.name = item["name"].asString();
+				if (!ReadOptionalString(item, "email", author.email) || CharacterCount(author.email) > MaxAuthorEmailLength)
+					return Fail(ManifestError::InvalidField, "authors.email");
+				manifest.authors.push_back(std::move(author));
+			}
+		}
 		if (!ReadOptionalString(root, "url", manifest.url)) return Fail(ManifestError::InvalidField, "url");
 		if (!ReadOptionalString(root, "icon", manifest.icon)) return Fail(ManifestError::InvalidField, "icon");
 		if (!manifest.icon.empty() && !IsSafeRelativePath(manifest.icon)) return Fail(ManifestError::InvalidField, "icon");
+		// 设置项声明文件：只在这里核对路径留在插件目录之内，文件内容由 Inkeys.Plugin.Settings 解析。
+		if (!ReadOptionalString(root, "settings", manifest.settings)) return Fail(ManifestError::InvalidField, "settings");
+		if (!manifest.settings.empty() && !IsSafeRelativePath(manifest.settings)) return Fail(ManifestError::InvalidField, "settings");
 
 		// 入口
 		{

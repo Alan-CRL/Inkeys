@@ -22,7 +22,16 @@ namespace Inkeys::UI::Setting::Plugins
 	};
 	DetailHeader GetDetailHeader(const std::string& pluginId);
 
-	// 详情子页正文：状态提示、启用开关、清单信息。
-	void DrawDetail(const std::string& pluginId, void (*queueWrite)(), ShellOpen shellOpen);
+	// 详情子页正文：状态提示、启用开关、清单信息，以及插件声明的设置项。
+	// 设置项的取值改动后调用 queueSettingsWrite 排队写盘：由设置页交给它的后台队列，渲染线程自己不写盘。
+	using QueueSettingsWrite = void (*)(const std::string& pluginId);
+	void DrawDetail(const std::string& pluginId, void (*queueWrite)(), ShellOpen shellOpen,
+		QueueSettingsWrite queueSettingsWrite);
+
+	// 把某个插件的设置项取值写盘。要写磁盘：由设置页的后台队列执行排队的写盘命令时调用，不得在渲染线程调用。
+	bool FlushSettings(const std::string& pluginId);
+
+	// 设置项被插件改动（取值、是否可用、说明文字）时要重画详情页：登记一个只做唤醒的函数，传空指针取消。
+	void SetSettingsChangeWake(void (*wake)());
 }
 }

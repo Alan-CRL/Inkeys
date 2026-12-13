@@ -119,7 +119,8 @@
         "RollCallLabel": "Sortear",
         "ClassIslandSettingsLabel": "Ajustes CI",
         "ClassIslandProfileLabel": "Perfiles",
-        "ClassIslandSwapLabel": "Cambiar"
+        "ClassIslandSwapLabel": "Cambiar",
+        "UnknownLabel": "Desconocido"
       },
       "DrawAttributes":
       {
@@ -1372,6 +1373,12 @@
           "MinHost": "Versión mínima de Inkeys",
           "Capabilities": "Capacidades solicitadas",
           "Folder": "Ubicación"
+        },
+        "Settings":
+        {
+          "Section": "Ajustes del complemento",
+          "InvalidTitle": "No se pueden mostrar los ajustes de este complemento",
+          "Invalid": "El archivo de declaración de ajustes del complemento contiene errores, por lo que los ajustes no se pueden mostrar por ahora. El resto de funciones del complemento no se ve afectado. Ponte en contacto con el autor del complemento."
         }
       },
       "PPTHelper":
@@ -1560,6 +1567,8 @@
       "TabAll": "Todo",
       "TabDesktop": "Control del escritorio",
       "BuiltinSection": "Componentes integrados",
+      "PluginSection": "Complementos",
+      "UnknownHint": "Componente desconocido: {}",
       "AddTooltip": "Añadir a la barra principal",
       "RemoveTooltip": "Quitar todos de la barra principal",
       "DividerTitle": "Separador",

@@ -119,7 +119,8 @@
         "RollCallLabel": "Pick name",
         "ClassIslandSettingsLabel": "CI settings",
         "ClassIslandProfileLabel": "Profiles",
-        "ClassIslandSwapLabel": "Swap class"
+        "ClassIslandSwapLabel": "Swap class",
+        "UnknownLabel": "Unknown"
       },
       "DrawAttributes":
       {
@@ -1372,6 +1373,12 @@
           "MinHost": "Minimum Inkeys version",
           "Capabilities": "Requested capabilities",
           "Folder": "Location"
+        },
+        "Settings":
+        {
+          "Section": "Plugin settings",
+          "InvalidTitle": "This plugin's settings cannot be shown",
+          "Invalid": "The plugin's settings declaration file contains errors, so its settings cannot be shown for now. The plugin's other features are not affected. Contact the plugin's author."
         }
       },
       "PPTHelper":
@@ -1560,6 +1567,8 @@
       "TabAll": "All",
       "TabDesktop": "Desktop control",
       "BuiltinSection": "Built-in components",
+      "PluginSection": "Plugins",
+      "UnknownHint": "Unknown component: {}",
       "AddTooltip": "Add to main bar",
       "RemoveTooltip": "Remove all from main bar",
       "DividerTitle": "Divider",

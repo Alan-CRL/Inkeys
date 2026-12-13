@@ -958,6 +958,10 @@
 	<ClCompile Include="Inkeys\Plugin\Plugin.Catalog.cpp" />
 	<ClCompile Include="Inkeys\Plugin\Plugin.Guard.cppm" />
 	<ClCompile Include="Inkeys\Plugin\Plugin.Guard.cpp" />
+	<ClCompile Include="Inkeys\Plugin\Plugin.BarCatalog.cppm" />
+	<ClCompile Include="Inkeys\Plugin\Plugin.BarCatalog.cpp" />
+	<ClCompile Include="Inkeys\Plugin\Plugin.Settings.cppm" />
+	<ClCompile Include="Inkeys\Plugin\Plugin.Settings.cpp" />
 	<ClCompile Include="Inkeys\Plugin\Plugin.Runtime.cppm" />
 	<ClCompile Include="Inkeys\Plugin\Plugin.Runtime.cpp" />
 	<ClCompile Include="Inkeys\Plugin\Plugin.Host.cppm" />

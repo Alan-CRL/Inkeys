@@ -119,7 +119,8 @@
         "RollCallLabel": "Estrai nome",
         "ClassIslandSettingsLabel": "Impost. CI",
         "ClassIslandProfileLabel": "Profili",
-        "ClassIslandSwapLabel": "Cambia lez."
+        "ClassIslandSwapLabel": "Cambia lez.",
+        "UnknownLabel": "Sconosciuto"
       },
       "DrawAttributes":
       {
@@ -1372,6 +1373,12 @@
           "MinHost": "Versione minima di Inkeys",
           "Capabilities": "Funzionalità richieste",
           "Folder": "Posizione"
+        },
+        "Settings":
+        {
+          "Section": "Impostazioni del plugin",
+          "InvalidTitle": "Impossibile mostrare le impostazioni di questo plugin",
+          "Invalid": "Il file di dichiarazione delle impostazioni del plugin contiene errori, quindi per ora le impostazioni non possono essere mostrate. Le altre funzioni del plugin non ne risentono. Contatta l'autore del plugin."
         }
       },
       "PPTHelper":
@@ -1560,6 +1567,8 @@
       "TabAll": "Tutti",
       "TabDesktop": "Controllo desktop",
       "BuiltinSection": "Componenti integrati",
+      "PluginSection": "Plugin",
+      "UnknownHint": "Componente sconosciuto: {}",
       "AddTooltip": "Aggiungi alla barra principale",
       "RemoveTooltip": "Rimuovi tutti dalla barra principale",
       "DividerTitle": "Divisore",

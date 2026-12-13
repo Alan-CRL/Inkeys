@@ -119,7 +119,8 @@
         "RollCallLabel": "Nume aleator",
         "ClassIslandSettingsLabel": "Setări CI",
         "ClassIslandProfileLabel": "Profiluri",
-        "ClassIslandSwapLabel": "Schimb oră"
+        "ClassIslandSwapLabel": "Schimb oră",
+        "UnknownLabel": "Necunoscut"
       },
       "DrawAttributes":
       {
@@ -1372,6 +1373,12 @@
           "MinHost": "Versiune minimă Inkeys",
           "Capabilities": "Capabilități solicitate",
           "Folder": "Locație"
+        },
+        "Settings":
+        {
+          "Section": "Setările extensiei",
+          "InvalidTitle": "Setările acestei extensii nu pot fi afișate",
+          "Invalid": "Fișierul de declarare a setărilor extensiei conține erori, așa că setările nu pot fi afișate deocamdată. Celelalte funcții ale extensiei nu sunt afectate. Contactați autorul extensiei."
         }
       },
       "PPTHelper":
@@ -1560,6 +1567,8 @@
       "TabAll": "Toate",
       "TabDesktop": "Control desktop",
       "BuiltinSection": "Componente integrate",
+      "PluginSection": "Extensii",
+      "UnknownHint": "Componentă necunoscută: {}",
       "AddTooltip": "Adăugare în bara principală",
       "RemoveTooltip": "Eliminarea tuturor din bara principală",
       "DividerTitle": "Separator",

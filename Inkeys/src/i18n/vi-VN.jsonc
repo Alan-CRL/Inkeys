@@ -119,7 +119,8 @@
         "RollCallLabel": "Chọn tên",
         "ClassIslandSettingsLabel": "Thiết lập CI",
         "ClassIslandProfileLabel": "Hồ sơ",
-        "ClassIslandSwapLabel": "Đổi tiết"
+        "ClassIslandSwapLabel": "Đổi tiết",
+        "UnknownLabel": "Không rõ"
       },
       "DrawAttributes":
       {
@@ -1372,6 +1373,12 @@
           "MinHost": "Phiên bản Inkeys tối thiểu",
           "Capabilities": "Khả năng được yêu cầu",
           "Folder": "Thư mục chứa"
+        },
+        "Settings":
+        {
+          "Section": "Thiết lập của tiện ích",
+          "InvalidTitle": "Không thể hiển thị thiết lập của tiện ích này",
+          "Invalid": "Tệp khai báo thiết lập của tiện ích có lỗi nên tạm thời chưa thể hiển thị các thiết lập. Các chức năng khác của tiện ích không bị ảnh hưởng. Vui lòng liên hệ tác giả của tiện ích."
         }
       },
       "PPTHelper":
@@ -1560,6 +1567,8 @@
       "TabAll": "Tất cả",
       "TabDesktop": "Điều khiển màn hình nền",
       "BuiltinSection": "Thành phần tích hợp",
+      "PluginSection": "Tiện ích",
+      "UnknownHint": "Thành phần không xác định: {}",
       "AddTooltip": "Thêm vào thanh chính",
       "RemoveTooltip": "Gỡ tất cả khỏi thanh chính",
       "DividerTitle": "Đường phân cách",

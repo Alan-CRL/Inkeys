@@ -119,7 +119,8 @@
         "RollCallLabel": "Tirage",
         "ClassIslandSettingsLabel": "Régl. CI",
         "ClassIslandProfileLabel": "Profils",
-        "ClassIslandSwapLabel": "Changer"
+        "ClassIslandSwapLabel": "Changer",
+        "UnknownLabel": "Inconnu"
       },
       "DrawAttributes":
       {
@@ -1372,6 +1373,12 @@
           "MinHost": "Version minimale d’Inkeys",
           "Capabilities": "Capacités demandées",
           "Folder": "Emplacement"
+        },
+        "Settings":
+        {
+          "Section": "Paramètres de l’extension",
+          "InvalidTitle": "Impossible d’afficher les paramètres de cette extension",
+          "Invalid": "Le fichier de déclaration des paramètres de l’extension contient des erreurs ; ses paramètres ne peuvent donc pas être affichés pour le moment. Les autres fonctions de l’extension ne sont pas affectées. Contactez l’auteur de l’extension."
         }
       },
       "PPTHelper":
@@ -1560,6 +1567,8 @@
       "TabAll": "Tout",
       "TabDesktop": "Contrôle du bureau",
       "BuiltinSection": "Composants intégrés",
+      "PluginSection": "Extensions",
+      "UnknownHint": "Composant inconnu : {}",
       "AddTooltip": "Ajouter à la barre principale",
       "RemoveTooltip": "Tout retirer de la barre principale",
       "DividerTitle": "Séparateur",

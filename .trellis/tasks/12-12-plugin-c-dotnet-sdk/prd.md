@@ -22,6 +22,12 @@
   - 模板自带启动预设：启动 Inkeys 并用开发加载参数加载生成输出目录，Inkeys 路径取自环境变量。
   - 模板自带给 AI 编程助手看的说明文件。
   - C# SDK 与 C++ SDK 放同一个 SDK 仓库。
+- C8 **验收插件：SecRandom 闪抽**（用户 2026-12-13 提出）：
+  - 用 C# 写一个第三方插件，注册一个“闪抽”主栏按钮，点击后让外部的 SecRandom 执行一次快速抽取。作者为用户本人，放在新的独立仓库。
+  - 与 SecRandom 的通信复用对方的集成 SDK：NuGet 包 `SecRandom.Integration.Client`（1.2.0，运行时目标 .NET 8 或兼容版本，GPLv3），快速抽取对应 v2 方法 `draw.quick.trigger`。要求桌面版 SecRandom 3.2.0 及以上并启用自动化 IPC，与 Inkeys 同机同用户。
+  - SecRandom 不可用时按钮自动禁用：对方 SDK 已有状态接口（`PingAsync`、`GetIntegrationStatusAsync` 等），本任务一并实现。
+  - 宿主里面向旧版 SecRandom 的三个内置组件（SecRandom 1 闪抽、SecRandom 2 闪抽、SecRandom 2 闪抽兼容）及其动作、配置键、文案、图标删除；随之不再有使用者的 `Helper.SecRandom.cppm`、`Helper/NamedPipe.h` 与 `ComponentActions` 里的后台请求管理一并删除。NamePicker 不动。布局里遗留的这三个旧 ID 由宿主清掉。
+  - 参考文档：`https://secrandom.sectl.cn/dev/integration.html`、`https://secrandom.sectl.cn/dev/integration/api.html`。
 
 ## Out of Scope
 
@@ -30,7 +36,9 @@
 
 ## Acceptance Criteria
 
-- [ ] 用 C# 重写第 2 步的“点名器式”示例插件，按钮、设置项、策略开关、IPC 的行为与 C++ 版相同。
+- [ ] 用 C# 重写第 2 步的 Hello 示例，按钮、设置项、策略开关的行为与 C++ 版相同。
+- [ ] SecRandom 闪抽插件启用后，主栏出现“闪抽”按钮；SecRandom 运行并启用自动化 IPC 时点击触发一次快速抽取；SecRandom 未运行或未启用自动化 IPC 时按钮为禁用态，恢复后自动变回可用。
+- [ ] 宿主不再有 SecRandom 的内置组件；升级前布局里有这些组件的用户，升级后布局里不残留无法删除的条目。
 - [ ] 没有启用任何托管插件时，进程内不加载 .NET 10 运行时。
 - [ ] 启用托管插件后，PPT 联动照常工作。
 - [ ] 在没有 .NET 10 运行时的机器上，托管插件不加载，插件页给出明确原因与处理办法，宿主其余功能正常。
@@ -41,3 +49,5 @@
 
 - .NET 10 运行时从哪来：只用系统已安装的；或缺失时由宿主下载一份到自己目录；或随程序携带。
 - C# SDK 的分发形式（NuGet 包或随仓库源码）。
+- SecRandom 闪抽插件的插件 ID、仓库名与本地目录。
+- 删除旧版 SecRandom 内置组件后，Windows 7、8、8.1 用户（不能加载托管插件）不再有 SecRandom 按钮，是否接受。

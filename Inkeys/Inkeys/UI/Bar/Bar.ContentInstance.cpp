@@ -13,6 +13,7 @@
 #include <cstddef>
 #include <chrono>
 #include <cmath>
+#include <format>
 #include <memory>
 #include <optional>
 #include <span>
@@ -2325,6 +2326,50 @@ namespace Inkeys::UI::Bar
 			reset(ghost);
 			closeSvg.ResetCache();
 		}
+		// 插件组件目录同步后注册项有变的 ID（新注册或刚注销）：下一次 Rebuild 给它们换新副本，随后清空。
+		std::unordered_set<std::string> refreshIds;
+		// 未知按钮：布局里有条目、却没有注册项的扩展组件（插件停用、卸载、没加载或出错）。只有组件页预览
+		// 给它画一个占位按钮，好让用户移动或删除；真实主栏不渲染它。注册项出现后占位换成真按钮。
+		ButtonPtr unknownPrototype;
+		bool IsUnknownId(const std::string& id) const
+		{
+			return IsExtensionBarButtonId(id) && !owner.barButtonSet.IsRegistered(id);
+		}
+		bool IsUnknownButton(const BarButtonClass& button) const
+		{
+			return button.preset == BarButtonPresetEnum::None && IsUnknownId(button.id);
+		}
+		ButtonPtr MakeUnknown(const std::string& id)
+		{
+			if (!unknownPrototype)
+			{
+				auto prototype = std::make_shared<BarButtonClass>();
+				prototype->size = ButtonSizeEnum::twoTwo;
+				prototype->baseSize = ButtonSizeEnum::twoTwo;
+				prototype->hide = false;
+				prototype->only = false;
+				prototype->name.Initialization(0.0, 0.0, 0.0, 0.0, IW(I18nKey.UI.Bar.Components.UnknownLabel), 0.0);
+				prototype->name.enable.Initialization(true);
+				prototype->button.Initialization(0.0, 0.0, 0.0, 0.0, 4.0, 4.0, nullopt, GetThemeColor(ThemeColorEnum::Surface), nullopt);
+				prototype->button.enable.Initialization(true);
+				prototype->icon.Initialization(0.0, 0.0, GetThemeColor(ThemeColorEnum::IconPrimary), nullopt);
+				prototype->icon.InitializationFromResource(L"UI", L"barQuestion");
+				prototype->icon.enable.Initialization(true);
+				unknownPrototype = std::move(prototype);
+			}
+			auto button = Clone(*unknownPrototype);
+			button->id = id;
+			return button;
+		}
+		// 未知按钮的提示：“未知组件”加完整 ID，用户据此认出是哪个插件的。ID 来自配置文件，只保留可见的 ASCII。
+		std::wstring UnknownHint(const std::string& id) const
+		{
+			std::wstring wide;
+			for (const char c : id.substr(0, 96)) wide.push_back(c >= 0x20 && c < 0x7F ? static_cast<wchar_t>(c) : L'?');
+			const std::wstring format = IW(I18nKey.SettingsUI.Component.UnknownHint);
+			try { return std::vformat(format, std::make_wformat_args(wide)); }
+			catch (const std::format_error&) { return wide; }
+		}
 		void PreparePrototypes()
 		{
 			ghost.reset();
@@ -2332,8 +2377,11 @@ namespace Inkeys::UI::Bar
 			{
 				owner.barButtonSet.PresetInitialization();
 				owner.barButtonSet.RegisterBuiltInComponents();
+				// 首次进入组件页时插件组件多半已经在目录里。预览不执行动作，点击由注册入口清掉。
+				(void)owner.barButtonSet.SyncPluginComponents();
 			}
 			else owner.barButtonSet.RefreshLocalizedText();
+			if (unknownPrototype) unknownPrototype->name.SetStringImmediate(IW(I18nKey.UI.Bar.Components.UnknownLabel));
 			auto refresh = [](ButtonPtr& slot, const BarButtonClass* prototype)
 			{
 				if (!prototype) return;
@@ -2393,6 +2441,8 @@ namespace Inkeys::UI::Bar
 			BarButtonRegistrationClass registration;
 			if (owner.barButtonSet.TryGetRegistration(id, registration) && registration.button)
 				button.name.SetStringImmediate(registration.button->name.content.GetTar());
+			else if (unknownPrototype && IsUnknownButton(button))
+				button.name.SetStringImmediate(unknownPrototype->name.content.GetTar());
 		}
 		ButtonPtr Create(const BarButtonClass& prototype)
 		{
@@ -2403,7 +2453,8 @@ namespace Inkeys::UI::Bar
 		ButtonPtr Make(const std::string& id, bool forLayout = false)
 		{
 			BarButtonRegistrationClass registration;
-			if (!owner.barButtonSet.TryGetRegistration(id, registration) || !registration.button) return {};
+			if (!owner.barButtonSet.TryGetRegistration(id, registration) || !registration.button)
+				return IsUnknownId(id) ? MakeUnknown(id) : ButtonPtr{};
 			if (!forLayout || registration.allowMultiple) return Create(*registration.button);
 			auto& button = singletons[id];
 			if (!button) button = Create(*registration.button);
@@ -2414,7 +2465,8 @@ namespace Inkeys::UI::Bar
 		ButtonPtr Fresh(const std::string& id)
 		{
 			BarButtonRegistrationClass registration;
-			if (!owner.barButtonSet.TryGetRegistration(id, registration) || !registration.button) return {};
+			if (!owner.barButtonSet.TryGetRegistration(id, registration) || !registration.button)
+				return IsUnknownId(id) ? MakeUnknown(id) : ButtonPtr{};
 			auto button = Create(*registration.button);
 			if (!registration.allowMultiple) singletons[id] = button;
 			// 伴随项（撤回的重做、定格的穿透）随主项一起移出列表，放回时一并换新。
@@ -2458,7 +2510,12 @@ namespace Inkeys::UI::Bar
 				{
 					const auto& id = items[index].Id;
 					BarButtonRegistrationClass registration;
-					if (!owner.barButtonSet.TryGetRegistration(id, registration) || !registration.button) continue;
+					if (!owner.barButtonSet.TryGetRegistration(id, registration) || !registration.button)
+					{
+						// 未知按钮与可多份的组件一样按位置成组复用；Make 给出占位按钮。其余没有注册项的条目照旧留空。
+						if (IsUnknownId(id)) newGroups[id].push_back(index);
+						continue;
+					}
 					if (registration.allowMultiple) newGroups[id].push_back(index);
 					else ordered[index] = Make(id, true);
 				}
@@ -2466,17 +2523,24 @@ namespace Inkeys::UI::Bar
 				{
 					const auto old = oldGroups.find(id);
 					// 与实栏一致：同段单份可换位置；多份只有位置和可见性均对应才复用。
-					const bool reuse = old != oldGroups.end() && old->second.size() == group.size()
+					// 刚换过注册的插件组件不复用旧副本：它们克隆自上一次注册的原型。
+					const bool reuse = old != oldGroups.end() && !refreshIds.contains(id) && old->second.size() == group.size()
 						&& (group.size() == 1 || std::equal(group.begin(), group.end(), old->second.begin(),
 							[&](size_t current, size_t prior) { return current == prior && items[current].Visible == previous[prior].Visible; }));
 					for (size_t index = 0; index < group.size(); ++index)
-						ordered[group[index]] = reuse ? entries[zone][old->second[index]] : Make(id, true);
+					{
+						auto& slot = ordered[group[index]];
+						if (reuse) slot = entries[zone][old->second[index]];
+						// 旧位置原本是空的（例如条目刚从“没有按钮”变成未知按钮）时同样新建。
+						if (!slot) slot = Make(id, true);
+					}
 				}
 				entries[zone] = std::move(ordered);
 			}
 			if (!HasVisibleMoreItems(next)) owner.barState.moreExpanded = false;
 			// 新加入或重新启用的按钮须使用当前沙盒样式，不取离开布局前的样式。
 			styleDirty = true;
+			refreshIds.clear();
 		}
 		void Invalidate()
 		{
@@ -2527,10 +2591,16 @@ namespace Inkeys::UI::Bar
 			}
 			auto apply = [&](const ButtonPtr& b)
 			{
-				const auto [size, hide, state] = ResolveMainBarPresentation(b->preset.load(), b->baseSize.load(), presentation);
+				auto [size, hide, state] = ResolveMainBarPresentation(b->preset.load(), b->baseSize.load(), presentation);
 				b->size = size;
 				b->userVisible = true;
 				b->hide = hide;
+				// 与实栏的状态写入口一致：插件组件的禁用、选中取自目录。未知按钮没有功能，按禁用的样子画。
+				if (b->preset.load() == BarButtonPresetEnum::None)
+				{
+					if (const auto plugin = owner.barButtonSet.PluginComponentState(b->id)) state = *plugin;
+					else if (IsUnknownId(b->id)) state = WidgetState::Disable;
+				}
 				b->state->state = state;
 			};
 			auto append = [&](const ButtonPtr& b, PreviewHitKind kind, std::optional<Position> pos)
@@ -2801,6 +2871,14 @@ namespace Inkeys::UI::Bar
 	{
 		const auto* button = instance.state_->Preset(preset);
 		return button ? button->name.content.GetTar() : std::wstring{};
+	}
+	std::optional<PreviewTestAccess::ItemSample> PreviewTestAccess::SampleItem(const BarContentInstance& instance, Position position)
+	{
+		const auto& entries = instance.state_->entries;
+		const auto zone = static_cast<std::size_t>(position.segment);
+		if (zone >= entries.size() || position.index >= entries[zone].size() || !entries[zone][position.index]) return std::nullopt;
+		const auto& button = *entries[zone][position.index];
+		return ItemSample{ button.name.content.GetTar(), button.state->state.load(), button.icon.rW > 0.0 && button.icon.rH > 0.0 };
 	}
 
 	BarContentInstance::BarContentInstance() : state_(std::make_unique<State>())
@@ -3404,6 +3482,24 @@ namespace Inkeys::UI::Bar
 						s.RefreshLabel(s.model.segments[z][i].Id, *b);
 			for (auto& [id, button] : s.singletons) s.RefreshLabel(id, *button);
 		}
+		// 插件组件目录：没有变化时只比较两个修订号。预览自己持有按钮副本，增删的组件在布局里有条目时按当前布局重建，
+		// 只改了文字时把原型的文字同步到副本（与语言切换同一做法）；禁用与选中由 Project 每帧从目录取。
+		if (const auto plugin = s.owner.barButtonSet.SyncPluginComponents(); plugin.AffectsLayout(s.model))
+		{
+			ReleasePress();
+			// 新注册的换成真按钮，刚注销的换成占位按钮，位置都不变。
+			s.refreshIds.insert(plugin.registered.begin(), plugin.registered.end());
+			s.refreshIds.insert(plugin.removed.begin(), plugin.removed.end());
+			s.Rebuild(s.model);
+			s.ClearHint();
+		}
+		else if (plugin.state)
+		{
+			for (size_t z = 0; z < s.entries.size(); ++z)
+				for (size_t i = 0; i < s.entries[z].size(); ++i)
+					if (auto& b = s.entries[z][i])
+						s.RefreshLabel(s.model.segments[z][i].Id, *b);
+		}
 		if (!s.owner.barMedia.formatCache || inputs.writeFactory != s.inputs.writeFactory || inputs.fonts != s.inputs.fonts || languageChanged)
 			s.owner.barMedia.formatCache = std::make_unique<FormatCache>(inputs.writeFactory);
 		else s.owner.barMedia.formatCache->Clean();
@@ -3657,11 +3753,15 @@ namespace Inkeys::UI::Bar
 				&& identity->second.position->segment == Segment::More;
 		}
 		if (!canHover) s.hintSource = {};
-		const auto hint = UpdateMainBarHoverHint(s.hint, s.hintSource, {inputs.sizeMode, false,
+		// 未知按钮在大尺寸档也给提示：栏内只有“未知”二字，完整 ID 只能从提示里看到。
+		const bool unknownHint = s.hintSource.main && s.IsUnknownButton(*s.hintSource.main);
+		const auto hint = UpdateMainBarHoverHint(s.hint, s.hintSource, {unknownHint ? BarSizeMode::Compact : inputs.sizeMode, false,
 			!canHover, s.batch.timeline.IsActive(), false, !s.progress.IsSame() || !s.opacity.IsSame(),
 			[] { return true; }, [geometryHover] {
 				return geometryHover >= 0 && geometryHover < GeometryCategoryCount ? ShapeCategoryLabel(geometryHover) : std::wstring{};
-			}, [open] { return open; }, inputs.time});
+			}, [open] { return open; }, inputs.time,
+			[&s](const BarButtonClass& button) { return s.owner.barButtonSet.PluginComponentTitle(button.id); },
+			[&s](const BarButtonClass& button) { return s.IsUnknownButton(button) ? s.UnknownHint(button.id) : std::wstring{}; }});
 		frame.active |= hint.changed;
 		frame.hintDeadline = hint.deadline;
 		RECT hintBounds{};

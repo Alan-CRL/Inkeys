@@ -51,6 +51,14 @@ export namespace Inkeys::Plugin
 		std::string description;
 	};
 
+	struct Author
+	{
+		std::string name;  // 必填
+		std::string email; // 选填。任何界面都不显示，只留在清单结构里
+	};
+	inline constexpr std::size_t MaxAuthors = 8;
+	inline constexpr std::size_t MaxAuthorEmailLength = 254; // 字符数
+
 	struct Manifest
 	{
 		int manifestVersion = 1;
@@ -58,9 +66,10 @@ export namespace Inkeys::Plugin
 		std::string name;
 		std::string description;
 		Version version;
-		std::string author;
+		std::vector<Author> authors;           // 清单里的 authors 数组；没写时为空
 		std::string url;
 		std::string icon;                      // 相对路径，可空
+		std::string settings;                  // 设置项声明文件的相对路径，可空（没有设置项）
 		Version sdk;                           // 插件构建所用的接口版本
 		std::optional<Version> minHostVersion; // 缺省表示不限
 		EntryType entryType = EntryType::Native;

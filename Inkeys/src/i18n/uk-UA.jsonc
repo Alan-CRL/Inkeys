@@ -119,7 +119,8 @@
         "RollCallLabel": "Обрати ім’я",
         "ClassIslandSettingsLabel": "Параметри CI",
         "ClassIslandProfileLabel": "Профілі",
-        "ClassIslandSwapLabel": "Зміна уроку"
+        "ClassIslandSwapLabel": "Зміна уроку",
+        "UnknownLabel": "Невідомо"
       },
       "DrawAttributes":
       {
@@ -1372,6 +1373,12 @@
           "MinHost": "Мінімальна версія Inkeys",
           "Capabilities": "Запитані можливості",
           "Folder": "Розташування"
+        },
+        "Settings":
+        {
+          "Section": "Налаштування плагіна",
+          "InvalidTitle": "Не вдається показати налаштування цього плагіна",
+          "Invalid": "Файл опису налаштувань плагіна містить помилки, тому налаштування поки що неможливо показати. На інші функції плагіна це не впливає. Зверніться до автора плагіна."
         }
       },
       "PPTHelper":
@@ -1560,6 +1567,8 @@
       "TabAll": "Усі",
       "TabDesktop": "Керування робочим столом",
       "BuiltinSection": "Вбудовані компоненти",
+      "PluginSection": "Плагіни",
+      "UnknownHint": "Невідомий компонент: {}",
       "AddTooltip": "Додати на головну панель",
       "RemoveTooltip": "Прибрати всі з головної панелі",
       "DividerTitle": "Роздільник",

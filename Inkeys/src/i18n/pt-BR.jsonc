@@ -119,7 +119,8 @@
         "RollCallLabel": "Sortear",
         "ClassIslandSettingsLabel": "Config. CI",
         "ClassIslandProfileLabel": "Perfis",
-        "ClassIslandSwapLabel": "Mudar aula"
+        "ClassIslandSwapLabel": "Mudar aula",
+        "UnknownLabel": "Desconhecido"
       },
       "DrawAttributes":
       {
@@ -1372,6 +1373,12 @@
           "MinHost": "Versão mínima do Inkeys",
           "Capabilities": "Capacidades solicitadas",
           "Folder": "Local"
+        },
+        "Settings":
+        {
+          "Section": "Configurações do plugin",
+          "InvalidTitle": "Não é possível mostrar as configurações deste plugin",
+          "Invalid": "O arquivo de declaração das configurações do plugin contém erros, por isso as configurações não podem ser mostradas no momento. As outras funções do plugin não são afetadas. Entre em contato com o autor do plugin."
         }
       },
       "PPTHelper":
@@ -1560,6 +1567,8 @@
       "TabAll": "Todos",
       "TabDesktop": "Controle da área de trabalho",
       "BuiltinSection": "Componentes integrados",
+      "PluginSection": "Complementos",
+      "UnknownHint": "Componente desconhecido: {}",
       "AddTooltip": "Adicionar à barra principal",
       "RemoveTooltip": "Remover todos da barra principal",
       "DividerTitle": "Divisor",

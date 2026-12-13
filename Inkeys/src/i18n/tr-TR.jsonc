@@ -119,7 +119,8 @@
         "RollCallLabel": "İsim seç",
         "ClassIslandSettingsLabel": "CI ayarları",
         "ClassIslandProfileLabel": "Profiller",
-        "ClassIslandSwapLabel": "Ders değiştir"
+        "ClassIslandSwapLabel": "Ders değiştir",
+        "UnknownLabel": "Bilinmiyor"
       },
       "DrawAttributes":
       {
@@ -1372,6 +1373,12 @@
           "MinHost": "En düşük Inkeys sürümü",
           "Capabilities": "İstenen yetenekler",
           "Folder": "Konum"
+        },
+        "Settings":
+        {
+          "Section": "Eklenti ayarları",
+          "InvalidTitle": "Bu eklentinin ayarları gösterilemiyor",
+          "Invalid": "Eklentinin ayar bildirim dosyası hatalı olduğundan ayarlar şimdilik gösterilemiyor. Eklentinin diğer işlevleri bundan etkilenmez. Lütfen eklentinin geliştiricisine başvurun."
         }
       },
       "PPTHelper":
@@ -1560,6 +1567,8 @@
       "TabAll": "Tümü",
       "TabDesktop": "Masaüstü denetimi",
       "BuiltinSection": "Yerleşik bileşenler",
+      "PluginSection": "Eklentiler",
+      "UnknownHint": "Bilinmeyen bileşen: {}",
       "AddTooltip": "Ana çubuğa ekle",
       "RemoveTooltip": "Tümünü ana çubuktan kaldır",
       "DividerTitle": "Ayırıcı",

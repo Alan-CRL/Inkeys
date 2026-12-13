@@ -12,6 +12,7 @@ import Inkeys.Plugin.Manifest;
 import Inkeys.Plugin.Catalog;
 import Inkeys.Plugin.Guard;
 import Inkeys.Plugin.Runtime;
+import Inkeys.Plugin.Settings;
 
 // 插件宿主胶合层：把清单、目录表、故障守卫、运行时接到 Inkeys 的配置、日志、多语言与启动序列上，
 // 并给设置页提供只读快照。启动序列与设置页只和这一层打交道。
@@ -56,7 +57,7 @@ export namespace Inkeys::Plugin::Host
 		std::string id;
 		std::string name;         // 已按界面语言取好
 		std::string description;
-		std::string author;
+		std::string author;       // 各作者的名字，以顿号连接；邮箱不进入视图
 		std::string url;
 		std::string version;      // 清单不可读时为空
 		std::string sdk;
@@ -94,4 +95,15 @@ export namespace Inkeys::Plugin::Host
 	bool SetModuleEnabled(bool enabled);
 	// 启用时会清掉该插件的自动禁用记录。
 	bool SetPluginEnabled(const std::string& id, bool enabled);
+
+	// ---- 插件的声明式设置项（设置页用）----
+	// 声明与取值在 Inkeys.Plugin.Settings 的取值表里：扫描时读入，界面直接从那里取视图。
+	// 前两个入口可在渲染线程调用，不读写磁盘，也不在调用线程上运行插件代码。
+	// 用户改了某一项的值：写进取值表并通知插件（插件没在运行时只改值，它下次加载时读到）。
+	// 返回值是否真的变了；变了的话调用方要排队调用 FlushPluginSettings 把取值写盘。
+	bool SetPluginSetting(const std::string& pluginId, const std::string& itemId, const SettingValue& value);
+	// 用户点了某个按钮项：通知插件。
+	void ClickPluginSettingButton(const std::string& pluginId, const std::string& itemId);
+	// 把某个插件的取值写盘。要写磁盘，只能在后台线程调用；失败时写一条日志并返回假。
+	bool FlushPluginSettings(const std::string& pluginId) noexcept;
 }

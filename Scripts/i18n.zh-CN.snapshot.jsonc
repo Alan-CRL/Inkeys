@@ -119,7 +119,8 @@
         "RollCallLabel": "随机点名",
         "ClassIslandSettingsLabel": "CI设置",
         "ClassIslandProfileLabel": "档案编辑",
-        "ClassIslandSwapLabel": "快速换课"
+        "ClassIslandSwapLabel": "快速换课",
+        "UnknownLabel": "未知"
       },
       "DrawAttributes":
       {
@@ -1372,6 +1373,12 @@
           "MinHost": "最低 Inkeys 版本",
           "Capabilities": "申请的能力",
           "Folder": "所在目录"
+        },
+        "Settings":
+        {
+          "Section": "插件设置",
+          "InvalidTitle": "无法显示这个插件的设置项",
+          "Invalid": "插件的设置项声明文件有误，设置项暂时无法显示。插件的其他功能不受影响，请联系插件作者。"
         }
       },
       "PPTHelper":
@@ -1560,6 +1567,8 @@
       "TabAll": "全部",
       "TabDesktop": "桌面操控",
       "BuiltinSection": "内置组件",
+      "PluginSection": "插件",
+      "UnknownHint": "未知组件：{}",
       "AddTooltip": "添加到主栏",
       "RemoveTooltip": "从主栏中移除全部",
       "DividerTitle": "分割线",

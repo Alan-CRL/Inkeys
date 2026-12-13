@@ -55,6 +55,7 @@ import Inkeys.UI.Bar.BottomDock;
 import Inkeys.UI.Bar.WindowGeometry;
 import Inkeys.UI.Bar.A2;
 import Inkeys.UI.Bar.PresentationSource;
+import Inkeys.Plugin.BarCatalog;
 
 using namespace Inkeys::UI::UI3;
 
@@ -192,6 +193,267 @@ bool BarButtonSetClass::RegisterLayoutMarker(const std::string& id)
 	});
 	registrationOrder.push_back(id);
 	return true;
+}
+
+bool BarButtonSetClass::UnregisterExtensionButton(const std::string& id)
+{
+	// 扩展 ID 的格式本身就排除了固定区按钮、分割线与设置按钮。
+	if (!Inkeys::IsExtensionBarButtonId(id)) return false;
+	shared_ptr<BarButtonClass> prototype;
+	{
+		lock_guard lock(presentationMutex);
+		unique_lock registrationLock(registrationMutex);
+		const auto registration = registrations.find(id);
+		if (registration == registrations.end()
+			|| registration->second.kind != BarButtonRegistrationKindEnum::EntityButton
+			|| registration->second.zone != BarButtonLayoutZoneEnum::Extension
+			|| !registration->second.allowMultiple) return false;
+		prototype = std::move(registration->second.button);
+		registrations.erase(registration);
+		std::erase(registrationOrder, id);
+		// 布局里的副本可能正在被命中或绘制，这里不动它们：下一次装载布局时注册项已经查不到，
+		// 它们按“未复用的实例”进退休列表，等新帧成功呈现后释放。只记下这个 ID，防止它在这之前
+		// 重新注册时，旧副本被当成新组件的副本复用。
+		pluginStaleIds_.insert(id);
+	}
+	// 可多份项的原型只是复制模板，不在任何列表里；放到锁外析构。
+	return true;
+}
+
+namespace
+{
+	// 图标数据不可用（PNG 解码失败、SVG 解析不出尺寸）的那几次注册。几个主栏实例各自建按钮，
+	// 靠它保证同一次注册只尝试一次、只记一条日志；之后的实例直接建成没有图标的按钮。
+	std::mutex pluginIconFailureMutex;
+	std::unordered_set<std::uint64_t> pluginIconFailures;
+
+	bool PluginIconFailed(std::uint64_t token)
+	{
+		std::lock_guard lock(pluginIconFailureMutex);
+		return pluginIconFailures.contains(token);
+	}
+
+	void NotePluginIconFailure(const Inkeys::Plugin::BarComponent& component, const char* kind)
+	{
+		{
+			std::lock_guard lock(pluginIconFailureMutex);
+			if (!pluginIconFailures.insert(component.token).second) return;
+		}
+		// 同步可能发生在渲染线程上，只用非阻塞日志。
+		Inkeys::Log::TryFormat(Inkeys::Log::Level::Warn, Inkeys::Log::Module::Plugin,
+			"插件主栏组件的图标无法使用，按钮不显示图标: id={}, kind={}", component.id, kind);
+	}
+
+	// 没能登记进主栏的组件 ID（与已有的非插件注册项重名，或 ID 不合扩展区的规则）：每个 ID 只记一条日志。
+	std::mutex pluginRejectedMutex;
+	std::unordered_set<std::string> pluginRejectedIds;
+
+	void NotePluginComponentRejected(const std::string& id, const char* reason)
+	{
+		{
+			std::lock_guard lock(pluginRejectedMutex);
+			if (!pluginRejectedIds.insert(id).second) return;
+		}
+		Inkeys::Log::TryFormat(Inkeys::Log::Level::Warn, Inkeys::Log::Module::Plugin,
+			"插件主栏组件未登记到主栏: id={}, reason={}", id, reason);
+	}
+
+	// 按目录里的一项建注册原型。与内置组件同一套初值，区别只在文字、图标与点击的来源。
+	BarButtonClass* MakePluginComponentButton(const Inkeys::Plugin::BarComponent& component, std::uint32_t environment)
+	{
+		using Inkeys::Plugin::BarIconKind;
+		auto* obj = new BarButtonClass;
+		obj->size = ButtonSizeEnum::twoTwo;
+		obj->hide = false;
+		obj->only = true;
+
+		obj->name.Initialization(0.0, 0.0, 0.0, 0.0, component.label, 0.0);
+		obj->name.enable.Initialization(true);
+		obj->button.Initialization(0.0, 0.0, 0.0, 0.0, 4.0, 4.0, nullopt, GetThemeColor(ThemeColorEnum::Surface), nullopt);
+		obj->button.enable.Initialization(true);
+
+		// icon 承载布局、透明度与动画；SVG 图标的内容也在它里面，随主题与选中态着色。
+		obj->icon.Initialization(0.0, 0.0, GetThemeColor(ThemeColorEnum::IconPrimary), nullopt);
+		if (!PluginIconFailed(component.token))
+		{
+			if (component.icon.kind == BarIconKind::Svg)
+			{
+				if (component.icon.svg) obj->icon.InitializationFromString(utf8ToUtf16(*component.icon.svg));
+				// 解析不出尺寸的图元宽高恒为零，不会进入逐帧的光栅化。
+				if (!(obj->icon.rW > 0.0 && obj->icon.rH > 0.0)) NotePluginIconFailure(component, "svg");
+			}
+			else
+			{
+				// PNG 按原样绘制、不着色：解码成预乘位图放进 PNG 载荷，icon 只借它的宽高比做布局。
+				obj->pngIcon.Initialization(0.0, 0.0);
+				if (component.icon.png
+					&& obj->pngIcon.InitializationFromMemory(component.icon.png->data(), component.icon.png->size()))
+				{
+					obj->iconKind = ButtonIconKindEnum::Png;
+					obj->icon.rW = obj->pngIcon.rW;
+					obj->icon.rH = obj->pngIcon.rH;
+				}
+				else NotePluginIconFailure(component, "png");
+			}
+		}
+		obj->icon.enable.Initialization(true);
+
+		// 点击只转给目录：目录在自己的锁之外调用处理函数，处理函数只把事件投递到插件的工作线程。
+		// 这里是界面交互线程，不运行插件代码，也不持有主栏的锁。
+		obj->clickFunc = [id = component.id, environment](BarUISetClass&)
+		{
+			(void)Inkeys::Plugin::GlobalBarCatalog().Click(id, environment);
+		};
+		return obj;
+	}
+
+	WidgetState PluginWidgetState(bool enabled, bool selected) noexcept
+	{
+		// 三态互斥：禁用优先于选中。
+		return !enabled ? WidgetState::Disable : selected ? WidgetState::Selected : WidgetState::None;
+	}
+}
+
+BarPluginSyncResult BarButtonSetClass::SyncPluginComponents()
+{
+	using namespace Inkeys::Plugin;
+	BarPluginSyncResult result;
+	auto& catalog = GlobalBarCatalog();
+	// 先读修订号再取快照：快照不会比修订号旧；其间目录又变了的话，下一次比较仍不相等，不会漏掉。
+	const auto structure = catalog.StructureRevision();
+	const auto state = catalog.StateRevision();
+	const bool structureChanged = structure != pluginStructureRevision_.load(std::memory_order_acquire);
+	if (!structureChanged && state == pluginStateRevision_.load(std::memory_order_acquire)) return result;
+	// 目录的锁只在取快照时持有，不与主栏的锁嵌套。
+	const auto components = catalog.Snapshot();
+
+	if (structureChanged)
+	{
+		// pluginComponents_ 只有本函数会写，而本函数只在本实例自己的线程上运行：
+		// 先在锁内算出差异，建按钮（解析 SVG、解码 PNG）放到锁外，再回到锁内改注册表。
+		vector<std::string> removed;
+		vector<const BarComponent*> added;
+		{
+			lock_guard lock(presentationMutex);
+			for (const auto& [id, known] : pluginComponents_)
+			{
+				const auto found = std::find_if(components.begin(), components.end(),
+					[&](const BarComponent& component) { return component.id == id; });
+				// 目录里已经没有，或同一 ID 换了一次注册（注销后重新注册）。
+				if (found == components.end() || found->token != known.token) removed.push_back(id);
+			}
+			shared_lock registrationLock(registrationMutex);
+			for (const auto& component : components)
+			{
+				const auto known = pluginComponents_.find(component.id);
+				if (known != pluginComponents_.end() && known->second.token == component.token) continue;
+				// 撞号防护：这个 ID 已经被本实例的非插件注册项（内置组件或固定按钮）占用时跳过，
+				// 既不覆盖也不替换已有的注册项。插件 ID 的保留前缀已经挡住了正常途径，这里是最后一道。
+				if (known == pluginComponents_.end() && registrations.contains(component.id))
+				{
+					NotePluginComponentRejected(component.id, "id-taken");
+					continue;
+				}
+				added.push_back(&component);
+			}
+		}
+		const std::uint32_t environment = owner_.policy.TrimForWhiteboard() ? BarEnvironmentWhiteboard : BarEnvironmentDesktop;
+		vector<BarButtonClass*> buttons;
+		buttons.reserve(added.size());
+		for (const auto* component : added) buttons.push_back(MakePluginComponentButton(*component, environment));
+		const wstring category = IW(I18nKey.SettingsUI.Component.PluginSection);
+
+		lock_guard lock(presentationMutex);
+		for (const auto& id : removed)
+		{
+			(void)UnregisterExtensionButton(id);
+			pluginComponents_.erase(id);
+			result.removed.push_back(id);
+			result.structure = true;
+		}
+		for (size_t index = 0; index < added.size(); ++index)
+		{
+			const auto& component = *added[index];
+			// 与内置组件一样可多份；组件库分类统一为“插件”，条目名取插件给的名称。预览实例的点击由注册入口清掉。
+			if (!RegisterButton(component.id, buttons[index], true, BarButtonLayoutZoneEnum::Extension, true,
+				category, component.title))
+			{
+				// ID 不合扩展区的规则：这个组件不进主栏。
+				delete buttons[index];
+				NotePluginComponentRejected(component.id, "invalid-id");
+				continue;
+			}
+			pluginComponents_.insert_or_assign(component.id, PluginComponent{ component.token, true, false, component.title });
+			result.registered.push_back(component.id);
+			result.structure = true;
+		}
+	}
+
+	{
+		// 状态与栏内文字。结构变化之后也过一遍：新注册的原型取到当前状态，之后克隆出的副本随之带上。
+		lock_guard lock(presentationMutex);
+		for (const auto& component : components)
+		{
+			const auto known = pluginComponents_.find(component.id);
+			if (known == pluginComponents_.end() || known->second.token != component.token) continue;
+			bool changed = known->second.enabled != component.enabled || known->second.selected != component.selected;
+			known->second.enabled = component.enabled;
+			known->second.selected = component.selected;
+			const WidgetState widgetState = PluginWidgetState(component.enabled, component.selected);
+			const auto apply = [&](BarButtonClass* button)
+			{
+				if (!button) return;
+				// 与语言切换相同：原位换字，不重建按钮，也不丢按压状态。
+				changed |= button->name.SetStringImmediate(component.label);
+				button->state->state = widgetState;
+			};
+			{
+				shared_lock registrationLock(registrationMutex);
+				if (const auto registration = registrations.find(component.id); registration != registrations.end())
+					apply(registration->second.button.get());
+			}
+			// 刚换过注册的 ID，旧副本即将在重载时退休，不必再改。
+			if (!pluginStaleIds_.contains(component.id))
+				for (const auto& segment : instances)
+					if (const auto group = segment.find(component.id); group != segment.end())
+						for (const auto& instance : group->second) apply(instance.button.get());
+			result.state |= changed;
+		}
+	}
+	pluginStructureRevision_.store(structure, std::memory_order_release);
+	pluginStateRevision_.store(state, std::memory_order_release);
+	return result;
+}
+
+std::optional<WidgetState> BarButtonSetClass::PluginComponentState(const std::string& id) const
+{
+	lock_guard lock(presentationMutex);
+	const auto known = pluginComponents_.find(id);
+	if (known == pluginComponents_.end()) return std::nullopt;
+	return PluginWidgetState(known->second.enabled, known->second.selected);
+}
+
+std::wstring BarButtonSetClass::PluginComponentTitle(const std::string& id) const
+{
+	lock_guard lock(presentationMutex);
+	const auto known = pluginComponents_.find(id);
+	return known == pluginComponents_.end() ? std::wstring{} : known->second.title;
+}
+
+bool BarButtonSetClass::PluginSyncAffectsLayout(const BarPluginSyncResult& sync) const
+{
+	using namespace Inkeys::UI::Bar;
+	if (!sync.structure) return false;
+	// 与 Load 取同一份：已提交的布局，没有时回落到配置。
+	const auto size = owner_.AppliedSizeMode();
+	const auto committed = ReadBarLayout(size);
+	return sync.AffectsLayout(committed ? *committed : FromConfig(Inkeys::config.GetBarLayout(), GetLayoutCatalog(), size));
+}
+
+bool BarButtonSetClass::IsRegistered(const std::string& id) const
+{
+	shared_lock lock(registrationMutex);
+	return registrations.contains(id);
 }
 
 bool BarButtonSetClass::TryGetRegistration(const std::string& id, BarButtonRegistrationClass& outRegistration) const
@@ -1036,11 +1298,15 @@ void BarButtonSetClass::ApplyMainPresentationLocked(const StateModeClass& stateM
 	const auto apply = [&](BarButtonClass* button)
 	{
 		if (!button) return;
-		const auto [size, hide, state] = Inkeys::UI::Bar::ResolveMainBarPresentation(
+		auto [size, hide, state] = Inkeys::UI::Bar::ResolveMainBarPresentation(
 			button->preset.load(), button->baseSize.load(), input);
 		button->size = size;
 		button->userVisible = button->baseUserVisible.load();
 		button->hide = hide;
+		// 插件组件的状态取自目录（同步时记在 pluginComponents_ 里）；内置组件仍按上面的预设投影。
+		if (!pluginComponents_.empty() && button->preset.load() == BarButtonPresetEnum::None)
+			if (const auto known = pluginComponents_.find(button->id); known != pluginComponents_.end())
+				state = PluginWidgetState(known->second.enabled, known->second.selected);
 		button->state->state = state;
 	};
 	{
@@ -1166,10 +1432,19 @@ void BarButtonSetClass::RefreshLocalizedText()
 		entry.settingsName = IW(I18nKey.SettingsUI.Component.ClassIslandSwapTitle);
 		if (entry.button) entry.button->name.SetStringImmediate(IW(I18nKey.UI.Bar.Components.ClassIslandSwapLabel));
 	}
+	// 插件组件只有分类名跟随界面语言；条目名与栏内文字由插件提供，这里不改。
+	for (const auto& [id, known] : pluginComponents_)
+		if (auto it = registrations.find(id); it != registrations.end())
+			it->second.categoryName = IW(I18nKey.SettingsUI.Component.PluginSection);
 	for (const auto& segment : instances)
 		for (const auto& [id, group] : segment)
+		{
+			// 已注销、尚未重载的插件组件没有注册项：副本留到重载时退休，这里跳过。
+			const auto registration = registrations.find(id);
+			if (registration == registrations.end() || !registration->second.button) continue;
 			for (const auto& instance : group)
-				instance.button->name.SetStringImmediate(registrations.at(id).button->name.content.GetTar());
+				instance.button->name.SetStringImmediate(registration->second.button->name.content.GetTar());
+		}
 	registrationsLock.unlock();
 	// 复用当前业务状态投影，立即替换动态文案而不重新触发工具动作。
 	if (owner_.policy.workspaceTrim != Inkeys::UI::Bar::BarWorkspaceTrim::Page)
@@ -1471,7 +1746,8 @@ void BarButtonSetClass::LoadLayoutLocked(const Inkeys::UI::Bar::BarLayoutModel& 
 		{
 			auto old = previous.find(id);
 			// 单份可随排序移动；多份同 ID 的身份有歧义时整组换新，避免旧手势提交到另一份。
-			bool reuse = old != previous.end() && group.size() == old->second.size() &&
+			// 注销后重新注册的 ID 一律换新：旧副本属于上一次注册。
+			bool reuse = old != previous.end() && !pluginStaleIds_.contains(id) && group.size() == old->second.size() &&
 				(group.size() == 1 || std::equal(group.begin(), group.end(), old->second.begin(),
 					[](const Instance& a, const Instance& b) { return a.index == b.index && a.visible == b.visible; }));
 			for (size_t i = 0; i < group.size(); ++i)
@@ -1551,6 +1827,8 @@ void BarButtonSetClass::LoadLayoutLocked(const Inkeys::UI::Bar::BarLayoutModel& 
 	const int activeButtonCount = static_cast<int>(activeButtons.size());
 	buttonList.Replace(move(activeButtons));
 	tot = activeButtonCount;
+	// 各段都已按当前注册表重建，已注销 ID 的旧副本全部进了退休列表。
+	pluginStaleIds_.clear();
 
 }
 

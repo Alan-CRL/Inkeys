@@ -291,6 +291,8 @@ namespace Inkeys::Drawing::Draw3
 		Bar::InitializeUI(*s.owner);
 		s.owner->barButtonSet.PresetInitialization();
 		s.owner->barButtonSet.RegisterBuiltInComponents();
+		// 进入白板时插件可能早已注册了组件：首版快照之前先从目录取一次。
+		(void)s.owner->barButtonSet.SyncPluginComponents();
 		s.owner->barButtonSet.Load();
 		s.owner->barState.fold = false;
 		s.owner->barState.widgetPosition.mainBar = true;

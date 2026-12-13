@@ -6,15 +6,20 @@
 #include "../../../IdtI18nKeys.g.h"
 #include <windows.h>
 #include <algorithm>
+#include <cmath>
+#include <cstdint>
 #include <cstdio>
+#include <functional>
 #include <memory>
 #include <string>
 #include <string_view>
+#include <vector>
 
 import Inkeys.Plugin.Manifest;
 import Inkeys.Plugin.Catalog;
 import Inkeys.Plugin.Guard;
 import Inkeys.Plugin.Runtime;
+import Inkeys.Plugin.Settings;
 import Inkeys.Plugin.Host;
 #include "Setting.Plugins.h"
 
@@ -160,6 +165,184 @@ namespace Inkeys::UI::Setting::Plugins
 			}
 			return true;
 		}
+
+		// ---- 插件声明的设置项 ----
+		using Inkeys::Plugin::SettingType;
+		using Inkeys::Plugin::SettingValue;
+		using Inkeys::Plugin::SettingViewItem;
+
+		// 视图缓存：所看的插件、取值表的修订号或界面语言变了才重新取，平时每帧只有两次原子读。
+		struct SettingsCache
+		{
+			std::string pluginId;
+			std::uint64_t revision = ~std::uint64_t{ 0 };
+			std::uint64_t language = ~std::uint64_t{ 0 };
+			Inkeys::Plugin::SettingsView view;
+			std::vector<std::string> rowIds; // 每一行稳定的界面 ID
+		} settingsCache;
+
+		// 滑块拖动中的草稿：松手才提交，免得拖动的每一帧都通知插件并写盘。同一时刻只会拖一个滑块；
+		// 记下帧号，行不再绘制之后留下的草稿作废。
+		struct SliderDraft
+		{
+			std::string row;
+			float value = 0.0F;
+			int frame = -2;
+		} sliderDraft;
+
+		// 按步长算出显示需要的小数位数（最多 4 位）；没有步长时取 fallback。
+		int DecimalsFor(double step, int fallback)
+		{
+			if (!(step > 0.0)) return fallback;
+			for (int decimals = 0; decimals < 4; ++decimals)
+			{
+				const double scaled = step * std::pow(10.0, decimals);
+				if (std::abs(scaled - std::round(scaled)) < 1e-9) return decimals;
+			}
+			return 4;
+		}
+
+		// 去掉界面控件带来的尾数（滑块用的是单精度）：有步长时对齐到步长，再统一保留 6 位小数。
+		double TidyNumber(const SettingViewItem& entry, double value)
+		{
+			if (entry.step > 0.0) value = entry.minimum + std::round((value - entry.minimum) / entry.step) * entry.step;
+			value = std::round(value * 1e6) / 1e6;
+			return std::clamp(value, entry.minimum, entry.maximum);
+		}
+
+		// 按声明顺序画出设置项。值的改动先写进取值表（内存）并通知插件，再排队写盘；这里不读写磁盘，也不运行插件代码。
+		void DrawSettings(const std::string& pluginId, QueueSettingsWrite queueSettingsWrite)
+		{
+			const auto& keys = Keys().Settings;
+			Inkeys::Plugin::SettingsStore& store = Inkeys::Plugin::GlobalSettingsStore();
+			const std::uint64_t revision = store.Revision();
+			const std::uint64_t language = I18n::revision();
+			SettingsCache& cache = settingsCache;
+			if (cache.pluginId != pluginId || cache.revision != revision || cache.language != language)
+			{
+				// 先记修订号再取视图：取视图期间又有改动的话，下一帧修订号对不上，会再取一次。
+				cache.pluginId = pluginId;
+				cache.revision = revision;
+				cache.language = language;
+				cache.view = store.View(pluginId, I18n::locale().codeUtf8);
+				cache.rowIds.clear();
+				for (std::size_t index = 0; index < cache.view.items.size(); ++index)
+					cache.rowIds.push_back("##third-party-setting-" + pluginId + "-" + std::to_string(index));
+			}
+			const Inkeys::Plugin::SettingsView& view = cache.view;
+			if (!view.declared) return;
+
+			Design::SectionHeader(IA(keys.Section).c_str());
+			if (!view.Valid())
+			{
+				// 声明作废：插件照常加载，只是没有设置项。把出错的位置带上，方便插件作者定位。
+				std::string text = IA(keys.Invalid);
+				if (!view.errorDetail.empty()) text += " (" + view.errorDetail + ")";
+				Design::Notice("##third-party-settings-invalid", IA(keys.InvalidTitle).c_str(), text.c_str(),
+					ImFluentInfoSeverity_Warning);
+				return;
+			}
+
+			const int frame = ImGui::GetFrameCount();
+			// 本帧之内 view 不会变：取值表的改动要到下一帧修订号对不上时才重新取。
+			const auto apply = [&](const SettingViewItem& entry, const SettingValue& next)
+			{
+				if (Host::SetPluginSetting(pluginId, entry.id, next)) queueSettingsWrite(pluginId);
+			};
+			for (std::size_t index = 0; index < view.items.size(); ++index)
+			{
+				const SettingViewItem& entry = view.items[index];
+				const std::string& row = cache.rowIds[index];
+				const char* title = entry.title.c_str();
+				const char* description = entry.description.c_str();
+				if (entry.type == SettingType::Section) { Design::SectionHeader(title); continue; }
+				if (entry.type == SettingType::Note) { Design::InfoText(description); continue; }
+
+				// 插件可以在运行期把某一项设为不可操作：整行外包禁用，值仍然照常显示。
+				ImFluent::BeginDisabled(!entry.enabled);
+				switch (entry.type)
+				{
+				case SettingType::Toggle:
+				{
+					bool value = entry.value.boolean;
+					if (Design::ToggleRow(row.c_str(), title, description, "", value)) apply(entry, SettingValue::Bool(value));
+					break;
+				}
+				case SettingType::Select:
+				{
+					const auto current = std::find(entry.optionValues.begin(), entry.optionValues.end(), entry.value.text);
+					int selected = current == entry.optionValues.end() ? 0 : static_cast<int>(current - entry.optionValues.begin());
+					if (Design::ComboRow(row.c_str(), title, description, "", selected, entry.optionLabels)
+						&& selected >= 0 && selected < static_cast<int>(entry.optionValues.size()))
+						apply(entry, SettingValue::String(entry.optionValues[static_cast<std::size_t>(selected)]));
+					break;
+				}
+				case SettingType::Slider:
+				{
+					const bool resumed = sliderDraft.row == row && sliderDraft.frame >= frame - 1;
+					float value = resumed ? sliderDraft.value : static_cast<float>(entry.value.number);
+					char format[8]{};
+					std::snprintf(format, sizeof(format), "%%.%df", DecimalsFor(entry.step, 2));
+					bool active = false;
+					const bool changed = Design::SliderRow(row.c_str(), title, description, "", value,
+						static_cast<float>(entry.minimum), static_cast<float>(entry.maximum), active, format);
+					if (active)
+					{
+						// 拖动中：只记草稿。
+						sliderDraft.row = row;
+						sliderDraft.value = value;
+						sliderDraft.frame = frame;
+					}
+					else
+					{
+						// 松手（或用键盘调了一格）：提交。
+						if (sliderDraft.row == row) sliderDraft.row.clear();
+						const double next = TidyNumber(entry, value);
+						if ((resumed || changed) && next != entry.value.number) apply(entry, SettingValue::Number(next));
+					}
+					break;
+				}
+				case SettingType::Integer:
+				{
+					long long value = entry.value.integer;
+					if (Design::IntegerInputRow(row.c_str(), title, description, "", value, entry.minimumInt, entry.maximumInt))
+						apply(entry, SettingValue::Int(value));
+					break;
+				}
+				case SettingType::Number:
+				{
+					double value = entry.value.number;
+					// 声明里没写步长时，加减按钮每次走量程的十分之一（量程不小于 10 时走 1）。
+					const double range = entry.maximum - entry.minimum;
+					const double step = entry.step > 0.0 ? entry.step : range >= 10.0 || !(range > 0.0) ? 1.0 : range / 10.0;
+					char format[8]{};
+					std::snprintf(format, sizeof(format), "%%.%df", DecimalsFor(entry.step, 3));
+					if (Design::NumberInputRow(row.c_str(), title, description, "", value, entry.minimum, entry.maximum, step, format))
+					{
+						// 输入框里可以敲任意位数，这里只去掉尾数，不强行对齐步长。
+						value = std::clamp(std::round(value * 1e6) / 1e6, entry.minimum, entry.maximum);
+						apply(entry, SettingValue::Number(value));
+					}
+					break;
+				}
+				case SettingType::Text:
+				{
+					std::string value = entry.value.text;
+					if (Design::TextInputRow(row.c_str(), title, description, "", value, static_cast<int>(entry.maxLength)))
+						// 输入框按字符数限长，声明的上限按 UTF-16 码元计，提交时再截一次。
+						apply(entry, SettingValue::String(Inkeys::Plugin::TruncateUtf16(value, entry.maxLength)));
+					break;
+				}
+				case SettingType::Button:
+					if (Design::ButtonRow(row.c_str(), title, description, "", entry.label.c_str()))
+						Host::ClickPluginSettingButton(pluginId, entry.id);
+					break;
+				default:
+					break;
+				}
+				ImFluent::EndDisabled();
+			}
+		}
 	}
 
 	std::string DrawOverview(void (*queueWrite)(), ShellOpen shellOpen)
@@ -238,7 +421,18 @@ namespace Inkeys::UI::Setting::Plugins
 		return header;
 	}
 
-	void DrawDetail(const std::string& pluginId, void (*queueWrite)(), ShellOpen shellOpen)
+	bool FlushSettings(const std::string& pluginId)
+	{
+		return Host::FlushPluginSettings(pluginId);
+	}
+
+	void SetSettingsChangeWake(void (*wake)())
+	{
+		Inkeys::Plugin::GlobalSettingsStore().SetChangeListener(wake ? std::function<void()>(wake) : std::function<void()>());
+	}
+
+	void DrawDetail(const std::string& pluginId, void (*queueWrite)(), ShellOpen shellOpen,
+		QueueSettingsWrite queueSettingsWrite)
 	{
 		const auto& keys = Keys();
 		const auto& detail = keys.Detail;
@@ -297,5 +491,8 @@ namespace Inkeys::UI::Setting::Plugins
 		{
 			if (!item->directory.empty()) shellOpen(item->directory);
 		}
+
+		// 插件声明的设置项。插件没加载时也可以查看和修改，只是没有通知，它下次加载时读到新值。
+		DrawSettings(item->id, queueSettingsWrite);
 	}
 }

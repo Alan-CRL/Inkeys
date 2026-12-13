@@ -119,7 +119,8 @@
         "RollCallLabel": "Losuj",
         "ClassIslandSettingsLabel": "Ustaw. CI",
         "ClassIslandProfileLabel": "Profile",
-        "ClassIslandSwapLabel": "Zmień lekcję"
+        "ClassIslandSwapLabel": "Zmień lekcję",
+        "UnknownLabel": "Nieznany"
       },
       "DrawAttributes":
       {
@@ -1372,6 +1373,12 @@
           "MinHost": "Minimalna wersja Inkeys",
           "Capabilities": "Żądane możliwości",
           "Folder": "Lokalizacja"
+        },
+        "Settings":
+        {
+          "Section": "Ustawienia wtyczki",
+          "InvalidTitle": "Nie można wyświetlić ustawień tej wtyczki",
+          "Invalid": "Plik deklaracji ustawień wtyczki zawiera błędy, dlatego ustawień nie można na razie wyświetlić. Pozostałe funkcje wtyczki działają bez zmian. Skontaktuj się z autorem wtyczki."
         }
       },
       "PPTHelper":
@@ -1560,6 +1567,8 @@
       "TabAll": "Wszystkie",
       "TabDesktop": "Sterowanie pulpitem",
       "BuiltinSection": "Wbudowane komponenty",
+      "PluginSection": "Wtyczki",
+      "UnknownHint": "Nieznany komponent: {}",
       "AddTooltip": "Dodaj do głównego paska",
       "RemoveTooltip": "Usuń wszystkie z głównego paska",
       "DividerTitle": "Separator",

@@ -1955,6 +1955,18 @@
     <ClCompile Include="Inkeys\Plugin\Plugin.Guard.cpp">
       <Filter>Modules\Inkeys\Plugin</Filter>
     </ClCompile>
+    <ClCompile Include="Inkeys\Plugin\Plugin.BarCatalog.cppm">
+      <Filter>Modules\Inkeys\Plugin</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\Plugin\Plugin.BarCatalog.cpp">
+      <Filter>Modules\Inkeys\Plugin</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\Plugin\Plugin.Settings.cppm">
+      <Filter>Modules\Inkeys\Plugin</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\Plugin\Plugin.Settings.cpp">
+      <Filter>Modules\Inkeys\Plugin</Filter>
+    </ClCompile>
     <ClCompile Include="Inkeys\Plugin\Plugin.Runtime.cppm">
       <Filter>Modules\Inkeys\Plugin</Filter>
     </ClCompile>

@@ -87,6 +87,7 @@ import Inkeys.UI.Bar.LayoutModel;
 import Inkeys.Window;
 import Inkeys.UI.MessageBox;
 import Inkeys.UI.StartupPlacement;
+import Inkeys.Plugin.BarCatalog;
 #include "Setting.ComponentEditor.h"
 #include "Setting.Plugins.h"
 
@@ -1034,6 +1035,8 @@ namespace
 		WriteDdb,
 		SetStartup,
 		StartAutomaticUpdate,
+		// 把某个第三方插件的设置项取值写盘，value 为插件 ID；写出的是执行时刻取值表里最新的值。
+		WritePluginSettings,
 	};
 
 	struct SettingBusinessCommand
@@ -1185,7 +1188,8 @@ namespace
 				|| kind == SettingBusinessKind::ConfigureDdb || kind == SettingBusinessKind::RestartDdb
 				|| kind == SettingBusinessKind::ClearInstallerAndSetAutoUpdate
 				|| kind == SettingBusinessKind::ClearInstallerAndSetChannel
-				|| kind == SettingBusinessKind::ClearInstallerAndSetArchitecture;
+				|| kind == SettingBusinessKind::ClearInstallerAndSetArchitecture
+				|| kind == SettingBusinessKind::WritePluginSettings;
 		}
 		bool CaptureWindowSnapshot(chrono::steady_clock::time_point due, stop_token token)
 		{
@@ -1442,6 +1446,8 @@ namespace
 			case SettingBusinessKind::StartAutomaticUpdate:
 				thread(AutomaticUpdate).detach();
 				return true;
+			case SettingBusinessKind::WritePluginSettings:
+				return Inkeys::UI::Setting::Plugins::FlushSettings(command.value);
 			}
 			return false;
 		}
@@ -4902,8 +4908,16 @@ SettingSessionCoroutine RunSettingSession()
 							break;
 						}
 						renderPluginHeader(header.title.c_str(), header.subtitle.c_str());
+						// 插件设置项的取值写盘同样交给后台队列，退出时与配置写盘一样会排空。
 						Inkeys::UI::Setting::Plugins::DrawDetail(settingThirdPartyPlugin, QueueConfigWrite,
-							[](const std::wstring& target) { QueueShellExecute(target); });
+							[](const std::wstring& target) { QueueShellExecute(target); },
+							[](const std::string& pluginId)
+							{
+								SettingBusinessCommand command;
+								command.kind = SettingBusinessKind::WritePluginSettings;
+								command.value = pluginId;
+								QueueBusiness(std::move(command));
+							});
 						break;
 					}
 
@@ -5204,6 +5218,7 @@ SettingSessionCoroutine RunSettingSession()
 					}
 
 					// 组件库目录：分类 1–6 与 Tab 1–6（内置组件、桌面操控……ClassIsland）一一对应；“全部”按此顺序连续排列。
+					// 插件注册的组件排在最后，归入分类 7（有插件组件时才有这一栏）。
 					struct ComponentEntry
 					{
 						const char* id;
@@ -5213,8 +5228,10 @@ SettingSessionCoroutine RunSettingSession()
 						const char* shortText;
 						const char* description;
 						const char* note;
+						// 插件组件的文字由插件提供：上面三个文字字段直接是 UTF-8 文本，不是多语言键。
+						bool literal = false;
 					};
-					const ComponentEntry entries[]
+					const ComponentEntry builtinEntries[]
 					{
 						{ Inkeys::BarButtonId::UserDivider, 1, "\ue738", component.DividerTitle, component.DividerShort, component.DividerDescription, nullptr },
 						{ Inkeys::BarComponentId::Explorer, 2, "\ue838", component.ExplorerTitle, component.ExplorerShort, component.ExplorerDescription, nullptr },
@@ -5232,6 +5249,34 @@ SettingSessionCoroutine RunSettingSession()
 						{ Inkeys::BarComponentId::ClassislandSettings, 6, "\ue713", component.ClassIslandSettingsTitle, component.ClassIslandSettingsShort, component.ClassIslandSettingsDescription, nullptr },
 						{ Inkeys::BarComponentId::ClassislandProfile, 6, "\ue70f", component.ClassIslandProfileTitle, component.ClassIslandProfileShort, component.ClassIslandProfileDescription, nullptr },
 						{ Inkeys::BarComponentId::ClassislandClassswap, 6, "\ue70f", component.ClassIslandSwapTitle, component.ClassIslandSwapShort, component.ClassIslandSwapDescription, component.ClassIslandSwapNote },
+					};
+					// 插件组件取自进程级目录，只在目录有增删时重取一次（取的是内存快照；设置页在共享渲染线程上，
+					// 这里不读盘、不调用插件）。目录变化时主栏一侧会请求设置页重画。
+					struct PluginLibraryEntry { std::string id, title, description; };
+					static std::vector<PluginLibraryEntry> pluginLibrary;
+					static std::uint64_t pluginLibraryRevision = 0;
+					if (const auto revision = Inkeys::Plugin::GlobalBarCatalog().StructureRevision(); revision != pluginLibraryRevision)
+					{
+						pluginLibrary.clear();
+						for (const auto& item : Inkeys::Plugin::GlobalBarCatalog().Snapshot())
+							pluginLibrary.push_back({ item.id, utf16ToUtf8(item.title), utf16ToUtf8(item.description) });
+						pluginLibraryRevision = revision;
+					}
+					constexpr int pluginGroup = 7;
+					std::vector<ComponentEntry> entries(std::begin(builtinEntries), std::end(builtinEntries));
+					// 只列出桌面主栏实例确实登记为插件组件的那些：与内置组件撞号而被跳过的不列，
+					// 否则同一个 ID 会出现两张卡片。布局里的未知按钮不在目录里，这里自然不出现。
+					bool pluginEntries = false;
+					for (const auto& item : pluginLibrary)
+					{
+						if (!buttons.PluginComponentState(item.id)) continue;
+						entries.push_back({ item.id.c_str(), pluginGroup, "\ue74c", item.title.c_str(), item.description.c_str(),
+							item.description.c_str(), nullptr, true });
+						pluginEntries = true;
+					}
+					auto entryText = [](const ComponentEntry& entry, const char* field)
+					{
+						return entry.literal ? std::string(field) : IA(field);
 					};
 					auto isDivider = [](const char* id) { return std::string_view(id) == Inkeys::BarButtonId::UserDivider; };
 					// 组件看 B1/More（含隐藏）；用户分割线看 A1/B1/A2。
@@ -5269,8 +5314,10 @@ SettingSessionCoroutine RunSettingSession()
 					// 卡片与条目：鼠标越阈值即拖动；触摸/笔需按住静止才抓起，否则交给页面滚动。
 					bool libraryHolding = false;
 					Design::SectionHeader(IA(component.AddSection).c_str());
-					const std::vector<std::string> tabs{ IA(component.TabAll), IA(component.BuiltinSection), IA(component.TabDesktop),
+					std::vector<std::string> tabs{ IA(component.TabAll), IA(component.BuiltinSection), IA(component.TabDesktop),
 						"IslandCaller", "SecRandom", "NamePicker", "ClassIsland" };
+					// 没有任何插件组件时不出现这一栏，页面与没有插件时完全一样。
+					if (pluginEntries) tabs.push_back(IA(component.PluginSection));
 					componentLibraryTab = std::clamp(componentLibraryTab, 0, static_cast<int>(tabs.size()) - 1);
 					Design::TabStrip("component-library-tabs", tabs, componentLibraryTab);
 					if (componentLibraryTab == 0)
@@ -5286,7 +5333,7 @@ SettingSessionCoroutine RunSettingSession()
 							int column = 0;
 							for (const auto& entry : entries)
 							{
-								const std::string title = IA(entry.title), shortText = IA(entry.shortText);
+								const std::string title = entryText(entry, entry.title), shortText = entryText(entry, entry.shortText);
 								const char* glyph = actionGlyph(entry);
 								Design::ComponentCardSpec spec;
 								spec.title = title.c_str();
@@ -5323,7 +5370,7 @@ SettingSessionCoroutine RunSettingSession()
 						for (const auto& entry : entries)
 						{
 							if (entry.group != componentLibraryTab) continue;
-							const std::string title = IA(entry.title), description = IA(entry.description);
+							const std::string title = entryText(entry, entry.title), description = entryText(entry, entry.description);
 							const std::string note = entry.note ? IA(entry.note) : std::string{};
 							const char* glyph = actionGlyph(entry);
 							const std::string& tooltip = present(entry.id) ? removeTooltip : addTooltip;
@@ -6476,6 +6523,9 @@ namespace Inkeys::UI::Setting
 			}
 		}
 		settingInitialized.store(true, memory_order_release);
+		// 插件在运行期改了设置项（取值、是否可用、说明文字）时请求一帧，详情页才会跟着变。
+		Inkeys::UI::Setting::Plugins::SetSettingsChangeWake([]
+			{ Inkeys::UI::RenderPipeline::Request(Inkeys::UI::RenderPipeline::Client::Settings); });
 		return true;
 	}
 
@@ -6483,6 +6533,7 @@ namespace Inkeys::UI::Setting
 	{
 		unique_lock lifecycleLock(settingLifecycleMutex);
 		if (!settingInitialized.exchange(false, memory_order_acq_rel)) return;
+		Inkeys::UI::Setting::Plugins::SetSettingsChangeWake(nullptr);
 		settingInteractiveOperation.store(
 			InteractiveWindowOperation::None, memory_order_release);
 		{

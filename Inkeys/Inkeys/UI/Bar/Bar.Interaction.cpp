@@ -9189,6 +9189,8 @@ namespace
 					owner_->SyncHostedStyle();
 					// 换档时收起附属面板（与桌面换档同一入口）：白板内容状态归本 worker，随后发布的快照带出收起结果。
 					if (owner_->AppliedSizeMode() != sizeBefore) owner_->CollapseAuxiliaryPanelsForSizeSwitch(false);
+					// 插件组件目录变化时也经共享修订号唤醒到这里：先增删注册项，随后的装载与状态投影把它们带进快照。
+					(void)owner_->barButtonSet.SyncPluginComponents();
 					owner_->barButtonSet.Load();
 					owner_->barButtonSet.StateUpdate(owner_->policy.TrimForWhiteboard() ? GetStateModeSnapshot() : GetCommittedStateModeSnapshot());
 					sharedRevision_ = revision;

@@ -270,6 +270,9 @@ namespace Inkeys::UI::Bar
 		static bool OwnsInactiveActions(const BarContentInstance& instance);
 		static std::vector<double> ButtonState(const BarContentInstance& instance);
 		static std::wstring ButtonLabel(const BarContentInstance& instance, BarButtonPresetEnum preset);
+		// 布局某个位置上的按钮副本：栏内文字、状态、是否有图标；该位置没有按钮时为空。
+		struct ItemSample { std::wstring label; WidgetState state = WidgetState::None; bool icon = false; };
+		static std::optional<ItemSample> SampleItem(const BarContentInstance& instance, Position position);
 	};
 	struct MoreChrome
 	{

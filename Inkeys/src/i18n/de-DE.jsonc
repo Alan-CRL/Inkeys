@@ -119,7 +119,8 @@
         "RollCallLabel": "Auslosen",
         "ClassIslandSettingsLabel": "CI-Einst.",
         "ClassIslandProfileLabel": "Profile",
-        "ClassIslandSwapLabel": "Tauschen"
+        "ClassIslandSwapLabel": "Tauschen",
+        "UnknownLabel": "Unbekannt"
       },
       "DrawAttributes":
       {
@@ -1372,6 +1373,12 @@
           "MinHost": "Inkeys-Mindestversion",
           "Capabilities": "Angeforderte Funktionen",
           "Folder": "Speicherort"
+        },
+        "Settings":
+        {
+          "Section": "Plugineinstellungen",
+          "InvalidTitle": "Einstellungen dieses Plugins können nicht angezeigt werden",
+          "Invalid": "Die Deklarationsdatei für die Einstellungen des Plugins ist fehlerhaft, daher können die Einstellungen derzeit nicht angezeigt werden. Die übrigen Funktionen des Plugins sind nicht betroffen. Bitte den Autor des Plugins kontaktieren."
         }
       },
       "PPTHelper":
@@ -1560,6 +1567,8 @@
       "TabAll": "Alle",
       "TabDesktop": "Desktopsteuerung",
       "BuiltinSection": "Integrierte Komponenten",
+      "PluginSection": "Plugins",
+      "UnknownHint": "Unbekannte Komponente: {}",
       "AddTooltip": "Zur Hauptleiste hinzufügen",
       "RemoveTooltip": "Alle aus der Hauptleiste entfernen",
       "DividerTitle": "Trennlinie",

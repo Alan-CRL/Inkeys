@@ -123,6 +123,7 @@ inline constexpr struct I18nKeyRoot
                 const char* ClassIslandSettingsLabel = "UI/Bar/Components/ClassIslandSettingsLabel";
                 const char* ClassIslandProfileLabel = "UI/Bar/Components/ClassIslandProfileLabel";
                 const char* ClassIslandSwapLabel = "UI/Bar/Components/ClassIslandSwapLabel";
+                const char* UnknownLabel = "UI/Bar/Components/UnknownLabel";
             } Components{};
             struct Node__UI__Bar__DrawAttributes
             {
@@ -1376,6 +1377,12 @@ inline constexpr struct I18nKeyRoot
                     const char* Capabilities = "SettingsUI/PlugIn/ThirdParty/Detail/Capabilities";
                     const char* Folder = "SettingsUI/PlugIn/ThirdParty/Detail/Folder";
                 } Detail{};
+                struct Node__SettingsUI__PlugIn__ThirdParty__Settings
+                {
+                    const char* Section = "SettingsUI/PlugIn/ThirdParty/Settings/Section";
+                    const char* InvalidTitle = "SettingsUI/PlugIn/ThirdParty/Settings/InvalidTitle";
+                    const char* Invalid = "SettingsUI/PlugIn/ThirdParty/Settings/Invalid";
+                } Settings{};
             } ThirdParty{};
             struct Node__SettingsUI__PlugIn__PPTHelper
             {
@@ -1563,6 +1570,8 @@ inline constexpr struct I18nKeyRoot
             const char* TabAll = "SettingsUI/Component/TabAll";
             const char* TabDesktop = "SettingsUI/Component/TabDesktop";
             const char* BuiltinSection = "SettingsUI/Component/BuiltinSection";
+            const char* PluginSection = "SettingsUI/Component/PluginSection";
+            const char* UnknownHint = "SettingsUI/Component/UnknownHint";
             const char* AddTooltip = "SettingsUI/Component/AddTooltip";
             const char* RemoveTooltip = "SettingsUI/Component/RemoveTooltip";
             const char* DividerTitle = "SettingsUI/Component/DividerTitle";

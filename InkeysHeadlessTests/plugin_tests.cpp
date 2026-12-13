@@ -1,8 +1,11 @@
 ﻿#include <algorithm>
+#include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -11,8 +14,11 @@
 import Inkeys.Plugin.Manifest;
 import Inkeys.Plugin.Catalog;
 import Inkeys.Plugin.Guard;
+import Inkeys.Plugin.BarCatalog;
+import Inkeys.Plugin.Settings;
 
-// 插件骨架的纯逻辑用例：清单、版本、ID、依赖顺序、目录表、暂存更新、故障守卫判定。
+// 插件框架的纯逻辑用例：清单、版本、ID、依赖顺序、目录表、暂存更新、故障守卫判定、主栏组件目录与图标读取、
+// 声明式设置项（声明解析、取值文件、取值表）。
 namespace
 {
 	using namespace Inkeys::Plugin;
@@ -26,7 +32,7 @@ namespace
 
 	constexpr std::string_view ValidManifest = R"({
 		"manifestVersion": 1, "id": "example.hello", "name": "Hello", "version": "1.2.3",
-		"sdk": "0.1.0", "minHostVersion": "3.0.0", "author": "a", "icon": "icon.png",
+		"sdk": "0.1.0", "minHostVersion": "3.0.0", "authors": [ { "name": "A", "email": "a@example.com" }, { "name": "B" } ], "icon": "icon.png",
 		"entry": { "type": "native", "win32": "bin/x86/Hello.dll", "x64": "bin/x64/Hello.dll", "arm64": "bin\\arm64\\Hello.dll" },
 		"dependencies": [ { "id": "example.base", "version": ">=1.0.0" }, { "id": "example.extra", "required": false } ],
 		"capabilities": [ "inkeys.cap.sample" ], "contributes": {},
@@ -59,6 +65,9 @@ namespace
 			&& !IsValidPluginId("a.b.") && !IsValidPluginId("a b.c") && !IsValidPluginId("a/b.c"), "malformed ids are rejected");
 		Check(!IsValidPluginId("Inkeys.Bar.Select") && !IsValidPluginId("inkeys.x") && !IsValidPluginId("INKEYS.x"),
 			"official prefix is reserved");
+		// 内置扩展组件的 ID 以 Component. 开头；插件 ID 占用这一段就能拼出相同的组件 ID。
+		Check(!IsValidPluginId("Component.ShortcutButton.RollCall") && !IsValidPluginId("component.x") && !IsValidPluginId("COMPONENT.x")
+			&& IsValidPluginId("components.x") && IsValidPluginId("x.component"), "first segment Component is reserved for built-in bar components");
 		Check(IsValidPluginId("inkeysx.y") && !IsValidPluginId("con.x") && !IsValidPluginId("LPT1.x") && IsValidPluginId("console.x"),
 			"reserved device names are rejected only as the first segment");
 		Check(!IsValidPluginId("DesktopDrawpadBlocker"), "built-in feature directory is not a plugin id");
@@ -68,6 +77,27 @@ namespace
 			&& !IsSafeRelativePath("/a.dll") && !IsSafeRelativePath("\\\\server\\a.dll") && !IsSafeRelativePath("C:\\a.dll")
 			&& !IsSafeRelativePath("a.dll:stream") && !IsSafeRelativePath("bin//a.dll") && !IsSafeRelativePath("./a.dll")
 			&& !IsSafeRelativePath("a.dll."), "unsafe paths are rejected");
+		// 非法的 UTF-8 字节（例如清单被存成 GBK）必须在这里挡住：之后按 UTF-8 转路径时遇到它会抛异常。
+		Check(!IsSafeRelativePath("bin/\xD6\xD0.dll") && !IsSafeRelativePath("\xC0\xAF") && !IsSafeRelativePath("a\xED\xA0\x80")
+			&& IsSafeRelativePath("bin/\xE4\xB8\xAD.dll"), "paths must be well-formed utf-8");
+		{
+			// 不可信输入：嵌套过深、非法字节都只能得到“不是 JSON”，不能抛异常。
+			const std::string deep = std::string(5000, '[') + std::string(5000, ']');
+			bool threw = false;
+			try
+			{
+				Check(!ParseManifest(deep).manifest.has_value() && !ParseManifest("{\"id\":\"\xD6\xD0\"}").manifest.has_value(),
+					"deeply nested or non-utf-8 manifests are rejected");
+				Check(ParseSettingsDeclaration("{\"version\":1,\"items\":" + deep + "}").error != SettingsDeclarationError::None,
+					"deeply nested settings declarations are rejected");
+				Check(ParseSettingsDeclaration(R"({"version":1,"items":[{"id":"a","type":"slider","title":"A","min":0,"max":1e39}]})").error
+					!= SettingsDeclarationError::None
+					&& ParseSettingsDeclaration(R"({"version":1,"items":[{"id":"a","type":"number","title":"A","min":-1e300,"max":1}]})").error
+					!= SettingsDeclarationError::None, "out-of-range numeric bounds are rejected");
+			}
+			catch (...) { threw = true; }
+			Check(!threw, "untrusted json never throws out of the parsers");
+		}
 
 		Check(CheckAbi({ 0, 1, 0 }, { 0, 1, 5 }) == AbiCompatibility::Compatible, "unfrozen abi: same minor is compatible");
 		Check(CheckAbi({ 0, 1, 0 }, { 0, 2, 0 }) == AbiCompatibility::UnfrozenMinorMismatch
@@ -94,6 +124,8 @@ namespace
 			Check(m.capabilities.size() == 1 && m.capabilities[0] == "inkeys.cap.sample", "capabilities parse");
 			Check(LocalizedTextFor(m, "en-us").name == "Hello EN" && LocalizedTextFor(m, "zh-CN").name == "Hello",
 				"localized name falls back to top level");
+			Check(m.authors.size() == 2 && m.authors[0].name == "A" && m.authors[0].email == "a@example.com"
+				&& m.authors[1].name == "B" && m.authors[1].email.empty(), "authors parse with an optional email");
 		}
 		Check(ParseManifest(std::string("\xEF\xBB\xBF") + std::string(ValidManifest)).manifest.has_value(), "utf-8 bom is accepted");
 
@@ -122,6 +154,44 @@ namespace
 		expect(Replaced("{ \"id\": \"example.base\", \"version\": \">=1.0.0\" }", "{ \"id\": \"example.hello\" }"),
 			ManifestError::InvalidDependency, "dependencies.id", "self dependency is rejected");
 		expect(Replaced("\"contributes\": {}", "\"contributes\": []"), ManifestError::InvalidField, "contributes", "contributes must be an object");
+
+		// 设置项声明文件：选填，必须是插件目录内的安全相对路径。
+		constexpr std::string_view icon = R"("icon": "icon.png")";
+		const auto withSettings = ParseManifest(Replaced(icon, R"("icon": "icon.png", "settings": "config/settings.json")"));
+		Check(valid.manifest && valid.manifest->settings.empty() && withSettings.manifest
+			&& withSettings.manifest->settings == "config/settings.json", "settings declaration path is optional and kept as written");
+		expect(Replaced(icon, R"("icon": "icon.png", "settings": "../settings.json")"), ManifestError::InvalidField, "settings",
+			"settings path escaping the plugin directory is rejected");
+		expect(Replaced(icon, R"("icon": "icon.png", "settings": 1)"), ManifestError::InvalidField, "settings", "settings path must be a string");
+
+		// 作者：数组，1–8 项，每项必有 name，email 选填且不超过 254 个字符。
+		constexpr std::string_view authors = R"("authors": [ { "name": "A", "email": "a@example.com" }, { "name": "B" } ])";
+		const auto expectAuthors = [&](std::string_view replacement, std::string_view detail, const char* message)
+		{
+			expect(Replaced(authors, replacement), ManifestError::InvalidField, detail, message);
+		};
+		expectAuthors(R"("authors": [])", "authors", "empty authors array is rejected");
+		expectAuthors(R"("authors": "A")", "authors", "authors must be an array");
+		std::string nine = R"("authors": [)";
+		for (int index = 0; index < 9; ++index) nine += std::string(index ? "," : "") + R"({ "name": "N" })";
+		expectAuthors(nine + "]", "authors", "more than eight authors are rejected");
+		expectAuthors(R"("authors": [ { "email": "a@example.com" } ])", "authors.name", "author without a name is rejected");
+		expectAuthors(R"("authors": [ { "name": "" } ])", "authors.name", "author with an empty name is rejected");
+		expectAuthors(R"("authors": [ "A" ])", "authors.name", "author must be an object");
+		expectAuthors(R"("authors": [ { "name": "A", "email": 1 } ])", "authors.email", "author email must be a string");
+		expectAuthors(R"("authors": [ { "name": "A", "email": ")" + std::string(255, 'e') + R"(" } ])", "authors.email",
+			"author email longer than 254 characters is rejected");
+		const auto longEmail = ParseManifest(Replaced(authors, R"("authors": [ { "name": "A", "email": ")" + std::string(254, 'e') + R"(" } ])"));
+		Check(longEmail.manifest && longEmail.manifest->authors.size() == 1 && longEmail.manifest->authors[0].email.size() == 254,
+			"author email of exactly 254 characters is accepted");
+		// 上限按字符数算：254 个非 ASCII 字符（每个 3 字节）仍然接受。
+		std::string wideEmail;
+		for (int index = 0; index < 254; ++index) wideEmail += "\xE4\xB8\xAD";
+		Check(ParseManifest(Replaced(authors, R"("authors": [ { "name": "A", "email": ")" + wideEmail + R"(" } ])")).manifest.has_value(),
+			"author email limit counts characters, not bytes");
+		// 旧写法的 author（字符串）不再认识，按未知字段忽略。
+		const auto legacy = ParseManifest(Replaced(authors, R"("author": "A")"));
+		Check(legacy.manifest && legacy.manifest->authors.empty(), "legacy author string is ignored like any unknown field");
 
 		const auto managed = ParseManifest(Replaced("\"type\": \"native\"", "\"type\": \"dotnet\""));
 		Check(managed.manifest && managed.manifest->entryType == EntryType::Dotnet, "dotnet entry type is recognised");
@@ -247,7 +317,7 @@ namespace
 		// 暂存更新：覆盖程序文件，保留 Data，完成后删除 .staged。
 		const fs::path ok = root / "t.ok";
 		WriteFile(ok / "Data" / "user.txt", "keep");
-		WriteFile(ok / ".staged" / "plugin.json", ManifestFor("t.ok", R"(, "author": "v2")"));
+		WriteFile(ok / ".staged" / "plugin.json", ManifestFor("t.ok", R"(, "authors": [ { "name": "v2" } ])"));
 		WriteFile(ok / ".staged" / "bin" / "x64" / "p.dll", FakePe(0x8664) + "v2");
 		WriteFile(ok / ".staged" / "Data" / "user.txt", "overwrite");
 		std::string detail;
@@ -256,7 +326,7 @@ namespace
 		std::ifstream(ok / "Data" / "user.txt") >> kept;
 		Check(kept == "keep" && fs::file_size(ok / "bin" / "x64" / "p.dll") == 0x48 + 2, "staged update replaces program files and keeps user data");
 		const auto updated = InspectPluginDirectory(ok, environment);
-		Check(updated && updated->manifest && updated->manifest->author == "v2", "staged manifest replaces the old one");
+		Check(updated && updated->manifest && updated->manifest->authors.size() == 1 && updated->manifest->authors[0].name == "v2", "staged manifest replaces the old one");
 		Check(ApplyStagedUpdate(ok, detail) == StagedResult::Nothing, "no staged directory means nothing to do");
 
 		// 暂存目录里是别的插件：拒绝并保持原样。
@@ -265,6 +335,770 @@ namespace
 			"staged update of another plugin is rejected and kept");
 
 		fs::remove_all(root, error);
+	}
+
+	// ---- 主栏组件目录 ----
+	BarRegistration Registration(std::string pluginId, std::string localId, std::wstring title = L"T")
+	{
+		BarRegistration registration;
+		registration.pluginId = std::move(pluginId);
+		registration.localId = std::move(localId);
+		registration.title = std::move(title);
+		registration.icon.kind = BarIconKind::Svg;
+		registration.icon.svg = std::make_shared<const std::string>("<svg/>");
+		return registration;
+	}
+
+	void TestBarCatalog()
+	{
+		Check(IsValidBarLocalId("call") && IsValidBarLocalId("a-b_C9") && IsValidBarLocalId(std::string(64, 'a')), "valid local ids");
+		Check(!IsValidBarLocalId("") && !IsValidBarLocalId(std::string(65, 'a')) && !IsValidBarLocalId("a.b")
+			&& !IsValidBarLocalId("a b") && !IsValidBarLocalId("\xE4\xB8\xAD"), "malformed local ids are rejected");
+		Check(MakeBarComponentId("t.a", "call") == "t.a.call", "component id is the plugin id plus the local id");
+		Check(&GlobalBarCatalog() == &GlobalBarCatalog(), "there is one process-wide catalog");
+
+		BarComponentCatalog catalog;
+		int clicks = 0;
+		std::uint32_t lastEnvironment = 0;
+		BarRegistration first = Registration("t.a", "call", L"Title");
+		first.label = L"L";
+		first.description = L"D";
+		first.click = [&](std::uint32_t environment) { ++clicks; lastEnvironment = environment; };
+		std::uint64_t token = 0;
+		Check(catalog.Register(first, &token) == BarCatalogResult::Ok && token != 0
+			&& catalog.StructureRevision() == 1 && catalog.StateRevision() == 0, "registration succeeds and bumps the structure revision");
+		const std::string id = "t.a.call";
+		const auto found = catalog.Find(id);
+		Check(found && found->id == id && found->pluginId == "t.a" && found->token == token && found->title == L"Title"
+			&& found->label == L"L" && found->description == L"D" && found->enabled && !found->selected
+			&& found->icon.kind == BarIconKind::Svg && found->icon.svg && *found->icon.svg == "<svg/>",
+			"a registered component starts enabled and unselected with its registered text and icon");
+
+		Check(catalog.Register(Registration("t.a", "call")) == BarCatalogResult::AlreadyExists && catalog.StructureRevision() == 1,
+			"duplicate id is rejected without touching the revision");
+		BarRegistration noIcon = Registration("t.a", "x");
+		noIcon.icon.svg.reset();
+		BarRegistration twoIcons = Registration("t.a", "x");
+		twoIcons.icon.png = std::make_shared<const std::vector<std::uint8_t>>(std::vector<std::uint8_t>{ 1 });
+		BarRegistration wrongKind = Registration("t.a", "x");
+		wrongKind.icon.kind = BarIconKind::Png;
+		Check(catalog.Register(Registration("single", "x")) == BarCatalogResult::InvalidArgument
+			&& catalog.Register(Registration("Inkeys.x", "x")) == BarCatalogResult::InvalidArgument
+			&& catalog.Register(Registration("t.a", "bad id")) == BarCatalogResult::InvalidArgument
+			&& catalog.Register(Registration("t.a", "")) == BarCatalogResult::InvalidArgument
+			&& catalog.Register(Registration("t.a", std::string(65, 'a'))) == BarCatalogResult::InvalidArgument
+			&& catalog.Register(Registration("t.a", "x", L"")) == BarCatalogResult::InvalidArgument
+			&& catalog.Register(noIcon) == BarCatalogResult::InvalidArgument
+			&& catalog.Register(twoIcons) == BarCatalogResult::InvalidArgument
+			&& catalog.Register(wrongKind) == BarCatalogResult::InvalidArgument
+			&& catalog.Snapshot().size() == 1 && catalog.StructureRevision() == 1,
+			"invalid plugin id, local id, title or icon is rejected");
+
+		// 状态：只有真的变了才递增状态修订号；结构修订号不受影响。
+		Check(catalog.SetEnabled(id, false) == BarCatalogResult::Ok && catalog.StateRevision() == 1
+			&& catalog.SetEnabled(id, false) == BarCatalogResult::Ok && catalog.StateRevision() == 1
+			&& !catalog.Find(id)->enabled, "disabling bumps the state revision once");
+		Check(!catalog.Click(id, BarEnvironmentDesktop) && clicks == 0, "disabled component produces no click");
+		Check(catalog.SetEnabled(id, true) == BarCatalogResult::Ok && catalog.SetSelected(id, true) == BarCatalogResult::Ok
+			&& catalog.StateRevision() == 3 && catalog.Find(id)->selected, "enabled and selected are independent states");
+		const std::wstring five = L"5";
+		Check(catalog.SetLabel(id, &five) == BarCatalogResult::Ok && catalog.Find(id)->label == L"5" && catalog.StateRevision() == 4
+			&& catalog.SetLabel(id, &five) == BarCatalogResult::Ok && catalog.StateRevision() == 4, "label change bumps the state revision once");
+		Check(catalog.SetLabel(id, nullptr) == BarCatalogResult::Ok && catalog.Find(id)->label == L"L" && catalog.StateRevision() == 5,
+			"null label restores the registered label");
+		Check(catalog.SetEnabled("t.a.none", true) == BarCatalogResult::NotFound && catalog.SetSelected(id, false, token + 1) == BarCatalogResult::NotFound
+			&& catalog.SetLabel(id, &five, token + 1) == BarCatalogResult::NotFound && catalog.StateRevision() == 5 && catalog.StructureRevision() == 1,
+			"unknown id or a stale token changes nothing");
+
+		Check(catalog.Click(id, BarEnvironmentWhiteboard) && clicks == 1 && lastEnvironment == BarEnvironmentWhiteboard
+			&& !catalog.Click("t.a.none", BarEnvironmentDesktop) && clicks == 1, "click reaches the handler with its environment");
+
+		// 文字是不可信输入：超长截断（不拆开代理项），控制字符换成空格。
+		BarRegistration noisy = Registration("t.b", "noisy", std::wstring(MaxBarTitleLength - 1, L'a') + L"\xD83D\xDE00tail");
+		noisy.label = L"a\nb\tc";
+		Check(catalog.Register(noisy) == BarCatalogResult::Ok && catalog.Find("t.b.noisy")->title == std::wstring(MaxBarTitleLength - 1, L'a')
+			&& catalog.Find("t.b.noisy")->label == L"a b c", "over-long text is clipped on a character boundary and control characters are replaced");
+		const std::wstring longLabel(MaxBarLabelLength + 10, L'x');
+		Check(catalog.SetLabel("t.b.noisy", &longLabel) == BarCatalogResult::Ok && catalog.Find("t.b.noisy")->label.size() == MaxBarLabelLength,
+			"label set at run time is clipped too");
+
+		// 处理函数在锁外调用，所以它可以回头再改目录。
+		BarRegistration reentrant = Registration("t.b", "reentrant");
+		reentrant.click = [&catalog](std::uint32_t) { (void)catalog.SetSelected("t.b.reentrant", true); };
+		Check(catalog.Register(reentrant) == BarCatalogResult::Ok && catalog.Click("t.b.reentrant", BarEnvironmentDesktop)
+			&& catalog.Find("t.b.reentrant")->selected, "click handler runs outside the lock and may call back into the catalog");
+		// 没有处理函数的组件：点击算触发了，只是没人接。
+		Check(catalog.Click("t.b.noisy", BarEnvironmentDesktop), "a component without a handler still accepts the click");
+
+		// 每个插件最多 16 个；别的插件不受影响。
+		bool filled = true;
+		for (std::size_t index = 1; index < MaxBarComponentsPerPlugin; ++index)
+			filled = filled && catalog.Register(Registration("t.a", "c" + std::to_string(index))) == BarCatalogResult::Ok;
+		Check(filled && catalog.Register(Registration("t.a", "overflow")) == BarCatalogResult::LimitReached
+			&& catalog.Register(Registration("t.c", "other")) == BarCatalogResult::Ok, "each plugin may register at most 16 components");
+		const auto snapshot = catalog.Snapshot();
+		Check(snapshot.size() == MaxBarComponentsPerPlugin + 3 && snapshot.front().id == id && snapshot[1].id == "t.b.noisy"
+			&& snapshot.back().id == "t.c.other", "snapshot keeps registration order");
+
+		// 注销与重新注册：旧编号不再能影响新的那一次注册。
+		const std::uint64_t structureBefore = catalog.StructureRevision();
+		Check(!catalog.Remove(id, token + 1) && !catalog.Remove("t.a.none") && catalog.StructureRevision() == structureBefore,
+			"removal with a stale token or an unknown id does nothing");
+		Check(catalog.Remove(id, token) && !catalog.Find(id) && catalog.StructureRevision() == structureBefore + 1
+			&& !catalog.Click(id, BarEnvironmentDesktop) && clicks == 1, "removed component disappears and produces no click");
+		std::uint64_t secondToken = 0;
+		Check(catalog.Register(Registration("t.a", "call"), &secondToken) == BarCatalogResult::Ok && secondToken != token
+			&& catalog.SetEnabled(id, false, token) == BarCatalogResult::NotFound && !catalog.Remove(id, token)
+			&& catalog.Find(id) && catalog.Find(id)->enabled, "a stale handle cannot touch a later registration of the same id");
+
+		// 插件停止：它的全部组件一次撤掉，别的插件的保留。
+		const std::uint64_t beforePluginRemoval = catalog.StructureRevision();
+		Check(catalog.RemovePlugin("t.a") == MaxBarComponentsPerPlugin && catalog.StructureRevision() == beforePluginRemoval + 1
+			&& catalog.Snapshot().size() == 3 && catalog.RemovePlugin("t.a") == 0 && catalog.StructureRevision() == beforePluginRemoval + 1,
+			"removing a plugin drops all its components in one structure change");
+		Check(catalog.Register(Registration("t.a", "again")) == BarCatalogResult::Ok, "the per-plugin limit frees up after removal");
+
+		// 变化通知：修订号每递增一次通知一次，在锁外调用（所以通知里可以读目录）；没有实际变化时不通知。
+		int notified = 0;
+		std::size_t seen = 0;
+		catalog.SetChangeListener([&] { ++notified; seen = catalog.Snapshot().size(); });
+		const std::size_t sizeBefore = catalog.Snapshot().size();
+		Check(catalog.Register(Registration("t.n", "one")) == BarCatalogResult::Ok && notified == 1 && seen == sizeBefore + 1
+			&& catalog.Register(Registration("t.n", "one")) == BarCatalogResult::AlreadyExists && notified == 1,
+			"registration notifies once, outside the lock; a rejected one does not");
+		Check(catalog.SetEnabled("t.n.one", false) == BarCatalogResult::Ok && notified == 2
+			&& catalog.SetEnabled("t.n.one", false) == BarCatalogResult::Ok && notified == 2
+			&& catalog.SetSelected("t.n.one", true) == BarCatalogResult::Ok && catalog.SetLabel("t.n.one", &five) == BarCatalogResult::Ok
+			&& notified == 4, "state changes notify once each; a no-op does not");
+		Check(catalog.Remove("t.n.one") && notified == 5 && catalog.RemovePlugin("t.n") == 0 && notified == 5,
+			"removal notifies; removing nothing does not");
+		catalog.SetChangeListener({});
+		Check(catalog.Register(Registration("t.n", "two")) == BarCatalogResult::Ok && notified == 5, "a cleared listener is no longer called");
+	}
+
+	// 只含文件头与 IHDR 的最小 PNG，足够通过图标读取时的校验。
+	std::string FakePng(std::uint32_t width, std::uint32_t height)
+	{
+		std::string bytes("\x89PNG\r\n\x1A\n", 8);
+		const auto bigEndian = [&bytes](std::uint32_t value)
+		{
+			for (int shift = 24; shift >= 0; shift -= 8) bytes.push_back(static_cast<char>((value >> shift) & 0xFF));
+		};
+		bigEndian(13);
+		bytes += "IHDR";
+		bigEndian(width);
+		bigEndian(height);
+		bytes += std::string("\x08\x06\x00\x00\x00", 5); // 位深 8、RGBA
+		bigEndian(0);                                        // 校验值（读取时不核对）
+		return bytes;
+	}
+
+	void TestBarIconFiles()
+	{
+		std::error_code error;
+		const fs::path root = fs::temp_directory_path() / "inkeys-plugin-icon-tests" / "t.icons";
+		fs::remove_all(root.parent_path(), error);
+		const auto read = [&root](std::string_view relative) { return ReadBarIconFile(root, relative); };
+		const auto fails = [&read](std::string_view relative, BarIconError expected)
+		{
+			const BarIconResult result = read(relative);
+			return !result.icon && result.error == expected;
+		};
+		const std::string svg = R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="rgba(10,0,7,0)" d="M0 0Z"/></svg>)svg";
+
+		WriteFile(root / "icons" / "a.svg", svg);
+		WriteFile(root / "icons" / "B.SVG", "\xEF\xBB\xBF" + svg);
+		WriteFile(root / "icons" / L"\u4E2D.svg", svg); // 非 ASCII 文件名：相对路径按 UTF-8 解释
+		auto icon = read("icons/a.svg");
+		Check(icon.icon && icon.error == BarIconError::None && icon.icon->kind == BarIconKind::Svg && icon.icon->svg
+			&& *icon.icon->svg == svg && !icon.icon->png, "svg icon is read as utf-8 text");
+		icon = read("icons\\B.SVG");
+		Check(icon.icon && icon.icon->svg && *icon.icon->svg == svg, "byte order mark is stripped; extension and separators are flexible");
+		Check(read("icons/\xE4\xB8\xAD.svg").icon.has_value(), "non-ascii relative path is interpreted as utf-8");
+
+		WriteFile(root / "p.png", FakePng(64, 48) + "pixels");
+		icon = read("p.png");
+		Check(icon.icon && icon.icon->kind == BarIconKind::Png && icon.icon->png && icon.icon->png->size() == FakePng(64, 48).size() + 6
+			&& icon.icon->width == 64 && icon.icon->height == 48 && !icon.icon->svg, "png icon keeps the raw bytes and reports its size");
+		WriteFile(root / "edge.png", FakePng(MaxBarPngEdge, MaxBarPngEdge));
+		Check(read("edge.png").icon.has_value(), "png of exactly the maximum edge is accepted");
+
+		Check(fails("", BarIconError::UnsafePath) && fails("../a.svg", BarIconError::UnsafePath) && fails("icons/../../a.svg", BarIconError::UnsafePath)
+			&& fails("C:\\a.svg", BarIconError::UnsafePath) && fails("/icons/a.svg", BarIconError::UnsafePath)
+			&& fails("icons/a.svg:stream", BarIconError::UnsafePath), "paths leaving the plugin directory are rejected");
+		WriteFile(root / "icons" / "a.txt", svg);
+		WriteFile(root / "icons" / "svg", svg);
+		Check(fails("icons/a.txt", BarIconError::UnsupportedType) && fails("icons/svg", BarIconError::UnsupportedType)
+			&& fails("icons/a.svgz", BarIconError::UnsupportedType), "only .svg and .png are accepted");
+		fs::create_directories(root / "dir.svg");
+		Check(fails("icons/missing.svg", BarIconError::NotFound) && fails("nowhere/a.svg", BarIconError::NotFound)
+			&& fails("dir.svg", BarIconError::NotFound) && fails("icons/a.svg/b.svg", BarIconError::NotFound),
+			"missing files and non-files are reported as not found");
+
+		WriteFile(root / "max.svg", svg + std::string(MaxBarSvgBytes - svg.size(), ' '));
+		WriteFile(root / "big.svg", svg + std::string(MaxBarSvgBytes - svg.size() + 1, ' '));
+		Check(read("max.svg").icon.has_value() && fails("big.svg", BarIconError::TooLarge), "svg size limit is 256 KiB inclusive");
+		WriteFile(root / "max.png", FakePng(8, 8) + std::string(MaxBarPngBytes - FakePng(8, 8).size(), 'x'));
+		WriteFile(root / "big.png", FakePng(8, 8) + std::string(MaxBarPngBytes - FakePng(8, 8).size() + 1, 'x'));
+		WriteFile(root / "wide.png", FakePng(MaxBarPngEdge + 1, 8));
+		WriteFile(root / "tall.png", FakePng(8, MaxBarPngEdge + 1));
+		Check(read("max.png").icon.has_value() && fails("big.png", BarIconError::TooLarge)
+			&& fails("wide.png", BarIconError::TooLarge) && fails("tall.png", BarIconError::TooLarge),
+			"png size limit is 1 MiB inclusive and 1024 pixels per edge");
+
+		WriteFile(root / "empty.svg", "");
+		WriteFile(root / "plain.svg", "<html></html>");
+		WriteFile(root / "nul.svg", std::string("<svg>\0</svg>", 12));
+		WriteFile(root / "latin.svg", "<svg>\xC0\xC1</svg>");
+		Check(fails("empty.svg", BarIconError::InvalidContent) && fails("plain.svg", BarIconError::InvalidContent)
+			&& fails("nul.svg", BarIconError::InvalidContent) && fails("latin.svg", BarIconError::InvalidContent),
+			"svg must be non-empty utf-8 text containing an svg element");
+		std::string badSignature = FakePng(8, 8);
+		badSignature[1] = 'p';
+		std::string badChunk = FakePng(8, 8);
+		badChunk[12] = 'i';
+		WriteFile(root / "sig.png", badSignature);
+		WriteFile(root / "chunk.png", badChunk);
+		WriteFile(root / "short.png", FakePng(8, 8).substr(0, 24));
+		WriteFile(root / "zero.png", FakePng(0, 8));
+		WriteFile(root / "text.png", svg);
+		Check(fails("sig.png", BarIconError::InvalidContent) && fails("chunk.png", BarIconError::InvalidContent)
+			&& fails("short.png", BarIconError::InvalidContent) && fails("zero.png", BarIconError::InvalidContent)
+			&& fails("text.png", BarIconError::InvalidContent), "png must start with the signature and a sane IHDR chunk");
+
+		// 目录联接不需要特权，用它保证“路径上有重解析点就拒绝”一定被测到。
+		const std::wstring junction = L"mklink /J \"" + (root / "joined").wstring() + L"\" \"" + (root / "icons").wstring() + L"\" >nul 2>&1";
+		if (_wsystem(junction.c_str()) == 0)
+			Check(fails("joined/a.svg", BarIconError::ReparsePoint), "a directory junction on the icon path is rejected");
+		else Check(false, "could not create a directory junction for the icon test");
+		// 符号链接要有相应权限才能创建；建不出来就跳过这一项。
+		std::error_code linkError;
+		fs::create_directory_symlink(root / "icons", root / "linked", linkError);
+		if (!linkError) Check(fails("linked/a.svg", BarIconError::ReparsePoint), "a symlinked directory on the icon path is rejected");
+		fs::create_symlink(root / "icons" / "a.svg", root / "link.svg", linkError);
+		if (!linkError) Check(fails("link.svg", BarIconError::ReparsePoint), "a symlinked icon file is rejected");
+
+		fs::remove_all(root.parent_path(), error);
+	}
+
+	// ---- 声明式设置项 ----
+	constexpr std::string_view ValidSettings = R"json({
+		"version": 1, "unknown": true,
+		"items": [
+			{ "type": "section", "title": { "zh-CN": "基本", "en-US": "Basics" } },
+			{ "type": "note", "text": "第一行\n第二行" },
+			{ "id": "enabled", "type": "toggle", "title": "启用", "description": "说明", "default": true, "extra": 1 },
+			{ "id": "mode", "type": "select", "title": "模式", "default": "b",
+				"options": [ { "value": "a", "label": { "zh-CN": "甲", "en-US": "A" } }, { "value": "b" } ] },
+			{ "id": "speed", "type": "slider", "title": "速度", "min": 0, "max": 10, "step": 0.5, "default": 1 },
+			{ "id": "count", "type": "integer", "title": "人数", "min": 1, "max": 10, "default": 3 },
+			{ "id": "ratio", "type": "number", "title": "比例", "min": 0, "max": 1, "step": 0.05, "default": 0.5 },
+			{ "id": "name", "type": "text", "title": "名称", "maxLength": 8, "default": "abc" },
+			{ "id": "test", "type": "button", "title": "测试连接", "label": "测试" }
+		]
+	})json";
+
+	// 把合法声明里的一段文字换掉，得到各种非法声明。
+	std::string SettingsReplaced(std::string_view from, std::string_view to)
+	{
+		std::string text(ValidSettings);
+		const auto position = text.find(from);
+		if (position == std::string::npos) { Check(false, "test settings fragment not found"); return text; }
+		text.replace(position, from.size(), to);
+		return text;
+	}
+	// 只有一个条目的声明。
+	std::string OneItem(std::string_view item)
+	{
+		return R"({ "version": 1, "items": [ )" + std::string(item) + " ] }";
+	}
+	const SettingItem* ItemOf(const SettingsDeclaration& declaration, std::string_view id)
+	{
+		for (const SettingItem& item : declaration.items)
+			if (item.id == id) return &item;
+		return nullptr;
+	}
+
+	void TestSettingsDeclaration()
+	{
+		Check(Utf16Length("") == 0 && Utf16Length("abc") == 3 && Utf16Length("\xE4\xB8\xAD\xE6\x96\x87") == 2
+			&& Utf16Length("a\xF0\x9F\x98\x80") == 3, "utf-16 length counts surrogate pairs as two units");
+		Check(TruncateUtf16("abcdef", 3) == "abc" && TruncateUtf16("\xE4\xB8\xAD\xE6\x96\x87", 1) == "\xE4\xB8\xAD"
+			&& TruncateUtf16("a\xF0\x9F\x98\x80", 2) == "a" && TruncateUtf16("a\xF0\x9F\x98\x80", 3) == "a\xF0\x9F\x98\x80"
+			&& TruncateUtf16("abc", 0).empty(), "truncation never splits a character or a surrogate pair");
+		Check(IsValidSettingItemId("a") && IsValidSettingItemId("Item-1_x") && IsValidSettingItemId(std::string(MaxSettingIdLength, 'a'))
+			&& !IsValidSettingItemId("") && !IsValidSettingItemId("a.b") && !IsValidSettingItemId("a b")
+			&& !IsValidSettingItemId("\xE4\xB8\xAD") && !IsValidSettingItemId(std::string(MaxSettingIdLength + 1, 'a')), "setting item ids");
+
+		const SettingsDeclarationResult valid = ParseSettingsDeclaration(ValidSettings);
+		Check(valid.declaration.has_value() && valid.error == SettingsDeclarationError::None && valid.detail.empty(), "valid settings declaration parses");
+		if (valid.declaration)
+		{
+			const SettingsDeclaration& d = *valid.declaration;
+			const SettingType expected[]{ SettingType::Section, SettingType::Note, SettingType::Toggle, SettingType::Select,
+				SettingType::Slider, SettingType::Integer, SettingType::Number, SettingType::Text, SettingType::Button };
+			bool order = d.items.size() == std::size(expected);
+			for (std::size_t index = 0; order && index < d.items.size(); ++index) order = d.items[index].type == expected[index];
+			Check(order, "all nine item types parse in declaration order");
+			Check(order && d.items[0].id.empty() && ResolveSettingText(d.items[0].title, "en-US") == "Basics"
+				&& d.items[1].id.empty() && ResolveSettingText(d.items[1].description, "zh-CN") == "第一行\n第二行",
+				"section and note carry text only; note text keeps line breaks");
+			const SettingItem* enabled = ItemOf(d, "enabled");
+			const SettingItem* mode = ItemOf(d, "mode");
+			const SettingItem* speed = ItemOf(d, "speed");
+			const SettingItem* count = ItemOf(d, "count");
+			const SettingItem* ratio = ItemOf(d, "ratio");
+			const SettingItem* name = ItemOf(d, "name");
+			const SettingItem* test = ItemOf(d, "test");
+			Check(enabled && enabled->defaultValue == SettingValue::Bool(true) && ResolveSettingText(enabled->description, "") == "说明",
+				"toggle default and description");
+			Check(mode && mode->defaultValue == SettingValue::String("b") && mode->options.size() == 2 && mode->options[0].value == "a"
+				&& ResolveSettingText(mode->options[0].label, "zh-CN") == "甲" && mode->options[1].label.Empty(), "select options and default");
+			Check(speed && speed->minimum == 0.0 && speed->maximum == 10.0 && speed->step == 0.5 && speed->defaultValue == SettingValue::Number(1.0)
+				&& ratio && ratio->maximum == 1.0 && ratio->step == 0.05 && ratio->defaultValue == SettingValue::Number(0.5), "slider and number ranges");
+			Check(count && count->minimumInt == 1 && count->maximumInt == 10 && count->defaultValue == SettingValue::Int(3), "integer range and default");
+			Check(name && name->maxLength == 8 && name->defaultValue == SettingValue::String("abc"), "text length limit and default");
+			Check(test && ValueKindOf(test->type) == SettingValueKind::None && ResolveSettingText(test->label, "") == "测试", "button label");
+		}
+		Check(ParseSettingsDeclaration(std::string("\xEF\xBB\xBF") + std::string(ValidSettings)).declaration.has_value(), "settings declaration accepts a utf-8 bom");
+		Check(ParseSettingsDeclaration(R"({ "version": 1, "items": [] })").declaration.has_value(), "an empty item list is valid");
+
+		// 没写默认值时的取法。
+		const auto defaults = ParseSettingsDeclaration(R"({ "version": 1, "items": [
+			{ "id": "t", "type": "toggle", "title": "T" },
+			{ "id": "s", "type": "select", "title": "S", "options": [ { "value": "x" }, { "value": "y" } ] },
+			{ "id": "l", "type": "slider", "title": "L", "min": 2, "max": 4 },
+			{ "id": "i", "type": "integer", "title": "I" },
+			{ "id": "p", "type": "integer", "title": "P", "min": 5 },
+			{ "id": "n", "type": "integer", "title": "N", "max": -5 },
+			{ "id": "x", "type": "text", "title": "X" },
+			{ "id": "b", "type": "button", "title": "B" } ] })");
+		Check(defaults.declaration.has_value(), "items without defaults parse");
+		if (defaults.declaration)
+		{
+			const SettingsDeclaration& d = *defaults.declaration;
+			Check(ItemOf(d, "t")->defaultValue == SettingValue::Bool(false) && ItemOf(d, "s")->defaultValue == SettingValue::String("x")
+				&& ItemOf(d, "l")->defaultValue == SettingValue::Number(2.0) && ItemOf(d, "l")->step == 0.0
+				&& ItemOf(d, "i")->defaultValue == SettingValue::Int(0) && ItemOf(d, "i")->minimumInt == INT64_MIN && ItemOf(d, "i")->maximumInt == INT64_MAX
+				&& ItemOf(d, "p")->defaultValue == SettingValue::Int(5) && ItemOf(d, "n")->defaultValue == SettingValue::Int(-5)
+				&& ItemOf(d, "x")->defaultValue == SettingValue::String("") && ItemOf(d, "x")->maxLength == DefaultSettingTextLength
+				&& ItemOf(d, "b")->label.Empty(), "omitted defaults fall back to false, the first option, the minimum, zero and the empty string");
+		}
+		Check(ParseSettingsDeclaration(OneItem(R"({ "id": "i", "type": "integer", "title": "I", "min": -9223372036854775808, "max": 9223372036854775807, "default": 9223372036854775807 })")).declaration.has_value(),
+			"the full 64-bit integer range is accepted");
+
+		const auto expect = [](const std::string& text, SettingsDeclarationError error, std::string_view detail, const char* message)
+		{
+			const auto result = ParseSettingsDeclaration(text);
+			Check(!result.declaration && result.error == error && result.detail == detail, message);
+		};
+		expect("not json", SettingsDeclarationError::NotJson, "", "non-json settings are rejected");
+		expect("[]", SettingsDeclarationError::NotJson, "", "non-object settings root is rejected");
+		expect(SettingsReplaced("基本", "\xC0\xC1"), SettingsDeclarationError::NotJson, "", "settings must be valid utf-8");
+		expect(SettingsReplaced("\"version\": 1", "\"version\": 2"), SettingsDeclarationError::UnsupportedVersion, "version", "unknown settings version is rejected");
+		expect(SettingsReplaced("\"version\": 1,", ""), SettingsDeclarationError::UnsupportedVersion, "version", "missing settings version is rejected");
+		expect(SettingsReplaced("\"version\": 1", "\"version\": \"1\""), SettingsDeclarationError::UnsupportedVersion, "version", "settings version must be a number");
+		expect(R"({ "version": 1 })", SettingsDeclarationError::InvalidItems, "items", "missing items are rejected");
+		expect(R"({ "version": 1, "items": {} })", SettingsDeclarationError::InvalidItems, "items", "items must be an array");
+		std::string many = R"({ "version": 1, "items": [)";
+		for (std::size_t index = 0; index < MaxSettingItems; ++index) many += std::string(index ? "," : "") + R"({ "type": "note", "text": "n" })";
+		Check(ParseSettingsDeclaration(many + "]}").declaration.has_value(), "exactly 200 items are accepted");
+		expect(many + R"(,{ "type": "note", "text": "n" }]})", SettingsDeclarationError::InvalidItems, "items", "more than 200 items are rejected");
+
+		expect(OneItem("1"), SettingsDeclarationError::InvalidField, "items[0]", "an item must be an object");
+		expect(OneItem(R"({ "id": "a", "title": "A" })"), SettingsDeclarationError::UnknownType, "items[0].type", "an item without a type is rejected");
+		expect(SettingsReplaced("\"type\": \"toggle\"", "\"type\": \"checkbox\""), SettingsDeclarationError::UnknownType, "items[2].type", "unknown item type is rejected");
+		expect(OneItem(R"({ "type": "toggle", "title": "A" })"), SettingsDeclarationError::InvalidId, "items[0].id", "an item with a value needs an id");
+		expect(OneItem(R"({ "id": "a.b", "type": "toggle", "title": "A" })"), SettingsDeclarationError::InvalidId, "items[0].id", "an id with other characters is rejected");
+		expect(OneItem(R"({ "id": ")" + std::string(MaxSettingIdLength + 1, 'a') + R"(", "type": "toggle", "title": "A" })"),
+			SettingsDeclarationError::InvalidId, "items[0].id", "an id longer than 64 characters is rejected");
+		Check(ParseSettingsDeclaration(OneItem(R"({ "id": ")" + std::string(MaxSettingIdLength, 'a') + R"(", "type": "toggle", "title": "A" })")).declaration.has_value(),
+			"an id of exactly 64 characters is accepted");
+		expect(SettingsReplaced("\"id\": \"mode\"", "\"id\": \"enabled\""), SettingsDeclarationError::DuplicateId, "items[3].id", "duplicate ids are rejected");
+		expect(OneItem(R"({ "id": "a", "type": "toggle" })"), SettingsDeclarationError::MissingField, "items[0].title", "a missing title is rejected");
+		expect(OneItem(R"({ "id": "a", "type": "toggle", "title": "" })"), SettingsDeclarationError::MissingField, "items[0].title", "an empty title is rejected");
+		expect(OneItem(R"({ "id": "a", "type": "toggle", "title": 1 })"), SettingsDeclarationError::InvalidField, "items[0].title", "a title must be text");
+		expect(OneItem(R"({ "id": "a", "type": "toggle", "title": {} })"), SettingsDeclarationError::InvalidField, "items[0].title", "an empty language map is rejected");
+		expect(OneItem(R"({ "id": "a", "type": "toggle", "title": { "zh-CN": 1 } })"), SettingsDeclarationError::InvalidField, "items[0].title",
+			"a language map must contain strings");
+		expect(OneItem(R"({ "id": "a", "type": "toggle", "title": "A", "description": [] })"), SettingsDeclarationError::InvalidField, "items[0].description",
+			"a description must be text");
+		expect(OneItem(R"({ "type": "section" })"), SettingsDeclarationError::MissingField, "items[0].title", "a section needs a title");
+		expect(OneItem(R"({ "type": "note", "title": "A" })"), SettingsDeclarationError::MissingField, "items[0].text", "a note needs its text");
+		expect(OneItem(R"({ "id": "a", "type": "toggle", "title": "A", "default": "yes" })"), SettingsDeclarationError::InvalidDefault, "items[0].default",
+			"a toggle default must be a boolean");
+
+		const auto select = [](std::string_view rest) { return OneItem(R"({ "id": "s", "type": "select", "title": "S")" + std::string(rest) + "}"); };
+		expect(select(""), SettingsDeclarationError::InvalidOptions, "items[0].options", "a select without options is rejected");
+		expect(select(R"(, "options": [])"), SettingsDeclarationError::InvalidOptions, "items[0].options", "a select with no options is rejected");
+		std::string options = R"(, "options": [)";
+		for (std::size_t index = 0; index < MaxSettingOptions; ++index)
+			options += std::string(index ? "," : "") + R"({ "value": "v)" + std::to_string(index) + R"(" })";
+		Check(ParseSettingsDeclaration(select(options + "]")).declaration.has_value(), "exactly 64 options are accepted");
+		expect(select(options + R"(,{ "value": "more" }])"), SettingsDeclarationError::InvalidOptions, "items[0].options", "more than 64 options are rejected");
+		expect(select(R"(, "options": [ { "value": "a" }, { "value": "a" } ])"), SettingsDeclarationError::InvalidOptions, "items[0].options.value",
+			"duplicate option values are rejected");
+		expect(select(R"(, "options": [ { "value": 1 } ])"), SettingsDeclarationError::InvalidOptions, "items[0].options.value", "an option value must be a string");
+		expect(select(R"(, "options": [ { "value": "" } ])"), SettingsDeclarationError::InvalidOptions, "items[0].options.value", "an empty option value is rejected");
+		expect(select(R"(, "options": [ "a" ])"), SettingsDeclarationError::InvalidOptions, "items[0].options.value", "an option must be an object");
+		expect(select(R"(, "options": [ { "value": "a", "label": 1 } ])"), SettingsDeclarationError::InvalidOptions, "items[0].options.label",
+			"an option label must be text");
+		expect(select(R"(, "options": [ { "value": "a" } ], "default": "z")"), SettingsDeclarationError::InvalidDefault, "items[0].default",
+			"a select default must be one of the options");
+
+		const auto ranged = [](std::string_view type, std::string_view rest)
+		{
+			return OneItem(R"({ "id": "r", "type": ")" + std::string(type) + R"(", "title": "R")" + std::string(rest) + "}");
+		};
+		for (const char* type : { "slider", "number" })
+		{
+			expect(ranged(type, R"(, "max": 1)"), SettingsDeclarationError::MissingField, "items[0].min", "a range needs its minimum");
+			expect(ranged(type, R"(, "min": 0)"), SettingsDeclarationError::MissingField, "items[0].max", "a range needs its maximum");
+			expect(ranged(type, R"(, "min": "0", "max": 1)"), SettingsDeclarationError::InvalidField, "items[0].min", "a range bound must be a number");
+			expect(ranged(type, R"(, "min": 2, "max": 1)"), SettingsDeclarationError::InvalidField, "items[0].max", "minimum above maximum is rejected");
+			expect(ranged(type, R"(, "min": 0, "max": 1, "step": 0)"), SettingsDeclarationError::InvalidField, "items[0].step", "a zero step is rejected");
+			expect(ranged(type, R"(, "min": 0, "max": 1, "step": -1)"), SettingsDeclarationError::InvalidField, "items[0].step", "a negative step is rejected");
+			expect(ranged(type, R"(, "min": 0, "max": 1, "step": "x")"), SettingsDeclarationError::InvalidField, "items[0].step", "a step must be a number");
+			expect(ranged(type, R"(, "min": 0, "max": 1, "default": 1.5)"), SettingsDeclarationError::InvalidDefault, "items[0].default",
+				"a default outside the range is rejected");
+			expect(ranged(type, R"(, "min": 0, "max": 1, "default": true)"), SettingsDeclarationError::InvalidDefault, "items[0].default",
+				"a numeric default must be a number");
+			Check(!ParseSettingsDeclaration(ranged(type, R"(, "min": 0, "max": 1e999)")).declaration, "an infinite bound is rejected");
+		}
+		expect(ranged("slider", R"(, "min": 1, "max": 1)"), SettingsDeclarationError::InvalidField, "items[0].max", "a slider needs a non-empty range");
+		Check(ParseSettingsDeclaration(ranged("number", R"(, "min": 1, "max": 1)")).declaration.has_value(), "a number may have a single-value range");
+		expect(ranged("integer", R"(, "min": 1.5)"), SettingsDeclarationError::InvalidField, "items[0].min", "an integer bound must be an integer");
+		expect(ranged("integer", R"(, "min": 2, "max": 1)"), SettingsDeclarationError::InvalidField, "items[0].max", "integer minimum above maximum is rejected");
+		expect(ranged("integer", R"(, "min": 1, "max": 10, "default": 11)"), SettingsDeclarationError::InvalidDefault, "items[0].default",
+			"an integer default outside the range is rejected");
+		expect(ranged("integer", R"(, "default": 1.5)"), SettingsDeclarationError::InvalidDefault, "items[0].default", "an integer default must be an integer");
+		expect(ranged("text", R"(, "maxLength": 0)"), SettingsDeclarationError::InvalidField, "items[0].maxLength", "a zero text length limit is rejected");
+		expect(ranged("text", R"(, "maxLength": 1025)"), SettingsDeclarationError::InvalidField, "items[0].maxLength", "a text length limit above 1024 is rejected");
+		expect(ranged("text", R"(, "maxLength": "8")"), SettingsDeclarationError::InvalidField, "items[0].maxLength", "a text length limit must be a number");
+		Check(ParseSettingsDeclaration(ranged("text", R"(, "maxLength": 1024)")).declaration.has_value(), "a text length limit of 1024 is accepted");
+		expect(ranged("text", R"(, "maxLength": 2, "default": "abc")"), SettingsDeclarationError::InvalidDefault, "items[0].default",
+			"a text default longer than the limit is rejected");
+		expect(ranged("text", R"(, "default": 1)"), SettingsDeclarationError::InvalidDefault, "items[0].default", "a text default must be a string");
+		// 长度按 UTF-16 码元计：一个表情占两个。
+		Check(ParseSettingsDeclaration(ranged("text", "," "\"maxLength\": 2, \"default\": \"\xF0\x9F\x98\x80\"")).declaration.has_value()
+			&& !ParseSettingsDeclaration(ranged("text", "," "\"maxLength\": 2, \"default\": \"\xF0\x9F\x98\x80" "a\"")).declaration,
+			"text length is counted in utf-16 code units");
+		expect(ranged("button", R"(, "label": 1)"), SettingsDeclarationError::InvalidField, "items[0].label", "a button label must be text");
+
+		// 上限与截断：标题 128、说明 512、选项文字与按钮文字 64 个 UTF-16 码元；控制字符换成空格。
+		const auto limits = ParseSettingsDeclaration(R"({ "version": 1, "items": [
+			{ "id": "a", "type": "toggle", "title": ")" + std::string(200, 't') + R"(", "description": ")" + std::string(600, 'd') + R"(" },
+			{ "id": "b", "type": "toggle", "title": ")" + std::string(127, 't') + "\xF0\x9F\x98\x80" + R"(" },
+			{ "id": "c", "type": "select", "title": "a\tb", "options": [ { "value": "v", "label": ")" + std::string(100, 'l') + R"(" } ] },
+			{ "id": "d", "type": "button", "title": "D", "description": "x\ty\nz", "label": ")" + std::string(100, 'b') + R"(" } ] })");
+		Check(limits.declaration.has_value(), "over-long texts do not invalidate the declaration");
+		if (limits.declaration)
+		{
+			const SettingsDeclaration& d = *limits.declaration;
+			Check(ResolveSettingText(ItemOf(d, "a")->title, "") == std::string(MaxSettingTitleLength, 't')
+				&& ResolveSettingText(ItemOf(d, "a")->description, "") == std::string(MaxSettingDescriptionLength, 'd')
+				&& ResolveSettingText(ItemOf(d, "b")->title, "") == std::string(127, 't')
+				&& ResolveSettingText(ItemOf(d, "c")->options[0].label, "") == std::string(MaxSettingLabelLength, 'l')
+				&& ResolveSettingText(ItemOf(d, "d")->label, "") == std::string(MaxSettingLabelLength, 'b'),
+				"texts are truncated to their limits without splitting a surrogate pair");
+			Check(ResolveSettingText(ItemOf(d, "c")->title, "") == "a b" && ResolveSettingText(ItemOf(d, "d")->description, "") == "x y\nz",
+				"control characters become spaces; descriptions keep line breaks");
+		}
+
+		// 多语言取值顺序：当前界面语言、同主语言的任一项、en-US、第一项。
+		SettingText text;
+		text.variants = { { "en-US", "english" }, { "ja-JP", "japanese" }, { "zh-CN", "simplified" }, { "zh-TW", "traditional" } };
+		Check(ResolveSettingText(text, "zh-TW") == "traditional" && ResolveSettingText(text, "ZH-tw") == "traditional",
+			"the current language wins, compared case-insensitively");
+		Check(ResolveSettingText(text, "zh-HK") == "simplified" && ResolveSettingText(text, "ja") == "japanese",
+			"otherwise any entry of the same primary language is used");
+		Check(ResolveSettingText(text, "fr-FR") == "english" && ResolveSettingText(text, "") == "english", "then en-US");
+		text.variants = { { "ja-JP", "japanese" }, { "ko-KR", "korean" } };
+		Check(ResolveSettingText(text, "fr-FR") == "japanese", "then the first entry");
+		text.variants = { { "zh", "chinese" }, { "en-US", "english" } };
+		Check(ResolveSettingText(text, "zh-CN") == "chinese", "a bare primary language tag matches its regional variants");
+		text.variants = { { "", "plain" } };
+		Check(ResolveSettingText(text, "zh-CN") == "plain" && ResolveSettingText(SettingText{}, "zh-CN").empty(),
+			"a plain string is used for every language; no text resolves to an empty string");
+	}
+
+	void TestSettingsValues()
+	{
+		const SettingsDeclarationResult parsed = ParseSettingsDeclaration(ValidSettings);
+		if (!parsed.declaration) { Check(false, "settings declaration for value tests"); return; }
+		const SettingsDeclaration& d = *parsed.declaration;
+
+		Check(ValidateSettingValue(*ItemOf(d, "enabled"), SettingValue::Bool(false)) == SettingsResult::Ok
+			&& ValidateSettingValue(*ItemOf(d, "enabled"), SettingValue::Int(1)) == SettingsResult::TypeMismatch
+			&& ValidateSettingValue(*ItemOf(d, "test"), SettingValue::Bool(true)) == SettingsResult::TypeMismatch
+			&& ValidateSettingValue(d.items[0], SettingValue{}) == SettingsResult::TypeMismatch, "value type must match the item type");
+		Check(ValidateSettingValue(*ItemOf(d, "speed"), SettingValue::Number(10.0)) == SettingsResult::Ok
+			&& ValidateSettingValue(*ItemOf(d, "speed"), SettingValue::Number(10.5)) == SettingsResult::OutOfRange
+			&& ValidateSettingValue(*ItemOf(d, "speed"), SettingValue::Number(-0.1)) == SettingsResult::OutOfRange
+			&& ValidateSettingValue(*ItemOf(d, "speed"), SettingValue::Number(std::nan(""))) == SettingsResult::OutOfRange
+			&& ValidateSettingValue(*ItemOf(d, "ratio"), SettingValue::Number(HUGE_VAL)) == SettingsResult::OutOfRange,
+			"numbers must be finite and inside the range");
+		Check(ValidateSettingValue(*ItemOf(d, "count"), SettingValue::Int(1)) == SettingsResult::Ok
+			&& ValidateSettingValue(*ItemOf(d, "count"), SettingValue::Int(0)) == SettingsResult::OutOfRange
+			&& ValidateSettingValue(*ItemOf(d, "count"), SettingValue::Int(11)) == SettingsResult::OutOfRange, "integers must be inside the range");
+		Check(ValidateSettingValue(*ItemOf(d, "mode"), SettingValue::String("a")) == SettingsResult::Ok
+			&& ValidateSettingValue(*ItemOf(d, "mode"), SettingValue::String("A")) == SettingsResult::OutOfRange
+			&& ValidateSettingValue(*ItemOf(d, "name"), SettingValue::String("12345678")) == SettingsResult::Ok
+			&& ValidateSettingValue(*ItemOf(d, "name"), SettingValue::String("123456789")) == SettingsResult::OutOfRange,
+			"select values must be an option; text must fit the length limit");
+
+		const SettingValues read = ParseSettingValues(d, R"({ "version": 1, "values": {
+			"enabled": false, "mode": "a", "speed": 2, "count": 7, "ratio": 0.25, "name": "名称", "ghost": 1, "test": true } })");
+		Check(read.size() == 6 && read.at("enabled") == SettingValue::Bool(false) && read.at("mode") == SettingValue::String("a")
+			&& read.at("speed") == SettingValue::Number(2.0) && read.at("count") == SettingValue::Int(7)
+			&& read.at("ratio") == SettingValue::Number(0.25) && read.at("name") == SettingValue::String("名称"),
+			"stored values are read by item type; unknown ids and items without a value are ignored");
+		const SettingValues dropped = ParseSettingValues(d, R"({ "version": 1, "values": {
+			"enabled": "no", "mode": "zzz", "speed": 11, "count": 1.5, "ratio": "0.5", "name": "123456789" } })");
+		Check(dropped.empty(), "values of the wrong type, out of range or not an option are dropped");
+		Check(ParseSettingValues(d, R"({ "version": 1, "values": { "count": 0, "name": 5 } })").empty(), "more invalid values are dropped");
+		Check(ParseSettingValues(d, R"({ "version": 1, "values": { "enabled": true, "count": 3, "name": "abc" } })").empty(),
+			"values equal to the default are not kept");
+		Check(ParseSettingValues(d, R"({ "version": 2, "values": { "count": 7 } })").empty() && ParseSettingValues(d, "nope").empty()
+			&& ParseSettingValues(d, R"({ "version": 1, "values": [] })").empty() && ParseSettingValues(d, R"({ "version": 1 })").empty()
+			&& ParseSettingValues(d, "").empty(), "an unreadable value file yields the defaults");
+		Check(ParseSettingValues(d, std::string("\xEF\xBB\xBF") + R"({ "version": 1, "values": { "count": 7 } })").size() == 1,
+			"the value file accepts a utf-8 bom");
+
+		SettingValues values;
+		values.emplace("count", SettingValue::Int(7));
+		values.emplace("enabled", SettingValue::Bool(true)); // 等于默认值：不写出
+		values.emplace("name", SettingValue::String("名称\xF0\x9F\x98\x80"));
+		values.emplace("ratio", SettingValue::Number(0.1));
+		values.emplace("ghost", SettingValue::Int(1));       // 声明里没有：不写出
+		const std::string text = SerializeSettingValues(d, values);
+		const SettingValues back = ParseSettingValues(d, text);
+		Check(back.size() == 3 && back.at("count") == SettingValue::Int(7) && back.at("name") == SettingValue::String("名称\xF0\x9F\x98\x80")
+			&& back.at("ratio") == SettingValue::Number(0.1), "values round-trip through the file format");
+		Check(text.find("\"enabled\"") == std::string::npos && text.find("ghost") == std::string::npos
+			&& text.find("名称") != std::string::npos && text.find("\"version\"") != std::string::npos,
+			"only non-default values of declared items are written, as utf-8 text");
+		Check(ParseSettingValues(d, SerializeSettingValues(d, {})).empty(), "an all-default table serializes to an empty value object");
+	}
+
+	void TestSettingsStore()
+	{
+		const auto valueOf = [](const SettingsStore& store, std::string_view item)
+		{
+			SettingValue value;
+			(void)store.Get("t.s", item, SettingValueKind::None, value);
+			return value;
+		};
+		const auto rowOf = [](const SettingsStore& store, std::string_view item, std::string_view language = "zh-CN") -> SettingViewItem
+		{
+			for (SettingViewItem& row : store.View("t.s", language).items)
+				if (row.id == item) return std::move(row);
+			return {};
+		};
+
+		SettingsStore store;
+		Check(!store.View("t.s", "zh-CN").declared && !store.View("t.s", "zh-CN").Valid(), "a plugin without settings has no view");
+		SettingValue probe;
+		Check(store.Get("t.s", "count", SettingValueKind::Int, probe) == SettingsResult::NotFound
+			&& store.Set("t.s", "count", SettingValue::Int(2)) == SettingsResult::NotFound
+			&& store.SetItemEnabled("t.s", "count", false) == SettingsResult::NotFound, "an unknown plugin reports not found");
+
+		SettingValues initial;
+		initial.emplace("count", SettingValue::Int(7));
+		initial.emplace("speed", SettingValue::Number(99.0)); // 越界：登记时丢弃
+		initial.emplace("enabled", SettingValue::Bool(true)); // 等于默认值：不保留
+		std::uint64_t revision = store.Revision();
+		store.Install("t.s", {}, ParseSettingsDeclaration(ValidSettings), initial, false);
+		Check(store.Revision() > revision, "installing a declaration bumps the revision");
+
+		SettingsView view = store.View("t.s", "en-US");
+		Check(view.declared && view.Valid() && view.items.size() == 9 && view.items[0].title == "Basics" && view.items[1].description == "第一行\n第二行",
+			"the view lists every item with its text resolved for the language");
+		Check(store.View("t.s", "zh-CN").items[0].title == "基本" && rowOf(store, "mode").optionLabels == std::vector<std::string>{ "甲", "b" }
+			&& rowOf(store, "mode", "en-US").optionLabels == std::vector<std::string>{ "A", "b" }
+			&& rowOf(store, "mode").optionValues == std::vector<std::string>{ "a", "b" }, "option labels follow the language and fall back to the value");
+		Check(rowOf(store, "count").value == SettingValue::Int(7) && rowOf(store, "speed").value == SettingValue::Number(1.0)
+			&& rowOf(store, "count").minimumInt == 1 && rowOf(store, "count").maximumInt == 10 && rowOf(store, "speed").step == 0.5
+			&& rowOf(store, "name").maxLength == 8 && rowOf(store, "test").label == "测试" && rowOf(store, "enabled").enabled,
+			"the view carries current values, limits and button labels; invalid initial values fall back to the default");
+
+		Check(store.Get("t.s", "enabled", SettingValueKind::Bool, probe) == SettingsResult::Ok && probe == SettingValue::Bool(true)
+			&& store.Get("t.s", "count", SettingValueKind::Int, probe) == SettingsResult::Ok && probe == SettingValue::Int(7)
+			&& store.Get("t.s", "speed", SettingValueKind::Number, probe) == SettingsResult::Ok && probe == SettingValue::Number(1.0)
+			&& store.Get("t.s", "mode", SettingValueKind::String, probe) == SettingsResult::Ok && probe == SettingValue::String("b"),
+			"typed reads return the current value or the default");
+		Check(store.Get("t.s", "enabled", SettingValueKind::Int, probe) == SettingsResult::TypeMismatch
+			&& store.Get("t.s", "mode", SettingValueKind::Number, probe) == SettingsResult::TypeMismatch
+			&& store.Get("t.s", "test", SettingValueKind::None, probe) == SettingsResult::TypeMismatch
+			&& store.Get("t.s", "nope", SettingValueKind::Bool, probe) == SettingsResult::NotFound
+			&& store.Get("t.s", "", SettingValueKind::None, probe) == SettingsResult::NotFound,
+			"reads report a type mismatch or a missing item");
+
+		// 变化通知：每次真实的改动恰好一次，且在锁外（处理函数里可以再读取值表）。
+		int notified = 0;
+		store.SetChangeListener([&] { ++notified; (void)store.Revision(); (void)store.View("t.s", "zh-CN"); });
+		bool changed = false;
+		revision = store.Revision();
+		Check(store.Set("t.s", "count", SettingValue::Int(9), &changed) == SettingsResult::Ok && changed && valueOf(store, "count") == SettingValue::Int(9)
+			&& store.Revision() == revision + 1 && notified == 1, "a write changes the value, bumps the revision and notifies once");
+		Check(store.Set("t.s", "count", SettingValue::Int(9), &changed) == SettingsResult::Ok && !changed && store.Revision() == revision + 1 && notified == 1,
+			"writing the same value changes nothing");
+		Check(store.Set("t.s", "speed", SettingValue::Number(11.0), &changed) == SettingsResult::OutOfRange && !changed
+			&& store.Set("t.s", "speed", SettingValue::Number(std::nan(""))) == SettingsResult::OutOfRange
+			&& store.Set("t.s", "mode", SettingValue::String("zzz")) == SettingsResult::OutOfRange
+			&& store.Set("t.s", "name", SettingValue::String("123456789")) == SettingsResult::OutOfRange
+			&& store.Set("t.s", "count", SettingValue::Number(2.0)) == SettingsResult::TypeMismatch
+			&& store.Set("t.s", "test", SettingValue::Bool(true)) == SettingsResult::TypeMismatch
+			&& store.Set("t.s", "nope", SettingValue::Bool(true)) == SettingsResult::NotFound
+			&& store.Revision() == revision + 1 && notified == 1 && valueOf(store, "speed") == SettingValue::Number(1.0),
+			"rejected writes leave the table untouched");
+
+		// 运行期状态：是否可用、说明文字的覆盖；插件停止时清掉，取值保留。
+		const std::string longDescription(600, 'x');
+		const std::string shortDescription = "已连接\t到\n服务";
+		Check(store.SetItemEnabled("t.s", "name", false) == SettingsResult::Ok && !rowOf(store, "name").enabled && notified == 2
+			&& store.SetItemEnabled("t.s", "name", false) == SettingsResult::Ok && notified == 2
+			&& store.SetItemEnabled("t.s", "test", false) == SettingsResult::Ok && !rowOf(store, "test").enabled
+			&& store.SetItemEnabled("t.s", "nope", false) == SettingsResult::NotFound, "items can be disabled at run time, buttons included");
+		Check(store.SetItemDescription("t.s", "enabled", &shortDescription) == SettingsResult::Ok
+			&& rowOf(store, "enabled").description == "已连接 到\n服务"
+			&& store.SetItemDescription("t.s", "enabled", &longDescription) == SettingsResult::Ok
+			&& rowOf(store, "enabled").description == std::string(MaxSettingDescriptionLength, 'x')
+			&& store.SetItemDescription("t.s", "enabled", nullptr) == SettingsResult::Ok && rowOf(store, "enabled").description == "说明"
+			&& store.SetItemDescription("t.s", "nope", &shortDescription) == SettingsResult::NotFound,
+			"descriptions can be overridden, are cleaned and truncated, and a null pointer restores the declared text");
+		(void)store.SetItemDescription("t.s", "enabled", &shortDescription);
+		const int beforeReset = notified;
+		store.ResetRuntimeState("t.s");
+		Check(rowOf(store, "name").enabled && rowOf(store, "test").enabled && rowOf(store, "enabled").description == "说明"
+			&& valueOf(store, "count") == SettingValue::Int(9) && notified == beforeReset + 1, "stopping the plugin clears run-time states and keeps values");
+		store.ResetRuntimeState("t.s");
+		Check(notified == beforeReset + 1, "clearing an already clean state notifies nobody");
+		store.SetChangeListener({});
+		(void)store.Set("t.s", "count", SettingValue::Int(8));
+		Check(notified == beforeReset + 1, "a cleared listener is no longer called");
+		Check(store.Flush("t.s"), "flushing a table without a value file is a no-op");
+
+		// 作废的声明：有视图、没有条目，读写一律找不到。
+		store.Install("t.bad", {}, ParseSettingsDeclaration(R"({ "version": 3, "items": [] })"), {}, false);
+		const SettingsView bad = store.View("t.bad", "zh-CN");
+		Check(bad.declared && !bad.Valid() && bad.error == SettingsDeclarationError::UnsupportedVersion && bad.errorDetail == "version" && bad.items.empty()
+			&& store.Get("t.bad", "count", SettingValueKind::None, probe) == SettingsResult::NotFound
+			&& store.Set("t.bad", "count", SettingValue::Int(1)) == SettingsResult::NotFound
+			&& store.SetItemEnabled("t.bad", "count", false) == SettingsResult::NotFound && store.Flush("t.bad"),
+			"an invalid declaration is reported in the view and every read or write reports not found");
+		// 已固定的登记不会被顶替。
+		store.Install("t.pin", {}, ParseSettingsDeclaration(ValidSettings), {}, true);
+		store.Install("t.pin", {}, ParseSettingsDeclaration(R"({ "version": 1, "items": [] })"), {}, false);
+		Check(store.View("t.pin", "zh-CN").items.size() == 9, "a pinned registration is not replaced");
+		store.Remove("t.pin");
+		Check(!store.View("t.pin", "zh-CN").declared, "a registration can be removed");
+
+		// ---- 读盘与写盘 ----
+		std::error_code error;
+		const fs::path root = fs::temp_directory_path() / "inkeys-plugin-settings-tests" / "t.s";
+		fs::remove_all(root.parent_path(), error);
+		const fs::path valuesFile = root / "Data" / "settings.json";
+		const auto readFile = [](const fs::path& file)
+		{
+			std::ifstream stream(file, std::ios::binary);
+			return std::string(std::istreambuf_iterator<char>(stream), {});
+		};
+		WriteFile(root / "config" / "settings.json", ValidSettings);
+		WriteFile(valuesFile, R"({ "version": 1, "values": { "count": 5, "mode": "zzz", "name": "磁盘" } })");
+
+		SettingsStore disk;
+		auto outcome = disk.LoadFromDisk("t.s", root, "config/settings.json", false);
+		Check(outcome.reloaded && outcome.error == SettingsDeclarationError::None && disk.View("t.s", "zh-CN").Valid()
+			&& valueOf(disk, "count") == SettingValue::Int(5) && valueOf(disk, "name") == SettingValue::String("磁盘")
+			&& valueOf(disk, "mode") == SettingValue::String("b"), "declaration and values are read from the plugin directory; invalid stored values fall back");
+
+		Check(disk.Set("t.s", "ratio", SettingValue::Number(0.75)) == SettingsResult::Ok && disk.Set("t.s", "count", SettingValue::Int(3)) == SettingsResult::Ok
+			&& disk.Flush("t.s"), "changed values are flushed");
+		SettingValues stored = ParseSettingValues(*ParseSettingsDeclaration(ValidSettings).declaration, readFile(valuesFile));
+		Check(stored.size() == 2 && stored.at("ratio") == SettingValue::Number(0.75) && stored.at("name") == SettingValue::String("磁盘")
+			&& readFile(valuesFile).find("zzz") == std::string::npos && !fs::exists(root / "Data" / "settings.json.tmp"),
+			"the value file holds exactly the non-default values and no temporary file is left behind");
+
+		// 再次扫描：声明没变就不重读，内存里的取值保持不变（即使磁盘上的取值文件被别人改了）。
+		WriteFile(valuesFile, R"({ "version": 1, "values": { "count": 9 } })");
+		outcome = disk.LoadFromDisk("t.s", root, "config/settings.json", false);
+		Check(!outcome.reloaded && valueOf(disk, "count") == SettingValue::Int(3) && valueOf(disk, "ratio") == SettingValue::Number(0.75),
+			"rescanning an unchanged declaration keeps the values in memory");
+		// 声明变了（且没有固定）：重读声明与取值。
+		WriteFile(root / "config" / "settings.json", SettingsReplaced("\"max\": 10, \"default\": 3", "\"max\": 20, \"default\": 3"));
+		outcome = disk.LoadFromDisk("t.s", root, "config/settings.json", false);
+		Check(outcome.reloaded && valueOf(disk, "count") == SettingValue::Int(9) && rowOf(disk, "count").maximumInt == 20
+			&& valueOf(disk, "ratio") == SettingValue::Number(0.5), "a changed declaration is reloaded together with the stored values");
+		// 固定之后不再重读。
+		outcome = disk.LoadFromDisk("t.s", root, "config/settings.json", true);
+		WriteFile(root / "config" / "settings.json", ValidSettings);
+		Check(!outcome.reloaded && !disk.LoadFromDisk("t.s", root, "config/settings.json", false).reloaded && rowOf(disk, "count").maximumInt == 20
+			&& !disk.LoadFromDisk("t.s", root, "", false).reloaded && disk.View("t.s", "zh-CN").Valid(),
+			"a pinned registration is never reloaded or removed by a rescan");
+
+		// 清单去掉 settings 字段：未固定的登记撤掉。
+		SettingsStore loose;
+		(void)loose.LoadFromDisk("t.s", root, "config/settings.json", false);
+		Check(loose.View("t.s", "zh-CN").declared && !loose.LoadFromDisk("t.s", root, "", false).reloaded && !loose.View("t.s", "zh-CN").declared,
+			"removing the settings field from the manifest drops an unpinned registration");
+
+		// 声明文件读不出：有视图、报告不可读。
+		for (const char* path : { "config/missing.json", "../settings.json", "config" })
+		{
+			SettingsStore missing;
+			outcome = missing.LoadFromDisk("t.s", root, path, false);
+			Check(outcome.reloaded && outcome.error == SettingsDeclarationError::Unreadable && missing.View("t.s", "zh-CN").declared
+				&& !missing.View("t.s", "zh-CN").Valid() && missing.Get("t.s", "count", SettingValueKind::None, probe) == SettingsResult::NotFound
+				&& !missing.LoadFromDisk("t.s", root, path, false).reloaded, "an unreadable declaration file is reported once");
+		}
+		WriteFile(root / "big.json", std::string(ValidSettings) + std::string(MaxSettingsDeclarationBytes, ' '));
+		SettingsStore big;
+		Check(big.LoadFromDisk("t.s", root, "big.json", false).error == SettingsDeclarationError::Unreadable, "a declaration file over 256 KiB is rejected");
+		WriteFile(root / "broken.json", SettingsReplaced("\"id\": \"mode\"", "\"id\": \"enabled\""));
+		SettingsStore broken;
+		outcome = broken.LoadFromDisk("t.s", root, "broken.json", false);
+		Check(outcome.reloaded && outcome.error == SettingsDeclarationError::DuplicateId && outcome.detail == "items[3].id"
+			&& !broken.View("t.s", "zh-CN").Valid(), "an invalid declaration file reports where it went wrong");
+		// 目录联接不需要特权：声明文件的路径上有重解析点就拒绝。
+		const std::wstring junction = L"mklink /J \"" + (root / "joined").wstring() + L"\" \"" + (root / "config").wstring() + L"\" >nul 2>&1";
+		if (_wsystem(junction.c_str()) == 0)
+		{
+			SettingsStore joined;
+			Check(joined.LoadFromDisk("t.s", root, "joined/settings.json", false).error == SettingsDeclarationError::Unreadable,
+				"a directory junction on the declaration path is rejected");
+		}
+		else Check(false, "could not create a directory junction for the settings test");
+
+		// 全是默认值、文件本来不存在：不建文件；数据目录不存在时写盘会先建目录。
+		const fs::path fresh = root.parent_path() / "t.fresh";
+		WriteFile(fresh / "settings.json", ValidSettings);
+		SettingsStore clean;
+		(void)clean.LoadFromDisk("t.s", fresh, "settings.json", false);
+		Check(clean.Set("t.s", "count", SettingValue::Int(4)) == SettingsResult::Ok && clean.Set("t.s", "count", SettingValue::Int(3)) == SettingsResult::Ok
+			&& clean.Flush("t.s") && !fs::exists(fresh / "Data"), "returning to the defaults does not create a value file");
+		Check(clean.Set("t.s", "count", SettingValue::Int(4)) == SettingsResult::Ok && clean.Flush("t.s")
+			&& ParseSettingValues(*ParseSettingsDeclaration(ValidSettings).declaration, readFile(fresh / "Data" / "settings.json")).size() == 1,
+			"the data directory is created on the first write");
+		Check(clean.Set("t.s", "count", SettingValue::Int(3)) == SettingsResult::Ok && clean.Flush("t.s")
+			&& ParseSettingValues(*ParseSettingsDeclaration(ValidSettings).declaration, readFile(fresh / "Data" / "settings.json")).empty()
+			&& readFile(fresh / "Data" / "settings.json").find("\"values\"") != std::string::npos,
+			"an existing value file is rewritten when everything returns to the defaults");
+
+		// 写盘失败：内存里的值不变，之后能写时补上。
+		const fs::path blocked = root.parent_path() / "t.blocked";
+		WriteFile(blocked / "settings.json", ValidSettings);
+		fs::create_directories(blocked / "Data" / "settings.json"); // 取值文件的位置被一个目录占住
+		SettingsStore failing;
+		(void)failing.LoadFromDisk("t.s", blocked, "settings.json", false);
+		Check(failing.Set("t.s", "count", SettingValue::Int(6)) == SettingsResult::Ok && !failing.Flush("t.s")
+			&& valueOf(failing, "count") == SettingValue::Int(6) && !fs::exists(blocked / "Data" / "settings.json.tmp"),
+			"a failed write keeps the value in memory and removes the temporary file");
+		fs::remove_all(blocked / "Data" / "settings.json", error);
+		Check(failing.Flush("t.s") && ParseSettingValues(*ParseSettingsDeclaration(ValidSettings).declaration,
+			readFile(blocked / "Data" / "settings.json")).at("count") == SettingValue::Int(6), "the next flush retries a failed write");
+
+		fs::remove_all(root.parent_path(), error);
 	}
 
 	void TestGuard()
@@ -314,6 +1148,11 @@ int RunPluginTests()
 	TestLoadOrder();
 	TestCatalog();
 	TestGuard();
+	TestBarCatalog();
+	TestBarIconFiles();
+	TestSettingsDeclaration();
+	TestSettingsValues();
+	TestSettingsStore();
 	std::cout << "[Plugin] failures=" << failures << '\n';
 	return failures;
 }

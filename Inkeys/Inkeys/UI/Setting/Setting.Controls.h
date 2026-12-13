@@ -188,6 +188,18 @@ namespace Inkeys::UI::Setting::Design
 	bool SliderIntRow(const char* id, const char* title, const char* description,
 		const char* glyph, int& value, int minimum, int maximum,
 		bool& active, const char* format = "%d", const char* note = nullptr);
+	// 整行输入控件：右侧是输入框，布局与其他行一致。编辑中的内容由输入框自己持有，回车或失去焦点时才提交：
+	// 合法且与原值不同才写回 value 并返回 true，否则 value 保持不变（编辑途中离开页面则放弃这次输入）。
+	// 文本：maxLength 是最多可输入的字符数，0 表示不限；粘贴可能超出，调用方拿到提交的内容后自行截断。
+	bool TextInputRow(const char* id, const char* title, const char* description,
+		const char* glyph, std::string& value, int maxLength = 0, const char* hint = nullptr, const char* note = nullptr);
+	// 整数：只接受整串都是整数的输入，提交时收进 [minimum, maximum]。
+	bool IntegerInputRow(const char* id, const char* title, const char* description,
+		const char* glyph, long long& value, long long minimum, long long maximum, const char* note = nullptr);
+	// 数字：输入框带加减按钮（每次 step），提交时收进 [minimum, maximum]；不在编辑时点加减按钮立即提交。
+	bool NumberInputRow(const char* id, const char* title, const char* description,
+		const char* glyph, double& value, double minimum, double maximum, double step = 1.0,
+		const char* format = "%.3f", const char* note = nullptr);
 	bool ButtonRow(const char* id, const char* title, const char* description,
 		const char* glyph, const char* label, bool accent = false, const char* note = nullptr);
 	struct ButtonSpec

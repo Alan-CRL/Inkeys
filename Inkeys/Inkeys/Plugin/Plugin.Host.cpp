@@ -28,6 +28,8 @@ import Inkeys.Plugin.Manifest;
 import Inkeys.Plugin.Catalog;
 import Inkeys.Plugin.Guard;
 import Inkeys.Plugin.Runtime;
+import Inkeys.Plugin.BarCatalog;
+import Inkeys.Plugin.Settings;
 
 namespace Inkeys::Plugin::Host
 {
@@ -148,7 +150,13 @@ namespace Inkeys::Plugin::Host
 					const LocalizedText text = LocalizedTextFor(manifest, language);
 					item.name = Clip(text.name, 96);
 					item.description = Clip(text.description, 600);
-					item.author = Clip(manifest.author, 96);
+					// 只取名字，用顿号连接；邮箱任何界面都不显示，不放进视图。
+					for (const Author& author : manifest.authors)
+					{
+						if (!item.author.empty()) item.author += "、";
+						item.author += Clip(author.name, 64);
+					}
+					item.author = Clip(item.author, 240);
 					// 网址不截断：截出来的半截网址不能用。过长的直接不显示。
 					if (manifest.url.size() <= 300) item.url = manifest.url;
 					item.version = FormatVersion(manifest.version);
@@ -224,6 +232,39 @@ namespace Inkeys::Plugin::Host
 				if (changed) (void)Inkeys::config.Write();
 			}
 			catch (...) {}
+		}
+
+		// 插件不再运行（已停止、已隔离、加载或启动失败）时的清理。可能在该插件的工作线程上，
+		// 也可能在退出流程的主线程上执行；这里只动纯数据的目录，不写日志、不碰界面。
+		void PluginStopped(std::string_view pluginId) noexcept
+		{
+			try
+			{
+				(void)GlobalBarCatalog().RemovePlugin(pluginId);
+				// 设置项：清掉它在运行期设的“是否可用”与说明文字，取值保留。
+				GlobalSettingsStore().ResetRuntimeState(pluginId);
+			}
+			catch (...) {}
+		}
+
+		// 读入一个插件的设置项声明与取值。要读盘：只在启动序列与后台扫描线程上调用。
+		// pin：本次运行要加载它——声明与取值以这次读到的为准，之后的重新扫描不再重读。
+		void LoadSettings(const CatalogEntry& entry, bool pin)
+		{
+			if (!entry.manifest) return;
+			// 这条路径在启动序列上会被直接调用：读盘或解析里任何没料到的异常都不能让宿主启动失败。
+			try
+			{
+				const auto outcome = GlobalSettingsStore().LoadFromDisk(entry.id, entry.directory, entry.manifest->settings, pin);
+				// 声明作废不影响插件加载：详情页显示一条说明，这里记一条日志（只在真的读了盘的那一次记）。
+				if (outcome.reloaded && outcome.error != SettingsDeclarationError::None)
+					Inkeys::Log::Warn(Inkeys::Log::Module::Plugin, "插件 {} 的设置项声明不可用（原因 {}）：{}",
+						entry.id, static_cast<int>(outcome.error), outcome.detail);
+			}
+			catch (...)
+			{
+				Inkeys::Log::Warn(Inkeys::Log::Module::Plugin, "读取插件 {} 的设置项时出错，本次按没有设置项处理", entry.id);
+			}
 		}
 
 		// 扫描并把依赖问题写进目录表（只用于展示，不影响已经在运行的插件）。
@@ -369,6 +410,19 @@ namespace Inkeys::Plugin::Host
 		options.languageTag = CurrentLanguage;
 		options.log = WriteLog;
 		options.autoDisable = AutoDisable;
+		options.pluginStopped = PluginStopped;
+
+		// 四、读入设置项的声明与取值。要加载的插件在启动回调里就会读设置，所以必须先于运行时启动。
+		// 启动路径上只读本次要加载的那些；其余插件等用户打开插件页时由后台扫描读入。
+		// 开发加载的那一个先登记：同一个 ID 还有普通目录时，以正在运行的那一份为准。
+		const auto requested = [&requests](const std::string& id, bool developerLoad)
+		{
+			return std::any_of(requests.begin(), requests.end(), [&](const LoadRequest& request)
+				{ return request.id == id && request.developer == developerLoad; });
+		};
+		if (developer) LoadSettings(*developer, requested(developer->id, true));
+		for (const CatalogEntry& entry : found)
+			if (requested(entry.id, false)) LoadSettings(entry, true);
 
 		Inkeys::Log::Info(Inkeys::Log::Module::Plugin, "插件模块已启用：发现 {} 个插件目录，本次加载 {} 个", found.size(), requests.size());
 		{
@@ -411,6 +465,9 @@ namespace Inkeys::Plugin::Host
 				try
 				{
 					std::vector<CatalogEntry> found = ScanForDisplay(PluginRoot());
+					// 设置项的声明与取值也在这条线程上读入，没加载的插件同样可以在设置页查看和修改。
+					// 已登记且声明没变的不会重读，内存里的取值保持不变。
+					for (const CatalogEntry& entry : found) LoadSettings(entry, false);
 					std::scoped_lock lock(hostMutex);
 					entries = std::move(found);
 					scanned = true;
@@ -456,5 +513,31 @@ namespace Inkeys::Plugin::Host
 		(void)PlanLoad(entries, Inkeys::config.PlugIn.ThirdParty.Enabled.Snapshot());
 		PublishViewLocked();
 		return true;
+	}
+
+	bool SetPluginSetting(const std::string& pluginId, const std::string& itemId, const SettingValue& value)
+	{
+		bool changed = false;
+		if (GlobalSettingsStore().Set(pluginId, itemId, value, &changed) != SettingsResult::Ok || !changed) return false;
+		// 插件没在运行（未启用、未加载、已停用）时通知不出去；值照样保存，它下次加载时读到。
+		(void)NotifySettingChanged(pluginId, itemId);
+		return true;
+	}
+
+	void ClickPluginSettingButton(const std::string& pluginId, const std::string& itemId)
+	{
+		(void)NotifySettingButton(pluginId, itemId);
+	}
+
+	bool FlushPluginSettings(const std::string& pluginId) noexcept
+	{
+		try
+		{
+			if (GlobalSettingsStore().Flush(pluginId)) return true;
+			// 内存里的值不受影响，本次运行里照常生效；下一次保存时会再试。
+			Inkeys::Log::Warn(Inkeys::Log::Module::Plugin, "插件 {} 的设置项取值没能写盘", pluginId);
+		}
+		catch (...) {}
+		return false;
 	}
 }

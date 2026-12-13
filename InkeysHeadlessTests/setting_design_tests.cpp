@@ -532,6 +532,40 @@ namespace
 		std::cout<<"[SettingAttention] scale="<<scale<<" frames="<<frames<<'\n';
 	}
 
+	// 三种整行输入控件（文本、整数、数字）：备注透传；没有输入时不产生改动、值保持原样。
+	// 单独成函数、放在每档缩放的最后运行：输入框会往共享的字体图集里补字形，
+	// 放在前面会改变后续用例里图集扩容的时机（越南语说明文字的字图用例对此敏感）。
+	void CheckInputRowWrappers(Checks& checks, const std::array<ImFont*, 5>& fonts, float scale)
+	{
+		Design::BindTextFonts(fonts[0],fonts[1]); ImFluent::SetIconFont(fonts.back()); Design::ApplyPalette(false);
+		int frames=0;
+		for(int kind=0;kind<3;++kind)
+		{
+			float heights[2]{};
+			for(int withNote=0;withNote<2;++withNote)
+			{
+				ImGui::GetIO().AddMousePosEvent(-100,-100); ImGui::GetIO().AddMouseButtonEvent(0,false);
+				Design::ConfigureRowAnimations(0,false,1); ImGui::NewFrame(); ImGui::SetNextWindowPos({0,0});ImGui::SetNextWindowSize({900*scale,1000*scale});
+				ImGui::Begin("##input-row-wrappers",nullptr,ImGuiWindowFlags_NoDecoration|ImGuiWindowFlags_NoSavedSettings);
+				std::string text="abc";long long integer=3;double number=2.5;bool changed=false;
+				const char* note=withNote?"Restart the application to apply this change.":nullptr;
+				const float top=ImGui::GetCursorScreenPos().y;
+				switch(kind)
+				{
+				case 0: changed=Design::TextInputRow("text-input","Title","Explanation","\ue713",text,16,nullptr,note);break;
+				case 1: changed=Design::IntegerInputRow("integer-input","Title","Explanation","\ue713",integer,0,10,note);break;
+				case 2: changed=Design::NumberInputRow("number-input","Title","Explanation","\ue713",number,0,10,0.5,"%.2f",note);break;
+				}
+				checks.Expect(!changed && text=="abc" && integer==3 && number==2.5,"idle input rows report no change and keep their values");
+				heights[withNote]=ImGui::GetCursorScreenPos().y-top;
+				ImGui::End();ImGui::Render();CheckDrawData(checks);++frames;
+			}
+			checks.Expect(heights[1]>heights[0],"input-row wrappers reserve their optional note");
+		}
+		Design::ConfigureRowAnimations(0,false,1);
+		std::cout<<"[InputRows] scale="<<scale<<" frames="<<frames<<'\n';
+	}
+
 	void CheckMultilineRowAnimations(Checks& checks, const std::array<ImFont*, 5>& fonts,
 		const std::filesystem::path& fontDirectory, float scale)
 	{
@@ -982,7 +1016,11 @@ namespace
 			{ IA(I18nKey.SettingsUI.Regular.Appearance.TaskbarScaleBase.N), IA(I18nKey.SettingsUI.Regular.Appearance.TaskbarScaleBase.E), 0x1ede } };
 		for (const bool dark : { false, true }) for (const float width : { 360.0F, 620.0F })
 		for (int kind = 0; kind < 3; ++kind)
+		for (int attempt = 0; attempt < 2; ++attempt)
 		{
+			// 字体图集在本帧内换了纹理（扩容或重排）时，帧内已发出的顶点带的是旧 UV，与帧后查到的字图对不上。
+			// 这是比对手段本身的限制，不是裁切问题：只在这种情况下重画一帧再比（见下方的重试条件）。
+			const int atlasBefore = io.Fonts->TexData ? io.Fonts->TexData->UniqueID : -1;
 			Design::ApplyPalette(dark); Design::ConfigureRowAnimations(0, false, 1);
 			io.DisplaySize = { (width + 32) * scale, 900 * scale };
 			io.AddMousePosEvent(-100, -100); io.AddMouseButtonEvent(0, false);
@@ -1038,9 +1076,17 @@ namespace
 				}
 				complete &= referenced;
 			}
+			const int atlasAfter = io.Fonts->TexData ? io.Fonts->TexData->UniqueID : -1;
+			if (!emitted && attempt == 0 && atlasAfter != atlasBefore)
+			{
+				std::cerr << "[VietnameseCaption] atlas texture changed during the frame (" << atlasBefore << " -> " << atlasAfter
+					<< "), repeating kind=" << kind << " scale=" << scale << " width=" << width << " dark=" << dark << '\n';
+				continue;
+			}
 			checks.Expect(emitted && complete, "actual Vietnamese Caption accents retain full glyph quads inside their row and submitted clip");
 			if (!emitted || !complete) std::cerr << "[VietnameseCaption] kind=" << kind << " scale=" << scale
 				<< " width=" << width << " dark=" << dark << " codepoint=" << sample.point << " emitted=" << emitted << " complete=" << complete << '\n';
+			break;
 		}
 		io.DisplaySize = previousSize; Design::ApplyPalette(previousDark);
 	}
@@ -6593,6 +6639,73 @@ namespace
 
 
 
+	// 插件详情页用到的行控件样张（含三种整行输入控件）：真实 DX11/WARP 离屏渲染，不创建窗口。
+	// 只在设置了环境变量 INKEYS_PLUGIN_ROW_SHOTS（输出目录）时运行，供人工核对外观。
+	void CapturePluginSettingRows(Checks& checks, const std::array<FontData, 9>& sources, float scale, const std::filesystem::path& output)
+	{
+		for (bool dark : { false, true })
+		{
+			ImGuiSession session;
+			Design::ConfigureFreeTypeAtlas(*ImGui::GetIO().Fonts);
+			ImGui::GetStyle().FontScaleDpi = scale;
+			std::array<ImFont*, 2> fonts{};
+			for (int weight = 0; weight < 2; ++weight)
+			{
+				auto config = Design::FreeTypeTextFontConfig(false, Design::TextFontRole::Design, false);
+				fonts[weight] = ImGui::GetIO().Fonts->AddFontFromMemoryTTF(
+					const_cast<char*>(sources[weight].bytes.data()), static_cast<int>(sources[weight].bytes.size()),
+					Design::FontReferenceSize, &config);
+			}
+			auto iconConfig = Design::IconFontConfig(scale);
+			iconConfig.FontLoader = ImFontAtlasGetFontLoaderForStbTruetype();
+			auto* icons = ImGui::GetIO().Fonts->AddFontFromMemoryTTF(
+				const_cast<char*>(sources.back().bytes.data()), static_cast<int>(sources.back().bytes.size()),
+				Design::FontReferenceSize, &iconConfig);
+			ImGui::GetIO().FontDefault = fonts[0];
+			Design::BindTextFonts(fonts[0], fonts[1]); ImFluent::SetIconFont(icons); Design::ApplyPalette(dark);
+			bool toggle = true, active = false, changed = false;
+			int mode = 0;
+			float speed = 1.0F;
+			long long count = 3;
+			double ratio = 0.5;
+			std::string greeting = "你好，Inkeys", locked = "不可编辑的内容", empty;
+			const auto path = output / (std::string("plugin-setting-rows-") + (dark ? "dark-" : "light-")
+				+ std::to_string(static_cast<int>(scale * 100)) + ".png");
+			const auto failures = SaveSettingFontComparison(path, scale, [&] {
+				Design::ConfigureRowAnimations(0, false, 1);
+				ImGui::SetNextWindowPos({ 0, 0 }); ImGui::SetNextWindowSize(ImGui::GetIO().DisplaySize);
+				ImGui::PushStyleColor(ImGuiCol_WindowBg, Design::PageSurface);
+				ImGui::Begin("##plugin-rows-root", nullptr, ImGuiWindowFlags_NoDecoration
+					| ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoScrollbar);
+				ImGui::PopStyleColor();
+				ImGui::SetCursorPos({ 40 * scale, 12 * scale });
+				Design::BeginScrollChild("##plugin-rows-page", { 860 * scale, 1080 * scale });
+				Design::SectionHeader("插件设置");
+				changed |= Design::ToggleRow("##rows-toggle", "启用问候语", "开关：关闭后下面的“问候语”一项不可编辑。", "", toggle);
+				changed |= Design::TextInputRow("##rows-text", "问候语", "文本输入：回车或失去焦点时提交。", "", greeting, 64);
+				changed |= Design::TextInputRow("##rows-text-empty", "备注", "文本输入：内容为空时显示提示文字。", "", empty, 64, "还没有填写");
+				changed |= Design::ComboRow("##rows-select", "模式", "下拉：选中即提交。", "", mode, { "普通", "安静", "详细" });
+				changed |= Design::SliderRow("##rows-slider", "速度", "滑块：松手时提交。", "", speed, 0, 10, active, "%.1f");
+				changed |= Design::IntegerInputRow("##rows-integer", "次数", "整数输入：只接受 1 到 10 的整数。", "", count, 1, 10);
+				changed |= Design::NumberInputRow("##rows-number", "比例", "数字输入：0 到 1，加减按钮每次 0.05。", "", ratio, 0, 1, 0.05, "%.2f");
+				Design::SectionHeader("被插件设为不可用的项");
+				ImFluent::BeginDisabled(true);
+				changed |= Design::TextInputRow("##rows-text-disabled", "问候语", "插件可以在运行期把某一项设为不可操作。", "", locked, 64);
+				changed |= Design::IntegerInputRow("##rows-integer-disabled", "次数", "", "", count, 1, 10);
+				changed |= Design::NumberInputRow("##rows-number-disabled", "比例", "", "", ratio, 0, 1, 0.05, "%.2f");
+				ImFluent::EndDisabled();
+				Design::SectionHeader("操作");
+				changed |= Design::ButtonRow("##rows-button", "写入当前时间", "按钮：点击后由插件处理。", "", "测试");
+				Design::InfoText("说明文字：这些行都由插件的声明文件给出，由宿主绘制。");
+				ImGui::EndChild(); ImGui::End();
+			}, 6);
+			checks.Expect(failures == 0, "plugin setting rows render through the real WARP backend without a window");
+			checks.Expect(!changed && toggle && mode == 0 && count == 3 && ratio == 0.5 && greeting == "你好，Inkeys",
+				"plugin setting rows report no change while idle");
+			std::cout << "[PluginRows] saved " << path.string() << '\n';
+		}
+	}
+
 	void CheckPageMotionOffscreen(Checks& checks, const std::array<FontData, 9>& sources, float scale)
 	{
 		// 每份样张独立context，真实DX11上传动态字体；不复用CPU回放的模拟TexID。
@@ -9028,8 +9141,13 @@ int RunSettingDesignTests(bool copyOnly, bool eraserOnly, bool attentionOnly, bo
 		}
 		if (attentionOnly)
 		{
+			// 样张输出目录由环境变量给出；没有设置时不渲染、不写文件。
+			wchar_t rowShots[MAX_PATH]{};
+			if ((scale == 1.0F || scale == 1.5F) && GetEnvironmentVariableW(L"INKEYS_PLUGIN_ROW_SHOTS", rowShots, MAX_PATH) != 0)
+				CapturePluginSettingRows(checks, sources, scale, rowShots);
 			CheckSettingAttentionRows(checks,fonts,scale);
 			CheckDiagnosticCopyButtons(checks,fonts[0],fonts[1],scale);
+			CheckInputRowWrappers(checks,fonts,scale);
 			continue;
 		}
 		if (eraserOnly)
@@ -9147,6 +9265,8 @@ int RunSettingDesignTests(bool copyOnly, bool eraserOnly, bool attentionOnly, bo
 			CheckHomeScrollFollowup(checks, fonts[0], fonts[1], scale);
 		}
 		if (scale == 1.0F || scale == 1.875F) { CheckAnimatedColors(checks, fonts[0], scale); CheckAnimatedColorEndpoints(checks, fonts[0], scale); }
+		// 放在本档缩放的最后：见函数说明。
+		CheckInputRowWrappers(checks,fonts,scale);
 	}
 	return checks.failures;
 }

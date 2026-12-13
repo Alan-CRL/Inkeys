@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -32,6 +33,9 @@ export namespace Inkeys::Plugin
 		std::wstring (*languageTag)() = nullptr;                          // 当前界面语言
 		void (*log)(LogLevel, std::wstring_view) noexcept = nullptr;      // 写宿主日志
 		void (*autoDisable)(const DisableRecord&) noexcept = nullptr;     // 运行期隔离后禁用该插件（改配置）
+		// 插件不再运行时的清理，每个插件只调用一次：已停止、已隔离、加载、创建或启动失败时在该插件的工作线程上调用；
+		// 到宿主退出时还没轮到的（例如退出回调超时的），由退出流程在主线程上补调。调用时运行时不持有任何锁。
+		void (*pluginStopped)(std::string_view pluginId) noexcept = nullptr;
 		std::uint32_t startupTimeoutMs = 5000;                            // 等待单个插件完成加载与启动回调的上限
 	};
 
@@ -76,6 +80,18 @@ export namespace Inkeys::Plugin
 	void ShutdownRuntime(std::uint32_t timeoutMs) noexcept;
 	[[nodiscard]] std::vector<RunStatus> RuntimeSnapshot();
 
+	// 宿主内部入口：把一件事放进指定插件的工作队列，在它的工作线程上执行，出错时与其他回调一样隔离该插件。
+	// event 里可以调用该插件的代码，但不要做可能抛出宿主异常的事（例如分配内存）——
+	// 从里面抛出的 C++ 异常一律算作插件出错。可从任意线程调用。
+	// 插件不在“已加载”状态（未加载完、加载失败、已隔离、已停止）或宿主已开始退出时返回假，event 不会执行。
+	bool PostEvent(std::string_view pluginId, std::function<void()> event) noexcept;
+
+	// 设置项事件（由设置页经宿主胶合层调用，可在任意线程）：投递到插件工作线程，调用它订阅的接收对象。
+	// 取值由调用方先写进 Inkeys.Plugin.Settings 的取值表，这里只负责通知。
+	// 插件不在运行时返回假；插件没有订阅时事件照常入队，轮到时什么也不做。
+	bool NotifySettingChanged(std::string_view pluginId, std::string_view itemId) noexcept;
+	bool NotifySettingButton(std::string_view pluginId, std::string_view itemId) noexcept;
+
 	// ---- 会话记录 ----
 	// 运行时在插件根目录为每个进程维护一份内存映射的会话记录（.session-<进程号>）：每次调用插件代码之前置位、之后清除。
 	// 进程无论以何种方式结束（包括不经过崩溃处理器的快速失败），下次启动都能读到“当时正在执行哪个插件的代码”。
@@ -101,6 +117,7 @@ export namespace Inkeys::Plugin
 	bool RecordFaultFromCrash(std::uint32_t threadId, const void* address, std::uint32_t exceptionCode,
 		const void* throwInfo = nullptr) noexcept;
 
-	// 产品自检：从给定目录加载一个插件，走完加载、阶段回调、定时器、限时退出。返回失败项数。
+	// 产品自检：从给定目录加载一个插件，走完加载、阶段回调、定时器、主栏组件的注册与点击、设置项的读写与事件、
+	// 限时退出。返回失败项数。
 	[[nodiscard]] int RunRuntimeSelfTest(const std::filesystem::path& pluginDirectory);
 }

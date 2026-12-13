@@ -12,6 +12,7 @@
 #include <optional>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 export module Inkeys.UI.Bar:Button;
@@ -168,6 +169,23 @@ struct BarPresentationEnvironment
 	bool sceneHistoryKnown = false, canUndo = false, canRedo = false;
 };
 
+// 一次“与插件组件目录同步”的结果。
+struct BarPluginSyncResult
+{
+	bool structure = false; // 本实例的注册项有增删
+	bool state = false;     // 启用、选中或栏内文字有变化：调用方须重画
+	// 本次新注册的组件 ID（含同一 ID 注销后重新注册的）。自己管理按钮副本的实例（组件页预览）据此换新副本。
+	std::vector<std::string> registered;
+	// 本次注销的组件 ID（重新注册的 ID 两边都有）。
+	std::vector<std::string> removed;
+	// 增删是否涉及这份布局：布局里有其中某个 ID 的条目时才需要重载；没有时注册项已经更新，
+	// 不重载，也就不打断用户正在进行的点击。
+	[[nodiscard]] bool AffectsLayout(const Inkeys::UI::Bar::BarLayoutModel& layout) const
+	{
+		return structure && (Inkeys::UI::Bar::UsesAny(layout, registered) || Inkeys::UI::Bar::UsesAny(layout, removed));
+	}
+};
+
 class BarButtonSetClass
 {
 	BarUISetClass& owner_;
@@ -199,7 +217,24 @@ bool RegisterButton(
 		const wstring& settingsName = {},
 		bool closeMoreAfterAction = true);
 		bool RegisterLayoutMarker(const std::string& id);
+		// 注销一个扩展组件（现在只有插件组件会被注销）。固定区按钮、分割线与设置按钮不能注销。
+		// 只改注册表：布局里的副本留到下一次重载，经退休列表在新帧成功呈现后释放；调用方随后须重载布局。
+		bool UnregisterExtensionButton(const std::string& id);
+		// 请求在本实例的下一帧重载布局（与 ApplyBarLayout 置位的是同一个标志，由 ConsumeLayoutReload 消费）。
+		// 只置位不唤醒：不在渲染帧里调用时，由调用方另行请求一帧。
+		void RequestLayoutReload() noexcept { reloadPending.store(true, std::memory_order_release); }
+		// 与进程级的插件组件目录同步：增删本实例的注册项，并把启用、选中、栏内文字写到原型与全部副本。
+		// 只在本实例自己的线程上调用（创建时一次，之后每帧或每次轮询）；目录没有变化时只比较两个修订号。
+		BarPluginSyncResult SyncPluginComponents();
+		// 插件组件按目录取状态：禁用优先，其次选中。不是插件组件时返回空。
+		std::optional<WidgetState> PluginComponentState(const std::string& id) const;
+		// 插件组件在组件库里的名称；不是插件组件时为空。栏内文字留空的插件组件用它作悬停提示。
+		std::wstring PluginComponentTitle(const std::string& id) const;
+		// 本实例当前使用的布局（与 Load 取的是同一份）是否受这次同步的增删影响。
+		[[nodiscard]] bool PluginSyncAffectsLayout(const BarPluginSyncResult& sync) const;
 		bool TryGetRegistration(const std::string& id, BarButtonRegistrationClass& outRegistration) const;
+		// 只问有没有这个注册项，不复制它。
+		[[nodiscard]] bool IsRegistered(const std::string& id) const;
 		vector<BarButtonRegistrationClass> GetExtensionRegistrations() const;
 		BarMoreButtonSnapshotClass GetMoreButtonSnapshot() const;
 		// 布局可复用的按钮对象：注册表单实例对象、各段多份项实例（含当前隐藏、下次重载按位置复用的）与运行时 More/依附/调试按钮。
@@ -287,6 +322,20 @@ bool RegisterButton(
 		using InstanceGroups = unordered_map<std::string, vector<Instance>>;
 		std::array<InstanceGroups, 4> instances;
 		vector<shared_ptr<BarButtonClass>> retiredInstances;
+		// 本实例已同步进注册表的插件组件，受 presentationMutex 保护。
+		struct PluginComponent
+		{
+			std::uint64_t token = 0; // 目录里那一次注册的编号；不同即同一 ID 已重新注册
+			bool enabled = true;
+			bool selected = false;
+			std::wstring title;      // 组件库里的名称
+		};
+		unordered_map<std::string, PluginComponent> pluginComponents_;
+		// 注销之后、下一次装载布局之前，这些 ID 的旧副本不得复用（同一 ID 可能已经重新注册成另一个组件）。
+		std::unordered_set<std::string> pluginStaleIds_;
+		// 上一次同步时目录的两个修订号。
+		std::atomic<std::uint64_t> pluginStructureRevision_{ 0 };
+		std::atomic<std::uint64_t> pluginStateRevision_{ 0 };
 		bool clearAttemptedForDoubleClick = false;
 		bool clearAcceptedForDoubleClick = false;
 	};

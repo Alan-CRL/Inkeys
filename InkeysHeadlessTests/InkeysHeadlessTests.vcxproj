@@ -161,6 +161,10 @@
 	<ClCompile Include="..\Inkeys\Inkeys\Plugin\Plugin.Catalog.cpp" />
 	<ClCompile Include="..\Inkeys\Inkeys\Plugin\Plugin.Guard.cppm" />
 	<ClCompile Include="..\Inkeys\Inkeys\Plugin\Plugin.Guard.cpp" />
+	<ClCompile Include="..\Inkeys\Inkeys\Plugin\Plugin.BarCatalog.cppm" />
+	<ClCompile Include="..\Inkeys\Inkeys\Plugin\Plugin.BarCatalog.cpp" />
+	<ClCompile Include="..\Inkeys\Inkeys\Plugin\Plugin.Settings.cppm" />
+	<ClCompile Include="..\Inkeys\Inkeys\Plugin\Plugin.Settings.cpp" />
 	<ClCompile Include="..\Inkeys\Inkeys\UI\StartupPreview\StartupPreview.State.cppm" />
 	<ClCompile Include="..\Inkeys\Inkeys\UI\StartupPreview\StartupPreview.State.cpp" />
 	<ClCompile Include="..\Inkeys\Inkeys\UI\StartupPreview\StartupPreview.cppm" />

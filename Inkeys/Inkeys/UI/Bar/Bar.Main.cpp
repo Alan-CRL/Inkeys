@@ -600,6 +600,19 @@ namespace Inkeys::UI::Bar
 		WakeInteractionWorker();
 	}
 
+	void NotifyPluginBarComponentsChanged() noexcept
+	{
+		// 运行在发起修改的线程上（插件工作线程或宿主线程）：只做唤醒，不读写主栏状态。
+		// 白板主栏：交互 worker 下一次轮询时同步并发布新快照，渲染图随快照同步。
+		NotifyHostedBarInputsChanged();
+		// 桌面主栏：不走 UpdateRendering——停放在白板后面时也要出一帧，帧首先同步注册表再早退，
+		// 这样在白板里打开设置，组件库加入新组件时布局目录里已经有它。
+		desktopBar.frameSignals.wait.Notify();
+		Inkeys::UI::RenderPipeline::Request(Inkeys::UI::RenderPipeline::Client::Bar);
+		// 设置的组件页：组件库列表与预览实例。
+		Inkeys::UI::RenderPipeline::Request(Inkeys::UI::RenderPipeline::Client::Settings);
+	}
+
 	static void PublishStyleChange() noexcept
 	{
 		// 独立宿主也可能已经登记，而桌面环境尚未停放。

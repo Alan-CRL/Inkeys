@@ -119,7 +119,8 @@
         "RollCallLabel": "Жребий",
         "ClassIslandSettingsLabel": "Настр. CI",
         "ClassIslandProfileLabel": "Профили",
-        "ClassIslandSwapLabel": "Сменить"
+        "ClassIslandSwapLabel": "Сменить",
+        "UnknownLabel": "Неизвестно"
       },
       "DrawAttributes":
       {
@@ -1372,6 +1373,12 @@
           "MinHost": "Минимальная версия Inkeys",
           "Capabilities": "Запрошенные возможности",
           "Folder": "Расположение"
+        },
+        "Settings":
+        {
+          "Section": "Настройки плагина",
+          "InvalidTitle": "Не удаётся показать настройки этого плагина",
+          "Invalid": "Файл описания настроек плагина содержит ошибки, поэтому настройки пока нельзя показать. На остальные функции плагина это не влияет. Обратитесь к автору плагина."
         }
       },
       "PPTHelper":
@@ -1560,6 +1567,8 @@
       "TabAll": "Все",
       "TabDesktop": "Управление рабочим столом",
       "BuiltinSection": "Встроенные компоненты",
+      "PluginSection": "Плагины",
+      "UnknownHint": "Неизвестный компонент: {}",
       "AddTooltip": "Добавить на главную панель",
       "RemoveTooltip": "Убрать все с главной панели",
       "DividerTitle": "Разделитель",

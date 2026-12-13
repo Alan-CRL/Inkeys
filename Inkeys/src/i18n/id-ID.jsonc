@@ -119,7 +119,8 @@
         "RollCallLabel": "Acak Nama",
         "ClassIslandSettingsLabel": "Setelan CI",
         "ClassIslandProfileLabel": "Profil",
-        "ClassIslandSwapLabel": "Ganti Kelas"
+        "ClassIslandSwapLabel": "Ganti Kelas",
+        "UnknownLabel": "Tak dikenal"
       },
       "DrawAttributes":
       {
@@ -1372,6 +1373,12 @@
           "MinHost": "Versi Inkeys minimum",
           "Capabilities": "Kemampuan yang diminta",
           "Folder": "Lokasi"
+        },
+        "Settings":
+        {
+          "Section": "Pengaturan plugin",
+          "InvalidTitle": "Pengaturan plugin ini tidak dapat ditampilkan",
+          "Invalid": "File deklarasi pengaturan plugin berisi kesalahan sehingga pengaturannya belum dapat ditampilkan. Fungsi plugin lainnya tidak terpengaruh. Silakan hubungi pembuat plugin."
         }
       },
       "PPTHelper":
@@ -1560,6 +1567,8 @@
       "TabAll": "Semua",
       "TabDesktop": "Kontrol desktop",
       "BuiltinSection": "Komponen bawaan",
+      "PluginSection": "Plugin",
+      "UnknownHint": "Komponen tidak dikenal: {}",
       "AddTooltip": "Tambahkan ke bilah utama",
       "RemoveTooltip": "Hapus semua dari bilah utama",
       "DividerTitle": "Pemisah",

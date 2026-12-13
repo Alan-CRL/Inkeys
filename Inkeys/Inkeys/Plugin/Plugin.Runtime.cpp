@@ -16,6 +16,7 @@
 #include <deque>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -30,12 +31,18 @@ module Inkeys.Plugin.Runtime;
 import Inkeys.Plugin.Manifest;
 import Inkeys.Plugin.Catalog;
 import Inkeys.Plugin.Guard;
+import Inkeys.Plugin.BarCatalog;
+import Inkeys.Plugin.Settings;
 
 namespace Inkeys::Plugin
 {
 	namespace
 	{
 		namespace fs = std::filesystem;
+
+		// 组件目录不引用接口头文件，环境编号各写了一份，这里保证两边一致。
+		static_assert(BarEnvironmentDesktop == INKEYS_BAR_ENVIRONMENT_DESKTOP
+			&& BarEnvironmentWhiteboard == INKEYS_BAR_ENVIRONMENT_WHITEBOARD);
 		using Clock = std::chrono::steady_clock;
 
 		constexpr DWORD CppExceptionCode = 0xE06D7363;  // MSVC 的 C++ 异常
@@ -43,6 +50,7 @@ namespace Inkeys::Plugin
 		constexpr std::uint32_t MinTimerIntervalMs = 10;
 		constexpr std::size_t MaxPlugins = 64;          // 归因表容量；超出的插件仍可运行，只是崩溃时无法按线程归因
 		constexpr std::size_t MaxIdBytes = 129;
+		constexpr std::size_t MaxIconPathCharacters = 240; // 图标相对路径的字符数上限
 
 		struct Instance;
 
@@ -115,6 +123,17 @@ namespace Inkeys::Plugin
 			std::wstring wide(static_cast<std::size_t>(length), L'\0');
 			MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), wide.data(), length);
 			return wide;
+		}
+
+		// UTF-16 转 UTF-8。
+		std::string Narrow(std::wstring_view text)
+		{
+			if (text.empty()) return {};
+			const int length = WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), nullptr, 0, nullptr, nullptr);
+			if (length <= 0) return {};
+			std::string narrow(static_cast<std::size_t>(length), '\0');
+			WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), narrow.data(), length, nullptr, nullptr);
+			return narrow;
 		}
 
 		// 文件名的 UTF-8 形式。path::string() 用的是本地代码页，遇到无法表示的字符会抛异常。
@@ -227,6 +246,27 @@ namespace Inkeys::Plugin
 			HRESULT STDMETHODCALLTYPE GetSystemVersion(std::uint32_t* major, std::uint32_t* minor, std::uint32_t* build) override;
 			HRESULT STDMETHODCALLTYPE GetLanguage(IInkeysString** languageTag) override;
 		};
+		class BarService final : public ServiceBase<IInkeysBar>
+		{
+		public:
+			HRESULT STDMETHODCALLTYPE RegisterComponent(const InkeysBarComponentDesc* desc, IInkeysBarComponentSink* sink,
+				IInkeysBarComponent** component) override;
+		};
+		class SettingsService final : public ServiceBase<IInkeysSettings>
+		{
+		public:
+			HRESULT STDMETHODCALLTYPE GetBool(const wchar_t* itemId, BOOL* value) override;
+			HRESULT STDMETHODCALLTYPE GetInt(const wchar_t* itemId, std::int64_t* value) override;
+			HRESULT STDMETHODCALLTYPE GetNumber(const wchar_t* itemId, double* value) override;
+			HRESULT STDMETHODCALLTYPE GetString(const wchar_t* itemId, IInkeysString** value) override;
+			HRESULT STDMETHODCALLTYPE SetBool(const wchar_t* itemId, BOOL value) override;
+			HRESULT STDMETHODCALLTYPE SetInt(const wchar_t* itemId, std::int64_t value) override;
+			HRESULT STDMETHODCALLTYPE SetNumber(const wchar_t* itemId, double value) override;
+			HRESULT STDMETHODCALLTYPE SetString(const wchar_t* itemId, const wchar_t* value) override;
+			HRESULT STDMETHODCALLTYPE SetItemEnabled(const wchar_t* itemId, BOOL enabled) override;
+			HRESULT STDMETHODCALLTYPE SetItemDescription(const wchar_t* itemId, const wchar_t* description) override;
+			HRESULT STDMETHODCALLTYPE Subscribe(IInkeysSettingsSink* sink) override;
+		};
 		class HostObject final : public ServiceBase<IInkeysHost>
 		{
 		public:
@@ -236,12 +276,13 @@ namespace Inkeys::Plugin
 		};
 
 		// ---- 工作线程上的待办 ----
-		enum class ItemKind : std::uint8_t { Callback, Stage, Shutdown };
+		enum class ItemKind : std::uint8_t { Callback, Stage, Shutdown, Event };
 		struct Item
 		{
 			ItemKind kind = ItemKind::Callback;
 			IInkeysCallback* callback = nullptr; // Callback：已 AddRef，执行后释放
 			std::uint32_t value = 0;             // Stage：阶段编号；Shutdown：留给回调的毫秒数
+			std::function<void()> event;         // Event：宿主投递的事件（PostEvent），里面会调用插件的代码
 		};
 		struct Timer
 		{
@@ -265,11 +306,12 @@ namespace Inkeys::Plugin
 			std::condition_variable wake;
 			std::deque<Item> queue;
 			std::vector<Timer> timers;
-			std::vector<IInkeysCallback*> releases; // 等待在工作线程上释放的回调对象
+			std::vector<IUnknown*> releases;     // 等待在工作线程上释放的插件对象（回调对象、事件接收对象）
 			std::uint64_t nextTimerId = 1;
 			bool acceptWork = false;             // 插件对象创建成功之后才接受投递
 			bool shutdownPosted = false;         // 退出回调已经入队（只入队一次）
 			std::atomic<bool> readyQueued{ false }; // 就绪回调已经入队（只入队一次）
+			std::atomic<bool> stopNotified{ false }; // “已停止”的通知已经发过（只发一次）
 
 			std::atomic<RunState> runState{ RunState::Starting };
 			std::atomic<std::uint32_t> code{ 0 };
@@ -279,6 +321,8 @@ namespace Inkeys::Plugin
 			std::uintptr_t moduleBase = 0;
 			std::uintptr_t moduleEnd = 0;
 			IInkeysPlugin* plugin = nullptr;
+			// 设置项事件的接收对象：已 AddRef，受 mutex 保护；只在工作线程上调用与释放（经 releases）。
+			IInkeysSettingsSink* settingsSink = nullptr;
 			FaultSlot* slot = nullptr;
 			SessionSlot* sessionSlot = nullptr;
 			HANDLE startupDone = nullptr;        // 加载与启动回调结束（无论成败）
@@ -289,6 +333,8 @@ namespace Inkeys::Plugin
 			PathsService paths;
 			TasksService tasks;
 			HostInfoService hostInfo;
+			BarService bar;
+			SettingsService settings;
 		};
 
 		void SetOutcome(Instance& instance, RunState runState, std::uint32_t code, std::string detail = {})
@@ -380,6 +426,7 @@ namespace Inkeys::Plugin
 				instance.queue.clear();
 				instance.timers.clear();
 				instance.releases.clear();
+				instance.settingsSink = nullptr; // 不释放：此后不再调用它的任何代码
 			}
 			SetOutcome(instance, RunState::Quarantined, info.code, detail);
 			Log(LogLevel::Error, L"插件 " + instance.wideId + L" 在回调中出错，已停用：" + Widen(detail));
@@ -426,6 +473,17 @@ namespace Inkeys::Plugin
 			auto* call = static_cast<CallbackCall*>(context);
 			if (call->invoke) (void)call->callback->Invoke();
 			if (call->release) call->callback->Release();
+		}
+
+		// 只释放、不调用：context 就是待释放的对象。
+		void ReleaseThunk(void* context)
+		{
+			static_cast<IUnknown*>(context)->Release();
+		}
+		// 宿主投递的事件：函数体是宿主的代码，但里面会调用插件的代码，所以同样放在隔离之内执行。
+		void EventThunk(void* context)
+		{
+			(*static_cast<const std::function<void()>*>(context))();
 		}
 
 		// 加载 DLL、握手、创建插件对象、执行启动回调。返回是否进入正常运行。
@@ -511,22 +569,26 @@ namespace Inkeys::Plugin
 			{
 				if (!instance.releases.empty())
 				{
-					CallbackCall call{ instance.releases.back(), false, true };
+					IUnknown* const released = instance.releases.back();
 					instance.releases.pop_back();
 					lock.unlock();
-					if (!Guarded(instance, CallbackThunk, &call, &fault)) { Quarantine(instance, fault); return; }
+					if (!Guarded(instance, ReleaseThunk, released, &fault)) { Quarantine(instance, fault); return; }
 					lock.lock();
 					continue;
 				}
 				if (!instance.queue.empty())
 				{
-					const Item item = instance.queue.front();
+					Item item = std::move(instance.queue.front());
 					instance.queue.pop_front();
 					lock.unlock();
 					if (item.kind == ItemKind::Callback)
 					{
 						CallbackCall call{ item.callback, true, true };
 						if (!Guarded(instance, CallbackThunk, &call, &fault)) { Quarantine(instance, fault); return; }
+					}
+					else if (item.kind == ItemKind::Event)
+					{
+						if (!Guarded(instance, EventThunk, &item.event, &fault)) { Quarantine(instance, fault); return; }
 					}
 					else if (item.kind == ItemKind::Stage)
 					{
@@ -619,6 +681,40 @@ namespace Inkeys::Plugin
 
 		std::uint32_t shutdownDeadlineMs = 0; // ShutdownRuntime 定下的、留给退出回调的毫秒数
 
+		// 插件不再运行：通知宿主清掉它登记的东西（主栏组件等）。每个插件只通知一次；调用时不持有运行时的任何锁。
+		void NotifyStopped(Instance& instance) noexcept
+		{
+			if (instance.stopNotified.exchange(true, std::memory_order_acq_rel)) return;
+			// 撤掉设置项事件的订阅。接收对象不释放：插件停止之后不再调用它的任何代码（接口规则 9、12）。
+			try
+			{
+				std::scoped_lock lock(instance.mutex);
+				instance.settingsSink = nullptr;
+			}
+			catch (...) {}
+			if (state && state->options.pluginStopped) state->options.pluginStopped(instance.id);
+		}
+
+		// 把宿主的事件放进插件的工作队列。只有正常运行中的插件才接受。
+		bool PostEventTo(Instance& instance, std::function<void()>&& event) noexcept
+		{
+			if (!event) return false;
+			if (closed.load(std::memory_order_acquire) || shuttingDown.load(std::memory_order_acquire)) return false;
+			if (instance.runState.load(std::memory_order_acquire) != RunState::Loaded) return false;
+			try
+			{
+				std::scoped_lock lock(instance.mutex);
+				if (!instance.acceptWork) return false;
+				Item item;
+				item.kind = ItemKind::Event;
+				item.event = std::move(event);
+				instance.queue.push_back(std::move(item));
+			}
+			catch (...) { return false; }
+			instance.wake.notify_one();
+			return true;
+		}
+
 		void ThreadMain(Instance* instance)
 		{
 			if (instance->slot) instance->slot->threadId.store(GetCurrentThreadId(), std::memory_order_release);
@@ -633,6 +729,10 @@ namespace Inkeys::Plugin
 			}
 			// 线程号可能被系统复用：线程结束前从归因表里抹掉，免得以后宿主线程的崩溃被算到这个插件头上。
 			if (instance->slot) instance->slot->threadId.store(0, std::memory_order_release);
+			// 走到这里插件已不再运行（正常停止、初始化失败或被隔离）。先通知清理、再放行等待退出的一方，
+			// 这样退出等待一结束，该插件登记的东西就已经撤掉。
+			// 宿主已经结束退出等待时不在这条被放弃的线程上通知：退出流程会在主线程上补。
+			if (!closed.load(std::memory_order_acquire)) NotifyStopped(*instance);
 			// 线程到此结束：无论是正常停止、初始化失败还是被隔离，都让等待退出的一方不必再等。
 			SetEvent(instance->shutdownDone);
 		}
@@ -817,6 +917,417 @@ namespace Inkeys::Plugin
 			return S_OK;
 		}
 
+		// ---- 主栏组件（inkeys.bar）----
+		// 一次注册在宿主一侧的状态。句柄对象、目录里的点击处理函数、排队中的点击事件共同持有它。
+		// 它的析构不碰插件的代码：接收对象只经工作线程的 releases 释放，插件停止后就不再释放（接口规则 9、12）。
+		struct BarComponentState
+		{
+			Instance* owner = nullptr;
+			std::string id;                          // 完整 ID
+			std::uint64_t token = 0;                 // 目录里的注册编号
+			IInkeysBarComponentSink* sink = nullptr; // 已 AddRef
+			std::atomic<bool> removed{ false };      // 已注销：之后才轮到的点击不再派发
+		};
+
+		// 目录里登记的点击处理函数：在触发点击的线程（界面交互线程）上执行，只做一次入队。
+		void PostBarClick(const std::shared_ptr<BarComponentState>& component, std::uint32_t environment) noexcept
+		{
+			try
+			{
+				// 插件已停止或正在退出时投递失败，点击静默丢弃。
+				(void)PostEventTo(*component->owner, [component, environment]
+				{
+					// 这里已在插件工作线程上。注销之后才轮到的点击不派发：接收对象可能已经在这条线程上释放了。
+					if (component->removed.load(std::memory_order_acquire)) return;
+					const InkeysBarClick click{ sizeof(InkeysBarClick), environment };
+					(void)component->sink->OnClick(&click);
+				});
+			}
+			catch (...) {}
+		}
+
+		// 交给插件的组件句柄。最后一次 Release 等同 Remove（接口规则 13）。
+		class BarComponentHandle final : public IInkeysBarComponent
+		{
+		public:
+			explicit BarComponentHandle(std::shared_ptr<BarComponentState> component) : component_(std::move(component)) {}
+			HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void** object) override
+			{
+				if (!object) return E_POINTER;
+				if (IsEqualIID(iid, __uuidof(IUnknown)) || IsEqualIID(iid, __uuidof(IInkeysBarComponent)))
+				{
+					*object = static_cast<IInkeysBarComponent*>(this);
+					AddRef();
+					return S_OK;
+				}
+				*object = nullptr;
+				return E_NOINTERFACE;
+			}
+			ULONG STDMETHODCALLTYPE AddRef() override { return ++references_; }
+			ULONG STDMETHODCALLTYPE Release() override
+			{
+				const ULONG remaining = --references_;
+				if (remaining == 0)
+				{
+					(void)Detach();
+					delete this;
+				}
+				return remaining;
+			}
+			HRESULT STDMETHODCALLTYPE SetEnabled(BOOL enabled) override
+			{
+				return Apply([&](BarComponentCatalog& catalog)
+					{ return catalog.SetEnabled(component_->id, enabled != FALSE, component_->token); });
+			}
+			HRESULT STDMETHODCALLTYPE SetSelected(BOOL selected) override
+			{
+				return Apply([&](BarComponentCatalog& catalog)
+					{ return catalog.SetSelected(component_->id, selected != FALSE, component_->token); });
+			}
+			HRESULT STDMETHODCALLTYPE SetLabel(const wchar_t* label) override
+			{
+				return Apply([&](BarComponentCatalog& catalog)
+				{
+					if (!label) return catalog.SetLabel(component_->id, nullptr, component_->token);
+					// 多取一个字符，让目录按上限截断时能认出代理项。
+					const std::wstring text(label, wcsnlen(label, MaxBarLabelLength + 1));
+					return catalog.SetLabel(component_->id, &text, component_->token);
+				});
+			}
+			HRESULT STDMETHODCALLTYPE Remove() override { return Detach(); }
+
+		private:
+			// 改状态的公共部分：先看句柄是否还有效，再改目录。
+			template <typename Change>
+			HRESULT Apply(Change&& change) noexcept
+			{
+				if (closed.load(std::memory_order_acquire)) return E_ABORT;
+				try
+				{
+					{
+						std::scoped_lock lock(component_->owner->mutex);
+						if (!component_->owner->acceptWork) return HRESULT_FROM_WIN32(ERROR_INVALID_STATE);
+					}
+					if (component_->removed.load(std::memory_order_acquire)) return HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
+					if (change(GlobalBarCatalog()) == BarCatalogResult::Ok) return S_OK;
+					// 目录里已经没有这一项：要么刚被别的线程注销，要么插件刚停止、组件已被撤掉。
+					return HRESULT_FROM_WIN32(component_->removed.load(std::memory_order_acquire) ? ERROR_NOT_FOUND : ERROR_INVALID_STATE);
+				}
+				catch (...) { return E_OUTOFMEMORY; }
+			}
+
+			// 注销：从目录里撤掉，并把接收对象交给工作线程释放。重复调用无害。
+			HRESULT Detach() noexcept
+			{
+				if (closed.load(std::memory_order_acquire)) return E_ABORT;
+				Instance& owner = *component_->owner;
+				bool first = false;
+				try
+				{
+					std::scoped_lock lock(owner.mutex);
+					// 插件已停止：组件已由宿主撤掉；接收对象不再释放（此后不调用插件的任何代码）。
+					if (!owner.acceptWork) return HRESULT_FROM_WIN32(ERROR_INVALID_STATE);
+					if (!component_->removed.load(std::memory_order_acquire))
+					{
+						// 先排进释放队列再立标志：排队失败（内存不足）时保持未注销，调用方可以重试。
+						// 工作线程可能正在执行这个接收对象的 OnClick，所以释放交给它在两次回调之间做。
+						owner.releases.push_back(component_->sink);
+						component_->removed.store(true, std::memory_order_release);
+						first = true;
+					}
+				}
+				catch (...) { return E_OUTOFMEMORY; }
+				if (!first) return S_FALSE;
+				(void)GlobalBarCatalog().Remove(component_->id, component_->token);
+				owner.wake.notify_one();
+				return S_OK;
+			}
+
+			std::atomic<ULONG> references_{ 1 };
+			const std::shared_ptr<BarComponentState> component_;
+		};
+
+		// 把调用方给的字符串按上限复制出来；空指针视为空串。多取一个字符，让目录截断时能认出代理项。
+		std::wstring BoundedCopy(const wchar_t* text, std::size_t maxLength)
+		{
+			return text ? std::wstring(text, wcsnlen(text, maxLength + 1)) : std::wstring();
+		}
+
+		HRESULT STDMETHODCALLTYPE BarService::RegisterComponent(const InkeysBarComponentDesc* desc, IInkeysBarComponentSink* sink,
+			IInkeysBarComponent** component)
+		{
+			if (!desc || !sink || !component) return E_POINTER;
+			*component = nullptr;
+			if (desc->size < sizeof(InkeysBarComponentDesc) || !desc->localId || !desc->title || !desc->iconPath) return E_INVALIDARG;
+			if (closed.load(std::memory_order_acquire)) return E_ABORT;
+			try
+			{
+				// 传入的字符串只在本次调用期间有效，先按上限复制。
+				const std::size_t idLength = wcsnlen(desc->localId, MaxBarLocalIdLength + 1);
+				const std::size_t pathLength = wcsnlen(desc->iconPath, MaxIconPathCharacters + 1);
+				if (idLength == 0 || idLength > MaxBarLocalIdLength || pathLength == 0 || pathLength > MaxIconPathCharacters)
+					return E_INVALIDARG;
+				BarRegistration registration;
+				registration.pluginId = owner->id;
+				for (std::size_t index = 0; index < idLength; ++index)
+				{
+					// 本地 ID 只含 ASCII 字符；其余的直接判为不合法。
+					if (desc->localId[index] > 0x7F) return E_INVALIDARG;
+					registration.localId.push_back(static_cast<char>(desc->localId[index]));
+				}
+				registration.title = BoundedCopy(desc->title, MaxBarTitleLength);
+				registration.label = BoundedCopy(desc->label, MaxBarLabelLength);
+				registration.description = BoundedCopy(desc->description, MaxBarDescriptionLength);
+				if (!IsValidBarLocalId(registration.localId) || registration.title.empty()) return E_INVALIDARG;
+				const std::wstring wideLocalId(desc->localId, idLength);
+
+				// 图标在这里读入（发生在插件自己的调用线程上），之后界面一侧不再碰磁盘。
+				const std::wstring_view iconPath(desc->iconPath, pathLength);
+				BarIconResult icon = ReadBarIconFile(owner->directory, Narrow(iconPath));
+				if (!icon.icon)
+				{
+					Log(LogLevel::Warn, L"插件 " + owner->wideId + L" 注册主栏组件 " + wideLocalId + L" 失败：图标 "
+						+ std::wstring(iconPath) + L" 不可用（原因 " + std::to_wstring(static_cast<int>(icon.error)) + L"）");
+					if (icon.error == BarIconError::NotFound) return HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND);
+					return icon.error == BarIconError::ReadFailed ? E_FAIL : E_INVALIDARG;
+				}
+				registration.icon = std::move(*icon.icon);
+
+				auto record = std::make_shared<BarComponentState>();
+				record->owner = owner;
+				record->id = MakeBarComponentId(owner->id, registration.localId);
+				record->sink = sink;
+				registration.click = [record](std::uint32_t environment) { PostBarClick(record, environment); };
+				auto handle = std::make_unique<BarComponentHandle>(record);
+
+				// 先持有接收对象的引用，再让目录看到这个组件：一旦登记，点击随时可能到来。
+				// AddRef / Release 是插件的代码，放在宿主的锁之外；受理失败时当场释放（接口规则 9）。
+				sink->AddRef();
+				BarCatalogResult result = BarCatalogResult::NotFound;
+				bool running = false;
+				bool failed = false;
+				try
+				{
+					// 在插件的锁内登记：与“插件停止后撤掉它的全部组件”互斥，停止之后不会再有组件漏进目录。
+					std::scoped_lock lock(owner->mutex);
+					running = owner->acceptWork && !closed.load(std::memory_order_acquire);
+					if (running) result = GlobalBarCatalog().Register(std::move(registration), &record->token);
+				}
+				catch (...) { failed = true; }
+				if (failed || !running || result != BarCatalogResult::Ok)
+				{
+					sink->Release();
+					if (failed) return E_OUTOFMEMORY;
+					if (!running) return HRESULT_FROM_WIN32(ERROR_INVALID_STATE);
+					try
+					{
+						Log(LogLevel::Warn, L"插件 " + owner->wideId + L" 注册主栏组件 " + wideLocalId + L" 失败（原因 "
+							+ std::to_wstring(static_cast<int>(result)) + L"）");
+					}
+					catch (...) {}
+					if (result == BarCatalogResult::AlreadyExists) return HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS);
+					// 每个插件的组件数有上限。
+					if (result == BarCatalogResult::LimitReached) return HRESULT_FROM_WIN32(ERROR_NOT_ENOUGH_QUOTA);
+					return E_INVALIDARG;
+				}
+				*component = handle.release();
+				try { Log(LogLevel::Info, L"插件 " + owner->wideId + L" 注册了主栏组件 " + wideLocalId); }
+				catch (...) {}
+				return S_OK;
+			}
+			catch (...) { return E_OUTOFMEMORY; }
+		}
+
+		// ---- 设置项（inkeys.settings）----
+		// 声明与取值都在 Inkeys.Plugin.Settings 的取值表里（扫描时读入），这里只做接口边界上的转换。
+
+		// 条目 ID 只含 ASCII 字母、数字、'-'、'_'。不合规的 ID 不可能出现在声明里，直接按“找不到”处理。
+		bool NarrowSettingItemId(const wchar_t* itemId, std::string& narrow)
+		{
+			const std::size_t length = wcsnlen(itemId, MaxSettingIdLength + 1);
+			if (length == 0 || length > MaxSettingIdLength) return false;
+			narrow.clear();
+			for (std::size_t index = 0; index < length; ++index)
+			{
+				if (itemId[index] > 0x7F) return false;
+				narrow.push_back(static_cast<char>(itemId[index]));
+			}
+			return true;
+		}
+
+		HRESULT SettingsHresult(SettingsResult result) noexcept
+		{
+			switch (result)
+			{
+			case SettingsResult::Ok: return S_OK;
+			case SettingsResult::NotFound: return HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
+			case SettingsResult::TypeMismatch: return HRESULT_FROM_WIN32(ERROR_DATATYPE_MISMATCH);
+			default: return E_INVALIDARG; // 越界、不是声明里的选项、超过文本长度上限
+			}
+		}
+
+		// 服务入口的公共检查：退出等待结束后一律拒绝；插件对象创建之前、插件停止之后不可用。
+		HRESULT SettingsUsable(Instance& owner)
+		{
+			if (closed.load(std::memory_order_acquire)) return E_ABORT;
+			std::scoped_lock lock(owner.mutex);
+			return owner.acceptWork ? S_OK : HRESULT_FROM_WIN32(ERROR_INVALID_STATE);
+		}
+
+		HRESULT ReadSetting(Instance& owner, const wchar_t* itemId, SettingValueKind kind, SettingValue& value) noexcept
+		{
+			try
+			{
+				if (const HRESULT usable = SettingsUsable(owner); FAILED(usable)) return usable;
+				std::string id;
+				if (!NarrowSettingItemId(itemId, id)) return HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
+				return SettingsHresult(GlobalSettingsStore().Get(owner.id, id, kind, value));
+			}
+			catch (...) { return E_OUTOFMEMORY; }
+		}
+
+		HRESULT WriteSetting(Instance& owner, const wchar_t* itemId, const SettingValue& value) noexcept
+		{
+			try
+			{
+				if (const HRESULT usable = SettingsUsable(owner); FAILED(usable)) return usable;
+				std::string id;
+				if (!NarrowSettingItemId(itemId, id)) return HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
+				bool changed = false;
+				const SettingsResult result = GlobalSettingsStore().Set(owner.id, id, value, &changed);
+				// 插件自己写的值当场落盘（发生在它自己的调用线程上），不产生 OnChanged。
+				// 没写成时内存里的值已经更新、本次运行里有效，下次保存时再试，所以仍然返回成功。
+				if (result == SettingsResult::Ok && changed && !GlobalSettingsStore().Flush(owner.id))
+					Log(LogLevel::Warn, L"插件 " + owner.wideId + L" 的设置项取值没能写盘（" + Widen(id) + L"）");
+				return SettingsHresult(result);
+			}
+			catch (...) { return E_OUTOFMEMORY; }
+		}
+
+		HRESULT STDMETHODCALLTYPE SettingsService::GetBool(const wchar_t* itemId, BOOL* value)
+		{
+			if (!itemId || !value) return E_POINTER;
+			SettingValue stored;
+			const HRESULT result = ReadSetting(*owner, itemId, SettingValueKind::Bool, stored);
+			if (SUCCEEDED(result)) *value = stored.boolean ? TRUE : FALSE;
+			return result;
+		}
+		HRESULT STDMETHODCALLTYPE SettingsService::GetInt(const wchar_t* itemId, std::int64_t* value)
+		{
+			if (!itemId || !value) return E_POINTER;
+			SettingValue stored;
+			const HRESULT result = ReadSetting(*owner, itemId, SettingValueKind::Int, stored);
+			if (SUCCEEDED(result)) *value = stored.integer;
+			return result;
+		}
+		HRESULT STDMETHODCALLTYPE SettingsService::GetNumber(const wchar_t* itemId, double* value)
+		{
+			if (!itemId || !value) return E_POINTER;
+			SettingValue stored;
+			const HRESULT result = ReadSetting(*owner, itemId, SettingValueKind::Number, stored);
+			if (SUCCEEDED(result)) *value = stored.number;
+			return result;
+		}
+		HRESULT STDMETHODCALLTYPE SettingsService::GetString(const wchar_t* itemId, IInkeysString** value)
+		{
+			if (!itemId || !value) return E_POINTER;
+			*value = nullptr;
+			SettingValue stored;
+			const HRESULT result = ReadSetting(*owner, itemId, SettingValueKind::String, stored);
+			if (FAILED(result)) return result;
+			try { return ReturnString(value, Widen(stored.text)); }
+			catch (...) { return E_OUTOFMEMORY; }
+		}
+
+		HRESULT STDMETHODCALLTYPE SettingsService::SetBool(const wchar_t* itemId, BOOL value)
+		{
+			if (!itemId) return E_POINTER;
+			return WriteSetting(*owner, itemId, SettingValue::Bool(value != FALSE));
+		}
+		HRESULT STDMETHODCALLTYPE SettingsService::SetInt(const wchar_t* itemId, std::int64_t value)
+		{
+			if (!itemId) return E_POINTER;
+			return WriteSetting(*owner, itemId, SettingValue::Int(value));
+		}
+		HRESULT STDMETHODCALLTYPE SettingsService::SetNumber(const wchar_t* itemId, double value)
+		{
+			if (!itemId) return E_POINTER;
+			return WriteSetting(*owner, itemId, SettingValue::Number(value));
+		}
+		HRESULT STDMETHODCALLTYPE SettingsService::SetString(const wchar_t* itemId, const wchar_t* value)
+		{
+			if (!itemId || !value) return E_POINTER;
+			// 传入的字符串只在本次调用期间有效，按上限复制；超过任何文本条目都可能有的长度上限时直接拒绝。
+			const std::size_t length = wcsnlen(value, MaxSettingTextLength + 1);
+			if (length > MaxSettingTextLength) return E_INVALIDARG;
+			try { return WriteSetting(*owner, itemId, SettingValue::String(Narrow(std::wstring_view(value, length)))); }
+			catch (...) { return E_OUTOFMEMORY; }
+		}
+
+		// 改运行期状态的公共部分。在插件的锁内改：与“插件停止后清掉运行期状态”互斥，停止之后不会再有状态漏进去。
+		template <typename Change>
+		HRESULT ChangeSettingState(Instance& owner, const wchar_t* itemId, Change&& change) noexcept
+		{
+			if (closed.load(std::memory_order_acquire)) return E_ABORT;
+			try
+			{
+				std::string id;
+				if (!NarrowSettingItemId(itemId, id)) return HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
+				std::scoped_lock lock(owner.mutex);
+				if (!owner.acceptWork || closed.load(std::memory_order_acquire)) return HRESULT_FROM_WIN32(ERROR_INVALID_STATE);
+				return SettingsHresult(change(GlobalSettingsStore(), id));
+			}
+			catch (...) { return E_OUTOFMEMORY; }
+		}
+
+		HRESULT STDMETHODCALLTYPE SettingsService::SetItemEnabled(const wchar_t* itemId, BOOL enabled)
+		{
+			if (!itemId) return E_POINTER;
+			return ChangeSettingState(*owner, itemId, [&](SettingsStore& store, const std::string& id)
+				{ return store.SetItemEnabled(owner->id, id, enabled != FALSE); });
+		}
+		HRESULT STDMETHODCALLTYPE SettingsService::SetItemDescription(const wchar_t* itemId, const wchar_t* description)
+		{
+			if (!itemId) return E_POINTER;
+			return ChangeSettingState(*owner, itemId, [&](SettingsStore& store, const std::string& id)
+			{
+				if (!description) return store.SetItemDescription(owner->id, id, nullptr);
+				// 多取一个字符，让取值表按上限截断时能认出代理项。
+				const std::string text = Narrow(BoundedCopy(description, MaxSettingDescriptionLength));
+				return store.SetItemDescription(owner->id, id, &text);
+			});
+		}
+
+		HRESULT STDMETHODCALLTYPE SettingsService::Subscribe(IInkeysSettingsSink* sink)
+		{
+			if (closed.load(std::memory_order_acquire)) return E_ABORT;
+			// 先持有新接收对象的引用，再让工作线程看到它。AddRef / Release 是插件的代码，放在宿主的锁之外；
+			// 受理失败时当场释放（接口规则 9、12）。
+			if (sink) sink->AddRef();
+			bool accepted = false;
+			bool failed = false;
+			try
+			{
+				std::scoped_lock lock(owner->mutex);
+				if (owner->acceptWork && !closed.load(std::memory_order_acquire))
+				{
+					// 换下来的那一个交给工作线程释放：它可能正在执行这个接收对象的回调。
+					// 先排进释放队列再换指针：排队失败（内存不足）时保持原样。
+					if (owner->settingsSink) owner->releases.push_back(owner->settingsSink);
+					owner->settingsSink = sink;
+					accepted = true;
+				}
+			}
+			catch (...) { failed = true; }
+			if (!accepted)
+			{
+				if (sink) sink->Release();
+				return failed ? E_OUTOFMEMORY : HRESULT_FROM_WIN32(ERROR_INVALID_STATE);
+			}
+			owner->wake.notify_one();
+			return S_OK;
+		}
+
 		HRESULT STDMETHODCALLTYPE HostInfoService::GetHostVersion(std::uint32_t* major, std::uint32_t* minor, std::uint32_t* patch)
 		{
 			if (!major || !minor || !patch) return E_POINTER;
@@ -868,6 +1379,9 @@ namespace Inkeys::Plugin
 			if (wcscmp(name, INKEYS_SERVICE_PATHS) == 0) return owner->paths.QueryInterface(iid, service);
 			if (wcscmp(name, INKEYS_SERVICE_TASKS) == 0) return owner->tasks.QueryInterface(iid, service);
 			if (wcscmp(name, INKEYS_SERVICE_HOST_INFO) == 0) return owner->hostInfo.QueryInterface(iid, service);
+			if (wcscmp(name, INKEYS_SERVICE_BAR) == 0) return owner->bar.QueryInterface(iid, service);
+			if (wcscmp(name, INKEYS_SERVICE_SETTINGS) == 0) return owner->settings.QueryInterface(iid, service);
+			// inkeys.policy 尚未接通：插件按“宿主没有这项能力”降级。
 			return E_NOINTERFACE;
 		}
 		HRESULT STDMETHODCALLTYPE HostObject::GetPluginId(IInkeysString** id)
@@ -894,6 +1408,38 @@ namespace Inkeys::Plugin
 			std::scoped_lock lock(state->mutex);
 			for (const auto& instance : state->instances) all.push_back(instance.get());
 			return all;
+		}
+
+		// 把设置项事件投递给插件：在它的工作线程上调用订阅的接收对象。
+		bool PostSettingsEvent(std::string_view pluginId, std::string_view itemId, bool button) noexcept
+		{
+			if (!state) return false;
+			try
+			{
+				Instance* target = nullptr;
+				{
+					// 实例表只增不减，取到的指针在进程存活期间一直有效。
+					std::scoped_lock lock(state->mutex);
+					for (const auto& instance : state->instances)
+						if (instance->id == pluginId) { target = instance.get(); break; }
+				}
+				if (!target) return false;
+				// 条目 ID 在入队之前转好，事件体里不再分配内存。
+				return PostEventTo(*target, [target, wideId = Widen(itemId), button]
+				{
+					// 这里已在插件工作线程上。接收对象只在这条线程上释放（两次回调之间），
+					// 所以取出指针之后到调用结束之间它一直有效。
+					IInkeysSettingsSink* sink = nullptr;
+					{
+						std::scoped_lock lock(target->mutex);
+						sink = target->settingsSink;
+					}
+					if (!sink) return; // 插件没有订阅，或已经取消
+					if (button) (void)sink->OnButton(wideId.c_str());
+					else (void)sink->OnChanged(wideId.c_str());
+				});
+			}
+			catch (...) { return false; }
 		}
 	}
 
@@ -926,6 +1472,8 @@ namespace Inkeys::Plugin
 			instance->paths.owner = instance.get();
 			instance->tasks.owner = instance.get();
 			instance->hostInfo.owner = instance.get();
+			instance->bar.owner = instance.get();
+			instance->settings.owner = instance.get();
 			instance->startupDone = CreateEventW(nullptr, TRUE, FALSE, nullptr);
 			instance->shutdownDone = CreateEventW(nullptr, TRUE, FALSE, nullptr);
 
@@ -959,6 +1507,7 @@ namespace Inkeys::Plugin
 			catch (...)
 			{
 				SetOutcome(*raw, RunState::LoadFailed, ERROR_NOT_ENOUGH_MEMORY, "thread");
+				NotifyStopped(*raw);
 				SetEvent(raw->startupDone);
 				SetEvent(raw->shutdownDone);
 			}
@@ -1017,6 +1566,43 @@ namespace Inkeys::Plugin
 		}
 		// 从这里起宿主开始拆自己的设施：被放弃的插件线程再调宿主服务一律拒绝。
 		closed.store(true, std::memory_order_release);
+		// 到这里还没通知过“已停止”的插件（退出回调超时的、启动超时后仍在加载的）在主线程上补通知。
+		// 先在各插件的锁上过一遍：正在登记途中的服务调用要么已经登记完（随即被下面的清理撤掉），
+		// 要么之后看到 closed 而放弃，不会在清理之后再漏进来。
+		try
+		{
+			for (Instance* instance : AllInstances())
+			{
+				{ std::scoped_lock lock(instance->mutex); }
+				NotifyStopped(*instance);
+			}
+		}
+		catch (...) {}
+	}
+
+	bool PostEvent(std::string_view pluginId, std::function<void()> event) noexcept
+	{
+		if (!state) return false;
+		Instance* target = nullptr;
+		try
+		{
+			// 实例表只增不减，取到的指针在进程存活期间一直有效。
+			std::scoped_lock lock(state->mutex);
+			for (const auto& instance : state->instances)
+				if (instance->id == pluginId) { target = instance.get(); break; }
+		}
+		catch (...) { return false; }
+		return target && PostEventTo(*target, std::move(event));
+	}
+
+	bool NotifySettingChanged(std::string_view pluginId, std::string_view itemId) noexcept
+	{
+		return PostSettingsEvent(pluginId, itemId, false);
+	}
+
+	bool NotifySettingButton(std::string_view pluginId, std::string_view itemId) noexcept
+	{
+		return PostSettingsEvent(pluginId, itemId, true);
 	}
 
 	std::vector<RunStatus> RuntimeSnapshot()
@@ -1115,6 +1701,24 @@ namespace Inkeys::Plugin
 			catch (...) {}
 		}
 		std::wstring SelfTestLanguage() { return L"zh-CN"; }
+		// 自检不经过宿主胶合层，这里自己登记“插件已停止”的清理。
+		void SelfTestStopped(std::string_view pluginId) noexcept
+		{
+			try
+			{
+				(void)GlobalBarCatalog().RemovePlugin(pluginId);
+				GlobalSettingsStore().ResetRuntimeState(pluginId);
+			}
+			catch (...) {}
+		}
+		std::atomic<bool> selfTestEventRan{ false };
+
+		std::optional<std::string> SelfTestReadFile(const fs::path& file)
+		{
+			std::ifstream stream(file, std::ios::binary);
+			if (!stream) return std::nullopt;
+			return std::string(std::istreambuf_iterator<char>(stream), {});
+		}
 	}
 
 	int RunRuntimeSelfTest(const fs::path& pluginDirectory)
@@ -1160,11 +1764,142 @@ namespace Inkeys::Plugin
 		options.architecture = environment.architecture;
 		options.languageTag = SelfTestLanguage;
 		options.log = SelfTestLog;
+		options.pluginStopped = SelfTestStopped;
+
+		// 设置项：自检要从默认值开始。目录里已有的取值文件先收起来，结束时原样放回，不污染下一次运行。
+		SettingsStore& settings = GlobalSettingsStore();
+		const std::string settingsPath = entry->manifest ? entry->manifest->settings : std::string();
+		const fs::path valuesFile = entry->directory / DataDirectoryName / SettingsValuesFileName;
+		const std::optional<std::string> savedValues = SelfTestReadFile(valuesFile);
+		(void)DeleteFileW(valuesFile.c_str());
+		// 与宿主胶合层一样：加载之前读入声明与取值，并固定下来。
+		(void)settings.LoadFromDisk(entry->id, entry->directory, settingsPath, true);
 
 		StartRuntime(options, { { entry->id, entry->directory, entry->entryPath, true } });
 		auto snapshot = RuntimeSnapshot();
 		check(snapshot.size() == 1 && snapshot[0].state == RunState::Loaded, "plugin loads and the startup callback succeeds");
+
+		// 主栏组件：示例插件在启动回调里注册两个组件，一个 SVG 图标、一个 PNG 图标。
+		BarComponentCatalog& catalog = GlobalBarCatalog();
+		const auto ownedComponents = [&]
+		{
+			std::vector<BarComponent> owned;
+			for (BarComponent& component : catalog.Snapshot())
+				if (component.pluginId == entry->id) owned.push_back(std::move(component));
+			return owned;
+		};
+		const std::vector<BarComponent> components = ownedComponents();
+		const auto withIcon = [&components](BarIconKind kind)
+		{
+			return std::find_if(components.begin(), components.end(),
+				[kind](const BarComponent& component) { return component.icon.kind == kind; });
+		};
+		const auto svgComponent = withIcon(BarIconKind::Svg);
+		const auto pngComponent = withIcon(BarIconKind::Png);
+		check(components.size() == 2 && svgComponent != components.end() && pngComponent != components.end(),
+			"plugin registers two bar components, one with an svg icon and one with a png icon");
+		// 等某个条件成立，最多 2 秒：点击与事件都要排队送到插件工作线程。
+		const auto waitFor = [](const auto& condition)
+		{
+			for (int attempt = 0; attempt < 100; ++attempt)
+			{
+				if (condition()) return true;
+				Sleep(20);
+			}
+			return condition();
+		};
+
 		NotifyReady();
+		selfTestEventRan.store(false, std::memory_order_release);
+		const bool posted = PostEvent(entry->id, [] { selfTestEventRan.store(true, std::memory_order_release); });
+		check(posted && waitFor([] { return selfTestEventRan.load(std::memory_order_acquire); })
+			&& !PostEvent("example.not-loaded", [] {}), "host events run on the plugin queue and unknown plugins are refused");
+		if (svgComponent != components.end())
+		{
+			// 示例的约定：SVG 按钮每点一次切换选中，并把栏内文字改成点击次数。
+			const bool clicked = catalog.Click(svgComponent->id, BarEnvironmentDesktop);
+			const bool reacted = waitFor([&]
+			{
+				const auto current = catalog.Find(svgComponent->id);
+				return current && current->selected != svgComponent->selected && current->label != svgComponent->label;
+			});
+			check(clicked && reacted, "a click delivered through the catalog reaches the plugin, which updates its component");
+		}
+		if (pngComponent != components.end())
+		{
+			// 示例的约定：PNG 按钮被点后把自己禁用 5 秒。禁用期间目录不再产生点击。
+			const bool clicked = catalog.Click(pngComponent->id, BarEnvironmentWhiteboard);
+			const bool disabled = waitFor([&]
+			{
+				const auto current = catalog.Find(pngComponent->id);
+				return current && !current->enabled;
+			});
+			check(clicked && disabled && !catalog.Click(pngComponent->id, BarEnvironmentWhiteboard),
+				"a component disabled by the plugin produces no further clicks");
+		}
+		// 设置项。示例的约定：开关 greeting-enabled 控制文本项 greeting 是否可用；按钮项 test 被点后
+		// 把文本项 last-test 写成当前时间并改自己的说明文字；启动时把各项当前值写进日志。
+		const auto settingRow = [&](std::string_view itemId) -> std::optional<SettingViewItem>
+		{
+			for (SettingViewItem& row : settings.View(entry->id, "zh-CN").items)
+				if (row.id == itemId) return std::move(row);
+			return std::nullopt;
+		};
+		const auto settingValue = [&](std::string_view itemId)
+		{
+			SettingValue value;
+			(void)settings.Get(entry->id, itemId, SettingValueKind::None, value);
+			return value;
+		};
+		const auto logged = [&](std::wstring_view fragment)
+		{
+			std::scoped_lock lock(selfTestLogMutex);
+			return std::count_if(lines.begin(), lines.end(),
+				[fragment](const std::wstring& line) { return line.find(fragment) != std::wstring::npos; });
+		};
+		const bool declared = settings.View(entry->id, "zh-CN").Valid();
+		check(declared && settingValue("greeting-enabled") == SettingValue::Bool(true) && settingValue("count") == SettingValue::Int(3)
+			&& settingValue("mode") == SettingValue::String("normal") && settingValue("ratio") == SettingValue::Number(0.5)
+			&& logged(L"count = 3") == 1 && logged(L"mode = normal") == 1,
+			"the settings declaration loads and the plugin reads the default values in its startup callback");
+		const std::string originalDescription = settingRow("test") ? settingRow("test")->description : std::string();
+		if (declared)
+		{
+			// 模拟用户在设置页改值：先写取值表，再通知插件。
+			bool changed = false;
+			const bool stored = settings.Set(entry->id, "greeting-enabled", SettingValue::Bool(false), &changed) == SettingsResult::Ok && changed;
+			const bool notified = NotifySettingChanged(entry->id, "greeting-enabled");
+			const bool reacted = waitFor([&]
+			{
+				const auto row = settingRow("greeting");
+				return row && !row->enabled;
+			});
+			check(stored && notified && reacted,
+				"a value changed from the settings page reaches the plugin, which disables the dependent item");
+
+			// 模拟按钮项被点。
+			const bool clicked = NotifySettingButton(entry->id, "test");
+			const bool written = waitFor([&]
+			{
+				const auto row = settingRow("test");
+				return !settingValue("last-test").text.empty() && row && row->description != originalDescription;
+			});
+			check(clicked && written, "a settings button click reaches the plugin, which writes a text item and changes its own description");
+
+			// 界面改的值由设置页的后台队列写盘，这里直接调同一个入口；插件自己写的值当场已经落盘。
+			const bool flushed = settings.Flush(entry->id);
+			const auto declarationText = SelfTestReadFile(entry->directory / fs::path(std::u8string(settingsPath.begin(), settingsPath.end())));
+			const auto valuesText = SelfTestReadFile(valuesFile);
+			SettingValues reread;
+			if (declarationText && valuesText)
+				if (const auto parsed = ParseSettingsDeclaration(*declarationText); parsed.declaration)
+					reread = ParseSettingValues(*parsed.declaration, *valuesText);
+			const auto rereadEnabled = reread.find("greeting-enabled");
+			const auto rereadTest = reread.find("last-test");
+			check(flushed && rereadEnabled != reread.end() && rereadEnabled->second == SettingValue::Bool(false)
+				&& rereadTest != reread.end() && rereadTest->second == settingValue("last-test") && reread.size() == 2,
+				"changed values are written to Data\\settings.json, non-default items only, and can be read back");
+		}
 		// 留出时间让就绪回调与至少一次定时器触发执行。
 		Sleep(3000);
 		std::size_t pluginLines = 0;
@@ -1174,9 +1909,29 @@ namespace Inkeys::Plugin
 			for (const auto& line : lines) if (line.rfind(prefix, 0) == 0) ++pluginLines;
 		}
 		check(pluginLines >= 3, "plugin writes log lines from startup, ready and timer callbacks");
+		if (declared)
+			check(logged(L"设置项已改动：greeting-enabled") == 1 && logged(L"设置项已改动：last-test") == 0,
+				"the plugin is notified once per user change and not for values it writes itself");
 		ShutdownRuntime(3000);
 		snapshot = RuntimeSnapshot();
 		check(snapshot.size() == 1 && snapshot[0].state == RunState::Stopped, "shutdown callback completes within the limit");
+		check(ownedComponents().empty() && !PostEvent(entry->id, [] {}),
+			"bar components are removed when the plugin stops and events are refused afterwards");
+		if (declared)
+		{
+			const auto greeting = settingRow("greeting");
+			const auto test = settingRow("test");
+			check(greeting && greeting->enabled && test && test->description == originalDescription
+				&& settingValue("greeting-enabled") == SettingValue::Bool(false) && !NotifySettingChanged(entry->id, "greeting-enabled"),
+				"runtime item states are cleared when the plugin stops, values are kept and events are refused");
+		}
+		// 把取值文件恢复成自检之前的样子。
+		if (savedValues)
+		{
+			std::ofstream stream(valuesFile, std::ios::binary | std::ios::trunc);
+			stream.write(savedValues->data(), static_cast<std::streamsize>(savedValues->size()));
+		}
+		else (void)DeleteFileW(valuesFile.c_str());
 
 		{
 			std::scoped_lock lock(selfTestLogMutex);

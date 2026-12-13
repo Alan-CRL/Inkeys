@@ -4,10 +4,13 @@
 #include "Setting.Theme.h"
 #include "imgui/imgui_internal.h"
 #include "imgui/imgui_impl_dx11.h"
+#include <algorithm>
+#include <charconv>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <string_view>
+#include <system_error>
 #include <vector>
 #include <utility>
 
@@ -2371,6 +2374,104 @@ namespace Inkeys::UI::Setting::Design
 				ImGui::SetNextItemWidth((std::max)(Pixels(24.0F), bounds.Width() - numberWidth - Pixels(12.0F)));
 				changed = SliderInt("##slider", &value, minimum, maximum, format);
 				active = ImGui::IsItemActive();
+			}, Card, Stroke, 0, IM_COL32_WHITE, false, note);
+		return changed;
+	}
+
+	bool TextInputRow(const char* id, const char* title, const char* description,
+		const char* glyph, std::string& value, int maxLength, const char* hint, const char* note)
+	{
+		bool changed = false;
+		SettingRow(id, title, description, glyph, 240.0F, ControlHeight, [&](const LayoutRect&)
+			{
+				// 编辑中的文本由输入框自己持有；提交之前 value 保持上一次保存的内容。
+				std::string text = value;
+				bool entered = false;
+				{
+					ControlFontScope font;
+					entered = ImFluent::TextBox("##value", text, hint, ImGuiInputTextFlags_EnterReturnsTrue,
+						ImFluentTextBoxFlags_None, (std::max)(0, maxLength));
+				}
+				if ((entered || ImGui::IsItemDeactivatedAfterEdit()) && text != value)
+				{
+					value = std::move(text);
+					changed = true;
+				}
+			}, Card, Stroke, 0, IM_COL32_WHITE, false, note);
+		return changed;
+	}
+
+	bool IntegerInputRow(const char* id, const char* title, const char* description,
+		const char* glyph, long long& value, long long minimum, long long maximum, const char* note)
+	{
+		bool changed = false;
+		SettingRow(id, title, description, glyph, 180.0F, ControlHeight, [&](const LayoutRect&)
+			{
+				// 编辑中的文本由输入框自己持有；提交之前 value 保持上一次保存的值。
+				std::string text = std::to_string(value);
+				const bool entered = TextBox("##value", text, nullptr,
+					ImGuiInputTextFlags_CharsDecimal | ImGuiInputTextFlags_EnterReturnsTrue);
+				if (!entered && !ImGui::IsItemDeactivatedAfterEdit()) return;
+				// 只接受整串都是整数的输入（允许首尾空白与前导正号）；其余一律放弃，输入框回到原值。
+				const char* begin = text.data();
+				const char* end = begin + text.size();
+				while (begin < end && (*begin == ' ' || *begin == '\t')) ++begin;
+				while (end > begin && (end[-1] == ' ' || end[-1] == '\t')) --end;
+				if (begin < end && *begin == '+') ++begin; // from_chars 不接受正号
+				long long parsed = 0;
+				const auto result = std::from_chars(begin, end, parsed);
+				if (begin == end || result.ptr != end || result.ec == std::errc::invalid_argument) return;
+				// 超出 64 位范围时按方向收到对应的一端。
+				const long long next = result.ec == std::errc::result_out_of_range
+					? (*begin == '-' ? minimum : maximum) : std::clamp(parsed, minimum, maximum);
+				if (next != value)
+				{
+					value = next;
+					changed = true;
+				}
+			}, Card, Stroke, 0, IM_COL32_WHITE, false, note);
+		return changed;
+	}
+
+	namespace
+	{
+		// 数字输入行编辑中的草稿。同一时刻只有一个输入框处于编辑状态，所以一份就够；
+		// 记下帧号，行不再绘制（切页、窗口隐藏）之后留下的草稿不会在很久以后被当成新的输入。
+		struct NumberRowDraft
+		{
+			ImGuiID id = 0;
+			double value = 0.0;
+			int frame = -2;
+		} numberRowDraft;
+	}
+
+	bool NumberInputRow(const char* id, const char* title, const char* description,
+		const char* glyph, double& value, double minimum, double maximum, double step, const char* format, const char* note)
+	{
+		bool changed = false;
+		SettingRow(id, title, description, glyph, 180.0F, ControlHeight, [&](const LayoutRect&)
+			{
+				// 与 NumberBox 内部的输入框是同一个 ID（此处已在行的 ID 作用域之内）。
+				const ImGuiID inputId = ImGui::GetID("##value");
+				const int frame = ImGui::GetFrameCount();
+				const bool resumed = numberRowDraft.id == inputId && numberRowDraft.frame >= frame - 1;
+				double draft = resumed ? numberRowDraft.value : value;
+				(void)NumberBox("##value", &draft, step, step * 10.0, format);
+				if (ImGui::GetActiveID() == inputId)
+				{
+					// 仍在编辑：只记草稿不提交，免得每敲一个键都产生一次改动。
+					numberRowDraft = { inputId, draft, frame };
+					return;
+				}
+				if (numberRowDraft.id == inputId) numberRowDraft = {};
+				// 回车、失去焦点或点了加减按钮：收进范围后提交。输入不是有限的数时保持原值。
+				if (!std::isfinite(draft)) return;
+				draft = std::clamp(draft, minimum, maximum);
+				if (draft != value)
+				{
+					value = draft;
+					changed = true;
+				}
 			}, Card, Stroke, 0, IM_COL32_WHITE, false, note);
 		return changed;
 	}

@@ -119,7 +119,8 @@
         "RollCallLabel": "指名",
         "ClassIslandSettingsLabel": "CI 設定",
         "ClassIslandProfileLabel": "プロフ編集",
-        "ClassIslandSwapLabel": "授業切替"
+        "ClassIslandSwapLabel": "授業切替",
+        "UnknownLabel": "不明"
       },
       "DrawAttributes":
       {
@@ -1372,6 +1373,12 @@
           "MinHost": "Inkeysの最低バージョン",
           "Capabilities": "要求する機能",
           "Folder": "フォルダーの場所"
+        },
+        "Settings":
+        {
+          "Section": "プラグインの設定",
+          "InvalidTitle": "このプラグインの設定項目を表示できません",
+          "Invalid": "プラグインの設定項目の宣言ファイルに誤りがあるため、設定項目を表示できません。プラグインのほかの機能には影響しません。プラグインの作者にお問い合わせください。"
         }
       },
       "PPTHelper":
@@ -1560,6 +1567,8 @@
       "TabAll": "すべて",
       "TabDesktop": "デスクトップ操作",
       "BuiltinSection": "組み込みコンポーネント",
+      "PluginSection": "プラグイン",
+      "UnknownHint": "不明なコンポーネント: {}",
       "AddTooltip": "メインバーに追加",
       "RemoveTooltip": "メインバーからすべて削除",
       "DividerTitle": "区切り線",

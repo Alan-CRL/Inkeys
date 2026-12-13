@@ -119,7 +119,8 @@
         "RollCallLabel": "隨機點名",
         "ClassIslandSettingsLabel": "CI設定",
         "ClassIslandProfileLabel": "設定檔",
-        "ClassIslandSwapLabel": "快速換課"
+        "ClassIslandSwapLabel": "快速換課",
+        "UnknownLabel": "未知"
       },
       "DrawAttributes":
       {
@@ -1372,6 +1373,12 @@
           "MinHost": "最低 Inkeys 版本",
           "Capabilities": "要求的功能",
           "Folder": "所在資料夾"
+        },
+        "Settings":
+        {
+          "Section": "外掛程式設定",
+          "InvalidTitle": "無法顯示這個外掛程式的設定項目",
+          "Invalid": "外掛程式的設定項目宣告檔有誤，暫時無法顯示設定項目。外掛程式的其他功能不受影響，請聯絡外掛程式作者。"
         }
       },
       "PPTHelper":
@@ -1560,6 +1567,8 @@
       "TabAll": "全部",
       "TabDesktop": "桌面操控",
       "BuiltinSection": "內建元件",
+      "PluginSection": "外掛程式",
+      "UnknownHint": "未知元件：{}",
       "AddTooltip": "新增到主欄",
       "RemoveTooltip": "從主欄中移除全部",
       "DividerTitle": "分隔線",
