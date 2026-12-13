@@ -3381,12 +3381,6 @@
     <Font Include="src\ttf\HarmonyOS_SansTC_Bold.ttf">
       <Filter>资源文件</Filter>
     </Font>
-    <Font Include="src\ttf\HarmonyOS_Sans_Condensed_Bold.ttf">
-      <Filter>资源文件</Filter>
-    </Font>
-    <Font Include="src\ttf\HarmonyOS_Sans_Condensed_Regular.ttf">
-      <Filter>资源文件</Filter>
-    </Font>
     <Font Include="src\ttf\HarmonyOS_Sans_SC_Regular.ttf">
       <Filter>资源文件</Filter>
     </Font>
@@ -3405,10 +3399,7 @@
     <Font Include="src\ttf\NotoSansKR-Bold.ttf">
       <Filter>资源文件</Filter>
     </Font>
-    <Font Include="src\ttf\icomoon.ttf">
-      <Filter>资源文件</Filter>
-    </Font>
-    <Font Include="src\ttf\Segoe Fluent Icons.ttf">
+    <Font Include="src\ttf\FluentSystemIcons-Regular.ttf">
       <Filter>资源文件</Filter>
     </Font>
   </ItemGroup>

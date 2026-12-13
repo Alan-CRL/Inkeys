@@ -266,7 +266,7 @@ namespace Inkeys::UI::Setting::Design
 			const ImVec2 iconMin(buttonMax.x - glyph - Pixels(8.0F), buttonMin.y + (headerHeight - glyph) * 0.5F);
 			const ImVec2 iconMax(iconMin.x + glyph, iconMin.y + glyph);
 			const int firstVertex = draw->VtxBuffer.Size;
-			ImFluent::DrawIcon("\xEE\x9C\x8D", iconMin, iconMax, NavigationGlyphSize, palette.textSecondary);
+			ImFluent::DrawIcon("\uf2a3", iconMin, iconMax, NavigationGlyphSize, palette.textSecondary);
 			const float angle = motion.chevron.value * 3.14159265F;
 			const float cosine = std::cos(angle), sine = std::sin(angle);
 			const ImVec2 center((iconMin.x + iconMax.x) * 0.5F, (iconMin.y + iconMax.y) * 0.5F);

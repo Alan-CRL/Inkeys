@@ -433,6 +433,8 @@
     "Language":
     {
       "N": "Language",
+      "Harmony": "This software uses HarmonyOS Sans.",
+      "Noto": "Japanese text uses Noto Sans JP and Korean text uses Noto Sans KR.",
       "UI":
       {
         "N": "UI Language",

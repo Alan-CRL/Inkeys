@@ -436,6 +436,8 @@ inline constexpr struct I18nKeyRoot
         struct Node__SettingsUI__Language
         {
             const char* N = "SettingsUI/Language/N";
+            const char* Harmony = "SettingsUI/Language/Harmony";
+            const char* Noto = "SettingsUI/Language/Noto";
             struct Node__SettingsUI__Language__UI
             {
                 const char* N = "SettingsUI/Language/UI/N";

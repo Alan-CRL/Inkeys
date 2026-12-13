@@ -629,7 +629,7 @@ namespace Inkeys::UI::Setting::ComponentEditor
 				const float glyphLeft = capsule.Min.x + padding;
 				const float textLeft = glyphLeft + glyph + gap;
 				list->PushClipRect(capsule.Min, capsule.Max, true);
-				ImFluent::DrawIcon(list, "\ue74d", {glyphLeft, centerY - glyph / 2},
+				ImFluent::DrawIcon(list, "\uf34c", {glyphLeft, centerY - glyph / 2},
 					{glyphLeft + glyph, centerY + glyph / 2}, 16.0F, ink);
 				const float textWidth = (std::min)(labelWidth + 1, capsule.Max.x - padding - textLeft);
 				if (textWidth > 0)

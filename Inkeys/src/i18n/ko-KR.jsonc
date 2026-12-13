@@ -433,6 +433,8 @@
     "Language":
     {
       "N": "언어",
+      "Harmony": "이 소프트웨어는 HarmonyOS Sans 글꼴을 사용합니다.",
+      "Noto": "일본어에는 Noto Sans JP를, 한국어에는 Noto Sans KR을 사용합니다.",
       "UI":
       {
         "N": "표시 언어",

@@ -1507,16 +1507,13 @@
   <ItemGroup>
     <Font Include="src\ttf\HarmonyOS_SansSC_Bold.ttf" />
     <Font Include="src\ttf\HarmonyOS_SansTC_Bold.ttf" />
-    <Font Include="src\ttf\HarmonyOS_Sans_Condensed_Bold.ttf" />
-    <Font Include="src\ttf\HarmonyOS_Sans_Condensed_Regular.ttf" />
     <Font Include="src\ttf\HarmonyOS_Sans_SC_Regular.ttf" />
     <Font Include="src\ttf\HarmonyOS_Sans_TC_Regular.ttf" />
     <Font Include="src\ttf\NotoSansJP-Regular.ttf" />
     <Font Include="src\ttf\NotoSansJP-Bold.ttf" />
     <Font Include="src\ttf\NotoSansKR-Regular.ttf" />
     <Font Include="src\ttf\NotoSansKR-Bold.ttf" />
-    <Font Include="src\ttf\icomoon.ttf" />
-    <Font Include="src\ttf\Segoe Fluent Icons.ttf" />
+    <Font Include="src\ttf\FluentSystemIcons-Regular.ttf" />
   </ItemGroup>
   <ItemGroup>
     <FxCompile Include="Inkeys\UI\RenderPipeline\Assets\ImGui\imgui_ps.hlsl">

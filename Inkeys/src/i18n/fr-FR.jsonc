@@ -433,6 +433,8 @@
     "Language":
     {
       "N": "Langue",
+      "Harmony": "Ce logiciel utilise la police HarmonyOS Sans.",
+      "Noto": "Le japonais utilise Noto Sans JP et le coréen Noto Sans KR.",
       "UI":
       {
         "N": "Langue de l’interface",

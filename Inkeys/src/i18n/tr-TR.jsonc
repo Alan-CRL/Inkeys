@@ -433,6 +433,8 @@
     "Language":
     {
       "N": "Dil",
+      "Harmony": "Bu yazılım HarmonyOS Sans yazı tipini kullanır.",
+      "Noto": "Japonca için Noto Sans JP, Korece için Noto Sans KR kullanılır.",
       "UI":
       {
         "N": "Arayüz dili",

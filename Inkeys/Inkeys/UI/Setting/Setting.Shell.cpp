@@ -1,6 +1,5 @@
 ﻿#include "Setting.Pages.h"
 #include "imfluent/imfluent_internal.h"
-#include "imfluent/imfluent_icons.h"
 #include "imgui/imgui_internal.h"
 #include "../../../IdtI18n.h"
 #include "../../../IdtI18nKeys.g.h"
@@ -92,13 +91,13 @@ namespace Inkeys::UI::Setting::Design
 	bool RenderDebugButton(const LayoutRect& bounds, bool selected, NavigationState& state, float foregroundAlpha)
 	{
 		return RenderCaptionRouteButton(bounds, selected, state, foregroundAlpha,
-			"##setting-debug", ImFluentIcon_Bug, nullptr);
+			"##setting-debug", "\ue206", nullptr);
 	}
 
 	bool RenderFeedbackButton(const LayoutRect& bounds, bool selected, NavigationState& state, float foregroundAlpha)
 	{
 		return RenderCaptionRouteButton(bounds, selected, state, foregroundAlpha,
-			"##setting-feedback", ImFluentIcon_Feedback, nullptr);
+			"##setting-feedback", "\uf5d2", nullptr);
 	}
 
 	NavigationAction RenderNavigationPane(const ShellGeometry& geometry,
@@ -151,8 +150,8 @@ namespace Inkeys::UI::Setting::Design
 			&& !ImGui::IsMouseClicked(ImGuiMouseButton_Left)) state.mouseReleaseBarrier = false;
 		struct Entry { PageId page; const char* key; const char* glyph; };
 		const std::array topEntries{
-			Entry{ PageId::Home, I18nKey.SettingsUI.Home.N, "\ue80f" },
-			Entry{ PageId::Language, I18nKey.SettingsUI.Language.N, "\uf2b7" }
+			Entry{ PageId::Home, I18nKey.SettingsUI.Home.N, "\uf480" },
+			Entry{ PageId::Language, I18nKey.SettingsUI.Language.N, "\uf833" }
 		};
 		auto navigate = [&](NavigationDestination destination, bool dismissOverlay = true) {
 			destination = NormalizeDestination(destination);
@@ -231,7 +230,7 @@ namespace Inkeys::UI::Setting::Design
 			ImFluent::PushStyleColor(ImFluentCol_ElevationControlBottom, IM_COL32(0, 0, 0, 0));
 			toggled = Button("##pane-toggle", { Pixels(sections.menu.Width()), Pixels(sections.menu.Height()) });
 			ImFluent::PopStyleColor(7);
-			ImFluent::DrawIcon("\ue700", menuOrigin,
+			ImFluent::DrawIcon("\uf560", menuOrigin,
 				{ menuOrigin.x + Pixels(sections.menu.Width()), menuOrigin.y + Pixels(sections.menu.Height()) },
 				NavigationGlyphSize, TextPrimary);
 			if (expanded)
@@ -334,7 +333,7 @@ namespace Inkeys::UI::Setting::Design
 						ImDrawList* dl = ImGui::GetWindowDrawList();
 						const int firstVertex = dl->VtxBuffer.Size;
 						const ImVec2 min(group.chevronBounds.left, group.chevronBounds.top), max(group.chevronBounds.right, group.chevronBounds.bottom);
-						ImFluent::DrawIcon("\ue70d", min, max, NavigationGlyphSize, TextSecondary);
+						ImFluent::DrawIcon("\uf2a3", min, max, NavigationGlyphSize, TextSecondary);
 						const float angle = (childReveal - 1.0F) * 1.5707963F;
 						const float cosine = std::cos(angle), sine = std::sin(angle);
 						const ImVec2 center((min.x + max.x) * 0.5F, (min.y + max.y) * 0.5F);
@@ -439,7 +438,7 @@ namespace Inkeys::UI::Setting::Design
 			const float footerTop = sections.footer.top;
 			divider(sections.separators[1], footerTop);
 			setPosition(sections.footerItems[0], footerTop);
-			if (navItem("##community", IA(I18nKey.SettingsUI.Community.N).c_str(), false, "\ue716", !expanded))
+			if (navItem("##community", IA(I18nKey.SettingsUI.Community.N).c_str(), false, "\uf5a8", !expanded))
 				result.kind = NavigationActionKind::Community;
 			state.footerBounds[0] = ItemBounds();
 			setPosition(sections.footerItems[1], footerTop);
@@ -452,18 +451,18 @@ namespace Inkeys::UI::Setting::Design
 			state.footerBounds[1] = ItemBounds();
 			// 保留普通导航背景，赞助图标与文字共用选中条的亮蓝主题色。
 			const auto& sponsorBounds = state.footerBounds[1];
-			ImFluent::DrawIcon("\ue789", { sponsorBounds.left + Pixels(8.0F), sponsorBounds.top },
+			ImFluent::DrawIcon("\uf537", { sponsorBounds.left + Pixels(8.0F), sponsorBounds.top },
 				{ sponsorBounds.left + Pixels(32.0F), sponsorBounds.bottom }, NavigationGlyphSize, sponsorBlue);
 			if (sponsorPressed) navigate({ PageId::Support });
 			markSelected(sponsorSelected); ImGui::PopID();
 			divider(sections.separators[2], footerTop);
 			setPosition(sections.footerItems[2], footerTop);
-			if (navItem("##restart", IA(I18nKey.SettingsUI.RestartSoftware.N).c_str(), false, "\ue72c", !expanded))
+			if (navItem("##restart", IA(I18nKey.SettingsUI.RestartSoftware.N).c_str(), false, "\uf13d", !expanded))
 				result.kind = NavigationActionKind::Restart;
 			state.footerBounds[2] = ItemBounds();
 			setPosition(sections.footerItems[3], footerTop);
 			ImFluent::PushStyleColor(ImFluentCol_TextPrimary, GetPalette().criticalText);
-			if (navItem("##exit", IA(I18nKey.SettingsUI.ExitSoftware.N).c_str(), false, "\ue711", !expanded))
+			if (navItem("##exit", IA(I18nKey.SettingsUI.ExitSoftware.N).c_str(), false, "\uf369", !expanded))
 				result.kind = NavigationActionKind::Exit;
 			state.footerBounds[3] = ItemBounds(); ImFluent::PopStyleColor();
 		}

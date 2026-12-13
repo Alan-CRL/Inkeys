@@ -433,6 +433,8 @@ namespace Inkeys::UI::Setting::Design
 	};
 	enum class CicdAction { None, Run, Repository };
 	CicdAction RenderCicdDetails(const CicdContent& content);
+	[[nodiscard]] const char* LanguageGreeting(int localeIndex) noexcept;
+	void RenderLanguagePoster(int localeIndex);
 	void RenderSponsorThanks(const char* text, float widthPixels);
 	enum class FeedbackAction { None, Issues, Questionnaire, Community, Contact };
 	FeedbackAction RenderFeedback(ImTextureID qrTexture, float qrAspect, ImTextureID githubTexture = 0);

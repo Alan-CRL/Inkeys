@@ -433,6 +433,8 @@
     "Language":
     {
       "N": "语言",
+      "Harmony": "本软件使用 HarmonyOS Sans 字体。",
+      "Noto": "日语和韩语分别使用 Noto Sans JP 和 Noto Sans KR 字体。",
       "UI":
       {
         "N": "界面语言",

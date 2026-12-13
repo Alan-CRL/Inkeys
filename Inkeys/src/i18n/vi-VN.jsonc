@@ -433,6 +433,8 @@
     "Language":
     {
       "N": "Ngôn ngữ",
+      "Harmony": "Phần mềm này sử dụng phông chữ HarmonyOS Sans.",
+      "Noto": "Tiếng Nhật dùng Noto Sans JP và tiếng Hàn dùng Noto Sans KR.",
       "UI":
       {
         "N": "Ngôn ngữ giao diện",

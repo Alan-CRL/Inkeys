@@ -433,6 +433,8 @@
     "Language":
     {
       "N": "Limbă",
+      "Harmony": "Acest program folosește fontul HarmonyOS Sans.",
+      "Noto": "Pentru japoneză se folosește Noto Sans JP, iar pentru coreeană, Noto Sans KR.",
       "UI":
       {
         "N": "Limba interfeței",

@@ -477,7 +477,7 @@ namespace Inkeys::UI::Setting::Design
 			if (!text || !*text) return;
 			const auto metrics = Metrics(style);
 			const float slot = Pixels(metrics.lineHeight), inset = showIcon ? InfoTextInset(style) : 0.0F;
-			if (showIcon) ImFluent::DrawIcon("\uf167", position, { position.x + slot, position.y + slot }, metrics.size, Accent);
+			if (showIcon) ImFluent::DrawIcon("\uf4a2", position, { position.x + slot, position.y + slot }, metrics.size, Accent);
 			TextAt(text, { position.x + inset, position.y }, (std::max)(1.0F, widthPixels - inset), style, TextPrimary);
 		}
 	}
@@ -1238,7 +1238,7 @@ namespace Inkeys::UI::Setting::Design
 		const bool changed = Slider("##slider", &value, minimum, maximum, format ? format : "%.2f");
 		active = ImGui::IsItemActive();
 		ImGui::SetCursorScreenPos({ bounds.right - resetSize, bounds.top });
-		reset = IconButton("##reset", "\xee\x9c\xac", { resetSize, resetSize });
+		reset = IconButton("##reset", "\uf13d", { resetSize, resetSize });
 		if (resetTooltip && ImGui::IsItemHovered()) ImFluent::SetItemTooltip("%s", resetTooltip);
 		return changed;
 	}
@@ -2427,7 +2427,7 @@ namespace Inkeys::UI::Setting::Design
 		const float width = ImGui::GetContentRegionAvail().x;
 		SettingRow(id, title, description, glyph, 24.0F, 24.0F, [&](const LayoutRect& bounds)
 			{
-				ImFluent::DrawIcon("\ue76c", { bounds.left, bounds.top }, { bounds.right, bounds.bottom }, 12.0F, TextSecondary);
+				ImFluent::DrawIcon("\uf2b0", { bounds.left, bounds.top }, { bounds.right, bounds.bottom }, 12.0F, TextSecondary);
 			}, Card, Stroke, iconTexture, iconTint, false, note);
 		const ImVec2 next = ImGui::GetCursorScreenPos();
 		ImGui::SetCursorScreenPos(origin);
@@ -2602,7 +2602,7 @@ namespace Inkeys::UI::Setting::Design
 		const ImU32 fill = GetPalette().notice[std::clamp(severity,
 			static_cast<int>(ImFluentInfoSeverity_Informational), static_cast<int>(ImFluentInfoSeverity_Critical))];
 		bool clicked = false;
-		SettingRow(id, title, description, "\ue946", actionLabel ? ButtonWidth(actionLabel) : 0.0F,
+		SettingRow(id, title, description, "\uf4a3", actionLabel ? ButtonWidth(actionLabel) : 0.0F,
 			actionLabel ? ControlHeight : 0.0F, [&](const LayoutRect& bounds)
 			{
 				if (actionLabel)

@@ -384,7 +384,7 @@ namespace
 				const auto measure = Design::MeasureRow(actualWidth,180,32);
 				const int firstVertex = ImGui::GetWindowDrawList()->VtxBuffer.Size;
 				int endText = firstVertex, calls = 0; Sample sample;
-				Design::SettingRow("attention", "Screen drawing", description,"\ue713",180,32,
+				Design::SettingRow("attention", "Screen drawing", description,"\uf6a9",180,32,
 					[&](const LayoutRect& bounds) { ++calls; sample.action=bounds; endText=ImGui::GetWindowDrawList()->VtxBuffer.Size;
 						ImGui::Dummy({bounds.Width(),bounds.Height()}); }, Design::Card,Design::Stroke,0,IM_COL32_WHITE,false,note);
 				ImGui::PushID("attention"); sample.reveal=ImGui::GetStateStorage()->GetFloat(ImGui::GetID("##description-value")); ImGui::PopID();
@@ -463,7 +463,7 @@ namespace
 					}
 					ImFluent::PopFont();
 					ImGui::PushFont(fonts.back(),Design::CaptionText.size);
-					const auto* info=ImGui::GetFontBaked()->FindGlyphNoFallback(static_cast<ImWchar>(0xf167));
+					const auto* info=ImGui::GetFontBaked()->FindGlyphNoFallback(static_cast<ImWchar>(0xf4a2));
 					const float iconWidth=info?info->X1-info->X0:0,iconHeight=info?info->Y1-info->Y0:0;
 					ImGui::PopFont();
 					checks.Expect(icons==4 && Near(iconInk.Width(),iconWidth,0.6F)&&Near(iconInk.Height(),iconHeight,0.6F),"one blue information glyph uses the Caption icon size");
@@ -512,13 +512,13 @@ namespace
 				const float top=ImGui::GetCursorScreenPos().y;
 				switch(kind)
 				{
-				case 0: Design::ToggleRow("toggle","Title","Explanation","\ue713",toggle,note);break;
-				case 1: Design::ComboRow("combo","Title","Explanation","\ue713",selected,{"Option one","Option two"},note);break;
-				case 2: Design::SliderRow("slider","Title","Explanation","\ue713",value,0,5,active,"%.1f",note);break;
-				case 3: Design::SliderIntRow("integer","Title","Explanation","\ue713",integer,0,5,active,"%d",note);break;
-				case 4: Design::ButtonRow("button","Title","Explanation","\ue713","Apply",false,note);break;
-				case 5: Design::ButtonGroupRow("buttons","Title","Explanation","\ue713",{{"first","Apply"},{"second","Reset"}},note);break;
-				case 6: Design::NavigationRow("navigation","Title","Explanation","\ue713",0,IM_COL32_WHITE,note);break;
+				case 0: Design::ToggleRow("toggle","Title","Explanation","\uf6a9",toggle,note);break;
+				case 1: Design::ComboRow("combo","Title","Explanation","\uf6a9",selected,{"Option one","Option two"},note);break;
+				case 2: Design::SliderRow("slider","Title","Explanation","\uf6a9",value,0,5,active,"%.1f",note);break;
+				case 3: Design::SliderIntRow("integer","Title","Explanation","\uf6a9",integer,0,5,active,"%d",note);break;
+				case 4: Design::ButtonRow("button","Title","Explanation","\uf6a9","Apply",false,note);break;
+				case 5: Design::ButtonGroupRow("buttons","Title","Explanation","\uf6a9",{{"first","Apply"},{"second","Reset"}},note);break;
+				case 6: Design::NavigationRow("navigation","Title","Explanation","\uf6a9",0,IM_COL32_WHITE,note);break;
 				}
 				heights[withNote]=ImGui::GetCursorScreenPos().y-top;
 				const float infoTop=ImGui::GetCursorScreenPos().y;
@@ -596,7 +596,7 @@ namespace
 						std::vector<LayoutRect> controls;
 						bool changed = false;
 						const int previousCalls = calls;
-						Design::SettingRow("responsive", title.c_str(), description.c_str(), "\ue922", actionWidth, actionHeight,
+						Design::SettingRow("responsive", title.c_str(), description.c_str(), "\ueb76", actionWidth, actionHeight,
 							[&](const LayoutRect& bounds) {
 								++calls; action = bounds;
 								// Combo 的灰色箭头不是说明字形；在唯一 action 绘制前截取文本顶点。
@@ -717,7 +717,7 @@ namespace
 								checks.Expect(!Design::Button("Next", { bounds.Width(), bounds.Height() }), "following card has no idle action");
 							});
 						if (kind == 2)
-							checks.Expect(Design::ButtonGroupRow("public-group", "Actions", nullptr, "\ue922",
+							checks.Expect(Design::ButtonGroupRow("public-group", "Actions", nullptr, "\ueb76",
 								{ { "restore", "Restore defaults" }, { "export", "Export configuration" },
 								{ "more", "More options" } }) == -1, "the actual public wrapping-group row creates no idle event");
 					}
@@ -905,7 +905,7 @@ namespace
 				const char* options[]{ "默认设置 Agpqy", "Traditional Chinese option" };
 				Design::SettingRow("general.sample", "保持工具在最前端 Agpqy",
 					"较短的置顶间隔会增加资源消耗。Long English settings descriptions remain readable.",
-					"\xEE\xA0\x8F", kind == 0 ? 72.0F : kind == 1 ? 76.0F : 240.0F,
+					"\uf480", kind == 0 ? 72.0F : kind == 1 ? 76.0F : 240.0F,
 					32.0F, [&](const LayoutRect& bounds)
 					{
 						++calls;
@@ -994,12 +994,12 @@ namespace
 			if (kind == 0)
 			{
 				bool value = false;
-				Design::ToggleRow("##vi-toggle-caption", sample.title.c_str(), sample.description.c_str(), "\ue718", value);
+				Design::ToggleRow("##vi-toggle-caption", sample.title.c_str(), sample.description.c_str(), "\uf601", value);
 			}
 			else if (kind == 1)
 				Design::Notice("##vi-notice-caption", sample.title.c_str(), sample.description.c_str(), ImFluentInfoSeverity_Informational);
 			else
-				Design::SettingRow("##vi-row-caption", sample.title.c_str(), sample.description.c_str(), "\ue737", 0, 0, [](const LayoutRect&) {});
+				Design::SettingRow("##vi-row-caption", sample.title.c_str(), sample.description.c_str(), "\ue05c", 0, 0, [](const LayoutRect&) {});
 			const float bottom = ImGui::GetCursorScreenPos().y - Design::Pixels(Design::RowGap);
 			ImFluent::PushFont(ImFluentTextStyle_Caption);
 			auto* baked = ImGui::GetFontBaked(); const float glyphScale = ImGui::GetFontSize() / baked->Size;
@@ -1463,7 +1463,7 @@ namespace
 				bool activated = false;
 				if (kind == 0)
 				{
-					activated = Design::ButtonGroupRow("actions", "Actions", nullptr, "\xee\xa0\x8f",
+					activated = Design::ButtonGroupRow("actions", "Actions", nullptr, "\uf480",
 						{ { "reset", "Reset" }, { "cancel", "取消" }, { "options", "Options" } }) != -1;
 					groupHeights[widthIndex] = (ImGui::GetCursorScreenPos().y - origin.y) / scale;
 					if (verify)
@@ -1508,7 +1508,7 @@ namespace
 				else if (kind == 4) Design::PageContentStart();
 				else if (kind == 5) Design::SectionHeader("A section can be the final item");
 				else if (kind == 6)
-					activated = Design::NavigationRow("navigation", "Navigate to details", description, "\xee\xa0\x8f");
+					activated = Design::NavigationRow("navigation", "Navigate to details", description, "\uf480");
 				else
 				{
 					if (Design::BeginCard("card"))
@@ -3074,7 +3074,7 @@ namespace
 				}
 				// 复用标准 i 字形定位；其后紧跟 Caption 正文，校验本帧期望提示的真实字形。
 				ImGui::PushFont(icons, CaptionText.size);
-				const auto* info = ImGui::GetFontBaked()->FindGlyphNoFallback(static_cast<ImWchar>(0xf167));
+				const auto* info = ImGui::GetFontBaked()->FindGlyphNoFallback(static_cast<ImWchar>(0xf4a2));
 				std::vector<int> noteStarts;
 				if (info) for (int index = 0; index + 3 < page->DrawList->VtxBuffer.Size; ++index)
 				{
@@ -8073,14 +8073,14 @@ namespace
 						position(regions.footerItems[i], regions.footer.top); ImGui::PushID(i);
 						if (i == 1) {
 							auto* list = ImGui::GetWindowDrawList(); const int first = list->VtxBuffer.Size;
-							checks.Expect(!Design::AccentNavigationItem("##sponsor", "Sponsor", false, "\ue789", !expanded), "idle sponsor has no action");
+							checks.Expect(!Design::AccentNavigationItem("##sponsor", "Sponsor", false, "\uf537", !expanded), "idle sponsor has no action");
 							checks.Expect(VertexBounds(list, first, ImFluent::GetColorU32(ImFluentCol_AccentFillDefault), true).Width() > 0,
 								"real sponsor wrapper keeps accent fill in compact and expanded modes");
 						} else if (i == 3) {
 							auto* list = ImGui::GetWindowDrawList(); const int first = list->VtxBuffer.Size;
 							const auto red = Design::GetPalette().criticalText;
 							ImFluent::PushStyleColor(ImFluentCol_TextPrimary, red);
-							ImFluent::NavItemEx("item", "Close", false, "\ue711", !expanded); ImFluent::PopStyleColor();
+							ImFluent::NavItemEx("item", "Close", false, "\uf369", !expanded); ImFluent::PopStyleColor();
 							checks.Expect(VertexBounds(list, first, red, true).Width() > 0,
 								"real close text/icon uses the light/dark critical foreground without changing its background");
 						} else ImFluent::NavItemEx("item", "Fixed action", false, nullptr, !expanded);
@@ -8100,8 +8100,8 @@ namespace
 	void CheckAppearanceIconSet(Checks& checks, ImFont* icons)
 	{
 		// 外观页行图标与“恢复默认”按钮：主题、透明度、动画速率与缩放分区使用的全部码位。
-		constexpr std::array<ImWchar, 10> codes{ 0xE790, 0xE771, 0xEF1F, 0xE8A9,
-			0xE768, 0xEC4A, 0xE72C, 0xE706, 0xE737, 0xE9A6 };
+		constexpr std::array<ImWchar, 10> codes{ 0xf2f5, 0xf592, 0xf2f7, 0xf133,
+			0xf605, 0xed9b, 0xf13d, 0xf8a1, 0xe05c, 0xe0cf };
 		ImGui::PushFont(icons, Design::NavigationGlyphSize);
 		for (const ImWchar code : codes)
 		{
@@ -8113,8 +8113,8 @@ namespace
 
 	void CheckSidebarIconSet(Checks& checks, ImFont* icons, float scale)
 	{
-		constexpr std::array<ImWchar, 16> codes{ 0xE80F, 0xF2B7, 0xE7B8, 0xEE56,
-			0xE74C, 0xE70B, 0xE765, 0xE9D9, 0xEC4A, 0xE81E, 0xE946, 0xE716, 0xE789, 0xE72C, 0xE711, 0xEDA2 };
+		constexpr std::array<ImWchar, 16> codes{ 0xf480, 0xf833, 0xe1bb, 0xf4a7,
+			0xe9e8, 0xf56b, 0xf4b8, 0xe9dc, 0xed9b, 0xf4cb, 0xf4a3, 0xf5a8, 0xf537, 0xf13d, 0xf369, 0xe6e3 };
 		ImFluent::SetIconFont(icons);
 		for (std::size_t index = 0; index < codes.size(); ++index)
 		{
@@ -8169,7 +8169,7 @@ namespace
 
 		ImGui::CalcTextSize("主页");
 		ImGui::PushFont(icons, Design::NavigationGlyphSize);
-		const auto* glyph = ImGui::GetFontBaked()->FindGlyphNoFallback(0xE80F);
+		const auto* glyph = ImGui::GetFontBaked()->FindGlyphNoFallback(0xf480);
 		const ImFontGlyph iconShape = glyph ? *glyph : ImFontGlyph{};
 		ImGui::PopFont();
 		checks.Expect(glyph && glyph->Visible, "navigation uses the bundled Fluent icon face");
@@ -8179,11 +8179,11 @@ namespace
 			auto* list = ImGui::GetWindowDrawList();
 			ImGui::SetCursorScreenPos(ImVec2(4.0F * scale, 230.0F * scale));
 			const int openFirst = list->VtxBuffer.Size;
-			ImFluent::NavItemEx("nav.open", "主页", true, "\xEE\xA0\x8F", false);
+			ImFluent::NavItemEx("nav.open", "主页", true, "\uf480", false);
 			const auto open = GlyphDrawBounds(list, openFirst, iconShape);
 			ImGui::SetCursorScreenPos(ImVec2(4.0F * scale, 280.0F * scale));
 			const int compactFirst = list->VtxBuffer.Size;
-			ImFluent::NavItemEx("nav.compact", "主页", true, "\xEE\xA0\x8F", true);
+			ImFluent::NavItemEx("nav.compact", "主页", true, "\uf480", true);
 			const auto compact = GlyphDrawBounds(list, compactFirst, iconShape);
 			checks.Expect(open.Width() > 0.0F && compact.Width() > 0.0F
 				&& Near(open.left + open.Width() * 0.5F,
@@ -8197,7 +8197,7 @@ namespace
 
 namespace
 {
-	void CheckLocaleTextAndSelector(Checks& checks, ImFont* regular, ImFont* strong, ImFont* icons, float scale)
+	void CheckLocaleTextAndSelector(Checks& checks, ImFont* regular, ImFont* strong, ImFont* icons, float scale, int localeIndex)
 	{
 		Design::BindTextFonts(regular, strong); ImFluent::SetIconFont(icons);
 		std::vector<std::string> labels;
@@ -8231,8 +8231,26 @@ namespace
 			}
 			int selected = Inkeys::Localization::DisplayIndexForLocale(9);
 			Design::ComboRow("##language-ui", IA(I18nKey.SettingsUI.Language.UI.Select).c_str(),
-				IA(I18nKey.SettingsUI.Language.UI.SelectE).c_str(), "\ue774", selected, labels);
+				IA(I18nKey.SettingsUI.Language.UI.SelectE).c_str(), "\uf45a", selected, labels);
 			checks.Expect(Inkeys::Localization::LocaleIndexForDisplay(selected) == 9, "sorted twenty-language combo renders without changing saved preference");
+			// 检查真实卡片顶点，防止语言或宽度改变后中心偏移，或署名被卡片裁掉。
+			auto* host = ImGui::GetCurrentWindow();
+			Design::RenderLanguagePoster(localeIndex);
+			ImGuiWindow* card = nullptr;
+			for (auto* child : host->DC.ChildWindows)
+				if (child->ChildId == host->GetID("##language-poster")) card = child;
+			checks.Expect(card && card->ParentWindow == host, "language page contains its font poster");
+			if (card)
+			{
+				const auto title = VertexBounds(card->DrawList, 0, Design::GetPalette().accent, true);
+				const auto notice = VertexBounds(card->DrawList, 0, Design::TextPrimary, true);
+				const auto credit = VertexBounds(card->DrawList, 0, Design::TextSecondary, true);
+				checks.Expect(title.Width() > 0 && Near((title.left + title.right) * .5F, card->Rect().GetCenter().x, 2 * scale)
+					&& title.bottom < notice.top && notice.Height() > 0 && notice.bottom <= credit.top
+					&& credit.Height() > 0 && credit.bottom <= card->ClipRect.Max.y + 1
+					&& credit.left >= card->ClipRect.Min.x - 1 && credit.right <= card->ClipRect.Max.x + 1,
+					"centered greeting and visible font credits fit the language poster");
+			}
 			for (ImFont* font : { regular, strong })
 			{
 				ImGui::PushFont(font, Design::BodyText.size);
@@ -8253,6 +8271,8 @@ namespace
 					};
 				for (const auto& [key, text] : I18n::i18n) checkText(text, key.c_str());
 				for (const auto& label : labels) checkText(label, "language selector");
+				for (const int index : Inkeys::Localization::DisplayOrder)
+					checkText(Design::LanguageGreeting(index), "language poster");
 				ImGui::PopFont();
 			}
 			ImFluent::PopFont(); ImGui::End(); ImGui::Render(); CheckDrawData(checks);
@@ -8275,7 +8295,7 @@ namespace
 				ImGui::PushID("##language-choice"); comboId = ImGui::GetID("##select"); ImGui::PopID();
 				popupId = ImHashStr("##fl_cb_popup", 0, comboId);
 				if (Design::ComboRow("##language-choice", IA(I18nKey.SettingsUI.Language.UI.Select).c_str(),
-					IA(I18nKey.SettingsUI.Language.UI.SelectE).c_str(), "\ue774", selected, labels))
+					IA(I18nKey.SettingsUI.Language.UI.SelectE).c_str(), "\uf45a", selected, labels))
 				{
 					requested = Inkeys::Localization::LocaleIndexForDisplay(selected);
 					saved = requested; ++changes;
@@ -8367,7 +8387,7 @@ namespace
 			{
 				const auto title=IA(row.title),description=row.description?IA(row.description):std::string{},note=row.note?IA(row.note):std::string{};
 				bool value=false;
-				drawRow(row.title,[&]{Design::ToggleRow("##localized-toggle",title.c_str(),row.description?description.c_str():nullptr,"\uecaa",value,row.note?note.c_str():nullptr);});
+				drawRow(row.title,[&]{Design::ToggleRow("##localized-toggle",title.c_str(),row.description?description.c_str():nullptr,"\uee65",value,row.note?note.c_str():nullptr);});
 				checks.Expect(!value,"localized component/plugin copy audit never changes an option");
 			}
 			const auto licenseTitle=IA(d.LicenseTitle),licenseBody=IA(d.LicenseDescription);
@@ -8393,10 +8413,10 @@ namespace
 			for(const auto& item:library)
 			{
 				const auto title=IA(item.title),shortText=IA(item.shortText),description=IA(item.description),note=item.note?IA(item.note):std::string{};
-				drawRow(item.description,[&]{Design::SettingRow("##localized-library-row",title.c_str(),description.c_str(),"\ue710",32.0F,32.0F,
+				drawRow(item.description,[&]{Design::SettingRow("##localized-library-row",title.c_str(),description.c_str(),"\uf109",32.0F,32.0F,
 					[](const LayoutRect&){},Design::Card,Design::Stroke,0,IM_COL32_WHITE,false,item.note?note.c_str():nullptr);});
 				drawRow(item.shortText,[&]{
-					Design::ComponentCardSpec spec;spec.title=title.c_str();spec.description=shortText.c_str();spec.glyph="\ue710";spec.actionGlyph="\ue710";
+					Design::ComponentCardSpec spec;spec.title=title.c_str();spec.description=shortText.c_str();spec.glyph="\uf109";spec.actionGlyph="\uf109";
 					checks.Expect(!Design::ComponentCard("##localized-library-card",spec,
 						{Design::Pixels(Design::ComponentCardMinimumWidth),Design::Pixels(Design::ComponentCardHeight)}),
 						"localized component card audit never triggers its action");});
@@ -8415,7 +8435,7 @@ namespace
 			const auto intervalTitle=IA(d.IntervalTitle),intervalDescription=IA(d.IntervalDescription);
 			const std::vector<std::string> intervals{IA(d.IntervalShort),IA(d.IntervalMediumShort),IA(d.IntervalMedium),IA(d.IntervalMediumLong),IA(d.IntervalLong)};
 			int selected=3;
-			drawRow(d.IntervalTitle,[&]{Design::ComboRow("##localized-ddb-interval",intervalTitle.c_str(),intervalDescription.c_str(),"\ue916",selected,intervals);});
+			drawRow(d.IntervalTitle,[&]{Design::ComboRow("##localized-ddb-interval",intervalTitle.c_str(),intervalDescription.c_str(),"\ued88",selected,intervals);});
 			checks.Expect(selected==3,"localized DDB interval audit keeps the selected value");
 		}
 		io.DisplaySize=previousSize;
@@ -8513,7 +8533,7 @@ namespace
 					// 实际控件放入与每列相同宽度的child，避免借用整张图的正文预算。
 					ImGui::BeginChild(static_cast<ImGuiID>(100+col),{width,230*scale},ImGuiChildFlags_None,ImGuiWindowFlags_NoSavedSettings);
 					Design::ToggleRow("##font-preview-toggle",IA(I18nKey.SettingsUI.Design.EdgeLighting).c_str(),
-						IA(I18nKey.SettingsUI.Design.EdgeLightingDescription).c_str(),"\ue774",value);
+						IA(I18nKey.SettingsUI.Design.EdgeLightingDescription).c_str(),"\uf45a",value);
 					ImGui::EndChild();ImGui::PopItemWidth();
 					Design::BindTextFonts(faces[0].design[0],faces[0].design[1]);
 					Design::TextAt("Legacy / caption",{x,735*scale},width,ImFluentTextStyle_Caption,Design::TextSecondary);
@@ -8636,11 +8656,6 @@ namespace
 		std::filesystem::create_directories(output);
 		std::ofstream csv(output/"page-metrics.csv");
 		std::unordered_map<std::string,size_t> baselineBytes;
-		FontData legacySymbols{ "icomoon.ttf", {} };
-		std::ifstream symbolStream(directory/legacySymbols.name,std::ios::binary);
-		legacySymbols.bytes.assign(std::istreambuf_iterator<char>(symbolStream),{});
-		checks.Expect(!legacySymbols.bytes.empty(),"load actual legacy merged symbol font");
-		if(legacySymbols.bytes.empty()) return;
 		csv<<"locale,scale,dark,page,loader,cpu_atlas_bytes,gpu_atlas_logical_bytes,glyph_top,glyph_bottom,glyph_advance,body_height,metric_size,metric_missing_glyphs,imgui_live_including_cpu_atlas,ft_live,total_runtime_without_common_sources,actual_warm_frames,stable_samples,fixed_120,boundary24_total,plateau24_matches_final\n";
 		for(const auto& locale:Inkeys::Localization::Locales)
 		for(float scale:{1.0F,1.25F,1.5F,1.875F,2.0F,4.0F})
@@ -8659,13 +8674,12 @@ namespace
 				if(candidate) { Design::ConfigureFreeTypeAtlas(*io.Fonts);char snap[4]{};GetEnvironmentVariableA("INKEYS_FONT_SNAP_BASELINE",snap,4);if(snap[0]=='1')io.Fonts->FontLoaderFlags|=ImGuiFreeTypeLoaderFlags_SnapAscentToPixelGrid; }
 				ImGui::GetStyle().FontScaleDpi=scale; Design::ApplyPalette(dark);
 				ImFont* faces[4]{};
-				static constexpr ImWchar excluded[]{0xe81e,0xe81e,0};
 				for(int role=0;role<4;++role)
 				{
 					const int weight=role%2; const bool design=role>=2;
 					auto add=[&](int source,bool merge) {
 						auto config=candidate?Design::FreeTypeTextFontConfig(source>=4,design?Design::TextFontRole::Design:Design::TextFontRole::Legacy,primary>=4):FrozenStbFontConfig(scale,source>=4,design,primary>=4);
-						config.MergeMode=merge; config.GlyphExcludeRanges=excluded;
+						config.MergeMode=merge;
 						return io.Fonts->AddFontFromMemoryTTF(sources[source].bytes.data(),static_cast<int>(sources[source].bytes.size()),30,&config);
 					};
 					faces[role]=add(primary+weight,false);
@@ -8676,8 +8690,6 @@ namespace
 						merge.FontDataOwnedByAtlas=false; merge.PixelSnapH=true; merge.MergeMode=true;
 						merge.FontLoader=ImFontAtlasGetFontLoaderForStbTruetype(); merge.GlyphOffset.y=10;
 						io.Fonts->AddFontFromMemoryTTF(sources.back().bytes.data(),static_cast<int>(sources.back().bytes.size()),36,&merge);
-						merge.GlyphOffset.y=4;
-						io.Fonts->AddFontFromMemoryTTF(legacySymbols.bytes.data(),static_cast<int>(legacySymbols.bytes.size()),32,&merge);
 					}
 				}
 				auto iconConfig=Design::IconFontConfig(scale); iconConfig.FontLoader=ImFontAtlasGetFontLoaderForStbTruetype();
@@ -8727,9 +8739,9 @@ namespace
 						if(geometry.versionVisible) ImGui::GetWindowDrawList()->AddText({geometry.version.left+(geometry.version.Width()-versionSize.x)*.5F,geometry.version.top+(geometry.version.Height()-versionSize.y)*.5F},Design::TextPrimary,version);
 						ImFluent::PopFont();
 						ImGui::PushFont(faces[0],TitleBarCaptionGlyphSizeDip);
-						ImGui::GetWindowDrawList()->AddText({geometry.minimize.left+12*scale,10*scale},Design::TextPrimary,"\xee\xa4\xa1");
-						ImGui::GetWindowDrawList()->AddText({geometry.maximize.left+12*scale,10*scale},Design::TextPrimary,"\xee\xa4\xa2");
-						ImGui::GetWindowDrawList()->AddText({geometry.close.left+12*scale,10*scale},Design::TextPrimary,"\xee\xa2\xbb");
+						ImGui::GetWindowDrawList()->AddText({geometry.minimize.left+12*scale,10*scale},Design::TextPrimary,"\uebd1");
+						ImGui::GetWindowDrawList()->AddText({geometry.maximize.left+12*scale,10*scale},Design::TextPrimary,"\ueb76");
+						ImGui::GetWindowDrawList()->AddText({geometry.close.left+12*scale,10*scale},Design::TextPrimary,"\uf36a");
 						ImGui::PopFont();
 						Design::BindTextFonts(faces[2],faces[3]);
 						ImFluent::PushFont(ImFluentTextStyle_Body);
@@ -8744,7 +8756,8 @@ namespace
 							auto* languageHost=ImGui::GetCurrentWindow(); ImGui::PushID("##language");
 							const ImGuiID comboId=ImGui::GetID("##select"); ImGui::PopID();
 							languagePopup=ImHashStr("##fl_cb_popup",0,comboId);
-							Design::ComboRow("##language",IA(I18nKey.SettingsUI.Language.UI.Select).c_str(),IA(I18nKey.SettingsUI.Language.UI.SelectE).c_str(),"\ue774",selection,labels);
+							Design::ComboRow("##language",IA(I18nKey.SettingsUI.Language.UI.Select).c_str(),IA(I18nKey.SettingsUI.Language.UI.SelectE).c_str(),"\uf45a",selection,labels);
+							Design::RenderLanguagePoster(savedSelection);
 							if(page==0 && frame==2) {
 								ImGui::FocusWindow(languageHost);
 								ImGui::SetNavID(comboId,ImGuiNavLayer_Main,languageHost->NavRootFocusScopeId,ImRect({0,0},{100*scale,32*scale}));
@@ -8890,7 +8903,7 @@ int RunSettingDesignTests(bool copyOnly, bool eraserOnly, bool attentionOnly, bo
 		{ "NotoSansJP-Bold.ttf", {} },
 		{ "NotoSansKR-Regular.ttf", {} },
 		{ "NotoSansKR-Bold.ttf", {} },
-		{ "Segoe Fluent Icons.ttf", {} },
+		{ "FluentSystemIcons-Regular.ttf", {} },
 	} };
 	for (auto& source : sources)
 	{
@@ -9119,7 +9132,8 @@ int RunSettingDesignTests(bool copyOnly, bool eraserOnly, bool attentionOnly, bo
 			{
 				checks.Expect(LoadNavigationLabels(fontDirectory, locale.codeUtf8), "reorganized settings load actual language resources");
 				const auto fontIndex = localeFontIndex(locale);
-				CheckLocaleTextAndSelector(checks, localeFonts[fontIndex], localeFonts[fontIndex + 1], fonts.back(), scale);
+				CheckLocaleTextAndSelector(checks, localeFonts[fontIndex], localeFonts[fontIndex + 1], fonts.back(), scale,
+					static_cast<int>(&locale - Inkeys::Localization::Locales.data()));
 				if (std::strcmp(locale.codeUtf8, "vi-VN") == 0)
 					CheckVietnameseCaptionClipping(checks, localeFonts[fontIndex], localeFonts[fontIndex + 1], fonts.back(), scale);
 				CheckLocalizedComponentAndPluginRows(checks, localeFonts[fontIndex], localeFonts[fontIndex + 1], fonts.back(), scale);

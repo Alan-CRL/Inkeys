@@ -46,7 +46,6 @@
 #define IDR_TTF3                        258
 #define IDB_PNG33                       259
 #define IDB_PNG34                       261
-#define IDR_TTF4                        262
 #define IDB_PNG35                       263
 #define IDB_PNG37                       265
 #define IDB_PNG39                       268
@@ -66,8 +65,6 @@
 #define IDR_UI7                         292
 #define IDB_PNG40                       293
 #define IDB_PNG43                       294
-#define IDR_TTF5                        295
-#define IDR_TTF6                        296
 #define IDR_TTF7                        297
 #define IDR_TTF8                        298
 #define IDR_SHADERS1                    299

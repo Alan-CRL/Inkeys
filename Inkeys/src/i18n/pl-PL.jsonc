@@ -433,6 +433,8 @@
     "Language":
     {
       "N": "Język",
+      "Harmony": "Ten program używa czcionki HarmonyOS Sans.",
+      "Noto": "Tekst japoński jest wyświetlany czcionką Noto Sans JP, a koreański czcionką Noto Sans KR.",
       "UI":
       {
         "N": "Język interfejsu",
