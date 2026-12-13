@@ -140,7 +140,12 @@ export namespace Inkeys::UI::Bar
 			}
 			else
 			{
-				if (!IsExtensionBarButtonId(entry.Id)) continue;
+				// 已退役的内置组件（IslandCaller 1 与 IslandCaller IpcLite，后者改由第三方插件提供）：
+				// 读入时直接丢弃，不让它们作为未知按钮留在布局里；不映射到插件的组件 ID。
+				static constexpr std::string_view retiredIds[]{
+					"Component.ShortcutButton.RollCall.IslandCaller1",
+					"Component.ShortcutButton.RollCall.IslandCaller2" };
+				if (!IsExtensionBarButtonId(entry.Id) || std::ranges::find(retiredIds, std::string_view(entry.Id)) != std::end(retiredIds)) continue;
 				if (it != catalog.end() && (!it->second.entity || it->second.zone != Segment::B1 ||
 					(!it->second.allowMultiple && !singletons.insert(entry.Id).second))) continue;
 			}

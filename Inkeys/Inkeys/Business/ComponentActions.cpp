@@ -1,4 +1,4 @@
-module;
+﻿module;
 
 #include <windows.h>
 #include <exdisp.h>
@@ -10,7 +10,6 @@ module;
 
 module Inkeys.Business.ComponentActions;
 import Inkeys.Helper.SecRandom;
-import Inkeys.Helper.IslandCaller;
 
 namespace
 {
@@ -63,7 +62,6 @@ namespace
 	};
 
 	AsyncComponentAction quickDraw;
-	AsyncComponentAction islandCaller;
 
 	void OpenComponentUri(const wchar_t* uri)
 	{
@@ -121,9 +119,6 @@ namespace Inkeys::Business
 			keybd_event(VK_F4, 0, KEYEVENTF_KEYUP, 0);
 			keybd_event(VK_MENU, 0, KEYEVENTF_KEYUP, 0);
 			return;
-		case BuiltInComponentAction::IslandCallerIpcLite:
-			islandCaller.Start([](std::stop_token token) { Inkeys::IslandCaller::Call(token); });
-			return;
 		case BuiltInComponentAction::SecRandomDirect:
 			OpenComponentUri(L"secrandom://direct_extraction");
 			return;
@@ -150,7 +145,6 @@ namespace Inkeys::Business
 
 	void ShutdownComponentActions()
 	{
-		islandCaller.Shutdown();
 		quickDraw.Shutdown();
 	}
 }

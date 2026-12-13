@@ -1,4 +1,4 @@
-export module Inkeys.Business.ComponentActions;
+﻿export module Inkeys.Business.ComponentActions;
 
 export namespace Inkeys::Business
 {
@@ -11,7 +11,6 @@ export namespace Inkeys::Business
 		LockWorkStation,
 		Escape,
 		AltF4,
-		IslandCallerIpcLite,
 		SecRandomDirect,
 		SecRandomQuickDraw,
 		SecRandomQuickDrawCompat,

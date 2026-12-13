@@ -2159,9 +2159,6 @@
     <ClCompile Include="Inkeys\Helper\Helper.SecRandom.cppm">
       <Filter>Modules\Inkeys\Helper</Filter>
     </ClCompile>
-    <ClCompile Include="Inkeys\Helper\Helper.IslandCaller.cppm">
-      <Filter>Modules\Inkeys\Helper</Filter>
-    </ClCompile>
     <ClCompile Include="Inkeys\Helper\Helper.Thread.cppm">
       <Filter>Modules\Inkeys\Helper</Filter>
     </ClCompile>
@@ -3330,9 +3327,6 @@
       <Filter>资源文件</Filter>
     </None>
     <None Include="src\UI\compAltF4.svg">
-      <Filter>资源文件</Filter>
-    </None>
-    <None Include="src\UI\compRollCallSingle.svg">
       <Filter>资源文件</Filter>
     </None>
     <None Include="src\UI\compRollCallQuick.svg">

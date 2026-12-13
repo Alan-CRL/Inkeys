@@ -101,7 +101,10 @@ IInkeysPolicy ───────────────► 策略中心 Plug
 
 - 清单：ID `hickorytrail.islandcaller`，名称 IslandCaller，`authors` 为 AlanCRL 与 HickoryTrail（邮箱暂不填），`sdk` 0.2.0，带 `settings`。
 - 启动时注册一个按钮（本地 ID `call`，图标为从宿主移过来的 `compRollCallSingle.svg`）。
-- 点击（在工作线程上）：连 `\\.\pipe\IslandCaller.Lite`，连接预算 100 毫秒；一次写入 JSON 请求；读到对方关闭连接为止，最多等 5 秒；失败写一条警告日志。
+- 点击：连 `\\.\pipe\IslandCaller.Lite`，连接预算 100 毫秒；一次写入 JSON 请求；读到对方关闭连接为止，最多等 5 秒；失败写一条警告日志。
+  - 请求放在插件自己的一个后台线程上（同一时间最多一个，在途时再点只记一条信息日志、不排队），不占工作线程；`OnShutdown` 时取消并等它结束。原因：宿主退出只给插件 3 秒（`Plugin.Host.cpp` 的 `ShutdownTimeoutMs`），而请求最多等 5 秒，放在工作线程上会让退出回调超时（2026-12-13 开工时定）。
+  - 请求里的 `count` 取设置项“点名人数”，`clientName` 沿用宿主的 `AlanCRL.Inkeys3`。
+  - 按钮文字按宿主语言（`GetLanguage`）取：`zh` 开头用中文，否则用英文。
 - **管道读写用共享实现**（用户 2026-12-13）：把宿主的 `Helper/NamedPipe.h`（PR 278 抽出的那份，只依赖 Windows 与标准库）复制进插件仓库使用，文件头注明来源与许可证。插件是独立的 DLL，不能直接调用宿主内部代码，所以是复制而不是链接；它是 GPLv3 代码，这也是插件用 GPL-3.0 的原因。协议部分取自 `Helper.IslandCaller.cppm`。
 - 设置项：点名人数（整数，1–10，默认 1）；“IslandCaller 未运行时禁用按钮”（开关，默认开）。开关打开时用定时器每 3 秒探测一次管道是否存在（`WaitNamedPipeW`，不建立连接），据此设置按钮的启用状态。
 - 用 SDK 的 `Inkeys.Plugin.props/targets` 生成与调试；SDK 路径用相对路径或环境变量给出。

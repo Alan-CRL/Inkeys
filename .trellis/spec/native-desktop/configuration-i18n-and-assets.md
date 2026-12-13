@@ -256,13 +256,13 @@ SetDebugOptions(config.Debug.Enable, config.Debug.ShowFrameRate);
   - `UI.Bar.ExtensionButtons`（大、小尺寸共享 B1 / More）：`{ "Id": string, "Size": ..., "Visible": bool }[]`，`Visible` 缺省 `true`
   - `UI.Bar.FixedButtonsA2`（大尺寸 A2）：同 A1 元素形态
   - `UI.Bar.CompactFixedButtonsA1` / `UI.Bar.CompactFixedButtonsA2`（小尺寸 A1/A2）：同 A1 元素形态
-- 注册后、首次 Load 前初始化布局。15 个旧开关仅供启动导入（IslandCaller 1 已移除；IslandCaller IpcLite 沿用 `IslandCaller2` 的配置键与组件 ID，不再调用 URL 协议），按定义顺序前二追加 B1、其余追加 More。已有同 ID 可见副本保留，全部隐藏时原位启用首份。已有项占用导入序号。资源缺失不影响导入。
+- 注册后、首次 Load 前初始化布局。14 个旧开关仅供启动导入（IslandCaller 1 与 IslandCaller IpcLite 已移除，后者改由第三方插件 `hickorytrail.islandcaller` 提供），按定义顺序前二追加 B1、其余追加 More。已有同 ID 可见副本保留，全部隐藏时原位启用首份。已有项占用导入序号。资源缺失不影响导入。
 - 导入与规范化共用一次整组替换和一次启动期保存（启动初始化不在渲染回调中，沿用旧 Load 的启动保存）。初始化完成前拒绝设置提交。默认布局无修正且全关时跳过保存。启动写失败保留完整内存布局、不设待写状态：磁盘仍有旧开关，下次启动按同一规则重新导入，其后任意完整配置写入也会带上新布局。启动与编辑由 `layoutApplyMutex` 串行化；渲染读取独立的已提交布局快照，不取该锁、不等待写盘。
 - 设置页按 B1/More 中的存在性显示组件开关（含隐藏）。打开时 AutoAdd 统计 B1 普通组件，包括重复、隐藏、缺席插件；少于两项追加 B1，否则追加 More。关闭时删除两段里全部同 ID 项。
 - `ReadBarLayout()` 返回已应用 `SizeMode` 的模型。ApplyBarLayout 按该尺寸核对 expected，只更新该尺寸的 A1/A2 和共享 B 区，然后整组替换内存配置并发布已提交布局，**不写盘**：设置页运行在共享渲染线程，调用方在 `Applied` 后调用 `QueueConfigWrite()`，由设置业务 worker 写出最新完整配置（见 rendering-and-ui.md 的渲染线程写盘禁令）。返回 `Applied / Unchanged / Stale`；同值提交为 `Unchanged`；只清旧开关、布局不变时为 `Applied` 但不请求重载。布局实际变化时由 RenderFrame 在空闲检查前消费原子请求：先置命中暂停、递增布局代次，再 `Load()`。换档调用 `ConsumeLayoutReload(nextSize)`，沿同一命中暂停、代次和 `Load()` 路径应用新尺寸。`ApplyBarLayout` / `ApplyPanelLayout` 的调用与换档必须在同一串行渲染调度器执行，写回使用校验时捕获的尺寸。`Reset(size)` 恢复该尺寸的 A1/A2 与共享 B 区并清空旧开关，保留另一尺寸的 A 区和显示偏好。
 - ApplyPanelLayout 核对已提交的 expected，逐表规范化后替换内存配置并发布快照；仅请求面板重排帧。**不写盘**；调用方在 `Applied` 后排队保存。启动时面板和主栏共用一次替换与保存。
 - **重载期间的交互安全**：被替换的重复项实例进入退休列表，在下一次帧成功呈现、新命中表发布后才释放（避免地址复用让新克隆继承旧矩形），同时解除命中暂停。命中冻结时记录布局代次；暂停期间或代次在冻结中途变化时不给按钮命中。按下手势保存冻结时的代次，抬起时实例不在当前活动组或代次已变则不执行动作——即使两次提交合并后实例被复用也成立。不得用合成 `WM_CANCELMODE` 取消整个交互会话（会关闭颜色选择器等无关面板）。
-- 固定按钮和 Setting 使用注册单例。15 个内置组件和用户线按条目从注册原型克隆，绑定自身 localState。同段同 ID 的重复组在位置、数量和显隐均稳定时复用原实例。按下和悬停持有强引用，抬起核对源组，双击用弱引用核对原对象。
+- 固定按钮和 Setting 使用注册单例。14 个内置组件和用户线按条目从注册原型克隆，绑定自身 localState。同段同 ID 的重复组在位置、数量和显隐均稳定时复用原实例。按下和悬停持有强引用，抬起核对源组，双击用弱引用核对原对象。
 - 内置组件注册 ID 使用非 `Inkeys.` 的稳定点分形式，例如 `Component.ShortcutButton.Appliance.Explorer`。注册项同时保存设置页分类/名称、`UI` 类型 SVG 资源名（`comp*`，见 [bar-icons.md](bar-icons.md)）、栏内短文字和点击动作；注册顺序单独保存，不依赖 `unordered_map` 遍历顺序。
 - 按钮图标载荷可为 SVG 或 PNG；内置组件自 2026-11 起全部为主题占位色 SVG，PNG 路径当前无内置使用者但保留。SVG 继续走主题着色和内容切换；PNG 复用 SVG 的布局/透明度动画状态并由 `UiPNGClass` 绘制。两者的 D2D 位图都属于当前 device generation；设备 epoch 切换或 `D2DERR_RECREATE_TARGET` 时，必须通过 `UIRendering::DiscardDeviceResources()` 重置 `svgMap`、`pngMap` 及注册按钮的 SVG/PNG 缓存，再由下一帧按原始 SVG 文本或 PNG 解码像素重新上传。缓存清理覆盖所有实例，包括等待下一成功帧释放的退休副本。
 - 本地化更新原型和活动副本（包括 More 和隐藏项）。设备丢失沿 NotifyFrameTargetDiscarded → ResetIconCaches 清理注册对象、所有当前副本、交界线和 More 的 SVG/PNG 位图，保留源载荷。
@@ -287,7 +287,7 @@ SetDebugOptions(config.Debug.Enable, config.Debug.ShowFrameRate);
 - A 区先移除历史 Divider。忽略允许重复项后的成员必须恰为该尺寸 required 集合的排列，缺项、重复、错区、多余、未知或缺少必需注册描述时仅该尺寸的该区回完整默认。成功时按含用户线的原序写回注册尺寸。
 - A 区不持久化用户 Visible；A 元素若误带 `Visible` 则忽略并剥离写回。A 的默认 `userVisible` 仅来自注册写死值；Geometry 注册默认可见，但选择模式通过运行时 `hide` 隐藏。
 - 已注册条目的持久化 `Size` 恒为注册默认，schema 默认必须与注册默认一致；缺省/非法/非默认均纠正为注册默认并写回，**不**因 Size 触发 A 区整区重置。后续设置 UI 可开放用户改 Size。
-- B 区：顺序 + Visible；符合扩展 ID 规则的未知/已卸载插件 ID **永久保留**且不渲染；未注册的 `Inkeys.*` 与非法 ID 格式误入 B 时剔除；已注册官方 Setting、MoreBoundary 和扩展单例只取第一条。
+- B 区：顺序 + Visible；符合扩展 ID 规则的未知/已卸载插件 ID **永久保留**且不渲染；例外是已退役的内置组件 ID `Component.ShortcutButton.RollCall.IslandCaller1` 与 `…IslandCaller2`，`FromConfig` 读入时丢弃（不映射到插件的组件 ID），启动规范化随之写回；未注册的 `Inkeys.*` 与非法 ID 格式误入 B 时剔除；已注册官方 Setting、MoreBoundary 和扩展单例只取第一条。
 - 旧 `UI.Bar.ButtonLayout` 单数组：仅当三个新字段都缺失时拆分迁移；其中 Divider 丢弃不迁入；迁移后 A 仍走严校验，B 保留扩展项 Visible。含旧单数组的配置在首次启动可能写盘两次（拆分一次、布局初始化一次），此后收敛。
 - 仅在旧 ButtonLayout 拆分路径将 A1 的 `Select, Draw, Eraser, Geometry, Recall, Clean` 这一精确旧默认顺序迁移为当前默认；其他 required 集合的合法自定义排列保持原顺序。
 - 发版新增 A 区 required 官方按钮：旧配置缺新 ID → 该 A 区整区重置默认；不猜测新按钮插入点。

@@ -166,6 +166,28 @@ namespace
 		Check(saved.extension.size() == 6 && saved.extension[4] == BarExtensionButtonLayoutEntry{ Id::MoreBoundary }
 			&& saved.extension[5].Id == Id::Setting, "missing boundary repaired at B1 tail");
 	}
+	void TestRetiredComponents()
+	{
+		// 已退役的 IslandCaller 1 / IslandCaller IpcLite：B1 与 More、可见与隐藏都在读入时丢弃，其余条目不变。
+		const std::string retired1 = "Component.ShortcutButton.RollCall.IslandCaller1";
+		const std::string retired2 = "Component.ShortcutButton.RollCall.IslandCaller2";
+		auto values = ToConfig(Reset());
+		values.extension = { { retired2 }, { "plugin.one" }, { retired1, large, false }, { "missing.plugin", large, false },
+			{ Id::MoreBoundary }, { retired1 }, { "plugin.multi" }, { retired2, large, false }, { Id::Setting } };
+		const BarLayoutEntries expectedB1{ { "plugin.one" }, { "missing.plugin", large, false } };
+		const BarLayoutEntries expectedMore{ { "plugin.multi", narrow }, { Id::Setting } };
+		for (auto size : { BarSizeMode::Large, BarSizeMode::Compact })
+		{
+			const auto parsed = FromConfig(values, Catalog(), size);
+			Check(parsed[Segment::B1] == expectedB1 && parsed[Segment::More] == expectedMore,
+				"retired IslandCaller IDs are dropped from B1 and More, other entries untouched");
+		}
+		// 启动规范化后的扩展区与原值不同，现有的启动保存会把清理结果写回。
+		const auto normalized = NormalizeBarLayoutForStartup(values, Catalog(), {}, false);
+		Check(normalized.extension != values.extension && std::ranges::none_of(normalized.extension,
+			[&](const auto& entry) { return entry.Id == retired1 || entry.Id == retired2; }),
+			"startup normalization removes retired IDs so the existing startup save persists it");
+	}
 	void TestEditingAndReset()
 	{
 		auto catalog = Catalog();
@@ -266,12 +288,12 @@ namespace
 	{
 		const std::vector<std::string> ids = { BarComponentId::Explorer, BarComponentId::Taskmgr, BarComponentId::Control,
 			BarComponentId::Desktop, BarComponentId::LockWorkStation, BarComponentId::Keyboardesc, BarComponentId::KeyboardAltF4,
-			BarComponentId::IslandCaller2, BarComponentId::SecRandom1, BarComponentId::SecRandom2,
+			BarComponentId::SecRandom1, BarComponentId::SecRandom2,
 			BarComponentId::SecRandom2Compat, BarComponentId::NamePicker, BarComponentId::ClassislandSettings,
 			BarComponentId::ClassislandProfile, BarComponentId::ClassislandClassswap };
 		for (const auto& id : ids)
 			Check(ImportLegacy(Reset(), { id })[Segment::B1] == BarLayoutEntries{ { id } }, "individual legacy flags");
-		for (const auto& enabled : { ids, std::vector<std::string>{ ids[4], ids[8], ids[14] }, std::vector<std::string>{} })
+		for (const auto& enabled : { ids, std::vector<std::string>{ ids[4], ids[8], ids[13] }, std::vector<std::string>{} })
 		{
 			auto expected = Reset();
 			for (size_t i = 0; i < enabled.size(); ++i)
@@ -293,6 +315,7 @@ int RunBarLayoutModelTests()
 	TestPlacementMatrix();
 	TestFixedZones();
 	TestExtensionCodecModel();
+	TestRetiredComponents();
 	TestEditingAndReset();
 	TestLegacyImport();
 	TestSizePresets();

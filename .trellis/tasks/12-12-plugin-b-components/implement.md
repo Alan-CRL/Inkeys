@@ -57,7 +57,7 @@
   - 三种新输入行；详情子页按声明绘制。
   - `inkeys.settings` 服务与事件投递。
 - [ ] **B6 清单作者字段**：`author` 改为数组 `authors`（名字加选填邮箱）；解析、设置页显示、Schema、文档、Hello 与模板的清单、无界面测试。
-- [ ] **B7 IslandCaller**
+- [x] **B7 IslandCaller**（2026-12-13 完成，待实机）
   - 新建 `D:\Project\Inkeys\PlugIn\IslandCaller`（需用户同意 `git init`），复制 `NamedPipe.h` 并注明来源，写插件并生成三种架构。
   - 宿主侧按 `design.md` 第 7 节删除内置组件，清理旧 ID，更新测试与规范，i18n 20 个语言同步并跑 `i18n.ps1 check`。
 - [ ] **B8 示例、文档、规范**：Hello 扩充；SDK 三份新文档与设置 Schema；`plugin-host.md` 等规范更新；新增界面文字的 20 个语言。
@@ -243,3 +243,17 @@
     - 截图：`%TEMP%\inkeys-codex\plugin\shots\preview-unknown-button.png`（组件页预览里“文件管理器”与“控制面板”之间一个灰显的问号加“未知”，已看过）。
   - 未做或未验证：没有启动设置窗口，未知按钮在真实组件页里的拖动（宿主的指针路径）、垃圾桶删除、提示气泡都只有离屏用例（直接调用预览的抓起与放下接口和布局函数）；规范里“未知 ID 保留且不渲染”“组件页不可见”等说法（`configuration-i18n-and-assets.md`、`settings-component-editor.md`）与 `design.md` 的对应条目没有改。
 - **2026-12-13 晚**：用户实机确认阶段 1、2 与未知按钮都没有问题，并要求把到此为止的改动提交一次（主仓库与 SDK 仓库各一个提交，均不推送）。接手入口见本目录 `handoff.md`。下一步是阶段 3（IslandCaller），开工前需用户再次同意。
+- **2026-12-13 阶段 3**（IslandCaller 插件；宿主删除内置组件、清理退役 ID）
+  - 插件仓库 `D:\Project\Inkeys\PlugIn\IslandCaller`（`git init -b main`，无远程，未提交）：`src/IslandCaller.cpp`、`src/NamedPipe.h`（与宿主那份除文件头外逐字节相同，来源提交 `ec2fcffe`）、`plugin.json`（版本 1.0.0，顶层英文、`locales` 给 `zh-CN`）、`settings.json`（`count` 1–10 默认 1；`disable-when-offline` 默认开）、`icons/call.svg`（即 `compRollCallSingle.svg`）、`LICENSE`（GPL-3.0，随插件携带）、`README.md`、`.gitignore`、`.gitattributes`、`IslandCaller.sln/.vcxproj`（SDK 默认 `..\SDK\`，可用环境变量 `INKEYS_PLUGIN_SDK` 指定）。
+    - 点名请求在插件自己的 `std::jthread` 上，同一时间一个，在途时再点只记信息；`OnShutdown` 取消并等待（假宿主实测挂起时退出回调 0 毫秒返回）。写读共用 5 秒期限，从连接成功算起。
+    - IslandCaller 回复后调用 `DisconnectNamedPipe`，客户端读到 `ERROR_PIPE_NOT_CONNECTED`，`DiscardUntilEof` 只认 `ERROR_BROKEN_PIPE`；插件里把前者也当作正常结束（宿主原实现吞掉所有失败，所以没暴露）。成功日志写作“已发出、已断开”，因为协议没有可靠的成功标志。
+    - 探测：`WaitNamedPipeW(path, 1)`，成功或 `ERROR_SEM_TIMEOUT` 算存在；启动时先探一次，之后每 3 秒，只在变化时 `SetEnabled`；请求在途时跳过。不能用“连上就断开”的探测（IslandCaller 读到 0 字节会退出整个 IPC 服务）。
+    - 按钮文字：宿主语言以 `zh` 开头用简体中文，否则英文（繁体用户看到简体，未处理）。
+  - 宿主（`feature/plugin`，未提交；两项删除经 `git rm` 已在暂存区）：删除 `Helper.IslandCaller.cppm`、`compRollCallSingle.svg` 及其在 `.rc`、工程与筛选器里的登记；`ComponentActions` 去掉 `IslandCallerIpcLite` 与后台实例（通用 `AsyncComponentAction` 保留）；`Other.Config` 去掉 ID 常量、配置键与旧开关导入；`Bar.Button.cpp` 去掉注册与语言刷新；`Setting.cpp` 去掉组件库条目与写死的“IslandCaller”页签，分组号 SecRandom 3、NamePicker 4、ClassIsland 5、插件 6，ClassIsland 协议提示改按第 5 页；四个 i18n 键（20 个语言、快照、键头文件，经 `i18n.ps1 sync` 在副本上核对一致）；测试清单五处（`bar_layout_model_tests.cpp` 末项下标 14→13）；规范四份。`ComponentActions.cpp/.cppm` 原无 BOM，按规则补上（`/utf-8` 已开启，语义不变）。
+    - 退役 ID 清理：`Bar.LayoutModel.cppm` 的 `FromConfig` B 区分支里，在未知按钮判定之前丢弃 `…RollCall.IslandCaller1/2`；启动规范化发现变化即写回。新用例 `TestRetiredComponents`。旧配置键 `UI.Bar.ShortcutButton.RollCall.IslandCaller2` 在 `AutoClean` 关闭时会原样留在 `main.json`（不再读取，未清理）。
+  - 验证：
+    - 插件：Debug、Release 的 ARM64、x64、Win32 生成通过，0 警告（`out\logs\`）；收尾小改后 Debug 三种架构重新生成通过。假宿主（`out\harness\`，ARM64）五个场景通过：管道不存在、正常回复后断开、直接关句柄、挂起时退出、6 秒超时。`--plugin-host-test` 是为 Hello 写的，对本插件只有清单、加载、限时退出、退出后撤组件几项有意义且通过。
+    - 宿主：`Debug | ARM64` 构建 0 错误（`build-3b.log`）；`--plugin-only` 0 失败；`--no-window --setting-home-only` 无失败；`--bar-eraser-offscreen-test` 0 失败；`i18n.ps1 check` 全部 PASS；`--no-window` 全集退出码 0、无 `FAIL`（`headless\no-window-stage3.log`，363 秒）。补 BOM 后重新构建见 `build-3c.log`。
+    - `trellis-check` 只读检查：无阻塞、无重要问题；采纳了成功日志措辞、清单默认语言、许可证携带、README 说明、补 BOM 五条。
+  - 部署：插件 Debug 布局已复制到 `Build\ARM64\Debug\Inkeys\Plugin\hickorytrail.islandcaller`（需在插件页启用）。
+  - 未做或未验证：没有启动主窗口；本机没有 ClassIsland / IslandCaller，真实点名未验证；探测在 IslandCaller 每次请求后重建管道的空档可能误灰最多 3 秒（未加防抖）；IslandCaller 以管理员运行时探测为存在、点击会被拒绝。

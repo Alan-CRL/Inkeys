@@ -8436,7 +8436,7 @@ namespace
 		const auto& d=I18nKey.SettingsUI.PlugIn.DesktopDrawpadBlocker;
 		const struct {const char* title;const char* description=nullptr;const char* note=nullptr;} rows[]{
 			{c.ExplorerTitle},{c.TaskManagerTitle},{c.ControlPanelTitle},{c.ShowDesktopTitle},{c.LockScreenTitle},
-			{c.EscapeTitle},{c.AltF4Title},{c.IslandCaller2Title,c.IslandCallerRequirement},
+			{c.EscapeTitle},{c.AltF4Title},
 			{c.SecRandom1Title,c.SecRandomUrlRequirement},{c.SecRandom2Title,c.SecRandomIpcRequirement},{c.SecRandom2CompatTitle,c.SecRandomUrlRequirement},
 			{c.NamePickerTitle,c.NamePickerRequirement},{c.ClassIslandSettingsTitle},{c.ClassIslandProfileTitle},
 			{c.ClassIslandSwapTitle,c.ClassIslandSwapNote},
@@ -8492,7 +8492,6 @@ namespace
 				{c.ControlPanelTitle,c.ControlPanelShort,c.ControlPanelDescription},{c.ShowDesktopTitle,c.ShowDesktopShort,c.ShowDesktopDescription},
 				{c.LockScreenTitle,c.LockScreenShort,c.LockScreenDescription},{c.EscapeTitle,c.EscapeShort,c.EscapeDescription},
 				{c.AltF4Title,c.AltF4Short,c.AltF4Description},
-				{c.IslandCaller2Title,c.IslandCaller2Short,c.IslandCaller2Description,c.IslandCallerRequirement},
 				{c.SecRandom1Title,c.SecRandom1Short,c.SecRandom1Description,c.SecRandomUrlRequirement},
 				{c.SecRandom2Title,c.SecRandom2Short,c.SecRandom2Description,c.SecRandomIpcRequirement},
 				{c.SecRandom2CompatTitle,c.SecRandom2CompatShort,c.SecRandom2CompatDescription,c.SecRandomUrlRequirement},

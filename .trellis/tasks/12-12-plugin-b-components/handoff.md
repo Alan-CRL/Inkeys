@@ -11,7 +11,7 @@
   - 第 2 步的阶段 1、2 及追加改动：本次提交（`git log -1` 可见，标题 `feat(plugin): add plugin bar components and declarative settings`）。
   - SDK 仓库 `D:\Project\Inkeys\PlugIn\SDK`（分支 `main`，无远程）：`15b88fa`（0.1.0）与本次的 0.2.0 提交。
 - 用户已实机确认：骨架、阶段 1（主栏组件）、阶段 2（声明式设置项）、未知按钮，都“没有问题”。
-- **用户的下一步指示**：压缩对话后再继续；继续时从阶段 3 开始，**开工前要再得到用户明确同意**（含在 `D:\Project\Inkeys\PlugIn\IslandCaller` 新建目录并 `git init`）。
+- **2026-12-13 夜更新**：阶段 3 已实现并按用户指示提交（主仓库标题 `feat(plugin): move IslandCaller out of the host into a plugin`；插件仓库 `D:\Project\Inkeys\PlugIn\IslandCaller` 首个提交），都未推送。**用户决定阶段 3 的实机延后、先继续推进**，下一步内容由用户另行给出；最终集成前须提醒用户补测 IslandCaller（真实点名、未运行时变灰、关闭探测后点击不卡并有警告日志）。
 
 ## 2. 八个阶段（用户 2026-12-13 批准“总体按顺序”）
 
@@ -19,7 +19,7 @@
 |---|---|---|
 | 1 主栏组件 | 完成、已实机、已提交 | 接口 0.2.0；`Plugin.BarCatalog`；四个主栏实例同步；SVG 与 PNG 图标；组件库“插件”分类；`authors` 数组；未知按钮；插件 ID 保留前缀 `Component` |
 | 2 声明式设置项 | 完成、已实机、已提交 | `Plugin.Settings`；清单 `settings` 字段；三种新输入行；详情页按声明绘制；`inkeys.settings` 服务与事件 |
-| 3 IslandCaller | **下一个，未开工** | 见第 3 节 |
+| 3 IslandCaller | 完成、已提交、实机延后 | 见第 3 节与 `implement.md` 阶段 3 记录；用户决定先推进，实机后补 |
 | 4 策略开关 | 未开工 | 见第 4 节 |
 | 5 收尾 | 未开工 | SDK 文档与宿主规范；全量测试；`trellis-check`；Codex 独立复审（骨架与第 2 步一起）；归档 |
 | 6 .NET 10 加载 | 未规划 | 第 3 步任务 `12-12-plugin-c-dotnet-sdk`；开工前要先定“.NET 10 运行时从哪来”并写设计 |

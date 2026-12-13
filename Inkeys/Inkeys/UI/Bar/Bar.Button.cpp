@@ -1186,10 +1186,6 @@ void BarButtonSetClass::RegisterBuiltInComponents()
 		BuiltInComponentAction::AltF4);
 
 	registerComponent(
-		Inkeys::BarComponentId::IslandCaller2,
-		IW(componentText.RollCallSection).c_str(), IW(componentText.IslandCaller2Title).c_str(), IW(componentLabels.RollCallLabel).c_str(), L"compRollCallSingle",
-		BuiltInComponentAction::IslandCallerIpcLite);
-	registerComponent(
 		Inkeys::BarComponentId::SecRandom1,
 		IW(componentText.RollCallSection).c_str(), IW(componentText.SecRandom1Title).c_str(), IW(componentLabels.RollCallLabel).c_str(), L"compRollCallQuick",
 		BuiltInComponentAction::SecRandomDirect);
@@ -1383,12 +1379,6 @@ void BarButtonSetClass::RefreshLocalizedText()
 		auto& entry = it->second;
 		entry.categoryName = IW(I18nKey.SettingsUI.Component.KeyboardSection);
 		entry.settingsName = IW(I18nKey.SettingsUI.Component.AltF4Title);
-	}
-	if (auto it = registrations.find(Inkeys::BarComponentId::IslandCaller2); it != registrations.end()) {
-		auto& entry = it->second;
-		entry.categoryName = IW(I18nKey.SettingsUI.Component.RollCallSection);
-		entry.settingsName = IW(I18nKey.SettingsUI.Component.IslandCaller2Title);
-		if (entry.button) entry.button->name.SetStringImmediate(IW(I18nKey.UI.Bar.Components.RollCallLabel));
 	}
 	if (auto it = registrations.find(Inkeys::BarComponentId::SecRandom1); it != registrations.end()) {
 		auto& entry = it->second;

@@ -207,7 +207,6 @@ export namespace Inkeys
 			inline constexpr char LockWorkStation[] = "Component.ShortcutButton.System.LockWorkStation";
 			inline constexpr char Keyboardesc[] = "Component.ShortcutButton.Keyboard.Keyboardesc";
 			inline constexpr char KeyboardAltF4[] = "Component.ShortcutButton.Keyboard.KeyboardAltF4";
-			inline constexpr char IslandCaller2[] = "Component.ShortcutButton.RollCall.IslandCaller2";
 			inline constexpr char SecRandom1[] = "Component.ShortcutButton.RollCall.SecRandom1";
 			inline constexpr char SecRandom2[] = "Component.ShortcutButton.RollCall.SecRandom2";
 			inline constexpr char SecRandom2Compat[] = "Component.ShortcutButton.RollCall.SecRandom2Compat";
@@ -596,7 +595,6 @@ GROUP(UI, \
 						X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, KeyboardAltF4, false) \
 					) \
 					GROUP(RollCall, \
-						X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, IslandCaller2, false) \
 						X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, SecRandom1, false) \
 						X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, SecRandom2, false) \
 						X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, SecRandom2Compat, false) \

@@ -5241,14 +5241,13 @@ SettingSessionCoroutine RunSettingSession()
 						{ Inkeys::BarComponentId::LockWorkStation, 2, "\ue72e", component.LockScreenTitle, component.LockScreenShort, component.LockScreenDescription, nullptr },
 						{ Inkeys::BarComponentId::Keyboardesc, 2, "\ue765", component.EscapeTitle, component.EscapeShort, component.EscapeDescription, nullptr },
 						{ Inkeys::BarComponentId::KeyboardAltF4, 2, "\ue765", component.AltF4Title, component.AltF4Short, component.AltF4Description, nullptr },
-						{ Inkeys::BarComponentId::IslandCaller2, 3, "\ue716", component.IslandCaller2Title, component.IslandCaller2Short, component.IslandCaller2Description, component.IslandCallerRequirement },
-						{ Inkeys::BarComponentId::SecRandom1, 4, "\ue716", component.SecRandom1Title, component.SecRandom1Short, component.SecRandom1Description, component.SecRandomUrlRequirement },
-						{ Inkeys::BarComponentId::SecRandom2, 4, "\ue716", component.SecRandom2Title, component.SecRandom2Short, component.SecRandom2Description, component.SecRandomIpcRequirement },
-						{ Inkeys::BarComponentId::SecRandom2Compat, 4, "\ue716", component.SecRandom2CompatTitle, component.SecRandom2CompatShort, component.SecRandom2CompatDescription, component.SecRandomUrlRequirement },
-						{ Inkeys::BarComponentId::NamePicker, 5, "\ue716", component.NamePickerTitle, component.NamePickerShort, component.NamePickerDescription, component.NamePickerRequirement },
-						{ Inkeys::BarComponentId::ClassislandSettings, 6, "\ue713", component.ClassIslandSettingsTitle, component.ClassIslandSettingsShort, component.ClassIslandSettingsDescription, nullptr },
-						{ Inkeys::BarComponentId::ClassislandProfile, 6, "\ue70f", component.ClassIslandProfileTitle, component.ClassIslandProfileShort, component.ClassIslandProfileDescription, nullptr },
-						{ Inkeys::BarComponentId::ClassislandClassswap, 6, "\ue70f", component.ClassIslandSwapTitle, component.ClassIslandSwapShort, component.ClassIslandSwapDescription, component.ClassIslandSwapNote },
+						{ Inkeys::BarComponentId::SecRandom1, 3, "\ue716", component.SecRandom1Title, component.SecRandom1Short, component.SecRandom1Description, component.SecRandomUrlRequirement },
+						{ Inkeys::BarComponentId::SecRandom2, 3, "\ue716", component.SecRandom2Title, component.SecRandom2Short, component.SecRandom2Description, component.SecRandomIpcRequirement },
+						{ Inkeys::BarComponentId::SecRandom2Compat, 3, "\ue716", component.SecRandom2CompatTitle, component.SecRandom2CompatShort, component.SecRandom2CompatDescription, component.SecRandomUrlRequirement },
+						{ Inkeys::BarComponentId::NamePicker, 4, "\ue716", component.NamePickerTitle, component.NamePickerShort, component.NamePickerDescription, component.NamePickerRequirement },
+						{ Inkeys::BarComponentId::ClassislandSettings, 5, "\ue713", component.ClassIslandSettingsTitle, component.ClassIslandSettingsShort, component.ClassIslandSettingsDescription, nullptr },
+						{ Inkeys::BarComponentId::ClassislandProfile, 5, "\ue70f", component.ClassIslandProfileTitle, component.ClassIslandProfileShort, component.ClassIslandProfileDescription, nullptr },
+						{ Inkeys::BarComponentId::ClassislandClassswap, 5, "\ue70f", component.ClassIslandSwapTitle, component.ClassIslandSwapShort, component.ClassIslandSwapDescription, component.ClassIslandSwapNote },
 					};
 					// 插件组件取自进程级目录，只在目录有增删时重取一次（取的是内存快照；设置页在共享渲染线程上，
 					// 这里不读盘、不调用插件）。目录变化时主栏一侧会请求设置页重画。
@@ -5262,7 +5261,7 @@ SettingSessionCoroutine RunSettingSession()
 							pluginLibrary.push_back({ item.id, utf16ToUtf8(item.title), utf16ToUtf8(item.description) });
 						pluginLibraryRevision = revision;
 					}
-					constexpr int pluginGroup = 7;
+					constexpr int pluginGroup = 6;
 					std::vector<ComponentEntry> entries(std::begin(builtinEntries), std::end(builtinEntries));
 					// 只列出桌面主栏实例确实登记为插件组件的那些：与内置组件撞号而被跳过的不列，
 					// 否则同一个 ID 会出现两张卡片。布局里的未知按钮不在目录里，这里自然不出现。
@@ -5315,7 +5314,7 @@ SettingSessionCoroutine RunSettingSession()
 					bool libraryHolding = false;
 					Design::SectionHeader(IA(component.AddSection).c_str());
 					std::vector<std::string> tabs{ IA(component.TabAll), IA(component.BuiltinSection), IA(component.TabDesktop),
-						"IslandCaller", "SecRandom", "NamePicker", "ClassIsland" };
+						"SecRandom", "NamePicker", "ClassIsland" };
 					// 没有任何插件组件时不出现这一栏，页面与没有插件时完全一样。
 					if (pluginEntries) tabs.push_back(IA(component.PluginSection));
 					componentLibraryTab = std::clamp(componentLibraryTab, 0, static_cast<int>(tabs.size()) - 1);
@@ -5364,7 +5363,7 @@ SettingSessionCoroutine RunSettingSession()
 					else
 					{
 						// 专属 Tab：整行条目，说明使用完整段落，前置条件放在补充说明。
-						if (componentLibraryTab == 6)
+						if (componentLibraryTab == 5)
 							Design::Notice("##classisland-protocol-notice", "ClassIsland",
 								IA(component.ClassIslandProtocolNote).c_str(), ImFluentInfoSeverity_Informational);
 						for (const auto& entry : entries)
