@@ -312,6 +312,7 @@ Wrong：根置顶后枚举桌面窗口并逐个补抬覆盖层。Correct：按�
 - `Window::Service::SetClickThrough(role, enabled, stillDesired={})` 在窗口 owner 内核对实际样式并应用；`Window.CanvasPolicy.h` 的生产策略保留未完成的 FRAMECHANGED。调用方不得用共享 HWND/布尔缓存替代真实样式。
 - `PublishProductWorkspace`、`PublishProductPresentationTarget`、`ClearProductPresentationTarget` 的可选 guard 在共享 `productCallMutex` 内执行，与白板权威发布使用同一提交边界。
 - `PptSceneWorkspaceEpoch()` 仅允许 Inactive / Exiting 且没有白板进入意图的偶数 epoch 发布完整 PPT 场景；既有 `PptInputWorkspaceEpoch()` 继续在整个白板事务期间拒绝业务输入。UI 显隐仍依照白板事务，不把场景恢复权限当成控件交互权限。
+- （2026-12-13）进入白板的环境事务从 `whiteboardSwitch.Begin` 之前到写回 committed 之后置 `whiteboardEnteringInFlight`，期间 `PptSceneWorkspaceEpoch()` 一律返回 0：进入中再点白板键会把意图改回 PPT、phase 变 Exiting，但白板尚未提交，若放行 PPT 轮询会走直接发布分支把场景改回 Presentation，Draw3 T2 永远等不到白板帧（12-11 实机卡 83 s）。进入结束后由既有“返回 PPT 暂存页”或普通路径处理新请求。Draw3 侧兜底：T2 正向场景已装好后帧工作区持续 3 s 不是目标即失败回滚并写 `[Draw3Diag][environment] … reason=scene-workspace-overwritten`；sceneReady 未就绪等正常等待不计时。
 - `PresentationSceneNeedsReady()` 包含已有 commandScenePending；`TryLatchPresentationUiReady()` 只锁存当前精确身份的真实 UI commit。Host 在 presentationTargetMutex 内调用，最终 gate 仍需 CPU、UI、加载、停止及事务条件全部满足。
 - 绘制 owner 的 `requestedWorkspace` 与 `requestedPresentationTargetRevision` 只记录最后实际入队的场景，不由旧 ready 回写；`PresentationSceneNeedsDispatch()` 同时核对已呈现工作区与最后请求，返回原场景也能退休过期请求。
 - `CanvasCommand::requireSceneMatch` 仅为普通业务绑定接受时的 workspace/target；最终 PrepareExit 不受其阻塞。

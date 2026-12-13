@@ -274,6 +274,9 @@ namespace
 	std::atomic_bool whiteboardPreviousRequested = false;
 	std::atomic_bool whiteboardNextRequested = false;
 	std::atomic<WhiteboardPhase> whiteboardPhase = WhiteboardPhase::Inactive;
+	// 进入白板的环境事务从开始到结束一直置位。期间即使新请求已把意图改回 PPT（phase=Exiting），
+	// 场景仍归 Draw3 事务所有，PPT 轮询不得直接发布场景或工具，否则 T2 永远等不到白板帧。
+	std::atomic_bool whiteboardEnteringInFlight = false;
 	// 失败按类别独立计时：一类的进展不能清零另一类，避免 Prepare 成功/Complete 反复失败时无限重复显示/隐藏。
 	enum class WorkspaceFailureKind : std::uint8_t { Wait, NativePrepare, NativeComplete, Count };
 	inline constexpr auto WorkspaceNoProgressBudget = std::chrono::seconds(15);
@@ -1900,6 +1903,7 @@ std::uint64_t PptSceneWorkspaceEpoch() noexcept
 	const auto epoch = whiteboardInputEpoch.load(std::memory_order_acquire);
 	const auto phase = whiteboardPhase.load(std::memory_order_acquire);
 	return (epoch & 1U) == 0 && !whiteboardDesired.load(std::memory_order_acquire) &&
+		!whiteboardEnteringInFlight.load(std::memory_order_acquire) &&
 		(phase == WhiteboardPhase::Inactive || phase == WhiteboardPhase::Exiting) ? epoch : 0;
 }
 
@@ -5370,6 +5374,8 @@ void StateMonitoring()
 				}
 				ProjectWorkspaceHandoffLocked();
 			}
+			// committed 已写回后再放开 PPT 场景发布：进入成功时 PPT 轮询走“返回 PPT 暂存页”分支。
+			whiteboardEnteringInFlight.store(false, std::memory_order_release);
 			(void)SetProductWorkspaceTransitionPending(active.revision, false, active.hostGeneration);
 			if (notice) Inkeys::UI::Setting::QueueWorkspaceTransitionFailureNotice(active.revision,
 				active.desired == Workspace::Whiteboard, true);
@@ -5455,12 +5461,19 @@ void StateMonitoring()
 			pageSwitching = false;
 			sentPage = switchRequest.presentation;
 			pptEnded = false;
+			// 先于事务开始置位，避免 Begin 之后、置位之前被 PPT 发布插入。
+			const bool entering = request.desired == Workspace::Whiteboard;
+			if (entering) whiteboardEnteringInFlight.store(true, std::memory_order_release);
 			if (whiteboardSwitch.Begin(std::move(switchRequest), request.minimized))
 			{
 				whiteboardOperation = request;
 				tickNow = true;
 			}
-			else FailWorkspaceRequest(request.revision, WorkspaceFailureKind::NativePrepare);
+			else
+			{
+				if (entering) whiteboardEnteringInFlight.store(false, std::memory_order_release);
+				FailWorkspaceRequest(request.revision, WorkspaceFailureKind::NativePrepare);
+			}
 			continue;
 		}
 

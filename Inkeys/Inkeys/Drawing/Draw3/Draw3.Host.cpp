@@ -1666,6 +1666,7 @@ namespace Inkeys::Drawing::Draw3
 		Bridge::Workspace previousWorkspace{};
 		std::shared_ptr<const Bridge::PresentationTarget> previousPage, requestedPage;
 		std::uint64_t phaseEntered = 0, startTick = 0, frameSequence = 0;
+		std::uint64_t sceneMismatchSince = 0; // T2 正向：场景装好后帧工作区仍不是目标的起始时刻。
 		Retarget::FrameResult frameResult = Retarget::FrameResult::Pending;
 		bool sceneInstalled = false;
 		bool presenterInstalled = false;
@@ -1893,6 +1894,7 @@ namespace Inkeys::Drawing::Draw3
 				startTick = now;
 				initialRtsDuration = firstRtsDuration.load();
 				phaseEntered = frameSequence = 0;
+				sceneMismatchSince = 0;
 				requestedPage = switchRequest.presentation;
 			}
 			if (environmentHostStopping.load(std::memory_order_acquire))
@@ -2091,7 +2093,28 @@ namespace Inkeys::Drawing::Draw3
 					frameSequence = 0;
 					break;
 				}
-				if (!matchingScene) break;
+				if (!matchingScene)
+				{
+					// 场景已由本事务装好，帧工作区却持续不是目标：被外部改写，不会自行恢复。
+					// 失败回滚，避免 T2 无限等待；加载慢等 sceneReady 未就绪的正常等待不受影响。
+					if (forward && sceneInstalled && frame.workspace != switchRequest.destination)
+					{
+						if (!sceneMismatchSince) sceneMismatchSince = now;
+						else if (now - sceneMismatchSince >= 3000)
+						{
+							DiagnosticOutput::Line(DiagnosticOutput::OutWarn) << "[Draw3Diag][environment] tx=" << transaction.Id()
+								<< " phase=T2 reason=scene-workspace-overwritten frameWorkspace="
+								<< EnvironmentDiagnostics::WorkspaceName(frame.workspace) << " destination="
+								<< EnvironmentDiagnostics::WorkspaceName(switchRequest.destination) << std::endl;
+							sceneMismatchSince = 0;
+							transaction.Complete(step, false);
+							holdRenderer = true;
+						}
+					}
+					else sceneMismatchSince = 0;
+					break;
+				}
+				sceneMismatchSince = 0;
 				if (frameSequence != transaction.Sequence() || hiddenIdentity != frame)
 				{
 					if (!forward) oldFrameBudget.Reset(FrameBackend(), now);
