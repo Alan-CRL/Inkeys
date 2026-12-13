@@ -15,6 +15,14 @@
 
 ## 2. 八个阶段（用户 2026-12-13 批准“总体按顺序”）
 
+> **2026-12-13 夜新路线（优先读这里）**：用户把剩余工作分为 Part A（本任务）与 Part B（`12-12-plugin-c-dotnet-sdk`），批准后挂机连续完成。Part A 依次为：IslandCaller 改为编译进 exe 的内置插件（始终运行，没有开关）与插件详情页改版 → 阶段 4 策略开关（不作用于白板）→ 阶段 5（文档迁到网站 `D:\Project\Inkeys\website\docs\plugin\`，只写简中；Codex 复审用 `gpt-6.2-sol`，等太久改自己复审）。Part B 的裁定在第 3 步任务 `prd.md`。细节见 `prd.md` 的 Part A 一节、`design.md` 第 12–14 节、`implement.md` 的“夜调整”与 B10–B12。挂机期间不提交、不再逐阶段停下等实机；开窗自检已放开（可能被锁屏遮挡）。下表与第 3 节里“独立仓库、单独分发”的说法已被取代。
+>
+> **执行顺序（用户 2026-12-13 夜：有 5 小时用量限制，子代理一次只跑一个）**：B10 内置化（进行中）→ B11 详情页 → B3 阶段 4 → 网站文档（曾启动后暂停，网站与 SDK 仓库里可能有半成品，恢复时先 `git status` 看清）→ 阶段 5 检查与复审 → Part B（调查曾启动后暂停，`12-12-plugin-c-dotnet-sdk/research/` 里可能有半成品）。`NamedPipe.h` 已改为归内置 IslandCaller 插件所有（用户追加）。
+>
+> **2026-12-14 进度**：B10、B11、B3、网站文档（`docs/plugin/` 12 页）、只读检查及修正、无界面全集（666 秒 0 失败）都已完成；Codex 两轮复审报告在 `research/codex-review-b.md`、`codex-review-b2.md`，处理记录在 `implement.md` 末尾。Part B 已 `task.py start`（当前任务切到 `12-12-plugin-c-dotnet-sdk`），D2（C# SDK）完成，D1（宿主托管加载）待做。
+>
+> **2026-12-14 挂机结束时的状态（用户回来先读这里）**：Part A 与 Part B（D1–D7）全部实现完毕，**四个仓库都未提交**：主仓库（`bcfaee93` 之上约 100 个文件）、SDK 仓库（`01c27d5` 之上，含新目录 `dotnet/`）、新仓库 `D:\Project\Inkeys\PlugIn\SecRandom`（已 `git init -b main`，无提交）、网站仓库（`docs/plugin/` 14 页 + 配置）。外部旧仓库 `D:\Project\Inkeys\PlugIn\IslandCaller` 未动、已被内置版取代。验证：ARM64 构建、无界面全集 0 FAIL、C++/C# Hello 自检全过（x64、Win32 也跑过 C#）、网站生成通过；Codex 三轮复审（Part A 两轮、Part B 一轮）与两次只读检查的意见都已处理（`research/codex-review-*.md` 与两个任务的 `implement.md`）。待用户：实机验收（本任务 `implement.md` 手工清单 1–13，第 3 步任务 `implement.md` 手工清单 1–7，以及阶段 3 IslandCaller 的真实点名）、决定提交方式、构建机需装 .NET SDK 10+。
+
 | 阶段 | 状态 | 内容 |
 |---|---|---|
 | 1 主栏组件 | 完成、已实机、已提交 | 接口 0.2.0；`Plugin.BarCatalog`；四个主栏实例同步；SVG 与 PNG 图标；组件库“插件”分类；`authors` 数组；未知按钮；插件 ID 保留前缀 `Component` |
@@ -78,7 +86,8 @@
 - SDK 文档没写：`docs/bar-components.md`、`docs/settings.md`、`docs/policy.md`（含命名规则、“本地 ID 是兼容性承诺，升级时不要改”、PNG 建议用正方形）；`README.md`、`AGENTS.md`、`docs/versioning.md` 里“当前 SDK 版本 0.1.0”的文字。
 - 组件库“全部”页签里插件卡片的副标题用的是说明文字，很长时可能被截断。
 - 未知按钮的悬停提示（“未知组件：完整 ID”）在大尺寸档也显示，超出原有“只在小尺寸档提示”的规则；用户实机后没有提出异议。
-- 设置取值所在的 `Data` 目录不查目录联接。
+- ~~设置取值所在的 `Data` 目录不查目录联接。~~ 2026-12-14 已修（Codex 复审第 1 条）：取值文件、入口 DLL、暂存更新都改查重解析点。
+- 干净检出缺 SDK 头文件（Codex 复审第 9 条，已知、不改）：主工程经 `Inkeys/additional/InkeysPluginSDK/` 引用 `abi.h` 与 `plugin.hpp`，现在是本机目录联接（指向 `D:\Project\Inkeys\PlugIn\SDK`），Git 树里没有这个路径。SDK 远程仓库建好后要换成子模块并固定到一个提交；在那之前，任何别的机器、CI 或发布构建都要先准备好这个目录，否则编译不过。
 - `setting_design_tests.cpp` 的越南语字形用例对字体图集扩容时机敏感：新增界面文案可能让它走“重画一帧再比”的分支，这是预期的；如果它在别的原因下失败才需要查。
 - 没验证过的：Release 构建、Win7 实机、模板工程在 Visual Studio 里按 F5、恶意 SVG 在光栅化库里的表现。
 - 设置页布局用户说“后续统一处理”，不要在本任务里单独美化。

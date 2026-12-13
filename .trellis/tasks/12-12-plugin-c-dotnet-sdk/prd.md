@@ -45,9 +45,15 @@
 - [ ] 托管插件抛出未处理异常时，宿主按规则处理，下次启动该插件被禁用并提示。
 - [ ] Win32、x64、ARM64 三种架构的宿主都能加载同一个托管插件。
 
+## 裁定记录（用户 2026-12-13 夜，Part B）
+
+- **.NET 10 运行时从哪来**：只用系统已安装的；缺失时托管插件不加载，插件页说明原因并给出官方下载链接。不下载、不随包携带。
+- **SecRandom 闪抽插件**：插件 ID `sectl.secrandom`；目录 `D:\Project\Inkeys\PlugIn\SecRandom`（新 git 仓库，分支 `main`，创建与 `git init` 已获批准）；许可证 GPL-3.0；作者 AlanCRL。
+- **旧版 SecRandom 内置组件**：接受删除（Windows 7–8.1 用户从此没有 SecRandom 按钮）。
+- **`NamedPipe.h`**：已由宿主 `Helper/` 移入内置 IslandCaller 插件目录（`Inkeys/Inkeys/Plugin/Builtin/IslandCaller/`，用户 2026-12-13 夜），归该插件所有，所以 C8 里“一并删除 `Helper/NamedPipe.h`”改为：删除 `Helper.SecRandom.cppm` 时去掉它对插件目录里那份的过渡包含，插件里的那份保留；`ComponentActions` 里无人使用的后台请求管理照删。
+- **C# SDK 分发**（默认取法）：源码放 SDK 仓库 `dotnet/`；NuGet 包与 `dotnet new` 模板包在本机生成，不发布到 nuget.org；文档写到网站 `docs/plugin/` 的 C# 部分（简中）。
+- **执行方式**：Part A 完成后接着做，不再停下等审阅：先调查（.NET 原生承载接口、SecRandom 集成文档）并写 `design.md`、`implement.md`，再 `task.py start` 实施。实机与提交留到用户回来。
+
 ## Open Questions
 
-- .NET 10 运行时从哪来：只用系统已安装的；或缺失时由宿主下载一份到自己目录；或随程序携带。
-- C# SDK 的分发形式（NuGet 包或随仓库源码）。
-- SecRandom 闪抽插件的插件 ID、仓库名与本地目录。
-- 删除旧版 SecRandom 内置组件后，Windows 7、8、8.1 用户（不能加载托管插件）不再有 SecRandom 按钮，是否接受。
+- 无（上面的裁定覆盖了原先四项）。
