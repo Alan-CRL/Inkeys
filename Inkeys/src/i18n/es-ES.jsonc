@@ -1310,6 +1310,70 @@
     "PlugIn":
     {
       "N": "Complementos",
+      "ThirdParty":
+      {
+        "N": "Complementos de terceros",
+        "RiskTitle": "Conoce los riesgos antes de activar complementos de terceros",
+        "Risk": "Los complementos de terceros se ejecutan dentro del proceso de Inkeys y tienen exactamente los mismos permisos que Inkeys: pueden leer y modificar tus archivos y acceder a la red; si SuperTop está activado, también obtienen los privilegios correspondientes. Un error en un complemento puede hacer que Inkeys falle. Activa solo complementos de origen fiable.",
+        "Acknowledge": "Entiendo los riesgos, activar",
+        "EnableTitle": "Activar complementos de terceros",
+        "EnableDescription": "Si se desactiva, ya no se cargará ningún complemento de terceros.",
+        "SkippedTitle": "No se han cargado complementos en este inicio",
+        "SkippedSafeMode": "Inkeys se ha iniciado en modo seguro y no se ha cargado ningún complemento. Volverán a cargarse cuando se inicie con normalidad.",
+        "SkippedCrash": "La última ejecución terminó de forma inesperada y no se ha podido determinar qué complemento lo causó, por lo que esta vez no se ha cargado ninguno. Volverán a cargarse en el próximo inicio normal.",
+        "FolderTitle": "Carpeta de complementos",
+        "FolderDescription": "Cada complemento ocupa una subcarpeta con el nombre de su ID. Coloca aquí la carpeta del complemento y vuelve a abrir esta página para verlo.",
+        "Open": "Abrir",
+        "Scanning": "Leyendo la carpeta de complementos…",
+        "Empty": "No se han encontrado complementos.",
+        "DeveloperTag": "Carga de desarrollo",
+        "State":
+        {
+          "Disabled": "Desactivado",
+          "PendingRestart": "Activado, se cargará tras reiniciar",
+          "Loaded": "Cargado",
+          "Blocked": "No se puede cargar",
+          "AutoDisabled": "Desactivado automáticamente",
+          "RuntimeFailed": "Error al cargar",
+          "Quarantined": "Detenido por un error durante la ejecución"
+        },
+        "Reason":
+        {
+          "ManifestUnreadable": "No se encuentra plugin.json o no se puede leer",
+          "ManifestInvalid": "El contenido de plugin.json no es válido",
+          "IdMismatch": "El ID de plugin.json no coincide con el nombre de la carpeta",
+          "HostTooOld": "Requiere una versión más reciente de Inkeys",
+          "ArchitectureUnsupported": "No es compatible con la arquitectura de la aplicación",
+          "EntryMissing": "No se encuentra el archivo de programa del complemento",
+          "AbiIncompatible": "La versión del SDK que usa el complemento no es compatible con esta versión de Inkeys",
+          "ManagedUnsupported": "Esta versión de Inkeys aún no admite este tipo de complemento",
+          "DependencyMissing": "Un complemento del que depende no está instalado, no está activado o no se puede cargar",
+          "DependencyTooOld": "La versión de un complemento del que depende es demasiado antigua",
+          "DependencyCycle": "Hay una dependencia circular entre complementos",
+          "LoadFailed": "El sistema no ha podido cargar el archivo de programa del complemento",
+          "CreateFailed": "No se ha podido inicializar el complemento",
+          "StartupFailed": "No se ha podido iniciar el complemento",
+          "StartupTimedOut": "El complemento ha tardado demasiado en iniciarse",
+          "CrashedInCallback": "Este complemento se estaba ejecutando cuando Inkeys se cerró de forma inesperada la última vez",
+          "CrashAttributed": "Este complemento provocó el último fallo",
+          "FaultIsolated": "Se ha producido un error en este complemento durante la ejecución"
+        },
+        "Detail":
+        {
+          "EnableTitle": "Activar este complemento",
+          "EnableDescription": "Al volver a activar un complemento desactivado automáticamente, se borra su registro de desactivación.",
+          "InfoSection": "Información del complemento",
+          "Status": "Estado",
+          "Id": "ID del complemento",
+          "Version": "Versión",
+          "Author": "Autor",
+          "Website": "Sitio web",
+          "Sdk": "Versión del SDK",
+          "MinHost": "Versión mínima de Inkeys",
+          "Capabilities": "Capacidades solicitadas",
+          "Folder": "Ubicación"
+        }
+      },
       "PPTHelper":
       {
         "N": "Asistente PPT 3 Lite",

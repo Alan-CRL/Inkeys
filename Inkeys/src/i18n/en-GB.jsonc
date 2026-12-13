@@ -1310,6 +1310,70 @@
     "PlugIn":
     {
       "N": "Plugins",
+      "ThirdParty":
+      {
+        "N": "Third-party plugins",
+        "RiskTitle": "Understand the risks before enabling third-party plugins",
+        "Risk": "Third-party plugins run inside the Inkeys process and have exactly the same permissions as Inkeys: they can read and write your files and access the network. When SuperTop is enabled, they also gain the permissions that come with it. A faulty plugin can crash Inkeys. Only enable plugins from sources you trust.",
+        "Acknowledge": "I understand the risks, enable",
+        "EnableTitle": "Enable third-party plugins",
+        "EnableDescription": "When off, no third-party plugins are loaded.",
+        "SkippedTitle": "No plugins were loaded this time",
+        "SkippedSafeMode": "Inkeys started in safe mode, so no plugins were loaded. Plugins will load again after a normal start.",
+        "SkippedCrash": "Inkeys ended unexpectedly last time and the plugin responsible could not be identified, so no plugins were loaded this time. Plugins will load again the next time Inkeys starts normally.",
+        "FolderTitle": "Plugin folder",
+        "FolderDescription": "Each plugin has its own subfolder named after its plugin ID. Put a plugin's folder here, then reopen this page to see it.",
+        "Open": "Open",
+        "Scanning": "Reading the plugin folder…",
+        "Empty": "No plugins found.",
+        "DeveloperTag": "Developer-loaded",
+        "State":
+        {
+          "Disabled": "Not enabled",
+          "PendingRestart": "Enabled, loads after restart",
+          "Loaded": "Loaded",
+          "Blocked": "Cannot load",
+          "AutoDisabled": "Automatically disabled",
+          "RuntimeFailed": "Failed to load",
+          "Quarantined": "Stopped after a runtime error"
+        },
+        "Reason":
+        {
+          "ManifestUnreadable": "plugin.json is missing or cannot be read",
+          "ManifestInvalid": "plugin.json is not valid",
+          "IdMismatch": "The ID in plugin.json does not match the folder name",
+          "HostTooOld": "Requires a newer version of Inkeys",
+          "ArchitectureUnsupported": "Does not support the architecture of this Inkeys build",
+          "EntryMissing": "The plugin's program file is missing",
+          "AbiIncompatible": "The plugin's SDK version is not compatible with this version of Inkeys",
+          "ManagedUnsupported": "This version of Inkeys does not support this type of plugin yet",
+          "DependencyMissing": "A required plugin is not installed, not enabled, or cannot be loaded",
+          "DependencyTooOld": "A required plugin is too old",
+          "DependencyCycle": "The plugins depend on each other in a circle",
+          "LoadFailed": "The system could not load the plugin's program file",
+          "CreateFailed": "The plugin failed to initialise",
+          "StartupFailed": "The plugin failed to start",
+          "StartupTimedOut": "The plugin took too long to start",
+          "CrashedInCallback": "The plugin was running when Inkeys last ended unexpectedly",
+          "CrashAttributed": "The plugin caused the last crash",
+          "FaultIsolated": "The plugin ran into an error while running"
+        },
+        "Detail":
+        {
+          "EnableTitle": "Enable this plugin",
+          "EnableDescription": "Re-enabling a plugin that was automatically disabled clears the record of it being disabled.",
+          "InfoSection": "Plugin information",
+          "Status": "Status",
+          "Id": "Plugin ID",
+          "Version": "Version",
+          "Author": "Author",
+          "Website": "Website",
+          "Sdk": "SDK version",
+          "MinHost": "Minimum Inkeys version",
+          "Capabilities": "Requested capabilities",
+          "Folder": "Location"
+        }
+      },
       "PPTHelper":
       {
         "N": "PPT Presentation Helper 3 Lite",

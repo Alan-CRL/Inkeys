@@ -1310,6 +1310,70 @@
     "PlugIn":
     {
       "N": "Eklentiler",
+      "ThirdParty":
+      {
+        "N": "Üçüncü taraf eklentiler",
+        "RiskTitle": "Üçüncü taraf eklentileri açmadan önce riskleri öğrenin",
+        "Risk": "Üçüncü taraf eklentiler Inkeys işleminin içinde çalışır ve Inkeys ile tamamen aynı yetkilere sahiptir: dosyalarınızı okuyup değiştirebilir, ağa erişebilir; SuperTop açıkken onun sağladığı yetkileri de edinir. Bir eklentideki hata Inkeys'in çökmesine yol açabilir. Yalnızca güvendiğiniz kaynaklardan gelen eklentileri açın.",
+        "Acknowledge": "Riskleri anladım, aç",
+        "EnableTitle": "Üçüncü taraf eklentileri aç",
+        "EnableDescription": "Kapatıldığında hiçbir üçüncü taraf eklenti yüklenmez.",
+        "SkippedTitle": "Bu başlatmada eklentiler yüklenmedi",
+        "SkippedSafeMode": "Inkeys bu kez güvenli modda başlatıldı ve hiçbir eklenti yüklenmedi. Normal başlatıldığında eklentiler yeniden yüklenir.",
+        "SkippedCrash": "Önceki oturum beklenmedik şekilde sona erdi ve buna hangi eklentinin yol açtığı belirlenemedi; bu yüzden bu kez hiçbir eklenti yüklenmedi. Bir sonraki normal başlatmada eklentiler yeniden yüklenir.",
+        "FolderTitle": "Eklenti klasörü",
+        "FolderDescription": "Her eklenti, eklenti ID'siyle adlandırılmış ayrı bir alt klasörde bulunur. Eklenti klasörünü buraya koyup bu sayfayı yeniden açtığınızda eklenti listede görünür.",
+        "Open": "Aç",
+        "Scanning": "Eklenti klasörü okunuyor…",
+        "Empty": "Eklenti bulunamadı.",
+        "DeveloperTag": "geliştirme modu",
+        "State":
+        {
+          "Disabled": "Kapalı",
+          "PendingRestart": "Açık, yeniden başlatınca yüklenecek",
+          "Loaded": "Yüklendi",
+          "Blocked": "Yüklenemiyor",
+          "AutoDisabled": "Otomatik olarak devre dışı bırakıldı",
+          "RuntimeFailed": "Yükleme başarısız",
+          "Quarantined": "Çalışırken hata verdi, durduruldu"
+        },
+        "Reason":
+        {
+          "ManifestUnreadable": "plugin.json bulunamadı veya okunamadı",
+          "ManifestInvalid": "plugin.json içeriği geçersiz",
+          "IdMismatch": "plugin.json içindeki ID klasör adıyla eşleşmiyor",
+          "HostTooOld": "Daha yeni bir Inkeys sürümü gerekiyor",
+          "ArchitectureUnsupported": "Geçerli programın mimarisi desteklenmiyor",
+          "EntryMissing": "Eklentinin program dosyası bulunamadı",
+          "AbiIncompatible": "Eklentinin kullandığı SDK sürümü bu Inkeys sürümüyle uyumlu değil",
+          "ManagedUnsupported": "Bu Inkeys sürümü bu tür eklentileri henüz desteklemiyor",
+          "DependencyMissing": "Bağımlı olduğu eklenti kurulu değil, açık değil veya yüklenemiyor",
+          "DependencyTooOld": "Bağımlı olduğu eklentinin sürümü çok eski",
+          "DependencyCycle": "Eklentiler arasında döngüsel bağımlılık var",
+          "LoadFailed": "Sistem eklentinin program dosyasını yükleyemedi",
+          "CreateFailed": "Eklenti ilk kullanıma hazırlanamadı",
+          "StartupFailed": "Eklenti başlatılamadı",
+          "StartupTimedOut": "Eklentinin başlatılması zaman aşımına uğradı",
+          "CrashedInCallback": "Önceki oturum beklenmedik şekilde sona erdiğinde bu eklenti çalışıyordu",
+          "CrashAttributed": "Önceki çökmeye bu eklenti neden oldu",
+          "FaultIsolated": "Bu eklenti çalışırken hata verdi"
+        },
+        "Detail":
+        {
+          "EnableTitle": "Bu eklentiyi aç",
+          "EnableDescription": "Otomatik olarak devre dışı bırakılan bir eklenti yeniden açıldığında devre dışı bırakma kaydı silinir.",
+          "InfoSection": "Eklenti bilgileri",
+          "Status": "Durum",
+          "Id": "Eklenti ID'si",
+          "Version": "Sürüm",
+          "Author": "Yazar",
+          "Website": "Web sitesi",
+          "Sdk": "SDK sürümü",
+          "MinHost": "En düşük Inkeys sürümü",
+          "Capabilities": "İstenen yetenekler",
+          "Folder": "Konum"
+        }
+      },
       "PPTHelper":
       {
         "N": "PPT Sunu Yardımcısı 3 Lite",

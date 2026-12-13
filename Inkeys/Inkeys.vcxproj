@@ -502,6 +502,7 @@
     <ClInclude Include="Inkeys\UI\Setting\Setting.Typography.h" />
     <ClInclude Include="Inkeys\UI\Setting\Setting.Controls.h" />
     <ClInclude Include="Inkeys\UI\Setting\Setting.ComponentEditor.h" />
+    <ClInclude Include="Inkeys\UI\Setting\Setting.Plugins.h" />
     <ClInclude Include="Inkeys\UI\Setting\Setting.PointerInput.h" />
     <ClInclude Include="Inkeys\UI\Setting\Setting.Scroll.h" />
     <ClInclude Include="Inkeys\UI\Setting\Setting.Motion.h" />
@@ -951,6 +952,16 @@
 	<ClCompile Include="Inkeys\UI\RenderPipeline\RenderPipeline.cpp" />
 	<ClCompile Include="Inkeys\Startup\Startup.Progress.cppm" />
 	<ClCompile Include="Inkeys\Startup\Startup.Progress.cpp" />
+	<ClCompile Include="Inkeys\Plugin\Plugin.Manifest.cppm" />
+	<ClCompile Include="Inkeys\Plugin\Plugin.Manifest.cpp" />
+	<ClCompile Include="Inkeys\Plugin\Plugin.Catalog.cppm" />
+	<ClCompile Include="Inkeys\Plugin\Plugin.Catalog.cpp" />
+	<ClCompile Include="Inkeys\Plugin\Plugin.Guard.cppm" />
+	<ClCompile Include="Inkeys\Plugin\Plugin.Guard.cpp" />
+	<ClCompile Include="Inkeys\Plugin\Plugin.Runtime.cppm" />
+	<ClCompile Include="Inkeys\Plugin\Plugin.Runtime.cpp" />
+	<ClCompile Include="Inkeys\Plugin\Plugin.Host.cppm" />
+	<ClCompile Include="Inkeys\Plugin\Plugin.Host.cpp" />
 	<ClCompile Include="Inkeys\UI\StartupPreview\StartupPreview.State.cppm" />
 	<ClCompile Include="Inkeys\UI\StartupPreview\StartupPreview.State.cpp" />
 	<ClCompile Include="Inkeys\UI\StartupPreview\StartupPreview.cppm" />
@@ -1155,6 +1166,7 @@
     <ClCompile Include="Inkeys\UI\Setting\Setting.Base.cppm" />
     <ClCompile Include="Inkeys\UI\Setting\Setting.Controls.cpp" />
     <ClCompile Include="Inkeys\UI\Setting\Setting.ComponentEditor.cpp" />
+    <ClCompile Include="Inkeys\UI\Setting\Setting.Plugins.cpp" />
     <ClCompile Include="Inkeys\UI\Setting\Setting.PointerInput.cpp" />
     <ClCompile Include="Inkeys\UI\Setting\Setting.Scroll.cpp" />
     <ClCompile Include="Inkeys\UI\Setting\Setting.Pages.cpp" />

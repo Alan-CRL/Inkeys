@@ -17,7 +17,7 @@
 - `Application.CrashRecoverInk`（2026-11-26 新增）：`IdtAtomic<bool>`，NoUpload，默认 true，设置项“崩溃重启后自动恢复墨迹”（i18n `SettingsUI.Regular.Tentative.RecoverInk.N/E`）；开启时三场景逐笔追加并在崩溃/非正常结束后恢复（C1.6b）。`Setting.Pages.h` 的 `GeneralDraft` 依赖位置聚合初始化，新字段只能追加在结构末尾。
 - `【直接确认】` 字符串字段与 Config 快照复制共用 `rwMutex`，只能经加锁访问器读写（如 `GetUpdateTarget/SetUpdateChannel/SetUpdateArchitecture`、快捷方式名称访问器），不得直接跨线程读写成员。
 - `【直接确认】` **唯一保存入口**是 `Inkeys::config.Write()`：每次写出调用时最新的完整配置（持 `rwMutex`），后写者不会把别人的新值回退。设置页先改 `Inkeys::config` 再 `QueueConfigWrite()`，由 FIFO worker 在执行时调用 `Inkeys::config.Write()`（DDB / 更新安装器命令同理）；PPT 控件位置先写入 `Inkeys::config`，持久化回调也调用 `Inkeys::config.Write()`。不得再在入队时复制 Config 快照稍后写盘。
-- `【直接确认】` 不得再新建独立 JSON 配置文件或恢复 `SetListStruct` 式的全局结构。
+- `【直接确认】` 不得再新建独立 JSON 配置文件或恢复 `SetListStruct` 式的全局结构。例外（2026-12-13，插件框架）：第三方插件自己目录（`Inkeys\Plugin\<插件ID>\`）里的文件归该插件所有，不受此限；宿主为插件保存的状态（总开关、启用列表、自动禁用记录）仍只进 `main.json` 的 `PlugIn.ThirdParty`，见 [plugin-host.md](plugin-host.md)。
 
 ## UI3 Bar 深浅主题配置合同
 

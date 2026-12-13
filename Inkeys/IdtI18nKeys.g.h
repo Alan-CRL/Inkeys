@@ -1313,6 +1313,70 @@ inline constexpr struct I18nKeyRoot
         struct Node__SettingsUI__PlugIn
         {
             const char* N = "SettingsUI/PlugIn/N";
+            struct Node__SettingsUI__PlugIn__ThirdParty
+            {
+                const char* N = "SettingsUI/PlugIn/ThirdParty/N";
+                const char* RiskTitle = "SettingsUI/PlugIn/ThirdParty/RiskTitle";
+                const char* Risk = "SettingsUI/PlugIn/ThirdParty/Risk";
+                const char* Acknowledge = "SettingsUI/PlugIn/ThirdParty/Acknowledge";
+                const char* EnableTitle = "SettingsUI/PlugIn/ThirdParty/EnableTitle";
+                const char* EnableDescription = "SettingsUI/PlugIn/ThirdParty/EnableDescription";
+                const char* SkippedTitle = "SettingsUI/PlugIn/ThirdParty/SkippedTitle";
+                const char* SkippedSafeMode = "SettingsUI/PlugIn/ThirdParty/SkippedSafeMode";
+                const char* SkippedCrash = "SettingsUI/PlugIn/ThirdParty/SkippedCrash";
+                const char* FolderTitle = "SettingsUI/PlugIn/ThirdParty/FolderTitle";
+                const char* FolderDescription = "SettingsUI/PlugIn/ThirdParty/FolderDescription";
+                const char* Open = "SettingsUI/PlugIn/ThirdParty/Open";
+                const char* Scanning = "SettingsUI/PlugIn/ThirdParty/Scanning";
+                const char* Empty = "SettingsUI/PlugIn/ThirdParty/Empty";
+                const char* DeveloperTag = "SettingsUI/PlugIn/ThirdParty/DeveloperTag";
+                struct Node__SettingsUI__PlugIn__ThirdParty__State
+                {
+                    const char* Disabled = "SettingsUI/PlugIn/ThirdParty/State/Disabled";
+                    const char* PendingRestart = "SettingsUI/PlugIn/ThirdParty/State/PendingRestart";
+                    const char* Loaded = "SettingsUI/PlugIn/ThirdParty/State/Loaded";
+                    const char* Blocked = "SettingsUI/PlugIn/ThirdParty/State/Blocked";
+                    const char* AutoDisabled = "SettingsUI/PlugIn/ThirdParty/State/AutoDisabled";
+                    const char* RuntimeFailed = "SettingsUI/PlugIn/ThirdParty/State/RuntimeFailed";
+                    const char* Quarantined = "SettingsUI/PlugIn/ThirdParty/State/Quarantined";
+                } State{};
+                struct Node__SettingsUI__PlugIn__ThirdParty__Reason
+                {
+                    const char* ManifestUnreadable = "SettingsUI/PlugIn/ThirdParty/Reason/ManifestUnreadable";
+                    const char* ManifestInvalid = "SettingsUI/PlugIn/ThirdParty/Reason/ManifestInvalid";
+                    const char* IdMismatch = "SettingsUI/PlugIn/ThirdParty/Reason/IdMismatch";
+                    const char* HostTooOld = "SettingsUI/PlugIn/ThirdParty/Reason/HostTooOld";
+                    const char* ArchitectureUnsupported = "SettingsUI/PlugIn/ThirdParty/Reason/ArchitectureUnsupported";
+                    const char* EntryMissing = "SettingsUI/PlugIn/ThirdParty/Reason/EntryMissing";
+                    const char* AbiIncompatible = "SettingsUI/PlugIn/ThirdParty/Reason/AbiIncompatible";
+                    const char* ManagedUnsupported = "SettingsUI/PlugIn/ThirdParty/Reason/ManagedUnsupported";
+                    const char* DependencyMissing = "SettingsUI/PlugIn/ThirdParty/Reason/DependencyMissing";
+                    const char* DependencyTooOld = "SettingsUI/PlugIn/ThirdParty/Reason/DependencyTooOld";
+                    const char* DependencyCycle = "SettingsUI/PlugIn/ThirdParty/Reason/DependencyCycle";
+                    const char* LoadFailed = "SettingsUI/PlugIn/ThirdParty/Reason/LoadFailed";
+                    const char* CreateFailed = "SettingsUI/PlugIn/ThirdParty/Reason/CreateFailed";
+                    const char* StartupFailed = "SettingsUI/PlugIn/ThirdParty/Reason/StartupFailed";
+                    const char* StartupTimedOut = "SettingsUI/PlugIn/ThirdParty/Reason/StartupTimedOut";
+                    const char* CrashedInCallback = "SettingsUI/PlugIn/ThirdParty/Reason/CrashedInCallback";
+                    const char* CrashAttributed = "SettingsUI/PlugIn/ThirdParty/Reason/CrashAttributed";
+                    const char* FaultIsolated = "SettingsUI/PlugIn/ThirdParty/Reason/FaultIsolated";
+                } Reason{};
+                struct Node__SettingsUI__PlugIn__ThirdParty__Detail
+                {
+                    const char* EnableTitle = "SettingsUI/PlugIn/ThirdParty/Detail/EnableTitle";
+                    const char* EnableDescription = "SettingsUI/PlugIn/ThirdParty/Detail/EnableDescription";
+                    const char* InfoSection = "SettingsUI/PlugIn/ThirdParty/Detail/InfoSection";
+                    const char* Status = "SettingsUI/PlugIn/ThirdParty/Detail/Status";
+                    const char* Id = "SettingsUI/PlugIn/ThirdParty/Detail/Id";
+                    const char* Version = "SettingsUI/PlugIn/ThirdParty/Detail/Version";
+                    const char* Author = "SettingsUI/PlugIn/ThirdParty/Detail/Author";
+                    const char* Website = "SettingsUI/PlugIn/ThirdParty/Detail/Website";
+                    const char* Sdk = "SettingsUI/PlugIn/ThirdParty/Detail/Sdk";
+                    const char* MinHost = "SettingsUI/PlugIn/ThirdParty/Detail/MinHost";
+                    const char* Capabilities = "SettingsUI/PlugIn/ThirdParty/Detail/Capabilities";
+                    const char* Folder = "SettingsUI/PlugIn/ThirdParty/Detail/Folder";
+                } Detail{};
+            } ThirdParty{};
             struct Node__SettingsUI__PlugIn__PPTHelper
             {
                 const char* N = "SettingsUI/PlugIn/PPTHelper/N";

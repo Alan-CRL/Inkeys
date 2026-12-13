@@ -1310,6 +1310,70 @@
     "PlugIn":
     {
       "N": "プラグイン",
+      "ThirdParty":
+      {
+        "N": "サードパーティ製プラグイン",
+        "RiskTitle": "サードパーティ製プラグインを有効にする前に、リスクをご確認ください",
+        "Risk": "サードパーティ製プラグインはInkeysのプロセス内で動作し、Inkeysとまったく同じ権限を持ちます。ファイルの読み書きやネットワークへのアクセスが可能で、SuperTopが有効な場合はその権限も併せて取得します。プラグインに不具合があると、Inkeysがクラッシュする場合があります。信頼できる提供元のプラグインだけを有効にしてください。",
+        "Acknowledge": "リスクを理解したうえで有効にする",
+        "EnableTitle": "サードパーティ製プラグインを有効化",
+        "EnableDescription": "オフにすると、サードパーティ製プラグインは一切読み込まれなくなります。",
+        "SkippedTitle": "今回の起動ではプラグインを読み込んでいません",
+        "SkippedSafeMode": "今回はセーフモードで起動したため、プラグインを一切読み込んでいません。通常どおり起動すると、再び読み込まれます。",
+        "SkippedCrash": "前回の実行が異常終了し、原因となったプラグインを特定できなかったため、今回はプラグインを一切読み込んでいません。次回、通常どおり起動すると再び読み込まれます。",
+        "FolderTitle": "プラグインフォルダー",
+        "FolderDescription": "プラグインごとに、プラグインIDと同じ名前のサブフォルダーを1つ使います。プラグインのフォルダーをここに入れ、このページを開き直すと表示されます。",
+        "Open": "開く",
+        "Scanning": "プラグインフォルダーを読み込んでいます…",
+        "Empty": "プラグインが見つかりません。",
+        "DeveloperTag": "開発用読み込み",
+        "State":
+        {
+          "Disabled": "無効",
+          "PendingRestart": "有効（再起動後に読み込み）",
+          "Loaded": "読み込み済み",
+          "Blocked": "読み込めません",
+          "AutoDisabled": "自動的に無効化されました",
+          "RuntimeFailed": "読み込みに失敗しました",
+          "Quarantined": "実行中にエラーが発生したため停止しました"
+        },
+        "Reason":
+        {
+          "ManifestUnreadable": "plugin.jsonが見つからないか、読み取れません",
+          "ManifestInvalid": "plugin.jsonの内容が正しくありません",
+          "IdMismatch": "plugin.jsonのIDがフォルダー名と一致しません",
+          "HostTooOld": "より新しいバージョンのInkeysが必要です",
+          "ArchitectureUnsupported": "現在のアプリのアーキテクチャに対応していません",
+          "EntryMissing": "プラグインのプログラムファイルが見つかりません",
+          "AbiIncompatible": "プラグインが使用するSDKのバージョンが、現在のInkeysと互換性がありません",
+          "ManagedUnsupported": "このバージョンのInkeysは、この種類のプラグインにまだ対応していません",
+          "DependencyMissing": "依存先のプラグインが未インストール、無効、または読み込めない状態です",
+          "DependencyTooOld": "依存先のプラグインのバージョンが古すぎます",
+          "DependencyCycle": "プラグイン間に循環依存があります",
+          "LoadFailed": "システムがプラグインのプログラムファイルを読み込めませんでした",
+          "CreateFailed": "プラグインの初期化に失敗しました",
+          "StartupFailed": "プラグインの起動に失敗しました",
+          "StartupTimedOut": "プラグインの起動がタイムアウトしました",
+          "CrashedInCallback": "前回の異常終了時に、このプラグインが実行中でした",
+          "CrashAttributed": "前回のクラッシュはこのプラグインが原因です",
+          "FaultIsolated": "このプラグインの実行中にエラーが発生しました"
+        },
+        "Detail":
+        {
+          "EnableTitle": "このプラグインを有効化",
+          "EnableDescription": "自動的に無効化されたプラグインを再び有効にすると、無効化の記録は消去されます。",
+          "InfoSection": "プラグイン情報",
+          "Status": "状態",
+          "Id": "プラグインID",
+          "Version": "バージョン",
+          "Author": "作成者",
+          "Website": "ウェブサイト",
+          "Sdk": "SDKバージョン",
+          "MinHost": "Inkeysの最低バージョン",
+          "Capabilities": "要求する機能",
+          "Folder": "フォルダーの場所"
+        }
+      },
       "PPTHelper":
       {
         "N": "PPT発表アシスタント 3 Lite",

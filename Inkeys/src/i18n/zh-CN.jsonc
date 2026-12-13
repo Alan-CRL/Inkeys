@@ -1310,6 +1310,70 @@
     "PlugIn":
     {
       "N": "插件",
+      "ThirdParty":
+      {
+        "N": "第三方插件",
+        "RiskTitle": "启用第三方插件前请了解风险",
+        "Risk": "第三方插件在 Inkeys 进程内运行，拥有与 Inkeys 完全相同的权限：可以读写你的文件、访问网络；启用超级置顶时还会一并获得相应权限。插件出错可能导致 Inkeys 崩溃。请只启用来源可信的插件。",
+        "Acknowledge": "我已了解风险，启用",
+        "EnableTitle": "启用第三方插件",
+        "EnableDescription": "关闭后不再加载任何第三方插件。",
+        "SkippedTitle": "本次启动没有加载插件",
+        "SkippedSafeMode": "本次以安全模式启动，没有加载任何插件。正常启动后恢复加载。",
+        "SkippedCrash": "上次运行异常结束，且无法确定是哪个插件导致，本次没有加载任何插件。下次正常启动后恢复加载。",
+        "FolderTitle": "插件目录",
+        "FolderDescription": "每个插件占一个以插件 ID 命名的子目录。把插件目录放进去后重新打开本页即可看到。",
+        "Open": "打开",
+        "Scanning": "正在读取插件目录……",
+        "Empty": "没有发现插件。",
+        "DeveloperTag": "开发加载",
+        "State":
+        {
+          "Disabled": "未启用",
+          "PendingRestart": "已启用，重启后加载",
+          "Loaded": "已加载",
+          "Blocked": "无法加载",
+          "AutoDisabled": "已被自动禁用",
+          "RuntimeFailed": "加载失败",
+          "Quarantined": "运行中出错，已停用"
+        },
+        "Reason":
+        {
+          "ManifestUnreadable": "找不到或无法读取 plugin.json",
+          "ManifestInvalid": "plugin.json 的内容不合法",
+          "IdMismatch": "plugin.json 里的 ID 与目录名不一致",
+          "HostTooOld": "需要更新版本的 Inkeys",
+          "ArchitectureUnsupported": "不支持当前程序的架构",
+          "EntryMissing": "找不到插件的程序文件",
+          "AbiIncompatible": "插件所用的 SDK 版本与当前 Inkeys 不兼容",
+          "ManagedUnsupported": "此版本的 Inkeys 还不支持这种类型的插件",
+          "DependencyMissing": "依赖的插件未安装、未启用或无法加载",
+          "DependencyTooOld": "依赖的插件版本过低",
+          "DependencyCycle": "插件之间存在循环依赖",
+          "LoadFailed": "系统无法加载插件的程序文件",
+          "CreateFailed": "插件初始化失败",
+          "StartupFailed": "插件启动失败",
+          "StartupTimedOut": "插件启动超时",
+          "CrashedInCallback": "上次运行异常结束时，该插件正在执行",
+          "CrashAttributed": "上次崩溃由该插件引起",
+          "FaultIsolated": "该插件运行中出错"
+        },
+        "Detail":
+        {
+          "EnableTitle": "启用此插件",
+          "EnableDescription": "被自动禁用的插件在重新启用后，禁用记录会被清除。",
+          "InfoSection": "插件信息",
+          "Status": "状态",
+          "Id": "插件 ID",
+          "Version": "版本",
+          "Author": "作者",
+          "Website": "网址",
+          "Sdk": "SDK 版本",
+          "MinHost": "最低 Inkeys 版本",
+          "Capabilities": "申请的能力",
+          "Folder": "所在目录"
+        }
+      },
       "PPTHelper":
       {
         "N": "PPT演示助手 3 Lite",

@@ -23,6 +23,7 @@ module Inkeys.Helper.CrashHandler;
 
 import Inkeys.Window;
 import Inkeys.UI.MessageBox;
+import Inkeys.Plugin.Runtime;
 
 // 静态成员初始化
 LPTOP_LEVEL_EXCEPTION_FILTER CrashHandler::PreviousFilter = nullptr;
@@ -554,6 +555,16 @@ LONG WINAPI CrashHandler::UnhandledExceptionHandler(EXCEPTION_POINTERS* pExcepti
 	if (!g_isGeneratingDump.compare_exchange_strong(expected, true)) {
 		OutputDebugStringW(L"!!! CrashHandler: 重入异常处理器，放弃处理后续异常 !!!\n");
 		return EXCEPTION_CONTINUE_SEARCH;
+	}
+	// 插件归因：出错线程或出错地址属于某个插件时记入会话记录，下次启动据此禁用它。
+	// 这一步只写映射内存，不分配、不加锁、不做文件操作，放在其余处理之前。
+	if (pExceptionInfo && pExceptionInfo->ExceptionRecord)
+	{
+		const EXCEPTION_RECORD& record = *pExceptionInfo->ExceptionRecord;
+		// C++ 异常（0xE06D7363）的第三个参数是抛出信息的地址，位于抛出方的模块内。
+		const void* throwInfo = record.ExceptionCode == 0xE06D7363 && record.NumberParameters >= 3
+			? reinterpret_cast<const void*>(record.ExceptionInformation[2]) : nullptr;
+		(void)Inkeys::Plugin::RecordFaultFromCrash(GetCurrentThreadId(), record.ExceptionAddress, record.ExceptionCode, throwInfo);
 	}
 	int crashMode = currentUserStateFlag.load(std::memory_order_acquire);
 	// 防循环窗口内：提示档改为询问“是否重启”（用户决定，2026-11-27）；静默重启档与直接退出档写报告后直接退出。

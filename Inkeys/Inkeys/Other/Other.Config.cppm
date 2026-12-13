@@ -885,6 +885,12 @@ GROUP(UI, \
 				X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, SeewoDesktopDrawingFloating, true) \
 			) \
 		) \
+		/* 第三方插件：总开关默认关；只有列在 Enabled 里的插件才加载；AutoDisabled 每项为“ID|原因编号|详情”。 */ \
+		GROUP(ThirdParty, \
+			X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, Enable, false) \
+			X(ConfigUploadMode::NoUpload, "NaN", ConfigSequence<std::string>, Enabled, std::vector<std::string>{}) \
+			X(ConfigUploadMode::NoUpload, "NaN", ConfigSequence<std::string>, AutoDisabled, std::vector<std::string>{}) \
+		) \
 	)
 
 namespace Inkeys

@@ -1310,6 +1310,70 @@
     "PlugIn":
     {
       "N": "Extensii",
+      "ThirdParty":
+      {
+        "N": "Extensii de la terți",
+        "RiskTitle": "Aflați riscurile înainte de a activa extensii de la terți",
+        "Risk": "Extensiile de la terți rulează în procesul Inkeys și au exact aceleași permisiuni ca Inkeys: vă pot citi și modifica fișierele și pot accesa rețeaua; când SuperTop este activat, primesc și privilegiile corespunzătoare. O eroare într-o extensie poate provoca căderea Inkeys. Activați numai extensii din surse de încredere.",
+        "Acknowledge": "Am înțeles riscurile, activează",
+        "EnableTitle": "Activare extensii de la terți",
+        "EnableDescription": "Când este dezactivat, nu se mai încarcă nicio extensie de la terți.",
+        "SkippedTitle": "La această pornire nu s-au încărcat extensii",
+        "SkippedSafeMode": "Inkeys a pornit în modul de siguranță și nu s-a încărcat nicio extensie. Extensiile se vor încărca din nou după o pornire normală.",
+        "SkippedCrash": "Ultima rulare s-a încheiat neașteptat și nu s-a putut stabili ce extensie a provocat problema, așa că de data aceasta nu s-a încărcat nicio extensie. Extensiile se vor încărca din nou la următoarea pornire normală.",
+        "FolderTitle": "Folderul extensiilor",
+        "FolderDescription": "Fiecare extensie are propriul subfolder, denumit după ID-ul extensiei. Puneți aici folderul extensiei și redeschideți această pagină pentru a o vedea.",
+        "Open": "Deschide",
+        "Scanning": "Se citește folderul extensiilor…",
+        "Empty": "Nu s-a găsit nicio extensie.",
+        "DeveloperTag": "Încărcată pentru dezvoltare",
+        "State":
+        {
+          "Disabled": "Dezactivată",
+          "PendingRestart": "Activată, se va încărca după repornire",
+          "Loaded": "Încărcată",
+          "Blocked": "Nu poate fi încărcată",
+          "AutoDisabled": "Dezactivată automat",
+          "RuntimeFailed": "Încărcare eșuată",
+          "Quarantined": "Oprită din cauza unei erori la rulare"
+        },
+        "Reason":
+        {
+          "ManifestUnreadable": "plugin.json lipsește sau nu poate fi citit",
+          "ManifestInvalid": "Conținutul plugin.json nu este valid",
+          "IdMismatch": "ID-ul din plugin.json nu corespunde numelui folderului",
+          "HostTooOld": "Necesită o versiune mai nouă de Inkeys",
+          "ArchitectureUnsupported": "Nu este compatibilă cu arhitectura programului",
+          "EntryMissing": "Fișierul de program al extensiei nu a fost găsit",
+          "AbiIncompatible": "Versiunea SDK folosită de extensie nu este compatibilă cu această versiune Inkeys",
+          "ManagedUnsupported": "Această versiune Inkeys nu acceptă încă acest tip de extensie",
+          "DependencyMissing": "O extensie de care depinde nu este instalată, nu este activată sau nu poate fi încărcată",
+          "DependencyTooOld": "Versiunea unei extensii de care depinde este prea veche",
+          "DependencyCycle": "Există o dependență circulară între extensii",
+          "LoadFailed": "Sistemul nu a putut încărca fișierul de program al extensiei",
+          "CreateFailed": "Inițializarea extensiei a eșuat",
+          "StartupFailed": "Pornirea extensiei a eșuat",
+          "StartupTimedOut": "Pornirea extensiei a durat prea mult",
+          "CrashedInCallback": "Această extensie era în execuție când ultima rulare s-a încheiat neașteptat",
+          "CrashAttributed": "Ultima cădere a fost provocată de această extensie",
+          "FaultIsolated": "A apărut o eroare în această extensie în timpul rulării"
+        },
+        "Detail":
+        {
+          "EnableTitle": "Activează această extensie",
+          "EnableDescription": "La reactivarea unei extensii dezactivate automat, înregistrarea dezactivării este ștearsă.",
+          "InfoSection": "Informații despre extensie",
+          "Status": "Stare",
+          "Id": "ID extensie",
+          "Version": "Versiune",
+          "Author": "Autor",
+          "Website": "Site web",
+          "Sdk": "Versiune SDK",
+          "MinHost": "Versiune minimă Inkeys",
+          "Capabilities": "Capabilități solicitate",
+          "Folder": "Locație"
+        }
+      },
       "PPTHelper":
       {
         "N": "Asistent de prezentări PPT 3 Lite",

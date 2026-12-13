@@ -1310,6 +1310,70 @@
     "PlugIn":
     {
       "N": "Extensions",
+      "ThirdParty":
+      {
+        "N": "Extensions tierces",
+        "RiskTitle": "Risques à connaître avant d’activer des extensions tierces",
+        "Risk": "Les extensions tierces s’exécutent dans le processus d’Inkeys et disposent exactement des mêmes autorisations qu’Inkeys : elles peuvent lire et modifier vos fichiers et accéder au réseau ; si SuperTop est activé, elles obtiennent aussi les privilèges correspondants. Une extension défaillante peut faire planter Inkeys. N’activez que des extensions provenant de sources fiables.",
+        "Acknowledge": "J’ai compris les risques, activer",
+        "EnableTitle": "Activer les extensions tierces",
+        "EnableDescription": "Une fois désactivé, plus aucune extension tierce n’est chargée.",
+        "SkippedTitle": "Aucune extension n’a été chargée à ce démarrage",
+        "SkippedSafeMode": "Inkeys a démarré en mode sans échec, aucune extension n’a donc été chargée. Elles seront de nouveau chargées après un démarrage normal.",
+        "SkippedCrash": "Inkeys s’est arrêté de façon inattendue la dernière fois et l’extension en cause n’a pas pu être identifiée, aucune extension n’a donc été chargée cette fois-ci. Elles seront de nouveau chargées au prochain démarrage normal.",
+        "FolderTitle": "Dossier des extensions",
+        "FolderDescription": "Chaque extension occupe un sous-dossier nommé d’après son ID. Déposez-y le dossier d’une extension, puis rouvrez cette page pour la voir apparaître.",
+        "Open": "Ouvrir",
+        "Scanning": "Lecture du dossier des extensions…",
+        "Empty": "Aucune extension trouvée.",
+        "DeveloperTag": "Chargement développeur",
+        "State":
+        {
+          "Disabled": "Non activée",
+          "PendingRestart": "Activée, sera chargée au redémarrage",
+          "Loaded": "Chargée",
+          "Blocked": "Chargement impossible",
+          "AutoDisabled": "Désactivée automatiquement",
+          "RuntimeFailed": "Échec du chargement",
+          "Quarantined": "Arrêtée après une erreur d’exécution"
+        },
+        "Reason":
+        {
+          "ManifestUnreadable": "plugin.json introuvable ou illisible",
+          "ManifestInvalid": "Contenu de plugin.json non valide",
+          "IdMismatch": "L’ID indiqué dans plugin.json ne correspond pas au nom du dossier",
+          "HostTooOld": "Nécessite une version plus récente d’Inkeys",
+          "ArchitectureUnsupported": "Architecture de cette version d’Inkeys non prise en charge",
+          "EntryMissing": "Fichier programme de l’extension introuvable",
+          "AbiIncompatible": "Version du SDK de l’extension incompatible avec cette version d’Inkeys",
+          "ManagedUnsupported": "Ce type d’extension n’est pas encore pris en charge par cette version d’Inkeys",
+          "DependencyMissing": "Une extension requise n’est pas installée, pas activée ou ne peut pas être chargée",
+          "DependencyTooOld": "Version trop ancienne d’une extension requise",
+          "DependencyCycle": "Dépendance circulaire entre extensions",
+          "LoadFailed": "Le système n’a pas pu charger le fichier programme de l’extension",
+          "CreateFailed": "Échec de l’initialisation de l’extension",
+          "StartupFailed": "Échec du démarrage de l’extension",
+          "StartupTimedOut": "Délai de démarrage de l’extension dépassé",
+          "CrashedInCallback": "L’extension était en cours d’exécution lors du dernier arrêt inattendu d’Inkeys",
+          "CrashAttributed": "L’extension a provoqué le dernier plantage",
+          "FaultIsolated": "L’extension a rencontré une erreur pendant son exécution"
+        },
+        "Detail":
+        {
+          "EnableTitle": "Activer cette extension",
+          "EnableDescription": "Lorsqu’une extension désactivée automatiquement est réactivée, l’enregistrement de sa désactivation est effacé.",
+          "InfoSection": "Informations sur l’extension",
+          "Status": "État",
+          "Id": "ID de l’extension",
+          "Version": "Version",
+          "Author": "Auteur",
+          "Website": "Site web",
+          "Sdk": "Version du SDK",
+          "MinHost": "Version minimale d’Inkeys",
+          "Capabilities": "Capacités demandées",
+          "Folder": "Emplacement"
+        }
+      },
       "PPTHelper":
       {
         "N": "Assistant PPT 3 Lite",

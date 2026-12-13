@@ -88,6 +88,7 @@ import Inkeys.Window;
 import Inkeys.UI.MessageBox;
 import Inkeys.UI.StartupPlacement;
 #include "Setting.ComponentEditor.h"
+#include "Setting.Plugins.h"
 
 using namespace Inkeys::UI::UI3;
 
@@ -2797,6 +2798,8 @@ SettingSessionCoroutine RunSettingSession()
 
 		int settingTab = 0;
 		int settingPlugInTab = 0;
+		// 第三方插件详情子页当前显示的插件 ID。
+		std::string settingThirdPartyPlugin;
 		// 组件页：组件库 Tab 与“恢复默认布局”两段式确认（3 秒内再次点击才执行，离开页面即复位）。
 		int componentLibraryTab = 0;
 		bool componentResetArmed = false;
@@ -3018,7 +3021,8 @@ SettingSessionCoroutine RunSettingSession()
 					tabPlug1,
 					tabPlug2,
 					tabSuperTop = 3,
-					tabPlugDDB
+					tabPlugDDB,
+					tabThirdParty // 第三方插件的详情子页，具体是哪个插件见 settingThirdPartyPlugin
 				};
 
 				// 子页路由键：绘制页叠加详情层（高位为子页，低 4 位为详情）；插件沿用自己的标签页；其余页取导航子页。
@@ -4877,6 +4881,29 @@ SettingSessionCoroutine RunSettingSession()
 							IA(I18nKey.SettingsUI.PlugIn.DesktopDrawpadBlocker.E).c_str(), 8,
 							settingPlugInTabEnum::tabPlugDDB);
 
+						// 第三方插件：风险说明与总开关、插件目录入口、列表；点某一行进入它的详情子页。
+						// 打开目录与网址走设置页已有的后台队列，不在渲染线程上调用 ShellExecute。
+						const auto pluginShellOpen = [](const std::wstring& target) { QueueShellExecute(target); };
+						if (std::string opened = Inkeys::UI::Setting::Plugins::DrawOverview(QueueConfigWrite, pluginShellOpen); !opened.empty())
+						{
+							settingThirdPartyPlugin = std::move(opened);
+							settingPlugInTab = settingPlugInTabEnum::tabThirdParty;
+						}
+						break;
+					}
+
+					case settingPlugInTabEnum::tabThirdParty:
+					{
+						const auto header = Inkeys::UI::Setting::Plugins::GetDetailHeader(settingThirdPartyPlugin);
+						if (!header.found)
+						{
+							// 插件目录已被移走：回到概览页。
+							settingPlugInTab = settingPlugInTabEnum::tabPlug1;
+							break;
+						}
+						renderPluginHeader(header.title.c_str(), header.subtitle.c_str());
+						Inkeys::UI::Setting::Plugins::DrawDetail(settingThirdPartyPlugin, QueueConfigWrite,
+							[](const std::wstring& target) { QueueShellExecute(target); });
 						break;
 					}
 

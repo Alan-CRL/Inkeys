@@ -1310,6 +1310,70 @@
     "PlugIn":
     {
       "N": "外掛程式",
+      "ThirdParty":
+      {
+        "N": "第三方外掛程式",
+        "RiskTitle": "啟用第三方外掛程式前，請先了解風險",
+        "Risk": "第三方外掛程式在 Inkeys 程序內執行，擁有與 Inkeys 完全相同的權限：可以讀寫你的檔案、存取網絡；啟用超級置頂時，亦會一併取得相應權限。外掛程式出錯可能導致 Inkeys 崩潰。請只啟用來源可信的外掛程式。",
+        "Acknowledge": "我已了解風險，啟用",
+        "EnableTitle": "啟用第三方外掛程式",
+        "EnableDescription": "關閉後將不再載入任何第三方外掛程式。",
+        "SkippedTitle": "本次啟動沒有載入外掛程式",
+        "SkippedSafeMode": "本次以安全模式啟動，沒有載入任何外掛程式。正常啟動後會恢復載入。",
+        "SkippedCrash": "上次執行異常結束，且無法確定由哪個外掛程式引致，因此本次沒有載入任何外掛程式。下次正常啟動後會恢復載入。",
+        "FolderTitle": "外掛程式資料夾",
+        "FolderDescription": "每個外掛程式各佔一個以外掛程式 ID 命名的子資料夾。將外掛程式的資料夾放進去後，重新開啟此頁面即可看到。",
+        "Open": "開啟",
+        "Scanning": "正在讀取外掛程式資料夾……",
+        "Empty": "找不到外掛程式。",
+        "DeveloperTag": "開發載入",
+        "State":
+        {
+          "Disabled": "未啟用",
+          "PendingRestart": "已啟用，重新啟動後載入",
+          "Loaded": "已載入",
+          "Blocked": "無法載入",
+          "AutoDisabled": "已自動停用",
+          "RuntimeFailed": "載入失敗",
+          "Quarantined": "執行時出錯，已停用"
+        },
+        "Reason":
+        {
+          "ManifestUnreadable": "找不到或無法讀取 plugin.json",
+          "ManifestInvalid": "plugin.json 的內容無效",
+          "IdMismatch": "plugin.json 內的 ID 與資料夾名稱不符",
+          "HostTooOld": "需要較新版本的 Inkeys",
+          "ArchitectureUnsupported": "不支援目前程式的架構",
+          "EntryMissing": "找不到外掛程式的程式檔案",
+          "AbiIncompatible": "外掛程式所用的 SDK 版本與目前的 Inkeys 不兼容",
+          "ManagedUnsupported": "此版本的 Inkeys 尚未支援這類外掛程式",
+          "DependencyMissing": "所依賴的外掛程式未安裝、未啟用或無法載入",
+          "DependencyTooOld": "所依賴的外掛程式版本過舊",
+          "DependencyCycle": "外掛程式之間存在循環依賴",
+          "LoadFailed": "系統無法載入外掛程式的程式檔案",
+          "CreateFailed": "外掛程式初始化失敗",
+          "StartupFailed": "外掛程式啟動失敗",
+          "StartupTimedOut": "外掛程式啟動逾時",
+          "CrashedInCallback": "上次執行異常結束時，此外掛程式正在執行",
+          "CrashAttributed": "上次崩潰由此外掛程式引致",
+          "FaultIsolated": "此外掛程式執行時出錯"
+        },
+        "Detail":
+        {
+          "EnableTitle": "啟用此外掛程式",
+          "EnableDescription": "被自動停用的外掛程式重新啟用後，停用記錄會被清除。",
+          "InfoSection": "外掛程式資訊",
+          "Status": "狀態",
+          "Id": "外掛程式 ID",
+          "Version": "版本",
+          "Author": "作者",
+          "Website": "網址",
+          "Sdk": "SDK 版本",
+          "MinHost": "最低 Inkeys 版本",
+          "Capabilities": "要求的功能",
+          "Folder": "所在資料夾"
+        }
+      },
       "PPTHelper":
       {
         "N": "PPT 簡報助手 3 Lite",

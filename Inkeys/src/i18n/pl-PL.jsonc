@@ -1310,6 +1310,70 @@
     "PlugIn":
     {
       "N": "Wtyczki",
+      "ThirdParty":
+      {
+        "N": "Wtyczki zewnętrzne",
+        "RiskTitle": "Zanim włączysz wtyczki zewnętrzne, poznaj ryzyko",
+        "Risk": "Wtyczki zewnętrzne działają w procesie Inkeys i mają dokładnie takie same uprawnienia jak Inkeys: mogą odczytywać i zapisywać Twoje pliki oraz korzystać z sieci; po włączeniu SuperTop uzyskują także związane z nim uprawnienia. Błąd wtyczki może spowodować awarię Inkeys. Włączaj tylko wtyczki z zaufanych źródeł.",
+        "Acknowledge": "Rozumiem ryzyko, włącz",
+        "EnableTitle": "Włącz wtyczki zewnętrzne",
+        "EnableDescription": "Po wyłączeniu żadne wtyczki zewnętrzne nie będą ładowane.",
+        "SkippedTitle": "Przy tym uruchomieniu nie załadowano wtyczek",
+        "SkippedSafeMode": "Inkeys został uruchomiony w trybie awaryjnym, więc nie załadowano żadnych wtyczek. Wtyczki zostaną ponownie załadowane po zwykłym uruchomieniu.",
+        "SkippedCrash": "Ostatnim razem Inkeys nieoczekiwanie zakończył działanie i nie udało się ustalić, która wtyczka to spowodowała, dlatego tym razem nie załadowano żadnych wtyczek. Wtyczki zostaną ponownie załadowane przy następnym zwykłym uruchomieniu.",
+        "FolderTitle": "Folder wtyczek",
+        "FolderDescription": "Każda wtyczka ma własny podfolder o nazwie takiej jak jej ID. Umieść tu folder wtyczki i otwórz tę stronę ponownie, aby ją zobaczyć.",
+        "Open": "Otwórz",
+        "Scanning": "Odczytywanie folderu wtyczek…",
+        "Empty": "Nie znaleziono wtyczek.",
+        "DeveloperTag": "Ładowanie deweloperskie",
+        "State":
+        {
+          "Disabled": "Wyłączona",
+          "PendingRestart": "Włączona, zostanie załadowana po ponownym uruchomieniu",
+          "Loaded": "Załadowana",
+          "Blocked": "Nie można załadować",
+          "AutoDisabled": "Wyłączona automatycznie",
+          "RuntimeFailed": "Ładowanie nie powiodło się",
+          "Quarantined": "Zatrzymana z powodu błędu podczas działania"
+        },
+        "Reason":
+        {
+          "ManifestUnreadable": "Nie znaleziono pliku plugin.json lub nie można go odczytać",
+          "ManifestInvalid": "Zawartość pliku plugin.json jest nieprawidłowa",
+          "IdMismatch": "ID w pliku plugin.json nie zgadza się z nazwą folderu",
+          "HostTooOld": "Wymaga nowszej wersji Inkeys",
+          "ArchitectureUnsupported": "Nie obsługuje architektury tego programu",
+          "EntryMissing": "Nie znaleziono pliku programu wtyczki",
+          "AbiIncompatible": "Wersja SDK użyta przez wtyczkę jest niezgodna z tą wersją Inkeys",
+          "ManagedUnsupported": "Ta wersja Inkeys nie obsługuje jeszcze wtyczek tego typu",
+          "DependencyMissing": "Wymagana wtyczka nie jest zainstalowana, nie jest włączona lub nie można jej załadować",
+          "DependencyTooOld": "Wymagana wtyczka jest w zbyt starej wersji",
+          "DependencyCycle": "Między wtyczkami występuje zależność cykliczna",
+          "LoadFailed": "System nie mógł załadować pliku programu wtyczki",
+          "CreateFailed": "Nie udało się zainicjować wtyczki",
+          "StartupFailed": "Nie udało się uruchomić wtyczki",
+          "StartupTimedOut": "Uruchamianie wtyczki trwało zbyt długo",
+          "CrashedInCallback": "Kod tej wtyczki był wykonywany, gdy Inkeys ostatnio nieoczekiwanie zakończył działanie",
+          "CrashAttributed": "Ta wtyczka spowodowała ostatnią awarię",
+          "FaultIsolated": "Podczas działania tej wtyczki wystąpił błąd"
+        },
+        "Detail":
+        {
+          "EnableTitle": "Włącz tę wtyczkę",
+          "EnableDescription": "Ponowne włączenie automatycznie wyłączonej wtyczki usuwa zapis o jej wyłączeniu.",
+          "InfoSection": "Informacje o wtyczce",
+          "Status": "Stan",
+          "Id": "ID wtyczki",
+          "Version": "Wersja",
+          "Author": "Autor",
+          "Website": "Strona internetowa",
+          "Sdk": "Wersja SDK",
+          "MinHost": "Minimalna wersja Inkeys",
+          "Capabilities": "Żądane możliwości",
+          "Folder": "Lokalizacja"
+        }
+      },
       "PPTHelper":
       {
         "N": "Asystent prezentacji PPT 3 Lite",

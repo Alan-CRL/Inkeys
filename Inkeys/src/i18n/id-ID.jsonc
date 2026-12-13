@@ -1310,6 +1310,70 @@
     "PlugIn":
     {
       "N": "Plugin",
+      "ThirdParty":
+      {
+        "N": "Plugin pihak ketiga",
+        "RiskTitle": "Pahami risikonya sebelum mengaktifkan plugin pihak ketiga",
+        "Risk": "Plugin pihak ketiga berjalan di dalam proses Inkeys dan memiliki hak akses yang sama persis dengan Inkeys: dapat membaca dan mengubah file Anda serta mengakses jaringan; saat SuperTop aktif, plugin juga ikut memperoleh hak akses terkait. Galat pada plugin dapat membuat Inkeys crash. Aktifkan hanya plugin dari sumber tepercaya.",
+        "Acknowledge": "Saya paham risikonya, aktifkan",
+        "EnableTitle": "Aktifkan plugin pihak ketiga",
+        "EnableDescription": "Jika dimatikan, tidak ada plugin pihak ketiga yang dimuat.",
+        "SkippedTitle": "Plugin tidak dimuat pada sesi ini",
+        "SkippedSafeMode": "Kali ini Inkeys dimulai dalam mode aman, sehingga tidak ada plugin yang dimuat. Plugin akan dimuat lagi setelah Inkeys dimulai secara normal.",
+        "SkippedCrash": "Sesi sebelumnya berhenti tidak normal dan plugin penyebabnya tidak dapat ditentukan, sehingga kali ini tidak ada plugin yang dimuat. Plugin akan dimuat lagi setelah Inkeys dimulai secara normal berikutnya.",
+        "FolderTitle": "Folder plugin",
+        "FolderDescription": "Setiap plugin menempati satu subfolder yang dinamai sesuai ID plugin. Letakkan folder plugin di sini, lalu buka kembali halaman ini untuk melihatnya.",
+        "Open": "Buka",
+        "Scanning": "Membaca folder plugin…",
+        "Empty": "Tidak ada plugin yang ditemukan.",
+        "DeveloperTag": "mode pengembangan",
+        "State":
+        {
+          "Disabled": "Nonaktif",
+          "PendingRestart": "Diaktifkan, akan dimuat setelah dimulai ulang",
+          "Loaded": "Dimuat",
+          "Blocked": "Tidak dapat dimuat",
+          "AutoDisabled": "Dinonaktifkan otomatis",
+          "RuntimeFailed": "Gagal dimuat",
+          "Quarantined": "Dihentikan karena galat saat berjalan"
+        },
+        "Reason":
+        {
+          "ManifestUnreadable": "plugin.json tidak ditemukan atau tidak dapat dibaca",
+          "ManifestInvalid": "Isi plugin.json tidak valid",
+          "IdMismatch": "ID di plugin.json tidak sama dengan nama folder",
+          "HostTooOld": "Memerlukan versi Inkeys yang lebih baru",
+          "ArchitectureUnsupported": "Arsitektur program saat ini tidak didukung",
+          "EntryMissing": "File program plugin tidak ditemukan",
+          "AbiIncompatible": "Versi SDK yang digunakan plugin tidak kompatibel dengan Inkeys versi ini",
+          "ManagedUnsupported": "Inkeys versi ini belum mendukung plugin jenis ini",
+          "DependencyMissing": "Plugin yang dibutuhkan belum terinstal, belum diaktifkan, atau tidak dapat dimuat",
+          "DependencyTooOld": "Versi plugin yang dibutuhkan terlalu lama",
+          "DependencyCycle": "Ada dependensi melingkar antarplugin",
+          "LoadFailed": "Sistem tidak dapat memuat file program plugin",
+          "CreateFailed": "Inisialisasi plugin gagal",
+          "StartupFailed": "Plugin gagal dimulai",
+          "StartupTimedOut": "Waktu tunggu untuk memulai plugin habis",
+          "CrashedInCallback": "Plugin ini sedang berjalan saat sesi sebelumnya berhenti tidak normal",
+          "CrashAttributed": "Crash sebelumnya disebabkan oleh plugin ini",
+          "FaultIsolated": "Plugin ini mengalami galat saat berjalan"
+        },
+        "Detail":
+        {
+          "EnableTitle": "Aktifkan plugin ini",
+          "EnableDescription": "Jika plugin yang dinonaktifkan otomatis diaktifkan kembali, catatan penonaktifannya akan dihapus.",
+          "InfoSection": "Informasi plugin",
+          "Status": "Status",
+          "Id": "ID plugin",
+          "Version": "Versi",
+          "Author": "Pembuat",
+          "Website": "Situs web",
+          "Sdk": "Versi SDK",
+          "MinHost": "Versi Inkeys minimum",
+          "Capabilities": "Kemampuan yang diminta",
+          "Folder": "Lokasi"
+        }
+      },
       "PPTHelper":
       {
         "N": "Asisten Presentasi PPT 3 Lite",

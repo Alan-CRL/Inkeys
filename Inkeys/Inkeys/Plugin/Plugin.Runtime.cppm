@@ -1,0 +1,106 @@
+﻿module;
+
+#include <cstdint>
+#include <filesystem>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+export module Inkeys.Plugin.Runtime;
+
+import Inkeys.Plugin.Manifest;
+import Inkeys.Plugin.Guard;
+
+// 插件运行时：加载插件 DLL、握手、给每个插件一条工作线程、分发生命周期回调与定时器、
+// 在回调入口做故障隔离、退出时限时等待。
+// 不依赖宿主的全局状态；需要的宿主能力由 RuntimeOptions 里的函数指针注入。
+export namespace Inkeys::Plugin
+{
+	enum class LogLevel : std::uint8_t { Debug, Info, Warn, Error };
+
+	struct RuntimeOptions
+	{
+		std::filesystem::path root;       // 插件根目录（Inkeys\Plugin\）；会话记录文件也放在这里
+		Version hostVersion;              // 宿主版本的数字部分
+		std::wstring hostVersionString;   // 宿主完整版本串
+		Architecture architecture = Architecture::X64;
+		std::uint32_t osMajor = 0;
+		std::uint32_t osMinor = 0;
+		std::uint32_t osBuild = 0;
+		std::wstring (*languageTag)() = nullptr;                          // 当前界面语言
+		void (*log)(LogLevel, std::wstring_view) noexcept = nullptr;      // 写宿主日志
+		void (*autoDisable)(const DisableRecord&) noexcept = nullptr;     // 运行期隔离后禁用该插件（改配置）
+		std::uint32_t startupTimeoutMs = 5000;                            // 等待单个插件完成加载与启动回调的上限
+	};
+
+	struct LoadRequest
+	{
+		std::string id;
+		std::filesystem::path directory;  // 插件目录
+		std::filesystem::path entryPath;  // 原生入口 DLL 的绝对路径
+		bool developer = false;           // 以开发方式加载：不自动禁用；调试器附加时不施加时限
+	};
+
+	enum class RunState : std::uint8_t
+	{
+		Starting,        // 工作线程已启动，尚未完成加载
+		Loaded,          // 已加载，启动回调成功
+		LoadFailed,      // LoadLibrary 失败或缺少导出函数，code 为系统错误码
+		AbiMismatch,     // DLL 报告的接口版本不兼容
+		CreateFailed,    // 创建插件对象失败，code 为 HRESULT
+		StartupFailed,   // 启动回调返回失败，code 为 HRESULT
+		StartupTimedOut, // 加载与启动回调超时（工作线程仍在继续）
+		Quarantined,     // 回调里出错，已被隔离
+		Stopped,         // 已完成退出回调
+	};
+
+	struct RunStatus
+	{
+		std::string id;
+		RunState state = RunState::Starting;
+		std::uint32_t code = 0;
+		std::string detail;
+		bool developer = false;
+	};
+
+	// 宿主实现的接口版本（取自 SDK 的接口头文件）。
+	[[nodiscard]] Version HostAbiVersion() noexcept;
+
+	// 按给定顺序逐个加载插件并执行启动回调。在主线程的启动序列里调用一次。
+	void StartRuntime(const RuntimeOptions& options, const std::vector<LoadRequest>& requests);
+	// 宿主启动完成：向已加载的插件投递就绪回调，不等待。
+	void NotifyReady() noexcept;
+	// 宿主退出：向已加载的插件投递退出回调，总共最多等待 timeoutMs。超时的插件线程直接放弃。
+	void ShutdownRuntime(std::uint32_t timeoutMs) noexcept;
+	[[nodiscard]] std::vector<RunStatus> RuntimeSnapshot();
+
+	// ---- 会话记录 ----
+	// 运行时在插件根目录为每个进程维护一份内存映射的会话记录（.session-<进程号>）：每次调用插件代码之前置位、之后清除。
+	// 进程无论以何种方式结束（包括不经过崩溃处理器的快速失败），下次启动都能读到“当时正在执行哪个插件的代码”。
+	// 文件名带进程号：重启时新旧进程会短暂并存，多开时也各用各的，互不抢占。
+	inline constexpr wchar_t SessionFilePrefix[] = L".session-";
+
+	struct PreviousSession
+	{
+		bool abnormal = false;                    // 上次会话没有正常退出
+		std::vector<std::string> interruptedIds;  // 异常结束时正在执行回调的插件（开发加载的不计）
+		std::optional<std::string> faultPluginId; // 崩溃处理器归因到的插件
+		std::string faultDetail;                  // 归因详情：异常代码与地址
+	};
+	// 读出并删除已经结束的进程留下的全部会话记录，结果合并返回。仍被某个运行中的 Inkeys 进程占用的记录原样跳过。
+	// 必须在 StartRuntime 之前调用。
+	[[nodiscard]] PreviousSession TakePreviousSession(const std::filesystem::path& root);
+
+	// ---- 供崩溃处理器在崩溃现场调用：不分配内存、不加锁、不做文件操作 ----
+	// 出错线程是某个插件的工作线程，或出错地址落在某个插件 DLL 内时，把归因写进会话记录并返回真；
+	// 否则记下“这是宿主自己的崩溃”，避免下次启动把恰好在执行回调的插件误判为责任方。
+	// throwInfo：C++ 异常（0xE06D7363）时传异常记录的第三个参数（抛出信息的地址，位于抛出方的模块内），
+	// 用来归因插件自建线程里未捕获的 C++ 异常——这类异常的出错地址总在系统库里；其余情况传空。
+	bool RecordFaultFromCrash(std::uint32_t threadId, const void* address, std::uint32_t exceptionCode,
+		const void* throwInfo = nullptr) noexcept;
+
+	// 产品自检：从给定目录加载一个插件，走完加载、阶段回调、定时器、限时退出。返回失败项数。
+	[[nodiscard]] int RunRuntimeSelfTest(const std::filesystem::path& pluginDirectory);
+}

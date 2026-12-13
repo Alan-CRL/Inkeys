@@ -1310,6 +1310,70 @@
     "PlugIn":
     {
       "N": "Tiện ích",
+      "ThirdParty":
+      {
+        "N": "Tiện ích bên thứ ba",
+        "RiskTitle": "Hãy hiểu rõ rủi ro trước khi bật tiện ích bên thứ ba",
+        "Risk": "Tiện ích bên thứ ba chạy ngay trong tiến trình của Inkeys và có đầy đủ quyền như Inkeys: có thể đọc, ghi tệp của bạn và truy cập mạng; khi SuperTop được bật, tiện ích cũng có luôn các quyền tương ứng. Lỗi trong tiện ích có thể khiến Inkeys gặp sự cố. Chỉ bật những tiện ích từ nguồn đáng tin cậy.",
+        "Acknowledge": "Tôi đã hiểu rủi ro, bật",
+        "EnableTitle": "Bật tiện ích bên thứ ba",
+        "EnableDescription": "Khi tắt, sẽ không tải bất kỳ tiện ích bên thứ ba nào.",
+        "SkippedTitle": "Lần khởi động này không tải tiện ích",
+        "SkippedSafeMode": "Lần này Inkeys khởi động ở chế độ an toàn nên không tải tiện ích nào. Tiện ích sẽ được tải lại khi khởi động bình thường.",
+        "SkippedCrash": "Lần chạy trước kết thúc bất thường và không xác định được tiện ích nào gây ra, nên lần này không tải tiện ích nào. Tiện ích sẽ được tải lại từ lần khởi động bình thường tiếp theo.",
+        "FolderTitle": "Thư mục tiện ích",
+        "FolderDescription": "Mỗi tiện ích nằm trong một thư mục con đặt tên theo ID tiện ích. Đặt thư mục tiện ích vào đây rồi mở lại trang này là sẽ thấy.",
+        "Open": "Mở",
+        "Scanning": "Đang đọc thư mục tiện ích…",
+        "Empty": "Không tìm thấy tiện ích nào.",
+        "DeveloperTag": "chế độ phát triển",
+        "State":
+        {
+          "Disabled": "Chưa bật",
+          "PendingRestart": "Đã bật, sẽ tải sau khi khởi động lại",
+          "Loaded": "Đã tải",
+          "Blocked": "Không thể tải",
+          "AutoDisabled": "Đã bị tắt tự động",
+          "RuntimeFailed": "Tải thất bại",
+          "Quarantined": "Gặp lỗi khi chạy, đã dừng"
+        },
+        "Reason":
+        {
+          "ManifestUnreadable": "Không tìm thấy hoặc không đọc được plugin.json",
+          "ManifestInvalid": "Nội dung plugin.json không hợp lệ",
+          "IdMismatch": "ID trong plugin.json không khớp với tên thư mục",
+          "HostTooOld": "Cần phiên bản Inkeys mới hơn",
+          "ArchitectureUnsupported": "Không hỗ trợ kiến trúc của chương trình hiện tại",
+          "EntryMissing": "Không tìm thấy tệp chương trình của tiện ích",
+          "AbiIncompatible": "Phiên bản SDK mà tiện ích dùng không tương thích với Inkeys hiện tại",
+          "ManagedUnsupported": "Phiên bản Inkeys này chưa hỗ trợ loại tiện ích này",
+          "DependencyMissing": "Tiện ích cần thiết chưa được cài, chưa bật hoặc không thể tải",
+          "DependencyTooOld": "Phiên bản của tiện ích cần thiết quá cũ",
+          "DependencyCycle": "Có phụ thuộc vòng giữa các tiện ích",
+          "LoadFailed": "Hệ thống không tải được tệp chương trình của tiện ích",
+          "CreateFailed": "Khởi tạo tiện ích thất bại",
+          "StartupFailed": "Khởi động tiện ích thất bại",
+          "StartupTimedOut": "Tiện ích khởi động quá thời gian chờ",
+          "CrashedInCallback": "Tiện ích này đang chạy khi lần chạy trước kết thúc bất thường",
+          "CrashAttributed": "Sự cố lần trước do tiện ích này gây ra",
+          "FaultIsolated": "Tiện ích này gặp lỗi khi chạy"
+        },
+        "Detail":
+        {
+          "EnableTitle": "Bật tiện ích này",
+          "EnableDescription": "Khi bật lại một tiện ích đã bị tắt tự động, bản ghi về việc tắt sẽ bị xóa.",
+          "InfoSection": "Thông tin tiện ích",
+          "Status": "Trạng thái",
+          "Id": "ID tiện ích",
+          "Version": "Phiên bản",
+          "Author": "Tác giả",
+          "Website": "Trang web",
+          "Sdk": "Phiên bản SDK",
+          "MinHost": "Phiên bản Inkeys tối thiểu",
+          "Capabilities": "Khả năng được yêu cầu",
+          "Folder": "Thư mục chứa"
+        }
+      },
       "PPTHelper":
       {
         "N": "Trợ lý trình chiếu PPT 3 Lite",

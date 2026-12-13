@@ -1310,6 +1310,70 @@
     "PlugIn":
     {
       "N": "Plugin",
+      "ThirdParty":
+      {
+        "N": "Plugin di terze parti",
+        "RiskTitle": "Rischi da conoscere prima di attivare plugin di terze parti",
+        "Risk": "I plugin di terze parti vengono eseguiti nel processo di Inkeys e hanno esattamente le stesse autorizzazioni di Inkeys: possono leggere e modificare i tuoi file e accedere alla rete; se SuperTop è attivo, ottengono anche i relativi privilegi. Un errore in un plugin può causare l'arresto anomalo di Inkeys. Attiva solo plugin di provenienza affidabile.",
+        "Acknowledge": "Ho compreso i rischi, attiva",
+        "EnableTitle": "Attiva plugin di terze parti",
+        "EnableDescription": "Se disattivato, non viene più caricato alcun plugin di terze parti.",
+        "SkippedTitle": "Nessun plugin caricato in questo avvio",
+        "SkippedSafeMode": "Inkeys è stato avviato in modalità provvisoria, quindi non è stato caricato alcun plugin. I plugin verranno caricati di nuovo dopo un avvio normale.",
+        "SkippedCrash": "L'ultima volta Inkeys si è chiuso in modo anomalo e non è stato possibile stabilire quale plugin ne sia la causa, quindi questa volta non è stato caricato alcun plugin. I plugin verranno caricati di nuovo al prossimo avvio normale.",
+        "FolderTitle": "Cartella dei plugin",
+        "FolderDescription": "Ogni plugin occupa una sottocartella che ha per nome il suo ID. Copia qui la cartella di un plugin e riapri questa pagina per vederlo.",
+        "Open": "Apri",
+        "Scanning": "Lettura della cartella dei plugin…",
+        "Empty": "Nessun plugin trovato.",
+        "DeveloperTag": "Caricamento sviluppatore",
+        "State":
+        {
+          "Disabled": "Non attivato",
+          "PendingRestart": "Attivato, verrà caricato al riavvio",
+          "Loaded": "Caricato",
+          "Blocked": "Impossibile caricare",
+          "AutoDisabled": "Disattivato automaticamente",
+          "RuntimeFailed": "Caricamento non riuscito",
+          "Quarantined": "Arrestato dopo un errore in esecuzione"
+        },
+        "Reason":
+        {
+          "ManifestUnreadable": "plugin.json non trovato o illeggibile",
+          "ManifestInvalid": "Contenuto di plugin.json non valido",
+          "IdMismatch": "L'ID in plugin.json non corrisponde al nome della cartella",
+          "HostTooOld": "Richiede una versione più recente di Inkeys",
+          "ArchitectureUnsupported": "Architettura di questa versione di Inkeys non supportata",
+          "EntryMissing": "File di programma del plugin non trovato",
+          "AbiIncompatible": "Versione dell'SDK del plugin non compatibile con questa versione di Inkeys",
+          "ManagedUnsupported": "Questa versione di Inkeys non supporta ancora questo tipo di plugin",
+          "DependencyMissing": "Un plugin richiesto non è installato, non è attivato o non può essere caricato",
+          "DependencyTooOld": "Versione troppo vecchia di un plugin richiesto",
+          "DependencyCycle": "Dipendenza circolare tra plugin",
+          "LoadFailed": "Il sistema non è riuscito a caricare il file di programma del plugin",
+          "CreateFailed": "Inizializzazione del plugin non riuscita",
+          "StartupFailed": "Avvio del plugin non riuscito",
+          "StartupTimedOut": "Tempo scaduto durante l'avvio del plugin",
+          "CrashedInCallback": "Il plugin era in esecuzione quando Inkeys si è chiuso in modo anomalo l'ultima volta",
+          "CrashAttributed": "Il plugin ha causato l'ultimo arresto anomalo",
+          "FaultIsolated": "Il plugin ha generato un errore durante l'esecuzione"
+        },
+        "Detail":
+        {
+          "EnableTitle": "Attiva questo plugin",
+          "EnableDescription": "Quando riattivi un plugin disattivato automaticamente, la registrazione della disattivazione viene cancellata.",
+          "InfoSection": "Informazioni sul plugin",
+          "Status": "Stato",
+          "Id": "ID del plugin",
+          "Version": "Versione",
+          "Author": "Autore",
+          "Website": "Sito web",
+          "Sdk": "Versione SDK",
+          "MinHost": "Versione minima di Inkeys",
+          "Capabilities": "Funzionalità richieste",
+          "Folder": "Posizione"
+        }
+      },
       "PPTHelper":
       {
         "N": "Assistente presentazioni PPT 3 Lite",
