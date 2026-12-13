@@ -10,13 +10,60 @@ module;
 
 module Inkeys.Business.ComponentActions;
 import Inkeys.Helper.SecRandom;
+import Inkeys.Helper.IslandCaller;
 
 namespace
 {
-	std::mutex quickDrawMutex;
-	std::jthread quickDrawThread;
-	std::atomic_bool quickDrawRunning = false;
-	bool quickDrawStopping = false;
+	// 每种外部 IPC 最多一个在途请求；退出取消和 join 不占用状态锁。
+	class AsyncComponentAction
+	{
+		std::mutex mutex_;
+		std::atomic_bool running_ = false;
+		bool stopping_ = false;
+		std::jthread thread_;
+	public:
+		void Start(void (*action)(std::stop_token)) noexcept
+		{
+			try
+			{
+				std::jthread retired;
+				{
+					std::scoped_lock lock(mutex_);
+					if (stopping_ || running_.load(std::memory_order_acquire)) return;
+					retired = std::move(thread_);
+					running_.store(true, std::memory_order_release);
+					try
+					{
+						thread_ = std::jthread([this, action](std::stop_token token)
+						{
+							try { action(token); }
+							catch (...) {} // 外部组件失败不能终止主程序。
+							running_.store(false, std::memory_order_release);
+						});
+					}
+					catch (...) { running_.store(false, std::memory_order_release); }
+				}
+				if (retired.joinable()) retired.join();
+			}
+			catch (...) {} // 包括线程创建失败，均不向主栏调用者传播。
+		}
+
+		void Shutdown()
+		{
+			std::jthread stopping;
+			{
+				std::scoped_lock lock(mutex_);
+				stopping_ = true;
+				stopping = std::move(thread_);
+			}
+			stopping.request_stop();
+			if (stopping.joinable()) stopping.join();
+			running_.store(false, std::memory_order_release);
+		}
+	};
+
+	AsyncComponentAction quickDraw;
+	AsyncComponentAction islandCaller;
 
 	void OpenComponentUri(const wchar_t* uri)
 	{
@@ -26,29 +73,6 @@ namespace
 		info.lpFile = uri;
 		info.nShow = SW_SHOWNORMAL;
 		ShellExecuteExW(&info);
-	}
-
-	void OpenSecRandomQuickDrawAsync()
-	{
-		std::jthread retired;
-		{
-			std::scoped_lock lock(quickDrawMutex);
-			if (quickDrawStopping || quickDrawRunning.load(std::memory_order_acquire)) return;
-			retired = std::move(quickDrawThread);
-			quickDrawRunning.store(true, std::memory_order_release);
-			try
-			{
-				quickDrawThread = std::jthread([](std::stop_token token)
-				{
-					try { (void)Inkeys::SecRandom::OpenQuickDraw(nullptr, 5000, token); }
-					catch (...) {} // 外部组件失败不能使业务线程终止进程。
-					quickDrawRunning.store(false, std::memory_order_release);
-				});
-			}
-			catch (...) { quickDrawRunning.store(false, std::memory_order_release); throw; }
-		}
-		// 已完成的旧线程也在状态锁外 join；停止入口可随时取得锁并请求取消新线程。
-		if (retired.joinable()) retired.join();
 	}
 
 }
@@ -97,17 +121,14 @@ namespace Inkeys::Business
 			keybd_event(VK_F4, 0, KEYEVENTF_KEYUP, 0);
 			keybd_event(VK_MENU, 0, KEYEVENTF_KEYUP, 0);
 			return;
-		case BuiltInComponentAction::IslandCaller:
-			OpenComponentUri(L"classisland://plugins/IslandCaller/Run");
-			return;
-		case BuiltInComponentAction::IslandCallerSimple:
-			OpenComponentUri(L"classisland://plugins/IslandCaller/Simple/1");
+		case BuiltInComponentAction::IslandCallerIpcLite:
+			islandCaller.Start([](std::stop_token token) { Inkeys::IslandCaller::Call(token); });
 			return;
 		case BuiltInComponentAction::SecRandomDirect:
 			OpenComponentUri(L"secrandom://direct_extraction");
 			return;
 		case BuiltInComponentAction::SecRandomQuickDraw:
-			OpenSecRandomQuickDrawAsync();
+			quickDraw.Start([](std::stop_token token) { (void)Inkeys::SecRandom::OpenQuickDraw(nullptr, 5000, token); });
 			return;
 		case BuiltInComponentAction::SecRandomQuickDrawCompat:
 			OpenComponentUri(L"secrandom://roll_call/quick_draw");
@@ -129,15 +150,7 @@ namespace Inkeys::Business
 
 	void ShutdownComponentActions()
 	{
-		std::jthread stopping;
-		{
-			std::scoped_lock lock(quickDrawMutex);
-			quickDrawStopping = true;
-			stopping = std::move(quickDrawThread);
-		}
-		// 管道等待观察同一个 token；不在 mutex 内等待线程或取消回调。
-		stopping.request_stop();
-		if (stopping.joinable()) stopping.join();
-		quickDrawRunning.store(false, std::memory_order_release);
+		islandCaller.Shutdown();
+		quickDraw.Shutdown();
 	}
 }

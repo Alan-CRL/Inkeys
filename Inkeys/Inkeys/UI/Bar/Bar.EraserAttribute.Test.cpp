@@ -1316,7 +1316,6 @@ namespace Inkeys::UI::Bar
 				{ "Component.ShortcutButton.System.LockWorkStation", I18nKey.SettingsUI.Component.SystemSection, I18nKey.SettingsUI.Component.LockScreenTitle, I18nKey.UI.Bar.Components.LockScreenLabel },
 				{ "Component.ShortcutButton.Keyboard.Keyboardesc", I18nKey.SettingsUI.Component.KeyboardSection, I18nKey.SettingsUI.Component.EscapeTitle, I18nKey.UI.Bar.Components.EscapeLabel },
 				{ "Component.ShortcutButton.Keyboard.KeyboardAltF4", I18nKey.SettingsUI.Component.KeyboardSection, I18nKey.SettingsUI.Component.AltF4Title, nullptr },
-				{ "Component.ShortcutButton.RollCall.IslandCaller1", I18nKey.SettingsUI.Component.RollCallSection, I18nKey.SettingsUI.Component.IslandCaller1Title, I18nKey.UI.Bar.Components.RollCallLabel },
 				{ "Component.ShortcutButton.RollCall.IslandCaller2", I18nKey.SettingsUI.Component.RollCallSection, I18nKey.SettingsUI.Component.IslandCaller2Title, I18nKey.UI.Bar.Components.RollCallLabel },
 				{ "Component.ShortcutButton.RollCall.SecRandom1", I18nKey.SettingsUI.Component.RollCallSection, I18nKey.SettingsUI.Component.SecRandom1Title, I18nKey.UI.Bar.Components.RollCallLabel },
 				{ "Component.ShortcutButton.RollCall.SecRandom2", I18nKey.SettingsUI.Component.RollCallSection, I18nKey.SettingsUI.Component.SecRandom2Title, I18nKey.UI.Bar.Components.RollCallLabel },

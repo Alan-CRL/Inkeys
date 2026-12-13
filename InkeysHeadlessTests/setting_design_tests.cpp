@@ -7920,9 +7920,8 @@ namespace
 		const auto& d=I18nKey.SettingsUI.PlugIn.DesktopDrawpadBlocker;
 		const struct {const char* title;const char* description=nullptr;const char* note=nullptr;} rows[]{
 			{c.ExplorerTitle},{c.TaskManagerTitle},{c.ControlPanelTitle},{c.ShowDesktopTitle},{c.LockScreenTitle},
-			{c.EscapeTitle},{c.AltF4Title},{c.IslandCaller1Title,c.IslandCallerRequirement},
-			{c.IslandCaller2Title,c.IslandCallerRequirement},{c.SecRandom1Title,c.SecRandomUrlRequirement},
-			{c.SecRandom2Title,c.SecRandomIpcRequirement},{c.SecRandom2CompatTitle,c.SecRandomUrlRequirement},
+			{c.EscapeTitle},{c.AltF4Title},{c.IslandCaller2Title,c.IslandCallerRequirement},
+			{c.SecRandom1Title,c.SecRandomUrlRequirement},{c.SecRandom2Title,c.SecRandomIpcRequirement},{c.SecRandom2CompatTitle,c.SecRandomUrlRequirement},
 			{c.NamePickerTitle,c.NamePickerRequirement},{c.ClassIslandSettingsTitle},{c.ClassIslandProfileTitle},
 			{c.ClassIslandSwapTitle,c.ClassIslandSwapNote},
 			{d.EnableTitle,d.EnableDescription},{d.AdministratorTitle,d.AdministratorDescription},

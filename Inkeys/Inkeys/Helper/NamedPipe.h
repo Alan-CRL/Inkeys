@@ -9,13 +9,67 @@
 #include <optional>
 #include <stop_token>
 #include <vector>
+#include <string>
+#include <string_view>
+#include <utility>
 
-namespace Inkeys::SecRandom::Detail
+namespace Inkeys::NamedPipe
 {
+	class UniqueHandle
+	{
+	public:
+		UniqueHandle() = default;
+		explicit UniqueHandle(HANDLE handleIn) : handle(handleIn) {}
+
+		~UniqueHandle()
+		{
+			Reset();
+		}
+
+		UniqueHandle(const UniqueHandle&) = delete;
+		UniqueHandle& operator=(const UniqueHandle&) = delete;
+
+		UniqueHandle(UniqueHandle&& other) noexcept
+		{
+			handle = other.Release();
+		}
+		UniqueHandle& operator=(UniqueHandle&& other) noexcept
+		{
+			if (this != &other) Reset(other.Release());
+			return *this;
+		}
+
+		void Reset(HANDLE newHandle = INVALID_HANDLE_VALUE)
+		{
+			if (handle != INVALID_HANDLE_VALUE && handle != nullptr) CloseHandle(handle);
+			handle = newHandle;
+		}
+
+		HANDLE Get() const
+		{
+			return handle;
+		}
+
+		HANDLE Release()
+		{
+			HANDLE released = handle;
+			handle = INVALID_HANDLE_VALUE;
+			return released;
+		}
+
+		explicit operator bool() const
+		{
+			return handle != INVALID_HANDLE_VALUE && handle != nullptr;
+		}
+
+	private:
+		HANDLE handle = INVALID_HANDLE_VALUE;
+	};
 	using PipeDeadline = std::chrono::steady_clock::time_point;
 	inline DWORD RemainingPipeWait(PipeDeadline deadline) noexcept
 	{
 		const auto now = std::chrono::steady_clock::now();
+		if (deadline == (PipeDeadline::max)()) return INFINITE;
 		if (now >= deadline) return 0;
 		const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count();
 		return static_cast<DWORD>((std::min)((std::max)(remaining, 1LL), static_cast<long long>(INFINITE - 1)));
@@ -133,7 +187,7 @@ namespace Inkeys::SecRandom::Detail
 
 	inline PipeIoResult TransferPipe(HANDLE pipe, const char* writeData, size_t size,
 		PipeDeadline deadline, const PipeCancellation& cancellation,
-		PipeIoCancellationPolicy policy = {})
+		PipeIoCancellationPolicy policy = {}, bool retainData = true)
 	{
 		PipeIoResult result;
 		if (!cancellation.Valid()) { result.error = ERROR_NOT_ENOUGH_MEMORY; return result; }
@@ -181,9 +235,74 @@ namespace Inkeys::SecRandom::Detail
 			}
 		}
 		else operation->pending = false;
-		if (!writeData && !operation->pending &&
+		if (retainData && !writeData && !operation->pending &&
 			(result.error == ERROR_SUCCESS || result.error == ERROR_MORE_DATA))
 			result.data.assign(operation->buffer.begin(), operation->buffer.begin() + result.transferred);
 		return result;
+	}
+
+	// 连接预算与后续 I/O 预算由协议层分别指定。
+	inline DWORD Connect(std::wstring_view name, PipeDeadline deadline, UniqueHandle& pipe,
+		const PipeCancellation& cancellation)
+	{
+		if (!cancellation.Valid()) return ERROR_NOT_ENOUGH_MEMORY;
+		const std::wstring path = LR"(\\.\pipe\)" + std::wstring(name);
+		DWORD lastError = ERROR_TIMEOUT;
+		bool attempted = false;
+		for (;;)
+		{
+			if (cancellation.Requested()) return ERROR_OPERATION_ABORTED;
+			if (attempted && !RemainingPipeWait(deadline)) return lastError;
+			attempted = true;
+			UniqueHandle candidate(CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE,
+				FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
+				FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION, nullptr));
+			if (candidate)
+			{
+				DWORD mode = PIPE_READMODE_BYTE;
+				if (!SetNamedPipeHandleState(candidate.Get(), &mode, nullptr, nullptr)) return GetLastError();
+				pipe = std::move(candidate);
+				return ERROR_SUCCESS;
+			}
+			lastError = GetLastError();
+			if (lastError != ERROR_FILE_NOT_FOUND && lastError != ERROR_PIPE_BUSY) return lastError;
+			const DWORD remaining = RemainingPipeWait(deadline);
+			if (!remaining) return lastError;
+			const DWORD slice = (std::min)(remaining, DWORD{ 50 });
+			if (lastError == ERROR_FILE_NOT_FOUND)
+			{
+				if (WaitForSingleObject(cancellation.Event(), slice) == WAIT_FAILED) return GetLastError();
+			}
+			else if (!WaitNamedPipeW(path.c_str(), slice))
+			{
+				const DWORD error = GetLastError();
+				if (error != ERROR_FILE_NOT_FOUND && error != ERROR_SEM_TIMEOUT) return error;
+			}
+		}
+	}
+
+	inline PipeIoResult WriteAll(HANDLE pipe, std::string_view data, PipeDeadline deadline,
+		const PipeCancellation& cancellation)
+	{
+		while (!data.empty())
+		{
+			auto result = TransferPipe(pipe, data.data(), data.size(), deadline, cancellation);
+			if (result.error != ERROR_SUCCESS) return result;
+			if (!result.transferred) { result.error = ERROR_WRITE_FAULT; return result; }
+			data.remove_prefix(result.transferred);
+		}
+		return {};
+	}
+
+	// EOF 定界协议无需保存响应体，也不为结果再分配和复制缓冲区。
+	inline DWORD DiscardUntilEof(HANDLE pipe, PipeDeadline deadline, const PipeCancellation& cancellation)
+	{
+		for (;;)
+		{
+			const auto result = TransferPipe(pipe, nullptr, 512, deadline, cancellation, {}, false);
+			if (result.error == ERROR_BROKEN_PIPE || (result.error == ERROR_SUCCESS && !result.transferred))
+				return ERROR_SUCCESS;
+			if (result.error != ERROR_SUCCESS && result.error != ERROR_MORE_DATA) return result.error;
+		}
 	}
 }

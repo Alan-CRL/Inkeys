@@ -1234,7 +1234,6 @@ inline constexpr struct I18nKeyRoot
             const char* LockScreenTitle = "SettingsUI/Component/LockScreenTitle";
             const char* EscapeTitle = "SettingsUI/Component/EscapeTitle";
             const char* AltF4Title = "SettingsUI/Component/AltF4Title";
-            const char* IslandCaller1Title = "SettingsUI/Component/IslandCaller1Title";
             const char* IslandCaller2Title = "SettingsUI/Component/IslandCaller2Title";
             const char* SecRandom1Title = "SettingsUI/Component/SecRandom1Title";
             const char* SecRandom2Title = "SettingsUI/Component/SecRandom2Title";

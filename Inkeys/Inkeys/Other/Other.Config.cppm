@@ -430,7 +430,6 @@ GROUP(UI, \
 						X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, KeyboardAltF4, false) \
 					) \
 					GROUP(RollCall, \
-						X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, IslandCaller1, false) \
 						X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, IslandCaller2, false) \
 						X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, SecRandom1, false) \
 						X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, SecRandom2, false) \

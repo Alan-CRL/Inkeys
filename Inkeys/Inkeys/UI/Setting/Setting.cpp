@@ -4263,11 +4263,6 @@ SettingSessionCoroutine RunSettingSession()
 						Inkeys::config.UI.Bar.ShortcutButton.Keyboard.KeyboardAltF4);
 
 					componentSection(IA(component.RollCallSection).c_str());
-					renderComponentToggle("component-island-caller-1",
-						IA(component.IslandCaller1Title).c_str(),
-						IA(component.IslandCallerRequirement).c_str(),
-						"\ue716",
-						Inkeys::config.UI.Bar.ShortcutButton.RollCall.IslandCaller1);
 					renderComponentToggle("component-island-caller-2",
 						IA(component.IslandCaller2Title).c_str(),
 						IA(component.IslandCallerRequirement).c_str(),

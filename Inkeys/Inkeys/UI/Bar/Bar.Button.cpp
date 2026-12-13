@@ -902,17 +902,11 @@ void BarButtonSetClass::RegisterBuiltInComponents()
 		BuiltInComponentAction::AltF4);
 
 	registerComponent(
-		"Component.ShortcutButton.RollCall.IslandCaller1",
-		"component.shortcutButton.rollCall.IslandCaller1",
-		[] { return Inkeys::config.UI.Bar.ShortcutButton.RollCall.IslandCaller1.load(); },
-		IW(componentText.RollCallSection).c_str(), IW(componentText.IslandCaller1Title).c_str(), IW(componentLabels.RollCallLabel).c_str(), L"compRollCallRandom",
-		BuiltInComponentAction::IslandCaller);
-	registerComponent(
 		"Component.ShortcutButton.RollCall.IslandCaller2",
 		"component.shortcutButton.rollCall.IslandCaller2",
 		[] { return Inkeys::config.UI.Bar.ShortcutButton.RollCall.IslandCaller2.load(); },
 		IW(componentText.RollCallSection).c_str(), IW(componentText.IslandCaller2Title).c_str(), IW(componentLabels.RollCallLabel).c_str(), L"compRollCallSingle",
-		BuiltInComponentAction::IslandCallerSimple);
+		BuiltInComponentAction::IslandCallerIpcLite);
 	registerComponent(
 		"Component.ShortcutButton.RollCall.SecRandom1",
 		"component.shortcutButton.rollCall.SecRandom1",
@@ -1154,12 +1148,6 @@ void BarButtonSetClass::RefreshLocalizedText()
 		auto& entry = it->second;
 		entry.categoryName = IW(I18nKey.SettingsUI.Component.KeyboardSection);
 		entry.settingsName = IW(I18nKey.SettingsUI.Component.AltF4Title);
-	}
-	if (auto it = registrations.find("Component.ShortcutButton.RollCall.IslandCaller1"); it != registrations.end()) {
-		auto& entry = it->second;
-		entry.categoryName = IW(I18nKey.SettingsUI.Component.RollCallSection);
-		entry.settingsName = IW(I18nKey.SettingsUI.Component.IslandCaller1Title);
-		if (entry.button) entry.button->name.SetStringImmediate(IW(I18nKey.UI.Bar.Components.RollCallLabel));
 	}
 	if (auto it = registrations.find("Component.ShortcutButton.RollCall.IslandCaller2"); it != registrations.end()) {
 		auto& entry = it->second;
