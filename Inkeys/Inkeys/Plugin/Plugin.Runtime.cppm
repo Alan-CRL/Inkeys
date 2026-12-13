@@ -13,6 +13,7 @@ export module Inkeys.Plugin.Runtime;
 
 import Inkeys.Plugin.Manifest;
 import Inkeys.Plugin.Guard;
+import Inkeys.Plugin.Builtin;
 
 // 插件运行时：加载插件 DLL、握手、给每个插件一条工作线程、分发生命周期回调与定时器、
 // 在回调入口做故障隔离、退出时限时等待。
@@ -43,8 +44,14 @@ export namespace Inkeys::Plugin
 	{
 		std::string id;
 		std::filesystem::path directory;  // 插件目录
-		std::filesystem::path entryPath;  // 原生入口 DLL 的绝对路径
+		std::filesystem::path entryPath;  // 原生入口 DLL 的绝对路径；托管插件为程序集的绝对路径
 		bool developer = false;           // 以开发方式加载：不自动禁用；调试器附加时不施加时限
+		// 托管插件（.NET 10）：entryPath 是程序集。按需启动运行时（Inkeys.Plugin.Managed），从生成的入口类取两个入口函数，
+		// 其余流程与原生插件相同。
+		bool managed = false;
+		// 内置插件（编进宿主 exe）：与 entryPath 二选一。不调用 LoadLibraryExW，入口取自内置表；图标从资源读；
+		// 出错照常隔离但不自动禁用；插件目录（directory）只在要用时才创建。
+		const BuiltinPlugin* builtin = nullptr;
 	};
 
 	enum class RunState : std::uint8_t
@@ -58,6 +65,10 @@ export namespace Inkeys::Plugin
 		StartupTimedOut, // 加载与启动回调超时（工作线程仍在继续）
 		Quarantined,     // 回调里出错，已被隔离
 		Stopped,         // 已完成退出回调
+		RuntimeMissing,  // 托管插件：本架构没有 .NET 10 运行时，detail 为架构名
+		RuntimeFailed,   // 托管插件：运行时启动失败，code 为错误码，detail 为出错的步骤
+		BootstrapFailed, // 托管插件：宿主自带的引导程序集无法释放或初始化，code 为错误码，detail 为出错的步骤
+		RuntimeTimedOut, // 托管插件：别的托管插件正在启动运行时，等结果超过了启动时限（只是本插件这次失败）
 	};
 
 	struct RunStatus
@@ -67,6 +78,7 @@ export namespace Inkeys::Plugin
 		std::uint32_t code = 0;
 		std::string detail;
 		bool developer = false;
+		bool builtin = false;
 	};
 
 	// 宿主实现的接口版本（取自 SDK 的接口头文件）。
@@ -117,7 +129,7 @@ export namespace Inkeys::Plugin
 	bool RecordFaultFromCrash(std::uint32_t threadId, const void* address, std::uint32_t exceptionCode,
 		const void* throwInfo = nullptr) noexcept;
 
-	// 产品自检：从给定目录加载一个插件，走完加载、阶段回调、定时器、主栏组件的注册与点击、设置项的读写与事件、
-	// 限时退出。返回失败项数。
+	// 产品自检：从给定目录加载一个插件（连同内置插件，按第三方总开关关闭规划），走完加载、阶段回调、定时器、
+	// 主栏组件的注册与点击、设置项的读写与事件、限时退出。返回失败项数。
 	[[nodiscard]] int RunRuntimeSelfTest(const std::filesystem::path& pluginDirectory);
 }

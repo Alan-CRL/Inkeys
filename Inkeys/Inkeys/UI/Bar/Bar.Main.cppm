@@ -2240,6 +2240,8 @@ namespace Inkeys::UI::Bar
 	export void NotifyHostedBarInputsChanged() noexcept;
 	// 插件组件目录有变化时由任意线程调用：只唤醒各主栏实例与设置页，由它们在自己的线程上比较修订号。
 	void NotifyPluginBarComponentsChanged() noexcept;
+	// 插件策略开关有变化时由任意线程调用：只唤醒各主栏实例，按钮的禁用外观在它们自己的线程上重新投影。
+	void NotifyPluginPolicyChanged() noexcept;
 	// 已在主栏落地的尺寸档位，翻页控件等外部表面据此解析几何。
 	export BarSizeMode AppliedSizeMode() noexcept;
 	// 背景百分比 0 表示跟随主题默认；调用方负责先按配置规则归一。

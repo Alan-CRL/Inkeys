@@ -35,6 +35,7 @@ import Inkeys.UI.Ppt;
 import Inkeys.UI.Freeze;
 import Inkeys.Window;
 import Inkeys.UI.Bar.A2;
+import Inkeys.Plugin.Policy;
 
 StateModeClass stateMode;
 
@@ -2357,6 +2358,20 @@ float GetEffectivePenOpacity(const StateModeClass& snapshot) noexcept
 
 namespace
 {
+	// 持 stateModeTransitionMutex。插件策略开关“进入批注”（annotation.enter，用户 2026-12-13 裁定）：
+	// 禁用期间顶层工具只能保持不变或退到选择、穿透，不能变成另一个批注工具。所以只拒绝
+	// “目标是批注类工具、且与当前工具不同”的切换；工作区恢复（白板进出、放映场次变化）不经过这里，按“保持不变”放行。
+	// 标志是策略中心的原子量，锁内读取不会再取别的锁。
+	bool AnnotationEntryDeniedLocked(StateModeSelectEnum target) noexcept
+	{
+		if (IsComputerInteractionMode(target)) return false;
+		if (!Inkeys::Plugin::GlobalPolicyCenter().AnnotationEntryDenied()) return false;
+		// 不作用于白板（已裁定）：白板默认就是批注，它的“选择”是平移画布。
+		if (stateModeWorkspace == Workspace::Whiteboard) return false;
+		// 画布调试借用的批注工具身份也算当前工具，与 Draw3 实际接收接触的工具一致。
+		return stateMode.StateModeSelect != target;
+	}
+
 	void ApplySelectionTransitionLocked()
 	{
 		stateMode.StateModeSelectTarget = StateModeSelectEnum::IdtSelection;
@@ -2447,6 +2462,8 @@ static bool ChangeStateModeToClickThroughImpl(bool toggle)
 		if (stateMode.StateModeSelect == StateModeSelectEnum::IdtClickThrough)
 		{
 			if (!toggle) return false;
+			// 从穿透恢复批注工具属于“进入批注”：被插件禁用时保持穿透。
+			if (AnnotationEntryDeniedLocked(stateMode.lastAnnotationMode)) return false;
 			// 再点按钮才恢复记忆工具；锁内决定方向，避免旧快照覆盖较新的用户选择。
 			stateMode.StateModeSelect = stateMode.lastAnnotationMode;
 			BackgroundColorMode = stateMode.StateModeSelect == StateModeSelectEnum::IdtEraser ? 0 :
@@ -2486,6 +2503,8 @@ bool ToggleFreezeFromButton()
 		std::scoped_lock lock(stateModeTransitionMutex);
 		if (stateMode.StateModeSelect == StateModeSelectEnum::IdtClickThrough)
 		{
+			// 穿透下按定格要先恢复批注工具；“进入批注”被插件禁用时整次不做（穿透下本来就没有定格）。
+			if (AnnotationEntryDeniedLocked(stateMode.lastAnnotationMode)) return false;
 			stateMode.StateModeSelect = stateMode.lastAnnotationMode;
 			stateMode.StateModeSelectTarget = stateMode.StateModeSelect;
 			stateMode.StateModeSelectEcho = stateMode.StateModeSelect;
@@ -2525,7 +2544,7 @@ void PublishCanvasDebugOptions() noexcept
 
 // 持有 stateModeTransitionMutex。可视化是独立于所有工具的互斥模式：
 // 底层仍借用一个标注工具身份让 Draw3 收到接触，但主栏对外只高亮可视化按钮。
-static void EnterCanvasDebugVisualLocked()
+static bool EnterCanvasDebugVisualLocked()
 {
 	if (IsComputerInteractionMode(stateMode.StateModeSelect))
 	{
@@ -2533,6 +2552,8 @@ static void EnterCanvasDebugVisualLocked()
 		auto mode = stateMode.lastAnnotationMode;
 		if (mode != StateModeSelectEnum::IdtPen && mode != StateModeSelectEnum::IdtShape &&
 			mode != StateModeSelectEnum::IdtEraser) mode = StateModeSelectEnum::IdtPen;
+		// 借用批注工具身份等于进入批注：被插件禁用时不进入可视化，状态保持不变。
+		if (AnnotationEntryDeniedLocked(mode)) return false;
 		stateMode.StateModeSelect = mode;
 		stateMode.StateModeSelectTarget = mode;
 		stateMode.StateModeSelectEcho = mode;
@@ -2542,6 +2563,7 @@ static void EnterCanvasDebugVisualLocked()
 	const auto revision = stateModeTransitionRevision.fetch_add(
 		1, std::memory_order_release) + 1;
 	canvasDebugVisualRevision.store(revision, std::memory_order_release);
+	return true;
 }
 
 void SetCanvasDebugEnabled(bool enabled)
@@ -2553,7 +2575,7 @@ void SetCanvasDebugEnabled(bool enabled)
 		// 关闭等于退出一切画布调试；打开则自动进入可视化，要测试绘制等需自行切换工具。
 		canvasDebugVisualRevision.store(0, std::memory_order_release);
 		if (enabled && !wasEnabled && !WhiteboardSwitching() && !WhiteboardTransactionActive())
-			EnterCanvasDebugVisualLocked();
+			(void)EnterCanvasDebugVisualLocked();
 		PublishCanvasDebugOptions();
 	}
 	SyncDraw3State();
@@ -2572,7 +2594,7 @@ bool ToggleCanvasDebugVisualFromButton()
 			canvasDebugVisualRevision.store(0, std::memory_order_release);
 			stateModeTransitionRevision.fetch_add(1, std::memory_order_release);
 		}
-		else EnterCanvasDebugVisualLocked();
+		else if (!EnterCanvasDebugVisualLocked()) return false;
 	}
 	SyncDraw3State();
 	Inkeys::UI::Bar::RefreshToolState();
@@ -2608,6 +2630,7 @@ bool ChangeStateModeForShortcutIfRevision(bool restoreAnnotation,
 			auto mode = stateMode.lastAnnotationMode;
 			if (mode != StateModeSelectEnum::IdtPen && mode != StateModeSelectEnum::IdtShape &&
 				mode != StateModeSelectEnum::IdtEraser) mode = StateModeSelectEnum::IdtPen;
+			if (AnnotationEntryDeniedLocked(mode)) return false;
 			// 只恢复工具身份，Pen/Shape 子型、激光及宽色记忆均保持原值。
 			stateMode.StateModeSelect = mode;
 			stateMode.StateModeSelectTarget = mode;
@@ -2659,10 +2682,19 @@ bool ChangeStateModeToSelectionIfRevision(std::uint64_t expectedRevision,
 	return true;
 }
 
+bool IsAnnotationEntryDenied(StateModeSelectEnum target)
+{
+	// 没有插件禁用时不取锁。
+	if (!Inkeys::Plugin::GlobalPolicyCenter().AnnotationEntryDenied()) return false;
+	std::scoped_lock lock(stateModeTransitionMutex);
+	return AnnotationEntryDeniedLocked(target);
+}
+
 bool ChangeStateModeToPen()
 {
 	{
 		std::scoped_lock lock(stateModeTransitionMutex);
+		if (AnnotationEntryDeniedLocked(StateModeSelectEnum::IdtPen)) return false;
 		ApplyPenModeTransitionLocked();
 	}
 	SyncDraw3State();
@@ -2675,6 +2707,7 @@ bool ChangeStateModeToPenIfIdle()
 		std::scoped_lock lock(stateModeTransitionMutex);
 		if (stateMode.StateModeSelect != StateModeSelectEnum::IdtSelection &&
 			stateMode.StateModeSelect != StateModeSelectEnum::IdtClickThrough) return false;
+		// 唯一调用方是崩溃恢复后回到绘制：按“工作区恢复”放行，不受插件的“进入批注”禁用约束（用户裁定）。
 		ApplyPenModeTransitionLocked();
 	}
 	SyncDraw3State();
@@ -2704,6 +2737,8 @@ bool ChangeStateModeToPenTool(PenToolSelectionEnum tool)
 			PublishCanvasDebugOptions();
 			return false;
 		}
+		// 已在画笔时换笔型、激光属于改属性；从别的批注工具切过来才受“进入批注”禁用约束。
+		if (AnnotationEntryDeniedLocked(StateModeSelectEnum::IdtPen)) return false;
 		stateMode.laserActive = laser;
 		if (!laser) stateMode.Pen.ModeSelect = penMode;
 		ApplyPenModeTransitionLocked();
@@ -2719,7 +2754,8 @@ bool ChangeStateModeToPptAnnotation(PptAnnotationTool tool, std::uint64_t expect
 	{
 		std::scoped_lock lock(stateModeTransitionMutex);
 		if (stateModeTransitionRevision.load(std::memory_order_acquire) != expectedRevision ||
-			WhiteboardTransactionActive() || stateModeWorkspace == Workspace::Whiteboard)
+			WhiteboardTransactionActive() || stateModeWorkspace == Workspace::Whiteboard ||
+			AnnotationEntryDeniedLocked(StateModeSelectEnum::IdtPen))
 			return false;
 		// PPT 接管的笔型和模式在同一次修订中发布，Draw3 不会读到旧工具。
 		stateMode.laserActive = tool == PptAnnotationTool::Laser;
@@ -2737,6 +2773,7 @@ bool ChangeStateModeToShape()
 {
 	{
 		std::scoped_lock lock(stateModeTransitionMutex);
+		if (AnnotationEntryDeniedLocked(StateModeSelectEnum::IdtShape)) return false;
 		if (stateMode.StateModeSelect != StateModeSelectEnum::IdtShape)
 		{
 			shapeReturnMode = stateMode.StateModeSelect == StateModeSelectEnum::IdtClickThrough ? StateModeSelectEnum::IdtPen : stateMode.StateModeSelect;
@@ -2763,6 +2800,8 @@ bool RestoreToolAfterShapeEditing(std::uint8_t workspace, std::uint64_t entryEpo
 			stateModeWorkspace != shapeReturnWorkspace || stateMode.StateModeSelect != StateModeSelectEnum::IdtShape) return false;
 		// 已固定的图形：编辑结束仍保持当前图形工具；保留入口记录，取消固定后的下次结束编辑仍能恢复入口工具。
 		if (IsShapeToolPinned(stateMode)) return false;
+		// 回到入口的画笔或橡皮等于在批注工具之间切换：被插件禁用时保持形状，入口记录留着，解除后下次结束编辑仍能恢复。
+		if (AnnotationEntryDeniedLocked(*shapeReturnMode)) return false;
 		const auto mode = *shapeReturnMode; shapeReturnMode.reset();
 		if (mode == StateModeSelectEnum::IdtSelection) ApplySelectionTransitionLocked();
 		else
@@ -3074,6 +3113,7 @@ bool ChangeStateModeToEraser()
 {
 	{
 		std::scoped_lock lock(stateModeTransitionMutex);
+		if (AnnotationEntryDeniedLocked(StateModeSelectEnum::IdtEraser)) return false;
 		stateMode.StateModeSelectTarget = StateModeSelectEnum::IdtEraser;
 		stateMode.StateModeSelect = StateModeSelectEnum::IdtEraser;
 		stateMode.StateModeSelectEcho = StateModeSelectEnum::IdtEraser;
@@ -4472,6 +4512,86 @@ int RunStateModeProductionTest() noexcept
 		require(ChangeStateModeToSelectionFromButtonImpl(false, [] { return Bridge::CommandResult::NotRunning; }),
 			"empty-selection-does-not-publish-clear");
 		require(SetSelectAndClickThroughMode(0), "restore-default-mode");
+		stage = "plugin-annotation-entry-policy";
+		{
+			// 插件策略开关 annotation.enter：逐个入口确认“只能保持或退到选择、穿透，不能变成另一个批注工具”。
+			auto& policy = Inkeys::Plugin::GlobalPolicyCenter();
+			constexpr std::string_view owner = "selftest.policy";
+			struct PolicyCleanup { ~PolicyCleanup() { (void)Inkeys::Plugin::GlobalPolicyCenter().RemovePlugin("selftest.policy"); } } cleanup;
+			const auto deny = [&]
+			{
+				require(policy.Deny(owner, Inkeys::Plugin::PolicyFeatureAnnotationEnter, L"自检") == Inkeys::Plugin::PolicyResult::Ok
+					&& policy.AnnotationEntryDenied(), "policy-deny-annotation");
+			};
+			const auto release = [&] { (void)policy.RemovePlugin(owner); require(!policy.AnnotationEntryDenied(), "policy-release"); };
+			const auto mode = [] { return GetStateModeSnapshot().StateModeSelect; };
+			(void)SetSelectAndClickThroughMode(1);
+			ChangeStateModeToEraser();
+			ChangeStateModeToSelection();
+			deny();
+			// 从选择：按钮、笔型面板、PPT 接管、快捷键、画布调试都不能进入批注，状态与修订号不变。
+			auto idle = GetStateModeVersionedSnapshot();
+			require(IsAnnotationEntryDenied(StateModeSelectEnum::IdtPen) && !IsAnnotationEntryDenied(StateModeSelectEnum::IdtSelection)
+				&& !ChangeStateModeToPen() && !ChangeStateModeToEraser() && !ChangeStateModeToShape()
+				&& !ChangeStateModeToPenTool(PenToolSelectionEnum::Highlighter)
+				&& !ChangeStateModeToPptAnnotation(PptAnnotationTool::Pen, idle.revision)
+				&& !ChangeStateModeForShortcutIfRevision(true, idle.revision, Inkeys::UI::Freeze::Snapshot().revision)
+				&& StateModeTransitionRevision() == idle.revision && mode() == StateModeSelectEnum::IdtSelection,
+				"selection-cannot-enter-annotation");
+			SetCanvasDebugEnabled(true);
+			require(!IsCanvasDebugVisualActive() && !ToggleCanvasDebugVisualFromButton() && mode() == StateModeSelectEnum::IdtSelection,
+				"canvas-debug-cannot-borrow-annotation-tool");
+			SetCanvasDebugEnabled(false);
+			// 从穿透：穿透与定格按钮都不能带回批注工具；可以退到选择。
+			require(ChangeStateModeToClickThrough() && mode() == StateModeSelectEnum::IdtClickThrough, "clickthrough-allowed");
+			idle = GetStateModeVersionedSnapshot();
+			require(!ToggleClickThroughFromButton() && !ToggleFreezeFromButton() && !Inkeys::UI::Freeze::IsActive()
+				&& !ChangeStateModeForShortcutIfRevision(true, idle.revision, Inkeys::UI::Freeze::Snapshot().revision)
+				&& StateModeTransitionRevision() == idle.revision && mode() == StateModeSelectEnum::IdtClickThrough,
+				"clickthrough-cannot-restore-annotation");
+			require(ChangeStateModeToSelection() && mode() == StateModeSelectEnum::IdtSelection, "clickthrough-to-selection-allowed");
+			// 崩溃恢复回到绘制按“工作区恢复”放行。
+			require(ChangeStateModeToPenIfIdle() && mode() == StateModeSelectEnum::IdtPen, "crash-recovery-drawing-allowed");
+			// 已在画笔：可继续用并改笔型、激光、宽色；不能切到别的批注工具；可退出，退出后不能再进。
+			require(ChangeStateModeToPen() && ChangeStateModeToPenTool(PenToolSelectionEnum::Highlighter)
+				&& ChangeStateModeToPenTool(PenToolSelectionEnum::Laser) && ChangeStateModeToPenTool(PenToolSelectionEnum::SoftPen)
+				&& SetPenWidth(9.0f, false) && SetPenColor(RGB(23, 45, 67), false)
+				&& ChangeStateModeToPptAnnotation(PptAnnotationTool::Highlighter, StateModeTransitionRevision())
+				&& mode() == StateModeSelectEnum::IdtPen, "current-pen-keeps-properties-editable");
+			idle = GetStateModeVersionedSnapshot();
+			require(!ChangeStateModeToEraser() && !ChangeStateModeToShape() && StateModeTransitionRevision() == idle.revision
+				&& mode() == StateModeSelectEnum::IdtPen, "current-pen-cannot-switch-annotation-tool");
+			require(ChangeStateModeToSelection() && !ChangeStateModeToPen() && mode() == StateModeSelectEnum::IdtSelection,
+				"exit-then-cannot-reenter");
+			// 形状编辑结束回到入口的画笔：属于批注工具之间切换，保持形状；解除后同一次入口仍能恢复。
+			release();
+			ChangeStateModeToPen();
+			ChangeStateModeToShape();
+			// 已是矩形时 SetShapeModeSelect 返回假，这里只要求结果是未固定的图形。
+			(void)SetShapeModeSelect(ShapeModeSelectEnum::IdtShapeRectangle1);
+			if (const auto preset = GetShapeToolSpec(GetStateModeSnapshot()).preset;
+				IsShapeToolPinned(GetStateModeSnapshot()) && !IsAlwaysPinnedShapePreset(preset))
+				(void)ToggleShapeToolPinIfRevision(preset, StateModeTransitionRevision()); // 前面的用例可能留下了手动固定
+			require(!IsShapeToolPinned(GetStateModeSnapshot()), "shape-entry-not-pinned");
+			const auto entry = Inkeys::Drawing::Draw3::ShapeToolEntryEpoch().load();
+			deny();
+			require(!RestoreToolAfterShapeEditing(static_cast<std::uint8_t>(stateModeWorkspace), entry) && mode() == StateModeSelectEnum::IdtShape,
+				"shape-finish-cannot-return-to-pen");
+			release();
+			require(RestoreToolAfterShapeEditing(static_cast<std::uint8_t>(stateModeWorkspace), entry) && mode() == StateModeSelectEnum::IdtPen,
+				"shape-finish-returns-after-release");
+			// 工作区恢复放行；白板不受影响。
+			deny();
+			require(SwitchWorkspaceStateMode(Workspace::Whiteboard), "policy-enter-whiteboard-workspace");
+			require(!IsAnnotationEntryDenied(StateModeSelectEnum::IdtEraser) && ChangeStateModeToEraser() && ChangeStateModeToShape()
+				&& ChangeStateModeToSelection() && ChangeStateModeToPen() && mode() == StateModeSelectEnum::IdtPen,
+				"whiteboard-ignores-annotation-policy");
+			require(SwitchWorkspaceStateMode(Workspace::Desktop) && mode() == StateModeSelectEnum::IdtPen,
+				"workspace-restore-keeps-desktop-tool");
+			release();
+			require(ChangeStateModeToEraser() && ChangeStateModeToSelection(), "policy-released-restores-entries");
+			require(SetSelectAndClickThroughMode(0), "policy-restore-default-mode");
+		}
 		stage = "canvas-recovery-ui-release";
 		{
 			HostRuntimeSnapshot failed;

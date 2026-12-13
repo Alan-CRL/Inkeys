@@ -1238,6 +1238,15 @@ namespace Inkeys
 		cursorNode.removeMember("MouseHighlightEdge");
 		cursorNode.removeMember("ScreenPenHighlightEdge");
 		cursorNode.removeMember("DigitizerHighlightEdge");
+		// 旧版 SecRandom 的三个内置组件已删除（改由 SecRandom 插件提供）：即使保留未知配置，也不再写回它们的旧开关。
+		auto& shortcutNode = outputRoot["UI"]["Bar"]["ShortcutButton"];
+		if (shortcutNode.isMember("RollCall") && shortcutNode["RollCall"].isObject())
+		{
+			auto& rollCall = shortcutNode["RollCall"];
+			rollCall.removeMember("SecRandom1");
+			rollCall.removeMember("SecRandom2");
+			rollCall.removeMember("SecRandom2Compat");
+		}
 		// 更新频道已迁至 Application.Update.Channel，不再写回旧的只读镜像。
 		if (outputRoot.isMember("$Info") && outputRoot["$Info"].isObject()) outputRoot["$Info"].removeMember("UpdateChannel");
 
@@ -1318,9 +1327,6 @@ namespace Inkeys
 		visit(BarComponentId::LockWorkStation, flags.System.LockWorkStation);
 		visit(BarComponentId::Keyboardesc, flags.Keyboard.Keyboardesc);
 		visit(BarComponentId::KeyboardAltF4, flags.Keyboard.KeyboardAltF4);
-		visit(BarComponentId::SecRandom1, flags.RollCall.SecRandom1);
-		visit(BarComponentId::SecRandom2, flags.RollCall.SecRandom2);
-		visit(BarComponentId::SecRandom2Compat, flags.RollCall.SecRandom2Compat);
 		visit(BarComponentId::NamePicker, flags.RollCall.NamePicker);
 		visit(BarComponentId::ClassislandSettings, flags.Linkage.ClassislandSettings);
 		visit(BarComponentId::ClassislandProfile, flags.Linkage.ClassislandProfile);

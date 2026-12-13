@@ -30,6 +30,8 @@ import Inkeys.Plugin.Guard;
 import Inkeys.Plugin.Runtime;
 import Inkeys.Plugin.BarCatalog;
 import Inkeys.Plugin.Settings;
+import Inkeys.Plugin.Policy;
+import Inkeys.Plugin.Builtin;
 
 namespace Inkeys::Plugin::Host
 {
@@ -39,14 +41,19 @@ namespace Inkeys::Plugin::Host
 
 		constexpr std::uint32_t ShutdownTimeoutMs = 3000; // 远小于宿主 15 秒的外部退出监督
 
-		// 保护 entries、developerEntry、skip、view。视图以 shared_ptr 发布，读的一方只拷贝指针。
+		// 保护 builtinEntries、entries、developerEntry、skip、view。视图以 shared_ptr 发布，读的一方只拷贝指针。
 		std::mutex hostMutex;
+		std::vector<CatalogEntry> builtinEntries;   // 内置插件（启动时由资源里的清单判定，此后不变）
 		std::vector<CatalogEntry> entries;          // 最近一次扫描的结果
 		std::optional<CatalogEntry> developerEntry; // 本次开发加载的插件
 		SkipReason skip = SkipReason::None;
 		bool scanned = false;
 		std::shared_ptr<const View> view = std::make_shared<View>();
 		std::uint64_t viewRevision = 0;
+		// 本次启动时暂存更新没能回滚的目录（目录名、失败原因）：本次运行里不加载，插件页显示原因。受 hostMutex 保护。
+		std::vector<std::pair<std::string, std::string>> incompleteUpdates;
+		// 本次启动时暂存更新被拒绝或已回滚的目录（目录名、原因）：仍用旧版本，插件页给一条信息级说明。受 hostMutex 保护。
+		std::vector<std::pair<std::string, std::string>> skippedUpdates;
 		std::atomic<bool> rescanRunning{ false };
 		std::atomic<bool> runtimeStarted{ false };
 
@@ -96,7 +103,8 @@ namespace Inkeys::Plugin::Host
 			environment.hostVersion = ParseVersion(Narrow(editionDate), true).value_or(Version{});
 			environment.abiVersion = HostAbiVersion();
 			environment.architecture = HostArchitecture();
-			environment.managedSupported = false;
+			// 托管插件跑在 .NET 10 上，它只支持 Windows 10 1607 及以上：更早的系统（含 Windows 7、8、8.1）一律判“系统不支持”，不尝试加载。
+			environment.managedSupported = GetWindowsVersion().majorVersion >= 10;
 			return environment;
 		}
 
@@ -134,13 +142,21 @@ namespace Inkeys::Plugin::Host
 			const std::vector<RunStatus> running = RuntimeSnapshot();
 			const std::string language = Narrow(CurrentLanguage());
 
-			const auto makeItem = [&](const CatalogEntry& entry, bool developer)
+			const auto makeItem = [&](const CatalogEntry& entry, bool developer, bool builtin)
 			{
 				ViewItem item;
 				item.id = entry.id;
 				item.directory = entry.directory.wstring();
 				item.developer = developer;
-				item.enabled = enabled.contains(entry.id);
+				item.builtin = builtin;
+				// 与内置插件同 ID 的第三方或开发目录（不区分大小写，不看 blocker）：它的设置取值归内置插件，详情页不给编辑。
+				item.builtinIdTaken = !builtin && FindBuiltinPlugin(entry.id) != nullptr;
+				// 本次启动时这个目录的暂存更新没有应用（目录名与 ID 按不区分大小写比较）。
+				if (!builtin && !developer)
+					for (const auto& [directoryName, reason] : skippedUpdates)
+						if (_stricmp(directoryName.c_str(), entry.id.c_str()) == 0) { item.updateSkipped = true; item.updateSkippedDetail = reason; }
+				// 内置插件没有启用开关，始终视为启用。
+				item.enabled = builtin || enabled.contains(entry.id);
 				item.blocker = entry.blocker;
 				item.manifestError = entry.manifestError;
 				item.detail = entry.detail;
@@ -170,9 +186,11 @@ namespace Inkeys::Plugin::Host
 				}
 				if (item.name.empty()) item.name = entry.id;
 
+				// 与内置插件同名的第三方目录不会被加载，按 builtin 区分，免得它显示成内置插件的运行状态。
 				const auto status = std::find_if(running.begin(), running.end(), [&](const RunStatus& candidate)
-					{ return candidate.id == entry.id && candidate.developer == developer; });
-				const auto record = FindDisableRecord(records, entry.id);
+					{ return candidate.id == entry.id && candidate.developer == developer && candidate.builtin == builtin; });
+				// 内置插件不会被自动禁用，不看禁用记录。
+				const auto record = builtin ? std::optional<DisableRecord>() : FindDisableRecord(records, entry.id);
 
 				// 状态的优先级：本次运行的实际结果 > 自动禁用记录 > 清单层面的阻塞 > 配置里的启用状态。
 				if (status != running.end())
@@ -186,6 +204,7 @@ namespace Inkeys::Plugin::Host
 				}
 				else if (!developer && record && !item.enabled) item.state = ItemState::AutoDisabled;
 				else if (entry.blocker != Blocker::None) item.state = ItemState::Blocked;
+				else if (builtin) item.state = ItemState::Disabled; // 本次没有运行（启动序列要求不加载插件时）
 				else if (item.enabled) item.state = ItemState::PendingRestart;
 				else item.state = ItemState::Disabled;
 
@@ -197,8 +216,10 @@ namespace Inkeys::Plugin::Host
 				return item;
 			};
 
-			if (developerEntry) next->items.push_back(makeItem(*developerEntry, true));
-			for (const CatalogEntry& entry : entries) next->items.push_back(makeItem(entry, false));
+			// 内置插件总是在视图里，总开关关闭时也是。
+			for (const CatalogEntry& entry : builtinEntries) next->items.push_back(makeItem(entry, false, true));
+			if (developerEntry) next->items.push_back(makeItem(*developerEntry, true, false));
+			for (const CatalogEntry& entry : entries) next->items.push_back(makeItem(entry, false, false));
 			view = std::move(next);
 		}
 
@@ -243,6 +264,8 @@ namespace Inkeys::Plugin::Host
 				(void)GlobalBarCatalog().RemovePlugin(pluginId);
 				// 设置项：清掉它在运行期设的“是否可用”与说明文字，取值保留。
 				GlobalSettingsStore().ResetRuntimeState(pluginId);
+				// 策略开关：收回它的全部凭据（禁用的功能点随之恢复）。
+				(void)GlobalPolicyCenter().RemovePlugin(pluginId);
 			}
 			catch (...) {}
 		}
@@ -267,10 +290,62 @@ namespace Inkeys::Plugin::Host
 			}
 		}
 
-		// 扫描并把依赖问题写进目录表（只用于展示，不影响已经在运行的插件）。
+		// 内置插件表里的全部 ID，供同名判定使用（只需要 ID，不读资源）。
+		std::vector<CatalogEntry> BuiltinIds()
+		{
+			std::vector<CatalogEntry> ids;
+			for (const BuiltinPlugin& plugin : BuiltinPlugins())
+			{
+				CatalogEntry entry;
+				entry.id = plugin.id;
+				ids.push_back(std::move(entry));
+			}
+			return ids;
+		}
+
+		// 读入内置插件的设置项声明（宿主资源）与取值（插件目录的 Data 下），并固定下来。只在启动序列上调用。
+		void LoadBuiltinSettings(const CatalogEntry& entry)
+		{
+			if (!entry.manifest || entry.manifest->settings.empty()) return;
+			try
+			{
+				const BuiltinPlugin* plugin = FindBuiltinPlugin(entry.id);
+				const auto text = plugin ? ReadBuiltinFile(*plugin, entry.manifest->settings) : std::nullopt;
+				if (!text)
+				{
+					Inkeys::Log::Error(Inkeys::Log::Module::Plugin, "内置插件 {} 的设置项声明资源缺失：{}", entry.id, entry.manifest->settings);
+					return;
+				}
+				// 内置插件的磁盘基准目录（Inkeys\Plugin\<ID>）不经扫描，这里自己查：是符号链接或目录联接时不读写其中的取值，
+				// 按没有取值处理（设置项照常显示默认值，改动只在本次运行里有效）。
+				std::error_code baseError;
+				const fs::file_type baseType = fs::symlink_status(entry.directory, baseError).type();
+				const bool reparse = baseType == fs::file_type::symlink || baseType == fs::file_type::junction;
+				if (reparse)
+					Inkeys::Log::Warn(Inkeys::Log::Module::Plugin, "内置插件 {} 的目录是符号链接或目录联接，本次不读写它的设置取值", entry.id);
+				const auto outcome = GlobalSettingsStore().LoadFromText(entry.id, reparse ? fs::path() : entry.directory,
+					entry.manifest->settings, *text, true);
+				if (outcome.reloaded && outcome.error != SettingsDeclarationError::None)
+					Inkeys::Log::Error(Inkeys::Log::Module::Plugin, "内置插件 {} 的设置项声明不可用（原因 {}）：{}",
+						entry.id, static_cast<int>(outcome.error), outcome.detail);
+			}
+			catch (...)
+			{
+				Inkeys::Log::Warn(Inkeys::Log::Module::Plugin, "读取内置插件 {} 的设置项时出错，本次按没有设置项处理", entry.id);
+			}
+		}
+
+		// 扫描并把依赖问题写进目录表（只用于展示，不影响已经在运行的插件）。暂存更新没能回滚、与内置插件同名的目录先标出来。
 		std::vector<CatalogEntry> ScanForDisplay(const fs::path& root)
 		{
 			std::vector<CatalogEntry> scanned = ScanPlugins(root, Environment());
+			std::vector<std::pair<std::string, std::string>> incomplete;
+			{
+				std::scoped_lock lock(hostMutex);
+				incomplete = incompleteUpdates;
+			}
+			MarkIncompleteUpdates(scanned, incomplete);
+			MarkBuiltinConflicts(scanned, BuiltinIds());
 			(void)PlanLoad(scanned, Inkeys::config.PlugIn.ThirdParty.Enabled.Snapshot());
 			return scanned;
 		}
@@ -312,7 +387,16 @@ namespace Inkeys::Plugin::Host
 		inputs.faultDetail = previous.faultDetail;
 		inputs.crashRestart = crashRestart;
 		inputs.safeMode = arguments.safeMode;
-		const GuardDecision decision = EvaluateGuard(inputs);
+		GuardDecision decision = EvaluateGuard(inputs);
+		// 内置插件没有启用开关，不自动禁用：上次运行在它的代码里出错的，只记一条日志，本次照常加载。
+		// 在判定之后剔除：崩溃已归因到它，就不是“找不到责任插件”，第三方插件本次照常加载。
+		std::erase_if(decision.disable, [](const DisableRecord& record)
+		{
+			if (!FindBuiltinPlugin(record.id)) return false;
+			Inkeys::Log::Warn(Inkeys::Log::Module::Plugin, "内置插件 {} 上次运行出错（原因 {}）：{}；内置插件不会被自动禁用",
+				record.id, static_cast<int>(record.reason), record.detail);
+			return true;
+		});
 		for (const DisableRecord& record : decision.disable)
 			Inkeys::Log::Warn(Inkeys::Log::Module::Plugin, "插件 {} 因上次运行出错被自动禁用（原因 {}）：{}",
 				record.id, static_cast<int>(record.reason), record.detail);
@@ -323,61 +407,94 @@ namespace Inkeys::Plugin::Host
 		}
 		if (disabledAny) (void)Inkeys::config.Write();
 
+		// 二、内置插件：清单与设置声明来自宿主资源，不看总开关、启用列表、安全模式与崩溃后跳过。
+		const HostEnvironment environment = Environment();
+		std::vector<CatalogEntry> builtins = InspectBuiltinPlugins(root, environment);
+		for (const CatalogEntry& builtin : builtins)
+			if (builtin.blocker != Blocker::None)
+				Inkeys::Log::Error(Inkeys::Log::Module::Plugin, "内置插件 {} 不可加载（原因 {}）{}",
+					builtin.id, static_cast<int>(builtin.blocker), builtin.detail);
+
 		const bool moduleEnabled = Inkeys::config.PlugIn.ThirdParty.Enable;
 		{
 			std::scoped_lock lock(hostMutex);
 			skip = moduleEnabled ? decision.skip : SkipReason::None;
 		}
-		// 总开关关闭：不扫描、不加载，启动路径上到此为止。列表等用户打开插件页时再扫描。
-		if (!moduleEnabled)
+		// 第三方插件只在总开关开着、本次没有整体跳过时扫描与加载；否则启动路径上不碰插件目录，列表等用户打开插件页时再扫描。
+		const bool loadThirdParty = moduleEnabled && decision.skip == SkipReason::None;
+		if (!moduleEnabled && !arguments.developerDirectory.empty())
 		{
-			if (!arguments.developerDirectory.empty())
-			{
-				// 开发者按 F5 却什么都没发生时，这条提示是唯一的线索：同时写日志与调试器输出。
-				Inkeys::Log::Warn(Inkeys::Log::Module::Plugin, "开发加载被忽略：插件模块总开关未打开，请先在设置的“插件”页启用第三方插件");
-				OutputDebugStringW(L"[Inkeys] 开发加载被忽略：插件模块总开关未打开，请先在设置的“插件”页启用第三方插件。\n");
-			}
-			std::scoped_lock lock(hostMutex);
-			PublishViewLocked();
-			return;
+			// 开发者按 F5 却什么都没发生时，这条提示是唯一的线索：同时写日志与调试器输出。
+			Inkeys::Log::Warn(Inkeys::Log::Module::Plugin, "开发加载被忽略：插件模块总开关未打开，请先在设置的“插件”页启用第三方插件");
+			OutputDebugStringW(L"[Inkeys] 开发加载被忽略：插件模块总开关未打开，请先在设置的“插件”页启用第三方插件。\n");
 		}
-		if (decision.skip != SkipReason::None)
-		{
-			Inkeys::Log::Warn(Inkeys::Log::Module::Plugin, "本次启动不加载任何插件（原因 {}）", static_cast<int>(decision.skip));
-			std::scoped_lock lock(hostMutex);
-			PublishViewLocked();
-			return;
-		}
+		if (moduleEnabled && decision.skip != SkipReason::None)
+			Inkeys::Log::Warn(Inkeys::Log::Module::Plugin, "本次启动不加载任何第三方插件（原因 {}）", static_cast<int>(decision.skip));
 
-		// 二、应用暂存的新版本（必须在加载之前），再扫描。
-		const HostEnvironment environment = Environment();
+		// 三、第三方插件：先应用暂存的新版本（必须在加载之前），再扫描。
+		std::vector<CatalogEntry> found;
+		std::vector<std::pair<std::string, std::string>> incomplete;
+		std::vector<std::pair<std::string, std::string>> skipped;
+		if (loadThirdParty)
 		{
 			std::error_code error;
 			fs::directory_iterator iterator(root, fs::directory_options::skip_permission_denied, error);
 			for (const fs::directory_iterator end; !error && iterator != end; iterator.increment(error))
 			{
 				std::error_code ignored;
-				if (!iterator->is_directory(ignored)) continue;
+				// 与扫描一致：插件目录本身是符号链接或目录联接的不处理。
+				if (iterator->symlink_status(ignored).type() != fs::file_type::directory) continue;
 				std::string detail;
-				const StagedResult result = ApplyStagedUpdate(iterator->path(), detail);
+				std::vector<std::string> warnings;
+				const StagedResult result = ApplyStagedUpdate(iterator->path(), detail, &warnings);
+				const std::string name = Narrow(iterator->path().filename().wstring());
+				// 清理失败（删备份、删 .staged、回滚时删目录等）不影响结果判定，各记一条警告。
+				for (const std::string& warning : warnings)
+					Inkeys::Log::Warn(Inkeys::Log::Module::Plugin, "插件目录 {} 的暂存更新：{}", name, warning);
 				if (result == StagedResult::Nothing) continue;
-				Inkeys::Log::Info(Inkeys::Log::Module::Plugin, "插件目录 {} 的暂存更新：结果 {} {}",
-					Narrow(iterator->path().filename().wstring()), static_cast<int>(result), detail);
+				if (result == StagedResult::Applied)
+					Inkeys::Log::Info(Inkeys::Log::Module::Plugin, "插件目录 {} 的暂存更新已应用", name);
+				else if (result == StagedResult::RollbackFailed)
+				{
+					// 目录里可能是新旧混合的文件：本次不加载它，插件页显示原因；.staged 保留，下次启动再试。
+					Inkeys::Log::Error(Inkeys::Log::Module::Plugin, "插件目录 {} 的暂存更新中途失败且没能回滚，本次不加载：{}", name, detail);
+					incomplete.emplace_back(name, detail);
+				}
+				else
+				{
+					// 拒绝或已回滚：插件目录仍是旧版本，照常加载；.staged 原样保留，插件页给一条说明。
+					Inkeys::Log::Warn(Inkeys::Log::Module::Plugin, "插件目录 {} 的暂存更新没有应用（结果 {}），本次加载旧版本：{}",
+						name, static_cast<int>(result), detail);
+					skipped.emplace_back(name, detail);
+				}
 			}
+			found = ScanPlugins(root, environment);
+			MarkIncompleteUpdates(found, incomplete);
 		}
-		std::vector<CatalogEntry> found = ScanPlugins(root, environment);
-		const std::vector<std::string> order = PlanLoad(found, Inkeys::config.PlugIn.ThirdParty.Enabled.Snapshot());
+		// 与内置插件同名的第三方目录在这里被标出、不进加载顺序。
+		const StartupLoadPlan plan = PlanStartupLoad(builtins, found, Inkeys::config.PlugIn.ThirdParty.Enabled.Snapshot(), loadThirdParty);
 
-		// 三、组装加载请求：先是按依赖顺序排好的已启用插件，最后是开发加载的那一个。
+		// 四、组装加载请求：内置插件在前，其次是按依赖顺序排好的已启用第三方插件，最后是开发加载的那一个。
 		std::vector<LoadRequest> requests;
-		for (const std::string& id : order)
+		for (const std::string& id : plan.builtin)
+		{
+			const auto entry = std::find_if(builtins.begin(), builtins.end(), [&id](const CatalogEntry& candidate) { return candidate.id == id; });
+			const BuiltinPlugin* plugin = FindBuiltinPlugin(id);
+			if (entry == builtins.end() || !plugin) continue;
+			LoadRequest request{ entry->id, entry->directory, {}, false };
+			request.builtin = plugin;
+			requests.push_back(std::move(request));
+		}
+		for (const std::string& id : plan.thirdParty)
 		{
 			const auto entry = std::find_if(found.begin(), found.end(), [&id](const CatalogEntry& candidate) { return candidate.id == id; });
 			if (entry == found.end() || !entry->hasCode || entry->entryPath.empty()) continue;
-			requests.push_back({ entry->id, entry->directory, entry->entryPath, false });
+			LoadRequest request{ entry->id, entry->directory, entry->entryPath, false };
+			request.managed = entry->manifest && entry->manifest->entryType == EntryType::Dotnet;
+			requests.push_back(std::move(request));
 		}
 		std::optional<CatalogEntry> developer;
-		if (!arguments.developerDirectory.empty())
+		if (loadThirdParty && !arguments.developerDirectory.empty())
 		{
 			// 命令行给的可能是相对路径；后面要交给 LoadLibraryExW，先转成绝对路径。
 			std::error_code absoluteError;
@@ -385,6 +502,9 @@ namespace Inkeys::Plugin::Host
 			if (absoluteError) developerDirectory = fs::path(arguments.developerDirectory);
 			developerDirectory.make_preferred();
 			developer = InspectPluginDirectory(developerDirectory, environment);
+			// 与内置插件同名的不加载：同一个 ID 不能有两个实例。
+			if (developer && developer->blocker == Blocker::None && FindBuiltinPlugin(developer->id))
+				developer->blocker = Blocker::BuiltinConflict;
 			if (!developer)
 				Inkeys::Log::Error(Inkeys::Log::Module::Plugin, "开发加载失败：目录名不是合法的插件 ID：{}", Narrow(arguments.developerDirectory));
 			else if (developer->blocker != Blocker::None || !developer->hasCode)
@@ -393,8 +513,10 @@ namespace Inkeys::Plugin::Host
 			else
 			{
 				// 同一个 ID 已作为普通插件排进来时，以开发目录为准。
-				std::erase_if(requests, [&](const LoadRequest& request) { return request.id == developer->id; });
-				requests.push_back({ developer->id, developer->directory, developer->entryPath, true });
+				std::erase_if(requests, [&](const LoadRequest& request) { return request.id == developer->id && !request.builtin; });
+				LoadRequest request{ developer->id, developer->directory, developer->entryPath, true };
+				request.managed = developer->manifest && developer->manifest->entryType == EntryType::Dotnet;
+				requests.push_back(std::move(request));
 			}
 		}
 
@@ -412,27 +534,41 @@ namespace Inkeys::Plugin::Host
 		options.autoDisable = AutoDisable;
 		options.pluginStopped = PluginStopped;
 
-		// 四、读入设置项的声明与取值。要加载的插件在启动回调里就会读设置，所以必须先于运行时启动。
+		// 五、读入设置项的声明与取值。要加载的插件在启动回调里就会读设置，所以必须先于运行时启动。
 		// 启动路径上只读本次要加载的那些；其余插件等用户打开插件页时由后台扫描读入。
 		// 开发加载的那一个先登记：同一个 ID 还有普通目录时，以正在运行的那一份为准。
 		const auto requested = [&requests](const std::string& id, bool developerLoad)
 		{
 			return std::any_of(requests.begin(), requests.end(), [&](const LoadRequest& request)
-				{ return request.id == id && request.developer == developerLoad; });
+				{ return request.id == id && request.developer == developerLoad && !request.builtin; });
 		};
-		if (developer) LoadSettings(*developer, requested(developer->id, true));
+		// 内置插件先登记并固定：与它同名的第三方目录共用同一份取值（同一个 Data\settings.json）。
+		for (const CatalogEntry& builtin : builtins)
+			if (std::find(plan.builtin.begin(), plan.builtin.end(), builtin.id) != plan.builtin.end()) LoadBuiltinSettings(builtin);
+		// 与内置插件同 ID 的开发目录不登记：取值文件归内置插件（ID 只差大小写时会另登记一份并互相覆盖）。
+		if (developer && !FindBuiltinPlugin(developer->id)) LoadSettings(*developer, requested(developer->id, true));
 		for (const CatalogEntry& entry : found)
 			if (requested(entry.id, false)) LoadSettings(entry, true);
 
-		Inkeys::Log::Info(Inkeys::Log::Module::Plugin, "插件模块已启用：发现 {} 个插件目录，本次加载 {} 个", found.size(), requests.size());
+		if (loadThirdParty)
+			Inkeys::Log::Info(Inkeys::Log::Module::Plugin, "插件模块已启用：发现 {} 个插件目录，本次加载 {} 个第三方插件",
+				found.size(), requests.size() - plan.builtin.size());
+		Inkeys::Log::Info(Inkeys::Log::Module::Plugin, "内置插件 {} 个，本次加载 {} 个", builtins.size(), plan.builtin.size());
 		{
 			std::scoped_lock lock(hostMutex);
+			builtinEntries = std::move(builtins);
 			entries = std::move(found);
 			developerEntry = std::move(developer);
-			scanned = true;
+			incompleteUpdates = std::move(incomplete);
+			skippedUpdates = std::move(skipped);
+			scanned = loadThirdParty;
 		}
-		StartRuntime(options, requests);
-		runtimeStarted.store(true, std::memory_order_release);
+		// 只要有内置插件就启动运行时；总开关开着时与以前一样，即使没有要加载的第三方插件也启动。
+		if (!requests.empty() || loadThirdParty)
+		{
+			StartRuntime(options, requests);
+			runtimeStarted.store(true, std::memory_order_release);
+		}
 		std::scoped_lock lock(hostMutex);
 		PublishViewLocked();
 	}
@@ -467,7 +603,10 @@ namespace Inkeys::Plugin::Host
 					std::vector<CatalogEntry> found = ScanForDisplay(PluginRoot());
 					// 设置项的声明与取值也在这条线程上读入，没加载的插件同样可以在设置页查看和修改。
 					// 已登记且声明没变的不会重读，内存里的取值保持不变。
-					for (const CatalogEntry& entry : found) LoadSettings(entry, false);
+					// 与内置插件同 ID 的目录（不区分大小写，不论它是否另有阻止原因）不登记：它的取值文件归内置插件
+					// （ID 只差大小写时会另登记一份并互相覆盖；完全相同时会读写内置插件已固定的那份）。
+					for (const CatalogEntry& entry : found)
+						if (!FindBuiltinPlugin(entry.id)) LoadSettings(entry, false);
 					std::scoped_lock lock(hostMutex);
 					entries = std::move(found);
 					scanned = true;

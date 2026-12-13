@@ -1,3 +1,4 @@
+﻿// 可取消的命名管道读写（PR 278 抽出）。属于内置 IslandCaller 插件；宿主自己的 IPC 中心是以后的事。
 #pragma once
 
 #include <windows.h>

@@ -311,6 +311,12 @@ namespace Inkeys::Plugin
 				}
 				if (!any) return Fail(ManifestError::InvalidEntry, "entry");
 			}
+			else if (manifest.entryType == EntryType::Dotnet)
+			{
+				// 托管程序集：必填，同样必须留在插件目录之内。一个 AnyCPU 程序集供三种架构共用。
+				if (!ReadOptionalString(entry, "assembly", manifest.entryAssembly) || manifest.entryAssembly.empty()
+					|| !IsSafeRelativePath(manifest.entryAssembly)) return Fail(ManifestError::InvalidEntry, "entry.assembly");
+			}
 		}
 
 		if (root.isMember("dependencies") && !root["dependencies"].isNull())
@@ -381,18 +387,28 @@ namespace Inkeys::Plugin
 		}
 	}
 
+	std::string_view PrimaryLanguage(std::string_view tag) noexcept
+	{
+		return tag.substr(0, tag.find('-'));
+	}
+
 	LocalizedText LocalizedTextFor(const Manifest& manifest, std::string_view languageTag)
 	{
-		LocalizedText text{ manifest.name, manifest.description };
-		for (const auto& [tag, localized] : manifest.locales)
+		// 逐项回落：某种语言只翻译了名称时，说明继续往下找（同主语言，再到清单顶层）。
+		const auto pick = [&](std::string LocalizedText::* field, const std::string& fallback)
 		{
-			if (!EqualsIgnoreCase(tag, languageTag)) continue;
-			// 逐项回落：某种语言只翻译了名称时，说明仍用清单顶层的。
-			if (!localized.name.empty()) text.name = localized.name;
-			if (!localized.description.empty()) text.description = localized.description;
-			break;
-		}
-		return text;
+			// 一、完全相同的语言标记。
+			for (const auto& [tag, localized] : manifest.locales)
+				if (EqualsIgnoreCase(tag, languageTag) && !(localized.*field).empty()) return localized.*field;
+			// 二、同主语言的任一项（按语言标记的字典序取第一个）。
+			const std::string_view primary = PrimaryLanguage(languageTag);
+			if (!primary.empty())
+				for (const auto& [tag, localized] : manifest.locales)
+					if (EqualsIgnoreCase(PrimaryLanguage(tag), primary) && !(localized.*field).empty()) return localized.*field;
+			// 三、清单顶层。
+			return fallback;
+		};
+		return { pick(&LocalizedText::name, manifest.name), pick(&LocalizedText::description, manifest.description) };
 	}
 
 	AbiCompatibility CheckAbi(Version pluginSdk, Version hostAbi) noexcept

@@ -56,6 +56,7 @@ import Inkeys.UI.Bar.WindowGeometry;
 import Inkeys.UI.Bar.A2;
 import Inkeys.UI.Bar.PresentationSource;
 import Inkeys.Plugin.BarCatalog;
+import Inkeys.Plugin.Policy;
 
 using namespace Inkeys::UI::UI3;
 
@@ -87,6 +88,8 @@ void BarButtonSetClass::ExecuteClearClick(bool doubleClickContinuation)
 {
 	using Inkeys::Drawing::Draw3::Bridge::SceneActionScope;
 	if (!owner_.CanExecuteInputAction("clear", doubleClickContinuation ? SceneActionScope::Page : SceneActionScope::Revision)) return;
+	// 清空按钮不经过 DispatchButtonAction，按它自己的组件 ID 在这里查插件策略开关（“进入批注”不影响清空）。
+	if (Inkeys::Plugin::GlobalPolicyCenter().DeniedBarButtons()->contains(Inkeys::BarButtonId::Clean)) return;
 	if (!doubleClickContinuation)
 	{
 		clearAttemptedForDoubleClick = false;
@@ -1139,7 +1142,7 @@ void BarButtonSetClass::RegisterBuiltInComponents()
 				ExecuteBuiltInComponentAction(action);
 				break;
 			default:
-				// 组件 Shell/COM/URI 与 quickDraw join 交给有序业务队列，不阻塞 UI3 worker。
+				// 组件 Shell/COM/URI 交给有序业务队列，不阻塞 UI3 worker。
 				(void)owner.QueueComponentAction([action] { ExecuteBuiltInComponentAction(action); });
 				break;
 			}
@@ -1185,18 +1188,6 @@ void BarButtonSetClass::RegisterBuiltInComponents()
 		IW(componentText.KeyboardSection).c_str(), IW(componentText.AltF4Title).c_str(), L"Alt+F4", L"compAltF4",
 		BuiltInComponentAction::AltF4);
 
-	registerComponent(
-		Inkeys::BarComponentId::SecRandom1,
-		IW(componentText.RollCallSection).c_str(), IW(componentText.SecRandom1Title).c_str(), IW(componentLabels.RollCallLabel).c_str(), L"compRollCallQuick",
-		BuiltInComponentAction::SecRandomDirect);
-	registerComponent(
-		Inkeys::BarComponentId::SecRandom2,
-		IW(componentText.RollCallSection).c_str(), IW(componentText.SecRandom2Title).c_str(), IW(componentLabels.RollCallLabel).c_str(), L"compRollCallQuick2",
-		BuiltInComponentAction::SecRandomQuickDraw);
-	registerComponent(
-		Inkeys::BarComponentId::SecRandom2Compat,
-		IW(componentText.RollCallSection).c_str(), IW(componentText.SecRandom2CompatTitle).c_str(), IW(componentLabels.RollCallLabel).c_str(), L"compRollCallQuickCompat",
-		BuiltInComponentAction::SecRandomQuickDrawCompat);
 	registerComponent(
 		Inkeys::BarComponentId::NamePicker,
 		IW(componentText.RollCallSection).c_str(), IW(componentText.NamePickerTitle).c_str(), IW(componentLabels.RollCallLabel).c_str(), L"compNamePicker",
@@ -1291,6 +1282,22 @@ void BarButtonSetClass::ApplyMainPresentationLocked(const StateModeClass& stateM
 		whiteboard, env.hasContent, env.featureEnabled, env.freezeAvailable,
 		env.freezeActive, env.canvasDebugEnabled, env.canvasDebugVisual, env.settingsVisible, moreOpen, compactSize, a2, recall,
 		env.laserVisible, env.freezeSupported };
+	// 插件策略开关的外观：每次投影取一次快照（只拷贝指针）。
+	const auto deniedButtons = Inkeys::Plugin::GlobalPolicyCenter().DeniedBarButtons();
+	// “进入批注”被禁用（不作用于白板）：批注类工具按钮中不是当前工具的显示禁用；当前工具的按钮保持选中、可点
+	// （点它是开属性面板）。“当前工具”与状态层的判定一致，取顶层工具本身。
+	const bool annotationEntryDenied = !whiteboard && Inkeys::Plugin::GlobalPolicyCenter().AnnotationEntryDenied();
+	const auto deniedAnnotationTool = [&](BarButtonPresetEnum buttonPreset)
+	{
+		if (!annotationEntryDenied) return false;
+		switch (buttonPreset)
+		{
+		case BarButtonPresetEnum::Draw: return stateMode.StateModeSelect != StateModeSelectEnum::IdtPen;
+		case BarButtonPresetEnum::Eraser: return stateMode.StateModeSelect != StateModeSelectEnum::IdtEraser;
+		case BarButtonPresetEnum::Geometry: return stateMode.StateModeSelect != StateModeSelectEnum::IdtShape;
+		default: return false;
+		}
+	};
 	const auto apply = [&](BarButtonClass* button)
 	{
 		if (!button) return;
@@ -1303,6 +1310,9 @@ void BarButtonSetClass::ApplyMainPresentationLocked(const StateModeClass& stateM
 		if (!pluginComponents_.empty() && button->preset.load() == BarButtonPresetEnum::None)
 			if (const auto known = pluginComponents_.find(button->id); known != pluginComponents_.end())
 				state = PluginWidgetState(known->second.enabled, known->second.selected);
+		// 被策略禁用的按钮显示禁用：三态互斥，禁用优先于选中。没有组件 ID 的伴随按钮不属于功能点。
+		if ((!button->id.empty() && deniedButtons->contains(button->id)) || deniedAnnotationTool(button->preset.load()))
+			state = WidgetState::Disable;
 		button->state->state = state;
 	};
 	{
@@ -1379,24 +1389,6 @@ void BarButtonSetClass::RefreshLocalizedText()
 		auto& entry = it->second;
 		entry.categoryName = IW(I18nKey.SettingsUI.Component.KeyboardSection);
 		entry.settingsName = IW(I18nKey.SettingsUI.Component.AltF4Title);
-	}
-	if (auto it = registrations.find(Inkeys::BarComponentId::SecRandom1); it != registrations.end()) {
-		auto& entry = it->second;
-		entry.categoryName = IW(I18nKey.SettingsUI.Component.RollCallSection);
-		entry.settingsName = IW(I18nKey.SettingsUI.Component.SecRandom1Title);
-		if (entry.button) entry.button->name.SetStringImmediate(IW(I18nKey.UI.Bar.Components.RollCallLabel));
-	}
-	if (auto it = registrations.find(Inkeys::BarComponentId::SecRandom2); it != registrations.end()) {
-		auto& entry = it->second;
-		entry.categoryName = IW(I18nKey.SettingsUI.Component.RollCallSection);
-		entry.settingsName = IW(I18nKey.SettingsUI.Component.SecRandom2Title);
-		if (entry.button) entry.button->name.SetStringImmediate(IW(I18nKey.UI.Bar.Components.RollCallLabel));
-	}
-	if (auto it = registrations.find(Inkeys::BarComponentId::SecRandom2Compat); it != registrations.end()) {
-		auto& entry = it->second;
-		entry.categoryName = IW(I18nKey.SettingsUI.Component.RollCallSection);
-		entry.settingsName = IW(I18nKey.SettingsUI.Component.SecRandom2CompatTitle);
-		if (entry.button) entry.button->name.SetStringImmediate(IW(I18nKey.UI.Bar.Components.RollCallLabel));
 	}
 	if (auto it = registrations.find(Inkeys::BarComponentId::NamePicker); it != registrations.end()) {
 		auto& entry = it->second;

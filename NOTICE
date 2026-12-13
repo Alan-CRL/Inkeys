@@ -147,6 +147,11 @@ License: GPL-3.0
 Copyright: No license file is bundled.
 Usage: Distributed with the program (Inkeys/exe/DesktopDrawpadBlocker.exe)
 
+Component: dotnet/runtime nethost 10.0.16 (https://github.com/dotnet/runtime)
+License: MIT
+Copyright: Copyright (c) .NET Foundation and Contributors
+Usage: Distributed with the program (static library Inkeys/additional/nethost/<arch>/libnethost.lib linked into Inkeys.exe; headers bundled in Inkeys/additional/nethost)
+
 Component: cmdwtf/imgui_toggle (https://github.com/cmdwtf/imgui_toggle)
 License: 0BSD
 Copyright: Copyright © 2022 nitz — chris marc dailey https://cmd.wtf

@@ -60,6 +60,7 @@ import Inkeys.UI.UI3.PresentationProbe;
 import Inkeys.UI.Bar.MainLayoutPolicy;
 import Inkeys.UI.StartupPlacement;
 import Inkeys.Plugin.BarCatalog;
+import Inkeys.Plugin.Policy;
 
 using namespace Inkeys::UI::UI3;
 
@@ -748,6 +749,77 @@ namespace Inkeys::UI::Bar
 			// 目录里撤掉撞号的组件时，不能把原有的注册项一起注销。
 			expect(catalog.Remove(takenId) && frame() && buttons.IsRegistered(takenId), "P14 removing the clashing component leaves the occupant registered");
 			expect(buttons.UnregisterExtensionButton(takenId) && !buttons.IsRegistered(takenId), "P14 fixture cleanup");
+		}
+
+		// 插件策略开关：直接往进程级策略中心登记，经真实离屏帧看外观，经统一分发点看点击。
+		{
+			auto& policy = GlobalPolicyCenter();
+			constexpr std::string_view policyOwner = "selftest.policy";
+			struct PolicyCleanup { ~PolicyCleanup() { (void)GlobalPolicyCenter().RemovePlugin("selftest.policy"); } } policyCleanup;
+			const auto stateOf = [&](BarButtonPresetEnum preset)
+			{
+				auto* button = buttons.preset[static_cast<int>(preset)];
+				const WidgetState value = button ? button->state->state.load() : WidgetState::None;
+				return value;
+			};
+			// bar.button:<插件组件>：禁用优先于选中，迟到的点击在分发点被挡下；解除后恢复。
+			const int bitmapClicks = clicks.bitmap;
+			expect(catalog.SetSelected(PluginTestBitmapId, true) == BarCatalogResult::Ok
+				&& policy.Deny(policyOwner, std::string(PolicyFeatureBarButtonPrefix) + PluginTestBitmapId, L"自检") == PolicyResult::Ok
+				&& frame() && bitmapButton->state->state == WidgetState::Disable, "P15 a policy-denied plugin component shows disabled over selected");
+			expect(!owner.DispatchButtonAction(*bitmapButton) && clicks.bitmap == bitmapClicks,
+				"P15 a policy-denied component ignores clicks at the dispatch point");
+			(void)policy.RemovePlugin(policyOwner);
+			expect(frame() && bitmapButton->state->state == WidgetState::Selected && catalog.SetSelected(PluginTestBitmapId, false) == BarCatalogResult::Ok
+				&& frame() && bitmapButton->state->state == WidgetState::None, "P15 releasing the denial restores the catalog state");
+			// bar.button:<内置按钮>：绘制按钮灰显、点击不执行，工具不变。
+			ChangeStateModeToSelection();
+			auto* draw = buttons.preset[static_cast<int>(BarButtonPresetEnum::Draw)];
+			const auto beforeDraw = StateModeTransitionRevision();
+			expect(draw && policy.Deny(policyOwner, "bar.button:Inkeys.Bar.Draw", L"自检") == PolicyResult::Ok && frame()
+				&& stateOf(BarButtonPresetEnum::Draw) == WidgetState::Disable && stateOf(BarButtonPresetEnum::Eraser) == WidgetState::None
+				&& !owner.DispatchButtonAction(*draw) && StateModeTransitionRevision() == beforeDraw
+				&& GetStateModeSnapshot().StateModeSelect == StateModeSelectEnum::IdtSelection,
+				"P15 a denied built-in button is disabled and its click does not run");
+			(void)policy.RemovePlugin(policyOwner);
+			// 对照：解除后同一个按钮经同一个分发点能执行，说明上面是策略挡下的，而不是别的准入条件。
+			expect(frame() && stateOf(BarButtonPresetEnum::Draw) == WidgetState::None && owner.DispatchButtonAction(*draw),
+				"P15 the built-in button returns after release and dispatches again");
+			ChangeStateModeToSelection();
+			// annotation.enter：从选择时三个批注工具按钮都灰显；从画笔时当前工具保持选中，另外两个灰显。
+			expect(policy.Deny(policyOwner, PolicyFeatureAnnotationEnter, L"自检") == PolicyResult::Ok && frame()
+				&& stateOf(BarButtonPresetEnum::Draw) == WidgetState::Disable && stateOf(BarButtonPresetEnum::Eraser) == WidgetState::Disable
+				&& stateOf(BarButtonPresetEnum::Geometry) == WidgetState::Disable && stateOf(BarButtonPresetEnum::Select) != WidgetState::Disable,
+				"P15 with annotation entry denied, every annotation tool button is disabled in selection");
+			expect(settle() && saveShot(L"policy-annotation-denied-selection.png"), "P15 screenshot of annotation entry denied in selection");
+			(void)policy.RemovePlugin(policyOwner);
+			ChangeStateModeToPen();
+			expect(policy.Deny(policyOwner, PolicyFeatureAnnotationEnter, L"自检") == PolicyResult::Ok && frame()
+				&& stateOf(BarButtonPresetEnum::Draw) == WidgetState::Selected && stateOf(BarButtonPresetEnum::Eraser) == WidgetState::Disable
+				&& stateOf(BarButtonPresetEnum::Geometry) == WidgetState::Disable && !ChangeStateModeToEraser(),
+				"P15 from the pen only the other annotation tools are disabled and switching to them is refused");
+			expect(settle() && saveShot(L"policy-annotation-denied-pen.png"), "P15 screenshot of annotation entry denied while drawing");
+			(void)policy.RemovePlugin(policyOwner);
+			expect(frame() && stateOf(BarButtonPresetEnum::Eraser) == WidgetState::None && stateOf(BarButtonPresetEnum::Geometry) == WidgetState::None,
+				"P15 annotation tool buttons return after release");
+			// 白板实例：“进入批注”不作用于白板，按钮禁用（bar.button）照常作用。
+			{
+				auto board = std::make_unique<BarUISetClass>(BarInstancePolicy::Whiteboard());
+				board->barButtonSet.PresetInitialization();
+				auto* boardEraser = board->barButtonSet.preset[static_cast<int>(BarButtonPresetEnum::Eraser)];
+				ChangeStateModeToSelection();
+				expect(boardEraser && policy.Deny(policyOwner, PolicyFeatureAnnotationEnter, L"自检") == PolicyResult::Ok, "P15 whiteboard fixture");
+				board->barButtonSet.UpdateMainPresentation(GetStateModeSnapshot());
+				expect(boardEraser && boardEraser->state->state.load() != WidgetState::Disable,
+					"P15 the whiteboard instance ignores the annotation entry policy");
+				expect(policy.Deny(policyOwner, "bar.button:Inkeys.Bar.Eraser", L"自检") == PolicyResult::Ok, "P15 whiteboard button fixture");
+				board->barButtonSet.UpdateMainPresentation(GetStateModeSnapshot());
+				expect(boardEraser && boardEraser->state->state.load() == WidgetState::Disable,
+					"P15 the whiteboard instance applies bar button denials");
+				(void)policy.RemovePlugin(policyOwner);
+			}
+			ChangeStateModeToSelection();
+			expect(settle(), "P15 settle after the policy checks");
 		}
 
 		// 撤掉全部测试组件：主栏上不再有它们，布局条目仍在（留给后面的浅色场景验证“回到原位置”）。
@@ -2324,9 +2396,6 @@ namespace Inkeys::UI::Bar
 				{ "Component.ShortcutButton.System.LockWorkStation", I18nKey.SettingsUI.Component.SystemSection, I18nKey.SettingsUI.Component.LockScreenTitle, I18nKey.UI.Bar.Components.LockScreenLabel },
 				{ "Component.ShortcutButton.Keyboard.Keyboardesc", I18nKey.SettingsUI.Component.KeyboardSection, I18nKey.SettingsUI.Component.EscapeTitle, I18nKey.UI.Bar.Components.EscapeLabel },
 				{ "Component.ShortcutButton.Keyboard.KeyboardAltF4", I18nKey.SettingsUI.Component.KeyboardSection, I18nKey.SettingsUI.Component.AltF4Title, nullptr },
-				{ "Component.ShortcutButton.RollCall.SecRandom1", I18nKey.SettingsUI.Component.RollCallSection, I18nKey.SettingsUI.Component.SecRandom1Title, I18nKey.UI.Bar.Components.RollCallLabel },
-				{ "Component.ShortcutButton.RollCall.SecRandom2", I18nKey.SettingsUI.Component.RollCallSection, I18nKey.SettingsUI.Component.SecRandom2Title, I18nKey.UI.Bar.Components.RollCallLabel },
-				{ "Component.ShortcutButton.RollCall.SecRandom2Compat", I18nKey.SettingsUI.Component.RollCallSection, I18nKey.SettingsUI.Component.SecRandom2CompatTitle, I18nKey.UI.Bar.Components.RollCallLabel },
 				{ "Component.ShortcutButton.RollCall.NamePicker", I18nKey.SettingsUI.Component.RollCallSection, I18nKey.SettingsUI.Component.NamePickerTitle, I18nKey.UI.Bar.Components.RollCallLabel },
 				{ "Component.ShortcutButton.Linkage.ClassislandSettings", I18nKey.SettingsUI.Component.ClassIslandSection, I18nKey.SettingsUI.Component.ClassIslandSettingsTitle, I18nKey.UI.Bar.Components.ClassIslandSettingsLabel },
 				{ "Component.ShortcutButton.Linkage.ClassislandProfile", I18nKey.SettingsUI.Component.ClassIslandSection, I18nKey.SettingsUI.Component.ClassIslandProfileTitle, I18nKey.UI.Bar.Components.ClassIslandProfileLabel },

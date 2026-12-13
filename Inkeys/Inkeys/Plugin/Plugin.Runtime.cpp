@@ -9,10 +9,12 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <cwchar>
+#include <cwctype>
 #include <deque>
 #include <filesystem>
 #include <fstream>
@@ -33,6 +35,9 @@ import Inkeys.Plugin.Catalog;
 import Inkeys.Plugin.Guard;
 import Inkeys.Plugin.BarCatalog;
 import Inkeys.Plugin.Settings;
+import Inkeys.Plugin.Policy;
+import Inkeys.Plugin.Builtin;
+import Inkeys.Plugin.Managed;
 
 namespace Inkeys::Plugin
 {
@@ -43,6 +48,11 @@ namespace Inkeys::Plugin
 		// 组件目录不引用接口头文件，环境编号各写了一份，这里保证两边一致。
 		static_assert(BarEnvironmentDesktop == INKEYS_BAR_ENVIRONMENT_DESKTOP
 			&& BarEnvironmentWhiteboard == INKEYS_BAR_ENVIRONMENT_WHITEBOARD);
+		// 版本结构已冻结（abi.h 里同样有断言）：宿主一侧也钉住尺寸与各字段偏移，接口头文件被误改时这里编译不过。
+		static_assert(sizeof(InkeysPluginAbiVersion) == 12 && offsetof(InkeysPluginAbiVersion, size) == 0
+			&& offsetof(InkeysPluginAbiVersion, major) == 4 && offsetof(InkeysPluginAbiVersion, minor) == 6
+			&& offsetof(InkeysPluginAbiVersion, patch) == 8 && offsetof(InkeysPluginAbiVersion, reserved) == 10,
+			"InkeysPluginAbiVersion layout is frozen");
 		using Clock = std::chrono::steady_clock;
 
 		constexpr DWORD CppExceptionCode = 0xE06D7363;  // MSVC 的 C++ 异常
@@ -267,6 +277,11 @@ namespace Inkeys::Plugin
 			HRESULT STDMETHODCALLTYPE SetItemDescription(const wchar_t* itemId, const wchar_t* description) override;
 			HRESULT STDMETHODCALLTYPE Subscribe(IInkeysSettingsSink* sink) override;
 		};
+		class PolicyService final : public ServiceBase<IInkeysPolicy>
+		{
+		public:
+			HRESULT STDMETHODCALLTYPE Deny(const wchar_t* featureId, const wchar_t* reason, IInkeysPolicyToken** token) override;
+		};
 		class HostObject final : public ServiceBase<IInkeysHost>
 		{
 		public:
@@ -301,6 +316,11 @@ namespace Inkeys::Plugin
 			fs::path dataDirectory;
 			fs::path entryPath;
 			bool developer = false;
+			const BuiltinPlugin* builtin = nullptr; // 内置插件：入口与资源取自内置表，不自动禁用
+			bool managed = false;                   // 托管插件：entryPath 是程序集，入口取自运行时
+			// 托管插件在别的线程（自建线程、线程池）上出现未处理异常，已由引导程序集的处理器报告并隔离。
+			// 置位之后不再改写运行状态，工作线程看到它就退出。
+			std::atomic<bool> externalFault{ false };
 
 			std::mutex mutex;                    // 保护 queue、timers、releases、状态说明
 			std::condition_variable wake;
@@ -335,14 +355,17 @@ namespace Inkeys::Plugin
 			HostInfoService hostInfo;
 			BarService bar;
 			SettingsService settings;
+			PolicyService policy;
 		};
 
 		void SetOutcome(Instance& instance, RunState runState, std::uint32_t code, std::string detail = {})
 		{
-			{
-				std::scoped_lock lock(instance.mutex);
-				instance.detail = std::move(detail);
-			}
+			// 已因托管线程的未处理异常被隔离：工作线程上稍后返回的结果（加载完成、已停止等）不能把“已隔离”盖掉。
+			// 检查与发布在同一把实例锁内完成：ReportManagedFault 先置 externalFault、再在这把锁内发布“已隔离”，
+			// 所以工作线程要么在它之前发布（随后被覆盖），要么看到标志放弃，不会在它之后写回别的状态。
+			std::scoped_lock lock(instance.mutex);
+			if (runState != RunState::Quarantined && instance.externalFault.load(std::memory_order_acquire)) return;
+			instance.detail = std::move(detail);
 			instance.code.store(code, std::memory_order_release);
 			instance.runState.store(runState, std::memory_order_release);
 		}
@@ -430,8 +453,11 @@ namespace Inkeys::Plugin
 			}
 			SetOutcome(instance, RunState::Quarantined, info.code, detail);
 			Log(LogLevel::Error, L"插件 " + instance.wideId + L" 在回调中出错，已停用：" + Widen(detail));
-			// 以开发方式加载的插件不自动禁用，方便反复调试。
-			if (!instance.developer && state->options.autoDisable)
+			// 托管异常（0xE0434352）越过了原生边界：本插件照常隔离，但官方不保证运行时此后仍完全可用。
+			if (instance.managed && info.code == 0xE0434352)
+				Log(LogLevel::Error, L"插件 " + instance.wideId + L" 的托管异常越过了原生边界，托管运行时此后可能不再可靠");
+			// 以开发方式加载的插件不自动禁用，方便反复调试；内置插件没有启用开关，同样不自动禁用（本次会话内照常停用）。
+			if (!instance.developer && !instance.builtin && state->options.autoDisable)
 				state->options.autoDisable({ instance.id, DisableReason::FaultIsolated, detail });
 		}
 
@@ -445,6 +471,13 @@ namespace Inkeys::Plugin
 			call->error = call->module ? ERROR_SUCCESS : GetLastError();
 		}
 		struct AbiCall { InkeysPluginGetAbiVersionFn function; InkeysPluginAbiVersion version; };
+		// 从托管插件的程序集取入口函数：第一次会加载程序集并执行它的模块初始化代码，所以与其他插件代码一样放在隔离之内。
+		struct ManagedEntryCall { const wchar_t* assembly; const wchar_t* type; const wchar_t* method; void* function; int result; };
+		void ManagedEntryThunk(void* context)
+		{
+			auto* call = static_cast<ManagedEntryCall*>(context);
+			call->result = Managed::GetFunction(call->assembly, call->type, call->method, &call->function);
+		}
 		void AbiThunk(void* context)
 		{
 			auto* call = static_cast<AbiCall*>(context);
@@ -472,7 +505,8 @@ namespace Inkeys::Plugin
 		{
 			auto* call = static_cast<CallbackCall*>(context);
 			if (call->invoke) (void)call->callback->Invoke();
-			if (call->release) call->callback->Release();
+			// Invoke 可能拖到宿主结束退出等待之后才返回：此时这条线程已被放弃，不再调用插件的 Release（接口规则 9）。
+			if (call->release && !closed.load(std::memory_order_acquire)) call->callback->Release();
 		}
 
 		// 只释放、不调用：context 就是待释放的对象。
@@ -486,30 +520,133 @@ namespace Inkeys::Plugin
 			(*static_cast<const std::function<void()>*>(context))();
 		}
 
+		// 正常停止（退出回调返回、阶段回调返回失败）之后调用，此时 acceptWork 已为假、不再受理新的工作。
+		// 把宿主手里仍持有的插件对象在这条工作线程上释放掉：待释放队列、还没执行的回调、定时器的回调对象
+		// （只 Release，不 Invoke）。出错隔离与退出超时不走这里，按接口规则 9 放弃。退出等待结束后不再继续。
+		void ReleasePendingAfterStop(Instance& instance) noexcept
+		{
+			FaultInfo fault;
+			while (!closed.load(std::memory_order_acquire) && !instance.externalFault.load(std::memory_order_acquire))
+			{
+				IUnknown* released = nullptr;
+				std::optional<Item> discarded; // 宿主自己的待办（事件、阶段），在锁外丢弃
+				try
+				{
+					std::scoped_lock lock(instance.mutex);
+					if (!instance.releases.empty())
+					{
+						released = instance.releases.back();
+						instance.releases.pop_back();
+					}
+					else if (!instance.queue.empty())
+					{
+						discarded = std::move(instance.queue.front());
+						instance.queue.pop_front();
+						if (discarded->kind == ItemKind::Callback) released = discarded->callback;
+					}
+					else if (!instance.timers.empty())
+					{
+						released = instance.timers.back().callback;
+						instance.timers.pop_back();
+					}
+					else return;
+				}
+				catch (...) { return; }
+				discarded.reset();
+				if (released && !Guarded(instance, ReleaseThunk, released, &fault)) { Quarantine(instance, fault); return; }
+			}
+		}
+
+		int __stdcall ReportManagedFault(const wchar_t* assemblyPath, const wchar_t* description);
+
+		// 托管插件：按需启动 .NET 10 运行时（进程内只做一次，其余托管插件的工作线程在里面等结果），
+		// 再从生成的入口类 Inkeys.Plugin.Generated.PluginEntry 取两个入口函数。入口与 abi.h 的两个原生导出签名相同（cdecl）。
+		// 运行时的启动不算插件代码，不放在隔离之内；取入口要加载插件程序集，放在隔离之内。
+		bool BootstrapManagedEntry(Instance& instance, InkeysPluginGetAbiVersionFn& getAbi, InkeysPluginCreateFn& create)
+		{
+			// 别的托管插件正在启动运行时时，最多等一个插件启动时限（开发加载且调试器已附加时不限，与 WaitLimit 相同）。
+			const std::uint32_t waitMs = instance.developer && IsDebuggerPresent() ? INFINITE : state->options.startupTimeoutMs;
+			const Managed::StartResult runtime = Managed::EnsureRuntime(state->options.root, state->options.hostVersionString,
+				ReportManagedFault, waitMs);
+			if (runtime.fresh)
+			{
+				if (runtime.status == Managed::Status::Ready) Log(LogLevel::Info, L"托管插件运行时（.NET 10）已启动");
+				else Log(LogLevel::Error, L"托管插件运行时（.NET 10）启动失败（" + Widen(runtime.detail) + L"）"
+					+ (runtime.message.empty() ? std::wstring() : L"：" + runtime.message));
+			}
+			if (runtime.status != Managed::Status::Ready)
+			{
+				const RunState failed = runtime.status == Managed::Status::RuntimeMissing ? RunState::RuntimeMissing
+					: runtime.status == Managed::Status::BootstrapFailed ? RunState::BootstrapFailed
+					: runtime.status == Managed::Status::TimedOut ? RunState::RuntimeTimedOut : RunState::RuntimeFailed;
+				SetOutcome(instance, failed, runtime.code, runtime.detail);
+				Log(LogLevel::Error, L"托管插件 " + instance.wideId + L" 没有加载：运行时不可用");
+				return false;
+			}
+
+			// 程序集限定的类型名：“类型, 程序集简单名”，简单名就是文件名去掉 .dll（生成目标保证一致）。
+			const std::wstring assembly = instance.entryPath.wstring();
+			const std::wstring type = std::wstring(Managed::EntryTypeName) + L", " + instance.entryPath.stem().wstring();
+			FaultInfo fault;
+			ManagedEntryCall abiEntry{ assembly.c_str(), type.c_str(), Managed::EntryGetAbiVersion, nullptr, E_FAIL };
+			if (!Guarded(instance, ManagedEntryThunk, &abiEntry, &fault)) { Quarantine(instance, fault); return false; }
+			ManagedEntryCall createEntry{ assembly.c_str(), type.c_str(), Managed::EntryCreate, nullptr, E_FAIL };
+			if (abiEntry.result >= 0 && abiEntry.function
+				&& !Guarded(instance, ManagedEntryThunk, &createEntry, &fault)) { Quarantine(instance, fault); return false; }
+			const int result = abiEntry.result < 0 || !abiEntry.function ? abiEntry.result : createEntry.result;
+			if (result < 0 || !abiEntry.function || !createEntry.function)
+			{
+				const auto code = static_cast<std::uint32_t>(result < 0 ? result : E_FAIL);
+				SetOutcome(instance, RunState::LoadFailed, code, "assembly");
+				wchar_t hex[16]{};
+				std::swprintf(hex, std::size(hex), L"0x%08X", code);
+				Log(LogLevel::Error, L"托管插件 " + instance.wideId + L" 的程序集或入口类无法加载，错误码 " + hex);
+				return false;
+			}
+			getAbi = reinterpret_cast<InkeysPluginGetAbiVersionFn>(abiEntry.function);
+			create = reinterpret_cast<InkeysPluginCreateFn>(createEntry.function);
+			return true;
+		}
+
 		// 加载 DLL、握手、创建插件对象、执行启动回调。返回是否进入正常运行。
 		bool Bootstrap(Instance& instance)
 		{
 			FaultInfo fault;
 
-			LoadCall load{ instance.entryPath.c_str(), nullptr, ERROR_SUCCESS };
-			if (!Guarded(instance, LoadThunk, &load, &fault)) { Quarantine(instance, fault); return false; }
-			if (!load.module)
+			InkeysPluginGetAbiVersionFn getAbi = nullptr;
+			InkeysPluginCreateFn create = nullptr;
+			if (instance.builtin)
 			{
-				SetOutcome(instance, RunState::LoadFailed, load.error);
-				Log(LogLevel::Error, L"插件 " + instance.wideId + L" 加载失败，系统错误码 " + std::to_wstring(load.error));
-				return false;
+				// 内置插件编在宿主 exe 里：没有 DLL 可加载，入口直接取自内置表；其余流程与第三方插件相同。
+				getAbi = instance.builtin->getAbiVersion;
+				create = instance.builtin->create;
 			}
-			instance.module = load.module;
-			if (ModuleRange(load.module, instance.moduleBase, instance.moduleEnd) && instance.slot)
+			else if (instance.managed)
 			{
-				instance.slot->moduleEnd.store(instance.moduleEnd, std::memory_order_release);
-				instance.slot->moduleBase.store(instance.moduleBase, std::memory_order_release);
+				if (!BootstrapManagedEntry(instance, getAbi, create)) return false;
 			}
+			else
+			{
+				LoadCall load{ instance.entryPath.c_str(), nullptr, ERROR_SUCCESS };
+				if (!Guarded(instance, LoadThunk, &load, &fault)) { Quarantine(instance, fault); return false; }
+				if (!load.module)
+				{
+					SetOutcome(instance, RunState::LoadFailed, load.error);
+					Log(LogLevel::Error, L"插件 " + instance.wideId + L" 加载失败，系统错误码 " + std::to_wstring(load.error));
+					return false;
+				}
+				instance.module = load.module;
+				if (ModuleRange(load.module, instance.moduleBase, instance.moduleEnd) && instance.slot)
+				{
+					instance.slot->moduleEnd.store(instance.moduleEnd, std::memory_order_release);
+					instance.slot->moduleBase.store(instance.moduleBase, std::memory_order_release);
+				}
 
-			const auto getAbi = reinterpret_cast<InkeysPluginGetAbiVersionFn>(
-				GetProcAddress(load.module, INKEYS_PLUGIN_EXPORT_GET_ABI_VERSION));
-			const auto create = reinterpret_cast<InkeysPluginCreateFn>(
-				GetProcAddress(load.module, INKEYS_PLUGIN_EXPORT_CREATE));
+				getAbi = reinterpret_cast<InkeysPluginGetAbiVersionFn>(
+					GetProcAddress(load.module, INKEYS_PLUGIN_EXPORT_GET_ABI_VERSION));
+				create = reinterpret_cast<InkeysPluginCreateFn>(
+					GetProcAddress(load.module, INKEYS_PLUGIN_EXPORT_CREATE));
+			}
 			if (!getAbi || !create)
 			{
 				SetOutcome(instance, RunState::LoadFailed, ERROR_PROC_NOT_FOUND, "export");
@@ -518,6 +655,8 @@ namespace Inkeys::Plugin
 			}
 
 			// 调用任何业务函数之前先核对 DLL 自己报告的接口版本。
+			// 托管插件的程序集加载期间（模块初始化代码的自建线程）可能已被隔离：此后不再调用它的任何代码。
+			if (instance.externalFault.load(std::memory_order_acquire)) return false;
 			AbiCall abi{ getAbi, {} };
 			abi.version.size = sizeof(InkeysPluginAbiVersion);
 			if (!Guarded(instance, AbiThunk, &abi, &fault)) { Quarantine(instance, fault); return false; }
@@ -529,6 +668,9 @@ namespace Inkeys::Plugin
 				return false;
 			}
 
+			// 启动超时的线程可能在宿主结束退出等待之后才走到这里：此后不再调用插件的业务代码。
+			if (closed.load(std::memory_order_acquire)) return false;
+			if (instance.externalFault.load(std::memory_order_acquire)) return false;
 			CreateCall created{ create, &instance.host, nullptr, E_FAIL };
 			if (!Guarded(instance, CreateThunk, &created, &fault)) { Quarantine(instance, fault); return false; }
 			if (FAILED(created.result) || !created.plugin)
@@ -538,8 +680,12 @@ namespace Inkeys::Plugin
 				return false;
 			}
 			instance.plugin = created.plugin;
+			if (closed.load(std::memory_order_acquire)) return false;
 			{
 				std::scoped_lock lock(instance.mutex);
+				// 插件构造期间（托管插件的自建线程）已出未处理异常并被隔离：不再恢复受理，也不调用启动回调。
+				// 与 ReportManagedFault 停止受理用同一把锁，标志与 acceptWork 不会交错。
+				if (instance.externalFault.load(std::memory_order_acquire)) return false;
 				instance.acceptWork = true; // 启动回调里就可以投递任务与设定时器
 			}
 
@@ -553,8 +699,12 @@ namespace Inkeys::Plugin
 				}
 				SetOutcome(instance, RunState::StartupFailed, static_cast<std::uint32_t>(startup.result));
 				Log(LogLevel::Error, L"插件 " + instance.wideId + L" 的启动回调返回失败");
+				// 启动回调里可能已经投递了任务、设了定时器：正常停止，交还的对象在这条线程上释放。
+				ReleasePendingAfterStop(instance);
 				return false;
 			}
+			// 启动回调期间插件自建的线程出了未处理异常，已被隔离（见 ReportManagedFault）。
+			if (instance.externalFault.load(std::memory_order_acquire)) return false;
 			SetOutcome(instance, RunState::Loaded, 0);
 			Log(LogLevel::Info, L"插件 " + instance.wideId + L" 已加载");
 			return true;
@@ -567,6 +717,10 @@ namespace Inkeys::Plugin
 			std::unique_lock lock(instance.mutex);
 			while (true)
 			{
+				// 宿主已结束退出等待：这条线程是被放弃的，不再派发任何东西（包括 Release）。
+				if (closed.load(std::memory_order_acquire)) return;
+				// 已因托管线程的未处理异常被隔离（ReportManagedFault 已清空队列）：不再调用它的任何代码。
+				if (instance.externalFault.load(std::memory_order_acquire)) return;
 				if (!instance.releases.empty())
 				{
 					IUnknown* const released = instance.releases.back();
@@ -603,6 +757,8 @@ namespace Inkeys::Plugin
 							}
 							SetOutcome(instance, RunState::StartupFailed, static_cast<std::uint32_t>(call.result));
 							Log(LogLevel::Error, L"插件 " + instance.wideId + L" 的阶段回调返回失败，已停止向它派发回调");
+							// 正常停止：交还的回调对象在这条线程上释放（释放时出错会改为隔离）。
+							ReleasePendingAfterStop(instance);
 							return;
 						}
 					}
@@ -616,7 +772,10 @@ namespace Inkeys::Plugin
 							instance.acceptWork = false;
 						}
 						SetOutcome(instance, RunState::Stopped, 0);
-						return; // 退出回调之后不再派发任何东西
+						// 退出回调之后不再派发任何回调；此前交还给宿主待释放的对象（退出回调里取消的定时器、注销的组件等）
+						// 以及没来得及执行的回调对象在这里释放，正常退出不留引用（接口规则 9）。
+						ReleasePendingAfterStop(instance);
+						return;
 					}
 					lock.lock();
 					continue;
@@ -681,11 +840,11 @@ namespace Inkeys::Plugin
 
 		std::uint32_t shutdownDeadlineMs = 0; // ShutdownRuntime 定下的、留给退出回调的毫秒数
 
-		// 插件不再运行：通知宿主清掉它登记的东西（主栏组件等）。每个插件只通知一次；调用时不持有运行时的任何锁。
-		void NotifyStopped(Instance& instance) noexcept
+		// 撤掉插件在宿主一侧登记的东西（设置项事件的订阅、主栏组件、设置项的运行期状态、策略凭据）。
+		// 幂等：重复调用无害，退出流程靠这一点在主线程上无条件再做一次。调用时不持有运行时的任何锁。
+		void RevokeHostRegistrations(Instance& instance) noexcept
 		{
-			if (instance.stopNotified.exchange(true, std::memory_order_acq_rel)) return;
-			// 撤掉设置项事件的订阅。接收对象不释放：插件停止之后不再调用它的任何代码（接口规则 9、12）。
+			// 接收对象不释放：插件停止之后不再调用它的任何代码（接口规则 9、12）。
 			try
 			{
 				std::scoped_lock lock(instance.mutex);
@@ -693,6 +852,71 @@ namespace Inkeys::Plugin
 			}
 			catch (...) {}
 			if (state && state->options.pluginStopped) state->options.pluginStopped(instance.id);
+		}
+
+		// 插件不再运行：通知宿主清掉它登记的东西（主栏组件等）。每个插件只通知一次。
+		// stopNotified 只表示“已认领”，撤销可能还在进行；退出流程不以它判断撤销已经完成（见 ShutdownRuntime）。
+		void NotifyStopped(Instance& instance) noexcept
+		{
+			if (instance.stopNotified.exchange(true, std::memory_order_acq_rel)) return;
+			RevokeHostRegistrations(instance);
+		}
+
+		// 托管插件在自建线程或线程池上出现未处理异常：由引导程序集的处理器在出错线程上调用（不是插件的工作线程）。
+		// assemblyPath 是出错代码所在加载上下文里的一个程序集；与某个托管插件的主程序集相同即归因到它。
+		// 归因成功就按“出错隔离”处理并返回 1（处理器随即返回 true，进程继续运行），否则返回 0。
+		// 这条线程上不持有宿主的任何锁；不得让 C++ 异常越过这里回到托管代码。
+		int __stdcall ReportManagedFault(const wchar_t* assemblyPath, const wchar_t* description)
+		{
+			try
+			{
+				if (!state || !assemblyPath) return 0;
+				Instance* target = nullptr;
+				{
+					// 实例表只增不减，取到的指针在进程存活期间一直有效。
+					std::scoped_lock lock(state->mutex);
+					for (const auto& instance : state->instances)
+						if (instance->managed && CompareStringOrdinal(instance->entryPath.c_str(), -1, assemblyPath, -1, TRUE) == CSTR_EQUAL)
+						{
+							target = instance.get();
+							break;
+						}
+				}
+				if (!target) return 0;
+				// 只处理一次；同一插件的后续异常照样认领（返回 1），不再重复隔离与禁用。
+				if (target->externalFault.exchange(true, std::memory_order_acq_rel)) return 1;
+				std::string detail = "0xE0434352";
+				if (description && *description) detail += " " + Narrow(std::wstring_view(description).substr(0, 200));
+				{
+					// 与工作线程上的隔离相同：停止受理，丢掉待办与定时器（不调用、不释放插件的对象）。
+					// “已隔离”与停止受理在同一把实例锁内发布，与工作线程的 SetOutcome、恢复受理互斥（见 SetOutcome）。
+					// 这一段只动运行时自己的内存，宿主已结束退出等待时也照做（实例永不析构）。
+					std::scoped_lock lock(target->mutex);
+					target->acceptWork = false;
+					target->queue.clear();
+					target->timers.clear();
+					target->releases.clear();
+					target->settingsSink = nullptr;
+					target->detail = detail;
+					target->code.store(0xE0434352, std::memory_order_release);
+					target->runState.store(RunState::Quarantined, std::memory_order_release);
+				}
+				// 唤醒工作线程让它退出。
+				target->wake.notify_all();
+				// 以下每一步都会进入宿主的设施并可能等待（写日志、自动禁用写盘、撤销登记时唤醒界面）。退出流程可能在任一步之间
+				// 结束退出等待并开始拆设施，所以每一步之前各查一次 closed：关闭之后只留上面的内存标记，认领异常让进程按原计划结束
+				// （退出流程本来就会在主线程上无条件撤销所有插件的登记）。
+				if (closed.load(std::memory_order_acquire)) return 1;
+				Log(LogLevel::Error, L"托管插件 " + target->wideId + L" 在自建线程或线程池上出现未处理的异常，已停用：" + Widen(detail));
+				if (closed.load(std::memory_order_acquire)) return 1;
+				if (!target->developer && !target->builtin && state->options.autoDisable)
+					state->options.autoDisable({ target->id, DisableReason::FaultIsolated, detail });
+				if (closed.load(std::memory_order_acquire)) return 1;
+				// 登记的主栏组件、策略凭据等当场撤掉，不等工作线程（它可能正卡在插件代码里）。
+				NotifyStopped(*target);
+				return 1;
+			}
+			catch (...) { return 0; }
 		}
 
 		// 把宿主的事件放进插件的工作队列。只有正常运行中的插件才接受。
@@ -720,7 +944,8 @@ namespace Inkeys::Plugin
 			if (instance->slot) instance->slot->threadId.store(GetCurrentThreadId(), std::memory_order_release);
 			const bool running = Bootstrap(*instance);
 			SetEvent(instance->startupDone);
-			if (running)
+			// 宿主已结束退出等待（启动超时的线程到这时才加载完）：不再补排就绪、退出，也不进入工作循环。
+			if (running && !closed.load(std::memory_order_acquire))
 			{
 				// 启动超时的插件到这里才算加载完：宿主若已发过就绪或已开始退出，在这里补上。
 				if (readyNotified.load(std::memory_order_acquire)) QueueReady(*instance);
@@ -742,6 +967,8 @@ namespace Inkeys::Plugin
 		// 文件句柄与映射故意不关闭——被放弃的插件线程可能在进程结束前仍在写标志。
 		void OpenSession(const fs::path& root)
 		{
+			// 内置插件总会加载，而插件根目录在新装且没开其他插件功能时还不存在：先建根目录（只建它，不建各插件目录）。
+			{ std::error_code ignored; fs::create_directories(root, ignored); }
 			const std::wstring path = (root / (std::wstring(SessionFilePrefix) + std::to_wstring(GetCurrentProcessId()))).wstring();
 			const HANDLE file = CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
 				FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -827,13 +1054,22 @@ namespace Inkeys::Plugin
 		HRESULT STDMETHODCALLTYPE PathsService::GetPluginDirectory(IInkeysString** path)
 		{
 			if (closed.load(std::memory_order_acquire)) return E_ABORT;
-			try { return ReturnString(path, owner->directory.wstring() + L"\\"); }
+			try
+			{
+				// 内置插件的目录不在启动时创建，插件要用时才建。
+				if (owner->builtin) { std::error_code error; fs::create_directories(owner->directory, error); }
+				return ReturnString(path, owner->directory.wstring() + L"\\");
+			}
 			catch (...) { return E_OUTOFMEMORY; }
 		}
 		HRESULT STDMETHODCALLTYPE PathsService::GetDataDirectory(IInkeysString** path)
 		{
 			if (closed.load(std::memory_order_acquire)) return E_ABORT;
-			try { return ReturnString(path, owner->dataDirectory.wstring() + L"\\"); }
+			try
+			{
+				if (owner->builtin) { std::error_code error; fs::create_directories(owner->dataDirectory, error); }
+				return ReturnString(path, owner->dataDirectory.wstring() + L"\\");
+			}
 			catch (...) { return E_OUTOFMEMORY; }
 		}
 
@@ -1082,8 +1318,16 @@ namespace Inkeys::Plugin
 				const std::wstring wideLocalId(desc->localId, idLength);
 
 				// 图标在这里读入（发生在插件自己的调用线程上），之后界面一侧不再碰磁盘。
+				// 内置插件的图标来自宿主资源，校验与 SVG / PNG 的判定和读文件相同。
 				const std::wstring_view iconPath(desc->iconPath, pathLength);
-				BarIconResult icon = ReadBarIconFile(owner->directory, Narrow(iconPath));
+				BarIconResult icon;
+				if (owner->builtin)
+				{
+					const std::string relative = Narrow(iconPath);
+					if (auto bytes = ReadBuiltinFile(*owner->builtin, relative)) icon = ParseBarIconData(relative, std::move(*bytes));
+					else icon.error = BarIconError::NotFound;
+				}
+				else icon = ReadBarIconFile(owner->directory, Narrow(iconPath));
 				if (!icon.icon)
 				{
 					Log(LogLevel::Warn, L"插件 " + owner->wideId + L" 注册主栏组件 " + wideLocalId + L" 失败：图标 "
@@ -1193,12 +1437,12 @@ namespace Inkeys::Plugin
 				if (const HRESULT usable = SettingsUsable(owner); FAILED(usable)) return usable;
 				std::string id;
 				if (!NarrowSettingItemId(itemId, id)) return HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
-				bool changed = false;
-				const SettingsResult result = GlobalSettingsStore().Set(owner.id, id, value, &changed);
+				const SettingsResult result = GlobalSettingsStore().Set(owner.id, id, value);
 				// 插件自己写的值当场落盘（发生在它自己的调用线程上），不产生 OnChanged。
-				// 没写成时内存里的值已经更新、本次运行里有效，下次保存时再试，所以仍然返回成功。
-				if (result == SettingsResult::Ok && changed && !GlobalSettingsStore().Flush(owner.id))
-					Log(LogLevel::Warn, L"插件 " + owner.wideId + L" 的设置项取值没能写盘（" + Widen(id) + L"）");
+				// 不论值是否变了都调 Flush：上次写盘失败、取值表还是脏的时候，同值再写一次也要再试（Flush 在不脏时直接返回成功）。
+				// 没写成时内存里的值已经更新、本次运行里有效，下次保存时再试；仍然返回成功（已发布的语义），只记警告。
+				if (result == SettingsResult::Ok && !GlobalSettingsStore().Flush(owner.id))
+					Log(LogLevel::Warn, L"插件 " + owner.wideId + L" 的设置项取值没能写盘（" + Widen(id) + L"），下次保存时再试");
 				return SettingsHresult(result);
 			}
 			catch (...) { return E_OUTOFMEMORY; }
@@ -1328,9 +1572,128 @@ namespace Inkeys::Plugin
 			return S_OK;
 		}
 
+		// ---- 策略开关（inkeys.policy）----
+		// 登记表在 Inkeys.Plugin.Policy 的策略中心里。这里的每次读写都在插件实例的锁之外调用策略中心：
+		// 中心的变化通知会唤醒主栏，不能夹在插件实例的锁里。与“插件停止后收回全部凭据”的互斥见 Deny。
+		struct PolicyTokenState
+		{
+			Instance* owner = nullptr;
+			std::uint64_t token = 0;
+			std::wstring feature;               // 只用于日志
+			std::atomic<bool> revoked{ false };
+		};
+
+		// 插件停止后（已停止、已隔离、退出等待已结束）凭据随插件一起被收回，句柄方法一律失败。
+		bool PolicyOwnerStopped(Instance& owner)
+		{
+			if (closed.load(std::memory_order_acquire)) return true;
+			std::scoped_lock lock(owner.mutex);
+			return !owner.acceptWork || owner.stopNotified.load(std::memory_order_acquire);
+		}
+
+		// 交给插件的凭据。最后一次 Release 等同 Revoke（接口规则 13）。
+		class PolicyTokenHandle final : public IInkeysPolicyToken
+		{
+		public:
+			explicit PolicyTokenHandle(std::shared_ptr<PolicyTokenState> state) : state_(std::move(state)) {}
+			HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void** object) override
+			{
+				if (!object) return E_POINTER;
+				if (IsEqualIID(iid, __uuidof(IUnknown)) || IsEqualIID(iid, __uuidof(IInkeysPolicyToken)))
+				{
+					*object = static_cast<IInkeysPolicyToken*>(this);
+					AddRef();
+					return S_OK;
+				}
+				*object = nullptr;
+				return E_NOINTERFACE;
+			}
+			ULONG STDMETHODCALLTYPE AddRef() override { return ++references_; }
+			ULONG STDMETHODCALLTYPE Release() override
+			{
+				const ULONG remaining = --references_;
+				if (remaining == 0)
+				{
+					(void)Revoke();
+					delete this;
+				}
+				return remaining;
+			}
+			HRESULT STDMETHODCALLTYPE Revoke() override
+			{
+				if (closed.load(std::memory_order_acquire)) return E_ABORT;
+				try
+				{
+					if (PolicyOwnerStopped(*state_->owner)) return HRESULT_FROM_WIN32(ERROR_INVALID_STATE);
+					// 重复调用无害。
+					if (state_->revoked.exchange(true, std::memory_order_acq_rel)) return S_FALSE;
+					if (GlobalPolicyCenter().Revoke(state_->token))
+						Log(LogLevel::Info, L"插件 " + state_->owner->wideId + L" 解除了功能点 " + state_->feature + L" 的禁用");
+					return S_OK;
+				}
+				catch (...) { return E_OUTOFMEMORY; }
+			}
+
+		private:
+			std::atomic<ULONG> references_{ 1 };
+			const std::shared_ptr<PolicyTokenState> state_;
+		};
+
+		HRESULT STDMETHODCALLTYPE PolicyService::Deny(const wchar_t* featureId, const wchar_t* reason, IInkeysPolicyToken** token)
+		{
+			if (!featureId || !reason || !token) return E_POINTER;
+			*token = nullptr;
+			if (closed.load(std::memory_order_acquire)) return E_ABORT;
+			try
+			{
+				// 功能点名只含 ASCII；其余字符或超长都按“不认识的功能点”处理。
+				const std::size_t featureLength = wcsnlen(featureId, MaxPolicyFeatureLength + 1);
+				if (featureLength == 0 || featureLength > MaxPolicyFeatureLength) return HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
+				std::string feature;
+				for (std::size_t index = 0; index < featureLength; ++index)
+				{
+					if (featureId[index] > 0x7F) return HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
+					feature.push_back(static_cast<char>(featureId[index]));
+				}
+				if (!IsKnownPolicyFeature(feature)) return HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
+				// 原因必填：传入的字符串只在本次调用期间有效，按上限复制；策略中心再清理控制字符。
+				std::wstring text = BoundedCopy(reason, MaxPolicyReasonLength);
+				// 只有空白（含控制字符与全角空格）也算空。
+				if (std::all_of(text.begin(), text.end(), [](wchar_t c) { return c <= 0x20 || c == 0x7F || c == 0x3000 || iswspace(c); }))
+					return E_INVALIDARG;
+
+				if (PolicyOwnerStopped(*owner)) return HRESULT_FROM_WIN32(ERROR_INVALID_STATE);
+				auto state = std::make_shared<PolicyTokenState>();
+				state->owner = owner;
+				state->feature = Widen(feature);
+				// 句柄先建好（分配失败时还没登记，不留残余）；凭据号随后写进共享的状态。
+				auto handle = std::make_unique<PolicyTokenHandle>(state);
+				const std::wstring logReason = text;
+				const PolicyResult result = GlobalPolicyCenter().Deny(owner->id, feature, std::move(text), &state->token);
+				if (result == PolicyResult::LimitReached) return HRESULT_FROM_WIN32(ERROR_NOT_ENOUGH_QUOTA);
+				if (result == PolicyResult::UnknownFeature) return HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
+				if (result != PolicyResult::Ok) return E_INVALIDARG;
+				// 与停止通知的互斥：登记之后在插件的锁内再看一次。停止通知先置标志、再取这把锁、最后才收回凭据——
+				// 这里若还没看到标志，收回一定发生在这次登记之后，会把它一起收回；看到了就自己撤掉，不留残余。
+				if (PolicyOwnerStopped(*owner))
+				{
+					(void)GlobalPolicyCenter().Revoke(state->token);
+					return HRESULT_FROM_WIN32(ERROR_INVALID_STATE);
+				}
+				*token = handle.release();
+				// 原因只记进日志，本任务不在界面显示（以后由消息气泡显示）。
+				try { Log(LogLevel::Info, L"插件 " + owner->wideId + L" 禁用了功能点 " + Widen(feature) + L"，原因：" + logReason); }
+				catch (...) {}
+				return S_OK;
+			}
+			catch (...) { return E_OUTOFMEMORY; }
+		}
+
 		HRESULT STDMETHODCALLTYPE HostInfoService::GetHostVersion(std::uint32_t* major, std::uint32_t* minor, std::uint32_t* patch)
 		{
 			if (!major || !minor || !patch) return E_POINTER;
+			// 宿主服务的入口在退出等待结束后一律返回 E_ABORT（只读的入口也一样，语义统一）。
+			if (closed.load(std::memory_order_acquire)) return E_ABORT;
 			*major = state->options.hostVersion.major;
 			*minor = state->options.hostVersion.minor;
 			*patch = state->options.hostVersion.patch;
@@ -1345,6 +1708,7 @@ namespace Inkeys::Plugin
 		HRESULT STDMETHODCALLTYPE HostInfoService::GetArchitecture(std::uint32_t* architecture)
 		{
 			if (!architecture) return E_POINTER;
+			if (closed.load(std::memory_order_acquire)) return E_ABORT;
 			switch (state->options.architecture)
 			{
 			case Architecture::X86: *architecture = INKEYS_ARCH_X86; break;
@@ -1356,6 +1720,7 @@ namespace Inkeys::Plugin
 		HRESULT STDMETHODCALLTYPE HostInfoService::GetSystemVersion(std::uint32_t* major, std::uint32_t* minor, std::uint32_t* build)
 		{
 			if (!major || !minor || !build) return E_POINTER;
+			if (closed.load(std::memory_order_acquire)) return E_ABORT;
 			*major = state->options.osMajor;
 			*minor = state->options.osMinor;
 			*build = state->options.osBuild;
@@ -1373,6 +1738,7 @@ namespace Inkeys::Plugin
 		{
 			if (!name || !service) return E_POINTER;
 			*service = nullptr;
+			if (closed.load(std::memory_order_acquire)) return E_ABORT;
 			// 目前每个服务只有版本 1；以后新增版本时在这里按版本分支，旧版本继续保留。
 			if (version != 1) return E_NOINTERFACE;
 			if (wcscmp(name, INKEYS_SERVICE_LOG) == 0) return owner->log.QueryInterface(iid, service);
@@ -1381,7 +1747,7 @@ namespace Inkeys::Plugin
 			if (wcscmp(name, INKEYS_SERVICE_HOST_INFO) == 0) return owner->hostInfo.QueryInterface(iid, service);
 			if (wcscmp(name, INKEYS_SERVICE_BAR) == 0) return owner->bar.QueryInterface(iid, service);
 			if (wcscmp(name, INKEYS_SERVICE_SETTINGS) == 0) return owner->settings.QueryInterface(iid, service);
-			// inkeys.policy 尚未接通：插件按“宿主没有这项能力”降级。
+			if (wcscmp(name, INKEYS_SERVICE_POLICY) == 0) return owner->policy.QueryInterface(iid, service);
 			return E_NOINTERFACE;
 		}
 		HRESULT STDMETHODCALLTYPE HostObject::GetPluginId(IInkeysString** id)
@@ -1394,6 +1760,7 @@ namespace Inkeys::Plugin
 		{
 			if (!version) return E_POINTER;
 			if (version->size < sizeof(InkeysPluginAbiVersion)) return E_INVALIDARG;
+			if (closed.load(std::memory_order_acquire)) return E_ABORT;
 			version->major = INKEYS_PLUGIN_ABI_MAJOR;
 			version->minor = INKEYS_PLUGIN_ABI_MINOR;
 			version->patch = INKEYS_PLUGIN_ABI_PATCH;
@@ -1467,6 +1834,8 @@ namespace Inkeys::Plugin
 			instance->dataDirectory = request.directory / DataDirectoryName;
 			instance->entryPath = request.entryPath;
 			instance->developer = request.developer;
+			instance->builtin = request.builtin;
+			instance->managed = request.managed && !request.builtin;
 			instance->host.owner = instance.get();
 			instance->log.owner = instance.get();
 			instance->paths.owner = instance.get();
@@ -1474,12 +1843,13 @@ namespace Inkeys::Plugin
 			instance->hostInfo.owner = instance.get();
 			instance->bar.owner = instance.get();
 			instance->settings.owner = instance.get();
+			instance->policy.owner = instance.get();
 			instance->startupDone = CreateEventW(nullptr, TRUE, FALSE, nullptr);
 			instance->shutdownDone = CreateEventW(nullptr, TRUE, FALSE, nullptr);
 
-			// 数据目录由宿主保证存在。
+			// 数据目录由宿主保证存在。内置插件例外：它对每个用户都运行，目录等插件要用时（路径服务、设置写盘）才建。
 			std::error_code error;
-			fs::create_directories(instance->dataDirectory, error);
+			if (!request.builtin) fs::create_directories(instance->dataDirectory, error);
 
 			// 登记到崩溃归因表与会话记录：ID 先写好，线程号与模块范围由工作线程自己填。
 			const std::size_t slotIndex = faultSlotCount.load(std::memory_order_acquire);
@@ -1569,12 +1939,15 @@ namespace Inkeys::Plugin
 		// 到这里还没通知过“已停止”的插件（退出回调超时的、启动超时后仍在加载的）在主线程上补通知。
 		// 先在各插件的锁上过一遍：正在登记途中的服务调用要么已经登记完（随即被下面的清理撤掉），
 		// 要么之后看到 closed 而放弃，不会在清理之后再漏进来。
+		// 工作线程可能刚认领了停止通知、撤销还没做完，所以不看 stopNotified，撤销（幂等）对每个插件无条件再做一次，
+		// 保证这里返回时它们登记的东西都已撤掉。
 		try
 		{
 			for (Instance* instance : AllInstances())
 			{
 				{ std::scoped_lock lock(instance->mutex); }
-				NotifyStopped(*instance);
+				instance->stopNotified.store(true, std::memory_order_release);
+				RevokeHostRegistrations(*instance);
 			}
 		}
 		catch (...) {}
@@ -1615,6 +1988,7 @@ namespace Inkeys::Plugin
 			RunStatus status;
 			status.id = instance->id;
 			status.developer = instance->developer;
+			status.builtin = instance->builtin != nullptr;
 			status.code = instance->code.load(std::memory_order_acquire);
 			RunState runState = instance->runState.load(std::memory_order_acquire);
 			// 启动等待已经结束但线程还没走完加载：对外呈现为超时。
@@ -1708,10 +2082,23 @@ namespace Inkeys::Plugin
 			{
 				(void)GlobalBarCatalog().RemovePlugin(pluginId);
 				GlobalSettingsStore().ResetRuntimeState(pluginId);
+				(void)GlobalPolicyCenter().RemovePlugin(pluginId);
 			}
 			catch (...) {}
 		}
 		std::atomic<bool> selfTestEventRan{ false };
+		// 托管故障自检：记下运行期隔离触发的自动禁用（真实宿主里由胶合层改配置）。
+		std::mutex selfTestDisableMutex;
+		std::vector<DisableRecord>* selfTestDisabled = nullptr;
+		void SelfTestAutoDisable(const DisableRecord& record) noexcept
+		{
+			try
+			{
+				std::scoped_lock lock(selfTestDisableMutex);
+				if (selfTestDisabled) selfTestDisabled->push_back(record);
+			}
+			catch (...) {}
+		}
 
 		std::optional<std::string> SelfTestReadFile(const fs::path& file)
 		{
@@ -1740,6 +2127,8 @@ namespace Inkeys::Plugin
 #else
 		environment.architecture = Architecture::X86;
 #endif
+		// 托管插件只看系统版本（Windows 10 及以上）；自检在开发机上跑，直接放行，运行时是否可用由加载结果说明。
+		environment.managedSupported = true;
 		const auto entry = InspectPluginDirectory(pluginDirectory, environment);
 		check(entry.has_value(), "directory name is a valid plugin id");
 		if (!entry) return failures;
@@ -1757,8 +2146,21 @@ namespace Inkeys::Plugin
 		}
 		RuntimeOptions options;
 		options.root = pluginDirectory.parent_path();
-		// 清掉以前的自检留在这个目录里的会话记录。
-		(void)TakePreviousSession(options.root);
+		// 清掉以前的自检留在这个目录里的会话记录。读出来的内容按真实宿主的规则判定一遍并打印：
+		// 托管插件的 fault-crash 会让 .NET 运行时直接结束进程，下一次自检据此验证“下次启动时该插件被归因并禁用”。
+		{
+			const PreviousSession previous = TakePreviousSession(options.root);
+			GuardInputs inputs;
+			inputs.interruptedIds = previous.interruptedIds;
+			inputs.faultPluginId = previous.faultPluginId;
+			inputs.faultDetail = previous.faultDetail;
+			std::string disabled;
+			for (const DisableRecord& record : EvaluateGuard(inputs).disable)
+				disabled += (disabled.empty() ? "" : ",") + record.id + "(reason " + std::to_string(static_cast<int>(record.reason)) + ")";
+			std::printf("[PluginHost] previous session: abnormal=%d disable=%s\n", previous.abnormal ? 1 : 0,
+				disabled.empty() ? "-" : disabled.c_str());
+		}
+		const bool managed = entry->manifest && entry->manifest->entryType == EntryType::Dotnet;
 		options.hostVersion = environment.hostVersion;
 		options.hostVersionString = L"999.0.0-selftest";
 		options.architecture = environment.architecture;
@@ -1775,12 +2177,186 @@ namespace Inkeys::Plugin
 		// 与宿主胶合层一样：加载之前读入声明与取值，并固定下来。
 		(void)settings.LoadFromDisk(entry->id, entry->directory, settingsPath, true);
 
-		StartRuntime(options, { { entry->id, entry->directory, entry->entryPath, true } });
+		const auto printLog = [&lines]
+		{
+			std::scoped_lock lock(selfTestLogMutex);
+			selfTestLog = nullptr;
+			for (const auto& line : lines)
+			{
+				// 控制台代码页不确定，日志行转成 UTF-8 输出，便于重定向到文件后查看。
+				char utf8[1024]{};
+				WideCharToMultiByte(CP_UTF8, 0, line.c_str(), -1, utf8, static_cast<int>(sizeof(utf8)) - 1, nullptr, nullptr);
+				std::printf("[PluginHost] log: %s\n", utf8);
+			}
+		};
+		const auto restoreValues = [&]
+		{
+			// 把取值文件恢复成自检之前的样子。
+			if (savedValues)
+			{
+				std::ofstream stream(valuesFile, std::ios::binary | std::ios::trunc);
+				stream.write(savedValues->data(), static_cast<std::streamsize>(savedValues->size()));
+			}
+			else (void)DeleteFileW(valuesFile.c_str());
+		};
+
+		// 托管插件的故障自检：示例的 Data 目录里有 fault-thread-throw.flag 或 fault-crash.flag 时只做这一项。
+		// 按普通安装（不是开发加载）只加载这一个插件，让隔离、自动禁用与会话记录都按真实规则走。
+		{
+			std::error_code faultError;
+			const fs::path faultData = entry->directory / DataDirectoryName;
+			const bool threadThrow = managed && fs::exists(faultData / L"fault-thread-throw.flag", faultError);
+			const bool crash = managed && fs::exists(faultData / L"fault-crash.flag", faultError);
+			if (threadThrow || crash)
+			{
+				std::vector<DisableRecord> disabled;
+				{
+					std::scoped_lock lock(selfTestDisableMutex);
+					selfTestDisabled = &disabled;
+				}
+				options.autoDisable = SelfTestAutoDisable;
+				LoadRequest request{ entry->id, entry->directory, entry->entryPath, false };
+				request.managed = true;
+				StartRuntime(options, { request });
+				NotifyReady(); // 示例的定时器在就绪回调里设定，fault-crash 在定时器回调里触发
+				if (crash)
+				{
+					// 示例在定时器回调里经原生代码写坏地址：.NET 运行时把它当作致命错误直接结束进程，宿主的隔离与崩溃处理器都不运行。
+					// 会话记录里留下“正在执行该插件的回调”，下一次自检（或下次启动）据此把它禁用。
+					std::printf("[PluginHost] fault-crash: waiting for the .NET runtime to end this process\n");
+					std::fflush(stdout);
+					Sleep(15000);
+					check(false, "the access violation in managed code ends the process");
+				}
+				else
+				{
+					bool quarantined = false;
+					for (int attempt = 0; attempt < 250 && !quarantined; ++attempt)
+					{
+						for (const RunStatus& status : RuntimeSnapshot())
+							if (status.id == entry->id && status.state == RunState::Quarantined) quarantined = true;
+						if (!quarantined) Sleep(20);
+					}
+					check(Managed::RuntimeStarted() && quarantined,
+						"an unhandled exception on a thread created by the managed plugin quarantines it and the host keeps running");
+					bool recorded = false;
+					{
+						std::scoped_lock lock(selfTestDisableMutex);
+						recorded = std::any_of(disabled.begin(), disabled.end(), [&](const DisableRecord& record)
+							{ return record.id == entry->id && record.reason == DisableReason::FaultIsolated; });
+					}
+					check(recorded, "the quarantined plugin is handed to automatic disabling for the next start");
+					const auto components = GlobalBarCatalog().Snapshot();
+					check(std::none_of(components.begin(), components.end(), [&](const BarComponent& component) { return component.pluginId == entry->id; })
+						&& !PostEvent(entry->id, [] {}), "its bar components are removed and host events are refused");
+					ShutdownRuntime(3000);
+				}
+				{
+					std::scoped_lock lock(selfTestDisableMutex);
+					selfTestDisabled = nullptr;
+				}
+				restoreValues();
+				printLog();
+				std::printf("[PluginHost] failures=%d\n", failures);
+				return failures;
+			}
+		}
+
+		// 内置插件：与宿主胶合层一样，由资源里的清单判定，按“第三方插件总开关关闭”规划加载，排在示例插件前面。
+		// 它的插件目录在自检目录旁边（root\<ID>），启动时不创建。
+		constexpr std::string_view builtinId = "hickorytrail.islandcaller";
+		std::vector<CatalogEntry> builtins = InspectBuiltinPlugins(options.root, environment);
+		std::vector<CatalogEntry> noThirdParty;
+		const StartupLoadPlan builtinPlan = PlanStartupLoad(builtins, noThirdParty, { entry->id }, false);
+		const auto builtinEntry = std::find_if(builtins.begin(), builtins.end(),
+			[&](const CatalogEntry& candidate) { return candidate.id == builtinId; });
+		const BuiltinPlugin* builtinPlugin = FindBuiltinPlugin(builtinId);
+		const bool builtinReady = builtinEntry != builtins.end() && builtinPlugin && builtinEntry->blocker == Blocker::None
+			&& builtinEntry->hasCode && builtinEntry->manifest && !builtinEntry->manifest->settings.empty();
+		check(builtinReady && builtinPlan.builtin == std::vector<std::string>{ std::string(builtinId) } && builtinPlan.thirdParty.empty(),
+			"the built-in plugin manifest resource passes the checks and is planned with the third-party switch off");
+		// 同名：自检目录旁边若有与内置插件同 ID 的第三方目录（例如以前装过的第三方版），按总开关打开、全部启用来规划，
+		// 它也必须标为“与内置插件同名”、不进加载顺序。没有这样的目录时跳过。
+		{
+			std::vector<CatalogEntry> siblings = ScanPlugins(options.root, environment);
+			std::vector<std::string> allIds;
+			for (const CatalogEntry& sibling : siblings) allIds.push_back(sibling.id);
+			if (std::find(allIds.begin(), allIds.end(), builtinId) != allIds.end())
+			{
+				const StartupLoadPlan withThirdParty = PlanStartupLoad(builtins, siblings, allIds, true);
+				const auto same = std::find_if(siblings.begin(), siblings.end(),
+					[&](const CatalogEntry& sibling) { return sibling.id == builtinId; });
+				check(same->blocker == Blocker::BuiltinConflict
+					&& std::find(withThirdParty.thirdParty.begin(), withThirdParty.thirdParty.end(), builtinId) == withThirdParty.thirdParty.end()
+					&& withThirdParty.builtin == std::vector<std::string>{ std::string(builtinId) },
+					"a third-party directory with the built-in id is blocked as a same-id conflict and not planned");
+			}
+		}
+		std::vector<LoadRequest> requests;
+		bool builtinDirectoryExisted = true;
+		if (builtinReady)
+		{
+			std::error_code existsError;
+			builtinDirectoryExisted = fs::exists(builtinEntry->directory, existsError);
+			const auto declaration = ReadBuiltinFile(*builtinPlugin, builtinEntry->manifest->settings);
+			const auto outcome = declaration
+				? settings.LoadFromText(builtinEntry->id, builtinEntry->directory, builtinEntry->manifest->settings, *declaration, true)
+				: SettingsStore::LoadOutcome{};
+			const SettingsView builtinView = settings.View(builtinEntry->id, "zh-CN");
+			check(declaration && outcome.error == SettingsDeclarationError::None && builtinView.Valid() && builtinView.items.size() == 2
+				&& builtinView.items[0].id == "count" && builtinView.items[1].id == "disable-when-offline",
+				"the built-in settings declaration loads from the resource text");
+			// 取值仍在 root\<ID>\Data\settings.json，与同名的第三方目录共用：那里已有的值要被内置插件读到。
+			if (const auto stored = SelfTestReadFile(builtinEntry->directory / DataDirectoryName / SettingsValuesFileName); stored && declaration)
+			{
+				bool same = false;
+				if (const auto parsed = ParseSettingsDeclaration(*declaration); parsed.declaration)
+				{
+					const SettingValues values = ParseSettingValues(*parsed.declaration, *stored);
+					same = !values.empty() && std::all_of(values.begin(), values.end(), [&](const auto& item)
+					{
+						SettingValue current;
+						return settings.Get(builtinEntry->id, item.first, SettingValueKind::None, current) == SettingsResult::Ok
+							&& current == item.second;
+					});
+				}
+				check(same, "values already saved in the same-id Data directory are read by the built-in plugin");
+			}
+			LoadRequest request{ builtinEntry->id, builtinEntry->directory, {}, false };
+			request.builtin = builtinPlugin;
+			requests.push_back(std::move(request));
+		}
+		{
+			LoadRequest request{ entry->id, entry->directory, entry->entryPath, true };
+			request.managed = managed;
+			requests.push_back(std::move(request));
+		}
+
+		StartRuntime(options, requests);
 		auto snapshot = RuntimeSnapshot();
-		check(snapshot.size() == 1 && snapshot[0].state == RunState::Loaded, "plugin loads and the startup callback succeeds");
+		const auto statusOf = [&snapshot](std::string_view id, bool builtin) -> std::optional<RunStatus>
+		{
+			for (const RunStatus& status : snapshot)
+				if (status.id == id && status.builtin == builtin) return status;
+			return std::nullopt;
+		};
+		check(statusOf(entry->id, false) && statusOf(entry->id, false)->state == RunState::Loaded,
+			"plugin loads and the startup callback succeeds");
+		// 运行时按需启动：只有托管插件才让进程加载 hostfxr 与 coreclr。
+		check((GetModuleHandleW(L"coreclr.dll") != nullptr) == managed && (GetModuleHandleW(L"hostfxr.dll") != nullptr) == managed
+			&& Managed::RuntimeStarted() == managed,
+			managed ? "the .NET runtime is started for the managed plugin" : "no .NET runtime (hostfxr / coreclr) is loaded without a managed plugin");
+		check(statusOf(builtinId, true) && statusOf(builtinId, true)->state == RunState::Loaded,
+			"the built-in plugin loads without LoadLibrary and its startup callback succeeds");
 
 		// 主栏组件：示例插件在启动回调里注册两个组件，一个 SVG 图标、一个 PNG 图标。
 		BarComponentCatalog& catalog = GlobalBarCatalog();
+		// 内置插件在启动回调里注册一个按钮，图标取自资源。
+		{
+			const auto call = catalog.Find(MakeBarComponentId(std::string(builtinId), "call"));
+			check(call && call->pluginId == builtinId && call->icon.kind == BarIconKind::Svg && !call->title.empty(),
+				"the built-in plugin registers its bar component with the svg icon from the resource");
+		}
 		const auto ownedComponents = [&]
 		{
 			std::vector<BarComponent> owned;
@@ -1837,6 +2413,87 @@ namespace Inkeys::Plugin
 			check(clicked && disabled && !catalog.Click(pngComponent->id, BarEnvironmentWhiteboard),
 				"a component disabled by the plugin produces no further clicks");
 		}
+		// 策略开关（inkeys.policy）。先在自检线程上直接调用示例插件的服务对象，走一遍接口边界上的往返；
+		// 再用示例的开关文件让插件自己禁用与解除。
+		PolicyCenter& policy = GlobalPolicyCenter();
+		const auto ownedPolicy = [&](std::string_view feature)
+		{
+			const auto entries = policy.Snapshot();
+			return std::count_if(entries.begin(), entries.end(),
+				[&](const PolicyEntry& item) { return item.pluginId == entry->id && item.feature == feature; });
+		};
+		Instance* helloInstance = nullptr;
+		for (Instance* instance : AllInstances())
+			if (instance->id == entry->id && !instance->builtin) helloInstance = instance;
+		IInkeysPolicyToken* survivingToken = nullptr; // 留到插件停止之后，验证自动收回与句柄失效
+		IInkeysPolicy* policyService = nullptr;
+		if (helloInstance)
+			(void)helloInstance->host.QueryService(INKEYS_SERVICE_POLICY, INKEYS_SERVICE_POLICY_VERSION,
+				__uuidof(IInkeysPolicy), reinterpret_cast<void**>(&policyService));
+		check(policyService != nullptr, "the inkeys.policy service is available");
+		if (policyService)
+		{
+			IInkeysPolicyToken* first = nullptr;
+			IInkeysPolicyToken* second = nullptr;
+			IInkeysPolicyToken* button = nullptr;
+			IInkeysPolicyToken* rejected = nullptr;
+			const bool denied = SUCCEEDED(policyService->Deny(INKEYS_FEATURE_ANNOTATION_ENTER, L"自检", &first)) && first
+				&& SUCCEEDED(policyService->Deny(INKEYS_FEATURE_ANNOTATION_ENTER, L"自检第二次", &second)) && second
+				&& SUCCEEDED(policyService->Deny(L"bar.button:Inkeys.Bar.Eraser", L"自检", &button)) && button;
+			check(denied && policy.AnnotationEntryDenied() && ownedPolicy(PolicyFeatureAnnotationEnter) == 2
+				&& policy.DeniedBarButtons()->contains("Inkeys.Bar.Eraser"),
+				"Deny registers annotation.enter twice and a bar button, and the flag and button set follow");
+			check(policyService->Deny(L"no.such.feature", L"自检", &rejected) == HRESULT_FROM_WIN32(ERROR_NOT_FOUND) && !rejected
+				&& policyService->Deny(L"bar.button:", L"自检", &rejected) == HRESULT_FROM_WIN32(ERROR_NOT_FOUND) && !rejected
+				&& policyService->Deny(INKEYS_FEATURE_ANNOTATION_ENTER, L"  ", &rejected) == E_INVALIDARG && !rejected
+				&& policyService->Deny(nullptr, L"自检", &rejected) == E_POINTER,
+				"unknown features, an empty component id and an empty reason are refused without a token");
+			bool revoked = false;
+			if (first && second)
+			{
+				// 一个凭据解除后另一个仍然有效；重复解除无害；第二个凭据只 Release 不 Revoke，等同解除。
+				const bool once = first->Revoke() == S_OK && policy.AnnotationEntryDenied();
+				const bool twice = first->Revoke() == S_FALSE;
+				first->Release();
+				first = nullptr;
+				second->Release();
+				second = nullptr;
+				revoked = once && twice && !policy.AnnotationEntryDenied() && ownedPolicy(PolicyFeatureAnnotationEnter) == 0;
+			}
+			check(revoked, "Revoke releases one token, a repeated Revoke is harmless, and the last Release revokes the other");
+			if (button)
+			{
+				// 这个凭据留到插件停止之后。
+				survivingToken = button;
+				button = nullptr;
+			}
+			if (first) first->Release();
+			if (second) second->Release();
+		}
+		// 示例的开关文件：deny-annotation.flag 禁用进入批注，deny-button.flag 按内容禁用一个按钮；删除即解除。
+		const fs::path dataDirectory = entry->directory / DataDirectoryName;
+		const fs::path annotationFlag = dataDirectory / L"deny-annotation.flag";
+		const fs::path buttonFlag = dataDirectory / L"deny-button.flag";
+		std::error_code flagError;
+		const bool flagsPreexisted = fs::exists(annotationFlag, flagError) || fs::exists(buttonFlag, flagError);
+		if (!flagsPreexisted)
+		{
+			fs::create_directories(dataDirectory, flagError);
+			{ std::ofstream stream(annotationFlag, std::ios::binary); }
+			{ std::ofstream stream(buttonFlag, std::ios::binary); stream << "Inkeys.Bar.Geometry\r\n"; }
+			const bool applied = waitFor([&]
+			{
+				return ownedPolicy(PolicyFeatureAnnotationEnter) == 1 && ownedPolicy("bar.button:Inkeys.Bar.Geometry") == 1;
+			});
+			check(applied && policy.AnnotationEntryDenied() && policy.DeniedBarButtons()->contains("Inkeys.Bar.Geometry"),
+				"the sample denies annotation.enter and the bar button named in its flag files");
+			fs::remove(buttonFlag, flagError);
+			check(waitFor([&] { return ownedPolicy("bar.button:Inkeys.Bar.Geometry") == 0; })
+				&& ownedPolicy(PolicyFeatureAnnotationEnter) == 1,
+				"deleting a flag file makes the sample revoke only that token");
+			// deny-annotation.flag 留着：插件停止时宿主应当自动收回它。
+		}
+		else std::printf("[PluginHost] note: deny-*.flag already in the sample's Data directory, flag checks skipped\n");
 		// 设置项。示例的约定：开关 greeting-enabled 控制文本项 greeting 是否可用；按钮项 test 被点后
 		// 把文本项 last-test 写成当前时间并改自己的说明文字；启动时把各项当前值写进日志。
 		const auto settingRow = [&](std::string_view itemId) -> std::optional<SettingViewItem>
@@ -1914,9 +2571,29 @@ namespace Inkeys::Plugin
 				"the plugin is notified once per user change and not for values it writes itself");
 		ShutdownRuntime(3000);
 		snapshot = RuntimeSnapshot();
-		check(snapshot.size() == 1 && snapshot[0].state == RunState::Stopped, "shutdown callback completes within the limit");
+		check(statusOf(entry->id, false) && statusOf(entry->id, false)->state == RunState::Stopped,
+			"shutdown callback completes within the limit");
 		check(ownedComponents().empty() && !PostEvent(entry->id, [] {}),
 			"bar components are removed when the plugin stops and events are refused afterwards");
+		{
+			const auto entries = policy.Snapshot();
+			const bool none = std::none_of(entries.begin(), entries.end(),
+				[&](const PolicyEntry& item) { return item.pluginId == entry->id; });
+			// 停止之后句柄的方法一律失败（退出等待已结束时为 E_ABORT），最后一次 Release 也不会出错。
+			const bool handleFails = !survivingToken || FAILED(survivingToken->Revoke());
+			if (survivingToken) survivingToken->Release();
+			check(none && !policy.AnnotationEntryDenied() && !policy.DeniedBarButtons()->contains("Inkeys.Bar.Eraser") && handleFails,
+				"policy tokens are revoked automatically when the plugin stops and the token handle fails afterwards");
+		}
+		if (!flagsPreexisted) fs::remove(annotationFlag, flagError);
+		if (builtinReady)
+		{
+			std::error_code existsError;
+			check(statusOf(builtinId, true) && statusOf(builtinId, true)->state == RunState::Stopped
+				&& !catalog.Find(MakeBarComponentId(std::string(builtinId), "call"))
+				&& (builtinDirectoryExisted || !fs::exists(builtinEntry->directory, existsError)),
+				"the built-in plugin stops within the limit, its component is removed and its directory was not created");
+		}
 		if (declared)
 		{
 			const auto greeting = settingRow("greeting");
@@ -1925,25 +2602,8 @@ namespace Inkeys::Plugin
 				&& settingValue("greeting-enabled") == SettingValue::Bool(false) && !NotifySettingChanged(entry->id, "greeting-enabled"),
 				"runtime item states are cleared when the plugin stops, values are kept and events are refused");
 		}
-		// 把取值文件恢复成自检之前的样子。
-		if (savedValues)
-		{
-			std::ofstream stream(valuesFile, std::ios::binary | std::ios::trunc);
-			stream.write(savedValues->data(), static_cast<std::streamsize>(savedValues->size()));
-		}
-		else (void)DeleteFileW(valuesFile.c_str());
-
-		{
-			std::scoped_lock lock(selfTestLogMutex);
-			selfTestLog = nullptr;
-			for (const auto& line : lines)
-			{
-				// 控制台代码页不确定，日志行转成 UTF-8 输出，便于重定向到文件后查看。
-				char utf8[1024]{};
-				WideCharToMultiByte(CP_UTF8, 0, line.c_str(), -1, utf8, static_cast<int>(sizeof(utf8)) - 1, nullptr, nullptr);
-				std::printf("[PluginHost] log: %s\n", utf8);
-			}
-		}
+		restoreValues();
+		printLog();
 		std::printf("[PluginHost] failures=%d\n", failures);
 		return failures;
 	}

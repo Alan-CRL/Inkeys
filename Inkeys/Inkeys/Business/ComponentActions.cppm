@@ -11,9 +11,6 @@ export namespace Inkeys::Business
 		LockWorkStation,
 		Escape,
 		AltF4,
-		SecRandomDirect,
-		SecRandomQuickDraw,
-		SecRandomQuickDrawCompat,
 		NamePicker,
 		ClassIslandSettings,
 		ClassIslandProfile,
@@ -21,5 +18,4 @@ export namespace Inkeys::Business
 	};
 
 	void ExecuteBuiltInComponentAction(BuiltInComponentAction action);
-	void ShutdownComponentActions();
 }

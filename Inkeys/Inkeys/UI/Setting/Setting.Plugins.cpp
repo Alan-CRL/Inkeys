@@ -101,6 +101,8 @@ namespace Inkeys::UI::Setting::Plugins
 				case Blocker::DependencyMissing: reason = IA(text.DependencyMissing); break;
 				case Blocker::DependencyTooOld: reason = IA(text.DependencyTooOld); break;
 				case Blocker::DependencyCycle: reason = IA(text.DependencyCycle); break;
+				case Blocker::BuiltinConflict: reason = IA(text.BuiltinConflict); break;
+				case Blocker::UpdateIncomplete: reason = IA(text.UpdateIncomplete); break;
 				default: break;
 				}
 			}
@@ -113,6 +115,10 @@ namespace Inkeys::UI::Setting::Plugins
 				case RunState::CreateFailed: reason = IA(text.CreateFailed); break;
 				case RunState::StartupFailed: reason = IA(text.StartupFailed); break;
 				case RunState::StartupTimedOut: reason = IA(text.StartupTimedOut); break;
+				case RunState::RuntimeMissing: reason = IA(text.RuntimeMissing); break;
+				case RunState::RuntimeFailed: reason = IA(text.RuntimeFailed); break;
+				case RunState::BootstrapFailed: reason = IA(text.BootstrapFailed); break;
+				case RunState::RuntimeTimedOut: reason = IA(text.RuntimeTimedOut); break;
 				default: break;
 				}
 				// 系统错误码与 HRESULT 以十六进制给出，便于检索。
@@ -133,17 +139,39 @@ namespace Inkeys::UI::Setting::Plugins
 			return reason;
 		}
 
-		const Host::ViewItem* Find(const Host::View& view, const std::string& pluginId)
+		// 详情页认的键：第三方插件就是插件 ID；内置插件加前缀，与同 ID 的第三方目录（“与内置插件同名”）区分开。
+		// 插件 ID 不含 ':'，不会与前缀混淆。
+		constexpr std::string_view BuiltinKeyPrefix = "builtin:";
+		std::string DetailKey(const Host::ViewItem& item)
 		{
-			// 开发加载的条目排在最前，与同 ID 的普通条目并存时优先显示它。
+			return item.builtin ? std::string(BuiltinKeyPrefix) + item.id : item.id;
+		}
+
+		const Host::ViewItem* Find(const Host::View& view, const std::string& key)
+		{
+			const bool builtin = key.rfind(BuiltinKeyPrefix, 0) == 0;
+			const std::string_view pluginId = builtin ? std::string_view(key).substr(BuiltinKeyPrefix.size()) : std::string_view(key);
+			// 开发加载的条目排在普通条目之前，与同 ID 的普通条目并存时优先显示它。
 			const auto found = std::find_if(view.items.begin(), view.items.end(),
-				[&pluginId](const Host::ViewItem& item) { return item.id == pluginId; });
+				[&](const Host::ViewItem& item) { return item.builtin == builtin && item.id == pluginId; });
 			return found == view.items.end() ? nullptr : &*found;
 		}
 
 		std::string DisplayName(const Host::ViewItem& item)
 		{
 			return item.developer ? item.name + " (" + IA(Keys().DeveloperTag) + ")" : item.name;
+		}
+
+		// 列表行的说明分两行：版本与作者；状态与原因。
+		std::string ListDescription(const Host::ViewItem& item)
+		{
+			const auto& keys = Keys();
+			std::string description;
+			if (!item.version.empty()) description = IA(keys.Detail.Version) + " " + item.version;
+			if (!item.author.empty()) description += (description.empty() ? "" : "  ·  ") + item.author;
+			const std::string reason = ReasonText(item);
+			description += (description.empty() ? "" : "\n") + StateText(item) + (reason.empty() ? "" : ": " + reason);
+			return description;
 		}
 
 		// 只读信息行：标题加一行值，没有操作控件。
@@ -165,6 +193,9 @@ namespace Inkeys::UI::Setting::Plugins
 			}
 			return true;
 		}
+
+		// .NET 10 的官方下载页（各架构的运行时都在这一页）。
+		constexpr wchar_t DotnetDownloadUrl[] = L"https://dotnet.microsoft.com/download/dotnet/10.0";
 
 		// ---- 插件声明的设置项 ----
 		using Inkeys::Plugin::SettingType;
@@ -230,9 +261,12 @@ namespace Inkeys::UI::Setting::Plugins
 					cache.rowIds.push_back("##third-party-setting-" + pluginId + "-" + std::to_string(index));
 			}
 			const Inkeys::Plugin::SettingsView& view = cache.view;
-			if (!view.declared) return;
-
-			Design::SectionHeader(IA(keys.Section).c_str());
+			// 页签名已经说明这是插件的设置，不再画分节标题。插件没有声明设置项时给一行说明。
+			if (!view.declared)
+			{
+				Design::Text(IA(keys.Empty).c_str(), ImFluentTextStyle_Body, Design::TextSecondary);
+				return;
+			}
 			if (!view.Valid())
 			{
 				// 声明作废：插件照常加载，只是没有设置项。把出错的位置带上，方便插件作者定位。
@@ -357,6 +391,20 @@ namespace Inkeys::UI::Setting::Plugins
 		const std::shared_ptr<const Host::View> view = Host::Snapshot();
 		std::string opened;
 
+		// 内置插件：编进 Inkeys，始终运行，不受下面第三方插件总开关的影响；总开关关闭时也列出。
+		const bool anyBuiltin = std::any_of(view->items.begin(), view->items.end(), [](const Host::ViewItem& item) { return item.builtin; });
+		if (anyBuiltin)
+		{
+			Design::SectionHeader(IA(keys.BuiltinSection).c_str());
+			for (const Host::ViewItem& item : view->items)
+			{
+				if (!item.builtin) continue;
+				const std::string rowId = "##builtin-plugin-" + item.id;
+				if (Design::NavigationRow(rowId.c_str(), item.name.c_str(), ListDescription(item).c_str(), "\ue74c"))
+					opened = DetailKey(item);
+			}
+		}
+
 		Design::SectionHeader(IA(keys.N).c_str());
 		if (!view->moduleEnabled)
 		{
@@ -389,21 +437,18 @@ namespace Inkeys::UI::Setting::Plugins
 			if (!view->root.empty()) shellOpen(view->root);
 		}
 
+		// 第三方列表不含内置插件。
+		const bool anyThirdParty = std::any_of(view->items.begin(), view->items.end(), [](const Host::ViewItem& item) { return !item.builtin; });
 		if (!view->scanned) Design::InfoText(IA(keys.Scanning).c_str());
-		else if (view->items.empty()) Design::InfoText(IA(keys.Empty).c_str());
+		else if (!anyThirdParty) Design::InfoText(IA(keys.Empty).c_str());
 		else
 		{
 			for (const Host::ViewItem& item : view->items)
 			{
-				// 说明分两行：版本与作者；状态与原因。
-				std::string description;
-				if (!item.version.empty()) description = IA(keys.Detail.Version) + " " + item.version;
-				if (!item.author.empty()) description += (description.empty() ? "" : "  ·  ") + item.author;
-				const std::string reason = ReasonText(item);
-				description += (description.empty() ? "" : "\n") + StateText(item) + (reason.empty() ? "" : ": " + reason);
+				if (item.builtin) continue;
 				const std::string rowId = std::string(item.developer ? "##third-party-dev-" : "##third-party-") + item.id;
-				if (Design::NavigationRow(rowId.c_str(), DisplayName(item).c_str(), description.c_str(), "\ue74c"))
-					opened = item.id;
+				if (Design::NavigationRow(rowId.c_str(), DisplayName(item).c_str(), ListDescription(item).c_str(), "\ue74c"))
+					opened = DetailKey(item);
 			}
 		}
 		return opened;
@@ -431,6 +476,24 @@ namespace Inkeys::UI::Setting::Plugins
 		Inkeys::Plugin::GlobalSettingsStore().SetChangeListener(wake ? std::function<void()>(wake) : std::function<void()>());
 	}
 
+	namespace
+	{
+		// 插件介绍：占满内容区宽度的纯白卡片（与赞助页同一种 Filled 卡片），卡片内正文自动换行，不带“i”图标。
+		// 现在是纯文本；以后支持 Markdown 时只替换这个函数。没有介绍时不画卡片。
+		void DrawIntroduction(const std::string& description)
+		{
+			Design::TextCard("##plugin-introduction-card", description.c_str());
+		}
+
+		// 详情页的页签：0“插件设置”，1“插件属性”。进入详情页（本页的帧号不连续）或换了一个插件时回到“插件设置”。
+		struct DetailTabState
+		{
+			std::string key;
+			int lastFrame = -2;
+			int selected = 0;
+		} detailTab;
+	}
+
 	void DrawDetail(const std::string& pluginId, void (*queueWrite)(), ShellOpen shellOpen,
 		QueueSettingsWrite queueSettingsWrite)
 	{
@@ -440,18 +503,56 @@ namespace Inkeys::UI::Setting::Plugins
 		const Host::ViewItem* item = Find(*view, pluginId);
 		if (!item) return;
 
+		const int frame = ImGui::GetFrameCount();
+		// pluginId 是详情键：内置插件带前缀，所以内置与同 ID 的第三方目录之间切换也算换了插件。
+		if (frame != detailTab.lastFrame + 1 || detailTab.key != pluginId)
+		{
+			detailTab.key = pluginId;
+			detailTab.selected = 0;
+		}
+		detailTab.lastFrame = frame;
+
 		// 需要用户注意的状态放在最上面：不能加载、加载失败、被自动禁用、运行中出错。
 		const bool attention = item->state == Host::ItemState::Blocked || item->state == Host::ItemState::RuntimeFailed
 			|| item->state == Host::ItemState::AutoDisabled || item->state == Host::ItemState::Quarantined;
 		if (attention)
 		{
 			const std::string reason = ReasonText(*item);
-			Design::Notice("##third-party-state", StateText(*item).c_str(), reason.c_str(), ImFluentInfoSeverity_Warning);
+			// 托管插件缺少 .NET 10 运行时：说明旁边给一个按钮，经设置页的后台队列打开微软的官方下载页。
+			const bool runtimeMissing = item->state == Host::ItemState::RuntimeFailed && item->runState == RunState::RuntimeMissing;
+			const std::string download = runtimeMissing ? IA(keys.DotnetDownload) : std::string();
+			if (Design::Notice("##third-party-state", StateText(*item).c_str(), reason.c_str(), ImFluentInfoSeverity_Warning,
+				runtimeMissing ? download.c_str() : nullptr) && runtimeMissing)
+				shellOpen(DotnetDownloadUrl);
 		}
-		if (!item->description.empty()) Design::InfoText(item->description.c_str(), ImFluentTextStyle_Body);
+		// 本次启动时暂存更新被拒绝或已回滚：插件仍在用旧版本。只是说明，不改变插件状态。
+		if (item->updateSkipped)
+		{
+			std::string text = IA(detail.UpdateSkipped);
+			if (!item->updateSkippedDetail.empty()) text += " (" + item->updateSkippedDetail + ")";
+			Design::Notice("##third-party-update-skipped", IA(detail.UpdateSkippedTitle).c_str(), text.c_str(),
+				ImFluentInfoSeverity_Informational);
+		}
+		DrawIntroduction(item->description);
 
-		// 开发加载的条目不走启用列表，不提供开关。
-		if (!item->developer)
+		std::vector<std::string> tabs{ IA(detail.SettingsTab), IA(detail.PropertiesTab) };
+		Design::TabStrip("plugin-detail-tabs", tabs, detailTab.selected);
+		if (detailTab.selected != 1)
+		{
+			// 与内置插件同 ID 的目录：设置取值归内置插件，这里不画可编辑的设置项，免得改到内置插件的设置。
+			if (item->builtinIdTaken)
+			{
+				Design::Text(IA(keys.Settings.BuiltinConflict).c_str(), ImFluentTextStyle_Body, Design::TextSecondary);
+				return;
+			}
+			// 插件声明的设置项。插件没加载时也可以查看和修改，只是没有通知，它下次加载时读到新值。
+			DrawSettings(item->id, queueSettingsWrite);
+			return;
+		}
+
+		// ---- 插件属性 ----
+		// 开发加载的条目不走启用列表，内置插件没有启用开关，都不提供开关。
+		if (!item->developer && !item->builtin)
 		{
 			bool enabled = item->enabled;
 			if (Design::ToggleRow("##third-party-plugin-enable", IA(detail.EnableTitle).c_str(),
@@ -462,7 +563,6 @@ namespace Inkeys::UI::Setting::Plugins
 			}
 		}
 
-		Design::SectionHeader(IA(detail.InfoSection).c_str());
 		InfoRow("##third-party-info-state", IA(detail.Status), StateText(*item), "");
 		InfoRow("##third-party-info-id", IA(detail.Id), item->id, "");
 		if (!item->version.empty()) InfoRow("##third-party-info-version", IA(detail.Version), item->version, "");
@@ -486,13 +586,11 @@ namespace Inkeys::UI::Setting::Plugins
 			for (const std::string& capability : item->capabilities) joined += (joined.empty() ? "" : ", ") + capability;
 			InfoRow("##third-party-info-capabilities", IA(detail.Capabilities), joined, "");
 		}
-		if (Design::ButtonRow("##third-party-info-folder", IA(detail.Folder).c_str(), Narrow(item->directory).c_str(),
+		// 内置插件的代码与资源在 Inkeys.exe 里，不显示插件目录（它的 Data 目录只在要用时才建）。
+		if (!item->builtin && Design::ButtonRow("##third-party-info-folder", IA(detail.Folder).c_str(), Narrow(item->directory).c_str(),
 			"", IA(keys.Open).c_str()))
 		{
 			if (!item->directory.empty()) shellOpen(item->directory);
 		}
-
-		// 插件声明的设置项。插件没加载时也可以查看和修改，只是没有通知，它下次加载时读到新值。
-		DrawSettings(item->id, queueSettingsWrite);
 	}
 }

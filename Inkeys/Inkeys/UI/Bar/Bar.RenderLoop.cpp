@@ -87,6 +87,7 @@ import Inkeys.UI.Bar.WindowGeometry;
 import Inkeys.UI.Bar.I18nFormat;
 import Inkeys.UI.Bar.PresentationSource;
 import Inkeys.UI.Bar.LogoAppearance;
+import Inkeys.Plugin.Policy;
 
 using namespace Inkeys::UI::UI3;
 
@@ -1292,6 +1293,8 @@ struct BarRenderLoopState
 	bool sizeScaleTransitionPending = false;
 	// 插件改了组件按钮的状态或栏内文字、还没有重画；停放期间攒着，恢复后的第一帧处理。
 	bool pluginVisualDamage = false;
+	// 已经投影过的插件策略开关修订号（被禁用按钮的外观）。
+	std::uint64_t policyRevision = 0;
 	// 尺寸切换的倍率混合：倍率倒数与主体高度按同一进度线性插值。
 	// 任务栏真实量下像素高度全程不变，基础量下单调变化；不走 UiValue 动画，不阻断逐帧居中。
 	bool sizeScaleBlendActive = false;
@@ -2899,6 +2902,7 @@ private:
 	// 外部路径的图元和设备缓存只在渲染线程构造、修改和销毁。
 	std::unique_ptr<BarUISetClass> externalGraph_;
 	std::optional<SceneControlFacts> appliedSceneControls_;
+	std::uint64_t appliedPolicyRevision_ = 0; // 已经投影过的插件策略开关修订号
 	bool whiteboardFrame_ = false;
 	std::shared_ptr<const Inkeys::Drawing::Draw3::ShapeUiSnapshot> hostedShape_;
 	std::shared_ptr<const BarExternalSnapshot> applied_;
@@ -7677,6 +7681,12 @@ Inkeys::UI::RenderPipeline::FrameResult BarRenderLoopCoordinator::RenderExternal
 		const auto pluginSync = buttons.SyncPluginComponents();
 		const bool pluginReload = pluginSync.AffectsLayout(inputs->layout);
 		pluginChanged = pluginReload || pluginSync.state;
+		// 插件策略开关变化（交互树经共享修订号唤醒后发布新快照）：按钮状态在帧内的投影里改，这里要求整块重画。
+		if (const auto policyRevision = Inkeys::Plugin::GlobalPolicyCenter().Revision(); policyRevision != appliedPolicyRevision_)
+		{
+			appliedPolicyRevision_ = policyRevision;
+			pluginChanged = true;
+		}
 		if (!applied_ || inputs->layout != applied_->layout || pluginReload)
 		{
 			std::lock_guard lock(buttons.presentationMutex);
@@ -10865,6 +10875,12 @@ BarRenderLoopCoordinator::RenderFrame(
 		// 仅 More 的顺序改变时主栏尺寸可以不变，仍需提交新的内容。
 		state.surface.RequireFull(0, { true, false }); // 原：未分类，开帧时才整块
 		state.presentDecision.RequireVisualRetry();
+	}
+	// 插件策略开关变化：帧内的主栏投影会按新的禁用集合改按钮状态，与插件组件改状态一样整块重画。
+	if (const auto policyRevision = Inkeys::Plugin::GlobalPolicyCenter().Revision(); policyRevision != state.policyRevision)
+	{
+		state.policyRevision = policyRevision;
+		state.pluginVisualDamage = true;
 	}
 	if (std::exchange(state.pluginVisualDamage, false))
 	{

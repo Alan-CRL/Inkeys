@@ -6706,6 +6706,111 @@ namespace
 		}
 	}
 
+	// 插件详情页的版式样张：按 Setting.Plugins.cpp 的 DrawDetail 的顺序用同一批控件（Design::TextCard、TabStrip、行控件）
+	// 画出内置 IslandCaller 与第三方 Hello 两个插件、“插件设置”“插件属性”两个页签，深浅色各一套。
+	// DrawDetail 本身依赖插件宿主，不在无界面工程里，这里的文字与行取自两者的清单、设置声明与 zh-CN 文案。
+	// 与上面的样张一样只在设置了 INKEYS_PLUGIN_ROW_SHOTS 时运行。
+	void CapturePluginDetailPages(Checks& checks, const std::array<FontData, 9>& sources, float scale, const std::filesystem::path& output)
+	{
+		struct Plugin
+		{
+			const char* file;
+			const char* name;
+			const char* version;
+			const char* description;
+			bool builtin;
+		};
+		const Plugin plugins[] = {
+			{ "islandcaller", "IslandCaller", "1.0.0",
+				"在主栏上添加一个点名按钮，通过 IslandCaller 的 IpcLite 接口随机抽取学生。需要 ClassIsland 与开启了 IpcLite 的 IslandCaller。", true },
+			{ "hello", "Hello 示例插件", "0.2.0",
+				"Inkeys 插件 SDK 的示例：演示启动、就绪、退出回调，日志、路径、宿主信息、任务与定时器服务，主栏组件，以及声明式设置项。", false },
+		};
+		for (bool dark : { false, true })
+			for (const Plugin& plugin : plugins)
+				for (int tab = 0; tab < 2; ++tab)
+				{
+					ImGuiSession session;
+					Design::ConfigureFreeTypeAtlas(*ImGui::GetIO().Fonts);
+					ImGui::GetStyle().FontScaleDpi = scale;
+					std::array<ImFont*, 2> fonts{};
+					for (int weight = 0; weight < 2; ++weight)
+					{
+						auto config = Design::FreeTypeTextFontConfig(false, Design::TextFontRole::Design, false);
+						fonts[weight] = ImGui::GetIO().Fonts->AddFontFromMemoryTTF(
+							const_cast<char*>(sources[weight].bytes.data()), static_cast<int>(sources[weight].bytes.size()),
+							Design::FontReferenceSize, &config);
+					}
+					auto iconConfig = Design::IconFontConfig(scale);
+					iconConfig.FontLoader = ImFontAtlasGetFontLoaderForStbTruetype();
+					auto* icons = ImGui::GetIO().Fonts->AddFontFromMemoryTTF(
+						const_cast<char*>(sources.back().bytes.data()), static_cast<int>(sources.back().bytes.size()),
+						Design::FontReferenceSize, &iconConfig);
+					ImGui::GetIO().FontDefault = fonts[0];
+					Design::BindTextFonts(fonts[0], fonts[1]); ImFluent::SetIconFont(icons); Design::ApplyPalette(dark);
+					int selected = tab;
+					bool changed = false, toggle = true, enabled = true;
+					long long count = 1;
+					float speed = 1.0F;
+					bool sliderActive = false;
+					std::string greeting = "你好，Inkeys";
+					const auto info = [](const char* id, const char* title, const char* value)
+					{
+						Design::SettingRow(id, title, value, "", 0.0F, 0.0F, [](const Inkeys::UI::Setting::LayoutRect&) {});
+					};
+					const auto path = output / (std::string("plugin-detail-") + plugin.file + (tab == 0 ? "-settings-" : "-properties-")
+						+ (dark ? "dark-" : "light-") + std::to_string(static_cast<int>(scale * 100)) + ".png");
+					const auto failures = SaveSettingFontComparison(path, scale, [&] {
+						Design::ConfigureRowAnimations(0, false, 1);
+						ImGui::SetNextWindowPos({ 0, 0 }); ImGui::SetNextWindowSize(ImGui::GetIO().DisplaySize);
+						ImGui::PushStyleColor(ImGuiCol_WindowBg, Design::PageSurface);
+						ImGui::Begin("##plugin-detail-root", nullptr, ImGuiWindowFlags_NoDecoration
+							| ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoScrollbar);
+						ImGui::PopStyleColor();
+						ImGui::SetCursorPos({ 40 * scale, 12 * scale });
+						Design::BeginScrollChild("##plugin-detail-page", { 860 * scale, 1080 * scale });
+						Design::PageHeader(plugin.name, plugin.version);
+						Design::TextCard("##plugin-introduction-card", plugin.description);
+						changed |= Design::TabStrip("plugin-detail-tabs", { "插件设置", "插件属性" }, selected);
+						if (selected == 0)
+						{
+							if (plugin.builtin)
+							{
+								changed |= Design::IntegerInputRow("##detail-count", "点名人数", "每次点名抽取的学生人数，1 到 10。", "", count, 1, 10);
+								changed |= Design::ToggleRow("##detail-probe", "IslandCaller 未运行时禁用按钮",
+									"开启后每 3 秒检测一次 IslandCaller 的 IpcLite 管道，检测不到时主栏按钮变灰；关闭后按钮始终可点。", "", toggle);
+							}
+							else
+							{
+								changed |= Design::ToggleRow("##detail-greeting-enabled", "启用问候语", "关闭后下面的“问候语”一项不可编辑。", "", toggle);
+								changed |= Design::TextInputRow("##detail-greeting", "问候语", "启动时写进日志。", "", greeting, 64);
+								changed |= Design::SliderRow("##detail-speed", "速度", "滑块：松手时提交。", "", speed, 0, 10, sliderActive, "%.1f");
+								Design::SectionHeader("操作");
+								changed |= Design::ButtonRow("##detail-test", "写入当前时间", "按钮：点击后由插件处理。", "", "测试");
+							}
+						}
+						else
+						{
+							if (!plugin.builtin)
+								changed |= Design::ToggleRow("##detail-enable", "启用此插件", "被自动禁用的插件在重新启用后，禁用记录会被清除。",
+									"\ue7e8", enabled, "下次启动时生效");
+							info("##detail-state", "状态", "已加载");
+							info("##detail-id", "插件 ID", plugin.builtin ? "hickorytrail.islandcaller" : "example.hello");
+							info("##detail-version", "版本", plugin.version);
+							info("##detail-author", "作者", plugin.builtin ? "AlanCRL、HickoryTrail" : "AlanCRL (Chen Runlin / Chen Yunlam) Studio");
+							info("##detail-sdk", "SDK 版本", "0.2.0");
+							if (!plugin.builtin)
+								changed |= Design::ButtonRow("##detail-folder", "所在目录",
+									"D:\\Inkeys\\Inkeys\\Plugin\\example.hello", "", "打开");
+						}
+						ImGui::EndChild(); ImGui::End();
+					}, 6);
+					checks.Expect(failures == 0, "plugin detail page sample renders through the real WARP backend without a window");
+					checks.Expect(!changed && selected == tab, "plugin detail page sample reports no change while idle");
+					std::cout << "[PluginDetail] saved " << path.string() << '\n';
+				}
+	}
+
 	void CheckPageMotionOffscreen(Checks& checks, const std::array<FontData, 9>& sources, float scale)
 	{
 		// 每份样张独立context，真实DX11上传动态字体；不复用CPU回放的模拟TexID。
@@ -8437,7 +8542,6 @@ namespace
 		const struct {const char* title;const char* description=nullptr;const char* note=nullptr;} rows[]{
 			{c.ExplorerTitle},{c.TaskManagerTitle},{c.ControlPanelTitle},{c.ShowDesktopTitle},{c.LockScreenTitle},
 			{c.EscapeTitle},{c.AltF4Title},
-			{c.SecRandom1Title,c.SecRandomUrlRequirement},{c.SecRandom2Title,c.SecRandomIpcRequirement},{c.SecRandom2CompatTitle,c.SecRandomUrlRequirement},
 			{c.NamePickerTitle,c.NamePickerRequirement},{c.ClassIslandSettingsTitle},{c.ClassIslandProfileTitle},
 			{c.ClassIslandSwapTitle,c.ClassIslandSwapNote},
 			{d.EnableTitle,d.EnableDescription},{d.AdministratorTitle,d.AdministratorDescription},
@@ -8492,9 +8596,6 @@ namespace
 				{c.ControlPanelTitle,c.ControlPanelShort,c.ControlPanelDescription},{c.ShowDesktopTitle,c.ShowDesktopShort,c.ShowDesktopDescription},
 				{c.LockScreenTitle,c.LockScreenShort,c.LockScreenDescription},{c.EscapeTitle,c.EscapeShort,c.EscapeDescription},
 				{c.AltF4Title,c.AltF4Short,c.AltF4Description},
-				{c.SecRandom1Title,c.SecRandom1Short,c.SecRandom1Description,c.SecRandomUrlRequirement},
-				{c.SecRandom2Title,c.SecRandom2Short,c.SecRandom2Description,c.SecRandomIpcRequirement},
-				{c.SecRandom2CompatTitle,c.SecRandom2CompatShort,c.SecRandom2CompatDescription,c.SecRandomUrlRequirement},
 				{c.NamePickerTitle,c.NamePickerShort,c.NamePickerDescription,c.NamePickerRequirement},
 				{c.ClassIslandSettingsTitle,c.ClassIslandSettingsShort,c.ClassIslandSettingsDescription},
 				{c.ClassIslandProfileTitle,c.ClassIslandProfileShort,c.ClassIslandProfileDescription},
@@ -9144,6 +9245,7 @@ int RunSettingDesignTests(bool copyOnly, bool eraserOnly, bool attentionOnly, bo
 			wchar_t rowShots[MAX_PATH]{};
 			if ((scale == 1.0F || scale == 1.5F) && GetEnvironmentVariableW(L"INKEYS_PLUGIN_ROW_SHOTS", rowShots, MAX_PATH) != 0)
 				CapturePluginSettingRows(checks, sources, scale, rowShots);
+			if (scale == 1.0F && rowShots[0] != L'\0') CapturePluginDetailPages(checks, sources, scale, rowShots);
 			CheckSettingAttentionRows(checks,fonts,scale);
 			CheckDiagnosticCopyButtons(checks,fonts[0],fonts[1],scale);
 			CheckInputRowWrappers(checks,fonts,scale);

@@ -2013,6 +2013,14 @@ namespace Inkeys::UI::Setting::Design
 		cardMotionScopes.pop_back();
 	}
 
+	void TextCard(const char* id, const char* text)
+	{
+		if (!text || !*text) return;
+		if (BeginCard(id, { ImGui::GetContentRegionAvail().x, 0.0F }, ImFluentCardStyle_Filled))
+			Text(text, ImFluentTextStyle_Body);
+		EndCard();
+	}
+
 	void CheckboxGroup(const char* id, const char* title, const char* glyph,
 		std::initializer_list<CheckboxSpec> items)
 	{

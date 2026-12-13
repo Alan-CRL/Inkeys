@@ -5,6 +5,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <iterator>
 #include <memory>
 #include <optional>
 #include <string>
@@ -16,9 +17,10 @@ import Inkeys.Plugin.Catalog;
 import Inkeys.Plugin.Guard;
 import Inkeys.Plugin.BarCatalog;
 import Inkeys.Plugin.Settings;
+import Inkeys.Plugin.Policy;
 
 // 插件框架的纯逻辑用例：清单、版本、ID、依赖顺序、目录表、暂存更新、故障守卫判定、主栏组件目录与图标读取、
-// 声明式设置项（声明解析、取值文件、取值表）。
+// 声明式设置项（声明解析、取值文件、取值表）、策略中心。
 namespace
 {
 	using namespace Inkeys::Plugin;
@@ -124,6 +126,24 @@ namespace
 			Check(m.capabilities.size() == 1 && m.capabilities[0] == "inkeys.cap.sample", "capabilities parse");
 			Check(LocalizedTextFor(m, "en-us").name == "Hello EN" && LocalizedTextFor(m, "zh-CN").name == "Hello",
 				"localized name falls back to top level");
+			// 与设置声明同一套回落：完全相同的语言 → 同主语言 → 清单顶层，名称与说明各自回落。
+			Manifest only;
+			only.name = "Top";
+			only.description = "Top description";
+			only.locales["zh-CN"] = { "中文名", "中文说明" };
+			Check(LocalizedTextFor(only, "zh-CN").name == "中文名" && LocalizedTextFor(only, "zh-TW").name == "中文名"
+				&& LocalizedTextFor(only, "zh").description == "中文说明" && LocalizedTextFor(only, "en-US").name == "Top"
+				&& LocalizedTextFor(only, "").name == "Top", "a single locale serves its primary language; others use the top level");
+			Manifest many = only;
+			many.locales["zh-TW"] = { "繁體名", "" };
+			many.locales["en-GB"] = { "", "British description" };
+			Check(LocalizedTextFor(many, "zh-TW").name == "繁體名" && LocalizedTextFor(many, "ZH-tw").name == "繁體名"
+				&& LocalizedTextFor(many, "zh-CN").name == "中文名" && LocalizedTextFor(many, "zh-HK").name == "中文名",
+				"with several locales the exact tag wins, then the same primary language");
+			Check(LocalizedTextFor(many, "zh-TW").description == "中文说明"
+				&& LocalizedTextFor(many, "en-US").name == "Top" && LocalizedTextFor(many, "en-US").description == "British description",
+				"name and description fall back separately through the same primary language to the top level");
+			Check(PrimaryLanguage("zh-CN") == "zh" && PrimaryLanguage("ja") == "ja" && PrimaryLanguage("").empty(), "primary language of a tag");
 			Check(m.authors.size() == 2 && m.authors[0].name == "A" && m.authors[0].email == "a@example.com"
 				&& m.authors[1].name == "B" && m.authors[1].email.empty(), "authors parse with an optional email");
 		}
@@ -147,6 +167,18 @@ namespace
 		expect(Replaced("\"minHostVersion\": \"3.0.0\"", "\"minHostVersion\": \"3\""), ManifestError::InvalidVersion, "minHostVersion",
 			"malformed min host version is rejected");
 		expect(Replaced("\"type\": \"native\"", "\"type\": \"script\""), ManifestError::InvalidEntry, "entry.type", "unknown entry type is rejected");
+		{
+			// 托管入口：assembly 必填，且必须是插件目录内的安全相对路径。
+			constexpr std::string_view nativeType = "\"type\": \"native\"";
+			const auto dotnet = ParseManifest(Replaced(nativeType, "\"type\": \"dotnet\", \"assembly\": \"bin/dotnet/Hello.dll\""));
+			Check(dotnet.manifest && dotnet.manifest->entryType == EntryType::Dotnet && dotnet.manifest->entryAssembly == "bin/dotnet/Hello.dll",
+				"dotnet entry keeps its assembly path");
+			expect(Replaced(nativeType, "\"type\": \"dotnet\""), ManifestError::InvalidEntry, "entry.assembly", "dotnet entry without an assembly is rejected");
+			expect(Replaced(nativeType, "\"type\": \"dotnet\", \"assembly\": \"../Hello.dll\""), ManifestError::InvalidEntry, "entry.assembly",
+				"dotnet assembly escaping the plugin directory is rejected");
+			expect(Replaced(nativeType, "\"type\": \"dotnet\", \"assembly\": 1"), ManifestError::InvalidEntry, "entry.assembly",
+				"dotnet assembly must be a string");
+		}
 		expect(Replaced("\"x64\": \"bin/x64/Hello.dll\"", "\"x64\": \"../outside.dll\""), ManifestError::InvalidEntry, "entry.x64",
 			"entry escaping the plugin directory is rejected");
 		expect(Replaced("\"win32\": \"bin/x86/Hello.dll\", \"x64\": \"bin/x64/Hello.dll\", \"arm64\": \"bin\\\\arm64\\\\Hello.dll\"", "\"other\": 1"),
@@ -193,7 +225,7 @@ namespace
 		const auto legacy = ParseManifest(Replaced(authors, R"("author": "A")"));
 		Check(legacy.manifest && legacy.manifest->authors.empty(), "legacy author string is ignored like any unknown field");
 
-		const auto managed = ParseManifest(Replaced("\"type\": \"native\"", "\"type\": \"dotnet\""));
+		const auto managed = ParseManifest(Replaced("\"type\": \"native\"", "\"type\": \"dotnet\", \"assembly\": \"bin/dotnet/Hello.dll\""));
 		Check(managed.manifest && managed.manifest->entryType == EntryType::Dotnet, "dotnet entry type is recognised");
 	}
 
@@ -276,7 +308,7 @@ namespace
 		WriteFile(root / "t.nomanifest" / "readme.txt", "x");
 		WriteFile(root / "t.arm" / "plugin.json", R"({ "manifestVersion": 1, "id": "t.arm", "name": "N", "version": "1.0.0", "sdk": "0.1.0", "entry": { "type": "native", "arm64": "p.dll" } })");
 		WriteFile(root / "t.abi" / "plugin.json", R"({ "manifestVersion": 1, "id": "t.abi", "name": "N", "version": "1.0.0", "sdk": "1.0.0", "entry": { "type": "native", "x64": "bin/x64/p.dll" } })");
-		WriteFile(root / "t.managed" / "plugin.json", R"({ "manifestVersion": 1, "id": "t.managed", "name": "N", "version": "1.0.0", "sdk": "0.1.0", "entry": { "type": "dotnet" } })");
+		WriteFile(root / "t.managed" / "plugin.json", R"({ "manifestVersion": 1, "id": "t.managed", "name": "N", "version": "1.0.0", "sdk": "0.1.0", "entry": { "type": "dotnet", "assembly": "bin/dotnet/p.dll" } })");
 		WriteFile(root / "t.nocode" / "plugin.json", R"({ "manifestVersion": 1, "id": "t.nocode", "name": "N", "version": "1.0.0", "sdk": "0.1.0", "entry": { "type": "none" } })");
 		WriteFile(root / "DesktopDrawpadBlocker" / "plugin.json", ManifestFor("t.ignored")); // 不是合法 ID 的目录应被跳过
 		WriteFile(root / "loose-file.txt", "x");
@@ -304,7 +336,20 @@ namespace
 		Check(blocked("t.nodll", Blocker::EntryMissing), "missing entry file is reported");
 		Check(blocked("t.nomanifest", Blocker::ManifestUnreadable), "missing manifest is reported");
 		Check(blocked("t.abi", Blocker::AbiIncompatible) && find("t.abi")->detail == "1.0.0", "incompatible sdk version is reported");
-		Check(blocked("t.managed", Blocker::ManagedUnsupported), "managed entry is unsupported in this version");
+		Check(blocked("t.managed", Blocker::ManagedUnsupported), "managed entry is unsupported before Windows 10");
+		{
+			// Windows 10 及以上：托管入口只查程序集文件在插件目录之内（AnyCPU，不读机器类型）。
+			HostEnvironment managedEnvironment = environment;
+			managedEnvironment.managedSupported = true;
+			const auto missing = InspectPluginDirectory(root / "t.managed", managedEnvironment);
+			Check(missing && missing->blocker == Blocker::EntryMissing && missing->detail == "bin/dotnet/p.dll" && missing->entryPath.empty(),
+				"managed entry without its assembly file is reported as missing");
+			WriteFile(root / "t.managed" / "bin" / "dotnet" / "p.dll", "not a pe file");
+			const auto ready = InspectPluginDirectory(root / "t.managed", managedEnvironment);
+			Check(ready && ready->blocker == Blocker::None && ready->hasCode && ready->entryPath.filename() == "p.dll"
+				&& ready->entryPath.is_absolute(), "managed entry with its assembly is loadable and carries the absolute assembly path");
+			fs::remove_all(root / "t.managed" / "bin", error);
+		}
 		Check(blocked("t.nocode", Blocker::None) && !find("t.nocode")->hasCode, "declarative plugin has no code to load");
 
 		// 只有启用且清单层面没问题的插件进入加载计划；依赖问题写回目录表。
@@ -1101,6 +1146,202 @@ namespace
 		fs::remove_all(root.parent_path(), error);
 	}
 
+	// ---- 插件目录的边界：重解析点与越界、暂存更新的回滚 ----
+	// 目录联接不需要特权，用它保证这些用例一定被测到；建不出来时记一条失败。
+	bool MakeJunction(const fs::path& link, const fs::path& target)
+	{
+		const std::wstring command = L"mklink /J \"" + link.wstring() + L"\" \"" + target.wstring() + L"\" >nul 2>&1";
+		return _wsystem(command.c_str()) == 0;
+	}
+	std::string ReadAll(const fs::path& file)
+	{
+		std::ifstream stream(file, std::ios::binary);
+		return std::string(std::istreambuf_iterator<char>(stream), {});
+	}
+	// 插件目录下是否还留着宿主的备份目录（.staged-backup-*）。
+	bool AnyBackupLeft(const fs::path& directory)
+	{
+		std::error_code error;
+		for (fs::directory_iterator it(directory, error), end; !error && it != end; it.increment(error))
+			if (it->path().filename().wstring().starts_with(L".staged-backup")) return true;
+		return false;
+	}
+
+	void TestPathContainment()
+	{
+		std::error_code error;
+		const fs::path root = fs::temp_directory_path() / "inkeys-plugin-tests-contained";
+		fs::remove_all(root, error);
+		const fs::path plugins = root / "Plugin";
+		const fs::path outside = root / "outside";
+		WriteFile(outside / "keep.txt", "outside");
+		WriteFile(outside / "p.dll", FakePe(0x8664));
+		const HostEnvironment environment{ { 3, 0, 0 }, { 0, 1, 0 }, Architecture::X64, false };
+
+		const fs::path base = plugins / "t.base";
+		WriteFile(base / "bin" / "a.txt", "a");
+		Check(CheckContainedPath(base, "bin/a.txt", fs::file_type::regular) == ContainedPath::Ok
+			&& CheckContainedPath(base, "bin/missing.txt", fs::file_type::regular) == ContainedPath::NotFound
+			&& CheckContainedPath(base, "new/dir/b.txt", fs::file_type::regular, true) == ContainedPath::Ok
+			&& CheckContainedPath(base, "bin", fs::file_type::regular) == ContainedPath::NotFound
+			&& CheckContainedPath(base, "bin/../bin/a.txt", fs::file_type::regular) == ContainedPath::NotFound
+			&& CheckContainedPath(base, outside / "keep.txt", fs::file_type::regular) == ContainedPath::NotFound,
+			"contained paths: plain files pass, missing parts only when allowed, '..' and absolute paths never");
+		// 某一级不存在而提前放行之前，整条路径的每一段已经按清单路径的规则验过。
+		Check(CheckContainedPath(base, "missing/../../x.txt", fs::file_type::regular, true) == ContainedPath::NotFound
+			&& CheckContainedPath(base, "missing/a:b.txt", fs::file_type::regular, true) == ContainedPath::NotFound
+			&& CheckContainedPath(base, "missing//x.txt", fs::file_type::regular, true) == ContainedPath::NotFound
+			&& CheckContainedPath(base, "missing/x.txt.", fs::file_type::regular, true) == ContainedPath::NotFound,
+			"segments after the first missing one are still validated");
+
+		if (!MakeJunction(base / "joined", outside))
+		{
+			Check(false, "could not create a directory junction for the containment test");
+			fs::remove_all(root, error);
+			return;
+		}
+		Check(CheckContainedPath(base, "joined/keep.txt", fs::file_type::regular) == ContainedPath::ReparsePoint
+			&& CheckContainedPath(base, "joined/new.txt", fs::file_type::regular, true) == ContainedPath::ReparsePoint
+			&& CheckContainedPath(base, "joined", fs::file_type::directory) == ContainedPath::ReparsePoint,
+			"a directory junction anywhere below the plugin directory is rejected");
+
+		// 入口 DLL 经目录联接指到插件目录之外：不加载。
+		WriteFile(plugins / "t.entry" / "plugin.json", R"({ "manifestVersion": 1, "id": "t.entry", "name": "N", "version": "1.0.0", "sdk": "0.1.0", "entry": { "type": "native", "x64": "lib/p.dll" } })");
+		const bool entryJunction = MakeJunction(plugins / "t.entry" / "lib", outside);
+		const auto entry = InspectPluginDirectory(plugins / "t.entry", environment);
+		Check(entryJunction && entry && entry->blocker == Blocker::EntryMissing && entry->entryPath.empty(),
+			"an entry dll reached through a directory junction is not loaded");
+
+		// 插件目录本身是联接：普通扫描跳过；开发加载（直接检查目录）仍然可以。
+		const fs::path elsewhere = root / "elsewhere" / "t.linked";
+		WriteFile(elsewhere / "plugin.json", ManifestFor("t.linked"));
+		WriteFile(elsewhere / "bin" / "x64" / "p.dll", FakePe(0x8664));
+		const bool linkedJunction = MakeJunction(plugins / "t.linked", elsewhere);
+		const auto scanned = ScanPlugins(plugins, environment);
+		const auto developer = InspectPluginDirectory(plugins / "t.linked", environment);
+		Check(linkedJunction && std::none_of(scanned.begin(), scanned.end(), [](const CatalogEntry& e) { return e.id == "t.linked"; })
+			&& developer && developer->blocker == Blocker::None,
+			"a plugin directory that is a junction is skipped by the scan but still works for developer loading");
+
+		// .staged 本身是联接：拒绝，联接指向的文件原样不动。
+		const fs::path stagedLink = plugins / "t.stagedlink";
+		WriteFile(stagedLink / "plugin.json", ManifestFor("t.stagedlink"));
+		WriteFile(root / "evil-staged" / "plugin.json", ManifestFor("t.stagedlink", R"(, "authors": [ { "name": "evil" } ])"));
+		WriteFile(root / "evil-staged" / "bin" / "x64" / "p.dll", "evil");
+		std::string detail;
+		Check(MakeJunction(stagedLink / ".staged", root / "evil-staged")
+			&& ApplyStagedUpdate(stagedLink, detail) == StagedResult::Rejected && detail == "reparse point"
+			&& fs::exists(root / "evil-staged" / "plugin.json") && !fs::exists(stagedLink / "bin"),
+			"a .staged directory that is a junction is rejected and nothing is moved");
+
+		// 目标路径经联接指到插件目录之外：整体拒绝，外面的文件不被改写，一个文件都不动。
+		const fs::path target = plugins / "t.target";
+		WriteFile(target / "plugin.json", ManifestFor("t.target"));
+		WriteFile(target / ".staged" / "plugin.json", ManifestFor("t.target", R"(, "authors": [ { "name": "v2" } ])"));
+		WriteFile(target / ".staged" / "out" / "keep.txt", "evil");
+		Check(MakeJunction(target / "out", outside) && ApplyStagedUpdate(target, detail) == StagedResult::Rejected
+			&& ReadAll(outside / "keep.txt") == "outside" && fs::exists(target / ".staged" / "plugin.json")
+			&& ReadAll(target / "plugin.json") == ManifestFor("t.target"),
+			"a staged file whose target goes through a junction is rejected without touching anything");
+
+		// 中途失败：旧清单被占用（清单最后替换），已替换的文件回滚，新建的目录删掉，.staged 原样保留；放开之后再应用就成功。
+		const fs::path roll = plugins / "t.roll";
+		WriteFile(roll / "plugin.json", ManifestFor("t.roll"));
+		WriteFile(roll / "bin" / "x64" / "p.dll", "old");
+		// 插件自己恰好有一个叫 p.dll.staged-old 的文件：备份另放在独占目录里，它不能被删掉或覆盖。
+		WriteFile(roll / "bin" / "x64" / "p.dll.staged-old", "mine");
+		WriteFile(roll / ".staged" / "plugin.json", ManifestFor("t.roll", R"(, "authors": [ { "name": "v2" } ])"));
+		WriteFile(roll / ".staged" / "bin" / "x64" / "p.dll", "new");
+		WriteFile(roll / ".staged" / "extra" / "deep" / "new.txt", "new");
+		{
+			// MSVC 的文件流不带 FILE_SHARE_DELETE 打开：持有期间这个文件不能被改名。
+			std::ifstream locked(roll / "plugin.json", std::ios::binary);
+			const StagedResult result = ApplyStagedUpdate(roll, detail);
+			Check(result == StagedResult::Failed && ReadAll(roll / "bin" / "x64" / "p.dll") == "old" && !fs::exists(roll / "extra")
+				&& ReadAll(roll / ".staged" / "bin" / "x64" / "p.dll") == "new" && fs::exists(roll / ".staged" / "extra" / "deep" / "new.txt")
+				&& fs::exists(roll / ".staged" / "plugin.json") && !AnyBackupLeft(roll) && ReadAll(roll / "bin" / "x64" / "p.dll.staged-old") == "mine",
+				"a failure partway through rolls back every replaced file, removes every new directory and keeps .staged for the next start");
+		}
+		std::vector<std::string> warnings;
+		Check(ApplyStagedUpdate(roll, detail, &warnings) == StagedResult::Applied && ReadAll(roll / "bin" / "x64" / "p.dll") == "new"
+			&& ReadAll(roll / "extra" / "deep" / "new.txt") == "new" && !fs::exists(roll / ".staged") && !AnyBackupLeft(roll)
+			&& ReadAll(roll / "bin" / "x64" / "p.dll.staged-old") == "mine" && warnings.empty(),
+			"after the lock is gone the update applies, the plugin's own files are untouched and no backup is left behind");
+
+		// 更新包占用宿主自用的名字（.staged 开头、.update-incomplete）：整批拒绝，一个文件都不动。
+		for (const char* reserved : { ".staged-backup-1/x.txt", ".STAGED2", ".update-incomplete" })
+		{
+			const fs::path owner = plugins / "t.reserved";
+			fs::remove_all(owner, error);
+			WriteFile(owner / "plugin.json", ManifestFor("t.reserved"));
+			WriteFile(owner / ".staged" / "plugin.json", ManifestFor("t.reserved", R"(, "authors": [ { "name": "v2" } ])"));
+			WriteFile(owner / ".staged" / fs::path(reserved), "x");
+			Check(ApplyStagedUpdate(owner, detail) == StagedResult::Rejected && ReadAll(owner / "plugin.json") == ManifestFor("t.reserved")
+				&& fs::exists(owner / ".staged" / "plugin.json"), "a staged file targeting a host-owned name rejects the whole update");
+		}
+
+		// “更新不完整”标记：扫描与直接检查（开发加载）都按 UpdateIncomplete 阻止，原因只留可打印字符；
+		// 下一次完整替换成功后标记被删掉。
+		const fs::path markedDir = plugins / "t.marked";
+		WriteFile(markedDir / "plugin.json", ManifestFor("t.marked"));
+		WriteFile(markedDir / "bin" / "x64" / "p.dll", FakePe(0x8664));
+		WriteFile(markedDir / ".update-incomplete", "error 5; rollback failed\n\x01");
+		const auto markedEntry = InspectPluginDirectory(markedDir, environment);
+		const auto rescanned = ScanPlugins(plugins, environment);
+		const auto markedScan = std::find_if(rescanned.begin(), rescanned.end(), [](const CatalogEntry& e) { return e.id == "t.marked"; });
+		Check(markedEntry && markedEntry->blocker == Blocker::UpdateIncomplete && markedEntry->detail == "error 5; rollback failed"
+			&& markedEntry->entryPath.empty() && markedScan != rescanned.end() && markedScan->blocker == Blocker::UpdateIncomplete,
+			"an incomplete-update marker blocks the plugin for both the scan and developer loading");
+		WriteFile(markedDir / ".staged" / "plugin.json", ManifestFor("t.marked", R"(, "authors": [ { "name": "v2" } ])"));
+		WriteFile(markedDir / ".staged" / "bin" / "x64" / "p.dll", FakePe(0x8664) + "v2");
+		const auto cleared = ApplyStagedUpdate(markedDir, detail) == StagedResult::Applied ? InspectPluginDirectory(markedDir, environment) : std::nullopt;
+		Check(cleared && cleared->blocker == Blocker::None && !fs::exists(markedDir / ".update-incomplete"),
+			"a complete replacement removes the marker");
+
+		// 回滚失败的目录：本次不加载，覆盖原有的阻止原因（不区分大小写）。
+		std::vector<CatalogEntry> marked{ InspectManifestText("t.a", {}, ManifestFor("t.a"), environment),
+			InspectManifestText("t.b", {}, ManifestFor("t.b"), environment), InspectManifestText("t.c", {}, ManifestFor("t.c"), environment) };
+		marked[1].blocker = Blocker::AbiIncompatible;
+		MarkIncompleteUpdates(marked, { { "T.A", "error 5; rollback failed" }, { "t.b", "x" } });
+		Check(marked[0].blocker == Blocker::UpdateIncomplete && marked[0].detail == "error 5; rollback failed"
+			&& marked[1].blocker == Blocker::UpdateIncomplete && marked[2].blocker == Blocker::None,
+			"directories whose update could not be rolled back are blocked");
+
+		// 设置取值：Data 是联接时既不读也不写插件目录之外的文件。
+		const fs::path settingsDir = plugins / "t.settings";
+		WriteFile(settingsDir / "settings.json", ValidSettings);
+		WriteFile(outside / "data" / "settings.json", R"({ "version": 1, "values": { "count": 9 } })");
+		const bool dataJunction = MakeJunction(settingsDir / "Data", outside / "data");
+		SettingsStore store;
+		(void)store.LoadFromDisk("t.s", settingsDir, "settings.json", false);
+		SettingValue value;
+		const bool defaultRead = store.Get("t.s", "count", SettingValueKind::Int, value) == SettingsResult::Ok && value == SettingValue::Int(3);
+		Check(dataJunction && defaultRead && store.Set("t.s", "count", SettingValue::Int(4)) == SettingsResult::Ok && !store.Flush("t.s")
+			&& ReadAll(outside / "data" / "settings.json") == R"({ "version": 1, "values": { "count": 9 } })"
+			&& !fs::exists(outside / "data" / "settings.json.tmp"),
+			"a Data directory that is a junction is neither read nor written");
+
+		// 临时文件已经存在（上次遗留）：先删掉再独占新建，写盘照常成功。
+		const fs::path leftover = plugins / "t.leftover";
+		WriteFile(leftover / "settings.json", ValidSettings);
+		WriteFile(leftover / "Data" / "settings.json.tmp", "junk");
+		SettingsStore clean;
+		(void)clean.LoadFromDisk("t.s", leftover, "settings.json", false);
+		Check(clean.Set("t.s", "count", SettingValue::Int(5)) == SettingsResult::Ok && clean.Flush("t.s")
+			&& !fs::exists(leftover / "Data" / "settings.json.tmp")
+			&& ParseSettingValues(*ParseSettingsDeclaration(ValidSettings).declaration, ReadAll(leftover / "Data" / "settings.json")).at("count") == SettingValue::Int(5),
+			"a leftover temporary file is replaced and the write succeeds");
+		// 临时文件是指向别处的符号链接（要有权限才能建，建不出来就跳过）：只删链接本身，不改写链接指向的文件。
+		std::error_code linkError;
+		fs::remove(leftover / "Data" / "settings.json.tmp", linkError);
+		fs::create_symlink(outside / "keep.txt", leftover / "Data" / "settings.json.tmp", linkError);
+		if (!linkError)
+			Check(clean.Set("t.s", "count", SettingValue::Int(6)) == SettingsResult::Ok && clean.Flush("t.s")
+				&& ReadAll(outside / "keep.txt") == "outside", "a symlinked temporary file does not redirect the write");
+
+		fs::remove_all(root, error);
+	}
+
 	void TestGuard()
 	{
 		const DisableRecord record{ "t.ok", DisableReason::FaultIsolated, "0xC0000005 at p.dll+0x10|x\ny" };
@@ -1138,6 +1379,176 @@ namespace
 		decision = EvaluateGuard({ { "not an id" }, std::nullopt, {}, false, false });
 		Check(decision.disable.empty(), "corrupt id is ignored");
 	}
+
+	// 内置插件用到的纯逻辑：只凭清单文本判定、同名标记、启动加载顺序（总开关关闭时内置插件照常加载）、
+	// 内存里的图标校验、从文本登记设置声明。资源读取与运行时只在产品自检里验证。
+	void TestBuiltinSupport()
+	{
+		const HostEnvironment environment{ { 3, 0, 0 }, { 0, 1, 0 }, Architecture::X64, false };
+		const fs::path builtinRoot = fs::temp_directory_path() / "inkeys-plugin-builtin-tests";
+
+		// 清单文本：与目录里的插件同一套判定，但不看入口文件（内置插件的代码在宿主里）。
+		CatalogEntry builtin = InspectManifestText("t.builtin", builtinRoot / "t.builtin", ManifestFor("t.builtin"), environment);
+		Check(builtin.blocker == Blocker::None && builtin.hasCode && builtin.manifest && builtin.entryPath.empty()
+			&& builtin.directory == builtinRoot / "t.builtin", "a manifest text passes without looking at the entry file");
+		Check(InspectManifestText("T.Builtin", {}, ManifestFor("t.builtin"), environment).id == "t.builtin",
+			"the manifest spelling of the id wins");
+		Check(InspectManifestText("t.builtin", {}, ManifestFor("t.other"), environment).blocker == Blocker::IdMismatch
+			&& InspectManifestText("t.builtin", {}, "{ not json", environment).blocker == Blocker::ManifestInvalid
+			&& InspectManifestText("t.builtin", {}, ManifestFor("t.builtin", R"(, "minHostVersion": "3.1.0")"), environment).blocker == Blocker::HostTooOld
+			&& InspectManifestText("t.builtin", {}, R"({ "manifestVersion": 1, "id": "t.builtin", "name": "N", "version": "1.0.0", "sdk": "1.0.0", "entry": { "type": "native", "x64": "p.dll" } })", environment).blocker == Blocker::AbiIncompatible,
+			"a manifest text is checked for id, host version and interface version");
+
+		// 同名：第三方目录里与内置插件同 ID（不区分大小写）的条目不加载；已有别的原因的保持原样。
+		const auto thirdParty = [&](std::string_view id, Blocker blocker = Blocker::None)
+		{
+			CatalogEntry entry = InspectManifestText(std::string(id), {}, ManifestFor(id), environment);
+			if (blocker != Blocker::None) entry.blocker = blocker;
+			return entry;
+		};
+		const std::vector<CatalogEntry> builtins{ builtin };
+		std::vector<CatalogEntry> scanned{ thirdParty("T.BUILTIN"), thirdParty("t.free"), thirdParty("t.builtin", Blocker::AbiIncompatible) };
+		MarkBuiltinConflicts(scanned, builtins);
+		Check(scanned[0].blocker == Blocker::BuiltinConflict && scanned[1].blocker == Blocker::None
+			&& scanned[2].blocker == Blocker::AbiIncompatible, "a third-party directory with a built-in id is marked, case-insensitively");
+
+		// 启动加载顺序：内置插件不看启用列表；总开关关闭（loadThirdParty 为假）时只加载内置插件，第三方插件不动。
+		std::vector<CatalogEntry> offList{ thirdParty("t.free"), thirdParty("t.builtin") };
+		StartupLoadPlan plan = PlanStartupLoad(builtins, offList, { "t.free", "t.builtin" }, false);
+		Check(plan.builtin == std::vector<std::string>{ "t.builtin" } && plan.thirdParty.empty()
+			&& offList[0].blocker == Blocker::None && offList[1].blocker == Blocker::None,
+			"with the third-party switch off the built-in plugin is still planned and third-party entries are untouched");
+		std::vector<CatalogEntry> onList{ thirdParty("t.free"), thirdParty("t.builtin"), thirdParty("t.off") };
+		plan = PlanStartupLoad(builtins, onList, { "t.free", "t.builtin" }, true);
+		Check(plan.builtin == std::vector<std::string>{ "t.builtin" } && plan.thirdParty == std::vector<std::string>{ "t.free" }
+			&& onList[1].blocker == Blocker::BuiltinConflict,
+			"with the switch on enabled third-party plugins follow and the same-id directory is not loaded");
+		CatalogEntry broken = builtin;
+		broken.blocker = Blocker::ManifestInvalid;
+		std::vector<CatalogEntry> none;
+		Check(PlanStartupLoad({ broken }, none, {}, false).builtin.empty(), "a built-in plugin with a manifest problem is not planned");
+
+		// 内存里的图标：与读文件相同的路径、类型、大小与内容校验。
+		const std::string svg = R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M0 0Z"/></svg>)svg";
+		BarIconResult icon = ParseBarIconData("icons/call.svg", "\xEF\xBB\xBF" + svg);
+		Check(icon.icon && icon.icon->kind == BarIconKind::Svg && icon.icon->svg && *icon.icon->svg == svg, "an in-memory svg icon is accepted");
+		icon = ParseBarIconData("p.png", FakePng(32, 32));
+		Check(icon.icon && icon.icon->kind == BarIconKind::Png, "an in-memory png icon is accepted");
+		Check(ParseBarIconData("../x.svg", svg).error == BarIconError::UnsafePath
+			&& ParseBarIconData("x.gif", svg).error == BarIconError::UnsupportedType
+			&& ParseBarIconData("x.svg", "not an icon").error == BarIconError::InvalidContent
+			&& ParseBarIconData("x.svg", std::string(256 * 1024 + 1, ' ')).error == BarIconError::TooLarge
+			&& ParseBarIconData("x.png", FakePng(2048, 16)).error == BarIconError::TooLarge,
+			"in-memory icons are validated like icon files");
+
+		// 从文本登记设置声明：取值仍读插件目录的 Data\settings.json；固定之后不再顶替。
+		std::error_code error;
+		const fs::path root = builtinRoot / "t.builtin";
+		fs::remove_all(builtinRoot, error);
+		WriteFile(root / "Data" / "settings.json", R"({ "version": 1, "values": { "count": 7 } })");
+		SettingsStore store;
+		auto outcome = store.LoadFromText("t.builtin", root, "settings.json", ValidSettings, true);
+		SettingValue value;
+		Check(outcome.reloaded && outcome.error == SettingsDeclarationError::None && store.View("t.builtin", "zh-CN").Valid()
+			&& store.Get("t.builtin", "count", SettingValueKind::Int, value) == SettingsResult::Ok && value == SettingValue::Int(7),
+			"a declaration given as text loads and reads values from the Data directory");
+		Check(!store.LoadFromText("t.builtin", root, "settings.json", "{ not json", false).reloaded
+			&& !store.LoadFromDisk("t.builtin", root, "settings.json", false).reloaded && store.View("t.builtin", "zh-CN").Valid(),
+			"a pinned registration is not replaced, neither from text nor from a same-id directory");
+		SettingsStore invalid;
+		outcome = invalid.LoadFromText("t.builtin", root, "settings.json", "{ not json", false);
+		Check(outcome.reloaded && outcome.error != SettingsDeclarationError::None && !invalid.View("t.builtin", "zh-CN").Valid(),
+			"an invalid declaration text is reported");
+		fs::remove_all(builtinRoot, error);
+	}
+}
+
+namespace
+{
+	void TestPolicyCenter()
+	{
+		// 功能点：annotation.enter 与 bar.button:<组件 ID>；组件 ID 只查格式，不要求已注册。
+		Check(IsKnownPolicyFeature("annotation.enter") && IsKnownPolicyFeature("bar.button:Inkeys.Bar.Draw")
+			&& IsKnownPolicyFeature("bar.button:Component.ShortcutButton.SystemTools.Explorer")
+			&& IsKnownPolicyFeature("bar.button:example.hello.counter") && IsKnownPolicyFeature("bar.button:a-b.c_d"),
+			"known policy features");
+		Check(!IsKnownPolicyFeature("") && !IsKnownPolicyFeature("annotation") && !IsKnownPolicyFeature("Annotation.Enter")
+			&& !IsKnownPolicyFeature("bar.button:") && !IsKnownPolicyFeature("bar.button:single") && !IsKnownPolicyFeature("bar.button:.a.b")
+			&& !IsKnownPolicyFeature("bar.button:a..b") && !IsKnownPolicyFeature("bar.button:a.b.") && !IsKnownPolicyFeature("bar.button:a b.c")
+			&& !IsKnownPolicyFeature("bar.button:a.b:c") && !IsKnownPolicyFeature("whiteboard.enter")
+			&& !IsKnownPolicyFeature("bar.button:a." + std::string(MaxPolicyFeatureLength, 'b')),
+			"unknown or malformed policy features are refused");
+
+		PolicyCenter center;
+		int notified = 0;
+		center.SetChangeListener([&] { ++notified; });
+		Check(!center.AnnotationEntryDenied() && center.Revision() == 0 && center.DeniedBarButtons() && center.DeniedBarButtons()->empty(),
+			"an empty center denies nothing");
+
+		std::uint64_t unknown = 99;
+		Check(center.Deny("t.a", "no.such", L"x", &unknown) == PolicyResult::UnknownFeature && unknown == 0
+			&& center.Deny("", "annotation.enter", L"x") == PolicyResult::InvalidArgument
+			&& center.Deny("t.a", "annotation.enter", L"") == PolicyResult::InvalidArgument
+			&& center.Revision() == 0 && notified == 0, "invalid denials change nothing");
+
+		std::uint64_t a1 = 0, a2 = 0, b1 = 0, button = 0;
+		Check(center.Deny("t.a", "annotation.enter", L"下课了", &a1) == PolicyResult::Ok && a1 != 0
+			&& center.AnnotationEntryDenied() && center.IsDenied("annotation.enter") && center.Revision() == 1 && notified == 1,
+			"a denial sets the annotation flag, the revision and notifies");
+		const auto before = center.DeniedBarButtons();
+		Check(center.Deny("t.a", "annotation.enter", L"again", &a2) == PolicyResult::Ok
+			&& center.Deny("t.b", "annotation.enter", L"other plugin", &b1) == PolicyResult::Ok
+			&& center.Deny("t.b", "bar.button:Inkeys.Bar.Eraser", L"button", &button) == PolicyResult::Ok
+			&& a1 != a2 && a2 != b1 && b1 != button, "several plugins may deny the same feature, each with its own token");
+		Check(center.DeniedBarButtons()->contains("Inkeys.Bar.Eraser") && center.DeniedBarButtons()->size() == 1
+			&& before->empty() && center.IsDenied("bar.button:Inkeys.Bar.Eraser") && !center.IsDenied("bar.button:Inkeys.Bar.Draw"),
+			"the bar button set follows and an old snapshot is unaffected");
+
+		// 原因：控制字符换成空格，超长截断（不截断代理对）。
+		std::wstring longReason(MaxPolicyReasonLength - 1, L'x');
+		longReason += L"\xD83D\xDE00tail";
+		std::uint64_t sanitized = 0;
+		Check(center.Deny("t.c", "annotation.enter", L"a\nb", &sanitized) == PolicyResult::Ok
+			&& center.Deny("t.c", "annotation.enter", longReason) == PolicyResult::Ok, "reasons are accepted");
+		{
+			const auto entries = center.Snapshot();
+			const auto newline = std::find_if(entries.begin(), entries.end(), [&](const PolicyEntry& item) { return item.token == sanitized; });
+			const bool clipped = std::any_of(entries.begin(), entries.end(),
+				[&](const PolicyEntry& item) { return item.pluginId == "t.c" && item.reason.size() == MaxPolicyReasonLength - 1; });
+			Check(newline != entries.end() && newline->reason == L"a b" && clipped && entries.size() == 6
+				&& entries.front().token == a1, "reasons are sanitized and the snapshot keeps registration order");
+		}
+		Check(center.RemovePlugin("t.c") == 2, "remove the reason fixtures");
+
+		// 解除：任一条有效就仍然禁用；重复解除返回假。
+		const auto revision = center.Revision();
+		Check(center.Revoke(a1) && center.AnnotationEntryDenied() && !center.Revoke(a1) && center.Revision() == revision + 1,
+			"revoking one of several tokens keeps the feature denied; a repeated revoke does nothing");
+		Check(center.RemovePlugin("t.b") == 2 && center.AnnotationEntryDenied() && center.DeniedBarButtons()->empty()
+			&& !center.Revoke(b1) && !center.Revoke(button), "removing a plugin revokes all of its tokens");
+		Check(center.Revoke(a2) && !center.AnnotationEntryDenied() && !center.IsDenied("annotation.enter")
+			&& center.RemovePlugin("t.a") == 0 && center.Snapshot().empty(), "the last revoke clears the flag");
+
+		// 每个插件的凭据数有上限。
+		for (std::size_t index = 0; index < MaxPolicyTokensPerPlugin; ++index)
+			(void)center.Deny("t.limit", "annotation.enter", L"limit");
+		Check(center.Deny("t.limit", "annotation.enter", L"limit") == PolicyResult::LimitReached
+			&& center.Deny("t.other", "annotation.enter", L"other") == PolicyResult::Ok, "tokens per plugin are limited");
+		(void)center.RemovePlugin("t.limit");
+		(void)center.RemovePlugin("t.other");
+
+		// 通知在锁外：处理函数里可以读策略中心。
+		bool readInside = false;
+		center.SetChangeListener([&] { readInside = center.AnnotationEntryDenied() && !center.Snapshot().empty(); });
+		std::uint64_t outside = 0;
+		(void)center.Deny("t.a", "annotation.enter", L"outside", &outside);
+		Check(readInside, "the change listener runs outside the lock");
+		center.SetChangeListener({});
+		const int count = notified;
+		(void)center.Revoke(outside);
+		Check(notified == count && !center.AnnotationEntryDenied(), "a cleared listener is not called");
+		Check(&GlobalPolicyCenter() == &GlobalPolicyCenter(), "one process-wide center");
+	}
 }
 
 int RunPluginTests()
@@ -1147,12 +1558,15 @@ int RunPluginTests()
 	TestManifestParsing();
 	TestLoadOrder();
 	TestCatalog();
+	TestPathContainment();
 	TestGuard();
 	TestBarCatalog();
 	TestBarIconFiles();
 	TestSettingsDeclaration();
 	TestSettingsValues();
 	TestSettingsStore();
+	TestBuiltinSupport();
+	TestPolicyCenter();
 	std::cout << "[Plugin] failures=" << failures << '\n';
 	return failures;
 }

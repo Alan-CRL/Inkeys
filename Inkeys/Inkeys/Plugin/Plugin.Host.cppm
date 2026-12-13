@@ -32,8 +32,8 @@ export namespace Inkeys::Plugin::Host
 	inline constexpr wchar_t SelfTestArgument[] = L"--plugin-host-test";
 	[[nodiscard]] Arguments ReadCommandLine();
 
-	// 启动阶段：处理上次会话留下的故障记录、应用暂存更新、扫描、按依赖顺序加载并执行启动回调。
-	// crashRestart：本次启动是崩溃后的重启。suppress：启动序列要求本次不加载任何插件。
+	// 启动阶段：处理上次会话留下的故障记录；组装内置插件（不看总开关）；总开关开着时再应用暂存更新、扫描第三方插件；
+	// 按顺序加载并执行启动回调。crashRestart：本次启动是崩溃后的重启。suppress：启动序列要求本次不加载任何插件（含内置）。
 	void Initialize(bool crashRestart, bool suppress);
 	// 宿主启动完成。
 	void NotifyReady() noexcept;
@@ -64,8 +64,12 @@ export namespace Inkeys::Plugin::Host
 		std::string minHostVersion;
 		std::vector<std::string> capabilities;
 		std::wstring directory;
-		bool enabled = false;     // 配置里是否启用
+		bool enabled = false;     // 配置里是否启用（内置插件恒为真）
 		bool developer = false;   // 本次以开发方式加载
+		bool builtin = false;     // 内置插件：编进宿主，始终运行，没有启用开关，总开关关闭时也在视图里
+		bool updateSkipped = false;      // 本次启动时它的暂存更新被拒绝或已回滚：仍在用旧版本（只作说明，不改变状态）
+		std::string updateSkippedDetail; // 没有应用的原因（文件名或系统错误）
+		bool builtinIdTaken = false; // 第三方或开发目录的 ID 被内置插件占用（不区分大小写，与 blocker 无关）：设置归内置插件，详情页不给编辑
 		ItemState state = ItemState::Disabled;
 		Blocker blocker = Blocker::None;
 		ManifestError manifestError = ManifestError::None;
@@ -82,7 +86,7 @@ export namespace Inkeys::Plugin::Host
 		SkipReason skip = SkipReason::None; // 本次启动整体跳过插件的原因
 		bool scanned = false;               // 是否已经扫描过插件目录
 		std::wstring root;                  // 插件根目录（Inkeys\Plugin），供“打开插件目录”使用
-		std::vector<ViewItem> items;        // 按 ID 排序；开发加载的排在最前
+		std::vector<ViewItem> items;        // 内置插件在最前（按内置表顺序），其次开发加载的，其余按 ID 排序
 		std::uint64_t revision = 0;
 	};
 

@@ -174,4 +174,8 @@ export namespace Inkeys::Plugin
 	// 路径上（插件目录之内的每一级）出现符号链接或目录联接时拒绝。
 	[[nodiscard]] BarIconResult ReadBarIconFile(
 		const std::filesystem::path& pluginDirectory, std::string_view relativePathUtf8);
+
+	// 图标内容已在内存里（内置插件的图标来自宿主资源）：按 relativePathUtf8 的扩展名做与 ReadBarIconFile 相同的
+	// 路径、类型、大小与内容校验，不碰文件系统。
+	[[nodiscard]] BarIconResult ParseBarIconData(std::string_view relativePathUtf8, std::string bytes);
 }

@@ -201,6 +201,10 @@ export namespace Inkeys::Plugin
 		// 可在任意线程调用；读盘在锁外。
 		LoadOutcome LoadFromDisk(std::string_view pluginId, const std::filesystem::path& pluginDirectory,
 			std::string_view declarationPathUtf8, bool pin);
+		// 同 LoadFromDisk，只是声明的原文由调用方给出（内置插件的声明来自宿主资源）；取值仍读插件目录的 Data\settings.json。
+		// declarationPathUtf8 是清单的 settings 字段，只用来判断是否变了与出错时的说明。
+		LoadOutcome LoadFromText(std::string_view pluginId, const std::filesystem::path& pluginDirectory,
+			std::string_view declarationPathUtf8, std::string_view declarationText, bool pin);
 
 		// 直接登记一份解析结果（供测试使用，不读盘）。valuesFile 为空时 Flush 不写盘。
 		// values 里不合法或等于默认值的项会被丢弃。已固定的登记不会被顶替。
@@ -257,6 +261,9 @@ export namespace Inkeys::Plugin
 		};
 		// 登记或顶替一项；已有的登记已固定时不动它，返回假。
 		bool InstallEntry(std::string_view pluginId, Entry entry);
+		// LoadFromDisk 与 LoadFromText 的共同部分：source 为空表示声明读不出。
+		LoadOutcome LoadFromSource(std::string_view pluginId, const std::filesystem::path& pluginDirectory,
+			std::string_view declarationPathUtf8, const std::optional<std::string>& source, bool pin);
 		Entry* FindLocked(std::string_view pluginId);
 		const Entry* FindLocked(std::string_view pluginId) const;
 		static const SettingItem* FindItem(const Entry& entry, std::string_view itemId) noexcept;

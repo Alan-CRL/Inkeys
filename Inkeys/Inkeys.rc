@@ -485,12 +485,6 @@ COMPESCAPE              UI                      "src\\UI\\compEscape.svg"
 
 COMPALTF4               UI                      "src\\UI\\compAltF4.svg"
 
-COMPROLLCALLQUICK       UI                      "src\\UI\\compRollCallQuick.svg"
-
-COMPROLLCALLQUICK2      UI                      "src\\UI\\compRollCallQuick2.svg"
-
-COMPROLLCALLQUICKCOMPAT UI                      "src\\UI\\compRollCallQuickCompat.svg"
-
 COMPNAMEPICKER          UI                      "src\\UI\\compNamePicker.svg"
 
 COMPCLASSSETTINGS       UI                      "src\\UI\\compClassSettings.svg"
@@ -498,6 +492,26 @@ COMPCLASSSETTINGS       UI                      "src\\UI\\compClassSettings.svg"
 COMPCLASSPROFILE        UI                      "src\\UI\\compClassProfile.svg"
 
 COMPCLASSSWAP           UI                      "src\\UI\\compClassSwap.svg"
+
+
+/////////////////////////////////////////////////////////////////////////////
+//
+// RCDATA
+//
+// 内置插件的清单、设置声明与图标，资源名与 Inkeys\Plugin\Plugin.Builtin.cpp 的内置插件表一致。
+//
+
+PLUGIN_ISLANDCALLER_MANIFEST  RCDATA                  "Inkeys\\Plugin\\Builtin\\IslandCaller\\plugin.json"
+
+PLUGIN_ISLANDCALLER_SETTINGS  RCDATA                  "Inkeys\\Plugin\\Builtin\\IslandCaller\\settings.json"
+
+PLUGIN_ISLANDCALLER_ICON_CALL RCDATA                  "Inkeys\\Plugin\\Builtin\\IslandCaller\\icons\\call.svg"
+
+// 托管插件的引导程序集与它的 runtimeconfig.json：由 Inkeys.vcxproj 的 BuildPluginBootstrap 目标在资源编译之前生成，
+// 资源名与 Inkeys\Plugin\Plugin.Managed.cpp 一致。
+PLUGIN_BOOTSTRAP_ASSEMBLY     RCDATA                  "PluginBootstrap\\bin\\Inkeys.PluginBootstrap.dll"
+
+PLUGIN_BOOTSTRAP_CONFIG       RCDATA                  "PluginBootstrap\\bin\\Inkeys.PluginBootstrap.runtimeconfig.json"
 
 
 /////////////////////////////////////////////////////////////////////////////

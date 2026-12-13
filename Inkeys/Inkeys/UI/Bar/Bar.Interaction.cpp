@@ -86,6 +86,7 @@ import Inkeys.UI.Bar.PresentationSource;
 import :KeyboardShortcuts;
 import Inkeys.UI.UI3.Interaction;
 import Inkeys.UI.UI3.Progress;
+import Inkeys.Plugin.Policy;
 
 using namespace Inkeys::UI::UI3;
 
@@ -494,6 +495,9 @@ std::function<bool(BarUISetClass&)> BarUISetClass::CaptureInputActionCheck(std::
 bool BarUISetClass::DispatchButtonAction(const BarButtonClass& button)
 {
 	if (!button.clickFunc || !CanExecuteInputAction(button.id.empty() ? std::string_view{"button"} : std::string_view{button.id})) return false;
+	// 插件策略开关 bar.button:<组件ID>：被禁用的按钮不执行。按钮已显示为禁用、命中时就被跳过，
+	// 这里再查一次，挡住“禁用刚生效、按下发生在之前”的点击。没有组件 ID 的按钮（穿透、画布调试）不属于功能点。
+	if (!button.id.empty() && Inkeys::Plugin::GlobalPolicyCenter().DeniedBarButtons()->contains(button.id)) return false;
 	button.clickFunc(*this);
 	return true;
 }

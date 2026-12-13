@@ -1,0 +1,28 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Inkeys 托管插件的引导程序集。由 Inkeys.vcxproj 的 BuildPluginBootstrap 目标在资源编译之前用 dotnet build 生成，
+    产物（dll 与 runtimeconfig.json）以 RCDATA 嵌进 Inkeys.exe，运行时按需释放到 Inkeys\Plugin\.runtime\<宿主版本>\。
+    运行时固定为 .NET 10（只要 Microsoft.NETCore.App，只滚补丁版本）；生成它需要 .NET SDK 10 或更高版本。
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>Inkeys.PluginBootstrap</AssemblyName>
+    <RootNamespace>Inkeys.PluginBootstrap</RootNamespace>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <EnableDynamicLoading>true</EnableDynamicLoading>
+    <RollForward>LatestPatch</RollForward>
+    <GenerateRuntimeConfigDevFile>false</GenerateRuntimeConfigDevFile>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+    <Deterministic>true</Deterministic>
+    <DebugType>none</DebugType>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <!-- 输出目录固定，不随配置与目标框架变化：Inkeys.rc 按固定路径引用。 -->
+    <OutputPath>bin\</OutputPath>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <AppendRuntimeIdentifierToOutputPath>false</AppendRuntimeIdentifierToOutputPath>
+  </PropertyGroup>
+
+</Project>

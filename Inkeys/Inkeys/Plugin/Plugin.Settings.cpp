@@ -25,6 +25,7 @@
 module Inkeys.Plugin.Settings;
 
 import Inkeys.Plugin.Manifest;
+import Inkeys.Plugin.Catalog;
 
 namespace Inkeys::Plugin
 {
@@ -47,12 +48,6 @@ namespace Inkeys::Plugin
 				if (Lower(left[index]) != Lower(right[index])) return false;
 			return true;
 		}
-		// 语言标记的主语言部分：zh-CN → zh。
-		std::string_view PrimaryLanguage(std::string_view tag) noexcept
-		{
-			return tag.substr(0, tag.find('-'));
-		}
-
 		// UTF-8 序列的字节数；首字节不合法时按 1 处理（调用方已另行校验过整段文本）。
 		std::size_t SequenceLength(unsigned char lead) noexcept
 		{
@@ -207,16 +202,17 @@ namespace Inkeys::Plugin
 			if (!IsSafeRelativePath(relativePathUtf8)) return std::nullopt;
 			// 路径是 UTF-8；直接用窄字符串构造 path 会按本地代码页解释，这里显式按 UTF-8 转换。
 			const fs::path relative(std::u8string(relativePathUtf8.begin(), relativePathUtf8.end()));
-			fs::path current = pluginDirectory;
-			for (auto segment = relative.begin(); segment != relative.end();)
-			{
-				current /= *segment;
-				const bool last = ++segment == relative.end();
-				std::error_code error;
-				const fs::file_type type = fs::symlink_status(current, error).type();
-				if (error || type != (last ? fs::file_type::regular : fs::file_type::directory)) return std::nullopt;
-			}
-			return ReadWholeFile(current, MaxSettingsDeclarationBytes);
+			if (CheckContainedPath(pluginDirectory, relative, fs::file_type::regular) != ContainedPath::Ok) return std::nullopt;
+			return ReadWholeFile(pluginDirectory / relative, MaxSettingsDeclarationBytes);
+		}
+
+		// 取值文件固定是 <插件目录>\Data\settings.json。宿主读写它之前确认 Data 与取值文件都不是符号链接或目录联接
+		// （不存在则放行，写盘时新建），免得经它们读写插件目录之外的文件。插件目录本身不查（开发加载时它可以是联接）。
+		bool ValuesFileContained(const fs::path& valuesFile)
+		{
+			const fs::path data = valuesFile.parent_path();
+			return CheckContainedPath(data.parent_path(), data.filename() / valuesFile.filename(), fs::file_type::regular, true)
+				== ContainedPath::Ok;
 		}
 
 		// 先写临时文件再替换：中途失败时原文件保持完好。
@@ -228,8 +224,11 @@ namespace Inkeys::Plugin
 				fs::create_directories(file.parent_path(), error);
 				fs::path temporary = file;
 				temporary += L".tmp";
-				const HANDLE handle = CreateFileW(temporary.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
-					FILE_ATTRIBUTE_NORMAL, nullptr);
+				// 临时文件独占新建：同名的东西已经存在（上次遗留，或是指向别处的链接）时先删掉它本身再建，
+				// 不会顺着链接改写别处的文件；删不掉（例如是个目录）就放弃这次写盘。
+				HANDLE handle = CreateFileW(temporary.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+				if (handle == INVALID_HANDLE_VALUE && GetLastError() == ERROR_FILE_EXISTS && DeleteFileW(temporary.c_str()))
+					handle = CreateFileW(temporary.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
 				if (handle == INVALID_HANDLE_VALUE) return false;
 				bool written = true;
 				for (std::size_t offset = 0; written && offset < text.size();)
@@ -713,8 +712,34 @@ namespace Inkeys::Plugin
 		}
 
 		// 读盘与解析都在锁外。
-		const fs::path valuesFile = pluginDirectory / L"Data" / SettingsValuesFileName;
 		const std::optional<std::string> source = ReadDeclarationFile(pluginDirectory, declarationPathUtf8);
+		return LoadFromSource(pluginId, pluginDirectory, declarationPathUtf8, source, pin);
+	}
+
+	SettingsStore::LoadOutcome SettingsStore::LoadFromText(std::string_view pluginId, const fs::path& pluginDirectory,
+		std::string_view declarationPathUtf8, std::string_view declarationText, bool pin)
+	{
+		if (declarationPathUtf8.empty()) return LoadFromDisk(pluginId, pluginDirectory, declarationPathUtf8, pin);
+		{
+			std::scoped_lock lock(mutex_);
+			if (const Entry* existing = FindLocked(pluginId); existing && existing->pinned)
+			{
+				LoadOutcome outcome;
+				outcome.error = existing->error;
+				outcome.detail = existing->errorDetail;
+				return outcome;
+			}
+		}
+		return LoadFromSource(pluginId, pluginDirectory, declarationPathUtf8, std::string(declarationText), pin);
+	}
+
+	SettingsStore::LoadOutcome SettingsStore::LoadFromSource(std::string_view pluginId, const fs::path& pluginDirectory,
+		std::string_view declarationPathUtf8, const std::optional<std::string>& source, bool pin)
+	{
+		LoadOutcome outcome;
+		// 取值文件仍从插件目录的 Data 下读，在锁外。插件目录为空表示不读写取值（例如内置插件的磁盘目录是联接）：
+		// 取值文件留空，Flush 不写盘。
+		const fs::path valuesFile = pluginDirectory.empty() ? fs::path() : pluginDirectory / L"Data" / SettingsValuesFileName;
 		{
 			std::scoped_lock lock(mutex_);
 			Entry* existing = FindLocked(pluginId);
@@ -749,8 +774,9 @@ namespace Inkeys::Plugin
 			if (parsed.declaration)
 			{
 				entry.declaration = std::move(*parsed.declaration);
-				if (const auto stored = ReadWholeFile(valuesFile, MaxSettingValuesBytes))
-					entry.values = ParseSettingValues(entry.declaration, *stored);
+				if (!valuesFile.empty() && ValuesFileContained(valuesFile))
+					if (const auto stored = ReadWholeFile(valuesFile, MaxSettingValuesBytes))
+						entry.values = ParseSettingValues(entry.declaration, *stored);
 			}
 		}
 		outcome.error = entry.error;
@@ -869,10 +895,13 @@ namespace Inkeys::Plugin
 			allDefault = entry->values.empty();
 			entry->dirty = false;
 		}
-		// 全部回到默认值、文件本来也不存在：不必为此建一个空文件。
+		// 全部回到默认值、确认文件本来就不存在：不必为此建一个空文件。查询本身出错时不走这条捷径，
+		// 当作写盘失败（恢复标记、调用方记警告），之后还能再试。
 		std::error_code error;
-		if (allDefault && !fs::exists(file, error)) return true;
-		if (WriteFileAtomically(file, text)) return true;
+		const bool present = fs::exists(file, error);
+		if (allDefault && !error && !present) return true;
+		// 路径上有符号链接或目录联接时不写（视同写盘失败，留着标记）。
+		if (!(allDefault && error) && ValuesFileContained(file) && WriteFileAtomically(file, text)) return true;
 		// 没写成：内存里的值不动，留着标记等下次再试。
 		std::scoped_lock lock(mutex_);
 		if (Entry* entry = FindLocked(pluginId)) entry->dirty = true;

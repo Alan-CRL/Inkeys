@@ -199,9 +199,6 @@ namespace
 			BarComponentId::LockWorkStation,
 			BarComponentId::Keyboardesc,
 			BarComponentId::KeyboardAltF4,
-			BarComponentId::SecRandom1,
-			BarComponentId::SecRandom2,
-			BarComponentId::SecRandom2Compat,
 			BarComponentId::NamePicker,
 			BarComponentId::ClassislandSettings,
 			BarComponentId::ClassislandProfile,
@@ -748,6 +745,20 @@ int RunConfigMetadataTests()
 	cursor.PenStyle = 1;
 	check(cursorConfig.ReadAll() && cursor.MouseStyle.load() == 0 && cursor.PenStyle.load() == 0,
 		"missing cursor fields restore the system mouse and circular pen defaults");
+	Json::Value retiredSecRandomDocument(Json::objectValue);
+	retiredSecRandomDocument["Config"]["AutoClean"] = false;
+	auto& retiredRollCall = retiredSecRandomDocument["UI"]["Bar"]["ShortcutButton"]["RollCall"];
+	retiredRollCall["SecRandom1"] = true;
+	retiredRollCall["SecRandom2"] = true;
+	retiredRollCall["SecRandom2Compat"] = false;
+	retiredRollCall["NamePicker"] = true;
+	retiredRollCall["FutureRollCallSetting"] = 41;
+	writeModeDocument(retiredSecRandomDocument);
+	check(cursorConfig.ReadAll() && cursorConfig.Write(), "write configuration that still carries the retired SecRandom switches");
+	const auto cleanedRollCall = ReadJson(file)["UI"]["Bar"]["ShortcutButton"]["RollCall"];
+	check(!cleanedRollCall.isMember("SecRandom1") && !cleanedRollCall.isMember("SecRandom2") && !cleanedRollCall.isMember("SecRandom2Compat")
+		&& cleanedRollCall["NamePicker"].asBool() && cleanedRollCall["FutureRollCallSetting"].asInt() == 41,
+		"saving removes exactly the three retired SecRandom switches even with AutoClean disabled");
 	Json::Value retiredCursorDocument(Json::objectValue);
 	retiredCursorDocument["Config"]["AutoClean"] = false;
 	retiredCursorDocument["Drawing"]["Cursor"]["MouseStyle"] = 1;

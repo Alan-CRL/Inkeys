@@ -76,6 +76,7 @@ export namespace Inkeys::Plugin
 		std::string entryWin32;                // 以下三项为相对路径，缺省为空
 		std::string entryX64;
 		std::string entryArm64;
+		std::string entryAssembly;             // 托管入口（type 为 dotnet）的程序集，相对路径；三种架构共用
 		std::vector<Dependency> dependencies;
 		std::vector<std::string> capabilities; // 本版本只展示，不解释
 		std::map<std::string, LocalizedText> locales; // 语言标记 → 文案
@@ -89,7 +90,7 @@ export namespace Inkeys::Plugin
 		MissingField,               // 缺必填字段，或类型不对
 		InvalidId,
 		InvalidVersion,             // version / sdk / minHostVersion 不是 x.y.z
-		InvalidEntry,               // entry 的 type 不认识、路径不安全，或 native 没有给出任何架构
+		InvalidEntry,               // entry 的 type 不认识、路径不安全，native 没有给出任何架构，或 dotnet 没有给出 assembly
 		InvalidDependency,
 		InvalidField,               // 其余字段类型不对
 	};
@@ -109,7 +110,11 @@ export namespace Inkeys::Plugin
 	// 当前架构对应的入口路径；清单没有给出时返回空串。
 	[[nodiscard]] const std::string& EntryPathFor(const Manifest& manifest, Architecture architecture) noexcept;
 
-	// 按界面语言取名称与说明；locales 里没有该语言时回落到清单顶层的 name / description。
+	// 语言标记的主语言部分：zh-CN → zh。插件文字（清单与设置声明）按语言回落时共用。
+	[[nodiscard]] std::string_view PrimaryLanguage(std::string_view tag) noexcept;
+
+	// 按界面语言取名称与说明，两项各自回落：locales 里完全相同的语言 → 同主语言的任一项（如 zh-TW 找不到时用 zh-CN）
+	// → 清单顶层的 name / description。
 	[[nodiscard]] LocalizedText LocalizedTextFor(const Manifest& manifest, std::string_view languageTag);
 
 	// 接口版本兼容判断：主版本必须相等；插件次版本不得高于宿主；修订号不参与。

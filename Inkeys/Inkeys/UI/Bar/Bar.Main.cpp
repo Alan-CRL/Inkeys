@@ -613,6 +613,15 @@ namespace Inkeys::UI::Bar
 		Inkeys::UI::RenderPipeline::Request(Inkeys::UI::RenderPipeline::Client::Settings);
 	}
 
+	void NotifyPluginPolicyChanged() noexcept
+	{
+		// 运行在发起修改的线程上（插件工作线程或宿主线程）：只做唤醒，不读写主栏状态。
+		// 白板主栏：交互 worker 经共享修订号重新投影并发布快照；桌面主栏：下一帧比较策略修订号后整块重画。
+		NotifyHostedBarInputsChanged();
+		desktopBar.frameSignals.wait.Notify();
+		Inkeys::UI::RenderPipeline::Request(Inkeys::UI::RenderPipeline::Client::Bar);
+	}
+
 	static void PublishStyleChange() noexcept
 	{
 		// 独立宿主也可能已经登记，而桌面环境尚未停放。

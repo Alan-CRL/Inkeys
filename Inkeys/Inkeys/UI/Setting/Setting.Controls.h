@@ -133,6 +133,8 @@ namespace Inkeys::UI::Setting::Design
 	bool BeginCard(const char* id, const ImVec2& size = ImVec2(0, 0),
 		ImFluentCardStyle style = ImFluentCardStyle_Filled);
 	void EndCard();
+	// 占满内容区宽度的 Filled 卡片，卡片内一段正文自动换行（不带图标）。text 为空时什么也不画。插件详情页的介绍用它。
+	void TextCard(const char* id, const char* text);
 	struct CheckboxSpec
 	{
 		std::string label;

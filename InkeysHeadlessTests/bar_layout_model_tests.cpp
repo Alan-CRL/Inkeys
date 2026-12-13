@@ -168,24 +168,30 @@ namespace
 	}
 	void TestRetiredComponents()
 	{
-		// 已退役的 IslandCaller 1 / IslandCaller IpcLite：B1 与 More、可见与隐藏都在读入时丢弃，其余条目不变。
+		// 已退役的 IslandCaller 1 / IslandCaller IpcLite 与 SecRandom 1 / 2 / 2 兼容：
+		// B1 与 More、可见与隐藏都在读入时丢弃，其余条目不变。
 		const std::string retired1 = "Component.ShortcutButton.RollCall.IslandCaller1";
 		const std::string retired2 = "Component.ShortcutButton.RollCall.IslandCaller2";
+		const std::string retired3 = "Component.ShortcutButton.RollCall.SecRandom1";
+		const std::string retired4 = "Component.ShortcutButton.RollCall.SecRandom2";
+		const std::string retired5 = "Component.ShortcutButton.RollCall.SecRandom2Compat";
 		auto values = ToConfig(Reset());
-		values.extension = { { retired2 }, { "plugin.one" }, { retired1, large, false }, { "missing.plugin", large, false },
-			{ Id::MoreBoundary }, { retired1 }, { "plugin.multi" }, { retired2, large, false }, { Id::Setting } };
+		values.extension = { { retired2 }, { "plugin.one" }, { retired1, large, false }, { retired3 }, { "missing.plugin", large, false },
+			{ retired5, large, false }, { Id::MoreBoundary }, { retired1 }, { retired4 }, { "plugin.multi" }, { retired2, large, false },
+			{ retired3, large, false }, { Id::Setting } };
 		const BarLayoutEntries expectedB1{ { "plugin.one" }, { "missing.plugin", large, false } };
 		const BarLayoutEntries expectedMore{ { "plugin.multi", narrow }, { Id::Setting } };
 		for (auto size : { BarSizeMode::Large, BarSizeMode::Compact })
 		{
 			const auto parsed = FromConfig(values, Catalog(), size);
 			Check(parsed[Segment::B1] == expectedB1 && parsed[Segment::More] == expectedMore,
-				"retired IslandCaller IDs are dropped from B1 and More, other entries untouched");
+				"retired IslandCaller and SecRandom IDs are dropped from B1 and More, other entries untouched");
 		}
 		// 启动规范化后的扩展区与原值不同，现有的启动保存会把清理结果写回。
 		const auto normalized = NormalizeBarLayoutForStartup(values, Catalog(), {}, false);
 		Check(normalized.extension != values.extension && std::ranges::none_of(normalized.extension,
-			[&](const auto& entry) { return entry.Id == retired1 || entry.Id == retired2; }),
+			[&](const auto& entry) { return entry.Id == retired1 || entry.Id == retired2 || entry.Id == retired3
+				|| entry.Id == retired4 || entry.Id == retired5; }),
 			"startup normalization removes retired IDs so the existing startup save persists it");
 	}
 	void TestEditingAndReset()
@@ -288,12 +294,11 @@ namespace
 	{
 		const std::vector<std::string> ids = { BarComponentId::Explorer, BarComponentId::Taskmgr, BarComponentId::Control,
 			BarComponentId::Desktop, BarComponentId::LockWorkStation, BarComponentId::Keyboardesc, BarComponentId::KeyboardAltF4,
-			BarComponentId::SecRandom1, BarComponentId::SecRandom2,
-			BarComponentId::SecRandom2Compat, BarComponentId::NamePicker, BarComponentId::ClassislandSettings,
+			BarComponentId::NamePicker, BarComponentId::ClassislandSettings,
 			BarComponentId::ClassislandProfile, BarComponentId::ClassislandClassswap };
 		for (const auto& id : ids)
 			Check(ImportLegacy(Reset(), { id })[Segment::B1] == BarLayoutEntries{ { id } }, "individual legacy flags");
-		for (const auto& enabled : { ids, std::vector<std::string>{ ids[4], ids[8], ids[13] }, std::vector<std::string>{} })
+		for (const auto& enabled : { ids, std::vector<std::string>{ ids[4], ids[7], ids[10] }, std::vector<std::string>{} })
 		{
 			auto expected = Reset();
 			for (size_t i = 0; i < enabled.size(); ++i)

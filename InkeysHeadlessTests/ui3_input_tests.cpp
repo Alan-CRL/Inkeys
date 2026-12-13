@@ -14,7 +14,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
-#include "../Inkeys/Inkeys/Helper/NamedPipe.h"
+#include "../Inkeys/Inkeys/Plugin/Builtin/IslandCaller/NamedPipe.h"
 #include "../Inkeys/Inkeys/UI/Ppt/Ppt.Recovery.h"
 #include <thread>
 
@@ -309,7 +309,9 @@ namespace
 		// 模拟驱动忽略取消：必须保留内核借用的地址，禁止继续累积请求；随后真正完成才能回收。
 		PipeIoCancellationPolicy deferred;
 		deferred.graceMs = 0;
-		deferred.cancel = +[](HANDLE, LPOVERLAPPED) -> BOOL { return TRUE; };
+		// 不写一元 +：它把 lambda 转成默认调用约定（x86 上是 __cdecl），赋给 WINAPI 指针会报 C2440；
+		// 直接赋值时 MSVC 按目标类型选 __stdcall 转换。
+		deferred.cancel = [](HANDLE, LPOVERLAPPED) -> BOOL { return TRUE; };
 		read = TransferPipe(pipe.client, nullptr, 512,
 			std::chrono::steady_clock::now() + std::chrono::milliseconds(20), idle, deferred);
 		Check(read.error == ERROR_TIMEOUT && read.quarantined

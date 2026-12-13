@@ -28,7 +28,6 @@ import :Theme;
 
 import Inkeys.Conv.Color;
 import Inkeys.Helper.Thread;
-import Inkeys.Business.ComponentActions;
 import Inkeys.Input.MouseHook;
 import Inkeys.Other.Config;
 import Inkeys.Window;
@@ -41,6 +40,7 @@ import Inkeys.UI.UI3.Material;
 import Inkeys.UI.StartupPlacement;
 import Inkeys.UI.Bar.LogoAppearance;
 import Inkeys.Plugin.BarCatalog;
+import Inkeys.Plugin.Policy;
 
 using namespace Inkeys::UI::UI3;
 
@@ -193,6 +193,13 @@ namespace Inkeys::UI::Bar
 			~PluginCatalogListener() { Clear(); }
 			void Clear() { Inkeys::Plugin::GlobalBarCatalog().SetChangeListener({}); }
 		} pluginCatalogListener;
+		// 策略开关同理：变化时只唤醒，主栏线程结束时撤掉。
+		struct PluginPolicyListener
+		{
+			PluginPolicyListener() { Inkeys::Plugin::GlobalPolicyCenter().SetChangeListener([] { NotifyPluginPolicyChanged(); }); }
+			~PluginPolicyListener() { Clear(); }
+			void Clear() { Inkeys::Plugin::GlobalPolicyCenter().SetChangeListener({}); }
+		} pluginPolicyListener;
 		barUISet.barButtonSet.InitializeBarLayout();
 		{
 			barUISet.barButtonSet.Load();
@@ -262,6 +269,7 @@ namespace Inkeys::UI::Bar
 		SetContentStateUpdatesReady(false);
 		// 退出阶段插件陆续撤掉组件，不再为它们唤醒正在收尾的界面线程。
 		pluginCatalogListener.Clear();
+		pluginPolicyListener.Clear();
 		// 先停止输入生产者，再由窗口线程撤销计时器、Raw Input 与 capture。
 		Keyboard::Stop();
 		Inkeys::Input::MouseHook::Stop();
@@ -278,7 +286,6 @@ namespace Inkeys::UI::Bar
 			!= Inkeys::UI::StartupPreview::BarStartupState::FirstFrameCommitted)
 			Inkeys::UI::StartupPreview::SetBarStartupState(
 				Inkeys::UI::StartupPreview::BarStartupState::StoppedBeforeReady);
-		Inkeys::Business::ShutdownComponentActions();
 
 		return;
 	}

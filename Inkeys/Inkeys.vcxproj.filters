@@ -528,8 +528,11 @@
     <ClInclude Include="Inkeys\Helper\FailedCleanupRealCases.h">
       <Filter>Modules\Inkeys\Helper</Filter>
     </ClInclude>
-    <ClInclude Include="Inkeys\Helper\NamedPipe.h">
-      <Filter>Modules\Inkeys\Helper</Filter>
+    <ClInclude Include="Inkeys\Plugin\Builtin\IslandCaller\NamedPipe.h">
+      <Filter>Modules\Inkeys\Plugin</Filter>
+    </ClInclude>
+    <ClInclude Include="Inkeys\Plugin\Builtin\BuiltinEntries.h">
+      <Filter>Modules\Inkeys\Plugin</Filter>
     </ClInclude>
     <ClInclude Include="IdtOther.h">
       <Filter>头文件</Filter>
@@ -1967,6 +1970,12 @@
     <ClCompile Include="Inkeys\Plugin\Plugin.Settings.cpp">
       <Filter>Modules\Inkeys\Plugin</Filter>
     </ClCompile>
+    <ClCompile Include="Inkeys\Plugin\Plugin.Policy.cppm">
+      <Filter>Modules\Inkeys\Plugin</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\Plugin\Plugin.Policy.cpp">
+      <Filter>Modules\Inkeys\Plugin</Filter>
+    </ClCompile>
     <ClCompile Include="Inkeys\Plugin\Plugin.Runtime.cppm">
       <Filter>Modules\Inkeys\Plugin</Filter>
     </ClCompile>
@@ -1977,6 +1986,21 @@
       <Filter>Modules\Inkeys\Plugin</Filter>
     </ClCompile>
     <ClCompile Include="Inkeys\Plugin\Plugin.Host.cpp">
+      <Filter>Modules\Inkeys\Plugin</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\Plugin\Plugin.Managed.cppm">
+      <Filter>Modules\Inkeys\Plugin</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\Plugin\Plugin.Managed.cpp">
+      <Filter>Modules\Inkeys\Plugin</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\Plugin\Plugin.Builtin.cppm">
+      <Filter>Modules\Inkeys\Plugin</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\Plugin\Plugin.Builtin.cpp">
+      <Filter>Modules\Inkeys\Plugin</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\Plugin\Builtin\IslandCaller\IslandCaller.cpp">
       <Filter>Modules\Inkeys\Plugin</Filter>
     </ClCompile>
     <ClCompile Include="Inkeys\UI\StartupPreview\StartupPreview.State.cppm">
@@ -2154,9 +2178,6 @@
       <Filter>Modules\Inkeys\Helper</Filter>
     </ClCompile>
     <ClCompile Include="Inkeys\Helper\Helper.ProcessScheduling.cppm">
-      <Filter>Modules\Inkeys\Helper</Filter>
-    </ClCompile>
-    <ClCompile Include="Inkeys\Helper\Helper.SecRandom.cppm">
       <Filter>Modules\Inkeys\Helper</Filter>
     </ClCompile>
     <ClCompile Include="Inkeys\Helper\Helper.Thread.cppm">
@@ -3329,15 +3350,6 @@
     <None Include="src\UI\compAltF4.svg">
       <Filter>资源文件</Filter>
     </None>
-    <None Include="src\UI\compRollCallQuick.svg">
-      <Filter>资源文件</Filter>
-    </None>
-    <None Include="src\UI\compRollCallQuick2.svg">
-      <Filter>资源文件</Filter>
-    </None>
-    <None Include="src\UI\compRollCallQuickCompat.svg">
-      <Filter>资源文件</Filter>
-    </None>
     <None Include="src\UI\compNamePicker.svg">
       <Filter>资源文件</Filter>
     </None>
@@ -3348,6 +3360,21 @@
       <Filter>资源文件</Filter>
     </None>
     <None Include="src\UI\compClassSwap.svg">
+      <Filter>资源文件</Filter>
+    </None>
+    <None Include="Inkeys\Plugin\Builtin\IslandCaller\plugin.json">
+      <Filter>资源文件</Filter>
+    </None>
+    <None Include="Inkeys\Plugin\Builtin\IslandCaller\settings.json">
+      <Filter>资源文件</Filter>
+    </None>
+    <None Include="Inkeys\Plugin\Builtin\IslandCaller\icons\call.svg">
+      <Filter>资源文件</Filter>
+    </None>
+    <None Include="PluginBootstrap\Inkeys.PluginBootstrap.csproj">
+      <Filter>资源文件</Filter>
+    </None>
+    <None Include="PluginBootstrap\Bootstrap.cs">
       <Filter>资源文件</Filter>
     </None>
     <None Include="src\UI\barFreeze.svg">

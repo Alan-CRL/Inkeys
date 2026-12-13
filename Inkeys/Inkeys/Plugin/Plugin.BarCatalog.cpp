@@ -20,6 +20,7 @@
 module Inkeys.Plugin.BarCatalog;
 
 import Inkeys.Plugin.Manifest;
+import Inkeys.Plugin.Catalog;
 
 namespace Inkeys::Plugin
 {
@@ -373,16 +374,10 @@ namespace Inkeys::Plugin
 		const fs::path relative(std::u8string(relativePathUtf8.begin(), relativePathUtf8.end()));
 		// 逐级检查插件目录之内的每一段：出现符号链接或目录联接就拒绝，免得图标路径被引到插件目录之外。
 		// 插件目录本身不查（开发加载时它可以是联接）。
-		fs::path current = pluginDirectory;
-		for (auto segment = relative.begin(); segment != relative.end();)
-		{
-			current /= *segment;
-			const bool last = ++segment == relative.end();
-			std::error_code error;
-			const fs::file_type type = fs::symlink_status(current, error).type();
-			if (type == fs::file_type::symlink || type == fs::file_type::junction) return IconFailure(BarIconError::ReparsePoint);
-			if (error || type != (last ? fs::file_type::regular : fs::file_type::directory)) return IconFailure(BarIconError::NotFound);
-		}
+		const ContainedPath contained = CheckContainedPath(pluginDirectory, relative, fs::file_type::regular);
+		if (contained == ContainedPath::ReparsePoint) return IconFailure(BarIconError::ReparsePoint);
+		if (contained != ContainedPath::Ok) return IconFailure(BarIconError::NotFound);
+		const fs::path current = pluginDirectory / relative;
 
 		const std::size_t limit = svg ? MaxBarSvgBytes : MaxBarPngBytes;
 		std::error_code error;
@@ -393,5 +388,15 @@ namespace Inkeys::Plugin
 		auto bytes = ReadWholeFile(current, limit, tooLarge);
 		if (!bytes) return IconFailure(tooLarge ? BarIconError::TooLarge : BarIconError::ReadFailed);
 		return svg ? ParseSvg(std::move(*bytes)) : ParsePng(*bytes);
+	}
+
+	BarIconResult ParseBarIconData(std::string_view relativePathUtf8, std::string bytes)
+	{
+		// 与读文件相同的路径、类型、大小与内容校验，只是不碰文件系统。
+		if (!IsSafeRelativePath(relativePathUtf8)) return IconFailure(BarIconError::UnsafePath);
+		const bool svg = HasExtension(relativePathUtf8, ".svg");
+		if (!svg && !HasExtension(relativePathUtf8, ".png")) return IconFailure(BarIconError::UnsupportedType);
+		if (bytes.size() > (svg ? MaxBarSvgBytes : MaxBarPngBytes)) return IconFailure(BarIconError::TooLarge);
+		return svg ? ParseSvg(std::move(bytes)) : ParsePng(bytes);
 	}
 }
