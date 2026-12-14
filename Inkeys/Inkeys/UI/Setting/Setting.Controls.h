@@ -270,8 +270,11 @@ namespace Inkeys::UI::Setting::Design
 	ToggleNavigationResult ToggleNavigationRow(const char* id, const char* title, const char* description,
 		const char* glyph, bool* toggle, const char* chipText = nullptr, ChipTone tone = ChipTone::Neutral,
 		ImTextureID iconTexture = 0, ImU32 iconTint = IM_COL32_WHITE);
-	// 一条与组件页相同的分割线（1 像素，DividerStrokeDefault），上下各留一点间距。
-	void Divider();
+	// 分割线（1 DIP，DividerStrokeDefault，与侧栏分割线同色）：与上一块的下缘、下一块的上缘各隔 DividerGap。
+	// 上一块须按设置行的惯例在底部留 RowGap（各种行、卡片、信息块都是）。gapBelow 为假时下方不留空隙，
+	// 用于下面紧接滚动区域的情形（组件页）。
+	inline constexpr float DividerGap = 5.0F;
+	void Divider(bool gapBelow = true);
 	// 水平居中、固定宽度（物理像素，超过可用宽度时取可用宽度）的 Filled 正文卡片与信息块（不带按钮）。
 	void CenteredTextCard(const char* id, const char* text, float widthPixels);
 	void CenteredNotice(const char* id, const char* title, const char* text, ImFluentInfoSeverity severity, float widthPixels);

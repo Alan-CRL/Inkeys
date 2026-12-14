@@ -2931,15 +2931,20 @@ namespace Inkeys::UI::Setting::Design
 		return result;
 	}
 
-	void Divider()
+	void Divider(bool gapBelow)
 	{
 		PageBlockScope motion("##divider");
 		const ImVec2 origin = ImGui::GetCursorScreenPos();
 		const float width = ImGui::GetContentRegionAvail().x;
-		const float top = std::floor(origin.y + Pixels(4.0F));
-		ImGui::GetWindowDrawList()->AddRectFilled({ origin.x, top }, { origin.x + width, top + Pixels(1.0F) },
+		// 上一块按惯例在底部留了 RowGap，光标在它下缘之下 RowGap 处：只补到 DividerGap。
+		const float top = std::floor(origin.y - Pixels(RowGap) + Pixels(DividerGap));
+		const float bottom = top + Pixels(1.0F);
+		ImGui::GetWindowDrawList()->AddRectFilled({ origin.x, top }, { origin.x + width, bottom },
 			ImFluent::GetColorU32(ImFluentCol_DividerStrokeDefault));
-		ImGui::Dummy({ width, Pixels(9.0F) + Pixels(RowGap) });
+		// 下一块从线下 DividerGap 处开始（gapBelow 为假时紧贴线下）；先用 Dummy 登记占位，再把光标放到准确位置，不带 ImGui 的行距。
+		const float next = std::floor(bottom + (gapBelow ? Pixels(DividerGap) : 0.0F));
+		ImGui::Dummy({ width, (std::max)(0.0F, next - origin.y) });
+		ImGui::SetCursorScreenPos({ origin.x, next });
 	}
 
 	void CenteredTextCard(const char* id, const char* text, float widthPixels)

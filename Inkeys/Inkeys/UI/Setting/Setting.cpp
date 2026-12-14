@@ -5227,12 +5227,11 @@ SettingSessionCoroutine RunSettingSession()
 					float componentPageBottom = 0.0F;
 					{
 						const float libraryWidth = ImGui::GetContentRegionAvail().x;
-						// 分割线与侧栏分割线同色、同为 1 DIP（按缩放换算成像素），宽度与下方卡片左右对齐。
+						// 预览块末尾的 Dummy 已含 RowGap，ImGui 又加了一次行距：先退回这次行距，分割线才按标准块间距（上方 5 DIP）排；
+						// 线下不留空隙，直接是组件库的滚动区域。宽度与下方卡片左右对齐。
+						ImGui::SetCursorScreenPos({ ImGui::GetCursorScreenPos().x, ImGui::GetCursorScreenPos().y - ImGui::GetStyle().ItemSpacing.y });
 						const ImVec2 dividerOrigin = ImGui::GetCursorScreenPos();
-						const float dividerTop = std::floor(dividerOrigin.y), dividerHeight = Design::Pixels(1.0F);
-						ImGui::GetWindowDrawList()->AddRectFilled({ dividerOrigin.x, dividerTop },
-							{ dividerOrigin.x + libraryWidth, dividerTop + dividerHeight }, Widgets::Color(ImFluentCol_DividerStrokeDefault));
-						ImGui::SetCursorScreenPos({ dividerOrigin.x, dividerTop + dividerHeight });
+						Design::Divider(false);
 						// 与其他页面一致：滚动区伸到正文窗口右缘与底边（滚动条贴窗口右缘），底部留白放进滚动内容。
 						// 子窗口裁剪取父级 ClipRect，先放宽到正文窗口外框，在 EndChild 后恢复。
 						const ImRect parentClip = ImGui::GetCurrentWindow()->ClipRect;
