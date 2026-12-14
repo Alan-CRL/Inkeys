@@ -6724,7 +6724,7 @@ namespace
 		constexpr const char* islandCallerDescription =
 			"在主栏上添加一个点名按钮，通过 IslandCaller 的 IpcLite 接口随机抽取学生。需要 ClassIsland 与开启了 IpcLite 的 IslandCaller。";
 		const Plugin plugins[] = {
-			{ "islandcaller", "IslandCaller", "1.1.0", islandCallerDescription, true, true },
+			{ "islandcaller", "IslandCaller", "1.0.0", islandCallerDescription, true, true },
 			{ "islandcaller-not-installed", "IslandCaller", "1.0.0", islandCallerDescription, true, false },
 			{ "hello", "Hello 示例插件", "0.2.0",
 				"Inkeys 插件 SDK 的示例：演示启动、就绪、退出回调，日志、路径、宿主信息、任务与定时器服务，主栏组件，以及声明式设置项。", false, true },
@@ -6772,8 +6772,28 @@ namespace
 						ImGui::PopStyleColor();
 						ImGui::SetCursorPos({ 40 * scale, 12 * scale });
 						Design::BeginScrollChild("##plugin-detail-page", { 860 * scale, 1080 * scale });
-						Design::PageHeader(plugin.name, plugin.version);
+						// 与 DrawDetail 一致：页头（名称 + 状态胶囊 + 版本）→ 控制块（启用开关、版本说明、安装按钮行）→ 分割线 → 介绍 → 分割线 → 页签。
+						Design::PageHeaderWithChip(plugin.name, plugin.version, plugin.installed ? (plugin.bundled ? "已加载（可更新）" : "已加载") : "未安装",
+							plugin.installed ? (plugin.bundled ? Design::ChipTone::Caution : Design::ChipTone::Success) : Design::ChipTone::Neutral);
+						if (plugin.installed)
+							changed |= Design::ToggleRow("##detail-enable", "启用此插件", "被自动禁用的插件在重新启用后，禁用记录会被清除。",
+								"\ue7e8", enabled, "下次启动时生效");
+						if (plugin.bundled)
+						{
+							const std::string versions = std::string("自带版本 1.2.0  ·  本地版本 ") + (plugin.installed ? plugin.version : "未安装")
+								+ "\n运行的是本地版本。插件可能通过自身的更新等功能获得比自带更新的版本，所以 Inkeys 不会自动用自带版本覆盖本地版本。";
+							Design::Notice("##detail-bundled", "内置第三方插件", versions.c_str(), ImFluentInfoSeverity_Informational);
+							if (!plugin.installed)
+								changed |= Design::ButtonGroupRow("##detail-package", "插件安装", "Inkeys 自带此插件的安装版，安装后即可启用。",
+									"\ue896", { { "install", "安装", true, false } }) >= 0;
+							else
+								changed |= Design::ButtonGroupRow("##detail-package", "插件安装",
+									"卸载会删除插件的程序文件，可以选择是否保留用户数据；升级或降级会用 Inkeys 自带的版本替换本地版本，用户数据保留。",
+									"\ue896", { { "uninstall", "卸载", false, false }, { "replace", "升级", true, false } }) >= 0;
+						}
+						Design::Divider();
 						Design::TextCard("##plugin-introduction-card", plugin.description);
+						Design::Divider();
 						changed |= Design::TabStrip("plugin-detail-tabs", { "插件设置", "插件属性" }, selected);
 						if (selected == 0)
 						{
@@ -6794,28 +6814,15 @@ namespace
 						}
 						else
 						{
-							if (plugin.bundled)
+							const auto copyRow = [&](const char* id, const char* title, const char* value)
 							{
-								// 与 DrawDetail 一致：版本说明、操作按钮（未安装时“安装”，已安装时“卸载”，版本不同时再加“升级”或“降级”）。
-								const std::string versions = std::string("自带版本 1.0.0  ·  本地版本 ") + (plugin.installed ? plugin.version : "未安装")
-									+ "\n运行的是本地版本。插件可能通过自身的更新等功能获得比自带更新的版本，所以 Inkeys 不会自动用自带版本覆盖本地版本。";
-								Design::Notice("##detail-bundled", "内置第三方插件", versions.c_str(), ImFluentInfoSeverity_Informational);
-								if (!plugin.installed)
-									changed |= Design::ButtonGroupRow("##detail-package", "插件安装", "Inkeys 自带此插件的安装版，安装后即可启用。",
-										"\ue896", { { "install", "安装", true, false } }) >= 0;
-								else
-									changed |= Design::ButtonGroupRow("##detail-package", "插件安装",
-										"卸载会删除插件的程序文件，可以选择是否保留用户数据；升级或降级会用 Inkeys 自带的版本替换本地版本，用户数据保留。",
-										"\ue896", { { "uninstall", "卸载", false, false }, { "replace", "降级", true, false } }) >= 0;
-							}
-							if (plugin.installed)
-								changed |= Design::ToggleRow("##detail-enable", "启用此插件", "被自动禁用的插件在重新启用后，禁用记录会被清除。",
-									"\ue7e8", enabled, "下次启动时生效");
+								changed |= Design::ButtonRow(id, title, value, "", "复制");
+							};
 							info("##detail-state", "状态", plugin.installed ? "已加载" : "未安装");
-							info("##detail-id", "插件 ID", plugin.bundled ? "hickorytrail.islandcaller" : "example.hello");
-							info("##detail-version", "版本", plugin.version);
-							info("##detail-author", "作者", plugin.bundled ? "AlanCRL、HickoryTrail" : "AlanCRL (Chen Runlin / Chen Yunlam) Studio");
-							info("##detail-sdk", "SDK 版本", "0.2.0");
+							copyRow("##detail-id", "插件 ID", plugin.bundled ? "hickorytrail.islandcaller" : "example.hello");
+							copyRow("##detail-version", "版本", plugin.version);
+							copyRow("##detail-author", "作者", plugin.bundled ? "AlanCRL, HickoryTrail" : "AlanCRL");
+							copyRow("##detail-sdk", "SDK 版本", "0.2.0");
 							if (plugin.installed)
 								changed |= Design::ButtonRow("##detail-folder", "所在目录",
 									plugin.bundled ? "D:\\Inkeys\\Inkeys\\Plugin\\hickorytrail.islandcaller" : "D:\\Inkeys\\Inkeys\\Plugin\\example.hello",
@@ -6827,6 +6834,84 @@ namespace
 					checks.Expect(!changed && selected == tab, "plugin detail page sample reports no change while idle");
 					std::cout << "[PluginDetail] saved " << path.string() << '\n';
 				}
+	}
+
+	// 插件概览页的版式样张：按 Setting.cpp 与 Setting.Plugins.cpp 的顺序画“内置插件”块（三张内置卡片的位置用导航行代替，
+	// 之后是 IslandCaller 行）与“第三方插件”块，服务关闭、开启各一张，深浅色各一套。与上面的样张一样只在设置了 INKEYS_PLUGIN_ROW_SHOTS 时运行。
+	void CapturePluginOverviewPages(Checks& checks, const std::array<FontData, 9>& sources, float scale, const std::filesystem::path& output)
+	{
+		for (bool dark : { false, true })
+			for (bool serviceOn : { false, true })
+			{
+				ImGuiSession session;
+				Design::ConfigureFreeTypeAtlas(*ImGui::GetIO().Fonts);
+				ImGui::GetStyle().FontScaleDpi = scale;
+				std::array<ImFont*, 2> fonts{};
+				for (int weight = 0; weight < 2; ++weight)
+				{
+					auto config = Design::FreeTypeTextFontConfig(false, Design::TextFontRole::Design, false);
+					fonts[weight] = ImGui::GetIO().Fonts->AddFontFromMemoryTTF(
+						const_cast<char*>(sources[weight].bytes.data()), static_cast<int>(sources[weight].bytes.size()),
+						Design::FontReferenceSize, &config);
+				}
+				auto iconConfig = Design::IconFontConfig(scale);
+				iconConfig.FontLoader = ImFontAtlasGetFontLoaderForStbTruetype();
+				auto* icons = ImGui::GetIO().Fonts->AddFontFromMemoryTTF(
+					const_cast<char*>(sources.back().bytes.data()), static_cast<int>(sources.back().bytes.size()),
+					Design::FontReferenceSize, &iconConfig);
+				ImGui::GetIO().FontDefault = fonts[0];
+				Design::BindTextFonts(fonts[0], fonts[1]); ImFluent::SetIconFont(icons); Design::ApplyPalette(dark);
+				bool changed = false, islandCaller = true, hello = true, broken = false;
+				const auto path = output / (std::string("plugin-overview-") + (serviceOn ? "on-" : "off-")
+					+ (dark ? "dark-" : "light-") + std::to_string(static_cast<int>(scale * 100)) + ".png");
+				const auto failures = SaveSettingFontComparison(path, scale, [&] {
+					Design::ConfigureRowAnimations(0, false, 1);
+					ImGui::SetNextWindowPos({ 0, 0 }); ImGui::SetNextWindowSize(ImGui::GetIO().DisplaySize);
+					ImGui::PushStyleColor(ImGuiCol_WindowBg, Design::PageSurface);
+					ImGui::Begin("##plugin-overview-root", nullptr, ImGuiWindowFlags_NoDecoration
+						| ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoScrollbar);
+					ImGui::PopStyleColor();
+					ImGui::SetCursorPos({ 40 * scale, 12 * scale });
+					Design::BeginScrollChild("##plugin-overview-page", { 860 * scale, 1080 * scale });
+					Design::PageHeader("插件");
+					Design::PageContentStart();
+					Design::SectionHeader("内置插件");
+					changed |= Design::NavigationRow("##ppt", "PPT演示助手 3 Lite", "20260101a\n为正在放映的 PowerPoint 与 WPS 演示提供联动与交互。", "\ue7f4");
+					changed |= Design::ToggleNavigationRow("##isc", "IslandCaller", "AlanCRL, HickoryTrail\n1.0.0", "\ue74c", &islandCaller,
+						"已加载", Design::ChipTone::Success).toggled;
+					Design::SectionHeader("第三方插件");
+					changed |= Design::Notice("##restart", "重启后生效", "第三方插件的改动需要重启 Inkeys 后才会生效。",
+						ImFluentInfoSeverity_Informational, "立即重启");
+					if (!serviceOn)
+					{
+						ImGui::Dummy({ 0.0F, Design::Pixels(40.0F) });
+						Design::CenteredGlyph("\ue74c", 64.0F, Design::TextPrimary);
+						Design::CenteredTextCard("##intro", "第三方插件可以为 Inkeys 增加新的功能，例如在主栏上添加按钮、与其他教学软件联动。"
+							"插件由第三方作者开发，放进插件目录后即可在这里查看、启用和设置。", Design::Pixels(560.0F));
+						Design::CenteredNotice("##risk", "启用第三方插件前请了解风险",
+							"第三方插件在 Inkeys 进程内运行，拥有与 Inkeys 完全相同的权限：可以读写你的文件、访问网络；启用超级置顶时还会一并获得相应权限。"
+							"插件出错可能导致 Inkeys 崩溃。请只启用来源可信的插件。", ImFluentInfoSeverity_Warning, Design::Pixels(560.0F));
+						const float available = ImGui::GetContentRegionAvail().x, width = Design::Pixels(Design::ButtonWidth("启用第三方插件"));
+						ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (available - width) * 0.5F);
+						changed |= Design::AccentButton("启用第三方插件###enable");
+					}
+					else
+					{
+						changed |= Design::ButtonGroupRow("##service", "第三方插件服务", "0.2.0", "\ue74c",
+							{ { "import", "导入插件", false, true }, { "folder", "插件目录", false, false }, { "disable", "禁用第三方插件", false, false } },
+							nullptr, Design::GetPalette().notice[ImFluentInfoSeverity_Informational], Design::Stroke) >= 0;
+						Design::Divider();
+						changed |= Design::ToggleNavigationRow("##hello", "Hello 示例插件", "AlanCRL\n0.2.0", "\ue74c", &hello,
+							"已启用，重启后加载", Design::ChipTone::Accent).navigate;
+						changed |= Design::ToggleNavigationRow("##broken", "示例：无法加载", "Someone\n1.0.0", "\ue74c", &broken,
+							"无法加载", Design::ChipTone::Critical).navigate;
+					}
+					ImGui::EndChild(); ImGui::End();
+				}, 6);
+				checks.Expect(failures == 0, "plugin overview page sample renders through the real WARP backend without a window");
+				checks.Expect(!changed, "plugin overview page sample reports no change while idle");
+				std::cout << "[PluginOverview] saved " << path.string() << '\n';
+			}
 	}
 
 	void CheckPageMotionOffscreen(Checks& checks, const std::array<FontData, 9>& sources, float scale)
@@ -9264,6 +9349,7 @@ int RunSettingDesignTests(bool copyOnly, bool eraserOnly, bool attentionOnly, bo
 			if ((scale == 1.0F || scale == 1.5F) && GetEnvironmentVariableW(L"INKEYS_PLUGIN_ROW_SHOTS", rowShots, MAX_PATH) != 0)
 				CapturePluginSettingRows(checks, sources, scale, rowShots);
 			if (scale == 1.0F && rowShots[0] != L'\0') CapturePluginDetailPages(checks, sources, scale, rowShots);
+			if (scale == 1.0F && rowShots[0] != L'\0') CapturePluginOverviewPages(checks, sources, scale, rowShots);
 			CheckSettingAttentionRows(checks,fonts,scale);
 			CheckDiagnosticCopyButtons(checks,fonts[0],fonts[1],scale);
 			CheckInputRowWrappers(checks,fonts,scale);

@@ -1330,11 +1330,19 @@
         "Empty": "Nu s-a găsit nicio extensie.",
         "DeveloperTag": "Încărcată pentru dezvoltare",
         "BuiltinSection": "Extensii integrate",
+        "ServiceTitle": "Serviciul extensiilor de la terți",
+        "Import": "Importă extensie",
+        "Disable": "Dezactivează extensiile de la terți",
+        "Introduction": "Extensiile de la terți adaugă funcții noi în Inkeys, de exemplu butoane în bara principală sau legătura cu alte programe pentru clasă. Sunt create de alți dezvoltatori; după ce o extensie este pusă în folderul extensiilor, o puteți vedea, activa și configura aici.",
+        "RestartTitle": "Se aplică după repornire",
+        "Restart": "Modificările extensiilor de la terți se aplică după repornirea Inkeys.",
+        "RestartNow": "Repornește acum",
         "State":
         {
           "Disabled": "Dezactivată",
           "PendingRestart": "Activată, se va încărca după repornire",
           "Loaded": "Încărcată",
+          "LoadedUpdatable": "Încărcată (actualizare disponibilă)",
           "Blocked": "Nu poate fi încărcată",
           "AutoDisabled": "Dezactivată automat",
           "RuntimeFailed": "Încărcare eșuată",
@@ -1430,6 +1438,7 @@
         "UseSection": "Utilizarea extensiei",
         "EnableTitle": "Activare extensie",
         "EnableDescription": "Când este dezactivat, prezentările PowerPoint și WPS nu mai sunt detectate.",
+        "PresentationSceneDescription": "Setați afișarea, poziția și scalarea comenzilor de pagină și a barei principale în timpul unei prezentări.",
         "Details": "Detalii",
         "BasicLogic":
         {

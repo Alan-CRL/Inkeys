@@ -1330,11 +1330,19 @@
         "Empty": "Không tìm thấy tiện ích nào.",
         "DeveloperTag": "chế độ phát triển",
         "BuiltinSection": "Tiện ích tích hợp sẵn",
+        "ServiceTitle": "Dịch vụ tiện ích bên thứ ba",
+        "Import": "Nhập tiện ích",
+        "Disable": "Tắt tiện ích bên thứ ba",
+        "Introduction": "Tiện ích bên thứ ba bổ sung tính năng mới cho Inkeys, chẳng hạn thêm nút trên thanh chính hoặc liên kết với phần mềm dạy học khác. Chúng do nhà phát triển khác tạo ra; khi một tiện ích được đặt vào thư mục tiện ích, bạn có thể xem, bật và thiết lập nó tại đây.",
+        "RestartTitle": "Có hiệu lực sau khi khởi động lại",
+        "Restart": "Các thay đổi về tiện ích bên thứ ba có hiệu lực sau khi khởi động lại Inkeys.",
+        "RestartNow": "Khởi động lại ngay",
         "State":
         {
           "Disabled": "Chưa bật",
           "PendingRestart": "Đã bật, sẽ tải sau khi khởi động lại",
           "Loaded": "Đã tải",
+          "LoadedUpdatable": "Đã tải (có bản cập nhật)",
           "Blocked": "Không thể tải",
           "AutoDisabled": "Đã bị tắt tự động",
           "RuntimeFailed": "Tải thất bại",
@@ -1430,6 +1438,7 @@
         "UseSection": "Sử dụng tiện ích",
         "EnableTitle": "Bật tiện ích",
         "EnableDescription": "Khi tắt, các bản trình chiếu PowerPoint và WPS sẽ không còn được phát hiện.",
+        "PresentationSceneDescription": "Thiết lập cách hiển thị, vị trí và tỉ lệ của nút lật trang và thanh chính khi trình chiếu.",
         "Details": "Giới thiệu chi tiết",
         "BasicLogic":
         {

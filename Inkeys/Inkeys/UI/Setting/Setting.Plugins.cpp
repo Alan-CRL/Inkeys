@@ -164,16 +164,29 @@ namespace Inkeys::UI::Setting::Plugins
 			return item.developer ? item.name + " (" + IA(Keys().DeveloperTag) + ")" : item.name;
 		}
 
-		// 列表行的说明分两行：版本与作者；状态与原因。
-		std::string ListDescription(const Host::ViewItem& item)
+		// 状态胶囊：概览页的条目与详情页的页头共用。灰：未安装、未启用；蓝：已启用待重启；绿：已加载；
+		// 黄：已加载但自带版本比本地新（可更新）；红：无法加载、加载失败、被自动禁用、运行中出错。
+		struct Chip
 		{
-			const auto& keys = Keys();
-			std::string description;
-			if (!item.version.empty()) description = IA(keys.Detail.Version) + " " + item.version;
-			if (!item.author.empty()) description += (description.empty() ? "" : "  ·  ") + item.author;
-			const std::string reason = ReasonText(item);
-			description += (description.empty() ? "" : "\n") + StateText(item) + (reason.empty() ? "" : ": " + reason);
-			return description;
+			std::string text;
+			Design::ChipTone tone = Design::ChipTone::Neutral;
+		};
+		Chip StatusChip(const Host::ViewItem& item)
+		{
+			const auto& state = Keys().State;
+			switch (item.state)
+			{
+			case Host::ItemState::NotInstalled: return { IA(state.NotInstalled), Design::ChipTone::Neutral };
+			case Host::ItemState::PendingRestart: return { IA(state.PendingRestart), Design::ChipTone::Accent };
+			case Host::ItemState::Loaded:
+				return item.bundledComparison > 0 ? Chip{ IA(state.LoadedUpdatable), Design::ChipTone::Caution }
+					: Chip{ IA(state.Loaded), Design::ChipTone::Success };
+			case Host::ItemState::Blocked:
+			case Host::ItemState::AutoDisabled:
+			case Host::ItemState::RuntimeFailed:
+			case Host::ItemState::Quarantined: return { StateText(item), Design::ChipTone::Critical };
+			default: return { IA(state.Disabled), Design::ChipTone::Neutral };
+			}
 		}
 
 		// 只读信息行：标题加一行值，没有操作控件。
@@ -381,77 +394,126 @@ namespace Inkeys::UI::Setting::Plugins
 		}
 	}
 
-	std::string DrawOverview(void (*queueWrite)(), ShellOpen shellOpen)
+	namespace
+	{
+		// 本次运行里改过需要重启才生效的东西（第三方插件服务、某个插件的开关、安装/卸载/升级/降级）：
+		// 第三方插件块上方一直显示“重启后生效”，直到重启。
+		bool restartNeeded = false;
+
+		// 进入概览页的第一帧请求一次后台重新扫描：本页连续绘制时帧号连续，断开即视为重新进入。
+		void RescanOnEnter()
+		{
+			static int lastFrame = -2;
+			const int frame = ImGui::GetFrameCount();
+			if (frame != lastFrame + 1) Host::RequestRescan();
+			lastFrame = frame;
+		}
+
+		// 一个插件在概览页的一行：标题后是状态胶囊，说明是作者与版本两行，右侧是启用开关与跳转箭头。
+		// 返回是否点开了详情；开关改动时写配置并记下需要重启。
+		bool DrawPluginRow(const Host::ViewItem& item, void (*queueWrite)())
+		{
+			const std::string rowId = std::string(item.builtin ? "##builtin-plugin-" : item.developer ? "##third-party-dev-" : "##third-party-")
+				+ item.id;
+			const Chip chip = StatusChip(item);
+			std::string description = item.author;
+			description += (description.empty() ? "" : "\n") + item.version;
+			// 开发加载的不走启用列表，内置插件没有开关；内置第三方插件没装或已请求卸载时也没有。
+			const bool hasToggle = !item.developer && !item.builtin && item.installed && !item.pendingUninstall;
+			bool enabled = item.enabled;
+			const auto result = Design::ToggleNavigationRow(rowId.c_str(), DisplayName(item).c_str(), description.c_str(), "\ue74c",
+				hasToggle ? &enabled : nullptr, chip.text.c_str(), chip.tone);
+			if (result.toggled && Host::SetPluginEnabled(item.id, enabled))
+			{
+				queueWrite();
+				restartNeeded = true;
+			}
+			return result.navigate;
+		}
+
+		// 版本串取宿主实现的接口版本（即支持的 SDK 版本）。
+		std::string SupportedSdkVersion()
+		{
+			const auto version = Inkeys::Plugin::HostAbiVersion();
+			return std::to_string(version.major) + "." + std::to_string(version.minor) + "." + std::to_string(version.patch);
+		}
+	}
+
+	std::string DrawBuiltinRows(void (*queueWrite)())
+	{
+		RescanOnEnter();
+		const std::shared_ptr<const Host::View> view = Host::Snapshot();
+		std::string opened;
+		// 内置插件与内置第三方插件都在“内置插件”块里，排在三张内置卡片之后；不受第三方插件服务开关影响。
+		for (const Host::ViewItem& item : view->items)
+		{
+			if (item.developer || !(item.builtin || item.bundled)) continue;
+			if (DrawPluginRow(item, queueWrite)) opened = DetailKey(item);
+		}
+		return opened;
+	}
+
+	std::string DrawOverview(void (*queueWrite)(), ShellOpen shellOpen, void (*requestRestart)())
 	{
 		const auto& keys = Keys();
-		// 进入本页的第一帧请求一次后台重新扫描：本页连续绘制时帧号连续，断开即视为重新进入。
-		static int lastFrame = -2;
-		const int frame = ImGui::GetFrameCount();
-		if (frame != lastFrame + 1) Host::RequestRescan();
-		lastFrame = frame;
-
+		RescanOnEnter();
 		const std::shared_ptr<const Host::View> view = Host::Snapshot();
 		std::string opened;
 
-		// 内置插件：编进 Inkeys，始终运行，不受下面第三方插件总开关的影响；总开关关闭时也列出。
-		const bool anyBuiltin = std::any_of(view->items.begin(), view->items.end(), [](const Host::ViewItem& item) { return item.builtin; });
-		if (anyBuiltin)
-		{
-			Design::SectionHeader(IA(keys.BuiltinSection).c_str());
-			for (const Host::ViewItem& item : view->items)
-			{
-				if (!item.builtin) continue;
-				const std::string rowId = "##builtin-plugin-" + item.id;
-				if (Design::NavigationRow(rowId.c_str(), item.name.c_str(), ListDescription(item).c_str(), "\ue74c"))
-					opened = DetailKey(item);
-			}
-		}
-
 		Design::SectionHeader(IA(keys.N).c_str());
+		if (restartNeeded && Design::Notice("##third-party-restart", IA(keys.RestartTitle).c_str(), IA(keys.Restart).c_str(),
+			ImFluentInfoSeverity_Informational, IA(keys.RestartNow).c_str()) && requestRestart)
+			requestRestart();
+
 		if (!view->moduleEnabled)
 		{
-			// 总开关关闭时，启用入口就是风险说明上的确认按钮：先看到风险，再决定启用。
-			if (Design::Notice("##third-party-risk", IA(keys.RiskTitle).c_str(), IA(keys.Risk).c_str(),
-				ImFluentInfoSeverity_Warning, IA(keys.Acknowledge).c_str()))
+			// 服务关闭：不列任何第三方插件，只给图标、介绍、风险警告与启用按钮。
+			const float blockWidth = Design::Pixels(560.0F);
+			// 与上面的块（标题或重启提示）拉开 40 DIP（行间距的 10 倍），让图标、介绍、警告与按钮自成一组。
+			ImGui::Dummy({ 0.0F, Design::Pixels(40.0F) });
+			Design::CenteredGlyph("\ue74c", 64.0F, Design::TextPrimary);
+			Design::CenteredTextCard("##third-party-introduction", IA(keys.Introduction).c_str(), blockWidth);
+			Design::CenteredNotice("##third-party-risk", IA(keys.RiskTitle).c_str(), IA(keys.Risk).c_str(), ImFluentInfoSeverity_Warning,
+				blockWidth);
+			const std::string label = IA(keys.EnableTitle);
+			const float available = ImGui::GetContentRegionAvail().x;
+			const float width = Design::Pixels(Design::ButtonWidth(label.c_str()));
+			ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (std::max)(0.0F, (available - width) * 0.5F));
+			if (Design::AccentButton((label + "###third-party-enable").c_str()) && Host::SetModuleEnabled(true))
 			{
-				if (Host::SetModuleEnabled(true)) queueWrite();
+				queueWrite();
+				restartNeeded = true;
 			}
+			return opened;
 		}
-		else
+
+		// 服务开启：最上面是服务块（蓝色信息块样式：图标、名称、支持的 SDK 版本，右侧三个按钮）。
+		const std::string sdkVersion = SupportedSdkVersion();
+		const int clicked = Design::ButtonGroupRow("##third-party-service", IA(keys.ServiceTitle).c_str(), sdkVersion.c_str(), "\ue74c",
+			{ { "import", IA(keys.Import), false, true }, { "folder", IA(keys.FolderTitle), false, false },
+				{ "disable", IA(keys.Disable), false, false } }, nullptr,
+			Design::GetPalette().notice[ImFluentInfoSeverity_Informational], Design::Stroke);
+		if (clicked == 1 && !view->root.empty()) shellOpen(view->root);
+		if (clicked == 2 && Host::SetModuleEnabled(false))
 		{
-			Design::Notice("##third-party-risk-enabled", IA(keys.RiskTitle).c_str(), IA(keys.Risk).c_str(),
-				ImFluentInfoSeverity_Warning);
-			bool enabled = true;
-			if (Design::ToggleRow("##third-party-enable", IA(keys.EnableTitle).c_str(), IA(keys.EnableDescription).c_str(),
-				"\ue7e8", enabled, IA(I18nKey.SettingsUI.Design.NextStartupRequired).c_str()))
-			{
-				if (Host::SetModuleEnabled(enabled)) queueWrite();
-			}
+			queueWrite();
+			restartNeeded = true;
 		}
 		if (view->skip != SkipReason::None)
 			Design::Notice("##third-party-skipped", IA(keys.SkippedTitle).c_str(),
 				IA(view->skip == SkipReason::SafeMode ? keys.SkippedSafeMode : keys.SkippedCrash).c_str(),
 				ImFluentInfoSeverity_Informational);
+		Design::Divider();
 
-		if (Design::ButtonRow("##third-party-folder", IA(keys.FolderTitle).c_str(), IA(keys.FolderDescription).c_str(),
-			"\ue838", IA(keys.Open).c_str()))
-		{
-			if (!view->root.empty()) shellOpen(view->root);
-		}
-
-		// 第三方列表不含内置插件。
-		const bool anyThirdParty = std::any_of(view->items.begin(), view->items.end(), [](const Host::ViewItem& item) { return !item.builtin; });
+		// 第三方列表不含内置插件与内置第三方插件（它们在上面的“内置插件”块里）。
+		const auto listed = [](const Host::ViewItem& item) { return !item.builtin && (!item.bundled || item.developer); };
+		const bool anyThirdParty = std::any_of(view->items.begin(), view->items.end(), listed);
 		if (!view->scanned) Design::InfoText(IA(keys.Scanning).c_str());
 		else if (!anyThirdParty) Design::InfoText(IA(keys.Empty).c_str());
 		else
 		{
 			for (const Host::ViewItem& item : view->items)
-			{
-				if (item.builtin) continue;
-				const std::string rowId = std::string(item.developer ? "##third-party-dev-" : "##third-party-") + item.id;
-				if (Design::NavigationRow(rowId.c_str(), DisplayName(item).c_str(), ListDescription(item).c_str(), "\ue74c"))
-					opened = DetailKey(item);
-			}
+				if (listed(item) && DrawPluginRow(item, queueWrite)) opened = DetailKey(item);
 		}
 		return opened;
 	}
@@ -465,7 +527,21 @@ namespace Inkeys::UI::Setting::Plugins
 		header.found = true;
 		header.title = DisplayName(*item);
 		header.subtitle = item->version;
+		const Chip chip = StatusChip(*item);
+		header.chip = chip.text;
+		header.chipTone = static_cast<int>(chip.tone);
 		return header;
+	}
+
+	std::string DisplayNameOf(const std::string& pluginId)
+	{
+		const std::shared_ptr<const Host::View> view = Host::Snapshot();
+		// 开发加载的条目排在前面，同 ID 时取它（与正在运行的那一份一致）。
+		for (const Host::ViewItem& item : view->items)
+			if (!item.builtin && item.id == pluginId) return item.name;
+		for (const Host::ViewItem& item : view->items)
+			if (item.id == pluginId) return item.name;
+		return pluginId;
 	}
 
 	bool FlushSettings(const std::string& pluginId)
@@ -510,12 +586,12 @@ namespace Inkeys::UI::Setting::Plugins
 		if (frame != detailTab.lastFrame + 1 || detailTab.key != pluginId)
 		{
 			detailTab.key = pluginId;
-			// 没安装的内置第三方插件没有可改的设置，直接打开“插件属性”（安装按钮在那里）。
-			detailTab.selected = item->installed ? 0 : 1;
+			detailTab.selected = 0;
 		}
 		detailTab.lastFrame = frame;
 
-		// 需要用户注意的状态放在最上面：不能加载、加载失败、被自动禁用、运行中出错。
+		// 页头（名称、状态胶囊、版本号）由设置页画。紧接着是需要用户注意的状态：不能加载、加载失败、被自动禁用、运行中出错，
+		// 下面给一个复制按钮，复制完整的状态与原因。
 		const bool attention = item->state == Host::ItemState::Blocked || item->state == Host::ItemState::RuntimeFailed
 			|| item->state == Host::ItemState::AutoDisabled || item->state == Host::ItemState::Quarantined;
 		if (attention)
@@ -524,9 +600,11 @@ namespace Inkeys::UI::Setting::Plugins
 			// 托管插件缺少 .NET 10 运行时：说明旁边给一个按钮，经设置页的后台队列打开微软的官方下载页。
 			const bool runtimeMissing = item->state == Host::ItemState::RuntimeFailed && item->runState == RunState::RuntimeMissing;
 			const std::string download = runtimeMissing ? IA(keys.DotnetDownload) : std::string();
-			if (Design::Notice("##third-party-state", StateText(*item).c_str(), reason.c_str(), ImFluentInfoSeverity_Warning,
+			if (Design::Notice("##third-party-state", StateText(*item).c_str(), reason.c_str(), ImFluentInfoSeverity_Critical,
 				runtimeMissing ? download.c_str() : nullptr) && runtimeMissing)
 				shellOpen(DotnetDownloadUrl);
+			const std::string copied = StateText(*item) + (reason.empty() ? std::string() : ": " + reason);
+			(void)Design::CopyButton("##third-party-state-copy", IA(I18nKey.Operate.Copy).c_str(), copied.c_str());
 		}
 		// 本次启动时暂存更新被拒绝或已回滚：插件仍在用旧版本。只是说明，不改变插件状态。
 		if (item->updateSkipped)
@@ -534,32 +612,26 @@ namespace Inkeys::UI::Setting::Plugins
 			std::string text = IA(detail.UpdateSkipped);
 			if (!item->updateSkippedDetail.empty()) text += " (" + item->updateSkippedDetail + ")";
 			Design::Notice("##third-party-update-skipped", IA(detail.UpdateSkippedTitle).c_str(), text.c_str(),
-				ImFluentInfoSeverity_Informational);
+				ImFluentInfoSeverity_Warning);
+			(void)Design::CopyButton("##third-party-update-skipped-copy", IA(I18nKey.Operate.Copy).c_str(), text.c_str());
 		}
-		DrawIntroduction(item->description);
 
-		std::vector<std::string> tabs{ IA(detail.SettingsTab), IA(detail.PropertiesTab) };
-		Design::TabStrip("plugin-detail-tabs", tabs, detailTab.selected);
-		if (detailTab.selected != 1)
+		// ---- 控制块：启用开关；内置第三方插件另有版本说明与安装/卸载/升级/降级 ----
+		// 开发加载的条目不走启用列表，内置插件没有启用开关，都不提供开关；内置第三方插件没安装或已请求卸载时也不提供。
+		if (!item->developer && !item->builtin && item->installed && !item->pendingUninstall)
 		{
-			// 与内置插件同 ID 的目录：设置取值归内置插件，这里不画可编辑的设置项，免得改到内置插件的设置。
-			if (item->builtinIdTaken)
+			bool enabled = item->enabled;
+			if (Design::ToggleRow("##third-party-plugin-enable", IA(detail.EnableTitle).c_str(),
+				IA(detail.EnableDescription).c_str(), "\ue7e8", enabled,
+				IA(I18nKey.SettingsUI.Design.NextStartupRequired).c_str()))
 			{
-				Design::Text(IA(keys.Settings.BuiltinConflict).c_str(), ImFluentTextStyle_Body, Design::TextSecondary);
-				return;
+				if (Host::SetPluginEnabled(item->id, enabled))
+				{
+					queueWrite();
+					restartNeeded = true;
+				}
 			}
-			// 设置取值属于本地安装：没安装时只给一句说明。
-			if (!item->installed)
-			{
-				Design::Text(IA(keys.Settings.NotInstalled).c_str(), ImFluentTextStyle_Body, Design::TextSecondary);
-				return;
-			}
-			// 插件声明的设置项。插件没加载时也可以查看和修改，只是没有通知，它下次加载时读到新值。
-			DrawSettings(item->id, queueSettingsWrite);
-			return;
 		}
-
-		// ---- 插件属性 ----
 		if (item->bundled)
 		{
 			// 自带版本与本地版本：运行的始终是本地版本，宿主不会自动用自带版本覆盖。
@@ -596,27 +668,53 @@ namespace Inkeys::UI::Setting::Plugins
 				if (clicked == 0) action = PackageAction::Uninstall;
 				else if (clicked == 1) action = PackageAction::Replace;
 			}
-			// 先标为“进行中”（防止连点），再交给后台队列；已在进行时什么都不做。
+			// 先标为“进行中”（防止连点），再交给后台队列；已在进行时什么都不做。安装、卸载、升级、降级都要重启才生效。
 			if (action && queuePackageAction && Host::BeginPackageOperation(item->id))
-				queuePackageAction(*action, item->id, item->name);
-		}
-
-		// 开发加载的条目不走启用列表，内置插件没有启用开关，都不提供开关；内置第三方插件没安装或已请求卸载时也不提供。
-		if (!item->developer && !item->builtin && item->installed && !item->pendingUninstall)
-		{
-			bool enabled = item->enabled;
-			if (Design::ToggleRow("##third-party-plugin-enable", IA(detail.EnableTitle).c_str(),
-				IA(detail.EnableDescription).c_str(), "\ue7e8", enabled,
-				IA(I18nKey.SettingsUI.Design.NextStartupRequired).c_str()))
 			{
-				if (Host::SetPluginEnabled(item->id, enabled)) queueWrite();
+				queuePackageAction(*action, item->id, item->name);
+				restartNeeded = true;
 			}
 		}
 
+		// ---- 介绍：前后各一条分割线 ----
+		if (!item->description.empty())
+		{
+			Design::Divider();
+			DrawIntroduction(item->description);
+		}
+		Design::Divider();
+
+		std::vector<std::string> tabs{ IA(detail.SettingsTab), IA(detail.PropertiesTab) };
+		Design::TabStrip("plugin-detail-tabs", tabs, detailTab.selected);
+		if (detailTab.selected != 1)
+		{
+			// 与内置插件同 ID 的目录：设置取值归内置插件，这里不画可编辑的设置项，免得改到内置插件的设置。
+			if (item->builtinIdTaken)
+			{
+				Design::Text(IA(keys.Settings.BuiltinConflict).c_str(), ImFluentTextStyle_Body, Design::TextSecondary);
+				return;
+			}
+			// 设置取值属于本地安装：没安装时只给一句说明。
+			if (!item->installed)
+			{
+				Design::Text(IA(keys.Settings.NotInstalled).c_str(), ImFluentTextStyle_Body, Design::TextSecondary);
+				return;
+			}
+			// 插件声明的设置项。插件没加载时也可以查看和修改，只是没有通知，它下次加载时读到新值。
+			DrawSettings(item->id, queueSettingsWrite);
+			return;
+		}
+
+		// ---- 插件属性：清单信息，值都可以复制 ----
+		const std::string copy = IA(I18nKey.Operate.Copy);
+		const auto copyRow = [&copy](const char* id, const std::string& title, const std::string& value)
+		{
+			if (Design::ButtonRow(id, title.c_str(), value.c_str(), "", copy.c_str())) ImGui::SetClipboardText(value.c_str());
+		};
 		InfoRow("##third-party-info-state", IA(detail.Status), StateText(*item), "");
-		InfoRow("##third-party-info-id", IA(detail.Id), item->id, "");
-		if (!item->version.empty()) InfoRow("##third-party-info-version", IA(detail.Version), item->version, "");
-		if (!item->author.empty()) InfoRow("##third-party-info-author", IA(detail.Author), item->author, "");
+		copyRow("##third-party-info-id", IA(detail.Id), item->id);
+		if (!item->version.empty()) copyRow("##third-party-info-version", IA(detail.Version), item->version);
+		if (!item->author.empty()) copyRow("##third-party-info-author", IA(detail.Author), item->author);
 		if (!item->url.empty())
 		{
 			if (IsWebUrl(item->url))
@@ -625,16 +723,16 @@ namespace Inkeys::UI::Setting::Plugins
 					IA(keys.Open).c_str()))
 					shellOpen(Widen(item->url));
 			}
-			else InfoRow("##third-party-info-url", IA(detail.Website), item->url, "");
+			else copyRow("##third-party-info-url", IA(detail.Website), item->url);
 		}
-		if (!item->sdk.empty()) InfoRow("##third-party-info-sdk", IA(detail.Sdk), item->sdk, "");
+		if (!item->sdk.empty()) copyRow("##third-party-info-sdk", IA(detail.Sdk), item->sdk);
 		if (!item->minHostVersion.empty())
-			InfoRow("##third-party-info-min-host", IA(detail.MinHost), item->minHostVersion, "");
+			copyRow("##third-party-info-min-host", IA(detail.MinHost), item->minHostVersion);
 		if (!item->capabilities.empty())
 		{
 			std::string joined;
 			for (const std::string& capability : item->capabilities) joined += (joined.empty() ? "" : ", ") + capability;
-			InfoRow("##third-party-info-capabilities", IA(detail.Capabilities), joined, "");
+			copyRow("##third-party-info-capabilities", IA(detail.Capabilities), joined);
 		}
 		// 内置插件的代码与资源在 Inkeys.exe 里，不显示插件目录（它的 Data 目录只在要用时才建）；没安装的也没有目录。
 		if (!item->builtin && item->installed && Design::ButtonRow("##third-party-info-folder", IA(detail.Folder).c_str(), Narrow(item->directory).c_str(),

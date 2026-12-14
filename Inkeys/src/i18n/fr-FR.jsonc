@@ -1330,11 +1330,19 @@
         "Empty": "Aucune extension trouvée.",
         "DeveloperTag": "Chargement développeur",
         "BuiltinSection": "Extensions intégrées",
+        "ServiceTitle": "Service des extensions tierces",
+        "Import": "Importer une extension",
+        "Disable": "Désactiver les extensions tierces",
+        "Introduction": "Les extensions tierces ajoutent de nouvelles fonctions à Inkeys, par exemple des boutons dans la barre principale ou une liaison avec d’autres logiciels de classe. Elles sont créées par d’autres développeurs ; une fois placée dans le dossier des extensions, une extension peut être consultée, activée et configurée ici.",
+        "RestartTitle": "Prend effet après redémarrage",
+        "Restart": "Les modifications des extensions tierces prennent effet après le redémarrage d’Inkeys.",
+        "RestartNow": "Redémarrer maintenant",
         "State":
         {
           "Disabled": "Non activée",
           "PendingRestart": "Activée, sera chargée au redémarrage",
           "Loaded": "Chargée",
+          "LoadedUpdatable": "Chargée (mise à jour disponible)",
           "Blocked": "Chargement impossible",
           "AutoDisabled": "Désactivée automatiquement",
           "RuntimeFailed": "Échec du chargement",
@@ -1430,6 +1438,7 @@
         "UseSection": "Utilisation de l’extension",
         "EnableTitle": "Activer l’extension",
         "EnableDescription": "Une fois désactivé, les diaporamas PowerPoint et WPS ne sont plus détectés.",
+        "PresentationSceneDescription": "Définissez l’affichage, la position et l’échelle des commandes de page et de la barre principale pendant un diaporama.",
         "Details": "En savoir plus",
         "BasicLogic":
         {

@@ -4937,6 +4937,8 @@ SettingSessionCoroutine RunSettingSession()
 					{
 						Design::PageHeader(IA(I18nKey.SettingsUI.PlugIn.N).c_str());
 						Design::PageContentStart();
+						// “内置插件”块：三张内置卡片，之后是内置第三方插件（IslandCaller）；都不受第三方插件服务开关影响。
+						Design::SectionHeader(IA(I18nKey.SettingsUI.PlugIn.ThirdParty.BuiltinSection).c_str());
 						// PPT 演示助手回到插件页：概览卡沿用版本号状态行与原 PluginFlag 纹理。
 						const wstring pptComVersion = GetPptComVersion();
 						const string pptStatus = pptComVersion.substr(0, 7) == L"Error: "
@@ -4956,10 +4958,19 @@ SettingSessionCoroutine RunSettingSession()
 							IA(I18nKey.SettingsUI.PlugIn.DesktopDrawpadBlocker.E).c_str(), 8,
 							settingPlugInTabEnum::tabPlugDDB);
 
-						// 第三方插件：风险说明与总开关、插件目录入口、列表；点某一行进入它的详情子页。
+						if (std::string opened = Inkeys::UI::Setting::Plugins::DrawBuiltinRows(QueueConfigWrite); !opened.empty())
+						{
+							settingThirdPartyPlugin = std::move(opened);
+							settingPlugInTab = settingPlugInTabEnum::tabThirdParty;
+						}
+
+						// 第三方插件块：服务关闭时是介绍、风险警告与启用按钮；开启时是服务块与插件列表。点某一行进入它的详情子页。
 						// 打开目录与网址走设置页已有的后台队列，不在渲染线程上调用 ShellExecute。
 						const auto pluginShellOpen = [](const std::wstring& target) { QueueShellExecute(target); };
-						if (std::string opened = Inkeys::UI::Setting::Plugins::DrawOverview(QueueConfigWrite, pluginShellOpen); !opened.empty())
+						// “立即重启”与侧栏的“重启软件”相同：直接重启，不另行确认。
+						const auto pluginRestart = [] { Inkeys::UI::Setting::Hide(); RestartProgram(); };
+						if (std::string opened = Inkeys::UI::Setting::Plugins::DrawOverview(QueueConfigWrite, pluginShellOpen, pluginRestart);
+							!opened.empty())
 						{
 							settingThirdPartyPlugin = std::move(opened);
 							settingPlugInTab = settingPlugInTabEnum::tabThirdParty;
@@ -4976,7 +4987,12 @@ SettingSessionCoroutine RunSettingSession()
 							settingPlugInTab = settingPlugInTabEnum::tabPlug1;
 							break;
 						}
-						renderPluginHeader(header.title.c_str(), header.subtitle.c_str());
+						// 页头：名称后同一行是状态胶囊，下面是版本号。
+						if (Design::IconButton("##plugin-back", "\ue72b"))
+							settingPlugInTab = settingPlugInTabEnum::tabPlug1;
+						Design::PageHeaderWithChip(header.title.c_str(), header.subtitle.c_str(), header.chip.c_str(),
+							static_cast<Design::ChipTone>(header.chipTone));
+						Design::PageContentStart();
 						// 插件设置项的取值写盘同样交给后台队列，退出时与配置写盘一样会排空。
 						Inkeys::UI::Setting::Plugins::DrawDetail(settingThirdPartyPlugin, QueueConfigWrite,
 							[](const std::wstring& target) { QueueShellExecute(target); },
@@ -5027,6 +5043,10 @@ SettingSessionCoroutine RunSettingSession()
 								Inkeys::config.PlugIn.PPTHelper.Enable = value;
 								QueueConfigWrite();
 							}, IA(I18nKey.SettingsUI.Design.NextStartupRequired).c_str());
+						// 放映时控件的显示、位置与缩放在“窗口与显示器 → 放映场景”里设置，这里给一个跳转。
+						if (Design::NavigationRow("##ppt-presentation-scene", IA(I18nKey.SettingsUI.Design.WindowPresentationScene).c_str(),
+							IA(ppt.PresentationSceneDescription).c_str(), "\ue786"))
+							navigateTo({ Design::PageId::Window, Design::Section::WindowPresentationScene });
 						break;
 					}
 
@@ -5287,7 +5307,7 @@ SettingSessionCoroutine RunSettingSession()
 					}
 
 					// 组件库目录：分类 1–6 与 Tab 1–6（内置组件、桌面操控……ClassIsland）一一对应；“全部”按此顺序连续排列。
-					// 插件注册的组件排在最后，归入分类 7（有插件组件时才有这一栏）。
+					// 插件注册的组件排在最后，每个插件一个分类（从 5 起），页签名是插件名称（有插件组件时才有这些栏）。
 					struct ComponentEntry
 					{
 						const char* id;
@@ -5317,27 +5337,29 @@ SettingSessionCoroutine RunSettingSession()
 					};
 					// 插件组件取自进程级目录，只在目录有增删时重取一次（取的是内存快照；设置页在共享渲染线程上，
 					// 这里不读盘、不调用插件）。目录变化时主栏一侧会请求设置页重画。
-					struct PluginLibraryEntry { std::string id, title, description; };
+					struct PluginLibraryEntry { std::string id, pluginId, title, description; };
 					static std::vector<PluginLibraryEntry> pluginLibrary;
 					static std::uint64_t pluginLibraryRevision = 0;
 					if (const auto revision = Inkeys::Plugin::GlobalBarCatalog().StructureRevision(); revision != pluginLibraryRevision)
 					{
 						pluginLibrary.clear();
 						for (const auto& item : Inkeys::Plugin::GlobalBarCatalog().Snapshot())
-							pluginLibrary.push_back({ item.id, utf16ToUtf8(item.title), utf16ToUtf8(item.description) });
+							pluginLibrary.push_back({ item.id, item.pluginId, utf16ToUtf8(item.title), utf16ToUtf8(item.description) });
 						pluginLibraryRevision = revision;
 					}
-					constexpr int pluginGroup = 5;
+					constexpr int firstPluginGroup = 5;
 					std::vector<ComponentEntry> entries(std::begin(builtinEntries), std::end(builtinEntries));
 					// 只列出桌面主栏实例确实登记为插件组件的那些：与内置组件撞号而被跳过的不列，
 					// 否则同一个 ID 会出现两张卡片。布局里的未知按钮不在目录里，这里自然不出现。
-					bool pluginEntries = false;
+					// 按插件第一次出现的顺序给每个插件分一个分类。
+					std::vector<std::string> pluginGroups;
 					for (const auto& item : pluginLibrary)
 					{
 						if (!buttons.PluginComponentState(item.id)) continue;
-						entries.push_back({ item.id.c_str(), pluginGroup, "\ue74c", item.title.c_str(), item.description.c_str(),
-							item.description.c_str(), nullptr, true });
-						pluginEntries = true;
+						auto group = std::find(pluginGroups.begin(), pluginGroups.end(), item.pluginId);
+						if (group == pluginGroups.end()) group = pluginGroups.insert(pluginGroups.end(), item.pluginId);
+						entries.push_back({ item.id.c_str(), firstPluginGroup + static_cast<int>(group - pluginGroups.begin()), "\ue74c",
+							item.title.c_str(), item.description.c_str(), item.description.c_str(), nullptr, true });
 					}
 					auto entryText = [](const ComponentEntry& entry, const char* field)
 					{
@@ -5381,8 +5403,8 @@ SettingSessionCoroutine RunSettingSession()
 					Design::SectionHeader(IA(component.AddSection).c_str());
 					std::vector<std::string> tabs{ IA(component.TabAll), IA(component.BuiltinSection), IA(component.TabDesktop),
 						"NamePicker", "ClassIsland" };
-					// 没有任何插件组件时不出现这一栏，页面与没有插件时完全一样。
-					if (pluginEntries) tabs.push_back(IA(component.PluginSection));
+					// 每个有组件的插件一栏，页签名是插件名称；没有任何插件组件时页面与没有插件时完全一样。
+					for (const std::string& pluginId : pluginGroups) tabs.push_back(Inkeys::UI::Setting::Plugins::DisplayNameOf(pluginId));
 					componentLibraryTab = std::clamp(componentLibraryTab, 0, static_cast<int>(tabs.size()) - 1);
 					Design::TabStrip("component-library-tabs", tabs, componentLibraryTab);
 					if (componentLibraryTab == 0)

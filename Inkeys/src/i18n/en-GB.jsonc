@@ -1330,11 +1330,19 @@
         "Empty": "No plugins found.",
         "DeveloperTag": "Developer-loaded",
         "BuiltinSection": "Built-in plugins",
+        "ServiceTitle": "Third-party plugin service",
+        "Import": "Import plugin",
+        "Disable": "Disable third-party plugins",
+        "Introduction": "Third-party plugins add new features to Inkeys, such as extra buttons on the main bar or links to other classroom software. They are made by other developers; once a plugin is placed in the plugin folder, you can view, enable and configure it here.",
+        "RestartTitle": "Takes effect after restart",
+        "Restart": "Changes to third-party plugins take effect after Inkeys restarts.",
+        "RestartNow": "Restart now",
         "State":
         {
           "Disabled": "Not enabled",
           "PendingRestart": "Enabled, loads after restart",
           "Loaded": "Loaded",
+          "LoadedUpdatable": "Loaded (update available)",
           "Blocked": "Cannot load",
           "AutoDisabled": "Automatically disabled",
           "RuntimeFailed": "Failed to load",
@@ -1430,6 +1438,7 @@
         "UseSection": "Using the plugin",
         "EnableTitle": "Enable plugin",
         "EnableDescription": "When off, PowerPoint and WPS slideshows are no longer detected.",
+        "PresentationSceneDescription": "Set how the page controls and main bar are shown, placed and scaled during a slide show.",
         "Details": "Learn more",
         "BasicLogic":
         {

@@ -1330,11 +1330,19 @@
         "Empty": "没有发现插件。",
         "DeveloperTag": "开发加载",
         "BuiltinSection": "内置插件",
+        "ServiceTitle": "第三方插件服务",
+        "Import": "导入插件",
+        "Disable": "禁用第三方插件",
+        "Introduction": "第三方插件可以为 Inkeys 增加新的功能，例如在主栏上添加按钮、与其他教学软件联动。插件由第三方作者开发，放进插件目录后即可在这里查看、启用和设置。",
+        "RestartTitle": "重启后生效",
+        "Restart": "第三方插件的改动需要重启 Inkeys 后才会生效。",
+        "RestartNow": "立即重启",
         "State":
         {
           "Disabled": "未启用",
           "PendingRestart": "已启用，重启后加载",
           "Loaded": "已加载",
+          "LoadedUpdatable": "已加载（可更新）",
           "Blocked": "无法加载",
           "AutoDisabled": "已被自动禁用",
           "RuntimeFailed": "加载失败",
@@ -1430,6 +1438,7 @@
         "UseSection": "使用插件",
         "EnableTitle": "启用插件",
         "EnableDescription": "关闭后将不再识别 PowerPoint 与 WPS 的放映。",
+        "PresentationSceneDescription": "设置放映时翻页控件与主栏的显示、位置和缩放。",
         "Details": "详细介绍",
         "BasicLogic":
         {

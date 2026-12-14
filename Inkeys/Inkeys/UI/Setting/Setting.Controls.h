@@ -211,8 +211,10 @@ namespace Inkeys::UI::Setting::Design
 		bool accent = false;
 		bool disabled = false;
 	};
+	// fill / border 默认是普通卡片；传信息块的底色即可画成“蓝色信息块 + 按钮组”。
 	int ButtonGroupRow(const char* id, const char* title, const char* description,
-		const char* glyph, std::initializer_list<ButtonSpec> buttons, const char* note = nullptr);
+		const char* glyph, std::initializer_list<ButtonSpec> buttons, const char* note = nullptr,
+		ImU32 fill = Card, ImU32 border = Stroke);
 	bool NavigationRow(const char* id, const char* title, const char* description,
 		const char* glyph, ImTextureID iconTexture = 0, ImU32 iconTint = IM_COL32_WHITE, const char* note = nullptr);
 	// 一行文字标签，选中项下方画强调色短下划线；一行放不下时换行。返回是否切换。
@@ -248,6 +250,33 @@ namespace Inkeys::UI::Setting::Design
 	bool Notice(const char* id, const char* title, const char* description,
 		ImFluentInfoSeverity severity = ImFluentInfoSeverity_Informational,
 		const char* actionLabel = nullptr);
+
+	// ---- 状态胶囊（与性能看板同一画法：浅色底、同色文字）----
+	enum class ChipTone { Neutral, Accent, Success, Caution, Critical };
+	[[nodiscard]] ImU32 ChipColor(ChipTone tone);
+	[[nodiscard]] float StatusChipWidth(const char* text);
+	// 在 position 处画一个胶囊，返回宽度（物理像素）。
+	float DrawStatusChip(ImDrawList* draw, const char* text, ImVec2 position, float height, ChipTone tone);
+	// 下一次 SettingRow（及基于它的各种行）在标题同一行的后面画一个状态胶囊，只作用一次。text 为空时不画。
+	void SetNextRowTitleChip(const char* text, ChipTone tone);
+	// 页头：大标题后同一行跟一个状态胶囊，下面是说明（版本号）。
+	void PageHeaderWithChip(const char* title, const char* description, const char* chipText, ChipTone tone);
+	// 列表行：标题后可带状态胶囊，右侧是开关（toggle 为空时不画）与跳转箭头。点开关只改开关，点行的其余部分跳转。
+	struct ToggleNavigationResult
+	{
+		bool navigate = false;
+		bool toggled = false;
+	};
+	ToggleNavigationResult ToggleNavigationRow(const char* id, const char* title, const char* description,
+		const char* glyph, bool* toggle, const char* chipText = nullptr, ChipTone tone = ChipTone::Neutral,
+		ImTextureID iconTexture = 0, ImU32 iconTint = IM_COL32_WHITE);
+	// 一条与组件页相同的分割线（1 像素，DividerStrokeDefault），上下各留一点间距。
+	void Divider();
+	// 水平居中、固定宽度（物理像素，超过可用宽度时取可用宽度）的 Filled 正文卡片与信息块（不带按钮）。
+	void CenteredTextCard(const char* id, const char* text, float widthPixels);
+	void CenteredNotice(const char* id, const char* title, const char* text, ImFluentInfoSeverity severity, float widthPixels);
+	// 水平居中的大图标（size 为 DIP）。
+	void CenteredGlyph(const char* glyph, float sizeDip, ImU32 color);
 	void ApplyScrollbars();
 	// 在渲染线程帧边界调用，不触碰字体、纹理、设备或持久化。
 	void ApplyPalette(bool darkMode = false, BackdropMode backdrop = BackdropMode::Solid);

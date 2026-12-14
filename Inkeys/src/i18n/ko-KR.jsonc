@@ -1330,11 +1330,19 @@
         "Empty": "플러그인을 찾지 못했습니다.",
         "DeveloperTag": "개발용 불러오기",
         "BuiltinSection": "기본 제공 플러그인",
+        "ServiceTitle": "타사 플러그인 서비스",
+        "Import": "플러그인 가져오기",
+        "Disable": "타사 플러그인 사용 안 함",
+        "Introduction": "타사 플러그인은 기본 표시줄에 단추를 추가하거나 다른 수업용 소프트웨어와 연동하는 등 Inkeys에 새 기능을 더합니다. 다른 개발자가 만든 플러그인을 플러그인 폴더에 넣으면 여기에서 확인하고 사용 설정하고 구성할 수 있습니다.",
+        "RestartTitle": "다시 시작한 후 적용",
+        "Restart": "타사 플러그인 변경 사항은 Inkeys를 다시 시작한 후 적용됩니다.",
+        "RestartNow": "지금 다시 시작",
         "State":
         {
           "Disabled": "사용 안 함",
           "PendingRestart": "사용 설정됨, 다시 시작한 후 불러옴",
           "Loaded": "불러옴",
+          "LoadedUpdatable": "로드됨(업데이트 가능)",
           "Blocked": "불러올 수 없음",
           "AutoDisabled": "자동으로 사용 중지됨",
           "RuntimeFailed": "불러오지 못함",
@@ -1430,6 +1438,7 @@
         "UseSection": "플러그인 사용",
         "EnableTitle": "플러그인 사용 설정",
         "EnableDescription": "끄면 PowerPoint 및 WPS 슬라이드 쇼를 더 이상 감지하지 않습니다.",
+        "PresentationSceneDescription": "슬라이드 쇼 중 페이지 넘김 컨트롤과 기본 표시줄의 표시, 위치, 크기를 설정합니다.",
         "Details": "자세히 보기",
         "BasicLogic":
         {

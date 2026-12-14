@@ -1330,11 +1330,19 @@
         "Empty": "No se encontraron complementos.",
         "DeveloperTag": "Carga de desarrollo",
         "BuiltinSection": "Complementos integrados",
+        "ServiceTitle": "Servicio de complementos de terceros",
+        "Import": "Importar complemento",
+        "Disable": "Desactivar complementos de terceros",
+        "Introduction": "Los complementos de terceros añaden funciones a Inkeys, como botones en la barra principal o la conexión con otros programas de clase. Los crean otros desarrolladores; cuando un complemento está en la carpeta de complementos, puedes verlo, activarlo y configurarlo aquí.",
+        "RestartTitle": "Se aplica tras reiniciar",
+        "Restart": "Los cambios en los complementos de terceros se aplican después de reiniciar Inkeys.",
+        "RestartNow": "Reiniciar ahora",
         "State":
         {
           "Disabled": "Desactivado",
           "PendingRestart": "Activado, se cargará tras reiniciar",
           "Loaded": "Cargado",
+          "LoadedUpdatable": "Cargado (actualización disponible)",
           "Blocked": "No se puede cargar",
           "AutoDisabled": "Desactivado automáticamente",
           "RuntimeFailed": "Error al cargar",
@@ -1430,6 +1438,7 @@
         "UseSection": "Uso del complemento",
         "EnableTitle": "Activar complemento",
         "EnableDescription": "Si se desactiva, ya no se detectarán las presentaciones de PowerPoint y WPS.",
+        "PresentationSceneDescription": "Configura cómo se muestran, colocan y escalan los controles de página y la barra principal durante una presentación.",
         "Details": "Más información",
         "BasicLogic":
         {

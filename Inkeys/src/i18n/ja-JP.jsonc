@@ -1330,11 +1330,19 @@
         "Empty": "プラグインが見つかりません。",
         "DeveloperTag": "開発用読み込み",
         "BuiltinSection": "内蔵プラグイン",
+        "ServiceTitle": "サードパーティ製プラグイン サービス",
+        "Import": "プラグインをインポート",
+        "Disable": "サードパーティ製プラグインを無効化",
+        "Introduction": "サードパーティ製プラグインは、メインバーへのボタン追加や他の授業用ソフトとの連携など、Inkeys に新しい機能を加えます。プラグインは他の開発者が作成したもので、プラグイン フォルダーに置くとここで確認、有効化、設定ができます。",
+        "RestartTitle": "再起動後に反映",
+        "Restart": "サードパーティ製プラグインの変更は Inkeys の再起動後に反映されます。",
+        "RestartNow": "今すぐ再起動",
         "State":
         {
           "Disabled": "無効",
           "PendingRestart": "有効（再起動後に読み込み）",
           "Loaded": "読み込み済み",
+          "LoadedUpdatable": "読み込み済み（更新あり）",
           "Blocked": "読み込めません",
           "AutoDisabled": "自動的に無効化されました",
           "RuntimeFailed": "読み込みに失敗しました",
@@ -1430,6 +1438,7 @@
         "UseSection": "プラグインの使用",
         "EnableTitle": "プラグインを有効化",
         "EnableDescription": "オフにすると、PowerPoint と WPS のスライドショーを検出しなくなります。",
+        "PresentationSceneDescription": "スライドショー中のページ送りコントロールとメインバーの表示、位置、拡大率を設定します。",
         "Details": "詳細",
         "BasicLogic":
         {

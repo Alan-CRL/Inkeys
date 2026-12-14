@@ -1333,11 +1333,19 @@ inline constexpr struct I18nKeyRoot
                 const char* Empty = "SettingsUI/PlugIn/ThirdParty/Empty";
                 const char* DeveloperTag = "SettingsUI/PlugIn/ThirdParty/DeveloperTag";
                 const char* BuiltinSection = "SettingsUI/PlugIn/ThirdParty/BuiltinSection";
+                const char* ServiceTitle = "SettingsUI/PlugIn/ThirdParty/ServiceTitle";
+                const char* Import = "SettingsUI/PlugIn/ThirdParty/Import";
+                const char* Disable = "SettingsUI/PlugIn/ThirdParty/Disable";
+                const char* Introduction = "SettingsUI/PlugIn/ThirdParty/Introduction";
+                const char* RestartTitle = "SettingsUI/PlugIn/ThirdParty/RestartTitle";
+                const char* Restart = "SettingsUI/PlugIn/ThirdParty/Restart";
+                const char* RestartNow = "SettingsUI/PlugIn/ThirdParty/RestartNow";
                 struct Node__SettingsUI__PlugIn__ThirdParty__State
                 {
                     const char* Disabled = "SettingsUI/PlugIn/ThirdParty/State/Disabled";
                     const char* PendingRestart = "SettingsUI/PlugIn/ThirdParty/State/PendingRestart";
                     const char* Loaded = "SettingsUI/PlugIn/ThirdParty/State/Loaded";
+                    const char* LoadedUpdatable = "SettingsUI/PlugIn/ThirdParty/State/LoadedUpdatable";
                     const char* Blocked = "SettingsUI/PlugIn/ThirdParty/State/Blocked";
                     const char* AutoDisabled = "SettingsUI/PlugIn/ThirdParty/State/AutoDisabled";
                     const char* RuntimeFailed = "SettingsUI/PlugIn/ThirdParty/State/RuntimeFailed";
@@ -1433,6 +1441,7 @@ inline constexpr struct I18nKeyRoot
                 const char* UseSection = "SettingsUI/PlugIn/PPTHelper/UseSection";
                 const char* EnableTitle = "SettingsUI/PlugIn/PPTHelper/EnableTitle";
                 const char* EnableDescription = "SettingsUI/PlugIn/PPTHelper/EnableDescription";
+                const char* PresentationSceneDescription = "SettingsUI/PlugIn/PPTHelper/PresentationSceneDescription";
                 const char* Details = "SettingsUI/PlugIn/PPTHelper/Details";
                 struct Node__SettingsUI__PlugIn__PPTHelper__BasicLogic
                 {

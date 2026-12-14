@@ -1330,11 +1330,19 @@
         "Empty": "找不到外掛程式。",
         "DeveloperTag": "開發載入",
         "BuiltinSection": "內建外掛程式",
+        "ServiceTitle": "第三方外掛程式服務",
+        "Import": "匯入外掛程式",
+        "Disable": "停用第三方外掛程式",
+        "Introduction": "第三方外掛程式可以為 Inkeys 增加新功能，例如在主列上新增按鈕、與其他教學軟體連動。外掛程式由第三方作者開發，放進外掛程式資料夾後即可在這裡檢視、啟用與設定。",
+        "RestartTitle": "重新啟動後生效",
+        "Restart": "第三方外掛程式的變更需要重新啟動 Inkeys 才會生效。",
+        "RestartNow": "立即重新啟動",
         "State":
         {
           "Disabled": "未啟用",
           "PendingRestart": "已啟用，重新啟動後載入",
           "Loaded": "已載入",
+          "LoadedUpdatable": "已載入（可更新）",
           "Blocked": "無法載入",
           "AutoDisabled": "已自動停用",
           "RuntimeFailed": "載入失敗",
@@ -1430,6 +1438,7 @@
         "UseSection": "使用外掛程式",
         "EnableTitle": "啟用外掛程式",
         "EnableDescription": "關閉後將不再偵測 PowerPoint 與 WPS 的放映。",
+        "PresentationSceneDescription": "設定放映時翻頁控制項與主列的顯示、位置與縮放。",
         "Details": "詳細介紹",
         "BasicLogic":
         {

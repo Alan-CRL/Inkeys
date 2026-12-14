@@ -1330,11 +1330,19 @@
         "Empty": "Eklenti bulunamadı.",
         "DeveloperTag": "geliştirme modu",
         "BuiltinSection": "Yerleşik eklentiler",
+        "ServiceTitle": "Üçüncü taraf eklenti hizmeti",
+        "Import": "Eklenti içe aktar",
+        "Disable": "Üçüncü taraf eklentileri kapat",
+        "Introduction": "Üçüncü taraf eklentiler Inkeys’e ana çubuğa düğme eklemek veya diğer ders yazılımlarıyla bağlantı kurmak gibi yeni özellikler katar. Başka geliştiriciler tarafından hazırlanır; bir eklenti eklenti klasörüne konduğunda burada görüntülenebilir, açılabilir ve ayarlanabilir.",
+        "RestartTitle": "Yeniden başlatınca geçerli olur",
+        "Restart": "Üçüncü taraf eklentilerdeki değişiklikler Inkeys yeniden başlatıldıktan sonra geçerli olur.",
+        "RestartNow": "Şimdi yeniden başlat",
         "State":
         {
           "Disabled": "Kapalı",
           "PendingRestart": "Açık, yeniden başlatınca yüklenecek",
           "Loaded": "Yüklendi",
+          "LoadedUpdatable": "Yüklendi (güncelleme var)",
           "Blocked": "Yüklenemiyor",
           "AutoDisabled": "Otomatik olarak devre dışı bırakıldı",
           "RuntimeFailed": "Yükleme başarısız",
@@ -1430,6 +1438,7 @@
         "UseSection": "Eklentiyi kullanma",
         "EnableTitle": "Eklentiyi aç",
         "EnableDescription": "Kapatıldığında PowerPoint ve WPS slayt gösterileri artık algılanmaz.",
+        "PresentationSceneDescription": "Slayt gösterisi sırasında sayfa denetimlerinin ve ana çubuğun görünümünü, konumunu ve ölçeğini ayarlayın.",
         "Details": "Ayrıntılar",
         "BasicLogic":
         {

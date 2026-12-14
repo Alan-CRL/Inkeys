@@ -1330,11 +1330,19 @@
         "Empty": "Nie znaleziono wtyczek.",
         "DeveloperTag": "Ładowanie deweloperskie",
         "BuiltinSection": "Wtyczki wbudowane",
+        "ServiceTitle": "Usługa wtyczek zewnętrznych",
+        "Import": "Importuj wtyczkę",
+        "Disable": "Wyłącz wtyczki zewnętrzne",
+        "Introduction": "Wtyczki zewnętrzne dodają do Inkeys nowe funkcje, na przykład przyciski na pasku głównym lub połączenie z innymi programami do zajęć. Tworzą je inni programiści; gdy wtyczka znajduje się w folderze wtyczek, możesz ją tutaj przejrzeć, włączyć i skonfigurować.",
+        "RestartTitle": "Zadziała po ponownym uruchomieniu",
+        "Restart": "Zmiany we wtyczkach zewnętrznych zaczną działać po ponownym uruchomieniu Inkeys.",
+        "RestartNow": "Uruchom ponownie teraz",
         "State":
         {
           "Disabled": "Wyłączona",
           "PendingRestart": "Włączona, zostanie załadowana po ponownym uruchomieniu",
           "Loaded": "Załadowana",
+          "LoadedUpdatable": "Załadowana (dostępna aktualizacja)",
           "Blocked": "Nie można załadować",
           "AutoDisabled": "Wyłączona automatycznie",
           "RuntimeFailed": "Ładowanie nie powiodło się",
@@ -1430,6 +1438,7 @@
         "UseSection": "Korzystanie z wtyczki",
         "EnableTitle": "Włącz wtyczkę",
         "EnableDescription": "Po wyłączeniu pokazy slajdów PowerPoint i WPS nie będą już wykrywane.",
+        "PresentationSceneDescription": "Ustaw wyświetlanie, położenie i skalę przycisków przewijania stron oraz paska głównego podczas pokazu slajdów.",
         "Details": "Szczegóły",
         "BasicLogic":
         {

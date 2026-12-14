@@ -58,7 +58,7 @@ export namespace Inkeys::Plugin::Host
 		std::string id;
 		std::string name;         // 已按界面语言取好
 		std::string description;
-		std::string author;       // 各作者的名字，以顿号连接；邮箱不进入视图
+		std::string author;       // 各作者的名字，以英文逗号加空格连接；邮箱不进入视图
 		std::string url;
 		std::string version;      // 清单不可读时为空
 		std::string sdk;

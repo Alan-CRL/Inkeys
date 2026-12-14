@@ -1330,11 +1330,19 @@
         "Empty": "Keine Plugins gefunden.",
         "DeveloperTag": "Für Entwicklung geladen",
         "BuiltinSection": "Integrierte Plugins",
+        "ServiceTitle": "Drittanbieter-Plugin-Dienst",
+        "Import": "Plugin importieren",
+        "Disable": "Drittanbieter-Plugins deaktivieren",
+        "Introduction": "Drittanbieter-Plugins erweitern Inkeys um neue Funktionen, etwa zusätzliche Schaltflächen in der Hauptleiste oder die Anbindung an andere Unterrichtssoftware. Sie stammen von anderen Entwicklern; liegt ein Plugin im Pluginordner, können Sie es hier ansehen, aktivieren und einrichten.",
+        "RestartTitle": "Wirksam nach Neustart",
+        "Restart": "Änderungen an Drittanbieter-Plugins werden nach einem Neustart von Inkeys wirksam.",
+        "RestartNow": "Jetzt neu starten",
         "State":
         {
           "Disabled": "Nicht aktiviert",
           "PendingRestart": "Aktiviert, wird nach Neustart geladen",
           "Loaded": "Geladen",
+          "LoadedUpdatable": "Geladen (Update verfügbar)",
           "Blocked": "Kann nicht geladen werden",
           "AutoDisabled": "Automatisch deaktiviert",
           "RuntimeFailed": "Laden fehlgeschlagen",
@@ -1430,6 +1438,7 @@
         "UseSection": "Plugin verwenden",
         "EnableTitle": "Plugin aktivieren",
         "EnableDescription": "Wenn deaktiviert, werden PowerPoint- und WPS-Bildschirmpräsentationen nicht mehr erkannt.",
+        "PresentationSceneDescription": "Legt Anzeige, Position und Skalierung der Seitensteuerung und der Hauptleiste während einer Präsentation fest.",
         "Details": "Details",
         "BasicLogic":
         {

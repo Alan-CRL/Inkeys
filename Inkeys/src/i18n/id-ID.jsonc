@@ -1330,11 +1330,19 @@
         "Empty": "Tidak ada plugin yang ditemukan.",
         "DeveloperTag": "mode pengembangan",
         "BuiltinSection": "Plugin bawaan",
+        "ServiceTitle": "Layanan plugin pihak ketiga",
+        "Import": "Impor plugin",
+        "Disable": "Nonaktifkan plugin pihak ketiga",
+        "Introduction": "Plugin pihak ketiga menambahkan fitur baru ke Inkeys, misalnya tombol di bilah utama atau tautan ke perangkat lunak kelas lainnya. Plugin dibuat oleh pengembang lain; setelah plugin diletakkan di folder plugin, Anda dapat melihat, mengaktifkan, dan mengaturnya di sini.",
+        "RestartTitle": "Berlaku setelah dimulai ulang",
+        "Restart": "Perubahan pada plugin pihak ketiga berlaku setelah Inkeys dimulai ulang.",
+        "RestartNow": "Mulai ulang sekarang",
         "State":
         {
           "Disabled": "Nonaktif",
           "PendingRestart": "Diaktifkan, akan dimuat setelah dimulai ulang",
           "Loaded": "Dimuat",
+          "LoadedUpdatable": "Dimuat (ada pembaruan)",
           "Blocked": "Tidak dapat dimuat",
           "AutoDisabled": "Dinonaktifkan otomatis",
           "RuntimeFailed": "Gagal dimuat",
@@ -1430,6 +1438,7 @@
         "UseSection": "Menggunakan plugin",
         "EnableTitle": "Aktifkan plugin",
         "EnableDescription": "Jika dimatikan, tayangan slide PowerPoint dan WPS tidak akan dideteksi lagi.",
+        "PresentationSceneDescription": "Atur tampilan, posisi, dan skala kontrol halaman serta bilah utama selama tayangan slide.",
         "Details": "Selengkapnya",
         "BasicLogic":
         {

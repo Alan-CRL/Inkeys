@@ -1330,11 +1330,19 @@
         "Empty": "Nenhum plugin encontrado.",
         "DeveloperTag": "Carregamento de desenvolvimento",
         "BuiltinSection": "Plugins integrados",
+        "ServiceTitle": "Serviço de plugins de terceiros",
+        "Import": "Importar plugin",
+        "Disable": "Desativar plugins de terceiros",
+        "Introduction": "Os plugins de terceiros adicionam recursos ao Inkeys, como botões na barra principal ou integração com outros programas de aula. Eles são feitos por outros desenvolvedores; quando um plugin está na pasta de plugins, você pode vê-lo, ativá-lo e configurá-lo aqui.",
+        "RestartTitle": "Vale após reiniciar",
+        "Restart": "Alterações nos plugins de terceiros passam a valer depois que o Inkeys for reiniciado.",
+        "RestartNow": "Reiniciar agora",
         "State":
         {
           "Disabled": "Desativado",
           "PendingRestart": "Ativado, será carregado após reiniciar",
           "Loaded": "Carregado",
+          "LoadedUpdatable": "Carregado (atualização disponível)",
           "Blocked": "Não é possível carregar",
           "AutoDisabled": "Desativado automaticamente",
           "RuntimeFailed": "Falha ao carregar",
@@ -1430,6 +1438,7 @@
         "UseSection": "Uso do plugin",
         "EnableTitle": "Ativar plugin",
         "EnableDescription": "Quando desativado, as apresentações do PowerPoint e do WPS deixam de ser detectadas.",
+        "PresentationSceneDescription": "Defina como os controles de página e a barra principal são exibidos, posicionados e dimensionados durante uma apresentação.",
         "Details": "Saiba mais",
         "BasicLogic":
         {

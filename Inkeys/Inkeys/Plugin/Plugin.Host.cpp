@@ -187,10 +187,10 @@ namespace Inkeys::Plugin::Host
 					const LocalizedText text = LocalizedTextFor(manifest, language);
 					item.name = Clip(text.name, 96);
 					item.description = Clip(text.description, 600);
-					// 只取名字，用顿号连接；邮箱任何界面都不显示，不放进视图。
+					// 只取名字，用英文逗号加空格连接（用户 2026-12-14）；邮箱任何界面都不显示，不放进视图。
 					for (const Author& author : manifest.authors)
 					{
-						if (!item.author.empty()) item.author += "、";
+						if (!item.author.empty()) item.author += ", ";
 						item.author += Clip(author.name, 64);
 					}
 					item.author = Clip(item.author, 240);
@@ -273,8 +273,8 @@ namespace Inkeys::Plugin::Host
 			{
 				const bool present = std::any_of(entries.begin(), entries.end(),
 					[&](const CatalogEntry& entry) { return _stricmp(entry.id.c_str(), state.id.c_str()) == 0; });
-				// 还没扫描过插件目录时不知道装没装，先不列出。
-				if (present || !scanned) continue;
+				// 启动时总会读一遍内置第三方插件的目录（总开关关着也读），所以这里不必等插件页的扫描。
+				if (present) continue;
 				ViewItem item = makeItem(state.placeholder, false, false);
 				fillBundled(item, state, state.placeholder);
 				item.installed = false;
@@ -742,23 +742,18 @@ namespace Inkeys::Plugin::Host
 		std::vector<CatalogEntry> found;
 		std::vector<std::pair<std::string, std::string>> incomplete;
 		std::vector<std::pair<std::string, std::string>> skipped;
-		if (loadThirdParty)
-		{
-			std::error_code error;
-			fs::directory_iterator iterator(root, fs::directory_options::skip_permission_denied, error);
-			for (const fs::directory_iterator end; !error && iterator != end; iterator.increment(error))
+		// 内置第三方插件属于内置插件（用户 2026-12-14 裁定）：不看总开关，但仍受安全模式、崩溃后跳过与自动禁用约束。
+		const bool loadBundled = decision.skip == SkipReason::None;
+		const auto applyStaged = [&](const fs::path& directory)
 			{
-				std::error_code ignored;
-				// 与扫描一致：插件目录本身是符号链接或目录联接的不处理。
-				if (iterator->symlink_status(ignored).type() != fs::file_type::directory) continue;
 				std::string detail;
 				std::vector<std::string> warnings;
-				const StagedResult result = ApplyStagedUpdate(iterator->path(), detail, &warnings);
-				const std::string name = Narrow(iterator->path().filename().wstring());
+				const StagedResult result = ApplyStagedUpdate(directory, detail, &warnings);
+				const std::string name = Narrow(directory.filename().wstring());
 				// 清理失败（删备份、删 .staged、回滚时删目录等）不影响结果判定，各记一条警告。
 				for (const std::string& warning : warnings)
 					Inkeys::Log::Warn(Inkeys::Log::Module::Plugin, "插件目录 {} 的暂存更新：{}", name, warning);
-				if (result == StagedResult::Nothing) continue;
+				if (result == StagedResult::Nothing) return;
 				if (result == StagedResult::Applied)
 					Inkeys::Log::Info(Inkeys::Log::Module::Plugin, "插件目录 {} 的暂存更新已应用", name);
 				else if (result == StagedResult::RollbackFailed)
@@ -774,15 +769,41 @@ namespace Inkeys::Plugin::Host
 						name, static_cast<int>(result), detail);
 					skipped.emplace_back(name, detail);
 				}
+			};
+		if (loadThirdParty)
+		{
+			std::error_code error;
+			fs::directory_iterator iterator(root, fs::directory_options::skip_permission_denied, error);
+			for (const fs::directory_iterator end; !error && iterator != end; iterator.increment(error))
+			{
+				std::error_code ignored;
+				// 与扫描一致：插件目录本身是符号链接或目录联接的不处理。
+				if (iterator->symlink_status(ignored).type() != fs::file_type::directory) continue;
+				applyStaged(iterator->path());
 			}
 			found = ScanPlugins(root, environment);
-			MarkIncompleteUpdates(found, incomplete);
-			// 内置第三方插件只剩 Data 的目录不进列表（见 ScanForDisplay）。
-			std::erase_if(found, [](const CatalogEntry& entry) { return entry.manifestMissing && FindBundledPlugin(entry.id); });
 		}
+		else
+		{
+			// 总开关关闭（或本次整体跳过）：只看内置第三方插件的目录。能加载时先应用它们的暂存更新；
+			// 即使不加载也读一遍，插件页的内置块要显示它们装没装、什么版本。
+			for (const BundledPlugin& plugin : BundledPlugins())
+			{
+				const fs::path directory = root / plugin.id;
+				std::error_code ignored;
+				if (fs::symlink_status(directory, ignored).type() != fs::file_type::directory) continue;
+				if (loadBundled) applyStaged(directory);
+				if (auto entry = InspectPluginDirectory(directory, environment)) found.push_back(std::move(*entry));
+			}
+		}
+		MarkIncompleteUpdates(found, incomplete);
+		// 内置第三方插件只剩 Data 的目录不进列表（见 ScanForDisplay）。
+		std::erase_if(found, [](const CatalogEntry& entry) { return entry.manifestMissing && FindBundledPlugin(entry.id); });
 		std::vector<BundledState> bundled = InspectBundled(root, environment);
+		// 按启用列表规划：总开关开着时 found 是全部目录；关着时 found 只有内置第三方插件，本次没有整体跳过就照样规划。
 		// 与内置插件同名的第三方目录在这里被标出、不进加载顺序。
-		const StartupLoadPlan plan = PlanStartupLoad(builtins, found, Inkeys::config.PlugIn.ThirdParty.Enabled.Snapshot(), loadThirdParty);
+		const StartupLoadPlan plan = PlanStartupLoad(builtins, found, Inkeys::config.PlugIn.ThirdParty.Enabled.Snapshot(),
+			loadThirdParty || loadBundled);
 
 		// 四、组装加载请求：内置插件在前，其次是按依赖顺序排好的已启用第三方插件，最后是开发加载的那一个。
 		std::vector<LoadRequest> requests;
@@ -863,6 +884,8 @@ namespace Inkeys::Plugin::Host
 		if (loadThirdParty)
 			Inkeys::Log::Info(Inkeys::Log::Module::Plugin, "插件模块已启用：发现 {} 个插件目录，本次加载 {} 个第三方插件",
 				found.size(), requests.size() - plan.builtin.size());
+		else if (requests.size() > plan.builtin.size())
+			Inkeys::Log::Info(Inkeys::Log::Module::Plugin, "第三方插件总开关未打开，本次只加载 {} 个内置第三方插件", requests.size() - plan.builtin.size());
 		Inkeys::Log::Info(Inkeys::Log::Module::Plugin, "内置插件 {} 个，本次加载 {} 个", builtins.size(), plan.builtin.size());
 		{
 			std::scoped_lock lock(hostMutex);

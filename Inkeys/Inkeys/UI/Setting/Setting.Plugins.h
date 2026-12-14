@@ -12,13 +12,19 @@ namespace Inkeys::UI::Setting::Plugins
 	// 下面两个函数的 pluginId 参数都是这个键。配置有改动时调用 queueWrite 排队写盘；
 	// 打开目录或网址经 shellOpen 交给设置页的后台队列，渲染线程自己不调用 ShellExecute。
 	using ShellOpen = void (*)(const std::wstring& target);
-	std::string DrawOverview(void (*queueWrite)(), ShellOpen shellOpen);
+	// requestRestart：“重启后生效”提示上的“立即重启”按钮。
+	std::string DrawOverview(void (*queueWrite)(), ShellOpen shellOpen, void (*requestRestart)());
+	// “内置插件”块里排在三张内置卡片之后的插件行（内置插件与内置第三方插件），不受第三方插件服务开关影响。
+	// 返回本帧被点开的插件的详情键；没有则为空串。
+	std::string DrawBuiltinRows(void (*queueWrite)());
 
 	// 详情子页的页头文字。插件已不在列表里时 found 为假，调用方应回到概览页。
 	struct DetailHeader
 	{
 		std::string title;
 		std::string subtitle;
+		std::string chip;  // 状态胶囊的文字
+		int chipTone = 0;  // Design::ChipTone
 		bool found = false;
 	};
 	DetailHeader GetDetailHeader(const std::string& pluginId);
@@ -46,6 +52,9 @@ namespace Inkeys::UI::Setting::Plugins
 	PackageOutcome RunPackageAction(PackageAction action, const std::string& pluginId, bool keepData);
 	// 用户在卸载确认框里取消：清掉“进行中”。
 	void CancelPackageAction(const std::string& pluginId);
+
+	// 插件的显示名称（按界面语言），组件页的插件页签用。插件不在视图里时返回插件 ID。
+	std::string DisplayNameOf(const std::string& pluginId);
 
 	// 把某个插件的设置项取值写盘。要写磁盘：由设置页的后台队列执行排队的写盘命令时调用，不得在渲染线程调用。
 	bool FlushSettings(const std::string& pluginId);
