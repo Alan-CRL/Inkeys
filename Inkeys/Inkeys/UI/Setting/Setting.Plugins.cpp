@@ -516,7 +516,12 @@ namespace Inkeys::UI::Setting::Plugins
 			{ { "import", IA(keys.Import), false, true }, { "folder", IA(keys.FolderTitle), false, false },
 				{ "disable", IA(keys.Disable), false, false } }, nullptr,
 			Design::GetPalette().notice[ImFluentInfoSeverity_Informational], Design::Stroke);
-		if (clicked == 1 && !view->root.empty()) shellOpen(view->root);
+		if (clicked == 1 && !view->root.empty())
+		{
+			// 还没装过任何插件时目录不存在，直接打开会静默失败；先补建再交给业务线程打开（同日志目录）。
+			(void)CreateDirectoryW(view->root.c_str(), nullptr);
+			shellOpen(view->root);
+		}
 		if (clicked == 2 && Host::SetModuleEnabled(false))
 		{
 			queueWrite();
