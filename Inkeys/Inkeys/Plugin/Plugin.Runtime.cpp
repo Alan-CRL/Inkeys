@@ -2289,9 +2289,12 @@ namespace Inkeys::Plugin
 				const auto declaration = SelfTestReadFile(directory / fs::path(inspected->manifest->settings).make_preferred());
 				settingsOk = declaration && ParseSettingsDeclaration(*declaration).declaration.has_value();
 			}
+			// 清单图标（插件页显示）要能通过与主栏组件图标相同的校验。
+			const bool iconOk = !inspected || !inspected->manifest || inspected->manifest->icon.empty()
+				|| ReadBarIconFile(directory, inspected->manifest->icon).icon.has_value();
 			const std::string message = "the bundled package " + std::string(bundled.id) + " installs into a Data-only directory and passes the directory checks"
 				" with its entry" + (detail.empty() ? std::string() : " (" + detail + ")");
-			check(written && applied == StagedResult::Applied && entryOk && settingsOk && fs::exists(keep, tempError)
+			check(written && applied == StagedResult::Applied && entryOk && settingsOk && iconOk && fs::exists(keep, tempError)
 				&& !fs::exists(directory / StagedDirectoryName, tempError), message.c_str());
 			fs::remove_all(tempRoot, tempError);
 		}

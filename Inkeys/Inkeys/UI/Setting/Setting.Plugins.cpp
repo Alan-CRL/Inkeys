@@ -5,11 +5,16 @@
 #include "../../../IdtI18n.h"
 #include "../../../IdtI18nKeys.g.h"
 #include <windows.h>
+#include <d3d11.h>
+#include <wrl/client.h>
+#include <lunasvg/lunasvg.h>
+#include "../../../additional/stbimage/stb_image.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <functional>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -22,6 +27,7 @@ import Inkeys.Plugin.Guard;
 import Inkeys.Plugin.Runtime;
 import Inkeys.Plugin.Settings;
 import Inkeys.Plugin.Host;
+import Inkeys.Plugin.BarCatalog;
 #include "Setting.Plugins.h"
 
 namespace Inkeys::UI::Setting::Plugins
@@ -409,11 +415,182 @@ namespace Inkeys::UI::Setting::Plugins
 			lastFrame = frame;
 		}
 
+		// ---- 插件图标（清单 icon，SVG 或 PNG）----
+		// 按行内图标位（24 DIP）的实际像素光栅化一次，上传成纹理缓存起来；只在渲染线程上用。
+		// 键是插件 ID（开发加载的另加前缀）；图标数据、像素尺寸或设备变了就重画，设备重建时整体清掉（ResetIconCache）。
+		struct IconTexture
+		{
+			const void* source = nullptr; // 图标数据的地址：重新扫描读到新的数据时换掉
+			int pixels = 0;
+			Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> view;
+			bool failed = false;          // 画不出来：同一份数据与尺寸不再重试，显示默认图标
+		};
+		std::map<std::string, IconTexture> iconTextures;
+		ID3D11Device* iconDevice = nullptr;
+		ID3D11Device* frameDevice = nullptr; // 本帧绘制插件行时用的设备，由 DrawBuiltinRows / DrawOverview 设置
+
+		// 按比例放进 pixels × pixels 的方格里，居中，四周透明。
+		void FitSize(double width, double height, int pixels, int& outWidth, int& outHeight)
+		{
+			const double scale = (std::min)(pixels / width, pixels / height);
+			outWidth = std::clamp(static_cast<int>(std::lround(width * scale)), 1, pixels);
+			outHeight = std::clamp(static_cast<int>(std::lround(height * scale)), 1, pixels);
+		}
+
+		// 输出预乘 BGRA（pixels × pixels）。
+		bool RasterizeSvg(const std::string& svg, int pixels, std::vector<std::uint8_t>& bgra)
+		{
+			const auto document = lunasvg::Document::loadFromData(svg);
+			if (!document || !(document->width() > 0.0F) || !(document->height() > 0.0F)) return false;
+			int width = 0, height = 0;
+			FitSize(document->width(), document->height(), pixels, width, height);
+			const lunasvg::Bitmap bitmap = document->renderToBitmap(width, height);
+			if (bitmap.isNull() || bitmap.width() != width || bitmap.height() != height) return false;
+			bgra.assign(static_cast<std::size_t>(pixels) * pixels * 4, 0);
+			const int left = (pixels - width) / 2, top = (pixels - height) / 2;
+			for (int y = 0; y < height; ++y)
+				std::copy_n(bitmap.data() + static_cast<std::size_t>(y) * bitmap.stride(), static_cast<std::size_t>(width) * 4,
+					bgra.data() + (static_cast<std::size_t>(top + y) * pixels + left) * 4);
+			return true;
+		}
+
+		// 一维区域平均的权重表：目标的每个像素覆盖源图上 [i·step, (i+1)·step) 这一段，按覆盖长度给相邻源像素加权。
+		// 缩小时每个源像素都按覆盖面积计入（细线不会漏掉）；放大时退化为最近邻的块状采样。
+		struct BoxWeights { int first = 0; std::vector<float> weights; };
+		std::vector<BoxWeights> BuildBoxWeights(int source, int target)
+		{
+			std::vector<BoxWeights> table(static_cast<std::size_t>(target));
+			const double step = static_cast<double>(source) / target;
+			for (int index = 0; index < target; ++index)
+			{
+				const double begin = index * step, end = (index + 1) * step;
+				const int first = (std::min)(static_cast<int>(std::floor(begin)), source - 1);
+				const int last = (std::min)(static_cast<int>(std::ceil(end)) - 1, source - 1);
+				BoxWeights& entry = table[static_cast<std::size_t>(index)];
+				entry.first = first;
+				for (int pixel = first; pixel <= (std::max)(first, last); ++pixel)
+				{
+					const double covered = (std::min)(end, pixel + 1.0) - (std::max)(begin, static_cast<double>(pixel));
+					entry.weights.push_back(static_cast<float>((std::max)(0.0, covered) / step));
+				}
+			}
+			return table;
+		}
+
+		// PNG 先解码成预乘颜色，再按两个方向分别做区域平均缩放。输出预乘 BGRA（pixels × pixels）。
+		bool RasterizePng(const std::vector<std::uint8_t>& png, int pixels, std::vector<std::uint8_t>& bgra)
+		{
+			if (png.empty() || png.size() > static_cast<std::size_t>(INT_MAX)) return false;
+			int sourceWidth = 0, sourceHeight = 0, channels = 0;
+			stbi_uc* decoded = stbi_load_from_memory(png.data(), static_cast<int>(png.size()), &sourceWidth, &sourceHeight, &channels, STBI_rgb_alpha);
+			if (!decoded || sourceWidth <= 0 || sourceHeight <= 0)
+			{
+				if (decoded) stbi_image_free(decoded);
+				return false;
+			}
+			// 主栏图标的校验已限制 PNG 宽高（MaxBarPngEdge），这里的像素数不会溢出。
+			std::vector<float> source(static_cast<std::size_t>(sourceWidth) * sourceHeight * 4);
+			for (std::size_t index = 0; index < source.size(); index += 4)
+			{
+				const float alpha = decoded[index + 3] / 255.0F;
+				source[index + 0] = decoded[index + 2] / 255.0F * alpha; // B
+				source[index + 1] = decoded[index + 1] / 255.0F * alpha; // G
+				source[index + 2] = decoded[index + 0] / 255.0F * alpha; // R
+				source[index + 3] = alpha;
+			}
+			stbi_image_free(decoded);
+
+			int width = 0, height = 0;
+			FitSize(sourceWidth, sourceHeight, pixels, width, height);
+			const std::vector<BoxWeights> columns = BuildBoxWeights(sourceWidth, width);
+			const std::vector<BoxWeights> rows = BuildBoxWeights(sourceHeight, height);
+			// 先横向：每一源行缩成 width 个像素。
+			std::vector<float> horizontal(static_cast<std::size_t>(width) * sourceHeight * 4, 0.0F);
+			for (int y = 0; y < sourceHeight; ++y)
+				for (int x = 0; x < width; ++x)
+				{
+					const BoxWeights& box = columns[static_cast<std::size_t>(x)];
+					float* out = horizontal.data() + (static_cast<std::size_t>(y) * width + x) * 4;
+					for (std::size_t tap = 0; tap < box.weights.size(); ++tap)
+					{
+						const float* in = source.data() + (static_cast<std::size_t>(y) * sourceWidth + box.first + tap) * 4;
+						for (int channel = 0; channel < 4; ++channel) out[channel] += in[channel] * box.weights[tap];
+					}
+				}
+			// 再纵向，写进方格中央。
+			bgra.assign(static_cast<std::size_t>(pixels) * pixels * 4, 0);
+			const int left = (pixels - width) / 2, top = (pixels - height) / 2;
+			for (int y = 0; y < height; ++y)
+			{
+				const BoxWeights& box = rows[static_cast<std::size_t>(y)];
+				for (int x = 0; x < width; ++x)
+				{
+					float sum[4]{};
+					for (std::size_t tap = 0; tap < box.weights.size(); ++tap)
+					{
+						const float* in = horizontal.data() + ((box.first + tap) * static_cast<std::size_t>(width) + x) * 4;
+						for (int channel = 0; channel < 4; ++channel) sum[channel] += in[channel] * box.weights[tap];
+					}
+					std::uint8_t* out = bgra.data() + (static_cast<std::size_t>(top + y) * pixels + left + x) * 4;
+					for (int channel = 0; channel < 4; ++channel)
+						out[channel] = static_cast<std::uint8_t>(std::clamp(std::lround(sum[channel] * 255.0F), 0L, 255L));
+				}
+			}
+			return true;
+		}
+
+		ImTextureID PluginIconTexture(const Host::ViewItem& item)
+		{
+			if (!item.icon || !frameDevice) return 0;
+			if (iconDevice != frameDevice)
+			{
+				iconTextures.clear();
+				iconDevice = frameDevice;
+			}
+			const Inkeys::Plugin::BarIcon& icon = *item.icon;
+			const void* source = icon.kind == Inkeys::Plugin::BarIconKind::Svg ? static_cast<const void*>(icon.svg.get()) : static_cast<const void*>(icon.png.get());
+			if (!source) return 0;
+			const int pixels = (std::max)(1, static_cast<int>(std::lround(Design::Pixels(24.0F))));
+			IconTexture& entry = iconTextures[(item.developer ? "dev:" : "") + item.id];
+			if (entry.source != source || entry.pixels != pixels)
+			{
+				entry = {};
+				entry.source = source;
+				entry.pixels = pixels;
+				std::vector<std::uint8_t> bgra;
+				const bool drawn = icon.kind == Inkeys::Plugin::BarIconKind::Svg ? RasterizeSvg(*icon.svg, pixels, bgra) : RasterizePng(*icon.png, pixels, bgra);
+				if (drawn)
+				{
+					// 光栅化结果是预乘的；设置页的 ImGui 按直通 alpha 混合，上传前换回直通。
+					for (std::size_t index = 0; index < bgra.size(); index += 4)
+					{
+						const unsigned alpha = bgra[index + 3];
+						for (std::size_t channel = 0; channel < 3; ++channel)
+							bgra[index + channel] = alpha ? static_cast<std::uint8_t>((std::min)(255u, (bgra[index + channel] * 255u + alpha / 2) / alpha)) : 0;
+					}
+					D3D11_TEXTURE2D_DESC desc{};
+					desc.Width = desc.Height = static_cast<UINT>(pixels);
+					desc.MipLevels = desc.ArraySize = 1;
+					desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+					desc.SampleDesc.Count = 1;
+					desc.Usage = D3D11_USAGE_IMMUTABLE;
+					desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+					const D3D11_SUBRESOURCE_DATA data{ bgra.data(), static_cast<UINT>(pixels) * 4, 0 };
+					Microsoft::WRL::ComPtr<ID3D11Texture2D> texture;
+					if (SUCCEEDED(frameDevice->CreateTexture2D(&desc, &data, texture.GetAddressOf())))
+						(void)frameDevice->CreateShaderResourceView(texture.Get(), nullptr, entry.view.GetAddressOf());
+				}
+				entry.failed = !entry.view;
+			}
+			return entry.view ? reinterpret_cast<ImTextureID>(entry.view.Get()) : 0;
+		}
+
 		// 一个插件在概览页的一行：标题后是状态胶囊，说明是作者与版本两行，右侧是启用开关与跳转箭头。
 		// 返回是否点开了详情；开关改动时写配置并记下需要重启。
 		bool DrawPluginRow(const Host::ViewItem& item, void (*queueWrite)())
 		{
-			const std::string rowId = std::string(item.builtin ? "##builtin-plugin-" : item.developer ? "##third-party-dev-" : "##third-party-")
+			// 前缀与 ID 之间用 ID 里不会出现的 ':' 分隔，开发条目 example.foo 与普通条目 dev-example.foo 不会撞名。
+			const std::string rowId = std::string(item.builtin ? "##builtin-plugin:" : item.developer ? "##third-party-dev:" : "##third-party:")
 				+ item.id;
 			const Chip chip = StatusChip(item);
 			std::string description = item.author;
@@ -421,8 +598,9 @@ namespace Inkeys::UI::Setting::Plugins
 			// 开发加载的不走启用列表，内置插件没有开关；内置第三方插件没装或已请求卸载时也没有。
 			const bool hasToggle = !item.developer && !item.builtin && item.installed && !item.pendingUninstall;
 			bool enabled = item.enabled;
+			// 有清单图标时画图标（保留原色），否则是默认的插件字形。
 			const auto result = Design::ToggleNavigationRow(rowId.c_str(), DisplayName(item).c_str(), description.c_str(), "\ue74c",
-				hasToggle ? &enabled : nullptr, chip.text.c_str(), chip.tone);
+				hasToggle ? &enabled : nullptr, chip.text.c_str(), chip.tone, PluginIconTexture(item));
 			if (result.toggled && Host::SetPluginEnabled(item.id, enabled))
 			{
 				queueWrite();
@@ -439,8 +617,15 @@ namespace Inkeys::UI::Setting::Plugins
 		}
 	}
 
-	std::string DrawBuiltinRows(void (*queueWrite)())
+	void ResetIconCache()
 	{
+		iconTextures.clear();
+		iconDevice = nullptr;
+	}
+
+	std::string DrawBuiltinRows(void (*queueWrite)(), ID3D11Device* device)
+	{
+		frameDevice = device;
 		RescanOnEnter();
 		const std::shared_ptr<const Host::View> view = Host::Snapshot();
 		std::string opened;
@@ -453,8 +638,9 @@ namespace Inkeys::UI::Setting::Plugins
 		return opened;
 	}
 
-	std::string DrawOverview(void (*queueWrite)(), ShellOpen shellOpen, void (*requestRestart)())
+	std::string DrawOverview(void (*queueWrite)(), ShellOpen shellOpen, void (*requestRestart)(), ID3D11Device* device)
 	{
+		frameDevice = device;
 		const auto& keys = Keys();
 		RescanOnEnter();
 		const std::shared_ptr<const Host::View> view = Host::Snapshot();

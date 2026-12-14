@@ -11,6 +11,7 @@
 #include <atomic>
 #include <cstdint>
 #include <filesystem>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -46,6 +47,9 @@ namespace Inkeys::Plugin::Host
 		std::vector<CatalogEntry> builtinEntries;   // 内置插件（启动时由资源里的清单判定，此后不变）
 		std::vector<CatalogEntry> entries;          // 最近一次扫描的结果
 		std::optional<CatalogEntry> developerEntry; // 本次开发加载的插件
+		// 清单图标（扫描时读入，发布视图时只拷贝指针）：目录条目按插件目录的完整路径，开发加载的另存一份。受 hostMutex 保护。
+		std::map<std::wstring, BarIcon> entryIcons;
+		std::optional<BarIcon> developerIcon;
 		SkipReason skip = SkipReason::None;
 		bool scanned = false;
 		std::shared_ptr<const View> view = std::make_shared<View>();
@@ -69,6 +73,7 @@ namespace Inkeys::Plugin::Host
 			std::optional<Version> version;        // 自带版本
 			bool pendingUpdate = false;            // 插件目录里有 .staged
 			bool pendingUninstall = false;         // 插件目录里有卸载标记
+			std::optional<BarIcon> icon;           // 自带清单的图标（来自宿主资源），未安装时的占位条目用它
 		};
 		std::vector<BundledState> bundledStates;
 		// 正在安装、卸载、升级或降级的内置第三方插件。受 hostMutex 保护。
@@ -77,6 +82,7 @@ namespace Inkeys::Plugin::Host
 		// 卸载标记：插件运行中被卸载时写在它的目录里，内容是 keep-data 或 remove-data；下次启动时在加载之前处理。
 		constexpr wchar_t UninstallMarkerName[] = L".uninstall";
 		constexpr char UninstallKeepData[] = "keep-data";
+		constexpr char UninstallRemoveData[] = "remove-data";
 
 		std::string Narrow(std::wstring_view text)
 		{
@@ -206,6 +212,10 @@ namespace Inkeys::Plugin::Host
 					}
 				}
 				if (item.name.empty()) item.name = entry.id;
+				// 内置插件的卡片用宿主自己的图标；其余按扫描时读入的清单图标。
+				if (developer) item.icon = developerIcon;
+				else if (!builtin)
+					if (const auto icon = entryIcons.find(entry.directory.wstring()); icon != entryIcons.end()) item.icon = icon->second;
 
 				// 与内置插件同名的第三方目录不会被加载，按 builtin 区分，免得它显示成内置插件的运行状态。
 				const auto status = std::find_if(running.begin(), running.end(), [&](const RunStatus& candidate)
@@ -277,6 +287,7 @@ namespace Inkeys::Plugin::Host
 				if (present) continue;
 				ViewItem item = makeItem(state.placeholder, false, false);
 				fillBundled(item, state, state.placeholder);
+				item.icon = state.icon;
 				item.installed = false;
 				item.enabled = false;
 				item.bundledComparison = 0;
@@ -405,6 +416,26 @@ namespace Inkeys::Plugin::Host
 			}
 		}
 
+		// 读出目录条目的清单图标：校验规则与主栏组件图标相同（插件目录之内、.svg 或 .png、大小上限、内容合法）。
+		// 读不出时只记一条警告，插件页显示默认图标。要读盘：只在启动序列与后台线程上调用。
+		std::optional<BarIcon> ReadEntryIcon(const CatalogEntry& entry)
+		{
+			if (!entry.manifest || entry.manifest->icon.empty() || entry.directory.empty()) return std::nullopt;
+			auto result = ReadBarIconFile(entry.directory, entry.manifest->icon);
+			if (!result.icon)
+				Inkeys::Log::Warn(Inkeys::Log::Module::Plugin, "插件 {} 的图标 {} 不可用（原因 {}）",
+					entry.id, entry.manifest->icon, static_cast<int>(result.error));
+			return std::move(result.icon);
+		}
+
+		std::map<std::wstring, BarIcon> ReadEntryIcons(const std::vector<CatalogEntry>& found)
+		{
+			std::map<std::wstring, BarIcon> icons;
+			for (const CatalogEntry& entry : found)
+				if (auto icon = ReadEntryIcon(entry)) icons.emplace(entry.directory.wstring(), std::move(*icon));
+			return icons;
+		}
+
 		// ---- 内置第三方插件 ----
 		// 求出每个内置第三方插件的自带清单判定结果与磁盘上的暂存、卸载标记。要读盘：只在启动序列与后台线程上调用。
 		std::vector<BundledState> InspectBundled(const fs::path& root, const HostEnvironment& environment)
@@ -425,6 +456,14 @@ namespace Inkeys::Plugin::Host
 					Inkeys::Log::Error(Inkeys::Log::Module::Plugin, "内置第三方插件 {} 的清单资源缺失", plugin.id);
 				}
 				if (state.placeholder.manifest) state.version = state.placeholder.manifest->version;
+				if (state.placeholder.manifest && !state.placeholder.manifest->icon.empty())
+				{
+					const std::string& relative = state.placeholder.manifest->icon;
+					auto parsed = ParseBarIconData(relative, ReadBundledFile(plugin, relative).value_or(std::string()));
+					if (parsed.icon) state.icon = std::move(parsed.icon);
+					else Inkeys::Log::Error(Inkeys::Log::Module::Plugin, "内置第三方插件 {} 的图标资源 {} 不可用（原因 {}）",
+						plugin.id, relative, static_cast<int>(parsed.error));
+				}
 				std::error_code error;
 				state.pendingUpdate = fs::symlink_status(directory / StagedDirectoryName, error).type() == fs::file_type::directory;
 				state.pendingUninstall = fs::symlink_status(directory / UninstallMarkerName, error).type() == fs::file_type::regular;
@@ -518,8 +557,8 @@ namespace Inkeys::Plugin::Host
 				if (ReadFile(file, buffer, sizeof(buffer) - 1, &read, nullptr)) content.assign(buffer, read);
 				CloseHandle(file);
 			}
-			// 读不出内容时按保留数据处理：宁可多留数据，不误删用户的设置。
-			const bool keepData = content.empty() || content.rfind(UninstallKeepData, 0) == 0;
+			// 只有完整写着 remove-data 才删数据；读不出、为空或残缺时都按保留数据处理：宁可多留数据，不误删用户的设置。
+			const bool keepData = content.rfind(UninstallRemoveData, 0) != 0;
 			std::string detail;
 			if (RemoveBundledFiles(directory, keepData, detail))
 			{
@@ -529,6 +568,12 @@ namespace Inkeys::Plugin::Host
 			Inkeys::Log::Warn(Inkeys::Log::Module::Plugin, "按上次的请求卸载插件 {} 没有完成，{}：{}", id,
 				atStartup ? "稍后打开插件页时再试" : "下次再试", detail);
 			return false;
+		}
+
+		bool HasUninstallMarker(const fs::path& directory)
+		{
+			std::error_code error;
+			return fs::symlink_status(directory / UninstallMarkerName, error).type() == fs::file_type::regular;
 		}
 
 		// 启动时处理卸载标记：插件运行中被卸载的，在这里（加载之前）删掉它的文件。不看总开关：只是删文件。
@@ -541,11 +586,32 @@ namespace Inkeys::Plugin::Host
 		}
 
 		// 插件本次运行中是否加载过（运行时里有它的记录）。加载过的 DLL 或程序集可能仍被占用，替换与删除都推迟到下次启动。
+		// 开发加载的同 ID 实例也算：--plugin-dev-dir 可能正指向这个插件目录。
 		bool InUseThisSession(std::string_view id)
 		{
 			const std::vector<RunStatus> running = RuntimeSnapshot();
 			return std::any_of(running.begin(), running.end(), [&](const RunStatus& status)
-				{ return !status.builtin && !status.developer && _stricmp(status.id.c_str(), std::string(id).c_str()) == 0; });
+				{ return !status.builtin && _stricmp(status.id.c_str(), std::string(id).c_str()) == 0; });
+		}
+
+		// 写卸载标记：先删掉已有的同名项（是链接时只删链接本身），再独占新建，不跟随链接去截断别处的文件。
+		bool WriteUninstallMarker(const fs::path& directory, bool keepData, std::string& detail)
+		{
+			const fs::path marker = directory / UninstallMarkerName;
+			if (!RemoveTreeNoFollow(marker, detail)) return false;
+			const HANDLE file = CreateFileW(marker.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+			if (file == INVALID_HANDLE_VALUE)
+			{
+				detail = "cannot write the uninstall marker: Win32 error " + std::to_string(GetLastError());
+				return false;
+			}
+			const std::string content = keepData ? UninstallKeepData : UninstallRemoveData;
+			DWORD written = 0;
+			const BOOL ok = WriteFile(file, content.data(), static_cast<DWORD>(content.size()), &written, nullptr);
+			const BOOL closed = CloseHandle(file);
+			if (ok && closed && written == content.size()) return true;
+			detail = "cannot write the uninstall marker";
+			return false;
 		}
 
 		// 重扫时再试启动时没删掉的卸载标记：只处理本次运行中没加载过、也没有操作在进行的插件。
@@ -559,11 +625,18 @@ namespace Inkeys::Plugin::Host
 				if (fs::symlink_status(directory / UninstallMarkerName, error).type() != fs::file_type::regular) continue;
 				const std::string id = plugin.id;
 				{
+					// 删除期间占住“进行中”，与安装、替换、卸载互斥（界面上这时也点不了）。
 					std::scoped_lock lock(hostMutex);
 					if (packageBusyIds.contains(id)) continue;
+					packageBusyIds.insert(id);
 				}
-				if (InUseThisSession(id)) continue;
-				if (ProcessUninstallMarker(directory, id, false)) GlobalSettingsStore().Remove(id);
+				try
+				{
+					if (!InUseThisSession(id) && ProcessUninstallMarker(directory, id, false)) GlobalSettingsStore().Remove(id);
+				}
+				catch (...) {}
+				std::scoped_lock lock(hostMutex);
+				packageBusyIds.erase(id);
 			}
 		}
 
@@ -572,19 +645,28 @@ namespace Inkeys::Plugin::Host
 		{
 			PackageResult result;
 			const fs::path staged = directory / StagedDirectoryName;
-			// 旧的暂存（例如插件自己下载的更新）被这次的选择取代。
-			if (!RemoveTreeNoFollow(staged, result.detail)) return result;
+			// 先写进临时目录，写全了再改名成 .staged：中途退出或写失败时不会留下一份会被下次启动合入的残包。
+			const fs::path writing = directory / L".staged-bundled";
+			if (!RemoveTreeNoFollow(writing, result.detail)) return result;
 			std::error_code error;
-			fs::create_directory(staged, error);
+			fs::create_directory(writing, error);
 			if (error)
 			{
 				result.detail = error.message();
 				return result;
 			}
-			if (!WriteBundledPackage(plugin, staged, result.detail))
+			if (!WriteBundledPackage(plugin, writing, result.detail))
 			{
 				std::string ignored;
-				(void)RemoveTreeNoFollow(staged, ignored);
+				(void)RemoveTreeNoFollow(writing, ignored);
+				return result;
+			}
+			// 旧的暂存（例如插件自己下载的更新）被这次的选择取代。
+			if (!RemoveTreeNoFollow(staged, result.detail) || !MoveFileExW(writing.c_str(), staged.c_str(), 0))
+			{
+				if (result.detail.empty()) result.detail = "cannot move the package into .staged: Win32 error " + std::to_string(GetLastError());
+				std::string ignored;
+				(void)RemoveTreeNoFollow(writing, ignored);
 				return result;
 			}
 			if (!applyNow)
@@ -616,6 +698,7 @@ namespace Inkeys::Plugin::Host
 		{
 			std::vector<CatalogEntry> entries;
 			std::vector<BundledState> bundled;
+			std::map<std::wstring, BarIcon> icons;
 		};
 
 		// 扫描并把依赖问题写进目录表（只用于展示，不影响已经在运行的插件）。暂存更新没能回滚、与内置插件同名的目录先标出来。
@@ -635,6 +718,7 @@ namespace Inkeys::Plugin::Host
 			std::erase_if(result.entries, [](const CatalogEntry& entry) { return entry.manifestMissing && FindBundledPlugin(entry.id); });
 			(void)PlanLoad(result.entries, Inkeys::config.PlugIn.ThirdParty.Enabled.Snapshot());
 			result.bundled = InspectBundled(root, environment);
+			result.icons = ReadEntryIcons(result.entries);
 			return result;
 		}
 
@@ -663,6 +747,7 @@ namespace Inkeys::Plugin::Host
 				publishedScanSerial = serial;
 				entries = std::move(found.entries);
 				bundledStates = std::move(found.bundled);
+				entryIcons = std::move(found.icons);
 				scanned = true;
 			}
 			PublishViewLocked();
@@ -776,6 +861,9 @@ namespace Inkeys::Plugin::Host
 		const bool loadBundled = decision.skip == SkipReason::None;
 		const auto applyStaged = [&](const fs::path& directory)
 			{
+				// 已请求卸载、但启动时没删掉的内置第三方插件目录：不合入暂存，等重扫或下次启动删完。
+				// 卸载标记只对内置第三方插件有意义，普通插件目录里的同名文件不理会。
+				if (FindBundledPlugin(Narrow(directory.filename().wstring())) && HasUninstallMarker(directory)) return;
 				std::string detail;
 				std::vector<std::string> warnings;
 				const StagedResult result = ApplyStagedUpdate(directory, detail, &warnings);
@@ -832,8 +920,16 @@ namespace Inkeys::Plugin::Host
 		std::vector<BundledState> bundled = InspectBundled(root, environment);
 		// 按启用列表规划：总开关开着时 found 是全部目录；关着时 found 只有内置第三方插件，本次没有整体跳过就照样规划。
 		// 与内置插件同名的第三方目录在这里被标出、不进加载顺序。
-		const StartupLoadPlan plan = PlanStartupLoad(builtins, found, Inkeys::config.PlugIn.ThirdParty.Enabled.Snapshot(),
-			loadThirdParty || loadBundled);
+		// 卸载标记还在（启动时没删掉）的内置第三方插件按未启用规划：即使启用列表里还有它（例如卸载时配置没写成）也不加载，
+		// 必选依赖它的插件随之按依赖缺失处理。
+		std::vector<std::string> enabledIds = Inkeys::config.PlugIn.ThirdParty.Enabled.Snapshot();
+		std::erase_if(enabledIds, [&](const std::string& id)
+			{
+				if (!FindBundledPlugin(id) || !HasUninstallMarker(root / id)) return false;
+				Inkeys::Log::Warn(Inkeys::Log::Module::Plugin, "插件 {} 已请求卸载但文件还没删完，本次不加载", id);
+				return true;
+			});
+		const StartupLoadPlan plan = PlanStartupLoad(builtins, found, enabledIds, loadThirdParty || loadBundled);
 
 		// 四、组装加载请求：内置插件在前，其次是按依赖顺序排好的已启用第三方插件，最后是开发加载的那一个。
 		std::vector<LoadRequest> requests;
@@ -917,6 +1013,8 @@ namespace Inkeys::Plugin::Host
 		else if (requests.size() > plan.builtin.size())
 			Inkeys::Log::Info(Inkeys::Log::Module::Plugin, "第三方插件总开关未打开，本次只加载 {} 个内置第三方插件", requests.size() - plan.builtin.size());
 		Inkeys::Log::Info(Inkeys::Log::Module::Plugin, "内置插件 {} 个，本次加载 {} 个", builtins.size(), plan.builtin.size());
+		std::map<std::wstring, BarIcon> icons = ReadEntryIcons(found);
+		std::optional<BarIcon> developerIconRead = developer ? ReadEntryIcon(*developer) : std::nullopt;
 		{
 			std::scoped_lock lock(hostMutex);
 			builtinEntries = std::move(builtins);
@@ -925,6 +1023,8 @@ namespace Inkeys::Plugin::Host
 			incompleteUpdates = std::move(incomplete);
 			skippedUpdates = std::move(skipped);
 			bundledStates = std::move(bundled);
+			entryIcons = std::move(icons);
+			developerIcon = std::move(developerIconRead);
 			scanned = loadThirdParty;
 		}
 		// 只要有内置插件就启动运行时；总开关开着时与以前一样，即使没有要加载的第三方插件也启动。
@@ -1080,6 +1180,13 @@ namespace Inkeys::Plugin::Host
 				result.detail = "already installed";
 			// 已有的 Data\（以前装过、卸载时保留了数据）原样留着：合入不碰 Data\，设置沿用。
 			else result = StageBundled(*plugin, directory, true);
+			// 上次卸载留下的标记（删到一半、清单已删）在装好之后作废，否则下次启动会把刚装的文件删掉；
+			// 安装失败时保留它，原来的卸载请求不丢。
+			if (result.ok && !RemoveTreeNoFollow(directory / UninstallMarkerName, result.detail))
+			{
+				result.ok = false;
+				if (result.detail.empty()) result.detail = "cannot remove the old uninstall marker";
+			}
 			// 用户主动安装的，装好后直接启用（仍要总开关开着、下次启动才加载）。
 			if (result.ok) (void)SetPluginEnabled(pluginId, true);
 		}
@@ -1120,25 +1227,22 @@ namespace Inkeys::Plugin::Host
 			else if (InUseThisSession(pluginId))
 			{
 				// 文件被占用：写下卸载标记，下次启动时在加载之前删除。
-				const fs::path marker = directory / UninstallMarkerName;
-				const HANDLE file = CreateFileW(marker.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-				if (file == INVALID_HANDLE_VALUE) result.detail = "cannot write the uninstall marker: Win32 error " + std::to_string(GetLastError());
-				else
-				{
-					const std::string content = keepData ? UninstallKeepData : "remove-data";
-					DWORD written = 0;
-					const BOOL ok = WriteFile(file, content.data(), static_cast<DWORD>(content.size()), &written, nullptr);
-					const BOOL closed = CloseHandle(file);
-					result.ok = ok && closed && written == content.size();
-					result.deferred = result.ok;
-					if (!result.ok) result.detail = "cannot write the uninstall marker";
-				}
+				result.ok = WriteUninstallMarker(directory, keepData, result.detail);
+				result.deferred = result.ok;
+			}
+			else if (RemoveBundledFiles(directory, keepData, result.detail))
+			{
+				result.ok = true;
+				// 内存里的设置登记随之撤掉：重新安装后从磁盘重读（没保留数据时回到默认值）。
+				GlobalSettingsStore().Remove(pluginId);
 			}
 			else
 			{
-				result.ok = RemoveBundledFiles(directory, keepData, result.detail);
-				// 内存里的设置登记随之撤掉：重新安装后从磁盘重读（没保留数据时回到默认值）。
-				GlobalSettingsStore().Remove(pluginId);
+				// 删到一半（例如文件被别的程序占着）：已删的回不来，写下标记，由重扫或下次启动接着删完。
+				Inkeys::Log::Warn(Inkeys::Log::Module::Plugin, "插件 {} 没能立即删完，改为稍后再删：{}", pluginId, result.detail);
+				result.detail.clear();
+				result.ok = WriteUninstallMarker(directory, keepData, result.detail);
+				result.deferred = result.ok;
 			}
 		}
 		catch (...) { result = {}; result.detail = "unexpected exception"; }

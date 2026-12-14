@@ -227,7 +227,7 @@ namespace
 	FrameResult ResolveSettingResourceFailure(const char* stage, HRESULT result = E_FAIL)
 	{
 		// 先保存失败与设备原因，再清理 lease；泛化 OOM/E_FAIL 也可能来自已移除的设备。
-		settingHomeEntryCache.Reset(); settingEraserDemo.Reset(); settingEraserCursors.Reset(); settingFrameSubmission.Reset();
+		settingHomeEntryCache.Reset(); settingEraserDemo.Reset(); settingEraserCursors.Reset(); Inkeys::UI::Setting::Plugins::ResetIconCache(); settingFrameSubmission.Reset();
 		if (SUCCEEDED(result)) result = E_FAIL;
 		const HRESULT removedReason = g_pd3dDevice ? g_pd3dDevice->GetDeviceRemovedReason() : S_OK;
 		// 所有调用点都是真实 API 失败（遮挡探测的正常 Retry 不经过这里）；共享设备丢失另计到 UiDeviceRecovery。
@@ -1484,7 +1484,10 @@ namespace
 					keepData = answer == Inkeys::UI::MessageBox::Result::Yes;
 				}
 				const Plugins::PackageOutcome outcome = Plugins::RunPackageAction(command.pluginAction, command.value, keepData);
-				if (outcome.needsConfigWrite) (void)Inkeys::config.Write();
+				// 启用状态改在内存里；写盘失败时重启后可能回到旧状态，记下来便于排查。
+				if (outcome.needsConfigWrite && !Inkeys::config.Write())
+					Inkeys::Log::TryFormat(Inkeys::Log::Level::Warn, Inkeys::Log::Module::Setting,
+						"插件 {} 的安装、卸载或替换完成后，配置没能写盘", command.value);
 				if (outcome.ok || token.stop_requested()) return true;
 				// 失败：说明加原因，用提示框告诉用户（详细经过在日志里）。
 				wstring message = text[2];
@@ -2752,7 +2755,7 @@ SettingSessionCoroutine RunSettingSession()
 		if (!AcquireDeviceLease(settingFrameContext.epoch))
 		{
 			settingFrameResult = ResolveSettingResourceFailure("AcquireDeviceLease");
-			settingHomeEntryCache.Reset(); settingEraserDemo.Reset(); settingEraserCursors.Reset();
+			settingHomeEntryCache.Reset(); settingEraserDemo.Reset(); settingEraserCursors.Reset(); Inkeys::UI::Setting::Plugins::ResetIconCache();
 			CleanupDeviceD3D();
 			co_return;
 		}
@@ -2767,7 +2770,7 @@ SettingSessionCoroutine RunSettingSession()
 				settingFrameResult = ResolveSettingResourceFailure("ResidentTextures");
 				CleanupSettingTextures();
 				CleanupSettingTextureCache();
-				settingHomeEntryCache.Reset(); settingEraserDemo.Reset(); settingEraserCursors.Reset();
+				settingHomeEntryCache.Reset(); settingEraserDemo.Reset(); settingEraserCursors.Reset(); Inkeys::UI::Setting::Plugins::ResetIconCache();
 				CleanupDeviceD3D();
 				co_return;
 			}
@@ -2800,7 +2803,7 @@ SettingSessionCoroutine RunSettingSession()
 			io.Fonts->Clear();
 			ImFluent::ResetContext();
 			ImGui::DestroyContext();
-			settingHomeEntryCache.Reset(); settingEraserDemo.Reset(); settingEraserCursors.Reset();
+			settingHomeEntryCache.Reset(); settingEraserDemo.Reset(); settingEraserCursors.Reset(); Inkeys::UI::Setting::Plugins::ResetIconCache();
 			CleanupDeviceD3D();
 			co_return;
 		}
@@ -4958,7 +4961,7 @@ SettingSessionCoroutine RunSettingSession()
 							IA(I18nKey.SettingsUI.PlugIn.DesktopDrawpadBlocker.E).c_str(), 8,
 							settingPlugInTabEnum::tabPlugDDB);
 
-						if (std::string opened = Inkeys::UI::Setting::Plugins::DrawBuiltinRows(QueueConfigWrite); !opened.empty())
+						if (std::string opened = Inkeys::UI::Setting::Plugins::DrawBuiltinRows(QueueConfigWrite, g_pd3dDevice); !opened.empty())
 						{
 							settingThirdPartyPlugin = std::move(opened);
 							settingPlugInTab = settingPlugInTabEnum::tabThirdParty;
@@ -4969,7 +4972,7 @@ SettingSessionCoroutine RunSettingSession()
 						const auto pluginShellOpen = [](const std::wstring& target) { QueueShellExecute(target); };
 						// “立即重启”与侧栏的“重启软件”相同：直接重启，不另行确认。
 						const auto pluginRestart = [] { Inkeys::UI::Setting::Hide(); RestartProgram(); };
-						if (std::string opened = Inkeys::UI::Setting::Plugins::DrawOverview(QueueConfigWrite, pluginShellOpen, pluginRestart);
+						if (std::string opened = Inkeys::UI::Setting::Plugins::DrawOverview(QueueConfigWrite, pluginShellOpen, pluginRestart, g_pd3dDevice);
 							!opened.empty())
 						{
 							settingThirdPartyPlugin = std::move(opened);
@@ -6223,7 +6226,7 @@ SettingSessionCoroutine RunSettingSession()
 		io.Fonts->Clear();
 		ImFluent::ResetContext();
 		ImGui::DestroyContext();
-		settingHomeEntryCache.Reset(); settingEraserDemo.Reset(); settingEraserCursors.Reset(); settingFrameSubmission.Reset();
+		settingHomeEntryCache.Reset(); settingEraserDemo.Reset(); settingEraserCursors.Reset(); Inkeys::UI::Setting::Plugins::ResetIconCache(); settingFrameSubmission.Reset();
 		CleanupDeviceD3D();
 	settingSessionEpoch = 0;
 	#undef CloseProgram
@@ -6301,7 +6304,7 @@ namespace
 		if (decision.releasePresentation || decision.rebuildDeviceResources || decision.rebuildFonts || decision.resize)
 		{ settingHomeEntryCache.Reset(); settingFrameSubmission.Reset(); }
 		// 预览自行按画布宽度分桶调整目标纹理，普通窗口缩放不重编译播放着色器。
-		if (decision.rebuildDeviceResources) { settingEraserDemo.Reset(); settingEraserCursors.Reset(); }
+		if (decision.rebuildDeviceResources) { settingEraserDemo.Reset(); settingEraserCursors.Reset(); Inkeys::UI::Setting::Plugins::ResetIconCache(); }
 		if (decision.releasePresentation)
 		{
 			// Hide 只撤销呈现而保留同 epoch 的预览缓存；恢复时不追赶隐藏期间的时间。
@@ -6363,7 +6366,7 @@ namespace
 			if (ImGui::GetIO().BackendRendererUserData)
 				ImGui_ImplDX11_Shutdown();
 			CleanupSettingTextures();
-			settingHomeEntryCache.Reset(); settingEraserDemo.Reset(); settingEraserCursors.Reset();
+			settingHomeEntryCache.Reset(); settingEraserDemo.Reset(); settingEraserCursors.Reset(); Inkeys::UI::Setting::Plugins::ResetIconCache();
 			CleanupDeviceD3D();
 			const bool acquired = AcquireDeviceLease(context.epoch);
 			long backendInitResult = E_FAIL;
@@ -6377,7 +6380,7 @@ namespace
 					backendInitialized ? ImGui_ImplDX11_GetLastResult() : backendInitResult);
 				if (backendInitialized) ImGui_ImplDX11_Shutdown();
 				CleanupSettingTextures();
-				settingHomeEntryCache.Reset(); settingEraserDemo.Reset(); settingEraserCursors.Reset();
+				settingHomeEntryCache.Reset(); settingEraserDemo.Reset(); settingEraserCursors.Reset(); Inkeys::UI::Setting::Plugins::ResetIconCache();
 				CleanupDeviceD3D();
 				return pauseNavigationClock(failure);
 			}

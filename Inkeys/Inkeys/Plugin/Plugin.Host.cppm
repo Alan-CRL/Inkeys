@@ -13,6 +13,7 @@ import Inkeys.Plugin.Catalog;
 import Inkeys.Plugin.Guard;
 import Inkeys.Plugin.Runtime;
 import Inkeys.Plugin.Settings;
+import Inkeys.Plugin.BarCatalog;
 
 // 插件宿主胶合层：把清单、目录表、故障守卫、运行时接到 Inkeys 的配置、日志、多语言与启动序列上，
 // 并给设置页提供只读快照。启动序列与设置页只和这一层打交道。
@@ -64,6 +65,7 @@ export namespace Inkeys::Plugin::Host
 		std::string sdk;
 		std::string minHostVersion;
 		std::vector<std::string> capabilities;
+		std::optional<BarIcon> icon; // 清单 icon 指向的图标（SVG 或 PNG，校验规则同主栏组件图标）；没写或读不出时为空
 		std::wstring directory;
 		bool enabled = false;     // 配置里是否启用（内置插件恒为真）
 		bool developer = false;   // 本次以开发方式加载

@@ -67,6 +67,8 @@ export namespace Inkeys::Plugin
 	[[nodiscard]] const BundledPlugin* FindBundledPlugin(std::string_view id) noexcept;
 	// 读出某个内置第三方插件的清单原文。资源缺失时返回空。
 	[[nodiscard]] std::optional<std::string> ReadBundledManifest(const BundledPlugin& plugin);
+	// 按清单里的相对路径读出内置第三方插件安装版里的文件（规则同 ReadBuiltinFile）。表里没有或资源缺失时返回空。
+	[[nodiscard]] std::optional<std::string> ReadBundledFile(const BundledPlugin& plugin, std::string_view relativePathUtf8);
 	// 把安装版（清单与全部文件）写进 directory（不存在时新建，同名文件覆盖）。directory 应是插件目录下的暂存目录，
 	// 随后由 ApplyStagedUpdate 合入。任一资源缺失或写入失败时返回假，detail 为原因。
 	[[nodiscard]] bool WriteBundledPackage(const BundledPlugin& plugin, const std::filesystem::path& directory, std::string& detail);

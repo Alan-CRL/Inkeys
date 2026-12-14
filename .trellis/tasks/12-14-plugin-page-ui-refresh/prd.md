@@ -160,3 +160,11 @@
 - SDK：两个 Hello 清单作者改为 `AlanCRL`（未提交）。
 - 验证：ARM64 构建 EXIT=0；`--plugin-only` failures=0；`--plugin-host-test` failures=0；`--setting-attention-only` 出概览页（服务开/关）与详情页样张，深浅色核对无误。未做：实机（尤其总开关关闭时 IslandCaller 是否加载、条目开关、立即重启、组件页插件页签、放映场景跳转）。
 - 追加（用户看样张后）：服务关闭时居中图标上方加 40 DIP（行间距的 10 倍）；条目开关左侧补“开/关”文字，排法与 ToggleRow 相同。全量 `--no-window` exit=0、0 FAIL（467 秒，改这两处之前）；改后 ARM64 重新构建 EXIT=0，`--setting-attention-only` 0 FAIL，样张已核对。
+
+## 收尾：插件图标与发布（用户 2026-12-14）
+
+- 当前阶段的插件只有内置插件与内置第三方插件；“导入插件”保持置灰，等 SDK 进入 1.0.0 后再做。
+- 插件图标：清单已有的可选字段 `icon`（`.svg` / `.png`）在插件页的插件行左侧显示，读取与显示规则见 `plugin-host.md` 3.7。
+- IslandCaller：图标换成上游 `ICON2.png`（缩到 256×256）；描述写明需要 IslandCaller 2.1.0.4 或更高版本。SecRandom：图标为上游 `secrandom-icon-paper.png`；作者第二位加“黎泽懿_Aionflux”。两个插件重新打包进 `Inkeys/src/plugin/builtin/`，rc 与内置第三方插件表登记 `icon.png`；自检加图标校验。
+- 发布（用户裁定）：两个插件推到 `Alan-CRL/InkeysPlugin-IslandCaller`、`Alan-CRL/InkeysPlugin-SecRandom`（私有），README 写好；Hello 示例留在 SDK、不单独上传；SDK 与网站只提交不推送。网站链接改为两个仓库的地址。
+- 验证：ARM64 构建 EXIT=0；`--plugin-host-test` failures=0（两项安装版断言含图标）；`--plugin-only` failures=0。插件页上图标的实际显示留给实机（测试工程不编译 `Setting.Plugins.cpp`，没有样张）。

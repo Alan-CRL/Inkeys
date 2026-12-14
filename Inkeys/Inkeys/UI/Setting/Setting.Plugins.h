@@ -2,6 +2,8 @@
 
 #include <string>
 
+struct ID3D11Device;
+
 // “插件”页里内置插件与第三方插件的列表与详情。数据来自 Inkeys.Plugin.Host 的只读视图；
 // 这里只做展示与开关，不读盘、不加载任何插件代码。
 extern "C++" {
@@ -13,10 +15,13 @@ namespace Inkeys::UI::Setting::Plugins
 	// 打开目录或网址经 shellOpen 交给设置页的后台队列，渲染线程自己不调用 ShellExecute。
 	using ShellOpen = void (*)(const std::wstring& target);
 	// requestRestart：“重启后生效”提示上的“立即重启”按钮。
-	std::string DrawOverview(void (*queueWrite)(), ShellOpen shellOpen, void (*requestRestart)());
+	// device：设置页的 D3D11 设备，用来上传插件图标的纹理（为空时显示默认图标）。
+	std::string DrawOverview(void (*queueWrite)(), ShellOpen shellOpen, void (*requestRestart)(), ID3D11Device* device);
 	// “内置插件”块里排在三张内置卡片之后的插件行（内置插件与内置第三方插件），不受第三方插件服务开关影响。
 	// 返回本帧被点开的插件的详情键；没有则为空串。
-	std::string DrawBuiltinRows(void (*queueWrite)());
+	std::string DrawBuiltinRows(void (*queueWrite)(), ID3D11Device* device);
+	// 设置页的设备重建或释放资源时调用：丢掉插件图标的纹理。
+	void ResetIconCache();
 
 	// 详情子页的页头文字。插件已不在列表里时 found 为假，调用方应回到概览页。
 	struct DetailHeader

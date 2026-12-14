@@ -509,6 +509,8 @@ BUNDLED_ISLANDCALLER_SETTINGS RCDATA                  "src\\plugin\\builtin\\hic
 
 BUNDLED_ISLANDCALLER_ICON_CALL RCDATA                 "src\\plugin\\builtin\\hickorytrail.islandcaller\\icons\\call.svg"
 
+BUNDLED_ISLANDCALLER_ICON     RCDATA                  "src\\plugin\\builtin\\hickorytrail.islandcaller\\icon.png"
+
 #if defined(INKEYS_RC_PLATFORM_Win32)
 BUNDLED_ISLANDCALLER_DLL      RCDATA                  "src\\plugin\\builtin\\hickorytrail.islandcaller\\bin\\x86\\IslandCaller.dll"
 #elif defined(INKEYS_RC_PLATFORM_x64)
@@ -525,6 +527,8 @@ BUNDLED_SECRANDOM_MANIFEST    RCDATA                  "src\\plugin\\builtin\\sec
 BUNDLED_SECRANDOM_SETTINGS    RCDATA                  "src\\plugin\\builtin\\sectl.secrandom\\settings.json"
 
 BUNDLED_SECRANDOM_ICON_QUICK_DRAW RCDATA              "src\\plugin\\builtin\\sectl.secrandom\\icons\\quick-draw.svg"
+
+BUNDLED_SECRANDOM_ICON        RCDATA                  "src\\plugin\\builtin\\sectl.secrandom\\icon.png"
 
 BUNDLED_SECRANDOM_ASSEMBLY    RCDATA                  "src\\plugin\\builtin\\sectl.secrandom\\bin\\dotnet\\SecRandom.InkeysPlugin.dll"
 

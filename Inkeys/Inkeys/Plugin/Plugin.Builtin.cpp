@@ -45,12 +45,14 @@ namespace Inkeys::Plugin
 		constexpr BuiltinFile islandCallerFiles[] = {
 			{ "settings.json", L"BUNDLED_ISLANDCALLER_SETTINGS" },
 			{ "icons/call.svg", L"BUNDLED_ISLANDCALLER_ICON_CALL" },
+			{ "icon.png", L"BUNDLED_ISLANDCALLER_ICON" },
 			{ islandCallerDll, L"BUNDLED_ISLANDCALLER_DLL" },
 		};
 		// SecRandom 闪抽是托管插件：程序集 AnyCPU，三种架构共用 bin/dotnet 下同一组文件（不带 pdb）。
 		constexpr BuiltinFile secRandomFiles[] = {
 			{ "settings.json", L"BUNDLED_SECRANDOM_SETTINGS" },
 			{ "icons/quick-draw.svg", L"BUNDLED_SECRANDOM_ICON_QUICK_DRAW" },
+			{ "icon.png", L"BUNDLED_SECRANDOM_ICON" },
 			{ "bin/dotnet/SecRandom.InkeysPlugin.dll", L"BUNDLED_SECRANDOM_ASSEMBLY" },
 			{ "bin/dotnet/SecRandom.InkeysPlugin.deps.json", L"BUNDLED_SECRANDOM_DEPS" },
 			{ "bin/dotnet/SecRandom.InkeysPlugin.runtimeconfig.json", L"BUNDLED_SECRANDOM_RUNTIMECONFIG" },
@@ -159,6 +161,13 @@ namespace Inkeys::Plugin
 	std::optional<std::string> ReadBundledManifest(const BundledPlugin& plugin)
 	{
 		return ReadResource(plugin.manifestResource);
+	}
+
+	std::optional<std::string> ReadBundledFile(const BundledPlugin& plugin, std::string_view relativePathUtf8)
+	{
+		for (const BuiltinFile& file : plugin.files)
+			if (SamePath(file.path, relativePathUtf8)) return ReadResource(file.resource);
+		return std::nullopt;
 	}
 
 	bool WriteBundledPackage(const BundledPlugin& plugin, const std::filesystem::path& directory, std::string& detail)
