@@ -33,3 +33,12 @@
 - 用户实测发现提示行的蓝色 i 从实心变成了线框，且竖直方向偏上。Fluent System Icons Regular 不含任何填充字形，因此 `InfoTextAt` 改用 `DrawInfoBadge` 按旧 Segoe InfoSolid（U+F167）比例直接绘制：Accent 圆盘，圆径 0.9375 em；点与竖线用 `TextOnAccentPrimary`，等同旧字形镂空处在深浅主题下透出的底色。竖直方向改为按正文大写 H 的墨迹中线居中。FreeType 下字形重心比行槽中线低约 0.08 em，这就是原来偏上的原因。
 - 测试：附注用例改为检查强调色圆盘的尺寸；手掌橡皮页改为以竖线的 4 个 TextOnAccent 顶点定位紧随其后的正文。规范 settings-attention-notes 与对照表同步更新。
 - 原生 ARM64 构建退出码 0；`--setting-home-only`、`--setting-eraser-only` 退出码 0；`INKEYS_FONT_PAGE_LOCALE=zh-CN INKEYS_FONT_PAGE_SCALE=150 --setting-font-pages-only` 退出码 0，深浅主题快照中实心 i 与中文正文竖直对齐。
+
+## 2026-12-14 图标居中与侧栏修正（Claude）
+
+- 用户实测发现所有新图标偏上（汉堡、导航悬停块最明显），折叠态图标偏右。根因：`FluentSystemIcons-Regular.ttf` 的 glyf 头把 xMin/yMin 记为 0（如 info 头部 (0,0,451,450)、实际轮廓 (50,50,450,450)；汉堡 (0,0,451,401) 对 (50,125,450,400)），stb_truetype 直接采用头部包围盒，`DrawIcon` 按它居中会让墨迹偏右上，偏移量 0.05–0.125 em。修正：新增 `ImFluent::GetGlyphInkBounds`，从字图集像素求墨迹范围（按烘焙字号、码位、打包槽、纹理缓存），`DrawIcon` 与标题栏按钮改按墨迹居中并取整；上游字体文件保持原样。de-DE 200% 快照中无下伸字母的导航行，图标与文字中线差 ≤0.5 px（原为 2.5–5 px）。
+- 侧栏宽度：`NavigationState::openPaneWidth` 由 `UpdateNavigationOpenWidth` 按当前语言实测标题、顶部、中段（含父项箭头、内联子项缩进与滚动条）、底部及浮层子项的标签宽度求得，取值 248–320 DIP；展开侧栏与折叠浮层共用，切换语言时已展开的侧栏直接换宽，不播放动画。
+- 收起动画：行宽不足以把父项箭头放在 40 DIP 图标区右侧时，不画箭头、不缩窄父项，之后 40 DIP 内淡入，避免箭头在收起末段压住并裁掉父项图标。
+- 折叠态：图标槽本身居中，原来的偏右来自上述包围盒问题。导航中段有滚动条时，行右缘距滑块留 4 DIP，与左侧距窗口边一致，按钮因此加宽 2 DIP。
+- 本轮改动的 imfluent.h/.cpp、Setting.Design.h、Setting.Layout.h、Setting.Typography.h 补上 UTF-8 BOM。测试中侧栏图标居中改为检查墨迹，滚动条间隙断言改为距滑块 4 DIP 且不进入轨道。
+- 验证：原生 ARM64 构建退出码 0；`--setting-home-only` 与 `--setting-eraser-only` 退出码 0（另把旧的“距轨道 4 DIP”间隙断言改为距滑块 4 DIP）；`INKEYS_FONT_PAGE_LOCALE=de-DE INKEYS_FONT_PAGE_SCALE=200 --setting-font-pages-only` 退出码 0。快照夹具不渲染折叠态，折叠态居中、滚动条间隙与收起动画由用户实机确认通过（2026-12-14）。
