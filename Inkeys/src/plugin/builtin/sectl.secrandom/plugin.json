@@ -4,7 +4,7 @@
   "id": "sectl.secrandom",
   "name": "SecRandom Quick Draw",
   "description": "Adds a Quick Draw button to the main bar that asks SecRandom to perform one quick draw through its automation IPC. Requires the desktop edition of SecRandom 3.2.0 or later with automation IPC enabled, running on the same computer under the same user.",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "authors": [
     { "name": "AlanCRL" },
     { "name": "黎泽懿_Aionflux" }

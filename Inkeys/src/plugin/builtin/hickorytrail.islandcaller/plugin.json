@@ -4,7 +4,7 @@
   "id": "hickorytrail.islandcaller",
   "name": "IslandCaller",
   "description": "Adds a roll call button to the main bar that picks students at random through IslandCaller's IpcLite interface. Requires ClassIsland and IslandCaller 2.1.0.4 or later with IpcLite enabled.",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "authors": [
     { "name": "AlanCRL" },
     { "name": "HickoryTrail" }

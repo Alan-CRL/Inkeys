@@ -6,7 +6,7 @@
   "compilationOptions": {},
   "targets": {
     ".NETCoreApp,Version=v10.0": {
-      "SecRandom.InkeysPlugin/1.0.0": {
+      "SecRandom.InkeysPlugin/1.0.1": {
         "dependencies": {
           "Inkeys.Plugin": "0.2.0",
           "SecRandom.Integration.Client": "1.2.0"
@@ -48,7 +48,7 @@
     }
   },
   "libraries": {
-    "SecRandom.InkeysPlugin/1.0.0": {
+    "SecRandom.InkeysPlugin/1.0.1": {
       "type": "project",
       "serviceable": false,
       "sha512": ""
