@@ -1640,11 +1640,17 @@ namespace
 				const bool material = backdrop != BackdropMode::Solid;
 				const ImU32 surfaces[]{ palette.appBase, palette.pageSurface, palette.heroFill, palette.featureTint[0], palette.avatarFill };
 				const ImU32 bases[]{ solid.appBase, solid.pageSurface, solid.heroFill, solid.featureTint[0], solid.avatarFill };
-				const ImU32 alphas[]{ 204, 230, 179, 179, 179 };
+				// 根底色按透明度档位：默认“标准”为 230（90%），“高”沿用原 204（80%）；Solid 不受档位影响。
+				const ImU32 alphas[]{ 230, 230, 179, 179, 179 };
 				for (int i = 0; i < 5; ++i)
 					checks.Expect((surfaces[i] & ~IM_COL32_A_MASK) == (bases[i] & ~IM_COL32_A_MASK)
 						&& (surfaces[i] >> IM_COL32_A_SHIFT) == (material ? alphas[i] : 255),
 						"native material changes only surface alpha; Solid restores exact opaque RGB");
+				Design::ApplyPalette(materialDark, backdrop, true);
+				checks.Expect((Design::GetPalette().appBase & ~IM_COL32_A_MASK) == (solid.appBase & ~IM_COL32_A_MASK)
+					&& (Design::GetPalette().appBase >> IM_COL32_A_SHIFT) == (material ? 204u : 255u),
+					"high transparency lowers only the root base alpha to 204; Solid stays opaque");
+				Design::ApplyPalette(materialDark, backdrop);
 				// WinUI 3 CardBackgroundFillColor/CardStrokeColor/SubtleFill；Solid 恢复原不透明 token。
 				const ImU32 winUi[]{ materialDark ? IM_COL32(255, 255, 255, 13) : IM_COL32(255, 255, 255, 179),
 					materialDark ? IM_COL32(255, 255, 255, 8) : IM_COL32(246, 246, 246, 128),
