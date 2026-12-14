@@ -224,6 +224,7 @@ namespace Inkeys::UI::Setting::Design
 		const char* title = nullptr;
 		const char* description = nullptr;
 		const char* glyph = nullptr;
+		ImTextureID iconTexture = 0;       // 非空时代替 glyph 画在图标位（32 DIP 见方，纹理按原色绘制）。
 		const char* actionGlyph = nullptr; // 为空时不显示右上角操作键。
 		const char* actionTooltip = nullptr;
 		bool actionEnabled = true;

@@ -2688,7 +2688,10 @@ namespace Inkeys::UI::Setting::Design
 		DrawCardSurface(draw, origin, bottom, Card, Stroke, Pixels(4.0F));
 		const float padding = Pixels(12.0F), iconSize = Pixels(32.0F), actionSize = Pixels(28.0F);
 		const bool hasAction = spec.actionGlyph && *spec.actionGlyph;
-		if (spec.glyph && *spec.glyph)
+		if (spec.iconTexture)
+			draw->AddImage(spec.iconTexture, { origin.x + padding, origin.y + (size.y - iconSize) * 0.5F },
+				{ origin.x + padding + iconSize, origin.y + (size.y + iconSize) * 0.5F });
+		else if (spec.glyph && *spec.glyph)
 			ImFluent::DrawIcon(spec.glyph, { origin.x + padding, origin.y + (size.y - iconSize) * 0.5F },
 				{ origin.x + padding + iconSize, origin.y + (size.y + iconSize) * 0.5F }, 24.0F, TextPrimary);
 		const float textLeft = origin.x + padding * 2.0F + iconSize;

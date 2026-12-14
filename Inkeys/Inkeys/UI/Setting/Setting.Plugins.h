@@ -20,8 +20,6 @@ namespace Inkeys::UI::Setting::Plugins
 	// “内置插件”块里排在三张内置卡片之后的插件行（内置插件与内置第三方插件），不受第三方插件服务开关影响。
 	// 返回本帧被点开的插件的详情键；没有则为空串。
 	std::string DrawBuiltinRows(void (*queueWrite)(), ID3D11Device* device);
-	// 设置页的设备重建或释放资源时调用：丢掉插件图标的纹理。
-	void ResetIconCache();
 
 	// 详情子页的页头文字。插件已不在列表里时 found 为假，调用方应回到概览页。
 	struct DetailHeader

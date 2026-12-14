@@ -31,6 +31,7 @@
 #endif
 #include <cmath>
 #include <cstdint>
+#include <map>
 #include "../StartupPreview.Effect.h"
 #include "Setting.Pages.h"
 #include "Setting.PerformanceDashboard.h"
@@ -90,6 +91,7 @@ import Inkeys.UI.StartupPlacement;
 import Inkeys.Plugin.BarCatalog;
 #include "Setting.ComponentEditor.h"
 #include "Setting.Plugins.h"
+#include "Setting.IconTextures.h"
 
 using namespace Inkeys::UI::UI3;
 
@@ -227,7 +229,7 @@ namespace
 	FrameResult ResolveSettingResourceFailure(const char* stage, HRESULT result = E_FAIL)
 	{
 		// 先保存失败与设备原因，再清理 lease；泛化 OOM/E_FAIL 也可能来自已移除的设备。
-		settingHomeEntryCache.Reset(); settingEraserDemo.Reset(); settingEraserCursors.Reset(); Inkeys::UI::Setting::Plugins::ResetIconCache(); settingFrameSubmission.Reset();
+		settingHomeEntryCache.Reset(); settingEraserDemo.Reset(); settingEraserCursors.Reset(); Inkeys::UI::Setting::IconTextures::Reset(); settingFrameSubmission.Reset();
 		if (SUCCEEDED(result)) result = E_FAIL;
 		const HRESULT removedReason = g_pd3dDevice ? g_pd3dDevice->GetDeviceRemovedReason() : S_OK;
 		// 所有调用点都是真实 API 失败（遮挡探测的正常 Retry 不经过这里）；共享设备丢失另计到 UiDeviceRecovery。
@@ -783,6 +785,40 @@ namespace
 			QuerySettingCaptionButtonWidth(hwnd, titleBarHeight),
 			settingTitleTextWidth, settingVersionTextWidth);
 		return settingTitleBarGeometry;
+	}
+
+	// 内置组件在主栏上的图标（类型 "UI" 的 SVG 资源，名称与 Bar.Button.cpp 注册内置组件时用的一致）。
+	// 读出的文本缓存到进程结束，返回的指针一直有效；不是内置组件或资源缺失时返回空。
+	[[nodiscard]] const std::string* BuiltinComponentIconSvg(std::string_view id)
+	{
+		static const std::pair<const char*, const wchar_t*> table[] = {
+			{ Inkeys::BarComponentId::Explorer, L"compExplorer" },
+			{ Inkeys::BarComponentId::Taskmgr, L"compTaskManager" },
+			{ Inkeys::BarComponentId::Control, L"compControlPanel" },
+			{ Inkeys::BarComponentId::Desktop, L"compShowDesktop" },
+			{ Inkeys::BarComponentId::LockWorkStation, L"compLockScreen" },
+			{ Inkeys::BarComponentId::Keyboardesc, L"compEscape" },
+			{ Inkeys::BarComponentId::KeyboardAltF4, L"compAltF4" },
+			{ Inkeys::BarComponentId::NamePicker, L"compNamePicker" },
+			{ Inkeys::BarComponentId::ClassislandSettings, L"compClassSettings" },
+			{ Inkeys::BarComponentId::ClassislandProfile, L"compClassProfile" },
+			{ Inkeys::BarComponentId::ClassislandClassswap, L"compClassSwap" },
+		};
+		static std::map<std::string, std::string, std::less<>> cache;
+		if (const auto found = cache.find(id); found != cache.end()) return found->second.empty() ? nullptr : &found->second;
+		for (const auto& [componentId, resource] : table)
+		{
+			if (std::string_view(componentId) != id) continue;
+			std::string svg;
+			const HMODULE module = GetModuleHandleW(nullptr);
+			if (const HRSRC info = FindResourceW(module, resource, L"UI"))
+				if (const HGLOBAL loaded = LoadResource(module, info))
+					if (const void* data = LockResource(loaded)) svg.assign(static_cast<const char*>(data), SizeofResource(module, info));
+			if (svg.size() >= 3 && svg.compare(0, 3, "\xEF\xBB\xBF") == 0) svg.erase(0, 3);
+			const std::string& stored = cache.emplace(std::string(id), std::move(svg)).first->second;
+			return stored.empty() ? nullptr : &stored;
+		}
+		return nullptr;
 	}
 
 	[[nodiscard]] bool LoadSettingIconTexture(HICON icon) noexcept
@@ -2755,7 +2791,7 @@ SettingSessionCoroutine RunSettingSession()
 		if (!AcquireDeviceLease(settingFrameContext.epoch))
 		{
 			settingFrameResult = ResolveSettingResourceFailure("AcquireDeviceLease");
-			settingHomeEntryCache.Reset(); settingEraserDemo.Reset(); settingEraserCursors.Reset(); Inkeys::UI::Setting::Plugins::ResetIconCache();
+			settingHomeEntryCache.Reset(); settingEraserDemo.Reset(); settingEraserCursors.Reset(); Inkeys::UI::Setting::IconTextures::Reset();
 			CleanupDeviceD3D();
 			co_return;
 		}
@@ -2770,7 +2806,7 @@ SettingSessionCoroutine RunSettingSession()
 				settingFrameResult = ResolveSettingResourceFailure("ResidentTextures");
 				CleanupSettingTextures();
 				CleanupSettingTextureCache();
-				settingHomeEntryCache.Reset(); settingEraserDemo.Reset(); settingEraserCursors.Reset(); Inkeys::UI::Setting::Plugins::ResetIconCache();
+				settingHomeEntryCache.Reset(); settingEraserDemo.Reset(); settingEraserCursors.Reset(); Inkeys::UI::Setting::IconTextures::Reset();
 				CleanupDeviceD3D();
 				co_return;
 			}
@@ -2803,7 +2839,7 @@ SettingSessionCoroutine RunSettingSession()
 			io.Fonts->Clear();
 			ImFluent::ResetContext();
 			ImGui::DestroyContext();
-			settingHomeEntryCache.Reset(); settingEraserDemo.Reset(); settingEraserCursors.Reset(); Inkeys::UI::Setting::Plugins::ResetIconCache();
+			settingHomeEntryCache.Reset(); settingEraserDemo.Reset(); settingEraserCursors.Reset(); Inkeys::UI::Setting::IconTextures::Reset();
 			CleanupDeviceD3D();
 			co_return;
 		}
@@ -5339,14 +5375,14 @@ SettingSessionCoroutine RunSettingSession()
 					};
 					// 插件组件取自进程级目录，只在目录有增删时重取一次（取的是内存快照；设置页在共享渲染线程上，
 					// 这里不读盘、不调用插件）。目录变化时主栏一侧会请求设置页重画。
-					struct PluginLibraryEntry { std::string id, pluginId, title, description; };
+					struct PluginLibraryEntry { std::string id, pluginId, title, description; Inkeys::Plugin::BarIcon icon; };
 					static std::vector<PluginLibraryEntry> pluginLibrary;
 					static std::uint64_t pluginLibraryRevision = 0;
 					if (const auto revision = Inkeys::Plugin::GlobalBarCatalog().StructureRevision(); revision != pluginLibraryRevision)
 					{
 						pluginLibrary.clear();
 						for (const auto& item : Inkeys::Plugin::GlobalBarCatalog().Snapshot())
-							pluginLibrary.push_back({ item.id, item.pluginId, utf16ToUtf8(item.title), utf16ToUtf8(item.description) });
+							pluginLibrary.push_back({ item.id, item.pluginId, utf16ToUtf8(item.title), utf16ToUtf8(item.description), item.icon });
 						pluginLibraryRevision = revision;
 					}
 					constexpr int firstPluginGroup = 5;
@@ -5368,6 +5404,30 @@ SettingSessionCoroutine RunSettingSession()
 						return entry.literal ? std::string(field) : IA(field);
 					};
 					auto isDivider = [](const char* id) { return std::string_view(id) == Inkeys::BarButtonId::UserDivider; };
+					// 左侧图标与主栏上的按钮同款（用户 2026-12-15）：内置组件取主栏注册时用的同一份 SVG 资源，插件组件取它注册的
+					// SVG / PNG；单色 SVG 的占位色换成设置页正文色，随深浅色变化。分割线仍用 Fluent 字形。
+					// canvasDip 是图标位边长，contentDip 是图标所占的大小（与 Fluent 字形的视觉大小相近）。
+					auto entryIcon = [&](const ComponentEntry& entry, float canvasDip, float contentDip) -> ImTextureID
+					{
+						if (isDivider(entry.id)) return 0;
+						const int canvas = (std::max)(1, static_cast<int>(std::lround(Design::Pixels(canvasDip))));
+						const int content = (std::max)(1, static_cast<int>(std::lround(Design::Pixels(contentDip))));
+						const ImU32 text = Design::TextPrimary;
+						// ImU32 是 0xAABBGGRR，换成 0xAARRGGBB（连同正文色的不透明度）。
+						const std::uint32_t color = (text & 0xFF000000u) | ((text & 0xFFu) << 16) | (text & 0xFF00u) | ((text >> 16) & 0xFFu);
+						const std::string key = std::string("component:") + entry.id + (canvasDip > 28.0F ? ":card" : ":row");
+						if (!entry.literal)
+						{
+							const std::string* svg = BuiltinComponentIconSvg(entry.id);
+							return svg ? static_cast<ImTextureID>(Inkeys::UI::Setting::IconTextures::Svg(g_pd3dDevice, key, *svg, color, canvas, content)) : 0;
+						}
+						const auto plugin = std::find_if(pluginLibrary.begin(), pluginLibrary.end(), [&](const auto& item) { return item.id == entry.id; });
+						if (plugin == pluginLibrary.end()) return 0;
+						const Inkeys::Plugin::BarIcon& icon = plugin->icon;
+						if (icon.kind == Inkeys::Plugin::BarIconKind::Svg)
+							return icon.svg ? static_cast<ImTextureID>(Inkeys::UI::Setting::IconTextures::Svg(g_pd3dDevice, key, *icon.svg, color, canvas, content)) : 0;
+						return icon.png ? static_cast<ImTextureID>(Inkeys::UI::Setting::IconTextures::Png(g_pd3dDevice, key, *icon.png, canvas, content)) : 0;
+					};
 					// 组件看 B1/More（含隐藏）；用户分割线看 A1/B1/A2。
 					auto present = [&](const char* id)
 					{
@@ -5428,6 +5488,7 @@ SettingSessionCoroutine RunSettingSession()
 								spec.title = title.c_str();
 								spec.description = shortText.c_str();
 								spec.glyph = entry.glyph;
+								spec.iconTexture = entryIcon(entry, 32.0F, 24.0F);
 								spec.actionGlyph = glyph;
 								spec.actionTooltip = present(entry.id) ? removeTooltip.c_str() : addTooltip.c_str();
 								spec.actionEnabled = layout.has_value();
@@ -5476,7 +5537,7 @@ SettingSessionCoroutine RunSettingSession()
 									actionHovered = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled);
 									if (actionHovered) ImFluent::SetItemTooltip("%s", tooltip.c_str());
 									if (clicked) runAction(entry);
-								}, Design::Card, Design::Stroke, 0, IM_COL32_WHITE, false, note.empty() ? nullptr : note.c_str());
+								}, Design::Card, Design::Stroke, entryIcon(entry, 24.0F, 20.0F), IM_COL32_WHITE, false, note.empty() ? nullptr : note.c_str());
 							// 整行（操作键之外）作为拖动源；行尾间隙不计入。
 							const float rowBottom = ImGui::GetCursorScreenPos().y - Design::Pixels(Design::RowGap);
 							ImGui::PushID(entry.id);
@@ -6226,7 +6287,7 @@ SettingSessionCoroutine RunSettingSession()
 		io.Fonts->Clear();
 		ImFluent::ResetContext();
 		ImGui::DestroyContext();
-		settingHomeEntryCache.Reset(); settingEraserDemo.Reset(); settingEraserCursors.Reset(); Inkeys::UI::Setting::Plugins::ResetIconCache(); settingFrameSubmission.Reset();
+		settingHomeEntryCache.Reset(); settingEraserDemo.Reset(); settingEraserCursors.Reset(); Inkeys::UI::Setting::IconTextures::Reset(); settingFrameSubmission.Reset();
 		CleanupDeviceD3D();
 	settingSessionEpoch = 0;
 	#undef CloseProgram
@@ -6304,7 +6365,7 @@ namespace
 		if (decision.releasePresentation || decision.rebuildDeviceResources || decision.rebuildFonts || decision.resize)
 		{ settingHomeEntryCache.Reset(); settingFrameSubmission.Reset(); }
 		// 预览自行按画布宽度分桶调整目标纹理，普通窗口缩放不重编译播放着色器。
-		if (decision.rebuildDeviceResources) { settingEraserDemo.Reset(); settingEraserCursors.Reset(); Inkeys::UI::Setting::Plugins::ResetIconCache(); }
+		if (decision.rebuildDeviceResources) { settingEraserDemo.Reset(); settingEraserCursors.Reset(); Inkeys::UI::Setting::IconTextures::Reset(); }
 		if (decision.releasePresentation)
 		{
 			// Hide 只撤销呈现而保留同 epoch 的预览缓存；恢复时不追赶隐藏期间的时间。
@@ -6366,7 +6427,7 @@ namespace
 			if (ImGui::GetIO().BackendRendererUserData)
 				ImGui_ImplDX11_Shutdown();
 			CleanupSettingTextures();
-			settingHomeEntryCache.Reset(); settingEraserDemo.Reset(); settingEraserCursors.Reset(); Inkeys::UI::Setting::Plugins::ResetIconCache();
+			settingHomeEntryCache.Reset(); settingEraserDemo.Reset(); settingEraserCursors.Reset(); Inkeys::UI::Setting::IconTextures::Reset();
 			CleanupDeviceD3D();
 			const bool acquired = AcquireDeviceLease(context.epoch);
 			long backendInitResult = E_FAIL;
@@ -6380,7 +6441,7 @@ namespace
 					backendInitialized ? ImGui_ImplDX11_GetLastResult() : backendInitResult);
 				if (backendInitialized) ImGui_ImplDX11_Shutdown();
 				CleanupSettingTextures();
-				settingHomeEntryCache.Reset(); settingEraserDemo.Reset(); settingEraserCursors.Reset(); Inkeys::UI::Setting::Plugins::ResetIconCache();
+				settingHomeEntryCache.Reset(); settingEraserDemo.Reset(); settingEraserCursors.Reset(); Inkeys::UI::Setting::IconTextures::Reset();
 				CleanupDeviceD3D();
 				return pauseNavigationClock(failure);
 			}

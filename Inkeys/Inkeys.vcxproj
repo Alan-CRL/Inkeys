@@ -514,6 +514,7 @@
     <ClInclude Include="Inkeys\UI\Setting\Setting.Controls.h" />
     <ClInclude Include="Inkeys\UI\Setting\Setting.ComponentEditor.h" />
     <ClInclude Include="Inkeys\UI\Setting\Setting.Plugins.h" />
+    <ClInclude Include="Inkeys\UI\Setting\Setting.IconTextures.h" />
     <ClInclude Include="Inkeys\UI\Setting\Setting.PointerInput.h" />
     <ClInclude Include="Inkeys\UI\Setting\Setting.Scroll.h" />
     <ClInclude Include="Inkeys\UI\Setting\Setting.Motion.h" />
@@ -1187,6 +1188,7 @@
     <ClCompile Include="Inkeys\UI\Setting\Setting.Controls.cpp" />
     <ClCompile Include="Inkeys\UI\Setting\Setting.ComponentEditor.cpp" />
     <ClCompile Include="Inkeys\UI\Setting\Setting.Plugins.cpp" />
+    <ClCompile Include="Inkeys\UI\Setting\Setting.IconTextures.cpp" />
     <ClCompile Include="Inkeys\UI\Setting\Setting.PointerInput.cpp" />
     <ClCompile Include="Inkeys\UI\Setting\Setting.Scroll.cpp" />
     <ClCompile Include="Inkeys\UI\Setting\Setting.Pages.cpp" />
