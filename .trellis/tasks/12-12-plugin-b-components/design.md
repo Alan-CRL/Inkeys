@@ -162,7 +162,7 @@ IInkeysPolicy ───────────────► 策略中心 Plug
 
 用户裁定：IslandCaller 编译进 `Inkeys.exe`，不受“第三方插件”总开关影响，**始终运行、没有单独的启用开关**。第 7 节的“独立仓库、单独分发”由本节取代；插件代码、协议、设置项、按钮不变。
 
-- **源码位置**：`Inkeys/Inkeys/Plugin/Builtin/IslandCaller/`：`IslandCaller.cpp`（由插件仓库移入，仍用 SDK 的 `plugin.hpp`）、`plugin.json`、`settings.json`、`icons/call.svg`。管道读写用的 `NamedPipe.h` 由宿主 `Helper/` 移入插件目录，归 IslandCaller 插件所有，不再是宿主的共用组件（用户 2026-12-13 夜追加；宿主自己的 IPC 中心是以后的事）；旧 SecRandom 组件在 Part B 删除前暂时从新位置包含它。外部仓库 `D:\Project\Inkeys\PlugIn\IslandCaller` 不动、不删，此后不再维护（结论告诉用户，由用户处理）。
+- **源码位置**：`Inkeys/Inkeys/Plugin/Builtin/IslandCaller/`：`IslandCaller.cpp`（由插件仓库移入，仍用 SDK 的 `plugin.hpp`）、`plugin.json`、`settings.json`、`icons/call.svg`。管道读写用的 `NamedPipe.h` 由宿主 `Helper/` 移入插件目录，归 IslandCaller 插件所有，不再是宿主的共用组件（用户 2026-12-13 夜追加；宿主自己的 IPC 中心是以后的事）。2026-12-14 用户裁定去掉第 7 节的周期探测与“未运行时禁用按钮”设置项：IslandCaller 服务端管道处理很脆弱，只在点名时连接，按钮常亮可点；旧 SecRandom 组件在 Part B 删除前暂时从新位置包含它。外部仓库 `D:\Project\Inkeys\PlugIn\IslandCaller` 不动、不删，此后不再维护（结论告诉用户，由用户处理）。
 - **嵌入方式**：三个文本文件作为 `RCDATA` 资源进 `Inkeys.rc`；插件类用 `inkeys::plugin::CreatePlugin<类>` 直接得到入口函数，不写 `INKEYS_PLUGIN_ENTRY`（exe 不导出这两个函数）。
 - **内置插件表** `Inkeys.Plugin.Builtin`：每项是插件 ID、清单与设置声明的资源号、图标路径到资源号的映射、取 ABI 版本与创建实例的两个函数指针。首版只有 IslandCaller 一项。
 - **运行时**：`LoadRequest` 增加“内置入口”（两个函数指针，与 `entryPath` 二选一）。内置项跳过 `LoadLibraryExW`，其余流程（ABI 检查、创建、启动、工作线程、出错隔离、退出时限、停止通知）不变。插件目录为 `Inkeys\Plugin\<ID>`（只作 `Data` 目录与路径服务用，按需创建）；注册按钮时图标从内置表取资源，不读磁盘。

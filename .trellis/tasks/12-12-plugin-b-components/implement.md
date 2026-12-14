@@ -98,7 +98,7 @@
 ## 手工验收清单（对应 `prd.md` 的验收标准）
 
 1. 内置 IslandCaller（第三方插件总开关开、关两种状态各看一次）：组件页的组件库里出现它的按钮；加入主栏后桌面与白板主栏都显示；切换深浅色图标跟着变。
-2. ClassIsland 里的 IslandCaller 开启 IpcLite：点按钮出现点名；关闭 ClassIsland 后几秒内按钮变灰（设置项开着时）；关掉该设置项后按钮可点，点了不卡界面，日志有一条警告。
+2. ClassIsland 里的 IslandCaller 开启 IpcLite：点按钮出现点名；关闭 ClassIsland 后按钮仍然可点（不做探测，2026-12-14 用户裁定），点了不卡界面，日志有一条警告。
 3. Hello 的“点击回调睡眠”开关打开：点它的按钮后主栏照常可操作。
 4. Hello 详情子页：九种设置项逐个显示与改动；重启后保留；日志里有每次改动与按钮项被点的记录。
 5. Hello 的“禁用进入批注”：在 `Build\ARM64\Debug\Inkeys\Plugin\example.hello\Data\` 放一个空文件 `deny-annotation.flag`（插件运行中放入也行，约 0.5 秒内生效；日志有“禁用了功能点 annotation.enter”一行）。
@@ -375,3 +375,4 @@
   - 验证：构建 `EXIT=0`（`review-fix\build-3.log`；`build-2.log` 是一次测试变量重名的编译失败，已改名重建），改动文件无警告；`--plugin-only` `failures=0`（`plugin-only-2.log`）；`--plugin-host-test`（`b3\hosttest\example.hello`）28 项 PASS、`Data` 为空（`hosttest-2.log`）；`fault-crash` / `fault-shutdown-hang` 复跑结果与上一轮相同，各只有预期的一项 FAIL（`hosttest-crash-2.log`、`hosttest-hang-2.log`）；`--no-window --setting-home-only` 退出码 0、无 FAIL（`setting-home-2.log`）；`i18n.ps1 sync` / `check` 通过（`i18n-check-2.log`）。
   - 未做或未验证：没有实机；“内置插件目录是联接”与“回滚失败写标记”两条路径只经代码审读；内置插件路径服务按需建 `Data` 目录时仍不查基准目录（插件自己的路径，未在本轮要求内）。
 - **2026-12-14 实机**：用户实测 Part A/B 全部通过。发现插件页第三方列表里出现“hickorytrail.islandcaller 无法加载：找不到或无法读取 plugin.json”——那是内置 IslandCaller 按需建的数据目录（只有 `Data`），被扫描当成第三方插件。修正：`CatalogEntry` 记 `manifestMissing`（目录里根本没有 `plugin.json`），`MarkBuiltinConflicts` 把同 ID 且没有清单的目录从列表去掉；有清单的同名目录仍显示“与内置插件同名”。无界面测试补用例；构建、`--plugin-only`、`--plugin-host-test` 通过；规范 3.8 补一句。
+- **2026-12-14 去掉 IslandCaller 的周期探测**（用户裁定：IslandCaller 服务端管道处理很脆弱，只在点名时连接，按钮常亮可点）：删除每 3 秒的 `WaitNamedPipeW` 探测、探测定时器、`OnSettingChanged` 与按钮启用状态切换，删除设置项 `disable-when-offline`（`settings.json` 只剩点名人数；旧取值文件里的这一键读取时被忽略、下次写盘去掉）；详情页离屏样张与网站 `samples.md` 同步。

@@ -6777,8 +6777,6 @@ namespace
 							if (plugin.builtin)
 							{
 								changed |= Design::IntegerInputRow("##detail-count", "点名人数", "每次点名抽取的学生人数，1 到 10。", "", count, 1, 10);
-								changed |= Design::ToggleRow("##detail-probe", "IslandCaller 未运行时禁用按钮",
-									"开启后每 3 秒检测一次 IslandCaller 的 IpcLite 管道，检测不到时主栏按钮变灰；关闭后按钮始终可点。", "", toggle);
 							}
 							else
 							{

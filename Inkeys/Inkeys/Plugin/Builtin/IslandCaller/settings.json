@@ -9,16 +9,6 @@
       "min": 1,
       "max": 10,
       "default": 1
-    },
-    {
-      "id": "disable-when-offline",
-      "type": "toggle",
-      "title": { "zh-CN": "IslandCaller 未运行时禁用按钮", "en-US": "Disable the button when IslandCaller is not running" },
-      "description": {
-        "zh-CN": "开启后每 3 秒检测一次 IslandCaller 的 IpcLite 管道，检测不到时主栏按钮变灰；关闭后按钮始终可点。",
-        "en-US": "When on, checks for IslandCaller's IpcLite pipe every 3 seconds and greys out the bar button when it is not found. When off, the button is always clickable."
-      },
-      "default": true
     }
   ]
 }

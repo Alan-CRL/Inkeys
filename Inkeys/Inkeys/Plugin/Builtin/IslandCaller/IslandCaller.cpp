@@ -8,15 +8,16 @@
 // 协议（取自 Inkeys 原内置实现 Helper.IslandCaller.cppm，与 IslandCaller 的 docs/IpcLiteDocs 一致）：
 //   连接 \\.\pipe\IslandCaller.Lite，写入一条 UTF-8 JSON 请求，然后读到服务端关闭连接为止，响应内容不使用。
 //   服务端一次只接一个客户端，每个请求完成后断开连接。
+//   服务端对管道的处理很脆弱（读到 0 字节等异常连接会让它的 IPC 服务出问题），所以只在点名时连接，
+//   不做任何周期探测；按钮始终可点，IslandCaller 未运行时点击只记一条警告（用户 2026-12-14）。
 //
 // 线程：
-//   插件的回调（启动、点击、设置改动、定时器、退出）都在宿主给的插件工作线程上依次执行。
+//   插件的回调（启动、点击、退出）都在宿主给的插件工作线程上依次执行。
 //   点名请求最多要等 5 秒，而宿主退出时只给插件 3 秒，所以请求放在插件自己的后台线程上，
 //   同一时间最多一个；退出时经 stop_token 取消阻塞中的管道 I/O 并等线程结束。
 //
 // 设置项（声明在 settings.json）：
-//   count                 点名人数，1–10
-//   disable-when-offline  开着时每 3 秒探测一次管道是否存在，据此启用或禁用按钮
+//   count  点名人数，1–10
 #include "InkeysPluginSDK/include/inkeys/plugin/plugin.hpp"
 
 #include "../BuiltinEntries.h"
@@ -35,14 +36,11 @@
 namespace
 {
 	constexpr std::wstring_view kPipeName = L"IslandCaller.Lite";
-	constexpr wchar_t kPipePath[] = LR"(\\.\pipe\IslandCaller.Lite)";
 
 	constexpr auto kConnectBudget = std::chrono::milliseconds(100);
 	constexpr auto kResponseBudget = std::chrono::seconds(5);
-	constexpr uint32_t kProbeIntervalMs = 3000;
 
 	constexpr wchar_t kSettingCount[] = L"count";
-	constexpr wchar_t kSettingDisableWhenOffline[] = L"disable-when-offline";
 	constexpr int64_t kCountMin = 1;
 	constexpr int64_t kCountMax = 10;
 
@@ -72,15 +70,6 @@ namespace
 		return L"Win32 错误 " + std::to_wstring(error);
 	}
 
-	// 只查管道名是否存在，不建立连接。
-	// WaitNamedPipeW：有空闲实例时立即成功；实例都被占用时等满 1 毫秒后以 ERROR_SEM_TIMEOUT 失败，这也说明管道存在；
-	// 管道不存在时以 ERROR_FILE_NOT_FOUND 失败。
-	bool PipePresent() noexcept
-	{
-		if (WaitNamedPipeW(kPipePath, 1)) return true;
-		return GetLastError() == ERROR_SEM_TIMEOUT;
-	}
-
 class IslandCallerPlugin final : public inkeys::plugin::PluginBase
 {
 	void OnStartup() override
@@ -100,22 +89,12 @@ class IslandCallerPlugin final : public inkeys::plugin::PluginBase
 			wchar_t code[16]{};
 			swprintf_s(code, L"0x%08lX", static_cast<unsigned long>(error));
 			Log().Warn(std::wstring(L"注册主栏组件 call 失败，HRESULT = ") + code);
-			return;
 		}
-
-		ApplyProbeSetting();
-	}
-
-	void OnSettingChanged(const std::wstring& itemId) override
-	{
-		// count 在每次点击时现读，不需要处理。
-		if (itemId == kSettingDisableWhenOffline) ApplyProbeSetting();
+		// 按钮保持宿主注册时的默认可点状态，不随 IslandCaller 是否运行而变。
 	}
 
 	void OnShutdown(const ShutdownContext&) override
 	{
-		CancelTimer(probeTimerId_);
-		probeTimerId_ = 0;
 		// 取消进行中的请求：PipeCancellation 收到停止请求后立即结束阻塞中的连接与读写，
 		// 取消后最多再等 250 毫秒让系统完成 I/O，远小于宿主留给退出回调的时间。
 		if (worker_.joinable())
@@ -221,45 +200,7 @@ class IslandCallerPlugin final : public inkeys::plugin::PluginBase
 		else Log().Warn(what + DescribeError(error));
 	}
 
-	// 按“未运行时禁用按钮”的当前值开关探测定时器。
-	void ApplyProbeSetting()
-	{
-		if (!call_) return;
-		if (GetSettingBool(kSettingDisableWhenOffline, true))
-		{
-			if (probeTimerId_ != 0) return;
-			Probe();
-			probeTimerId_ = SetTimer(kProbeIntervalMs, true, [this] { Probe(); });
-			if (probeTimerId_ == 0) Log().Warn(L"创建探测定时器失败，按钮状态不会随 IslandCaller 是否运行而变化");
-		}
-		else
-		{
-			CancelTimer(probeTimerId_);
-			probeTimerId_ = 0;
-			SetButtonEnabled(true);
-		}
-	}
-
-	void Probe()
-	{
-		// 请求进行中时管道正被本插件占用，探测结果没有意义，保持原状。
-		if (busy_.load(std::memory_order_acquire)) return;
-		SetButtonEnabled(PipePresent());
-	}
-
-	// 只在状态变化时通知宿主，避免每 3 秒重复设置。
-	void SetButtonEnabled(bool enabled)
-	{
-		if (enabled == buttonEnabled_) return;
-		if (!call_.SetEnabled(enabled)) return;
-		buttonEnabled_ = enabled;
-		Log().Info(enabled ? L"检测到 IslandCaller 管道，按钮已启用" : L"未检测到 IslandCaller 管道，按钮已禁用");
-	}
-
 	inkeys::plugin::BarComponent call_;
-	// 以下两个只在插件工作线程上读写。
-	uint64_t probeTimerId_ = 0;
-	bool buttonEnabled_ = true; // 宿主注册组件时默认可点
 
 	// 后台线程与工作线程共用。
 	std::atomic<bool> busy_{ false };

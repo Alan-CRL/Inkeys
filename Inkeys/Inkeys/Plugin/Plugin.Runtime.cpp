@@ -2303,8 +2303,8 @@ namespace Inkeys::Plugin
 				? settings.LoadFromText(builtinEntry->id, builtinEntry->directory, builtinEntry->manifest->settings, *declaration, true)
 				: SettingsStore::LoadOutcome{};
 			const SettingsView builtinView = settings.View(builtinEntry->id, "zh-CN");
-			check(declaration && outcome.error == SettingsDeclarationError::None && builtinView.Valid() && builtinView.items.size() == 2
-				&& builtinView.items[0].id == "count" && builtinView.items[1].id == "disable-when-offline",
+			check(declaration && outcome.error == SettingsDeclarationError::None && builtinView.Valid() && builtinView.items.size() == 1
+				&& builtinView.items[0].id == "count",
 				"the built-in settings declaration loads from the resource text");
 			// 取值仍在 root\<ID>\Data\settings.json，与同名的第三方目录共用：那里已有的值要被内置插件读到。
 			if (const auto stored = SelfTestReadFile(builtinEntry->directory / DataDirectoryName / SettingsValuesFileName); stored && declaration)
