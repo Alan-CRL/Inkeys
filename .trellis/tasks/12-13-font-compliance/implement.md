@@ -14,3 +14,16 @@
 - i18n sync、check 与 git diff HEAD --check 通过。清理 PATH 后本次进程路径为空，vcpkg 报错；仅恢复进程内单份 Path 后，原生 ARM64 MSBuild 构建 InkeysRepo.sln Debug|ARM64 成功（0 错误、531 警告）。
 - 上述四项无窗口专项退出码均为 0。page-metrics.csv 共 1,664 条，覆盖 20 个地区、两种主题及两种加载器。未开启 GUI，图标语义、视觉观感与实际交互仍待人工验收。
 - 新 EXE 的 TTF 资源 198、257、258、297、298、318–321 与 RC 和磁盘文件逐字节一致。八份正文与 HEAD 一致，EXE 未检出四份旧字体或独立许可文件的完整字节。单文件分发不会随附仓库许可文件，尚不能据此确认分发合规。TOS 留待后续更新，未改发布流程，未提交、推送或归档。
+
+## 2026-12-13 图标尺寸与映射复核（Claude）
+
+- 用户实测发现新图标偏小、位置偏移。根因：旧 Segoe 字形撑满 em，Fluent 20 网格字形只占约 0.8。`ImFluent::SetIconFont` 增加 `glyph_scale`，设置页传入 `Design::IconGlyphScale = 1.25`；标题栏按钮按包围盒长边适配 12 DIP 并居中。逐字形对比：89 项中绝大多数缩放后与旧尺寸比值约为 1.00。
+- 按旧字形轮廓重新比对，修正 19 项映射，详见[对照表](research/icon-map.md)。`_16`、`_24` 统一改用 20 网格。同步修改测试中的码位清单，真实页面快照夹具传入同一倍率。
+- 原生 ARM64 MSBuild 完整构建 Debug|ARM64，退出码 0。`--setting-home-only` 退出码 0。`--setting-font-pages-only` 两次都只在 `[HomeWARP] bounded EVENT confirms draw/copy execution completed` 失败（10 秒 WARP 完成等待超时），两次失败位置不同（ru-RU 1.25 / ja-JP 2），其余检查均通过。尚未在 HEAD 上复跑以确认是否为既有的偶发问题。`zh-CN-200-dark-1-freetype.png` 快照中的图标尺寸与用户提供的旧版参照一致。真机标题栏按钮尚未核对。
+
+## 2026-12-14 语言海报修订（Claude）
+
+- 外围改为每个语种一个代表问候语（英、中、西的地区变体只取一个），共 16 个语种；当前语种整组退出外围，其余 15 个依次填入 15 个错落位置。编译期断言代表项覆盖全部语种且互不同族。位置绕开中央最大占位，字号 18–30 交错，26 及以上用粗体；透明度随字号增加，第四种色调取强调色淡色。
+- 底部署名四行统一为 Body 字号、TextPrimary，不再加粗或用 Caption。`BeginCard` 圆角由 Overlay 8 DIP 改为 Control 4 DIP，与设置行、EDID 卡一致（赞助卡同步变化），并同步 rendering-and-ui 规范。无窗口测试改为检查四行署名整体位于问候语下方并留在卡片内。
+- 原生 ARM64 MSBuild 构建 Debug|ARM64 退出码 0；`--setting-font-pages-only` 退出码 0（本次未复现 HomeWARP 超时）。已查看 zh-CN 100% 浅色、ja-JP 150% 深色语言页快照。
+- `--setting-home-only` 首次运行在 `CheckVietnameseCaptionClipping`（scale 1.5 首帧）失败：海报多烘焙了正文字号，使该帧烘焙新字形时字图集重排、字形 UV 改变，而本帧已提交顶点仍是旧 UV，按 UV 匹配误报未绘制。测试改为先空跑一轮烘焙后再检查，产品绘制不受影响。重新构建后 `--setting-home-only` 退出码 0。
