@@ -208,11 +208,6 @@ export namespace Inkeys
 			inline constexpr char LockWorkStation[] = "Component.ShortcutButton.System.LockWorkStation";
 			inline constexpr char Keyboardesc[] = "Component.ShortcutButton.Keyboard.Keyboardesc";
 			inline constexpr char KeyboardAltF4[] = "Component.ShortcutButton.Keyboard.KeyboardAltF4";
-			inline constexpr char IslandCaller1[] = "Component.ShortcutButton.RollCall.IslandCaller1";
-			inline constexpr char IslandCaller2[] = "Component.ShortcutButton.RollCall.IslandCaller2";
-			inline constexpr char SecRandom1[] = "Component.ShortcutButton.RollCall.SecRandom1";
-			inline constexpr char SecRandom2[] = "Component.ShortcutButton.RollCall.SecRandom2";
-			inline constexpr char SecRandom2Compat[] = "Component.ShortcutButton.RollCall.SecRandom2Compat";
 			inline constexpr char NamePicker[] = "Component.ShortcutButton.RollCall.NamePicker";
 			inline constexpr char ClassislandSettings[] = "Component.ShortcutButton.Linkage.ClassislandSettings";
 			inline constexpr char ClassislandProfile[] = "Component.ShortcutButton.Linkage.ClassislandProfile";
@@ -598,11 +593,6 @@ GROUP(UI, \
 						X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, KeyboardAltF4, false) \
 					) \
 					GROUP(RollCall, \
-						X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, IslandCaller1, false) \
-						X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, IslandCaller2, false) \
-						X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, SecRandom1, false) \
-						X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, SecRandom2, false) \
-						X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, SecRandom2Compat, false) \
 						X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, NamePicker, false) \
 					) \
 					GROUP(Linkage, \
@@ -894,6 +884,12 @@ GROUP(UI, \
 				X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, SeewoDesktopSideBarFloating, false) \
 				X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, SeewoDesktopDrawingFloating, true) \
 			) \
+		) \
+		/* 第三方插件：总开关默认关；只有列在 Enabled 里的插件才加载；AutoDisabled 每项为“ID|原因编号|详情”。 */ \
+		GROUP(ThirdParty, \
+			X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, Enable, false) \
+			X(ConfigUploadMode::NoUpload, "NaN", ConfigSequence<std::string>, Enabled, std::vector<std::string>{}) \
+			X(ConfigUploadMode::NoUpload, "NaN", ConfigSequence<std::string>, AutoDisabled, std::vector<std::string>{}) \
 		) \
 	)
 

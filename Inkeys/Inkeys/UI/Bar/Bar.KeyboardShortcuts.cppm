@@ -212,6 +212,9 @@ using namespace Inkeys::UI::UI3;
 				const auto freeze = Inkeys::UI::Freeze::Snapshot();
 				if (IsComputerInteractionMode(mode.state.StateModeSelect))
 				{
+					// 插件禁用了“进入批注”：快捷键不能从选择或穿透进入批注（白板除外）。没有禁用时只有一次原子读；
+					// 不动路由的 modal 位与开关掩码，它们会连退出批注一起停掉。
+					if (IsAnnotationEntryDenied(StateModeSelectEnum::IdtPen)) return;
 					if (ChangeStateModeForShortcutIfRevision(true, mode.revision, freeze.revision))
 					{
 						ownRevision = StateModeTransitionRevision();

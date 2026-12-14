@@ -257,6 +257,10 @@ bool ChangeStateModeToSelectionIfRevision(std::uint64_t expectedRevision,
 bool ChangeStateModeForShortcutIfRevision(bool restoreAnnotation,
 	std::uint64_t expectedRevision, std::uint64_t freezeRevision);
 bool ToggleFreezeForShortcutIfRevision(std::uint64_t expectedRevision);
+// 插件策略开关“进入批注”（annotation.enter）：被禁用期间，从当前工具切到 target 是否会被拒绝。
+// 规则：顶层工具只能保持不变或退到选择、穿透，不能变成另一个批注工具；不作用于白板。
+// 没有插件禁用时只有一次原子读。真正的拦截在各写入点的状态锁内，这里供提前跳过（快捷键、PPT 接管）。
+bool IsAnnotationEntryDenied(StateModeSelectEnum target);
 bool ChangeStateModeToPen();
 // 仅在“选择 / 穿透”时切到画笔（判断与切换在同一把锁内，不覆盖用户刚选的工具）；返回是否切换。
 bool ChangeStateModeToPenIfIdle();

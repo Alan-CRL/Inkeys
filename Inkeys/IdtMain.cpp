@@ -45,6 +45,8 @@ import Inkeys.Display;
 import Inkeys.UI.MessageBox;
 import Inkeys.UI.StartupPreview;
 import Inkeys.Startup.Progress;
+import Inkeys.Plugin.Host;
+import Inkeys.Plugin.Runtime;
 import Inkeys.Drawing.Draw3.contact_measurement;
 import Inkeys.Drawing.Draw3.diagnostics;
 import Inkeys.Drawing.Draw3.shape_recognition;
@@ -1983,6 +1985,21 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 	{
 		int count = 0; LPWSTR* arguments = CommandLineToArgvW(GetCommandLineW(), &count);
 		if (!arguments) return 2;
+		// 插件运行时自检：从给定目录加载一个插件，走完加载、阶段回调、定时器与限时退出。
+		if (count > 1 && CompareStringOrdinal(arguments[1], -1,
+			Inkeys::Plugin::Host::SelfTestArgument, -1, TRUE) == CSTR_EQUAL)
+		{
+			const std::wstring pluginDirectory = count == 3 ? arguments[2] : L"";
+			LocalFree(arguments);
+			if (pluginDirectory.empty()) return 2;
+			// 自检不看插件模块总开关，所以与其他内部入口一样只在开启自检的构建里可用。
+#if INKEYS_ENABLE_UI3_PRESENTATION_HARNESS
+			return runDraw3SelfTest([&pluginDirectory]
+				{ return Inkeys::Plugin::RunRuntimeSelfTest(pluginDirectory) == 0 ? 0 : 1; });
+#else
+			return 2;
+#endif
+		}
 		// 资源生命周期入口先验参并早退，关闭 harness 也不得进入普通产品启动。
 		if (count > 1 && CompareStringOrdinal(arguments[1], -1,
 			L"--setting-texture-recovery-test", -1, TRUE) == CSTR_EQUAL)
@@ -3198,7 +3215,12 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 	{
 		// 主配置尚未加载，只读探测 main.json；旧版 deploy.json 不再兼容。
 		Inkeys::Config superTopProbe;
-		const bool superTopEnabled = superTopProbe.ReadMini({ "PlugIn.SuperTop.Enable" }, true)
+		// 插件的开发加载与安全模式参数不会随超级置顶的重启传给最终进程（重启只带按 * 分段的参数），
+		// 调试器也跟不到被重新拉起的进程，所以带这两个参数启动时本次不做超级置顶重启。
+		const Inkeys::Plugin::Host::Arguments pluginArguments = Inkeys::Plugin::Host::ReadCommandLine();
+		const bool pluginRunSkipsSuperTop = pluginArguments.safeMode || !pluginArguments.developerDirectory.empty();
+		const bool superTopEnabled = !pluginRunSkipsSuperTop
+			&& superTopProbe.ReadMini({ "PlugIn.SuperTop.Enable" }, true)
 			&& superTopProbe.PlugIn.SuperTop.Enable;
 
 		HANDLE proc_self = GetCurrentProcess();
@@ -3894,6 +3916,8 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 		if (!isolatedStartupFailure) shortcutAssistant.SetShortcut();
 		// 启动 DesktopDrawpadBlocker
 		if (!isolatedStartupFailure) StartDesktopDrawpadBlocker();
+		// 第三方插件：先处理上次会话留下的故障记录；总开关打开时才扫描并加载（默认关闭，关闭时不做任何扫描）。
+		Inkeys::Plugin::Host::Initialize(LaunchState::crashTry, isolatedStartupFailure);
 		ReportStartupMilestoneForManualTest(
 			Inkeys::Startup::Milestone::PluginsReady);
 	}
@@ -4686,6 +4710,8 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 		{
 			// 启动门禁完成后才监督卡死与持续失败；启动期故障仍走启动失败提示。
 			watchdogStarted = true;
+			// 启动完成：通知已加载的插件进入就绪阶段（只投递，不等待）。
+			Inkeys::Plugin::Host::NotifyReady();
 			if (Inkeys::Fatal::StartWatchdog())
 				Inkeys::Log::Info(Inkeys::Log::Module::Main, "教学安全模式看门狗已启动");
 			else
@@ -4774,6 +4800,8 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 	// 退出已受理（意图槽非 0）时看门狗本就暂停；这里显式停止，退出卡住由 15 秒监督兜底。
 	Inkeys::Fatal::StopWatchdog();
 	ShutdownTrace::Scope shutdownTrace("main-shutdown");
+	// 先限时通知插件退出：此时界面线程与窗口都还在，插件收回自己的东西不会落空。
+	{ ShutdownTrace::Scope trace("main-plugins"); Inkeys::Plugin::Host::Shutdown(); }
 	{ ShutdownTrace::Scope trace("main-command-pipe"); Inkeys::Launch::CommandPipe::server.Stop(); }
 	// Preview 先停止接收 render callback，再注销并销毁 owner HWND。
 	{ ShutdownTrace::Scope trace("main-topmost-observer"); Inkeys::Window::GetService().SetTopmostRefreshObserver({}); }

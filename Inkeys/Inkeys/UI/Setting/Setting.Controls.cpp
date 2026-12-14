@@ -4,10 +4,13 @@
 #include "Setting.Theme.h"
 #include "imgui/imgui_internal.h"
 #include "imgui/imgui_impl_dx11.h"
+#include <algorithm>
+#include <charconv>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <string_view>
+#include <system_error>
 #include <vector>
 #include <utility>
 
@@ -1128,6 +1131,22 @@ namespace Inkeys::UI::Setting::Design
 		}
 	}
 
+	namespace
+	{
+		// SetNextRowTitleChip 登记、下一次 SettingRow 取走的标题胶囊。
+		struct PendingTitleChip
+		{
+			std::string text;
+			ChipTone tone = ChipTone::Neutral;
+		} pendingTitleChip;
+	}
+
+	void SetNextRowTitleChip(const char* text, ChipTone tone)
+	{
+		pendingTitleChip.text = text ? text : "";
+		pendingTitleChip.tone = tone;
+	}
+
 	void SettingRow(const char* id, const char* title, const char* description,
 		const char* glyph, float actionWidthDip, float actionHeightDip,
 		const std::function<void(const LayoutRect&)>& action, ImU32 fill, ImU32 border, ImTextureID iconTexture, ImU32 iconTint, bool keepDescriptionInline, const char* note, bool showNoteIcon, const InlineRowContent* inlineContent,
@@ -1139,6 +1158,7 @@ namespace Inkeys::UI::Setting::Design
 		const bool groupFirst = !grouped || rowGroup.index == 0;
 		const bool groupLast = !grouped || rowGroup.index + 1 >= rowGroup.count;
 		if (grouped) ++rowGroup.index;
+		const PendingTitleChip titleChip = std::exchange(pendingTitleChip, PendingTitleChip{});
 		// 只有普通说明之外的补充才画 i；单独一段前提仍按原说明排版和着色。
 		// 调用方显式要求时（如仅需“重启生效”提示的底层选项），无说明也保留 i 提示样式。
 		if (!keepNoteAsInfo && (!description || !*description) && note && *note)
@@ -1217,8 +1237,20 @@ namespace Inkeys::UI::Setting::Design
 		const ImVec2 bottom(origin.x + width, rowBottom);
 		if (grouped) DrawGroupedCardSurface(draw, origin, bottom, fill, border, Pixels(4.0F), groupFirst, groupLast);
 		else DrawCardSurface(draw, origin, bottom, fill, border, Pixels(4.0F));
-		TextAt(title, { origin.x + Pixels(row.title.left), origin.y + Pixels(row.title.top) },
-			Pixels(row.title.Width()));
+		if (titleChip.text.empty())
+			TextAt(title, { origin.x + Pixels(row.title.left), origin.y + Pixels(row.title.top) },
+				Pixels(row.title.Width()));
+		else
+		{
+			// 标题按单行处理：胶囊接在标题文字之后，标题过长时给胶囊让出位置。
+			const float gap = Pixels(8.0F), chipWidth = StatusChipWidth(titleChip.text.c_str());
+			const float titleWidth = (std::max)(1.0F, (std::min)(TextWidth(title), Pixels(row.title.Width()) - chipWidth - gap));
+			const ImVec2 titlePosition{ origin.x + Pixels(row.title.left), origin.y + Pixels(row.title.top) };
+			TextAt(title, titlePosition, titleWidth);
+			const float chipHeight = Pixels(20.0F);
+			DrawStatusChip(draw, titleChip.text.c_str(), { titlePosition.x + titleWidth + gap,
+				titlePosition.y + (Pixels(BodyText.lineHeight) - chipHeight) * 0.5F }, chipHeight, titleChip.tone);
+		}
 		TextAt(description, { origin.x + Pixels(row.description.left), origin.y + Pixels(row.description.top) },
 			Pixels(row.description.Width()), ImFluentTextStyle_Caption, TextSecondary);
 		InfoTextAt(note, { origin.x + Pixels(row.note.left), origin.y + Pixels(row.note.top) },
@@ -2096,6 +2128,14 @@ namespace Inkeys::UI::Setting::Design
 		rowGroupMotionScopes.pop_back();
 	}
 
+	void TextCard(const char* id, const char* text)
+	{
+		if (!text || !*text) return;
+		if (BeginCard(id, { ImGui::GetContentRegionAvail().x, 0.0F }, ImFluentCardStyle_Filled))
+			Text(text, ImFluentTextStyle_Body);
+		EndCard();
+	}
+
 	void CheckboxGroup(const char* id, const char* title, const char* glyph,
 		std::initializer_list<CheckboxSpec> items)
 	{
@@ -2534,6 +2574,104 @@ namespace Inkeys::UI::Setting::Design
 		return changed;
 	}
 
+	bool TextInputRow(const char* id, const char* title, const char* description,
+		const char* glyph, std::string& value, int maxLength, const char* hint, const char* note)
+	{
+		bool changed = false;
+		SettingRow(id, title, description, glyph, 240.0F, ControlHeight, [&](const LayoutRect&)
+			{
+				// 编辑中的文本由输入框自己持有；提交之前 value 保持上一次保存的内容。
+				std::string text = value;
+				bool entered = false;
+				{
+					ControlFontScope font;
+					entered = ImFluent::TextBox("##value", text, hint, ImGuiInputTextFlags_EnterReturnsTrue,
+						ImFluentTextBoxFlags_None, (std::max)(0, maxLength));
+				}
+				if ((entered || ImGui::IsItemDeactivatedAfterEdit()) && text != value)
+				{
+					value = std::move(text);
+					changed = true;
+				}
+			}, Card, Stroke, 0, IM_COL32_WHITE, false, note);
+		return changed;
+	}
+
+	bool IntegerInputRow(const char* id, const char* title, const char* description,
+		const char* glyph, long long& value, long long minimum, long long maximum, const char* note)
+	{
+		bool changed = false;
+		SettingRow(id, title, description, glyph, 180.0F, ControlHeight, [&](const LayoutRect&)
+			{
+				// 编辑中的文本由输入框自己持有；提交之前 value 保持上一次保存的值。
+				std::string text = std::to_string(value);
+				const bool entered = TextBox("##value", text, nullptr,
+					ImGuiInputTextFlags_CharsDecimal | ImGuiInputTextFlags_EnterReturnsTrue);
+				if (!entered && !ImGui::IsItemDeactivatedAfterEdit()) return;
+				// 只接受整串都是整数的输入（允许首尾空白与前导正号）；其余一律放弃，输入框回到原值。
+				const char* begin = text.data();
+				const char* end = begin + text.size();
+				while (begin < end && (*begin == ' ' || *begin == '\t')) ++begin;
+				while (end > begin && (end[-1] == ' ' || end[-1] == '\t')) --end;
+				if (begin < end && *begin == '+') ++begin; // from_chars 不接受正号
+				long long parsed = 0;
+				const auto result = std::from_chars(begin, end, parsed);
+				if (begin == end || result.ptr != end || result.ec == std::errc::invalid_argument) return;
+				// 超出 64 位范围时按方向收到对应的一端。
+				const long long next = result.ec == std::errc::result_out_of_range
+					? (*begin == '-' ? minimum : maximum) : std::clamp(parsed, minimum, maximum);
+				if (next != value)
+				{
+					value = next;
+					changed = true;
+				}
+			}, Card, Stroke, 0, IM_COL32_WHITE, false, note);
+		return changed;
+	}
+
+	namespace
+	{
+		// 数字输入行编辑中的草稿。同一时刻只有一个输入框处于编辑状态，所以一份就够；
+		// 记下帧号，行不再绘制（切页、窗口隐藏）之后留下的草稿不会在很久以后被当成新的输入。
+		struct NumberRowDraft
+		{
+			ImGuiID id = 0;
+			double value = 0.0;
+			int frame = -2;
+		} numberRowDraft;
+	}
+
+	bool NumberInputRow(const char* id, const char* title, const char* description,
+		const char* glyph, double& value, double minimum, double maximum, double step, const char* format, const char* note)
+	{
+		bool changed = false;
+		SettingRow(id, title, description, glyph, 180.0F, ControlHeight, [&](const LayoutRect&)
+			{
+				// 与 NumberBox 内部的输入框是同一个 ID（此处已在行的 ID 作用域之内）。
+				const ImGuiID inputId = ImGui::GetID("##value");
+				const int frame = ImGui::GetFrameCount();
+				const bool resumed = numberRowDraft.id == inputId && numberRowDraft.frame >= frame - 1;
+				double draft = resumed ? numberRowDraft.value : value;
+				(void)NumberBox("##value", &draft, step, step * 10.0, format);
+				if (ImGui::GetActiveID() == inputId)
+				{
+					// 仍在编辑：只记草稿不提交，免得每敲一个键都产生一次改动。
+					numberRowDraft = { inputId, draft, frame };
+					return;
+				}
+				if (numberRowDraft.id == inputId) numberRowDraft = {};
+				// 回车、失去焦点或点了加减按钮：收进范围后提交。输入不是有限的数时保持原值。
+				if (!std::isfinite(draft)) return;
+				draft = std::clamp(draft, minimum, maximum);
+				if (draft != value)
+				{
+					value = draft;
+					changed = true;
+				}
+			}, Card, Stroke, 0, IM_COL32_WHITE, false, note);
+		return changed;
+	}
+
 	bool ButtonRow(const char* id, const char* title, const char* description,
 		const char* glyph, const char* label, bool accent, const char* note)
 	{
@@ -2549,7 +2687,7 @@ namespace Inkeys::UI::Setting::Design
 	}
 
 	int ButtonGroupRow(const char* id, const char* title, const char* description,
-		const char* glyph, std::initializer_list<ButtonSpec> buttons, const char* note)
+		const char* glyph, std::initializer_list<ButtonSpec> buttons, const char* note, ImU32 fill, ImU32 border)
 	{
 		std::vector<float> widths;
 		for (const auto& button : buttons) widths.push_back(ButtonWidth(button.label.c_str()));
@@ -2575,7 +2713,7 @@ namespace Inkeys::UI::Setting::Design
 					if (pressed) clicked = static_cast<int>(index);
 					++index;
 				}
-			}, Card, Stroke, 0, IM_COL32_WHITE, false, note);
+			}, fill, border, 0, IM_COL32_WHITE, false, note);
 		return clicked;
 	}
 
@@ -2709,7 +2847,10 @@ namespace Inkeys::UI::Setting::Design
 		DrawCardSurface(draw, origin, bottom, Card, Stroke, Pixels(4.0F));
 		const float padding = Pixels(12.0F), iconSize = Pixels(32.0F), actionSize = Pixels(28.0F);
 		const bool hasAction = spec.actionGlyph && *spec.actionGlyph;
-		if (spec.glyph && *spec.glyph)
+		if (spec.iconTexture)
+			draw->AddImage(spec.iconTexture, { origin.x + padding, origin.y + (size.y - iconSize) * 0.5F },
+				{ origin.x + padding + iconSize, origin.y + (size.y + iconSize) * 0.5F });
+		else if (spec.glyph && *spec.glyph)
 			ImFluent::DrawIcon(spec.glyph, { origin.x + padding, origin.y + (size.y - iconSize) * 0.5F },
 				{ origin.x + padding + iconSize, origin.y + (size.y + iconSize) * 0.5F }, 24.0F, TextPrimary);
 		const float textLeft = origin.x + padding * 2.0F + iconSize;
@@ -2860,5 +3001,162 @@ namespace Inkeys::UI::Setting::Design
 		imguiColors[ImGuiCol_TableRowBgAlt] = color(colors.rowHover);
 		imguiColors[ImGuiCol_TextSelectedBg] = color(colors.selection);
 		ApplyScrollbars();
+	}
+	ImU32 ChipColor(ChipTone tone)
+	{
+		const Palette& palette = GetPalette();
+		switch (tone)
+		{
+		case ChipTone::Accent: return palette.accent;
+		case ChipTone::Success: return palette.performanceAccent[1];
+		case ChipTone::Caution: return palette.performanceAccent[3];
+		case ChipTone::Critical: return palette.performanceAccent[4];
+		default: return palette.performanceAccent[0];
+		}
+	}
+
+	float StatusChipWidth(const char* text)
+	{
+		return TextWidth(text ? text : "", ImFluentTextStyle_Caption) + Pixels(16.0F);
+	}
+
+	float DrawStatusChip(ImDrawList* draw, const char* text, ImVec2 position, float height, ChipTone tone)
+	{
+		if (!text || !*text) return 0.0F;
+		const ImU32 color = ChipColor(tone);
+		const float width = StatusChipWidth(text);
+		// 底色取文字色的约 14% 不透明度，与性能看板的 DrawChip 相同。
+		const ImU32 fill = (color & ~IM_COL32_A_MASK) | (static_cast<ImU32>(36) << IM_COL32_A_SHIFT);
+		draw->AddRectFilled(position, { position.x + width, position.y + height }, fill, height * 0.5F);
+		TextAt(text, { position.x + Pixels(8.0F), position.y + (height - Pixels(16.0F)) * 0.5F }, width, ImFluentTextStyle_Caption, color);
+		return width;
+	}
+
+	void PageHeaderWithChip(const char* title, const char* description, const char* chipText, ChipTone tone)
+	{
+		PageBlockScope motion("##page-header");
+		const ImVec2 origin = ImGui::GetCursorScreenPos();
+		Text(title, ImFluentTextStyle_Title);
+		if (chipText && *chipText)
+		{
+			const float available = ImGui::GetContentRegionAvail().x;
+			const float chipHeight = Pixels(24.0F);
+			const float x = origin.x + (std::min)(TextWidth(title, ImFluentTextStyle_Title), available) + Pixels(12.0F);
+			DrawStatusChip(ImGui::GetWindowDrawList(), chipText, { x, origin.y + (Pixels(TitleText.lineHeight) - chipHeight) * 0.5F },
+				chipHeight, tone);
+		}
+		if (description && *description)
+			Text(description, ImFluentTextStyle_Body, TextSecondary);
+	}
+
+	ToggleNavigationResult ToggleNavigationRow(const char* id, const char* title, const char* description,
+		const char* glyph, bool* toggle, const char* chipText, ChipTone tone, ImTextureID iconTexture, ImU32 iconTint)
+	{
+		PageBlockScope motion(id);
+		ToggleNavigationResult result;
+		const ImVec2 origin = ImGui::GetCursorScreenPos();
+		const float width = ImGui::GetContentRegionAvail().x;
+		// 操作列：与 ToggleRow 相同的“开/关”文字与开关（文字宽 + 52 DIP），再隔 16 DIP 是箭头（24 DIP）。
+		// 开关在行画完、覆盖按钮提交之后再提交，才能接住点击。
+		const float labelWidth = toggle ? (std::max)(TextWidth(stateOn.c_str()), TextWidth(stateOff.c_str())) : 0.0F;
+		const float toggleWidth = toggle ? labelWidth / Pixels(1.0F) + 52.0F + 16.0F : 0.0F;
+		LayoutRect toggleBounds{};
+		if (chipText && *chipText) SetNextRowTitleChip(chipText, tone);
+		SettingRow(id, title, description, glyph, toggleWidth + 24.0F, 24.0F, [&](const LayoutRect& bounds)
+			{
+				ImFluent::DrawIcon("\uf2b0", { bounds.right - Pixels(24.0F), bounds.top }, { bounds.right, bounds.bottom }, 12.0F, TextSecondary);
+				toggleBounds = bounds;
+			}, Card, Stroke, iconTexture, iconTint, false, nullptr);
+		const ImVec2 next = ImGui::GetCursorScreenPos();
+		ImGui::SetCursorScreenPos(origin);
+		ImFluent::PushStyleColor(ImFluentCol_ControlFillDefault, IM_COL32(0, 0, 0, 0));
+		ImFluent::PushStyleColor(ImFluentCol_ControlFillSecondary, GetPalette().rowHover);
+		ImFluent::PushStyleColor(ImFluentCol_ControlFillTertiary, GetPalette().rowPressed);
+		ImFluent::PushStyleColor(ImFluentCol_ControlStrokeDefault, IM_COL32(0, 0, 0, 0));
+		ImFluent::PushStyleColor(ImFluentCol_ElevationControlTop, IM_COL32(0, 0, 0, 0));
+		ImFluent::PushStyleColor(ImFluentCol_ElevationControlBottom, IM_COL32(0, 0, 0, 0));
+		ImGui::PushID(id);
+		// 允许后提交的开关盖在覆盖按钮之上接收悬停与点击。
+		if (toggle) ImGui::SetNextItemAllowOverlap();
+		result.navigate = Button("##navigate", { width, (std::max)(1.0F, next.y - origin.y - Pixels(RowGap)) });
+		ImFluent::PopStyleColor(6);
+		if (toggle)
+		{
+			// 开关区的右缘在箭头左侧 16 DIP 处；文字在开关区左端，与 ToggleRow 的排法一致。
+			const float toggleRight = toggleBounds.right - Pixels(24.0F + 16.0F);
+			const float top = toggleBounds.top + (toggleBounds.Height() - Pixels(20.0F)) * 0.5F;
+			TextAt(*toggle ? stateOn.c_str() : stateOff.c_str(), { toggleRight - Pixels(52.0F) - labelWidth, top }, labelWidth);
+			ImGui::SetCursorScreenPos({ toggleRight - Pixels(40.0F), top });
+			result.toggled = ToggleSwitch("##row-toggle", toggle);
+		}
+		ImGui::PopID();
+		ImGui::SetCursorScreenPos(next);
+		return result;
+	}
+
+	void Divider(bool gapBelow)
+	{
+		PageBlockScope motion("##divider");
+		const ImVec2 origin = ImGui::GetCursorScreenPos();
+		const float width = ImGui::GetContentRegionAvail().x;
+		// 上一块按惯例在底部留了 RowGap，光标在它下缘之下 RowGap 处：只补到 DividerGap。
+		const float top = std::floor(origin.y - Pixels(RowGap) + Pixels(DividerGap));
+		const float bottom = top + Pixels(1.0F);
+		ImGui::GetWindowDrawList()->AddRectFilled({ origin.x, top }, { origin.x + width, bottom },
+			ImFluent::GetColorU32(ImFluentCol_DividerStrokeDefault));
+		// 下一块从线下 DividerGap 处开始（gapBelow 为假时紧贴线下）；先用 Dummy 登记占位，再把光标放到准确位置，不带 ImGui 的行距。
+		const float next = std::floor(bottom + (gapBelow ? Pixels(DividerGap) : 0.0F));
+		ImGui::Dummy({ width, (std::max)(0.0F, next - origin.y) });
+		ImGui::SetCursorScreenPos({ origin.x, next });
+	}
+
+	void CenteredTextCard(const char* id, const char* text, float widthPixels)
+	{
+		if (!text || !*text) return;
+		const float available = ImGui::GetContentRegionAvail().x;
+		const float width = (std::min)(available, widthPixels);
+		ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (available - width) * 0.5F);
+		if (BeginCard(id, { width, 0.0F }, ImFluentCardStyle_Filled))
+			Text(text, ImFluentTextStyle_Body);
+		EndCard();
+	}
+
+	void CenteredNotice(const char* id, const char* title, const char* text, ImFluentInfoSeverity severity, float widthPixels)
+	{
+		PageBlockScope motion(id);
+		const float available = ImGui::GetContentRegionAvail().x;
+		const float width = (std::min)(available, widthPixels);
+		const ImVec2 cursor = ImGui::GetCursorScreenPos();
+		const ImVec2 origin{ cursor.x + (available - width) * 0.5F, cursor.y };
+		const float padding = Pixels(ImFluent::GetStyle().CardPadding);
+		const float iconWidth = Pixels(32.0F);
+		const float textWidth = (std::max)(1.0F, width - padding * 2.0F - iconWidth);
+		const float titleHeight = title && *title ? TextHeight(title, textWidth) : 0.0F;
+		const float bodyHeight = text && *text ? TextHeight(text, textWidth, ImFluentTextStyle_Caption) : 0.0F;
+		const float gap = titleHeight > 0.0F && bodyHeight > 0.0F ? Pixels(4.0F) : 0.0F;
+		const float height = std::ceil((std::max)(Pixels(20.0F), titleHeight + gap + bodyHeight) + padding * 2.0F);
+		ImDrawList* draw = ImGui::GetWindowDrawList();
+		const ImU32 fill = GetPalette().notice[std::clamp(severity,
+			static_cast<int>(ImFluentInfoSeverity_Informational), static_cast<int>(ImFluentInfoSeverity_Critical))];
+		DrawCardSurface(draw, origin, { origin.x + width, origin.y + height }, fill, Stroke, Pixels(4.0F));
+		ImFluent::DrawIcon("\uf4a3", { origin.x + padding, origin.y + padding }, { origin.x + padding + Pixels(20.0F), origin.y + padding + Pixels(20.0F) },
+			RowGlyphSize, TextPrimary);
+		const float textLeft = origin.x + padding + iconWidth;
+		if (titleHeight > 0.0F) TextAt(title, { textLeft, origin.y + padding }, textWidth);
+		if (bodyHeight > 0.0F)
+			TextAt(text, { textLeft, origin.y + padding + titleHeight + gap }, textWidth, ImFluentTextStyle_Caption, TextSecondary);
+		ImGui::SetCursorScreenPos(cursor);
+		ImGui::Dummy({ available, height + Pixels(RowGap) });
+	}
+
+	void CenteredGlyph(const char* glyph, float sizeDip, ImU32 color)
+	{
+		PageBlockScope motion("##centered-glyph");
+		const ImVec2 cursor = ImGui::GetCursorScreenPos();
+		const float available = ImGui::GetContentRegionAvail().x;
+		const float size = Pixels(sizeDip);
+		const ImVec2 min{ cursor.x + (available - size) * 0.5F, cursor.y };
+		ImFluent::DrawIcon(glyph, min, { min.x + size, min.y + size }, sizeDip, color);
+		ImGui::Dummy({ available, size + Pixels(12.0F) });
 	}
 }

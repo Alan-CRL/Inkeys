@@ -24,6 +24,7 @@
 - [mouse-hook-and-autocollapse.md](mouse-hook-and-autocollapse.md)：有界鼠标 Hook、PPT 滚轮业务入口与独立 Inkeys3 自动收起策略。
 - [keyboard-shortcuts.md](keyboard-shortcuts.md)：固定快捷键、按压归属、启动同步、条件画布命令与清空选择事务。
 - [desktop-shortcuts.md](desktop-shortcuts.md)：桌面快捷方式名称、双开关保障、main.json 配置与设置 FIFO 合同。
+- [plugin-host.md](plugin-host.md)：第三方插件的二进制接口、清单与目录、启用规则、生命周期与线程、故障隔离与会话记录、开发加载参数、设置页合同。
 - [memory-resource-lifecycle.md](memory-resource-lifecycle.md)：Setting图片配方、Laser按工具持有、辅助ULW隐藏回执及隐藏UI资源退役合同。
 - [errors-logging-and-resources.md](errors-logging-and-resources.md)：错误传播、日志、COM/DirectX/Win32 资源生命周期。
 - [canvas-freeze-boundaries.md](canvas-freeze-boundaries.md)：Draw3 标准流隔离、PPT IoError 有限重试、橡皮 idle Move 握手与 Setting 隐藏输入会话。

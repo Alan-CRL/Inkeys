@@ -250,6 +250,9 @@
     <Filter Include="Modules\Inkeys\Startup">
       <UniqueIdentifier>{a34ee98c-79a7-4129-a37f-abca38605aa2}</UniqueIdentifier>
     </Filter>
+    <Filter Include="Modules\Inkeys\Plugin">
+      <UniqueIdentifier>{6b0d7c3e-2f5a-4d19-9c41-7e8a3b5f1d20}</UniqueIdentifier>
+    </Filter>
     <Filter Include="Modules\Inkeys\Text">
       <UniqueIdentifier>{66cfc94e-72df-48b5-a59f-8860832d0012}</UniqueIdentifier>
     </Filter>
@@ -528,8 +531,8 @@
     <ClInclude Include="Inkeys\Helper\FailedCleanupRealCases.h">
       <Filter>Modules\Inkeys\Helper</Filter>
     </ClInclude>
-    <ClInclude Include="Inkeys\Helper\SecRandom.PipeIo.h">
-      <Filter>Modules\Inkeys\Helper</Filter>
+    <ClInclude Include="Inkeys\Plugin\Builtin\BuiltinEntries.h">
+      <Filter>Modules\Inkeys\Plugin</Filter>
     </ClInclude>
     <ClInclude Include="IdtOther.h">
       <Filter>头文件</Filter>
@@ -559,6 +562,12 @@
       <Filter>Modules\Inkeys\UI\Setting</Filter>
     </ClInclude>
     <ClInclude Include="Inkeys\UI\Setting\Setting.ComponentEditor.h">
+      <Filter>Modules\Inkeys\UI\Setting</Filter>
+    </ClInclude>
+    <ClInclude Include="Inkeys\UI\Setting\Setting.Plugins.h">
+      <Filter>Modules\Inkeys\UI\Setting</Filter>
+    </ClInclude>
+    <ClInclude Include="Inkeys\UI\Setting\Setting.IconTextures.h">
       <Filter>Modules\Inkeys\UI\Setting</Filter>
     </ClInclude>
     <ClInclude Include="Inkeys\UI\Setting\Setting.PointerInput.h">
@@ -1937,6 +1946,66 @@
     <ClCompile Include="Inkeys\Startup\Startup.Progress.cpp">
       <Filter>Modules\Inkeys\Startup</Filter>
     </ClCompile>
+    <ClCompile Include="Inkeys\Plugin\Plugin.Manifest.cppm">
+      <Filter>Modules\Inkeys\Plugin</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\Plugin\Plugin.Manifest.cpp">
+      <Filter>Modules\Inkeys\Plugin</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\Plugin\Plugin.Catalog.cppm">
+      <Filter>Modules\Inkeys\Plugin</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\Plugin\Plugin.Catalog.cpp">
+      <Filter>Modules\Inkeys\Plugin</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\Plugin\Plugin.Guard.cppm">
+      <Filter>Modules\Inkeys\Plugin</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\Plugin\Plugin.Guard.cpp">
+      <Filter>Modules\Inkeys\Plugin</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\Plugin\Plugin.BarCatalog.cppm">
+      <Filter>Modules\Inkeys\Plugin</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\Plugin\Plugin.BarCatalog.cpp">
+      <Filter>Modules\Inkeys\Plugin</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\Plugin\Plugin.Settings.cppm">
+      <Filter>Modules\Inkeys\Plugin</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\Plugin\Plugin.Settings.cpp">
+      <Filter>Modules\Inkeys\Plugin</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\Plugin\Plugin.Policy.cppm">
+      <Filter>Modules\Inkeys\Plugin</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\Plugin\Plugin.Policy.cpp">
+      <Filter>Modules\Inkeys\Plugin</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\Plugin\Plugin.Runtime.cppm">
+      <Filter>Modules\Inkeys\Plugin</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\Plugin\Plugin.Runtime.cpp">
+      <Filter>Modules\Inkeys\Plugin</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\Plugin\Plugin.Host.cppm">
+      <Filter>Modules\Inkeys\Plugin</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\Plugin\Plugin.Host.cpp">
+      <Filter>Modules\Inkeys\Plugin</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\Plugin\Plugin.Managed.cppm">
+      <Filter>Modules\Inkeys\Plugin</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\Plugin\Plugin.Managed.cpp">
+      <Filter>Modules\Inkeys\Plugin</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\Plugin\Plugin.Builtin.cppm">
+      <Filter>Modules\Inkeys\Plugin</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\Plugin\Plugin.Builtin.cpp">
+      <Filter>Modules\Inkeys\Plugin</Filter>
+    </ClCompile>
     <ClCompile Include="Inkeys\UI\StartupPreview\StartupPreview.State.cppm">
       <Filter>Modules\Inkeys\UI\StartupPreview</Filter>
     </ClCompile>
@@ -2112,9 +2181,6 @@
       <Filter>Modules\Inkeys\Helper</Filter>
     </ClCompile>
     <ClCompile Include="Inkeys\Helper\Helper.ProcessScheduling.cppm">
-      <Filter>Modules\Inkeys\Helper</Filter>
-    </ClCompile>
-    <ClCompile Include="Inkeys\Helper\Helper.SecRandom.cppm">
       <Filter>Modules\Inkeys\Helper</Filter>
     </ClCompile>
     <ClCompile Include="Inkeys\Helper\Helper.Thread.cppm">
@@ -2511,6 +2577,12 @@
       <Filter>Modules\Inkeys\UI\Setting</Filter>
     </ClCompile>
     <ClCompile Include="Inkeys\UI\Setting\Setting.ComponentEditor.cpp">
+      <Filter>Modules\Inkeys\UI\Setting</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\UI\Setting\Setting.Plugins.cpp">
+      <Filter>Modules\Inkeys\UI\Setting</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\UI\Setting\Setting.IconTextures.cpp">
       <Filter>Modules\Inkeys\UI\Setting</Filter>
     </ClCompile>
     <ClCompile Include="Inkeys\UI\Setting\Setting.PointerInput.cpp">
@@ -3302,21 +3374,6 @@
     <None Include="src\UI\compAltF4.svg">
       <Filter>资源文件</Filter>
     </None>
-    <None Include="src\UI\compRollCallRandom.svg">
-      <Filter>资源文件</Filter>
-    </None>
-    <None Include="src\UI\compRollCallSingle.svg">
-      <Filter>资源文件</Filter>
-    </None>
-    <None Include="src\UI\compRollCallQuick.svg">
-      <Filter>资源文件</Filter>
-    </None>
-    <None Include="src\UI\compRollCallQuick2.svg">
-      <Filter>资源文件</Filter>
-    </None>
-    <None Include="src\UI\compRollCallQuickCompat.svg">
-      <Filter>资源文件</Filter>
-    </None>
     <None Include="src\UI\compNamePicker.svg">
       <Filter>资源文件</Filter>
     </None>
@@ -3327,6 +3384,12 @@
       <Filter>资源文件</Filter>
     </None>
     <None Include="src\UI\compClassSwap.svg">
+      <Filter>资源文件</Filter>
+    </None>
+    <None Include="PluginBootstrap\Inkeys.PluginBootstrap.csproj">
+      <Filter>资源文件</Filter>
+    </None>
+    <None Include="PluginBootstrap\Bootstrap.cs">
       <Filter>资源文件</Filter>
     </None>
     <None Include="src\UI\barFreeze.svg">

@@ -153,6 +153,10 @@ export namespace Inkeys::UI::Bar
 		std::function<std::wstring()> panelText;
 		std::function<bool()> moreExpanded;
 		std::chrono::steady_clock::time_point now;
+		// 可选：按钮没有栏内文字时的替代文字（插件组件回落到它在组件库里的名称）；返回空即不提示。
+		std::function<std::wstring(const BarButtonClass&)> fallbackText;
+		// 可选：取代栏内文字的提示（组件页预览里的未知按钮用它显示完整 ID）；返回空即照常取栏内文字。
+		std::function<std::wstring(const BarButtonClass&)> overrideText;
 	};
 	struct MainBarHoverUpdate
 	{

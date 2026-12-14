@@ -39,6 +39,7 @@ int RunUi3GestureTests();
 int RunUi3ProgressTests();
 int RunDragSessionTests();
 int RunBarLayoutModelTests();
+int RunPluginTests();
 int RunPanelLayoutModelTests();
 int RunUi3ListLayoutTests();
 int RunUi3PanelStackTests();
@@ -1803,6 +1804,7 @@ int main(int argc, char** argv)
 	bool settingAttentionOnly = false;
 	bool settingGeneralOnly = false;
 	bool desktopShortcutOnly = false;
+	bool pluginOnly = false;
 	bool settingFontPagesOnly = false;
 	bool settingEraserOnly = false;
 	bool palmEraserOnly = false;
@@ -1833,6 +1835,7 @@ int main(int argc, char** argv)
 		settingAttentionOnly |= argument == "--setting-attention-only";
 		settingGeneralOnly |= argument == "--setting-general-only";
 		desktopShortcutOnly |= argument == "--desktop-shortcut-only";
+		pluginOnly |= argument == "--plugin-only";
 		settingFontPagesOnly |= argument == "--setting-font-pages-only";
 		settingEraserOnly |= argument == "--setting-eraser-only";
 		palmEraserOnly |= argument == "--palm-eraser-only";
@@ -1919,6 +1922,8 @@ int main(int argc, char** argv)
 	if (settingFontPagesOnly) return RunSettingDesignTests(false,false,false,false,true)==0 ? 0 : 1;
 	// 快捷方式专项只运行配置和实际设置控件，避免引入其他功能的可视化输出。
 	if (desktopShortcutOnly) return RunDesktopShortcutConfigTests() + RunSettingDesignTests(false,false,false,true) == 0 ? 0 : 1;
+	// 插件专项只跑清单、目录表与故障守卫的纯逻辑用例。
+	if (pluginOnly) return RunPluginTests() == 0 ? 0 : 1;
 	if (settingGeneralOnly) return RunSettingDesignTests(false,false,false,true)==0 ? 0 : 1;
 	if (settingAttentionOnly) return RunSettingDesignTests(false,false,true)==0 ? 0 : 1;
 	if (settingCopyOnly) return RunSettingDesignTests(true)==0 ? 0 : 1;
@@ -1943,6 +1948,7 @@ int main(int argc, char** argv)
 	failureCount += RunUi3ProgressTests();
 	failureCount += RunDragSessionTests();
 	failureCount += RunBarLayoutModelTests();
+	failureCount += RunPluginTests();
 	failureCount += RunPanelLayoutModelTests();
 	failureCount += RunUi3ListLayoutTests();
 	failureCount += RunUi3PanelStackTests();

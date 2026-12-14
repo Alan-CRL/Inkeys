@@ -6,6 +6,7 @@
 #include "../../../IdtMain.h"
 #include "../../../IdtState.h"
 #include "../../../IdtI18n.h"
+#include "../../../IdtI18nKeys.g.h"
 #include "../../../resource.h"
 #include "../../Drawing/Draw3/Draw3.ShapeInteraction.h"
 #include "../../Drawing/Draw3/Draw3.Product.h"
@@ -18,6 +19,7 @@
 #include <d2d1_1.h>
 #include <d3d11.h>
 #include <d2d1helper.h>
+#include <wincodec.h>
 #include <wrl/client.h>
 #include <algorithm>
 #include <array>
@@ -30,6 +32,7 @@
 #include <crtdbg.h>
 #include <cstring>
 #include <filesystem>
+#include <format>
 #include <fstream>
 #include <functional>
 #include <iterator>
@@ -67,6 +70,7 @@ import :Theme;
 import Inkeys.UI.RenderPipeline;
 import Inkeys.UI.UI3.Material;
 import Inkeys.Text.Font;
+import Inkeys.Plugin.BarCatalog;
 #include "../Setting/Setting.ComponentEditor.h"
 
 using namespace Inkeys::UI::UI3;
@@ -2345,6 +2349,217 @@ namespace Inkeys::UI::Bar
 				}
 				check(removed && paint() && preview.OpenPanel() == PreviewPanel::None, "remove-anchor-closes-panel");
 			}
+		}
+
+		// 把预览读回的像素（预乘 BGRA）叠到不透明底色上存成 PNG，供人工核对外观。
+		bool SaveOpaquePng(const std::filesystem::path& path, const Frame& frame, unsigned backdrop)
+		{
+			if (!frame.Valid()) return false;
+			auto opaque = frame.bytes;
+			for (size_t i = 0; i < opaque.size(); i += 4)
+			{
+				const unsigned rest = 255u - opaque[i + 3];
+				for (size_t channel = 0; channel < 3; ++channel)
+					opaque[i + channel] = static_cast<BYTE>((std::min)(255u, opaque[i + channel] + (backdrop * rest + 127u) / 255u));
+				opaque[i + 3] = 255;
+			}
+			std::error_code ignored;
+			std::filesystem::create_directories(path.parent_path(), ignored);
+			ComPtr<IWICImagingFactory> factory; ComPtr<IWICStream> stream; ComPtr<IWICBitmapEncoder> encoder;
+			ComPtr<IWICBitmapFrameEncode> encoded; ComPtr<IPropertyBag2> options;
+			HRESULT hr = CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory));
+			if (SUCCEEDED(hr)) hr = factory->CreateStream(&stream);
+			if (SUCCEEDED(hr)) hr = stream->InitializeFromFilename(path.c_str(), GENERIC_WRITE);
+			if (SUCCEEDED(hr)) hr = factory->CreateEncoder(GUID_ContainerFormatPng, nullptr, &encoder);
+			if (SUCCEEDED(hr)) hr = encoder->Initialize(stream.Get(), WICBitmapEncoderNoCache);
+			if (SUCCEEDED(hr)) hr = encoder->CreateNewFrame(&encoded, &options);
+			if (SUCCEEDED(hr)) hr = encoded->Initialize(options.Get());
+			if (SUCCEEDED(hr)) hr = encoded->SetSize(frame.width, frame.height);
+			WICPixelFormatGUID format = GUID_WICPixelFormat32bppBGRA;
+			if (SUCCEEDED(hr)) hr = encoded->SetPixelFormat(&format);
+			if (SUCCEEDED(hr)) hr = encoded->WritePixels(frame.height, frame.width * 4, static_cast<UINT>(opaque.size()), opaque.data());
+			if (SUCCEEDED(hr)) hr = encoded->Commit();
+			if (SUCCEEDED(hr)) hr = encoder->Commit();
+			return SUCCEEDED(hr);
+		}
+
+		// 未知按钮：布局里有条目、却没有注册项的扩展组件（插件停用、卸载、没加载或出错）。
+		// 组件页预览给它画占位按钮，可以移动、收进 More、隐藏与删除；真实主栏不渲染它。
+		// 注册项出现后占位换成真按钮、位置不变，注销后又变回占位。
+		void CheckPreviewUnknownButtons(Report& report)
+		{
+			using namespace Inkeys::Plugin;
+			const auto check = [&](bool ok, const char* scenario) { report.Check(ok, std::string("preview.unknown.") + scenario); };
+			const bool animate = UiAnimationEnabled;
+			struct RestoreAnimation { bool animate; ~RestoreAnimation() { UiAnimationEnabled = animate; } } restore{animate};
+			UiAnimationEnabled = false;
+			static constexpr char pluginId[] = "selftest.gone";
+			const std::string unknownId = "selftest.gone.button";
+			struct Cleanup { ~Cleanup() { (void)GlobalBarCatalog().RemovePlugin(pluginId); } } cleanup;
+			// 真实主栏从配置装载布局：只改内存里的配置，结束时还原。
+			struct RestoreLayout
+			{
+				BarLayoutConfigValues original = config.GetBarLayout();
+				~RestoreLayout() { (void)config.ReplaceBarLayout(original, false); }
+			} restoreLayout;
+
+			auto model = Reset(BarSizeMode::Large);
+			model[Segment::B1] = { { BarComponentId::Explorer }, { unknownId }, { BarComponentId::Control } };
+			(void)config.ReplaceBarLayout(ToConfig(model), false);
+			BarButtonSetClass real{DesktopBarInstance()};
+			real.PresetInitialization();
+			real.RegisterBuiltInComponents();
+			const auto realComponents = [&]
+			{
+				(void)real.SyncPluginComponents();
+				real.Load();
+				std::vector<std::string> ids;
+				for (const auto& button : real.buttonList.Snapshot())
+					if (button && IsExtensionBarButtonId(button->id)) ids.push_back(button->id);
+				return ids;
+			};
+			const std::vector<std::string> withoutUnknown{ BarComponentId::Explorer, BarComponentId::Control };
+			const std::vector<std::string> withUnknown{ BarComponentId::Explorer, unknownId, BarComponentId::Control };
+			check(realComponents() == withoutUnknown, "real-bar-skips-unregistered-entry");
+
+			BarContentInstance preview;
+			std::uint64_t revision = 1;
+			preview.SetLayout(model, revision);
+			auto input = EraserPreviewInputs(BarSizeMode::Large);
+			Frame pixels;
+			PreviewFrame frame;
+			const auto paint = [&]
+			{
+				input.time += std::chrono::milliseconds(16);
+				frame = preview.Advance(input);
+				return PaintPreview(preview, frame, FrameTargetKind::PlainBitmap, 1000, 620, pixels);
+			};
+			const auto hitOf = [&](const std::string& id)
+			{
+				for (const auto& hit : preview.Geometry().items)
+					if (hit.kind == PreviewHitKind::Item && hit.position
+						&& model[hit.position->segment][hit.position->index].Id == id) return hit;
+				return PreviewHit{};
+			};
+			const auto sameRect = [](const D2D1_RECT_F& a, const D2D1_RECT_F& b)
+			{
+				return std::abs(a.left - b.left) < 0.01f && std::abs(a.top - b.top) < 0.01f
+					&& std::abs(a.right - b.right) < 0.01f && std::abs(a.bottom - b.bottom) < 0.01f;
+			};
+			const auto isPlaceholder = [&](Position position)
+			{
+				const auto sample = PreviewTestAccess::SampleItem(preview, position);
+				return sample && sample->label == IW(I18nKey.UI.Bar.Components.UnknownLabel)
+					&& sample->state == WidgetState::Disable && sample->icon;
+			};
+			const auto catalog = [&] { return PreviewTestAccess::Owner(preview).barButtonSet.GetLayoutCatalog(); };
+
+			if (!paint()) { check(false, "ready"); return; }
+			const Position home{ Segment::B1, 1 };
+			const auto placeholder = hitOf(unknownId);
+			const auto explorer = hitOf(BarComponentId::Explorer), control = hitOf(BarComponentId::Control);
+			check(placeholder.kind == PreviewHitKind::Item && placeholder.position && placeholder.position->segment == Segment::B1
+				&& placeholder.position->index == 1 && placeholder.rect.right > placeholder.rect.left, "placeholder-has-a-slot");
+			check(isPlaceholder(home) && !catalog().contains(unknownId), "placeholder-shows-unknown-label-and-icon");
+			// 占位按钮夹在两侧组件之间，尺寸与它们相同（按布局条目的位置与尺寸）。
+			check(explorer.kind == PreviewHitKind::Item && control.kind == PreviewHitKind::Item
+				&& std::abs((placeholder.rect.right - placeholder.rect.left) - (explorer.rect.right - explorer.rect.left)) < 0.01f
+				&& (std::min)(explorer.rect.left, control.rect.left) < placeholder.rect.left
+				&& placeholder.rect.left < (std::max)(explorer.rect.left, control.rect.left), "placeholder-sits-between-neighbours");
+			const auto shots = std::filesystem::temp_directory_path() / L"inkeys-codex" / L"plugin" / L"shots";
+			check(SaveOpaquePng(shots / L"preview-unknown-button.png", pixels, 0xE8), "screenshot");
+
+			// 大尺寸档也给提示：未知组件加完整 ID。
+			{
+				std::wstring wideId(unknownId.begin(), unknownId.end());
+				const std::wstring format = IW(I18nKey.SettingsUI.Component.UnknownHint);
+				const std::wstring expected = std::vformat(format, std::make_wformat_args(wideId));
+				input.pointer = Center(placeholder.rect);
+				++input.pointerSerial;
+				bool shown = paint();
+				input.time += std::chrono::seconds(1);
+				shown = shown && paint() && PreviewTestAccess::ShownHint(preview) == expected;
+				input.pointer = Center(explorer.rect);
+				++input.pointerSerial;
+				input.time += std::chrono::seconds(1);
+				const bool builtinSilent = paint() && paint() && PreviewTestAccess::ShownHint(preview).empty();
+				input.pointer.reset();
+				++input.pointerSerial;
+				check(shown && builtinSilent && paint(), "hover-hint-names-the-unknown-id-only");
+			}
+
+			// 注册同一个 ID：占位换成真按钮，位置不变；真实主栏也在同一位置出现。
+			BarRegistration registration;
+			registration.pluginId = pluginId;
+			registration.localId = "button";
+			registration.title = L"回来的组件";
+			registration.label = L"回来";
+			registration.icon.kind = BarIconKind::Svg;
+			registration.icon.svg = std::make_shared<const std::string>(
+				R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none"><path fill-rule="evenodd" fill="rgba(10,0,7,0)" d="M3 3h18v18H3Z"/></svg>)svg");
+			check(GlobalBarCatalog().Register(registration) == BarCatalogResult::Ok && paint(), "register-same-id");
+			{
+				const auto sample = PreviewTestAccess::SampleItem(preview, home);
+				const auto hit = hitOf(unknownId);
+				check(sample && sample->label == L"回来" && sample->state == WidgetState::None && sample->icon
+					&& hit.kind == PreviewHitKind::Item && sameRect(hit.rect, placeholder.rect) && catalog().contains(unknownId),
+					"registered-entry-becomes-the-real-button-in-place");
+				check(realComponents() == withUnknown, "real-bar-shows-it-once-registered");
+			}
+			// 注销：又变回占位，位置不变；真实主栏不再渲染。
+			check(GlobalBarCatalog().Remove(unknownId) && paint(), "unregister");
+			{
+				const auto hit = hitOf(unknownId);
+				check(isPlaceholder(home) && hit.kind == PreviewHitKind::Item && sameRect(hit.rect, placeholder.rect),
+					"unregistered-entry-returns-to-placeholder-in-place");
+				check(realComponents() == withoutUnknown, "real-bar-drops-it-again");
+			}
+
+			// 移动：抓起占位按钮放到 B1 末尾（与其他组件相同的抓起、放下接口）。
+			{
+				const auto next = Move(model, home, { Segment::B1, 3 }, catalog());
+				const bool moved = next && preview.Lift(home, revision) && preview.Place(*next, { Segment::B1, 3 }, revision);
+				if (next) model = *next;
+				preview.SetLayout(model, ++revision);
+				const bool painted = paint();
+				const auto hit = hitOf(unknownId);
+				check(moved && painted && model[Segment::B1][2].Id == unknownId && hit.position && hit.position->index == 2
+					&& isPlaceholder({ Segment::B1, 2 }) && !sameRect(hit.rect, placeholder.rect), "placeholder-moves-within-the-bar");
+			}
+			// 隐藏与重新显示。
+			{
+				model[Segment::B1][2].Visible = false;
+				preview.SetLayout(model, ++revision);
+				const bool hidden = paint() && hitOf(unknownId).kind == PreviewHitKind::Empty;
+				model[Segment::B1][2].Visible = true;
+				preview.SetLayout(model, ++revision);
+				check(hidden && paint() && hitOf(unknownId).kind == PreviewHitKind::Item && isPlaceholder({ Segment::B1, 2 }),
+					"placeholder-hides-and-shows-with-its-entry");
+			}
+			// 收进 More。
+			{
+				const Position from{ Segment::B1, 2 }, gap{ Segment::More, model[Segment::More].size() };
+				const auto next = Move(model, from, gap, catalog());
+				const bool moved = next && preview.Lift(from, revision) && preview.Place(*next, gap, revision);
+				if (next) model = *next;
+				preview.SetLayout(model, ++revision);
+				check(moved && paint() && model[Segment::More].back().Id == unknownId
+					&& isPlaceholder({ Segment::More, model[Segment::More].size() - 1 }), "placeholder-moves-into-more");
+			}
+			// 删除：布局里不再有这个条目，预览里也没有它的按钮。
+			{
+				const Position at{ Segment::More, model[Segment::More].size() - 1 };
+				const auto next = Remove(model, at, catalog());
+				if (next) model = *next;
+				preview.SetLayout(model, ++revision);
+				const bool gone = std::none_of(model.segments.begin(), model.segments.end(), [&](const auto& segment)
+				{
+					return std::any_of(segment.begin(), segment.end(), [&](const auto& entry) { return entry.Id == unknownId; });
+				});
+				check(next && gone && paint() && hitOf(unknownId).kind == PreviewHitKind::Empty, "placeholder-can-be-deleted");
+			}
+			// 未知项不能新增：组件库没有它，按 ID 插入被布局规则拒绝。
+			check(!Insert(model, unknownId, { Segment::B1, 0 }, catalog()), "unknown-id-cannot-be-added");
 		}
 
 		void CheckPreviewEraserEnvelope(Report& report)
@@ -6058,6 +6273,8 @@ namespace Inkeys::UI::Bar
 					catch (...) { report.Check(false, "preview.geometry.input.exception", "unexpected exception"); }
 					try { CheckPreviewGeometryEnvelope(report); }
 					catch (...) { report.Check(false, "preview.geometry.envelope.exception", "unexpected exception"); }
+					try { CheckPreviewUnknownButtons(report); }
+					catch (...) { report.Check(false, "preview.unknown.exception", "unexpected exception"); }
 					try { CheckTransactionUnwind(report); }
 					catch (...) { report.Check(false, "transaction-unwind.exception", "unexpected exception"); }
 					try { CheckLifecycleLog(report, logDirectory, logStarted); }

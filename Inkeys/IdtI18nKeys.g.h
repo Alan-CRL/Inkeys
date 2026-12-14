@@ -123,6 +123,7 @@ inline constexpr struct I18nKeyRoot
                 const char* ClassIslandSettingsLabel = "UI/Bar/Components/ClassIslandSettingsLabel";
                 const char* ClassIslandProfileLabel = "UI/Bar/Components/ClassIslandProfileLabel";
                 const char* ClassIslandSwapLabel = "UI/Bar/Components/ClassIslandSwapLabel";
+                const char* UnknownLabel = "UI/Bar/Components/UnknownLabel";
             } Components{};
             struct Node__UI__Bar__DrawAttributes
             {
@@ -1367,6 +1368,117 @@ inline constexpr struct I18nKeyRoot
         struct Node__SettingsUI__PlugIn
         {
             const char* N = "SettingsUI/PlugIn/N";
+            struct Node__SettingsUI__PlugIn__ThirdParty
+            {
+                const char* N = "SettingsUI/PlugIn/ThirdParty/N";
+                const char* RiskTitle = "SettingsUI/PlugIn/ThirdParty/RiskTitle";
+                const char* Risk = "SettingsUI/PlugIn/ThirdParty/Risk";
+                const char* Acknowledge = "SettingsUI/PlugIn/ThirdParty/Acknowledge";
+                const char* EnableTitle = "SettingsUI/PlugIn/ThirdParty/EnableTitle";
+                const char* EnableDescription = "SettingsUI/PlugIn/ThirdParty/EnableDescription";
+                const char* SkippedTitle = "SettingsUI/PlugIn/ThirdParty/SkippedTitle";
+                const char* SkippedSafeMode = "SettingsUI/PlugIn/ThirdParty/SkippedSafeMode";
+                const char* SkippedCrash = "SettingsUI/PlugIn/ThirdParty/SkippedCrash";
+                const char* FolderTitle = "SettingsUI/PlugIn/ThirdParty/FolderTitle";
+                const char* FolderDescription = "SettingsUI/PlugIn/ThirdParty/FolderDescription";
+                const char* Open = "SettingsUI/PlugIn/ThirdParty/Open";
+                const char* DotnetDownload = "SettingsUI/PlugIn/ThirdParty/DotnetDownload";
+                const char* Scanning = "SettingsUI/PlugIn/ThirdParty/Scanning";
+                const char* Empty = "SettingsUI/PlugIn/ThirdParty/Empty";
+                const char* DeveloperTag = "SettingsUI/PlugIn/ThirdParty/DeveloperTag";
+                const char* BuiltinSection = "SettingsUI/PlugIn/ThirdParty/BuiltinSection";
+                const char* ServiceTitle = "SettingsUI/PlugIn/ThirdParty/ServiceTitle";
+                const char* Import = "SettingsUI/PlugIn/ThirdParty/Import";
+                const char* Disable = "SettingsUI/PlugIn/ThirdParty/Disable";
+                const char* Introduction = "SettingsUI/PlugIn/ThirdParty/Introduction";
+                const char* RestartTitle = "SettingsUI/PlugIn/ThirdParty/RestartTitle";
+                const char* Restart = "SettingsUI/PlugIn/ThirdParty/Restart";
+                const char* RestartNow = "SettingsUI/PlugIn/ThirdParty/RestartNow";
+                struct Node__SettingsUI__PlugIn__ThirdParty__State
+                {
+                    const char* Disabled = "SettingsUI/PlugIn/ThirdParty/State/Disabled";
+                    const char* PendingRestart = "SettingsUI/PlugIn/ThirdParty/State/PendingRestart";
+                    const char* Loaded = "SettingsUI/PlugIn/ThirdParty/State/Loaded";
+                    const char* LoadedUpdatable = "SettingsUI/PlugIn/ThirdParty/State/LoadedUpdatable";
+                    const char* Blocked = "SettingsUI/PlugIn/ThirdParty/State/Blocked";
+                    const char* AutoDisabled = "SettingsUI/PlugIn/ThirdParty/State/AutoDisabled";
+                    const char* RuntimeFailed = "SettingsUI/PlugIn/ThirdParty/State/RuntimeFailed";
+                    const char* Quarantined = "SettingsUI/PlugIn/ThirdParty/State/Quarantined";
+                    const char* NotInstalled = "SettingsUI/PlugIn/ThirdParty/State/NotInstalled";
+                } State{};
+                struct Node__SettingsUI__PlugIn__ThirdParty__Reason
+                {
+                    const char* ManifestUnreadable = "SettingsUI/PlugIn/ThirdParty/Reason/ManifestUnreadable";
+                    const char* ManifestInvalid = "SettingsUI/PlugIn/ThirdParty/Reason/ManifestInvalid";
+                    const char* IdMismatch = "SettingsUI/PlugIn/ThirdParty/Reason/IdMismatch";
+                    const char* HostTooOld = "SettingsUI/PlugIn/ThirdParty/Reason/HostTooOld";
+                    const char* ArchitectureUnsupported = "SettingsUI/PlugIn/ThirdParty/Reason/ArchitectureUnsupported";
+                    const char* EntryMissing = "SettingsUI/PlugIn/ThirdParty/Reason/EntryMissing";
+                    const char* AbiIncompatible = "SettingsUI/PlugIn/ThirdParty/Reason/AbiIncompatible";
+                    const char* ManagedUnsupported = "SettingsUI/PlugIn/ThirdParty/Reason/ManagedUnsupported";
+                    const char* DependencyMissing = "SettingsUI/PlugIn/ThirdParty/Reason/DependencyMissing";
+                    const char* DependencyTooOld = "SettingsUI/PlugIn/ThirdParty/Reason/DependencyTooOld";
+                    const char* DependencyCycle = "SettingsUI/PlugIn/ThirdParty/Reason/DependencyCycle";
+                    const char* BuiltinConflict = "SettingsUI/PlugIn/ThirdParty/Reason/BuiltinConflict";
+                    const char* UpdateIncomplete = "SettingsUI/PlugIn/ThirdParty/Reason/UpdateIncomplete";
+                    const char* LoadFailed = "SettingsUI/PlugIn/ThirdParty/Reason/LoadFailed";
+                    const char* CreateFailed = "SettingsUI/PlugIn/ThirdParty/Reason/CreateFailed";
+                    const char* StartupFailed = "SettingsUI/PlugIn/ThirdParty/Reason/StartupFailed";
+                    const char* StartupTimedOut = "SettingsUI/PlugIn/ThirdParty/Reason/StartupTimedOut";
+                    const char* RuntimeMissing = "SettingsUI/PlugIn/ThirdParty/Reason/RuntimeMissing";
+                    const char* RuntimeFailed = "SettingsUI/PlugIn/ThirdParty/Reason/RuntimeFailed";
+                    const char* BootstrapFailed = "SettingsUI/PlugIn/ThirdParty/Reason/BootstrapFailed";
+                    const char* RuntimeTimedOut = "SettingsUI/PlugIn/ThirdParty/Reason/RuntimeTimedOut";
+                    const char* CrashedInCallback = "SettingsUI/PlugIn/ThirdParty/Reason/CrashedInCallback";
+                    const char* CrashAttributed = "SettingsUI/PlugIn/ThirdParty/Reason/CrashAttributed";
+                    const char* FaultIsolated = "SettingsUI/PlugIn/ThirdParty/Reason/FaultIsolated";
+                } Reason{};
+                struct Node__SettingsUI__PlugIn__ThirdParty__Detail
+                {
+                    const char* EnableTitle = "SettingsUI/PlugIn/ThirdParty/Detail/EnableTitle";
+                    const char* EnableDescription = "SettingsUI/PlugIn/ThirdParty/Detail/EnableDescription";
+                    const char* SettingsTab = "SettingsUI/PlugIn/ThirdParty/Detail/SettingsTab";
+                    const char* PropertiesTab = "SettingsUI/PlugIn/ThirdParty/Detail/PropertiesTab";
+                    const char* UpdateSkippedTitle = "SettingsUI/PlugIn/ThirdParty/Detail/UpdateSkippedTitle";
+                    const char* UpdateSkipped = "SettingsUI/PlugIn/ThirdParty/Detail/UpdateSkipped";
+                    const char* Status = "SettingsUI/PlugIn/ThirdParty/Detail/Status";
+                    const char* Id = "SettingsUI/PlugIn/ThirdParty/Detail/Id";
+                    const char* Version = "SettingsUI/PlugIn/ThirdParty/Detail/Version";
+                    const char* Author = "SettingsUI/PlugIn/ThirdParty/Detail/Author";
+                    const char* Website = "SettingsUI/PlugIn/ThirdParty/Detail/Website";
+                    const char* Sdk = "SettingsUI/PlugIn/ThirdParty/Detail/Sdk";
+                    const char* MinHost = "SettingsUI/PlugIn/ThirdParty/Detail/MinHost";
+                    const char* Capabilities = "SettingsUI/PlugIn/ThirdParty/Detail/Capabilities";
+                    const char* Folder = "SettingsUI/PlugIn/ThirdParty/Detail/Folder";
+                    const char* PackageTitle = "SettingsUI/PlugIn/ThirdParty/Detail/PackageTitle";
+                    const char* PackageNotInstalled = "SettingsUI/PlugIn/ThirdParty/Detail/PackageNotInstalled";
+                    const char* PackageInstalled = "SettingsUI/PlugIn/ThirdParty/Detail/PackageInstalled";
+                    const char* Install = "SettingsUI/PlugIn/ThirdParty/Detail/Install";
+                    const char* Uninstall = "SettingsUI/PlugIn/ThirdParty/Detail/Uninstall";
+                    const char* Upgrade = "SettingsUI/PlugIn/ThirdParty/Detail/Upgrade";
+                    const char* Downgrade = "SettingsUI/PlugIn/ThirdParty/Detail/Downgrade";
+                    const char* Working = "SettingsUI/PlugIn/ThirdParty/Detail/Working";
+                    const char* BundledTitle = "SettingsUI/PlugIn/ThirdParty/Detail/BundledTitle";
+                    const char* BundledVersion = "SettingsUI/PlugIn/ThirdParty/Detail/BundledVersion";
+                    const char* LocalVersion = "SettingsUI/PlugIn/ThirdParty/Detail/LocalVersion";
+                    const char* BundledNote = "SettingsUI/PlugIn/ThirdParty/Detail/BundledNote";
+                    const char* PendingUpdateTitle = "SettingsUI/PlugIn/ThirdParty/Detail/PendingUpdateTitle";
+                    const char* PendingUpdate = "SettingsUI/PlugIn/ThirdParty/Detail/PendingUpdate";
+                    const char* PendingUninstallTitle = "SettingsUI/PlugIn/ThirdParty/Detail/PendingUninstallTitle";
+                    const char* PendingUninstall = "SettingsUI/PlugIn/ThirdParty/Detail/PendingUninstall";
+                    const char* OperationFailed = "SettingsUI/PlugIn/ThirdParty/Detail/OperationFailed";
+                    const char* UninstallDialogTitle = "SettingsUI/PlugIn/ThirdParty/Detail/UninstallDialogTitle";
+                    const char* UninstallDialogBody = "SettingsUI/PlugIn/ThirdParty/Detail/UninstallDialogBody";
+                } Detail{};
+                struct Node__SettingsUI__PlugIn__ThirdParty__Settings
+                {
+                    const char* Empty = "SettingsUI/PlugIn/ThirdParty/Settings/Empty";
+                    const char* BuiltinConflict = "SettingsUI/PlugIn/ThirdParty/Settings/BuiltinConflict";
+                    const char* InvalidTitle = "SettingsUI/PlugIn/ThirdParty/Settings/InvalidTitle";
+                    const char* Invalid = "SettingsUI/PlugIn/ThirdParty/Settings/Invalid";
+                    const char* NotInstalled = "SettingsUI/PlugIn/ThirdParty/Settings/NotInstalled";
+                } Settings{};
+            } ThirdParty{};
             struct Node__SettingsUI__PlugIn__PPTHelper
             {
                 const char* N = "SettingsUI/PlugIn/PPTHelper/N";
@@ -1383,6 +1495,7 @@ inline constexpr struct I18nKeyRoot
                 const char* UseSection = "SettingsUI/PlugIn/PPTHelper/UseSection";
                 const char* EnableTitle = "SettingsUI/PlugIn/PPTHelper/EnableTitle";
                 const char* EnableDescription = "SettingsUI/PlugIn/PPTHelper/EnableDescription";
+                const char* PresentationSceneDescription = "SettingsUI/PlugIn/PPTHelper/PresentationSceneDescription";
                 const char* Details = "SettingsUI/PlugIn/PPTHelper/Details";
                 struct Node__SettingsUI__PlugIn__PPTHelper__BasicLogic
                 {
@@ -1529,18 +1642,10 @@ inline constexpr struct I18nKeyRoot
             const char* LockScreenTitle = "SettingsUI/Component/LockScreenTitle";
             const char* EscapeTitle = "SettingsUI/Component/EscapeTitle";
             const char* AltF4Title = "SettingsUI/Component/AltF4Title";
-            const char* IslandCaller1Title = "SettingsUI/Component/IslandCaller1Title";
-            const char* IslandCaller2Title = "SettingsUI/Component/IslandCaller2Title";
-            const char* SecRandom1Title = "SettingsUI/Component/SecRandom1Title";
-            const char* SecRandom2Title = "SettingsUI/Component/SecRandom2Title";
-            const char* SecRandom2CompatTitle = "SettingsUI/Component/SecRandom2CompatTitle";
             const char* NamePickerTitle = "SettingsUI/Component/NamePickerTitle";
             const char* ClassIslandSettingsTitle = "SettingsUI/Component/ClassIslandSettingsTitle";
             const char* ClassIslandProfileTitle = "SettingsUI/Component/ClassIslandProfileTitle";
             const char* ClassIslandSwapTitle = "SettingsUI/Component/ClassIslandSwapTitle";
-            const char* IslandCallerRequirement = "SettingsUI/Component/IslandCallerRequirement";
-            const char* SecRandomUrlRequirement = "SettingsUI/Component/SecRandomUrlRequirement";
-            const char* SecRandomIpcRequirement = "SettingsUI/Component/SecRandomIpcRequirement";
             const char* NamePickerRequirement = "SettingsUI/Component/NamePickerRequirement";
             const char* ClassIslandProtocolNote = "SettingsUI/Component/ClassIslandProtocolNote";
             const char* ClassIslandSwapNote = "SettingsUI/Component/ClassIslandSwapNote";
@@ -1554,6 +1659,8 @@ inline constexpr struct I18nKeyRoot
             const char* TabAll = "SettingsUI/Component/TabAll";
             const char* TabDesktop = "SettingsUI/Component/TabDesktop";
             const char* BuiltinSection = "SettingsUI/Component/BuiltinSection";
+            const char* PluginSection = "SettingsUI/Component/PluginSection";
+            const char* UnknownHint = "SettingsUI/Component/UnknownHint";
             const char* AddTooltip = "SettingsUI/Component/AddTooltip";
             const char* RemoveTooltip = "SettingsUI/Component/RemoveTooltip";
             const char* DividerTitle = "SettingsUI/Component/DividerTitle";
@@ -1573,16 +1680,6 @@ inline constexpr struct I18nKeyRoot
             const char* EscapeDescription = "SettingsUI/Component/EscapeDescription";
             const char* AltF4Short = "SettingsUI/Component/AltF4Short";
             const char* AltF4Description = "SettingsUI/Component/AltF4Description";
-            const char* IslandCaller1Short = "SettingsUI/Component/IslandCaller1Short";
-            const char* IslandCaller1Description = "SettingsUI/Component/IslandCaller1Description";
-            const char* IslandCaller2Short = "SettingsUI/Component/IslandCaller2Short";
-            const char* IslandCaller2Description = "SettingsUI/Component/IslandCaller2Description";
-            const char* SecRandom1Short = "SettingsUI/Component/SecRandom1Short";
-            const char* SecRandom1Description = "SettingsUI/Component/SecRandom1Description";
-            const char* SecRandom2Short = "SettingsUI/Component/SecRandom2Short";
-            const char* SecRandom2Description = "SettingsUI/Component/SecRandom2Description";
-            const char* SecRandom2CompatShort = "SettingsUI/Component/SecRandom2CompatShort";
-            const char* SecRandom2CompatDescription = "SettingsUI/Component/SecRandom2CompatDescription";
             const char* NamePickerShort = "SettingsUI/Component/NamePickerShort";
             const char* NamePickerDescription = "SettingsUI/Component/NamePickerDescription";
             const char* ClassIslandSettingsShort = "SettingsUI/Component/ClassIslandSettingsShort";

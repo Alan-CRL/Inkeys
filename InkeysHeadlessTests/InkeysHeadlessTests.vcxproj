@@ -158,6 +158,18 @@
 	</ClCompile>
 	<ClCompile Include="..\Inkeys\Inkeys\Startup\Startup.Progress.cppm" />
 	<ClCompile Include="..\Inkeys\Inkeys\Startup\Startup.Progress.cpp" />
+	<ClCompile Include="..\Inkeys\Inkeys\Plugin\Plugin.Manifest.cppm" />
+	<ClCompile Include="..\Inkeys\Inkeys\Plugin\Plugin.Manifest.cpp" />
+	<ClCompile Include="..\Inkeys\Inkeys\Plugin\Plugin.Catalog.cppm" />
+	<ClCompile Include="..\Inkeys\Inkeys\Plugin\Plugin.Catalog.cpp" />
+	<ClCompile Include="..\Inkeys\Inkeys\Plugin\Plugin.Guard.cppm" />
+	<ClCompile Include="..\Inkeys\Inkeys\Plugin\Plugin.Guard.cpp" />
+	<ClCompile Include="..\Inkeys\Inkeys\Plugin\Plugin.BarCatalog.cppm" />
+	<ClCompile Include="..\Inkeys\Inkeys\Plugin\Plugin.BarCatalog.cpp" />
+	<ClCompile Include="..\Inkeys\Inkeys\Plugin\Plugin.Settings.cppm" />
+	<ClCompile Include="..\Inkeys\Inkeys\Plugin\Plugin.Settings.cpp" />
+	<ClCompile Include="..\Inkeys\Inkeys\Plugin\Plugin.Policy.cppm" />
+	<ClCompile Include="..\Inkeys\Inkeys\Plugin\Plugin.Policy.cpp" />
 	<ClCompile Include="..\Inkeys\Inkeys\UI\StartupPreview\StartupPreview.State.cppm" />
 	<ClCompile Include="..\Inkeys\Inkeys\UI\StartupPreview\StartupPreview.State.cpp" />
 	<ClCompile Include="..\Inkeys\Inkeys\UI\StartupPreview\StartupPreview.cppm" />
@@ -337,6 +349,7 @@
 	<ClCompile Include="ui3_gesture_tests.cpp" />
 	<ClCompile Include="ui3_progress_tests.cpp" />
 	<ClCompile Include="bar_layout_model_tests.cpp" />
+	<ClCompile Include="plugin_tests.cpp" />
     <ClCompile Include="panel_layout_model_tests.cpp" />
 	<ClCompile Include="drag_session_tests.cpp" />
 	<ClCompile Include="ui3_list_layout_tests.cpp" />

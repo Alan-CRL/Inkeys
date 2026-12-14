@@ -43,6 +43,7 @@
 
 module Inkeys.UI.Bar;
 import :Main;
+import :MainContent;
 import :Scene;
 import :Theme;
 import Inkeys.UI.RenderPipeline;
@@ -58,6 +59,8 @@ import Inkeys.UI.UI3.Material;
 import Inkeys.UI.UI3.PresentationProbe;
 import Inkeys.UI.Bar.MainLayoutPolicy;
 import Inkeys.UI.StartupPlacement;
+import Inkeys.Plugin.BarCatalog;
+import Inkeys.Plugin.Policy;
 
 using namespace Inkeys::UI::UI3;
 
@@ -420,6 +423,414 @@ namespace Inkeys::UI::Bar
 			&& restarted.Experimental.Inkeys3.UI3.SizeMode.load() == 1, "H4 real reset retains preferences and clears flags");
 	}
 
+	// ---- 插件主栏组件 ----
+	// 直接往进程级目录注册测试组件（数据写在这里，不经过插件运行时），用真实离屏帧验证主栏实例的
+	// 同步、状态、文字、点击与注销。
+	static constexpr char PluginTestOwner[] = "selftest.bar";
+	static const std::string PluginTestVectorId = "selftest.bar.vector";
+	static const std::string PluginTestBitmapId = "selftest.bar.bitmap";
+	static const std::string PluginTestBrokenId = "selftest.bar.broken";
+	// 与内置图标同一套约定：24×24、单色占位色，随主题与选中态着色。
+	static constexpr char PluginTestSvg[] = R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none"><path fill-rule="evenodd" fill="rgba(10,0,7,0)" d="M12 1.5 22.5 21H1.5ZM12 8 7 18h10Z"/></svg>)svg";
+	// 16×16 RGBA：橙色圆，圆外全透明，边缘半透明（由 make_selftest_png.py 生成）。
+	static constexpr unsigned char PluginTestPng[]{
+		0x89,0x50,0x4E,0x47,0x0D,0x0A,0x1A,0x0A,0x00,0x00,0x00,0x0D,0x49,0x48,0x44,0x52,0x00,0x00,0x00,0x10,
+		0x00,0x00,0x00,0x10,0x08,0x06,0x00,0x00,0x00,0x1F,0xF3,0xFF,0x61,0x00,0x00,0x00,0x61,0x49,0x44,0x41,
+		0x54,0x78,0xDA,0x63,0x60,0xA0,0x36,0xF8,0xDA,0xA4,0xA0,0x00,0xC4,0xFD,0x40,0x7C,0x1E,0x88,0xFF,0x43,
+		0xF1,0x79,0xA8,0x98,0x02,0x21,0xCD,0x09,0x40,0xFC,0x1E,0x49,0x23,0x3A,0x06,0xC9,0x25,0xE0,0xD3,0xFC,
+		0x9F,0x48,0x9C,0x80,0xCD,0xD9,0xEF,0x49,0x30,0xE0,0x3D,0x8A,0x77,0xA0,0xFE,0xFB,0x4F,0x22,0xEE,0x47,
+		0x36,0xE0,0x3C,0x19,0x06,0x9C,0x47,0x36,0xE0,0x3F,0x39,0x98,0xAA,0x06,0x50,0xEC,0x05,0x8A,0x03,0x91,
+		0xB2,0x68,0xA4,0x38,0x21,0x51,0x25,0x29,0x53,0x25,0x33,0x91,0x03,0x00,0x72,0xAC,0xAB,0x68,0x25,0x47,
+		0xF2,0xBA,0x00,0x00,0x00,0x00,0x49,0x45,0x4E,0x44,0xAE,0x42,0x60,0x82,
+	};
+	struct PluginTestClicks
+	{
+		int vector = 0, bitmap = 0;
+		std::uint32_t environment = 0;
+	};
+	static bool RegisterPluginTestVector(PluginTestClicks& clicks, const wchar_t* label = L"矢量")
+	{
+		using namespace Inkeys::Plugin;
+		BarRegistration registration;
+		registration.pluginId = PluginTestOwner;
+		registration.localId = "vector";
+		registration.title = L"自检矢量组件";
+		registration.label = label;
+		registration.description = L"主栏自检用的 SVG 图标组件";
+		registration.icon.kind = BarIconKind::Svg;
+		registration.icon.svg = std::make_shared<const std::string>(PluginTestSvg);
+		registration.click = [&clicks](std::uint32_t environment) { ++clicks.vector; clicks.environment = environment; };
+		return GlobalBarCatalog().Register(std::move(registration)) == BarCatalogResult::Ok;
+	}
+	static bool RegisterPluginTestBitmap(PluginTestClicks& clicks)
+	{
+		using namespace Inkeys::Plugin;
+		BarRegistration registration;
+		registration.pluginId = PluginTestOwner;
+		registration.localId = "bitmap";
+		registration.title = L"自检位图组件";
+		registration.label = L"位图";
+		registration.icon.kind = BarIconKind::Png;
+		registration.icon.png = std::make_shared<const std::vector<std::uint8_t>>(std::begin(PluginTestPng), std::end(PluginTestPng));
+		registration.icon.width = registration.icon.height = 16;
+		registration.click = [&clicks](std::uint32_t environment) { ++clicks.bitmap; clicks.environment = environment; };
+		return GlobalBarCatalog().Register(std::move(registration)) == BarCatalogResult::Ok;
+	}
+	struct PluginTestCleanup
+	{
+		~PluginTestCleanup() { (void)Inkeys::Plugin::GlobalBarCatalog().RemovePlugin(PluginTestOwner); }
+	};
+	static shared_ptr<BarButtonClass> FindPluginTestButton(const std::string& id)
+	{
+		for (const auto& button : DesktopBarInstance().barButtonSet.buttonList.Snapshot())
+			if (button && button->id == id) return button;
+		return {};
+	}
+	// 把读回的 ULW 源裁剪（预乘 BGRA）叠到不透明底色上存成 PNG，供人工核对外观。
+	static bool SavePluginTestShot(const std::filesystem::path& path, SIZE size, const std::vector<BYTE>& bytes, bool dark)
+	{
+		if (size.cx <= 0 || size.cy <= 0 || bytes.size() != static_cast<size_t>(size.cx) * size.cy * 4) return false;
+		const unsigned backdrop = dark ? 0x30 : 0xE8;
+		auto opaque = bytes;
+		for (size_t i = 0; i < opaque.size(); i += 4)
+		{
+			const unsigned rest = 255u - opaque[i + 3];
+			for (size_t channel = 0; channel < 3; ++channel)
+				opaque[i + channel] = static_cast<BYTE>((std::min)(255u, opaque[i + channel] + (backdrop * rest + 127u) / 255u));
+			opaque[i + 3] = 255;
+		}
+		std::error_code ignored;
+		std::filesystem::create_directories(path.parent_path(), ignored);
+		ComPtr<IWICImagingFactory> factory; ComPtr<IWICStream> stream; ComPtr<IWICBitmapEncoder> encoder;
+		ComPtr<IWICBitmapFrameEncode> frame; ComPtr<IPropertyBag2> options;
+		HRESULT hr = CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory));
+		if (SUCCEEDED(hr)) hr = factory->CreateStream(&stream);
+		if (SUCCEEDED(hr)) hr = stream->InitializeFromFilename(path.c_str(), GENERIC_WRITE);
+		if (SUCCEEDED(hr)) hr = factory->CreateEncoder(GUID_ContainerFormatPng, nullptr, &encoder);
+		if (SUCCEEDED(hr)) hr = encoder->Initialize(stream.Get(), WICBitmapEncoderNoCache);
+		if (SUCCEEDED(hr)) hr = encoder->CreateNewFrame(&frame, &options);
+		if (SUCCEEDED(hr)) hr = frame->Initialize(options.Get());
+		if (SUCCEEDED(hr)) hr = frame->SetSize(size.cx, size.cy);
+		WICPixelFormatGUID format = GUID_WICPixelFormat32bppBGRA;
+		if (SUCCEEDED(hr)) hr = frame->SetPixelFormat(&format);
+		if (SUCCEEDED(hr)) hr = frame->WritePixels(size.cy, size.cx * 4, static_cast<UINT>(opaque.size()), opaque.data());
+		if (SUCCEEDED(hr)) hr = frame->Commit();
+		if (SUCCEEDED(hr)) hr = encoder->Commit();
+		return SUCCEEDED(hr);
+	}
+
+	static void TestPluginBarComponents(const std::function<void(bool, const char*)>& expect,
+		const std::function<bool()>& frame, const std::function<bool(const wchar_t*)>& saveShot)
+	{
+		using namespace Inkeys::Plugin;
+		auto& catalog = GlobalBarCatalog();
+		auto& owner = DesktopBarInstance();
+		auto& buttons = owner.barButtonSet;
+		PluginTestClicks clicks;
+		// 点击处理函数引用上面的计数：离开本函数前必须把测试组件撤出目录。
+		PluginTestCleanup cleanup;
+		const auto extensionOrder = [&]
+		{
+			std::vector<std::string> ids;
+			for (const auto& button : buttons.buttonList.Snapshot())
+				if (button && IsExtensionBarButtonId(button->id)) ids.push_back(button->id);
+			return ids;
+		};
+		// 加入、移除后的布局动画走完再看静止结果。
+		const auto settle = [&]
+		{
+			bool ok = true;
+			for (int i = 0; i < 90 && ok; ++i) ok = frame();
+			return ok;
+		};
+
+		BarButtonRegistrationClass vector, bitmap;
+		expect(frame() && !buttons.TryGetRegistration(PluginTestVectorId, vector), "P1 no plugin registration while the catalog is empty");
+		const auto idleGeneration = buttons.LayoutGeneration();
+		expect(RegisterPluginTestVector(clicks) && RegisterPluginTestBitmap(clicks) && frame(), "P1 register two catalog components and render a frame");
+		expect(buttons.LayoutGeneration() == idleGeneration && !buttons.LayoutHitSuspended() && !buttons.ConsumeLayoutReload(),
+			"P1 registering components the layout does not reference does not reload the layout");
+		const bool registered = buttons.TryGetRegistration(PluginTestVectorId, vector) && buttons.TryGetRegistration(PluginTestBitmapId, bitmap)
+			&& vector.button && bitmap.button;
+		expect(registered, "P1 frame-start sync registers both components in the desktop instance");
+		if (!registered) return;
+		expect(vector.allowMultiple && vector.zone == BarButtonLayoutZoneEnum::Extension
+			&& vector.categoryName == IW(I18nKey.SettingsUI.Component.PluginSection) && vector.settingsName == L"自检矢量组件"
+			&& vector.button->name.content.GetTar() == L"矢量" && bitmap.button->name.content.GetTar() == L"位图",
+			"P1 registration carries the plugin category, title and bar label");
+		expect(vector.button->iconKind == ButtonIconKindEnum::Svg && vector.button->icon.rW == 24 && vector.button->icon.rH == 24
+			&& bitmap.button->iconKind == ButtonIconKindEnum::Png && bitmap.button->pngIcon.rW == 16
+			&& bitmap.button->icon.rW == 16 && bitmap.button->icon.rH == 16, "P1 SVG text and decoded PNG reach the prototypes");
+		expect(buttons.GetLayoutCatalog().contains(PluginTestVectorId) && !FindPluginTestButton(PluginTestVectorId)
+			&& !FindPluginTestButton(PluginTestBitmapId), "P1 registered components stay off the bar until the layout has them");
+
+		auto model = buttons.ReadBarLayout();
+		if (!model) { expect(false, "P2 committed layout"); return; }
+		auto next = Insert(*model, PluginTestVectorId, { Segment::B1, 0 }, buttons.GetLayoutCatalog());
+		if (next) next = Insert(*next, PluginTestBitmapId, { Segment::B1, 1 }, buttons.GetLayoutCatalog());
+		expect(next && buttons.ApplyBarLayout(*model, *next) == BarButtonSetClass::ApplyResult::Applied && settle(),
+			"P2 both components join the layout through the normal layout commit");
+		auto vectorButton = FindPluginTestButton(PluginTestVectorId), bitmapButton = FindPluginTestButton(PluginTestBitmapId);
+		expect(vectorButton && bitmapButton && vectorButton->IsVisible() && bitmapButton->IsVisible()
+			&& vectorButton != vector.button && bitmapButton != bitmap.button, "P2 layout holds visible clones of both components");
+		if (!vectorButton || !bitmapButton) return;
+		const auto order = extensionOrder();
+		expect(vectorButton->icon.w.val > 0 && vectorButton->icon.cacheBitmap && bitmapButton->pngIcon.cacheBitmap
+			&& bitmapButton->icon.w.val > 0 && std::abs(bitmapButton->icon.w.val - bitmapButton->icon.h.val) < 0.01,
+			"P2 the real frame rasterizes the SVG and uploads the PNG at icon size");
+		expect(saveShot(L"plugin-buttons-dark.png"), "P2 screenshot of the bar with both plugin buttons");
+
+		// 状态：禁用、选中取自目录，主栏自己的状态投影不能把它们改回“无”。
+		expect(catalog.SetEnabled(PluginTestVectorId, false) == BarCatalogResult::Ok
+			&& catalog.SetSelected(PluginTestBitmapId, true) == BarCatalogResult::Ok && frame()
+			&& vectorButton->state->state == WidgetState::Disable && bitmapButton->state->state == WidgetState::Selected,
+			"P3 disabled and selected reach the clones on the next frame");
+		buttons.StateUpdate();
+		expect(vectorButton->state->state == WidgetState::Disable && bitmapButton->state->state == WidgetState::Selected
+			&& buttons.PluginComponentState(PluginTestVectorId) == WidgetState::Disable
+			&& !buttons.PluginComponentState(BarComponentId::Explorer), "P3 the bar's own projection keeps catalog states and leaves built-ins alone");
+		if (vectorButton->clickFunc) vectorButton->clickFunc(owner);
+		expect(clicks.vector == 0, "P3 a disabled component swallows a late click");
+		expect(settle() && saveShot(L"plugin-buttons-dark-disabled-selected.png"), "P3 screenshot of the disabled and selected states");
+		expect(catalog.SetEnabled(PluginTestVectorId, true) == BarCatalogResult::Ok
+			&& catalog.SetSelected(PluginTestBitmapId, false) == BarCatalogResult::Ok && frame()
+			&& vectorButton->state->state == WidgetState::None && bitmapButton->state->state == WidgetState::None,
+			"P3 states return to normal");
+
+		// 栏内文字：原型与布局里的副本都跟着改。
+		const std::wstring label = L"计数 3";
+		BarButtonRegistrationClass relabeled;
+		expect(catalog.SetLabel(PluginTestBitmapId, &label) == BarCatalogResult::Ok && frame()
+			&& bitmapButton->name.content.GetTar() == label && buttons.TryGetRegistration(PluginTestBitmapId, relabeled)
+			&& relabeled.button->name.content.GetTar() == label, "P4 a new bar label reaches the clone and the prototype");
+		expect(catalog.SetLabel(PluginTestBitmapId, nullptr) == BarCatalogResult::Ok && frame()
+			&& bitmapButton->name.content.GetTar() == L"位图", "P4 clearing the label restores the registered text");
+
+		// 点击：走主栏的统一分发点，处理函数收到桌面环境。
+		expect(owner.DispatchButtonAction(*vectorButton) && clicks.vector == 1 && clicks.environment == BarEnvironmentDesktop
+			&& owner.DispatchButtonAction(*bitmapButton) && clicks.bitmap == 1, "P5 clicks reach the catalog handlers with the desktop environment");
+
+		// 从目录移除：按钮消失，布局条目保留；副本走退休流程。
+		std::weak_ptr<BarButtonClass> retired = vectorButton;
+		vectorButton.reset();
+		const auto generation = buttons.LayoutGeneration();
+		const auto layoutBefore = buttons.ReadBarLayout();
+		expect(catalog.Remove(PluginTestVectorId) && frame() && !FindPluginTestButton(PluginTestVectorId)
+			&& FindPluginTestButton(PluginTestBitmapId) == bitmapButton && !buttons.GetLayoutCatalog().contains(PluginTestVectorId),
+			"P6 a component removed from the catalog leaves the bar while the other clone is reused");
+		expect(buttons.LayoutGeneration() == generation + 1 && layoutBefore && buttons.ReadBarLayout() == layoutBefore
+			&& (*layoutBefore)[Segment::B1].size() >= 2 && (*layoutBefore)[Segment::B1][0].Id == PluginTestVectorId,
+			"P6 removal reloads through the layout generation and keeps the saved layout entry");
+		expect(frame() && retired.expired() && !buttons.LayoutHitSuspended(), "P6 the retired clone is released once the replacement frame presents");
+
+		// 再注册：回到布局里原来的位置，点击接到新的那次注册上。
+		expect(RegisterPluginTestVector(clicks) && settle() && extensionOrder() == order, "P7 a re-registered component returns to its saved position");
+		vectorButton = FindPluginTestButton(PluginTestVectorId);
+		expect(vectorButton && owner.DispatchButtonAction(*vectorButton) && clicks.vector == 2, "P7 the new clone is wired to the new registration");
+		// 两帧之间注销又注册同一个 ID：不能复用上一次注册的副本。
+		const BarButtonClass* previous = vectorButton.get();
+		std::weak_ptr<BarButtonClass> replaced = vectorButton;
+		vectorButton.reset();
+		expect(catalog.Remove(PluginTestVectorId) && RegisterPluginTestVector(clicks, L"新矢量") && frame(), "P8 same ID removed and registered again between two frames");
+		vectorButton = FindPluginTestButton(PluginTestVectorId);
+		expect(vectorButton && replaced.lock() != vectorButton && vectorButton->name.content.GetTar() == L"新矢量" && extensionOrder() == order,
+			"P8 the layout gets a fresh clone of the new registration in the same position");
+		(void)previous;
+
+		// 解码不了的 PNG：目录照常登记，主栏建成没有图标的按钮，画帧不出错。
+		{
+			BarRegistration broken;
+			broken.pluginId = PluginTestOwner;
+			broken.localId = "broken";
+			broken.title = L"自检坏图组件";
+			broken.label = L"坏图";
+			broken.icon.kind = BarIconKind::Png;
+			// 文件头与 IHDR 完好，图像数据是垃圾。
+			std::vector<std::uint8_t> bytes(std::begin(PluginTestPng), std::begin(PluginTestPng) + 33);
+			bytes.insert(bytes.end(), 48, 0x5A);
+			broken.icon.png = std::make_shared<const std::vector<std::uint8_t>>(std::move(bytes));
+			broken.icon.width = broken.icon.height = 16;
+			BarButtonRegistrationClass registration;
+			expect(catalog.Register(std::move(broken)) == BarCatalogResult::Ok && frame()
+				&& buttons.TryGetRegistration(PluginTestBrokenId, registration) && registration.button
+				&& registration.button->iconKind == ButtonIconKindEnum::Svg && registration.button->icon.rW == 0,
+				"P9 an undecodable PNG still registers a button, without an icon");
+			const auto current = buttons.ReadBarLayout();
+			const auto withBroken = current ? Insert(*current, PluginTestBrokenId, { Segment::B1, 2 }, buttons.GetLayoutCatalog()) : std::nullopt;
+			expect(withBroken && buttons.ApplyBarLayout(*current, *withBroken) == BarButtonSetClass::ApplyResult::Applied && settle()
+				&& FindPluginTestButton(PluginTestBrokenId), "P9 the icon-less button renders in the bar");
+		}
+
+		// 其他实例创建后同步一次即可：白板实例的点击带白板环境，预览实例不投递点击。
+		{
+			auto board = std::make_unique<BarUISetClass>(BarInstancePolicy::Whiteboard());
+			BarButtonRegistrationClass registration;
+			expect(board->barButtonSet.SyncPluginComponents().structure
+				&& board->barButtonSet.TryGetRegistration(PluginTestBitmapId, registration) && registration.button && registration.button->clickFunc,
+				"P10 a whiteboard instance picks the components up on its first sync");
+			const int before = clicks.bitmap;
+			if (registration.button && registration.button->clickFunc) registration.button->clickFunc(*board);
+			expect(clicks.bitmap == before + 1 && clicks.environment == BarEnvironmentWhiteboard, "P10 whiteboard clicks carry the whiteboard environment");
+			expect(!board->barButtonSet.SyncPluginComponents().structure, "P10 an unchanged catalog syncs to nothing");
+			auto preview = std::make_unique<BarUISetClass>(BarInstancePolicy::Preview());
+			BarButtonRegistrationClass previewRegistration;
+			expect(preview->barButtonSet.SyncPluginComponents().registered.size() == 3
+				&& preview->barButtonSet.TryGetRegistration(PluginTestBitmapId, previewRegistration) && previewRegistration.button
+				&& !previewRegistration.button->clickFunc && preview->barButtonSet.PluginComponentState(PluginTestBitmapId) == WidgetState::None,
+				"P10 a preview instance registers the components without a click action");
+		}
+
+		// 布局里没有条目的组件：注册与注销都只改注册表，不重载布局（不打断正在进行的点击）。
+		// 它的栏内文字留空，小尺寸档的悬停提示回落到组件库里的名称；内置按钮没有这种回落。
+		{
+			const std::string idleId = "selftest.bar.idle";
+			BarRegistration idle;
+			idle.pluginId = PluginTestOwner;
+			idle.localId = "idle";
+			idle.title = L"自检空文字组件";
+			idle.icon.kind = BarIconKind::Svg;
+			idle.icon.svg = std::make_shared<const std::string>(PluginTestSvg);
+			const auto before = buttons.LayoutGeneration();
+			BarButtonRegistrationClass registration;
+			expect(catalog.Register(std::move(idle)) == BarCatalogResult::Ok && frame()
+				&& buttons.TryGetRegistration(idleId, registration) && registration.button
+				&& buttons.GetLayoutCatalog().contains(idleId) && buttons.LayoutGeneration() == before
+				&& !buttons.LayoutHitSuspended() && !buttons.ConsumeLayoutReload(),
+				"P13 a component missing from the layout registers without a layout reload");
+			if (registration.button)
+			{
+				const auto hintFor = [&](const shared_ptr<BarButtonClass>& button)
+				{
+					MainBarHoverState hover;
+					MainBarHoverSource source;
+					source.mouse = true;
+					source.main = button;
+					(void)UpdateMainBarHoverHint(hover, source, { BarSizeMode::Compact, false, false, false, false, false,
+						[] { return true; }, [] { return std::wstring{}; }, [] { return true; }, std::chrono::steady_clock::now(),
+						[&](const BarButtonClass& hovered) { return buttons.PluginComponentTitle(hovered.id); } });
+					return hover.text;
+				};
+				BarButtonRegistrationClass builtin;
+				expect(registration.button->name.content.GetTar().empty() && hintFor(registration.button) == L"自检空文字组件"
+					&& hintFor(bitmapButton) == L"位图", "P13 an empty bar label falls back to the title for the hover hint; a label wins when present");
+				expect(buttons.TryGetRegistration(BarComponentId::Explorer, builtin) && builtin.button
+					&& hintFor(builtin.button) == builtin.button->name.content.GetTar() && buttons.PluginComponentTitle(BarComponentId::Explorer).empty(),
+					"P13 built-in components keep their own hint text");
+			}
+			registration = {};
+			expect(catalog.Remove(idleId) && frame() && !buttons.TryGetRegistration(idleId, registration)
+				&& buttons.LayoutGeneration() == before && !buttons.LayoutHitSuspended() && !buttons.ConsumeLayoutReload(),
+				"P13 it unregisters without a layout reload either");
+		}
+
+		// 撞号防护：目录里某个组件的完整 ID 已被本实例的非插件注册项占用时跳过，不覆盖也不替换已有的注册项。
+		{
+			const std::string takenId = "selftest.bar.taken";
+			auto* occupant = new BarButtonClass;
+			occupant->size = ButtonSizeEnum::twoTwo;
+			occupant->hide = false;
+			occupant->name.Initialization(0.0, 0.0, 0.0, 0.0, L"占位", 0.0);
+			BarButtonRegistrationClass before, after;
+			const bool occupied = buttons.RegisterButton(takenId, occupant, true, BarButtonLayoutZoneEnum::Extension)
+				&& buttons.TryGetRegistration(takenId, before) && before.button.get() == occupant;
+			if (!occupied) delete occupant;
+			BarRegistration clash;
+			clash.pluginId = PluginTestOwner;
+			clash.localId = "taken";
+			clash.title = L"自检撞号组件";
+			clash.label = L"撞号";
+			clash.icon.kind = BarIconKind::Svg;
+			clash.icon.svg = std::make_shared<const std::string>(PluginTestSvg);
+			expect(occupied && catalog.Register(std::move(clash)) == BarCatalogResult::Ok && frame()
+				&& buttons.TryGetRegistration(takenId, after) && after.button == before.button
+				&& after.button->name.content.GetTar() == L"占位" && !buttons.PluginComponentState(takenId)
+				&& buttons.PluginComponentTitle(takenId).empty(), "P14 a catalog component whose ID is taken by a non-plugin registration is skipped");
+			before = {}; after = {};
+			// 目录里撤掉撞号的组件时，不能把原有的注册项一起注销。
+			expect(catalog.Remove(takenId) && frame() && buttons.IsRegistered(takenId), "P14 removing the clashing component leaves the occupant registered");
+			expect(buttons.UnregisterExtensionButton(takenId) && !buttons.IsRegistered(takenId), "P14 fixture cleanup");
+		}
+
+		// 插件策略开关：直接往进程级策略中心登记，经真实离屏帧看外观，经统一分发点看点击。
+		{
+			auto& policy = GlobalPolicyCenter();
+			constexpr std::string_view policyOwner = "selftest.policy";
+			struct PolicyCleanup { ~PolicyCleanup() { (void)GlobalPolicyCenter().RemovePlugin("selftest.policy"); } } policyCleanup;
+			const auto stateOf = [&](BarButtonPresetEnum preset)
+			{
+				auto* button = buttons.preset[static_cast<int>(preset)];
+				const WidgetState value = button ? button->state->state.load() : WidgetState::None;
+				return value;
+			};
+			// bar.button:<插件组件>：禁用优先于选中，迟到的点击在分发点被挡下；解除后恢复。
+			const int bitmapClicks = clicks.bitmap;
+			expect(catalog.SetSelected(PluginTestBitmapId, true) == BarCatalogResult::Ok
+				&& policy.Deny(policyOwner, std::string(PolicyFeatureBarButtonPrefix) + PluginTestBitmapId, L"自检") == PolicyResult::Ok
+				&& frame() && bitmapButton->state->state == WidgetState::Disable, "P15 a policy-denied plugin component shows disabled over selected");
+			expect(!owner.DispatchButtonAction(*bitmapButton) && clicks.bitmap == bitmapClicks,
+				"P15 a policy-denied component ignores clicks at the dispatch point");
+			(void)policy.RemovePlugin(policyOwner);
+			expect(frame() && bitmapButton->state->state == WidgetState::Selected && catalog.SetSelected(PluginTestBitmapId, false) == BarCatalogResult::Ok
+				&& frame() && bitmapButton->state->state == WidgetState::None, "P15 releasing the denial restores the catalog state");
+			// bar.button:<内置按钮>：绘制按钮灰显、点击不执行，工具不变。
+			ChangeStateModeToSelection();
+			auto* draw = buttons.preset[static_cast<int>(BarButtonPresetEnum::Draw)];
+			const auto beforeDraw = StateModeTransitionRevision();
+			expect(draw && policy.Deny(policyOwner, "bar.button:Inkeys.Bar.Draw", L"自检") == PolicyResult::Ok && frame()
+				&& stateOf(BarButtonPresetEnum::Draw) == WidgetState::Disable && stateOf(BarButtonPresetEnum::Eraser) == WidgetState::None
+				&& !owner.DispatchButtonAction(*draw) && StateModeTransitionRevision() == beforeDraw
+				&& GetStateModeSnapshot().StateModeSelect == StateModeSelectEnum::IdtSelection,
+				"P15 a denied built-in button is disabled and its click does not run");
+			(void)policy.RemovePlugin(policyOwner);
+			// 对照：解除后同一个按钮经同一个分发点能执行，说明上面是策略挡下的，而不是别的准入条件。
+			expect(frame() && stateOf(BarButtonPresetEnum::Draw) == WidgetState::None && owner.DispatchButtonAction(*draw),
+				"P15 the built-in button returns after release and dispatches again");
+			ChangeStateModeToSelection();
+			// annotation.enter：从选择时三个批注工具按钮都灰显；从画笔时当前工具保持选中，另外两个灰显。
+			expect(policy.Deny(policyOwner, PolicyFeatureAnnotationEnter, L"自检") == PolicyResult::Ok && frame()
+				&& stateOf(BarButtonPresetEnum::Draw) == WidgetState::Disable && stateOf(BarButtonPresetEnum::Eraser) == WidgetState::Disable
+				&& stateOf(BarButtonPresetEnum::Geometry) == WidgetState::Disable && stateOf(BarButtonPresetEnum::Select) != WidgetState::Disable,
+				"P15 with annotation entry denied, every annotation tool button is disabled in selection");
+			expect(settle() && saveShot(L"policy-annotation-denied-selection.png"), "P15 screenshot of annotation entry denied in selection");
+			(void)policy.RemovePlugin(policyOwner);
+			ChangeStateModeToPen();
+			expect(policy.Deny(policyOwner, PolicyFeatureAnnotationEnter, L"自检") == PolicyResult::Ok && frame()
+				&& stateOf(BarButtonPresetEnum::Draw) == WidgetState::Selected && stateOf(BarButtonPresetEnum::Eraser) == WidgetState::Disable
+				&& stateOf(BarButtonPresetEnum::Geometry) == WidgetState::Disable && !ChangeStateModeToEraser(),
+				"P15 from the pen only the other annotation tools are disabled and switching to them is refused");
+			expect(settle() && saveShot(L"policy-annotation-denied-pen.png"), "P15 screenshot of annotation entry denied while drawing");
+			(void)policy.RemovePlugin(policyOwner);
+			expect(frame() && stateOf(BarButtonPresetEnum::Eraser) == WidgetState::None && stateOf(BarButtonPresetEnum::Geometry) == WidgetState::None,
+				"P15 annotation tool buttons return after release");
+			// 白板实例：“进入批注”不作用于白板，按钮禁用（bar.button）照常作用。
+			{
+				auto board = std::make_unique<BarUISetClass>(BarInstancePolicy::Whiteboard());
+				board->barButtonSet.PresetInitialization();
+				auto* boardEraser = board->barButtonSet.preset[static_cast<int>(BarButtonPresetEnum::Eraser)];
+				ChangeStateModeToSelection();
+				expect(boardEraser && policy.Deny(policyOwner, PolicyFeatureAnnotationEnter, L"自检") == PolicyResult::Ok, "P15 whiteboard fixture");
+				board->barButtonSet.UpdateMainPresentation(GetStateModeSnapshot());
+				expect(boardEraser && boardEraser->state->state.load() != WidgetState::Disable,
+					"P15 the whiteboard instance ignores the annotation entry policy");
+				expect(policy.Deny(policyOwner, "bar.button:Inkeys.Bar.Eraser", L"自检") == PolicyResult::Ok, "P15 whiteboard button fixture");
+				board->barButtonSet.UpdateMainPresentation(GetStateModeSnapshot());
+				expect(boardEraser && boardEraser->state->state.load() == WidgetState::Disable,
+					"P15 the whiteboard instance applies bar button denials");
+				(void)policy.RemovePlugin(policyOwner);
+			}
+			ChangeStateModeToSelection();
+			expect(settle(), "P15 settle after the policy checks");
+		}
+
+		// 撤掉全部测试组件：主栏上不再有它们，布局条目仍在（留给后面的浅色场景验证“回到原位置”）。
+		expect(catalog.RemovePlugin(PluginTestOwner) == 3 && settle() && !FindPluginTestButton(PluginTestVectorId)
+			&& !FindPluginTestButton(PluginTestBitmapId) && !FindPluginTestButton(PluginTestBrokenId), "P11 removing the plugin clears its buttons");
+		const auto remaining = buttons.ReadBarLayout();
+		expect(remaining && (*remaining)[Segment::B1].size() >= 3 && (*remaining)[Segment::B1][0].Id == PluginTestVectorId
+			&& (*remaining)[Segment::B1][1].Id == PluginTestBitmapId && (*remaining)[Segment::B1][2].Id == PluginTestBrokenId,
+			"P11 layout entries of the removed plugin are kept");
+	}
+
 	static void TestEraserPanelReorder(const std::function<void(bool, const char*)>& expect)
 	{
 		using namespace Inkeys::Drawing::Draw3::SpeedEraser;
@@ -763,14 +1174,46 @@ namespace Inkeys::UI::Bar
 		expect(config.Write() && reopened.ReadAll() && reopened.GetBarLayout() == ToConfig(model), "O1 disk fixture roundtrip");
 		config = reopened;
 		BarGoldenMainSceneHost host;
+		// 最近一次读回的 ULW 源裁剪，供插件组件的外观截图使用。
+		SIZE shotSize{};
+		std::vector<BYTE> shotBytes;
+		host.captured = [&](const UPDATELAYEREDWINDOWINFO& info, const std::vector<BYTE>& bytes)
+		{
+			shotSize = *info.psize;
+			shotBytes = bytes;
+		};
+		const fs::path shots = fs::temp_directory_path() / L"inkeys-codex" / L"plugin" / L"shots";
 		host.settled = [&](const auto& frame)
 		{
 			DesktopBarInstance().barButtonSet.InitializeBarLayout();
 			TestBarLayoutProjection(expect, frame);
 			TestBarLayoutLifetime(expect, frame);
+			TestPluginBarComponents(expect, frame, [&](const wchar_t* name) { return SavePluginTestShot(shots / name, shotSize, shotBytes, true); });
 			return true;
 		};
 		expect(RunGoldenMainSceneForHost(false, true, 1, host) == S_OK, "O1/O2 real offscreen frame host settles");
+		{
+			// 浅色、两倍缩放的全新桌面实例：组件在实例创建之前就已注册（对应插件启动早于主栏线程），
+			// 布局里留有上一场景保存的条目，首帧同步后按钮应直接出现在原位置。
+			PluginTestClicks clicks;
+			PluginTestCleanup cleanup;
+			expect(RegisterPluginTestVector(clicks) && RegisterPluginTestBitmap(clicks), "P12 components registered before the instance exists");
+			BarGoldenMainSceneHost light;
+			light.captured = host.captured;
+			light.settled = [&](const auto& frame)
+			{
+				const auto vector = FindPluginTestButton(PluginTestVectorId), bitmap = FindPluginTestButton(PluginTestBitmapId);
+				std::vector<std::string> ids;
+				for (const auto& button : DesktopBarInstance().barButtonSet.buttonList.Snapshot())
+					if (button && IsExtensionBarButtonId(button->id)) ids.push_back(button->id);
+				expect(vector && bitmap && ids.size() >= 2 && ids[0] == PluginTestVectorId && ids[1] == PluginTestBitmapId
+					&& !FindPluginTestButton(PluginTestBrokenId), "P12 a new instance shows saved plugin entries in their saved positions");
+				expect(frame() && SavePluginTestShot(shots / L"plugin-buttons-light-2x.png", shotSize, shotBytes, false),
+					"P12 light screenshot of the bar with both plugin buttons");
+				return true;
+			};
+			expect(RunGoldenMainSceneForHost(false, false, 2, light) == S_OK, "P12 light offscreen frame host settles");
+		}
 	}
 
 	int RunEraserAttributeOffscreenTest()
@@ -1953,11 +2396,6 @@ namespace Inkeys::UI::Bar
 				{ "Component.ShortcutButton.System.LockWorkStation", I18nKey.SettingsUI.Component.SystemSection, I18nKey.SettingsUI.Component.LockScreenTitle, I18nKey.UI.Bar.Components.LockScreenLabel },
 				{ "Component.ShortcutButton.Keyboard.Keyboardesc", I18nKey.SettingsUI.Component.KeyboardSection, I18nKey.SettingsUI.Component.EscapeTitle, I18nKey.UI.Bar.Components.EscapeLabel },
 				{ "Component.ShortcutButton.Keyboard.KeyboardAltF4", I18nKey.SettingsUI.Component.KeyboardSection, I18nKey.SettingsUI.Component.AltF4Title, nullptr },
-				{ "Component.ShortcutButton.RollCall.IslandCaller1", I18nKey.SettingsUI.Component.RollCallSection, I18nKey.SettingsUI.Component.IslandCaller1Title, I18nKey.UI.Bar.Components.RollCallLabel },
-				{ "Component.ShortcutButton.RollCall.IslandCaller2", I18nKey.SettingsUI.Component.RollCallSection, I18nKey.SettingsUI.Component.IslandCaller2Title, I18nKey.UI.Bar.Components.RollCallLabel },
-				{ "Component.ShortcutButton.RollCall.SecRandom1", I18nKey.SettingsUI.Component.RollCallSection, I18nKey.SettingsUI.Component.SecRandom1Title, I18nKey.UI.Bar.Components.RollCallLabel },
-				{ "Component.ShortcutButton.RollCall.SecRandom2", I18nKey.SettingsUI.Component.RollCallSection, I18nKey.SettingsUI.Component.SecRandom2Title, I18nKey.UI.Bar.Components.RollCallLabel },
-				{ "Component.ShortcutButton.RollCall.SecRandom2Compat", I18nKey.SettingsUI.Component.RollCallSection, I18nKey.SettingsUI.Component.SecRandom2CompatTitle, I18nKey.UI.Bar.Components.RollCallLabel },
 				{ "Component.ShortcutButton.RollCall.NamePicker", I18nKey.SettingsUI.Component.RollCallSection, I18nKey.SettingsUI.Component.NamePickerTitle, I18nKey.UI.Bar.Components.RollCallLabel },
 				{ "Component.ShortcutButton.Linkage.ClassislandSettings", I18nKey.SettingsUI.Component.ClassIslandSection, I18nKey.SettingsUI.Component.ClassIslandSettingsTitle, I18nKey.UI.Bar.Components.ClassIslandSettingsLabel },
 				{ "Component.ShortcutButton.Linkage.ClassislandProfile", I18nKey.SettingsUI.Component.ClassIslandSection, I18nKey.SettingsUI.Component.ClassIslandProfileTitle, I18nKey.UI.Bar.Components.ClassIslandProfileLabel },

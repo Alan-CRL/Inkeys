@@ -133,6 +133,8 @@ namespace Inkeys::UI::Setting::Design
 	bool BeginCard(const char* id, const ImVec2& size = ImVec2(0, 0),
 		ImFluentCardStyle style = ImFluentCardStyle_Filled);
 	void EndCard();
+	// 占满内容区宽度的 Filled 卡片，卡片内一段正文自动换行（不带图标）。text 为空时什么也不画。插件详情页的介绍用它。
+	void TextCard(const char* id, const char* text);
 	struct CheckboxSpec
 	{
 		std::string label;
@@ -199,6 +201,18 @@ namespace Inkeys::UI::Setting::Design
 	bool SliderIntRow(const char* id, const char* title, const char* description,
 		const char* glyph, int& value, int minimum, int maximum,
 		bool& active, const char* format = "%d", const char* note = nullptr);
+	// 整行输入控件：右侧是输入框，布局与其他行一致。编辑中的内容由输入框自己持有，回车或失去焦点时才提交：
+	// 合法且与原值不同才写回 value 并返回 true，否则 value 保持不变（编辑途中离开页面则放弃这次输入）。
+	// 文本：maxLength 是最多可输入的字符数，0 表示不限；粘贴可能超出，调用方拿到提交的内容后自行截断。
+	bool TextInputRow(const char* id, const char* title, const char* description,
+		const char* glyph, std::string& value, int maxLength = 0, const char* hint = nullptr, const char* note = nullptr);
+	// 整数：只接受整串都是整数的输入，提交时收进 [minimum, maximum]。
+	bool IntegerInputRow(const char* id, const char* title, const char* description,
+		const char* glyph, long long& value, long long minimum, long long maximum, const char* note = nullptr);
+	// 数字：输入框带加减按钮（每次 step），提交时收进 [minimum, maximum]；不在编辑时点加减按钮立即提交。
+	bool NumberInputRow(const char* id, const char* title, const char* description,
+		const char* glyph, double& value, double minimum, double maximum, double step = 1.0,
+		const char* format = "%.3f", const char* note = nullptr);
 	bool ButtonRow(const char* id, const char* title, const char* description,
 		const char* glyph, const char* label, bool accent = false, const char* note = nullptr);
 	struct ButtonSpec
@@ -208,8 +222,10 @@ namespace Inkeys::UI::Setting::Design
 		bool accent = false;
 		bool disabled = false;
 	};
+	// fill / border 默认是普通卡片；传信息块的底色即可画成“蓝色信息块 + 按钮组”。
 	int ButtonGroupRow(const char* id, const char* title, const char* description,
-		const char* glyph, std::initializer_list<ButtonSpec> buttons, const char* note = nullptr);
+		const char* glyph, std::initializer_list<ButtonSpec> buttons, const char* note = nullptr,
+		ImU32 fill = Card, ImU32 border = Stroke);
 	bool NavigationRow(const char* id, const char* title, const char* description,
 		const char* glyph, ImTextureID iconTexture = 0, ImU32 iconTint = IM_COL32_WHITE, const char* note = nullptr);
 	// 一行文字标签，选中项下方画强调色短下划线；一行放不下时换行。返回是否切换。
@@ -219,6 +235,7 @@ namespace Inkeys::UI::Setting::Design
 		const char* title = nullptr;
 		const char* description = nullptr;
 		const char* glyph = nullptr;
+		ImTextureID iconTexture = 0;       // 非空时代替 glyph 画在图标位（32 DIP 见方，纹理按原色绘制）。
 		const char* actionGlyph = nullptr; // 为空时不显示右上角操作键。
 		const char* actionTooltip = nullptr;
 		bool actionEnabled = true;
@@ -245,6 +262,36 @@ namespace Inkeys::UI::Setting::Design
 	bool Notice(const char* id, const char* title, const char* description,
 		ImFluentInfoSeverity severity = ImFluentInfoSeverity_Informational,
 		const char* actionLabel = nullptr);
+
+	// ---- 状态胶囊（与性能看板同一画法：浅色底、同色文字）----
+	enum class ChipTone { Neutral, Accent, Success, Caution, Critical };
+	[[nodiscard]] ImU32 ChipColor(ChipTone tone);
+	[[nodiscard]] float StatusChipWidth(const char* text);
+	// 在 position 处画一个胶囊，返回宽度（物理像素）。
+	float DrawStatusChip(ImDrawList* draw, const char* text, ImVec2 position, float height, ChipTone tone);
+	// 下一次 SettingRow（及基于它的各种行）在标题同一行的后面画一个状态胶囊，只作用一次。text 为空时不画。
+	void SetNextRowTitleChip(const char* text, ChipTone tone);
+	// 页头：大标题后同一行跟一个状态胶囊，下面是说明（版本号）。
+	void PageHeaderWithChip(const char* title, const char* description, const char* chipText, ChipTone tone);
+	// 列表行：标题后可带状态胶囊，右侧是开关（toggle 为空时不画）与跳转箭头。点开关只改开关，点行的其余部分跳转。
+	struct ToggleNavigationResult
+	{
+		bool navigate = false;
+		bool toggled = false;
+	};
+	ToggleNavigationResult ToggleNavigationRow(const char* id, const char* title, const char* description,
+		const char* glyph, bool* toggle, const char* chipText = nullptr, ChipTone tone = ChipTone::Neutral,
+		ImTextureID iconTexture = 0, ImU32 iconTint = IM_COL32_WHITE);
+	// 分割线（1 DIP，DividerStrokeDefault，与侧栏分割线同色）：与上一块的下缘、下一块的上缘各隔 DividerGap。
+	// 上一块须按设置行的惯例在底部留 RowGap（各种行、卡片、信息块都是）。gapBelow 为假时下方不留空隙，
+	// 用于下面紧接滚动区域的情形（组件页）。
+	inline constexpr float DividerGap = 5.0F;
+	void Divider(bool gapBelow = true);
+	// 水平居中、固定宽度（物理像素，超过可用宽度时取可用宽度）的 Filled 正文卡片与信息块（不带按钮）。
+	void CenteredTextCard(const char* id, const char* text, float widthPixels);
+	void CenteredNotice(const char* id, const char* title, const char* text, ImFluentInfoSeverity severity, float widthPixels);
+	// 水平居中的大图标（size 为 DIP）。
+	void CenteredGlyph(const char* glyph, float sizeDip, ImU32 color);
 	void ApplyScrollbars();
 	// 在渲染线程帧边界调用，不触碰字体、纹理、设备或持久化。
 	// highTransparency 只在半透明材质下生效：false 为“透明度标准”，true 为“透明度高”。

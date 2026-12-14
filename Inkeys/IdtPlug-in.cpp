@@ -1572,8 +1572,11 @@ void PptInfo()
 				const int toolType = GetPptSlideShowAnnotationTool(server);
 				const auto modeRevision = StateModeTransitionRevision();
 				// 原生批注退出成功且仍是同一场放映，才让 Draw3 接管输入。
+				// 插件禁用了“进入批注”时整段跳过：必须在让 PowerPoint 退出它自己的批注之前判断，
+				// 否则对方的批注已被关掉、我们这边却进不了批注。
 				if (toolType >= static_cast<int>(PptAnnotationTool::Pen) &&
 					toolType <= static_cast<int>(PptAnnotationTool::Highlighter) &&
+					!IsAnnotationEntryDenied(StateModeSelectEnum::IdtPen) &&
 					MatchesPptSession(session, CapturePptSession()) &&
 					ExitPptSlideShowAnnotationTool(server) &&
 					serviceGeneration == pptComGeneration.load(std::memory_order_acquire) &&

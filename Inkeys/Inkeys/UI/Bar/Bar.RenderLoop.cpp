@@ -87,6 +87,7 @@ import Inkeys.UI.Bar.WindowGeometry;
 import Inkeys.UI.Bar.I18nFormat;
 import Inkeys.UI.Bar.PresentationSource;
 import Inkeys.UI.Bar.LogoAppearance;
+import Inkeys.Plugin.Policy;
 
 using namespace Inkeys::UI::UI3;
 
@@ -1290,6 +1291,10 @@ struct BarRenderLoopState
 	UiValueClass mainBodyHeight{ sizeMetrics.mainButtonSide };
 	// 本帧刚落地界面尺寸：吸底分支的任务栏倍率需与主体高度同时长过渡，不能直接跳到新倍率。
 	bool sizeScaleTransitionPending = false;
+	// 插件改了组件按钮的状态或栏内文字、还没有重画；停放期间攒着，恢复后的第一帧处理。
+	bool pluginVisualDamage = false;
+	// 已经投影过的插件策略开关修订号（被禁用按钮的外观）。
+	std::uint64_t policyRevision = 0;
 	// 尺寸切换的倍率混合：倍率倒数与主体高度按同一进度线性插值。
 	// 任务栏真实量下像素高度全程不变，基础量下单调变化；不走 UiValue 动画，不阻断逐帧居中。
 	bool sizeScaleBlendActive = false;
@@ -2897,6 +2902,7 @@ private:
 	// 外部路径的图元和设备缓存只在渲染线程构造、修改和销毁。
 	std::unique_ptr<BarUISetClass> externalGraph_;
 	std::optional<SceneControlFacts> appliedSceneControls_;
+	std::uint64_t appliedPolicyRevision_ = 0; // 已经投影过的插件策略开关修订号
 	bool whiteboardFrame_ = false;
 	std::shared_ptr<const Inkeys::Drawing::Draw3::ShapeUiSnapshot> hostedShape_;
 	std::shared_ptr<const BarExternalSnapshot> applied_;
@@ -6508,7 +6514,8 @@ bool BarRenderLoopCoordinator::AdvanceAnimationsAndDeriveLayout(
 			[&] {
 				auto text = owner_.eraserAttribute.HoverHintText();
 				return text.empty() ? owner_.geometryAttribute.HoverHintText() : text;
-			}, [&] { return state.barState.moreExpanded.load(); }, frame.frameTime });
+			}, [&] { return state.barState.moreExpanded.load(); }, frame.frameTime,
+			[&](const BarButtonClass& button) { return state.barButtonSet.PluginComponentTitle(button.id); } });
 		if (externalGraph_) externalHintDeadline_ = hint.deadline.value_or(UiNoDeadline);
 		else if (hint.deadline) Inkeys::UI::Bar::PublishBarHoverHintDeadline(owner_, *hint.deadline);
 		RECT hintBounds{};
@@ -7511,6 +7518,8 @@ Inkeys::UI::RenderPipeline::FrameResult BarUISetClass::RenderExternalFrame(
 		graph->barMedia.formatCache = std::make_unique<FormatCache>(assets.dwriteFactory.Get());
 		graph->barButtonSet.PresetInitialization();
 		graph->barButtonSet.RegisterBuiltInComponents();
+		// 渲染图自己从目录取插件组件：交互树的快照只带按钮 ID，不带文字、图标与状态。
+		(void)graph->barButtonSet.SyncPluginComponents();
 		renderCoordinator = std::make_shared<BarRenderLoopCoordinator>(std::move(graph), snapshot->tool);
 	}
 	const auto result = renderCoordinator->RenderExternal(std::move(snapshot), ReadExternalSceneControls(*this),
@@ -7628,6 +7637,8 @@ Inkeys::UI::RenderPipeline::FrameResult BarRenderLoopCoordinator::RenderExternal
 		|| inputs->panels != applied_->panels || inputs->layoutGeneration != applied_->layoutGeneration
 		|| inputs->zoom != applied_->zoom || inputs->dpiZoom != applied_->dpiZoom);
 	nextDue_ = due;
+	// 插件组件有增删或状态变化（没有视觉键登记的结构事实）。
+	bool pluginChanged = false;
 	// 白板取得该块的真实 DC 后进入与布局相同的 DIP 坐标系，绘制结束恢复。
 	struct ExternalCoordinates
 	{
@@ -7666,7 +7677,17 @@ Inkeys::UI::RenderPipeline::FrameResult BarRenderLoopCoordinator::RenderExternal
 		// 收起附属面板由白板内容状态的持有者（交互 worker）在换档时完成，布局重载经 worker 的 Load 随快照到达。
 		if (inputs->layout.sizeMode != state.sizeMode)
 			ApplyBarSizeMode(state, inputs->layout.sizeMode, !hosted->settleAnimations && UiAnimationEnabled);
-		if (!applied_ || inputs->layout != applied_->layout)
+		// 目录变化时交互树会发布新快照，这里跟着同步；增删的组件在布局里有条目时，即使布局模型没变也要重新装载。
+		const auto pluginSync = buttons.SyncPluginComponents();
+		const bool pluginReload = pluginSync.AffectsLayout(inputs->layout);
+		pluginChanged = pluginReload || pluginSync.state;
+		// 插件策略开关变化（交互树经共享修订号唤醒后发布新快照）：按钮状态在帧内的投影里改，这里要求整块重画。
+		if (const auto policyRevision = Inkeys::Plugin::GlobalPolicyCenter().Revision(); policyRevision != appliedPolicyRevision_)
+		{
+			appliedPolicyRevision_ = policyRevision;
+			pluginChanged = true;
+		}
+		if (!applied_ || inputs->layout != applied_->layout || pluginReload)
 		{
 			std::lock_guard lock(buttons.presentationMutex);
 			buttons.LoadLayoutLocked(inputs->layout);
@@ -7750,7 +7771,8 @@ Inkeys::UI::RenderPipeline::FrameResult BarRenderLoopCoordinator::RenderExternal
 	// 字号策略影响全栏文字：变化时本帧整块（同帧登记的小损伤不能代替它）。
 	const bool fontPolicyChanged = state.spec.UpdateFontRenderingPolicy(inputs->fractionalFont);
 	// 结构事实（没有视觉键登记）：首帧与重试、样式、布局等结构、场景投影、字号策略、定格帧，交给管线整块并要求出帧。
-	if (externalRetry_ || styleChanged || hostedStructural || sceneChanged || fontPolicyChanged || frame.settleAnimations)
+	if (externalRetry_ || styleChanged || hostedStructural || sceneChanged || fontPolicyChanged || frame.settleAnimations
+		|| pluginChanged)
 		state.surface.RequireFull();
 	state.spec.SetFrameZoom(frame.zoom);
 	state.spec.BeginFontFrame(frame.frameTime, {frame.animationDtSeconds, frame.animationSpeedRate,
@@ -10832,6 +10854,14 @@ BarRenderLoopCoordinator::RenderFrame(
 	auto& state = *state_;
 	// 悬停/按压在一切早退与推进之前对账，与原帧前执行的反馈闭包同一时机（停放图同样生效）。
 	owner_.ReconcileHoverPress();
+	{
+		// 插件组件目录：没有变化时只比较两个修订号。停放期间也同步注册表——设置的组件库读的是
+		// 桌面实例的布局目录；重载与重画留到恢复后的那一帧。
+		// 布局里没有这些组件的条目时只更新注册项、不重载，免得打断正在进行的点击。
+		const auto pluginSync = state.barButtonSet.SyncPluginComponents();
+		if (state.barButtonSet.PluginSyncAffectsLayout(pluginSync)) state.barButtonSet.RequestLayoutReload();
+		state.pluginVisualDamage |= pluginSync.state;
+	}
 	// 白板拥有独立主栏。停放桌面图元及动画时钟，返回时从离开前的可见帧续播。
 	if (owner_.policy.workspaceTrim == Inkeys::UI::Bar::BarWorkspaceTrim::Workspace
 		&& Inkeys::UI::Bar::WhiteboardActive())
@@ -10844,6 +10874,18 @@ BarRenderLoopCoordinator::RenderFrame(
 		owner_.hoverHintSource.main.reset();
 		// 仅 More 的顺序改变时主栏尺寸可以不变，仍需提交新的内容。
 		state.surface.RequireFull(0, { true, false }); // 原：未分类，开帧时才整块
+		state.presentDecision.RequireVisualRetry();
+	}
+	// 插件策略开关变化：帧内的主栏投影会按新的禁用集合改按钮状态，与插件组件改状态一样整块重画。
+	if (const auto policyRevision = Inkeys::Plugin::GlobalPolicyCenter().Revision(); policyRevision != state.policyRevision)
+	{
+		state.policyRevision = policyRevision;
+		state.pluginVisualDamage = true;
+	}
+	if (std::exchange(state.pluginVisualDamage, false))
+	{
+		// 与语言切换换字相同：按钮状态与文字已经原位改好，这里只保证这一帧整块重画。
+		state.surface.RequireFull(0, { true, false });
 		state.presentDecision.RequireVisualRetry();
 	}
 	RefreshLocalizedText(state);

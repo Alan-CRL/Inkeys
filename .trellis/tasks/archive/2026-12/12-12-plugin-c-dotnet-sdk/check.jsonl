@@ -1,0 +1,4 @@
+{"file": ".trellis/tasks/12-12-plugin-framework/design.md", "reason": "框架方向与裁定（3.3 托管插件）"}
+{"file": ".trellis/spec/native-desktop/plugin-host.md", "reason": "宿主插件规范：模块、运行时、服务、内置插件、策略"}
+{"file": ".trellis/tasks/12-12-plugin-c-dotnet-sdk/research/dotnet-hosting.md", "reason": "nethost/hostfxr 调用链、运行时检测、异常边界实测"}
+{"file": ".trellis/tasks/12-12-plugin-c-dotnet-sdk/research/csharp-sdk-shape.md", "reason": "C# SDK 目录、NuGet、模板、Hello 对等清单、清单入口字段"}

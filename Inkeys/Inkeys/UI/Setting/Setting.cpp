@@ -31,6 +31,7 @@
 #endif
 #include <cmath>
 #include <cstdint>
+#include <map>
 #include "../StartupPreview.Effect.h"
 #include "Setting.Pages.h"
 #include "Setting.PerformanceDashboard.h"
@@ -87,7 +88,10 @@ import Inkeys.UI.Bar.LayoutModel;
 import Inkeys.Window;
 import Inkeys.UI.MessageBox;
 import Inkeys.UI.StartupPlacement;
+import Inkeys.Plugin.BarCatalog;
 #include "Setting.ComponentEditor.h"
+#include "Setting.Plugins.h"
+#include "Setting.IconTextures.h"
 
 using namespace Inkeys::UI::UI3;
 
@@ -225,7 +229,7 @@ namespace
 	FrameResult ResolveSettingResourceFailure(const char* stage, HRESULT result = E_FAIL)
 	{
 		// 先保存失败与设备原因，再清理 lease；泛化 OOM/E_FAIL 也可能来自已移除的设备。
-		settingHomeEntryCache.Reset(); settingEraserDemo.Reset(); settingEraserCursors.Reset(); settingFrameSubmission.Reset();
+		settingHomeEntryCache.Reset(); settingEraserDemo.Reset(); settingEraserCursors.Reset(); Inkeys::UI::Setting::IconTextures::Reset(); settingFrameSubmission.Reset();
 		if (SUCCEEDED(result)) result = E_FAIL;
 		const HRESULT removedReason = g_pd3dDevice ? g_pd3dDevice->GetDeviceRemovedReason() : S_OK;
 		// 所有调用点都是真实 API 失败（遮挡探测的正常 Retry 不经过这里）；共享设备丢失另计到 UiDeviceRecovery。
@@ -785,6 +789,40 @@ namespace
 		return settingTitleBarGeometry;
 	}
 
+	// 内置组件在主栏上的图标（类型 "UI" 的 SVG 资源，名称与 Bar.Button.cpp 注册内置组件时用的一致）。
+	// 读出的文本缓存到进程结束，返回的指针一直有效；不是内置组件或资源缺失时返回空。
+	[[nodiscard]] const std::string* BuiltinComponentIconSvg(std::string_view id)
+	{
+		static const std::pair<const char*, const wchar_t*> table[] = {
+			{ Inkeys::BarComponentId::Explorer, L"compExplorer" },
+			{ Inkeys::BarComponentId::Taskmgr, L"compTaskManager" },
+			{ Inkeys::BarComponentId::Control, L"compControlPanel" },
+			{ Inkeys::BarComponentId::Desktop, L"compShowDesktop" },
+			{ Inkeys::BarComponentId::LockWorkStation, L"compLockScreen" },
+			{ Inkeys::BarComponentId::Keyboardesc, L"compEscape" },
+			{ Inkeys::BarComponentId::KeyboardAltF4, L"compAltF4" },
+			{ Inkeys::BarComponentId::NamePicker, L"compNamePicker" },
+			{ Inkeys::BarComponentId::ClassislandSettings, L"compClassSettings" },
+			{ Inkeys::BarComponentId::ClassislandProfile, L"compClassProfile" },
+			{ Inkeys::BarComponentId::ClassislandClassswap, L"compClassSwap" },
+		};
+		static std::map<std::string, std::string, std::less<>> cache;
+		if (const auto found = cache.find(id); found != cache.end()) return found->second.empty() ? nullptr : &found->second;
+		for (const auto& [componentId, resource] : table)
+		{
+			if (std::string_view(componentId) != id) continue;
+			std::string svg;
+			const HMODULE module = GetModuleHandleW(nullptr);
+			if (const HRSRC info = FindResourceW(module, resource, L"UI"))
+				if (const HGLOBAL loaded = LoadResource(module, info))
+					if (const void* data = LockResource(loaded)) svg.assign(static_cast<const char*>(data), SizeofResource(module, info));
+			if (svg.size() >= 3 && svg.compare(0, 3, "\xEF\xBB\xBF") == 0) svg.erase(0, 3);
+			const std::string& stored = cache.emplace(std::string(id), std::move(svg)).first->second;
+			return stored.empty() ? nullptr : &stored;
+		}
+		return nullptr;
+	}
+
 	[[nodiscard]] bool LoadSettingIconTexture(HICON icon) noexcept
 	{
 		constexpr int iconTextureSize = 64;
@@ -1037,6 +1075,11 @@ namespace
 		WriteDdb,
 		SetStartup,
 		StartAutomaticUpdate,
+		// 把某个第三方插件的设置项取值写盘，value 为插件 ID；写出的是执行时刻取值表里最新的值。
+		WritePluginSettings,
+		// 内置第三方插件的安装、升级/降级或卸载：value 为插件 ID，pluginAction 为操作，text 为插件名（卸载确认框用）。
+		// dialogText 依次为：提示框标题、确定、失败说明、卸载框标题、卸载框正文（含 {}）、是、否。
+		PluginPackage,
 	};
 
 	struct SettingBusinessCommand
@@ -1059,6 +1102,7 @@ namespace
 		I18n::TextSnapshot dialogText;
 		Inkeys::Business::DesktopShortcut::Kind shortcutKind = Inkeys::Business::DesktopShortcut::Kind::App;
 		int crashTest = 0; // 0 野指针、1 模拟绘制致命错误、2 模拟界面卡死
+		Inkeys::UI::Setting::Plugins::PackageAction pluginAction = Inkeys::UI::Setting::Plugins::PackageAction::Install;
 		chrono::steady_clock::time_point windowSnapshotDue{};
 	};
 
@@ -1188,7 +1232,8 @@ namespace
 				|| kind == SettingBusinessKind::ConfigureDdb || kind == SettingBusinessKind::RestartDdb
 				|| kind == SettingBusinessKind::ClearInstallerAndSetAutoUpdate
 				|| kind == SettingBusinessKind::ClearInstallerAndSetChannel
-				|| kind == SettingBusinessKind::ClearInstallerAndSetArchitecture;
+				|| kind == SettingBusinessKind::ClearInstallerAndSetArchitecture
+				|| kind == SettingBusinessKind::WritePluginSettings;
 		}
 		bool CaptureWindowSnapshot(chrono::steady_clock::time_point due, stop_token token)
 		{
@@ -1445,6 +1490,58 @@ namespace
 			case SettingBusinessKind::StartAutomaticUpdate:
 				thread(AutomaticUpdate).detach();
 				return true;
+			case SettingBusinessKind::WritePluginSettings:
+				return Inkeys::UI::Setting::Plugins::FlushSettings(command.value);
+			case SettingBusinessKind::PluginPackage:
+			{
+				namespace Plugins = Inkeys::UI::Setting::Plugins;
+				const auto& text = command.dialogText.text;
+				const auto settingOwner = Inkeys::Window::GetService().Handle(Inkeys::Window::WindowRole::Setting);
+				bool keepData = true;
+				if (command.pluginAction == Plugins::PackageAction::Uninstall)
+				{
+					// 是否保留用户数据：“是”保留、“否”一并删除；右上角 × 取消卸载。
+					wstring body = text[4];
+					if (const size_t at = body.find(L"{}"); at != wstring::npos) body.replace(at, 2, command.text);
+					auto request = Inkeys::UI::MessageBox::MakeYesNoRequest(text[3].c_str(), body.c_str());
+					request.language = command.dialogText.language;
+					request.cancellation = token;
+					request.labels.yes = text[5].c_str();
+					request.labels.no = text[6].c_str();
+					request.showCloseButton = true;
+					request.dismissEnabled = true;
+					request.dismissResult = Inkeys::UI::MessageBox::Result::Dismissed;
+					request.owner = settingOwner;
+					request.requireOwner = true;
+					request.fallback.modality = Inkeys::UI::MessageBox::SystemModality::System;
+					const auto answer = Inkeys::UI::MessageBox::Show(request);
+					if (token.stop_requested() || (answer != Inkeys::UI::MessageBox::Result::Yes
+						&& answer != Inkeys::UI::MessageBox::Result::No))
+					{
+						Plugins::CancelPackageAction(command.value);
+						return true;
+					}
+					keepData = answer == Inkeys::UI::MessageBox::Result::Yes;
+				}
+				const Plugins::PackageOutcome outcome = Plugins::RunPackageAction(command.pluginAction, command.value, keepData);
+				// 启用状态改在内存里；写盘失败时重启后可能回到旧状态，记下来便于排查。
+				if (outcome.needsConfigWrite && !Inkeys::config.Write())
+					Inkeys::Log::TryFormat(Inkeys::Log::Level::Warn, Inkeys::Log::Module::Setting,
+						"插件 {} 的安装、卸载或替换完成后，配置没能写盘", command.value);
+				if (outcome.ok || token.stop_requested()) return true;
+				// 失败：说明加原因，用提示框告诉用户（详细经过在日志里）。
+				wstring message = text[2];
+				if (!outcome.detail.empty()) message += L"\n" + utf8ToUtf16(outcome.detail);
+				auto request = Inkeys::UI::MessageBox::MakeOkRequest(text[0].c_str(), message.c_str());
+				request.language = command.dialogText.language;
+				request.cancellation = token;
+				request.labels.ok = text[1].c_str();
+				request.owner = settingOwner;
+				request.requireOwner = true;
+				request.fallback.modality = Inkeys::UI::MessageBox::SystemModality::System;
+				(void)Inkeys::UI::MessageBox::Show(request);
+				return true;
+			}
 			}
 			return false;
 		}
@@ -1621,6 +1718,24 @@ namespace
 	{
 		SettingBusinessCommand command{ SettingBusinessKind::ConfirmCrashTest, std::move(message) };
 		command.crashTest = crashTest;
+		QueueBusiness(std::move(command));
+	}
+
+	// 内置第三方插件的操作：在渲染线程上冻结确认框与失败提示的文案，交给后台队列执行。
+	void QueuePluginPackage(Inkeys::UI::Setting::Plugins::PackageAction action, const std::string& pluginId,
+		const std::string& pluginName)
+	{
+		SettingBusinessCommand command;
+		command.kind = SettingBusinessKind::PluginPackage;
+		command.value = pluginId;
+		command.text = utf8ToUtf16(pluginName);
+		command.pluginAction = action;
+		const auto& detail = I18nKey.SettingsUI.PlugIn.ThirdParty.Detail;
+		command.dialogText.text = { L"Inkeys Tips", L"OK", L"The operation did not complete.", L"Uninstall plugin",
+			L"Keep the user data of {}?", L"Yes", L"No" };
+		(void)I18n::capture({ I18nKey.Dialogs.Common.TipsTitle, I18nKey.Dialogs.Common.OK, detail.OperationFailed,
+			detail.UninstallDialogTitle, detail.UninstallDialogBody, I18nKey.Dialogs.Common.Yes, I18nKey.Dialogs.Common.No },
+			command.dialogText);
 		QueueBusiness(std::move(command));
 	}
 
@@ -2677,7 +2792,7 @@ SettingSessionCoroutine RunSettingSession()
 		if (!AcquireDeviceLease(settingFrameContext.epoch))
 		{
 			settingFrameResult = ResolveSettingResourceFailure("AcquireDeviceLease");
-			settingHomeEntryCache.Reset(); settingEraserDemo.Reset(); settingEraserCursors.Reset();
+			settingHomeEntryCache.Reset(); settingEraserDemo.Reset(); settingEraserCursors.Reset(); Inkeys::UI::Setting::IconTextures::Reset();
 			CleanupDeviceD3D();
 			co_return;
 		}
@@ -2692,7 +2807,7 @@ SettingSessionCoroutine RunSettingSession()
 				settingFrameResult = ResolveSettingResourceFailure("ResidentTextures");
 				CleanupSettingTextures();
 				CleanupSettingTextureCache();
-				settingHomeEntryCache.Reset(); settingEraserDemo.Reset(); settingEraserCursors.Reset();
+				settingHomeEntryCache.Reset(); settingEraserDemo.Reset(); settingEraserCursors.Reset(); Inkeys::UI::Setting::IconTextures::Reset();
 				CleanupDeviceD3D();
 				co_return;
 			}
@@ -2725,7 +2840,7 @@ SettingSessionCoroutine RunSettingSession()
 			io.Fonts->Clear();
 			ImFluent::ResetContext();
 			ImGui::DestroyContext();
-			settingHomeEntryCache.Reset(); settingEraserDemo.Reset(); settingEraserCursors.Reset();
+			settingHomeEntryCache.Reset(); settingEraserDemo.Reset(); settingEraserCursors.Reset(); Inkeys::UI::Setting::IconTextures::Reset();
 			CleanupDeviceD3D();
 			co_return;
 		}
@@ -2800,6 +2915,8 @@ SettingSessionCoroutine RunSettingSession()
 
 		int settingTab = 0;
 		int settingPlugInTab = 0;
+		// 第三方插件详情子页当前显示的插件 ID。
+		std::string settingThirdPartyPlugin;
 		// 组件页：组件库 Tab 与“恢复默认布局”两段式确认（3 秒内再次点击才执行，离开页面即复位）。
 		int componentLibraryTab = 0;
 		bool componentResetArmed = false;
@@ -3021,7 +3138,8 @@ SettingSessionCoroutine RunSettingSession()
 					tabPlug1,
 					tabPlug2,
 					tabSuperTop = 3,
-					tabPlugDDB
+					tabPlugDDB,
+					tabThirdParty // 第三方插件的详情子页，具体是哪个插件见 settingThirdPartyPlugin
 				};
 
 				// 子页路由键：绘制页叠加详情层（高位为子页，低 4 位为详情）；插件沿用自己的标签页；其余页取导航子页。
@@ -4912,6 +5030,8 @@ SettingSessionCoroutine RunSettingSession()
 					{
 						Design::PageHeader(IA(I18nKey.SettingsUI.PlugIn.N).c_str());
 						Design::PageContentStart();
+						// “内置插件”块：三张内置卡片，之后是内置第三方插件（IslandCaller、SecRandom）；都不受第三方插件服务开关影响。
+						Design::SectionHeader(IA(I18nKey.SettingsUI.PlugIn.ThirdParty.BuiltinSection).c_str());
 						// PPT 演示助手回到插件页：概览卡沿用版本号状态行与原 PluginFlag 纹理。
 						const wstring pptComVersion = GetPptComVersion();
 						const string pptStatus = pptComVersion.substr(0, 7) == L"Error: "
@@ -4931,6 +5051,51 @@ SettingSessionCoroutine RunSettingSession()
 							IA(I18nKey.SettingsUI.PlugIn.DesktopDrawpadBlocker.E).c_str(), 8,
 							settingPlugInTabEnum::tabPlugDDB);
 
+						if (std::string opened = Inkeys::UI::Setting::Plugins::DrawBuiltinRows(QueueConfigWrite, g_pd3dDevice); !opened.empty())
+						{
+							settingThirdPartyPlugin = std::move(opened);
+							settingPlugInTab = settingPlugInTabEnum::tabThirdParty;
+						}
+
+						// 第三方插件块：服务关闭时是介绍、风险警告与启用按钮；开启时是服务块与插件列表。点某一行进入它的详情子页。
+						// 打开目录与网址走设置页已有的后台队列，不在渲染线程上调用 ShellExecute。
+						const auto pluginShellOpen = [](const std::wstring& target) { QueueShellExecute(target); };
+						// “立即重启”与侧栏的“重启软件”相同：直接重启，不另行确认。
+						const auto pluginRestart = [] { Inkeys::UI::Setting::Hide(); RestartProgram(); };
+						if (std::string opened = Inkeys::UI::Setting::Plugins::DrawOverview(QueueConfigWrite, pluginShellOpen, pluginRestart, g_pd3dDevice);
+							!opened.empty())
+						{
+							settingThirdPartyPlugin = std::move(opened);
+							settingPlugInTab = settingPlugInTabEnum::tabThirdParty;
+						}
+						break;
+					}
+
+					case settingPlugInTabEnum::tabThirdParty:
+					{
+						const auto header = Inkeys::UI::Setting::Plugins::GetDetailHeader(settingThirdPartyPlugin);
+						if (!header.found)
+						{
+							// 插件目录已被移走：回到概览页。
+							settingPlugInTab = settingPlugInTabEnum::tabPlug1;
+							break;
+						}
+						// 页头：名称后同一行是状态胶囊，下面是版本号。
+						if (Design::IconButton("##plugin-back", "\uf15b"))
+							settingPlugInTab = settingPlugInTabEnum::tabPlug1;
+						Design::PageHeaderWithChip(header.title.c_str(), header.subtitle.c_str(), header.chip.c_str(),
+							static_cast<Design::ChipTone>(header.chipTone));
+						Design::PageContentStart();
+						// 插件设置项的取值写盘同样交给后台队列，退出时与配置写盘一样会排空。
+						Inkeys::UI::Setting::Plugins::DrawDetail(settingThirdPartyPlugin, QueueConfigWrite,
+							[](const std::wstring& target) { QueueShellExecute(target); },
+							[](const std::string& pluginId)
+							{
+								SettingBusinessCommand command;
+								command.kind = SettingBusinessKind::WritePluginSettings;
+								command.value = pluginId;
+								QueueBusiness(std::move(command));
+							}, QueuePluginPackage);
 						break;
 					}
 
@@ -4971,6 +5136,10 @@ SettingSessionCoroutine RunSettingSession()
 								Inkeys::config.PlugIn.PPTHelper.Enable = value;
 								QueueConfigWrite();
 							}, IA(I18nKey.SettingsUI.Design.NextStartupRequired).c_str());
+						// 放映时控件的显示、位置与缩放在“窗口与显示器 → 放映场景”里设置，这里给一个跳转。
+						if (Design::NavigationRow("##ppt-presentation-scene", IA(I18nKey.SettingsUI.Design.WindowPresentationScene).c_str(),
+							IA(ppt.PresentationSceneDescription).c_str(), "\uedff"))
+							navigateTo({ Design::PageId::Window, Design::Section::WindowPresentationScene });
 						break;
 					}
 
@@ -5151,12 +5320,11 @@ SettingSessionCoroutine RunSettingSession()
 					float componentPageBottom = 0.0F;
 					{
 						const float libraryWidth = ImGui::GetContentRegionAvail().x;
-						// 分割线与侧栏分割线同色、同为 1 DIP（按缩放换算成像素），宽度与下方卡片左右对齐。
+						// 预览块末尾的 Dummy 已含 RowGap，ImGui 又加了一次行距：先退回这次行距，分割线才按标准块间距（上方 5 DIP）排；
+						// 线下不留空隙，直接是组件库的滚动区域。宽度与下方卡片左右对齐。
+						ImGui::SetCursorScreenPos({ ImGui::GetCursorScreenPos().x, ImGui::GetCursorScreenPos().y - ImGui::GetStyle().ItemSpacing.y });
 						const ImVec2 dividerOrigin = ImGui::GetCursorScreenPos();
-						const float dividerTop = std::floor(dividerOrigin.y), dividerHeight = Design::Pixels(1.0F);
-						ImGui::GetWindowDrawList()->AddRectFilled({ dividerOrigin.x, dividerTop },
-							{ dividerOrigin.x + libraryWidth, dividerTop + dividerHeight }, Widgets::Color(ImFluentCol_DividerStrokeDefault));
-						ImGui::SetCursorScreenPos({ dividerOrigin.x, dividerTop + dividerHeight });
+						Design::Divider(false);
 						// 与其他页面一致：滚动区伸到正文窗口右缘与底边（滚动条贴窗口右缘），底部留白放进滚动内容。
 						// 子窗口裁剪取父级 ClipRect，先放宽到正文窗口外框，在 EndChild 后恢复。
 						const ImRect parentClip = ImGui::GetCurrentWindow()->ClipRect;
@@ -5231,6 +5399,7 @@ SettingSessionCoroutine RunSettingSession()
 					}
 
 					// 组件库目录：分类 1–6 与 Tab 1–6（内置组件、桌面操控……ClassIsland）一一对应；“全部”按此顺序连续排列。
+					// 插件注册的组件排在最后，每个插件一个分类（从 5 起），页签名是插件名称（有插件组件时才有这些栏）。
 					struct ComponentEntry
 					{
 						const char* id;
@@ -5240,8 +5409,10 @@ SettingSessionCoroutine RunSettingSession()
 						const char* shortText;
 						const char* description;
 						const char* note;
+						// 插件组件的文字由插件提供：上面三个文字字段直接是 UTF-8 文本，不是多语言键。
+						bool literal = false;
 					};
-					const ComponentEntry entries[]
+					const ComponentEntry builtinEntries[]
 					{
 						{ Inkeys::BarButtonId::UserDivider, 1, "\uebd0", component.DividerTitle, component.DividerShort, component.DividerDescription, nullptr },
 						{ Inkeys::BarComponentId::Explorer, 2, "\uf42e", component.ExplorerTitle, component.ExplorerShort, component.ExplorerDescription, nullptr },
@@ -5251,17 +5422,66 @@ SettingSessionCoroutine RunSettingSession()
 						{ Inkeys::BarComponentId::LockWorkStation, 2, "\ue78f", component.LockScreenTitle, component.LockScreenShort, component.LockScreenDescription, nullptr },
 						{ Inkeys::BarComponentId::Keyboardesc, 2, "\uf4b8", component.EscapeTitle, component.EscapeShort, component.EscapeDescription, nullptr },
 						{ Inkeys::BarComponentId::KeyboardAltF4, 2, "\uf4b8", component.AltF4Title, component.AltF4Short, component.AltF4Description, nullptr },
-						{ Inkeys::BarComponentId::IslandCaller1, 3, "\uf5a8", component.IslandCaller1Title, component.IslandCaller1Short, component.IslandCaller1Description, component.IslandCallerRequirement },
-						{ Inkeys::BarComponentId::IslandCaller2, 3, "\uf5a8", component.IslandCaller2Title, component.IslandCaller2Short, component.IslandCaller2Description, component.IslandCallerRequirement },
-						{ Inkeys::BarComponentId::SecRandom1, 4, "\uf5a8", component.SecRandom1Title, component.SecRandom1Short, component.SecRandom1Description, component.SecRandomUrlRequirement },
-						{ Inkeys::BarComponentId::SecRandom2, 4, "\uf5a8", component.SecRandom2Title, component.SecRandom2Short, component.SecRandom2Description, component.SecRandomIpcRequirement },
-						{ Inkeys::BarComponentId::SecRandom2Compat, 4, "\uf5a8", component.SecRandom2CompatTitle, component.SecRandom2CompatShort, component.SecRandom2CompatDescription, component.SecRandomUrlRequirement },
-						{ Inkeys::BarComponentId::NamePicker, 5, "\uf5a8", component.NamePickerTitle, component.NamePickerShort, component.NamePickerDescription, component.NamePickerRequirement },
-						{ Inkeys::BarComponentId::ClassislandSettings, 6, "\uf6a9", component.ClassIslandSettingsTitle, component.ClassIslandSettingsShort, component.ClassIslandSettingsDescription, nullptr },
-						{ Inkeys::BarComponentId::ClassislandProfile, 6, "\uf3dd", component.ClassIslandProfileTitle, component.ClassIslandProfileShort, component.ClassIslandProfileDescription, nullptr },
-						{ Inkeys::BarComponentId::ClassislandClassswap, 6, "\uf3dd", component.ClassIslandSwapTitle, component.ClassIslandSwapShort, component.ClassIslandSwapDescription, component.ClassIslandSwapNote },
+						{ Inkeys::BarComponentId::NamePicker, 3, "\uf5a8", component.NamePickerTitle, component.NamePickerShort, component.NamePickerDescription, component.NamePickerRequirement },
+						{ Inkeys::BarComponentId::ClassislandSettings, 4, "\uf6a9", component.ClassIslandSettingsTitle, component.ClassIslandSettingsShort, component.ClassIslandSettingsDescription, nullptr },
+						{ Inkeys::BarComponentId::ClassislandProfile, 4, "\uf3dd", component.ClassIslandProfileTitle, component.ClassIslandProfileShort, component.ClassIslandProfileDescription, nullptr },
+						{ Inkeys::BarComponentId::ClassislandClassswap, 4, "\uf3dd", component.ClassIslandSwapTitle, component.ClassIslandSwapShort, component.ClassIslandSwapDescription, component.ClassIslandSwapNote },
+					};
+					// 插件组件取自进程级目录，只在目录有增删时重取一次（取的是内存快照；设置页在共享渲染线程上，
+					// 这里不读盘、不调用插件）。目录变化时主栏一侧会请求设置页重画。
+					struct PluginLibraryEntry { std::string id, pluginId, title, description; Inkeys::Plugin::BarIcon icon; };
+					static std::vector<PluginLibraryEntry> pluginLibrary;
+					static std::uint64_t pluginLibraryRevision = 0;
+					if (const auto revision = Inkeys::Plugin::GlobalBarCatalog().StructureRevision(); revision != pluginLibraryRevision)
+					{
+						pluginLibrary.clear();
+						for (const auto& item : Inkeys::Plugin::GlobalBarCatalog().Snapshot())
+							pluginLibrary.push_back({ item.id, item.pluginId, utf16ToUtf8(item.title), utf16ToUtf8(item.description), item.icon });
+						pluginLibraryRevision = revision;
+					}
+					constexpr int firstPluginGroup = 5;
+					std::vector<ComponentEntry> entries(std::begin(builtinEntries), std::end(builtinEntries));
+					// 只列出桌面主栏实例确实登记为插件组件的那些：与内置组件撞号而被跳过的不列，
+					// 否则同一个 ID 会出现两张卡片。布局里的未知按钮不在目录里，这里自然不出现。
+					// 按插件第一次出现的顺序给每个插件分一个分类。
+					std::vector<std::string> pluginGroups;
+					for (const auto& item : pluginLibrary)
+					{
+						if (!buttons.PluginComponentState(item.id)) continue;
+						auto group = std::find(pluginGroups.begin(), pluginGroups.end(), item.pluginId);
+						if (group == pluginGroups.end()) group = pluginGroups.insert(pluginGroups.end(), item.pluginId);
+						entries.push_back({ item.id.c_str(), firstPluginGroup + static_cast<int>(group - pluginGroups.begin()), "\uf133",
+							item.title.c_str(), item.description.c_str(), item.description.c_str(), nullptr, true });
+					}
+					auto entryText = [](const ComponentEntry& entry, const char* field)
+					{
+						return entry.literal ? std::string(field) : IA(field);
 					};
 					auto isDivider = [](const char* id) { return std::string_view(id) == Inkeys::BarButtonId::UserDivider; };
+					// 左侧图标与主栏上的按钮同款（用户 2026-12-15）：内置组件取主栏注册时用的同一份 SVG 资源，插件组件取它注册的
+					// SVG / PNG；单色 SVG 的占位色换成设置页正文色，随深浅色变化。分割线仍用 Fluent 字形。
+					// canvasDip 是图标位边长，contentDip 是图标所占的大小（与 Fluent 字形的视觉大小相近）。
+					auto entryIcon = [&](const ComponentEntry& entry, float canvasDip, float contentDip) -> ImTextureID
+					{
+						if (isDivider(entry.id)) return 0;
+						const int canvas = (std::max)(1, static_cast<int>(std::lround(Design::Pixels(canvasDip))));
+						const int content = (std::max)(1, static_cast<int>(std::lround(Design::Pixels(contentDip))));
+						const ImU32 text = Design::TextPrimary;
+						// ImU32 是 0xAABBGGRR，换成 0xAARRGGBB（连同正文色的不透明度）。
+						const std::uint32_t color = (text & 0xFF000000u) | ((text & 0xFFu) << 16) | (text & 0xFF00u) | ((text >> 16) & 0xFFu);
+						const std::string key = std::string("component:") + entry.id + (canvasDip > 28.0F ? ":card" : ":row");
+						if (!entry.literal)
+						{
+							const std::string* svg = BuiltinComponentIconSvg(entry.id);
+							return svg ? static_cast<ImTextureID>(Inkeys::UI::Setting::IconTextures::Svg(g_pd3dDevice, key, *svg, color, canvas, content)) : 0;
+						}
+						const auto plugin = std::find_if(pluginLibrary.begin(), pluginLibrary.end(), [&](const auto& item) { return item.id == entry.id; });
+						if (plugin == pluginLibrary.end()) return 0;
+						const Inkeys::Plugin::BarIcon& icon = plugin->icon;
+						if (icon.kind == Inkeys::Plugin::BarIconKind::Svg)
+							return icon.svg ? static_cast<ImTextureID>(Inkeys::UI::Setting::IconTextures::Svg(g_pd3dDevice, key, *icon.svg, color, canvas, content)) : 0;
+						return icon.png ? static_cast<ImTextureID>(Inkeys::UI::Setting::IconTextures::Png(g_pd3dDevice, key, *icon.png, canvas, content)) : 0;
+					};
 					// 组件看 B1/More（含隐藏）；用户分割线看 A1/B1/A2。
 					auto present = [&](const char* id)
 					{
@@ -5297,8 +5517,10 @@ SettingSessionCoroutine RunSettingSession()
 					// 卡片与条目：鼠标越阈值即拖动；触摸/笔需按住静止才抓起，否则交给页面滚动。
 					bool libraryHolding = false;
 					Design::SectionHeader(IA(component.AddSection).c_str());
-					const std::vector<std::string> tabs{ IA(component.TabAll), IA(component.BuiltinSection), IA(component.TabDesktop),
-						"IslandCaller", "SecRandom", "NamePicker", "ClassIsland" };
+					std::vector<std::string> tabs{ IA(component.TabAll), IA(component.BuiltinSection), IA(component.TabDesktop),
+						"NamePicker", "ClassIsland" };
+					// 每个有组件的插件一栏，页签名是插件名称；没有任何插件组件时页面与没有插件时完全一样。
+					for (const std::string& pluginId : pluginGroups) tabs.push_back(Inkeys::UI::Setting::Plugins::DisplayNameOf(pluginId));
 					componentLibraryTab = std::clamp(componentLibraryTab, 0, static_cast<int>(tabs.size()) - 1);
 					Design::TabStrip("component-library-tabs", tabs, componentLibraryTab);
 					if (componentLibraryTab == 0)
@@ -5314,12 +5536,13 @@ SettingSessionCoroutine RunSettingSession()
 							int column = 0;
 							for (const auto& entry : entries)
 							{
-								const std::string title = IA(entry.title), shortText = IA(entry.shortText);
+								const std::string title = entryText(entry, entry.title), shortText = entryText(entry, entry.shortText);
 								const char* glyph = actionGlyph(entry);
 								Design::ComponentCardSpec spec;
 								spec.title = title.c_str();
 								spec.description = shortText.c_str();
 								spec.glyph = entry.glyph;
+								spec.iconTexture = entryIcon(entry, 32.0F, 24.0F);
 								spec.actionGlyph = glyph;
 								spec.actionTooltip = present(entry.id) ? removeTooltip.c_str() : addTooltip.c_str();
 								spec.actionEnabled = layout.has_value();
@@ -5345,13 +5568,13 @@ SettingSessionCoroutine RunSettingSession()
 					else
 					{
 						// 专属 Tab：整行条目，说明使用完整段落，前置条件放在补充说明。
-						if (componentLibraryTab == 6)
+						if (componentLibraryTab == 4)
 							Design::Notice("##classisland-protocol-notice", "ClassIsland",
 								IA(component.ClassIslandProtocolNote).c_str(), ImFluentInfoSeverity_Informational);
 						for (const auto& entry : entries)
 						{
 							if (entry.group != componentLibraryTab) continue;
-							const std::string title = IA(entry.title), description = IA(entry.description);
+							const std::string title = entryText(entry, entry.title), description = entryText(entry, entry.description);
 							const std::string note = entry.note ? IA(entry.note) : std::string{};
 							const char* glyph = actionGlyph(entry);
 							const std::string& tooltip = present(entry.id) ? removeTooltip : addTooltip;
@@ -5368,7 +5591,7 @@ SettingSessionCoroutine RunSettingSession()
 									actionHovered = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled);
 									if (actionHovered) ImFluent::SetItemTooltip("%s", tooltip.c_str());
 									if (clicked) runAction(entry);
-								}, Design::Card, Design::Stroke, 0, IM_COL32_WHITE, false, note.empty() ? nullptr : note.c_str());
+								}, Design::Card, Design::Stroke, entryIcon(entry, 24.0F, 20.0F), IM_COL32_WHITE, false, note.empty() ? nullptr : note.c_str());
 							// 整行（操作键之外）作为拖动源；行尾间隙不计入。
 							const float rowBottom = ImGui::GetCursorScreenPos().y - Design::Pixels(Design::RowGap);
 							ImGui::PushID(entry.id);
@@ -6144,7 +6367,7 @@ SettingSessionCoroutine RunSettingSession()
 		io.Fonts->Clear();
 		ImFluent::ResetContext();
 		ImGui::DestroyContext();
-		settingHomeEntryCache.Reset(); settingEraserDemo.Reset(); settingEraserCursors.Reset(); settingFrameSubmission.Reset();
+		settingHomeEntryCache.Reset(); settingEraserDemo.Reset(); settingEraserCursors.Reset(); Inkeys::UI::Setting::IconTextures::Reset(); settingFrameSubmission.Reset();
 		CleanupDeviceD3D();
 	settingSessionEpoch = 0;
 	#undef CloseProgram
@@ -6222,7 +6445,7 @@ namespace
 		if (decision.releasePresentation || decision.rebuildDeviceResources || decision.rebuildFonts || decision.resize)
 		{ settingHomeEntryCache.Reset(); settingFrameSubmission.Reset(); }
 		// 预览自行按画布宽度分桶调整目标纹理，普通窗口缩放不重编译播放着色器。
-		if (decision.rebuildDeviceResources) { settingEraserDemo.Reset(); settingEraserCursors.Reset(); }
+		if (decision.rebuildDeviceResources) { settingEraserDemo.Reset(); settingEraserCursors.Reset(); Inkeys::UI::Setting::IconTextures::Reset(); }
 		if (decision.releasePresentation)
 		{
 			// Hide 只撤销呈现而保留同 epoch 的预览缓存；恢复时不追赶隐藏期间的时间。
@@ -6284,7 +6507,7 @@ namespace
 			if (ImGui::GetIO().BackendRendererUserData)
 				ImGui_ImplDX11_Shutdown();
 			CleanupSettingTextures();
-			settingHomeEntryCache.Reset(); settingEraserDemo.Reset(); settingEraserCursors.Reset();
+			settingHomeEntryCache.Reset(); settingEraserDemo.Reset(); settingEraserCursors.Reset(); Inkeys::UI::Setting::IconTextures::Reset();
 			CleanupDeviceD3D();
 			const bool acquired = AcquireDeviceLease(context.epoch);
 			long backendInitResult = E_FAIL;
@@ -6298,7 +6521,7 @@ namespace
 					backendInitialized ? ImGui_ImplDX11_GetLastResult() : backendInitResult);
 				if (backendInitialized) ImGui_ImplDX11_Shutdown();
 				CleanupSettingTextures();
-				settingHomeEntryCache.Reset(); settingEraserDemo.Reset(); settingEraserCursors.Reset();
+				settingHomeEntryCache.Reset(); settingEraserDemo.Reset(); settingEraserCursors.Reset(); Inkeys::UI::Setting::IconTextures::Reset();
 				CleanupDeviceD3D();
 				return pauseNavigationClock(failure);
 			}
@@ -6530,6 +6753,9 @@ namespace Inkeys::UI::Setting
 			}
 		}
 		settingInitialized.store(true, memory_order_release);
+		// 插件在运行期改了设置项（取值、是否可用、说明文字）时请求一帧，详情页才会跟着变。
+		Inkeys::UI::Setting::Plugins::SetSettingsChangeWake([]
+			{ Inkeys::UI::RenderPipeline::Request(Inkeys::UI::RenderPipeline::Client::Settings); });
 		return true;
 	}
 
@@ -6537,6 +6763,7 @@ namespace Inkeys::UI::Setting
 	{
 		unique_lock lifecycleLock(settingLifecycleMutex);
 		if (!settingInitialized.exchange(false, memory_order_acq_rel)) return;
+		Inkeys::UI::Setting::Plugins::SetSettingsChangeWake(nullptr);
 		settingInteractiveOperation.store(
 			InteractiveWindowOperation::None, memory_order_release);
 		{

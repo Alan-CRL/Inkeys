@@ -535,7 +535,11 @@ namespace Inkeys::UI::Bar
 		{
 			text = input.panelText();
 			if (text.empty() && source.main && source.main->IsVisible() && (!source.more || input.moreExpanded()))
-				text = source.main->name.content.GetTar();
+			{
+				if (input.overrideText) text = input.overrideText(*source.main);
+				if (text.empty()) text = source.main->name.content.GetTar();
+				if (text.empty() && input.fallbackText) text = input.fallbackText(*source.main);
+			}
 		}
 		else if (source.mouse)
 		{
