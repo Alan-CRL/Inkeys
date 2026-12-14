@@ -181,7 +181,8 @@ namespace draw3::uink
 			}
 			if (nibFallback) ++counts.nib;
 			if (EffectiveUInkCap(ink) != 0) ++counts.cap;
-			if (ink.renderOnlyWhenLatest) ++counts.latestVisibility;
+			// INK-15：标记随快照带回 Draw3，由 history 的条件项规则计算可见性。
+			result.renderOnlyWhenLatest = ink.renderOnlyWhenLatest;
 			if (ink.color.extended) ++counts.extendedColor;
 			style.opacity = std::clamp(ink.opacity, 0.0f, 1.0f);
 			style.fallbackRgb = ink.color.fallbackRgb;
@@ -588,7 +589,8 @@ namespace draw3::uink
 		void ReadCanvasContent(const UInkCanvas& canvas, const Draw3UInkV11ImportOptions& options,
 			const std::set<shapes::ObjectId>* duplicateRoots, V11GeometryWork& geometryWork,
 			std::optional<uint64_t>& footprintRemaining, uint64_t& pageTilesRemaining,
-			Draw3UInkCanvasSnapshot& page, Draw3UInkV11FallbackCounts& counts, uint32_t& nextUndoId)
+			Draw3UInkCanvasSnapshot& page, Draw3UInkV11FallbackCounts& counts, uint32_t& nextUndoId,
+			bool revealTrailingGroup = false)
 		{
 			auto range = FindPageLog(canvas.content.size(), std::nullopt, [&](size_t index)
 				{ return std::holds_alternative<UInkClear>(canvas.content[index]); });
@@ -596,6 +598,26 @@ namespace draw3::uink
 			const bool upperLayer = duplicateRoots && canvas.layerIndex > 0;
 			// CLEAR-2：第 0 层保留完整撤回日志，上层只叠加自己的当前区间。
 			if (upperLayer) range.begin = range.currentBegin;
+			// INK-15 按 Canvas 判定：本层末尾最新组（自后向前，越过 Media，遇 Clear 或未标记项停止）在本层是显示的。
+			// 多层合并进同一条历史后，上层的项会把它隐藏；非最上层时把这组固化为普通项。
+			size_t trailingGroupBegin = range.end;
+			if (revealTrailingGroup)
+				for (size_t index = range.end; index > range.begin; --index)
+				{
+					const auto& content = canvas.content[index - 1];
+					if (std::holds_alternative<UInkClear>(content)) break;
+					if (const auto* ink = std::get_if<UInkInk>(&content))
+					{
+						if (!ink->renderOnlyWhenLatest) break;
+					}
+					else if (const auto* shape = std::get_if<UInkShape>(&content))
+					{
+						if (!shape->renderOnlyWhenLatest) break;
+					}
+					else
+						continue;
+					trailingGroupBegin = index - 1;
+				}
 			UndoNumbering numbering{ nextUndoId };
 			V11ShapeReader shapeReader(canvas, { options.dpiScale }, counts, geometryWork, duplicateRoots);
 			for (size_t index = range.begin; index < range.end;)
@@ -643,6 +665,7 @@ namespace draw3::uink
 								{ bounds.right, bounds.bottom, style.width } };
 						}
 						stroke->shape = std::move(imported.shape);
+						if (const auto* shape = std::get_if<UInkShape>(&content)) stroke->renderOnlyWhenLatest = shape->renderOnlyWhenLatest;
 					}
 					else
 						++counts.invalidShapeSkipped;
@@ -672,6 +695,7 @@ namespace draw3::uink
 				}
 				if (stroke)
 				{
+					if (index >= trailingGroupBegin) stroke->renderOnlyWhenLatest = false;
 					stroke->undoId = numbering.Add(sourceUndoId, false);
 					if (index >= range.currentBegin)
 					{
@@ -773,9 +797,9 @@ namespace draw3::uink
 			V11GeometryWork geometryWork;
 			auto footprintRemaining = options.footprintBudget;
 			uint64_t pageTilesRemaining = options.footprintPageMaxTiles;
-			for (const UInkCanvas* layer : layers)
-				ReadCanvasContent(*layer, options, duplicateRoots, geometryWork,
-					footprintRemaining, pageTilesRemaining, page, result.counts, nextUndoId);
+			for (size_t layerIndex = 0; layerIndex < layers.size(); ++layerIndex)
+				ReadCanvasContent(*layers[layerIndex], options, duplicateRoots, geometryWork,
+					footprintRemaining, pageTilesRemaining, page, result.counts, nextUndoId, layerIndex + 1 < layers.size());
 			if (options.footprintBudget && footprintRemaining && *footprintRemaining <= *options.footprintBudget)
 				result.footprintUsed = *options.footprintBudget - *footprintRemaining;
 			result.pageTilesUsed = options.footprintPageMaxTiles - pageTilesRemaining;

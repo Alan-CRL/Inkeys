@@ -2058,6 +2058,63 @@ namespace Inkeys::Drawing::Draw3
 		crashRecoverInk_.store(enabled, std::memory_order_release);
 	}
 
+	bool WindowController::ShapeCorrectionEnabled() const noexcept
+	{
+		return (recognitionSwitchSnapshot_.load(std::memory_order_acquire) & kShapeCorrectionBit) != 0;
+	}
+
+	bool WindowController::LineStraighteningEnabled() const noexcept
+	{
+		return (recognitionSwitchSnapshot_.load(std::memory_order_acquire) & kLineStraighteningBit) != 0;
+	}
+
+	int WindowController::RecognitionPriorityLevel() const noexcept
+	{
+		return recognitionPriorityLevel_.load(std::memory_order_acquire) == 1 ? 1 : 0;
+	}
+
+	void WindowController::SetRecognitionPriorityLevel(int level) noexcept
+	{
+		// 变化时唤醒绘制线程：暂停状态按新档位重新发布。
+		if (recognitionPriorityLevel_.exchange(level == 1 ? 1 : 0, std::memory_order_acq_rel) != (level == 1 ? 1 : 0))
+			RequestControlWake();
+	}
+
+	bool WindowController::DwellCorrectionEnabled() const noexcept
+	{
+		return dwellCorrection_.load(std::memory_order_acquire);
+	}
+
+	void WindowController::SetDwellCorrectionEnabled(bool enabled) noexcept
+	{
+		// 变化时唤醒绘制线程：关闭时由它丢弃进行中的停留判定与停留识别。
+		if (dwellCorrection_.exchange(enabled, std::memory_order_acq_rel) != enabled) RequestControlWake();
+	}
+
+	void WindowController::SetRecognitionSwitches(bool shapeCorrection, bool lineStraightening) noexcept
+	{
+		const std::uint64_t bits = (shapeCorrection ? kShapeCorrectionBit : 0u) |
+			(lineStraightening ? kLineStraighteningBit : 0u);
+		std::uint64_t snapshot = recognitionSwitchSnapshot_.load(std::memory_order_acquire);
+		// 只在值变化时推进版本；两位一次发布，绘制线程据此作废已经在后台的识别。
+		bool changed = false;
+		while ((snapshot & 3u) != bits)
+		{
+			if (recognitionSwitchSnapshot_.compare_exchange_weak(snapshot,
+				(((snapshot >> 2) + 1) << 2) | bits, std::memory_order_acq_rel))
+			{
+				changed = true;
+				break;
+			}
+		}
+		if (changed) RequestControlWake();
+	}
+
+	std::uint64_t WindowController::RecognitionSwitchSnapshot() const noexcept
+	{
+		return recognitionSwitchSnapshot_.load(std::memory_order_acquire);
+	}
+
 	void WindowController::SetActivationAllowed(bool enabled) noexcept
 	{
 		activationAllowed_.store(enabled, std::memory_order_release);

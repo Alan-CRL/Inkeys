@@ -476,7 +476,7 @@ namespace
 			read.page->strokes.size() == 4 && read.page->background);
 		const auto& counts = read.counts;
 		V11_CHECK(counts.extendedColor == 2 && counts.opacityClamped == 0 && counts.nib == 3 &&
-			counts.cap == 1 && counts.advancedHighlighter == 1 && counts.latestVisibility == 1 &&
+			counts.cap == 1 && counts.advancedHighlighter == 1 && counts.latestVisibility == 0 &&
 			counts.viewport == 1 && counts.mediaSkipped == 1 && counts.invalidInkSkipped == 1);
 		const auto& page = *read.page;
 		V11_CHECK(!page.retained && !page.endScreen && page.binding == 0);
@@ -486,7 +486,7 @@ namespace
 		V11_REQUIRE(strokes[0].points.size() == 1 && strokes[2].points.size() == 1 && strokes[3].points.size() == 1);
 		V11_CHECK(strokes[0].style.kind == Draw3UInkStrokeKind::Pen && strokes[0].style.fallbackRgb == 0x123456 &&
 			strokes[0].style.opacity == 1.0f && strokes[0].style.texture == 0 &&
-			strokes[0].points[0].width == 2.25f && !strokes[0].renderOnlyWhenLatest);
+			strokes[0].points[0].width == 2.25f && strokes[0].renderOnlyWhenLatest);
 		V11_CHECK(strokes[0].undoId == strokes[1].undoId && strokes[2].undoId == 1);
 		V11_CHECK(strokes[2].style.kind == Draw3UInkStrokeKind::Highlighter && strokes[2].style.opacity == 0.3f &&
 			strokes[2].style.fallbackRgb == 0 && strokes[2].points[0].width == 2.25f);

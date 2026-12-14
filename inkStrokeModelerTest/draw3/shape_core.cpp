@@ -49,6 +49,12 @@ namespace
 			Finite(s.strokeOpacity) && s.strokeOpacity >= 0 && s.strokeOpacity <= 1 &&
 			Finite(s.fillOpacity) && s.fillOpacity >= 0 && s.fillOpacity <= 1 &&
 			Finite(s.width) && s.width > 0 && Finite(s.dashOffset) &&
+			// 自定义虚线：两者都为 0（预设），或者都是正的有限数。
+			((s.dashLength == 0 && s.dashGap == 0) ||
+				(Finite(s.dashLength) && Finite(s.dashGap) && s.dashLength > 0 && s.dashGap > 0)) &&
+			// 自定义箭头头部：同样两者都为 0，或者都是正的有限数。
+			((s.arrowHeadLength == 0 && s.arrowHeadWidth == 0) ||
+				(Finite(s.arrowHeadLength) && Finite(s.arrowHeadWidth) && s.arrowHeadLength > 0 && s.arrowHeadWidth > 0)) &&
 			static_cast<uint32_t>(s.linePattern) <= static_cast<uint32_t>(LinePattern::DashDot) &&
 			static_cast<uint8_t>(s.auxiliary) <= 7;
 	}
@@ -95,14 +101,15 @@ namespace
 			out.kind = Kind::Compound;
 			ShapePart shaft; shaft.id = 1; shaft.kind = Kind::Line;
 			shaft.geometry.start = start; shaft.geometry.end = end;
-			// 箭头头部只随线宽改变。
-			const float head = style.width * 3;
+			// 箭头头部只随线宽改变：预设头长与总宽都是 3 倍线宽；纠正得到的箭头按手绘取自定义倍数。
+			const auto headUnits = ArrowHeadUnits(style);
+			const float head = style.width * headUnits[0], half = style.width * headUnits[1] * .5f;
 			const Vec2 direction{ (end.x - start.x) / length, (end.y - start.y) / length };
 			const Vec2 base{ end.x - direction.x * head, end.y - direction.y * head };
 			ShapePart tip; tip.id = 2; tip.kind = Kind::Polyline; tip.style = style;
 			tip.style->linePattern = LinePattern::Solid;
-			tip.geometry.vertices = { { base.x - direction.y * head * .5f, base.y + direction.x * head * .5f },
-				end, { base.x + direction.y * head * .5f, base.y - direction.x * head * .5f } };
+			tip.geometry.vertices = { { base.x - direction.y * half, base.y + direction.x * half },
+				end, { base.x + direction.y * half, base.y - direction.x * half } };
 			out.parts = { std::move(shaft), std::move(tip) }; break;
 		}
 		case PresetKind::Rectangle:
@@ -391,11 +398,13 @@ namespace
 	{
 		if (style.linePattern == LinePattern::Solid) return 0;
 		const float w = style.width;
-		const float period = (style.linePattern == LinePattern::Dashed ? 10 : style.linePattern == LinePattern::Dotted ? 3 : 14) * w;
+		const auto dashed = DashedPatternUnits(style);
+		const float period = (style.linePattern == LinePattern::Dashed ? dashed[0] + dashed[1] : style.linePattern == LinePattern::Dotted ? 3 : 14) * w;
 		float x = std::fmod(distance + style.dashOffset, period); if (x < 0) x += period;
 		if (style.linePattern == LinePattern::Dotted) return std::min(x, period - x);
+		if (style.linePattern == LinePattern::Dashed)
+			return x <= dashed[0] * w ? 0 : std::min(x - dashed[0] * w, period - x);
 		if (x <= 4 * w) return 0;
-		if (style.linePattern == LinePattern::Dashed) return std::min(x - 4 * w, period - x);
 		return std::min({ x - 4 * w, std::abs(x - 9 * w), period - x });
 	}
 }
@@ -570,6 +579,8 @@ bool BuildAuxiliaryGeometry(const ShapeObject& object, GeometryResult& result, c
 		if (corners.size() == 4)
 		{
 			style.stroke = true; style.fill = false; style.linePattern = LinePattern::Dashed; style.dashOffset = 0;
+			style.dashLength = style.dashGap = 0; // 辅助对角线始终用预设虚线。
+			style.arrowHeadLength = style.arrowHeadWidth = 0;
 			for (size_t i = 0; i < 2; ++i)
 			{
 				Geometry line; line.start = corners[i]; line.end = corners[i + 2];
@@ -730,7 +741,9 @@ float ClosedDashCoordinate(float distance, float perimeter, const ShapeStyle& st
 	// 四个对称锚点向两侧展开，周长变化分散到八个半段；虚线尺度始终不变。
 	const float quarter = perimeter * .25f;
 	const float centered = distance - quarter * std::floor(distance / quarter + .5f);
-	return std::abs(centered) + (style.linePattern == LinePattern::Dotted ? 0.f : 2 * style.width);
+	// 锚点落在实段中点：预设为 2w，自定义虚线取半个实段。
+	const float halfDash = style.linePattern == LinePattern::Dashed ? DashedPatternUnits(style)[0] * .5f : 2.f;
+	return std::abs(centered) + (style.linePattern == LinePattern::Dotted ? 0.f : halfDash * style.width);
 }
 bool IsDashVisible(float distance, const ShapeStyle& style) noexcept
 { return Finite(distance) && ValidStyle(style) && DashDistance(distance, style) <= style.width * .5f; }

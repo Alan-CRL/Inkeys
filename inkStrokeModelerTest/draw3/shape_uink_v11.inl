@@ -142,6 +142,20 @@ namespace
 		ShapeField(fields, "width", ShapeValue(style.width));
 		ShapeField(fields, "linePattern", ShapeValue(int64_t(style.linePattern)));
 		ShapeField(fields, "dashOffset", ShapeValue(style.dashOffset));
+		// 线形纠正的自定义参数（线宽单位）不在 1.1 的 style 表里：按 TYPE-4 写进 style.extra，键带厂商前缀；
+		// 只在自定义时写，预设图形的字节与以前相同。UInk 1.2 再登记为官方字段。
+		ShapeMap extra;
+		if (style.dashLength > 0 && style.dashGap > 0)
+		{
+			ShapeField(extra, "x-inkeys-dashLength", ShapeValue(style.dashLength));
+			ShapeField(extra, "x-inkeys-dashGap", ShapeValue(style.dashGap));
+		}
+		if (style.arrowHeadLength > 0 && style.arrowHeadWidth > 0)
+		{
+			ShapeField(extra, "x-inkeys-arrowHeadLength", ShapeValue(style.arrowHeadLength));
+			ShapeField(extra, "x-inkeys-arrowHeadWidth", ShapeValue(style.arrowHeadWidth));
+		}
+		if (!extra.empty()) ShapeField(fields, "extra", ShapeValue(std::move(extra)));
 		return fields;
 	}
 
@@ -362,6 +376,40 @@ namespace
 		return color.valid;
 	}
 
+	// 读 style.extra 里成对的自定义参数（线宽单位）；没有时读 legacy 顶层键（bb9520fd 曾把虚线节长写在顶层）。
+	// 只出现一个、类型不对或结构不对时返回假；都没有时 a、b 为 0。
+	bool V11ReadStylePair(const ShapeMap& style, std::string_view first, std::string_view second,
+		std::string_view legacyFirst, std::string_view legacySecond, float& a, float& b)
+	{
+		a = b = 0;
+		V11ShapeFields fields(style);
+		if (const auto* extra = fields.Find("extra"))
+		{
+			const auto* map = std::get_if<ShapeMap>(&extra->value);
+			if (!map) return false;
+			V11ShapeFields custom(*map);
+			const auto* x = custom.Find(first);
+			const auto* y = custom.Find(second);
+			if (x || y) return custom.valid && x && y && V11Read(*x, a) && V11Read(*y, b);
+		}
+		if (legacyFirst.empty()) return fields.valid;
+		const auto* x = fields.Find(legacyFirst);
+		const auto* y = fields.Find(legacySecond);
+		if (!x && !y) return fields.valid;
+		return fields.valid && x && y && V11Read(*x, a) && V11Read(*y, b);
+	}
+
+	bool V11PositivePair(float a, float b) noexcept
+	{
+		return (a == 0 && b == 0) || (std::isfinite(a) && std::isfinite(b) && a > 0 && b > 0);
+	}
+
+	// 线宽单位的参数还要换算成画布长度可表示：写出时按 units × width 编码，溢出会让整页无法保存。
+	bool V11PositivePairAtWidth(float a, float b, float width) noexcept
+	{
+		return V11PositivePair(a, b) && std::isfinite(a * width) && std::isfinite(b * width) && std::isfinite((a + b) * width);
+	}
+
 	bool V11ReadObjectStyle(const UInkShapeObject& root, ShapeStyle& style,
 		Draw3UInkV11FallbackCounts& counts)
 	{
@@ -386,10 +434,33 @@ namespace
 			++counts.dashArray;
 			linePattern = 0;
 		}
+		// 自定义虚线与箭头头部（线宽单位）：缺省为预设；类型或取值不合法时回落预设并计回退。
+		float dashLength = 0, dashGap = 0;
+		const bool dashValid = V11ReadStylePair(*root.style, "x-inkeys-dashLength", "x-inkeys-dashGap", "dashLength", "dashGap",
+			dashLength, dashGap) && V11PositivePairAtWidth(dashLength, dashGap, style.width);
+		if (!dashValid) ++counts.dashArray;
+		style.dashLength = dashValid ? dashLength : 0;
+		style.dashGap = dashValid ? dashGap : 0;
+		float headLength = 0, headWidth = 0;
+		const bool headValid = V11ReadStylePair(*root.style, "x-inkeys-arrowHeadLength", "x-inkeys-arrowHeadWidth", {}, {},
+			headLength, headWidth) && V11PositivePairAtWidth(headLength, headWidth, style.width);
+		if (!headValid) ++counts.invalidShapeConstruction;
+		style.arrowHeadLength = headValid ? headLength : 0;
+		style.arrowHeadWidth = headValid ? headWidth : 0;
 		style.linePattern = static_cast<LinePattern>(linePattern);
 		style.strokeOpacity = V11Opacity(style.strokeOpacity, counts);
 		style.fillOpacity = V11Opacity(style.fillOpacity, counts);
 		return style.stroke || style.fill;
+	}
+
+	// 对象样式里的自定义虚线（线宽单位）；没有或不合法时为空。部件按它匹配，自产的自定义虚线不算回退。
+	std::optional<std::array<float, 2>> V11CustomDashUnits(const UInkShapeObject& root)
+	{
+		if (!root.style) return std::nullopt;
+		float length = 0, gap = 0;
+		if (!V11ReadStylePair(*root.style, "x-inkeys-dashLength", "x-inkeys-dashGap", "dashLength", "dashGap", length, gap) ||
+			!std::isfinite(length) || !std::isfinite(gap) || !(length > 0) || !(gap > 0)) return std::nullopt;
+		return std::array<float, 2>{ length, gap };
 	}
 
 	std::optional<LinePattern> V11DashPattern(const UInkShapeStroke& stroke)
@@ -419,12 +490,11 @@ namespace
 	}
 
 	ShapeStyle V11PartStyle(const UInkShape& source, Draw3UInkV11FallbackCounts& counts,
-		bool* unmappedDash = nullptr)
+		bool* unmappedDash = nullptr, const std::optional<std::array<float, 2>>& customDash = std::nullopt)
 	{
 		ShapeStyle style;
 		style.stroke = source.stroke.has_value();
 		style.fill = source.fill.has_value() && source.declaredShapeType != 0 && source.declaredShapeType != 1;
-		if (source.renderOnlyWhenLatest) ++counts.latestVisibility;
 		if (source.declaredShapeType == 3) ++counts.square;
 		if (source.stroke)
 		{
@@ -433,7 +503,24 @@ namespace
 			style.strokeOpacity = std::clamp(stroke.opacity, 0.0f, 1.0f);
 			style.width = stroke.width;
 			style.dashOffset = stroke.dashOffset;
-			const auto pattern = V11DashPattern(stroke);
+			auto pattern = V11DashPattern(stroke);
+			if (!pattern && customDash && stroke.dashArray.size() == 2)
+			{
+				// 与对象样式的自定义虚线一致（按部件线宽换算）时，按同一自定义 Dashed 读回。
+				bool matches = true;
+				for (size_t i = 0; i < 2; ++i)
+				{
+					const double wanted = double((*customDash)[i]) * stroke.width;
+					if (!std::isfinite(stroke.dashArray[i]) || std::abs(stroke.dashArray[i] - wanted) > 1e-4 * std::abs(wanted))
+						matches = false;
+				}
+				if (matches)
+				{
+					pattern = LinePattern::Dashed;
+					style.dashLength = (*customDash)[0];
+					style.dashGap = (*customDash)[1];
+				}
+			}
 			style.linePattern = pattern.value_or(LinePattern::Solid);
 			if (unmappedDash) *unmappedDash = !pattern;
 			if (!pattern) ++counts.dashArray;
@@ -936,11 +1023,12 @@ namespace
 			std::vector<ShapeStyle> partStyles;
 			partStyles.reserve(root->partCount);
 			bool unmappedDash = false;
+			const auto customDash = V11CustomDashUnits(*root);
 			for (size_t i = 0; i < root->partCount; ++i)
 			{
 				const auto& part = std::get<UInkShape>(canvas_.content[index + i]);
 				bool partDash = false;
-				partStyles.push_back(V11PartStyle(part, counts_, &partDash));
+				partStyles.push_back(V11PartStyle(part, counts_, &partDash, customDash));
 				unmappedDash |= partDash;
 			}
 

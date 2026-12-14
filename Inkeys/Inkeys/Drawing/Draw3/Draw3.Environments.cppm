@@ -37,6 +37,7 @@ import Inkeys.Drawing.Draw3.desktop_ink_snapshots;
 import Inkeys.Drawing.Draw3.ink_document;
 import Inkeys.Drawing.Draw3.ink_history;
 import Inkeys.Drawing.Draw3.paged_ink_store;
+import Inkeys.Drawing.Draw3.shape_recognition;
 
 export namespace Inkeys::Drawing::Draw3
 {
@@ -45,6 +46,9 @@ export namespace Inkeys::Drawing::Draw3
 	struct CanvasPageRuntimeState
 	{
 		CanvasRuntimeHistory history;
+		// 图形识别只旁挂最近六笔的来源快照，不写入文档。
+		std::array<ShapeStrokeProvenance, CV::kMaximumShapeStrokeCount> shapeRecognitionProvenance = {};
+		std::size_t shapeRecognitionProvenanceCount = 0;
 		draw3::shapes::RevisionAllocator shapeRevisionAllocator;
 		std::vector<CanvasOperation> operations;
 		std::vector<uint64_t> appendOperationSequences;
@@ -251,15 +255,16 @@ export namespace Inkeys::Drawing::Draw3
 				sourceStroke.style.fallbackRgb, sourceStroke.style.opacity,
 				static_cast<std::uint16_t>(sourceStroke.style.texture),
 				static_cast<EraserShape>(sourceStroke.style.eraserShape) },
-				std::move(points), std::nullopt, sourceStroke.shape));
+				std::move(points), std::nullopt, sourceStroke.shape, sourceStroke.renderOnlyWhenLatest));
 			if (!strokeIndex) return std::nullopt;
 			const double footprintStart = footprintMs && clockNow ? clockNow() : 0.0;
 			const auto footprint = BuildStrokeTileFootprint(
 				canvas->Strokes()[*strokeIndex]);
 			if (footprintMs && clockNow) *footprintMs += clockNow() - footprintStart;
 			if (!footprint) return std::nullopt;
+			// INK-15：带标记的原稿作为条件项追加；其后的未标记项按 history 规则把它隐藏，与会话内纠正一致。
 			const auto item = runtime.history.AppendStroke(
-				*strokeIndex, *footprint, true);
+				*strokeIndex, *footprint, true, sourceStroke.renderOnlyWhenLatest);
 			if (!item || item->index != runtime.beforeStates.size())
 				return std::nullopt;
 			const uint64_t before = runtime.rasterState;

@@ -846,3 +846,107 @@ Migrated live deploy.json/pptcom_configuration.json fields into Inkeys::Config w
 ### Status
 
 [OK] **Completed**
+
+
+## Session 201: 直线拉直：实现、审核、实机与归档
+<!-- trellis-session: v=2 fp=d7918626444254a3 -->
+
+**Date**: 2026-12-10
+**Task**: 直线拉直：实现、审核、实机与归档
+**Branch**: `feature/recognition`
+
+### Summary
+
+实现直线拉直（运动采集、调度权移到绘制线程、直线判定、延后落地与多组再识别、开关与 20 种语言文案），三轮 Codex 设计审核与三轮代码审核，两轮实机修正；规范更新后签名提交并归档。讨论了识别性能，下一步新建识别线程优先级与接触暂停任务。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `5f273131` | feat(draw3): straighten intended lines with motion-aware recognition |
+| `95cb96d2` | chore(task): record line straightening planning, reviews and device tests |
+
+### Status
+
+[OK] **Completed**
+
+
+## Session 202: 识别线程优先级、接触暂停与平移不作废
+<!-- trellis-session: v=2 fp=897b1c1589c3e7f2 -->
+
+**Date**: 2026-12-10
+**Task**: 识别线程优先级、接触暂停与平移不作废
+**Branch**: `feature/recognition`
+
+### Summary
+
+后台识别优先级（低：BELOW_NORMAL 且接触/平移时暂停；标准：现行行为），检查点加密，平移停下后照常落地，设置页“交互和手势”新增“形状识别”分组；识别断言 329/329、回放一致、全量 --no-window 通过；两份实机日志核对，用户确认基本通过并归档。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `7f4e0821` | feat(draw3): pause background recognition during contact and keep results across pans |
+| `34ba42de` | chore(task): record recognition priority planning, implementation and device tests |
+
+### Status
+
+[OK] **Completed**
+
+
+## Session 203: 停留纠正
+<!-- trellis-session: v=2 fp=fa229781aa10562d -->
+
+**Date**: 2026-12-10
+**Task**: 停留纠正
+**Branch**: `feature/recognition`
+
+### Summary
+
+笔停留 1 s 就地拉直直线或纠正形状，可继续拖终点/顶点/半径/轴点，抬笔进入编辑；独立停留识别线程；停留与抬笔纠正落地按钮力度震动。Codex Sol 三轮复审（1 阻断 + 7 条已修），实机基本满意。
+
+### Main Changes
+
+- 设置“停留纠正”（默认开，与两开关独立）、Draw3.DwellDetector.h、Draw3.DwellCorrection.inl、直线/形状停留模式、纠正震动、规范三处
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `c6d23a1b` | feat(draw3): add dwell correction with in-place line/shape conversion and correction haptics |
+| `7cd7f340` | chore(task): record dwell correction planning, implementation, reviews and device tests |
+| `1c6846ca` | chore(task): archive 12-10-dwell-correction |
+
+### Testing
+
+- [OK] 识别断言 347/347；三份基线与 10:50 日志回放逐条一致；全量 --no-window 通过；用户实机基本满意
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- 阈值按实机日志再微调（可选）；均未 push
+
+
+## Session 204: 形状纠正收尾：停留门槛减半、全分支审查与回找连通性
+<!-- trellis-session: v=2 fp=5dd65fd890290c7c -->
+
+**Date**: 2026-12-12
+**Task**: 形状纠正收尾：停留门槛减半、全分支审查与回找连通性
+**Branch**: `feature/recognition`
+
+### Summary
+
+停留纠正的直线/图形最小门槛在各设备档减半，闭合连接距离随尺寸缩放；Codex Astra 全分支审查修正 11 项；形状回找改为按整段连通判断（任意笔顺的四笔矩形可纠正），斜放细长椭圆可进入完整评估；实机通过，任务已归档。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `bcacff07` | feat(draw3): halve dwell thresholds, group lookback by connectivity, fix review findings |
+
+### Status
+
+[OK] **Completed**

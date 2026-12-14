@@ -22,10 +22,13 @@
 #include <iostream>
 #include <limits>
 #include <mutex>
+#include <string_view>
 #include <thread>
 #include <windows.h>
 
 module Inkeys.Drawing.Draw3.diagnostics;
+
+import Inkeys.Drawing.Draw3.shape_recognition;
 
 namespace Inkeys::Drawing::Draw3
 {
@@ -140,7 +143,9 @@ namespace Inkeys::Drawing::Draw3
 		void WriteRtsTraceLine(const char* text, size_t length) noexcept
 		{
 			if (!text || length == 0) return;
-			DiagnosticOutput::Write(DiagnosticOutput::Stream::Output, text, static_cast<std::streamsize>(length));
+			// 命令行显式开启的 RTS 跟踪走 InputTrace 调试通道，不受默认日志等级过滤。
+			DiagnosticOutput::Write({ DiagnosticOutput::Stream::Output, Inkeys::Log::Channel::InputTrace,
+				Inkeys::Log::Module::Input }, text, length);
 			DiagnosticOutput::Wake();
 		}
 

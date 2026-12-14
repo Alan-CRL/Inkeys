@@ -654,6 +654,11 @@ int RunShapeCoreTests()
 	path.style.linePattern = LinePattern::DashDot;
 	SHAPE_CHECK(IsDashVisible(18, path.style) && !IsDashVisible(13, path.style));
 	path.style.dashOffset = 4; SHAPE_CHECK(IsDashVisible(-4, path.style));
+	// 自定义虚线（线宽单位）：实段 3w、间隔 2w，周期 10 px；两者须同为 0 或同为正数。
+	path.style.dashOffset = 0; path.style.linePattern = LinePattern::Dashed; path.style.dashLength = 3; path.style.dashGap = 2;
+	SHAPE_CHECK(IsDashVisible(5, path.style) && !IsDashVisible(8, path.style) && IsDashVisible(11, path.style));
+	path.style.dashGap = 0; SHAPE_CHECK(!IsDashVisible(5, path.style));
+	path.style.dashLength = path.style.dashGap = 0;
 
 	ShapeObject compound = Shape(Kind::Compound);
 	compound.parts = { { 10, Kind::Rectangle, rounded.geometry, {}, rounded.style },
@@ -902,6 +907,18 @@ int RunShapeCoreTests()
 		ShapeStyle wide = shortArrow->style; wide.width = 5; auto wider = RestyleShape(*shortArrow, wide, 2);
 		SHAPE_CHECK(wider && wider->parts[1].geometry.vertices[0] == (Vec2{ -13,7.5f }));
 	}
+	// 自定义箭头头部（线宽单位）：头长 5w、总宽 2w；随线宽等比缩放；两者须同为 0 或同为正数。
+	ShapeStyle customHead; customHead.width = 2; customHead.arrowHeadLength = 5; customHead.arrowHeadWidth = 2;
+	const auto customArrow = MakePresetShape({ PresetKind::Arrow,CreationMode::Drag }, { 0,0 }, { 100,0 }, customHead, Id(14));
+	SHAPE_CHECK(customArrow && customArrow->parts[1].geometry.vertices[0] == (Vec2{ 90,2 }) &&
+		customArrow->parts[1].geometry.vertices[2] == (Vec2{ 90,-2 }));
+	if (customArrow)
+	{
+		ShapeStyle wide = customArrow->style; wide.width = 4; auto wider = RestyleShape(*customArrow, wide, 2);
+		SHAPE_CHECK(wider && wider->parts[1].geometry.vertices[0] == (Vec2{ 80,4 }));
+	}
+	customHead.arrowHeadWidth = 0;
+	SHAPE_CHECK(!MakePresetShape({ PresetKind::Arrow,CreationMode::Drag }, { 0,0 }, { 100,0 }, customHead, Id(15)));
 	ConstructionSession session;
 	SHAPE_CHECK(session.Begin({ PresetKind::Polygon,CreationMode::Points }, {}, Id(13)));
 	SHAPE_CHECK(session.ConfirmDrag({ 0,0 }, { 0,0 }) && !session.CanComplete());

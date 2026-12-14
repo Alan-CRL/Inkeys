@@ -47,6 +47,7 @@ import Inkeys.UI.StartupPreview;
 import Inkeys.Startup.Progress;
 import Inkeys.Drawing.Draw3.contact_measurement;
 import Inkeys.Drawing.Draw3.diagnostics;
+import Inkeys.Drawing.Draw3.shape_recognition;
 import Inkeys.Drawing.Draw3.drawing_controller;
 import Inkeys.Drawing.Draw3.graphics_initialization;
 import Inkeys.Drawing.Draw3.renderer;
@@ -114,6 +115,7 @@ int RunShapeCoreTests();
 #include <mutex>
 #include <lm.h>
 #include <shellscalingapi.h>
+#include <shellapi.h>
 #include <shlobj.h>
 
 import Inkeys.UI.StartupPlacement;
@@ -189,6 +191,24 @@ namespace
 	// 首帧后的根置顶刷新失败时置位，由之后首次成功的刷新补报启动里程碑。
 	std::atomic_bool initialTopmostMilestonePending = false;
 	constexpr LONGLONG kMaximumUpdateInstructionBytes = 64LL * 1024LL;
+
+#ifndef IDT_RELEASE
+	bool HasCommandLineSwitch(const wchar_t* first, const wchar_t* second) noexcept
+	{
+		int argumentCount = 0;
+		LPWSTR* arguments = CommandLineToArgvW(GetCommandLineW(), &argumentCount);
+		if (!arguments) return false;
+		bool found = false;
+		for (int index = 1; index < argumentCount && !found; ++index)
+		{
+			found = CompareStringOrdinal(arguments[index], -1, first, -1, TRUE) == CSTR_EQUAL ||
+				CompareStringOrdinal(arguments[index], -1, second, -1, TRUE) == CSTR_EQUAL;
+		}
+		LocalFree(arguments);
+		return found;
+	}
+
+#endif
 
 	[[nodiscard]] HMODULE LoadSystemLibrary(const wchar_t* fileName) noexcept
 	{
@@ -2523,6 +2543,11 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 	Inkeys::Drawing::Draw3::DiagnosticOutput::Session draw3DiagnosticOutput;
 	bool pptComConsoleOutputEnabled = false;
 	bool draw3ConsoleOutputEnabled = false;
+	bool shapeRecognitionLogEnabled = false;
+#ifndef IDT_RELEASE
+	const bool rtsTraceCommandLineEnabled = HasCommandLineSwitch(
+		L"-rts-trace", L"--rts-trace");
+#endif
 	bool touchAreaConsoleOutputEnabled = false;
 	bool cursorConsoleOutputEnabled = false;
 	bool canvasPanConsoleOutputEnabled = false;
@@ -3685,10 +3710,12 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 			cursorConsoleOutputEnabled =
 				config.Experimental.Inkeys3.ConsoleOutput.Cursor || win7DiagnosticsEnabled;
 			canvasPanConsoleOutputEnabled = config.Experimental.Inkeys3.ConsoleOutput.CanvasPan;
+			shapeRecognitionLogEnabled =
+				config.Experimental.Inkeys3.ConsoleOutput.ShapeRecognition;
 			Inkeys::Drawing::Draw3::HapticDiagnostics::SetEnabled(
 				config.Experimental.Inkeys3.ConsoleOutput.Haptics);
 			{
-				// 8 个调试开关不再分配控制台，改为日志调试通道；须在设备初始化前设置，避免遗漏显示/EDID 与 TouchAreaDevice 启动信息。
+				// 9 个调试开关都不分配控制台，改为日志调试通道；须在设备初始化前设置，避免遗漏显示/EDID 与 TouchAreaDevice 启动信息。
 				using Inkeys::Log::Channel;
 				std::uint32_t channelMask = 0;
 				const auto addChannel = [&channelMask](bool enabled, Channel channel)
@@ -3703,12 +3730,20 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 				addChannel(canvasPanConsoleOutputEnabled, Channel::CanvasPan);
 				addChannel(config.Experimental.Inkeys3.ConsoleOutput.ContactArea, Channel::ContactArea);
 				addChannel(config.Experimental.Inkeys3.ConsoleOutput.InputTrace, Channel::InputTrace);
+				addChannel(shapeRecognitionLogEnabled, Channel::ShapeRecognition);
+			#ifndef IDT_RELEASE
+				// --rts-trace 的 RTS 数据路径写入 InputTrace 通道，命令行开启时一并启用。
+				addChannel(rtsTraceCommandLineEnabled, Channel::InputTrace);
+			#endif
 				// 等级与清理参数来自配置（读取失败时为 schema 默认：信息 / 7 天 / 无限制）；启动清理在此之后才执行。
 				const auto& logging = config.Application.Logging;
 				Inkeys::Log::ApplyConfig(static_cast<Inkeys::Log::Threshold>((std::clamp)(logging.Threshold.load(), 0, 4)),
 					logging.RetentionDays.load(), logging.MaxSizeMB.load(), channelMask);
 			}
 			(void)draw3DiagnosticOutput.Start(Inkeys::Drawing::Draw3::DiagnosticOutput::Mode::Log);
+			// 识别数据集写入日志的 ShapeRecognition 通道；通道掩码已在上面生效，这里再开启采集并写启动标识。
+			Inkeys::Drawing::Draw3::SetShapeRecognitionDiagnosticsEnabled(
+				shapeRecognitionLogEnabled);
 			if (win7DiagnosticsEnabled)
 				Inkeys::Log::Trace(Inkeys::Log::Channel::Draw3, Inkeys::Log::Module::Draw3, Inkeys::Log::Level::Info,
 					"[Draw3Win7Diagnostics] enabled=1 draw3=1 cursor=1");
@@ -4413,6 +4448,9 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 		draw3StartOptions.whiteboardDefaultTheme = { whiteboardDefault.backgroundRgb,
 			static_cast<Inkeys::Drawing::Draw3::WhiteboardPattern>(whiteboardDefault.pattern) };
 		draw3StartOptions.allowDirectComposition = preferDraw3DirectComposition;
+	#ifndef IDT_RELEASE
+		draw3StartOptions.enableRtsTrace = rtsTraceCommandLineEnabled;
+	#endif
 		draw3StartOptions.preferredPresentationMode = preferredMode;
 		{
 			// 程序目录取不到时只在内存记录，避免拼出盘符根路径。

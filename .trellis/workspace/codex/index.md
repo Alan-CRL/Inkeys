@@ -8,8 +8,8 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-3.md`
-- **Total Sessions**: 200
-- **Last Active**: 2026-12-02
+- **Total Sessions**: 204
+- **Last Active**: 2026-12-12
 <!-- @@@/auto:current-status -->
 
 ---
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-3.md` | ~848 | Active |
+| `journal-3.md` | ~952 | Active |
 | `journal-2.md` | ~2054 | Archived |
 | `journal-1.md` | ~2615 | Archived |
 <!-- @@@/auto:active-documents -->
@@ -31,6 +31,10 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 204 | 2026-12-12 | 形状纠正收尾：停留门槛减半、全分支审查与回找连通性 | `bcacff07` | `feature/recognition` |
+| 203 | 2026-12-10 | 停留纠正 | `c6d23a1b`, `7cd7f340`, `1c6846ca` | `feature/recognition` |
+| 202 | 2026-12-10 | 识别线程优先级、接触暂停与平移不作废 | `7f4e0821`, `34ba42de` | `feature/recognition` |
+| 201 | 2026-12-10 | 直线拉直：实现、审核、实机与归档 | `5f273131`, `95cb96d2` | `feature/recognition` |
 | 200 | 2026-12-02 | 合并 refactoring/drawpad-ui 到 refactoring/draw | `10db0ee2`, `639bf2a5` | `refactoring/draw` |
 | 199 | 2026-11-27 | C1.6 教学安全模式与崩溃自动恢复墨迹 | `8def29db`, `de49be90`, `f56a4962`, `1fa8d721` | `refactoring/draw` |
 | 198 | 2026-11-20 | UI3 小尺寸界面模式实机反馈修正与收尾 | `de0f5e5b`, `b177ddc8` | `refactoring/drawpad-ui` |

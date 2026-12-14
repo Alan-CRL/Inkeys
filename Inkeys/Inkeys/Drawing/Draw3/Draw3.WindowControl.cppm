@@ -228,6 +228,22 @@ export namespace Inkeys::Drawing::Draw3
 		// 绘制线程每次操作读一次，不缓存（运行中切换即时生效）。
 		bool CrashRecoverInkEnabled() const noexcept;
 		void SetCrashRecoverInkEnabled(bool enabled) noexcept;
+		// 形状纠正与直线拉直两个用户开关；绘制线程在采集、仲裁与落地前读快照，不缓存（运行中切换即时生效）。
+		bool ShapeCorrectionEnabled() const noexcept;
+		bool LineStraighteningEnabled() const noexcept;
+		// 两个开关一次原子发布；任一值变化时版本加一，并唤醒绘制线程。
+		void SetRecognitionSwitches(bool shapeCorrection, bool lineStraightening) noexcept;
+		// 开关值与单调版本合成的快照：位 0 是形状纠正，位 1 是直线拉直，其余位是版本。
+		// 关了又开即使落在同一帧，版本也不同。
+		static constexpr std::uint64_t kShapeCorrectionBit = 1u;
+		static constexpr std::uint64_t kLineStraighteningBit = 2u;
+		std::uint64_t RecognitionSwitchSnapshot() const noexcept;
+		// 后台识别优先级（0 低、1 标准，越界按低）：不并入开关快照，切换不作废识别，只影响之后的任务与暂停判定。
+		int RecognitionPriorityLevel() const noexcept;
+		void SetRecognitionPriorityLevel(int level) noexcept;
+		// 停留纠正开关：与上面两个开关完全独立，不并入开关快照（切换不作废抬笔识别）；绘制线程每次停留判定前读取。
+		bool DwellCorrectionEnabled() const noexcept;
+		void SetDwellCorrectionEnabled(bool enabled) noexcept;
 		// Presentation 保持 click-through/不激活；白板绘制面由生命周期事务显式开放激活。
 		void SetActivationAllowed(bool enabled) noexcept;
 		// 返回当前橡皮宽度模式；活动批次仍使用其 Down 时锁定值。
@@ -536,6 +552,9 @@ export namespace Inkeys::Drawing::Draw3
 		Detail::MouseSelectionModeState mouseSelectionMode_;
 		std::atomic<bool> autoSaveEnabled_ = false;
 		std::atomic<bool> crashRecoverInk_ = false;
+		std::atomic<std::uint64_t> recognitionSwitchSnapshot_ = kShapeCorrectionBit | kLineStraighteningBit;
+		std::atomic<int> recognitionPriorityLevel_ = 0;
+		std::atomic<bool> dwellCorrection_ = true;
 		std::atomic<bool> activationAllowed_ = false;
 		std::atomic<uint32_t> eraserWidthModeRevision_ = 0;
 		// 完整标尺在同一个锁内复制，不能拼接跨 generation 的独立原子字段。

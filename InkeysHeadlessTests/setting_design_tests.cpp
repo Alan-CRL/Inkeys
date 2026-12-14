@@ -980,6 +980,29 @@ namespace
 			{ IA(I18nKey.SettingsUI.PlugIn.SuperTop.Capability.SuperTop), IA(I18nKey.SettingsUI.PlugIn.SuperTop.Capability.SuperTopE1), 0x1ee8 },
 			{ IA(I18nKey.SettingsUI.Version.Update.Channel.N), IA(I18nKey.SettingsUI.Version.Update.ChannelTip), 0x1ed4 },
 			{ IA(I18nKey.SettingsUI.Regular.Appearance.TaskbarScaleBase.N), IA(I18nKey.SettingsUI.Regular.Appearance.TaskbarScaleBase.E), 0x1ede } };
+		// 预热：三种控件先各渲染一帧，让样本字形在图集里烘焙好再测量。字形首次烘焙的那一帧图集可能变化，
+		// 已提交顶点的 UV 与随后读到的字形 UV 对不上；图集里已有哪些字形取决于之前渲染过的全部文案，
+		// 不预热时任何一种语言新增文案都可能让这里偶然失败。
+		for (int kind = 0; kind < 3; ++kind)
+		{
+			Design::ApplyPalette(false); Design::ConfigureRowAnimations(0, false, 1);
+			io.DisplaySize = { (360.0F + 32) * scale, 900 * scale };
+			io.AddMousePosEvent(-100, -100); io.AddMouseButtonEvent(0, false);
+			ImGui::NewFrame(); ImGui::SetNextWindowPos({ 0, 0 }); ImGui::SetNextWindowSize(io.DisplaySize);
+			ImGui::Begin("##vietnamese-caption-clipping", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoSavedSettings);
+			ImFluent::PushFont(ImFluentTextStyle_Body);
+			const auto& sample = samples[kind];
+			if (kind == 0)
+			{
+				bool value = false;
+				Design::ToggleRow("##vi-toggle-caption", sample.title.c_str(), sample.description.c_str(), "\ue718", value);
+			}
+			else if (kind == 1)
+				Design::Notice("##vi-notice-caption", sample.title.c_str(), sample.description.c_str(), ImFluentInfoSeverity_Informational);
+			else
+				Design::SettingRow("##vi-row-caption", sample.title.c_str(), sample.description.c_str(), "\ue737", 0, 0, [](const LayoutRect&) {});
+			ImFluent::PopFont(); ImGui::End(); ImGui::Render();
+		}
 		for (const bool dark : { false, true }) for (const float width : { 360.0F, 620.0F })
 		for (int kind = 0; kind < 3; ++kind)
 		{

@@ -61,6 +61,10 @@
 - 控制点模型（11-05 edit-interaction）：`BuildEditHandles(shape, options, &frameRect)` 由 `shape_interaction.inl` 的预设表驱动（布局、是否旋转钮、外框是否有角点、等比与否），取消8点框与边中点。`frameRect` 为本地坐标中含描边包围盒外扩8 DIP（按 displayScale 和对象轴向缩放换算），UI 只绘制、不自算。只有立体图形的外框四角有缩放点（id 10/12/14/16）；旋转钮（id 1）仅矩形、椭圆、三角形、平行四边形、菱形、梯形、折线、多边形和立体图形。id 约定：0 本体移动，100 中心（整体移动），101 半径，102/103 轴或角，104 深度，105 高度，106/107 椭圆焦点 F1/F2（仅对象带 Foci 辅助位时出现），1000+ 端点/顶点/角点。无效拖动在预览中钳制到最近有效状态，`EditSession::Commit` 对仍无效的释放返回空，不写历史和 journal。圆弧/扇形角度编辑按轨迹累计（`EditSession` 保存累计角，UI 意图携带 `angleDelta`，跨 latest-wins 合并保留）；外接框模式的圆首次拖半径点时转为 CenterRadius。立方体/长方体深度手势在开始时锁定后角；旧非方形 Cube 按可见正方形角点规范化。
 - 新增10模板依次追加枚举，21工具启用。Angle/Parallel/Perpendicular、坐标工具与函数15项仍禁用。圆弧扫角由真实轨迹连续展开，预测不得累积转角；空间图形只描边，可见边所选线型、隐藏边虚线，同材质段求覆盖并集。P4仍有后置条目，不能整阶段提前完成。
 
+## 停留纠正转成的活动形状（2026-12-10，12-10-dwell-correction）
+- 普通画笔/硬笔笔画可在笔按着时被停留纠正换成 generic 活动形状（`runtime.tool` 仍是画笔）：直线走 `PresetKind::Line` 的预设构造与预测端点；其它形状保存在 `RuntimeShapeState::{dwellEdit, dwellMap, dwellBase, dwellFixed}`，以 `EditSession` 拖抓住的控制点（预测只作用于副本、提交取 `Commit()`），或定住不动。
+- 提交与形状工具同一路径（`FinalizeRuntimeShape` → `CreationTransaction` → `AppendShape`），入库后照常设置 `pendingObject` 进入编辑；入库类型是 Shape，不进抬笔识别。
+
 ## 编辑历史、修订与持久化补充
 
 - `InkCanvas::ReplaceStroke/ReplaceShape`在同索引替换，稳定对象ID、层序不变。页面统一operation journal/cursor管理Append与Replace，替换项保存语义before/after，不另建Shape专用撤销栈。普通笔追加不因编辑机制增加全页扫描。
@@ -521,3 +525,13 @@ Wrong：所有控件等待浮条动画完毕，所有拖动 preserveMoveSamples=
 ## 界面尺寸模式（小尺寸）
 
 - 小尺寸（`SizeMode=1`）：形状步骤栏与主栏分离，间距同附属面板（5 DIP）；形状类别为 1×1 网格，最多 12 列，类别不显示文字。详见 rendering-and-ui.md「UI3 界面尺寸模式」。
+
+### 线形纠正产生的直线（2026-12-10，12-10-dashed-line-correction）
+
+- 虚线纠正输出 `PresetKind::Line` + `LinePattern::Dashed`（`dashOffset = 0`），与形状工具画的虚线同类。2026-12-11 起按手绘的平均密度画：`ShapeStyle::dashLength/dashGap` 是中心线上的实段与间隔（线宽单位，两者都为 0 表示预设 4、6；合法值为同为 0 或同为正的有限数），由 `CV::FitDashPattern` 按线长取整节数、同比例伸缩，首节从起点开始、末节结束在终点；相邻拼接改变线长时 `RebuildLineReplacement` 按原密度重新拟合。
+- 自定义节长的消费方：`DashDistance`、`ClosedDashCoordinate`（锚点为半个实段，预设仍 2w）、shape 着色器（`ShapeBuffer.shapeDash`，常量缓冲 80 字节）、标准导出 `ShapeDashArray`（Dashed → `[a·w, b·w]`）。辅助对角线强制预设；形状编辑切换线型时清零，改线宽不清零（节长随线宽等比缩放）。
+- 线形纠正的线宽取原稿点宽中位数，但不低于笔的设定宽度（`RecognitionStroke::nominalWidth`，即笔宽估计器的 `baseDiameter`）；延伸沿用落地线宽。形状纠正仍取中位数。
+- 多笔直线、延伸与相邻拼接都输出 `PresetKind::Line`；拼接只改两端（`RebuildLineReplacement` 保留对象身份与样式）。
+- 相邻拼接读前一条直线用 `ReadLineShapeEndpoints`：`Kind::Line`、`parts` 为空（箭头带 parts，不算）、有构造信息时构造预设必须是 Line；端点 = `ApplyTransform(transform, geometry.start/end)`。
+- 箭头纠正（2026-12-11，12-11-arrow-correction）输出 `PresetKind::Arrow`，由 `RebuildArrowReplacement` 以杆的直线图形为底在画布空间重建：两端取变换后的位置，线宽乘 √|det T|，变换为单位矩阵；颜色、线型、自定义虚线与偏移照抄；箭尖在起点时把 `dashOffset` 镜像为 2c − L − 原偏移（mod 周期，c 为首个实段/点的中心：Dashed 半个实段、Dotted 0、DashDot 2w），各处可见性不变。头部尺寸跟随手绘：`ShapeStyle::arrowHeadLength/arrowHeadWidth`（头长与总宽，线宽单位，两者都为 0 表示 PRESET-9 预设 3、3；合法值为同为 0 或同为正的有限数），`ArrowHeadUnits` 统一取值，随线宽等比缩放；辅助部件清零。形状工具从不设置这两个值，形状编辑只改样式，保留它们。箭头不参与相邻拼接、延伸或再加头部。
+- `InkCanvas::ReplaceStroke`（同一图形换新修订：编辑提交、操作登记的撤回/重做重放、编辑预览）保留原笔画的 `RenderOnlyWhenLatest`：标志属于历史位置而不是图形内容。箭头纠正后形状杆是条件原稿，撤回箭头后它可见、可编辑，替换不得只清文档侧标志。

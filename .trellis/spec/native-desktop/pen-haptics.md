@@ -130,6 +130,12 @@
 ### 验证
 完整 solution Debug|ARM64、现有 --no-window、i18n check、BOM/EOL/diff 检查。后端 fake 覆盖强度/播放次数/时长/无可选能力和失败不加力度重试；队列覆盖独立启停和代际、未抬起已激活可发布、未激活拒绝、激活后 250ms/接触 5000ms 边界与激活后写 upAt 不变；UI3 用例覆盖作用域嵌套/恢复/未绑定空操作及原语通知时机；主栏用 `--ui3-input-worker-test` 经真实共享泵与续接验证笔点击激活同一接触凭据、拖出不激活，构造提示触摸路由断言 Up 恰好通知一次。UI 用例须落在生产原语或真实状态机，不用仅复制公式的测试替代接线。无 GUI 验证不能声称全按钮实体震感已验收。
 
+### 纠正确认震动（2026-12-10，12-10-dwell-correction）
+- 停留纠正转换成功（笔仍按着）与抬笔拉直/纠正落地成功各震一次：`HapticDiscreteFeedback::Click` + `kButtonHapticIntensity`（与按钮同波形、同力度），受“绘制时震动反馈”开关控制，与按钮开关无关。
+- 身份：这一笔的 `lastInputSnapshot.source.cursorId`（仅 Pen、`hapticEligible`、来源可识别；否则 0 不震）必须等于当前画布绑定 `hapticCanvasPointer.cursorId` 且绑定代次有效；不重新解析设备、不猜最近的笔。落地晚也震，但笔已离开感应范围（绑定已清除）时不震。
+- 接触中（停留）先 `StopFeedback` 再发 Click，60 ms 内逐帧逻辑不恢复连续反馈，之后照常 `TickContinuous`；抬笔后的落地不停连续反馈。
+- 诊断：`HapticDiagnostics` 的 `correction_click` 与识别日志的 `correction_haptic`。
+
 ### 按钮点击与笔尖微移（2026-10-20 实测回归）
 - 普通按钮反馈遵从控件实际激活判定，不得额外用 SM_CXDRAG/SM_CYDRAG 等鼠标像素门限否决有效 Pen 点击。真实日志中 5–15px 微移仍是控件接受的点击，重复判定导致间歇无反馈。
 - 连续控件自行区分确认与拖动：色块跨项切换记为拖选，返回也不补发；连续选色板可使用局部轻点门限。不能将连续控件的门限推广到普通按钮。

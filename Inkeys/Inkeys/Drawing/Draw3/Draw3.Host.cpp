@@ -3733,6 +3733,9 @@ namespace Inkeys::Drawing::Draw3
 			window.SetAutoSaveEnabled(state.autoSaveEnabled);
 			recoverySession.PublishRecoverInk(state.crashRecoverInk);
 			window.SetCrashRecoverInkEnabled(state.crashRecoverInk);
+			window.SetRecognitionSwitches(state.shapeCorrection, state.lineStraightening);
+			window.SetRecognitionPriorityLevel(state.recognitionPriority);
+			window.SetDwellCorrectionEnabled(state.dwellCorrection);
 			const bool selectionChanged = selectionMode.exchange(state.selectionMode,
 				std::memory_order_acq_rel) != state.selectionMode;
 			DrawingTool tool = DrawingTool::Pen;
@@ -4654,6 +4657,11 @@ namespace Inkeys::Drawing::Draw3
 		bool inputInitialized = false;
 		try
 		{
+		#if defined(DRAW3_RTS_DIAGNOSTICS)
+			// 窗口光标与唯一 RTS producer 共享同一显式诊断状态；须在输入 producer 启动前设置。
+			window.SetRtsTraceEnabled(startOptions.enableRtsTrace);
+			stylus.SetRtsTraceEnabled(startOptions.enableRtsTrace);
+		#endif
 			bool triedRts = false;
 			InitializeInputProducers(hwnd, version.majorVersion, version.minorVersion, version.buildNumber, run, triedRts, failedCleanup);
 			inputInitialized = run.actual != HostInputMode::Disabled;

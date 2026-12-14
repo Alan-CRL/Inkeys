@@ -795,6 +795,7 @@
     {
       "N": "Dessin",
       "WhiteboardSection": "Tableau blanc",
+      "ShapeRecognitionSection": "Reconnaissance des formes",
       "General":
       {
         "MultiTouch":
@@ -814,6 +815,28 @@
           "Mouse": "Souris",
           "Touch": "Tactile",
           "Pen": "Stylet"
+        },
+        "ShapeCorrection":
+        {
+          "N": "Correction des formes",
+          "E": "Corrige automatiquement les formes tracées à la main pendant le dessin."
+        },
+        "LineStraightening":
+        {
+          "N": "Correction des lignes",
+          "E": "Corrige les lignes selon l’intention du tracé lorsque vous levez le stylet. Prend en charge les lignes droites, les lignes en pointillés et les flèches."
+        },
+        "DwellCorrection":
+        {
+          "N": "Maintenir pour corriger",
+          "E": "Immobilisez le stylet environ 1 seconde pendant le tracé pour redresser la ligne ou corriger la forme sur place, puis continuez à faire glisser pour l’ajuster."
+        },
+        "RecognitionPriority":
+        {
+          "N": "Priorité de la reconnaissance en arrière-plan",
+          "E": "Priorité du calcul en arrière-plan pour la correction des lignes et la correction des formes.",
+          "Low": "Basse",
+          "Standard": "Standard"
         },
         "InkPrediction":
         {
@@ -1304,6 +1327,11 @@
         {
           "N": "Points d’entrée et reconnexion des traits",
           "E": "Écrit dans le fichier journal les points d’appui, de déplacement et de levée de chaque contact, ainsi que les candidats, résultats et motifs de refus de la reconnexion des traits interrompus, afin d’analyser des problèmes comme des traits à plusieurs doigts reliés par erreur."
+        },
+        "ShapeRecognition":
+        {
+          "N": "Journal de diagnostic de la reconnaissance des formes",
+          "E": "Écrit dans le fichier journal les traits, les mesures des formes candidates et les décisions de la reconnaissance des formes à chaque levée du stylet, afin d’ajuster les seuils de la correction des formes."
         }
       }
     },

@@ -40,6 +40,7 @@
 | Experimental.Inkeys3.Draw3.UnthrottledMouseMoveWhileDrawing | false | 即时：设置页写配置后必须调用 `SyncDraw3State()`，经 `CursorSettings` bit 44 下发到窗口线程 |
 | Experimental.Inkeys3.Draw3.InputMode | 0；自动/RealTimeStylus/WM_POINTER/鼠标兼容输入 = 0/1/2/3，越界按自动 | 下次启动（Host 启动时解析一次，不热切换）；手选直接尝试所选后端；自动时大屏触控模式（`Drawing.PaintDevice==0`）选 RTS，桌面交互模式 Win8.1/10 选 Pointer、其余选 RTS；Win7 上 WM_POINTER 仍可选（不置灰），按 RTS 解析。任一首选失败按 RTS 扩展→基础 XY→WM_POINTER→鼠标兼容回退（跳过已试项）。详见 `input-and-ink.md`“输入后端选择（第4步）” |
 | Drawing.LiveTaper.{Enabled,Mouse,Touch,Pen} | 全 true | 新笔锁存（普通笔 Down 时取 `Enabled && 设备项`），同笔实时、定稿与保存共用；与 PenTailCorrection 独立 |
+| Drawing.ShapeCorrection | true | 经 `Bridge::ProductState::shapeCorrection` 下发到 `WindowController::ShapeCorrectionEnabled()`；关闭时普通笔抬笔不挂起图形识别，已挂起的在消费前作废；缺键取默认值。 |
 | Drawing.DevicePerformanceRecording | true | 即时：设置页写配置后直接调用 `Host::SetDevicePerformanceRecording`（不经 SyncDraw3State），启动时在 Host 创建绘制线程前下发；关闭后帧内不统计、不写盘 |
 
 - UI 下拉顺序是精准/快速/关闭，必须显式映射为 2/1/0。快速模式追至最近输入位置，不外推未来；普通说明描述效果，不暴露实现类名。
@@ -57,6 +58,7 @@
 - 设置→绘制→白板：系统低于 Win11 且实际后端为 RTS 扩展/基础 XY 时，在“白板拖动惯性”上方用 `Design::Notice` 显示 RTS 不兼容触控板拖动；Win11 实际 RTS 且窗口注册不可用时改显示“当前系统或设备无法在 RealTimeStylus 模式下使用此手势”。“白板拖动惯性”上方常驻 ⓘ `CanvasPanInertia.TouchpadRequirement`（“触控板手势需要 Windows 8.1 或更高版本及精确式触控板。”）。
 - 绘制页“触摸”分区的 `##draw-multi-touch` 是多指绘图总开关，下方内联 `##draw-multi-touch-tools`：绘制/荧光笔/激光笔/橡皮/图形（一笔画），总开关关闭时原位禁用并保留勾选（同实时笔锋）。激光笔项写 `Laser.MultiTouchEnabled` 并经 `SetLaserOptions` 发布，其余四项经 `Host::SetMultiTouchToolOptions` 整组发布；原独立行 `##draw-laser-multi-touch` 与 `Draw.Laser.MultiTouch` 文案已删除。
 - 绘制效果页“实时笔锋”位于“墨迹预测”之后（“抬笔笔锋修正”设置项已于 2026-12-01 删除，抬笔收尾始终生效），内联鼠标/触摸/笔；总开关关闭时子项原位置灰并保留勾选。启动与改值经 `Host::SetLiveTaperOptions` 整组发布。
+- 绘制效果页“形状纠正”（`##draw-shape-correction`）位于“实时笔锋”之后、“画布效果”分区之前：标题“形状纠正”，说明“绘制时自动纠正手绘的形状。”；改值后写配置并 `SyncDraw3State()`，即时生效（2026-12-09）。
 - `Drawing.FrameRate` 只在启动时选定 profile；设置页改档只写配置（带重启提示），当前会话帧循环仍按启动值运行。实机验证帧率相关行为时必须先重启再测。
 - 共享 Scheduler 保留原子请求、固定顺序、唯一 render owner、Idle/Continue/Retry 和设备恢复；帧率变更不制造永久渲染，也不修改动画倍率或输入采样。
 - 画布设备、adapter、交换链和 RTS 信息在实际初始化/恢复/Resize 边界发布。初始化新代次清旧成功详情，停止后明确标为最后记录；Hardware 偏好不等于实际 Hardware，DComp 偏好不等于最终呈现模式。

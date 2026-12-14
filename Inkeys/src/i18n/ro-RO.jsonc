@@ -795,6 +795,7 @@
     {
       "N": "Desen",
       "WhiteboardSection": "Tablă albă",
+      "ShapeRecognitionSection": "Recunoașterea formelor",
       "General":
       {
         "MultiTouch":
@@ -814,6 +815,28 @@
           "Mouse": "Mouse",
           "Touch": "Atingere",
           "Pen": "Stilou"
+        },
+        "ShapeCorrection":
+        {
+          "N": "Corectarea formelor",
+          "E": "Corectează automat formele desenate de mână în timpul desenării."
+        },
+        "LineStraightening":
+        {
+          "N": "Corectarea liniilor",
+          "E": "Corectează liniile în funcție de intenția desenului la ridicarea stiloului. Acceptă linii drepte, linii întrerupte și săgeți."
+        },
+        "DwellCorrection":
+        {
+          "N": "Ține apăsat pentru corectare",
+          "E": "Țineți creionul nemișcat aproximativ 1 secundă în timp ce desenați pentru a îndrepta linia sau a corecta forma pe loc, apoi continuați să trageți pentru a o ajusta."
+        },
+        "RecognitionPriority":
+        {
+          "N": "Prioritatea recunoașterii în fundal",
+          "E": "Prioritatea calculului în fundal pentru corectarea liniilor și corectarea formelor.",
+          "Low": "Scăzută",
+          "Standard": "Standard"
         },
         "InkPrediction":
         {
@@ -1304,6 +1327,11 @@
         {
           "N": "Puncte de intrare și reconectarea traseelor",
           "E": "Scrie în fișierul jurnal punctele de apăsare, mișcare și ridicare ale fiecărui contact, precum și candidații, rezultatele și motivele de respingere ale reconectării traseelor întrerupte, pentru a investiga probleme precum trasee cu mai multe degete unite din greșeală."
+        },
+        "ShapeRecognition":
+        {
+          "N": "Jurnal de diagnosticare pentru recunoașterea formelor",
+          "E": "Scrie în fișierul jurnal traseele, indicatorii formelor candidate și deciziile recunoașterii formelor la fiecare ridicare a stiloului, pentru a ajusta pragurile corectării formelor."
         }
       }
     },

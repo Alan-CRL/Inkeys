@@ -795,6 +795,7 @@
     {
       "N": "Rysowanie",
       "WhiteboardSection": "Tablica",
+      "ShapeRecognitionSection": "Rozpoznawanie kształtów",
       "General":
       {
         "MultiTouch":
@@ -814,6 +815,28 @@
           "Mouse": "Mysz",
           "Touch": "Dotyk",
           "Pen": "Pióro"
+        },
+        "ShapeCorrection":
+        {
+          "N": "Korekta kształtów",
+          "E": "Automatycznie koryguje odręcznie narysowane kształty podczas rysowania."
+        },
+        "LineStraightening":
+        {
+          "N": "Korekta linii",
+          "E": "Koryguje linie zgodnie z intencją rysowania po podniesieniu pióra. Obsługuje linie proste, linie przerywane i strzałki."
+        },
+        "DwellCorrection":
+        {
+          "N": "Przytrzymaj, aby poprawić",
+          "E": "Zatrzymaj pióro na około 1 sekundę podczas rysowania, aby wyprostować linię lub poprawić kształt w miejscu, a następnie przeciągaj dalej, aby go dopasować."
+        },
+        "RecognitionPriority":
+        {
+          "N": "Priorytet rozpoznawania w tle",
+          "E": "Priorytet obliczeń w tle dla korekty linii i korekty kształtów.",
+          "Low": "Niski",
+          "Standard": "Standardowy"
         },
         "InkPrediction":
         {
@@ -1304,6 +1327,11 @@
         {
           "N": "Punkty wejścia i łączenie przerwanych pociągnięć",
           "E": "Zapisuje w pliku dziennika punkty dotknięcia, ruchu i podniesienia każdego kontaktu oraz kandydatów, wyniki i powody odrzucenia przy łączeniu przerwanych pociągnięć, aby zbadać problemy takie jak błędnie połączone pociągnięcia kilku palców."
+        },
+        "ShapeRecognition":
+        {
+          "N": "Dziennik diagnostyki rozpoznawania kształtów",
+          "E": "Zapisuje w pliku dziennika pociągnięcia, wskaźniki kształtów kandydujących i decyzje rozpoznawania kształtów przy każdym podniesieniu pióra, aby dostroić progi korekty kształtów."
         }
       }
     },

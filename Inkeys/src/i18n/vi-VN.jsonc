@@ -795,6 +795,7 @@
     {
       "N": "Vẽ",
       "WhiteboardSection": "Bảng trắng",
+      "ShapeRecognitionSection": "Nhận dạng hình",
       "General":
       {
         "MultiTouch":
@@ -814,6 +815,28 @@
           "Mouse": "Chuột",
           "Touch": "Cảm ứng",
           "Pen": "Bút"
+        },
+        "ShapeCorrection":
+        {
+          "N": "Chỉnh sửa hình",
+          "E": "Tự động chỉnh sửa các hình vẽ tay khi vẽ."
+        },
+        "LineStraightening":
+        {
+          "N": "Chỉnh đường",
+          "E": "Khi nhấc bút, chỉnh đường theo ý định vẽ. Hỗ trợ đường thẳng, đường nét đứt và mũi tên."
+        },
+        "DwellCorrection":
+        {
+          "N": "Giữ để chỉnh",
+          "E": "Giữ yên bút khoảng 1 giây khi vẽ để làm thẳng đường hoặc chỉnh hình ngay tại chỗ, sau đó tiếp tục kéo để điều chỉnh."
+        },
+        "RecognitionPriority":
+        {
+          "N": "Mức ưu tiên nhận dạng nền",
+          "E": "Mức ưu tiên của phép tính nền cho chỉnh đường và chỉnh sửa hình.",
+          "Low": "Thấp",
+          "Standard": "Tiêu chuẩn"
         },
         "InkPrediction":
         {
@@ -1304,6 +1327,11 @@
         {
           "N": "Điểm đầu vào và nối nét bị ngắt",
           "E": "Ghi các điểm chạm xuống, di chuyển, nhấc lên của mỗi tiếp xúc, cùng các ứng viên, kết quả và lý do từ chối khi nối nét bị ngắt vào tệp nhật ký để điều tra các vấn đề như nét vẽ nhiều ngón bị nối nhầm."
+        },
+        "ShapeRecognition":
+        {
+          "N": "Nhật ký chẩn đoán nhận dạng hình",
+          "E": "Ghi các nét vẽ, chỉ số của các hình ứng viên và kết quả phán định của mỗi lần nhận dạng hình khi nhấc bút vào tệp nhật ký để điều chỉnh ngưỡng chỉnh sửa hình."
         }
       }
     },

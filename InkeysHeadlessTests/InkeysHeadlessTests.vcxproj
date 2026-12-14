@@ -1,4 +1,4 @@
-<?xml version="1.0" encoding="utf-8"?>
+﻿<?xml version="1.0" encoding="utf-8"?>
 <Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <ItemGroup Label="ProjectConfigurations">
     <ProjectConfiguration Include="Debug|Win32">
@@ -56,12 +56,12 @@
   </ImportGroup>
   <PropertyGroup Label="UserMacros" />
   <PropertyGroup>
-    <VcpkgEnabled>false</VcpkgEnabled>
+    <VcpkgEnabled>true</VcpkgEnabled>
+    <VcpkgConfiguration Condition="'$(Configuration)'=='Debug'">Release</VcpkgConfiguration>
+    <!-- Debug 测试同样链接 Release 版 vcpkg 依赖（/MT，与 OpenCV 一致），因此不使用 d 后缀库。 -->
     <SettingFreeTypeLibrary>freetype.lib</SettingFreeTypeLibrary>
-    <SettingFreeTypeLibrary Condition="'$(Configuration)'=='Debug'">freetyped.lib</SettingFreeTypeLibrary>
     <!-- 日志服务使用 vcpkg 的编译版 fmt；spdlog 按 header-only 使用。 -->
     <LogFmtLibrary>fmt.lib</LogFmtLibrary>
-    <LogFmtLibrary Condition="'$(Configuration)'=='Debug'">fmtd.lib</LogFmtLibrary>
     <OutDir>$(SolutionDir)Build\$(Platform)\$(Configuration)\</OutDir>
     <IntDir>$(ProjectDir)Cache\$(Platform)\$(Configuration)\</IntDir>
     <TargetName>InkeysHeadlessTests</TargetName>
@@ -72,9 +72,11 @@
       <SDLCheck>true</SDLCheck>
       <ConformanceMode>true</ConformanceMode>
       <LanguageStandard>stdcpp20</LanguageStandard>
-      <RuntimeLibrary Condition="'$(Configuration)'=='Debug'">MultiThreadedDebug</RuntimeLibrary>
+      <RuntimeLibrary Condition="'$(Configuration)'=='Debug'">MultiThreaded</RuntimeLibrary>
       <RuntimeLibrary Condition="'$(Configuration)'=='Release'">MultiThreaded</RuntimeLibrary>
+      <PreprocessorDefinitions Condition="'$(Configuration)'=='Debug'">NDEBUG;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <PreprocessorDefinitions Condition="'$(Configuration)'=='Release'">NDEBUG;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <UndefinePreprocessorDefinitions Condition="'$(Configuration)'=='Debug'">_DEBUG;%(UndefinePreprocessorDefinitions)</UndefinePreprocessorDefinitions>
 	  <PreprocessorDefinitions>INKEYS_MESSAGE_BOX_TESTING;DRAW3_CONTACT_TESTING;INKEYS_IMGUI_DX11_TESTING;INKEYS_DISPLAY_TESTING;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <PreprocessorDefinitions Condition="'$(Platform)'=='ARM64'">IMGUI_DISABLE_SSE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
@@ -83,12 +85,13 @@
       <ModuleDependenciesFile>$(IntDir)</ModuleDependenciesFile>
       <ModuleOutputFile>$(IntDir)</ModuleOutputFile>
       <AdditionalBMIDirectories>$(IntDir);%(AdditionalBMIDirectories)</AdditionalBMIDirectories>
-      <AdditionalIncludeDirectories>$(ProjectDir)..\Inkeys\additional;$(ProjectDir)..\Inkeys\additional\imgui;$(VcpkgInstalledDir)$(VcpkgTriplet)\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(ProjectDir)..\Inkeys\additional;$(ProjectDir)..\Inkeys\additional\imgui;$(VcpkgInstalledDir)$(VcpkgTriplet)\include\opencv4;$(VcpkgInstalledDir)$(VcpkgTriplet)\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ClCompile>
     <Link>
       <SubSystem>Console</SubSystem>
       <GenerateDebugInformation>true</GenerateDebugInformation>
-      <AdditionalLibraryDirectories Condition="'$(Configuration)'=='Debug'">$(VcpkgInstalledDir)$(VcpkgTriplet)\debug\lib;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+      <!-- 识别测试使用 /MT，与 OpenCV 一起选择 Release 版依赖库。 -->
+      <AdditionalLibraryDirectories Condition="'$(Configuration)'=='Debug'">$(VcpkgInstalledDir)$(VcpkgTriplet)\lib;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
       <AdditionalLibraryDirectories Condition="'$(Configuration)'=='Release'">$(VcpkgInstalledDir)$(VcpkgTriplet)\lib;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
       <AdditionalDependencies>$(SettingFreeTypeLibrary);$(LogFmtLibrary);jsoncpp.lib;setupapi.lib;d3d11.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
@@ -209,6 +212,12 @@
 	<ClCompile Include="..\Inkeys\Inkeys\Drawing\Draw3\Draw3.CanvasNavigation.cppm" />
 	<ClCompile Include="..\Inkeys\Inkeys\Drawing\Draw3\Draw3.PenCursor.cpp" />
 	<ClCompile Include="..\Inkeys\Inkeys\Drawing\Draw3\Draw3.PenCursor.cppm" />
+	<ClCompile Include="..\Inkeys\Inkeys\CV\ShapeRecognition.cpp" />
+	<ClCompile Include="..\Inkeys\Inkeys\CV\ShapeRecognition.cppm" />
+	<ClCompile Include="..\Inkeys\Inkeys\CV\LineRecognition.cpp" />
+	<ClCompile Include="..\Inkeys\Inkeys\CV\LineRecognition.cppm" />
+	<ClCompile Include="..\Inkeys\Inkeys\Drawing\Draw3\Draw3.ShapeRecognition.cpp" />
+	<ClCompile Include="..\Inkeys\Inkeys\Drawing\Draw3\Draw3.ShapeRecognition.cppm" />
     <ClCompile Include="..\Inkeys\Inkeys\Graphics\Surface.cpp" />
 	<ClCompile Include="..\Inkeys\Inkeys\Message\Message.cpp" />
 	<ClCompile Include="..\Inkeys\Inkeys\Message\Message.cppm" />
@@ -295,6 +304,7 @@
 	  <PreprocessorDefinitions>DRAW3_HAPTIC_TESTING;%(PreprocessorDefinitions)</PreprocessorDefinitions>
 	</ClCompile>
 	<ClCompile Include="draw3_contact_tests.cpp" />
+	<ClCompile Include="draw3_shape_recognition_tests.cpp" />
 	<ClCompile Include="draw3_rts_startup_tests.cpp" />
 	<ClCompile Include="draw3_mouse_input_tests.cpp" />
 	<ClCompile Include="update_security_tests.cpp" />

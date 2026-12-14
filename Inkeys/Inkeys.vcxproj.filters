@@ -1,4 +1,4 @@
-<?xml version="1.0" encoding="utf-8"?>
+﻿<?xml version="1.0" encoding="utf-8"?>
 <Project ToolsVersion="4.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <ItemGroup>
     <Filter Include="源文件">
@@ -17,6 +17,9 @@
     </Filter>
     <Filter Include="头文件\Additional">
       <UniqueIdentifier>{1bdd4c2e-4346-44fb-9ad6-b03fa2767a63}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="Modules\Inkeys\CV">
+      <UniqueIdentifier>{C994C3B2-0A3A-4DF5-92C5-8AF5B019C602}</UniqueIdentifier>
     </Filter>
     <Filter Include="头文件\Additional\absl">
       <UniqueIdentifier>{e65baef5-4ba2-47e1-19b1-ce2bccc03345}</UniqueIdentifier>
@@ -703,6 +706,9 @@
       <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
     </ClInclude>
     <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.HapticRequest.h">
+      <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
+    </ClInclude>
+    <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.DwellDetector.h">
       <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
     </ClInclude>
     <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.RtsStartup.h">
@@ -2546,6 +2552,18 @@
     <ClCompile Include="SuperTop\IdtSuperTop.cpp">
       <Filter>源文件\SuperTop</Filter>
     </ClCompile>
+    <ClCompile Include="Inkeys\CV\ShapeRecognition.cpp">
+      <Filter>Modules\Inkeys\CV</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\CV\ShapeRecognition.cppm">
+      <Filter>Modules\Inkeys\CV</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\CV\LineRecognition.cpp">
+      <Filter>Modules\Inkeys\CV</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\CV\LineRecognition.cppm">
+      <Filter>Modules\Inkeys\CV</Filter>
+    </ClCompile>
     <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.CanvasNavigation.cpp">
       <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
     </ClCompile>
@@ -2706,6 +2724,12 @@
       <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
     </ClCompile>
     <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.RealtimeStylus.cppm">
+      <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.ShapeRecognition.cpp">
+      <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.ShapeRecognition.cppm">
       <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
     </ClCompile>
     <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.Renderer.cpp">

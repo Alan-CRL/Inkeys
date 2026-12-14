@@ -795,6 +795,7 @@
     {
       "N": "Zeichnen",
       "WhiteboardSection": "Whiteboard",
+      "ShapeRecognitionSection": "Formerkennung",
       "General":
       {
         "MultiTouch":
@@ -814,6 +815,28 @@
           "Mouse": "Maus",
           "Touch": "Touch",
           "Pen": "Stift"
+        },
+        "ShapeCorrection":
+        {
+          "N": "Formkorrektur",
+          "E": "Korrigiert handgezeichnete Formen beim Zeichnen automatisch."
+        },
+        "LineStraightening":
+        {
+          "N": "Linienkorrektur",
+          "E": "Korrigiert Linien beim Anheben des Stifts anhand der Zeichenabsicht. Unterstützt gerade Linien, gestrichelte Linien und Pfeile."
+        },
+        "DwellCorrection":
+        {
+          "N": "Korrektur durch Halten",
+          "E": "Halten Sie den Stift beim Zeichnen etwa 1 Sekunde still, um die Linie an Ort und Stelle zu begradigen oder die Form zu korrigieren; danach können Sie weiterziehen, um sie anzupassen."
+        },
+        "RecognitionPriority":
+        {
+          "N": "Priorität der Hintergrunderkennung",
+          "E": "Priorität der Hintergrundberechnung für Linienkorrektur und Formkorrektur.",
+          "Low": "Niedrig",
+          "Standard": "Standard"
         },
         "InkPrediction":
         {
@@ -1304,6 +1327,11 @@
         {
           "N": "Eingabepunkte und Strichverbindung",
           "E": "Schreibt die Auflege-, Bewegungs- und Abhebepunkte jedes Kontakts sowie Kandidaten, Ergebnisse und Ablehnungsgründe der Verbindung unterbrochener Striche in die Protokolldatei, um Probleme wie fälschlich verbundene Mehrfinger-Striche zu untersuchen."
+        },
+        "ShapeRecognition":
+        {
+          "N": "Diagnoseprotokoll für die Formerkennung",
+          "E": "Schreibt bei jedem Abheben des Stifts die Striche der Formerkennung, die Kennwerte der Formkandidaten und die Entscheidungen in die Protokolldatei, um die Schwellenwerte der Formkorrektur anzupassen."
         }
       }
     },

@@ -795,6 +795,7 @@
     {
       "N": "Disegno",
       "WhiteboardSection": "Lavagna",
+      "ShapeRecognitionSection": "Riconoscimento delle forme",
       "General":
       {
         "MultiTouch":
@@ -814,6 +815,28 @@
           "Mouse": "Mouse",
           "Touch": "Tocco",
           "Pen": "Penna"
+        },
+        "ShapeCorrection":
+        {
+          "N": "Correzione delle forme",
+          "E": "Corregge automaticamente le forme disegnate a mano durante il disegno."
+        },
+        "LineStraightening":
+        {
+          "N": "Correzione linee",
+          "E": "Corregge le linee in base all’intenzione del tratto quando si solleva la penna. Supporta linee rette, linee tratteggiate e frecce."
+        },
+        "DwellCorrection":
+        {
+          "N": "Tieni fermo per correggere",
+          "E": "Tieni fermo lo stilo per circa 1 secondo mentre disegni per raddrizzare la linea o correggere la forma sul posto, poi continua a trascinare per regolarla."
+        },
+        "RecognitionPriority":
+        {
+          "N": "Priorità del riconoscimento in background",
+          "E": "Priorità del calcolo in background per la correzione delle linee e la correzione delle forme.",
+          "Low": "Bassa",
+          "Standard": "Standard"
         },
         "InkPrediction":
         {
@@ -1304,6 +1327,11 @@
         {
           "N": "Punti di input e ricongiunzione dei tratti",
           "E": "Scrive nel file di registro i punti di pressione, movimento e sollevamento di ogni contatto, oltre ai candidati, ai risultati e ai motivi di rifiuto della ricongiunzione dei tratti interrotti, per analizzare problemi come tratti a più dita uniti per errore."
+        },
+        "ShapeRecognition":
+        {
+          "N": "Registro diagnostico del riconoscimento delle forme",
+          "E": "Scrive nel file di registro i tratti, le metriche delle forme candidate e le decisioni del riconoscimento delle forme a ogni sollevamento della penna, per regolare le soglie della correzione delle forme."
         }
       }
     },

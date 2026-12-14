@@ -31,10 +31,14 @@ namespace Inkeys::Drawing::Draw3
 			float dashOffset = 0;
 			uint32_t dashKind = 0;
 			DirectX::XMFLOAT4 rect;
+			// Dashed 的中心线实段与间隔（线宽单位）。
+			DirectX::XMFLOAT2 dash = { 4, 6 };
+			DirectX::XMFLOAT2 dashPadding = {};
 		};
-		static_assert(sizeof(ShapeConstants) == 64 && sizeof(ShapeConstants) % 16 == 0);
+		static_assert(sizeof(ShapeConstants) == 80 && sizeof(ShapeConstants) % 16 == 0);
 		static_assert(offsetof(ShapeConstants, color) == 16 &&
-			offsetof(ShapeConstants, origin) == 32 && offsetof(ShapeConstants, rect) == 48);
+			offsetof(ShapeConstants, origin) == 32 && offsetof(ShapeConstants, rect) == 48 &&
+			offsetof(ShapeConstants, dash) == 64);
 		static_assert(sizeof(::draw3::shapes::GpuPrimitive) == 4 * sizeof(InkPoint));
 		static_assert(offsetof(::draw3::shapes::GpuPrimitive, halfWidth) == 40 &&
 			offsetof(::draw3::shapes::GpuPrimitive, flags) == 52);
@@ -303,6 +307,8 @@ namespace Inkeys::Drawing::Draw3
 			batch.fill ? style.fillOpacity : style.strokeOpacity };
 		constants.dashKind = batch.fill ? 0 : static_cast<uint32_t>(style.linePattern);
 		constants.dashOffset = style.dashOffset;
+		const auto dash = ::draw3::shapes::DashedPatternUnits(style);
+		constants.dash = { dash[0], dash[1] };
 		constexpr size_t capacity = kMaxBufferCapacity / 4;
 		for (size_t start = 0; start < batch.primitives.size();)
 		{

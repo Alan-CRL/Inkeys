@@ -3442,7 +3442,7 @@ void TestAppendReplaceAndLoad(TestState& test, const TempDirectory& root)
 			const auto reads = TakeAll(store);
 			return PAGED_CHECK(reads.size() == 2 && reads[0].result == PagedInkResult::Failed &&
 				reads[0].readStatus == UInkReadStatus::IoError && reads[1].result == PagedInkResult::Succeeded &&
-				reads[1].readStatus == UInkReadStatus::Complete && reads[1].fallbackCounts.latestVisibility == 1 &&
+				reads[1].readStatus == UInkReadStatus::Complete && reads[1].fallbackCounts.latestVisibility == 0 &&
 				!reads[1].readDegraded);
 		};
 		PAGED_REQUIRE(readBoth(101));

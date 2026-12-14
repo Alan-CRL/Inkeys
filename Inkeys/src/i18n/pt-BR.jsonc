@@ -795,6 +795,7 @@
     {
       "N": "Desenho",
       "WhiteboardSection": "Quadro branco",
+      "ShapeRecognitionSection": "Reconhecimento de formas",
       "General":
       {
         "MultiTouch":
@@ -814,6 +815,28 @@
           "Mouse": "Mouse",
           "Touch": "Toque",
           "Pen": "Caneta"
+        },
+        "ShapeCorrection":
+        {
+          "N": "Correção de formas",
+          "E": "Corrige automaticamente as formas desenhadas à mão ao desenhar."
+        },
+        "LineStraightening":
+        {
+          "N": "Correção de linhas",
+          "E": "Corrige as linhas conforme a intenção do traço ao levantar a caneta. Suporta linhas retas, linhas tracejadas e setas."
+        },
+        "DwellCorrection":
+        {
+          "N": "Segurar para corrigir",
+          "E": "Mantenha a caneta parada por cerca de 1 segundo enquanto desenha para endireitar a linha ou corrigir a forma no lugar; depois continue arrastando para ajustá-la."
+        },
+        "RecognitionPriority":
+        {
+          "N": "Prioridade do reconhecimento em segundo plano",
+          "E": "Prioridade do cálculo em segundo plano para correção de linhas e correção de formas.",
+          "Low": "Baixa",
+          "Standard": "Padrão"
         },
         "InkPrediction":
         {
@@ -1304,6 +1327,11 @@
         {
           "N": "Pontos de entrada e reconexão de traços",
           "E": "Grava no arquivo de log os pontos de toque, movimento e liberação de cada contato, além dos candidatos, resultados e motivos de rejeição da reconexão de traços interrompidos, para investigar problemas como traços com vários dedos ligados por engano."
+        },
+        "ShapeRecognition":
+        {
+          "N": "Log de diagnóstico do reconhecimento de formas",
+          "E": "Grava no arquivo de log os traços, as métricas das formas candidatas e as decisões do reconhecimento de formas a cada vez que a caneta é levantada, para ajustar os limites da correção de formas."
         }
       }
     },

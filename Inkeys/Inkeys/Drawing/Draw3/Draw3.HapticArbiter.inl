@@ -56,6 +56,8 @@ public:
 	static constexpr std::uint64_t ClickProtectMs = 250;
 	// 待发队列上限与邮箱槽数相同（design §10.2）。
 	static constexpr std::size_t MaxPendingClicks = 8;
+	// 识别纠正 Click 之后暂停连续波形的时长（同 feature/recognition 原值）。
+	static constexpr std::uint64_t CorrectionHoldMs = 60;
 
 	HapticArbiter(IHapticBackend* backend, Haptics::ClickMailbox* clicks) noexcept : backend_(backend), clicks_(clicks) {}
 
@@ -80,6 +82,7 @@ public:
 		previousContinuousAllowed_ = true;
 		rearmPending_ = false;
 		shapeDragPlaying_ = false;
+		correctionHoldUntil_ = 0;
 		canvasRevision_ = 0;
 		canvasPointer_ = {};
 		presetTool_ = DrawingTool::Pen;
@@ -196,6 +199,28 @@ public:
 		presetWithheld_ = true;
 	}
 
+	// 识别纠正的确认 Click（合入 feature/recognition）：只发给当前画布绑定、身份与范围代际一致的那支笔；Click 保护期内不发（W1）。
+	// 后端按波形去重：连续波形（书写、悬停预设、形状拖动）在播时不先停，Click 覆盖后同一波形不会重发，所以先 Stop，
+	// 发送成功后暂停 CorrectionHoldMs 不发连续命令（免得截断 Click），到期由触觉段恢复（书写 TickStroke，悬停预设经屏蔽恢复）。
+	bool PlayCorrection(IHapticEnvironment& env, std::uint32_t cursorId, bool& eligible) noexcept
+	{
+		CheckOwner();
+		const auto now = Now();
+		eligible = backend_ && env.DrawingHapticsEnabled() && cursorId && canvasBound_ && canvasPointer_.cursorId == cursorId &&
+			canvasRevision_ == env.PointerRevision() && !Protected(now);
+		if (!eligible) return false;
+		const bool continuous = env.UnfinishedEligiblePen() || presetActive_ || shapeDragPlaying_;
+		if (continuous)
+		{
+			const bool preset = presetActive_;
+			Stop();
+			if (preset) presetWithheld_ = true;
+		}
+		const bool sent = backend_->PlayDiscrete(HapticDiscreteFeedback::Click, kButtonHapticIntensity);
+		if (sent && continuous) correctionHoldUntil_ = now + CorrectionHoldMs;
+		return sent;
+	}
+
 	// 跳过触觉段或进入等待之前的服务点（W3，转移表 §3、§6.5）：Click 生命周期（#1、#2）与 Click 提取 / 播放（#10–#15）。
 	// 不做画布范围处理与延后范围恢复（#3–#9 只在完整触觉段内）。
 	void ServiceClicksAndLifecycle(IHapticEnvironment& env) noexcept
@@ -214,6 +239,7 @@ public:
 		std::uint64_t deadline = (std::numeric_limits<std::uint64_t>::max)();
 		const auto now = Now();
 		if (ui_) deadline = ui_->sentAt + ClickProtectMs + 1;
+		if (correctionHoldUntil_ > now) deadline = (std::min)(deadline, correctionHoldUntil_); // 纠正暂停到期恢复连续波形
 		for (std::size_t index = 0; index < pendingCount_; ++index)
 		{
 			const auto& item = pending_[index];
@@ -382,6 +408,7 @@ private:
 		return env.DrawingHapticsEnabled() && canvasBound_ && canvasRevision_ == env.PointerRevision() && env.CanvasGateOpen();
 	}
 	std::uint64_t Now() const noexcept { return trace_ ? trace_->Now() : GetTickCount64(); }
+	bool CorrectionHeld() const noexcept { return Now() < correctionHoldUntil_; }
 
 	// 后端绑定只经这两处改变，绑定代际随每次成功 Attach 推进（design §10.2）。
 	bool Attach(std::uint32_t pointerId) noexcept
@@ -407,6 +434,7 @@ private:
 	// 书写波形（B13）：不算悬停预设，B24/B26 不停止它。
 	void TickStroke(HapticContinuousFeedback feedback) noexcept
 	{
+		if (CorrectionHeld()) return; // 纠正 Click 暂停期：到期后的触觉段重新 Tick（Stop 已清后端去重状态）
 		backend_->TickContinuous(feedback);
 		presetActive_ = presetWithheld_ = false;
 	}
@@ -439,6 +467,8 @@ private:
 	// 静止悬停在控件上时层为 Unknown），先登记绑定，确认后由 ApplyHoverLayer 恢复；落笔的书写波形不受影响。
 	void TickPreset(IHapticEnvironment& env, HapticContinuousFeedback feedback, std::uint32_t cursorId, bool needCanvas = false) noexcept
 	{
+		// 纠正 Click 暂停期：登记为屏蔽，到期后由 ApplyHoverLayer 恢复预设（书写中由 TickStroke 恢复）。
+		if (CorrectionHeld()) { presetWithheld_ = true; return; }
 		const bool writing = env.UnfinishedEligiblePen();
 		// 换笔绑定（Codex E2b r2/r3）：新笔的样本在本段 RefreshHoverLayer 时因旧绑定被忽略，预设前用本段已读的样本补判；
 		// 该笔处于路由沿用时以沿用为准。
@@ -690,7 +720,7 @@ private:
 	// 只在已绑定、无笔接触与未结束合格笔划、非 Click 保护期时执行；书写中的波形由 B13 负责。
 	void ApplyHoverLayer(IHapticEnvironment& env, bool continuousAllowed) noexcept
 	{
-		if (!canvasBound_ || Protected(Now()) || env.PenContacts() != 0 || env.UnfinishedEligiblePen()) return;
+		if (!canvasBound_ || Protected(Now()) || CorrectionHeld() || env.PenContacts() != 0 || env.UnfinishedEligiblePen()) return;
 		const bool control = HoverOnControl(canvasPointer_.cursorId);
 		if (control && presetActive_)
 		{
@@ -883,6 +913,7 @@ private:
 	bool shapeDragPlaying_ = false;         // 形状编辑拖动正在播书写波形
 	std::uint32_t shapeDragCursor_ = 0;     // 该拖动所在绑定的笔与绑定代际（结束时只停同一绑定）
 	std::uint64_t shapeDragGen_ = 0;
+	std::uint64_t correctionHoldUntil_ = 0;  // 识别纠正 Click 之后暂停连续波形到此时刻（触觉时钟）
 	std::uint64_t canvasRevision_ = 0;
 	Haptics::CanvasPointerRequest canvasPointer_;
 	DrawingTool presetTool_ = DrawingTool::Pen;

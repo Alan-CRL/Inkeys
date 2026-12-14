@@ -795,6 +795,7 @@
     {
       "N": "Çizim",
       "WhiteboardSection": "Beyaz tahta",
+      "ShapeRecognitionSection": "Şekil tanıma",
       "General":
       {
         "MultiTouch":
@@ -814,6 +815,28 @@
           "Mouse": "Fare",
           "Touch": "Dokunma",
           "Pen": "Kalem"
+        },
+        "ShapeCorrection":
+        {
+          "N": "Şekil düzeltme",
+          "E": "Çizim sırasında elle çizilen şekilleri otomatik olarak düzeltir."
+        },
+        "LineStraightening":
+        {
+          "N": "Çizgi düzeltme",
+          "E": "Kalem kaldırıldığında çizim amacına göre çizgileri düzeltir. Düz çizgileri, kesikli çizgileri ve okları destekler."
+        },
+        "DwellCorrection":
+        {
+          "N": "Tutarak düzelt",
+          "E": "Çizerken kalemi yaklaşık 1 saniye sabit tutarak çizgiyi yerinde düzeltin veya şekli düzeltin; ardından ayarlamak için sürüklemeye devam edin."
+        },
+        "RecognitionPriority":
+        {
+          "N": "Arka plan tanıma önceliği",
+          "E": "Çizgi düzeltme ve şekil düzeltme için arka plan hesaplamasının önceliği.",
+          "Low": "Düşük",
+          "Standard": "Standart"
         },
         "InkPrediction":
         {
@@ -1304,6 +1327,11 @@
         {
           "N": "Girdi noktaları ve kesik çizgi birleştirme",
           "E": "Her temasın basma, hareket ve kaldırma noktalarını, ayrıca kesik çizgi birleştirmenin adaylarını, sonuçlarını ve reddetme nedenlerini günlük dosyasına yazarak çok parmakla yazarken çizgilerin yanlışlıkla birleşmesi gibi sorunları inceler."
+        },
+        "ShapeRecognition":
+        {
+          "N": "Şekil tanıma tanılama günlüğü",
+          "E": "Kalem her kaldırıldığında şekil tanımanın çizgilerini, aday şekillerin ölçütlerini ve kararlarını günlük dosyasına yazarak şekil düzeltme eşiklerinin ayarlanmasına yardımcı olur."
         }
       }
     },

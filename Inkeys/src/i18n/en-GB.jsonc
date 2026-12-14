@@ -795,6 +795,7 @@
     {
       "N": "Drawing",
       "WhiteboardSection": "Whiteboard",
+      "ShapeRecognitionSection": "Shape recognition",
       "General":
       {
         "MultiTouch":
@@ -814,6 +815,28 @@
           "Mouse": "Mouse",
           "Touch": "Touch",
           "Pen": "Pen"
+        },
+        "ShapeCorrection":
+        {
+          "N": "Shape correction",
+          "E": "Automatically correct hand-drawn shapes while drawing."
+        },
+        "LineStraightening":
+        {
+          "N": "Line correction",
+          "E": "Corrects lines based on your drawing intent when you lift the pen. Supports straight lines, dashed lines and arrows."
+        },
+        "DwellCorrection":
+        {
+          "N": "Hold to correct",
+          "E": "Hold the pen still for about 1 second while drawing to straighten the line or correct the shape in place, then keep dragging to adjust it."
+        },
+        "RecognitionPriority":
+        {
+          "N": "Background recognition priority",
+          "E": "Priority of the background work for line correction and shape correction.",
+          "Low": "Low",
+          "Standard": "Standard"
         },
         "InkPrediction":
         {
@@ -1304,6 +1327,11 @@
         {
           "N": "Input points and stroke reconnection",
           "E": "Write each contact's down, move, and up points, plus stroke reconnection candidates, results, and rejection reasons, to the log file to investigate issues such as multi-finger strokes being joined."
+        },
+        "ShapeRecognition":
+        {
+          "N": "Shape recognition diagnostics log",
+          "E": "Write the strokes, candidate shape metrics, and decisions of each pen-up shape recognition to the log file, for tuning shape correction thresholds."
         }
       }
     },
