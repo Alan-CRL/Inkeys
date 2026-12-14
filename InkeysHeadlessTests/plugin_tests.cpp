@@ -1412,6 +1412,20 @@ namespace
 		Check(scanned[0].blocker == Blocker::BuiltinConflict && scanned[1].blocker == Blocker::None
 			&& scanned[2].blocker == Blocker::AbiIncompatible, "a third-party directory with a built-in id is marked, case-insensitively");
 
+		// 内置插件的数据目录（同 ID、根本没有 plugin.json）不列出；同 ID 但清单读不出的仍然列出。
+		CatalogEntry dataOnly;
+		dataOnly.id = "t.builtin";
+		dataOnly.blocker = Blocker::ManifestUnreadable;
+		dataOnly.manifestMissing = true;
+		CatalogEntry unreadable = dataOnly;
+		unreadable.manifestMissing = false;
+		CatalogEntry otherMissing = dataOnly;
+		otherMissing.id = "t.free";
+		std::vector<CatalogEntry> withData{ dataOnly, unreadable, otherMissing };
+		MarkBuiltinConflicts(withData, builtins);
+		Check(withData.size() == 2 && !withData[0].manifestMissing && withData[0].blocker == Blocker::ManifestUnreadable
+			&& withData[1].id == "t.free", "the built-in plugin's data-only directory is hidden from the third-party list");
+
 		// 启动加载顺序：内置插件不看启用列表；总开关关闭（loadThirdParty 为假）时只加载内置插件，第三方插件不动。
 		std::vector<CatalogEntry> offList{ thirdParty("t.free"), thirdParty("t.builtin") };
 		StartupLoadPlan plan = PlanStartupLoad(builtins, offList, { "t.free", "t.builtin" }, false);

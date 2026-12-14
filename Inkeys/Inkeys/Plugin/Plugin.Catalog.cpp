@@ -237,6 +237,9 @@ namespace Inkeys::Plugin
 				entry.id = name;
 				entry.directory = directory;
 				entry.blocker = Blocker::ManifestUnreadable;
+				// 区分“没有清单”与“有但读不出”：前者可能是内置插件的数据目录（见 MarkBuiltinConflicts）。
+				std::error_code statusError;
+				entry.manifestMissing = fs::symlink_status(directory / ManifestFileName, statusError).type() == fs::file_type::not_found;
 				return entry;
 			}
 
@@ -346,12 +349,17 @@ namespace Inkeys::Plugin
 
 	void MarkBuiltinConflicts(std::vector<CatalogEntry>& thirdParty, const std::vector<CatalogEntry>& builtins)
 	{
+		const auto takenByBuiltin = [&builtins](const CatalogEntry& entry)
+		{
+			return std::any_of(builtins.begin(), builtins.end(),
+				[&entry](const CatalogEntry& builtin) { return EqualsIgnoreCase(builtin.id, entry.id); });
+		};
+		// 内置插件按需在 Inkeys\Plugin\<ID>\Data 存设置取值：这样的目录没有 plugin.json，不是第三方插件，不列出。
+		std::erase_if(thirdParty, [&](const CatalogEntry& entry) { return entry.manifestMissing && takenByBuiltin(entry); });
 		for (CatalogEntry& entry : thirdParty)
 		{
 			if (entry.blocker != Blocker::None) continue;
-			const bool same = std::any_of(builtins.begin(), builtins.end(),
-				[&entry](const CatalogEntry& builtin) { return EqualsIgnoreCase(builtin.id, entry.id); });
-			if (!same) continue;
+			if (!takenByBuiltin(entry)) continue;
 			entry.blocker = Blocker::BuiltinConflict;
 			entry.detail.clear();
 		}

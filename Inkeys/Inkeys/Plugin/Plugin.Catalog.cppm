@@ -54,6 +54,7 @@ export namespace Inkeys::Plugin
 		std::string detail;
 		std::filesystem::path entryPath;   // 原生入口 DLL 或托管程序集的绝对路径；无代码或不可加载时为空
 		bool hasCode = false;              // 是否有需要加载的代码
+		bool manifestMissing = false;      // 目录里根本没有 plugin.json（不同于“有但读不出”）
 	};
 
 	inline constexpr wchar_t ManifestFileName[] = L"plugin.json";
@@ -100,7 +101,8 @@ export namespace Inkeys::Plugin
 		std::vector<CatalogEntry>& entries, const std::vector<std::string>& enabledIds);
 
 	// ---- 内置插件 ----
-	// 第三方目录里与某个内置插件同 ID（不区分大小写）的条目标为 BuiltinConflict（已有别的阻塞原因的不改）。
+	// 第三方目录里与某个内置插件同 ID（不区分大小写）的条目标为 BuiltinConflict（已有别的阻塞原因的不改）；
+	// 其中根本没有 plugin.json 的目录是内置插件自己的数据目录（只有 Data），直接从列表里去掉。
 	void MarkBuiltinConflicts(std::vector<CatalogEntry>& thirdParty, const std::vector<CatalogEntry>& builtins);
 
 	// 暂存更新没能回滚的目录：ID 与 failures 里某一项相同（不区分大小写）的条目标为 UpdateIncomplete，
