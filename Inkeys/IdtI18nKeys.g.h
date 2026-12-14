@@ -717,6 +717,9 @@ inline constexpr struct I18nKeyRoot
                 {
                     const char* N = "SettingsUI/Regular/Appearance/SettingBackdropBlur/N";
                     const char* E = "SettingsUI/Regular/Appearance/SettingBackdropBlur/E";
+                    const char* Off = "SettingsUI/Regular/Appearance/SettingBackdropBlur/Off";
+                    const char* Standard = "SettingsUI/Regular/Appearance/SettingBackdropBlur/Standard";
+                    const char* High = "SettingsUI/Regular/Appearance/SettingBackdropBlur/High";
                 } SettingBackdropBlur{};
                 struct Node__SettingsUI__Regular__Appearance__Theme
                 {

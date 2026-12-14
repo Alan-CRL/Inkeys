@@ -2650,7 +2650,7 @@ namespace Inkeys::UI::Setting::Design
 		style.Colors[ImGuiCol_ScrollbarGrabActive] = ImGui::ColorConvertU32ToFloat4(GetPalette().scrollbarActive);
 	}
 
-	void ApplyPalette(bool darkMode, BackdropMode backdrop)
+	void ApplyPalette(bool darkMode, BackdropMode backdrop, bool highTransparency)
 	{
 		// 只在帧边界换色；SetAccentColor 会重建 preset，项目 token 最后覆盖。
 		activeDarkMode = ResolveThemeMode(darkMode) == ThemeMode::Dark;
@@ -2661,7 +2661,8 @@ namespace Inkeys::UI::Setting::Design
 			auto alpha = [](ImU32 value, int opacity) {
 				return (value & ~IM_COL32_A_MASK) | (static_cast<ImU32>(opacity) << IM_COL32_A_SHIFT);
 			};
-			activePalette.appBase = alpha(activePalette.appBase, 204);
+			// 根底色是唯一着色层：“透明度高”沿用原 80%，“透明度标准”取 90%，只透出约一半的下层窗口。
+			activePalette.appBase = alpha(activePalette.appBase, highTransparency ? 204 : 230);
 			activePalette.pageSurface = alpha(activePalette.pageSurface, 230);
 			// 卡片与描边按 WinUI 3 CardBackgroundFillColor/CardStrokeColor 取值；控件直接沿用 ImFluent 预设的同名 WinUI 值。
 			activePalette.card = activeDarkMode ? IM_COL32(255, 255, 255, 13) : IM_COL32(255, 255, 255, 179);

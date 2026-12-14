@@ -713,7 +713,10 @@
         "SettingBackdropBlur":
         {
           "N": "Desfoque dinâmico do fundo da janela de configurações",
-          "E": "Disponível somente no Windows 10 e posterior."
+          "E": "Disponível somente no Windows 10 e posterior.",
+          "Off": "Desativado",
+          "Standard": "Transparência padrão (recomendado)",
+          "High": "Transparência alta"
         },
         "Theme":
         {

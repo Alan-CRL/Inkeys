@@ -1591,10 +1591,13 @@ namespace Inkeys::UI::Setting::Design
 			[&](const LayoutRect& bounds) { events.contentOpacityChanged = SliderResetAction(bounds, draft.contentOpacity,
 				0.30F, 1.00F, events.contentOpacityActive, contentOpacityReset, resetLabel.c_str()); });
 		if (contentOpacityReset) { draft.contentOpacity = 1.0F; events.contentOpacityChanged = true; }
-		// 关闭后设置窗口改用不透明底色；不支持 accent 模糊的系统上开关无效果。
-		events.settingBackdropBlurChanged = ToggleRow("setting-backdrop-blur",
+		// 关闭后设置窗口改用不透明底色；不支持 accent 模糊的系统上档位无效果。
+		events.settingBackdropBlurChanged = ComboRow("##setting-backdrop-blur",
 			IA(I18nKey.SettingsUI.Regular.Appearance.SettingBackdropBlur.N).c_str(),
-			IA(I18nKey.SettingsUI.Regular.Appearance.SettingBackdropBlur.E).c_str(), "\uf592", draft.settingBackdropBlur);
+			IA(I18nKey.SettingsUI.Regular.Appearance.SettingBackdropBlur.E).c_str(), "\uf592", draft.settingBackdropBlur,
+			{ IA(I18nKey.SettingsUI.Regular.Appearance.SettingBackdropBlur.Off),
+			IA(I18nKey.SettingsUI.Regular.Appearance.SettingBackdropBlur.Standard),
+			IA(I18nKey.SettingsUI.Regular.Appearance.SettingBackdropBlur.High) });
 	}
 
 	static void RenderAppearanceAnimation(GeneralDraft& draft, GeneralEvents& events)

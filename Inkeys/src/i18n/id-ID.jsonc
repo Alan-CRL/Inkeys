@@ -713,7 +713,10 @@
         "SettingBackdropBlur":
         {
           "N": "Buram latar dinamis pada jendela pengaturan",
-          "E": "Hanya tersedia di Windows 10 dan yang lebih baru."
+          "E": "Hanya tersedia di Windows 10 dan yang lebih baru.",
+          "Off": "Mati",
+          "Standard": "Transparansi standar (disarankan)",
+          "High": "Transparansi tinggi"
         },
         "Theme":
         {

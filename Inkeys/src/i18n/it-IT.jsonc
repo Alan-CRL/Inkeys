@@ -713,7 +713,10 @@
         "SettingBackdropBlur":
         {
           "N": "Sfocatura dinamica dello sfondo della finestra Impostazioni",
-          "E": "Disponibile solo su Windows 10 e versioni successive."
+          "E": "Disponibile solo su Windows 10 e versioni successive.",
+          "Off": "Disattivato",
+          "Standard": "Trasparenza standard (consigliata)",
+          "High": "Trasparenza elevata"
         },
         "Theme":
         {

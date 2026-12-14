@@ -713,7 +713,10 @@
         "SettingBackdropBlur":
         {
           "N": "Làm mờ nền động cho cửa sổ cài đặt",
-          "E": "Chỉ khả dụng trên Windows 10 trở lên."
+          "E": "Chỉ khả dụng trên Windows 10 trở lên.",
+          "Off": "Tắt",
+          "Standard": "Độ trong suốt tiêu chuẩn (khuyến nghị)",
+          "High": "Độ trong suốt cao"
         },
         "Theme":
         {

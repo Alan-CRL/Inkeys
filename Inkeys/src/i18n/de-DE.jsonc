@@ -713,7 +713,10 @@
         "SettingBackdropBlur":
         {
           "N": "Dynamische Hintergrundunschärfe im Einstellungsfenster",
-          "E": "Nur unter Windows 10 und höher verfügbar."
+          "E": "Nur unter Windows 10 und höher verfügbar.",
+          "Off": "Aus",
+          "Standard": "Normale Transparenz (empfohlen)",
+          "High": "Hohe Transparenz"
         },
         "Theme":
         {

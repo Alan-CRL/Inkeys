@@ -713,7 +713,10 @@
         "SettingBackdropBlur":
         {
           "N": "Estompare dinamică a fundalului ferestrei de setări",
-          "E": "Disponibil doar în Windows 10 și versiunile ulterioare."
+          "E": "Disponibil doar în Windows 10 și versiunile ulterioare.",
+          "Off": "Dezactivat",
+          "Standard": "Transparență standard (recomandat)",
+          "High": "Transparență ridicată"
         },
         "Theme":
         {

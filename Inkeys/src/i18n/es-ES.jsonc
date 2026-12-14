@@ -713,7 +713,10 @@
         "SettingBackdropBlur":
         {
           "N": "Desenfoque dinámico del fondo de la ventana de configuración",
-          "E": "Solo disponible en Windows 10 y versiones posteriores."
+          "E": "Solo disponible en Windows 10 y versiones posteriores.",
+          "Off": "Desactivado",
+          "Standard": "Transparencia estándar (recomendado)",
+          "High": "Transparencia alta"
         },
         "Theme":
         {

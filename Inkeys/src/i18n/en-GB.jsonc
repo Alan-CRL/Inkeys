@@ -713,7 +713,10 @@
         "SettingBackdropBlur":
         {
           "N": "Dynamic background blur in the Settings window",
-          "E": "Available on Windows 10 and later only."
+          "E": "Available on Windows 10 and later only.",
+          "Off": "Off",
+          "Standard": "Standard transparency (recommended)",
+          "High": "High transparency"
         },
         "Theme":
         {

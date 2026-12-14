@@ -713,7 +713,10 @@
         "SettingBackdropBlur":
         {
           "N": "Flou dynamique de l'arrière-plan de la fenêtre des paramètres",
-          "E": "Disponible uniquement sous Windows 10 et versions ultérieures."
+          "E": "Disponible uniquement sous Windows 10 et versions ultérieures.",
+          "Off": "Désactivé",
+          "Standard": "Transparence standard (recommandé)",
+          "High": "Transparence élevée"
         },
         "Theme":
         {

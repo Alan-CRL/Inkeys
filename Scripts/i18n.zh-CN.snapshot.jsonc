@@ -713,7 +713,10 @@
         "SettingBackdropBlur":
         {
           "N": "设置窗口背景动态模糊",
-          "E": "仅 Windows 10 及以上可用。"
+          "E": "仅 Windows 10 及以上可用。",
+          "Off": "关闭",
+          "Standard": "透明度标准（推荐）",
+          "High": "透明度高"
         },
         "Theme":
         {

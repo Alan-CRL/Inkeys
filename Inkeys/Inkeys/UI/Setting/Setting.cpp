@@ -439,7 +439,7 @@ namespace
 	{
 		if (!hwnd) return Inkeys::UI::Setting::BackdropMode::Solid;
 		// Win10 RS4+ 与 Win11 统一使用 accent 动态模糊；更早系统直接 Solid，不提供 Aero 回退。
-		bool eligible = Inkeys::config.UI.Setting.BackdropBlur.load()
+		bool eligible = Inkeys::config.UI.Setting.BackdropBlur.load() != 0
 			&& Inkeys::Window::IsSettingCompositionEnabled()
 			&& Inkeys::Window::QuerySettingPlatformCapabilities().acrylic;
 		HIGHCONTRASTW highContrast{ sizeof(highContrast) };
@@ -499,7 +499,9 @@ namespace
 	{
 		// ImGui/ImFluent 只在渲染线程帧边界换色，系统主题消息不覆盖用户偏好。
 		const auto backdrop = settingBackdropMode.load(memory_order_acquire);
-		Design::ApplyPalette(Inkeys::config.UI.Setting.DarkMode, backdrop);
+		// 透明度档位只影响半透明底色 alpha；档位变化经 settingThemeSerial 回到这里重算。
+		Design::ApplyPalette(Inkeys::config.UI.Setting.DarkMode, backdrop,
+			Inkeys::config.UI.Setting.BackdropBlur.load() == 2);
 		settingPaletteBackdropMode = backdrop;
 		ImFluent::GetStyle().NavItemHeight = 36.0F;
 		Widgets::style.ApplyGlobal(Design::ScrollbarTrackSize);
@@ -3269,9 +3271,9 @@ SettingSessionCoroutine RunSettingSession()
 				if (!skipEntryBackground)
 				{
 				ImGui::SetCursorPos({ Widgets::Dip(contentGeometry.left), Widgets::Dip(contentGeometry.top) });
-				// 半透明材质下正文与侧栏同底（WinUI NavigationView 样式），只有卡片浮在其上。
-				ImGui::PushStyleColor(ImGuiCol_ChildBg, transparentBackdrop ? IM_COL32(0, 0, 0, 0)
-					: Inkeys::UI::Setting::Design::PageSurface);
+				// 正文与侧栏同底（WinUI NavigationView 样式），只有带描边的卡片浮在其上；
+				// 半透明材质与不透明回退都由根窗口 AppBase 统一铺底，正文 child 不再另铺 PageSurface。
+				ImGui::PushStyleColor(ImGuiCol_ChildBg, IM_COL32(0, 0, 0, 0));
 				ImGui::PushStyleVar(ImGuiStyleVar_DisabledAlpha, 1.0F);
 				ImGui::BeginDisabled(blockContentInput);
 				ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,
@@ -3768,7 +3770,7 @@ SettingSessionCoroutine RunSettingSession()
 					draft.themeMode = ThemeMode - Inkeys::ThemeModeDark;
 					draft.sizeMode = SizeMode;
 					draft.settingThemeMode = Inkeys::config.UI.Setting.DarkMode ? 0 : 1;
-					draft.settingBackdropBlur = Inkeys::config.UI.Setting.BackdropBlur.load();
+					draft.settingBackdropBlur = std::clamp(Inkeys::config.UI.Setting.BackdropBlur.load(), 0, 2);
 					// 背景未自定义时显示当前主栏主题的默认值；内容透明度直接显示保存值。
 					draft.backgroundOpacityDefault = static_cast<float>(GetThemeDefaultResidentBackgroundOpacity(
 						Inkeys::ThemeModeUsesDarkStyle(ThemeMode)));
@@ -4125,9 +4127,9 @@ SettingSessionCoroutine RunSettingSession()
 								Inkeys::UI::RenderPipeline::Request(Inkeys::UI::RenderPipeline::Client::Settings);
 							}
 						}
-						if (events.settingBackdropBlurChanged && Inkeys::config.UI.Setting.BackdropBlur != draft.settingBackdropBlur)
+						if (events.settingBackdropBlurChanged && Inkeys::config.UI.Setting.BackdropBlur.load() != draft.settingBackdropBlur)
 						{
-							// 走主题重应用路径：HWND 线程按新开关重设 accent，材质变化后渲染线程再统一换底色 alpha。
+							// 走主题重应用路径：HWND 线程按新档位重设 accent，渲染线程按档位与材质统一换底色 alpha。
 							Inkeys::config.UI.Setting.BackdropBlur = draft.settingBackdropBlur;
 							QueueConfigWrite();
 							settingThemeSerial.fetch_add(1, memory_order_release);

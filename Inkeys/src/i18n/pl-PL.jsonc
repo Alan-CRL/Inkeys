@@ -713,7 +713,10 @@
         "SettingBackdropBlur":
         {
           "N": "Dynamiczne rozmycie tła okna ustawień",
-          "E": "Dostępne tylko w systemie Windows 10 i nowszych."
+          "E": "Dostępne tylko w systemie Windows 10 i nowszych.",
+          "Off": "Wyłączone",
+          "Standard": "Standardowa przezroczystość (zalecane)",
+          "High": "Wysoka przezroczystość"
         },
         "Theme":
         {

@@ -713,7 +713,10 @@
         "SettingBackdropBlur":
         {
           "N": "設定ウィンドウの背景を動的にぼかす",
-          "E": "Windows 10 以降でのみ利用できます。"
+          "E": "Windows 10 以降でのみ利用できます。",
+          "Off": "オフ",
+          "Standard": "透明度 標準（推奨）",
+          "High": "透明度 高"
         },
         "Theme":
         {

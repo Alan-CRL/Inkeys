@@ -368,7 +368,7 @@ namespace Inkeys::UI::Setting::Design
 		// 常驻透明度为绝对值（0.30~1.00）；背景默认值随主栏主题变化，供显示与重置。
 		float backgroundOpacity = 0.80F, backgroundOpacityDefault = 0.80F;
 		float contentOpacity = 1.0F;
-		bool settingBackdropBlur = true; // 设置窗口背景动态模糊（Win10 RS4+ accent 模糊）。
+		int settingBackdropBlur = 1; // 设置窗口背景动态模糊：0=关闭、1=透明度标准、2=透明度高。
 		DesktopShortcutDraft desktopShortcut;
 		DesktopShortcutDraft whiteboardShortcut{ Business::DesktopShortcut::Kind::Whiteboard };
 		int startupEffect = 0;

@@ -713,7 +713,10 @@
         "SettingBackdropBlur":
         {
           "N": "Ayarlar penceresinde dinamik arka plan bulanıklığı",
-          "E": "Yalnızca Windows 10 ve sonrasında kullanılabilir."
+          "E": "Yalnızca Windows 10 ve sonrasında kullanılabilir.",
+          "Off": "Kapalı",
+          "Standard": "Standart saydamlık (önerilen)",
+          "High": "Yüksek saydamlık"
         },
         "Theme":
         {

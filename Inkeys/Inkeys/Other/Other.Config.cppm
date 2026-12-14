@@ -534,8 +534,8 @@ GROUP(UI, \
 			GROUP(Setting, \
 				X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, DarkMode, false) \
 				X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<int>, EntryAnimation, 1) \
-				/* 设置窗口背景动态模糊（Win10 RS4+ accent 模糊）；关闭后使用不透明底色。 */ \
-				X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, BackdropBlur, true) \
+				/* 设置窗口背景动态模糊（Win10 RS4+ accent 模糊）：0=关闭（不透明底色）、1=透明度标准、2=透明度高。 */ \
+				X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<int>, BackdropBlur, 1) \
 			) \
 			GROUP(Bar, \
 				X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, RightClickClose, false) \
