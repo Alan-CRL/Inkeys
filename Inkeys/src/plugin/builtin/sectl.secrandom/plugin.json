@@ -1,0 +1,23 @@
+{
+  "$schema": "../SDK/schema/plugin.schema.json",
+  "manifestVersion": 1,
+  "id": "sectl.secrandom",
+  "name": "SecRandom Quick Draw",
+  "description": "Adds a Quick Draw button to the main bar that asks SecRandom to perform one quick draw through its automation IPC. Requires the desktop edition of SecRandom 3.2.0 or later with automation IPC enabled, running on the same computer under the same user.",
+  "version": "1.0.0",
+  "authors": [
+    { "name": "AlanCRL" }
+  ],
+  "sdk": "0.2.0",
+  "settings": "settings.json",
+  "entry": {
+    "type": "dotnet",
+    "assembly": "bin/dotnet/SecRandom.InkeysPlugin.dll"
+  },
+  "locales": {
+    "zh-CN": {
+      "name": "SecRandom 闪抽",
+      "description": "在主栏上添加一个“闪抽”按钮，点击后通过 SecRandom 的自动化 IPC 让它执行一次快速抽取。需要桌面版 SecRandom 3.2.0 或更高版本并开启自动化 IPC，与 Inkeys 在同一台电脑、同一用户下运行。抽取功能由 SecRandom 提供，通过 SecRandom 集成 SDK 联动。"
+    }
+  }
+}

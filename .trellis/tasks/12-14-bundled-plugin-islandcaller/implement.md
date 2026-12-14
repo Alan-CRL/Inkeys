@@ -41,3 +41,15 @@
 - 第 8 步：`plugin-host.md` 新增 3.11 并改 3.8（内置表为空）与错误矩阵；`canvas-freeze-boundaries.md` 里 `NamedPipe.h` 的位置改正；网站 `docs/plugin/` 五个页面改为“内置第三方插件”，`pnpm docs:build` 通过。
 - 第 9 步：x64、Win32 Debug 解决方案构建 EXIT=0；两者的 `--plugin-host-test`（C# Hello）failures=0，安装版断言用的是各自架构的 DLL；ARM64 全量 `--no-window` exit=0、0 FAIL（308 秒）。
 - 未做：第 10 步实机（交给用户）；三个仓库（主仓库、IslandCaller、网站）均未提交。
+
+## 追加：SecRandom 闪抽改为内置第三方插件（2026-12-14）
+
+用户要求：SecRandom 插件也改成内置第三方插件，模式与 IslandCaller 一致。
+
+- 外部仓库 `D:\Project\Inkeys\PlugIn\SecRandom` 重新 `dotnet build -c Release`（EXIT=0，仓库未改动）；`out\Release\sectl.secrandom\` 去掉 `pdb` 后复制到 `Inkeys/src/plugin/builtin/sectl.secrandom/`。
+- 托管程序集是 AnyCPU：`Inkeys.rc` 无平台宏地登记清单、设置、图标与 `bin\dotnet\` 下 6 个文件（`BUNDLED_SECRANDOM_*`）；`Plugin.Builtin.cpp` 内置第三方插件表加第二项。宿主、设置页逻辑不用改。
+- 自检：安装版断言里的 PE 架构核对只对原生入口做；消息带上插件 ID。
+- 验证：ARM64 Debug 解决方案构建 EXIT=0；`--plugin-host-test`（C++ Hello）failures=0，两项安装版断言均 PASS；把安装版复制到临时目录直接作为自检目录加载，目录检查、加载与启动回调、.NET 运行时启动、按时退出均 PASS（其余是 Hello 专属断言）；`--plugin-only` failures=0。
+- Win7 上仍显示“安装”，装好后按 `ManagedUnsupported` 拦下（与普通 C# 插件一致）。
+- 未做：实机（安装、启用、重启加载、闪抽、卸载）。
+- 实机反馈修正（2026-12-14）：① 运行中卸载 SecRandom 后重启，仍显示“将在下次启动时卸载”、本地版本 1.0.0。日志为 `Inkeys.Plugin.dll: Win32 error 5`：普通重启提前交接，旧进程仍映射着托管程序集。改为插件页重扫时对本次没加载过的插件补删（`RetryUninstallMarkers`）。② 卸载对话框正文只留“是否保留“{}”的用户数据？”，20 种语言同步，`i18n.ps1 check` 通过。ARM64 构建 EXIT=0，`--plugin-host-test` 与 `--plugin-only` failures=0。

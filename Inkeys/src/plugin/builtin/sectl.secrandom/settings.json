@@ -1,0 +1,16 @@
+{
+  "$schema": "../SDK/schema/settings.schema.json",
+  "version": 1,
+  "items": [
+    {
+      "id": "disable-when-offline",
+      "type": "toggle",
+      "title": { "zh-CN": "SecRandom 未运行时禁用按钮", "en-US": "Disable the button when SecRandom is not running" },
+      "description": {
+        "zh-CN": "开启后每 3 秒检测一次 SecRandom 是否在运行，并在它启动时（之后每分钟一次）确认自动化 IPC 已开启；检测不到或 IPC 未开启时主栏按钮变灰。关闭后按钮始终可点。",
+        "en-US": "When on, checks every 3 seconds whether SecRandom is running, and when it starts (then once a minute) confirms that automation IPC is enabled. The bar button is greyed out when SecRandom is not found or IPC is off. When off, the button is always clickable."
+      },
+      "default": true
+    }
+  ]
+}

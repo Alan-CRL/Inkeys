@@ -1411,7 +1411,7 @@
           "PendingUninstall": "Wtyczka działa, a jej pliki są w użyciu. Zostaną usunięte po ponownym uruchomieniu Inkeys.",
           "OperationFailed": "Operacja nie została ukończona. Szczegóły zapisano w dzienniku.",
           "UninstallDialogTitle": "Odinstaluj wtyczkę",
-          "UninstallDialogBody": "Zachować dane użytkownika (ustawienia itp.) wtyczki „{}”?\nWybierz Tak, aby je zachować na wypadek ponownej instalacji, lub Nie, aby je również usunąć. Kliknij × w prawym górnym rogu, aby anulować."
+          "UninstallDialogBody": "Zachować dane użytkownika wtyczki „{}”?"
         },
         "Settings":
         {

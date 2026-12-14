@@ -33,7 +33,7 @@ namespace Inkeys::Plugin
 
 		// 内置插件表：现在为空（C++ 不允许零长度数组，所以直接返回空的 span）。以后加入时写成数组，并让 BuiltinPlugins() 返回它。
 
-		// 内置第三方插件表。资源名与 Inkeys.rc 里的登记一致；DLL 的相对路径与清单 entry 里本架构的那一项一致，
+		// 内置第三方插件表。资源名与 Inkeys.rc 里的登记一致；原生 DLL 的相对路径与清单 entry 里本架构的那一项一致，
 		// 资源里也只嵌了本架构的那一份。
 #if defined(_M_ARM64)
 		constexpr char islandCallerDll[] = "bin/arm64/IslandCaller.dll";
@@ -47,9 +47,21 @@ namespace Inkeys::Plugin
 			{ "icons/call.svg", L"BUNDLED_ISLANDCALLER_ICON_CALL" },
 			{ islandCallerDll, L"BUNDLED_ISLANDCALLER_DLL" },
 		};
+		// SecRandom 闪抽是托管插件：程序集 AnyCPU，三种架构共用 bin/dotnet 下同一组文件（不带 pdb）。
+		constexpr BuiltinFile secRandomFiles[] = {
+			{ "settings.json", L"BUNDLED_SECRANDOM_SETTINGS" },
+			{ "icons/quick-draw.svg", L"BUNDLED_SECRANDOM_ICON_QUICK_DRAW" },
+			{ "bin/dotnet/SecRandom.InkeysPlugin.dll", L"BUNDLED_SECRANDOM_ASSEMBLY" },
+			{ "bin/dotnet/SecRandom.InkeysPlugin.deps.json", L"BUNDLED_SECRANDOM_DEPS" },
+			{ "bin/dotnet/SecRandom.InkeysPlugin.runtimeconfig.json", L"BUNDLED_SECRANDOM_RUNTIMECONFIG" },
+			{ "bin/dotnet/Inkeys.Plugin.dll", L"BUNDLED_SECRANDOM_SDK" },
+			{ "bin/dotnet/SecRandom.Integration.Abstractions.dll", L"BUNDLED_SECRANDOM_INTEGRATION_ABSTRACTIONS" },
+			{ "bin/dotnet/SecRandom.Integration.Client.dll", L"BUNDLED_SECRANDOM_INTEGRATION_CLIENT" },
+		};
 
 		const BundledPlugin bundledPlugins[] = {
 			{ "hickorytrail.islandcaller", L"BUNDLED_ISLANDCALLER_MANIFEST", islandCallerFiles },
+			{ "sectl.secrandom", L"BUNDLED_SECRANDOM_MANIFEST", secRandomFiles },
 		};
 
 		std::optional<std::string> ReadResource(const wchar_t* name)

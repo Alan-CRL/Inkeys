@@ -1411,7 +1411,7 @@
           "PendingUninstall": "Eklenti çalışıyor ve dosyaları kullanımda. Dosyalar Inkeys yeniden başlatıldıktan sonra silinecek.",
           "OperationFailed": "İşlem tamamlanmadı. Ayrıntılar günlüğe yazıldı.",
           "UninstallDialogTitle": "Eklentiyi kaldır",
-          "UninstallDialogBody": "“{}” eklentisinin kullanıcı verileri (ayarlar vb.) saklansın mı?\nYeniden yüklemede kullanmak üzere saklamak için Evet’i, onları da silmek için Hayır’ı seçin. İptal etmek için sağ üst köşedeki ×’e tıklayın."
+          "UninstallDialogBody": "“{}” eklentisinin kullanıcı verileri saklansın mı?"
         },
         "Settings":
         {

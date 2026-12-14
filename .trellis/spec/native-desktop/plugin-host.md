@@ -228,9 +228,9 @@
 
 ### 3.11 内置第三方插件
 
-源任务：`.trellis/tasks/12-14-bundled-plugin-islandcaller`。宿主随身带一份插件的安装版，用户在插件页点“安装”后它就是一个普通的第三方插件。现在只有 IslandCaller（`hickorytrail.islandcaller`）。
+源任务：`.trellis/tasks/12-14-bundled-plugin-islandcaller`。宿主随身带一份插件的安装版，用户在插件页点“安装”后它就是一个普通的第三方插件。现在有两个：IslandCaller（`hickorytrail.islandcaller`，C++）与 SecRandom 闪抽（`sectl.secrandom`，C#，2026-12-14 加入）。
 
-- **来源与打包**：源码只在外部仓库（`D:\Project\Inkeys\PlugIn\IslandCaller`）。Release 三种架构的打包产物（`out\Release\<ID>\`）原样复制到主仓库 `Inkeys/src/plugin/builtin/<ID>/` 并提交，主仓库构建不编译外部工程。`Inkeys.rc` 登记清单、设置声明、图标与**本架构**的 DLL：`Inkeys.vcxproj` 给 ResourceCompile 定义 `INKEYS_RC_PLATFORM_$(Platform)`，rc 按它选 `bin\x86|x64|arm64`，三者都没定义时 `#error`。内置第三方插件表（`Plugin.Builtin.cpp`）每项是插件 ID、清单资源名、“相对路径 → 资源名”表，DLL 的相对路径按 `_M_ARM64` / `_M_X64` / 其他取与清单 `entry` 一致的那一项。插件改动后要重新打包、复制、提交；外部仓库与主仓库的 SDK 版本必须一致。
+- **来源与打包**：源码只在外部仓库（`D:\Project\Inkeys\PlugIn\IslandCaller`、`D:\Project\Inkeys\PlugIn\SecRandom`）。Release 的打包产物（原生插件三种架构）（`out\Release\<ID>\`）原样复制到主仓库 `Inkeys/src/plugin/builtin/<ID>/` 并提交，主仓库构建不编译外部工程。`Inkeys.rc` 登记清单、设置声明、图标与**本架构**的 DLL：`Inkeys.vcxproj` 给 ResourceCompile 定义 `INKEYS_RC_PLATFORM_$(Platform)`，rc 按它选 `bin\x86|x64|arm64`，三者都没定义时 `#error`。内置第三方插件表（`Plugin.Builtin.cpp`）每项是插件 ID、清单资源名、“相对路径 → 资源名”表，原生 DLL 的相对路径按 `_M_ARM64` / `_M_X64` / 其他取与清单 `entry` 一致的那一项。托管插件的程序集是 AnyCPU，`bin\dotnet\` 下的文件（入口程序集、`deps.json`、`runtimeconfig.json`、`Inkeys.Plugin.dll` 与依赖程序集，不带 `pdb`）三种架构共用同一份资源，不进平台宏；Win7 上照常可以安装，装好后按 `ManagedUnsupported` 拦下。插件改动后要重新打包、复制、提交；外部仓库与主仓库的 SDK 版本必须一致。
 - **不自动释放**：启动时不写任何文件、不运行。运行的始终是本地版本，宿主不会用自带版本覆盖（插件可能经自身更新变得更新）。
 - **属于内置插件，不受总开关影响**（用户 2026-12-14 裁定）：装好并启用后，第三方插件服务关闭时也加载；总开关关闭时 `Initialize` 只看内置第三方插件的目录（本次没有整体跳过时先应用它们的暂存更新），按启用列表规划。仍有自己的启用开关，仍受安全模式、崩溃后跳过与自动禁用约束；设置项照第三方插件处理。插件页里它们在“内置插件”块，不进第三方列表。
 - **视图**：扫描时 `InspectBundled` 求出每项的自带清单判定、`.staged` 与卸载标记。`Inkeys\Plugin\<ID>\` 有 `plugin.json` 时它是普通第三方条目，另带 `bundled`、`bundledVersion`、`bundledComparison`（自带比本地新为正）、`pendingUpdate`、`pendingUninstall`、`packageBusy`；目录不存在或只有 `Data` 时（扫描结果里 `manifestMissing` 的同 ID 条目被去掉）补一个占位条目：`installed = false`、`ItemState::NotInstalled`、信息取自自带清单、不看自带清单的 blocker。启动时总会读一遍内置第三方插件的目录，所以占位条目不必等插件页扫描。
@@ -238,9 +238,9 @@
   - **安装**：`Inkeys\Plugin\<ID>\` 不存在则新建，必须是普通目录且没有 `plugin.json`；`WriteBundledPackage` 写进 `.staged\` 后立即 `ApplyStagedUpdate`（复用其校验、回滚，`Data\` 不动，所以内置时期或卸载时保留的设置沿用）；成功后在内存配置里启用它，设置页写盘。
   - **升级/降级**：本次运行中加载过（运行时里有它的非内置、非开发记录）时只写 `.staged\`，下次启动由正常的暂存更新流程合入；否则写完立即合入。旧的 `.staged\` 先删掉。合入被拒或已回滚时删掉这份暂存。
   - **卸载**：先弹 Inkeys 自己的 GDI+ 对话框（`MakeYesNoRequest` 加 `showCloseButton`、`dismissEnabled`，取消结果 `Dismissed`），问是否保留用户数据：“是”保留 `Data\`，“否”整个目录删除，× 取消（`CancelPackageOperation`）。文案在入队时以 `I18n::capture` 冻结。确认后先在内存配置里关掉它（即使删除失败也不会再加载），本次运行中加载过时写卸载标记 `.uninstall`（内容 `keep-data` / `remove-data`），否则立即删除并撤掉取值表里的登记。删除不跟随重解析点：插件目录本身必须是普通目录，其中的链接只删链接本身。
-  - **卸载标记**：`Host::Initialize` 在故障守卫之后、内置插件与暂存更新之前处理，**不看总开关**（只删文件）；读不出内容时按保留数据处理；删除失败写 Warn，标记留着下次再试。
+  - **卸载标记**：`Host::Initialize` 在故障守卫之后、内置插件与暂存更新之前处理，**不看总开关**（只删文件）；读不出内容时按保留数据处理；删除失败写 Warn，标记留着。普通重启是提前交接（旧进程隐藏窗口后就拉起新进程），旧进程可能还没退出，托管程序集到进程结束才释放，这时删除会拒绝访问（2026-12-14 实机遇到）：所以每次插件页重扫（`RescanAndPublish`）先对本次运行中没加载过、没有操作在进行的插件再试一次，成功后撤掉取值表里的登记。
 - **设置页**：占位条目的“插件设置”只显示“安装后可以修改设置”。详情页控制块里在启用开关之后是版本说明（自带版本、本地版本、运行的是本地版本），然后是一行操作按钮：未安装时“安装”；已安装时同一位置换成“卸载”，版本不同时再加“升级”或“降级”；已请求卸载时不再给操作，只显示“将在下次启动时卸载”；有 `.staged` 时显示“更新将在下次启动时生效”；进行中时按钮置灰并注明“正在处理”。启用开关只在已安装、未请求卸载时显示。卸载入口只给内置第三方插件（用户 2026-12-14 裁定）。
-- **自检**：`--plugin-host-test` 对每个内置第三方插件，在临时目录里建一个只有 `Data` 的插件目录，经 `WriteBundledPackage` + `ApplyStagedUpdate` 安装，断言 `Data` 保留、目录检查通过、入口 DLL 的 PE 架构与宿主一致、设置声明可解析。
+- **自检**：`--plugin-host-test` 对每个内置第三方插件，在临时目录里建一个只有 `Data` 的插件目录，经 `WriteBundledPackage` + `ApplyStagedUpdate` 安装，断言 `Data` 保留、目录检查通过、入口可用（原生入口 DLL 的 PE 架构与宿主一致；托管入口不读机器类型）、设置声明可解析。
 
 ## 4. Validation & Error Matrix
 

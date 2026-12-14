@@ -1411,7 +1411,7 @@
           "PendingUninstall": "El complemento se está ejecutando y sus archivos están en uso. Se eliminarán cuando se reinicie Inkeys.",
           "OperationFailed": "La operación no se completó. Los detalles se han escrito en el registro.",
           "UninstallDialogTitle": "Desinstalar complemento",
-          "UninstallDialogBody": "¿Conservar los datos de usuario (ajustes, etc.) de «{}»?\nElige Sí para conservarlos para una futura reinstalación o No para eliminarlos también. Haz clic en la × de la esquina superior derecha para cancelar."
+          "UninstallDialogBody": "¿Conservar los datos de usuario de «{}»?"
         },
         "Settings":
         {

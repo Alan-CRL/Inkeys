@@ -1411,7 +1411,7 @@
           "PendingUninstall": "外掛程式正在執行，檔案被佔用。重新啟動 Inkeys 後會刪除它的檔案。",
           "OperationFailed": "操作未完成，詳細資料已寫入記錄。",
           "UninstallDialogTitle": "解除安裝外掛程式",
-          "UninstallDialogBody": "是否保留「{}」的用戶資料（設定等）？\n選擇「是」將保留，日後重新安裝時沿用；選擇「否」將一併刪除。按一下右上角的 × 取消解除安裝。"
+          "UninstallDialogBody": "是否保留「{}」的用戶資料？"
         },
         "Settings":
         {

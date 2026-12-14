@@ -2265,7 +2265,7 @@ namespace Inkeys::Plugin
 		// 内置插件表现在为空：IslandCaller 已改为内置第三方插件。
 		check(BuiltinPlugins().empty() && InspectBuiltinPlugins(options.root, environment).empty(), "the built-in plugin table is empty");
 		// 内置第三方插件：把嵌入的安装版释放到临时目录里一个只有 Data 的插件目录（模拟内置时期留下的数据），
-		// 走与“安装”相同的暂存合入；合入后清单与本架构的 DLL 都要能通过检查，Data 原样保留。
+		// 走与“安装”相同的暂存合入；合入后清单与入口（原生为本架构的 DLL）都要能通过检查，Data 原样保留。
 		for (const BundledPlugin& bundled : BundledPlugins())
 		{
 			std::error_code tempError;
@@ -2279,16 +2279,18 @@ namespace Inkeys::Plugin
 			const bool written = WriteBundledPackage(bundled, directory / StagedDirectoryName, detail);
 			const StagedResult applied = written ? ApplyStagedUpdate(directory, detail) : StagedResult::Rejected;
 			const auto inspected = InspectPluginDirectory(directory, environment);
+			// 原生入口还要核对机器类型；托管入口是 AnyCPU 程序集，不读机器类型。
+			const bool nativeEntry = inspected && inspected->manifest && inspected->manifest->entryType == EntryType::Native;
 			const bool entryOk = inspected && inspected->blocker == Blocker::None && inspected->hasCode && !inspected->entryPath.empty()
-				&& ReadPeArchitecture(inspected->entryPath) == environment.architecture;
+				&& (!nativeEntry || ReadPeArchitecture(inspected->entryPath) == environment.architecture);
 			bool settingsOk = true;
 			if (inspected && inspected->manifest && !inspected->manifest->settings.empty())
 			{
 				const auto declaration = SelfTestReadFile(directory / fs::path(inspected->manifest->settings).make_preferred());
 				settingsOk = declaration && ParseSettingsDeclaration(*declaration).declaration.has_value();
 			}
-			const std::string message = "the bundled package installs into a Data-only directory and passes the directory checks"
-				" with this architecture's DLL" + (detail.empty() ? std::string() : " (" + detail + ")");
+			const std::string message = "the bundled package " + std::string(bundled.id) + " installs into a Data-only directory and passes the directory checks"
+				" with its entry" + (detail.empty() ? std::string() : " (" + detail + ")");
 			check(written && applied == StagedResult::Applied && entryOk && settingsOk && fs::exists(keep, tempError)
 				&& !fs::exists(directory / StagedDirectoryName, tempError), message.c_str());
 			fs::remove_all(tempRoot, tempError);

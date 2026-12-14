@@ -4937,7 +4937,7 @@ SettingSessionCoroutine RunSettingSession()
 					{
 						Design::PageHeader(IA(I18nKey.SettingsUI.PlugIn.N).c_str());
 						Design::PageContentStart();
-						// “内置插件”块：三张内置卡片，之后是内置第三方插件（IslandCaller）；都不受第三方插件服务开关影响。
+						// “内置插件”块：三张内置卡片，之后是内置第三方插件（IslandCaller、SecRandom）；都不受第三方插件服务开关影响。
 						Design::SectionHeader(IA(I18nKey.SettingsUI.PlugIn.ThirdParty.BuiltinSection).c_str());
 						// PPT 演示助手回到插件页：概览卡沿用版本号状态行与原 PluginFlag 纹理。
 						const wstring pptComVersion = GetPptComVersion();

@@ -1,0 +1,78 @@
+{
+  "runtimeTarget": {
+    "name": ".NETCoreApp,Version=v10.0",
+    "signature": ""
+  },
+  "compilationOptions": {},
+  "targets": {
+    ".NETCoreApp,Version=v10.0": {
+      "SecRandom.InkeysPlugin/1.0.0": {
+        "dependencies": {
+          "Inkeys.Plugin": "0.2.0",
+          "SecRandom.Integration.Client": "1.2.0"
+        },
+        "runtime": {
+          "SecRandom.InkeysPlugin.dll": {}
+        }
+      },
+      "Inkeys.Plugin/0.2.0": {
+        "runtime": {
+          "lib/net10.0/Inkeys.Plugin.dll": {
+            "assemblyVersion": "0.2.0.0",
+            "fileVersion": "0.2.0.0",
+            "localPath": "Inkeys.Plugin.dll"
+          }
+        }
+      },
+      "SecRandom.Integration.Abstractions/1.2.0": {
+        "runtime": {
+          "lib/net8.0/SecRandom.Integration.Abstractions.dll": {
+            "assemblyVersion": "1.2.0.0",
+            "fileVersion": "1.2.0.0",
+            "localPath": "SecRandom.Integration.Abstractions.dll"
+          }
+        }
+      },
+      "SecRandom.Integration.Client/1.2.0": {
+        "dependencies": {
+          "SecRandom.Integration.Abstractions": "1.2.0"
+        },
+        "runtime": {
+          "lib/net8.0/SecRandom.Integration.Client.dll": {
+            "assemblyVersion": "1.2.0.0",
+            "fileVersion": "1.2.0.0",
+            "localPath": "SecRandom.Integration.Client.dll"
+          }
+        }
+      }
+    }
+  },
+  "libraries": {
+    "SecRandom.InkeysPlugin/1.0.0": {
+      "type": "project",
+      "serviceable": false,
+      "sha512": ""
+    },
+    "Inkeys.Plugin/0.2.0": {
+      "type": "package",
+      "serviceable": true,
+      "sha512": "sha512-PDv1QvIQnpZ62YZRlgKEyIyWK3HS/FT7ssmxg4yQhv5CMJDDrhf5rC48ELPeeZNl/MDv7CFJ6MSkzYQIpsc1Lw==",
+      "path": "inkeys.plugin/0.2.0",
+      "hashPath": "inkeys.plugin.0.2.0.nupkg.sha512"
+    },
+    "SecRandom.Integration.Abstractions/1.2.0": {
+      "type": "package",
+      "serviceable": true,
+      "sha512": "sha512-gN4RpGypsde6Ax0pCXr7BDWCCwMPhjR9GAtXN3WTZ1I/DsbJfHhSuEipzvPboY6oGbK0Di5442Khwc8ut5m+oQ==",
+      "path": "secrandom.integration.abstractions/1.2.0",
+      "hashPath": "secrandom.integration.abstractions.1.2.0.nupkg.sha512"
+    },
+    "SecRandom.Integration.Client/1.2.0": {
+      "type": "package",
+      "serviceable": true,
+      "sha512": "sha512-mjnQmEMEqlDFcudfe+mwsGAH5pQ5FrMaTcwtR1HyrEZM8k1hW7LeZdmTM+Z9QsRRgm48DadOld00cTNOkwipjg==",
+      "path": "secrandom.integration.client/1.2.0",
+      "hashPath": "secrandom.integration.client.1.2.0.nupkg.sha512"
+    }
+  }
+}

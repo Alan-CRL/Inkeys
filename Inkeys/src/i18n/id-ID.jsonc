@@ -1411,7 +1411,7 @@
           "PendingUninstall": "Plugin sedang berjalan dan filenya sedang digunakan. File akan dihapus setelah Inkeys dimulai ulang.",
           "OperationFailed": "Operasi tidak selesai. Detailnya telah ditulis ke log.",
           "UninstallDialogTitle": "Copot plugin",
-          "UninstallDialogBody": "Simpan data pengguna (pengaturan, dll.) milik “{}”?\nPilih Ya untuk menyimpannya bagi pemasangan ulang, atau Tidak untuk ikut menghapusnya. Klik × di pojok kanan atas untuk membatalkan."
+          "UninstallDialogBody": "Simpan data pengguna milik “{}”?"
         },
         "Settings":
         {

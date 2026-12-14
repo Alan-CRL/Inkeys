@@ -1411,7 +1411,7 @@
           "PendingUninstall": "Extensia rulează și fișierele ei sunt în uz. Vor fi șterse după repornirea Inkeys.",
           "OperationFailed": "Operațiunea nu s-a finalizat. Detaliile au fost scrise în jurnal.",
           "UninstallDialogTitle": "Dezinstalare extensie",
-          "UninstallDialogBody": "Păstrați datele de utilizator (setări etc.) ale „{}”?\nAlegeți Da pentru a le păstra pentru o reinstalare viitoare sau Nu pentru a le șterge și pe ele. Faceți clic pe × din colțul din dreapta sus pentru a anula."
+          "UninstallDialogBody": "Păstrați datele de utilizator ale „{}”?"
         },
         "Settings":
         {

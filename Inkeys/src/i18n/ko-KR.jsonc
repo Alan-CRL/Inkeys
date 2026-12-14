@@ -1411,7 +1411,7 @@
           "PendingUninstall": "플러그인이 실행 중이어서 파일을 사용하고 있습니다. Inkeys를 다시 시작하면 파일이 삭제됩니다.",
           "OperationFailed": "작업을 완료하지 못했습니다. 자세한 내용은 로그에 기록되었습니다.",
           "UninstallDialogTitle": "플러그인 제거",
-          "UninstallDialogBody": "‘{}’의 사용자 데이터(설정 등)를 유지할까요?\n‘예’를 선택하면 유지되어 다시 설치할 때 그대로 사용되고, ‘아니요’를 선택하면 함께 삭제됩니다. 오른쪽 위의 ×를 누르면 제거를 취소합니다."
+          "UninstallDialogBody": "‘{}’의 사용자 데이터를 유지할까요?"
         },
         "Settings":
         {

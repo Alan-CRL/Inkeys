@@ -502,33 +502,42 @@ namespace Inkeys::Plugin::Host
 			return RemoveTreeNoFollow(directory, detail);
 		}
 
+		// 按卸载标记删掉一个内置第三方插件的文件；没有标记时什么都不做。返回是否删除成功。
+		bool ProcessUninstallMarker(const fs::path& directory, std::string_view id, bool atStartup)
+		{
+			std::error_code error;
+			if (fs::symlink_status(directory / UninstallMarkerName, error).type() != fs::file_type::regular) return false;
+			if (!IsPlainDirectory(directory)) return false;
+			std::string content;
+			const HANDLE file = CreateFileW((directory / UninstallMarkerName).c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+				OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+			if (file != INVALID_HANDLE_VALUE)
+			{
+				char buffer[32]{};
+				DWORD read = 0;
+				if (ReadFile(file, buffer, sizeof(buffer) - 1, &read, nullptr)) content.assign(buffer, read);
+				CloseHandle(file);
+			}
+			// 读不出内容时按保留数据处理：宁可多留数据，不误删用户的设置。
+			const bool keepData = content.empty() || content.rfind(UninstallKeepData, 0) == 0;
+			std::string detail;
+			if (RemoveBundledFiles(directory, keepData, detail))
+			{
+				Inkeys::Log::Info(Inkeys::Log::Module::Plugin, "已按上次的请求卸载插件 {}（{}）", id, keepData ? "保留数据" : "删除数据");
+				return true;
+			}
+			Inkeys::Log::Warn(Inkeys::Log::Module::Plugin, "按上次的请求卸载插件 {} 没有完成，{}：{}", id,
+				atStartup ? "稍后打开插件页时再试" : "下次再试", detail);
+			return false;
+		}
+
 		// 启动时处理卸载标记：插件运行中被卸载的，在这里（加载之前）删掉它的文件。不看总开关：只是删文件。
+		// 普通重启时新进程在旧进程隐藏窗口后就启动，旧进程可能还没退出：托管程序集到进程结束才释放，
+		// 这时删除会失败（拒绝访问），标记留着，由插件页的重扫再试（见 RetryUninstallMarkers）。
 		void ProcessUninstallMarkers(const fs::path& root)
 		{
 			for (const BundledPlugin& plugin : BundledPlugins())
-			{
-				const fs::path directory = root / plugin.id;
-				std::error_code error;
-				if (fs::symlink_status(directory / UninstallMarkerName, error).type() != fs::file_type::regular) continue;
-				if (!IsPlainDirectory(directory)) continue;
-				std::string content;
-				const HANDLE file = CreateFileW((directory / UninstallMarkerName).c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
-					OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-				if (file != INVALID_HANDLE_VALUE)
-				{
-					char buffer[32]{};
-					DWORD read = 0;
-					if (ReadFile(file, buffer, sizeof(buffer) - 1, &read, nullptr)) content.assign(buffer, read);
-					CloseHandle(file);
-				}
-				// 读不出内容时按保留数据处理：宁可多留数据，不误删用户的设置。
-				const bool keepData = content.empty() || content.rfind(UninstallKeepData, 0) == 0;
-				std::string detail;
-				if (RemoveBundledFiles(directory, keepData, detail))
-					Inkeys::Log::Info(Inkeys::Log::Module::Plugin, "已按上次的请求卸载插件 {}（{}）", plugin.id, keepData ? "保留数据" : "删除数据");
-				else
-					Inkeys::Log::Warn(Inkeys::Log::Module::Plugin, "按上次的请求卸载插件 {} 没有完成，下次启动再试：{}", plugin.id, detail);
-			}
+				(void)ProcessUninstallMarker(root / plugin.id, plugin.id, true);
 		}
 
 		// 插件本次运行中是否加载过（运行时里有它的记录）。加载过的 DLL 或程序集可能仍被占用，替换与删除都推迟到下次启动。
@@ -537,6 +546,25 @@ namespace Inkeys::Plugin::Host
 			const std::vector<RunStatus> running = RuntimeSnapshot();
 			return std::any_of(running.begin(), running.end(), [&](const RunStatus& status)
 				{ return !status.builtin && !status.developer && _stricmp(status.id.c_str(), std::string(id).c_str()) == 0; });
+		}
+
+		// 重扫时再试启动时没删掉的卸载标记：只处理本次运行中没加载过、也没有操作在进行的插件。
+		// 删除成功后撤掉取值表里的登记，与立即卸载一致。
+		void RetryUninstallMarkers(const fs::path& root)
+		{
+			for (const BundledPlugin& plugin : BundledPlugins())
+			{
+				const fs::path directory = root / plugin.id;
+				std::error_code error;
+				if (fs::symlink_status(directory / UninstallMarkerName, error).type() != fs::file_type::regular) continue;
+				const std::string id = plugin.id;
+				{
+					std::scoped_lock lock(hostMutex);
+					if (packageBusyIds.contains(id)) continue;
+				}
+				if (InUseThisSession(id)) continue;
+				if (ProcessUninstallMarker(directory, id, false)) GlobalSettingsStore().Remove(id);
+			}
 		}
 
 		// 把自带安装版写进 <插件目录>\.staged\；applyNow 为真时立即合入插件目录（Data\ 不动）。
@@ -619,7 +647,9 @@ namespace Inkeys::Plugin::Host
 				std::scoped_lock lock(hostMutex);
 				serial = ++scanSerial;
 			}
-			ScanResult found = ScanForDisplay(PluginRoot());
+			const fs::path root = PluginRoot();
+			RetryUninstallMarkers(root);
+			ScanResult found = ScanForDisplay(root);
 			// 设置项的声明与取值也在这条线程上读入，没加载的插件同样可以在设置页查看和修改。
 			// 已登记且声明没变的不会重读，内存里的取值保持不变。
 			// 与内置插件同 ID 的目录（不区分大小写，不论它是否另有阻止原因）不登记：它的取值文件归内置插件

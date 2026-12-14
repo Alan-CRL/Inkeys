@@ -1411,7 +1411,7 @@
           "PendingUninstall": "O plugin está em execução e seus arquivos estão em uso. Eles serão excluídos depois que o Inkeys for reiniciado.",
           "OperationFailed": "A operação não foi concluída. Os detalhes foram gravados no log.",
           "UninstallDialogTitle": "Desinstalar plugin",
-          "UninstallDialogBody": "Manter os dados de usuário (configurações etc.) de “{}”?\nEscolha Sim para mantê-los para uma futura reinstalação ou Não para excluí-los também. Clique no × no canto superior direito para cancelar."
+          "UninstallDialogBody": "Manter os dados de usuário de “{}”?"
         },
         "Settings":
         {

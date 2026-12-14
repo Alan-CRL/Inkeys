@@ -1411,7 +1411,7 @@
           "PendingUninstall": "插件正在运行，文件被占用。重启 Inkeys 后会删除它的文件。",
           "OperationFailed": "操作没有完成，详细信息已写入日志。",
           "UninstallDialogTitle": "卸载插件",
-          "UninstallDialogBody": "是否保留“{}”的用户数据（设置等）？\n选择“是”将保留，以后重新安装时沿用；选择“否”将一并删除。点击右上角的 × 取消卸载。"
+          "UninstallDialogBody": "是否保留“{}”的用户数据？"
         },
         "Settings":
         {

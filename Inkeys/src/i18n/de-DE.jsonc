@@ -1411,7 +1411,7 @@
           "PendingUninstall": "Das Plugin läuft und seine Dateien sind in Verwendung. Die Dateien werden nach einem Neustart von Inkeys gelöscht.",
           "OperationFailed": "Der Vorgang wurde nicht abgeschlossen. Details stehen im Protokoll.",
           "UninstallDialogTitle": "Plugin deinstallieren",
-          "UninstallDialogBody": "Benutzerdaten (Einstellungen usw.) von „{}“ behalten?\nMit „Ja“ bleiben sie für eine spätere Neuinstallation erhalten, mit „Nein“ werden sie ebenfalls gelöscht. Klicken Sie oben rechts auf ×, um abzubrechen."
+          "UninstallDialogBody": "Benutzerdaten von „{}“ behalten?"
         },
         "Settings":
         {

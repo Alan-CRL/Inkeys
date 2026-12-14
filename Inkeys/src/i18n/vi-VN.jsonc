@@ -1411,7 +1411,7 @@
           "PendingUninstall": "Tiện ích đang chạy và các tệp của nó đang được sử dụng. Các tệp sẽ bị xóa sau khi khởi động lại Inkeys.",
           "OperationFailed": "Thao tác chưa hoàn tất. Chi tiết đã được ghi vào nhật ký.",
           "UninstallDialogTitle": "Gỡ cài đặt tiện ích",
-          "UninstallDialogBody": "Giữ lại dữ liệu người dùng (thiết lập, v.v.) của “{}”?\nChọn Có để giữ lại cho lần cài đặt lại, hoặc Không để xóa luôn. Nhấn × ở góc trên bên phải để hủy."
+          "UninstallDialogBody": "Giữ lại dữ liệu người dùng của “{}”?"
         },
         "Settings":
         {
