@@ -27,3 +27,9 @@
 - 底部署名四行统一为 Body 字号、TextPrimary，不再加粗或用 Caption。`BeginCard` 圆角由 Overlay 8 DIP 改为 Control 4 DIP，与设置行、EDID 卡一致（赞助卡同步变化），并同步 rendering-and-ui 规范。无窗口测试改为检查四行署名整体位于问候语下方并留在卡片内。
 - 原生 ARM64 MSBuild 构建 Debug|ARM64 退出码 0；`--setting-font-pages-only` 退出码 0（本次未复现 HomeWARP 超时）。已查看 zh-CN 100% 浅色、ja-JP 150% 深色语言页快照。
 - `--setting-home-only` 首次运行在 `CheckVietnameseCaptionClipping`（scale 1.5 首帧）失败：海报多烘焙了正文字号，使该帧烘焙新字形时字图集重排、字形 UV 改变，而本帧已提交顶点仍是旧 UV，按 UV 匹配误报未绘制。测试改为先空跑一轮烘焙后再检查，产品绘制不受影响。重新构建后 `--setting-home-only` 退出码 0。
+
+## 2026-12-14 提示图标复原（Claude）
+
+- 用户实测发现提示行的蓝色 i 从实心变成了线框，且竖直方向偏上。Fluent System Icons Regular 不含任何填充字形，因此 `InfoTextAt` 改用 `DrawInfoBadge` 按旧 Segoe InfoSolid（U+F167）比例直接绘制：Accent 圆盘，圆径 0.9375 em；点与竖线用 `TextOnAccentPrimary`，等同旧字形镂空处在深浅主题下透出的底色。竖直方向改为按正文大写 H 的墨迹中线居中。FreeType 下字形重心比行槽中线低约 0.08 em，这就是原来偏上的原因。
+- 测试：附注用例改为检查强调色圆盘的尺寸；手掌橡皮页改为以竖线的 4 个 TextOnAccent 顶点定位紧随其后的正文。规范 settings-attention-notes 与对照表同步更新。
+- 原生 ARM64 构建退出码 0；`--setting-home-only`、`--setting-eraser-only` 退出码 0；`INKEYS_FONT_PAGE_LOCALE=zh-CN INKEYS_FONT_PAGE_SCALE=150 --setting-font-pages-only` 退出码 0，深浅主题快照中实心 i 与中文正文竖直对齐。

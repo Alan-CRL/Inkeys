@@ -98,6 +98,6 @@
 | U+EDC6 | PenWorkspace | `pen_20` | U+E8D7 | 7 |
 | U+EE56 | PenPalette | `signature_20` | U+F6DC | 1 |
 | U+EF1F | BackgroundToggle | `color_background_20` | U+F2F7 | 1 |
-| U+F167 | InfoSolid | `info_20` | U+F4A3 | 1 |
+| U+F167 | InfoSolid | 直接绘制（无填充字形） | — | 1 |
 | U+F259 | ExploitProtectionSettings | `window_settings_20` | U+EE7D | 1 |
 | U+F2B7 | LocaleLanguage | `translate_20` | U+F833 | 1 |
