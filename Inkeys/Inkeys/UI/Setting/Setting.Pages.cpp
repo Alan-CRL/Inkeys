@@ -111,7 +111,7 @@ namespace Inkeys::UI::Setting::Design
 		{
 			const auto& palette = GetPalette();
 			const int start = draw->VtxBuffer.Size;
-			draw->AddRectFilled(origin, {origin.x+width,origin.y+height}, palette.heroFill, Pixels(8));
+			draw->AddRectFilled(origin, {origin.x+width,origin.y+height}, palette.heroFill, Pixels(4));
 			// 仅着色本横幅的圆角顶点，保留抗锯齿 alpha；不会溢出到页面背景。
 			for (int i = start; i < draw->VtxBuffer.Size; ++i)
 			{
@@ -127,7 +127,7 @@ namespace Inkeys::UI::Setting::Design
 				}
 				v.col = color;
 			}
-			draw->AddRect(origin, {origin.x+width,origin.y+height}, palette.heroStroke, Pixels(8));
+			draw->AddRect(origin, {origin.x+width,origin.y+height}, palette.heroStroke, Pixels(4));
 		}
 
 		bool HomePointerAllowed(const HomeMotionState& motion)

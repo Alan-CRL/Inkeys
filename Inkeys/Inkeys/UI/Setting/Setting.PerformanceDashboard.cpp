@@ -22,7 +22,7 @@ namespace Inkeys::UI::Setting::Design
 		using namespace Inkeys::Drawing::Draw3::DevicePerformance;
 
 		constexpr float kPaddingDip = 20.0F;
-		constexpr float kRadiusDip = 8.0F;
+		constexpr float kRadiusDip = 4.0F;
 		constexpr float kHeaderHeightDip = 32.0F;
 		constexpr float kRowHeightDip = 32.0F;
 		constexpr float kValueTweenSeconds = 0.35F;

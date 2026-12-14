@@ -2310,12 +2310,12 @@ namespace Inkeys::UI::Setting::Design
 						if (group.changed) *group.changed = true;
 					}
 					const bool selected = group.selectedIndex && *group.selectedIndex == static_cast<int>(index);
-					draw->AddRectFilled(origin, end, ImGui::IsItemHovered() ? palette.rowHover : palette.cardSecondary, Pixels(8));
-					draw->AddRect(origin, end, palette.stroke, Pixels(8));
+					draw->AddRectFilled(origin, end, ImGui::IsItemHovered() ? palette.rowHover : palette.cardSecondary, Pixels(4));
+					draw->AddRect(origin, end, palette.stroke, Pixels(4));
 					if (selected) draw->AddRect({ origin.x - Pixels(3), origin.y - Pixels(3) },
-						{ end.x + Pixels(3), end.y + Pixels(3) }, palette.accent, Pixels(10), 0, Pixels(2));
+						{ end.x + Pixels(3), end.y + Pixels(3) }, palette.accent, Pixels(7), 0, Pixels(2));
 					if (ImGui::IsItemFocused()) draw->AddRect({ origin.x + Pixels(2), origin.y + Pixels(2) },
-						{ end.x - Pixels(2), end.y - Pixels(2) }, palette.textPrimary, Pixels(6));
+						{ end.x - Pixels(2), end.y - Pixels(2) }, palette.textPrimary, Pixels(2));
 					if (item.preview) item.preview({ origin.x, origin.y, end.x, end.y });
 					const float labelWidth = (std::min)(Pixels(72), TextWidth(item.label.c_str(), ImFluentTextStyle_Caption));
 					TextAt(item.label.c_str(), { origin.x + (Pixels(72) - labelWidth) * 0.5F, end.y + Pixels(6) },
