@@ -1338,7 +1338,8 @@
           "Blocked": "Cannot load",
           "AutoDisabled": "Automatically disabled",
           "RuntimeFailed": "Failed to load",
-          "Quarantined": "Stopped after a runtime error"
+          "Quarantined": "Stopped after a runtime error",
+          "NotInstalled": "Not installed"
         },
         "Reason":
         {
@@ -1383,14 +1384,34 @@
           "Sdk": "SDK version",
           "MinHost": "Minimum Inkeys version",
           "Capabilities": "Requested capabilities",
-          "Folder": "Location"
+          "Folder": "Location",
+          "PackageTitle": "Plugin installation",
+          "PackageNotInstalled": "Inkeys includes an installable copy of this plugin. Install it to be able to enable it.",
+          "PackageInstalled": "Uninstalling removes the plugin's program files, and you can choose whether to keep its user data. Upgrading or downgrading replaces the local version with the one included in Inkeys and keeps the user data.",
+          "Install": "Install",
+          "Uninstall": "Uninstall",
+          "Upgrade": "Upgrade",
+          "Downgrade": "Downgrade",
+          "Working": "Working…",
+          "BundledTitle": "Bundled third-party plugin",
+          "BundledVersion": "Included version",
+          "LocalVersion": "Local version",
+          "BundledNote": "The local version is the one that runs. The plugin may update itself to a version newer than the included one, so Inkeys never overwrites the local version automatically.",
+          "PendingUpdateTitle": "The update takes effect on the next start",
+          "PendingUpdate": "The plugin folder contains an update waiting to be applied. It takes effect after Inkeys restarts.",
+          "PendingUninstallTitle": "Will be uninstalled on the next start",
+          "PendingUninstall": "The plugin is running and its files are in use. Its files will be deleted after Inkeys restarts.",
+          "OperationFailed": "The operation did not complete. Details have been written to the log.",
+          "UninstallDialogTitle": "Uninstall plugin",
+          "UninstallDialogBody": "Keep the user data (settings and so on) of “{}”?\nChoose Yes to keep it for a future reinstall, or No to delete it as well. Click × in the top-right corner to cancel."
         },
         "Settings":
         {
           "Empty": "This plugin has no settings.",
           "BuiltinConflict": "This folder has the same ID as a built-in plugin. Change its settings in the built-in plugin.",
           "InvalidTitle": "This plugin's settings cannot be shown",
-          "Invalid": "The plugin's settings declaration file contains errors, so its settings cannot be shown for now. The plugin's other features are not affected. Contact the plugin's author."
+          "Invalid": "The plugin's settings declaration file contains errors, so its settings cannot be shown for now. The plugin's other features are not affected. Contact the plugin's author.",
+          "NotInstalled": "Install this plugin to change its settings."
         }
       },
       "PPTHelper":

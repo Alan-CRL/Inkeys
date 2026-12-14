@@ -528,9 +528,6 @@
     <ClInclude Include="Inkeys\Helper\FailedCleanupRealCases.h">
       <Filter>Modules\Inkeys\Helper</Filter>
     </ClInclude>
-    <ClInclude Include="Inkeys\Plugin\Builtin\IslandCaller\NamedPipe.h">
-      <Filter>Modules\Inkeys\Plugin</Filter>
-    </ClInclude>
     <ClInclude Include="Inkeys\Plugin\Builtin\BuiltinEntries.h">
       <Filter>Modules\Inkeys\Plugin</Filter>
     </ClInclude>
@@ -2000,9 +1997,6 @@
     <ClCompile Include="Inkeys\Plugin\Plugin.Builtin.cpp">
       <Filter>Modules\Inkeys\Plugin</Filter>
     </ClCompile>
-    <ClCompile Include="Inkeys\Plugin\Builtin\IslandCaller\IslandCaller.cpp">
-      <Filter>Modules\Inkeys\Plugin</Filter>
-    </ClCompile>
     <ClCompile Include="Inkeys\UI\StartupPreview\StartupPreview.State.cppm">
       <Filter>Modules\Inkeys\UI\StartupPreview</Filter>
     </ClCompile>
@@ -3360,15 +3354,6 @@
       <Filter>资源文件</Filter>
     </None>
     <None Include="src\UI\compClassSwap.svg">
-      <Filter>资源文件</Filter>
-    </None>
-    <None Include="Inkeys\Plugin\Builtin\IslandCaller\plugin.json">
-      <Filter>资源文件</Filter>
-    </None>
-    <None Include="Inkeys\Plugin\Builtin\IslandCaller\settings.json">
-      <Filter>资源文件</Filter>
-    </None>
-    <None Include="Inkeys\Plugin\Builtin\IslandCaller\icons\call.svg">
       <Filter>资源文件</Filter>
     </None>
     <None Include="PluginBootstrap\Inkeys.PluginBootstrap.csproj">

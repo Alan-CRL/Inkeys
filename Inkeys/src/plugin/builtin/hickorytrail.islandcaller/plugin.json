@@ -1,4 +1,5 @@
 {
+  "$schema": "../SDK/schema/plugin.schema.json",
   "manifestVersion": 1,
   "id": "hickorytrail.islandcaller",
   "name": "IslandCaller",

@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -65,6 +66,7 @@ namespace Inkeys::UI::Setting::Plugins
 			case Host::ItemState::AutoDisabled: return IA(state.AutoDisabled);
 			case Host::ItemState::RuntimeFailed: return IA(state.RuntimeFailed);
 			case Host::ItemState::Quarantined: return IA(state.Quarantined);
+			case Host::ItemState::NotInstalled: return IA(state.NotInstalled);
 			default: return IA(state.Disabled);
 			}
 		}
@@ -495,7 +497,7 @@ namespace Inkeys::UI::Setting::Plugins
 	}
 
 	void DrawDetail(const std::string& pluginId, void (*queueWrite)(), ShellOpen shellOpen,
-		QueueSettingsWrite queueSettingsWrite)
+		QueueSettingsWrite queueSettingsWrite, QueuePackageAction queuePackageAction)
 	{
 		const auto& keys = Keys();
 		const auto& detail = keys.Detail;
@@ -508,7 +510,8 @@ namespace Inkeys::UI::Setting::Plugins
 		if (frame != detailTab.lastFrame + 1 || detailTab.key != pluginId)
 		{
 			detailTab.key = pluginId;
-			detailTab.selected = 0;
+			// 没安装的内置第三方插件没有可改的设置，直接打开“插件属性”（安装按钮在那里）。
+			detailTab.selected = item->installed ? 0 : 1;
 		}
 		detailTab.lastFrame = frame;
 
@@ -545,14 +548,61 @@ namespace Inkeys::UI::Setting::Plugins
 				Design::Text(IA(keys.Settings.BuiltinConflict).c_str(), ImFluentTextStyle_Body, Design::TextSecondary);
 				return;
 			}
+			// 设置取值属于本地安装：没安装时只给一句说明。
+			if (!item->installed)
+			{
+				Design::Text(IA(keys.Settings.NotInstalled).c_str(), ImFluentTextStyle_Body, Design::TextSecondary);
+				return;
+			}
 			// 插件声明的设置项。插件没加载时也可以查看和修改，只是没有通知，它下次加载时读到新值。
 			DrawSettings(item->id, queueSettingsWrite);
 			return;
 		}
 
 		// ---- 插件属性 ----
-		// 开发加载的条目不走启用列表，内置插件没有启用开关，都不提供开关。
-		if (!item->developer && !item->builtin)
+		if (item->bundled)
+		{
+			// 自带版本与本地版本：运行的始终是本地版本，宿主不会自动用自带版本覆盖。
+			std::string versions = IA(detail.BundledVersion) + " " + (item->bundledVersion.empty() ? "-" : item->bundledVersion)
+				+ "  ·  " + IA(detail.LocalVersion) + " " + (item->installed ? (item->version.empty() ? "-" : item->version) : IA(keys.State.NotInstalled));
+			versions += "\n" + IA(detail.BundledNote);
+			Design::Notice("##bundled-versions", IA(detail.BundledTitle).c_str(), versions.c_str(), ImFluentInfoSeverity_Informational);
+			if (item->pendingUninstall)
+				Design::Notice("##bundled-pending-uninstall", IA(detail.PendingUninstallTitle).c_str(), IA(detail.PendingUninstall).c_str(),
+					ImFluentInfoSeverity_Informational);
+			else if (item->pendingUpdate)
+				Design::Notice("##bundled-pending-update", IA(detail.PendingUpdateTitle).c_str(), IA(detail.PendingUpdate).c_str(),
+					ImFluentInfoSeverity_Informational);
+
+			// 操作按钮：没安装时只有“安装”；装好后同一位置换成“卸载”，版本不同时再加“升级”或“降级”。
+			// 已请求卸载时不再给操作；进行中时按钮置灰。
+			const bool busy = item->packageBusy;
+			const std::string working = busy ? IA(detail.Working) : std::string();
+			const char* note = busy ? working.c_str() : nullptr;
+			std::optional<PackageAction> action;
+			if (!item->installed)
+			{
+				if (Design::ButtonGroupRow("##bundled-package", IA(detail.PackageTitle).c_str(), IA(detail.PackageNotInstalled).c_str(),
+					"\ue896", { { "install", IA(detail.Install), true, busy } }, note) == 0) action = PackageAction::Install;
+			}
+			else if (!item->pendingUninstall)
+			{
+				const int clicked = item->bundledComparison == 0
+					? Design::ButtonGroupRow("##bundled-package", IA(detail.PackageTitle).c_str(), IA(detail.PackageInstalled).c_str(),
+						"\ue896", { { "uninstall", IA(detail.Uninstall), false, busy } }, note)
+					: Design::ButtonGroupRow("##bundled-package", IA(detail.PackageTitle).c_str(), IA(detail.PackageInstalled).c_str(),
+						"\ue896", { { "uninstall", IA(detail.Uninstall), false, busy },
+							{ "replace", IA(item->bundledComparison > 0 ? detail.Upgrade : detail.Downgrade), true, busy } }, note);
+				if (clicked == 0) action = PackageAction::Uninstall;
+				else if (clicked == 1) action = PackageAction::Replace;
+			}
+			// 先标为“进行中”（防止连点），再交给后台队列；已在进行时什么都不做。
+			if (action && queuePackageAction && Host::BeginPackageOperation(item->id))
+				queuePackageAction(*action, item->id, item->name);
+		}
+
+		// 开发加载的条目不走启用列表，内置插件没有启用开关，都不提供开关；内置第三方插件没安装或已请求卸载时也不提供。
+		if (!item->developer && !item->builtin && item->installed && !item->pendingUninstall)
 		{
 			bool enabled = item->enabled;
 			if (Design::ToggleRow("##third-party-plugin-enable", IA(detail.EnableTitle).c_str(),
@@ -586,11 +636,34 @@ namespace Inkeys::UI::Setting::Plugins
 			for (const std::string& capability : item->capabilities) joined += (joined.empty() ? "" : ", ") + capability;
 			InfoRow("##third-party-info-capabilities", IA(detail.Capabilities), joined, "");
 		}
-		// 内置插件的代码与资源在 Inkeys.exe 里，不显示插件目录（它的 Data 目录只在要用时才建）。
-		if (!item->builtin && Design::ButtonRow("##third-party-info-folder", IA(detail.Folder).c_str(), Narrow(item->directory).c_str(),
+		// 内置插件的代码与资源在 Inkeys.exe 里，不显示插件目录（它的 Data 目录只在要用时才建）；没安装的也没有目录。
+		if (!item->builtin && item->installed && Design::ButtonRow("##third-party-info-folder", IA(detail.Folder).c_str(), Narrow(item->directory).c_str(),
 			"", IA(keys.Open).c_str()))
 		{
 			if (!item->directory.empty()) shellOpen(item->directory);
 		}
+	}
+
+	PackageOutcome RunPackageAction(PackageAction action, const std::string& pluginId, bool keepData)
+	{
+		Host::PackageResult result;
+		switch (action)
+		{
+		case PackageAction::Install: result = Host::InstallBundled(pluginId); break;
+		case PackageAction::Replace: result = Host::ReplaceWithBundled(pluginId); break;
+		case PackageAction::Uninstall: result = Host::UninstallBundled(pluginId, keepData); break;
+		}
+		PackageOutcome outcome;
+		outcome.ok = result.ok;
+		outcome.deferred = result.deferred;
+		outcome.detail = std::move(result.detail);
+		// 安装会启用它，卸载会先关掉它（即使删除失败也已关掉），都改了启用列表。
+		outcome.needsConfigWrite = action != PackageAction::Replace;
+		return outcome;
+	}
+
+	void CancelPackageAction(const std::string& pluginId)
+	{
+		Host::CancelPackageOperation(pluginId);
 	}
 }

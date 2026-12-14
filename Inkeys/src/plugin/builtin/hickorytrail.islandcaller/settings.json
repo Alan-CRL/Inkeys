@@ -1,4 +1,5 @@
 {
+  "$schema": "../SDK/schema/settings.schema.json",
   "version": 1,
   "items": [
     {

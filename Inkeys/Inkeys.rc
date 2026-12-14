@@ -498,14 +498,26 @@ COMPCLASSSWAP           UI                      "src\\UI\\compClassSwap.svg"
 //
 // RCDATA
 //
-// 内置插件的清单、设置声明与图标，资源名与 Inkeys\Plugin\Plugin.Builtin.cpp 的内置插件表一致。
+// 内置第三方插件的安装版（外部仓库编译打包后放在 src\plugin\builtin\<插件 ID>\），用户在插件页点“安装”时才释放。
+// 资源名与 Inkeys\Plugin\Plugin.Builtin.cpp 的内置第三方插件表一致。DLL 只嵌入本架构的一份：
+// 平台宏 INKEYS_RC_PLATFORM_<平台> 由 Inkeys.vcxproj 的 ResourceCompile 设置。
 //
 
-PLUGIN_ISLANDCALLER_MANIFEST  RCDATA                  "Inkeys\\Plugin\\Builtin\\IslandCaller\\plugin.json"
+BUNDLED_ISLANDCALLER_MANIFEST RCDATA                  "src\\plugin\\builtin\\hickorytrail.islandcaller\\plugin.json"
 
-PLUGIN_ISLANDCALLER_SETTINGS  RCDATA                  "Inkeys\\Plugin\\Builtin\\IslandCaller\\settings.json"
+BUNDLED_ISLANDCALLER_SETTINGS RCDATA                  "src\\plugin\\builtin\\hickorytrail.islandcaller\\settings.json"
 
-PLUGIN_ISLANDCALLER_ICON_CALL RCDATA                  "Inkeys\\Plugin\\Builtin\\IslandCaller\\icons\\call.svg"
+BUNDLED_ISLANDCALLER_ICON_CALL RCDATA                 "src\\plugin\\builtin\\hickorytrail.islandcaller\\icons\\call.svg"
+
+#if defined(INKEYS_RC_PLATFORM_Win32)
+BUNDLED_ISLANDCALLER_DLL      RCDATA                  "src\\plugin\\builtin\\hickorytrail.islandcaller\\bin\\x86\\IslandCaller.dll"
+#elif defined(INKEYS_RC_PLATFORM_x64)
+BUNDLED_ISLANDCALLER_DLL      RCDATA                  "src\\plugin\\builtin\\hickorytrail.islandcaller\\bin\\x64\\IslandCaller.dll"
+#elif defined(INKEYS_RC_PLATFORM_ARM64)
+BUNDLED_ISLANDCALLER_DLL      RCDATA                  "src\\plugin\\builtin\\hickorytrail.islandcaller\\bin\\arm64\\IslandCaller.dll"
+#else
+#error "INKEYS_RC_PLATFORM_<Platform> is not defined (see Inkeys.vcxproj ResourceCompile)"
+#endif
 
 // 托管插件的引导程序集与它的 runtimeconfig.json：由 Inkeys.vcxproj 的 BuildPluginBootstrap 目标在资源编译之前生成，
 // 资源名与 Inkeys\Plugin\Plugin.Managed.cpp 一致。

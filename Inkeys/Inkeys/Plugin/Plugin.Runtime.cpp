@@ -2262,70 +2262,38 @@ namespace Inkeys::Plugin
 			}
 		}
 
-		// 内置插件：与宿主胶合层一样，由资源里的清单判定，按“第三方插件总开关关闭”规划加载，排在示例插件前面。
-		// 它的插件目录在自检目录旁边（root\<ID>），启动时不创建。
-		constexpr std::string_view builtinId = "hickorytrail.islandcaller";
-		std::vector<CatalogEntry> builtins = InspectBuiltinPlugins(options.root, environment);
-		std::vector<CatalogEntry> noThirdParty;
-		const StartupLoadPlan builtinPlan = PlanStartupLoad(builtins, noThirdParty, { entry->id }, false);
-		const auto builtinEntry = std::find_if(builtins.begin(), builtins.end(),
-			[&](const CatalogEntry& candidate) { return candidate.id == builtinId; });
-		const BuiltinPlugin* builtinPlugin = FindBuiltinPlugin(builtinId);
-		const bool builtinReady = builtinEntry != builtins.end() && builtinPlugin && builtinEntry->blocker == Blocker::None
-			&& builtinEntry->hasCode && builtinEntry->manifest && !builtinEntry->manifest->settings.empty();
-		check(builtinReady && builtinPlan.builtin == std::vector<std::string>{ std::string(builtinId) } && builtinPlan.thirdParty.empty(),
-			"the built-in plugin manifest resource passes the checks and is planned with the third-party switch off");
-		// 同名：自检目录旁边若有与内置插件同 ID 的第三方目录（例如以前装过的第三方版），按总开关打开、全部启用来规划，
-		// 它也必须标为“与内置插件同名”、不进加载顺序。没有这样的目录时跳过。
+		// 内置插件表现在为空：IslandCaller 已改为内置第三方插件。
+		check(BuiltinPlugins().empty() && InspectBuiltinPlugins(options.root, environment).empty(), "the built-in plugin table is empty");
+		// 内置第三方插件：把嵌入的安装版释放到临时目录里一个只有 Data 的插件目录（模拟内置时期留下的数据），
+		// 走与“安装”相同的暂存合入；合入后清单与本架构的 DLL 都要能通过检查，Data 原样保留。
+		for (const BundledPlugin& bundled : BundledPlugins())
 		{
-			std::vector<CatalogEntry> siblings = ScanPlugins(options.root, environment);
-			std::vector<std::string> allIds;
-			for (const CatalogEntry& sibling : siblings) allIds.push_back(sibling.id);
-			if (std::find(allIds.begin(), allIds.end(), builtinId) != allIds.end())
+			std::error_code tempError;
+			const fs::path tempRoot = fs::temp_directory_path(tempError) / (L"inkeys-bundled-selftest-" + std::to_wstring(GetCurrentProcessId()));
+			const fs::path directory = tempRoot / bundled.id;
+			fs::remove_all(tempRoot, tempError);
+			fs::create_directories(directory / DataDirectoryName, tempError);
+			const fs::path keep = directory / DataDirectoryName / L"keep.txt";
+			{ std::ofstream(keep, std::ios::binary) << "keep"; }
+			std::string detail;
+			const bool written = WriteBundledPackage(bundled, directory / StagedDirectoryName, detail);
+			const StagedResult applied = written ? ApplyStagedUpdate(directory, detail) : StagedResult::Rejected;
+			const auto inspected = InspectPluginDirectory(directory, environment);
+			const bool entryOk = inspected && inspected->blocker == Blocker::None && inspected->hasCode && !inspected->entryPath.empty()
+				&& ReadPeArchitecture(inspected->entryPath) == environment.architecture;
+			bool settingsOk = true;
+			if (inspected && inspected->manifest && !inspected->manifest->settings.empty())
 			{
-				const StartupLoadPlan withThirdParty = PlanStartupLoad(builtins, siblings, allIds, true);
-				const auto same = std::find_if(siblings.begin(), siblings.end(),
-					[&](const CatalogEntry& sibling) { return sibling.id == builtinId; });
-				check(same->blocker == Blocker::BuiltinConflict
-					&& std::find(withThirdParty.thirdParty.begin(), withThirdParty.thirdParty.end(), builtinId) == withThirdParty.thirdParty.end()
-					&& withThirdParty.builtin == std::vector<std::string>{ std::string(builtinId) },
-					"a third-party directory with the built-in id is blocked as a same-id conflict and not planned");
+				const auto declaration = SelfTestReadFile(directory / fs::path(inspected->manifest->settings).make_preferred());
+				settingsOk = declaration && ParseSettingsDeclaration(*declaration).declaration.has_value();
 			}
+			const std::string message = "the bundled package installs into a Data-only directory and passes the directory checks"
+				" with this architecture's DLL" + (detail.empty() ? std::string() : " (" + detail + ")");
+			check(written && applied == StagedResult::Applied && entryOk && settingsOk && fs::exists(keep, tempError)
+				&& !fs::exists(directory / StagedDirectoryName, tempError), message.c_str());
+			fs::remove_all(tempRoot, tempError);
 		}
 		std::vector<LoadRequest> requests;
-		bool builtinDirectoryExisted = true;
-		if (builtinReady)
-		{
-			std::error_code existsError;
-			builtinDirectoryExisted = fs::exists(builtinEntry->directory, existsError);
-			const auto declaration = ReadBuiltinFile(*builtinPlugin, builtinEntry->manifest->settings);
-			const auto outcome = declaration
-				? settings.LoadFromText(builtinEntry->id, builtinEntry->directory, builtinEntry->manifest->settings, *declaration, true)
-				: SettingsStore::LoadOutcome{};
-			const SettingsView builtinView = settings.View(builtinEntry->id, "zh-CN");
-			check(declaration && outcome.error == SettingsDeclarationError::None && builtinView.Valid() && builtinView.items.size() == 1
-				&& builtinView.items[0].id == "count",
-				"the built-in settings declaration loads from the resource text");
-			// 取值仍在 root\<ID>\Data\settings.json，与同名的第三方目录共用：那里已有的值要被内置插件读到。
-			if (const auto stored = SelfTestReadFile(builtinEntry->directory / DataDirectoryName / SettingsValuesFileName); stored && declaration)
-			{
-				bool same = false;
-				if (const auto parsed = ParseSettingsDeclaration(*declaration); parsed.declaration)
-				{
-					const SettingValues values = ParseSettingValues(*parsed.declaration, *stored);
-					same = !values.empty() && std::all_of(values.begin(), values.end(), [&](const auto& item)
-					{
-						SettingValue current;
-						return settings.Get(builtinEntry->id, item.first, SettingValueKind::None, current) == SettingsResult::Ok
-							&& current == item.second;
-					});
-				}
-				check(same, "values already saved in the same-id Data directory are read by the built-in plugin");
-			}
-			LoadRequest request{ builtinEntry->id, builtinEntry->directory, {}, false };
-			request.builtin = builtinPlugin;
-			requests.push_back(std::move(request));
-		}
 		{
 			LoadRequest request{ entry->id, entry->directory, entry->entryPath, true };
 			request.managed = managed;
@@ -2346,17 +2314,9 @@ namespace Inkeys::Plugin
 		check((GetModuleHandleW(L"coreclr.dll") != nullptr) == managed && (GetModuleHandleW(L"hostfxr.dll") != nullptr) == managed
 			&& Managed::RuntimeStarted() == managed,
 			managed ? "the .NET runtime is started for the managed plugin" : "no .NET runtime (hostfxr / coreclr) is loaded without a managed plugin");
-		check(statusOf(builtinId, true) && statusOf(builtinId, true)->state == RunState::Loaded,
-			"the built-in plugin loads without LoadLibrary and its startup callback succeeds");
 
 		// 主栏组件：示例插件在启动回调里注册两个组件，一个 SVG 图标、一个 PNG 图标。
 		BarComponentCatalog& catalog = GlobalBarCatalog();
-		// 内置插件在启动回调里注册一个按钮，图标取自资源。
-		{
-			const auto call = catalog.Find(MakeBarComponentId(std::string(builtinId), "call"));
-			check(call && call->pluginId == builtinId && call->icon.kind == BarIconKind::Svg && !call->title.empty(),
-				"the built-in plugin registers its bar component with the svg icon from the resource");
-		}
 		const auto ownedComponents = [&]
 		{
 			std::vector<BarComponent> owned;
@@ -2586,14 +2546,6 @@ namespace Inkeys::Plugin
 				"policy tokens are revoked automatically when the plugin stops and the token handle fails afterwards");
 		}
 		if (!flagsPreexisted) fs::remove(annotationFlag, flagError);
-		if (builtinReady)
-		{
-			std::error_code existsError;
-			check(statusOf(builtinId, true) && statusOf(builtinId, true)->state == RunState::Stopped
-				&& !catalog.Find(MakeBarComponentId(std::string(builtinId), "call"))
-				&& (builtinDirectoryExisted || !fs::exists(builtinEntry->directory, existsError)),
-				"the built-in plugin stops within the limit, its component is removed and its directory was not created");
-		}
 		if (declared)
 		{
 			const auto greeting = settingRow("greeting");

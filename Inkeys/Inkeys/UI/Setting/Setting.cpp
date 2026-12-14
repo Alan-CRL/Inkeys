@@ -1037,6 +1037,9 @@ namespace
 		StartAutomaticUpdate,
 		// 把某个第三方插件的设置项取值写盘，value 为插件 ID；写出的是执行时刻取值表里最新的值。
 		WritePluginSettings,
+		// 内置第三方插件的安装、升级/降级或卸载：value 为插件 ID，pluginAction 为操作，text 为插件名（卸载确认框用）。
+		// dialogText 依次为：提示框标题、确定、失败说明、卸载框标题、卸载框正文（含 {}）、是、否。
+		PluginPackage,
 	};
 
 	struct SettingBusinessCommand
@@ -1059,6 +1062,7 @@ namespace
 		I18n::TextSnapshot dialogText;
 		Inkeys::Business::DesktopShortcut::Kind shortcutKind = Inkeys::Business::DesktopShortcut::Kind::App;
 		int crashTest = 0; // 0 野指针、1 模拟绘制致命错误、2 模拟界面卡死
+		Inkeys::UI::Setting::Plugins::PackageAction pluginAction = Inkeys::UI::Setting::Plugins::PackageAction::Install;
 		chrono::steady_clock::time_point windowSnapshotDue{};
 	};
 
@@ -1448,6 +1452,53 @@ namespace
 				return true;
 			case SettingBusinessKind::WritePluginSettings:
 				return Inkeys::UI::Setting::Plugins::FlushSettings(command.value);
+			case SettingBusinessKind::PluginPackage:
+			{
+				namespace Plugins = Inkeys::UI::Setting::Plugins;
+				const auto& text = command.dialogText.text;
+				const auto settingOwner = Inkeys::Window::GetService().Handle(Inkeys::Window::WindowRole::Setting);
+				bool keepData = true;
+				if (command.pluginAction == Plugins::PackageAction::Uninstall)
+				{
+					// 是否保留用户数据：“是”保留、“否”一并删除；右上角 × 取消卸载。
+					wstring body = text[4];
+					if (const size_t at = body.find(L"{}"); at != wstring::npos) body.replace(at, 2, command.text);
+					auto request = Inkeys::UI::MessageBox::MakeYesNoRequest(text[3].c_str(), body.c_str());
+					request.language = command.dialogText.language;
+					request.cancellation = token;
+					request.labels.yes = text[5].c_str();
+					request.labels.no = text[6].c_str();
+					request.showCloseButton = true;
+					request.dismissEnabled = true;
+					request.dismissResult = Inkeys::UI::MessageBox::Result::Dismissed;
+					request.owner = settingOwner;
+					request.requireOwner = true;
+					request.fallback.modality = Inkeys::UI::MessageBox::SystemModality::System;
+					const auto answer = Inkeys::UI::MessageBox::Show(request);
+					if (token.stop_requested() || (answer != Inkeys::UI::MessageBox::Result::Yes
+						&& answer != Inkeys::UI::MessageBox::Result::No))
+					{
+						Plugins::CancelPackageAction(command.value);
+						return true;
+					}
+					keepData = answer == Inkeys::UI::MessageBox::Result::Yes;
+				}
+				const Plugins::PackageOutcome outcome = Plugins::RunPackageAction(command.pluginAction, command.value, keepData);
+				if (outcome.needsConfigWrite) (void)Inkeys::config.Write();
+				if (outcome.ok || token.stop_requested()) return true;
+				// 失败：说明加原因，用提示框告诉用户（详细经过在日志里）。
+				wstring message = text[2];
+				if (!outcome.detail.empty()) message += L"\n" + utf8ToUtf16(outcome.detail);
+				auto request = Inkeys::UI::MessageBox::MakeOkRequest(text[0].c_str(), message.c_str());
+				request.language = command.dialogText.language;
+				request.cancellation = token;
+				request.labels.ok = text[1].c_str();
+				request.owner = settingOwner;
+				request.requireOwner = true;
+				request.fallback.modality = Inkeys::UI::MessageBox::SystemModality::System;
+				(void)Inkeys::UI::MessageBox::Show(request);
+				return true;
+			}
 			}
 			return false;
 		}
@@ -1624,6 +1675,24 @@ namespace
 	{
 		SettingBusinessCommand command{ SettingBusinessKind::ConfirmCrashTest, std::move(message) };
 		command.crashTest = crashTest;
+		QueueBusiness(std::move(command));
+	}
+
+	// 内置第三方插件的操作：在渲染线程上冻结确认框与失败提示的文案，交给后台队列执行。
+	void QueuePluginPackage(Inkeys::UI::Setting::Plugins::PackageAction action, const std::string& pluginId,
+		const std::string& pluginName)
+	{
+		SettingBusinessCommand command;
+		command.kind = SettingBusinessKind::PluginPackage;
+		command.value = pluginId;
+		command.text = utf8ToUtf16(pluginName);
+		command.pluginAction = action;
+		const auto& detail = I18nKey.SettingsUI.PlugIn.ThirdParty.Detail;
+		command.dialogText.text = { L"Inkeys Tips", L"OK", L"The operation did not complete.", L"Uninstall plugin",
+			L"Keep the user data of {}?", L"Yes", L"No" };
+		(void)I18n::capture({ I18nKey.Dialogs.Common.TipsTitle, I18nKey.Dialogs.Common.OK, detail.OperationFailed,
+			detail.UninstallDialogTitle, detail.UninstallDialogBody, I18nKey.Dialogs.Common.Yes, I18nKey.Dialogs.Common.No },
+			command.dialogText);
 		QueueBusiness(std::move(command));
 	}
 
@@ -4917,7 +4986,7 @@ SettingSessionCoroutine RunSettingSession()
 								command.kind = SettingBusinessKind::WritePluginSettings;
 								command.value = pluginId;
 								QueueBusiness(std::move(command));
-							});
+							}, QueuePluginPackage);
 						break;
 					}
 

@@ -1338,7 +1338,8 @@
           "Blocked": "불러올 수 없음",
           "AutoDisabled": "자동으로 사용 중지됨",
           "RuntimeFailed": "불러오지 못함",
-          "Quarantined": "실행 중 오류가 발생하여 중지됨"
+          "Quarantined": "실행 중 오류가 발생하여 중지됨",
+          "NotInstalled": "설치 안 됨"
         },
         "Reason":
         {
@@ -1383,14 +1384,34 @@
           "Sdk": "SDK 버전",
           "MinHost": "최소 Inkeys 버전",
           "Capabilities": "요청한 기능",
-          "Folder": "폴더 위치"
+          "Folder": "폴더 위치",
+          "PackageTitle": "플러그인 설치",
+          "PackageNotInstalled": "Inkeys에 이 플러그인의 설치본이 포함되어 있습니다. 설치하면 사용 설정할 수 있습니다.",
+          "PackageInstalled": "제거하면 플러그인의 프로그램 파일이 삭제되며, 사용자 데이터를 유지할지 선택할 수 있습니다. 업그레이드 또는 다운그레이드하면 로컬 버전이 Inkeys에 포함된 버전으로 바뀌고 사용자 데이터는 유지됩니다.",
+          "Install": "설치",
+          "Uninstall": "제거",
+          "Upgrade": "업그레이드",
+          "Downgrade": "다운그레이드",
+          "Working": "처리 중…",
+          "BundledTitle": "기본 제공 타사 플러그인",
+          "BundledVersion": "포함된 버전",
+          "LocalVersion": "로컬 버전",
+          "BundledNote": "실행되는 것은 로컬 버전입니다. 플러그인이 자체 업데이트 기능 등으로 포함된 버전보다 새 버전이 될 수 있으므로, Inkeys는 로컬 버전을 자동으로 덮어쓰지 않습니다.",
+          "PendingUpdateTitle": "업데이트는 다음 시작 시 적용됩니다",
+          "PendingUpdate": "플러그인 폴더에 적용 대기 중인 업데이트가 있습니다. Inkeys를 다시 시작하면 적용됩니다.",
+          "PendingUninstallTitle": "다음 시작 시 제거됩니다",
+          "PendingUninstall": "플러그인이 실행 중이어서 파일을 사용하고 있습니다. Inkeys를 다시 시작하면 파일이 삭제됩니다.",
+          "OperationFailed": "작업을 완료하지 못했습니다. 자세한 내용은 로그에 기록되었습니다.",
+          "UninstallDialogTitle": "플러그인 제거",
+          "UninstallDialogBody": "‘{}’의 사용자 데이터(설정 등)를 유지할까요?\n‘예’를 선택하면 유지되어 다시 설치할 때 그대로 사용되고, ‘아니요’를 선택하면 함께 삭제됩니다. 오른쪽 위의 ×를 누르면 제거를 취소합니다."
         },
         "Settings":
         {
           "Empty": "이 플러그인에는 설정 항목이 없습니다.",
           "BuiltinConflict": "이 폴더는 기본 제공 플러그인과 ID가 같습니다. 설정은 기본 제공 플러그인에서 변경하세요.",
           "InvalidTitle": "이 플러그인의 설정 항목을 표시할 수 없음",
-          "Invalid": "플러그인의 설정 항목 선언 파일에 오류가 있어 설정 항목을 표시할 수 없습니다. 플러그인의 다른 기능에는 영향이 없습니다. 플러그인 제작자에게 문의하세요."
+          "Invalid": "플러그인의 설정 항목 선언 파일에 오류가 있어 설정 항목을 표시할 수 없습니다. 플러그인의 다른 기능에는 영향이 없습니다. 플러그인 제작자에게 문의하세요.",
+          "NotInstalled": "이 플러그인을 설치하면 설정을 변경할 수 있습니다."
         }
       },
       "PPTHelper":

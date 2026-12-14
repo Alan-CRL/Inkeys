@@ -17,7 +17,7 @@
 | `Inkeys.Plugin.Catalog` | `ScanPlugins`、`InspectPluginDirectory`、`PlanLoad`、`ApplyStagedUpdate`、`MarkIncompleteUpdates`、`CheckContainedPath`、`ReadPeArchitecture` | 否 |
 | `Inkeys.Plugin.Guard` | `EvaluateGuard`、`ApplyAutoDisable`、`ClearDisableRecord`、`Encode/DecodeDisableRecord` | 否 |
 | `Inkeys.Plugin.Policy` | 策略中心 `PolicyCenter`（`GlobalPolicyCenter`）：`Deny`、`Revoke`、`RemovePlugin`、`Snapshot`、`IsDenied`、`DeniedBarButtons`、`AnnotationEntryDenied`、`Revision`、`SetChangeListener`；`IsKnownPolicyFeature` 与功能点常量 | 否 |
-| `Inkeys.Plugin.Builtin` | 内置插件表 `BuiltinPlugins`、`FindBuiltinPlugin`、`ReadBuiltinManifest`、`ReadBuiltinFile`、`InspectBuiltinPlugins`（读 exe 的 RCDATA 资源） | 否 |
+| `Inkeys.Plugin.Builtin` | 内置插件表 `BuiltinPlugins`、`FindBuiltinPlugin`、`ReadBuiltinManifest`、`ReadBuiltinFile`、`InspectBuiltinPlugins`；内置第三方插件表 `BundledPlugins`、`FindBundledPlugin`、`ReadBundledManifest`、`WriteBundledPackage`（读 exe 的 RCDATA 资源） | 否 |
 | `Inkeys.Plugin.Managed` | `EnsureRuntime`、`RuntimeStarted`、`GetFunction`（按需启动 .NET 10、释放并初始化引导程序集、从托管程序集取入口函数） | 否（只读 exe 资源与插件根目录） |
 | `Inkeys/PluginBootstrap/`（C#，`net10.0`） | 引导程序集 `Inkeys.PluginBootstrap.dll`：`Bootstrap.Initialize`（设置全进程未处理异常处理器并回调宿主） | — |
 | `Inkeys.Plugin.Runtime` | `StartRuntime`、`NotifyReady`、`ShutdownRuntime`、`RuntimeSnapshot`、`TakePreviousSession`、`RecordFaultFromCrash`、`RunRuntimeSelfTest` | 否（宿主能力经 `RuntimeOptions` 的函数指针注入） |
@@ -127,7 +127,7 @@
 
 ### 3.8 内置插件
 
-源任务：`.trellis/tasks/12-12-plugin-b-components`（`design.md` 第 12 节）。首个内置插件是 IslandCaller（`hickorytrail.islandcaller`）。
+源任务：`.trellis/tasks/12-12-plugin-b-components`（`design.md` 第 12 节）。**现在内置插件表为空**（2026-12-14）：首个内置插件 IslandCaller 已改为内置第三方插件（见 3.11）；机制保留，留给以后迁移进来的内置功能。表为空时 `BuiltinPlugins()` 直接返回空的 `std::span`（C++ 不允许零长度数组），“内置插件”一节不画。
 
 - **装载方式**：源码在 `Inkeys/Inkeys/Plugin/Builtin/<名称>/`，与第三方插件一样只用 SDK 的 `plugin.hpp`，编进 `Inkeys.exe`。入口不写 `INKEYS_PLUGIN_ENTRY`（exe 不导出这两个名字），而是一个 `inkeys::plugin::CreatePlugin<类>` 的普通函数，声明在 `Builtin/BuiltinEntries.h`。`plugin.json`、设置声明与图标以 `RCDATA` 资源登记在 `Inkeys.rc`，工程与筛选器同步登记。内置插件表（`Plugin.Builtin.cpp`）每项是插件 ID、清单资源名、“清单里的相对路径 → 资源名”表、取 ABI 版本与创建两个函数指针。
 - **清单**：与第三方插件同一套判定（`InspectManifestText`：解析、ID、最低宿主版本、声明的接口版本），`entry` 照常校验但不使用。插件类与宿主同在一个 exe，放在匿名命名空间里。
@@ -137,7 +137,7 @@
 - **已接受的限制：内置插件的 SEH 异常会结束宿主**（用户 2026-12-14 裁定，不改代码）。内置插件的代码编在宿主模块内，第 3.5 节的过滤器按出错地址判断，不能把它与“宿主持锁时出错”区分开，所以它在回调里的访问冲突等 SEH 异常不拦、走宿主崩溃流程（与其他内置功能崩溃的后果相同），崩溃处理器按工作线程归因，下次启动照常加载（不自动禁用）。只有它抛出的 C++ 异常会在本次会话内被隔离。内置插件就是宿主自己的代码，按宿主代码的标准写。
 - **同名**：`Inkeys\Plugin\` 下与内置插件同 ID（不区分大小写）的目录标为 `Blocker::BuiltinConflict`、不加载（启动规划与插件页扫描都标，开发加载同样拒绝）；它的 `Data\settings.json` 就是内置插件的取值文件，原先的设置延续。该目录已有别的阻止原因（例如接口版本不兼容）时保留原来的原因，不改标。**设置归内置插件**（2026-12-14 复审修正）：“ID 被内置插件占用”用 `FindBuiltinPlugin`（不区分大小写）单独判断，与 `blocker` 无关——这样的第三方或开发目录一律不登记设置（启动与后台扫描都不），视图里 `ViewItem::builtinIdTaken` 为真，详情页“插件设置”页签只显示一行“此目录与内置插件同名，设置请在内置插件中修改”，不画可编辑的设置项。只有 `Data` 而没有 `plugin.json` 的同 ID 目录是内置插件自己按需建的数据目录，扫描时直接不列出（`CatalogEntry::manifestMissing`）。
 - **视图与设置页**：`ViewItem::builtin` 为真的条目总在视图最前（总开关关闭时也在）。插件页在三张内置卡片之后、第三方插件区之前画“内置插件”一节；第三方列表不列内置项。详情页的键：内置插件带 `builtin:` 前缀，与同 ID 的第三方目录区分；内置插件的详情页不显示启用开关与插件目录行。
-- **自检**：`--plugin-host-test` 同时按“总开关关闭”规划加载内置插件，断言清单与设置声明资源、加载、组件注册（资源图标）、退出与目录未被创建；自检目录旁有同 ID 的第三方目录时，再断言它被标为同名、不进加载顺序，且其 `Data` 里的取值被内置插件读到。
+- **自检**：`--plugin-host-test` 断言内置插件表为空。以后再加入内置插件时，恢复对它的加载、组件注册与退出断言（见本文件的 Git 历史）。
 
 ### 3.9 策略开关（`inkeys.policy` v1）
 
@@ -218,6 +218,21 @@
 - **构建**：引导程序集工程 `Inkeys/PluginBootstrap/Inkeys.PluginBootstrap.csproj`（`net10.0`、`EnableDynamicLoading`、`RollForward=LatestPatch`，输出固定在 `bin\`，`bin/`、`obj/` 已忽略）由 `Inkeys.vcxproj` 的 `BuildPluginBootstrap` 目标在 `ResourceCompile` 之前 `dotnet build -c Release`（有 Inputs/Outputs，未改动时跳过），产物由 `Inkeys.rc` 以 RCDATA 嵌入。**构建机需要 .NET SDK 10 或更高版本，`dotnet` 在 PATH 上**（本机 11.0.101）。nethost 静态库按平台链接 `Inkeys/additional/nethost/<arm64|x64|x86>/libnethost.lib`（`ItemDefinitionGroup` 追加，六个配置共用），定义 `NETHOST_USE_AS_STATIC`；来源与许可证见该目录的 `README.md`、`LICENSE.TXT`（MIT），`NOTICE` 已登记。
 - **自检**：`--plugin-host-test <托管插件目录>` 跑与 C++ 版相同的断言，另断言运行时已启动（原生插件目录则断言没有 `hostfxr.dll`、`coreclr.dll`）。示例 `Data` 里有 `fault-thread-throw.flag` 时只做线程异常一项（按普通安装加载：隔离、交给自动禁用、组件撤掉、事件被拒）；有 `fault-crash.flag` 时进程应被运行时结束（没结束则 FAIL）。每次自检开头把上次留下的会话记录按 `EvaluateGuard` 判定并打印 `previous session: abnormal=… disable=…`，用于“崩溃后下次启动”的验证。
 
+### 3.11 内置第三方插件
+
+源任务：`.trellis/tasks/12-14-bundled-plugin-islandcaller`。宿主随身带一份插件的安装版，用户在插件页点“安装”后它就是一个普通的第三方插件。现在只有 IslandCaller（`hickorytrail.islandcaller`）。
+
+- **来源与打包**：源码只在外部仓库（`D:\Project\Inkeys\PlugIn\IslandCaller`）。Release 三种架构的打包产物（`out\Release\<ID>\`）原样复制到主仓库 `Inkeys/src/plugin/builtin/<ID>/` 并提交，主仓库构建不编译外部工程。`Inkeys.rc` 登记清单、设置声明、图标与**本架构**的 DLL：`Inkeys.vcxproj` 给 ResourceCompile 定义 `INKEYS_RC_PLATFORM_$(Platform)`，rc 按它选 `bin\x86|x64|arm64`，三者都没定义时 `#error`。内置第三方插件表（`Plugin.Builtin.cpp`）每项是插件 ID、清单资源名、“相对路径 → 资源名”表，DLL 的相对路径按 `_M_ARM64` / `_M_X64` / 其他取与清单 `entry` 一致的那一项。插件改动后要重新打包、复制、提交；外部仓库与主仓库的 SDK 版本必须一致。
+- **不自动释放、不受特殊对待**：启动时不写任何文件、不运行。装好以后总开关、启用列表、故障禁用、暂存更新、设置项全部照第三方插件处理；运行的始终是本地版本，宿主不会用自带版本覆盖（插件可能经自身更新变得更新）。
+- **视图**：扫描时 `InspectBundled` 求出每项的自带清单判定、`.staged` 与卸载标记。`Inkeys\Plugin\<ID>\` 有 `plugin.json` 时它是普通第三方条目，另带 `bundled`、`bundledVersion`、`bundledComparison`（自带比本地新为正）、`pendingUpdate`、`pendingUninstall`、`packageBusy`；目录不存在或只有 `Data` 时（扫描结果里 `manifestMissing` 的同 ID 条目被去掉）补一个占位条目：`installed = false`、`ItemState::NotInstalled`、信息取自自带清单、不看自带清单的 blocker。还没扫描过（总开关关闭且没进过插件页）时不补占位条目。
+- **操作**：渲染线程上点击时先 `Host::BeginPackageOperation`（只改内存、标为进行中，已在进行则什么都不做），再经设置页业务队列 `SettingBusinessKind::PluginPackage` 在后台执行；三项操作都在结束时同步重扫并在发布视图的同一把锁里清掉进行中（扫描带序号，先开始的扫描不能覆盖后开始的）。
+  - **安装**：`Inkeys\Plugin\<ID>\` 不存在则新建，必须是普通目录且没有 `plugin.json`；`WriteBundledPackage` 写进 `.staged\` 后立即 `ApplyStagedUpdate`（复用其校验、回滚，`Data\` 不动，所以内置时期或卸载时保留的设置沿用）；成功后在内存配置里启用它，设置页写盘。
+  - **升级/降级**：本次运行中加载过（运行时里有它的非内置、非开发记录）时只写 `.staged\`，下次启动由正常的暂存更新流程合入；否则写完立即合入。旧的 `.staged\` 先删掉。合入被拒或已回滚时删掉这份暂存。
+  - **卸载**：先弹 Inkeys 自己的 GDI+ 对话框（`MakeYesNoRequest` 加 `showCloseButton`、`dismissEnabled`，取消结果 `Dismissed`），问是否保留用户数据：“是”保留 `Data\`，“否”整个目录删除，× 取消（`CancelPackageOperation`）。文案在入队时以 `I18n::capture` 冻结。确认后先在内存配置里关掉它（即使删除失败也不会再加载），本次运行中加载过时写卸载标记 `.uninstall`（内容 `keep-data` / `remove-data`），否则立即删除并撤掉取值表里的登记。删除不跟随重解析点：插件目录本身必须是普通目录，其中的链接只删链接本身。
+  - **卸载标记**：`Host::Initialize` 在故障守卫之后、内置插件与暂存更新之前处理，**不看总开关**（只删文件）；读不出内容时按保留数据处理；删除失败写 Warn，标记留着下次再试。
+- **设置页**：占位条目进详情页时默认打开“插件属性”；“插件设置”只显示“安装后可以修改设置”。“插件属性”最上面是版本说明（自带版本、本地版本、运行的是本地版本），然后是一行操作按钮：未安装时“安装”；已安装时同一位置换成“卸载”，版本不同时再加“升级”或“降级”；已请求卸载时不再给操作，只显示“将在下次启动时卸载”；有 `.staged` 时显示“更新将在下次启动时生效”；进行中时按钮置灰并注明“正在处理”。启用开关只在已安装、未请求卸载时显示。卸载入口只给内置第三方插件（用户 2026-12-14 裁定）。
+- **自检**：`--plugin-host-test` 对每个内置第三方插件，在临时目录里建一个只有 `Data` 的插件目录，经 `WriteBundledPackage` + `ApplyStagedUpdate` 安装，断言 `Data` 保留、目录检查通过、入口 DLL 的 PE 架构与宿主一致、设置声明可解析。
+
 ## 4. Validation & Error Matrix
 
 | 条件 | 必须行为 |
@@ -250,6 +265,9 @@
 | 内置插件的清单或设置声明资源缺失、不合法 | 写 Error 日志；清单有问题时该内置插件不加载，设置声明有问题时按没有设置项处理 |
 | 内置插件在回调里抛 C++ 异常 | 本次会话内隔离并写日志，不自动禁用，下次启动照常加载 |
 | 内置插件在回调里出现 SEH 异常（访问冲突等） | 已接受的限制：走宿主崩溃流程，下次启动照常加载（见 3.8） |
+| 内置第三方插件的安装、升级/降级、卸载失败 | 写 Warn 日志，弹提示框说明原因；目录保持原样（合入失败已回滚，删除失败时已关掉启用） |
+| 内置第三方插件运行中被卸载或替换 | 不动正在使用的文件：写卸载标记或留暂存更新，下次启动时生效，详情页说明 |
+| 插件目录或其中某一项是符号链接或目录联接 | 安装、替换、卸载都不跟随：目录本身是链接时拒绝，其中的链接只删链接本身 |
 | 插件图标是深度嵌套或图元极多的 SVG | 已知限制：所用 lunasvg 3.5.0 没有可配置的嵌套深度、元素数上限；宿主只限文件大小（256 KiB）与文本特征，位图尺寸由宿主按按钮尺寸决定（库内另有 32768 像素的硬上限），声明的超大宽高不影响。恶意 SVG 可能拖慢光栅化，尚未确认能触发挂起或崩溃 |
 | `Deny` 的功能点不认识（含非 ASCII、超长、组件 ID 格式不对） | `HRESULT_FROM_WIN32(ERROR_NOT_FOUND)`，不给凭据 |
 | `Deny` 的原因为空或只有空白 | `E_INVALIDARG` |

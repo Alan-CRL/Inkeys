@@ -6707,7 +6707,7 @@ namespace
 	}
 
 	// 插件详情页的版式样张：按 Setting.Plugins.cpp 的 DrawDetail 的顺序用同一批控件（Design::TextCard、TabStrip、行控件）
-	// 画出内置 IslandCaller 与第三方 Hello 两个插件、“插件设置”“插件属性”两个页签，深浅色各一套。
+	// 画出内置第三方插件 IslandCaller（已安装、本地版本比自带新；未安装）与第三方 Hello、“插件设置”“插件属性”两个页签，深浅色各一套。
 	// DrawDetail 本身依赖插件宿主，不在无界面工程里，这里的文字与行取自两者的清单、设置声明与 zh-CN 文案。
 	// 与上面的样张一样只在设置了 INKEYS_PLUGIN_ROW_SHOTS 时运行。
 	void CapturePluginDetailPages(Checks& checks, const std::array<FontData, 9>& sources, float scale, const std::filesystem::path& output)
@@ -6718,13 +6718,16 @@ namespace
 			const char* name;
 			const char* version;
 			const char* description;
-			bool builtin;
+			bool bundled;   // 内置第三方插件
+			bool installed;
 		};
+		constexpr const char* islandCallerDescription =
+			"在主栏上添加一个点名按钮，通过 IslandCaller 的 IpcLite 接口随机抽取学生。需要 ClassIsland 与开启了 IpcLite 的 IslandCaller。";
 		const Plugin plugins[] = {
-			{ "islandcaller", "IslandCaller", "1.0.0",
-				"在主栏上添加一个点名按钮，通过 IslandCaller 的 IpcLite 接口随机抽取学生。需要 ClassIsland 与开启了 IpcLite 的 IslandCaller。", true },
+			{ "islandcaller", "IslandCaller", "1.1.0", islandCallerDescription, true, true },
+			{ "islandcaller-not-installed", "IslandCaller", "1.0.0", islandCallerDescription, true, false },
 			{ "hello", "Hello 示例插件", "0.2.0",
-				"Inkeys 插件 SDK 的示例：演示启动、就绪、退出回调，日志、路径、宿主信息、任务与定时器服务，主栏组件，以及声明式设置项。", false },
+				"Inkeys 插件 SDK 的示例：演示启动、就绪、退出回调，日志、路径、宿主信息、任务与定时器服务，主栏组件，以及声明式设置项。", false, true },
 		};
 		for (bool dark : { false, true })
 			for (const Plugin& plugin : plugins)
@@ -6774,7 +6777,9 @@ namespace
 						changed |= Design::TabStrip("plugin-detail-tabs", { "插件设置", "插件属性" }, selected);
 						if (selected == 0)
 						{
-							if (plugin.builtin)
+							if (!plugin.installed)
+								Design::Text("安装此插件后即可修改它的设置。", ImFluentTextStyle_Body, Design::TextSecondary);
+							else if (plugin.bundled)
 							{
 								changed |= Design::IntegerInputRow("##detail-count", "点名人数", "每次点名抽取的学生人数，1 到 10。", "", count, 1, 10);
 							}
@@ -6789,17 +6794,32 @@ namespace
 						}
 						else
 						{
-							if (!plugin.builtin)
+							if (plugin.bundled)
+							{
+								// 与 DrawDetail 一致：版本说明、操作按钮（未安装时“安装”，已安装时“卸载”，版本不同时再加“升级”或“降级”）。
+								const std::string versions = std::string("自带版本 1.0.0  ·  本地版本 ") + (plugin.installed ? plugin.version : "未安装")
+									+ "\n运行的是本地版本。插件可能通过自身的更新等功能获得比自带更新的版本，所以 Inkeys 不会自动用自带版本覆盖本地版本。";
+								Design::Notice("##detail-bundled", "内置第三方插件", versions.c_str(), ImFluentInfoSeverity_Informational);
+								if (!plugin.installed)
+									changed |= Design::ButtonGroupRow("##detail-package", "插件安装", "Inkeys 自带此插件的安装版，安装后即可启用。",
+										"\ue896", { { "install", "安装", true, false } }) >= 0;
+								else
+									changed |= Design::ButtonGroupRow("##detail-package", "插件安装",
+										"卸载会删除插件的程序文件，可以选择是否保留用户数据；升级或降级会用 Inkeys 自带的版本替换本地版本，用户数据保留。",
+										"\ue896", { { "uninstall", "卸载", false, false }, { "replace", "降级", true, false } }) >= 0;
+							}
+							if (plugin.installed)
 								changed |= Design::ToggleRow("##detail-enable", "启用此插件", "被自动禁用的插件在重新启用后，禁用记录会被清除。",
 									"\ue7e8", enabled, "下次启动时生效");
-							info("##detail-state", "状态", "已加载");
-							info("##detail-id", "插件 ID", plugin.builtin ? "hickorytrail.islandcaller" : "example.hello");
+							info("##detail-state", "状态", plugin.installed ? "已加载" : "未安装");
+							info("##detail-id", "插件 ID", plugin.bundled ? "hickorytrail.islandcaller" : "example.hello");
 							info("##detail-version", "版本", plugin.version);
-							info("##detail-author", "作者", plugin.builtin ? "AlanCRL、HickoryTrail" : "AlanCRL (Chen Runlin / Chen Yunlam) Studio");
+							info("##detail-author", "作者", plugin.bundled ? "AlanCRL、HickoryTrail" : "AlanCRL (Chen Runlin / Chen Yunlam) Studio");
 							info("##detail-sdk", "SDK 版本", "0.2.0");
-							if (!plugin.builtin)
+							if (plugin.installed)
 								changed |= Design::ButtonRow("##detail-folder", "所在目录",
-									"D:\\Inkeys\\Inkeys\\Plugin\\example.hello", "", "打开");
+									plugin.bundled ? "D:\\Inkeys\\Inkeys\\Plugin\\hickorytrail.islandcaller" : "D:\\Inkeys\\Inkeys\\Plugin\\example.hello",
+									"", "打开");
 						}
 						ImGui::EndChild(); ImGui::End();
 					}, 6);

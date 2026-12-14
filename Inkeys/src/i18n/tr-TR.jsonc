@@ -1338,7 +1338,8 @@
           "Blocked": "Yüklenemiyor",
           "AutoDisabled": "Otomatik olarak devre dışı bırakıldı",
           "RuntimeFailed": "Yükleme başarısız",
-          "Quarantined": "Çalışırken hata verdi, durduruldu"
+          "Quarantined": "Çalışırken hata verdi, durduruldu",
+          "NotInstalled": "Yüklü değil"
         },
         "Reason":
         {
@@ -1383,14 +1384,34 @@
           "Sdk": "SDK sürümü",
           "MinHost": "En düşük Inkeys sürümü",
           "Capabilities": "İstenen yetenekler",
-          "Folder": "Konum"
+          "Folder": "Konum",
+          "PackageTitle": "Eklenti kurulumu",
+          "PackageNotInstalled": "Inkeys bu eklentinin kurulabilir bir kopyasını içerir. Yükledikten sonra açabilirsiniz.",
+          "PackageInstalled": "Kaldırma, eklentinin program dosyalarını siler; kullanıcı verilerinin saklanıp saklanmayacağını seçebilirsiniz. Yükseltme veya düşürme, yerel sürümü Inkeys ile gelen sürümle değiştirir ve kullanıcı verilerini korur.",
+          "Install": "Yükle",
+          "Uninstall": "Kaldır",
+          "Upgrade": "Yükselt",
+          "Downgrade": "Düşür",
+          "Working": "İşleniyor…",
+          "BundledTitle": "Birlikte gelen üçüncü taraf eklenti",
+          "BundledVersion": "Birlikte gelen sürüm",
+          "LocalVersion": "Yerel sürüm",
+          "BundledNote": "Çalışan, yerel sürümdür. Eklenti kendini birlikte gelenden daha yeni bir sürüme güncelleyebilir; bu yüzden Inkeys yerel sürümün üzerine hiçbir zaman otomatik olarak yazmaz.",
+          "PendingUpdateTitle": "Güncelleme bir sonraki başlatmada geçerli olacak",
+          "PendingUpdate": "Eklenti klasöründe uygulanmayı bekleyen bir güncelleme var. Inkeys yeniden başlatıldıktan sonra geçerli olur.",
+          "PendingUninstallTitle": "Bir sonraki başlatmada kaldırılacak",
+          "PendingUninstall": "Eklenti çalışıyor ve dosyaları kullanımda. Dosyalar Inkeys yeniden başlatıldıktan sonra silinecek.",
+          "OperationFailed": "İşlem tamamlanmadı. Ayrıntılar günlüğe yazıldı.",
+          "UninstallDialogTitle": "Eklentiyi kaldır",
+          "UninstallDialogBody": "“{}” eklentisinin kullanıcı verileri (ayarlar vb.) saklansın mı?\nYeniden yüklemede kullanmak üzere saklamak için Evet’i, onları da silmek için Hayır’ı seçin. İptal etmek için sağ üst köşedeki ×’e tıklayın."
         },
         "Settings":
         {
           "Empty": "Bu eklentinin ayarı yok.",
           "BuiltinConflict": "Bu klasör yerleşik bir eklentiyle aynı ID'ye sahip. Ayarları yerleşik eklentide değiştirin.",
           "InvalidTitle": "Bu eklentinin ayarları gösterilemiyor",
-          "Invalid": "Eklentinin ayar bildirim dosyası hatalı olduğundan ayarlar şimdilik gösterilemiyor. Eklentinin diğer işlevleri bundan etkilenmez. Lütfen eklentinin geliştiricisine başvurun."
+          "Invalid": "Eklentinin ayar bildirim dosyası hatalı olduğundan ayarlar şimdilik gösterilemiyor. Eklentinin diğer işlevleri bundan etkilenmez. Lütfen eklentinin geliştiricisine başvurun.",
+          "NotInstalled": "Ayarlarını değiştirmek için bu eklentiyi yükleyin."
         }
       },
       "PPTHelper":

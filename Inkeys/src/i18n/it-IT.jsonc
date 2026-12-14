@@ -1338,7 +1338,8 @@
           "Blocked": "Impossibile caricare",
           "AutoDisabled": "Disattivato automaticamente",
           "RuntimeFailed": "Caricamento non riuscito",
-          "Quarantined": "Arrestato dopo un errore in esecuzione"
+          "Quarantined": "Arrestato dopo un errore in esecuzione",
+          "NotInstalled": "Non installato"
         },
         "Reason":
         {
@@ -1383,14 +1384,34 @@
           "Sdk": "Versione SDK",
           "MinHost": "Versione minima di Inkeys",
           "Capabilities": "Funzionalità richieste",
-          "Folder": "Posizione"
+          "Folder": "Posizione",
+          "PackageTitle": "Installazione del plugin",
+          "PackageNotInstalled": "Inkeys include una copia installabile di questo plugin. Installalo per poterlo attivare.",
+          "PackageInstalled": "La disinstallazione elimina i file del programma del plugin; puoi scegliere se conservarne i dati utente. L’aggiornamento o il downgrade sostituisce la versione locale con quella inclusa in Inkeys e conserva i dati utente.",
+          "Install": "Installa",
+          "Uninstall": "Disinstalla",
+          "Upgrade": "Aggiorna",
+          "Downgrade": "Downgrade",
+          "Working": "Elaborazione…",
+          "BundledTitle": "Plugin di terze parti incluso",
+          "BundledVersion": "Versione inclusa",
+          "LocalVersion": "Versione locale",
+          "BundledNote": "Viene eseguita la versione locale. Il plugin può aggiornarsi da solo a una versione più recente di quella inclusa, quindi Inkeys non sovrascrive mai automaticamente la versione locale.",
+          "PendingUpdateTitle": "L’aggiornamento avrà effetto al prossimo avvio",
+          "PendingUpdate": "La cartella del plugin contiene un aggiornamento in attesa. Avrà effetto dopo il riavvio di Inkeys.",
+          "PendingUninstallTitle": "Verrà disinstallato al prossimo avvio",
+          "PendingUninstall": "Il plugin è in esecuzione e i suoi file sono in uso. Verranno eliminati dopo il riavvio di Inkeys.",
+          "OperationFailed": "L’operazione non è stata completata. I dettagli sono stati scritti nel registro.",
+          "UninstallDialogTitle": "Disinstalla plugin",
+          "UninstallDialogBody": "Conservare i dati utente (impostazioni e così via) di «{}»?\nScegli Sì per conservarli per una futura reinstallazione oppure No per eliminarli. Fai clic sulla × in alto a destra per annullare."
         },
         "Settings":
         {
           "Empty": "Questo plugin non ha impostazioni.",
           "BuiltinConflict": "Questa cartella ha lo stesso ID di un plugin integrato. Modifica le impostazioni nel plugin integrato.",
           "InvalidTitle": "Impossibile mostrare le impostazioni di questo plugin",
-          "Invalid": "Il file di dichiarazione delle impostazioni del plugin contiene errori, quindi per ora le impostazioni non possono essere mostrate. Le altre funzioni del plugin non ne risentono. Contatta l'autore del plugin."
+          "Invalid": "Il file di dichiarazione delle impostazioni del plugin contiene errori, quindi per ora le impostazioni non possono essere mostrate. Le altre funzioni del plugin non ne risentono. Contatta l'autore del plugin.",
+          "NotInstalled": "Installa questo plugin per modificarne le impostazioni."
         }
       },
       "PPTHelper":

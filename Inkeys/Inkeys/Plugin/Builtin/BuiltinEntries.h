@@ -9,6 +9,6 @@
 extern "C++" {
 namespace Inkeys::Plugin::Builtin
 {
-	HRESULT __cdecl CreateIslandCallerPlugin(IInkeysHost* host, IInkeysPlugin** plugin);
+	// 现在没有内置插件：IslandCaller 已改为内置第三方插件（安装版嵌在 exe 里，用户安装后按第三方插件运行）。
 }
 }

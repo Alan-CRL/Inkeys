@@ -1338,7 +1338,8 @@
           "Blocked": "Không thể tải",
           "AutoDisabled": "Đã bị tắt tự động",
           "RuntimeFailed": "Tải thất bại",
-          "Quarantined": "Gặp lỗi khi chạy, đã dừng"
+          "Quarantined": "Gặp lỗi khi chạy, đã dừng",
+          "NotInstalled": "Chưa cài đặt"
         },
         "Reason":
         {
@@ -1383,14 +1384,34 @@
           "Sdk": "Phiên bản SDK",
           "MinHost": "Phiên bản Inkeys tối thiểu",
           "Capabilities": "Khả năng được yêu cầu",
-          "Folder": "Thư mục chứa"
+          "Folder": "Thư mục chứa",
+          "PackageTitle": "Cài đặt tiện ích",
+          "PackageNotInstalled": "Inkeys có sẵn bản cài đặt của tiện ích này. Sau khi cài đặt, bạn có thể bật nó.",
+          "PackageInstalled": "Gỡ cài đặt sẽ xóa các tệp chương trình của tiện ích, bạn có thể chọn có giữ dữ liệu người dùng hay không. Nâng cấp hoặc hạ cấp sẽ thay phiên bản cục bộ bằng phiên bản đi kèm Inkeys và giữ nguyên dữ liệu người dùng.",
+          "Install": "Cài đặt",
+          "Uninstall": "Gỡ cài đặt",
+          "Upgrade": "Nâng cấp",
+          "Downgrade": "Hạ cấp",
+          "Working": "Đang xử lý…",
+          "BundledTitle": "Tiện ích bên thứ ba đi kèm",
+          "BundledVersion": "Phiên bản đi kèm",
+          "LocalVersion": "Phiên bản cục bộ",
+          "BundledNote": "Phiên bản đang chạy là phiên bản cục bộ. Tiện ích có thể tự cập nhật lên phiên bản mới hơn bản đi kèm, vì vậy Inkeys không bao giờ tự động ghi đè phiên bản cục bộ.",
+          "PendingUpdateTitle": "Bản cập nhật sẽ có hiệu lực ở lần khởi động tới",
+          "PendingUpdate": "Thư mục của tiện ích có một bản cập nhật đang chờ áp dụng. Bản cập nhật có hiệu lực sau khi khởi động lại Inkeys.",
+          "PendingUninstallTitle": "Sẽ được gỡ cài đặt ở lần khởi động tới",
+          "PendingUninstall": "Tiện ích đang chạy và các tệp của nó đang được sử dụng. Các tệp sẽ bị xóa sau khi khởi động lại Inkeys.",
+          "OperationFailed": "Thao tác chưa hoàn tất. Chi tiết đã được ghi vào nhật ký.",
+          "UninstallDialogTitle": "Gỡ cài đặt tiện ích",
+          "UninstallDialogBody": "Giữ lại dữ liệu người dùng (thiết lập, v.v.) của “{}”?\nChọn Có để giữ lại cho lần cài đặt lại, hoặc Không để xóa luôn. Nhấn × ở góc trên bên phải để hủy."
         },
         "Settings":
         {
           "Empty": "Tiện ích này không có cài đặt nào.",
           "BuiltinConflict": "Thư mục này trùng ID với một tiện ích tích hợp sẵn. Hãy thay đổi cài đặt trong tiện ích tích hợp sẵn.",
           "InvalidTitle": "Không thể hiển thị thiết lập của tiện ích này",
-          "Invalid": "Tệp khai báo thiết lập của tiện ích có lỗi nên tạm thời chưa thể hiển thị các thiết lập. Các chức năng khác của tiện ích không bị ảnh hưởng. Vui lòng liên hệ tác giả của tiện ích."
+          "Invalid": "Tệp khai báo thiết lập của tiện ích có lỗi nên tạm thời chưa thể hiển thị các thiết lập. Các chức năng khác của tiện ích không bị ảnh hưởng. Vui lòng liên hệ tác giả của tiện ích.",
+          "NotInstalled": "Hãy cài đặt tiện ích này để thay đổi thiết lập của nó."
         }
       },
       "PPTHelper":

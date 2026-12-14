@@ -1338,7 +1338,8 @@
           "Blocked": "Nu poate fi încărcată",
           "AutoDisabled": "Dezactivată automat",
           "RuntimeFailed": "Încărcare eșuată",
-          "Quarantined": "Oprită din cauza unei erori la rulare"
+          "Quarantined": "Oprită din cauza unei erori la rulare",
+          "NotInstalled": "Neinstalată"
         },
         "Reason":
         {
@@ -1383,14 +1384,34 @@
           "Sdk": "Versiune SDK",
           "MinHost": "Versiune minimă Inkeys",
           "Capabilities": "Capabilități solicitate",
-          "Folder": "Locație"
+          "Folder": "Locație",
+          "PackageTitle": "Instalarea extensiei",
+          "PackageNotInstalled": "Inkeys include o copie instalabilă a acestei extensii. Instalați-o pentru a o putea activa.",
+          "PackageInstalled": "Dezinstalarea șterge fișierele de program ale extensiei; puteți alege dacă păstrați datele de utilizator. Actualizarea sau revenirea la o versiune anterioară înlocuiește versiunea locală cu cea inclusă în Inkeys și păstrează datele de utilizator.",
+          "Install": "Instalează",
+          "Uninstall": "Dezinstalează",
+          "Upgrade": "Actualizează",
+          "Downgrade": "Revino",
+          "Working": "Se procesează…",
+          "BundledTitle": "Extensie de la terți inclusă",
+          "BundledVersion": "Versiune inclusă",
+          "LocalVersion": "Versiune locală",
+          "BundledNote": "Rulează versiunea locală. Extensia se poate actualiza singură la o versiune mai nouă decât cea inclusă, așa că Inkeys nu suprascrie niciodată automat versiunea locală.",
+          "PendingUpdateTitle": "Actualizarea va intra în vigoare la următoarea pornire",
+          "PendingUpdate": "Folderul extensiei conține o actualizare în așteptare. Va intra în vigoare după repornirea Inkeys.",
+          "PendingUninstallTitle": "Va fi dezinstalată la următoarea pornire",
+          "PendingUninstall": "Extensia rulează și fișierele ei sunt în uz. Vor fi șterse după repornirea Inkeys.",
+          "OperationFailed": "Operațiunea nu s-a finalizat. Detaliile au fost scrise în jurnal.",
+          "UninstallDialogTitle": "Dezinstalare extensie",
+          "UninstallDialogBody": "Păstrați datele de utilizator (setări etc.) ale „{}”?\nAlegeți Da pentru a le păstra pentru o reinstalare viitoare sau Nu pentru a le șterge și pe ele. Faceți clic pe × din colțul din dreapta sus pentru a anula."
         },
         "Settings":
         {
           "Empty": "Această extensie nu are setări.",
           "BuiltinConflict": "Acest dosar are același ID ca o extensie integrată. Modificați setările în extensia integrată.",
           "InvalidTitle": "Setările acestei extensii nu pot fi afișate",
-          "Invalid": "Fișierul de declarare a setărilor extensiei conține erori, așa că setările nu pot fi afișate deocamdată. Celelalte funcții ale extensiei nu sunt afectate. Contactați autorul extensiei."
+          "Invalid": "Fișierul de declarare a setărilor extensiei conține erori, așa că setările nu pot fi afișate deocamdată. Celelalte funcții ale extensiei nu sunt afectate. Contactați autorul extensiei.",
+          "NotInstalled": "Instalați această extensie pentru a-i modifica setările."
         }
       },
       "PPTHelper":

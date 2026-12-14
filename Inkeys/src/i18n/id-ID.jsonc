@@ -1338,7 +1338,8 @@
           "Blocked": "Tidak dapat dimuat",
           "AutoDisabled": "Dinonaktifkan otomatis",
           "RuntimeFailed": "Gagal dimuat",
-          "Quarantined": "Dihentikan karena galat saat berjalan"
+          "Quarantined": "Dihentikan karena galat saat berjalan",
+          "NotInstalled": "Belum terpasang"
         },
         "Reason":
         {
@@ -1383,14 +1384,34 @@
           "Sdk": "Versi SDK",
           "MinHost": "Versi Inkeys minimum",
           "Capabilities": "Kemampuan yang diminta",
-          "Folder": "Lokasi"
+          "Folder": "Lokasi",
+          "PackageTitle": "Pemasangan plugin",
+          "PackageNotInstalled": "Inkeys menyertakan salinan plugin ini yang dapat dipasang. Pasang untuk dapat mengaktifkannya.",
+          "PackageInstalled": "Mencopot pemasangan akan menghapus file program plugin, dan Anda dapat memilih apakah data pengguna disimpan. Meningkatkan atau menurunkan versi akan mengganti versi lokal dengan versi yang disertakan Inkeys dan mempertahankan data pengguna.",
+          "Install": "Pasang",
+          "Uninstall": "Copot",
+          "Upgrade": "Tingkatkan",
+          "Downgrade": "Turunkan",
+          "Working": "Memproses…",
+          "BundledTitle": "Plugin pihak ketiga bawaan",
+          "BundledVersion": "Versi bawaan",
+          "LocalVersion": "Versi lokal",
+          "BundledNote": "Yang berjalan adalah versi lokal. Plugin dapat memperbarui dirinya ke versi yang lebih baru dari versi bawaan, jadi Inkeys tidak pernah menimpa versi lokal secara otomatis.",
+          "PendingUpdateTitle": "Pembaruan berlaku saat mulai berikutnya",
+          "PendingUpdate": "Folder plugin berisi pembaruan yang menunggu diterapkan. Pembaruan berlaku setelah Inkeys dimulai ulang.",
+          "PendingUninstallTitle": "Akan dicopot saat mulai berikutnya",
+          "PendingUninstall": "Plugin sedang berjalan dan filenya sedang digunakan. File akan dihapus setelah Inkeys dimulai ulang.",
+          "OperationFailed": "Operasi tidak selesai. Detailnya telah ditulis ke log.",
+          "UninstallDialogTitle": "Copot plugin",
+          "UninstallDialogBody": "Simpan data pengguna (pengaturan, dll.) milik “{}”?\nPilih Ya untuk menyimpannya bagi pemasangan ulang, atau Tidak untuk ikut menghapusnya. Klik × di pojok kanan atas untuk membatalkan."
         },
         "Settings":
         {
           "Empty": "Plugin ini tidak memiliki pengaturan.",
           "BuiltinConflict": "Folder ini memiliki ID yang sama dengan plugin bawaan. Ubah pengaturannya di plugin bawaan.",
           "InvalidTitle": "Pengaturan plugin ini tidak dapat ditampilkan",
-          "Invalid": "File deklarasi pengaturan plugin berisi kesalahan sehingga pengaturannya belum dapat ditampilkan. Fungsi plugin lainnya tidak terpengaruh. Silakan hubungi pembuat plugin."
+          "Invalid": "File deklarasi pengaturan plugin berisi kesalahan sehingga pengaturannya belum dapat ditampilkan. Fungsi plugin lainnya tidak terpengaruh. Silakan hubungi pembuat plugin.",
+          "NotInstalled": "Pasang plugin ini untuk mengubah pengaturannya."
         }
       },
       "PPTHelper":

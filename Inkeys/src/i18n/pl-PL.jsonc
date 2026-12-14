@@ -1338,7 +1338,8 @@
           "Blocked": "Nie można załadować",
           "AutoDisabled": "Wyłączona automatycznie",
           "RuntimeFailed": "Ładowanie nie powiodło się",
-          "Quarantined": "Zatrzymana z powodu błędu podczas działania"
+          "Quarantined": "Zatrzymana z powodu błędu podczas działania",
+          "NotInstalled": "Nie zainstalowano"
         },
         "Reason":
         {
@@ -1383,14 +1384,34 @@
           "Sdk": "Wersja SDK",
           "MinHost": "Minimalna wersja Inkeys",
           "Capabilities": "Żądane możliwości",
-          "Folder": "Lokalizacja"
+          "Folder": "Lokalizacja",
+          "PackageTitle": "Instalacja wtyczki",
+          "PackageNotInstalled": "Inkeys zawiera kopię instalacyjną tej wtyczki. Po instalacji można ją włączyć.",
+          "PackageInstalled": "Odinstalowanie usuwa pliki programu wtyczki; możesz wybrać, czy zachować dane użytkownika. Aktualizacja lub obniżenie wersji zastępuje wersję lokalną wersją dołączoną do Inkeys i zachowuje dane użytkownika.",
+          "Install": "Zainstaluj",
+          "Uninstall": "Odinstaluj",
+          "Upgrade": "Zaktualizuj",
+          "Downgrade": "Obniż wersję",
+          "Working": "Przetwarzanie…",
+          "BundledTitle": "Dołączona wtyczka zewnętrzna",
+          "BundledVersion": "Wersja dołączona",
+          "LocalVersion": "Wersja lokalna",
+          "BundledNote": "Uruchamiana jest wersja lokalna. Wtyczka może sama zaktualizować się do wersji nowszej niż dołączona, dlatego Inkeys nigdy nie nadpisuje wersji lokalnej automatycznie.",
+          "PendingUpdateTitle": "Aktualizacja zacznie działać przy następnym uruchomieniu",
+          "PendingUpdate": "Folder wtyczki zawiera oczekującą aktualizację. Zacznie działać po ponownym uruchomieniu Inkeys.",
+          "PendingUninstallTitle": "Zostanie odinstalowana przy następnym uruchomieniu",
+          "PendingUninstall": "Wtyczka działa, a jej pliki są w użyciu. Zostaną usunięte po ponownym uruchomieniu Inkeys.",
+          "OperationFailed": "Operacja nie została ukończona. Szczegóły zapisano w dzienniku.",
+          "UninstallDialogTitle": "Odinstaluj wtyczkę",
+          "UninstallDialogBody": "Zachować dane użytkownika (ustawienia itp.) wtyczki „{}”?\nWybierz Tak, aby je zachować na wypadek ponownej instalacji, lub Nie, aby je również usunąć. Kliknij × w prawym górnym rogu, aby anulować."
         },
         "Settings":
         {
           "Empty": "Ta wtyczka nie ma ustawień.",
           "BuiltinConflict": "Ten folder ma ten sam ID co wtyczka wbudowana. Zmień ustawienia we wtyczce wbudowanej.",
           "InvalidTitle": "Nie można wyświetlić ustawień tej wtyczki",
-          "Invalid": "Plik deklaracji ustawień wtyczki zawiera błędy, dlatego ustawień nie można na razie wyświetlić. Pozostałe funkcje wtyczki działają bez zmian. Skontaktuj się z autorem wtyczki."
+          "Invalid": "Plik deklaracji ustawień wtyczki zawiera błędy, dlatego ustawień nie można na razie wyświetlić. Pozostałe funkcje wtyczki działają bez zmian. Skontaktuj się z autorem wtyczki.",
+          "NotInstalled": "Zainstaluj tę wtyczkę, aby zmienić jej ustawienia."
         }
       },
       "PPTHelper":

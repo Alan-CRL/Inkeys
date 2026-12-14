@@ -1338,7 +1338,8 @@
           "Blocked": "No se puede cargar",
           "AutoDisabled": "Desactivado automáticamente",
           "RuntimeFailed": "Error al cargar",
-          "Quarantined": "Detenido por un error durante la ejecución"
+          "Quarantined": "Detenido por un error durante la ejecución",
+          "NotInstalled": "No instalado"
         },
         "Reason":
         {
@@ -1383,14 +1384,34 @@
           "Sdk": "Versión del SDK",
           "MinHost": "Versión mínima de Inkeys",
           "Capabilities": "Capacidades solicitadas",
-          "Folder": "Ubicación"
+          "Folder": "Ubicación",
+          "PackageTitle": "Instalación del complemento",
+          "PackageNotInstalled": "Inkeys incluye una copia instalable de este complemento. Instálalo para poder activarlo.",
+          "PackageInstalled": "Al desinstalarlo se eliminan los archivos de programa del complemento y puedes elegir si conservar sus datos de usuario. Al actualizarlo o revertirlo, la versión local se sustituye por la incluida en Inkeys y se conservan los datos de usuario.",
+          "Install": "Instalar",
+          "Uninstall": "Desinstalar",
+          "Upgrade": "Actualizar",
+          "Downgrade": "Revertir",
+          "Working": "Procesando…",
+          "BundledTitle": "Complemento de terceros incluido",
+          "BundledVersion": "Versión incluida",
+          "LocalVersion": "Versión local",
+          "BundledNote": "Se ejecuta la versión local. El complemento puede actualizarse por sí mismo a una versión más reciente que la incluida, así que Inkeys nunca sobrescribe la versión local automáticamente.",
+          "PendingUpdateTitle": "La actualización se aplicará en el próximo inicio",
+          "PendingUpdate": "La carpeta del complemento contiene una actualización pendiente. Se aplicará cuando se reinicie Inkeys.",
+          "PendingUninstallTitle": "Se desinstalará en el próximo inicio",
+          "PendingUninstall": "El complemento se está ejecutando y sus archivos están en uso. Se eliminarán cuando se reinicie Inkeys.",
+          "OperationFailed": "La operación no se completó. Los detalles se han escrito en el registro.",
+          "UninstallDialogTitle": "Desinstalar complemento",
+          "UninstallDialogBody": "¿Conservar los datos de usuario (ajustes, etc.) de «{}»?\nElige Sí para conservarlos para una futura reinstalación o No para eliminarlos también. Haz clic en la × de la esquina superior derecha para cancelar."
         },
         "Settings":
         {
           "Empty": "Este complemento no tiene ajustes.",
           "BuiltinConflict": "Esta carpeta tiene el mismo ID que un complemento integrado. Cambia la configuración en el complemento integrado.",
           "InvalidTitle": "No se pueden mostrar los ajustes de este complemento",
-          "Invalid": "El archivo de declaración de ajustes del complemento contiene errores, por lo que los ajustes no se pueden mostrar por ahora. Las demás funciones del complemento no se ven afectadas. Comunícate con el autor del complemento."
+          "Invalid": "El archivo de declaración de ajustes del complemento contiene errores, por lo que los ajustes no se pueden mostrar por ahora. Las demás funciones del complemento no se ven afectadas. Comunícate con el autor del complemento.",
+          "NotInstalled": "Instala este complemento para cambiar sus ajustes."
         }
       },
       "PPTHelper":

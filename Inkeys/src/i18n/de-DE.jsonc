@@ -1338,7 +1338,8 @@
           "Blocked": "Kann nicht geladen werden",
           "AutoDisabled": "Automatisch deaktiviert",
           "RuntimeFailed": "Laden fehlgeschlagen",
-          "Quarantined": "Nach Laufzeitfehler gestoppt"
+          "Quarantined": "Nach Laufzeitfehler gestoppt",
+          "NotInstalled": "Nicht installiert"
         },
         "Reason":
         {
@@ -1383,14 +1384,34 @@
           "Sdk": "SDK-Version",
           "MinHost": "Inkeys-Mindestversion",
           "Capabilities": "Angeforderte Funktionen",
-          "Folder": "Speicherort"
+          "Folder": "Speicherort",
+          "PackageTitle": "Plugininstallation",
+          "PackageNotInstalled": "Inkeys enthält eine installierbare Kopie dieses Plugins. Nach der Installation kann es aktiviert werden.",
+          "PackageInstalled": "Beim Deinstallieren werden die Programmdateien des Plugins gelöscht; Sie können wählen, ob die Benutzerdaten erhalten bleiben. Ein Upgrade oder Downgrade ersetzt die lokale Version durch die in Inkeys enthaltene; die Benutzerdaten bleiben erhalten.",
+          "Install": "Installieren",
+          "Uninstall": "Deinstallieren",
+          "Upgrade": "Upgrade",
+          "Downgrade": "Downgrade",
+          "Working": "Wird ausgeführt…",
+          "BundledTitle": "Mitgeliefertes Drittanbieter-Plugin",
+          "BundledVersion": "Mitgelieferte Version",
+          "LocalVersion": "Lokale Version",
+          "BundledNote": "Ausgeführt wird die lokale Version. Das Plugin kann sich selbst auf eine neuere Version als die mitgelieferte aktualisieren, daher überschreibt Inkeys die lokale Version nie automatisch.",
+          "PendingUpdateTitle": "Das Update wird beim nächsten Start wirksam",
+          "PendingUpdate": "Im Pluginordner liegt ein noch nicht angewendetes Update. Es wird nach einem Neustart von Inkeys wirksam.",
+          "PendingUninstallTitle": "Wird beim nächsten Start deinstalliert",
+          "PendingUninstall": "Das Plugin läuft und seine Dateien sind in Verwendung. Die Dateien werden nach einem Neustart von Inkeys gelöscht.",
+          "OperationFailed": "Der Vorgang wurde nicht abgeschlossen. Details stehen im Protokoll.",
+          "UninstallDialogTitle": "Plugin deinstallieren",
+          "UninstallDialogBody": "Benutzerdaten (Einstellungen usw.) von „{}“ behalten?\nMit „Ja“ bleiben sie für eine spätere Neuinstallation erhalten, mit „Nein“ werden sie ebenfalls gelöscht. Klicken Sie oben rechts auf ×, um abzubrechen."
         },
         "Settings":
         {
           "Empty": "Dieses Plugin hat keine Einstellungen.",
           "BuiltinConflict": "Dieser Ordner hat dieselbe ID wie ein integriertes Plugin. Ändern Sie die Einstellungen im integrierten Plugin.",
           "InvalidTitle": "Einstellungen dieses Plugins können nicht angezeigt werden",
-          "Invalid": "Die Deklarationsdatei für die Einstellungen des Plugins ist fehlerhaft, daher können die Einstellungen derzeit nicht angezeigt werden. Die übrigen Funktionen des Plugins sind nicht betroffen. Bitte den Autor des Plugins kontaktieren."
+          "Invalid": "Die Deklarationsdatei für die Einstellungen des Plugins ist fehlerhaft, daher können die Einstellungen derzeit nicht angezeigt werden. Die übrigen Funktionen des Plugins sind nicht betroffen. Bitte den Autor des Plugins kontaktieren.",
+          "NotInstalled": "Installieren Sie dieses Plugin, um seine Einstellungen zu ändern."
         }
       },
       "PPTHelper":

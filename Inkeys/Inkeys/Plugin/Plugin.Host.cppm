@@ -50,6 +50,7 @@ export namespace Inkeys::Plugin::Host
 		AutoDisabled,   // 已被自动禁用，原因见 disableReason
 		RuntimeFailed,  // 本次加载失败，原因见 runState
 		Quarantined,    // 本次运行中出错，已停用（开发加载的插件不会被自动禁用，只显示这个状态）
+		NotInstalled,   // 内置第三方插件还没有安装：视图里的占位条目，信息取自宿主自带的清单
 	};
 
 	struct ViewItem
@@ -70,6 +71,14 @@ export namespace Inkeys::Plugin::Host
 		bool updateSkipped = false;      // 本次启动时它的暂存更新被拒绝或已回滚：仍在用旧版本（只作说明，不改变状态）
 		std::string updateSkippedDetail; // 没有应用的原因（文件名或系统错误）
 		bool builtinIdTaken = false; // 第三方或开发目录的 ID 被内置插件占用（不区分大小写，与 blocker 无关）：设置归内置插件，详情页不给编辑
+		// ---- 内置第三方插件（宿主自带安装版，见 Inkeys.Plugin.Builtin 的 BundledPlugins）----
+		bool bundled = false;          // 这个 ID 有宿主自带的安装版（开发加载的条目不算）
+		bool installed = true;         // 已装到插件目录；占位条目（ItemState::NotInstalled）为假
+		std::string bundledVersion;    // 自带版本
+		int bundledComparison = 0;     // 自带版本与本地版本相比：>0 自带更新（可升级），<0 自带更旧（可降级），0 相同或无法比较
+		bool pendingUpdate = false;    // 插件目录里有暂存更新（.staged），下次启动时应用
+		bool pendingUninstall = false; // 已请求卸载（插件正在运行，文件被占用），下次启动时删除
+		bool packageBusy = false;      // 安装、卸载、升级或降级正在进行
 		ItemState state = ItemState::Disabled;
 		Blocker blocker = Blocker::None;
 		ManifestError manifestError = ManifestError::None;
@@ -110,4 +119,25 @@ export namespace Inkeys::Plugin::Host
 	void ClickPluginSettingButton(const std::string& pluginId, const std::string& itemId);
 	// 把某个插件的取值写盘。要写磁盘，只能在后台线程调用；失败时写一条日志并返回假。
 	bool FlushPluginSettings(const std::string& pluginId) noexcept;
+
+	// ---- 内置第三方插件的安装、升级/降级与卸载（设置页用）----
+	// 点击时先在渲染线程上调用 BeginPackageOperation 把条目标为“进行中”（不读写磁盘）；已在进行或不是内置第三方插件时返回假。
+	// 随后由设置页的后台队列调用下面三个函数之一（要读写磁盘，不得在渲染线程调用），它们完成后重新扫描并清掉“进行中”。
+	// 用户在确认框里取消时调用 CancelPackageOperation。
+	bool BeginPackageOperation(const std::string& id);
+	void CancelPackageOperation(const std::string& id);
+
+	struct PackageResult
+	{
+		bool ok = false;
+		bool deferred = false; // 插件本次运行中加载过、文件被占用：已安排在下次启动时生效
+		std::string detail;    // 失败原因
+	};
+	// 安装：把自带安装版释放到 Inkeys\Plugin\<ID>\（保留已有的 Data\），并在内存里的配置中启用它；调用方负责写盘。
+	PackageResult InstallBundled(const std::string& id);
+	// 升级或降级：用自带安装版替换本地版本（Data\ 保留）。插件本次运行中加载过时留作暂存更新，下次启动时应用。
+	PackageResult ReplaceWithBundled(const std::string& id);
+	// 卸载：先在内存里的配置中关闭它（调用方负责写盘），再删除插件目录；keepData 为真时保留 Data\。
+	// 插件本次运行中加载过时写下卸载标记，下次启动时（不论总开关是否开启）在加载之前删除。
+	PackageResult UninstallBundled(const std::string& id, bool keepData);
 }

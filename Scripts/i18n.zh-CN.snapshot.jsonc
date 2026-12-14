@@ -1338,7 +1338,8 @@
           "Blocked": "无法加载",
           "AutoDisabled": "已被自动禁用",
           "RuntimeFailed": "加载失败",
-          "Quarantined": "运行中出错，已停用"
+          "Quarantined": "运行中出错，已停用",
+          "NotInstalled": "未安装"
         },
         "Reason":
         {
@@ -1383,14 +1384,34 @@
           "Sdk": "SDK 版本",
           "MinHost": "最低 Inkeys 版本",
           "Capabilities": "申请的能力",
-          "Folder": "所在目录"
+          "Folder": "所在目录",
+          "PackageTitle": "插件安装",
+          "PackageNotInstalled": "Inkeys 自带此插件的安装版，安装后即可启用。",
+          "PackageInstalled": "卸载会删除插件的程序文件，可以选择是否保留用户数据；升级或降级会用 Inkeys 自带的版本替换本地版本，用户数据保留。",
+          "Install": "安装",
+          "Uninstall": "卸载",
+          "Upgrade": "升级",
+          "Downgrade": "降级",
+          "Working": "正在处理……",
+          "BundledTitle": "内置第三方插件",
+          "BundledVersion": "自带版本",
+          "LocalVersion": "本地版本",
+          "BundledNote": "运行的是本地版本。插件可能通过自身的更新等功能获得比自带更新的版本，所以 Inkeys 不会自动用自带版本覆盖本地版本。",
+          "PendingUpdateTitle": "更新将在下次启动时生效",
+          "PendingUpdate": "插件目录里有一份待应用的更新，重启 Inkeys 后生效。",
+          "PendingUninstallTitle": "将在下次启动时卸载",
+          "PendingUninstall": "插件正在运行，文件被占用。重启 Inkeys 后会删除它的文件。",
+          "OperationFailed": "操作没有完成，详细信息已写入日志。",
+          "UninstallDialogTitle": "卸载插件",
+          "UninstallDialogBody": "是否保留“{}”的用户数据（设置等）？\n选择“是”将保留，以后重新安装时沿用；选择“否”将一并删除。点击右上角的 × 取消卸载。"
         },
         "Settings":
         {
           "Empty": "此插件没有设置项。",
           "BuiltinConflict": "此目录与内置插件同名，设置请在内置插件中修改。",
           "InvalidTitle": "无法显示这个插件的设置项",
-          "Invalid": "插件的设置项声明文件有误，设置项暂时无法显示。插件的其他功能不受影响，请联系插件作者。"
+          "Invalid": "插件的设置项声明文件有误，设置项暂时无法显示。插件的其他功能不受影响，请联系插件作者。",
+          "NotInstalled": "安装此插件后即可修改它的设置。"
         }
       },
       "PPTHelper":

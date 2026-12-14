@@ -502,7 +502,6 @@
     <ClInclude Include="Inkeys\Helper\Helper.Fatal.h" />
     <ClInclude Include="Inkeys\Helper\Ui3PresentationFixtureAuth.h" />
     <ClInclude Include="Inkeys\Helper\FailedCleanupRealCases.h" />
-    <ClInclude Include="Inkeys\Plugin\Builtin\IslandCaller\NamedPipe.h" />
     <ClInclude Include="Inkeys\Plugin\Builtin\BuiltinEntries.h" />
     <ClInclude Include="IdtOther.h" />
     <ClInclude Include="IdtPlug-in.h" />
@@ -984,7 +983,6 @@
 	<ClCompile Include="Inkeys\Plugin\Plugin.Host.cpp" />
 	<ClCompile Include="Inkeys\Plugin\Plugin.Builtin.cppm" />
 	<ClCompile Include="Inkeys\Plugin\Plugin.Builtin.cpp" />
-	<ClCompile Include="Inkeys\Plugin\Builtin\IslandCaller\IslandCaller.cpp" />
 	<ClCompile Include="Inkeys\UI\StartupPreview\StartupPreview.State.cppm" />
 	<ClCompile Include="Inkeys\UI\StartupPreview\StartupPreview.State.cpp" />
 	<ClCompile Include="Inkeys\UI\StartupPreview\StartupPreview.cppm" />
@@ -1344,6 +1342,12 @@
   <ItemGroup>
     <ResourceCompile Include="Inkeys.rc" />
   </ItemGroup>
+  <!-- Inkeys.rc 按平台只嵌入本架构的内置第三方插件 DLL：INKEYS_RC_PLATFORM_Win32 / _x64 / _ARM64。 -->
+  <ItemDefinitionGroup>
+    <ResourceCompile>
+      <PreprocessorDefinitions>INKEYS_RC_PLATFORM_$(Platform);%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ResourceCompile>
+  </ItemDefinitionGroup>
   <ItemGroup>
 	<Image Include="src\message_box\error.png" />
     <Image Include="src\icon.ico" />
@@ -1503,9 +1507,6 @@
     <None Include="src\UI\compClassSettings.svg" />
     <None Include="src\UI\compClassProfile.svg" />
     <None Include="src\UI\compClassSwap.svg" />
-    <None Include="Inkeys\Plugin\Builtin\IslandCaller\plugin.json" />
-    <None Include="Inkeys\Plugin\Builtin\IslandCaller\settings.json" />
-    <None Include="Inkeys\Plugin\Builtin\IslandCaller\icons\call.svg" />
     <None Include="PluginBootstrap\Inkeys.PluginBootstrap.csproj" />
     <None Include="PluginBootstrap\Bootstrap.cs" />
     <None Include="src\UI\barFreeze.svg" />

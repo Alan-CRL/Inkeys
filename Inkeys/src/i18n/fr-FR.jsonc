@@ -1338,7 +1338,8 @@
           "Blocked": "Chargement impossible",
           "AutoDisabled": "Désactivée automatiquement",
           "RuntimeFailed": "Échec du chargement",
-          "Quarantined": "Arrêtée après une erreur d’exécution"
+          "Quarantined": "Arrêtée après une erreur d’exécution",
+          "NotInstalled": "Non installée"
         },
         "Reason":
         {
@@ -1383,14 +1384,34 @@
           "Sdk": "Version du SDK",
           "MinHost": "Version minimale d’Inkeys",
           "Capabilities": "Capacités demandées",
-          "Folder": "Emplacement"
+          "Folder": "Emplacement",
+          "PackageTitle": "Installation de l’extension",
+          "PackageNotInstalled": "Inkeys contient une copie installable de cette extension. Installez-la pour pouvoir l’activer.",
+          "PackageInstalled": "La désinstallation supprime les fichiers programme de l’extension ; vous pouvez choisir de conserver ou non ses données utilisateur. La mise à niveau ou la rétrogradation remplace la version locale par celle incluse dans Inkeys et conserve les données utilisateur.",
+          "Install": "Installer",
+          "Uninstall": "Désinstaller",
+          "Upgrade": "Mettre à niveau",
+          "Downgrade": "Rétrograder",
+          "Working": "Traitement…",
+          "BundledTitle": "Extension tierce intégrée",
+          "BundledVersion": "Version incluse",
+          "LocalVersion": "Version locale",
+          "BundledNote": "C’est la version locale qui s’exécute. L’extension peut se mettre à jour elle-même vers une version plus récente que celle incluse ; Inkeys ne remplace donc jamais automatiquement la version locale.",
+          "PendingUpdateTitle": "La mise à jour prendra effet au prochain démarrage",
+          "PendingUpdate": "Le dossier de l’extension contient une mise à jour en attente. Elle prendra effet après le redémarrage d’Inkeys.",
+          "PendingUninstallTitle": "Sera désinstallée au prochain démarrage",
+          "PendingUninstall": "L’extension est en cours d’exécution et ses fichiers sont utilisés. Ils seront supprimés après le redémarrage d’Inkeys.",
+          "OperationFailed": "L’opération n’a pas abouti. Les détails ont été écrits dans le journal.",
+          "UninstallDialogTitle": "Désinstaller l’extension",
+          "UninstallDialogBody": "Conserver les données utilisateur (paramètres, etc.) de « {} » ?\nChoisissez Oui pour les conserver en vue d’une réinstallation, ou Non pour les supprimer aussi. Cliquez sur × en haut à droite pour annuler."
         },
         "Settings":
         {
           "Empty": "Cette extension n’a aucun paramètre.",
           "BuiltinConflict": "Ce dossier a le même ID qu’une extension intégrée. Modifiez ses paramètres dans l’extension intégrée.",
           "InvalidTitle": "Impossible d’afficher les paramètres de cette extension",
-          "Invalid": "Le fichier de déclaration des paramètres de l’extension contient des erreurs ; ses paramètres ne peuvent donc pas être affichés pour le moment. Les autres fonctions de l’extension ne sont pas affectées. Contactez l’auteur de l’extension."
+          "Invalid": "Le fichier de déclaration des paramètres de l’extension contient des erreurs ; ses paramètres ne peuvent donc pas être affichés pour le moment. Les autres fonctions de l’extension ne sont pas affectées. Contactez l’auteur de l’extension.",
+          "NotInstalled": "Installez cette extension pour modifier ses paramètres."
         }
       },
       "PPTHelper":

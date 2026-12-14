@@ -1342,6 +1342,7 @@ inline constexpr struct I18nKeyRoot
                     const char* AutoDisabled = "SettingsUI/PlugIn/ThirdParty/State/AutoDisabled";
                     const char* RuntimeFailed = "SettingsUI/PlugIn/ThirdParty/State/RuntimeFailed";
                     const char* Quarantined = "SettingsUI/PlugIn/ThirdParty/State/Quarantined";
+                    const char* NotInstalled = "SettingsUI/PlugIn/ThirdParty/State/NotInstalled";
                 } State{};
                 struct Node__SettingsUI__PlugIn__ThirdParty__Reason
                 {
@@ -1387,6 +1388,25 @@ inline constexpr struct I18nKeyRoot
                     const char* MinHost = "SettingsUI/PlugIn/ThirdParty/Detail/MinHost";
                     const char* Capabilities = "SettingsUI/PlugIn/ThirdParty/Detail/Capabilities";
                     const char* Folder = "SettingsUI/PlugIn/ThirdParty/Detail/Folder";
+                    const char* PackageTitle = "SettingsUI/PlugIn/ThirdParty/Detail/PackageTitle";
+                    const char* PackageNotInstalled = "SettingsUI/PlugIn/ThirdParty/Detail/PackageNotInstalled";
+                    const char* PackageInstalled = "SettingsUI/PlugIn/ThirdParty/Detail/PackageInstalled";
+                    const char* Install = "SettingsUI/PlugIn/ThirdParty/Detail/Install";
+                    const char* Uninstall = "SettingsUI/PlugIn/ThirdParty/Detail/Uninstall";
+                    const char* Upgrade = "SettingsUI/PlugIn/ThirdParty/Detail/Upgrade";
+                    const char* Downgrade = "SettingsUI/PlugIn/ThirdParty/Detail/Downgrade";
+                    const char* Working = "SettingsUI/PlugIn/ThirdParty/Detail/Working";
+                    const char* BundledTitle = "SettingsUI/PlugIn/ThirdParty/Detail/BundledTitle";
+                    const char* BundledVersion = "SettingsUI/PlugIn/ThirdParty/Detail/BundledVersion";
+                    const char* LocalVersion = "SettingsUI/PlugIn/ThirdParty/Detail/LocalVersion";
+                    const char* BundledNote = "SettingsUI/PlugIn/ThirdParty/Detail/BundledNote";
+                    const char* PendingUpdateTitle = "SettingsUI/PlugIn/ThirdParty/Detail/PendingUpdateTitle";
+                    const char* PendingUpdate = "SettingsUI/PlugIn/ThirdParty/Detail/PendingUpdate";
+                    const char* PendingUninstallTitle = "SettingsUI/PlugIn/ThirdParty/Detail/PendingUninstallTitle";
+                    const char* PendingUninstall = "SettingsUI/PlugIn/ThirdParty/Detail/PendingUninstall";
+                    const char* OperationFailed = "SettingsUI/PlugIn/ThirdParty/Detail/OperationFailed";
+                    const char* UninstallDialogTitle = "SettingsUI/PlugIn/ThirdParty/Detail/UninstallDialogTitle";
+                    const char* UninstallDialogBody = "SettingsUI/PlugIn/ThirdParty/Detail/UninstallDialogBody";
                 } Detail{};
                 struct Node__SettingsUI__PlugIn__ThirdParty__Settings
                 {
@@ -1394,6 +1414,7 @@ inline constexpr struct I18nKeyRoot
                     const char* BuiltinConflict = "SettingsUI/PlugIn/ThirdParty/Settings/BuiltinConflict";
                     const char* InvalidTitle = "SettingsUI/PlugIn/ThirdParty/Settings/InvalidTitle";
                     const char* Invalid = "SettingsUI/PlugIn/ThirdParty/Settings/Invalid";
+                    const char* NotInstalled = "SettingsUI/PlugIn/ThirdParty/Settings/NotInstalled";
                 } Settings{};
             } ThirdParty{};
             struct Node__SettingsUI__PlugIn__PPTHelper

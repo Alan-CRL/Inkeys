@@ -23,11 +23,29 @@ namespace Inkeys::UI::Setting::Plugins
 	};
 	DetailHeader GetDetailHeader(const std::string& pluginId);
 
+	// 内置第三方插件的安装、升级/降级（Replace）与卸载。
+	enum class PackageAction { Install, Replace, Uninstall };
+	// 详情页点了某个操作：条目已标为“进行中”，由设置页交给它的后台队列执行（卸载先弹确认框）。pluginName 供确认框使用。
+	using QueuePackageAction = void (*)(PackageAction action, const std::string& pluginId, const std::string& pluginName);
+
 	// 详情子页正文：状态提示、介绍卡片，以及“插件设置”（插件声明的设置项）与“插件属性”（启用开关、清单信息）两个页签。
 	// 设置项的取值改动后调用 queueSettingsWrite 排队写盘：由设置页交给它的后台队列，渲染线程自己不写盘。
 	using QueueSettingsWrite = void (*)(const std::string& pluginId);
 	void DrawDetail(const std::string& pluginId, void (*queueWrite)(), ShellOpen shellOpen,
-		QueueSettingsWrite queueSettingsWrite);
+		QueueSettingsWrite queueSettingsWrite, QueuePackageAction queuePackageAction);
+
+	// 在设置页的后台队列上执行排队的操作（要读写磁盘，不得在渲染线程调用）。keepData 只用于卸载。
+	// ok 为假时 detail 是原因；needsConfigWrite 为真时启用列表变了，调用方要把配置写盘。
+	struct PackageOutcome
+	{
+		bool ok = false;
+		bool deferred = false;
+		bool needsConfigWrite = false;
+		std::string detail;
+	};
+	PackageOutcome RunPackageAction(PackageAction action, const std::string& pluginId, bool keepData);
+	// 用户在卸载确认框里取消：清掉“进行中”。
+	void CancelPackageAction(const std::string& pluginId);
 
 	// 把某个插件的设置项取值写盘。要写磁盘：由设置页的后台队列执行排队的写盘命令时调用，不得在渲染线程调用。
 	bool FlushSettings(const std::string& pluginId);

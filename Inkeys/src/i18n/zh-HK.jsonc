@@ -1338,7 +1338,8 @@
           "Blocked": "無法載入",
           "AutoDisabled": "已自動停用",
           "RuntimeFailed": "載入失敗",
-          "Quarantined": "執行時出錯，已停用"
+          "Quarantined": "執行時出錯，已停用",
+          "NotInstalled": "未安裝"
         },
         "Reason":
         {
@@ -1383,14 +1384,34 @@
           "Sdk": "SDK 版本",
           "MinHost": "最低 Inkeys 版本",
           "Capabilities": "要求的功能",
-          "Folder": "所在資料夾"
+          "Folder": "所在資料夾",
+          "PackageTitle": "外掛程式安裝",
+          "PackageNotInstalled": "Inkeys 內置此外掛程式的安裝版，安裝後即可啟用。",
+          "PackageInstalled": "解除安裝會刪除外掛程式的程式檔案，可以選擇是否保留用戶資料；升級或降級會以 Inkeys 內置的版本取代本機版本，用戶資料保留。",
+          "Install": "安裝",
+          "Uninstall": "解除安裝",
+          "Upgrade": "升級",
+          "Downgrade": "降級",
+          "Working": "正在處理……",
+          "BundledTitle": "內置第三方外掛程式",
+          "BundledVersion": "內置版本",
+          "LocalVersion": "本機版本",
+          "BundledNote": "執行的是本機版本。外掛程式可能透過自身的更新等功能取得比內置更新的版本，所以 Inkeys 不會自動以內置版本覆蓋本機版本。",
+          "PendingUpdateTitle": "更新將於下次啟動時生效",
+          "PendingUpdate": "外掛程式資料夾中有一份待套用的更新，重新啟動 Inkeys 後生效。",
+          "PendingUninstallTitle": "將於下次啟動時解除安裝",
+          "PendingUninstall": "外掛程式正在執行，檔案被佔用。重新啟動 Inkeys 後會刪除它的檔案。",
+          "OperationFailed": "操作未完成，詳細資料已寫入記錄。",
+          "UninstallDialogTitle": "解除安裝外掛程式",
+          "UninstallDialogBody": "是否保留「{}」的用戶資料（設定等）？\n選擇「是」將保留，日後重新安裝時沿用；選擇「否」將一併刪除。按一下右上角的 × 取消解除安裝。"
         },
         "Settings":
         {
           "Empty": "此外掛程式沒有設定項目。",
           "BuiltinConflict": "此目錄與內建外掛程式同名，請在內建外掛程式中修改設定。",
           "InvalidTitle": "無法顯示這個外掛程式的設定項目",
-          "Invalid": "外掛程式的設定項目宣告檔有誤，暫時無法顯示設定項目。外掛程式的其他功能不受影響，請聯絡外掛程式作者。"
+          "Invalid": "外掛程式的設定項目宣告檔有誤，暫時無法顯示設定項目。外掛程式的其他功能不受影響，請聯絡外掛程式作者。",
+          "NotInstalled": "安裝此外掛程式後即可修改它的設定。"
         }
       },
       "PPTHelper":
