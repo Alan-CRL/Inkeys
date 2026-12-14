@@ -1090,6 +1090,25 @@
       "MainButtonDirection": "主按钮方向",
       "DirectionKeep": "不改变"
     },
+    "Monitor":
+    {
+      "MultiMonitorNotice":
+      {
+        "N": "暂不支持多显示器绘图",
+        "E": "连接多台显示器时，绘图功能暂时无法跨显示器使用，后续版本会逐步完善。"
+      },
+      "Section": "显示器信息",
+      "Title": "显示器 {}",
+      "PrimaryTitle": "显示器 {}（主显示器）",
+      "Name": "名称",
+      "UnknownName": "未知显示器",
+      "WindowsName": "Windows 名称",
+      "Resolution": "分辨率",
+      "Dpi": "DPI (X/Y)",
+      "PhysicalSize": "物理尺寸",
+      "Unavailable": "不可用",
+      "SnapshotUnavailable": "暂时无法获取显示器信息。"
+    },
     "Preset":
     {
       "N": "预设",

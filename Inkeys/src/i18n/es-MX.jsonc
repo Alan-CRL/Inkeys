@@ -1090,6 +1090,25 @@
       "MainButtonDirection": "Dirección del botón principal",
       "DirectionKeep": "Sin cambios"
     },
+    "Monitor":
+    {
+      "MultiMonitorNotice":
+      {
+        "N": "El dibujo en varias pantallas aún no es compatible",
+        "E": "Cuando hay varias pantallas conectadas, todavía no se puede dibujar de una pantalla a otra. Las próximas versiones lo mejorarán."
+      },
+      "Section": "Información de pantallas",
+      "Title": "Pantalla {}",
+      "PrimaryTitle": "Pantalla {} (principal)",
+      "Name": "Nombre",
+      "UnknownName": "Pantalla desconocida",
+      "WindowsName": "Nombre en Windows",
+      "Resolution": "Resolución",
+      "Dpi": "DPI (X/Y)",
+      "PhysicalSize": "Tamaño físico",
+      "Unavailable": "No disponible",
+      "SnapshotUnavailable": "La información de pantallas no está disponible temporalmente."
+    },
     "Preset":
     {
       "N": "Preajustes",

@@ -1090,6 +1090,25 @@
       "MainButtonDirection": "Arah tombol utama",
       "DirectionKeep": "Tidak diubah"
     },
+    "Monitor":
+    {
+      "MultiMonitorNotice":
+      {
+        "N": "Menggambar di beberapa layar belum didukung",
+        "E": "Saat beberapa layar terhubung, menggambar belum dapat dilakukan lintas layar. Versi mendatang akan menyempurnakannya."
+      },
+      "Section": "Informasi layar",
+      "Title": "Layar {}",
+      "PrimaryTitle": "Layar {} (utama)",
+      "Name": "Nama",
+      "UnknownName": "Layar tidak dikenal",
+      "WindowsName": "Nama Windows",
+      "Resolution": "Resolusi",
+      "Dpi": "DPI (X/Y)",
+      "PhysicalSize": "Ukuran fisik",
+      "Unavailable": "Tidak tersedia",
+      "SnapshotUnavailable": "Informasi layar untuk sementara tidak tersedia."
+    },
     "Preset":
     {
       "N": "Prasetel",

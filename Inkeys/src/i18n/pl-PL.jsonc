@@ -1090,6 +1090,25 @@
       "MainButtonDirection": "Kierunek przycisku głównego",
       "DirectionKeep": "Bez zmian"
     },
+    "Monitor":
+    {
+      "MultiMonitorNotice":
+      {
+        "N": "Rysowanie na wielu ekranach nie jest jeszcze obsługiwane",
+        "E": "Gdy podłączonych jest kilka ekranów, rysowanie nie może jeszcze przechodzić między ekranami. Przyszłe wersje to poprawią."
+      },
+      "Section": "Informacje o ekranach",
+      "Title": "Ekran {}",
+      "PrimaryTitle": "Ekran {} (główny)",
+      "Name": "Nazwa",
+      "UnknownName": "Nieznany ekran",
+      "WindowsName": "Nazwa w systemie Windows",
+      "Resolution": "Rozdzielczość",
+      "Dpi": "DPI (X/Y)",
+      "PhysicalSize": "Rozmiar fizyczny",
+      "Unavailable": "Niedostępne",
+      "SnapshotUnavailable": "Informacje o ekranach są chwilowo niedostępne."
+    },
     "Preset":
     {
       "N": "Ustawienia wstępne",

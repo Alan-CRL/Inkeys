@@ -4424,7 +4424,7 @@ namespace
 				&& !events.logThresholdChanged && !events.logRetentionChanged && !events.logMaxSizeChanged && !events.openLogFolder;
 		};
 		const ImVec2 outside(-100, -100);
-		// 每个带子页的页面的各子页，加上无子页的按键页；显示器空页只渲染标题。
+		// 每个带子页的页面的各子页，加上无子页的按键页；显示器页只读，不产生编辑事件。
 		for (const auto page : { Dest(Design::Section::Basic), Dest(Design::Section::StatusIndicator),
 			Dest(Design::Section::DesktopShortcuts), Dest(Design::Section::AppearanceStyle), Dest(Design::Section::AppearanceTheme), Dest(Design::Section::AppearanceAnimation),
 			Dest(Design::Section::WindowDesktopScene), Dest(Design::Section::WindowPresentationScene), Dest(Design::Section::WindowBehavior),

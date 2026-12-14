@@ -1090,6 +1090,25 @@
       "MainButtonDirection": "메인 버튼 방향",
       "DirectionKeep": "변경 안 함"
     },
+    "Monitor":
+    {
+      "MultiMonitorNotice":
+      {
+        "N": "다중 디스플레이 그리기는 아직 지원되지 않습니다",
+        "E": "여러 디스플레이가 연결된 경우 아직 디스플레이를 넘나들며 그릴 수 없습니다. 이후 버전에서 개선될 예정입니다."
+      },
+      "Section": "디스플레이 정보",
+      "Title": "디스플레이 {}",
+      "PrimaryTitle": "디스플레이 {}(주 디스플레이)",
+      "Name": "이름",
+      "UnknownName": "알 수 없는 디스플레이",
+      "WindowsName": "Windows 이름",
+      "Resolution": "해상도",
+      "Dpi": "DPI (X/Y)",
+      "PhysicalSize": "물리적 크기",
+      "Unavailable": "사용할 수 없음",
+      "SnapshotUnavailable": "디스플레이 정보를 일시적으로 가져올 수 없습니다."
+    },
     "Preset":
     {
       "N": "프리셋",

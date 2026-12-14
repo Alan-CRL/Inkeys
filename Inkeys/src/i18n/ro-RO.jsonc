@@ -1090,6 +1090,25 @@
       "MainButtonDirection": "Direcția butonului principal",
       "DirectionKeep": "Fără modificare"
     },
+    "Monitor":
+    {
+      "MultiMonitorNotice":
+      {
+        "N": "Desenarea pe mai multe ecrane nu este încă acceptată",
+        "E": "Când sunt conectate mai multe ecrane, desenarea nu poate trece încă de pe un ecran pe altul. Versiunile viitoare vor îmbunătăți acest lucru."
+      },
+      "Section": "Informații despre ecrane",
+      "Title": "Ecranul {}",
+      "PrimaryTitle": "Ecranul {} (principal)",
+      "Name": "Nume",
+      "UnknownName": "Ecran necunoscut",
+      "WindowsName": "Nume Windows",
+      "Resolution": "Rezoluție",
+      "Dpi": "DPI (X/Y)",
+      "PhysicalSize": "Dimensiune fizică",
+      "Unavailable": "Indisponibil",
+      "SnapshotUnavailable": "Informațiile despre ecrane sunt temporar indisponibile."
+    },
     "Preset":
     {
       "N": "Presetări",

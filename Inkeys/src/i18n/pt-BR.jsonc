@@ -1090,6 +1090,25 @@
       "MainButtonDirection": "Direção do botão principal",
       "DirectionKeep": "Não alterar"
     },
+    "Monitor":
+    {
+      "MultiMonitorNotice":
+      {
+        "N": "O desenho em várias telas ainda não é compatível",
+        "E": "Quando várias telas estão conectadas, ainda não é possível desenhar de uma tela para outra. Versões futuras vão melhorar isso."
+      },
+      "Section": "Informações das telas",
+      "Title": "Tela {}",
+      "PrimaryTitle": "Tela {} (principal)",
+      "Name": "Nome",
+      "UnknownName": "Tela desconhecida",
+      "WindowsName": "Nome no Windows",
+      "Resolution": "Resolução",
+      "Dpi": "DPI (X/Y)",
+      "PhysicalSize": "Tamanho físico",
+      "Unavailable": "Indisponível",
+      "SnapshotUnavailable": "As informações das telas estão temporariamente indisponíveis."
+    },
     "Preset":
     {
       "N": "Predefinições",

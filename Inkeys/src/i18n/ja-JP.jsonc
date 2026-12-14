@@ -1090,6 +1090,25 @@
       "MainButtonDirection": "メインボタンの方向",
       "DirectionKeep": "変更しない"
     },
+    "Monitor":
+    {
+      "MultiMonitorNotice":
+      {
+        "N": "複数ディスプレイでの描画にはまだ対応していません",
+        "E": "複数のディスプレイを接続している場合、ディスプレイをまたいだ描画はまだできません。今後のバージョンで改善する予定です。"
+      },
+      "Section": "ディスプレイ情報",
+      "Title": "ディスプレイ {}",
+      "PrimaryTitle": "ディスプレイ {}（メイン）",
+      "Name": "名前",
+      "UnknownName": "不明なディスプレイ",
+      "WindowsName": "Windows 名",
+      "Resolution": "解像度",
+      "Dpi": "DPI (X/Y)",
+      "PhysicalSize": "物理サイズ",
+      "Unavailable": "利用できません",
+      "SnapshotUnavailable": "ディスプレイ情報を一時的に取得できません。"
+    },
     "Preset":
     {
       "N": "プリセット",

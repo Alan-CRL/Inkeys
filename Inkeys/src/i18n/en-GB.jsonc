@@ -1090,6 +1090,25 @@
       "MainButtonDirection": "Main button direction",
       "DirectionKeep": "No change"
     },
+    "Monitor":
+    {
+      "MultiMonitorNotice":
+      {
+        "N": "Multi-display drawing is not supported yet",
+        "E": "When several displays are connected, drawing cannot yet span across displays. Future versions will improve this."
+      },
+      "Section": "Display information",
+      "Title": "Display {}",
+      "PrimaryTitle": "Display {} (primary)",
+      "Name": "Name",
+      "UnknownName": "Unknown display",
+      "WindowsName": "Windows name",
+      "Resolution": "Resolution",
+      "Dpi": "DPI (X/Y)",
+      "PhysicalSize": "Physical size",
+      "Unavailable": "Unavailable",
+      "SnapshotUnavailable": "Display information is temporarily unavailable."
+    },
     "Preset":
     {
       "N": "Presets",

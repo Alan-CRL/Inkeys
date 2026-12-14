@@ -1090,6 +1090,25 @@
       "MainButtonDirection": "Direzione del pulsante principale",
       "DirectionKeep": "Non modificare"
     },
+    "Monitor":
+    {
+      "MultiMonitorNotice":
+      {
+        "N": "Il disegno su più schermi non è ancora supportato",
+        "E": "Quando sono collegati più schermi, non è ancora possibile disegnare da uno schermo all'altro. Le prossime versioni miglioreranno questo aspetto."
+      },
+      "Section": "Informazioni sugli schermi",
+      "Title": "Schermo {}",
+      "PrimaryTitle": "Schermo {} (principale)",
+      "Name": "Nome",
+      "UnknownName": "Schermo sconosciuto",
+      "WindowsName": "Nome Windows",
+      "Resolution": "Risoluzione",
+      "Dpi": "DPI (X/Y)",
+      "PhysicalSize": "Dimensioni fisiche",
+      "Unavailable": "Non disponibile",
+      "SnapshotUnavailable": "Le informazioni sugli schermi non sono temporaneamente disponibili."
+    },
     "Preset":
     {
       "N": "Preimpostazioni",

@@ -1090,6 +1090,25 @@
       "MainButtonDirection": "Ana düğme yönü",
       "DirectionKeep": "Değiştirme"
     },
+    "Monitor":
+    {
+      "MultiMonitorNotice":
+      {
+        "N": "Birden çok ekranda çizim henüz desteklenmiyor",
+        "E": "Birden çok ekran bağlıyken çizim henüz ekranlar arasında yapılamıyor. Gelecek sürümlerde bu geliştirilecek."
+      },
+      "Section": "Ekran bilgileri",
+      "Title": "Ekran {}",
+      "PrimaryTitle": "Ekran {} (birincil)",
+      "Name": "Ad",
+      "UnknownName": "Bilinmeyen ekran",
+      "WindowsName": "Windows adı",
+      "Resolution": "Çözünürlük",
+      "Dpi": "DPI (X/Y)",
+      "PhysicalSize": "Fiziksel boyut",
+      "Unavailable": "Kullanılamıyor",
+      "SnapshotUnavailable": "Ekran bilgileri geçici olarak alınamıyor."
+    },
     "Preset":
     {
       "N": "Ön ayarlar",

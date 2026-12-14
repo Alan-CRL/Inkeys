@@ -19,6 +19,7 @@
 #include <system_error>
 
 import Inkeys.Conv.Text;
+import Inkeys.Display;
 import Inkeys.Other.Config;
 import Inkeys.UI.StartupPlacement;
 
@@ -2100,6 +2101,82 @@ namespace Inkeys::UI::Setting::Design
 		return changed;
 	}
 
+	// 显示器页：顶部提示多显示器绘图暂不支持，随后每台显示器一张只读信息卡。
+	static void RenderWindowDisplay()
+	{
+		const auto& keys = I18nKey.SettingsUI.Monitor;
+		Notice("##multi-monitor-notice", IA(keys.MultiMonitorNotice.N).c_str(), IA(keys.MultiMonitorNotice.E).c_str());
+		SectionHeader(IA(keys.Section).c_str());
+		// 快照是显示模块的只读缓存，设置帧内不枚举 Shell/EDID；显示器变化后下一帧随新快照刷新。
+		const auto snapshot = Inkeys::Display::GetSnapshot();
+		if (!snapshot || snapshot->monitors.empty())
+		{
+			Text(IA(keys.SnapshotUnavailable).c_str(), ImFluentTextStyle_Body, TextSecondary);
+			return;
+		}
+		const std::array<std::string, 5> labels{ IA(keys.Name), IA(keys.WindowsName), IA(keys.Resolution),
+			IA(keys.Dpi), IA(keys.PhysicalSize) };
+		const float width = ImGui::GetContentRegionAvail().x;
+		const float padding = Pixels(ImFluent::GetStyle().CardPadding);
+		const float innerWidth = (std::max)(1.0F, width - padding * 2.0F);
+		const float columnGap = Pixels(24.0F), titleGap = Pixels(8.0F), lineGap = Pixels(4.0F);
+		// 所有卡片共用同一标签列宽，窄窗口时限制在内宽一半以内，过长标签自行换行。
+		float labelWidth = 0.0F;
+		for (const auto& label : labels) labelWidth = (std::max)(labelWidth, TextWidth(label.c_str()));
+		labelWidth = (std::min)(std::ceil(labelWidth), innerWidth * 0.5F);
+		const float valueWidth = (std::max)(1.0F, innerWidth - labelWidth - columnGap);
+		for (std::size_t index = 0; index < snapshot->monitors.size(); ++index)
+		{
+			const auto& monitor = snapshot->monitors[index];
+			const Inkeys::Display::ActiveDisplayTargetInfo* target = nullptr;
+			if (monitor.targetIndex && *monitor.targetIndex < snapshot->activeTargets.size())
+				target = &snapshot->activeTargets[*monitor.targetIndex];
+			const std::size_t number = index + 1;
+			std::string title;
+			try { title = std::vformat(IA(monitor.primary ? keys.PrimaryTitle : keys.Title), std::make_format_args(number)); }
+			catch (const std::format_error&) { title = std::to_string(number); }
+			// 设备名形如 \\.\DISPLAY1，只保留 DISPLAY 起的部分，与调试页一致。
+			std::wstring windowsName = monitor.deviceName;
+			if (const auto position = windowsName.find(L"DISPLAY"); position != std::wstring::npos) windowsName.erase(0, position);
+			const std::array<std::string, 5> values{
+				target && !target->monitorFriendlyName.empty() ? utf16ToUtf8(target->monitorFriendlyName) : IA(keys.UnknownName),
+				utf16ToUtf8(windowsName),
+				std::format("{} × {} px", monitor.pixelWidth, monitor.pixelHeight),
+				std::format("{} × {}", monitor.effectiveDpiX, monitor.effectiveDpiY),
+				monitor.physicalSize.available
+					? std::format("{} × {} cm", monitor.physicalSize.widthCm, monitor.physicalSize.heightCm) : IA(keys.Unavailable) };
+			// 先按本帧宽度测出每行高度，整卡一次定高，长名称换行交给页面滚动。
+			const float titleHeight = TextHeight(title.c_str(), innerWidth, ImFluentTextStyle_BodyStrong);
+			std::array<float, 5> rowHeights{};
+			float contentHeight = titleHeight + titleGap;
+			for (std::size_t row = 0; row < labels.size(); ++row)
+			{
+				rowHeights[row] = (std::max)(TextHeight(labels[row].c_str(), labelWidth), TextHeight(values[row].c_str(), valueWidth));
+				contentHeight += rowHeights[row] + (row + 1 < labels.size() ? lineGap : 0.0F);
+			}
+			const float height = std::ceil(contentHeight + padding * 2.0F);
+			ImGui::PushID(static_cast<int>(index));
+			ImGui::SetNextWindowSizeConstraints({ 0.0F, height }, { FLT_MAX, height });
+			ImGui::SetNextWindowContentSize({ 0.0F, contentHeight });
+			if (BeginCard("##monitor-card", { width, height }))
+			{
+				const auto origin = ImGui::GetCursorScreenPos();
+				float y = origin.y;
+				TextAt(title.c_str(), { origin.x, y }, innerWidth, ImFluentTextStyle_BodyStrong);
+				y += titleHeight + titleGap;
+				for (std::size_t row = 0; row < labels.size(); ++row)
+				{
+					TextAt(labels[row].c_str(), { origin.x, y }, labelWidth, ImFluentTextStyle_Body, TextSecondary);
+					TextAt(values[row].c_str(), { origin.x + labelWidth + columnGap, y }, valueWidth);
+					y += rowHeights[row] + lineGap;
+				}
+				ImGui::Dummy({ innerWidth, contentHeight });
+			}
+			EndCard();
+			ImGui::PopID();
+		}
+	}
+
 	GeneralEvents RenderGeneral(GeneralDraft& draft, NavigationDestination destination)
 	{
 		GeneralEvents events;
@@ -2124,8 +2201,7 @@ namespace Inkeys::UI::Setting::Design
 		case Section::WindowPresentationScene: RenderWindowPresentationScene(draft, events); break;
 		case Section::WindowBehavior: RenderWindowBehavior(draft, events); break;
 		case Section::LogsLog: RenderLogs(draft, events); break;
-		// 显示器仅有页标题，后续功能接入时在此补渲染。
-		case Section::WindowDisplay: break;
+		case Section::WindowDisplay: RenderWindowDisplay(); break;
 		default:
 			if (destination.page == PageId::Keys) RenderKeyShortcuts(draft, events);
 			break;

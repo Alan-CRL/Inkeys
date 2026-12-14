@@ -1090,6 +1090,25 @@
       "MainButtonDirection": "Richtung der Hauptschaltfläche",
       "DirectionKeep": "Nicht ändern"
     },
+    "Monitor":
+    {
+      "MultiMonitorNotice":
+      {
+        "N": "Zeichnen auf mehreren Bildschirmen wird noch nicht unterstützt",
+        "E": "Wenn mehrere Bildschirme angeschlossen sind, kann noch nicht bildschirmübergreifend gezeichnet werden. Künftige Versionen werden dies verbessern."
+      },
+      "Section": "Bildschirminformationen",
+      "Title": "Bildschirm {}",
+      "PrimaryTitle": "Bildschirm {} (Hauptbildschirm)",
+      "Name": "Name",
+      "UnknownName": "Unbekannter Bildschirm",
+      "WindowsName": "Windows-Name",
+      "Resolution": "Auflösung",
+      "Dpi": "DPI (X/Y)",
+      "PhysicalSize": "Physische Größe",
+      "Unavailable": "Nicht verfügbar",
+      "SnapshotUnavailable": "Bildschirminformationen sind vorübergehend nicht verfügbar."
+    },
     "Preset":
     {
       "N": "Vorgaben",

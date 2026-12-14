@@ -1090,6 +1090,25 @@
       "MainButtonDirection": "Sens du bouton principal",
       "DirectionKeep": "Ne pas modifier"
     },
+    "Monitor":
+    {
+      "MultiMonitorNotice":
+      {
+        "N": "Le dessin sur plusieurs écrans n'est pas encore pris en charge",
+        "E": "Lorsque plusieurs écrans sont connectés, le dessin ne peut pas encore passer d'un écran à l'autre. Les prochaines versions amélioreront cela."
+      },
+      "Section": "Informations sur les écrans",
+      "Title": "Écran {}",
+      "PrimaryTitle": "Écran {} (principal)",
+      "Name": "Nom",
+      "UnknownName": "Écran inconnu",
+      "WindowsName": "Nom Windows",
+      "Resolution": "Résolution",
+      "Dpi": "DPI (X/Y)",
+      "PhysicalSize": "Taille physique",
+      "Unavailable": "Indisponible",
+      "SnapshotUnavailable": "Les informations sur les écrans sont temporairement indisponibles."
+    },
     "Preset":
     {
       "N": "Préréglages",
