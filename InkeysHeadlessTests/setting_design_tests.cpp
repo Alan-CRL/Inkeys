@@ -462,11 +462,9 @@ namespace
 						if(codepoint>=32 && glyph && glyph->Visible)++expectedGlyphs;
 					}
 					ImFluent::PopFont();
-					ImGui::PushFont(fonts.back(),Design::CaptionText.size);
-					const auto* info=ImGui::GetFontBaked()->FindGlyphNoFallback(static_cast<ImWchar>(0xf4a3));
-					const float iconWidth=info?info->X1-info->X0:0,iconHeight=info?info->Y1-info->Y0:0;
-					ImGui::PopFont();
-					checks.Expect(icons==4 && Near(iconInk.Width(),iconWidth,0.6F)&&Near(iconInk.Height(),iconHeight,0.6F),"one blue information glyph uses the Caption icon size");
+					// 实心 i 直接绘制：强调色圆盘内圈顶点（抗锯齿外缘透明，不计入）应接近 0.9375 em 圆径。
+					const float badge=0.9375F*Design::CaptionText.size*scale;
+					checks.Expect(icons>0 && Near(iconInk.Width(),badge-1,1.0F)&&Near(iconInk.Height(),badge-1,1.0F),"one blue information badge uses the Caption icon size");
 					checks.Expect(textVertices==expectedGlyphs*4 && iconInk.right<=sample.note.left+inset,"note emits every localized glyph once in normal foreground beside the information icon");
 				}
 				const float nextTop=ImGui::GetCursorScreenPos().y;
@@ -3075,17 +3073,15 @@ namespace
 							}
 					}
 				}
-				// 复用标准 i 字形定位；其后紧跟 Caption 正文，校验本帧期望提示的真实字形。
-				ImGui::PushFont(icons, CaptionText.size);
-				const auto* info = ImGui::GetFontBaked()->FindGlyphNoFallback(static_cast<ImWchar>(0xf4a3));
+				// 实心 i 最后绘制的竖线是 4 个 TextOnAccent 顶点，其后紧跟 Caption 正文，校验本帧期望提示的真实字形。
+				const ImU32 infoMark = ImFluent::GetColorU32(ImFluentCol_TextOnAccentPrimary);
 				std::vector<int> noteStarts;
-				if (info) for (int index = 0; index + 3 < page->DrawList->VtxBuffer.Size; ++index)
+				for (int index = 4; index < page->DrawList->VtxBuffer.Size; ++index)
 				{
-					const auto& one = page->DrawList->VtxBuffer[index]; const auto& three = page->DrawList->VtxBuffer[index + 2];
-					if (one.col == Accent && one.uv.x == info->U0 && one.uv.y == info->V0 && three.uv.x == info->U1 && three.uv.y == info->V1)
-						noteStarts.push_back(index + 4);
+					const auto* vertex = &page->DrawList->VtxBuffer[index];
+					if (vertex[-1].col == infoMark && vertex[-4].col == infoMark && vertex[0].col != infoMark)
+						noteStarts.push_back(index);
 				}
-				ImGui::PopFont();
 				ImFluent::PushFont(ImFluentTextStyle_Caption);
 				auto textAt = [&](int start, const std::string& text) {
 					for (const char* cursor = text.c_str(); *cursor;)
