@@ -433,6 +433,8 @@
     "Language":
     {
       "N": "Dil",
+      "Harmony": "Bu yazılım HarmonyOS Sans yazı tipini kullanır.",
+      "Noto": "Japonca için Noto Sans JP, Korece için Noto Sans KR kullanılır.",
       "UI":
       {
         "N": "Arayüz dili",
@@ -711,7 +713,10 @@
         "SettingBackdropBlur":
         {
           "N": "Ayarlar penceresinde dinamik arka plan bulanıklığı",
-          "E": "Yalnızca Windows 10 ve sonrasında kullanılabilir."
+          "E": "Yalnızca Windows 10 ve sonrasında kullanılabilir.",
+          "Off": "Kapalı",
+          "Standard": "Standart saydamlık (önerilen)",
+          "High": "Yüksek saydamlık"
         },
         "Theme":
         {
@@ -1107,6 +1112,25 @@
       "StateFloatingFolded": "Yüzen pencere durumu (daraltılmış)",
       "MainButtonDirection": "Ana düğme yönü",
       "DirectionKeep": "Değiştirme"
+    },
+    "Monitor":
+    {
+      "MultiMonitorNotice":
+      {
+        "N": "Birden çok ekranda çizim henüz desteklenmiyor",
+        "E": "Birden çok ekran bağlıyken çizim henüz ekranlar arasında yapılamıyor. Gelecek sürümlerde bu geliştirilecek."
+      },
+      "Section": "Ekran bilgileri",
+      "Title": "Ekran {}",
+      "PrimaryTitle": "Ekran {} (birincil)",
+      "Name": "Ad",
+      "UnknownName": "Bilinmeyen ekran",
+      "WindowsName": "Windows adı",
+      "Resolution": "Çözünürlük",
+      "Dpi": "DPI (X/Y)",
+      "PhysicalSize": "Fiziksel boyut",
+      "Unavailable": "Kullanılamıyor",
+      "SnapshotUnavailable": "Ekran bilgileri geçici olarak alınamıyor."
     },
     "Preset":
     {

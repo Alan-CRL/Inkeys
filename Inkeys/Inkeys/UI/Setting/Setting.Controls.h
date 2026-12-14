@@ -236,5 +236,6 @@ namespace Inkeys::UI::Setting::Design
 		const char* actionLabel = nullptr);
 	void ApplyScrollbars();
 	// 在渲染线程帧边界调用，不触碰字体、纹理、设备或持久化。
-	void ApplyPalette(bool darkMode = false, BackdropMode backdrop = BackdropMode::Solid);
+	// highTransparency 只在半透明材质下生效：false 为“透明度标准”，true 为“透明度高”。
+	void ApplyPalette(bool darkMode = false, BackdropMode backdrop = BackdropMode::Solid, bool highTransparency = false);
 }

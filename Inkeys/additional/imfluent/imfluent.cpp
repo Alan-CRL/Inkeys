@@ -1,4 +1,4 @@
-#include "imfluent.h"
+﻿#include "imfluent.h"
 #include "imfluent_icons.h"
 #include "imfluent_internal.h"
 
@@ -218,6 +218,7 @@ struct ImFluentContext
     ImFluentBackdropState Backdrop;
     ImFluentTextStyleFont Fonts[ ImFluentTextStyle_COUNT ];
     ImFont * IconFont = NULL; // INKEYS PATCH: 图标与正文的度量分离。
+    float IconGlyphScale = 1.0f; // INKEYS PATCH: 图标字体 em 留白补偿，size_dip 表示字形可见尺寸。
 
     ImFluentNextItemData NextItem;
     ImFluentNextAutoSuggestData NextAutoSuggest;
@@ -2491,9 +2492,10 @@ void ImFluent::SetFluentTextStyleFont( ImFluentTextStyle style, ImFont * font, f
 }
 
 // INKEYS PATCH: 只调整图标位置，字形仍由 ImGui 字体 atlas 绘制。
-void ImFluent::SetIconFont( ImFont * font )
+void ImFluent::SetIconFont( ImFont * font, float glyph_scale )
 {
     g_Ctx.IconFont = font;
+    g_Ctx.IconGlyphScale = glyph_scale > 0.0f ? glyph_scale : 1.0f;
 }
 
 void ImFluent::DrawIcon( const char * glyph, const ImVec2 & min,
@@ -2502,19 +2504,65 @@ void ImFluent::DrawIcon( const char * glyph, const ImVec2 & min,
     DrawIcon( ImGui::GetWindowDrawList(), glyph, min, max, size_dip, color );
 }
 
+// INKEYS PATCH: Fluent System Icons 的 glyf 头把 xMin/yMin 写成 0，stb_truetype 直接采用该头部包围盒，
+// 比实际墨迹多出左下留白，按它居中会让图标偏右上。这里改从字图集读取已光栅化的像素求墨迹范围。
+bool ImFluent::GetGlyphInkBounds( ImFont * font, float size, unsigned int codepoint, ImVec2 * out_min, ImVec2 * out_max )
+{
+    if ( !font || !out_min || !out_max ) return false;
+    ImFontBaked * baked = font->GetFontBaked( size );
+    const ImFontGlyph * glyph = baked ? baked->FindGlyph( ( ImWchar )codepoint ) : NULL;
+    if ( !glyph || !glyph->Visible ) return false;
+    *out_min = ImVec2( glyph->X0, glyph->Y0 );
+    *out_max = ImVec2( glyph->X1, glyph->Y1 );
+    ImFontAtlas * atlas = font->OwnerAtlas;
+    ImTextureData * tex = atlas ? atlas->TexData : NULL;
+    const ImTextureRect * rect = ( tex && tex->Pixels && glyph->PackId >= 0 ) ? ImFontAtlasPackGetRectSafe( atlas, glyph->PackId ) : NULL;
+    if ( !rect || rect->w == 0 || rect->h == 0 ) return true;
+    // 每帧都会绘制图标，按烘焙字号、码位、打包槽和纹理缓存结果；字图集重建或重排后键不再匹配，自动重新扫描。
+    struct InkEntry { const ImFontBaked * baked; unsigned int codepoint; int pack_id; int tex_id; ImVec2 min, max; };
+    static ImVector<InkEntry> cache;
+    for ( const InkEntry & entry : cache )
+        if ( entry.baked == baked && entry.codepoint == codepoint && entry.pack_id == glyph->PackId && entry.tex_id == tex->UniqueID )
+        {
+            *out_min = entry.min; *out_max = entry.max;
+            return true;
+        }
+    if ( cache.Size >= 512 ) cache.resize( 0 );
+    // 字图在纹理中的像素矩形与 X0..X1/Y0..Y1 一一对应（含光栅密度），按比例换回字形坐标。
+    const int alpha_offset = tex->Format == ImTextureFormat_Alpha8 ? 0 : 3;
+    int left = rect->w, top = rect->h, right = -1, bottom = -1;
+    for ( int y = 0; y < rect->h; y++ )
+    {
+        const unsigned char * row = ( const unsigned char * )tex->GetPixelsAt( rect->x, rect->y + y );
+        for ( int x = 0; x < rect->w; x++ )
+        {
+            if ( row[ x * tex->BytesPerPixel + alpha_offset ] == 0 ) continue;
+            left = ImMin( left, x ); right = ImMax( right, x );
+            top = ImMin( top, y ); bottom = ImMax( bottom, y );
+        }
+    }
+    if ( right < 0 ) return true;
+    const float sx = ( glyph->X1 - glyph->X0 ) / rect->w, sy = ( glyph->Y1 - glyph->Y0 ) / rect->h;
+    *out_min = ImVec2( glyph->X0 + left * sx, glyph->Y0 + top * sy );
+    *out_max = ImVec2( glyph->X0 + ( right + 1 ) * sx, glyph->Y0 + ( bottom + 1 ) * sy );
+    cache.push_back( { baked, codepoint, glyph->PackId, tex->UniqueID, *out_min, *out_max } );
+    return true;
+}
+
 // 指定绘制列表：前景/背景层上的图标需要与同层底板保持先后顺序。
 void ImFluent::DrawIcon( ImDrawList * draw_list, const char * glyph, const ImVec2 & min,
     const ImVec2 & max, float size_dip, ImU32 color )
 {
     if ( !draw_list || !glyph || !*glyph ) return;
-    ImGui::PushFont( g_Ctx.IconFont ? g_Ctx.IconFont : ImGui::GetFont(), size_dip );
+    ImGui::PushFont( g_Ctx.IconFont ? g_Ctx.IconFont : ImGui::GetFont(), size_dip * g_Ctx.IconGlyphScale );
     unsigned int codepoint = 0;
     ImTextCharFromUtf8( &codepoint, glyph, NULL );
-    const ImFontGlyph * shape = ImGui::GetFontBaked()->FindGlyph( ( ImWchar )codepoint );
-    if ( shape )
+    ImVec2 ink_min, ink_max;
+    if ( GetGlyphInkBounds( ImGui::GetFont(), ImGui::GetFontSize(), codepoint, &ink_min, &ink_max ) )
     {
-        const ImVec2 origin( ( min.x + max.x - shape->X0 - shape->X1 ) * 0.5f,
-            ( min.y + max.y - shape->Y0 - shape->Y1 ) * 0.5f );
+        // 按真实墨迹居中，并取整到像素，避免细线图标跨像素发虚。
+        const ImVec2 origin( ImTrunc( ( min.x + max.x - ink_min.x - ink_max.x ) * 0.5f + 0.5f ),
+            ImTrunc( ( min.y + max.y - ink_min.y - ink_max.y ) * 0.5f + 0.5f ) );
         draw_list->AddText( ImGui::GetFont(), ImGui::GetFontSize(), origin, color, glyph );
     }
     ImGui::PopFont();

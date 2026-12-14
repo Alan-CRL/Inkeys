@@ -1,6 +1,6 @@
-The development of this software makes use of a number of excellent third-party open source libraries. We would like to express our sincere gratitude to the contributors of these projects. Below is the list of third-party code libraries that this software currently uses or has used in the past, together with their license information.
+The development of this software makes use of a number of excellent third-party open source libraries. We would like to express our sincere gratitude to the contributors of these projects. Below is the list of third-party libraries and fonts that this software currently uses or has used in the past, together with their license information.
 
-License: SPDX identifier of the license under which the component is used.
+License: SPDX identifier or name of the applicable license. Paths to license files are relative to the repository root.
 Copyright: quoted verbatim from the license file shipped with the component. Where the license text contains no copyright line, this is stated explicitly.
 Usage: how the component is used on the dev branch.
   - vcpkg: fetched by vcpkg at build time; its source is not included in this repository.
@@ -181,6 +181,30 @@ Copyright: The license text contains no copyright line. The upstream COPYRIGHT f
   Copyright (C) 2022-2023, Southern University of Science And Technology, all rights reserved.
   Third party copyrights are property of their respective owners.
 Usage: No longer used
+
+Fonts and icon fonts embedded in Inkeys
+
+Component: HarmonyOS Sans SC and HarmonyOS Sans TC 1.9 (Regular and Bold)
+Source: HarmonyOS Sans_v1.9.zip (https://github.com/hoilc/scoop-lemon/blob/428935fc/bucket/harmonyos-sans.json)
+Archive SHA-256: 900de856e53757d2330072c3d47b3263231b10853e249694226e4fe2e722398e
+License: HarmonyOS Sans Fonts License Agreement (ThirdpartyLicenses/HarmonyOS Sans License)
+Copyright: Copyright 2021 Huawei Device Co., Ltd.
+Font metadata: Copyright 2021-2023 Huawei Device Co., Ltd. All Rights Reserved.
+Usage: Distributed with the program. SC is the default interface font for most languages. TC is used for Traditional Chinese.
+Notes: The agreement requires a prominent acknowledgment in the software and retention of the copyright notice and agreement with every copy of the fonts. It prohibits modification and separate distribution or sale of the fonts.
+
+Component: Noto Sans JP and Noto Sans KR (Regular and Bold)
+Source: Google Fonts. See Inkeys/src/ttf/NotoSans-README.md for the upstream revisions and static font generation steps.
+License: OFL-1.1 (Inkeys/src/ttf/NotoSansJP-OFL.txt and Inkeys/src/ttf/NotoSansKR-OFL.txt)
+Copyright: Copyright 2014-2021 Adobe (http://www.adobe.com/), with Reserved Font Name 'Source'
+Usage: Distributed with the program. JP and KR are the primary fonts for Japanese and Korean respectively and supply missing glyphs in multilingual text.
+
+Component: Microsoft Fluent UI System Icons (Regular)
+Source: https://github.com/microsoft/fluentui-system-icons/blob/e4d15eae757a9b04c9b22186c0b1806f7a7134cc/fonts/FluentSystemIcons-Regular.ttf
+Font SHA-256: 8a8a6a93c3a41540ff88dfea6e070791f4513a0e26a72753cf55b5275fd7e1da
+License: MIT (ThirdpartyLicenses/Fluent UI System Icons License)
+Copyright: Copyright (c) 2020 Microsoft Corporation
+Usage: Distributed with the program. This font supplies the icons in Settings.
 
 Third-party license files:
 ./ThirdpartyLicenses/

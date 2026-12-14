@@ -127,15 +127,9 @@ IDC_WHITEBOARD_HAND_GRAB CURSOR                  "src\\cursor\\handGrab.cur"
 
 IDR_TTF1                TTF                     "src\\ttf\\HarmonyOS_Sans_SC_Regular.ttf"
 
-IDR_TTF2                TTF                     "src\\ttf\\Segoe Fluent Icons.ttf"
+IDR_TTF2                TTF                     "src\\ttf\\FluentSystemIcons-Regular.ttf"
 
 IDR_TTF3                TTF                     "src\\ttf\\HarmonyOS_Sans_TC_Regular.ttf"
-
-IDR_TTF4                TTF                     "src\\ttf\\icomoon.ttf"
-
-IDR_TTF5                TTF                     "src\\ttf\\HarmonyOS_Sans_Condensed_Bold.ttf"
-
-IDR_TTF6                TTF                     "src\\ttf\\HarmonyOS_Sans_Condensed_Regular.ttf"
 
 IDR_TTF7                TTF                     "src\\ttf\\HarmonyOS_SansSC_Bold.ttf"
 

@@ -744,6 +744,18 @@ bool TryReadBarButtonSizeKind(const Json::Value& jsonValue, Inkeys::BarButtonSiz
 					value = accepted ? candidate : defaultValue.load();
 					return;
 				}
+				if (path == "UI.Setting.BackdropBlur")
+				{
+					// 旧开关 false 保持关闭、true 落到新默认“透明度标准”；整数只接受 0..2。
+					if (jsonValue->isBool())
+					{
+						value = jsonValue->asBool() ? defaultValue.load() : 0;
+						return;
+					}
+					const int candidate = ReadNarrowInt(*jsonValue);
+					value = candidate >= 0 && candidate <= 2 ? candidate : defaultValue.load();
+					return;
+				}
 				if (path == "UI.Bar.UseTaskbarHeightAsScaleBase")
 				{
 					// 旧开关 true 必须保留真实任务栏量，不能隐式转成新增的基础量模式 1。

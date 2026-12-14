@@ -391,6 +391,12 @@ SetDebugOptions(config.Debug.Enable, config.Debug.ShowFrameRate);
 
 ### 二十语言身份、字体与验证合同（2026-11-02）
 
+设置字体与图标补充（2026-12-13）
+
+- 设置的独立图标和旧控件合并图标共用 `IDR_TTF2`（257），对应 `FluentSystemIcons-Regular.ttf`。更新时按 NOTICE 的同版上游 JSON 和真实 TTF 核对字形，不能超出 ImWchar 范围（16 位，同一字形若有 BMP 别名码位可用别名）。经正文合并字体绘制的码位（标题栏按钮）须避开八份正文的私用区；经 `ImFluent::DrawIcon` 绘制的图标使用独立字体，不受此限。不要直接复用 ImFluent 上游的 Segoe 码位。新增控件须同时检查内部默认图标。
+- 选字以旧字形轮廓为准，优先选形状直接对应的字形，统一用 20 网格。20 网格字形可见轮廓约占 em 的 0.8，设置页经 `ImFluent::SetIconFont(font, Design::IconGlyphScale)` 补偿 1.25 倍，尺寸常量仍表示可见尺寸；标题栏按钮按墨迹长边适配 `TitleBarCaptionGlyphExtentDip`。该字体 glyf 头包围盒不可信（xMin/yMin 恒为 0），居中与测量一律用 `ImFluent::GetGlyphInkBounds`；保持上游 TTF 原样，不改字体文件。外观相关测试夹具绑定图标字体时也要传入该倍率。
+- 语言页用 `RenderLanguagePoster(int localeIndex)` 和 `LanguageGreeting(int localeIndex)`，传入已生效语言的持久化索引。切换失败保留原问候语，不能传下拉行号或待提交索引。新增地区时同步问候语、外围位置、Harmony / Noto 说明及测试。用 `--no-window --setting-home-only` 验证窄宽布局、中心位置、署名可见和混排字形，`--no-window --setting-font-pages-only` 检查真实字体离屏绘制。
+
 #### 1. Scope / Trigger
 
 新增地区语言、改变语言选择/资源/字体、修改带格式参数的译文或处理固定文字槽时适用；当前活动UI包括主栏/更多/组件、设置及DDB详情、白板/分页、MessageBox。原始诊断数据、初始化前故障兜底和已证实不可达旧UI不因资源扩展而恢复或改动。

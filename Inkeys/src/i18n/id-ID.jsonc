@@ -433,6 +433,8 @@
     "Language":
     {
       "N": "Bahasa",
+      "Harmony": "Perangkat lunak ini menggunakan HarmonyOS Sans.",
+      "Noto": "Teks bahasa Jepang menggunakan Noto Sans JP dan teks bahasa Korea menggunakan Noto Sans KR.",
       "UI":
       {
         "N": "Bahasa antarmuka",
@@ -711,7 +713,10 @@
         "SettingBackdropBlur":
         {
           "N": "Buram latar dinamis pada jendela pengaturan",
-          "E": "Hanya tersedia di Windows 10 dan yang lebih baru."
+          "E": "Hanya tersedia di Windows 10 dan yang lebih baru.",
+          "Off": "Mati",
+          "Standard": "Transparansi standar (disarankan)",
+          "High": "Transparansi tinggi"
         },
         "Theme":
         {
@@ -1107,6 +1112,25 @@
       "StateFloatingFolded": "Keadaan jendela mengambang (diciutkan)",
       "MainButtonDirection": "Arah tombol utama",
       "DirectionKeep": "Tidak diubah"
+    },
+    "Monitor":
+    {
+      "MultiMonitorNotice":
+      {
+        "N": "Menggambar di beberapa layar belum didukung",
+        "E": "Saat beberapa layar terhubung, menggambar belum dapat dilakukan lintas layar. Versi mendatang akan menyempurnakannya."
+      },
+      "Section": "Informasi layar",
+      "Title": "Layar {}",
+      "PrimaryTitle": "Layar {} (utama)",
+      "Name": "Nama",
+      "UnknownName": "Layar tidak dikenal",
+      "WindowsName": "Nama Windows",
+      "Resolution": "Resolusi",
+      "Dpi": "DPI (X/Y)",
+      "PhysicalSize": "Ukuran fisik",
+      "Unavailable": "Tidak tersedia",
+      "SnapshotUnavailable": "Informasi layar untuk sementara tidak tersedia."
     },
     "Preset":
     {

@@ -439,7 +439,7 @@ namespace
 	{
 		if (!hwnd) return Inkeys::UI::Setting::BackdropMode::Solid;
 		// Win10 RS4+ 与 Win11 统一使用 accent 动态模糊；更早系统直接 Solid，不提供 Aero 回退。
-		bool eligible = Inkeys::config.UI.Setting.BackdropBlur.load()
+		bool eligible = Inkeys::config.UI.Setting.BackdropBlur.load() != 0
 			&& Inkeys::Window::IsSettingCompositionEnabled()
 			&& Inkeys::Window::QuerySettingPlatformCapabilities().acrylic;
 		HIGHCONTRASTW highContrast{ sizeof(highContrast) };
@@ -499,7 +499,9 @@ namespace
 	{
 		// ImGui/ImFluent 只在渲染线程帧边界换色，系统主题消息不覆盖用户偏好。
 		const auto backdrop = settingBackdropMode.load(memory_order_acquire);
-		Design::ApplyPalette(Inkeys::config.UI.Setting.DarkMode, backdrop);
+		// 透明度档位只影响半透明底色 alpha；档位变化经 settingThemeSerial 回到这里重算。
+		Design::ApplyPalette(Inkeys::config.UI.Setting.DarkMode, backdrop,
+			Inkeys::config.UI.Setting.BackdropBlur.load() == 2);
 		settingPaletteBackdropMode = backdrop;
 		ImFluent::GetStyle().NavItemHeight = 36.0F;
 		Widgets::style.ApplyGlobal(Design::ScrollbarTrackSize);
@@ -929,19 +931,21 @@ namespace
 			: SettingChromeColor(ImFluentCol_TextPrimary,
 				active ? 1.0F : 0.55F);
 
-		// Chrome glyph 视觉尺寸独立于 Body typography。直接用当前合并了
-		// Fluent Icons 的字体按 10 DIP 绘制，避免 E921/E922/E923/E8BB
-		// 跟随 14-DIP Body 字号而显得过大。
-		const float glyphFontSize = Inkeys::UI::Setting::TitleBarCaptionGlyphSizeDip
-			* settingGlobalScale;
-		const float currentFontSize = (std::max)(1.0F, ImGui::GetFontSize());
-		ImVec2 glyphSize = ImGui::CalcTextSize(glyph);
-		const float glyphScale = glyphFontSize / currentFontSize;
-		glyphSize.x *= glyphScale;
-		glyphSize.y *= glyphScale;
-		drawList->AddText(ImGui::GetFont(), glyphFontSize,
-			{ bounds.Min.x + (bounds.GetWidth() - glyphSize.x) * 0.5F,
-				bounds.Min.y + (bounds.GetHeight() - glyphSize.y) * 0.5F },
+		// 标题栏按钮使用合并的 Fluent System Icons，单独指定字号，避免随正文放大。
+		// 新字形在 em 内的留白各不相同，先量实际墨迹（字体 glyf 头的包围盒不可信），再把长边缩放到原视觉尺寸并按墨迹居中。
+		ImFont* font = ImGui::GetFont();
+		unsigned int codepoint = 0;
+		ImTextCharFromUtf8(&codepoint, glyph, nullptr);
+		float glyphFontSize = Inkeys::UI::Setting::TitleBarCaptionGlyphSizeDip * settingGlobalScale;
+		ImVec2 inkMin, inkMax;
+		if (!ImFluent::GetGlyphInkBounds(font, glyphFontSize, codepoint, &inkMin, &inkMax)) return;
+		const float extent = (std::max)(inkMax.x - inkMin.x, inkMax.y - inkMin.y);
+		if (extent <= 0.0F) return;
+		glyphFontSize *= Inkeys::UI::Setting::TitleBarCaptionGlyphExtentDip * settingGlobalScale / extent;
+		if (!ImFluent::GetGlyphInkBounds(font, glyphFontSize, codepoint, &inkMin, &inkMax)) return;
+		drawList->AddText(font, glyphFontSize,
+			{ std::round((bounds.Min.x + bounds.Max.x - inkMin.x - inkMax.x) * 0.5F),
+				std::round((bounds.Min.y + bounds.Max.y - inkMin.y - inkMax.y) * 0.5F) },
 			glyphColor, glyph);
 	}
 
@@ -1542,7 +1546,7 @@ namespace
 		// 鼠标兼容是可选的降级方式而非不兼容组合，用信息级别说明它放弃的能力。
 		else if (preference == InputPreference::MouseCompatibility)
 			Design::Notice("##draw3-input-mouse-compat", IA(text.MouseCompatibilityNotice).c_str(), nullptr);
-		if (Design::ComboRow("##draw3-input-mode", IA(text.N).c_str(), description.c_str(), "\ue7c9",
+		if (Design::ComboRow("##draw3-input-mode", IA(text.N).c_str(), description.c_str(), "\uec8d",
 			selected, items, restartRequired.c_str(), true, true))
 		{
 			saved = selected;
@@ -2398,7 +2402,7 @@ void SettingWindowBegin()
 void BindSettingFonts()
 {
 	ImGuiIO& io = ImGui::GetIO();
-	ImFluent::SetIconFont(ImFontDesignIcons);
+	ImFluent::SetIconFont(ImFontDesignIcons, Inkeys::UI::Setting::Design::IconGlyphScale);
 
 	io.FontDefault = ImFontMain;
 	// Strong 层级绑定真实内嵌粗体，不通过描边或重复绘制伪造字重。
@@ -2433,7 +2437,6 @@ static int settingPendingLanguage = -1;
 	ImFontDesignIcons = nullptr;
 	ImGui::GetStyle().FontScaleDpi = settingGlobalScale;
 
-	static constexpr ImWchar excludedGlyphs[] = { 0xe81e, 0xe81e, 0 };
 	const std::array<UINT, 4> regularFallbacks{
 		IDR_TTF1, IDR_TTF3, IDR_NOTO_JP_REGULAR, IDR_NOTO_KR_REGULAR };
 	const std::array<UINT, 4> strongFallbacks{
@@ -2451,7 +2454,6 @@ static int settingPendingLanguage = -1;
 					// 每个合并源按自己的字族和角色校准，旧 Harmony 脸保持原始尺度。
 					auto config = FreeTypeTextFontConfig(noto,
 						design ? TextFontRole::Design : TextFontRole::Legacy, notoPrimary);
-					config.GlyphExcludeRanges = excludedGlyphs;
 					config.MergeMode = merge;
 					return AddSettingFontResource(resource,
 						Inkeys::UI::Setting::Design::FontReferenceSize, &config, merge ? nullptr : result);
@@ -2471,9 +2473,8 @@ static int settingPendingLanguage = -1;
 			iconConfig.GlyphOffset.y = 10.0F;
 			iconConfig.PixelSnapH = true;
 			iconConfig.MergeMode = true;
-			if (!AddSettingFontResource(IDR_TTF2, 36.0F, &iconConfig)) return false;
-			iconConfig.GlyphOffset.y = 4.0F;
-			return AddSettingFontResource(IDR_TTF4, 32.0F, &iconConfig);
+			// 旧式控件合并图标，设计控件独立绑定同一份 Fluent System Icons 字体。
+			return AddSettingFontResource(IDR_TTF2, 36.0F, &iconConfig);
 		};
 	if (!addTextFace(locale.regularFont, regularFallbacks, false, &ImFontMain)
 		|| !addTextFace(locale.boldFont, strongFallbacks, false, &ImFontStrong)
@@ -2481,7 +2482,7 @@ static int settingPendingLanguage = -1;
 		|| !addTextFace(locale.boldFont, strongFallbacks, true, &ImFontDesignStrong)) return false;
 	auto designIconConfig = Inkeys::UI::Setting::Design::IconFontConfig(settingGlobalScale);
 	designIconConfig.FontLoader = ImFontAtlasGetFontLoaderForStbTruetype();
-	if (!AddSettingFontResource(257U, Inkeys::UI::Setting::Design::FontReferenceSize,
+	if (!AddSettingFontResource(IDR_TTF2, Inkeys::UI::Setting::Design::FontReferenceSize,
 		&designIconConfig, &ImFontDesignIcons)) return false;
 	BindSettingFonts();
 	// 先初始化 resident atlas；动态字体的真实字号/字形仍在遮罩下首帧准备。
@@ -3058,6 +3059,7 @@ SettingSessionCoroutine RunSettingSession()
 				synchronizeDestination();
 				const float navigationDelta = settingNavigationClockIdle ? 0.0F : ImGui::GetIO().DeltaTime;
 				settingNavigationClockIdle = false;
+				Design::UpdateNavigationOpenWidth(navigationState, ImFontDesignMain, ImFontDesignStrong);
 				Design::AdvanceNavigationAnimations(navigationState, navigationDelta,
 					Experimental.Inkeys3.AnimationEnable, Experimental.Inkeys3.AnimationSpeedRate);
 				Design::ConfigureRowAnimations(navigationDelta,
@@ -3190,7 +3192,7 @@ SettingSessionCoroutine RunSettingSession()
 									SettingChromeColor(ImGui::IsItemActive()
 										? ImFluentCol_SubtleFillTertiary : ImFluentCol_SubtleFillSecondary), inset);
 							}
-							ImFluent::DrawIcon(Design::IsDarkMode() ? "\xee\x9c\x86" : "\xee\x9c\x88",
+							ImFluent::DrawIcon(Design::IsDarkMode() ? "\uf8a1" : "\uf87d",
 								themeBounds.Min, themeBounds.Max, Design::NavigationGlyphSize,
 								SettingChromeColor(ImFluentCol_TextPrimary, active ? 1.0F : 0.55F));
 
@@ -3203,13 +3205,13 @@ SettingSessionCoroutine RunSettingSession()
 
 						ImFluent::PushFont(ImFluentTextStyle_Body);
 						RenderSettingCaptionButton(drawList, setting_window, origin,
-							titleBarGeometry.minimize, "\xee\xa4\xa1", false, active);
+							titleBarGeometry.minimize, "\uebd1", false, active);
 						RenderSettingCaptionButton(drawList, setting_window, origin,
 							titleBarGeometry.maximize,
-							IsZoomed(setting_window) ? "\xee\xa4\xa3" : "\xee\xa4\xa2",
+							IsZoomed(setting_window) ? "\uf78c" : "\ueb76",
 							false, active);
 						RenderSettingCaptionButton(drawList, setting_window, origin,
-							titleBarGeometry.close, "\xee\xa2\xbb", true, active);
+							titleBarGeometry.close, "\uf36a", true, active);
 						ImFluent::PopFont();
 						ImFluent::EndTitleBar();
 					}
@@ -3271,9 +3273,9 @@ SettingSessionCoroutine RunSettingSession()
 				if (!skipEntryBackground)
 				{
 				ImGui::SetCursorPos({ Widgets::Dip(contentGeometry.left), Widgets::Dip(contentGeometry.top) });
-				// 半透明材质下正文与侧栏同底（WinUI NavigationView 样式），只有卡片浮在其上。
-				ImGui::PushStyleColor(ImGuiCol_ChildBg, transparentBackdrop ? IM_COL32(0, 0, 0, 0)
-					: Inkeys::UI::Setting::Design::PageSurface);
+				// 正文与侧栏同底（WinUI NavigationView 样式），只有带描边的卡片浮在其上；
+				// 半透明材质与不透明回退都由根窗口 AppBase 统一铺底，正文 child 不再另铺 PageSurface。
+				ImGui::PushStyleColor(ImGuiCol_ChildBg, IM_COL32(0, 0, 0, 0));
 				ImGui::PushStyleVar(ImGuiStyleVar_DisabledAlpha, 1.0F);
 				ImGui::BeginDisabled(blockContentInput);
 				ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,
@@ -3395,13 +3397,15 @@ SettingSessionCoroutine RunSettingSession()
 						const int previousLanguage = displayLanguage;
 						if (Design::ComboRow("##language-ui",
 							IA(I18nKey.SettingsUI.Language.UI.Select).c_str(),
-							IA(I18nKey.SettingsUI.Language.UI.SelectE).c_str(), "\ue774",
+							IA(I18nKey.SettingsUI.Language.UI.SelectE).c_str(), "\uf45a",
 							displayLanguage, languages)
 							&& previousLanguage != displayLanguage)
 						{
 							settingPendingLanguage = Inkeys::Localization::LocaleIndexForDisplay(displayLanguage);
 						}
 					}
+					// 仅跟随已发布的语言，候选字体加载失败时海报保持原样。
+					Design::RenderLanguagePoster(Inkeys::Localization::IndexForSystemLanguage(I18n::languageId()));
 					break;
 				}
 				// 配置保存
@@ -3414,7 +3418,7 @@ SettingSessionCoroutine RunSettingSession()
 						bool autoClean = Inkeys::config.Config.AutoClean;
 						if (Design::ToggleRow("##configuration-clean",
 							IA(I18nKey.SettingsUI.Configuration.Clean.Enable).c_str(),
-							IA(I18nKey.SettingsUI.Configuration.Clean.EnableE).c_str(), "\ue74d",
+							IA(I18nKey.SettingsUI.Configuration.Clean.EnableE).c_str(), "\uf34c",
 							autoClean, IA(I18nKey.SettingsUI.Configuration.Clean.EnableNote).c_str()))
 						{
 							Inkeys::config.Config.AutoClean = autoClean;
@@ -3479,28 +3483,28 @@ SettingSessionCoroutine RunSettingSession()
 						if (updateState == UpdateNotStarted)
 						{
 							const int action = Design::ButtonGroupRow("##update-actions", IA(I18nKey.SettingsUI.Update.Check).c_str(),
-								nullptr, "\ue895", { { "repair", IA(I18nKey.SettingsUI.Update.Repair) }, { "manual", manual }, { "check", check } });
+								nullptr, "\uf190", { { "repair", IA(I18nKey.SettingsUI.Update.Repair) }, { "manual", manual }, { "check", check } });
 							if (action == 0 || action == 2) unavailableInformation();
 							else if (action == 1) ShellExecuteW(0, 0, L"https://www.inkeys.top/", 0, 0, SW_SHOW);
 						}
 						else if (manualDownload)
 						{
 							const int action = Design::ButtonGroupRow("##update-actions", IA(I18nKey.SettingsUI.Update.Check).c_str(),
-								nullptr, "\ue895", { { "manual", manual }, { "check", check } });
+								nullptr, "\uf190", { { "manual", manual }, { "check", check } });
 							if (action == 0) ShellExecuteW(0, 0, L"https://www.inkeys.top/", 0, 0, SW_SHOW);
 							else if (action == 1) AutomaticUpdateState = UpdateObtainInformation;
 						}
 						else if (updateState == UpdateNew)
 						{
 							const int action = Design::ButtonGroupRow("##update-actions", IA(I18nKey.SettingsUI.Update.Check).c_str(),
-								nullptr, "\ue895", { { "update", IA(I18nKey.SettingsUI.Update.UpdateNow), true }, { "check", check } });
+								nullptr, "\uf190", { { "update", IA(I18nKey.SettingsUI.Update.UpdateNow), true }, { "check", check } });
 							if (action >= 0)
 							{
 								if (action == 0) mandatoryUpdate = true;
 								AutomaticUpdateState = UpdateObtainInformation;
 							}
 						}
-						else if (Design::ButtonRow("##update-check", check.c_str(), nullptr, "\ue895", check.c_str()))
+						else if (Design::ButtonRow("##update-check", check.c_str(), nullptr, "\uf190", check.c_str()))
 							AutomaticUpdateState = UpdateObtainInformation;
 					}
 					// 更新状态/动作始终位于页首，版本信息使用同一蓝色说明块。
@@ -3528,7 +3532,7 @@ SettingSessionCoroutine RunSettingSession()
 						AutomaticUpdateState == AutomaticUpdateStateEnum::UpdateNew}; block)
 					{
 						if (Design::ButtonRow("##version-manual-update", IA(I18nKey.SettingsUI.Version.ManualUpdate.N).c_str(),
-								nullptr, "\ue895", IA(I18nKey.SettingsUI.Version.ManualUpdate.ManualUpdate).c_str()))
+								nullptr, "\uf190", IA(I18nKey.SettingsUI.Version.ManualUpdate.ManualUpdate).c_str()))
 						{
 							mandatoryUpdate = true;
 							AutomaticUpdateState = AutomaticUpdateStateEnum::UpdateObtainInformation;
@@ -3549,7 +3553,7 @@ SettingSessionCoroutine RunSettingSession()
 					{
 						if (Design::ButtonRow("##version-user-id",
 							IA(I18nKey.SettingsUI.Version.UserInfo.CopyUserId).c_str(),
-							userIdDescription.c_str(), "\ue8c8",
+							userIdDescription.c_str(), "\uf32b",
 							IA(I18nKey.Operate.Copy).c_str()))
 						{
 							OpenClipboard(nullptr);
@@ -3578,7 +3582,7 @@ SettingSessionCoroutine RunSettingSession()
 					{
 						if (Design::ButtonRow("##version-repair",
 							IA(I18nKey.SettingsUI.Version.Repair.RepairSoftware).c_str(),
-							IA(I18nKey.SettingsUI.Version.Repair.RepairSoftwareE).c_str(), "\ue90f",
+							IA(I18nKey.SettingsUI.Version.Repair.RepairSoftwareE).c_str(), "\uee86",
 							IA(I18nKey.Operate.Repair).c_str()))
 						{
 							if (EnableFixWithChangeArchitecture)
@@ -3598,7 +3602,7 @@ SettingSessionCoroutine RunSettingSession()
 					{
 						Design::ToggleRow("##version-repair-architecture",
 							IA(I18nKey.SettingsUI.Version.Repair.RepairArch).c_str(),
-							nullptr, "\ue8a9",
+							nullptr, "\uf462",
 							EnableFixWithChangeArchitecture);
 					}
 
@@ -3607,7 +3611,7 @@ SettingSessionCoroutine RunSettingSession()
 						const bool previousAutoUpdate = EnableAutoUpdate;
 						Design::ToggleRow("##version-auto-update",
 							IA(I18nKey.SettingsUI.Version.Update.AutoUpate).c_str(),
-							nullptr, "\ue895",
+							nullptr, "\uf190",
 							EnableAutoUpdate);
 						if (previousAutoUpdate != EnableAutoUpdate)
 						{
@@ -3646,7 +3650,7 @@ SettingSessionCoroutine RunSettingSession()
 						const int previousChannelIndex = channelIndex;
 						if (Design::ComboRow("##version-update-channel",
 							IA(I18nKey.SettingsUI.Version.Update.Channel.N).c_str(),
-							nullptr, "\ue713",
+							nullptr, "\uf6a9",
 							channelIndex, channels) && previousChannelIndex != channelIndex)
 						{
 							const string selectedChannel = channelIndex == 1 ? "Insider"
@@ -3683,7 +3687,7 @@ SettingSessionCoroutine RunSettingSession()
 						const int previousArchitectureIndex = architectureIndex;
 						if (Design::ComboRow("##version-update-architecture",
 							IA(I18nKey.SettingsUI.Version.Update.Arch.N).c_str(),
-							IA(I18nKey.SettingsUI.Version.Update.Arch.E).c_str(), "\ue8a9",
+							IA(I18nKey.SettingsUI.Version.Update.Arch.E).c_str(), "\uf462",
 							architectureIndex, architectures)
 							&& previousArchitectureIndex != architectureIndex)
 						{
@@ -3715,7 +3719,7 @@ SettingSessionCoroutine RunSettingSession()
 				// CI/CD 构建详情
 				case settingTabEnum::tabCICD:
 				{
-					if (Design::IconButton("##cicd-back", "\ue72b"))
+					if (Design::IconButton("##cicd-back", "\uf15b"))
 						settingTab = settingTabEnum::tab6;
 					Design::PageHeader(IA(I18nKey.SettingsUI.CICD.N).c_str(), "CI/CD");
 					Design::PageContentStart();
@@ -3768,7 +3772,7 @@ SettingSessionCoroutine RunSettingSession()
 					draft.themeMode = ThemeMode - Inkeys::ThemeModeDark;
 					draft.sizeMode = SizeMode;
 					draft.settingThemeMode = Inkeys::config.UI.Setting.DarkMode ? 0 : 1;
-					draft.settingBackdropBlur = Inkeys::config.UI.Setting.BackdropBlur.load();
+					draft.settingBackdropBlur = std::clamp(Inkeys::config.UI.Setting.BackdropBlur.load(), 0, 2);
 					// 背景未自定义时显示当前主栏主题的默认值；内容透明度直接显示保存值。
 					draft.backgroundOpacityDefault = static_cast<float>(GetThemeDefaultResidentBackgroundOpacity(
 						Inkeys::ThemeModeUsesDarkStyle(ThemeMode)));
@@ -3840,7 +3844,7 @@ SettingSessionCoroutine RunSettingSession()
 						bool pptShowMiddleBoth = Inkeys::config.PlugIn.PPTHelper.ShowMiddleBoth;
 						renderToggleCard("##ppt-bottom-pair",
 							IA(I18nKey.SettingsUI.PlugIn.PPTHelper.WidgetDisplay.BottomBoth).c_str(),
-							nullptr, "\ue90e", pptShowBottomBoth, [&](bool value)
+							nullptr, "\ue8ac", pptShowBottomBoth, [&](bool value)
 							{
 								Inkeys::config.PlugIn.PPTHelper.ShowBottomBoth = value;
 								QueuePptComWriteSetting();
@@ -3849,7 +3853,7 @@ SettingSessionCoroutine RunSettingSession()
 							});
 						renderToggleCard("##ppt-middle-pair",
 							IA(I18nKey.SettingsUI.PlugIn.PPTHelper.WidgetDisplay.MiddleBoth).c_str(),
-							nullptr, "\ue90c", pptShowMiddleBoth, [&](bool value)
+							nullptr, "\ue8b0", pptShowMiddleBoth, [&](bool value)
 							{
 								Inkeys::config.PlugIn.PPTHelper.ShowMiddleBoth = value;
 								QueuePptComWriteSetting();
@@ -3888,7 +3892,7 @@ SettingSessionCoroutine RunSettingSession()
 						{
 							if (Design::ButtonRow("##ppt-reset-position",
 								IA(I18nKey.SettingsUI.PlugIn.PPTHelper.WidgetPosition.Reset).c_str(),
-								nullptr, "\ue777",
+								nullptr, "\uf13f",
 								IA(I18nKey.SettingsUI.PlugIn.PPTHelper.Reset).c_str()))
 							{
 								Inkeys::UI::Ppt::ResetPositions();
@@ -3898,7 +3902,7 @@ SettingSessionCoroutine RunSettingSession()
 						bool pptMemoryWidgetPosition = Inkeys::config.PlugIn.PPTHelper.MemoryWidgetPosition;
 						renderToggleCard("##ppt-remember-position",
 							IA(I18nKey.SettingsUI.PlugIn.PPTHelper.WidgetPosition.Remember).c_str(),
-							nullptr, "\ue8f1", pptMemoryWidgetPosition, [&](bool value)
+							nullptr, "\ue762", pptMemoryWidgetPosition, [&](bool value)
 							{
 								Inkeys::config.PlugIn.PPTHelper.MemoryWidgetPosition = value;
 								QueuePptComWriteSetting();
@@ -3925,7 +3929,7 @@ SettingSessionCoroutine RunSettingSession()
 								const auto measure = Design::MeasureRow(ImGui::GetContentRegionAvail().x / Design::Pixels(1.0F),
 									requestedWidth, 72.0F);
 								const bool wrapButtons = resetWidth + syncWidth + 8.0F > measure.actionWidth;
-								Design::SettingRow(id, title, indicator.c_str(), "\ue9a6", requestedWidth,
+								Design::SettingRow(id, title, indicator.c_str(), "\uf58f", requestedWidth,
 									wrapButtons ? 112.0F : 72.0F, [&](const Inkeys::UI::Setting::LayoutRect& bounds)
 									{
 										// 活动状态在slider提交后立刻捕获，后续按钮不能覆盖松手保存判定。
@@ -4009,7 +4013,7 @@ SettingSessionCoroutine RunSettingSession()
 							{ IA(takeOverKeys.AutoTakeOverExpand), &autoTakeOverExpand, &autoTakeOverExpandChanged } },
 							"##ppt-auto-takeover-options-visibility", autoTakeOver);
 						const bool autoTakeOverToggled = Design::ToggleRow("##ppt-auto-takeover", IA(takeOverKeys.AutoTakeOver).c_str(),
-							IA(takeOverKeys.AutoTakeOverE).c_str(), "\ue8f9", autoTakeOver, nullptr, &takeOverOptions);
+							IA(takeOverKeys.AutoTakeOverE).c_str(), "\uee79", autoTakeOver, nullptr, &takeOverOptions);
 						if (autoTakeOverToggled || autoTakeOverOnceChanged || autoTakeOverExpandChanged)
 						{
 							Inkeys::config.PlugIn.PPTHelper.AutoTakeOver = autoTakeOver;
@@ -4021,7 +4025,7 @@ SettingSessionCoroutine RunSettingSession()
 							Inkeys::config.PlugIn.PPTHelper.Tentative.EnablePageButtonLongPress;
 						renderToggleCard("##ppt-long-press",
 							IA(I18nKey.SettingsUI.PlugIn.PPTHelper.Tentative.EnablePageButtonLongPress).c_str(),
-							nullptr, "\ue815", enableLongPress, [&](bool value)
+							nullptr, "\uec8a", enableLongPress, [&](bool value)
 							{
 								Inkeys::config.PlugIn.PPTHelper.Tentative.EnablePageButtonLongPress = value;
 								QueueConfigWrite();
@@ -4125,9 +4129,9 @@ SettingSessionCoroutine RunSettingSession()
 								Inkeys::UI::RenderPipeline::Request(Inkeys::UI::RenderPipeline::Client::Settings);
 							}
 						}
-						if (events.settingBackdropBlurChanged && Inkeys::config.UI.Setting.BackdropBlur != draft.settingBackdropBlur)
+						if (events.settingBackdropBlurChanged && Inkeys::config.UI.Setting.BackdropBlur.load() != draft.settingBackdropBlur)
 						{
-							// 走主题重应用路径：HWND 线程按新开关重设 accent，材质变化后渲染线程再统一换底色 alpha。
+							// 走主题重应用路径：HWND 线程按新档位重设 accent，渲染线程按档位与材质统一换底色 alpha。
 							Inkeys::config.UI.Setting.BackdropBlur = draft.settingBackdropBlur;
 							QueueConfigWrite();
 							settingThemeSerial.fetch_add(1, memory_order_release);
@@ -4621,7 +4625,7 @@ SettingSessionCoroutine RunSettingSession()
 						Design::SectionHeader(IA(I18nKey.SettingsUI.Design.InkEffectsSection).c_str());
 						predictionChanged = Design::ComboRow("##draw-ink-prediction",
 							IA(I18nKey.SettingsUI.Draw.General.InkPrediction.N).c_str(),
-							IA(I18nKey.SettingsUI.Draw.General.InkPrediction.E).c_str(), "\ue768", predictionIndex,
+							IA(I18nKey.SettingsUI.Draw.General.InkPrediction.E).c_str(), "\uf605", predictionIndex,
 							{ IA(I18nKey.SettingsUI.Draw.General.InkPrediction.Precise) + IA(I18nKey.SettingsUI.Design.RecommendedSuffix),
 								IA(I18nKey.SettingsUI.Draw.General.InkPrediction.Fast),
 								IA(I18nKey.SettingsUI.Draw.General.InkPrediction.Disabled) });
@@ -4638,7 +4642,7 @@ SettingSessionCoroutine RunSettingSession()
 							{ IA(taperKeys.Touch), &touch, &touchChanged },
 							{ IA(taperKeys.Pen), &pen, &penChanged } }, nullptr, taperEnabled);
 						const bool taperChanged = Design::ToggleRow("##draw-live-taper", IA(taperKeys.N).c_str(),
-							IA(taperKeys.E).c_str(), "\uedc6", taperEnabled, nullptr, &taperDevices);
+							IA(taperKeys.E).c_str(), "\ue8d7", taperEnabled, nullptr, &taperDevices);
 						if (taperChanged || mouseChanged || touchChanged || penChanged)
 						{
 							taper.Enabled = taperEnabled;
@@ -4676,12 +4680,12 @@ SettingSessionCoroutine RunSettingSession()
 								{ IA(keys.Clear), &clearDissolve, &clearDissolveChanged } }),
 							"##draw-particle-details", particles);
 						const bool particlesChanged = Design::ToggleRow("##draw-canvas-particles",
-							IA(keys.N).c_str(), IA(keys.E).c_str(), "\ue734", particles, nullptr, &details);
+							IA(keys.N).c_str(), IA(keys.E).c_str(), "\uf70f", particles, nullptr, &details);
 						// 点击光波不属于粒子效果，独立一行。
 						const auto& clickKeys = I18nKey.SettingsUI.Draw.Laser.ClickWave;
 						bool clickWave = laser.ClickWaveEnabled.load();
 						const bool clickWaveChanged = Design::ToggleRow("##draw-laser-click-wave",
-							IA(clickKeys.N).c_str(), IA(clickKeys.E).c_str(), "\ue7c9", clickWave);
+							IA(clickKeys.N).c_str(), IA(clickKeys.E).c_str(), "\uec8d", clickWave);
 						if (particlesChanged || directionChanged || limitChanged || trailChanged || dissolveChanged ||
 							clearDissolveChanged || clickWaveChanged)
 						{
@@ -4714,7 +4718,7 @@ SettingSessionCoroutine RunSettingSession()
 							{ IA(multiTouchKeys.Eraser), &multiTouchEraser, &multiTouchEraserChanged },
 							{ IA(multiTouchKeys.Shape), &multiTouchShape, &multiTouchShapeChanged } }, nullptr, multiTouchEnabled);
 						multiTouchChanged = Design::ToggleRow("##draw-multi-touch", IA(multiTouchKeys.N).c_str(),
-							IA(multiTouchKeys.E).c_str(), "\ue7c9", multiTouchEnabled, nullptr, &multiTouchToolRows);
+							IA(multiTouchKeys.E).c_str(), "\uec8d", multiTouchEnabled, nullptr, &multiTouchToolRows);
 						commitGeneralDrawingOptions();
 						if (multiTouchPenChanged || multiTouchHighlighterChanged || multiTouchEraserChanged || multiTouchShapeChanged)
 						{
@@ -4744,7 +4748,7 @@ SettingSessionCoroutine RunSettingSession()
 							{ IA(reconnectKeys.PenTail), &reconnectPenTail, &reconnectPenTailChanged } },
 							"##reconnect-devices-visibility", reconnectEnabled);
 						const bool reconnectToggled = Design::ToggleRow("##断触接续", IA(reconnectKeys.N).c_str(),
-							IA(reconnectKeys.E).c_str(), "\ue7c9", reconnectEnabled, nullptr, &reconnectDevices);
+							IA(reconnectKeys.E).c_str(), "\uec8d", reconnectEnabled, nullptr, &reconnectDevices);
 						if (reconnectToggled || reconnectTouchChanged || reconnectPenTailChanged)
 						{
 							reconnectConfig.InterruptedStrokeReconnect = reconnectEnabled;
@@ -4761,7 +4765,7 @@ SettingSessionCoroutine RunSettingSession()
 						bool lineStraightening = drawingOptions.LineStraightening.load();
 						const auto& lineStraighteningKeys = I18nKey.SettingsUI.Draw.General.LineStraightening;
 						if (Design::ToggleRow("##draw-line-straightening", IA(lineStraighteningKeys.N).c_str(),
-							IA(lineStraighteningKeys.E).c_str(), "\uedc6", lineStraightening))
+							IA(lineStraighteningKeys.E).c_str(), "\ue8d7", lineStraightening))
 						{
 							drawingOptions.LineStraightening = lineStraightening;
 							SyncDraw3State();
@@ -4772,7 +4776,7 @@ SettingSessionCoroutine RunSettingSession()
 						bool shapeCorrection = drawingOptions.ShapeCorrection.load();
 						const auto& shapeCorrectionKeys = I18nKey.SettingsUI.Draw.General.ShapeCorrection;
 						if (Design::ToggleRow("##draw-shape-correction", IA(shapeCorrectionKeys.N).c_str(),
-							IA(shapeCorrectionKeys.E).c_str(), "\uedc6", shapeCorrection))
+							IA(shapeCorrectionKeys.E).c_str(), "\ue8d7", shapeCorrection))
 						{
 							drawingOptions.ShapeCorrection = shapeCorrection;
 							SyncDraw3State();
@@ -4783,7 +4787,7 @@ SettingSessionCoroutine RunSettingSession()
 						bool dwellCorrection = drawingOptions.DwellCorrection.load();
 						const auto& dwellCorrectionKeys = I18nKey.SettingsUI.Draw.General.DwellCorrection;
 						if (Design::ToggleRow("##draw-dwell-correction", IA(dwellCorrectionKeys.N).c_str(),
-							IA(dwellCorrectionKeys.E).c_str(), "\uedc6", dwellCorrection))
+							IA(dwellCorrectionKeys.E).c_str(), "\ue8d7", dwellCorrection))
 						{
 							drawingOptions.DwellCorrection = dwellCorrection;
 							SyncDraw3State();
@@ -4794,7 +4798,7 @@ SettingSessionCoroutine RunSettingSession()
 						int recognitionPriority = drawingOptions.RecognitionPriority.load() == 1 ? 1 : 0;
 						const auto& recognitionPriorityKeys = I18nKey.SettingsUI.Draw.General.RecognitionPriority;
 						if (Design::ComboRow("##draw-recognition-priority", IA(recognitionPriorityKeys.N).c_str(),
-							IA(recognitionPriorityKeys.E).c_str(), "\ue9d9", recognitionPriority,
+							IA(recognitionPriorityKeys.E).c_str(), "\ue9e0", recognitionPriority,
 							{ IA(recognitionPriorityKeys.Low) + IA(I18nKey.SettingsUI.Design.RecommendedSuffix),
 								IA(recognitionPriorityKeys.Standard) }))
 						{
@@ -4810,7 +4814,7 @@ SettingSessionCoroutine RunSettingSession()
 
 						Design::SectionHeader(IA(I18nKey.SettingsUI.Draw.Cursor.N).c_str());
 						if (Design::NavigationRow("##cursor-entry", IA(I18nKey.SettingsUI.Draw.Cursor.N).c_str(),
-							IA(I18nKey.SettingsUI.Draw.Cursor.EntryDescription).c_str(), "\ue962"))
+							IA(I18nKey.SettingsUI.Draw.Cursor.EntryDescription).c_str(), "\ue443"))
 							Design::NavigateDrawingSubpage(navigationState, drawingSubpage, Design::DrawingSubpage::Cursor);
 
 						Design::SectionHeader(IA(I18nKey.SettingsUI.Draw.WhiteboardSection).c_str());
@@ -4846,9 +4850,9 @@ SettingSessionCoroutine RunSettingSession()
 						auto& haptics = Inkeys::config.Drawing.Haptics;
 						bool drawingHaptics = haptics.Drawing, buttonHaptics = haptics.Buttons;
 						const bool drawingHapticsChanged = Design::ToggleRow("##绘制时震动反馈",
-							IA(I18nKey.SettingsUI.Draw.Haptics.Drawing).c_str(), nullptr, "\uedc6", drawingHaptics);
+							IA(I18nKey.SettingsUI.Draw.Haptics.Drawing).c_str(), nullptr, "\ue8d7", drawingHaptics);
 						const bool buttonHapticsChanged = Design::ToggleRow("##按钮震动反馈",
-							IA(I18nKey.SettingsUI.Draw.Haptics.Buttons).c_str(), nullptr, "\uedc6", buttonHaptics);
+							IA(I18nKey.SettingsUI.Draw.Haptics.Buttons).c_str(), nullptr, "\ue8d7", buttonHaptics);
 						if (drawingHapticsChanged || buttonHapticsChanged)
 						{
 							haptics.Drawing = drawingHaptics;
@@ -4866,7 +4870,7 @@ SettingSessionCoroutine RunSettingSession()
 					const auto renderPluginHeader = [&](const char* title,
 						const char* subtitle, const wchar_t* sourceUrl = nullptr, const char* inlineLinkLabel = nullptr)
 						{
-							if (Design::IconButton("##plugin-back", "\ue72b"))
+							if (Design::IconButton("##plugin-back", "\uf15b"))
 								settingPlugInTab = settingPlugInTabEnum::tabPlug1;
 							// 给出 inlineLinkLabel 时链接与版本号同行；否则沿用标题下方单独一行的 GitHub 链接。
 							if (sourceUrl && inlineLinkLabel)
@@ -4962,7 +4966,7 @@ SettingSessionCoroutine RunSettingSession()
 						// 总开关只在启动时读取：关闭后不再加载 PptCOM，也就不会识别放映。
 						bool pptEnable = Inkeys::config.PlugIn.PPTHelper.Enable;
 						renderToggleCard("##ppt-enable", IA(ppt.EnableTitle).c_str(),
-							IA(ppt.EnableDescription).c_str(), "\ue71b", pptEnable, [&](bool value)
+							IA(ppt.EnableDescription).c_str(), "\uf4e4", pptEnable, [&](bool value)
 							{
 								Inkeys::config.PlugIn.PPTHelper.Enable = value;
 								QueueConfigWrite();
@@ -4986,7 +4990,7 @@ SettingSessionCoroutine RunSettingSession()
 						bool superTopEnable = Inkeys::config.PlugIn.SuperTop.Enable;
 						renderToggleCard("##super-top-enable",
 							IA(I18nKey.SettingsUI.PlugIn.SuperTop.Capability.SuperTop).c_str(),
-							superTopDescription.c_str(), "\ue718",
+							superTopDescription.c_str(), "\uf601",
 							superTopEnable, [&](bool value)
 							{
 								Inkeys::config.PlugIn.SuperTop.Enable = value;
@@ -5011,7 +5015,7 @@ SettingSessionCoroutine RunSettingSession()
 						Design::SectionHeader(IA(ddb.UseSection).c_str());
 						bool ddbEnable = ddbConfig.Enable;
 						renderToggleCard("##ddb-enable", IA(ddb.EnableTitle).c_str(),
-							IA(ddb.EnableDescription).c_str(), "\ue7ba",
+							IA(ddb.EnableDescription).c_str(), "\uf869",
 							ddbEnable, [&](bool value)
 							{
 								// 开关值由 ConfigureDdb 入队时写入配置并冻结快照。
@@ -5030,7 +5034,7 @@ SettingSessionCoroutine RunSettingSession()
 						Design::SectionHeader(IA(ddb.GeneralSection).c_str());
 						bool ddbRunAsAdmin = ddbConfig.RunAsAdmin;
 						renderToggleCard("##ddb-admin", IA(ddb.AdministratorTitle).c_str(),
-							IA(ddb.AdministratorDescription).c_str(), "\ue72e",
+							IA(ddb.AdministratorDescription).c_str(), "\ue78f",
 							ddbRunAsAdmin, [&](bool value)
 							{
 								// RestartDdb 入队时冻结配置快照，先持久化再重启插件。
@@ -5054,7 +5058,7 @@ SettingSessionCoroutine RunSettingSession()
 							};
 							if (Design::ComboRow("##ddb-interval",
 								IA(ddb.IntervalTitle).c_str(),
-								IA(ddb.IntervalDescription).c_str(), "\ue916",
+								IA(ddb.IntervalDescription).c_str(), "\ued88",
 								intervalIndex, intervals)
 								&& previousIntervalIndex != intervalIndex)
 							{
@@ -5119,7 +5123,7 @@ SettingSessionCoroutine RunSettingSession()
 							const auto description = row.description ? IA(row.description) : string{};
 							const auto note = row.note ? IA(row.note) : string{};
 							bool value = *row.value;
-							if (Design::ToggleRow(row.id, title.c_str(), row.description ? description.c_str() : nullptr, "\uecaa", value, row.note ? note.c_str() : nullptr))
+							if (Design::ToggleRow(row.id, title.c_str(), row.description ? description.c_str() : nullptr, "\uee65", value, row.note ? note.c_str() : nullptr))
 							{
 								*row.value = value;
 								interceptChanged = true;
@@ -5195,11 +5199,11 @@ SettingSessionCoroutine RunSettingSession()
 					componentPageFrame = componentFrame;
 
 					if (Design::NavigationRow("component-shortcut", IA(component.ShortcutTitle).c_str(),
-						IA(component.ShortcutDescription).c_str(), "\ue737"))
+						IA(component.ShortcutDescription).c_str(), "\ue05c"))
 						navigateTo({ Design::PageId::Appearance, Design::Section::AppearanceStyle });
 					const std::string resetLabel = IA(componentResetArmed ? component.ResetConfirm : component.ResetButton);
 					if (Design::ButtonRow("component-reset", IA(component.ResetTitle).c_str(),
-						IA(component.ResetDescription).c_str(), "\ue72c", resetLabel.c_str(), componentResetArmed) && layout)
+						IA(component.ResetDescription).c_str(), "\uf13d", resetLabel.c_str(), componentResetArmed) && layout)
 					{
 						if (componentResetArmed)
 						{
@@ -5239,23 +5243,23 @@ SettingSessionCoroutine RunSettingSession()
 					};
 					const ComponentEntry entries[]
 					{
-						{ Inkeys::BarButtonId::UserDivider, 1, "\ue738", component.DividerTitle, component.DividerShort, component.DividerDescription, nullptr },
-						{ Inkeys::BarComponentId::Explorer, 2, "\ue838", component.ExplorerTitle, component.ExplorerShort, component.ExplorerDescription, nullptr },
-						{ Inkeys::BarComponentId::Taskmgr, 2, "\ue9d9", component.TaskManagerTitle, component.TaskManagerShort, component.TaskManagerDescription, nullptr },
-						{ Inkeys::BarComponentId::Control, 2, "\ue713", component.ControlPanelTitle, component.ControlPanelShort, component.ControlPanelDescription, nullptr },
-						{ Inkeys::BarComponentId::Desktop, 2, "\ue7f4", component.ShowDesktopTitle, component.ShowDesktopShort, component.ShowDesktopDescription, nullptr },
-						{ Inkeys::BarComponentId::LockWorkStation, 2, "\ue72e", component.LockScreenTitle, component.LockScreenShort, component.LockScreenDescription, nullptr },
-						{ Inkeys::BarComponentId::Keyboardesc, 2, "\ue765", component.EscapeTitle, component.EscapeShort, component.EscapeDescription, nullptr },
-						{ Inkeys::BarComponentId::KeyboardAltF4, 2, "\ue765", component.AltF4Title, component.AltF4Short, component.AltF4Description, nullptr },
-						{ Inkeys::BarComponentId::IslandCaller1, 3, "\ue716", component.IslandCaller1Title, component.IslandCaller1Short, component.IslandCaller1Description, component.IslandCallerRequirement },
-						{ Inkeys::BarComponentId::IslandCaller2, 3, "\ue716", component.IslandCaller2Title, component.IslandCaller2Short, component.IslandCaller2Description, component.IslandCallerRequirement },
-						{ Inkeys::BarComponentId::SecRandom1, 4, "\ue716", component.SecRandom1Title, component.SecRandom1Short, component.SecRandom1Description, component.SecRandomUrlRequirement },
-						{ Inkeys::BarComponentId::SecRandom2, 4, "\ue716", component.SecRandom2Title, component.SecRandom2Short, component.SecRandom2Description, component.SecRandomIpcRequirement },
-						{ Inkeys::BarComponentId::SecRandom2Compat, 4, "\ue716", component.SecRandom2CompatTitle, component.SecRandom2CompatShort, component.SecRandom2CompatDescription, component.SecRandomUrlRequirement },
-						{ Inkeys::BarComponentId::NamePicker, 5, "\ue716", component.NamePickerTitle, component.NamePickerShort, component.NamePickerDescription, component.NamePickerRequirement },
-						{ Inkeys::BarComponentId::ClassislandSettings, 6, "\ue713", component.ClassIslandSettingsTitle, component.ClassIslandSettingsShort, component.ClassIslandSettingsDescription, nullptr },
-						{ Inkeys::BarComponentId::ClassislandProfile, 6, "\ue70f", component.ClassIslandProfileTitle, component.ClassIslandProfileShort, component.ClassIslandProfileDescription, nullptr },
-						{ Inkeys::BarComponentId::ClassislandClassswap, 6, "\ue70f", component.ClassIslandSwapTitle, component.ClassIslandSwapShort, component.ClassIslandSwapDescription, component.ClassIslandSwapNote },
+						{ Inkeys::BarButtonId::UserDivider, 1, "\uebd0", component.DividerTitle, component.DividerShort, component.DividerDescription, nullptr },
+						{ Inkeys::BarComponentId::Explorer, 2, "\uf42e", component.ExplorerTitle, component.ExplorerShort, component.ExplorerDescription, nullptr },
+						{ Inkeys::BarComponentId::Taskmgr, 2, "\ue9e0", component.TaskManagerTitle, component.TaskManagerShort, component.TaskManagerDescription, nullptr },
+						{ Inkeys::BarComponentId::Control, 2, "\uf6a9", component.ControlPanelTitle, component.ControlPanelShort, component.ControlPanelDescription, nullptr },
+						{ Inkeys::BarComponentId::Desktop, 2, "\uf359", component.ShowDesktopTitle, component.ShowDesktopShort, component.ShowDesktopDescription, nullptr },
+						{ Inkeys::BarComponentId::LockWorkStation, 2, "\ue78f", component.LockScreenTitle, component.LockScreenShort, component.LockScreenDescription, nullptr },
+						{ Inkeys::BarComponentId::Keyboardesc, 2, "\uf4b8", component.EscapeTitle, component.EscapeShort, component.EscapeDescription, nullptr },
+						{ Inkeys::BarComponentId::KeyboardAltF4, 2, "\uf4b8", component.AltF4Title, component.AltF4Short, component.AltF4Description, nullptr },
+						{ Inkeys::BarComponentId::IslandCaller1, 3, "\uf5a8", component.IslandCaller1Title, component.IslandCaller1Short, component.IslandCaller1Description, component.IslandCallerRequirement },
+						{ Inkeys::BarComponentId::IslandCaller2, 3, "\uf5a8", component.IslandCaller2Title, component.IslandCaller2Short, component.IslandCaller2Description, component.IslandCallerRequirement },
+						{ Inkeys::BarComponentId::SecRandom1, 4, "\uf5a8", component.SecRandom1Title, component.SecRandom1Short, component.SecRandom1Description, component.SecRandomUrlRequirement },
+						{ Inkeys::BarComponentId::SecRandom2, 4, "\uf5a8", component.SecRandom2Title, component.SecRandom2Short, component.SecRandom2Description, component.SecRandomIpcRequirement },
+						{ Inkeys::BarComponentId::SecRandom2Compat, 4, "\uf5a8", component.SecRandom2CompatTitle, component.SecRandom2CompatShort, component.SecRandom2CompatDescription, component.SecRandomUrlRequirement },
+						{ Inkeys::BarComponentId::NamePicker, 5, "\uf5a8", component.NamePickerTitle, component.NamePickerShort, component.NamePickerDescription, component.NamePickerRequirement },
+						{ Inkeys::BarComponentId::ClassislandSettings, 6, "\uf6a9", component.ClassIslandSettingsTitle, component.ClassIslandSettingsShort, component.ClassIslandSettingsDescription, nullptr },
+						{ Inkeys::BarComponentId::ClassislandProfile, 6, "\uf3dd", component.ClassIslandProfileTitle, component.ClassIslandProfileShort, component.ClassIslandProfileDescription, nullptr },
+						{ Inkeys::BarComponentId::ClassislandClassswap, 6, "\uf3dd", component.ClassIslandSwapTitle, component.ClassIslandSwapShort, component.ClassIslandSwapDescription, component.ClassIslandSwapNote },
 					};
 					auto isDivider = [](const char* id) { return std::string_view(id) == Inkeys::BarButtonId::UserDivider; };
 					// 组件看 B1/More（含隐藏）；用户分割线看 A1/B1/A2。
@@ -5272,8 +5276,8 @@ SettingSessionCoroutine RunSettingSession()
 					// 无实例：“+”按 AutoAdd 加入（B1 已有 ≥2 个组件时进 More）；有实例：删除全部。分割线没有“+”。
 					auto actionGlyph = [&](const ComponentEntry& entry) -> const char*
 					{
-						if (present(entry.id)) return "\ue74d";
-						return isDivider(entry.id) ? nullptr : "\ue710";
+						if (present(entry.id)) return "\uf34c";
+						return isDivider(entry.id) ? nullptr : "\uf109";
 					};
 					auto runAction = [&](const ComponentEntry& entry)
 					{
@@ -5428,7 +5432,7 @@ SettingSessionCoroutine RunSettingSession()
 					Design::SectionHeader(IA(I18nKey.SettingsUI.Performance.FrameRateSection).c_str());
 					int interfaceFrameIndex = Inkeys::config.UI.FrameRate.load() == 30 ? 0 : 1;
 					if (Design::ComboRow("##interface-frame-rate", IA(I18nKey.SettingsUI.Performance.InterfaceFrameRate.N).c_str(),
-						IA(I18nKey.SettingsUI.Performance.InterfaceFrameRate.E).c_str(), "\ue9d9", interfaceFrameIndex,
+						IA(I18nKey.SettingsUI.Performance.InterfaceFrameRate.E).c_str(), "\ue9e0", interfaceFrameIndex,
 						{ "30 FPS", "60 FPS" + IA(I18nKey.SettingsUI.Design.RecommendedSuffix) }))
 					{
 						const int frameRate = interfaceFrameIndex == 0 ? 30 : 60;
@@ -5440,7 +5444,7 @@ SettingSessionCoroutine RunSettingSession()
 					const int canvasFrameRate = Inkeys::config.Drawing.FrameRate.load();
 					int canvasFrameIndex = canvasFrameRate == 30 ? 0 : canvasFrameRate == 60 ? 1 : canvasFrameRate == 240 ? 3 : 2;
 					if (Design::ComboRow("##canvas-frame-rate", IA(I18nKey.SettingsUI.Performance.CanvasFrameRate.N).c_str(),
-						IA(I18nKey.SettingsUI.Performance.CanvasFrameRate.E).c_str(), "\ue9d9", canvasFrameIndex,
+						IA(I18nKey.SettingsUI.Performance.CanvasFrameRate.E).c_str(), "\ue9e0", canvasFrameIndex,
 						{ "30 FPS", "60 FPS", "120 FPS" + IA(I18nKey.SettingsUI.Design.RecommendedSuffix), "240 FPS" },
 						IA(I18nKey.SettingsUI.Design.RestartRequired).c_str()))
 					{
@@ -5455,7 +5459,7 @@ SettingSessionCoroutine RunSettingSession()
 					const string restartRequired = IA(I18nKey.SettingsUI.Design.RestartRequired);
 					int acceleration = draw3Config.RenderAcceleration.load();
 					if (Design::ComboRow("##draw3-acceleration", IA(renderingText.RenderAcceleration.N).c_str(),
-						nullptr, "\ue7f4", acceleration,
+						nullptr, "\uf359", acceleration,
 						{ IA(renderingText.RenderAcceleration.Automatic) + IA(I18nKey.SettingsUI.Design.RecommendedSuffix),
 							IA(renderingText.RenderAcceleration.Hardware), IA(renderingText.RenderAcceleration.Software) },
 						restartRequired.c_str(), true, true))
@@ -5468,7 +5472,7 @@ SettingSessionCoroutine RunSettingSession()
 						const auto& adapterText = renderingText.AdapterPreference;
 						int adapterPreference = draw3Config.AdapterPreference.load();
 						if (Design::ComboRow("##draw3-adapter-preference", IA(adapterText.N).c_str(),
-							IA(adapterText.E).c_str(), "\ue7f4", adapterPreference,
+							IA(adapterText.E).c_str(), "\uf359", adapterPreference,
 							{ IA(adapterText.Automatic) + IA(I18nKey.SettingsUI.Design.RecommendedSuffix),
 								IA(adapterText.Integrated), IA(adapterText.Discrete) },
 							restartRequired.c_str()))
@@ -5492,7 +5496,7 @@ SettingSessionCoroutine RunSettingSession()
 								ImFluentInfoSeverity_Warning);
 						const string schedulingInfo = IA(schedulingText.Info);
 						if (Design::ComboRow("##gpu-scheduling-priority", IA(schedulingText.N).c_str(), IA(schedulingText.E).c_str(),
-							"\ue7f4", schedulingTier,
+							"\uf359", schedulingTier,
 							{ IA(schedulingText.Standard), IA(schedulingText.Balanced) + IA(I18nKey.SettingsUI.Design.RecommendedSuffix),
 								IA(schedulingText.Performance) },
 							schedulingInfo.c_str()))
@@ -5503,7 +5507,7 @@ SettingSessionCoroutine RunSettingSession()
 						}
 						bool disablePowerThrottling = draw3Config.DisablePowerThrottling.load();
 						if (Design::ToggleRow("##disable-power-throttling", IA(renderingText.PowerThrottling.N).c_str(),
-							IA(renderingText.PowerThrottling.E).c_str(), "\ue7f4", disablePowerThrottling))
+							IA(renderingText.PowerThrottling.E).c_str(), "\uf359", disablePowerThrottling))
 						{
 							draw3Config.DisablePowerThrottling = disablePowerThrottling;
 							applyProcessScheduling();
@@ -5511,7 +5515,7 @@ SettingSessionCoroutine RunSettingSession()
 						}
 					}
 					if (Design::ToggleRow("##draw3-zhaoxin", IA(I18nKey.SettingsUI.Experimental.Draw3.ZhaoxinCompatibility.N).c_str(),
-						IA(I18nKey.SettingsUI.Experimental.Draw3.ZhaoxinCompatibility.E).c_str(), "\ue7f4", Experimental.Inkeys3.EnableZhaoxinCompatibility, restartRequired.c_str()))
+						IA(I18nKey.SettingsUI.Experimental.Draw3.ZhaoxinCompatibility.E).c_str(), "\uf359", Experimental.Inkeys3.EnableZhaoxinCompatibility, restartRequired.c_str()))
 					{
 						Inkeys::config.Experimental.Inkeys3.Draw3.EnableZhaoxinCompatibility = Experimental.Inkeys3.EnableZhaoxinCompatibility;
 						QueueConfigWrite();
@@ -5521,7 +5525,7 @@ SettingSessionCoroutine RunSettingSession()
 					{
 						bool unthrottledMouseMove = Inkeys::config.Experimental.Inkeys3.Draw3.UnthrottledMouseMoveWhileDrawing;
 						if (Design::ToggleRow("##draw3-unthrottled-mouse-move", IA(I18nKey.SettingsUI.Performance.UnthrottledMouseMove.N).c_str(),
-							IA(I18nKey.SettingsUI.Performance.UnthrottledMouseMove.E).c_str(), "\ue7f4", unthrottledMouseMove))
+							IA(I18nKey.SettingsUI.Performance.UnthrottledMouseMove.E).c_str(), "\uf359", unthrottledMouseMove))
 						{
 							Inkeys::config.Experimental.Inkeys3.Draw3.UnthrottledMouseMoveWhileDrawing = unthrottledMouseMove;
 							SyncDraw3State(); // 即时生效：随光标设置下发到窗口线程。
@@ -5556,7 +5560,7 @@ SettingSessionCoroutine RunSettingSession()
 							IA(renderingText.PresentationMode.Win7dwmAeroRequired).c_str(), nullptr);
 					}
 					if (Design::ComboRow("##draw3-presentation", IA(renderingText.PresentationMode.N).c_str(),
-						nullptr, "\ue7f4", presentation,
+						nullptr, "\uf359", presentation,
 						{ IA(renderingText.PresentationMode.Automatic) + IA(I18nKey.SettingsUI.Design.RecommendedSuffix),
 							"DirectComposition", "Win7dwm", "UpdateLayeredWindow" },
 						restartRequired.c_str(), true, true))
@@ -5569,7 +5573,7 @@ SettingSessionCoroutine RunSettingSession()
 						draw3Config.Win7DwmCompositionAlign.load(), draw3Config.DcompCompositionAlign.load());
 					const auto& alignText = renderingText.CompositionAlign;
 					if (Design::ComboRow("##draw3-composition-align", IA(alignText.N).c_str(),
-						nullptr, "\ue7f4", alignment,
+						nullptr, "\uf359", alignment,
 						{ IA(alignText.Always) + IA(I18nKey.SettingsUI.Design.RecommendedSuffix), IA(alignText.Off),
 							IA(alignText.UlwOnly), IA(alignText.Win7dwmOnly), IA(alignText.DcompOnly) },
 						restartRequired.c_str(), true, true))
@@ -5581,19 +5585,19 @@ SettingSessionCoroutine RunSettingSession()
 						QueueConfigWrite();
 					}
 					if (Design::ToggleRow("##draw3-waitable-wait", IA(I18nKey.SettingsUI.Performance.WaitableWait.N).c_str(),
-						IA(I18nKey.SettingsUI.Performance.WaitableWait.E).c_str(), "\ue7f4", Experimental.Inkeys3.EnableWaitableWait, restartRequired.c_str()))
+						IA(I18nKey.SettingsUI.Performance.WaitableWait.E).c_str(), "\uf359", Experimental.Inkeys3.EnableWaitableWait, restartRequired.c_str()))
 					{
 						Inkeys::config.Experimental.Inkeys3.Draw3.EnableWaitableWait = Experimental.Inkeys3.EnableWaitableWait;
 						QueueConfigWrite();
 					}
 					if (Design::ToggleRow("##draw3-ulw-async-readback", IA(I18nKey.SettingsUI.Performance.UlwAsyncReadback.N).c_str(),
-						nullptr, "\ue7f4", Experimental.Inkeys3.EnableUlwAsyncReadback, restartRequired.c_str(), nullptr, true))
+						nullptr, "\uf359", Experimental.Inkeys3.EnableUlwAsyncReadback, restartRequired.c_str(), nullptr, true))
 					{
 						Inkeys::config.Experimental.Inkeys3.Draw3.EnableUlwAsyncReadback = Experimental.Inkeys3.EnableUlwAsyncReadback;
 						QueueConfigWrite();
 					}
 					if (Design::ToggleRow("##draw3-ulw-multi-step-commit", IA(I18nKey.SettingsUI.Performance.UlwMultiStepCommit.N).c_str(),
-						IA(I18nKey.SettingsUI.Performance.UlwMultiStepCommit.E).c_str(), "\ue7f4", Experimental.Inkeys3.EnableUlwMultiStepCommit))
+						IA(I18nKey.SettingsUI.Performance.UlwMultiStepCommit.E).c_str(), "\uf359", Experimental.Inkeys3.EnableUlwMultiStepCommit))
 					{
 						Inkeys::config.Experimental.Inkeys3.Draw3.EnableUlwMultiStepCommit = Experimental.Inkeys3.EnableUlwMultiStepCommit;
 						SyncDraw3State();
@@ -5611,7 +5615,7 @@ SettingSessionCoroutine RunSettingSession()
 					if (Experimental.Inkeys3.AnimationEnable)
 					{
 						Design::SliderRow("animation-rate", IA(I18nKey.SettingsUI.Regular.Appearance.AnimationRate).c_str(),
-							IA(I18nKey.SettingsUI.Regular.Appearance.AnimationRateE).c_str(), "\ue9d9", Experimental.Inkeys3.AnimationSpeedRate,
+							IA(I18nKey.SettingsUI.Regular.Appearance.AnimationRateE).c_str(), "\ue9e0", Experimental.Inkeys3.AnimationSpeedRate,
 							0.1F, 5.0F, animationRateActive, "%.1fx");
 						auto& rate = Experimental.Inkeys3.AnimationSpeedRate;
 						rate = round(rate * 10.0F) / 10.0F;
@@ -5633,7 +5637,7 @@ SettingSessionCoroutine RunSettingSession()
 					if (Design::ToggleRow("##allow-fractional-font-size",
 						IA(I18nKey.SettingsUI.Experimental.UI3.AllowFractionalFontSize.N).c_str(),
 						IA(I18nKey.SettingsUI.Experimental.UI3.AllowFractionalFontSize.E).c_str(),
-						"\ue8d2", Experimental.Inkeys3.AllowFractionalFontSize))
+						"\uf7e4", Experimental.Inkeys3.AllowFractionalFontSize))
 					{
 						Inkeys::config.Experimental.Inkeys3.UI3.AllowFractionalFontSize = Experimental.Inkeys3.AllowFractionalFontSize;
 						// 只发轻请求，由现有渲染 owner 更新字号缓存与脏区。
@@ -5671,7 +5675,7 @@ SettingSessionCoroutine RunSettingSession()
 					Design::PageHeader(IA(I18nKey.SettingsUI.DebugSoftware.N).c_str());
 					Design::SectionHeader(IA(I18nKey.SettingsUI.DebugSoftware.RenderingSection).c_str());
 					if (Design::ToggleRow("##experimental-dirty-debug", IA(I18nKey.SettingsUI.DebugSoftware.DirtyRegions.N).c_str(),
-						IA(I18nKey.SettingsUI.DebugSoftware.DirtyRegions.E).c_str(), "\ue90f", Experimental.Inkeys3.DebugMode))
+						IA(I18nKey.SettingsUI.DebugSoftware.DirtyRegions.E).c_str(), "\uee86", Experimental.Inkeys3.DebugMode))
 					{
 						Inkeys::config.Experimental.Inkeys3.UI3.Debug.Enable = Experimental.Inkeys3.DebugMode;
 						Inkeys::UI::Bar::SetDebugOptions(Experimental.Inkeys3.DebugMode, Experimental.Inkeys3.ShowFrameRate);
@@ -5683,7 +5687,7 @@ SettingSessionCoroutine RunSettingSession()
 					if (Design::ConditionalBlock block{"##debug-frame-rate-visibility", Experimental.Inkeys3.DebugMode}; block)
 					{
 						if (Design::ToggleRow("##experimental-frame-rate", IA(I18nKey.SettingsUI.DebugSoftware.FrameRate.N).c_str(),
-								IA(I18nKey.SettingsUI.DebugSoftware.FrameRate.E).c_str(), "\ue9d9", Experimental.Inkeys3.ShowFrameRate))
+								IA(I18nKey.SettingsUI.DebugSoftware.FrameRate.E).c_str(), "\ue9e0", Experimental.Inkeys3.ShowFrameRate))
 						{
 							Inkeys::config.Experimental.Inkeys3.UI3.Debug.ShowFrameRate = Experimental.Inkeys3.ShowFrameRate;
 							Inkeys::UI::Bar::SetDebugOptions(Experimental.Inkeys3.DebugMode, Experimental.Inkeys3.ShowFrameRate);
@@ -5692,7 +5696,7 @@ SettingSessionCoroutine RunSettingSession()
 					}
 					bool delayWaiting = Inkeys::config.Experimental.Inkeys3.UI3.Debug.DelayWaitingOperations;
 					if (Design::ToggleRow("##debug-delay-waiting", IA(I18nKey.SettingsUI.DebugSoftware.DelayWaiting.N).c_str(),
-						IA(I18nKey.SettingsUI.DebugSoftware.DelayWaiting.E).c_str(), "\ue9d9", delayWaiting))
+						IA(I18nKey.SettingsUI.DebugSoftware.DelayWaiting.E).c_str(), "\ue9e0", delayWaiting))
 					{
 						Inkeys::config.Experimental.Inkeys3.UI3.Debug.DelayWaitingOperations = delayWaiting;
 						QueueConfigWrite();
@@ -5700,7 +5704,7 @@ SettingSessionCoroutine RunSettingSession()
 					Design::SectionHeader(IA(I18nKey.SettingsUI.DebugSoftware.CanvasSection).c_str());
 					Experimental.Inkeys3.CanvasDebug = IsCanvasDebugEnabled();
 					if (Design::ToggleRow("##experimental-canvas-debug", IA(I18nKey.SettingsUI.DebugSoftware.CanvasDebug.N).c_str(),
-						IA(I18nKey.SettingsUI.DebugSoftware.CanvasDebug.E).c_str(), "\ue9d9", Experimental.Inkeys3.CanvasDebug))
+						IA(I18nKey.SettingsUI.DebugSoftware.CanvasDebug.E).c_str(), "\ue9e0", Experimental.Inkeys3.CanvasDebug))
 					{
 						// 热生效且不持久化：每次启动都需要重新打开；同步 Draw3 与主栏按钮，不需要重启。
 						SetCanvasDebugEnabled(Experimental.Inkeys3.CanvasDebug);
@@ -5710,7 +5714,7 @@ SettingSessionCoroutine RunSettingSession()
 						auto& preview = Design::PerformanceDashboardPreviewSelection();
 						int previewIndex = static_cast<int>(preview);
 						if (Design::ComboRow("##debug-perf-dashboard-preview", IA(I18nKey.SettingsUI.DebugSoftware.PerformancePreview.N).c_str(),
-							IA(I18nKey.SettingsUI.DebugSoftware.PerformancePreview.E).c_str(), "\ue9d9", previewIndex,
+							IA(I18nKey.SettingsUI.DebugSoftware.PerformancePreview.E).c_str(), "\ue9e0", previewIndex,
 							{ IA(I18nKey.SettingsUI.DebugSoftware.PerformancePreview.Off), IA(I18nKey.SettingsUI.DebugSoftware.PerformancePreview.Empty),
 							  IA(I18nKey.SettingsUI.DebugSoftware.PerformancePreview.Ample), IA(I18nKey.SettingsUI.DebugSoftware.PerformancePreview.Moderate),
 							  IA(I18nKey.SettingsUI.DebugSoftware.PerformancePreview.Tight), IA(I18nKey.SettingsUI.DebugSoftware.PerformancePreview.Overloaded),
@@ -5722,7 +5726,7 @@ SettingSessionCoroutine RunSettingSession()
 					// 只发布调试命令；条目和动画由主栏渲染线程独占，计数读取其原子快照。
 					const int statusAction = Design::ButtonGroupRow("##status-indicator-debug",
 						IA(I18nKey.SettingsUI.DebugSoftware.StatusIndicator.N).c_str(),
-						IA(I18nKey.SettingsUI.DebugSoftware.StatusIndicator.E).c_str(), "\ue946", {
+						IA(I18nKey.SettingsUI.DebugSoftware.StatusIndicator.E).c_str(), "\uf4a3", {
 							{ "add", IA(I18nKey.SettingsUI.DebugSoftware.StatusIndicator.Add), false,
 								Inkeys::UI::Bar::StatusIndicatorCount() >= 25 },
 							{ "remove", IA(I18nKey.SettingsUI.DebugSoftware.StatusIndicator.Remove), false,
@@ -5733,7 +5737,7 @@ SettingSessionCoroutine RunSettingSession()
 					Design::SectionHeader(IA(I18nKey.SettingsUI.DebugSoftware.CrashTest.Section).c_str());
 					const int crashTestAction = Design::ButtonGroupRow("##crash-recovery-test",
 						IA(I18nKey.SettingsUI.DebugSoftware.CrashTest.N).c_str(),
-						IA(I18nKey.SettingsUI.DebugSoftware.CrashTest.E).c_str(), "\ue7ba", {
+						IA(I18nKey.SettingsUI.DebugSoftware.CrashTest.E).c_str(), "\uf869", {
 							{ "wild-pointer", IA(I18nKey.SettingsUI.DebugSoftware.CrashTest.WildPointer), false, false },
 							{ "draw3-fatal", IA(I18nKey.SettingsUI.DebugSoftware.CrashTest.Draw3Fatal), false, false },
 							{ "ui-hang", IA(I18nKey.SettingsUI.DebugSoftware.CrashTest.UiHang), false, false } });
@@ -5746,7 +5750,7 @@ SettingSessionCoroutine RunSettingSession()
 					Design::SectionHeader(IA(I18nKey.SettingsUI.DebugSoftware.ConsoleSection).c_str());
 					const auto& snapshotText = I18nKey.SettingsUI.DebugSoftware.WindowSnapshot;
 					const bool snapshotPending = settingBusinessQueue.WindowSnapshotPending();
-					if (Design::ButtonGroupRow("##window-snapshot", IA(snapshotText.N).c_str(), "", "\ue7ba", {
+					if (Design::ButtonGroupRow("##window-snapshot", IA(snapshotText.N).c_str(), "", "\uf869", {
 						{ "record", IA(snapshotPending ? snapshotText.Pending : snapshotText.Record), false, snapshotPending } }) == 0)
 					{
 						lock_guard stateLock(settingStateMutex);
@@ -5756,7 +5760,7 @@ SettingSessionCoroutine RunSettingSession()
 					const auto consoleToggle = [&](const char* id, const char* title, const char* description,
 						bool& value, auto& saved)
 					{
-						if (Design::ToggleRow(id, title, description, "\ue756", value,
+						if (Design::ToggleRow(id, title, description, "\uee6f", value,
 							IA(I18nKey.SettingsUI.Design.RestartRequired).c_str()))
 						{
 							saved = value;

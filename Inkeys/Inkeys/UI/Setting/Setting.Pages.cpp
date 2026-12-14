@@ -19,6 +19,7 @@
 #include <system_error>
 
 import Inkeys.Conv.Text;
+import Inkeys.Display;
 import Inkeys.Other.Config;
 import Inkeys.UI.StartupPlacement;
 
@@ -561,10 +562,10 @@ namespace Inkeys::UI::Setting::Design
 	CicdAction RenderCicdDetails(const CicdContent& content)
 	{
 		CicdAction action = CicdAction::None;
-		if (NavigationRow("##cicd-run-link", "CI/CD", content.url.c_str(), "\ue71b"))
+		if (NavigationRow("##cicd-run-link", "CI/CD", content.url.c_str(), "\uf4e4"))
 			action = CicdAction::Run;
 		if (NavigationRow("##cicd-repository-link", IA(I18nKey.SettingsUI.CICD.Repository).c_str(),
-			content.repoUrl.c_str(), "\ue8a5"))
+			content.repoUrl.c_str(), "\uf378"))
 			action = CicdAction::Repository;
 		PageContentStart();
 		std::string details;
@@ -592,13 +593,13 @@ namespace Inkeys::UI::Setting::Design
 	{
 		const auto& eraser = I18nKey.SettingsUI.Draw.Eraser;
 		if (NavigationRow("##speed-eraser-entry", IA(eraser.Kind.Speed).c_str(),
-			IA(eraser.SpeedEraser.EntryDescription).c_str(), "\ued62"))
+			IA(eraser.SpeedEraser.EntryDescription).c_str(), "\ueb15"))
 			current = DrawingSubpage::SpeedEraser;
 		if (NavigationRow("##palm-eraser-entry", IA(eraser.PalmEraser.N).c_str(),
-			IA(eraser.PalmEraser.EntryDescription).c_str(), "\ue7c9"))
+			IA(eraser.PalmEraser.EntryDescription).c_str(), "\uec8d"))
 			current = DrawingSubpage::PalmEraser;
 		if (NavigationRow("##eraser-shape-entry", IA(eraser.ShapeEntry.N).c_str(),
-			IA(eraser.ShapeEntry.E).c_str(), "\ue75c"))
+			IA(eraser.ShapeEntry.E).c_str(), "\ue5e4"))
 			current = DrawingSubpage::EraserShape;
 		return current;
 	}
@@ -746,7 +747,7 @@ namespace Inkeys::UI::Setting::Design
 		using Cursor::CursorStyle;
 		CursorPageEvents events;
 		const auto& cursor = I18nKey.SettingsUI.Draw.Cursor;
-		events.back = IconButton("##cursor-back", "\ue72b");
+		events.back = IconButton("##cursor-back", "\uf15b");
 		PageHeader(IA(cursor.N).c_str());
 		PageContentStart();
 
@@ -776,24 +777,24 @@ namespace Inkeys::UI::Setting::Design
 		};
 
 		SectionHeader(IA(cursor.Devices).c_str());
-		events.mouse = row("##cursor-mouse", IA(cursor.Mouse.N).c_str(), IA(cursor.Mouse.E).c_str(), "\ue962",
+		events.mouse = row("##cursor-mouse", IA(cursor.Mouse.N).c_str(), IA(cursor.Mouse.E).c_str(), "\ue443",
 			CursorDevice::Mouse, draft.mouse);
-		events.touch = row("##cursor-touch", IA(cursor.Touch.N).c_str(), IA(cursor.Touch.E).c_str(), "\ue7c9",
+		events.touch = row("##cursor-touch", IA(cursor.Touch.N).c_str(), IA(cursor.Touch.E).c_str(), "\uec8d",
 			CursorDevice::Touch, draft.touch);
-		events.screenPen = row("##cursor-screen-pen", IA(cursor.ScreenPen.N).c_str(), IA(cursor.ScreenPen.E).c_str(), "\uedc6",
+		events.screenPen = row("##cursor-screen-pen", IA(cursor.ScreenPen.N).c_str(), IA(cursor.ScreenPen.E).c_str(), "\ue8d7",
 			CursorDevice::ScreenPen, draft.screenPen);
-		events.tablet = row("##cursor-tablet", IA(cursor.Tablet.N).c_str(), IA(cursor.Tablet.E).c_str(), "\ue70f",
+		events.tablet = row("##cursor-tablet", IA(cursor.Tablet.N).c_str(), IA(cursor.Tablet.E).c_str(), "\uf3dd",
 			CursorDevice::Tablet, draft.tablet);
 
 		// 橡皮光标为独立分类，位于“按设备设置”与“数位板识别”之间；形状、纹样与明暗在橡皮形状专页设置。
 		SectionHeader(IA(cursor.Eraser.N).c_str());
 		events.eraserShapeEntry = NavigationRow("##eraser-shape-entry", IA(I18nKey.SettingsUI.Draw.Eraser.ShapeEntry.N).c_str(),
-			IA(I18nKey.SettingsUI.Draw.Eraser.ShapeEntry.E).c_str(), "\ue75c");
+			IA(I18nKey.SettingsUI.Draw.Eraser.ShapeEntry.E).c_str(), "\ue5e4");
 
 		SectionHeader(IA(cursor.PenDevices).c_str());
 		ImFluent::BeginDisabled(!draft.injectedAvailable);
 		events.injectedMouse = ToggleRow("##cursor-injected-mouse", IA(cursor.InjectedMouse.N).c_str(),
-			IA(cursor.InjectedMouse.E).c_str(), "\ue946", draft.injectedMouse,
+			IA(cursor.InjectedMouse.E).c_str(), "\uf4a3", draft.injectedMouse,
 			draft.injectedAvailable ? nullptr : IA(cursor.InjectedMouse.Unavailable).c_str());
 		ImFluent::EndDisabled();
 
@@ -809,7 +810,7 @@ namespace Inkeys::UI::Setting::Design
 			CursorStyle::Dot, CursorStyle::HighlightDot };
 		for (int index = 0; index < 4; ++index)
 		{
-			SettingRow(opacityIds[index], IA(opacityTitles[index]).c_str(), nullptr, index < 2 ? "\ue70f" : "\ue7c9",
+			SettingRow(opacityIds[index], IA(opacityTitles[index]).c_str(), nullptr, index < 2 ? "\uf3dd" : "\uec8d",
 				opacityActionWidth, ControlHeight, [&](const LayoutRect& bounds) {
 					events.opacityChanged[index] = SliderResetAction(bounds, draft.opacity[index], 0.25F, 1.0F,
 						events.opacityActive[index], events.opacityReset[index], resetLabel.c_str());
@@ -826,7 +827,7 @@ namespace Inkeys::UI::Setting::Design
 		SectionHeader(IA(cursor.FineControl).c_str());
 		const auto& hide = cursor.DotHideOnContact;
 		draft.dotHideOnContact = static_cast<int>(Cursor::RestoreDotCursorHideMode(draft.dotHideOnContact));
-		events.dotHideOnContact = ComboRow("##cursor-dot-hide", IA(hide.N).c_str(), IA(hide.E).c_str(), "\ue7b3",
+		events.dotHideOnContact = ComboRow("##cursor-dot-hide", IA(hide.N).c_str(), IA(hide.E).c_str(), "\ue5f2",
 			draft.dotHideOnContact, { IA(hide.Off), IA(hide.ScreenPen), IA(hide.Tablet), IA(hide.Both) });
 		return events;
 	}
@@ -835,7 +836,7 @@ namespace Inkeys::UI::Setting::Design
 	{
 		namespace Cursor = Inkeys::Drawing::Draw3;
 		EraserShapeEvents events;
-		events.back = IconButton("##eraser-shape-back", "\ue72b");
+		events.back = IconButton("##eraser-shape-back", "\uf15b");
 		PageHeader(IA(I18nKey.SettingsUI.Draw.Eraser.ShapeEntry.N).c_str());
 		PageContentStart();
 		{
@@ -874,7 +875,7 @@ namespace Inkeys::UI::Setting::Design
 	{
 		PalmEraserEvents events;
 		const auto& palm = I18nKey.SettingsUI.Draw.Eraser.PalmEraser;
-		events.back = IconButton("##palm-eraser-back", "\ue72b");
+		events.back = IconButton("##palm-eraser-back", "\uf15b");
 		PageHeader(IA(palm.N).c_str());
 		PageContentStart();
 		const float width = ImGui::GetContentRegionAvail().x;
@@ -887,12 +888,12 @@ namespace Inkeys::UI::Setting::Design
 		}
 		SectionHeader(IA(I18nKey.SettingsUI.Draw.Eraser.SpeedEraser.BasicSettings).c_str());
 		events.enabledChanged = ToggleRow("##palm-eraser-enabled", IA(palm.Enabled).c_str(),
-			nullptr, "\ue7c9", draft.enabled);
+			nullptr, "\uec8d", draft.enabled);
 		constexpr std::array<int, 4> windows{ 100, 150, 250, 500 };
 		const auto found = std::find(windows.begin(), windows.end(), draft.recognitionWindowMs);
 		int windowIndex = found == windows.end() ? 1 : static_cast<int>(found - windows.begin());
 		events.recognitionWindowChanged = ComboRow("##palm-eraser-window", IA(palm.RecognitionWindow).c_str(),
-			IA(palm.RecognitionWindowDescription).c_str(), "\ue823", windowIndex,
+			IA(palm.RecognitionWindowDescription).c_str(), "\uf2dd", windowIndex,
 			{ "100ms", "150ms" + IA(I18nKey.SettingsUI.Design.RecommendedSuffix), "250ms", "500ms" });
 		if (events.recognitionWindowChanged) draft.recognitionWindowMs = windows[windowIndex];
 
@@ -923,7 +924,7 @@ namespace Inkeys::UI::Setting::Design
 		const bool resetBelow = measure.actionWidth < numberWidth + 12.0F + 24.0F + ControlSpacing + resetWidth;
 		// 滑块和重置属于同一条目；极窄时只在条目内部换行，不增加独立重置卡片。
 		SettingRow("##palm-eraser-threshold", IA(palm.Threshold).c_str(), IA(palm.ThresholdDescription).c_str(),
-			"\ue7c9", actionWidth, resetBelow ? ControlHeight * 2 + ControlSpacing : ControlHeight,
+			"\uec8d", actionWidth, resetBelow ? ControlHeight * 2 + ControlSpacing : ControlHeight,
 			[&](const LayoutRect& bounds) {
 				char percentage[24]; ImFormatString(percentage, IM_ARRAYSIZE(percentage), "%d%%", draft.thresholdPercent);
 				TextAt(percentage, { bounds.left, bounds.top + Pixels(6) }, Pixels(numberWidth));
@@ -998,7 +999,7 @@ namespace Inkeys::UI::Setting::Design
 		SectionHeader(IA(I18nKey.SettingsUI.Draw.Eraser.SpeedEraser.FineControl).c_str());
 		// 适用工具归入精细控制，位于边擦边写上方。
 		const auto& pen = I18nKey.UI.Bar.DrawAttributes;
-		CheckboxGroup("##palm-eraser-tools", IA(palm.EnabledTools).c_str(), "\uedc6", {
+		CheckboxGroup("##palm-eraser-tools", IA(palm.EnabledTools).c_str(), "\ue8d7", {
 			{ IA(pen.SoftPenLabel), &draft.tools[0], &events.toolsChanged[0] },
 			{ IA(pen.HardPenLabel), &draft.tools[1], &events.toolsChanged[1] },
 			{ IA(pen.HighlighterLabel), &draft.tools[2], &events.toolsChanged[2] },
@@ -1011,12 +1012,12 @@ namespace Inkeys::UI::Setting::Design
 		if (draft.parallelWriting && (!draft.multiTouchEnabled || !draft.laserMultiTouchEnabled))
 			parallelNote = IA(palm.ParallelWritingMultiTouchNote);
 		events.parallelWritingChanged = ToggleRow("##palm-eraser-parallel", IA(palm.ParallelWriting).c_str(),
-			IA(palm.ParallelWritingDescription).c_str(), "\ue7c9", draft.parallelWriting, parallelNote.c_str());
+			IA(palm.ParallelWritingDescription).c_str(), "\uec8d", draft.parallelWriting, parallelNote.c_str());
 		SectionHeader(IA(palm.SizeSection).c_str());
 		draft.sizeMode = draft.sizeMode >= 0 && draft.sizeMode <= 2 ? draft.sizeMode : 0;
 		const char* sizeNotes[]{ palm.SizeModeDynamicNote, palm.SizeModeFollowDefaultNote, palm.SizeModeFixedNote };
 		events.sizeModeChanged = ComboRow("##palm-eraser-size-mode", IA(palm.SizeMode).c_str(),
-			IA(palm.SizeModeDescription).c_str(), "\ue7c9", draft.sizeMode,
+			IA(palm.SizeModeDescription).c_str(), "\uec8d", draft.sizeMode,
 			{ IA(palm.SizeModeDynamic) + IA(I18nKey.SettingsUI.Design.RecommendedSuffix),
 				IA(palm.SizeModeFollowDefault), IA(palm.SizeModeFixed) }, IA(sizeNotes[draft.sizeMode]).c_str());
 		if (ConditionalBlock block{ "##palm-eraser-dynamic-size", draft.sizeMode == 0 }; block)
@@ -1038,13 +1039,13 @@ namespace Inkeys::UI::Setting::Design
 			int& method = draft.sizeMethods[shape];
 			method = method >= 0 && method <= 3 ? method : 0;
 			events.sizeMethodsChanged[shape] = ComboRow("##palm-eraser-size-method", IA(palm.SizeMethod).c_str(),
-				IA(palm.SizeMethodDescription).c_str(), "\ue7c9", method, methods, shapeNote.c_str());
+				IA(palm.SizeMethodDescription).c_str(), "\uec8d", method, methods, shapeNote.c_str());
 			const float multiplierWidth = (ImGui::GetContentRegionAvail().x >= Pixels(740.0F) ? 240.0F : 196.0F)
 				+ SliderResetExtraWidthDip;
 			const auto resetLabel = IA(I18nKey.SettingsUI.Regular.Appearance.ResetDefault);
 			float multiplier = static_cast<float>(draft.sizeMultiplierPercent);
 			SettingRow("##palm-eraser-size-multiplier", IA(palm.SizeMultiplier).c_str(), IA(palm.SizeMultiplierDescription).c_str(),
-				"\ue7c9", multiplierWidth, ControlHeight, [&](const LayoutRect& bounds) {
+				"\uec8d", multiplierWidth, ControlHeight, [&](const LayoutRect& bounds) {
 					events.sizeMultiplierChanged = SliderResetAction(bounds, multiplier, 25.0F, 300.0F,
 						events.sizeMultiplierActive, events.sizeMultiplierReset, resetLabel.c_str(), "%.0f%%"); });
 			if (events.sizeMultiplierChanged) draft.sizeMultiplierPercent = std::clamp(static_cast<int>(std::round(multiplier)), 25, 300);
@@ -1094,7 +1095,7 @@ namespace Inkeys::UI::Setting::Design
 			{ IA(text.PenTail), &options.penTail, &events.devicesChanged[4] } },
 			"##canvas-pan-devices-visibility", options.enabled);
 		events.enabledChanged = ToggleRow("##canvas-pan-inertia", IA(text.N).c_str(),
-			IA(text.E).c_str(), "\ue7c9", options.enabled, nullptr, &devices);
+			IA(text.E).c_str(), "\uec8d", options.enabled, nullptr, &devices);
 		return events;
 	}
 
@@ -1102,7 +1103,7 @@ namespace Inkeys::UI::Setting::Design
 	{
 		SpeedEraserEvents events;
 		const auto& eraser = I18nKey.SettingsUI.Draw.Eraser;
-		events.back = IconButton("##speed-eraser-back", "\ue72b");
+		events.back = IconButton("##speed-eraser-back", "\uf15b");
 		PageHeader(IA(eraser.Kind.Speed).c_str());
 		PageContentStart();
 		const auto& speed = eraser.SpeedEraser;
@@ -1195,15 +1196,15 @@ namespace Inkeys::UI::Setting::Design
 
 		SectionHeader(IA(speed.BasicSettings).c_str());
 		events.automaticChanged = ToggleRow("##eraser-automatic", IA(eraser.Automatic).c_str(),
-			nullptr, "\ued62", draft.automaticEnabled);
+			nullptr, "\ueb15", draft.automaticEnabled);
 		const auto& sensitivity = I18nKey.UI.Bar.EraserAttributes;
 		events.sensitivityChanged = ComboRow("##eraser-sensitivity", IA(sensitivity.SensitivityLabel).c_str(),
-			nullptr, "\ue9e9", draft.sensitivity,
+			nullptr, "\uf587", draft.sensitivity,
 			{ IA(sensitivity.LowLabel), IA(sensitivity.MediumLabel), IA(sensitivity.HighLabel) });
 		const std::array<std::string, 5> entries{
 			IA(eraser.Input.MouseLeft), IA(eraser.Input.MouseRight), IA(eraser.Input.Touch),
 			IA(eraser.Input.PenTip), IA(eraser.Input.PenTail) };
-		CheckboxGroup("##eraser-devices", IA(speed.EnabledDevices).c_str(), "\ue7f8", {
+		CheckboxGroup("##eraser-devices", IA(speed.EnabledDevices).c_str(), "\uf4c3", {
 			{ entries[0], &draft.enabled[0], &events.enabledChanged[0] },
 			{ entries[1], &draft.enabled[1], &events.enabledChanged[1] },
 			{ entries[2], &draft.enabled[2], &events.enabledChanged[2] },
@@ -1227,7 +1228,7 @@ namespace Inkeys::UI::Setting::Design
 				{
 					int response = std::clamp(draft.penResponses[pen], first, 2) - first;
 					events.penResponseChanged[pen] = ComboRow("##eraser-response", entries[entry].c_str(),
-						IA(eraser.ResponseFor).c_str(), "\uedc6", response, availableResponses);
+						IA(eraser.ResponseFor).c_str(), "\ue8d7", response, availableResponses);
 					// Win7 隐藏 Auto 项后仍返回稳定枚举，只在用户真正选择时更新草稿。
 					if (events.penResponseChanged[pen]) draft.penResponses[pen] = response + first;
 				}
@@ -1235,9 +1236,116 @@ namespace Inkeys::UI::Setting::Design
 			}
 			if (ConditionalBlock touchBlock{"##eraser-touch-visibility", draft.enabled[2]}; touchBlock)
 				events.touchAreaChanged = ToggleRow("##eraser-touch-area", IA(eraser.TouchArea.N).c_str(),
-					IA(eraser.TouchArea.E).c_str(), "\ue7c9", draft.touchArea, IA(eraser.TouchArea.Note).c_str());
+					IA(eraser.TouchArea.E).c_str(), "\uec8d", draft.touchArea, IA(eraser.TouchArea.Note).c_str());
 		}
 		return events;
+	}
+
+	const char* LanguageGreeting(int localeIndex) noexcept
+	{
+		// 问候语始终使用各自的母语，顺序与 Locales 的持久化索引一致，不随菜单排序变化。
+		static constexpr std::array greetings{
+			"Hello", "你好", "哈囉", "你好呀", "こんにちは", "안녕하세요", "Bonjour", "Hallo", "Hola", "Olá",
+			"Привет", "Halo", "Xin chào", "Merhaba", "Ciao", "Cześć", "Привіт", "¡Hola!", "Bună", "Hello!" };
+		static_assert(greetings.size() == Localization::Locales.size());
+		return greetings[Localization::IsValidIndex(localeIndex) ? localeIndex : 0];
+	}
+
+	void RenderLanguagePoster(int localeIndex)
+	{
+		const auto& language = I18nKey.SettingsUI.Language;
+		const float width = ImGui::GetContentRegionAvail().x;
+		const float padding = Pixels(ImFluent::GetStyle().CardPadding);
+		const float inner = (std::max)(1.0F, width - 2 * padding - 2);
+		const float artHeight = std::clamp(inner * .42F, Pixels(208), Pixels(308));
+		const float copyWidth = (std::max)(1.0F, inner - Pixels(12));
+		// 署名统一用普通正文字号与颜色，不再区分加粗标题和小字。
+		const auto harmony = MeasureInline({ { IA(language.Harmony) } }, copyWidth, ImFluentTextStyle_Body, true);
+		const auto huawei = MeasureInline({ { "Copyright 2021-2023 Huawei Device Co., Ltd. All Rights Reserved." } },
+			copyWidth, ImFluentTextStyle_Body, true);
+		const auto noto = MeasureInline({ { IA(language.Noto) } }, copyWidth, ImFluentTextStyle_Body, true);
+		const auto adobe = MeasureInline({ { "Copyright 2014-2021 Adobe (http://www.adobe.com/), with Reserved Font Name 'Source'" } },
+			copyWidth, ImFluentTextStyle_Body, true);
+		// 先测出本帧署名的实际行数，切换语言或收窄窗口时不沿用上一帧的卡片高度。
+		const float body = artHeight + Pixels(44) + harmony.height + huawei.height + noto.height + adobe.height;
+		const float height = std::ceil(body + padding * 2);
+		ImGui::SetNextWindowSizeConstraints({ 0, height }, { FLT_MAX, height });
+		ImGui::SetNextWindowContentSize({ 0, body });
+		if (BeginCard("##language-poster", { width, height }, ImFluentCardStyle_Filled))
+		{
+			const auto origin = ImGui::GetCursorScreenPos();
+			auto* draw = ImGui::GetWindowDrawList();
+			const auto& palette = GetPalette();
+			// 每个语种只取一个代表问候语（英、中、西各有地区变体），按文字体系交错排列，相邻位置少出现同类字形。
+			// 选中语种整组退出四周，只在中央出现；其余 15 个语种依次填入下方 15 个错落位置。
+			static constexpr int representatives[]{ 4, 6, 10, 7, 5, 12, 0, 9, 1, 13, 16, 14, 8, 15, 11, 18 };
+			static constexpr auto family = [](int index) { return PRIMARYLANGID(Localization::Locales[index].language); };
+			static_assert([] {
+				// 代表项须覆盖全部语种且互不同族，否则会漏掉语种或在四周重复。
+				for (const auto& locale : Localization::Locales)
+				{
+					int matches = 0;
+					for (const int index : representatives) matches += family(index) == PRIMARYLANGID(locale.language);
+					if (matches != 1) return false;
+				}
+				return true;
+			}());
+			// 位置绕开中央问候语的最大占位（约 x .28-.72、y .37-.63）；大小、倾角与色调交错，避免成行成列。
+			struct Slot { float x, y, span, angle, size; int tone; };
+			static constexpr Slot slots[]{
+				{ .10F, .16F, .16F, -.16F, 22, 0 }, { .30F, .09F, .18F, .05F, 18, 3 }, { .53F, .14F, .22F, -.04F, 26, 1 },
+				{ .76F, .08F, .16F, .12F, 18, 2 }, { .92F, .23F, .14F, -.10F, 22, 0 }, { .17F, .33F, .20F, .10F, 30, 1 },
+				{ .85F, .43F, .21F, -.08F, 30, 3 }, { .07F, .56F, .12F, -.20F, 18, 2 }, { .94F, .66F, .11F, .18F, 18, 1 },
+				{ .23F, .71F, .21F, -.06F, 28, 3 }, { .55F, .83F, .24F, .07F, 26, 0 }, { .79F, .82F, .18F, .11F, 24, 2 },
+				{ .09F, .90F, .15F, .14F, 18, 1 }, { .31F, .93F, .15F, -.12F, 18, 2 }, { .92F, .93F, .14F, -.08F, 20, 3 } };
+			static_assert(std::size(slots) + 1 == std::size(representatives));
+			auto word = [&](const Slot& slot, int index, ImU32 ink, ImFluentTextStyle style)
+			{
+				ImFluent::PushFont(style, slot.size);
+				const int start = draw->VtxBuffer.Size;
+				// 先提交完整字形，再按实际字图旋转、居中。裁剪由卡片的绘制命令完成，避免滚动时斜字提前消失。
+				ImGui::GetFont()->RenderText(draw, ImGui::GetFontSize(), { 0, 0 }, ink,
+					{ -FLT_MAX, -FLT_MAX, FLT_MAX, FLT_MAX }, LanguageGreeting(index), nullptr);
+				ImFluent::PopFont();
+				const int end = draw->VtxBuffer.Size;
+				if (start == end) return;
+				ImGui::ShadeVertsTransformPos(draw, start, end, {}, std::cos(slot.angle), std::sin(slot.angle), {});
+				ImRect bounds(FLT_MAX, FLT_MAX, -FLT_MAX, -FLT_MAX);
+				for (int i = start; i < end; ++i) bounds.Add(draw->VtxBuffer[i].pos);
+				const float fit = (std::min)({ 1.0F, inner * slot.span / bounds.GetWidth(),
+					artHeight * (slot.angle == 0 ? .23F : .14F) / bounds.GetHeight() });
+				const ImVec2 center(origin.x + inner * slot.x, origin.y + artHeight * slot.y);
+				ImGui::ShadeVertsTransformPos(draw, start, end, bounds.GetCenter(), fit, 0, center);
+			};
+			const int selectedFamily = PRIMARYLANGID(Localization::LocaleForIndex(localeIndex).language);
+			std::size_t next = 0;
+			for (const int index : representatives)
+			{
+				if (family(index) == selectedFamily || next == std::size(slots)) continue;
+				const Slot& slot = slots[next++];
+				// 字越大越实，形成前后层次；第四种色调取强调色的淡色，与中央问候语呼应。
+				const float depth = std::clamp((slot.size - 18.0F) / 12.0F, 0.0F, 1.0F);
+				const ImU32 tone = slot.tone == 3 ? palette.accent : palette.featureInk[slot.tone];
+				const ImU32 ink = slot.tone == 3 ? ImGui::GetColorU32(tone, .30F + depth * .22F)
+					: ImGui::GetColorU32(tone, .48F + depth * .30F);
+				word(slot, index, ink, slot.size >= 26 ? ImFluentTextStyle_BodyStrong : ImFluentTextStyle_Body);
+			}
+			word({ .5F, .5F, .55F, 0, 60, 3 }, localeIndex, palette.accent, ImFluentTextStyle_BodyStrong);
+
+			const float divider = origin.y + artHeight + Pixels(12);
+			draw->AddLine({ origin.x, divider }, { origin.x + inner, divider }, palette.stroke);
+			ImVec2 pos(origin.x + (inner - copyWidth) * .5F, divider + Pixels(16));
+			HomeAction ignored = HomeAction::None;
+			DrawInline("##harmony", harmony, pos, ImFluentTextStyle_Body, TextPrimary, ignored);
+			pos.y += harmony.height + Pixels(2);
+			DrawInline("##huawei", huawei, pos, ImFluentTextStyle_Body, TextPrimary, ignored);
+			pos.y += huawei.height + Pixels(10);
+			DrawInline("##noto", noto, pos, ImFluentTextStyle_Body, TextPrimary, ignored);
+			pos.y += noto.height + Pixels(2);
+			DrawInline("##adobe", adobe, pos, ImFluentTextStyle_Body, TextPrimary, ignored);
+			ImGui::Dummy({ inner, body });
+		}
+		EndCard();
 	}
 
 	void RenderSponsorThanks(const char* text, float widthPixels)
@@ -1308,10 +1416,10 @@ namespace Inkeys::UI::Setting::Design
 		PageContentStart();
 		FeedbackAction action = FeedbackAction::None;
 		if (NavigationRow("##feedback-issues", IA(I18nKey.SettingsUI.Feedback.Issues.N).c_str(),
-			IA(I18nKey.SettingsUI.Feedback.Issues.E).c_str(), "\ue943", githubTexture, TextPrimary))
+			IA(I18nKey.SettingsUI.Feedback.Issues.E).c_str(), "\ue1d5", githubTexture, TextPrimary))
 			action = FeedbackAction::Issues;
 		if (NavigationRow("##feedback-questionnaire", IA(I18nKey.SettingsUI.Feedback.Questionnaire.N).c_str(),
-			IA(I18nKey.SettingsUI.Feedback.Questionnaire.E).c_str(), "\ue70f"))
+			IA(I18nKey.SettingsUI.Feedback.Questionnaire.E).c_str(), "\uf3dd"))
 			action = FeedbackAction::Questionnaire;
 		const float qrHeight = 96.0F * (std::isfinite(qrAspect) && qrAspect > 0.0F ? qrAspect : 1.0F);
 		SettingRow("##feedback-qr", IA(I18nKey.SettingsUI.Feedback.Qr.N).c_str(),
@@ -1326,15 +1434,15 @@ namespace Inkeys::UI::Setting::Design
 		std::string community = IA(I18nKey.SettingsUI.Home.Group);
 		if (I18n::isIdentifying(L"zh-CN")) community += " " + IA(I18nKey.SettingsUI.Home.GroupE);
 		if (NavigationRow("##feedback-community", community.c_str(),
-			IA(I18nKey.SettingsUI.Feedback.CommunityDescription).c_str(), "\ue716"))
+			IA(I18nKey.SettingsUI.Feedback.CommunityDescription).c_str(), "\uf5a8"))
 			action = FeedbackAction::Community;
 		const std::string emailDescription = "alan-crl@foxmail.com\n"
 			+ IA(I18nKey.SettingsUI.Feedback.ContactDescription);
 		if (NavigationRow("##feedback-contact", IA(I18nKey.SettingsUI.Design.Contact).c_str(),
-			emailDescription.c_str(), "\ue715"))
+			emailDescription.c_str(), "\uf506"))
 			action = FeedbackAction::Contact;
 		const std::string author = "AlanCRL · " + IA(I18nKey.SettingsUI.Feedback.AuthorQQ);
-		SettingRow("##feedback-author-qq", author.c_str(), nullptr, "\ue77b", TextWidth("2685549821") / Pixels(1.0F) + 16.0F,
+		SettingRow("##feedback-author-qq", author.c_str(), nullptr, "\uf5bd", TextWidth("2685549821") / Pixels(1.0F) + 16.0F,
 			BodyText.size + ImFluent::GetStyle().SpacingXSmall * 2.0F,
 			[](const LayoutRect&) { CopyHyperlink("##feedback-author-qq-copy", "2685549821", "2685549821"); });
 		return action;
@@ -1370,7 +1478,7 @@ namespace Inkeys::UI::Setting::Design
 			}
 			ImFluent::EndDisabled(); ImGui::PopID();
 		};
-		SettingRow("##ppt-idle-fade", IA(keys.IdleFade).c_str(), IA(keys.IdleFadeE).c_str(), "\ue7b3",
+		SettingRow("##ppt-idle-fade", IA(keys.IdleFade).c_str(), IA(keys.IdleFadeE).c_str(), "\ue5f2",
 			(std::min)(320.0F, comboWidth), ControlHeight,
 			[&](const LayoutRect&) { events.timeout = ComboBox("##select", &draft.timeoutIndex, items); },
 			Card, Stroke, 0, IM_COL32_WHITE, false, nullptr, true, &scopes);
@@ -1413,7 +1521,7 @@ namespace Inkeys::UI::Setting::Design
 		Notice("##operation-mode-notice", IA(I18nKey.SettingsUI.Regular.SelectAndClickThrough.N).c_str(),
 			modeDescription.c_str());
 		events.selectModeChanged = ComboRow("##选择与穿透", IA(I18nKey.SettingsUI.Regular.SelectAndClickThrough.N).c_str(),
-			nullptr, "\ue8b0", draft.selectMode, modeNames);
+			nullptr, "\ue443", draft.selectMode, modeNames);
 
 		SectionHeader(IA(I18nKey.SettingsUI.Draw.Effect.N).c_str());
 		{
@@ -1423,24 +1531,24 @@ namespace Inkeys::UI::Setting::Design
 			const std::string deviceDescription = devices[0] + ": " + IA(I18nKey.SettingsUI.Draw.Effect.Device.TouchE)
 				+ "\n" + devices[1] + ": " + IA(I18nKey.SettingsUI.Draw.Effect.Device.MousePenE);
 			events.paintDeviceChanged = ComboRow("##draw-device", IA(I18nKey.SettingsUI.Draw.Effect.Device.N).c_str(),
-				deviceDescription.c_str(), "\ue7f8", draft.paintDevice, devices);
+				deviceDescription.c_str(), "\uf4c3", draft.paintDevice, devices);
 		}
 
 		SectionHeader(IA(I18nKey.SettingsUI.Regular.StartUp.N).c_str());
 		events.startupChanged = ToggleRow("startup", IA(I18nKey.SettingsUI.Regular.StartUp.AutoStart).c_str(),
-			IA(I18nKey.SettingsUI.Regular.StartUp.AutoStartE).c_str(), "\ue7e8", draft.startup);
+			IA(I18nKey.SettingsUI.Regular.StartUp.AutoStartE).c_str(), "\uf60e", draft.startup);
 		events.allowMultipleInstancesChanged = ToggleRow("allow-multiple-instances",
 			IA(I18nKey.SettingsUI.Regular.Tentative.AllowMultipleInstances.N).c_str(),
-			IA(I18nKey.SettingsUI.Regular.Tentative.AllowMultipleInstances.E).c_str(), "\ue7f4", draft.allowMultipleInstances);
+			IA(I18nKey.SettingsUI.Regular.Tentative.AllowMultipleInstances.E).c_str(), "\uf359", draft.allowMultipleInstances);
 
 		SectionHeader(IA(I18nKey.SettingsUI.Design.SafetyRecoverySection).c_str());
 		events.safetyModeChanged = ComboRow("teaching-safety", IA(I18nKey.SettingsUI.Regular.Tentative.SafeMode.N).c_str(),
-			IA(I18nKey.SettingsUI.Regular.Tentative.SafeMode.E).c_str(), "\ue72e", draft.safetyMode,
+			IA(I18nKey.SettingsUI.Regular.Tentative.SafeMode.E).c_str(), "\ue78f", draft.safetyMode,
 			{ IA(I18nKey.SettingsUI.Regular.Tentative.SafeMode.Mode1), IA(I18nKey.SettingsUI.Regular.Tentative.SafeMode.Mode2),
 			IA(I18nKey.SettingsUI.Regular.Tentative.SafeMode.Mode3) },
 			IA(I18nKey.SettingsUI.Regular.Tentative.SafeMode.Note).c_str());
 		events.crashRecoverInkChanged = ToggleRow("crash-recover-ink", IA(I18nKey.SettingsUI.Regular.Tentative.RecoverInk.N).c_str(),
-			IA(I18nKey.SettingsUI.Regular.Tentative.RecoverInk.E).c_str(), "\ue777", draft.crashRecoverInk);
+			IA(I18nKey.SettingsUI.Regular.Tentative.RecoverInk.E).c_str(), "\uf13f", draft.crashRecoverInk);
 	}
 
 	// 外观·主题：主题与光源；透明度位于外观·样式底部，动画相关条目位于外观·动画子页。
@@ -1452,17 +1560,17 @@ namespace Inkeys::UI::Setting::Design
 		SectionHeader(IA(I18nKey.SettingsUI.Design.ThemeSection).c_str());
 		// 主栏主题只影响 UI3 Bar；设置窗口配色单独选择，与标题栏切换按钮共用同一偏好。
 		events.themeModeChanged = ComboRow("##主栏主题", IA(I18nKey.SettingsUI.Regular.Appearance.Theme.N).c_str(),
-			IA(I18nKey.SettingsUI.Regular.Appearance.Theme.E).c_str(), "\ue790", draft.themeMode, themeOptions);
+			IA(I18nKey.SettingsUI.Regular.Appearance.Theme.E).c_str(), "\uf2f5", draft.themeMode, themeOptions);
 		events.settingThemeModeChanged = ComboRow("##设置主题", IA(I18nKey.SettingsUI.Regular.Appearance.SettingTheme.N).c_str(),
-			IA(I18nKey.SettingsUI.Regular.Appearance.SettingTheme.E).c_str(), "\ue771", draft.settingThemeMode, themeOptions);
+			IA(I18nKey.SettingsUI.Regular.Appearance.SettingTheme.E).c_str(), "\uf592", draft.settingThemeMode, themeOptions);
 
 		SectionHeader(IA(I18nKey.SettingsUI.Design.LightingSection).c_str());
 		events.edgeLightingChanged = ToggleRow("edge-lighting", IA(I18nKey.SettingsUI.Regular.Appearance.EdgeLighting).c_str(),
-			IA(I18nKey.SettingsUI.Regular.Appearance.EdgeLightingE).c_str(), "\ue706", draft.edgeLighting);
+			IA(I18nKey.SettingsUI.Regular.Appearance.EdgeLightingE).c_str(), "\uf8a1", draft.edgeLighting);
 		if (ConditionalBlock block{"##edge-lighting-visibility", draft.edgeLighting}; block)
 			events.dynamicEdgeLightingChanged = ToggleRow("dynamic-edge-lighting",
 				IA(I18nKey.SettingsUI.Regular.Appearance.DynamicEdgeLighting).c_str(),
-				IA(I18nKey.SettingsUI.Regular.Appearance.DynamicEdgeLightingE).c_str(), "\ue706", draft.dynamicEdgeLighting);
+				IA(I18nKey.SettingsUI.Regular.Appearance.DynamicEdgeLightingE).c_str(), "\uf8a1", draft.dynamicEdgeLighting);
 	}
 
 	// 外观·样式底部的透明度块：主栏常驻透明度与设置窗口背景动态模糊。
@@ -1474,27 +1582,30 @@ namespace Inkeys::UI::Setting::Design
 		SectionHeader(IA(I18nKey.SettingsUI.Design.OpacitySection).c_str());
 		// 只作用于常驻的主栏、主按钮与分页；弹出面板保持原透明度以保证可读。
 		SettingRow("bar-background-opacity", IA(I18nKey.SettingsUI.Regular.Appearance.BackgroundOpacity.N).c_str(),
-			IA(I18nKey.SettingsUI.Regular.Appearance.BackgroundOpacity.E).c_str(), "\uef1f", resetSliderWidth, 32.0F,
+			IA(I18nKey.SettingsUI.Regular.Appearance.BackgroundOpacity.E).c_str(), "\uf2f7", resetSliderWidth, 32.0F,
 			[&](const LayoutRect& bounds) { events.backgroundOpacityChanged = SliderResetAction(bounds, draft.backgroundOpacity,
 				0.30F, 1.00F, events.backgroundOpacityActive, events.backgroundOpacityReset, resetLabel.c_str()); });
 		if (events.backgroundOpacityReset) draft.backgroundOpacity = draft.backgroundOpacityDefault;
 		bool contentOpacityReset = false;
 		SettingRow("bar-content-opacity", IA(I18nKey.SettingsUI.Regular.Appearance.ContentOpacity.N).c_str(),
-			IA(I18nKey.SettingsUI.Regular.Appearance.ContentOpacity.E).c_str(), "\ue8a9", resetSliderWidth, 32.0F,
+			IA(I18nKey.SettingsUI.Regular.Appearance.ContentOpacity.E).c_str(), "\uf462", resetSliderWidth, 32.0F,
 			[&](const LayoutRect& bounds) { events.contentOpacityChanged = SliderResetAction(bounds, draft.contentOpacity,
 				0.30F, 1.00F, events.contentOpacityActive, contentOpacityReset, resetLabel.c_str()); });
 		if (contentOpacityReset) { draft.contentOpacity = 1.0F; events.contentOpacityChanged = true; }
-		// 关闭后设置窗口改用不透明底色；不支持 accent 模糊的系统上开关无效果。
-		events.settingBackdropBlurChanged = ToggleRow("setting-backdrop-blur",
+		// 关闭后设置窗口改用不透明底色；不支持 accent 模糊的系统上档位无效果。
+		events.settingBackdropBlurChanged = ComboRow("##setting-backdrop-blur",
 			IA(I18nKey.SettingsUI.Regular.Appearance.SettingBackdropBlur.N).c_str(),
-			IA(I18nKey.SettingsUI.Regular.Appearance.SettingBackdropBlur.E).c_str(), "\ue771", draft.settingBackdropBlur);
+			IA(I18nKey.SettingsUI.Regular.Appearance.SettingBackdropBlur.E).c_str(), "\uf592", draft.settingBackdropBlur,
+			{ IA(I18nKey.SettingsUI.Regular.Appearance.SettingBackdropBlur.Off),
+			IA(I18nKey.SettingsUI.Regular.Appearance.SettingBackdropBlur.Standard),
+			IA(I18nKey.SettingsUI.Regular.Appearance.SettingBackdropBlur.High) });
 	}
 
 	static void RenderAppearanceAnimation(GeneralDraft& draft, GeneralEvents& events)
 	{
 		SectionHeader(IA(I18nKey.SettingsUI.Design.AnimationSection).c_str());
 		events.animationChanged = ToggleRow("animation", IA(I18nKey.SettingsUI.Regular.Appearance.AnimationEnable).c_str(),
-			IA(I18nKey.SettingsUI.Regular.Appearance.AnimationEnableE).c_str(), "\ue768", draft.animation);
+			IA(I18nKey.SettingsUI.Regular.Appearance.AnimationEnableE).c_str(), "\uf605", draft.animation);
 		if (events.animationChanged) ConfigureRowAnimations(0.0F, draft.animation, draft.animationRate);
 		// 效果选择是加载动画卡片的内联下半区：关闭时随条件动画收起并保留偏好，选择仍由现有配置队列保存。
 		const std::string startupEffectLabel = IA(I18nKey.SettingsUI.Regular.StartUp.StartupEffect.N);
@@ -1505,11 +1616,11 @@ namespace Inkeys::UI::Setting::Design
 			startupEffects, events.startupEffectChanged, "##startup-effect-visibility", draft.startupPreview);
 		events.startupPreviewChanged = ToggleRow("startup-preview",
 			IA(I18nKey.SettingsUI.Regular.StartUp.LoadingAnimation).c_str(),
-			IA(I18nKey.SettingsUI.Regular.StartUp.LoadingAnimationE).c_str(), "\ue768", draft.startupPreview,
+			IA(I18nKey.SettingsUI.Regular.StartUp.LoadingAnimationE).c_str(), "\uf605", draft.startupPreview,
 			IA(I18nKey.SettingsUI.Design.NextStartupRequired).c_str(), &startupEffect);
 		events.settingEntryAnimationChanged = ComboRow("setting-entry-animation",
 			IA(I18nKey.SettingsUI.Regular.StartUp.SettingEntryAnimation.N).c_str(),
-			IA(I18nKey.SettingsUI.Regular.StartUp.SettingEntryAnimation.E).c_str(), "\ue768", draft.settingEntryAnimation,
+			IA(I18nKey.SettingsUI.Regular.StartUp.SettingEntryAnimation.E).c_str(), "\uf605", draft.settingEntryAnimation,
 			{ IA(I18nKey.SettingsUI.Regular.StartUp.SettingEntryAnimation.Off),
 			IA(I18nKey.SettingsUI.Regular.StartUp.SettingEntryAnimation.First),
 			IA(I18nKey.SettingsUI.Regular.StartUp.SettingEntryAnimation.Always) });
@@ -1526,16 +1637,16 @@ namespace Inkeys::UI::Setting::Design
 		const std::vector<std::string> sizeOptions{ IA(I18nKey.SettingsUI.Regular.Appearance.UiSize.Large),
 			IA(I18nKey.SettingsUI.Regular.Appearance.UiSize.Small) };
 		events.sizeModeChanged = ComboRow("##界面尺寸", IA(I18nKey.SettingsUI.Regular.Appearance.UiSize.N).c_str(),
-			IA(I18nKey.SettingsUI.Regular.Appearance.UiSize.E).c_str(), "\ue9a6", draft.sizeMode, sizeOptions);
+			IA(I18nKey.SettingsUI.Regular.Appearance.UiSize.E).c_str(), "\uf58f", draft.sizeMode, sizeOptions);
 		events.taskbarScaleBaseChanged = ComboRow("##以任务栏高度作为缩放基础量",
 			IA(I18nKey.SettingsUI.Regular.Appearance.TaskbarScaleBase.N).c_str(),
-			IA(I18nKey.SettingsUI.Regular.Appearance.TaskbarScaleBase.E).c_str(), "\ue737", draft.taskbarScaleBase,
+			IA(I18nKey.SettingsUI.Regular.Appearance.TaskbarScaleBase.E).c_str(), "\ue05c", draft.taskbarScaleBase,
 			{ IA(I18nKey.SettingsUI.Regular.Appearance.TaskbarScaleBase.Off),
 			IA(I18nKey.SettingsUI.Regular.Appearance.TaskbarScaleBase.Base),
 			IA(I18nKey.SettingsUI.Regular.Appearance.TaskbarScaleBase.Actual) });
 		bool barZoomReset = false;
 		SettingRow("bar-zoom", IA(I18nKey.SettingsUI.Regular.Appearance.BarZoom.N).c_str(),
-			IA(I18nKey.SettingsUI.Regular.Appearance.BarZoom.E).c_str(), "\ue9a6", resetSliderWidth, 32.0F,
+			IA(I18nKey.SettingsUI.Regular.Appearance.BarZoom.E).c_str(), "\uf58f", resetSliderWidth, 32.0F,
 			[&](const LayoutRect& bounds) { events.barZoomChanged = SliderResetAction(bounds, draft.barZoom, 0.50F, 2.00F,
 				events.barZoomActive, barZoomReset, resetLabel.c_str()); });
 		if (barZoomReset) { draft.barZoom = 1.0F; events.barZoomChanged = true; }
@@ -1552,9 +1663,9 @@ namespace Inkeys::UI::Setting::Design
 			{ IA(I18nKey.SettingsUI.Regular.ToolbarExpansionDirection.Centerline),
 			IA(I18nKey.SettingsUI.Regular.ToolbarExpansionDirection.WhenSpaceInsufficient) } };
 		events.iconOrderChanged = ComboRow("主栏图标顺序", layoutTitles[0].c_str(), nullptr,
-			"\ue8a4", draft.iconOrder, layoutOptions[0]);
+			"\uecd9", draft.iconOrder, layoutOptions[0]);
 		events.expansionDirectionChanged = ComboRow("主栏展开方向调整", layoutTitles[1].c_str(), nullptr,
-			"\ue8a4", draft.expansionDirection, layoutOptions[1]);
+			"\uecd9", draft.expansionDirection, layoutOptions[1]);
 		RenderAppearanceOpacity(draft, events);
 	}
 
@@ -1579,7 +1690,7 @@ namespace Inkeys::UI::Setting::Design
 		for (const auto& item : typeItems) typeWidth = (std::max)(typeWidth, ControlTextWidth(item.c_str()) / Pixels(1.0F) + 48.0F);
 		const InlineRowContent positionContent = InlineCombo("startup-position", positionLabel.c_str(),
 			placementPosition, positionItems, positionChanged);
-		SettingRow("##启动后位置", startupTitle.c_str(), startupDescription.c_str(), "\ue707",
+		SettingRow("##启动后位置", startupTitle.c_str(), startupDescription.c_str(), "\uf4f8",
 			(std::min)(320.0F, typeWidth), ControlHeight,
 			[&](const LayoutRect&) { typeChanged = ComboBox("##select", &placementType, typeItems); },
 			Card, Stroke, 0, IM_COL32_WHITE, false, startupNote.c_str(), true, &positionContent);
@@ -1640,7 +1751,7 @@ namespace Inkeys::UI::Setting::Design
 		};
 		SectionHeader(IA(position.PptSection).c_str());
 		const std::string pptTitle = IA(position.PptAutoDock), pptDescription = IA(position.PptAutoDockE);
-		workspaceRow("##ppt-auto-dock", pptTitle.c_str(), pptDescription.c_str(), "\ue7b3",
+		workspaceRow("##ppt-auto-dock", pptTitle.c_str(), pptDescription.c_str(), "\ue5f2",
 			draft.pptDockMask, draft.pptDockDirection, events.pptDockMaskChanged, events.pptDockDirectionChanged);
 	}
 
@@ -1649,13 +1760,13 @@ namespace Inkeys::UI::Setting::Design
 		// 窗口行为在最前：右键关闭、桌面画布非全屏与置顶间隔；自动收起随后。
 		SectionHeader(IA(I18nKey.SettingsUI.Design.WindowBehaviorSection).c_str());
 		events.rightClickCloseChanged = ToggleRow("right-click-close", IA(I18nKey.SettingsUI.Regular.Behavior.RightClickClose).c_str(),
-			IA(I18nKey.SettingsUI.Regular.Behavior.RightClickCloseE).c_str(), "\ue8b2", draft.rightClickClose);
+			IA(I18nKey.SettingsUI.Regular.Behavior.RightClickCloseE).c_str(), "\ueefb", draft.rightClickClose);
 		events.desktopCanvasNonFullscreenChanged = ToggleRow("desktop-canvas-non-fullscreen",
 			IA(I18nKey.SettingsUI.Regular.Behavior.DesktopCanvasNonFullscreen).c_str(),
-			IA(I18nKey.SettingsUI.Regular.Behavior.DesktopCanvasNonFullscreenE).c_str(), "\ue740",
+			IA(I18nKey.SettingsUI.Regular.Behavior.DesktopCanvasNonFullscreenE).c_str(), "\uf15f",
 			draft.desktopCanvasNonFullscreen);
 		events.topIntervalChanged = ComboRow("top-interval", IA(I18nKey.SettingsUI.Regular.Behavior.TopWindow.N).c_str(),
-			IA(I18nKey.SettingsUI.Regular.Behavior.TopWindow.E).c_str(), "\ue916", draft.topInterval,
+			IA(I18nKey.SettingsUI.Regular.Behavior.TopWindow.E).c_str(), "\ued88", draft.topInterval,
 			{ IA(I18nKey.SettingsUI.Regular.Behavior.TopWindow.K_100ms), IA(I18nKey.SettingsUI.Regular.Behavior.TopWindow.K_500ms),
 			IA(I18nKey.SettingsUI.Regular.Behavior.TopWindow.K_1s), IA(I18nKey.SettingsUI.Regular.Behavior.TopWindow.K_3s),
 			IA(I18nKey.SettingsUI.Regular.Behavior.TopWindow.K_5s), IA(I18nKey.SettingsUI.Regular.Behavior.TopWindow.K_10s),
@@ -1670,7 +1781,7 @@ namespace Inkeys::UI::Setting::Design
 		const char* collapseIds[]{ "绘制自动收起", "擦除自动收起", "拖动自动收起", "栏外点击自动收起" };
 		for (int item = 0; item < 4; ++item)
 			events.autoCollapseChanged[item] = ComboRow(collapseIds[item], collapseTitles[item].c_str(),
-				nullptr, "\ue70d", draft.autoCollapse[item], collapseOptions);
+				nullptr, "\uf2a3", draft.autoCollapse[item], collapseOptions);
 	}
 
 	static void RenderStatusIndicator(GeneralDraft& draft, GeneralEvents& events)
@@ -1678,11 +1789,11 @@ namespace Inkeys::UI::Setting::Design
 		const auto& keys = I18nKey.SettingsUI.StatusIndicator;
 		Notice("##status-indicator-notice", IA(keys.N).c_str(), IA(keys.E).c_str());
 		events.statusIndicatorChanged = ToggleRow("status-indicator", IA(keys.Enable.N).c_str(),
-			IA(keys.Enable.E).c_str(), "\uea8f", draft.statusIndicator);
+			IA(keys.Enable.E).c_str(), "\uf114", draft.statusIndicator);
 		// 显示条件只跟随本帧总开关；隐藏时保留各类勾选值。
 		if (ConditionalBlock block{ "##status-indicator-types-visibility", draft.statusIndicator }; block)
 		{
-			CheckboxGroup("##status-indicator-types", IA(keys.Types).c_str(), "\ue7c3", {
+			CheckboxGroup("##status-indicator-types", IA(keys.Types).c_str(), "\uf378", {
 				{ IA(keys.TypeSlideshow), &draft.statusIndicatorTypes[0], &events.statusIndicatorTypesChanged[0] },
 				{ IA(keys.TypeSuperTop), &draft.statusIndicatorTypes[1], &events.statusIndicatorTypesChanged[1] },
 				{ IA(keys.TypeNewVersion), &draft.statusIndicatorTypes[2], &events.statusIndicatorTypesChanged[2] } });
@@ -1714,7 +1825,7 @@ namespace Inkeys::UI::Setting::Design
 			ImGui::PushID(item);
 			const std::string shortcutTitle = names[item] + "  (" + combinations[item] + ")";
 			events.shortcutsChanged[item] = ToggleRow("##启用固定快捷键", shortcutTitle.c_str(), descriptions[item].c_str(),
-				"\ue765", draft.shortcuts[item], item == 5 ? IA(I18nKey.SettingsUI.HotKey.FreezeNote).c_str() : nullptr);
+				"\uf4b8", draft.shortcuts[item], item == 5 ? IA(I18nKey.SettingsUI.HotKey.FreezeNote).c_str() : nullptr);
 			ImGui::PopID();
 		}
 	}
@@ -1781,7 +1892,7 @@ namespace Inkeys::UI::Setting::Design
 				ImGui::EndChild(); ImGui::PopStyleVar();
 			};
 			SettingRow((std::string(prefix) + "-create").c_str(), IA(I18nKey.SettingsUI.Regular.StartUp.Link.N).c_str(),
-				IA(I18nKey.SettingsUI.Regular.StartUp.Link.E).c_str(), "\ue71b", ButtonWidth(create.c_str()), ControlHeight,
+				IA(I18nKey.SettingsUI.Regular.StartUp.Link.E).c_str(), "\uf4e4", ButtonWidth(create.c_str()), ControlHeight,
 				[&](const LayoutRect& bounds) {
 					ImGui::PushID("create"); ImFluent::BeginDisabled(!valid());
 					createRequested = Button((create + "###button").c_str(), { bounds.Width(), bounds.Height() });
@@ -1789,10 +1900,10 @@ namespace Inkeys::UI::Setting::Design
 				}, Card, Stroke, 0, IM_COL32_WHITE, false, nullptr, true, &inlineName);
 			correctChanged = ToggleRow((std::string(prefix) + "-correct").c_str(),
 				IA(I18nKey.SettingsUI.PlugIn.LnkHelper.Capability.FixLnk).c_str(),
-				IA(I18nKey.SettingsUI.PlugIn.LnkHelper.Capability.FixLnkE).c_str(), "\ue71b", shortcut.correct);
+				IA(I18nKey.SettingsUI.PlugIn.LnkHelper.Capability.FixLnkE).c_str(), "\uf4e4", shortcut.correct);
 			createChanged = ToggleRow((std::string(prefix) + "-auto-create").c_str(),
 				IA(I18nKey.SettingsUI.PlugIn.LnkHelper.Expansion.CreateLnk).c_str(),
-				IA(I18nKey.SettingsUI.PlugIn.LnkHelper.Expansion.CreateLnkE).c_str(), "\ue71b", shortcut.create);
+				IA(I18nKey.SettingsUI.PlugIn.LnkHelper.Expansion.CreateLnkE).c_str(), "\uf4e4", shortcut.create);
 			if (!valid()) { createRequested = false; nameCommitted = false; }
 		};
 		renderCategory(draft.desktopShortcut, draft.whiteboardShortcut, keys.ApplicationSection, "desktop-shortcut",
@@ -1894,19 +2005,19 @@ namespace Inkeys::UI::Setting::Design
 	{
 		const auto& keys = I18nKey.SettingsUI.Logs;
 		SectionHeader(IA(keys.OutputSection).c_str());
-		events.logThresholdChanged = ComboRow("log-threshold", IA(keys.Level.N).c_str(), IA(keys.Level.E).c_str(), "\ue9d9",
+		events.logThresholdChanged = ComboRow("log-threshold", IA(keys.Level.N).c_str(), IA(keys.Level.E).c_str(), "\ue9e0",
 			draft.logThreshold, { IA(keys.Level.Debug), IA(keys.Level.Info), IA(keys.Level.Warn), IA(keys.Level.Error), IA(keys.Level.Off) });
-		events.openLogFolder = ButtonRow("log-folder", IA(keys.Folder.N).c_str(), IA(keys.Folder.E).c_str(), "\ue838",
+		events.openLogFolder = ButtonRow("log-folder", IA(keys.Folder.N).c_str(), IA(keys.Folder.E).c_str(), "\uf42e",
 			IA(keys.Folder.Button).c_str());
 
 		SectionHeader(IA(keys.CleanSection).c_str());
 		// 0 = 永不清理 / 无限制；选项顺序与 presets 一一对应，末项为“自定义”。
-		events.logRetentionChanged = LogLimitRow("log-retention", IA(keys.Retention.N).c_str(), IA(keys.Retention.E).c_str(), "\ue81c",
+		events.logRetentionChanged = LogLimitRow("log-retention", IA(keys.Retention.N).c_str(), IA(keys.Retention.E).c_str(), "\uf47e",
 			draft.logRetention, { 1, 3, 7, 14, 30, 0 },
 			{ IA(keys.Retention.K_1d), IA(keys.Retention.K_3d), IA(keys.Retention.K_7d), IA(keys.Retention.K_14d),
 			IA(keys.Retention.K_30d), IA(keys.Retention.Never), IA(keys.Custom) },
 			IA(keys.Retention.CustomLabel).c_str(), 3650);
-		events.logMaxSizeChanged = LogLimitRow("log-max-size", IA(keys.MaxSize.N).c_str(), IA(keys.MaxSize.E).c_str(), "\ue74d",
+		events.logMaxSizeChanged = LogLimitRow("log-max-size", IA(keys.MaxSize.N).c_str(), IA(keys.MaxSize.E).c_str(), "\uf34c",
 			draft.logMaxSize, { 50, 100, 200, 500, 1024, 0 },
 			{ "50 MB", "100 MB", "200 MB", "500 MB", "1024 MB", IA(keys.MaxSize.Unlimited), IA(keys.Custom) },
 			IA(keys.MaxSize.CustomLabel).c_str(), 102400);
@@ -1984,10 +2095,86 @@ namespace Inkeys::UI::Setting::Design
 				draft.displayCompositionMB, Limits::CompositionMinMB, Limits::CompositionMaxMB, editable,
 				{ bounds.left, bounds.top + step, bounds.right, bounds.top + step + Pixels(ControlHeight) });
 		};
-		SettingRow("canvas-cache-tier", IA(keys.Tier.N).c_str(), IA(keys.E).c_str(), "\ueda2", (std::min)(320.0F, comboWidth), ControlHeight,
+		SettingRow("canvas-cache-tier", IA(keys.Tier.N).c_str(), IA(keys.E).c_str(), "\ue6e3", (std::min)(320.0F, comboWidth), ControlHeight,
 			[&](const LayoutRect&) { changed |= ComboBox("##select", &draft.tier, tiers); },
 			Card, Stroke, 0, IM_COL32_WHITE, false, nullptr, true, &sizes);
 		return changed;
+	}
+
+	// 显示器页：顶部提示多显示器绘图暂不支持，随后每台显示器一张只读信息卡。
+	static void RenderWindowDisplay()
+	{
+		const auto& keys = I18nKey.SettingsUI.Monitor;
+		Notice("##multi-monitor-notice", IA(keys.MultiMonitorNotice.N).c_str(), IA(keys.MultiMonitorNotice.E).c_str());
+		SectionHeader(IA(keys.Section).c_str());
+		// 快照是显示模块的只读缓存，设置帧内不枚举 Shell/EDID；显示器变化后下一帧随新快照刷新。
+		const auto snapshot = Inkeys::Display::GetSnapshot();
+		if (!snapshot || snapshot->monitors.empty())
+		{
+			Text(IA(keys.SnapshotUnavailable).c_str(), ImFluentTextStyle_Body, TextSecondary);
+			return;
+		}
+		const std::array<std::string, 5> labels{ IA(keys.Name), IA(keys.WindowsName), IA(keys.Resolution),
+			IA(keys.Dpi), IA(keys.PhysicalSize) };
+		const float width = ImGui::GetContentRegionAvail().x;
+		const float padding = Pixels(ImFluent::GetStyle().CardPadding);
+		const float innerWidth = (std::max)(1.0F, width - padding * 2.0F);
+		const float columnGap = Pixels(24.0F), titleGap = Pixels(8.0F), lineGap = Pixels(4.0F);
+		// 所有卡片共用同一标签列宽，窄窗口时限制在内宽一半以内，过长标签自行换行。
+		float labelWidth = 0.0F;
+		for (const auto& label : labels) labelWidth = (std::max)(labelWidth, TextWidth(label.c_str()));
+		labelWidth = (std::min)(std::ceil(labelWidth), innerWidth * 0.5F);
+		const float valueWidth = (std::max)(1.0F, innerWidth - labelWidth - columnGap);
+		for (std::size_t index = 0; index < snapshot->monitors.size(); ++index)
+		{
+			const auto& monitor = snapshot->monitors[index];
+			const Inkeys::Display::ActiveDisplayTargetInfo* target = nullptr;
+			if (monitor.targetIndex && *monitor.targetIndex < snapshot->activeTargets.size())
+				target = &snapshot->activeTargets[*monitor.targetIndex];
+			const std::size_t number = index + 1;
+			std::string title;
+			try { title = std::vformat(IA(monitor.primary ? keys.PrimaryTitle : keys.Title), std::make_format_args(number)); }
+			catch (const std::format_error&) { title = std::to_string(number); }
+			// 设备名形如 \\.\DISPLAY1，只保留 DISPLAY 起的部分，与调试页一致。
+			std::wstring windowsName = monitor.deviceName;
+			if (const auto position = windowsName.find(L"DISPLAY"); position != std::wstring::npos) windowsName.erase(0, position);
+			const std::array<std::string, 5> values{
+				target && !target->monitorFriendlyName.empty() ? utf16ToUtf8(target->monitorFriendlyName) : IA(keys.UnknownName),
+				utf16ToUtf8(windowsName),
+				std::format("{} × {} px", monitor.pixelWidth, monitor.pixelHeight),
+				std::format("{} × {}", monitor.effectiveDpiX, monitor.effectiveDpiY),
+				monitor.physicalSize.available
+					? std::format("{} × {} cm", monitor.physicalSize.widthCm, monitor.physicalSize.heightCm) : IA(keys.Unavailable) };
+			// 先按本帧宽度测出每行高度，整卡一次定高，长名称换行交给页面滚动。
+			const float titleHeight = TextHeight(title.c_str(), innerWidth, ImFluentTextStyle_BodyStrong);
+			std::array<float, 5> rowHeights{};
+			float contentHeight = titleHeight + titleGap;
+			for (std::size_t row = 0; row < labels.size(); ++row)
+			{
+				rowHeights[row] = (std::max)(TextHeight(labels[row].c_str(), labelWidth), TextHeight(values[row].c_str(), valueWidth));
+				contentHeight += rowHeights[row] + (row + 1 < labels.size() ? lineGap : 0.0F);
+			}
+			const float height = std::ceil(contentHeight + padding * 2.0F);
+			ImGui::PushID(static_cast<int>(index));
+			ImGui::SetNextWindowSizeConstraints({ 0.0F, height }, { FLT_MAX, height });
+			ImGui::SetNextWindowContentSize({ 0.0F, contentHeight });
+			if (BeginCard("##monitor-card", { width, height }))
+			{
+				const auto origin = ImGui::GetCursorScreenPos();
+				float y = origin.y;
+				TextAt(title.c_str(), { origin.x, y }, innerWidth, ImFluentTextStyle_BodyStrong);
+				y += titleHeight + titleGap;
+				for (std::size_t row = 0; row < labels.size(); ++row)
+				{
+					TextAt(labels[row].c_str(), { origin.x, y }, labelWidth, ImFluentTextStyle_Body, TextSecondary);
+					TextAt(values[row].c_str(), { origin.x + labelWidth + columnGap, y }, valueWidth);
+					y += rowHeights[row] + lineGap;
+				}
+				ImGui::Dummy({ innerWidth, contentHeight });
+			}
+			EndCard();
+			ImGui::PopID();
+		}
 	}
 
 	GeneralEvents RenderGeneral(GeneralDraft& draft, NavigationDestination destination)
@@ -2014,8 +2201,7 @@ namespace Inkeys::UI::Setting::Design
 		case Section::WindowPresentationScene: RenderWindowPresentationScene(draft, events); break;
 		case Section::WindowBehavior: RenderWindowBehavior(draft, events); break;
 		case Section::LogsLog: RenderLogs(draft, events); break;
-		// 显示器仅有页标题，后续功能接入时在此补渲染。
-		case Section::WindowDisplay: break;
+		case Section::WindowDisplay: RenderWindowDisplay(); break;
 		default:
 			if (destination.page == PageId::Keys) RenderKeyShortcuts(draft, events);
 			break;
@@ -2083,8 +2269,8 @@ namespace Inkeys::UI::Setting::Design
 		DrawInline("##home-repositories",repositories,{heroOrigin.x+inset,y},ImFluentTextStyle_Caption,TextSecondary,action,0,0,motion);
 		y+=repositories.height+Pixels(16);
 		const float bx=heroOrigin.x+(width-buttonWidth-(buttonsInline ? buttonWidth+Pixels(12) : 0))*.5F;
-		if (HomeIconButton("##home-star",star.c_str(),"\ue734",{bx,y},buttonWidth,false,motion)) action=HomeAction::GitHub;
-		if (HomeIconButton("##home-sponsor",sponsor.c_str(),"\ueb51",
+		if (HomeIconButton("##home-star",star.c_str(),"\uf70f",{bx,y},buttonWidth,false,motion)) action=HomeAction::GitHub;
+		if (HomeIconButton("##home-sponsor",sponsor.c_str(),"\uf479",
 			{buttonsInline ? bx+buttonWidth+Pixels(12) : bx,y+Pixels(buttonsInline ? 0.0F : 44.0F)},buttonWidth,true,motion)) action=HomeAction::Support;
 
 		heroMotion.Finish();
@@ -2113,8 +2299,8 @@ namespace Inkeys::UI::Setting::Design
 		SectionHeader(IA(I18nKey.SettingsUI.Design.Explore).c_str());
 		struct Feature { const char* title; const char* description; const char* icon; HomeAction action; ImU32 tint; ImU32 ink; };
 		const std::array features{
-			Feature{ I18nKey.SettingsUI.Design.GeneralAppearance, I18nKey.SettingsUI.Design.AppearanceDescription, "\ue790", HomeAction::Appearance, palette.featureTint[1], palette.featureInk[1] },
-			Feature{ I18nKey.SettingsUI.Draw.N, I18nKey.SettingsUI.Design.DrawDescription, "\uedc6", HomeAction::Draw, palette.featureTint[0], palette.featureInk[0] }
+			Feature{ I18nKey.SettingsUI.Design.GeneralAppearance, I18nKey.SettingsUI.Design.AppearanceDescription, "\uf2f5", HomeAction::Appearance, palette.featureTint[1], palette.featureInk[1] },
+			Feature{ I18nKey.SettingsUI.Draw.N, I18nKey.SettingsUI.Design.DrawDescription, "\ue8d7", HomeAction::Draw, palette.featureTint[0], palette.featureInk[0] }
 		};
 		const bool featureColumns = width >= Pixels(560.0F);
 		const float featureWidth = featureColumns ? (width - Pixels(12.0F)) / 2.0F : width;
@@ -2136,7 +2322,7 @@ namespace Inkeys::UI::Setting::Design
 			ImFluent::DrawIcon(feature.icon, origin, { origin.x + featureWidth, origin.y + Pixels(84.0F) }, 36.0F, feature.ink);
 			TextAt(IA(feature.title).c_str(), { origin.x + Pixels(16.0F), origin.y + Pixels(100.0F) }, featureWidth - Pixels(48.0F), ImFluentTextStyle_BodyStrong);
 			TextAt(IA(feature.description).c_str(), { origin.x + Pixels(16.0F), origin.y + Pixels(124.0F) }, featureWidth - Pixels(40.0F), ImFluentTextStyle_Caption, TextSecondary);
-			ImFluent::DrawIcon("\ue76c", { origin.x + featureWidth - Pixels(32.0F), origin.y + Pixels(100.0F) }, { origin.x + featureWidth - Pixels(12.0F), origin.y + Pixels(120.0F) }, 12.0F, TextSecondary);
+			ImFluent::DrawIcon("\uf2b0", { origin.x + featureWidth - Pixels(32.0F), origin.y + Pixels(100.0F) }, { origin.x + featureWidth - Pixels(12.0F), origin.y + Pixels(120.0F) }, 12.0F, TextSecondary);
 			ImGui::PopID();
 		}
 		ImGui::SetCursorScreenPos({ featureOrigin.x, featureOrigin.y + (featureColumns ? featureHeight : featureHeight * 2.0F + Pixels(8.0F)) + Pixels(4.0F) });
@@ -2165,13 +2351,13 @@ namespace Inkeys::UI::Setting::Design
 			const float textY = origin.y + (height - titleHeight - descriptionHeight) * 0.5F;
 			TextAt(title, { origin.x + Pixels(52.0F), textY }, copyWidth);
 			TextAt(description, { origin.x + Pixels(52.0F), textY + titleHeight }, copyWidth, ImFluentTextStyle_Caption, TextSecondary);
-			ImFluent::DrawIcon("\ue76c", { origin.x + entryWidth - Pixels(36.0F), origin.y }, { origin.x + entryWidth - Pixels(12.0F), origin.y + height }, 12.0F, TextSecondary);
+			ImFluent::DrawIcon("\uf2b0", { origin.x + entryWidth - Pixels(36.0F), origin.y }, { origin.x + entryWidth - Pixels(12.0F), origin.y + height }, 12.0F, TextSecondary);
 			ImGui::PopID();
 		};
-		entry("home-general", IA(I18nKey.SettingsUI.Design.GeneralBasic).c_str(), IA(I18nKey.SettingsUI.Design.GeneralDescription).c_str(), "\ue713", HomeAction::General);
-		entry("home-shortcuts", IA(I18nKey.SettingsUI.HotKey.N).c_str(), IA(I18nKey.SettingsUI.Design.ShortcutsDescription).c_str(), "\ue765", HomeAction::Shortcuts);
-		entry("home-plugins", IA(I18nKey.SettingsUI.PlugIn.N).c_str(), IA(I18nKey.SettingsUI.Design.PluginDescription).c_str(), "\uea86", HomeAction::Plugins);
-		entry("home-feedback", IA(I18nKey.SettingsUI.Feedback.N).c_str(), IA(I18nKey.SettingsUI.Feedback.Description).c_str(), "\ued15", HomeAction::Feedback);
+		entry("home-general", IA(I18nKey.SettingsUI.Design.GeneralBasic).c_str(), IA(I18nKey.SettingsUI.Design.GeneralDescription).c_str(), "\uf6a9", HomeAction::General);
+		entry("home-shortcuts", IA(I18nKey.SettingsUI.HotKey.N).c_str(), IA(I18nKey.SettingsUI.Design.ShortcutsDescription).c_str(), "\uf4b8", HomeAction::Shortcuts);
+		entry("home-plugins", IA(I18nKey.SettingsUI.PlugIn.N).c_str(), IA(I18nKey.SettingsUI.Design.PluginDescription).c_str(), "\ue9e9", HomeAction::Plugins);
+		entry("home-feedback", IA(I18nKey.SettingsUI.Feedback.N).c_str(), IA(I18nKey.SettingsUI.Feedback.Description).c_str(), "\uf5d2", HomeAction::Feedback);
 		ImGui::EndChild();
 		const float commonBottom = ImGui::GetItemRectMax().y;
 		ImGui::SetCursorScreenPos({ bottomColumns ? bottomOrigin.x + commonWidth + Pixels(20.0F) : bottomOrigin.x,
@@ -2193,7 +2379,7 @@ namespace Inkeys::UI::Setting::Design
 				ImGui::GetWindowDrawList()->AddImage(content.avatarTexture, authorOrigin,
 					{ authorOrigin.x + Pixels(36.0F), authorOrigin.y + Pixels(36.0F) });
 			else
-				ImFluent::DrawIcon("\ue77b", authorOrigin, { authorOrigin.x + Pixels(36.0F), authorOrigin.y + Pixels(36.0F) }, 20.0F, TextSecondary);
+				ImFluent::DrawIcon("\uf5bd", authorOrigin, { authorOrigin.x + Pixels(36.0F), authorOrigin.y + Pixels(36.0F) }, 20.0F, TextSecondary);
 			TextAt("AlanCRL", { authorOrigin.x + Pixels(48.0F), authorOrigin.y }, authorCopyWidth);
 			TextAt(developer.c_str(), { authorOrigin.x + Pixels(48.0F), authorOrigin.y + Pixels(20.0F) }, authorCopyWidth, ImFluentTextStyle_Caption, TextSecondary);
 			ImGui::SetCursorPosY(ImGui::GetCursorPosY() + Pixels(12.0F));

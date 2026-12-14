@@ -465,6 +465,19 @@ namespace Inkeys::UI::Setting::Design
 	{
 		float InfoTextInset(ImFluentTextStyle style) { return Pixels(Metrics(style).lineHeight + 6.0F); }
 
+		// Fluent System Icons 只有线框字形，提示用的实心 i 按旧 Segoe InfoSolid（U+F167）比例直接绘制：
+		// 圆径 0.9375 em；点与竖线用 TextOnAccent，等同旧字形镂空处在深浅主题下透出的底色。
+		void DrawInfoBadge(ImDrawList* draw, ImVec2 center, float em)
+		{
+			const float diameter = em * 0.9375F, stem = (std::max)(diameter / 30.0F, 0.5F);
+			draw->AddCircleFilled(center, diameter * 0.5F, Accent);
+			const ImU32 mark = ImFluent::GetColorU32(ImFluentCol_TextOnAccentPrimary);
+			draw->AddCircleFilled({ center.x, center.y - diameter * 0.2F }, diameter * 0.05F, mark);
+			// 竖线最后绘制且不带圆角，测试据此以其 4 个顶点定位紧随其后的提示正文。
+			draw->AddRectFilled({ center.x - stem, center.y - diameter * 0.1F },
+				{ center.x + stem, center.y + diameter * 0.7F / 3.0F }, mark);
+		}
+
 		float InfoTextHeight(const char* text, float widthPixels, ImFluentTextStyle style, bool showIcon = true)
 		{
 			if (!text || !*text) return 0.0F;
@@ -477,7 +490,19 @@ namespace Inkeys::UI::Setting::Design
 			if (!text || !*text) return;
 			const auto metrics = Metrics(style);
 			const float slot = Pixels(metrics.lineHeight), inset = showIcon ? InfoTextInset(style) : 0.0F;
-			if (showIcon) ImFluent::DrawIcon("\uf167", position, { position.x + slot, position.y + slot }, metrics.size, Accent);
+			if (showIcon)
+			{
+				// 按实际字体的大写 H 墨迹中线居中，而非行槽中线：FreeType 下字形重心比行槽中线低约 0.08 em。
+				ImFluent::PushFont(style);
+				const float fontSize = ImGui::GetFontSize();
+				auto* baked = ImGui::GetFontBaked();
+				const auto* reference = baked->FindGlyphNoFallback('H');
+				const float top = std::round(position.y + (slot - fontSize) * 0.5F);
+				const float middle = reference ? top + (reference->Y0 + reference->Y1) * 0.5F * fontSize / baked->Size
+					: position.y + slot * 0.5F;
+				ImFluent::PopFont();
+				DrawInfoBadge(ImGui::GetWindowDrawList(), { position.x + slot * 0.5F, middle }, fontSize);
+			}
 			TextAt(text, { position.x + inset, position.y }, (std::max)(1.0F, widthPixels - inset), style, TextPrimary);
 		}
 	}
@@ -1238,7 +1263,7 @@ namespace Inkeys::UI::Setting::Design
 		const bool changed = Slider("##slider", &value, minimum, maximum, format ? format : "%.2f");
 		active = ImGui::IsItemActive();
 		ImGui::SetCursorScreenPos({ bounds.right - resetSize, bounds.top });
-		reset = IconButton("##reset", "\xee\x9c\xac", { resetSize, resetSize });
+		reset = IconButton("##reset", "\uf13d", { resetSize, resetSize });
 		if (resetTooltip && ImGui::IsItemHovered()) ImFluent::SetItemTooltip("%s", resetTooltip);
 		return changed;
 	}
@@ -1982,7 +2007,8 @@ namespace Inkeys::UI::Setting::Design
 		const ImU32 fill = ImFluent::GetColorU32(style == ImFluentCardStyle_Outlined
 			? ImFluentCol_CardBgSecondary : ImFluentCol_CardBgDefault);
 		const ImU32 border = ImFluent::GetColorU32(ImFluentCol_CardStrokeDefault);
-		const float rounding = Pixels(cardStyle.OverlayCornerRadius);
+		// 内容卡与设置行、EDID 卡同用 4 DIP 圆角；8 DIP 的 Overlay 圆角只留给弹层。
+		const float rounding = Pixels(cardStyle.ControlCornerRadius);
 		// 保留上游 child 的布局/样式栈，只有表面绘制改为与 SettingRow 共用。
 		ImGui::PushStyleColor(ImGuiCol_ChildBg, fill);
 		ImGui::PushStyleColor(ImGuiCol_Border, border);
@@ -2427,7 +2453,7 @@ namespace Inkeys::UI::Setting::Design
 		const float width = ImGui::GetContentRegionAvail().x;
 		SettingRow(id, title, description, glyph, 24.0F, 24.0F, [&](const LayoutRect& bounds)
 			{
-				ImFluent::DrawIcon("\ue76c", { bounds.left, bounds.top }, { bounds.right, bounds.bottom }, 12.0F, TextSecondary);
+				ImFluent::DrawIcon("\uf2b0", { bounds.left, bounds.top }, { bounds.right, bounds.bottom }, 12.0F, TextSecondary);
 			}, Card, Stroke, iconTexture, iconTint, false, note);
 		const ImVec2 next = ImGui::GetCursorScreenPos();
 		ImGui::SetCursorScreenPos(origin);
@@ -2602,7 +2628,7 @@ namespace Inkeys::UI::Setting::Design
 		const ImU32 fill = GetPalette().notice[std::clamp(severity,
 			static_cast<int>(ImFluentInfoSeverity_Informational), static_cast<int>(ImFluentInfoSeverity_Critical))];
 		bool clicked = false;
-		SettingRow(id, title, description, "\ue946", actionLabel ? ButtonWidth(actionLabel) : 0.0F,
+		SettingRow(id, title, description, "\uf4a3", actionLabel ? ButtonWidth(actionLabel) : 0.0F,
 			actionLabel ? ControlHeight : 0.0F, [&](const LayoutRect& bounds)
 			{
 				if (actionLabel)
@@ -2624,7 +2650,7 @@ namespace Inkeys::UI::Setting::Design
 		style.Colors[ImGuiCol_ScrollbarGrabActive] = ImGui::ColorConvertU32ToFloat4(GetPalette().scrollbarActive);
 	}
 
-	void ApplyPalette(bool darkMode, BackdropMode backdrop)
+	void ApplyPalette(bool darkMode, BackdropMode backdrop, bool highTransparency)
 	{
 		// 只在帧边界换色；SetAccentColor 会重建 preset，项目 token 最后覆盖。
 		activeDarkMode = ResolveThemeMode(darkMode) == ThemeMode::Dark;
@@ -2635,7 +2661,8 @@ namespace Inkeys::UI::Setting::Design
 			auto alpha = [](ImU32 value, int opacity) {
 				return (value & ~IM_COL32_A_MASK) | (static_cast<ImU32>(opacity) << IM_COL32_A_SHIFT);
 			};
-			activePalette.appBase = alpha(activePalette.appBase, 204);
+			// 根底色是唯一着色层：“透明度高”沿用原 80%，“透明度标准”取 90%，只透出约一半的下层窗口。
+			activePalette.appBase = alpha(activePalette.appBase, highTransparency ? 204 : 230);
 			activePalette.pageSurface = alpha(activePalette.pageSurface, 230);
 			// 卡片与描边按 WinUI 3 CardBackgroundFillColor/CardStrokeColor 取值；控件直接沿用 ImFluent 预设的同名 WinUI 值。
 			activePalette.card = activeDarkMode ? IM_COL32(255, 255, 255, 13) : IM_COL32(255, 255, 255, 179);

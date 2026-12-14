@@ -368,7 +368,7 @@ namespace Inkeys::UI::Setting::Design
 		// 常驻透明度为绝对值（0.30~1.00）；背景默认值随主栏主题变化，供显示与重置。
 		float backgroundOpacity = 0.80F, backgroundOpacityDefault = 0.80F;
 		float contentOpacity = 1.0F;
-		bool settingBackdropBlur = true; // 设置窗口背景动态模糊（Win10 RS4+ accent 模糊）。
+		int settingBackdropBlur = 1; // 设置窗口背景动态模糊：0=关闭、1=透明度标准、2=透明度高。
 		DesktopShortcutDraft desktopShortcut;
 		DesktopShortcutDraft whiteboardShortcut{ Business::DesktopShortcut::Kind::Whiteboard };
 		int startupEffect = 0;
@@ -433,6 +433,8 @@ namespace Inkeys::UI::Setting::Design
 	};
 	enum class CicdAction { None, Run, Repository };
 	CicdAction RenderCicdDetails(const CicdContent& content);
+	[[nodiscard]] const char* LanguageGreeting(int localeIndex) noexcept;
+	void RenderLanguagePoster(int localeIndex);
 	void RenderSponsorThanks(const char* text, float widthPixels);
 	enum class FeedbackAction { None, Issues, Questionnaire, Community, Contact };
 	FeedbackAction RenderFeedback(ImTextureID qrTexture, float qrAspect, ImTextureID githubTexture = 0);
@@ -446,6 +448,8 @@ namespace Inkeys::UI::Setting::Design
 		return RenderGeneral(draft, NavigationDestination{ PageForSection(section), section });
 	}
 	// translucentBackdrop 取调用方本帧 backdrop 快照，与根清屏/标题栏/正文同源。
+	// 按当前语言的实际标签宽度更新展开侧栏与折叠浮层宽度；须在推进导航动画和解析外壳几何之前调用。
+	void UpdateNavigationOpenWidth(NavigationState& state, ImFont* regular, ImFont* strong);
 	NavigationAction RenderNavigationPane(const ShellGeometry& geometry,
 		NavigationState& state, NavigationDestination selected, bool translucentBackdrop = false);
 	// >=0 是 PageId；-1 无事件，-2 社区，-3 重启，-4 退出。

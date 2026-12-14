@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 
 #include "imgui.h"
 
@@ -459,9 +459,12 @@ namespace ImFluent
     IMGUI_API void SetFluentTextStyleFont( ImFluentTextStyle style, ImFont * font, float size );
     IMGUI_API void ResetContext();
     // INKEYS PATCH: 独立图标字体及显式 pane 中的导航条目复用同一控件实现。
-    IMGUI_API void SetIconFont( ImFont * font );
+    // glyph_scale 补偿图标字体 em 内的留白，使 DrawIcon 的 size_dip 对应字形可见尺寸。
+    IMGUI_API void SetIconFont( ImFont * font, float glyph_scale = 1.0f );
     IMGUI_API void DrawIcon( const char * glyph, const ImVec2 & min, const ImVec2 & max, float size_dip, ImU32 color );
     IMGUI_API void DrawIcon( ImDrawList * draw_list, const char * glyph, const ImVec2 & min, const ImVec2 & max, float size_dip, ImU32 color );
+    // INKEYS PATCH: 按字图集里的实际像素求字形墨迹范围（坐标同 ImFontGlyph::X0/Y0），失败时退回字形包围盒。
+    IMGUI_API bool GetGlyphInkBounds( ImFont * font, float size, unsigned int codepoint, ImVec2 * out_min, ImVec2 * out_max );
     IMGUI_API bool NavItemEx( const char * id, const char * label, bool selected, const char * glyph, bool compact );
 
     IMGUI_API void PushFluentStyle();

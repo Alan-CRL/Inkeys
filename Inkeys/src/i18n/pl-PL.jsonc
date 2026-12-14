@@ -433,6 +433,8 @@
     "Language":
     {
       "N": "Język",
+      "Harmony": "Ten program używa czcionki HarmonyOS Sans.",
+      "Noto": "Tekst japoński jest wyświetlany czcionką Noto Sans JP, a koreański czcionką Noto Sans KR.",
       "UI":
       {
         "N": "Język interfejsu",
@@ -711,7 +713,10 @@
         "SettingBackdropBlur":
         {
           "N": "Dynamiczne rozmycie tła okna ustawień",
-          "E": "Dostępne tylko w systemie Windows 10 i nowszych."
+          "E": "Dostępne tylko w systemie Windows 10 i nowszych.",
+          "Off": "Wyłączone",
+          "Standard": "Standardowa przezroczystość (zalecane)",
+          "High": "Wysoka przezroczystość"
         },
         "Theme":
         {
@@ -1107,6 +1112,25 @@
       "StateFloatingFolded": "Stan okna swobodnego (zwiniętego)",
       "MainButtonDirection": "Kierunek przycisku głównego",
       "DirectionKeep": "Bez zmian"
+    },
+    "Monitor":
+    {
+      "MultiMonitorNotice":
+      {
+        "N": "Rysowanie na wielu ekranach nie jest jeszcze obsługiwane",
+        "E": "Gdy podłączonych jest kilka ekranów, rysowanie nie może jeszcze przechodzić między ekranami. Przyszłe wersje to poprawią."
+      },
+      "Section": "Informacje o ekranach",
+      "Title": "Ekran {}",
+      "PrimaryTitle": "Ekran {} (główny)",
+      "Name": "Nazwa",
+      "UnknownName": "Nieznany ekran",
+      "WindowsName": "Nazwa w systemie Windows",
+      "Resolution": "Rozdzielczość",
+      "Dpi": "DPI (X/Y)",
+      "PhysicalSize": "Rozmiar fizyczny",
+      "Unavailable": "Niedostępne",
+      "SnapshotUnavailable": "Informacje o ekranach są chwilowo niedostępne."
     },
     "Preset":
     {

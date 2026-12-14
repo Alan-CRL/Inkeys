@@ -433,6 +433,8 @@
     "Language":
     {
       "N": "Ngôn ngữ",
+      "Harmony": "Phần mềm này sử dụng phông chữ HarmonyOS Sans.",
+      "Noto": "Tiếng Nhật dùng Noto Sans JP và tiếng Hàn dùng Noto Sans KR.",
       "UI":
       {
         "N": "Ngôn ngữ giao diện",
@@ -711,7 +713,10 @@
         "SettingBackdropBlur":
         {
           "N": "Làm mờ nền động cho cửa sổ cài đặt",
-          "E": "Chỉ khả dụng trên Windows 10 trở lên."
+          "E": "Chỉ khả dụng trên Windows 10 trở lên.",
+          "Off": "Tắt",
+          "Standard": "Độ trong suốt tiêu chuẩn (khuyến nghị)",
+          "High": "Độ trong suốt cao"
         },
         "Theme":
         {
@@ -1107,6 +1112,25 @@
       "StateFloatingFolded": "Trạng thái cửa sổ nổi (thu gọn)",
       "MainButtonDirection": "Hướng nút chính",
       "DirectionKeep": "Không thay đổi"
+    },
+    "Monitor":
+    {
+      "MultiMonitorNotice":
+      {
+        "N": "Chưa hỗ trợ vẽ trên nhiều màn hình",
+        "E": "Khi kết nối nhiều màn hình, hiện chưa thể vẽ xuyên qua các màn hình. Các phiên bản sau sẽ dần hoàn thiện."
+      },
+      "Section": "Thông tin màn hình",
+      "Title": "Màn hình {}",
+      "PrimaryTitle": "Màn hình {} (chính)",
+      "Name": "Tên",
+      "UnknownName": "Màn hình không xác định",
+      "WindowsName": "Tên trong Windows",
+      "Resolution": "Độ phân giải",
+      "Dpi": "DPI (X/Y)",
+      "PhysicalSize": "Kích thước vật lý",
+      "Unavailable": "Không khả dụng",
+      "SnapshotUnavailable": "Tạm thời không thể lấy thông tin màn hình."
     },
     "Preset":
     {

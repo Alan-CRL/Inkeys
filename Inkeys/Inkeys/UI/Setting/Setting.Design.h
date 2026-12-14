@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 
 #include "Setting.Layout.h"
 #include "Setting.Navigation.h"
@@ -9,6 +9,8 @@
 namespace Inkeys::UI::Setting::Design
 {
 	inline constexpr float OpenPaneWidth = 248.0F;
+	// 长标签语言按实测文字加宽展开侧栏与折叠浮层，上限与 ImFluent 默认展开宽度一致。
+	inline constexpr float MaximumOpenPaneWidth = 320.0F;
 	inline constexpr float CompactPaneWidth = 48.0F;
 	inline constexpr float NavigationBreakpoint = 900.0F;
 	inline constexpr float PageMaximumWidth = 1040.0F;
@@ -129,6 +131,8 @@ namespace Inkeys::UI::Setting::Design
 		bool animationsInitialized = false;
 		bool animationsEnabled = true;
 		float animationRate = 1.0F;
+		// 当前语言所需的展开宽度（DIP），由 UpdateNavigationOpenWidth 每帧按实际标签测量。
+		float openPaneWidth = OpenPaneWidth;
 		NavigationTween paneWidth{ OpenPaneWidth };
 		NavigationTween flyoutReveal;
 		NavigationTween contentReveal{ 1.0F };
@@ -223,7 +227,7 @@ namespace Inkeys::UI::Setting::Design
 		delta = std::isfinite(delta) ? std::clamp(delta, 0.0F, 0.25F) : 0.0F;
 		state.animationsEnabled = enabled;
 		state.animationRate = std::isfinite(rate) ? std::clamp(rate, 0.1F, 5.0F) : 1.0F;
-		const float paneTarget = state.Expanded() ? OpenPaneWidth : CompactPaneWidth;
+		const float paneTarget = state.Expanded() ? state.openPaneWidth : CompactPaneWidth;
 		const bool expandedPane = state.Expanded();
 		if (!state.animationsInitialized)
 		{
@@ -245,7 +249,7 @@ namespace Inkeys::UI::Setting::Design
 	inline void SnapNavigationAnimations(NavigationState& state) noexcept
 	{
 		state.animationsEnabled = false;
-		state.paneWidth.Reset(state.Expanded() ? OpenPaneWidth : CompactPaneWidth);
+		state.paneWidth.Reset(state.Expanded() ? state.openPaneWidth : CompactPaneWidth);
 		for (auto& group : state.groups) group.reveal.Reset(state.Expanded() && group.expanded ? 1.0F : 0.0F);
 		state.flyoutReveal.Reset(state.flyoutOpen ? 1.0F : 0.0F);
 		state.contentReveal.Reset(1.0F);
@@ -274,7 +278,7 @@ namespace Inkeys::UI::Setting::Design
 		const float width = std::isfinite(widthDip) ? (std::max)(0.0F, widthDip) : 0.0F;
 		const float height = std::isfinite(heightDip) ? (std::max)(0.0F, heightDip) : 0.0F;
 		const float visualWidth = state.animationsInitialized ? state.paneWidth.value
-			: (state.Expanded() ? OpenPaneWidth : CompactPaneWidth);
+			: (state.Expanded() ? state.openPaneWidth : CompactPaneWidth);
 		const float reserved = (std::min)(width, state.narrow ? CompactPaneWidth : visualWidth);
 		ShellGeometry result;
 		result.pane = { 0.0F, (std::min)(height, TitleBarHeightDip),
@@ -356,11 +360,12 @@ namespace Inkeys::UI::Setting::Design
 
 	// 浮层优先下方，空间不足时翻到上方；极短客户区限制高度并交给真实窗口滚动。
 	[[nodiscard]] inline LayoutRect ResolveNavigationFlyoutGeometry(const LayoutRect& anchor,
-		const LayoutRect& client, float scale = 1.0F, size_t childCount = NavigationMaxChildren) noexcept
+		const LayoutRect& client, float scale = 1.0F, size_t childCount = NavigationMaxChildren,
+		float openWidthDip = OpenPaneWidth) noexcept
 	{
 		scale = std::isfinite(scale) && scale > 0.0F ? scale : 1.0F;
 		const float margin = 8.0F * scale;
-		const float width = (std::min)(OpenPaneWidth * scale, (std::max)(1.0F, client.Width() - margin * 2.0F));
+		const float width = (std::min)(openWidthDip * scale, (std::max)(1.0F, client.Width() - margin * 2.0F));
 		const float count = static_cast<float>((std::max)(childCount, size_t{ 1 }));
 		const float height = (std::min)((NavigationRowHeight * count + RowGap * (count - 1.0F) + 16.0F) * scale,
 			(std::max)(1.0F, client.Height() - margin * 2.0F));

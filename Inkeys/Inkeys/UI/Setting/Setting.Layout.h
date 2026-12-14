@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 
 #include <algorithm>
 #include <cmath>
@@ -14,6 +14,8 @@ namespace Inkeys::UI::Setting
 	inline constexpr float TitleBarCaptionButtonWidthDip = 46.0F;
 	inline constexpr float TitleBarThemeButtonWidthDip = 32.0F;
 	inline constexpr float TitleBarCaptionGlyphSizeDip = 10.0F;
+	// 原 Segoe 标题栏字形撑满 em，经合并比例 36/30 显示为 12 DIP；新字形按包围盒长边对齐此尺寸。
+	inline constexpr float TitleBarCaptionGlyphExtentDip = 12.0F;
 	inline constexpr float TitleBarIconSizeDip = 16.0F;
 	inline constexpr float TitleBarHorizontalInsetDip = 16.0F;
 	inline constexpr float TitleBarContentSpacingDip = 16.0F;

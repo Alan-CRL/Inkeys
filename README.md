@@ -229,7 +229,7 @@ For the **full notices** and license texts of the third-party components used by
 
 ## Copyright Notice
 
-Using Inkeys requires agreeing to our [Inkeys Terms of Use](https://www.inkeys.top/tos/en-us) | [Mirror](./TOS/en-US.md). The following is excerpted from the Terms of Use; the full Terms of Use prevail.
+Using Inkeys requires agreeing to our [Inkeys Terms of Use](https://www.inkeys.top/tos/en-us) | [Mirror](./TOS/en-US.md). The “Proprietary Intellectual Property” section below is an excerpt. The full Terms of Use prevail.
 
 ### Proprietary Intellectual Property
 
@@ -253,29 +253,11 @@ Provided there is no conflict with applicable open-source licenses (e.g., GPLv3)
 
 ### Third-Party Fonts and Design Resources
 
-The Software uses certain third-party fonts and icon fonts as design resources in its interface display, such as (including but not limited to):
+Inkeys embeds the following fonts. Each font has its own license, separate from the GPLv3 license for the source code. See [NOTICE](NOTICE) for copyright notices and sources.
 
-- **HarmonyOS Sans** series fonts;
-- **Noto Sans JP / Noto Sans KR** fonts;
-- **Segoe Fluent Icons / Segoe Fluent UI** and other icon fonts or related icon sets;
-- **Douyu Font** (no longer used).
-
-Regarding the above third-party fonts and design resources, please understand and agree that:
-
-1. **Ownership of Rights**  
-   - The copyright, trademark rights, and other rights of the above fonts, icon fonts, and related design resources belong to their respective owners;  
-   - We use them for interface display and other purposes of the Software only within the scope permitted by their respective licensing terms;  
-   - Nothing in these Terms of Use should be construed as transferring or licensing any rights or interests in these third-party fonts or design resources to you.
-
-2. **Restrictions on Your Use**  
-   - You must not extract these third-party fonts or design resources from the Software independently for separate distribution, sale, rental, or download;  
-   - If you wish to use the above fonts or icon fonts independently outside of the Software (including but not limited to commercial scenarios), you should consult and comply with the relevant licensing terms from their rights holders or official channels and obtain separate authorization if necessary;
-   - For third-party design resources that We do not have the right to sublicense, We do not provide any form of sublicense commitment or legal guarantee to you.
-
-3. **Relation to the Open Source Nature of the Software**  
-   - The source code of the Software (within the scope of GPLv3) is open source;  
-   - However, certain fonts, icon fonts, or other design resources contained in the Software may **not be licensed under an open-source license along with the source code**;  
-   - If you redistribute or perform secondary development based on the Software, **it is your responsibility to verify and comply with the licensing terms of these third-party resources** and replace them with resources you are legally entitled to use if necessary.
+- **HarmonyOS Sans SC and HarmonyOS Sans TC** (Regular and Bold, © 2021–2023 Huawei Device Co., Ltd.) provide interface text for Simplified and Traditional Chinese, respectively. Most other languages also use SC. The [HarmonyOS Sans Fonts License Agreement](ThirdpartyLicenses/HarmonyOS%20Sans%20License) requires a prominent acknowledgment in the software and retention of the copyright notice and agreement with every copy of the fonts. It prohibits modifying the fonts or distributing or selling them separately.
+- **Noto Sans JP and Noto Sans KR** (Regular and Bold, © 2014–2021 Adobe) are the primary fonts for Japanese and Korean, respectively. They also supply missing glyphs in multilingual text. Both use the SIL Open Font License 1.1 ([JP](Inkeys/src/ttf/NotoSansJP-OFL.txt), [KR](Inkeys/src/ttf/NotoSansKR-OFL.txt)).
+- **[Microsoft Fluent UI System Icons](https://github.com/microsoft/fluentui-system-icons)** (Regular, © 2020 Microsoft Corporation) provides icons in Settings under the [MIT License](ThirdpartyLicenses/Fluent%20UI%20System%20Icons%20License).
 
 ### Copyright
 

@@ -433,6 +433,8 @@
     "Language":
     {
       "N": "語言",
+      "Harmony": "本軟件使用 HarmonyOS Sans 字體。",
+      "Noto": "日文及韓文分別使用 Noto Sans JP 及 Noto Sans KR 字體。",
       "UI":
       {
         "N": "介面語言",
@@ -711,7 +713,10 @@
         "SettingBackdropBlur":
         {
           "N": "設定視窗背景動態模糊",
-          "E": "僅 Windows 10 及以上版本可用。"
+          "E": "僅 Windows 10 及以上版本可用。",
+          "Off": "關閉",
+          "Standard": "透明度標準（推薦）",
+          "High": "透明度高"
         },
         "Theme":
         {
@@ -1107,6 +1112,25 @@
       "StateFloatingFolded": "懸浮視窗狀態（摺疊）",
       "MainButtonDirection": "主按鈕方向",
       "DirectionKeep": "不改變"
+    },
+    "Monitor":
+    {
+      "MultiMonitorNotice":
+      {
+        "N": "暫不支援多顯示器繪圖",
+        "E": "連接多部顯示器時，繪圖功能暫時無法跨顯示器使用，後續版本會逐步完善。"
+      },
+      "Section": "顯示器資料",
+      "Title": "顯示器 {}",
+      "PrimaryTitle": "顯示器 {}（主顯示器）",
+      "Name": "名稱",
+      "UnknownName": "未知顯示器",
+      "WindowsName": "Windows 名稱",
+      "Resolution": "解像度",
+      "Dpi": "DPI (X/Y)",
+      "PhysicalSize": "實際尺寸",
+      "Unavailable": "無法使用",
+      "SnapshotUnavailable": "暫時無法取得顯示器資料。"
     },
     "Preset":
     {

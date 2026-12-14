@@ -46,46 +46,46 @@ namespace Inkeys::UI::Setting::Design
 	inline constexpr size_t NavigationMaxChildren = 4;
 
 	inline constexpr std::array GeneralChildren{
-		NavigationChild{ Section::Basic, I18nKey.SettingsUI.Design.GeneralBasic, "\ue713" },
-		NavigationChild{ Section::StatusIndicator, I18nKey.SettingsUI.StatusIndicator.N, "\uea8f" },
-		NavigationChild{ Section::DesktopShortcuts, I18nKey.SettingsUI.DesktopShortcut.N, "\ue71b" },
+		NavigationChild{ Section::Basic, I18nKey.SettingsUI.Design.GeneralBasic, "\uf6a9" },
+		NavigationChild{ Section::StatusIndicator, I18nKey.SettingsUI.StatusIndicator.N, "\uf114" },
+		NavigationChild{ Section::DesktopShortcuts, I18nKey.SettingsUI.DesktopShortcut.N, "\uf4e4" },
 	};
 	inline constexpr std::array AppearanceChildren{
-		NavigationChild{ Section::AppearanceStyle, I18nKey.SettingsUI.Design.StyleSection, "\ue771" },
-		NavigationChild{ Section::AppearanceTheme, I18nKey.SettingsUI.Design.ThemeSection, "\ue790" },
-		NavigationChild{ Section::AppearanceAnimation, I18nKey.SettingsUI.Design.AnimationSection, "\ue768" },
+		NavigationChild{ Section::AppearanceStyle, I18nKey.SettingsUI.Design.StyleSection, "\uf592" },
+		NavigationChild{ Section::AppearanceTheme, I18nKey.SettingsUI.Design.ThemeSection, "\uf2f5" },
+		NavigationChild{ Section::AppearanceAnimation, I18nKey.SettingsUI.Design.AnimationSection, "\uf605" },
 	};
 	inline constexpr std::array DrawChildren{
-		NavigationChild{ Section::DrawEffects, I18nKey.SettingsUI.Design.DrawEffects, "\ue790" },
-		NavigationChild{ Section::DrawInteraction, I18nKey.SettingsUI.Design.DrawInteraction, "\ue7c9" },
-		NavigationChild{ Section::DrawSave, I18nKey.SettingsUI.Design.DrawSave, "\ue74e" },
+		NavigationChild{ Section::DrawEffects, I18nKey.SettingsUI.Design.DrawEffects, "\uf2f5" },
+		NavigationChild{ Section::DrawInteraction, I18nKey.SettingsUI.Design.DrawInteraction, "\uec8d" },
+		NavigationChild{ Section::DrawSave, I18nKey.SettingsUI.Design.DrawSave, "\uf67f" },
 	};
 	inline constexpr std::array WindowChildren{
-		NavigationChild{ Section::WindowBehavior, I18nKey.SettingsUI.Design.WindowBehavior, "\uf259" },
-		NavigationChild{ Section::WindowDesktopScene, I18nKey.SettingsUI.Design.WindowDesktopScene, "\ue7c4" },
-		NavigationChild{ Section::WindowPresentationScene, I18nKey.SettingsUI.Design.WindowPresentationScene, "\ue786" },
-		NavigationChild{ Section::WindowDisplay, I18nKey.SettingsUI.Design.WindowDisplay, "\ue7f8" },
+		NavigationChild{ Section::WindowBehavior, I18nKey.SettingsUI.Design.WindowBehavior, "\uee7d" },
+		NavigationChild{ Section::WindowDesktopScene, I18nKey.SettingsUI.Design.WindowDesktopScene, "\uf8bc" },
+		NavigationChild{ Section::WindowPresentationScene, I18nKey.SettingsUI.Design.WindowPresentationScene, "\uedff" },
+		NavigationChild{ Section::WindowDisplay, I18nKey.SettingsUI.Design.WindowDisplay, "\uf4c3" },
 	};
 	inline constexpr std::array LogsConfigChildren{
-		NavigationChild{ Section::LogsLog, I18nKey.SettingsUI.Design.LogsLog, "\ue756" },
-		NavigationChild{ Section::LogsConfiguration, I18nKey.SettingsUI.Design.LogsConfiguration, "\ue81e" },
+		NavigationChild{ Section::LogsLog, I18nKey.SettingsUI.Design.LogsLog, "\uee6f" },
+		NavigationChild{ Section::LogsConfiguration, I18nKey.SettingsUI.Design.LogsConfiguration, "\uf4cb" },
 	};
 	static_assert(GeneralChildren.size() <= NavigationMaxChildren && AppearanceChildren.size() <= NavigationMaxChildren
 		&& DrawChildren.size() <= NavigationMaxChildren && WindowChildren.size() <= NavigationMaxChildren && LogsConfigChildren.size() <= NavigationMaxChildren);
 
 	// 侧栏中部顺序即用户看到的顺序；新增页面或子页只改这里。
 	inline constexpr std::array NavigationMiddleEntries{
-		NavigationEntry{ PageId::General, I18nKey.SettingsUI.Regular.N, "\ue713", GeneralChildren },
-		NavigationEntry{ PageId::Appearance, I18nKey.SettingsUI.Design.AppearanceSection, "\ue790", AppearanceChildren },
-		NavigationEntry{ PageId::Draw, I18nKey.SettingsUI.Draw.N, "\uee56", DrawChildren },
-		NavigationEntry{ PageId::Window, I18nKey.SettingsUI.Design.NavWindowDisplay, "\ue7f4", WindowChildren },
-		NavigationEntry{ PageId::Keys, I18nKey.SettingsUI.Design.NavKeysShortcuts, "\ue765", {} },
-		NavigationEntry{ PageId::LogsConfig, I18nKey.SettingsUI.Design.NavLogsConfig, "\ue81c", LogsConfigChildren },
-		NavigationEntry{ PageId::Performance, I18nKey.SettingsUI.Performance.N, "\uec4a", {} },
-		NavigationEntry{ PageId::Components, I18nKey.SettingsUI.Component.N, "\ue70b", {} },
-		NavigationEntry{ PageId::Plugins, I18nKey.SettingsUI.PlugIn.N, "\ue74c", {} },
-		NavigationEntry{ PageId::Experimental, I18nKey.SettingsUI.Design.Experimental, "\ue9d9", {} },
-		NavigationEntry{ PageId::Version, I18nKey.SettingsUI.Version.N, "\ue946", {} },
+		NavigationEntry{ PageId::General, I18nKey.SettingsUI.Regular.N, "\uf6a9", GeneralChildren },
+		NavigationEntry{ PageId::Appearance, I18nKey.SettingsUI.Design.AppearanceSection, "\uf2f5", AppearanceChildren },
+		NavigationEntry{ PageId::Draw, I18nKey.SettingsUI.Draw.N, "\uf6dc", DrawChildren },
+		NavigationEntry{ PageId::Window, I18nKey.SettingsUI.Design.NavWindowDisplay, "\uf359", WindowChildren },
+		NavigationEntry{ PageId::Keys, I18nKey.SettingsUI.Design.NavKeysShortcuts, "\uf4b8", {} },
+		NavigationEntry{ PageId::LogsConfig, I18nKey.SettingsUI.Design.NavLogsConfig, "\uf47e", LogsConfigChildren },
+		NavigationEntry{ PageId::Performance, I18nKey.SettingsUI.Performance.N, "\ued9b", {} },
+		NavigationEntry{ PageId::Components, I18nKey.SettingsUI.Component.N, "\uf56b", {} },
+		NavigationEntry{ PageId::Plugins, I18nKey.SettingsUI.PlugIn.N, "\uf133", {} },
+		NavigationEntry{ PageId::Experimental, I18nKey.SettingsUI.Design.Experimental, "\ue9e0", {} },
+		NavigationEntry{ PageId::Version, I18nKey.SettingsUI.Version.N, "\uf4a3", {} },
 	};
 	inline constexpr size_t NavigationMiddleItemCount = NavigationMiddleEntries.size();
 

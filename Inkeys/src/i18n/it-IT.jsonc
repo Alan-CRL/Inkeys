@@ -433,6 +433,8 @@
     "Language":
     {
       "N": "Lingua",
+      "Harmony": "Questo software utilizza HarmonyOS Sans.",
+      "Noto": "Per il giapponese si usa Noto Sans JP e per il coreano Noto Sans KR.",
       "UI":
       {
         "N": "Lingua dell'interfaccia",
@@ -711,7 +713,10 @@
         "SettingBackdropBlur":
         {
           "N": "Sfocatura dinamica dello sfondo della finestra Impostazioni",
-          "E": "Disponibile solo su Windows 10 e versioni successive."
+          "E": "Disponibile solo su Windows 10 e versioni successive.",
+          "Off": "Disattivato",
+          "Standard": "Trasparenza standard (consigliata)",
+          "High": "Trasparenza elevata"
         },
         "Theme":
         {
@@ -1107,6 +1112,25 @@
       "StateFloatingFolded": "Stato finestra mobile (compressa)",
       "MainButtonDirection": "Direzione del pulsante principale",
       "DirectionKeep": "Non modificare"
+    },
+    "Monitor":
+    {
+      "MultiMonitorNotice":
+      {
+        "N": "Il disegno su più schermi non è ancora supportato",
+        "E": "Quando sono collegati più schermi, non è ancora possibile disegnare da uno schermo all'altro. Le prossime versioni miglioreranno questo aspetto."
+      },
+      "Section": "Informazioni sugli schermi",
+      "Title": "Schermo {}",
+      "PrimaryTitle": "Schermo {} (principale)",
+      "Name": "Nome",
+      "UnknownName": "Schermo sconosciuto",
+      "WindowsName": "Nome Windows",
+      "Resolution": "Risoluzione",
+      "Dpi": "DPI (X/Y)",
+      "PhysicalSize": "Dimensioni fisiche",
+      "Unavailable": "Non disponibile",
+      "SnapshotUnavailable": "Le informazioni sugli schermi non sono temporaneamente disponibili."
     },
     "Preset":
     {
