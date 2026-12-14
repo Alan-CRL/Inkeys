@@ -930,16 +930,20 @@ namespace
 				active ? 1.0F : 0.55F);
 
 		// 标题栏按钮使用合并的 Fluent System Icons，单独指定字号，避免随正文放大。
-		const float glyphFontSize = Inkeys::UI::Setting::TitleBarCaptionGlyphSizeDip
-			* settingGlobalScale;
-		const float currentFontSize = (std::max)(1.0F, ImGui::GetFontSize());
-		ImVec2 glyphSize = ImGui::CalcTextSize(glyph);
-		const float glyphScale = glyphFontSize / currentFontSize;
-		glyphSize.x *= glyphScale;
-		glyphSize.y *= glyphScale;
-		drawList->AddText(ImGui::GetFont(), glyphFontSize,
-			{ bounds.Min.x + (bounds.GetWidth() - glyphSize.x) * 0.5F,
-				bounds.Min.y + (bounds.GetHeight() - glyphSize.y) * 0.5F },
+		// 新字形在 em 内的留白各不相同，先量包围盒，再把长边缩放到原视觉尺寸并按包围盒居中。
+		ImFont* font = ImGui::GetFont();
+		unsigned int codepoint = 0;
+		ImTextCharFromUtf8(&codepoint, glyph, nullptr);
+		float glyphFontSize = Inkeys::UI::Setting::TitleBarCaptionGlyphSizeDip * settingGlobalScale;
+		const ImFontGlyph* shape = font->GetFontBaked(glyphFontSize)->FindGlyph(static_cast<ImWchar>(codepoint));
+		const float extent = shape ? (std::max)(shape->X1 - shape->X0, shape->Y1 - shape->Y0) : 0.0F;
+		if (extent <= 0.0F) return;
+		glyphFontSize *= Inkeys::UI::Setting::TitleBarCaptionGlyphExtentDip * settingGlobalScale / extent;
+		shape = font->GetFontBaked(glyphFontSize)->FindGlyph(static_cast<ImWchar>(codepoint));
+		if (!shape) return;
+		drawList->AddText(font, glyphFontSize,
+			{ (bounds.Min.x + bounds.Max.x - shape->X0 - shape->X1) * 0.5F,
+				(bounds.Min.y + bounds.Max.y - shape->Y0 - shape->Y1) * 0.5F },
 			glyphColor, glyph);
 	}
 
@@ -2396,7 +2400,7 @@ void SettingWindowBegin()
 void BindSettingFonts()
 {
 	ImGuiIO& io = ImGui::GetIO();
-	ImFluent::SetIconFont(ImFontDesignIcons);
+	ImFluent::SetIconFont(ImFontDesignIcons, Inkeys::UI::Setting::Design::IconGlyphScale);
 
 	io.FontDefault = ImFontMain;
 	// Strong 层级绑定真实内嵌粗体，不通过描边或重复绘制伪造字重。
@@ -3593,7 +3597,7 @@ SettingSessionCoroutine RunSettingSession()
 					{
 						Design::ToggleRow("##version-repair-architecture",
 							IA(I18nKey.SettingsUI.Version.Repair.RepairArch).c_str(),
-							nullptr, "\uf133",
+							nullptr, "\uf462",
 							EnableFixWithChangeArchitecture);
 					}
 
@@ -3678,7 +3682,7 @@ SettingSessionCoroutine RunSettingSession()
 						const int previousArchitectureIndex = architectureIndex;
 						if (Design::ComboRow("##version-update-architecture",
 							IA(I18nKey.SettingsUI.Version.Update.Arch.N).c_str(),
-							IA(I18nKey.SettingsUI.Version.Update.Arch.E).c_str(), "\uf133",
+							IA(I18nKey.SettingsUI.Version.Update.Arch.E).c_str(), "\uf462",
 							architectureIndex, architectures)
 							&& previousArchitectureIndex != architectureIndex)
 						{
@@ -3844,7 +3848,7 @@ SettingSessionCoroutine RunSettingSession()
 							});
 						renderToggleCard("##ppt-middle-pair",
 							IA(I18nKey.SettingsUI.PlugIn.PPTHelper.WidgetDisplay.MiddleBoth).c_str(),
-							nullptr, "\ue8b1", pptShowMiddleBoth, [&](bool value)
+							nullptr, "\ue8b0", pptShowMiddleBoth, [&](bool value)
 							{
 								Inkeys::config.PlugIn.PPTHelper.ShowMiddleBoth = value;
 								QueuePptComWriteSetting();
@@ -3883,7 +3887,7 @@ SettingSessionCoroutine RunSettingSession()
 						{
 							if (Design::ButtonRow("##ppt-reset-position",
 								IA(I18nKey.SettingsUI.PlugIn.PPTHelper.WidgetPosition.Reset).c_str(),
-								nullptr, "\uf19f",
+								nullptr, "\uf13f",
 								IA(I18nKey.SettingsUI.PlugIn.PPTHelper.Reset).c_str()))
 							{
 								Inkeys::UI::Ppt::ResetPositions();
@@ -3920,7 +3924,7 @@ SettingSessionCoroutine RunSettingSession()
 								const auto measure = Design::MeasureRow(ImGui::GetContentRegionAvail().x / Design::Pixels(1.0F),
 									requestedWidth, 72.0F);
 								const bool wrapButtons = resetWidth + syncWidth + 8.0F > measure.actionWidth;
-								Design::SettingRow(id, title, indicator.c_str(), "\ue0cf", requestedWidth,
+								Design::SettingRow(id, title, indicator.c_str(), "\uf58f", requestedWidth,
 									wrapButtons ? 112.0F : 72.0F, [&](const Inkeys::UI::Setting::LayoutRect& bounds)
 									{
 										// 活动状态在slider提交后立刻捕获，后续按钮不能覆盖松手保存判定。
@@ -4016,7 +4020,7 @@ SettingSessionCoroutine RunSettingSession()
 							Inkeys::config.PlugIn.PPTHelper.Tentative.EnablePageButtonLongPress;
 						renderToggleCard("##ppt-long-press",
 							IA(I18nKey.SettingsUI.PlugIn.PPTHelper.Tentative.EnablePageButtonLongPress).c_str(),
-							nullptr, "\ue6db", enableLongPress, [&](bool value)
+							nullptr, "\uec8a", enableLongPress, [&](bool value)
 							{
 								Inkeys::config.PlugIn.PPTHelper.Tentative.EnablePageButtonLongPress = value;
 								QueueConfigWrite();
@@ -4977,7 +4981,7 @@ SettingSessionCoroutine RunSettingSession()
 						Design::SectionHeader(IA(ddb.GeneralSection).c_str());
 						bool ddbRunAsAdmin = ddbConfig.RunAsAdmin;
 						renderToggleCard("##ddb-admin", IA(ddb.AdministratorTitle).c_str(),
-							IA(ddb.AdministratorDescription).c_str(), "\uf502",
+							IA(ddb.AdministratorDescription).c_str(), "\ue78f",
 							ddbRunAsAdmin, [&](bool value)
 							{
 								// RestartDdb 入队时冻结配置快照，先持久化再重启插件。
@@ -5188,10 +5192,10 @@ SettingSessionCoroutine RunSettingSession()
 					{
 						{ Inkeys::BarButtonId::UserDivider, 1, "\uebd0", component.DividerTitle, component.DividerShort, component.DividerDescription, nullptr },
 						{ Inkeys::BarComponentId::Explorer, 2, "\uf42e", component.ExplorerTitle, component.ExplorerShort, component.ExplorerDescription, nullptr },
-						{ Inkeys::BarComponentId::Taskmgr, 2, "\ue9dc", component.TaskManagerTitle, component.TaskManagerShort, component.TaskManagerDescription, nullptr },
+						{ Inkeys::BarComponentId::Taskmgr, 2, "\ue9e0", component.TaskManagerTitle, component.TaskManagerShort, component.TaskManagerDescription, nullptr },
 						{ Inkeys::BarComponentId::Control, 2, "\uf6a9", component.ControlPanelTitle, component.ControlPanelShort, component.ControlPanelDescription, nullptr },
 						{ Inkeys::BarComponentId::Desktop, 2, "\uf359", component.ShowDesktopTitle, component.ShowDesktopShort, component.ShowDesktopDescription, nullptr },
-						{ Inkeys::BarComponentId::LockWorkStation, 2, "\uf502", component.LockScreenTitle, component.LockScreenShort, component.LockScreenDescription, nullptr },
+						{ Inkeys::BarComponentId::LockWorkStation, 2, "\ue78f", component.LockScreenTitle, component.LockScreenShort, component.LockScreenDescription, nullptr },
 						{ Inkeys::BarComponentId::Keyboardesc, 2, "\uf4b8", component.EscapeTitle, component.EscapeShort, component.EscapeDescription, nullptr },
 						{ Inkeys::BarComponentId::KeyboardAltF4, 2, "\uf4b8", component.AltF4Title, component.AltF4Short, component.AltF4Description, nullptr },
 						{ Inkeys::BarComponentId::IslandCaller1, 3, "\uf5a8", component.IslandCaller1Title, component.IslandCaller1Short, component.IslandCaller1Description, component.IslandCallerRequirement },
@@ -5375,7 +5379,7 @@ SettingSessionCoroutine RunSettingSession()
 					Design::SectionHeader(IA(I18nKey.SettingsUI.Performance.FrameRateSection).c_str());
 					int interfaceFrameIndex = Inkeys::config.UI.FrameRate.load() == 30 ? 0 : 1;
 					if (Design::ComboRow("##interface-frame-rate", IA(I18nKey.SettingsUI.Performance.InterfaceFrameRate.N).c_str(),
-						IA(I18nKey.SettingsUI.Performance.InterfaceFrameRate.E).c_str(), "\ue9dc", interfaceFrameIndex,
+						IA(I18nKey.SettingsUI.Performance.InterfaceFrameRate.E).c_str(), "\ue9e0", interfaceFrameIndex,
 						{ "30 FPS", "60 FPS" + IA(I18nKey.SettingsUI.Design.RecommendedSuffix) }))
 					{
 						const int frameRate = interfaceFrameIndex == 0 ? 30 : 60;
@@ -5387,7 +5391,7 @@ SettingSessionCoroutine RunSettingSession()
 					const int canvasFrameRate = Inkeys::config.Drawing.FrameRate.load();
 					int canvasFrameIndex = canvasFrameRate == 30 ? 0 : canvasFrameRate == 60 ? 1 : canvasFrameRate == 240 ? 3 : 2;
 					if (Design::ComboRow("##canvas-frame-rate", IA(I18nKey.SettingsUI.Performance.CanvasFrameRate.N).c_str(),
-						IA(I18nKey.SettingsUI.Performance.CanvasFrameRate.E).c_str(), "\ue9dc", canvasFrameIndex,
+						IA(I18nKey.SettingsUI.Performance.CanvasFrameRate.E).c_str(), "\ue9e0", canvasFrameIndex,
 						{ "30 FPS", "60 FPS", "120 FPS" + IA(I18nKey.SettingsUI.Design.RecommendedSuffix), "240 FPS" },
 						IA(I18nKey.SettingsUI.Design.RestartRequired).c_str()))
 					{
@@ -5558,7 +5562,7 @@ SettingSessionCoroutine RunSettingSession()
 					if (Experimental.Inkeys3.AnimationEnable)
 					{
 						Design::SliderRow("animation-rate", IA(I18nKey.SettingsUI.Regular.Appearance.AnimationRate).c_str(),
-							IA(I18nKey.SettingsUI.Regular.Appearance.AnimationRateE).c_str(), "\ue9dc", Experimental.Inkeys3.AnimationSpeedRate,
+							IA(I18nKey.SettingsUI.Regular.Appearance.AnimationRateE).c_str(), "\ue9e0", Experimental.Inkeys3.AnimationSpeedRate,
 							0.1F, 5.0F, animationRateActive, "%.1fx");
 						auto& rate = Experimental.Inkeys3.AnimationSpeedRate;
 						rate = round(rate * 10.0F) / 10.0F;
@@ -5630,7 +5634,7 @@ SettingSessionCoroutine RunSettingSession()
 					if (Design::ConditionalBlock block{"##debug-frame-rate-visibility", Experimental.Inkeys3.DebugMode}; block)
 					{
 						if (Design::ToggleRow("##experimental-frame-rate", IA(I18nKey.SettingsUI.DebugSoftware.FrameRate.N).c_str(),
-								IA(I18nKey.SettingsUI.DebugSoftware.FrameRate.E).c_str(), "\ue9dc", Experimental.Inkeys3.ShowFrameRate))
+								IA(I18nKey.SettingsUI.DebugSoftware.FrameRate.E).c_str(), "\ue9e0", Experimental.Inkeys3.ShowFrameRate))
 						{
 							Inkeys::config.Experimental.Inkeys3.UI3.Debug.ShowFrameRate = Experimental.Inkeys3.ShowFrameRate;
 							Inkeys::UI::Bar::SetDebugOptions(Experimental.Inkeys3.DebugMode, Experimental.Inkeys3.ShowFrameRate);
@@ -5639,7 +5643,7 @@ SettingSessionCoroutine RunSettingSession()
 					}
 					bool delayWaiting = Inkeys::config.Experimental.Inkeys3.UI3.Debug.DelayWaitingOperations;
 					if (Design::ToggleRow("##debug-delay-waiting", IA(I18nKey.SettingsUI.DebugSoftware.DelayWaiting.N).c_str(),
-						IA(I18nKey.SettingsUI.DebugSoftware.DelayWaiting.E).c_str(), "\ue9dc", delayWaiting))
+						IA(I18nKey.SettingsUI.DebugSoftware.DelayWaiting.E).c_str(), "\ue9e0", delayWaiting))
 					{
 						Inkeys::config.Experimental.Inkeys3.UI3.Debug.DelayWaitingOperations = delayWaiting;
 						QueueConfigWrite();
@@ -5647,7 +5651,7 @@ SettingSessionCoroutine RunSettingSession()
 					Design::SectionHeader(IA(I18nKey.SettingsUI.DebugSoftware.CanvasSection).c_str());
 					Experimental.Inkeys3.CanvasDebug = IsCanvasDebugEnabled();
 					if (Design::ToggleRow("##experimental-canvas-debug", IA(I18nKey.SettingsUI.DebugSoftware.CanvasDebug.N).c_str(),
-						IA(I18nKey.SettingsUI.DebugSoftware.CanvasDebug.E).c_str(), "\ue9dc", Experimental.Inkeys3.CanvasDebug))
+						IA(I18nKey.SettingsUI.DebugSoftware.CanvasDebug.E).c_str(), "\ue9e0", Experimental.Inkeys3.CanvasDebug))
 					{
 						// 热生效且不持久化：每次启动都需要重新打开；同步 Draw3 与主栏按钮，不需要重启。
 						SetCanvasDebugEnabled(Experimental.Inkeys3.CanvasDebug);
@@ -5657,7 +5661,7 @@ SettingSessionCoroutine RunSettingSession()
 						auto& preview = Design::PerformanceDashboardPreviewSelection();
 						int previewIndex = static_cast<int>(preview);
 						if (Design::ComboRow("##debug-perf-dashboard-preview", IA(I18nKey.SettingsUI.DebugSoftware.PerformancePreview.N).c_str(),
-							IA(I18nKey.SettingsUI.DebugSoftware.PerformancePreview.E).c_str(), "\ue9dc", previewIndex,
+							IA(I18nKey.SettingsUI.DebugSoftware.PerformancePreview.E).c_str(), "\ue9e0", previewIndex,
 							{ IA(I18nKey.SettingsUI.DebugSoftware.PerformancePreview.Off), IA(I18nKey.SettingsUI.DebugSoftware.PerformancePreview.Empty),
 							  IA(I18nKey.SettingsUI.DebugSoftware.PerformancePreview.Ample), IA(I18nKey.SettingsUI.DebugSoftware.PerformancePreview.Moderate),
 							  IA(I18nKey.SettingsUI.DebugSoftware.PerformancePreview.Tight), IA(I18nKey.SettingsUI.DebugSoftware.PerformancePreview.Overloaded),

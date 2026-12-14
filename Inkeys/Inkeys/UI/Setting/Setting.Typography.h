@@ -86,6 +86,10 @@ namespace Inkeys::UI::Setting::Design
 		return config;
 	}
 
+	// Fluent System Icons 的 20 网格字形四周各留 2 单位，可见轮廓约占 em 的 0.8；旧 Segoe Fluent Icons
+	// 撑满 em。DrawIcon 按此倍率取字号，使各处图标尺寸常量仍表示可见尺寸。设置页图标统一选用 20 网格。
+	inline constexpr float IconGlyphScale = 1.25F;
+
 	[[nodiscard]] inline ImFontConfig IconFontConfig(float rasterizerDensity)
 	{
 		ImFontConfig config;

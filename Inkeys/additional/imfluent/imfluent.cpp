@@ -218,6 +218,7 @@ struct ImFluentContext
     ImFluentBackdropState Backdrop;
     ImFluentTextStyleFont Fonts[ ImFluentTextStyle_COUNT ];
     ImFont * IconFont = NULL; // INKEYS PATCH: 图标与正文的度量分离。
+    float IconGlyphScale = 1.0f; // INKEYS PATCH: 图标字体 em 留白补偿，size_dip 表示字形可见尺寸。
 
     ImFluentNextItemData NextItem;
     ImFluentNextAutoSuggestData NextAutoSuggest;
@@ -2491,9 +2492,10 @@ void ImFluent::SetFluentTextStyleFont( ImFluentTextStyle style, ImFont * font, f
 }
 
 // INKEYS PATCH: 只调整图标位置，字形仍由 ImGui 字体 atlas 绘制。
-void ImFluent::SetIconFont( ImFont * font )
+void ImFluent::SetIconFont( ImFont * font, float glyph_scale )
 {
     g_Ctx.IconFont = font;
+    g_Ctx.IconGlyphScale = glyph_scale > 0.0f ? glyph_scale : 1.0f;
 }
 
 void ImFluent::DrawIcon( const char * glyph, const ImVec2 & min,
@@ -2507,7 +2509,7 @@ void ImFluent::DrawIcon( ImDrawList * draw_list, const char * glyph, const ImVec
     const ImVec2 & max, float size_dip, ImU32 color )
 {
     if ( !draw_list || !glyph || !*glyph ) return;
-    ImGui::PushFont( g_Ctx.IconFont ? g_Ctx.IconFont : ImGui::GetFont(), size_dip );
+    ImGui::PushFont( g_Ctx.IconFont ? g_Ctx.IconFont : ImGui::GetFont(), size_dip * g_Ctx.IconGlyphScale );
     unsigned int codepoint = 0;
     ImTextCharFromUtf8( &codepoint, glyph, NULL );
     const ImFontGlyph * shape = ImGui::GetFontBaked()->FindGlyph( ( ImWchar )codepoint );

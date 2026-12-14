@@ -477,7 +477,7 @@ namespace Inkeys::UI::Setting::Design
 			if (!text || !*text) return;
 			const auto metrics = Metrics(style);
 			const float slot = Pixels(metrics.lineHeight), inset = showIcon ? InfoTextInset(style) : 0.0F;
-			if (showIcon) ImFluent::DrawIcon("\uf4a2", position, { position.x + slot, position.y + slot }, metrics.size, Accent);
+			if (showIcon) ImFluent::DrawIcon("\uf4a3", position, { position.x + slot, position.y + slot }, metrics.size, Accent);
 			TextAt(text, { position.x + inset, position.y }, (std::max)(1.0F, widthPixels - inset), style, TextPrimary);
 		}
 	}
@@ -1982,7 +1982,8 @@ namespace Inkeys::UI::Setting::Design
 		const ImU32 fill = ImFluent::GetColorU32(style == ImFluentCardStyle_Outlined
 			? ImFluentCol_CardBgSecondary : ImFluentCol_CardBgDefault);
 		const ImU32 border = ImFluent::GetColorU32(ImFluentCol_CardStrokeDefault);
-		const float rounding = Pixels(cardStyle.OverlayCornerRadius);
+		// 内容卡与设置行、EDID 卡同用 4 DIP 圆角；8 DIP 的 Overlay 圆角只留给弹层。
+		const float rounding = Pixels(cardStyle.ControlCornerRadius);
 		// 保留上游 child 的布局/样式栈，只有表面绘制改为与 SettingRow 共用。
 		ImGui::PushStyleColor(ImGuiCol_ChildBg, fill);
 		ImGui::PushStyleColor(ImGuiCol_Border, border);

@@ -463,7 +463,7 @@ namespace
 					}
 					ImFluent::PopFont();
 					ImGui::PushFont(fonts.back(),Design::CaptionText.size);
-					const auto* info=ImGui::GetFontBaked()->FindGlyphNoFallback(static_cast<ImWchar>(0xf4a2));
+					const auto* info=ImGui::GetFontBaked()->FindGlyphNoFallback(static_cast<ImWchar>(0xf4a3));
 					const float iconWidth=info?info->X1-info->X0:0,iconHeight=info?info->Y1-info->Y0:0;
 					ImGui::PopFont();
 					checks.Expect(icons==4 && Near(iconInk.Width(),iconWidth,0.6F)&&Near(iconInk.Height(),iconHeight,0.6F),"one blue information glyph uses the Caption icon size");
@@ -980,7 +980,9 @@ namespace
 			{ IA(I18nKey.SettingsUI.PlugIn.SuperTop.Capability.SuperTop), IA(I18nKey.SettingsUI.PlugIn.SuperTop.Capability.SuperTopE1), 0x1ee8 },
 			{ IA(I18nKey.SettingsUI.Version.Update.Channel.N), IA(I18nKey.SettingsUI.Version.Update.ChannelTip), 0x1ed4 },
 			{ IA(I18nKey.SettingsUI.Regular.Appearance.TaskbarScaleBase.N), IA(I18nKey.SettingsUI.Regular.Appearance.TaskbarScaleBase.E), 0x1ede } };
-		for (const bool dark : { false, true }) for (const float width : { 360.0F, 620.0F })
+		// 先空跑一轮烘焙本字号字形：前序用例使字图集将满时，首帧烘焙会重排字图集并改写字形 UV，
+		// 本帧已提交的顶点仍是旧 UV，按 UV 匹配会误报未绘制。
+		for (const bool warmup : { true, false }) for (const bool dark : { false, true }) for (const float width : { 360.0F, 620.0F })
 		for (int kind = 0; kind < 3; ++kind)
 		{
 			Design::ApplyPalette(dark); Design::ConfigureRowAnimations(0, false, 1);
@@ -1007,6 +1009,7 @@ namespace
 			checks.Expect(found && Near(ImGui::GetFontSize(), Design::CaptionText.size * scale, 0.501F),
 				"actual Vietnamese row explanations keep the semantic Caption12 size");
 			ImFluent::PopFont(); ImFluent::PopFont(); ImGui::End(); ImGui::Render(); CheckDrawData(checks);
+			if (warmup) continue;
 			bool emitted = false, complete = true;
 			// 匹配实际完整字图四角，再用引用该字图的绘制命令clip检查GPU裁切。
 			for (int index = first; index + 3 < list->VtxBuffer.Size; ++index)
@@ -3074,7 +3077,7 @@ namespace
 				}
 				// 复用标准 i 字形定位；其后紧跟 Caption 正文，校验本帧期望提示的真实字形。
 				ImGui::PushFont(icons, CaptionText.size);
-				const auto* info = ImGui::GetFontBaked()->FindGlyphNoFallback(static_cast<ImWchar>(0xf4a2));
+				const auto* info = ImGui::GetFontBaked()->FindGlyphNoFallback(static_cast<ImWchar>(0xf4a3));
 				std::vector<int> noteStarts;
 				if (info) for (int index = 0; index + 3 < page->DrawList->VtxBuffer.Size; ++index)
 				{
@@ -8100,8 +8103,8 @@ namespace
 	void CheckAppearanceIconSet(Checks& checks, ImFont* icons)
 	{
 		// 外观页行图标与“恢复默认”按钮：主题、透明度、动画速率与缩放分区使用的全部码位。
-		constexpr std::array<ImWchar, 10> codes{ 0xf2f5, 0xf592, 0xf2f7, 0xf133,
-			0xf605, 0xed9b, 0xf13d, 0xf8a1, 0xe05c, 0xe0cf };
+		constexpr std::array<ImWchar, 10> codes{ 0xf2f5, 0xf592, 0xf2f7, 0xf462,
+			0xf605, 0xed9b, 0xf13d, 0xf8a1, 0xe05c, 0xf58f };
 		ImGui::PushFont(icons, Design::NavigationGlyphSize);
 		for (const ImWchar code : codes)
 		{
@@ -8113,8 +8116,8 @@ namespace
 
 	void CheckSidebarIconSet(Checks& checks, ImFont* icons, float scale)
 	{
-		constexpr std::array<ImWchar, 16> codes{ 0xf480, 0xf833, 0xe1bb, 0xf4a7,
-			0xe9e8, 0xf56b, 0xf4b8, 0xe9dc, 0xed9b, 0xf4cb, 0xf4a3, 0xf5a8, 0xf537, 0xf13d, 0xf369, 0xe6e3 };
+		constexpr std::array<ImWchar, 16> codes{ 0xf480, 0xf833, 0xe1bb, 0xf6dc,
+			0xf133, 0xf56b, 0xf4b8, 0xe9e0, 0xed9b, 0xf4cb, 0xf4a3, 0xf5a8, 0xf537, 0xf13d, 0xf369, 0xe6e3 };
 		ImFluent::SetIconFont(icons);
 		for (std::size_t index = 0; index < codes.size(); ++index)
 		{
@@ -8243,12 +8246,11 @@ namespace
 			if (card)
 			{
 				const auto title = VertexBounds(card->DrawList, 0, Design::GetPalette().accent, true);
+				// 署名四行统一用正文主色，整体须在问候语下方并完整留在卡片内。
 				const auto notice = VertexBounds(card->DrawList, 0, Design::TextPrimary, true);
-				const auto credit = VertexBounds(card->DrawList, 0, Design::TextSecondary, true);
 				checks.Expect(title.Width() > 0 && Near((title.left + title.right) * .5F, card->Rect().GetCenter().x, 2 * scale)
-					&& title.bottom < notice.top && notice.Height() > 0 && notice.bottom <= credit.top
-					&& credit.Height() > 0 && credit.bottom <= card->ClipRect.Max.y + 1
-					&& credit.left >= card->ClipRect.Min.x - 1 && credit.right <= card->ClipRect.Max.x + 1,
+					&& title.bottom < notice.top && notice.Height() > 0 && notice.bottom <= card->ClipRect.Max.y + 1
+					&& notice.left >= card->ClipRect.Min.x - 1 && notice.right <= card->ClipRect.Max.x + 1,
 					"centered greeting and visible font credits fit the language poster");
 			}
 			for (ImFont* font : { regular, strong })
@@ -8694,7 +8696,7 @@ namespace
 				}
 				auto iconConfig=Design::IconFontConfig(scale); iconConfig.FontLoader=ImFontAtlasGetFontLoaderForStbTruetype();
 				ImFont* icons=io.Fonts->AddFontFromMemoryTTF(sources.back().bytes.data(),static_cast<int>(sources.back().bytes.size()),30,&iconConfig);
-				io.FontDefault=faces[0]; ImFluent::SetIconFont(icons);
+				io.FontDefault=faces[0]; ImFluent::SetIconFont(icons,Design::IconGlyphScale);
 				ImFluent::SetFluentTextStyleFont(ImFluentTextStyle_Caption,faces[0],12);
 				ImFluent::SetFluentTextStyleFont(ImFluentTextStyle_Body,faces[0],14);
 				ImFluent::SetFluentTextStyleFont(ImFluentTextStyle_BodyStrong,faces[1],14);

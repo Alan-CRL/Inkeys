@@ -63,7 +63,7 @@ namespace Inkeys::UI::Setting::Design
 	inline constexpr std::array WindowChildren{
 		NavigationChild{ Section::WindowBehavior, I18nKey.SettingsUI.Design.WindowBehavior, "\uee7d" },
 		NavigationChild{ Section::WindowDesktopScene, I18nKey.SettingsUI.Design.WindowDesktopScene, "\uf8bc" },
-		NavigationChild{ Section::WindowPresentationScene, I18nKey.SettingsUI.Design.WindowPresentationScene, "\ueb28" },
+		NavigationChild{ Section::WindowPresentationScene, I18nKey.SettingsUI.Design.WindowPresentationScene, "\uedff" },
 		NavigationChild{ Section::WindowDisplay, I18nKey.SettingsUI.Design.WindowDisplay, "\uf4c3" },
 	};
 	inline constexpr std::array LogsConfigChildren{
@@ -77,14 +77,14 @@ namespace Inkeys::UI::Setting::Design
 	inline constexpr std::array NavigationMiddleEntries{
 		NavigationEntry{ PageId::General, I18nKey.SettingsUI.Regular.N, "\uf6a9", GeneralChildren },
 		NavigationEntry{ PageId::Appearance, I18nKey.SettingsUI.Design.AppearanceSection, "\uf2f5", AppearanceChildren },
-		NavigationEntry{ PageId::Draw, I18nKey.SettingsUI.Draw.N, "\uf4a7", DrawChildren },
+		NavigationEntry{ PageId::Draw, I18nKey.SettingsUI.Draw.N, "\uf6dc", DrawChildren },
 		NavigationEntry{ PageId::Window, I18nKey.SettingsUI.Design.NavWindowDisplay, "\uf359", WindowChildren },
 		NavigationEntry{ PageId::Keys, I18nKey.SettingsUI.Design.NavKeysShortcuts, "\uf4b8", {} },
 		NavigationEntry{ PageId::LogsConfig, I18nKey.SettingsUI.Design.NavLogsConfig, "\uf47e", LogsConfigChildren },
 		NavigationEntry{ PageId::Performance, I18nKey.SettingsUI.Performance.N, "\ued9b", {} },
 		NavigationEntry{ PageId::Components, I18nKey.SettingsUI.Component.N, "\uf56b", {} },
-		NavigationEntry{ PageId::Plugins, I18nKey.SettingsUI.PlugIn.N, "\ue9e8", {} },
-		NavigationEntry{ PageId::Experimental, I18nKey.SettingsUI.Design.Experimental, "\ue9dc", {} },
+		NavigationEntry{ PageId::Plugins, I18nKey.SettingsUI.PlugIn.N, "\uf133", {} },
+		NavigationEntry{ PageId::Experimental, I18nKey.SettingsUI.Design.Experimental, "\ue9e0", {} },
 		NavigationEntry{ PageId::Version, I18nKey.SettingsUI.Version.N, "\uf4a3", {} },
 	};
 	inline constexpr size_t NavigationMiddleItemCount = NavigationMiddleEntries.size();
