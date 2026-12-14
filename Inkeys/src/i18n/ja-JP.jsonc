@@ -1164,7 +1164,9 @@
         "N": "キャンバス描画の高速化",
         "Automatic": "自動",
         "Hardware": "ハードウェアアクセラレーション",
-        "Software": "ソフトウェア描画"
+        "HardwareCompatibility": "ハードウェアアクセラレーション（互換 1）",
+        "Software": "ソフトウェア描画",
+        "Info": "描画がカクつく場合は、互換モードまたはソフトウェア描画に切り替えてみてください。"
       },
       "AdapterPreference":
       {

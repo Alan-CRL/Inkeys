@@ -3144,7 +3144,7 @@ namespace Inkeys::Drawing::Draw3
 			const bool rendererReady = preserveDeviceResources
 				? renderer->CreateSizeDependentResources(swapChain.Get(), width, height)
 				: renderer->Init(graphics->device.Get(), graphics->context.Get(), swapChain.Get(), width, height,
-					graphics->driverType, options.enableZhaoxinCompatibility);
+					graphics->driverType, options.enableZhaoxinCompatibility, options.forceCompatibleUpload);
 			if (!rendererReady)
 			{
 				const DWORD initializeError = GetLastError();

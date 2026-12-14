@@ -109,6 +109,8 @@ export namespace Inkeys::Drawing::Draw3
 		bool allowWarpFallback = true;
 		GraphicsAdapterPreference adapterPreference = GraphicsAdapterPreference::Automatic;
 		bool enableZhaoxinCompatibility = true;
+		// 兼容一：实际为硬件设备时不看厂商，强制使用兼容上传。
+		bool forceCompatibleUpload = false;
 		// 仅对取得帧延迟句柄的 DComp waitable 交换链生效；关闭时保留标志但不等待。
 		bool enableWaitableWait = true;
 		// ULW 主画布异步读回（最多领先一帧）、提交不超过刷新率；关闭 = 同步读回、不节流、不对齐。

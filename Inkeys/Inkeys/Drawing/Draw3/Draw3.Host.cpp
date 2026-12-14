@@ -4130,6 +4130,7 @@ namespace Inkeys::Drawing::Draw3
 			presentationOptions.adapterPreference =
 				static_cast<GraphicsAdapterPreference>(startOptions.adapterPreference);
 			presentationOptions.enableZhaoxinCompatibility = startOptions.enableZhaoxinCompatibility;
+			presentationOptions.forceCompatibleUpload = startOptions.forceCompatibleUpload;
 			presentationOptions.enableWaitableWait = startOptions.enableWaitableWait;
 			presentationOptions.enableUlwAsyncReadback = startOptions.enableUlwAsyncReadback;
 			presentationOptions.enableUlwCompositionAlign = startOptions.enableUlwCompositionAlign;

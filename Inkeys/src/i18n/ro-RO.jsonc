@@ -1164,7 +1164,9 @@
         "N": "Accelerarea randării pânzei",
         "Automatic": "Automat",
         "Hardware": "Accelerare hardware",
-        "Software": "Randare software"
+        "HardwareCompatibility": "Accelerare hardware (compatibilitate 1)",
+        "Software": "Randare software",
+        "Info": "Dacă desenarea sacadează, încercați modul de compatibilitate sau randarea software."
       },
       "AdapterPreference":
       {

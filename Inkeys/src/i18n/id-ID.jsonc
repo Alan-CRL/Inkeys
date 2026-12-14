@@ -1164,7 +1164,9 @@
         "N": "Akselerasi perenderan kanvas",
         "Automatic": "Otomatis",
         "Hardware": "Akselerasi perangkat keras",
-        "Software": "Perenderan perangkat lunak"
+        "HardwareCompatibility": "Akselerasi perangkat keras (kompatibilitas 1)",
+        "Software": "Perenderan perangkat lunak",
+        "Info": "Jika menggambar tersendat, coba beralih ke mode kompatibilitas atau perenderan perangkat lunak."
       },
       "AdapterPreference":
       {

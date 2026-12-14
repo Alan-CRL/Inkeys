@@ -158,9 +158,20 @@ namespace Inkeys::UI::Setting::Design
 	InlineRowContent InlineCheckboxes(const char* id, std::vector<CheckboxSpec> items,
 		const char* visibilityId = nullptr, bool visible = true);
 	// 把两块内联区上下叠放，中间画一条分割线；显隐动画由这里的 visibilityId 统一控制，
-	// 收起期间整块禁交互。两块内容自身不要再传 visibilityId。
+	// 收起期间整块禁交互。upper 不要再传 visibilityId；整块无 visibilityId 时，lower 可传
+	// visibilityId/visible 让“分割线 + 下半块”单独收起，上半块常驻；该 visibilityId 在当前页内须唯一（动画进度按它索引）。
 	InlineRowContent InlineStack(InlineRowContent upper, InlineRowContent lower,
 		const char* visibilityId = nullptr, bool visible = true);
+	// 父行下方“标题 + 说明 + i 提示 + 右侧开关”内联项，开关与状态文字同 ToggleRow；
+	// visibilityId 非空时随 visible 条件收起。返回值引用的参数须存活到对应行提交结束。
+	InlineRowContent InlineToggle(const char* id, const char* title, const char* description, const char* note,
+		bool& value, bool& changed, const char* visibilityId = nullptr, bool visible = true);
+	// 内联区里的一段蓝色 i 提示（与 InfoText 同样式），常驻显示。返回值引用的文字须存活到对应行提交结束。
+	InlineRowContent InlineInfo(const char* text);
+	// 并联卡片：count 行完整设置行（SettingRow 及 ComboRow/ToggleRow 等）上下叠放在同一张卡片里，
+	// 行间 1 物理像素横向分割线，组内不留行间距，整组作为一个页面入场块。须成对调用且恰好提交 count 行，不嵌套。
+	void BeginRowGroup(const char* id, int count);
+	void EndRowGroup();
 	struct PreviewSelectorItem
 	{
 		std::string label;
@@ -177,7 +188,7 @@ namespace Inkeys::UI::Setting::Design
 	InlineRowContent InlinePreviewSelector(const char* id, std::vector<PreviewSelectorGroup> groups);
 	bool ComboRow(const char* id, const char* title, const char* description,
 		const char* glyph, int& value, const std::vector<std::string>& items, const char* note = nullptr, bool showNoteIcon = true,
-		bool keepNoteAsInfo = false, int disabledItem = -1);
+		bool keepNoteAsInfo = false, int disabledItem = -1, const InlineRowContent* inlineContent = nullptr);
 	// 与 ComboRow 相同，但在下拉框左侧预留一块预览区；preview 收到该区域的物理像素矩形。
 	bool ComboPreviewRow(const char* id, const char* title, const char* description,
 		const char* glyph, int& value, const std::vector<std::string>& items,

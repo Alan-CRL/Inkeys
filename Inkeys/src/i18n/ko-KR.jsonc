@@ -1164,7 +1164,9 @@
         "N": "캔버스 렌더링 가속",
         "Automatic": "자동",
         "Hardware": "하드웨어 가속",
-        "Software": "소프트웨어 렌더링"
+        "HardwareCompatibility": "하드웨어 가속(호환 1)",
+        "Software": "소프트웨어 렌더링",
+        "Info": "그리기가 끊기면 호환 모드나 소프트웨어 렌더링으로 전환해 보세요."
       },
       "AdapterPreference":
       {

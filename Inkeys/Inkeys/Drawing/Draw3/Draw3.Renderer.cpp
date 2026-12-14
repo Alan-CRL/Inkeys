@@ -76,10 +76,12 @@ namespace Inkeys::Drawing::Draw3
 
 	namespace
 	{
-		constexpr bool UseZhaoxinDefaultUpload(bool enabled, D3D_DRIVER_TYPE driver,
+		// 兼容一（forced）对任意硬件设备生效，不看厂商；兆芯开关只对实际为兆芯的硬件设备生效。WARP 一律不用。
+		constexpr bool UseCompatibleDefaultUpload(bool zhaoxinEnabled, bool forced, D3D_DRIVER_TYPE driver,
 			bool identityAvailable, UINT vendor) noexcept
 		{
-			return enabled && driver == D3D_DRIVER_TYPE_HARDWARE && identityAvailable && vendor == 0x1D17;
+			if (driver != D3D_DRIVER_TYPE_HARDWARE) return false;
+			return forced || (zhaoxinEnabled && identityAvailable && vendor == 0x1D17);
 		}
 
 		struct ShaderBlob
@@ -1338,7 +1340,7 @@ namespace Inkeys::Drawing::Draw3
 	}
 
 	bool InkRenderer::Init(ID3D11Device* inDevice, ID3D11DeviceContext* inContext, IDXGISwapChain1* swapChain, UINT width, UINT height, D3D_DRIVER_TYPE driver,
-		bool enableZhaoxinCompatibility)
+		bool enableZhaoxinCompatibility, bool forceCompatibleUpload)
 	{
 		device = inDevice; // 渲染器只借用外部统一创建的 D3D 设备。
 		context = inContext;
@@ -1371,15 +1373,16 @@ namespace Inkeys::Drawing::Draw3
 		const HRESULT adapterResult = adapter ? adapter->GetDesc(&adapterDescription) : E_NOINTERFACE;
 		const bool adapterIdentityAvailable = SUCCEEDED(adapterResult);
 		// 按实际绘图 GPU 选择，不把兆芯 CPU + 其他显卡误判为兼容设备。
-		useDefaultStructuredUpload_ = UseZhaoxinDefaultUpload(enableZhaoxinCompatibility,
+		useDefaultStructuredUpload_ = UseCompatibleDefaultUpload(enableZhaoxinCompatibility, forceCompatibleUpload,
 			driver, adapterIdentityAvailable, adapterDescription.VendorId);
 		{
 			// 每次设备初始化记一条：用于统计有多少设备落在“整屏清除”一档（无 ClearView 能力）。
 			char message[160] = {};
 			std::snprintf(message, sizeof(message),
-				"Draw3 操作层局部清除：ClearView=%d options=%d driver=%d vendor=0x%04X",
+				"Draw3 操作层局部清除：ClearView=%d options=%d driver=%d vendor=0x%04X compatibleUpload=%d forced=%d",
 				context1_ ? 1 : 0, deviceOptionsAvailable ? 1 : 0, static_cast<int>(driver),
-				adapterIdentityAvailable ? static_cast<unsigned int>(adapterDescription.VendorId) : 0u);
+				adapterIdentityAvailable ? static_cast<unsigned int>(adapterDescription.VendorId) : 0u,
+				useDefaultStructuredUpload_ ? 1 : 0, forceCompatibleUpload ? 1 : 0);
 			(void)Inkeys::Log::TryWrite(Inkeys::Log::Level::Info, Inkeys::Log::Module::Draw3, std::nullopt, message);
 		}
 		if (!CreateSizeDependentResources(swapChain, width, height)) return false;
@@ -3439,11 +3442,15 @@ namespace Inkeys::Drawing::Draw3
 				if (!condition) { ++failures; std::fprintf(stderr, "[Draw3Upload] FAIL %s\n", name); }
 				return condition;
 			};
-			check(UseZhaoxinDefaultUpload(true, D3D_DRIVER_TYPE_HARDWARE, true, 0x1D17) &&
-				!UseZhaoxinDefaultUpload(false, D3D_DRIVER_TYPE_HARDWARE, true, 0x1D17) &&
-				!UseZhaoxinDefaultUpload(true, D3D_DRIVER_TYPE_WARP, true, 0x1D17) &&
-				!UseZhaoxinDefaultUpload(true, D3D_DRIVER_TYPE_HARDWARE, false, 0x1D17) &&
-				!UseZhaoxinDefaultUpload(true, D3D_DRIVER_TYPE_HARDWARE, true, 0x5143), "compatibility policy gates");
+			check(UseCompatibleDefaultUpload(true, false, D3D_DRIVER_TYPE_HARDWARE, true, 0x1D17) &&
+				!UseCompatibleDefaultUpload(false, false, D3D_DRIVER_TYPE_HARDWARE, true, 0x1D17) &&
+				!UseCompatibleDefaultUpload(true, false, D3D_DRIVER_TYPE_WARP, true, 0x1D17) &&
+				!UseCompatibleDefaultUpload(true, false, D3D_DRIVER_TYPE_HARDWARE, false, 0x1D17) &&
+				!UseCompatibleDefaultUpload(true, false, D3D_DRIVER_TYPE_HARDWARE, true, 0x5143) &&
+				// 兼容一：任意厂商或取不到身份的硬件设备都启用，WARP 仍不启用。
+				UseCompatibleDefaultUpload(false, true, D3D_DRIVER_TYPE_HARDWARE, true, 0x5143) &&
+				UseCompatibleDefaultUpload(false, true, D3D_DRIVER_TYPE_HARDWARE, false, 0) &&
+				!UseCompatibleDefaultUpload(true, true, D3D_DRIVER_TYPE_WARP, true, 0x1D17), "compatibility policy gates");
 			Microsoft::WRL::ComPtr<ID3D11Device> testDevice;
 			Microsoft::WRL::ComPtr<ID3D11DeviceContext> testContext;
 			constexpr D3D_FEATURE_LEVEL levels[] = { D3D_FEATURE_LEVEL_11_0 };

@@ -1164,7 +1164,9 @@
         "N": "Accélération du rendu du canevas",
         "Automatic": "Automatique",
         "Hardware": "Accélération matérielle",
-        "Software": "Rendu logiciel"
+        "HardwareCompatibility": "Accélération matérielle (compatibilité 1)",
+        "Software": "Rendu logiciel",
+        "Info": "Si le tracé saccade, essayez de passer au mode de compatibilité ou au rendu logiciel."
       },
       "AdapterPreference":
       {

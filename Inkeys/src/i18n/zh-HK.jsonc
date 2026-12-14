@@ -1164,7 +1164,9 @@
         "N": "畫布渲染加速",
         "Automatic": "自動",
         "Hardware": "硬件加速",
-        "Software": "軟件加速"
+        "HardwareCompatibility": "硬件加速（兼容一）",
+        "Software": "軟件加速",
+        "Info": "若繪製時出現卡頓，可嘗試切換至兼容模式或軟件加速。"
       },
       "AdapterPreference":
       {

@@ -349,11 +349,13 @@ namespace Inkeys::Drawing::Draw3
 		std::size_t runtimeMetricsMaximumSamples = 32768;
 		// 启动时按值捕获；呈现回退与设备丢失后的恢复沿用本代偏好。
 		bool enableHardwareAcceleration = true;
-		// 硬件设备创建失败时是否回退 WARP；“硬件加速”档为 false。
+		// 硬件设备创建失败时是否回退 WARP；产品各硬件档均为 true（2026-12-14 起），测试可关闭。
 		bool allowWarpFallback = true;
 		// 硬件加速可用时的适配器偏好：0 自动 / 1 优先核显 / 2 优先独显（GraphicsAdapterPreference）。
 		std::uint8_t adapterPreference = 0;
 		bool enableZhaoxinCompatibility = true;
+		// “硬件加速（兼容一）”：实际为硬件设备时不看厂商，强制使用兆芯兼容上传。
+		bool forceCompatibleUpload = false;
 		// DComp waitable 交换链是否在帧开头等待帧延迟句柄；关闭时保留标志但不等待。
 		bool enableWaitableWait = true;
 		// ULW 主画布异步读回（最多领先一帧、提交不超过刷新率）；关闭 = 同步读回。

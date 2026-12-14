@@ -1164,7 +1164,9 @@
         "N": "Aceleración de renderizado del lienzo",
         "Automatic": "Automático",
         "Hardware": "Aceleración por hardware",
-        "Software": "Renderizado por software"
+        "HardwareCompatibility": "Aceleración por hardware (compatibilidad 1)",
+        "Software": "Renderizado por software",
+        "Info": "Si el dibujo se entrecorta, prueba a cambiar al modo de compatibilidad o al renderizado por software."
       },
       "AdapterPreference":
       {

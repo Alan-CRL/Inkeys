@@ -1164,7 +1164,9 @@
         "N": "Tăng tốc kết xuất trang vẽ",
         "Automatic": "Tự động",
         "Hardware": "Tăng tốc phần cứng",
-        "Software": "Kết xuất phần mềm"
+        "HardwareCompatibility": "Tăng tốc phần cứng (tương thích 1)",
+        "Software": "Kết xuất phần mềm",
+        "Info": "Nếu nét vẽ bị giật, hãy thử chuyển sang chế độ tương thích hoặc kết xuất phần mềm."
       },
       "AdapterPreference":
       {

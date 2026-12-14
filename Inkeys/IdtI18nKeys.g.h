@@ -1167,7 +1167,9 @@ inline constexpr struct I18nKeyRoot
                 const char* N = "SettingsUI/Performance/RenderAcceleration/N";
                 const char* Automatic = "SettingsUI/Performance/RenderAcceleration/Automatic";
                 const char* Hardware = "SettingsUI/Performance/RenderAcceleration/Hardware";
+                const char* HardwareCompatibility = "SettingsUI/Performance/RenderAcceleration/HardwareCompatibility";
                 const char* Software = "SettingsUI/Performance/RenderAcceleration/Software";
+                const char* Info = "SettingsUI/Performance/RenderAcceleration/Info";
             } RenderAcceleration{};
             struct Node__SettingsUI__Performance__AdapterPreference
             {

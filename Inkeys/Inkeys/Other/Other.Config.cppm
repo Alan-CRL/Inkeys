@@ -110,8 +110,9 @@ export namespace Inkeys
 
 	enum class Draw3PresentationPreference { Automatic, DirectComposition, Win7Dwm, Ulw };
 	enum class Draw3InputPreference { Automatic, RealTimeStylus, Pointer, MouseCompatibility };
-	// 自动：硬件优先、失败回退 WARP；硬件加速：只用硬件、失败不回退；软件加速：直接使用 WARP。
-	enum class Draw3RenderAccelerationPreference { Automatic, Hardware, Software };
+	// 自动 / 硬件加速 / 兼容一：硬件优先、失败回退 WARP；兼容一另对硬件设备强制兼容上传；软件加速：直接使用 WARP。
+	// 存储值固定：兼容一追加为 3，下拉显示顺序由设置页映射（自动/硬件/兼容一/软件）。
+	enum class Draw3RenderAccelerationPreference { Automatic, Hardware, Software, HardwareCompatibility };
 	// 硬件加速可用时的适配器偏好：自动（主显示器适配器优先，再按枚举顺序）、优先核显、优先独显。
 	enum class Draw3AdapterPreference { Automatic, Integrated, Discrete };
 

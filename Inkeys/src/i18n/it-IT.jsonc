@@ -1164,7 +1164,9 @@
         "N": "Accelerazione rendering della tela",
         "Automatic": "Automatico",
         "Hardware": "Accelerazione hardware",
-        "Software": "Rendering software"
+        "HardwareCompatibility": "Accelerazione hardware (compatibilità 1)",
+        "Software": "Rendering software",
+        "Info": "Se il disegno scatta, prova a passare alla modalità compatibilità o al rendering software."
       },
       "AdapterPreference":
       {

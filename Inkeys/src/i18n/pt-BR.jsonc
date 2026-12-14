@@ -1164,7 +1164,9 @@
         "N": "Aceleração de renderização da tela",
         "Automatic": "Automático",
         "Hardware": "Aceleração por hardware",
-        "Software": "Renderização por software"
+        "HardwareCompatibility": "Aceleração por hardware (compatibilidade 1)",
+        "Software": "Renderização por software",
+        "Info": "Se o desenho travar, tente mudar para o modo de compatibilidade ou para a renderização por software."
       },
       "AdapterPreference":
       {

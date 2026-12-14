@@ -295,7 +295,7 @@ export namespace Inkeys::Drawing::Draw3
 	class InkRenderer
 	{
 	public:
-		// 兆芯兼容上传是否实际生效（开关开启且为兆芯硬件设备）；设备性能签名只记生效值。
+		// 兼容上传是否实际生效（兆芯开关且为兆芯硬件设备，或兼容一下的任意硬件设备）；设备性能签名只记生效值。
 		bool UsesZhaoxinCompatibleUpload() const noexcept { return useDefaultStructuredUpload_; }
 
 		Microsoft::WRL::ComPtr<ID3D11Device> device;
@@ -621,9 +621,9 @@ export namespace Inkeys::Drawing::Draw3
 		void ReleaseResources();
 		// 调整交换链和三层画布尺寸，并保留左上角交集内容。
 		bool Resize(IDXGISwapChain1* swapChain, UINT width, UINT height);
-		// 初始化渲染器及其固定资源。
+		// 初始化渲染器及其固定资源。forceCompatibleUpload 对应“硬件加速（兼容一）”：硬件设备上不看厂商启用兼容上传。
 		bool Init(ID3D11Device* inDevice, ID3D11DeviceContext* inContext, IDXGISwapChain1* swapChain, UINT width, UINT height, D3D_DRIVER_TYPE driver,
-			bool enableZhaoxinCompatibility);
+			bool enableZhaoxinCompatibility, bool forceCompatibleUpload = false);
 
 	private:
 		// 与设备同寿命的独立 shader/b4，以及按当前目标尺寸惰性分配的操作层。

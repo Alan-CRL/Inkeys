@@ -1164,7 +1164,9 @@
         "N": "Canvas rendering acceleration",
         "Automatic": "Automatic",
         "Hardware": "Hardware acceleration",
-        "Software": "Software rendering"
+        "HardwareCompatibility": "Hardware acceleration (Compatibility 1)",
+        "Software": "Software rendering",
+        "Info": "If drawing stutters, try switching to compatibility mode or software rendering."
       },
       "AdapterPreference":
       {

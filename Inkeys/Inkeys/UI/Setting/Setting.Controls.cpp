@@ -114,6 +114,10 @@ namespace Inkeys::UI::Setting::Design
 		int pageMotionDepth = 0, conditionalMotionDepth = 0;
 		bool pageMotionUserScroll = false;
 		std::vector<PageBlockScope> cardMotionScopes;
+		// 并联卡片：组内行数与已提交行数；整组共用一个页面入场块。
+		struct RowGroupState { int count = 0, index = 0; };
+		RowGroupState rowGroup;
+		std::vector<PageBlockScope> rowGroupMotionScopes;
 		std::vector<ImGuiID> conditionalMotionParents;
 		// 本帧并入父列表的child命令index区间；外层块位移时同步平移这些原child裁剪。
 		struct MergedDrawRange { ImDrawList* list; unsigned begin, end; };
@@ -352,6 +356,36 @@ namespace Inkeys::UI::Setting::Design
 			// 内容卡沿用普通设置行的铺满背景和 1 物理像素描边，圆角仍由各自布局决定。
 			draw->AddRectFilled(origin, bottom, fill, rounding);
 			draw->AddRect(origin, bottom, border, rounding);
+		}
+
+		void DrawGroupedCardSurface(ImDrawList* draw, const ImVec2& origin, const ImVec2& bottom,
+			ImU32 fill, ImU32 border, float rounding, bool first, bool last)
+		{
+			const ImDrawFlags corners = first && last ? ImDrawFlags_RoundCornersAll : first ? ImDrawFlags_RoundCornersTop
+				: last ? ImDrawFlags_RoundCornersBottom : ImDrawFlags_RoundCornersNone;
+			draw->AddRectFilled(origin, bottom, fill, rounding, corners);
+			// 首行画完整描边，其下边即与下一行的分割线；后续行省去上边，避免与上一行下边叠成 2 像素或加深半透明描边。
+			if (first)
+			{
+				draw->AddRect(origin, bottom, border, rounding, corners);
+				return;
+			}
+			// 半像素偏移与 AddRect 一致，左右边与上一行描边对齐。
+			const float left = origin.x + 0.5F, right = bottom.x - 0.5F, lower = bottom.y - 0.5F;
+			const float radius = last ? (std::min)(rounding, (std::min)(right - left, lower - origin.y) * 0.5F) : 0.0F;
+			draw->PathLineTo({ right, origin.y });
+			if (radius >= 0.5F)
+			{
+				draw->PathArcToFast({ right - radius, lower - radius }, radius, 0, 3);
+				draw->PathArcToFast({ left + radius, lower - radius }, radius, 3, 6);
+			}
+			else
+			{
+				draw->PathLineTo({ right, lower });
+				draw->PathLineTo({ left, lower });
+			}
+			draw->PathLineTo({ left, origin.y });
+			draw->PathStroke(border, ImDrawFlags_None, 1.0F);
 		}
 
 		ImVec2 ResolveButtonSize(const char* label, const ImVec2& size)
@@ -1100,6 +1134,11 @@ namespace Inkeys::UI::Setting::Design
 		bool keepNoteAsInfo)
 	{
 		PageBlockScope motion(id);
+		// 并联卡片内的位置：非末行不留行间距，下一行紧贴其下边开始。
+		const bool grouped = rowGroup.count > 0;
+		const bool groupFirst = !grouped || rowGroup.index == 0;
+		const bool groupLast = !grouped || rowGroup.index + 1 >= rowGroup.count;
+		if (grouped) ++rowGroup.index;
 		// 只有普通说明之外的补充才画 i；单独一段前提仍按原说明排版和着色。
 		// 调用方显式要求时（如仅需“重启生效”提示的底层选项），无说明也保留 i 提示样式。
 		if (!keepNoteAsInfo && (!description || !*description) && note && *note)
@@ -1168,10 +1207,16 @@ namespace Inkeys::UI::Setting::Design
 		const float headerHeight = inlineContent && inlineContent->visibilityId
 			? std::round(origin.y + Pixels(row.height)) - origin.y : Pixels(row.height);
 		const float fullHeight = headerHeight + occupiedInlineHeight;
-		ImGui::Dummy({ width, inlineContent ? fullHeight + Pixels(RowGap) : Pixels(row.height + RowGap) });
+		// 组内行下边取整到物理像素，相邻两行共用同一条分割线位置；占位也登记到这条整数下边，
+		// 避免下边进位后结束游标越过 ItemSize 登记的边界（子窗口末项 EndChild 断言）。
+		const float rowBottom = grouped ? std::round(origin.y + fullHeight) : origin.y + fullHeight;
+		const float groupedHeight = rowBottom - origin.y;
+		ImGui::Dummy({ width, grouped ? groupedHeight + (groupLast ? Pixels(RowGap) : 0.0F)
+			: inlineContent ? fullHeight + Pixels(RowGap) : Pixels(row.height + RowGap) });
 		ImDrawList* draw = ImGui::GetWindowDrawList();
-		const ImVec2 bottom(origin.x + width, origin.y + fullHeight);
-		DrawCardSurface(draw, origin, bottom, fill, border, Pixels(4.0F));
+		const ImVec2 bottom(origin.x + width, rowBottom);
+		if (grouped) DrawGroupedCardSurface(draw, origin, bottom, fill, border, Pixels(4.0F), groupFirst, groupLast);
+		else DrawCardSurface(draw, origin, bottom, fill, border, Pixels(4.0F));
 		TextAt(title, { origin.x + Pixels(row.title.left), origin.y + Pixels(row.title.top) },
 			Pixels(row.title.Width()));
 		TextAt(description, { origin.x + Pixels(row.description.left), origin.y + Pixels(row.description.top) },
@@ -1219,11 +1264,11 @@ namespace Inkeys::UI::Setting::Design
 			}
 			else renderInline();
 		}
-		// 视口上方的条件高度变化会同步重基准布局，结束游标不能覆盖这次补偿。
-		const float conditionalOffset = inlineContent && inlineContent->visibilityId
+		// 视口上方的条件高度变化会同步重基准布局，结束游标不能覆盖这次补偿（内联区内部的条件块同理）。
+		const float conditionalOffset = inlineContent
 			? ImGui::GetCurrentWindow()->DC.CursorStartPos.y - initialCursorStartY : 0.0F;
 		// ItemSize 会截到物理像素；结束游标使用同一取整，避免分数 DPI 多出半像素。
-		ImGui::SetCursorScreenPos({ origin.x, std::floor(bottom.y + Pixels(RowGap)) + conditionalOffset });
+		ImGui::SetCursorScreenPos({ origin.x, (groupLast ? std::floor(bottom.y + Pixels(RowGap)) : bottom.y) + conditionalOffset });
 	}
 
 	bool ToggleAction(const LayoutRect& bounds, bool& value)
@@ -2036,6 +2081,21 @@ namespace Inkeys::UI::Setting::Design
 		cardMotionScopes.pop_back();
 	}
 
+	void BeginRowGroup(const char* id, int count)
+	{
+		IM_ASSERT(rowGroup.count == 0 && count > 0);
+		// 整组一个入场块：组内各行的块作用域因嵌套而不生效，两行一起位移和渐显，不会在入场时拆开。
+		rowGroupMotionScopes.emplace_back(id);
+		rowGroup = { (std::max)(1, count), 0 };
+	}
+
+	void EndRowGroup()
+	{
+		IM_ASSERT(rowGroup.count > 0 && rowGroup.index == rowGroup.count);
+		rowGroup = {};
+		rowGroupMotionScopes.pop_back();
+	}
+
 	void CheckboxGroup(const char* id, const char* title, const char* glyph,
 		std::initializer_list<CheckboxSpec> items)
 	{
@@ -2225,20 +2285,93 @@ namespace Inkeys::UI::Setting::Design
 	{
 		InlineRowContent content;
 		content.visibilityId = visibilityId; content.visible = visible;
-		// 分割线上下各留一个控件间距。
+		// 分割线上下各留一个控件间距；下半块可单独收起时，“分割线 + 下半块”按同一条件进度计高。
 		content.height = [upper, lower](float width)
 		{
-			return upper.height(width) + Pixels(ControlSpacing) * 2.0F + 1.0F + lower.height(width);
+			const float lowerHeight = Pixels(ControlSpacing) * 2.0F + 1.0F + lower.height(width);
+			if (!lower.visibilityId) return upper.height(width) + lowerHeight;
+			// 与渲染时 ConditionalBlock 使用同一 ID 栈与路由键，测高和裁剪取同一进度。
+			const ImGuiID local = ImGui::GetID(lower.visibilityId);
+			const ImGuiID key = activePageMotion ? ImHashData(&activePageMotion->route, sizeof(activePageMotion->route), local) : 0;
+			const auto* condition = PrepareConditionalMotion(key, lower.visible);
+			return upper.height(width) + (condition ? std::round(lowerHeight * condition->reveal.value)
+				: lower.visible ? lowerHeight : 0.0F);
 		};
 		content.render = [upper, lower, visible](const LayoutRect& bounds)
 		{
 			const float upperHeight = upper.height(bounds.Width());
-			const float line = bounds.top + upperHeight + Pixels(ControlSpacing);
+			const float lowerTop = bounds.top + upperHeight;
+			const auto renderLower = [&]
+			{
+				const float line = lowerTop + Pixels(ControlSpacing);
+				const float lowerHeight = lower.height(bounds.Width());
+				ImGui::GetWindowDrawList()->AddLine({ bounds.left, line }, { bounds.right, line }, GetPalette().stroke, 1);
+				lower.render({ bounds.left, line + 1.0F + Pixels(ControlSpacing), bounds.right, line + 1.0F + Pixels(ControlSpacing) + lowerHeight });
+				return line + 1.0F + Pixels(ControlSpacing) + lowerHeight;
+			};
 			ImFluent::BeginDisabled(!visible); // 收起动画期间保留显示但不可交互。
-			upper.render({ bounds.left, bounds.top, bounds.right, bounds.top + upperHeight });
-			ImGui::GetWindowDrawList()->AddLine({ bounds.left, line }, { bounds.right, line }, GetPalette().stroke, 1);
-			lower.render({ bounds.left, line + 1.0F + Pixels(ControlSpacing), bounds.right, bounds.bottom });
+			upper.render({ bounds.left, bounds.top, bounds.right, lowerTop });
+			if (!lower.visibilityId) renderLower();
+			else
+			{
+				// 条件块按游标测量完整高度，再裁剪到当前进度；收起期间禁交互、不产生事件。
+				ImGui::SetCursorScreenPos({ bounds.left, lowerTop });
+				if (ConditionalBlock block{ lower.visibilityId, lower.visible }; block)
+					ImGui::SetCursorScreenPos({ bounds.left, renderLower() });
+			}
 			ImFluent::EndDisabled();
+		};
+		return content;
+	}
+
+	InlineRowContent InlineToggle(const char* id, const char* title, const char* description, const char* note,
+		bool& value, bool& changed, const char* visibilityId, bool visible)
+	{
+		InlineRowContent content;
+		content.visibilityId = visibilityId; content.visible = visible;
+		// 右侧开关与状态文字宽度同 ToggleRow；文字列与操作区之间留 16 DIP，说明与 i 提示之间留 4 DIP（同 SettingRow）。
+		const auto actionWidth = [] { return (std::max)(TextWidth(stateOn.c_str()), TextWidth(stateOff.c_str())) + Pixels(52.0F); };
+		const auto textWidth = [actionWidth](float width) { return (std::max)(1.0F, width - actionWidth() - Pixels(16.0F)); };
+		const auto noteGap = [description, note] { return description && *description && note && *note ? Pixels(4.0F) : 0.0F; };
+		content.height = [title, description, note, textWidth, noteGap](float width)
+		{
+			const float text = textWidth(width);
+			const float height = TextHeight(title, text) + TextHeight(description, text, ImFluentTextStyle_Caption)
+				+ noteGap() + InfoTextHeight(note, text, ImFluentTextStyle_Caption);
+			return (std::max)(height, Pixels(20.0F));
+		};
+		content.render = [id, title, description, note, &value, &changed, visible, actionWidth, textWidth, noteGap](const LayoutRect& bounds)
+		{
+			const float text = textWidth(bounds.Width());
+			ImGui::PushID(id);
+			// 与 SettingRow 同一提交标记，内联项也可按稳定 ID 判断本帧是否真实提交。
+			ImGui::GetStateStorage()->SetInt(ImGui::GetID("##description-frame"), ImGui::GetFrameCount());
+			float y = bounds.top;
+			TextAt(title, { bounds.left, y }, text);
+			y += TextHeight(title, text);
+			TextAt(description, { bounds.left, y }, text, ImFluentTextStyle_Caption, TextSecondary);
+			y += TextHeight(description, text, ImFluentTextStyle_Caption) + noteGap();
+			InfoTextAt(note, { bounds.left, y }, text, ImFluentTextStyle_Caption);
+			// 开关在内联区高度内垂直居中，状态文字在开关左侧，与 ToggleRow 一致。
+			const float width = actionWidth(), center = bounds.top + bounds.Height() * 0.5F;
+			const LayoutRect action{ bounds.right - width, center - Pixels(10.0F), bounds.right, center + Pixels(10.0F) };
+			const float labelWidth = width - Pixels(52.0F);
+			ImFluent::BeginDisabled(!visible); // 收起动画期间保留显示但不可交互。
+			if (ToggleAction(action, value)) changed = true;
+			ImFluent::EndDisabled();
+			TextAt(value ? stateOn.c_str() : stateOff.c_str(), { action.left, action.top }, labelWidth);
+			ImGui::PopID();
+		};
+		return content;
+	}
+
+	InlineRowContent InlineInfo(const char* text)
+	{
+		InlineRowContent content;
+		content.height = [text](float width) { return InfoTextHeight(text, width, ImFluentTextStyle_Caption); };
+		content.render = [text](const LayoutRect& bounds)
+		{
+			InfoTextAt(text, { bounds.left, bounds.top }, bounds.Width(), ImFluentTextStyle_Caption);
 		};
 		return content;
 	}
@@ -2331,7 +2464,7 @@ namespace Inkeys::UI::Setting::Design
 
 	bool ComboRow(const char* id, const char* title, const char* description,
 		const char* glyph, int& value, const std::vector<std::string>& items, const char* note, bool showNoteIcon,
-		bool keepNoteAsInfo, int disabledItem)
+		bool keepNoteAsInfo, int disabledItem, const InlineRowContent* inlineContent)
 	{
 		float width = 160.0F;
 		for (const auto& item : items)
@@ -2339,7 +2472,7 @@ namespace Inkeys::UI::Setting::Design
 		bool changed = false;
 		SettingRow(id, title, description, glyph, (std::min)(320.0F, width), ControlHeight,
 			[&](const LayoutRect&) { changed = ComboBox("##select", &value, items, nullptr, 0, disabledItem); }, Card, Stroke, 0, IM_COL32_WHITE, false, note, showNoteIcon,
-			nullptr, keepNoteAsInfo);
+			inlineContent, keepNoteAsInfo);
 		return changed;
 	}
 

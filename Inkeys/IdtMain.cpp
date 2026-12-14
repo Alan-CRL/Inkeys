@@ -1202,8 +1202,8 @@ namespace
 				std::fputs("[ConfigBoundary] FAIL: Draw3 device preferences did not default to automatic/compatible\n", stderr);
 				return 1;
 			}
-			// 画布渲染加速三档：自动 / 硬件加速 / 软件加速。
-			for (const int acceleration : { 0, 1, 2 })
+			// 画布渲染加速四档：自动 / 硬件加速 / 软件加速 / 硬件加速（兼容一）。
+			for (const int acceleration : { 0, 1, 2, 3 })
 				for (const bool compatibility : { false, true })
 				{
 					deviceDefaults.Experimental.Inkeys3.Draw3.RenderAcceleration = acceleration;
@@ -1230,8 +1230,8 @@ namespace
 					if (uploadInfo.find("RenderAcceleration") != std::string::npos ||
 						uploadInfo.find("EnableZhaoxinCompatibility") != std::string::npos) return 1;
 				}
-			// 加速档只接受精确整数 0..2；兆芯兼容只接受布尔值；非法值均回到默认。
-			const std::pair<const char*, const char*> invalidDeviceValues[]{ { "3", "0" }, { "-1", "1" },
+			// 加速档只接受精确整数 0..3；兆芯兼容只接受布尔值；非法值均回到默认。
+			const std::pair<const char*, const char*> invalidDeviceValues[]{ { "4", "0" }, { "-1", "1" },
 				{ "true", "\"false\"" }, { "\"1\"", "null" }, { "null", "{}" }, { "{}", "[]" }, { "[]", "0" } };
 			for (const auto& [acceleration, compatibility] : invalidDeviceValues)
 			{
@@ -4423,9 +4423,11 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 			using AccelerationPreference = Inkeys::Draw3RenderAccelerationPreference;
 			const auto acceleration = static_cast<AccelerationPreference>(
 				configOnce.Experimental.Inkeys3.Draw3.RenderAcceleration.load());
-			// 自动：硬件优先、失败回退 WARP；硬件加速：失败不回退；软件加速：直接 WARP。
+			// 自动 / 硬件加速 / 兼容一：硬件优先、失败回退 WARP（2026-12-14 起硬件加速也回退）；软件加速：直接 WARP。
 			draw3StartOptions.enableHardwareAcceleration = acceleration != AccelerationPreference::Software;
-			draw3StartOptions.allowWarpFallback = acceleration != AccelerationPreference::Hardware;
+			draw3StartOptions.allowWarpFallback = true;
+			// 兼容一：实际为硬件设备时不看厂商，强制使用兆芯那套兼容上传。
+			draw3StartOptions.forceCompatibleUpload = acceleration == AccelerationPreference::HardwareCompatibility;
 			// 适配器偏好只影响硬件尝试顺序；软件加速档直接 WARP，不读取它。
 			draw3StartOptions.adapterPreference = static_cast<std::uint8_t>(
 				configOnce.Experimental.Inkeys3.Draw3.AdapterPreference.load());

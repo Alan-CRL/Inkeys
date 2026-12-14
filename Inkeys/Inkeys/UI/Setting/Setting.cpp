@@ -5430,6 +5430,8 @@ SettingSessionCoroutine RunSettingSession()
 						if (events.clearRequested && !previewing) Inkeys::Drawing::Draw3::ProductHost().ClearDevicePerformance();
 					}
 					Design::SectionHeader(IA(I18nKey.SettingsUI.Performance.FrameRateSection).c_str());
+					// 界面帧率与画布帧率并联在同一张卡片里；两项各自的生效时机不变。
+					Design::BeginRowGroup("##frame-rate-group", 2);
 					int interfaceFrameIndex = Inkeys::config.UI.FrameRate.load() == 30 ? 0 : 1;
 					if (Design::ComboRow("##interface-frame-rate", IA(I18nKey.SettingsUI.Performance.InterfaceFrameRate.N).c_str(),
 						IA(I18nKey.SettingsUI.Performance.InterfaceFrameRate.E).c_str(), "\ue9e0", interfaceFrameIndex,
@@ -5451,25 +5453,65 @@ SettingSessionCoroutine RunSettingSession()
 						Inkeys::config.Drawing.FrameRate = canvasFrameRates[canvasFrameIndex];
 						QueueConfigWrite();
 					}
+					Design::EndRowGroup();
 					Design::SectionHeader(IA(I18nKey.SettingsUI.Performance.RenderingSection).c_str());
 					// 启动偏好统一保存，运行中的画布继续使用已建立的设备与交换链。
 					auto& draw3Config = Inkeys::config.Experimental.Inkeys3.Draw3;
 					const auto& renderingText = I18nKey.SettingsUI.Performance;
 					// 只需提示重启生效的行也保留 i 样式，不把提示提升为说明文字。
 					const string restartRequired = IA(I18nKey.SettingsUI.Design.RestartRequired);
-					int acceleration = draw3Config.RenderAcceleration.load();
-					if (Design::ComboRow("##draw3-acceleration", IA(renderingText.RenderAcceleration.N).c_str(),
-						nullptr, "\uf359", acceleration,
-						{ IA(renderingText.RenderAcceleration.Automatic) + IA(I18nKey.SettingsUI.Design.RecommendedSuffix),
-							IA(renderingText.RenderAcceleration.Hardware), IA(renderingText.RenderAcceleration.Software) },
-						restartRequired.c_str(), true, true))
 					{
-						draw3Config.RenderAcceleration = acceleration;
-						QueueConfigWrite();
+						// 存储值固定（0 自动 / 1 硬件 / 2 软件 / 3 兼容一），下拉按 自动 / 硬件 / 兼容一 / 软件 显示。
+						using AccelerationPreference = Inkeys::Draw3RenderAccelerationPreference;
+						constexpr AccelerationPreference accelerationOrder[]{ AccelerationPreference::Automatic,
+							AccelerationPreference::Hardware, AccelerationPreference::HardwareCompatibility, AccelerationPreference::Software };
+						const int storedAcceleration = draw3Config.RenderAcceleration.load();
+						int accelerationIndex = 0;
+						for (int index = 0; index < 4; ++index)
+							if (static_cast<int>(accelerationOrder[index]) == storedAcceleration) accelerationIndex = index;
+						// 内联区：常驻 i 提示；兆芯开关只对自动/硬件加速有意义，兼容一（已强制兼容）与软件加速下收起并保留值。
+						const string accelerationInfo = IA(renderingText.RenderAcceleration.Info);
+						const string zhaoxinTitle = IA(I18nKey.SettingsUI.Experimental.Draw3.ZhaoxinCompatibility.N);
+						const string zhaoxinDescription = IA(I18nKey.SettingsUI.Experimental.Draw3.ZhaoxinCompatibility.E);
+						bool zhaoxinChanged = false;
+						const bool zhaoxinApplies = accelerationOrder[accelerationIndex] == AccelerationPreference::Automatic
+							|| accelerationOrder[accelerationIndex] == AccelerationPreference::Hardware;
+						const auto accelerationDetails = Design::InlineStack(Design::InlineInfo(accelerationInfo.c_str()),
+							Design::InlineToggle("##draw3-zhaoxin", zhaoxinTitle.c_str(), zhaoxinDescription.c_str(), restartRequired.c_str(),
+								Experimental.Inkeys3.EnableZhaoxinCompatibility, zhaoxinChanged, "##draw3-zhaoxin-visibility", zhaoxinApplies));
+						if (Design::ComboRow("##draw3-acceleration", IA(renderingText.RenderAcceleration.N).c_str(),
+							nullptr, "\uf359", accelerationIndex,
+							{ IA(renderingText.RenderAcceleration.Automatic) + IA(I18nKey.SettingsUI.Design.RecommendedSuffix),
+								IA(renderingText.RenderAcceleration.Hardware), IA(renderingText.RenderAcceleration.HardwareCompatibility),
+								IA(renderingText.RenderAcceleration.Software) },
+							restartRequired.c_str(), true, true, -1, &accelerationDetails))
+						{
+							draw3Config.RenderAcceleration = static_cast<int>(accelerationOrder[std::clamp(accelerationIndex, 0, 3)]);
+							QueueConfigWrite();
+						}
+						if (zhaoxinChanged)
+						{
+							Inkeys::config.Experimental.Inkeys3.Draw3.EnableZhaoxinCompatibility = Experimental.Inkeys3.EnableZhaoxinCompatibility;
+							QueueConfigWrite();
+						}
 					}
+					// GPU 偏好与 GPU 调度优先级并联在同一张卡片里；高性能档的黄色提示放在卡片上方。
 					// 适配器偏好只作用于硬件尝试顺序（软件加速档不读取）；按性能页约定不置灰。
+					// GPU 调度档位与电源节流即时生效：写入配置后立即应用到本进程，无需重启。
 					{
+						const auto applyProcessScheduling = [&draw3Config]()
+						{
+							(void)Inkeys::Helper::ApplyProcessScheduling(
+								Inkeys::Helper::NormalizeGpuSchedulingTier(draw3Config.GpuSchedulingPriority.load()),
+								draw3Config.DisablePowerThrottling.load());
+						};
 						const auto& adapterText = renderingText.AdapterPreference;
+						const auto& schedulingText = renderingText.GpuSchedulingPriority;
+						int schedulingTier = static_cast<int>(Inkeys::Helper::NormalizeGpuSchedulingTier(draw3Config.GpuSchedulingPriority.load()));
+						if (schedulingTier == static_cast<int>(Inkeys::Helper::GpuSchedulingTier::Performance))
+							Design::Notice("##gpu-scheduling-performance", IA(schedulingText.PerformanceNotice).c_str(), nullptr,
+								ImFluentInfoSeverity_Warning);
+						Design::BeginRowGroup("##gpu-group", 2);
 						int adapterPreference = draw3Config.AdapterPreference.load();
 						if (Design::ComboRow("##draw3-adapter-preference", IA(adapterText.N).c_str(),
 							IA(adapterText.E).c_str(), "\uf359", adapterPreference,
@@ -5480,20 +5522,6 @@ SettingSessionCoroutine RunSettingSession()
 							draw3Config.AdapterPreference = adapterPreference;
 							QueueConfigWrite();
 						}
-					}
-					// GPU 调度档位与电源节流即时生效：写入配置后立即应用到本进程，无需重启。
-					{
-						const auto applyProcessScheduling = [&draw3Config]()
-						{
-							(void)Inkeys::Helper::ApplyProcessScheduling(
-								Inkeys::Helper::NormalizeGpuSchedulingTier(draw3Config.GpuSchedulingPriority.load()),
-								draw3Config.DisablePowerThrottling.load());
-						};
-						const auto& schedulingText = renderingText.GpuSchedulingPriority;
-						int schedulingTier = static_cast<int>(Inkeys::Helper::NormalizeGpuSchedulingTier(draw3Config.GpuSchedulingPriority.load()));
-						if (schedulingTier == static_cast<int>(Inkeys::Helper::GpuSchedulingTier::Performance))
-							Design::Notice("##gpu-scheduling-performance", IA(schedulingText.PerformanceNotice).c_str(), nullptr,
-								ImFluentInfoSeverity_Warning);
 						const string schedulingInfo = IA(schedulingText.Info);
 						if (Design::ComboRow("##gpu-scheduling-priority", IA(schedulingText.N).c_str(), IA(schedulingText.E).c_str(),
 							"\uf359", schedulingTier,
@@ -5505,6 +5533,7 @@ SettingSessionCoroutine RunSettingSession()
 							applyProcessScheduling();
 							QueueConfigWrite();
 						}
+						Design::EndRowGroup();
 						bool disablePowerThrottling = draw3Config.DisablePowerThrottling.load();
 						if (Design::ToggleRow("##disable-power-throttling", IA(renderingText.PowerThrottling.N).c_str(),
 							IA(renderingText.PowerThrottling.E).c_str(), "\uf359", disablePowerThrottling))
@@ -5513,12 +5542,6 @@ SettingSessionCoroutine RunSettingSession()
 							applyProcessScheduling();
 							QueueConfigWrite();
 						}
-					}
-					if (Design::ToggleRow("##draw3-zhaoxin", IA(I18nKey.SettingsUI.Experimental.Draw3.ZhaoxinCompatibility.N).c_str(),
-						IA(I18nKey.SettingsUI.Experimental.Draw3.ZhaoxinCompatibility.E).c_str(), "\uf359", Experimental.Inkeys3.EnableZhaoxinCompatibility, restartRequired.c_str()))
-					{
-						Inkeys::config.Experimental.Inkeys3.Draw3.EnableZhaoxinCompatibility = Experimental.Inkeys3.EnableZhaoxinCompatibility;
-						QueueConfigWrite();
 					}
 
 					Design::SectionHeader(IA(renderingText.AdvancedSection).c_str());

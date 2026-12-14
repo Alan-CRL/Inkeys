@@ -1164,7 +1164,9 @@
         "N": "Tuval işleme hızlandırma",
         "Automatic": "Otomatik",
         "Hardware": "Donanım hızlandırma",
-        "Software": "Yazılımla işleme"
+        "HardwareCompatibility": "Donanım hızlandırma (uyumluluk 1)",
+        "Software": "Yazılımla işleme",
+        "Info": "Çizim takılıyorsa uyumluluk moduna veya yazılımla işlemeye geçmeyi deneyin."
       },
       "AdapterPreference":
       {

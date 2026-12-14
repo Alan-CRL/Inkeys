@@ -1164,7 +1164,9 @@
         "N": "Rendering-Beschleunigung der Zeichenfläche",
         "Automatic": "Automatisch",
         "Hardware": "Hardwarebeschleunigung",
-        "Software": "Softwarerendering"
+        "HardwareCompatibility": "Hardwarebeschleunigung (Kompatibilität 1)",
+        "Software": "Softwarerendering",
+        "Info": "Wenn das Zeichnen ruckelt, versuchen Sie den Kompatibilitätsmodus oder Softwarerendering."
       },
       "AdapterPreference":
       {

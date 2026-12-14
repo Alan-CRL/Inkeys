@@ -606,7 +606,7 @@ bool TryReadBarButtonSizeKind(const Json::Value& jsonValue, Inkeys::BarButtonSiz
 					const int maximum = presentation ? static_cast<int>(Inkeys::Draw3PresentationPreference::Ulw)
 						: path == "Experimental.Inkeys3.Draw3.InputMode" ? static_cast<int>(Inkeys::Draw3InputPreference::MouseCompatibility)
 						: path == "Experimental.Inkeys3.Draw3.AdapterPreference" ? static_cast<int>(Inkeys::Draw3AdapterPreference::Discrete)
-						: static_cast<int>(Inkeys::Draw3RenderAccelerationPreference::Software);
+						: static_cast<int>(Inkeys::Draw3RenderAccelerationPreference::HardwareCompatibility);
 					if (jsonValue)
 					{
 						const int candidate = ReadNarrowInt(*jsonValue);

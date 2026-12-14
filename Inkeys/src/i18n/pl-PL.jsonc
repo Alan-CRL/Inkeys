@@ -1164,7 +1164,9 @@
         "N": "Przyspieszanie renderowania płótna",
         "Automatic": "Automatyczny",
         "Hardware": "Przyspieszanie sprzętowe",
-        "Software": "Renderowanie programowe"
+        "HardwareCompatibility": "Przyspieszanie sprzętowe (zgodność 1)",
+        "Software": "Renderowanie programowe",
+        "Info": "Jeśli rysowanie się zacina, spróbuj przełączyć na tryb zgodności lub renderowanie programowe."
       },
       "AdapterPreference":
       {
