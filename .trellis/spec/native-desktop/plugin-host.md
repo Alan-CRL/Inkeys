@@ -299,7 +299,7 @@
 - 无界面：`InkeysHeadlessTests.exe --plugin-only`（清单、版本、ID、依赖顺序、目录表、暂存更新、故障守卫判定）。**先构建再跑**：不认识这个开关的旧测试程序会跑起整套默认用例。
 - 策略开关：`InkeysHeadlessTests.exe --plugin-only`（策略中心）；`Inkeys.exe --state-mode-production-test`（`plugin-annotation-entry-policy` 阶段，状态层各入口）；`--bar-eraser-offscreen-test`（P15：按钮外观与点击、白板实例）；`--plugin-host-test`（服务往返与停止后自动收回，示例的 `deny-annotation.flag`、`deny-button.flag`）。
 - 产品自检：`Inkeys.exe --plugin-host-test <示例插件的布局目录>`，示例在 SDK 仓库 `samples\cpp\Hello`，布局目录是 `out\Debug\example.hello`。输出用 `& exe … | Out-File` 或重定向取得。
-- 托管插件：同一入口对 SDK 仓库 `dotnet\samples\Hello` 的布局目录 `out\Debug\example.hello.csharp` 再跑一遍（复制到别处再测，目录里不放开关文件）；`fault-thread-throw.flag`、`fault-crash.flag` 各跑一次，后者之后不带开关再跑一次，看 `previous session` 一行把它列为禁用（见 3.10）。
+- 托管插件：同一入口对 SDK 仓库 `samples\csharp\Hello` 的布局目录 `out\Debug\example.hello.csharp` 再跑一遍（复制到别处再测，目录里不放开关文件）；`fault-thread-throw.flag`、`fault-crash.flag` 各跑一次，后者之后不带开关再跑一次，看 `previous session` 一行把它列为禁用（见 3.10）。
 - 手工：故障隔离（数据目录里放 `fault-crash.flag`）、快速失败（`fault-failfast.flag`）、退出卡住（`fault-shutdown-hang.flag`）、启动回调抛异常（`fault-startup-throw.flag`）。
 - 改动新文案后：`pwsh -ExecutionPolicy Bypass -File Scripts/i18n.ps1 sync` 与 `check`，20 个语言。
 
