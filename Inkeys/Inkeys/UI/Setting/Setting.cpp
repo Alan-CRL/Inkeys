@@ -930,20 +930,20 @@ namespace
 				active ? 1.0F : 0.55F);
 
 		// 标题栏按钮使用合并的 Fluent System Icons，单独指定字号，避免随正文放大。
-		// 新字形在 em 内的留白各不相同，先量包围盒，再把长边缩放到原视觉尺寸并按包围盒居中。
+		// 新字形在 em 内的留白各不相同，先量实际墨迹（字体 glyf 头的包围盒不可信），再把长边缩放到原视觉尺寸并按墨迹居中。
 		ImFont* font = ImGui::GetFont();
 		unsigned int codepoint = 0;
 		ImTextCharFromUtf8(&codepoint, glyph, nullptr);
 		float glyphFontSize = Inkeys::UI::Setting::TitleBarCaptionGlyphSizeDip * settingGlobalScale;
-		const ImFontGlyph* shape = font->GetFontBaked(glyphFontSize)->FindGlyph(static_cast<ImWchar>(codepoint));
-		const float extent = shape ? (std::max)(shape->X1 - shape->X0, shape->Y1 - shape->Y0) : 0.0F;
+		ImVec2 inkMin, inkMax;
+		if (!ImFluent::GetGlyphInkBounds(font, glyphFontSize, codepoint, &inkMin, &inkMax)) return;
+		const float extent = (std::max)(inkMax.x - inkMin.x, inkMax.y - inkMin.y);
 		if (extent <= 0.0F) return;
 		glyphFontSize *= Inkeys::UI::Setting::TitleBarCaptionGlyphExtentDip * settingGlobalScale / extent;
-		shape = font->GetFontBaked(glyphFontSize)->FindGlyph(static_cast<ImWchar>(codepoint));
-		if (!shape) return;
+		if (!ImFluent::GetGlyphInkBounds(font, glyphFontSize, codepoint, &inkMin, &inkMax)) return;
 		drawList->AddText(font, glyphFontSize,
-			{ (bounds.Min.x + bounds.Max.x - shape->X0 - shape->X1) * 0.5F,
-				(bounds.Min.y + bounds.Max.y - shape->Y0 - shape->Y1) * 0.5F },
+			{ std::round((bounds.Min.x + bounds.Max.x - inkMin.x - inkMax.x) * 0.5F),
+				std::round((bounds.Min.y + bounds.Max.y - inkMin.y - inkMax.y) * 0.5F) },
 			glyphColor, glyph);
 	}
 
@@ -3055,6 +3055,7 @@ SettingSessionCoroutine RunSettingSession()
 				synchronizeDestination();
 				const float navigationDelta = settingNavigationClockIdle ? 0.0F : ImGui::GetIO().DeltaTime;
 				settingNavigationClockIdle = false;
+				Design::UpdateNavigationOpenWidth(navigationState, ImFontDesignMain, ImFontDesignStrong);
 				Design::AdvanceNavigationAnimations(navigationState, navigationDelta,
 					Experimental.Inkeys3.AnimationEnable, Experimental.Inkeys3.AnimationSpeedRate);
 				Design::ConfigureRowAnimations(navigationDelta,

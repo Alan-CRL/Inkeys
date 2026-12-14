@@ -448,6 +448,8 @@ namespace Inkeys::UI::Setting::Design
 		return RenderGeneral(draft, NavigationDestination{ PageForSection(section), section });
 	}
 	// translucentBackdrop 取调用方本帧 backdrop 快照，与根清屏/标题栏/正文同源。
+	// 按当前语言的实际标签宽度更新展开侧栏与折叠浮层宽度；须在推进导航动画和解析外壳几何之前调用。
+	void UpdateNavigationOpenWidth(NavigationState& state, ImFont* regular, ImFont* strong);
 	NavigationAction RenderNavigationPane(const ShellGeometry& geometry,
 		NavigationState& state, NavigationDestination selected, bool translucentBackdrop = false);
 	// >=0 是 PageId；-1 无事件，-2 社区，-3 重启，-4 退出。

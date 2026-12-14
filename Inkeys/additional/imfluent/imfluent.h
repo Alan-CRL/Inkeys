@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 
 #include "imgui.h"
 
@@ -463,6 +463,8 @@ namespace ImFluent
     IMGUI_API void SetIconFont( ImFont * font, float glyph_scale = 1.0f );
     IMGUI_API void DrawIcon( const char * glyph, const ImVec2 & min, const ImVec2 & max, float size_dip, ImU32 color );
     IMGUI_API void DrawIcon( ImDrawList * draw_list, const char * glyph, const ImVec2 & min, const ImVec2 & max, float size_dip, ImU32 color );
+    // INKEYS PATCH: 按字图集里的实际像素求字形墨迹范围（坐标同 ImFontGlyph::X0/Y0），失败时退回字形包围盒。
+    IMGUI_API bool GetGlyphInkBounds( ImFont * font, float size, unsigned int codepoint, ImVec2 * out_min, ImVec2 * out_max );
     IMGUI_API bool NavItemEx( const char * id, const char * label, bool selected, const char * glyph, bool compact );
 
     IMGUI_API void PushFluentStyle();

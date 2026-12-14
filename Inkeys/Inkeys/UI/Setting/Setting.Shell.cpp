@@ -100,6 +100,34 @@ namespace Inkeys::UI::Setting::Design
 			"##setting-feedback", "\uf5d2", nullptr);
 	}
 
+	void UpdateNavigationOpenWidth(NavigationState& state, ImFont* regular, ImFont* strong)
+	{
+		if (!regular) return;
+		// \u4e0e RenderNavigationPane \u7684\u5b9e\u9645\u7248\u5f0f\u5bf9\u5e94\uff08DIP\uff09\uff1a\u884c\u5de6\u53f3\u7559\u767d 4\u3001\u6587\u5b57\u8d77\u70b9 44\u3001\u6587\u5b57\u53f3\u7559\u767d 8\uff1b
+		// \u4e2d\u6bb5\u53ef\u80fd\u51fa\u73b0\u6eda\u52a8\u6761\u518d\u5360 6\uff0c\u5206\u7ec4\u7236\u9879\u53f3\u4fa7\u7bad\u5934\u5360\u4e00\u884c\u9ad8\uff0c\u5185\u8054\u5b50\u9879\u7f29\u8fdb 24\uff0c\u6d6e\u5c42\u4e24\u4fa7\u5185\u8fb9\u8ddd\u5404 8\u3002
+		auto text = [](ImFont* font, const char* key) {
+			return font->CalcTextSizeA(BodyText.size, FLT_MAX, 0.0F, IA(key).c_str()).x;
+		};
+		float required = text(strong ? strong : regular, I18nKey.SettingsUI.Design.NavigationTitle) + 56.0F;
+		for (const char* key : { I18nKey.SettingsUI.Home.N, I18nKey.SettingsUI.Language.N, I18nKey.SettingsUI.Community.N,
+			I18nKey.SettingsUI.Sponsor.N, I18nKey.SettingsUI.RestartSoftware.N, I18nKey.SettingsUI.ExitSoftware.N })
+			required = (std::max)(required, text(regular, key) + 60.0F);
+		for (const auto& entry : NavigationMiddleEntries)
+		{
+			required = (std::max)(required, text(regular, entry.labelKey) + 66.0F
+				+ (entry.children.empty() ? 0.0F : NavigationRowHeight));
+			for (const auto& child : entry.children)
+				required = (std::max)(required, text(regular, child.labelKey) + 90.0F);
+		}
+		// \u5b57\u5f62\u53d6\u6574\u4e0e\u63d0\u793a\u5b57\u53f7\u7f29\u653e\u7559 2 DIP \u4f59\u91cf\uff1b\u8d85\u8fc7\u4e0a\u9650\u7684\u6781\u957f\u6807\u7b7e\u4ecd\u6309\u539f\u89c4\u5219\u88c1\u5207\u3002
+		const float width = std::clamp(std::ceil(required + 2.0F), OpenPaneWidth, MaximumOpenPaneWidth);
+		if (width == state.openPaneWidth) return;
+		const bool settled = std::abs(state.paneWidth.value - state.openPaneWidth) < 0.01F;
+		state.openPaneWidth = width;
+		// \u5207\u6362\u8bed\u8a00\u65f6\u5df2\u5c55\u5f00\u7684\u4fa7\u680f\u76f4\u63a5\u6362\u5230\u65b0\u5bbd\u5ea6\uff0c\u4e0d\u64ad\u653e\u4e00\u6b21\u5f00\u5408\u52a8\u753b\u3002
+		if (state.animationsInitialized && state.Expanded() && settled) state.paneWidth.Reset(width);
+	}
+
 	NavigationAction RenderNavigationPane(const ShellGeometry& geometry,
 		NavigationState& state, NavigationDestination selected, bool translucentBackdrop)
 	{
@@ -253,6 +281,17 @@ namespace Inkeys::UI::Setting::Design
 			{
 				parentWindow = ImGui::GetCurrentWindow();
 				state.navigationScrollWindowId = parentWindow->ID;
+				if (parentWindow->ScrollbarSizes.x > 0.0F)
+				{
+					// 滚动条只占滑块本身：行右缘距滑块与左侧距窗口边一样留 4 DIP，不再空出整条轨道加内边距。
+					const float track = parentWindow->ScrollbarSizes.x;
+					const float thumbLeft = parentWindow->Pos.x + parentWindow->Size.x - track
+						+ ImTrunc(Pixels(ScrollbarPadding) * (std::min)(1.0F, track / Pixels(ScrollbarTrackSize)));
+					const float itemRight = (std::min)(parentWindow->Pos.x + parentWindow->Size.x - parentWindow->WindowPadding.x,
+						thumbLeft - Pixels(4.0F));
+					if (itemRight > parentWindow->WorkRect.Max.x)
+						parentWindow->WorkRect.Max.x = parentWindow->ContentRegionRect.Max.x = itemRight;
+				}
 				// native WindowPadding 已提供统一 4 DIP 间距，不再额外扣除一次。
 				// 带子页的页面（通用/绘制/窗口与显示器/日志与配置）共用同一套分组渲染，状态各自保存在 state.groups。
 				const auto renderGroup = [&](size_t entryIndex) {
@@ -265,7 +304,12 @@ namespace Inkeys::UI::Setting::Design
 					const ImVec2 origin = ImGui::GetCursorScreenPos();
 					const float right = parentWindow->WorkRect.Max.x;
 					const float contentRight = parentWindow->ContentRegionRect.Max.x;
-					if (expanded)
+					// 开合动画中行宽不足以把箭头放在图标区（40 DIP）右侧时不显示箭头，也不为它缩窄父项，
+					// 否则收起末段箭头会压住并裁掉父项图标；其后 40 DIP 内淡入。
+					const float chevronAlpha = expanded ? std::clamp(((contentRight - origin.x) / scale
+						- 40.0F - NavigationRowHeight) / 40.0F, 0.0F, 1.0F) : 0.0F;
+					const bool chevronVisible = chevronAlpha > 0.0F;
+					if (chevronVisible)
 					{
 						// 真实 NavItem 宽度在普通 child 中来自 ContentRegionRect；箭头必须单独命中。
 						parentWindow->WorkRect.Max.x = contentRight - Pixels(NavigationRowHeight);
@@ -316,7 +360,7 @@ namespace Inkeys::UI::Setting::Design
 					{
 						ImGui::NavMoveRequestCancel(); group.expanded = false;
 					}
-					if (expanded)
+					if (chevronVisible)
 					{
 						ImGui::SetCursorScreenPos({ contentRight - Pixels(NavigationRowHeight), origin.y });
 						ImFluent::PushStyleColor(ImFluentCol_ControlFillDefault, IM_COL32(0, 0, 0, 0));
@@ -333,7 +377,7 @@ namespace Inkeys::UI::Setting::Design
 						ImDrawList* dl = ImGui::GetWindowDrawList();
 						const int firstVertex = dl->VtxBuffer.Size;
 						const ImVec2 min(group.chevronBounds.left, group.chevronBounds.top), max(group.chevronBounds.right, group.chevronBounds.bottom);
-						ImFluent::DrawIcon("\uf2a3", min, max, NavigationGlyphSize, TextSecondary);
+						ImFluent::DrawIcon("\uf2a3", min, max, NavigationGlyphSize, ImGui::GetColorU32(TextSecondary, chevronAlpha));
 						const float angle = (childReveal - 1.0F) * 1.5707963F;
 						const float cosine = std::cos(angle), sine = std::sin(angle);
 						const ImVec2 center((min.x + max.x) * 0.5F, (min.y + max.y) * 0.5F);
@@ -536,7 +580,8 @@ namespace Inkeys::UI::Setting::Design
 			const ImVec2 origin = ImGui::GetWindowPos();
 			const LayoutRect client{ origin.x, origin.y + Pixels(TitleBarHeightDip),
 				origin.x + Pixels(geometry.content.right), origin.y + Pixels(geometry.content.bottom) };
-			const auto bounds = ResolveNavigationFlyoutGeometry(activeGroup.parentBounds, client, scale, activeChildren.size());
+			const auto bounds = ResolveNavigationFlyoutGeometry(activeGroup.parentBounds, client, scale, activeChildren.size(),
+				state.openPaneWidth);
 			const float phase = state.animationsInitialized ? state.flyoutReveal.value : 1.0F;
 			const float shift = Pixels(8.0F) * (1.0F - phase);
 			const float y = std::clamp(bounds.top + (bounds.top >= activeGroup.parentBounds.bottom ? shift : -shift),

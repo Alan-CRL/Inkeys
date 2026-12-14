@@ -5199,12 +5199,14 @@ namespace
 			if (frame.list)
 			{
 				const auto track = ImGui::GetWindowScrollbarRect(frame.list, ImGuiAxis_Y);
-				const float right = frame.list->ScrollbarY ? track.Min.x - Design::RowGap * scale : frame.list->ContentRegionRect.Max.x;
+				// 行右缘距滚动滑块（轨道内缩 ScrollbarPadding）留 4 DIP，与左侧距窗口边一致，且不进入轨道命中区。
+				const float right = frame.list->ScrollbarY ? track.Min.x + (Design::ScrollbarPadding - Design::RowGap) * scale
+					: frame.list->ContentRegionRect.Max.x;
 				bool separated = !frame.list->ScrollbarX;
 				for (const auto& bounds : state.middleBounds) separated &= bounds.right <= right + 1;
 				if (general.chevronBounds.Width() > 0) separated &= general.chevronBounds.right <= right + 1;
 				if (frame.group) for (const auto& bounds : general.childBounds) separated &= bounds.right <= right + 1;
-				checks.Expect(separated, "all production middle roots, arrows and inline children leave the actual scrollbar hit track and gap clear");
+				checks.Expect(separated, "all production middle roots, arrows and inline children leave the scrollbar thumb gap and hit track clear");
 				checks.Expect(Near(state.middleBounds.back().right, frame.list->ContentRegionRect.Max.x, 1),
 					"navigation hit rectangles use the same current-frame available width with or without the scrollbar");
 				// 亚像素入场和被裁掉的宿主尚无可见thumb，稳定及可见过渡帧仍核对实际DrawData。
@@ -5992,7 +5994,9 @@ namespace
 			size.y = 520; frame = idle(4);
 			checks.Expect(frame.list->ScrollbarY && frame.maximumScroll > 0, "minimum-height navigation overflows in every pane mode");
 			const auto gapTrack = ImGui::GetWindowScrollbarRect(frame.list, ImGuiAxis_Y);
-			checks.Expect(Near(gapTrack.Min.x - state.middleBounds.back().right, 4 * scale, 1), "actual navigation leaves exactly its original padding gap instead of double reservation");
+			// 行右缘距滑块 4 DIP（与左侧距窗口边一致），滑块在轨道内缩 ScrollbarPadding，故距轨道左缘 4-2 DIP。
+			checks.Expect(Near(gapTrack.Min.x - state.middleBounds.back().right, (Design::RowGap - Design::ScrollbarPadding) * scale, 1),
+				"actual navigation leaves the same 4 DIP gap to the scrollbar thumb as to the window edge");
 			if (mode == 1)
 			{
 				focusParent(frame); frame = idle(2); const auto track = ImGui::GetWindowScrollbarRect(frame.list, ImGuiAxis_Y);
@@ -8120,6 +8124,9 @@ namespace
 			ImGui::PushFont(icons, Design::NavigationGlyphSize);
 			const auto* found = ImGui::GetFontBaked()->FindGlyphNoFallback(codes[index]);
 			const auto glyph = found ? *found : ImFontGlyph{};
+			// 字体 glyf 头的包围盒左下多出留白，居中以字图集中的实际墨迹为准。
+			ImVec2 inkMin(glyph.X0, glyph.Y0), inkMax(glyph.X1, glyph.Y1);
+			if (found) ImFluent::GetGlyphInkBounds(icons, ImGui::GetFontSize(), codes[index], &inkMin, &inkMax);
 			ImGui::PopFont();
 			checks.Expect(found && glyph.Visible, "all sidebar semantic glyphs exist in the bundled icon font");
 			if (!found) continue;
@@ -8131,9 +8138,9 @@ namespace
 			ImFluent::DrawIcon(text, min, max, Design::NavigationGlyphSize, Design::TextPrimary);
 			const auto bounds = GlyphDrawBounds(draw, first, glyph);
 			checks.Expect(bounds.Width() > 0 && bounds.Height() > 0
-				&& Near(bounds.left + bounds.Width() * 0.5F, (min.x + max.x) * 0.5F, 1.0F)
-				&& Near(bounds.top + bounds.Height() * 0.5F, (min.y + max.y) * 0.5F, 1.0F),
-				"actual semantic sidebar icons draw centered inside the unchanged glyph slot");
+				&& Near(bounds.left + (inkMin.x + inkMax.x) * 0.5F - glyph.X0, (min.x + max.x) * 0.5F, 1.0F)
+				&& Near(bounds.top + (inkMin.y + inkMax.y) * 0.5F - glyph.Y0, (min.y + max.y) * 0.5F, 1.0F),
+				"actual semantic sidebar icon ink draws centered inside the unchanged glyph slot");
 		}
 	}
 
@@ -8710,6 +8717,7 @@ namespace
 					Design::NavigationState navigation; navigation.Resize(1000);
 					const auto destination=Design::NormalizeDestination({(page==0 || page==3)?Design::PageId::Language:page==1?Design::PageId::General:Design::PageId::Home});
 					Design::NotifyNavigationDestination(navigation,destination);
+					Design::UpdateNavigationOpenWidth(navigation,faces[2],faces[3]);
 					const auto shell=Design::ResolveShellGeometry(1000,1100,navigation);
 					Design::GeneralDraft draft{}; int frame=0;
 					const int interactionFrames=page==0?44:0, targetFrames=interactionFrames+120;
