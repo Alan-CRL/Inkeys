@@ -284,6 +284,7 @@ struct BarExternalSnapshot
 	POINT hintScreen{};
 	std::optional<size_t> hintIndex;
 	int geometryHoldItem = -1;
+	std::uint64_t geometryHoldSerial = 0;
 	bool holdRing = false, holdCommitted = false, holdAccepted = false;
 	HoldProgressState geometryHold;
 	BarContentState interaction;
@@ -291,6 +292,8 @@ struct BarExternalSnapshot
 	StateModeClass tool;
 	Inkeys::UI::Bar::BarLayoutModel layout;
 	std::optional<Inkeys::UI::Bar::PanelLayoutValues> panels;
+	// 面板顺序代次以交互 owner 为准，渲染对象原样采用（按下校验比对两侧代次）。
+	Inkeys::UI::Bar::PanelLayoutRevisions panelRevisions{};
 	Inkeys::UI::Bar::RecallChromeState recall;
 	BarUiMainLightingInput lighting;
 	std::uint64_t layoutGeneration = 0;
@@ -345,6 +348,7 @@ void BarUISetClass::PublishExternalRenderSnapshot()
 		FromConfig(Inkeys::config.GetBarLayout(), barButtonSet.GetLayoutCatalog(), AppliedSizeMode());
 	next->panels = barButtonSet.ReadPanelLayout();
 	if (!next->panels && policy.TrimForWhiteboard()) next->panels = Inkeys::config.GetPanelLayout();
+	next->panelRevisions = barButtonSet.PublishedPanelRevisions(externalSnapshot ? &externalSnapshot->panels : nullptr, next->panels);
 	{
 		std::lock_guard recallLock(recallChromeMutex);
 		next->recall = recallChrome;
@@ -407,6 +411,7 @@ void BarUISetClass::PublishExternalRenderSnapshot()
 		std::lock_guard holdLock(geometryAttribute.holdMutex_);
 		next->geometryHoldItem = geometryAttribute.holdItem_;
 		next->geometryHold = geometryAttribute.holdProgress_;
+		next->geometryHoldSerial = geometryAttribute.holdSerial_;
 		next->holdRing = geometryAttribute.holdRingWake_;
 		next->holdCommitted = geometryAttribute.holdCommitted_;
 		next->holdAccepted = geometryAttribute.holdAccepted_;
@@ -490,7 +495,13 @@ void BarUISetClass::ApplyExternalFeedback(const BarExternalSnapshot& inputs)
 	barStyle.requestedBackgroundOpacity = inputs.backgroundOpacity;
 	barStyle.requestedContentOpacity = inputs.contentOpacity;
 	geometryAttribute.holdItem_ = inputs.geometryHoldItem;
-	geometryAttribute.holdProgress_ = inputs.geometryHold;
+	// worker 的计时只在按下时变化，且从不推进淡入淡出；同一次长按内覆盖会把进度环透明度清零
+	// （满格提交时直接消失、按住移动时重新淡入），所以只在新一次长按时采用。
+	if (geometryAttribute.holdSerial_ != inputs.geometryHoldSerial)
+	{
+		geometryAttribute.holdProgress_ = inputs.geometryHold;
+		geometryAttribute.holdSerial_ = inputs.geometryHoldSerial;
+	}
 	geometryAttribute.holdRingWake_ = inputs.holdRing;
 	geometryAttribute.holdCommitted_ = inputs.holdCommitted;
 	geometryAttribute.holdAccepted_ = inputs.holdAccepted;
@@ -7678,11 +7689,12 @@ Inkeys::UI::RenderPipeline::FrameResult BarRenderLoopCoordinator::RenderExternal
 		static_cast<BarContentState&>(owner_.barState) = inputs->interaction;
 		auto& buttons = state.barButtonSet;
 		buttons.externalPresentation_ = inputs->presentation;
-		if (!applied_ || inputs->panels != applied_->panels)
+		if (!applied_ || inputs->panels != applied_->panels || inputs->panelRevisions != applied_->panelRevisions)
 		{
 			std::lock_guard lock(buttons.layoutCommitMutex);
 			buttons.committedPanelLayout = inputs->panels;
-			for (auto& revision : buttons.panelLayoutRevisions) ++revision;
+			// 不能自行递增：交互 owner 的形状面板按下校验要求呈现代次与其自身代次一致。
+			buttons.panelLayoutRevisions = inputs->panelRevisions;
 		}
 		owner_.recallChrome = inputs->recall;
 		owner_.barStyle.appliedSizeMode = static_cast<int>(inputs->layout.sizeMode);

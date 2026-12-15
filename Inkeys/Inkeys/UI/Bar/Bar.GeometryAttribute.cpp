@@ -1829,7 +1829,7 @@ bool BarGeometryAttributePanel::Pointer(BarUISetClass& owner, const ExMessage& m
 			HoldProgressConfig config;
 			config.delay = HoldRingDelay; config.duration = HoldCommitDelay - HoldRingDelay;
 			config.curve = HoldProgressCurve::EaseInOutCubic;
-			holdProgress_.Start(std::chrono::steady_clock::now(), config); holdOrigin_ = {message.x, message.y};
+			holdProgress_.Start(std::chrono::steady_clock::now(), config); ++holdSerial_; holdOrigin_ = {message.x, message.y};
 		}
 		if (pressed_ >= 0) StopCarousel();
 		owner.UpdateRendering(false);

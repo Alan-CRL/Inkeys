@@ -736,6 +736,8 @@ private:
 	// 长按：输入 worker 写入，render 只读取进度；holdMutex_ 保护。
 	int holdItem_ = -1;
 	HoldProgressState holdProgress_;
+	// 每次按下开始长按计时递增：白板渲染对象只在序号变化时采用 worker 的计时，保留自己推进的淡入淡出相位。
+	std::uint64_t holdSerial_ = 0;
 	POINT holdOrigin_{};
 	bool holdRingWake_ = false, holdCommitted_ = false;
 	// 提交是否被工具状态接受；被拒（旧 revision 等）时进度环不定格满格。

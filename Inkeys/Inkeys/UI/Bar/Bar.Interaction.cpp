@@ -9239,7 +9239,16 @@ namespace
 			else if (!publishFrames_ && n) mailbox_->wakeHost();
 			if (offSignal) Freeze();
 			if (n == 32 || routine_.Done()) return now;
-			return (std::min)(context_.deadline, TickMainInteractionInput(*owner_, now));
+			const auto demandBeforeTick = owner_->frameSignals.wait.CurrentGeneration();
+			const auto tickDeadline = TickMainInteractionInput(*owner_, now);
+			// 期限推进的结果（图形类别长按到期固定、进度环出现）没有对应输入，上面的发布不会覆盖；
+			// 渲染对象只读快照，必须在这里补发，否则要等抬起才呈现（桌面直接读实时状态，无此问题）。
+			if (publishFrames_ && !mailbox_->Frozen() && owner_->frameSignals.wait.CurrentGeneration() != demandBeforeTick)
+			{
+				owner_->PublishExternalRenderSnapshot();
+				mailbox_->wakeHost();
+			}
+			return (std::min)(context_.deadline, tickDeadline);
 		}
 	private:
 		std::shared_ptr<BarUISetClass> owner_;

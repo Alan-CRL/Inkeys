@@ -600,6 +600,9 @@ Correct：`解析墨迹 → 同一渲染目标上按同一视口垫背景栈（�
 
 - 桌面栏、白板栏、组件页预览是三个独立的 `BarUISetClass`，按钮列表各一份，只共用组件顺序配置。工具高亮一律经 `GetBarWorkspaceStateModeSnapshot(policy.TrimForWhiteboard())` 读取实例所属工作区：白板栏读白板工作区；桌面栏读已提交的非白板工作区（否则取目标工作区，再否则 `CurrentPrimaryWorkspace()`）；该工作区是实时工作区时读实时值，否则读 `workspaceStateModes` 记忆，从未进入过时取与 `RestoreWorkspaceStateModeLocked` 相同的默认值（白板软笔、其余选择）。进出白板的交接期两边都不借用对方的实时工具。新增主栏读取点不得再用 `GetStateModeSnapshot()`/`GetCommittedStateModeSnapshot()` 投影按钮状态（桌面栏有限变更 `CurrentUi3FiniteMutation()` 期间除外）。
 - 白板按钮按实例固定语义（`ResolveBarWhiteboardButtonActionFor`）：桌面栏只进入/恢复，白板已请求或进入中再按为 None；白板栏只退出，退出已请求后再按为 None。失败回滚的取消（`requested && failureRevision`）两边都保留。跨实例防连击由进程级 `WhiteboardRequestGuard()` 负责：只有解析为 Open/Close/Restore 的按下才计时（None 不占窗口），窗口取 `BarToggleMergeWindow`（300 ms）与系统 `GetDoubleClickTime()` 的较大者，早于已记录时刻的采样视为窗口内；记录（时间、来源实例、按下位置）成组读写；失败取消不受窗口限制。对面实例在窗口内、落在那一击附近（取系统双击矩形与 4 倍拖动阈值的较大者）的主按钮按下一律吞掉，不产生任何按钮语义（如退出后第二击落到桌面栏“定格”）。白板窗口每次进入都新建白板栏，“选择/拖动”与白板按钮的首帧内容在 `PresetInitialization` 按实例策略给出（白板栏即“拖动”“关闭白板”），不从桌面内容过渡。桌面栏在涉及白板的交接期优先读已属于非白板工作区的实时工具；渲染帧用 `GetBarWorkspaceStateSnapshot` 同时取场景与工具。
+- 白板栏的面板顺序代次（`panelLayoutRevisions`）以交互 owner 为准：交互对象不持有已提交面板布局（发布时直读配置），由 `PublishedPanelRevisions` 按上次发布的列表逐项递增，经 `BarExternalSnapshot::panelRevisions` 交给渲染对象原样采用。渲染对象不得自行递增：形状面板的按下校验 `PressOrderIsCurrent` 同时比对呈现帧代次（来自渲染对象）与交互对象自身代次，两侧不同源会让图形类别点击和长按固定全部失效（2026-12-15 修正）。
+- 白板 worker 的 `Poll` 只在消费了输入（或首帧、共享配置变更、面板请求）时发布快照；由期限推进、没有对应输入的结果（`TickMainInteractionInput` 里图形类别长按到期固定、进度环出现）以“tick 前后 `frameSignals.wait` 代次是否变化”判定，变化即补发一次快照并唤醒宿主。否则渲染对象看不到已提交的长按，进度环停在满格、要等抬起才选中（桌面栏直接读实时状态，无此问题）。新增期限驱动的状态变更必须调用 `UpdateRendering` 才会被补发。
+- 长按进度环的淡入淡出相位只归渲染对象：worker 的 `HoldProgressState` 只在按下 `Start` 时变化、从不推进透明度，快照以 `geometryHoldSerial` 标识一次长按，渲染对象仅在序号变化时采用 worker 的计时，同一次长按内保留自己的副本。整份覆盖会把透明度清零（满格提交时进度环直接消失而非淡出、按住移动时重新淡入）。
 
 ### 4. Validation & Error Matrix
 

@@ -1438,6 +1438,19 @@ BarButtonSetClass::ApplyResult BarButtonSetClass::ApplyPanelLayout(
 	return ApplyResult::Applied;
 }
 
+Inkeys::UI::Bar::PanelLayoutRevisions BarButtonSetClass::PublishedPanelRevisions(
+	const std::optional<Inkeys::UI::Bar::PanelLayoutValues>* previous,
+	const std::optional<Inkeys::UI::Bar::PanelLayoutValues>& next)
+{
+	lock_guard lock(layoutCommitMutex);
+	// 已提交布局的代次由 ApplyPanelLayout 维护；这里只补没有已提交布局的实例，
+	// 使按下校验读到的代次与渲染对象随快照采用的代次同源。
+	if (!committedPanelLayout && previous && *previous != next)
+		for (size_t i = 0; i < panelLayoutRevisions.size(); ++i)
+			if (!*previous || !next || (**previous).lists[i] != next->lists[i]) ++panelLayoutRevisions[i];
+	return panelLayoutRevisions;
+}
+
 bool BarButtonSetClass::ConsumeLayoutReload(std::optional<BarSizeMode> nextSize)
 {
 	if (!reloadPending.exchange(false) && !nextSize) return false;
