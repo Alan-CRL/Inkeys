@@ -14,7 +14,7 @@
 |---|---|---|
 | L0 模型 | `draw3.uink_model` | `UInkDocument/Header/HeaderExtension/Canvas/Ink/Shape/Clear`、`UInkReadLimits`、`UInkReadResult{status, summary, diagnostics, validPrefixLength, failedObjectOffset, safeAppendOffset, decodedObjectCount, geometryPointCount, modelCharge, replayedObjectCount}`、`kUInkVersion = 11`、`kUInkMaxCoordinate = 1e7` |
 | L1 编解码 | `draw3.uink_codec` | `DecodeUInk`、`DecodeUInkStream`（整文件/页段两种模式）、`EncodeUInkDocument`、`EncodeUInkHeaderPrefix`、`EncodeUInkPage` |
-| L2 文件 | `draw3.uink_store` | `UInkPagedFileWriter::{Create, AppendPage, Compact, Close, Directory, FileBytes, SupersededBytes, IsSealed, IsTailUnconfirmed}`、`ReadUInkPage`、`ReadUInkStoreFile`、`PublishUInkSnapshotFile`、`UInkStoreCompactResult{replacementCommitted, reopen…}` |
+| L2 文件 | `draw3.uink_store` | `UInkPagedFileWriter::{Create, AppendPage, Compact, Close, Directory, FileBytes, SupersededBytes, IsSealed, IsTailUnconfirmed}`（多屏 8 另有多画布重载与 `BeginRewrite/RewriteCanvas/CommitRewrite/AbortRewrite/IsRewriting`）、`UInkPageKey`、`UInkContentAppend`、`ReadUInkPage`、`ReadUInkStoreFile`、`PublishUInkSnapshotFile`、`UInkStoreCompactResult{replacementCommitted, reopen…}` |
 | L3 Draw3 适配 | `draw3.uink_draw3_v11` | `ExportDraw3PageToUInkV11`、`ImportUInkV11Page(canvas, Draw3UInkV11ImportOptions)`、`MakeDraw3UInkV11FileHeader`、`SpliceUInkV11PreviousInterval`、`Draw3UInkV11FallbackCounts` |
 | L4 场景服务 | `Draw3.PagedInkStore`（白板+PPT）、`Draw3.DesktopInkSnapshots`（桌面）、`Draw3.PresentationPages`（PPT 页元数据纯函数） | 见下一节 |
 
@@ -24,7 +24,7 @@
 
 - **线形纠正的私有参数**（2026-12-11，用户裁定 1.1 放私有字段、UInk 1.2 再登记官方字段）：自定义虚线节长与箭头头部（`ShapeStyle::dashLength/dashGap`、`arrowHeadLength/arrowHeadWidth`，线宽单位）不在 1.1 的 style 表里，按 TYPE-4 写进 `object.style.extra`，键为 `x-inkeys-dashLength`、`x-inkeys-dashGap`、`x-inkeys-arrowHeadLength`、`x-inkeys-arrowHeadWidth`，只在自定义时写（预设图形不写 `extra`，字节不变）。部件照常写最终几何（杆的 `dashArray`、头部三点 Polyline），任何读取器按部件都能画出，按 PRESET-9 重建时头部回到预设（SHAPE-15）。读取由 `V11ReadStylePair` 先读 `extra`、没有时兼容 `bb9520fd` 写在顶层的 `dashLength/dashGap`；只出现一个键、类型不对或 `extra` 不是 Map 时回落预设并计回退（虚线计 `dashArray`，箭头头部计 `invalidShapeConstruction`）。
 
-- **只写 1.1**：Header 固定 `array(7)`、`version = 11`；精确类型与位宽（TYPE-1）；不写任何私有 `extra`，唯一例外是图形对象样式 `object.style.extra`（见下文“线形纠正的私有参数”）。读 `version` 10–19，10 按 1.1 规则尽力读（VER-5）。
+- **只写 1.1**：Header 固定 `array(7)`、`version = 11`；精确类型与位宽（TYPE-1）；不写任何私有 `extra`。例外只有两处：图形对象样式 `object.style.extra`（见下文“线形纠正的私有参数”），以及多显示器桌面留档的 Ink/Clear/图形首部件块级 `extra`（见下文“多显示器桌面”）。读 `version` 10–19，10 按 1.1 规则尽力读（VER-5）。
 - **编号**：每个 Canvas 版本 `contentId` 从 0 连续；`undoId` 从 0 单调；Inkeys 自产每笔一组（图形对象的全部部件同组），Clear 独占一组（INK-2/3、CLEAR-4）。每页最多一个 Clear。
 - **Canvas 字段**：
 
@@ -32,8 +32,30 @@
 |---|---|
 | 白板 | 显式 Workspace `workspaceType = 1`；第 0 层 Canvas `background = {color.fallback, pattern(0 空白/1 点阵/2 网格)}`；平移非 0 时写 `viewport = {x, y, scale: 1}`（会话视角侧表仍优先） |
 | PPT | 显式 Workspace `workspaceType = 2`、`hostId = PresentationKey` 文本；Canvas `binding`（0 SlideId / 1 PageIndex）、稳定页写 `slideId`、`pageState`（1 = Retained）、`pageKind`（1 = EndScreen，且不写 `slideId`）；缺省值不写 |
-| 桌面 | 隐式 Workspace 与隐式 Device、单页 `pageIndex = 0`、`pageNumber = 1`、不含 Clear |
-| Device | 三场景都是隐式 Device：Canvas 省略 `deviceGuid`，`deviceNum = 1`；显式 Workspace 时每个 Canvas 写同一 `workspaceGuid` |
+| 桌面 | 隐式 Workspace 与隐式 Device、单页 `pageIndex = 0`、`pageNumber = 1`、不含 Clear；多显示器留档见下文“多显示器桌面” |
+| Device | 三场景都是隐式 Device：Canvas 省略 `deviceGuid`，`deviceNum = 1`；显式 Workspace 时每个 Canvas 写同一 `workspaceGuid`；`PagedInkStore`（白板、PPT、`desktop-live`）在 `SetDisplayDevices` 或显式 `pageContext` 后写显式 Display 设备（见“场景服务合同·多设备页”） |
+
+- **多显示器桌面（2026-12-15，多屏 8）**：
+  - **何时用新格式**：`desktop\` 留档在显示布局已知时（在场显示器或隐藏页至少一个），按屏拆成同一页的设备 Canvas，用 `PublishUInkSnapshotFile(span<const UInkCanvas>)` 一次发布。只有一块屏、多屏开关关闭时同样写显式 Display 设备（D9）；只有显示布局未知时才写旧格式。
+  - **设备登记**：Header Extension 按顺序登记 Display 设备（`deviceType = 0`，`x/y/width/height` 为虚拟桌面物理像素，`hardware.id` 为显示器身份 `edid:…`/`path:…`，`hardware.scaleFactor` 为 DPI/96）。设备 GUID 由身份确定（`DesktopInkDisplayGuid`），每个 Canvas 写 `deviceGuid`，坐标为该屏局部像素。
+  - **私有键**（TYPE-4，1.2 升官方字段）：
+    - `x-inkeys-group`（uint）：页内操作序号，写在 Ink、Clear 和图形首部件的块级 `extra`。跨 Canvas 同号即同一操作，一并撤回、按序合并。
+    - `x-inkeys-part`（uint，0 不写）：跨屏一笔拆成的段序。
+    - 读取只认这两个键，类型不对时按缺省处理，其余键跳过。
+  - **拆分**：
+    - 段按原笔顺序切；后一段以前一段的最后两点开头，接缝重叠一段。两个采样点之间直接穿过的屏也得到这一段。
+    - 图形整体归其包围盒中心所在屏，不裁剪。
+    - 不在场屏的隐藏页追加在后，组号排在当前页之后。
+  - **读回**：
+    - 设备按身份匹配当前显示器：同身份按位置顺序配对；保存时的主屏（x = y = 0）可兜底对应到当前主屏。
+    - 匹配上的按 (group, part) 合并：part 相连且接缝两点在 0.5 px 内重合才拼成一笔。位置随分辨率、线宽随缩放；图形中心随分辨率、按 √(sx·sy) 等比缩放。
+    - 没匹配上的成为隐藏页：运行时不渲染，随后续留档写回，Clear 时清掉（撤回 Clear 时放回）。
+  - **`desktop-live`** 崩溃日志仍是单画布隐式设备（窗口客户区坐标），不跨布局重映射。
+  - **每屏独立窗口下的副屏设备（多屏 5/7）**：
+    - 主画布窗口只覆盖主屏。副屏的墨迹在同一桌面页上各自的设备画布里，坐标为该屏局部像素。
+    - **写出**：退出留档时作为附加设备页写出，与隐藏页同一写法（`desktopInkLayout(page, runtime)`）。同一屏已有未装回的隐藏页时，两份笔画合并为一页。
+    - **读回**：副屏设备页先成为隐藏页。该屏的附属目标绑定、且其设备画布本次仍为空时，按保存时与当前的屏几何变换后装回（`TransformDesktopInkDisplayPage`，位置随分辨率、线宽随缩放）。
+    - **限制**：副屏设备没有崩溃日志；桌面页有副屏墨迹时常驻、不逐出；Clear 留档只含主设备，副屏清空只在内存留底，供撤回清空。
 
 - **笔尖映射**（只在 L3 读写边界换算，软件内部尺寸语义不变）：
 
@@ -56,8 +78,18 @@
 <root>\presentation\<文稿名≤40>_<key前8位>\YYYYMMDD-HHmmssfff_<文件GUID前8位>.uink   每个运行实例每份文稿一个
 ```
 
-- **按页追加**（L2）：`Create` 在同目录写临时文件（Header + Header Extension + 首页完整 Canvas），写盘前在内存按页模式解码一次（须 `Complete` 且恰好一个 Canvas），Flush 后 `MoveFileExW(WRITE_THROUGH)` 不覆盖发布，再以共享读、不共享写打开；`AppendPage` 同样内存自检，单页编码 ≤ 32 MiB，一次 `WriteFile` + `FlushFileBuffers` 成功后才更新页目录（同 `pageGuid` 后者替换前者，FILE-8）。短写或 Flush 失败截断回原末尾再 Flush；截断失败即封闭写入器并标记尾部未确认。临时文件叶名不长于目标叶名。
-- **页目录**：`pageGuid → {offset, length, pageIndex, writeSequence}`、被替代字节、`lastPageGuid`、`nextContentId`、`lastUndoId` 与解码上下文；写入器自维护，不扫描文件。最后三项是 C1.6“向最后一个 Canvas 追加”（SAVE-6–9）的承接点。
+- **按页追加**（L2）：`Create` 在同目录写临时文件（Header + Header Extension + 首页完整 Canvas），写盘前在内存按页模式解码一次（须 `Complete` 且恰好一个 Canvas），Flush 后 `MoveFileExW(WRITE_THROUGH)` 不覆盖发布，再以共享读、不共享写打开；`AppendPage` 同样内存自检，单页编码 ≤ 32 MiB，一次 `WriteFile` + `FlushFileBuffers` 成功后才更新页目录（同 `(pageGuid, deviceGuid)` 后者替换前者，FILE-8）。短写或 Flush 失败截断回原末尾再 Flush；截断失败即封闭写入器并标记尾部未确认。临时文件叶名不长于目标叶名。
+- **页目录**：`UInkPageKey(pageGuid, deviceGuid) → {offset, length, pageIndex, writeSequence}`（隐式 Device 时 `deviceGuid` 为空）、被替代字节、`lastPageGuid` + `lastDeviceGuid`、`nextContentId`、`lastUndoId` 与解码上下文；写入器自维护，不扫描文件。最后三项是 C1.6“向最后一个 Canvas 追加”（SAVE-6–9）的承接点。比较器透明：`pages.find(pageGuid.Bytes())` 取该页的一个画布（单设备文件即唯一画布，L4 旧写法不变），`equal_range(pageGuid.Bytes())` 列出该页全部设备画布。
+- **多设备画布**（L2，多屏 8）：写入器不再锁定首页设备，画布属于任一已登记 Device 即可（隐式 Device 时不带 `deviceGuid`）；一页每个设备一个 Canvas，各自替代（SAVE-11）。
+  - `Create(span)`：首页的各设备画布（同 `pageGuid`/`pageIndex`、设备不同）随文件一次发布。
+  - `AppendPage(span)`：多个画布的完整版本在一次写入—Flush 中依次追加，键互不相同；同一页的画布写入后须共用 `pageIndex`（批内及文件中未被替代的同页画布），否则 `canvas.pageIndex` 拒绝。任一失败整体回截；回截也失败（`IsTailUnconfirmed`）时盘上可能是半批画布，靠 L4 写前登记恢复。
+  - `AppendContent(span<UInkContentAppend>)`：一笔跨屏的各设备段一次续接。位于末尾的画布原地续接、最先写；其余画布在同一次写入里原样搬到末尾再接上各自的块（等同搬页 + 续接），最后写的成为最后 Canvas。各段画布须已在文件中（否则 `content.unknownCanvas`，L4 改整页写）。
+  - `RelocatePage(UInkPageKey)`、`ReadUInkPage(path, directory, UInkPageKey)`：按设备画布搬页、读页，读出的 `pageGuid`/`deviceGuid` 须与键一致。旧的按 `pageGuid` 入口只在该页恰好一个画布时可用，多个设备画布时以 `relocate.ambiguousDevice` / `page.device` 失败。
+  - `Compact`：按 `(pageIndex, writeSequence)` 原样复制每个设备画布；`pageNum` 按不同 `pageGuid` 计（同一页跨 Device 只计一次）。
+  - 单设备（显式或隐式）写出的字节与多屏 8 之前完全相同。
+- **替换后重开核对**（L2）：`Compact` 与 `CommitRewrite` 替换后按路径重开，核对卷序列号、文件索引与长度和替换前的临时文件一致（卷不支持稳定文件 ID 时不比索引）；不符时封闭写入器，报告 `compact.reopenIdentity` / `rewrite.reopenIdentity`（`replacementCommitted` 仍为 true）。
+- **临时文件清理**（L2）：删除成功或确认已不存在才放弃所有权；整理与重写的临时文件删不掉时由写入器保管，在之后的整理、`BeginRewrite`、`AbortRewrite`（返回 `temp.cleanup` 失败）与 `Close` 时再删。一次性发布与建文件的临时文件在函数结束时再试一次。
+- **整文件重写**（L2，多屏 8，SAVE-18：设备增删或几何/缩放变化）：`BeginRewrite(header, headerExtension)` 在同目录建临时文件，写新 Header 与新 Header Extension（`deviceNum`/`workspaceNum` 由扩展计算，其余字段取传入值）；`RewriteCanvas` 按新上下文逐个编码、自检后写入全部页的全部设备画布（同一 `pageGuid` 的画布 `pageIndex` 不一致即放弃整次重写）（未加载页由 L4 从旧文件 `ReadUInkPage` 读出、按新设备表变换后传入，设备 GUID 不变）；`CommitRewrite` 把 `pageNum` 改写为实际页数（定宽，Header 长度不变）、Flush、关闭，再 `MoveFileExW(REPLACE_EXISTING | WRITE_THROUGH)` 原子替换原文件并重开，结果与提交点语义同 `Compact`。进行中原文件与目录不变、可照常读旧页，其他写入与整理返回 `writer.rewriting`；任一画布写不进去、`AbortRewrite`、`Close` 或替换失败都删除临时文件并保留原文件与目录。“文件头已变”标志、安全点与重写期间改整页写属 L4。
 - **桌面一次性发布**：`PublishUInkSnapshotFile` 同目录临时文件 → 精确写入 → Flush → 关闭 → 不覆盖发布，**发布成功即提交点**；保留写盘前内存自检，无回读、无 SHA、无索引。
 - 异常边界：L1–L3 入口统一捕获（含 `bad_alloc`），以“失败 + 诊断”返回。
 
@@ -75,12 +107,12 @@
 
 - Good：白板 A 页 Clear 后追加“上一区间 + Clear”，翻页时再追加完整记录，目录指向最新版本；外部读取器整读取到每页最后版本。
 - Base：页没有变化时零写入；程序目录不可用时只在内存工作。
-- Bad：写私有 `extra`、写盘后回读比对、用 JSON 索引记录版本、覆盖已有文件、按 `pageIndex` 去重。
+- Bad：写合同以外的私有 `extra`、显示布局已知时写隐式设备旧格式（D9 要求写显式 Display 设备）、写盘后回读比对、用 JSON 索引记录版本、覆盖已有文件、按 `pageIndex` 去重。
 
 ### 6. Tests Required
 
 - `inkStrokeModelerTestTests.exe --uink-file-only`（L1 + 官方 1.0 夹具 SHA-256 身份 + L3）、`--uink-store-only`、`--uink-v11-draw3-only`、`--paged-ink-store-only`、`--desktop-ink-snapshots-only`、`--presentation-pages-only`。
-- 断言：成品字节根 Map 与注册表条目无 `extra`；三种橡皮与荧光笔往返误差在浮点精度内；21 + 4 个预设逐一往返（名称、参数、部件顺序/数量、编辑后重建）；临时叶名长度 ≤ 目标叶名；短写/截断/重开失败分支。
+- 断言：单屏成品字节根 Map 与注册表条目无 `extra`（多显示器桌面只允许 `x-inkeys-group`/`x-inkeys-part`）；多屏拆分/合并/匹配与多画布发布往返见 `InkeysHeadlessTests --draw3-device-journal-only`；三种橡皮与荧光笔往返误差在浮点精度内；21 + 4 个预设逐一往返（名称、参数、部件顺序/数量、编辑后重建）；临时叶名长度 ≤ 目标叶名；短写/截断/重开失败分支。
 - 产品：`Inkeys.exe --draw3-whiteboard-storage-test`、`--draw3-hidden-test`、`--draw3-parked-desktop-exit-test` 等自检。
 
 ### 7. Wrong vs Correct
@@ -110,7 +142,7 @@ ink.points.push_back({x, y, static_cast<float>(h)});
 
 - **逐块解码，不做跨块全局复核**：首块不是有效 Header → 整文件失败；结尾截断 → 丢弃最后不完整对象（FILE-16）；中间无法解码 → 保留之前的完整对象并停止（FILE-17）；未知 Type/键/枚举 → 跳过或取缺省；字段无效的已知块 → 跳过该块并计数；坏 Canvas → 跳到下一个有效 Canvas；有回退规则的字段按规则回退（坏 `viewport` 取缺省、坏 `background` 按无背景）；同一 Map 重复已知键 → 整块无效（TYPE-7）；`shape.object` 内部重复键只丢对象层、保留可绘制 Shape（SHAPE-14 优先）。
 - 单遍流式解析，点直接解到目标数组；`extra` 只做有界 wire 遍历跳过：不构造值树、不复制、不计模型费用（只有根块与真正 Header Extension 注册表条目的 `extra` 免计费；其他对象里同名未知字段照常计费）。
-- **页读取的成败**：页段可解码但有跳过块 → 照常安装可显示内容，标记“读取降级”并 Warn；只有页身份或结构错误（GUID/绑定/`pageIndex`/稳定页 `slideId` 与确认记录不符、页段无 Canvas 或多于一个、范围越界、临时身份、Clear 与确认边界不符）才整页失败，此时页保持冷/未安装，**不得**用空白页替代有确认记录的页。
+- **页读取的成败**：页段可解码但有跳过块 → 照常安装可显示内容，标记“读取降级”并 Warn；只有页身份或结构错误（GUID/绑定/`pageIndex`/稳定页 `slideId` 与确认记录不符、页段无 Canvas 或多于一个、范围越界、临时身份、Clear 与确认边界不符）才整页失败，此时页保持冷/未安装，**不得**用空白页替代有确认记录的页。多屏 8：一页的各设备画布分别按页段读取与核验（设备画布不核验 Clear 边界），任一读不出或导入失败则整页失败、页保持冷；设备画布有跳过块时整页标记读取降级。
 - **外来内容就近回退**：HDR 用 `fallback`；`opacity` 钳制；非 Inkeys 笔尖：Pen 按圆、Highlighter 保持 Draw3 1:8、Erase 取最近形状；非 Round `cap` 按 Round；Advanced Highlighter 按 Highlighter；未知 `inkType` 按 Pen；任意 `dashArray` 映射到四种线型或实线（自产自定义虚线例外：对象样式带自定义节长且部件 `dashArray` 与之按部件线宽一致时，读回同一自定义 Dashed，不计回退）、Marker 不画；`viewport` 平移超出 ±1048576 或 `scale ≠ 1` 回退缺省视口；Media 跳过；多 Device 取第一个注册 Device；多图层按 `layerIndex` 叠一层且 `layerIndex > 0` 的 Erase 跳过；页内多个 Clear 只保留最后一个 Clear 及其之前一个区间；外来多笔同组读成逐笔撤回。每类回退计入 `Draw3UInkV11FallbackCounts` 并在日志汇总。
 - **足迹预算**（L3，worker 线程，防止绘制线程安装时产生海量瓦片）：对每个笔画/图形按 `BuildStrokeTileFootprint` 的保守上界估算（逐点/逐段宽度扩张 + AA padding、DDA 跨格 + 3、整笔包围盒回退一次、填充矩形、辅助部件，撤回与合成两次枚举）。四重上限：每页访问 2^28、单项访问 2^25、单项包围盒 2^18 块、每页包围盒合计 2^23 块。超限单项跳过（不扣额度，后续较小项仍可接受），计 `footprintBudget`。Clear 前缀与当前区间共用额度。访问次数约束枚举耗时，包围盒约束驻留瓦片与索引。
 - **保存侧冷读预检**：分页与桌面保存时对最终导出结果调用同一 `ImportUInkV11Page`；会被跳过、降级或预检本身失败的页，磁盘提交照常，但回执标记降级，页及 Clear 前缀保留在内存不驱逐，日志带 `stage=cold_preflight reason=…`。
@@ -162,6 +194,7 @@ if (imported.counts.footprintBudget != 0) result.readDegraded = true;
 ### 2. Signatures
 
 - `PagedInkStore`：`Save(PagedInkSaveRequest{identity{kind=Clear|Full, pageGuid, revision, boundaryGeneration…}, snapshot, expectedBoundary})`、`Load(kind=Load|LoadPreviousInterval|LoadLane)`、`Take`、`Drain`、`Close`、`FileState()`、`TryBeginEviction(requiresHealthyFile)` / `EndEviction()`、`RequestEvictionRetry()` / `TakeEvictionRetry()`；纯函数 `IsPageEvictable(PagedInkEvictionState, PagedInkFileState)`、`MakePagedInkPath`、`PagedInkWriteDiagnosticStage`。
+- 多屏 8：`PagedInkSaveRequest::deviceSnapshots`、`PagedInkPageResult::deviceSnapshots`、`PagedInkStore::SetDisplayDevices(devices, primary) -> bool`、`PagedInkStoreOptions::primaryDevice`、`ImportPagedInkRecoveredPages(read, importOptions, primary) -> vector<PagedInkRecoveredPage{snapshot, deviceSnapshots}>`。
 - `DesktopInkSnapshots`：`Save`、`Load({identity, requestGuid})`、`Take`、`Close`；回执 `publishedPath`。
 - Host 持有桌面服务与 PPT 存储注册表（每个完整 `PresentationKey` 一个懒建的 `PagedInkStore`）；白板存储随 Draw3 运行实例。
 
@@ -172,6 +205,13 @@ if (imported.counts.footprintBudget != 0) result.readDegraded = true;
 - **队列**：一个 worker；加载优先但不越过同页未落盘写入（直接用内存数据）；Clear 写入先进先出不合并；同页普通写入只在同一 Clear 分段内合并。
 - **完成合同**：准入时预留终态位置；成功、失败、被合并、关闭取消各结算恰好一次；投递与唤醒不分配、不抛异常；`Close` 等待在途唤醒后返回，之后不再回调；PPT 与桌面回执经 Host 泵投递到 WindowController 预留槽，保持与已排队命令的相对顺序。
 - **驱逐**：桌面、白板与 PPT 共用 `EvaluateUnload`。翻页保护当前页，离开时可卸载原当前页。卸载要求持久化开启、非加载目标、待写归零、确认完整记录修订与当前修订一致、未降级、文件健康；实际释放必须持有 `TryBeginEviction` 许可（DrawingController 的 `ScopedPagedInkEviction` 守卫），许可与“可能封闭写入器的保存阶段”及整理互斥；被屏障拒绝的驱逐在之后的回执或整理结束唤醒时重扫候选重试；驱逐时的分配失败局部捕获、保留原页并重新登记；存储关闭后拒绝许可。写失败或写入器封闭后页一律保留。
+- **多设备页**（多屏 8，L4）：
+  - **主画布**：`snapshot` 是主画布，`deviceSnapshots` 是同页其他设备的画布（`deviceGuid` 必填、互不相同、不同于主画布）。确认记录保存主画布所在设备 `primaryDevice`，读页按它取主画布；新页的主画布取存储的主设备（`SetDisplayDevices` 的 `primary`，缺省为设备表第一个），显式设备时 `snapshot.deviceGuid` 可空。设备画布的页元数据（页号、页序、`slideId`、`binding`、`pageState`、`pageKind`）以主画布为准，视口与背景各自保留。
+  - **写入**：Full 与 Clear 把主画布和全部设备画布用 `AppendPage(span)` 一次写入（已有文件时写前登记）；文件中该页有、请求中没有的设备画布写空版本替代（UInk 没有删除，读回为空的设备画布）。Clear 请求每个画布都以 Clear 结束，边界、拼接与 `LoadPreviousInterval` 的区间裁剪只作用于主画布，设备画布带完整内容。Append 的各设备段用 `AppendContent(span)` 一次续接并总是写前登记；主画布可没有笔（这一笔只在副屏）；某设备画布还不在文件中时返回 `AppendBaseMismatch`，由绘制线程补整页。涉及未登记设备的写入以 `FileWriteFailed` 失败（页保脏）。
+  - **确认与驱逐按页**：每次写入覆盖整页，确认修订、驱逐许可照旧按页；冷读用量为各画布之和（偏保守）；`DamagedPageVersion` 按设备画布记录，整理按 `(pageGuid, deviceGuid)` 核对。
+  - **读取**：Load、LoadLane、LoadPreviousInterval 与拓扑预读都在 `deviceSnapshots` 返回其余设备画布（`equal_range`，每次读盘一行日志）；`preparePage` 只准备主画布。
+  - **设备表与整文件重写**：`SetDisplayDevices` 线程安全；主设备排在文件头第一位。与当前文件头不同时，worker 在下一个安全点（处理下一个写入之前，或空闲时，与驱逐许可互斥）用 `BeginRewrite/RewriteCanvas/CommitRewrite` 整文件重写：各页各设备画布按原内容读出写进新文件（不做坐标变换），隐式设备的旧画布归主设备，文件里仍有画布却不在新表中的设备按原几何保留；替换后重新登记文件身份、坏段记录清空。没有文件时只更新之后建文件用的设备表。读不完整或写失败即放弃（原文件与目录不变），等下一次成功写入后的空闲或下一次 `SetDisplayDevices` 再试。不调用时单设备文件字节与之前相同。
+  - **崩溃恢复**：PPT 接管（`adoptPages`）按页分组、一页各设备画布一次写入；主画布归本存储的主设备，隐式设备存储只接管主画布，未登记设备的画布丢弃。白板与 `desktop-live` 的恢复读取用 `ImportPagedInkRecoveredPages` 按页分组（主画布：指定的 `primary`，否则隐式设备，否则文件头最靠前的设备）。
 - **PPT**：一份文稿在一个运行实例里一个文件；两种绑定的 lane 共用文件、各自 `pageGuid`，首入按 lane 批量读取并按有效 `binding` 过滤，已有 lane 回翻冷页按 GUID 单页读取；SlideID 重排按 GUID 追加新版本更新 `pageIndex`，找不到的页写 `pageState = 1` 保留，重现时改回 Active；`LoadPreviousInterval` 只读该页最后版本。首次 lane 加载失败最多自动重试 4 次（250/500/1000/2000 ms）；写入自动重试 0 次（下一个自然保存点再提交）。
 - **空闲整理**：worker 在队列空、无在途业务、未关闭、写入器健康且无驱逐许可时整理；被替代字节 ≥ 8 MiB 且 ≥ 50% 触发；按 `pageGuid`+物理版本记录有独立证据的损坏段（纯资源限额不算），同页新版本确认后低于阈值也整理，仍有“最新版本”坏页时推迟并 Debug 记录；失败后等下次成功写入再查；`Compact` 原样复制页字节、保留原 `pageIndex`、刷新 Header 时间，替换已提交后用新目录，重开失败则封闭；整理不占完成槽、不清除页的降级或脏标记。
 - **退出**：Host 发 `PrepareExitAutoSave`，绘制线程截取活动与停放页；三个服务排空已接受的保存，未执行的读取逐个以取消结算；退出等待无超时（风险登记在父任务“异常退出与卡死兜底”）。
@@ -229,8 +269,8 @@ if (permit) ReleasePage(page);
 ### 2. Signatures
 
 - L1：`EncodeUInkContentBlocks(blocks, firstContentId, previousUndoId, previousWasClear, limits)`。
-- L2：`UInkPagedFileWriter::AppendContent(pageIdentity /*content 为空*/, blocks)`、`RelocatePage(pageGuid)`；`ReadUInkStoreFilePrefix(path, prefixBytes, limits)`；页目录新增 `lastIsClear`。
-- L4：`PagedInkRequestKind::Append`（`PagedInkSaveRequest::baseRevision`）、`Rotate`（`RotateFile`，仅 Desktop）；`PagedInkFileKind::Desktop`（隐式 Workspace，`root\desktop-live\YYYY-MM-DD\HHmmssfff_<guid8>[_n].uink`）；`RequestOrderedCompact()`；`PagedInkStoreOptions::adoptPages` 与写前登记钩子 `registerRecoveryFile / registerRecoveryPending / clearRecoveryPending / clearRecoveryFile`；错误 `AppendBaseMismatch`。
+- L2：`UInkPagedFileWriter::AppendContent(pageIdentity /*content 为空*/, blocks)`、`RelocatePage(pageGuid)`；`ReadUInkStoreFilePrefix(path, prefixBytes, limits)`；页目录新增 `lastIsClear`。多屏 8：`AppendContent(span<const UInkContentAppend>)`（跨屏各段一次续接）、`AppendPage(span<const UInkCanvas>)`、`RelocatePage(UInkPageKey)`，页目录新增 `lastDeviceGuid`。
+- L4：`PagedInkRequestKind::Append`（`PagedInkSaveRequest::baseRevision`）、`Rotate`（`RotateFile`，仅 Desktop）；`PagedInkFileKind::Desktop`（隐式 Workspace，`root\desktop-live\YYYY-MM-DD\HHmmssfff_<guid8>[_n].uink`）；`RequestOrderedCompact()`；`PagedInkStoreOptions::adoptPages` 与写前登记钩子 `registerRecoveryFile / registerRecoveryPending / clearRecoveryPending / clearRecoveryFile`；错误 `AppendBaseMismatch`。多屏 8：Append 可带 `deviceSnapshots`（跨屏各段一次续接，总是写前登记）。
 - L3：`Draw3UInkV11PageImportResult::footprintUsed / pageTilesUsed / geometryUsed`（本次导入消耗的页级冷读预算），`kDraw3UInkV11PageGeometryBudget`。
 - 绘制线程 → Host：`DrawingControllerRuntimeObserver::recoveryDurable(context, scene /*0 桌面 1 白板*/, durable)`、`recoveryInkVisible(context)`；`takeDesktopRecovery(context, current&, previous&)`。
 - Host：`HostStartOptions::recoveryEnterDrawing`；`PagedInkStore::RecoveryPendingSettled()`、`TakeAdoptedNotice()`；`RotateFile(pageGuid, loadGeneration, clearGeneration)`，`clearRecoveryFile(context, clearGeneration)`。
@@ -243,7 +283,7 @@ if (permit) ReleasePage(page);
 - **冷读预算累计**：`ConfirmedPage::coldUsage` 由整页写入的整页冷读给出（接管时同样计算），续接把单笔用量累加上去；累加后超出任一页预算（足迹访问、页瓦片、几何）或用量未知时返回 `AppendBaseMismatch`，交给整页写入判定降级。
 - **绘制线程**：抬笔与图形构造成功后只做单笔快照与入队（`submitStrokeAppend`）；页还没有盘上版本且无在途写入时改为整页写入。撤回、重做、图形编辑、主题等导致失配的页在无接触的空闲时机补一次整页（每个修订只试一次）。入库清掉了末尾条件组（`StoredStrokeCpuCommit::solidifiedConditionalGroup`，撤回纠正后原稿显露又追加新项）时不续接：盘上原稿仍带标记，只追加新项会让读回时原稿被它隐藏；由空闲整页写入落盘。不在输入路径上 `Drain`。
 - **合并**：Full 的合并扫描遇到 Append / Rotate / Clear 即停。
-- **写前登记**：整页写入（已有文件时）、搬页、多块图形追加前登记 `{fileId, start}`（记录只有 `start`，查不到 FileId 视为登记失败），写成功后清除；登记成功到确认清除之间 `RecoveryPendingSettled()` 为 false，清除失败 worker 空闲重试一次；建文件发布前登记候选路径（无身份）、建好与整理替换后登记文件身份；接管逐页走同一协议。登记失败拒绝这次写入；清除失败后之后每次写入（含单块追加）先重新登记，覆盖残留旧起点。桌面存储根据当前恢复开关跳过文件登记和写前登记。已有待清登记仍可结算。恢复读取：文件身份与记录一致且有登记时截到登记起点，否则读全文件（单块残缺由解码器丢弃）。
+- **写前登记**：整页写入（已有文件时）、搬页、多块图形追加前登记 `{fileId, start}`（记录只有 `start`，查不到 FileId 视为登记失败），写成功后清除；登记成功到确认清除之间 `RecoveryPendingSettled()` 为 false，清除失败 worker 空闲重试一次；建文件发布前登记候选路径（无身份）、建好与整理替换后登记文件身份；接管逐页走同一协议。多屏 8：多画布整页写入（`AppendPage(span)` 多于一个画布，含首次写入某页的各设备画布）与跨屏续接（`AppendContent(span)`）一律视为多块写入、写前登记本次起点 `FileBytes()`——两段/各设备画布在同一连续区间内，截到起点即同无，不截时停在两段之间会留下半笔或“主屏新版、副屏旧版”；整文件重写替换后同整理，重新登记文件身份。L4 在每次多画布写入前核对已持久化的登记起点等于当前文件末尾（`MultiCanvasWriteRegistered`），否则拒绝写入；写入失败（含回截失败、封闭）时不清除登记，尾部未确认时也不再登记文件身份（那会清掉写前登记）。登记失败拒绝这次写入；清除失败后之后每次写入（含单块追加）先重新登记，覆盖残留旧起点。桌面存储根据当前恢复开关跳过文件登记和写前登记。已有待清登记仍可结算。恢复读取：文件身份与记录一致且有登记时截到登记起点，否则读全文件（单块残缺由解码器丢弃）。
 - **整理**：离开白板、结束一份放映、退出时仍在其中，排一次不受阈值限制的正序整理（物理整理，保留 pageIndex）；没有被替代字节但物理顺序与页号不一致时同样整理。
 - **桌面**：活动区间文件；Clear 后不建文件，首笔建文件，之后续接；Clear 时（开关关闭也做）`RotateFile` 并递增 epoch（旧区间回执只结算 pendingWrites）。Rotate 先经 `clearRecoveryFile` 持久化“无活动区间文件”与 Clear 代次再关写入器，失败回执 Failed；Rotate 不受文件失败准入限制。换文件成功回执之前（`rotateInFlight` / `rotatePending`）不写新区间；失败下次写入前或空闲时重试（每 epoch 空闲最多 3 次）。最近一次 Clear 快照完整保存后登记为上一区间（按 Clear 代次与 Rotate 配对）。跨 Clear 撤回装回清前区间后推进日志修订并立即补整页。C1.4 的 Clear/退出快照与跨 Clear 冷读不变。
 - **桌面暂存**：`desktop-live` 使用 `PagedInkFileKind::Desktop` 的隐式 Workspace。离开桌面时为待卸载内容写 Full，允许停放槽补写。回执按页 GUID、槽、Clear epoch 和修订核验。返场按页读回活动区间，最近 Clear 的已确认 `desktop` 留档路径由本进程保存，作为上一区间撤回点。Clear 后未落笔时也可保留撤回点。打开恢复时活动文件和 Clear 留档随会话登记，关闭时 `desktop-live` 仍可供本进程返场，无需会话登记。关闭恢复后重启跳过旧会话扫描，新写入使用独立文件名并避免覆盖旧文件。
@@ -257,6 +297,8 @@ if (permit) ReleasePage(page);
 | 盘上修订 ≠ 基准 | `AppendBaseMismatch`，补整页 |
 | 回翻页落笔 | 搬页后续接，最后一个 Canvas 是该页 |
 | 整页写到一半断电 | 截到登记起点，回退上一完整版本 |
+| 跨屏一笔两段 / 多设备整页写到一半断电 | 截到登记起点，各设备画布都回到写前版本，不出现半笔 |
+| 整文件重写替换前断电 | 原文件完整，临时文件残留不被读取 |
 | 单块写到一半 | 残缺块丢弃 |
 | 整理替换后记录未更新即崩溃 | 身份不符，按完整文件读 |
 | 会话记录写盘失败（登记起点 / 候选路径） | 拒绝这次写入，绘制线程按失败补写 |
@@ -266,8 +308,8 @@ if (permit) ReleasePage(page);
 
 ### 5. Tests Required
 
-- `inkStrokeModelerTestTests.exe --uink-store-only`：续接、拒绝（非最后 Canvas、编号缺口、撤回组倒退、Clear 同组）、搬页、回截与封闭、前缀读取丢弃半页。
-- `--paged-ink-store-only`：`AppendStrokeContinuesPage`、`AdoptRecoveredPages`、`AppendRecoveryRegistrationFailures`。
+- `inkStrokeModelerTestTests.exe --uink-store-only`：续接、拒绝（非最后 Canvas、编号缺口、撤回组倒退、Clear 同组）、搬页、回截与封闭、前缀读取丢弃半页；多屏 8：`MultiDeviceWholePageWrites`、`MultiDeviceAppendContent`、`MultiDeviceCrashRecovery`（按登记起点截断两设备同无）、`MultiDeviceCompact`、`RewriteReplacesDeviceTable`、`RewriteFailuresKeepOriginal`、`RewriteImplicitToExplicitDevice`、`SingleDeviceBytesCanonical`（单设备字节与独立编码拼接一致）。
+- `--paged-ink-store-only`：`AppendStrokeContinuesPage`、`AdoptRecoveredPages`、`AppendRecoveryRegistrationFailures`。多屏 8：`MultiDeviceFullClearAppend`、`MultiDeviceRewritePreservesUnloadedPages`、`MultiDeviceCrashBetweenDevices`、`MultiDeviceEvictionPermit`、`MultiDeviceDamagedSecondaryDegradesPage`、`MultiDeviceAdoptAndRecoveredPages`、`SingleDeviceStoreBytes`。
 - C1.4 隐藏自检（白板存储、PPT 保留页与 lane、桌面退出）不回归。
 - 实机：三场景 × 三档 × 三种触发（调试页按钮）；任务管理器结束进程后手动启动；回翻落笔；弹窗期间落笔。
 

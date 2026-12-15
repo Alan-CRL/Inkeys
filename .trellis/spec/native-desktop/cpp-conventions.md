@@ -87,6 +87,15 @@
 - `INKEYS_DISPLAY_TESTING` 仅在 headless 目标开放采样替身；回归必须经过生产 `Refresh` 的加锁、请求合并和发布路径，不用复制合并算法代替崩溃路径验证。
 - `Subscription::Reset()` 与 `Shutdown()` 返回前必须等待该订阅者正在执行的回调退出；回调自行注销时不得等待自身。Shutdown 先禁止新刷新并清空发布状态，再在刷新锁外 drain 回调，避免回调重入 `Refresh()` 时死锁。
 - 后续枚举失败保留最后一个快照的几何、DPI和原始诊断数据，但必须发布 `TopologyUnknown` 物理失效状态；首次失败发布显式 `fallback`，其 EDID 仍为 unknown。不得用系统指标伪造物理尺寸。
+- **显示器身份（2026-12-15，多屏 1）**：`MonitorInfo::identity` 按优先级取值如下，同身份重复时按先上后左加 `|2`、`|3`；`identityWeak` 标记弱身份；按身份查找用 `Snapshot::FindByIdentity`。UInk 多设备匹配与主栏场景屏只认身份，不认 `HMONITOR` 或设备名。
+  - `edid:<厂商>-<产品码4位十六进制>[-<文本序列号，% 与 | 转义> | -<8位十六进制序列号>]`
+  - `path:<小写设备路径>`
+  - `name:<设备名>`（弱）
+  - `fallback:primary`（弱）
+- **拓扑兜底与刷新**：
+  - 5 秒任务栏计时器用 `SampleLiveTopology`（边界、DPI、主屏、设备名）与当前快照比较（`TopologyMatches`）。不同、快照为 fallback 或上次完整枚举失败（`enumerationRetryPending`）时做完整 `Refresh(Display)`。
+  - `RequestRefresh(ChangeReason)` 只登记并异步合并，不在调用线程同步枚举。
+- **DisplayObserver** 必须是不带 owner 的隐藏顶层 `WS_POPUP` + `WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE`。不能用 `HWND_MESSAGE`：消息窗口收不到 `WM_DISPLAYCHANGE`/`WM_SETTINGCHANGE` 广播。
 
 ## 场景：显示物理尺寸业务标尺
 

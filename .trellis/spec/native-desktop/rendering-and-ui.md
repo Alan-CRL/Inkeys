@@ -2080,6 +2080,19 @@ Graphics::DibSurface::pixels() -> std::span<std::uint32_t>;
 
 ### 3. Contracts
 
+- **画布宿主范围（2026-12-15，多屏 2/5）**：
+  - **宿主屏选择**：由 `ResolveCanvasHostBounds` 决定，结果经 `WorkspaceWindowPolicy::canvasBounds` 交给工作区准备。PPT 用放映屏，否则用主屏。主画布窗口对永远只覆盖一块屏，不跨屏。
+  - **每屏独立窗口（多屏 5）**：多屏开关开启且 ≥2 块屏时，其余每块在场屏各有一对副屏画布窗口。
+    - 窗口服务副屏旁表：`RequestSecondaryCanvasPairs`/`SecondaryCanvasPairs`。
+    - 窗口归主 DrawpadPresentation 所有，`SWP_NOOWNERZORDER` 排在主 Drawpad 之下。
+    - PPT、白板与切换期间隐藏（抑制），并向 Draw3 发布空集合。
+    - 状态线程用 `PublishSecondaryCanvasTargets` 把集合交给 `Draw3::SetSecondaryCanvasTargets`。
+    - Draw3 为每对窗口建一个附属目标（独立呈现会话与 `InkRenderer::SurfaceGroup`，后端与桌面主会话一致）。
+    - 鼠标跨屏绘制靠落笔窗口的捕获继续上报越界坐标，RTS 为每个窗口各建一个实例。
+    - 带重定向表面的副屏 Drawpad 等 Draw3 首帧回报（`SetSecondaryCanvasPresentedCallback`，按（HWND, 窗口代次）匹配）后才显示。
+  - **跟随**：显示变化后经 `Service::RequestSetBounds`（排队、带 stillDesired 复判）跟随。
+  - **同步移动**：`ApplyDrawpadBounds` 同步移动 MagnifierHost（高 −1）与 MagnifierChild。
+  - **ULW 提交**：`UpdateLayeredWindow` 只提交像素（`pptDst = nullptr`、`ULW_EX_NORESIZE`）；窗口尺寸与 DIB 不一致时跳过本次提交（`skippedForResize`），不改窗口位置和尺寸。
 - Window Service 的受管线程拥有 Mag host/child、DrawpadPresentation、Drawpad、四个 PageControl HWND、Bar、Setting、DisplayObserver，以及按需创建的独立白板窗口（`WindowRole::Whiteboard`，在 overlay 线程）；白板分页的控件实现仍在两个 `PptBottom*` HWND 上，不创建独立左右窗口，S5 起控件进入白板窗口。创建结果通过 promise/future 返回，stop callback 用事件唤醒 `MsgWaitForMultipleObjectsEx`。Setting 仍是普通 app window，但不再自带绘制线程。
 - style、owner、显隐、bounds、click-through、HiMsg bind/unbind 和销毁必须投递到 HWND 所属线程。`UpdateLayeredWindowIndirect`、D3D present 和明确要求 HWND 的外部 API 是受控跨线程例外。
 - 四个分页 HWND 的业务显隐只由 PageControl 提交：`Acquire()` 注册客户端后以 `RequestAll()` 唤醒，成功像素提交后发布带 frame/workspace/HWND generation 的候选，Hidden 目标发布 Hide 候选，真实 owner 回执匹配后才提交内部成功状态。`TopWindow()` 不得无条件显示分页窗；`IdtWindowsIsVisible.pptWindow` 只表示客户端注册就绪，否则尚未布局的 `(0,0)` 初始矩形可能滞留左上角并干扰新接触。

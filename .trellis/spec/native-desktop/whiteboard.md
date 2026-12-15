@@ -642,3 +642,25 @@ Correct：`准入 → 推进一次并整批绘制 → 层提交受理 → 发布
 - **偶发**：`--draw3-whiteboard-window-test` 的 `initialize or drain rotating buffers` 在机器负载下偶发失败，重跑通过，待加固。另：桌面上有其他窗口完全盖住测试窗口时（测试进程未能抢到前台），该段会稳定报 `sentinel remained occluded`（DXGI 判遮挡超 15 秒）；最小化其他窗口后重跑即通过（2026-12-10 实测）。
 - **现状限制**：白板固定在主显示器；放映窗口若为置顶窗口，非置顶的白板可能被它盖住；放映在副屏时白板仍在主屏。
 - **未实机验证**：Win7 Aero 与 Basic 的实际选路；HWND flip 回退与 Win7 链的观感；Win7 任务栏逐时点对照（冷启动、首次进入、后台、最小化、还原、关闭、再次进入）；Alt+Tab、Win 键、Win+D、任务栏切换与关闭、任务栏右键与 Shift＋右键窗口菜单；PPT 放映中进入与最小化；Explorer 重启；前台激活被系统拒绝时的表现；设置窗口在切换环境时保持可见、位置不变且在新画布之上；移动模式抓手光标与精确触控板拖动；真实设备上的运行期 DComp 故障（驱动重置、远程桌面切换）后的自动换窗、换窗期间的任务栏按钮数和失败通知的屏幕显示。
+
+## 每屏白板（2026-12-15，多屏 6）
+
+- **窗口**：
+  - 多屏开关开启且 ≥2 块屏时，白板所在屏之外的每块屏各有一个副屏白板窗口（窗口服务旁表 `RequestSecondaryWhiteboards`/`SecondaryWhiteboards`）。
+  - 规格：`WS_POPUP`；`WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE`；owner 为主白板，因而无任务栏按钮、不进 Alt+Tab；`WS_EX_NOREDIRECTIONBITMAP` 与主白板一致；窗口过程与主白板规格相同。不用 `WindowRole::Whiteboard`，也不套画布策略。
+  - 显隐跟随主白板（可见、未最小化、已显示）。必须等 Draw3 首帧回报（HWND + 窗口代次）才显示，无重定向位也不豁免。
+  - 主白板销毁或候选重建提交前，先退休副屏窗口（owner 销毁会连带销毁 owned 窗口）。
+- **发布**：
+  - 白板已提交且不在切换中时，以 `{Whiteboard, hwnd, nullptr, OpaqueWindow, generation}` 发布给 `Draw3::SetSecondaryCanvasTargets`；其余时候发布桌面画布对，两类不同时发布。
+  - 退休窗口前先撤出发布，下一轮再销毁。
+- **Draw3**：
+  - Host 只在主会话处于同一工作区与目标种类时建附属会话（`SecondaryModeFor`）：白板不指定后端（按窗口样式选路）；连续 3 次初始化失败后停止重试，直到移屏或设备换代。
+  - 绘制线程每圈按当前工作区筛选附属目标（`SyncSecondaryWorkspace`）。
+  - 同步翻页：各屏显示同一页各自的设备画布；翻页与主题、图案变化后，附属目标整页重绑重放。
+  - 撤回、重做、清空跨屏共用。
+  - 背景图案按该屏 DPI（`targetDpiScale_`）。
+  - **平移**只作用于手势起始屏：批次进行中，其他屏的移动模式触点丢弃到终态；附属屏在其作用域内平移设备画布视口，随后整页重放，没有逐块恢复与 DComp 滚动。批次与惯性结束后回到主屏，触控板原生平移只作用于主屏。
+  - 控件、光标与视口记忆只属于主屏。
+- **存储（过渡）**：
+  - 白板存盘与崩溃日志只含默认设备。页上有副屏墨迹时常驻、不逐出。
+  - 退出时副屏墨迹不落盘：记 `[Draw3.Whiteboard] action=exit_save secondary_device_strokes=… result=not_persisted`，退出结果按不持久报告。待白板多设备 UInk（子任务 8）补齐。
