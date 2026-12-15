@@ -1,0 +1,13 @@
+{"file": ".trellis/tasks/12-14-mm-display-sensing/prd.md", "reason": "本子任务需求与验收"}
+{"file": ".trellis/tasks/12-14-mm-display-sensing/design.md", "reason": "本子任务设计"}
+{"file": ".trellis/tasks/12-14-mm-display-sensing/implement.md", "reason": "本子任务执行计划"}
+{"file": ".trellis/tasks/12-14-multi-monitor-drawing/prd.md", "reason": "父任务需求、用户裁定 D1–D11、执行方式"}
+{"file": ".trellis/tasks/12-14-multi-monitor-drawing/design.md", "reason": "跨子任务总体设计：坐标、身份、模型、多目标、拆段、UInk"}
+{"file": ".trellis/tasks/12-14-multi-monitor-drawing/implement.md", "reason": "子任务顺序、固定流程、并发与复审约束、验证命令"}
+{"file": ".trellis/spec/native/modules-and-code-style.md", "reason": "C++ 模块与代码风格"}
+{"file": ".trellis/spec/native-desktop/cpp-conventions.md", "reason": "显示快照与订阅合同、编码约定"}
+{"file": ".trellis/tasks/12-14-multi-monitor-drawing/research/r1-display-windows.md", "reason": "Display 模块、通知来源、身份字段、设置显示器页"}
+{"file": ".trellis/spec/native-desktop/settings-navigation.md", "reason": "设置页结构与导航"}
+{"file": ".trellis/spec/native-desktop/settings-attention-notes.md", "reason": "设置页重启生效提示"}
+{"file": ".trellis/spec/native-desktop/settings-storage.md", "reason": "配置持久化"}
+{"file": ".trellis/spec/native-desktop/configuration-i18n-and-assets.md", "reason": "配置 schema 与 i18n"}

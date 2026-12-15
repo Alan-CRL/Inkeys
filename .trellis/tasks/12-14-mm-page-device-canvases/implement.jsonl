@@ -1,0 +1,13 @@
+{"file": ".trellis/tasks/12-14-mm-page-device-canvases/prd.md", "reason": "本子任务需求与验收"}
+{"file": ".trellis/tasks/12-14-mm-page-device-canvases/design.md", "reason": "本子任务设计"}
+{"file": ".trellis/tasks/12-14-mm-page-device-canvases/implement.md", "reason": "本子任务执行计划"}
+{"file": ".trellis/tasks/12-14-multi-monitor-drawing/prd.md", "reason": "父任务需求、用户裁定 D1–D11、执行方式"}
+{"file": ".trellis/tasks/12-14-multi-monitor-drawing/design.md", "reason": "跨子任务总体设计：坐标、身份、模型、多目标、拆段、UInk"}
+{"file": ".trellis/tasks/12-14-multi-monitor-drawing/implement.md", "reason": "子任务顺序、固定流程、并发与复审约束、验证命令"}
+{"file": ".trellis/spec/native/modules-and-code-style.md", "reason": "C++ 模块与代码风格"}
+{"file": ".trellis/spec/native-desktop/cpp-conventions.md", "reason": "显示快照与订阅合同、编码约定"}
+{"file": ".trellis/tasks/12-14-multi-monitor-drawing/research/r2-draw3-architecture.md", "reason": "文档模型、页运行态、撤回与清空"}
+{"file": ".trellis/tasks/12-14-multi-monitor-drawing/research/r4-uink-persistence.md", "reason": "冷读拆组与撤回持久化"}
+{"file": ".trellis/spec/native-desktop/draw3-integration.md", "reason": "历史、条件原稿、清空、页面生命周期"}
+{"file": ".trellis/spec/native-desktop/shapes.md", "reason": "形状对象与纠正"}
+{"file": ".trellis/spec/native-desktop/memory-resource-lifecycle.md", "reason": "缓存与资源生命周期"}

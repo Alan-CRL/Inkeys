@@ -1,0 +1,11 @@
+{"file": ".trellis/tasks/12-14-mm-per-monitor-freeze/prd.md", "reason": "本子任务需求与验收"}
+{"file": ".trellis/tasks/12-14-mm-per-monitor-freeze/design.md", "reason": "本子任务设计"}
+{"file": ".trellis/tasks/12-14-mm-per-monitor-freeze/implement.md", "reason": "本子任务执行计划"}
+{"file": ".trellis/tasks/12-14-multi-monitor-drawing/prd.md", "reason": "父任务需求、用户裁定 D1–D11、执行方式"}
+{"file": ".trellis/tasks/12-14-multi-monitor-drawing/design.md", "reason": "跨子任务总体设计：坐标、身份、模型、多目标、拆段、UInk"}
+{"file": ".trellis/tasks/12-14-multi-monitor-drawing/implement.md", "reason": "子任务顺序、固定流程、并发与复审约束、验证命令"}
+{"file": ".trellis/spec/native/modules-and-code-style.md", "reason": "C++ 模块与代码风格"}
+{"file": ".trellis/spec/native-desktop/cpp-conventions.md", "reason": "显示快照与订阅合同、编码约定"}
+{"file": ".trellis/tasks/12-14-multi-monitor-drawing/research/r1-display-windows.md", "reason": "放大镜窗口与 owner 链"}
+{"file": ".trellis/spec/native-desktop/rendering-and-ui.md", "reason": "窗口服务与 Z 序"}
+{"file": ".trellis/spec/native/quality-and-validation.md", "reason": "验证门槛"}
