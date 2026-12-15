@@ -2984,6 +2984,8 @@ SettingSessionCoroutine RunSettingSession()
 			// 窗口位移调用失败的降级在帧首生效，本帧拖动不再抵扣已没有视觉反馈的越界量。
 			if (settingPanningBeginFailed.exchange(false, memory_order_acq_rel))
 				Inkeys::UI::Setting::Scroll::SetPanningFeedbackAvailable(false);
+			// 组件页预览浮在列表之上：悬停须在拖动滚动与惯性接住之前归还预览，按在主栏上的这次按下才不被列表接住。
+			Inkeys::UI::Setting::ComponentEditor::ClaimOverlayHoverBeforeScrolling();
 			Design::BeginDragScrolling(navigationState);
 			// 所有页面默认使用 ImFluent Body 字体，局部字号只通过 scoped PushFont 切换。
 			ImFluent::PushFluentStyle();
@@ -5145,15 +5147,16 @@ SettingSessionCoroutine RunSettingSession()
 					const auto& component = I18nKey.SettingsUI.Component;
 					Design::PageHeader(IA(component.N).c_str());
 					// 标题下是组件列表（内层滚动视口），主栏预览固定在页面底部：外层内容恰好填满正文视口而不再滚动，
-					// 拖动滚动与滚轮自然落到内层。列表下沿停在预览主栏本体上方一个行距，属性面板与 More 向上展开时盖在列表之上。
-					// 覆盖区的悬停须在列表提交前归还给预览，列表控件才不会与面板同时受理。
+					// 拖动滚动与滚轮自然落到内层。列表与其他页面一样伸到正文窗口底边，预览主栏浮在列表之上；
+					// 列表底部留白使滚到底时最后一项停在主栏本体上方一个行距。属性面板与 More 向上展开时同样盖在列表之上。
+					// 主栏本体与覆盖区的悬停须在列表提交前归还给预览，列表控件才不会与预览同时受理。
 					Inkeys::UI::Setting::ComponentEditor::ClaimOverlayHover();
-					float componentPageBottom = 0.0F, componentPageLeft = 0.0F, componentPreviewBottom = 0.0F;
+					float componentPageBottom = 0.0F, componentPageLeft = 0.0F, componentPreviewBottom = 0.0F, componentLibraryTail = 0.0F;
 					{
 						const float libraryWidth = ImGui::GetContentRegionAvail().x;
 						const ImVec2 libraryOrigin = ImGui::GetCursorScreenPos();
 						componentPageLeft = libraryOrigin.x;
-						// 与其他页面一致：滚动区伸到正文窗口右缘（滚动条贴窗口右缘），底部留白放进滚动内容。
+						// 与其他页面一致：滚动区伸到正文窗口右缘与底边（滚动条贴窗口右缘），底部留白放进滚动内容。
 						// 子窗口裁剪取父级 ClipRect，先放宽到正文窗口外框，在 EndChild 后恢复。
 						const ImRect parentClip = ImGui::GetCurrentWindow()->ClipRect;
 						const ImRect outer = contentWindow->OuterRectClipped;
@@ -5162,11 +5165,15 @@ SettingSessionCoroutine RunSettingSession()
 						const float libraryTop = libraryOrigin.y + contentWindow->Scroll.y;
 						componentPageBottom = std::floor(contentWindow->InnerRect.Max.y - contentWindow->WindowPadding.y) - 1.0F
 							- contentWindow->Scroll.y;
-						// 预览块贴底：垃圾桶胶囊下沿到正文底边留一个行距（与列表到主栏的间隙一致）。
-						// 主栏本体顶取上一帧（相机只增不减）；首帧无预览时列表先铺满，下一帧即让出预览区。
+						// 预览块贴底：垃圾桶胶囊下沿到正文底边留一个行距（与最后一项到主栏的间隙一致）。
+						// 主栏本体顶取上一帧已确认的几何（相机只增不减）；首帧无预览时留白取最小值，下一帧即让出主栏。
 						componentPreviewBottom = Inkeys::UI::Setting::ComponentEditor::BlockBottom(contentWindow->InnerRect.Max.y);
 						const float previewBodyTop = componentPreviewBottom - Inkeys::UI::Setting::ComponentEditor::ReservedHeight();
-						const float libraryHeight = std::floor(previewBodyTop - Design::Pixels(Design::RowGap) - libraryTop);
+						const float libraryBottom = contentWindow->Pos.y + contentWindow->Size.y;
+						const float libraryHeight = std::floor(libraryBottom - libraryTop);
+						// 列表被主栏盖住的部分（到主栏本体顶上方一个行距为止）补进底部留白，滚到底时与列表停在主栏上方时一致。
+						componentLibraryTail = contentWindow->WindowPadding.y
+							+ (std::max)(0.0F, std::floor(libraryBottom - (previewBodyTop - Design::Pixels(Design::RowGap))));
 						const float libraryRight = contentWindow->Pos.x + contentWindow->Size.x;
 						Design::BeginScrollChild("##component-library", { (std::max)(libraryWidth, libraryRight - libraryOrigin.x),
 							(std::max)(Design::Pixels(1.0F), libraryHeight) }, ImGuiChildFlags_None, ImGuiWindowFlags_None, false, false, false,
@@ -5382,8 +5389,8 @@ SettingSessionCoroutine RunSettingSession()
 					}
 					// 触摸/笔按住卡片等待抓起时手指静止不产生输入，逐帧请求渲染以推进按住计时。
 					if (libraryHolding) Inkeys::UI::RenderPipeline::Request(Inkeys::UI::RenderPipeline::Client::Settings);
-					// 底部留白放进滚动内容（与外层正文底部内边距相同），滚动区本身伸到窗口底边。
-					ImGui::Dummy({ 0.0F, contentWindow->WindowPadding.y });
+					// 底部留白放进滚动内容：正文底部内边距加上被预览主栏盖住的高度，滚动区本身伸到窗口底边。
+					ImGui::Dummy({ 0.0F, componentLibraryTail });
 					ImGui::EndChild();
 					ImGui::PopClipRect();
 					// 主栏预览贴页面底部（胶囊下沿到正文底边一个行距），在列表之后提交以盖住列表。
@@ -6044,6 +6051,8 @@ SettingSessionCoroutine RunSettingSession()
 			submissionKey.target=reinterpret_cast<std::uintptr_t>(g_mainRenderTargetView);
 			submissionKey.cacheRevision=settingHomeEntryCache.Revision();
 			submissionKey.demoRevision=settingEraserDemo.Revision();
+			// 组件页预览纹理的像素可在绘制数据不变时改变（局部光栅、拖放浮层），以修订号参与重复帧比较。
+			submissionKey.previewRevision=Inkeys::UI::Setting::ComponentEditor::Revision();
 			const HRESULT frameResources=ImGui_ImplDX11_GetLastResult();
 			const HRESULT frameDevice=g_pd3dDevice->GetDeviceRemovedReason();
 			if (FAILED(frameDevice))
@@ -6115,6 +6124,7 @@ SettingSessionCoroutine RunSettingSession()
 				}
 				submissionKey.cacheRevision=settingHomeEntryCache.Revision();
 				submissionKey.demoRevision=settingEraserDemo.Revision();
+				submissionKey.previewRevision=Inkeys::UI::Setting::ComponentEditor::Revision();
 				settingFrameSubmission.ConfirmPresented(ImGui::GetDrawData(),submissionKey);
 #if defined(INKEYS_SETTING_ENTRY_PROFILE)
 				entryProfiler.snapshotBytes=settingFrameSubmission.StoredBytes();

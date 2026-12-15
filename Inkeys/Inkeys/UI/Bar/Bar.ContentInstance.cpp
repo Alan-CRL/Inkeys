@@ -499,6 +499,7 @@ namespace Inkeys::UI::Bar
 			return lifted && j > *lifted ? j + 1 : j;
 		}
 		// 单行（竖线）或单列（vertical：横线）列表，相邻项中缝为插入线，两端各外扩半格。
+		// 有抓起项时其余项收拢、末端空出一格（面板尺寸不变）：候选带末端延伸到空格外沿再加半个间距，悬停在空位上即插到末尾。
 		void BuildPanelLineGaps(std::vector<PreviewPanelGap>& gaps, PanelListId list, const std::vector<EraserAttributeRect>& slots,
 			std::optional<std::size_t> lifted, bool vertical, double gap, EraserAttributeRect clip, double zoom)
 		{
@@ -512,8 +513,9 @@ namespace Inkeys::UI::Bar
 				high = (std::max)(high, vertical ? slot.right : slot.bottom);
 			}
 			const double half = ((vertical ? first.Height() : first.Width()) + gap) / 2;
-			const auto area = vertical ? EraserAttributeRect{low, first.top - half, high, last.bottom + half}
-				: EraserAttributeRect{first.left - half, low, last.right + half, high};
+			const double tail = lifted ? (vertical ? last.Height() : last.Width()) + gap * 1.5 : half;
+			const auto area = vertical ? EraserAttributeRect{low, first.top - half, high, last.bottom + tail}
+				: EraserAttributeRect{first.left - half, low, last.right + tail, high};
 			for (std::size_t j = 0; j <= slots.size(); ++j)
 			{
 				const double at = vertical
@@ -523,34 +525,7 @@ namespace Inkeys::UI::Bar
 					: EraserAttributeRect{at, low, at, high}, area, clip, zoom);
 			}
 		}
-		// 两行列优先网格（绘制颜色）：插入线画在新项将落入的格子左侧，只占该格一行高；
-		// 末尾落入的空格按列优先顺延（奇数个时在最后一列下格，偶数个时在新列上格）。
-		void BuildPanelPairGaps(std::vector<PreviewPanelGap>& gaps, PanelListId list, const std::vector<EraserAttributeRect>& slots,
-			std::optional<std::size_t> lifted, double gap, EraserAttributeRect clip, double zoom)
-		{
-			if (slots.empty()) return;
-			const std::size_t count = slots.size();
-			const double stepX = slots.front().Width() + gap, stepY = slots.front().Height() + gap;
-			const auto cell = [&](std::size_t j)
-			{
-				if (j < count) return slots[j];
-				return count % 2 ? OffsetEraserRect(slots[count - 1], 0, stepY) : OffsetEraserRect(slots[count - 1], stepX, -stepY);
-			};
-			const auto top = cell(0), bottom = cell(1);
-			const double middle = (top.bottom + bottom.top) / 2;
-			double right = top.right;
-			for (std::size_t j = 0; j <= count; ++j) right = (std::max)(right, cell(j).right);
-			for (std::size_t j = 0; j <= count; ++j)
-			{
-				const auto target = cell(j);
-				const double x = target.left - gap / 2;
-				const bool upper = j % 2 == 0;
-				PushPanelGap(gaps, list, PanelGapIndex(j, lifted), {x, target.top, x, target.bottom},
-					{top.left - stepX / 2, upper ? top.top - gap : middle, right + stepX / 2, upper ? middle : bottom.bottom + gap},
-					clip, zoom);
-			}
-		}
-		// 行优先多行网格（形状分类）：每条线只占所在行；换行处上一行行尾与下一行行首各有一条同下标的线。
+		// 行优先多行网格（绘制颜色、形状分类）：每条线只占所在行；换行处上一行行尾与下一行行首各有一条同下标的线。
 		void BuildPanelGridGaps(std::vector<PreviewPanelGap>& gaps, PanelListId list, const std::vector<EraserAttributeRect>& slots,
 			std::optional<std::size_t> lifted, std::size_t columns, double gap, EraserAttributeRect clip, double zoom)
 		{
@@ -736,7 +711,7 @@ namespace Inkeys::UI::Bar
 				const auto& key = items[ref.index];
 				if (ref.list == PanelListId::DrawColors)
 				{
-					const auto ids = List({}, PanelListId::DrawColors);
+					const auto& ids = DrawColorKeys();
 					const auto it = std::find(ids.begin(), ids.end(), key);
 					if (it != ids.end()) return Swatch(it - ids.begin());
 				}
@@ -975,7 +950,9 @@ namespace Inkeys::UI::Bar
 						add(PreviewHitKind::PanelItem, IntersectEraserRect(rect, bounds), static_cast<std::size_t>(*shape), ref);
 					}
 					const auto liftedIndex = liftedRef && liftedRef->list == list ? std::optional(liftedRef->index) : std::nullopt;
-					if (list == PanelListId::DrawColors) BuildPanelPairGaps(gaps, list, slots, liftedIndex, reach, bounds, zoom);
+					// 颜色为两行行优先网格（列数与 ResolveDrawAttributeLayout 同式），其余为单行/单列。
+					if (list == PanelListId::DrawColors)
+						BuildPanelGridGaps(gaps, list, slots, liftedIndex, (count + 1) / 2, reach, bounds, zoom);
 					else BuildPanelLineGaps(gaps, list, slots, liftedIndex, list == PanelListId::DrawPenTypes, reach, bounds, zoom);
 				}
 				// 预览不提供粗细滑条、溢出/批注帮助与笔型展开菜单：这些区域只作面板底板。
@@ -1094,7 +1071,8 @@ namespace Inkeys::UI::Bar
 				order = context.layout;
 				const auto pen = Pen(sandbox.pen);
 				const bool laser = sandbox.pen == PenToolSelectionEnum::Laser;
-				const bool extensionVisible = open && !laser && PenModeSupportsAnnotationLine(pen);
+				// 预览不提供笔型展开入口（不显示三角与分割线，拖动笔型时也不会在原位残留），随之没有笔型菜单。
+				const bool extensionVisible = false;
 				const bool menuOpen = extensionVisible && sandbox.drawMenuOpen;
 				const bool adjustSelected = open && sandbox.drawSlider && !laser;
 				if (menuOpen && (!menuWasOpen || pen != menuPen || below != menuBelow))
@@ -1161,6 +1139,7 @@ namespace Inkeys::UI::Bar
 				targets.duration = duration;
 				targets.presetDip = paint.presetDip;
 				targets.presetSelected[sandbox.thickness[FamilyIndex(sandbox.pen)]] = true;
+				targets.penTypeExtension = false;
 				// 抓起期间把抓起项移到本列表末尾（隐藏），其余项按新槽收拢，与主栏预览抓起一致。
 				auto layoutOrder = order;
 				if (layoutOrder && liftedRef)
@@ -1713,12 +1692,10 @@ namespace Inkeys::UI::Bar
 							carouselDeadline.reset();
 						}
 						return carouselSides;
-					}, lifted);
+					}, lifted, joining);
 				if (joining >= 0)
 				{
-					// 放下或回位项直接落在新槽，只播放淡入（不从末尾的隐藏槽移过去）。
-					auto& shape = buttons_[joining]->button;
-					for (auto* value : {&shape.x, &shape.y, &shape.w, &shape.h}) value->SetDirect(value->tar);
+					// 放下或回位项的位置已在推进中直接落到新槽，只播放淡入（不从末尾的隐藏槽移过去）。
 					joining = -1;
 					active_ = true;
 				}
@@ -1843,6 +1820,8 @@ namespace Inkeys::UI::Bar
 			}
 
 			std::wstring Icon(int item) const { return resourceTargets_[item]; }
+			// 测试用：本帧呈现的条目矩形（纹理像素），不受命中门禁影响，布局动画中也可读。
+			D2D1_RECT_F ItemBounds(int item) const { return Pixels(frame_.items[item], frame_.zoom); }
 
 			// UI3 自动脏区：与实栏同一登记入口，按下项与拖放状态（抓起、放回、放回淡入）在采样时读取。
 			bool RegisterPreviewVisuals(VisualDirtyRegistry& registry, const BarPanelVisualContext& context)
@@ -2715,6 +2694,12 @@ namespace Inkeys::UI::Bar
 	{
 		return instance.state_->panelSandbox.drawSlider;
 	}
+	double PreviewTestAccess::DrawExtensionProgress(const BarContentInstance& instance)
+	{
+		double progress = 0;
+		for (const auto& value : instance.state_->drawPanel.extension) progress = (std::max)(progress, static_cast<double>(value.val));
+		return progress;
+	}
 
 	double PreviewTestAccess::PressTarget(const BarContentInstance& instance, const PreviewHit& hit)
 	{
@@ -2758,6 +2743,10 @@ namespace Inkeys::UI::Bar
 	std::wstring PreviewTestAccess::GeometryIcon(const BarContentInstance& instance, int item)
 	{
 		return instance.state_->geometryPanel.Icon(item);
+	}
+	D2D1_RECT_F PreviewTestAccess::GeometryItemBounds(const BarContentInstance& instance, int item)
+	{
+		return instance.state_->geometryPanel.ItemBounds(item);
 	}
 	std::wstring PreviewTestAccess::ShownHint(const BarContentInstance& instance)
 	{

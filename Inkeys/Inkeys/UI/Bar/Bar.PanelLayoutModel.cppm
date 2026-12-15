@@ -42,13 +42,23 @@ export namespace Inkeys::UI::Bar
 		}
 	};
 
+	// 绘制颜色的身份：第 i 项对应色块 ColorSelect(i+1)，末项为调色盘入口。只表示身份，与默认顺序（DefaultList）无关。
+	inline const PanelList& DrawColorKeys()
+	{
+		static const PanelList keys{"Color1", "Color2", "Color3", "Color4", "Color5", "Color6",
+			"Color7", "Color8", "Color9", "Color10", "Color11", "Custom"};
+		return keys;
+	}
+
 	inline PanelList DefaultList(PanelListId id)
 	{
 		switch (id)
 		{
 		case PanelListId::DrawColors:
-			return {"Color1", "Color2", "Color3", "Color4", "Color5", "Color6",
-				"Color7", "Color8", "Color9", "Color10", "Color11", "Custom"};
+			// 颜色按行优先排列（先排满上排）：默认上排 Color1、3、5、7、9、11，下排 Color2、4、6、8、10、Custom，
+			// 与原列优先排列下的默认外观一致。
+			return {"Color1", "Color3", "Color5", "Color7", "Color9", "Color11",
+				"Color2", "Color4", "Color6", "Color8", "Color10", "Custom"};
 		case PanelListId::DrawPenTypes: return {"Brush", "Laser", "Highlighter", "HardPen", "SoftPen"};
 		case PanelListId::DrawThicknessBrush:
 		case PanelListId::DrawThicknessHighlighter: return {"Fine", "Medium", "Coarse", "Adjust"};

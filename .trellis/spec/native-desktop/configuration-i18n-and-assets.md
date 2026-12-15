@@ -298,7 +298,7 @@ SetDebugOptions(config.Debug.Enable, config.Debug.ShowFrameRate);
 
 | `UI.Bar.Panels` 下的路径 | 必需集合和默认顺序 |
 | --- | --- |
-| `Draw.Colors` | Color1…Color11, Custom |
+| `Draw.ColorRows`（2026-12-15 由 `Draw.Colors` 改名：颜色改为行优先，旧列优先顺序不再读取，首次启动回到默认） | Color1, Color3, Color5, Color7, Color9, Color11, Color2, Color4, Color6, Color8, Color10, Custom（行优先下与原默认外观一致） |
 | `Draw.PenTypes` | Brush, Laser, Highlighter, HardPen, SoftPen |
 | `Draw.ThicknessBrush` / `Draw.ThicknessHighlighter` | Fine, Medium, Coarse, Adjust（各一张表） |
 | `Draw.ThicknessLaser` | Fine, Medium, Coarse |

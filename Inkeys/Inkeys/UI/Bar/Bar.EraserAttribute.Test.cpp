@@ -736,7 +736,7 @@ namespace Inkeys::UI::Bar
 		{
 			// 旧文件保留用户的大尺寸顺序，启动写回同时派生小尺寸并修复面板。
 			std::ofstream output(file, std::ios::binary | std::ios::trunc);
-			output << R"({"UI":{"Bar":{"FixedButtonsA1":[{"Id":"Inkeys.Bar.Recall"},{"Id":"Inkeys.Bar.Select"},{"Id":"Inkeys.Bar.Draw"},{"Id":"Inkeys.Bar.Geometry"},{"Id":"Inkeys.Bar.Eraser"},{"Id":"Inkeys.Bar.Clean"}],"Panels":{"Draw":{"Colors":[42],"PenTypes":["Laser","Brush","Highlighter","HardPen","SoftPen"]}}}}})";
+			output << R"({"UI":{"Bar":{"FixedButtonsA1":[{"Id":"Inkeys.Bar.Recall"},{"Id":"Inkeys.Bar.Select"},{"Id":"Inkeys.Bar.Draw"},{"Id":"Inkeys.Bar.Geometry"},{"Id":"Inkeys.Bar.Eraser"},{"Id":"Inkeys.Bar.Clean"}],"Panels":{"Draw":{"ColorRows":[42],"PenTypes":["Laser","Brush","Highlighter","HardPen","SoftPen"]}}}}})";
 			output.close();
 			expect(output.good() && config.ReadAll(), "H5 private old preset reload");
 			const auto before = config.GetBarLayout();

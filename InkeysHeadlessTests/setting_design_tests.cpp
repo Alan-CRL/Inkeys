@@ -7513,6 +7513,18 @@ namespace
 		scalar(data.DisplayPos.x); scalar(data.DisplaySize.x); scalar(data.FramebufferScale.x);
 		checks.Expect(!snapshot.CanSkip(&data,key,true),"explicit resource or layout transaction never skips submission");
 		reject([&]{cmd.UserCallback=ImDrawCallback_ResetRenderState;},[&]{cmd.UserCallback=nullptr;});
+		// 只切换后端混合状态的预乘回调（组件页预览）按回调与参数的值比较：相同可复用，换回调或换参数都强制提交。
+		cmd.UserCallback=ImGui_ImplDX11_PremultipliedBegin; snapshot.ConfirmPresented(&data,key);
+		checks.Expect(snapshot.CanSkip(&data,key),"state-only premultiplied callbacks are compared by value and can be reused");
+		reject([&]{cmd.UserCallback=ImGui_ImplDX11_PremultipliedEnd;},[&]{cmd.UserCallback=ImGui_ImplDX11_PremultipliedBegin;});
+		reject([&]{cmd.UserCallbackData=&key;},[&]{cmd.UserCallbackData=nullptr;});
+		reject([&]{cmd.UserCallback=ImDrawCallback_ResetRenderState;},[&]{cmd.UserCallback=ImGui_ImplDX11_PremultipliedBegin;});
+		cmd.UserCallback=ImGui_ImplDX11_PremultipliedEnd; snapshot.ConfirmPresented(&data,key);
+		checks.Expect(snapshot.CanSkip(&data,key),"the premultiplied end callback is also reusable on its own");
+		// 其他回调即使两帧完全相同也不能成为可复用的基准。
+		cmd.UserCallback=ImDrawCallback_ResetRenderState; snapshot.ConfirmPresented(&data,key);
+		checks.Expect(!snapshot.CanSkip(&data,key),"identical frames with any other callback still force submission");
+		cmd.UserCallback=nullptr; snapshot.ConfirmPresented(&data,key);
 		ImTextureData texture; texture.SetTexID(31); texture.SetStatus(ImTextureStatus_OK);
 		ImVector<ImTextureData*> textures; textures.push_back(&texture); data.Textures=&textures;
 		for (const auto status : {ImTextureStatus_WantCreate,ImTextureStatus_WantUpdates,ImTextureStatus_WantDestroy,ImTextureStatus_Destroyed})
@@ -7523,7 +7535,7 @@ namespace
 		checks.Expect(snapshot.CanSkip(&data,key),"texture indirection compares the actual GetTexID rather than pointer storage");
 		texture.SetTexID(ImTextureID_Invalid); checks.Expect(!snapshot.CanSkip(&data,key),"not-yet-uploaded indirect texture is rejected before GetTexID assertions");
 		texture.SetTexID(31); cmd.TexRef=ImTextureRef(ImTextureID(31)); data.Textures=nullptr;
-		for (int i=0;i<13;++i)
+		for (int i=0;i<14;++i)
 		{
 			auto changed=key;
 			switch(i)
@@ -7534,6 +7546,7 @@ namespace
 			case 6: ++changed.target; break; case 7: ++changed.showSerial; break; case 8: ++changed.hideSerial; break;
 			case 9: ++changed.themeSerial; break; case 10: changed.output.geometry[0]+=1; break; case 11: changed.output.material[0]=.5F; break;
 			case 12: ++changed.demoRevision; break;
+			case 13: ++changed.previewRevision; break;
 			}
 			checks.Expect(!snapshot.CanSkip(&data,changed),"target/session/material/font/cache identities invalidate a duplicate");
 		}

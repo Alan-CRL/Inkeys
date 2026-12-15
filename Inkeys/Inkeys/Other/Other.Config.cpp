@@ -1376,7 +1376,8 @@ namespace Inkeys
 		std::shared_lock lock(rwMutex);
 		Inkeys::UI::Bar::PanelLayoutValues values;
 		const auto& panels = UI.Bar.Panels;
-		values[PanelListId::DrawColors] = panels.Draw.Colors.Snapshot();
+		// 2026-12-15 颜色改为行优先排列，字段由 Colors 改名 ColorRows：旧的列优先顺序不再读取，首次启动回到默认（外观同旧默认）。
+		values[PanelListId::DrawColors] = panels.Draw.ColorRows.Snapshot();
 		values[PanelListId::DrawPenTypes] = panels.Draw.PenTypes.Snapshot();
 		values[PanelListId::DrawThicknessBrush] = panels.Draw.ThicknessBrush.Snapshot();
 		values[PanelListId::DrawThicknessHighlighter] = panels.Draw.ThicknessHighlighter.Snapshot();
@@ -1400,7 +1401,7 @@ namespace Inkeys
 	{
 		using Inkeys::UI::Bar::PanelListId;
 		auto& panels = UI.Bar.Panels;
-		panels.Draw.Colors.Replace(std::move(values[PanelListId::DrawColors]));
+		panels.Draw.ColorRows.Replace(std::move(values[PanelListId::DrawColors]));
 		panels.Draw.PenTypes.Replace(std::move(values[PanelListId::DrawPenTypes]));
 		panels.Draw.ThicknessBrush.Replace(std::move(values[PanelListId::DrawThicknessBrush]));
 		panels.Draw.ThicknessHighlighter.Replace(std::move(values[PanelListId::DrawThicknessHighlighter]));

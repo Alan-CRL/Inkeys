@@ -547,11 +547,12 @@ namespace Inkeys::UI::Bar
 		friend class ::BarUISetClass;
 		friend class ::BarGeometryAttributeTestAccess;
 		void Initialize();
+		// lifted / joining 只由组件页预览传入：抓起项不受理命中；放下或回位项的位置直接落在新槽（与新分类落位同一规则），只靠淡入出现。
 		bool AdvanceVisuals(const GeometryAttributeVisualInput& input, UIRendering& renderer, bool buttonDark,
 			const UiAnimationAdvanceContextClass& context, const UiTimelineClass* parentTimeline,
 			const IdtAtomic<double>& scrollRequest, const IdtAtomic<int>& hovered, const IdtAtomic<int>& pressed,
 			const IdtAtomic<bool>& pressCancelled, const IdtAtomic<bool>& scrollDragging, const std::function<void()>& resetCategory,
-			const std::function<unsigned()>& sampleFeedback, int lifted = -1);
+			const std::function<unsigned()>& sampleFeedback, int lifted = -1, int joining = -1);
 		void DrawVisuals(UIRendering& renderer, ID2D1DeviceContext* context, const IdtAtomic<int>& pressed,
 			int lifted = -1, int returning = -1, double returnOpacity = 1);
 		void DrawVisualItem(UIRendering& renderer, ID2D1DeviceContext* context, int item);

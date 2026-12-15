@@ -283,7 +283,7 @@ namespace
 		auto& bar = partial["UI"]["Bar"];
 		bar.removeMember("CompactFixedButtonsA1");
 		bar.removeMember("CompactFixedButtonsA2");
-		bar["Panels"]["Draw"]["Colors"] = 42;
+		bar["Panels"]["Draw"]["ColorRows"] = 42;
 		write(partial);
 		check(reread.ReadAll() && reread.GetPanelLayout()[PanelListId::DrawColors].empty()
 			&& reread.GetPanelLayout()[PanelListId::DrawPenTypes] == panelLayout[PanelListId::DrawPenTypes],
@@ -291,7 +291,7 @@ namespace
 		reread.Config.AutoClean = true;
 		check(reread.Write() && !reread.ReadAllHasValue("UI.Bar.CompactFixedButtonsA1")
 			&& !reread.ReadAllHasValue("UI.Bar.CompactFixedButtonsA2")
-			&& ReadJson(file)["UI"]["Bar"]["Panels"]["Draw"]["Colors"] == Json::Value(42),
+			&& ReadJson(file)["UI"]["Bar"]["Panels"]["Draw"]["ColorRows"] == Json::Value(42),
 			"pre-Bar config write preserves missing presets and the bad panel field until normalization");
 	}
 }

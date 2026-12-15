@@ -786,7 +786,7 @@ bool GeometryAttributeVisuals::AdvanceVisuals(const GeometryAttributeVisualInput
 	const UiAnimationAdvanceContextClass& context, const UiTimelineClass* parentTimeline,
 	const IdtAtomic<double>& scrollRequest, const IdtAtomic<int>& hovered, const IdtAtomic<int>& pressed,
 	const IdtAtomic<bool>& pressCancelled, const IdtAtomic<bool>& scrollDragging, const std::function<void()>& resetCategory,
-	const std::function<unsigned()>& sampleFeedback, int lifted)
+	const std::function<unsigned()>& sampleFeedback, int lifted, int joining)
 {
 	const auto& trigger = input.anchor;
 	const auto& main = input.main;
@@ -952,8 +952,8 @@ bool GeometryAttributeVisuals::AdvanceVisuals(const GeometryAttributeVisualInput
 		if (found == buttons_.begin()+CategoryCount) continue;
 		const size_t index = static_cast<size_t>(found-buttons_.begin());
 		auto& x = categoryX_[index]; auto& y = categoryY_[index];
-		// 新分类从自己的目标位置淡入，不从未初始化的零坐标飞入。
-		if (categoryChanged) { x.SetDirect(item.x); y.SetDirect(item.y); }
+		// 新分类从自己的目标位置淡入，不从未初始化的零坐标飞入；组件页放下项同样直接落在新槽。
+		if (categoryChanged || static_cast<int>(index) == joining) { x.SetDirect(item.x); y.SetDirect(item.y); }
 		else { x.SetTar(item.x,layoutDuration); y.SetTar(item.y,layoutDuration); }
 		for (auto* value : {&x,&y})
 		{
@@ -966,7 +966,7 @@ bool GeometryAttributeVisuals::AdvanceVisuals(const GeometryAttributeVisualInput
 	{
 		const int tab = categoryPageOrder_[i];
 		auto& position = categoryTabSlots_[tab];
-		if (initializeLayout) position.SetDirect(i);
+		if (initializeLayout || SegmentBegin + tab == joining) position.SetDirect(i);
 		else position.SetTar(i, layoutDuration);
 		if (UiHoldOnZeroDt(context) && !position.IsSame()) active_ = true;
 		else

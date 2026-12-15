@@ -566,7 +566,7 @@ GROUP(UI, \
 				X(ConfigUploadMode::NoUpload, "NaN", ConfigSequence<BarFixedButtonLayoutEntry>, CompactFixedButtonsA2, MakeDefaultCompactFixedButtonsA2()) \
 				GROUP(Panels, \
 					GROUP(Draw, \
-						X(ConfigUploadMode::NoUpload, "NaN", ConfigSequence<std::string>, Colors, Inkeys::UI::Bar::DefaultList(Inkeys::UI::Bar::PanelListId::DrawColors)) \
+						X(ConfigUploadMode::NoUpload, "NaN", ConfigSequence<std::string>, ColorRows, Inkeys::UI::Bar::DefaultList(Inkeys::UI::Bar::PanelListId::DrawColors)) \
 						X(ConfigUploadMode::NoUpload, "NaN", ConfigSequence<std::string>, PenTypes, Inkeys::UI::Bar::DefaultList(Inkeys::UI::Bar::PanelListId::DrawPenTypes)) \
 						X(ConfigUploadMode::NoUpload, "NaN", ConfigSequence<std::string>, ThicknessBrush, Inkeys::UI::Bar::DefaultList(Inkeys::UI::Bar::PanelListId::DrawThicknessBrush)) \
 						X(ConfigUploadMode::NoUpload, "NaN", ConfigSequence<std::string>, ThicknessHighlighter, Inkeys::UI::Bar::DefaultList(Inkeys::UI::Bar::PanelListId::DrawThicknessHighlighter)) \

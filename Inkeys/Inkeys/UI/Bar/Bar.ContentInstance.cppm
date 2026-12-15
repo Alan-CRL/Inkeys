@@ -254,11 +254,14 @@ namespace Inkeys::UI::Bar
 		static std::optional<D2D1_RECT_F> GeometryDrawnBounds(const BarContentInstance&);
 		static PreviewShapeSandbox GeometrySandbox(const BarContentInstance&);
 		static std::wstring GeometryIcon(const BarContentInstance&, int item);
+		static D2D1_RECT_F GeometryItemBounds(const BarContentInstance&, int item);
 		static std::wstring ShownHint(const BarContentInstance&);
 		static void ShowGeometryBadge(BarContentInstance& instance);
 		static void AlignMainButtonPixelPhase(BarContentInstance& instance, BarButtonPresetEnum preset, D2D1_POINT_2F reference);
 		static void AlignDrawPanelPixelPhase(BarContentInstance&, D2D1_POINT_2F reference);
 		static bool DrawSliderOpen(const BarContentInstance&);
+		// 笔型展开入口（三角与分割线）三个笔族进度的最大值；组件页预览恒为 0。
+		static double DrawExtensionProgress(const BarContentInstance&);
 		static std::array<COLORREF, 3> DrawMenuColors(const BarContentInstance&);
 		static PreviewHit DrawHelpControl(const BarContentInstance&, bool annotation, bool close = false);
 		static double PressTarget(const BarContentInstance& instance, const PreviewHit& hit);
